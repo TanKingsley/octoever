@@ -94,7 +94,13 @@
               <span class="sens-tag" style="margin-left:8px" title="归属该站的采集源运行时按键继承；结构键跨站装配随站成规则（v0.50 起可配列表页预算/默认抓取字段/自定义字段）">站点级 · 可选</span>
             </div>
             <div class="form-card-body">
-              <LedgerParseEditor v-model="form.parse_default" />
+              <!-- v0.53 反向影响面提示：源侧改了不生效的那个坑，从站点侧也要看得见 ——
+                   本层声明的键运行时无条件盖过归属采集源的源级同键（v0.49.1 语义倒置）。 -->
+              <div v-if="linkedCount" class="lp-ovr-note">
+                ⚠ 本站点有 <b>{{ linkedCount }}</b> 个关联采集源 —— 本层<b>非空</b>的解析键（正文 / 标题 / 列表选择器…）
+                运行时无条件盖过它们的源级同键配置；<b>采集源那边改了也不会生效</b>，要放开请把本层对应项清空。
+              </div>
+              <LedgerParseEditor v-model="form.parse_default" :overrides-source="linkedCount > 0" />
               <div class="form-hint" style="color:var(--c-hint);font-size:11.5px;margin-top:6px">
                 作用：① 归属该站的采集源运行时<b>按键继承</b>——生效优先级：入口链接「独立解析覆盖」&gt; 本站此「解析默认」&gt; 采集源显式填写（采集源只对本站点与覆盖都没声明的键生效）；上方「最大抓取列表页 / 内容提取配置（默认抓取字段 · 自定义字段）」同样声明式覆盖对应键（开关未点过 = 不声明、跟随源级；勾或取消勾才落键，可「撤销本层开关声明」回到不声明）。② 跨站「栏目装配」按该站生成一条解析规则随源携带——只带结构键（正文/标题/列表），列表预算·默认抓取字段·自定义字段不装入规则快照（运行时读台账/源级）。自定义字段此层仅在源级无自写字段时补入，源级自写优先。
               </div>

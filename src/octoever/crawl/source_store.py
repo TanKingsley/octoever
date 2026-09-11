@@ -51,10 +51,14 @@ SOURCE_TYPES = ("list_page", "single_page", "sitemap", "api", "whole_site")
 # （fields/extract_config_id/to_rag 为历史遗留死键，引擎全链路不读，已删——见 P2-A6/C1。
 # incremental 曾同为死键，v0.34 复用为持续增量真实开关；存量孤儿值已由迁移 c4d5e6f7a8b9 全量剔除）
 # content_crypt（v0.41）= 正文压缩加密落库开关，纯配置性布尔，非敏感不触发重审批。
+# parse_from_ledger（v0.54）= 无归属 list_page 源是否按种子域名自动接管站点台账解析。
+#   仅「装配」（跨站拼装）源应为 true，由前端装配屏置位/回填脚本打标；手配源缺省 false
+#   = 台账完全不参与（v0.49.1 的域名命中即接管语义已废除，见 crawl/access.py effective_source）。
 _EDITABLE_KEYS = (
     "name", "type", "seeds", "allowed_domains", "data_source_id", "template_id", "respect_robots", "user_agent",
     "fetch", "parse", "parse_rules", "schedule", "output", "incremental", "content_crypt", "fetch_limit",
     "raw_retention_days", "enabled",
+    "parse_from_ledger",
     "drift", "crawl", "alerts",
 )
 
@@ -69,7 +73,21 @@ _CREDENTIAL_KEYS = ("cookies", "login", "proxy", "proxies", "headers")
 # 站点权威传输键（B 轮上收：sds.access 全站唯一权威的子集）。crawl/access.py 反向 import 此常量，
 # effective_source 用同一清单把站点档覆盖回运行源 → 剥离与覆盖共享单点事实源，杜绝两处字面量漂移。
 # 注意 user_agent 是顶层键不在 fetch 内；render 虽非凭据但属传输/渲染策略一并上收。
-_TRANSPORT_KEYS = ("rate_per_min", "timeout", "retry", "proxy", "proxies", "render")
+_TRANSPORT_KEYS = ("rate_per_min", "timeout", "retry", "proxy", "proxies", "render", "legacy_tls")
+
+
+def as_bool(value, default: bool = False) -> bool:
+    """宽松布尔归一 —— 别用裸 `bool(x)`：站点档案经 CSV 导入时传进来的是**字符串**，
+    `bool("false")` 恒为 True（把「关」读成「开」）。布尔原样；字符串按 1/true/yes/on/是 判真
+    （`"0"` / `"false"` / `"否"` / `""` → False）；None → default。source_store / data_source_store 共用。
+    """
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on", "是")
+    return bool(value)
 
 
 def _strip_transport(fetch: dict) -> dict:
@@ -345,6 +363,8 @@ def _normalize_fetch(value) -> dict:
         "render": (fetch.get("render") or "").strip(),  # 可选 JS 渲染后端（playwright，默认关）
         "render_wait": min(_RENDER_WAIT_MAX, max(0, _int(fetch.get("render_wait"), 15))),  # 渲染截帧等数据(秒,0=关)
         "headers": fetch.get("headers") if isinstance(fetch.get("headers"), dict) else {},  # 自定义请求头
+        # 兼容老式 TLS 服务端（不支持 RFC 5746 重协商，如老 IIS）。默认 False=行为零变化。
+        "legacy_tls": as_bool(fetch.get("legacy_tls")),
     }
 
 
@@ -559,14 +579,19 @@ def _normalize_site_parse(value) -> dict:
 
 
 def _normalize_parse_rules(value) -> list[dict]:
-    """跨站源按 URL 归属的解析规则表规范化 → list[dict]{domains, parse}。
+    """按 URL 归属的解析规则表规范化 → list[dict]{urls|domains, parse[, origin]}。
 
-    parse_rules（v0.49）= 装配源/多站源携带的「站点解析快照」：每站一条规则，domains = 该站
-    主域 + 附加授权域（bare_domain 归一去重非空），parse = 该站 parse_default 的**结构性快照**
-    （_normalize_site_parse 归一后再剥 _RUNTIME_ONLY_PARSE_KEYS：max_pages/include_* 不进规则——
-    行为键装配引擎读 base parse，fields 装配侧一贯剥离）。引擎对 URL 先查 rules 命中 → base ∪
-    rule.parse 应用；rules 为空 = 行为同存量源逐字节不变。非法输入/空规则 → []（规则无 domain
-    覆盖面或空 parse 无下沉价值，丢弃）。
+    两类规则（v0.58 入口链接级真分流）：
+    - **域名规则** `{domains, parse}`：站点解析默认快照，按 `host_in_allowed` 命中。domains =
+      该站主域 + 附加授权域（bare_domain 归一去重非空），parse 只带**结构键**（_normalize_site_parse
+      归一后再剥 _RUNTIME_ONLY_PARSE_KEYS：max_pages/include_* 不进规则 —— 多站路径行为键读 base parse，
+      fields 装配侧一贯剥离）。存量装配源语义逐字节不变。
+    - **URL 规则** `{urls, parse}`：单条入口链接的独立解析（站点 urls[].parse_override），按 URL
+      **精确相等**（trim 后）命中。parse **保留行为键** —— 天然单 URL、无跨站冲突，这就是「行为键随
+      override」的落点（见 _RUNTIME_ONLY_PARSE_KEYS 上方注释）。
+    引擎匹配 URL 规则**恒优先**于域名规则（engine._match_rule_for 两趟判定）。两类都带时以 urls 为准
+    （domains 丢弃，避免一条规则两种覆盖面产生歧义）。非法输入/空规则 → []（无覆盖面或空 parse 无
+    下沉价值，丢弃）。
     """
     if not isinstance(value, list):
         return []
@@ -574,21 +599,42 @@ def _normalize_parse_rules(value) -> list[dict]:
     for rule in value:
         if not isinstance(rule, dict):
             continue
-        raw_domains = rule.get("domains")
-        domains: list[str] = []
-        seen: set[str] = set()
-        if isinstance(raw_domains, list):
-            for d in raw_domains:
-                b = bare_domain(str(d))
-                if b and b not in seen:
-                    seen.add(b)
-                    domains.append(b)
-        parse = _normalize_site_parse(rule.get("parse"))
-        for k in _RUNTIME_ONLY_PARSE_KEYS:
-            parse.pop(k, None)  # 规则只带结构键（防 parse_default 带上后意外进规则）
-        if not domains or not parse:
-            continue
-        out.append({"domains": domains, "parse": parse})
+        raw_urls = rule.get("urls")
+        urls: list[str] = []
+        seen_urls: set[str] = set()
+        if isinstance(raw_urls, list):
+            for u in raw_urls:
+                s = str(u or "").strip()
+                if s and s not in seen_urls:
+                    seen_urls.add(s)
+                    urls.append(s)
+        if urls:
+            parse = _normalize_site_parse(rule.get("parse"))
+            if not parse:
+                continue
+            item: dict = {"urls": urls, "parse": parse}
+        else:
+            raw_domains = rule.get("domains")
+            domains: list[str] = []
+            seen: set[str] = set()
+            if isinstance(raw_domains, list):
+                for d in raw_domains:
+                    b = bare_domain(str(d))
+                    if b and b not in seen:
+                        seen.add(b)
+                        domains.append(b)
+            if not domains:
+                continue
+            parse = _normalize_site_parse(rule.get("parse"))
+            for k in _RUNTIME_ONLY_PARSE_KEYS:
+                parse.pop(k, None)  # 域名规则只带结构键（防 parse_default 带上后意外进规则）
+            if not parse:
+                continue
+            item = {"domains": domains, "parse": parse}
+        origin = rule.get("origin")
+        if isinstance(origin, dict) and origin:
+            item["origin"] = origin  # 出处痕迹（台账层来源），供试抓预览 _note_parse_used 回传
+        out.append(item)
     return out
 
 
@@ -657,6 +703,7 @@ def _new_source(item: dict, created_by: str) -> dict:
         "enabled": False,  # 待批准后才允许启用采集
         "incremental": bool(item.get("incremental")),  # 持续增量（v0.34）：列表/sitemap 只抓新 URL
         "content_crypt": bool(item.get("content_crypt")),  # 正文压缩加密落库（v0.41）：content/text 字段落库前 zlib+AES-GCM
+        "parse_from_ledger": bool(item.get("parse_from_ledger")),  # v0.54：无归属源是否按种子域名接管站点台账解析（仅装配源应 true）
         "fetch_limit": _fetch_limit_value(item.get("fetch_limit")),  # 单轮抓取条数（列表/站点地图逐源可设；默认/上限走配置）
         "type": (item.get("type") or "list_page").strip().lower(),
         "seeds": _str_list(item.get("seeds")),
@@ -795,6 +842,8 @@ class CrawlSourceStore(TenantConfigStoreMixin):
                     elif k == "template_id":
                         target[k] = str(patch[k] or "").strip()[:64]  # 纯血缘引用（不触发重审批）
                     elif k == "content_crypt":  # v0.41：布尔化，防 PUT 灌字符串 "false" 恒真（create 同口径）
+                        target[k] = bool(patch[k])
+                    elif k == "parse_from_ledger":  # v0.54：同上，布尔化（null/0/"" 归 False，防真值漂进配置）
                         target[k] = bool(patch[k])
                     elif k == "fetch_limit":  # 单轮抓取条数：整型归一 + 钳制（运行时引擎再同源口径钳一遍）
                         target[k] = _fetch_limit_value(patch[k])

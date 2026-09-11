@@ -1053,6 +1053,31 @@ class TestDriftStore:
 
 # ───────────────────────── parse_rules（v0.49：跨站源按 URL 归属的解析快照）─────────────────────────
 
+# ───────────────────────── parse_from_ledger（v0.54：无归属源台账接管开关）─────────────────────────
+
+class TestParseFromLedgerStore:
+    """入库/更新布尔化 + 默认 false —— 与 content_crypt 同族（非敏感、不触发重审批、不进 _CONFIG_KEYS）。"""
+
+    def test_create_default_false(self):
+        assert _new_source()["parse_from_ledger"] is False
+        assert _new_source(parse_from_ledger=True)["parse_from_ledger"] is True
+
+    def test_update_bool_coerces_falsy(self):
+        """布尔化（content_crypt 同口径）：0/"" 归 False，真值归 True，不落非布尔。
+        （None 被 update 的 `is not None` 闸当作「不下发」跳过，与所有键同口径 —— 故不在此列。）"""
+        it = _new_source()
+        store = get_crawl_source_store()
+        store.update(STORE, it["id"], {"parse_from_ledger": True})
+        for falsy in (0, ""):
+            got = store.update(STORE, it["id"], {"parse_from_ledger": falsy})["parse_from_ledger"]
+            assert got is False, f"{falsy!r} 应归 False"
+        assert store.update(STORE, it["id"], {"parse_from_ledger": 1})["parse_from_ledger"] is True
+
+    def test_not_in_versioning_config_keys(self):
+        from octoever.crawl.versioning import _CONFIG_KEYS
+        assert "parse_from_ledger" not in _CONFIG_KEYS
+
+
 class TestParseRulesStore:
     def test_create_normalized_domains_dedup_and_whitelist(self):
         """parse_rules 落库归一：domains bare_domain 去重保序，parse 只收站点级键；空规则条目丢弃。"""
@@ -1125,6 +1150,7 @@ class TestDuplicateSource:
     def _with_credentials(**over):
         return _new_source(
             name="含凭据源",
+            parse_from_ledger=True,  # v0.54：非默认值才验得出复制链路真搬了这个键
             fetch={
                 "rate_per_min": 33, "timeout": 22, "retry": 3,
                 "cookies": {"sid": "s3cr3t-cookie"},
@@ -1165,7 +1191,7 @@ class TestDuplicateSource:
         # ② 业务配置逐键相等
         for k in ("type", "seeds", "allowed_domains", "data_source_id", "respect_robots",
                   "user_agent", "parse", "parse_rules", "schedule", "incremental",
-                  "content_crypt", "fetch_limit", "raw_retention_days", "crawl", "drift", "alerts"):
+                  "content_crypt", "parse_from_ledger", "fetch_limit", "raw_retention_days", "crawl", "drift", "alerts"):
             assert dup[k] == base[k], f"复制丢失/篡改了 {k}"
 
         # ③ 运行时态重置（不继承原源的漂移/反爬暂停）

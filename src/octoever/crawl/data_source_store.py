@@ -15,7 +15,14 @@ models/utils，import 它无循环风险。不 import crawl.routes。
 - update：主域名变更且有关联采集源 → 拒绝（防台账域名与源授权域名脱节）；附加授权域名
   extra_domains 不受此限——它是 JS/API 真实请求的扩展授权面，关联采集源仍可随时增补/收回；
 - delete：有关联采集源 → 拒绝（删除保护）；
-- url：DS 内精确去重；被采集源 seeds 精确引用的入口链接禁止改名/删除（防种子悬空）。
+- url：DS 内精确去重；被采集源 seeds 精确引用的入口链接改 URL → **级联改写**引用源的种子、
+  删链接 → **从**引用源的种子中摘除（同锁同事务，见 `_url_refs`）。两条新增拦截：
+  ① 改写后的新 URL 主机不在站点授权域名内（改后会被运行时域名闸静默拦掉）→ 拒绝；
+  ② 删除会把某个源摘成零种子（`_validate_source` 硬要求 ≥1）→ 拒绝并点名该源。
+
+**级联豁免重审批**：级联直接改同一份 Tenant.config 的 `crawl_sources`，不经 `source_store.update`，
+故 `routes._sensitive_changed` → `submit_reapproval` 不会触发。仅**站点侧**发起的级联豁免；
+源表单手动解除归属（改 `data_source_id`）仍走原重审批路径。
 """
 
 from __future__ import annotations
@@ -31,9 +38,10 @@ from ..models.core import Tenant as TenantModel
 from ..utils.tenant_config_store import TenantConfigStoreMixin, _config_locked
 from .access import DEFAULT_ACCESS  # 站点 access 块默认模板（纯常量；access 反向只在函数内 import 本 store）
 from .rate_default import rate_default  # 限速默认值唯一事实源（0=不限速，勿 or 吞 0）
-from .security import bare_domain
+from .security import (bare_domain, extract_host,  # 入口链接级联改写时的站点授权域名校验
+                       host_in_allowed, site_authorized_domains)
 from .source_store import (_CONFIG_KEY as _CRAWL_SOURCES_KEY,  # 单点事实源：采集源列表键名
-                           _TRANSPORT_KEYS, _empty_credential, _int,  # 传输键/钳制/空值语义同源复用
+                           _TRANSPORT_KEYS, _empty_credential, _int, as_bool,  # 传输键/钳制/空值/布尔语义同源复用
                            _normalize_site_parse)  # 站点级解析默认白名单规范化（定义在 source_store，单点事实源）
 
 logger = logging.getLogger(__name__)
@@ -96,6 +104,8 @@ def _normalize_access(value: dict) -> dict:
         "proxy": (ac.get("proxy") or "").strip(),
         "proxies": _str_list(ac.get("proxies")),  # 代理池（字符串列表）
         "render": (ac.get("render") or "").strip(),  # 可选 JS 渲染后端（默认关）
+        # 兼容老式 TLS 服务端（不支持 RFC 5746 重协商）。走 as_bool：CSV 导入传的是字符串
+        "legacy_tls": as_bool(ac.get("legacy_tls")),
         "user_agent": (ac.get("user_agent") or "").strip() or DEFAULT_ACCESS["user_agent"],
     }
 
@@ -168,18 +178,35 @@ class DataSourceStore(TenantConfigStoreMixin):
     def _linked_count(self, cfg: dict, ds_id: str) -> int:
         return sum(1 for s in self._sources(cfg) if (s.get("data_source_id") or "") == ds_id)
 
-    def _url_referenced(self, cfg: dict, ds_id: str, url: str) -> str:
-        """某采集源 seeds 精确命中该入口链接 → 返回源名；无人引用返回空串。"""
+    def _url_refs(self, cfg: dict, ds_id: str, url: str) -> list[tuple[dict, int]]:
+        """seeds 精确命中该入口链接的 `(采集源 dict, 种子下标)` 列表；无人引用返回 `[]`。
+
+        只扫**归属本站点**的源（`data_source_id == ds_id`）——入口链接的引用面天然就是本站点的源，
+        `_resolve_data_source_link` 已保证「源归属某站点 ⇒ 其种子在该站点授权域名内」。
+        返回源 dict 的**原引用**（`_get_config` 的深拷贝产物），调用方可原地改 seeds，
+        与入口链接的改动落同一次 `_save_config`（同锁、同事务、原子）。
+        """
         u = (url or "").strip()
         if not u:
-            return ""
+            return []
+        refs: list[tuple[dict, int]] = []
         for s in self._sources(cfg):
             if (s.get("data_source_id") or "") != ds_id:
                 continue
-            for seed in s.get("seeds") or []:
+            for idx, seed in enumerate(s.get("seeds") or []):
                 if isinstance(seed, str) and seed.strip() == u:
-                    return s.get("name") or s.get("id") or ""
-        return ""
+                    refs.append((s, idx))
+        return refs
+
+    @staticmethod
+    def _url_ref_names(refs: list[tuple[dict, int]]) -> list[str]:
+        """`(源, 下标)` 列表 → 源名列表（去重保序），供级联结果上报/点名。"""
+        out: list[str] = []
+        for s, _ in refs:
+            name = s.get("name") or s.get("id") or ""
+            if name and name not in out:
+                out.append(name)
+        return out
 
     def _find_url(self, ds: dict, url_id: str) -> dict | None:
         for u in ds.get("urls") or []:
@@ -561,8 +588,14 @@ class DataSourceStore(TenantConfigStoreMixin):
             session.close()
 
     @_config_locked
-    def update_url(self, tenant_id: str, ds_id: str, url_id: str, patch: dict) -> dict | None:
-        """更新入口链接。URL 变更：DS 内去重 + 旧 url 被采集源引用 → ValueError。"""
+    def update_url(self, tenant_id: str, ds_id: str, url_id: str,
+                   patch: dict) -> tuple[dict, list[str]] | None:
+        """更新入口链接。
+
+        返回 `(入口链接 dict, 被级联改写的采集源名列表)`；数据源/入口链接不存在返回 None。
+        URL 变更：先 DS 内去重、再校验新 URL 落在站点授权域名内，最后**级联改写**引用源的对应种子
+        （不再「被引用即拒绝」——站点更新实时同步到采集源，不受是否已关联的限制）。
+        """
         session = get_meta_session()
         try:
             row = session.query(TenantModel).filter(
@@ -578,15 +611,29 @@ class DataSourceStore(TenantConfigStoreMixin):
             url_item = self._find_url(target, url_id)
             if url_item is None:
                 return None
+            cascaded: list[str] = []
             new_url = (patch.get("url") or "").strip()
             if "url" in patch and new_url and new_url != (url_item.get("url") or "").strip():
-                referenced = self._url_referenced(cfg, ds_id, url_item.get("url") or "")
-                if referenced:
-                    raise ValueError(f"该入口链接已被采集源引用（{referenced}），请先解除引用")
                 existing = [u.get("url", "").strip() for u in (target.get("urls") or [])
                             if u.get("id") != url_id]
                 if new_url in existing:
                     raise ValueError(f"入口链接已存在：{new_url}")
+                refs = self._url_refs(cfg, ds_id, url_item.get("url") or "")
+                if refs:
+                    # 归属源的运行时 allowed_domains 被 site_authorized_domains(站点) 强制
+                    # （routes._resolve_data_source_link / access.effective_source owned 分支）；
+                    # 改写到域外的种子会被运行时域名闸**静默拦掉**，故此处显式拒绝、点名新主机。
+                    scope = site_authorized_domains(target)
+                    if not host_in_allowed(extract_host(new_url), scope):
+                        joined = "、".join(scope) or (target.get("domain") or "")
+                        names = "、".join(self._url_ref_names(refs))
+                        raise ValueError(
+                            f"新 URL 不在站点授权域名内（{joined}），改写后采集源「{names}」的该种子"
+                            f"将被运行时域名闸拦截：{new_url}")
+                    for src, idx in refs:
+                        src["seeds"][idx] = new_url
+                        src["updated_at"] = _now_iso()
+                    cascaded = self._url_ref_names(refs)
             for k in _URL_EDITABLE_KEYS:
                 if k in patch and patch[k] is not None:
                     if k == "url":
@@ -614,8 +661,12 @@ class DataSourceStore(TenantConfigStoreMixin):
             target["updated_at"] = _now_iso()
             cfg[_CONFIG_KEY] = items
             self._save_config(session, row, cfg)
-            logger.info(f"入口链接已更新: tenant={tenant_id}, ds={ds_id}, url_id={url_id}")
-            return dict(url_item)
+            if cascaded:
+                logger.info(f"入口链接已更新并级联改写采集源种子: tenant={tenant_id}, ds={ds_id}, "
+                            f"url_id={url_id}, sources={cascaded}")
+            else:
+                logger.info(f"入口链接已更新: tenant={tenant_id}, ds={ds_id}, url_id={url_id}")
+            return dict(url_item), cascaded
         except Exception:
             session.rollback()
             raise
@@ -623,32 +674,53 @@ class DataSourceStore(TenantConfigStoreMixin):
             session.close()
 
     @_config_locked
-    def remove_url(self, tenant_id: str, ds_id: str, url_id: str) -> bool:
-        """删除入口链接。URL 被采集源引用 → ValueError（防种子悬空）。"""
+    def remove_url(self, tenant_id: str, ds_id: str, url_id: str) -> tuple[bool, list[str]]:
+        """删除入口链接。
+
+        返回 `(是否删除, 被级联摘除种子的采集源名列表)`；数据源/入口链接不存在返回 `(False, [])`。
+        被采集源引用时**从引用源的 seeds 中摘除**该 URL（不再「被引用即拒绝」）；
+        若摘除会让某个源变成零种子 → ValueError 点名该源（`_validate_source` 硬要求 ≥1 个种子，
+        摘空后该源既跑不了也存不回去）。
+        """
         session = get_meta_session()
         try:
             row = session.query(TenantModel).filter(
                 TenantModel.tenant_id == tenant_id,
             ).first()
             if row is None:
-                return False
+                return False, []
             cfg = self._get_config(session, tenant_id)
             items = self._items_ref(cfg)
             target = self._find(items, ds_id)
             if target is None:
-                return False
+                return False, []
             url_item = self._find_url(target, url_id)
             if url_item is None:
-                return False
-            referenced = self._url_referenced(cfg, ds_id, url_item.get("url") or "")
-            if referenced:
-                raise ValueError(f"该入口链接已被采集源引用（{referenced}），请先解除引用")
+                return False, []
+            refs = self._url_refs(cfg, ds_id, url_item.get("url") or "")
+            empties = sorted({(s.get("name") or s.get("id") or "")
+                              for s, _ in refs
+                              if len([x for x in (s.get("seeds") or [])
+                                      if isinstance(x, str) and x.strip()]) <= 1} - {""})
+            if empties:
+                raise ValueError(
+                    f"删除后采集源「{'、'.join(empties)}」将没有任何种子 URL，"
+                    f"请先为该源补充种子或解除归属：{url_item.get('url') or ''}")
+            # 下标降序删除：升序会因前序元素出列而串位
+            for src, idx in sorted(refs, key=lambda t: -t[1]):
+                del src["seeds"][idx]
+                src["updated_at"] = _now_iso()
+            cascaded = self._url_ref_names(refs)
             target["urls"] = [u for u in (target.get("urls") or []) if u.get("id") != url_id]
             target["updated_at"] = _now_iso()
             cfg[_CONFIG_KEY] = items
             self._save_config(session, row, cfg)
-            logger.info(f"入口链接已删除: tenant={tenant_id}, ds={ds_id}, url_id={url_id}")
-            return True
+            if cascaded:
+                logger.info(f"入口链接已删除并级联摘除采集源种子: tenant={tenant_id}, ds={ds_id}, "
+                            f"url_id={url_id}, sources={cascaded}")
+            else:
+                logger.info(f"入口链接已删除: tenant={tenant_id}, ds={ds_id}, url_id={url_id}")
+            return True, cascaded
         except Exception:
             session.rollback()
             raise

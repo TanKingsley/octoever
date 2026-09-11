@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import ssl
 
 from .parser import decode_html
 from .security import BlacklistBlocked, extract_host, is_blacklisted_host
@@ -20,6 +21,38 @@ from .ua import DEFAULT_UA  # 默认 UA 唯一事实源（真实浏览器 UA）
 logger = logging.getLogger(__name__)
 
 _UA_DEFAULT = DEFAULT_UA  # 真实请求头兜底 = 真实浏览器 UA（源 UA 空时；ua.py 唯一事实源）
+
+# ── 老式 TLS 服务端兼容（legacy_tls）─────────────────────────────────────────
+# 老 IIS/Windows 服务端不支持 RFC 5746 安全重协商；OpenSSL 3.0 起把
+# SSL_OP_LEGACY_SERVER_CONNECT 移出默认选项集 → 首次握手直接被拒，报
+# `SSLError: [SSL: UNSAFE_LEGACY_RENEGOTIATION_DISABLED]`（用户 2026-09-11 报的江西省厅即此）。
+# 置回该位即可放行 —— **只放宽「首次握手」**：证书链与 hostname 校验全程不变（≠ verify=False）。
+# 只需 0x4，**不要**升级到 ALLOW_UNSAFE_LEGACY_RENEGOTIATION(0x40000)（那是允许真的重协商，面更大）。
+# Python 3.12 才有 ssl.OP_LEGACY_SERVER_CONNECT 这个名字，本仓 3.11 走字面量。
+_OP_LEGACY_SERVER_CONNECT = getattr(ssl, "OP_LEGACY_SERVER_CONNECT", 0x4)
+# 失败特征串唯一事实源：detect / 试抓诊断 / 正式 run 失败原因三处共用（勿各写一份字面量）
+LEGACY_TLS_ERR = "UNSAFE_LEGACY_RENEGOTIATION_DISABLED"
+
+
+def _legacy_tls_context() -> ssl.SSLContext:
+    """放行老式重协商的 SSL 上下文（其余一切照 create_default_context：证书链 + hostname 照验）。"""
+    ctx = ssl.create_default_context()
+    ctx.options |= _OP_LEGACY_SERVER_CONNECT
+    return ctx
+
+
+def legacy_tls_hint(text: str) -> str:
+    """命中「老式 TLS 重协商被拒」→ 返回人话指引；不是这个错则返回空串。
+
+    纯函数（无 IO），供 `/detect` 兜底文案、试抓 0 命中诊断、正式 run 失败原因共用 ——
+    用户看到的是 `ConnectError: [SSL: UNSAFE_LEGACY_RENEGOTIATION_DISABLED]` 这行完全不可读的
+    文本，得有人告诉他「该开哪个开关」。
+    """
+    if not text or LEGACY_TLS_ERR not in str(text):
+        return ""
+    return ("该站是老式 TLS 服务端（不支持 RFC 5746 安全重协商），当前 OpenSSL 已拒绝握手。"
+            "开启『兼容旧版 TLS 重协商』即可采集：已关联站点的源在站点档案「访问配置」，"
+            "独立源在采集源表单的传输配置。（仅放宽首次握手，证书与域名校验不变）")
 
 
 def _exc_tail(exc: Exception, limit: int = 200) -> str:
@@ -59,13 +92,15 @@ class CrawlFetcher:
       保证代理池轮换时会话不丢）。
     - `login`：自动表单登录 `{url, form}`——首次 fetch 前 POST，把 Set-Cookie 拼进 Cookie 头。
     - `render`：可选 JS 渲染后端（"playwright"），懒加载；未安装 playwright 自动降级 httpx。
+    - `legacy_tls`：兼容老式 TLS 服务端（不支持 RFC 5746 重协商，见模块顶注释）。**默认关**，
+      只换 httpx 的 SSL 上下文，**不是** verify=False（证书链与 hostname 照验）。
     """
 
     def __init__(self, *, user_agent: str = _UA_DEFAULT, timeout: float = 15.0,
                  retries: int = 2, proxy: str = "", headers: dict | None = None,
                  proxies: list[str] | None = None, cookies: dict | None = None,
                  login: dict | None = None, render: str = "", render_wait: float = 0.0,
-                 blacklist: list[str] | None = None):
+                 blacklist: list[str] | None = None, legacy_tls: bool = False):
         import httpx
         hdrs = dict(headers or {})
         # 静态 Cookie → 单独存 Cookie 头，避免与 httpx jar 语义纠缠（跨代理可共享）
@@ -80,17 +115,21 @@ class CrawlFetcher:
             proxies = list(proxies or []) + [proxy]
         self._proxies = [p for p in (proxies or []) if isinstance(p, str) and p.strip()]
         base = {"User-Agent": user_agent, "Accept-Language": "zh-CN,zh;q=0.9", **hdrs}
+        # legacy_tls 关（默认）→ **不传 verify**，与历史行为逐字节一致（httpx 默认上下文）；
+        # 开 → 只换 SSL 上下文，证书校验照常（见 _legacy_tls_context）。
+        self._legacy_tls = bool(legacy_tls)
+        tls_kw = self._tls_kw = {"verify": _legacy_tls_context()} if self._legacy_tls else {}
         if self._proxies:
             self._clients = [
                 httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(timeout),
                                   headers=base, proxy=p,
-                                  event_hooks={"response": [self._hook_response]})
+                                  event_hooks={"response": [self._hook_response]}, **tls_kw)
                 for p in self._proxies
             ]
         else:
             self._clients = [
                 httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(timeout), headers=base,
-                                  event_hooks={"response": [self._hook_response]})
+                                  event_hooks={"response": [self._hook_response]}, **tls_kw)
             ]
         self._cursor = 0
         self._retries = max(0, int(retries))
@@ -195,6 +234,7 @@ class CrawlFetcher:
                 follow_redirects=True, timeout=self._timeout,
                 headers={"User-Agent": self._ua or _UA_DEFAULT,
                          "Accept-Language": "zh-CN,zh;q=0.9"},
+                **self._tls_kw,  # 登录 POST 打的是同一台主机，必须同一套 TLS 口径
             ) as c:
                 resp = await c.post(url, data=form)
             if resp.status_code >= 400:

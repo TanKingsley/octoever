@@ -36,6 +36,8 @@
               title="清反爬暂停、冷却期立即解除" @click="resume"><span v-if="busyResume" class="spinner"></span><span v-else v-html="app.icons.play"></span> 恢复采集</button>
       <button v-if="canRun" class="btn btn-primary btn-sm" :disabled="busyRun" @click="runNow"><span v-if="busyRun" class="spinner"></span><span v-else v-html="app.icons.play"></span> 立即抓取</button>
     </div>
+    <!-- 「恢复采集」失败就地落位（按钮在运行状态卡内，卡片是 flex 行，故红条挂在卡外下方） -->
+    <InlineErr :msg="headErr.err" @close="headErr.clear" />
 
     <!-- 配置回显 -->
     <div class="detail-grid">
@@ -56,7 +58,7 @@
         <!-- 已归属源：传输键在源级被剥离（源级 fetch 里根本没有），下面几行读的是站点档回显值 -->
         <div v-if="siteDriven" class="field-note" style="font-size:11.5px;color:var(--c-hint);margin:-4px 0 9px">
           <span v-html="app.icons.lock" style="opacity:.7;margin-right:4px;vertical-align:-2px"></span>
-          限速/超时/重试/代理/渲染随所属站点档案，此处只读——改动请到站点档案「访问风控」；Cookies / 登录等会话凭据仍属本源。
+          限速/超时/重试/代理/渲染/TLS 兼容随所属站点档案，此处只读——改动请到站点档案「访问风控」；Cookies / 登录等会话凭据仍属本源。
         </div>
         <div class="kv"><span class="kv-k">限速</span><span class="kv-v">{{ tpRate }}</span></div>
         <div class="kv"><span class="kv-k">超时</span><span class="kv-v">{{ tpTimeout }}</span></div>
@@ -64,15 +66,57 @@
         <div class="kv"><span class="kv-k">代理池</span><span class="kv-v">{{ siteDriven ? '随站点（凭据不回显）' : (arr(fetch.proxies) || '—') }}</span></div>
         <div class="kv"><span class="kv-k">静态代理</span><span class="kv-v mono">{{ siteDriven ? '随站点（凭据不回显）' : (fetch.proxy || '—') }}</span></div>
         <div class="kv"><span class="kv-k">JS 渲染</span><span class="kv-v">{{ tpRender }}</span></div>
+        <div class="kv"><span class="kv-k">兼容旧版 TLS</span><span class="kv-v">{{ tpLegacyTls }}</span></div>
         <div class="kv"><span class="kv-k">Cookie 注入</span><span class="kv-v">{{ cookieKeys }}</span></div>
         <div class="kv"><span class="kv-k">表单登录</span><span class="kv-v">{{ loginInfo }}</span></div>
       </div>
 
+      <!-- 解析：显示**运行时实际生效**的值（v0.55）。归属源生效值来自站点台账、装配源来自
+           parse_rules，源级 parse 只是快照 —— 直读 srcParse 会显示「不是真正跑的」选择器。
+           只读页，改动入口仍在源表单/站点档案；与上方「抓取与反爬」的站点回显同一范式。 -->
       <div class="card detail-sec">
         <div class="ds-title">解析</div>
-        <div class="kv"><span class="kv-k">列表选择器</span><span class="kv-v mono">{{ srcParse.selector || '—' }}</span></div>
-        <div class="kv"><span class="kv-k">内容选择器</span><span class="kv-v mono">{{ srcParse.content_selector || '—' }}</span></div>
-        <div class="kv"><span class="kv-k">翻页规则</span><span class="kv-v mono">{{ srcParse.pagination || '—' }}</span></div>
+
+        <div v-if="rtParse.mode === 'site'" class="field-note" style="font-size:11.5px;color:var(--c-hint);margin:-4px 0 9px">
+          <span v-html="app.icons.lock" style="opacity:.7;margin-right:4px;vertical-align:-2px"></span>
+          <template v-if="rtFromSite || rtRules.length">本卡显示<strong>运行时实际生效</strong>的解析，随所属站点档案「{{ rtParse.site }}」，此处只读——改动请到站点档案「解析默认 / 入口链接独立解析」。</template>
+          <template v-else>所属站点「{{ rtParse.site }}」未声明解析默认，本卡全部按<strong>源级配置</strong>生效。</template>
+        </div>
+        <div v-else-if="rtParse.mode === 'ledger'" class="field-note" style="font-size:11.5px;color:var(--c-hint);margin:-4px 0 9px">
+          <span v-html="app.icons.link" style="opacity:.7;margin-right:4px;vertical-align:-2px"></span>
+          装配源：解析按<strong>种子域名</strong>逐站取站点档案的解析默认（站点改了即时同步）；未列出的键按源级配置。
+        </div>
+        <div v-else-if="rtDangling" class="field-note" style="font-size:11.5px;color:var(--c-hint);margin:-4px 0 9px">
+          <span v-html="app.icons.alert" style="opacity:.7;margin-right:4px;vertical-align:-2px"></span>
+          所属站点已不存在（悬链），按无归属运行，本卡为源级配置。
+        </div>
+
+        <!-- 规则块（引擎口径 = base ∪ rule.parse，故只列规则声明的键）：
+             装配源 = 按域名分组的站点解析默认；归属源 = 按入口链接的独立解析（v0.58） -->
+        <template v-if="rtRules.length">
+          <div v-for="(g, i) in rtRules" :key="i" class="rt-rule">
+            <div class="rt-rule-head">
+              <span v-html="app.icons.link" style="opacity:.65"></span>{{ rtRuleHead(g) }}
+            </div>
+            <div v-if="!g.rows.length" class="rt-empty">该{{ g.kind === 'url' ? '入口链接' : '站' }}在站点档案里未配置解析键。</div>
+            <div v-for="r in g.rows" :key="r.key" class="kv">
+              <span class="kv-k">{{ r.label }}</span><span class="kv-v mono">{{ r.display }}</span>
+            </div>
+          </div>
+        </template>
+        <div v-else-if="rtParse.mode === 'ledger'" class="rt-empty">未命中任何站点规则，当前全部按源级配置生效。</div>
+
+        <!-- 归属源 / 手配源：生效值逐行 + 出处；被站点覆盖的键标出源级那个值不生效 -->
+        <template v-if="rtParse.mode !== 'ledger'">
+          <div v-if="!rtRows.length" class="rt-empty">该源未声明任何解析配置（走引擎默认解析）。</div>
+          <div v-for="r in rtRows" :key="r.key" class="kv rt-row">
+            <span class="kv-k">{{ r.label }}</span>
+            <span class="kv-v mono">
+              {{ r.display || '—' }}<span v-if="r.from" class="rt-from">{{ r.from }}</span>
+              <span v-if="r.overridden" class="rt-bad">源级此处填的「{{ r.mine || '（空）' }}」运行时<strong>不生效</strong></span>
+            </span>
+          </div>
+        </template>
       </div>
 
       <div class="card detail-sec">
@@ -117,6 +161,7 @@
                     @click="resetSeenNow"><span v-if="busySeen" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 重置基线</button>
           </span>
         </div>
+        <InlineErr :msg="incrErr.err" @close="incrErr.clear" />
       </div>
 
       <div class="card detail-sec">
@@ -154,7 +199,7 @@
         <h3>版本快照 <span class="count">{{ versions.length }}</span></h3>
         <span class="hint">入库快照，可查看数据 / 源配置 / 恢复（超管）/ 删除（超管）。{{ ttlHint }}</span>
         <div class="spacer"></div>
-        <button class="btn btn-ghost btn-sm" :disabled="busyVersions" @click="loadVersions"><span v-if="busyVersions" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 刷新</button>
+        <button class="btn btn-ghost btn-sm" :disabled="busyVersions" @click="loadVersions"><span v-if="busyVersions" class="spinner"></span><span v-else v-html="app.icons.reload"></span> 刷新</button>
       </div>
       <div class="card">
         <div class="table-wrap">
@@ -186,6 +231,8 @@
             </tbody>
           </table>
         </div>
+        <!-- 版本「恢复」失败就地落位（文案自带 #版本号，行内表格无槽位，挂卡底即可定位） -->
+        <InlineErr :msg="verErr.err" @close="verErr.clear" />
       </div>
     </section>
 
@@ -195,7 +242,7 @@
         <h3>任务历史 <span class="count">{{ sourceRuns.length }}</span></h3>
         <span class="hint">该源每次执行 = 手动任务 ∪ 持续任务各定时轮次（持续任务不逐轮新起 crawl_runs 行，此处按轮次展开）</span>
         <div class="spacer"></div>
-        <button class="btn btn-ghost btn-sm" :disabled="busyRuns" @click="loadRuns"><span v-if="busyRuns" class="spinner"></span><span v-else v-html="app.icons.refresh"></span> 刷新</button>
+        <button class="btn btn-ghost btn-sm" :disabled="busyRuns" @click="loadRuns"><span v-if="busyRuns" class="spinner"></span><span v-else v-html="app.icons.reload"></span> 刷新</button>
         <button class="btn btn-ghost btn-sm" @click="goTasks" title="在任务历史页查看该源全部记录（可筛选/重试）">
           在任务历史查看全部 <span v-html="app.icons.link" style="opacity:.6"></span>
         </button>
@@ -281,6 +328,9 @@
             </tbody>
           </table>
         </div>
+        <!-- 任务行「终止/暂停/继续/导出」失败就地落位（行内表格无槽位，且这些动作一次只跑一个，
+             单槽位不串行；文案自带动作名，足以定位是哪一下没成） -->
+        <InlineErr :msg="runErr.err" @close="runErr.clear" />
       </div>
     </section>
   </div>
@@ -315,8 +365,12 @@ import { useUiStore } from '../stores/ui.js'
 import { useConfirmStore } from '../stores/confirm.js'
 import { statusPill } from '../utils/style.js'
 import { useArmConfirm } from '../utils/arm.js'
+import { useActionError } from '../utils/actionError.js'
+import { saveBlob } from '../utils/download.js'
 import TaskDeliverModal from '../components/TaskDeliverModal.vue'
+import InlineErr from '../components/InlineErr.vue'
 import { go } from '../router.js'
+import { runtimeParseRows, runtimeRuleRows } from '../utils/parseProfile.js'
 
 const props = defineProps({ id: { type: String, required: true } })
 defineEmits(['edit', 'snapshot', 'config'])
@@ -339,22 +393,41 @@ const pausing = reactive(new Set())   // 已受理暂停的 run_id（后端"paus
 const stopping = reactive(new Set())  // 已受理终止的 run_id（同理：页边界才收手）
 const busyCsv = reactive(new Set())
 const busyRetry = reactive(new Set())
+
+/* 动作失败就地落位（v0.56）：本页 7 处动作失败原先一律弹全局 toast，提示飘在屏幕右下角、
+   说明不了是哪张卡失败的。这里按**卡片**给四个槽位 —— 详情页卡片本身就是天然容器：
+   head=运行状态卡（恢复采集）· incr=增量基线 · ver=版本快照 · run=任务历史。 */
+const headErr = useActionError()
+const incrErr = useActionError()
+const verErr = useActionError()
+const runErr = useActionError()
+
 async function runNow() {
   busyRun.value = true
   try { await store.runSource(src.value.id) } finally { busyRun.value = false }
-  loadSeen()  // 跑完基线可能已累积，刷新「已见 N 条」
+  loadDetail()  // 跑完基线可能已累积，刷新「已见 N 条」
 }
 
-/* 增量基线规模（v0.34）：seen_count 仅单源 GET 返回，页面按需拉一次（读失败置 null，不挡页面） */
+/* 单源详情回显（一次 GET 取两样，读失败一律置 null，不挡页面）：
+   - `seen_count`（v0.34）增量基线规模，只对持续增量源有意义（非增量置 null）；
+   - `runtime_parse`（v0.55）**运行时实际生效**的解析 + 逐键出处 —— 与增量无关，**所有源都要**：
+     归属源生效值来自站点台账、装配源来自 parse_rules，源级 parse 只是快照，不拉就会显示
+     「不是真正跑的」选择器（与上方传输键同一类「源级已剥离/已被接管」问题）。
+   注意本函数读 incrOn（在所有源类型都要拉 runtime_parse 的前提下不再提前 return）——
+   `incrOn` 是 const 声明在下方，故本函数**只能在 incrOn 初始化之后**被调用（watch 注册在其后）。 */
 const seenInfo = ref(null)
 const busySeen = ref(false)
-async function loadSeen() {
-  if (!incrOn.value) { seenInfo.value = null; return }
+const runtimeParse = ref(null)
+async function loadDetail() {
   try {
     const r = await app.api('/api/v1/crawl/sources/' + props.id, { _silent: true })
     const j = await r.json()
-    seenInfo.value = { seen_count: Number(j.seen_count) || 0 }
-  } catch { seenInfo.value = null }
+    runtimeParse.value = (j && j.runtime_parse) || null
+    seenInfo.value = incrOn.value ? { seen_count: Number(j.seen_count) || 0 } : null
+  } catch {
+    runtimeParse.value = null
+    seenInfo.value = null
+  }
 }
 async function resetSeenNow() {
   const n = seenInfo.value ? seenInfo.value.seen_count : 0
@@ -367,7 +440,7 @@ async function resetSeenNow() {
   try {
     await store.resetSeen(props.id)
     seenInfo.value = { seen_count: 0 }
-  } catch (e) { app.t(e.message, 'error') }
+  } catch (e) { incrErr.set(e, '重置增量基线失败') }
   finally { busySeen.value = false }
 }
 /* 快照 TTL 提示（超期自动清理；0=永久保留） */
@@ -400,11 +473,31 @@ const tpRetry = computed(() => {
   return v == null || v === '' ? '—' : `${v} 次`
 })
 const tpRender = computed(() => (siteDriven.value ? sa.value.render : fetch.value.render) || '关')
+/* 老式 TLS 兼容：归属源该键随站点档（源级已被服务端剥离），独立源读源级 fetch */
+const tpLegacyTls = computed(() => ((siteDriven.value ? sa.value.legacy_tls : fetch.value.legacy_tls) ? '开启' : '关闭'))
 const ds = computed(() => (src.value && src.value.drift_state) || {})
 const output = computed(() => (src.value && src.value.output) || {})
 /* 旧源缺嵌套键兜底（store.list 不做读侧规范化，draft 期之前的存量源可能无 parse/schedule/drift）：
    与右侧 SourceDetailPanel 同款 `|| {}` 守卫，杜绝整页空白 */
 const srcParse = computed(() => (src.value && src.value.parse) || {})
+
+/* 解析卡（v0.55）：显示 runtime_parse（后端 effective_source 的产物），而非 srcParse 快照。
+   未拉到（接口失败/加载中）→ 退化成「全按源级」展示，与改动前一致，不空白。
+   `rtFromSite` = 台账真的声明了键（此时才说「随站点档案」；站点没配解析时 from 为空是合法常态，
+   不能说成「被站点接管」，也不该上告警色）。`rtDangling` = 有归属 id 却拿不到 site_access
+   （后端仅对在册站点回显该块），即悬链源。 */
+const rtParse = computed(() => (runtimeParse.value && typeof runtimeParse.value === 'object')
+  ? runtimeParse.value : { mode: 'source' })
+const rtRows = computed(() => runtimeParseRows(runtimeParse.value, srcParse.value))
+const rtRules = computed(() => runtimeRuleRows(runtimeParse.value))
+/* 规则块分组头：入口链接级（v0.58）写明「仅此链接及其详情页」，站点级写明「按域名生效」——
+   两者覆盖面不同，混用一句会让人以为站点默认也能精确到链接。 */
+function rtRuleHead(g) {
+  if (g.kind === 'url') return `入口链接独立解析 · ${g.urls.join(' · ')}`
+  return `${g.domains.join(' · ')}（按域名生效）`
+}
+const rtFromSite = computed(() => Object.keys(rtParse.value.from || {}).length > 0)
+const rtDangling = computed(() => !!src.value && !!src.value.data_source_id && !siteDriven.value)
 const srcSched = computed(() => (src.value && src.value.schedule) || {})
 const srcDrift = computed(() => (src.value && src.value.drift) || {})
 
@@ -414,7 +507,10 @@ const incrOn = computed(() => !!src.value && src.value.incremental === true
 /* 增量基线联动：incrOn 翻真才拉「已见 N 条」，翻假置空。
    watch 必须放在 incrOn 声明之后——Vue 非 immediate watch 也会在创建时同步跑一次 getter 播种 oldValue
    （reactivity doWatch：cb 非 immediate → oldValue = effect.run()），放在前面会在 const incrOn 初始化前访问 → TDZ ReferenceError（曾致整页空白） */
-watch(() => incrOn.value, on => { if (on) loadSeen(); else seenInfo.value = null }, { immediate: true })
+watch(() => incrOn.value, on => { if (on) loadDetail(); else seenInfo.value = null }, { immediate: true })
+/* 生效解析回显：与增量无关，按源 id 拉一次（放在 incrOn 声明之后 —— loadDetail 读它，否则 TDZ）。
+   与上方 incrOn watch 的 initial run 会各触发一次，但非增量时前者不发起请求，实际仍是一次 GET。 */
+watch(() => props.id, loadDetail, { immediate: true })
 /* 产出去向回显：存量源无 mode → legacy db；none/file 源显式标出（详情/空表快照徽标共用） */
 const outMode = computed(() => {
   const m = (output.value.mode || '').toString().trim().toLowerCase()
@@ -437,7 +533,7 @@ async function resume() {
   try {
     await store.resumeSource(src.value.id)
   } catch (e) {
-    app.t(e.message, 'error')
+    headErr.set(e, '恢复采集失败')
   } finally {
     busyResume.value = false
   }
@@ -485,7 +581,7 @@ async function restore(v) {
   try {
     await store.restoreVersion(v.id)
   } catch (e) {
-    app.t(e.message, 'error')
+    verErr.set(e, `恢复版本 #${v.id} 失败`)
   } finally {
     busyRestore.delete(v.id)
   }
@@ -608,7 +704,7 @@ async function stopTask(r) {
     stopping.add(runId)
     await store.loadRuns()
   } catch (e) {
-    app.t(e.message || '终止失败', 'error')
+    runErr.set(e, '终止失败')
   } finally {
     busyStop.delete(r.id)
   }
@@ -626,7 +722,7 @@ async function pauseTask(r) {
     pausing.add(runId)
     await store.loadRuns()
   } catch (e) {
-    app.t(e.message || '暂停失败', 'error')
+    runErr.set(e, '暂停失败')
   } finally {
     busyStop.delete(r.id)
   }
@@ -646,32 +742,26 @@ watch(() => store.runs, rows => {
 async function resumeTask(r) {
   busyRetry.add(r.id)
   try {
+    /* 「继续」= 对源重发起一次采集，与「立即抓取」同一动作，失败提示归 store.runSource 统一所有
+       （它**自吞异常**并弹全局提示，故这里没有 catch 可落位；改成 runSourceMuted 会连 loadAll 的
+       刷新一起丢掉，得不偿失）。三处「继续」入口同此口径。 */
     await store.runSource(src.value.id)
     await store.loadRuns()
-  } catch (e) {
-    app.t(e.message || '继续失败', 'error')
   } finally {
     busyRetry.delete(r.id)
   }
 }
 
-/* 导出结果 CSV（Bearer 鉴权，fetch → blob → 触发下载）。账本轮导出 → 连续父行整份累积。 */
+/* 导出任务结果（fetch → blob → 触发下载）。账本轮导出 → 连续父行整份累积。
+   正文超长时后端自动改出 zip（表 + content/*.txt），文件名随服务端走，故由 saveBlob 定名。 */
 async function downloadCsv(r) {
   const runId = taskIdOf(r)
   busyCsv.add(r.id)
   try {
     const res = await app.api('/api/v1/crawl/tasks/' + runId + '/export', { _silent: true })
-    const blob = await res.blob()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'task_' + runId + '_' + (r.target_table || 'results') + '.csv'
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(url)
+    await saveBlob(res, 'task_' + runId + '_' + (r.target_table || 'results') + '.csv')
   } catch (e) {
-    app.t(e.message || '导出失败', 'error')
+    runErr.set(e, '导出失败')
   } finally {
     busyCsv.delete(r.id)
   }

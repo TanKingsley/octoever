@@ -17,7 +17,8 @@ from octoever.config import settings
 from octoever.crawl.access import (DEFAULT_ACCESS, aggregate_access, assert_site_not_paused,
                                    default_access, default_health, effective_source,
                                    lazy_clear_expired_site_health, resume_site,
-                                   site_health_paused, site_transport_display)
+                                   runtime_parse_display, site_health_paused,
+                                   site_transport_display)
 from octoever.crawl.anticrawl import AntiCrawlBlocked, SourcePaused, is_source_paused
 from octoever.crawl.data_source_store import get_data_source_store
 from octoever.crawl.security import site_authorized_domains
@@ -74,7 +75,7 @@ class TestPureAccess:
     def test_default_access_shape(self):
         ac = default_access()
         assert set(ac) == {"rate_per_min", "timeout", "retry", "proxy", "proxies",
-                           "render", "user_agent", "health", "updated_at", "updated_by"}
+                           "render", "legacy_tls", "user_agent", "health", "updated_at", "updated_by"}
         assert ac["rate_per_min"] == 120 and ac["timeout"] == 15 and ac["retry"] == 2
         assert ac["proxy"] == "" and ac["proxies"] == [] and ac["render"] == ""
         assert ac["user_agent"] == DEFAULT_UA
@@ -410,7 +411,8 @@ class TestSourceStoreStrip:
         """已归属源剥离后快照/版本仍会话-only：_CONFIG_KEYS 白名单不含新键（零漂移）。"""
         from octoever.crawl.versioning import _CONFIG_KEYS
         assert len(_CONFIG_KEYS) == 16
-        assert _TRANSPORT_KEYS == ("rate_per_min", "timeout", "retry", "proxy", "proxies", "render")
+        assert _TRANSPORT_KEYS == ("rate_per_min", "timeout", "retry", "proxy", "proxies",
+                                   "render", "legacy_tls")
 
 
 # ───────────────────────── 路由层：RBAC + 脱敏 + 暂停注解 ─────────────────────────
@@ -712,6 +714,11 @@ class TestEffectiveSourceParseDefault:
         assert ep["include_content"] is False
         assert ep["max_pages"] == 30
 
+    def test_unlinked_ledger_note_absent_for_plain_source(self):
+        """v0.54：手配源（无标记）也不产出 `_parse_from`（出处由源级自己说了算，无需痕迹）。"""
+        _new_ds(parse_default={"content_selector": ".detail"})
+        assert "_parse_from" not in effective_source(_cs(), STORE)
+
     def test_site_fields_fill_only_source_own_wins(self):
         """fields 例外（v0.49.1→v0.50）：台账 fields 仅源级为空时补入；源级自写 → 台账不整表覆盖。"""
         ds = _new_ds(parse_default={"fields": [{"name": "date", "selector": ".date", "type": "text"}]})
@@ -721,12 +728,21 @@ class TestEffectiveSourceParseDefault:
         assert [f["name"] for f in effective_source(src_empty, STORE)["parse"]["fields"]] == ["date"]
 
 
-class TestEffectiveSourceUrlOverride:
-    """v0.49.1（A 序定稿）：urls[].parse_override → 已归属源 seed 精确命中该 url 时，在站点 parse_default
-    之上逐键覆盖，为最高位；未声明键落站点默认→源级。歧义（>1 种不同 override）WARN 回退站点默认。"""
+def _url_rules(eff):
+    """从 effective_source 产物里取 URL 规则（入口链接独立解析）。"""
+    return [r for r in (eff.get("parse_rules") or []) if r.get("urls")]
 
-    def test_seed_match_override_top_site_fills_gaps_source_keeps_unclaimed(self):
-        """A 序：override > 站点默认 > 源级。源级只在两台账层都没声明某键时保留自己值。"""
+
+class TestEffectiveSourceUrlOverride:
+    """v0.58（per-link 真分流）：urls[].parse_override → **URL 规则** `{urls:[seed], parse, origin}`，
+    只作用于**那一条种子及其同站详情页**（引擎按 URL 精确命中），**不再摊平进 `parse`**。
+
+    改前（≤v0.57）override 被摊平进整个源的 `parse`：一条 JSON 栏目的 override 会套到同源其余 HTML
+    种子上（湖北 gat.hubei.gov.cn 事故），且多 seed 不同 override 时歧义回退、双双失效。
+    站点 `parse_default` 仍摊平进 `parse`（它是本站全部种子的兜底）。"""
+
+    def test_seed_match_override_becomes_url_rule_site_fills_base(self):
+        """override → URL 规则（最高位）；站点默认仍进 base；两者都没声明的键源级保留。"""
         ds = _new_ds(parse_default={"content_selector": ".detail", "pagination": "?p={n}"})
         store = get_data_source_store()
         store.add_url(STORE, ds["id"], {"url": "https://example.com/items",
@@ -736,21 +752,51 @@ class TestEffectiveSourceUrlOverride:
                          "title_selector": "h1.src"})
         eff = effective_source(src, STORE)
         ep = eff["parse"]
-        assert ep["content_selector"] == ".topic"   # override（最高）取代站点默认同键
-        assert ep["pagination"] == "?p={n}"          # override 未声明的键落站点默认（盖源空）
-        assert ep["selector"] == "li.item a"          # override/站点都没声明 → 源级显式保留
-        assert ep["title_selector"] == "h1.src"       # 同上（台账未声明键源级保底）
+        assert ep["content_selector"] == ".detail"   # override 不再摊平进 base → 站点默认生效
+        assert ep["pagination"] == "?p={n}"           # 站点默认盖源级空
+        assert ep["selector"] == "li.item a"          # 台账两层都没声明 → 源级显式保留
+        assert ep["title_selector"] == "h1.src"       # 同上
+        # 入口链接独立解析落在 URL 规则上（trim 归一），只对该 URL 生效
+        rules = _url_rules(eff)
+        assert len(rules) == 1
+        assert rules[0]["urls"] == ["https://example.com/items"]
+        assert rules[0]["parse"] == {"content_selector": ".topic"}
+        assert rules[0]["origin"]["kind"] == "override" and rules[0]["origin"]["site"] == ds["name"]
         # 持久化源 parse 不被烘焙（仍是空 content）
         assert get_crawl_source_store().get(STORE, src["id"])["parse"]["content_selector"] == ""
 
+    def test_override_applies_only_to_that_seed_not_siblings(self):
+        """湖北事故回归：JSON 栏目的 override **不得**泄漏到同源其余（同域名）种子。"""
+        ds = _new_ds(parse_default={"selector": "ul.a li a"})
+        store = get_data_source_store()
+        store.add_url(STORE, ds["id"], {"url": "https://example.com/zcwj.json",
+                                        "parse_override": {"data_path": "data", "url_field": "URL"}})
+        src = _cs(data_source_id=ds["id"],
+                  seeds=["https://example.com/zcwj.json", "https://example.com/gg.html"],
+                  parse={"data_path": "", "url_field": ""})
+        eff = effective_source(src, STORE)
+        # base 里**没有** data_path/url_field（此前会被摊平进来 → HTML 种子被当 JSON 解析）
+        assert (eff["parse"].get("data_path") or "") == ""
+        assert (eff["parse"].get("url_field") or "") == ""
+        assert _url_rules(eff)[0]["urls"] == ["https://example.com/zcwj.json"]
+        from octoever.crawl.engine import _resolve_parse_for
+        rules = eff["parse_rules"]
+        assert _resolve_parse_for("https://example.com/zcwj.json", eff["parse"], rules)["data_path"] == "data"
+        # 兄弟种子落回站点默认 + 源级，不含 JSON 键 → 按 HTML 解析
+        sib = _resolve_parse_for("https://example.com/gg.html", eff["parse"], rules)
+        assert (sib.get("data_path") or "") == "" and sib["selector"] == "ul.a li a"
+
     def test_override_beats_source_explicit_same_key(self):
-        """A 序最高位：源级显式非空同键也压不过命中种子的入口 override。"""
+        """A 序最高位：源级显式非空同键也压不过命中种子的入口 override（规则叠在其上）。"""
         ds = _new_ds(parse_default={"content_selector": ".detail"})
         store = get_data_source_store()
         store.add_url(STORE, ds["id"], {"url": "https://example.com/items",
                                         "parse_override": {"content_selector": ".topic"}})
         src = _cs(data_source_id=ds["id"], parse={"content_selector": "article.src", "selector": ""})
-        assert effective_source(src, STORE)["parse"]["content_selector"] == ".topic"
+        eff = effective_source(src, STORE)
+        from octoever.crawl.engine import _resolve_parse_for
+        got = _resolve_parse_for("https://example.com/items", eff["parse"], eff["parse_rules"])
+        assert got["content_selector"] == ".topic"
 
     def test_site_overrides_source_explicit_on_unmatched_seed(self):
         """种子未命中 override 时，站点默认仍按键盖源级显式（A 序：站点 > 源级）。"""
@@ -776,7 +822,8 @@ class TestEffectiveSourceUrlOverride:
         src = _cs(data_source_id=ds["id"], parse={"content_selector": "", "selector": ""})
         assert effective_source(src, STORE)["parse"]["content_selector"] == ".detail"
 
-    def test_two_distinct_overrides_ambiguous_falls_back_with_warn(self, caplog):
+    def test_two_distinct_overrides_each_get_own_url_rule(self, caplog):
+        """v0.58：两条种子各带不同 override → 各发各的 URL 规则，**歧义路径消失**（不再回退站点默认）。"""
         import logging
         ds = _new_ds(parse_default={"content_selector": ".detail"})
         store = get_data_source_store()
@@ -786,29 +833,33 @@ class TestEffectiveSourceUrlOverride:
                   parse={"content_selector": ""})
         with caplog.at_level(logging.WARNING, logger="octoever.crawl.access"):
             eff = effective_source(src, STORE)
-        assert eff["parse"]["content_selector"] == ".detail"   # 歧义 → 回退站点默认
-        assert "歧义回退站点默认" in caplog.text
+        by_url = {r["urls"][0]: r["parse"]["content_selector"] for r in _url_rules(eff)}
+        assert by_url == {"https://example.com/a": ".a", "https://example.com/b": ".b"}
+        assert eff["parse"]["content_selector"] == ".detail"   # base 仍是站点默认
+        assert "歧义" not in caplog.text                        # 已无该 WARN 路径
 
-    def test_two_identical_overrides_merge_no_warn(self, caplog):
-        import logging
+    def test_two_identical_overrides_get_two_rules(self):
+        """同值 override 也各按其 URL 发规则（不合并、无歧义判据）。"""
         ds = _new_ds(parse_default={"content_selector": ".detail"})
         store = get_data_source_store()
         store.add_url(STORE, ds["id"], {"url": "https://example.com/a", "parse_override": {"content_selector": ".x"}})
         store.add_url(STORE, ds["id"], {"url": "https://example.com/b", "parse_override": {"content_selector": ".x"}})
         src = _cs(data_source_id=ds["id"], seeds=["https://example.com/a", "https://example.com/b"],
                   parse={"content_selector": ""})
-        with caplog.at_level(logging.WARNING, logger="octoever.crawl.access"):
-            eff = effective_source(src, STORE)
-        assert eff["parse"]["content_selector"] == ".x"
-        assert "歧义回退" not in caplog.text
+        assert [r["urls"][0] for r in _url_rules(effective_source(src, STORE))] == [
+            "https://example.com/a", "https://example.com/b"]
 
     def test_override_without_site_default_standalone(self):
-        ds = _new_ds()  # 无 parse_default → override 独自支撑该源解析
+        ds = _new_ds()  # 无 parse_default → override 独自支撑该源解析（规则在 base 之上叠加）
         store = get_data_source_store()
         store.add_url(STORE, ds["id"], {"url": "https://example.com/items",
                                         "parse_override": {"content_selector": ".topic"}})
         src = _cs(data_source_id=ds["id"], parse={"content_selector": "", "selector": ""})
-        assert effective_source(src, STORE)["parse"]["content_selector"] == ".topic"
+        eff = effective_source(src, STORE)
+        assert (eff["parse"].get("content_selector") or "") == ""   # base 无（无站点默认）
+        from octoever.crawl.engine import _resolve_parse_for
+        got = _resolve_parse_for("https://example.com/items", eff["parse"], eff["parse_rules"])
+        assert got["content_selector"] == ".topic"
 
     def test_idempotent_with_override(self):
         ds = _new_ds(parse_default={"content_selector": ".detail"})
@@ -818,29 +869,104 @@ class TestEffectiveSourceUrlOverride:
         src = _cs(data_source_id=ds["id"], parse={"content_selector": ""})
         once = effective_source(src, STORE)
         twice = effective_source(once, STORE)
-        assert twice["parse"]["content_selector"] == ".topic"   # 二次合并不倒退、不重复覆盖
+        # 二次合并不漂移：URL 规则仍只有一条、内容不变
+        assert _url_rules(twice)[0]["parse"]["content_selector"] == ".topic"
+        assert len(_url_rules(twice)) == 1
 
-    def test_override_behavior_keys_beat_site_default_and_source(self):
-        """v0.50：override 声明 include_content/max_pages → 站点默认与源级同键都让位（override 为最高位）。"""
+    def test_override_behavior_keys_ride_url_rule_not_base(self):
+        """v0.58 行为键随 override：进 URL 规则（URL 规则**不剥** _RUNTIME_ONLY_PARSE_KEYS），不进 base。"""
         ds = _new_ds(parse_default={"include_content": True, "max_pages": 5})
         store = get_data_source_store()
         store.add_url(STORE, ds["id"], {"url": "https://example.com/items",
                                         "parse_override": {"include_content": False, "max_pages": 3}})
         src = _cs(data_source_id=ds["id"], parse={"include_content": True, "max_pages": 9})
         ep = effective_source(src, STORE)["parse"]
-        assert ep["include_content"] is False
-        assert ep["max_pages"] == 3
+        assert ep["include_content"] is True and ep["max_pages"] == 5   # base = 站点默认
+        rule = _url_rules(effective_source(src, STORE))[0]["parse"]
+        assert rule["include_content"] is False and rule["max_pages"] == 3   # 行为键随规则
 
     def test_override_absent_behavior_keys_keep_site_then_source(self):
-        """v0.50 声明式：override 不声明行为键 → 落站点默认；站点也没声明 → 源级照旧（无键即无强制）。"""
+        """声明式：override 不声明行为键 → 该 URL 规则不带；落到站点默认 → 再落源级。"""
         ds = _new_ds(parse_default={"include_content": False})   # 站点声明 false
         store = get_data_source_store()
         store.add_url(STORE, ds["id"], {"url": "https://example.com/items",
                                         "parse_override": {"content_selector": ".topic"}})  # override 无 include
         src = _cs(data_source_id=ds["id"], parse={"content_selector": "", "include_content": True})
+        eff = effective_source(src, STORE)
+        assert eff["parse"]["include_content"] is False   # 站点 false 进 base（override 未声明）
+        assert "include_content" not in _url_rules(eff)[0]["parse"]
+        assert _url_rules(eff)[0]["parse"]["content_selector"] == ".topic"
+
+
+# ───────────────────────── v0.54：无归属源的台账接管改为「显式标记专属」─────────────────────────
+
+class TestUnownedLedgerGate:
+    """回归 2026-09-11 真故障：无归属 list_page 源**只要种子域名命中台账任一站点**就被烘规则接管
+    （`_apply_ledger_rules` 完全不看 data_source_id），用户全程无显式动作 —— 测试源被同域站点
+    （实为**另一个**源建的）的后代形式 content_selector 盖掉 → 17 页里 2 页正文 0 命中。
+
+    新语义：只有 `parse_from_ledger=true`（装配屏/回填脚本置位）才接管；手配源台账完全不参与，
+    且必须**清空存量快照** —— engine._rules_of 与 compliance._check_selector 都直读该键。"""
+
+    def _site_with_dom(self, dom, **over):
+        return _new_ds(domain=dom, **over)
+
+    def test_unmarked_unowned_source_not_taken_over(self):
+        """核心回归：无归属 + 无标记 + 同域站点有 parse_default → parse_rules 恒空、parse 不变。"""
+        self._site_with_dom("example.com", parse_default={"content_selector": "div.art .trs"})
+        src = _cs(parse={"selector": "li.item a", "content_selector": "div.art,div.trs"})
+        eff = effective_source(src, STORE)
+        assert eff["parse_rules"] == []                                  # 台账不接管
+        assert eff["parse"]["content_selector"] == "div.art,div.trs"     # 源级原样生效
+        assert "_parse_from" not in eff                                  # 无归属分支不产出该痕迹
+
+    def test_unmarked_unowned_clears_stale_domain_snapshot(self):
+        """存量源库里残留的旧「域名命中快照」必须被清 —— 否则合规按快照跳过探测、运行时却已不合并。"""
+        self._site_with_dom("example.com", parse_default={"content_selector": ".site"})
+        src = _cs(parse={"content_selector": ".src"})
+        get_crawl_source_store().update(STORE, src["id"], {"parse_rules": [
+            {"domains": ["example.com"], "parse": {"content_selector": ".site"}}]})
+        stored = get_crawl_source_store().get(STORE, src["id"])
+        assert stored["parse_rules"]                       # 库里确有旧快照（建源即旧语义的形态）
+        eff = effective_source(stored, STORE)
+        assert eff["parse_rules"] == []                    # 运行源被清（存储源不动）
+        assert get_crawl_source_store().get(STORE, src["id"])["parse_rules"] == stored["parse_rules"]
+
+    def test_marked_unowned_source_still_bakes_rules(self):
+        """有标记 → 既有行为原样：按种子域名烘出规则，站点改了即时生效。"""
+        self._site_with_dom("example.com", parse_default={"content_selector": ".site"})
+        src = _cs(parse_from_ledger=True, parse={"content_selector": ".src"})
+        rules = effective_source(src, STORE)["parse_rules"]
+        assert rules == [{"domains": ["example.com"], "parse": {"content_selector": ".site"}}]
+
+    def test_marker_ignored_when_owned(self):
+        """已归属源走站点实时继承，标记无意义（不产出 _parse_from 之外的额外通道）。"""
+        ds = _new_ds(parse_default={"content_selector": ".site"})
+        src = _cs(data_source_id=ds["id"], parse_from_ledger=True, parse={"content_selector": ".src"})
         ep = effective_source(src, STORE)["parse"]
-        assert ep["include_content"] is False   # override 未声明 → 站点 false 接管
-        assert ep["content_selector"] == ".topic"
+        assert ep["content_selector"] == ".site"           # 归属分支照旧接管
+        assert "_parse_from" in effective_source(src, STORE)
+
+    def test_parse_from_traces_site_keys_override_goes_to_url_rule(self):
+        """归属源出处痕迹：v0.58 起 `_parse_from` 只记**站点默认**并进 base 的键（恒 `site`）；
+        入口 override 不再进 base，由 URL 规则的 `origin` 表达（见 TestEffectiveSourceUrlOverride）。"""
+        ds = _new_ds(parse_default={"content_selector": ".site", "title_selector": ".t"})
+        get_data_source_store().add_url(STORE, ds["id"], {
+            "url": "https://example.com/items",
+            "parse_override": {"content_selector": ".topic"}})
+        src = _cs(data_source_id=ds["id"], parse={"title_selector": ".own"})
+        eff = effective_source(src, STORE)
+        prov = eff["_parse_from"]
+        assert prov["site"] == ds["name"]
+        # 站点默认声明的两个键都进 base（content_selector 虽被 override 盖，base 仍是站点默认值）
+        assert prov["keys"] == {"content_selector": "site", "title_selector": "site"}
+        # override 的 content_selector 在 URL 规则里（运行时按 URL 精确叠加，恒优先）
+        assert _url_rules(eff)[0]["parse"]["content_selector"] == ".topic"
+
+    def test_parse_from_absent_when_site_declares_nothing(self):
+        """站点没声明任何解析键 → 无键可记，不产出空痕迹（面板走源级原口径）。"""
+        ds = _new_ds()
+        assert "_parse_from" not in effective_source(_cs(data_source_id=ds["id"]), STORE)
 
 
 # ───────────────────────── 站点档传输值只读回显（site_access）─────────────────────────
@@ -857,7 +983,8 @@ class TestSiteTransportDisplay:
             "rate_per_min": 66, "timeout": 33, "retry": 4, "render": "playwright",
         })
         got = site_transport_display(get_data_source_store().get(STORE, ds["id"]))
-        assert got == {"rate_per_min": 66, "timeout": 33, "retry": 4, "render": "playwright"}
+        assert got == {"rate_per_min": 66, "timeout": 33, "retry": 4, "render": "playwright",
+                       "legacy_tls": False}
 
     def test_display_never_leaks_proxy_credentials(self):
         ds = _new_ds()
@@ -885,6 +1012,82 @@ class TestSiteTransportDisplay:
         """稀疏旧 access cell：rate_per_min/timeout 显式 None → 回退默认档，不让 None 漂进回显。"""
         got = site_transport_display({"access": {"rate_per_min": None, "timeout": None}})
         assert got["rate_per_min"] == 120 and got["timeout"] == 15
+
+
+class TestRuntimeParseDisplay:
+    """详情页解析卡只读回显（v0.55）：解析卡原本直读源级 parse **快照** —— 可归属源实际跑的是
+    站点 parse_default ∪ 入口 override（按键无条件覆盖）、装配源跑的是 parse_rules，
+    「显示的选择器不是真正跑的」。本投影 = effective_source 的产物再摊平，与运行/探测/闸同口径
+    （不另立第三份合并；存储源 parse 仍是快照事实源）。"""
+
+    def test_owned_site_keys_and_provenance(self):
+        ds = _new_ds(name="示例站点", parse_default={"content_selector": ".detail"})
+        get_data_source_store().add_url(STORE, ds["id"], {
+            "url": "https://example.com/items", "url_type": "list",
+            "parse_override": {"title_selector": "h1.ovr"}})
+        src = _cs(data_source_id=ds["id"],
+                  parse={"selector": "li.item a", "content_selector": ".src",
+                         "title_selector": "h1.src", "pagination": "?p={n}"})
+        got = runtime_parse_display(src, STORE)
+        assert got["mode"] == "site"
+        assert got["site"] == "示例站点"
+        assert got["parse"]["content_selector"] == ".detail"   # 站点默认盖源级
+        assert got["parse"]["selector"] == "li.item a"         # 台账都没声明 → 源级保留
+        assert got["parse"]["title_selector"] == "h1.src"      # override 不再摊平进 parse
+        # 逐键出处：只记站点默认（恒 site）；入口 override 单独回传
+        assert got["from"] == {"content_selector": "site"}
+        assert got["url_rules"][0]["urls"] == ["https://example.com/items"]
+        assert got["url_rules"][0]["parse"] == {"title_selector": "h1.ovr"}
+        assert got["url_rules"][0]["origin"]["kind"] == "override"
+
+    def test_owned_without_declared_keys_still_site_mode(self):
+        """最易写错的一格：归属源 + 站点没配解析 → 仍是 site（要提示「站点未声明，按源级生效」），
+        不能因 _parse_from 缺席就误判成手配源。"""
+        ds = _new_ds()
+        src = _cs(data_source_id=ds["id"], parse={"selector": "li.item a"})
+        got = runtime_parse_display(src, STORE)
+        assert got["mode"] == "site" and got["from"] == {}
+        assert got["parse"]["selector"] == "li.item a"              # 生效值 = 源级
+        assert not effective_source(src, STORE).get("_parse_from")  # 痕迹确实缺席 —— 判据不靠它
+
+    def test_assembled_source_reports_rules_without_behavior_keys(self):
+        """装配源：展示按域名分组的规则；行为键不进规则（_apply_ledger_rules 剥
+        _RUNTIME_ONLY_PARSE_KEYS —— 引擎多站路径读 base parse），UI 不该把它当「缺失」。"""
+        _new_ds(domain="example.com",
+                parse_default={"content_selector": ".site", "max_pages": 8, "include_title": False})
+        src = _cs(parse_from_ledger=True, parse={"content_selector": ".src"})
+        got = runtime_parse_display(src, STORE)
+        assert got["mode"] == "ledger"
+        rule = got["rules"][0]
+        assert rule["domains"] == ["example.com"]
+        assert rule["parse"]["content_selector"] == ".site"
+        assert "max_pages" not in rule["parse"] and "include_title" not in rule["parse"]
+
+    def test_manual_source_mode_and_list_pages_default(self):
+        """手配源（无归属无标记）：源级即生效值；list_pages_default 由后端下发（settings 可配，
+        前端不镜像常量），用于判「源级 max_pages 是否只是默认值」。"""
+        src = _cs(parse={"selector": "li.item a"})
+        got = runtime_parse_display(src, STORE)
+        assert got["mode"] == "source"
+        assert got["parse"]["selector"] == "li.item a"
+        assert isinstance(got["list_pages_default"], int) and got["list_pages_default"] >= 1
+
+    def test_dangling_link_falls_back_to_source(self, monkeypatch):
+        """悬链（站点已删）：按无归属运行 → source 分支，且不抛异常。"""
+        src = _cs(data_source_id="sds_gone", parse={"selector": "li.item a"})
+        monkeypatch.setattr(get_data_source_store(), "get", lambda t, i: None)
+        got = runtime_parse_display(src, STORE)
+        assert got["mode"] == "source"
+        assert got["parse"]["selector"] == "li.item a"
+
+    def test_route_exposes_runtime_parse(self, _users):
+        ds = _new_ds(parse_default={"content_selector": ".detail"})
+        src = _cs(data_source_id=ds["id"], parse={"content_selector": ".src"})
+        r = _client("ac_viewer").get(f"{SRCS}/{src['id']}")
+        assert r.status_code == 200
+        rt = r.json()["runtime_parse"]
+        assert rt["mode"] == "site"
+        assert rt["parse"]["content_selector"] == ".detail"   # 不是源级 .src
 
 
 class TestSourceSiteAccessRoute:

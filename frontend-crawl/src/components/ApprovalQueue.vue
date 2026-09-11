@@ -5,7 +5,7 @@
       <span class="hint">自动合规检查已通过，等待超管人工批准后启用</span>
       <div class="spacer"></div>
       <button class="btn btn-ghost btn-sm" @click="store.loadPending()">
-        <span v-html="app.icons.refresh"></span> 刷新
+        <span v-html="app.icons.reload"></span> 刷新
       </button>
     </div>
 

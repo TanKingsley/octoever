@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import re
 
+from .fetcher import legacy_tls_hint  # 特征串 + 人话文案的唯一事实源（纯函数，无 IO）
+
 # 站点/访问类拦截锚（子串 → 用户可读原因）。同消息内多个命中取最早出现者。
 _BLOCK_PAIRS = (
     ("跳过：robots.txt 禁止", "目标站点 robots.txt 禁止抓取"),
@@ -68,6 +70,10 @@ def diagnose_zero_hits(*, stats: dict | None = None, logs: list[str] | None = No
         reason = _block_reason()
         if reason is not None:
             return _out("blocked", f"未能抓取到任何页面：{reason}。请核对种子 URL 与站点授权")
+        # 老式 TLS 重协商被拒：比「连接错误」更具体，先判（否则会被下面那条泛化文案吃掉）
+        tls_hint = legacy_tls_hint(joined)
+        if tls_hint:
+            return _out("tls_legacy", f"未能抓取到任何页面：{tls_hint}")
         if any(m in joined for m in _FAIL_MARKERS):
             return _out("blocked", "未能抓取到任何页面：目标请求失败（连接错误 / 站点不可达）。请核对种子 URL")
         return _out("blocked", "未能抓取到任何页面。请核对种子 URL 是否可访问、授权域名是否正确")

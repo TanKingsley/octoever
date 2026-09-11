@@ -28,7 +28,7 @@ crawl/
 ├── persist.py       落库（建表/补列幂等 + 冲突策略 + 版本快照 + 闭环接线）
 ├── versioning.py    crawl_versions 不可变快照（恢复/删除/TTL）
 ├── asof.py          as-of 时间回溯（NL2SQL 影子表 __asof_{ver}）
-├── export.py        任务结果导出 CSV（BOM + 公式注入防护）
+├── export.py        任务结果导出 CSV/XLSX（BOM + 公式注入防护 + 单元格守卫/超长外置 zip）
 ├── runs_store.py    crawl_runs 任务表读写
 ├── redact.py        API 边界凭据脱敏（GET /sources 不回显 cookies/login/proxy userinfo）
 │
@@ -112,7 +112,11 @@ CancelledError / Exception）也调 `_finalize_quality` 落 `quality_flags`（�
 两种终局态性质相同：都不发失败告警、都不布防重试（谓词只认 `status == "error"`）、
 都可删可导出、**都受 TTL 清理**（保留期到点行连同「继续」入口一起消失）。
 「继续」= 对该源重新发起一次采集（复用 `POST /sources/{id}/run`，**不是游标续跑**）；
-真·断点续跑靠源级「增量」开关（`crawl_seen` 跳过已抓 URL），后端已实现。
+真·断点续跑靠源级「增量」开关（`crawl_seen` 跳过已抓 URL），后端已实现 —— 但**只有增量源**
+（`incremental=True` 且 `type ∈ {list_page, sitemap}`）才有，且是 **URL 级**去重而非进度级：
+列表页每轮照走，只有详情 URL 被跳过。基线入账口径 = **抓取与提取都成功**（2026-09-10 修，见
+engine.py `_detail_consume` 末尾写点）：正文选择器 0 命中 → 该行被 `_emit` 丢弃（产出 0 条）→
+**不入基线**，下轮重抓；此前 HTTP<400 即入账，选择器写坏会让整批 URL 被永久跳过且永不自愈。
 持续任务（`continuous`）**不支持暂停** → 409（`start_continuous_round` 的 else 分支会把父行刷回 `running`）。
 
 **暂停 / 继续各有三个 UI 入口**（2026-09-10）：①「任务历史」行 + 其详情抽屉（`TasksView.vue`）；
@@ -142,6 +146,68 @@ runs，于是运行中任务的进度冻在进入那一刻（用户报「采集�
 本页点「继续 / 重试」、调度器到点、另一端发起，进度都冻在进入那一刻。改自续心跳：有 running → **2s**，
 空闲 → 15s 兜底；`schedule()` 幂等（先 clearTimeout 再排），起 run 的动作（重试/继续/批重试）
 收尾后显式调一次立刻提速。轮询走 `loadTasks({silent:true})`，失败不弹 toast。
+
+**toast 纪律（2026-09-10 用户定：不需要 toast 提醒）**：爬虫前端**只保留失败类 toast**，
+成功/警告类的「告知型」提示一律去掉 —— 列表/按钮状态本身就是结果。已静默：
+`TasksView` 删除（单条 + 批量，含级联快照 / 跳过运行中 / 在用持续任务三种原本的提示）、
+批量重试「无可重试行」、`SourcesView` 复制为草稿、批量启停「均无需启用/停用」、
+导出「请先勾选」、`SourceFormModal` 装配「无可装配入口」。**保留**：表单校验失败（`bad`）、
+部分失败（「站点已保存，N 条入口链接未生效」「已触发 N 个源，M 个失败」）、合规拒绝原因
+（`已拒绝：原因` —— 需告知用户才能决定下一步）、以及所有 `'error'` 类。
+判据：**用户需要据此改变行为**才弹（失败/拒绝/部分完成），**结果自明**的一律静默。
+
+**提示形态（v0.56 重做）**：纪律不变（只留失败/部分失败），改的是**弹法** —— 旧实现是
+`stores/app.js` 里 `t(msg, ty)` 一句 `setTimeout(() => toasts.value.shift(), 3000)`：**不分轻重
+一律 3 秒**、无图标、无关闭、同文案不合并、位置固定屏幕顶部中央。三条硬结论：
+
+1. **`error` 常驻**（`TOAST_DWELL = { error: 0, warning: 8000, success: 3000 }`，0 = 等手动关）。
+   本模块既然已经只剩失败回执，3s 闪走就是「弹了等于没弹」，且**消失后无处回看**。
+   另修两个旧 bug：`closeToast(id)` 按 id 关（旧 `shift()` 删队首，队首常驻时会删错对象）；
+   合并命中时 `clearTimeout` 重排计时（warning 不沿用第一次的倒计时）。
+2. **上限 4 条、超量先挤非 error**（`TOAST_MAX`）—— 批量操作一次冒一堆时，宁可牺牲 warning
+   也不主动丢失败。
+3. **样式只能同名覆盖**：`.toast*` 定义在 `src/octoever/static/css/extraction.css:173-178`
+   （**跨模块共用红线，改不得**），`crawl.css` 末尾按同名类覆盖（右下角定位、flex 卡片、
+   `.toast-ic/.toast-tx/.toast-n/.toast-x/.toast-clear` + `@keyframes ctToastIn`）。
+   `crawl.css` 只在采集页加载 → 作用域天然限定。级别图标取自 `components/icons.js`
+   的 `alert/warn/check/info`（v0.56 补了 `warn` 三角与 `info`）。
+
+**就地失败条（v0.56，与全局提示并列的第二层）**：`utils/actionError.js` 的 `useActionError()`
++ `components/InlineErr.vue`（`.inline-err`）——**详情面**的动作失败长在触发它的卡片里，而不是
+飘到屏幕右下角。刻意只给 `set(e, fallback)` 而**不做** `await guard(fn)` 那种包办式写法：后者
+吞掉异常，catch 之后本该只在成功路径上跑的代码（清 busy / 置已受理 / 刷新列表）会照跑。
+已落位：`SourceDetailView` 4 槽（`headErr` 运行卡「恢复采集」· `incrErr` 增量基线 · `verErr`
+版本快照恢复 · `runErr` 任务行终止/暂停/导出）、`DataSourceDetailDrawer` 3 处（入口链接保存
+**复用既有 `cascadeNote` 红字槽**——该槽本就为「后端拒绝并说明原因」而设；`opsErr` 导出；
+`impErr` 导入弹窗内读文件/提交）。⚠️ **`useActionError()` 返回的是 `reactive({ err, clear, set })`
+而非裸 `{ err, ... }`，别改回去**：模板 `:msg="x.err"` 编译成 `_unref(x).err`，而 `_unref` 只拆
+**外层**对象——普通对象时 `.err` 传出的是 **Ref 本体**，Ref 恒真 ⇒ 红框必渲染，`toDisplayString(Ref)`
+又是 `''` ⇒ **只有 ⚠ 没有文字**（v0.56 曾因此 6 处全中）。代价是**不能解构**（解构得到非响应式
+快照），这与 `useArmConfirm()` 的 `const { armed } = ...` 用法**相反**，勿照抄。
+**不给槽位的不硬塞**：列表行内表格没有位置，且任务行已用
+按钮自状态（spinner / 「暂停已受理」/「确认删除」）表达受理结果，其失败的只剩「请求被拒」，
+全局提示是正解；`store.runSource` / `store.resumeSite` **自吞异常并统一弹提示**（`runSourceMuted`
+才是抛出版本），故 `resumeTask`（详情页/任务页）与 `SourcesView.resume` 的 catch **不再复读一遍**
+（原先 store 弹一次、调用方再弹一次 = 同一条提示投递两次）。
+
+**导出长正文（v0.57，`export.py`）**：用户报「content 特别长时下载下来文件内部数据格式错乱」。
+根因**不在我们的渲染**（`snapshot_row_csv` 产出的是合法 RFC4180，Python `csv` 回读逐列正确），
+而是 **Excel / WPS 单元格硬上限 32767 字**：超出的部分打开时挤到后续行 → 整表列错位；
+openpyxl 则另一种坏法 —— **不报错、静默截断到 32767**。故 CSV/XLSX 换谁都不行，只能把长正文
+挪出表格。两条规则：
+
+1. **单元格守卫**（`_cell_text` + `_clamp_cell`，收口在 `_csv_cell_safe`，一切出口共用）：
+   剥 C0 控制字符（保留 `\t\n\r`；`\x00/\x0b/\x1f` 会让 openpyxl 抛 `IllegalCharacterError`
+   致 xlsx 导出直接失败/产物静默降级）+ 超 32767 截断并标注「原始 N 字」。
+2. **超长自动外置**（`build_rows_export(rows, fmt) -> (bytes, ext)`）：命中任一超限格 → 改出
+   **zip**（`data.csv|xlsx` 表格 + `content/{行号}_{列}.txt` 完整正文 + `README.txt`）；
+   无超限 → 单文件，与历史行为完全一致。扩展名随返回值给调用方，**下载文件名以服务端
+   `Content-Disposition` 为准**（前端 `utils/download.js` 的 `saveBlob`，别写死 `.csv`）。
+   超限判定在**解密后**的明文上做（`oc1:` 密文长度不等价）。
+   出口三处同源：导出端点 `routes.py` / `file` 模式产物 `persist.py` / delivery 的 artifact
+   状态（配置格式没命中时按 `zip` 再找一次）。导出端点**不再「artifact 命中先取现成文件」**
+   —— 产物是跑时按旧口径生成的，回吐会把脏文件原样发给用户。
+
 ⚠️ 与右上「**启用**」开关**语义正交**：那是**调度开关**（`PUT /sources/{id}` 只写 `enabled`），
 关掉**不影响正在跑的这一轮** → 文案已改「**停用调度**」/「**已停用**」，「暂停」一词专指任务暂停。
 
@@ -169,7 +235,7 @@ runs，于是运行中任务的进度冻在进入那一刻（用户报「采集�
 
 | 文件 | 要点 |
 |---|---|
-| [fetcher.py](src/octoever/crawl/fetcher.py) | httpx AsyncClient；跟随重定向；重试策略；`fetch.headers` 自定义请求头；代理池轮换 |
+| [fetcher.py](src/octoever/crawl/fetcher.py) | httpx AsyncClient；跟随重定向；重试策略；`fetch.headers` 自定义请求头；代理池轮换；**`legacy_tls` 老式 TLS 重协商兼容**（`_legacy_tls_context()` / `legacy_tls_hint()`，见 §3 与 §2.6） |
 | [renderer.py](src/octoever/crawl/renderer.py) | playwright 无头渲染（`render` 配置项） |
 | [parser.py](src/octoever/crawl/parser.py) | 解析器 `_select` 自动识别 CSS / XPath；翻页规则；字段映射抽取；产出 `{ref, url, title, content, ...}` |
 
@@ -177,18 +243,156 @@ runs，于是运行中任务的进度冻在进入那一刻（用户报「采集�
 
 [orchestrator.py](src/octoever/crawl/orchestrator.py) 的 `run_crawl_batch`：多源并发抓取，复用 `ResizableSemaphore` 控并发；单源失败隔离（不影响其他源）；跨源 ref 去重。
 
+### 2.5 解析覆盖优先级与「谁在生效」可见化（v0.49.1 语义 / v0.53 可见化 / v0.54 接管显式化）
+
+**优先级 = 「入口 > 站点 > 源级」，按键无条件覆盖**（v0.49.1 起；取代 v0.49 的空值填充）。
+**台账接管自 v0.54 起是「显式标记专属」** —— 见下表第三种形态（这是 2026-09-11 第二次真故障的产物）。
+
+| 源形态 | 运行时解析来源 |
+|---|---|
+| **归属源**（`data_source_id` 非空） | [access.py](src/octoever/crawl/access.py) `effective_source` 把站点 `parse_default` **merge 进 `out["parse"]`**（全种子兜底），带 `parse_override` 的种子另发一条 **URL 规则** 进 `parse_rules`（`fields` 是唯一例外：站点 fields 只在源级为空时补入） |
+| **无归属 + `parse_from_ledger=true`**（装配源） | `access._apply_ledger_rules` 每轮从台账实时重算 `parse_rules`（各站 `parse_default` → **域名规则**，各站被选种子 override → **URL 规则**）→ [engine.py](src/octoever/crawl/engine.py) `_resolve_parse_for(url, base_parse, rules)` 逐 URL merge |
+| **无归属 + `parse_from_ledger` 缺省/false**（手配源） | **台账完全不参与**：`effective_source` 把 `parse_rules` 置 `[]`（**含清空存量域名命中快照**），源级 parse 说了算 |
+
+⚠️ **`parse_from_ledger` 为什么必须显式**：v0.49.1～v0.53 的触发判据是「种子域名命中台账任一站点」，
+`_apply_ledger_rules` **完全不看 `data_source_id`** —— 于是「我没关联站点」≠「不受站点台账影响」：
+任何无归属 `list_page` 源只要种子域名撞上**任意**（哪怕是给别的源建的）同域站点就被接管，用户全程无显式动作。
+`parse_rules` **不能**当这个判据：前端 `SourceFormModal.buildPayload` 每次保存都把它同步成当下派生值，
+它是保存产物、不是用户声明。且装配源的**源级 `parse` 里存的就是台账快照**，所以「改合并方向让源级优先」
+会连带打掉「站点改了即时生效」——只能靠独立标记区分「装配源」与「手配源」。
+
+⚠️ **必须清 `parse_rules` 而非只跳过重算**：`engine._rules_of` 与 `compliance._selector_check`
+（决定「跨站规则源 → 跳过 per-site 选择器采样」；v0.58 起含 URL 规则时改为逐种子探测，见 §2.6）都直读该键，存量库里可能残留旧快照 ——
+留着会出现「合规按快照跳过探测、运行时却已不合并」的口径打架。在 `effective_source`
+**唯一 merge 点**统一决定，六条路径（runner / scheduler 暂停闸 / compliance 提交+重审批 / preview / 抽取联动）自动一致。
+
+`parse_from_ledger` 是 [source_store.py](src/octoever/crawl/source_store.py) 顶层布尔（同 `content_crypt` 族）：
+**不进** `versioning._CONFIG_KEYS`（16 键快照白名单）、**不进** `routes._SENSITIVE_FIELDS`（非敏感、不触发重审批）。
+**唯一置位入口 = 装配屏**（`SourceFormModal.runAssemble`）；存量装配源由
+[scripts/backfill_parse_from_ledger.py](scripts/backfill_parse_from_ledger.py) 按**固定 id 列表**打标（默认 dry-run）。
+
+`_resolve_parse_for` 的调用点只有 2 处：列表页种子解析（`stage="list"`）与 `_detail_consume` 内的详情解析
+（`stage="detail"`，绝大多数故障在这里）。v0.53 把它的「选规则」步骤抽成 `_match_rule_for(url, rules)`，
+纯重构（逐字节等价），唯一好处是调用方能拿到**命中了哪条规则**。
+
+### 2.6 入口链接级解析**真分流**（v0.58：URL 规则）
+
+**问题**（2026-09-11 湖北 `gat.hubei.gov.cn` 事故）：一条源 3 条种子，其中 `.../zc/gfxwj/zcwj.json`
+在站点台账挂了「入口链接独立解析」（`data_path=data` / `url_field=URL`）。v0.57 前 `effective_source`
+把这条 override **摊平进整个源**的 `parse` —— JSON 的 `data_path` 被套到另外两条 HTML 种子上 →
+自动合规检查报「列表接口未返回可用条目」（拿 HTML 当 JSON 解析）→ 源批不下来。**用户配置没错，
+是存储（URL 精确）与解析（整源摊平）粒度错配**；UI 文案（`ParseOverrideField.vue`）早已承诺 per-link。
+
+**做法**：per-URL 解析统一收敛到 `parse_rules`，新增 **URL 规则** `{urls, parse[, origin]}` 与既有
+**域名规则** `{domains, parse}` 并存（[source_store._normalize_parse_rules](src/octoever/crawl/source_store.py)）：
+
+- **归属源**（`effective_source`）与**装配源**（`_apply_ledger_rules`）都**不再摊平 override**，
+  改为每个命中 override 的种子发一条 URL 规则；站点 `parse_default` 仍摊平进域名规则/base。
+- **引擎**（[engine.py](src/octoever/crawl/engine.py)）：`_match_url_rule`（trim 精确相等，无需 host）
+  优先于 `_match_domain_rule`；`_resolve_parse_for` = `base ∪ 域名规则 ∪ URL 规则`（URL 规则恒最优先）。
+  带 URL 规则的归属源走**既有的** `list_page and rules` 逐种子分支 → per-seed 列表解析几乎零新增代码。
+- ⚠️ **`_rules_of` 必须同时收 `urls` 规则**：它原先只认 `domains`，会把 URL 规则静默滤掉 → 分支根本不进
+  → per-link 分流整条失效（这是本轮唯一一处必须同步改的「闸」）。
+- ⚠️ **详情页归属**：`detail_urls` 是裸 `list[str]`，详情阶段原按**详情 URL 自己的 host** 重新解析 ——
+  湖北三条种子**同域名**，host 分辨不了。新增旁挂 `run_crawl` 局部 `detail_parse: {URL → 发现它的种子的 eff}`，
+  **仅同 host 才登记**（跨站链接不继承，保住 v0.49 装配源逐站语义）；`_detail_consume` 取
+  `detail_parse.get(u) or _resolve_parse_for(u, parse_cfg, rules)`（无 URL 规则时 `eff is parse_cfg` → 零变化）。
+- **行为键随 override**（v0.58 用户决策）：**URL 规则保留** `_RUNTIME_ONLY_PARSE_KEYS`（`max_pages` /
+  `include_title` / `include_content`），域名规则照旧剥除（多站路径无跨站冲突问题）。规则分支按
+  `seed_limit = min(整轮预算, resolve_list_pages(eff))` 逐种子限页；`_detail_consume` / `_ws_consume`
+  从 `eff` 读 `include_*`（`_emit` 新增可选 `content_on`，决定空正文行是产出还是丢弃）。
+- **`whole_site`**：不走规则分支，故进 BFS 前先 `ws_eff = _resolve_parse_for(seed, parse_cfg, rules)`；
+  多种子 eff 不同则 WARN 并统一按源级（整站递归无法逐页归属，建议拆分源）。
+- **合规**（[compliance._selector_check](src/octoever/crawl/compliance.py)）：**含 URL 规则时必须逐种子探测**
+  （用该 URL 的生效解析），否则「修复后反而失明」；**纯域名规则老装配源维持跳过**（不追溯性判失败）。
+- **出处可见化**：`_rule_source_label` → `link:<url>` / `site:<域>·<域>`；`_note_parse_used` 的 `ledger`
+  优先取 `rule["origin"]`（`{site, kind:"override"|"site"}`）。前端 `parseUsedLabel` 认 `link:` 前缀、
+  `runtimeRuleRows` 收 `runtime.url_rules` 成一组（`kind:"url"`）。
+
+**v0.53 解析覆盖可见化**（2026-09-11 真故障的产物：源 `cs_b2d58e08b52f` 17 页有 2 页 `content=0`，
+源级 union 选择器被站点台账的同键覆盖而无人察觉）：
+
+- **后端**：`engine._note_parse_used(stats, url, stage, base, eff, rule, prov=None)` 记
+  `stats["parse_used"]`（≤20 条），字段 `{url, stage, source, content_selector, title_selector,
+  selector, overridden}`；`source` = `"site:<域名>"` 或 `"source"`；`overridden` **只标取值真的不同**的键
+  （同值覆盖不吓人）。**仅 `preview=True` 时记录** —— 正式 run 的 `stats` 会被 `runner._finalize_quality`
+  拿去落 `quality_flags`，诊断字段不能污染落库口径。`routes.preview_crawl` 三个分支（成功/超时/异常）
+  payload 都追加 `"parse_used": stats.get("parse_used") or []`（additive）。
+  **`prov`（v0.54）= 归属源专用出处痕迹**：归属源的台账值是在 `effective_source` 里被**静默并进
+  `out["parse"]`** 的（引擎看到的 `rules` 恒空），不带它面板就会把站点来的值标成「源级配置」。
+  `effective_source` 归属分支逐键记 `out["_parse_from"] = {"site": <站名>, "keys": {键: "site"|"override"}}`
+  （运行期私有键、下划线前缀，按既有约定**从不落库**），`run_crawl` 取出后透传给两个调用点；
+  行 payload 仅在 `keys` 非空时追加 `"ledger"`。
+  缓存注意：`preview_cache_key` 抽的是 `req` 的固定字段子集，**不含台账 `parse_default`** —— 缓存命中时
+  `parse_used` 与同批 `items`/`html` 同源同版本（不自相矛盾）；5min TTL 内站点改了规则要看新值，
+  面板「重新抓取」（`no_cache=true`）绕过即可。**不扩缓存 key**（会打掉既有快照命中率）。
+- **前端**：四处显示「运行时实际用的是什么、来自哪一层」——
+  ① 采集源表单 ③解析 卡（`.ce-ovr` 逐键徽标 + `.ce-ovr-note` 卡级汇总，`overrideKeys` 覆盖归属/装配两形态；
+  装配形态的出处文案写明「（非本源归属，仅域名相同）」）；
+  ② 试抓面板「服务端实际生效的解析」块（`.pd-used`，直接渲染后端 `parse_used`，**非前端镜像**；
+  出处标签走纯函数 `parseProfile.parseUsedLabel(row, key?)` —— **归属源优先读 `row.ledger`**，
+  装配源写「站点规则 <域名>（按域名生效）」，否则「源级配置」；同行的键出处不一致时才展开 `.pd-used-keys`）；
+  ③ 站点档案 卡③（`.lp-ovr-note` 反向影响面提示 + `LedgerParseEditor` 的 `overridesSource` prop）；
+  ④ **采集源详情页「解析」卡**（v0.55，`SourceDetailView.vue`：`.rt-*`）——该卡原直读源级 `parse`
+  **快照**，归属源显示的是「不是真正跑的」选择器。现渲染 `GET /sources/{id}` 的 `runtime_parse`
+  （`access.runtime_parse_display` = `effective_source` 产物再摊平，**不另立第三份合并**），
+  行构造走纯函数 `parseProfile.runtimeParseRows(runtime, sourceParse)` / `runtimeRuleRows(runtime)`
+  （同 `parseUsedLabel` 出出处标签）。⚠️ 两条与既有口径**故意不同**的取舍：① 只出「实际声明」的键
+  （`max_pages` 与 `list_pages_default` 同值、`include_*` 为真、空 `fields` 都不冒行）——用户要的是
+  「声明了什么」，不是 11 个键的当前值；装配规则块反过来用 `hasOwnProperty`（键在即声明）因为
+  `_normalize_site_parse` 只留声明过的键。② `mode` 判据是「`data_source_id` 非空 + 站点查得到」，
+  **不是** `_parse_from` 是否缺席 —— 归属源 + 站点没配解析时痕迹同样缺席，那是「按源级生效」的
+  合法常态，误判成手配源会让卡片说不出「随站点档案」这句话。
+  共享纯函数 `parseProfile.parseOverrideDiff(base, higher)`（口径 = 非空 trim 串 / `=== true`）是四处的唯一比对实现。
+- **反向说明**（v0.54，`.ce-ledger-note`）：无归属源有同域台账站点但**未**启用台账接管时，
+  ③解析 卡内中性说明「本表选择器**不会被它覆盖**」—— 这正是用户要的「明确写出非归属」，
+  且是**说明不受影响**而非「被接管」（故用中性色，非 `--c-warning`）。
+- `SourceFormModal.ruleSummary` 从「只打键名」（`正文 · 标题`）改为「键名 = 值（截断 44 字符）+ `_clip`」，
+  并对被本条规则盖过的键加 `.rp-ovr` 警示 —— 装配源跨站时同一键各站取值不同，只打键名等于没有信息。
+
+⚠️ **试抓面板的命中徽标是本地核对，不是服务端生效**：`INJECT_HL_SCRIPT` 在沙箱 iframe 里用**草稿**选择器数
+回传 HTML 的 DOM 命中（`postMessage({type:'HLC'})` → `hits[key]`），与 `effective_source` 之后的真实提取无关。
+绿 ✓ 只说明「你的选择器能匹配这份 HTML」，不代表服务端按它抽了。这是「我明明测试是可以的啊」的真正来源。
+
+### 2.6 连接层失败的人话诊断（`legacy_tls` 起）
+
+用户报的 `ConnectError: [SSL: UNSAFE_LEGACY_RENEGOTIATION_DISABLED]` 是一行不可读的 OpenSSL 串，
+且**没说该开哪个开关**。故把「特征串识别 + 人话文案」做成**单一事实源**
+[fetcher.py](src/octoever/crawl/fetcher.py) 的 `LEGACY_TLS_ERR` + `legacy_tls_hint(text)`（纯函数、无 IO），
+三个出口共用同一份文案，改文案只改一处：
+
+| 出口 | 位置 | 表现 |
+|---|---|---|
+| 「自动识别」（`/detect`） | [routes.py](src/octoever/crawl/routes.py) 兜底 except 分支（照 `BlacklistBlocked` 先例） | 返回 `{ok:false, message:<人话>, legacy_tls:true}` —— **用户最可能撞在这**，此刻还没有任何源配置可开 |
+| 试抓预览 0 命中归因 | [preview_diagnosis.py](src/octoever/crawl/preview_diagnosis.py) `diagnose_zero_hits()` 内 `fetched==0` 分支，**先于** `_FAIL_MARKERS` 泛化文案 | `kind="tls_legacy"`（前端只读 `message` / `suggests_render`，新增 kind 安全；`suggests_render=false`，渲染不是该场景的解法） |
+| 正式 run 的 `failed_urls[].reason` | [engine.py](src/octoever/crawl/engine.py) `_conn_fail_reason(e)` 收口全部连接层失败点 | 命中特征串 → 人话；否则原串。**顺带修掉 `[:120]` 把 SSL 细节截断**的问题；原始异常照常进 WARN 日志 |
+
+对应开关 `legacy_tls` 的生效层级 = **站点档案权威 + 源级兜底**，与 `rate_per_min/timeout/retry/proxy/proxies/render`
+同族（进 `_TRANSPORT_KEYS` → 归属源写库被 `_strip_transport` 剥离、运行期由 `effective_source` 从站点档合并回来）。
+
 ---
 
 ## 3. 合规 / 安全 / 反爬
 
 | 文件 | 要点 |
 |---|---|
-| [compliance.py](src/octoever/crawl/compliance.py) | `run_auto_check(source)` 同步四项：① 结构（种子⊆授权域名、URL 合法）② robots.txt ③ 种子可达性 ④ 选择器命中（list_page 才有）。任一失败 → rejected + 原因 + `last_check` 明细。**注意：这是源配置自洽性校验，与角色无关，超管同样被拦** |
+| [compliance.py](src/octoever/crawl/compliance.py) | `run_auto_check(source)` 同步四项：① 结构（种子⊆授权域名、URL 合法）② robots.txt ③ 种子可达性 ④ 选择器命中（list_page 才有）。任一失败 → rejected + 原因 + `last_check` 明细。**注意：这是源配置自洽性校验，与角色无关，超管同样被拦**。`proxy`/`cookies`/`headers`/`legacy_tls` 从 `source.fetch` 透传进探测通道——**与运行时同通道**，否则「检查拒掉但运行能通」自相矛盾 |
 | [security.py](src/octoever/crawl/security.py) | SSRF 防护 `find_internal_targets`（内网/环回/保留段/内网后缀，由 `CRAWL_ALLOW_INTERNAL_TARGETS` 开关控制）；全局黑名单 `is_blacklisted_host`（**子域同判**：`example.com` 封 `sub.example.com`）；`bare_domain` + `host_in_allowed`（授权域名归一化 + 子域匹配，2026-08-30 修复） |
 | [robots.py](src/octoever/crawl/robots.py) | `parse_robots` / `robots_allows`（最长前缀 + Allow 覆盖同级 Disallow）/ `RobotsChecker`（按 origin 缓存，供运行时逐 URL 判定）；`domain_of` / `origin_of` 工具 |
 | [anticrawl.py](src/octoever/crawl/anticrawl.py) | 反爬自适应：403/429 连续阻断 → 源自动暂停 + 冷却到期自动恢复；`assert_source_active` 公共闸（手动 409/调度跳过/引擎/orchestrator 全走同一判定）；超管 `POST /resume` 手动恢复 |
 | [quality.py](src/octoever/crawl/quality.py) | 内容质量护栏：`evaluate_quality` 空产出（empty）/ 全重复（dedup_high）/ 低文本（low_text）/ 低产出率（ratio_low）四信号 → 闩锁 + 告警。另出**两个仅供任务行状态判定的事实字段**（`no_data` / `partial` + `miss_detail` / `http_bad`）→ `runner._resolve_status` 判 `empty`/`partial`/`success`；这四个键**与 `bad` 解耦**，不驱动告警 |
 | [metrics.py](src/octoever/crawl/metrics.py) | 抓取计数：fetched / list / detail / skip / error 等 |
+
+**`legacy_tls` 的安全口径（别误读成 `verify=False`）**：`fetcher._legacy_tls_context()` 走
+`ssl.create_default_context()` 后**只置回 `OP_LEGACY_SERVER_CONNECT`（`0x4`）** —— 证书链与 hostname
+校验**全程不变**（回归断言 `verify_mode == CERT_REQUIRED` + `check_hostname is True`）。
+放宽的仅是「服务端不支持 RFC 5746 时，还允不允许完成**首次**握手」；残留风险 = 重协商阶段的 MITM 前缀注入，
+对公开只读页面可接受。**不用**更激进的 `ALLOW_UNSAFE_LEGACY_RENEGOTIATION(0x40000)`；
+**默认关**（存量配置解析出 `False` → 行为零变化）；**关时不传 `verify`**（= httpx 默认上下文，逐字节同历史）。
+Playwright 渲染路径不受此开关影响（Chromium 自带 RFC 5746 回退，TLS 由 BoringSSL 自理）。
+
+⚠️ **Python 3.11 没有 `ssl.OP_LEGACY_SERVER_CONNECT`**（3.12 才加命名常量）→ 必须
+`getattr(ssl, "OP_LEGACY_SERVER_CONNECT", 0x4)` 兜底，直接写常量名在 3.11 上 AttributeError。
 
 ---
 
@@ -199,7 +403,7 @@ runs，于是运行中任务的进度冻在进入那一刻（用户报「采集�
 | [persist.py](src/octoever/crawl/persist.py) | `persist_crawl_results`：解析 output 配置（`target_table` 默认=源 ID、`datasource_id` 空=空间默认库、`conflict_strategy` ∈ skip/overwrite/append）；建表/补列幂等（复用 versioning `build_typed_table` + 幂等 ALTER ADD）；写快照；**闭环联动**：`effective_extraction_link()` 为真时 `_ensure_crawl_landing_queryable`（自动注册数据源 + schema 索引 → NL2SQL 立即可查） |
 | [versioning.py](src/octoever/crawl/versioning.py) | `crawl_versions` 不可变快照：`record_snapshot`（每次落库）；详情 / 超管恢复（upsert 回落库表）/ 删除；TTL 每日清理 |
 | [asof.py](src/octoever/crawl/asof.py) | **as-of 时间回溯**：NL2SQL 问数页选版本快照 → pipeline Step 7b 局部 `exec_sql` 改写指影子表 `__asof_{ver}`；不碰 `gen_result.sql` / 缓存 / 历史；影子表零残留 |
-| [export.py](src/octoever/crawl/export.py) | 任务结果导出 CSV：`run_rows_csv`（BOM + Excel 公式注入防护 + max_rows） |
+| [export.py](src/octoever/crawl/export.py) | 任务结果导出：`run_rows_csv` / `snapshot_row_csv` / `snapshot_row_xlsx` / `render_rows`（BOM + 公式注入防护 + max_rows）；**单元格守卫** `_cell_text`（剥控制字符）+ `_clamp_cell`（超 32767 截断带标记）；**`build_rows_export` 超长自动外置 zip** |
 | [runs_store.py](src/octoever/crawl/runs_store.py) | `crawl_runs` 任务表：`start_run` / `finish_run` / `list_runs(tenant, source_id, limit)` / `get_run`；配额 `_sum_fetched_today`；调度重试链 `reschedule_retry` / `claim_due_retry` / `_due_retries`（retry_count + next_retry_at + initial_retry_count，跨源链式累计） |
 | [data_source_store.py](src/octoever/crawl/data_source_store.py) | 站点台账（`sds_*`）存储：`Tenant.config["data_sources"]` JSON，零迁移；`_resolve_data_source_link` 采集源归属（1:N）；守卫语义 ValueError → 路由 400 |
 
@@ -256,3 +460,10 @@ POST /api/v1/crawl/sources/{id}/run
 - **看提交为何被拒**：`GET /crawl/sources/{id}` → `reject_reason` + `last_check.items[]` 明细
 - **看闭环联动当前状态**：`GET /crawl/config` → `extraction_link`（有效值）；超管在驾驶舱滑动开关切换
 - **看定时任务是否触发**：`GET /crawl/tasks?trigger=schedule`；`cronviz` 描述下一个命中时间
+- **看某页「为什么抽不出正文」（源级选择器改了不生效）**：`POST /crawl/preview` → 响应 `parse_used[]`
+  直接给出该 URL 实际生效的选择器与出处（`source=site:<域名>` / `ledger` 痕迹 vs `source`）+ `overridden` 被盖键；
+  优先看它，**别信面板里的绿色命中徽标**（那是浏览器本地按草稿数 DOM，见 §2.5）
+- **无归属源「我明明没关联站点，为什么被站点规则接管」**：v0.54 前按种子域名隐式接管（不看 `data_source_id`）；
+  现在只认 `parse_from_ledger=true`（装配屏/回填脚本置位）。查某源有无标记：
+  `GET /crawl/sources/{id}` → `parse_from_ledger`；存量装配源漏打标会**解析不出条目**，跑
+  `scripts/backfill_parse_from_ledger.py`（默认 dry-run）。

@@ -27,6 +27,7 @@ from .col_type_store import get_col_type_store
 from .data_source_store import DS_CATEGORIES, URL_TYPES, get_data_source_store
 from .export import DS_EXPORT_COLS, ds_rows_csv, ds_rows_xlsx, url_rows_csv  # 顶层 import 安全：export 模块顶只依赖 json/logging（versioning 在函数内懒 import）
 from .security import bare_domain, find_blacklisted, find_internal_targets
+from .source_store import as_bool  # CSV 布尔列归一（"False" 字符串不能当真）
 from .template_store import get_crawl_template_store
 
 logger = logging.getLogger(__name__)
@@ -332,6 +333,10 @@ async def batch_import_data_sources(req: dict, request: Request):
                 sv = cell(sk)
                 if sv:
                     access[sk] = sv
+            # 布尔列：必须过 as_bool —— CSV 传进来的是字符串，`if sv:` + 裸 bool() 会把 "False" 读成「开」
+            lt = cell("legacy_tls")
+            if lt:
+                access["legacy_tls"] = as_bool(lt)
             if not name or not domain_raw:
                 errors.append({"line": i, "reason": "缺少名称或主域名"})
                 continue
@@ -663,7 +668,7 @@ async def add_ds_url(ds_id: str, req: dict, request: Request):
 
 @router.put("/data-sources/{ds_id}/urls/{url_id}")
 async def update_ds_url(ds_id: str, url_id: str, req: dict, request: Request):
-    """更新入口链接。URL 变更且被采集源引用 → 400。"""
+    """更新入口链接。URL 变更 → 级联改写引用源的对应种子（越域/撞车 → 400）。"""
     _require_role(request, "admin")
     tenant = get_tenant(request)
     store = _store()
@@ -673,32 +678,34 @@ async def update_ds_url(ds_id: str, url_id: str, req: dict, request: Request):
         req["url"] = _validate_url(req.get("url"))
     _check_url_template(tenant, req.get("template_id"))
     try:
-        item = store.update_url(tenant, ds_id, url_id, req)
+        item, cascaded = store.update_url(tenant, ds_id, url_id, req)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if item is None:
         raise HTTPException(status_code=404, detail="入口链接不存在")
     _ingest_col_types(tenant, [item.get("col_type")])
     _log(request, "入口链接更新", f"ds={ds_id} url_id={url_id}")
-    return item
+    # cascaded_sources：站点侧级联改写了哪些采集源的种子（前端行内说明用；空列表 = 无人引用）
+    return {**item, "cascaded_sources": cascaded}
 
 
 @router.delete("/data-sources/{ds_id}/urls/{url_id}")
 async def remove_ds_url(ds_id: str, url_id: str, request: Request):
-    """删除入口链接。URL 被采集源引用 → 400。"""
+    """删除入口链接。被采集源引用 → 从引用源的 seeds 中摘除（会摘空某源 → 400）。"""
     _require_role(request, "admin")
     tenant = get_tenant(request)
     store = _store()
     if store.get(tenant, ds_id) is None:
         raise HTTPException(status_code=404, detail="数据源不存在")
     try:
-        ok = store.remove_url(tenant, ds_id, url_id)
+        ok, cascaded = store.remove_url(tenant, ds_id, url_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if not ok:
         raise HTTPException(status_code=404, detail="入口链接不存在")
     _log(request, "入口链接删除", f"ds={ds_id} url_id={url_id}")
-    return {"status": "deleted", "id": url_id}
+    # cascaded_sources：站点侧级联从哪些采集源的种子里摘除了该 URL（前端行内说明用）
+    return {"status": "deleted", "id": url_id, "cascaded_sources": cascaded}
 
 
 # ── 栏目类型词表（col_type 建议词；集中词表管理） ──

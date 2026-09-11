@@ -222,3 +222,17 @@
 - ✅ 任务历史无分页 → **已修**（`GET /tasks` 支持 `page/page_size` 分页）。
 - 模板市场为内置只读目录，无用户投稿/审核（PRD 默认内置预置）——仍成立。
 - 前端组件级单测缺失（store 纯函数有 vitest；组件仅主 UI smoke 覆盖）——仍成立。
+- **列表接口是 POST 的站点不支持**（2026-09-11 记录，用户报 `gat.jiangxi.gov.cn` 类站点：列表 JS 动态渲染 + POST 取数）。
+  **现状**：出站请求**全是 GET**（唯一 POST 是 `fetcher._do_login` 的表单自动登录，只发一次只为拿 Cookie）；
+  `fetcher.fetch(url)` 无 method/body，`renderer.fetch` 是 `page.goto` 亦 GET。**JSON 响应解析早已支持**
+  （`list_page` 的 `data_path`/`url_field`/`html_under_json` + `pagination` 的 `{n}`/`paramJson` 翻页，见 §2.2），
+  **缺的只是「用 POST 去拿」**。
+  **先确认三件事再排期**（很可能无需开发）：① 那个 POST 是否由页面自身 JS 发出且结果渲染进 DOM → 是则
+  `render=playwright` + `list_page` 选择器**零代码**可解（Chromium 在沙箱内自己发 POST）；② 翻页是否也是 POST（点按钮触发）→ 是则
+  **POST 支持也救不了**（不会驱动点击），需 Playwright 点击/滚动驱动，复杂度高一个量级；③ 响应形态与请求体是否静态
+  （页码能否挪到 URL query —— 能则 `{n}` 模板今天就够）。
+  **若确需开发，最小闭环 ~2–2.5 人日**：`fetcher.fetch` 支持 method/body（登录/重试/代理池路径不回归）；
+  配置登记（`_normalize_fetch`/`_normalize_site_parse` 是**显式重建 dict，不登记静默丢**；需定归 `_TRANSPORT_KEYS`
+  站点权威还是 parse 层，body 支持 `{n}` 才能翻页）；**`compliance._httpx_fetcher` 必须同步**（否则自动检查用 GET
+  探测判不可达 → 批不下来，同 legacy_tls 之坑）；前端请求方法/请求体输入；安全面（body 可能带凭据 →
+  `routes._SENSITIVE_FIELDS` 重审批 + 快照脱敏）；测试+文档。**不含** Playwright 驱动点击翻页（另算）。

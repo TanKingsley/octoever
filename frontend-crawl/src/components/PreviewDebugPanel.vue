@@ -104,6 +104,7 @@
             <div class="pd-rules-head-l">
               <b>解析规则草稿</b>
               <span class="pd-rules-note">改解析不自动写回 · 点各行「回填」才写回编辑表单（保存时生效）</span>
+              <span class="pd-rules-note pd-localnote">命中徽标＝浏览器按本草稿数 DOM（本地核对），<b>不代表服务端提取</b>；服务端实际生效值见左下「服务端实际生效的解析」</span>
             </div>
             <label class="chk-row pd-auto" :title="auto ? '渲染方式/渲染等待改动后自动重抓（这些变化会得到不同页面）；只改选择器等解析规则 → 命中靠本地沙箱即时核对、不自动重抓，要看引擎抽取结果点「重新抓取」' : '关闭自动：手动点「重新抓取」'">
               <input type="checkbox" v-model="auto" />自动重抓
@@ -193,6 +194,39 @@
             <span class="pd-sec-sub muted">引擎按上方草稿规则实抓 · 样本上限 5</span>
           </div>
           <div class="pd-result-body">
+            <!-- v0.53 服务端实际生效的解析：与右侧草稿、与可视化区的本地命中徽标**三权分立**。
+                 引擎按「入口 > 站点 > 源级」逐键覆盖，草稿里填的值可能一次都没被用上（2026-09-11
+                 真故障：草稿 union 本地命中 ✓，服务端按站点规则抽 0）。这里给的是服务端回传的
+                 真实取值与出处，是「为什么正式跑抽不出正文」唯一可信的答案。 -->
+            <div v-if="!running && usedRows.length" class="pd-used" :class="{ warn: draftOverridden.length }">
+              <div class="pd-used-h">
+                <b>服务端实际生效的解析</b>
+                <span class="pd-used-sub muted">引擎按「入口 &gt; 站点 &gt; 源级」逐键覆盖后的值 —— 与右侧草稿可能不同</span>
+              </div>
+              <div v-if="draftOverridden.length" class="pd-used-warn">
+                ⚠ 右侧草稿里填的<template v-for="(k, i) in draftOverridden" :key="k"><span v-if="i">、</span>{{ PARSE_KEY_LABELS[k] || k }}</template>选择器<strong>本次并没有被使用</strong>：服务端取自站点规则。
+                本地命中徽标只说明草稿选择器匹配 DOM，不代表提取按它执行。
+              </div>
+              <div class="pd-used-list">
+                <div v-for="(r, i) in usedRows" :key="i" class="pd-used-row">
+                  <span class="pd-used-stage">{{ r.stage === 'list' ? '列表' : '详情' }}</span>
+                  <span class="pd-used-dom mono" :title="r.url">{{ r.url }}</span>
+                  <span class="pd-used-sels">
+                    <code v-if="r.content_selector">正文 {{ r.content_selector }}</code>
+                    <code v-if="r.title_selector">标题 {{ r.title_selector }}</code>
+                    <code v-if="r.stage === 'list' && r.selector">条目 {{ r.selector }}</code>
+                  </span>
+                  <!-- 出处（v0.54）：归属源读后端记的 `ledger` 逐键痕迹（台账值是被静默并进 parse 的，
+                       光看 source 会把站点来的值标成「源级配置」）；装配源/源级维持原口径。 -->
+                  <span class="pd-used-src" :class="{ site: r.source !== 'source' }" :title="parseUsedLabel(r)">
+                    {{ parseUsedLabel(r) }}
+                  </span>
+                  <span v-if="ledgerTags(r).length" class="pd-used-keys">
+                    <span v-for="(t, i) in ledgerTags(r)" :key="t.key" class="pd-used-k"><template v-if="i"> · </template>{{ t.key }} → {{ t.label }}</span>
+                  </span>
+                </div>
+              </div>
+            </div>
             <div v-if="running" class="pd-hint"><span class="spinner"></span> 抓取中：请求目标页并跑解析，稍候…</div>
             <template v-else-if="result && result.ok">
               <div v-if="result.items && result.items.length" class="pd-list">
@@ -239,6 +273,7 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useAppStore } from '../stores/app.js'
+import { PARSE_KEY_LABELS, parseUsedLabel } from '../utils/parseProfile.js'  // v0.53「服务端实际生效」块的键名口径（与源表单同源）+ v0.54 出处标签
 
 const props = defineProps({
   init: { type: Object, default: () => ({}) },   // 打开时快照的当前解析配置
@@ -494,14 +529,53 @@ function hitCls(key) {
   if (n === null) return ''
   return n > 0 ? (key === 'selector' ? 'hot-sel' : 'hot-con') : 'zero'
 }
+/* 命中徽标的措辞必须点明它是**本地核对**：计数来自沙箱 iframe 里的 INJECT_HL_SCRIPT（浏览器拿
+   当前草稿选择器在这份回传 HTML 上数 DOM），跟服务端抽了什么没有任何关系。此前它写「在实时页面
+   命中 N 处」，用户很自然地读成「我的配置生效了」—— 2026-09-11 那次「我明明测试是可以的啊」
+   就是这么来的：草稿绿 ✓，正式 run 按站点规则抽 0。 */
 function hitTitle(key) {
   const n = hits[key]
   if (n === null) return ''
   const nm = key === 'selector' ? '条目选择器' : '内容选择器'
+  const tail = '—— 本地核对：浏览器拿你当前的草稿选择器在这份回传 HTML 上数的命中，不代表服务端提取结果；'
+    + '服务端按「入口 > 站点 > 源级」逐键覆盖后的值抽取，实际生效值见「解析样例 → 服务端实际生效的解析」'
   return n > 0
-    ? `${nm}在实时页面命中 ${n} 处；悬浮输入框可单独聚焦该组高亮`
-    : `${nm} 0 命中：检查选择器是否匹配页面实际 DOM（过程日志 WARN 有归因；JS 动态渲染页可换「浏览器渲染」模式）`
+    ? `${nm}在实时页面命中 ${n} 处；悬浮输入框可单独聚焦该组高亮。${tail}`
+    : `${nm} 0 命中：检查选择器是否匹配页面实际 DOM（过程日志 WARN 有归因；JS 动态渲染页可换「浏览器渲染」模式）。${tail}`
 }
+
+/* 服务端本次实际生效的解析（engine._note_parse_used → routes payload.parse_used）。 */
+const usedRows = computed(() => {
+  const r = result.value
+  return (r && Array.isArray(r.parse_used)) ? r.parse_used : []
+})
+/* 归属源（v0.54）：后端把「台账值并进 base parse」的逐键痕迹放在 `row.ledger.keys`。
+   **只在同一行的键出处不一致时**才逐键展开 —— 全都来自站点解析默认时，行级标签已经说清楚了，
+   再列一遍只是噪声（与「不改行为就不打扰」同口径）。 */
+const ledgerTags = (row) => {
+  const keys = (row && row.ledger && row.ledger.keys) || null
+  if (!keys) return []
+  const kinds = new Set(Object.values(keys))
+  if (kinds.size < 2) return []
+  return Object.entries(keys).map(([k, kind]) => ({
+    key: PARSE_KEY_LABELS[k] || k,
+    label: kind === 'override' ? '入口链接独立解析' : '解析默认',
+  }))
+}
+/* 草稿里填了、但**服务端一次都没用上**的选择器键 —— 只在「当前结果与草稿仍对齐」时判定，
+   避免拿旧结果误报（parseStale 见下方 parseKey 段）。这正是那次故障的形态：草稿 union 本地命中 ✓，
+   服务端却按站点规则抽 0，两边都「有道理」而用户无从分辨。 */
+const draftOverridden = computed(() => {
+  if (parseStale.value) return []
+  const out = []
+  for (const k of ['content_selector', 'selector']) {
+    const mine = String(draft[k] || '').trim()
+    if (!mine) continue
+    const theirs = usedRows.value.map(r => String(r[k] || '').trim()).filter(Boolean)
+    if (theirs.length && !theirs.includes(mine)) out.push(k)
+  }
+  return out
+})
 
 onMounted(() => window.addEventListener('message', onStageMessage))
 onBeforeUnmount(() => window.removeEventListener('message', onStageMessage))

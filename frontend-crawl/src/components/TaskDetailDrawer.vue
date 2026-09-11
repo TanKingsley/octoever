@@ -124,6 +124,7 @@ import { useAppStore } from '../stores/app.js'
 import { useSourceStore } from '../stores/sources.js'
 import { useConfirmStore } from '../stores/confirm.js'
 import { canExportRun, needsDelivery } from '../stores/sources.js'
+import { saveBlob } from '../utils/download.js'
 import TaskDeliverModal from './TaskDeliverModal.vue'
 import { go } from '../router.js'
 
@@ -312,15 +313,7 @@ async function downloadCsv(t) {
   busyCsv.add(t.id)
   try {
     const r = await app.api('/api/v1/crawl/tasks/' + runId + '/export', { _silent: true })
-    const blob = await r.blob()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'task_' + runId + '_' + (t.target_table || 'results') + '.csv'
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(url)
+    await saveBlob(r, 'task_' + runId + '_' + (t.target_table || 'results') + '.csv')
   } catch (e) {
     app.t(e.message || '导出失败', 'error')
   } finally { busyCsv.delete(t.id) }

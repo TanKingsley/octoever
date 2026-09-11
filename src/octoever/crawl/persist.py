@@ -569,12 +569,14 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
     try:
         if mode == "file":
             from .artifacts import write_artifact_bytes
-            from .export import render_rows
+            from .export import build_rows_export
             try:
                 day = datetime.now().strftime("%Y%m%d")
-                data = render_rows(rows, file_format)
-                write_artifact_bytes(tenant_id, int(task_id), file_format, day, data)
-                emit("INFO", f"文件输出完成: {file_format}, rows={len(rows)}")
+                # 超长正文（>32767）表格装不下 → 产物自动改出 zip（表格 + content/*.txt），
+                # 扩展名随渲染结果走，文件名仍 {run_id}_{day}.{ext}，故与 zip 判定保持一致。
+                data, ext = build_rows_export(rows, file_format)
+                write_artifact_bytes(tenant_id, int(task_id), ext, day, data)
+                emit("INFO", f"文件输出完成: {ext}, rows={len(rows)}")
             except Exception as e:
                 logger.warning("[crawl][%s] 文件输出失败（留存快照兜底）: %s: %s", sid, type(e).__name__, str(e)[:200])
                 result["error"] = f"{type(e).__name__}: {e}"

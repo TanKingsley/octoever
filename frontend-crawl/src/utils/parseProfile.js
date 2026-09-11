@@ -253,3 +253,224 @@ function _pagesOf(raw) {
 
 /* include 开关视觉口径：与源级 parse 一致 —— 未声明也显示「保留」（源级缺省即抓） */
 export function lpIncludeOn(v) { return v !== false }
+
+/* ── 跨层解析覆盖 diff（2026-09-11）────────────────────────────────────────────────
+
+   背景：解析优先级自 v0.49.1 倒置为「入口 > 站点 > 源级，**按键无条件覆盖**」，但源表单上
+   看不出「本卡这一项其实被站点台账接管了」—— 用户改了源级选择器却不生效，只看到抽出 0 条。
+
+   把「上层（站点 parse_default / 入口 parse_override / 装配 parse_rules）盖掉了本层哪几个键、
+   盖成什么」摊平成一份可渲染的表。键集 = 6 个文本选择器键 + html_under_json（与
+   PARSE_TEXT_KEYS 同源，不另立第四份镜像）；比较口径对齐 lpClean / 后端 _normalize_site_parse：
+   文本键 trim 后非空才算声明，html_under_json 须 === true。
+
+   返回 `{ key: { mine, theirs, changed } }`，只含 **higher 声明过**的键（higher 声明即生效，
+   见 engine._resolve_parse_for / access.effective_source）。`changed` 是**值真的不同** ——
+   上层声明了但与源级同值时不算「被盖掉」，UI 不该制造惊吓（与 engine._note_parse_used 的
+   `overridden` 同口径）。higher 为空 → `{}`（无覆盖，UI 走原有单层展示）。
+
+   注：higher 用编辑形态还是规范形态都能吃（只读非空键），故源表单与台账编辑器可共用。 */
+export function parseOverrideDiff(base, higher) {
+  const b = (base && typeof base === 'object') ? base : {}
+  const h = (higher && typeof higher === 'object') ? higher : {}
+  const out = {}
+  for (const k of PARSE_TEXT_KEYS) {
+    const theirs = String(h[k] || '').trim()
+    if (!theirs) continue
+    const mine = String(b[k] || '').trim()
+    out[k] = { mine, theirs, changed: mine !== theirs }
+  }
+  if (h.html_under_json === true) {
+    out.html_under_json = { mine: b.html_under_json === true, theirs: true, changed: b.html_under_json !== true }
+  }
+  return out
+}
+
+/* 解析键 → 中文名（覆盖提示/汇总文案统一口径；与 SourceFormModal.ruleSummary、详情抽屉
+   poSummary 的措辞对齐，避免同一件事在三处叫三个名字） */
+export const PARSE_KEY_LABELS = {
+  content_selector: '正文',
+  title_selector: '标题',
+  selector: '条目',
+  pagination: '分页',
+  data_path: '列表数据路径',
+  url_field: '条目 URL 字段',
+  html_under_json: 'HTML 片段',
+  // v0.55 详情页「展开全部键」补齐：行为键（台账层可声明，v0.50 下沉）与自定义字段
+  max_pages: '列表页上限',
+  include_title: '抓取标题',
+  include_content: '抓取正文',
+  fields: '自定义字段',
+}
+
+/* 试抓面板「这一行的解析值来自哪一层」→ 展示文案（v0.54）。单拎成纯函数只为可单测
+   （组件测试栈不 mount 组件）；PreviewDebugPanel 的模板直接调它。
+
+   三种形态，优先级从高到低：
+   1. `row.ledger`（**归属源**专用痕迹）= access.effective_source 记的 `_parse_from`
+      —— 归属源的台账值是被静默并进 base parse 的（引擎看到的 rules 恒空），不读它就会把
+      站点来的值标成「源级配置」（2026-09-11 那次误标的根因）。`keys` 逐键给 site/override。
+   2. `row.source === 'link:<入口链接>'`（v0.58 入口链接独立解析）= 该 URL 精确命中的 URL 规则
+      ——不按域名、只作用于这一条入口链接及其详情页。与 3 分开：说成「源级配置」会指错改动位置。
+   3. `row.source === 'site:<域>·<域>'`（无归属装配源）= 引擎按 URL host 选中的那一条规则；
+      同时写明「按域名生效」——装配源无归属，站点与它只是域名相同。
+   4. 其余 = 源级配置自己说了算。
+
+   `key` 省略时返回整行的概览标签；给了 key 则只判该键的出处（面板已按行展示三条选择器，
+   逐键更准：同一条规则可以只盖住正文、标题仍走源级）。 */
+export function parseUsedLabel(row, key) {
+  const r = (row && typeof row === 'object') ? row : {}
+  const ledger = (r.ledger && typeof r.ledger === 'object') ? r.ledger : null
+  const keys = (ledger && ledger.keys && typeof ledger.keys === 'object') ? ledger.keys : null
+  if (keys && (!key || keys[key])) {
+    const site = String(ledger.site || '').trim() || '该站点'
+    const kind = (key && keys[key]) || Object.values(keys)[0]
+    return `站点「${site}」${kind === 'override' ? '入口链接独立解析' : '解析默认'}`
+  }
+  const src = String(r.source || '').trim()
+  if (src.startsWith('link:')) {
+    return `入口链接独立解析 ${src.slice(5)}（仅此链接及其详情页）`
+  }
+  if (src && src !== 'source') {
+    return `站点规则 ${src.replace(/^site:/, '').replace(/·/g, ' · ')}（按域名生效）`
+  }
+  return '源级配置'
+}
+
+/* ── 采集源详情页「实际生效的解析」逐行渲染（2026-09-11）────────────────────────────
+
+   背景：详情页解析卡原本直读 `src.parse`（**源级存储值**），可归属源运行时用的是站点
+   `parse_default` ∪ 入口链接 `parse_override`（按键无条件覆盖），装配源用的是 `parse_rules`
+   —— 「显示的选择器不是真正跑的」。与 site_access 只读回显同一类问题，同样在只读页修。
+
+   数据源 = 后端 `GET /sources/{id}` 的 `runtime_parse`（access.runtime_parse_display，
+   内部直接调 effective_source，不另立口径）。本函数只把那份投影摊平成可渲染行。
+
+   行的取舍：**只出「实际声明/生效」的键**，不出全部 11 个键的当前值 —— 否则每个源都会多出
+   「抓取标题 是」「列表页上限 50」这类永不变化的噪声行。`max_pages` 的默认值取自后端下发的
+   `list_pages_default`（来自 settings.crawl_list_pages_default，可配 → 前端不镜像常量，必漂）。
+
+   `overridden` 与 parseOverrideDiff.changed / engine._note_parse_used 同口径：**值真不同**才算
+   被盖掉，同值不制造惊吓。 */
+
+const RT_TOGGLE_KEYS = ['include_title', 'include_content']
+
+/* 解析键展示顺序（文本键同 PARSE_TEXT_KEYS 序，再补 html_under_json / 行为键 / 自定义字段） */
+export const PARSE_ROW_ORDER = [
+  ...PARSE_TEXT_KEYS, 'html_under_json', 'max_pages', 'include_title', 'include_content', 'fields',
+]
+
+/* 该键「值本身值得单独一行」吗（= 非默认 / 非空）。生效层用它过滤噪声行。 */
+function _rtNotable(v, k, lpd) {
+  if (v === undefined || v === null) return false
+  if (k === 'html_under_json') return v === true
+  // lpd 非有限数 = 后端没下发（旧接口/加载中）→ 无从判断「是不是默认值」，宁可不冒行
+  if (k === 'max_pages') return Number.isFinite(lpd) && Number(v) !== lpd
+  if (RT_TOGGLE_KEYS.includes(k)) return v === false
+  if (k === 'fields') return Array.isArray(v) && v.length > 0
+  return String(v).trim() !== ''
+}
+
+/* 值 → 人话（模板优先用它；拿不到再退原始 v） */
+function _rtDisplay(k, v) {
+  if (RT_TOGGLE_KEYS.includes(k)) return v ? '是' : '否'
+  if (k === 'max_pages') return `${v} 页`
+  if (k === 'html_under_json') return '是'
+  if (k === 'fields') {
+    const names = (Array.isArray(v) ? v : []).map(f => (f && (f.name || f.key)) || '').filter(Boolean)
+    return names.length ? `${names.length} 个：${names.join('、')}` : `${(Array.isArray(v) ? v : []).length} 个`
+  }
+  return String(v)
+}
+
+/* 生效 dict + 源级 dict + 逐键出处 → 行（详情页生效卡与装配规则块共用一套渲染口径） */
+function _rtRows(eff, base, fromKeys, site, lpd) {
+  const rows = []
+  for (const k of PARSE_ROW_ORDER) {
+    const bv = base[k]
+    // 生效层没给值 = 该键就是源级的（也是 runtime 未拉到时整个降级回源级的路径）→ 取源级值，
+    // 否则降级路径上 max_pages 会渲染成「undefined 页」、且被 String 比较误判成「值不同」。
+    const ev = eff[k] === undefined ? bv : eff[k]
+    const differs = String(ev === undefined ? '' : ev) !== String(bv === undefined ? '' : bv)
+    if (!_rtNotable(ev, k, lpd) && !differs) continue
+    const fromLedger = !!fromKeys[k]
+    rows.push({
+      key: k,
+      label: PARSE_KEY_LABELS[k] || k,
+      value: ev,
+      display: _rtDisplay(k, ev),
+      // 出处标签；空串 = 该键就是源级自己的值（模板据此不渲染标签，别在模板里做字符串比对）
+      from: fromLedger ? parseUsedLabel({ ledger: { site, keys: fromKeys } }, k) : '',
+      // 源级那个值只在**真被盖掉**时才有话说（模板的「源级此处填的 X 运行时不生效」）；
+      // 台账声明了但同值 → 不是被盖，不给 mine，免得拼出一句误导的文案
+      mine: fromLedger && differs ? _rtDisplay(k, bv) : '',
+      overridden: fromLedger && differs,
+    })
+  }
+  return rows
+}
+
+/* mode=site / source：生效值 + （site 时）逐键出处。`sourceParse` = 该源的**存储** parse，
+   用来标出「源级填了但运行时不生效」的值。 */
+export function runtimeParseRows(runtime, sourceParse) {
+  const rt = (runtime && typeof runtime === 'object') ? runtime : {}
+  return _rtRows(
+    (rt.parse && typeof rt.parse === 'object') ? rt.parse : {},
+    (sourceParse && typeof sourceParse === 'object') ? sourceParse : {},
+    (rt.from && typeof rt.from === 'object') ? rt.from : {},
+    String(rt.site || ''),
+    Number(rt.list_pages_default),
+  )
+}
+
+/* 解析规则块（两种规则合并成同一渲染形状）：
+   - **域名规则**（装配源，`runtime.rules`）= 站点解析默认快照，按 host 命中；
+   - **URL 规则**（归属源，`runtime.url_rules`，v0.58）= 入口链接独立解析，按 URL 精确命中。
+
+   引擎口径 = base ∪ rule.parse（规则键覆盖源级，未声明的键落回源级，见 engine._resolve_parse_for）
+   —— 故块内**只列规则自己声明的键**（落库经 _normalize_site_parse，键在即声明，不看值）；
+   其余键由卡片说明兜（「未列出的键按源级配置」）。此处刻意不像生效卡那样比 diff：规则是逐 URL
+   命中的，全局没有「源级那个值被盖掉」这回事。 */
+export function runtimeRuleRows(runtime) {
+  const rt = (runtime && typeof runtime === 'object') ? runtime : {}
+  const rules = [
+    ...(Array.isArray(rt.rules) ? rt.rules : []),
+    ...(Array.isArray(rt.url_rules) ? rt.url_rules : []),
+  ]
+  const out = []
+  for (const r of rules) {
+    const domains = (r && Array.isArray(r.domains)) ? r.domains.filter(Boolean) : []
+    const urls = (r && Array.isArray(r.urls)) ? r.urls.filter(Boolean) : []
+    if (!domains.length && !urls.length) continue
+    const p = (r && r.parse && typeof r.parse === 'object') ? r.parse : {}
+    const rows = []
+    for (const k of PARSE_ROW_ORDER) {
+      if (!Object.prototype.hasOwnProperty.call(p, k)) continue
+      rows.push({ key: k, label: PARSE_KEY_LABELS[k] || k, value: p[k], display: _rtDisplay(k, p[k]) })
+    }
+    // kind=url → 入口链接级（仅此链接 + 其详情页）；kind=domain → 站点级（按域名生效）
+    out.push({ kind: urls.length ? 'url' : 'domain', domains, urls, rows })
+  }
+  return out
+}
+
+/* ── 站点入口链接 → 采集源表单「预设栏目」───────────────
+   只取**启用**的：停用的栏目不参与建源（与运行时/合规口径一致）。列表与下方空态文案共用
+   这一个判据，避免「哪些算预设栏目」在两处各写一遍。 */
+export function presetUrlsOf(urls) {
+  return (Array.isArray(urls) ? urls : []).filter(u => u && u.enabled)
+}
+
+/* 预设栏目为空时的说明（采集源表单快捷/向导两处共用）——**必须区分两种空**，否则提示会骗人：
+   ① 一条入口链接都没有   → 去「添加」；
+   ② 有 N 条但全被停用   → 去「添加」只会撞「URL 已存在」，正确动作是**启用**。
+   此前两种情况共用「暂无启用的入口链接 —— 请先…添加」一句：站点档案里明明看得见那条栏目，
+   采集源这边却说「暂无」，用户被引向错误的动作（2026-09-11 实测，安徽省公安厅站点）。 */
+export function seedEmptyNote(urls, manualTip) {
+  const list = Array.isArray(urls) ? urls : []
+  const off = list.filter(u => u && !u.enabled).length
+  if (off) {
+    return `该站点有 ${off} 条入口链接，但都处于停用状态 —— 到「站点档案 → 入口链接」启用后才会出现在这里，${manualTip}`
+  }
+  return `该站点暂无入口链接 —— 请先到「站点档案 → 入口链接」添加，${manualTip}`
+}

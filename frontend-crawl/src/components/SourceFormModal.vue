@@ -177,8 +177,9 @@
                   </div>
                 </div>
               </div>
-              <div v-else-if="selectedDs" class="field-note" style="color:var(--c-hint);font-size:12px;margin-top:6px">
-                该站点暂无启用的入口链接 —— 请先到「站点档案 → 入口链接」添加，或改用「更多设置 →」手动填写。
+              <div v-else-if="selectedDs" class="field-note"
+                   :style="{ color: disabledUrlCount ? 'var(--c-alert)' : 'var(--c-hint)', fontSize: '12px', marginTop: '6px' }">
+                {{ seedEmptyNote(selectedDs.urls, '或改用「更多设置 →」手动填写。') }}
               </div>
               <div v-else class="field-note" style="color:var(--c-hint);font-size:12px;margin-top:6px">
                 请先在上方选择归属站点；若无站点，请先到「站点档案」创建站点。
@@ -262,8 +263,9 @@
                         <span v-if="u.url_desc" class="muted" style="flex:none">（{{ u.url_desc }}）</span>
                       </label>
                     </div>
-                    <div v-else-if="selectedDs" class="field-note" style="color:var(--c-hint);font-size:12px;margin-top:6px">
-                      该站点暂无启用的入口链接 —— 请先到「站点档案 → 入口链接」添加，或手动填写种子 URL。
+                    <div v-else-if="selectedDs" class="field-note"
+                         :style="{ color: disabledUrlCount ? 'var(--c-alert)' : 'var(--c-hint)', fontSize: '12px', marginTop: '6px' }">
+                      {{ seedEmptyNote(selectedDs.urls, '或手动填写种子 URL。') }}
                     </div>
                   </template>
                 </div>
@@ -369,8 +371,9 @@
                       <span v-if="u.url_desc" class="muted" style="flex:none">（{{ u.url_desc }}）</span>
                     </label>
                   </div>
-                  <div v-else-if="selectedDs" class="field-note" style="color:var(--c-hint);font-size:12px;margin-top:6px">
-                    该站点暂无启用的入口链接 —— 请先到「站点档案 → 入口链接」添加，或手动填写种子 URL。
+                  <div v-else-if="selectedDs" class="field-note"
+                       :style="{ color: disabledUrlCount ? 'var(--c-alert)' : 'var(--c-hint)', fontSize: '12px', marginTop: '6px' }">
+                    {{ seedEmptyNote(selectedDs.urls, '或手动填写种子 URL。') }}
                   </div>
                 </template>
               </div>
@@ -420,7 +423,7 @@
               <div v-if="linkLocked" class="form-group full" style="margin-bottom:2px">
                 <div class="lock-hint" style="margin:0">
                   <span v-html="app.icons.lock" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
-                  已归属站点「<b>{{ selectedDs.name }}</b>」：限速/超时/代理/渲染继承自该站点的访问风控，在此填写不生效——请到站点档案「访问风控」统一调整；下方 Cookies / 登录等会话凭据仍属本源，可正常配置。
+                  已归属站点「<b>{{ selectedDs.name }}</b>」：限速/超时/代理/渲染/TLS 兼容继承自该站点的访问风控，在此填写不生效——请到站点档案「访问风控」统一调整；下方 Cookies / 登录等会话凭据仍属本源，可正常配置。
                 </div>
               </div>
               <div v-else class="form-group full" style="margin-bottom:2px">
@@ -466,6 +469,21 @@
                        title="浏览器渲染（render=playwright）截帧前最多等 N 秒让 JS 异步数据灌入 DOM（有界 networkidle，页面提前空闲立即返回）；0=关闭稳定化；默认 15（坏网络/慢接口可再调大至 30）" />
               </div>
               <div class="form-group full">
+                <div class="incr-row">
+                  <label class="toggle" :class="{ disabled: linkLocked }"
+                         :title="linkLocked ? '已归属站点：该开关随站点档案「访问风控」，此处只读' : '老式服务端（多为旧 IIS）不支持 RFC 5746 安全重协商，新版 OpenSSL 会直接拒绝握手（报错 UNSAFE_LEGACY_RENEGOTIATION_DISABLED）。开启后仅放宽首次握手，证书与域名校验不变。'">
+                    <input type="checkbox" v-model="form.fetch.legacy_tls" :disabled="linkLocked" />
+                    <span class="slider"></span>
+                  </label>
+                  <div class="incr-text">
+                    <b>兼容旧版 TLS 重协商</b>
+                    <div class="field-note" style="font-size:11.5px;color:var(--c-hint);margin-top:2px">
+                      仅用于老式政务/企业站点（旧 IIS）。开启只放宽首次握手，证书与域名校验不变；非此类站点请保持关闭。
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="form-group full">
                 <label class="form-label">静态 Cookies（JSON 对象）</label>
                 <textarea class="form-textarea" :class="{ 'req-invalid': !!missing.cookies }" data-req="cookies-ctl" v-model="form.fetch.cookies" rows="2"
                           @input="missing.cookies = ''" :placeholder='isEdit ? "留空=保持不变（已配置 Cookies 已隐藏）" : "{\"sessionid\":\"abc123\"}"' />
@@ -504,14 +522,19 @@
                 站点解析规则 <span class="rp-tag">跨站装配源 · 运行时按站点台账实时派生 · 当前 {{ shownRules.length }} 条</span>
               </div>
               <div class="field-note" style="color:var(--c-hint);font-size:11.5px">
-                本源无归属，解析不写死在这里：运行时按<b>种子域名</b>归属到站点，取该站「解析默认 ← 该站种子的入口链接独立解析」，
-                按 URL 逐站生效、盖过下方解析卡的源级配置。<b>站点档案改完即时生效，无需回来刷新或重建源</b>；
+                本源无归属，解析不写死在这里：运行时按<b>种子域名</b>归属到站点，取该站「解析默认」为该域兜底，
+                该站被选种子若挂了<b>入口链接独立解析</b>则只作用于<b>那一条</b>链接（URL 精确命中，不波及其它种子）；
+                两者都按 URL 生效、盖过下方解析卡的源级配置。<b>站点档案改完即时生效，无需回来刷新或重建源</b>；
                 下方为当下派生结果（只读），出处是「站点档案 → 编辑 → 解析默认 / 入口链接 → 独立解析」。
               </div>
               <div class="rp-list" v-if="shownRules.length">
                 <div class="rp-row" v-for="(r, i) in shownRules" :key="i">
-                  <span class="rp-dom mono">{{ (r.domains || []).join(' · ') || '（无域名）' }}</span>
+                  <span class="rp-dom mono">{{ ruleHeadOf(r) }}</span>
                   <span class="rp-sum">{{ ruleSummary(r.parse) }}</span>
+                  <span v-if="r._ovr.length" class="rp-ovr"
+                        :title="'运行时这几项以本条站点规则为准，下方解析卡的源级同键不生效'">
+                    ⚠ 盖过源级：{{ r._ovr.join('、') }}
+                  </span>
                 </div>
               </div>
               <div class="field-note" style="color:var(--c-hint);font-size:11.5px" v-else>
@@ -571,6 +594,31 @@
                   <span v-else class="ce-na">接口返回体原文</span>
                   <span class="ce-fb" v-if="form.type !== 'api'">整页兜底（含导航 / 页脚）</span>
                   <span class="ce-fb" v-else>无选择器可配</span>
+                </div>
+                <!-- v0.53 逐键「被站点接管」：优先级是「入口 > 站点 > 源级，按键无条件覆盖」，源级随时
+                     可能整项不生效。此处把运行时**实际用的那个值**和它的出处摊在用户改值的正下方 ——
+                     此前只显示源级自己填的值，改完不生效只能靠猜（2026-09-11 真故障的可见性根因）。 -->
+                <template v-for="k in OVR_ROW_KEYS" :key="k">
+                  <div v-if="form.type !== 'api' && overrideKeys[k]" class="ce-ovr"
+                       :class="{ strong: overrideKeys[k].changed }">
+                    <span class="ce-ovr-tag">{{ PARSE_KEY_LABELS[k] }}</span>
+                    <span>运行时实际用</span>
+                    <template v-for="(x, i) in overrideKeys[k].values" :key="i">
+                      <span v-if="i" class="ce-ovr-sep">；</span><code>{{ x.v }}</code><span class="ce-ovr-from">（{{ x.from }}）</span>
+                    </template>
+                    <span v-if="overrideKeys[k].changed" class="ce-ovr-bad">　源级此处填的「{{ overrideKeys[k].mine || '（空）' }}」运行时<strong>不生效</strong></span>
+                    <span v-else class="ce-ovr-fb">（与源级同值，当前无影响）</span>
+                  </div>
+                </template>
+                <div v-if="overrideNote" class="ce-ovr-note">
+                  ⚠ 本卡 {{ overrideNote.n }} 项被站点台账接管且与源级取值不同：{{ overrideNote.labels.join('、') }}
+                  —— 运行时以站点档案为准，改上面这几行<strong>不生效</strong>（出处见各行；要改去「站点档案 → 编辑 → 解析默认 / 入口链接」）。
+                </div>
+                <!-- v0.54 反向说明：同域站点存在 ≠ 会被接管。无归属源未启用台账解析时明确写出「不受影响」，
+                     免得用户看到站点档案里同名域配了解析，就以为自己填的源级选择器白填了。中性色，非警告。 -->
+                <div v-if="ledgerIdleNote" class="ce-ledger-note">
+                  站点台账里有同域站点「{{ ledgerIdleNote.join('、') }}」，但本源<strong>未</strong>启用「按站点台账解析」，
+                  本表选择器<strong>不会被它覆盖</strong>（该站点并非本源的归属站点，仅域名相同）。
                 </div>
                 <div class="ce-note" :class="{ off: flagsOff }">{{ extractFlagNote }}</div>
 
@@ -961,7 +1009,7 @@ import SiteSelect from './SiteSelect.vue'  // 站点下拉自绘（替换原生 
 import ColTypeField from './ColTypeField.vue'  // 栏目类型自绘可编辑下拉（替换原生 datalist：可重开换选 + 已选词不入列）
 import { revealFieldError } from '../utils/fieldError.js'  // 就地错误：字段消息写 reactive + 定位滚动 + 红闪（无 toast）
 import { DEFAULT_UA } from '../ua.js'  // 默认 UA 唯一事实源（真实浏览器 UA）
-import { FIELD_SPECS, parseSpec, composeSpec, seedFieldParams, fieldNameIssue, lpDeclaredCount, lpMeaningful } from '../utils/parseProfile.js'  // v0.50 字段类型工具集中（LedgerParseEditor 同源）；lpDeclaredCount/lpMeaningful 供台账继承提示
+import { FIELD_SPECS, parseSpec, composeSpec, seedFieldParams, fieldNameIssue, lpDeclaredCount, lpMeaningful, parseOverrideDiff, PARSE_KEY_LABELS, presetUrlsOf, seedEmptyNote } from '../utils/parseProfile.js'  // v0.50 字段类型工具集中（LedgerParseEditor 同源）；lpDeclaredCount/lpMeaningful 供台账继承提示；parseOverrideDiff/PARSE_KEY_LABELS 供「本卡被站点接管」逐键标注（v0.53）；presetUrlsOf/seedEmptyNote 供预设栏目列表与空态文案（区分「没有」与「全停用」）
 
 const props = defineProps({
   source: { type: Object, default: null },
@@ -1297,11 +1345,12 @@ function blank() {
     incremental: false,  // 持续增量（v0.34）：列表/站点地图源只抓「已见基线」之外的新 URL
     fetch_limit: _fetchLimitDefault(),  // 单轮抓取条数（列表/站点地图源逐源可设；默认/上限见 GET /crawl/config）
     content_crypt: false,  // 正文压缩加密落库（v0.41）：content/text 字段落库前 zlib+AES-256-GCM，库内无明文正文
-    fetch: { rate_per_min: _rateDefault(), timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', render_wait: 15, login_url: '', login_form: '' },
+    fetch: { rate_per_min: _rateDefault(), timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', render_wait: 15, legacy_tls: false, login_url: '', login_form: '' },
     parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '',
              html_under_json: false, title_selector: '',
              include_title: true, include_content: true, max_pages: _listPagesDefault(), fields: [] },
     parse_rules: [],  // 跨站装配源携带的「站点解析快照」（v0.49）：无归属 list_page 按 URL host 逐站选规则
+    parse_from_ledger: false,  // v0.54：无归属源是否按种子域名接管站点台账解析。仅装配屏置 true；手配源缺省 false = 台账完全不参与
     schedule: { type: 'manual', cron: '', hour: 8 },  // 新建默认仅手动抓取：不自动定时，用户显式选每天/cron 才排程
     output: { datasource_id: '', target_table: '', conflict_strategy: 'skip', mode: 'none', file_format: 'csv', conn: connBlank() },
     raw_retention_days: 7,
@@ -1448,7 +1497,12 @@ const seedChecks = ref([])  // 勾选中的入口链接 URL（↔ form.seeds 双
 const linkedOptions = computed(() =>
   dsStore.dataSources.filter(d => d.enabled || d.id === form.data_source_id))  // 启用 + 当前归属（已停用也可见）
 const selectedDs = computed(() => dsStore.dataSources.find(d => d.id === form.data_source_id) || null)
-const seedLinks = computed(() => (selectedDs.value ? (selectedDs.value.urls || []).filter(u => u.enabled) : []))
+const seedLinks = computed(() => presetUrlsOf(selectedDs.value && selectedDs.value.urls))
+/* 「有链接但全被停用」数（= 总数 − 启用数）：空态文案与配色据此区分「真·没有」与「有但停用」 */
+const disabledUrlCount = computed(() => {
+  const urls = (selectedDs.value && selectedDs.value.urls) || []
+  return urls.length - seedLinks.value.length
+})
 const linkLocked = computed(() => form.link_mode === 'linked' && !!selectedDs.value)
 /* v0.50.1 归属站点「台账解析」继承提示：台账层（站点解析默认 + 入口链接独立解析）在合规检查与运行时
    按「入口覆盖 > 站点默认 > 本源级 parse」逐键生效——本表单解析卡是**兜底最低优先级**，留空 ≠ 不解析。
@@ -1488,16 +1542,28 @@ function poKey(o) {
   }
   return JSON.stringify(p)
 }
-/* v0.49.1 装配规则的有效解析：以站点 parse_default 为底，对本装配“被选中的该站种子 url”逐条在 ds.urls
-   找精确相等行、取其非空 parse_override 逐键覆盖底（只取代 override 声明的键，未声明照常落站点默认）；
-   被选 override 存在 >1 种不同 → console.warn 用底（歧义回退，与后端 access 归属口径一致）。
-   返回 serializeParseRules 可直接吃的 parse 对象（空 = 该站不产规则）。 */
-function effectiveSiteParse(ds, chosenUrls) {
+/* 台账层 parse 归一（白名单键 + html_under_json 真布尔 + 行为键）——与后端 source_store._normalize_site_parse
+   同口径的可编辑子集。URL 规则**保留行为键**（v0.58：max_pages/include_* 随入口链接 override），
+   域名规则在落库时由后端剥掉它们，前端此处不预剥（serializeParseRules 只吃 domains+结构键）。 */
+const PO_BEHAVIOR_KEYS = ['max_pages', 'include_title', 'include_content']
+function normPo(o) {
   const parse = {}
+  for (const k of PD_TEXT_KEYS) { const v = String(o[k] || '').trim(); if (v) parse[k] = v }
+  if (o.html_under_json === true) parse.html_under_json = true
+  for (const k of PO_BEHAVIOR_KEYS) if (o[k] !== undefined && o[k] !== null && o[k] !== '') parse[k] = o[k]
+  return parse
+}
+/* 站点解析默认的规范化快照（**不含**任何入口链接 override）——域名规则的底。
+   override 自 v0.58 起**不再摊平进整源**，而是按 URL 精确分流成 URL 规则（见 urlOverrideRows），
+   否则同域名的其它栏目种子会被这条 override 污染（湖北 gat.hubei.gov.cn 事故的成因）。 */
+function baseSiteParse(ds) {
   const pd = (ds && typeof ds.parse_default === 'object' && ds.parse_default) || {}
-  for (const k of PD_TEXT_KEYS) { const v = String(pd[k] || '').trim(); if (v) parse[k] = v }
-  if (pd.html_under_json === true) parse.html_under_json = true
-  const overrides = []
+  return normPo(pd)
+}
+/* 本条源被选种子中带 parse_override 的 → URL 规则素材 `[{url, parse}]`（入口链接独立解析，v0.58）。
+   与后端 access._url_override_rules 同口径：按 URL trim 后精确相等命中，每条种子至多一条。 */
+function urlOverrideRows(ds, chosenUrls) {
+  const out = []
   const urlRows = (ds && Array.isArray(ds.urls)) ? ds.urls : []
   for (const url of chosenUrls) {
     const su = String(url || '').trim()
@@ -1505,31 +1571,34 @@ function effectiveSiteParse(ds, chosenUrls) {
     for (const row of urlRows) {
       if (String((row && row.url) || '').trim() !== su) continue
       const po = (row && row.parse_override && typeof row.parse_override === 'object') ? row.parse_override : null
-      if (po && poKey(po) !== '{}') overrides.push(po)
+      if (po && poKey(po) !== '{}') out.push({ url: su, parse: normPo(po) })
       break  // 该种子只判一次
     }
   }
-  const distinct = []
-  for (const o of overrides) if (!distinct.some(x => poKey(x) === poKey(o))) distinct.push(o)
-  if (distinct.length > 1) {
-    console.warn('[runAssemble] 站点被选种子含 >1 种不同解析覆盖，歧义回退该站解析默认: ds=' + (ds && ds.id), distinct)
-  } else if (distinct.length === 1) {
-    const o = distinct[0]
-    for (const k of PD_TEXT_KEYS) { const v = String(o[k] || '').trim(); if (v) parse[k] = v }
-    if (o.html_under_json === true) parse.html_under_json = true
-  }
-  return parse
+  return out
 }
 function ruleDomains(r) {
   if (Array.isArray(r && r.domains)) return r.domains.map(x => String(x || '').trim()).filter(Boolean)
   return lst((r && r.domains) || '')
 }
-/* parse_rules → 可落库形态（白名单键 + domains 数组；空规则剔除——与后端 _normalize_parse_rules 同口径，本地先净一道） */
+function ruleUrls(r) {
+  if (Array.isArray(r && r.urls)) return r.urls.map(x => String(x || '').trim()).filter(Boolean)
+  return lst((r && r.urls) || '')
+}
+/* parse_rules → 可落库形态（空规则剔除——与后端 _normalize_parse_rules 同口径，本地先净一道）：
+   **URL 规则** `{urls, parse}` 保留行为键（入口链接级，天然单 URL）；**域名规则** `{domains, parse}`
+   只带结构键（多站路径读各源 base，行为键剥除——与后端一致）。 */
 function serializeParseRules(rules) {
   if (!Array.isArray(rules)) return []
   const out = []
   for (const r of rules) {
     const src = (r && typeof r.parse === 'object' && r.parse) || {}
+    const urls = ruleUrls(r)
+    if (urls.length) {
+      const parse = normPo(src)          // URL 规则：含行为键
+      if (Object.keys(parse).length) out.push({ urls, parse })
+      continue
+    }
     const parse = {}
     for (const k of PD_TEXT_KEYS) {
       const v = String(src[k] || '').trim()
@@ -1546,7 +1615,8 @@ function serializeParseRules(rules) {
    parse_rules 是**装配那一刻**的站点台账快照，引擎不回查库（engine._rules_of 明写「运行确定性 +
    试抓自包含」）—— 站点后来改了「解析默认 / 入口链接独立解析」，规则不会自动跟进。此前这块在界面上
    既看不见也刷不了，只能重建源（丢 id / 历史 / 落库表）。下面按「本源种子域名 → 归属站点」重放一遍
-   effectiveSiteParse 派生规则，覆盖 form.parse_rules（保存即生效；纯前端，不动引擎）。 */
+   rulesFromSites（站点解析默认 → 域名规则；入口链接 override → URL 规则）派生规则，覆盖 form.parse_rules
+   （保存即生效；纯前端，不动引擎）。 */
 function bareD(s) {
   let v = String(s || '').trim().toLowerCase()
   if (!v) return ''
@@ -1571,36 +1641,133 @@ const ruleSites = computed(() => {
   }
   return out
 })
-/* 面板显示条件：**无归属**的 list_page 源（= 跨站装配源）且种子能被站点台账解释。
-   归属源不显示 —— 它走 effective_source 实时继承站点台账，本就不需要快照（也没有规则）。 */
+/* 面板显示条件：**无归属 + 已打标**的 list_page 源（= 跨站装配源）且种子能被站点台账解释。
+   归属源不显示 —— 它走 effective_source 实时继承站点台账，本就不需要快照（也没有规则）；
+   未打标的手配源也不显示 —— 后端 effective_source 对它们恒清 parse_rules，台账完全不参与
+   （v0.54：接管是显式标记专属，见 parse_from_ledger）。 */
 const showRulePanel = computed(() => form.type === 'list_page' && !form.data_source_id
+  && form.parse_from_ledger
   && (form.parse_rules.length > 0 || ruleSites.value.length > 0))
-/* 按**当前**站点台账实时派生的规则（与后端 access._apply_ledger_rules 同口径）——这就是运行时
-   实际生效的那份（运行/合规/试抓预览都走 effective_source，站点改了即时生效，无需任何手动刷新）。
-   派生不出（站点都没配解析）→ 空数组，运行时回落存储快照/源级解析卡。 */
-const derivedRules = computed(() => {
+/* 反向提示（v0.54）：无归属源有同域台账站点、却**未**启用台账解析 —— 说明「域名相同≠会被接管」，
+   免得用户看到站点档案里同域站配了解析就以为源级填了也没用。刻意中性（非警告色）：不受影响，
+   不需要据此改变行为。 */
+const ledgerIdleNote = computed(() => {
+  if (form.type !== 'list_page' || form.data_source_id || form.parse_from_ledger) return null
+  const names = ruleSites.value.map(({ ds }) => ds.name || ds.domain).filter(Boolean)
+  if (!names.length) return null
+  return names
+})
+/* 站点 → 规则（与后端 access._apply_ledger_rules 同口径）：先按被选种子发 **URL 规则**（入口链接
+   独立解析，v0.58，带行为键），再发该站 **域名规则**（parse_default，仅结构键）。 */
+function rulesFromSites(sites) {
   const out = []
-  for (const { ds, chosen } of ruleSites.value) {
-    const parse = effectiveSiteParse(ds, chosen)
+  for (const { ds, chosen } of sites) {
+    for (const { url, parse } of urlOverrideRows(ds, chosen)) out.push({ urls: [url], parse })
+    const parse = baseSiteParse(ds)
     if (Object.keys(parse).length) out.push({ domains: lst(scopeDomainText(ds)), parse })
   }
   return serializeParseRules(out)
+}
+/* 按**当前**站点台账实时派生的规则（与后端 access._apply_ledger_rules 同口径）——这就是运行时
+   实际生效的那份（运行/合规/试抓预览都走 effective_source，站点改了即时生效，无需任何手动刷新）。
+   派生不出（站点都没配解析）→ 空数组，运行时回落存储快照/源级解析卡。 */
+const derivedRules = computed(() => rulesFromSites(ruleSites.value))
+/* 该条站点规则相对源级 parse 盖掉了哪些键（值真的不同才列）——装配源排障的关键一行：
+   同一键各站取值不同时，只看键名根本不知道谁在生效（2026-09-11 那次「源级改了不生效」就卡在这）。 */
+function ruleOverrideLabels(parse) {
+  const d = parseOverrideDiff(form.parse, parse)
+  return Object.keys(d).filter(k => d[k].changed).map(k => PARSE_KEY_LABELS[k] || k)
+}
+/* 面板展示用：实时派生优先；派生为空时显示存库快照（运行时同样会用它兜底）。
+   逐行预挂 `_ovr`（被本规则盖过源级的键名），免得模板里对同一行重复算两遍。 */
+const shownRules = computed(() => {
+  const rows = derivedRules.value.length ? derivedRules.value : form.parse_rules
+  return (Array.isArray(rows) ? rows : []).map(r => ({ ...r, _ovr: ruleOverrideLabels(r.parse) }))
 })
-/* 面板展示用：实时派生优先；派生为空时显示存库快照（运行时同样会用它兜底） */
-const shownRules = computed(() => derivedRules.value.length ? derivedRules.value : form.parse_rules)
-/* 规则解析摘要（只读徽标，同详情抽屉 poSummary 口径；空对象 = 该条会落回源级兜底，前端会剔除） */
+/* 规则行头：URL 规则（v0.58）标「入口链接 · <url>」，域名规则标域名（多域 join）。 */
+function ruleHeadOf(r) {
+  const urls = ruleUrls(r)
+  if (urls.length) return `入口链接 · ${urls.join(' · ')}`
+  const doms = ruleDomains(r)
+  return doms.length ? doms.join(' · ') : '（无域名）'
+}
+/* 规则解析摘要（只读徽标，同详情抽屉 poSummary 口径；空对象 = 该条会落回源级兜底，前端会剔除）。
+
+   **必须带值**：旧实现只打键名（「正文 · 标题」），装配源跨站时同一键各站取值不同 —— 等于没有信息，
+   用户看不出站点规则到底把正文抽成了什么，也就发现不了它盖掉了自己填的源级选择器。 */
 function ruleSummary(parse) {
   const p = (parse && typeof parse === 'object') ? parse : {}
   const out = []
-  if (p.selector) out.push(`条目 ${p.selector}`)
-  if (p.data_path) out.push(`路径 ${p.data_path}`)
+  const put = (label, v) => out.push(`${label} ${_clip(v)}`)
+  if (p.selector) put('条目', p.selector)
+  if (p.data_path) put('路径', p.data_path)
   if (p.html_under_json === true) out.push('HTML 片段')
   if (p.pagination) out.push('分页')
-  if (p.content_selector) out.push('正文')
-  if (p.title_selector) out.push('标题')
-  if (p.url_field) out.push(`URL 字段 ${p.url_field}`)
+  if (p.content_selector) put('正文', p.content_selector)
+  if (p.title_selector) put('标题', p.title_selector)
+  if (p.url_field) put('URL 字段', p.url_field)
   return out.length ? out.join(' · ') : '（无结构键）'
 }
+/* 摘要里的选择器截断：union 选择器动辄上百字符会把整行撑爆；完整值走外层 title 悬浮 */
+function _clip(v) {
+  const s = String(v || '')
+  return s.length > 44 ? s.slice(0, 44) + '…' : s
+}
+
+/* ── 逐键「被上层接管」视图（v0.53）：源表单解析卡与装配面板共用 ────────────────────────
+   优先级自 v0.49.1 起是「入口 > 站点 > 源级，**按键无条件覆盖**」—— 源级这一层随时可能整项被
+   盖掉，而本卡此前把它显示成正常的已配置状态，用户改完不生效只能靠猜。两种源形态各取上层：
+
+   - 归属源：上层 = 该站点 parse_default（**全部**种子）；另有本条源选中的种子 URL 的入口 parse_override
+     ——自 v0.58 起 override 是 **URL 规则**，只作用于那**一条**链接，故逐链接单列出处（不再摊平整源）；
+   - 无归属装配源：上层 = 按种子域名实时派生的各站规则（derivedRules 已按 access._apply_ledger_rules
+     口径实现），同一键可能多站各声明一份（域名规则）、或某条入口链接单独声明一份（URL 规则）分流生效。
+
+   返回 `{ key: { values:[{v,from}], mine, changed } }`；只含被声明的键，空 = 本卡没被接管。 */
+const overrideKeys = computed(() => {
+  const out = {}
+  const ds = selectedDs.value
+  if (form.link_mode === 'linked' && ds) {
+    const nm = ds.name || ds.domain || '该站点'
+    // 站点默认（域名规则）：作用于本条源的**全部**种子
+    const pd = baseSiteParse(ds)
+    for (const [k, d] of Object.entries(parseOverrideDiff(form.parse, pd))) {
+      out[k] = { values: [{ v: d.theirs, from: `站点「${nm}」解析默认` }], mine: d.mine, changed: d.changed }
+    }
+    // 入口链接独立解析（URL 规则，v0.58）：**只作用于那一条种子**，故逐链接单列出处——
+    // 不再把 override 摊平整源（否则会谎称源级这键在本源全局不生效）
+    for (const { url, parse } of urlOverrideRows(ds, lst(form.seeds))) {
+      for (const [k, d] of Object.entries(parseOverrideDiff(form.parse, parse))) {
+        const e = out[k] || (out[k] = { values: [], mine: d.mine, changed: false })
+        const from = `站点「${nm}」入口链接独立解析（仅 ${url}）`
+        if (!e.values.some(x => x.v === d.theirs && x.from === from)) e.values.push({ v: d.theirs, from })
+        if (d.changed) e.changed = true
+      }
+    }
+    return out
+  }
+  // 无归属分支只在**已打标**时才有「被接管」可言（v0.54）；未打标 → 本卡不受任何站点影响，空视图。
+  if (!form.parse_from_ledger) return out
+  for (const r of derivedRules.value) {
+    const urls = ruleUrls(r)
+    const dom = urls.length ? urls.join(' · ') : (ruleDomains(r).join(' · ') || '站点规则')
+    const tail = urls.length ? '（入口链接独立解析，非本源归属）' : '（非本源归属，仅域名相同）'
+    for (const [k, d] of Object.entries(parseOverrideDiff(form.parse, r.parse))) {
+      const e = out[k] || (out[k] = { values: [], mine: d.mine, changed: false })
+      if (!e.values.some(x => x.v === d.theirs)) e.values.push({ v: d.theirs, from: `站点规则 ${dom}${tail}` })
+      if (d.changed) e.changed = true
+    }
+  }
+  return out
+})
+/* 解析卡顶部汇总（只在**有取值差异**时出）：逐行徽标已标，这里给「一共几项、改了白改」的总账。
+   全部同值时不出 —— 与「不需要 toast」同口径：用户不需要据此改变行为就不打扰。 */
+const overrideNote = computed(() => {
+  const changed = Object.keys(overrideKeys.value).filter(k => overrideKeys.value[k].changed)
+  if (!changed.length) return null
+  return { n: changed.length, labels: changed.map(k => PARSE_KEY_LABELS[k] || k) }
+})
+const OVR_ROW_KEYS = ['title_selector', 'content_selector']
 
 /* ── ASSEMBLE 屏（v0.47）：按栏目类型跨站装配集合源（PICK 第 4 卡） ──
    打标体系 = 入口链接 col_type（主题向，与页面结构 url_type 正交）。装配 = 把全部启用站点里
@@ -1661,7 +1828,7 @@ function openAssemble() { stage.value = 'assemble' }  // 第 4 卡直达装配�
 function runAssemble() {
   const m = assembleMatch.value
   const colType = assembleColTrim.value
-  if (!m.entries.length) { app.t('所选栏目类型暂无可装配的入口链接', 'warning'); return }
+  if (!m.entries.length) return   // 所选栏目类型无可装配的入口（装配屏空态已明示）→ 静默
   const domains = []
   for (const { ds } of m.siteRows) {
     for (const line of lst(scopeDomainText(ds))) {
@@ -1671,21 +1838,17 @@ function runAssemble() {
   form.name = `「${colType}」栏目 · ${m.siteRows.length} 站 ${m.entries.length} 栏目`
   form.link_mode = ''                    // 无归属：allowed_domains 原样落库（归属会被站点范围强覆盖）
   form.data_source_id = ''
+  form.parse_from_ledger = true          // v0.54 装配屏是「按站点台账解析」的**唯一**置位入口（手配源默认不接管）
   form.type = 'list_page'
   form.template_id = ''
   form.seeds = txt(m.entries.map(e => e.url))
   form.allowed_domains = txt(domains)
-  /* v0.49 装配带解析：每站携带其 parse_default 快照成一条规则；v0.49.1 该站被选种子若带
-     url 级解析覆盖（parse_override），则逐键覆盖其站点默认后成规则快照（只产有内容键的站），
-     引擎按 URL 归属逐站应用；无解析的站落回表单 base parse（行为同 v0.47）。 */
-  const rules = []
-  for (const { ds } of m.siteRows) {
-    const chosen = m.entries.filter(e => e.ds && e.ds.id === ds.id).map(e => e.url)
-    const parse = effectiveSiteParse(ds, chosen)
-    const domains = lst(scopeDomainText(ds))
-    if (domains.length && Object.keys(parse).length) rules.push({ domains, parse })
-  }
-  form.parse_rules = serializeParseRules(rules)
+  /* v0.49 装配带解析：每站携带其 parse_default 快照成一条**域名规则**；v0.58 该站被选种子若带
+     url 级解析覆盖（parse_override），则该条种子单独成一条 **URL 规则**（入口链接独立解析，带行为键），
+     引擎按 URL 精确分流——不再把 override 摊平进整站（否则同域名的其它栏目种子会被污染）。
+     无解析的站落回表单 base parse（行为同 v0.47）。 */
+  form.parse_rules = rulesFromSites(
+    m.siteRows.map(({ ds }) => ({ ds, chosen: m.entries.filter(e => e.ds && e.ds.id === ds.id).map(e => e.url) })))
   stage.value = 'form'
   mode.value = 'simple'
   missing.value = { name: '', seeds: '', allowed_domains: '', cookies: '', headers: '', login_form: '', conn: '' }
@@ -1710,6 +1873,7 @@ if (isEdit) {
     headers: f.headers && Object.keys(f.headers).length ? JSON.stringify(f.headers, null, 2) : '',
     render: f.render || '',
     render_wait: f.render_wait ?? 15,
+    legacy_tls: !!f.legacy_tls,
     login_url: (f.login && f.login.url) || '',
     login_form: f.login && f.login.form && Object.keys(f.login.form).length ? JSON.stringify(f.login.form, null, 2) : '',
   }
@@ -1732,6 +1896,7 @@ if (isEdit) {
   form.schedule = { type: sc.type || 'manual', cron: sc.cron || '', hour: sc.hour ?? 8 }  // 缺省回落仅手动（同新建默认）
   form.incremental = s.incremental === true  // 存量源缺省 = false（v0.34 兼容：存量源不进增量）
   form.content_crypt = s.content_crypt === true  // 存量源缺省 = false（v0.41：正文压缩加密默认关）
+  form.parse_from_ledger = s.parse_from_ledger === true  // 存量源缺省 = false（v0.54：台账接管须显式打标，由回填脚本给真装配源补）
   const out = s.output || {}
   /* 存量源无 mode → legacy db（渲染为落库，改动不触发无谓重审批）；none/file 源照显其配置 */
   form.output = { datasource_id: out.datasource_id || '', target_table: out.target_table || '', conflict_strategy: out.conflict_strategy || 'skip',
@@ -1921,6 +2086,7 @@ function applyInheritedTransport() {
   form.fetch.timeout = ac.timeout ?? 15
   form.fetch.retry = ac.retry ?? 2
   form.fetch.render = ac.render || ''
+  form.fetch.legacy_tls = !!ac.legacy_tls  // 非凭据，站点档原值回显即可（禁用态只读展示）
   form.fetch.proxy = ''        // access 代理脱敏 → 展示空（禁用态）+ 占位符说明已隐藏
   form.fetch.proxies = ''
   if (ac.user_agent) form.user_agent = ac.user_agent  // UA 随站点（有效覆盖优先；新源 UA 行亦可能为空串）
@@ -2158,15 +2324,20 @@ function buildPayload() {
   /* 跨站装配源按 URL host 归属的站点解析规则（v0.49）：运行/合规/试抓由 effective_source 按种子域名
      向站点台账**实时**取（v0.50.1），存库这份只是台账读不到时的兜底副本 —— 保存时同步为当下派生值，
      避免库里留着过期快照（派生不出则保留表单现值，不静默清空）。
-     非装配源非空才下发 —— 空规则省略键，普通源/编辑既有无规则源不被改写（store 是按 key patch）；
-     装配源（无归属 list_page，见 showRulePanel）恒下发（含空数组），以免省略键让旧规则留在库里。 */
-  const parseRulesOut = (showRulePanel.value && derivedRules.value.length)
-    ? derivedRules.value
-    : serializeParseRules(form.parse_rules)
-  const sendRules = showRulePanel.value || parseRulesOut.length > 0
+     v0.54：接管是**显式标记专属** —— 无归属且未打标的手配源恒下发空数组，与后端 effective_source
+     运行期口径一致；顺带清掉库里残留的旧「域名命中」快照（留着只会在排障时误导，见 access.py）。
+     归属源保持原样：非空才下发（空规则省略键），不打扰既有无规则源（store 是按 key patch）。 */
+  const ownsLedger = !form.data_source_id && !form.parse_from_ledger  // 手配源：台账完全不参与
+  const parseRulesOut = ownsLedger
+    ? []
+    : (showRulePanel.value && derivedRules.value.length)
+      ? derivedRules.value
+      : serializeParseRules(form.parse_rules)
+  const sendRules = !form.data_source_id || parseRulesOut.length > 0
 
   return {
     ...(sendRules ? { parse_rules: parseRulesOut } : {}),
+    parse_from_ledger: !!form.parse_from_ledger,  // v0.54：无归属源的台账接管开关（归属源下无意义，后端不读）
     name: form.name.trim(),
     type: form.type,
     /* 持续增量仅对「发现新 URL」的列表/站点地图源生效（引擎白名单）；其余类型强制 false
@@ -2194,6 +2365,8 @@ function buildPayload() {
       // 0 需原样保留（= 关闭稳定化）；空/非法回退默认 15
       render_wait: (form.fetch.render_wait === '' || form.fetch.render_wait == null) ? 15
         : Math.max(0, Math.min(30, Number(form.fetch.render_wait) || 0)),
+      // 老式 TLS 兼容（归属源该键会被服务端剥离、由站点档覆盖回来，此处照常下发不报错）
+      legacy_tls: !!form.fetch.legacy_tls,
       login: form.fetch.login_url.trim() ? { url: form.fetch.login_url.trim(), form: loginForm } : {},
     },
     parse: {

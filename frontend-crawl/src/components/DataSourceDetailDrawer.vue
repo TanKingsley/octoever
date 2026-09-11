@@ -100,6 +100,20 @@
                   <label class="form-label">代理池（每行一个）</label>
                   <textarea class="form-textarea" rows="1" v-model="accessForm.proxies" placeholder="留空=保持不变（已配置代理池已隐藏）"></textarea>
                 </div>
+                <div class="form-group full">
+                  <div class="incr-row">
+                    <label class="toggle" title="老式服务端（多为旧 IIS）不支持 RFC 5746 安全重协商，新版 OpenSSL 会直接拒绝握手（报错 UNSAFE_LEGACY_RENEGOTIATION_DISABLED）。开启后仅放宽首次握手，证书与域名校验不变。">
+                      <input type="checkbox" v-model="accessForm.legacy_tls" />
+                      <span class="slider"></span>
+                    </label>
+                    <div class="incr-text">
+                      <b>兼容旧版 TLS 重协商</b>
+                      <div class="field-note" style="font-size:11.5px;color:var(--c-hint);margin-top:2px">
+                        仅用于老式政务/企业站点（旧 IIS）。开启只放宽首次握手，证书与域名校验不变；非此类站点请保持关闭。
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
               <div class="ds-access-ops">
                 <span class="hint" style="font-size:11px">此档应用于该站点全部已归属采集源的抓取；会话凭据仍留在各采集源。</span>
@@ -115,6 +129,7 @@
               <div class="kv"><span class="kv-k">超时</span><span class="kv-v">{{ accessVal('timeout') }} 秒 · 重试 {{ accessVal('retry') }} 次</span></div>
               <div class="kv"><span class="kv-k">User-Agent</span><span class="kv-v mono">{{ accessVal('user_agent') }}</span></div>
               <div class="kv"><span class="kv-k">JS 渲染</span><span class="kv-v">{{ accessVal('render') || '关闭' }}</span></div>
+              <div class="kv"><span class="kv-k">兼容旧版 TLS</span><span class="kv-v">{{ accessVal('legacy_tls') ? '开启' : '关闭' }}</span></div>
               <div class="kv"><span class="kv-k">代理</span><span class="kv-v muted">已配置值脱敏隐藏（编辑站点档案可改）</span></div>
               <div class="kv"><span class="kv-k">上次修改</span><span class="kv-v">{{ accessLastTouch }}</span></div>
             </div>
@@ -149,6 +164,15 @@
             <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" title="添加链接" @click="openAddUrl">
               <span v-html="app.icons.plus"></span> 添加
             </button>
+          </div>
+          <!-- 工具栏「导出」失败就地落位（工具栏是 flex 行，红条挂在它下方） -->
+          <InlineErr :msg="opsErr.err" @close="opsErr.clear" />
+          <!-- 入口链接改/删结果：被引用时后端会同步改写/摘除引用源的种子（告知型，中性色），
+               或拒绝并说明原因（守卫拦截，红字）。两者共用一个槽位，均不 toast；
+               下一次编辑动作或切页签时清空。 -->
+          <div v-if="cascadeNote" class="ds-access-note"
+               :class="cascadeErr ? 'ds-cascade-err' : 'ds-cascade-note'">
+            <span v-html="cascadeErr ? app.icons.alert : app.icons.link"></span>{{ cascadeNote }}
           </div>
           <!-- 顶部「新增入口链接」卡（列表之上；无链接时也在此新增） -->
           <div v-if="urlEdit && !urlEdit.id" class="url-edit-card">
@@ -312,6 +336,8 @@
               ? 'https://example.gov.cn/news/\nhttps://example.gov.cn/list/1, 列表第1页\n…（也可直接粘贴导出的 CSV 文本，同样自动全字段还原）'
               : '选择文件后自动填入；也可直接把导出的 CSV 文本粘到这里'"></textarea>
           <div v-if="importErrs.text" class="field-err">{{ importErrs.text }}</div>
+          <!-- 读文件 / 提交导入失败就地落位（弹窗内，紧贴输入区：内容 → 失败原因 → 结果） -->
+          <InlineErr :msg="impErr.err" @close="impErr.clear" />
           <div v-if="importResult" class="import-result">
             <div class="kv"><span class="kv-k">新增</span><span class="kv-v mono-num">{{ importResult.added }}</span></div>
             <div class="kv"><span class="kv-k">跳过</span><span class="kv-v mono-num">{{ importResult.skipped }}</span></div>
@@ -342,11 +368,15 @@ import { useUiStore } from '../stores/ui.js'
 import { useConfirmStore } from '../stores/confirm.js'
 import { statusPill } from '../utils/style.js'
 import { useArmConfirm } from '../utils/arm.js'
+import { useActionError } from '../utils/actionError.js'
+import { saveBlob } from '../utils/download.js'
 import { revealFieldError, blinkEl } from '../utils/fieldError.js'
 import { DEFAULT_UA } from '../ua.js'  // 默认 UA 唯一事实源（真实浏览器 UA）
 import ColTypeField from './ColTypeField.vue'  // 栏目类型自绘可编辑下拉（替换原生 datalist：可重开换选 + 已选词不入列）
 import UrlLinkEditor from './UrlLinkEditor.vue'  // 入口链接字段网格（行内展开 / 顶部新增共用）
+import InlineErr from './InlineErr.vue'
 import { lpBlank, lpFill, lpSaveIssues } from '../utils/parseProfile.js'  // v0.50 解析覆盖编辑形态（替换本地 poBlank/poFill 镜像）
+import { cascadeNoteText } from '../utils/cascadeNote.js'  // 入口链接改/删 → 级联到采集源种子的行内说明（告知型，不 toast）
 
 const props = defineProps({ id: { type: String, default: '' }, initialTab: { type: String, default: 'info' } })
 const emit = defineEmits(['close'])
@@ -380,6 +410,20 @@ const urlBusy = ref(false)          // A5 入口链接保存 busy
 const busyUrlDel = reactive(new Set())  // A5 入口链接删除 busy（按行）
 const loadError = ref('')           // G2.5 台账加载失败信息（空=正常）
 const linkedError = ref('')         // G2.5 关联源加载失败信息
+/* 入口链接改/删的结果说明（''=无）：被引用时后端**级联同步**引用源的种子而非拒绝，
+   结果由响应体 cascaded_sources 回传。属**告知型**，按本模块 no-toast 口径走行内说明；
+   下一次编辑动作 / 切页签时清空，避免挂着上一轮的旧结论。
+   cascadeErr=true 时同一槽位改红字承载**守卫拦截原因**（如「删除后采集源 X 将没有任何种子 URL」）——
+   两击删除仍是「不弹窗不 toast、行保留」，但把后端原因就地说明：不说明的话用户点了确认却什么都没发生。 */
+const cascadeNote = ref('')
+const cascadeErr = ref(false)
+function setCascadeNote(text, err = false) { cascadeNote.value = text || ''; cascadeErr.value = !!text && err }
+function clearCascadeNote() { cascadeNote.value = ''; cascadeErr.value = false }
+/* 抽屉内的动作失败就地落位（v0.56）：导出（入口链接工具栏）· 导入（导入弹窗内的读取/提交）。
+   入口链接「保存」失败复用上面的 cascadeNote 红字槽位（该槽位本就为「后端拒绝并说明原因」而设）；
+   「恢复抓取」失败由 dsStore.resumeSite 统一弹全局提示（store 自吞并重抛，此处不再复读一遍）。 */
+const opsErr = useActionError()
+const impErr = useActionError()
 
 const ds = computed(() => dsStore.dataSources.find(d => d.id === props.id) || dsDetail.value || null)
 const urls = computed(() => (ds.value && ds.value.urls) || [])
@@ -415,14 +459,14 @@ async function load() {
     catch (e) { linked.value = []; linkedError.value = e.message || '关联采集源加载失败' }
   }
 }
-watch(tab, load)
+watch(tab, () => { clearCascadeNote(); opsErr.clear(); load() })
 onMounted(load)
 
 function close() { emit('close') }
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
 
 /* ── B轮 站点级访问风控（access 块 = 已归属采集源的全站传输权威） ── */
-const ACCESS_FALLBACK = { timeout: 15, retry: 2, proxy: '', proxies: [], render: '', user_agent: DEFAULT_UA }
+const ACCESS_FALLBACK = { timeout: 15, retry: 2, proxy: '', proxies: [], render: '', legacy_tls: false, user_agent: DEFAULT_UA }
 /* 站点 access 限速默认：来自 GET /crawl/config（crawl_rate_per_min_default，config 键集中，
    与后端 default_access 同源）；config 未加载时回退 120。 */
 function _accessRateDefault() {
@@ -473,6 +517,7 @@ function resetAccessForm() {
     proxy: '',       // 脱敏回显恒空：留空=后端保留存量代理
     proxies: '',     // 同上（文本域每行一个）
     render: a.render || '',
+    legacy_tls: !!a.legacy_tls,
     user_agent: a.user_agent || '',
   }
 }
@@ -488,6 +533,7 @@ async function saveAccess() {
       timeout: f.timeout,
       retry: f.retry,
       render: (f.render || '').trim(),
+      legacy_tls: !!f.legacy_tls,
       user_agent: (f.user_agent || '').trim(),
     }
     const px = (f.proxy || '').trim()
@@ -503,7 +549,9 @@ async function resumeSiteNow() {
   if (!(await confirm.ask({ title: '恢复站点抓取', message: `确定立即恢复站点「${nm}」？站点级反爬暂停冷却期将立即解除，可能再次触发反爬拦截。`, confirmText: '恢复抓取' }))) return
   busyResumeSite.value = true
   try { await dsStore.resumeSite(props.id) }
-  catch (e) { app.t(e.message, 'error') }
+  /* 失败提示归 store.resumeSite（它自吞异常+弹全局提示后再 rethrow）——此处再弹一遍会是同一条
+     提示的重复投递（旧全局 toast 会因此叠两条一模一样的）。 */
+  catch (e) { /* store 已提示 */ }
   finally { busyResumeSite.value = false }
 }
 /* ds 切换 / 服务端 updated_at 变化 → 重置本地表单（open 时 ds 可能晚到，须等就绪再取） */
@@ -549,6 +597,7 @@ function cancelUrlEdit() { urlEdit.value = null; urlMissing.value = '' }
 function openAddUrl() {
   urlForm.value = { url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '', col_type: '', parse_override: lpBlank() }
   urlMissing.value = ''
+  clearCascadeNote()
   urlEdit.value = { id: '' }          // 顶部新增卡
   nextTick(() => scrollEditIntoView())
 }
@@ -557,6 +606,7 @@ function editUrl(u) {
                      template_id: (u.template_id || '').trim(), remark: (u.remark || '').trim(),
                      col_type: (u.col_type || '').trim(), parse_override: lpFill(u.parse_override) }
   urlMissing.value = ''
+  clearCascadeNote()
   urlEdit.value = { id: u.id }        // 该行下方展开
   nextTick(() => scrollEditIntoView())
 }
@@ -593,18 +643,22 @@ async function saveUrl() {
   if (bad.length) { parseBlocked(bad[0]); return }
   urlBusy.value = true
   try {
-    await dsStore.saveUrl(props.id, { ...urlForm.value }, (urlEdit.value && urlEdit.value.id) || '')
+    const j = await dsStore.saveUrl(props.id, { ...urlForm.value }, (urlEdit.value && urlEdit.value.id) || '')
     cancelUrlEdit()
-  } catch (e) { app.t(e.message, 'error') }
+    setCascadeNote(cascadeNoteText(j && j.cascaded_sources, 'rewrite'))
+  } catch (e) { setCascadeNote(e.message || '保存入口链接失败', true) }   // 越域改写 / 撞车等守卫文案由后端原样抛，落到下方红字槽位
   finally { urlBusy.value = false }
 }
 async function removeUrl(u) {
   if (!press(u.id)) return  // 两击删除：首击武装，二击才真删（无弹窗/toast）
   busyUrlDel.add(u.id)
   try {
-    await dsStore.removeUrl(props.id, u)
+    const j = await dsStore.removeUrl(props.id, u)
+    // 守卫拦截（{error}）→ 行保留 + 就地红字说明为什么没删；成功 → 中性说明级联摘除了哪些源的种子
+    if (j && j.error) setCascadeNote(j.error, true)
+    else setCascadeNote(cascadeNoteText(j && j.cascaded_sources, 'remove'))
   } catch (e) {
-    /* 静默：守卫拦截行保留（removeUrl 已自吞失败返回 false，此兜底无 toast） */
+    /* 兜底静默：removeUrl 已自吞异常，此分支正常不可达 */
   } finally { busyUrlDel.delete(u.id) }
 }
 async function exportUrls() {
@@ -612,17 +666,9 @@ async function exportUrls() {
   exportBusy.value = true
   try {
     const r = await app.api(`/api/v1/crawl/data-sources/${ds.value.id}/urls/export`, { _silent: true })
-    const blob = await r.blob()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `data-source_${ds.value.id}_urls.csv`
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(url)
+    await saveBlob(r, `data-source_${ds.value.id}_urls.csv`)
   } catch (e) {
-    app.t(e.message || '导出失败', 'error')
+    opsErr.set(e, '导出入口链接失败')
   } finally { exportBusy.value = false }
 }
 function openImport() {
@@ -631,6 +677,7 @@ function openImport() {
   pickedFileName.value = ''
   imode.value = 'file'
   importErrs.text = ''
+  impErr.clear()          // 重开弹窗不带上一轮的旧失败原因
   importOpen.value = true
 }
 function onPickImportFile(e) {
@@ -641,7 +688,7 @@ function onPickImportFile(e) {
   importResult.value = null
   const reader = new FileReader()
   reader.onload = () => { importText.value = String(reader.result || '') }
-  reader.onerror = () => { pickedFileName.value = ''; app.t('读取文件失败', 'error') }
+  reader.onerror = () => { pickedFileName.value = ''; impErr.set(null, '读取文件失败') }
   reader.readAsText(file, 'utf-8')   // 表头 BOM 由后端 lstrip 处理
 }
 async function runImport() {
@@ -652,7 +699,7 @@ async function runImport() {
   importBusy.value = true
   try {
     importResult.value = await dsStore.batchImportUrls(props.id, { text: importText.value, url_type: 'list', enabled: true })
-  } catch (e) { app.t(e.message, 'error') }
+  } catch (e) { impErr.set(e, '导入失败') }
   finally { importBusy.value = false }
 }
 

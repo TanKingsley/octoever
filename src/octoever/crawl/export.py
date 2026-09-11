@@ -2,7 +2,10 @@
 
 - 与 routes_query._csv_cell_safe 同款 Excel 公式注入防护（=+-@ 及制表/回车开头加单引号）；
 - UTF-8 BOM 保证 Excel 打开不乱码（导出端点 / 文件产物统一 encode utf-8-sig）；
-- 上限 max_rows（默认 10000），防大表一次性拉爆内存。
+- 上限 max_rows（默认 10000），防大表一次性拉爆内存；
+- **单元格守卫**（_cell_text / _clamp_cell）：控制字符剥离 + 超 32767 字截断标记，见下；
+- **超长自动外置**（build_rows_export）：命中超限单元格 → 改出 zip（表格 + content/*.txt），
+  表格格式装不下抓来的长正文，这是「下载下来内部数据格式错乱」的根治点。
 
 快照行生成（snapshot_row_csv/xlsx）：mode=none/file 的 run 不留业务表，产出行在
 crawl_versions.data（留存快照），文件产物 / 跑后导出都从这些 dict 行直接构建。
@@ -13,8 +16,40 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import zipfile
+from io import BytesIO
 
 logger = logging.getLogger(__name__)
+
+# ── 单元格守卫 ─────────────────────────────────────────────────────────────
+# Excel / WPS 单元格硬上限 32767 字符。超限的表格不是"显示不全"而是**打开即串行**：超出的
+# 部分被挤到后续行、整表列错位（CSV 文件本身仍是合法 RFC4180，Python csv 回读也完全正确
+# —— 乱的是 Excel 侧）；openpyxl 则是另一种坏法：不报错、**静默截断**到 32767。
+# 所以「表格装不下长正文」是格式本身的限制，换 csv/xlsx 都躲不掉，只能把长正文挪出表格。
+CELL_LIMIT = 32767
+# 外置进 zip 时，表格里给超长格保留的摘要长度
+SUMMARY_CHARS = 500
+# C0 控制字符 + DEL（保留 \t \n \r）：openpyxl 写入抛 IllegalCharacterError 致整个 xlsx
+# 导出失败（抓取正文常带 \x00 \x0b \x1f），CSV 打开也易错行 —— 一切出口统一剥离。
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _cell_text(value) -> str:
+    """单元格 → 文本：None → ''、其余 str()，并剥掉控制字符（保留 \\t \\n \\r）。"""
+    s = "" if value is None else str(value)
+    return _CTRL_RE.sub("", s) if s else s
+
+
+def _clamp_cell(s: str) -> str:
+    """超 32767 → 截断并标注原始长度。宁可显式截断，也不让 Excel 挤串行 / openpyxl 静默丢。
+
+    build_rows_export 命中超限时会把完整正文外置，这里截的只是表格里的那一格。
+    """
+    if len(s) <= CELL_LIMIT:
+        return s
+    tail = f"\n…[已截断，原始 {len(s)} 字]"
+    return s[: CELL_LIMIT - len(tail)] + tail
 
 
 def _out(v):
@@ -32,8 +67,11 @@ def _out(v):
 
 
 def _csv_cell_safe(value) -> str:
-    """Excel 公式注入防护：单元格以 =+-@ 或制表/回车开头时加单引号前缀。"""
-    s = "" if value is None else str(value)
+    """单元格统一入口：剥控制字符 + 超长截断标记 + Excel 公式注入防护。
+
+    所有出口（CSV/XLSX、下载/文件产物）都经这里，故表格格子的两条硬约束只在此实现一次。
+    """
+    s = _clamp_cell(_cell_text(value))
     if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
         return "'" + s
     return s
@@ -134,6 +172,85 @@ def render_rows(rows: list[dict], fmt: str) -> bytes:
     return snapshot_row_csv(rows)
 
 
+# ── 超长自动外置（导出端点 / 文件产物共用）────────────────────────────────────
+
+_EXPORT_README = """\
+※ 为什么下载下来是个 zip？
+
+表格格式装不下抓来的长正文：Excel / WPS 的单元格上限是 {limit} 个字符，超出的部分
+打开时会挤到后面的行，整张表列错位、内容被截断（CSV 文件本身是好的，是 Excel 打开时
+才乱的）。本次导出有 {n} 个单元格超限，因此不再硬塞进表格，改为：
+
+  data.{fmt}       表格主体。超限的格子只保留前 {summary} 字摘要，
+                   并在格子里标注对应的 content/ 文件名
+  content/*.txt    完整正文（UTF-8 原文，控制字符已剥离），
+                   命名「{{数据行号}}_{{列名}}.txt」，行号从 1 开始
+  README.txt       本说明
+
+只要正文、不需要表格时，直接用 content/ 下的 .txt 即可。
+"""
+
+
+def _safe_part(name) -> str:
+    """侧车文件名里的一段（列名）：只留 \\w（Unicode 字母数字，含中文），其余换成 _。"""
+    return re.sub(r"[^\w]+", "_", str(name)).strip("_") or "col"
+
+
+def _overlong_cells(rows: list[dict], cols: list[str]) -> list[tuple[int, str, str]]:
+    """[(行号, 列名, 明文原文)]：超过 CELL_LIMIT 的单元格。
+
+    判定必须在**解密后**的明文上做 —— `oc1:` 密文长度与明文不等价（见 _out）。
+    """
+    hits: list[tuple[int, str, str]] = []
+    for i, r in enumerate(rows, start=1):
+        for c in cols:
+            v = _out(r.get(c))
+            if isinstance(v, str) and len(v) > CELL_LIMIT:
+                hits.append((i, c, v))
+    return hits
+
+
+def build_rows_export(rows: list[dict], fmt: str) -> tuple[bytes, str]:
+    """行 → (bytes, 扩展名)。**任何单元格超 32767 字就自动改出 zip**，否则单文件。
+
+    - 无超限 → `(本格式 bytes, "csv"|"xlsx")`，与历史行为完全一致（常态零变化）；
+    - 有超限 → `(zip bytes, "zip")`：`data.<fmt>` 表格 + `content/*.txt` 完整正文 + README。
+      表格里的超限格降级为「前 {summary} 字摘要 + 侧车文件名」，保证 Excel 能正常打开、
+      行不错位；完整正文一字不丢，且以 .txt 落盘比塞进单元格更好用（可 grep、可喂管道）。
+
+    扩展名随返回一起给调用方 —— 它决定下载文件名与 media type，不能由调用方写死。
+    """
+    fmt = (fmt or "csv").strip().lower()
+    fmt = "xlsx" if fmt == "xlsx" else "csv"
+    cols = _row_cols(rows)
+    hits = _overlong_cells(rows, cols)
+    if not hits:
+        return render_rows(rows, fmt), fmt
+
+    side: dict[str, str] = {}
+    table: list[dict] = []
+    by_cell = {(i, c): text for i, c, text in hits}
+    for i, r in enumerate(rows, start=1):
+        row = dict(r)
+        for c in cols:
+            text = by_cell.get((i, c))
+            if text is None:
+                continue
+            name = f"content/{i:06d}_{_safe_part(c)}.txt"
+            side[name] = text
+            row[c] = text[:SUMMARY_CHARS] + f"\n…[完整内容见 {name}（共 {len(text)} 字）]"
+        table.append(row)
+
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(f"data.{fmt}", render_rows(table, fmt))
+        for name, text in side.items():
+            z.writestr(name, _cell_text(text))  # 侧车同样剥控制字符（纯文本文件里它们只是噪音）
+        z.writestr("README.txt", _EXPORT_README.format(
+            limit=CELL_LIMIT, summary=SUMMARY_CHARS, n=len(hits), fmt=fmt))
+    return buf.getvalue(), "zip"
+
+
 # 入口链接导出列（固定顺序即 CSV 表头；id 属内部键不导，与快照列跳过内部键同口径）
 # col_type=栏目类型（主题标注，v0.47）；旧行无值导空单元格
 URL_EXPORT_COLS = ("url", "url_desc", "url_type", "col_type", "enabled", "remark", "template_id", "created_at")
@@ -163,9 +280,9 @@ def url_rows_csv(urls: list[dict]) -> bytes:
 # （与 _redact_ds_for_api 脱敏同口径，跨实例迁移也不携带可内嵌 user:pass@ 的代理地址）。
 DS_EXPORT_COLS = ("name", "domain", "extra_domains", "category", "tags", "description",
                   "site_remark", "enabled", "rate_per_min", "timeout", "retry", "render",
-                  "user_agent", "created_by", "created_at", "updated_at",
+                  "legacy_tls", "user_agent", "created_by", "created_at", "updated_at",
                   "url_count", "linked_source_count")
-_DS_ACCESS_FLAT = ("rate_per_min", "timeout", "retry", "render", "user_agent")
+_DS_ACCESS_FLAT = ("rate_per_min", "timeout", "retry", "render", "legacy_tls", "user_agent")
 
 
 def _ds_export_row(ds: dict) -> list:

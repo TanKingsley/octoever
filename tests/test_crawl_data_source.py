@@ -209,8 +209,9 @@ class TestDataSourceStore:
         store = get_data_source_store()
         ds = _new_ds()
         u = store.add_url(STORE, ds["id"], {"url": "https://example.com/home"})
-        upd = store.update_url(STORE, ds["id"], u["id"], {"url_desc": "首页"})
+        upd, cascaded = store.update_url(STORE, ds["id"], u["id"], {"url_desc": "首页"})
         assert upd["url_desc"] == "首页"
+        assert cascaded == []          # 改描述不动 URL → 无级联对象
 
     def test_url_col_type_merge_semantics(self):
         """col_type 栏目类型（v0.47）：新增落键 trim/截 50；update_url 只并白名单出现键 →
@@ -220,23 +221,85 @@ class TestDataSourceStore:
         u = store.add_url(STORE, ds["id"], {"url": "https://example.com/economy", "col_type": "  经济 "})
         assert u["col_type"] == "经济"
         # 编辑其它字段省略 col_type → 已存值保留（无字段重写）
-        upd = store.update_url(STORE, ds["id"], u["id"], {"url_desc": "财经频道"})
+        upd, _ = store.update_url(STORE, ds["id"], u["id"], {"url_desc": "财经频道"})
         assert upd["col_type"] == "经济"
         # 显式空串 = 清除
-        cleared = store.update_url(STORE, ds["id"], u["id"], {"col_type": "  "})
+        cleared, _ = store.update_url(STORE, ds["id"], u["id"], {"col_type": "  "})
         assert cleared["col_type"] == ""
         # 超长截 50
         long = store.add_url(STORE, ds["id"], {"url": "https://example.com/news", "col_type": "栏" * 60})
         assert len(long["col_type"]) == 50
 
-    def test_update_url_referenced_rejected(self):
-        """被采集源 seeds 精确引用的入口链接禁止改名（防种子悬空）。"""
+    def test_update_url_cascades_to_referencing_sources(self):
+        """被采集源 seeds 精确引用的入口链接改 URL → **级联改写**引用源的种子（不再是「拒绝」）。
+
+        2026-09-11 口径翻转：站点更新实时同步到采集源，不受是否已关联的限制。
+        """
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/items"})
+        src = _link_source(ds["id"], seeds=["https://example.com/items"])
+
+        upd, cascaded = store.update_url(STORE, ds["id"], u["id"], {"url": "https://example.com/other"})
+        assert upd["url"] == "https://example.com/other"
+        assert cascaded == ["关联源"]
+        after = get_crawl_source_store().get(STORE, src["id"])
+        assert after["seeds"] == ["https://example.com/other"]
+
+    def test_update_url_cascade_keeps_parse_override_binding(self):
+        """级联同时改了 urls[].url 与 source.seeds → 入口链接的独立解析**仍绑在该种子上**。
+
+        这是选「级联改写」而非「删链接就解除关联」的关键收益：`access._url_override_for_seeds`
+        按字符串精确相等配对，两侧同改才不会把 override 打散。
+        """
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/items",
+                                             "parse_override": {"content_selector": ".items-body"}})
+        _link_source(ds["id"], seeds=["https://example.com/items"])
+        store.update_url(STORE, ds["id"], u["id"], {"url": "https://example.com/other"})
+        row = store.list_urls(STORE, ds["id"])[0]
+        assert row["url"] == "https://example.com/other"
+        assert row["parse_override"] == {"content_selector": ".items-body"}
+
+    def test_update_url_multi_source_all_cascaded(self):
+        """多个源引用同一 URL → 一次改写全部命中，源名去重上报。"""
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/items"})
+        a = _link_source(ds["id"], name="源甲", seeds=["https://example.com/items"])
+        b = _link_source(ds["id"], name="源乙", seeds=["https://example.com/items", "https://example.com/x"])
+        _, cascaded = store.update_url(STORE, ds["id"], u["id"], {"url": "https://example.com/new"})
+        assert cascaded == ["源甲", "源乙"]
+        assert get_crawl_source_store().get(STORE, a["id"])["seeds"] == ["https://example.com/new"]
+        # 同源另一条不相关的种子不受影响
+        assert get_crawl_source_store().get(STORE, b["id"])["seeds"] == \
+            ["https://example.com/new", "https://example.com/x"]
+
+    def test_update_url_out_of_scope_rewrite_rejected(self):
+        """新 URL 主机不在站点授权域名内 → 拒绝：改后种子会被运行时域名闸静默拦掉。"""
         store = get_data_source_store()
         ds = _new_ds()
         u = store.add_url(STORE, ds["id"], {"url": "https://example.com/items"})
         _link_source(ds["id"], seeds=["https://example.com/items"])
-        with pytest.raises(ValueError):
-            store.update_url(STORE, ds["id"], u["id"], {"url": "https://example.com/other"})
+        with pytest.raises(ValueError) as e:
+            store.update_url(STORE, ds["id"], u["id"], {"url": "https://elsewhere.com/items"})
+        assert "不在站点授权域名内" in str(e.value)
+        # 拒绝是原子的：入口链接与源种子都没被改
+        assert store.list_urls(STORE, ds["id"])[0]["url"] == "https://example.com/items"
+        assert get_crawl_source_store().list(STORE)[0]["seeds"] == ["https://example.com/items"]
+
+    def test_update_url_unreferenced_leaves_sources_alone(self):
+        """无人引用的入口链接改 URL → 源列表完全不动（回归：级联只在有人引用时发生）。"""
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/loose"})
+        src = _link_source(ds["id"], seeds=["https://example.com/items"])
+        before = get_crawl_source_store().get(STORE, src["id"])["updated_at"]
+        _, cascaded = store.update_url(STORE, ds["id"], u["id"], {"url": "https://example.com/loose2"})
+        assert cascaded == []
+        after = get_crawl_source_store().get(STORE, src["id"])
+        assert after["seeds"] == ["https://example.com/items"] and after["updated_at"] == before
 
     def test_update_url_duplicate_rejected(self):
         store = get_data_source_store()
@@ -255,21 +318,57 @@ class TestDataSourceStore:
         store = get_data_source_store()
         ds = _new_ds()
         u = store.add_url(STORE, ds["id"], {"url": "https://example.com/home"})
-        assert store.remove_url(STORE, ds["id"], u["id"]) is True
+        assert store.remove_url(STORE, ds["id"], u["id"]) == (True, [])
         assert store.list_urls(STORE, ds["id"]) == []
 
-    def test_remove_url_referenced_rejected(self):
+    def test_remove_url_cascades_removal(self):
+        """被引用入口链接删除 → **从引用源的 seeds 中摘除**（不再是「拒绝」）。"""
         store = get_data_source_store()
         ds = _new_ds()
         u = store.add_url(STORE, ds["id"], {"url": "https://example.com/items"})
-        _link_source(ds["id"], seeds=["https://example.com/items"])
-        with pytest.raises(ValueError):
+        src = _link_source(ds["id"], seeds=["https://example.com/keep", "https://example.com/items"])
+        ok, cascaded = store.remove_url(STORE, ds["id"], u["id"])
+        assert ok is True and cascaded == ["关联源"]
+        assert get_crawl_source_store().get(STORE, src["id"])["seeds"] == ["https://example.com/keep"]
+
+    def test_remove_url_multi_index_removal_order_safe(self):
+        """同源多条种子都命中 → 按下标降序删除，不因前序出列而串位。"""
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/items"})
+        # 三个下标位置都放该 URL，两侧留不同的哨兵，串位会立刻暴露
+        src = _link_source(ds["id"], seeds=["https://example.com/items", "https://example.com/mid",
+                                            "https://example.com/items", "https://example.com/tail"])
+        store.remove_url(STORE, ds["id"], u["id"])
+        assert get_crawl_source_store().get(STORE, src["id"])["seeds"] == \
+            ["https://example.com/mid", "https://example.com/tail"]
+
+    def test_remove_url_would_empty_source_rejected(self):
+        """删除会让某源变成零种子 → 拒绝并点名该源（`_validate_source` 硬要求 ≥1）。"""
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/only"})
+        _link_source(ds["id"], name="独苗源", seeds=["https://example.com/only"])
+        with pytest.raises(ValueError) as e:
             store.remove_url(STORE, ds["id"], u["id"])
+        assert "独苗源" in str(e.value) and "没有任何种子" in str(e.value)
+        # 拒绝是原子的：链接与种子都还在
+        assert len(store.list_urls(STORE, ds["id"])) == 1
+        assert get_crawl_source_store().list(STORE)[0]["seeds"] == ["https://example.com/only"]
+
+    def test_remove_url_unreferenced_leaves_sources_alone(self):
+        store = get_data_source_store()
+        ds = _new_ds()
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/loose"})
+        _link_source(ds["id"], seeds=["https://example.com/items"])
+        ok, cascaded = store.remove_url(STORE, ds["id"], u["id"])
+        assert ok is True and cascaded == []
+        assert get_crawl_source_store().list(STORE)[0]["seeds"] == ["https://example.com/items"]
 
     def test_remove_url_missing_returns_false(self):
         store = get_data_source_store()
         ds = _new_ds()
-        assert store.remove_url(STORE, ds["id"], "su_nope") is False
+        assert store.remove_url(STORE, ds["id"], "su_nope") == (False, [])
 
     def test_linked_sources(self):
         store = get_data_source_store()
@@ -470,6 +569,38 @@ class TestDataSourceRoutes:
         # remove
         assert c.delete(f"{URLS}/{ds['id']}/urls/{url_id}").status_code == 200
         assert c.get(f"{URLS}/{ds['id']}/urls").status_code == 200
+
+    def test_url_cascade_reported_in_response(self, _users):
+        """前端契约：改/删被引用的入口链接不再 400，响应体带 `cascaded_sources` 供行内说明。"""
+        c = _client("ds_admin")
+        ds = c.post(URLS, json=_ds_payload()).json()
+        u = c.post(f"{URLS}/{ds['id']}/urls", json={"url": "https://example.com/items"}).json()
+        src = _link_source(ds["id"], seeds=["https://example.com/items", "https://example.com/keep"])
+
+        r = c.put(f"{URLS}/{ds['id']}/urls/{u['id']}", json={"url": "https://example.com/items2"})
+        assert r.status_code == 200
+        assert r.json()["url"] == "https://example.com/items2"      # url item 字段原样保留（向后兼容）
+        assert r.json()["cascaded_sources"] == ["关联源"]
+        assert get_crawl_source_store().get(STORE, src["id"])["seeds"] == \
+            ["https://example.com/items2", "https://example.com/keep"]
+
+        d = c.delete(f"{URLS}/{ds['id']}/urls/{u['id']}")
+        assert d.status_code == 200
+        assert d.json()["status"] == "deleted" and d.json()["cascaded_sources"] == ["关联源"]
+        assert get_crawl_source_store().get(STORE, src["id"])["seeds"] == ["https://example.com/keep"]
+
+    def test_url_cascade_guards_400(self, _users):
+        """级联新增的两条守卫经路由仍走 400（越域改写 / 会摘空源），且文案点名。"""
+        c = _client("ds_admin")
+        ds = c.post(URLS, json=_ds_payload()).json()
+        u = c.post(f"{URLS}/{ds['id']}/urls", json={"url": "https://example.com/only"}).json()
+        _link_source(ds["id"], name="独苗源", seeds=["https://example.com/only"])
+
+        r = c.put(f"{URLS}/{ds['id']}/urls/{u['id']}", json={"url": "https://elsewhere.com/x"})
+        assert r.status_code == 400 and "不在站点授权域名内" in r.json()["detail"]
+
+        r = c.delete(f"{URLS}/{ds['id']}/urls/{u['id']}")
+        assert r.status_code == 400 and "独苗源" in r.json()["detail"]
 
     def test_url_internal_400(self, _users):
         c = _client("ds_admin")
@@ -891,12 +1022,12 @@ class TestDataSourceUrlParseOverride:
         ds = _new_ds()
         u = store.add_url(STORE, ds["id"], {"url": "https://example.com/topic"})
         # 写 override（同包还翻转 enabled=False）→ 两者都生效、互不烧型
-        upd = store.update_url(STORE, ds["id"], u["id"],
-                               {"enabled": False, "parse_override": {"content_selector": " .topic "}})
+        upd, _ = store.update_url(STORE, ds["id"], u["id"],
+                                  {"enabled": False, "parse_override": {"content_selector": " .topic "}})
         assert upd["enabled"] is False
         assert upd["parse_override"] == {"content_selector": ".topic"}
         # 清 override（显式 {} ）→ 键被移除；enabled 仍 False 不被还原成 True
-        cleared = store.update_url(STORE, ds["id"], u["id"], {"parse_override": {}})
+        cleared, _ = store.update_url(STORE, ds["id"], u["id"], {"parse_override": {}})
         assert "parse_override" not in cleared
         assert cleared["enabled"] is False
         # 省略 override 键 → 已存值不被重写（编辑其它字段安全）

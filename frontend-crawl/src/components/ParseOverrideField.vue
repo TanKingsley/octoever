@@ -12,7 +12,7 @@
         <input type="checkbox" :checked="on" @change="toggle" />
         <span class="po-toggle-tx">
           <b>入口链接独立解析</b>
-          <small>仅该链接覆盖站点「解析默认」——归属此链接的采集源按它解析；不勾选 = 完全按站点默认</small>
+          <small>仅该链接覆盖站点「解析默认」——归属此链接的采集源，<b>这条入口链接及其详情页</b>按它解析（同源其它种子不受影响）；不勾选 = 完全按站点默认</small>
         </span>
       </label>
       <span v-if="on" class="tag u-po-inline" title="该入口链接当前带独立解析覆盖">覆盖中</span>

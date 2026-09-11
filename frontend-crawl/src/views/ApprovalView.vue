@@ -67,7 +67,7 @@
         <!-- 局部 refreshing：store.loadSources() 不置 store.loading（那是 loadAll 的口径），本地兜反馈 -->
         <button class="btn btn-ghost btn-sm" :disabled="refreshing" @click="refresh">
           <span v-if="refreshing" class="spinner"></span>
-          <span v-else v-html="app.icons.refresh"></span>
+          <span v-else v-html="app.icons.reload"></span>
           刷新
         </button>
       </div>

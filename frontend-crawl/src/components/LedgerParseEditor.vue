@@ -71,7 +71,8 @@
           </label>
           <span class="ce-name">标题</span>
           <input class="form-input mono" v-model="m.title_selector" placeholder="留空 = 不设本层默认" />
-          <span class="ce-fb">随源级（源级留空才自动取 <code>&lt;title&gt;</code> → 首个 h1）</span>
+          <span v-if="overridesSource" class="ce-fb ce-fb-ovr">盖过源级（本层非空即无条件覆盖归属采集源的同键）</span>
+          <span v-else class="ce-fb">随源级（源级留空才自动取 <code>&lt;title&gt;</code> → 首个 h1）</span>
         </div>
         <div class="ce-row">
           <label class="ce-chk" title="点一下即声明本层立场（未点过 = 不声明，跟随采集源）；取消勾选 = 本层声明「不保留正文」">
@@ -79,7 +80,8 @@
           </label>
           <span class="ce-name">正文</span>
           <input class="form-input mono" v-model="m.content_selector" placeholder="留空 = 不设本层默认" />
-          <span class="ce-fb">随源级（源级留空则整页正文兜底）</span>
+          <span v-if="overridesSource" class="ce-fb ce-fb-ovr">盖过源级（本层非空即无条件覆盖归属采集源的同键）</span>
+          <span v-else class="ce-fb">随源级（源级留空则整页正文兜底）</span>
         </div>
         <div class="ce-note" :class="{ off: flagsOff }">{{ flagNote }}</div>
         <button v-if="declaredFlags" type="button" class="ce-reset" @click="clearFlags">撤销本层开关声明</button>
@@ -125,6 +127,10 @@ import { FIELD_SPECS, FIELD_MAX, fieldNameIssue, lpBlank, lpIncludeOn, lpIssues,
 
 const props = defineProps({
   modelValue: { type: Object, default: () => lpBlank() },  // 编辑形态对象（父级 lpBlank/lpFill 保证键完整）
+  /* true = 本层声明会**盖过**归属采集源的源级同键（本站已有关联采集源时由父级传入）。
+     只改「留空时」列的措辞：默认写「随源级」（不声明就跟随），有关联源时写「盖过源级」——
+     后者才是实际语义：本层一旦非空，源级那行改了也不生效（v0.49.1 按键无条件覆盖）。 */
+  overridesSource: { type: Boolean, default: false },
 })
 const emit = defineEmits(['update:modelValue'])
 

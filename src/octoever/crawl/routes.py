@@ -24,12 +24,13 @@ from ..api.routes_extraction_utils import _log, _require_role
 from ..config import settings
 from .access import effective_source, site_health_paused  # B 轮：运行源合并 / 站点暂停注解
 from .access import site_transport_display  # 已归属源限速回显（源级无该键，读站点档）
+from .access import runtime_parse_display  # 详情页解析卡回显（实际生效值 + 逐键出处，只读页口径）
 from .compliance import run_auto_check
 from .data_source_store import get_data_source_store
 from .detect import analyze as detect_analyze
 from .detect import recommend_template as detect_recommend
 from .engine import _INCREMENTAL_TYPES, run_crawl
-from .fetcher import CrawlFetcher
+from .fetcher import CrawlFetcher, legacy_tls_hint
 from .quota import QuotaExceeded, daily_pages, used_today
 from .redact import redact_source_for_api
 from .runner import get_run_progress, get_run_state, launch_run, request_signal
@@ -597,6 +598,14 @@ async def get_source(source_id: str, request: Request):
             redacted["seen_count"] = count_seen_urls(tenant, source_id)
         except Exception:
             redacted["seen_count"] = 0
+    # 解析卡只读回显：源级 parse 是快照，实际生效值对归属源来自站点台账、对装配源来自 parse_rules
+    # —— 不回显就会「显示的选择器不是真正跑的」（与 site_access 同一处「骗人」）。台账读失败不挡详情。
+    # 只挂 get_source 不挂 list_sources：effective_source 每源都要读一次台账，列表路径会退化成 O(N²)。
+    try:
+        redacted["runtime_parse"] = runtime_parse_display(source, tenant)
+    except Exception as exc:
+        logger.warning("[crawl] 解析回显计算失败，详情页退回源级展示: tenant=%s source=%s err=%s",
+                       tenant, source_id, exc)
     return redacted
 
 
@@ -1129,11 +1138,12 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
                 "message": f"试抓预览超时（超过 {wall:.0f}s）：{hint}；已返回中途日志供排查",
                 "fetched": stats.get("fetched", 0), "count": 0, "items": [],
                 "html": stats.get("first_html", ""), "html_url": stats.get("first_url", ""),
-                "logs": logs[-50:]}
+                "logs": logs[-50:], "parse_used": stats.get("parse_used") or []}
     except Exception as e:  # noqa: BLE001 —— 预览边界：引擎异常统一兜底为可展示的 {ok:False}
         logger.warning(f"试抓预览异常: {type(e).__name__}: {e}")
         return {"ok": False, "message": str(e), "fetched": stats.get("fetched", 0),
-                "count": 0, "items": [], "html": "", "html_url": "", "logs": logs[-50:]}
+                "count": 0, "items": [], "html": "", "html_url": "",
+                "logs": logs[-50:], "parse_used": stats.get("parse_used") or []}
     payload = {
         "ok": True,
         "fetched": stats.get("fetched", 0),
@@ -1147,6 +1157,13 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
         "html": stats.get("first_html", ""),
         "html_url": stats.get("first_url", ""),
         "logs": logs[-50:],
+        # 本次实际生效的解析 + 出处（engine._note_parse_used，仅 preview 记）——面板要与用户草稿
+        # 并排比对「为什么抽不出正文」：面板里的命中徽标是**浏览器本地按草稿数 DOM**，与服务端
+        # 提取无关；这一项才是服务端真正用的选择器及其来自站点规则还是源级。
+        # 注意：preview_cache_key 抽的是 req 的固定字段子集，不含站点台账 parse_default —— 缓存命中
+        # 时本项与同批 items/html **同源同版本**（不自相矛盾）；站点改了规则想立刻看新值 → 面板
+        # 「重新抓取」(no_cache=true) 绕过即可。不把台账并进缓存 key：会打掉既有快照命中率。
+        "parse_used": stats.get("parse_used") or [],
     }
     # P3-⑤ 0 命中归因（仅 ok 且 count==0）：面板空态直接展示 diagnosis.message
     if len(items) == 0:
@@ -1186,6 +1203,10 @@ async def detect_crawl(req: dict, request: Request):
         return {"ok": False, "message": f"目标域名命中全局域名黑名单（{e.host}）"}
     except Exception as e:  # noqa: BLE001 —— 探测端点边界：抓取失败统一兜底为可展示的 {ok:False}，不向上抛
         logger.warning(f"自动识别抓取失败 {url}: {type(e).__name__}: {e}")
+        # 老式 TLS 服务端：原始 SSL 串对用户完全不可读，换成「该开哪个开关」的人话
+        hint = legacy_tls_hint(str(e))
+        if hint:
+            return {"ok": False, "message": hint, "legacy_tls": True}
         return {"ok": False, "message": f"抓取失败：{str(e)[:200]}"}
     if status >= 400:
         return {"ok": False, "status": status, "message": f"目标页返回 HTTP {status}"}
@@ -1371,11 +1392,15 @@ async def export_crawl_task(run_id: int, request: Request, max_rows: int = 10000
     """任务结果导出：落库表（target_table）或留存快照 → CSV/XLSX 下载。
 
     - target_table 非空：读业务表。持续任务父行落库 = 逐轮累积的整份 → 整表导出即整份累积；
-    - target_table 空（output.mode=none/file）：单次任务从最近留存快照生成（file artifact 命中
-      先取现成文件）；**持续任务父行**每轮留存快照只含本轮行 → 全量快照按 source_ref 合成
-      整份累积后渲染（本轮就是"把增量并进去再导出"）；
+    - target_table 空（output.mode=none/file）：单次任务从最近留存快照生成；**持续任务父行**
+      每轮留存快照只含本轮行 → 全量快照按 source_ref 合成整份累积后渲染（本轮就是"把增量并进去再导出"）；
     - 无留存/空 → 400（保 test_export_guards）；
-    - format: csv|xlsx（默认 csv）；CSV 带 BOM + Excel 公式注入防护。
+    - format: csv|xlsx（默认 csv）；CSV 带 BOM + Excel 公式注入防护；
+    - **有单元格超 32767 字（Excel 单元格硬上限）→ 自动改出 zip**（表格 + content/*.txt 完整正文），
+      否则单文件；扩展名以服务端 Content-Disposition 为准，前端勿写死。
+
+    不再「file artifact 命中先取现成文件」：产物是跑时按旧口径生成的，直接回吐会把超长挤串行、
+    被 openpyxl 静默截断的文件原样发给用户。改为一律从行重建（成本可忽略，且顺带修掉陈旧产物）。
     """
     _require_role(request, "viewer")
     tenant = get_tenant(request)
@@ -1387,27 +1412,16 @@ async def export_crawl_task(run_id: int, request: Request, max_rows: int = 10000
     fmt = (format or "csv").strip().lower()
     if fmt not in ("csv", "xlsx"):
         fmt = "csv"
-    media = {
-        "csv": "text/csv; charset=utf-8",
-        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    }[fmt]
-    from .export import render_rows, run_rows_csv, snapshot_row_xlsx, table_rows
+    from .export import build_rows_export, table_rows
 
     if run.get("target_table"):
         from ..db.tenant_connector import get_connector
 
         engine = get_connector(tenant, run.get("datasource_id") or None).engine
-        if fmt == "csv":
-            csv_text = run_rows_csv(engine, run["target_table"], max_rows=max_rows)
-            if csv_text is None:
-                raise HTTPException(status_code=404, detail=f"落库表 {run['target_table']} 不存在")
-            content = csv_text.encode("utf-8-sig")
-        else:
-            rws = table_rows(engine, run["target_table"], max_rows=max_rows)
-            if rws is None:
-                raise HTTPException(status_code=404, detail=f"落库表 {run['target_table']} 不存在")
-            content = snapshot_row_xlsx(rws)
-        fname = f"task_{run_id}_{run['target_table']}.{fmt}"
+        rows = table_rows(engine, run["target_table"], max_rows=max_rows)
+        if rows is None:
+            raise HTTPException(status_code=404, detail=f"落库表 {run['target_table']} 不存在")
+        base = f"task_{run_id}_{run['target_table']}"
     elif run.get("continuous"):
         # 持续任务父行未落库：留存快照每轮一份、只含本轮行 → 全量按 source_ref 合成整份累积
         from .versioning import all_snapshots_for_task, merge_rows_by_ref
@@ -1415,14 +1429,12 @@ async def export_crawl_task(run_id: int, request: Request, max_rows: int = 10000
         row_buffer: list[dict] = []
         for _snap in all_snapshots_for_task(tenant, str(run_id)):
             row_buffer.extend(_snap.get("data") or [])
-        merged = merge_rows_by_ref(row_buffer)
-        if not merged:
+        rows = merge_rows_by_ref(row_buffer)
+        if not rows:
             raise HTTPException(status_code=400, detail="该持续任务未落库且无留存数据，无可导出的数据")
-        content = render_rows(merged, fmt)
-        fname = f"task_{run_id}.{fmt}"
+        base = f"task_{run_id}"
     else:
-        # 单次未落库任务：从留存快照导出（file 模式 artifact 命中先取现成文件）
-        from .artifacts import resolve_run_artifact
+        # 单次未落库任务：从留存快照导出
         from .versioning import latest_snapshot_for_task
 
         snap = latest_snapshot_for_task(tenant, str(run_id))
@@ -1431,13 +1443,16 @@ async def export_crawl_task(run_id: int, request: Request, max_rows: int = 10000
         rows = snap.get("data") or []
         if not rows:
             raise HTTPException(status_code=400, detail="该任务留存快照为空，无可导出的数据")
-        artifact = resolve_run_artifact(tenant, run_id, fmt)
-        if artifact is not None:
-            content = artifact.read_bytes()
-        else:
-            content = render_rows(rows, fmt)
-        fname = f"task_{run_id}.{fmt}"
-    _log(request, "导出任务结果", f"run_id={run_id} fmt={fmt} "
+        base = f"task_{run_id}"
+
+    content, ext = build_rows_export(rows, fmt)
+    media = {
+        "csv": "text/csv; charset=utf-8",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "zip": "application/zip",
+    }[ext]
+    fname = f"{base}.{ext}"
+    _log(request, "导出任务结果", f"run_id={run_id} fmt={fmt} ext={ext} "
                                     f"table={run.get('target_table') or '(留存)'} bytes={len(content)}")
     return Response(
         content=content,
@@ -1496,9 +1511,11 @@ async def get_run_delivery(run_id: int, request: Request):
     if mode == "file" and retained and not cumulative:
         from .artifacts import resolve_run_artifact
 
-        f = resolve_run_artifact(tenant, run_id, default_format)
+        # 超长正文的产物是 zip（见 export.build_rows_export）→ 配置格式没命中时按 zip 再找一次
+        f = (resolve_run_artifact(tenant, run_id, default_format)
+             or resolve_run_artifact(tenant, run_id, "zip"))
         artifact = {
-            "format": default_format,
+            "format": (f.suffix.lstrip(".") if f else default_format),
             "exists": f is not None and f.exists(),
             "name": f.name if f else "",
             "size": (f.stat().st_size if f and f.exists() else 0),

@@ -2,12 +2,15 @@
    此处「站点」= 台账（sds_*，主域名/分类/标签/入口链接），
    与既有 NL2SQL 落库数据源（/admin/datasources，ds_*，output.datasource_id）语义不同。
    写操作：成功一律静默（界面自证：弹窗关闭=已保存、开关翻转=已启停、导入结果面板=已导入）；
-   catch + error toast 只承接后端守卫失败文案（400 业务失败：删除保护/主域名重复/被引用等）。
-   删除类操作（removeDataSource/removeUrl）两击确认即反馈，成功/守卫拦截一律静默无 toast。 */
+   catch + error toast 只承接后端守卫失败文案（400 业务失败：删除保护/主域名重复/越域改写等）。
+   删除类操作（removeDataSource/removeUrl）两击确认即反馈，成功/守卫拦截一律静默无 toast。
+   注：入口链接的改/删**不再**因「被采集源引用」被守卫拦截 —— 后端改为级联同步引用源的种子，
+   结果经响应的 `cascaded_sources` 回传，由调用方（站点档案抽屉）以**行内中性说明**呈现（仍不 toast）。 */
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { useAppStore } from './app.js'
 import { lpClean, lpSaveIssues } from '../utils/parseProfile.js'  // v0.50 解析配置编辑形态 → 规范形态（parse_override 写前归一，取代本地 poClean 镜像）
+import { saveBlob } from '../utils/download.js'  // 下载统一走它：文件名读服务端 Content-Disposition
 
 export const CATEGORIES = ['新闻', '媒体', '农业', '经济', '金融', '政务', '科技', '教育', '医疗', '行业论坛', '电商', '其他']
 
@@ -151,13 +154,18 @@ export const useDataSourceStore = defineStore('dataSources', () => {
     return j
   }
 
+  /* 删入口链接。成功返回响应体 {status, id, cascaded_sources}（供调用方做级联行内说明）；
+     守卫拦截返回 {error}（**不 toast**，两击删除的「行保留」约定不变，但把后端原因交回调用方
+     就地说明 —— 级联摘空/其它 400 的文案正是用户唯一能据以行动的信息，静默丢掉等于让用户
+     连点两次确认后什么都发生不了、也不知道为什么）。 */
   async function removeUrl(dsId, url) {
     try {
-      await app.api(`/api/v1/crawl/data-sources/${dsId}/urls/${url.id}`, { method: 'DELETE' })
+      const r = await app.api(`/api/v1/crawl/data-sources/${dsId}/urls/${url.id}`, { method: 'DELETE' })
+      const j = await r.json()
       await loadDataSources()
-      return true
+      return j
     } catch (e) {
-      return false  // 两击删除：守卫拦截静默，行保留（无 toast）
+      return { error: e.message || '删除失败' }
     }
   }
 
@@ -247,15 +255,7 @@ export const useDataSourceStore = defineStore('dataSources', () => {
     try {
       const q = ids && ids.length ? '&ids=' + ids.join(',') : ''
       const res = await app.api('/api/v1/crawl/data-sources/export?format=' + fmt + q, { _silent: true })
-      const blob = await res.blob()
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = 'sites_' + new Date().toISOString().slice(0, 10) + '.' + fmt
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(url)
+      await saveBlob(res, 'sites_' + new Date().toISOString().slice(0, 10) + '.' + fmt)
       return true
     } catch (e) {
       app.t(e.message || '导出失败', 'error')

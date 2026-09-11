@@ -34,7 +34,7 @@ from ..config import settings
 from . import metrics
 from .anticrawl import AntiCrawlBlocked
 from .rate_default import rate_default  # 限速默认值唯一事实源（0=不限速，勿 or 吞 0）
-from .fetcher import CrawlFetcher
+from .fetcher import CrawlFetcher, legacy_tls_hint
 from .parser import (api_to_text, extract_field, extract_links, extract_links_from_json_html,
                      extract_text, extract_title_ex, extract_urls_from_json, parse_sitemap)
 from .robots import RobotsChecker
@@ -94,6 +94,19 @@ def _is_asset_url(url: str) -> bool:
     if dot < 0 or "/" in path[dot:]:
         return False  # 无扩展名，或点在路径段里（如 /a.b/c）
     return path[dot + 1:].lower() in _WS_ASSET_EXTENSIONS
+
+
+def _conn_fail_reason(e: Exception) -> str:
+    """连接层失败的 `failed_urls[].reason`（落 run 记录、详情页直接展示）。
+
+    老式 TLS 重协商失败时**换成人话**：原始串是
+    `连接失败: ConnectError: [SSL: UNSAFE_LEGACY_RENEGOTIATION_DISABLED] unsafe legacy…`，
+    既不可读、又会被 [:120] 截断掉关键信息，用户无从知道该开哪个开关（见 fetcher.legacy_tls_hint）。
+    其余错误保持原口径不变；原始异常始终照常进 WARN 日志，排查不丢信息。
+    """
+    raw = f"连接失败: {type(e).__name__}: {str(e)[:120]}"
+    hint = legacy_tls_hint(str(e))
+    return f"连接失败（TLS）：{hint}" if hint else raw
 
 
 def _now_iso() -> str:
@@ -236,42 +249,180 @@ def _fields_from(body: str, parse_cfg) -> dict:
 
 
 def _rules_of(source) -> list[dict]:
-    """采集源 `parse_rules` 的运行时清单：只收合法条目（domains 非空列表 + parse dict）。空=无规则。
+    """采集源 `parse_rules` 的运行时清单：只收合法条目（**domains 或 urls** 非空列表 + parse dict）。
 
-    无 parse_rules / 非法结构 → []，引擎各分支据此回退「无规则」既有路径（逐字节不变）。
-    规则由装配/多站源在创建时按各站 parse_default 快照生成（source_store._normalize_parse_rules），
-    引擎**不反向查库**——运行确定性 + 试抓/预览自包含。
+    两种规则都要收 —— **域名规则** `{domains, parse}`（站点解析默认快照）与 **URL 规则**
+    `{urls, parse}`（入口链接级独立解析，v0.58）。只认域名规则会让 URL 规则被静默滤掉 →
+    `list_page and rules` 分支根本不进 → per-link 分流整条失效（湖北修复点即在此）。
+    空=无规则：无 parse_rules / 非法结构 → []，引擎各分支据此回退「无规则」既有路径（逐字节不变）。
+    规则由装配/多站源在创建时按各站 parse_default 与站内 urls[].parse_override 快照生成
+    （source_store._normalize_parse_rules），引擎**不反向查库**——运行确定性 + 试抓/预览自包含。
     """
     rules = source.get("parse_rules")
     if not isinstance(rules, list):
         return []
     out: list[dict] = []
     for r in rules:
-        if (isinstance(r, dict) and isinstance(r.get("domains"), list) and r.get("domains")
-                and isinstance(r.get("parse"), dict)):
+        if not (isinstance(r, dict) and isinstance(r.get("parse"), dict)):
+            continue
+        if _nonempty_list(r.get("domains")) or _nonempty_list(r.get("urls")):
             out.append(r)
     return out
 
 
-def _resolve_parse_for(url: str, base_parse: dict, rules: list[dict]) -> dict:
-    """按 URL 归属站点选规则 → 有效解析配置：命中 `host_in_allowed` → base ∪ rule.parse（规则键覆盖 base）。
+def _nonempty_list(v) -> bool:
+    return isinstance(v, list) and any(str(x or "").strip() for x in v)
 
-    - 无规则（rules 空）→ 恒返回 base_parse（快路径，逐 URL 零开销，既有源行为不变）；
-    - URL 无法取 host / 无规则命中 → base_parse（装配源里未配 parse_default 的站点落回 base）。
-    host 归属用 extract_host + host_in_allowed（引擎已 import，见 security 同口径），规则 domains 在
-    落库时已 bare_domain 归一去重。返回新 dict，不改 base/rule 入参。
+
+def _match_url_rule(url: str, rules: list[dict]) -> dict | None:
+    """**URL 规则**（`{urls, parse}`）精确命中：trim 后与 urls[] 逐项相等（口径同 access._url_override_rules）。
+
+    入口链接级独立解析（站点 urls[].parse_override）走这条 —— 不依赖 host，故同域名的多条栏目种子
+    各按各的模板解析（湖北 `gat.hubei.gov.cn` 事故的修复点：JSON 栏目与 HTML 栏目同域名）。
     """
-    if not rules:
-        return base_parse
+    u = (url or "").strip()
+    if not u:
+        return None
+    for rule in rules:
+        urls = rule.get("urls")
+        if not isinstance(urls, list):
+            continue
+        for ru in urls:
+            if (ru or "").strip() == u:
+                return rule
+    return None
+
+
+def _match_domain_rule(url: str, rules: list[dict]) -> dict | None:
+    """**域名规则**（`{domains, parse}`）命中：`host_in_allowed(extract_host(url), domains)`。
+
+    规则 domains 在落库时已 bare_domain 归一去重；URL 取不到 host → None。
+    """
     host = extract_host(url)
     if not host:
-        return base_parse
+        return None
     for rule in rules:
         if host_in_allowed(host, rule.get("domains") or []):
-            merged = dict(base_parse)
-            merged.update(rule.get("parse") or {})  # 规则键（站点解析默认）覆盖源级同键
-            return merged
-    return base_parse
+            return rule
+    return None
+
+
+def _match_rule_for(url: str, rules: list[dict]) -> dict | None:
+    """URL 命中的那条解析规则（**最具体者**）—— `_resolve_parse_for` 的**选择步骤**单拎出来。
+
+    - rules 空 / 无规则命中 → None（调用方一律落回 base_parse）；
+    - 命中 → 该条规则 dict。**URL 规则优先于域名规则**（入口链接级 > 站点级），
+      与 `_resolve_parse_for` 的合并次序严格一致。
+
+    单拎的理由：试抓预览要把「实际生效值来自哪一层」回传给面板（_note_parse_used），而合并后的
+    eff 已经看不出命中与否。调用方一般是 `_match_rule_for` + `_resolve_parse_for` 各调一次 ——
+    rules 只有个位数、对比一次网络抓取可忽略，换的是合并逻辑单点不重复。
+    """
+    if not rules:
+        return None
+    return _match_url_rule(url, rules) or _match_domain_rule(url, rules)
+
+
+def _resolve_parse_for(url: str, base_parse: dict, rules: list[dict]) -> dict:
+    """按 URL 归属选规则 → 有效解析配置：`base ∪ 域名规则 ∪ URL 规则`（后者覆盖前者）。
+
+    优先级与归属源一致：**入口链接级 > 站点级 > 源级**。
+    - 无规则（rules 空）→ 恒返回 base_parse（快路径，逐 URL 零开销，既有源行为不变）；
+    - 仅域名规则命中 → base ∪ 域名规则（= v0.49 装配源行为逐字节不变）；
+    - URL 规则命中 → 在域名规则之上再叠（同域名多栏目各按各的模板）。
+
+    返回新 dict，不改 base/rule 入参（无命中时返回 base 本身，调用方可据 `is` 判快路径）。
+    """
+    dom = _match_domain_rule(url, rules) if rules else None
+    u = _match_url_rule(url, rules) if rules else None
+    if dom is None and u is None:
+        return base_parse
+    merged = dict(base_parse)
+    if dom is not None:
+        merged.update(dom.get("parse") or {})  # 站点解析默认覆盖源级同键
+    if u is not None:
+        merged.update(u.get("parse") or {})  # 入口链接独立解析恒最优先
+    return merged
+
+
+_PARSE_USED_MAX = 20  # 试抓预览诊断 stats["parse_used"] 上限；预览本就是小样本，纯防超大源膨胀
+
+
+def _rule_source_label(rule: dict | None) -> str:
+    """规则出处标签（试抓面板用）：URL 规则 → `link:<url>`；域名规则 → `site:<域>·<域>`；无规则 → `source`。
+
+    URL 规则（入口链接独立解析）优先于域名规则（见 _match_rule_for），故命中 URL 规则时标签只报该链接，
+    面板据此显示「入口链接独立解析」而非泛泛的「站点规则」。
+    """
+    if not rule:
+        return "source"
+    urls = rule.get("urls")
+    if isinstance(urls, list) and urls:
+        return "link:" + str(urls[0])
+    doms = [str(d) for d in (rule.get("domains") or [])]
+    return ("site:" + "·".join(doms)) if doms else "source"
+
+
+def _note_parse_used(stats, url: str, stage: str, base: dict, eff: dict, rule: dict | None,
+                     prov: dict | None = None) -> None:
+    """试抓预览诊断：记账「该 URL 实际生效的解析」+ 出处，供面板与用户草稿并排对照。
+
+    只记三条选择器（正文/标题/条目）—— 面板正是拿它们跟草稿比「为什么抽不出正文」；分页/数据路径/
+    URL 字段不影响该判断，不记以免噪声。`source` 是 `site:<域>·<域>` 或 `source`（落回源级）。
+
+    `overridden` 只列**值真的不同**的键：站点规则声明了但与源级同值 → 不算「被盖掉」，不制造惊吓。
+
+    `prov`（v0.54，归属源专用）= access.effective_source 记的 `_parse_from` 出处痕迹：归属源的台账值
+    是被**静默并进 base parse** 的（引擎看到的 rules 恒空）——不传它，面板会把站点来的值标成「源级配置」。
+    形如 `{"site": "<站名>", "keys": {"content_selector": "site"|"override"}}`；`keys` 为空则不落该字段
+    （无归属装配源没有它，出处由上面的 `source` 表达）。
+
+    **调用方须自行 `if preview` 把关**：正式 run 的 stats 会被 runner 拿去落 `quality_flags`
+    （见 runner._finalize_quality），诊断字段不能混进落库口径。
+    """
+    if not isinstance(stats, dict):
+        return
+    used = stats.get("parse_used")
+    if not isinstance(used, list):
+        used = []
+        stats["parse_used"] = used
+    if len(used) >= _PARSE_USED_MAX:
+        return
+    rp = (rule or {}).get("parse") or {}
+    overridden: list[str] = []
+    if rule is not None:
+        for k in ("content_selector", "title_selector", "selector"):
+            # 规则确实带了这个键、且与源级取值不同才算「盖掉」（规则未声明该键时根本不参与覆盖）
+            if k in rp and str(base.get(k) or "").strip() != str(rp.get(k) or "").strip():
+                overridden.append(k)
+        if rp.get("html_under_json") is True and base.get("html_under_json") is not True:
+            overridden.append("html_under_json")
+    row = {
+        "url": url,
+        "stage": stage,
+        "source": _rule_source_label(rule),
+        "content_selector": str(eff.get("content_selector") or "").strip(),
+        "title_selector": str(eff.get("title_selector") or "").strip(),
+        "selector": str(eff.get("selector") or "").strip(),
+        "overridden": overridden,
+    }
+    # 出处（v0.54 归属源 / v0.58 入口链接规则）：`_parse_from` 记的站点默认逐键 + 规则的 origin
+    # （URL 规则恒为 entry-link override）叠加 —— 面板 parseUsedLabel 期望 {site, keys:{键:"site"|"override"}}。
+    ledger_keys: dict[str, str] = {}
+    ledger_site = ""
+    if isinstance(prov, dict):
+        if isinstance(prov.get("keys"), dict):
+            ledger_keys.update(prov["keys"])
+        ledger_site = str(prov.get("site") or "")
+    origin = (rule or {}).get("origin")
+    if isinstance(origin, dict) and origin:
+        ledger_site = str(origin.get("site") or "") or ledger_site
+        kind = str(origin.get("kind") or "site")
+        for k in rp:
+            ledger_keys[k] = kind
+    if ledger_keys:
+        row["ledger"] = {"site": ledger_site, "keys": ledger_keys}
+    used.append(row)
 
 
 # JS 渲染取帧稳定化（v0.37）：fetch.render_wait 硬顶 30s；fetch_cfg 缺失该键时兜底全局默认
@@ -379,8 +530,10 @@ async def run_crawl(
       `CrawlCancelled`，runner 捕获后按 status=cancelled 回写。
     - `seen_baseline` / `seen_out`：持续增量（v0.34）——`source.incremental` 开且类型为
       list_page/sitemap 时，`seen_baseline` 为源级「已见 URL」整集（由 runner 从 crawl_seen
-      装载），本轮只对新 detail 发详情请求；成功抓到的新 URL 就地 append 进 `seen_out`
-      （runner 收尾持久化）。两参缺省时行为与旧版完全一致；试抓（preview）不套基线。
+      装载），本轮只对新 detail 发详情请求；**抓取与提取都成功**的新 URL 才 append 进
+      `seen_out`（runner 收尾持久化）—— 正文选择器 0 命中（产出 0 条）的页不入基线，下轮重抓
+      （2026-09-10；否则选择器写坏会让这批 URL 被永久跳过且永不自愈）。两参缺省时行为与旧版
+      完全一致；试抓（preview）不套基线。
     - `on_progress`：可选**进度回传**钩子 `async ({fetched, produced}) -> None`——每成功抓到一页
       节流（`progress_interval` 秒）调一次，供任务页/驾驶舱展示实时进度；缺省 None 零开销。
       回传内抛异常会被吞掉（进度显示是尽力而为，绝不中断采集主流程）。
@@ -452,8 +605,12 @@ async def run_crawl(
     render = (fetch_cfg.get("render") or "").strip()
     render_wait = _render_wait_of(fetch_cfg)  # JS 渲染截帧前等数据落地上限（秒，显式 0=关闭）
     headers = fetch_cfg.get("headers") if isinstance(fetch_cfg.get("headers"), dict) else None
+    # 兼容老式 TLS 服务端（不支持 RFC 5746 重协商，如老 IIS）。默认关；归属源由站点档覆盖回本键。
+    legacy_tls = bool(fetch_cfg.get("legacy_tls"))
     if login:
         emit_log("WARN", "登录态启用：登录凭据以明文存于采集源配置（meta 库），请知悉合规风险")
+    if legacy_tls:
+        emit_log("WARN", "已开启『兼容旧版 TLS 重协商』：为老式服务端放宽首次握手，证书与域名校验不变")
     if render and render_wait > 0:
         emit_log("INFO", f"浏览器渲染：真实浏览器执行页面 JS 后取帧（等数据稳定，networkidle 上限 {render_wait:g}s）")
     if preview:
@@ -467,7 +624,7 @@ async def run_crawl(
     fetcher = fetcher or CrawlFetcher(user_agent=ua, timeout=timeout, retries=retry, proxy=proxy,
                                       proxies=proxies, cookies=cookies, login=login, render=render,
                                       render_wait=render_wait,
-                                      headers=headers, blacklist=blacklist)
+                                      headers=headers, blacklist=blacklist, legacy_tls=legacy_tls)
     checker = None
     if source.get("respect_robots", True):
         checker = RobotsChecker(fetcher=fetcher, user_agent=ua, timeout=timeout)
@@ -603,9 +760,15 @@ async def run_crawl(
         seen_urls: set[str] = set()
         seen_content: set[str] = set()
     
-        def _emit(url: str, text: str, title: str = "", fields: dict | None = None) -> None:
+        def _emit(url: str, text: str, title: str = "", fields: dict | None = None,
+                  content_on: bool | None = None) -> None:
+            # content_on（v0.58）：该页 eff 的 include_content（行为键随解析）。None = 用源级 base
+            # （无 URL 规则的源走这条 → 与旧行为逐字节一致）。详情页正文关掉时也要照常产出空正文行，
+            # 故不能只靠外面 eff 判 —— 这里的分支决定了「空正文行是产出还是丢弃」。
             text = (text or "").strip()
-            if include_content:
+            if content_on is None:
+                content_on = include_content
+            if content_on:
                 if not text:
                     return
                 h = hashlib.sha1(text.encode("utf-8")).hexdigest()
@@ -696,7 +859,7 @@ async def run_crawl(
                         raise
                     except Exception as e:
                         emit_log("WARN", f"{tag}抓取失败 {url}: {type(e).__name__}: {str(e)[:160]}")
-                        _record_fail(url, f"连接失败: {type(e).__name__}: {str(e)[:120]}")
+                        _record_fail(url, _conn_fail_reason(e))
                         continue
                     if not consume(url, meta, status, body):
                         return
@@ -716,11 +879,19 @@ async def run_crawl(
         # 空 → 以下列表/详情路径全部沿用 parse_cfg 单一配置（既有行为逐字节不变）。站点解析默认的
         # 单站源运行时继承在 effective_source（access.py）完成，到本处已是含默认的合并结果。
         rules = _rules_of(source)
+        # v0.54：归属源的台账值被 effective_source **静默并进 parse**（见 access.effective_source）
+        # → 引擎看到的 rules 恒空，试抓面板会把站点来的值当「源级配置」。取运行源上的出处痕迹补正。
+        parse_prov = source.get("_parse_from")
         # 默认抓取开关（v0.40）：标题/正文默认抓；字面 False 才关。旧配置缺键 → True。
         # 正文关 = 每页仍产出一条但正文留空（跳过内容去重，URL 级去重照旧）；标题关 = _title 留空。
         include_content = parse_cfg.get("include_content", True) is not False
         include_title = parse_cfg.get("include_title", True) is not False
         detail_urls: list[str] = []
+        # 详情页的**来源解析**（v0.58）：URL → 发现它的那条种子的 eff。详情阶段原来按详情 URL 自己的
+        # host 重新解析（_resolve_parse_for），同域名多栏目种子分辨不了 —— 湖北事故里 JSON 栏目发现的
+        # 详情页会被 HTML 的 host 规则接走。收集时登记「谁发现的它」，消费时优先取用（缺省回落 host 解析，
+        # 故无 URL 规则的源行为逐字节不变）。detail_urls 保持 list[str] 不动（计数/进度等消费方不受影响）。
+        detail_parse: dict[str, dict] = {}
         # 持续增量（v0.34）：仅「发现新 URL」的列表/站点地图源，且源级开关打开才生效；
         # 试抓/探测（preview）不套基线——展示的是当前页面形态而非增量 diff。
         incremental = (not preview and src_type in _INCREMENTAL_TYPES
@@ -731,6 +902,11 @@ async def run_crawl(
     
         if src_type in ("single_page", "api"):
             detail_urls = [s for s in source.get("seeds") or [] if s]
+            # 种子即详情页：逐条按其 URL 解析（URL 规则可命中），详情阶段直接取用。
+            for _s in detail_urls:
+                _e = _resolve_parse_for(_s, parse_cfg, rules)
+                if _e is not parse_cfg:
+                    detail_parse[_s] = _e
     
         elif src_type == "list_page" and rules:
             # parse_rules 路径（v0.49）：种子/列表页按 URL 归属站点选解析 —— 装配源跨异构 CMS 时各站
@@ -766,6 +942,14 @@ async def run_crawl(
                 if _quota_stopped():
                     break
                 eff = _resolve_parse_for(seed, parse_cfg, rules)
+                if preview:  # 试抓诊断：本条种子的解析来自站点规则还是源级（正式 run 不记）
+                    _note_parse_used(stats, seed, "list", parse_cfg, eff, _match_rule_for(seed, rules), parse_prov)
+                # 列表页预算**随本条种子的解析**（v0.58，行为键随 override）：入口链接 override 声明的
+                # max_pages 只压该链接这一链；未声明时 eff 继承 base → 与整轮预算同值（旧行为不变）。
+                # 整轮 rules_list_limit 仍作全局护栏，故取两者较小。
+                seed_limit = min(rules_list_limit, resolve_list_pages(eff))
+                seed_pages = 0
+                _seed_host = extract_host(seed)  # 详情继承的「同站」判据（见下 detail_parse 登记）
                 pag = (eff.get("pagination") or "").strip()
                 is_frag = _is_paramjson_pagination(pag)
                 numbered = bool(pag and ("{n}" in pag or is_frag))  # {n} URL/paramJson 编号链
@@ -773,7 +957,8 @@ async def run_crawl(
                 page: str | None = seed
                 next_n = 2  # 编号链下一页号（懒生成：仅自然续链时算，越末不空打）
                 while page is not None:
-                    if len(collected_r) >= limit or list_attempts_r >= rules_list_limit:
+                    if (len(collected_r) >= limit or list_attempts_r >= rules_list_limit
+                            or seed_pages >= seed_limit):
                         break
                     if cancel_event is not None and cancel_event.is_set():
                         raise CrawlCancelled()
@@ -785,13 +970,14 @@ async def run_crawl(
                     if not await _may_fetch(page):
                         break  # 该种子归属域 robots/授权前门不过 → 本链到底，下一种子另起链
                     list_attempts_r += 1
+                    seed_pages += 1  # 本链已抓页数（对 seed_limit 即该种子的 max_pages 生效）
                     try:
                         status, body = await _get(page)
                     except AntiCrawlBlocked:
                         raise
                     except Exception as e:
                         emit_log("WARN", f"列表页抓取失败 {page}: {type(e).__name__}: {str(e)[:160]}")
-                        _record_fail(page, f"连接失败: {type(e).__name__}: {str(e)[:120]}")
+                        _record_fail(page, _conn_fail_reason(e))
                         break  # 网络失败 → 本链中断（已收详情保留，下一种子另起链）
                     if status in (404, 410) and page not in rules_seed_set:
                         # 非种子页 404/410 = 越过列表末尾 → 自然到底、不计失败。编号链后续页号必然
@@ -826,6 +1012,13 @@ async def run_crawl(
                         if len(collected_r) >= limit:
                             break
                         collected_r.append(u)
+                        # 详情页归属「发现它的这条种子」的解析（v0.58）——**仅同站**（同 host）才继承：
+                        # 本循环每种子算一次 eff。同域名多栏目种子各按各的模板（湖北修复点）。
+                        # **跨站链接不继承**（A 列表里指向 B 站的详情页仍按 B 的域名规则解析）——
+                        # 否则会改变 v0.49 装配源既有语义（异站 CMS 各按各的站规则）。
+                        # 无 URL 规则时 eff is parse_cfg → 不登记，详情阶段回落 host 解析 = 旧行为。
+                        if eff is not parse_cfg and extract_host(u) == _seed_host:
+                            detail_parse[u] = eff
                         added += 1
                     emit_log("INFO", f"列表页 {page}: 抽到 {len(urls)} 个链接（新增 {added}）")
                     # 续链判定（本链自然末信号：added==0 → 编号链到底；CSS 无下一链 → 本链到尾）
@@ -842,7 +1035,8 @@ async def run_crawl(
                         next_n += 1
                         if u2 and u2 not in seen_pages_r:
                             nxt = u2
-                    elif css_sel and body and list_attempts_r < rules_list_limit and len(collected_r) < limit:
+                    elif (css_sel and body and list_attempts_r < rules_list_limit
+                          and seed_pages < seed_limit and len(collected_r) < limit):
                         nxt = next((u for u in extract_links(body, css_sel, page) if u not in seen_pages_r), None)
                     page = nxt
             detail_urls = collected_r
@@ -919,7 +1113,7 @@ async def run_crawl(
                         raise  # 反爬终止信号：必须穿透（否则被吞成普通连接失败，暂停永不触发）
                     except Exception as e:
                         emit_log("WARN", f"列表页抓取失败 {lp}: {type(e).__name__}: {str(e)[:160]}")
-                        _record_fail(lp, f"连接失败: {type(e).__name__}: {str(e)[:120]}")
+                        _record_fail(lp, _conn_fail_reason(e))
                         continue
                     if status in (404, 410) and lp not in seed_set:
                         # 非种子页 404/410 = 越过列表末尾 → 自然到底、不计失败。编号翻页此后页号必然
@@ -1075,7 +1269,7 @@ async def run_crawl(
                     raise  # 反爬终止信号：必须穿透
                 except Exception as e:
                     emit_log("WARN", f"sitemap 抓取失败 {s}: {type(e).__name__}: {str(e)[:160]}")
-                    _record_fail(s, f"连接失败: {type(e).__name__}: {str(e)[:120]}")
+                    _record_fail(s, _conn_fail_reason(e))
                     continue
                 if status >= 400:
                     emit_log("WARN", f"sitemap 抓取失败 {s}: HTTP {status}")
@@ -1121,6 +1315,19 @@ async def run_crawl(
             max_pages = min(_WS_MAX_PAGES_CEIL,
                             max(1, _int(crawl_cfg.get("max_pages"), settings.crawl_whole_site_max_pages)))
             min_content_len = max(1, _int(crawl_cfg.get("min_content_len"), settings.crawl_whole_site_min_content_len))
+            # 解析（v0.58）：整站是「同域 BFS、不区分列表/详情」，逐页归属到某条种子需要为每个 URL 记
+            # 根种子的 eff。多数整站源只有 1 条种子 → 直接用它的 eff（URL 规则可命中）。多种子且 eff
+            # 不一致 → BFS 分不清页属哪条种子，保持 base 并 WARN（建议各栏目拆源），不做逐页归属。
+            ws_eff = parse_cfg
+            _seed_effs = [_resolve_parse_for(s.strip(), parse_cfg, rules)
+                          for s in (source.get("seeds") or []) if (s or "").strip()]
+            _distinct = [e for e in _seed_effs if e is not parse_cfg]
+            if _distinct:
+                if all(e is _distinct[0] or e == _distinct[0] for e in _distinct):
+                    ws_eff = _distinct[0]
+                else:
+                    emit_log("WARN", "整站递归的多种子解析配置不同，无法逐页归属 → 本轮统一按源级解析"
+                                     "（建议把不同栏目的整站拆成各自的源）")
             queue: deque[tuple[str, int]] = deque()
             for s in source.get("seeds") or []:
                 s = (s or "").strip()
@@ -1161,7 +1368,10 @@ async def run_crawl(
                     _record_fail(url, f"HTTP {status}")
                     return True
                 _save_raw(url, body)
-                if include_content:
+                # 行为键随解析（v0.58，ws_eff = 种子 eff；无 URL 规则时 is parse_cfg → 逐字节同旧）
+                ws_inc_content = ws_eff.get("include_content", True) is not False
+                ws_inc_title = ws_eff.get("include_title", True) is not False
+                if ws_inc_content:
                     text = extract_text(body, content_selector="")  # 整站模式取整页正文
                     is_content = bool((text or "").strip()) and len((text or "").strip()) >= min_content_len
                 else:
@@ -1169,16 +1379,16 @@ async def run_crawl(
                     text = ""
                     is_content = True
                 title = ""
-                if include_title:
-                    title, _tsrc = extract_title_ex(body, selector=(parse_cfg.get("title_selector") or ""))
+                if ws_inc_title:
+                    title, _tsrc = extract_title_ex(body, selector=(ws_eff.get("title_selector") or ""))
                     if _tsrc != "selector":
-                        _note_title_miss(parse_cfg, url)  # 选择器 0 命中 → 静默回退，显式告警
+                        _note_title_miss(ws_eff, url)  # 选择器 0 命中 → 静默回退，显式告警
                 if stats is not None:
                     stats["list_total"] += 1
                     if is_content:
                         stats["content_hit"] = stats.get("content_hit", 0) + 1
                 if is_content:
-                    _emit(url, text, title, _fields_from(body, parse_cfg))
+                    _emit(url, text, title, _fields_from(body, ws_eff), content_on=ws_inc_content)
                 if len(items) >= limit:
                     return False  # 产出上限到顶：停止扩展（在飞余量由 driver 取消）
                 if depth >= max_depth:
@@ -1258,16 +1468,24 @@ async def run_crawl(
                 _record_fail(u, f"HTTP {status}")
                 return True
             _save_raw(u, body)
-            if incremental and seen_out is not None:
-                # 持续增量：成功抓到（HTTP<400）的新 detail 记入基线——失败下轮仍会重试
-                seen_out.append(u)
-                if stats is not None:
-                    stats["seen_new"] += 1
+            # 持续增量基线**改到本函数末尾**才写（2026-09-10）：只有「抓取 + 提取都成功」的 URL
+            # 才配入基线。此前抓到（HTTP<400）即入基线，于是正文选择器写坏时 —— 页抓到了、正文 0
+            # 命中 → _emit 丢弃该行（产出 0 条）→ 但 URL 已入基线 → **下轮永久跳过，再不自愈**，
+            # 用户只看到状态变 partial/empty 却不知道这批 URL 已被判死刑。抓取层失败（上面
+            # status>=400 / 连接异常）本来就在 return 前不入基线，故不受影响、下轮照常重试。
+            # 代价：选择器坏掉期间每轮都会重抓这批 URL（这正是期望行为 —— 改好选择器即自动补齐）。
+            extract_miss = False
             # v0.49：详情按 URL 归属站点选解析（parse_rules 命中 → base ∪ rule；无规则 → eff==parse_cfg，
             # 下述正文/标题/字段行为与单一全局配置逐字节一致）。正文/标题/自定义字段随归属站点解析走。
-            eff = _resolve_parse_for(u, parse_cfg, rules)
+            # 优先用**发现它的那条种子**的解析（detail_parse，v0.58；规则分支的详情页在此继承列表侧
+            # 的 eff）；未登记（无 URL 规则的源）→ 回落按详情 URL host 解析 = 既有行为逐字节不变。
+            eff = detail_parse.get(u) or _resolve_parse_for(u, parse_cfg, rules)
+            if preview:  # 试抓诊断：本详情页的正文/标题来自站点规则还是源级（正式 run 不记）
+                _note_parse_used(stats, u, "detail", parse_cfg, eff, _match_rule_for(u, rules), parse_prov)
             eff_cs = (eff.get("content_selector") or "").strip()
-            if include_content:
+            # 行为键随解析（v0.58）：该页 eff 没声明 include_* 时回退 True（与源级缺省 `is not False` 同义）；
+            # 无 URL 规则时 eff is parse_cfg → 与旧行为逐字节一致。
+            if eff.get("include_content", True) is not False:
                 if src_type == "api":
                     text = api_to_text(body)
                 else:
@@ -1281,6 +1499,7 @@ async def run_crawl(
                     # 只有 `miss_detail` 计数、没有清单，用户无从知道是哪几条（此前只有抓取
                     # 层面的失败才有 URL 可看）。`count_this` 为假（正文开关关掉）时不记。
                     _record_fail(u, "正文未提取到（内容选择器未命中）", extract=True)
+                    extract_miss = True  # 该行会被 _emit 丢弃（正文空 → 产出 0 条）→ 本轮不入增量基线
                 if stats is not None and count_this:
                     stats["detail_total"] += 1
                     if (text or "").strip():
@@ -1290,12 +1509,19 @@ async def run_crawl(
                 # drift 命中率只反映真实还在工作的列表/URL 发现阶段）；每页照常 _emit 出一行
                 text = ""
             title = ""
-            if include_title:
+            if eff.get("include_title", True) is not False:  # 行为键随解析（v0.58，同正文）
                 title, _tsrc = extract_title_ex(body, selector=(eff.get("title_selector") or ""))
                 if _tsrc != "selector":
                     _note_title_miss(eff, u)  # 选择器 0 命中 → 静默回退，显式告警（按归属站点口径 eff）
-            _emit(u, text, title, _fields_from(body, eff))
+            # content_on 随该页 eff（行为键随解析）：eff 关正文时仍产出空正文行，不在 _emit 里被丢弃
+            _emit(u, text, title, _fields_from(body, eff),
+                  content_on=eff.get("include_content", True) is not False)
             processed += 1
+            # 增量基线写点（见函数开头）：提取层 miss 的 URL 不入基线 → 下轮重抓
+            if incremental and seen_out is not None and not extract_miss:
+                seen_out.append(u)
+                if stats is not None:
+                    stats["seen_new"] += 1
             emit_log("INFO", f"详情 {processed}/{len(detail_urls)}: {u} content={len(text)}")
             return True
 

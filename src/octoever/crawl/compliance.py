@@ -29,19 +29,24 @@ _UA_DEFAULT = DEFAULT_UA  # 探测默认 = 真实浏览器 UA（ua.py）
 
 async def _httpx_fetcher(url: str, *, timeout: float, user_agent: str,
                          proxy: str = "", cookies: dict | None = None,
-                         headers: dict | None = None) -> tuple[int, str]:
+                         headers: dict | None = None,
+                         legacy_tls: bool = False) -> tuple[int, str]:
     """默认抓取器：httpx 跟随重定向，返回 (status, body)。
 
-    proxy/cookies/headers 从采集源 fetch 配置透传（P2-② 反爬 + 1.1 请求头）：
-    需代理/Cookie/自定义头才可达的源，自动合规检查与运行时抓取走同一通道，
-    避免「检查拒掉但运行能通」的自相矛盾。
+    proxy/cookies/headers/legacy_tls 从采集源 fetch 配置透传（P2-② 反爬 + 1.1 请求头）：
+    需代理/Cookie/自定义头/TLS 兼容才可达的源，自动合规检查与运行时抓取走同一通道，
+    避免「检查拒掉但运行能通」的自相矛盾 —— legacy_tls 尤其如此：不同步的话，
+    开了开关的源仍会在自动检查被判不可达，**批不下来，开关等于白开**。
     """
     import httpx
 
+    from .fetcher import _legacy_tls_context
+    tls_kw = {"verify": _legacy_tls_context()} if legacy_tls else {}
     async with httpx.AsyncClient(
         follow_redirects=True, timeout=timeout,
         headers={"User-Agent": user_agent, "Accept-Language": "zh-CN,zh;q=0.9"},
         proxy=proxy or None,
+        **tls_kw,
     ) as client:
         req_headers: dict[str, str] = {}
         cookie = "; ".join(f"{k}={v}" for k, v in (cookies or {}).items() if v is not None)
@@ -128,21 +133,33 @@ async def _selector_check(source: dict, fetcher, timeout: float, ua: str) -> tup
     data_path/url_field 验能否抽到条目 URL（B5：探测侧不渲染、仅 http 级——JS 渲染源此检查从窄）。
     """
     parse_cfg = source.get("parse") or {}
-    selector = (parse_cfg.get("selector") or "").strip()
-    data_path = (parse_cfg.get("data_path") or "").strip()
-    url_field = (parse_cfg.get("url_field") or "").strip() or "url"
-    html_under_json = parse_cfg.get("html_under_json") is True  # data_path 落点是 HTML 字符串 → selector 二次抽链
+    raw_rules = source.get("parse_rules")
+    rules = raw_rules if isinstance(raw_rules, list) else []
+    url_rules = [r for r in rules if isinstance(r, dict) and r.get("urls")]
+    domain_rules = [r for r in rules if isinstance(r, dict) and r.get("domains")]
     # 跨站规则源（v0.49）：列表选择器/JSON 路径落在各归属站的 parse_default，base parse 常空或只对应
-    # 单站 —— 用单一 base 对全部种子采样必把异构站判 0 命中误拒。有真实规则条目 → 跳过此 per-site
+    # 单站 —— 用单一 base 对全部种子采样必把异构站判 0 命中误拒。**纯域名规则**源维持跳过此 per-site
     # 判段（结构/robots/可达性等安全检查照常），命中改由引擎运行时按 URL 归属验证。
-    rules = source.get("parse_rules")
-    if isinstance(rules, list) and any(
-            isinstance(r, dict) and r.get("domains") and isinstance(r.get("parse"), dict) for r in rules):
+    # 但含 **URL 规则**（v0.58 入口链接独立解析）时不能跳 —— 那恰恰是「同域名不同栏目各按各的模板」
+    # 唯一能验的判据（湖北 gat.hubei.gov.cn：JSON 栏目 + HTML 栏目同域名），跳过即失明。
+    if domain_rules and not url_rules:
         return True, "跳过（跨站规则源：列表解析在各站点默认中，运行时按 URL 归属逐站命中）"
-    if source.get("type") != "list_page" or not (selector or data_path):
+    if source.get("type") != "list_page":
         return True, "跳过（非列表页或无选择器/JSON 路径配置）"
     seeds = [s for s in source.get("seeds") or [] if s][:_MAX_PROBE]
+    from .engine import _resolve_parse_for  # 懒导入（避免与 engine 的导入环）
+
+    probed = 0
     for seed in seeds:
+        # 逐种子取**该条 URL 的**生效解析（URL 规则 > 域名规则 > 源级）：不再拿单一 base 采样全部种子
+        eff = _resolve_parse_for(seed, parse_cfg, rules)
+        selector = (eff.get("selector") or "").strip()
+        data_path = (eff.get("data_path") or "").strip()
+        url_field = (eff.get("url_field") or "").strip() or "url"
+        html_under_json = eff.get("html_under_json") is True  # data_path 落点是 HTML 字符串 → selector 二次抽链
+        if not (selector or data_path):
+            continue  # 该种子未配列表解析 → 无判据（同旧「无选择器/JSON 路径」豁免）
+        probed += 1
         try:
             status, body = await fetcher(seed, timeout=timeout, user_agent=ua)
             if status >= 400:
@@ -178,7 +195,10 @@ async def _selector_check(source: dict, fetcher, timeout: float, ua: str) -> tup
             return False, f"选择器 `{selector}` 未命中任何元素（{seed}）——站点可能改版或配置有误"
         except Exception as e:
             return False, f"选择器探测页抓取失败: {type(e).__name__}"
-    return False, "选择器命中检查未执行（无可用种子）"
+    if not seeds:
+        return False, "选择器命中检查未执行（无可用种子）"
+    # 走到这里说明每条种子都无列表解析判据（probed==0）—— 同旧「无选择器/JSON 路径」豁免
+    return True, "跳过（非列表页或无选择器/JSON 路径配置）"
 
 
 async def run_auto_check(source: dict, fetcher=None) -> dict:
@@ -200,10 +220,11 @@ async def run_auto_check(source: dict, fetcher=None) -> dict:
     probe_proxy = (fetch_cfg.get("proxy") or "").strip() or (probe_proxies[0] if probe_proxies else "")
     probe_cookies = fetch_cfg.get("cookies") if isinstance(fetch_cfg.get("cookies"), dict) else None
     probe_headers = fetch_cfg.get("headers") if isinstance(fetch_cfg.get("headers"), dict) else None
+    probe_legacy_tls = bool(fetch_cfg.get("legacy_tls"))
     if fetcher is None:
         fetcher = lambda url, *, timeout, user_agent: _httpx_fetcher(  # noqa: E731
             url, timeout=timeout, user_agent=user_agent, proxy=probe_proxy,
-            cookies=probe_cookies, headers=probe_headers)
+            cookies=probe_cookies, headers=probe_headers, legacy_tls=probe_legacy_tls)
 
     items: list[dict] = []
 

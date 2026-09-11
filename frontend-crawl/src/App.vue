@@ -78,10 +78,18 @@
     <DataSourceDetailDrawer v-if="ui.dsDetailId" :id="ui.dsDetailId" :initial-tab="ui.dsDetailTab" @close="ui.closeDsDetail()" />
     <ConfirmModal />
 
-    <!-- busy 条 + toast -->
+    <!-- busy 条 + 提示队列：失败常驻、带图标、可手动关、同文案合并（行为在 stores/app.js，
+         样式覆盖在 crawl.css —— 基础 .toast* 样式属 extraction.css 共用红线，只能同名覆盖） -->
     <div v-if="app.busy>0" style="position:fixed;top:0;left:0;right:0;z-index:150;height:2px;background:var(--c-accent);opacity:.85"></div>
-    <div class="toast-container">
-      <div v-for="(t,i) in app.toasts" :key="i" :class="['toast','toast-'+t.ty]">{{ t.msg }}</div>
+    <div class="toast-container" v-if="app.toasts.length">
+      <button v-if="app.toasts.length > 1" class="toast-clear" type="button" @click="app.clearToasts()">全部关闭</button>
+      <div v-for="t in app.toasts" :key="t.id" :class="['toast','toast-'+t.ty]"
+           :role="t.ty === 'error' ? 'alert' : 'status'">
+        <span class="toast-ic" aria-hidden="true" v-html="toastIcon(t.ty)"></span>
+        <span class="toast-tx">{{ t.msg }}</span>
+        <span v-if="t.n > 1" class="toast-n" :title="'同一条提示重复了 ' + t.n + ' 次'">×{{ t.n }}</span>
+        <button class="toast-x" type="button" aria-label="关闭提示" title="关闭" @click="app.closeToast(t.id)">×</button>
+      </div>
     </div>
   </div>
 </template>
@@ -115,6 +123,10 @@ const app = useAppStore()
 const store = useSourceStore()
 const dsStore = useDataSourceStore()
 const ui = useUiStore()
+
+/* 提示级别 → 图标：颜色之外再给一个不依赖色觉的区分（未知级别退回 alert） */
+const TOAST_ICONS = { error: 'alert', warning: 'warn', success: 'check', info: 'info' }
+function toastIcon(ty) { return app.icons[TOAST_ICONS[ty] || 'alert'] || '' }
 
 /* ── 侧边栏折叠 / 拖拽调宽（extraction 同款） ── */
 const collapsed = ref(false)

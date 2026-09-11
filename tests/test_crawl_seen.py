@@ -118,6 +118,32 @@ class TestEngineIncremental:
         assert "https://example.com/a" not in f2.calls
         assert "https://example.com/b" not in f2.calls
 
+    def test_extract_miss_url_not_written_to_baseline(self, tmp_path):
+        """正文选择器 0 命中（抓到页但产出 0 条）的 URL **不入基线** —— 下轮重抓而非被永久跳过。
+
+        回归 2026-09-10：此前 HTTP<400 即入基线，于是一旦内容选择器写坏，整批 URL 会被永久
+        跳过且永不自愈（任务只显示 partial/empty，用户无从知道这些 URL 已被判死刑）。
+        """
+        from octoever.crawl.engine import run_crawl
+
+        src = _approved_source(incremental=True)
+        src["parse"]["content_selector"] = ".no-such-class"   # 抓得到页、正文提取 0 命中
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, LIST_HTML),
+            "https://example.com/a": (200, DETAIL_A),
+            "https://example.com/b": (200, DETAIL_B),
+        })
+        stats: dict = {}
+        out: list[str] = []
+        items = asyncio.run(run_crawl(src, fetcher=f, raw_root=tmp_path, tenant_id=STORE,
+                                      stats=stats, seen_out=out))
+        assert items == []                                # 正文空 → 整行丢弃、产出 0 条
+        assert out == []                                  # 关键：不入基线 → 下轮仍会重抓
+        assert stats["seen_new"] == 0
+        assert "https://example.com/a" in f.calls         # 本轮确实抓了（不是没抓）
+        assert any(x.get("extract") for x in stats["failed_urls"])   # 提取层失败仍进样本
+
     def test_list_page_all_seen_round_fetches_no_details(self, tmp_path):
         """第二轮全已见：列表照抓（便宜），但不发任何详情请求（produced=0）。"""
         from octoever.crawl.engine import run_crawl

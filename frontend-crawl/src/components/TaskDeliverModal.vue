@@ -111,6 +111,7 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore } from '../stores/sources.js'
+import { saveBlob } from '../utils/download.js'
 
 const props = defineProps({ task: { type: Object, required: true } })
 const emit = defineEmits(['close', 'delivered'])
@@ -170,15 +171,8 @@ async function download() {
       try { const j = await r.json(); msg = j.detail || j.message || msg } catch { /* ignore */ }
       throw new Error(msg)
     }
-    const blob = await r.blob()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'task_' + props.task.id + '.' + fmt.value
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(url)
+    // 文件名以服务端为准：正文超长的导出会自动从 csv/xlsx 变成 zip（见 export.build_rows_export）
+    await saveBlob(r, 'task_' + props.task.id + '.' + fmt.value)
   } catch (e) {
     app.t(e.message || '导出失败', 'error')
   } finally { downloading.value = false }

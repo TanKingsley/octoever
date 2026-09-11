@@ -74,7 +74,7 @@
         </select>
         <button class="btn btn-ghost btn-sm" :disabled="refreshing" @click="loadAll">
           <span v-if="refreshing" class="spinner"></span>
-          <span v-else v-html="app.icons.refresh"></span>
+          <span v-else v-html="app.icons.reload"></span>
           刷新
         </button>
       </div>
@@ -416,6 +416,7 @@ import { useAppStore } from '../stores/app.js'
 import { useSourceStore, canExportRun, needsDelivery } from '../stores/sources.js'
 import { useConfirmStore } from '../stores/confirm.js'
 import { useArmConfirm } from '../utils/arm.js'
+import { saveBlob } from '../utils/download.js'
 import TaskDeliverModal from '../components/TaskDeliverModal.vue'
 import { go } from '../router.js'
 
@@ -574,10 +575,7 @@ function clearBatchSel() { sel.value = [] }  // 取消选择 → 经上方 watch
 
 async function batchRetry() {
   const targets = retryableSel.value
-  if (!targets.length) {
-    app.t('选中的任务没有可重新抓取的（仅失败 / 未采集到任务可重试）', 'warning')
-    return
-  }
+  if (!targets.length) return  // 无可重试行（仅失败/未采集到可重试）→ 静默，选中行原样留着即是结果
   const bySrc = new Map()
   for (const t of targets) if (!bySrc.has(t.source_id)) bySrc.set(t.source_id, t.source_name || t.source_id)
   const names = [...bySrc.values()]
@@ -602,27 +600,15 @@ async function batchRetry() {
 
 async function batchDelete() {
   const del = selTasks.value.filter(t => t.status !== 'running')
-  if (!del.length) { disarm(); app.t('选中的都是运行中任务，不能删除', 'warning'); return }
+  if (!del.length) { disarm(); return }  // 无可删行 → 静默（选中行原样留着即是结果）
   if (!press('batch')) return  // 两击删除：首击武装「确认删除」，二击才真删（无弹窗/toast）
   busyBatchDel.value = true
   try {
-    const j = await store.deleteTasks(del.map(t => t.id))
-    const skipped = (j && j.skipped_running && j.skipped_running.length) || 0
-    const skippedCont = (j && j.skipped_continuous && j.skipped_continuous.length) || 0
+    await store.deleteTasks(del.map(t => t.id))
     sel.value = []
     await reload()
-    /* 有跳过 → warning（运行中/在用持续任务未删）。全删成功常规静默（行消失=已删），
-       但**级联删掉留存快照**这件事在界面上看不见（行没了 ≠ 快照没了），且快照是
-       NL2SQL as-of 回溯点的载体 —— 有快照被删时补一句成功提示，其余仍静默。 */
-    const snaps = (j && j.snapshots) || 0
-    if (skipped || skippedCont) {
-      let msg = `已删除 ${j.deleted || 0} 条任务记录${snaps ? `及其 ${snaps} 份留存快照` : ''}`
-      if (skipped) msg += `，跳过运行中 ${skipped} 条`
-      if (skippedCont) msg += `，在用持续任务 ${skippedCont} 条未删（先停用采集源再清理）`
-      app.t(msg, 'warning')
-    } else if (snaps) {
-      app.t(`已删除 ${j.deleted || 0} 条任务记录及其 ${snaps} 份留存快照`)
-    }
+    /* 全静默（2026-09-10 用户定：不需要 toast 提醒）—— 行消失=已删、行还在=没删掉。
+       含级联删掉的留存快照、以及「跳过运行中 / 在用持续任务」两种情况，都不再弹提示。 */
   } catch (e) {
     disarm()
     app.t(e.message || '删除失败', 'error')
@@ -751,16 +737,10 @@ async function deleteRow(t) {
   if (!press(delKey(t))) return  // 首击武装「确认删除」，二击返回 true 才继续
   busyDel.add(t.id)
   try {
-    const j = await store.deleteTasks([t.id])
+    await store.deleteTasks([t.id])
     await reload()
-    const runSkipped = (j && j.skipped_running && j.skipped_running.length) || 0
-    const contSkipped = (j && j.skipped_continuous && j.skipped_continuous.length) || 0
-    const snaps = (j && j.snapshots) || 0
-    if (runSkipped) app.t('任务运行中，未删除', 'warning')
-    else if (contSkipped) app.t('该行是在用持续任务，未删除——先停用采集源调度再清理', 'warning')
-    /* 删除成功静默：行消失即反馈。唯一例外 = 级联删掉了留存快照（界面上看不出来，
-       且快照是 NL2SQL as-of 回溯点载体）——补一句，其余仍静默。 */
-    else if (snaps) app.t(`已删除该任务记录及其 ${snaps} 份留存快照`)
+    /* 全静默（2026-09-10 用户定：不需要 toast 提醒）—— 行消失=已删、行还在=没删掉。
+       含级联删掉的留存快照、以及「运行中 / 在用持续任务被跳过」两种情况，都不再弹提示。 */
   } catch (e) { app.t(e.message || '删除失败', 'error') }
   finally { busyDel.delete(t.id) }
 }
@@ -842,20 +822,13 @@ async function resumeTask(t) {
   finally { busyRetry.delete(t.id) }
 }
 
-/* ── 导出结果 CSV：fetch → blob → 触发浏览器下载（Bearer 鉴权，不能裸 <a href>） ── */
+/* ── 导出任务结果：fetch → blob → 触发浏览器下载（Bearer 鉴权，不能裸 <a href>）。
+      正文超长时后端改出 zip，文件名以服务端 Content-Disposition 为准（saveBlob 定名）。 ── */
 async function downloadCsv(t) {
   busyCsv.add(t.id)
   try {
     const r = await app.api('/api/v1/crawl/tasks/' + t.id + '/export', { _silent: true })
-    const blob = await r.blob()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'task_' + t.id + '_' + (t.target_table || 'results') + '.csv'
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(url)
+    await saveBlob(r, 'task_' + t.id + '_' + (t.target_table || 'results') + '.csv')
   } catch (e) {
     app.t(e.message || '导出失败', 'error')
   }

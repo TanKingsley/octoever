@@ -106,11 +106,11 @@
             <!-- 编辑 / 提交重审 / 立即抓取 / 删除；整卡点进详情页，编辑走 ✎ -->
             <span class="sc-run-tag" :class="runTag(s).k" :title="runTag(s).tip">{{ runTag(s).label }}</span>
             <div class="sc-actions">
-              <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn" title="编辑" aria-label="编辑" @click.stop="$emit('edit', s)"><span v-html="app.icons.edit"></span></button>
+              <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn op-edit" title="编辑" aria-label="编辑" @click.stop="$emit('edit', s)"><span v-html="app.icons.edit"></span></button>
               <!-- 复制：权限只到 canEdit（不带编辑/删除那层「已批准需超管」）—— 复制不碰原源，
                    是纯新建，与工具栏「直接新建」同权限面，已批准源也允许复制 -->
-              <button v-if="store.canEdit" class="icon-btn" title="复制该采集源（含凭据，副本为草稿，需重新审批）" aria-label="复制该采集源" :disabled="busyCopy.has(s.id)" @click.stop="duplicate(s)"><span v-if="busyCopy.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.copy"></span></button>
-              <button v-if="resubmittable(s) && store.canEdit" class="icon-btn" :title="submitTitle(s)" :aria-label="submitLabel(s)" :disabled="busySubmit.has(s.id)" @click.stop="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.send"></span></button>
+              <button v-if="store.canEdit" class="icon-btn op-copy" title="复制该采集源（含凭据，副本为草稿，需重新审批）" aria-label="复制该采集源" :disabled="busyCopy.has(s.id)" @click.stop="duplicate(s)"><span v-if="busyCopy.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.copy"></span></button>
+              <button v-if="resubmittable(s) && store.canEdit" class="icon-btn op-submit" :title="submitTitle(s)" :aria-label="submitLabel(s)" :disabled="busySubmit.has(s.id)" @click.stop="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.send"></span></button>
               <button v-if="canRun(s)" class="icon-btn primary" title="立即抓取" aria-label="立即抓取" :disabled="busyRun.has(s.id)" @click.stop="runSource(s)"><span v-if="busyRun.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span></button>
               <!-- 运行中 → ▶ 原地换 ⏸（v-else-if 保证两者互斥：canRun 只看进程内 live 实况，
                    不认 crawl_runs 的 running 行，各自 v-if 会在「有 running 行但 live 实况缺失」时并排渲染两个按钮）。
@@ -361,8 +361,7 @@ async function submitSource(id) {
 async function duplicate(s) {
   busyCopy.add(s.id)
   try {
-    const j = await store.duplicateSource(s.id)
-    app.t(`已复制为草稿：${j.name}`)
+    await store.duplicateSource(s.id)   // 副本落 draft 后由 store 内部 loadAll 刷进列表（静默，无 toast）
   } catch (e) {
     app.t(e.message || '复制失败', 'error')
   } finally { busyCopy.delete(s.id) }
@@ -737,7 +736,9 @@ async function resume(s) {
   if (sitePaused(s)) {
     if (!(await confirm.ask({ title: '恢复站点抓取', message: `采集源「${s.name}」所属站点「${s.data_source_name || '—'}」处于站点级反爬暂停。立即恢复整站抓取（其下全部已归属采集源一并恢复）？冷却期立即解除，可能再次触发反爬拦截。`, confirmText: '恢复站点' }))) return
     try { await dsStore.resumeSite(s.data_source_id) }
-    catch (e) { app.t(e.message, 'error') }
+    /* 失败提示归 store.resumeSite（它自吞异常+弹全局提示后再 rethrow）——此处再弹一遍是同一条
+       提示的重复投递（旧全局 toast 会因此叠两条一模一样的）。 */
+    catch (e) { /* store 已提示 */ }
     return
   }
   if (!(await confirm.ask({ title: '恢复采集', message: `确定立即恢复采集源「${s.name}」？反爬暂停冷却期将立即解除，可能再次触发反爬拦截。`, confirmText: '恢复采集' }))) return
@@ -756,10 +757,8 @@ async function batchToggle(on) {
     return !!s && s.status === 'approved' && s.enabled !== on
   })
   const skipped = targets.length - actionable.length
-  if (!actionable.length) {
-    app.t(`所选采集源均无需${on ? '启用' : '停用'}（仅已批准且状态相反的源可操作）`, 'warning')
-    return
-  }
+  // 无可操作源（仅已批准且状态相反的源可操作）→ 静默返回，不弹 warning
+  if (!actionable.length) return
   const extra = skipped ? `（${skipped} 个非已批准/状态一致将跳过）` : ''
   if (!(await confirm.ask({ title: on ? '批量启用' : '批量停用', message: `${on ? '启用' : '停用'}已选 ${actionable.length} 个采集源？${extra}`, confirmText: on ? '启用' : '停用' }))) return
   batchBusy.value = true
@@ -811,7 +810,8 @@ function schedOf(s) {
 }
 async function exportCsv() {
   const targets = sel.value.map(id => store.sources.find(s => s.id === id)).filter(Boolean)
-  if (!targets.length) { app.t('请先勾选要导出的采集源', 'warning'); return }
+  // 批量栏仅在 sel.length>0 时渲染，此处只在「勾选行已被外部删除」时兜底 → 静默
+  if (!targets.length) return
   const head = ['名称', '主域名', '类型', '状态', '调度', '归属站点', '种子 URL', '最近运行']
   const rows = targets.map(s => [
     s.name,

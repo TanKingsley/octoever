@@ -16,7 +16,7 @@ export const Icons = {
   pause:    I('<rect x="7" y="5" width="3.5" height="14" rx="1.2" fill="currentColor" stroke="none" opacity=".9"/><rect x="13.5" y="5" width="3.5" height="14" rx="1.2" fill="currentColor" stroke="none" opacity=".9"/>'),  /* 任务暂停：双竖条（与 stop 实心方块成对） */
   refresh:  I('<path d="M21 2v6h-6M3 22v-6h6"/><path d="M3.5 9a9 9 0 0 1 14.8-3.4L21 8M20.5 15a9 9 0 0 1-14.8 3.4L3 16"/>'),
   send:     I('<path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/>'),  /* 提交审核/重新提交审核动作：纸飞机=发给审核方（区别于批准/成功/选中的对勾语义） */
-  reload:   I('<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>'),  /* 驾驶舱「刷新大盘」专用：单箭头顺时针环（比双箭头 refresh 更醒目，Feather rotate-cw 同源） */
+  reload:   I('<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>'),  /* 「刷新」按钮专用：单箭头顺时针环 = 只读重取（Feather rotate-cw 同源）。与下面的双箭头 refresh 分家——那个留给「重试/重新抓取/恢复/重置」等**会改变状态**的动作，两者语义不同，别混用。 */
   clock:    I('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>'),
   history:  I('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>'),
   database: I('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>'),
@@ -33,7 +33,9 @@ export const Icons = {
   dashboard:I('<rect x="3" y="3" width="7" height="8" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="11" width="7" height="10" rx="1"/>'),
   metrics:  I('<rect x="2" y="4" width="8" height="7" rx="1.5"/><rect x="14" y="7" width="8" height="10" rx="1.5"/><path d="M6 11v3M18 10v4"/><circle cx="6" cy="14" r=".7" fill="currentColor" stroke="none"/><circle cx="18" cy="14" r=".7" fill="currentColor" stroke="none"/>'),
   zap:      I('<polygon points="12.5 2 4 13 11 13 10 22 20 10 13 10"/>'),
-  alert:    I('<circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="13"/><circle cx="12" cy="16" r=".5" fill="currentColor" stroke="none"/>'),
+  alert:    I('<circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="13"/><circle cx="12" cy="16" r=".5" fill="currentColor" stroke="none"/>'),  /* 失败（圆 + !）：提示队列 error 用，也是各就地失败条的 ⚠ 同族 */
+  warn:     I('<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="14"/><circle cx="12" cy="17" r=".6" fill="currentColor" stroke="none"/>'),  /* 部分成功（三角 + !）：提示队列 warning 用 —— 与 error 的圆形分开，形状本身即可分辨 */
+  info:     I('<circle cx="12" cy="12" r="9"/><line x1="12" y1="11" x2="12" y2="16"/><circle cx="12" cy="8" r=".6" fill="currentColor" stroke="none"/>'),  /* 告知（圆 + i，与 alert 同一外廓） */
   octopus:  I('<circle cx="12" cy="8" r="4"/><path d="M8 12c-2 2-2 6 0 8"/><path d="M10 12c-1 3-1 5 0 7"/><path d="M12 12v8"/><path d="M14 12c1 3 1 5 0 7"/><path d="M16 12c2 2 2 6 0 8"/><circle cx="10.5" cy="7" r="1" fill="currentColor" stroke="none"/><circle cx="13.5" cy="7" r="1" fill="currentColor" stroke="none"/>'),
   lock:     I('<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'),
   chevronDown: '<svg viewBox="0 0 14 14" width="10" height="10" style="flex-shrink:0"><polyline points="3 5 7 9 11 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',

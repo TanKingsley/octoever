@@ -179,6 +179,76 @@ class TestExport:
         assert len(csv_text.split("\n")) == 11  # 表头 + 10 行
 
 
+class TestExportLongCells:
+    """单元格守卫 + 超长自动外置。
+
+    背景：Excel / WPS 单元格上限 32767 字，超了打开即串行错位（CSV 文件本身合法）；openpyxl
+    则静默截断。故导出统一过守卫；命中超限时不再硬塞表格，改出 zip（表格 + content/*.txt）。
+    """
+
+    def test_short_rows_stay_single_file(self):
+        """无超限 → 与历史行为完全一致（单文件，不打包）。"""
+        from octoever.crawl.export import build_rows_export, render_rows
+        rows = [{"title": "甲", "content": "短正文"}]
+        data, ext = build_rows_export(rows, "csv")
+        assert ext == "csv" and data == render_rows(rows, "csv")
+        assert build_rows_export(rows, "xlsx")[1] == "xlsx"
+
+    def test_illegal_chars_stripped(self):
+        """控制字符剥离（保留制表/换行/回车）：xlsx 不再抛 IllegalCharacterError，CSV 也不带。"""
+        from octoever.crawl.export import snapshot_row_csv, snapshot_row_xlsx
+        rows = [{"content": "a\x00b\x0bc\x1fd\te\nf\rg"}]
+        text = snapshot_row_csv(rows).decode("utf-8-sig")
+        assert not any(ch in text for ch in ("\x00", "\x0b", "\x1f"))
+        assert "abcdefg" in text.replace("\t", "").replace("\n", "").replace("\r", "")
+        assert snapshot_row_xlsx(rows)[:2] == b"PK"  # 不抛异常即达标
+
+    def test_overlong_cell_clamped_with_marker(self):
+        """未走 zip 的格（守卫本身）：超长截断并标注原始长度，绝不让 Excel 挤串行。"""
+        from octoever.crawl.export import CELL_LIMIT, snapshot_row_csv
+        rows = [{"content": "x" * (CELL_LIMIT + 500)}]
+        text = snapshot_row_csv(rows).decode("utf-8-sig")
+        assert f"原始 {CELL_LIMIT + 500} 字" in text
+
+    def test_overlong_builds_zip_with_sidecar(self):
+        """超长 → zip：表格留摘要 + 侧车放完整正文（一字不丢）+ README 说明。"""
+        import csv
+        import io
+        import zipfile
+
+        from octoever.crawl.export import build_rows_export
+        long_text = "正文" * 20000 + "\n尾"
+        rows = [{"title": "短", "content": "短正文"},
+                {"title": "长", "content": long_text},
+                {"title": "长之后", "content": "又一条"}]
+        data, ext = build_rows_export(rows, "csv")
+        assert ext == "zip"
+        z = zipfile.ZipFile(io.BytesIO(data))
+        names = z.namelist()
+        assert "data.csv" in names and "README.txt" in names
+        side = [n for n in names if n.startswith("content/")]
+        assert side == ["content/000002_content.txt"]  # 行号 = 数据行序（从 1 开始）
+        assert z.read(side[0]).decode("utf-8") == long_text  # 完整正文，未截断
+        # 表格仍能正常解析、行不错位；超长格降级为摘要并指向侧车
+        parsed = list(csv.reader(io.StringIO(z.read("data.csv").decode("utf-8-sig"))))
+        assert len(parsed) == 4
+        assert parsed[2][1].startswith("正文") and "content/000002_content.txt" in parsed[2][1]
+        assert len(parsed[2][1]) < 2000
+        assert parsed[3][1] == "又一条"  # 长文之后的行没被挤走
+        assert "32767" in z.read("README.txt").decode("utf-8")
+
+    def test_overlong_xlsx_also_zips(self):
+        """xlsx 同样装不下 → 表格里的超长列照样外置（data.xlsx + 侧车）。"""
+        import io
+        import zipfile
+
+        from octoever.crawl.export import build_rows_export
+        data, ext = build_rows_export([{"content": "y" * 40000}], "xlsx")
+        assert ext == "zip"
+        assert set(zipfile.ZipFile(io.BytesIO(data)).namelist()) == {
+            "data.xlsx", "content/000001_content.txt", "README.txt"}
+
+
 # ───────────────────────── 落库：persist_crawl_results 三策略 + 快照 ─────────────────────────
 
 class TestPersist:
@@ -1308,8 +1378,12 @@ class TestDelivery(TestRoutes):
         finish_run(rid_no, status="success", fetched=0, produced=0)
         assert c.get(f"/api/v1/crawl/tasks/{rid_no}/export", headers=h).status_code == 400
 
-    def test_file_run_export_hits_artifact(self, tmp_path, monkeypatch):
-        """file 模式 run：delivery 元数据给出 artifact 状态，export 命中现成文件。"""
+    def test_file_run_export_and_artifact_status(self, tmp_path, monkeypatch):
+        """file 模式 run：delivery 元数据给出 artifact 状态；export 从留存行重建（同内容）。
+
+        导出不再「artifact 命中先取现成文件」（产物按旧口径生成，回吐会把挤串行/被静默截断的
+        文件原样发给用户），故这条只保证两条路的内容一致。
+        """
         import octoever.config as _config
         monkeypatch.setattr(_config.settings, "crawl_export_dir", str(tmp_path))
         self._users()
@@ -1326,6 +1400,32 @@ class TestDelivery(TestRoutes):
         assert meta["mode"] == "file" and meta["artifact"] is not None and meta["artifact"]["exists"]
         rc = c.get(f"/api/v1/crawl/tasks/{rid}/export?format=csv", headers=h)
         assert rc.status_code == 200 and "标题甲" in rc.text
+
+    def test_export_overlong_content_returns_zip(self, tmp_path, monkeypatch):
+        """结果含超长正文 → 导出改出 zip：Content-Type/文件名/侧车完整正文都对得上。"""
+        import io
+        import zipfile
+
+        self._users()
+        long_text = "长正文" * 12000  # 36000 > 32767
+        engine = create_engine(f"sqlite:///{tmp_path}/export_long.db")
+        with engine.begin() as conn:
+            conn.execute(sa.text("CREATE TABLE t_long (source_ref TEXT, title TEXT, content TEXT)"))
+            conn.execute(sa.text("INSERT INTO t_long VALUES (:r, :t, :c)"),
+                         {"r": "crawl:https://a/b", "t": "甲", "c": long_text})
+        _patch_connector(monkeypatch, engine)
+        _patch_landing(monkeypatch)
+        rid = start_run("default", "cs_long", "长文源", "manual")
+        finish_run(rid, status="success", fetched=1, produced=1,
+                   target_table="t_long", datasource_id="ds_x")
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+        r = c.get(f"/api/v1/crawl/tasks/{rid}/export", headers=h)
+        assert r.status_code == 200
+        assert r.headers["content-type"] == "application/zip"
+        assert r.headers["content-disposition"].endswith(f"filename=task_{rid}_t_long.zip")
+        z = zipfile.ZipFile(io.BytesIO(r.content))
+        assert z.read("content/000001_content.txt").decode("utf-8") == long_text
 
 
 class TestVersioningDelivery:
