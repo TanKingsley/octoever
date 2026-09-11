@@ -64,6 +64,11 @@
             <!-- 可视化：引擎回传首页源码 → 沙箱 iframe 渲染 + 选择器命中高亮；未取到源码回退引擎命中 feed -->
             <div v-if="viewTab === 'viz'" class="pd-pane-wrap">
               <div v-if="htmlSnapshot" class="pd-pane">
+                <div v-if="jpage" class="pd-jpage-note">
+                  已识别 <b>Jpage 政务模板</b>：列表数据来自页面内嵌 XML（{{ jpage.records }} 条记录）。
+                  下方渲染的是引擎<b>派生的虚拟列表 DOM</b>，非原始页面 DOM —— 条目选择器作用在它上面，
+                  高亮与运行时命中严格一致。
+                </div>
                 <div v-if="!isHtmlBody" class="pd-pane-hint">
                   <span v-html="app.icons.eye"></span> 该源本次返回<span class="mono">{{ bodyKind }}</span>，非 HTML 页面 —— 高亮不适用，命中判定见下方「解析样例 + 过程日志」。
                 </div>
@@ -104,7 +109,7 @@
             <div class="pd-rules-head-l">
               <b>解析规则草稿</b>
               <span class="pd-rules-note">改解析不自动写回 · 点各行「回填」才写回编辑表单（保存时生效）</span>
-              <span class="pd-rules-note pd-localnote">命中徽标＝浏览器按本草稿数 DOM（本地核对），<b>不代表服务端提取</b>；服务端实际生效值见左下「服务端实际生效的解析」</span>
+              <span class="pd-rules-note pd-localnote">命中徽标＝<b>服务端</b>按<b>实际生效</b>的选择器在本次抓到的样本页上数的命中（条目选择器数列表页、标题/正文数详情页）；草稿与生效值不同时徽标 tooltip 会点破。本地 iframe 只负责画高亮轮廓</span>
             </div>
             <label class="chk-row pd-auto" :title="auto ? '渲染方式/渲染等待改动后自动重抓（这些变化会得到不同页面）；只改选择器等解析规则 → 命中靠本地沙箱即时核对、不自动重抓，要看引擎抽取结果点「重新抓取」' : '关闭自动：手动点「重新抓取」'">
               <input type="checkbox" v-model="auto" />自动重抓
@@ -116,7 +121,7 @@
                 <label class="pd-lbl">条目选择器 <span class="pd-opt">列表条目链接 / 容器</span></label>
                 <span class="pd-rf-r">
                   <span v-if="hitVisible('selector')" class="pd-hitbadge" :class="hitCls('selector')" :title="hitTitle('selector')"
-                        @mouseenter="focusRule('selector')" @mouseleave="blurRule">{{ hits.selector === 0 ? '0 命中' : hits.selector + ' 命中' }}</span>
+                        @mouseenter="focusRule('selector')" @mouseleave="blurRule">{{ hitText('selector') }}</span>
                   <button v-if="fillable('selector')" type="button" class="pd-fillbtn" title="把预览验证过的「条目选择器」写回编辑表单（点保存采集源后生效）" @click="backfill('selector')">回填</button>
                 </span>
               </div>
@@ -124,12 +129,25 @@
                      @focus="focusRule('selector')" @blur="blurRule" @mouseenter="focusRule('selector')" @mouseleave="blurRule" />
               <div class="pd-note">列表页抽条目；single/api 源留空即按种子本身取内容</div>
             </div>
+            <!-- 标题选择器（v0.52 补）：此前面板**根本没有这个输入** —— 命中徽标无从与草稿比对，
+                 draftOverridden 也覆盖不到它。而 2026-09-11 湖北事故坏的正是这一个键。 -->
+            <div class="pd-rf" v-if="typeKey !== 'api'">
+              <div class="pd-rf-h">
+                <label class="pd-lbl">标题选择器 <span class="pd-opt">详情页标题</span></label>
+                <span class="pd-rf-r">
+                  <span v-if="hitVisible('title_selector')" class="pd-hitbadge" :class="hitCls('title_selector')" :title="hitTitle('title_selector')">{{ hitText('title_selector') }}</span>
+                  <button v-if="fillable('title_selector')" type="button" class="pd-fillbtn" title="把预览验证过的「标题选择器」写回编辑表单（点保存采集源后生效）" @click="backfill('title_selector')">回填</button>
+                </span>
+              </div>
+              <input class="form-input pd-mono" v-model="draft.title_selector" placeholder="留空 = 自动取 <title>（CSS 或 XPath）" spellcheck="false" />
+              <div class="pd-note">作用在<b>详情页</b>上（列表页数不到它）；留空则回退 <code>&lt;title&gt;</code> → 首个 h1</div>
+            </div>
             <div class="pd-rf">
               <div class="pd-rf-h">
                 <label class="pd-lbl">内容选择器 <span class="pd-opt">正文提取</span></label>
                 <span class="pd-rf-r">
                   <span v-if="hitVisible('content_selector')" class="pd-hitbadge" :class="hitCls('content_selector')" :title="hitTitle('content_selector')"
-                        @mouseenter="focusRule('content_selector')" @mouseleave="blurRule">{{ hits.content_selector === 0 ? '0 命中' : hits.content_selector + ' 命中' }}</span>
+                        @mouseenter="focusRule('content_selector')" @mouseleave="blurRule">{{ hitText('content_selector') }}</span>
                   <button v-if="fillable('content_selector')" type="button" class="pd-fillbtn" title="把预览验证过的「内容选择器」写回编辑表单（点保存采集源后生效）" @click="backfill('content_selector')">回填</button>
                 </span>
               </div>
@@ -288,6 +306,7 @@ const app = useAppStore()
    默认仅面板内生效；验证 OK 后点各行/全部「回填」经 emit('backfill') 写回父表单 parse，保存时落库。 */
 const draft = reactive({
   selector: props.init.selector || '',
+  title_selector: props.init.title_selector || '',
   content_selector: props.init.content_selector || '',
   pagination: props.init.pagination || '',
   data_path: props.init.data_path || '',
@@ -298,12 +317,13 @@ const draft = reactive({
    回填某行后把基线同步为该值 → 按钮消失；再次改动又出现。清空不提供回填（防误清源规则）。 */
 const formBase = reactive({
   selector: props.init.selector || '',
+  title_selector: props.init.title_selector || '',
   content_selector: props.init.content_selector || '',
   pagination: props.init.pagination || '',
   data_path: props.init.data_path || '',
   url_field: props.init.url_field || '',
 })
-const RULE_FIELDS = ['selector', 'content_selector', 'pagination', 'data_path', 'url_field']
+const RULE_FIELDS = ['selector', 'title_selector', 'content_selector', 'pagination', 'data_path', 'url_field']
 function fieldVal(k) { return String(draft[k] || '').trim() }
 function fillable(k) {
   const v = fieldVal(k)
@@ -368,10 +388,29 @@ const logLines = computed(() => (result.value && result.value.logs) || [])
    宿主 localStorage/cookie 不可达）；页面脚本/内嵌对象经 sanitize 剥除，仅注入本高亮监听脚本。 */
 const iframeRef = ref(null)
 const focusKey = ref('')   // 反链联动：当前聚焦规则组，其余组降透明
-const hits = reactive({ selector: null, content_selector: null })   // 命中计数；null=尚未收到
 
-const htmlSnapshot = computed(() => !!((result.value && result.value.html) || '').length)
-const isHtmlBody = computed(() => /^\s*</.test((result.value && result.value.html) || ''))
+/* 命中徽标 = **服务端**在该样本页上的真实命中数（v0.52；来自 payload.selector_hits）。
+   iframe 现在只管**画高亮轮廓**，不再供数：它的计数是本地拿草稿数 DOM —— 与运行时的 lxml 是
+   **两套引擎**，且它只能数列表页（title/content 选择器作用在**详情页**上，那份 body 根本不在
+   iframe 里）。2026-09-11 湖北事故正是「本地绿 ✓、服务端 0 命中」这个形态。 */
+const selHits = computed(() => {
+  const m = {}
+  for (const h of ((result.value && result.value.selector_hits) || [])) {
+    if (h && h.key) m[h.key] = h
+  }
+  return m
+})
+const hitInfo = key => selHits.value[key] || null
+
+/* Jpage 内嵌列表（政务模板）：服务端从页面 `<script type="text/xml">` 的 XML 派生出虚拟列表文档。
+   渲染与高亮都必须走**派生文档** —— 管线渲染前会剥掉所有 <script>（见 sanitizeHtml），原始页在面板里
+   必然是一片空白列表区，用户配的条目选择器在原始页上也永远高亮不到。 */
+const jpage = computed(() => {
+  const j = result.value && result.value.jpage
+  return (j && j.html) ? j : null
+})
+const htmlSnapshot = computed(() => !!((jpage.value && jpage.value.html) || (result.value && result.value.html) || '').length)
+const isHtmlBody = computed(() => /^\s*</.test((jpage.value && jpage.value.html) || (result.value && result.value.html) || ''))
 const bodyKind = computed(() => {
   const t = ((result.value && result.value.html) || '').trim()
   if (!t) return '空响应体'
@@ -432,11 +471,10 @@ const INJECT_HL_SCRIPT = `(function () {
   }
   function paint(msg) {
     clearPaint();
-    var groups = (msg && msg.groups) || [], focus = (msg && msg.focus) || '', counts = {};
+    var groups = (msg && msg.groups) || [], focus = (msg && msg.focus) || '';
     for (var g = 0; g < groups.length; g++) {
       var key = groups[g].key, color = groups[g].color || '#d97706', dim = focus && focus !== key;
       var el = findNodes(groups[g].sel);
-      counts[key] = el.length;
       for (var i = 0; i < el.length; i++) {
         var n = el[i];
         n.style.outline = dim ? '' : '2px solid ' + color;
@@ -446,7 +484,6 @@ const INJECT_HL_SCRIPT = `(function () {
         painted.push(n);
       }
     }
-    try { window.parent.postMessage({ type: 'HLC', counts: counts }, '*'); } catch (e) {}
   }
   window.addEventListener('message', function (ev) {
     if (ev.data && ev.data.type === 'HL') paint(ev.data);
@@ -484,19 +521,20 @@ function buildSandboxDoc(html, url) {
   return '<!DOCTYPE html>' + doc.documentElement.outerHTML
 }
 
-const htmlDoc = computed(() => (htmlSnapshot.value && isHtmlBody.value)
-  ? buildSandboxDoc(result.value.html, result.value.html_url) : '')
+const htmlDoc = computed(() => {
+  if (!(htmlSnapshot.value && isHtmlBody.value)) return ''
+  // Jpage 派生文档优先：选择器作用在它上面，高亮必须与之一致
+  if (jpage.value) return buildSandboxDoc(jpage.value.html, jpage.value.url || result.value.html_url)
+  return buildSandboxDoc(result.value.html, result.value.html_url)
+})
 
-/* 子帧消息：PD_READY（iframe 载完，请求一次高亮）| HLC（命中计数回显） */
+/* 子帧消息：只剩 PD_READY（iframe 载完 → 请求一次高亮）。
+   子帧不再回传命中数 —— 徽标改吃服务端 selector_hits（本地计数会与运行时判据打架，见 selHits）。 */
 function onStageMessage(ev) {
   const fw = iframeRef.value && iframeRef.value.contentWindow
   if (!fw || ev.source !== fw) return
   const d = ev.data
-  if (!d || typeof d !== 'object') return
-  if (d.type === 'PD_READY') sendHighlight()
-  else if (d.type === 'HLC' && d.counts) {
-    for (const k of ['selector', 'content_selector']) if (typeof d.counts[k] === 'number') hits[k] = d.counts[k]
-  }
+  if (d && typeof d === 'object' && d.type === 'PD_READY') sendHighlight()
 }
 
 function sendHighlight() {
@@ -521,27 +559,46 @@ function blurRule() {
   sendHighlight()
 }
 
+/* 有生效值或有问题才出徽标 —— 没配置又没毛病的键不出，免噪声 */
 function hitVisible(key) {
-  return htmlStageReady.value && !!(draft[key] || '').trim() && hits[key] !== null
+  const h = hitInfo(key)
+  return !!(h && (h.selector || h.error))
 }
+/* 四态：命中（色环）· 0 命中（灰）· **无法核对**（红：语法错误 / 未抓到样本页 / 字段未跑）。
+   「无法核对」必须与「0 命中」在视觉上分开 —— 前者是"选择器写错了"，后者是"页面里没有"，
+   两者给用户的下一步动作完全相反。 */
 function hitCls(key) {
-  const n = hits[key]
-  if (n === null) return ''
-  return n > 0 ? (key === 'selector' ? 'hot-sel' : 'hot-con') : 'zero'
+  const h = hitInfo(key)
+  if (!h) return ''
+  if (typeof h.count !== 'number') return 'err'
+  return h.count > 0 ? (key === 'selector' ? 'hot-sel' : 'hot-con') : 'zero'
 }
-/* 命中徽标的措辞必须点明它是**本地核对**：计数来自沙箱 iframe 里的 INJECT_HL_SCRIPT（浏览器拿
-   当前草稿选择器在这份回传 HTML 上数 DOM），跟服务端抽了什么没有任何关系。此前它写「在实时页面
-   命中 N 处」，用户很自然地读成「我的配置生效了」—— 2026-09-11 那次「我明明测试是可以的啊」
-   就是这么来的：草稿绿 ✓，正式 run 按站点规则抽 0。 */
+function hitText(key) {
+  const h = hitInfo(key)
+  if (!h) return ''
+  return typeof h.count === 'number' ? `${h.count} 命中` : '无法核对'
+}
+/* 措辞必须点明「**服务端**在**哪张样本页**上数的」——用户问的永远是"我的配置到底生效没有"。
+   此前写「在实时页面命中 N 处」（本地 DOM 计数），会被读成"配置生效了"：2026-09-11 那次
+   「我明明测试是可以的啊」就是这么来的 —— 草稿本地绿 ✓，正式 run 按站点规则抽 0。 */
 function hitTitle(key) {
-  const n = hits[key]
-  if (n === null) return ''
-  const nm = key === 'selector' ? '条目选择器' : '内容选择器'
-  const tail = '—— 本地核对：浏览器拿你当前的草稿选择器在这份回传 HTML 上数的命中，不代表服务端提取结果；'
-    + '服务端按「入口 > 站点 > 源级」逐键覆盖后的值抽取，实际生效值见「解析样例 → 服务端实际生效的解析」'
-  return n > 0
-    ? `${nm}在实时页面命中 ${n} 处；悬浮输入框可单独聚焦该组高亮。${tail}`
-    : `${nm} 0 命中：检查选择器是否匹配页面实际 DOM（过程日志 WARN 有归因；JS 动态渲染页可换「浏览器渲染」模式）。${tail}`
+  const h = hitInfo(key)
+  if (!h) return ''
+  const page = h.page === 'detail' ? '详情页' : '列表页'
+  const lines = typeof h.count === 'number'
+    ? [`${h.label}在服务端本次抓到的${page}样本页上命中 ${h.count} 处。`]
+    : [`${h.label}无法核对：${h.error || '未知原因'}。`]
+  lines.push(`生效值：${h.selector || '（空）'}${h.source ? `（来自 ${h.source}）` : ''}`)
+  if (h.url) lines.push(`样本页：${h.url}`)
+  if (h.used) {
+    lines.push(`注意：这里用的是**上面那个生效值**，不是你草稿里的「${h.draft}」`
+      + (typeof h.draft_count === 'number' ? `；你的草稿在同一张样本页上命中 ${h.draft_count} 处` : ''))
+  } else if (!h.selector) {
+    lines.push('未配置选择器 → 走回退链（标题取 <title> → 首个 h1；正文整页兜底）')
+  }
+  if (h.count === 0) lines.push('0 命中：检查选择器是否匹配页面实际 DOM（JS 动态渲染未落地也会如此）')
+  if (h.error && h.count !== null) lines.push('提示：标题 / 正文选择器作用在详情页上，不是在列表页')
+  return lines.join('\n').replace(/\*\*/g, '')
 }
 
 /* 服务端本次实际生效的解析（engine._note_parse_used → routes payload.parse_used）。 */
@@ -568,7 +625,7 @@ const ledgerTags = (row) => {
 const draftOverridden = computed(() => {
   if (parseStale.value) return []
   const out = []
-  for (const k of ['content_selector', 'selector']) {
+  for (const k of ['content_selector', 'title_selector', 'selector']) {
     const mine = String(draft[k] || '').trim()
     if (!mine) continue
     const theirs = usedRows.value.map(r => String(r[k] || '').trim()).filter(Boolean)
@@ -596,7 +653,8 @@ function fetchKey() {
 }
 function parseKey() {
   /* 解析规则：只影响如何从同一份快照里取数/命中 → 变时不重抓，靠本地 iframe 即时核命中 */
-  return [draft.selector, draft.content_selector, draft.pagination, draft.data_path, draft.url_field]
+  return [draft.selector, draft.title_selector, draft.content_selector, draft.pagination,
+          draft.data_path, draft.url_field]
     .map(s => (s || '').trim()).join('¦') + '¦' + (draft.html_under_json ? '1' : '0')
 }
 const fetchStale = computed(() => !!(appliedFetch.value && appliedFetch.value !== fetchKey()))
@@ -625,11 +683,10 @@ watch(parseKey, () => {
   if (running.value) return
   if (parseStale.value) status.value = 'idle'
 })
-/* P2 联动：规则改动即原地重绘高亮（同「即改即抓」直觉，不重抓先看当前快照）；空规则组清命中徽标 */
+/* P2 联动：规则改动即原地重绘高亮（同「改即即抓」直觉，不重抓先看当前快照）。
+   徽标**不在这里刷新** —— 它反映的是服务端上次抓取时按生效值数的命中，草稿改动不影响它
+   （草稿≠生效时另有 used/draft_count 在 tooltip 里说明）。 */
 watch(() => [(draft.selector || '').trim(), (draft.content_selector || '').trim()], () => {
-  for (const g of RULE_GROUPS) {
-    if (!(draft[g.key] || '').trim()) hits[g.key] = null
-  }
   if (!running.value && htmlStageReady.value) sendHighlight()
 })
 watch(logLines, () => {
@@ -643,8 +700,6 @@ async function startRun(forceFetch = false) {
   appliedFetch.value = fetchKey()   // 结果将与当前抓取签名 + 解析规则对齐
   appliedParse.value = parseKey()
   errText.value = ''
-  hits.selector = null              // 新一次抓取 → 命中徽标复位待新 HLC
-  hits.content_selector = null
   try {
     /* forceFetch（手动点「重新抓取」/「开始抓取」）= 强制真抓：后端忽略 5min 快照读取、真打目标页。
        自动重抓（仅渲染方式/渲染等待变）与首次 onMounted 走默认 false → 命中快照仍复用。no_cache 不进缓存 key。 */

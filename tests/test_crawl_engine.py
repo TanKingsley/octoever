@@ -164,6 +164,20 @@ DETAIL_HTML = ('<html><head><title>甲详情</title></head><body>'
                '<script>bad();</script><div class="detail"><h1>标题甲</h1>'
                '<p>正文一。</p></div></body></html>')
 
+# Jpage 政务模板：列表数据在 <script type="text/xml"> 的内嵌 XML 里（原始 HTML 无列表 DOM）
+_XML_LIST = ('<recordset>'
+             '<record><![CDATA[<li class="item"><a href="/a">甲</a></li>]]></record>'
+             '<record><![CDATA[<li class="item"><a href="/b">乙</a></li>]]></record>'
+             '</recordset>')
+
+
+def _jpage(xml: str, *, extra: str = "") -> str:
+    """包一个 Jpage 栏目页：空的 .list 容器 + 内嵌 XML script（+ 可选的原始 HTML 静态分页链）。"""
+    return ('<html><head><title>Jpage 栏目</title></head><body>'
+            '<div class="list"></div>'
+            f'<script type="text/xml">{xml}</script>'
+            f'{extra}</body></html>')
+
 
 class TestParser:
     def test_extract_links_with_selector(self):
@@ -321,6 +335,102 @@ class TestEngine:
         # pageNo=3 空列表页被抓（触发 added==0 断链），pageNo=4 绝不空打
         assert "https://example.com/api/unit?webId=1&pageNo=3" in f.calls
         assert not any("pageNo=4" in c for c in f.calls)
+
+    # ── Jpage 政务模板：内嵌 XML 列表（静态模式下派生虚拟列表文档再交给条目选择器）──
+
+    def test_jpage_static_list_from_embedded_xml(self, tmp_path):
+        """列表数据只在内嵌 XML 里、原始 HTML 没有列表 DOM → 派生后条目选择器才命中。"""
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, _jpage(_XML_LIST)),
+            "https://example.com/a": (200, DETAIL_HTML),
+            "https://example.com/b": (200, '<html><body><div class="detail">乙正文</div></body></html>'),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail", "pagination": ""})
+        items = self._run(src, f, tmp_path)
+        assert {i["ref"] for i in items} == {"crawl:https://example.com/a", "crawl:https://example.com/b"}
+
+    def test_jpage_pagination_still_uses_raw_body(self, tmp_path):
+        """**本设计最关键的回归**：列表体在 XML 里、但「下一页」是原始 HTML 的静态 <a>。
+
+        若把整份 body 换成派生文档，翻页选择器在派生文档上恒 0 命中 → 只抓第一页且不报错。
+        """
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, _jpage(_XML_LIST, extra='<a class="next" href="/list2">下一页</a>')),
+            "https://example.com/list2": (200, _jpage('<recordset><record><![CDATA[<li class="item">'
+                                                     '<a href="/c">丙</a></li>]]></record></recordset>')),
+            "https://example.com/a": (200, DETAIL_HTML),
+            "https://example.com/b": (200, '<html><body><div class="detail">乙正文</div></body></html>'),
+            "https://example.com/c": (200, '<html><body><div class="detail">丙正文</div></body></html>'),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail",
+                                      "pagination": "a.next"})
+        items = self._run(src, f, tmp_path)
+        assert "crawl:https://example.com/c" in {i["ref"] for i in items}, "第二页必须靠原始 HTML 的静态翻页链抓到"
+
+    def test_jpage_off_flag_restores_old_behaviour(self, tmp_path):
+        """`embedded_list: "off"` = 用户对自动识别的自救开关 → 完全不派生，回到原始 HTML 口径。"""
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, _jpage(_XML_LIST)),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail", "pagination": "",
+                                      "embedded_list": "off"})
+        assert self._run(src, f, tmp_path) == []
+
+    def test_jpage_skipped_when_rendering(self, tmp_path):
+        """渲染源（playwright）不做派生：那种页面根本不该走静态预处理这条路。"""
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, _jpage(_XML_LIST)),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/list"],
+                               fetch={"rate_per_min": 0, "timeout": 5, "proxy": "", "retry": 1,
+                                      "render": "playwright"},
+                               parse={"selector": "li.item a", "content_selector": ".detail", "pagination": ""})
+        assert self._run(src, f, tmp_path) == []
+
+    def test_jpage_normal_page_unaffected(self, tmp_path):
+        """回归：没有 text/xml script 的普通列表页逐字节走原路径（派生是零副作用的旁路）。"""
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, LIST_HTML),
+            "https://example.com/a": (200, DETAIL_HTML),
+            "https://example.com/b": (200, '<html><body><div class="detail">乙正文</div></body></html>'),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail", "pagination": ""})
+        assert len(self._run(src, f, tmp_path)) == 2
+
+    def test_jpage_preview_captures_derived_sample(self, tmp_path):
+        """试抓预览：条目选择器的命中数必须数在**派生文档**上（数原始页会显示 0 命中而引擎实抽 2 条）。"""
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, _jpage(_XML_LIST)),
+            "https://example.com/a": (200, DETAIL_HTML),
+            "https://example.com/b": (200, '<html><body><div class="detail">乙正文</div></body></html>'),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail", "pagination": ""})
+        stats = {}
+        self._run(src, f, tmp_path, preview=True, stats=stats)
+        assert 'class="item"' in stats["list_parse_html"]
+        assert stats["list_parse_records"] == 2
+        assert stats["first_html"] != stats["list_parse_html"], "原始快照必须仍是原始 HTML（归档不失真）"
+
+    def test_jpage_bad_xml_degrades_silently(self, tmp_path):
+        """有 text/xml 但解不出 → 原样退回原始 HTML，不影响本轮产出（fail-open）。"""
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, _jpage("<recordset><item>x</item></recordset>")),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail", "pagination": ""})
+        assert self._run(src, f, tmp_path) == []
 
     def test_paramjson_page_url_rewrites_only_page_no(self):
         """paramJson 片段翻页：原位改写种子 query 的 paramJson.pageNo，其余参数与 JSON 键保留。"""
@@ -862,6 +972,22 @@ def test_normalize_parse_html_under_json_persists():
     assert _normalize_parse({"data_path": "data.html", "html_under_json": True})["data_path"] == "data.html"
 
 
+def test_normalize_parse_embedded_list_default_auto():
+    """embedded_list（Jpage 内嵌列表）：缺键/垃圾值 → auto（默认开），**只有显式 off 才关**。
+
+    "off 是唯一非默认"这一点必须钉住：它同时决定前端落库形态（auto 不写回）与台账覆盖 diff 的
+    噪声行取舍，放宽成"任意非 auto 值都算关"会让存量配置在回填时被判成关闭。
+    """
+    assert _normalize_parse({})["embedded_list"] == "auto"
+    assert _normalize_parse({"embedded_list": "auto"})["embedded_list"] == "auto"
+    assert _normalize_parse({"embedded_list": "off"})["embedded_list"] == "off"
+    for junk in ("", "OFF ", "False", True, False, None, "on", 1):
+        assert _normalize_parse({"embedded_list": junk})["embedded_list"] == "auto", junk
+    # 与兄弟键并存不互相吞
+    p = _normalize_parse({"selector": "li.item a", "embedded_list": "off"})
+    assert p["selector"] == "li.item a" and p["embedded_list"] == "off"
+
+
 # ───────────────────────── engine_sources 接线 ─────────────────────────
 
 def test_count_source_crawl_returns_fetch_limit(monkeypatch):
@@ -957,6 +1083,46 @@ class TestPreview:
         assert "正文丙" in stats.get("first_html", ""), "应捕获首个成功抓取页 HTML 进 stats"
         assert stats.get("first_url") == "https://example.com/page"
         assert not list(tmp_path.rglob("*.html")), "捕获仅内存，不落盘"
+
+    def test_preview_captures_detail_sample_into_stats(self, tmp_path):
+        """preview 另留**首个详情页**样本（v0.52）——routes 拿它数 title/content 选择器的真实命中数。
+
+        ⚠️ 必须与 `first_html`（列表页）分开：标题/正文选择器作用在**详情页**上，拿列表页数恒 0。
+        这正是 2026-09-11 湖北事故"本地看着没问题、服务端 0 命中"的一半原因。
+        """
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, LIST_HTML),
+            "https://example.com/a": (200, DETAIL_HTML),
+            "https://example.com/b": (200, '<html><body><div class="detail">乙</div></body></html>'),
+        })
+        src = _approved_source(type="list_page", status="draft", enabled=False,
+                               seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail",
+                                      "pagination": ""})
+        stats = {}
+        asyncio.run(run_crawl(src, fetcher=f, tenant_id="default", rate_per_min=0,
+                              stats=stats, raw_root=tmp_path, preview=True))
+        assert "标题甲" in stats.get("detail_html", ""), "应捕获首个详情页 HTML"
+        assert stats.get("detail_url") == "https://example.com/a"
+        assert "列表页" not in stats["detail_html"], "详情样本不能被列表页污染"
+
+    def test_detail_sample_not_captured_on_real_run(self, tmp_path):
+        """正式运行逐字节不变：`detail_html` 是预览专属（runner 会把 stats 落 quality_flags，不能混诊断字段）。"""
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, LIST_HTML),
+            "https://example.com/a": (200, DETAIL_HTML),
+            "https://example.com/b": (200, '<html><body><div class="detail">乙</div></body></html>'),
+        })
+        src = _approved_source(type="list_page", seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail",
+                                      "pagination": ""})
+        stats = {}
+        asyncio.run(run_crawl(src, fetcher=f, tenant_id="default", rate_per_min=0,
+                              stats=stats, raw_root=tmp_path))
+        assert "detail_html" not in stats and "detail_url" not in stats
+        assert "first_html" not in stats
 
     def test_non_preview_requires_approved(self):
         src = _approved_source(status="draft", enabled=False)

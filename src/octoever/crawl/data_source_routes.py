@@ -27,6 +27,7 @@ from .col_type_store import get_col_type_store
 from .data_source_store import DS_CATEGORIES, URL_TYPES, get_data_source_store
 from .export import DS_EXPORT_COLS, ds_rows_csv, ds_rows_xlsx, url_rows_csv  # 顶层 import 安全：export 模块顶只依赖 json/logging（versioning 在函数内懒 import）
 from .security import bare_domain, find_blacklisted, find_internal_targets
+from .selector_lint import lint_parse_selectors
 from .source_store import as_bool  # CSV 布尔列归一（"False" 字符串不能当真）
 from .template_store import get_crawl_template_store
 
@@ -37,6 +38,20 @@ router = APIRouter(prefix="/crawl", tags=["crawl"])
 
 def _store():
     return get_data_source_store()
+
+
+def _block_bad_parse(parse, where: str) -> None:
+    """保存时拦下选择器**语法**错误（`parse_default` / `parse_override`）。
+
+    **本次事故的入口**：入口链接里配了全角 `｜` 的 XPath，运行时被 `parser._select` 吞成 0 命中、
+    引擎静默回退 `<title>`，用户只看到"抽不出来"而无任何报错。这里在写入前拦下并说明原因。
+    只拦**阻断级**（非法表达式 / 引号外全角）；`ok=True` 的警告不拦。非 dict 直接放行。
+    """
+    if not isinstance(parse, dict):
+        return
+    issues = lint_parse_selectors(parse, where=where)
+    if issues:
+        raise HTTPException(status_code=400, detail=issues[0])
 
 
 def _ingest_col_types(tenant_id: str, values) -> None:
@@ -424,6 +439,7 @@ async def create_data_source(req: dict, request: Request):
     req["category"] = _check_category(req.get("category"))
     if "extra_domains" in req and req.get("extra_domains") is not None:
         req["extra_domains"] = _validate_extra_domains(req.get("extra_domains"), domain)
+    _block_bad_parse(req.get("parse_default"), "站点解析默认")
     try:
         ds = _store().create(tenant, req, username)
     except ValueError as e:
@@ -463,6 +479,7 @@ async def update_data_source(ds_id: str, req: dict, request: Request):
             existing = _store().get(tenant, ds_id)
             main = (existing or {}).get("domain", "") or ""
         req["extra_domains"] = _validate_extra_domains(req.get("extra_domains"), main)
+    _block_bad_parse(req.get("parse_default"), "站点解析默认")
     try:
         updated = _store().update(tenant, ds_id, req)
     except ValueError as e:
@@ -655,6 +672,7 @@ async def add_ds_url(ds_id: str, req: dict, request: Request):
     if req.get("url"):
         req["url"] = _validate_url(req.get("url"))
     _check_url_template(tenant, req.get("template_id"))
+    _block_bad_parse(req.get("parse_override"), "入口链接独立解析")
     try:
         item = _store().add_url(tenant, ds_id, req)
     except ValueError as e:
@@ -677,6 +695,7 @@ async def update_ds_url(ds_id: str, url_id: str, req: dict, request: Request):
     if req.get("url"):
         req["url"] = _validate_url(req.get("url"))
     _check_url_template(tenant, req.get("template_id"))
+    _block_bad_parse(req.get("parse_override"), "入口链接独立解析")
     try:
         item, cascaded = store.update_url(tenant, ds_id, url_id, req)
     except ValueError as e:

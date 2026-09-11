@@ -31,6 +31,7 @@ from .detect import analyze as detect_analyze
 from .detect import recommend_template as detect_recommend
 from .engine import _INCREMENTAL_TYPES, run_crawl
 from .fetcher import CrawlFetcher, legacy_tls_hint
+from .parser import count_matches
 from .quota import QuotaExceeded, daily_pages, used_today
 from .redact import redact_source_for_api
 from .runner import get_run_progress, get_run_state, launch_run, request_signal
@@ -48,6 +49,7 @@ from .security import (
     load_domain_blacklist,
     site_authorized_domains,
 )
+from .selector_lint import lint_parse_selectors, lint_selectors
 from .settings import (
     effective_auto_approve,
     effective_extraction_link,
@@ -129,8 +131,12 @@ def _require_super_admin(request: Request) -> None:
         raise HTTPException(status_code=403, detail="仅超级管理员可执行此操作")
 
 
-def _validate_source(item: dict) -> None:
-    """采集源表单校验（创建/更新共用）。"""
+def _validate_source(item: dict, *, lint_selectors: bool = True) -> None:
+    """采集源表单校验（创建/更新共用）。
+
+    `lint_selectors=False` 供**试抓预览**使用：预览是排查通道，选择器写错时更要能跑起来看归因
+    （语法错误本身也在预览里如实回传）。若在这里一并 400，草稿一错就连试抓都打不开 —— 把排查回路自己堵死。
+    """
     if not (item.get("name") or "").strip():
         raise HTTPException(status_code=400, detail="采集源名称不能为空")
     src_type = (item.get("type") or "").strip().lower()
@@ -143,6 +149,15 @@ def _validate_source(item: dict) -> None:
     for s in seeds:
         if not s.startswith(("http://", "https://")):
             raise HTTPException(status_code=400, detail=f"种子 URL 必须为 http(s): {s}")
+    if lint_selectors:
+        # 选择器语法拦截放在保存时（运行时 `_select` 会把异常吞成 0 命中 → 用户只看到"抽不出来"）。
+        # 只拦**阻断级**问题（非法表达式 / 引号外全角）；`ok=True` 的警告不拦。详见 selector_lint。
+        issues = lint_parse_selectors(item.get("parse"))
+        for rule in (item.get("parse_rules") or []):
+            if isinstance(rule, dict):
+                issues += lint_parse_selectors(rule.get("parse"), where="解析规则")
+        if issues:
+            raise HTTPException(status_code=400, detail=issues[0])
     # 授权域名可留空 = 不限制域名（引擎 _allowed 空数组全放行）；非空时引擎逐 URL 校验
 
 
@@ -1011,6 +1026,114 @@ async def reject_source(source_id: str, req: dict, request: Request):
     return {"status": STATUS_REJECTED, "id": source_id, "reject_reason": rejected.get("reject_reason", "")}
 
 
+@router.post("/validate-selectors")
+async def validate_selectors(req: dict, request: Request):
+    """选择器**语法**体检（离线，零 IO、不碰目标站）：给编辑器做输入即时的行内提示。
+
+    - 只判**语法**：非法表达式 / 引号外全角字符。语法合法但**匹配不上**的（如 `@class="content"`
+      撞真实 class `content mt20`）判不出来，那要走试抓预览的 `selector_hits`；
+    - 与运行时同口径（`parser._select` 同分派同异常面），故判定 == 真实运行结果；
+    - **不接预览限流**：本端点零网络/DB/Redis IO、不打目标站，而 `preview_limits` 保护的是目标站与预览额度。
+      复用预览桶会让用户"打几个字就烧掉 10/min 的探测预算"；真正的护栏是下面的尺寸上限。
+    - 响应恒 200 + 逐键结果（不做 `ok` 聚合判失败）：前端按 `results[key].message` 非空即渲染，
+      样式由 `ok` 决定（`ok=true` + 有 message = 不阻断的警告）。
+    """
+    _require_role(request, "editor")
+    raw = (req or {}).get("selectors")
+    if not isinstance(raw, dict):
+        raise HTTPException(status_code=400, detail="selectors 必须为对象（键→选择器文本）")
+    if len(raw) > 64:
+        raise HTTPException(status_code=400, detail="一次最多校验 64 个选择器")
+    # 键值都钳制：本端点无 IO，但入参来自前端逐次输入，不能让它变成内存放大器
+    items = {str(k)[:120]: str(v)[:2000] for k, v in raw.items()}
+    results = lint_selectors(items)
+    return {"ok": all(r["ok"] for r in results.values()), "results": results}
+
+
+# 逐选择器命中徽标的三项：(选择器键, 中文名, 该选择器作用在哪种样本页)
+_PREVIEW_SEL_KEYS = (
+    ("selector", "条目选择器", "list"),
+    ("title_selector", "标题选择器", "detail"),
+    ("content_selector", "正文选择器", "detail"),
+)
+
+
+def _preview_selector_hits(req_parse: dict, stats: dict, off_keys: set) -> list[dict]:
+    """试抓预览：逐选择器在**服务端真实样本页**上数命中（调试面板徽标的数据源）。
+
+    为什么必须服务端算：面板此前拿 iframe 本地 DOM 数（浏览器 querySelector/evaluate），与运行时的
+    lxml 是**两套引擎**，判据可能不一致；且 iframe 里只有列表页 —— `title_selector`/`content_selector`
+    作用在**详情页**上，那页 body 根本不在 iframe 里。2026-09-11 湖北事故正是「本地看着没问题、
+    服务端 0 命中」，故徽标必须换成服务端口径。
+
+    样本页严格分开：`selector` 数列表页 `first_html`，标题/正文数详情页 `detail_html`（混用恒 0）。
+    计数走 `parser.count_matches`（与 `_select` 同分派同异常面）；**无效选择器返回 `None` 而非 0** ——
+    "配置写错"与"页面里没有"给用户的下一步动作完全相反，不能显示成同一个 0。
+
+    `off_keys` = 本次被「默认抓取字段」开关关掉的键 → 该字段根本没跑，如实说明，免得读成选择器坏了。
+    """
+    # 列表页样本：Jpage 派生成功时引擎另存了「条目抽取**实际用的**那份 body」（派生虚拟列表文档）。
+    # 必须优先用它数条目选择器 —— 数在原始 first_html 上会显示「条目选择器 0 命中」，而引擎其实
+    # 从派生文档里抽到了 N 条（湖北事故的镜像形态）。未派生时回落一份原始字节，行为逐字节不变。
+    list_html = str(stats.get("list_parse_html") or stats.get("first_html") or "")
+    list_url = str(stats.get("list_parse_url") or stats.get("first_url") or "")
+    det_html, det_url = str(stats.get("detail_html") or ""), str(stats.get("detail_url") or "")
+    # parse_used 每个 stage 只取首行（同一次预览里同 stage 的生效选择器恒定，多行是逐 URL 重复）
+    row_of: dict[str, dict] = {}
+    for row in (stats.get("parse_used") or []):
+        if isinstance(row, dict) and row.get("stage") and row["stage"] not in row_of:
+            row_of[row["stage"]] = row
+    req_parse = req_parse if isinstance(req_parse, dict) else {}
+
+    out: list[dict] = []
+    for key, label, stage in _PREVIEW_SEL_KEYS:
+        draft = str(req_parse.get(key) or "").strip()
+        eff = str((row_of.get(stage) or {}).get(key) or "").strip() or draft
+        body, page_url = (det_html, det_url) if stage == "detail" else (list_html, list_url)
+        item = {"key": key, "label": label, "page": stage, "url": page_url,
+                "selector": eff, "source": str((row_of.get(stage) or {}).get("source") or ""),
+                "count": None, "error": "",
+                # 草稿≠生效（站点台账/入口链接覆盖了源级）：另数一份草稿的，免得用户拿自己填的那个
+                # 去解释服务端的 0 —— 这正是本次事故的形状（本地草稿看着没问题、服务端按台账抽 0）
+                "draft": draft, "used": False, "draft_count": None, "draft_error": ""}
+        if key in off_keys:
+            item["error"] = "该字段本次未抓取（「默认抓取字段」未勾选）—— 选择器未执行"
+        elif not body:
+            item["error"] = "本次未抓到样本页（重试，或把抓取条数调大）"
+        elif not eff:
+            item["error"] = "未配置选择器（走回退链）"
+        else:
+            item["used"] = eff != draft
+            n, err = count_matches(body, eff)
+            item["count"] = n
+            if err:
+                item["error"] = f"选择器无效：{err}"
+            elif n == 0:
+                item["error"] = "样本页上 0 命中"
+            if item["used"] and draft:
+                dn, derr = count_matches(body, draft)
+                item["draft_count"] = dn
+                item["draft_error"] = f"选择器无效：{derr}" if derr else ""
+        out.append(item)
+    return out
+
+
+def _preview_jpage(stats: dict) -> dict | None:
+    """Jpage 内嵌列表派生结果（仅识别成功时非 None）——面板据此改渲染派生 DOM 并出提示条。
+
+    为什么必须回传派生文档而不是只回一个布尔：面板 iframe 渲染的是**原始 HTML**，而管线在渲染前
+    会剥掉所有 `<script>`（见 PreviewDebugPanel.sanitizeHtml）——Jpage 页在面板里必然是一片空白列表区，
+    选择器高亮永远出不来。把派生文档交给面板渲染，高亮与命中口径才对得上。
+    `html` 上限沿用 `_RAW_MAX_BYTES`（引擎侧已截断）。**不覆盖 payload 的 `html`**（那是原始页基准）。
+    """
+    html = str(stats.get("list_parse_html") or "")
+    if not html:
+        return None
+    return {"records": int(stats.get("list_parse_records") or 0),
+            "url": str(stats.get("list_parse_url") or ""),
+            "html": html}
+
+
 @router.post("/preview")
 async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     """试抓预览：按当前表单配置小样本抓取，返回样例条目 + 过程日志，供校验选择器。
@@ -1036,7 +1159,8 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     # 归属数据源联动先于其余校验：归一 data_source_id → 禁用源 400 → 强置 allowed_domains=[ds.domain]
     # → 校验种子在其域内。与正式运行授权口径一致，后续 SSRF/黑名单/种子校验看到的都是强制后的域名。
     _resolve_data_source_link(tenant, req, None)
-    _validate_source(req)
+    # 预览**不做**选择器语法拦截：草稿写错时更要能跑起来看归因（错误本身回传在 selector_hits 里）
+    _validate_source(req, lint_selectors=False)
     _internal_target_block(req, None)
     _blacklist_block(req, None)
     source = {"id": "preview", "status": "approved", "enabled": True, **req}
@@ -1102,10 +1226,13 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     # 标题仅非 api 源可配（表单对 api 隐藏该勾选）→ 提示同步只提可操作的那项。
     _pv_parse = run_source.get("parse")
     _pv_parse = _pv_parse if isinstance(_pv_parse, dict) else {}
-    _pv_off = [label for key, label, applicable in (
-                   ("include_title", "标题", run_source.get("type") != "api"),
-                   ("include_content", "正文", True))
-               if applicable and _pv_parse.get(key, True) is False]
+    # 用户**草稿**值（req 原文）与 run_source 的 effective 值可能不同（站点台账/入口链接覆盖）——
+    # 命中徽标要两个都给：服务端按生效值数、并对草稿值另数一份（draft_*）。
+    _pv_req_parse = req.get("parse") if isinstance(req.get("parse"), dict) else {}
+    _PV_FLAGS = (("include_title", "title_selector", "标题", run_source.get("type") != "api"),
+                 ("include_content", "content_selector", "正文", True))
+    _pv_off_keys = {sk for fk, sk, _l, ap in _PV_FLAGS if ap and _pv_parse.get(fk, True) is False}
+    _pv_off = [label for fk, sk, label, ap in _PV_FLAGS if sk in _pv_off_keys and ap]
     if _pv_off:
         emit("WARN", f"本源已关闭「{'」「'.join(_pv_off)}」抓取（默认抓取字段未勾选）——"
                      "对应字段将恒为空、其选择器不会执行；如需请在「默认抓取字段」勾选后重试")
@@ -1138,12 +1265,17 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
                 "message": f"试抓预览超时（超过 {wall:.0f}s）：{hint}；已返回中途日志供排查",
                 "fetched": stats.get("fetched", 0), "count": 0, "items": [],
                 "html": stats.get("first_html", ""), "html_url": stats.get("first_url", ""),
-                "logs": logs[-50:], "parse_used": stats.get("parse_used") or []}
+                "logs": logs[-50:], "parse_used": stats.get("parse_used") or [],
+                # 超时也可能已抓到列表页(甚至详情页) → 照样给出命中数，别让面板白屏
+                "selector_hits": _preview_selector_hits(_pv_req_parse, stats, _pv_off_keys),
+                "jpage": _preview_jpage(stats)}
     except Exception as e:  # noqa: BLE001 —— 预览边界：引擎异常统一兜底为可展示的 {ok:False}
         logger.warning(f"试抓预览异常: {type(e).__name__}: {e}")
         return {"ok": False, "message": str(e), "fetched": stats.get("fetched", 0),
                 "count": 0, "items": [], "html": "", "html_url": "",
-                "logs": logs[-50:], "parse_used": stats.get("parse_used") or []}
+                "logs": logs[-50:], "parse_used": stats.get("parse_used") or [],
+                "selector_hits": [],
+                "jpage": None}  # 异常时连 stats 都未必完整，不硬凑（面板按空数组不渲染徽标）
     payload = {
         "ok": True,
         "fetched": stats.get("fetched", 0),
@@ -1158,12 +1290,18 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
         "html_url": stats.get("first_url", ""),
         "logs": logs[-50:],
         # 本次实际生效的解析 + 出处（engine._note_parse_used，仅 preview 记）——面板要与用户草稿
-        # 并排比对「为什么抽不出正文」：面板里的命中徽标是**浏览器本地按草稿数 DOM**，与服务端
-        # 提取无关；这一项才是服务端真正用的选择器及其来自站点规则还是源级。
+        # 并排比对「为什么抽不出正文」：这一项是服务端真正用的选择器及其来自站点规则还是源级；
+        # 与它配套的命中数在下面的 `selector_hits`（v0.52 起徽标改吃服务端计数，不再用 iframe 本地 DOM）。
         # 注意：preview_cache_key 抽的是 req 的固定字段子集，不含站点台账 parse_default —— 缓存命中
         # 时本项与同批 items/html **同源同版本**（不自相矛盾）；站点改了规则想立刻看新值 → 面板
         # 「重新抓取」(no_cache=true) 绕过即可。不把台账并进缓存 key：会打掉既有快照命中率。
         "parse_used": stats.get("parse_used") or [],
+        # 逐选择器**服务端真实命中数**（面板徽标的数据源，v0.52）：按样本页（列表/详情）分开数，
+        # 走 count_matches（== 运行时判据）。⚠️ `detail_html` 只在本函数内消费，**绝不进 payload**——
+        # 它上限 2MB 且与 `html` 高度重复，塞进去会让 Redis 快照值翻倍。
+        "selector_hits": _preview_selector_hits(_pv_req_parse, stats, _pv_off_keys),
+        # Jpage 内嵌列表派生结果（None = 未识别）。面板据此渲染派生 DOM 并出提示条。
+        "jpage": _preview_jpage(stats),
     }
     # P3-⑤ 0 命中归因（仅 ok 且 count==0）：面板空态直接展示 diagnosis.message
     if len(items) == 0:

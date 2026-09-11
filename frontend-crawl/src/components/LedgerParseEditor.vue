@@ -17,8 +17,9 @@
     <div class="form-grid">
       <div class="form-group">
         <label class="form-label"><span>条目选择器</span></label>
-        <input class="form-input mono" v-model="m.selector" placeholder="CSS 或 XPath（// 开头）" />
+        <input class="form-input mono" :class="{ 'is-bad': lint.errors.selector }" v-model="m.selector" placeholder="CSS 或 XPath（// 开头）" />
         <div class="form-hint" style="color:var(--c-hint);font-size:11.5px">列表页条目链接，如 <code>ul.list li.item a</code>；JSON 列表接口源请用「列表数据路径」</div>
+        <div v-if="lint.errors.selector" class="sel-hint" :class="{ warn: lint.errors.selector.ok }">{{ lint.errors.selector.message }}</div>
       </div>
       <div class="form-group">
         <label class="form-label"><span>分页选择器</span></label>
@@ -70,21 +71,37 @@
             <input type="checkbox" :checked="lpIncludeOn(m.include_title)" @change="onFlag('include_title', $event.target.checked)" />
           </label>
           <span class="ce-name">标题</span>
-          <input class="form-input mono" v-model="m.title_selector" placeholder="留空 = 不设本层默认" />
+          <input class="form-input mono" :class="{ 'is-bad': lint.errors.title_selector }" v-model="m.title_selector" placeholder="留空 = 不设本层默认" />
           <span v-if="overridesSource" class="ce-fb ce-fb-ovr">盖过源级（本层非空即无条件覆盖归属采集源的同键）</span>
           <span v-else class="ce-fb">随源级（源级留空才自动取 <code>&lt;title&gt;</code> → 首个 h1）</span>
+          <!-- 跨列占满整行（.ce-row 是 4 列 grid）→ 提示紧跟本行、不被挤进第 5 格 -->
+          <div v-if="lint.errors.title_selector" class="sel-hint" :class="{ warn: lint.errors.title_selector.ok }">{{ lint.errors.title_selector.message }}</div>
         </div>
         <div class="ce-row">
           <label class="ce-chk" title="点一下即声明本层立场（未点过 = 不声明，跟随采集源）；取消勾选 = 本层声明「不保留正文」">
             <input type="checkbox" :checked="lpIncludeOn(m.include_content)" @change="onFlag('include_content', $event.target.checked)" />
           </label>
           <span class="ce-name">正文</span>
-          <input class="form-input mono" v-model="m.content_selector" placeholder="留空 = 不设本层默认" />
+          <input class="form-input mono" :class="{ 'is-bad': lint.errors.content_selector }" v-model="m.content_selector" placeholder="留空 = 不设本层默认" />
           <span v-if="overridesSource" class="ce-fb ce-fb-ovr">盖过源级（本层非空即无条件覆盖归属采集源的同键）</span>
           <span v-else class="ce-fb">随源级（源级留空则整页正文兜底）</span>
+          <div v-if="lint.errors.content_selector" class="sel-hint" :class="{ warn: lint.errors.content_selector.ok }">{{ lint.errors.content_selector.message }}</div>
         </div>
         <div class="ce-note" :class="{ off: flagsOff }">{{ flagNote }}</div>
         <button v-if="declaredFlags" type="button" class="ce-reset" @click="clearFlags">撤销本层开关声明</button>
+
+        <!-- Jpage 政务模板：列表数据在页面 `<script type="text/xml">` 的内嵌 XML 里，原始 HTML 没有
+             列表 DOM，静态模式下用户看到的选择器恒 0 命中。自动 = 按特征匹配后派生虚拟列表文档再交给
+             条目选择器；留「关闭」是因为自动识别一旦误判，用户否则没有任何自救手段。 -->
+        <div class="ce-jpage">
+          <label class="form-label">Jpage 内嵌列表
+            <span style="color:var(--c-hint);font-weight:400">（政务模板：列表在页面内嵌 XML 里）</span>
+          </label>
+          <select class="form-select" v-model="m.embedded_list">
+            <option value="auto">自动识别（推荐）</option>
+            <option value="off">关闭（按原始 HTML 解析）</option>
+          </select>
+        </div>
 
         <div class="ce-sub ce-sub-t">自定义字段 <span class="ce-sub-h">（可选 · 多字段完全自定义）</span></div>
         <div class="field-note" style="color:var(--c-hint);font-size:11.5px">本层 fields 仅在归属源无自写字段时补入（源级一旦自写自定义字段即以源为准）；详情页 HTML 按 CSS/XPath 逐条抽字段，类型决定落库列</div>
@@ -109,10 +126,13 @@
                        v-model.number="f.scale" title="DECIMAL 小数位数 0-30（≤ 精度）" placeholder="小数" />
               </template>
             </div>
-            <input class="form-input" v-model="f.selector" placeholder="CSS 或 XPath（// 开头）" />
+            <input class="form-input" :class="{ 'is-bad': fieldSelErrs[i] }" v-model="f.selector" placeholder="CSS 或 XPath（// 开头）" />
             <button type="button" class="pf-del" title="删除该字段" @click="removeField(i)">×</button>
           </div>
           <div v-if="nameIssues[i]" class="pf-rowerr">{{ nameIssues[i] }}</div>
+          <!-- 与字段名红字**分行**：两者结论不同、级别也可能不同（名=必错，选择器=可仅为警告），
+               合成一行就得二选一取色。同键双错时两行都出，各自说各自的事。 -->
+          <div v-if="fieldSelErrs[i]" class="sel-hint" :class="{ warn: fieldSelErrs[i].ok }">{{ fieldSelErrs[i].message }}</div>
         </template>
         <button type="button" class="pf-add" @click="addField">＋ 添加字段</button>
       </div>
@@ -121,8 +141,10 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useSourceStore } from '../stores/sources.js'
+import { useAppStore } from '../stores/app.js'
+import { createSelectorLinter } from '../utils/selectorLint.js'
 import { FIELD_SPECS, FIELD_MAX, fieldNameIssue, lpBlank, lpIncludeOn, lpIssues, seedFieldParams } from '../utils/parseProfile.js'
 
 const props = defineProps({
@@ -200,4 +222,23 @@ const issues = computed(() => lpIssues(m.value))
 /* 逐行字段名自检（保留名 / 重名）：就地红字。**不并进上面的 issues 块** —— 那会把同一句话
    在卡里显示两遍；保存拦截由 lpSaveIssues 统一兜（含这里的检查）。 */
 const nameIssues = computed(() => rows.value.map((f, i) => fieldNameIssue(f.name, i, rows.value)))
+
+/* 选择器**语法**体检（行内）：判定在后端 `/crawl/validate-selectors`，前端只渲染文案 ——
+   运行时判定就是后端 lxml 那一套，前端另写一份必然漂移（同「保留字段名后端下发、前端不镜像」）。
+   取不到后端 → 整体不提示（见 selectorLint 的降级口径）。语法合法但匹配不上的判不出来，那走试抓。 */
+const app = useAppStore()
+const lint = createSelectorLinter(app.api)
+/* 键用 `fields.<i>` 与三处结构键并列；后端只当**不透明键**回传（不解析语义），故下标即可 */
+function lintMap() {
+  const o = m.value
+  const map = { selector: o.selector, title_selector: o.title_selector, content_selector: o.content_selector }
+  const fs = Array.isArray(o.fields) ? o.fields : []
+  fs.forEach((f, i) => { map[`fields.${i}`] = f && f.selector })
+  return map
+}
+const fieldSelErrs = computed(() => rows.value.map((f, i) => lint.errors[`fields.${i}`]))
+/* 值序列化后比对：lintMap() 每次返回新对象，按引用比会恒判「变了」→ 每渲染都发请求。
+   immediate：打开时若已带坏选择器（存量配置）立刻给提示；父级**挂载前**就填好值也覆盖得到
+   （挂载后才填的那种本就触发 watch）。全空时 payload 为空 → 连请求都不发，故无额外开销。 */
+watch(() => JSON.stringify(lintMap()), () => lint.schedule(lintMap()), { immediate: true })
 </script>

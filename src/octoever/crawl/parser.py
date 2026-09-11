@@ -91,6 +91,64 @@ def _select(doc, sel: str):
         return []
 
 
+def _probe_doc():
+    """校验用的最小 lxml 文档（语法与文档内容无关，故空骨架足够）；lxml 缺失 → None。"""
+    try:
+        from lxml import html as _html
+    except ImportError:
+        return None
+    return _html.fromstring("<html><body></body></html>")
+
+
+def probe_selector(sel: str) -> str:
+    """选择器**语法**探测：可解析 → `""`；否则返回 `"异常名: 说明"`。
+
+    与 `_select` **同分派**（`_is_xpath` → `xpath()`，否则 `cssselect()`）、同异常面，
+    故判定 == 运行时契约——区别只在 `_select` 把异常吞成 0 命中，这里把异常取出来给人看。
+    空选择器 / lxml 缺失 → `""`（**缺依赖不拦配置**）。
+    """
+    s = _strip_selector_prefix(sel or "")
+    if not s:
+        return ""
+    doc = _probe_doc()
+    if doc is None:
+        return ""
+    try:
+        doc.xpath(s) if _is_xpath(s) else doc.cssselect(s)
+    except Exception as e:
+        return f"{type(e).__name__}: {str(e)[:160]}"
+    return ""
+
+
+def count_matches(body: str, sel: str) -> tuple[int | None, str]:
+    """在 `body` 上按 `_select` 同口径数命中 → `(命中数, 错误文案)`。
+
+    - 命中数 `None` = 选择器无效（**刻意不记 0** —— 否则"配置写错"会显示成"页面里没有"，
+      正是这次要根治的静默路径）；
+    - 空选择器 / 空 body / lxml 缺失 → `(0, "")`；
+    - 选择器返回标量（如 `count(...)`）→ 真值记 1、否则 0。
+    """
+    s = _strip_selector_prefix(sel or "")
+    if not s or not (body or "").strip():
+        return 0, ""
+    err = probe_selector(s)
+    if err:
+        return None, err
+    try:
+        from lxml import html as _html
+    except ImportError:  # 与 probe 一致：缺依赖不拦，按 0 报
+        return 0, ""
+    try:
+        doc = _html.fromstring(body)
+        hits = doc.xpath(s) if _is_xpath(s) else doc.cssselect(s)
+    except Exception as e:
+        # 语法已过 probe，此处多为该页特有求值错误（仍属配置/页面问题，如实报出）
+        return None, f"{type(e).__name__}: {str(e)[:160]}"
+    if isinstance(hits, list):
+        return len(hits), ""
+    return (1 if hits else 0), ""
+
+
 def _resolve_json_path(data, data_path: str):
     """点分路径取 JSON 子值：`result.data` / `$.result.data` / 空=根。取不到 → None。
 

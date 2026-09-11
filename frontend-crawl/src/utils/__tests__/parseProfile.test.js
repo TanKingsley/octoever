@@ -4,7 +4,7 @@
    保留名清单由后端 GET /crawl/config 下发（setReservedFieldNames 装载），故测试里显式装载，
    并覆盖「未装载 = 不提示」的降级口径。node 环境，无需 mount 组件。 */
 import { describe, it, expect, afterEach } from 'vitest'
-import { fieldNameIssue, lpSaveIssues, parseOverrideDiff, parseUsedLabel, presetUrlsOf, runtimeParseRows, runtimeRuleRows, seedEmptyNote, setReservedFieldNames } from '../parseProfile.js'
+import { fieldNameIssue, lpSaveIssues, lpFill, lpClean, lpMeaningful, lpDeclaredCount, parseOverrideDiff, parseUsedLabel, presetUrlsOf, runtimeParseRows, runtimeRuleRows, seedEmptyNote, setReservedFieldNames } from '../parseProfile.js'
 
 const RESERVED = ['content', 'id', 'index', 'ref', 'site_domain', 'site_name', 'source_ref',
                   'task_id', 'title', 'url', 'created_at', '_crawled_at', '_title', '_url']
@@ -324,5 +324,34 @@ describe('runtimeRuleRows', () => {
     const groups = runtimeRuleRows({ rules: [{ domains: ['a.com'], parse: { selector: 'li a' } }],
       url_rules: [{ urls: ['https://a.com/x.json'], parse: { data_path: 'd' } }] })
     expect(groups.map(g => g.kind)).toEqual(['domain', 'url'])
+  })
+})
+
+describe('embedded_list（Jpage 内嵌列表）', () => {
+  it('lpFill：缺键/垃圾值一律回填 auto；显式 off 才带 off', () => {
+    expect(lpFill({}).embedded_list).toBe('auto')
+    expect(lpFill({ embedded_list: 'auto' }).embedded_list).toBe('auto')
+    expect(lpFill({ embedded_list: 'off' }).embedded_list).toBe('off')
+    expect(lpFill({ embedded_list: 'OFF' }).embedded_list).toBe('auto')
+    expect(lpFill({ embedded_list: true }).embedded_list).toBe('auto')
+  })
+
+  it('lpClean：只有 off 落库（auto 是缺省，写了等于没写，还会给台账 diff 添噪声行）', () => {
+    expect(lpClean({ selector: 'li a' })).toEqual({ selector: 'li a' })
+    expect(lpClean({ embedded_list: 'auto' }).embedded_list).toBeUndefined()
+    expect(lpClean({ embedded_list: 'off' }).embedded_list).toBe('off')
+  })
+
+  it('lpMeaningful / lpDeclaredCount：off 算一层声明', () => {
+    expect(lpMeaningful({ embedded_list: 'off' })).toBe(true)
+    expect(lpMeaningful({ embedded_list: 'auto' })).toBe(false)
+    expect(lpDeclaredCount({ embedded_list: 'off' })).toBe(1)
+  })
+
+  it('parseOverrideDiff：上层声明 off 才进 diff 表，且同值不算「被盖掉」', () => {
+    expect(parseOverrideDiff({}, { embedded_list: 'auto' })).toEqual({})
+    expect(parseOverrideDiff({}, { embedded_list: 'off' }).embedded_list)
+      .toEqual({ mine: false, theirs: 'off', changed: true })
+    expect(parseOverrideDiff({ embedded_list: 'off' }, { embedded_list: 'off' }).embedded_list.changed).toBe(false)
   })
 })

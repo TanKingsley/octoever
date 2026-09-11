@@ -4,12 +4,12 @@
 
    编辑形态（编辑器持有，含空占位与字段行内参数）：
      { content_selector,title_selector,selector,pagination,data_path,url_field: string(''占位),
-       html_under_json: bool,
+       html_under_json: bool, embedded_list: 'auto'|'off',
        max_pages?: int | undefined,               // undefined = 不声明（随源级）
        include_title?/include_content?: bool,     // 仅真布尔；undefined = 不声明（视觉按 !==false 显示已勾）
        fields?: [{ name, selector, type, length?, precision?, scale? }] }  // type=基类型，参数独立键
    规范形态（落库/后端归一，随 _SITE_PARSE_KEYS + 运行时行为键）：
-     { 文本键: 非空 trim 串, html_under_json?: true, max_pages?: int≥1,
+     { 文本键: 非空 trim 串, html_under_json?: true, embedded_list?: 'off', max_pages?: int≥1,
        include_*?: 真布尔, fields?: [{ name, selector, type: 规范串 'varchar(100)'/'int' }] }
 
    后端口径镜像见 source_store._normalize_site_parse / _normalize_fields / parse_coltype·canon_coltype。 */
@@ -78,7 +78,7 @@ export function seedFieldParams(f) {
 
 /* 编辑空形态（无任何声明键；fields 给空数组让「添加字段」按钮可点） */
 export function lpBlank() {
-  const o = { html_under_json: false }
+  const o = { html_under_json: false, embedded_list: 'auto' }
   for (const k of PARSE_TEXT_KEYS) o[k] = ''
   o.fields = []
   return o
@@ -91,6 +91,8 @@ export function lpFill(src) {
   const o = lpBlank()
   for (const k of PARSE_TEXT_KEYS) o[k] = String(s[k] || '').trim()
   if (s.html_under_json === true) o.html_under_json = true
+  // embedded_list：只带非默认值 'off'（缺省 auto，与后端 _normalize_parse 同口径）
+  if (String(s.embedded_list || '') === 'off') o.embedded_list = 'off'
   const mp = _pagesOf(s.max_pages)
   if (mp !== undefined) o.max_pages = mp
   for (const k of ['include_title', 'include_content']) {
@@ -132,6 +134,8 @@ export function lpClean(o) {
     if (v) out[k] = v
   }
   if (s.html_under_json === true) out.html_under_json = true
+  // 只有 'off' 才落库（auto 是缺省，写了等于没写，还会把台账 diff 表撑出噪声行）
+  if (String(s.embedded_list || '') === 'off') out.embedded_list = 'off'
   const mp = _pagesOf(s.max_pages)
   if (mp !== undefined) out.max_pages = mp
   for (const k of ['include_title', 'include_content']) {
@@ -159,6 +163,7 @@ export function lpMeaningful(o) {
   const s = (o && typeof o === 'object') ? o : {}
   for (const k of PARSE_TEXT_KEYS) if (String(s[k] || '').trim()) return true
   if (s.html_under_json === true) return true
+  if (String(s.embedded_list || '') === 'off') return true
   if (_pagesOf(s.max_pages) !== undefined) return true
   if (typeof s.include_title === 'boolean' || typeof s.include_content === 'boolean') return true
   return Array.isArray(s.fields) && s.fields.some(f => String((f && f.name) || '').trim())
@@ -171,6 +176,7 @@ export function lpDeclaredCount(o) {
   let n = 0
   for (const k of PARSE_TEXT_KEYS) if (String(s[k] || '').trim()) n++
   if (s.html_under_json === true) n++
+  if (String(s.embedded_list || '') === 'off') n++
   if (_pagesOf(s.max_pages) !== undefined) n++
   for (const k of ['include_title', 'include_content']) if (typeof s[k] === 'boolean') n++
   if (Array.isArray(s.fields)) n += s.fields.filter(f => String((f && f.name) || '').trim()).length
@@ -283,6 +289,10 @@ export function parseOverrideDiff(base, higher) {
   if (h.html_under_json === true) {
     out.html_under_json = { mine: b.html_under_json === true, theirs: true, changed: b.html_under_json !== true }
   }
+  if (String(h.embedded_list || '') === 'off') {
+    out.embedded_list = { mine: String(b.embedded_list || '') === 'off', theirs: 'off',
+                          changed: String(b.embedded_list || '') !== 'off' }
+  }
   return out
 }
 
@@ -296,6 +306,7 @@ export const PARSE_KEY_LABELS = {
   data_path: '列表数据路径',
   url_field: '条目 URL 字段',
   html_under_json: 'HTML 片段',
+  embedded_list: 'Jpage 内嵌列表',
   // v0.55 详情页「展开全部键」补齐：行为键（台账层可声明，v0.50 下沉）与自定义字段
   max_pages: '列表页上限',
   include_title: '抓取标题',
@@ -357,13 +368,14 @@ const RT_TOGGLE_KEYS = ['include_title', 'include_content']
 
 /* 解析键展示顺序（文本键同 PARSE_TEXT_KEYS 序，再补 html_under_json / 行为键 / 自定义字段） */
 export const PARSE_ROW_ORDER = [
-  ...PARSE_TEXT_KEYS, 'html_under_json', 'max_pages', 'include_title', 'include_content', 'fields',
+  ...PARSE_TEXT_KEYS, 'html_under_json', 'embedded_list', 'max_pages', 'include_title', 'include_content', 'fields',
 ]
 
 /* 该键「值本身值得单独一行」吗（= 非默认 / 非空）。生效层用它过滤噪声行。 */
 function _rtNotable(v, k, lpd) {
   if (v === undefined || v === null) return false
   if (k === 'html_under_json') return v === true
+  if (k === 'embedded_list') return v === 'off'  // 默认 auto，只有显式关闭才值得单独一行
   // lpd 非有限数 = 后端没下发（旧接口/加载中）→ 无从判断「是不是默认值」，宁可不冒行
   if (k === 'max_pages') return Number.isFinite(lpd) && Number(v) !== lpd
   if (RT_TOGGLE_KEYS.includes(k)) return v === false
@@ -376,6 +388,7 @@ function _rtDisplay(k, v) {
   if (RT_TOGGLE_KEYS.includes(k)) return v ? '是' : '否'
   if (k === 'max_pages') return `${v} 页`
   if (k === 'html_under_json') return '是'
+  if (k === 'embedded_list') return v === 'off' ? '关闭' : '自动'
   if (k === 'fields') {
     const names = (Array.isArray(v) ? v : []).map(f => (f && (f.name || f.key)) || '').filter(Boolean)
     return names.length ? `${names.length} 个：${names.join('、')}` : `${(Array.isArray(v) ? v : []).length} 个`

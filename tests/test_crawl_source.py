@@ -1258,3 +1258,280 @@ class TestDuplicateSource:
     def test_duplicate_missing_source_404(self, _users):
         r = _client("crawl_editor").post("/api/v1/crawl/sources/cs_nope/duplicate")
         assert r.status_code == 404
+
+
+# ───────────────────────── 选择器语法闸门（v0.52，2026-09-11 湖北事故复盘） ─────────────────────────
+#
+# 事故：入口链接里配的标题选择器 `//div[@class="content"]//h2 ｜//div[@class="article"]//h2`
+# 中 `｜` 是全角 U+FF5C（XPath 并集须用半角 `|`）→ 表达式非法 → 运行时 `_select` 吞成 0 命中 →
+# 静默回退 `<title>`，用户只看到"抽不出来"。闸门把这一刻提前到保存时 400。
+# 纯函数口径见 tests/test_crawl_selector_lint.py。
+
+BAD_UNION = '//div[@class="content"]//h2 ｜//div[@class="article"]//h2'
+GOOD_UNION = '//div[@class="content"]//h2 | //div[@class="article"]//h2'
+_SRC = "/api/v1/crawl/sources"
+
+
+class TestSelectorLintGate:
+    def test_create_bad_title_selector_400_names_the_key(self, _users):
+        r = _client("crawl_editor").post(_SRC, json=_sample_source(
+            parse={"selector": "li.item a", "title_selector": BAD_UNION}))
+        assert r.status_code == 400
+        # 400 的 detail 是**纯字符串**且点名键 —— 前端把错误体拍平成一行文字，结构化 detail 会渲染成 [object Object]
+        assert "标题选择器" in r.json()["detail"]
+        assert "｜" in r.json()["detail"]
+
+    def test_create_bad_entry_selector_400(self, _users):
+        r = _client("crawl_editor").post(_SRC, json=_sample_source(
+            parse={"selector": "div["}))
+        assert r.status_code == 400
+        assert "条目选择器" in r.json()["detail"]
+
+    def test_create_bad_field_selector_400(self, _users):
+        r = _client("crawl_editor").post(_SRC, json=_sample_source(
+            parse={"selector": "li.item a", "fields": [{"name": "作者", "selector": BAD_UNION}]}))
+        assert r.status_code == 400
+        assert "作者" in r.json()["detail"]
+
+    def test_create_bad_parse_rule_selector_400(self, _users):
+        r = _client("crawl_editor").post(_SRC, json=_sample_source(
+            parse_rules=[{"match": "example.com", "parse": {"content_selector": BAD_UNION}}]))
+        assert r.status_code == 400
+        assert "解析规则" in r.json()["detail"]
+
+    def test_good_union_passes(self, _users):
+        r = _client("crawl_editor").post(_SRC, json=_sample_source(
+            parse={"selector": "li.item a", "title_selector": GOOD_UNION}))
+        assert r.status_code == 200
+
+    def test_pagination_template_and_json_paths_not_linted(self, _users):
+        """`pagination` 是模板（`page/{n}`）、`data_path`/`url_field` 是 JSON 路径 ——
+        误 lint 会把完全合法的配置判死（这是本闸门最危险的方向）。"""
+        r = _client("crawl_editor").post(_SRC, json=_sample_source(
+            parse={"selector": "li.item a", "pagination": "page/{n}",
+                   "data_path": "result.data", "url_field": "url"}))
+        assert r.status_code == 200
+
+    def test_fullwidth_inside_quoted_literal_not_blocked(self, _users):
+        """引号内的全角是合法的（`contains(text(),"（一）")`）—— 零误报的底线。"""
+        r = _client("crawl_editor").post(_SRC, json=_sample_source(
+            parse={"selector": '//h2[contains(text(),"（一）")]'}))
+        assert r.status_code == 200
+
+    def test_update_source_bad_selector_400(self, _users):
+        c = _client("crawl_editor")
+        src = c.post(_SRC, json=_sample_source()).json()
+        r = c.put(f"{_SRC}/{src['id']}", json=_sample_source(
+            parse={"selector": "li.item a", "title_selector": BAD_UNION}))
+        assert r.status_code == 400
+        assert "标题选择器" in r.json()["detail"]
+
+    def test_preview_still_runs_with_bad_selector(self, _users, monkeypatch):
+        """⚠️ **预览绝不能一起拦**：试抓是排查通道，草稿一错就 400 会把排查回路自己堵死
+        （`_validate_source(lint_selectors=False)` 就是为这条留的开关）。"""
+        async def fake_run(*a, **kw):
+            return [{"_url": "https://example.com/a", "_title": "标题A", "content": "内容A"}]
+        monkeypatch.setattr("octoever.crawl.routes.run_crawl", fake_run)
+        r = _client("crawl_editor").post("/api/v1/crawl/preview", json=_sample_source(
+            parse={"selector": "li.item a", "title_selector": BAD_UNION}))
+        assert r.status_code == 200
+        assert r.json()["ok"] is True
+
+
+class TestValidateSelectorsEndpoint:
+    """POST /crawl/validate-selectors —— 行内提示的数据源（零 IO，不接预览限流器）。"""
+
+    URL = "/api/v1/crawl/validate-selectors"
+
+    def test_editor_ok_and_results_keyed_by_opaque_key(self, _users):
+        r = _client("crawl_editor").post(self.URL, json={"selectors": {
+            "title_selector": BAD_UNION, "selector": "li.item a", "fields.0": "div[",
+        }})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is False
+        assert body["results"]["title_selector"]["ok"] is False
+        assert body["results"]["title_selector"]["kind"] == "fullwidth"
+        assert body["results"]["selector"] == {
+            "ok": True, "kind": "ok", "message": "", "char": "", "code": "", "suggest": ""}
+        assert body["results"]["fields.0"]["kind"] == "syntax"
+
+    def test_warning_tier_returned_with_ok_true(self, _users):
+        """警告级（语法能过但含引号外全角）**不拦**，但要回传 —— 否则行内提示无从渲染。"""
+        r = _client("crawl_editor").post(self.URL, json={"selectors": {"s": "div ｜ p"}})
+        body = r.json()
+        assert body["ok"] is True
+        assert body["results"]["s"]["ok"] is True
+        assert body["results"]["s"]["kind"] == "fullwidth_warn"
+        assert body["results"]["s"]["message"]
+
+    def test_empty_selectors_omitted(self, _users):
+        r = _client("crawl_editor").post(self.URL, json={"selectors": {"a": "", "b": "   "}})
+        assert r.status_code == 200
+        assert r.json() == {"ok": True, "results": {}}
+
+    def test_viewer_forbidden(self, _users):
+        r = _client("crawl_viewer").post(self.URL, json={"selectors": {"s": "li a"}})
+        assert r.status_code == 403
+
+    def test_requires_token(self, _users):
+        assert TestClient(app).post(self.URL, json={"selectors": {"s": "li a"}}).status_code == 401
+
+    def test_non_dict_selectors_400(self, _users):
+        r = _client("crawl_editor").post(self.URL, json={"selectors": ["li a"]})
+        assert r.status_code == 400
+        assert "对象" in r.json()["detail"]
+
+    def test_too_many_keys_400(self, _users):
+        r = _client("crawl_editor").post(self.URL, json={
+            "selectors": {f"k{i}": "li a" for i in range(65)}})
+        assert r.status_code == 400
+        assert "64" in r.json()["detail"]
+
+
+class TestPreviewSelectorHits:
+    """试抓预览的 `selector_hits`（v0.52）：面板徽标改吃**服务端**计数后的数据源。
+
+    此前徽标是 iframe 本地按草稿数 DOM —— 与运行时 lxml 是两套引擎，且只能数列表页，
+    title/content 选择器作用在详情页上根本覆盖不到。
+    """
+
+    def _preview(self, monkeypatch, stats_writer, **parse_over):
+        async def fake_run(*a, **kw):
+            stats_writer(kw["stats"])
+            return [{"_url": "https://example.com/a", "_title": "标题", "content": "正文"}]
+        monkeypatch.setattr("octoever.crawl.routes.run_crawl", fake_run)
+        parse = {"selector": "li.item a"}
+        parse.update(parse_over)
+        return _client("crawl_editor").post(
+            "/api/v1/crawl/preview?fetch_limit=5", json=_sample_source(parse=parse)).json()
+
+    @staticmethod
+    def _samples(stats):
+        stats["first_html"] = ('<ul><li class="item"><a href="/a">A</a></li>'
+                               '<li class="item"><a href="/b">B</a></li></ul>')
+        stats["first_url"] = "https://example.com/list"
+        stats["detail_html"] = ('<html><body><h2 class="t">标题</h2>'
+                                '<div class="content mt20">正文</div></body></html>')
+        stats["detail_url"] = "https://example.com/a"
+
+    def test_counts_per_page_kind(self, _users, monkeypatch):
+        body = self._preview(monkeypatch, self._samples, title_selector="h2.t",
+                             content_selector="div.content")
+        hits = {h["key"]: h for h in body["selector_hits"]}
+        assert hits["selector"]["page"] == "list" and hits["selector"]["count"] == 2
+        assert hits["title_selector"]["page"] == "detail" and hits["title_selector"]["count"] == 1
+        assert hits["content_selector"]["count"] == 1
+
+    def test_exact_class_equality_trap_only_bites_xpath(self, _users, monkeypatch):
+        """**只有真实页面判得出的那一类**（语法完全合法，故 lint 永远抓不到）。
+
+        样本页里是 `<div class="content mt20">`：
+        - CSS `div.content` 按**类列表**匹配 → 1 命中；
+        - XPath `//div[@class="content"]` 是**精确等值** → 0 命中。
+        同一个意图两种语法结果相反 —— 湖北事故的第二半就是撞在这里（第一半是全角 `｜`）。
+        """
+        css = self._preview(monkeypatch, self._samples, content_selector="div.content")
+        xp = self._preview(monkeypatch, self._samples, content_selector='//div[@class="content"]')
+        assert {h["key"]: h for h in css["selector_hits"]}["content_selector"]["count"] == 1
+        h = {x["key"]: x for x in xp["selector_hits"]}["content_selector"]
+        assert h["count"] == 0 and "0 命中" in h["error"]
+
+    def test_detail_html_never_leaks_into_payload(self, _users, monkeypatch):
+        """`detail_html` 上限 2MB 且与 `html` 高度重复 —— 进 payload 会让 Redis 快照值翻倍。"""
+        body = self._preview(monkeypatch, self._samples, title_selector="h2.t")
+        assert "detail_html" not in body
+        assert "标题" in body["html"] or body["html"]  # 列表页样本照常回传
+
+    def test_invalid_selector_reports_error_not_zero(self, _users, monkeypatch):
+        """非法表达式 → `count: None` + error。**不能是 0**：「选择器写错」与「页面里没有」
+        给用户的下一步动作完全相反。"""
+        body = self._preview(monkeypatch, self._samples, title_selector=BAD_UNION)
+        h = {x["key"]: x for x in body["selector_hits"]}["title_selector"]
+        assert h["count"] is None
+        assert "选择器无效" in h["error"] and "XPathEvalError" in h["error"]
+
+    def test_missing_sample_page_reported_not_zero(self, _users, monkeypatch):
+        """只抓到列表页（详情页没走到）→ 详情项说明原因，而不是假 0。"""
+        def only_list(stats):
+            stats["first_html"] = "<ul><li class=\"item\"><a href=\"/a\">A</a></li></ul>"
+            stats["first_url"] = "https://example.com/list"
+        body = self._preview(monkeypatch, only_list, title_selector="h2.t")
+        h = {x["key"]: x for x in body["selector_hits"]}["title_selector"]
+        assert h["count"] is None and "未抓到样本页" in h["error"]
+
+    def test_disabled_field_reported_as_not_run(self, _users, monkeypatch):
+        """「默认抓取字段」关掉标题 → 选择器整段不执行。不说清的话，用户会把"没跑"读成"选择器坏了"。"""
+        body = self._preview(monkeypatch, self._samples,
+                             title_selector="h2.t", include_title=False)
+        h = {x["key"]: x for x in body["selector_hits"]}["title_selector"]
+        assert h["count"] is None and "未勾选" in h["error"]
+
+    def test_draft_differs_from_effective(self, _users, monkeypatch):
+        """**事故的形状**：站点台账/入口链接覆盖了源级，服务端按台账抽 0，而用户本地草稿看着没问题。
+        故必须 both：按生效值数 + 对草稿另数一份，并标 `used:false`（用的不是你填的那个）。"""
+        def with_ledger(stats):
+            self._samples(stats)
+            stats["parse_used"] = [
+                {"url": "https://example.com/a", "stage": "detail", "source": "site:example.com",
+                 "selector": "li.item a", "title_selector": BAD_UNION, "content_selector": ""},
+            ]
+        body = self._preview(monkeypatch, with_ledger, title_selector="h2.t")
+        h = {x["key"]: x for x in body["selector_hits"]}["title_selector"]
+        assert h["used"] is True          # 生效值 ≠ 草稿值
+        assert h["selector"] == BAD_UNION  # 面板要显示的是**服务端用的那个**
+        assert h["count"] is None and "选择器无效" in h["error"]
+        assert h["draft"] == "h2.t" and h["draft_count"] == 1  # 草稿在同一张样本页上另数一份
+        assert h["source"] == "site:example.com"
+
+    def test_same_value_marks_not_used(self, _users, monkeypatch):
+        body = self._preview(monkeypatch, self._samples, title_selector="h2.t")
+        h = {x["key"]: x for x in body["selector_hits"]}["title_selector"]
+        assert h["used"] is False and h["draft_count"] is None
+
+    # ── Jpage 内嵌列表：条目选择器必须数在**派生文档**上 ──
+
+    @staticmethod
+    def _jpage_samples(stats):
+        """原始页无列表 DOM（选择器在其上恒 0）、派生文档有 —— 两者并存时的口径分叉。"""
+        stats["first_html"] = ('<html><body><div class="list"></div>'
+                               '<script type="text/xml"><recordset><record><![CDATA['
+                               '<li class="item"><a href="/a">A</a></li>]]></record></recordset>'
+                               '</script></body></html>')
+        stats["first_url"] = "https://example.com/list"
+        stats["list_parse_html"] = ('<!DOCTYPE html><html><body><li class="item"><a href="/a">A</a></li>'
+                                    '<li class="item"><a href="/b">B</a></li></body></html>')
+        stats["list_parse_url"] = "https://example.com/list"
+        stats["list_parse_records"] = 2
+
+    def test_jpage_counts_on_derived_document(self, _users, monkeypatch):
+        """数在原始 first_html 上会显示「条目选择器 0 命中」而引擎其实抽到 2 条 —— 事故的镜像形态。"""
+        body = self._preview(monkeypatch, self._jpage_samples)
+        h = {x["key"]: x for x in body["selector_hits"]}["selector"]
+        assert h["count"] == 2 and h["error"] == ""
+
+    def test_jpage_derived_document_exposed_for_panel(self, _users, monkeypatch):
+        """面板要渲染派生 DOM（原始页会被剥掉 <script>，在那上面高亮永远出不来）。"""
+        body = self._preview(monkeypatch, self._jpage_samples)
+        assert body["jpage"]["records"] == 2
+        assert 'class="item"' in body["jpage"]["html"]
+        # 原始页仍照常回传（含内嵌 script）：归档/对照基准不能被派生文档顶掉
+        assert 'type="text/xml"' in body["html"]
+        assert 'type="text/xml"' not in body["jpage"]["html"]
+
+    def test_jpage_absent_when_not_derived(self, _users, monkeypatch):
+        """未派生（普通页面）→ jpage 为 None，条目数照旧数在 first_html 上（逐字节回归）。"""
+        body = self._preview(monkeypatch, self._samples)
+        assert body["jpage"] is None
+        assert {x["key"]: x for x in body["selector_hits"]}["selector"]["count"] == 2
+
+    def test_empty_selector_reports_fallback_chain(self, _users, monkeypatch):
+        body = self._preview(monkeypatch, self._samples)
+        h = {x["key"]: x for x in body["selector_hits"]}["content_selector"]
+        assert h["count"] is None and "回退链" in h["error"]
+
+    def test_always_three_entries_with_stable_shape(self, _users, monkeypatch):
+        """空 stats（引擎啥也没抓到）也发三项 —— 面板按固定键渲染，少一项就错位。"""
+        body = self._preview(monkeypatch, lambda s: None)
+        assert [h["key"] for h in body["selector_hits"]] == \
+            ["selector", "title_selector", "content_selector"]

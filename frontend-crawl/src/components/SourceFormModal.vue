@@ -554,8 +554,9 @@
 
               <div class="form-group full">
                 <label class="form-label">条目选择器</label>
-                <input class="form-input" v-model="form.parse.selector" placeholder="CSS 或 XPath（// 开头）" />
+                <input class="form-input" :class="{ 'is-bad': selLint.errors.selector }" v-model="form.parse.selector" placeholder="CSS 或 XPath（// 开头）" />
                 <div class="field-note" style="color:var(--c-hint);font-size:11.5px">如 ul.list li.item a · 或 //a[contains(@class,'item')]</div>
+                <div v-if="selLint.errors.selector" class="sel-hint" :class="{ warn: selLint.errors.selector.ok }">{{ selLint.errors.selector.message }}</div>
               </div>
               <div class="form-group full">
                 <label class="form-label">分页选择器</label>
@@ -584,16 +585,31 @@
                 <div class="ce-row" v-if="form.type !== 'api'">
                   <label class="ce-chk" title="取消后标题恒为空，标题选择器不再执行"><input type="checkbox" v-model="form.parse.include_title" /></label>
                   <span class="ce-name">标题</span>
-                  <input class="form-input mono" v-model="form.parse.title_selector" placeholder="留空 = 自动取 &lt;title&gt;" />
+                  <input class="form-input mono" :class="{ 'is-bad': selLint.errors.title_selector }" v-model="form.parse.title_selector" placeholder="留空 = 自动取 &lt;title&gt;" />
                   <span class="ce-fb">自动取 <code>&lt;title&gt;</code> → 首个 h1</span>
+                  <!-- 跨列占满整行（.ce-row 是 4 列 grid）→ 提示紧跟本行 -->
+                  <div v-if="selLint.errors.title_selector" class="sel-hint" :class="{ warn: selLint.errors.title_selector.ok }">{{ selLint.errors.title_selector.message }}</div>
                 </div>
                 <div class="ce-row">
                   <label class="ce-chk" title="取消后每页仍产出一条、正文留空"><input type="checkbox" v-model="form.parse.include_content" /></label>
                   <span class="ce-name">正文</span>
-                  <input v-if="form.type !== 'api'" class="form-input mono" v-model="form.parse.content_selector" placeholder="留空 = 整页正文" />
+                  <input v-if="form.type !== 'api'" class="form-input mono" :class="{ 'is-bad': selLint.errors.content_selector }" v-model="form.parse.content_selector" placeholder="留空 = 整页正文" />
                   <span v-else class="ce-na">接口返回体原文</span>
                   <span class="ce-fb" v-if="form.type !== 'api'">整页兜底（含导航 / 页脚）</span>
                   <span class="ce-fb" v-else>无选择器可配</span>
+                  <div v-if="selLint.errors.content_selector" class="sel-hint" :class="{ warn: selLint.errors.content_selector.ok }">{{ selLint.errors.content_selector.message }}</div>
+                </div>
+                <!-- Jpage 政务模板：列表数据在页面 `<script type="text/xml">` 的内嵌 XML 里，原始 HTML 没有
+                     列表 DOM，静态模式下用户看到的选择器恒 0 命中。自动 = 特征匹配后派生虚拟列表文档再交给
+                     条目选择器；留「关闭」是因为自动识别一旦误判，用户否则没有任何自救手段。 -->
+                <div class="ce-jpage" v-if="form.type === 'list_page'">
+                  <label class="form-label">Jpage 内嵌列表
+                    <span style="color:var(--c-hint);font-weight:400">（政务模板：列表在页面内嵌 XML 里）</span>
+                  </label>
+                  <select class="form-select" v-model="form.parse.embedded_list">
+                    <option value="auto">自动识别（推荐）</option>
+                    <option value="off">关闭（按原始 HTML 解析）</option>
+                  </select>
                 </div>
                 <!-- v0.53 逐键「被站点接管」：优先级是「入口 > 站点 > 源级，按键无条件覆盖」，源级随时
                      可能整项不生效。此处把运行时**实际用的那个值**和它的出处摊在用户改值的正下方 ——
@@ -646,10 +662,12 @@
                                  v-model.number="f.scale" title="DECIMAL 小数位数 0-30（≤ 精度）" placeholder="小数" />
                         </template>
                       </div>
-                      <input class="form-input" v-model="f.selector" placeholder="CSS 或 XPath（// 开头）" />
+                      <input class="form-input" :class="{ 'is-bad': parseFieldSelIssues[i] }" v-model="f.selector" placeholder="CSS 或 XPath（// 开头）" />
                       <button type="button" class="pf-del" title="删除该字段" @click="removeParseField(i)">×</button>
                     </div>
                     <div v-if="parseFieldNameIssues[i]" class="pf-rowerr">{{ parseFieldNameIssues[i] }}</div>
+                    <!-- 与字段名红字**分行**：两者结论不同、级别也可能不同（名=必错，选择器=可仅为警告） -->
+                    <div v-if="parseFieldSelIssues[i]" class="sel-hint" :class="{ warn: parseFieldSelIssues[i].ok }">{{ parseFieldSelIssues[i].message }}</div>
                   </template>
                   <button type="button" class="pf-add" @click="addParseField">＋ 添加字段</button>
                 </template>
@@ -1010,6 +1028,7 @@ import ColTypeField from './ColTypeField.vue'  // 栏目类型自绘可编辑下
 import { revealFieldError } from '../utils/fieldError.js'  // 就地错误：字段消息写 reactive + 定位滚动 + 红闪（无 toast）
 import { DEFAULT_UA } from '../ua.js'  // 默认 UA 唯一事实源（真实浏览器 UA）
 import { FIELD_SPECS, parseSpec, composeSpec, seedFieldParams, fieldNameIssue, lpDeclaredCount, lpMeaningful, parseOverrideDiff, PARSE_KEY_LABELS, presetUrlsOf, seedEmptyNote } from '../utils/parseProfile.js'  // v0.50 字段类型工具集中（LedgerParseEditor 同源）；lpDeclaredCount/lpMeaningful 供台账继承提示；parseOverrideDiff/PARSE_KEY_LABELS 供「本卡被站点接管」逐键标注（v0.53）；presetUrlsOf/seedEmptyNote 供预设栏目列表与空态文案（区分「没有」与「全停用」）
+import { createSelectorLinter } from '../utils/selectorLint.js'  // 选择器语法体检（行内）：判定在后端，与 LedgerParseEditor 同源同措辞
 
 const props = defineProps({
   source: { type: Object, default: null },
@@ -1026,7 +1045,7 @@ const confirm = useConfirmStore()
 const saving = ref(false)
 /* 试抓预览调试工作台：openDebug 快照当前解析配置 → 面板内以草稿规则重跑 /crawl/preview（不入库） */
 const debugOpen = ref(false)
-const debugInit = reactive({ selector: '', content_selector: '', pagination: '', data_path: '', url_field: '', html_under_json: false, render_wait: 15 })
+const debugInit = reactive({ selector: '', title_selector: '', content_selector: '', pagination: '', data_path: '', url_field: '', html_under_json: false, render_wait: 15 })
 const isEdit = !!props.source
 const hasTemplate = !!props.template && !isEdit
 
@@ -1347,7 +1366,7 @@ function blank() {
     content_crypt: false,  // 正文压缩加密落库（v0.41）：content/text 字段落库前 zlib+AES-256-GCM，库内无明文正文
     fetch: { rate_per_min: _rateDefault(), timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', render_wait: 15, legacy_tls: false, login_url: '', login_form: '' },
     parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '',
-             html_under_json: false, title_selector: '',
+             html_under_json: false, embedded_list: 'auto', title_selector: '',
              include_title: true, include_content: true, max_pages: _listPagesDefault(), fields: [] },
     parse_rules: [],  // 跨站装配源携带的「站点解析快照」（v0.49）：无归属 list_page 按 URL host 逐站选规则
     parse_from_ledger: false,  // v0.54：无归属源是否按种子域名接管站点台账解析。仅装配屏置 true；手配源缺省 false = 台账完全不参与
@@ -1376,6 +1395,25 @@ function removeParseField(i) {
    此处只查；保存拦截在 buildPayload（同口径）。 */
 const parseFieldNameIssues = computed(() =>
   (form.parse.fields || []).map((f, i) => fieldNameIssue(f.name, i, form.parse.fields)))
+
+/* 选择器**语法**体检（行内）：判定在后端 `/crawl/validate-selectors`，前端只渲染文案 ——
+   运行时判定就是后端 lxml 那一套，前端 querySelector 是另一套引擎，两套判据必然漂移。
+   取不到后端 → 整体不提示。语法合法但匹配不上的判不出来，那走试抓。 */
+const selLint = createSelectorLinter(app.api)
+/* 键用 `fields.<i>` 与三处结构键并列；后端只当**不透明键**回传（不解析语义），故下标即可 */
+function selLintMap() {
+  const p = form.parse || {}
+  const map = { selector: p.selector, title_selector: p.title_selector, content_selector: p.content_selector }
+  const fs = Array.isArray(p.fields) ? p.fields : []
+  fs.forEach((f, i) => { map[`fields.${i}`] = f && f.selector })
+  return map
+}
+const parseFieldSelIssues = computed(() =>
+  (form.parse.fields || []).map((f, i) => selLint.errors[`fields.${i}`]))
+/* 值序列化后比对：selLintMap() 每次返回新对象，按引用比会恒判「变了」→ 每渲染都发请求。
+   immediate：编辑已有源时打开即带值（挂载前填好），不加则要等用户动一下才出提示。
+   全空时 payload 为空 → 连请求都不发。 */
+watch(() => JSON.stringify(selLintMap()), () => selLint.schedule(selLintMap()), { immediate: true })
 
 /* 从模板载入：合并模板结构预设到表单（种子/域名留空待用户填入真实目标） */
 function applyTemplate(t) {
@@ -1550,6 +1588,8 @@ function normPo(o) {
   const parse = {}
   for (const k of PD_TEXT_KEYS) { const v = String(o[k] || '').trim(); if (v) parse[k] = v }
   if (o.html_under_json === true) parse.html_under_json = true
+  // Jpage 内嵌列表：结构键（与 html_under_json 同类，随域名/入口链接规则一并落库）
+  if (String(o.embedded_list || '') === 'off') parse.embedded_list = 'off'
   for (const k of PO_BEHAVIOR_KEYS) if (o[k] !== undefined && o[k] !== null && o[k] !== '') parse[k] = o[k]
   return parse
 }
@@ -1880,6 +1920,8 @@ if (isEdit) {
   form.parse = { selector: p.selector || '', content_selector: p.content_selector || '', pagination: p.pagination || '',
                  data_path: p.data_path || '', url_field: p.url_field || '', html_under_json: p.html_under_json === true,
                  title_selector: p.title_selector || '',
+                 /* Jpage 内嵌列表：只有显式 off 才是非默认，其余一律回显 auto（与后端 normalize 同口径） */
+                 embedded_list: p.embedded_list === 'off' ? 'off' : 'auto',
                  /* 最大抓取列表页回显（存量缺省 → 全局默认，保存即固化）；非 list_page 不下发 */
                  max_pages: _listPagesOf(p.max_pages),
                  /* 默认抓取开关：存量缺键/undefined 均视为开（!== false），编辑回显才不失真 */
@@ -2138,6 +2180,7 @@ function close() { emit('close') }
 function openDebug() {
   const p = form.parse || {}
   debugInit.selector = p.selector || ''
+  debugInit.title_selector = p.title_selector || ''
   debugInit.content_selector = p.content_selector || ''
   debugInit.pagination = p.pagination || ''
   debugInit.data_path = p.data_path || ''
@@ -2167,6 +2210,7 @@ async function runDebugPreview(draft) {
   if (!payload) return { ready: false, reason: '配置未通过前端校验（内网目标/黑名单/JSON 解析等），原因已弹提示' }
   payload.parse = Object.assign({}, payload.parse, {
     selector: String(draft.selector || '').trim(),
+    title_selector: String(draft.title_selector || '').trim(),
     content_selector: String(draft.content_selector || '').trim(),
     pagination: String(draft.pagination || '').trim(),
     data_path: String(draft.data_path || '').trim(),
@@ -2198,7 +2242,7 @@ async function runDebugPreview(draft) {
 }
 
 /* 面板回填（预览 → 编辑表单）：用户点面板选择器行「回填」/「全部回填」→ 把已验证的选择器写回本表单
-   parse（面板为覆盖层，表单在其后不可编辑；关面板后即可见并点「保存」落库）。仅写 parse 五键，不碰其余。 */
+   parse（面板为覆盖层，表单在其后不可编辑；关面板后即可见并点「保存」落库）。仅写 parse 里的选择器键，不碰其余。 */
 function onPanelBackfill(patch) {
   const p = (patch || {})
   const keys = Object.keys(p)
@@ -2380,6 +2424,8 @@ function buildPayload() {
       url_field: form.parse.url_field.trim(),
       /* html_under_json（异步 CMS 列表壳）：data_path 落点是 HTML 字符串 → 引擎按条目选择器二次抽链 */
       html_under_json: form.parse.html_under_json === true,
+      /* Jpage 内嵌列表：仅 'off' 是非默认值（auto 是缺省，落库等于没写） */
+      embedded_list: form.parse.embedded_list === 'off' ? 'off' : 'auto',
       title_selector: (form.parse.title_selector || '').trim(),
       /* 默认抓取开关：字面 false 才关，undefined/缺省视为开（后端 normalize 同口径） */
       include_title: form.parse.include_title !== false,

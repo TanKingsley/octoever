@@ -35,6 +35,7 @@ from . import metrics
 from .anticrawl import AntiCrawlBlocked
 from .rate_default import rate_default  # 限速默认值唯一事实源（0=不限速，勿 or 吞 0）
 from .fetcher import CrawlFetcher, legacy_tls_hint
+from .jpage import extract_embedded_list
 from .parser import (api_to_text, extract_field, extract_links, extract_links_from_json_html,
                      extract_text, extract_title_ex, extract_urls_from_json, parse_sitemap)
 from .robots import RobotsChecker
@@ -716,6 +717,63 @@ async def run_crawl(
         except Exception as e:
             emit_log("WARN", f"原始 HTML 保存失败 {url}: {e}")
 
+    def _capture_detail_sample(url: str, body: str) -> None:
+        """试抓预览：留**首个详情页**字节（供 routes 在页面旁标出标题/正文选择器的真实命中数）。
+
+        与 `_save_raw` 的 `first_html` 同纪律：仅 preview、仅内存、不落盘。
+        **不能塞进 `_save_raw`** —— 它也为列表页调用（见其 4 个调用点），那些 body 已经是 `first_html`，
+        混在一起会让"列表页样本"被当成"详情页样本"，标题/正文的命中数就数在错的页面上（恒 0）。
+        故由两个**详情消费**函数各自显式调用（详情页 / 整站递归页）。
+
+        `not in stats` 守卫下不会竞态：`_detail_consume` 同步无 await，`_fetch_window` 的并发在
+        回调之外；即便极端下被覆盖两次，也只是换一个同样合法的样本页。
+        """
+        if preview and stats is not None and "detail_html" not in stats and body:
+            stats["detail_html"] = body[:_RAW_MAX_BYTES]
+            stats["detail_url"] = url
+
+    _jpage_warned: dict[str, bool] = {}  # 每轮只告警/只记一次（"bad" / "hit" 两个槽）
+
+    def _once(kind: str) -> bool:
+        if _jpage_warned.get(kind):
+            return False
+        _jpage_warned[kind] = True
+        return True
+
+    def _list_extract_body(body: str, eff: dict, page_url: str) -> str:
+        """列表页**条目抽取**用的 body：Jpage 内嵌 XML → 派生虚拟列表文档；否则原样返回（fail-open）。
+
+        两个必须守住的边界：
+        - **只喂条目抽取**。翻页（`extract_links(body, css_pagination, …)`）与 `_save_raw` 的原始快照
+          继续用**原始 body** —— Jpage 栏目页常是「列表体在 XML 里、下一页是静态 <a>」，整份替换会让
+          翻页静默 0 命中（只抓第一页且不报错）；归档也必须留真·原始 HTML。
+        - **仅静态模式**。`render` 已在函数上方解析过（试抓的 force_render 由 routes 写进 fetch.render），
+          故这里判 `not render` 即等价于「effective 合并 + force_render 之后仍是静态」。
+
+        日志纪律（识别率能否长期可信的关键）：页面上没有 xml script 是**正常**情形，静默；
+        有 script 却解不出来才是真异常，WARN 一次；识别成功 INFO 一次。
+        预览：派生成功时捕获首个样本到 stats["list_parse_html"]，供 routes 数条目选择器命中
+        （数在原始 first_html 上会显示 0 命中，而引擎其实抽到了 N 条）。
+        """
+        if render or not body:
+            return body
+        if str(eff.get("embedded_list") or "auto").strip().lower() == "off":
+            return body
+        virtual, info = extract_embedded_list(body)
+        if not virtual:
+            if info.get("reason") not in ("no_xml_script", "empty_body", "no_lxml"):
+                # 有 text/xml script 却解不出 → 真异常（模板变了 / XML 损坏），值得一眼看到
+                if _once("bad"):
+                    emit_log("WARN", f"Jpage 内嵌列表解析失败（{info.get('reason')}）：{page_url} —— 本页按原始 HTML 解析")
+            return body
+        if preview and stats is not None and "list_parse_html" not in stats:
+            stats["list_parse_html"] = virtual[:_RAW_MAX_BYTES]
+            stats["list_parse_url"] = page_url
+            stats["list_parse_records"] = int(info.get("records") or 0)
+        if _once("hit"):
+            emit_log("INFO", f"识别 Jpage 内嵌列表模板：{info.get('records')} 条记录（{page_url}）")
+        return virtual
+
     def _allowed(url: str) -> bool:
         return not allowed or host_in_allowed(extract_host(url), allowed)
 
@@ -932,7 +990,8 @@ async def run_crawl(
                     return extract_links_from_json_html(body, data_path=dp, selector=sel, base_url=lp)
                 if bool(dp) or body.lstrip().startswith(("{", "[")):
                     return extract_urls_from_json(body, data_path=dp, url_field=uf, base_url=lp)
-                return extract_links(body, sel, lp)
+                # Jpage 内嵌 XML：条目抽取走派生虚拟列表文档（翻页/归档仍用原始 body，见 _list_extract_body）
+                return extract_links(_list_extract_body(body, eff, lp), sel, lp)
 
             for seed in rules_seeds:
                 if len(collected_r) >= limit or list_attempts_r >= rules_list_limit:
@@ -1138,7 +1197,8 @@ async def run_crawl(
                     elif use_json:
                         urls = extract_urls_from_json(body, data_path=data_path, url_field=url_field, base_url=lp)
                     else:
-                        urls = extract_links(body, selector, lp)
+                        # Jpage 内嵌 XML：条目抽取走派生虚拟列表文档（翻页/归档仍用原始 body）
+                        urls = extract_links(_list_extract_body(body, parse_cfg, lp), selector, lp)
                     if not first_list_parsed:
                         first_list_parsed = True
                         # 首屏无产出信号：JSON 模式认任何形态（显式路径或探测到 JSON 体），HTML 模式沿用旧口径（仅显式 selector）
@@ -1224,7 +1284,8 @@ async def run_crawl(
                     elif use_json:
                         urls = extract_urls_from_json(body, data_path=data_path, url_field=url_field, base_url=lp)
                     else:
-                        urls = extract_links(body, selector, lp)
+                        # Jpage 内嵌 XML：条目抽取走派生虚拟列表文档（翻页/归档仍用原始 body）
+                        urls = extract_links(_list_extract_body(body, parse_cfg, lp), selector, lp)
                     if not first_list_parsed:
                         first_list_parsed = True
                         if not urls and (use_json or selector):
@@ -1368,6 +1429,7 @@ async def run_crawl(
                     _record_fail(url, f"HTTP {status}")
                     return True
                 _save_raw(url, body)
+                _capture_detail_sample(url, body)
                 # 行为键随解析（v0.58，ws_eff = 种子 eff；无 URL 规则时 is parse_cfg → 逐字节同旧）
                 ws_inc_content = ws_eff.get("include_content", True) is not False
                 ws_inc_title = ws_eff.get("include_title", True) is not False
@@ -1468,6 +1530,7 @@ async def run_crawl(
                 _record_fail(u, f"HTTP {status}")
                 return True
             _save_raw(u, body)
+            _capture_detail_sample(u, body)
             # 持续增量基线**改到本函数末尾**才写（2026-09-10）：只有「抓取 + 提取都成功」的 URL
             # 才配入基线。此前抓到（HTTP<400）即入基线，于是正文选择器写坏时 —— 页抓到了、正文 0
             # 命中 → _emit 丢弃该行（产出 0 条）→ 但 URL 已入基线 → **下轮永久跳过，再不自愈**，

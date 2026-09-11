@@ -660,6 +660,11 @@ def _normalize_parse(value) -> dict:
         # html_under_json（异步 CMS 列表源）：data_path 落点是 HTML 字符串（非条目数组）——引擎/合规
         # 按「该 HTML + 条目选择器 selector」二次抽链；与 data_path+url_field 数组模式由 mode 判定互斥。
         "html_under_json": parse.get("html_under_json") is True,
+        # embedded_list（Jpage 政务模板）：列表数据在 <script type="text/xml"> 的内嵌 XML 里，
+        # 静态模式下先派生虚拟列表文档再交给条目选择器。**auto（默认）= 特征匹配自动**；
+        # 只有显式 "off" 才关（自动误判时用户的唯一自救手段）。与 html_under_json 同层，
+        # 故同样随 _resolve_parse_for 获得「入口链接 > 站点 > 源级」优先级。
+        "embedded_list": "off" if parse.get("embedded_list") == "off" else "auto",
         "title_selector": (parse.get("title_selector") or "").strip(),
         "max_pages": _list_pages_value(parse.get("max_pages")),
         # 默认抓取开关：字面 False 才关；缺键/True/其余 → True（存真布尔，引擎读同一口径）

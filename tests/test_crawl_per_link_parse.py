@@ -210,6 +210,12 @@ HTML_BODY = ('<html><body><ul class="a">'
              '<li><a href="/d-html2">甲二</a></li>'
              '</ul></body></html>')
 
+# Jpage 政务模板：列表体只在内嵌 XML 里，原始 HTML 的 .list 是空的（选择器在原页恒 0 命中）
+_JPAGE_BODY = ('<html><body><div class="list"></div><script type="text/xml"><recordset>'
+               '<record><![CDATA[<li class="item"><a href="/d-html1">甲一</a></li>]]></record>'
+               '<record><![CDATA[<li class="item"><a href="/d-html2">甲二</a></li>]]></record>'
+               '</recordset></script></body></html>')
+
 
 def _hubei_mapping():
     return {
@@ -433,6 +439,36 @@ class TestSelectorCheckPerSeed:
         src = _src(seeds=["https://example.com/x"], parse={"selector": "", "data_path": ""})
         ok, detail = self._check(src, {})
         assert ok is True and "跳过" in detail
+
+    # ── Jpage 内嵌 XML 列表：合规侧必须与引擎同口径，否则「引擎抓得到、审批永远过不了」──
+
+    def test_jpage_seed_passes_by_deriving_virtual_list(self):
+        """Jpage 栏目页原 HTML 无列表 DOM → 不套派生必然 0 命中 → rejected。
+
+        这条正是 `legacy_tls` 那个坑的同形：compliance 自建探测若不同步引擎的预处理，
+        功能「看起来做完了」但源永远批不下来。
+        """
+        src = _src(seeds=[HTML_LIST_SEED], parse={"selector": "li.item a", "content_selector": ""})
+        ok, detail = self._check(src, {HTML_LIST_SEED: (200, _JPAGE_BODY)})
+        assert ok is True
+        assert "Jpage" in detail and "2 个元素" in detail
+
+    def test_jpage_seed_fails_when_explicitly_off(self):
+        """显式关闭（用户自救开关）→ 合规也按原始 HTML 判，如实 0 命中、不撒谎放过。"""
+        src = _src(seeds=[HTML_LIST_SEED],
+                   parse={"selector": "li.item a", "content_selector": "", "embedded_list": "off"})
+        ok, detail = self._check(src, {HTML_LIST_SEED: (200, _JPAGE_BODY)})
+        assert ok is False
+        assert "未命中" in detail
+
+    def test_jpage_seed_skipped_for_render_source(self):
+        """渲染源不派生（与引擎同条件）→ 探测侧本就只到 http 级，维持原判据。"""
+        src = _src(seeds=[HTML_LIST_SEED],
+                   parse={"selector": "li.item a", "content_selector": ""},
+                   fetch={"rate_per_min": 0, "timeout": 5, "proxy": "", "retry": 1,
+                          "render": "playwright"})
+        ok, detail = self._check(src, {HTML_LIST_SEED: (200, _JPAGE_BODY)})
+        assert ok is False and "未命中" in detail
 
 
 # ───────────────────────── runtime_parse_display 回传 URL 规则 ─────────────────────────

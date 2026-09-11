@@ -1033,3 +1033,74 @@ class TestDataSourceUrlParseOverride:
         # 省略 override 键 → 已存值不被重写（编辑其它字段安全）
         store.update_url(STORE, ds["id"], u["id"], {"url_desc": "x"})
         assert "parse_override" not in self._row(ds["id"], u["id"])
+
+
+# ───────────────────────── 选择器语法闸门（v0.52，2026-09-11 湖北事故的**真实保存路径**） ─────────────────────────
+#
+# 事故当时用户配的是「入口链接独立解析」的标题选择器（全角 `｜` 让 XPath 并集非法 → 运行时静默 0 命中）。
+# 那条 override 走的是本文件的 PUT/POST `/data-sources/{id}/urls`，**不是** crawl/routes 的建源校验 ——
+# 闸门只加在 routes.py 上完全拦不住本次事故，故两处都得测。
+# 纯函数口径见 tests/test_crawl_selector_lint.py。
+
+BAD_UNION = '//div[@class="content"]//h2 ｜//div[@class="article"]//h2'
+
+
+class TestParseSelectorLintGate:
+    def _ds(self, c):
+        return c.post(URLS, json=_ds_payload()).json()
+
+    def test_add_url_bad_parse_override_400(self, _users):
+        """事故路径①：新增入口链接时带坏 override。"""
+        c = _client("ds_admin")
+        ds = self._ds(c)
+        r = c.post(f"{URLS}/{ds['id']}/urls", json={
+            "url": "https://example.com/list", "parse_override": {"title_selector": BAD_UNION}})
+        assert r.status_code == 400
+        assert "入口链接独立解析" in r.json()["detail"]
+        assert "标题选择器" in r.json()["detail"]
+
+    def test_update_url_bad_parse_override_400(self, _users):
+        """事故路径②：编辑已有入口链接时改成坏 override（用户当时就是改这个字段）。"""
+        c = _client("ds_admin")
+        ds = self._ds(c)
+        u = c.post(f"{URLS}/{ds['id']}/urls", json={"url": "https://example.com/list"}).json()
+        r = c.put(f"{URLS}/{ds['id']}/urls/{u['id']}", json={
+            "parse_override": {"title_selector": BAD_UNION}})
+        assert r.status_code == 400
+        assert "入口链接独立解析" in r.json()["detail"]
+
+    def test_good_override_passes(self, _users):
+        c = _client("ds_admin")
+        ds = self._ds(c)
+        r = c.post(f"{URLS}/{ds['id']}/urls", json={
+            "url": "https://example.com/list",
+            "parse_override": {"title_selector": '//div[contains(@class,"content")]//h2'}})
+        assert r.status_code == 200
+
+    def test_pagination_template_in_override_not_linted(self, _users):
+        """`pagination` 是模板不是选择器 —— 误 lint 会把合法配置判死。"""
+        c = _client("ds_admin")
+        ds = self._ds(c)
+        r = c.post(f"{URLS}/{ds['id']}/urls", json={
+            "url": "https://example.com/list", "parse_override": {"pagination": "page/{n}"}})
+        assert r.status_code == 200
+
+    def test_create_ds_bad_parse_default_400(self, _users):
+        c = _client("ds_admin")
+        r = c.post(URLS, json=_ds_payload(parse_default={"content_selector": BAD_UNION}))
+        assert r.status_code == 400
+        assert "站点解析默认" in r.json()["detail"]
+
+    def test_update_ds_bad_parse_default_400(self, _users):
+        c = _client("ds_admin")
+        ds = self._ds(c)
+        r = c.put(f"{URLS}/{ds['id']}", json={"parse_default": {"selector": "div["}})
+        assert r.status_code == 400
+        assert "站点解析默认" in r.json()["detail"]
+
+    def test_update_ds_unrelated_field_unaffected(self, _users):
+        """不带 parse_* 的常规改名照常通过（闸门不能误伤整条更新路径）。"""
+        c = _client("ds_admin")
+        ds = self._ds(c)
+        r = c.put(f"{URLS}/{ds['id']}", json={"name": "改名后"})
+        assert r.status_code == 200

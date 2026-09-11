@@ -133,6 +133,8 @@ async def _selector_check(source: dict, fetcher, timeout: float, ua: str) -> tup
     data_path/url_field 验能否抽到条目 URL（B5：探测侧不渲染、仅 http 级——JS 渲染源此检查从窄）。
     """
     parse_cfg = source.get("parse") or {}
+    # 渲染方式（与引擎同源）：浏览器渲染源本检查就从窄（探测侧不渲染），Jpage 派生同样不适用
+    render = str((source.get("fetch") or {}).get("render") or "").strip()
     raw_rules = source.get("parse_rules")
     rules = raw_rules if isinstance(raw_rules, list) else []
     url_rules = [r for r in rules if isinstance(r, dict) and r.get("urls")]
@@ -188,10 +190,21 @@ async def _selector_check(source: dict, fetcher, timeout: float, ua: str) -> tup
 
             from .parser import _select  # B5：复用运行时选择器口径（CSS / XPath 同判）
 
-            doc = _html.fromstring(body)
+            # Jpage 内嵌 XML 列表：必须与引擎同口径先派生虚拟列表文档，否则「引擎抓得到、
+            # 审批永远过不了」（Jpage 栏目页原 HTML 里没有列表 DOM → 选择器恒 0 命中 → rejected）。
+            # 条件与引擎 _list_extract_body 严格一致：仅静态、仅非 off。
+            probe_body = body
+            if not render and str(eff.get("embedded_list") or "auto").strip().lower() != "off":
+                from .jpage import extract_embedded_list
+
+                virtual, _jinfo = extract_embedded_list(body)
+                if virtual:
+                    probe_body = virtual
+            doc = _html.fromstring(probe_body)
             hits = _select(doc, selector)  # _select 内部兜底异常返回 []（与运行时同语义）
             if hits:
-                return True, f"选择器命中 {len(hits)} 个元素（{seed}）"
+                jp = "（Jpage 内嵌列表派生文档）" if probe_body is not body else ""
+                return True, f"选择器命中 {len(hits)} 个元素{jp}（{seed}）"
             return False, f"选择器 `{selector}` 未命中任何元素（{seed}）——站点可能改版或配置有误"
         except Exception as e:
             return False, f"选择器探测页抓取失败: {type(e).__name__}"

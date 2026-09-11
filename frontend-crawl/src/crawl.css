@@ -1551,6 +1551,11 @@ td .zero{color:var(--c-warning);font-weight:600}
   color:var(--c-text-muted);background:var(--c-surface);border-bottom:1px dashed var(--c-border)}
 .pd-pane-hint svg{width:13px;height:13px;flex-shrink:0}
 .pd-pane-hint .mono{margin:0 3px;color:var(--c-accent)}
+/* Jpage 政务模板识别提示：紧贴 iframe 上方（iframe 渲染的是**派生**虚拟列表 DOM，不是原始页） */
+.pd-jpage-note{flex:none;padding:7px 10px;font-size:11.5px;line-height:1.6;color:var(--c-text-muted);
+  background:color-mix(in srgb,var(--c-accent) 8%,var(--c-surface));
+  border-bottom:1px solid color-mix(in srgb,var(--c-accent) 35%,transparent)}
+.pd-jpage-note b{color:var(--c-accent);font-weight:600}
 .pd-iframe{flex:1;min-height:0;width:100%;border:0;background:#fff}
 .pd-html{height:100%;min-height:0;display:flex;flex-direction:column;border:1px solid var(--c-border);
   border-radius:10px;overflow:hidden}
@@ -1568,6 +1573,11 @@ td .zero{color:var(--c-warning);font-weight:600}
   background:color-mix(in srgb,var(--c-success) 14%,transparent);
   border:1px solid color-mix(in srgb,var(--c-success) 45%,transparent)}
 .pd-hitbadge.zero{color:var(--c-text-muted);background:transparent;border:1px solid var(--c-border)}
+/* 第四态「无法核对」（v0.52）：选择器语法错 / 本次没抓到样本页 / 该字段开关关着 —— 压根没数成。
+   必须与 .zero（数成了、就是 0）在视觉上分开：「写错了」和「页面里没有」的下一步动作完全相反。 */
+.pd-hitbadge.err{color:var(--c-required);
+  background:color-mix(in srgb,var(--c-required) 13%,transparent);
+  border:1px solid color-mix(in srgb,var(--c-required) 45%,transparent)}
 /* 回填编辑页（规则行尾）：预览草稿值 ≠ 打开时表单值 → 行尾出「回填」，点击写回父表单 parse */
 .pd-rf-r{flex:none;margin-left:auto;display:inline-flex;align-items:center;gap:5px;min-width:0}
 .pd-fillbtn{flex:none;font-size:11px;line-height:1;padding:3px 8px;border-radius:999px;white-space:nowrap;
@@ -2116,7 +2126,16 @@ td .zero{color:var(--c-warning);font-weight:600}
    红字**不进 .pf-row 网格**（第 1 列 minmax(88px,120px)，长文案会挤成竖条），
    改作行的兄弟节点整宽铺开，行高临时长一档，问题消失即回收。 */
 .pf-rowerr{font-size:11px;line-height:1.5;color:var(--c-required);margin:-3px 0 8px;padding-left:2px}
-.pf-row .form-input.is-bad{border-color:var(--c-required)}
+/* `.is-bad` = 该输入框的值有问题（就地红框）。**故意不限缩在 .pf-row**：同一个类还用在
+   .form-group（条目选择器）与 .ce-row（标题/正文选择器）里，限定在 .pf-row 会让那几处只出红字、不出红框。 */
+.form-input.is-bad{border-color:var(--c-required)}
+/* 选择器**语法**体检行内提示（v0.52）：错误=红（同 .pf-rowerr 色），警告=琥珀。
+   警告级 = 语法能过但含引号外全角（`｜` 会被 CSS 当普通标识符 → 恒 0 命中），不拦保存、只提醒。
+   与 .pf-rowerr 分开而不是复用：后者恒红，没有警告档；两处色值不同不该靠覆盖。 */
+.sel-hint{font-size:11px;line-height:1.5;color:var(--c-required);margin:-3px 0 8px;padding-left:2px}
+.sel-hint.warn{color:var(--c-warning-strong)}
+/* .ce-row 是 4 列 grid（34px/字段名/选择器/留空时）→ 跨列占满整行，否则会被塞进第 5 格挤成竖条 */
+.ce-row .sel-hint{grid-column:1/-1;margin:-4px 0 2px}
 /* v0.51 源表单「内容提取配置」卡（默认字段 + 自定义字段同卡）。.pf-* 是写死的自定义表网格（字段名/类型/
    规则/删除），默认字段少了「类型」多了「留空时」→ 另起一组 .ce-* 网格；.pf-add/.pf-del/.pf-block 全复用。
    默认字段每行 = 启用勾选(34px) + 字段名 + 选择器 + 留空回退说明，四列与 .pf-* 有意对齐成一张卡的观感。 */
@@ -2143,6 +2162,10 @@ td .zero{color:var(--c-warning);font-weight:600}
 .ce-reset{margin:0 0 6px;padding:3px 9px;font-size:11px;font-family:inherit;cursor:pointer;
   color:var(--c-text-secondary);background:var(--c-surface);border:1px solid var(--c-border);border-radius:6px}
 .ce-reset:hover{color:var(--c-accent);border-color:var(--c-accent);background:var(--c-accent-soft)}
+/* Jpage 内嵌列表开关（源表单 / 台账解析卡同一形态）：紧跟在 include_* 声明之后，窄控件不占满行 */
+.ce-jpage{display:flex;align-items:center;gap:8px;margin:0 0 6px}
+.ce-jpage .form-label{margin:0;white-space:nowrap}
+.ce-jpage .form-select{max-width:230px;font-size:12px}
 /* checkbox + 名称（.pf-flag-box/.pf-flag-name）：v0.51 起只剩「该路径是 HTML 片段」一处用；
    原「默认抓取字段」两行开关（.pf-flag/.pf-flag-note）随合并进 .ce-* 卡而删除。 */
 .pf-flag-box{display:inline-flex;align-items:center;gap:7px;cursor:pointer;flex:none;margin:0;padding-top:1px}
