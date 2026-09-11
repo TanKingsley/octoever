@@ -268,3 +268,30 @@ class TestTitleSource:
         """extract_title 与 extract_title_ex 同源（防两份实现漂移）。"""
         for sel in ("", "//h1", "//span[@nope]"):
             assert extract_title(_ABS_HTML, selector=sel) == extract_title_ex(_ABS_HTML, selector=sel)[0]
+
+
+class TestExtractTextNeverRaises:
+    """正文出口**绝不抛**（空体 / 解析异常都按空文本）。
+
+    病根（2026-09-11 用户报 `ParserError: Document is empty`）：`extract_text` 是 parser 里
+    唯一没做空体守卫的函数，而它被引擎**直接**调用（详情页 / 整站两处），且这两处的 `consume()`
+    调用**不在 `_fetch_window` 的 try 内** —— 详情页 HTTP 200 但正文为空（JS 空壳 / CDN 回空体）时
+    `lxml.html.fromstring("")` 抛的错会顺着消费链冒出去，把整轮 run 打成 error。
+    同族的 extract_links / extract_field / extract_title_ex / api_to_text 都早有守卫，只有它漏了。
+    """
+
+    def test_empty_body_returns_empty_string(self):
+        assert extract_text("") == ""
+        assert extract_text("", content_selector=".detail") == ""
+
+    def test_whitespace_body_returns_empty_string(self):
+        assert extract_text("   \n\t ") == ""
+
+    def test_selector_on_empty_body_returns_empty_string(self):
+        """内容选择器非空也一样：选择器有值不是跳过守卫的理由。"""
+        assert extract_text("", content_selector="//article") == ""
+
+    def test_normal_body_still_works(self):
+        """守的是空体，不是把功能关掉 —— 正常页照常出正文。"""
+        assert extract_text(DETAIL_HTML).strip() == "标题 \n\n正文一。"
+        assert extract_text(DETAIL_HTML, content_selector="article.main") == "标题 \n\n正文一。"

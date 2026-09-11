@@ -110,6 +110,16 @@ def _conn_fail_reason(e: Exception) -> str:
     return f"连接失败（TLS）：{hint}" if hint else raw
 
 
+def _parse_fail_reason(e: Exception) -> str:
+    """消费/解析阶段异常的 `failed_urls[].reason`（与 `_conn_fail_reason` 同族，但归**提取槽**）。
+
+    给用户看的失败样本，`类型 + 摘要` 足够定位原因；完整异常照常进 WARN 日志，排查不丢信息。
+    归提取槽（`extract=True`）是因为「页面抓到了、解析炸了」与「HTTP 4xx/抓取连接失败」排查方向
+    完全不同，混进一个槽会把 HTTP 失败样本挤掉（见 `_record_fail` 的分槽说明）。
+    """
+    return f"页面解析失败: {type(e).__name__}: {str(e)[:80]}"
+
+
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -950,8 +960,22 @@ async def run_crawl(
                         emit_log("WARN", f"{tag}抓取失败 {url}: {type(e).__name__}: {str(e)[:160]}")
                         _record_fail(url, _conn_fail_reason(e))
                         continue
-                    if not consume(url, meta, status, body):
-                        return
+                    # 消费侧（解析/提取/落库）与抓取同属一条页生命周期：消费抛错**只该让这一页失败**。
+                    # 关键：`consume` 不在上面那个 try 内（那里只包 `await task` = 抓取本身），漏掉
+                    # 这一层，任何消费异常都会顺着消费链冒出去终止整轮 —— run 落 status=error，
+                    # 错误摘要就是原始异常串（2026-09-11 `extract_text` 空体 ParserError 即此）。
+                    # 取消/反爬是控制流不是错误，照旧穿透；CancelledError 属 BaseException 不受影响。
+                    try:
+                        if not consume(url, meta, status, body):
+                            return
+                    except CrawlCancelled:
+                        raise
+                    except AntiCrawlBlocked:
+                        raise
+                    except Exception as e:
+                        emit_log("WARN", f"{tag}解析失败 {url}: {type(e).__name__}: {str(e)[:160]}")
+                        _record_fail(url, _parse_fail_reason(e), extract=True)
+                        continue
             finally:
                 # 收尾：取消未完成 + 取回全部在飞任务的异常（含已完成未消费的，
                 # 防 "Task exception was never retrieved"——并发下多任务同时抛反爬/取消属预期）
@@ -1177,6 +1201,31 @@ async def run_crawl(
             fetched_pages = 0  # 整轮列表页预算计数（含种子页，成功发起抓取才 +1）
             first_list_parsed = False  # 只计首个成功抓取页：首屏选择器全不中=改版强信号（分页末尾空页是正常终止）
 
+            def _list_extract(body: str, lp: str) -> tuple[list[str], bool]:
+                """列表页条目抽取的**三形态分派** → `(urls, use_json)`。
+
+                **串行（{n}）与并发（CSS 跟随/多种子）共用同一份**：这段分派此前在两处逐字重复，
+                加 Jpage 时得改两遍 —— 漏一处就是「串行能抓、并发抓不到」（与 legacy_tls /
+                compliance 那类漏同步同族的静默失败）。三形态：JSON 壳裹 HTML（data_path 落点是
+                HTML 串）/ JSON 接口 / HTML（含 Jpage 派生虚拟列表文档）。
+                `use_json` 回传给调用方，复用「首屏无产出」信号判据。
+
+                **有规则**分支的同一分派在同文件的 `_links_from(lp, body, eff)` —— 两处形态必须
+                一致（差别只在 eff 取自站点规则还是源级）。改这里记得连带看一眼那边。
+                """
+                use_json = bool(data_path) or body.lstrip().startswith(("{", "["))
+                if html_under_json and data_path:
+                    # JSON 壳裹 HTML（异步 CMS 列表）：data_path 落点是 HTML 字符串 → 条目选择器二次抽链
+                    urls = extract_links_from_json_html(body, data_path=data_path,
+                                                        selector=selector, base_url=lp)
+                elif use_json:
+                    urls = extract_urls_from_json(body, data_path=data_path,
+                                                  url_field=url_field, base_url=lp)
+                else:
+                    # Jpage 内嵌 XML：条目抽取走派生虚拟列表文档（翻页/归档仍用原始 body）
+                    urls = extract_links(_list_extract_body(body, parse_cfg, lp), selector, lp)
+                return urls, use_json
+
             if is_url_pagination:
                 # {n} URL 编号翻页：**保留串行**（v0.49 用户拍板）——第 k 页是否该抓依赖前页的自然末信号
                 # （非种子 404/410、added==0），并发越过末尾会空打整窗口 404，正撞 v0.48「404 到底不多打」
@@ -1208,28 +1257,23 @@ async def run_crawl(
                     if status in (404, 410) and lp not in seed_set:
                         # 非种子页 404/410 = 越过列表末尾 → 自然到底、不计失败。编号翻页此后页号必然
                         # 同样 404 → 整链终止；CSS 跟随 → 仅本链到尾，其它 seed/链照常消费。
-                        emit_log("INFO", f"列表页 {lp}: HTTP {status} —— 到达列表末尾，终止翻页")
+                        emit_log("INFO", f"列表页 {lp}: {http_status_label(status)} —— 到达列表末尾，终止翻页")
                         if is_url_pagination:
                             break
                         continue
                     if status >= 400:
-                        emit_log("WARN", f"列表页抓取失败 {lp}: HTTP {status}")
-                        _record_fail(lp, f"HTTP {status}")
+                        emit_log("WARN", f"列表页抓取失败 {lp}: {http_status_label(status)}")
+                        _record_fail(lp, http_status_label(status))
                         continue
-                    _save_raw(lp, body)
-                    # 列表源两种形态：HTML（extract_links 按 XPath/CSS 抽 <a href>）或 JSON 接口
-                    # （extract_urls_from_json 按 data_path/url_field 抽条目 URL）。探测失败（配置 JSON
-                    # 但返回 HTML / 反之）自然落空，交由下方 parse_fail 信号提示。
-                    stripped_body = body.lstrip()
-                    use_json = bool(data_path) or stripped_body.startswith(("{", "["))
-                    if html_under_json and data_path:
-                        # JSON 壳裹 HTML（异步 CMS 列表）：data_path 落点是 HTML 字符串 → 条目选择器二次抽链
-                        urls = extract_links_from_json_html(body, data_path=data_path, selector=selector, base_url=lp)
-                    elif use_json:
-                        urls = extract_urls_from_json(body, data_path=data_path, url_field=url_field, base_url=lp)
-                    else:
-                        # Jpage 内嵌 XML：条目抽取走派生虚拟列表文档（翻页/归档仍用原始 body）
-                        urls = extract_links(_list_extract_body(body, parse_cfg, lp), selector, lp)
+                    # 解析/提取异常只让**本页**失败（`continue` 跳过），绝不放它冒出去把整轮 run
+                    # 打成 error —— 与 `_fetch_window` 的消费兜底同口径，此处更早、消息更具体。
+                    try:
+                        _save_raw(lp, body)
+                        urls, use_json = _list_extract(body, lp)
+                    except Exception as e:
+                        emit_log("WARN", f"列表页解析失败 {lp}: {type(e).__name__}: {str(e)[:160]}")
+                        _record_fail(lp, _parse_fail_reason(e), extract=True)
+                        continue
                     if not first_list_parsed:
                         first_list_parsed = True
                         # 首屏无产出信号：JSON 模式认任何形态（显式路径或探测到 JSON 体），HTML 模式沿用旧口径（仅显式 selector）
@@ -1300,23 +1344,21 @@ async def run_crawl(
                         return False  # 配额哨兵（防御：预算门已挡超抓，仅并发边界可能触发）
                     if status in (404, 410) and lp not in seed_set:
                         # 非种子页 404/410 = 越过列表末尾 → 自然到底、不计失败、不断其它链。
-                        emit_log("INFO", f"列表页 {lp}: HTTP {status} —— 到达列表末尾，终止翻页")
+                        emit_log("INFO", f"列表页 {lp}: {http_status_label(status)} —— 到达列表末尾，终止翻页")
                         return True
                     if status >= 400:
-                        emit_log("WARN", f"列表页抓取失败 {lp}: HTTP {status}")
-                        _record_fail(lp, f"HTTP {status}")
+                        emit_log("WARN", f"列表页抓取失败 {lp}: {http_status_label(status)}")
+                        _record_fail(lp, http_status_label(status))
                         return True
-                    _save_raw(lp, body)
-                    stripped_body = body.lstrip()
-                    use_json = bool(data_path) or stripped_body.startswith(("{", "["))
-                    if html_under_json and data_path:
-                        # JSON 壳裹 HTML（异步 CMS 列表）：data_path 落点是 HTML 字符串 → 条目选择器二次抽链
-                        urls = extract_links_from_json_html(body, data_path=data_path, selector=selector, base_url=lp)
-                    elif use_json:
-                        urls = extract_urls_from_json(body, data_path=data_path, url_field=url_field, base_url=lp)
-                    else:
-                        # Jpage 内嵌 XML：条目抽取走派生虚拟列表文档（翻页/归档仍用原始 body）
-                        urls = extract_links(_list_extract_body(body, parse_cfg, lp), selector, lp)
+                    # 同串行路径：解析/提取异常只让本页失败并 `return True`（继续消费其余在飞页），
+                    # 不放它冒出去把整轮 run 打成 error。
+                    try:
+                        _save_raw(lp, body)
+                        urls, use_json = _list_extract(body, lp)
+                    except Exception as e:
+                        emit_log("WARN", f"列表页解析失败 {lp}: {type(e).__name__}: {str(e)[:160]}")
+                        _record_fail(lp, _parse_fail_reason(e), extract=True)
+                        return True
                     if not first_list_parsed:
                         first_list_parsed = True
                         if not urls and (use_json or selector):

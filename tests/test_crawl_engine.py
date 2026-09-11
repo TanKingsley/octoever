@@ -1266,6 +1266,96 @@ class TestCancelAndFailures:
         assert len(arr) == 20
 
 
+class TestConsumeExceptionIsPageScoped:
+    """消费侧（解析/提取）异常**只让这一页失败**，不再把整轮 run 打成 error。
+
+    病根：`_fetch_window` 的 try 只包 `await task`（抓取本身），紧随其后的 `consume(...)` 不在其中
+    —— 于是解析层任何异常都顺着消费链冒出去终止整轮（2026-09-11 `extract_text` 空体 ParserError
+    即此）。修法：消费调用单独包一层，异常 → 记一条 extract 失败样本 + 跳过本页。串行 `{n}` 列表
+    路径与 `_lp_consume` 的条目抽取同样是「一页的事」，一并按此口径兜底。
+
+    这几条测的就是「不再终止整轮」——异常在任何一层被放过，run 都会直接抛出去、用例红。
+    """
+
+    @staticmethod
+    def _boom_on(marker: str, real):
+        """桩掉一个解析函数：body 含 marker 就抛，否则走原实现（其余页行为不变）。"""
+        def _fn(body, *a, **kw):
+            if marker in (body or ""):
+                raise RuntimeError("模拟解析器内部错误")
+            return real(body, *a, **kw)
+        return _fn
+
+    def test_detail_parse_exception_fails_only_that_page(self, tmp_path, monkeypatch):
+        import octoever.crawl.engine as _eng
+        monkeypatch.setattr(_eng, "extract_text",
+                            self._boom_on("BOOM", extract_text))
+        seeds = [f"https://example.com/p{i}" for i in range(3)]
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            **{u: (200, f'<html><body><div class="detail">正文{i}</div></body></html>')
+               for i, u in enumerate(seeds)},
+            # 第 2 页正文里埋爆点 —— 只有它该失败
+            seeds[1]: (200, '<html><body><div class="detail">BOOM</div></body></html>'),
+        })
+        src = _approved_source(seeds=seeds, respect_robots=False,
+                               parse={"selector": "", "content_selector": ".detail", "pagination": ""})
+        stats: dict = {}
+        items = asyncio.run(run_crawl(src, fetcher=f, raw_root=tmp_path, tenant_id="default",
+                                      rate_per_min=0, stats=stats))
+        # 关键：整轮跑完（没往外抛），其余两页照常产出
+        assert {i["_url"] for i in items} == {seeds[0], seeds[2]}
+        ex = {x["url"]: x for x in stats["failed_urls"] if x.get("extract")}
+        assert set(ex) == {seeds[1]}
+        assert ex[seeds[1]]["reason"].startswith("页面解析失败: RuntimeError")
+
+    def test_list_page_parse_exception_fails_only_that_page(self, tmp_path, monkeypatch):
+        """列表页条目抽取抛错 → 记失败样本 + 本页跳过，详情阶段照常跑其它页。"""
+        import octoever.crawl.engine as _eng
+        monkeypatch.setattr(_eng, "extract_links",
+                            self._boom_on("BOOM-LIST", extract_links))
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/ok": (200, '<html><body><ul>'
+                                            '<li class="item"><a href="/d1">甲</a></li></ul></body></html>'),
+            "https://example.com/boom": (200, '<html><body><ul>BOOM-LIST</ul></body></html>'),
+            "https://example.com/d1": (200, '<html><body><div class="detail">详情甲</div></body></html>'),
+        })
+        src = _approved_source(type="list_page",
+                               seeds=["https://example.com/ok", "https://example.com/boom"],
+                               respect_robots=False,
+                               parse={"selector": "li.item a", "content_selector": ".detail",
+                                      "pagination": ""})
+        stats: dict = {}
+        items = asyncio.run(run_crawl(src, fetcher=f, raw_root=tmp_path, tenant_id="default",
+                                      rate_per_min=0, stats=stats))
+        assert {i["_url"] for i in items} == {"https://example.com/d1"}
+        ex = {x["url"]: x for x in stats["failed_urls"] if x.get("extract")}
+        assert set(ex) == {"https://example.com/boom"}
+        assert ex["https://example.com/boom"]["reason"].startswith("页面解析失败: RuntimeError")
+
+    def test_cancel_still_propagates_through_consume_guard(self, monkeypatch):
+        """兜底不得吞掉控制流：`CrawlCancelled` 仍穿透（否则「暂停」永远不生效）。"""
+        from octoever.crawl.engine import CrawlCancelled
+        monkeypatch.setattr("octoever.config.settings.crawl_concurrency", 1)
+        urls = [f"https://example.com/p{i}" for i in range(3)]
+        evt = asyncio.Event()
+
+        class _SelfCancelFetcher(StubFetcher):
+            def __init__(self):
+                super().__init__({u: (200, f"<html><body><p>正文{i}</p></body></html>")
+                                  for i, u in enumerate(urls)})
+            async def fetch(self, url):
+                if url == urls[1]:
+                    evt.set()
+                return await super().fetch(url)
+
+        src = _approved_source(seeds=urls, respect_robots=False)
+        with pytest.raises(CrawlCancelled):
+            asyncio.run(run_crawl(src, fetcher=_SelfCancelFetcher(), tenant_id="default",
+                                  rate_per_min=0, cancel_event=evt))
+
+
 # ───────────────────────── 自定义字段 + 标题可选源/回退 ─────────────────────────
 
 NO_TITLE_HTML = ('<html><head></head><body>'

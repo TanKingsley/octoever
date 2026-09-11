@@ -243,13 +243,26 @@ def extract_text(body: str, *, content_selector: str = "", base_url: str = "") -
     """HTML → 可读文本。content_selector 非空时只取该元素子树；否则整页去标签。
 
     选择器支持 CSS 或 XPath（`//` 开头自动识别）。
+
+    **空 body / 解析异常一律返回 `""`，绝不抛** —— 本函数是引擎直接调用的正文出口
+    （详情页 engine.py:1586 / 整站 engine.py:1468），而这两处的 `consume()` 调用
+    **不在 `_fetch_window` 的 try 内**：一旦抛错会顺着消费链冒出去，把整轮 run 打成 error。
+    实测形态：详情页 HTTP 200 但正文为空（JS 空壳 / CDN 回空体）时，
+    `lxml.html.fromstring("")` 抛 `ParserError: Document is empty`。
+    守卫口径与同族的 extract_links / extract_field / extract_title_ex / api_to_text 保持一致。
     """
+    if not (body or "").strip():
+        return ""  # 空体直接按空文本：fromstring("") 会抛 ParserError（见上）
     try:
         from lxml import html as _html
     except ImportError:  # 无 lxml 时退化为正则去标签（不抛错；环境级故障 WARN 一次）
         _warn_lxml_missing()
         return _strip_tags_fallback(body, content_selector)
-    doc = _html.fromstring(body)
+    try:
+        doc = _html.fromstring(body)
+    except Exception as e:
+        logger.warning("正文 HTML 解析失败（正文按空）: %s: %s", type(e).__name__, str(e)[:120])
+        return ""
     node = doc
     if content_selector:
         hits = _select(doc, content_selector)
