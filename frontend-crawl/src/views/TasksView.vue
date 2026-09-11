@@ -893,10 +893,11 @@ onMounted(async () => {
 onUnmounted(stopPoll)
 
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
-/* 任务表紧凑时间：MM-DD HH:MM（去年份与秒，列宽省 ~40%；完整时间放 title） */
+/* 任务表紧凑时间：MM-DD HH:MM:SS（只去年份，列宽仍省 ~25%；完整时间放 title）。
+   秒是排查必需：同一分钟内连发两轮、或"开始与结束同分钟"时，少了秒就分不出先后与耗时。 */
 function fmtC(s) {
   const full = fmt(s)
-  return full !== '—' && full.length >= 16 ? full.slice(5, 16) : full
+  return full !== '—' && full.length >= 19 ? full.slice(5, 19) : full
 }
 /* 待重试徽标只显示 HH:MM（如 15:20），日期在 title 里 */
 function retryAtTime(s) {

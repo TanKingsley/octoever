@@ -553,10 +553,11 @@ const loginInfo = computed(() => {
 function yesNo(v) { return v ? '是' : '否' }
 function arr(a) { return (a || []).length ? (a || []).join('，') : '—' }
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
-/* 任务表紧凑时间：MM-DD HH:MM（去年份与秒，列宽省 ~40%；完整时间放 title） */
+/* 任务表紧凑时间：MM-DD HH:MM:SS（只去年份，列宽仍省 ~25%；完整时间放 title）。
+   与 TasksView.fmtC 同口径——两张运行记录表别分叉（秒用于分辨同分钟内连发的两轮）。 */
 function fmtC(s) {
   const full = fmt(s)
-  return full !== '—' && full.length >= 16 ? full.slice(5, 16) : full
+  return full !== '—' && full.length >= 19 ? full.slice(5, 19) : full
 }
 const pill = computed(() => statusPill(src.value.status))
 
