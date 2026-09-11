@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import urllib.parse
 
+from .fetcher import http_status_label
 from .robots import origin_of, parse_robots, robots_allows
 from .security import extract_host, find_blacklisted, host_in_allowed
 from .ua import DEFAULT_UA  # 默认 UA 唯一事实源（真实浏览器 UA）
@@ -118,7 +119,7 @@ async def _reachability_check(source: dict, fetcher, timeout: float, ua: str) ->
         try:
             status, _ = await fetcher(seed, timeout=timeout, user_agent=ua)
             if not (200 <= status < 400):
-                fails.append(f"{seed} → HTTP {status}")
+                fails.append(f"{seed} → {http_status_label(status)}")
         except Exception as e:
             fails.append(f"{seed} → {type(e).__name__}")
     if fails:
@@ -165,7 +166,7 @@ async def _selector_check(source: dict, fetcher, timeout: float, ua: str) -> tup
         try:
             status, body = await fetcher(seed, timeout=timeout, user_agent=ua)
             if status >= 400:
-                return False, f"选择器探测页返回 HTTP {status}: {seed}"
+                return False, f"选择器探测页返回 {http_status_label(status)}: {seed}"
             if not body:
                 return False, f"选择器探测页为空: {seed}"
             use_json = bool(data_path) or body.lstrip().startswith(("{", "["))

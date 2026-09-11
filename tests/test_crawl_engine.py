@@ -1199,8 +1199,9 @@ class TestCancelAndFailures:
         fails = {x["url"]: x["reason"] for x in stats["failed_urls"]}
         assert "https://example.com/bad" in fails
         assert "ConnectionError" in fails["https://example.com/bad"]
-        assert fails["https://example.com/http404"] == "HTTP 404"
-        assert fails["https://example.com/http500"] == "HTTP 500"
+        # 状态码翻成人话（fetcher._STATUS_TABLE）：失败样本不再只印三位数字
+        assert fails["https://example.com/http404"] == "HTTP 404 · 页面不存在"
+        assert fails["https://example.com/http500"] == "HTTP 500 · 源站内部错误"
         assert "https://example.com/good" not in fails
         # 上限 ≤20 条
         assert len(stats["failed_urls"]) <= 20

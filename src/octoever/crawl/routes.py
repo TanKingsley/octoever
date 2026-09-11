@@ -30,7 +30,7 @@ from .data_source_store import get_data_source_store
 from .detect import analyze as detect_analyze
 from .detect import recommend_template as detect_recommend
 from .engine import _INCREMENTAL_TYPES, run_crawl
-from .fetcher import CrawlFetcher, legacy_tls_hint
+from .fetcher import CrawlFetcher, http_status_hint, legacy_tls_hint
 from .parser import count_matches
 from .quota import QuotaExceeded, daily_pages, used_today
 from .redact import redact_source_for_api
@@ -1347,7 +1347,9 @@ async def detect_crawl(req: dict, request: Request):
             return {"ok": False, "message": hint, "legacy_tls": True}
         return {"ok": False, "message": f"抓取失败：{str(e)[:200]}"}
     if status >= 400:
-        return {"ok": False, "status": status, "message": f"目标页返回 HTTP {status}"}
+        # 单发出口：一次只回一条，放完整人话（含排查建议）；表里没有的码回落裸码
+        return {"ok": False, "status": status,
+                "message": f"目标页返回 {http_status_hint(status) or f'HTTP {status}'}"}
     info = detect_analyze(url, status, body)
     template_id = detect_recommend(info["domain"], info["type"], info["title"])
     tpl = get_template(template_id) if template_id else None

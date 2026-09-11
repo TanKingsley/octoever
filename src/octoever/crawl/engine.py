@@ -34,7 +34,7 @@ from ..config import settings
 from . import metrics
 from .anticrawl import AntiCrawlBlocked
 from .rate_default import rate_default  # 限速默认值唯一事实源（0=不限速，勿 or 吞 0）
-from .fetcher import CrawlFetcher, legacy_tls_hint
+from .fetcher import CrawlFetcher, http_status_label, legacy_tls_hint
 from .jpage import extract_embedded_list
 from .parser import (api_to_text, extract_field, extract_links, extract_links_from_json_html,
                      extract_text, extract_title_ex, extract_urls_from_json, parse_sitemap)
@@ -691,14 +691,15 @@ async def run_crawl(
             consecutive_blocks += 1
             if stats is not None:
                 stats["anticrawl_blocks"] = consecutive_blocks
-            emit_log("WARN", f"疑似反爬拦截 {url}: HTTP {status}（连续 {consecutive_blocks} 次）")
+            emit_log("WARN", f"疑似反爬拦截 {url}: {http_status_label(status)}（连续 {consecutive_blocks} 次）")
             await asyncio.sleep(ac_backoff)
             if consecutive_blocks >= ac_threshold:
                 emit_log("WARN", f"连续 {ac_threshold} 次 403/429，判定反爬拦截，终止本轮抓取")
                 raise AntiCrawlBlocked(f"连续 {ac_threshold} 次 403/429（{url}）")
         if preview:
             # 预览过程日志：每页一次 GET 结果（状态码 + 体积，渲染后另有标注）——动态页壳 vs 真实内容最直观的判据
-            emit_log("INFO", f"GET {url} → HTTP {status} · {len(body):,} 字节" + ("（浏览器渲染后）" if render else ""))
+            emit_log("INFO", f"GET {url} → {http_status_label(status)} · {len(body):,} 字节"
+                             + ("（浏览器渲染后）" if render else ""))
         return status, body
 
     def _save_raw(url: str, body: str) -> None:
@@ -1041,11 +1042,11 @@ async def run_crawl(
                     if status in (404, 410) and page not in rules_seed_set:
                         # 非种子页 404/410 = 越过列表末尾 → 自然到底、不计失败。编号链后续页号必然
                         # 同样 404 → 本链终止；CSS 跟随 → 仅本链到尾，其它种子/链照常消费。
-                        emit_log("INFO", f"列表页 {page}: HTTP {status} —— 到达列表末尾，终止翻页")
+                        emit_log("INFO", f"列表页 {page}: {http_status_label(status)} —— 到达列表末尾，终止翻页")
                         break
                     if status >= 400:
-                        emit_log("WARN", f"列表页抓取失败 {page}: HTTP {status}")
-                        _record_fail(page, f"HTTP {status}")
+                        emit_log("WARN", f"列表页抓取失败 {page}: {http_status_label(status)}")
+                        _record_fail(page, http_status_label(status))
                         break
                     _save_raw(page, body)
                     urls = _links_from(page, body, eff)
@@ -1333,8 +1334,8 @@ async def run_crawl(
                     _record_fail(s, _conn_fail_reason(e))
                     continue
                 if status >= 400:
-                    emit_log("WARN", f"sitemap 抓取失败 {s}: HTTP {status}")
-                    _record_fail(s, f"HTTP {status}")
+                    emit_log("WARN", f"sitemap 抓取失败 {s}: {http_status_label(status)}")
+                    _record_fail(s, http_status_label(status))
                     continue
                 _save_raw(s, body)
                 # parse_sitemap 是惰性生成器：`if urls:` 恒真，须 peek 判「首个有 URL 的 seed」胜出。
@@ -1425,8 +1426,8 @@ async def run_crawl(
                     return False  # 配额哨兵（防御：预算门已挡超抓，仅并发边界可能触发）
                 pages += 1  # 任何响应（含 4xx/5xx）都计一页；网络异常不进（driver 层已记失败）
                 if status >= 400:
-                    emit_log("WARN", f"整站抓取失败 {url}: HTTP {status}")
-                    _record_fail(url, f"HTTP {status}")
+                    emit_log("WARN", f"整站抓取失败 {url}: {http_status_label(status)}")
+                    _record_fail(url, http_status_label(status))
                     return True
                 _save_raw(url, body)
                 _capture_detail_sample(url, body)
@@ -1526,8 +1527,8 @@ async def run_crawl(
             if processed >= limit:
                 return False  # 在飞余量不超发
             if status >= 400:
-                emit_log("WARN", f"详情页 {u}: HTTP {status}")
-                _record_fail(u, f"HTTP {status}")
+                emit_log("WARN", f"详情页 {u}: {http_status_label(status)}")
+                _record_fail(u, http_status_label(status))
                 return True
             _save_raw(u, body)
             _capture_detail_sample(u, body)

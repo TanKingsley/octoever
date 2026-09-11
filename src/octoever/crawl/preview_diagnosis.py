@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 
-from .fetcher import legacy_tls_hint  # 特征串 + 人话文案的唯一事实源（纯函数，无 IO）
+from .fetcher import http_status_hint, legacy_tls_hint  # 特征串 + 人话文案的唯一事实源（纯函数，无 IO）
 
 # 站点/访问类拦截锚（子串 → 用户可读原因）。同消息内多个命中取最早出现者。
 _BLOCK_PAIRS = (
@@ -95,7 +95,11 @@ def diagnose_zero_hits(*, stats: dict | None = None, logs: list[str] | None = No
     # 4. 有抓取但无任何成功解析路径，且出现明确 HTTP 4xx/5xx / 连接失败
     m = _HTTP_FAIL_RE.search(joined)
     if m:
-        return _out("blocked", f"目标页请求失败（HTTP {m.group(1)}），未能拿到可解析内容。请核对种子 URL")
+        # 单发出口：这里一次只出一条诊断，放**完整人话**（含排查建议）—— 520~526 这类 CDN 回源码
+        # 用户完全无从理解，光印 `HTTP 521` 等于没说（见 fetcher.http_status_hint）。
+        # 表里没有的码回落裸码，行为与改动前一致。
+        detail = http_status_hint(m.group(1)) or f"HTTP {m.group(1)}"
+        return _out("blocked", f"目标页请求失败（{detail}），未能拿到可解析内容。请核对种子 URL")
     if any(mk in joined for mk in _FAIL_MARKERS):
         return _out("blocked", "目标页请求失败（连接错误），未能拿到可解析内容。请核对种子 URL")
 
