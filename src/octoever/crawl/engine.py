@@ -604,6 +604,16 @@ async def run_crawl(
     cookies = fetch_cfg.get("cookies") if isinstance(fetch_cfg.get("cookies"), dict) else None
     login = fetch_cfg.get("login") if isinstance(fetch_cfg.get("login"), dict) else None
     render = (fetch_cfg.get("render") or "").strip()
+    # 渲染范围（v0.60）：all（默认）= 列表页与详情页都渲染，行为与历史逐字节一致；
+    # list_only = 只有列表/栏目页走浏览器，详情页回落静态 httpx。
+    # 政务站常态是「列表由 JS 发 POST 取数渲染、详情页是静态文章页」——详情页跟着渲染纯属浪费，
+    # 且 render 开着时整轮被强制串行（见下方 window_n），而详情页量级是列表页的百倍。
+    # 缺省/非法值一律落 "all"：存量源零变化。
+    render_scope = str(fetch_cfg.get("render_scope") or "all").strip().lower()
+    detail_render = bool(render) and render_scope != "list_only"
+    # 详情阶段的**逐次渲染覆盖**：只有"确实要关"才非 None。其余（含 all/缺键）一律 None = 不传 kwarg
+    # → 默认路径与历史逐字节一致，注入的 `fetch(url)` 单参桩也不会被打挂。
+    detail_render_override = False if (render and not detail_render) else None
     render_wait = _render_wait_of(fetch_cfg)  # JS 渲染截帧前等数据落地上限（秒，显式 0=关闭）
     headers = fetch_cfg.get("headers") if isinstance(fetch_cfg.get("headers"), dict) else None
     # 兼容老式 TLS 服务端（不支持 RFC 5746 重协商，如老 IIS）。默认关；归属源由站点档覆盖回本键。
@@ -652,7 +662,9 @@ async def run_crawl(
         out = stats.setdefault("outcomes", {})
         out[outcome] = int(out.get(outcome, 0)) + 1
 
-    async def _get(url: str) -> tuple[int, str]:
+    async def _get(url: str, *, render: bool | None = None) -> tuple[int, str]:
+        """取页（速率/配额/取消/反爬的唯一前门）。`render` 透传给 fetcher：
+        None=用实例配置；False=本次强制静态（「仅列表页渲染」时详情阶段走这条）。"""
         await rate_limiter.wait()
         if cancel_event is not None and cancel_event.is_set():
             raise CrawlCancelled()
@@ -661,7 +673,13 @@ async def run_crawl(
             return 0, ""
         nonlocal budget, consecutive_blocks
         try:
-            status, body = await fetcher.fetch(url)
+            # render=None（绝大多数阶段）走**原样的单参调用**：注入的抓取器桩与自定义 fetcher
+            # 签名多为 `fetch(url)`，无条件带 kwarg 会把它们全打挂，也让默认路径不再逐字节等价。
+            # 只有"本阶段显式关闭渲染"才多传这一个 kwarg。
+            if render is None:
+                status, body = await fetcher.fetch(url)
+            else:
+                status, body = await fetcher.fetch(url, render=render)
         except BlacklistBlocked as e:
             # 重定向链命中黑名单：请求已发出（预检拦不到跳转后目标），按失败记录、不计重试/配额
             metrics.fetch(source_id, tenant_id, "error")
@@ -878,9 +896,18 @@ async def run_crawl(
         # 配置 crawl_concurrency（0/1 = 串行）；fetch.render（playwright）配置时强制串行：
         # renderer 惰性初始化有竞态 + 全局并发 cap=5，渲染页不进并发窗口（并发会开多个浏览器）。
         _conc_cfg = int(getattr(settings, "crawl_concurrency", 0) or 0)
-        window_n = 1 if (render or _conc_cfg < 2) else _conc_cfg
 
-        async def _fetch_window(tag, try_feed, consume, can_launch):
+        def _window_for(use_render: bool) -> int:
+            """该阶段的在飞窗口。渲染阶段恒 1；非渲染阶段才吃 crawl_concurrency。
+
+            分阶段（v0.60）：`render_scope="list_only"` 时详情页不渲染，就该拿回并发 ——
+            否则"只关掉详情渲染"仍被渲染的串行约束拖着，收益只剩一半。
+            """
+            return 1 if (use_render or _conc_cfg < 2) else _conc_cfg
+
+        window_n = _window_for(bool(render))  # 列表/整站阶段的窗口（渲染开则恒 1）
+
+        async def _fetch_window(tag, try_feed, consume, can_launch, *, render=None, window=None):
             """有序 in-flight 窗口（源内并发唯一驱动，v0.49）。
 
             - `try_feed()`: 异步拉取下一「已过前门（去重/robots/预算）」候选，返回 (url, meta)；
@@ -889,22 +916,25 @@ async def run_crawl(
               消费在飞产出后结束；可 raise CrawlCancelled（手动终止）。
             - `consume(url, meta, status, body)`: **严格按发起顺序消费**，是唯一副作用写者
               （seen/items/stats/_save_raw/emit/子链发现），与串行字节级等价；返回 False = 本阶段终止。
+            - `render` / `window`: 本阶段的渲染开关与在飞窗口。缺省（None）沿用实例级 render 与
+              `window_n` —— 列表页/整站递归即如此；详情阶段在「仅列表页渲染」时显式传 False + 并发窗口。
 
-            发起 ≤window_n 个在飞 _get（共享每源 rate 限速/配额/指标/反爬）；worker 网络异常在
+            发起 ≤window 个在飞 _get（共享每源 rate 限速/配额/指标/反爬）；worker 网络异常在
             此统一记失败（消息带 tag 前缀，与串行同口径）；CrawlCancelled/AntiCrawlBlocked 透传
             （finally 取消其余在飞）。预算门 pending<budget → 配额跨边界超抓 = 0（不空打）。
             结束判据：feed 返回 None **且** 无在飞——在飞是子链的唯一补给源，两者皆空即真到底。
             """
+            win = window_n if window is None else int(window)
             in_fly: deque[tuple[str, object, asyncio.Task]] = deque()
             try:
                 while True:
                     # 1) 有容量且阶段未终止 → 持续从 feed 拉候选发起（feed None = 队列暂时空）
-                    while len(in_fly) < window_n and can_launch(len(in_fly)):
+                    while len(in_fly) < win and can_launch(len(in_fly)):
                         nxt = await try_feed()
                         if nxt is None:
                             break
                         url, meta = nxt
-                        in_fly.append((url, meta, asyncio.create_task(_get(url))))
+                        in_fly.append((url, meta, asyncio.create_task(_get(url, render=render))))
                     # 2) 无在飞且拉不到候选 → 真到底（在飞消费后可能补给，故必须同时空才结束）
                     if not in_fly:
                         return
@@ -1589,7 +1619,11 @@ async def run_crawl(
             emit_log("INFO", f"详情 {processed}/{len(detail_urls)}: {u} content={len(text)}")
             return True
 
-        await _fetch_window("详情页", _detail_feed, _detail_consume, _detail_can_launch)
+        # 详情阶段：「仅列表页渲染」时强制静态 + 拿回并发窗口（见 _window_for）。
+        # 默认（render_scope="all"）两者恒等于实例口径 → 行为与历史逐字节一致。
+        await _fetch_window("详情页", _detail_feed, _detail_consume, _detail_can_launch,
+                            render=detail_render_override,
+                            window=_window_for(detail_render))
     
         emit_log("INFO", f"爬取完成: 源={source.get('id')} 产出 {len(items)} 条")
         if stats is not None and stats.get("quota_hit"):

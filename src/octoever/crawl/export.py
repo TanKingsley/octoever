@@ -280,9 +280,10 @@ def url_rows_csv(urls: list[dict]) -> bytes:
 # （与 _redact_ds_for_api 脱敏同口径，跨实例迁移也不携带可内嵌 user:pass@ 的代理地址）。
 DS_EXPORT_COLS = ("name", "domain", "extra_domains", "category", "tags", "description",
                   "site_remark", "enabled", "rate_per_min", "timeout", "retry", "render",
-                  "legacy_tls", "user_agent", "created_by", "created_at", "updated_at",
+                  "render_scope", "legacy_tls", "user_agent", "created_by", "created_at", "updated_at",
                   "url_count", "linked_source_count")
-_DS_ACCESS_FLAT = ("rate_per_min", "timeout", "retry", "render", "legacy_tls", "user_agent")
+_DS_ACCESS_FLAT = ("rate_per_min", "timeout", "retry", "render", "render_scope",
+                   "legacy_tls", "user_agent")
 
 
 def _ds_export_row(ds: dict) -> list:

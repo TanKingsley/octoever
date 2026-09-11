@@ -42,6 +42,7 @@ from .security import (bare_domain, extract_host,  # 入口链接级联改写时
                        host_in_allowed, site_authorized_domains)
 from .source_store import (_CONFIG_KEY as _CRAWL_SOURCES_KEY,  # 单点事实源：采集源列表键名
                            _TRANSPORT_KEYS, _empty_credential, _int, as_bool,  # 传输键/钳制/空值/布尔语义同源复用
+                           norm_render_scope,  # 渲染范围归一（站点档与源级共用一个判定）
                            _normalize_site_parse)  # 站点级解析默认白名单规范化（定义在 source_store，单点事实源）
 
 logger = logging.getLogger(__name__)
@@ -104,6 +105,8 @@ def _normalize_access(value: dict) -> dict:
         "proxy": (ac.get("proxy") or "").strip(),
         "proxies": _str_list(ac.get("proxies")),  # 代理池（字符串列表）
         "render": (ac.get("render") or "").strip(),  # 可选 JS 渲染后端（默认关）
+        # 渲染范围（v0.60）：all=列表+详情都渲染（默认，存量站点零变化）；list_only=只渲染列表页
+        "render_scope": norm_render_scope(ac.get("render_scope")),
         # 兼容老式 TLS 服务端（不支持 RFC 5746 重协商）。走 as_bool：CSV 导入传的是字符串
         "legacy_tls": as_bool(ac.get("legacy_tls")),
         "user_agent": (ac.get("user_agent") or "").strip() or DEFAULT_ACCESS["user_agent"],

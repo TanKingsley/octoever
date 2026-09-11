@@ -75,9 +75,12 @@ class TestPureAccess:
     def test_default_access_shape(self):
         ac = default_access()
         assert set(ac) == {"rate_per_min", "timeout", "retry", "proxy", "proxies",
-                           "render", "legacy_tls", "user_agent", "health", "updated_at", "updated_by"}
+                           "render", "render_scope", "legacy_tls", "user_agent",
+                           "health", "updated_at", "updated_by"}
         assert ac["rate_per_min"] == 120 and ac["timeout"] == 15 and ac["retry"] == 2
         assert ac["proxy"] == "" and ac["proxies"] == [] and ac["render"] == ""
+        # 渲染范围：默认 all（= 列表+详情都渲染），与历史行为逐字节一致
+        assert ac["render_scope"] == "all"
         assert ac["user_agent"] == DEFAULT_UA
         assert set(ac["health"]) == {"paused", "paused_at", "paused_until", "reason",
                                      "consecutive_blocks", "last_blocked_at"}
@@ -412,7 +415,7 @@ class TestSourceStoreStrip:
         from octoever.crawl.versioning import _CONFIG_KEYS
         assert len(_CONFIG_KEYS) == 16
         assert _TRANSPORT_KEYS == ("rate_per_min", "timeout", "retry", "proxy", "proxies",
-                                   "render", "legacy_tls")
+                                   "render", "render_scope", "legacy_tls")
 
 
 # ───────────────────────── 路由层：RBAC + 脱敏 + 暂停注解 ─────────────────────────
@@ -984,7 +987,7 @@ class TestSiteTransportDisplay:
         })
         got = site_transport_display(get_data_source_store().get(STORE, ds["id"]))
         assert got == {"rate_per_min": 66, "timeout": 33, "retry": 4, "render": "playwright",
-                       "legacy_tls": False}
+                       "render_scope": "all", "legacy_tls": False}
 
     def test_display_never_leaks_proxy_credentials(self):
         ds = _new_ds()

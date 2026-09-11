@@ -463,6 +463,18 @@
                 <label class="form-label">JS 渲染</label>
                 <input class="form-input" v-model="form.fetch.render" :disabled="linkLocked" placeholder="playwright（留空=不渲染）" />
               </div>
+              <!-- 渲染范围：只在开了渲染时才出现（关着渲染时没有所指）。归属站点后随站点档（linkLocked），
+                   与 render 同一条权威链——站点决定的不止"开不开渲染"，还有"渲染到哪些页"。 -->
+              <div class="form-group full" v-if="(form.fetch.render || '').trim()">
+                <label class="form-label">渲染范围</label>
+                <select class="form-select" v-model="form.fetch.render_scope" :disabled="linkLocked">
+                  <option value="all">全部页面（列表 + 详情）</option>
+                  <option value="list_only">仅列表页（详情走静态，更快）</option>
+                </select>
+                <div class="field-note" style="font-size:11.5px;color:var(--c-hint);margin-top:2px">
+                  列表由 JS 取数、正文是静态文章页的站点选「仅列表页」：详情页不再开浏览器，并恢复并发抓取。
+                </div>
+              </div>
               <div class="form-group">
                 <label class="form-label">渲染等待(s)</label>
                 <input class="form-input" type="number" min="0" max="30" step="1" v-model.number="form.fetch.render_wait"
@@ -1364,7 +1376,7 @@ function blank() {
     incremental: false,  // 持续增量（v0.34）：列表/站点地图源只抓「已见基线」之外的新 URL
     fetch_limit: _fetchLimitDefault(),  // 单轮抓取条数（列表/站点地图源逐源可设；默认/上限见 GET /crawl/config）
     content_crypt: false,  // 正文压缩加密落库（v0.41）：content/text 字段落库前 zlib+AES-256-GCM，库内无明文正文
-    fetch: { rate_per_min: _rateDefault(), timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', render_wait: 15, legacy_tls: false, login_url: '', login_form: '' },
+    fetch: { rate_per_min: _rateDefault(), timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', render_scope: 'all', render_wait: 15, legacy_tls: false, login_url: '', login_form: '' },
     parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '',
              html_under_json: false, embedded_list: 'auto', title_selector: '',
              include_title: true, include_content: true, max_pages: _listPagesDefault(), fields: [] },
@@ -1912,6 +1924,7 @@ if (isEdit) {
     cookies: f.cookies && Object.keys(f.cookies).length ? JSON.stringify(f.cookies, null, 2) : '',
     headers: f.headers && Object.keys(f.headers).length ? JSON.stringify(f.headers, null, 2) : '',
     render: f.render || '',
+    render_scope: f.render_scope === 'list_only' ? 'list_only' : 'all',
     render_wait: f.render_wait ?? 15,
     legacy_tls: !!f.legacy_tls,
     login_url: (f.login && f.login.url) || '',
@@ -2118,7 +2131,7 @@ watch(() => form.link_mode, (mode) => {
 })
 
 /* B轮：已归属 → 传输展示行同步站点档案 access（源级 fetch 传输已被服务端剥离，此处仅让禁用行显示真实生效值）。
-   只覆盖 rate/timeout/retry/render/UA（proxy/proxies 脱敏置空 + cookies/登录属源级保持不动）；
+   只覆盖 rate/timeout/retry/render/render_scope/UA（proxy/proxies 脱敏置空 + cookies/登录属源级保持不动）；
    创建/更新时后端会再次剥离传输键，此同步不污染落库。 */
 function applyInheritedTransport() {
   const ds = dsStore.dataSources.find(d => d.id === form.data_source_id)
@@ -2128,6 +2141,7 @@ function applyInheritedTransport() {
   form.fetch.timeout = ac.timeout ?? 15
   form.fetch.retry = ac.retry ?? 2
   form.fetch.render = ac.render || ''
+  form.fetch.render_scope = ac.render_scope === 'list_only' ? 'list_only' : 'all'  // 渲染范围随站点（同 render）
   form.fetch.legacy_tls = !!ac.legacy_tls  // 非凭据，站点档原值回显即可（禁用态只读展示）
   form.fetch.proxy = ''        // access 代理脱敏 → 展示空（禁用态）+ 占位符说明已隐藏
   form.fetch.proxies = ''
@@ -2406,6 +2420,8 @@ function buildPayload() {
       cookies,
       headers,
       render: form.fetch.render.trim(),
+      // 渲染范围：未开渲染时恒 all（免得"关过再开"残留 list_only；归属源该键会被服务端剥离）
+      render_scope: form.fetch.render.trim() && form.fetch.render_scope === 'list_only' ? 'list_only' : 'all',
       // 0 需原样保留（= 关闭稳定化）；空/非法回退默认 15
       render_wait: (form.fetch.render_wait === '' || form.fetch.render_wait == null) ? 15
         : Math.max(0, Math.min(30, Number(form.fetch.render_wait) || 0)),

@@ -260,8 +260,15 @@ class CrawlFetcher:
         # 全局域名黑名单（已归一化条目）：请求发起后遍历重定向链每一跳 host，命中即抛 BlacklistBlocked
         self._blacklist = blacklist or []
 
-    async def fetch(self, url: str) -> tuple[int, str]:
-        if self._render:
+    async def fetch(self, url: str, *, render: bool | None = None) -> tuple[int, str]:
+        """取页。`render` 为 None → 用实例配置；显式 `False` → 本次强制静态 httpx。
+
+        逐次覆盖是为「仅列表页渲染」（`fetch.render_scope="list_only"`）：同一次 run 里
+        列表/栏目页走浏览器、详情页回落 httpx，而 `render` 是实例级配置，无法按 URL 分派。
+        只支持「关」——调用方不会用它把静态源临时打开成渲染（那会让 renderer 无谓初始化）。
+        """
+        use_render = bool(self._render) if render is None else bool(render)
+        if use_render:
             return await self._render_fetch(url)
         return await self._http_fetch(url)
 

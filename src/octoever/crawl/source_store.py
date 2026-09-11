@@ -73,7 +73,19 @@ _CREDENTIAL_KEYS = ("cookies", "login", "proxy", "proxies", "headers")
 # 站点权威传输键（B 轮上收：sds.access 全站唯一权威的子集）。crawl/access.py 反向 import 此常量，
 # effective_source 用同一清单把站点档覆盖回运行源 → 剥离与覆盖共享单点事实源，杜绝两处字面量漂移。
 # 注意 user_agent 是顶层键不在 fetch 内；render 虽非凭据但属传输/渲染策略一并上收。
-_TRANSPORT_KEYS = ("rate_per_min", "timeout", "retry", "proxy", "proxies", "render", "legacy_tls")
+# render_scope（渲染范围 all|list_only）与 render 同族，必须同在上收清单里 —— 站点档权威决定
+# 「渲染开关」，却把"渲染到哪些页"留给源级各自为政，就会出现同一站点一部分源渲染一部分不渲染。
+_TRANSPORT_KEYS = ("rate_per_min", "timeout", "retry", "proxy", "proxies", "render",
+                   "render_scope", "legacy_tls")
+
+
+def norm_render_scope(value) -> str:
+    """渲染范围归一 → `"all"` | `"list_only"`。**只有显式 list_only 才非默认**。
+
+    与 `as_bool` 同族（都在归一入口处做），source_store / data_source_store 共用：
+    站点档与源级各写一份字面量必然漂移，而漂移的后果是"站点说只渲染列表页、源级却渲染详情"。
+    """
+    return "list_only" if str(value or "").strip().lower() == "list_only" else "all"
 
 
 def as_bool(value, default: bool = False) -> bool:
@@ -361,6 +373,9 @@ def _normalize_fetch(value) -> dict:
         "cookies": fetch.get("cookies") if isinstance(fetch.get("cookies"), dict) else {},  # 静态 Cookie 注入
         "login": fetch.get("login") if isinstance(fetch.get("login"), dict) else {},  # 表单自动登录
         "render": (fetch.get("render") or "").strip(),  # 可选 JS 渲染后端（playwright，默认关）
+        # 渲染范围（v0.60）：all（默认）= 列表页与详情页都渲染（存量源逐字节不变）；
+        # list_only = 只渲染列表/栏目页，详情页回落静态。缺键/非法值一律落 all，零迁移。
+        "render_scope": norm_render_scope(fetch.get("render_scope")),
         "render_wait": min(_RENDER_WAIT_MAX, max(0, _int(fetch.get("render_wait"), 15))),  # 渲染截帧等数据(秒,0=关)
         "headers": fetch.get("headers") if isinstance(fetch.get("headers"), dict) else {},  # 自定义请求头
         # 兼容老式 TLS 服务端（不支持 RFC 5746 重协商，如老 IIS）。默认 False=行为零变化。

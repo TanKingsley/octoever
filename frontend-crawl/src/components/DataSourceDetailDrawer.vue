@@ -92,6 +92,19 @@
                   <label class="form-label">JS 渲染</label>
                   <input class="form-input" v-model="accessForm.render" placeholder="playwright（留空=不渲染）" />
                 </div>
+                <!-- 渲染范围：只在开了渲染时才有意义（关着时不渲染任何页，选范围没有所指）。
+                     政务站常态是「列表由 JS 取数渲染、详情页是静态文章页」——详情页跟着开浏览器纯属浪费：
+                     渲染开着时整轮被强制串行，而详情页量级是列表页的百倍。 -->
+                <div class="form-group" v-if="(accessForm.render || '').trim()">
+                  <label class="form-label">渲染范围</label>
+                  <select class="form-select" v-model="accessForm.render_scope">
+                    <option value="all">全部页面（列表 + 详情）</option>
+                    <option value="list_only">仅列表页（详情走静态，更快）</option>
+                  </select>
+                  <div class="field-note" style="font-size:11.5px;color:var(--c-hint);margin-top:2px">
+                    选「仅列表页」后详情页不再开浏览器，并恢复并发抓取；适用于列表动态、正文静态的站点。
+                  </div>
+                </div>
                 <div class="form-group">
                   <label class="form-label">代理地址</label>
                   <input class="form-input" v-model="accessForm.proxy" placeholder="留空=保持不变（已配置代理已隐藏）" />
@@ -128,7 +141,7 @@
               <div class="kv"><span class="kv-k">限速</span><span class="kv-v mono-num" :title="accessRateTip">{{ accessRateText }}</span></div>
               <div class="kv"><span class="kv-k">超时</span><span class="kv-v">{{ accessVal('timeout') }} 秒 · 重试 {{ accessVal('retry') }} 次</span></div>
               <div class="kv"><span class="kv-k">User-Agent</span><span class="kv-v mono">{{ accessVal('user_agent') }}</span></div>
-              <div class="kv"><span class="kv-k">JS 渲染</span><span class="kv-v">{{ accessVal('render') || '关闭' }}</span></div>
+              <div class="kv"><span class="kv-k">JS 渲染</span><span class="kv-v">{{ accessRenderText }}</span></div>
               <div class="kv"><span class="kv-k">兼容旧版 TLS</span><span class="kv-v">{{ accessVal('legacy_tls') ? '开启' : '关闭' }}</span></div>
               <div class="kv"><span class="kv-k">代理</span><span class="kv-v muted">已配置值脱敏隐藏（编辑站点档案可改）</span></div>
               <div class="kv"><span class="kv-k">上次修改</span><span class="kv-v">{{ accessLastTouch }}</span></div>
@@ -466,7 +479,7 @@ function close() { emit('close') }
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
 
 /* ── B轮 站点级访问风控（access 块 = 已归属采集源的全站传输权威） ── */
-const ACCESS_FALLBACK = { timeout: 15, retry: 2, proxy: '', proxies: [], render: '', legacy_tls: false, user_agent: DEFAULT_UA }
+const ACCESS_FALLBACK = { timeout: 15, retry: 2, proxy: '', proxies: [], render: '', render_scope: 'all', legacy_tls: false, user_agent: DEFAULT_UA }
 /* 站点 access 限速默认：来自 GET /crawl/config（crawl_rate_per_min_default，config 键集中，
    与后端 default_access 同源）；config 未加载时回退 120。 */
 function _accessRateDefault() {
@@ -491,6 +504,12 @@ function accessVal(k) {
   if (v === undefined || v === null || v === '') return k === 'rate_per_min' ? _accessRateDefault() : ACCESS_FALLBACK[k]
   return v
 }
+/* JS 渲染只读展示：只有开了渲染时「范围」才有意义 —— 关着时显示「关闭」而不是「关闭 · 仅列表页」。
+   存量站点 access 里没有 render_scope 键 → 落 all（与后端 norm_render_scope 同口径）。 */
+const accessRenderText = computed(() => {
+  if (!(accessVal('render') || '').trim()) return '关闭'
+  return accessVal('render_scope') === 'list_only' ? '已开启 · 仅列表页' : '已开启 · 全部页面'
+})
 /* 限速只读展示：0 = 不限速（**合法配置值**，非缺失）→ 显示 `—` 而不是「0 次/分」，
    否则会被读成「限速 0 次/分」这种自相矛盾的数字。hover 说明真实语义。 */
 const accessRateText = computed(() => {
@@ -517,6 +536,7 @@ function resetAccessForm() {
     proxy: '',       // 脱敏回显恒空：留空=后端保留存量代理
     proxies: '',     // 同上（文本域每行一个）
     render: a.render || '',
+    render_scope: a.render_scope === 'list_only' ? 'list_only' : 'all',
     legacy_tls: !!a.legacy_tls,
     user_agent: a.user_agent || '',
   }
@@ -533,6 +553,8 @@ async function saveAccess() {
       timeout: f.timeout,
       retry: f.retry,
       render: (f.render || '').trim(),
+      // 渲染范围随渲染开关：关着渲染时后端不看它，但仍落 all（免得"关过再开"残留 list_only）
+      render_scope: (f.render || '').trim() && f.render_scope === 'list_only' ? 'list_only' : 'all',
       legacy_tls: !!f.legacy_tls,
       user_agent: (f.user_agent || '').trim(),
     }

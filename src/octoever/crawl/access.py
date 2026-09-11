@@ -64,6 +64,7 @@ def default_access() -> dict:
         "proxy": "",
         "proxies": [],
         "render": "",
+        "render_scope": "all",  # 渲染范围：all=列表+详情都渲染（默认）；list_only=只渲染列表页
         "legacy_tls": False,  # 兼容老式 TLS 服务端（不支持 RFC 5746 重协商）；默认关
         "user_agent": UA_DEFAULT,
         "health": default_health(),
@@ -85,7 +86,7 @@ def _access_of(ds: dict) -> dict:
 # **刻意不含 proxy/proxies**：站点级代理地址可内嵌 user:pass@，属凭据，与 redact.py 对源级
 # fetch 的处置同口径（API 边界不回流凭据）。故本站点回显块 ≠ 运行期合并口径，运行期
 # effective_source 仍按键全量覆盖（含代理）。
-SITE_DISPLAY_KEYS = ("rate_per_min", "timeout", "retry", "render", "legacy_tls")
+SITE_DISPLAY_KEYS = ("rate_per_min", "timeout", "retry", "render", "render_scope", "legacy_tls")
 
 
 def site_transport_display(ds: dict) -> dict:

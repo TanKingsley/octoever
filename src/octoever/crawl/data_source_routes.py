@@ -292,7 +292,7 @@ async def batch_import_data_sources(req: dict, request: Request):
 
     - **导出的 CSV 备份**（首行表头 = export.DS_EXPORT_COLS 全列，单元格带引号也认）→ **全字段还原**：
       extra_domains/tags 分号拆列表逐项校验、category 白名单、enabled 是/否、access 传输键
-      （rate_per_min/timeout/retry/render/user_agent）随站还原（同 update_access 钳制口径）；
+      （rate_per_min/timeout/retry/render/render_scope/user_agent）随站还原（同 update_access 钳制口径）；
       记账列 created_by/created_at/updated_at/url_count/linked_source_count 不还原
       （落库记当前时间、url 空、关联计数由归属自然重算）。与 GET /data-sources/export 互为文件对。
     - **旧式纯文本**（每行「名称,域名[,分类]」，,与，兼容；空行/# 注释跳过）→ 兼容，仅取前三列。
@@ -344,7 +344,9 @@ async def batch_import_data_sources(req: dict, request: Request):
                 nv = _csv_int(cell(numk), None)
                 if nv is not None:
                     access[numk] = nv
-            for sk in ("render", "user_agent"):
+            # render_scope 是枚举字符串（all|list_only），走与 render 同一条「非空即取」路径；
+            # 归一交给下游 _normalize_access（非法值落 all），此处不做白名单判定以免两处漂移
+            for sk in ("render", "render_scope", "user_agent"):
                 sv = cell(sk)
                 if sv:
                     access[sk] = sv
