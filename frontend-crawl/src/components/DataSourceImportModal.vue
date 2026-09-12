@@ -21,7 +21,7 @@
                   <span class="import-drop-tx">
                     <b>{{ fileName ? '重新选择文件' : '选择站点档案导出的 CSV 文件' }}</b>
                     <small v-if="fileName" :title="fileName">已选 {{ fileName }} · 已读入下方编辑区，可直接导入</small>
-                    <small v-else>也可直接把导出的 CSV 文本粘到下方，表头自动识别、分类/标签/启停/访问风控一并还原</small>
+                    <small v-else>也可直接把导出的 CSV 文本粘到下方，表头自动识别、分类/主题词/启停/访问风控一并还原</small>
                   </span>
                   <input type="file" accept=".csv,.txt,text/csv,text/plain" @change="onPickFile" />
                 </label>

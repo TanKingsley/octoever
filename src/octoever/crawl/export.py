@@ -18,9 +18,19 @@ import json
 import logging
 import re
 import zipfile
+from collections.abc import Callable
 from io import BytesIO
 
 logger = logging.getLogger(__name__)
+
+# 附件原件列名（落库列 / 快照键 / 导出列三者同名，承重：合并快照会剥掉 `_attach` 内部键，
+# 落库表路径也看不到它，故两条导出路径**只能**靠这一列定位磁盘原件）。值 = 定位符（相对
+# attach_root），不是包内路径 —— 包内路径只在导出时按行序现算（见 build_rows_export）。
+ATTACH_COL = "附件文件"
+
+# 附件定位符 → (原文件名, 原件字节) | None（None = 已被 TTL 清理 / 越界 / 读失败）。
+# 由调用方注入（persist 的 file 分支 / 导出端点），export.py 自己不碰磁盘。
+AttachResolver = Callable[[str], "tuple[str, bytes] | None"]
 
 # ── 单元格守卫 ─────────────────────────────────────────────────────────────
 # Excel / WPS 单元格硬上限 32767 字符。超限的表格不是"显示不全"而是**打开即串行**：超出的
@@ -210,22 +220,95 @@ def _overlong_cells(rows: list[dict], cols: list[str]) -> list[tuple[int, str, s
     return hits
 
 
-def build_rows_export(rows: list[dict], fmt: str) -> tuple[bytes, str]:
-    """行 → (bytes, 扩展名)。**任何单元格超 32767 字就自动改出 zip**，否则单文件。
+# 单次导出包内附件总量的兜底上限：单附件上限已有（crawl_attachment_max_mb，默认 20MB），
+# 但一轮几百个附件全读进内存再压 zip 会打爆进程（服务端常跑在用户本机）。超出的不打包，
+# 表格该格标注、README 记数 —— 宁可少交付几个，不能让整个导出 500。
+_ATTACH_EXPORT_MAX_BYTES = 200 * 1024 * 1024
 
-    - 无超限 → `(本格式 bytes, "csv"|"xlsx")`，与历史行为完全一致（常态零变化）；
-    - 有超限 → `(zip bytes, "zip")`：`data.<fmt>` 表格 + `content/*.txt` 完整正文 + README。
-      表格里的超限格降级为「前 {summary} 字摘要 + 侧车文件名」，保证 Excel 能正常打开、
-      行不错位；完整正文一字不丢，且以 .txt 落盘比塞进单元格更好用（可 grep、可喂管道）。
 
-    扩展名随返回一起给调用方 —— 它决定下载文件名与 media type，不能由调用方写死。
+def _attachment_cells(rows: list[dict], resolver) -> list[tuple[int, str]]:
+    """[(行号, 定位符)]：`附件文件` 列有值的行。resolver 为 None（未注入）时恒空 → 零行为变化。"""
+    if resolver is None:
+        return []
+    out: list[tuple[int, str]] = []
+    for i, r in enumerate(rows, start=1):
+        v = r.get(ATTACH_COL)
+        if isinstance(v, str) and v.strip():
+            out.append((i, v.strip()))
+    return out
+
+
+def _export_readme(*, fmt: str, overlong_n: int, attach_n: int,
+                   missing_n: int, oversize_n: int) -> str:
+    """按本次导出实际命中的情况拼 README（超长段 / 附件段各自独立出现，不硬凑）。"""
+    parts: list[str] = []
+    if overlong_n:
+        parts.append(_EXPORT_README.format(
+            limit=CELL_LIMIT, summary=SUMMARY_CHARS, n=overlong_n, fmt=fmt))
+    if attach_n or missing_n or oversize_n:
+        parts.append(
+            "※ 本次导出包含附件原件\n\n"
+            f"  data.{fmt}         表格主体。「{ATTACH_COL}」列即该行附件在**本包内**的相对路径\n"
+            "  attachments/*     附件原件（PDF/Word 等），命名「序号_原文件名」\n"
+            "  README.txt        本说明\n\n"
+            "同一附件被多行引用时**只打包一份**，多行指向同一文件。\n")
+        if missing_n:
+            parts.append(
+                f"\n注意：有 {missing_n} 个附件原件已过保留期被清理，表格对应格标为"
+                "「原件已过期清理」——表格与其余附件不受影响。\n")
+        if oversize_n:
+            parts.append(
+                f"\n注意：有 {oversize_n} 个附件因超出单次导出包上限未打包，表格对应格标为"
+                "「超出导出包上限未打包」。\n")
+    return "\n".join(parts)
+
+
+def build_rows_export(rows: list[dict], fmt: str, *, attach_resolver: "AttachResolver | None" = None):
+    """行 → (bytes, 扩展名)。**单元格超 32767 字 或 有附件原件，就改出 zip**，否则单文件。
+
+    - 都没有 → `(本格式 bytes, "csv"|"xlsx")`，与历史行为**逐字节一致**（常态零变化）；
+    - 有其一 → `(zip bytes, "zip")`：`data.<fmt>` 表格 + `content/*.txt`（超长正文）
+      + `attachments/*`（原件）+ README。**两条来源合进同一个 zip**（`content/` 与 `attachments/`
+      并列）—— `render_rows` 全程只调一次、`ZipFile` 只开一个，故结构上不可能出现 zip 套 zip。
+
+    表格里的超限格降级为「摘要 + 侧车文件名」；`附件文件` 列重写为**包内路径**（原始定位符
+    只在库里，见 ATTACH_COL）。扩展名随返回一起给调用方 —— 它决定下载文件名与 media type。
+
+    `attach_resolver` 由调用方注入（`locator -> (名, 字节) | None`）；**不传 = 不处理附件**，
+    历史调用方逐字节不受影响。解析器返回 None（已被 TTL 清理 / 越界）时降级标注，**绝不抛**。
     """
     fmt = (fmt or "csv").strip().lower()
     fmt = "xlsx" if fmt == "xlsx" else "csv"
     cols = _row_cols(rows)
     hits = _overlong_cells(rows, cols)
-    if not hits:
+    att_hits = _attachment_cells(rows, attach_resolver)
+    if not hits and not att_hits:
         return render_rows(rows, fmt), fmt
+
+    # 附件成员：按导出行顺序编号、按定位符去重（同一 PDF 被两行引用 → 一个成员、两格都指它）
+    member_of: dict[str, str] = {}
+    members: list[tuple[str, bytes]] = []
+    missing: list[str] = []
+    oversize: list[str] = []
+    total = 0
+    for _i, loc in att_hits:
+        if loc in member_of or loc in missing or loc in oversize:
+            continue
+        got = attach_resolver(loc)
+        if got is None:
+            missing.append(loc)
+            continue
+        name, data = got
+        if total + len(data) > _ATTACH_EXPORT_MAX_BYTES:
+            oversize.append(loc)
+            continue
+        total += len(data)
+        stem, dot, ext = name.rpartition(".")
+        member = f"attachments/{len(members) + 1:06d}_{_safe_part(stem)}"
+        if dot:
+            member += f".{_safe_part(ext)}"
+        member_of[loc] = member
+        members.append((member, data))
 
     side: dict[str, str] = {}
     table: list[dict] = []
@@ -239,6 +322,15 @@ def build_rows_export(rows: list[dict], fmt: str) -> tuple[bytes, str]:
             name = f"content/{i:06d}_{_safe_part(c)}.txt"
             side[name] = text
             row[c] = text[:SUMMARY_CHARS] + f"\n…[完整内容见 {name}（共 {len(text)} 字）]"
+        loc = r.get(ATTACH_COL)
+        if isinstance(loc, str) and loc.strip():
+            loc = loc.strip()
+            if loc in member_of:
+                row[ATTACH_COL] = member_of[loc]
+            elif loc in missing:
+                row[ATTACH_COL] = f"{loc}（原件已过期清理）"
+            elif loc in oversize:
+                row[ATTACH_COL] = f"{loc}（超出导出包上限未打包）"
         table.append(row)
 
     buf = BytesIO()
@@ -246,8 +338,12 @@ def build_rows_export(rows: list[dict], fmt: str) -> tuple[bytes, str]:
         z.writestr(f"data.{fmt}", render_rows(table, fmt))
         for name, text in side.items():
             z.writestr(name, _cell_text(text))  # 侧车同样剥控制字符（纯文本文件里它们只是噪音）
-        z.writestr("README.txt", _EXPORT_README.format(
-            limit=CELL_LIMIT, summary=SUMMARY_CHARS, n=len(hits), fmt=fmt))
+        for member, data in members:
+            # 附件多为已压缩格式（PDF/压缩包），再 DEFLATE 一遍纯烧 CPU 且几乎不缩
+            z.writestr(member, data, compress_type=zipfile.ZIP_STORED)
+        z.writestr("README.txt", _export_readme(
+            fmt=fmt, overlong_n=len(hits), attach_n=len(members),
+            missing_n=len(missing), oversize_n=len(oversize)))
     return buf.getvalue(), "zip"
 
 
@@ -278,7 +374,7 @@ def url_rows_csv(urls: list[dict]) -> bytes:
 # 站点台账导出列（固定顺序即 CSV 表头；id 属内部键不导，与入口链接导出同口径）。
 # access 块传输键拉平为独立列（B 轮站点级风控）；proxy/proxies 凭据永不导
 # （与 _redact_ds_for_api 脱敏同口径，跨实例迁移也不携带可内嵌 user:pass@ 的代理地址）。
-DS_EXPORT_COLS = ("name", "domain", "extra_domains", "category", "tags", "description",
+DS_EXPORT_COLS = ("name", "domain", "extra_domains", "unrestricted_domains", "auto_attachment", "category", "tags", "description",
                   "site_remark", "enabled", "rate_per_min", "timeout", "retry", "render",
                   "render_scope", "legacy_tls", "user_agent", "created_by", "created_at", "updated_at",
                   "url_count", "linked_source_count")
@@ -289,15 +385,17 @@ _DS_ACCESS_FLAT = ("rate_per_min", "timeout", "retry", "render", "render_scope",
 def _ds_export_row(ds: dict) -> list:
     """站点台账行 → DS_EXPORT_COLS 顺序的单元格值序列。
 
-    列表字段（tags/extra_domains）分号连接；enabled 转「是/否」；access 数值键从 access 块取值。
+    列表字段（tags/extra_domains）分号连接；enabled / unrestricted_domains 转「是/否」；
+    access 数值键从 access 块取值。
     """
     ac = ds.get("access") if isinstance(ds.get("access"), dict) else {}
     out = []
     for c in DS_EXPORT_COLS:
         if c in _DS_ACCESS_FLAT:
             v = ac.get(c)
-        elif c == "enabled":
-            v = "是" if ds.get("enabled") else "否"
+        elif c in ("enabled", "unrestricted_domains", "auto_attachment"):
+            # 布尔列一律「是/否」：导入侧 _coerce_enabled/as_bool 认得，人看也一眼懂
+            v = "是" if ds.get(c) else "否"
         elif c in ("tags", "extra_domains"):
             v = ";".join(str(x) for x in (ds.get(c) or []))
         else:

@@ -659,7 +659,7 @@ const risks = computed(() => {
 /* ── 快速创建（角色门控 + PRD 顺序；横排入口卡） ── */
 const quickCards = computed(() => [
   { icon: app.icons.plus, title: '新建采集源', desc: '配置抓取规则、调度策略与反爬设置', action: '立即创建', on: () => ui.open('form'), show: store.canEdit },
-  { icon: app.icons.link, title: '新增站点档案', desc: '登记公网站点资产，维护分类、标签与入口链接', action: '立即登记', on: () => ui.open('datasource'), show: dsStore.canWrite },
+  { icon: app.icons.link, title: '新增站点档案', desc: '登记公网站点资产，维护分类、主题词与入口链接', action: '立即登记', on: () => ui.open('datasource'), show: dsStore.canWrite },
   { icon: app.icons.database, title: '创建采集数据集', desc: '新建采集源并运行，产出落库数据集供 NL2SQL 查询', action: '立即创建', on: () => ui.open('form'), show: store.canEdit },
   { icon: app.icons.importFile, title: '批量导入配置', desc: '通过 Excel / JSON 批量导入站点档案与入口链接', action: '开始导入', on: () => ui.open('ds-import'), show: dsStore.canWrite },
 ].filter(c => c.show))

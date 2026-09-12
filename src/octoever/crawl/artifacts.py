@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from pathlib import Path
 
@@ -96,6 +97,64 @@ def remove_run_artifacts(tenant_id: str, run_ids) -> int:
     if removed:
         logger.info("[crawl] 任务级联删除导出产物: tenant=%s, files=%d", tenant_id, removed)
     return removed
+
+
+# ── 附件原件（读侧）──────────────────────────────────────────────────────────
+# 写侧在 engine._save_attachment（按 {源}/{日期} 落盘，TTL 走 cleanup_expired_attach 的目录 mtime
+# 口径，与 cleanup_expired_raw 同源）；读侧在这里（按租户定位，供导出端点 / persist 把原件打进 zip）。
+# 刻意的不对称：**写按源、读按租户** —— 源是采集的单位，租户是定位的单位；两侧共用同一 root，
+# 故 root 的求法与 crawl_export_dir 同形，集中在本文件免得两处漂移。
+# 附件原件**不随删任务级联**（与原始 HTML 同口径，只吃 TTL）：附件跨 run/跨源共享，
+# 按 run 归属会误删别的轮次仍引用的原件，故 remove_run_artifacts 刻意不覆盖这里。
+_ATTACH_HASH_RE = re.compile(r"^[0-9a-f]{16}_(.+)$")
+
+
+def attach_root(tenant_id: str) -> Path:
+    """附件原件根目录（tenant 隔离）。与 export_root 同形：自定义 dir 下也加 {tenant_id} 子目录。"""
+    base = (settings.crawl_attach_dir or "").strip()
+    if base:
+        p = Path(base) if os.path.isabs(base) else Path(settings.project_root) / base
+        return p / tenant_id
+    return Path(settings.project_root) / "data" / tenant_id / "crawl_attach"
+
+
+def _display_name(filename: str) -> str:
+    """落盘名 `{sha1[:16]}_{原名}.{ext}` → 对外显示名（剥哈希前缀）。"""
+    m = _ATTACH_HASH_RE.match(filename)
+    return m.group(1) if m else filename
+
+
+def resolve_attachment(tenant_id: str, locator: str) -> tuple[str, bytes] | None:
+    """定位符（相对 attach_root）→ `(原文件名, 原件字节)`；**越界 / 不存在 / 读失败一律 None**。
+
+    调用方（导出）据此降级：原件已被 TTL 清理时不报错、表格照常导出，只在 README 记一笔。
+    定位符来自落库列的字符串 —— 属于**外部输入**，故必须前置路径逃逸护栏（绝对路径 / `..` /
+    normpath 越出 root），不能直接 root/locator 拼。
+    """
+    loc = (locator or "").strip()
+    if not loc:
+        return None
+    if loc.startswith(("/", "\\")) or ".." in Path(loc).parts:
+        return None
+    try:
+        root = attach_root(tenant_id).resolve()
+        p = (root / loc).resolve()
+    except OSError:
+        return None
+    if root not in p.parents:  # normpath 后仍须落在 root 内（resolve 已消解 .. 与符号链接）
+        return None
+    try:
+        data = p.read_bytes()
+    except OSError:
+        return None
+    return _display_name(p.name), data
+
+
+def attachment_resolver(tenant_id: str):
+    """导出侧注入用的解析闭包：`locator -> (名, 字节) | None`。租户只绑一次（每请求/每轮）。"""
+    def _resolve(locator: str):
+        return resolve_attachment(tenant_id, locator)
+    return _resolve
 
 
 def cleanup_expired_export(tenant_id: str, ttl_days: int = 0) -> int:

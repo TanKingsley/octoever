@@ -14,6 +14,7 @@ export const useUiStore = defineStore('ui', () => {
   const formSiteId = ref('')        // 快捷模式预选归属站点（空=弹空站点选择器）
   const dsDetailId = ref(null)     // 站点详情抽屉（跨视图打开：列表行/采集源归属列）
   const dsDetailTab = ref('info')  // info | urls | sources
+  const dsDefaultCategory = ref('')  // 新建站点时预填的业务分类（= 当前所在文件夹名；根级为空串）
 
   function open(kind, payload = {}) {
     modal.value = kind
@@ -24,6 +25,7 @@ export const useUiStore = defineStore('ui', () => {
     formTemplate.value = payload.template ?? null
     formCreateFromSite.value = payload.createFromSite ?? false
     formSiteId.value = payload.siteId ?? ''
+    dsDefaultCategory.value = payload.defaultCategory ?? ''
   }
 
   function close() {
@@ -35,6 +37,7 @@ export const useUiStore = defineStore('ui', () => {
     formTemplate.value = null
     formCreateFromSite.value = false
     formSiteId.value = ''
+    dsDefaultCategory.value = ''
   }
 
   function openDsDetail(id, tab = 'info') {
@@ -49,5 +52,6 @@ export const useUiStore = defineStore('ui', () => {
 
   return { modal, editing, modalSource, snapshotVersion, snapshotView, formTemplate,
            formCreateFromSite, formSiteId,
-           dsDetailId, dsDetailTab, open, close, openDsDetail, closeDsDetail }
+           dsDetailId, dsDetailTab, dsDefaultCategory,
+           open, close, openDsDetail, closeDsDetail }
 })

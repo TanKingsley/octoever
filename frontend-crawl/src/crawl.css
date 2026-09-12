@@ -356,6 +356,11 @@ section > .card{margin-bottom:0}   /* section 自带间距，卡内不再留底 
 .reapprove-banner{display:flex;align-items:flex-start;gap:8px;padding:10px 14px;margin:0 0 16px;border:1px solid color-mix(in srgb,var(--c-warning) 45%,transparent);background:var(--c-warning-light);border-radius:10px;font-size:12px;line-height:1.6;color:var(--c-text-secondary)}
 .reapprove-banner svg{flex-shrink:0;margin-top:2px;color:var(--c-warning-strong)}
 .reapprove-banner .sens-tag{margin-left:0;margin-right:2px}
+/* 已实际改动敏感字段 → 转危险色（与「保存后自动停用」的后果同量级）。
+   这是保存前唯一能看见后果的地方：v0.63 起保存不再弹确认框，改由本横幅就地承担告知。 */
+.reapprove-banner.hot{border-color:color-mix(in srgb,var(--c-danger) 45%,transparent);background:var(--c-danger-light)}
+.reapprove-banner.hot svg{color:var(--c-danger)}
+.reapprove-banner.hot b{color:var(--c-danger)}
 
 /* ── 任务历史：操作列 / 表名深链 / 产出 0 ── */
 .ops{text-align:right;white-space:nowrap}
@@ -966,6 +971,76 @@ td .zero{color:var(--c-warning);font-weight:600}
 .ds-view-toggle button:not(.active):hover{color:var(--c-accent);background:var(--c-accent-light)}
 .ds-view-toggle button.active{background:var(--c-accent);color:#fff}
 
+/* ── 文件夹视图（v0.62）── 站点一多平铺卡片就糊成一片：按业务分类分成「文件夹」。
+   形态**逐级进入**：根级只有文件夹卡（搜索/筛选在这里是筛文件夹，不摊平站点）；
+   点进去那一层只剩它的站点，且可切「卡片 / 表格」。文件夹卡与 .site-card 同级同圆角同投影，
+   站点卡标记零改动（仍复用 .site-card）。 */
+.ds-section{margin-bottom:18px}
+.ds-section:last-child{margin-bottom:0}
+/* 根级文件夹墙：网格里一格一张文件夹卡 */
+.ds-card-view.ds-folders{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));
+  gap:16px;align-items:start}
+.ds-folders .ds-section{margin-bottom:0}
+.ds-folders > .ds-empty{grid-column:1/-1}  /* 空态别掉进某个格子里变成窄条 */
+/* 文件夹卡：整张卡即入口（role=button，见模板），hover 吃站点卡同款上浮 */
+.ds-folder{background:var(--c-surface);border:1px solid var(--c-border);border-radius:14px;cursor:pointer;
+  box-shadow:0 1px 1px rgba(80,92,140,.03),0 10px 22px -14px rgba(80,92,140,.16);
+  transition:transform .22s ease,box-shadow .22s ease,border-color .22s ease}
+.ds-folder:hover{transform:translateY(-3px);border-color:var(--c-accent);
+  box-shadow:0 12px 30px -18px rgba(91,83,230,.42)}
+.ds-folder:focus-visible{outline:2px solid var(--c-accent);outline-offset:2px}
+.ds-folder-head{display:flex;align-items:center;gap:9px;padding:13px 16px 10px}
+.ds-folder-ico{display:flex;align-items:center;flex-shrink:0;color:var(--c-accent)}
+.ds-folder-ico svg{width:16px;height:16px}
+.ds-folder-name{font-weight:600;letter-spacing:-.2px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ds-folder-count{margin-left:auto;flex-shrink:0;font-size:11.5px;color:var(--c-text-muted);font-family:var(--font-mono, monospace)}
+/* 「进得去」的指示箭头：复用 chevronDown 转 -90° 指向右，hover 时随 accent 一起变实 */
+.ds-folder-go{display:flex;align-items:center;flex-shrink:0;color:var(--c-text-muted);transition:color .15s,transform .18s}
+.ds-folder-go svg{width:14px;height:14px}
+.ds-folder:hover .ds-folder-go{color:var(--c-accent);transform:translateX(2px)}
+/* 预览：文件夹卡光有一行标题会细成一根条，露几个站名才像卡。
+   chip 底色用 --c-text 派生（卡面是半透玻璃，--c-surface-alt 白叠白会看不见） */
+.ds-folder-peek{display:flex;flex-wrap:wrap;gap:6px;padding:0 16px 15px}
+.ds-peek-chip{max-width:calc(50% - 3px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:11.5px;line-height:1.5;color:var(--c-text-secondary);
+  background:color-mix(in srgb,var(--c-text) 8%,transparent);border-radius:7px;padding:3px 9px}
+.ds-peek-more{font-size:11.5px;line-height:1.5;color:var(--c-text-muted);padding:3px 2px;
+  font-family:var(--font-mono, monospace)}
+/* 层内面包屑：返回钮 + 「/ 文件夹名」+ 站点数 */
+.ds-crumb{display:flex;align-items:center;gap:8px;margin-bottom:14px}
+.ds-back{display:inline-flex;align-items:center;gap:5px;padding:6px 12px;cursor:pointer;
+  font-family:inherit;font-size:12.5px;color:var(--c-text-secondary);
+  background:var(--c-surface);border:1px solid var(--c-border);border-radius:9px;
+  transition:background .15s,color .15s,border-color .15s}
+.ds-back:hover{color:var(--c-accent);border-color:var(--c-accent);background:var(--c-accent-light)}
+.ds-back-ico{display:flex;align-items:center;transform:rotate(90deg)}  /* chevronDown → 指左 */
+.ds-back-ico svg{width:13px;height:13px}
+.ds-crumb-sep{color:var(--c-text-muted);font-size:12.5px}
+.ds-crumb-name{font-size:14px;font-weight:700;color:var(--c-text);letter-spacing:-.2px}
+.ds-crumb-count{margin-left:auto;font-size:11.5px;color:var(--c-text-muted);font-family:var(--font-mono, monospace)}
+.ds-subgroup + .ds-subgroup{margin-top:16px}
+.ds-subgroup-title{display:flex;align-items:center;gap:8px;margin:0 0 10px;font-size:12px;
+  font-weight:600;color:var(--c-text-secondary)}
+.ds-subgroup-count{font-size:11px;font-family:var(--font-mono, monospace);color:var(--c-text-muted);
+  background:var(--c-surface-alt);border-radius:20px;padding:1px 7px}
+
+/* ── 文件夹改名（v0.62）：三处入口（根级文件夹卡 / 面包屑 / 二级分组标题）共用 ──
+   铅笔常态就淡显、不做 hover-only —— 文件夹墙是触屏/触控板混用的，藏到看不见等于没有这个功能。 */
+.ds-folder-edit{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;
+  width:22px;height:22px;padding:0;cursor:pointer;border:0;border-radius:6px;
+  color:var(--c-text-muted);background:transparent;opacity:.45;transition:opacity .15s,color .15s,background .15s}
+.ds-folder-edit svg{width:13px;height:13px}
+.ds-folder-edit:hover,.ds-folder-edit:focus-visible{opacity:1;color:var(--c-accent);background:var(--c-accent-light)}
+/* 输入框吃掉剩余宽度并封顶：文件夹墙上是「图标 + 输入框 + 提示」，面包屑上是「… + 输入框 + 提示 + 站点数」 */
+.ds-rename-input{flex:1 1 auto;min-width:110px;max-width:340px;font-family:inherit;font-size:13px;
+  padding:3px 9px;color:var(--c-text);background:var(--c-surface);
+  border:1px solid var(--c-accent);border-radius:7px;outline:none}
+.ds-rename-input:focus{box-shadow:0 0 0 3px var(--c-accent-light)}
+.ds-rename-input:disabled{opacity:.6;cursor:progress}
+.ds-rename-input.bad{border-color:var(--c-required);background:color-mix(in srgb,var(--c-required) 5%,transparent)}
+.ds-rename-hint{flex-shrink:0;font-size:11.5px;color:var(--c-text-muted)}
+.ds-rename-err{flex-shrink:0;font-size:11.5px;font-weight:600;color:var(--c-required)}
+
 /* ── 卡片墙 ── */
 .ds-card-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
 .site-card{position:relative;background:var(--c-surface);border:1px solid var(--c-border);
@@ -1377,10 +1452,12 @@ td .zero{color:var(--c-warning);font-weight:600}
 .ds-site-archive .ds-metric,
 .ds-site-archive .ds-toolbar,
 .ds-site-archive .site-card,
+.ds-site-archive .ds-folder,
 .ds-site-archive .card{background:rgba(255,255,255,.55);-webkit-backdrop-filter:var(--wb-glass-blur);backdrop-filter:var(--wb-glass-blur)}
 [data-theme="dark"] .ds-site-archive .ds-metric,
 [data-theme="dark"] .ds-site-archive .ds-toolbar,
 [data-theme="dark"] .ds-site-archive .site-card,
+[data-theme="dark"] .ds-site-archive .ds-folder,
 [data-theme="dark"] .ds-site-archive .card{background:var(--c-surface);-webkit-backdrop-filter:none;backdrop-filter:none}
 /* 工具栏刷新/批量导入 ghost 按钮：玻璃 chip（发丝边分界于玻璃卡面，hover 提实 + accent 随动）；
    新建站点 btn-primary 已实色 accent 不动；深色同 raise 回实。 */
@@ -1641,6 +1718,7 @@ td .zero{color:var(--c-warning);font-weight:600}
 .ds-site-archive .ds-metric,
 .ds-site-archive .ds-toolbar,
 .ds-site-archive .site-card,
+.ds-site-archive .ds-folder,
 .ds-site-archive .card{background:rgba(255,255,255,.62);-webkit-backdrop-filter:var(--wb-glass-blur);backdrop-filter:var(--wb-glass-blur)}
 /* 卡片静置细微投影（原无投影 → 平）；hover 仍走基类 var(--shadow-md) 抬升 */
 .ds-card-grid .site-card{box-shadow:0 1px 1px rgba(80,92,140,.03),0 10px 22px -14px rgba(80,92,140,.16)}
@@ -2136,6 +2214,20 @@ td .zero{color:var(--c-warning);font-weight:600}
 .sel-hint.warn{color:var(--c-warning-strong)}
 /* .ce-row 是 4 列 grid（34px/字段名/选择器/留空时）→ 跨列占满整行，否则会被塞进第 5 格挤成竖条 */
 .ce-row .sel-hint{grid-column:1/-1;margin:-4px 0 2px}
+/* 分页模板配置期预览（v0.64）：正常态只留**一行摘要**（前两页的末段 + 共 N 页），
+   完整清单只在「有页被跳过」时才铺开 —— 正常配置本就无话可说，常驻 10 行 URL 是噪音。 */
+.pp-line{display:flex;flex-wrap:wrap;gap:0 4px;align-items:baseline;
+  font-size:11.5px;line-height:1.6;color:var(--c-hint);margin:2px 0 0;word-break:break-all}
+.pp-line code{background:none;padding:0;font-size:11.5px}
+.pp-sep,.pp-more{color:var(--c-text-secondary)}
+/* 偏离态（页被跳过）才铺开的完整清单。序号用 CSS counter 自绘，
+   避免浏览器默认 <ol> 缩进在不同宽度下把它挤出可视区。 */
+.pp-pages{list-style:none;counter-reset:pp;margin:2px 0 0;padding:0}
+.pp-pages>li{display:flex;gap:6px;align-items:baseline;font-size:11.5px;color:var(--c-hint);
+  padding:1px 0;counter-increment:pp;word-break:break-all}
+.pp-pages>li::before{content:counter(pp);flex:0 0 14px;text-align:right;
+  color:var(--c-text-secondary);font-variant-numeric:tabular-nums}
+.pp-pages code{background:none;padding:0;font-size:11.5px}
 /* v0.51 源表单「内容提取配置」卡（默认字段 + 自定义字段同卡）。.pf-* 是写死的自定义表网格（字段名/类型/
    规则/删除），默认字段少了「类型」多了「留空时」→ 另起一组 .ce-* 网格；.pf-add/.pf-del/.pf-block 全复用。
    默认字段每行 = 启用勾选(34px) + 字段名 + 选择器 + 留空回退说明，四列与 .pf-* 有意对齐成一张卡的观感。 */
@@ -2157,6 +2249,10 @@ td .zero{color:var(--c-warning);font-weight:600}
 .ce-note{font-size:11px;color:var(--c-hint);line-height:1.6;margin:2px 0 4px;padding-top:8px;border-top:1px dashed var(--c-border)}
 .ce-note.off{color:var(--c-warning-strong,var(--c-warning));font-weight:500}
 .ce-note:empty{display:none}
+/* `.field-note` 全仓**没有全局规则**（各调用处一律内联给 color/font-size），故它作为裸块级兄弟时
+   margin 为 0。卡内的小节（默认字段 / 附件正文 / 自定义字段）改成块级堆叠后，说明文字会贴住相邻
+   元素 —— 这里只给 .ce-block 内补上下间距（作用面 4 处，都是「输入框/表格下方紧跟说明」的同一形态）。 */
+.ce-block .field-note{margin:5px 0 2px}
 /* 台账层「撤销本层开关声明」（LedgerParseEditor）：声明式的那层没有折叠头了，改由这个按钮把
    include_* 键删回不声明 —— 只在已声明时出现，故不占常态版面 */
 .ce-reset{margin:0 0 6px;padding:3px 9px;font-size:11px;font-family:inherit;cursor:pointer;
@@ -2393,6 +2489,9 @@ td .zero{color:var(--c-warning);font-weight:600}
 .cs{position:relative;width:100%;min-width:0}
 .cs .form-input{padding-right:60px;text-overflow:ellipsis}   /* 给右侧 ▾/× 让位 */
 .cs .form-input:focus{box-shadow:0 0 0 3px color-mix(in srgb,var(--c-accent) 25%,transparent);border-color:var(--c-accent)}
+/* 必填红框：与 .req-invalid 同口径。组件根 .cs 是无边框容器（Vue 透传的 class 落它身上，
+   直接套 .req-invalid 只会给容器着色、输入框还是白的），故这里转发到内部 input。 */
+.cs.req-invalid .form-input{border-color:var(--c-required)!important;background:color-mix(in srgb,var(--c-required) 5%,transparent)!important}
 .cs-caret,.cs-clear{position:absolute;top:50%;transform:translateY(-50%);display:flex;align-items:center;
   justify-content:center;padding:0;border:none;background:transparent;cursor:pointer;line-height:0;z-index:2}
 .cs-clear{right:30px;width:20px;height:20px;border-radius:6px;color:var(--c-text-muted)}

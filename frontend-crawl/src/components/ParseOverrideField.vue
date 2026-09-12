@@ -18,7 +18,7 @@
       <span v-if="on" class="tag u-po-inline" title="该入口链接当前带独立解析覆盖">覆盖中</span>
     </div>
     <div v-if="on" class="po-body">
-      <LedgerParseEditor v-model="m" />
+      <LedgerParseEditor v-model="m" :seed="seed" />
       <div class="form-hint" style="color:var(--c-hint);font-size:11.5px;margin-top:6px">
         只取代<strong>上面声明的字段</strong>；未声明的字段照常继承站点「解析默认」→ 采集源。生效优先级：本覆盖 &gt; 站点解析默认 &gt; 采集源（采集源只对本站点与覆盖都没声明的键生效）。「默认抓取字段」未点过 = 不声明；勾或取消勾才把标题/正文开关真正落键，点「撤销本层开关声明」可回到不声明。清空全部字段 = 该链接不参与覆盖。
       </div>
@@ -33,6 +33,9 @@ import { lpMeaningful, lpBlank } from '../utils/parseProfile.js'  // v0.50 形�
 
 const props = defineProps({
   modelValue: { type: Object, default: () => lpBlank() },  // parse_override 编辑形态对象（父级 lpFill/lpBlank 保证键完整）
+  /* 该入口链接的 URL（v0.64）：仅作分页预览的种子传给内芯编辑器 —— 分页模板配在这个链接上，
+     预览就必须用这条链接的种子展开，否则「所见」与「实际会抓的」对不上。 */
+  seed: { type: String, default: '' },
 })
 const emit = defineEmits(['update:modelValue'])
 

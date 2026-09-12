@@ -41,6 +41,16 @@ def _legacy_tls_context() -> ssl.SSLContext:
     return ctx
 
 
+class AttachmentTooLarge(Exception):
+    """附件体积超上限（`fetch_bytes(max_bytes=...)`）。
+
+    **哨兵异常，不是抓取错误**：体积是确定性事实，重试与换代理只会把同一份超大文件再下一遍。
+    引擎 `_get` 就地捕获它并返回空体（形状同 `BlacklistBlocked`），**不得**让它冒到
+    `_fetch_window` 的通用 `except` —— 那会把「文件太大」记成「网络失败」，语义全错。
+    """
+
+
+
 def legacy_tls_hint(text: str) -> str:
     """命中「老式 TLS 重协商被拒」→ 返回人话指引；不是这个错则返回空串。
 
@@ -199,6 +209,14 @@ def _charset_of(resp) -> str:
     return m.group(1) if m else ""
 
 
+# `_http_fetch` 的「走文本路径」哨兵（见其 docstring：不用 None，避免与「不设上限」混淆）
+_TEXT_PATH = object()
+
+# POST 直连列表接口（v0.67）的默认 Content-Type。站点可在 `fetch.headers` 里覆盖
+# （表单式接口填 application/x-www-form-urlencoded —— 见 `_request_headers` 的判据）。
+_POST_CONTENT_TYPE = "application/json; charset=utf-8"
+
+
 class CrawlFetcher:
     """httpx 抓取器。fetch() 返回 (status, body)；失败重试后抛最后异常。
 
@@ -230,6 +248,10 @@ class CrawlFetcher:
             proxies = list(proxies or []) + [proxy]
         self._proxies = [p for p in (proxies or []) if isinstance(p, str) and p.strip()]
         base = {"User-Agent": user_agent, "Accept-Language": "zh-CN,zh;q=0.9", **hdrs}
+        # POST 分支判「用户有没有自己声明 Content-Type」（见 _request_headers）。**大小写不敏感**：
+        # fetch.headers 是用户手填的，写 `Content-Type` / `content-type` 都算声明，按字面比较会
+        # 判漏 → 逐请求头再补一条 → httpx 发出重复头，部分站点直接 400。
+        self._has_content_type = any(str(k).lower() == "content-type" for k in base)
         # legacy_tls 关（默认）→ **不传 verify**，与历史行为逐字节一致（httpx 默认上下文）；
         # 开 → 只换 SSL 上下文，证书校验照常（见 _legacy_tls_context）。
         self._legacy_tls = bool(legacy_tls)
@@ -260,17 +282,42 @@ class CrawlFetcher:
         # 全局域名黑名单（已归一化条目）：请求发起后遍历重定向链每一跳 host，命中即抛 BlacklistBlocked
         self._blacklist = blacklist or []
 
-    async def fetch(self, url: str, *, render: bool | None = None) -> tuple[int, str]:
+    async def fetch(self, url: str, *, render: bool | None = None,
+                    method: str = "GET", body: str | None = None) -> tuple[int, str]:
         """取页。`render` 为 None → 用实例配置；显式 `False` → 本次强制静态 httpx。
 
         逐次覆盖是为「仅列表页渲染」（`fetch.render_scope="list_only"`）：同一次 run 里
         列表/栏目页走浏览器、详情页回落 httpx，而 `render` 是实例级配置，无法按 URL 分派。
         只支持「关」——调用方不会用它把静态源临时打开成渲染（那会让 renderer 无谓初始化）。
+
+        `method` / `body`（v0.67 直连 POST 列表接口）：默认 `"GET"` / `None` —— 形参带默认值，
+        故 `fetch(url)` 的**调用形态与字节行为逐字不变**（引擎 `_get` 与各注入桩的契约）。
+        只在**显式声明**的种子上才会出现 `method="POST"`（引擎列表阶段按逐 URL 旁挂表传入），
+        其余三阶段（整站/详情/sitemap）永不传。
+
+        POST 与 `render` 互斥：`renderer` 只会 `page.goto`（GET），走了渲染就拿不到 POST 的
+        body。故 **POST 优先、本次强制静态**（`render` 让位）——引擎侧已在声明 POST 的种子上
+        显式传 `render=False` 并 emit WARN，此处再兜一道，防其它调用方误组合出「渲染一个
+        POST 接口」这种必然抓回空壳的形态。
         """
+        if method and method.upper() == "POST":
+            return await self._http_fetch(url, method="POST", body=body)  # type: ignore[return-value]
         use_render = bool(self._render) if render is None else bool(render)
         if use_render:
             return await self._render_fetch(url)
-        return await self._http_fetch(url)
+        return await self._http_fetch(url)  # type: ignore[return-value]
+
+    async def fetch_bytes(self, url: str, *, max_bytes: int | None = None) -> tuple[int, bytes]:
+        """取**原始字节**（附件用）：不解码、不渲染。
+
+        刻意做成与 `fetch` 并列的**兄弟方法**而非给它加参数 —— `fetch(url)` 的单参调用形态是
+        引擎 `_get` 与各测试注入桩的契约（见 `engine._get` 里那段注释），加 kwarg 会把既有桩全打挂。
+        附件不渲染：PDF/压缩包没有 DOM 可渲染，走浏览器纯属浪费。
+
+        `max_bytes` 给定即走**流式**（边下边累加、超限当即抛 `AttachmentTooLarge`）：
+        不先把整个响应收进内存再判超限 —— 上限 20MB 的语义在「坏站点回一份 2GB」时就是一次 OOM。
+        """
+        return await self._http_fetch(url, max_bytes=max_bytes)  # type: ignore[return-value]
 
     # ── 重定向链黑名单事前拦：每跳响应回来先判 Location，命中即不跟随 ──
 
@@ -296,7 +343,36 @@ class CrawlFetcher:
 
     # ── 代理池：轮询 + 故障切换 ──
 
-    async def _http_fetch(self, url: str) -> tuple[int, str]:
+    def _raise_on_blacklist(self, resp) -> None:
+        """兜底：遍历重定向链每一跳 host，命中全局黑名单即抛（B10 后主拦截在 event hook，此处防御纵深）。
+
+        `follow_redirects=True` 时 `resp.history` 保留每跳（`.request.url` 为跳转前 URL，
+        `resp` 的 `.request.url` 为最终 URL）。**流式路径必须在读 body 之前调本函数** ——
+        跳转目标只有拿到响应头才可见，先收字节就等于先把黑名单域的内容下了一轮。
+        """
+        if not self._blacklist:
+            return
+        for hop in [*resp.history, resp]:
+            h = extract_host(str(hop.request.url))
+            if is_blacklisted_host(h, self._blacklist):
+                raise BlacklistBlocked(h)
+
+    async def _http_fetch(self, url: str, *, max_bytes=_TEXT_PATH,
+                          method: str = "GET", body: str | None = None):
+        """`max_bytes` 未传（= `_TEXT_PATH` 哨兵）→ 文本路径（`(status, str)`，与历史行为逐字节一致）。
+
+        显式传入 `max_bytes` → 字节路径（`(status, bytes)`，流式 + 超限即抛 `AttachmentTooLarge`）；
+        `max_bytes=None` 是**合法的「不设上限」**，此时只流式收全、不做任何截断。
+
+        为什么不用 `None` 当「文本路径」的哨兵：`fetch_bytes(url)` 漏传 `max_bytes` 会静默走文本
+        路径、把 `decode_html` 出来的 **str** 标成 bytes 返回（签名写的可是 bytes）—— 调用方拿到的是
+        被当文本洗过一遍的乱码。哨兵把「走哪条路」与「上限多少」拆成两个互不干扰的决定。
+
+        `method="POST"` + `body`（v0.67 直连 POST 列表接口）：**只在文本路径**有意义（附件字节
+        路径不接受 POST —— `fetch_bytes` 不传这两个参数，PDF/压缩包也没有「用 POST 取」的场景）。
+        POST 与 GET 共用这下面**同一套**重试 / 代理池轮询故障切换 / 302 黑名单事前拦 / 解码链路，
+        刻意不另起一条裸请求 —— 另起就等于把反爬与代理池对这条通道整体旁路。
+        """
         if self._login and not self._logged_in:
             await self._do_login()
         last_exc: Exception | None = None
@@ -304,21 +380,38 @@ class CrawlFetcher:
         for attempt in range(self._retries + 1):
             client = self._clients[self._cursor]
             try:
-                resp = await client.get(url, headers=self._request_headers())
-                self._cursor = (self._cursor + 1) % n  # 成功 → 下一请求轮询换代理
-                # 黑名单覆盖重定向链每一跳的兜底（B10 后主拦截在 event hook，此处防御纵深）：
-                # follow_redirects=True 时 resp.history 保留每跳（`.request.url` 为跳转前 URL，
-                # resp 的 `.request.url` 为最终 URL）。命中即抛。
-                if self._blacklist:
-                    for hop in [*resp.history, resp]:
-                        h = extract_host(str(hop.request.url))
-                        if is_blacklisted_host(h, self._blacklist):
-                            raise BlacklistBlocked(h)
-                # 解码唯一入口 parser.decode_html（声明→utf-8→gb18030→latin-1 补位），不再本地重复实现
-                return resp.status_code, decode_html(resp.content, declared=_charset_of(resp))
+                if max_bytes is _TEXT_PATH:
+                    if (method or "").upper() == "POST":
+                        resp = await client.post(url, headers=self._request_headers(post=True),
+                                                 content=(body or "").encode("utf-8"))
+                    else:
+                        resp = await client.get(url, headers=self._request_headers())
+                    self._cursor = (self._cursor + 1) % n  # 成功 → 下一请求轮询换代理
+                    self._raise_on_blacklist(resp)
+                    # 解码唯一入口 parser.decode_html（声明→utf-8→gb18030→latin-1 补位），不再本地重复实现
+                    return resp.status_code, decode_html(resp.content, declared=_charset_of(resp))
+                # 附件：流式。httpx 的 response hook 在 `_send_single_request` 之后、读 body
+                # 与跟随重定向**之前**执行（见 Client._send_handling_redirects），故上面那个
+                # `_hook_response` 的事前拦在流式下照常生效；下面再补一道显式兜底。
+                async with client.stream("GET", url, headers=self._request_headers()) as resp:
+                    self._cursor = (self._cursor + 1) % n
+                    # 顺序要紧：先黑名单（不读字节），再 Content-Length（不读字节），最后才收。
+                    self._raise_on_blacklist(resp)
+                    declared = (resp.headers.get("content-length") or "").strip()
+                    if max_bytes is not None and declared.isdigit() and int(declared) > max_bytes:
+                        raise AttachmentTooLarge(f"Content-Length {int(declared)} 字节 > 上限 {max_bytes}")
+                    buf = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        buf.extend(chunk)
+                        if max_bytes is not None and len(buf) > max_bytes:
+                            # 声明缺/撒谎时的兜底闸；边下边判，不会先收满整个响应
+                            raise AttachmentTooLarge(f"已接收 {len(buf)} 字节 > 上限 {max_bytes}")
+                    return resp.status_code, bytes(buf)
             except Exception as e:
                 if isinstance(e, BlacklistBlocked):
                     raise  # 黑名单命中是确定性结果：不重试、不切换代理
+                if isinstance(e, AttachmentTooLarge):
+                    raise  # 体积是确定性事实：重试/换代理只会把同一份超大文件再下一遍
                 last_exc = e
                 self._cursor = (self._cursor + 1) % n   # 失败 → 故障切换到下一代理
                 if attempt < self._retries:
@@ -334,9 +427,20 @@ class CrawlFetcher:
                                    type(e).__name__, _exc_tail(e))
         raise last_exc  # type: ignore[misc]
 
-    def _request_headers(self) -> dict[str, str]:
+    def _request_headers(self, post: bool = False) -> dict[str, str]:
+        """逐请求头（客户端 base 之外的那几个）。`post=True` 时补默认 `Content-Type`。
+
+        只在**用户没自己声明**时才补：`fetch.headers` 里写的 Content-Type 已在 client base 上，
+        逐请求头会**盖过**它 —— 表单式（`application/x-www-form-urlencoded`）接口就靠这个覆盖，
+        无条件补等于把那些站点悄悄改成发 JSON。
+        """
+        h: dict[str, str] = {}
         cookie = "; ".join(x for x in (self._cookie_header, self._session_cookie) if x)
-        return {"Cookie": cookie} if cookie else {}
+        if cookie:
+            h["Cookie"] = cookie
+        if post and not self._has_content_type:
+            h["Content-Type"] = _POST_CONTENT_TYPE
+        return h
 
     # ── 登录态：表单登录一次，捕获会话 Cookie ──
 

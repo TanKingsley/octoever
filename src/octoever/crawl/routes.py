@@ -31,6 +31,7 @@ from .detect import analyze as detect_analyze
 from .detect import recommend_template as detect_recommend
 from .engine import _INCREMENTAL_TYPES, run_crawl
 from .fetcher import CrawlFetcher, http_status_hint, legacy_tls_hint
+from .pagination_lint import explain_pagination
 from .parser import count_matches
 from .quota import QuotaExceeded, daily_pages, used_today
 from .redact import redact_source_for_api
@@ -45,9 +46,9 @@ from .security import (
     extract_host,
     find_blacklisted,
     find_internal_targets,
-    host_in_allowed,
     load_domain_blacklist,
-    site_authorized_domains,
+    scope_allows,
+    site_fetch_scope,
 )
 from .selector_lint import lint_parse_selectors, lint_selectors
 from .settings import (
@@ -196,17 +197,38 @@ def _resolve_data_source_link(tenant: str, req: dict, existing: dict | None) -> 
         raise HTTPException(status_code=400, detail="归属数据源不存在")
     if not ds.get("enabled") and (existing is None or (existing.get("data_source_id") or "") != ds_id):
         raise HTTPException(status_code=400, detail="该数据源已停用，不能归属新建采集源")
-    scope = site_authorized_domains(ds)  # 站点授权范围 = [主域名] + 附加授权域名（服务端强制只读，前端只读提示，此处兜底）
+    # 站点抓取授权范围（服务端强制只读，前端只读提示，此处兜底）。站点开「不限制域名」→
+    # site_fetch_scope 返回空列表 = 不限：强置给源后引擎 _allowed 全放行，下面的种子校验也一并放行。
+    scope = site_fetch_scope(ds)
     req["allowed_domains"] = scope
     for s in (req.get("seeds") or []):  # 与 compliance._structural_check 同语义
-        if not host_in_allowed(extract_host(s), scope):
+        if not scope_allows(extract_host(s), scope):
             joined = "、".join(scope) or ds.get("domain") or ""
             raise HTTPException(status_code=400,
                                 detail=f"种子 URL 不在归属数据源授权域名内（{joined}）：{s}")
 
 
 # 敏感字段：修改后须重新审批（种子 URL / 授权域名 / 输出目标 / 类型 / 归属数据源 —— 直接决定「爬什么、写哪」）
-_SENSITIVE_FIELDS = ("seeds", "allowed_domains", "output", "type", "data_source_id")
+_SENSITIVE_FIELDS = ("seeds", "allowed_domains", "output", "type", "data_source_id", "parse")
+# parse 里**只有**这两个键敏感（v0.67 直连 POST 列表接口）：请求形态决定「这批数据从哪个接口、
+# 带什么去取」——改 body 等于换了一个数据来源，且 body 可能带 token，故与 seeds 同口径须重审批。
+# **不能**把 parse 整个当敏感块：选择器/翻页/字段天天在调，那样改一个字就触发重审批（同 output
+# 只挑 mode/conn 那几个键、不比整块的先例）。
+_PARSE_SENSITIVE_KEYS = ("request_method", "request_body")
+
+
+def _parse_sensitive_key(o) -> dict:
+    """parse 的敏感切片（body 原样比 —— 请求体里的空白/换行是用户有意的）。
+
+    method **只区分「是不是 POST」**：存储侧归一后恒为字面 `"GET"`/`"POST"`，而前端 payload 在
+    没配过时**根本不带这个键**（`""`）—— 两边都按「非 POST 即空」折叠，否则每次改名保存都会被
+    判成敏感字段变化、无端打回 pending_approval（与 output 归一化要挡的是同一类误判）。
+    """
+    p = o if isinstance(o, dict) else {}
+    return {
+        "request_method": "POST" if str(p.get("request_method") or "").strip().upper() == "POST" else "",
+        "request_body": p.get("request_body") if isinstance(p.get("request_body"), str) else "",
+    }
 # 产出去向 mode / file_format 也是敏感键：改「落库 or 不落库 or 写文件」直接决定结果去向，
 # 已批准源改动需重新审批（与 target_table 等同口径）。
 _OUTPUT_SENSITIVE_KEYS = ("target_table", "datasource_id", "conflict_strategy", "mode", "file_format")
@@ -253,6 +275,10 @@ def _sensitive_changed(old: dict, req: dict) -> bool:
                     "conn": _conn_key(o),
                 }
             if _norm(old.get("output") or {}) != _norm(req.get("output") or {}):
+                return True
+        elif k == "parse":
+            # 只比请求形态那两个键（见 _PARSE_SENSITIVE_KEYS 上方注释）；其余解析键改动不触发。
+            if _parse_sensitive_key(old.get("parse")) != _parse_sensitive_key(req.get("parse")):
                 return True
         elif k in ("type", "data_source_id"):
             # 字符串等值比较——不能落进下方列表分支，否则字符串会被逐字符拆
@@ -538,7 +564,7 @@ async def list_sources(request: Request):
     items = _store().list(tenant)
     ds_rows = get_data_source_store().list(tenant)
     ds_map = {d["id"]: d["name"] for d in ds_rows}
-    ds_scope = {d["id"]: site_authorized_domains(d) for d in ds_rows}  # 站点实时授权范围（含附加域）
+    ds_scope = {d["id"]: site_fetch_scope(d) for d in ds_rows}  # 站点实时抓取范围（含附加域；不限制域名 → []=不限）
     ds_by_id = {d["id"]: d for d in ds_rows}
     ds_meta = {}
     for _d in ds_rows:
@@ -552,9 +578,13 @@ async def list_sources(request: Request):
         dsi = (it.get("data_source_id") or "").strip()
         redacted["data_source_name"] = ds_map.get(dsi, "")
         if dsi:
-            # 已归属源授权域名随站点实时范围（主域名 + 站点附加授权域名）；存储快照仅为历史值，
-            # 站点改附加域后此处直接反映当前生效范围，前端锁定展示与实际放行一致
-            redacted["allowed_domains"] = ds_scope.get(dsi) or redacted["allowed_domains"]
+            # 已归属源授权域名随站点实时范围；存储快照仅为历史值，站点改附加域后此处直接反映
+            # 当前生效范围，前端锁定展示与实际放行一致。
+            # **按站点行存在与否判断，不能用 `or` 回落**：不限制域名时 site_fetch_scope 返回 []，
+            # 而 [] 是假值，`or` 会把它当成「没拿到」而回落到开关之前的收紧快照 → 详情页显示
+            # 「只授权 example.com」而实际全放行，展示与实际当场打架。
+            if dsi in ds_scope:
+                redacted["allowed_domains"] = ds_scope[dsi]
             # 已归属源限速等传输值读站点档回显：`_strip_transport` 写入时已把 rate_per_min 等键
             # 从源级 fetch 剥离 → 不回显则前端 `fetch.rate_per_min || 0` 会显示「0 次/分」，
             # 而 0 是合法的「不限速」值，把「站点档接管」误读成「没限速」。站点缺失（悬链）不带。
@@ -591,12 +621,12 @@ async def get_source(source_id: str, request: Request):
     dsi = (source.get("data_source_id") or "").strip()
     redacted["data_source_name"] = ds_map.get(dsi, "")
     if dsi:
-        # 同 list_sources：已归属源授权域名回显站点实时范围（含附加授权域名）
+        # 同 list_sources：已归属源授权域名回显站点实时范围（含附加授权域名）。
+        # 守卫按站点行存在与否，**不是** `if scope:`—— 不限制域名时 scope 为 []，会被当成
+        # 「没拿到」而把开关之前的收紧快照回显出去（同 list_sources 的 `or` 回落，同一个坑）
         _d = next((x for x in ds_rows if x["id"] == dsi), None)
         if _d is not None:
-            scope = site_authorized_domains(_d)
-            if scope:
-                redacted["allowed_domains"] = scope
+            redacted["allowed_domains"] = site_fetch_scope(_d)
             # 同 list_sources：传输值（限速/超时/重试/渲染）读站点档回显，源级已被 _strip_transport 剥离
             redacted["site_access"] = site_transport_display(_d)
     # B 轮注解：所属站点级反爬暂停（只读展示）
@@ -1050,11 +1080,33 @@ async def validate_selectors(req: dict, request: Request):
     return {"ok": all(r["ok"] for r in results.values()), "results": results}
 
 
+@router.post("/preview-pagination")
+async def preview_pagination(req: dict, request: Request):
+    """分页模板**配置期预览**：把「这条模板会展开出哪些列表页」提前给用户看（离线，零 IO、不碰目标站）。
+
+    解决两件事：(1) `{n-K}` 的偏移 K 该怎么定 —— 填完即见展开结果，不用自己数站点第 2 页的编号；
+    (2) 「模板只有 `{n}` 没有落点」会**静默不翻页**（引擎当 paramJson 解析失败），这里给出诊断。
+
+    - 与运行时同口径：展开直接走 `engine._expand_page_url` / `resolve_list_pages`（**唯一实现**），
+      故「预览看到的页」== 引擎在页数预算内会入队的页；但它是**上界**，真实轮次会在空页/404 提前停；
+    - **不接预览限流**：本端点零网络/DB/Redis IO、不打目标站，而 `preview_limits` 保护的是目标站与探测额度。
+      这里接预览桶会让用户「打几个字就烧掉 10/min」；真正的护栏是下面的尺寸上限；
+    - 响应恒 200 + 结构化结果（除角色闸）：前端按 `kind`/`message` 渲染，不靠状态码判成败。
+    """
+    _require_role(request, "editor")
+    seed = str((req or {}).get("seed") or "")[:2000]
+    template = str((req or {}).get("template") or "")[:2000]
+    return explain_pagination(seed, template, (req or {}).get("max_pages"))
+
+
 # 逐选择器命中徽标的三项：(选择器键, 中文名, 该选择器作用在哪种样本页)
 _PREVIEW_SEL_KEYS = (
     ("selector", "条目选择器", "list"),
     ("title_selector", "标题选择器", "detail"),
     ("content_selector", "正文选择器", "detail"),
+    # 附件选择器（v0.63）作用在**详情页**上（与正文同页）—— 数的是它命中几个链接。
+    # 命中数不等于「能抽出正文」：候选还要过文档类型筛（网页链接会被跳过），那一步在引擎侧。
+    ("attachment_selector", "附件选择器", "detail"),
 )
 
 
@@ -1232,6 +1284,11 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     _PV_FLAGS = (("include_title", "title_selector", "标题", run_source.get("type") != "api"),
                  ("include_content", "content_selector", "正文", True))
     _pv_off_keys = {sk for fk, sk, _l, ap in _PV_FLAGS if ap and _pv_parse.get(fk, True) is False}
+    # 附件选择器（v0.63）与正文同生共死：正文开关关掉时引擎连附件都不下载（见引擎里那条契约），
+    # 故一并归入 off → 徽标显示「未执行」而非「0 命中」（后者会被读成选择器写坏了）。
+    # 它不单独出提示文案（用户看到的是「正文」那条），故不并进 _PV_FLAGS。
+    if "content_selector" in _pv_off_keys:
+        _pv_off_keys.add("attachment_selector")
     _pv_off = [label for fk, sk, label, ap in _PV_FLAGS if sk in _pv_off_keys and ap]
     if _pv_off:
         emit("WARN", f"本源已关闭「{'」「'.join(_pv_off)}」抓取（默认抓取字段未勾选）——"
@@ -1536,8 +1593,10 @@ async def export_crawl_task(run_id: int, request: Request, max_rows: int = 10000
       每轮留存快照只含本轮行 → 全量快照按 source_ref 合成整份累积后渲染（本轮就是"把增量并进去再导出"）；
     - 无留存/空 → 400（保 test_export_guards）；
     - format: csv|xlsx（默认 csv）；CSV 带 BOM + Excel 公式注入防护；
-    - **有单元格超 32767 字（Excel 单元格硬上限）→ 自动改出 zip**（表格 + content/*.txt 完整正文），
-      否则单文件；扩展名以服务端 Content-Disposition 为准，前端勿写死。
+    - **有单元格超 32767 字（Excel 单元格硬上限）或该轮含附件原件 → 自动改出 zip**
+      （表格 + content/*.txt 完整正文 + attachments/* 原件），否则单文件；两条来源合进同一个
+      zip，不会套娃。附件原件已过 TTL 被清理时该格标注、表格照常导出。扩展名以服务端
+      Content-Disposition 为准，前端勿写死。
 
     不再「file artifact 命中先取现成文件」：产物是跑时按旧口径生成的，直接回吐会把超长挤串行、
     被 openpyxl 静默截断的文件原样发给用户。改为一律从行重建（成本可忽略，且顺带修掉陈旧产物）。
@@ -1585,7 +1644,12 @@ async def export_crawl_task(run_id: int, request: Request, max_rows: int = 10000
             raise HTTPException(status_code=400, detail="该任务留存快照为空，无可导出的数据")
         base = f"task_{run_id}"
 
-    content, ext = build_rows_export(rows, fmt)
+    # 附件原件随行交付：注入按租户定位的解析器（export.py 自己不碰磁盘）。三条取数路径都靠
+    # 「附件文件」列里的定位符定位原件 —— 合并快照会剥掉 `_attach` 内部键、落库表也没有它，
+    # 故那列是唯一可用的线索。原件已被 TTL 清理时解析器返回 None，导出降级标注、不 500。
+    from .artifacts import attachment_resolver
+
+    content, ext = build_rows_export(rows, fmt, attach_resolver=attachment_resolver(tenant))
     media = {
         "csv": "text/csv; charset=utf-8",
         "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

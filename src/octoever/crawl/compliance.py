@@ -31,18 +31,27 @@ _UA_DEFAULT = DEFAULT_UA  # 探测默认 = 真实浏览器 UA（ua.py）
 async def _httpx_fetcher(url: str, *, timeout: float, user_agent: str,
                          proxy: str = "", cookies: dict | None = None,
                          headers: dict | None = None,
-                         legacy_tls: bool = False) -> tuple[int, str]:
+                         legacy_tls: bool = False,
+                         method: str = "GET", body: str | None = None) -> tuple[int, str]:
     """默认抓取器：httpx 跟随重定向，返回 (status, body)。
 
     proxy/cookies/headers/legacy_tls 从采集源 fetch 配置透传（P2-② 反爬 + 1.1 请求头）：
     需代理/Cookie/自定义头/TLS 兼容才可达的源，自动合规检查与运行时抓取走同一通道，
     避免「检查拒掉但运行能通」的自相矛盾 —— legacy_tls 尤其如此：不同步的话，
     开了开关的源仍会在自动检查被判不可达，**批不下来，开关等于白开**。
+
+    `method` / `body`（v0.67 直连 POST 列表接口）同理：**只答 POST 的接口被 GET 探 → 405/404
+    → 判不可达 → 源批不下来**，与 legacy_tls 完全同形。形参带默认值，故既有桩与调用零改动。
+    Content-Type 的默认与覆盖规则与 `fetcher._http_fetch` 同口径（用户声明优先）。
     """
     import httpx
 
-    from .fetcher import _legacy_tls_context
+    from .fetcher import _POST_CONTENT_TYPE, _legacy_tls_context
     tls_kw = {"verify": _legacy_tls_context()} if legacy_tls else {}
+    if method.upper() == "POST" and not any(str(k).lower() == "content-type" for k in (headers or {})):
+        request_ct = _POST_CONTENT_TYPE
+    else:
+        request_ct = ""
     async with httpx.AsyncClient(
         follow_redirects=True, timeout=timeout,
         headers={"User-Agent": user_agent, "Accept-Language": "zh-CN,zh;q=0.9"},
@@ -56,8 +65,39 @@ async def _httpx_fetcher(url: str, *, timeout: float, user_agent: str,
         for k, v in (headers or {}).items():
             if v is not None:
                 req_headers[k] = str(v)
-        resp = await client.get(url, headers=req_headers)
+        if request_ct:
+            req_headers.setdefault("Content-Type", request_ct)
+        if method.upper() == "POST":
+            resp = await client.post(url, headers=req_headers, content=(body or "").encode("utf-8"))
+        else:
+            resp = await client.get(url, headers=req_headers)
         return resp.status_code, resp.text
+
+
+def _post_probe_of(source: dict, seed: str) -> tuple[str, str] | None:
+    """该种子是否声明了 POST 直连 → `("POST", 第 1 页请求体)`；否则 None（v0.67）。
+
+    与运行时**同一判据**（`engine.resolve_post_request`）+ **同一解析分层**（`_resolve_parse_for`：
+    入口链接 override > 站点默认 > 源级）—— 探针自己拼一份就会漂移，而漂移的后果正是
+    「引擎抓得到、审批永远过不了」。页码取第 1 页：可达性与选择器探测都只需要一个能返回数据的样本。
+    """
+    if (source.get("type") or "") != "list_page":
+        return None
+    from .engine import (_has_page_placeholder, _render_body_page,
+                         _resolve_parse_for, resolve_post_request)
+    raw_rules = source.get("parse_rules")
+    rules = raw_rules if isinstance(raw_rules, list) else []
+    eff = _resolve_parse_for(seed, source.get("parse") or {}, rules)
+    req = resolve_post_request(eff)
+    if req is None:
+        return None
+    _method, body_tpl = req
+    if not _has_page_placeholder(body_tpl):
+        return req
+    # 用 body 版求值（允许 0）：0-based 接口的 `{n-1}` 在第 1 页求值出 0，用 _render_page 会返回
+    # 空串 → 探针判「未声明」→ 退回 GET 探 → 判不可达 → **又批不下来**（本函数就是为了防这个）。
+    rendered = _render_body_page(body_tpl, 1)
+    return ("POST", rendered) if rendered else None
 
 
 def _structural_check(source: dict) -> tuple[bool, str]:
@@ -117,7 +157,13 @@ async def _reachability_check(source: dict, fetcher, timeout: float, ua: str) ->
     fails: list[str] = []
     for seed in seeds:
         try:
-            status, _ = await fetcher(seed, timeout=timeout, user_agent=ua)
+            post = _post_probe_of(source, seed)
+            if post is None:
+                status, _ = await fetcher(seed, timeout=timeout, user_agent=ua)
+            else:
+                # 只答 POST 的接口必须用 POST 探：GET 探恒 405/404 → 判不可达 → 批不下来
+                status, _ = await fetcher(seed, timeout=timeout, user_agent=ua,
+                                          method=post[0], body=post[1])
             if not (200 <= status < 400):
                 fails.append(f"{seed} → {http_status_label(status)}")
         except Exception as e:
@@ -164,7 +210,13 @@ async def _selector_check(source: dict, fetcher, timeout: float, ua: str) -> tup
             continue  # 该种子未配列表解析 → 无判据（同旧「无选择器/JSON 路径」豁免）
         probed += 1
         try:
-            status, body = await fetcher(seed, timeout=timeout, user_agent=ua)
+            post = _post_probe_of(source, seed)
+            if post is None:
+                status, body = await fetcher(seed, timeout=timeout, user_agent=ua)
+            else:
+                # 同可达性：POST-only 接口用 GET 探必空手 → 「选择器未命中任何元素」误拒
+                status, body = await fetcher(seed, timeout=timeout, user_agent=ua,
+                                             method=post[0], body=post[1])
             if status >= 400:
                 return False, f"选择器探测页返回 {http_status_label(status)}: {seed}"
             if not body:
@@ -236,9 +288,13 @@ async def run_auto_check(source: dict, fetcher=None) -> dict:
     probe_headers = fetch_cfg.get("headers") if isinstance(fetch_cfg.get("headers"), dict) else None
     probe_legacy_tls = bool(fetch_cfg.get("legacy_tls"))
     if fetcher is None:
-        fetcher = lambda url, *, timeout, user_agent: _httpx_fetcher(  # noqa: E731
+        # `method`/`body` 必须透传（v0.67）：POST 直连种子会带这对 kwarg 调进来，不收就是
+        # **TypeError → 探测直接炸**。这正是「只在显式非默认路径多传 kwarg」纪律的另一面 ——
+        # 判据在 `_post_probe_of`（未声明 POST 时一个 kwarg 都不多传），所以注入桩不受影响。
+        fetcher = lambda url, *, timeout, user_agent, method="GET", body=None: _httpx_fetcher(  # noqa: E731
             url, timeout=timeout, user_agent=user_agent, proxy=probe_proxy,
-            cookies=probe_cookies, headers=probe_headers, legacy_tls=probe_legacy_tls)
+            cookies=probe_cookies, headers=probe_headers, legacy_tls=probe_legacy_tls,
+            method=method, body=body)
 
     items: list[dict] = []
 

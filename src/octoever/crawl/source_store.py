@@ -388,6 +388,7 @@ def _normalize_fetch(value) -> dict:
 _FIELD_RESERVED_NAMES = frozenset({
     "ref", "content", "url", "title", "source_ref", "task_id", "id", "index",
     "site_name", "site_domain",  # 落库来源列（persist 按行 URL 归属站点台账写入）
+    "附件文件",  # 附件原件列（persist._build_rows 从 `_attach` 提升，见 export.ATTACH_COL）
     "_title", "_url", "_crawled_at", "created_at",
 })
 _FIELD_MAX = 24  # 自定义字段条数上限（防配置越界爆列/爆 payload）
@@ -532,11 +533,30 @@ def _normalize_fields(value):
 _SITE_PARSE_KEYS = (
     "content_selector", "title_selector", "fields",
     "selector", "pagination", "data_path", "url_field", "html_under_json",
+    # attachment_selector（v0.63 附件正文）：详情页上指向附件 <a> 的选择器。**结构性** ——
+    # 同栏目同构，站点层配一次即全归属源继承（河南「规范性文件」栏即此形态）。
+    # 另外两个附件键是**行为**键，见下 _RUNTIME_ONLY_PARSE_KEYS。
+    "attachment_selector",
 )
-# 仅运行时台账层（parse_default / parse_override）可带的「抓取行为」键；**不进跨站规则快照** ——
-# 装配引擎对 include_* 与列表预算读 base parse（多站路径本就无效），fields 装配侧一贯剥离，
-# 规则只保留结构性快照，存量行为逐字节不变。
-_RUNTIME_ONLY_PARSE_KEYS = ("max_pages", "include_title", "include_content")
+# 仅运行时台账层（parse_default / parse_override）可带的键；**不进跨站规则快照**（域名规则）。
+#
+# 两类成员，**不进快照的理由不同，别一律当成「行为键」**：
+# - **抓取行为键** max_pages / include_title / include_content / attachment_mode /
+#   attachment_min_chars：装配引擎对它们读 base parse（多站路径本就无效），进快照等于发出一条
+#   看着生效、实则被忽略的规则；
+# - **请求形态键** request_method / request_body（v0.67 直连 POST 列表接口）：语义上是**结构性**的
+#   （它决定「怎么取这个列表」，与 selector/data_path 同族），只因**请求体可能带 token** 而刻意
+#   不进快照 —— 快照会把 body 复制进同域每条装配源的配置，`routes._SENSITIVE_FIELDS` 覆盖不到
+#   `parse_rules`，等于凭据复制且零脱敏。
+#
+# ⚠️ 三层继承的实际覆盖面（已核 access.effective_source）：**源级**恒可带；**已归属源**的站点
+# `parse_default` 可以（那一支把 parse_default 逐键**直接并进 out["parse"]**，不走下面的剥键）；
+# **入口链接 `parse_override`** 可以（发的是 URL 规则，只对域名规则剥键）。**只有装配源
+# （parse_from_ledger）用不上** —— 它的站点规则走域名规则，被 `_normalize_parse_rules` /
+# `_apply_ledger_rules` 剥掉。这与 max_pages/attachment_mode 今天的处境相同。
+_RUNTIME_ONLY_PARSE_KEYS = ("max_pages", "include_title", "include_content",
+                            "attachment_mode", "attachment_min_chars",
+                            "request_method", "request_body")
 _RUNTIME_PARSE_KEYS = _SITE_PARSE_KEYS + _RUNTIME_ONLY_PARSE_KEYS
 
 
@@ -556,6 +576,60 @@ def _max_pages_declared(raw) -> int | None:
         return None
     ceiling = max(1, int(settings.crawl_list_pages_ceiling or 0) or 200)
     return min(value, ceiling)
+
+
+def _attachment_mode_value(raw) -> str:
+    """附件取材模式归一：只认 `fallback` / `append` / `file_only`，其余（含缺键、垃圾串、None）→ `fallback`。
+
+    非法值**不原样入库**：`attachment_mode` 会被引擎直接比较 `== "append"` / `== "file_only"`，
+    存进来的垃圾串会让模式静默退化成 fallback —— 用户以为自己配了 append。归一在写侧收口，
+    读侧才敢只看这几个字面量。
+    """
+    s = str(raw or "").strip().lower()
+    return s if s in ("fallback", "append", "file_only") else "fallback"
+
+
+ATTACHMENT_MIN_CHARS_DEFAULT = 200
+
+
+def _attachment_min_chars_value(raw) -> int:
+    """附件 fallback 阈值归一：**非负整数**（`0` = 合法值「正文多长都用附件」），负数/非法回 200。
+
+    不得写 `x or 200` —— 那会把 0 吞成 200（同 `rate_per_min = 0` 的 0 家族坑；本项目已栽过多次）。
+    """
+    if isinstance(raw, bool):
+        return ATTACHMENT_MIN_CHARS_DEFAULT
+    try:
+        v = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return ATTACHMENT_MIN_CHARS_DEFAULT
+    return v if v >= 0 else ATTACHMENT_MIN_CHARS_DEFAULT
+
+
+def _request_method_value(raw, body=None) -> str:
+    """列表接口请求方法归一（源级）：只认 `POST`，其余（缺键/`GET`/垃圾串/None）→ `GET`。
+
+    与 `_attachment_mode_value` 同法在**写侧收口**：引擎只比较 `== "POST"`，存进来的垃圾串会
+    静默退化成 GET（用户以为配了 POST，实际发的是 GET）。**大小写不敏感** —— 用户填 `post`
+    是常态，按字面比会把声明悄悄丢掉。
+
+    `body` 非空时才承认 POST（v0.67 收口）：`resolve_post_request` 要求两者成对，只存 method
+    会让引擎判「未声明」→ 静默退回 GET。半个声明在这里就折叠成 `GET`（= 存储层的「没声明」），
+    前端另有 `lpIssues` 提前红字拦下，两条路都不给「配了却不生效且不报错」留缝。
+    """
+    if str(raw or "").strip().upper() != "POST":
+        return "GET"
+    return "POST" if _request_body_value(body) else "GET"
+
+
+def _request_body_value(raw) -> str:
+    """列表接口请求体归一（源级）：只收**非空字符串**原样，其余 → `""`（= 无请求体）。
+
+    刻意不 `str(v or "")`：那会把 dict/list 变成 Python repr（单引号、`True`/`None`）—— **不是
+    合法 JSON**，POST 出去必被接口拒。前端送来的一律是文本域里的字符串；到这里还不是字符串，
+    说明是接口直调或 CSV 导入，宁可当没声明，也不要把一段必然被拒的伪 JSON 发出去。
+    """
+    return raw if isinstance(raw, str) and raw.strip() else ""
 
 
 def _normalize_site_parse(value) -> dict:
@@ -585,6 +659,42 @@ def _normalize_site_parse(value) -> dict:
                 out[k] = p
         elif k in ("include_title", "include_content"):
             if isinstance(v, bool):
+                out[k] = v
+        elif k == "attachment_mode":
+            # 声明式：只认三个字面量才算「本层声明」；缺键/垃圾值 = 不声明（随源级），
+            # 不能落默认值 —— 落了就等于无条件盖掉归属源的模式
+            m = str(v or "").strip().lower()
+            if m in ("fallback", "append", "file_only"):
+                out[k] = m
+        elif k == "attachment_min_chars":
+            # 同上：**必须是显式非负整数**才算声明（0 也合法），缺键/空/负数/垃圾 = 不声明。
+            # 否则落进下面那条 str() 通吃分支 → 存成字符串 "200"，运行时 int() 才炸。
+            # ⚠️ 判空**不能**写 `str(v or "")` —— `0 or ""` 得 `""`，合法的 0 会被当成「没声明」丢掉
+            # （本仓 `x or 60` 家族老坑；这里 0 = 恒用附件，正是用户会填的值）。
+            if not isinstance(v, bool) and v is not None and str(v).strip():
+                try:
+                    iv = int(str(v).strip())
+                except (TypeError, ValueError):
+                    iv = -1
+                if iv >= 0:
+                    out[k] = iv
+        elif k == "request_method":
+            # v0.67 直连 POST 列表接口：**只认 "POST" 才算本层声明**。GET/空/垃圾值一律不落键
+            # —— 与 attachment_mode 同口径（声明式：不落键 = 随下一层，不是「显式声明成默认」）。
+            # 显式关掉下层声明的 POST 不在本次范围（要的是「多一层能不能打这个接口」，
+            # 不是「能不能把它按回去」），真需要时再加哨兵值。
+            # 同样要求本层**也**给了请求体（半声明不落键，同源级那个收口）。
+            if str(v or "").strip().upper() == "POST":
+                rb = parse.get("request_body")
+                if isinstance(rb, str) and rb.strip():
+                    out[k] = "POST"
+        elif k == "request_body":
+            # 请求体：非空字符串原样保留（**不 trim 内部**，JSON 缩进/换行是用户自己的事），
+            # 空串/非字符串 = 不声明。**不能**走下面 `str(v or "")` 那条：它会 trim 且把
+            # 非字符串（dict/list）`str()` 成 Python repr —— 那是**非法 JSON**，发出去必被拒。
+            # 与 request_method 对称：**两键要么成对落地，要么都不落**。只落 body 而本层没有
+            # POST，等于在下层做一次「把源级 POST 打成 GET 的覆盖」—— 用户本意绝不会是这个。
+            if isinstance(v, str) and v.strip() and str(parse.get("request_method") or "").strip().upper() == "POST":
                 out[k] = v
         else:
             s = str(v or "").strip()
@@ -664,6 +774,9 @@ def _normalize_parse(value) -> dict:
     （正文关 = 每页仍产出一条、正文留空；整站关正文 = 不再按正文甄别内容页）。旧配置缺键 → True。
     max_pages（v0.48）：list_page 单轮最多抓取的列表页数（含种子页，整轮预算）——`{n}` 展开与
     「下一页」CSS 跟随共用；引擎 resolve_list_pages 同源口径，0/空回全局默认 50。
+    attachment_selector / attachment_mode / attachment_min_chars（v0.63）：正文以附件（PDF 等）
+    发布时的兜底——选择器留空即整条特性关闭（默认，零存量影响）；mode 只认
+    fallback/append/file_only；min_chars 非负（0 = 恒用附件，file_only 档不判阈值）。
     """
     parse = value if isinstance(value, dict) else {}
     return {
@@ -681,7 +794,24 @@ def _normalize_parse(value) -> dict:
         # 故同样随 _resolve_parse_for 获得「入口链接 > 站点 > 源级」优先级。
         "embedded_list": "off" if parse.get("embedded_list") == "off" else "auto",
         "title_selector": (parse.get("title_selector") or "").strip(),
+        # 附件正文（v0.63）：详情页正文以 PDF/Word 附件发布时，下载附件抽文本并入正文。
+        # 三者缺一即关（默认 `attachment_selector` 为空 → 零存量影响）：选择器指向附件 <a>，
+        # mode 决定「正文过短才用」(fallback) /「正文后追加」(append) /「只收原件」(file_only, v0.66
+        # 落盘但不并入正文、连解析都不做)，
+        # min_chars 是 fallback 的「过短」阈值（**0 = 恒用附件**，勿 `or` 吞 0；file_only 档不判阈值）。
+        "attachment_selector": (parse.get("attachment_selector") or "").strip(),
+        "attachment_mode": _attachment_mode_value(parse.get("attachment_mode")),
+        "attachment_min_chars": _attachment_min_chars_value(parse.get("attachment_min_chars")),
         "max_pages": _list_pages_value(parse.get("max_pages")),
+        # 直连 POST 列表接口（v0.67）：种子 URL 就是接口地址，请求方法/请求体在 parse 层声明
+        # （与 data_path/url_field 同族 —— 都在回答「怎么从这个列表拿条目」）。method 空 = GET
+        # 默认、零存量影响；body 可含 `{n}` 页码占位，此时 body 自己就是翻页驱动（URL 恒定）。
+        # ⚠️ 与 render=playwright 互斥：renderer 只会 page.goto（GET），引擎侧 POST 优先并显式让位。
+        # ⚠️ **没有请求体的 POST 不算 POST**：`resolve_post_request` 要求 method+body 成对，只落
+        # method 会让引擎判「未声明」→ 静默退回 GET（用户以为配了 POST）。前端已拦，这里是给
+        # 接口直调 / CSV 导入 / 绕前端走的后端收口 —— 落 `GET` 是「没声明」的**存储形态**，可见。
+        "request_body": _request_body_value(parse.get("request_body")),
+        "request_method": _request_method_value(parse.get("request_method"), parse.get("request_body")),
         # 默认抓取开关：字面 False 才关；缺键/True/其余 → True（存真布尔，引擎读同一口径）
         "include_title": parse.get("include_title", True) is not False,
         "include_content": parse.get("include_content", True) is not False,

@@ -48,10 +48,61 @@
                     <span v-if="isEdit && linkedCount" class="sens-tag" title="关联采集源存在也可随时增补/收回">关联中可改</span>
                   </label>
                   <textarea class="form-textarea" :class="{ 'req-invalid': !!guard.extra }" data-req="extra-domains-ctl" v-model="extraText" rows="2"
+                            :disabled="form.unrestricted_domains"
                             @input="guard.extra = ''"
                             :placeholder="'如：api.' + (form.domain || '主域名') + '（JS 动态渲染 / 真实接口请求域名与主域名不一致时登记）'" />
                   <div v-if="guard.extra" class="field-err">{{ guard.extra }}</div>
-                  <div class="form-hint">归属该站的采集源授权范围 = 主域名 + 这里的附加域名；种子/接口请求落在此范围即放行，运行期即时生效（改完无需重存采集源）。与主域名同受内网/黑名单防护。</div>
+                  <div v-if="form.unrestricted_domains" class="form-hint">已开启「不限制域名」，这里的附加域名不再生效（保留备用，关掉开关即恢复）。</div>
+                  <div v-else class="form-hint">归属该站的采集源授权范围 = 主域名 + 这里的附加域名；种子/接口请求落在此范围即放行，运行期即时生效（改完无需重存采集源）。与主域名同受内网/黑名单防护。<b>留空 = 只授权主域名</b>（不含其它域名），要放行全部域名请用下面的开关。</div>
+                </div>
+                <div class="form-group full">
+                  <!-- 不限制域名（v0.63）：把「空=不限」这个语义显式化成开关。
+                       不能反过来让「附加域名留空」自己等于不限 —— host_in_allowed 的空=全拒 是
+                       全库七处的既定前提（种子校验/越域改写拦截/归属匹配），翻转会让 deny-by-default
+                       消失。这里给的是一个明说的口子：开了之后站点抓取范围变成空列表（=引擎全放行）。
+                       默认关；改它即时生效、**不触发关联采集源重审批**（与附加域名同款先例）。 -->
+                  <div class="incr-row">
+                    <label class="toggle" :title="form.unrestricted_domains ? '已不限制：归属采集源可抓任意域名' : '限制中：仅主域名 + 附加授权域名'">
+                      <input type="checkbox" v-model="form.unrestricted_domains" />
+                      <span class="slider"></span>
+                    </label>
+                    <div class="incr-text">
+                      <b>不限制域名</b>
+                      <div class="field-note" style="color:var(--c-hint);font-size:11.5px">
+                        开启后，归属该站的采集源可抓取<b>任意域名</b>（不再限于主域名 + 附加域名）；改完即时生效、无需重存采集源。
+                      </div>
+                    </div>
+                  </div>
+                  <div v-if="form.unrestricted_domains" class="form-hint" style="color:var(--c-warning-strong)">
+                    ⚠ 不限制域名：整站递归（站点级 crawl 的 whole_site）会跟随外链爬出主站，范围与耗时都会失控；内网地址与全局域名黑名单仍然照拦。
+                  </div>
+                </div>
+                <div class="form-group full">
+                  <!-- 自动识别附件：站点级开关（默认关）。开了之后，引擎用**正文选择器**圈定容器、
+                       收集其中的文档链接，正文过短时自动当附件下载（原件落盘、随导出交付）。
+                       ⚠️ 判据只用 content_selector —— 没配正文选择器则本开关不生效（刻意不做整页兜底，
+                       否则短页面/错误页里一个文档链接就会误判）。改它即时生效、不触发关联源重审批。 -->
+                  <div class="incr-row">
+                    <label class="toggle" :title="form.auto_attachment ? '已开启：正文过短时自动下载正文容器里的文档附件' : '未开启：附件需在采集源里显式配 attachment_selector'">
+                      <input type="checkbox" v-model="form.auto_attachment" />
+                      <span class="slider"></span>
+                    </label>
+                    <div class="incr-text">
+                      <b>自动识别附件</b>
+                      <div class="field-note" style="color:var(--c-hint);font-size:11.5px">
+                        政务站常见形态：正文容器里只挂一个 PDF/Word 链接，HTML 抽出的「正文」就是文件名。
+                        开启后自动下载、抽文本并入正文，原件落盘并随导出交付；改完即时生效。
+                        <b>源级自己填了「附件选择器」的以那个为准，本开关对它不生效。</b>
+                      </div>
+                    </div>
+                  </div>
+                  <div v-if="form.auto_attachment && !(form.parse_default && form.parse_default.content_selector || '').trim()"
+                       class="form-hint" style="color:var(--c-warning-strong)">
+                    ⚠ 尚未配置「正文选择器」→ 本开关不会生效：自动识别只在正文容器内找链接，不做整页兜底。
+                  </div>
+                  <div v-else-if="form.auto_attachment" class="form-hint">
+                    附件常挂在另一个域名（对象存储 / CDN）——若附件没下载下来，把该域填进上面的<b>「附加授权域名」</b>。
+                  </div>
                 </div>
                 <div class="form-group full">
                   <!-- 启用/停用 = 玻璃开关行（与采集源抽屉「增量模式」/详情抽屉入口链接启停同款） -->
@@ -75,14 +126,21 @@
             <div class="form-card-body">
               <div class="form-grid">
                 <div class="form-group" data-req="ds-category">
-                  <label class="form-label"><span>业务分类 <span class="req">*</span></span></label>
-                  <select class="form-select" :class="{ 'req-invalid': missing.category }" v-model="form.category">
-                    <option v-for="c in CATEGORIES" :key="c" :value="c">{{ c }}</option>
-                  </select>
+                  <label class="form-label"><span>业务分类 <span class="req">*</span></span><span class="form-hint" style="font-weight:400">可用 - 分层，如 政务-政务公开</span></label>
+                  <!-- 可填可选（v0.62）：文件夹视图按分类分组，写死 12 项枚举就分不出层级。
+                       这里必须用 ColTypeField 而非原生 <input list>+<datalist>：datalist 只在
+                       键入 / ↓ 时弹候选，**点输入框什么都不弹** → 用户点一下以为「选不到分类」。
+                       同一坑该组件头注已记（三个栏目类型字段都因此换过）。 -->
+                  <ColTypeField v-model="form.category" :options="catOptions" placeholder="如：政务-政务公开"
+                                :class="{ 'req-invalid': missing.category }" />
                 </div>
                 <div class="form-group">
-                  <label class="form-label"><span>标签</span><span class="form-hint" style="font-weight:400">逗号分隔</span></label>
-                  <input class="form-input" v-model="tagsText" placeholder="如：反诈, 政务公开, 数据要闻" />
+                  <!-- v0.62 正名：这栏是**跨业务的横向主题词**（可多个，如 反诈 / 数据要闻），
+                       与「业务分类」正交 —— 不是第二个分类。旧名「标签」误导用户把分类复述一遍
+                       （台账里 9 条标签全是分类的同义词，5 条逐字相同的 政务/政务公开）。
+                       只改展示名与文案，落库字段仍是 tags（CSV 往返不动）。 -->
+                  <label class="form-label"><span>主题词</span><span class="form-hint" style="font-weight:400">逗号分隔 · 横向主题，可多个</span></label>
+                  <input class="form-input" v-model="tagsText" placeholder="如：反诈, 数据要闻, 舆情" />
                 </div>
               </div>
             </div>
@@ -180,7 +238,7 @@
                   </div>
                   <!-- v0.49.1 入口链接级解析覆盖（同详情抽屉编辑面；行对象带 parse_override，保存经 syncUrls 落库） -->
                   <div class="full">
-                    <ParseOverrideField v-model="lk.parse_override" />
+                    <ParseOverrideField v-model="lk.parse_override" :seed="lk.url || ''" />
                   </div>
                 </div>
                 <button class="btn btn-ghost btn-icon hover-red" title="删除入口链接" aria-label="删除入口链接" @click="removeLink(i)"><span v-html="app.icons.trash"></span></button>
@@ -232,7 +290,11 @@ import LedgerParseEditor from './LedgerParseEditor.vue'  // v0.50 台账层解�
 import { lpBlank, lpFill, lpClean, lpSaveIssues } from '../utils/parseProfile.js'  // v0.50 编辑形态↔规范形态转换（替换本地 pdBlank/poBlank/poFill 三镜像）
 import { revealFieldError, blinkEl } from '../utils/fieldError.js'  // 就地错误：后端域名守卫(重复/形状/内网/黑名单) → 切步定位红闪（无 toast）
 
-const props = defineProps({ ds: { type: Object, default: null } })
+const props = defineProps({
+  ds: { type: Object, default: null },
+  // 新建时的业务分类预填（= 从哪个文件夹点进来的；根级为空串）。编辑态忽略它。
+  defaultCategory: { type: String, default: '' },
+})
 const emit = defineEmits(['close', 'saved'])
 const app = useAppStore()
 const dsStore = useDataSourceStore()
@@ -240,6 +302,20 @@ const srcStore = useSourceStore()  // v0.35 血缘徽标读模板目录
 
 const isEdit = computed(() => !!(props.ds && props.ds.id))
 const linkedCount = computed(() => (props.ds && props.ds.linked_source_count) || 0)
+
+/* 业务分类建议项（v0.62）：12 项枚举只能当「常用值」使，真正可用的是 `枚举-自由二级`
+   —— 文件夹视图靠 `-` 分层（政务-政务公开）。建议 = 枚举 ∪ 台账里已经在用的值，
+   枚举打头，其余按中文序。只做建议不拦输入；一级段的合法性由后端 _check_category 把关。 */
+const catOptions = computed(() => {
+  const seen = new Set(CATEGORIES)
+  const extra = []
+  for (const d of dsStore.dataSources) {
+    const c = String(d.category || '').trim()
+    if (c && !seen.has(c)) { seen.add(c); extra.push(c) }
+  }
+  extra.sort((a, b) => a.localeCompare(b, 'zh'))
+  return [...CATEGORIES, ...extra]
+})
 /* v0.50：台账层解析键模型（parse_default / urls[].parse_override）集中到 utils/parseProfile.js ——
    编辑形态 lpBlank/lpFill ↔ 规范形态 lpClean，键面与后端 _normalize_site_parse 白名单对齐
    （6 结构文本 + html_under_json + max_pages/include_title/include_content 声明式 + fields）。
@@ -258,8 +334,14 @@ const missing = ref({ name: false, domain: false, category: false })  // 必填�
 const guard = reactive({ domain: '', extra: '' })                     // 后端守卫就地错误：主域名/附加授权域名（文案真值驱动红框+闪烁）
 let linkSeq = 0
 
+/* 新建站点的空表单。业务分类预填规则（v0.62）：从文件夹里点「新建站点」→ 预填该文件夹名
+   （用户多半就是想往这个夹子里放）；从根级点 → **留空**，逼用户自己挑一个，而不是闭眼吃默认值。
+   留空的代价是「下一步」会被必填闸拦一次 —— 这是有意的（默认「其他」才是真坑）。 */
 function blank() {
-  return { name: '', domain: '', category: '其他', tags: [], extra_domains: [], description: '', site_remark: '', enabled: true,
+  return { name: '', domain: '', category: props.defaultCategory || '',
+           tags: [], extra_domains: [], unrestricted_domains: false,
+           auto_attachment: false,
+           description: '', site_remark: '', enabled: true,
            parse_default: lpBlank() }
 }
 
@@ -269,6 +351,8 @@ function reset() {
     form.value = {
       name: d.name || '', domain: d.domain || '', category: d.category || '其他',
       tags: (d.tags || []).slice(), extra_domains: (d.extra_domains || []).slice(),
+      unrestricted_domains: !!d.unrestricted_domains,
+      auto_attachment: !!d.auto_attachment,
       description: d.description || '',
       site_remark: d.site_remark || '', enabled: !!d.enabled,
       parse_default: lpFill(d.parse_default),
@@ -297,7 +381,7 @@ watch(() => props.ds, () => {
   nextTick(() => { hydrated.value = true })
 }, { immediate: true })
 
-/* 标签输入「逗号分隔」↔ 数组双向同步 */
+/* 主题词输入「逗号分隔」↔ 数组双向同步（落库字段仍叫 tags） */
 watch(tagsText, v => {
   form.value.tags = v.split(/[,，]/).map(s => s.trim()).filter(Boolean)
 })

@@ -50,7 +50,7 @@
       <div class="main-body crawl-scroll" :class="'rv-' + ROUTE">
         <DashboardView v-if="ROUTE==='dashboard'" />
         <DataSourcesView v-else-if="ROUTE==='data-sources'"
-          @new="ui.open('datasource')" @import="ui.open('ds-import')" />
+          @new="c => ui.open('datasource', { defaultCategory: c || '' })" @import="ui.open('ds-import')" />
         <SourcesView v-else-if="ROUTE==='sources'"
           @edit="s => ui.open('form', { editing: s })"
           @from-template="ui.open('templates')"
@@ -72,7 +72,8 @@
     <CheckDetailModal v-if="ui.modal==='check'" :source="ui.modalSource" @close="ui.close()" />
     <RejectModal v-if="ui.modal==='reject'" :source="ui.modalSource" @close="ui.close()" @rejected="ui.close()" />
     <SnapshotModal v-if="ui.modal==='snapshot'" :version="ui.snapshotVersion" :view="ui.snapshotView" @close="ui.close()" />
-    <DataSourceFormModal v-if="ui.modal==='datasource'" :ds="ui.editing" @close="ui.close()" @saved="ui.close()" />
+    <DataSourceFormModal v-if="ui.modal==='datasource'" :ds="ui.editing"
+      :default-category="ui.dsDefaultCategory" @close="ui.close()" @saved="ui.close()" />
     <DataSourceImportModal v-if="ui.modal==='ds-import'" @close="ui.close()" />
     <ColTypeVocabModal v-if="ui.modal==='coltypes'" @close="ui.close()" />
     <DataSourceDetailDrawer v-if="ui.dsDetailId" :id="ui.dsDetailId" :initial-tab="ui.dsDetailTab" @close="ui.closeDsDetail()" />

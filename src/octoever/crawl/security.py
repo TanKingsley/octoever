@@ -237,6 +237,12 @@ def site_authorized_domains(ds: dict) -> list[str]:
     已归属采集源的 `allowed_domains` 以此为准（提交强置 / 存储快照 / 运行合并三个入口共用，
     单点事实源防口径漂移）：主域名恒在首位，附加域逐一 `bare_domain` 归一，剔空/剔重复/剔与
     主域相同项；无附加域 → 退化为 [主域名]，与旧强制口径完全一致（存量行为零变化）。
+
+    ⚠️ 本函数回答的是「这个 URL 算哪个站点的」（归属），**不受「不限制域名」开关影响**：
+    `persist._site_index` 靠它填 site_name/site_domain 归属列、`access._apply_ledger_rules`
+    靠它做种子的域名规则匹配、落库快照归属也走它——这些与「能不能抓」正交，一旦让开关
+    把它们清空，不限制站点落库行的归属列会集体变空、解析规则也不再匹配。
+    「能不能抓」请用 site_fetch_scope()。
     """
     main = bare_domain(str((ds or {}).get("domain") or ""))
     out: list[str] = []
@@ -247,3 +253,28 @@ def site_authorized_domains(ds: dict) -> list[str]:
             seen.add(b)
             out.append(b)
     return out
+
+
+def site_fetch_scope(ds: dict) -> list[str]:
+    """站点对归属采集源的**抓取授权范围**：开了「不限制域名」→ []，否则 = site_authorized_domains(ds)。
+
+    空列表在库里原本有两种读法（`engine._allowed` 空=全放行 / `host_in_allowed` 空=全拒），
+    本函数把它收敛成一条：**返回空列表就是「不限」**。所以凡拿它的返回值做判断的地方，
+    一律走 scope_allows() —— 直接喂 host_in_allowed 会把「不限」读成「一个都不放行」。
+
+    与 site_authorized_domains 的分工见后者 docstring（归属 vs 抓取）：
+    只有「能不能抓」的闸门该用本函数，归属列 / 解析规则匹配仍走 site_authorized_domains。
+    """
+    if (ds or {}).get("unrestricted_domains"):
+        return []
+    return site_authorized_domains(ds)
+
+
+def scope_allows(host: str | None, scope) -> bool:
+    """抓取范围判定的**唯一入口**：空 scope = 不限（不拦），否则交给 host_in_allowed。
+
+    存在的理由：`host_in_allowed` 的空=全拒 语义是它自己的既定前提（种子校验、越域改写拦截、
+    归属匹配都依赖），不能改；而 scope 一旦承载「不限」就必然出现空值，两种语义直接对撞。
+    这里用一层薄封装把差异显式化，调用方读一眼就知道空 scope 是什么结果。
+    """
+    return not scope or host_in_allowed(host, scope)

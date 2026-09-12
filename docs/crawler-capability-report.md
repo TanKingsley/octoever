@@ -222,6 +222,20 @@
 - ✅ 任务历史无分页 → **已修**（`GET /tasks` 支持 `page/page_size` 分页）。
 - 模板市场为内置只读目录，无用户投稿/审核（PRD 默认内置预置）——仍成立。
 - 前端组件级单测缺失（store 纯函数有 vitest；组件仅主 UI smoke 覆盖）——仍成立。
+- **选择器只有语法级校验、没有输入框旁的匹配级校验**（2026-09-13 记录，用户报广西 `gat.gxzf.gov.cn` 入口
+  `//div[class="zfxxgk-more"]//li/a`）。该写法**语法合法**（XPath 把 `class` 当子元素节点测试，不是属性）
+  → `probe_selector` 放行 → 一直拖到**提交审核**才被合规检查拦下。语法体检**已铺满**所有选择器输入框
+  （见 `selector_lint.py`），缺的是**匹配级**（对真实样本页数命中）离输入框太远 —— 它只在试抓预览（要开弹窗）
+  与合规检查（提交时）两个出口。方案见 **`docs/crawl-selector-verify-plan.md`**（用户选定 B 案：输入框旁
+  「验一下」按钮 + 匹配级端点，~1.5–2 人日，暂不实施）。
+- **渲染（`fetch.render`）不能按入口链接粒度配置**（2026-09-13 记录，用户问「入口链接是不是也能选渲染」）。
+  现状**不能**：`render`/`render_scope` 属 `_TRANSPORT_KEYS`（B 轮**上收站点**），入口链接行只有
+  `parse_override`（v0.58 下沉的是**解析**）。且「采集源级」那个开关对**已归属**源是摆设（`linkLocked` 灰 +
+  `_strip_transport` 剥离），真正生效的只有站点档与**未归属**源。缺口成立的两个旁证：① 湖北
+  `gat.hubei.gov.cn` 同域名下 JSON 栏目 + HTML 栏目（v0.58 已为解析做了 URL 级分流，渲染没跟上）；
+  ② **拆源绕不过去**（传输键站点权威，同站两源共享一份 `access`）。方案见
+  **`docs/crawl-per-link-render-plan.md`**（URL 行新增 `fetch_override`，白名单只 `render`/`render_scope`；
+  引擎按链分组跑；~3.5–4.5 人日，**建议有实站再动**）。
 - **列表接口是 POST 的站点不支持**（2026-09-11 记录，用户报 `gat.jiangxi.gov.cn` 类站点：列表 JS 动态渲染 + POST 取数）。
   **现状**：出站请求**全是 GET**（唯一 POST 是 `fetcher._do_login` 的表单自动登录，只发一次只为拿 Cookie）；
   `fetcher.fetch(url)` 无 method/body，`renderer.fetch` 是 `page.goto` 亦 GET。**JSON 响应解析早已支持**
@@ -236,3 +250,21 @@
   站点权威还是 parse 层，body 支持 `{n}` 才能翻页）；**`compliance._httpx_fetcher` 必须同步**（否则自动检查用 GET
   探测判不可达 → 批不下来，同 legacy_tls 之坑）；前端请求方法/请求体输入；安全面（body 可能带凭据 →
   `routes._SENSITIVE_FIELDS` 重审批 + 快照脱敏）；测试+文档。**不含** Playwright 驱动点击翻页（另算）。
+  → **2026-09-13 三问已确认**（① 非 JS 内发 ② 页码在**静态**请求体、非点击触发 ③ 请求体静态）→ 判为**可做**，
+  已出方案挂待办：设计决策、逐文件改动清单与边界见 **`docs/crawl-post-list-api-plan.md`**。
+  → ✅ **2026-09-13 已实施（v0.67）**。落地形态与小节内预估的差异（以代码为准）：
+  - **键归 `parse`（非 `_TRANSPORT_KEYS`）**：`request_method`（`"GET"`/`"POST"`，缺省 GET）+ `request_body`
+    （字符串，页码占位 `{n}`/`{n±K}` 写在值里，故**翻页由请求体驱动、种子 URL 恒定**）。站点权威只到
+    「站点解析默认 / 入口链接独立解析」这一层，**未**上收传输层。
+  - **两键进 `_RUNTIME_ONLY_PARSE_KEYS`**：`request_body` 可能带 token，**绝不进跨站装配快照**（跨站源只能用源级默认）；
+    入口链接 `parse_override`（URL 规则）天然单 URL，保留这两键。
+  - **成因配对是硬约束**：`resolve_post_request(eff)` 只在 method 为 POST **且** body 非空串时才返回 `("POST", body)`。
+    为避免「配了却不生效且不报错」，`source_store` 在 `_normalize_parse` / `_normalize_site_parse` **两个写侧口子**把
+    「只有方法没有体」折成 `GET`（= 存储层的「没声明」）；前端源表单保存前就地红字拦下、台账层 `lpIssues` 红字拦下。
+  - **POST 种子强制静态**：渲染只发 GET，故 POST 种子走 httpx 直连（每 URL 首次告警一次）；详情页照常静态抓。
+  - **`compliance._httpx_fetcher` 已同步**：探针 stub 契约 `fetcher(url, *, timeout, user_agent, method=..., body=...)`，
+    按种子的 POST 形态探测（否则 GET 探针判不可达 → 批不下来，同 legacy_tls 之坑）。
+  - **重审批**：`routes._parse_sensitive_key` 对 `parse` 取敏感切片（method **只区分「是不是 POST」**、body 原样比）→
+    普通编辑不再误判为敏感变更，改请求形态才打回 `pending_approval`。
+  - **首个实站**：广西公安厅政策文件栏（`gat.gxzf.gov.cn`，`POST /irs/front/list`，`pageSize` 上限 20、**无 `total`**
+    → 短页/空页即停）。

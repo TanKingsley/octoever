@@ -249,7 +249,142 @@ class TestExportLongCells:
             "data.xlsx", "content/000001_content.txt", "README.txt"}
 
 
+class TestExportAttachments:
+    """附件原件随表交付（v0.64）：该轮有附件 → 导出即 zip，表格「附件文件」列 = **包内**相对路径。
+
+    `export.py` 保持纯函数（不碰磁盘）：读盘由调用方注入的 `attach_resolver` 闭包完成，
+    `None` = 未注入 = 不处理附件。落盘侧的同名读函数见 `artifacts.resolve_attachment`。
+    """
+
+    LOC = "cs_1/2026-09-12/deadbeef_notice.pdf"
+
+    @staticmethod
+    def _resolver(files):
+        return lambda loc: files.get(loc)
+
+    def test_no_resolver_is_byte_identical(self):
+        """默认关 = 零行为变化：不注入解析器时，即使行里带「附件文件」值也走老路径。"""
+        from octoever.crawl.export import ATTACH_COL, build_rows_export, render_rows
+        rows = [{"title": "甲", "content": "短正文", ATTACH_COL: self.LOC}]
+        data, ext = build_rows_export(rows, "csv")
+        assert ext == "csv" and data == render_rows(rows, "csv")
+
+    def test_attachment_builds_zip_and_rewrites_column(self):
+        import csv
+        import io
+        import zipfile
+
+        from octoever.crawl.export import ATTACH_COL, build_rows_export
+        rows = [{"title": "甲", "content": "短", ATTACH_COL: self.LOC},
+                {"title": "乙", "content": "短乙", ATTACH_COL: ""}]
+        data, ext = build_rows_export(
+            rows, "csv",
+            attach_resolver=self._resolver({self.LOC: ("河南通知.pdf", b"%PDF-1.7 xx")}))
+        assert ext == "zip"
+        z = zipfile.ZipFile(io.BytesIO(data))
+        names = z.namelist()
+        assert "data.csv" in names and "README.txt" in names
+        att = [n for n in names if n.startswith("attachments/")]
+        assert att == ["attachments/000001_河南通知.pdf"]     # 序号 + **原文件名**（非哈希定位符）
+        assert z.read(att[0]) == b"%PDF-1.7 xx"
+        assert not [n for n in names if n.endswith(".zip")]   # 结构上不可能 zip 套 zip
+
+        parsed = list(csv.reader(io.StringIO(z.read("data.csv").decode("utf-8-sig"))))
+        assert parsed[0] == ["title", "content", ATTACH_COL]
+        assert parsed[1][2] == att[0]        # 表里写包内路径（定位符只在库里）
+        assert parsed[2][2] == ""            # 没附件的行原样不动
+
+    def test_same_locator_twice_packs_one_member(self):
+        """同一份原件被多行引用 → 只打包一份，多行指向同一成员（去重按**定位符**）。"""
+        import csv
+        import io
+        import zipfile
+
+        from octoever.crawl.export import ATTACH_COL, build_rows_export
+        rows = [{ATTACH_COL: self.LOC}, {ATTACH_COL: self.LOC}]
+        data, _ = build_rows_export(
+            rows, "csv", attach_resolver=self._resolver({self.LOC: ("a.pdf", b"%PDF-1.7")}))
+        z = zipfile.ZipFile(io.BytesIO(data))
+        att = [n for n in z.namelist() if n.startswith("attachments/")]
+        assert len(att) == 1
+        parsed = list(csv.reader(io.StringIO(z.read("data.csv").decode("utf-8-sig"))))
+        assert parsed[0] == [ATTACH_COL]                       # 表头
+        assert parsed[1][0] == att[0] and parsed[2][0] == att[0]
+
+    def test_missing_original_degrades_without_raising(self):
+        """原件已被 TTL 清理 → 解析器返回 None：**绝不抛**，该格标注、README 记数、表格照出。"""
+        import csv
+        import io
+        import zipfile
+
+        from octoever.crawl.export import ATTACH_COL, build_rows_export
+        rows = [{ATTACH_COL: self.LOC}, {ATTACH_COL: "cs_1/2026-09-12/gone.pdf"}]
+        data, ext = build_rows_export(rows, "csv", attach_resolver=self._resolver({}))
+        assert ext == "zip"
+        z = zipfile.ZipFile(io.BytesIO(data))
+        assert not [n for n in z.namelist() if n.startswith("attachments/")]
+        parsed = list(csv.reader(io.StringIO(z.read("data.csv").decode("utf-8-sig"))))
+        assert "原件已过期清理" in parsed[1][0] and "原件已过期清理" in parsed[2][0]
+        assert "2 个附件原件已过保留期" in z.read("README.txt").decode("utf-8")
+
+    def test_overlong_and_attachment_share_one_zip(self):
+        """两条来源（超长正文 / 附件）合进**同一个** zip：`content/` 与 `attachments/` 并列。"""
+        import csv
+        import io
+        import zipfile
+
+        from octoever.crawl.export import ATTACH_COL, build_rows_export
+        long_text = "正文" * 20000
+        rows = [{"content": long_text, ATTACH_COL: self.LOC}]
+        data, ext = build_rows_export(
+            rows, "csv", attach_resolver=self._resolver({self.LOC: ("a.pdf", b"%PDF-1.7")}))
+        assert ext == "zip"
+        z = zipfile.ZipFile(io.BytesIO(data))
+        names = z.namelist()
+        assert "content/000001_content.txt" in names and "attachments/000001_a.pdf" in names
+        assert not [n for n in names if n.endswith(".zip")]
+        parsed = list(csv.reader(io.StringIO(z.read("data.csv").decode("utf-8-sig"))))
+        assert "content/000001_content.txt" in parsed[1][0]   # 超长格指向侧车
+        assert parsed[1][1] == "attachments/000001_a.pdf"     # 附件格照常指向原件
+
+
 # ───────────────────────── 落库：persist_crawl_results 三策略 + 快照 ─────────────────────────
+
+class TestResolveAttachment:
+    """读侧 `artifacts.resolve_attachment`（写侧是 `engine._save_attachment`）。
+
+    写侧按源、读侧按租户，两边都由同一个 `attach_root(tenant_id)` 派生（刻意的不对称：
+    附件跨源共享，按源隔离读反而会让导出找不到）。
+    """
+
+    def _root(self, tmp_path, monkeypatch):
+        import octoever.config as _config
+        monkeypatch.setattr(_config.settings, "crawl_attach_dir", str(tmp_path))
+        from octoever.crawl.artifacts import attach_root
+        return attach_root("default")
+
+    def test_roundtrip_strips_hash_prefix(self, tmp_path, monkeypatch):
+        """哈希前缀是**承重设计**：落库列里只有一个字符串，导出得靠它还原原文件名。"""
+        root = self._root(tmp_path, monkeypatch)
+        (root / "cs_1/2026-09-12").mkdir(parents=True)
+        (root / "cs_1/2026-09-12/0123456789abcdef_河南通知.pdf").write_bytes(b"%PDF-1.7")
+        from octoever.crawl.artifacts import resolve_attachment
+        assert resolve_attachment("default", "cs_1/2026-09-12/0123456789abcdef_河南通知.pdf") == \
+            ("河南通知.pdf", b"%PDF-1.7")
+        # 无哈希前缀（手工放进来的）→ 原名原样返回，不误剥
+        (root / "cs_1/2026-09-12/裸名.pdf").write_bytes(b"%PDF-1.7")
+        assert resolve_attachment("default", "cs_1/2026-09-12/裸名.pdf")[0] == "裸名.pdf"
+
+    def test_escape_and_missing_return_none(self, tmp_path, monkeypatch):
+        """路径逃逸 / 读失败一律 `None`（**绝不抛**）：TTL 清理后导出必须降级而不是 500。"""
+        root = self._root(tmp_path, monkeypatch)
+        root.mkdir(parents=True)
+        (root.parent / "secret.pdf").write_bytes(b"secret")       # 根**外**的文件
+        from octoever.crawl.artifacts import resolve_attachment
+        for loc in ("", "   ", "../secret.pdf", "/etc/passwd",
+                    "cs_1/../../secret.pdf", "cs_1/2026-09-12/nope.pdf"):
+            assert resolve_attachment("default", loc) is None, loc
+
 
 class TestPersist:
     def _landing(self, tmp_path):
@@ -895,6 +1030,25 @@ class TestRoutes:
         assert get_version("default", vid_mine) is None
         assert get_version("other_tenant", vid_other) is not None
 
+    def test_delete_run_keeps_attachment_originals(self, tmp_path, monkeypatch):
+        """**反向护栏**：删任务级联只按 run_id 精确清导出产物，**附件原件一个不动**。
+
+        附件跨 run/跨源共享（内容哈希命名就是为了这个），按 run 归属删除会在「第二个 run 引用
+        同一份」时当场崩 —— 故与原始 HTML 同口径：**只吃 TTL**。
+        """
+        import octoever.config as _config
+        monkeypatch.setattr(_config.settings, "crawl_export_dir", str(tmp_path / "exp"))
+        monkeypatch.setattr(_config.settings, "crawl_attach_dir", str(tmp_path / "att"))
+        from octoever.crawl.artifacts import (attach_root, export_root, remove_run_artifacts,
+                                              write_artifact_bytes)
+        write_artifact_bytes("default", 42, "csv", "20260101", b"a,b\n")
+        p = attach_root("default") / "cs_1/2026-09-12/deadbeefdeadbeef_notice.pdf"
+        p.parent.mkdir(parents=True)
+        p.write_bytes(b"%PDF-1.7")
+        assert remove_run_artifacts("default", [42]) == 1
+        assert not list(export_root("default").glob("42_*"))
+        assert p.exists()                     # 原件留待 TTL 清理，不随任务消失
+
     def test_crawl_config_route(self, _jwt_secret):
         """GET /crawl/config 暴露快照 TTL 等运行配置（viewer 可读，未带 token 401）。"""
         self._users()
@@ -1271,6 +1425,57 @@ class TestPersistOutputMode:
         # 留存快照仍在（空表）
         assert result["snapshot_id"] is not None
         assert get_version("default", result["snapshot_id"])["target_table"] == ""
+
+    def test_file_mode_with_attachment_produces_zip(self, tmp_path, monkeypatch):
+        """有附件原件 → 产物自动改出 zip（表格 + attachments/ + README），表格列写**包内路径**。
+
+        产物文件名仍是 `{run_id}_{day}.{ext}` —— ext 随渲染结果走（zip），下载侧已回退 zip。
+        """
+        import io
+        import zipfile
+
+        import octoever.config as _config
+        monkeypatch.setattr(_config.settings, "crawl_export_dir", str(tmp_path / "exp"))
+        monkeypatch.setattr(_config.settings, "crawl_attach_dir", str(tmp_path / "att"))
+        from octoever.crawl.artifacts import attach_root, export_root
+        loc = "cs_1/2026-09-12/deadbeefdeadbeef_notice.pdf"
+        p = attach_root("default") / loc
+        p.parent.mkdir(parents=True)
+        p.write_bytes(b"%PDF-1.7 body")
+
+        items = [dict(_FAKE_ITEMS[0], _attach=[{"path": loc, "name": "notice.pdf",
+                                                "url": "https://oss.example.net/notice.pdf",
+                                                "size": 13, "sha1": "deadbeefdeadbeef"}])]
+        src = _approved_source(output={"mode": "file", "file_format": "csv"})
+        result, _engine = self._run(tmp_path, monkeypatch, src, items)
+        assert result["saved"] == 0 and result["file_format"] == "csv"   # 配置口径不变
+
+        files = list(export_root("default").glob("42_*.zip"))
+        assert len(files) == 1                       # 产物扩展名随渲染结果，不再是 .csv
+        z = zipfile.ZipFile(io.BytesIO(files[0].read_bytes()))
+        names = z.namelist()
+        assert "data.csv" in names and "README.txt" in names
+        assert z.read("attachments/000001_notice.pdf") == b"%PDF-1.7 body"   # 哈希前缀已剥
+        text = z.read("data.csv").decode("utf-8-sig")
+        assert "attachments/000001_notice.pdf" in text
+        assert loc not in text                       # 表里是包内路径，不是磁盘定位符
+
+    def test_file_mode_attachment_missing_still_writes_zip(self, tmp_path, monkeypatch):
+        """原件已被 TTL 清理（或路径越界）→ 表格照出、该格标注，**绝不失败**。"""
+        import io
+        import zipfile
+
+        import octoever.config as _config
+        monkeypatch.setattr(_config.settings, "crawl_export_dir", str(tmp_path / "exp"))
+        monkeypatch.setattr(_config.settings, "crawl_attach_dir", str(tmp_path / "att"))
+        from octoever.crawl.artifacts import export_root
+        items = [dict(_FAKE_ITEMS[0], _attach=[{"path": "cs_1/2026-09-12/gone.pdf"}])]
+        src = _approved_source(output={"mode": "file", "file_format": "csv"})
+        result, _engine = self._run(tmp_path, monkeypatch, src, items)
+        assert result["error"] == ""
+        z = zipfile.ZipFile(io.BytesIO(next(iter(export_root("default").glob("42_*.zip"))).read_bytes()))
+        assert not [n for n in z.namelist() if n.startswith("attachments/")]
+        assert "原件已过期清理" in z.read("data.csv").decode("utf-8-sig")
 
     def test_none_mode_empty_items_no_snapshot(self, tmp_path, monkeypatch):
         src = _approved_source(output={"mode": "none"})

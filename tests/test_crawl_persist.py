@@ -493,3 +493,54 @@ class TestCrawlLandingSiteColumns:
 
         monkeypatch.setattr("octoever.crawl.data_source_store.get_data_source_store", boom)
         assert _site_index("default") == []
+
+
+# ────────────── 附件原件引用 → 可见列「附件文件」（v0.64） ──────────────
+# `_attach` 带 `_` 前缀 → `snapshot_columns` 跳过（不物化成业务表列），故必须由 `_build_rows`
+# **显式提升**成真列。列里存的是**定位符**（不是好看的包内路径）——这是承重约束：
+# 合并快照（`merge_rows_by_ref` 会剥掉 `_` 前缀键）与落库表两条导出路径都只能靠这一列找回原件。
+
+
+class TestBuildRowsAttachmentColumn:
+    ATT = "cs_1/2026-09-12/deadbeefdeadbeef_notice.pdf"
+
+    def _items(self, **over):
+        it = {"ref": "crawl:https://a", "content": "正文", "_url": "https://a", "_title": "甲",
+              "_crawled_at": "2026-09-12 10:00:00",
+              "_attach": [{"path": self.ATT, "name": "notice.pdf",
+                           "url": "https://oss.example.net/notice.pdf",
+                           "size": 12, "sha1": "deadbeefdeadbeef"}]}
+        it.update(over)
+        return [it]
+
+    def test_attach_promoted_to_visible_column(self):
+        from octoever.crawl.export import ATTACH_COL
+        row = _build_rows(self._items(), "t1")[0]
+        assert row[ATTACH_COL] == self.ATT
+        assert "_attach" not in row            # 内部键不落进行（只随整行 JSON 进快照）
+
+    def test_column_is_real_column_but_attach_is_not(self):
+        """「附件文件」是**真列**（进快照列集）；`_attach` 不是（`_` 前缀被跳过）。"""
+        from octoever.crawl.export import ATTACH_COL
+        from octoever.crawl.versioning import snapshot_columns
+        cols = snapshot_columns(_build_rows(self._items(), "t1"))
+        assert ATTACH_COL in cols and "_attach" not in cols
+
+    def test_same_named_user_field_cannot_override(self):
+        """用户自定义字段撞「附件文件」→ 提升动作在自定义字段循环**之后**，真值不被覆盖
+        （引擎侧已进保留名双保险；这里是第二道）。"""
+        from octoever.crawl.export import ATTACH_COL
+        row = _build_rows(self._items(**{ATTACH_COL: "用户乱填"}), "t1")[0]
+        assert row[ATTACH_COL] == self.ATT
+
+    def test_no_attach_no_column(self):
+        from octoever.crawl.export import ATTACH_COL
+        row = _build_rows([{"ref": "crawl:https://a", "content": "正文", "_url": "https://a",
+                            "_title": "甲", "_crawled_at": "x"}], "t1")[0]
+        assert ATTACH_COL not in row
+
+    def test_multiple_refs_joined_in_one_cell(self):
+        from octoever.crawl.export import ATTACH_COL
+        row = _build_rows(self._items(_attach=[{"path": "a/1.pdf"}, {"path": "b/2.pdf"},
+                                               {"name": "缺 path 的坏项"}]), "t1")[0]
+        assert row[ATTACH_COL] == "a/1.pdf; b/2.pdf"    # 坏项跳过，不让它把列写脏

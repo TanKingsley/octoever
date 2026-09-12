@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import itertools
 import json
 import logging
@@ -34,12 +35,13 @@ from ..config import settings
 from . import metrics
 from .anticrawl import AntiCrawlBlocked
 from .rate_default import rate_default  # 限速默认值唯一事实源（0=不限速，勿 or 吞 0）
-from .fetcher import CrawlFetcher, http_status_label, legacy_tls_hint
+from .fetcher import AttachmentTooLarge, CrawlFetcher, http_status_label, legacy_tls_hint
 from .jpage import extract_embedded_list
 from .parser import (api_to_text, extract_field, extract_links, extract_links_from_json_html,
                      extract_text, extract_title_ex, extract_urls_from_json, parse_sitemap)
 from .robots import RobotsChecker
-from .security import BlacklistBlocked, extract_host, host_in_allowed, is_blacklisted_host, load_domain_blacklist
+from .security import (BlacklistBlocked, extract_host, host_in_allowed,  # host_in_allowed 仅剩域名规则匹配处（:316）
+                       is_blacklisted_host, load_domain_blacklist, scope_allows)
 from .ua import DEFAULT_UA  # 默认 UA 唯一事实源（真实浏览器 UA）
 
 logger = logging.getLogger(__name__)
@@ -120,6 +122,136 @@ def _parse_fail_reason(e: Exception) -> str:
     return f"页面解析失败: {type(e).__name__}: {str(e)[:80]}"
 
 
+# ── 附件正文（v0.63）────────────────────────────────────────────────────────
+# 详情页正文以附件（PDF/Word）发布的栏目（河南公安厅「规范性文件」即此形态：`.content` 里只有
+# 一个 <a href="…pdf">，抓到的「正文」= 文件名）。由 parse.attachment_selector 显式开启，默认关。
+# 解析复用 `utils/doc_parser`（PDF 文本层 / docx / xlsx / CSV / 图片 OCR），不新写解析器。
+
+# 可直接按扩展名分派的文档类型 = **doc_parser 真正有分派分支的那几种**。刻意不含 rtf/ppt/ofd：
+# `_parse_content` 对没有分支的后缀会落到末尾 `raw.decode("utf-8", errors="replace")` —— 二进制
+# 解成乱码却当成正文入库，比「不支持的附件类型」坏得多。宁缺毋滥。
+_ATTACHMENT_DOC_EXTS = frozenset(("pdf", "doc", "docx", "xls", "xlsx", "csv", "md", "txt"))
+# 明确的**非文档**后缀，不进候选、不浪费请求：
+# - 网页：选择器一放宽就会抽到「在线预览」「相关政策」这类链接，而 `doc_parser._parse_content`
+#   在按扩展名分派**之前**先嗅探 HTML → 一个预览页会被解析成平台壳的正文，静默返回一段看起来
+#   像正文的垃圾（比失败更坏：用户以为抓到了）。**带查询串的除外**（`download.php?id=7` 那类
+#   后缀不预示内容，交给魔数定夺）。
+# - 图片 / 压缩包 / 音视频 / 可执行文件：doc_parser 里要么是另一条 OCR 重活（扫描件正文是独立的
+#   需求），要么根本不支持；本期只服务「正文以文档附件发布」这一形态。
+_ATTACHMENT_SKIP_EXTS = frozenset((
+    "html", "htm", "shtml", "xhtml", "jsp", "asp", "aspx", "php", "do", "action",
+    "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico", "avif", "tiff", "tif",
+    "zip", "rar", "7z", "gz", "tar", "bz2",
+    "mp3", "mp4", "avi", "mov", "mkv", "webm", "wav", "ogg", "flv",
+    "exe", "apk", "dmg", "iso",
+))
+# 二进制魔数 → 等效扩展名（URL 无扩展名 / 后缀不可信时的兜底：`/download?id=7` 这类）。
+# ZIP 容器（docx/xlsx/pptx 同一族）与 OLE 复合文档（旧版 doc/xls/ppt 同一族）只能定到「族」，
+# 落到 `parse_attachment_text` 里再逐一试解析，第一个出文本的胜出。
+_ATTACHMENT_MAGIC = (
+    (b"%PDF-", "pdf"),
+    (b"PK\x03\x04", "zip"),
+    (b"\xd0\xcf\x11\xe0", "ole"),
+)
+# 单页最多尝试几个候选（保序取前 N）：选择器写宽时页面上可能挂着几十个链接，
+# 每个都是一次真实请求 + 一个预算单位，不设闸就是「一条详情页烧掉整轮预算」。
+_ATTACHMENT_MAX_TRIES = 3
+
+
+def attachment_candidates(body: str, selector: str, base_url: str) -> list[str]:
+    """详情页 HTML → **像文档的**附件候选 URL（保序：已知文档扩展名的在前，未知的在后）。
+
+    为什么不能直接取 `extract_links(...)[0]`：选择器命中什么就是什么，一个 `div.content a`
+    会把「在线预览」「相关政策」这类网页也算进来，而它们被 doc_parser 解析出的东西看着像正文、
+    实则平台壳 —— 静默的错数据。故先按扩展名筛：文档后缀入选、网页后缀排除、判不出来的
+    （无扩展名 / `/download?id=7`）留在队尾靠**下载后魔数**定夺（见 `attachment_ext_effective`）。
+    """
+    urls = extract_links(body, selector, base_url) if (selector or "").strip() else []
+    docs: list[str] = []
+    unknown: list[str] = []
+    for u in urls:
+        ext = _url_ext(u)
+        if ext in _ATTACHMENT_DOC_EXTS:
+            docs.append(u)
+        elif ext in _ATTACHMENT_SKIP_EXTS and "?" not in u:
+            continue  # 静态非文档（`x.html` / `x.zip` / `x.jpg`）→ 不是附件
+        elif not ext and u.split("?", 1)[0].endswith("/"):
+            continue  # 目录式路径（`/list/`）→ 列表页，不是附件
+        else:
+            # 无扩展名 / 不认识的后缀 → 魔数定夺（含带查询串的动态下载端点 `download.php?id=7`）
+            unknown.append(u)
+    return docs + unknown
+
+
+def _url_ext(url: str) -> str:
+    """URL 路径段里的扩展名（小写，不含点）；判不出返回空串。
+
+    只看最后一个路径段且要求点不在目录名里 —— 与 `_is_asset_url` 同口径（`/a.b/c` 不算扩展名）。
+    """
+    path = (url or "").split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    seg = path.rsplit("/", 1)[-1]
+    dot = seg.rfind(".")
+    return seg[dot + 1:].lower() if dot > 0 else ""
+
+
+def attachment_ext_effective(name: str, raw: bytes) -> str:
+    """附件**实际**格式：优先 URL 扩展名，判不出来（或不可信）时看魔数 → 返回等效扩展名。
+
+    返回空串 = 认不出来（既无扩展名又无已知魔数）→ 调用方按「不支持的附件类型」跳过。
+    这是防「把二进制当 utf-8 解码成乱码」的唯一闸门：`doc_parser._parse_content` 对空扩展名的
+    兜底就是 `raw.decode("utf-8", errors="replace")`。
+    """
+    ext = _url_ext(name)
+    if ext in _ATTACHMENT_DOC_EXTS:
+        return ext  # 已知文档后缀直接采信（docx 容器/旧版 OLE 由 doc_parser 内部分派）
+    head = raw[:8]
+    for magic, mapped in _ATTACHMENT_MAGIC:
+        if head.startswith(magic):
+            return mapped  # 认不出的后缀（或没有后缀）→ 以**内容**为准
+    return ""
+
+
+def parse_attachment_text(name: str, raw: bytes, *, ocr: bool = False) -> str:
+    """附件字节 → 文本。**同步重活**：调用方必须丢进工作线程（见 `_detail_consume` 的 to_thread）。
+
+    - `pdf`：默认**只抽文本层**（`_parse_pdf_text`）—— 用户已拍板默认不 OCR（慢、吃内存，
+      doc_parser 自陈 512M 容器会 OOM）；无文字层的扫描件**如实返回空串**，由调用方记可见失败。
+      只有显式开了 `crawl_attachment_ocr` 才走 `_parse_pdf`（文本层优先、无层降级 OCR）。
+    - `zip` / `ole` 族（后缀认不出、只定到容器族）：按 docx → xlsx / doc 依次试，第一个出文本的胜出。
+    - 认不出格式（`attachment_ext_effective` 返回空）或不在支持集 → 空串 = 「不支持的附件类型」。
+    """
+    from ..utils import doc_parser  # 懒导入：doc_parser 拖 pymupdf/python-docx 等重依赖
+    ext = attachment_ext_effective(name, raw)
+    if ext == "pdf":
+        return doc_parser._parse_pdf(raw) if ocr else doc_parser._parse_pdf_text(raw)
+    if ext == "zip":
+        for probe in ("x.docx", "x.xlsx"):  # 同一容器族，逐个试到出文本为止
+            try:
+                text = doc_parser._parse_content(probe, raw)
+            except Exception:
+                continue
+            if (text or "").strip():
+                return text
+        return ""
+    if ext == "ole":
+        return doc_parser._parse_content("x.doc", raw)  # 旧版二进制 Office → docx 失败后走 LibreOffice
+    if ext in _ATTACHMENT_DOC_EXTS:
+        return doc_parser._parse_content(f"x.{ext}", raw)
+    return ""
+
+
+def attachment_merge_text(text: str, att_text: str, mode: str) -> str:
+    """正文与附件文本合成（纯函数，单测入口）。
+
+    - `append`：正文后追加（正文为空时不留前导空行）
+    - `fallback`（默认）：**替换** —— 只会在正文确实过短时走到这里（调用方已判阈值），
+      故「替换」不会丢掉真正文；反过来若在长正文上误用替换，是配置意图而非代码缺陷。
+    """
+    if mode == "append" and (text or "").strip():
+        return f"{text}\n\n{att_text}"
+    return att_text
+
+
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -171,6 +303,82 @@ def resolve_list_pages(parse_cfg) -> int:
     return max(1, min(ceiling, value))
 
 
+# 页码占位：`{n}` / `{n-1}` / `{n+1}`（花括号内 n 后可带带符号整数偏移）。
+# 只看占位形态，不做任何站别/扩展名嗅探。
+_PAGE_PH_RE = re.compile(r"\{n([+-]\d+)?\}")
+
+
+def _has_page_placeholder(s: str) -> bool:
+    """模板是否含页码占位 `{n}`/`{n±K}` —— **判据唯一来源**。
+
+    引擎里「编号翻页 vs「下一页」CSS 选择器」的分流全部走这里（原先散在四处
+    各自写 `"{n}" in pag`）。`{n-1}` 的 `"{n}" in pag` 是 False，漏改一处就会被
+    当成 CSS 选择器静默匹配 0 个链接，所以判据必须收敛。
+    """
+    return bool(_PAGE_PH_RE.search(s or ""))
+
+
+def _render_page(template: str, n: int) -> str:
+    """把 `{n}`/`{n±K}` 按偏移求值。结果 < 1 时返回 ""（调用方跳过该页）。
+
+    设计上 n 的语义不变：种子 = 第 1 页，生成页从 n=2 起；`{n-1}` 是站点侧的
+    编号修正（如河南「第 N 页 = index_{N-1}.html」），不是改页码语义。
+    """
+    bad = False
+
+    def _sub(m: re.Match) -> str:
+        nonlocal bad
+        v = n + int(m.group(1) or 0)
+        if v < 1:  # 求值出 <=0 的页码（如 n=2 的 `{n-5}`）→ 该页不存在，作废
+            bad = True
+        return str(v)
+
+    rendered = _PAGE_PH_RE.sub(_sub, template or "")
+    return "" if bad else rendered
+
+
+def _render_body_page(template: str, n: int) -> str:
+    """请求体模板的页码求值：与 `_render_page` 同口径，**但允许求值出 0**（v0.67）。
+
+    差别只在那条 `< 1` 护栏，而它是必须差的：
+    - **URL 模板**里护栏必要 —— `index_{n-5}.html` 在 n<5 时是个**不存在的路径**，必须作废；
+    - **请求体**里 0 是**合法页码** —— 0-based 接口的标准写法就是 `{"pageNo":{n-1}}`，第 1 页
+      求值出 0。照搬 URL 那条护栏会把这类接口的**第 1 页直接作废**（`_render_page` 返回空串），
+      且是静默的：整列一条都抓不到，日志里只有一句「无新链接」。
+    负数仍作废（`{n-5}` 在 n=1 时得 -4，不是页码）。
+    """
+    bad = False
+
+    def _sub(m: re.Match) -> str:
+        nonlocal bad
+        v = n + int(m.group(1) or 0)
+        if v < 0:
+            bad = True
+        return str(v)
+
+    rendered = _PAGE_PH_RE.sub(_sub, template or "")
+    return "" if bad else rendered
+
+
+def resolve_post_request(eff) -> tuple[str, str] | None:
+    """解析配置 → POST 直连请求形态 `("POST", 请求体模板)`；未声明 → None（v0.67）。
+
+    **唯一判据来源**：引擎列表分支、合规探针、试抓诊断都读它，避免三处各写一份 `== "POST"`
+    然后漂移（本仓「漏一处静默失效」是反复栽的坑，见 legacy_tls / Jpage 那几条）。
+
+    **两个键必须同时声明**才算数：只给 `request_body` 不给 method → 引擎照旧发 GET、body 被
+    丢弃（用户以为配好了）；只给 method 不给 body → 发一个空 body 的 POST，接口多半 400。
+    两种半声明都判「未声明」，走既有 GET 路径 —— 与 `_normalize_site_parse` 的「声明式」语义
+    一致：不声明 = 不改变现状，而不是「用默认值去覆盖」。
+    """
+    eff = eff or {}
+    method = str(eff.get("request_method") or "").strip().upper()
+    body = eff.get("request_body")
+    if method != "POST" or not isinstance(body, str) or not body.strip():
+        return None
+    return "POST", body
+
+
 def _is_paramjson_pagination(pagination: str) -> bool:
     """{n} 翻页是否为「paramJson 片段」形态：用户填 JSON 片段（而非整段 URL 模板或 URL 后缀），
     引擎据此**原位改写**种子 query 里的 `paramJson` 参数翻页（Jpaas 类 CMS unit 接口的翻页形态）。
@@ -189,11 +397,16 @@ def _paramjson_page_url(seed: str, template: str, n: int) -> str:
     - 也可显式写参数名：`"paramJson":{"pageNo":{n},"pageSize":15}`。
     新 paramJson = 原 paramJson(JSON 字典) ∪ 模板键（模板键覆盖，如 pageNo）；其余 query 参数原样保留；
     种子无 paramJson → 以模板为值新增。模板非法 / 替换后非 JSON 对象 → None（该页作废跳过，不误抓）。
+
+    占位一律走 `_render_page`：`{n}` 两边等价，`{n-1}` 这类偏移若仍按老写法（`"{n}" in frag` 为假）
+    会落到下面的裸 `n` 正则上、既不匹配又过不了 `json.loads` → 静默零页。
     """
     try:
         frag = (template or "").strip()
-        if "{n}" in frag:
-            frag = frag.replace("{n}", str(n))
+        if _has_page_placeholder(frag):
+            frag = _render_page(frag, n)
+            if not frag:
+                return None
         else:
             # 容忍「裸 n」占位（用户常把 pageNo:n 写成不带花括号）：仅替换 JSON 值位上的独立 n 记号
             frag = re.sub(r"(?<=[:,])\s*n\s*(?=[,}])", str(n), frag)
@@ -226,11 +439,57 @@ def _paramjson_page_url(seed: str, template: str, n: int) -> str:
     return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(kept)))
 
 
+def _expand_page_url(seed: str, template: str, n: int) -> str | None:
+    """分页模板 → 第 n 页 URL。**唯一实现**（有规则分支的 lazy 链 / 无规则分支的 eager 生成共用）。
+
+    返回 None = 该页作废（页码求值 < 1、paramJson 非法），调用方跳过、不误抓。
+
+    分派顺序（前两条与旧行为逐字等价）：
+
+    1. paramJson 片段（`_is_paramjson_pagination`）→ `_paramjson_page_url`（原位改写种子 query）。
+       它排在最前：`{"pageNo":n}` 这种**裸 n** 写法不含 `{n}` 占位，放到占位判据后面会被误杀；
+    2. 模板以 `http://`/`https://` 开头 → 整条替换；
+    3. 模板以 `?`/`&` 开头 → **追加**到种子 URL 末尾；
+    4. 种子 path 为空或以 `/` 结尾（目录种子）→ **追加**；
+    5. 模板以 `/` 开头 → **根相对**：`{scheme}://{netloc}{模板}`；
+    6. 其余 → **替换种子的最后一段路径**（如种子 `/a/index.html` + `index_{n-1}.html`
+       → `/a/index_1.html`）；替换时**丢弃种子的 query/fragment**（模板即完整新路径）。
+
+    第 3~6 条只对「含页码占位」的模板生效（`_has_page_placeholder`）—— 否则 `#next` 这类
+    CSS id 选择器会被误当相对模板，`#` 也因此**不进第 3 条的追加前缀**。
+    第 6 条刻意不用 `urljoin`：urljoin 会把 `&page={n}` 这种 query 片段按路径规则吃掉，
+    静默弄坏存量配置。
+    """
+    if _is_paramjson_pagination(template):
+        return _paramjson_page_url(seed, template, n)
+    if not _has_page_placeholder(template):
+        return None
+    rendered = _render_page(template, n)
+    if not rendered:
+        return None
+    if template.startswith(("http://", "https://")):
+        return rendered
+    if template.startswith(("?", "&")):
+        return seed + rendered
+    parts = urllib.parse.urlsplit(seed)
+    path = parts.path or ""
+    if not path or path.endswith("/"):
+        return seed + rendered
+    if rendered.startswith("/"):
+        return urllib.parse.urlunsplit((parts.scheme, parts.netloc, rendered, "", ""))
+    dirname = path.rsplit("/", 1)[0]  # 种子目录：| /a/index.html | /a | ；| index.html | "" |
+    return urllib.parse.urlunsplit(
+        (parts.scheme, parts.netloc, f"{dirname}/{rendered}", "", "")
+    )
+
+
 # 自定义字段禁用名：与引擎核心键 / 落库列 / 幂等键撞名（source_store._FIELD_RESERVED_NAMES 同集，
 # 此处双保险防裸 dict 源配置直灌）。字段以独立列落库，撞名会覆盖 url/content/title 等语义列。
+# "附件文件" = export.ATTACH_COL（引擎侧不导入 export，只随本文件既有惯例重复字面量），
+# 由 `_build_rows` 从 `_attach` 提升而来 —— 撞名会让用户字段把附件列静默覆盖掉。
 _FIELDS_RESERVED = frozenset({
     "ref", "content", "url", "title", "source_ref", "task_id", "id", "index",
-    "_title", "_url", "_crawled_at", "created_at",
+    "_title", "_url", "_crawled_at", "created_at", "附件文件",
 })
 
 
@@ -378,7 +637,7 @@ def _note_parse_used(stats, url: str, stage: str, base: dict, eff: dict, rule: d
                      prov: dict | None = None) -> None:
     """试抓预览诊断：记账「该 URL 实际生效的解析」+ 出处，供面板与用户草稿并排对照。
 
-    只记三条选择器（正文/标题/条目）—— 面板正是拿它们跟草稿比「为什么抽不出正文」；分页/数据路径/
+    只记四条选择器（正文/标题/条目/附件）—— 面板正是拿它们跟草稿比「为什么抽不出正文」；分页/数据路径/
     URL 字段不影响该判断，不记以免噪声。`source` 是 `site:<域>·<域>` 或 `source`（落回源级）。
 
     `overridden` 只列**值真的不同**的键：站点规则声明了但与源级同值 → 不算「被盖掉」，不制造惊吓。
@@ -402,7 +661,7 @@ def _note_parse_used(stats, url: str, stage: str, base: dict, eff: dict, rule: d
     rp = (rule or {}).get("parse") or {}
     overridden: list[str] = []
     if rule is not None:
-        for k in ("content_selector", "title_selector", "selector"):
+        for k in ("content_selector", "title_selector", "selector", "attachment_selector"):
             # 规则确实带了这个键、且与源级取值不同才算「盖掉」（规则未声明该键时根本不参与覆盖）
             if k in rp and str(base.get(k) or "").strip() != str(rp.get(k) or "").strip():
                 overridden.append(k)
@@ -415,6 +674,8 @@ def _note_parse_used(stats, url: str, stage: str, base: dict, eff: dict, rule: d
         "content_selector": str(eff.get("content_selector") or "").strip(),
         "title_selector": str(eff.get("title_selector") or "").strip(),
         "selector": str(eff.get("selector") or "").strip(),
+        # 附件选择器（v0.63）：与正文同列展示 —— 面板正是拿它跟草稿比「为什么这次没走附件」
+        "attachment_selector": str(eff.get("attachment_selector") or "").strip(),
         "overridden": overridden,
     }
     # 出处（v0.54 归属源 / v0.58 入口链接规则）：`_parse_from` 记的站点默认逐键 + 规则的 origin
@@ -485,6 +746,43 @@ async def cleanup_expired_raw(raw_dir: Path, retention_days: int = 7) -> int:
     return removed
 
 
+def _default_attach_root(tenant_id: str) -> Path:
+    """默认附件原件根目录：data/{tenant}/crawl_attach（读侧 artifacts.attach_root 同址）。"""
+    return Path(settings.project_root) / "data" / tenant_id / "crawl_attach"
+
+
+def _safe_filename(name: str) -> str:
+    """落盘文件名里的一段：只留 `\\w`（Unicode 字母数字，含中文），其余换 `_`；空 → "file"。
+
+    与 export._safe_part 同口径（不为此从 export 引模块）；附件原名常含空格/书名号/百分号转义，
+    直接当文件名既会撞路径分隔符也不好用。
+    """
+    return re.sub(r"[^\w]+", "_", str(name or "")).strip("_") or "file"
+
+
+async def cleanup_expired_attach(attach_dir: Path, retention_days: int = 0) -> int:
+    """删除早于 retention 天的日期子目录（attach_dir 应为某 source 的目录）。返回清理数。
+
+    **0/负 = 关闭清理**（合法值，与 cleanup_expired_export 同口径，调用方不得用 `or 7` 吞掉 0）。
+    """
+    if not retention_days or retention_days <= 0:
+        return 0
+    if not attach_dir.exists():
+        return 0
+    cutoff = time.time() - max(1, int(retention_days)) * 86400
+    removed = 0
+    for day in attach_dir.iterdir():
+        if not day.is_dir():
+            continue
+        try:
+            if day.stat().st_mtime < cutoff:
+                shutil.rmtree(day, ignore_errors=True)
+                removed += 1
+        except Exception:
+            continue
+    return removed
+
+
 class _RateLimit:
     """每源全局限速：两次 fetch 间隔 ≥ 60/rate_per_min 秒。rate<=0 时不限速。"""
 
@@ -515,6 +813,7 @@ async def run_crawl(
     emit_log=None,
     tenant_id: str,
     raw_root: Path | str | None = None,
+    attach_root: Path | str | None = None,
     fetch_limit: int | None = None,
     rate_per_min: float | None = None,
     stats: dict | None = None,
@@ -531,6 +830,8 @@ async def run_crawl(
     - `tenant_id`：**必填**（无默认），决定原始 HTML 落盘目录与指标标签；调用方必须显式传入。
     - `fetcher`：注入抓取器（`fetch(url) -> (status, body)`），测试用桩；默认 httpx。
     - `raw_root`：原始 HTML 根目录；默认 `data/{tenant}/crawl_raw`（测试注入临时目录）。
+    - `attach_root`：附件**原件**根目录；默认 `data/{tenant}/crawl_attach`（测试注入临时目录）。
+      与 `raw_root` 同形但寿命口径不同：原件跨 run/跨源共享，**只吃 TTL、不随删任务级联**。
     - `fetch_limit`：本轮详情/产出条数上限；缺省 → 源级 `source.fetch_limit` → 全局默认
       `settings.crawl_fetch_limit_default`（resolve_fetch_limit，均钳到配置上限）。`rate_per_min`：
       覆盖源的限速（测试设 0 免等）。
@@ -650,6 +951,9 @@ async def run_crawl(
     if source.get("respect_robots", True):
         checker = RobotsChecker(fetcher=fetcher, user_agent=ua, timeout=timeout)
     raw_dir = Path(raw_root or _default_raw_root(tenant_id)) / source_id
+    attach_dir = Path(attach_root or _default_attach_root(tenant_id)) / source_id
+    # 本轮已落盘的附件：sha1[:16] → 定位符。同内容只写一次（跨轮/跨日的重复由「目标已存在则跳过」兜）。
+    _attach_seen: dict[str, str] = {}
     rate_limiter = _RateLimit(rate)
 
     def _budget_exhausted() -> bool:
@@ -672,21 +976,71 @@ async def run_crawl(
         out = stats.setdefault("outcomes", {})
         out[outcome] = int(out.get(outcome, 0)) + 1
 
-    async def _get(url: str, *, render: bool | None = None) -> tuple[int, str]:
+    def _tally_attachment(stats_obj: dict, key: str) -> None:
+        """附件独立计数（downloaded / parsed / failed / skipped_scope）。
+
+        附件请求是真实请求，照吃 budget 与限速，但**不进 `stats["fetched"]`** —— 那个数的语义是
+        「抓了多少**页**」，试抓面板与任务进度 UI 都吃它（附件混进去，「32 页」会显示成「71 页」）。
+        """
+        att = stats_obj.setdefault("attachments", {})
+        att[key] = int(att.get(key, 0)) + 1
+
+    # 「POST 种子 + 站点开着渲染」的 WARN 去重（v0.67）。这条提示**必须**发（否则用户以为渲染
+    # 生效了，实际被强制静态），但**每页一条就是刷屏**（POST 源一列几十页）→ 逐 URL 只发一次。
+    _post_render_warned: set[str] = set()
+
+    async def _get(url: str, *, render: bool | None = None, raw: bool = False,
+                   request: tuple[str, str] | None = None) -> tuple[int, str | bytes]:
         """取页（速率/配额/取消/反爬的唯一前门）。`render` 透传给 fetcher：
-        None=用实例配置；False=本次强制静态（「仅列表页渲染」时详情阶段走这条）。"""
+        None=用实例配置；False=本次强制静态（「仅列表页渲染」时详情阶段走这条）。
+
+        `request`（v0.67 直连 POST 列表接口）= `(method, body)` 或 None。**只有声明了 POST 的
+        列表种子**才会非 None（旁挂表由列表阶段逐 URL 建，见各列表分支），其余阶段/其余 URL
+        恒 None。None 时走**原样的单参调用**（见下），故默认路径逐字节不变。
+
+        `raw=True` = 取**附件原始字节**（`fetcher.fetch_bytes`），用于详情页正文是 PDF 等文档的场景。
+        附件请求**同样吃限速/配额/取消/预算**（它是真实请求），但有两处口径按需分开，都有硬理由：
+        - **不碰 `consecutive_blocks`**：该累加器的语义是「**主页面**连续 403/429 → 站点在拦我们 →
+          终止整轮」。附件常挂在另一个域的 CDN/OSS 上（CDN 冷链防护给 403 是常态），照加会让
+          「配了附件功能后任务天天中断」而主站其实完全正常。
+        - **不增 `stats["fetched"]`、不推进页码进度**：那是「抓了多少**页**」的口径，试抓面板与
+          进度 UI 都吃它；附件混进去会让「32 页」显示成「71 页」，用户无从对账。改记
+          `stats["attachments"]`。
+        """
         await rate_limiter.wait()
         if cancel_event is not None and cancel_event.is_set():
             raise CrawlCancelled()
         if _quota_stopped():
             # 配额跑满：不再发起请求（防御：正常路径循环顶已 break），返回空体
-            return 0, ""
+            return 0, "" if not raw else b""
         nonlocal budget, consecutive_blocks
         try:
+            if raw:
+                # 附件路径：`fetch_bytes` 是**兄弟方法**（不改 fetch 签名 —— 注入桩普遍是
+                # `fetch(url)`，加 kwarg 会把它们全打挂）。桩没有它就降级关闭附件功能。
+                fetch_bytes = getattr(fetcher, "fetch_bytes", None)
+                _max_mb = int(getattr(settings, "crawl_attachment_max_mb", 20) or 0)
+                if fetch_bytes is None or _max_mb <= 0:
+                    if fetch_bytes is None:
+                        emit_log("WARN", f"抓取器不支持附件下载（无 fetch_bytes），跳过附件 {url}")
+                    else:
+                        emit_log("WARN", f"附件下载已禁用（crawl_attachment_max_mb=0），跳过 {url}")
+                    return 0, b""
+                # 变量名沿用 `body`：raw 分支返回的是 bytes（非 str），函数末尾统一 `return status, body`
+                # —— 曾用 `raw_body` 分名，末尾那句就 UnboundLocalError，把附件页整页吞掉。
+                status, body = await fetch_bytes(url, max_bytes=_max_mb * 1024 * 1024)
             # render=None（绝大多数阶段）走**原样的单参调用**：注入的抓取器桩与自定义 fetcher
             # 签名多为 `fetch(url)`，无条件带 kwarg 会把它们全打挂，也让默认路径不再逐字节等价。
             # 只有"本阶段显式关闭渲染"才多传这一个 kwarg。
-            if render is None:
+            elif request is not None:
+                # POST 直连（v0.67）：**只有声明 POST 的种子**走这里。render 一并显式让位 ——
+                # renderer 只会 page.goto（GET），带着渲染去取一个只答 POST 的接口，必然抓回空壳。
+                if bool(getattr(fetcher, "_render", "")) and url not in _post_render_warned:
+                    _post_render_warned.add(url)
+                    emit_log("WARN", f"该种子声明了 POST 直连，渲染对其无效（已强制静态）——{url}")
+                status, body = await fetcher.fetch(url, render=False,
+                                                    method=request[0], body=request[1])
+            elif render is None:
                 status, body = await fetcher.fetch(url)
             else:
                 status, body = await fetcher.fetch(url, render=render)
@@ -698,7 +1052,19 @@ async def run_crawl(
             if stats is not None:
                 stats["blocked"] = stats.get("blocked", 0) + 1
                 _record_fail(url, f"全局域名黑名单:{e.host}")
-            return 0, ""
+            return 0, "" if not raw else b""
+        except AttachmentTooLarge as e:
+            # 附件超上限是**确定性事实**，不是网络错误：就地消化（形状同上面的黑名单兜底），
+            # 绝不落进下面那个 `except Exception` —— 那里会 `raise` 出去，被 `_fetch_window`
+            # 记成「抓取失败」进网络失败清单，把「文件太大」说成「网络问题」还诱导用户去查网络。
+            metrics.fetch(source_id, tenant_id, "error")
+            _tally_attempt("error")
+            emit_log("WARN", f"附件超上限，跳过 {url}：{e}")
+            if stats is not None:
+                # **不在这里记 failed**：附件请求的成败一律由唯一的 raw 调用方
+                # （`_attachment_text_for`）按返回值记一次 —— 两边都记就是同一件事数两次。
+                _record_fail(url, f"附件超上限（{e}）")
+            return 0, b""
         except Exception:
             metrics.fetch(source_id, tenant_id, "error")
             _tally_attempt("error")
@@ -706,27 +1072,44 @@ async def run_crawl(
         if budget is not None:
             # 预算扣减与 stats.fetched 同口径（B7）：仅成功返回响应的请求才耗预算——
             # 网络异常/黑名单拦截不扣，消除「失败请求扣预算却不计 fetched」的错位。
+            # 附件**照扣**（它确实花了一次请求的额度），但下面不计进 fetched 页数。
             budget -= 1
         outcome = "ok" if status < 400 else ("http_4xx" if status < 500 else "http_5xx")
         metrics.fetch(source_id, tenant_id, outcome)
         _tally_attempt(outcome)
         if stats is not None:
-            stats["fetched"] = stats.get("fetched", 0) + 1  # 抓取计数（含列表页与详情页）
-        await _report_progress()  # 实时进度：与 stats.fetched 同口径（任何 HTTP 状态都计一页）
+            if raw:
+                # 附件计数（口径见 docstring）：只计**成功拿到响应体**的 —— 4xx/5xx 由调用方记 failed，
+                # 两边不重不漏（不像 `fetched` 那样「任何 HTTP 状态都算一页」，附件这个数要能当对账数用）。
+                if status < 400:
+                    _tally_attachment(stats, "downloaded")
+            else:
+                stats["fetched"] = stats.get("fetched", 0) + 1  # 抓取计数（含列表页与详情页）
+        if not raw:
+            await _report_progress()  # 实时进度：与 stats.fetched 同口径（任何 HTTP 状态都计一页）
         # 反爬自适应（默认关）：403/429 → 退避；连续超阈值 → 抛 AntiCrawlBlocked 终止本轮，
         # 由 runner 落暂停态 + 告警。未达阈值时正常返回（调用方按 HTTP 4xx 记失败继续）。
+        # **附件请求（raw）豁免累加器**：理由见函数 docstring（CDN 的 403 不代表主站在拦我们）。
         if anticrawl and status in (403, 429):
-            consecutive_blocks += 1
-            if stats is not None:
-                stats["anticrawl_blocks"] = consecutive_blocks
-            emit_log("WARN", f"疑似反爬拦截 {url}: {http_status_label(status)}（连续 {consecutive_blocks} 次）")
-            await asyncio.sleep(ac_backoff)
-            if consecutive_blocks >= ac_threshold:
-                emit_log("WARN", f"连续 {ac_threshold} 次 403/429，判定反爬拦截，终止本轮抓取")
-                raise AntiCrawlBlocked(f"连续 {ac_threshold} 次 403/429（{url}）")
+            if raw:
+                # 只说话不记账（同上：附件成败由调用方记唯一一次），这里要点明的是**豁免**本身
+                emit_log("WARN", f"附件被拒 {url}: {http_status_label(status)}（不计入反爬判定）")
+            else:
+                consecutive_blocks += 1
+                if stats is not None:
+                    stats["anticrawl_blocks"] = consecutive_blocks
+                emit_log("WARN", f"疑似反爬拦截 {url}: {http_status_label(status)}（连续 {consecutive_blocks} 次）")
+                await asyncio.sleep(ac_backoff)
+                if consecutive_blocks >= ac_threshold:
+                    emit_log("WARN", f"连续 {ac_threshold} 次 403/429，判定反爬拦截，终止本轮抓取")
+                    raise AntiCrawlBlocked(f"连续 {ac_threshold} 次 403/429（{url}）")
         if preview:
-            # 预览过程日志：每页一次 GET 结果（状态码 + 体积，渲染后另有标注）——动态页壳 vs 真实内容最直观的判据
-            emit_log("INFO", f"GET {url} → {http_status_label(status)} · {len(body):,} 字节"
+            # 预览过程日志：每页一次请求结果（状态码 + 体积，渲染后另有标注）——动态页壳 vs 真实内容最直观的判据。
+            # 方法名**读实际用的那个**（v0.67）：写死 "GET" 时 POST 直连种子会记成「GET …/irs/front/list →
+            # HTTP 200」，用户照这句去浏览器手敲 GET 只会拿到「Request method 'GET' not supported」，
+            # 与日志对着干 —— 排错时最有误导性的一类信号。
+            emit_log("INFO", f"{(request[0] if request else 'GET')} {url} → {http_status_label(status)}"
+                             f" · {len(body):,} 字节"
                              + ("（浏览器渲染后）" if render else ""))
         return status, body
 
@@ -746,6 +1129,45 @@ async def run_crawl(
         except Exception as e:
             emit_log("WARN", f"原始 HTML 保存失败 {url}: {e}")
 
+    def _save_attachment(url: str, raw: bytes) -> dict | None:
+        """附件**原件**落盘 → 引用 dict（`{path,name,url,size,sha1}`）；失败只 WARN 返回 None。
+
+        布局 `{source_id}/{YYYY-MM-DD}/{sha1[:16]}_{安全名}.{ext}`：内容哈希命名 → 同文件只存一份
+        （同 sha 命中本轮 `_attach_seen` 直接复用，跨轮/跨日由「目标已存在则跳过」兜）。
+        文件名带哈希前缀是**承重设计**（不是美观）：落库列只有一个字符串（定位符），导出时得靠
+        它还原原文件名（`artifacts._display_name` 反过来剥前缀）。
+
+        **磁盘异常绝不冒出去** —— 附件落盘是尽力而为，不该让整轮爬虫失败（同 `_save_raw` 纪律）。
+        """
+        try:
+            ext = attachment_ext_effective(url, raw) or "bin"
+            key = hashlib.sha1(raw).hexdigest()[:16]
+            cached = _attach_seen.get(key)
+            if cached:
+                return cached
+            seg = url.split("?", 1)[0].split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+            stem_raw = seg.rpartition(".")[0] if "." in seg else seg
+            stem = _safe_filename(urllib.parse.unquote(stem_raw))
+            day = datetime.now().strftime("%Y-%m-%d")
+            ref = {
+                "path": f"{source_id}/{day}/{key}_{stem}.{ext}",
+                "name": f"{stem}.{ext}",
+                "url": url,
+                "size": len(raw),
+                "sha1": key,
+            }
+            target = attach_dir / day / f"{key}_{stem}.{ext}"
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                tmp = target.with_name(target.name + ".tmp")
+                tmp.write_bytes(raw)
+                tmp.replace(target)  # 原子换名：读方永远看不到半截文件
+            _attach_seen[key] = ref
+            return ref
+        except Exception as e:
+            emit_log("WARN", f"附件原件保存失败 {url}: {e}")
+            return None
+
     def _capture_detail_sample(url: str, body: str) -> None:
         """试抓预览：留**首个详情页**字节（供 routes 在页面旁标出标题/正文选择器的真实命中数）。
 
@@ -754,8 +1176,9 @@ async def run_crawl(
         混在一起会让"列表页样本"被当成"详情页样本"，标题/正文的命中数就数在错的页面上（恒 0）。
         故由两个**详情消费**函数各自显式调用（详情页 / 整站递归页）。
 
-        `not in stats` 守卫下不会竞态：`_detail_consume` 同步无 await，`_fetch_window` 的并发在
-        回调之外；即便极端下被覆盖两次，也只是换一个同样合法的样本页。
+        `not in stats` 守卫下不会竞态：**按发起顺序逐个消费**（`_fetch_window` 的并发在回调之外，
+        `_detail_consume` 纵使为 async —— v0.63 附件下载要 await —— 也只在该序列里被逐个 await）；
+        即便极端下被覆盖两次，也只是换一个同样合法的样本页。
         """
         if preview and stats is not None and "detail_html" not in stats and body:
             stats["detail_html"] = body[:_RAW_MAX_BYTES]
@@ -804,7 +1227,9 @@ async def run_crawl(
         return virtual
 
     def _allowed(url: str) -> bool:
-        return not allowed or host_in_allowed(extract_host(url), allowed)
+        # 空 allowed = 不限（引擎的既定语义）；判定统一走 security.scope_allows，与站点
+        # 「不限制域名」开关写出的空范围同源 —— 那里返回的 [] 就是靠这条才等于全放行
+        return scope_allows(extract_host(url), allowed)
 
     def _note_title_miss(eff_parse: dict, url: str) -> None:
         """标题选择器配了却没命中（标题已回退 <title>/h1）：计数 + 整轮只告警一次。
@@ -848,7 +1273,7 @@ async def run_crawl(
         seen_content: set[str] = set()
     
         def _emit(url: str, text: str, title: str = "", fields: dict | None = None,
-                  content_on: bool | None = None) -> None:
+                  content_on: bool | None = None, attach: dict | None = None) -> None:
             # content_on（v0.58）：该页 eff 的 include_content（行为键随解析）。None = 用源级 base
             # （无 URL 规则的源走这条 → 与旧行为逐字节一致）。详情页正文关掉时也要照常产出空正文行，
             # 故不能只靠外面 eff 判 —— 这里的分支决定了「空正文行是产出还是丢弃」。
@@ -856,9 +1281,23 @@ async def run_crawl(
             if content_on is None:
                 content_on = include_content
             if content_on:
-                if not text:
-                    return
-                h = hashlib.sha1(text.encode("utf-8")).hexdigest()
+                if not text and not attach:
+                    return  # 无正文且无原件 → 依旧丢（与旧行为一致）
+                if text:
+                    # 带原件的行为什么不能只按正文去重：v0.66「只收原件」档正文原样保留（= HTML 抽取
+                    # 结果），两页正文可能完全相同，按正文哈希会把第二页连同它的原件一起丢掉（用户要的
+                    # 文件没了）。把原件定位符并入键 —— 原件不同即不同行。
+                    # **对 fallback/append 是无变化的细化**：那两档同附件必然同正文、不同附件正文早已
+                    # 不同，键的相等关系与今天完全一致。无附件的行哈希输入是 text + "\x00"，仍只由 text
+                    # 决定（同文本同键），去重行为逐字不变 —— 摘要值本身只当集合键用，无外部含义。
+                    h = hashlib.sha1(
+                        f"{text}\x00{(attach or {}).get('path') or ''}".encode("utf-8")
+                    ).hexdigest()
+                else:
+                    # 无正文但有原件：正文不可作键（空），退化为按原件定位符去重（同轮同一份原件只出一行）
+                    h = hashlib.sha1(
+                        f"\x00{(attach or {}).get('path') or ''}".encode("utf-8")
+                    ).hexdigest()
                 if h in seen_content:
                     metrics.dedup_skip(source_id, tenant_id, "content")
                     if stats is not None:
@@ -881,6 +1320,11 @@ async def run_crawl(
             for k, v in (fields or {}).items():
                 if v and k not in _FIELDS_RESERVED:
                     item[k] = v
+            if attach:
+                # 附件原件引用：`_` 前缀 → snapshot_columns 跳过、不进业务表列；由
+                # persist._build_rows 提升成「附件文件」列。**放在自定义字段循环之后** ——
+                # 那个循环不滤 `_` 前缀，摆在前面会被同名用户字段盖掉。
+                item["_attach"] = [attach]
             items.append(item)
             metrics.item_produced(source_id, tenant_id)
 
@@ -917,7 +1361,8 @@ async def run_crawl(
 
         window_n = _window_for(bool(render))  # 列表/整站阶段的窗口（渲染开则恒 1）
 
-        async def _fetch_window(tag, try_feed, consume, can_launch, *, render=None, window=None):
+        async def _fetch_window(tag, try_feed, consume, can_launch, *, render=None, window=None,
+                                request_of=None):
             """有序 in-flight 窗口（源内并发唯一驱动，v0.49）。
 
             - `try_feed()`: 异步拉取下一「已过前门（去重/robots/预算）」候选，返回 (url, meta)；
@@ -928,6 +1373,8 @@ async def run_crawl(
               （seen/items/stats/_save_raw/emit/子链发现），与串行字节级等价；返回 False = 本阶段终止。
             - `render` / `window`: 本阶段的渲染开关与在飞窗口。缺省（None）沿用实例级 render 与
               `window_n` —— 列表页/整站递归即如此；详情阶段在「仅列表页渲染」时显式传 False + 并发窗口。
+            - `request_of(url, meta)`: 逐 URL 返回 `(method, body)` 或 None（v0.67 POST 直连）。
+              **只有列表阶段传**（种子 → 请求形态的旁挂表）；缺省 None → 每个 URL 都走默认单参调用。
 
             发起 ≤window 个在飞 _get（共享每源 rate 限速/配额/指标/反爬）；worker 网络异常在
             此统一记失败（消息带 tag 前缀，与串行同口径）；CrawlCancelled/AntiCrawlBlocked 透传
@@ -944,7 +1391,11 @@ async def run_crawl(
                         if nxt is None:
                             break
                         url, meta = nxt
-                        in_fly.append((url, meta, asyncio.create_task(_get(url, render=render))))
+                        # v0.67：`request_of` 只由列表阶段传入（逐 URL 查 POST 旁挂表）；
+                        # 其余三阶段不传 → 恒 None → `_get` 走原样的单参调用。
+                        req = request_of(url, meta) if request_of else None
+                        in_fly.append((url, meta,
+                                       asyncio.create_task(_get(url, render=render, request=req))))
                     # 2) 无在飞且拉不到候选 → 真到底（在飞消费后可能补给，故必须同时空才结束）
                     if not in_fly:
                         return
@@ -966,7 +1417,14 @@ async def run_crawl(
                     # 错误摘要就是原始异常串（2026-09-11 `extract_text` 空体 ParserError 即此）。
                     # 取消/反爬是控制流不是错误，照旧穿透；CancelledError 属 BaseException 不受影响。
                     try:
-                        if not consume(url, meta, status, body):
+                        res = consume(url, meta, status, body)
+                        # 消费侧可以是**同步或协程**（v0.63 起详情页消费改 async：附件下载要 await）。
+                        # 按返回值判定，而不是把三个 consumer 全改 async —— 列表页 / 整站两条路径
+                        # 与本改动无关，保持同步 = 爆炸半径最小。await 只推迟下一次 launch，
+                        # 在飞任务照跑，「严格按发起顺序消费」的语义不变。
+                        if inspect.isawaitable(res):
+                            res = await res
+                        if not res:
                             return
                     except CrawlCancelled:
                         raise
@@ -1066,8 +1524,16 @@ async def run_crawl(
                 _seed_host = extract_host(seed)  # 详情继承的「同站」判据（见下 detail_parse 登记）
                 pag = (eff.get("pagination") or "").strip()
                 is_frag = _is_paramjson_pagination(pag)
-                numbered = bool(pag and ("{n}" in pag or is_frag))  # {n} URL/paramJson 编号链
-                css_sel = (pag if (pag and not numbered and not is_frag) else "")  # 「下一页」CSS 跟随
+                # 编号链判据收敛到 _has_page_placeholder（`{n-1}` 的 `"{n}" in pag` 是 False）；
+                # is_frag 单独带上是为「裸 n」paramJson 写法——它不含花括号占位。
+                numbered = _has_page_placeholder(pag) or is_frag
+                # 直连 POST 列表接口（v0.67）：与无规则分支同形 —— 请求体带 `{n}` 时它自己就是
+                # 翻页驱动（URL 恒定），必须走串行（本分支本就串行）。**逐种子**解析：同源不同
+                # 入口链接可以一个打接口、一个照常抓 HTML（这正是 v0.58 URL 级分流的价值）。
+                post_req = resolve_post_request(eff)
+                body_tpl = post_req[1] if post_req else ""
+                body_pag = bool(body_tpl) and _has_page_placeholder(body_tpl)
+                css_sel = (pag if (pag and not numbered and not is_frag and not body_pag) else "")
                 page: str | None = seed
                 next_n = 2  # 编号链下一页号（懒生成：仅自然续链时算，越末不空打）
                 while page is not None:
@@ -1078,15 +1544,27 @@ async def run_crawl(
                         raise CrawlCancelled()
                     if _quota_stopped():
                         break
-                    if page in seen_pages_r:
+                    if body_pag:
+                        # body 驱动翻页下 URL 恒定、会被反复入队 → 不能拿「URL 已见」判重
+                        # （那会在第 2 页掐断整条链，静默只抓首页）。防重复由上面那三道上限把守。
+                        pass
+                    elif page in seen_pages_r:
                         break  # 续链已见过 → 本链到尾（防环）
                     seen_pages_r.add(page)
                     if not await _may_fetch(page):
                         break  # 该种子归属域 robots/授权前门不过 → 本链到底，下一种子另起链
                     list_attempts_r += 1
                     seed_pages += 1  # 本链已抓页数（对 seed_limit 即该种子的 max_pages 生效）
+                    req: tuple[str, str] | None = None
+                    if body_pag:
+                        rendered = _render_body_page(body_tpl, seed_pages)  # seed_pages 已 +1 = 本次页码
+                        if not rendered:
+                            break
+                        req = ("POST", rendered)
+                    elif post_req is not None:
+                        req = post_req  # 无 {n} 占位的 POST 接口：整条链都是同一个请求体
                     try:
-                        status, body = await _get(page)
+                        status, body = await _get(page, request=req)
                     except AntiCrawlBlocked:
                         raise
                     except Exception as e:
@@ -1137,15 +1615,16 @@ async def run_crawl(
                     emit_log("INFO", f"列表页 {page}: 抽到 {len(urls)} 个链接（新增 {added}）")
                     # 续链判定（本链自然末信号：added==0 → 编号链到底；CSS 无下一链 → 本链到尾）
                     nxt: str | None = None
-                    if numbered:
+                    if body_pag:
+                        # URL 恒定、页码在请求体里 → 无新条目即到底（无 total 的接口只能靠这个信号），
+                        # 否则同 URL 再跑一轮（下一轮 seed_pages 已 +1 = 页码递增）。
                         if added == 0:
                             break
-                        if pag.startswith(("http://", "https://")):
-                            u2 = pag.replace("{n}", str(next_n))
-                        elif is_frag:
-                            u2 = _paramjson_page_url(seed, pag, next_n)
-                        else:
-                            u2 = seed.rstrip("/") + pag.replace("{n}", str(next_n))
+                        nxt = seed
+                    elif numbered:
+                        if added == 0:
+                            break
+                        u2 = _expand_page_url(seed, pag, next_n)
                         next_n += 1
                         if u2 and u2 not in seen_pages_r:
                             nxt = u2
@@ -1172,24 +1651,28 @@ async def run_crawl(
             list_limit = resolve_list_pages(parse_cfg)
             is_paramjson_frag = _is_paramjson_pagination(pagination)  # paramJson 片段翻页（Jpaas 类 CMS unit 接口）
             # {n} URL 模板编号翻页；paramJson 片段也按编号翻页处理（下方分支逐页改写种子 query 的 paramJson）
-            is_url_pagination = bool(pagination and ("{n}" in pagination or is_paramjson_frag))
+            # 判据同源：`{n-1}` 这类偏移必须被认成编号翻页，否则会掉进 CSS 选择器分支静默 0 命中
+            is_url_pagination = _has_page_placeholder(pagination) or is_paramjson_frag
+            # 直连 POST 列表接口（v0.67）：种子 URL 就是接口地址，请求方法/请求体在 parse 层。
+            # 请求体含 `{n}` 时它**自己就是翻页驱动** —— URL 恒定、页码在 body 里，故：
+            # - `_expand_page_url` 不参与（URL 不变，展开等于原地打转）；
+            # - 必须走**串行**分支（与 {n} URL 编号链同形：第 k 页该不该抓依赖前页的 added==0，
+            #   并发会越过末尾把整个窗口空打完）；
+            # - `css_pagination` 恒空（同一份 pagination 不该在 body 驱动下再当选择器用一次）。
+            post_req = resolve_post_request(parse_cfg)
+            body_tpl = post_req[1] if post_req else ""
+            body_pagination = bool(body_tpl) and _has_page_placeholder(body_tpl)
             # 「下一页」选择器（CSS/XPath）：paramJson JSON 片段不是选择器 → 不给 CSS 跟随
             css_pagination = (pagination if (pagination and not is_url_pagination
-                                             and not is_paramjson_frag) else "")
+                                             and not is_paramjson_frag
+                                             and not body_pagination) else "")
             list_pages: list[str] = list(seeds)
-            paramjson_tpl = pagination if is_paramjson_frag else ""
             if is_url_pagination:
                 for s in seeds:
                     for n in range(2, list_limit + 1):
                         if len(list_pages) >= list_limit:
                             break
-                        if paramjson_tpl:
-                            # paramJson 片段翻页（Jpaas 类 CMS unit 接口）：原位改写种子 query 的 paramJson
-                            u = _paramjson_page_url(s, paramjson_tpl, n)
-                        elif pagination.startswith(("http://", "https://")):
-                            u = pagination.replace("{n}", str(n))
-                        else:
-                            u = s.rstrip("/") + pagination.replace("{n}", str(n))
+                        u = _expand_page_url(s, pagination, n)
                         if u and u not in list_pages:
                             list_pages.append(u)
                     if len(list_pages) >= list_limit:
@@ -1226,11 +1709,13 @@ async def run_crawl(
                     urls = extract_links(_list_extract_body(body, parse_cfg, lp), selector, lp)
                 return urls, use_json
 
-            if is_url_pagination:
+            if is_url_pagination or body_pagination:
                 # {n} URL 编号翻页：**保留串行**（v0.49 用户拍板）——第 k 页是否该抓依赖前页的自然末信号
                 # （非种子 404/410、added==0），并发越过末尾会空打整窗口 404，正撞 v0.48「404 到底不多打」
                 # 护栏。此分支与 v0.48 逐字节等价（{n} 时 css_pagination 恒空，下方 CSS 续链分支永不触发）。
+                # v0.67：**body 的 {n} 翻页共用本分支**（同形：URL 恒定 + 依赖前页自然末信号）。
                 idx = 0
+                page_no = 0  # body 翻页的页码（1-based）。非 body 模式恒 0、不参与任何判定
                 while idx < len(list_pages):
                     if len(collected) >= limit or fetched_pages >= list_limit:
                         break  # 详情产出上限或列表页预算到顶 → 优雅截断
@@ -1240,14 +1725,30 @@ async def run_crawl(
                         break  # 配额跑满：停止本轮抓取，已抓部分照常产出
                     lp = list_pages[idx]
                     idx += 1
-                    if lp in seen_pages:
+                    if body_pagination:
+                        # body 翻页下**同一个 URL 会被重复入队**（页码在请求体里），故不能拿
+                        # 「URL 已见」判重 —— 那会在第 2 页就把整条链掐断（静默只抓首页）。
+                        # 防重复由 fetched_pages/list_limit 预算门负责。
+                        page_no += 1
+                    elif lp in seen_pages:
                         continue
                     seen_pages.add(lp)
                     if not await _may_fetch(lp):
                         continue
                     fetched_pages += 1
+                    # 逐页的请求体：第 n 页 = 模板里的 `{n}` 求值（`{n-K}` 偏移同 URL 模板口径）。
+                    # 求值出空串（如 `{n-5}` 在第 2 页）→ 该页不存在，跳过；不空发一个错页号的请求。
+                    req: tuple[str, str] | None = None
+                    if body_pagination:
+                        rendered = _render_body_page(body_tpl, page_no)
+                        if not rendered:
+                            break
+                        req = ("POST", rendered)
+                    elif post_req is not None and lp in seed_set:
+                        # 无 body 占位的 POST 源（接口一次返回全部条目）：只有种子本身发 POST。
+                        req = post_req
                     try:
-                        status, body = await _get(lp)
+                        status, body = await _get(lp, request=req)
                     except AntiCrawlBlocked:
                         raise  # 反爬终止信号：必须穿透（否则被吞成普通连接失败，暂停永不触发）
                     except Exception as e:
@@ -1298,7 +1799,13 @@ async def run_crawl(
                         collected.append(u)
                         added += 1
                     emit_log("INFO", f"列表页 {lp}: 抽到 {len(urls)} 个链接（新增 {added}）")
-                    if is_url_pagination:
+                    if body_pagination:
+                        if added == 0:
+                            break  # 无新链接 → 翻到底（无 total 的接口只能靠这个自然末信号）
+                        # 同 URL 再入队一页：URL 恒定，页码在请求体里（下一轮 page_no += 1）。
+                        # 预算门（fetched_pages < list_limit / collected < limit）在循环顶统一把守。
+                        list_pages.append(lp)
+                    elif is_url_pagination:
                         if added == 0:
                             break  # 无新链接 → 编号分页到底
                     elif css_pagination and body and fetched_pages < list_limit and len(collected) < limit:
@@ -1390,7 +1897,13 @@ async def run_crawl(
                             work.append(nxt)
                     return len(collected) < limit
 
-                await _fetch_window("列表页", _lp_feed, _lp_consume, _lp_can_launch)
+                # POST 直连但请求体**无** `{n}`（接口一次返回全部条目）→ 走并发分支，请求形态由
+                # 旁挂表逐 URL 给（只有种子是 POST，后续 CSS 跟随发现的页仍走默认 GET）。
+                def _lp_request_of(u, _meta):
+                    return post_req if (post_req is not None and u in seed_set) else None
+
+                await _fetch_window("列表页", _lp_feed, _lp_consume, _lp_can_launch,
+                                    request_of=_lp_request_of if post_req else None)
             detail_urls = collected
     
         elif src_type == "sitemap":
@@ -1592,7 +2105,128 @@ async def run_crawl(
                 return False  # 预算门：在飞页每页耗 1 配额，先落定再放新页（配额超抓 = 0）
             return True
 
-        def _detail_consume(u, meta, status, body):
+        async def _attachment_text_for(page_url: str, body: str, eff: dict,
+                                       text: str) -> tuple[str, dict | None]:
+            """正文以附件发布时：下载附件、抽文本、按 mode 合成，返回 `(新正文, 附件引用|None)`（v0.63）。
+
+            **只由 `include_content` 分支内部调用** —— 正文开关关掉时不下载任何附件（那条契约是
+            「仍产出一行、正文留空」，见 `_normalize_parse` docstring 与前端提示）。
+
+            任何一环失败都**原样返回入参 text**（降级不中断：用户至少拿到标题+日期+文件名），
+            但失败**不静默**：原因进 URL 样本（`_record_fail` 提取槽）+ `stats["attachments"]` 计数。
+
+            第二个返回值 = 落盘原件的引用（`_save_attachment`），供 `_emit` 挂到 `_attach`、进而由
+            `persist._build_rows` 提升成「附件文件」列。**下载成功即落盘**（哪怕文本抽不出 —— 扫描件
+            正是这种），每页至多一个（合并正文的那个，否则首个下载成功的候选）。
+            mode="file_only"（v0.66 只收原件）：落盘后**立即返回**，不解析、不并正文。
+            试抓预览（preview）**不落盘**，但仍照常合成正文（file_only 档除外 —— 它本就不合成）。
+            """
+            sel = (eff.get("attachment_selector") or "").strip()
+            if not sel and source.get("auto_attachment"):
+                # 站点级「自动识别附件」：只认**正文容器**（复用 content_selector）。未配正文选择器
+                # 则不生效 —— 用户已明确不要整页兜底（短页面/错误页里一个文档链接就会误判）。
+                # 显式 attachment_selector 恒优先（上面那行命中则不落到这里）。
+                sel = (eff.get("content_selector") or "").strip()
+            if not sel:
+                return text, None
+            mode = eff.get("attachment_mode") or "fallback"
+            mc = eff.get("attachment_min_chars")
+            # 归一层已保证 int；此处再兜一次（规则/装配等旁路来源不保证过归一化），**不当 0 处理**
+            min_chars = mc if isinstance(mc, int) and not isinstance(mc, bool) and mc >= 0 else 200
+            # 阈值 0 = 「恒用附件」（合法立场，前端下拉即此文案）：`len(x) < 0` 恒假，故 0 必须
+            # **显式短路** —— 少了这一句，用户填 0 得到的是「永不触发」，与配置语义正好相反。
+            short = min_chars == 0 or len((text or "").strip()) < min_chars
+            # 只有 fallback（正文过短才用）会因正文够长而整体跳过；append 与 file_only（只收原件）
+            # 恒进候选下载。**白名单式放宽**（列出「恒进」的档）而非写 `mode == "fallback"`：后者会让
+            # 任何未知值从「按 fallback 跳过」变成「恒下载」，等于顺手改了一个没人要求的行为。
+            if mode not in ("append", "file_only") and not short:
+                return text, None  # fallback 且正文够长 → 连候选都不抽（零成本，且不动用户真正文）
+            cands = attachment_candidates(body, sel, page_url)
+            if not cands:
+                emit_log("WARN", f"附件选择器未命中可解析的文档链接：{sel}（{page_url}）")
+                if stats is not None:
+                    _tally_attachment(stats, "failed")
+                _record_fail(page_url, "附件选择器未命中可解析的文档链接", extract=True)
+                return text, None
+            ocr = bool(getattr(settings, "crawl_attachment_ocr", False))
+            saved_ref: dict | None = None
+            for att_url in cands[:_ATTACHMENT_MAX_TRIES]:
+                # 授权域自己判（`_may_fetch` 里那句「跳过：不在授权域名内」太泛，用户联想不到
+                # 是附件的问题）：附件常挂在**另一个域**的 CDN/OSS 上（河南的 PDF 在
+                # oss.henan.gov.cn，主站在 hnga.henan.gov.cn），这是预期内最可能踩的一条。
+                if not _allowed(att_url):
+                    emit_log("WARN", f"附件不在授权域名内，跳过 {att_url} —— 如需下载，请把该域加入"
+                                     f"本站「附加授权域」（{page_url}）")
+                    if stats is not None:
+                        _tally_attachment(stats, "skipped_scope")
+                    _record_fail(page_url, "附件不在授权域名内", extract=True)
+                    continue
+                if not await _may_fetch(att_url):
+                    # 黑名单 / robots：`_may_fetch` 已各自打日志与样本，这里只记账
+                    if stats is not None:
+                        _tally_attachment(stats, "failed")
+                    continue
+                status, raw = await _get(att_url, raw=True)
+                if status == 0:
+                    # 不可用/超限/配额/桩无 fetch_bytes：原因都在 `_get` 里已说明，这里不再重复刷屏
+                    if stats is not None:
+                        _tally_attachment(stats, "failed")
+                    continue
+                if status >= 400:
+                    emit_log("WARN", f"附件抓取失败 {att_url}: {http_status_label(status)}")
+                    if stats is not None:
+                        _tally_attachment(stats, "failed")
+                    _record_fail(page_url, f"附件 {http_status_label(status)}", extract=True)
+                    continue
+                ext = attachment_ext_effective(att_url, raw or b"")
+                if not ext:
+                    emit_log("WARN", f"附件类型无法识别（既无文档后缀也无已知魔数），跳过 {att_url}")
+                    if stats is not None:
+                        _tally_attachment(stats, "failed")
+                    _record_fail(page_url, "附件类型无法识别", extract=True)
+                    continue
+                if saved_ref is None and not preview:
+                    # 下载成功即落盘（与「文本能否抽出」无关）：扫描件抽不出文字，但原件本身对
+                    # 用户仍有价值，导出时随表交付。preview 不落盘（同 `_save_raw` 的早退纪律）。
+                    saved_ref = _save_attachment(att_url, raw or b"")
+                if mode == "file_only":
+                    # 只收原件（v0.66）：这一档用户明确不要附件文本，故**连解析都不做** —— 解析是纯
+                    # 开销（开了 OCR 的站点单份可到 45 秒），而它的产物在这里没人要。原件已在上一行
+                    # 落盘，正文原样返回（= HTML 抽取结果，用户要的「正文不动」）。
+                    # preview 不落盘（saved_ref 恒 None），此处照常早退 —— 表现为「正文没被替换」。
+                    emit_log("INFO", f"只收原件（不并入正文）：{att_url}")
+                    return text, saved_ref
+                try:
+                    # ⚠️ 必须走工作线程：doc_parser 是同步重活（PyMuPDF 最多翻 50 页、`.doc` 会
+                    # 起 LibreOffice 子进程、OCR 纯 CPU）——直接在协程里调会把整个事件循环堵死，
+                    # `_fetch_window` 里在飞的请求、限速器、取消检查会一起停摆（用户按「终止」没反应）。
+                    att_text = await asyncio.to_thread(parse_attachment_text, att_url, raw, ocr=ocr)
+                except Exception as e:
+                    emit_log("WARN", f"附件解析失败 {att_url}: {type(e).__name__}: {str(e)[:120]}")
+                    if stats is not None:
+                        _tally_attachment(stats, "failed")
+                    _record_fail(page_url, f"附件解析失败:{type(e).__name__}", extract=True)
+                    continue
+                if not (att_text or "").strip():
+                    hint = "（PDF 无文字层，扫描件需开 OCR）" if ext == "pdf" else ""
+                    emit_log("WARN", f"附件未提取到文本{hint}，跳过 {att_url}")
+                    if stats is not None:
+                        _tally_attachment(stats, "failed")
+                    _record_fail(page_url, f"附件未提取到文本{hint}", extract=True)
+                    continue
+                if stats is not None:
+                    _tally_attachment(stats, "parsed")
+                why = ("按 append 模式" if mode == "append"
+                       else f"正文过短（{len((text or '').strip())} 字 < 阈值 {min_chars}）" if min_chars
+                       else "阈值 0（恒用附件）")
+                emit_log("INFO", f"{why}，并入附件正文：{att_url}")
+                return attachment_merge_text(text, att_text, mode), saved_ref
+            # 候选都走完了仍没文本：原件若已落盘（扫描件）照常返回引用 —— 导出的「附件文件」
+            # 列仍有值，正文回落 HTML 抽取结果（用户至少拿到标题+日期+文件名）。
+            _record_fail(page_url, "附件正文未提取到（候选均不可用）", extract=True)
+            return text, saved_ref
+
+        async def _detail_consume(u, meta, status, body):
             nonlocal processed
             if status == 0:
                 return False  # 配额哨兵（防御：预算门已挡超抓，仅并发边界可能触发）
@@ -1626,6 +2260,11 @@ async def run_crawl(
                     text = api_to_text(body)
                 else:
                     text = extract_text(body, content_selector=eff_cs)
+                # 附件正文（v0.63）：本页正文以 PDF 等附件发布时下载附件、抽文本并入。
+                # **必须在这个分支内部** —— 下面的 else 分支刻意把 `text` 置空以实现「正文关 =
+                # 每页仍产出一行、正文留空」这条已公开契约；放外面要么被置空覆盖（功能静默失效）、
+                # 要么反过来把正文填上（违背契约：用户明确关掉正文却下载了 20MB PDF）。
+                text, _attach = await _attachment_text_for(u, body, eff, text)
                 # 详情命中统计口径：base 有真实信号（content_selector/api）恒计；否则仅当该页归属规则
                 # 命中非空正文选择器才算 —— 空选择器整页兜底恒非空 → 不计，防掩蔽列表选择器漂移。
                 count_this = count_content or bool(eff_cs)
@@ -1644,6 +2283,7 @@ async def run_crawl(
                 # 正文关：整页正文不提取、也不计入 detail/content 命中（内容阶段整个关掉，
                 # drift 命中率只反映真实还在工作的列表/URL 发现阶段）；每页照常 _emit 出一行
                 text = ""
+                _attach = None  # 正文关 = 连附件都不下载（已公开契约），自然也没有原件引用
             title = ""
             if eff.get("include_title", True) is not False:  # 行为键随解析（v0.58，同正文）
                 title, _tsrc = extract_title_ex(body, selector=(eff.get("title_selector") or ""))
@@ -1651,7 +2291,8 @@ async def run_crawl(
                     _note_title_miss(eff, u)  # 选择器 0 命中 → 静默回退，显式告警（按归属站点口径 eff）
             # content_on 随该页 eff（行为键随解析）：eff 关正文时仍产出空正文行，不在 _emit 里被丢弃
             _emit(u, text, title, _fields_from(body, eff),
-                  content_on=eff.get("include_content", True) is not False)
+                  content_on=eff.get("include_content", True) is not False,
+                  attach=_attach)
             processed += 1
             # 增量基线写点（见函数开头）：提取层 miss 的 URL 不入基线 → 下轮重抓
             if incremental and seen_out is not None and not extract_miss:
@@ -1678,6 +2319,15 @@ async def run_crawl(
                 emit_log("INFO", f"原始 HTML 清理: 移除 {removed} 个超期日期目录")
         except Exception as e:
             emit_log("WARN", f"原始 HTML 清理失败: {e}")
+        try:
+            # 附件原件 TTL：与原始 HTML 同口径（只吃 TTL、不随删任务级联 —— 附件跨 run/跨源共享）。
+            # **显式读** crawl_attach_ttl_days，**不得 `or 7`** —— 0 是合法值「不清理」。
+            removed = await cleanup_expired_attach(
+                attach_dir, retention_days=int(getattr(settings, "crawl_attach_ttl_days", 7)))
+            if removed:
+                emit_log("INFO", f"附件原件清理: 移除 {removed} 个超期日期目录")
+        except Exception as e:
+            emit_log("WARN", f"附件原件清理失败: {e}")
         return items
     except CrawlCancelled as e:
         # v0.50 手动终止保留部分：终止前已 _emit 的 items 挂到异常上由 runner 落库，

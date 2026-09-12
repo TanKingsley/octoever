@@ -294,9 +294,12 @@
               <div class="template-hint" v-if="props.template.hint">{{ props.template.hint }}</div>
             </div>
           </div>
-          <div v-if="sourceApproved" class="reapprove-banner">
+          <div v-if="sourceApproved" class="reapprove-banner" :class="{ hot: sensitiveChanged.any }">
             <span v-html="app.icons.alert"></span>
-            <span>已启用采集源：普通字段修改直接生效；<span class="sens-tag">敏感字段</span>（种子 URL / 授权域名 / 输出目标 / 类型 / 归属站点）修改将重新走审批并自动停用。</span>
+            <!-- 已改敏感字段 → 当场点名 + 转警示色：这是保存**之前**唯一能看见后果的地方
+                 （保存不再弹确认，见 saveSource 注释）。改回原值即自动复原为普通过滤提示。 -->
+            <span v-if="sensitiveChanged.any">已改动<span class="sens-tag">敏感字段</span>：<b>{{ sensitiveChangedText }}</b> —— 保存后将<b>重新走审批并自动停用</b>该采集源；其余字段改动仍直接生效。</span>
+            <span v-else>已启用采集源：普通字段修改直接生效；<span class="sens-tag">敏感字段</span>（种子 URL / 授权域名 / 输出目标 / 类型 / 归属站点）修改将重新走审批并自动停用。</span>
           </div>
           <div class="form-card wizard-page" v-show="activeStep === 0">
           <div class="form-card-head"><span class="num">①</span><b>基础</b></div>
@@ -389,7 +392,12 @@
                           data-req="domains-ctl" v-model="form.allowed_domains" rows="2" @input="missing.allowed_domains = ''"
                           placeholder="example.gov.cn（留空则不限）" />
                 <div v-if="missing.allowed_domains" class="field-err">{{ missing.allowed_domains }}</div>
-                <div v-if="linkLocked" class="lock-hint" style="margin-top:6px">
+                <div v-if="linkLocked && linkedUnrestricted" class="lock-hint" style="margin-top:6px">
+                  <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
+                  归属站点已开启<b>「不限制域名」</b>：本源可抓任意域名（本框留空 = 不限，属正常）。
+                  要收回限制请到站点档案关闭该开关，或改用「不归属」手配。
+                </div>
+                <div v-else-if="linkLocked" class="lock-hint" style="margin-top:6px">
                   <span v-html="app.icons.link" style="opacity:.7;margin-right:5px;vertical-align:-2px"></span>
                   域名范围由归属站点决定（主域名 + 站点附加授权域名，本框为当前生效范围）；归属后不可在本源修改，改动请到站点档案「附加授权域名」。
                 </div>
@@ -572,8 +580,12 @@
               </div>
               <div class="form-group full">
                 <label class="form-label">分页选择器</label>
-                <input class="form-input" v-model="form.parse.pagination" placeholder="如 a.next · page/{n} · {&quot;pageNo&quot;:{n}}（留空=单页）" />
-                <div class="field-note" style="color:var(--c-hint);font-size:11.5px">三种形态：① <code>page/{n}</code> URL 模板按编号拼到种子 URL 后；②「下一页」链接的 CSS/XPath（如 <code>a.next</code>）逐页跟随；③ JSON 列表接口的页码藏在 URL 参数里时，填该参数的 JSON 片段（如 <code>{"pageNo":{n},"pageSize":15}</code>，也可 <code>"paramJson":{"pageNo":{n},"pageSize":15}</code>）——引擎原位改写种子 URL 的 <code>paramJson</code> 值翻页，其余参数保留（{n} 是页码占位，写裸 <code>n</code> 也可）。到空页 / 404 / 页数上限自然停</div>
+                <input class="form-input" v-model="form.parse.pagination" placeholder="如 a.next · page/{n} · index_{n-1}.html（留空=单页）" />
+                <!-- 配置期预览（v0.64）：判定走后端，前端只渲染（不自己算展开 —— 单一事实源）。
+                     种子取第一条（引擎的编号模板也只对种子生效），与「最大抓取列表页」同预算口径。 -->
+                <PaginationPreview :seed="lst(form.seeds)[0] || ''" :template="form.parse.pagination"
+                                   :max-pages="Number(form.parse.max_pages) || null" />
+                <div class="field-note" style="color:var(--c-hint);font-size:11.5px"><strong>偏移 K 怎么定</strong>：看站点<strong>第 2 页</strong> URL 里的数字 X，则 <strong>K = 2 − X</strong>（第 2 页是 <code>index_2.html</code> → 写 <code>{n}</code>；是 <code>index_1.html</code> → 写 <code>{n-1}</code>；是 <code>index_0.html</code> → 写 <code>{n-2}</code>）。种子 URL 恒算第 1 页。三种形态：① <code>page/{n}</code> 相对模板——种子是目录（<code>/</code> 结尾）时拼在其后；种子带文件名时<strong>替换文件名</strong>（如 <code>index_{n-1}.html</code> 配种子 <code>…/index.html</code> → 第 2 页 <code>index_1.html</code>）；填 <code>http://</code>/<code>https://</code> 开头的<strong>绝对 URL</strong>则整条替换；②「下一页」链接的 CSS/XPath（如 <code>a.next</code>）逐页跟随；③ JSON 列表接口的页码藏在 URL 参数里时，填该参数的 JSON 片段（如 <code>{"pageNo":{n},"pageSize":15}</code>，也可 <code>"paramJson":{"pageNo":{n},"pageSize":15}</code>）——引擎原位改写种子 URL 的 <code>paramJson</code> 值翻页，其余参数保留。页码占位 <code>{n}</code> 可带偏移 <code>{n-1}</code>（种子算第 1 页，写裸 <code>n</code> 也可）</div>
               </div>
               <div class="form-group full" v-if="form.type === 'list_page'">
                 <label class="form-label">最大抓取列表页 <span style="color:var(--c-hint);font-weight:400">1-{{ listPagesMax }}</span></label>
@@ -623,18 +635,22 @@
                     <option value="off">关闭（按原始 HTML 解析）</option>
                   </select>
                 </div>
+                <!-- 附件正文（v0.63）：字段体已抽到本卡下方**独立的**「附件正文」虚线块（v0.65），
+                     与台账层共用 AttachmentFields.vue。原先是塞在这里的一节，与 默认字段 / 自定义字段
+                     挤在同一个虚线块内 —— 它讲的是「正文从哪来」，本来就该自成一格。 -->
                 <!-- v0.53 逐键「被站点接管」：优先级是「入口 > 站点 > 源级，按键无条件覆盖」，源级随时
                      可能整项不生效。此处把运行时**实际用的那个值**和它的出处摊在用户改值的正下方 ——
-                     此前只显示源级自己填的值，改完不生效只能靠猜（2026-09-11 真故障的可见性根因）。 -->
-                <template v-for="k in OVR_ROW_KEYS" :key="k">
+                     此前只显示源级自己填的值，改完不生效只能靠猜（2026-09-11 真故障的可见性根因）。
+                     附件三键的徽标行随字段一起搬到了下方那块（OVR_ROW_KEYS_ATTACH）。 -->
+                <template v-for="k in OVR_ROW_KEYS_MAIN" :key="k">
                   <div v-if="form.type !== 'api' && overrideKeys[k]" class="ce-ovr"
                        :class="{ strong: overrideKeys[k].changed }">
                     <span class="ce-ovr-tag">{{ PARSE_KEY_LABELS[k] }}</span>
                     <span>运行时实际用</span>
                     <template v-for="(x, i) in overrideKeys[k].values" :key="i">
-                      <span v-if="i" class="ce-ovr-sep">；</span><code>{{ x.v }}</code><span class="ce-ovr-from">（{{ x.from }}）</span>
+                      <span v-if="i" class="ce-ovr-sep">；</span><code>{{ ovrDisplay(k, x.v) }}</code><span class="ce-ovr-from">（{{ x.from }}）</span>
                     </template>
-                    <span v-if="overrideKeys[k].changed" class="ce-ovr-bad">　源级此处填的「{{ overrideKeys[k].mine || '（空）' }}」运行时<strong>不生效</strong></span>
+                    <span v-if="overrideKeys[k].changed" class="ce-ovr-bad">&#12288;源级此处填的「{{ overrideKeys[k].mine || '（空）' }}」运行时<strong>不生效</strong></span>
                     <span v-else class="ce-ovr-fb">（与源级同值，当前无影响）</span>
                   </div>
                 </template>
@@ -684,6 +700,30 @@
                   <button type="button" class="pf-add" @click="addParseField">＋ 添加字段</button>
                 </template>
               </div>
+
+              <!-- 附件正文：与上方「内容提取配置」**并列**的第二块虚线块（v0.65）。
+                   刻意独立成块而非留在上一块内 —— 它讲的是「正文从哪来」（只在正文以 PDF/Word
+                   发布时才生效），与「抽哪些字段」是两件事。字段体与台账层共用 AttachmentFields.vue，
+                   容器类与「内容提取配置」逐字对齐，不新增 CSS。 -->
+              <div class="form-group full ce-block" v-if="form.type !== 'api'">
+                <label class="form-label">附件正文 <span style="color:var(--c-hint);font-weight:400">（详情页正文是 PDF/Word 文档时，下载并抽文本）</span></label>
+                <!-- 附件三键的「被站点接管」徽标行随字段一起搬过来：它们说的就是这三个键运行时实际用什么，
+                     摊在用户改值的正下方才有意义（判定同上方，见 OVR_ROW_KEYS_MAIN 处的注释）。 -->
+                <template v-for="k in OVR_ROW_KEYS_ATTACH" :key="k">
+                  <div v-if="overrideKeys[k]" class="ce-ovr"
+                       :class="{ strong: overrideKeys[k].changed }">
+                    <span class="ce-ovr-tag">{{ PARSE_KEY_LABELS[k] }}</span>
+                    <span>运行时实际用</span>
+                    <template v-for="(x, i) in overrideKeys[k].values" :key="i">
+                      <span v-if="i" class="ce-ovr-sep">；</span><code>{{ ovrDisplay(k, x.v) }}</code><span class="ce-ovr-from">（{{ x.from }}）</span>
+                    </template>
+                    <span v-if="overrideKeys[k].changed" class="ce-ovr-bad">&#12288;源级此处填的「{{ overrideKeys[k].mine || '（空）' }}」运行时<strong>不生效</strong></span>
+                    <span v-else class="ce-ovr-fb">（与源级同值，当前无影响）</span>
+                  </div>
+                </template>
+                <AttachmentFields v-model="form.parse" :lint-error="selLint.errors.attachment_selector" />
+              </div>
+
               <template v-if="form.type === 'list_page'">
                 <div class="form-group full">
                   <label class="form-label">列表数据路径 <span style="color:var(--c-hint);font-weight:400">（可选 · JSON 接口源）</span></label>
@@ -701,6 +741,37 @@
                     <span class="pf-flag-name" style="font-weight:500">该路径是 HTML 片段（非数组）</span>
                   </label>
                   <div class="field-note" style="color:var(--c-hint);font-size:11.5px;margin-top:2px">勾选后：引擎把「列表数据路径」字段的内容当 HTML，用上方「条目选择器」（如 <code>li a.fl</code>）抽详情链接 —— 异步 CMS 列表接口常见：响应 <code>{"data":{"html":"…条目…"}}</code>；翻页看页码位置：直接拼在 URL 上就填 <code>?pageNo={n}</code>，藏在某个 query 参数（如 <code>paramJson</code>）里就填该参数的 JSON 片段（见下方「分页选择器」说明第③种）</div>
+                </div>
+                <!-- 直连 POST 列表接口（v0.67）：列表页零 <a href>（Vue/React 点击导航）、数据只能
+                     POST 拿到时用。种子 URL 就是接口地址，页码放请求体里 —— 详情页照常静态抓。 -->
+                <div class="form-group full">
+                  <label class="form-label">请求方法 <span style="color:var(--c-hint);font-weight:400">（可选 · 默认 GET）</span></label>
+                  <!-- 请求形态的「被站点接管」徽标行：与附件那组同一口径（见 OVR_ROW_KEYS_ATTACH），
+                       摊在用户改值的正下方 —— 台账层声明 POST 同样按键无条件盖掉源级。 -->
+                  <template v-for="k in OVR_ROW_KEYS_REQ" :key="k">
+                    <div v-if="overrideKeys[k]" class="ce-ovr" :class="{ strong: overrideKeys[k].changed }">
+                      <span class="ce-ovr-tag">{{ PARSE_KEY_LABELS[k] }}</span>
+                      <span>运行时实际用</span>
+                      <template v-for="(x, i) in overrideKeys[k].values" :key="i">
+                        <span v-if="i" class="ce-ovr-sep">；</span><code>{{ ovrDisplay(k, x.v) }}</code><span class="ce-ovr-from">（{{ x.from }}）</span>
+                      </template>
+                      <span v-if="overrideKeys[k].changed" class="ce-ovr-bad">&#12288;源级此处填的「{{ overrideKeys[k].mine || '（空）' }}」运行时<strong>不生效</strong></span>
+                      <span v-else class="ce-ovr-fb">（与源级同值，当前无影响）</span>
+                    </div>
+                  </template>
+                  <select class="form-select" v-model="form.parse.request_method">
+                    <option value="GET">GET（普通页面 / 接口）</option>
+                    <option value="POST">POST 直连（接口只答 POST）</option>
+                  </select>
+                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px">列表页<strong>渲染后仍没有任何链接</strong>、数据是页面 JS 另发一个 POST 接口拿的（政务站常见）→ 把<b>接口地址填成种子</b>、这里选 POST、请求体填接口参数</div>
+                </div>
+                <div class="form-group full" v-if="postDirect">
+                  <label class="form-label">请求体 <span style="color:var(--c-hint);font-weight:400">（POST 必填 · JSON）</span></label>
+                  <textarea class="form-input mono" :class="{ 'is-bad': missing.request_body }" data-req="request-body-ctl"
+                            rows="4" spellcheck="false" v-model="form.parse.request_body"
+                            placeholder='{"pageNo":{n},"pageSize":20}'></textarea>
+                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px">从浏览器 DevTools → Network 里那条列表请求的 <b>Payload</b> 抄过来。页码占位 <code>{n}</code>（可带偏移 <code>{n-1}</code>）写在值里即可 —— 此时<b>翻页由请求体驱动、种子 URL 恒定</b>，上方「分页选择器」留空；接口翻到底时返回空列表，引擎自动停。⚠️ 该种子会<b>强制静态</b>（渲染只发 GET，对它无效）</div>
+                  <div class="field-note" style="color:var(--c-bad,#c0392b);font-size:11.5px" v-if="!form.parse.request_body.trim()">请求体为空 —— POST 打不出去，引擎会退回 GET</div>
                 </div>
               </template>
             </div>
@@ -1033,14 +1104,15 @@ import { reactive, ref, computed, watch, onMounted, nextTick } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, TYPE_LABEL, TYPE_DESC } from '../stores/sources.js'
 import { useDataSourceStore, URL_TYPE_LABEL } from '../stores/dataSources.js'
-import { useConfirmStore } from '../stores/confirm.js'
 import PreviewDebugPanel from './PreviewDebugPanel.vue'  // 试抓预览调试工作台（骨架）
 import SiteSelect from './SiteSelect.vue'  // 站点下拉自绘（替换原生 select：玻璃主题下原生弹层灰字/灰条不可控）
 import ColTypeField from './ColTypeField.vue'  // 栏目类型自绘可编辑下拉（替换原生 datalist：可重开换选 + 已选词不入列）
+import PaginationPreview from './PaginationPreview.vue'  // 分页模板配置期预览（v0.64）：判定在后端，列出展开后的列表页
 import { revealFieldError } from '../utils/fieldError.js'  // 就地错误：字段消息写 reactive + 定位滚动 + 红闪（无 toast）
 import { DEFAULT_UA } from '../ua.js'  // 默认 UA 唯一事实源（真实浏览器 UA）
-import { FIELD_SPECS, parseSpec, composeSpec, seedFieldParams, fieldNameIssue, lpDeclaredCount, lpMeaningful, parseOverrideDiff, PARSE_KEY_LABELS, presetUrlsOf, seedEmptyNote } from '../utils/parseProfile.js'  // v0.50 字段类型工具集中（LedgerParseEditor 同源）；lpDeclaredCount/lpMeaningful 供台账继承提示；parseOverrideDiff/PARSE_KEY_LABELS 供「本卡被站点接管」逐键标注（v0.53）；presetUrlsOf/seedEmptyNote 供预设栏目列表与空态文案（区分「没有」与「全停用」）
+import { FIELD_SPECS, parseSpec, composeSpec, seedFieldParams, fieldNameIssue, lpDeclaredCount, lpMeaningful, parseOverrideDiff, PARSE_KEY_LABELS, presetUrlsOf, seedEmptyNote, _minCharsOf, _reqMethodOf, _reqBodyOf, ATTACHMENT_MIN_CHARS_DEFAULT, ATTACHMENT_MODE_LABELS, ATTACHMENT_MODES, REQUEST_METHOD_LABELS } from '../utils/parseProfile.js'  // _minCharsOf/ATTACHMENT_MIN_CHARS_DEFAULT/ATTACHMENT_MODES：附件阈值夹紧与档位白名单（v0.63/v0.66）与后端同源一份；_reqMethodOf/_reqBodyOf：请求形态成对归一（v0.67）  // v0.50 字段类型工具集中（LedgerParseEditor 同源）；lpDeclaredCount/lpMeaningful 供台账继承提示；parseOverrideDiff/PARSE_KEY_LABELS 供「本卡被站点接管」逐键标注（v0.53）；presetUrlsOf/seedEmptyNote 供预设栏目列表与空态文案（区分「没有」与「全停用」）
 import { createSelectorLinter } from '../utils/selectorLint.js'  // 选择器语法体检（行内）：判定在后端，与 LedgerParseEditor 同源同措辞
+import AttachmentFields from './AttachmentFields.vue'  // 附件正文字段块（v0.65）：与台账层共用同一份（原先两边各一份拷贝、文案已分叉）
 
 const props = defineProps({
   source: { type: Object, default: null },
@@ -1053,7 +1125,6 @@ const emit = defineEmits(['close', 'saved'])
 const app = useAppStore()
 const store = useSourceStore()
 const dsStore = useDataSourceStore()
-const confirm = useConfirmStore()
 const saving = ref(false)
 /* 试抓预览调试工作台：openDebug 快照当前解析配置 → 面板内以草稿规则重跑 /crawl/preview（不入库） */
 const debugOpen = ref(false)
@@ -1095,6 +1166,13 @@ const sensitiveChanged = computed(() => {
     || _connKey(oa.conn) !== _connKey(form.output.conn)  // 自定义连接目标改（去 pass）→ 敏感重审批
   const link = (s.data_source_id || '') !== (form.data_source_id || '').trim()
   return { seeds, domains, type, output, link, any: seeds || domains || type || output || link }
+})
+/* 改动的敏感字段中文名（顶部横幅点名用）——原在保存前弹窗里拼，弹窗去掉后挪到这里。 */
+const sensitiveChangedText = computed(() => {
+  const sc = sensitiveChanged.value
+  return [sc.seeds ? '种子 URL' : '', sc.domains ? '授权域名' : '',
+          sc.type ? '类型' : '', sc.output ? '输出目标' : '', sc.link ? '归属站点' : '']
+    .filter(Boolean).join('、')
 })
 
 /* 自定义连接目标规范键（去 pass）：与后端 routes._conn_key 同口径，判断「写哪」是否变；改口令不敏感。
@@ -1379,6 +1457,11 @@ function blank() {
     fetch: { rate_per_min: _rateDefault(), timeout: 15, retry: 2, proxy: '', proxies: '', cookies: '', headers: '', render: '', render_scope: 'all', render_wait: 15, legacy_tls: false, login_url: '', login_form: '' },
     parse: { selector: '', content_selector: '', pagination: '', data_path: '', url_field: '',
              html_under_json: false, embedded_list: 'auto', title_selector: '',
+             /* 附件正文（v0.63）：选择器空 = 关闭（默认关，存量源零影响）；这两个是 fallback 判定参数 */
+             attachment_selector: '', attachment_mode: 'fallback', attachment_min_chars: 200,
+             /* 直连 POST 列表接口（v0.67）：种子 URL 就是接口地址，页码可放在请求体里。
+                源级用 **GET/POST 二值**（与后端 _normalize_parse 同口径），缺省 GET = 零存量影响 */
+             request_method: 'GET', request_body: '',
              include_title: true, include_content: true, max_pages: _listPagesDefault(), fields: [] },
     parse_rules: [],  // 跨站装配源携带的「站点解析快照」（v0.49）：无归属 list_page 按 URL host 逐站选规则
     parse_from_ledger: false,  // v0.54：无归属源是否按种子域名接管站点台账解析。仅装配屏置 true；手配源缺省 false = 台账完全不参与
@@ -1415,7 +1498,8 @@ const selLint = createSelectorLinter(app.api)
 /* 键用 `fields.<i>` 与三处结构键并列；后端只当**不透明键**回传（不解析语义），故下标即可 */
 function selLintMap() {
   const p = form.parse || {}
-  const map = { selector: p.selector, title_selector: p.title_selector, content_selector: p.content_selector }
+  const map = { selector: p.selector, title_selector: p.title_selector, content_selector: p.content_selector,
+                attachment_selector: p.attachment_selector }
   const fs = Array.isArray(p.fields) ? p.fields : []
   fs.forEach((f, i) => { map[`fields.${i}`] = f && f.selector })
   return map
@@ -1572,12 +1656,20 @@ const ledgerParseHint = computed(() => {
    新建/同步即带新范围，运行期也由服务端按站点实时范围放行。 */
 const scopeDomainText = ds => txt([(ds && ds.domain) || '', ...((ds && ds.extra_domains) || [])].filter(Boolean))
 
+/* 站点**抓取授权范围**文本（后端 security.site_fetch_scope 的只读镜像）：站点开「不限制域名」
+   → 空串（= 不限，引擎侧空 allowed_domains 全放行）。只用于「归属后本框会是什么」的展示与预填。
+   ⚠️ 与 scopeDomainText 的分工不可混：那个是**归属域名集**，还要拿去建 parse_rules 的 domains
+   （:1719）与种子域名匹配（:1852/:1886）——让它跟着开关变空，那些解析规则会静默失配成死规则。 */
+const scopeFetchText = ds => ((ds && ds.unrestricted_domains) ? '' : scopeDomainText(ds))
+/* 归属站点是否开着「不限制域名」（只读站点行下发值，前端不镜像判定规则） */
+const linkedUnrestricted = computed(() => linkLocked.value && !!(selectedDs.value && selectedDs.value.unrestricted_domains))
+
 /* 装配带解析：站点 parse_default → 源 parse_rules 规则快照（v0.49→v0.50）。
    parse_default 自 v0.50 可带运行时行为键（max_pages / include_* / fields），但装配快照**只**取结构 +
    html 白名单（下方 PD_TEXT_KEYS + html_under_json，与后端 _normalize_parse_rules 剥三键双保险）——
    max_pages/include 多站路径引擎读 base 本就无效、fields 一贯源级自写，故不进规则（结构性不变）。
    无 parse_default 的站不产规则 → 该站种子落回表单 base parse。 */
-const PD_TEXT_KEYS = ['content_selector', 'title_selector', 'selector', 'pagination', 'data_path', 'url_field']
+const PD_TEXT_KEYS = ['content_selector', 'title_selector', 'selector', 'pagination', 'data_path', 'url_field', 'attachment_selector']
 function hasParseDefault(ds) {
   const pd = (ds && typeof ds.parse_default === 'object' && ds.parse_default) || {}
   if (pd.html_under_json === true) return true
@@ -1595,7 +1687,7 @@ function poKey(o) {
 /* 台账层 parse 归一（白名单键 + html_under_json 真布尔 + 行为键）——与后端 source_store._normalize_site_parse
    同口径的可编辑子集。URL 规则**保留行为键**（v0.58：max_pages/include_* 随入口链接 override），
    域名规则在落库时由后端剥掉它们，前端此处不预剥（serializeParseRules 只吃 domains+结构键）。 */
-const PO_BEHAVIOR_KEYS = ['max_pages', 'include_title', 'include_content']
+const PO_BEHAVIOR_KEYS = ['max_pages', 'include_title', 'include_content', 'attachment_mode', 'attachment_min_chars']
 function normPo(o) {
   const parse = {}
   for (const k of PD_TEXT_KEYS) { const v = String(o[k] || '').trim(); if (v) parse[k] = v }
@@ -1776,6 +1868,10 @@ function _clip(v) {
      口径实现），同一键可能多站各声明一份（域名规则）、或某条入口链接单独声明一份（URL 规则）分流生效。
 
    返回 `{ key: { values:[{v,from}], mine, changed } }`；只含被声明的键，空 = 本卡没被接管。 */
+/* 「POST 直连」是否选中（源级 = GET/POST 二值，这里只判 POST）——只控制请求体输入框显隐。
+   请求体本身**照旧留在 form.parse 里**：切回 GET 再切回来时用户填的内容还在（不因显隐丢草稿）。 */
+const postDirect = computed(() => form.parse.request_method === 'POST')
+
 const overrideKeys = computed(() => {
   const out = {}
   const ds = selectedDs.value
@@ -1819,7 +1915,22 @@ const overrideNote = computed(() => {
   if (!changed.length) return null
   return { n: changed.length, labels: changed.map(k => PARSE_KEY_LABELS[k] || k) }
 })
-const OVR_ROW_KEYS = ['title_selector', 'content_selector']
+/* 覆盖行取值的人话化（v0.64）：附件「取材方式」的取值是内部枚举（见 ATTACHMENT_MODE_LABELS），原样码出来
+   用户对不上号；选择器类**保持原文**（那正是用户要找、要改的东西）。 */
+function ovrDisplay(k, v) {
+  if (k === 'attachment_mode') return ATTACHMENT_MODE_LABELS[String(v)] || String(v)
+  if (k === 'request_method') return REQUEST_METHOD_LABELS[String(v)] || String(v)
+  return v
+}
+/* 会被台账层逐个盖掉的键 → 逐行标注。附件那两个**行为键** v0.64 补进来：它们同样按键无条件
+   覆盖源级，此前不在列表里 → 「本卡这项运行时用的是什么」整段不可见（与选择器同一条透明化诉求）。
+   v0.65 起拆成两组：附件三键的**字段体**已搬进下方独立的「附件正文」虚线块，徽标自然要跟着走 ——
+   否则用户改的字段在一块、说它不生效的提示在上一块。⚠️ overrideKeys / overrideNote 遍历的是
+   parseOverrideDiff 的**返回键集**，与这里的划分无关，拆数组不影响「本卡被 N 项接管」总账。 */
+const OVR_ROW_KEYS_MAIN = ['title_selector', 'content_selector']
+const OVR_ROW_KEYS_ATTACH = ['attachment_selector', 'attachment_mode', 'attachment_min_chars']
+// v0.67 请求形态两键：徽标跟着字段走（与附件同理由），落在「列表接口」区的 POST 块内
+const OVR_ROW_KEYS_REQ = ['request_method', 'request_body']
 
 /* ── ASSEMBLE 屏（v0.47）：按栏目类型跨站装配集合源（PICK 第 4 卡） ──
    打标体系 = 入口链接 col_type（主题向，与页面结构 url_type 正交）。装配 = 把全部启用站点里
@@ -1933,8 +2044,20 @@ if (isEdit) {
   form.parse = { selector: p.selector || '', content_selector: p.content_selector || '', pagination: p.pagination || '',
                  data_path: p.data_path || '', url_field: p.url_field || '', html_under_json: p.html_under_json === true,
                  title_selector: p.title_selector || '',
+                 /* 附件正文（v0.63）：选择器缺省即关；模式只认 ATTACHMENT_MODES（与后端白名单同源，
+                    不写成二值三元 —— 新档位会被静默压回 fallback）；阈值 0 是**合法值**
+                    （恒用附件），存量缺键回落 200 —— 不可写 `|| 200` 吞掉 0 */
+                 attachment_selector: p.attachment_selector || '',
+                 attachment_mode: ATTACHMENT_MODES.includes(String(p.attachment_mode || ''))
+                   ? String(p.attachment_mode) : 'fallback',
+                 attachment_min_chars: _minCharsOf(p.attachment_min_chars) ?? ATTACHMENT_MIN_CHARS_DEFAULT,
                  /* Jpage 内嵌列表：只有显式 off 才是非默认，其余一律回显 auto（与后端 normalize 同口径） */
                  embedded_list: p.embedded_list === 'off' ? 'off' : 'auto',
+                 /* 直连 POST 列表接口（v0.67）：源级是 **GET/POST 二值**（后端 _normalize_parse
+                    恒写值，缺键 = GET）—— 与台账层的「空串 = 不声明」**不是同一形态**，故这里
+                    回显的是字面 GET/POST 而不是 ''。请求体原样回显（不 trim）。 */
+                 request_method: p.request_method === 'POST' ? 'POST' : 'GET',
+                 request_body: p.request_method === 'POST' ? String(p.request_body || '') : '',
                  /* 最大抓取列表页回显（存量缺省 → 全局默认，保存即固化）；非 list_page 不下发 */
                  max_pages: _listPagesOf(p.max_pages),
                  /* 默认抓取开关：存量缺键/undefined 均视为开（!== false），编辑回显才不失真 */
@@ -1991,7 +2114,7 @@ function onQuickSite() {
   form.link_mode = 'linked'   // 归属就位；同 tick 把主域名/勾选同步到位（独立于 watcher，杜绝跨 tick 竞态）
   const ds = dsStore.dataSources.find(d => d.id === form.data_source_id)
   if (ds) {
-    form.allowed_domains = scopeDomainText(ds)
+    form.allowed_domains = scopeFetchText(ds)   // 站点不限制域名 → 空 = 不限（与后端强置值一致）
     syncChecks()
   }
   selectedUrl.value = null
@@ -2107,7 +2230,7 @@ watch(() => dsStore.dataSources, list => {
     if (ds) {
       form.data_source_id = props.siteId
       form.link_mode = 'linked'
-      form.allowed_domains = scopeDomainText(ds)
+      form.allowed_domains = scopeFetchText(ds)
       preselectApplied = true
     }
   }
@@ -2122,7 +2245,7 @@ watch([() => form.link_mode, () => form.data_source_id], ([mode, id]) => {
   if (mode !== 'linked') return
   const ds = dsStore.dataSources.find(d => d.id === id)
   if (!ds) return
-  form.allowed_domains = scopeDomainText(ds)  // 与后端 _resolve_data_source_link 同语义（服务端再次兜底）
+  form.allowed_domains = scopeFetchText(ds)  // 与后端 _resolve_data_source_link 同语义（服务端再次兜底）
   syncChecks()
 })
 /* 显式切「不归属」→ 清空归属站点（下次再切回「归属」不留陈旧预选） */
@@ -2230,6 +2353,11 @@ async function runDebugPreview(draft) {
     data_path: String(draft.data_path || '').trim(),
     url_field: String(draft.url_field || '').trim(),
     html_under_json: !!draft.html_under_json,
+    /* 请求形态不参与面板草稿（面板只试「解析」，不试「怎么发请求」）——沿用表单值，
+       否则试抓会用 GET 去打一个只答 POST 的接口，恒 0 命中，用户以为选择器写错了。
+       buildPayload 已按「成对」归一，这里原样带过来即可（见那边注释）。 */
+    request_method: payload.parse.request_method,
+    request_body: payload.parse.request_body,
   })
   /* 手动「重新抓取」= 强制真抓（no_cache=true → 后端忽略 5min 快照读取、真打目标页，仍写快照）；
      自动重抓（规则/模式变）走 no_cache=false → 命中快照仍复用。no_cache 不参与后端缓存 key。 */
@@ -2295,7 +2423,7 @@ watch(activeStep, () => {
 
 /* 就地错误（v0.47.2）：每字段一条消息串——空串=正常；非空 → 该字段红框(.req-invalid)+ 字段旁 .field-err + 定位闪烁。
    必填(name/seeds)未填 / SSRF(seeds/allowed_domains) / 黑名单 / JSON(cookies/headers/login_form) / 自定义连接(conn) 命中都写这里。 */
-const missing = ref({ name: '', seeds: '', allowed_domains: '', cookies: '', headers: '', login_form: '', conn: '', parse_fields: '' })
+const missing = ref({ name: '', seeds: '', allowed_domains: '', cookies: '', headers: '', login_form: '', conn: '', parse_fields: '', request_body: '' })
 /* 就地错误统一入口：写消息 + 跳到所在向导步 + 定位/聚焦/红闪（无 toast）。跨字段复用。 */
 function fieldError(key, message) {
   missing.value[key] = message
@@ -2323,6 +2451,7 @@ const FIELD_SEL = {
   conn: '[data-req="conn-db-ctl"]',
   // 自定义字段名红字行（动态行，无 data-req）；闪现第一处问题行
   parse_fields: '.pf-rowerr',
+  request_body: '[data-req="request-body-ctl"]',
 }
 /* 必填字段：红星 → 未填时输入框标红 + 跳到所在步骤并滚动定位 */
 function markRequired() {
@@ -2341,6 +2470,7 @@ function markRequired() {
 /* 填上即消除对应高亮（其余字段在控件模板上 @input 清错，统一走就地机制） */
 watch(() => form.name, v => { if (v.trim()) missing.value.name = '' })
 watch(() => form.seeds, v => { if (lst(v).length) missing.value.seeds = '' })
+watch(() => form.parse.request_body, v => { if (String(v || '').trim()) missing.value.request_body = '' })
 
 /* 校验 + 组装 payload（保存 / 试抓预览共用）；失败返回 null（已 toast 原因） */
 function buildPayload() {
@@ -2363,6 +2493,13 @@ function buildPayload() {
      撞 url/content/title 会覆盖语义列）——在这里拦下，并滚到第一处就地红字。清单由后端配置下发。 */
   const badFieldName = parseFieldNameIssues.value.find(x => x)
   if (badFieldName) { fieldError('parse_fields', badFieldName); return null }
+
+  /* 直连 POST 请求体**必填**（v0.67）：只有方法没有体 → 后端按「没声明」折成 GET，引擎静默发
+     GET —— 用户以为配了 POST 却抓不到任何东西，且没有任何报错。在保存前就地拦下。 */
+  if (form.parse.request_method === 'POST' && !String(form.parse.request_body || '').trim()) {
+    fieldError('request_body', '选了「POST 直连」但请求体为空 —— 请求体是 POST 的必填项（页码占位如 {"pageNo":{n}} 填在这里），留空会退回 GET')
+    return null
+  }
 
   const blSeeds = _blacklistedBad(lst(form.seeds))
   const blDomains = _blacklistedBad(lst(form.allowed_domains))
@@ -2443,6 +2580,19 @@ function buildPayload() {
       /* Jpage 内嵌列表：仅 'off' 是非默认值（auto 是缺省，落库等于没写） */
       embedded_list: form.parse.embedded_list === 'off' ? 'off' : 'auto',
       title_selector: (form.parse.title_selector || '').trim(),
+      /* 附件正文（v0.63）：选择器留空即落空串 = 特性关闭（后端同口径）；模式只认 ATTACHMENT_MODES
+         （同源白名单，勿写成二值三元），阈值**显式下发**——0 是合法值（恒用附件），不可用 `|| 200` 吞掉 */
+      attachment_selector: (form.parse.attachment_selector || '').trim(),
+      attachment_mode: ATTACHMENT_MODES.includes(String(form.parse.attachment_mode || ''))
+        ? String(form.parse.attachment_mode) : 'fallback',
+      attachment_min_chars: _minCharsOf(form.parse.attachment_min_chars) ?? ATTACHMENT_MIN_CHARS_DEFAULT,
+      /* 直连 POST 列表接口（v0.67）：两键**成对**才下发 —— 后端 _normalize_parse 只认成对的 POST
+         （半个声明折成 GET），前端若照发，落库值与提交值不一致、源表单的「这次改了什么」会来回翻。
+         请求体原样下发（**不 trim**：JSON 缩进/换行是用户的，改字节可能被接口拒）；
+         `_reqMethodOf` 与 lp* 同源（GET/垃圾值一律折叠），勿另写一份大小写比较。 */
+      request_method: (_reqMethodOf(form.parse.request_method) && _reqBodyOf(form.parse.request_body))
+        ? 'POST' : 'GET',
+      request_body: _reqMethodOf(form.parse.request_method) ? _reqBodyOf(form.parse.request_body) : '',
       /* 默认抓取开关：字面 false 才关，undefined/缺省视为开（后端 normalize 同口径） */
       include_title: form.parse.include_title !== false,
       include_content: form.parse.include_content !== false,
@@ -2492,15 +2642,9 @@ async function submit() {
     }
   }
 
-  /* 已启用采集源改敏感字段 → 先说明后果再保存（保存后后端会重新走审批并停用） */
-  const sc = sensitiveChanged.value
-  if (sourceApproved.value && sc.any) {
-    const changed = [
-      sc.seeds ? '种子 URL' : '', sc.domains ? '授权域名' : '',
-      sc.type ? '类型' : '', sc.output ? '输出目标' : '', sc.link ? '归属站点' : '',
-    ].filter(Boolean).join('、')
-    if (!(await confirm.ask({ title: '修改敏感字段', message: `修改敏感字段（${changed}）后将重新走审批并自动停用该采集源，确认保存？`, confirmText: '确认保存' }))) return
-  }
+  /* 已启用采集源改敏感字段 → **不再弹确认**：后果由表单顶部 .reapprove-banner 常驻说明，
+     改动时该横幅会当场点名改了什么并转为警示色（保存前一眼可见），再叠一层弹窗只是
+     重复它已经说过的话，还把每次保存都拦一下。保存后后端照旧重新走审批并自动停用。 */
 
   saving.value = true
   try {

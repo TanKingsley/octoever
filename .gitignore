@@ -19,6 +19,9 @@ data/pg_test/
 data/guard*/
 anti_fraud_case_*.sql
 
+# 本地运维备份（站点/源导出快照，机器相关，不入库）
+.backups/
+
 # Coverage
 .coverage
 .coverage.*

@@ -4,7 +4,7 @@
    保留名清单由后端 GET /crawl/config 下发（setReservedFieldNames 装载），故测试里显式装载，
    并覆盖「未装载 = 不提示」的降级口径。node 环境，无需 mount 组件。 */
 import { describe, it, expect, afterEach } from 'vitest'
-import { fieldNameIssue, lpSaveIssues, lpFill, lpClean, lpMeaningful, lpDeclaredCount, parseOverrideDiff, parseUsedLabel, presetUrlsOf, runtimeParseRows, runtimeRuleRows, seedEmptyNote, setReservedFieldNames } from '../parseProfile.js'
+import { fieldNameIssue, lpSaveIssues, lpIssues, lpFill, lpClean, lpMeaningful, lpDeclaredCount, parseOverrideDiff, parseUsedLabel, presetUrlsOf, runtimeParseRows, runtimeRuleRows, seedEmptyNote, setReservedFieldNames } from '../parseProfile.js'
 
 const RESERVED = ['content', 'id', 'index', 'ref', 'site_domain', 'site_name', 'source_ref',
                   'task_id', 'title', 'url', 'created_at', '_crawled_at', '_title', '_url']
@@ -122,6 +122,35 @@ describe('parseOverrideDiff', () => {
 
   it('空白串不算声明（与 undefined 等价）', () => {
     expect(parseOverrideDiff(BASE, { content_selector: '   ', title_selector: undefined })).toEqual({})
+  })
+
+  /* 附件正文两个**行为键**（v0.64）：它们同样按键无条件盖掉源级，此前既不在 PARSE_TEXT_KEYS、
+     parseOverrideDiff 也没显式收 → 「本层的取材方式/阈值被台账接管了」完全不可见。 */
+  it('attachment_mode：只认 ATTACHMENT_MODES 里的取值才算声明', () => {
+    expect(parseOverrideDiff({}, { attachment_mode: 'fallback' }).attachment_mode)
+      .toEqual({ mine: '', theirs: 'fallback', changed: true })
+    expect(parseOverrideDiff({ attachment_mode: 'append' }, { attachment_mode: 'append' })
+      .attachment_mode.changed).toBe(false)
+    // 第三档 file_only（v0.66 只收原件）：与另两档同权，必须被认成「本层声明」而不是乱值
+    expect(parseOverrideDiff({}, { attachment_mode: 'file_only' }).attachment_mode)
+      .toEqual({ mine: '', theirs: 'file_only', changed: true })
+    expect(parseOverrideDiff({ attachment_mode: 'file_only' }, { attachment_mode: 'file_only' })
+      .attachment_mode.changed).toBe(false)
+    // 台账层的「随源级（不声明）」是空串；乱值同样不列
+    expect(parseOverrideDiff({}, { attachment_mode: '' })).toEqual({})
+    expect(parseOverrideDiff({}, { attachment_mode: 'replace' })).toEqual({})
+  })
+
+  it('attachment_min_chars：0 是**合法声明**（恒用附件），不能被 `||` 吞掉', () => {
+    const d = parseOverrideDiff({ attachment_min_chars: 200 }, { attachment_min_chars: 0 })
+    expect(d.attachment_min_chars).toEqual({ mine: '200', theirs: '0', changed: true })
+    // 上层与源级都是 0 → 列出但不变更（不制造惊吓）
+    expect(parseOverrideDiff({ attachment_min_chars: 0 }, { attachment_min_chars: 0 })
+      .attachment_min_chars.changed).toBe(false)
+    // ''/null/负数 = 未声明，不列
+    expect(parseOverrideDiff({}, { attachment_min_chars: '' })).toEqual({})
+    expect(parseOverrideDiff({}, { attachment_min_chars: null })).toEqual({})
+    expect(parseOverrideDiff({}, { attachment_min_chars: -1 })).toEqual({})
   })
 })
 
@@ -280,6 +309,18 @@ describe('runtimeParseRows', () => {
     expect(rows.every(r => !String(r.display).includes('undefined'))).toBe(true)
   })
 
+  /* 三档共用 ATTACHMENT_MODE_LABELS 一份文案表。此前 `_rtDisplay` 是**没被测过的二值三元**
+     （`v === 'append' ? … : '正文过短才用'`），第三个值会被静默误标成 fallback —— 这条钉住它。 */
+  it('attachment_mode：三档取值都翻成人话，不出现内部枚举裸串', () => {
+    const cases = [['fallback', '正文过短才用附件'], ['append', '正文后追加附件'],
+                   ['file_only', '只下载原件，不并入正文']]
+    for (const [mode, label] of cases) {
+      const p = { ...SRC, attachment_selector: 'div.content a', attachment_mode: mode }
+      const rows = runtimeParseRows({ mode: 'source', list_pages_default: 50, parse: p }, p)
+      expect(rows.find(r => r.key === 'attachment_mode').display).toBe(label)
+    }
+  })
+
   it('fields 非空 → 出行并列出字段名', () => {
     const p = { ...SRC, fields: [{ name: '作者' }, { name: '发布时间' }] }
     const rows = runtimeParseRows({ mode: 'source', list_pages_default: 50, parse: p }, p)
@@ -353,5 +394,106 @@ describe('embedded_list（Jpage 内嵌列表）', () => {
     expect(parseOverrideDiff({}, { embedded_list: 'off' }).embedded_list)
       .toEqual({ mine: false, theirs: 'off', changed: true })
     expect(parseOverrideDiff({ embedded_list: 'off' }, { embedded_list: 'off' }).embedded_list.changed).toBe(false)
+  })
+})
+
+/* 附件第三档（v0.66 只收原件）：lp* 三兄弟共用 ATTACHMENT_MODES 做卫兵，加值即全生效 ——
+   这条测试的意义是钉住「卫兵确实只有一处」，防止后人退回逐处硬编码。 */
+describe('attachment_mode 第三档（file_only）沿 lp* 全链生效', () => {
+  it('lpFill：三层取值原样回填，垃圾值回落「不声明」空串', () => {
+    for (const m of ['fallback', 'append', 'file_only']) {
+      expect(lpFill({ attachment_mode: m }).attachment_mode).toBe(m)
+    }
+    expect(lpFill({ attachment_mode: 'replace' }).attachment_mode).toBe('')
+    expect(lpFill({}).attachment_mode).toBe('')
+  })
+
+  it('lpClean：三档都算声明（都落键）', () => {
+    expect(lpClean({ attachment_mode: 'file_only' }).attachment_mode).toBe('file_only')
+    expect(lpClean({ attachment_mode: 'replace' }).attachment_mode).toBeUndefined()
+  })
+
+  it('lpMeaningful / lpDeclaredCount：file_only 算一层声明', () => {
+    expect(lpMeaningful({ attachment_mode: 'file_only' })).toBe(true)
+    expect(lpDeclaredCount({ attachment_mode: 'file_only' })).toBe(1)
+  })
+})
+
+/* 直连 POST 列表接口（v0.67）的**请求形态**两键。它们比附件那组更严：后端要求两键**成对**
+   落地（只有方法没有体 = 引擎判「未声明」→ 静默发 GET），故 lp* 五处与大后端归一必须同口径。 */
+describe('request_method / request_body（POST 直连）沿 lp* 全链生效', () => {
+  const BODY = '{"pageNo":{n},"pageSize":20}'
+
+  it('lpFill：三层取值原样回填；GET/垃圾值/大小写一律折叠成「不声明」', () => {
+    const o = lpFill({ request_method: 'POST', request_body: BODY })
+    expect(o.request_method).toBe('POST')
+    expect(o.request_body).toBe(BODY)
+    expect(lpFill({ request_method: 'post', request_body: BODY }).request_method).toBe('POST')
+    // **GET 折叠成空**：存量源落库恒为 "GET"，按字面回填会让「只改个名保存」被判成敏感变更
+    expect(lpFill({ request_method: 'GET', request_body: BODY }).request_method).toBe('')
+    expect(lpFill({ request_method: 'junk' }).request_method).toBe('')
+    expect(lpFill({}).request_body).toBe('')
+    expect(lpFill({ request_body: 5 }).request_body).toBe('')     // 非字符串 = 未声明（不是 str() 成 '5'）
+  })
+
+  it('lpClean：成对才落键，半声明折成「没声明」（与后端 _normalize_site_parse 同口径）', () => {
+    expect(lpClean({ request_method: 'POST', request_body: BODY }))
+      .toEqual({ request_method: 'POST', request_body: BODY })
+    expect(lpClean({ request_method: 'POST' })).toEqual({})              // 有方法没体
+    expect(lpClean({ request_body: BODY })).toEqual({})                  // 有体没方法
+    expect(lpClean({ request_method: 'GET', request_body: BODY })).toEqual({})
+    expect(lpClean({ request_method: 'POST', request_body: '   ' })).toEqual({})
+  })
+
+  it('请求体原样保留（trim 内部会改字节，可能被接口拒）', () => {
+    const pretty = '{\n  "pageNo": {n}\n}'
+    expect(lpClean({ request_method: 'POST', request_body: pretty }).request_body).toBe(pretty)
+    expect(lpFill({ request_method: 'POST', request_body: pretty }).request_body).toBe(pretty)
+  })
+
+  it('lpMeaningful / lpDeclaredCount：成对算**一项**声明（不是两键各计 1）', () => {
+    expect(lpMeaningful({ request_method: 'POST', request_body: BODY })).toBe(true)
+    expect(lpMeaningful({ request_method: 'POST' })).toBe(false)   // 半声明不算一层
+    expect(lpDeclaredCount({ request_method: 'POST', request_body: BODY })).toBe(1)
+  })
+
+  it('lpIssues：半声明给出可执行的修复提示（静默退化成 GET 的出口）', () => {
+    expect(lpIssues({ request_method: 'POST' })).toEqual([expect.stringContaining('请求体')])
+    expect(lpIssues({ request_body: BODY })).toEqual([expect.stringContaining('请求方法')])
+    expect(lpIssues({ request_method: 'POST', request_body: BODY })).toEqual([])
+    expect(lpIssues({ request_method: 'GET' })).toEqual([])        // GET = 没声明，不是半声明
+  })
+
+  it('parseOverrideDiff：成对的请求形态按键覆盖源级（同附件那组）', () => {
+    const d = parseOverrideDiff({}, { request_method: 'POST', request_body: BODY })
+    expect(d.request_method).toEqual({ mine: '', theirs: 'POST', changed: true })
+    expect(d.request_body.changed).toBe(true)
+    // 源级已配同样的 POST → 列出但不算「被盖掉」（不制造惊吓）
+    expect(parseOverrideDiff({ request_method: 'POST', request_body: BODY },
+                             { request_method: 'POST', request_body: BODY }).request_method.changed).toBe(false)
+    // 半声明不列（后端不落键，列了就是凭空多一行「被覆盖」）
+    expect(parseOverrideDiff({}, { request_method: 'POST' })).toEqual({})
+  })
+})
+
+/* `_rtDisplay` 此前**无任何测试覆盖** —— 正是 v0.66 那个「二值三元把 file_only 误标成
+   fallback」能静默上线的原因。这里把新老枚举一并钉住。 */
+describe('runtimeParseRows 的值→人话映射', () => {
+  // runtime 的形状 = 后端 runtime_parse_display 的投影：{parse, from, site, list_pages_default}
+  const rows = (eff, base = {}) => runtimeParseRows({ parse: eff, site: 'x·y', from: {} }, base)
+
+  it('attachment_mode 三档都走 LABELS（不是二值三元）', () => {
+    for (const [m, txt] of [['fallback', '正文过短才用附件'], ['append', '正文后追加附件'],
+                            ['file_only', '只下载原件，不并入正文']]) {
+      const r = rows({ attachment_mode: m })
+      expect(r.find(x => x.key === 'attachment_mode').display).toBe(txt)
+    }
+  })
+
+  it('request_method 只在真是 POST 时冒行，显示走 LABELS', () => {
+    const r = rows({ request_method: 'POST', request_body: '{"pageNo":{n}}' })
+    expect(r.find(x => x.key === 'request_method').display).toBe('POST 直连')
+    expect(r.find(x => x.key === 'request_body').display).toBe('{"pageNo":{n}}')
+    expect(rows({ request_method: 'GET' }).some(x => x.key === 'request_method')).toBe(false)
   })
 })

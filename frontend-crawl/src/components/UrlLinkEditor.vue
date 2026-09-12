@@ -46,7 +46,7 @@
     </div>
     <!-- v0.49.1 入口链接级解析覆盖：新增卡 / 行内编辑共用（form.parse_override 由父级 urlForm 保证存在） -->
     <div class="url-edit-po">
-      <ParseOverrideField v-model="form.parse_override" />
+      <ParseOverrideField v-model="form.parse_override" :seed="form.url || ''" />
     </div>
   </div>
 </template>

@@ -27,7 +27,8 @@ from datetime import datetime, timedelta
 
 from .rate_default import rate_default  # 限速默认值唯一事实源（config leaf，无 store 依赖，0=不限速）
 from .security import extract_host, host_in_allowed  # 域归属判定（与引擎/授权域同口径）
-from .security import site_authorized_domains  # 站点授权域名范围（主域 + 附加授权域名）
+from .security import site_authorized_domains  # 站点归属域名集：台账规则匹配 / 解析规则，与抓取范围正交
+from .security import site_fetch_scope  # 站点抓取授权范围（受「不限制域名」开关影响）
 from .source_store import _RUNTIME_ONLY_PARSE_KEYS  # 台账行为键（不进跨站规则快照的唯一事实源）
 from .source_store import _TRANSPORT_KEYS  # 站点权威传输键唯一事实源（source_store 剥离共用）
 from .ua import DEFAULT_UA  # 默认 UA 唯一事实源（真实浏览器 UA）
@@ -240,8 +241,8 @@ def effective_source(source: dict, tenant_id: str) -> dict:
       才按种子域名用当前站点台账实时重算 parse_rules（见 _apply_ledger_rules）；手配源
       （标记缺省/false）台账完全不参与，parse_rules 运行期恒为 []（**含清空存量域名命中快照**）；
     - 已归属 → 传输字段 + user_agent 覆盖自站点 access（缺块 → DEFAULT_ACCESS 默认档），
-      allowed_domains 覆盖为站点授权范围（主域名 + 站点附加授权域名，见
-      security.site_authorized_domains——存储快照仅为历史，运行期以站点实时范围为权威）；
+      allowed_domains 覆盖为站点抓取授权范围（见 security.site_fetch_scope——存储快照仅为历史，
+      运行期以站点实时范围为权威；站点开「不限制域名」→ 显式清空为空列表 = 引擎全放行）；
       会话凭据（cookies/login/headers）保留源级；health.paused 中 → 翻译成
       `out['anti_crawl']`（cs anti_crawl 本身不被改动）；
       **parse 解析默认：台账 > 源级**（v0.49.1 定稿顺序，取代 v0.49 的「空值填充」）——按键**无条件**
@@ -293,9 +294,23 @@ def effective_source(source: dict, tenant_id: str) -> dict:
         out["user_agent"] = ua  # 站点 UA 随站点（已归属时）
     # 授权域名范围随站点：主域名 + 站点附加授权域名（JS/API 真实请求扩展域）。覆盖存储快照 →
     # 站点在档案编辑页增/减附加域后，存量绑定源运行期即时收放（宽窄都以站点档为准，不逐源改）。
-    scope = site_authorized_domains(ds)
-    if scope:
-        out["allowed_domains"] = scope
+    #
+    # ⚠️ 开了「不限制域名」必须**显式清空**，不能靠 `if scope:` 跳过：存储快照是开关之前那次
+    # 提交强置的收紧值（routes._resolve_data_source_link），跳过就等于继续拿旧快照当权威 ——
+    # 开关只对新源生效、对已审批的存量源无声失效，正是最难查的半生效。空列表 = 引擎
+    # `_allowed` 全放行（见 security.scope_allows 的口径说明）。
+    if (ds or {}).get("unrestricted_domains"):
+        out["allowed_domains"] = []
+    else:
+        scope = site_fetch_scope(ds)
+        if scope:
+            out["allowed_domains"] = scope
+    # 「自动识别附件」（站点级布尔，默认关）：**必须在这里显式拷到运行源上** —— 本函数的
+    # 自动合并只有 _TRANSPORT_KEYS / user_agent / allowed_domains / parse / parse_rules / anti_crawl，
+    # 别的一律不流动。漏了这一句，开关存了、UI 显示了、引擎读到的永远是 None = **开关全程空转**
+    # （同 unrestricted_domains 上方那段注释的教训，是本次头号静默半失效）。
+    if (ds or {}).get("auto_attachment"):
+        out["auto_attachment"] = True
     # 站点/入口链接级解析，按键**无条件**覆盖源级（v0.49.1 语义倒置：台账 > 源级）。
     # 优先级：url override（该入口链接自带的独立解析）> 站点 parse_default > 采集源 parse。
     # v0.58 起两级**分开落地**（此前 override 也摊平进 parse → 粒度错配，见 _url_override_rules）：

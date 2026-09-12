@@ -830,6 +830,38 @@ class TestCrawlAPI:
         assert body["enabled"] is True
         assert body["name"] == "只改名"
 
+    # ── 请求形态（parse.request_method/request_body）→ 敏感重审批（v0.67） ──
+
+    def test_post_request_shape_edit_triggers_reapproval(self, _users, monkeypatch):
+        """给已批准源加/改直连 POST 请求体 → 敏感：请求形态变了，抓的就不是同一批数据了。"""
+        c = _client("crawl_sa")
+        sid = self._approved_public_source(monkeypatch)
+        patch = _sample_source(name="改请求形态", parse={
+            "selector": "", "content_selector": "", "pagination": "",
+            "request_method": "POST", "request_body": '{"pageNo":{n},"pageSize":20}',
+        })
+        r = c.put(f"/api/v1/crawl/sources/{sid}", json=patch)
+        assert r.status_code == 200
+        assert r.json()["status"] == STATUS_PENDING_APPROVAL
+        assert _client("crawl_editor").get(f"/api/v1/crawl/sources/{sid}").json()["enabled"] is False
+
+    def test_get_request_shape_is_not_sensitive(self, _users, monkeypatch):
+        """**归一化必须两边同口径**：存量源的 request_method 落库是字面 `"GET"`，而前端没配过时
+        根本不带这个键（`""`）—— 若按字面比，**每次改个名保存都会被无端打回重新审批**。
+        """
+        store = get_crawl_source_store()
+        sid = self._approved_public_source(monkeypatch)
+        stored = store.get(STORE, sid)["parse"]
+        assert stored.get("request_method") == "GET" and stored.get("request_body") == ""
+        # 只改名 + parse 里显式回写 GET、以及完全不回写 request_method —— 两种都不算敏感
+        for parse in ({"selector": "", "content_selector": "", "pagination": "",
+                       "request_method": "GET"},
+                      {"selector": "", "content_selector": "", "pagination": ""}):
+            r = _client("crawl_sa").put(f"/api/v1/crawl/sources/{sid}",
+                                        json=_sample_source(name="只改名", parse=parse))
+            assert r.status_code == 200
+            assert r.json()["status"] == STATUS_APPROVED, parse
+
     def test_edit_legacy_source_without_output_not_sensitive(self, _users, monkeypatch):
         """旧版源无 output 键：前端补默认 output 块 → 不应误判为敏感字段变化而触发重新审批。"""
         store = get_crawl_source_store()
@@ -1135,6 +1167,62 @@ class TestComplianceParseRules:
         assert ok is True and "跳过" in detail
         assert calls == []  # 不发起任何探测请求
 
+    def test_selector_check_uses_post_for_post_seed(self):
+        """声明 POST 直连的列表种子：探测**必须也发 POST**（发 GET 会被服务端拒 → 端到端批不下来）。
+
+        与 legacy_tls 同族的坑：合规探测自建抓取通道，引擎改了它不改 = 「配好了却过不了自动检查」。
+        """
+        import asyncio
+        import json
+        from octoever.crawl.compliance import _selector_check
+
+        seen: list[tuple] = []
+        rows = [{"doc_pub_url": "https://gov.example/art/1.shtml"},
+                {"doc_pub_url": "https://gov.example/art/2.shtml"}]
+
+        async def fake_fetcher(url, *, timeout, user_agent, method="GET", body=None):
+            seen.append((url, method, body))
+            return 200, json.dumps({"code": 200, "data": {"list": rows}})
+
+        src = _sample_source(seeds=["https://gov.example/irs/front/list"], parse={
+            "selector": "", "content_selector": ".detail", "pagination": "",
+            "data_path": "data.list", "url_field": "doc_pub_url",
+            "request_method": "POST", "request_body": '{"pageNo":{n},"pageSize":20}',
+        })
+        ok, detail = asyncio.run(_selector_check(src, fake_fetcher, 5, "OctoEverDataBot/1.0"))
+        assert ok is True, detail
+        # 第 1 页的体（`{n}` 渲染成 1）—— 探测只探首页，不翻页
+        assert seen == [("https://gov.example/irs/front/list", "POST", '{"pageNo":1,"pageSize":20}')]
+
+    def test_compliance_probe_forwards_post_kwargs(self):
+        """闭包通道同样要转发：`run_auto_check` 的默认 fetcher 签名漏了 method/body 就直接 TypeError。"""
+        import asyncio
+        import inspect
+        import json
+        from octoever.crawl import compliance
+
+        captured: dict = {}
+
+        async def fake(url, *, timeout, user_agent, method="GET", body=None, **kw):
+            captured["method"], captured["body"] = method, body
+            return 200, json.dumps({"code": 200, "data": {"list": [{"doc_pub_url": "https://gov.example/a"}]}})
+
+        mp = pytest.MonkeyPatch()
+        mp.setattr(compliance, "_httpx_fetcher", fake)
+        try:
+            src = _sample_source(seeds=["https://gov.example/irs/front/list"],
+                                 allowed_domains=["gov.example"], parse={
+                "selector": "", "content_selector": ".detail", "pagination": "",
+                "data_path": "data.list", "url_field": "doc_pub_url",
+                "request_method": "POST", "request_body": '{"pageNo":{n}}',
+            })
+            asyncio.run(compliance.run_auto_check(src))
+        finally:
+            mp.undo()
+        assert captured == {"method": "POST", "body": '{"pageNo":1}'}
+        p = inspect.signature(compliance._httpx_fetcher).parameters
+        assert p["method"].default == "GET" and p["body"].default is None
+
 
 # ───────────────────────── 采集源复制（POST /sources/{id}/duplicate）─────────────────────────
 
@@ -1389,6 +1477,60 @@ class TestValidateSelectorsEndpoint:
         assert "64" in r.json()["detail"]
 
 
+class TestPreviewPaginationEndpoint:
+    """POST /crawl/preview-pagination —— 分页模板配置期预览（零 IO，不接预览限流器）。"""
+
+    URL = "/api/v1/crawl/preview-pagination"
+
+    def test_editor_gets_expansion(self, _users):
+        r = _client("crawl_editor").post(self.URL, json={
+            "seed": "https://a.example/col/index.html", "template": "index_{n-1}.html",
+            "max_pages": 4})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True and body["kind"] == "numbered"
+        assert [p["url"] for p in body["pages"]] == [   # max_pages=4 含种子 → 3 条生成页
+            "https://a.example/col/index_1.html",
+            "https://a.example/col/index_2.html",
+            "https://a.example/col/index_3.html",
+        ]
+
+    def test_bare_placeholder_diagnosed(self, _users):
+        """本次特性的核心：`{n}` 静默不翻页这件事必须被**说出来**。"""
+        r = _client("crawl_editor").post(self.URL, json={
+            "seed": "https://a.example/col/index.html", "template": "{n}"})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is False and body["kind"] == "bare_placeholder"
+        assert "静默不翻页" in body["message"]
+
+    def test_viewer_forbidden(self, _users):
+        r = _client("crawl_viewer").post(
+            self.URL, json={"seed": "https://a.example", "template": "p{n}"})
+        assert r.status_code == 403
+
+    def test_requires_token(self, _users):
+        r = TestClient(app).post(self.URL, json={"seed": "https://a.example", "template": "p{n}"})
+        assert r.status_code == 401
+
+    def test_missing_fields_do_not_500(self, _users):
+        """入参全缺（前端首屏 / 清空输入）→ 恒 200 + 结构化结果，不能 500。"""
+        r = _client("crawl_editor").post(self.URL, json={})
+        assert r.status_code == 200 and r.json()["kind"] == "empty"
+
+    def test_overlong_input_truncated_not_500(self, _users):
+        """超长入参被钳制（端点无 IO，但不能让它变成内存放大器）。"""
+        r = _client("crawl_editor").post(self.URL, json={
+            "seed": "https://a.example/" + "x" * 5000, "template": "p{n}" + "y" * 5000})
+        assert r.status_code == 200
+        assert len(r.json()["pages"][0]["url"]) < 4200
+
+    def test_non_string_fields_coerced(self, _users):
+        """前端可能传来 null / 数字 → str() 兜住，不抛（种子为 null → 按缺种子处理）。"""
+        r = _client("crawl_editor").post(self.URL, json={"seed": None, "template": 123})
+        assert r.status_code == 200 and r.json()["kind"] == "no_seed"
+
+
 class TestPreviewSelectorHits:
     """试抓预览的 `selector_hits`（v0.52）：面板徽标改吃**服务端**计数后的数据源。
 
@@ -1467,6 +1609,25 @@ class TestPreviewSelectorHits:
         h = {x["key"]: x for x in body["selector_hits"]}["title_selector"]
         assert h["count"] is None and "未勾选" in h["error"]
 
+    def test_attachment_selector_not_run_when_content_off(self, _users, monkeypatch):
+        """正文关掉 → **附件也不下载**（契约），面板必须说「未执行」而不是「0 命中」：
+        后者会让用户以为选择器写错了，实际是这条配置压根没跑。"""
+        body = self._preview(monkeypatch, self._samples,
+                             content_selector=".content", attachment_selector="div.content a",
+                             include_content=False)
+        h = {x["key"]: x for x in body["selector_hits"]}["attachment_selector"]
+        assert h["count"] is None and "未勾选" in h["error"]
+
+    def test_attachment_selector_counted_on_detail_sample(self, _users, monkeypatch):
+        """正文开着 → 附件选择器按**详情页样本**计数（与正文选择器同页同口径）。"""
+        def detail(stats):
+            stats["detail_html"] = ('<div class="content"><a href="/a.pdf">甲.pdf</a>'
+                                    '<a href="/b.docx">乙.docx</a></div>')
+            stats["detail_url"] = "https://example.com/a"
+        body = self._preview(monkeypatch, detail, attachment_selector="div.content a")
+        h = {x["key"]: x for x in body["selector_hits"]}["attachment_selector"]
+        assert h["count"] == 2 and h["page"] == "detail"
+
     def test_draft_differs_from_effective(self, _users, monkeypatch):
         """**事故的形状**：站点台账/入口链接覆盖了源级，服务端按台账抽 0，而用户本地草稿看着没问题。
         故必须 both：按生效值数 + 对草稿另数一份，并标 `used:false`（用的不是你填的那个）。"""
@@ -1530,8 +1691,11 @@ class TestPreviewSelectorHits:
         h = {x["key"]: x for x in body["selector_hits"]}["content_selector"]
         assert h["count"] is None and "回退链" in h["error"]
 
-    def test_always_three_entries_with_stable_shape(self, _users, monkeypatch):
-        """空 stats（引擎啥也没抓到）也发三项 —— 面板按固定键渲染，少一项就错位。"""
+    def test_always_four_entries_with_stable_shape(self, _users, monkeypatch):
+        """空 stats（引擎啥也没抓到）也发四项 —— 面板按固定键渲染，少一项就错位。
+
+        顺序即面板渲染顺序，且 `attachment_selector`（v0.63 附件正文）恒在末位不动前面的键。
+        """
         body = self._preview(monkeypatch, lambda s: None)
         assert [h["key"] for h in body["selector_hits"]] == \
-            ["selector", "title_selector", "content_selector"]
+            ["selector", "title_selector", "content_selector", "attachment_selector"]

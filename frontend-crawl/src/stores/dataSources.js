@@ -1,5 +1,5 @@
 /* 站点档案 store —— 站点资产台账（E1 术语收敛：UI 称「站点档案」/「站点」，不再用「数据源」）。
-   此处「站点」= 台账（sds_*，主域名/分类/标签/入口链接），
+   此处「站点」= 台账（sds_*，主域名/分类/主题词/入口链接），
    与既有 NL2SQL 落库数据源（/admin/datasources，ds_*，output.datasource_id）语义不同。
    写操作：成功一律静默（界面自证：弹窗关闭=已保存、开关翻转=已启停、导入结果面板=已导入）；
    catch + error toast 只承接后端守卫失败文案（400 业务失败：删除保护/主域名重复/越域改写等）。
@@ -83,6 +83,18 @@ export const useDataSourceStore = defineStore('dataSources', () => {
     const j = await r.json()
     await loadDataSources()
     return j
+  }
+
+  /* 「文件夹」改名（v0.62）：文件夹是对 category 的派生分组，改名 = 批量改写命中站点的 category。
+     oldKey/newKey 都是文件夹键（一级名，或 `一级-二级`）；返回被改写的站点数。
+     与其余写动作一致：不做乐观补丁，写完全量重载。不吞异常 —— 调用方要据此停在编辑态报错。 */
+  async function renameCategory(oldKey, newKey) {
+    const r = await app.api('/api/v1/crawl/data-sources/rename-category', {
+      method: 'POST', body: { old: oldKey, new: newKey },
+    })
+    const j = await r.json()
+    await loadDataSources()
+    return j.renamed
   }
 
   async function removeDataSource(id) {
@@ -268,7 +280,7 @@ export const useDataSourceStore = defineStore('dataSources', () => {
     colTypeVocab, colTypeVocabLoaded,
     isAdmin, isSuper, canWrite,
     loadDataSources, loadDataSource, loadLinkedSources,
-    saveDataSource, removeDataSource, toggleDataSource, batchImportSources, exportSites,
+    saveDataSource, removeDataSource, toggleDataSource, renameCategory, batchImportSources, exportSites,
     saveUrl, removeUrl, toggleUrl, batchImportUrls, syncUrls,
     saveSiteAccess, resumeSite,
     loadColTypeVocab, saveColTypeVocab, renameColTypeVocab,

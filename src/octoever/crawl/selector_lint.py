@@ -43,6 +43,7 @@ _SELECTOR_KEYS: tuple[tuple[str, str], ...] = (
     ("selector", "条目选择器"),
     ("title_selector", "标题选择器"),
     ("content_selector", "正文选择器"),
+    ("attachment_selector", "附件选择器"),  # v0.63：附件链接选择器，同样只做语法体检
 )
 
 

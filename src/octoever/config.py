@@ -149,6 +149,25 @@ class Settings(BaseSettings):
     crawl_list_pages_default: int = 50
     crawl_list_pages_ceiling: int = 200
 
+    # 详情页附件（PDF 等文档）两道全局闸。附件**只在**源/站点层显式配了
+    # `parse.attachment_selector` 时才下载（默认关 → 零存量影响），这里管上限与 OCR：
+    # - crawl_attachment_max_mb：单附件硬上限（MB）。**0 = 合法值「不允许下载附件」**，
+    #   负数/非法回落 20 —— 不得写 `x or 20` 吞掉 0（同 rate_per_min 的 0 家族坑）。
+    #   超限走流式当即拒（AttachmentTooLarge），不先把整个响应收进内存。
+    # - crawl_attachment_ocr：PDF 无文字层（扫描件）时是否转 OCR。默认关——doc_parser 自陈
+    #   512M 容器会 OOM，且耗时是文本层的几十倍；开启是「这个源确实要」的显式决定。
+    crawl_attachment_max_mb: int = 20
+    crawl_attachment_ocr: bool = False
+
+    # 附件**原件**落盘（与上面「抽文本并入正文」是两件事：原件落盘服务于导出交付）。
+    # - crawl_attach_dir：原件根目录。空 = data/{tenant_id}/crawl_attach（相对 project_root），
+    #   与 crawl_export_dir 同形。落盘布局 {root}/{source_id}/{YYYY-MM-DD}/{sha1[:16]}_{文件名}.{ext}。
+    #   内容哈希命名 → 同文件天然只存一份；跨日可能重复（口径与 engine.cleanup_expired_raw 一致）。
+    # - crawl_attach_ttl_days：超期日期目录随轮清理。**0 = 关闭清理（合法值，不得写 `x or 7` 吞掉）**。
+    #   附件原件**只吃 TTL、不随删任务级联**——附件跨 run/跨源共享，按 run 归属会误删他轮引用。
+    crawl_attach_dir: str = ""
+    crawl_attach_ttl_days: int = 7
+
     # 抓取限速默认值（次/分钟）：所有默认档共用此键——新建源表单、无 fetch 后端归一、
     # 站点默认访问档、模板预设、引擎兜底。0 = 不限速（合法，不得用 `x or 30` 吞 0）。
     crawl_rate_per_min_default: int = 120

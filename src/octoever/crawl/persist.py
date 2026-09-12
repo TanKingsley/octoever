@@ -385,6 +385,14 @@ def _build_rows(items: list[dict], task_id: str, sites: list[tuple] | None = Non
             if k in _ROW_RESERVED or k.startswith("_"):
                 continue
             row[k] = v
+        # 附件原件引用 → 可见列「附件文件」（值 = 定位符，不是包内路径）。**必须显式提升**：
+        # `_attach` 带 `_` 前缀，上面那个循环**刻意跳过**它，不提升就等于附件信息全丢。
+        # 提升放在循环**之后** —— 防用户自定义字段同名把列覆盖掉（引擎侧已进保留名，双保险）。
+        att = it.get("_attach")
+        if isinstance(att, list) and att:
+            from .export import ATTACH_COL  # lazy：避免 persist 模块级依赖 export
+            row[ATTACH_COL] = "; ".join(
+                str(a.get("path")) for a in att if isinstance(a, dict) and a.get("path"))
         rows.append(row)
     return rows
 
@@ -568,13 +576,15 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
         return result  # 空产出：无留存可记，run 行保持未落库
     try:
         if mode == "file":
-            from .artifacts import write_artifact_bytes
+            from .artifacts import attachment_resolver, write_artifact_bytes
             from .export import build_rows_export
             try:
                 day = datetime.now().strftime("%Y%m%d")
-                # 超长正文（>32767）表格装不下 → 产物自动改出 zip（表格 + content/*.txt），
-                # 扩展名随渲染结果走，文件名仍 {run_id}_{day}.{ext}，故与 zip 判定保持一致。
-                data, ext = build_rows_export(rows, file_format)
+                # 超长正文（>32767）或**含附件原件**时，表格装不下/要随行交付 → 产物自动改出 zip
+                # （表格 + content/*.txt + attachments/*），扩展名随渲染结果走，文件名仍
+                # {run_id}_{day}.{ext}，故与 zip 判定保持一致（resolve_run_artifact/delivery 已回退 zip）。
+                data, ext = build_rows_export(
+                    rows, file_format, attach_resolver=attachment_resolver(tenant_id))
                 write_artifact_bytes(tenant_id, int(task_id), ext, day, data)
                 emit("INFO", f"文件输出完成: {ext}, rows={len(rows)}")
             except Exception as e:

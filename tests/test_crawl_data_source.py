@@ -289,6 +289,34 @@ class TestDataSourceStore:
         assert store.list_urls(STORE, ds["id"])[0]["url"] == "https://example.com/items"
         assert get_crawl_source_store().list(STORE)[0]["seeds"] == ["https://example.com/items"]
 
+    def test_auto_attachment_defaults_off_and_accepts_bool(self):
+        """站点级开关（v0.64）：默认关；更新走 `as_bool` —— CSV 回导进来的是字符串 `"false"`，
+        裸真值判断会把它读成真（本仓老坑，同 `unrestricted_domains`）。"""
+        store = get_data_source_store()
+        ds = _new_ds()
+        assert ds["auto_attachment"] is False           # 存量/新建一律关
+        assert store.update(STORE, ds["id"], {"auto_attachment": True})["auto_attachment"] is True
+        assert store.update(STORE, ds["id"], {"auto_attachment": "false"})["auto_attachment"] is False
+        assert store.update(STORE, ds["id"], {"auto_attachment": "是"})["auto_attachment"] is True
+
+    def test_update_url_out_of_scope_ok_when_unrestricted(self):
+        """站点开「不限制域名」→ 越域改写放行（关掉再拦，证明是开关在起作用）。
+
+        这条判据的唯一前提是「改后会被运行时域名闸拦掉」；站点不限制时闸门不再拦，
+        继续拒绝反而是错的。
+        """
+        store = get_data_source_store()
+        ds = _new_ds(unrestricted_domains=True)
+        u = store.add_url(STORE, ds["id"], {"url": "https://example.com/items"})
+        src = _link_source(ds["id"], seeds=["https://example.com/items"])
+        _, cascaded = store.update_url(STORE, ds["id"], u["id"], {"url": "https://elsewhere.com/items"})
+        assert cascaded == [src["name"]]
+        assert get_crawl_source_store().get(STORE, src["id"])["seeds"] == ["https://elsewhere.com/items"]
+        # 关掉开关 → 同一改写恢复拒绝
+        store.update(STORE, ds["id"], {"unrestricted_domains": False})
+        with pytest.raises(ValueError):
+            store.update_url(STORE, ds["id"], u["id"], {"url": "https://third.example.org/x"})
+
     def test_update_url_unreferenced_leaves_sources_alone(self):
         """无人引用的入口链接改 URL → 源列表完全不动（回归：级联只在有人引用时发生）。"""
         store = get_data_source_store()
@@ -445,9 +473,40 @@ class TestDataSourceRoutes:
         assert r.status_code == 400
         assert "黑名单" in r.json()["detail"]
 
-    def test_create_bad_category_400(self, _users):
+    def test_create_custom_category_ok(self, _users):
+        """v0.62 一级名放开为自由文本（12 项枚举降为前端建议值，卡面色相按名字派生）。
+        这条曾经断言 400 —— 枚举校验已删，别把它加回来。"""
         r = _client("ds_admin").post(URLS, json=_ds_payload(category="科幻"))
-        assert r.status_code == 400
+        assert r.status_code == 200
+        assert r.json()["category"] == "科幻"
+
+    def test_create_layered_category_ok(self, _users):
+        """v0.62 分层分类（文件夹视图按它分组）：一级自由文本、二级自由文本。"""
+        c = _client("ds_admin")
+        r = c.post(URLS, json=_ds_payload(domain="layer1.example.com", category="政务-政务公开"))
+        assert r.status_code == 200
+        assert r.json()["category"] == "政务-政务公开"
+        # `/` 归一成 `-`：否则「政务/公开」会在建议词里另占一条、文件夹里又合成一个
+        r = c.post(URLS, json=_ds_payload(domain="layer2.example.com", category="政务/政务公开"))
+        assert r.json()["category"] == "政务-政务公开"
+        # 自定义一级 + 二级同口径
+        r = c.post(URLS, json=_ds_payload(domain="layer3.example.com", category="科幻-外星"))
+        assert r.json()["category"] == "科幻-外星"
+
+    def test_create_layered_category_bad_400(self, _users):
+        c = _client("ds_admin")
+        # 二级空（尾分隔符）
+        assert c.post(URLS, json=_ds_payload(domain="bl2.example.com",
+                                             category="政务-")).status_code == 400
+        # 二级超长
+        assert c.post(URLS, json=_ds_payload(domain="bl3.example.com",
+                                             category="政务-" + "公" * 21)).status_code == 400
+        # 一级超长（无分隔符整串口径）
+        assert c.post(URLS, json=_ds_payload(domain="bl4.example.com",
+                                             category="科" * 21)).status_code == 400
+        # 换行会把导出的 CSV 行撑破 → 一律拒绝
+        assert c.post(URLS, json=_ds_payload(domain="bl5.example.com",
+                                             category="科技\n政务")).status_code == 400
 
     def test_batch_import(self, _users):
         r = _client("ds_admin").post(f"{URLS}/batch-import", json={
@@ -500,6 +559,86 @@ class TestDataSourceRoutes:
         assert ds2["extra_domains"] == [] and ds2["tags"] == []   # 空单元格 → 空列表
         assert ds2["access"]["rate_per_min"] == 30               # 显式 30 原样往返（非默认档，勿改 120）
 
+    def test_unrestricted_domains_csv_roundtrip(self, _users):
+        """「不限制域名」随 CSV 往返：导出为是/否，导入还原；旧 CSV（无此列）→ 默认关。
+
+        不做往返 = 备份再导入会把开关悄悄收回，归属源集体失效（收紧方向，不报错）。
+        """
+        c = _client("ds_admin")
+        c.post(URLS, json=_ds_payload(name="不限制站", domain="open.example.com",
+                                      unrestricted_domains=True))
+        c.post(URLS, json=_ds_payload(name="限制站", domain="tight.example.com"))
+
+        r = c.get(f"{URLS}/export")
+        text = r.content.decode("utf-8-sig")
+        head = [x.strip('"') for x in text.split("\n")[0].split(",")]
+        assert "unrestricted_domains" in head
+        rows = text.rstrip("\n").split("\n")[1:]
+        # 按域名取行：「不限制站」是「限制站」的超串，按名字取会抓错行
+        open_row = next(x for x in rows if "open.example.com" in x)
+        tight_row = next(x for x in rows if "tight.example.com" in x)
+        assert '"是"' in open_row and '"否"' in tight_row
+
+        # 换个库导入（先删光）→ 开关还原
+        for d in c.get(URLS).json():
+            c.delete(f"{URLS}/{d['id']}")
+        r2 = c.post(f"{URLS}/batch-import", json={"text": "﻿" + text})
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["added"] == 2
+        m = {x["domain"]: x for x in c.get(URLS).json()}
+        assert m["open.example.com"]["unrestricted_domains"] is True
+        assert m["tight.example.com"]["unrestricted_domains"] is False
+
+    def test_batch_import_legacy_csv_without_column_defaults_off(self, _users):
+        """旧版 CSV（表头没有 unrestricted_domains 列）→ 导入为关（向后兼容，不炸也不误开）。"""
+        csv_text = ('name,domain,extra_domains,category,enabled\n'
+                    '"旧站","legacy.example.com",api.legacy.example.com,科技,是\n')
+        r = _client("ds_admin").post(f"{URLS}/batch-import", json={"text": "﻿" + csv_text})
+        assert r.status_code == 200, r.text
+        assert r.json()["added"] == 1
+        ds = next(x for x in _client("ds_admin").get(URLS).json()
+                  if x["domain"] == "legacy.example.com")
+        assert ds["unrestricted_domains"] is False
+        assert ds["extra_domains"] == ["api.legacy.example.com"]
+
+    def test_auto_attachment_csv_roundtrip(self, _users):
+        """「自动识别附件」随 CSV 往返：导出为是/否，导入还原；旧 CSV（无此列）→ 默认关。
+
+        与 `unrestricted_domains` 同纪律 —— 开关必须自己一趟 CSV，否则备份再导入会把它悄悄关掉
+        （收紧方向，不报错，用户只会觉得「自动识别附件怎么又不好使了」）。
+        """
+        c = _client("ds_admin")
+        c.post(URLS, json=_ds_payload(name="自动站", domain="auto.example.com",
+                                      auto_attachment=True))
+        c.post(URLS, json=_ds_payload(name="手工站", domain="manual.example.com"))
+
+        text = c.get(f"{URLS}/export").content.decode("utf-8-sig")
+        head = [x.strip('"') for x in text.split("\n")[0].split(",")]
+        assert "auto_attachment" in head
+        rows = text.rstrip("\n").split("\n")[1:]
+        auto_row = next(x for x in rows if "auto.example.com" in x)
+        manual_row = next(x for x in rows if "manual.example.com" in x)
+        assert '"是"' in auto_row and '"否"' in manual_row
+
+        for d in c.get(URLS).json():
+            c.delete(f"{URLS}/{d['id']}")
+        r2 = c.post(f"{URLS}/batch-import", json={"text": "﻿" + text})
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["added"] == 2
+        m = {x["domain"]: x for x in c.get(URLS).json()}
+        assert m["auto.example.com"]["auto_attachment"] is True
+        assert m["manual.example.com"]["auto_attachment"] is False
+
+    def test_batch_import_legacy_csv_without_auto_attachment_column(self, _users):
+        """旧版 CSV（表头没有该列）→ 导入为关：不炸，也**不误开**（误开等于替用户下载附件）。"""
+        csv_text = ('name,domain,extra_domains,category,enabled\n'
+                    '"旧站","legacy2.example.com",,科技,是\n')
+        r = _client("ds_admin").post(f"{URLS}/batch-import", json={"text": "﻿" + csv_text})
+        assert r.status_code == 200, r.text
+        ds = next(x for x in _client("ds_admin").get(URLS).json()
+                  if x["domain"] == "legacy2.example.com")
+        assert ds["auto_attachment"] is False
+
     def test_batch_import_ds_export_csv_dup_domain(self, _users):
         """CSV 表头模式：主域名已存在 → 该行报错不落库（导入按主域名去重）；纯文本旧式不受影响。"""
         c = _client("ds_admin")
@@ -519,6 +658,90 @@ class TestDataSourceRoutes:
         # 纯文本旧式仍按原语义工作
         r2 = c.post(f"{URLS}/batch-import", json={"text": "旧式站, legacy.example.com, 政务"})
         assert r2.json()["added"] == 1
+
+    def test_batch_import_custom_category_roundtrip(self, _users):
+        """自定义一级名（v0.62 放开枚举后）导出 CSV 再导入必须不报错 ——
+        校验是「改名」与「导入」共用的同一个闸门，放开只改一处就会把备份搞坏。"""
+        c = _client("ds_admin")
+        c.post(URLS, json=_ds_payload(domain="rt1.example.com", category="科幻-外星"))
+        c.post(URLS, json=_ds_payload(domain="rt2.example.com", category="公安"))
+        csv_text = c.get(f"{URLS}/export?format=csv").text
+        assert "科幻-外星" in csv_text
+        # 换个租户口径不成立，直接清库不现实 —— 用新的域名证明「同一份文件能再吃一遍」
+        csv_text = csv_text.replace("rt1.example.com", "rt1b.example.com") \
+                           .replace("rt2.example.com", "rt2b.example.com")
+        r = c.post(f"{URLS}/batch-import", json={"text": csv_text})
+        assert r.status_code == 200
+        assert r.json()["errors"] == []
+        m = {x["domain"]: x for x in c.get(URLS).json()}
+        assert m["rt1b.example.com"]["category"] == "科幻-外星"
+        assert m["rt2b.example.com"]["category"] == "公安"
+
+    def test_rename_category_top_keeps_each_sub(self, _users):
+        """改一级名：各站保留自己的二级段（不是把二级拍平）。"""
+        c = _client("ds_admin")
+        c.post(URLS, json=_ds_payload(domain="rn1.example.com", category="政务-政务公开"))
+        c.post(URLS, json=_ds_payload(domain="rn2.example.com", category="政务-政策文件"))
+        c.post(URLS, json=_ds_payload(domain="rn3.example.com", category="政务"))  # 无二级
+        c.post(URLS, json=_ds_payload(domain="rn4.example.com", category="科技"))  # 不该被碰
+        r = c.post(f"{URLS}/rename-category", json={"old": "政务", "new": "公安"})
+        assert r.status_code == 200
+        assert r.json()["renamed"] == 3
+        m = {x["domain"]: x["category"] for x in c.get(URLS).json()}
+        assert m["rn1.example.com"] == "公安-政务公开"
+        assert m["rn2.example.com"] == "公安-政策文件"
+        assert m["rn3.example.com"] == "公安"
+        assert m["rn4.example.com"] == "科技"
+
+    def test_rename_category_sub_replaces_exactly(self, _users):
+        """改二级名：只有「一级-二级」精确相等的站被整体改写成新串，一级同名的兄弟分组不动。"""
+        c = _client("ds_admin")
+        c.post(URLS, json=_ds_payload(domain="rs1.example.com", category="政务-政务公开"))
+        c.post(URLS, json=_ds_payload(domain="rs2.example.com", category="政务-政策文件"))
+        r = c.post(f"{URLS}/rename-category", json={"old": "政务-政务公开", "new": "政务-信息公开"})
+        assert r.status_code == 200
+        assert r.json()["renamed"] == 1
+        m = {x["domain"]: x["category"] for x in c.get(URLS).json()}
+        assert m["rs1.example.com"] == "政务-信息公开"
+        assert m["rs2.example.com"] == "政务-政策文件"
+
+    def test_rename_category_merge_counts_both(self, _users):
+        """改成已存在的名字 = 两个文件夹合并，返回的是**合计**改写条数。"""
+        c = _client("ds_admin")
+        c.post(URLS, json=_ds_payload(domain="mg1.example.com", category="政务-甲"))
+        c.post(URLS, json=_ds_payload(domain="mg2.example.com", category="政务-乙"))
+        c.post(URLS, json=_ds_payload(domain="mg3.example.com", category="政务-乙"))
+        r = c.post(f"{URLS}/rename-category", json={"old": "政务-甲", "new": "政务-乙"})
+        assert r.json()["renamed"] == 1                       # 被改写的是「甲」那 1 个
+        cats = [x["category"] for x in c.get(URLS).json() if x["domain"].startswith("mg")]
+        assert cats == ["政务-乙", "政务-乙", "政务-乙"]        # 3 个站点同处一个分组
+
+    def test_rename_category_no_match_returns_zero(self, _users):
+        c = _client("ds_admin")
+        r = c.post(f"{URLS}/rename-category", json={"old": "根本没有这个文件夹", "new": "随便"})
+        assert r.status_code == 200
+        assert r.json()["renamed"] == 0
+
+    def test_rename_category_guards_400(self, _users):
+        c = _client("ds_admin")
+        c.post(URLS, json=_ds_payload(domain="rg1.example.com", category="政务"))
+        # old 空
+        assert c.post(f"{URLS}/rename-category", json={"old": "", "new": "公安"}).status_code == 400
+        # new 非法（超长）
+        assert c.post(f"{URLS}/rename-category",
+                      json={"old": "政务", "new": "公" * 21}).status_code == 400
+        # 改一级时 new 带分隔符（一级不能改成一个二级名）
+        r = c.post(f"{URLS}/rename-category", json={"old": "政务", "new": "公安-刑侦"})
+        assert r.status_code == 400
+        assert "一级" in r.json()["detail"]
+        # 一个都没改成
+        m = {x["domain"]: x["category"] for x in c.get(URLS).json()}
+        assert m["rg1.example.com"] == "政务"
+
+    def test_rename_category_viewer_forbidden(self, _users):
+        r = _client("ds_viewer").post(f"{URLS}/rename-category",
+                                      json={"old": "政务", "new": "公安"})
+        assert r.status_code == 403
 
     def test_get_put_delete(self, _users):
         c = _client("ds_admin")

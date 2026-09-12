@@ -24,7 +24,8 @@ from ..api.deps import get_tenant
 from ..api.routes_extraction_utils import _log, _require_role
 from ..config import settings
 from .col_type_store import get_col_type_store
-from .data_source_store import DS_CATEGORIES, URL_TYPES, get_data_source_store
+from .data_source_store import (CAT_SEG_MAX, CAT_SEP, URL_TYPES,  # 分类解析口径单一事实源（后端只此一份）
+                                cat_join, cat_parts, get_data_source_store)
 from .export import DS_EXPORT_COLS, ds_rows_csv, ds_rows_xlsx, url_rows_csv  # 顶层 import 安全：export 模块顶只依赖 json/logging（versioning 在函数内懒 import）
 from .security import bare_domain, find_blacklisted, find_internal_targets
 from .selector_lint import lint_parse_selectors
@@ -256,12 +257,37 @@ def _coerce_enabled(v, default: bool):
 
 
 def _check_category(v) -> str:
+    """业务分类归一 + 校验（v0.62 起 `一级-二级` 分层；站点档案的文件夹视图按它分组）。
+
+    **这里不认枚举** —— 一级名与二级名都是自由文本，只做「长度 / 非空 / 不能带换行」的
+    形状校验。那 12 项（新闻/媒体/政务/…）是**前端表单的建议词**（stores/dataSources.js
+    的 CATEGORIES），不是规则：文件夹名要能自定义，用观感去卡数据模型是本末倒置。
+
+    这是 create / update / **CSV 导入**三条路共用的唯一闸门，所以改名成自定义名字之后，
+    导出的 CSV 再导入不会被自己拒掉。
+
+    - 空 → `其他`（唯一还会自动填的值）
+    - `\\n` / `\\r` → 400（会把 CSV 撑破、旧式纯文本导入按行切）
+    - 含分隔符 → 两段都须「非空 且 ≤20 字」；写回时 `/` 归一成 `-`，免得
+      「政务/公开」和「政务-公开」在建议词里各占一条、文件夹里又合成一个
+    - 无分隔符 → 整串 ≤20 字
+    """
     c = (v or "").strip()
     if not c:
         return "其他"
-    if c not in DS_CATEGORIES:
+    if "\n" in c or "\r" in c:
+        raise HTTPException(status_code=400, detail="业务分类不能包含换行")
+    if CAT_SEP.search(c):
+        top, sub = cat_parts(c)
+        if top and sub and len(top) <= CAT_SEG_MAX and len(sub) <= CAT_SEG_MAX:
+            return cat_join(top, sub)
+        raise HTTPException(
+            status_code=400,
+            detail=f"业务分类格式不对: {c}（一级与二级都须非空、各 ≤{CAT_SEG_MAX} 字，"
+                   f"如 政务-政务公开）")
+    if len(c) > CAT_SEG_MAX:
         raise HTTPException(status_code=400,
-                            detail=f"不支持的业务分类: {c}（可选: {'、'.join(DS_CATEGORIES)}）")
+                            detail=f"业务分类过长: {c}（≤{CAT_SEG_MAX} 字）")
     return c
 
 
@@ -291,7 +317,7 @@ async def batch_import_data_sources(req: dict, request: Request):
     """批量导入数据源，坏行不中断。两种输入：
 
     - **导出的 CSV 备份**（首行表头 = export.DS_EXPORT_COLS 全列，单元格带引号也认）→ **全字段还原**：
-      extra_domains/tags 分号拆列表逐项校验、category 白名单、enabled 是/否、access 传输键
+      extra_domains/tags 分号拆列表逐项校验、category 校验（一级枚举 + 可选 `一级-二级`）、enabled 是/否、access 传输键
       （rate_per_min/timeout/retry/render/render_scope/user_agent）随站还原（同 update_access 钳制口径）；
       记账列 created_by/created_at/updated_at/url_count/linked_source_count 不还原
       （落库记当前时间、url 空、关联计数由归属自然重算）。与 GET /data-sources/export 互为文件对。
@@ -339,6 +365,11 @@ async def batch_import_data_sources(req: dict, request: Request):
             description = cell("description")
             site_remark = cell("site_remark")
             en = _coerce_enabled(cell("enabled"), True)
+            # 不限制域名：默认关。旧 CSV 没这列 → cell() 返回 "" → as_bool 取 default → False ✓
+            # 必须走 as_bool：导入传进来的是字符串，裸 bool("False") 恒真（见 :379-382 同款血泪注释）
+            unrestricted = as_bool(cell("unrestricted_domains"), False)
+            # 自动识别附件：默认关。旧 CSV 没这列 → cell() 返回 "" → as_bool 取 default → False ✓
+            auto_attach = as_bool(cell("auto_attachment"), False)
             access: dict = {}
             for numk in ("rate_per_min", "timeout", "retry"):
                 nv = _csv_int(cell(numk), None)
@@ -365,7 +396,9 @@ async def batch_import_data_sources(req: dict, request: Request):
                 errors.append({"line": i, "reason": e.detail if isinstance(e, HTTPException) else str(e)})
                 continue
             cand: dict = {"line": i, "name": name, "domain": domain, "category": category,
-                          "extra_domains": extra_domains, "tags": tags, "enabled": en,
+                          "extra_domains": extra_domains, "unrestricted_domains": unrestricted,
+                          "auto_attachment": auto_attach,
+                          "tags": tags, "enabled": en,
                           "description": description, "site_remark": site_remark}
             if access:
                 cand["access"] = access
@@ -391,6 +424,28 @@ async def batch_import_data_sources(req: dict, request: Request):
     errors.extend({"line": candidates[de["index"]]["line"], "reason": de["reason"]} for de in dedup_errors)
     _log(request, "数据源批量导入", f"added={added} skipped={skipped} errors={len(errors)} mode={'csv' if csv_mode else 'text'}")
     return {"added": added, "skipped": skipped, "errors": errors}
+
+
+@router.post("/data-sources/rename-category")
+async def rename_data_source_category(req: dict, request: Request):
+    """「文件夹」改名（admin）：站点档案的文件夹是对 category 的**派生分组**（按第一个 - 或 / 切
+    一级/二级），所以改名 = 批量改写命中站点的 category。与 `col-types/rename` 同形（单次整包写、原子）。
+
+    body `{old, new}`，两级都是自由文本（形状校验见 `_check_category`）。目标名已存在 = 两个
+    文件夹合并，服务端不拦（前端已提示）。返回被改写的站点数。
+    """
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    old = ((req or {}).get("old") or "").strip()
+    if not old:
+        raise HTTPException(status_code=400, detail="old（原文件夹名）不能为空")
+    new = _check_category((req or {}).get("new"))
+    try:
+        renamed = _store().rename_category(tenant, old, new)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    _log(request, "站点分类改名", f"{old}→{new} renamed={renamed}")
+    return {"renamed": renamed}
 
 
 @router.get("/data-sources/export")

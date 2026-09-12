@@ -99,7 +99,7 @@
               </div>
               <div class="form-group full">
                 <label class="form-label">分页选择器</label>
-                <input class="form-input" v-model="form.source.parse.pagination" placeholder="如 a.next（留空=单页）" />
+                <input class="form-input" v-model="form.source.parse.pagination" placeholder="如 a.next · index_{n-1}.html（留空=单页）" />
               </div>
               <div class="form-group">
                 <label class="form-label">限速 rate/min</label>

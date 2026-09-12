@@ -46,8 +46,25 @@
                 <span v-else>—</span>
               </span>
             </div>
+            <!-- 域名范围：归属采集源实际生效的抓取范围。开着「不限制域名」时附加域是**不生效**的
+                 （保留备用），这里必须直说，否则用户看见附加域列表会以为限制还在 -->
+            <div class="kv"><span class="kv-k">域名范围</span>
+              <span class="kv-v">
+                <span v-if="ds.unrestricted_domains" class="tag ds-tag" style="background:transparent;border-color:var(--c-warning-strong);color:var(--c-warning-strong)">不限制域名</span>
+                <span v-else class="mono">仅主域名{{ (ds.extra_domains || []).length ? ' + 附加域名' : '' }}</span>
+              </span>
+            </div>
+            <!-- 附件识别：开着才自动（正文容器里只有文档链接且正文过短时当附件下载）。
+                 未配正文选择器时开关不生效 —— 这点与表单里的告警口径一致，别让用户以为开了就一定生效。 -->
+            <div class="kv"><span class="kv-k">附件识别</span>
+              <span class="kv-v">
+                <span v-if="ds.auto_attachment && (ds.parse_default && ds.parse_default.content_selector || '').trim()" class="tag ds-tag">自动识别附件</span>
+                <span v-else-if="ds.auto_attachment" class="tag ds-tag" style="background:transparent;border-color:var(--c-warning-strong);color:var(--c-warning-strong)" title="自动识别只在正文容器内找链接，请先配置正文选择器">自动识别（未配正文选择器，未生效）</span>
+                <span v-else>—</span>
+              </span>
+            </div>
             <div class="kv"><span class="kv-k">业务分类</span><span class="kv-v">{{ ds.category || '其他' }}</span></div>
-            <div class="kv"><span class="kv-k">标签</span>
+            <div class="kv"><span class="kv-k">主题词</span>
               <span class="kv-v">
                 <span v-if="ds.tags && ds.tags.length" class="ds-tags">
                   <span v-for="t in ds.tags" :key="t" class="tag ds-tag">{{ t }}</span>

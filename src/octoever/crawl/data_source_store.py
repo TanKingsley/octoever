@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 import threading
 import uuid
 from datetime import datetime
@@ -39,7 +40,7 @@ from ..utils.tenant_config_store import TenantConfigStoreMixin, _config_locked
 from .access import DEFAULT_ACCESS  # 站点 access 块默认模板（纯常量；access 反向只在函数内 import 本 store）
 from .rate_default import rate_default  # 限速默认值唯一事实源（0=不限速，勿 or 吞 0）
 from .security import (bare_domain, extract_host,  # 入口链接级联改写时的站点授权域名校验
-                       host_in_allowed, site_authorized_domains)
+                       site_fetch_scope, scope_allows)
 from .source_store import (_CONFIG_KEY as _CRAWL_SOURCES_KEY,  # 单点事实源：采集源列表键名
                            _TRANSPORT_KEYS, _empty_credential, _int, as_bool,  # 传输键/钳制/空值/布尔语义同源复用
                            norm_render_scope,  # 渲染范围归一（站点档与源级共用一个判定）
@@ -49,9 +50,33 @@ logger = logging.getLogger(__name__)
 
 _CONFIG_KEY = "data_sources"
 
-# 业务分类（前端下拉固定集合）
-DS_CATEGORIES = ("新闻", "媒体", "农业", "经济", "金融", "政务", "科技",
-                 "教育", "医疗", "行业论坛", "电商", "其他")
+# 注：业务分类**不再有后端枚举常量**（v0.62 起一级放开为自由文本，站点档案的文件夹按它分组）。
+# 那 12 项建议词（新闻/媒体/政务/…）唯一归属地是前端 stores/dataSources.js 的 CATEGORIES ——
+# 它只是表单下拉的建议，不是校验规则。这里刻意不留一个「看着像白名单」的常量，免得被接回校验。
+
+# 分类层级分隔符：第一个 `-` 或 `/` 切「一级/二级」（站点档案的文件夹视图按它分组）。
+# 与前端 DataSourcesView.vue 的 CAT_SEP、utils/tone.js 同口径 —— 三处必须一起改。
+CAT_SEP = re.compile(r"[/-]")
+CAT_SEG_MAX = 20   # 每一段（一级 / 二级）的名字长度上限
+
+
+def cat_parts(v) -> tuple[str, str]:
+    """`政务-政务公开` → `("政务", "政务公开")`；无分隔符 → `(整串, "")`；空 → `("其他", "")`。
+
+    后端**唯一**的分类解析口径（路由 `_check_category` 与 `rename_category` 共用），
+    别再在别处写第四份 split。
+    """
+    raw = (v or "").strip() or "其他"
+    m = CAT_SEP.search(raw)
+    if not m:
+        return raw, ""
+    return (raw[:m.start()].strip() or raw), raw[m.end():].strip()
+
+
+def cat_join(top: str, sub: str) -> str:
+    """`("政务", "公开")` → `政务-公开`；二级为空 → 裸一级名（不写尾分隔符）。"""
+    return f"{top}-{sub}" if sub else top
+
 
 # 入口链接类型
 URL_TYPES = ("home", "list", "detail", "topic", "api")  # 首页/列表页/详情页/专题页/API
@@ -62,8 +87,13 @@ URL_TYPES = ("home", "list", "detail", "topic", "api")  # 首页/列表页/详�
 # parse_default（v0.49）= 站点级解析默认（正文 content_selector/title_selector/fields + 列表
 # selector/pagination/data_path/url_field/html_under_json），见 source_store._SITE_PARSE_KEYS。
 # 单站归属源运行时空键继承、跨站装配源按 URL 归属生成 parse_rules；空 {} = 不参与。
-_EDITABLE_KEYS = ("name", "domain", "extra_domains", "category", "tags", "description", "site_remark", "enabled",
-                  "parse_default")
+# unrestricted_domains = 「不限制域名」：关（默认）时归属源的抓取范围 = 主域 + 附加域；
+# 开时 = 全放行（空 scope，见 security.site_fetch_scope）。它只放开**域名闸**，SSRF 与全局
+# 域名黑名单照样拦。**改它不触发关联源重审批** —— 字段在站点行上、站点表单 admin-only，
+# 且 access.effective_source 每次运行实时读，与 extra_domains「关联中可改」同款先例。
+_EDITABLE_KEYS = ("name", "domain", "extra_domains", "unrestricted_domains", "auto_attachment",
+                  "category", "tags", "description",
+                  "site_remark", "enabled", "parse_default")
 
 # 入口链接可编辑字段（v0.35：+template_id 站点预设模板血缘 / remark 备注；col_type=栏目类型 v0.47；
 # parse_override v0.49.1 = 该入口链接自己的解析覆盖（站点 parse_default 之上的单 URL 定制，
@@ -150,6 +180,13 @@ def _new_data_source(item: dict, created_by: str) -> dict:
         "name": (item.get("name") or "").strip()[:100],
         "domain": bare_domain(item.get("domain") or ""),
         "extra_domains": _str_list(item.get("extra_domains")),  # 附加授权域名（JS/API 真实请求扩展域）
+        # 不限制域名（默认关）：开 → 归属源抓取范围全放行。必须显式列在这（该 dict 逐键列举，
+        # 漏加 = 新建站点永远缺这个键）；as_bool 而非裸 bool —— CSV 回导传进来的是字符串
+        "unrestricted_domains": as_bool(item.get("unrestricted_domains"), False),
+        # 自动识别附件（默认关）：详情页**正文容器内只有文档链接**且正文过短时，自动当附件下载
+        # （复用 parse_default.content_selector 当容器；未配则本开关不生效）。与 unrestricted_domains
+        # 同款：顶层站点字段、实时读、改它不触发关联源重审批。同上必须显式列举 + as_bool。
+        "auto_attachment": as_bool(item.get("auto_attachment"), False),
         "category": (item.get("category") or "其他").strip() or "其他",
         "tags": _str_list(item.get("tags")),
         "description": (item.get("description") or "").strip()[:500],
@@ -337,6 +374,10 @@ class DataSourceStore(TenantConfigStoreMixin):
                         target[k] = _str_list(patch[k])
                     elif k == "domain":
                         target[k] = new_domain
+                    elif k in ("unrestricted_domains", "auto_attachment"):
+                        # 别落到末尾的 else（原样拷贝）：CSV 回导/直接调 store 时传进来的是字符串，
+                        # `"false"` 是真值 —— as_bool 存在的唯一理由（见 source_store.as_bool docstring）
+                        target[k] = as_bool(patch[k], False)
                     elif k == "name":
                         target[k] = str(patch[k]).strip()[:100]
                     elif k in ("description", "site_remark"):
@@ -351,6 +392,60 @@ class DataSourceStore(TenantConfigStoreMixin):
             self._save_config(session, row, cfg)
             logger.info(f"数据源已更新: tenant={tenant_id}, id={ds_id}")
             return dict(target)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    @_config_locked
+    def rename_category(self, tenant_id: str, old: str, new: str) -> int:
+        """「文件夹」整体改名 —— 实质是批量改写命中站点的 `category`（文件夹是派生分组，不是实体）。
+
+        - `old` 无分隔符（改一级）：命中 `一级 == old` 的站点，**各自保留自己的二级** →
+          `new` / `new-各自二级`。`new` 含分隔符 → ValueError（一级不能改成一个二级名）。
+        - `old` 有分隔符（改二级）：命中整串精确相等的站点 → 整体写成 `new` 原样。
+          于是 `new` 不带二级 = 把这些站点提升为该一级下的「散站」。
+
+        `new` 由路由过 `_check_category` 后再进来（本方法不做形状校验）。
+        目标名与既有文件夹重名 = **合并**，服务端不拦（前端已提示）。无命中返回 0。
+
+        `@_config_locked` 下一次整包读-改-写。**别退化成 N 次 `update()`** —— 那每次都
+        要拿租户锁 + `with_for_update` 读 + 整包 deepcopy 写回，是 O(N·M)。
+        """
+        old_top, old_sub = cat_parts(old)
+        new_top, new_sub = cat_parts(new)
+        if not old_sub and new_sub:
+            raise ValueError("改一级文件夹名时，新名不能带 - 或 /")
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return 0
+            cfg = self._get_config(session, tenant_id)
+            items = self._items_ref(cfg)
+            renamed = 0
+            for it in items:
+                top, sub = cat_parts(it.get("category"))
+                if old_sub:
+                    if top != old_top or sub != old_sub:
+                        continue
+                    target = cat_join(new_top, new_sub)
+                else:
+                    if top != old_top:
+                        continue
+                    target = cat_join(new_top, sub)   # 改一级时各站保留自己的二级
+                if it.get("category") != target:
+                    it["category"] = target
+                    it["updated_at"] = _now_iso()
+                    renamed += 1
+            if renamed:
+                cfg[_CONFIG_KEY] = items
+                self._save_config(session, row, cfg)
+            logger.info(f"站点分类改名: tenant={tenant_id} {old}→{new} 改写 {renamed} 个站点")
+            return renamed
         except Exception:
             session.rollback()
             raise
@@ -623,11 +718,13 @@ class DataSourceStore(TenantConfigStoreMixin):
                     raise ValueError(f"入口链接已存在：{new_url}")
                 refs = self._url_refs(cfg, ds_id, url_item.get("url") or "")
                 if refs:
-                    # 归属源的运行时 allowed_domains 被 site_authorized_domains(站点) 强制
+                    # 归属源的运行时 allowed_domains 被 site_fetch_scope(站点) 强制
                     # （routes._resolve_data_source_link / access.effective_source owned 分支）；
                     # 改写到域外的种子会被运行时域名闸**静默拦掉**，故此处显式拒绝、点名新主机。
-                    scope = site_authorized_domains(target)
-                    if not host_in_allowed(extract_host(new_url), scope):
+                    # 站点开了「不限制域名」→ scope 为空 → scope_allows 恒真 → 不再拦：
+                    # 本判据的唯一前提就是「运行时闸会拦」，前提没了，拦下来反而是错的。
+                    scope = site_fetch_scope(target)
+                    if not scope_allows(extract_host(new_url), scope):
                         joined = "、".join(scope) or (target.get("domain") or "")
                         names = "、".join(self._url_ref_names(refs))
                         raise ValueError(

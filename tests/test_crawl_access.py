@@ -21,7 +21,7 @@ from octoever.crawl.access import (DEFAULT_ACCESS, aggregate_access, assert_site
                                    site_transport_display)
 from octoever.crawl.anticrawl import AntiCrawlBlocked, SourcePaused, is_source_paused
 from octoever.crawl.data_source_store import get_data_source_store
-from octoever.crawl.security import site_authorized_domains
+from octoever.crawl.security import scope_allows, site_authorized_domains, site_fetch_scope
 from octoever.crawl.source_store import _TRANSPORT_KEYS, get_crawl_source_store
 from octoever.crawl.ua import DEFAULT_UA
 from octoever.main import app
@@ -588,6 +588,159 @@ class TestExtraDomainsRoutes:
         assert item["allowed_domains"] == ["example.com", "api.example.com"]
         detail = _client("ac_viewer").get(f"{SRCS}/{src['id']}").json()
         assert detail["allowed_domains"] == ["example.com", "api.example.com"]
+
+
+# ───────────────────────── 站点「不限制域名」开关（v0.63） ─────────────────────────
+
+class TestUnrestrictedDomainsUnit:
+    """纯函数层：抓取范围（受开关影响）与归属域名集（不受影响）必须分开。"""
+
+    def test_fetch_scope_empty_when_unrestricted(self):
+        ds = {"domain": "example.com", "extra_domains": ["api.example.com"],
+              "unrestricted_domains": True}
+        assert site_fetch_scope(ds) == []
+        assert scope_allows("anywhere.example.org", site_fetch_scope(ds)) is True
+
+    def test_fetch_scope_unchanged_when_off(self):
+        ds = {"domain": "example.com", "extra_domains": ["api.example.com"]}
+        assert site_fetch_scope(ds) == ["example.com", "api.example.com"]
+        assert scope_allows("other.example.net", site_fetch_scope(ds)) is False
+        assert scope_allows("api.example.com", site_fetch_scope(ds)) is True
+
+    def test_attribution_domains_unaffected_by_toggle(self):
+        """**反向护栏**：开关只放开抓取，不改归属域名集。
+
+        两者若被合成一个函数，不限制站点的落库行归属列会集体变空、parse_rules 也不再匹配。
+        """
+        ds = {"domain": "example.com", "extra_domains": ["api.example.com"],
+              "unrestricted_domains": True}
+        assert site_authorized_domains(ds) == ["example.com", "api.example.com"]
+
+    def test_scope_allows_empty_is_unrestricted(self):
+        # 空 scope 的唯一读法：不限（host_in_allowed 的空=全拒 不参与此判断）
+        assert scope_allows("evil.example.net", []) is True
+        assert scope_allows(None, []) is True
+
+
+class TestUnrestrictedDomainsEffectiveSource:
+    """运行期：开关翻转必须**即时**改变已归属源的实际放行范围（核心陷阱所在）。"""
+
+    def test_clears_stale_restrictive_snapshot(self):
+        """开关之前就已审批的源，存储快照是收紧的 [主域名] —— 开开关必须显式清空它。
+
+        旧实现 `if scope:` 在空值时跳过覆盖，等于继续拿旧快照当权威：开关只对新源生效、
+        对存量源无声失效（本测试就是钉住这一点）。
+        """
+        ds = _new_ds()                                   # example.com
+        src = _cs(data_source_id=ds["id"])
+        get_crawl_source_store().update(STORE, src["id"], {"allowed_domains": ["example.com"]})
+        stored = get_crawl_source_store().get(STORE, src["id"])
+        assert stored["allowed_domains"] == ["example.com"]   # 存量收紧快照确在
+        assert effective_source(stored, STORE)["allowed_domains"] == ["example.com"]  # 关着 → 生效
+        # 打开开关 → 运行源立刻变空（= 引擎全放行），存储快照仍不被烘焙
+        get_data_source_store().update(STORE, ds["id"], {"unrestricted_domains": True})
+        eff = effective_source(get_crawl_source_store().get(STORE, src["id"]), STORE)
+        assert eff["allowed_domains"] == []
+        assert get_crawl_source_store().get(STORE, src["id"])["allowed_domains"] == ["example.com"]
+        # 关掉 → 立刻收回（对称）
+        get_data_source_store().update(STORE, ds["id"], {"unrestricted_domains": False})
+        assert effective_source(get_crawl_source_store().get(STORE, src["id"]), STORE)["allowed_domains"] == ["example.com"]
+
+    def test_ledger_rules_still_bake_when_unrestricted(self):
+        """**反向护栏**：不限制域名不影响「按种子域名烘解析规则」—— 归属与抓取正交。"""
+        ds = _new_ds(parse_default={"content_selector": ".site"}, unrestricted_domains=True)
+        src = _cs(parse_from_ledger=True, parse={"content_selector": ".src"})
+        assert effective_source(src, STORE)["parse_rules"] == [
+            {"domains": ["example.com"], "parse": {"content_selector": ".site"}}]
+
+
+class TestAutoAttachmentEffectiveSource:
+    """站点级「自动识别附件」（v0.64）：开关必须**显式拷进**运行源。
+
+    `effective_source` 是站点台账 → 运行源的唯一合并关口，只放行白名单字段
+    （`_TRANSPORT_KEYS` / `parse` / `parse_rules` / `user_agent` / `allowed_domains` / `anti_crawl`）。
+    新顶层字段漏拷 = 开关存了、UI 显示了、引擎读到的永远是 None（头号静默半失效）。
+    """
+
+    def test_flag_copied_into_runtime_source(self):
+        ds = _new_ds()
+        src = _cs(data_source_id=ds["id"])
+        assert effective_source(src, STORE).get("auto_attachment") is None   # 默认关：键都不出现
+        get_data_source_store().update(STORE, ds["id"], {"auto_attachment": True})
+        eff = effective_source(get_crawl_source_store().get(STORE, src["id"]), STORE)
+        assert eff["auto_attachment"] is True
+        # 关掉 → 立刻收回（对称）；存储快照本身不被烘焙
+        get_data_source_store().update(STORE, ds["id"], {"auto_attachment": False})
+        assert effective_source(get_crawl_source_store().get(STORE, src["id"]), STORE) \
+            .get("auto_attachment") is None
+
+    def test_flag_is_not_a_parse_key(self):
+        """**反向护栏**：它是站点级行为开关，不是解析键。混进 `parse` 会多出一个能与台账
+        打架的真相源，并随 `parse_rules` 跨站烘焙给别的源。"""
+        ds = _new_ds(auto_attachment=True)
+        src = _cs(data_source_id=ds["id"])
+        eff = effective_source(src, STORE)
+        assert eff["auto_attachment"] is True
+        assert "auto_attachment" not in (eff.get("parse") or {})
+        assert all("auto_attachment" not in (r.get("parse") or {}) for r in (eff.get("parse_rules") or []))
+
+
+class TestUnrestrictedDomainsRoutes:
+    def _mk(self, **over):
+        payload = {"name": "不限制站", "domain": "example.com", "category": "科技"}
+        payload.update(over)
+        r = _client("ac_admin").post(URLS, json=payload)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def test_seed_outside_scope_ok_then_restricted_again(self, _users):
+        ds = self._mk(unrestricted_domains=True)
+        c = _client("ac_admin")
+        body = {"name": "越界源", "type": "list_page", "seeds": ["https://other.example.net/a"],
+                "data_source_id": ds["id"]}
+        r = c.post(SRCS, json=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["allowed_domains"] == []          # 站点范围强置为空 = 不限
+        # 关掉开关 → 同一形态的提交恢复 400（对称，且证明确实是开关在起作用）
+        c.put(f"{URLS}/{ds['id']}", json={"unrestricted_domains": False})
+        r2 = c.post(SRCS, json={**body, "name": "越界源2"})
+        assert r2.status_code == 400
+        assert "不在归属数据源授权域名内" in r2.json()["detail"]
+
+    def test_csv_style_string_false_not_truthy(self, _users):
+        """字符串 `"false"` 必须落库为假 —— 裸 bool("false") 恒真（as_bool 的唯一理由）。"""
+        ds = self._mk()
+        r = _client("ac_admin").put(f"{URLS}/{ds['id']}", json={"unrestricted_domains": "false"})
+        assert r.status_code == 200, r.text
+        assert r.json()["unrestricted_domains"] is False
+        assert _client("ac_viewer").get(f"{URLS}/{ds['id']}").json()["unrestricted_domains"] is False
+
+    def test_default_off_for_new_and_legacy(self, _users):
+        assert self._mk()["unrestricted_domains"] is False
+
+    def test_list_detail_show_empty_scope(self, _users):
+        """展示口径：开开关后回显 `[]`（= 不限），**不得**回落到开关之前的收紧快照。
+
+        原实现 `ds_scope.get(dsi) or redacted["allowed_domains"]` 把 [] 当假值 → 回落 →
+        详情页显示「只授权 example.com」而实际全放行（展示与实际当场打架）。
+        """
+        ds = self._mk(unrestricted_domains=True)
+        src = _cs(data_source_id=ds["id"])
+        get_crawl_source_store().update(STORE, src["id"], {"allowed_domains": ["example.com"]})
+        item = next(x for x in _client("ac_viewer").get(SRCS).json() if x["id"] == src["id"])
+        assert item["allowed_domains"] == []
+        detail = _client("ac_viewer").get(f"{SRCS}/{src['id']}").json()
+        assert detail["allowed_domains"] == []
+
+    def test_ssrf_and_blacklist_still_enforced(self, _users, monkeypatch):
+        """**反向护栏**：开关只放开「域名范围」，不是万能放行 —— 内网/黑名单照拦。"""
+        monkeypatch.setattr(settings, "crawl_allow_internal_targets", False)
+        ds = self._mk(unrestricted_domains=True)
+        r = _client("ac_admin").post(SRCS, json={
+            "name": "内网源", "type": "list_page", "seeds": ["http://10.0.0.5/x"],
+            "data_source_id": ds["id"]})
+        assert r.status_code == 400
+        assert "内网" in r.json()["detail"]
 
 
 # ───────────────────────── runner 双轨暂停：已归属 → 封站；无归属 → 封源 ─────────────────────────

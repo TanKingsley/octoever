@@ -4,15 +4,26 @@ import asyncio
 import json
 import time
 import urllib.parse
+from datetime import datetime
+from pathlib import Path
 
 import pytest
 
 from octoever.crawl.engine import (
+    _expand_page_url,
+    _has_page_placeholder,
     _is_paramjson_pagination,
     _paramjson_page_url,
+    _render_body_page,
+    _render_page,
     _resolve_parse_for,
     _rules_of,
+    resolve_post_request,
+    attachment_candidates,
+    attachment_ext_effective,
+    attachment_merge_text,
     cleanup_expired_raw,
+    parse_attachment_text,
     resolve_list_pages,
     run_crawl,
 )
@@ -49,6 +60,42 @@ class StubFetcher:
         if url in self.fail:
             raise ConnectionError("conn refused")
         return self.mapping.get(url, (404, ""))
+
+
+class PostListFetcher(StubFetcher):
+    """POST 直连列表接口的桩：**同一 URL 靠请求体区分页**（与实站一致，不能按 URL 建映射）。
+
+    额外记录请求三元组 `(url, method, body)` —— 「请求体有没有随页号变化」正是本功能的核心
+    断言，旧的单参 `fetch(url)` 桩量不到。详情页照常按 URL 走 mapping。
+    """
+
+    def __init__(self, pages=None, details=None, fail=None):
+        super().__init__(details, fail)
+        self.pages = pages or {}   # pageNo(int) → 该页条目 URL 列表
+        self.reqs = []
+
+    async def fetch(self, url, **kw):
+        method = kw.get("method", "GET")
+        body = kw.get("body")
+        self.calls.append(url)
+        self.reqs.append((url, method, body))
+        if url in self.fail:
+            raise ConnectionError("conn refused")
+        if method == "POST":
+            n = json.loads(body)["pageNo"]
+            rows = [{"doc_pub_url": u} for u in self.pages.get(n, [])]
+            return 200, json.dumps({"code": 200, "data": {"list": rows}}, ensure_ascii=False)
+        return self.mapping.get(url, (404, ""))
+
+    def post_reqs(self):
+        return [r for r in self.reqs if r[1] == "POST"]
+
+
+_POST_PARSE = {
+    "selector": "", "content_selector": ".detail", "pagination": "",
+    "data_path": "data.list", "url_field": "doc_pub_url",
+    "request_method": "POST", "request_body": '{"pageNo":{n},"pageSize":20}',
+}
 
 
 class OverlapFetcher(StubFetcher):
@@ -336,6 +383,102 @@ class TestEngine:
         assert "https://example.com/api/unit?webId=1&pageNo=3" in f.calls
         assert not any("pageNo=4" in c for c in f.calls)
 
+    # ── POST 直连列表接口（v0.67）：种子即接口，页码在**请求体**里 ──
+
+    def test_post_list_api_extracts_details(self, tmp_path):
+        """列表只由 POST 接口给（页面上零 <a href>，任何选择器都无用）→ 请求体带页码、静态取回条目。"""
+        api = "https://example.com/irs/front/list"
+        f = PostListFetcher(
+            pages={1: ["https://example.com/art/a.html", "https://example.com/art/b.html"], 2: []},
+            details={"https://example.com/robots.txt": (404, ""),
+                     "https://example.com/art/a.html": (200, DETAIL_HTML),
+                     "https://example.com/art/b.html": (200, '<html><body><div class="detail">乙正文</div></body></html>')})
+        src = _approved_source(type="list_page", seeds=[api], parse=dict(_POST_PARSE))
+        logs: list[tuple[str, str]] = []
+        # preview=True 才产出「每页一次请求结果」那条过程日志（正是本断言的对象）
+        items = self._run(src, f, tmp_path, preview=True,
+                          emit_log=lambda l, m: logs.append((l, m)))
+        assert {i["ref"] for i in items} == {"crawl:https://example.com/art/a.html",
+                                             "crawl:https://example.com/art/b.html"}
+        # 首页请求就是 POST，且请求体里的页码被渲染成 1（不是模板原样发出去）
+        assert f.post_reqs()[0] == (api, "POST", '{"pageNo":1,"pageSize":20}')
+        # 过程日志必须报**实际用的方法**：写死 "GET" 时用户照日志去浏览器手敲 GET，
+        # 只会拿到「Request method 'GET' not supported」——排错时最有误导性的一类信号。
+        # 先证日志确实产出了，否则下面那条否定断言是空转（emit_log 一次没被调也会「通过」）。
+        assert [m for _, m in logs if m.startswith(f"POST {api}")], f"应有一条 POST 过程日志，实得 {logs}"
+        assert not [m for _, m in logs if m.startswith(f"GET {api}")], "POST 种子的日志不能写成 GET"
+
+    def test_post_list_api_paginates_by_body_until_empty(self, tmp_path):
+        """请求体翻页：同 URL 不同 body 逐页自增，末页条数 0 → 断链不空打。"""
+        api = "https://example.com/irs/front/list"
+        f = PostListFetcher(
+            pages={1: ["https://example.com/art/a.html"], 2: ["https://example.com/art/b.html"], 3: []},
+            details={"https://example.com/robots.txt": (404, ""),
+                     "https://example.com/art/a.html": (200, DETAIL_HTML),
+                     "https://example.com/art/b.html": (200, '<html><body><div class="detail">乙正文</div></body></html>')})
+        src = _approved_source(type="list_page", seeds=[api], parse=dict(_POST_PARSE, max_pages=10))
+        items = self._run(src, f, tmp_path)
+        assert len(items) == 2
+        pages = [json.loads(b)["pageNo"] for _, _, b in f.post_reqs()]
+        assert pages == [1, 2, 3], "页码必须逐页自增，且第 3 页（空）也要抓过才断链"
+        # 页码只由 body 承载 → 同一个 URL 反复请求，这是本形态的正常现象（不是死循环）
+        assert {u for u, _, _ in f.post_reqs()} == {api}
+
+    def test_post_list_api_zero_based_body_keeps_first_page(self, tmp_path):
+        """`{n-1}` 的 0 基页码：第 1 页必须渲染成 `0` 而不是被判空。
+
+        `_render_page`（URL 模板用）的守卫是「值 < 1 → 返回空串」—— 对 URL 正确（第 0 页不存在），
+        对请求体却会把第 1 页整页作废（静默 0 产出）。本档必须走 `_render_body_page`。
+        """
+        api = "https://example.com/irs/front/list"
+        f = PostListFetcher(
+            pages={0: ["https://example.com/art/a.html"], 1: []},
+            details={"https://example.com/robots.txt": (404, ""),
+                     "https://example.com/art/a.html": (200, DETAIL_HTML)})
+        src = _approved_source(type="list_page", seeds=[api],
+                               parse=dict(_POST_PARSE, request_body='{"pageNo":{n-1},"pageSize":20}'))
+        items = self._run(src, f, tmp_path)
+        assert len(items) == 1
+        assert f.post_reqs()[0][2] == '{"pageNo":0,"pageSize":20}'
+
+    def test_post_half_declaration_is_not_posted(self, tmp_path):
+        """半声明 = 不声明：只填方法不填体 / 只填体不填方法，都不能擅自改请求形态。"""
+        assert resolve_post_request({}) is None
+        assert resolve_post_request({"request_method": "POST"}) is None
+        assert resolve_post_request({"request_body": '{"a":1}'}) is None
+        assert resolve_post_request({"request_method": "post", "request_body": '{"a":1}'}) == ("POST", '{"a":1}')
+        # 声明了 POST 却没声明体 → 走原样的 GET 单参调用（桩签名 `fetch(url)` 不会被打挂）
+        f = PostListFetcher(pages={1: []},
+                            details={"https://example.com/robots.txt": (404, ""),
+                                     "https://example.com/api": (200, LIST_HTML),
+                                     "https://example.com/a": (200, DETAIL_HTML),
+                                     "https://example.com/b": (200, DETAIL_HTML)})
+        src = _approved_source(type="list_page", seeds=["https://example.com/api"],
+                               parse={"selector": "li.item a", "content_selector": ".detail",
+                                      "pagination": "", "request_method": "POST"})
+        assert self._run(src, f, tmp_path)
+        assert f.post_reqs() == [], "半声明绝不能发出 POST"
+
+    def test_post_on_render_source_forces_static(self, tmp_path):
+        """声明 POST 的种子 + 站点开着渲染 → 强制静态（renderer 只会 GET，带渲染必然抓回空壳）。
+
+        站点的 `render` 是浏览器渲染开关，POST 种子与它天然互斥；这里**不报错**（否则广西那种整站
+        开着渲染的站点永远配不出这一列），而是静默让位 + 一条 WARN。
+        """
+        api = "https://example.com/irs/front/list"
+        f = PostListFetcher(
+            pages={1: ["https://example.com/art/a.html"], 2: []},
+            details={"https://example.com/robots.txt": (404, ""),
+                     "https://example.com/art/a.html": (200, DETAIL_HTML)})
+        f._render = "playwright"      # 桩上挂实例级 render 标志（CrawlFetcher 用同名属性）
+        src = _approved_source(type="list_page", seeds=[api], parse=dict(_POST_PARSE))
+        stats, logs = {}, []
+        items = self._run(src, f, tmp_path, stats=stats, emit_log=lambda l, m: logs.append((l, m)))
+        assert len(items) == 1
+        _, method, _ = f.post_reqs()[0]
+        assert method == "POST"
+        assert any("渲染对其无效" in str(x) for x in logs)
+
     # ── Jpage 政务模板：内嵌 XML 列表（静态模式下派生虚拟列表文档再交给条目选择器）──
 
     def test_jpage_static_list_from_embedded_xml(self, tmp_path):
@@ -457,6 +600,72 @@ class TestEngine:
         assert _paramjson_page_url(seed, "page/{n}", 2) is None
         assert _paramjson_page_url(seed, '{"pageNo":notjson', 2) is None
         assert _paramjson_page_url(seed, '"paramJson":["a"]', 2) is None  # 补丁非 dict
+
+    def test_expand_page_url_shapes_and_offset(self):
+        """分页模板展开单一实现：`{n-K}` 偏移 + 相对模板**替换种子文件名**（河南「第 N 页 = index_{N-1}.html」）。"""
+        seed = "https://hnga.example/zfxxgk/zc/index.html"
+        # ① 判据：`{n-1}` 必须被认成编号翻页 —— 老写法 `"{n}" in pag` 为假 → 会掉进 CSS 选择器分支静默 0 命中
+        assert _has_page_placeholder("index_{n-1}.html")
+        assert _has_page_placeholder("page/{n}")
+        assert not _has_page_placeholder("a.next") and not _has_page_placeholder("#next")
+        assert _render_page("index_{n-1}.html", 2) == "index_1.html"
+        assert _render_page("index_{n-1}.html", 40) == "index_39.html"
+        assert _render_page("page/{n}.html", 3) == "page/3.html"
+        assert _render_page("index_{n+1}.html", 2) == "index_3.html"
+        # 求值 <=0 → 空串（该页不存在），调用方跳过
+        assert _render_page("index_{n-5}.html", 2) == ""
+        assert _render_page("index_{n-5}.html", 8) == "index_3.html"
+        # ② 相对模板替换种子文件名（**不是追加** —— 追加会得到 index.html_1）
+        assert _expand_page_url(seed, "index_{n-1}.html", 2) == "https://hnga.example/zfxxgk/zc/index_1.html"
+        assert _expand_page_url(seed, "index_{n-1}.html", 3) == "https://hnga.example/zfxxgk/zc/index_2.html"
+        # ③ 回归护栏：`&page={n}` 必须仍是**追加**（本次刻意不用 urljoin，正是为保住存量 query 片段形态）
+        assert _expand_page_url("https://a.example/l?num=20", "&page={n}", 2) == "https://a.example/l?num=20&page=2"
+        # 目录种子 → 仍是追加；绝对模板 → 整条替换；`/` 开头 → 根相对
+        assert _expand_page_url("https://a.example/col/", "page/{n}.html", 3) == "https://a.example/col/page/3.html"
+        assert _expand_page_url(seed, "https://b.example/p/{n}.html", 2) == "https://b.example/p/2.html"
+        assert _expand_page_url(seed, "/list/p{n}.html", 2) == "https://hnga.example/list/p2.html"
+        # 裸域名种子（path 空）不炸，按追加处理
+        u_bare = _expand_page_url("https://a.example", "p{n}.html", 2)
+        assert u_bare and u_bare.endswith("p2.html")
+        # 替换路径时丢弃种子的 query / fragment（模板即完整新路径）
+        assert _expand_page_url("https://a.example/a/index.html?x=1#f", "index_{n}.html", 2) \
+            == "https://a.example/a/index_2.html"
+        # paramJson 形态（含偏移）：仍是原位改写种子 query 的 paramJson 值
+        pj = urllib.parse.quote('{"pageNo":1,"pageSize":15}')
+        u_pj = _expand_page_url(f"https://a.example/u?paramJson={pj}", '{"pageNo":{n-1},"pageSize":15}', 3)
+        q_pj = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(u_pj).query))
+        assert json.loads(urllib.parse.unquote(q_pj["paramJson"])) == {"pageNo": 2, "pageSize": 15}
+        # 不含页码占位 → 不是 URL 模板（`#next` / `a.next` 这类选择器绝不能被吞）
+        assert _expand_page_url(seed, "#next", 2) is None
+        assert _expand_page_url(seed, "a.next", 2) is None
+
+    def test_render_body_page_keeps_zero(self):
+        """请求体模板求值 **0 合法**（0 基页码的第一页），只有负数才是「这页不存在」。
+
+        与 `_render_page` 的差别只在这一处守卫：URL 里第 0 页不存在（故 `< 1`），而请求体里
+        `pageNo:0` 是合法的第一页 —— 混用会让第一页整页作废且**不报错**（静默 0 产出）。
+        """
+        assert _render_page('{"pageNo":{n-1},"pageSize":20}', 1) == ""          # URL 语义下就是空
+        assert _render_body_page('{"pageNo":{n-1},"pageSize":20}', 1) == '{"pageNo":0,"pageSize":20}'
+        assert _render_body_page('{"pageNo":{n},"pageSize":20}', 3) == '{"pageNo":3,"pageSize":20}'
+        assert _render_body_page('{"pageNo":{n-2},"pageSize":20}', 1) == ""    # 负数 → 该页不存在
+        assert _render_body_page('{"pageNo":{n-2},"pageSize":20}', 5) == '{"pageNo":3,"pageSize":20}'
+
+    def test_bare_placeholder_is_silently_dead(self):
+        """**钉住现状**：模板只有一个页码占位（无落点）→ 静默不翻页、零报错。
+
+        `_is_paramjson_pagination` 判据是「以 `{` 开头」，`{n}` / `{n-1}` 因此被当成 JSON 片段，
+        `_paramjson_page_url` 解析失败返回 None。运行时**行为不变**（用户已定：只在配置期预览里给诊断）；
+        本用例是那次决定的守卫 —— 谁要改分派，先看懂 `pagination_lint` 的留档：
+        光收紧分类器会让 `{n}` 落进 branch 6 展开成 `…/a/2` 垃圾 URL 并**真的去抓**，必须同时加前置护栏。
+        """
+        seed = "https://hnga.example/zfxxgk/zc/index.html"
+        assert _is_paramjson_pagination("{n}") is True   # 分类器「认错」是现状根因
+        assert _is_paramjson_pagination("{n-1}") is True
+        assert _is_paramjson_pagination("{n-2}") is True
+        assert _expand_page_url(seed, "{n}", 2) is None
+        assert _expand_page_url(seed, "{n-1}", 2) is None
+        assert _expand_page_url(seed, "{n}", 40) is None
 
     def test_list_page_paramjson_pagination(self, tmp_path):
         """{n} 片段翻页到 Jpaas unit 接口：引擎把种子 query 的 paramJson.pageNo 逐页改写并续抓。"""
@@ -1678,4 +1887,762 @@ class TestEngineParseRules:
         assert "B正文三" in got["https://gov.example/art/art3"]
         # gov 站编号链自然到底：pn=3（空页）被抓断链，pn=4 绝不空打
         assert "https://gov.example/list?pn=3" in f.calls
+
+    def test_rule_relative_offset_pagination(self, tmp_path):
+        """河南形状（规则分支）：种子 …/index.html，第 N 页 = index_{N-1}.html —— 按偏移续链、空页断链。
+
+        回归点：`pagination = "index_{n-1}.html"` 不含字面 `{n}`，旧判据会把它当 CSS「下一页」选择器
+        → `extract_links` 静默 0 命中（「抓得到批不下来」形状的静默失败）。本用例锁死该行为。
+        """
+        seed = "https://hn.example/zc/xzgfxwj/index.html"
+
+        def _lst(*names):
+            lis = "".join('<li><a href="/art/%s">%s</a></li>' % (n, n) for n in names)
+            return '<html><body><ul class="lb">%s</ul></body></html>' % lis
+
+        mapping = {
+            "https://hn.example/robots.txt": (404, ""),
+            seed: (200, _lst("s")),                                                  # 第 1 页 = index.html
+            "https://hn.example/zc/xzgfxwj/index_1.html": (200, _lst("p2")),         # 第 2 页 = {n-1} → _1
+            "https://hn.example/zc/xzgfxwj/index_2.html": (200, _lst()),             # 第 3 页空 → 断链
+            "https://hn.example/art/s": (200, '<html><head><title>s</title></head>'
+                                              '<body><div class="detail">正文 s</div></body></html>'),
+            "https://hn.example/art/p2": (200, '<html><head><title>p2</title></head>'
+                                               '<body><div class="detail">正文 p2</div></body></html>'),
+        }
+        f = StubFetcher(mapping)
+        src = _approved_source(
+            type="list_page",
+            seeds=[seed],
+            allowed_domains=["hn.example"],
+            parse={"selector": "", "content_selector": ".detail", "pagination": "", "max_pages": 10},
+            parse_rules=[{"domains": ["hn.example"], "parse": {
+                "selector": "ul.lb li a", "content_selector": ".detail",
+                "pagination": "index_{n-1}.html", "max_pages": 10}}],
+        )
+        items = self._run(src, f, tmp_path)
+        assert {i["_url"] for i in items} == {"https://hn.example/art/s", "https://hn.example/art/p2"}
+        # 列表页序列：种子 → index_1 → index_2（空页，抓完断链）；index_3 绝不空打
+        assert "https://hn.example/zc/xzgfxwj/index_1.html" in f.calls
+        assert "https://hn.example/zc/xzgfxwj/index_2.html" in f.calls
+        assert "https://hn.example/zc/xzgfxwj/index_3.html" not in f.calls
         assert not any("pn=4" in c for c in f.calls)
+
+
+# ═════════════════════ 详情页正文是附件（v0.63）═════════════════════
+# 河南「规范性文件」栏的发布形态：详情页 `.content` 里只有一个 `<a href="…pdf">名称.pdf</a>`，
+# HTML 抽出来的「正文」就是文件名（几十字）。配了 `parse.attachment_selector` 后引擎下载附件、
+# 抽其文本并入正文。默认关（选择器空）→ 存量源零行为变化。
+
+ATTACH_PDF_URL = "https://oss.example.net/notice.pdf"
+ATTACH_PDF_TEXT = "Henan Regulation No.1 Attachment Body"
+ATTACH_DETAIL = (
+    '<html><head><title>甲通知</title></head><body>'
+    '<div class="content" id="content">'
+    f'<p><a href="{ATTACH_PDF_URL}">关于印发甲的通知.pdf</a></p>'
+    '<span class="operator">责任编辑：张三</span>'
+    '</div></body></html>'
+)
+# 正文够长的页（fallback 不该触发）：`.content` 里文本远超阈值 200 字
+ATTACH_LONG_DETAIL = (
+    '<html><head><title>乙通知</title></head><body><div class="content">'
+    + "真正文内容。" * 50 + f'<a href="{ATTACH_PDF_URL}">附件.pdf</a></div></body></html>'
+)
+
+
+def _pdf_bytes(text: str) -> bytes:
+    """真·PDF（PyMuPDF 写出）：附件用例走完整解析链，不打桩。
+
+    刻意只用 ASCII —— 避开 CJK 内嵌字体的可用性问题，断言点（标记串）与字体无关。
+    """
+    import pymupdf
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), text)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+class AttachmentFetcher(StubFetcher):
+    """带 `fetch_bytes`（附件通道）的抓取器桩。
+
+    刻意做成**子类**而非给 `StubFetcher` 加方法：本文件其余桩保持「无 fetch_bytes」形态，
+    正好当「抓取器不支持附件下载 → 降级关闭、不报错」的回归护栏（见 TestAttachmentDegrade）。
+    """
+
+    def __init__(self, mapping=None, fail=None, blobs=None):
+        super().__init__(mapping, fail)
+        self.blobs = blobs or {}
+        self.byte_calls: list[str] = []
+
+    async def fetch_bytes(self, url, *, max_bytes=None):
+        self.byte_calls.append(url)
+        if url in self.fail:
+            raise ConnectionError("conn refused")
+        return self.blobs.get(url, (404, b""))
+
+
+def _attach_src(**over):
+    """河南形态的源：详情页 `.content` 里只有一个 PDF 链接。
+
+    授权域**含** oss.example.net —— 跨域被拦是独立用例（见 TestAttachmentScope）。
+    """
+    kw = dict(
+        type="single_page",
+        seeds=["https://example.com/page"],
+        allowed_domains=["example.com", "oss.example.net"],
+        respect_robots=False,
+        parse={"selector": "", "content_selector": ".content", "pagination": "",
+               "attachment_selector": "div.content a"},
+    )
+    kw.update(over)
+    return _approved_source(**kw)
+
+
+class TestAttachmentContent:
+    """附件正文主链：下载 → 抽文本 → 按 mode 合成。"""
+
+    def _run(self, source, fetcher, raw_root, **kw):
+        # 附件原件也落进 tmp_path（否则默认根 = 仓库 data/ 下，用例会污染工作区）
+        kw.setdefault("attach_root", Path(raw_root) / "attach")
+        return asyncio.run(run_crawl(source, fetcher=fetcher, raw_root=raw_root,
+                                     tenant_id="default", **kw))
+
+    def _f(self, page_url="https://example.com/page", body=ATTACH_DETAIL, **blob_over):
+        blobs = {ATTACH_PDF_URL: (200, _pdf_bytes(ATTACH_PDF_TEXT))}
+        blobs.update(blob_over)
+        return AttachmentFetcher({page_url: (200, body)}, blobs=blobs)
+
+    def test_pdf_text_replaces_short_html_text(self, tmp_path):
+        f = self._f()
+        items = self._run(_attach_src(), f, tmp_path)
+        assert f.byte_calls == [ATTACH_PDF_URL]      # 真下载了附件
+        assert len(items) == 1
+        assert ATTACH_PDF_TEXT in items[0]["content"]
+        # fallback = **替换**：不再是「文件名 + 责任编辑」那点壳文本
+        assert "关于印发甲的通知.pdf" not in items[0]["content"]
+
+    def test_selector_empty_downloads_nothing(self, tmp_path):
+        """默认关：选择器留空 → 连候选都不算，存量源零影响。"""
+        f = self._f()
+        src = _attach_src(parse={"selector": "", "content_selector": ".content", "pagination": ""})
+        items = self._run(src, f, tmp_path)
+        assert f.byte_calls == []
+        assert items[0]["content"].strip()
+
+    def test_content_off_downloads_nothing_but_still_emits_row(self, tmp_path):
+        """契约（`_normalize_parse` docstring + 前端提示）：正文关 = 每页仍产出一行、正文留空
+        —— 此时**连附件都不下载**（否则等于用户明确关掉正文，却被塞进一份 20MB PDF 的文本）。"""
+        f = self._f()
+        src = _attach_src(parse={"selector": "", "content_selector": ".content", "pagination": "",
+                                 "attachment_selector": "div.content a", "include_content": False})
+        items = self._run(src, f, tmp_path)
+        assert f.byte_calls == []
+        assert len(items) == 1 and not items[0]["content"].strip()
+
+    def test_long_html_text_skips_attachment(self, tmp_path):
+        """fallback + 正文够长 → 不下载、不动用户真正文。"""
+        f = self._f(body=ATTACH_LONG_DETAIL)
+        items = self._run(_attach_src(), f, tmp_path)
+        assert f.byte_calls == []
+        assert ATTACH_PDF_TEXT not in items[0]["content"]
+
+    def test_min_chars_zero_always_uses_attachment(self, tmp_path):
+        """阈值 0 = 恒用附件。0 是**合法值**，不能被 `or 200` 吞掉（本仓 0 家族老坑）。"""
+        f = self._f(body=ATTACH_LONG_DETAIL)
+        src = _attach_src(parse={"selector": "", "content_selector": ".content", "pagination": "",
+                                 "attachment_selector": "div.content a", "attachment_min_chars": 0})
+        items = self._run(src, f, tmp_path)
+        assert f.byte_calls == [ATTACH_PDF_URL]
+        assert ATTACH_PDF_TEXT in items[0]["content"]
+
+    def test_append_mode_keeps_html_text(self, tmp_path):
+        """append = 正文后追加（正文为空时不留前导空行）。"""
+        f = self._f()
+        src = _attach_src(parse={"selector": "", "content_selector": ".content", "pagination": "",
+                                 "attachment_selector": "div.content a", "attachment_mode": "append"})
+        c = self._run(src, f, tmp_path)[0]["content"]
+        assert ATTACH_PDF_TEXT in c
+        assert c.index("关于印发甲的通知.pdf") < c.index(ATTACH_PDF_TEXT)
+
+    def test_attachment_404_falls_back_to_html_text(self, tmp_path):
+        """附件抓不到 → 正文回落 HTML 抽取结果（用户至少拿到文件名），失败进计数。"""
+        f = self._f(**{ATTACH_PDF_URL: (404, b"")})
+        stats: dict = {}
+        items = self._run(_attach_src(), f, tmp_path, stats=stats)
+        assert "关于印发甲的通知.pdf" in items[0]["content"]
+        # 4xx 不算「下到了」：`downloaded` 只计成功拿到响应体的，与 `failed` 两边不重不漏
+        assert stats["attachments"].get("downloaded", 0) == 0
+        assert stats["attachments"]["failed"] == 1
+
+    def test_html_link_candidate_is_not_parsed(self, tmp_path):
+        """选择器写宽抽到网页链接 → 跳过不解析（`doc_parser` 会把预览页解析成平台壳，
+        静默返回「看着像正文的垃圾」，比失败更坏）。"""
+        body = ('<html><body><div class="content">'
+                '<a href="https://example.com/preview.html">在线预览</a></div></body></html>')
+        f = AttachmentFetcher({"https://example.com/page": (200, body)}, blobs={})
+        logs: list = []
+        self._run(_attach_src(), f, tmp_path, emit_log=lambda l, m: logs.append((l, m)))
+        assert f.byte_calls == []                                    # HTML 候选从不发请求
+        assert any("未命中可解析的文档链接" in m for _, m in logs)
+
+    def test_doc_parser_runs_in_worker_thread(self, tmp_path, monkeypatch):
+        """`doc_parser` 是同步重活（PyMuPDF 翻页 / LibreOffice 子进程 / OCR）——必须在工作线程里跑，
+        否则整个事件循环停摆（在飞请求、限速器、取消检查一起卡住）。"""
+        import threading
+        import octoever.crawl.engine as _eng
+        seen: list[str] = []
+
+        def _probe(name, raw, *, ocr=False):
+            seen.append(threading.current_thread().name)
+            return ATTACH_PDF_TEXT
+
+        monkeypatch.setattr(_eng, "parse_attachment_text", _probe)
+        items = self._run(_attach_src(), self._f(), tmp_path)
+        assert seen and seen[0] != "MainThread"
+        assert ATTACH_PDF_TEXT in items[0]["content"]
+
+
+class TestAttachmentFileOnly:
+    """第三档 `file_only`（v0.66 只下载原件，不并入正文）：原件照落盘，正文保持网页抽取结果。
+
+    与另两档的本质差别：**连解析都不做**（不要文本就不抽，OCR 那几十秒不该花），
+    以及因此暴露的 `_emit` 去重塌陷（正文原样保留 → 不能只按正文哈希去重）。
+    """
+
+    FILE_ONLY = {"selector": "", "content_selector": ".content", "pagination": "",
+                 "attachment_selector": "div.content a", "attachment_mode": "file_only"}
+
+    def _run(self, source, fetcher, raw_root, **kw):
+        kw.setdefault("attach_root", Path(raw_root) / "attach")
+        return asyncio.run(run_crawl(source, fetcher=fetcher, raw_root=raw_root,
+                                     tenant_id="default", **kw))
+
+    def test_original_persists_and_text_is_not_merged(self, tmp_path):
+        """核心口径：原件落盘 + 正文**不含**附件文本（且仍是网页原文）。"""
+        pdf = _pdf_bytes(ATTACH_PDF_TEXT)
+        f = AttachmentFetcher({"https://example.com/page": (200, ATTACH_DETAIL)},
+                              blobs={ATTACH_PDF_URL: (200, pdf)})
+        items = self._run(_attach_src(parse=self.FILE_ONLY), f, tmp_path)
+        assert f.byte_calls == [ATTACH_PDF_URL]              # 原件照下
+        assert len(items) == 1
+        ref = items[0]["_attach"][0]
+        assert ((tmp_path / "attach") / ref["path"]).read_bytes() == pdf   # 且真落了盘
+        c = items[0]["content"]
+        assert ATTACH_PDF_TEXT not in c                      # **没并入正文**
+        assert "关于印发甲的通知.pdf" in c                     # 正文 = HTML 抽取结果原样
+
+    def test_skips_parsing_entirely(self, tmp_path, monkeypatch):
+        """不解析：`parse_attachment_text` 一次都不调 —— 这一档用户明确不要文本，解析是纯开销
+        （开 OCR 的站点单份可到 45 秒）。若退化成「解析完再丢掉」，本条立刻红。"""
+        import octoever.crawl.engine as _eng
+        calls: list[str] = []
+        monkeypatch.setattr(_eng, "parse_attachment_text",
+                            lambda name, raw, *, ocr=False: (calls.append(name), "")[1])
+        f = AttachmentFetcher({"https://example.com/page": (200, ATTACH_DETAIL)},
+                              blobs={ATTACH_PDF_URL: (200, _pdf_bytes(ATTACH_PDF_TEXT))})
+        items = self._run(_attach_src(parse=self.FILE_ONLY), f, tmp_path)
+        assert calls == []                                   # 连一次都没调
+        assert items[0]["_attach"][0]["path"]                # 原件照样在
+
+    def test_long_html_text_still_downloads(self, tmp_path):
+        """正文够长也照下（与 `test_long_html_text_skips_attachment` **正好相反**）——
+        本档不是「正文过短的兜底」，而是「正文我不动，附件原件我要」。"""
+        f = AttachmentFetcher({"https://example.com/page": (200, ATTACH_LONG_DETAIL)},
+                              blobs={ATTACH_PDF_URL: (200, _pdf_bytes(ATTACH_PDF_TEXT))})
+        items = self._run(_attach_src(parse=self.FILE_ONLY), f, tmp_path)
+        assert f.byte_calls == [ATTACH_PDF_URL]              # fallback 在这里是 [] —— 差别即本档
+        assert ATTACH_PDF_TEXT not in items[0]["content"]
+        assert items[0]["_attach"][0]["path"]
+
+    def test_empty_html_text_still_emits_row_with_attachment(self, tmp_path):
+        """正文抽不出文本时**行仍在**（`_emit` 旧口径 `if not text: return` 会把行连同原件一起丢掉，
+        导出里干脆没有「附件文件」列 —— 用户要的文件白下载）。"""
+        body = ('<html><head><title>丙通知</title></head><body>'
+                f'<div class="content"><a href="{ATTACH_PDF_URL}">附件.pdf</a></div></body></html>')
+        f = AttachmentFetcher({"https://example.com/page": (200, body)},
+                              blobs={ATTACH_PDF_URL: (200, _pdf_bytes(ATTACH_PDF_TEXT))})
+        # 选择器指向一个正文里不存在的容器 → 正文抽不出来
+        src = _attach_src(parse={**self.FILE_ONLY, "content_selector": ".nope"})
+        items = self._run(src, f, tmp_path)
+        assert len(items) == 1                               # 行没被丢掉
+        assert not items[0]["content"].strip()
+        assert items[0]["_attach"][0]["path"]                # 原件仍随行交付
+
+    def test_two_pages_same_text_keep_both_attachments(self, tmp_path):
+        """两页正文**完全相同**时不能按正文去重：否则第二页连同它的原件一起消失。
+        政务站 `.content` 常只挂一个文件名占位符 —— 这在 file_only 档是常态，不是边角。"""
+        seeds = ["https://example.com/a", "https://example.com/b"]
+        pdf_a, pdf_b = _pdf_bytes("First Attachment"), _pdf_bytes("Second Attachment")
+        urls = ["https://oss.example.net/a.pdf", "https://oss.example.net/b.pdf"]
+        body = ('<html><head><title>同标题</title></head><body><div class="content">'
+                '<span>占位</span></div></body></html>')
+        pages = {}
+        for i, u in enumerate(seeds):
+            pages[u] = (200, body.replace("</div></body>",
+                                          f'<a href="{urls[i]}">附件.pdf</a></div></body>'))
+        f = AttachmentFetcher(pages, blobs={urls[0]: (200, pdf_a), urls[1]: (200, pdf_b)})
+        src = _attach_src(seeds=seeds, parse={**self.FILE_ONLY, "content_selector": "div.content"})
+        items = self._run(src, f, tmp_path)
+        assert len(items) == 2                               # 两行都在
+        paths = {it["_attach"][0]["path"] for it in items}
+        assert len(paths) == 2                               # 且各自指向自己的原件
+
+    def test_preview_returns_html_text_without_writing(self, tmp_path):
+        """预览不落盘（`saved_ref` 恒 None）：本档在预览里表现为「正文没被替换」。"""
+        f = AttachmentFetcher({"https://example.com/page": (200, ATTACH_DETAIL)},
+                              blobs={ATTACH_PDF_URL: (200, _pdf_bytes(ATTACH_PDF_TEXT))})
+        items = self._run(_attach_src(parse=self.FILE_ONLY), f, tmp_path, preview=True)
+        assert ATTACH_PDF_TEXT not in items[0]["content"]
+        assert "_attach" not in items[0]
+        assert not (tmp_path / "attach").exists()
+
+
+class TestAttachmentScope:
+    """附件常挂在**另一个域**（CDN / 对象存储）：授权域规则照常生效 + 专用日志 + 计数。"""
+
+    def _run(self, source, fetcher, raw_root, **kw):
+        # 附件原件也落进 tmp_path（否则默认根 = 仓库 data/ 下，用例会污染工作区）
+        kw.setdefault("attach_root", Path(raw_root) / "attach")
+        return asyncio.run(run_crawl(source, fetcher=fetcher, raw_root=raw_root,
+                                     tenant_id="default", **kw))
+
+    def test_cross_domain_skipped_with_dedicated_hint(self, tmp_path):
+        logs, stats = [], {}
+        f = AttachmentFetcher({"https://example.com/page": (200, ATTACH_DETAIL)},
+                              blobs={ATTACH_PDF_URL: (200, _pdf_bytes(ATTACH_PDF_TEXT))})
+        src = _attach_src(allowed_domains=["example.com"])   # 不含 oss.example.net
+        items = self._run(src, f, tmp_path, stats=stats, emit_log=lambda l, m: logs.append((l, m)))
+        assert f.byte_calls == []                            # 授权域闸在请求之前
+        assert stats["attachments"]["skipped_scope"] == 1
+        # 专用文案：泛泛的「不在授权域名内」在详情页刷屏时看不出是附件的问题
+        assert any("附加授权域" in m for _, m in logs)
+        assert "关于印发甲的通知.pdf" in items[0]["content"]   # 正文回落，整轮不受影响
+
+
+class TestAttachmentAccounting:
+    """附件请求吃限速/预算，但**不算「页」**（试抓面板与进度 UI 吃 `fetched`）。"""
+
+    def _run(self, source, fetcher, raw_root, **kw):
+        # 附件原件也落进 tmp_path（否则默认根 = 仓库 data/ 下，用例会污染工作区）
+        kw.setdefault("attach_root", Path(raw_root) / "attach")
+        return asyncio.run(run_crawl(source, fetcher=fetcher, raw_root=raw_root,
+                                     tenant_id="default", **kw))
+
+    def test_attachment_not_counted_as_fetched_page(self, tmp_path):
+        stats: dict = {}
+        f = AttachmentFetcher({"https://example.com/page": (200, ATTACH_DETAIL)},
+                              blobs={ATTACH_PDF_URL: (200, _pdf_bytes(ATTACH_PDF_TEXT))})
+        items = self._run(_attach_src(), f, tmp_path, stats=stats)
+        assert len(items) == 1
+        assert stats["fetched"] == 1                          # 只有详情页这 1 页
+        assert stats["attachments"]["downloaded"] == 1
+        assert stats["attachments"]["parsed"] == 1
+
+
+class TestAttachmentAntiCrawlExemption:
+    """附件 403 不累加 `consecutive_blocks`：附件常在**另一个域**的 CDN 上，
+    CDN 的 403 不代表主站在拦我们 —— 照加会让「配了附件后任务天天中断」而主站其实完全正常。"""
+
+    def _run(self, source, fetcher, raw_root, **kw):
+        # 附件原件也落进 tmp_path（否则默认根 = 仓库 data/ 下，用例会污染工作区）
+        kw.setdefault("attach_root", Path(raw_root) / "attach")
+        return asyncio.run(run_crawl(source, fetcher=fetcher, raw_root=raw_root,
+                                     tenant_id="default", **kw))
+
+    @staticmethod
+    def _arm(monkeypatch, threshold=2):
+        from octoever.config import settings as _cfg
+        monkeypatch.setattr(_cfg, "crawl_anticrawl_enabled", True)
+        monkeypatch.setattr(_cfg, "crawl_anticrawl_pause_threshold", threshold)
+        monkeypatch.setattr(_cfg, "crawl_anticrawl_backoff_seconds", 0)   # 别让用例真睡
+
+    def test_attachment_403_does_not_trip_anticrawl(self, tmp_path, monkeypatch):
+        self._arm(monkeypatch)
+        seeds = [f"https://example.com/p{i}" for i in range(3)]
+        # 三页正文各异 —— `_emit` 按正文去重，同文案三页只会产出一行（不是本条要测的东西）
+        pages = {u: (200, ATTACH_DETAIL.replace("甲通知", f"甲通知{i}").replace("张三", f"张三{i}"))
+                 for i, u in enumerate(seeds)}
+        f = AttachmentFetcher(pages, blobs={ATTACH_PDF_URL: (403, b"")})
+        stats: dict = {}
+        items = self._run(_attach_src(seeds=seeds), f, tmp_path, stats=stats)   # 不抛 = 通过
+        assert len(items) == 3
+        assert stats["attachments"]["failed"] == 3
+        assert "anticrawl_blocks" not in stats
+
+    def test_main_page_403_still_trips_anticrawl(self, tmp_path, monkeypatch):
+        """反例：豁免**只**作用于 raw=True —— 主站连续 403 仍照常抛（否则这条护栏就被拆了）。"""
+        from octoever.crawl.anticrawl import AntiCrawlBlocked
+        self._arm(monkeypatch)
+        seeds = [f"https://example.com/p{i}" for i in range(3)]
+        f = StubFetcher({u: (403, "") for u in seeds})
+        with pytest.raises(AntiCrawlBlocked):
+            self._run(_attach_src(seeds=seeds), f, tmp_path)
+
+
+class TestAttachmentDegrade:
+    """抓取器不支持附件下载（桩无 `fetch_bytes` / 全局上限 0）→ 只 WARN 降级，不报错。"""
+
+    def _run(self, source, fetcher, raw_root, **kw):
+        # 附件原件也落进 tmp_path（否则默认根 = 仓库 data/ 下，用例会污染工作区）
+        kw.setdefault("attach_root", Path(raw_root) / "attach")
+        return asyncio.run(run_crawl(source, fetcher=fetcher, raw_root=raw_root,
+                                     tenant_id="default", **kw))
+
+    def test_stub_without_fetch_bytes_warns_and_degrades(self, tmp_path):
+        logs: list = []
+        f = StubFetcher({"https://example.com/page": (200, ATTACH_DETAIL)})
+        items = self._run(_attach_src(), f, tmp_path, emit_log=lambda l, m: logs.append((l, m)))
+        assert len(items) == 1
+        assert any("不支持附件下载" in m for _, m in logs)
+        assert "关于印发甲的通知.pdf" in items[0]["content"]   # 正文回落，整轮照跑
+
+    def test_max_mb_zero_disables_attachment_channel(self, tmp_path, monkeypatch):
+        """`crawl_attachment_max_mb = 0` 是合法值「不允许下载附件」（0 家族：不可 `or 20` 吞掉）。"""
+        from octoever.config import settings as _cfg
+        monkeypatch.setattr(_cfg, "crawl_attachment_max_mb", 0)
+        logs: list = []
+        f = AttachmentFetcher({"https://example.com/page": (200, ATTACH_DETAIL)},
+                              blobs={ATTACH_PDF_URL: (200, _pdf_bytes(ATTACH_PDF_TEXT))})
+        self._run(_attach_src(), f, tmp_path, emit_log=lambda l, m: logs.append((l, m)))
+        assert f.byte_calls == []
+        assert any("附件下载已禁用" in m for _, m in logs)
+
+
+class TestAttachmentHelpers:
+    """纯函数：候选筛选 / 格式判定 / 解析分派 / 文本合成。"""
+
+    def test_candidates_doc_first_then_unknown_skips_web(self):
+        body = ('<div class="content">'
+                '<a href="/preview.html">在线预览</a>'
+                '<a href="/download.php?id=7">下载</a>'
+                '<a href="/a.pdf">甲.pdf</a>'
+                '<a href="/s.zip">素材</a>'
+                '<a href="/list/">更多</a>'
+                '<a href="/c.doc">乙.doc</a></div>')
+        assert attachment_candidates(body, "div.content a", "https://example.com/x/") == [
+            "https://example.com/a.pdf", "https://example.com/c.doc",
+            "https://example.com/download.php?id=7",
+        ]
+
+    def test_candidates_no_selector_is_empty(self):
+        assert attachment_candidates(ATTACH_DETAIL, "", "https://example.com/") == []
+
+    def test_ext_effective_prefers_known_suffix_then_magic(self):
+        assert attachment_ext_effective("https://x/a.pdf", b"junk") == "pdf"   # 已知后缀直接采信
+        assert attachment_ext_effective("https://x/download?id=7", b"%PDF-1.7") == "pdf"
+        assert attachment_ext_effective("https://x/download?id=7", b"PK\x03\x04zz") == "zip"
+        assert attachment_ext_effective("https://x/download?id=7", b"\xd0\xcf\x11\xe0zz") == "ole"
+        # 既无文档后缀又无已知魔数 → 认不出（调用方按「不支持的附件类型」跳过，
+        # **不**去 `raw.decode("utf-8")` 解出乱码当正文）
+        assert attachment_ext_effective("https://x/download?id=7", b"plain text") == ""
+
+    def test_parse_pdf_text_layer_by_default_ocr_only_when_asked(self, monkeypatch):
+        from octoever.utils import doc_parser
+        seen: list[str] = []
+        monkeypatch.setattr(doc_parser, "_parse_pdf_text", lambda raw: seen.append("text") or "T")
+        monkeypatch.setattr(doc_parser, "_parse_pdf", lambda raw: seen.append("ocr") or "O")
+        assert parse_attachment_text("a.pdf", b"%PDF-x") == "T"
+        assert parse_attachment_text("a.pdf", b"%PDF-x", ocr=True) == "O"
+        assert seen == ["text", "ocr"]
+
+    def test_parse_real_pdf_extracts_text(self):
+        """不打桩：真 PDF 走**默认**（文本层）链路，顺带守住 pymupdf 确实抽得出文本。"""
+        assert "Attachment Body" in parse_attachment_text("a.pdf", _pdf_bytes(ATTACH_PDF_TEXT))
+
+    def test_parse_unsupported_type_returns_empty(self):
+        assert parse_attachment_text("a.png", b"\x89PNG\r\n") == ""
+        assert parse_attachment_text("https://x/download?id=7", b"not a document") == ""
+
+    def test_merge_text_modes(self):
+        assert attachment_merge_text("正文", "附件正文", "fallback") == "附件正文"
+        assert attachment_merge_text("正文", "附件正文", "append") == "正文\n\n附件正文"
+        assert attachment_merge_text("", "附件正文", "append") == "附件正文"   # 正文空 → 不留前导空行
+
+
+def test_normalize_parse_attachment_keys():
+    """源级 3 个附件键：选择器字符串、模式枚举、阈值**非负整数**（0 合法）。"""
+    p = _normalize_parse({})
+    assert p["attachment_selector"] == ""
+    assert p["attachment_mode"] == "fallback"
+    assert p["attachment_min_chars"] == 200
+
+    assert _normalize_parse({"attachment_selector": " div.content a "})["attachment_selector"] == "div.content a"
+    assert _normalize_parse({"attachment_mode": "append"})["attachment_mode"] == "append"
+    # 第三档（v0.66 只收原件）必须原样入库 —— 归一白名单漏了它就会被压回 fallback
+    assert _normalize_parse({"attachment_mode": "file_only"})["attachment_mode"] == "file_only"
+    for junk in ("", "junk", True, False, None, 1):
+        assert _normalize_parse({"attachment_mode": junk})["attachment_mode"] == "fallback", junk
+
+    # 0 = 恒用附件（合法）；负数/非法才回落 200 —— 不得写 `x or 200`
+    assert _normalize_parse({"attachment_min_chars": 0})["attachment_min_chars"] == 0
+    assert _normalize_parse({"attachment_min_chars": "0"})["attachment_min_chars"] == 0
+    assert _normalize_parse({"attachment_min_chars": 50})["attachment_min_chars"] == 50
+    for junk in (-1, "abc", "", None, True, False):
+        assert _normalize_parse({"attachment_min_chars": junk})["attachment_min_chars"] == 200, junk
+
+
+def test_normalize_site_parse_attachment_is_declarative():
+    """台账层：**只有显式值才算声明**（缺键/垃圾值不落键 —— 落键 = 无条件盖掉归属源）。"""
+    from octoever.crawl.source_store import _normalize_site_parse
+    assert _normalize_site_parse({"attachment_selector": "div.content a",
+                                  "attachment_mode": "append",
+                                  "attachment_min_chars": 0}) == {
+        "attachment_selector": "div.content a", "attachment_mode": "append",
+        "attachment_min_chars": 0,
+    }
+    # 第三档（file_only）同样算「本层声明」：漏在 elif 白名单外会掉进 str() 通吃分支存成字符串，
+    # 前端 ATTACHMENT_MODES.includes() 判它「未声明」→ 台账层配了等于白配。
+    assert _normalize_site_parse({"attachment_mode": "file_only"}) == {"attachment_mode": "file_only"}
+    for junk in ({}, {"attachment_mode": "junk"}, {"attachment_mode": ""},
+                 {"attachment_min_chars": "abc"}, {"attachment_min_chars": -1},
+                 {"attachment_min_chars": True}, {"attachment_min_chars": ""}):
+        assert _normalize_site_parse(junk) == {}, junk
+    # 阈值必须是 int 落库 —— 落进 str() 通吃分支会存成字符串 "200"，运行时才炸
+    assert _normalize_site_parse({"attachment_min_chars": "200"})["attachment_min_chars"] == 200
+
+
+def test_normalize_parse_post_request_keys():
+    """直连 POST 列表接口的两个键（v0.67）：方法枚举 + **请求体原样字符串**。
+
+    请求体刻意不做任何解析/美化 —— 它是用户从 DevTools 抄来的字面量，改一个字节就可能被服务端
+    拒（多余的引号/换行都算）。归一只能判「非空字符串」，**不能用 `str(v or "")`**：那会把 dict
+    变成 Python repr（单引号），发出去是非法 JSON。
+    """
+    p = _normalize_parse({})
+    assert p["request_method"] == "GET"
+    assert p["request_body"] == ""
+
+    # 只认规范写法的 POST（大小写不敏感）；其余一切（含 get / 垃圾）都落回 GET
+    body = '{"pageNo":{n},"pageSize":20}'
+    for raw in ("POST", "post", " Post "):
+        assert _normalize_parse({"request_method": raw, "request_body": body})["request_method"] == "POST", raw
+    for junk in ("GET", "get", "", "junk", None, True, 1, {}):
+        assert _normalize_parse({"request_method": junk, "request_body": body})["request_method"] == "GET", junk
+    # **半声明折叠成「没声明」**：没有请求体的 POST 打不出接口，落库必须是 GET ——
+    # 只落 method 会让引擎判「未声明」而静默发 GET，用户以为配了 POST 却看不出区别。
+    for no_body in (None, "", "   ", 0, False, {"pageNo": 1}, ["a"]):
+        assert _normalize_parse({"request_method": "POST", "request_body": no_body})["request_method"] == "GET", no_body
+    assert _normalize_parse({"request_method": "POST"})["request_method"] == "GET"   # 连键都没有
+
+    assert _normalize_parse({"request_body": body})["request_body"] == body
+    for junk in ("", "   ", None, 0, False, {"pageNo": 1}, ["a"]):
+        assert _normalize_parse({"request_body": junk})["request_body"] == "", junk
+    # 请求体原样落库（**不 trim 内部** —— 缩进/换行是用户的，改了字节就可能被接口拒）
+    pretty = '{\n  "pageNo": {n}\n}'
+    assert _normalize_parse({"request_body": pretty})["request_body"] == pretty
+
+
+def test_normalize_site_parse_post_is_declarative():
+    """台账层：只有**显式 POST** / **非空字符串体**才算本层声明，否则不落键（不盖归属源）。"""
+    from octoever.crawl.source_store import _normalize_site_parse
+    assert _normalize_site_parse({"request_method": "post",
+                                  "request_body": '{"pageNo":{n}}'}) == {
+        "request_method": "POST", "request_body": '{"pageNo":{n}}',
+    }
+    # `GET` 不算声明 —— 本层写 GET 的语义是「不改变源级」，落键会把源级的 POST 顶掉
+    # 半声明（本层只给方法不给体 / 只给体不给方法）同样不落键：它在下层会退化成 GET，
+    # 落键却把源级声明过的 POST 顶掉 —— 「配了却不生效」的另一种写法
+    for junk in ({}, {"request_method": "GET"}, {"request_method": "junk"},
+                 {"request_method": ""}, {"request_body": ""}, {"request_body": None},
+                 {"request_body": 5}, {"request_method": "POST"}, {"request_body": '{"a":1}'}):
+        assert _normalize_site_parse(junk) == {}, junk
+
+
+def test_request_keys_never_enter_cross_site_snapshot():
+    """请求体可能带 token，**只能**存在于源/站点本地配置，绝不能进跨站装配快照。
+
+    `_RUNTIME_ONLY_PARSE_KEYS` 是这条的闸门：域名规则（= 站点解析默认快照，被**多个**装配源
+    共用）剥掉它们；URL 规则是天然单 URL，行为键随 override 下行（三级继承的第三级）。
+    """
+    from octoever.crawl.source_store import _RUNTIME_ONLY_PARSE_KEYS, _normalize_parse_rules
+    assert "request_body" in _RUNTIME_ONLY_PARSE_KEYS
+    assert "request_method" in _RUNTIME_ONLY_PARSE_KEYS
+    secret = {"request_method": "POST", "request_body": '{"token":"secret"}',
+              "content_selector": ".detail"}
+    dom = _normalize_parse_rules([{"domains": ["a.example"], "parse": secret}])
+    assert "secret" not in json.dumps(dom, ensure_ascii=False)
+    assert dom[0]["parse"] == {"content_selector": ".detail"}
+    url_rule = _normalize_parse_rules([{"urls": ["https://a.example/api"], "parse": secret}])
+    assert url_rule[0]["parse"]["request_body"] == '{"token":"secret"}'
+
+
+# ─────────────── 自动识别附件（站点级开关）+ 附件原件落盘（v0.64） ───────────────
+#
+# v0.63 = 「配了 `attachment_selector` 才处理附件」；本组补两个缺口：
+#   ① 站点级 `auto_attachment` 开关（默认关）→ 不配选择器也能自动识别；
+#   ② 附件**原件**落盘（对所有附件生效，含显式配选择器的源），导出时随表交付。
+# 用户已拍板的边界：自动识别**只在正文容器内**找（复用 `content_selector`），
+# **没配正文选择器则不生效** —— 不做整页兜底（短页面/错误页里一个文档链接就会误判）。
+
+
+def _auto_src(**over):
+    """河南形态 + 站点级开关：**不配** `attachment_selector`，只开 `auto_attachment`。
+
+    自动识别只认正文容器，故这里保留 `.content`；「没配正文选择器」单独成例。
+    """
+    over.setdefault("parse", {"selector": "", "content_selector": ".content", "pagination": ""})
+    src = _attach_src(**over)
+    src["auto_attachment"] = True
+    return src
+
+
+class TestAutoAttachment:
+    """站点级开关的识别范围与落盘（正文合成细节已在 v0.63 的 TestAttachmentContent 覆盖）。"""
+
+    def _run(self, source, fetcher, raw_root, **kw):
+        # 附件原件也落进 tmp_path（否则默认根 = 仓库 data/ 下，用例会污染工作区）
+        kw.setdefault("attach_root", Path(raw_root) / "attach")
+        return asyncio.run(run_crawl(source, fetcher=fetcher, raw_root=raw_root,
+                                     tenant_id="default", **kw))
+
+    def _f(self, page_url="https://example.com/page", body=ATTACH_DETAIL):
+        return AttachmentFetcher({page_url: (200, body)},
+                                 blobs={ATTACH_PDF_URL: (200, _pdf_bytes(ATTACH_PDF_TEXT))})
+
+    def test_flag_off_without_selector_changes_nothing(self, tmp_path):
+        """零影响回归：存量源（无该键 + 选择器空）→ 不下载、attach_root 下无文件。"""
+        f = self._f()
+        src = _attach_src(parse={"selector": "", "content_selector": ".content", "pagination": ""})
+        items = self._run(src, f, tmp_path)
+        assert f.byte_calls == []
+        assert items[0]["content"].strip()
+        assert not (tmp_path / "attach").exists()
+
+    def test_flag_on_without_content_selector_does_nothing(self, tmp_path):
+        """**不做整页兜底**（用户明确选择）：开关开着但没正文选择器 → 判定无容器，不生效。"""
+        f = self._f()
+        src = _auto_src(parse={"selector": "", "content_selector": "", "pagination": ""})
+        items = self._run(src, f, tmp_path)
+        assert f.byte_calls == []
+        assert "关于印发甲的通知.pdf" in items[0]["content"]   # 正文照旧是 HTML 抽取结果
+        assert not (tmp_path / "attach").exists()
+
+    def test_flag_on_finds_pdf_inside_content_container(self, tmp_path):
+        stats: dict = {}
+        f = self._f()
+        items = self._run(_auto_src(), f, tmp_path, stats=stats)
+        assert f.byte_calls == [ATTACH_PDF_URL]
+        assert ATTACH_PDF_TEXT in items[0]["content"]
+        assert stats["attachments"]["parsed"] == 1
+
+    def test_flag_on_respects_min_chars(self, tmp_path):
+        """自动识别不改阈值语义：正文够长（fallback）→ 仍不下载。"""
+        f = self._f(body=ATTACH_LONG_DETAIL)
+        items = self._run(_auto_src(), f, tmp_path)
+        assert f.byte_calls == []
+        assert "附件.pdf" in items[0]["content"]
+
+    def test_explicit_selector_source_also_persists(self, tmp_path):
+        """需求②的回归：落盘是**附件特性**的属性，不是「自动识别」的属性 —— 显式配
+        `attachment_selector` 的存量源（v0.63 用户）同样落盘。"""
+        pdf = _pdf_bytes(ATTACH_PDF_TEXT)
+        f = AttachmentFetcher({"https://example.com/page": (200, ATTACH_DETAIL)},
+                              blobs={ATTACH_PDF_URL: (200, pdf)})
+        items = self._run(_attach_src(), f, tmp_path)     # 开关**没开**
+        ref = items[0]["_attach"][0]
+        p = (tmp_path / "attach") / ref["path"]
+        assert p.read_bytes() == pdf
+
+    def test_original_lands_on_disk_with_hashed_locator(self, tmp_path):
+        """落盘布局 `{源id}/{日期}/{sha1[:16]}_{原名}.{ext}`：哈希前缀是**承重设计**
+        （列里只有一个字符串，导出得靠它还原原文件名）。"""
+        pdf = _pdf_bytes(ATTACH_PDF_TEXT)
+        f = AttachmentFetcher({"https://example.com/page": (200, ATTACH_DETAIL)},
+                              blobs={ATTACH_PDF_URL: (200, pdf)})
+        items = self._run(_auto_src(), f, tmp_path)
+        ref = items[0]["_attach"][0]
+        p = (tmp_path / "attach") / ref["path"]
+
+        assert p.read_bytes() == pdf
+        assert ref["size"] == len(pdf) and ref["url"] == ATTACH_PDF_URL
+        assert ref["name"] == "notice.pdf"                 # 原文件名（从 URL 末段取）
+        src_id, day, fname = ref["path"].split("/")        # 三段，且都在 attach_root 内
+        assert src_id == "cs_enginetest" and len(day) == 10
+        assert fname.startswith(f"{ref['sha1']}_") and fname.endswith("_notice.pdf")
+        assert not list((tmp_path / "attach").rglob("*.tmp"))   # 原子写不留残渣
+
+    def test_same_pdf_across_runs_and_pages_kept_once(self, tmp_path):
+        """内容哈希命名 = 天然去重：两页引用同一份 PDF → 当日目录下**只有一个**文件，
+        两条 `_attach.path` 相同（字节照抓两次，省的是磁盘不是请求）。"""
+        pdf = _pdf_bytes(ATTACH_PDF_TEXT)
+        seeds = ["https://example.com/a", "https://example.com/b"]
+        # `_emit` 按**正文**去重：fallback 模式下两页正文都被替换成同一份附件文本 → 只会产出一行，
+        # 那不是本条要测的东西。故用 append 模式（正文各异）把两行都留下来。
+        src = _attach_src(seeds=seeds, parse={"selector": "", "content_selector": ".content",
+                                              "pagination": "", "attachment_selector": "div.content a",
+                                              "attachment_mode": "append"})
+        pages = {u: (200, ATTACH_DETAIL.replace("甲通知", f"甲通知{i}").replace("张三", f"张三{i}"))
+                 for i, u in enumerate(seeds)}
+        f = AttachmentFetcher(pages, blobs={ATTACH_PDF_URL: (200, pdf)})
+        items = self._run(src, f, tmp_path)
+        assert len(items) == 2
+        assert len({it["_attach"][0]["path"] for it in items}) == 1   # 两行指向同一份原件
+        assert len(list((tmp_path / "attach").rglob("*.pdf"))) == 1
+
+        # 再跑一轮（可能跨到新的一天）→ 仍只有一个文件、定位符不变
+        f2 = AttachmentFetcher({seeds[0]: (200, ATTACH_DETAIL.replace("甲通知", "甲通知x"))},
+                               blobs={ATTACH_PDF_URL: (200, pdf)})
+        items2 = self._run(_attach_src(seeds=seeds[:1], parse={"selector": "", "content_selector": ".content",
+                                                               "pagination": "",
+                                                               "attachment_selector": "div.content a",
+                                                               "attachment_mode": "append"}), f2, tmp_path)
+        assert items2[0]["_attach"][0]["path"] == items[0]["_attach"][0]["path"]
+        assert len(list((tmp_path / "attach").rglob("*.pdf"))) == 1
+
+    def test_scanned_pdf_persists_original_without_text(self, tmp_path):
+        """扫描件（抽不出文字层，河南那 8 份全是这种）：正文回落 HTML 结果，但**原件照样落盘**
+        —— 「下载成功即落盘」与「文本能否抽出」解耦，否则这栏开着开关也等于白配。"""
+        blob = b"%PDF-1.4\n%not a real pdf body"
+        f = AttachmentFetcher({"https://example.com/page": (200, ATTACH_DETAIL)},
+                              blobs={ATTACH_PDF_URL: (200, blob)})
+        items = self._run(_auto_src(), f, tmp_path)
+        assert "关于印发甲的通知.pdf" in items[0]["content"]        # 正文回落，没被替换
+        ref = items[0]["_attach"][0]
+        assert ((tmp_path / "attach") / ref["path"]).read_bytes() == blob
+
+    def test_preview_merges_text_but_writes_no_file(self, tmp_path):
+        """试抓预览不落盘（对齐 `_save_raw` 的早退纪律），但正文照常合成给用户看。"""
+        f = self._f()
+        items = self._run(_auto_src(), f, tmp_path, preview=True)
+        assert ATTACH_PDF_TEXT in items[0]["content"]
+        assert not (tmp_path / "attach").exists()
+
+    def test_max_mb_zero_downloads_and_writes_nothing(self, tmp_path, monkeypatch):
+        """`crawl_attachment_max_mb = 0` = 合法值「不允许下载附件」（0 家族：不可 `or 20` 吞掉）。"""
+        from octoever.config import settings as _cfg
+        monkeypatch.setattr(_cfg, "crawl_attachment_max_mb", 0)
+        f = self._f()
+        self._run(_auto_src(), f, tmp_path)
+        assert f.byte_calls == []
+        assert not (tmp_path / "attach").exists()
+
+
+class TestAttachCleanup:
+    """附件原件只吃 TTL、不随删任务级联（与原始 HTML 同口径）—— 附件跨 run/跨源共享。"""
+
+    def test_retention_zero_is_noop(self, tmp_path):
+        """`0` = 关闭清理，是**合法值**（不得写 `or 7`：那会把它变成「7 天后删」）。"""
+        from octoever.crawl.engine import cleanup_expired_attach
+        old = tmp_path / "2020-01-01"
+        old.mkdir()
+        (old / "x.pdf").write_bytes(b"%PDF-1.4")
+        assert asyncio.run(cleanup_expired_attach(tmp_path, retention_days=0)) == 0
+        assert old.exists()
+
+    def test_expired_day_dirs_removed_fresh_kept(self, tmp_path):
+        """判据是**目录 mtime**（不是目录名）—— 目录名只是「哪一天写的」，跨时区/改名都不可信。"""
+        from octoever.crawl.engine import cleanup_expired_attach
+        old, fresh = tmp_path / "2020-01-01", tmp_path / "2099-01-01"
+        for d in (old, fresh):
+            d.mkdir()
+            (d / "x.pdf").write_bytes(b"%PDF-1.4")
+        stale = time.time() - 30 * 86400
+        import os
+        os.utime(old, (stale, stale))
+        assert asyncio.run(cleanup_expired_attach(tmp_path, retention_days=7)) == 1
+        assert not old.exists() and fresh.exists()
+
+    def test_missing_root_is_noop(self, tmp_path):
+        from octoever.crawl.engine import cleanup_expired_attach
+        assert asyncio.run(cleanup_expired_attach(tmp_path / "nope", retention_days=7)) == 0

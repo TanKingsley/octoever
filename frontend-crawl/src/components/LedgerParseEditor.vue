@@ -23,7 +23,10 @@
       </div>
       <div class="form-group">
         <label class="form-label"><span>分页选择器</span></label>
-        <input class="form-input mono" v-model="m.pagination" placeholder="如 a.next · page/{n}（留空=单页）" />
+        <input class="form-input mono" v-model="m.pagination" placeholder="如 a.next · page/{n} · index_{n-1}.html（留空=单页）" />
+        <!-- 分页模板配置期预览（v0.64）：判定在后端，这里只渲染展开结果。
+             偏移 K 口径同源表单：K = 2 −（站点第 2 页 URL 里的数字 X），种子恒算第 1 页。 -->
+        <PaginationPreview :seed="seed" :template="m.pagination" :max-pages="Number(m.max_pages) || null" />
       </div>
       <div class="form-group">
         <label class="form-label"><span>列表数据路径</span></label>
@@ -32,6 +35,23 @@
       <div class="form-group">
         <label class="form-label"><span>条目 URL 字段</span></label>
         <input class="form-input mono" v-model="m.url_field" placeholder="url" />
+      </div>
+      <!-- 直连 POST 列表接口（v0.67）：本层**声明式** —— 留空 = 随源级（与附件两个行为键同纪律）。
+           两键在后端**成对**落键（只有方法没有体 = 不声明），故这里只在选中 POST 时才要请求体，
+           半声明由卡上方 lpIssues 的红字拦下。 -->
+      <div class="form-group">
+        <label class="form-label"><span>请求方法 <span style="color:var(--c-hint);font-weight:400">（可选 · 留空 = 随源级）</span></span></label>
+        <select class="form-select" v-model="m.request_method">
+          <option value="">随源级（不声明）</option>
+          <option v-for="(lab, val) in REQUEST_METHOD_LABELS" :key="val" :value="val">{{ lab }}</option>
+        </select>
+        <div class="form-hint" style="color:var(--c-hint);font-size:11.5px">列表数据只能 POST 拿到时声明（种子 URL 填接口地址）</div>
+      </div>
+      <div class="form-group full" v-if="m.request_method">
+        <label class="form-label"><span>请求体</span></label>
+        <textarea class="form-input mono" rows="3" spellcheck="false" v-model="m.request_body"
+                  placeholder='{"pageNo":{n},"pageSize":20}'></textarea>
+        <div class="form-hint" style="color:var(--c-hint);font-size:11.5px">从 DevTools → Network 那条列表请求的 <b>Payload</b> 抄来；页码占位 <code>{n}</code> 写在值里，翻页即由请求体驱动（此时「分页选择器」留空）</div>
       </div>
       <div class="form-group full">
         <label class="chk-row">
@@ -103,6 +123,16 @@
           </select>
         </div>
 
+        <!-- 附件正文：字段体已抽到 AttachmentFields.vue（v0.65）—— 台账层与源表单共用同一份，
+             不再各留一份拷贝。这里只留小节标题（本卡内与「自定义字段」同级）与 declarative 开关
+             （本层是**声明式**：选择器留空 = 不声明、随源级，两个行为键留「随源级」即不落键）。 -->
+        <div>
+          <div class="ce-sub ce-sub-t">附件正文
+            <span class="ce-sub-h">（详情页正文是 PDF/Word 文档时，下载并抽文本）</span>
+          </div>
+          <AttachmentFields v-model="m" declarative :lint-error="lint.errors.attachment_selector" />
+        </div>
+
         <div class="ce-sub ce-sub-t">自定义字段 <span class="ce-sub-h">（可选 · 多字段完全自定义）</span></div>
         <div class="field-note" style="color:var(--c-hint);font-size:11.5px">本层 fields 仅在归属源无自写字段时补入（源级一旦自写自定义字段即以源为准）；详情页 HTML 按 CSS/XPath 逐条抽字段，类型决定落库列</div>
         <div class="pf-head" v-if="rows.length">
@@ -145,7 +175,9 @@ import { computed, watch } from 'vue'
 import { useSourceStore } from '../stores/sources.js'
 import { useAppStore } from '../stores/app.js'
 import { createSelectorLinter } from '../utils/selectorLint.js'
-import { FIELD_SPECS, FIELD_MAX, fieldNameIssue, lpBlank, lpIncludeOn, lpIssues, seedFieldParams } from '../utils/parseProfile.js'
+import PaginationPreview from './PaginationPreview.vue'  // 分页模板配置期预览（v0.64）：判定在后端
+import AttachmentFields from './AttachmentFields.vue'  // 附件正文字段块（v0.65）：与采集源表单共用同一份，含 declarative 声明式语义
+import { FIELD_SPECS, FIELD_MAX, fieldNameIssue, lpBlank, lpIncludeOn, lpIssues, seedFieldParams, REQUEST_METHOD_LABELS } from '../utils/parseProfile.js'  // _minCharsOf 已随附件块移入 AttachmentFields
 
 const props = defineProps({
   modelValue: { type: Object, default: () => lpBlank() },  // 编辑形态对象（父级 lpBlank/lpFill 保证键完整）
@@ -153,6 +185,10 @@ const props = defineProps({
      只改「留空时」列的措辞：默认写「随源级」（不声明就跟随），有关联源时写「盖过源级」——
      后者才是实际语义：本层一旦非空，源级那行改了也不生效（v0.49.1 按键无条件覆盖）。 */
   overridesSource: { type: Boolean, default: false },
+  /* 分页预览锚点（v0.64）：本层编辑器被「入口链接独立解析」复用时，父级把该链接的 URL 传进来 ——
+     分页模板只有配上具体种子 URL 才有意义（河南那套 `index_{n-1}.html` 正配在入口链接覆盖里）。
+     站点「解析默认」没有单一 seed，留空 → 预览自隐。 */
+  seed: { type: String, default: '' },
 })
 const emit = defineEmits(['update:modelValue'])
 
@@ -231,7 +267,8 @@ const lint = createSelectorLinter(app.api)
 /* 键用 `fields.<i>` 与三处结构键并列；后端只当**不透明键**回传（不解析语义），故下标即可 */
 function lintMap() {
   const o = m.value
-  const map = { selector: o.selector, title_selector: o.title_selector, content_selector: o.content_selector }
+  const map = { selector: o.selector, title_selector: o.title_selector, content_selector: o.content_selector,
+                attachment_selector: o.attachment_selector }
   const fs = Array.isArray(o.fields) ? o.fields : []
   fs.forEach((f, i) => { map[`fields.${i}`] = f && f.selector })
   return map
