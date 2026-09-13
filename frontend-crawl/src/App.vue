@@ -222,6 +222,7 @@ function onViewportResize() {
 }
 onMounted(() => {
   store.loadAll(); dsStore.loadDataSources(); dsStore.loadColTypeVocab()
+  dsStore.loadFolderOrder(); dsStore.loadSiteOrder()
   if (NARROW_MQ.matches) setCollapsed(true)
   window.addEventListener('resize', onViewportResize)
 })

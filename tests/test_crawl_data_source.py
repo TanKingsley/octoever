@@ -1140,6 +1140,99 @@ class TestColTypeRoutes:
         assert "应急发布" in viewer.get(_COL_TYPES).json()["items"]
 
 
+_FOLDER_ORDER = "/api/v1/crawl/data-sources/folder-order"
+
+
+class TestFolderOrderRoutes:
+    """文件夹墙顺序（v0.68）：一级分类名的有序名单，租户级。
+
+    重点不是「存进去了」，而是**路由没被 /data-sources/{ds_id} 吃掉** —— 字面路径与参数路径
+    在 FastAPI 里是同前缀竞争，注册顺序错了会得到 404「数据源不存在」，而读接口看起来只是
+    「返回空名单」，前端会静默退回拼音序、永远拖不动。故这里显式断言状态码与回读。
+    """
+
+    def test_get_defaults_to_empty(self, _users):
+        """没拖过 → 空名单（不是错误态；前端据此走默认拼音序）。"""
+        r = _client("ds_viewer").get(_FOLDER_ORDER)
+        assert r.status_code == 200
+        assert r.json()["items"] == []
+
+    def test_put_admin_replaces_and_keeps_order(self, _users):
+        c = _client("ds_admin")
+        r = c.put(_FOLDER_ORDER, json={"items": ["政务", "新闻", "经济"]})
+        assert r.status_code == 200
+        assert r.json()["items"] == ["政务", "新闻", "经济"]   # 顺序即语义，不能被打散
+        assert _client("ds_viewer").get(_FOLDER_ORDER).json()["items"] == ["政务", "新闻", "经济"]
+
+    def test_put_cleans_blank_and_dupe(self, _users):
+        c = _client("ds_admin")
+        r = c.put(_FOLDER_ORDER, json={"items": [" 政务 ", "", "政务", "新闻"]})
+        assert r.json()["items"] == ["政务", "新闻"]          # 去空白 / 去重，保序
+
+    def test_put_is_full_replacement(self, _users):
+        c = _client("ds_admin")
+        c.put(_FOLDER_ORDER, json={"items": ["政务", "新闻"]})
+        assert c.put(_FOLDER_ORDER, json={"items": ["新闻"]}).json()["items"] == ["新闻"]
+
+    def test_write_forbidden_for_viewer(self, _users):
+        assert _client("ds_viewer").put(_FOLDER_ORDER, json={"items": ["政务"]}).status_code == 403
+
+    def test_not_shadowed_by_ds_id_route(self, _users):
+        """反证：同名真源不存在时 /data-sources/{ds_id} 会 404，而 folder-order 必须 200。"""
+        c = _client("ds_admin")
+        assert c.get(f"{URLS}/folder-order").status_code == 200
+        assert c.get(f"{URLS}/ds_not_a_real_id").status_code == 404
+
+
+_SITE_ORDER = "/api/v1/crawl/data-sources/site-order"
+
+
+class TestSiteOrderRoutes:
+    """文件夹**内**站点顺序（v0.68）：`{一级分类名: [数据源 id, ...]}`。
+
+    与 folder-order 的关键差别是**写侧按文件夹分片**（body 带 folder），不是整表替换 ——
+    整表替换要求前端每次拖动都持有全部文件夹的名单，少一个就把别处的顺序抹掉。
+    """
+
+    def test_get_defaults_to_empty(self, _users):
+        r = _client("ds_viewer").get(_SITE_ORDER)
+        assert r.status_code == 200
+        assert r.json()["folders"] == {}
+
+    def test_put_replaces_one_folder_only(self, _users):
+        """核心：写「政务」不能动「新闻」那一份（这是分片写存在的全部理由）。"""
+        c = _client("ds_admin")
+        c.put(_SITE_ORDER, json={"folder": "政务", "items": ["ds_a", "ds_b"]})
+        c.put(_SITE_ORDER, json={"folder": "新闻", "items": ["ds_c"]})
+        r = c.put(_SITE_ORDER, json={"folder": "政务", "items": ["ds_b", "ds_a"]})
+        assert r.status_code == 200
+        assert r.json()["folders"] == {"政务": ["ds_b", "ds_a"], "新闻": ["ds_c"]}
+        assert _client("ds_viewer").get(_SITE_ORDER).json()["folders"]["新闻"] == ["ds_c"]
+
+    def test_empty_items_drops_the_folder_key(self, _users):
+        """传空列表 = 回到默认序，而不是存一个空名单（否则前端分不清「没排过」和「排成空」）。"""
+        c = _client("ds_admin")
+        c.put(_SITE_ORDER, json={"folder": "政务", "items": ["ds_a"]})
+        assert c.put(_SITE_ORDER, json={"folder": "政务", "items": []}).json()["folders"] == {}
+
+    def test_blank_folder_rejected(self, _users):
+        c = _client("ds_admin")
+        assert c.put(_SITE_ORDER, json={"folder": "  ", "items": ["ds_a"]}).status_code == 400
+
+    def test_put_cleans_blank_and_dupe(self, _users):
+        c = _client("ds_admin")
+        r = c.put(_SITE_ORDER, json={"folder": "政务", "items": [" ds_a ", "", "ds_a", "ds_b"]})
+        assert r.json()["folders"]["政务"] == ["ds_a", "ds_b"]
+
+    def test_write_forbidden_for_viewer(self, _users):
+        v = _client("ds_viewer")
+        assert v.put(_SITE_ORDER, json={"folder": "政务", "items": []}).status_code == 403
+
+    def test_not_shadowed_by_ds_id_route(self, _users):
+        c = _client("ds_admin")
+        assert c.get(f"{URLS}/site-order").status_code == 200
+
+
 # ───────────────────────── 站点 parse_default（v0.49：解析默认绑定到站点） ─────────────────────────
 
 class TestDataSourceParseDefault:

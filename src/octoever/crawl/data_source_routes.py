@@ -301,6 +301,57 @@ async def list_data_sources(request: Request):
     return [_redact_ds_for_api(it) for it in _store().list(tenant)]
 
 
+# ── 顺序（文件夹之间 + 文件夹内站点；都是纯展示序，不动 data_sources 行） ──
+# ⚠️ 这四条**必须**声明在任何 /data-sources/{ds_id} 路由之前，否则 {ds_id} 会把它吃掉。
+
+@router.get("/data-sources/folder-order")
+async def get_folder_order(request: Request):
+    """读文件夹顺序（viewer）。缺键 → 空列表 = 前端全走默认拼音序，**不代表出错**。"""
+    _require_role(request, "viewer")
+    tenant = get_tenant(request)
+    return {"items": _store().folder_order(tenant)}
+
+
+@router.put("/data-sources/folder-order")
+async def save_folder_order(req: dict, request: Request):
+    """整表替换文件夹顺序（admin，拖动落位时回写当前文件夹**全量**名单）。"""
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    items = _store().set_folder_order(tenant, (req or {}).get("items"))
+    _log(request, "文件夹顺序保存", f"items={len(items)}")
+    return {"items": items}
+
+
+@router.get("/data-sources/site-order")
+async def get_site_order(request: Request):
+    """读文件夹内站点顺序（viewer）。返回 `{folders: {一级分类名: [数据源 id, ...]}}`。
+
+    返回**整份**（不只当前文件夹）：前端一次读到位，之后进任何文件夹都不用再请求。
+    缺键 → `{}`（= 全走默认序），不是错误态。
+    """
+    _require_role(request, "viewer")
+    tenant = get_tenant(request)
+    return {"folders": _store().site_order(tenant)}
+
+
+@router.put("/data-sources/site-order")
+async def save_site_order(req: dict, request: Request):
+    """替换**某一个文件夹**内的站点顺序（admin）。body = `{folder, items:[id]}`。
+
+    刻意不接整份 dict：站点顺序是按文件夹看的，整表替换要求前端每次拖动都持有全部文件夹
+    的名单，少一个就把别处的顺序抹掉了。`items` 传空 = 该文件夹回到默认序。
+    """
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    body = req or {}
+    try:
+        folders = _store().set_folder_site_order(tenant, body.get("folder"), body.get("items"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    _log(request, "站点顺序保存", f"folder={body.get('folder')} n={len(body.get('items') or [])}")
+    return {"folders": folders}
+
+
 def _csv_int(v, default):
     """CSV 数值单元格归一：Excel 可能写成 30 / 30.0 / 空；非法回退 default。"""
     s = (v or "").strip()

@@ -25,6 +25,14 @@ export const useDataSourceStore = defineStore('dataSources', () => {
      打标 datalist / 跨站装配建议读它；链接上自填新值写 URL 后由后端自动并入（此处 saveUrl 后无需单独处理）。 */
   const colTypeVocab = ref([])
   const colTypeVocabLoaded = ref(false)
+  /* v0.68 文件夹墙顺序（一级分类名有序名单，租户级持久化）。
+     文件夹是对 category 一级段的**派生分组**、不是实体，顺序挂不到站点行上，故单独存一份名单。
+     空数组 = 没自定义过（前端全走默认拼音序），不是错误态。 */
+  const folderOrder = ref([])
+  /* v0.68 文件夹**内**的站点顺序：`{一级分类名: [数据源 id, ...]}`。
+     站点虽是实体，但顺序不做成行上的字段（那要动 data_sources 表 + 牵连导出/CSV 往返），
+     按文件夹存一份 id 有序名单是纯新增。站点换文件夹后旧 id 自动失效（渲染侧按「命中才排」）。 */
+  const siteOrder = ref({})
 
   const role = localStorage.getItem('nl2sql_role') || 'viewer'
   const isSuper = computed(() => role === 'super_admin')
@@ -58,6 +66,41 @@ export const useDataSourceStore = defineStore('dataSources', () => {
     colTypeVocab.value = Array.isArray(j && j.items) ? j.items : []
     return j
   }
+  /* 文件夹顺序：读（viewer，静默——拿不到就用默认序）/ 整表保存（admin）。
+     保存写的是**当前真实文件夹全量**名单（见 view 的 commitFolderOrder）⇒ 名单自愈。 */
+  async function loadFolderOrder() {
+    try {
+      const r = await app.api('/api/v1/crawl/data-sources/folder-order', { _silent: true })
+      const j = await r.json()
+      folderOrder.value = Array.isArray(j && j.items) ? j.items : []
+    } catch { /* 静默：拿不到顺序只影响排序，不该拦住整页 */ }
+  }
+  async function saveFolderOrder(items) {
+    const r = await app.api('/api/v1/crawl/data-sources/folder-order',
+                             { method: 'PUT', body: { items: items || [] } })
+    const j = await r.json()
+    folderOrder.value = Array.isArray(j && j.items) ? j.items : []
+    return j
+  }
+
+  /* 文件夹内站点顺序：读（viewer，静默）/ 保存**某一个文件夹**（admin，后端只替换那一个键）。 */
+  async function loadSiteOrder() {
+    try {
+      const r = await app.api('/api/v1/crawl/data-sources/site-order', { _silent: true })
+      const j = await r.json()
+      const f = j && j.folders
+      siteOrder.value = (f && typeof f === 'object' && !Array.isArray(f)) ? f : {}
+    } catch { /* 静默：拿不到顺序只影响排序，不该拦住整页 */ }
+  }
+  async function saveSiteOrder(folder, items) {
+    const r = await app.api('/api/v1/crawl/data-sources/site-order',
+                             { method: 'PUT', body: { folder, items: items || [] } })
+    const j = await r.json()
+    const f = j && j.folders
+    siteOrder.value = (f && typeof f === 'object' && !Array.isArray(f)) ? f : {}
+    return j
+  }
+
   async function renameColTypeVocab(oldVal, newVal) {
     const r = await app.api('/api/v1/crawl/col-types/rename',
                              { method: 'POST', body: { old: oldVal, new: newVal } })
@@ -277,12 +320,13 @@ export const useDataSourceStore = defineStore('dataSources', () => {
 
   return {
     dataSources, loading, booted,
-    colTypeVocab, colTypeVocabLoaded,
+    colTypeVocab, colTypeVocabLoaded, folderOrder, siteOrder,
     isAdmin, isSuper, canWrite,
     loadDataSources, loadDataSource, loadLinkedSources,
     saveDataSource, removeDataSource, toggleDataSource, renameCategory, batchImportSources, exportSites,
     saveUrl, removeUrl, toggleUrl, batchImportUrls, syncUrls,
     saveSiteAccess, resumeSite,
     loadColTypeVocab, saveColTypeVocab, renameColTypeVocab,
+    loadFolderOrder, saveFolderOrder, loadSiteOrder, saveSiteOrder,
   }
 })

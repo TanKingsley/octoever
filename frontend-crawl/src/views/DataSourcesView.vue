@@ -86,7 +86,12 @@
       <template v-if="filtered.length">
         <div v-for="g in folderGroups" :key="g.key" class="ds-section">
           <div class="ds-folder" role="button" tabindex="0" :aria-label="`进入文件夹 ${g.key}`"
-               @click="enterFolder(g.key)" @keyup.enter="enterFolder(g.key)">
+               :data-tone="categoryTone(g.key)"
+               :draggable="canDragFolders" :class="{ 'is-dragging': dragKey === g.key, 'is-dragover': dragOverKey === g.key }"
+               :title="folderDragHint"
+               @click="onFolderClick(g.key)" @keyup.enter="enterFolder(g.key)"
+               @dragstart="onFolderDragStart($event, g.key)" @dragover="onFolderDragOver($event, g.key)"
+               @dragleave="onFolderDragLeave($event, g.key)" @drop="onFolderDrop($event, g.key)" @dragend="onFolderDragEnd">
             <div class="ds-folder-head">
               <span class="ds-folder-ico" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -98,6 +103,7 @@
               <template v-if="isRenaming(g.key)">
                 <input class="ds-rename-input" :class="{ bad: !!renaming.err }" v-model="renaming.value"
                        :disabled="renameBusy" spellcheck="false" :aria-label="`重命名文件夹 ${g.key}`"
+                       draggable="false"
                        @click.stop @keydown.stop @keyup.stop
                        @keydown.enter.prevent="commitRename" @keydown.esc.prevent="cancelRename" @blur="onRenameBlur" />
                 <span v-if="renaming.err" class="ds-rename-err">{{ renaming.err }}</span>
@@ -106,6 +112,7 @@
               <template v-else>
                 <span class="ds-folder-name">{{ g.key }}</span>
                 <button v-if="dsStore.canWrite" type="button" class="ds-folder-edit" title="重命名文件夹" aria-label="重命名文件夹"
+                        draggable="false"
                         @click.stop="startRename(g.key)" @keydown.stop @keyup.stop>
                   <span v-html="app.icons.edit"></span>
                 </button>
@@ -117,6 +124,28 @@
             <div class="ds-folder-peek">
               <span v-for="n in g.preview" :key="n" class="ds-peek-chip" :title="n">{{ n }}</span>
               <span v-if="g.count > g.preview.length" class="ds-peek-more">+{{ g.count - g.preview.length }}</span>
+            </div>
+            <!-- 折叠态小结带：站名 chip 之外再给几个合计（与站点卡的 .sc-props 同款分段带）。
+                 「二级分组」**只在真有分层时才出现** —— 一级-二级（v0.62）是可选项，
+                 生产库目前 13 站全是平的，无条件渲染会每张卡印一个「0」（纯噪音）。
+                 带子是 flex，少一格自动铺满，卡高不变。 -->
+            <div class="ds-folder-stats">
+              <div class="ds-folder-stat">
+                <span class="ds-fs-val mono-num">{{ g.urls }}</span>
+                <span class="ds-fs-lbl">入口链接</span>
+              </div>
+              <div class="ds-folder-stat">
+                <span class="ds-fs-val mono-num">{{ g.sources }}</span>
+                <span class="ds-fs-lbl">关联源</span>
+              </div>
+              <div class="ds-folder-stat" v-if="g.subCount">
+                <span class="ds-fs-val mono-num">{{ g.subCount }}</span>
+                <span class="ds-fs-lbl">二级分组</span>
+              </div>
+            </div>
+            <div class="ds-folder-foot">
+              <span class="ds-folder-time" v-if="g.latest">最近更新 {{ fmtDay(g.latest) }}</span>
+              <span class="ds-folder-more" aria-hidden="true">进入文件夹</span>
             </div>
           </div>
         </div>
@@ -197,8 +226,15 @@
                 <span class="ds-subgroup-count">{{ sg.sites.length }}</span>
               </div>
               <div class="ds-card-grid">
-                <div v-for="d in sg.sites" :key="d.id" class="site-card" :class="{ selected: sel.includes(d.id) }" :data-tone="catTone(d)"
-                     role="button" tabindex="0" :aria-label="d.name" @click="ui.openDsDetail(d.id)" @keyup.enter="ui.openDsDetail(d.id)">
+                <!-- 层内站点拖动（v0.68）：跨二级分组不接（dragover 不 preventDefault → 浏览器画禁止光标）。
+                     卡片里的按钮/开关不必逐个 draggable="false" —— 它们都 @click.stop 且拖动是
+                     从「按住卡片空白或标题」发起的，误拖的代价只是排序没动。 -->
+                <div v-for="d in sg.sites" :key="d.id" class="site-card"
+                     :class="{ selected: sel.includes(d.id), 'is-dragging': dragSite === d.id, 'is-dragover': dragOverSite === d.id }"
+                     :data-tone="catTone(d)" :draggable="canDragSites" :title="siteDragHint"
+                     role="button" tabindex="0" :aria-label="d.name" @click="onSiteClick(d.id)" @keyup.enter="ui.openDsDetail(d.id)"
+                     @dragstart="onSiteDragStart($event, d.id)" @dragover="onSiteDragOver($event, d.id)"
+                     @dragleave="onSiteDragLeave($event, d.id)" @drop="onSiteDrop($event, d.id)" @dragend="onSiteDragEnd">
                   <span class="sc-checkbox" :class="{ checked: sel.includes(d.id) }" role="checkbox" :aria-checked="sel.includes(d.id)"
                         :tabindex="0" @click.stop="toggleSel(d)" @keyup.enter.stop="toggleSel(d)">
                     <span v-html="app.icons.check"></span>
@@ -296,7 +332,15 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="d in filtered" :key="d.id" class="row-click" @click="ui.openDsDetail(d.id)">
+              <!-- 顺序读 `openSites` 而不是 `filtered`：两条理由 ——
+                   ① 拖动落位要按**屏幕上这一份**算，两边顺序必须是同一个东西；
+                   ② `filtered` 是接口原序、会把二级分组打散，与卡片视图的分段顺序对不上。
+                   层内按定义就是收窄过的（openFolder 已过滤），集合与 filtered 完全相同。 -->
+              <tr v-for="d in openSites" :key="d.id" class="row-click"
+                  :class="{ 'is-dragging': dragSite === d.id, 'is-dragover': dragOverSite === d.id }"
+                  :draggable="canDragSites" :title="siteDragHint" @click="onSiteClick(d.id)"
+                  @dragstart="onSiteDragStart($event, d.id)" @dragover="onSiteDragOver($event, d.id)"
+                  @dragleave="onSiteDragLeave($event, d.id)" @drop="onSiteDrop($event, d.id)" @dragend="onSiteDragEnd">
                 <td @click.stop><input type="checkbox" :value="d.id" v-model="sel" /></td>
                 <td>
                   <div class="src-name">
@@ -334,7 +378,7 @@
                   </div>
                 </td>
               </tr>
-              <tr v-if="!filtered.length">
+              <tr v-if="!openSites.length">
                 <td colspan="11" class="empty-state empty-cell">
                   <template v-if="dsStore.dataSources.length">
                     <div class="icon" v-html="app.icons.filter"></div>
@@ -482,6 +526,190 @@ onMounted(() => window.addEventListener('keydown', onKeydown))
 onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 /* 分类筛选改成别的文件夹时退出：留着会和 openFolder 互相打架（筛「新闻」却站在「政务」里） */
 watch(cat, v => { if (openFolder.value && v && v !== openFolder.value) openFolder.value = '' })
+/* 折叠态文件夹卡只显示到「日」（与 UsageView 同口径的 10 位切片），不引格式化库 */
+function fmtDay(s) { return s ? String(s).slice(0, 10) : '' }
+
+/* ── 两级拖动排序（v0.68）────────────────────────────────────────────────
+   ① 根级 = **文件夹之间**：文件夹不是实体（只是对 `category` 一级段的派生分组），
+      顺序挂不到任何站点行上 → 单独存「一级分类名有序名单」：/crawl/data-sources/folder-order。
+   ② 层内 = **文件夹内的站点**：站点是实体，但顺序也**不做成行上的字段**（那要动
+      data_sources 表 + 牵连导出/CSV 往返），按文件夹存一份 id 有序名单：/site-order。
+
+   ⚠️ 两级都**只在没有筛选、没在改名**时允许拖。列表都是按 `filtered` 派生的，筛选会把
+   一部分项藏起来；那时能拖的只有可见的几个，回写就会把藏起来的从名单里挤掉。
+   与其做「位置插值」（用户看到的和存下的对不上），不如把「这时不能拖」显式化：
+   属性直接不挂 + 光标变回默认。改名的输入框里更不该触发拖（已单独 draggable="false"）。
+
+   ⚠️ `cat` 只有在**不同于当前所在的文件夹**时才算「筛选」：站在「政务」里筛「政务」是
+   恒真条件（还能走到是因为 watch 只在 v !== openFolder 时退层），不该因此拦掉拖动。 */
+const filterBlocksDrag = computed(() =>
+  !!q.value || st.value !== '' || (!!cat.value && cat.value !== openFolder.value))
+const canDragFolders = computed(() =>
+  dsStore.canWrite && !openFolder.value && !filterBlocksDrag.value && !renaming.value)
+const canDragSites = computed(() =>
+  dsStore.canWrite && !!openFolder.value && !filterBlocksDrag.value && !renaming.value)
+/* 悬停提示：能拖就说能拖；筛选把东西藏起来时说明**为什么**不能拖（否则用户只会觉得「拖不动」） */
+function dragHint(ok) {
+  if (!dsStore.canWrite) return ''
+  if (ok) return '拖动可调整顺序'
+  return filterBlocksDrag.value ? '清空搜索与筛选后即可拖动排序' : ''
+}
+const folderDragHint = computed(() => dragHint(canDragFolders.value))
+const siteDragHint = computed(() => (openFolder.value ? dragHint(canDragSites.value) : ''))
+
+const dragKey = ref('')       // 正被拖的文件夹名（空 = 没在拖）
+const dragOverKey = ref('')   // 当前悬停的落点，只为画一条插入提示线
+
+/* 名单里排过的按名单序；没排过的（新文件夹 / 还没拖过）垫后，仍按拼音、「其他」沉底。
+   名单里**可能留着已消失的文件夹名**（站点改名/删空）—— 它们不在墙里，自然轮不到排序。 */
+const folderRank = computed(() => {
+  const m = new Map()
+  dsStore.folderOrder.forEach((k, i) => m.set(k, i))
+  return m
+})
+
+let dragJustEnded = false   // 拖动收尾的这一次 click 要吃掉（见 onFolderClick）
+function onFolderClick(k) {
+  // 拖动结束浏览器**通常**不会再发 click；真发了就吃掉这一次，别顺手进层。
+  if (dragJustEnded) { dragJustEnded = false; return }
+  enterFolder(k)
+}
+function onFolderDragStart(e, key) {
+  if (!canDragFolders.value) return
+  dragKey.value = key
+  e.dataTransfer.effectAllowed = 'move'
+  // Firefox 必须 setData 才会真正启动拖拽（值本身不用）
+  e.dataTransfer.setData('text/plain', key)
+}
+function onFolderDragOver(e, key) {
+  if (!dragKey.value || dragKey.value === key) return
+  e.preventDefault()                       // 不 preventDefault 就不会触发 drop
+  e.dataTransfer.dropEffect = 'move'
+  dragOverKey.value = key
+}
+function onFolderDragLeave(e, key) {
+  if (dragOverKey.value !== key) return
+  // dragleave 会从**子元素**冒泡上来（卡身 → 头部 → 标题），不加这层判断，
+  // 指针只是从卡面移到卡里的小字上，落点环就闪一下。
+  const to = e.relatedTarget
+  if (to && e.currentTarget.contains(to)) return
+  dragOverKey.value = ''
+}
+function onFolderDrop(e, key) {
+  e.preventDefault()
+  const from = dragKey.value
+  dragKey.value = ''
+  dragOverKey.value = ''
+  if (!from || from === key) return
+  const keys = folderGroups.value.map(g => g.key)
+  const i = keys.indexOf(from)
+  const j = keys.indexOf(key)
+  if (i < 0 || j < 0) return
+  keys.splice(i, 1)
+  keys.splice(j, 0, from)                  // 落点是「插到目标那一格的位置」（非交换）
+  commitFolderOrder(keys)
+}
+function onFolderDragEnd() {
+  dragKey.value = ''
+  dragOverKey.value = ''
+  dragJustEnded = true
+  // click（若浏览器还发）在 dragend 之后同步派发完，下一轮事件循环再放行正常点击
+  setTimeout(() => { dragJustEnded = false }, 0)
+}
+/* 乐观落位：先排好画面，再回写。失败把顺序退回拖动前的那一份 —— 页面上不能留一个
+   只存在于本地的假顺序（下次刷新就跳回去，用户会以为没生效）。
+   ⚠️ 这里回写的是**当前墙上的全量**名单（canDragFolders 已排除筛选态），后端是整表替换。 */
+async function commitFolderOrder(keys) {
+  const prev = dsStore.folderOrder
+  dsStore.folderOrder = keys
+  try {
+    await dsStore.saveFolderOrder(keys)
+  } catch (e) {
+    dsStore.folderOrder = prev
+    app.t(e && e.message ? e.message : '顺序保存失败', 'error')
+  }
+}
+
+/* ── 层内：文件夹里的站点拖动（v0.68）──────────────────────────────────
+   与文件夹同一套写法，两处差别值得记：
+
+   ① **不能跨二级分组拖**。分组是按 `category` 归的（`政务-公开` 的「公开」），拖到别的组里
+      只能是「顺手把分类改了」—— 一个拖拽动作悄悄改数据，代价太大。故 `dragover` 在跨组时
+      **刻意不 `preventDefault`**：浏览器自己就会画出「禁止」光标，也根本不会触发 drop。
+      （生产库目前 13 站全是平的、没有二级分组，这条今天不产生任何可见差异。）
+
+   ② **卡片视图和表格视图共用一份顺序**。表格以前直接渲染 `filtered`（= 接口原序，二级分组
+      会被打散），卡片视图是按分组分段渲染的 —— 两个视图各排各的会出现「同一批站点两种顺序」。
+      现在两边都读 `openSites`（分组分段 + 段内按名单序），拖动落位改的也是**这一份全量**。 */
+const dragSite = ref('')       // 正被拖的数据源 id
+const dragOverSite = ref('')   // 当前悬停的落点 id
+/* 站点 id → 二级分组名：跨组判定用。走 Map 而不是每个 dragover 现算（dragover 触发很密） */
+const siteSub = computed(() => {
+  const m = new Map()
+  for (const d of dsStore.dataSources) m.set(d.id, catParts(d.category).sub)
+  return m
+})
+const _sameSub = (a, b) => (siteSub.value.get(a) || '') === (siteSub.value.get(b) || '')
+
+/* 提交与索引计算都基于 `openSites`（定义在下方 `openGroup` 之后 —— computed 惰性求值，
+   这里只是函数体里的引用，不构成提前求值）。两个视图读同一份，顺序才天然一致。 */
+
+function onSiteClick(id) {
+  if (dragJustEnded) { dragJustEnded = false; return }   // 同上：别让拖动收尾那一下打开详情
+  ui.openDsDetail(id)
+}
+function onSiteDragStart(e, id) {
+  if (!canDragSites.value) return
+  dragSite.value = id
+  e.dataTransfer.effectAllowed = 'move'
+  e.dataTransfer.setData('text/plain', id)
+}
+function onSiteDragOver(e, id) {
+  if (!dragSite.value || dragSite.value === id) return
+  if (!_sameSub(dragSite.value, id)) return   // 跨二级分组：不 preventDefault = 不接这一落
+  e.preventDefault()
+  e.dataTransfer.dropEffect = 'move'
+  dragOverSite.value = id
+}
+function onSiteDragLeave(e, id) {
+  if (dragOverSite.value !== id) return
+  const to = e.relatedTarget
+  if (to && e.currentTarget.contains(to)) return
+  dragOverSite.value = ''
+}
+function onSiteDrop(e, id) {
+  e.preventDefault()
+  const from = dragSite.value
+  dragSite.value = ''
+  dragOverSite.value = ''
+  if (!from || from === id || !_sameSub(from, id)) return
+  const ids = openSites.value.map(x => x.id)
+  const i = ids.indexOf(from)
+  const j = ids.indexOf(id)
+  if (i < 0 || j < 0) return
+  ids.splice(i, 1)
+  ids.splice(j, 0, from)            // 与文件夹同一口径：插到目标那一格（非交换）
+  commitSiteOrder(ids)
+}
+function onSiteDragEnd() {
+  dragSite.value = ''
+  dragOverSite.value = ''
+  dragJustEnded = true
+  setTimeout(() => { dragJustEnded = false }, 0)
+}
+/* 乐观落位，失败退回。写的是**当前文件夹**的全量 id 名单（后端只替换这一个键）。 */
+async function commitSiteOrder(ids) {
+  const folder = openFolder.value
+  const prev = dsStore.siteOrder
+  dsStore.siteOrder = { ...prev, [folder]: ids }
+  try {
+    await dsStore.saveSiteOrder(folder, ids)
+  } catch (e) {
+    dsStore.siteOrder = prev
+    app.t(e && e.message ? e.message : '顺序保存失败', 'error')
+  }
+}
+
 const folderGroups = computed(() => {
   const map = new Map()  // top → Map(sub → sites[])
   for (const d of filtered.value) {
@@ -492,16 +720,48 @@ const folderGroups = computed(() => {
     subs.get(sub).push(d)
   }
   return [...map.entries()]
-    .sort(([a], [b]) => (a === UNGROUPED ? 1 : b === UNGROUPED ? -1 : byZh(a, b)))
+    .sort(([a], [b]) => {
+      // 拖过的按名单序；两边都没上过名单才落回默认（拼音 + 「其他」沉底）
+      const ra = folderRank.value.get(a)
+      const rb = folderRank.value.get(b)
+      if (ra !== undefined && rb !== undefined) return ra - rb
+      if (ra !== undefined) return -1
+      if (rb !== undefined) return 1
+      return a === UNGROUPED ? 1 : b === UNGROUPED ? -1 : byZh(a, b)
+    })
     .map(([top, subs]) => {
+      // 站点顺序名单是**按文件夹分开的**，故在这里按 top 取自己那一份 —— 用全局 Map 会让
+      // 「换过文件夹的站点」带着上一个文件夹的名次串味（每个文件夹的名次都从 0 开始）。
+      const srank = new Map()
+      ;(dsStore.siteOrder[top] || []).forEach((id, i) => srank.set(id, i))
       const ordered = [...subs.entries()]
         .sort(([a], [b]) => (a === '' ? 1 : b === '' ? -1 : byZh(a, b)))
-        .map(([sub, sites]) => ({ key: sub, sites }))
+        .map(([sub, sites]) => ({ key: sub, sites: [...sites].sort((a, b) => {
+          // 上过名单的排前按名单序；没上过的（新站点）垫后保持接口原序（sort 稳定）
+          const ra = srank.get(a.id)
+          const rb = srank.get(b.id)
+          if (ra !== undefined && rb !== undefined) return ra - rb
+          if (ra !== undefined) return -1
+          if (rb !== undefined) return 1
+          return 0
+        }) }))
       const flat = ordered.flatMap(s => s.sites)
       // 收起态预览：网格里的文件夹卡不能只有一行标题（否则是一排细条），
       // 露几个站名让它读起来像「装着东西的卡」
       // 预览取 3 个：chip 半宽两列排布，3 个 + 「+N」正好两行，收起态的卡高矮才齐
-      return { key: top, count: flat.length, subs: ordered, preview: flat.slice(0, 3).map(d => d.name) }
+      // 折叠态小结带（v0.68）：根级刻意零 API 调用，故这三项全部由**已在内存的站点行**聚合，
+      // 不新增任何请求（url_count / linked_source_count 由列表接口直接下发）。
+      // ⚠️ 这里是「逐字段重建对象」：新增字段**必须同时补进模板**，漏一个模板读到 undefined
+      // 就可能 .length/.slice 抛错，把整个文件夹墙打成白屏（preview 曾经被漏过一次）。
+      const urls = flat.reduce((n, d) => n + (Number(d.url_count) || 0), 0)
+      const sources = flat.reduce((n, d) => n + (Number(d.linked_source_count) || 0), 0)
+      const latest = flat.reduce((m, d) => (d.updated_at && d.updated_at > m ? d.updated_at : m), '')
+      return {
+        key: top, count: flat.length, subs: ordered,
+        subCount: ordered.filter(s => s.key).length,   // 二级分组数（'' = 未分层，不计）
+        preview: flat.slice(0, 3).map(d => d.name),
+        urls, sources, latest,
+      }
     })
 })
 /* 已经在某个文件夹里时，那一层的二级分组（subs 已随 filtered 过滤过）。
@@ -509,9 +769,13 @@ const folderGroups = computed(() => {
 const openGroup = computed(() =>
   openFolder.value ? folderGroups.value.find(g => g.key === openFolder.value) || null : null)
 
-/* 懒加载目标：文件夹墙上只有站名 chip、没有「最近抓取」，根级一个接口都不打；
-   进了层才拉这一层的全部站点 */
-const enrichTargets = computed(() =>
+/* 层内的站点，**拍平后的唯一顺序**：分组分段（二级名） + 段内按自定义名单序。
+   三个用处共用它，顺序才不会有第二份说法：
+   ① 表格视图的 `v-for`（以前直接渲染 `filtered`，那是接口原序、还会把二级分组打散）；
+   ② 拖动落位的索引计算（拖的必须是「屏幕上这一份」）；
+   ③ 懒加载目标 —— 文件夹墙上只有站名 chip、没有「最近抓取」，根级一个接口都不打，
+      进了层才拉这一层的全部站点。 */
+const openSites = computed(() =>
   openGroup.value ? openGroup.value.subs.flatMap(s => s.sites) : [])
 
 /* ── 文件夹改名（v0.62）─────────────────────────────────────────────────
@@ -641,7 +905,7 @@ const enrichState = ref({})    // dsId → true 加载中 | false 已结束
 const RUN_LABEL = { success: '成功', error: '失败', running: '运行中', cancelled: '已取消', paused: '已暂停', partial: '部分采集', empty: '未采集到' }
 
 function enrichCurrent() {
-  for (const d of enrichTargets.value) {
+  for (const d of openSites.value) {
     if (!(d.linked_source_count > 0)) { enrichState.value = { ...enrichState.value, [d.id]: false }; continue }
     if (enrichState.value[d.id] != null) continue
     enrichState.value = { ...enrichState.value, [d.id]: true }
@@ -652,7 +916,7 @@ function enrichCurrent() {
   }
 }
 watch(
-  () => enrichTargets.value.map(d => d.id).join(','),
+  () => openSites.value.map(d => d.id).join(','),
   () => { enrichCurrent() },
   { immediate: true }
 )

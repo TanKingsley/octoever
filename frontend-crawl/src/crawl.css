@@ -291,6 +291,13 @@ section > .card{margin-bottom:0}   /* section 自带间距，卡内不再留底 
 .src-table .src-name .nm{max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
 .src-table td.dom{max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .src-table tbody tr.running{background:var(--c-accent-light)}
+/* 层内表格的拖动排序（v0.68）：与卡片视图同一份顺序（见 DataSourcesView 的 openSites）。
+   `<tr>` 上画 outline 各家浏览器表现不一，改用**单元格内阴影**拼出上下两条线 —— 一行读起来
+   就是一条插入位。`.is-dragging` 只淡出，绿底（tr.running）照旧由上面那条规则给。 */
+.src-table tbody tr[draggable="true"]{cursor:grab}
+.src-table tbody tr[draggable="true"]:active{cursor:grabbing}
+.src-table tbody tr.is-dragging{opacity:.45}
+.src-table tbody tr.is-dragover>td{box-shadow:inset 0 2px 0 var(--c-accent),inset 0 -2px 0 var(--c-accent)}
 .td-status{display:inline-flex;align-items:center;gap:6px;font-size:12px}
 .td-status .dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
 /* gaps E 空态示例引导：这样开始步骤 */
@@ -978,34 +985,121 @@ td .zero{color:var(--c-warning);font-weight:600}
 .ds-section{margin-bottom:18px}
 .ds-section:last-child{margin-bottom:0}
 /* 根级文件夹墙：网格里一格一张文件夹卡 */
-.ds-card-view.ds-folders{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));
-  gap:16px;align-items:start}
-.ds-folders .ds-section{margin-bottom:0}
+.ds-card-view.ds-folders{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));
+  gap:18px;align-items:start}
+/* padding-top 给文件夹页签（.ds-folder::before 上凸 8px）让位，否则会压到上一行的卡上 */
+.ds-folders .ds-section{margin-bottom:0;padding-top:9px}
 .ds-folders > .ds-empty{grid-column:1/-1}  /* 空态别掉进某个格子里变成窄条 */
 /* 文件夹卡：整张卡即入口（role=button，见模板），hover 吃站点卡同款上浮 */
-.ds-folder{background:var(--c-surface);border:1px solid var(--c-border);border-radius:14px;cursor:pointer;
+.ds-folder{background:var(--c-surface);border:1px solid var(--c-border);border-radius:16px;cursor:pointer;
+  position:relative;
   box-shadow:0 1px 1px rgba(80,92,140,.03),0 10px 22px -14px rgba(80,92,140,.16);
   transition:transform .22s ease,box-shadow .22s ease,border-color .22s ease}
 .ds-folder:hover{transform:translateY(-3px);border-color:var(--c-accent);
   box-shadow:0 12px 30px -18px rgba(91,83,230,.42)}
 .ds-folder:focus-visible{outline:2px solid var(--c-accent);outline-offset:2px}
-.ds-folder-head{display:flex;align-items:center;gap:9px;padding:13px 16px 10px}
+.ds-folder-head{display:flex;align-items:center;gap:10px;padding:16px 18px 11px}
 .ds-folder-ico{display:flex;align-items:center;flex-shrink:0;color:var(--c-accent)}
-.ds-folder-ico svg{width:16px;height:16px}
-.ds-folder-name{font-weight:600;letter-spacing:-.2px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ds-folder-ico svg{width:20px;height:20px}
+.ds-folder-name{font-weight:700;font-size:15.5px;letter-spacing:-.3px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ds-folder-count{margin-left:auto;flex-shrink:0;font-size:11.5px;color:var(--c-text-muted);font-family:var(--font-mono, monospace)}
 /* 「进得去」的指示箭头：复用 chevronDown 转 -90° 指向右，hover 时随 accent 一起变实 */
 .ds-folder-go{display:flex;align-items:center;flex-shrink:0;color:var(--c-text-muted);transition:color .15s,transform .18s}
 .ds-folder-go svg{width:14px;height:14px}
 .ds-folder:hover .ds-folder-go{color:var(--c-accent);transform:translateX(2px)}
 /* 预览：文件夹卡光有一行标题会细成一根条，露几个站名才像卡。
-   chip 底色用 --c-text 派生（卡面是半透玻璃，--c-surface-alt 白叠白会看不见） */
-.ds-folder-peek{display:flex;flex-wrap:wrap;gap:6px;padding:0 16px 15px}
-.ds-peek-chip{max-width:calc(50% - 3px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font-size:11.5px;line-height:1.5;color:var(--c-text-secondary);
-  background:color-mix(in srgb,var(--c-text) 8%,transparent);border-radius:7px;padding:3px 9px}
-.ds-peek-more{font-size:11.5px;line-height:1.5;color:var(--c-text-muted);padding:3px 2px;
+   chip 底色走**分类色的淡填充**（卡身是中性玻璃，内里的填充块用 --dsc 轻轻染一下，
+   色只出现在「内容」上、不出现在卡面上）；半透玻璃上不能用 --c-surface-alt，白叠白会看不见 */
+.ds-folder-peek{display:flex;flex-wrap:wrap;gap:7px;padding:0 18px 13px}
+.ds-peek-chip{max-width:calc(50% - 4px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:12px;line-height:1.5;color:var(--c-text-secondary);
+  background:color-mix(in srgb,var(--dsc) 13%,transparent);border-radius:7px;padding:4px 10px}
+.ds-peek-more{font-size:12px;line-height:1.5;color:var(--c-text-muted);padding:4px 2px;
   font-family:var(--font-mono, monospace)}
+
+/* ── 文件夹卡着色（v0.68）：**卡面中性，色只落在「标识」与「内里填充」上** ──────
+   色相来自 utils/tone.js 的 categoryTone(一级分类)，模板透出 data-tone → var(--dsc)。
+   三类元素的分区口径（用户定的，别混）：
+   - **卡面永不上色**：本块**没有 background 规则**，卡身落回下方 .ds-site-archive .ds-folder
+     的中性玻璃（rgba(255,255,255,.62) + backdrop-filter）。层内站点卡才是整面上色的；
+     文件夹是父容器，父比子抢眼层次是反的，一整面墙四色铺开也太吵。**别顺手把水洗加回来。**
+   - **标识**上分类实色：页签（::before）/ 顶部 3px 渐变带（::after）/ 文件夹图标。
+   - **内里的填充块**上分类**浅色**：站名 chip / 站点数 chip / 小结带（含格间竖线与描边）。
+   色板必须与 .ds-card-grid .site-card[data-tone] 的 12 色**同值同源**，改一处要一起改。 */
+.ds-folders .ds-folder{--dsc:#3b82f6}
+.ds-folders .ds-folder[data-tone="news"]{--dsc:#2f6fed}
+.ds-folders .ds-folder[data-tone="media"]{--dsc:#06b6d4}
+.ds-folders .ds-folder[data-tone="agri"]{--dsc:#10b981}
+.ds-folders .ds-folder[data-tone="econ"]{--dsc:#65a30d}
+.ds-folders .ds-folder[data-tone="fin"]{--dsc:#d97706}
+.ds-folders .ds-folder[data-tone="gov"]{--dsc:#7c5cf0}
+.ds-folders .ds-folder[data-tone="tech"]{--dsc:#6366f1}
+.ds-folders .ds-folder[data-tone="edu"]{--dsc:#0ea5e9}
+.ds-folders .ds-folder[data-tone="med"]{--dsc:#e0533d}
+.ds-folders .ds-folder[data-tone="forum"]{--dsc:#f97316}
+.ds-folders .ds-folder[data-tone="ecom"]{--dsc:#c026d3}
+.ds-folders .ds-folder[data-tone="other"]{--dsc:#64748b}
+/* （卡身刻意无 background 规则：保持中性玻璃，理由见上方块头） */
+/* 顶部 3px 同色渐变带：与站点卡同款（inset 18 避开 16px 圆角，落在 padding 区内不压正文） */
+.ds-site-archive .ds-folders .ds-folder::after{content:"";position:absolute;top:0;left:18px;right:18px;height:3px;
+  border-radius:0 0 4px 4px;pointer-events:none;
+  background:linear-gradient(90deg,var(--dsc) 0%,color-mix(in srgb,var(--dsc) 40%,#fff) 100%)}
+/* 页签：左上凸出的小块（.ds-folders .ds-section 的 padding-top 就是给它让位的）——
+   有它这张卡才读成「文件夹」而不是又一张普通卡。暗色改为掺墨底，否则浅色页签在深底上过亮。 */
+.ds-site-archive .ds-folders .ds-folder::before{content:"";position:absolute;top:-8px;left:18px;width:76px;height:11px;
+  pointer-events:none;border-radius:9px 9px 0 0;
+  background:linear-gradient(180deg,color-mix(in srgb,var(--dsc) 34%,#fff) 0%,
+    color-mix(in srgb,var(--dsc) 18%,#fff) 100%)}
+[data-theme="dark"] .ds-site-archive .ds-folders .ds-folder::before{
+  background:linear-gradient(180deg,color-mix(in srgb,var(--dsc) 46%,#0f172a) 0%,
+    color-mix(in srgb,var(--dsc) 28%,#0f172a) 100%)}
+/* hover 的那一下跟随分类色（基类用的是 accent 紫）：卡身虽中性，但页签/顶带/图标已经
+   把这层「身份色」立住了，悬停描边再落回紫色就是两套色相在一张卡上打架。
+   :focus-visible 保持 accent 不动：焦点环是可达性 affordance，全站统一比跟随分类更重要。 */
+.ds-site-archive .ds-folders .ds-folder:hover{border-color:var(--dsc);
+  box-shadow:0 12px 30px -18px color-mix(in srgb,var(--dsc) 62%,transparent)}
+.ds-site-archive .ds-folders .ds-folder:hover .ds-folder-go{color:var(--dsc)}
+/* 图标是「标识」→ 上分类实色 */
+.ds-site-archive .ds-folders .ds-folder-ico{color:var(--dsc)}
+/* 站点数 chip：分类色的浅填充 + 同色淡描边（卡身中性，染色收在内里的小色块上） */
+.ds-site-archive .ds-folders .ds-folder-count{padding:2px 9px;border-radius:20px;color:var(--dsc);
+  background:color-mix(in srgb,var(--dsc) 13%,transparent);
+  border:1px solid color-mix(in srgb,var(--dsc) 30%,transparent)}
+[data-theme="dark"] .ds-site-archive .ds-folders .ds-folder-count{color:color-mix(in srgb,var(--dsc) 58%,#fff)}
+/* 小结带（入口链接 | 关联源 | [二级分组]）：同站点卡 .sc-props 的分段带，配色也跟站点卡对齐
+   —— 浅色填充 + 同色淡描边；暗色由 color-mix 掺透明自动适配（描边单独提实一档）。 */
+.ds-site-archive .ds-folders .ds-folder-stats{display:flex;gap:0;margin:0 18px;padding:9px 0;border-radius:11px;
+  background:color-mix(in srgb,var(--dsc) 9%,transparent);
+  border:1px solid color-mix(in srgb,var(--dsc) 24%,transparent)}
+[data-theme="dark"] .ds-site-archive .ds-folders .ds-folder-stats{
+  border-color:color-mix(in srgb,var(--dsc) 36%,transparent)}
+.ds-site-archive .ds-folders .ds-folder-stat{flex:1 1 0;min-width:0;display:flex;flex-direction:column;
+  align-items:center;gap:1px}
+.ds-site-archive .ds-folders .ds-folder-stat + .ds-folder-stat{
+  border-left:1px solid color-mix(in srgb,var(--dsc) 20%,transparent)}
+[data-theme="dark"] .ds-site-archive .ds-folders .ds-folder-stat + .ds-folder-stat{
+  border-color:color-mix(in srgb,var(--dsc) 32%,transparent)}
+.ds-fs-val{font-size:14px;font-weight:700;letter-spacing:-.3px;color:var(--c-text);line-height:1.25}
+.ds-fs-lbl{font-size:10.5px;color:var(--c-text-muted);white-space:nowrap}
+/* 页脚：最近更新 + 右侧「进入文件夹」提示（hover 时随分类色实起来，呼应右上箭头） */
+.ds-folder-foot{display:flex;align-items:center;gap:8px;padding:10px 18px 15px;font-size:11px;
+  color:var(--c-text-muted)}
+.ds-folder-time{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ds-folder-more{margin-left:auto;flex-shrink:0;transition:color .15s}
+.ds-folder:hover .ds-folder-more{color:var(--dsc)}
+/* ── 文件夹拖动排序（v0.68）───────────────────────────────────────────────
+   `draggable` 属性只在**允许拖**时才挂上（根级 + 无任何筛选 + 没在改名，见 canDragFolders），
+   所以抓手指针直接挂 `[draggable="true"]`，不用再同步一个 class 省得两处打架。
+   加 `.ds-site-archive` 前缀是为了压过上面那组同前缀的 hover 规则（选择器权重一致才稳）。 */
+.ds-site-archive .ds-folders .ds-folder[draggable="true"]{cursor:grab}
+.ds-site-archive .ds-folders .ds-folder[draggable="true"]:active{cursor:grabbing}
+/* 被拖的那张淡出：浏览器自己给的拖影是半透明的，源卡不淡看着像「复制了一份」 */
+.ds-site-archive .ds-folders .ds-folder.is-dragging{opacity:.4;border-style:dashed}
+/* 落点用 outline 而非 border —— border 会改盒宽，拖动时整格网格会抖一下。
+   落点语义是「插到这一格的位置」（不是交换），故不分左右边；方向由 drop 时的索引位移决定。 */
+.ds-site-archive .ds-folders .ds-folder.is-dragover{
+  outline:2px solid var(--dsc);outline-offset:2px;
+  box-shadow:0 10px 26px -16px color-mix(in srgb,var(--dsc) 70%,transparent)}
 /* 层内面包屑：返回钮 + 「/ 文件夹名」+ 站点数 */
 .ds-crumb{display:flex;align-items:center;gap:8px;margin-bottom:14px}
 .ds-back{display:inline-flex;align-items:center;gap:5px;padding:6px 12px;cursor:pointer;
@@ -1047,6 +1141,16 @@ td .zero{color:var(--c-warning);font-weight:600}
   border-radius:14px;padding:16px;cursor:pointer;transition:transform .22s ease,box-shadow .22s ease,border-color .22s ease}
 .site-card:hover{transform:translateY(-3px);border-color:var(--c-accent);box-shadow:var(--shadow-md)}
 .site-card.selected{border-color:var(--c-accent);box-shadow:0 0 0 3px var(--c-accent-light)}
+/* ── 层内站点拖动排序（v0.68）── 与文件夹那套同口径（crawl.css 上方 .ds-folders 块）
+   `draggable` 只在可拖时才挂（层内 + 无筛选 + 没在改名），故指针直接挂 [draggable="true"]。
+   `.site-card:hover` 有 `transform:translateY(-3px)` —— 拖动中的卡不吃它，否则源卡一边淡出
+   一边上浮，看着像在跟拖影打架。 */
+.site-card[draggable="true"]{cursor:grab}
+.site-card[draggable="true"]:active{cursor:grabbing}
+.site-card.is-dragging{opacity:.4;border-style:dashed;transform:none!important;box-shadow:none}
+.site-card.is-dragging:hover{transform:none;box-shadow:none}
+/* 落点用 outline：不动盒宽。色相跟着卡自己的分类色（--dsc，见 .site-card[data-tone]） */
+.site-card.is-dragover{outline:2px solid var(--dsc,var(--c-accent));outline-offset:2px}
 .site-card .sc-checkbox{position:absolute;top:14px;left:14px;width:18px;height:18px;z-index:2;
   border:1.5px solid var(--c-border);border-radius:5px;cursor:pointer;
   display:flex;align-items:center;justify-content:center;background:var(--c-surface);transition:all .15s}

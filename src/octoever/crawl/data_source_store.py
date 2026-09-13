@@ -59,6 +59,19 @@ _CONFIG_KEY = "data_sources"
 CAT_SEP = re.compile(r"[/-]")
 CAT_SEG_MAX = 20   # 每一段（一级 / 二级）的名字长度上限
 
+# 文件夹墙的自定义顺序（v0.68）：存**一级分类名**的有序列表（见 DataSourceStore.folder_order）。
+# 文件夹不是实体（是对 category 一级段的派生分组），顺序挂不到任何站点行上，只能单独存一份名单。
+# 键名与 _CONFIG_KEY 并列，落在同一个 Tenant.config JSON 里 → 零迁移。
+_FOLDER_ORDER_KEY = "ds_folder_order"
+_FOLDER_ORDER_MAX = 200   # 名单长度上限（生产实际只有个位数文件夹，纯防御）
+
+# 文件夹**内部**的站点顺序（v0.68）：`{一级分类名: [数据源 id, ...]}`。
+# 站点是实体、顺序本可以挂在行上，但那样要动 data_sources 表结构 + 影响导出/导入/CSV 往返；
+# 按文件夹存一份「id 有序名单」是纯新增，站点换文件夹时旧名单里的 id 自动失效（渲染侧忽略）。
+_SITE_ORDER_KEY = "ds_site_order"
+_SITE_ORDER_MAX = 2000    # 单个文件夹内的站点数上限（纯防御）
+_SITE_ID_MAX = 64         # 数据源 id（`ds_` + 12 位 hex）的长度上限
+
 
 def cat_parts(v) -> tuple[str, str]:
     """`政务-政务公开` → `("政务", "政务公开")`；无分隔符 → `(整串, "")`；空 → `("其他", "")`。
@@ -115,6 +128,23 @@ def _str_list(v) -> list[str]:
     if not isinstance(v, list):
         return []
     return [str(x).strip() for x in v if isinstance(x, str) and str(x).strip()]
+
+
+def _clean_site_order(raw) -> dict[str, list[str]]:
+    """`{文件夹名: [id, ...]}` 读侧清洗：非 dict → {}；值非 list / 空名 → 丢掉该键。
+
+    只做**形状**归一，不校验 id 是否真实存在 —— 站点换文件夹/被删后旧 id 留在名单里是
+    预期内的（渲染侧按「命中才排」取用），这里清掉反而会让顺序在下次拖动前意外丢失。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, list[str]] = {}
+    for k, v in raw.items():
+        name = str(k or "").strip()
+        ids = _str_list(v)
+        if name and ids:
+            out[name] = ids
+    return out
 
 
 def _gen_id(prefix: str) -> str:
@@ -839,6 +869,110 @@ class DataSourceStore(TenantConfigStoreMixin):
                 return None
             return [copy.deepcopy(s) for s in self._sources(cfg)
                     if (s.get("data_source_id") or "") == ds_id]
+        finally:
+            session.close()
+
+    # ---- 文件夹墙顺序 ----
+
+    def folder_order(self, tenant_id: str) -> list[str]:
+        """文件夹墙的自定义顺序（一级分类名列表，深拷贝）。缺键 → `[]`（= 全走默认拼音序）。"""
+        session = get_meta_session()
+        try:
+            cfg = self._get_config(session, tenant_id)
+            return _str_list(cfg.get(_FOLDER_ORDER_KEY) or [])
+        finally:
+            session.close()
+
+    @_config_locked
+    def set_folder_order(self, tenant_id: str, names) -> list[str]:
+        """整表替换文件夹顺序。返回落库后的结果。
+
+        **刻意不校验名单里的名字是否还对应存在的文件夹**：文件夹是对 category 一级段的
+        派生分组，会随站点改名/删空而出现/消失。留着「暂时空了」的名字，等文件夹回来时
+        顺序还在；真正的自愈在前端 —— 每次拖动都回写**当前真实文件夹**全量名单。
+        在这边做「对照现有站点清理」要先扫全部站点，还会把排序意图一起抹掉。
+        """
+        items: list[str] = []
+        seen: set[str] = set()
+        for raw in names or []:
+            v = str(raw or "").strip()[:CAT_SEG_MAX]
+            if not v or v in seen:
+                continue
+            seen.add(v)
+            items.append(v)
+            if len(items) >= _FOLDER_ORDER_MAX:
+                break
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                raise ValueError("租户不存在")
+            cfg = self._get_config(session, tenant_id)
+            cfg[_FOLDER_ORDER_KEY] = items
+            self._save_config(session, row, cfg)
+            logger.info(f"文件夹顺序已更新: tenant={tenant_id}, n={len(items)}")
+            return list(items)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    # ---- 文件夹内站点顺序 ----
+
+    def site_order(self, tenant_id: str) -> dict:
+        """`{一级分类名: [数据源 id, ...]}`（深拷贝）。缺键 → `{}`（= 全走默认序）。"""
+        session = get_meta_session()
+        try:
+            cfg = self._get_config(session, tenant_id)
+            return _clean_site_order(cfg.get(_SITE_ORDER_KEY))
+        finally:
+            session.close()
+
+    @_config_locked
+    def set_folder_site_order(self, tenant_id: str, folder, ids) -> dict:
+        """只替换**某一个文件夹**的站点顺序，其余文件夹原样保留。返回整份名单。
+
+        刻意做成「一次一个文件夹」而不是整表替换：站点顺序是按文件夹分开看的，
+        整表替换意味着前端每次拖动都得先持有全部文件夹的名单 —— 少一个就是别处顺序被抹掉。
+        传空列表 = 删掉该文件夹的键（回到默认序），不是存一个空名单。
+        """
+        name = str(folder or "").strip()[:CAT_SEG_MAX]
+        if not name:
+            raise ValueError("文件夹名不能为空")
+        items: list[str] = []
+        seen: set[str] = set()
+        for raw in ids or []:
+            v = str(raw or "").strip()[:_SITE_ID_MAX]
+            if not v or v in seen:
+                continue
+            seen.add(v)
+            items.append(v)
+            if len(items) >= _SITE_ORDER_MAX:
+                break
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                raise ValueError("租户不存在")
+            cfg = self._get_config(session, tenant_id)
+            cur = cfg.get(_SITE_ORDER_KEY)
+            cur = dict(cur) if isinstance(cur, dict) else {}
+            if items:
+                cur[name] = items
+            else:
+                cur.pop(name, None)
+            cfg[_SITE_ORDER_KEY] = cur
+            self._save_config(session, row, cfg)
+            logger.info(f"站点顺序已更新: tenant={tenant_id}, folder={name}, n={len(items)}")
+            return _clean_site_order(cur)
+        except Exception:
+            session.rollback()
+            raise
         finally:
             session.close()
 
