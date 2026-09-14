@@ -66,9 +66,14 @@ def evaluate_quality(stats: dict | None, items: list | None, source: dict) -> di
     content_off = (source.get("parse") or {}).get("include_content", True) is False
     low_text = False
     avg_text_len = 0
-    if produced > 0 and min_text_len > 0 and not content_off:
-        lens = [len(str(i.get("content") or "")) for i in items]
-        avg_text_len = round(sum(lens) / produced)
+    # 文档页行（详情页自身就是 PDF/Word，v0.69 引擎埋 `_doc_page`）：正文**刻意留空**（内容在
+    # 「附件文件」列里），与上面的 `content_off` 同理 —— 把它们算进平均长度会让纯文档源恒判低文本
+    # → 进 `bad` → 持续告警 + 布防重试，而它其实一切正常。故平均只在**非文档页行**上算；
+    # 全是文档页时直接免判（`avg_text_len` 保持 0）。
+    _text_items = [i for i in items if not (isinstance(i, dict) and i.get("_doc_page"))]
+    if _text_items and min_text_len > 0 and not content_off:
+        lens = [len(str(i.get("content") or "")) for i in _text_items]
+        avg_text_len = round(sum(lens) / len(_text_items))
         low_text = avg_text_len < min_text_len
     ratio = round(produced / fetched, 2) if fetched > 0 else 0.0
     # 死配置键启用（B2）：去重率阈值 / 比例口径阈值接入信号，与 config 注释承诺一致

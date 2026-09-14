@@ -37,8 +37,9 @@ from .anticrawl import AntiCrawlBlocked
 from .rate_default import rate_default  # 限速默认值唯一事实源（0=不限速，勿 or 吞 0）
 from .fetcher import AttachmentTooLarge, CrawlFetcher, http_status_label, legacy_tls_hint
 from .jpage import extract_embedded_list
-from .parser import (api_to_text, extract_field, extract_links, extract_links_from_json_html,
-                     extract_text, extract_title_ex, extract_urls_from_json, parse_sitemap)
+from .parser import (api_to_text, extract_field, extract_link_entries,
+                     extract_link_entries_from_json_html, extract_links, extract_text,
+                     extract_title_ex, extract_urls_from_json, looks_like_json, parse_sitemap)
 from .robots import RobotsChecker
 from .security import (BlacklistBlocked, extract_host, host_in_allowed,  # host_in_allowed 仅剩域名规则匹配处（:316）
                        is_blacklisted_host, load_domain_blacklist, scope_allows)
@@ -157,29 +158,102 @@ _ATTACHMENT_MAGIC = (
 # 每个都是一次真实请求 + 一个预算单位，不设闸就是「一条详情页烧掉整轮预算」。
 _ATTACHMENT_MAX_TRIES = 3
 
+# ── 内嵌 JS 媒体数组（v0.72）────────────────────────────────────────────────
+# TRS / 汇岚政务模板的「附件」区块：真实地址只写在 <script> 的 JS 对象字面量里，页面上那个
+# `<a href="…docx">` 是 `document.write` 在浏览器里**现拼**的 —— 静态抓取时那段 DOM 压根不存在。
+# 实测（2026-09-14 辽宁省公安厅 gat.ln.gov.cn）：原始 HTML 里指向 .docx/.pdf 的 `<a>` **0 个**，
+# 而页面里有 `attachHuilanMediaArray.push({'src':'/gat/…/2024062515061587390.docx',
+# 'title':'辽公通［2020］191号 …通知.docx','type':'ATTACHMENT'})`。
+#
+# 与 jpage 的**内嵌 XML 列表**是同一族做法：数据随首屏 HTML 一起下发 —— 不需要 Playwright、
+# 不需要逆向 JS、不需要额外请求（渲染那条路的代价是整轮串行 + 每页起一次浏览器）。
+#
+# 判据是**双闸**（键名像地址 + 值后缀是已知文档类型），不是保守而是必需：JS 里到处是
+# `'/static/app.js'` 这类字符串字面量，只按「不是网页后缀」放行的话候选队列会被噪声占满 ——
+# 每个候选都是一次真实请求 + 一个抓取预算单位，而候选上限只有 `_ATTACHMENT_MAX_TRIES` 个。
+_SCRIPT_BODY_RE = re.compile(r"<script\b[^>]*>(.*?)</script\s*>", re.S | re.I)
+# 一层对象字面量（真实模板没有嵌套对象）；上限 2000 字防意外跑飞。
+_JS_OBJ_RE = re.compile(r"\{([^{}]{0,2000})\}", re.S)
+# `key: 'value'` / `"key":"value"`；值允许 `\'` 这类转义。**值前的引号是必须的** ——
+# 少了它，`'http://x.pdf'` 里那个 `http:` 也会被认成一个键。
+_JS_KV_RE = re.compile(r"""['"]?([A-Za-z_$][\w$]*)['"]?\s*:\s*(['"])((?:[^\\]|\\.)*?)\2""", re.S)
+# 哪些键名算「这是个地址」（小写比较）。**用 tuple 不用 set**：命中顺序必须可复现
+# （set 的迭代顺序随 PYTHONHASHSEED 变，同一页两次跑会给出不同的 URL/名字）。
+_JS_URL_KEYS = ("src", "url", "href", "file", "fileurl", "filepath", "path",
+                "downloadurl", "attachurl", "attachpath", "docurl")
+# 哪些键名算「这是给用户看的名字」，**按优先级**排列（`title` 是模板里明确的文档名，最可信）。
+# 取到的名字直接喂 v0.71 的命名 —— `_attachment_stem` 会剥掉与真实格式同名的那个后缀
+# （模板里的 title 通常自带 `.docx`），故这里**不要**自己先剥一遍。
+_JS_TITLE_KEYS = ("title", "filename", "filetitle", "name", "origname", "originalname")
 
-def attachment_candidates(body: str, selector: str, base_url: str) -> list[str]:
-    """详情页 HTML → **像文档的**附件候选 URL（保序：已知文档扩展名的在前，未知的在后）。
+
+def extract_embedded_media(body: str, base_url: str) -> list[tuple[str, str]]:
+    """HTML 的 `<script>` 里**内嵌 JS 媒体数组**中的文档条目 → `[(绝对 URL, 名字)]`（保序、去重）。
+
+    `name` 取自 JS 的 `title` 一类字段（可能为空串）；URL 相对 JS 里的写法（多为 `/gat/…`
+    绝对路径）经 `urljoin(base_url, …)` 归一。
+
+    **fail-open 是第一纪律**（同 `jpage.extract_embedded_list`）：认不出就是 `[]`，不抛错、
+    不告警 —— 99% 的页面本来就没有这种东西，把它当异常是自找噪声。
+    """
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for sm in _SCRIPT_BODY_RE.finditer(body or ""):
+        for om in _JS_OBJ_RE.finditer(sm.group(1)):
+            kv = {k.lower(): v for k, _q, v in _JS_KV_RE.findall(om.group(1))}
+            rel = ""
+            for k in _JS_URL_KEYS:
+                val = (kv.get(k) or "").strip()
+                if val and _url_ext(val) in _ATTACHMENT_DOC_EXTS:
+                    rel = val
+                    break
+            if not rel:
+                continue
+            url = urllib.parse.urljoin(base_url, rel)
+            if url in seen:
+                continue
+            seen.add(url)
+            name = next((kv[k].strip() for k in _JS_TITLE_KEYS if (kv.get(k) or "").strip()), "")
+            out.append((url, name))
+    return out
+
+
+def attachment_candidates(body: str, selector: str, base_url: str) -> list[tuple[str, str]]:
+    """详情页 HTML → **像文档的**附件候选 `[(URL, 名字)]`（保序：已知文档扩展名的在前，未知的在后）。
+
+    两个来源**并列**（不是「选择器找不到才兜底」—— 辽宁站两种形态同时存在，兜底会漏掉一半）：
+
+    ① 选择器命中的链接。名字**留空**：正文容器里的锚文本常是「下载」「点击下载」，拿它当文件名
+       会得到一堆 `下载.pdf`；这类条目的名字由调用方按页面标题兜（`_attachment_stem`）。
+    ② 内嵌 JS 媒体数组（`extract_embedded_media`）。名字取自 JS 的 `title` 字段 ——
+       那是**文档自己的名字**，比页面标题更准，也正是用户在目录页上看到的那个。
 
     为什么不能直接取 `extract_links(...)[0]`：选择器命中什么就是什么，一个 `div.content a`
     会把「在线预览」「相关政策」这类网页也算进来，而它们被 doc_parser 解析出的东西看着像正文、
     实则平台壳 —— 静默的错数据。故先按扩展名筛：文档后缀入选、网页后缀排除、判不出来的
     （无扩展名 / `/download?id=7`）留在队尾靠**下载后魔数**定夺（见 `attachment_ext_effective`）。
     """
-    urls = extract_links(body, selector, base_url) if (selector or "").strip() else []
-    docs: list[str] = []
-    unknown: list[str] = []
-    for u in urls:
+    urls: list[tuple[str, str]] = []
+    if (selector or "").strip():
+        urls = [(u, "") for u in extract_links(body, selector, base_url)]
+    urls += extract_embedded_media(body, base_url)
+    docs: list[tuple[str, str]] = []
+    unknown: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for u, name in urls:
+        if u in seen:
+            continue  # 同一份文档被两条来源同时点到（选择器 + JS 数组）→ 只下一次
+        seen.add(u)
         ext = _url_ext(u)
         if ext in _ATTACHMENT_DOC_EXTS:
-            docs.append(u)
+            docs.append((u, name))
         elif ext in _ATTACHMENT_SKIP_EXTS and "?" not in u:
             continue  # 静态非文档（`x.html` / `x.zip` / `x.jpg`）→ 不是附件
         elif not ext and u.split("?", 1)[0].endswith("/"):
             continue  # 目录式路径（`/list/`）→ 列表页，不是附件
         else:
             # 无扩展名 / 不认识的后缀 → 魔数定夺（含带查询串的动态下载端点 `download.php?id=7`）
-            unknown.append(u)
+            unknown.append((u, name))
     return docs + unknown
 
 
@@ -192,6 +266,29 @@ def _url_ext(url: str) -> str:
     seg = path.rsplit("/", 1)[-1]
     dot = seg.rfind(".")
     return seg[dot + 1:].lower() if dot > 0 else ""
+
+
+def _is_document_url(url: str) -> bool:
+    """详情页**自身**就是一份文档（`…/xx.pdf`）—— 与「页面里挂着附件链接」是两回事（v0.69）。
+
+    判据只看 URL 路径后缀（复用 `_url_ext` 与 `_ATTACHMENT_DOC_EXTS`），零请求零开销。
+
+    **局限（如实记）**：无后缀的文档地址（`/detail?id=1` 实际返回 PDF）判不出来 —— 那要看
+    响应头或魔数，而抓取器对引擎的契约是 `(status, body)`，响应头到不了引擎。
+    """
+    return _url_ext(url) in _ATTACHMENT_DOC_EXTS
+
+
+def _doc_title_from_url(url: str) -> str:
+    """文档页的标题 = URL 末段文件名（URL 解码、去后缀）。
+
+    这类页没有 HTML，`title_selector` 无从执行，文件名是**唯一**可用的来源，也正是用户
+    在目录页上点进来时看到的那个名字。取法与 `_save_attachment` 的 stem 同口径
+    （`seg.rpartition(".")[0]`）—— 别在这里另发明一套「怎么从 URL 取名字」。
+    """
+    seg = (url or "").split("?", 1)[0].split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+    seg = urllib.parse.unquote(seg)
+    return seg.rpartition(".")[0] if "." in seg else seg
 
 
 def attachment_ext_effective(name: str, raw: bytes) -> str:
@@ -755,9 +852,46 @@ def _safe_filename(name: str) -> str:
     """落盘文件名里的一段：只留 `\\w`（Unicode 字母数字，含中文），其余换 `_`；空 → "file"。
 
     与 export._safe_part 同口径（不为此从 export 引模块）；附件原名常含空格/书名号/百分号转义，
-    直接当文件名既会撞路径分隔符也不好用。
+    直接当文件名既会撞路径分隔符也不好用。注意 `.` 也在被替换之列 → 本函数**从不返回带点的串**。
     """
     return re.sub(r"[^\w]+", "_", str(name or "")).strip("_") or "file"
+
+
+# 单个路径分量的字节上限是 255（APFS / ext4 同），中文一字 3 字节 → 长标题不截断就会
+# `open()` 抛 OSError。取 170 给 `{16 位哈希}_{名字}.{后缀}` 的其余部分留足余量。
+_MAX_STEM_BYTES = 170
+
+
+def _clip_bytes(s: str, limit: int) -> str:
+    """按 **UTF-8 字节**截断（文件名上限是字节不是字符）；截完为空 → "file"。"""
+    b = s.encode("utf-8")
+    if len(b) <= limit:
+        return s
+    return b[:limit].decode("utf-8", "ignore").strip("_") or "file"
+
+
+def _attachment_stem(url: str, name_hint: str, ext: str) -> str:
+    """原件落盘名的「名字段」：优先 `name_hint`（该行标题），空/不可用则回落 URL 末段文件名。
+
+    `name_hint` = 页面标题（v0.71）—— 政务站的文件名常是 `P0202….pdf` 这种零信息量编号，而标题
+    写的是「关于印发XX管理办法的通知」，用它命名才认得出来。
+
+    三条规整缺一不可（任一漏掉都会让落盘**静默失败**，见 `_save_attachment` 的 except）：
+    - **先剥同名后缀**：标题本身常就带后缀（列表锚文本「关于印发甲的通知.pdf」），且必须在下
+      一行 `_safe_filename` **之前**剥 —— 它把 `.` 一并换成 `_`，剥晚了就认不出后缀了；
+    - `_safe_filename`：标题含空格/书名号/斜杠/换行，斜杠会被**当成路径分隔符**；
+    - **按字节截断**（`_clip_bytes`）。
+    """
+    hint = (name_hint or "").strip()
+    if hint and ext and hint.lower().endswith("." + ext.lower()):
+        # 只剥与**真实格式相同**的尾巴：标题里「2024.1号」这类点号很常见，见点就切会拦腰砍断标题。
+        hint = hint[: -len(ext) - 1]
+    stem = _safe_filename(hint) if hint.strip() else ""
+    if not stem or stem == "file":
+        seg = url.split("?", 1)[0].split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+        stem_raw = seg.rpartition(".")[0] if "." in seg else seg
+        stem = _safe_filename(urllib.parse.unquote(stem_raw))
+    return _clip_bytes(stem, _MAX_STEM_BYTES)
 
 
 async def cleanup_expired_attach(attach_dir: Path, retention_days: int = 0) -> int:
@@ -990,7 +1124,8 @@ async def run_crawl(
     _post_render_warned: set[str] = set()
 
     async def _get(url: str, *, render: bool | None = None, raw: bool = False,
-                   request: tuple[str, str] | None = None) -> tuple[int, str | bytes]:
+                   request: tuple[str, str] | None = None,
+                   as_page: bool = False) -> tuple[int, str | bytes]:
         """取页（速率/配额/取消/反爬的唯一前门）。`render` 透传给 fetcher：
         None=用实例配置；False=本次强制静态（「仅列表页渲染」时详情阶段走这条）。
 
@@ -1006,6 +1141,11 @@ async def run_crawl(
         - **不增 `stats["fetched"]`、不推进页码进度**：那是「抓了多少**页**」的口径，试抓面板与
           进度 UI 都吃它；附件混进去会让「32 页」显示成「71 页」，用户无从对账。改记
           `stats["attachments"]`。
+
+        `as_page=True`（v0.69，**只在 `raw` 同时为真时有意义**）= 这次 raw 取的不是「页面里挂的
+        附件」，而是**详情页本身**。上面两条豁免对它都不成立 —— 它就是主页面：CDN 那条理由不适用
+        （同域），而页数/进度当然要算它一份。实现上把两条口径统一挂到 `page_like = not raw or
+        as_page`，附件计数**照记**（它确实是一次附件下载，对账口径不变）。
         """
         await rate_limiter.wait()
         if cancel_event is not None and cancel_event.is_set():
@@ -1077,21 +1217,25 @@ async def run_crawl(
         outcome = "ok" if status < 400 else ("http_4xx" if status < 500 else "http_5xx")
         metrics.fetch(source_id, tenant_id, outcome)
         _tally_attempt(outcome)
+        # 口径分界（见 docstring）：`page_like` = 「这一份产出该算作一页」。纯附件（页面里挂的
+        # 链接）不算页；文档详情页（raw + as_page）与所有文本请求都算。
+        page_like = (not raw) or as_page
         if stats is not None:
-            if raw:
+            if raw and status < 400:
                 # 附件计数（口径见 docstring）：只计**成功拿到响应体**的 —— 4xx/5xx 由调用方记 failed，
                 # 两边不重不漏（不像 `fetched` 那样「任何 HTTP 状态都算一页」，附件这个数要能当对账数用）。
-                if status < 400:
-                    _tally_attachment(stats, "downloaded")
-            else:
+                # 文档详情页**照记**：它确实是一次附件下载，这一格是对账数，不因来源不同而少一笔。
+                _tally_attachment(stats, "downloaded")
+            if page_like:
                 stats["fetched"] = stats.get("fetched", 0) + 1  # 抓取计数（含列表页与详情页）
-        if not raw:
+        if page_like:
             await _report_progress()  # 实时进度：与 stats.fetched 同口径（任何 HTTP 状态都计一页）
         # 反爬自适应（默认关）：403/429 → 退避；连续超阈值 → 抛 AntiCrawlBlocked 终止本轮，
         # 由 runner 落暂停态 + 告警。未达阈值时正常返回（调用方按 HTTP 4xx 记失败继续）。
         # **附件请求（raw）豁免累加器**：理由见函数 docstring（CDN 的 403 不代表主站在拦我们）。
+        # `as_page` 的文档详情页是同域的**主页面**，那条理由不成立 → 与文本请求同口径计入。
         if anticrawl and status in (403, 429):
-            if raw:
+            if raw and not as_page:
                 # 只说话不记账（同上：附件成败由调用方记唯一一次），这里要点明的是**豁免**本身
                 emit_log("WARN", f"附件被拒 {url}: {http_status_label(status)}（不计入反爬判定）")
             else:
@@ -1129,13 +1273,18 @@ async def run_crawl(
         except Exception as e:
             emit_log("WARN", f"原始 HTML 保存失败 {url}: {e}")
 
-    def _save_attachment(url: str, raw: bytes) -> dict | None:
+    def _save_attachment(url: str, raw: bytes, name_hint: str = "") -> dict | None:
         """附件**原件**落盘 → 引用 dict（`{path,name,url,size,sha1}`）；失败只 WARN 返回 None。
 
-        布局 `{source_id}/{YYYY-MM-DD}/{sha1[:16]}_{安全名}.{ext}`：内容哈希命名 → 同文件只存一份
-        （同 sha 命中本轮 `_attach_seen` 直接复用，跨轮/跨日由「目标已存在则跳过」兜）。
+        布局 `{source_id}/{YYYY-MM-DD}/{sha1[:16]}_{安全名}.{ext}`：同文件只存一份 —— 同轮由
+        `_attach_seen` 复用，跨轮/跨日按 `{key}_*` 找回已有那份（见下）。
         文件名带哈希前缀是**承重设计**（不是美观）：落库列只有一个字符串（定位符），导出时得靠
-        它还原原文件名（`artifacts._display_name` 反过来剥前缀）。
+        它还原对外文件名（`artifacts._display_name` 反过来剥前缀）。
+
+        `name_hint`（v0.71）= 该行标题：政务站原件名常是 `P0202….pdf` 这类编号，用标题命名才认得出
+        是哪个文。空则回落 URL 末段文件名。三条规整见 `_attachment_stem`，**漏一条就是落盘失败**。
+        注意同内容命中 `_attach_seen` 时**首个名字胜出**（第二轮起的 hint 不同也不改名）——
+        内容哈希是我们唯一的跨行去重键，按名分叉会存出多份同样的字节。
 
         **磁盘异常绝不冒出去** —— 附件落盘是尽力而为，不该让整轮爬虫失败（同 `_save_raw` 纪律）。
         """
@@ -1145,18 +1294,27 @@ async def run_crawl(
             cached = _attach_seen.get(key)
             if cached:
                 return cached
-            seg = url.split("?", 1)[0].split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1]
-            stem_raw = seg.rpartition(".")[0] if "." in seg else seg
-            stem = _safe_filename(urllib.parse.unquote(stem_raw))
+            stem = _attachment_stem(url, name_hint, ext)
             day = datetime.now().strftime("%Y-%m-%d")
+            target = attach_dir / day / f"{key}_{stem}.{ext}"
+            # 跨轮/跨日去重**按内容哈希**，与名字无关（v0.71 起名字换成标题，名字不再稳定 —— 同一个
+            # 文件在 A 页叫「关于印发甲的通知」、在 B 页叫「甲通知（附件）」，只按名字判会存成两份）。
+            # 今天这条线本来靠「URL 末段同名 + 内容同哈希」偶然成立，换成标题后**必须显式查**。
+            # 只在本轮目标不存在时才扫（`_attach_seen` 已挡掉同轮重复），扫的是本租户本源的目录。
+            if not target.exists():
+                older = sorted(attach_dir.glob(f"*/{key}_*"))
+                if older:  # 命中即复用**先存的那份**名与路径（同 `_attach_seen` 的首个胜出语义）
+                    target = older[0]
             ref = {
-                "path": f"{source_id}/{day}/{key}_{stem}.{ext}",
-                "name": f"{stem}.{ext}",
+                "path": f"{source_id}/{target.parent.name}/{target.name}",
+                # 对外名 = 落盘名剥掉哈希前缀（同 `artifacts._display_name` 的反向口径）。
+                # 按**首个**下划线切：`{16 位哈希}_{stem}` 里的 stem 出自 `_safe_filename`（`:\\w+`、
+                # 首尾无下划线），故不可能切错，也就不必把那个正则再抄一份过来。
+                "name": target.name.split("_", 1)[-1],
                 "url": url,
                 "size": len(raw),
                 "sha1": key,
             }
-            target = attach_dir / day / f"{key}_{stem}.{ext}"
             if not target.exists():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 tmp = target.with_name(target.name + ".tmp")
@@ -1273,16 +1431,23 @@ async def run_crawl(
         seen_content: set[str] = set()
     
         def _emit(url: str, text: str, title: str = "", fields: dict | None = None,
-                  content_on: bool | None = None, attach: dict | None = None) -> None:
+                  content_on: bool | None = None, attach: dict | None = None,
+                  doc_page: bool = False) -> None:
             # content_on（v0.58）：该页 eff 的 include_content（行为键随解析）。None = 用源级 base
             # （无 URL 规则的源走这条 → 与旧行为逐字节一致）。详情页正文关掉时也要照常产出空正文行，
             # 故不能只靠外面 eff 判 —— 这里的分支决定了「空正文行是产出还是丢弃」。
+            # doc_page（v0.69）：这一行来自「详情页本身就是文档」。只用来给质量判定留一个标记
+            # （正文留空是**设计**而非提取失败，见 quality.evaluate_quality 的 low_text 豁免）。
             text = (text or "").strip()
             if content_on is None:
                 content_on = include_content
             if content_on:
-                if not text and not attach:
-                    return  # 无正文且无原件 → 依旧丢（与旧行为一致）
+                if not text and not attach and not doc_page:
+                    # 无正文且无原件 → 依旧丢（与旧行为一致）。`doc_page` 是唯一的例外：那一行的
+                    # 空正文是**设计**（内容在「附件文件」列），预览时没有原件引用也照样要出行 ——
+                    # 不然试抓面板显示 0 条，用户会以为配置坏了。正式 run 的「开关关着」不出行
+                    # 是在调用处判的（那里根本没调 `_emit`），不靠这里兜。
+                    return
                 if text:
                     # 带原件的行为什么不能只按正文去重：v0.66「只收原件」档正文原样保留（= HTML 抽取
                     # 结果），两页正文可能完全相同，按正文哈希会把第二页连同它的原件一起丢掉（用户要的
@@ -1294,9 +1459,11 @@ async def run_crawl(
                         f"{text}\x00{(attach or {}).get('path') or ''}".encode("utf-8")
                     ).hexdigest()
                 else:
-                    # 无正文但有原件：正文不可作键（空），退化为按原件定位符去重（同轮同一份原件只出一行）
+                    # 无正文但有原件：正文不可作键（空），退化为按原件定位符去重（同轮同一份原件只出一行）。
+                    # 预览的文档页两者皆无（不落盘 → 没有定位符）→ 退到 URL：否则每一行都哈希成同一个
+                    # 空键，第二页起全被当重复丢掉，预览面板显示的条数就少得莫名其妙。
                     h = hashlib.sha1(
-                        f"\x00{(attach or {}).get('path') or ''}".encode("utf-8")
+                        f"\x00{(attach or {}).get('path') or url}".encode("utf-8")
                     ).hexdigest()
                 if h in seen_content:
                     metrics.dedup_skip(source_id, tenant_id, "content")
@@ -1325,6 +1492,10 @@ async def run_crawl(
                 # persist._build_rows 提升成「附件文件」列。**放在自定义字段循环之后** ——
                 # 那个循环不滤 `_` 前缀，摆在前面会被同名用户字段盖掉。
                 item["_attach"] = [attach]
+            if doc_page:
+                # `_` 前缀 → persist.write_rows_to_table 与 versioning.snapshot_columns 都跳过它，
+                # 不会变成业务表列；只活到 runner._finalize_quality 那一程。
+                item["_doc_page"] = True
             items.append(item)
             metrics.item_produced(source_id, tenant_id)
 
@@ -1394,8 +1565,13 @@ async def run_crawl(
                         # v0.67：`request_of` 只由列表阶段传入（逐 URL 查 POST 旁挂表）；
                         # 其余三阶段不传 → 恒 None → `_get` 走原样的单参调用。
                         req = request_of(url, meta) if request_of else None
+                        # v0.69：详情页本身是文档时取**原始字节**（见 `_detail_feed` 的 doc_raw）。
+                        # 只有详情阶段会产出带该键的 meta，其余三阶段（列表/整站/CSS）传的 meta 里
+                        # 没有它 → raw 恒 False → 走原样的单参调用，与历史逐字节一致。
+                        raw = bool(isinstance(meta, dict) and meta.get("doc_raw"))
                         in_fly.append((url, meta,
-                                       asyncio.create_task(_get(url, render=render, request=req))))
+                                       asyncio.create_task(_get(url, render=render, request=req,
+                                                               raw=raw, as_page=raw))))
                     # 2) 无在飞且拉不到候选 → 真到底（在飞消费后可能补给，故必须同时空才结束）
                     if not in_fly:
                         return
@@ -1463,6 +1639,14 @@ async def run_crawl(
         # 详情页会被 HTML 的 host 规则接走。收集时登记「谁发现的它」，消费时优先取用（缺省回落 host 解析，
         # 故无 URL 规则的源行为逐字节不变）。detail_urls 保持 list[str] 不动（计数/进度等消费方不受影响）。
         detail_parse: dict[str, dict] = {}
+        # 详情页的**锚文本**（v0.71）：URL → 列表页那条链接上写的字。用途只有一个 —— 当文件名。
+        # 政务站原件的 URL 名常是 `P020240101….pdf` 这类零信息量编号，而列表里写的是「关于印发XX
+        # 管理办法的通知」，后者才认得出来。故它同时供给两处：文档页的标题（没有 DOM，锚文本是最高
+        # 质量来源）与附件落盘的 `name_hint`。
+        # **纯增益，缺席不报错**：single_page/api/sitemap 这类没有列表页的来源天然没有锚文本，
+        # 各处一律 `detail_titles.get(u) or 回落`，缺了就回到 v0.70 的行为。
+        # 同名同 URL 重复出现时**首个胜出**（`setdefault`）：与 `_list_extract` 的 URL 去重同序。
+        detail_titles: dict[str, str] = {}
         # 持续增量（v0.34）：仅「发现新 URL」的列表/站点地图源，且源级开关打开才生效；
         # 试抓/探测（preview）不套基线——展示的是当前页面形态而非增量 diff。
         incremental = (not preview and src_type in _INCREMENTAL_TYPES
@@ -1494,17 +1678,21 @@ async def run_crawl(
             list_attempts_r = 0  # 整轮列表页预算计数（镜像无规则 fetched_pages：发起即 +1）
             first_parsed_r = False
 
-            def _links_from(lp: str, body: str, eff) -> list[str]:
-                """按归属解析 eff 抽详情链：三选一（HTML 选择器 / JSON 数组 / JSON 壳裹 HTML）同无规则口径。"""
+            def _links_from(lp: str, body: str, eff) -> list[tuple[str, str]]:
+                """按归属解析 eff 抽详情链 `[(url, 锚文本)]`：三选一（HTML 选择器 / JSON 数组 / JSON
+                壳裹 HTML）同无规则口径。形态与 `_list_extract` **必须一致**（见那里的告诫）。
+
+                只有 HTML 两路有锚文本可带（v0.71）；JSON 数组路只有 URL 字段 → 文本恒空串，回落
+                `_doc_title_from_url`。"""
                 sel = (eff.get("selector") or "").strip()
                 dp = (eff.get("data_path") or "").strip()
                 uf = (eff.get("url_field") or "").strip() or "url"
                 if eff.get("html_under_json") is True and dp:
-                    return extract_links_from_json_html(body, data_path=dp, selector=sel, base_url=lp)
-                if bool(dp) or body.lstrip().startswith(("{", "[")):
-                    return extract_urls_from_json(body, data_path=dp, url_field=uf, base_url=lp)
+                    return extract_link_entries_from_json_html(body, data_path=dp, selector=sel, base_url=lp)
+                if bool(dp) or looks_like_json(body):
+                    return [(u, "") for u in extract_urls_from_json(body, data_path=dp, url_field=uf, base_url=lp)]
                 # Jpage 内嵌 XML：条目抽取走派生虚拟列表文档（翻页/归档仍用原始 body，见 _list_extract_body）
-                return extract_links(_list_extract_body(body, eff, lp), sel, lp)
+                return extract_link_entries(_list_extract_body(body, eff, lp), sel, lp)
 
             for seed in rules_seeds:
                 if len(collected_r) >= limit or list_attempts_r >= rules_list_limit:
@@ -1585,7 +1773,7 @@ async def run_crawl(
                     if not first_parsed_r:
                         first_parsed_r = True
                         dp = (eff.get("data_path") or "").strip()
-                        use_json = bool(dp) or body.lstrip().startswith(("{", "["))
+                        use_json = bool(dp) or looks_like_json(body)
                         if not urls and (use_json or (eff.get("selector") or "").strip()):
                             metrics.parse_fail(source_id, tenant_id, "list")
                     if stats is not None:
@@ -1593,7 +1781,7 @@ async def run_crawl(
                         if urls:
                             stats["list_hit"] += 1
                     added = 0
-                    for u in urls:
+                    for u, _txt in urls:
                         if u in seen_r:
                             continue
                         seen_r.add(u)
@@ -1604,6 +1792,9 @@ async def run_crawl(
                         if len(collected_r) >= limit:
                             break
                         collected_r.append(u)
+                        # 锚文本只在**真正收下**这一条时登记（跳过基线的那些不占名），且首个胜出
+                        if (_txt or "").strip():
+                            detail_titles.setdefault(u, _txt.strip())
                         # 详情页归属「发现它的这条种子」的解析（v0.58）——**仅同站**（同 host）才继承：
                         # 本循环每种子算一次 eff。同域名多栏目种子各按各的模板（湖北修复点）。
                         # **跨站链接不继承**（A 列表里指向 B 站的详情页仍按 B 的域名规则解析）——
@@ -1684,8 +1875,8 @@ async def run_crawl(
             fetched_pages = 0  # 整轮列表页预算计数（含种子页，成功发起抓取才 +1）
             first_list_parsed = False  # 只计首个成功抓取页：首屏选择器全不中=改版强信号（分页末尾空页是正常终止）
 
-            def _list_extract(body: str, lp: str) -> tuple[list[str], bool]:
-                """列表页条目抽取的**三形态分派** → `(urls, use_json)`。
+            def _list_extract(body: str, lp: str) -> tuple[list[tuple[str, str]], bool]:
+                """列表页条目抽取的**三形态分派** → `(entries, use_json)`，entries 是 `[(url, 锚文本)]`。
 
                 **串行（{n}）与并发（CSS 跟随/多种子）共用同一份**：这段分派此前在两处逐字重复，
                 加 Jpage 时得改两遍 —— 漏一处就是「串行能抓、并发抓不到」（与 legacy_tls /
@@ -1693,21 +1884,24 @@ async def run_crawl(
                 HTML 串）/ JSON 接口 / HTML（含 Jpage 派生虚拟列表文档）。
                 `use_json` 回传给调用方，复用「首屏无产出」信号判据。
 
+                **锚文本（v0.71）**：HTML 两路带得出，JSON 接口路只有 URL 字段 → 恒空串（调用方回落
+                URL 末段）。为此**不能**再用 `extract_links` 的薄封装 —— 那条路把文本丢在函数内部了。
+
                 **有规则**分支的同一分派在同文件的 `_links_from(lp, body, eff)` —— 两处形态必须
                 一致（差别只在 eff 取自站点规则还是源级）。改这里记得连带看一眼那边。
                 """
-                use_json = bool(data_path) or body.lstrip().startswith(("{", "["))
+                use_json = bool(data_path) or looks_like_json(body)
                 if html_under_json and data_path:
                     # JSON 壳裹 HTML（异步 CMS 列表）：data_path 落点是 HTML 字符串 → 条目选择器二次抽链
-                    urls = extract_links_from_json_html(body, data_path=data_path,
-                                                        selector=selector, base_url=lp)
+                    entries = extract_link_entries_from_json_html(body, data_path=data_path,
+                                                                  selector=selector, base_url=lp)
                 elif use_json:
-                    urls = extract_urls_from_json(body, data_path=data_path,
-                                                  url_field=url_field, base_url=lp)
+                    entries = [(u, "") for u in extract_urls_from_json(body, data_path=data_path,
+                                                                       url_field=url_field, base_url=lp)]
                 else:
                     # Jpage 内嵌 XML：条目抽取走派生虚拟列表文档（翻页/归档仍用原始 body）
-                    urls = extract_links(_list_extract_body(body, parse_cfg, lp), selector, lp)
-                return urls, use_json
+                    entries = extract_link_entries(_list_extract_body(body, parse_cfg, lp), selector, lp)
+                return entries, use_json
 
             if is_url_pagination or body_pagination:
                 # {n} URL 编号翻页：**保留串行**（v0.49 用户拍板）——第 k 页是否该抓依赖前页的自然末信号
@@ -1785,7 +1979,7 @@ async def run_crawl(
                         if urls:
                             stats["list_hit"] += 1
                     added = 0
-                    for u in urls:
+                    for u, _txt in urls:
                         if u in seen:
                             continue
                         seen.add(u)
@@ -1797,6 +1991,9 @@ async def run_crawl(
                         if len(collected) >= limit:
                             break
                         collected.append(u)
+                        # 锚文本只在**真正收下**这一条时登记（跳过基线的那些不占名），且首个胜出
+                        if (_txt or "").strip():
+                            detail_titles.setdefault(u, _txt.strip())
                         added += 1
                     emit_log("INFO", f"列表页 {lp}: 抽到 {len(urls)} 个链接（新增 {added}）")
                     if body_pagination:
@@ -1875,7 +2072,7 @@ async def run_crawl(
                         if urls:
                             stats["list_hit"] += 1
                     added = 0
-                    for u in urls:
+                    for u, _txt in urls:
                         if u in seen:
                             continue
                         seen.add(u)
@@ -1886,6 +2083,9 @@ async def run_crawl(
                         if len(collected) >= limit:
                             break
                         collected.append(u)
+                        # 锚文本只在**真正收下**这一条时登记（跳过基线的那些不占名），且首个胜出
+                        if (_txt or "").strip():
+                            detail_titles.setdefault(u, _txt.strip())
                         added += 1
                     emit_log("INFO", f"列表页 {lp}: 抽到 {len(urls)} 个链接（新增 {added}）")
                     if css_pagination and body and _lp_attempts < list_limit and len(collected) < limit:
@@ -2079,6 +2279,32 @@ async def run_crawl(
         # 与串行「试到 limit 条成功为止」一致、不超产。_get 内 cancel/quota/预算共享给全部在飞。
         _detail_idx = 0
 
+        def _eff_of(u: str) -> dict:
+            """详情页解析（按 URL 归属站点选）：`_detail_feed` 与 `_detail_consume` **共用同一判据**。
+
+            两处各算各的就会分叉：feed 决定「要不要下载原件字节」，consume 决定「怎么写这一行」。
+            v0.69 起正文开关不再参与**下载**与否（v0.70 与附件彻底解绑），但 `_eff_of` 的共用纪律
+            仍要守 —— 文档页的 `include_title`/`include_content` 照样是两者（出不出行、落不落盘）
+            都吃的键，各算各的迟早会分叉出一类「配了却不生效」的静默半失效。
+            """
+            return detail_parse.get(u) or _resolve_parse_for(u, parse_cfg, rules)
+
+        def _can_fetch_doc_bytes() -> bool:
+            """文档详情页能否走**原始字节**通道（v0.69）。三条同时满足才算能：
+
+            - 站点开了「自动识别附件」—— 用户已定：**下载落盘由这个开关决定**，关着时只做到
+              「不解码、不出乱码」，不产生任何下载；
+            - 抓取器有 `fetch_bytes`（注入桩常没有 → 与附件功能的既有降级口径一致）；
+            - `crawl_attachment_max_mb > 0`（**0 = 不允许下载附件**，是合法立场，不得 `or` 吞成 20）。
+
+            **必须在这里判掉，不能让 `_get(raw=True)` 自己去撞**：那三条不满足时它返回 `(0, b"")`，
+            而 `_detail_consume` 里 `status == 0` 是**配额哨兵 = 终止本阶段**的意思 —— 一份超限的
+            PDF 会把后面几百页一起带走。这里判成 False → 该页照旧走文本路径（产物不再被使用）。
+            """
+            return (bool(source.get("auto_attachment"))
+                    and getattr(fetcher, "fetch_bytes", None) is not None
+                    and int(getattr(settings, "crawl_attachment_max_mb", 20) or 0) > 0)
+
         async def _detail_feed():
             # 候选按 detail_urls 原序：URL 去重 → seen_urls 登记 → robots/授权前门（镜像串行判定序）。
             nonlocal _detail_idx
@@ -2091,6 +2317,14 @@ async def run_crawl(
                 seen_urls.add(u)
                 if not await _may_fetch(u):
                     continue
+                if _is_document_url(u):
+                    # 详情页**自身**就是文档（v0.69）。两个键分工：
+                    # `doc_page` 恒置 —— 消费侧据此不走任何 HTML 链路（解码只会得到乱码）；
+                    # `doc_raw` 只在**真能取且真该取**字节时才置：判据全在 `_can_fetch_doc_bytes`
+                    # （站点「自动识别附件」+ 抓取器能给字节 + 上限非 0）。**v0.70 起不再看正文开关**
+                    # —— 附件与正文解绑，正文关只意味着「没有正文字段可合成」，不等于不要原件。
+                    doc_raw = _can_fetch_doc_bytes()
+                    return u, {"doc_page": True, "doc_raw": doc_raw}
                 return u, None
             return None
 
@@ -2106,11 +2340,19 @@ async def run_crawl(
             return True
 
         async def _attachment_text_for(page_url: str, body: str, eff: dict,
-                                       text: str) -> tuple[str, dict | None]:
+                                       text: str, *, content_on: bool = True,
+                                       name_hint: str = "") -> tuple[str, dict | None]:
             """正文以附件发布时：下载附件、抽文本、按 mode 合成，返回 `(新正文, 附件引用|None)`（v0.63）。
 
-            **只由 `include_content` 分支内部调用** —— 正文开关关掉时不下载任何附件（那条契约是
-            「仍产出一行、正文留空」，见 `_normalize_parse` docstring 与前端提示）。
+            **v0.70 起与正文开关解绑**（此前只在 `include_content` 分支内被调用）：下载/落盘由附件
+            自己的开关决定（`attachment_selector` / 站点「自动识别附件」/ `attachment_mode`），
+            `content_on=False` 只表示「没有正文字段可供合成」→ 归一成 `file_only`（照样下载落盘、
+            零解析）。注意**没配任何附件开关的源仍然什么都不下**（`sel` 为空即早退）—— 解绑不会让
+            谁莫名其妙开始下载。
+
+            `name_hint`（v0.71）= **本页标题**，只用于给落盘原件起名（见 `_attachment_stem`）。调用方
+            必须传，否则原件名回落成 URL 里的 `P0202….pdf` 这种编号。多个候选时同一个 hint 发给每一份
+            （标题是页面的，不是某个候选的）。
 
             任何一环失败都**原样返回入参 text**（降级不中断：用户至少拿到标题+日期+文件名），
             但失败**不静默**：原因进 URL 样本（`_record_fail` 提取槽）+ `stats["attachments"]` 计数。
@@ -2130,6 +2372,11 @@ async def run_crawl(
             if not sel:
                 return text, None
             mode = eff.get("attachment_mode") or "fallback"
+            if not content_on:
+                # 正文关（v0.70）：不是「关掉附件特性」，而是「没有正文字段可供合成」—— 原件照下
+                # 照落盘，只是不解析、不合并。归一成 file_only 档复用同一段下载逻辑（它本就不合成），
+                # 于是不存在第二条「只下不并」的路径要各自维护。
+                mode = "file_only"
             mc = eff.get("attachment_min_chars")
             # 归一层已保证 int；此处再兜一次（规则/装配等旁路来源不保证过归一化），**不当 0 处理**
             min_chars = mc if isinstance(mc, int) and not isinstance(mc, bool) and mc >= 0 else 200
@@ -2143,14 +2390,16 @@ async def run_crawl(
                 return text, None  # fallback 且正文够长 → 连候选都不抽（零成本，且不动用户真正文）
             cands = attachment_candidates(body, sel, page_url)
             if not cands:
-                emit_log("WARN", f"附件选择器未命中可解析的文档链接：{sel}（{page_url}）")
+                # 两个来源都空才叫「未命中」：选择器命不中、内嵌 JS 数组里也没有（文案里点明
+                # 第二来源，否则用户照日志去改选择器，改到天亮也没用 —— 链接压根不在 DOM 里）。
+                emit_log("WARN", f"附件选择器未命中可解析的文档链接（内嵌 JS 数组里也没有）：{sel}（{page_url}）")
                 if stats is not None:
                     _tally_attachment(stats, "failed")
                 _record_fail(page_url, "附件选择器未命中可解析的文档链接", extract=True)
                 return text, None
             ocr = bool(getattr(settings, "crawl_attachment_ocr", False))
             saved_ref: dict | None = None
-            for att_url in cands[:_ATTACHMENT_MAX_TRIES]:
+            for att_url, att_name in cands[:_ATTACHMENT_MAX_TRIES]:
                 # 授权域自己判（`_may_fetch` 里那句「跳过：不在授权域名内」太泛，用户联想不到
                 # 是附件的问题）：附件常挂在**另一个域**的 CDN/OSS 上（河南的 PDF 在
                 # oss.henan.gov.cn，主站在 hnga.henan.gov.cn），这是预期内最可能踩的一条。
@@ -2188,7 +2437,9 @@ async def run_crawl(
                 if saved_ref is None and not preview:
                     # 下载成功即落盘（与「文本能否抽出」无关）：扫描件抽不出文字，但原件本身对
                     # 用户仍有价值，导出时随表交付。preview 不落盘（同 `_save_raw` 的早退纪律）。
-                    saved_ref = _save_attachment(att_url, raw or b"")
+                    # 名字优先级（v0.72）：JS 数组给的**文档自己的名字** > 调用方给的页面标题。
+                    # 选择器来的候选 `att_name` 恒空（锚文本是「下载」那类，见 attachment_candidates）。
+                    saved_ref = _save_attachment(att_url, raw or b"", att_name or name_hint)
                 if mode == "file_only":
                     # 只收原件（v0.66）：这一档用户明确不要附件文本，故**连解析都不做** —— 解析是纯
                     # 开销（开了 OCR 的站点单份可到 45 秒），而它的产物在这里没人要。原件已在上一行
@@ -2228,13 +2479,92 @@ async def run_crawl(
 
         async def _detail_consume(u, meta, status, body):
             nonlocal processed
+            # v0.69：本页 URL **自身**就是一份文档（由 `_detail_feed` 标注）。`doc_raw` 为真时
+            # `body` 是原始 bytes —— 走 raw 通道，压根没解码过，故不存在乱码。
+            is_doc = bool(isinstance(meta, dict) and meta.get("doc_page"))
             if status == 0:
+                if is_doc and not _quota_stopped():
+                    # 文档页取不到原件字节（超限 / 黑名单 / 下载被禁）：**跳过这一页继续**，
+                    # 不沿用下面那句「终止本阶段」—— 那会让一份 30MB 的 PDF 把它后面几百份
+                    # 一起带走（HTML 页维持原语义，那条路径没有这种单文件风险）。
+                    # 配额跑满仍返回 False：循环顶本来就不再发起，终止语义与历史一致。
+                    emit_log("WARN", f"详情页为文档，原件未取到（超限/被拦/不可用），跳过 {u}")
+                    _record_fail(u, "详情页为文档，原件未取到", extract=True)
+                    return True
                 return False  # 配额哨兵（防御：预算门已挡超抓，仅并发边界可能触发）
             if processed >= limit:
                 return False  # 在飞余量不超发
             if status >= 400:
                 emit_log("WARN", f"详情页 {u}: {http_status_label(status)}")
                 _record_fail(u, http_status_label(status))
+                return True
+            if is_doc:
+                # ── 详情页**自身**就是文档（v0.69）──
+                # 这一页没有任何 HTML 可解析，解码只会得到一段乱码。故整条 HTML 链路**一概不走**：
+                # 不存原始 HTML（乱码没有回放价值）、不取详情样本、不抽正文、不跑标题选择器与自定义
+                # 字段（没有 DOM 可取）。原件按附件落盘 —— 正文列**刻意留空**（这页本来就没有网页
+                # 正文），由 `_emit` 把 `_attach` 提升成「附件文件」列，随导出交付。
+                eff_doc = _eff_of(u)
+                if preview:
+                    _note_parse_used(stats, u, "detail", parse_cfg, eff_doc,
+                                     _match_rule_for(u, rules), parse_prov)
+                extract_miss = False
+                content_on = eff_doc.get("include_content", True) is not False
+                # 标题先算（v0.71）：它既是这一行的标题，又是落盘原件的名字（name_hint）。没有 DOM，
+                # 故有三档来源，**由具体到泛化**：
+                #   1. `detail_titles`（v0.71）= 列表页那条链接的**锚文本** —— 最常见也最有用的一档，
+                #      政务列表写的是「关于印发XX管理办法的通知」，而内容协商来的文件名是 `P0202….pdf`；
+                #   2. `_doc_title_from_url` = URL 末段文件名（去掉后缀）；
+                #   3. 空 —— `include_title` 关掉时（与 HTML 页同口径：关掉标题就整段不取）。
+                title = ""
+                if eff_doc.get("include_title", True) is not False:
+                    title = (detail_titles.get(u) or "").strip() or _doc_title_from_url(u)
+                attach = None
+                # v0.70：下载/落盘**不再看正文开关**（附件与正文解绑）—— 唯一的判据是
+                # `_detail_feed` 的 doc_raw。正文关时下面照常收原件，只是没有正文字段可合成。
+                # `isinstance(body, bytes)` 就是「这次真的走了 raw 通道」的地面真值
+                # （`doc_raw` 已把「不下载」的三种情形挡在前面）。
+                if isinstance(body, bytes):
+                    # 预览**不落盘**：`_save_attachment` 自己没有 preview 判断，
+                    # 闸门一律在调用方（同 `_raw` / `_attachment_text_for` 的早退纪律）。
+                    if preview:
+                        emit_log("INFO", f"详情页为文档（预览不落盘）：{title or _doc_title_from_url(u)}")
+                    else:
+                        # hint 传计算好的 title，**不是** `_doc_title_from_url(u)`：列表锚文本才是用户
+                        # 认得出的名字。`include_title=False` 时 title 为空 → `_save_attachment` 自己
+                        # 回落 URL 末段（落盘名不该被「要不要标题列」这个展示开关左右）。
+                        attach = _save_attachment(u, body, title)
+                        if attach is not None:
+                            emit_log("INFO", f"详情页为文档，已收原件：{attach['name']}")
+                        else:
+                            # 落盘失败只由 `_save_attachment` 内部 WARN 过；这里补记账 +
+                            # 不入基线（下轮重抓，与正文提取失败同口径）
+                            _record_fail(u, "详情页为文档，原件落盘失败", extract=True)
+                            extract_miss = True
+                else:
+                    # doc_raw 为假：没开「自动识别附件」/ crawl_attachment_max_mb=0 / 抓取器无
+                    # fetch_bytes。**不下载**（下载落盘由那个开关决定），但仍要
+                    # 留下痕迹解释「这一页为什么没有产出」——否则用户只看到行数对不上。
+                    emit_log("WARN", f"详情页为文档，未下载原件"
+                                     f"（未开「自动识别附件」或附件下载被禁）：{u}")
+                    _record_fail(u, "详情页为文档，原件未下载", extract=True)
+                    extract_miss = True
+                # **不计** detail_total / content_hit：正文留空是设计而非提取失败（没有选择器该
+                # 背这个锅），也不该白送命中率。`miss_detail = detail_total - content_hit` 因此
+                # 不受污染，run 的 partial 判定不变。
+                #
+                # 出不出行：正文关 → 照常出一行空正文（与 HTML 页逐字同；原件此时**照收**，见上）；
+                # 预览 → 出行（只是不落盘，不出的话试抓面板显示 0 条，用户会以为配坏了）；
+                # 正式 run + 没原件 = 「附件开关关着 / 下载被禁」→ **不出行**（用户已定）。
+                if content_on is False or attach is not None or preview:
+                    _emit(u, "", title, None, content_on=content_on, attach=attach, doc_page=True)
+                processed += 1
+                if incremental and seen_out is not None and not extract_miss:
+                    seen_out.append(u)
+                    if stats is not None:
+                        stats["seen_new"] += 1
+                emit_log("INFO", f"详情 {processed}/{len(detail_urls)}: {u} 文档页"
+                                 + (f" 原件={attach['name']}" if attach else " 无原件"))
                 return True
             _save_raw(u, body)
             _capture_detail_sample(u, body)
@@ -2255,16 +2585,33 @@ async def run_crawl(
             eff_cs = (eff.get("content_selector") or "").strip()
             # 行为键随解析（v0.58）：该页 eff 没声明 include_* 时回退 True（与源级缺省 `is not False` 同义）；
             # 无 URL 规则时 eff is parse_cfg → 与旧行为逐字节一致。
-            if eff.get("include_content", True) is not False:
+            content_on = eff.get("include_content", True) is not False
+            if content_on:
                 if src_type == "api":
                     text = api_to_text(body)
                 else:
                     text = extract_text(body, content_selector=eff_cs)
-                # 附件正文（v0.63）：本页正文以 PDF 等附件发布时下载附件、抽文本并入。
-                # **必须在这个分支内部** —— 下面的 else 分支刻意把 `text` 置空以实现「正文关 =
-                # 每页仍产出一行、正文留空」这条已公开契约；放外面要么被置空覆盖（功能静默失效）、
-                # 要么反过来把正文填上（违背契约：用户明确关掉正文却下载了 20MB PDF）。
-                text, _attach = await _attachment_text_for(u, body, eff, text)
+            else:
+                # 正文关：整页正文不提取、也不计入 detail/content 命中（内容阶段整个关掉，
+                # drift 命中率只反映真实还在工作的列表/URL 发现阶段）；每页照常 _emit 出一行
+                text = ""
+            # 附件（v0.63；**v0.70 起移出 `include_content` 分支**）：本页正文以 PDF 等附件发布时
+            # 下载附件、抽文本并入。解绑的理由：附件与正文本是两件事 —— 「取材」档明写「只下载原件，
+            # 不并入正文」，可正文勾一取消却连原件都不下，两个方向相反的操作通向同一结果，用户没法
+            # 理解。现在下载/落盘只由附件自己的开关决定，`content_on=False` 只让 `_attachment_text_for`
+            # 归一成「只下不并」（没有正文字段可供合成）。**没配任何附件开关的源仍然什么都不下**
+            # （选择器为空即早退）—— 解绑不会让谁莫名其妙开始下载。
+            # 标题**提前到附件之前**（v0.71）：它现在还是落盘原件的名字（name_hint），附件下载在下一行
+            # 就要用。以前放后面只是读取顺序，没有依赖；挪到前面行为不变（`_fields_from` / `_emit` 都还在
+            # 它之后）。注意仍按**该页 eff** 取（行为键随解析，v0.58），与正文同一口径。
+            title = ""
+            if eff.get("include_title", True) is not False:
+                title, _tsrc = extract_title_ex(body, selector=(eff.get("title_selector") or ""))
+                if _tsrc != "selector":
+                    _note_title_miss(eff, u)  # 选择器 0 命中 → 静默回退，显式告警（按归属站点口径 eff）
+            text, _attach = await _attachment_text_for(u, body, eff, text, content_on=content_on,
+                                                       name_hint=title)
+            if content_on:
                 # 详情命中统计口径：base 有真实信号（content_selector/api）恒计；否则仅当该页归属规则
                 # 命中非空正文选择器才算 —— 空选择器整页兜底恒非空 → 不计，防掩蔽列表选择器漂移。
                 count_this = count_content or bool(eff_cs)
@@ -2279,20 +2626,9 @@ async def run_crawl(
                     stats["detail_total"] += 1
                     if (text or "").strip():
                         stats["content_hit"] += 1
-            else:
-                # 正文关：整页正文不提取、也不计入 detail/content 命中（内容阶段整个关掉，
-                # drift 命中率只反映真实还在工作的列表/URL 发现阶段）；每页照常 _emit 出一行
-                text = ""
-                _attach = None  # 正文关 = 连附件都不下载（已公开契约），自然也没有原件引用
-            title = ""
-            if eff.get("include_title", True) is not False:  # 行为键随解析（v0.58，同正文）
-                title, _tsrc = extract_title_ex(body, selector=(eff.get("title_selector") or ""))
-                if _tsrc != "selector":
-                    _note_title_miss(eff, u)  # 选择器 0 命中 → 静默回退，显式告警（按归属站点口径 eff）
             # content_on 随该页 eff（行为键随解析）：eff 关正文时仍产出空正文行，不在 _emit 里被丢弃
             _emit(u, text, title, _fields_from(body, eff),
-                  content_on=eff.get("include_content", True) is not False,
-                  attach=_attach)
+                  content_on=content_on, attach=_attach)
             processed += 1
             # 增量基线写点（见函数开头）：提取层 miss 的 URL 不入基线 → 下轮重抓
             if incremental and seen_out is not None and not extract_miss:

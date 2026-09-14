@@ -30,7 +30,7 @@
       </div>
       <div class="form-group">
         <label class="form-label"><span>列表数据路径</span></label>
-        <input class="form-input mono" v-model="m.data_path" placeholder="如 result.data（JSON 接口源）" />
+        <input class="form-input mono" v-model="m.data_path" placeholder="如 data（JSON 接口源；JSONP 回调名不算路径）" />
       </div>
       <div class="form-group">
         <label class="form-label"><span>条目 URL 字段</span></label>
@@ -242,7 +242,7 @@ const flagNote = computed(() => {
   if (on.length) decl.push(`保留「${on.join('」「')}」`)
   if (off.length) decl.push(`不保留「${off.join('」「')}」`)
   let s = `本层已声明：${decl.join(' · ')} —— 无条件盖过归属源的同类开关。`
-  if (off.includes('正文')) s += ' 不保留正文时每页仍产出一行、正文留空。'
+  if (off.includes('正文')) s += ' 不保留正文时每页仍产出一行、正文留空（附件照常下载）。'
   return s
 })
 function onFlag(key, val) { m.value[key] = val }  // 仅真布尔落键（val true/false）

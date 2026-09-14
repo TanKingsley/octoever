@@ -777,6 +777,8 @@ def _normalize_parse(value) -> dict:
     attachment_selector / attachment_mode / attachment_min_chars（v0.63）：正文以附件（PDF 等）
     发布时的兜底——选择器留空即整条特性关闭（默认，零存量影响）；mode 只认
     fallback/append/file_only；min_chars 非负（0 = 恒用附件，file_only 档不判阈值）。
+    **v0.70 起与 include_content 解绑**：正文关只表示「没有正文字段可供合成」，原件照下照落盘
+    （不解析）——上面那句「正文关 = 每页仍产出一条、正文留空」讲的是**行**，从来不是「附件也不下」。
     """
     parse = value if isinstance(value, dict) else {}
     return {

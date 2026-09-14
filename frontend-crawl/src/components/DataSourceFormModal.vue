@@ -78,12 +78,18 @@
                   </div>
                 </div>
                 <div class="form-group full">
-                  <!-- 自动识别附件：站点级开关（默认关）。开了之后，引擎用**正文选择器**圈定容器、
-                       收集其中的文档链接，正文过短时自动当附件下载（原件落盘、随导出交付）。
-                       ⚠️ 判据只用 content_selector —— 没配正文选择器则本开关不生效（刻意不做整页兜底，
-                       否则短页面/错误页里一个文档链接就会误判）。改它即时生效、不触发关联源重审批。 -->
+                  <!-- 自动识别附件：站点级开关（默认关）。三种形态都吃它：
+                       ① 正文容器里挂着一个附件链接（用 content_selector 圈定容器去找链接）；
+                       ② 详情页 URL **自己**就是那份 PDF/Word（认 URL 后缀，不需要任何选择器）——
+                          v0.69 起这一形态也归本开关管：「不解码乱码」恒生效，「下载落盘」要开了才有；
+                       ③ 附件地址只写在 JS 里（TRS/汇岚模板的 `attachHuilanMediaArray.push({...})`，
+                          DOM 是 `document.write` 现拼的）——v0.72 起引擎直接读那段数组，**整页**找，
+                          不需要渲染；但它同样过 ⚠️ 那道门（选择器为空时压根不进附件链路）。
+                       ⚠️ 形态①③只用 content_selector 开那道门 —— 没配正文选择器则整条链路不启动
+                       （刻意不做整页兜底，否则短页面/错误页里一个文档链接就会误判）；②不受此限。
+                       改它即时生效、不触发关联源重审批。 -->
                   <div class="incr-row">
-                    <label class="toggle" :title="form.auto_attachment ? '已开启：正文过短时自动下载正文容器里的文档附件' : '未开启：附件需在采集源里显式配 attachment_selector'">
+                    <label class="toggle" :title="form.auto_attachment ? '已开启：自动收下正文容器里的文档附件（含地址只写在 JS 数组里的）；详情页本身就是 PDF 时也直接收原件' : '未开启：附件需在采集源里显式配 attachment_selector；详情页本身是 PDF 的也不会下载'">
                       <input type="checkbox" v-model="form.auto_attachment" />
                       <span class="slider"></span>
                     </label>
@@ -93,12 +99,17 @@
                         政务站常见形态：正文容器里只挂一个 PDF/Word 链接，HTML 抽出的「正文」就是文件名。
                         开启后自动下载、抽文本并入正文，原件落盘并随导出交付；改完即时生效。
                         <b>源级自己填了「附件选择器」的以那个为准，本开关对它不生效。</b>
+                        另两种形态也归本开关管：条目选择器直接选中 PDF/Word 的（详情页本身就是那份文件）
+                        开启后直接收原件、正文留空，不会再把它当网页解码；附件地址**只写在页面 JS 里**的
+                        （DOM 由脚本现拼，任何选择器都命中不了）也由引擎直接读那段数组收下。
                       </div>
                     </div>
                   </div>
                   <div v-if="form.auto_attachment && !(form.parse_default && form.parse_default.content_selector || '').trim()"
                        class="form-hint" style="color:var(--c-warning-strong)">
-                    ⚠ 尚未配置「正文选择器」→ 本开关不会生效：自动识别只在正文容器内找链接，不做整页兜底。
+                    ⚠ 尚未配置「正文选择器」→ <b>正文容器内</b>的附件不会被识别（不生效，也不做整页兜底）。
+                    地址只写在页面 JS 里的同样要配一个（它靠这道门启动，只是找的时候不受容器限制）。
+                    详情页 URL 本身就是 PDF/Word 的不受此限，仍会正常收原件。
                   </div>
                   <div v-else-if="form.auto_attachment" class="form-hint">
                     附件常挂在另一个域名（对象存储 / CDN）——若附件没下载下来，把该域填进上面的<b>「附加授权域名」</b>。

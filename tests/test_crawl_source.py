@@ -376,7 +376,8 @@ class TestCompliance:
         res = _StubRun(src, fetcher)
         assert res["ok"] is True
         names = [i["name"] for i in res["items"]]
-        assert names == ["结构校验", "robots.txt", "种子可达性", "选择器命中"]
+        # 配置自检（零 IO，2026-09-14）插在结构校验之后、网络检查之前：站点挂了也不该掩盖配置里的错
+        assert names == ["结构校验", "配置自检", "robots.txt", "种子可达性", "选择器命中"]
         assert all(i["ok"] for i in res["items"])
 
     def test_selector_xpath_passes(self):
@@ -484,6 +485,211 @@ class TestCompliance:
         assert res["ok"] is True
         sel = next(i for i in res["items"] if i["name"] == "选择器命中")
         assert sel["detail"].startswith("跳过")
+
+
+def _item(res, name):
+    return next(i for i in res["items"] if i["name"] == name)
+
+
+_LIST_HTML = '<html><body><ul><li class="item"><a href="/a">A</a></li></ul></body></html>'
+
+
+class TestComplianceDiagnostics:
+    """2026-09-14：检查不再「一次只报一个错」，且拒审文案给**证据**而不是猜测。
+
+    三组：P1 汇总所有失败项 / P2 配置自检（零 IO）/ P3 0 命中带样本页实况。
+    """
+
+    # ── P1：不短路 ──
+
+    def test_reports_all_failures_at_once(self):
+        """robots + 可达性 + 选择器 三个都坏 → 一次报全，而不是只报第一个。"""
+        # 三个独立的坏点各一处：robots 403 / 一个种子不可达 / 选择器 0 命中。
+        # 第 2 个种子必须**可达**，否则走「全不可达 → 跳过选择器」分支，就只剩两项了。
+        src = _sample_source(seeds=["https://example.com/items", "https://example.com/items2"],
+                             parse={"selector": "table.rows tr"})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (403, ""),
+            "https://example.com/items": (200, "<html><body><p>无表格</p></body></html>"),
+            "https://example.com/items2": (404, ""),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        assert res["reject_reason"].startswith("共 3 项未通过：")
+        for name in ("robots.txt", "种子可达性", "选择器命中"):
+            assert name in res["reject_reason"]
+        assert [i["name"] for i in res["items"] if not i["ok"]] == ["robots.txt", "种子可达性", "选择器命中"]
+
+    def test_single_failure_keeps_plain_reason(self):
+        """只有一项失败时 retain 原文（不与旧行为分叉：前端与既有断言逐字不变）。"""
+        src = _sample_source()
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (403, ""),
+            "https://example.com/items": (200, _LIST_HTML),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        assert res["reject_reason"].startswith("https://example.com/robots.txt 返回 403")
+        assert "共" not in res["reject_reason"]
+
+    def test_skip_selector_when_all_seeds_unreachable(self):
+        """种子**全**不可达 → 跳过选择器探测（不再重复烧 N 次超时），该项记「跳过」。"""
+        src = _sample_source()
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (500, ""),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        assert _item(res, "选择器命中")["ok"] is True
+        assert _item(res, "选择器命中")["detail"].startswith("跳过")
+        # 关键：不再对同一个不可达种子重探一次
+        assert fetcher.calls.count("https://example.com/items") == 1
+        assert _item(res, "种子可达性")["detail"].startswith("可达性失败（1/1 个种子）")
+
+    def test_partial_unreachable_still_probes_selector(self):
+        """只要还有可达种子，选择器检查照跑（不能因为个别种子坏就放弃整项诊断）。"""
+        src = _sample_source(seeds=["https://example.com/items", "https://example.com/items2"],
+                             parse={"selector": "li.item a"})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (500, ""),
+            "https://example.com/items2": (200, _LIST_HTML),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        assert _item(res, "种子可达性")["detail"].startswith("可达性失败（1/2 个种子）")
+        assert _item(res, "选择器命中")["ok"] is True  # 第 1 个种子 500，第 2 个命中
+
+    # ── P2：配置自检（零 IO）──
+
+    def test_config_check_bare_placeholder_rejected(self):
+        """`{n}` 单独成串 → 引擎当 paramJson 解析失败 → 静默不翻页。提交时就该拦。"""
+        src = _sample_source(parse={"selector": "li.item a", "pagination": "{n}"})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, _LIST_HTML),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        cfg = _item(res, "配置自检")
+        assert cfg["ok"] is False
+        assert "没有落点" in cfg["detail"]
+        # 其余检查照跑且通过 —— 证明它没短路掉网络检查
+        assert _item(res, "选择器命中")["ok"] is True
+
+    def test_config_check_valid_pagination_passes(self):
+        src = _sample_source(parse={"selector": "li.item a", "pagination": "index_{n}.html"})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, _LIST_HTML),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is True
+        assert _item(res, "配置自检")["detail"] == "配置自检通过"
+
+    def test_config_check_render_typo_rejected(self):
+        """`render` 写侧无白名单：拼错会「真渲染但预览不渲染」——两个都静默，只能在这里点破。"""
+        src = _sample_source(fetch={"render": "palywright"})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, _LIST_HTML),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        detail = _item(res, "配置自检")["detail"]
+        assert "palywright" in detail
+        assert "非空即真" in detail
+
+    def test_config_check_render_ok_passes(self):
+        src = _sample_source(fetch={"render": "playwright"})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, _LIST_HTML),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is True
+
+    def test_config_check_scope_without_render_rejected(self):
+        """`render_scope=list_only` 却没开渲染 = 该设置完全不生效（用户以为「只渲染列表页」）。"""
+        src = _sample_source(fetch={"render": "", "render_scope": "list_only"})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, _LIST_HTML),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        assert "该设置不会生效" in _item(res, "配置自检")["detail"]
+
+    def test_config_check_runs_even_when_site_dead(self):
+        """配置自检排在网络检查前且不短路 —— 站点挂了也不该掩盖配置里的错。"""
+        src = _sample_source(parse={"selector": "li.item a", "pagination": "{n}"})
+        fetcher = StubFetcher(fail=["https://example.com/robots.txt", "https://example.com/items"])
+        res = _StubRun(src, fetcher)
+        assert _item(res, "配置自检")["ok"] is False
+        assert _item(res, "robots.txt")["ok"] is False
+
+    # ── P3：0 命中给证据，不给猜测 ──
+
+    def test_zero_hit_reports_page_evidence(self):
+        src = _sample_source(parse={"selector": "table.rows tr"})
+        page = ('<html><body><p>无表格</p><a href="/x.html">x</a>'
+                '<a href="/y.html">y</a><a href="/doc/z.pdf">z</a></body></html>')
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, page),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        detail = _item(res, "选择器命中")["detail"]
+        assert "3 个 `<a>`" in detail
+        assert "1 个指向可解析文档" in detail
+        assert "站点可能改版" not in detail  # 猜测文案已撤
+
+    def test_zero_hit_no_links_points_at_render_or_data_path(self):
+        src = _sample_source(parse={"selector": "table.rows tr"})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, "<html><body><div id='app'></div></body></html>"),
+        })
+        res = _StubRun(src, fetcher)
+        assert "一个链接都没有" in _item(res, "选择器命中")["detail"]
+
+    def test_zero_hit_on_render_source_flags_false_reject(self):
+        """渲染源：探测侧从不渲染 → 0 命中不能当拒审依据（原实现是**假拒绝**）。"""
+        src = _sample_source(parse={"selector": "table.rows tr"}, fetch={"render": "playwright"})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, "<html><body><div id='app'></div></body></html>"),
+        })
+        res = _StubRun(src, fetcher)
+        detail = _item(res, "选择器命中")["detail"]
+        assert "本检查走 http 级" in detail
+        assert "不能证明实跑也 0 命中" in detail
+
+    def test_zero_hit_mentions_embedded_js_media_count(self):
+        """辽宁形态：文档链接只在页面 JS 里 —— 顺带把条数报出来（附件链路会收，列表条目不收）。"""
+        src = _sample_source(parse={"selector": "table.rows tr"})
+        page = ("<html><body><div id='app'></div><script>"
+                "attachHuilanMediaArray.push({'src':'/gat/a.docx','title':'甲.docx','type':'ATTACHMENT'})"
+                "</script></body></html>")
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, page),
+        })
+        res = _StubRun(src, fetcher)
+        assert "内嵌媒体数组里" in _item(res, "选择器命中")["detail"]
+
+    def test_json_body_with_selector_gets_data_path_hint(self):
+        """响应其实是接口数据、源里却只配了选择器 → 直接点破该改 data_path。"""
+        src = _sample_source(parse={"selector": "table.rows tr"})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, '{"code":200,"data":{"list":[]}}'),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        assert "应改配 `data_path`" in _item(res, "选择器命中")["detail"]
 
 
 def _StubRun(src, fetcher=None):
@@ -1167,6 +1373,58 @@ class TestComplianceParseRules:
         assert ok is True and "跳过" in detail
         assert calls == []  # 不发起任何探测请求
 
+    # ── JSONP 列表接口（v0.73）──
+    # 2026-09-14 吉林省公安厅：`infogate.jl.gov.cn/govsearch/jsonp/zf_jd_list.jsp?callback=result`
+    # 响应 `result({"num":210,"nPage":1,"data":[…]})`，被自动检查判「未返回可用条目」而拒审。
+    _JL_BODY = ('result({"num":210,"nPage":1,"data":['
+                '{"puburl":"http://xxgk.jl.gov.cn/a.html","title":"甲"},'
+                '{"puburl":"http://xxgk.jl.gov.cn/b.html","title":"乙"}]})')
+
+    def _run_check(self, payload, parse):
+        import asyncio
+
+        from octoever.crawl.compliance import _selector_check
+
+        src = _sample_source(seeds=["https://gov.example/jsonp/list.jsp?page=1"], parse=parse)
+
+        async def fetch(url, *, timeout, user_agent, method="GET", body=None):
+            return 200, payload  # 形参 `body` 是请求体，别与外层 payload 撞名
+
+        return asyncio.run(_selector_check(src, fetch, 5, "OctoEverDataBot/1.0"))
+
+    def test_jsonp_list_interface_is_recognised(self):
+        """JSONP 壳必须剥得掉 —— 不剥就是「引擎抓不到、审批也过不了」的死结（吉林那次）。"""
+        ok, detail = self._run_check(self._JL_BODY, {
+            "selector": "", "content_selector": ".detail", "pagination": "",
+            "data_path": "data", "url_field": "puburl"})
+        assert ok is True, detail
+        assert "命中 2 个条目" in detail
+
+    def test_callback_name_as_data_path_is_named_as_the_cause(self):
+        """`data_path=result.data` 是最容易踩的那个坑（占位符就这么写的）：回调名是 URL 参数、
+        **不是 JSON 字段**。文案必须点破 + 把响应顶层键列出来，否则用户只会看到「路径可能不匹配」。"""
+        ok, detail = self._run_check(self._JL_BODY, {
+            "selector": "", "content_selector": ".detail", "pagination": "",
+            "data_path": "result.data", "url_field": "puburl"})
+        assert ok is False
+        assert "没落到数组" in detail and "顶层键是 num、nPage、data" in detail
+        assert "回调函数名" in detail
+
+    def test_non_json_response_is_a_separate_verdict(self):
+        """「响应根本不是 JSON/JSONP」与「路径写错了」是两件事 —— 给用户的下一个动作完全不同。"""
+        import asyncio
+
+        from octoever.crawl.compliance import _selector_check
+
+        src = _sample_source(parse={"selector": "", "content_selector": ".detail", "pagination": "",
+                                    "data_path": "data", "url_field": "puburl"})
+
+        async def fetch(url, *, timeout, user_agent, method="GET", body=None):
+            return 200, "<html><body>这是个页面不是接口</body></html>"
+
+        ok, detail = asyncio.run(_selector_check(src, fetch, 5, "OctoEverDataBot/1.0"))
+        assert ok is False and "既不是 JSON" in detail and "接口地址而不是页面地址" in detail
+
     def test_selector_check_uses_post_for_post_seed(self):
         """声明 POST 直连的列表种子：探测**必须也发 POST**（发 GET 会被服务端拒 → 端到端批不下来）。
 
@@ -1609,14 +1867,21 @@ class TestPreviewSelectorHits:
         h = {x["key"]: x for x in body["selector_hits"]}["title_selector"]
         assert h["count"] is None and "未勾选" in h["error"]
 
-    def test_attachment_selector_not_run_when_content_off(self, _users, monkeypatch):
-        """正文关掉 → **附件也不下载**（契约），面板必须说「未执行」而不是「0 命中」：
-        后者会让用户以为选择器写错了，实际是这条配置压根没跑。"""
-        body = self._preview(monkeypatch, self._samples,
+    def test_attachment_selector_still_runs_when_content_off(self, _users, monkeypatch):
+        """v0.70 解绑：正文关**不再**等于附件不下载 —— 附件选择器照常执行、照常计数。
+
+        旧断言是「未勾选/未执行」，那是从「正文关 = 不要正文」推出来的，并非契约原文（契约只讲
+        「每页仍产出一行、正文留空」），而且与「取材」档的文案「只下载原件，不并入正文」正面冲突。
+        真跑过却报 0 命中是**有效诊断**；报「未执行」反而把用户引去改一条其实生效的配置。
+        """
+        def detail(stats):
+            stats["detail_html"] = '<div class="content"><a href="/a.pdf">甲.pdf</a></div>'
+            stats["detail_url"] = "https://example.com/a"
+        body = self._preview(monkeypatch, detail,
                              content_selector=".content", attachment_selector="div.content a",
                              include_content=False)
         h = {x["key"]: x for x in body["selector_hits"]}["attachment_selector"]
-        assert h["count"] is None and "未勾选" in h["error"]
+        assert h["count"] == 1 and h["page"] == "detail"
 
     def test_attachment_selector_counted_on_detail_sample(self, _users, monkeypatch):
         """正文开着 → 附件选择器按**详情页样本**计数（与正文选择器同页同口径）。"""
@@ -1627,6 +1892,34 @@ class TestPreviewSelectorHits:
         body = self._preview(monkeypatch, detail, attachment_selector="div.content a")
         h = {x["key"]: x for x in body["selector_hits"]}["attachment_selector"]
         assert h["count"] == 2 and h["page"] == "detail"
+
+    def test_attachment_selector_zero_but_embedded_js_array_has_docs(self, _users, monkeypatch):
+        """v0.72：附件选择器 0 命中**不等于**收不到附件 —— 地址可能只写在页面 JS 的媒体数组里。
+
+        辽宁形态：DOM 里的附件链接是 `document.write` 现拼的 → 样本页 `<a>` 恒 0。若面板只报一个
+        干巴巴的「样本页上 0 命中」，用户会照着这个其实跑得通的 0 去改选择器（湖北事故的同族假信号）。
+        """
+        def detail(stats):
+            stats["detail_html"] = (
+                '<div class="content"><p>正文</p><div class="news-attachment"></div></div>'
+                "<script>var m=[];m.push({'src':'/gat/x.docx','title':'甲通知.docx'});</script>")
+            stats["detail_url"] = "https://example.com/a"
+        body = self._preview(monkeypatch, detail, attachment_selector="div.content a")
+        h = {x["key"]: x for x in body["selector_hits"]}["attachment_selector"]
+        assert h["count"] == 0                      # 选择器确实是 0（不是坏，是页面上真没有）
+        assert "JS 内嵌数组里有 1 个文档链接" in h["error"]
+
+    def test_other_keys_zero_hit_message_unchanged(self, _users, monkeypatch):
+        """这条提示**只给附件选择器**：正文/标题选择器 0 命中就是 0 命中，没有第二条来源。"""
+        def detail(stats):
+            stats["detail_html"] = "<div class='x'></div><script>var m=[];m.push({'src':'/a.pdf'});</script>"
+            stats["detail_url"] = "https://example.com/a"
+        body = self._preview(monkeypatch, detail, content_selector="div.content",
+                             attachment_selector="div.content a")
+        hits = {x["key"]: x for x in body["selector_hits"]}
+        assert hits["content_selector"]["error"] == "样本页上 0 命中"
+        # 同一条正文 0 命中，但附件那条要带上 JS 数组的提示
+        assert "JS 内嵌数组" in hits["attachment_selector"]["error"]
 
     def test_draft_differs_from_effective(self, _users, monkeypatch):
         """**事故的形状**：站点台账/入口链接覆盖了源级，服务端按台账抽 0，而用户本地草稿看着没问题。

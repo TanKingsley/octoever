@@ -3,13 +3,17 @@
 import json
 
 from octoever.crawl.parser import (
+    api_to_text,
     extract_field,
+    extract_link_entries,
+    extract_link_entries_from_json_html,
     extract_links,
     extract_links_from_json_html,
     extract_text,
     extract_title,
     extract_title_ex,
     extract_urls_from_json,
+    looks_like_json,
 )
 
 LIST_HTML = ('<html><body>'
@@ -68,6 +72,60 @@ class TestExtractLinksXPath:
         assert urls == ["https://example.com/a", "https://example.com/b"]
 
 
+class TestExtractLinkEntries:
+    """`extract_link_entries`（v0.71）：链接**连同锚文本**带回，供详情页标题/原件命名用。"""
+
+    def test_returns_url_and_anchor_text(self):
+        assert extract_link_entries(LIST_HTML, "li.item a", "https://example.com/list") == [
+            ("https://example.com/a", "甲"), ("https://example.com/b", "乙")]
+
+    def test_container_selector_text_comes_from_the_anchor(self):
+        """命中容器（li）时，文本取**那条锚点自己的**，不是整条 li 的文字（否则会把日期等一起当下）。"""
+        body = ('<html><body><ul>'
+                '<li class="item"><span>2024-01-01</span><a href="/a">甲通知</a></li>'
+                '</ul></body></html>')
+        assert extract_link_entries(body, "li.item", "https://example.com/list") == [
+            ("https://example.com/a", "甲通知")]
+
+    def test_nested_markup_keeps_text_after_a_dropped_script(self):
+        """锚点里套 `<span>`/内嵌 `<script>`：脚本本身不进文本，但**它后面的正文不能丢**。
+
+        lxml 的 `remove()` 会把被删节点的 `.tail` 一起丢掉 —— `甲<script>…</script>的通知` 里的
+        「的通知」正是 tail。以前只有自定义字段会撞上（少写几个字没人报），v0.71 起锚文本要当
+        详情页标题与原件名，丢掉的就是标题的后半截。
+        """
+        body = ('<html><body><ul><li class="item"><a href="/a">\n  关于<span>印发</span>甲\n'
+                '<script>var x=1</script>的通知  </a></li></ul></body></html>')
+        # 制表/空格折叠，`\n` 保留（`_WHITESPACE_RE` 只收横向空白，全仓字段/标题同口径）——
+        # 落成文件名时 `_safe_filename` 再把 `\n` 换成 `_`。
+        assert extract_link_entries(body, "li.item a", "https://example.com/list") == [
+            ("https://example.com/a", "关于印发甲\n的通知")]
+
+    def test_empty_selector_or_body_yields_empty(self):
+        assert extract_link_entries(LIST_HTML, "", "https://example.com/list") == []
+        assert extract_link_entries("", "li.item a", "https://example.com/list") == []
+
+    def test_extract_links_is_the_derived_thin_wrapper(self):
+        """`extract_links` 只取 URL（旧接口）；两者必须同序同集合，不得各写一份抽取逻辑。"""
+        entries = extract_link_entries(LIST_HTML, "li.item a", "https://example.com/list")
+        assert extract_links(LIST_HTML, "li.item a", "https://example.com/list") == [u for u, _ in entries]
+
+
+class TestExtractLinkEntriesFromJsonHtml:
+    def test_carries_anchor_text_through_the_json_shell(self):
+        body = json.dumps({"data": {"html": '<div class="list"><a href="/a">甲通知</a></div>'}})
+        assert extract_link_entries_from_json_html(body, data_path="data.html",
+                                                   selector="div.list a",
+                                                   base_url="https://example.com/l") == [
+            ("https://example.com/a", "甲通知")]
+
+    def test_extract_links_from_json_html_is_derived(self):
+        """旧接口不动：同为派生封装，避免两处落点解析各改一遍（漏一处就是静默失同步）。"""
+        body = json.dumps({"data": {"html": '<div class="list"><a href="/a">甲通知</a></div>'}})
+        assert extract_links_from_json_html(body, data_path="data.html", selector="div.list a",
+                                            base_url="https://example.com/l") == ["https://example.com/a"]
+
+
 class TestExtractTextXPath:
     def test_xpath_content_selector(self):
         text = extract_text(DETAIL_HTML, content_selector="//article[contains(@class,'main')]")
@@ -122,6 +180,70 @@ class TestExtractUrlsFromJson:
                 '{"url":"https://example.com/a"},{"url":"https://example.com/b#frag"}]}}')
         urls = extract_urls_from_json(body, data_path="result.data")
         assert urls == ["https://example.com/a", "https://example.com/b"]
+
+
+class TestJsonpBody:
+    """JSONP 响应（`callback({...})`）—— 政务站最常见的接口形态。
+
+    2026-09-14 吉林省公安厅 `infogate.jl.gov.cn/govsearch/jsonp/zf_jd_list.jsp?callback=result`：
+    响应头写 `text/html;charset=UTF-8`、体是 `result({"num":210,"nPage":1,"data":[…]})`，
+    裸 `json.loads` 必失败却**又不像 HTML** —— 从任何既有判据都看不出它其实是 JSON。
+    """
+
+    BODY = ('result({"num":210,"nPage":1,"data":['
+            '{"puburl":"http://xxgk.jl.gov.cn/a.html","title":"甲"},'
+            '{"puburl":"http://xxgk.jl.gov.cn/b.html","title":"乙"}]})')
+
+    def test_unwraps_callback_and_extracts(self):
+        # ⚠️ 回调名 `result` 是 **URL 参数**、不是 JSON 字段 —— 路径写 `data`，不是 `result.data`
+        assert extract_urls_from_json(self.BODY, data_path="data", url_field="puburl") == [
+            "http://xxgk.jl.gov.cn/a.html", "http://xxgk.jl.gov.cn/b.html"]
+
+    def test_callback_name_is_not_a_json_field(self):
+        """吉林那次就是照占位符写了 `result.data` —— 剥壳后顶层只有 `num`/`nPage`/`data` → 0 条。
+        这条断言把这个误解钉死（**别**为了「顺手兼容」把回调名当路径）。"""
+        assert extract_urls_from_json(self.BODY, data_path="result.data", url_field="puburl") == []
+
+    def test_trailing_semicolon_and_whitespace(self):
+        for body in ('\n\n  result({"data":[{"url":"/a"}]});\n',
+                     "cb({\"data\":[{\"url\":\"/a\"}]})",
+                     "a.b.c({\"data\":[{\"url\":\"/a\"}]});"):
+            assert extract_urls_from_json(body, data_path="data") == ["/a"]
+
+    def test_paren_inside_a_string_does_not_break_the_wrapper(self):
+        """贪婪匹配取**最后一个** `)` —— JSON 字符串里的括号不该把壳切歪。"""
+        body = 'result({"data":[{"url":"/a","title":"通知（一）(试行)"}]})'
+        assert extract_urls_from_json(body, data_path="data") == ["/a"]
+
+    def test_looks_like_json_accepts_jsonp_and_rejects_html(self):
+        assert looks_like_json(self.BODY) is True
+        assert looks_like_json('  {"a":1}') is True
+        assert looks_like_json("[1,2]") is True
+        assert looks_like_json('<html><body>x</body></html>') is False
+        assert looks_like_json("") is False
+        # `foo(bar)` 不是 JSONP（壳里必须是对象/数组）—— 否则任何「整页就是一个函数调用」的
+        # 文本都被当成 JSON 去解，而它更可能是被误抓的一段代码
+        assert looks_like_json("foo(bar)") is False
+
+    def test_only_one_layer_is_unwrapped(self):
+        """真实接口没有 `a(b({...}))`；剥两层会把「内层壳」当成数据静默糊过去。"""
+        assert extract_urls_from_json('a(b({"data":[{"url":"/x"}]}))', data_path="data") == []
+
+    def test_unparsable_body_is_still_empty(self):
+        assert extract_urls_from_json("result(not json at all)", data_path="data") == []
+        assert extract_urls_from_json("result(", data_path="data") == []
+
+    def test_json_html_extractor_also_unwraps(self):
+        """JSON 壳裹 HTML 那条路共用同一个加载器 —— 否则又是一种「一个入口支持、另一个不支持」。"""
+        body = 'cb({"data":{"html":"<ul><li><a href=\\"/a.html\\">甲</a></li></ul>"}})'
+        assert extract_links_from_json_html(body, data_path="data.html", selector="li a",
+                                            base_url="https://example.com/list") == [
+            "https://example.com/a.html"]
+
+    def test_api_to_text_pretty_prints_jsonp(self):
+        """API 数据源：JSONP 原样存下去是一段包着函数调用的字符串，解出来才是能读的数据。"""
+        out = api_to_text(self.BODY, "text/html")
+        assert out.startswith("{\n") and '"puburl"' in out and "result(" not in out
 
 
 class TestExtractLinksFromJsonHtml:

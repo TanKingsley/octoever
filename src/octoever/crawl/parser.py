@@ -91,13 +91,28 @@ def _select(doc, sel: str):
         return []
 
 
+# 体检骨架。**不能是空壳**：XPath 的谓词是**逐节点惰性求值**的 —— `//div[contains(@class="X")]`
+# 这种参数个数写错的选择器，在「一个 div 都没有」的文档上**压根不会求值**，于是不报错、体检放行，
+# 直到真跑在那张页面上才抛（山西站 `//div[contains(@class="TRS_UEDITOR")]` 就是这么漏过去的：
+# 保存时绿灯，采集时 0 命中 + 一句 XPathEvalError）。
+# 覆盖常见标签即可 —— 谓词只在**轴上选中的标签**上求值，故自定义标签（`//mytag[…]`）里的语法错
+# 仍然漏得掉，但真实配置里极少出现。
+_PROBE_SKELETON = (
+    "<html><head><title>t</title></head><body>"
+    "<div class='a'><span class='b'></span><a href='/x'>t</a><p>t</p>"
+    "<ul><li class='c'>t</li></ul><table><tr><td>t</td></tr></table>"
+    "<h1>t</h1><h2>t</h2><h3>t</h3><article></article><section></section><main></main>"
+    "<img src='/i'><script></script></div></body></html>"
+)
+
+
 def _probe_doc():
-    """校验用的最小 lxml 文档（语法与文档内容无关，故空骨架足够）；lxml 缺失 → None。"""
+    """校验用的 lxml 文档（**必须含常见元素**，见 `_PROBE_SKELETON`）；lxml 缺失 → None。"""
     try:
         from lxml import html as _html
     except ImportError:
         return None
-    return _html.fromstring("<html><body></body></html>")
+    return _html.fromstring(_PROBE_SKELETON)
 
 
 def probe_selector(sel: str) -> str:
@@ -149,6 +164,55 @@ def count_matches(body: str, sel: str) -> tuple[int | None, str]:
     return (1 if hits else 0), ""
 
 
+# JSONP 外壳：`callback({"k":"v"})` / `cb({...});` / `a.b({...})`。政务站大量接口是这个形态
+# （2026-09-14 吉林省公安厅 `infogate.jl.gov.cn/govsearch/jsonp/…?callback=result`）—— 裸
+# `json.loads` 必失败，而响应头常写 `text/html;charset=UTF-8`，从别处看不出它其实是 JSON。
+# 判据 = **整个响应体就是一个函数调用**；`(.*)` 用贪婪：内层 JSON 自带的 `)` 会被吞掉再回退到
+# 最后一个，正是要剥的那一层。刻意**不做**「找第一个 `{`」那种模糊定位 —— 那会把 HTML 里嵌的
+# JSON 误当响应体。⚠️ 回调函数名（`result`）**不是** JSON 字段，别写进 `data_path`。
+_JSONP_CALL_RE = re.compile(r"^\s*[A-Za-z_$][\w$.]*\s*\(\s*(.*)\)\s*;?\s*$", re.S)
+
+
+def _load_json_text(body: str):
+    """响应体 → Python 对象；**既非合法 JSON 也非 JSONP 就返回 `None`**（不抛、不日志）。
+
+    两趟：先按裸 JSON 解，失败再剥一层 JSONP 外壳解。剥壳只剥**一层**（真实接口没有
+    `a(b({...}))`），且要求壳里是对象/数组 —— `foo(bar)` 那种不算 JSONP。
+    """
+    text = (body or "").strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    m = _JSONP_CALL_RE.match(text)
+    if not m:
+        return None
+    inner = m.group(1).strip()
+    if not inner.startswith(("{", "[")):
+        return None
+    try:
+        return json.loads(inner)
+    except json.JSONDecodeError:
+        return None
+
+
+def looks_like_json(body: str) -> bool:
+    """响应体像不像 JSON（**含 JSONP**）—— 全仓唯一的嗅探口径。
+
+    引擎 / compliance / detect 各自写过一份 `lstrip().startswith(("{", "["))`；加 JSONP 必须
+    一起改，否则又是「引擎抓得到、审批过不了」（compliance 模块 docstring 记的那类事故）。
+    """
+    t = (body or "").lstrip()
+    if not t:
+        return False
+    if t.startswith(("{", "[")):
+        return True
+    m = _JSONP_CALL_RE.match(t)
+    return bool(m and m.group(1).lstrip().startswith(("{", "[")))
+
+
 def _resolve_json_path(data, data_path: str):
     """点分路径取 JSON 子值：`result.data` / `$.result.data` / 空=根。取不到 → None。
 
@@ -173,17 +237,18 @@ def extract_urls_from_json(body: str, *, data_path: str = "", url_field: str = "
                            base_url: str = "") -> list[str]:
     """从 JSON 列表接口抽详情 URL（列表页的列表源为 JSON 数组时使用，替代 extract_links）。
 
-    - `data_path`：点分路径定位「条目数组」；空 = 响应根即数组（`result.data` 等包裹结构用路径）。
+    - `data_path`：点分路径定位「条目数组」；空 = 响应根即数组（`data` / `result.data` 等包裹结构
+      用路径）。**JSONP 的回调函数名不算路径**（`callback=result` 是 URL 参数，不是字段）。
     - `url_field`：条目的 URL 字段名；条目为纯字符串时忽略（字符串本身即 URL）。
     - `base_url`：条目含相对 URL 时的拼接基准；JSON 接口通常返回绝对 URL，可不传。
-    无效 JSON / 路径取不到数组 / 条目缺 URL → []（与 extract_links 空语义一致，调用方按 0 命中处理）。
+    无效 JSON（含剥不掉的 JSONP 壳）/ 路径取不到数组 / 条目缺 URL → []（与 extract_links
+    空语义一致，调用方按 0 命中处理）。
     """
     if not body or not body.strip():
         return []
-    try:
-        data = json.loads(body)
-    except json.JSONDecodeError as e:
-        logger.warning("JSON 列表源响应非法 JSON（按 0 URL 处理）: %s", str(e)[:160])
+    data = _load_json_text(body)
+    if data is None:
+        logger.warning("JSON 列表源响应既非合法 JSON、也非 `callback({...})` 形态（按 0 URL 处理）")
         return []
     items = _resolve_json_path(data, data_path)
     if not isinstance(items, list):
@@ -214,6 +279,23 @@ def extract_urls_from_json(body: str, *, data_path: str = "", url_field: str = "
     return out
 
 
+def extract_link_entries_from_json_html(body: str, *, data_path: str = "", selector: str = "",
+                                        base_url: str = "") -> list[tuple[str, str]]:
+    """从 JSON 接口抽「HTML 字段内嵌的列表链接**及其锚文本**」——同 `extract_links_from_json_html`
+    的落点解析，只是交给 `extract_link_entries` 一并带回锚文本（v0.71，JSON 壳裹 HTML 的异步 CMS
+    同样吃「锚文本当标题」这条）。JSONP 壳同样剥（`_load_json_text`）。"""
+    if not body or not body.strip():
+        return []
+    data = _load_json_text(body)
+    if data is None:
+        logger.warning("JSON 列表源响应既非合法 JSON、也非 `callback({...})` 形态（按 0 URL 处理）")
+        return []
+    node = _resolve_json_path(data, data_path)
+    if not isinstance(node, str):
+        return []  # 落点不是 HTML 字符串（数组等）→ 非本模式，交 0 命中语义
+    return extract_link_entries(node, selector, base_url)
+
+
 def extract_links_from_json_html(body: str, *, data_path: str = "", selector: str = "",
                                  base_url: str = "") -> list[str]:
     """从 JSON 接口抽「HTML 字段内嵌的列表链接」——列表源列表体为 JSON 壳裹一段 HTML 的异步 CMS。
@@ -222,21 +304,12 @@ def extract_links_from_json_html(body: str, *, data_path: str = "", selector: st
     - `selector`：与 HTML 列表页同语义的条目选择器（CSS/XPath），在该 HTML 片段上抽 <a href>。
     - `base_url`：相对链接拼接基准（通常传列表接口 URL，锚 href 多为站点相对路径 `/col/...`）。
     与 extract_urls_from_json 并列：那个要求落点是「条目数组」、逐对象取 url_field；这里要求落点是
-    「HTML 字符串」、按条目选择器二次抽链——二者由引擎 parse.html_under_json 二选一。复用 extract_links
-    （lxml fromstring 自动把多根片段包成 html 文档，CSS/XPath 均可用）。非法 JSON / 落点非 str → []
-    （与 extract_links 空语义一致，调用方按 0 命中处理）。
+    「HTML 字符串」、按条目选择器二次抽链——二者由引擎 parse.html_under_json 二选一。
+    **只取 URL**（由 `extract_link_entries_from_json_html` 派生，不另写一份落点解析）。
+    非法 JSON / 落点非 str → []（与 extract_links 空语义一致，调用方按 0 命中处理）。
     """
-    if not body or not body.strip():
-        return []
-    try:
-        data = json.loads(body)
-    except json.JSONDecodeError as e:
-        logger.warning("JSON 列表源响应非法 JSON（按 0 URL 处理）: %s", str(e)[:160])
-        return []
-    node = _resolve_json_path(data, data_path)
-    if not isinstance(node, str):
-        return []  # 落点不是 HTML 字符串（数组等）→ 非本模式，交 0 命中语义
-    return extract_links(node, selector, base_url)
+    return [u for u, _ in extract_link_entries_from_json_html(
+        body, data_path=data_path, selector=selector, base_url=base_url)]
 
 
 def extract_text(body: str, *, content_selector: str = "", base_url: str = "") -> str:
@@ -315,8 +388,20 @@ def _strip_tags_fallback(body: str, content_selector: str = "") -> str:
     return text.strip()
 
 
-def extract_links(body: str, selector: str, base_url: str) -> list[str]:
-    """抽取详情链接（CSS 或 XPath 选择器），解析相对链接，去重保留顺序。selector 空 → []。
+def extract_link_entries(body: str, selector: str, base_url: str) -> list[tuple[str, str]]:
+    """抽取详情链接**及其锚文本**，解析相对链接，按 URL 去重保留顺序。selector 空 → []。
+
+    返回 `[(url, text)]`；`text` = 锚点文本（剥脚本、空白压缩），锚点是纯 `<img>` 等无文字时为 `""`。
+    同 URL 只留**首次**出现的那条（文本随之）。
+
+    为什么把文本一起带出来（v0.71）：**列表页锚文本要当详情页标题用**。政务站列表里写的是
+    「关于印发XX管理办法的通知」，而链接指向的文件名常是 `P0202….pdf` 这种零信息量的串 ——
+    标题列与下载文件名都因此变成一个没人看得懂的编号。文本在这一层顺手就有（就在同一个 `<a>`
+    元素上），留到下游再取就得把整份 DOM 重新解析一遍。
+
+    **本函数是链接抽取的唯一实现**，`extract_links` 由它派生 —— 与仓库里反复强调的「两处各算
+    各的就会分叉」同一条纪律。代价是 `extract_links` 也白算一次 `text_content()`（纯内存、
+    相对一次网络抓取可忽略），换的是抽取逻辑不会漂移，值。
 
     命中元素自身带 href/data-url → 取其链接；命中「条目容器」（如 li，自身无 href）→ 取其内部全部
     详情锚点 `<a href>`（容器选择器与锚点选择器都可配，与合规探测 _select 计元素口径对齐，
@@ -339,10 +424,10 @@ def extract_links(body: str, selector: str, base_url: str) -> list[str]:
     except Exception as e:
         logger.warning("列表页 HTML 解析失败，链接按空抽取: %s: %s", type(e).__name__, str(e)[:120])
         return []
-    out: list[str] = []
+    out: list[tuple[str, str]] = []
     seen: set[str] = set()
 
-    def _push(href: str) -> None:
+    def _push(href: str, el=None) -> None:
         href = (href or "").strip()
         if not href or href.startswith(("#", "javascript:", "mailto:")):
             return
@@ -350,19 +435,24 @@ def extract_links(body: str, selector: str, base_url: str) -> list[str]:
         url = url.split("#")[0]
         if url not in seen:
             seen.add(url)
-            out.append(url)
+            out.append((url, _scalar_text(el) if el is not None else ""))
 
     for el in hits:
         if not callable(getattr(el, "get", None)):
             continue  # xpath 可能返回字符串/属性等非元素节点 → 跳过
         own = el.get("href") or el.get("data-url") or ""
         if own.strip():
-            _push(own)  # 命中即链接元素（a / 自带 href）：取自身
+            _push(own, el)  # 命中即链接元素（a / 自带 href）：取自身
             continue
         # 命中「条目容器」（li 等自身无 href）：取容器内全部详情锚点（容器无锚点 → 不产出）
         for a in el.xpath(".//a[@href] | .//a[@data-url]"):
-            _push(a.get("href") or a.get("data-url") or "")
+            _push(a.get("href") or a.get("data-url") or "", a)
     return out
+
+
+def extract_links(body: str, selector: str, base_url: str) -> list[str]:
+    """同 `extract_link_entries`，只要 URL（**由它派生**，不另写一份抽取逻辑）。"""
+    return [u for u, _ in extract_link_entries(body, selector, base_url)]
 
 
 def _scalar_text(el_or_str) -> str:
@@ -376,7 +466,22 @@ def _scalar_text(el_or_str) -> str:
         if not isinstance(getattr(el_or_str, "tag", None), str):  # 注释/处理指令等非元素
             return ""
         for tag in el_or_str.xpath(".//script | .//style | .//noscript | .//iframe | .//svg"):
-            tag.getparent().remove(tag)
+            parent = tag.getparent()
+            if parent is None:
+                continue
+            # **先把 tail 接走再摘**：lxml 的 `remove()` 连被删节点的 `.tail` 一起丢弃，而 tail 正是
+            # 「该标签**之后**、下一个兄弟**之前**」的那段正文（`甲<script>…</script>的通知` 里的
+            # 「的通知」）。不接就是在正文中间挖掉一段 —— 静默、无日志。以前只影响自定义字段，
+            # v0.71 起锚文本还要当详情页标题与原件名，挖掉的可能是整条标题的后半截。
+            # 接到前一个兄弟的 tail 上；没有前兄弟（是父节点首个子节点）就接到父节点的 text 上。
+            tail = tag.tail
+            if tail:
+                prev = tag.getprevious()
+                if prev is not None:
+                    prev.tail = (prev.tail or "") + tail
+                else:
+                    parent.text = (parent.text or "") + tail
+            parent.remove(tag)
         raw = el_or_str.text_content() or ""
         return _WHITESPACE_RE.sub(" ", raw).strip()
     except Exception as e:
@@ -468,17 +573,18 @@ def extract_title(body: str, *, selector: str = "") -> str:
 
 
 def api_to_text(body: str, content_type: str = "") -> str:
-    """API 数据源：JSON → 紧凑可读文本；XML → 取文本；其它原样。"""
+    """API 数据源：JSON → 紧凑可读文本；XML → 取文本；其它原样。
+
+    JSONP（`callback({...})`）同样归到 JSON 一支：原样存下去是一段包着函数调用的字符串，
+    解出来才是能读的数据。与列表接口路共用 `looks_like_json` / `_load_json_text` 一份口径。
+    """
     if not body:
         return ""
     ctype = (content_type or "").lower()
     text = body.strip()
-    if "json" in ctype or text.startswith(("{", "[")):
-        try:
-            data = json.loads(text)
-            return json.dumps(data, ensure_ascii=False, indent=2)
-        except json.JSONDecodeError:
-            return text
+    if "json" in ctype or looks_like_json(text):
+        data = _load_json_text(text)
+        return json.dumps(data, ensure_ascii=False, indent=2) if data is not None else text
     if text.lstrip().startswith("<"):
         return _TAG_RE.sub("\n", text)
     return text

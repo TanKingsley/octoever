@@ -165,6 +165,23 @@ class TestProbeSelector:
         # 不以 `/` 开头的同一类错误走 CSS 分支，报的异常名不同
         assert "SelectorSyntaxError" in probe_selector("div[")
 
+    def test_error_inside_a_predicate_is_caught(self):
+        """谓词里的错也必须拦下 —— XPath 谓词是**逐节点惰性求值**的，空骨架体检会整条漏掉。
+
+        实测事故（山西站）：`//div[contains(@class="TRS_UEDITOR")]` —— `contains()` 要两个参数、
+        用**逗号**分隔，这里只给了一个「比较表达式」。保存时体检绿灯（当时骨架里没有任何 div，
+        谓词压根没被求值），采集时抛 `XPathEvalError` → `_select` 吞成 0 命中 → 用户只看到
+        「附件选择器未命中可解析的文档链接」，看不到根因。
+        """
+        err = probe_selector('//div[contains(@class="TRS_UEDITOR")]')
+        assert err and "Invalid number of arguments" in err
+        # 同一意图的两种正确写法都得放行（`contains` 版本才能容忍 class 里还有别的类名）
+        assert probe_selector('//div[contains(@class,"TRS_UEDITOR")]') == ""
+        assert probe_selector(".TRS_UEDITOR") == ""
+        # 合法但语义写错的（`class` 当元素名，见广西事故）**仍然放行** —— 那是匹配级问题，
+        # 归试抓预览与合规检查管，语法体检不该越权拦。
+        assert probe_selector('//div[class="zfxxgk-more"]//li/a') == ""
+
 
 class TestCountMatches:
     BODY = '<ul><li class="x">1</li><li class="x">2</li><li>3</li></ul>'

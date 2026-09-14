@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useAppStore } from '../app.js'
 
-/* v0.56 提示队列：失败常驻 / 部分成功 8s / 同文案合并 / 上限优先挤非 error。
+/* v0.56 提示队列：失败 8s / 部分成功 8s / 同文案合并 / 上限优先挤非 error。
+   （2026-09-14 用户决定：error 由「常驻」改 8s —— 失败回执另有可复查落点，见 app.js 顶部注释。）
    这些是「提示会不会被用户读到」的契约，别再退回「一律 3s shift()」的旧写法。 */
 describe('提示队列 stores/app.js', () => {
   let app
@@ -15,10 +16,18 @@ describe('提示队列 stores/app.js', () => {
 
   const msgs = () => app.toasts.map(x => x.msg)
 
-  it('error 常驻：等多久都不自己消失', () => {
+  it('error 8s 自走（第 7999ms 仍在，过 8s 才没）—— 2026-09-14 由「常驻」改', () => {
     app.t('保存失败', 'error')
-    vi.advanceTimersByTime(10 * 60 * 1000)
+    vi.advanceTimersByTime(7999)
     expect(msgs()).toEqual(['保存失败'])
+    vi.advanceTimersByTime(2)
+    expect(msgs()).toEqual([])
+  })
+
+  it('error 消失前可手动关（8s 不是唯一出路）', () => {
+    app.t('保存失败', 'error')
+    app.closeToast(app.toasts[0].id)
+    expect(msgs()).toEqual([])
   })
 
   it('warning 8s 自走（第 7999ms 仍在，过 8s 才没）', () => {

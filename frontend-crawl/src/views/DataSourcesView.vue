@@ -1,7 +1,11 @@
 <template>
-  <div class="ds-page ds-site-archive">
-    <!-- 资产大盘指标行（纯前端真实数据，无伪造健康/归档） -->
-    <div class="ds-metrics" aria-label="站点资产概览">
+  <!-- has-sel：底部批量操作栏是 position:fixed 浮层（bottom:30px, z-index:60），选中站点时
+       会盖住吸底的换页栏 → 换页栏整体抬高让位（见 crawl.css .ds-page.has-sel .ds-pager） -->
+  <div class="ds-page ds-site-archive" :class="{ 'has-sel': !!sel.length }">
+    <!-- 资产大盘指标行（纯前端真实数据，无伪造健康/归档）。
+         层内卡片视图下会被收起 —— 但**只在收起真能多放一行时**（见 useGridPageSize 里的判据）：
+         1440×900 / 1512×982 收了一样的张数，那就留着；1680×1050 / 1920×1080 / 1280×800 收起能多一行才收。 -->
+    <div class="ds-metrics" v-if="!metricsHidden" aria-label="站点资产概览">
       <div class="ds-metric">
         <div class="ds-metric-info">
           <div class="ds-metric-lbl">站点总数</div>
@@ -203,8 +207,14 @@
       <!-- openGroup 理论上必在（filtered 已按 openFolder 收窄），仍显式判空：模板里对 undefined
            取属性不报错、取 `.length`/迭代会直接白屏，这个亏前面吃过一次 -->
       <template v-if="openGroup && openGroup.subs.length">
-        <div v-for="sg in openGroup.subs" :key="sg.key" class="ds-section">
-            <div class="ds-subgroup">
+        <!-- 层内站点卡分页（v0.75）：遍历的是 pagedSubs（已切好页的分组），不是 openGroup.subs。
+             分组标题与自己的卡永远同页 —— 分页单位就是分组。 -->
+        <div v-for="(sg, si) in pagedSubs" :key="sg.key" class="ds-section">
+            <!-- has-pager：有换页栏的分组改成纵向 flex，换页栏 `margin-top:auto` 兜底。
+                 minHeight：**只给最后一个分组**垫到一屏高 —— sticky 只能往回拉、不能往下推，
+                 内容比一屏短时换页栏会浮在卡片正下方；垫高后它自己落到容器底部。
+                 垫高只改分组的高度、不改它的顶边，所以 fillH 量出来是稳的。 -->
+            <div class="ds-subgroup" :class="{ 'has-pager': sg.pages > 1 }" :style="fillStyleFor(sg, si)">
               <!-- 二级分组标题：分类写成「政务-政务公开」时，第一段是文件夹、其余是这里的分组名 -->
               <div v-if="sg.key" class="ds-subgroup-title">
                 <!-- 二级改名：输入框里只填第二段，一级前缀由入口带上（后端按「一级-二级」精确匹配） -->
@@ -223,9 +233,11 @@
                     <span v-html="app.icons.edit"></span>
                   </button>
                 </template>
-                <span class="ds-subgroup-count">{{ sg.sites.length }}</span>
+                <span class="ds-subgroup-count">{{ sg.total }}</span>
               </div>
-              <div class="ds-card-grid">
+              <!-- gridAutoRows：行高由可用高反推（useGridPageSize 里的 gridPlan），让这一页正好
+                   铺满、底部不留死缝。minmax(…, auto) 保证卡内内容撑不下时行自己长高，不会被压扁。 -->
+              <div class="ds-card-grid" :style="rowH ? { gridAutoRows: `minmax(${rowH}px, auto)` } : null">
                 <!-- 层内站点拖动（v0.68）：跨二级分组不接（dragover 不 preventDefault → 浏览器画禁止光标）。
                      卡片里的按钮/开关不必逐个 draggable="false" —— 它们都 @click.stop 且拖动是
                      从「按住卡片空白或标题」发起的，误拖的代价只是排序没动。 -->
@@ -258,19 +270,18 @@
                       <span class="slider"></span>
                     </label>
                     <span v-else class="tag pill-ds" :class="d.enabled ? 'on' : 'off'">{{ d.enabled ? '已启用' : '已停用' }}</span>
+                    <!-- 入口链接 / 关联源两个计数（v0.76）：原先各占一整条「小结带」（55px + 12px 间距），
+                         折进这一行行内显示 → 高度归零。卡片因此从 248px 压到 181px，
+                         1440×900 / 1512×982 这才放得下第三行（6 → 9 张）。
+                         两个数一个没少，只是换了位置；挤不下时省略号截断，绝不换行（换行会把省下的高度还回去）。 -->
+                    <span class="sc-row-stats" :title="`入口链接 ${d.url_count} 个 · 关联采集源 ${d.linked_source_count} 个`">
+                      <span>入口链接 <b>{{ d.url_count }}</b></span>
+                      <span class="sep">·</span>
+                      <span>关联源 <b>{{ d.linked_source_count }}</b></span>
+                    </span>
                   </div>
                   <div v-if="d.tags && d.tags.length" class="sc-tags sc-tags-sub">
                     <span v-for="t in d.tags" :key="t" class="tag ds-tag">{{ t }}</span>
-                  </div>
-                  <div class="sc-props">
-                    <div class="sc-prop">
-                      <div class="sc-prop-lbl">入口链接</div>
-                      <div class="sc-prop-val mono-num">{{ d.url_count }} 个</div>
-                    </div>
-                    <div class="sc-prop">
-                      <div class="sc-prop-lbl">关联采集源</div>
-                      <div class="sc-prop-val mono-num">{{ d.linked_source_count }} 个</div>
-                    </div>
                   </div>
                   <div class="sc-footer">
                     <div class="sc-metric">
@@ -286,6 +297,23 @@
                     </div>
                   </div>
                 </div>
+              </div>
+
+              <!-- 层内站点卡换页栏（v0.75）：只在「这一组装不下」时出现（装得下时它只是噪音）。
+                   放在 .ds-subgroup 内、网格之后 —— 分页单位是分组，换页栏也就该跟着分组走。
+                   `position:sticky` 吸在滚动容器底部（见 crawl.css .rv-data-sources .ds-pager）：
+                   pageSize 是按「一屏正好放下」算的，但站点卡里标签行数不同会让卡高浮动 ~30px，
+                   万一算漏一行，换页栏也不会被顶到屏幕外 —— 翻页不用先滚一下。 -->
+              <div v-if="sg.pages > 1" class="pagination ds-pager">
+                <span class="tp-total">共 {{ sg.total }} 个站点</span>
+                <button class="tp-btn" :disabled="sg.page <= 1" @click="gotoPage(sg.key, sg.page - 1)">◀ 上一页</button>
+                <span class="tp-pill">第 {{ sg.page }} 页</span>
+                <span class="tp-gap">/ 共 {{ sg.pages }} 页</span>
+                <button class="tp-btn" :disabled="sg.page >= sg.pages" @click="gotoPage(sg.key, sg.page + 1)">下一页 ▶</button>
+                <span class="tp-goto">跳至</span>
+                <input v-model.number="jumpPage" class="tp-input" @keyup.enter="gotoPage(sg.key, jumpPage)"
+                       @keyup.esc="jumpPage = null" :placeholder="String(sg.page)" :aria-label="'跳到指定页'">
+                <span class="tp-gap">页</span>
               </div>
             </div>
         </div>
@@ -311,11 +339,22 @@
       </div>
     </div>
 
-      <!-- 层内表格：不分页 —— 进层已经收窄了范围，再翻页会把二级分组切断 -->
-      <div v-show="innerView === 'table'">
+      <!-- 层内表格（v0.76b 起也分页）。分页单位是整张表不是二级分组 —— 表格是 flat 的，
+           没有组标题、顺序就是 openSites 原序，没有「组」可切。
+           `.ds-subgroup`/`has-pager`/minHeight 与卡片视图同一套机制：sticky 只能往回拉、
+           不能往下推，内容比一屏短时换页栏会浮在屏幕中间，靠垫高分组把它顶到底部。 -->
+      <div v-show="innerView === 'table'" class="ds-table-view">
+      <div class="ds-subgroup" :class="{ 'has-pager': pagedRows.pages > 1 }"
+           :style="pagedRows.pages > 1 && tableFillH ? { minHeight: `${tableFillH}px` } : null">
       <div class="card">
         <div class="table-wrap">
-          <table class="src-table">
+          <!-- 行高由 useGridPageSize 按**实测行区 ÷ 整页行数**算出（`--ds-row-h`），让铺满的页
+               表格底边正好顶到换页栏正上方。分母是整页行数（恒 10）而不是这一页实际几行 ——
+               用后者两页行高就不一样了。末页行数不足时表格就短一截，底部留白。
+               只在多页时写：单页没有换页栏要贴，保持内容高。
+               见 crawl.css 与 useGridPageSize.fillRowH。 -->
+          <table class="src-table"
+                 :style="pagedRows.pages > 1 && tableRowH ? { '--ds-row-h': tableRowH + 'px' } : null">
             <thead>
               <tr>
                 <th style="width:34px"><input type="checkbox" :checked="allChecked" @change="toggleAll" /></th>
@@ -336,7 +375,7 @@
                    ① 拖动落位要按**屏幕上这一份**算，两边顺序必须是同一个东西；
                    ② `filtered` 是接口原序、会把二级分组打散，与卡片视图的分段顺序对不上。
                    层内按定义就是收窄过的（openFolder 已过滤），集合与 filtered 完全相同。 -->
-              <tr v-for="d in openSites" :key="d.id" class="row-click"
+              <tr v-for="d in pagedRows.items" :key="d.id" class="row-click"
                   :class="{ 'is-dragging': dragSite === d.id, 'is-dragover': dragOverSite === d.id }"
                   :draggable="canDragSites" :title="siteDragHint" @click="onSiteClick(d.id)"
                   @dragstart="onSiteDragStart($event, d.id)" @dragover="onSiteDragOver($event, d.id)"
@@ -401,6 +440,21 @@
           </table>
         </div>
       </div>
+        <!-- 换页栏与卡片视图同一套（.ds-pager 的吸底 + 玻璃底在 crawl.css 里共用）。
+             `margin-top:auto` 由 .ds-subgroup.has-pager 给：分组被垫高一屏时它落到底部，
+             没被垫时归零、间距由 .has-pager > .card 的 12px 兜住。 -->
+        <div v-if="pagedRows.pages > 1" class="pagination ds-pager">
+          <span class="tp-total">共 {{ openSites.length }} 个站点</span>
+          <button class="tp-btn" :disabled="pagedRows.page <= 1" @click="tablePage = pagedRows.page - 1">◀ 上一页</button>
+          <span class="tp-pill">第 {{ pagedRows.page }} 页</span>
+          <span class="tp-gap">/ 共 {{ pagedRows.pages }} 页</span>
+          <button class="tp-btn" :disabled="pagedRows.page >= pagedRows.pages" @click="tablePage = pagedRows.page + 1">下一页 ▶</button>
+          <span class="tp-goto">跳至</span>
+          <input v-model.number="jumpPage" class="tp-input" @keyup.enter="gotoTablePage(jumpPage)"
+                 @keyup.esc="jumpPage = null" :placeholder="String(pagedRows.page)" :aria-label="'跳到指定页'">
+          <span class="tp-gap">页</span>
+        </div>
+      </div>
       </div>
     </div>
 
@@ -425,6 +479,7 @@ import { useUiStore } from '../stores/ui.js'
 import { useConfirmStore } from '../stores/confirm.js'
 import { useArmConfirm } from '../utils/arm.js'
 import { categoryTone } from '../utils/tone.js'
+import { useGridPageSize, slicePage } from '../utils/useGridPageSize.js'
 
 defineEmits(['new', 'import'])
 const app = useAppStore()
@@ -765,7 +820,8 @@ const folderGroups = computed(() => {
     })
 })
 /* 已经在某个文件夹里时，那一层的二级分组（subs 已随 filtered 过滤过）。
-   层内不分页：进层的意义就是把范围收窄，再翻页反而把二级分组切断 */
+   （v0.75 起层内**卡片视图**有分页，但分页单位就是这里的一个个分组 —— 见下方 `pagedSubs`。
+   原先「层内不分页」的顾虑是「翻页会把二级分组切断」，按组切页就不存在这个问题。） */
 const openGroup = computed(() =>
   openFolder.value ? folderGroups.value.find(g => g.key === openFolder.value) || null : null)
 
@@ -777,6 +833,113 @@ const openGroup = computed(() =>
       进了层才拉这一层的全部站点。 */
 const openSites = computed(() =>
   openGroup.value ? openGroup.value.subs.flatMap(s => s.sites) : [])
+
+/* ── 层内站点卡分页（v0.75 / v0.79 定条数）────────────────────────────────
+   进层之后站点一多就得滚着找；这里按**实测容器**算行高、**每页固定 10 条**（装不下才退让），
+   换页栏吸在视口底部，正常情况整页不出现滚动条。测量逻辑全在 utils/useGridPageSize.js。
+
+   🔴 **行高只由屏幕尺寸决定，不逐页重算**：页没铺满就空着，不靠拉伸去填 ——
+   同一屏幕尺寸下第 1 页和第 2 页的卡必须一样高（用户 2026-09-14 明确要求）。
+
+   分页单位是**二级分组**，不是整层 —— 上面那句「层内不分页：再翻页会把二级分组切断」
+   说的正是这个：整层切页会让某个分组的卡片断在两页里。按组各切各的，组标题永远跟着自己的卡。
+   生产库目前全是平的（`subCount=0`，只有键为 '' 的一个组），所以底下就一个换页栏；
+   将来真分了二级，每个够长的组各有一个，互不干扰。
+
+   `rowH` / `hideMetrics` / `fillH` 也来自这里：`rowH` 写进 `.ds-card-grid` 的 `grid-auto-rows`
+   定住行高，`hideMetrics` 只有「收起指标行真能多放一行」时才为真，
+   `fillH` 是**最后一个分组**的 min-height（见下）。 */
+const { pageSize, rowH, fillH, hideMetrics } = useGridPageSize({
+  enabled: () => !!openFolder.value && innerView.value === 'card',
+  deps: () => [openFolder.value, innerView.value],
+  /* 两个视图靠 v-show 同时挂在 DOM 里，选择器必须**按视图收窄** ——
+     否则切到表格时，卡片那一套量到的还是表格里的元素（或者反过来）。 */
+  selector: '.ds-card-view .ds-card-grid',
+  subgroupSelector: '.ds-card-view .ds-subgroup',
+})
+
+/* ── 层内表格分页（v0.76b / v0.79 定条数）────────────────────────────────
+   表格也分页，换页栏同样永远贴在屏幕下方。行高实测（不写死）：同一张表
+   1280×800 是 84px、1440×900 是 63px、1680×1050 是 47px —— 主题词那列一挤就折行。
+   **每页固定 10 行**（容量不足 10 行时退让成容量）；行高按**整页行数**把行撑到填满行区
+   （`tableRowH` → `--ds-row-h`），这样整页铺满的页表格底边正好贴着换页栏。
+   ⚠️ 分母必须是整页行数而不是「这一页实际几行」：用后者会算出第 1 页 69px、第 2 页 78px，
+   同一屏幕尺寸下两页行高不一致（用户明确否掉）。末页只有 7 行时**就短一截**，底部留白，
+   不靠把行拉高去填。
+
+   分页单位是**整张表**（扁平），不像卡片视图那样按二级分组切：表格本来就没有分组
+   标题、顺序是 openSites 的原序，没有「组」可切。两个视图的翻页互不影响。 */
+const { pageSize: tablePageSize, rowH: tableRowH, fillH: tableFillH } = useGridPageSize({
+  enabled: () => !!openFolder.value && innerView.value === 'table',
+  deps: () => [openFolder.value, innerView.value],
+  selector: '.ds-table-view .src-table',
+  /* 只数真实数据行：空态那行是 colspan 提示行，把它当条目量出来的行高是假的 */
+  itemSelector: 'tbody tr.row-click',
+  subgroupSelector: '.ds-table-view .ds-subgroup',
+  table: true,
+})
+
+/* 把**最后一个**分组的结尾垫到滚动容器底部，换页栏才真的贴屏幕下方。
+   为什么需要它：`position:sticky; bottom:0` 只能在内容溢出时把换页栏**拉回**视口内，
+   内容比一屏短时它一动也不能动（sticky 不会往下推）—— 末尾只剩一两张卡时换页栏
+   就浮在卡片正下方、悬在屏幕中间。
+   为什么只垫最后一个：每个分组都垫的话，多分组时每组各占满一屏、中间全是空白。
+   为什么绑在「有换页栏」上：没换页栏的分组垫高只剩一片空白，没有任何东西要顶到底部去。 */
+function fillStyleFor(sg, si) {
+  const last = si === pagedSubs.value.length - 1
+  return last && sg.pages > 1 && fillH.value ? { minHeight: `${fillH.value}px` } : null
+}
+/* 收起指标行只对**层内卡片视图**成立（那里才有网格、才有网格顶边的测算）。
+   根级文件夹墙、表格视图下 `hideMetrics` 可能还留着上次的值 —— 一律显式展开，
+   不然「从 1920 的层内退回根级，指标行不见了」这种怪事就会出现。 */
+const metricsHidden = computed(() =>
+  hideMetrics.value && !!openFolder.value && innerView.value === 'card')
+/* 页码按二级分组名存（未分层时键是空串）。**越界不在这里修** —— slicePage 读的时候就钳回末页，
+   所以窗口缩小、筛选后站点变少时，残留的旧页码也不会切出空页。 */
+const pages = ref({})
+const jumpPage = ref(null)
+/* 表格视图只有一个页码（扁平分页），与卡片视图各记各的。 */
+const tablePage = ref(1)
+/* 换文件夹 / 改筛选 → 页码归零。不归零的话，从 40 个站的文件夹翻到第 5 页，再进只有 3 个站的
+   文件夹，页码还停在 5（虽然会被 slicePage 钳回第 1 页，但输入框里留着个 5 很怪）。 */
+watch([openFolder, q, cat, st], () => { pages.value = {}; tablePage.value = 1 })
+
+/* 表格那一页的行。切的是 openSites 的**切片**，但拖动落位仍按全量算（onSiteDrop 用的是
+   openSites 的 indexOf）—— 同页内拖动与落位索引都对，另一页的行没渲染所以跨页拖不过去，
+   与卡片视图是同一个已知边界。 */
+const pagedRows = computed(() => slicePage(openSites.value, tablePage.value, tablePageSize.value))
+
+const pagedSubs = computed(() => {
+  const subs = openGroup.value ? openGroup.value.subs : []
+  return subs.map(sg => {
+    const s = slicePage(sg.sites, pages.value[sg.key] || 1, pageSize.value)
+    return { key: sg.key, sites: s.items, page: s.page, pages: s.pages, total: sg.sites.length }
+  })
+})
+
+function gotoPage(key, n) {
+  pages.value = { ...pages.value, [key]: Math.max(1, Math.floor(Number(n)) || 1) }
+  jumpPage.value = null
+  pullTopIntoView('.ds-card-view .ds-card-grid')
+}
+/* 表格只有一个页码（整表扁平切页），跳页就是把 tablePage 设过去 —— 越界值 slicePage
+   读的时候会钳回，这里再钳一次只是让输入框里立刻显示成合法值。 */
+function gotoTablePage(n) {
+  tablePage.value = Math.max(1, Math.floor(Number(n)) || 1)
+  jumpPage.value = null
+  pullTopIntoView('.ds-table-view .src-table')
+}
+/* 换页后把列表顶边拉回滚动容器顶部 —— 只有「算漏了一行、用户正滚在半空」时才会有实际动作，
+   量准的情况下这一句是空操作。留一手是为了页面尺寸变化后不至于翻完页还停在半截。 */
+function pullTopIntoView(sel) {
+  nextTick(() => {
+    const el = document.querySelector(sel)
+    const sc = document.querySelector('.main-body')
+    if (!el || !sc || !sc.scrollTo) return
+    const dy = el.getBoundingClientRect().top - sc.getBoundingClientRect().top
+    if (dy < -2) sc.scrollTo({ top: sc.scrollTop + dy - 8, behavior: 'auto' })
+  })
+}
 
 /* ── 文件夹改名（v0.62）─────────────────────────────────────────────────
    文件夹不是实体，是对 category 的派生分组，所以改名 = 批量改写该文件夹下所有站点的 category。

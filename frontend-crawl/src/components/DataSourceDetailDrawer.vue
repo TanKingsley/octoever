@@ -54,12 +54,14 @@
                 <span v-else class="mono">仅主域名{{ (ds.extra_domains || []).length ? ' + 附加域名' : '' }}</span>
               </span>
             </div>
-            <!-- 附件识别：开着才自动（正文容器里只有文档链接且正文过短时当附件下载）。
-                 未配正文选择器时开关不生效 —— 这点与表单里的告警口径一致，别让用户以为开了就一定生效。 -->
+            <!-- 附件识别：开着才自动。两种形态——正文容器里挂文档链接（需正文选择器），
+                 以及详情页 URL 自身就是 PDF/Word（v0.69，认后缀、不需要选择器）。
+                 未配正文选择器时只有前者不生效 —— 口径与表单里的告警一致，别让用户以为开了就一定生效，
+                 也别让用户以为没配选择器就完全没用。 -->
             <div class="kv"><span class="kv-k">附件识别</span>
               <span class="kv-v">
                 <span v-if="ds.auto_attachment && (ds.parse_default && ds.parse_default.content_selector || '').trim()" class="tag ds-tag">自动识别附件</span>
-                <span v-else-if="ds.auto_attachment" class="tag ds-tag" style="background:transparent;border-color:var(--c-warning-strong);color:var(--c-warning-strong)" title="自动识别只在正文容器内找链接，请先配置正文选择器">自动识别（未配正文选择器，未生效）</span>
+                <span v-else-if="ds.auto_attachment" class="tag ds-tag" style="background:transparent;border-color:var(--c-warning-strong);color:var(--c-warning-strong)" title="正文容器里的附件需先配置正文选择器（地址只写在页面 JS 里的同样靠它启动链路，只是找的时候不限容器）；详情页 URL 自身是 PDF/Word 的不受此限">自动识别（正文容器需配正文选择器）</span>
                 <span v-else>—</span>
               </span>
             </div>

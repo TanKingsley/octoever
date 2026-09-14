@@ -1826,6 +1826,12 @@ td .zero{color:var(--c-warning);font-weight:600}
 .ds-site-archive .card{background:rgba(255,255,255,.62);-webkit-backdrop-filter:var(--wb-glass-blur);backdrop-filter:var(--wb-glass-blur)}
 /* 卡片静置细微投影（原无投影 → 平）；hover 仍走基类 var(--shadow-md) 抬升 */
 .ds-card-grid .site-card{box-shadow:0 1px 1px rgba(80,92,140,.03),0 10px 22px -14px rgba(80,92,140,.16)}
+/* 纵向拉伸（v0.75）：行高由 JS 按可用高反推后写到 `grid-auto-rows`（见 DataSourcesView 的 :style），
+   卡片跟着行高长高。长出来的高度靠 `margin-top:auto` 全部落在页脚之前 ——
+   读起来是「标题和标签之间更透气」，而不是「底部凭空多一块」。 */
+.ds-card-grid .site-card{display:flex;flex-direction:column}
+.ds-card-grid .site-card > *{flex:none}   /* 行高比内容矮时也不压扁任何一段（行高恒 ≥ 自然卡高，这里是第二道保险） */
+.ds-card-grid .site-card > .sc-footer{margin-top:auto}
 /* 分类色板：12 业务分类各一色（未知/空分类回落 other，缺省蓝） */
 .ds-card-grid .site-card{--dsc:#3b82f6}
 .ds-card-grid .site-card[data-tone="news"]{--dsc:#2f6fed}
@@ -1857,16 +1863,15 @@ td .zero{color:var(--c-warning);font-weight:600}
   border-radius:50%;margin-right:5px;vertical-align:1px;background:currentColor;opacity:.9}
 /* 暗色：分类 chip 文字自动提亮（color-mix 掺白，逐色免维护） */
 [data-theme="dark"] .ds-card-grid .site-card .sc-tags > .tag:first-child{color:color-mix(in srgb,var(--dsc) 55%,#fff)}
-/* 入口链接 / 关联采集源 小结带：卡面已水洗上色，原 var(--c-surface-alt) 纯白 chip 在微染卡上
-   会显成一块空白补丁 → 改同色微染底 + 同色发丝边框，让它成为有意的统计小结而非白扁片；
-   边框/底色随分类走，深浅主题由 color-mix 透明混自动适配（暗色边框单独提实一档）。 */
-.ds-card-grid .site-card .sc-props{background:color-mix(in srgb,var(--dsc) 7%,transparent);
-  border:1px solid color-mix(in srgb,var(--dsc) 20%,transparent)}
-[data-theme="dark"] .ds-card-grid .site-card .sc-props{border-color:color-mix(in srgb,var(--dsc) 32%,transparent)}
-/* 小结带内两格（入口链接 | 关联采集源）之间加同色 1px 竖发丝线（去 gap 用 padding 让出，避免双倍间距） */
-.ds-card-grid .site-card .sc-props{gap:0}
-.ds-card-grid .site-card .sc-prop + .sc-prop{border-left:1px solid color-mix(in srgb,var(--dsc) 16%,transparent);padding-left:14px}
-[data-theme="dark"] .ds-card-grid .site-card .sc-prop + .sc-prop{border-color:color-mix(in srgb,var(--dsc) 30%,transparent)}
+/* 入口链接 / 关联源两个计数（v0.76）：从原来那条独立「小结带」折进分类行内，靠右、轻声。
+   ⚠️ 基类 `.sc-props`/`.sc-prop*` 是**公用脚手架**（采集源卡片的限速/成功率/累计统计带仍在用），
+   这里删掉的只是站点卡自己的那份覆盖，别顺手把基类也清了。
+   `min-width:0` + `overflow:hidden` 是硬要求：挤不下时**截断**而不是换行 ——
+   一换行就把「省掉一整条带」换来的高度又还回去了，卡高回到 200+，第三行就没了。 */
+.sc-row-stats{margin-left:auto;display:flex;align-items:center;gap:5px;min-width:0;
+  font-size:11px;color:var(--c-text-muted);white-space:nowrap;overflow:hidden}
+.sc-row-stats b{font-weight:600;color:var(--c-text-secondary);font-variant-numeric:tabular-nums}
+.sc-row-stats .sep{opacity:.45}
 /* 最近抓取状态行：标签 + 时间同行 */
 .sc-lastrow{display:flex;align-items:center;gap:7px;min-width:0}
 .sc-lastrow .sc-last-time{font-size:11px;color:var(--c-text-muted)}
@@ -2157,6 +2162,62 @@ td .zero{color:var(--c-warning);font-weight:600}
 .rv-tasks .pagination .tp-input{width:42px;padding:3px 5px;text-align:center;font-size:12px;color:var(--c-text);
   background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:6px;outline:none;transition:border-color .15s}
 .rv-tasks .pagination .tp-input:focus{border-color:var(--c-accent)}
+
+/* ── 层内站点卡换页栏（v0.75）──────────────────────────────────────────────
+   与任务历史（.rv-tasks 那组）**同一套 .tp-* 观感**：上一页/下一页 + 彩虹页码 pill + 跳至。
+   刻意不复用选择器而是并列一份：那组的 `.pagination` 覆盖挂在 .rv-tasks 下，而站点档案是
+   .rv-data-sources，跨页复用要么把 .rv-tasks 前缀提成全站（会波及采集源页），要么就是这一份。
+
+   两处唯一的差别是**位置**：任务表整页滚动、换页栏跟着表尾；这里的 pageSize 是按「一屏正好
+   放下」量出来的，换页栏就必须保证任何时候都点得到 → `position:sticky` 吸在滚动容器（.main-body）
+   底部。自带玻璃底：卡片是半透明白玻璃，换页栏不铺底的话下面的卡会透上来糊成一片。 */
+/* 换页栏真的落到屏幕底部（v0.76b）——
+   `position:sticky` 只能在内容溢出时把换页栏**拉回**视口内，**不能把已经在上面的它往下推**：
+   某一页只剩一两张卡（内容比一屏短）时，换页栏就停在卡片正下方、浮在屏幕中间（实测
+   1680×1050 第 2 页离屏幕底还有 612px）。sticky 没坏，是它天生做不到。
+   解法 = 让分组的结尾落到容器底部：模板给**最后一个有换页栏的分组**垫一个 min-height
+   （DataSourcesView 的 fillStyleFor，值由 useGridPageSize 量出），这里把它变成纵向 flex、
+   换页栏 `margin-top:auto` 兜底 —— 有富余就掉到底部，没富余就 auto 归零、位置与从前一致。
+   ⚠️ 换页栏原来那 12px 的上边距必须挪到网格上（下面的 margin-bottom）：`margin-top:auto`
+   解析成 0 之后，不垫的那些页换页栏会直接贴着卡片（auto 不是「至少 12」）。 */
+.rv-data-sources .ds-subgroup.has-pager{display:flex;flex-direction:column}
+.rv-data-sources .ds-subgroup.has-pager .ds-card-grid{margin-bottom:12px}
+.rv-data-sources .ds-subgroup.has-pager > .card{margin-bottom:12px}   /* 表格视图：卡片是分组的直接子元素 */
+.rv-data-sources .ds-subgroup.has-pager .ds-pager{margin-top:auto}
+/* 表格视图：表格必须**贴着换页栏**（v0.78）—— 条数均分后某一页可能只铺 9 行、而容量是 13 行，
+   表格按内容高收尾就会在卡底与换页栏之间空出一条（实测 1680×1050 空 219px，两页都有，
+   看着像「表格被截了一半」）。做法：卡片与 .table-wrap 沿纵向撑满，行高由 JS 按**实测行区**
+   算出来（`--ds-row-h`）写死在 tbody 行上 → 行高随这一页的行数动态变化，表格底边恒贴换页栏。
+   ⚠️ 卡片与 .table-wrap 的 flex 链不能省：它是「行区高度**与表格内容无关**」的来源，
+   否则 .table-wrap 高 = 表格高，量它就成了「拿输出当输入」（卡片那套 naturalCardH 的自反馈）。
+   ⚠️ 用写死行高而不是 `height:100%`：**`<table>` 上的百分比高不解析**，父层给显式高也无效（实测）。 */
+.rv-data-sources .ds-table-view .ds-subgroup.has-pager > .card{flex:1;min-height:0;display:flex;flex-direction:column}
+.rv-data-sources .ds-table-view .ds-subgroup.has-pager .table-wrap{flex:1;min-height:0}
+.rv-data-sources .ds-table-view .src-table tbody tr{height:var(--ds-row-h,auto)}
+.rv-data-sources .ds-pager{position:sticky;bottom:0;z-index:3;padding:8px 12px;
+  border:1px solid var(--c-border);border-radius:12px;
+  background:rgba(255,255,255,.78);-webkit-backdrop-filter:var(--wb-glass-blur);backdrop-filter:var(--wb-glass-blur);
+  box-shadow:0 -8px 20px -14px rgba(80,92,140,.45)}
+[data-theme="dark"] .rv-data-sources .ds-pager{background:var(--c-surface);
+  -webkit-backdrop-filter:none;backdrop-filter:none}
+/* 选中站点 → 底部批量操作栏（.batch-bar，fixed bottom:30px 高约 44px）浮起来，会正好压住吸底的
+   换页栏。抬高让位而不是往上压 z-index：批量栏是「选了东西」才出现的动作面，优先级更高。
+   84 = 30(离底) + 44(栏高) + 10(留白)。 */
+.rv-data-sources .ds-page.has-sel .ds-pager{bottom:84px}
+.rv-data-sources .ds-pager .tp-btn{padding:4px 13px;font-size:12px;line-height:1;color:var(--c-text-secondary);
+  background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:7px;cursor:pointer;transition:all .15s}
+.rv-data-sources .ds-pager .tp-btn:hover:not(:disabled){color:var(--c-accent);border-color:var(--c-accent)}
+.rv-data-sources .ds-pager .tp-btn:disabled{opacity:.4;cursor:default}
+.rv-data-sources .ds-pager .tp-pill{display:inline-flex;align-items:center;padding:5px 13px;border-radius:7px;font-weight:600;
+  line-height:1;color:#fff;white-space:nowrap;
+  background:linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa);
+  box-shadow:0 2px 10px -3px rgba(139,92,246,.5)}
+.rv-data-sources .ds-pager .tp-total{margin-right:10px;font-size:12px;color:var(--c-text-muted)}
+.rv-data-sources .ds-pager .tp-gap{font-size:11.5px;color:var(--c-text-muted)}
+.rv-data-sources .ds-pager .tp-goto{margin-left:10px;font-size:11px;color:var(--c-text-muted)}
+.rv-data-sources .ds-pager .tp-input{width:42px;padding:3px 5px;text-align:center;font-size:12px;color:var(--c-text);
+  background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:6px;outline:none;transition:border-color .15s}
+.rv-data-sources .ds-pager .tp-input:focus{border-color:var(--c-accent)}
 
 /* ════════════════════════════════════════════════════════════════════════
    任务运行表紧凑化（v2.5）—— 任务历史页 + 源详情「本源任务历史」共用 `.run-tbl`

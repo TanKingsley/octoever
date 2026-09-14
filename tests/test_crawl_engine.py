@@ -23,6 +23,7 @@ from octoever.crawl.engine import (
     attachment_ext_effective,
     attachment_merge_text,
     cleanup_expired_raw,
+    extract_embedded_media,
     parse_attachment_text,
     resolve_list_pages,
     run_crawl,
@@ -31,6 +32,7 @@ from octoever.crawl.parser import (
     api_to_text,
     decode_html,
     extract_field,
+    extract_link_entries,
     extract_links,
     extract_text,
     extract_title,
@@ -1519,10 +1521,15 @@ class TestConsumeExceptionIsPageScoped:
         assert ex[seeds[1]]["reason"].startswith("页面解析失败: RuntimeError")
 
     def test_list_page_parse_exception_fails_only_that_page(self, tmp_path, monkeypatch):
-        """列表页条目抽取抛错 → 记失败样本 + 本页跳过，详情阶段照常跑其它页。"""
+        """列表页条目抽取抛错 → 记失败样本 + 本页跳过，详情阶段照常跑其它页。
+
+        桩的是 `extract_link_entries`（v0.71 起列表条目抽取的真实现；`extract_links` 已降级成它的
+        薄派生封装、不再在这条路径上 —— 若继续桩后者，本用例会**静默失去桩效果**：爆点不触发、
+        `failed_urls` 为空，断言以「失败样本少了」的形式报错，看起来像被测行为坏了）。
+        """
         import octoever.crawl.engine as _eng
-        monkeypatch.setattr(_eng, "extract_links",
-                            self._boom_on("BOOM-LIST", extract_links))
+        monkeypatch.setattr(_eng, "extract_link_entries",
+                            self._boom_on("BOOM-LIST", extract_link_entries))
         f = StubFetcher({
             "https://example.com/robots.txt": (404, ""),
             "https://example.com/ok": (200, '<html><body><ul>'
@@ -2030,15 +2037,77 @@ class TestAttachmentContent:
         assert f.byte_calls == []
         assert items[0]["content"].strip()
 
-    def test_content_off_downloads_nothing_but_still_emits_row(self, tmp_path):
-        """契约（`_normalize_parse` docstring + 前端提示）：正文关 = 每页仍产出一行、正文留空
-        —— 此时**连附件都不下载**（否则等于用户明确关掉正文，却被塞进一份 20MB PDF 的文本）。"""
+    def test_attachment_only_in_embedded_js_array_is_downloaded(self, tmp_path):
+        """辽宁形态端到端（v0.72）：附件地址只在 <script> 的 JS 数组里，DOM 里一个 `<a>` 都没有。
+
+        辽宁省公安厅（gat.ln.gov.cn）的「附件」区块是 `document.write` 现拼的 —— 静态抓取时
+        `<a href="…docx">` 压根不存在，故 `auto_attachment` 与任何选择器都必然 0 命中。
+        这条路径必须不需要 Playwright（渲染的代价是整轮串行 + 每页起一次浏览器）。
+        """
+        page = ("https://example.com/page")
+        body = ('<html><head><title>辽公通191号</title></head><body>'
+                '<div class="content"><p>正文很短。</p>'
+                '<div class="news-attachment"><ul id="attachList"></ul></div></div>'
+                '<script>var attachHuilanMediaArray=new Array();'
+                "attachHuilanMediaArray.push({'src':'/gat/xx/2024062515061587390.docx',"
+                "'title':'辽公通191号通知.docx','type':'ATTACHMENT'});</script></body></html>")
+        docx = b"PK\x03\x04fake-docx"
+        f = AttachmentFetcher({page: (200, body)},
+                              blobs={"https://example.com/gat/xx/2024062515061587390.docx": (200, docx)})
+        # 选择器指向 DOM —— DOM 里没有链接，命中只能来自内嵌 JS 数组
+        items = self._run(_attach_src(), f, tmp_path)
+        assert f.byte_calls == ["https://example.com/gat/xx/2024062515061587390.docx"]
+        ref = items[0]["_attach"][0]
+        # 名字取自 JS 的 `title`（文档自己的名字），**不是** URL 末段那串编号，也不是页面标题
+        assert ref["name"] == "辽公通191号通知.docx"
+        assert ((tmp_path / "attach") / ref["path"]).read_bytes() == docx
+
+    def test_content_off_still_downloads_original_without_merging(self, tmp_path):
+        """v0.70 解绑：正文关 = 「不要正文字段」，**不等于关掉附件特性**。
+
+        契约（`_normalize_parse` docstring + 前端提示）只说「每页仍产出一行、正文留空」——它讲的是
+        **行**，从没承诺过不下载。旧实现把附件逻辑塞在 `include_content` 分支里，于是「取材」档写着
+        「只下载原件，不并入正文」，正文勾一取消却连原件都不下 —— 两个方向相反的操作通向同一结果。
+        现在：原件照下、照落盘、照进「附件文件」列，只是不解析、不合成（没有正文字段可供合成）。
+        """
         f = self._f()
         src = _attach_src(parse={"selector": "", "content_selector": ".content", "pagination": "",
                                  "attachment_selector": "div.content a", "include_content": False})
         items = self._run(src, f, tmp_path)
+        assert f.byte_calls == [ATTACH_PDF_URL]           # 原件照下
+        assert len(items) == 1
+        assert not items[0]["content"].strip()            # 正文仍留空（契约不变）
+        ref = items[0]["_attach"][0]                      # 原件进「附件文件」列的定位符
+        # 名字取自**本页标题**（v0.71）而非 URL 末段 `notice.pdf` —— 同一口径覆盖 HTML 页附件
+        assert ref["name"] == "甲通知.pdf"
+        assert ((tmp_path / "attach") / ref["path"]).read_bytes()[:4] == b"%PDF"
+        # 不解析 = 附件文本一个字都没进产物（没处放，解析纯属白烧 OCR）
+        assert ATTACH_PDF_TEXT not in items[0]["content"]
+
+    def test_content_off_without_any_attachment_switch_downloads_nothing(self, tmp_path):
+        """解绑的**边界**：没配任何附件开关的源，正文关掉后仍然一个字节都不下。
+
+        这条是解绑的安全垫 —— 下载仍要求用户**显式**配过 `attachment_selector` 或开过站点
+        「自动识别附件」；解绑只消掉「配了附件却因为关了正文而不下」这个矛盾，不会让存量源
+        莫名其妙开始下东西。
+        """
+        f = self._f()
+        src = _attach_src(parse={"selector": "", "content_selector": ".content", "pagination": "",
+                                 "include_content": False})   # 无 attachment_selector、站点开关也没开
+        items = self._run(src, f, tmp_path)
         assert f.byte_calls == []
         assert len(items) == 1 and not items[0]["content"].strip()
+
+    def test_content_off_with_auto_attachment_still_downloads(self, tmp_path):
+        """站点「自动识别附件」的兜底路径（用 `content_selector` 圈容器）在正文关时照样生效。"""
+        f = self._f()
+        src = _attach_src(auto_attachment=True,
+                          parse={"selector": "", "content_selector": ".content", "pagination": "",
+                                 "include_content": False})
+        items = self._run(src, f, tmp_path)
+        assert f.byte_calls == [ATTACH_PDF_URL]
+        assert len(items) == 1 and not items[0]["content"].strip()
+        assert items[0]["_attach"][0]["name"] == "甲通知.pdf"   # 命名同显式附件选择器那条路
 
     def test_long_html_text_skips_attachment(self, tmp_path):
         """fallback + 正文够长 → 不下载、不动用户真正文。"""
@@ -2046,6 +2115,46 @@ class TestAttachmentContent:
         items = self._run(_attach_src(), f, tmp_path)
         assert f.byte_calls == []
         assert ATTACH_PDF_TEXT not in items[0]["content"]
+
+    # ── v0.71 落盘命名 = 本页标题 ───────────────────────────────────────────────────────────
+    def test_original_named_after_page_title(self, tmp_path):
+        """原件名 = **本页标题**，不是 URL 末段（`notice.pdf` 这种编号名谁都认不出是哪个文）。"""
+        f = self._f()
+        items = self._run(_attach_src(), f, tmp_path)   # 标题 = 甲通知
+        ref = items[0]["_attach"][0]
+        assert ref["name"] == "甲通知.pdf"
+        assert ((tmp_path / "attach") / ref["path"]).name.endswith("_甲通知.pdf")
+
+    def test_title_already_carrying_the_suffix_used_once(self, tmp_path):
+        """标题自带后缀（政务站的标题常就长这样）→ 只留一个 `.pdf`，不出 `….pdf.pdf`。
+
+        剥后缀必须在 `_safe_filename` **之前**：它把 `.` 一并换成 `_`，剥晚了就认不出后缀了。
+        """
+        f = self._f(body=ATTACH_DETAIL.replace("甲通知", "关于印发甲的通知.pdf"))
+        items = self._run(_attach_src(), f, tmp_path)
+        assert items[0]["_attach"][0]["name"] == "关于印发甲的通知.pdf"
+
+    def test_long_title_clipped_and_still_saved(self, tmp_path):
+        """超长中文标题必须**按字节**截断：一个路径分量上限 255 字节、中文一字 3 字节，
+        不截断则 `open()` 抛 OSError → 原件落不下 → 整行被 `_emit` 丢弃（静默少行，最难查）。"""
+        f = self._f(body=ATTACH_DETAIL.replace("甲通知", "长" * 200))
+        items = self._run(_attach_src(), f, tmp_path)
+        assert len(items) == 1                              # 行没被丢掉
+        ref = items[0]["_attach"][0]
+        assert ref["name"].endswith(".pdf")
+        stem = ref["name"][: -len(".pdf")]
+        assert len(stem.encode("utf-8")) <= 170             # 截到 `_MAX_STEM_BYTES`
+        assert ((tmp_path / "attach") / ref["path"]).read_bytes()[:4] == b"%PDF"
+
+    def test_unusable_title_falls_back_to_url_name(self, tmp_path):
+        """标题全是标点 → 安全化后为空 → 回落 URL 末段名，而不是落成 `file.pdf`。
+
+        （`_safe_filename` 对空串返回 `"file"`；那是个合法兜底值，但对附件来说 URL 末段永远比
+        「file」有信息量，故这条分支显式回退。）
+        """
+        f = self._f(body=ATTACH_DETAIL.replace("甲通知", "///…（ ）"))
+        items = self._run(_attach_src(), f, tmp_path)
+        assert items[0]["_attach"][0]["name"] == "notice.pdf"
 
     def test_min_chars_zero_always_uses_attachment(self, tmp_path):
         """阈值 0 = 恒用附件。0 是**合法值**，不能被 `or 200` 吞掉（本仓 0 家族老坑）。"""
@@ -2320,13 +2429,77 @@ class TestAttachmentHelpers:
                 '<a href="/s.zip">素材</a>'
                 '<a href="/list/">更多</a>'
                 '<a href="/c.doc">乙.doc</a></div>')
+        # 名字恒空串：正文容器里的锚文本常是「下载」那类，当文件名会得到一堆 `下载.pdf`
+        # （调用方改按页面标题兜底，见 `_attachment_stem`）
         assert attachment_candidates(body, "div.content a", "https://example.com/x/") == [
-            "https://example.com/a.pdf", "https://example.com/c.doc",
-            "https://example.com/download.php?id=7",
+            ("https://example.com/a.pdf", ""), ("https://example.com/c.doc", ""),
+            ("https://example.com/download.php?id=7", ""),
         ]
 
     def test_candidates_no_selector_is_empty(self):
+        """无选择器且页面里没有内嵌 JS 数组 → 空（存量源零影响）。"""
         assert attachment_candidates(ATTACH_DETAIL, "", "https://example.com/") == []
+
+
+class TestEmbeddedMedia:
+    """内嵌 JS 媒体数组（TRS/汇岚模板）：附件地址只在 <script> 里，DOM 是 document.write 现拼的。"""
+
+    # 辽宁省公安厅 gat.ln.gov.cn 的真实形态（2026-09-14 实测；原始 HTML 里 <a> 数为 0）
+    JS_PAGE = (
+        '<html><body><div class="news-attachment"><ul id="attachList"></ul></div>'
+        '<script type="text/javascript">'
+        'var attachHuilanMediaArray = new Array();'
+        "attachHuilanMediaArray.push({'src':'/gat/xx/2024062515061587390.docx',"
+        "'title':'辽公通［2020］191号 关于印发…的通知.docx','type':'ATTACHMENT','size':'25KB'});"
+        '</script></body></html>'
+    )
+
+    def test_extracts_url_and_name(self):
+        assert extract_embedded_media(self.JS_PAGE, "https://gat.ln.gov.cn/xx/index.shtml") == [
+            ("https://gat.ln.gov.cn/gat/xx/2024062515061587390.docx",
+             "辽公通［2020］191号 关于印发…的通知.docx"),
+        ]
+
+    def test_double_quotes_and_json_shape(self):
+        body = ('<script>var m=[];m.push({"url":"/a/doc.PDF",'
+                '"fileName":"甲通知.PDF"});</script>')
+        # 后缀大小写不敏感（`_url_ext` 小写化），文件名原样带下来（后缀由 `_attachment_stem` 剥）
+        assert extract_embedded_media(body, "https://x.cn/") == [("https://x.cn/a/doc.PDF", "甲通知.PDF")]
+
+    def test_only_document_suffixes_pass_the_second_gate(self):
+        """**双闸的闸门就是这一条**：JS 里到处是 `'/static/app.js'` 这类字符串，只按「不是网页
+        后缀」放行会把候选队列占满（每个候选 = 一次真实请求 + 一个抓取预算单位）。"""
+        body = ("<script>var a={'src':'/static/app.js'};var b={'src':'/css/site.css'};"
+                "var c={'src':'/preview.html'};var d={'src':'/doc/x.pdf'};</script>")
+        assert extract_embedded_media(body, "https://x.cn/") == [("https://x.cn/doc/x.pdf", "")]
+
+    def test_value_key_must_look_like_an_address(self):
+        """键名不像地址的（`text`/`label`）不当候选 —— 否则 JS 里任何一句带文档后缀的文案都会入选。"""
+        body = "<script>var a={'text':'见 /files/x.pdf 附件'};</script>"
+        assert extract_embedded_media(body, "https://x.cn/") == []
+
+    def test_no_script_or_no_object_is_silent(self):
+        for body in ("", "<html><body>纯 HTML</body></html>",
+                     "<script>var s = 'src:/a.pdf';</script>",   # 不是对象字面量
+                     "<script>document.write('<a href=\"/a.pdf\">x</a>')</script>"):
+            assert extract_embedded_media(body, "https://x.cn/") == []
+
+    def test_duplicates_collapse_and_order_is_kept(self):
+        body = ("<script>var m=[];m.push({'src':'/b.pdf'});m.push({'src':'/a.pdf'});"
+                "m.push({'src':'/b.pdf','title':'乙'});</script>")
+        # 保序 + 首次出现的名字胜出（第二次那条同 URL 直接丢）
+        assert extract_embedded_media(body, "https://x.cn/") == [("https://x.cn/b.pdf", ""),
+                                                                 ("https://x.cn/a.pdf", "")]
+
+    def test_selector_and_js_array_merge_without_double_download(self):
+        """两条来源**并列**：选择器命中了也不代表页面上没有 JS 拼出来的那一份；同 URL 只留一条。"""
+        body = ('<div class="content"><a href="/a.pdf">甲.pdf</a></div>'
+                "<script>var m=[];m.push({'src':'/a.pdf','title':'甲通知.pdf'});"
+                "m.push({'src':'/b.docx','title':'乙通知.docx'});</script>")
+        # 选择器那条名字留空 → 排在文档桶里靠前（先出现），JS 那条同 URL 被去重丢掉
+        assert attachment_candidates(body, "div.content a", "https://x.cn/") == [
+            ("https://x.cn/a.pdf", ""), ("https://x.cn/b.docx", "乙通知.docx"),
+        ]
 
     def test_ext_effective_prefers_known_suffix_then_magic(self):
         assert attachment_ext_effective("https://x/a.pdf", b"junk") == "pdf"   # 已知后缀直接采信
@@ -2545,8 +2718,8 @@ class TestAutoAttachment:
         assert p.read_bytes() == pdf
 
     def test_original_lands_on_disk_with_hashed_locator(self, tmp_path):
-        """落盘布局 `{源id}/{日期}/{sha1[:16]}_{原名}.{ext}`：哈希前缀是**承重设计**
-        （列里只有一个字符串，导出得靠它还原原文件名）。"""
+        """落盘布局 `{源id}/{日期}/{sha1[:16]}_{名字}.{ext}`：哈希前缀是**承重设计**
+        （列里只有一个字符串，导出得靠它还原对外文件名）。"""
         pdf = _pdf_bytes(ATTACH_PDF_TEXT)
         f = AttachmentFetcher({"https://example.com/page": (200, ATTACH_DETAIL)},
                               blobs={ATTACH_PDF_URL: (200, pdf)})
@@ -2556,15 +2729,19 @@ class TestAutoAttachment:
 
         assert p.read_bytes() == pdf
         assert ref["size"] == len(pdf) and ref["url"] == ATTACH_PDF_URL
-        assert ref["name"] == "notice.pdf"                 # 原文件名（从 URL 末段取）
+        assert ref["name"] == "甲通知.pdf"                  # v0.71：对外名 = 本页标题（非 URL 末段）
         src_id, day, fname = ref["path"].split("/")        # 三段，且都在 attach_root 内
         assert src_id == "cs_enginetest" and len(day) == 10
-        assert fname.startswith(f"{ref['sha1']}_") and fname.endswith("_notice.pdf")
+        assert fname.startswith(f"{ref['sha1']}_") and fname.endswith("_甲通知.pdf")
         assert not list((tmp_path / "attach").rglob("*.tmp"))   # 原子写不留残渣
 
     def test_same_pdf_across_runs_and_pages_kept_once(self, tmp_path):
-        """内容哈希命名 = 天然去重：两页引用同一份 PDF → 当日目录下**只有一个**文件，
-        两条 `_attach.path` 相同（字节照抓两次，省的是磁盘不是请求）。"""
+        """内容哈希 = 去重键（**与名字无关**）：两页引用同一份 PDF → 当日目录下**只有一个**文件，
+        两条 `_attach.path` 相同（字节照抓两次，省的是磁盘不是请求）。
+
+        v0.71 起这条断言的分量比过去重：名字来源由 URL 末段（稳定）换成页面标题（会变），同日两页
+        标题各异（甲通知0/甲通知1）时**必须靠内容哈希而非名字**才能认出是同一份 —— 第二轮的标题
+        又换成「甲通知x」，故还需要跨轮按 `*_{key}_*` 找回先存的那份。"""
         pdf = _pdf_bytes(ATTACH_PDF_TEXT)
         seeds = ["https://example.com/a", "https://example.com/b"]
         # `_emit` 按**正文**去重：fallback 模式下两页正文都被替换成同一份附件文本 → 只会产出一行，
@@ -2616,6 +2793,229 @@ class TestAutoAttachment:
         self._run(_auto_src(), f, tmp_path)
         assert f.byte_calls == []
         assert not (tmp_path / "attach").exists()
+
+
+# ═════════════════════ 详情页**自身**就是文档（v0.69）═════════════════════
+# 与上面两节的区别是**方向**：v0.63/v0.66 解决「HTML 详情页里挂着一个 PDF 链接」，
+# 本节解决「详情页 URL 自己就是那份 PDF」—— 一个可解析的 HTML 都不存在。
+#
+# 改之前的行为（实测链路）：PDF 字节被整份下载 → `decode_html` 解成乱码 str → `extract_text`
+# 找不到容器返回 "" → `attachment_candidates` 在乱码里抽不到链接 → `_emit` 因「无正文且无原件」
+# 整行丢弃。乱码还会进原始 HTML 归档。全部选择器配法都救不了。
+
+DOC_PDF_URL = "https://example.com/files/notice.pdf"
+DOC_PDF_TEXT = "Document Page Body Marker"
+# 真 fetcher 对 PDF 字节解码后的产物形态（非 ASCII 字节按 latin-1 落成各种怪字符）。
+# 用它当桩的**文本路径**返回值：万一这条路径的产物漏进产物里，断言会当场抓到。
+DOC_MOJIBAKE = "%PDF-1.7\n\x93\xe2\xb5\xc4\xc2\xd2\xc2\xeb\xc4\xda\xc8\xdd"
+
+
+def _doc_src(**over):
+    """详情页**自身**是 PDF 的源：`single_page` 的种子就是一个 `.pdf` 地址。
+
+    刻意**不配** `attachment_selector` 也不配 `content_selector` —— 这一档不靠任何选择器，
+    只认 URL 后缀；配上反而会让人误以为起作用的是选择器。
+    """
+    kw = dict(
+        type="single_page",
+        seeds=[DOC_PDF_URL],
+        respect_robots=False,
+        parse={"selector": "", "content_selector": "", "pagination": ""},
+    )
+    kw.update(over)
+    return _approved_source(**kw)
+
+
+def _doc_fetcher(seeds, blobs=None, cls=None):
+    """文档页形态的桩：**文本路径**恒返回乱码，raw 路径返回真字节。
+
+    于是 `fetcher.calls`（文本路径）为空本身就是「压根没解码」的证据 —— 比断言产物里没有
+    乱码更强：产物可以是空的，而解码照样发生过。
+    """
+    mapping = {u: (200, DOC_MOJIBAKE) for u in seeds}
+    return (cls or AttachmentFetcher)(mapping, blobs=blobs or {})
+
+
+class TestDocumentDetailPage:
+    """详情页 URL 自身是文档 → 不解码、不抽正文、原件落盘、正文留空。"""
+
+    def _run(self, source, fetcher, raw_root, **kw):
+        kw.setdefault("attach_root", Path(raw_root) / "attach")
+        return asyncio.run(run_crawl(source, fetcher=fetcher, raw_root=raw_root,
+                                     tenant_id="default", **kw))
+
+    def test_never_decoded_and_saved_as_original(self, tmp_path):
+        """主用例：文本路径**一次都没走**，原件按字节落盘，正文列为空，标题回落文件名。"""
+        pdf = _pdf_bytes(DOC_PDF_TEXT)
+        f = _doc_fetcher([DOC_PDF_URL], blobs={DOC_PDF_URL: (200, pdf)})
+        src = _doc_src(auto_attachment=True)
+        items = self._run(src, f, tmp_path)
+
+        assert f.calls == []                       # ← 没走文本路径 = 没解码（本改动的核心）
+        assert f.byte_calls == [DOC_PDF_URL]       # 走的是原始字节通道
+        assert len(items) == 1
+        it = items[0]
+        assert it["content"] == ""                 # 正文**刻意留空**（用户已定）
+        assert it["_title"] == "notice"            # 没有 DOM → URL 末段文件名去后缀
+        assert it["_doc_page"] is True
+        ref = it["_attach"][0]
+        assert ref["name"] == "notice.pdf" and ref["size"] == len(pdf)
+        assert ((tmp_path / "attach") / ref["path"]).read_bytes() == pdf
+
+    def test_list_anchor_text_names_the_document(self, tmp_path):
+        """列表页锚文本 → 文档页标题**与原件名**（v0.71，本改动最有用的一条）。
+
+        没有列表页时只剩 URL 末段 `notice` 可当名字；有了锚文本，「关于印发甲的通知」才认得出来。
+        顺带盯住 `_list_extract` 带出锚文本这条线 —— 它一旦退回 `extract_links`（只回 URL），
+        这里的名字会静默变回 `notice.pdf`（没有报错、没有日志）。
+        """
+        list_html = ('<html><body><ul>'
+                     f'<li class="item"><a href="/files/notice.pdf">关于印发甲的通知</a></li>'
+                     '</ul></body></html>')
+        pdf = _pdf_bytes(DOC_PDF_TEXT)
+        f = AttachmentFetcher({"https://example.com/list": (200, list_html)},
+                             blobs={DOC_PDF_URL: (200, pdf)})
+        src = _approved_source(type="list_page", seeds=["https://example.com/list"],
+                               respect_robots=False, auto_attachment=True,
+                               parse={"selector": "li.item a", "content_selector": "", "pagination": ""})
+        items = self._run(src, f, tmp_path)
+
+        assert f.calls == ["https://example.com/list"]   # 文档页仍**没走文本路径**（不解码）
+        assert f.byte_calls == [DOC_PDF_URL]
+        assert len(items) == 1
+        assert items[0]["_title"] == "关于印发甲的通知"
+        assert items[0]["_attach"][0]["name"] == "关于印发甲的通知.pdf"
+        assert items[0]["content"] == ""                 # 正文仍留空（v0.69 语义不变）
+
+    def test_no_mojibake_in_raw_archive(self, tmp_path):
+        """乱码既不进产物，也不进原始 HTML 归档（PDF 存成 .html 没有回放价值）。"""
+        pdf = _pdf_bytes(DOC_PDF_TEXT)
+        f = _doc_fetcher([DOC_PDF_URL], blobs={DOC_PDF_URL: (200, pdf)})
+        items = self._run(_doc_src(auto_attachment=True), f, tmp_path)
+        assert DOC_MOJIBAKE not in items[0]["content"]
+        assert not list(Path(tmp_path).rglob("*.html"))     # `_save_raw` 整条跳过
+
+    def test_flag_off_downloads_nothing_and_emits_no_row(self, tmp_path):
+        """「自动识别附件」关着 → 不下载、不出行；但仍照常按页抓（抓取计数不受影响）。"""
+        f = _doc_fetcher([DOC_PDF_URL])
+        stats: dict = {}
+        items = self._run(_doc_src(), f, tmp_path, stats=stats)   # 没开 auto_attachment
+        assert f.byte_calls == []
+        assert items == []                          # 无正文且无原件 → _emit 丢弃
+        assert f.calls == [DOC_PDF_URL]             # 页照抓（否则 fetched 口径要变）
+        assert stats["fetched"] == 1
+        assert not (tmp_path / "attach").exists()
+
+    def test_attachment_column_lands_in_persisted_row(self, tmp_path):
+        """`_attach` → 落库行「附件文件」列（导出侧唯一的定位符来源）。"""
+        from octoever.crawl.export import ATTACH_COL
+        from octoever.crawl.persist import _build_rows
+        pdf = _pdf_bytes(DOC_PDF_TEXT)
+        f = _doc_fetcher([DOC_PDF_URL], blobs={DOC_PDF_URL: (200, pdf)})
+        items = self._run(_doc_src(auto_attachment=True), f, tmp_path)
+        row = _build_rows(items, task_id="t1")[0]
+        assert row[ATTACH_COL] == items[0]["_attach"][0]["path"]
+        assert row["content"] == ""
+        assert "_doc_page" not in row               # `_` 前缀内部键不进落库行
+
+    def test_oversize_document_skips_page_without_ending_stage(self, tmp_path):
+        """一份超限的 PDF **不能**把后面几百页一起带走（HTML 页维持终止语义，那条路径没有这种风险）。"""
+        from octoever.crawl.fetcher import AttachmentTooLarge
+
+        class TooLargeFetcher(AttachmentFetcher):
+            async def fetch_bytes(self, url, *, max_bytes=None):
+                self.byte_calls.append(url)
+                if url.endswith("big.pdf"):
+                    raise AttachmentTooLarge("40MB > 上限 20MB")
+                return self.blobs.get(url, (404, b""))
+
+        big = "https://example.com/files/big.pdf"
+        seeds = [big, DOC_PDF_URL]
+        pdf = _pdf_bytes(DOC_PDF_TEXT)
+        f = TooLargeFetcher({u: (200, DOC_MOJIBAKE) for u in seeds},
+                            blobs={DOC_PDF_URL: (200, pdf)})
+        items = self._run(_doc_src(seeds=seeds, auto_attachment=True), f, tmp_path)
+        assert [it["_url"] for it in items] == [DOC_PDF_URL]   # 后一页照抓照出
+        assert f.byte_calls == [big, DOC_PDF_URL]
+
+    def test_content_off_still_collects_the_original(self, tmp_path):
+        """正文关（v0.70 解绑后）：原件**照收**、正文仍留空，出行。
+
+        解绑前这里断言的是「一个字节都没下」——那条是从「正文关 = 不要正文」**推**出来的，
+        不是契约原文（契约只讲「每页仍产出一行、正文留空」）。可它跟「取材」档的文案
+        「只下载原件，不并入正文」正面冲突：两个方向相反的操作通向同一结果。
+        """
+        pdf = _pdf_bytes(DOC_PDF_TEXT)
+        f = _doc_fetcher([DOC_PDF_URL], blobs={DOC_PDF_URL: (200, pdf)})
+        src = _doc_src(auto_attachment=True,
+                       parse={"selector": "", "content_selector": "", "pagination": "",
+                              "include_content": False})
+        items = self._run(src, f, tmp_path)
+        assert f.byte_calls == [DOC_PDF_URL]        # 原件照下
+        assert f.calls == []                        # 但仍然不解码（本形态的核心不变）
+        assert len(items) == 1
+        assert items[0]["content"] == ""            # 正文仍留空（契约不变）
+        ref = items[0]["_attach"][0]
+        assert ((tmp_path / "attach") / ref["path"]).read_bytes() == pdf
+
+    def test_max_mb_zero_downloads_nothing(self, tmp_path, monkeypatch):
+        """`crawl_attachment_max_mb = 0` = 「不允许下载附件」（0 家族：不得 `or 20` 吞掉）。"""
+        from octoever.config import settings as _cfg
+        monkeypatch.setattr(_cfg, "crawl_attachment_max_mb", 0)
+        f = _doc_fetcher([DOC_PDF_URL])
+        items = self._run(_doc_src(auto_attachment=True), f, tmp_path)
+        assert f.byte_calls == []
+        assert items == []
+        assert not (tmp_path / "attach").exists()
+
+    def test_preview_writes_no_file_but_still_reports_the_row(self, tmp_path):
+        """预览不落盘（同 `_save_raw` 的早退纪律），但**行照出** —— 不出的话试抓面板显示 0 条，
+        用户会以为这一档配坏了。区别只在于没有原件引用。"""
+        pdf = _pdf_bytes(DOC_PDF_TEXT)
+        f = _doc_fetcher([DOC_PDF_URL], blobs={DOC_PDF_URL: (200, pdf)})
+        items = self._run(_doc_src(auto_attachment=True), f, tmp_path, preview=True)
+        assert f.byte_calls == [DOC_PDF_URL]
+        assert len(items) == 1
+        assert items[0]["content"] == "" and "_attach" not in items[0]
+        assert items[0]["_title"] == "notice"
+        assert not (tmp_path / "attach").exists()
+
+    def test_html_detail_page_with_pdf_link_is_untouched(self, tmp_path):
+        """回归护栏：**页面里挂着 PDF 链接**的老路径（v0.63）一行都不能变。
+
+        与本节只差一个 `.content` 包裹 —— 详情页是 HTML，附件在页面**里**。
+        """
+        f = AttachmentFetcher({"https://example.com/page": (200, ATTACH_DETAIL)},
+                              blobs={ATTACH_PDF_URL: (200, _pdf_bytes(ATTACH_PDF_TEXT))})
+        items = self._run(_auto_src(), f, tmp_path)
+        assert f.calls == ["https://example.com/page"]   # 走的仍是文本路径
+        assert f.byte_calls == [ATTACH_PDF_URL]
+        assert ATTACH_PDF_TEXT in items[0]["content"]
+        assert "_doc_page" not in items[0]
+
+
+class TestDocumentUrlHelpers:
+    """两个纯函数的边界（判据只看 URL，误判会把正常 HTML 页当文档吞掉）。"""
+
+    def test_detects_document_suffixes(self):
+        from octoever.crawl.engine import _is_document_url
+        for u in ("https://a.cn/x.pdf", "https://a.cn/x.PDF", "https://a.cn/x.docx",
+                  "https://a.cn/x.pdf?ver=2", "https://a.cn/x.pdf#p1"):
+            assert _is_document_url(u), u
+
+    def test_html_and_extensionless_are_not_documents(self):
+        from octoever.crawl.engine import _is_document_url
+        for u in ("https://a.cn/x.html", "https://a.cn/x.shtml", "https://a.cn/detail?id=1",
+                  "https://a.cn/x.zip", "https://a.cn/x.jpg", "https://a.cn/list/",
+                  "https://a.cn/a.b/x"):
+            assert not _is_document_url(u), u
+
+    def test_title_from_url(self):
+        from octoever.crawl.engine import _doc_title_from_url
+        assert _doc_title_from_url("https://a.cn/files/notice.pdf") == "notice"
+        assert _doc_title_from_url("https://a.cn/files/%E9%80%9A%E7%9F%A5.pdf") == "通知"
+        assert _doc_title_from_url("https://a.cn/files/notice.pdf?v=2#x") == "notice"
+        assert _doc_title_from_url("https://a.cn/files/noext") == "noext"
 
 
 class TestAttachCleanup:

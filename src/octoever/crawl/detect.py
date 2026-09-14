@@ -81,10 +81,17 @@ def _detect(url: str, body: str, content_type: str) -> tuple[str, str, dict]:
 
 
 def _looks_json(head: str, content_type: str) -> bool:
+    """像不像 JSON（**含 JSONP**）—— 判据走 `parser.looks_like_json`（全仓唯一口径）。
+
+    原先这里自己写了一份 `startswith(("{", "["))`：JSONP（`callback({...})`，响应头还常写
+    text/html）会被判成普通 HTML 页 → 自动识别给出「列表页」而不是「接口」，与用户实际要配的
+    解析方式相反（吉林省公安厅 `infogate.jl.gov.cn/govsearch/jsonp/…` 正是这个形态）。
+    """
     if "json" in (content_type or "").lower():
         return True
-    t = head.strip()
-    return t.startswith(("{", "["))
+    from .parser import looks_like_json  # 懒导入：detect 是轻量探测模块，不在顶层拖 lxml 链
+
+    return looks_like_json(head)
 
 
 def _same_host_links(url: str, body: str) -> list[str]:

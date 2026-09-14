@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { useAppStore } from './app.js'
 import { setReservedFieldNames } from '../utils/parseProfile.js'  // 配置下发 → 字段保留名（单一事实源在后端）
+import { rejectToastMsg } from '../utils/rejectMsg.js'  // 多项未通过时 toast 只列项名（完整原因在卡片/明细弹窗）
 
 export const STATUS_LABEL = {
   draft: '草稿',
@@ -440,7 +441,7 @@ export const useSourceStore = defineStore('sources', () => {
   async function submitSource(id) {
     const r = await app.api('/api/v1/crawl/sources/' + id + '/submit', { method: 'POST' })
     const j = await r.json()
-    if (j.status === 'rejected') app.t('自动检查未通过：' + (j.reject_reason || ''), 'error')
+    if (j.status === 'rejected') app.t(rejectToastMsg(j), 'error')
     await loadAll()
     return j
   }

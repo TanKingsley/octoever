@@ -615,7 +615,7 @@
                   <div v-if="selLint.errors.title_selector" class="sel-hint" :class="{ warn: selLint.errors.title_selector.ok }">{{ selLint.errors.title_selector.message }}</div>
                 </div>
                 <div class="ce-row">
-                  <label class="ce-chk" title="取消后每页仍产出一条、正文留空"><input type="checkbox" v-model="form.parse.include_content" /></label>
+                  <label class="ce-chk" title="取消后每页仍产出一条、正文留空（附件照常下载、照常交付原件）"><input type="checkbox" v-model="form.parse.include_content" /></label>
                   <span class="ce-name">正文</span>
                   <input v-if="form.type !== 'api'" class="form-input mono" :class="{ 'is-bad': selLint.errors.content_selector }" v-model="form.parse.content_selector" placeholder="留空 = 整页正文" />
                   <span v-else class="ce-na">接口返回体原文</span>
@@ -727,8 +727,11 @@
               <template v-if="form.type === 'list_page'">
                 <div class="form-group full">
                   <label class="form-label">列表数据路径 <span style="color:var(--c-hint);font-weight:400">（可选 · JSON 接口源）</span></label>
-                  <input class="form-input" v-model="form.parse.data_path" placeholder="如 result.data（留空 = 接口根即数组）" />
-                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px">列表源若为返回 <b>条目数组</b> 的 JSON 接口：填条目数组路径 + 下方 URL 字段，即可替代条目选择器抽详情链接</div>
+                  <input class="form-input" v-model="form.parse.data_path" placeholder="如 data（留空 = 接口根即数组）" />
+                  <!-- 「JSONP 的回调函数名不算路径」这句是**必须**的：占位符原先写「如 result.data」，
+                       用户照抄到 `…?callback=result` 的接口上 → result 根本不是字段 → 0 命中 →
+                       自动检查只报「路径/字段名可能不匹配」。2026-09-14 吉林省公安厅即此。 -->
+                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px">列表源若为返回 <b>条目数组</b> 的 JSON 接口：填条目数组路径 + 下方 URL 字段，即可替代条目选择器抽详情链接。接口是 <code>callback({...})</code> 这种 <b>JSONP</b> 形态的也照填，外壳自动剥掉 —— 但<b>回调函数名不算路径</b>（<code>?callback=result</code> 里的 <code>result</code> 是 URL 参数，不是响应字段）</div>
                 </div>
                 <div class="form-group full">
                   <label class="form-label">条目 URL 字段 <span style="color:var(--c-hint);font-weight:400">（可选 · 默认 url）</span></label>
@@ -1109,6 +1112,7 @@ import SiteSelect from './SiteSelect.vue'  // 站点下拉自绘（替换原生 
 import ColTypeField from './ColTypeField.vue'  // 栏目类型自绘可编辑下拉（替换原生 datalist：可重开换选 + 已选词不入列）
 import PaginationPreview from './PaginationPreview.vue'  // 分页模板配置期预览（v0.64）：判定在后端，列出展开后的列表页
 import { revealFieldError } from '../utils/fieldError.js'  // 就地错误：字段消息写 reactive + 定位滚动 + 红闪（无 toast）
+import { rejectToastMsg } from '../utils/rejectMsg.js'  // 多项未通过时 toast 只列项名（与 submitSource 同源一份，勿各写一份）
 import { DEFAULT_UA } from '../ua.js'  // 默认 UA 唯一事实源（真实浏览器 UA）
 import { FIELD_SPECS, parseSpec, composeSpec, seedFieldParams, fieldNameIssue, lpDeclaredCount, lpMeaningful, parseOverrideDiff, PARSE_KEY_LABELS, presetUrlsOf, seedEmptyNote, _minCharsOf, _reqMethodOf, _reqBodyOf, ATTACHMENT_MIN_CHARS_DEFAULT, ATTACHMENT_MODE_LABELS, ATTACHMENT_MODES, REQUEST_METHOD_LABELS } from '../utils/parseProfile.js'  // _minCharsOf/ATTACHMENT_MIN_CHARS_DEFAULT/ATTACHMENT_MODES：附件阈值夹紧与档位白名单（v0.63/v0.66）与后端同源一份；_reqMethodOf/_reqBodyOf：请求形态成对归一（v0.67）  // v0.50 字段类型工具集中（LedgerParseEditor 同源）；lpDeclaredCount/lpMeaningful 供台账继承提示；parseOverrideDiff/PARSE_KEY_LABELS 供「本卡被站点接管」逐键标注（v0.53）；presetUrlsOf/seedEmptyNote 供预设栏目列表与空态文案（区分「没有」与「全停用」）
 import { createSelectorLinter } from '../utils/selectorLint.js'  // 选择器语法体检（行内）：判定在后端，与 LedgerParseEditor 同源同措辞
@@ -1566,7 +1570,12 @@ const extractFlagNote = computed(() => {
   if (form.type !== 'api' && form.parse.include_title === false) off.push('标题')
   if (form.parse.include_content === false) off.push('正文')
   if (off.length) {
-    return `已关闭「${off.join('」「')}」——对应字段将恒为空、其选择器不再执行（每页仍产出一行）。`
+    // v0.70：附件与正文**解绑** —— 关正文不再等于「不下附件」。这句必须跟着「已关闭」一起出现，
+    // 否则想「只要文件」的用户会顺手把正文关掉，然后奇怪为什么一个原件都没下（正是解绑前的坑）。
+    const attach = form.parse.include_content === false
+      ? '附件不受影响：配了「附件选择器」（或站点开了「自动识别附件」）的仍会下载原件、随导出交付。'
+      : ''
+    return `已关闭「${off.join('」「')}」——对应字段将恒为空、其选择器不再执行（每页仍产出一行）。${attach}`
   }
   return contentFlagNote.value
 })
@@ -2651,7 +2660,7 @@ async function submit() {
     const res = await store.saveSource(payload, props.source ? props.source.id : '')
     /* 成功静默（抽屉关闭=已保存）；敏感重审自动检查未通过才 error 提示 */
     if (sourceApproved.value && sensitiveChanged.value.any && res && res.status === 'rejected') {
-      app.t('已保存：敏感字段已更新，但自动检查未通过：' + (res.reject_reason || ''), 'error')
+      app.t(rejectToastMsg(res, '已保存：敏感字段已更新，但自动检查未通过'), 'error')
     }
     emit('saved')
   } catch (e) {

@@ -172,7 +172,7 @@
                     <button v-if="fillable('data_path')" type="button" class="pd-fillbtn" title="把预览验证过的「JSON 数据路径」写回编辑表单（点保存采集源后生效）" @click="backfill('data_path')">回填</button>
                   </span>
                 </div>
-                <input class="form-input pd-mono" v-model="draft.data_path" placeholder="如 result.data（留空=根即数组）" spellcheck="false" />
+                <input class="form-input pd-mono" v-model="draft.data_path" placeholder="如 data（留空=根即数组；JSONP 回调名不算路径）" spellcheck="false" />
               </div>
               <div class="pd-rf">
                 <div class="pd-rf-h">

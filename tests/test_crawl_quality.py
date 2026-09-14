@@ -153,6 +153,33 @@ class TestEvaluateQuality:
         q = evaluate_quality({"fetched": 3}, items, _src(parse={"content_selector": ".detail"}))
         assert q["low_text"] is True and q["bad"] is True
 
+    # ── 文档页行（详情页自身就是 PDF/Word，v0.69 引擎埋 `_doc_page`）──
+
+    def test_low_text_exempt_for_document_page_rows(self):
+        """整批都是文档页行 → 正文留空是设计，不误触 low_text/闩锁告警。
+
+        没有这条豁免，纯 PDF 源会**永久**判低文本 → 进 bad → 持续告警 + 布防重试，
+        而它其实一切正常。
+        """
+        items = [{"content": "", "_doc_page": True} for _ in range(3)]
+        q = evaluate_quality({"fetched": 3}, items, _src(parse={"content_selector": ".detail"}))
+        assert q["produced"] == 3 and q["ratio"] == 1.0
+        assert q["low_text"] is False and q["avg_text_len"] == 0
+        assert q["bad"] is False
+
+    def test_low_text_averages_over_non_document_rows_only(self):
+        """混合源：平均长度只在非文档页行上算 —— 否则几行文档页就能把整源拖进 low_text。"""
+        items = [{"content": "x" * 100}, {"content": "", "_doc_page": True}]
+        q = evaluate_quality({"fetched": 2}, items, _src(parse={"content_selector": ".detail"}))
+        assert q["produced"] == 2
+        assert q["avg_text_len"] == 100 and q["low_text"] is False
+
+    def test_real_empty_html_rows_still_fire_alongside_documents(self):
+        """对照：非文档页行仍然空 → low_text 照旧触发（豁免不能变成整源的免死金牌）。"""
+        items = [{"content": ""}, {"content": "", "_doc_page": True}]
+        q = evaluate_quality({"fetched": 2}, items, _src(parse={"content_selector": ".detail"}))
+        assert q["low_text"] is True and q["bad"] is True
+
     # ── 任务状态判定字段（2026-09-10，供 runner._resolve_status）──
 
     def test_no_data_ignores_fetched(self):

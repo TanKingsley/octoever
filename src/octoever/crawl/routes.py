@@ -29,7 +29,7 @@ from .compliance import run_auto_check
 from .data_source_store import get_data_source_store
 from .detect import analyze as detect_analyze
 from .detect import recommend_template as detect_recommend
-from .engine import _INCREMENTAL_TYPES, run_crawl
+from .engine import _INCREMENTAL_TYPES, extract_embedded_media, run_crawl
 from .fetcher import CrawlFetcher, http_status_hint, legacy_tls_hint
 from .pagination_lint import explain_pagination
 from .parser import count_matches
@@ -1161,7 +1161,14 @@ def _preview_selector_hits(req_parse: dict, stats: dict, off_keys: set) -> list[
             if err:
                 item["error"] = f"选择器无效：{err}"
             elif n == 0:
-                item["error"] = "样本页上 0 命中"
+                # v0.72：附件选择器 0 命中 **不等于**「附件收不到」—— 地址可能只写在页面 JS 的媒体
+                # 数组里（TRS/汇岚模板，DOM 由 `document.write` 现拼），那条路与选择器**并列**。
+                # 不给这条提示的话，用户会照着一个其实跑得通的 0 去改选择器（湖北事故的同族假信号）。
+                # 判据只在服务端算（前端不镜像判定），这里只把它当一句文案回传。
+                embedded = extract_embedded_media(body, page_url) if key == "attachment_selector" else []
+                item["error"] = (f"样本页上 0 命中（但页面 JS 内嵌数组里有 {len(embedded)} 个文档链接，"
+                                 f"引擎会照收 —— 选择器只用来启动附件链路）" if embedded
+                                 else "样本页上 0 命中")
             if item["used"] and draft:
                 dn, derr = count_matches(body, draft)
                 item["draft_count"] = dn
@@ -1284,11 +1291,9 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     _PV_FLAGS = (("include_title", "title_selector", "标题", run_source.get("type") != "api"),
                  ("include_content", "content_selector", "正文", True))
     _pv_off_keys = {sk for fk, sk, _l, ap in _PV_FLAGS if ap and _pv_parse.get(fk, True) is False}
-    # 附件选择器（v0.63）与正文同生共死：正文开关关掉时引擎连附件都不下载（见引擎里那条契约），
-    # 故一并归入 off → 徽标显示「未执行」而非「0 命中」（后者会被读成选择器写坏了）。
-    # 它不单独出提示文案（用户看到的是「正文」那条），故不并进 _PV_FLAGS。
-    if "content_selector" in _pv_off_keys:
-        _pv_off_keys.add("attachment_selector")
+    # v0.70 起附件与正文**解绑**：正文关不再等于附件不下载（见 engine 的 `_attachment_text_for`），
+    # 故这里**不能**再把 attachment_selector 一并归入 off —— 那会把一个真的跑过、真的 0 命中的
+    # 附件选择器标成「未执行」，用户照着假信号去改引擎里其实生效的配置。
     _pv_off = [label for fk, sk, label, ap in _PV_FLAGS if sk in _pv_off_keys and ap]
     if _pv_off:
         emit("WARN", f"本源已关闭「{'」「'.join(_pv_off)}」抓取（默认抓取字段未勾选）——"
