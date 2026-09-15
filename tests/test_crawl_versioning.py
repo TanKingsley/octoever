@@ -92,6 +92,49 @@ class TestStore:
         assert record_snapshot("default", "", "n", "t", "", "x", [{"a": 1}]) is None
         assert record_snapshot("default", "cs", "n", "t", "", "x", []) is None
 
+    def test_payload_bytes_match_the_wire_encoding(self):
+        """量的必须与真发出去的**同一口径**：stdlib `json.dumps` 默认 `ensure_ascii=True`。
+
+        口径反了就是「低估」：中文正文按 UTF-8 算 3 字节，实际 wire 上是 `\\uXXXX` 6 字符；
+        latin-1 乱码（U+0080~U+00FF）更是 2 字节 → 6 字符，**差 3 倍**。148MB 会被量成 49MB，
+        32MB 的闸门形同虚设 —— 这正是 run 210 能撞穿 `max_allowed_packet` 的原因。
+        """
+        rows = [{"content": "上海政策文件" * 50}]
+        assert versioning._snapshot_payload_bytes(rows) == len(json.dumps(rows).encode("utf-8"))
+        assert versioning._snapshot_payload_bytes(rows) > len(
+            json.dumps(rows, ensure_ascii=False).encode("utf-8"))
+
+    def test_payload_bytes_fail_open_on_unserializable(self):
+        """量不出来（行里混进 datetime）→ 返回 0 = 不拦，交给既有的 except 去报。"""
+        from datetime import datetime
+        assert versioning._snapshot_payload_bytes([{"t": datetime(2026, 9, 15)}]) == 0
+
+    def test_oversize_snapshot_skipped_before_touching_db(self, monkeypatch, caplog):
+        """超上限 → **在拿 session 之前**就返回 None。
+
+        真发出去不是「写入失败」这么轻：服务端在收包途中掐断连接（2006 MySQL server has
+        gone away），连接池里那条连接报废，而异常会被降级成一条 WARNING —— 用户只看得到
+        「产出 144 行却没有版本快照」。所以这里连 session 都不该开。
+        """
+        monkeypatch.setattr(versioning, "_SNAPSHOT_PAYLOAD_MAX_BYTES", 10)
+
+        def _boom():
+            raise AssertionError("超限时不该去碰 meta 库")
+
+        monkeypatch.setattr(versioning, "get_meta_session", _boom)
+        with caplog.at_level("WARNING"):
+            assert record_snapshot("default", "cs_big", "大源", "", "", "t_big",
+                                   [{"content": "x" * 200}]) is None
+        # 跳过必须**留痕**：没有这条 WARNING，用户在界面上只能看到「有产出但没有快照」
+        assert any("版本快照跳过" in r.getMessage() for r in caplog.records)
+
+    def test_under_cap_still_writes_normally(self, monkeypatch):
+        """闸门不许误伤：判据是 `>` 不是 `>=`，**正好等于上限**照写。"""
+        rows = [{"source_ref": "crawl:https://a", "title": "甲"}]
+        monkeypatch.setattr(versioning, "_SNAPSHOT_PAYLOAD_MAX_BYTES",
+                            versioning._snapshot_payload_bytes(rows))
+        assert _snap(rows) is not None
+
     def test_record_snapshot_failure_swallowed(self, monkeypatch):
         """写路径炸掉 → 不冒泡返回 None（版本失败不应阻断落库）。"""
 

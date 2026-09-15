@@ -370,10 +370,38 @@ section > .card{margin-bottom:0}   /* section 自带间距，卡内不再留底 
 .form-sec-divider::after{content:'采集任务失败告警';position:absolute;top:-8px;left:0;font-size:11px;color:var(--c-text-secondary);background:var(--c-surface);padding-right:8px;font-weight:600}
 
 /* ── 批量操作栏（滑出） ── */
-.batch-bar{position:fixed;left:50%;bottom:30px;transform:translateX(-50%);z-index:60;display:flex;align-items:center;gap:10px;background:var(--c-surface);border:1px solid var(--c-border);box-shadow:0 10px 30px rgba(0,0,0,.18);border-radius:12px;padding:10px 16px;animation:batchIn .18s ease}
-.batch-bar .hint{font-size:12.5px;font-weight:600;color:var(--c-text);margin-right:2px}
-.batch-bar.disabled{opacity:.6;pointer-events:none}
-@keyframes batchIn{from{opacity:0;transform:translate(-50%,10px)}to{opacity:1;transform:translate(-50%,0)}}
+/* ── 工具条的「批量操作态」（v0.80）──────────────────────────────────────────
+   勾选卡片后工具条**整行换成**批量控件（筛选控件暂时让位，取消后原样换回）。
+
+   原先是一个 `position:fixed;bottom:30px` 的居中浮层 `.batch-bar`，靠把吸底的换页栏抬到
+   `bottom:84px`（`.ds-page.has-sel .ds-pager`）来让位 —— 于是**每次勾选换页栏就往上跳 84px**，
+   与「每页铺满一屏、换页栏恒贴屏幕底 14px」那套定稿口径直接打架。同一条行内替换换掉了：
+     · 换页栏回到恒定的 `bottom:0`，永远不跳
+     · 少了 fixed 定位 / z-index:60 / 浮层遮内容 / `.has-sel` 让位规则 / `batchIn` 动画
+     · 选中态与「对这些项做什么」的语义一致（此时要的不是再筛一遍）
+
+   🔴 **两态必须等高**：`.ds-toolbar` 就在滚动容器里，网格顶边 `gridTop` 由 useGridPageSize
+   实测；它的 `deps` 里**没有 `sel`**，ResizeObserver 又只盯 `.main-body` 的**盒子**
+   （工具条变高不改变盒子尺寸）→ 工具条一旦变高就**不会重量**，行高仍按旧 gridTop 算，
+   多出来的高度直接顶出一条滚动条、把换页栏推出屏幕。
+
+   ⚠️ 等高**不能靠 `min-height` 常数**：筛选行是 `flex-wrap:wrap` 的，1280×800 下
+   （含 4 个按钮）会换行到 **99px**、1440 以上才是一行 59px —— 常数追不上内容驱动的换行。
+   所以改成**实测**：视图里用 ResizeObserver 盯住工具条，只在**筛选态**把高度记下来，
+   切到批量态时用行内 `min-height` 垫到同一个值。两态等高于任何分辨率都成立。
+
+   🔴 试过但**不能**用「筛选控件留在 DOM 里 + `visibility:hidden` 占位」那种免 JS 写法：
+   `.tb-filter{display:contents}` 会让工具条在首帧只占 59px（按钮还没排开），
+   而 useGridPageSize 的首次 measure 正好在那时跑 —— 实测首测 gridTop 比真值小 40px、
+   行高按 279 而非 259 落定（`itemH` 每纪元只增不减），1280×800 因此**永久顶出 38px 滚动条**，
+   改窗口尺寸才自愈。首帧布局必须与批量条无关、逐字节保持原样。 */
+.ds-toolbar.tb-batch{min-height:var(--tb-h,0);
+  border-color:color-mix(in srgb,var(--c-accent) 34%,var(--c-border));
+  background:color-mix(in srgb,var(--c-accent) 6%,var(--c-surface))}
+.ds-toolbar .tb-batch-hint{font-size:12.5px;font-weight:600;color:var(--c-text);white-space:nowrap;margin-right:2px}
+.ds-toolbar .tb-batch-hint .mono-num{color:var(--c-accent)}
+/* `store.loading` 期间整条禁用（原 .batch-bar.disabled 的同一语义） */
+.ds-toolbar.tb-batch.is-busy{opacity:.6;pointer-events:none}
 
 /* ── 敏感字段标记 / 重新审批横幅（已启用采集源编辑） ── */
 .sens-tag{display:inline-block;margin-left:7px;padding:0 7px;font-size:10px;line-height:17px;border-radius:5px;font-weight:600;background:var(--c-warning-light);color:var(--c-warning-strong);border:1px solid color-mix(in srgb,var(--c-warning) 40%,transparent);vertical-align:2px}
@@ -1392,7 +1420,7 @@ td .zero{color:var(--c-warning);font-weight:600}
 .sidebar,.card,.modal-box,.drawer,.drawer-form,
 .kpi-card,.pipe-step,.approval-card,.run-card,
 .ds-metric,.ds-toolbar,.site-card,
-.health-map-panel,.batch-bar,.popover-card,.save-toast,
+.health-map-panel,.popover-card,.save-toast,
 .wb-risk-card,.wb-risk{
   -webkit-backdrop-filter:var(--wb-glass-blur);
   backdrop-filter:var(--wb-glass-blur);
@@ -1403,7 +1431,7 @@ td .zero{color:var(--c-warning);font-weight:600}
 /* 通用卡片统一玻璃影（软投影 + 亮顶反光），hover 各自原有阴影仍生效 */
 .kpi-card,.pipe-step,.approval-card,.run-card,.form-card,.tpl-card,
 .ds-metric,.ds-toolbar,.site-card,
-.health-map-panel,.preview-item,.batch-bar,.card{box-shadow:var(--wb-shadow)}
+.health-map-panel,.preview-item,.card{box-shadow:var(--wb-shadow)}
 /* 输入框白玻面：background-color 只叠色、不覆盖 .search-input 的放大镜背景图；
    focus 同样只换底色，保留原 accent 焦点环 */
 .form-input,.form-select,.form-textarea,.search-input,.mini-select{background-color:var(--c-input-bg)}
@@ -1840,12 +1868,30 @@ td .zero{color:var(--c-warning);font-weight:600}
 .ds-site-archive .card{background:rgba(255,255,255,.62);-webkit-backdrop-filter:var(--wb-glass-blur);backdrop-filter:var(--wb-glass-blur)}
 /* 卡片静置细微投影（原无投影 → 平）；hover 仍走基类 var(--shadow-md) 抬升 */
 .ds-card-grid .site-card{box-shadow:0 1px 1px rgba(80,92,140,.03),0 10px 22px -14px rgba(80,92,140,.16)}
-/* 纵向拉伸（v0.75）：行高由 JS 按可用高反推后写到 `grid-auto-rows`（见 DataSourcesView 的 :style），
-   卡片跟着行高长高。长出来的高度靠 `margin-top:auto` 全部落在页脚之前 ——
-   读起来是「标题和标签之间更透气」，而不是「底部凭空多一块」。 */
-.ds-card-grid .site-card{display:flex;flex-direction:column}
+/* 纵向拉伸（v0.75）与留白重排（v0.80，A+B+D）：行高由 JS 按可用高反推后写到 `grid-auto-rows`
+   （见 DataSourcesView 的 :style），卡片跟着行高长高。
+
+   🔴 2026-09-15 改「均摊」（A）：原先长出来的高度靠 `.sc-footer{margin-top:auto}` 一口吃掉，
+   于是卡片中段永远有一条与富余等高的空带（实测站点卡段距 10 / 4 / **27**、源卡 12 / 12 / **38**，
+   同屏卡越高洞越大）。改成 `justify-content:space-between` 后富余由各段**平分**，
+   段距变成 12+e / 12+e / 10+e 这种量级 —— 空白总量没变，但从「一个洞」变成「均匀呼吸」。
+   各段自带的 margin 仍是保底间距（富余为 0 时自动边距解析成 0，所以不能只靠 auto 边距）。 */
+.ds-card-grid .site-card{display:flex;flex-direction:column;justify-content:space-between}
 .ds-card-grid .site-card > *{flex:none}   /* 行高比内容矮时也不压扁任何一段（行高恒 ≥ 自然卡高，这里是第二道保险） */
-.ds-card-grid .site-card > .sc-footer{margin-top:auto}
+
+/* 主体两栏（v0.80 D）：左 = 业务分类/启停 + 主题词两行，右 = 入口链接/关联源 计数竖排。
+   原先两个计数挤在第一行行内（`.sc-row-stats{margin-left:auto}`），第二行右侧整片空着；
+   改右栏竖排后计数与两行标签同高，右半边不再空，且两个数一个没少。
+   `.sc-tagcol` 这个包裹层是必须的 —— 少了它，两个 .sc-tags 会变成 .sc-body 的**并排两列**。 */
+/* 上边距取 0：`.sc-header` 自带 margin-bottom:10px，再加就成 20 了 */
+.ds-card-grid .site-card .sc-body{display:flex;gap:14px;align-items:center;margin:0 0 10px}
+.ds-card-grid .site-card .sc-body > .sc-tagcol{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:4px}
+.ds-card-grid .site-card .sc-body .sc-tags{margin-bottom:0}
+.ds-card-grid .site-card .sc-body .sc-tags-sub{margin-top:0}
+.ds-card-grid .site-card .sc-counts{flex:none;display:flex;flex-direction:column;gap:3px;align-items:flex-end;
+  font-size:10.5px;color:var(--c-text-muted);white-space:nowrap;line-height:1.35}
+.ds-card-grid .site-card .sc-counts b{font-weight:600;color:var(--c-text-secondary);font-variant-numeric:tabular-nums;
+  margin-right:3px}
 /* 分类色板：12 业务分类各一色（未知/空分类回落 other，缺省蓝） */
 .ds-card-grid .site-card{--dsc:#3b82f6}
 .ds-card-grid .site-card[data-tone="news"]{--dsc:#2f6fed}
@@ -1877,15 +1923,8 @@ td .zero{color:var(--c-warning);font-weight:600}
   border-radius:50%;margin-right:5px;vertical-align:1px;background:currentColor;opacity:.9}
 /* 暗色：分类 chip 文字自动提亮（color-mix 掺白，逐色免维护） */
 [data-theme="dark"] .ds-card-grid .site-card .sc-tags > .tag:first-child{color:color-mix(in srgb,var(--dsc) 55%,#fff)}
-/* 入口链接 / 关联源两个计数（v0.76）：从原来那条独立「小结带」折进分类行内，靠右、轻声。
-   ⚠️ 基类 `.sc-props`/`.sc-prop*` 是**公用脚手架**（采集源卡片的限速/成功率/累计统计带仍在用），
-   这里删掉的只是站点卡自己的那份覆盖，别顺手把基类也清了。
-   `min-width:0` + `overflow:hidden` 是硬要求：挤不下时**截断**而不是换行 ——
-   一换行就把「省掉一整条带」换来的高度又还回去了，卡高回到 200+，第三行就没了。 */
-.sc-row-stats{margin-left:auto;display:flex;align-items:center;gap:5px;min-width:0;
-  font-size:11px;color:var(--c-text-muted);white-space:nowrap;overflow:hidden}
-.sc-row-stats b{font-weight:600;color:var(--c-text-secondary);font-variant-numeric:tabular-nums}
-.sc-row-stats .sep{opacity:.45}
+/* 入口链接 / 关联源两个计数（v0.76 折进分类行内 → v0.80 改右栏竖排，见上方 `.sc-counts`）。
+   旧的 `.sc-row-stats` 规则已随模板一并删除 —— 它只被 DataSourcesView 的站点卡用过。 */
 /* 最近抓取状态行：标签 + 时间同行 */
 .sc-lastrow{display:flex;align-items:center;gap:7px;min-width:0}
 .sc-lastrow .sc-last-time{font-size:11px;color:var(--c-text-muted)}
@@ -2001,8 +2040,11 @@ td .zero{color:var(--c-warning);font-weight:600}
 .rv-sources .source-card .sc-props{gap:0}
 .rv-sources .source-card .sc-prop + .sc-prop{border-left:1px solid color-mix(in srgb,var(--dsc) 16%,transparent);padding-left:14px}
 [data-theme="dark"] .rv-sources .source-card .sc-prop + .sc-prop{border-color:color-mix(in srgb,var(--dsc) 30%,transparent)}
-/* 卡脚右侧迷你火花线（近 12 次运行产出，92×26） / 无数据占位 */
-.rv-sources .src-tile-spark{width:92px;height:26px;flex:none;opacity:.92}
+/* 卡脚右侧火花线（近 12 次运行产出，坐标空间仍是 92×26 的 viewBox + preserveAspectRatio="none"，
+   所以宽高都是**拉伸出来的**）。
+   v0.80 B：宽度 92 → 150，高度不再写死 26 —— 由 `.sc-footer` 的富余拉伸决定（align-self:stretch，
+   见下方卡内布局 v2 块），`min-height:26px` 保住没有富余时的原始观感。 */
+.rv-sources .src-tile-spark{width:150px;min-height:26px;flex:none;align-self:stretch;opacity:.92}
 .rv-sources .src-no-spark{flex:none;font-size:10.5px;color:var(--c-text-muted);padding-bottom:2px}
 /* 加载骨架占位卡（卡型静置，内衬走全局 .skel-bar 微光） */
 .rv-sources .source-card.skel{cursor:default;pointer-events:none;background:var(--c-surface)}
@@ -2042,20 +2084,74 @@ td .zero{color:var(--c-warning);font-weight:600}
    全局脚手架（.sc-title/.sc-domain/.sc-actions/.sc-props/.sc-footer/.sc-run-tag/toggle.mini 等）语义不变，
    此处仅对 .rv-sources 源卡作用域覆写新结构的间距/对齐，不动站点档案 .site-card。
 
-   ⚠️ 纵向拉伸（2026-09-15）：卡片墙的每页张数由屏幕容量决定后（见 SourcesView 的 useGridPageSize），
-   行的 height 会被反推到 `grid-auto-rows`，卡片跟着行高长高 —— 长得多的那次能多出 ~40px。
-   不处理的话这些富余全堆在**卡片最下面**，页脚（最近运行 + 火花线）就浮在半空、看着「偏上」。
-   与站点档案 .site-card 同一条做法：卡片纵向 flex、除页脚外各段不许伸缩、页脚 `margin-top:auto`
-   吃掉全部富余 → 火花线永远贴着卡片底边对齐。 */
-.rv-sources .ds-card-grid .source-card{display:flex;flex-direction:column}
+   ⚠️ 纵向拉伸与留白重排（2026-09-15，A+B+D）：卡片墙的每页张数由屏幕容量决定后（见 SourcesView
+   的 useGridPageSize），行的 height 被反推到 `grid-auto-rows`，卡片跟着行高长高 —— 实测 1440×900
+   自然高 214 被拉到 271（**正好撞上 MAX_STRETCH 1.25 的上限**），多出的 57px 必须塞进卡内。
+
+   旧做法是「统计带 `flex:1 0 auto` 吃一口 + 页脚 `margin-top:auto` 吃剩下的」，结果是中段留下
+   一条 38px 的空带（统计带 55→84 是上一版按「数据块同步变大一点点」改的，做过头了）。现在三改：
+     A 均摊：`justify-content:space-between`，页脚不再独占富余，各段间距平分
+     B 火花线吃富余：页脚是唯一「长高有用」的一段 —— `flex:1 1 auto` + 上限 118px，
+       火花线跟着 stretch，拉伸出来的高度变成图表面积而不是空白
+     D 统计带右移：与 meta 并成一条左右两栏（见下方 `.sc-body`），省掉一整个带高
+   富余先被 B 吃掉，封顶后剩下的才由 A 均摊 —— 两条不冲突，A 是 B 的兜底。
+   ⚠️ `.sc-props` 上那条 `flex:1 0 auto;max-height:84px` 必须删掉：留着它会先于页脚吃掉富余，
+   B 就永远轮不到。 */
+.rv-sources .ds-card-grid .source-card{display:flex;flex-direction:column;justify-content:space-between}
 .rv-sources .ds-card-grid .source-card > *{flex:none}   /* 行高比内容矮时也不压扁任何一段（第二道保险） */
-/* ⚠️ 统计带按比例参与拉伸（2026-09-15 用户要求「数据块同步变大一点点」）：富余不全丢给页脚 ——
-   数据块先吃掉一截（上限 +29px，防极端行高把它拉成一条中间一小行的空横带），剩下的才轮到页脚。
-   align-items:center 让「标签+数值」这组在高出来的条带里保持竖直居中；格间发丝仍按 .sc-prop
-   自身内容高走，观感与拉伸前一致（拉伸前是撑满内容盒的 37px，现在 35px，肉眼无差）。 */
-.rv-sources .ds-card-grid .source-card > .sc-props{flex:1 0 auto;max-height:84px;align-items:center}
-.rv-sources .ds-card-grid .source-card > .sc-footer{margin-top:auto}
+/* 主体段也参与吃富余（v0.81）：富余先给 .sc-props（上限 92px，见下方 .sc-body 块），
+   再给页脚（上限 52px），两处都封顶后才由 `justify-content:space-between` 摊成段间距。 */
+.rv-sources .ds-card-grid .source-card > .sc-body{flex:1 1 auto}
+/* 上限 52px 是实测定的：第一次取 72 时 1440×900 的火花线被拉到 **70px 高 × 150px 宽**，
+   而「近 12 次产出」大多是一条近乎水平的线 —— 纵向放大 2.7 倍后它变成一条突兀的长斜线，
+   比原来的空白还难看（截图确认）。52px 与原始 92×26 的长宽比（3.5:1）基本一致，放大但不失真；
+   封顶后剩下的十几像素正好交给上面的 A 均摊，两条机制都起作用。 */
+.rv-sources .ds-card-grid .source-card > .sc-footer{flex:1 1 auto;max-height:52px}
+/* 页脚拉伸后文字块要贴底（与火花线底边对齐）：stretch 让两个子项都撑满，文字块靠自身
+   `justify-content:flex-end` 把「最近运行 / 时间」压到底部，而不是挂在顶部。 */
+.rv-sources .source-card .sc-footer{align-items:stretch}
+.rv-sources .source-card .sc-footer > .sc-metric{justify-content:flex-end}
+.rv-sources .source-card .src-tile-spark{height:auto}
+.rv-sources .source-card .src-no-spark{align-self:flex-end}
 .rv-sources .source-card .sc-header{margin-bottom:0;gap:10px}
+
+/* 主体带（v0.81）：**上下两段** —— 上 = meta 两行（v0.82 起恒定），下 = 1×4 统计带。
+   v0.80 的左右两栏把统计格压成 2×2、meta 挤进 172px 右边的窄栏（1920 五列时只剩 106px，
+   药丸被折成四行竖排）。摊成上下后：统计格 1×4 只占一行（~44px），meta 独占整卡宽不再折行。
+   ⚠️ DOM 里 props 在前、meta 在后，靠 `order` 翻成 meta 在上 —— 统计格不可聚焦，
+   所以「视觉顺序 ≠ Tab 顺序」在这里不产生任何实际问题。 */
+.rv-sources .source-card .sc-body{display:flex;flex-direction:column;gap:10px;margin:12px 0;
+  justify-content:space-between}
+.rv-sources .source-card .sc-body > .sc-meta{order:1;flex:none;margin:0}
+/* 统计带吃富余（v0.81）：行高反推后卡片比自然高出一截，这段「多出来的高」以前全落进
+   段间距（1440×900 实测上下各 32px 的空带）。统计带是这一段里唯一「长高有信息量」的东西
+   （内容垂直居中，四个指标不变），所以让它先吃；封顶后剩下的才回到段间距里。
+   74px 是实测定的：内容自然高 36px（标签 14 + 数值 19 + 3 间距）居中后上下各 ~19px 呼吸，
+   比原来的 51px 明显高一档又不空。再往上加就只是空气了 —— 剩余富余退回段间距（1440 下
+   带子 51→74、段间距 32→22，两处都还在呼吸区间里）。 */
+.rv-sources .source-card .sc-body > .sc-props{order:2;flex:1 1 auto;max-height:74px}
+/* meta 行**恒定两行**（v0.82）：左簇（类型 · 审批态 · 创建人）= 第一行，
+   右簇（归属 chip + 启停开关）= 第二行、右对齐。
+   ⚠️ 不能再写 `margin-left:auto` —— 那是「同一条 flex 线上推到底」，只在右簇还挤得进
+   第一行时才成立。有归属的卡（chip 带站点名，宽）本来就被挤到第二行，无归属的卡
+   （「未关联站点」短）却留在第一行 → 同一屏两种卡行数不齐。强制 `flex-basis:100%`
+   断开后两类卡都吃满两行，行高钉死 46px（20+6+20）。
+   顺带的好处：同行几张卡 meta 高度一致 → `.sc-props` 分到的富余也一致
+   （此前无归属卡多出 26px，同一行的统计带会一高一矮）。 */
+.rv-sources .source-card .sc-body > .sc-meta .sc-meta-right{flex:1 1 100%;margin-left:0;justify-content:flex-end;
+  display:flex;align-items:center;gap:8px;min-width:0}
+/* 1×4 统计带：基类（`.sc-prop + .sc-prop` 左发丝 + 彩虹卡的 `::before` 渐变替身）正好就是
+   1×4 的写法，直接沿用 —— v0.80 为 2×2 加的那套 `:nth-child(2n)` / `:nth-child(n+3)` 全部删掉。
+   这里只收一下列内左内边距（172px 窄栏时的 14px 对 72px 宽的格子太宽）。 */
+.rv-sources .source-card .sc-body > .sc-props{width:auto;margin:0;padding:7px 12px;
+  display:grid;grid-template-columns:repeat(4,1fr);gap:0;align-content:stretch}
+.rv-sources .source-card .sc-body > .sc-props > .sc-prop + .sc-prop{padding-left:11px}
+/* 格子自己撑满（v0.81）：`align-content:center` 会把那一行按**内容高**居中 —— 带子长高了，
+   行却还是 36px，格子根本没被撑开（`justify-content` 也就无从生效）。改 stretch 后
+   每个格子 = 带子的内高，内容在格子里居中。
+   ⚠️ 试过「标签贴上、数值贴下」（`space-between`）：91px 的带子里两者隔了 ~40px，读起来
+   比居中更散，已否掉 —— 所以上限才要收到 74px，宁可用段间距换，也别把带子撑成一块空面板。 */
+.rv-sources .source-card .sc-body > .sc-props > .sc-prop{display:flex;flex-direction:column;justify-content:center}
 /* sc-id 让开左上角绝对定位复选框（18px+left14 → 卡 padding 16 + 左 26 = 文字起点 42） */
 .rv-sources .source-card .sc-id{flex:1;min-width:0;margin-left:26px}
 .rv-sources .source-card .sc-id .sc-title{margin-bottom:0}
@@ -2144,10 +2240,11 @@ td .zero{color:var(--c-warning);font-weight:600}
 .rv-sources .source-card .sc-meta .src-unlinked-tag::before{margin-right:0;vertical-align:0}
 
 /* ════ v2.2（2026-09-04）：归属 chip 右对齐端标 + 彩虹(无归属)卡统计带内发丝改彩虹 ════
-   ① meta 行左右分群：左簇 = 类型 + 审批态（是什么 / 什么状态）；
-      右簇(.sc-meta-right，margin-left:auto) = 创建人 + 归属 chip + 启停开关 ——
-      创建人→归属 chip→开关 依序排列，开关贴最右作行尾端标；站点 chip /
-      「未关联站点」chip 占归属位，有/无归属占位稳定不再左右跳。 */
+   ① meta 行左右分群：左簇 = 类型 + 审批态 + 创建人（是什么 / 什么状态 / 谁建的）；
+      右簇(.sc-meta-right，margin-left:auto) = 归属 chip + 启停开关 ——
+      归属 chip→开关 依序排列，开关贴最右作行尾端标；站点 chip /
+      「未关联站点」chip 占归属位，有/无归属占位稳定不再左右跳。
+      （v0.81 把创建人从右簇挪到左簇 —— 右簇要贴右，创建人跟着它跑会在中间留空当。） */
 .rv-sources .source-card .sc-meta .sc-meta-right{gap:9px}
 .rv-sources .source-card .sc-meta .src-creator{margin-right:1px}
 
@@ -2246,10 +2343,9 @@ td .zero{color:var(--c-warning);font-weight:600}
   box-shadow:0 -8px 20px -14px rgba(80,92,140,.45)}
 [data-theme="dark"] :is(.rv-data-sources,.rv-sources) .ds-pager{background:var(--c-surface);
   -webkit-backdrop-filter:none;backdrop-filter:none}
-/* 选中站点 → 底部批量操作栏（.batch-bar，fixed bottom:30px 高约 44px）浮起来，会正好压住吸底的
-   换页栏。抬高让位而不是往上压 z-index：批量栏是「选了东西」才出现的动作面，优先级更高。
-   84 = 30(离底) + 44(栏高) + 10(留白)。 */
-:is(.rv-data-sources,.rv-sources) .ds-page.has-sel .ds-pager{bottom:84px}
+/* 🔴 这里曾有一条 `.ds-page.has-sel .ds-pager{bottom:84px}` —— 给底部 fixed 批量浮层让位用。
+   v0.80 批量控件搬进工具条后它连同 `.has-sel` 类一起删掉了：换页栏现在**恒** `bottom:0`，
+   勾选与否都不动。别再加回来，那正是「勾选后换页栏跳一下」的病根。 */
 :is(.rv-data-sources,.rv-sources) .ds-pager .tp-btn{padding:4px 13px;font-size:12px;line-height:1;color:var(--c-text-secondary);
   background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:7px;cursor:pointer;transition:all .15s}
 :is(.rv-data-sources,.rv-sources) .ds-pager .tp-btn:hover:not(:disabled){color:var(--c-accent);border-color:var(--c-accent)}
@@ -2337,15 +2433,25 @@ td .zero{color:var(--c-warning);font-weight:600}
 /* 满页 10 行：表格吃满行区，剩余高度由 10 个 tbody 行均摊（表头不被拉高）；
    行高随屏高灵活变化 —— 高屏行更高、矮屏行保持内容最小高（37px）并在行区内部滚动 */
 .rv-tasks .run-tasks-tbl.tv-fill{height:100%}
-/* v2.6c：不足一整页（<10 行：小数据集 / 多页末页）不把卡片硬撑到视口底 ——
-   否则只剩 2、3 行时卡内会空出几百像素的空白，看着像“行高不对”。
-   这里让整条链回落内容高：卡片贴内容收拢、行保持紧凑，下方交给页面背景。
-   满 10 行的页不受影响，仍走上面 v2.6b 的行高拉伸填满。 */
-.rv-tasks > .tv-root.tv-auto{flex:none;height:auto}
-.rv-tasks > .tv-root.tv-auto > .sec{flex:none;height:auto;margin-bottom:0}
-.rv-tasks > .tv-root.tv-auto .card{flex:none;height:auto;margin-bottom:0}
-.rv-tasks > .tv-root.tv-auto .card .table-wrap{flex:none;overflow:visible}
-.rv-tasks > .tv-root.tv-auto .card .pagination{flex:none;margin-top:0}
+/* v2.7（2026-09-15）：不足一整页（<10 行：小数据集 / 多页末页）时，**换页栏仍钉屏底**。
+   ── v2.6c 曾让整条链回落内容高（「2、3 行时卡内空几百像素」），代价是卡底不再落到视口底
+      → 末页换页栏浮在半空（1440×900 实测距屏底 49px，满页页只有 13px），翻页时控件上下跳。
+   ── 现在把 tv-auto 的布局覆盖**整块删掉**：行高由 v2.6e 的 JS 内联高放大填满，
+      卡片照旧吃满视口（复用上面 .tv-root/.sec/.card 的 flex:1 链），.table-wrap 仍是
+      `flex:1;min-height:0;overflow-y:auto` —— 它吃掉全部富余把换页栏顶到卡底 = 屏底 12px。
+      正常情况下行已把空间填满，与满页页视觉逐像素相同；只有行高撞上限（≤3 行）时
+      才会在末行与换页栏之间留一段空白 —— 换来的是控件位置恒定。
+   ⚠️ 别把 .table-wrap 改回 `flex:none`：行区吃不到富余就得靠 `.pagination{margin-top:auto}`
+      钉底，而 overflow:visible 会让「行高撞下限（9 行 @1440 实测 19px）」直接溢出卡外；
+      保持可滚动则退化成卡内滚动条，与满页页矮屏时的行为同口径。
+   ── 唯一例外：**只有一页**（`totalPages === 1`，换页栏根本不渲染）时回落到 v2.6c 的贴内容高。
+      那时没有控件可钉，卡片再撑满视口就只剩「1 行 + 底下一大块空白」（实测 150px 行高下
+      卡内空 600px+），纯亏。`.tv-hug` 只管这一种情况。 */
+.rv-tasks > .tv-root.tv-hug{flex:none;height:auto}
+.rv-tasks > .tv-root.tv-hug > .sec{flex:none;height:auto}
+.rv-tasks > .tv-root.tv-hug .card{flex:none;height:auto}
+.rv-tasks > .tv-root.tv-hug .card .table-wrap{flex:none;overflow:visible}
+
 /* ════ 驾驶舱「任务运行状态」统计卡（2026-09-05，三次返工定稿）════
    形态 = 单张统计卡，内容三段撑满卡内高度、余量均摊成段间距而非整片空：
    ① 顶部信息行：图标 + 源名 + 状态徽标（flex:none 钉顶）

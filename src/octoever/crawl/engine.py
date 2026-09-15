@@ -154,6 +154,11 @@ _ATTACHMENT_MAGIC = (
     (b"PK\x03\x04", "zip"),
     (b"\xd0\xcf\x11\xe0", "ole"),
 )
+# `_decoded_looks_like_document` 专用的 **ASCII 子集**（v0.84）：只保留解码链下逐字节可靠的魔数。
+# `\xd0\xcf\x11\xe0`（OLE）**不在内** —— 抓取器按 `declared → utf-8 → gb18030 → latin-1` 解码，
+# 这串非 ASCII 字节经 gb18030 会变成别的字符，拿它比对只会误判。认不出就 fail-open 当 HTML。
+_ASCII_DOC_MAGIC = (b"%PDF-", b"PK\x03\x04")
+
 # 单页最多尝试几个候选（保序取前 N）：选择器写宽时页面上可能挂着几十个链接，
 # 每个都是一次真实请求 + 一个预算单位，不设闸就是「一条详情页烧掉整轮预算」。
 _ATTACHMENT_MAX_TRIES = 3
@@ -271,12 +276,56 @@ def _url_ext(url: str) -> str:
 def _is_document_url(url: str) -> bool:
     """详情页**自身**就是一份文档（`…/xx.pdf`）—— 与「页面里挂着附件链接」是两回事（v0.69）。
 
-    判据只看 URL 路径后缀（复用 `_url_ext` 与 `_ATTACHMENT_DOC_EXTS`），零请求零开销。
+    两档判据，都零请求零开销：
 
-    **局限（如实记）**：无后缀的文档地址（`/detail?id=1` 实际返回 PDF）判不出来 —— 那要看
-    响应头或魔数，而抓取器对引擎的契约是 `(status, body)`，响应头到不了引擎。
+    ① **路径后缀**（v0.69 原口径）：`/a/b.pdf`。
+    ② **查询串参数值**（v0.84，上海市公安 `…/gwk/resource/file?pathname=…/xx.pdf&filename=yy.pdf`
+       事故）：政务站的下载端点常把真名放在查询串里，路径末段只是个无后缀的动作名（`file` /
+       `download`）。只看①时这类地址判成 HTML 页 → 抓回的是 PDF 字节，却被 `decode_html`
+       解成一整页乱码当正文落库 —— 一百多行 × 每行几十万字，快照负载直接冲到 148MB 撞穿
+       MySQL `max_allowed_packet`，快照写不进去而**行数看着是对的**（run 210）。
+
+    ② 的**误报面（如实记，别再想当然）**：少数站点的「在线预览」壳页也长成
+    `/view?file=x.pdf`（返回 HTML 而非 PDF）。这类地址会被当成文档页 → 走 `_detail_consume`
+    的文档分支 → **不出行 + 一条 WARN**，而不是像今天那样正常抽正文。两道防线各挡一半，
+    都很有限：`_ATTACHMENT_SKIP_EXTS` 只挡得住路径末段**明写** `.php` / `.aspx` 的那种；
+    `_decoded_looks_like_document` **帮不上忙** —— 那个兜底只在**反方向**做工（URL 像 HTML、
+    实际是文档），URL 已经判成文档的这半边它压根轮不到执行。实测爆炸半径：拿库里 2430 条
+    历史快照 URL 跑新旧判据对比，**差异 0 条**；但这不是安全证明，只说明本部署的存量源里
+    没有这种形态。
     """
-    return _url_ext(url) in _ATTACHMENT_DOC_EXTS
+    ext = _url_ext(url)
+    if ext in _ATTACHMENT_DOC_EXTS:
+        return True
+    if ext in _ATTACHMENT_SKIP_EXTS:
+        return False  # 路径末段明写网页/脚本后缀：查询串说什么都不算文档（`view.php?file=x.pdf`）
+    query = urllib.parse.urlsplit(url or "").query
+    if not query:
+        return False
+    for _key, val in urllib.parse.parse_qsl(query, keep_blank_values=False):
+        # 参数值可能是路径（`pathname=2/0001/…/x.pdf`）或纯文件名（`filename=关于印发….pdf`），
+        # `_url_ext` 两种都取得到末段后缀 —— 别再发明一套「怎么从参数值里取后缀」。
+        if _url_ext(val) in _ATTACHMENT_DOC_EXTS:
+            return True
+    return False
+
+
+def _decoded_looks_like_document(body) -> bool:
+    """抓回来的这份 body **其实是一份文档的原始字节**（v0.84，兜底判据）。
+
+    给 `_is_document_url` 兜底：URL 一点线索都没有的地址（`/detail?id=7` 直接吐 PDF）它判不出来，
+    而文本路径已经花过一次请求 + 一次解码，只剩「解码后的头几个字符」这个证据可用。走 ASCII 魔数，
+    因为 `decode_html` 的解码链是 `declared → utf-8 → gb18030 → latin-1`：ASCII 字节在任何一档
+    下都逐字节还原，非 ASCII 魔数（OLE 的 `\\xd0\\xcf`）经 gb18030 会变成别的东西。
+    **认不出来就返回 False（fail-open）** —— 这条路径的默认行为是「当 HTML 处理」，猜错没有代价。
+
+    `bytes` 入参恒返回 False：`body` 是 bytes 只发生在 `doc_raw` 为真的文档页上，而那一路
+    本来就是 `is_doc`，不需要兜底。
+    """
+    if not isinstance(body, str) or not body:
+        return False
+    head = body[:8].encode("latin-1", errors="ignore")
+    return any(head.startswith(magic) for magic in _ASCII_DOC_MAGIC)
 
 
 def _doc_title_from_url(url: str) -> str:
@@ -2481,7 +2530,12 @@ async def run_crawl(
             nonlocal processed
             # v0.69：本页 URL **自身**就是一份文档（由 `_detail_feed` 标注）。`doc_raw` 为真时
             # `body` 是原始 bytes —— 走 raw 通道，压根没解码过，故不存在乱码。
-            is_doc = bool(isinstance(meta, dict) and meta.get("doc_page"))
+            # v0.84 兜底：URL 判不出来（`/detail?id=7` 直接吐 PDF）时，靠解码后头几个字节的魔数
+            # 收口 —— 否则这页会被当成 HTML，把整份 PDF 的乱码当正文落库（run 210 的 148MB 快照）。
+            # 兜底命中时 `meta` 仍是 None ⟹ `doc_raw` 为假 ⟹ body 是 str ⟹ 走「未下载原件」那支，
+            # 产出 0 行 + 一条 WARN，与「开关关着」的既有语义逐字一致。
+            is_doc = (bool(isinstance(meta, dict) and meta.get("doc_page"))
+                      or _decoded_looks_like_document(body))
             if status == 0:
                 if is_doc and not _quota_stopped():
                     # 文档页取不到原件字节（超限 / 黑名单 / 下载被禁）：**跳过这一页继续**，

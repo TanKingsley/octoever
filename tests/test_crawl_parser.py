@@ -166,6 +166,30 @@ class TestExtractUrlsFromJson:
         urls = extract_urls_from_json(body, data_path="list", url_field="link")
         assert urls == ["https://example.com/a", "https://example.com/b"]  # 缺 link 的条目兜底 href
 
+    def test_url_field_dotted_path(self):
+        """v0.82：`url_field` 支持点分路径（上海市公安 `attrs.zwPDFUrl` 事故）。
+
+        原先只做平铺 `it.get(url_field)` —— 配嵌套字段名时恒 None，整批条目落进 href 兜底再被
+        跳过 → 0 条。合规只会报「路径/字段名可能不匹配或接口结构变动」，看着像接口坏了，
+        其实是本层根本取不到嵌套字段（`data_path` 走 `_resolve_json_path`、`url_field` 不走）。
+        这里同时钉住「相对地址按种子拼接」——该站给的是 `/gwk/resource/file?pathname=…`。
+        """
+        body = ('{"data":{"records":['
+                '{"title":"甲","attrs":{"zwPDFUrl":"/gwk/resource/file?pathname=2/0001/70/abc.pdf"}},'
+                '{"title":"乙","attrs":{"zwPDFUrl":"/gwk/resource/file?pathname=2/0001/71/def.pdf"}}]}}')
+        assert extract_urls_from_json(
+            body, data_path="data.records", url_field="attrs.zwPDFUrl",
+            base_url="https://www.shanghai.gov.cn/gwk/policy/page") == [
+            "https://www.shanghai.gov.cn/gwk/resource/file?pathname=2/0001/70/abc.pdf",
+            "https://www.shanghai.gov.cn/gwk/resource/file?pathname=2/0001/71/def.pdf"]
+
+    def test_url_field_dotted_miss_falls_back_to_href(self):
+        """点分取不到值时的兜底与平铺字段同口径（逐条目独立判定，不是一坏全坏）。"""
+        body = ('{"data":[{"attrs":{"u":"/x.html"},"href":"/h.html"},'
+                '{"attrs":{"u":"/y.html"}}]}')
+        assert extract_urls_from_json(body, data_path="data", url_field="attrs.u") == ["/x.html", "/y.html"]
+        assert extract_urls_from_json(body, data_path="data", url_field="attrs.nope") == ["/h.html"]
+
     def test_invalid_json_returns_empty(self):
         assert extract_urls_from_json("<html>not json</html>", data_path="result.data") == []
         assert extract_urls_from_json("", data_path="result.data") == []

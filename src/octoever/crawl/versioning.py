@@ -27,6 +27,15 @@ logger = logging.getLogger(__name__)
 # 表名标识符白名单：仅字母/数字/下划线。防用户可控 target_table 裸拼进 `ALTER TABLE {name}` 的注入面。
 _TABLE_IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
+# 单条快照 INSERT 的负载上限（v0.84）。为什么要有这道闸：
+# MySQL 的 `max_allowed_packet` 常规是 64MB，超了服务端**在收包途中**掐断连接
+# （2006 "MySQL server has gone away"），而 `record_snapshot` 按设计把异常降级成一条 WARNING
+# 不冒泡 —— 用户看到的是「产出 144 行却没有版本快照」，完全联想不到「正文太大」。
+# 实测事故：上海源 144 行 × 每行 20~29 万字乱码正文 = 147,883,459 字符 ≈ 148MB，直接把连接写崩。
+# 取 32MB = 64MB 的一半，给 config 字段与语句开销留余量。**宁可如实少一条快照，也不要写崩连接**。
+# 服务端若把 `max_allowed_packet` 调得比 64MB 更小，32MB 仍可能超 → 由下面的 except 兜住。
+_SNAPSHOT_PAYLOAD_MAX_BYTES = 32 * 1024 * 1024
+
 
 def safe_table_name(name: str, *, fallback: str = "crawl_landing", emit=None) -> str:
     """表名安全化：非法标识符（含引号/分号/反引号/空格/点号等）回退 fallback 并 WARN。
@@ -264,6 +273,25 @@ def add_missing_columns(conn, inspector, target_table: str, cols: list[str],
     return missing
 
 
+def _snapshot_payload_bytes(rows: list[dict]) -> int:
+    """`rows` 序列化成 JSON 后的**字节数**（快照实际发上 wire 的就是这段文本）。
+
+    **必须与 SQLAlchemy 的序列化口径逐字一致**，否则这颗闸量的和真发出去的对不上：方言的
+    `_json_serializer` 是 `None` → 走 stdlib `json.dumps` 默认值，即 `ensure_ascii=True` 且
+    **没有 `default=`**。两个后果都是「低估」：
+    - `ensure_ascii=True` 把非 ASCII 转成 `\\uXXXX`（6 字符）—— 中文正文比 UTF-8 的 3 字节还大，
+      latin-1 乱码（U+0080~U+00FF）更是 6 字符 vs 2 字节，**3 倍**。用 `ensure_ascii=False` 量
+      会把 148MB 量成三分之一，闸门形同虚设；
+    - 没有 `default=` ⟹ 行里混进 datetime 之类会直接 `TypeError`。那种情况交给
+      `record_snapshot` 原有的 except 去报，这里返回 0 = **不拦**（本模块 fail-open 的老口径：
+      宁可漏拦一条也不误伤正常写入）。
+    """
+    try:
+        return len(json.dumps(rows).encode("utf-8"))
+    except Exception:
+        return 0
+
+
 def record_snapshot(tenant_id: str, source_id: str, source_name: str,
                     target_table: str, datasource_id: str, task_id: str,
                     rows: list[dict], config: dict | None = None) -> int | None:
@@ -272,6 +300,16 @@ def record_snapshot(tenant_id: str, source_id: str, source_name: str,
     `config` 为当时的源配置（可选），落库前经 `_sanitize_config` 脱敏（剥离 cookies/login）。
     """
     if not source_id or not rows:
+        return None
+    payload = _snapshot_payload_bytes(rows)
+    if payload > _SNAPSHOT_PAYLOAD_MAX_BYTES:
+        # 见模块头常量注释：先量后写。真发出去就是「连接被服务端掐断」，代价比少一条快照大得多
+        # （连接池报废 + 服务端白扛一次 148MB 收包）。这里如实报出体积，调用侧日志能直接看到根因。
+        logger.warning(
+            "[crawl] 版本快照跳过（负载 %.1fMB 超上限 %.0fMB，写了会把 MySQL 连接撑断）: "
+            "tenant=%s, source=%s, rows=%d",
+            payload / 1048576, _SNAPSHOT_PAYLOAD_MAX_BYTES / 1048576, tenant_id, source_id, len(rows),
+        )
         return None
     session = get_meta_session()
     try:

@@ -1,7 +1,5 @@
 <template>
-  <!-- has-sel：底部批量操作栏是 position:fixed 浮层（bottom:30px, z-index:60），选中站点时
-       会盖住吸底的换页栏 → 换页栏整体抬高让位（见 crawl.css .ds-page.has-sel .ds-pager） -->
-  <div class="ds-page ds-site-archive" :class="{ 'has-sel': !!sel.length }">
+  <div class="ds-page ds-site-archive">
     <!-- 资产大盘指标行（纯前端真实数据，无伪造健康/归档）。
          层内卡片视图下会被收起 —— 但**只在收起真能多放一行时**（见 useGridPageSize 里的判据）：
          1440×900 / 1512×982 收了一样的张数，那就留着；1680×1050 / 1920×1080 / 1280×800 收起能多一行才收。 -->
@@ -40,47 +38,65 @@
       </div>
     </div>
 
-    <!-- 工具栏 -->
-    <div class="ds-toolbar">
-      <input class="search-input" v-model="q" placeholder="搜索名称 / 主域名 / 主题词…" />
-      <select class="mini-select" v-model="cat" title="按业务分类筛选（层级分类按第一段归并）">
-        <option value="">全部分类</option>
-        <option v-for="c in catTops" :key="c" :value="c">{{ c }}</option>
-      </select>
-      <select class="mini-select" v-model="st" title="按启用状态筛选">
-        <option value="">全部状态</option>
-        <option value="1">已启用</option>
-        <option value="0">已停用</option>
-      </select>
-      <div class="spacer"></div>
-      <!-- 档位切换只在**进了文件夹之后**出现：根级就只有文件夹这一种看法，没有可切的东西 -->
-      <div v-if="openFolder" class="ds-view-toggle" role="group" aria-label="层内视图切换">
-        <button type="button" :class="{ active: innerView === 'card' }" @click="innerView = 'card'">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-          卡片
+    <!-- 工具栏两态（v0.80）：
+         ① 常态 = 筛选 + 档位切换 + 导入/导出/词表/新建
+         ② 批量态 = 勾选站点后**整行换成**批量操作（原先是一个 fixed 底部浮层，会把换页栏顶上去）
+         两态**必须等高**——工具条在滚动容器内，变高不会触发分页重量，会顶出滚动条。
+         高度靠 `filterTbH` 实测（只记筛选态的值），行内垫给批量态；首帧布局保持原样。
+         详见 crawl.css 里 `.ds-toolbar.tb-batch` 那段注释。 -->
+    <div ref="tbEl" class="ds-toolbar" :style="tbStyle"
+         :class="{ 'tb-batch': !!sel.length, 'is-busy': !!sel.length && dsStore.loading }">
+      <template v-if="!sel.length">
+        <input class="search-input" v-model="q" placeholder="搜索名称 / 主域名 / 主题词…" />
+        <select class="mini-select" v-model="cat" title="按业务分类筛选（层级分类按第一段归并）">
+          <option value="">全部分类</option>
+          <option v-for="c in catTops" :key="c" :value="c">{{ c }}</option>
+        </select>
+        <select class="mini-select" v-model="st" title="按启用状态筛选">
+          <option value="">全部状态</option>
+          <option value="1">已启用</option>
+          <option value="0">已停用</option>
+        </select>
+        <div class="spacer"></div>
+        <!-- 档位切换只在**进了文件夹之后**出现：根级就只有文件夹这一种看法，没有可切的东西 -->
+        <div v-if="openFolder" class="ds-view-toggle" role="group" aria-label="层内视图切换">
+          <button type="button" :class="{ active: innerView === 'card' }" @click="innerView = 'card'">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+            卡片
+          </button>
+          <button type="button" :class="{ active: innerView === 'table' }" @click="innerView = 'table'">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            表格
+          </button>
+        </div>
+        <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" @click="$emit('import')">
+          <span v-html="app.icons.importFile"></span> 批量导入
         </button>
-        <button type="button" :class="{ active: innerView === 'table' }" @click="innerView = 'table'">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-          表格
+        <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="exportBusy"
+                title="导出站点台账为 CSV（盘点/归档/交接；凭据键 proxy 不导出；入口链接内容到各站「入口链接」页单导）"
+                @click="doExport">
+          <span v-if="exportBusy" class="spinner"></span><span v-else v-html="app.icons.exportFile"></span> 批量导出
         </button>
-      </div>
-      <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" @click="$emit('import')">
-        <span v-html="app.icons.importFile"></span> 批量导入
-      </button>
-      <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="exportBusy"
-              title="导出站点台账为 CSV（盘点/归档/交接；凭据键 proxy 不导出；入口链接内容到各站「入口链接」页单导）"
-              @click="doExport">
-        <span v-if="exportBusy" class="spinner"></span><span v-else v-html="app.icons.exportFile"></span> 批量导出
-      </button>
-      <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" title="维护「栏目类型」建议词表（打标 datalist 与跨站装配共用；改名会同步已打标入口链接）"
-              @click="ui.open('coltypes')">
-        <span v-html="app.icons.settings"></span> 栏目词表
-      </button>
-      <!-- 带出当前所在文件夹（根级为空串）→ 弹窗把业务分类预填成该文件夹名；
-           根级留空不预填，逼用户自己选一个而不是闭眼吃默认的「其他」 -->
-      <button v-if="dsStore.canWrite" class="btn btn-primary btn-sm" @click="$emit('new', openFolder)">
-        <span v-html="app.icons.plus"></span> 新建站点
-      </button>
+        <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" title="维护「栏目类型」建议词表（打标 datalist 与跨站装配共用；改名会同步已打标入口链接）"
+                @click="ui.open('coltypes')">
+          <span v-html="app.icons.settings"></span> 栏目词表
+        </button>
+        <!-- 带出当前所在文件夹（根级为空串）→ 弹窗把业务分类预填成该文件夹名；
+             根级留空不预填，逼用户自己选一个而不是闭眼吃默认的「其他」 -->
+        <button v-if="dsStore.canWrite" class="btn btn-primary btn-sm" @click="$emit('new', openFolder)">
+          <span v-html="app.icons.plus"></span> 新建站点
+        </button>
+      </template>
+
+      <template v-else>
+        <span class="tb-batch-hint">已选 <strong class="mono-num">{{ sel.length }}</strong> 个站点</span>
+        <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(true)"><span v-if="batchBusy" class="spinner"></span>批量启用</button>
+        <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(false)"><span v-if="batchBusy" class="spinner"></span>批量停用</button>
+        <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="exportBusy" @click="exportSelected"><span v-if="exportBusy" class="spinner"></span>导出所选</button>
+        <button v-if="dsStore.canWrite" class="btn btn-danger btn-sm" :class="{ 'arm-on': armed === 'batch' }" :disabled="batchBusy" @click="batchRemove"><span v-if="batchBusy" class="spinner"></span><span v-if="armed === 'batch'" class="arm-txt">确认删除</span><template v-else>批量删除</template></button>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost btn-sm" @click="sel = []">取消选择</button>
+      </template>
     </div>
 
     <!-- ── 根级：只有文件夹 ── 一墙文件夹卡，整张卡就是入口（不再是手风琴）。
@@ -262,26 +278,32 @@
                       <button v-if="dsStore.canWrite" class="icon-btn hover-red" :class="{ 'arm-on': armed === d.id }" :title="armed === d.id ? '再次点击确认删除' : '删除'" aria-label="删除" @click.stop="remove(d)"><span v-if="armed === d.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button>
                     </div>
                   </div>
-                  <div class="sc-tags">
-                    <span class="tag">{{ d.category || '其他' }}</span>
-                    <!-- 启用 = 卡片直拨玻璃开关；无写权限角色保留只读 pill -->
-                    <label v-if="dsStore.canWrite" class="toggle mini" :title="d.enabled ? '停用该站点' : '启用该站点'" @click.stop>
-                      <input type="checkbox" :checked="d.enabled" :aria-label="d.enabled ? '停用该站点' : '启用该站点'" @change="dsStore.toggleDataSource(d)" />
-                      <span class="slider"></span>
-                    </label>
-                    <span v-else class="tag pill-ds" :class="d.enabled ? 'on' : 'off'">{{ d.enabled ? '已启用' : '已停用' }}</span>
-                    <!-- 入口链接 / 关联源两个计数（v0.76）：原先各占一整条「小结带」（55px + 12px 间距），
-                         折进这一行行内显示 → 高度归零。卡片因此从 248px 压到 181px，
-                         1440×900 / 1512×982 这才放得下第三行（6 → 9 张）。
-                         两个数一个没少，只是换了位置；挤不下时省略号截断，绝不换行（换行会把省下的高度还回去）。 -->
-                    <span class="sc-row-stats" :title="`入口链接 ${d.url_count} 个 · 关联采集源 ${d.linked_source_count} 个`">
-                      <span>入口链接 <b>{{ d.url_count }}</b></span>
-                      <span class="sep">·</span>
-                      <span>关联源 <b>{{ d.linked_source_count }}</b></span>
-                    </span>
-                  </div>
-                  <div v-if="d.tags && d.tags.length" class="sc-tags sc-tags-sub">
-                    <span v-for="t in d.tags" :key="t" class="tag ds-tag">{{ t }}</span>
+                  <!-- ══ 主体带两栏（v0.80 D）：左 = 业务分类/启停 + 主题词两行，右 = 入口链接/关联源
+                       计数竖排。原先两个计数挤在第一行行内（`.sc-row-stats{margin-left:auto}`），
+                       第二行右侧整片空着；改右栏竖排后计数与两行标签同高，右半边不再空，
+                       两个数一个没少。`.sc-tagcol` 包裹层不能省 —— 少了它两个 .sc-tags 会变成
+                       .sc-body 的**并排两列**而不是上下两行。 ══ -->
+                  <div class="sc-body">
+                    <div class="sc-tagcol">
+                      <div class="sc-tags">
+                        <span class="tag">{{ d.category || '其他' }}</span>
+                        <!-- 启用 = 卡片直拨玻璃开关；无写权限角色保留只读 pill -->
+                        <label v-if="dsStore.canWrite" class="toggle mini" :title="d.enabled ? '停用该站点' : '启用该站点'" @click.stop>
+                          <input type="checkbox" :checked="d.enabled" :aria-label="d.enabled ? '停用该站点' : '启用该站点'" @change="dsStore.toggleDataSource(d)" />
+                          <span class="slider"></span>
+                        </label>
+                        <span v-else class="tag pill-ds" :class="d.enabled ? 'on' : 'off'">{{ d.enabled ? '已启用' : '已停用' }}</span>
+                      </div>
+                      <div v-if="d.tags && d.tags.length" class="sc-tags sc-tags-sub">
+                        <span v-for="t in d.tags" :key="t" class="tag ds-tag">{{ t }}</span>
+                      </div>
+                    </div>
+                    <!-- 入口链接 / 关联源（v0.76 曾折进分类行内、省下一整条 55px 小结带；v0.80 从行内挪到右栏，
+                         高度不变，换来右半边不空） -->
+                    <div class="sc-counts" :title="`入口链接 ${d.url_count} 个 · 关联采集源 ${d.linked_source_count} 个`">
+                      <span class="sc-count"><b>{{ d.url_count }}</b>入口链接</span>
+                      <span class="sc-count"><b>{{ d.linked_source_count }}</b>关联源</span>
+                    </div>
                   </div>
                   <div class="sc-footer">
                     <div class="sc-metric">
@@ -458,15 +480,6 @@
       </div>
     </div>
 
-    <!-- 底部批量操作栏（保留真实批量启停/删除 + 防双击） -->
-    <div v-if="sel.length" class="batch-bar" :class="{ disabled: dsStore.loading }">
-      <span class="hint">已选 <strong class="mono-num">{{ sel.length }}</strong> 个站点</span>
-      <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(true)"><span v-if="batchBusy" class="spinner"></span>批量启用</button>
-      <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(false)"><span v-if="batchBusy" class="spinner"></span>批量停用</button>
-      <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="exportBusy" @click="exportSelected"><span v-if="exportBusy" class="spinner"></span>导出所选</button>
-      <button v-if="dsStore.canWrite" class="btn btn-danger btn-sm" :class="{ 'arm-on': armed === 'batch' }" :disabled="batchBusy" @click="batchRemove"><span v-if="batchBusy" class="spinner"></span><span v-if="armed === 'batch'" class="arm-txt">确认删除</span><template v-else>批量删除</template></button>
-      <button class="btn btn-ghost btn-sm" @click="sel = []">取消选择</button>
-    </div>
   </div>
 </template>
 
@@ -495,6 +508,18 @@ const cat = ref('')
 const st = ref('')
 const sel = ref([])
 const exportBusy = ref(false)  // 批量导出 in-flight 防双击
+
+/* ── 工具条两态等高（v0.80）────────────────────────────────────────────────
+   筛选态的高度是**内容驱动**的（flex-wrap + 层内还多一个档位切换），不能用常数
+   `min-height`。这里盯住工具条、只把**筛选态**的高度记下来，切到批量态时用行内
+   `--tb-h` 垫到同一值 —— 两态等高于任何分辨率都成立，换页栏因此恒不移动（工具条
+   变高会顶出滚动条，而分页的 deps 里没有 `sel`，不会重量）。
+   首帧布局必须保持原样，别改成 `display:contents` 占位（那样首测 gridTop 会偏小）。 */
+const tbEl = ref(null)
+const filterTbH = ref(0)
+const tbStyle = computed(() => (sel.value.length && filterTbH.value
+  ? { '--tb-h': filterTbH.value + 'px' } : null))
+let tbRo = null
 
 /* ── 资产指标（纯前端真实数据） ── */
 const metrics = computed(() => {
@@ -577,8 +602,22 @@ function onKeydown(e) {
     exitFolder()
   }
 }
-onMounted(() => window.addEventListener('keydown', onKeydown))
-onUnmounted(() => window.removeEventListener('keydown', onKeydown))
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  /* 工具条两态等高：只记筛选态的高度（见 filterTbH 上方注释） */
+  if (!tbEl.value || typeof ResizeObserver === 'undefined') return
+  tbRo = new ResizeObserver(els => {
+    if (sel.value.length) return
+    const h = els[0] && els[0].borderBoxSize && els[0].borderBoxSize[0]
+      ? els[0].borderBoxSize[0].blockSize : tbEl.value.offsetHeight
+    if (h) filterTbH.value = Math.round(h)
+  })
+  tbRo.observe(tbEl.value)
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeydown)
+  if (tbRo) { tbRo.disconnect(); tbRo = null }
+})
 /* 分类筛选改成别的文件夹时退出：留着会和 openFolder 互相打架（筛「新闻」却站在「政务」里） */
 watch(cat, v => { if (openFolder.value && v && v !== openFolder.value) openFolder.value = '' })
 /* 折叠态文件夹卡只显示到「日」（与 UsageView 同口径的 10 位切片），不引格式化库 */

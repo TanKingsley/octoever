@@ -239,7 +239,8 @@ def extract_urls_from_json(body: str, *, data_path: str = "", url_field: str = "
 
     - `data_path`：点分路径定位「条目数组」；空 = 响应根即数组（`data` / `result.data` 等包裹结构
       用路径）。**JSONP 的回调函数名不算路径**（`callback=result` 是 URL 参数，不是字段）。
-    - `url_field`：条目的 URL 字段名；条目为纯字符串时忽略（字符串本身即 URL）。
+    - `url_field`：条目的 URL 字段名，**支持点分路径**（`attrs.zwPDFUrl`，与 `data_path` 同一套
+      `_resolve_json_path`）；条目为纯字符串时忽略（字符串本身即 URL）。
     - `base_url`：条目含相对 URL 时的拼接基准；JSON 接口通常返回绝对 URL，可不传。
     无效 JSON（含剥不掉的 JSONP 壳）/ 路径取不到数组 / 条目缺 URL → []（与 extract_links
     空语义一致，调用方按 0 命中处理）。
@@ -257,12 +258,16 @@ def extract_urls_from_json(body: str, *, data_path: str = "", url_field: str = "
     seen: set[str] = set()
     for it in items:
         if isinstance(it, dict):
-            raw = it.get(url_field)
-            if not isinstance(raw, str):
-                raw = it.get("href") or ""  # 显式字段缺位时兜底 href，条目常含 href 全链路
-            if not isinstance(raw, str):
+            # url_field **支持点分路径**（v0.82，上海市公安 `attrs.zwPDFUrl` 事故）：原先只做平铺
+            # `it.get(url_field)`，配 `attrs.zwPDFUrl` 时恒 None → 每条落进 href 兜底再被 continue 掉
+            # → 0 条 → 合规报「路径/字段名可能不匹配」，看着像接口坏了，其实是本层取不到嵌套字段。
+            # 复用 `_resolve_json_path`，与 data_path 同一套解析（`$.` 前缀 / 数字段下标同样生效）；
+            # 单段字段（`url`/`URL`/`href`）行为与旧 `it.get()` 逐字节等价。
+            href = _resolve_json_path(it, url_field) if url_field else None
+            if not isinstance(href, str):
+                href = it.get("href") or ""  # 显式字段缺位时兜底 href，条目常含 href 全链路
+            if not isinstance(href, str):
                 continue
-            href = raw
         elif isinstance(it, str):
             href = it  # 纯字符串数组：元素即 URL
         else:

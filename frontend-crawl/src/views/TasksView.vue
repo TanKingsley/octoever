@@ -1,5 +1,5 @@
 <template>
-  <div class="tv-root" :class="{ 'tv-auto': store.tasks.length < pageSize }">
+  <div class="tv-root" :class="{ 'tv-hug': store.tasks.length < pageSize && totalPages === 1 }">
     <section class="sec">
       <!-- 采集抓取热力图：任务历史月历导览（store.runs 缓存着色；列=当月逐日抓取量，行=采集源 Top5）——
            点行名=按源过滤下方记录；点格子=按「源 × 日」过滤（服务端 time=YYYY-MM-DD） -->
@@ -514,10 +514,19 @@ async function refreshRowHeights() {
   const top = Math.round(wrap.getBoundingClientRect().top)
   const th = wrap.querySelector('thead')
   const theadH = th ? th.offsetHeight : 32
-  const bottomPad = totalPages.value > 1 ? 88 : 14  // 多页时给表下换页栏留位
-  const avail = vh - top - bottomPad - theadH
-  if (avail <= 0) return
-  rowH.value = Math.max(56, Math.min(150, Math.floor(avail / n)))
+  /* 表下留位 = 换页栏实高 + 13px 呼吸（= 满页页 .tv-fill 落点的距屏底距离）。
+     曾硬编码 88 —— 比换页栏实高（~41）多出 33px，末页因此比满页页多空 33px，
+     换页栏看着「没贴屏底」。实测换页栏，单页（无换页栏）自然退化成纯 13px 呼吸。 */
+  const pagEl = wrap.closest('.card') && wrap.closest('.card').querySelector('.task-pager')
+  const pagH = pagEl ? Math.round(pagEl.getBoundingClientRect().height) : 0
+  const avail = vh - top - (pagH + 13) - theadH
+  if (avail <= 0) { rowH.value = null; return }
+  /* 下限不再是硬编码 56 —— 那是「行高得够体面」的美学门槛，但它会把「本来就放不下」的页
+     顶出卡外：9 行 @1440 时 avail/9 = 49 < 56 → 被抬到 56 → 表格比行区高 19px，
+     直接溢出卡底（.table-wrap 那时是 flex:none/overflow:visible）。现在按真实可用高走，
+     只保留 36px 这个「再矮就别拉了」的兜底 —— 低于它就交回自然行高，由行区自己滚动。 */
+  const want = Math.floor(avail / n)
+  rowH.value = want < 36 ? null : Math.min(150, want)
 }
 function rowStyle() { return rowH.value ? { height: rowH.value + 'px' } : null }
 function scheduleRowResize() {  // rAF 去抖：热力面板/换页栏等异步布局变化后自纠

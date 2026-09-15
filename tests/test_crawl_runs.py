@@ -1548,6 +1548,42 @@ class TestDelivery(TestRoutes):
         meta2 = c.get(f"/api/v1/crawl/tasks/{rid}/delivery", headers=hv).json()
         assert meta2["landed"] is True and meta2["target_table"] == "crawl_deliver"
 
+    def test_retained_missing_reason_is_not_a_guess(self, tmp_path, monkeypatch):
+        """无留存快照时，原因由后端按事实下发（`retained_missing`）。
+
+        原先前端写死一句「（可能产出为空）」—— 产出 144 行而快照写失败时那句猜的正好是反的
+        （run 210：正文 148MB 撞穿 MySQL max_allowed_packet，`record_snapshot` 把异常降级成
+        WARNING 不冒泡，于是 run 行看着成功、界面只说「可能产出为空」）。
+        """
+        self._users()
+        c = self._client()
+        hv = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+
+        # ① 有留存快照 → 无「缺失原因」（空串 = 正常）
+        rid, _src, _eng = self._retained_run(tmp_path, monkeypatch)
+        assert c.get(f"/api/v1/crawl/tasks/{rid}/delivery", headers=hv).json()["retained_missing"] == ""
+
+        # ② 产出 0 且无快照 → 如实说「没有可留存的行」
+        rid0 = start_run("default", "cs_z", "空源", "manual")
+        finish_run(rid0, status="empty", fetched=1, produced=0)
+        r0 = c.get(f"/api/v1/crawl/tasks/{rid0}/delivery", headers=hv).json()
+        assert r0["retained"] is None
+        assert "产出 0 行" in r0["retained_missing"]
+
+        # ③ 有产出却查不到快照 → 点破是**快照没写进去**，并把行数报出来（不是「可能产出为空」）
+        rid1 = start_run("default", "cs_y", "大源", "manual")
+        finish_run(rid1, status="success", fetched=3, produced=144)
+        r1 = c.get(f"/api/v1/crawl/tasks/{rid1}/delivery", headers=hv).json()
+        assert r1["retained"] is None and r1["produced"] == 144
+        assert "144" in r1["retained_missing"]
+        assert "留存快照未写入" in r1["retained_missing"]
+        assert "产出为空" not in r1["retained_missing"]
+
+        # ④ 还在跑 → 快照本来就还没写，不能说成失败
+        rid2 = start_run("default", "cs_w", "在跑源", "manual")   # 保持 running
+        r2 = c.get(f"/api/v1/crawl/tasks/{rid2}/delivery", headers=hv).json()
+        assert "运行中" in r2["retained_missing"]
+
     def test_deliver_guards(self, tmp_path, monkeypatch):
         """404 未知 / 409 运行中 / 400 已落库 / 400 无留存 / 400 ds 不存在 / viewer 403。"""
         self._users()

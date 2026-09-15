@@ -2994,6 +2994,52 @@ class TestDocumentDetailPage:
         assert "_doc_page" not in items[0]
 
 
+class TestDocumentBackstop:
+    """v0.84 魔数兜底：URL 半点线索都没有（`/detail?id=7`）但抓回来的是文档。
+
+    没有这道兜底，这页会被当成 HTML —— 整份 PDF 的乱码当正文落库，快照负载因此爆掉
+    （run 210：144 行 × 20~29 万字 = 148MB，撞穿 MySQL `max_allowed_packet`，快照静默写失败）。
+
+    ⚠️ 兜底发生在**解码之后**，原始字节已随解码丢弃 → **这一支不下载原件**（哪怕开了
+    `auto_attachment`）。要拿到原件得再发一次请求，那是另一笔预算，本次刻意不做。
+    """
+
+    BACKSTOP_URL = "https://example.com/detail?id=7"   # 无任何后缀/查询串线索
+
+    def _run(self, source, fetcher, raw_root, **kw):
+        kw.setdefault("attach_root", Path(raw_root) / "attach")
+        return asyncio.run(run_crawl(source, fetcher=fetcher, raw_root=raw_root,
+                                     tenant_id="default", **kw))
+
+    def test_pdf_body_is_not_persisted_as_mojibake(self, tmp_path):
+        f = _doc_fetcher([self.BACKSTOP_URL])
+        stats: dict = {}
+        items = self._run(_doc_src(seeds=[self.BACKSTOP_URL]), f, tmp_path, stats=stats)
+        assert f.calls == [self.BACKSTOP_URL]     # 文本路径**确实走了**（URL 判不出来，只能解码后看）
+        assert f.byte_calls == []
+        assert items == []                        # 关键：不是一行 148 万字乱码，而是 0 行
+        assert stats["fetched"] == 1              # 页照抓（抓取计数口径不受影响）
+        assert not list(Path(tmp_path).rglob("*.html"))   # 乱码也不进原始 HTML 归档
+
+    def test_backstop_does_not_silently_download(self, tmp_path):
+        """开了「自动识别附件」也一样不下 —— 字节已在解码时丢掉，这里没有原件可落。"""
+        f = _doc_fetcher([self.BACKSTOP_URL])
+        items = self._run(_doc_src(seeds=[self.BACKSTOP_URL], auto_attachment=True), f, tmp_path)
+        assert f.byte_calls == []
+        assert items == []
+        assert not (tmp_path / "attach").exists()
+
+    def test_real_html_page_is_not_sniffed(self, tmp_path):
+        """反向护栏：正常 HTML 详情页一个字节都不许被误判（body 以 `<` 开头，魔数不命中）。"""
+        f = AttachmentFetcher({"https://example.com/page": (200, ATTACH_DETAIL)})
+        items = self._run(_doc_src(seeds=["https://example.com/page"],
+                                   parse={"selector": "", "content_selector": ".content",
+                                          "pagination": ""}), f, tmp_path)
+        assert len(items) == 1
+        assert "关于印发甲的通知.pdf" in items[0]["content"]
+        assert "_doc_page" not in items[0]
+
+
 class TestDocumentUrlHelpers:
     """两个纯函数的边界（判据只看 URL，误判会把正常 HTML 页当文档吞掉）。"""
 
@@ -3009,6 +3055,50 @@ class TestDocumentUrlHelpers:
                   "https://a.cn/x.zip", "https://a.cn/x.jpg", "https://a.cn/list/",
                   "https://a.cn/a.b/x"):
             assert not _is_document_url(u), u
+
+    def test_detects_document_in_query_string(self):
+        """v0.84：路径末段是无后缀的动作名、真名在查询串里（上海市公安 `/gwk/resource/file`）。
+
+        `_url_ext` 先剥 `?` 再取末段 → 得到 `file`（无后缀）→ v0.69 只看路径那一版判不出来，
+        整份 PDF 被 `decode_html` 解成乱码当正文落库（run 210 的 148MB 快照事故）。
+        """
+        from octoever.crawl.engine import _is_document_url
+        for u in (
+            "https://www.shanghai.gov.cn/gwk/resource/file"
+            "?pathname=2/0001/70/7065.pdf&filename=%E9%80%9A%E7%9F%A5.pdf",
+            "https://a.cn/download?file=x.pdf",           # 参数名不限，值说了算
+            "https://a.cn/g?p=dir/sub/x.DOCX",            # 值是路径 + 大小写
+            "https://a.cn/g?a=1&b=notice.xlsx",           # 多参数里任意一个命中即可
+        ):
+            assert _is_document_url(u), u
+
+    def test_query_string_does_not_override_a_page_suffix(self):
+        """路径末段**明写**网页/脚本后缀（在 `_ATTACHMENT_SKIP_EXTS` 里）→ 查询串说什么都不算文档。
+
+        挡的是「在线预览壳页」那一半误报（`view.php?file=x.pdf` 返回的是 HTML）。
+        """
+        from octoever.crawl.engine import _is_document_url
+        for u in ("https://a.cn/view.php?file=x.pdf", "https://a.cn/p.aspx?doc=通知.docx",
+                  "https://a.cn/read.html?f=a.xlsx"):
+            assert not _is_document_url(u), u
+
+    def test_query_string_without_doc_value_is_not_a_document(self):
+        from octoever.crawl.engine import _is_document_url
+        for u in ("https://a.cn/file?id=123", "https://a.cn/file?pathname=2/0001/x",
+                  "https://a.cn/file?d=x.zip", "https://a.cn/file?name=notice"):
+            assert not _is_document_url(u), u
+
+    def test_decoded_body_backstop(self):
+        """兜底判据：URL 毫无线索时，靠解码后头几个字节定夺（ASCII 魔数在任何解码档下都还原）。"""
+        from octoever.crawl.engine import _decoded_looks_like_document
+        assert _decoded_looks_like_document("%PDF-1.7\n\x93\xe2\xb5")     # 真 PDF 经 latin-1 的形态
+        assert _decoded_looks_like_document("PK\x03\x04\x14\x00\x06\x00")
+        assert not _decoded_looks_like_document("<html><body>正文</body></html>")
+        # fail-open：认不出/取不到 → 当 HTML（这条路径的默认行为，猜错没有代价）
+        assert not _decoded_looks_like_document("")
+        assert not _decoded_looks_like_document(None)
+        assert not _decoded_looks_like_document(b"%PDF-1.7")              # bytes = 已走 raw 通道，无需兜底
+        assert not _decoded_looks_like_document("\xd0\xcf\x11\xe0\xa1\xb1")   # OLE 非 ASCII → 不认
 
     def test_title_from_url(self):
         from octoever.crawl.engine import _doc_title_from_url

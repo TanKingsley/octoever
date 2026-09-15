@@ -1738,10 +1738,33 @@ async def get_run_delivery(run_id: int, request: Request):
         "target_table": run.get("target_table") or "",
         "datasource_id": run.get("datasource_id") or "",
         "retained": retained,
+        # 无留存快照的**原因**（empty = 正常有快照 / 还没跑完）。UI 原先只会猜「可能产出为空」，
+        # 而 produced>0 却无快照时那句猜测正好是错的（运行 210：上海源产出 144 行，快照因负载
+        # 148MB 超 MySQL max_allowed_packet 写失败，界面只说「可能产出为空」）。
+        # 判据全是本端点自己拿得到的事实，不新增存储、不做推测。
+        "retained_missing": "" if retained else _no_retained_reason(run),
         "mode": mode,
         "default_format": default_format,
         "artifact": artifact,
     }
+
+
+def _no_retained_reason(run: dict) -> str:
+    """没有留存快照时给 UI 的一句话（见 get_run_delivery 的 `retained_missing`）。
+
+    三档，按「本端点知道的事实」分，不猜：
+    - 还在跑 → 快照在收尾时才写；
+    - 产出 0 → 确实没有可留存的行（回填 `target_table` 但空产出的 db 模式也走这一档）；
+    - 有产出却查不到快照 → 写快照那一步失败了。`record_snapshot` 按设计把异常降级成
+      一条 WARNING 不冒泡（不阻断抓取），所以 run 行看着是成功的、只有这里是可查的出口。
+    """
+    if (run.get("status") or "") == "running":
+        return "任务仍在运行中，快照在收尾时写入。"
+    if not (run.get("produced") or 0):
+        return "本轮产出 0 行，没有可留存的数据。"
+    return (f"本轮产出 {run['produced']} 行，但留存快照未写入"
+            "（服务端日志有对应 WARNING，常见原因是正文过大超出 MySQL max_allowed_packet）"
+            "——可重跑本任务。")
 
 
 @router.post("/tasks/{run_id}/deliver/db")

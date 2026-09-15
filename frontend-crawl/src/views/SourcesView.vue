@@ -1,5 +1,5 @@
 <template>
-  <div class="ds-page" :class="{ 'has-sel': !!sel.length }">
+  <div class="ds-page">
     <!-- 指标行（纯前端真实计数，无伪造健康/归档） -->
     <!-- 指标行「收起后真能多放一行才收」—— 与站点档案同一条判据（判据在 useGridPageSize）。
          生产库实测：1280×800 每页 3→6 张、1680×1050 8→12、1920×1080 10→15；
@@ -39,41 +39,59 @@
       </div>
     </div>
 
-    <!-- 工具栏：5 筛选 + 刷新 + 新建入口（卡片墙为唯一视图，无 卡片/表格 切换） -->
-    <div class="ds-toolbar">
-      <input class="search-input" v-model="q" placeholder="搜索名称 / 域名 / 种子 URL…" />
-      <select class="mini-select" v-model="siteId" title="按归属站点筛选">
-        <option value="">全部站点</option>
-        <option v-for="d in dsStore.dataSources" :key="d.id" :value="d.id">{{ d.name }}</option>
-      </select>
-      <select class="mini-select" v-model="st" title="按状态筛选">
-        <option value="">全部状态</option>
-        <option v-for="(l,k) in STATUS_LABEL" :key="k" :value="k">{{ l }}</option>
-      </select>
-      <select class="mini-select" v-model="ty" title="按类型筛选">
-        <option value="">全部类型</option>
-        <option v-for="(l,k) in TYPE_LABEL" :key="k" :value="k">{{ l }}</option>
-      </select>
-      <select class="mini-select" v-model="sched" title="按调度方式筛选">
-        <option value="">全部调度</option>
-        <option value="daily">每天定时</option>
-        <option value="cron">cron 表达式</option>
-        <option value="manual">仅手动</option>
-      </select>
-      <div class="spacer"></div>
-      <button class="btn btn-ghost btn-sm" :disabled="refreshing" @click="refreshSources">
-        <span v-if="refreshing" class="spinner"></span>
-        <span v-else v-html="app.icons.reload"></span>
-        刷新
-      </button>
-      <template v-if="store.canEdit">
-        <!-- 直接新建 = 唯一入口（PICK 首屏已含「快捷模式」=原 从站点创建），主操作贴最右侧 -->
-        <button class="btn btn-ghost btn-sm" @click="$emit('fromTemplate')">
-          <span v-html="app.icons.zap"></span> 从模板创建
+    <!-- 工具栏两态（v0.80）：
+         ① 常态 = 5 筛选 + 刷新 + 新建入口（卡片墙为唯一视图，无 卡片/表格 切换）
+         ② 批量态 = 勾选卡片后**整行换成**批量操作（原先是一个 fixed 底部浮层，会把换页栏顶上去）
+         两态**必须等高**——工具条在滚动容器内，变高不会触发分页重量，会顶出滚动条。
+         高度靠 `filterTbH` 实测（只记筛选态的值），行内垫给批量态；首帧布局保持原样。
+         详见 crawl.css 里 `.ds-toolbar.tb-batch` 那段注释。 -->
+    <div ref="tbEl" class="ds-toolbar" :style="tbStyle"
+         :class="{ 'tb-batch': !!sel.length, 'is-busy': !!sel.length && store.loading }">
+      <template v-if="!sel.length">
+        <input class="search-input" v-model="q" placeholder="搜索名称 / 域名 / 种子 URL…" />
+        <select class="mini-select" v-model="siteId" title="按归属站点筛选">
+          <option value="">全部站点</option>
+          <option v-for="d in dsStore.dataSources" :key="d.id" :value="d.id">{{ d.name }}</option>
+        </select>
+        <select class="mini-select" v-model="st" title="按状态筛选">
+          <option value="">全部状态</option>
+          <option v-for="(l,k) in STATUS_LABEL" :key="k" :value="k">{{ l }}</option>
+        </select>
+        <select class="mini-select" v-model="ty" title="按类型筛选">
+          <option value="">全部类型</option>
+          <option v-for="(l,k) in TYPE_LABEL" :key="k" :value="k">{{ l }}</option>
+        </select>
+        <select class="mini-select" v-model="sched" title="按调度方式筛选">
+          <option value="">全部调度</option>
+          <option value="daily">每天定时</option>
+          <option value="cron">cron 表达式</option>
+          <option value="manual">仅手动</option>
+        </select>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost btn-sm" :disabled="refreshing" @click="refreshSources">
+          <span v-if="refreshing" class="spinner"></span>
+          <span v-else v-html="app.icons.reload"></span>
+          刷新
         </button>
-        <button class="btn btn-primary btn-sm" @click="$emit('newCustom')">
-          <span v-html="app.icons.plusCircle"></span> 直接新建
-        </button>
+        <template v-if="store.canEdit">
+          <!-- 直接新建 = 唯一入口（PICK 首屏已含「快捷模式」=原 从站点创建），主操作贴最右侧 -->
+          <button class="btn btn-ghost btn-sm" @click="$emit('fromTemplate')">
+            <span v-html="app.icons.zap"></span> 从模板创建
+          </button>
+          <button class="btn btn-primary btn-sm" @click="$emit('newCustom')">
+            <span v-html="app.icons.plusCircle"></span> 直接新建
+          </button>
+        </template>
+      </template>
+
+      <template v-else>
+        <span class="tb-batch-hint">已选 <strong class="mono-num">{{ sel.length }}</strong> 项</span>
+        <button v-if="store.isSuper" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(true)"><span v-if="batchBusy" class="spinner"></span>批量启用</button>
+        <button v-if="store.isSuper" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(false)"><span v-if="batchBusy" class="spinner"></span>批量停用</button>
+        <button class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="exportCsv"><span v-html="app.icons.download"></span>导出清单</button>
+        <button class="btn btn-danger btn-sm" :class="{ 'arm-on': armed === 'batch' }" :disabled="batchBusy" @click="batchRemove"><span v-if="batchBusy" class="spinner"></span><span v-if="armed === 'batch'" class="arm-txt">确认删除</span><template v-else>批量删除</template></button>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="sel = []">取消选择</button>
       </template>
     </div>
 
@@ -156,55 +174,61 @@
             <div v-if="s.status === 'rejected' && s.reject_reason" class="reject-note" :title="s.reject_reason">{{ s.reject_reason }}</div>
           </div>
 
-          <!-- 限速 / 成功率 / 累计采集 统计带（同色水洗 + 竖发丝分格） -->
-          <div class="sc-props">
-            <div class="sc-prop">
-              <div class="sc-prop-lbl">{{ rateLabel(s) }}</div>
-              <div class="sc-prop-val mono-num" :title="rateTip(s)">{{ rateText(s) }}</div>
+          <!-- ══ 主体带（v0.81）：**上下两段** —— 上 = meta 单行（左簇 类型/审批态/创建人，
+               右簇 归属 chip + 启停开关），下 = 1×4 统计带（限速/可达率/采集率/累计采集）。
+               统计格从 2×2 摊成 1×4 后只占一行，meta 也不再被挤进窄栏里折成四行。
+               ⚠️ DOM 里 props 在前、meta 在后，视觉顺序靠 CSS 的 `order` 翻过来（见 crawl.css 的
+               `.sc-body` 块）—— 统计格不可聚焦，所以不存在「视觉顺序与 Tab 顺序不一致」的问题。 ══ -->
+          <div class="sc-body">
+            <!-- 限速 / 可达率 / 采集率 / 累计采集 统计带（同色水洗 + 发丝分格） -->
+            <div class="sc-props">
+              <div class="sc-prop">
+                <div class="sc-prop-lbl">{{ rateLabel(s) }}</div>
+                <div class="sc-prop-val mono-num" :title="rateTip(s)">{{ rateText(s) }}</div>
+              </div>
+              <div class="sc-prop">
+                <div class="sc-prop-lbl">可达率</div>
+                <div class="sc-prop-val mono-num" :title="ratePctTip(s)">{{ ratePct(s) }}</div>
+              </div>
+              <div class="sc-prop">
+                <div class="sc-prop-lbl">采集率</div>
+                <div class="sc-prop-val mono-num" :title="collectRateTip(s)">{{ collectRate(s) }}</div>
+              </div>
+              <div class="sc-prop">
+                <div class="sc-prop-lbl">累计采集</div>
+                <div class="sc-prop-val mono-num" :title="producedTip(s)">{{ producedOf(s) }} 条</div>
+              </div>
             </div>
-            <div class="sc-prop">
-              <div class="sc-prop-lbl">可达率</div>
-              <div class="sc-prop-val mono-num" :title="ratePctTip(s)">{{ ratePct(s) }}</div>
-            </div>
-            <div class="sc-prop">
-              <div class="sc-prop-lbl">采集率</div>
-              <div class="sc-prop-val mono-num" :title="collectRateTip(s)">{{ collectRate(s) }}</div>
-            </div>
-            <div class="sc-prop">
-              <div class="sc-prop-lbl">累计采集</div>
-              <div class="sc-prop-val mono-num" :title="producedTip(s)">{{ producedOf(s) }} 条</div>
-            </div>
-          </div>
 
-          <!-- 归属/审批/启停 meta 单行：左簇 = 类型 · 审批态；右簇(margin-left:auto 整体右对齐) =
-               创建人(**只留名字**，2026-09-15 用户要求去掉「创建人」三字以让窄卡不折行) →
-               归属站点 chip(端标) → 启停开关(超管玻璃开关 / 非超管只读 pill，紧贴右缘)；
-               meta 在统计带下方，审批态不抢顶部运行态主视觉 -->
-          <div class="sc-meta">
-            <span v-if="s.type" class="tag sc-type-tag">{{ TYPE_LABEL[s.type] || s.type }}</span>
-            <template v-if="store.isSuper">
-              <span class="tag status-pill" :style="statusPill(s.status)">{{ STATUS_LABEL[s.status] }}</span>
-            </template>
-            <template v-else-if="s.status !== 'approved'">
-              <span class="muted sc-approval-muted">{{ STATUS_LABEL[s.status] }}</span>
-            </template>
-            <span class="sc-meta-right">
+            <!-- meta 单行：左簇 = 类型 · 审批态 · 创建人；右簇 =
+                 归属站点 chip(端标) → 启停开关(超管玻璃开关 / 非超管只读 pill)。
+                 创建人**只留名字**（2026-09-15 用户要求去掉「创建人」三字以让窄卡不折行）。 -->
+            <div class="sc-meta">
+              <span v-if="s.type" class="tag sc-type-tag">{{ TYPE_LABEL[s.type] || s.type }}</span>
+              <template v-if="store.isSuper">
+                <span class="tag status-pill" :style="statusPill(s.status)">{{ STATUS_LABEL[s.status] }}</span>
+              </template>
+              <template v-else-if="s.status !== 'approved'">
+                <span class="muted sc-approval-muted">{{ STATUS_LABEL[s.status] }}</span>
+              </template>
               <span class="src-creator" :title="'创建人 ' + (s.created_by || '—')">{{ s.created_by || '—' }}</span>
-              <span v-if="linkedSite(s)" class="tag src-site-chip" role="link" tabindex="0"
-                    :title="'查看归属站点档案（' + (s.data_source_name || '') + '）'"
-                    @click.stop="openDs(s)" @keyup.enter.stop="openDs(s)">
-                <span v-html="app.icons.database" style="margin-right:4px;vertical-align:-1px"></span>{{ s.data_source_name }}
+              <span class="sc-meta-right">
+                <span v-if="linkedSite(s)" class="tag src-site-chip" role="link" tabindex="0"
+                      :title="'查看归属站点档案（' + (s.data_source_name || '') + '）'"
+                      @click.stop="openDs(s)" @keyup.enter.stop="openDs(s)">
+                  <span v-html="app.icons.database" style="margin-right:4px;vertical-align:-1px"></span>{{ s.data_source_name }}
+                </span>
+                <span v-else class="tag src-unlinked-tag">未关联站点</span>
+                <!-- 措辞用「停用」而非「暂停」：与卡片上「暂停本次抓取」区分（本开关管后续调度，
+                     当前正在跑的这一轮不受影响）—— 两者混用是这套 UI 最主要的误读源 -->
+                <label v-if="store.isSuper && s.status === 'approved'" class="toggle mini"
+                       :title="s.enabled ? '停用调度：停止该源后续定时/手动触发（正在跑的这一轮不受影响），配置保留，可随时恢复' : '恢复调度：沿用原定时配置，恢复后续触发'" @click.stop>
+                  <input type="checkbox" :checked="s.enabled" :aria-label="s.enabled ? '停用调度' : '恢复调度'" @change="store.toggleEnabled(s)" />
+                  <span class="slider"></span>
+                </label>
+                <span v-else-if="s.status === 'approved'" class="tag pill-ds" :class="s.enabled ? 'on' : 'off'">{{ s.enabled ? '已启用' : '已停用' }}</span>
               </span>
-              <span v-else class="tag src-unlinked-tag">未关联站点</span>
-              <!-- 措辞用「停用」而非「暂停」：与卡片上「暂停本次抓取」区分（本开关管后续调度，
-                   当前正在跑的这一轮不受影响）—— 两者混用是这套 UI 最主要的误读源 -->
-              <label v-if="store.isSuper && s.status === 'approved'" class="toggle mini"
-                     :title="s.enabled ? '停用调度：停止该源后续定时/手动触发（正在跑的这一轮不受影响），配置保留，可随时恢复' : '恢复调度：沿用原定时配置，恢复后续触发'" @click.stop>
-                <input type="checkbox" :checked="s.enabled" :aria-label="s.enabled ? '停用调度' : '恢复调度'" @change="store.toggleEnabled(s)" />
-                <span class="slider"></span>
-              </label>
-              <span v-else-if="s.status === 'approved'" class="tag pill-ds" :class="s.enabled ? 'on' : 'off'">{{ s.enabled ? '已启用' : '已停用' }}</span>
-            </span>
+            </div>
           </div>
 
           <div class="sc-footer">
@@ -259,17 +283,6 @@
         </ol>
       </template>
     </div>
-
-
-    <!-- 批量栏 -->
-    <div v-if="sel.length" class="batch-bar" :class="{ disabled: store.loading }">
-      <span class="hint">已选 {{ sel.length }} 项</span>
-      <button v-if="store.isSuper" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(true)"><span v-if="batchBusy" class="spinner"></span>批量启用</button>
-      <button v-if="store.isSuper" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(false)"><span v-if="batchBusy" class="spinner"></span>批量停用</button>
-      <button class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="exportCsv"><span v-html="app.icons.download"></span>导出清单</button>
-      <button class="btn btn-danger btn-sm" :class="{ 'arm-on': armed === 'batch' }" :disabled="batchBusy" @click="batchRemove"><span v-if="batchBusy" class="spinner"></span><span v-if="armed === 'batch'" class="arm-txt">确认删除</span><template v-else>批量删除</template></button>
-      <button class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="sel = []">取消</button>
-    </div>
   </div>
 </template>
 
@@ -319,6 +332,30 @@ const ty = ref('')
 const sched = ref('')
 const siteId = ref('')
 const sel = ref([])
+
+/* ── 工具条两态等高（v0.80）────────────────────────────────────────────────
+   筛选态的高度是**内容驱动**的（flex-wrap：1280×800 下含 4 个按钮会换行到 99px，
+   1440 以上才是一行 59px），所以不能用常数 `min-height`。这里盯住工具条、只把
+   **筛选态**的高度记下来，切到批量态时用行内 `--tb-h` 垫到同一值 —— 两态等高于
+   任何分辨率都成立，换页栏因此恒不移动（工具条变高会顶出滚动条，而分页的
+   deps 里没有 `sel`，不会重量）。首帧布局保持原样，别改成 `display:contents` 占位。 */
+const tbEl = ref(null)
+const filterTbH = ref(0)
+const tbStyle = computed(() => (sel.value.length && filterTbH.value
+  ? { '--tb-h': filterTbH.value + 'px' } : null))
+let tbRo = null
+onMounted(() => {
+  if (!tbEl.value || typeof ResizeObserver === 'undefined') return
+  tbRo = new ResizeObserver(els => {
+    /* 只在筛选态记录：批量态的高度是我们自己垫出来的，记它会把误差累积进去 */
+    if (sel.value.length) return
+    const h = els[0] && els[0].borderBoxSize && els[0].borderBoxSize[0]
+      ? els[0].borderBoxSize[0].blockSize : tbEl.value.offsetHeight
+    if (h) filterTbH.value = Math.round(h)
+  })
+  tbRo.observe(tbEl.value)
+})
+onBeforeUnmount(() => { if (tbRo) { tbRo.disconnect(); tbRo = null } })
 
 /* A5 防双击：每行 in-flight guard（reactive Set 驱动按钮 disabled+spinner，防双 POST） */
 const busyRun = reactive(new Set())

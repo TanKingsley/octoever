@@ -97,10 +97,11 @@
           </div>
         </template>
 
-        <!-- 未落库且无留存：无法投放 -->
+        <!-- 未落库且无留存：原因由后端下发（`retained_missing`，单一事实源）。
+             原先这里写死一句「（可能产出为空）」—— 产出 144 行而快照写失败时那句猜测正好反了。 -->
         <div v-else class="deliver-banner err">
           <span v-html="app.icons.alert"></span>
-          该任务未落库且无留存快照（可能产出为空）——无可推送/导出的数据。
+          该任务未落库且无留存快照 —— {{ meta.retained_missing || '无可推送/导出的数据。' }}
         </div>
       </div>
     </div>
