@@ -119,19 +119,20 @@ describe('实测布局对照表 —— 每个分辨率恰好放几行、卡片�
   const GRID_TOP_HIDDEN = GRID_TOP_SHOWN - METRICS_H   // 136
 
   /* [视口, 可滚动高, 列数, 收指标行, 容量张数, 每页张数, 整页行数, 行高]
-     容量是物理上限；**每页张数 = min(10, 容量)** —— 1680/1920 容量明明有 16/20 张，
-     也只放 10 张（用户要的「一页十条」）；1280/1440/1512 容量不到 10，退让成容量值。 */
+     卡片侧**不传 target**（2026-09-14 用户拍板「首要的应该是页面铺满」），所以
+     **每页张数恒等于容量**、整页行数恒等于容量行数 —— 1680/1920 从原来的 10 张变成 16/20 张。
+     ⚠️ 1680/1920 的行高因此从 226（撞 1.25 倍上限）落回 182/190（真按可用高摊）。 */
   const CASES = [
     ['1280×800',  733, 3, false,  6,  6, 2, 199],
     ['1440×900',  833, 3, true,   9,  9, 3, 199],
     ['1512×982',  915, 3, false,  9,  9, 3, 188],
-    ['1680×1050', 983, 4, true,  16, 10, 3, 226],
-    ['1920×1080', 1013, 5, true,  20, 10, 2, 226],
+    ['1680×1050', 983, 4, true,  16, 16, 4, 182],
+    ['1920×1080', 1013, 5, true,  20, 20, 4, 190],
   ]
 
   for (const [name, viewH, cols, hide, capacity, pageSize, pageRows, rowH] of CASES) {
     it(`${name} —— ${hide ? '收' : '不收'}指标行，容量 ${capacity} 张、每页 ${pageSize} 张、行高 ${rowH}`, () => {
-      const args = { viewH, cardH: CARD_H, cols, target: TARGET_PAGE_SIZE }
+      const args = { viewH, cardH: CARD_H, cols }
       expect(metricsWorthHiding({ ...args, gridTop: GRID_TOP_HIDDEN, metricsH: METRICS_H })).toBe(hide)
       // 收起才是这一档的真实布局，所以按收起后的网格顶边算最终 plan
       const plan = gridPlan({ ...args, gridTop: hide ? GRID_TOP_HIDDEN : GRID_TOP_SHOWN })
@@ -147,15 +148,32 @@ describe('实测布局对照表 —— 每个分辨率恰好放几行、卡片�
      早先按实际张数摊，同一屏第 1 页 3 行算 199、第 2 页 1 行算 226，两页不一样高。
      这里穷举「同一屏、同一列数」下任意可用高，行高必须是可用高的函数、不掺条目数。 */
   it('行高只由屏幕尺寸决定：同一 (可用高, 列数) 下算多少遍都是同一个值', () => {
-    for (let viewH = 600; viewH <= 1200; viewH += 7) {
-      for (const cols of [2, 3, 4, 5]) {
-        const a = gridPlan({ viewH, gridTop: 136, cardH: CARD_H, cols, target: TARGET_PAGE_SIZE })
-        const b = gridPlan({ viewH, gridTop: 136, cardH: CARD_H, cols, target: TARGET_PAGE_SIZE })
-        expect(a.rowH).toBe(b.rowH)
-        /* pageRows × rowH + (pageRows-1) × gap 不超过可用高 —— 整页铺满也不会顶出滚动条
-           （rowH 撞上 1.25 倍上限时是**填不满**，不是溢出）。 */
-        const avail = viewH - 136 - PAGER_RESERVE
-        expect(a.pageRows * a.rowH + (a.pageRows - 1) * GRID_GAP).toBeLessThanOrEqual(avail + 1)
+    /* 两个口径都扫：卡片（不传 target，铺满）与表格（target 10）。 */
+    for (const target of [0, TARGET_PAGE_SIZE]) {
+      for (let viewH = 600; viewH <= 1200; viewH += 7) {
+        for (const cols of [2, 3, 4, 5]) {
+          const args = { viewH, gridTop: 136, cardH: CARD_H, cols, target }
+          const a = gridPlan(args)
+          const b = gridPlan(args)
+          expect(a.rowH).toBe(b.rowH)
+          /* pageRows × rowH + (pageRows-1) × gap 不超过可用高 —— 整页铺满也不会顶出滚动条
+             （rowH 撞上 1.25 倍上限时是**填不满**，不是溢出）。 */
+          const avail = viewH - 136 - PAGER_RESERVE
+          expect(a.pageRows * a.rowH + (a.pageRows - 1) * GRID_GAP).toBeLessThanOrEqual(avail + 1)
+        }
+      }
+    }
+  })
+
+  /* 卡片侧「按容量铺满」的核心不变式：一整页恰好排满 rows 行，不多不少、
+     也不会因为 target 的介入而空出格子。 */
+  it('卡片侧（不传 target）：pageSize === capacity、pageRows === rows，整页零空位', () => {
+    for (let viewH = 500; viewH <= 1400; viewH += 13) {
+      for (const cols of [2, 3, 4, 5, 6]) {
+        const p = gridPlan({ viewH, gridTop: 136, cardH: CARD_H, cols })
+        expect(p.pageSize).toBe(p.capacity)
+        expect(p.pageRows).toBe(p.rows)
+        expect(p.pageSize % p.cols).toBe(0)
       }
     }
   })
@@ -402,47 +420,74 @@ describe('slicePage —— 切片 + 越界页码就地钳回', () => {
   })
 })
 
-describe('slicePage —— 切页口径（容量够就「前 10 后余」，不够才均分）', () => {
+describe('slicePage —— 切页口径（缺省「前面塞满」；表格可开 even 均分末页）', () => {
   const list = Array.from({ length: 17 }, (_, i) => i + 1)
-  const lensOf = (arr, size) => {
-    const n = slicePage(arr, 1, size).pages
-    return Array.from({ length: n }, (_, i) => slicePage(arr, i + 1, size).items.length)
+  const lensOf = (arr, size, opts) => {
+    const n = slicePage(arr, 1, size, opts).pages
+    return Array.from({ length: n }, (_, i) => slicePage(arr, i + 1, size, opts).items.length)
   }
 
-  it('容量 ≥ 10 → 前面塞满：17 个切 10 / 7（第一页正是用户要的十条）', () => {
-    expect(lensOf(list, 10)).toEqual([10, 7])
+  it('缺省（卡片侧）→ 每页都吃满容量，末页吃余数：17 个 / 容量 4 = 4/4/4/4/1', () => {
+    expect(lensOf(list, 4)).toEqual([4, 4, 4, 4, 1])
     expect(slicePage(list, 1, 10).items).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
     expect(slicePage(list, 2, 10).items).toEqual([11, 12, 13, 14, 15, 16, 17])
   })
 
-  /* ⚠️ slicePage 拿到的 size 是**已经封过顶的 pageSize**（`min(10, 容量)`，由 gridPlan 算），
-     不是容量 —— 所以「容量 16」永远不会以 16 传进来。这两条按真实调用链走一遍。 */
-  it('容量 16 的屏幕：gridPlan 给出 pageSize 10 → 切 10 / 7（1680×1050 卡片）', () => {
+  /* 卡片侧 2026-09-14 改「按容量铺满」后最要紧的一条：**首页必须吃满**。
+     均分会让首页反而空出格子（20 个 / 容量 6 切成 5/5/5/5），与「铺满」正好相反。 */
+  it('缺省下首页恒等于容量（除非总数不够一页）', () => {
+    for (let total = 0; total <= 40; total++) {
+      const arr = Array.from({ length: total }, (_, i) => i)
+      for (let cap = 1; cap <= 20; cap++) {
+        expect(slicePage(arr, 1, cap).items.length).toBe(Math.min(cap, total))
+      }
+    }
+    const twenty = Array.from({ length: 20 }, (_, i) => i)
+    expect(lensOf(twenty, 6)).toEqual([6, 6, 6, 2])
+  })
+
+  it('even 打开且容量 ≥ 10 → 与缺省同（前 10 后余）', () => {
+    expect(lensOf(list, 10, { even: true })).toEqual([10, 7])
+    expect(lensOf(list, 16, { even: true })).toEqual([16, 1])
+  })
+
+  it('even 打开且容量 < 10 → 均分（表格 4/4/3/3/3，不是 4/4/4/4/1）', () => {
+    expect(lensOf(list, 4, { even: true })).toEqual([4, 4, 3, 3, 3])
+    expect(lensOf(list, 7, { even: true })).toEqual([6, 6, 5])
+  })
+
+  /* ⚠️ slicePage 拿到的 size 是**已经封过顶的 pageSize**（由 gridPlan 算），不是容量 ——
+     「容量 16」永远不会以 16 传进来。这条按真实调用链走一遍（表格：target 10）。 */
+  it('容量 16 的屏幕 + target 10（1680×1050 表格）→ pageSize 10 → 切 10 / 7', () => {
     const p = gridPlan({ viewH: 776 + 136 + 68, gridTop: 136, cardH: 181, cols: 4,
                          target: TARGET_PAGE_SIZE })
     expect(p.capacity).toBe(16)
     expect(p.pageSize).toBe(10)
-    expect(lensOf(list, p.pageSize)).toEqual([10, 7])
+    expect(lensOf(list, p.pageSize, { even: true })).toEqual([10, 7])
   })
 
-  it('容量 11 的屏幕：同样只放 10 行（1512×982 表格）', () => {
+  it('容量 11 的屏幕 + target 10（1512×982 表格）→ 同样只放 10 行', () => {
     const p = gridPlan({ viewH: 915, gridTop: 284, cardH: 47, cols: 1, gap: 0, maxStretch: 1,
                          maxRows: MAX_TABLE_ROWS, target: TARGET_PAGE_SIZE })
     expect(p.capacity).toBe(11)
     expect(p.pageSize).toBe(10)
-    expect(lensOf(list, p.pageSize)).toEqual([10, 7])
+    expect(lensOf(list, p.pageSize, { even: true })).toEqual([10, 7])
   })
 
-  it('pageSize 被屏幕卡到 10 以下 → 均分（4/4/3/3/3，不是 4/4/4/4/1）', () => {
-    expect(lensOf(list, 4)).toEqual([4, 4, 3, 3, 3])
-    expect(lensOf(list, 7)).toEqual([6, 6, 5])
+  /* 卡片侧的真实调用链：不传 target → pageSize 就是容量（网格每行都排满）。 */
+  it('容量 16 的屏幕 + 不传 target（1680×1050 卡片）→ pageSize 16 → 切 16 / 1', () => {
+    const p = gridPlan({ viewH: 833 + 120 + 68, gridTop: 120, cardH: 181, cols: 4 })
+    expect(p.capacity).toBe(16)
+    expect(p.pageSize).toBe(16)
+    expect(p.pageRows).toBe(4)
+    expect(lensOf(list, p.pageSize)).toEqual([16, 1])
   })
 
   it('整除时每页一样多', () => {
     expect(lensOf(list, 17)).toEqual([17])
-    const even = Array.from({ length: 20 }, (_, i) => i)
-    expect(lensOf(even, 4)).toEqual([4, 4, 4, 4, 4])
-    expect(lensOf(even, 10)).toEqual([10, 10])
+    const twenty = Array.from({ length: 20 }, (_, i) => i)
+    expect(lensOf(twenty, 4)).toEqual([4, 4, 4, 4, 4])
+    expect(lensOf(twenty, 10)).toEqual([10, 10])
   })
 
   /* 这条是整个自适应分页的前提：每页条数必须恒 ≤ 容量。撑破一页 = 溢出成滚动条、
@@ -460,7 +505,8 @@ describe('slicePage —— 切页口径（容量够就「前 10 后余」，不�
     }
   })
 
-  it('容量 ≥ 10 时页间差可以 > 1 —— 那是「十条」的代价，末页是余数不是均分', () => {
+  it('页间差可以 > 1 —— 「每页吃满」的代价就是末页吃余数，不摊平（两个口径都如此）', () => {
     expect(Math.max(...lensOf(list, 10)) - Math.min(...lensOf(list, 10))).toBe(3)
+    expect(Math.max(...lensOf(list, 16)) - Math.min(...lensOf(list, 16))).toBe(15)
   })
 })

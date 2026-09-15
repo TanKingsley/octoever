@@ -135,6 +135,23 @@ linear-gradient(180deg, #1b1c2e 0%, #1a1a2c 50%, #141627 100%)}
 .status-pill{padding:2px 9px;font-size:11px;border-radius:999px;white-space:nowrap}
 .status-pill::before{content:none}   /* 去掉 .tag 基类的隐形前点 */
 
+/* 🔴 掐掉从 extraction.css 漏进来的 `.tag::before`（2026-09-15，用户报「药丸里文字没居中」）——
+   /crawl 页在 index.html 里先引 /css/extraction.css、后引本文件，而那边有一条**不带作用域**的
+   `.tag::before{content:'';width:12px;height:10px;border-radius:50%;flex-shrink:0;display:inline-block}`
+   （本意是给任务状态点 `.tag-completed` 那族当圆点容器）。爬虫页的 .tag 是 inline-flex →
+   这个伪元素变成**第一个 flex item**，白占 12px 宽 + `gap:5px` = **17px**，整块内容右移；
+   它没有 background，全程不可见，所以只在**有底色的药丸**上暴露（归属站点 chip 实测左内边距
+   27px / 右 10px，看着就是「字没居中」；「已启用」等同病）。
+
+   特异性刻意取 (0,1,1)（`body` 元素 + `.tag`），卡在「高于泄漏的 (0,1,0)、低于本页两处**有意**
+   的 ::before 重定义」之间，于是那两处照常生效、且不依赖加载顺序：
+     · 站点档案卡首枚 tag 的彩点 `.ds-card-grid .site-card .sc-tags > .tag:first-child::before` (0,5,0)
+     · 彩虹卡未关联点 `.rv-sources .source-card[data-tone="rainbow"] .src-unlinked-tag::before` (0,4,0)
+   用 `#app`（id 会到 (1,1,0)）或裸 `.tag`（与泄漏打平、只能靠加载顺序）都不行。
+   ⚠️ 爬虫前端未使用 .tag-completed/failed/running/partial/pending/paused/cancelled 任何一个，
+   所以掐掉它对本站零损失 —— 将来若真要在爬虫页用状态点，得自己写 ::before 重定义。 */
+body .tag::before{content:none}
+
 /* 启停开关：隐藏原生 checkbox（extraction.css 的 .toggle 未隐藏 input） */
 .toggle input { position:absolute; opacity:0; pointer-events:none }
 .toggle.disabled{opacity:.45;pointer-events:none}
@@ -576,9 +593,6 @@ td .zero{color:var(--c-warning);font-weight:600}
 .note-err{color:var(--c-danger)}
 
 /* ════ 数据源管理（站点资产台账） ════ */
-/* 客户端分页 */
-.page-nav{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 2px 0}
-.page-nav .hint{font-size:11.5px;color:var(--c-text-muted)}
 /* 采集源表单：归属数据源 单选行 + 只读主域名提示 */
 .radio-row{display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin-bottom:2px}
 .lock-hint{display:flex;align-items:flex-start;gap:4px;font-size:11.5px;color:var(--c-text-secondary);background:var(--c-surface-alt);border:1px dashed var(--c-border);border-radius:6px;padding:6px 9px;margin-top:8px;line-height:1.5}
@@ -2026,7 +2040,21 @@ td .zero{color:var(--c-warning);font-weight:600}
    ③ .sc-props 三格统计带（限速/成功率/累计）上提为视觉主轴
    ④ .sc-meta 归属/审批/启停/创建人 收进单行 → .sc-footer 最近运行时间 + 产出火花线
    全局脚手架（.sc-title/.sc-domain/.sc-actions/.sc-props/.sc-footer/.sc-run-tag/toggle.mini 等）语义不变，
-   此处仅对 .rv-sources 源卡作用域覆写新结构的间距/对齐，不动站点档案 .site-card。 */
+   此处仅对 .rv-sources 源卡作用域覆写新结构的间距/对齐，不动站点档案 .site-card。
+
+   ⚠️ 纵向拉伸（2026-09-15）：卡片墙的每页张数由屏幕容量决定后（见 SourcesView 的 useGridPageSize），
+   行的 height 会被反推到 `grid-auto-rows`，卡片跟着行高长高 —— 长得多的那次能多出 ~40px。
+   不处理的话这些富余全堆在**卡片最下面**，页脚（最近运行 + 火花线）就浮在半空、看着「偏上」。
+   与站点档案 .site-card 同一条做法：卡片纵向 flex、除页脚外各段不许伸缩、页脚 `margin-top:auto`
+   吃掉全部富余 → 火花线永远贴着卡片底边对齐。 */
+.rv-sources .ds-card-grid .source-card{display:flex;flex-direction:column}
+.rv-sources .ds-card-grid .source-card > *{flex:none}   /* 行高比内容矮时也不压扁任何一段（第二道保险） */
+/* ⚠️ 统计带按比例参与拉伸（2026-09-15 用户要求「数据块同步变大一点点」）：富余不全丢给页脚 ——
+   数据块先吃掉一截（上限 +29px，防极端行高把它拉成一条中间一小行的空横带），剩下的才轮到页脚。
+   align-items:center 让「标签+数值」这组在高出来的条带里保持竖直居中；格间发丝仍按 .sc-prop
+   自身内容高走，观感与拉伸前一致（拉伸前是撑满内容盒的 37px，现在 35px，肉眼无差）。 */
+.rv-sources .ds-card-grid .source-card > .sc-props{flex:1 0 auto;max-height:84px;align-items:center}
+.rv-sources .ds-card-grid .source-card > .sc-footer{margin-top:auto}
 .rv-sources .source-card .sc-header{margin-bottom:0;gap:10px}
 /* sc-id 让开左上角绝对定位复选框（18px+left14 → 卡 padding 16 + 左 26 = 文字起点 42） */
 .rv-sources .source-card .sc-id{flex:1;min-width:0;margin-left:26px}
@@ -2060,6 +2088,11 @@ td .zero{color:var(--c-warning);font-weight:600}
    灯泡 = 胶囊前 ::before 圆点，running 态黄点明灭闪烁 + 光晕。 */
 .rv-sources .source-card .sc-cluster .sc-run-tag{font-size:10.5px;padding:2px 8px;white-space:nowrap}
 .rv-sources .source-card .sc-cluster .sc-run-tag::before{width:7px;height:7px;border-radius:50%}
+/* ⚠️ 胶囊内文字视觉居中（2026-09-15）：基类 `line-height:1.7` 的行框高度由字体 ascent/descent 定，
+   而 CJK 字面在行框里天然偏上（实测墨迹中线比盒中线高 0.92px，6 倍放大肉眼可辨）。
+   解法 = 上下不对称 padding（+1 / −1）把内容盒整体下移 1px，**总高不变**（3+17.85+1+2 = 23.85 同前）。
+   同页 .sc-meta 那排 chip 走的是 `height:20 + line-height:1` 写法，实测只偏 0.25px，故不重复处理。 */
+.rv-sources .source-card .sc-cluster .sc-run-tag{padding-top:3px;padding-bottom:1px}
 .rv-sources .source-card .sc-cluster .sc-run-tag.ok{color:#15803d;background:rgba(34,197,94,.14);border-color:rgba(34,197,94,.42)}
 .rv-sources .source-card .sc-cluster .sc-run-tag.ok::before{background:#22c55e;box-shadow:0 0 6px rgba(34,197,94,.5)}
 .rv-sources .source-card .sc-cluster .sc-run-tag.running{color:#b45309;background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.48)}
@@ -2093,12 +2126,19 @@ td .zero{color:var(--c-warning);font-weight:600}
 .rv-sources .source-card .sc-meta{align-items:center}
 .rv-sources .source-card .sc-meta .tag{height:20px;padding:0 9px;border-radius:999px;
   display:inline-flex;align-items:center;gap:5px;font-size:10.5px;line-height:1;white-space:nowrap}
+/* 这里曾经靠 `.tag:not(...)::before{content:none}` 就地掐 extraction.css 漏进来的隐形前点，
+   2026-09-15 改成**全站一条** `body .tag::before{content:none}`（见文件开头 .status-pill 附近），
+   本行及站点档案/任务历史/抽屉/表单里的同类药丸一并受益 —— 需要背景见那条注释。 */
 .rv-sources .source-card .sc-meta .status-pill{padding:0 9px;height:20px}
 .rv-sources .source-card .sc-meta .src-creator{height:20px;display:inline-flex;align-items:center;line-height:1;white-space:nowrap}
 /* 归属站点 chip：db 图标 18 → 12，去掉模板内联 margin 交给 flex gap */
 .rv-sources .source-card .sc-meta .src-site-chip{padding:0 9px;height:20px}
 .rv-sources .source-card .sc-meta .src-site-chip svg{width:12px!important;height:12px!important;flex:none;margin-right:0!important}
-.rv-sources .source-card .sc-meta .src-site-chip > span{margin-right:0!important}
+/* ⚠️ 图标 span 必须自居中（2026-09-15）：inline svg 是替换元素，按基线落座 —— 它下方会留出
+   字体 descent 那一截空白，span 因此比文字高 ~3px，整颗 chip 的图标被顶高、和站名不在一条中线。
+   「未关联站点」那颗没有图标 span（只有 ::before 圆点），所以全行只有这一颗偏。 */
+.rv-sources .source-card .sc-meta .src-site-chip > span{margin-right:0!important;
+  display:inline-flex;align-items:center;justify-content:center;height:12px;line-height:1}
 /* 未关联 chip：彩虹点 / 中性点 间距交给 flex gap（收掉旧 ::before 右 margin，避免 6+gap5 双倍） */
 .rv-sources .source-card .sc-meta .src-unlinked-tag{padding:0 9px;height:20px}
 .rv-sources .source-card .sc-meta .src-unlinked-tag::before{margin-right:0;vertical-align:0}
@@ -2163,10 +2203,16 @@ td .zero{color:var(--c-warning);font-weight:600}
   background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:6px;outline:none;transition:border-color .15s}
 .rv-tasks .pagination .tp-input:focus{border-color:var(--c-accent)}
 
-/* ── 层内站点卡换页栏（v0.75）──────────────────────────────────────────────
+/* ── 层内站点卡换页栏（v0.75）＋ 采集源卡片墙换页栏（2026-09-15）─────────────
    与任务历史（.rv-tasks 那组）**同一套 .tp-* 观感**：上一页/下一页 + 彩虹页码 pill + 跳至。
    刻意不复用选择器而是并列一份：那组的 `.pagination` 覆盖挂在 .rv-tasks 下，而站点档案是
    .rv-data-sources，跨页复用要么把 .rv-tasks 前缀提成全站（会波及采集源页），要么就是这一份。
+
+   ⚠️ 作用域 2026-09-15 由 `.rv-data-sources` 扩成 `:is(.rv-data-sources,.rv-sources)`：
+   采集源管理（SourcesView，根类 .rv-sources）也要上同一套换页栏。**这是显式的两页扩围，
+   不是「提成全站」** —— 仍然只覆盖这两个列表页，不碰任务历史/审批/用量那些页。
+   复制一份到 .rv-sources 也能work，但两份拷贝必然漂移（上面刚抱怨过同样的事）。
+   **表格视图专属的四条**（`.ds-table-view` 那几行）没跟着扩：采集源页没有表格视图。
 
    两处唯一的差别是**位置**：任务表整页滚动、换页栏跟着表尾；这里的 pageSize 是按「一屏正好
    放下」量出来的，换页栏就必须保证任何时候都点得到 → `position:sticky` 吸在滚动容器（.main-body）
@@ -2180,10 +2226,10 @@ td .zero{color:var(--c-warning);font-weight:600}
    换页栏 `margin-top:auto` 兜底 —— 有富余就掉到底部，没富余就 auto 归零、位置与从前一致。
    ⚠️ 换页栏原来那 12px 的上边距必须挪到网格上（下面的 margin-bottom）：`margin-top:auto`
    解析成 0 之后，不垫的那些页换页栏会直接贴着卡片（auto 不是「至少 12」）。 */
-.rv-data-sources .ds-subgroup.has-pager{display:flex;flex-direction:column}
-.rv-data-sources .ds-subgroup.has-pager .ds-card-grid{margin-bottom:12px}
+:is(.rv-data-sources,.rv-sources) .ds-subgroup.has-pager{display:flex;flex-direction:column}
+:is(.rv-data-sources,.rv-sources) .ds-subgroup.has-pager .ds-card-grid{margin-bottom:12px}
 .rv-data-sources .ds-subgroup.has-pager > .card{margin-bottom:12px}   /* 表格视图：卡片是分组的直接子元素 */
-.rv-data-sources .ds-subgroup.has-pager .ds-pager{margin-top:auto}
+:is(.rv-data-sources,.rv-sources) .ds-subgroup.has-pager .ds-pager{margin-top:auto}
 /* 表格视图：表格必须**贴着换页栏**（v0.78）—— 条数均分后某一页可能只铺 9 行、而容量是 13 行，
    表格按内容高收尾就会在卡底与换页栏之间空出一条（实测 1680×1050 空 219px，两页都有，
    看着像「表格被截了一半」）。做法：卡片与 .table-wrap 沿纵向撑满，行高由 JS 按**实测行区**
@@ -2194,30 +2240,30 @@ td .zero{color:var(--c-warning);font-weight:600}
 .rv-data-sources .ds-table-view .ds-subgroup.has-pager > .card{flex:1;min-height:0;display:flex;flex-direction:column}
 .rv-data-sources .ds-table-view .ds-subgroup.has-pager .table-wrap{flex:1;min-height:0}
 .rv-data-sources .ds-table-view .src-table tbody tr{height:var(--ds-row-h,auto)}
-.rv-data-sources .ds-pager{position:sticky;bottom:0;z-index:3;padding:8px 12px;
+:is(.rv-data-sources,.rv-sources) .ds-pager{position:sticky;bottom:0;z-index:3;padding:8px 12px;
   border:1px solid var(--c-border);border-radius:12px;
   background:rgba(255,255,255,.78);-webkit-backdrop-filter:var(--wb-glass-blur);backdrop-filter:var(--wb-glass-blur);
   box-shadow:0 -8px 20px -14px rgba(80,92,140,.45)}
-[data-theme="dark"] .rv-data-sources .ds-pager{background:var(--c-surface);
+[data-theme="dark"] :is(.rv-data-sources,.rv-sources) .ds-pager{background:var(--c-surface);
   -webkit-backdrop-filter:none;backdrop-filter:none}
 /* 选中站点 → 底部批量操作栏（.batch-bar，fixed bottom:30px 高约 44px）浮起来，会正好压住吸底的
    换页栏。抬高让位而不是往上压 z-index：批量栏是「选了东西」才出现的动作面，优先级更高。
    84 = 30(离底) + 44(栏高) + 10(留白)。 */
-.rv-data-sources .ds-page.has-sel .ds-pager{bottom:84px}
-.rv-data-sources .ds-pager .tp-btn{padding:4px 13px;font-size:12px;line-height:1;color:var(--c-text-secondary);
+:is(.rv-data-sources,.rv-sources) .ds-page.has-sel .ds-pager{bottom:84px}
+:is(.rv-data-sources,.rv-sources) .ds-pager .tp-btn{padding:4px 13px;font-size:12px;line-height:1;color:var(--c-text-secondary);
   background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:7px;cursor:pointer;transition:all .15s}
-.rv-data-sources .ds-pager .tp-btn:hover:not(:disabled){color:var(--c-accent);border-color:var(--c-accent)}
-.rv-data-sources .ds-pager .tp-btn:disabled{opacity:.4;cursor:default}
-.rv-data-sources .ds-pager .tp-pill{display:inline-flex;align-items:center;padding:5px 13px;border-radius:7px;font-weight:600;
+:is(.rv-data-sources,.rv-sources) .ds-pager .tp-btn:hover:not(:disabled){color:var(--c-accent);border-color:var(--c-accent)}
+:is(.rv-data-sources,.rv-sources) .ds-pager .tp-btn:disabled{opacity:.4;cursor:default}
+:is(.rv-data-sources,.rv-sources) .ds-pager .tp-pill{display:inline-flex;align-items:center;padding:5px 13px;border-radius:7px;font-weight:600;
   line-height:1;color:#fff;white-space:nowrap;
   background:linear-gradient(135deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa);
   box-shadow:0 2px 10px -3px rgba(139,92,246,.5)}
-.rv-data-sources .ds-pager .tp-total{margin-right:10px;font-size:12px;color:var(--c-text-muted)}
-.rv-data-sources .ds-pager .tp-gap{font-size:11.5px;color:var(--c-text-muted)}
-.rv-data-sources .ds-pager .tp-goto{margin-left:10px;font-size:11px;color:var(--c-text-muted)}
-.rv-data-sources .ds-pager .tp-input{width:42px;padding:3px 5px;text-align:center;font-size:12px;color:var(--c-text);
+:is(.rv-data-sources,.rv-sources) .ds-pager .tp-total{margin-right:10px;font-size:12px;color:var(--c-text-muted)}
+:is(.rv-data-sources,.rv-sources) .ds-pager .tp-gap{font-size:11.5px;color:var(--c-text-muted)}
+:is(.rv-data-sources,.rv-sources) .ds-pager .tp-goto{margin-left:10px;font-size:11px;color:var(--c-text-muted)}
+:is(.rv-data-sources,.rv-sources) .ds-pager .tp-input{width:42px;padding:3px 5px;text-align:center;font-size:12px;color:var(--c-text);
   background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:6px;outline:none;transition:border-color .15s}
-.rv-data-sources .ds-pager .tp-input:focus{border-color:var(--c-accent)}
+:is(.rv-data-sources,.rv-sources) .ds-pager .tp-input:focus{border-color:var(--c-accent)}
 
 /* ════════════════════════════════════════════════════════════════════════
    任务运行表紧凑化（v2.5）—— 任务历史页 + 源详情「本源任务历史」共用 `.run-tbl`

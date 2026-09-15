@@ -1,7 +1,8 @@
 /* ── 层内站点自适应分页（v0.75 卡片 / v0.76b 表格）──────────────────────────
    站点档案「进文件夹」那一层：站点一多就得滚着找。这里按**实测容器**算一页放几张几行，
-   **每页目标 10 条**（见 TARGET_PAGE_SIZE）、行高按屏幕尺寸反推，**换页栏永远贴在视口底部**，
-   正常情况整页不出现滚动条。页没铺满就空着 —— 不逐页重算行高去填。
+   行高按屏幕尺寸反推，**换页栏永远贴在视口底部**，正常情况整页不出现滚动条。
+   条数口径两个视图**不同**：卡片侧「按容量铺满」（不传 `target`）、表格侧「每页目标 10 条」
+   （传 `TARGET_PAGE_SIZE`）—— 见各自的注释。末页没铺满就空着，不逐页重算行高去填。
    两个视图（卡片 `.ds-card-view` / 表格 `.ds-table-view`）各起一个实例，靠 `table` 开关分派。
 
    为什么是「量 DOM」而不是「按断点写死」：
@@ -24,24 +25,26 @@ export const GRID_GAP = 16
 export const PAGER_RESERVE = 68
 /* 单页最多几行：4K 竖屏下不设上限会一次渲染几十张卡，白烧渲染与内存 */
 export const MAX_ROWS = 8
-/* 每页**目标条数**（用户 2026-09-14 三次拍板：*「一页只展示十条，根据屏幕大小动态调整行高」*
-   + *「不需要每页都铺满啊，记住同一屏幕尺寸下行高一致就行」*）。
+/* 表格视图的每页**目标条数**（卡片视图不传 target，见下）。
 
-   两条铁律：
-   1. **条数固定 10，行高才是随屏幕变的那个量** —— 反过来（条数跟着屏幕漂）宽屏上一页会冒出
-      16、17 张，每页张数各不相同。
-   2. 🔴 **行高只由屏幕尺寸决定，不许逐页重算**。早先按「这一页实际画几行」摊行高，结果是
-      同一个屏幕尺寸下第 1 页 3 行算出行高 69、第 2 页 2 行算出 78，两页不一样高 —— 用户否掉。
-      现在分母恒为 `pageRows = ceil(pageSize / cols)`（整页画满的行数），与这一页有几张无关。
-      **页没铺满就空着**（末页尤其明显），不再用拉伸去填。
+   ⚠️ 2026-09-14 **口径变更**：卡片侧改成「按容量铺满」。原先卡片与表格共用这个 10，代价是
+   两处留白 —— ① 10 不是列数的整倍数时末行空着（1680 四列 = 4+4+2 空 2 格、2560 六列 = 6+4
+   空 2 格）；② 行高被 `MAX_STRETCH` 卡住，5 列时 10 张只占 2 行 468px 而可用 863px，剩 395px
+   死区。用户拍板「首要的应该是页面铺满」，于是卡片实例不再传 target（缺省 0 → `pageSize`
+   就等于容量）。**表格侧维持 10** —— 两个视图本来就是各起一个实例，互不影响。
 
-   屏幕装不下 10 条时**退让**（`pageSize = min(10, 容量)`）而不是硬塞：卡高有内容撑出来的下限
-   （181px），1280×800 三列排 10 张要 4 行 788px、可用只有 484px，压不下去，硬来只会出滚动条
-   把换页栏顶走。退让之后条数由容量决定，那种情况交给 slicePage 均分。 */
+   仍然成立的那条铁律：🔴 **行高只由屏幕尺寸决定，不许逐页重算**。早先按「这一页实际画几行」
+   摊行高，结果是同一个屏幕尺寸下第 1 页 3 行算出行高 69、第 2 页 2 行算出 78，两页不一样高
+   —— 用户否掉。现在分母恒为 `pageRows = ceil(pageSize / cols)`（整页画满的行数），与这一页
+   有几张无关。**末页没铺满就空着**。
+
+   表格屏幕装不下 10 行时**退让**（`pageSize = min(10, 容量)`）而不是硬塞：行高有内容撑出来的
+   下限，硬来只会出滚动条把换页栏顶走。退让之后条数由容量决定，那种情况交给 slicePage 均分。 */
 export const TARGET_PAGE_SIZE = 10
 /* 卡高量不出来时的兜底（站点卡的典型高度量级） */
 const FALLBACK_CARD_H = 320
-/* 首帧兜底：`onMounted` 里同步量一次就会改掉它，用户看不到这个值 */
+/* 首帧兜底：`onMounted` 里同步量一次就会改掉它，用户看不到这个值。
+   卡片实例（target 0）的量在量出来之前是未知的，拿表格的那个 10 当第一帧的猜测即可。 */
 const FALLBACK_PAGE_SIZE = TARGET_PAGE_SIZE
 /* 指标行（4 张卡）的兜底高 + 下边距 —— 实测 1440×900 是 99 + 16。只在从来没量到过时用 */
 const FALLBACK_METRICS_H = 115
@@ -137,20 +140,22 @@ export function fillHeightFor({ viewH, subTop, padBottom = 0, slack = 2 }) {
 /* 一页放不下时，第 n 页该切到哪一段。越界页码在这**就地钳回**（不靠 watcher 修），
    所以窗口缩小/筛选变化后哪怕页码还停在旧值，渲染出来的也一定合法。
 
-   **目标条数够得着就「前面塞满」**：容量 ≥ 10 时的 17 个站切 **10 / 7**，第一页正是用户要的
-   十条（均分会切成 9 / 8，第一页就不是十条了 —— 那是被否掉的口径）。
+   缺省是**「前面塞满」**（`(p-1)*cap` 起切 cap 张）：每页都吃满容量，末页吃余数。
+   卡片视图要的就是这个 —— 它的口径是「首页必须铺满」，末页剩几张无所谓（用户 2026-09-14
+   「首要的应该是页面铺满」）。
 
-   **只有容量被屏幕卡到 10 以下时才均分**：1280×800 表格容量 4 张，塞满法切 17 个站是
-   4/4/4/4/1，末页孤零零一行像出错了；均分成 4/4/3/3/3。那种情况本来就凑不出 10 条，
-   均分只是别甩出一个 1 行的末页。
+   `even` 打开时**容量被压到目标条数以下**才改用均分：1280×800 表格容量 4 行，塞满法切
+   17 个站是 4/4/4/4/1，末页孤零零一行像出错了；均分成 4/4/3/3/3。
+   ⚠️ **只有表格传它**：卡片侧一旦均分，首页就空出格子（20 个站 / 容量 6 会切成 5/5/5/5，
+   首页只放 5 张）—— 与「铺满」正好相反。
    均分值恒 ≤ 容量：`n = ceil(total/cap) ≥ total/cap` ⇒ `total/n ≤ cap` ⇒ `ceil(total/n) ≤ cap`，
    所以均分只会比容量更松，绝不会撑破一页 —— 撑破就是溢出成滚动条、把换页栏顶出屏幕。 */
-export function slicePage(list, page, size) {
+export function slicePage(list, page, size, { even = false } = {}) {
   const arr = Array.isArray(list) ? list : []
   const cap = Math.max(1, size)
   const n = Math.max(1, Math.ceil(arr.length / cap))
   const p = Math.min(Math.max(1, Math.floor(page) || 1), n)
-  if (cap >= TARGET_PAGE_SIZE) {
+  if (!even || cap >= TARGET_PAGE_SIZE) {
     const from = (p - 1) * cap
     return { page: p, pages: n, items: arr.slice(from, from + cap) }
   }
@@ -173,12 +178,13 @@ export function slicePage(list, page, size) {
    摘掉 → 量 → 还原都在同一个任务里完成，中间不会发生绘制，用户看不到。
    摘掉的方式是**赋空串**（撤掉行内声明、回落样式表），不是 `grid-auto-rows: none`
    —— `none` 不是这个属性的合法值，浏览器会当没写，量到的还是拉伸后的高度（实测踩过）。
-   行高回落到 auto 后由内容决定，同行里矮的卡会被拉到最高的那张 —— 取 max 正是要的。 */
-function naturalCardH(grid) {
+   行高回落到 auto 后由内容决定，同行里矮的卡会被拉到最高的那张 —— 取 max 正是要的。
+   卡片选择器由调用方给（站点档案 `.site-card` / 采集源 `.source-card`），缺省沿用旧值。 */
+function naturalCardH(grid, itemSelector = '.site-card') {
   const prev = grid.style.gridAutoRows
   grid.style.gridAutoRows = ''
   let h = 0
-  for (const c of grid.querySelectorAll('.site-card')) {
+  for (const c of grid.querySelectorAll(itemSelector)) {
     if (c.offsetHeight > h) h = c.offsetHeight
   }
   grid.style.gridAutoRows = prev
@@ -240,12 +246,22 @@ function fillRowH(wrap, headerEl, rows, maxBox = 0) {
 export const MAX_TABLE_ROWS = 40
 
 /* 量一次并算出 pageSize / 行高 / 要不要收起指标行。`enabled()` 为假（根级文件夹墙 / 表格视图 /
-   未进层）直接跳过，保留上一次的值 —— 层内切到表格再切回来不用重量。 */
+   未进层）直接跳过，保留上一次的值 —— 层内切到表格再切回来不用重量。
+
+   🔴 **数据是挂载后异步到的视图，`deps` 里必须带上「条数」**（采集源管理就是）：
+   首帧数据还没来 → `enabled()` 为假 → 一次都没量过；等数据到了，滚动容器的盒子尺寸
+   并没有变（变的是内容），ResizeObserver **不会响**，于是永远停在 `FALLBACK_PAGE_SIZE`
+   直到用户手动拖一下窗口。站点档案没这个坑是因为它的网格由「点开文件夹」触发，
+   量的时候数据早在手里了。 */
 export function useGridPageSize({ enabled, deps,
                                   selector = '.rv-data-sources .ds-card-grid',
                                   itemSelector = '.site-card',
                                   subgroupSelector = '.rv-data-sources .ds-subgroup',
                                   metricsSelector = '.ds-metrics',
+                                  /* 每页**目标条数**：缺省 0 = 不设目标，`pageSize` 就等于容量
+                                     （卡片视图的「按容量铺满」）。表格实例显式传 TARGET_PAGE_SIZE。
+                                     两个视图各起一个实例，所以这条口径互不牵连。 */
+                                  target = 0,
                                   /* 表格模式：见上方注释。另外表格视图不参与「指标行要不要收」
                                      —— 那里的指标行恒显示（见 DataSourcesView 的 metricsHidden）。 */
                                   table = false } = {}) {
@@ -302,7 +318,7 @@ export function useGridPageSize({ enabled, deps,
     /* 卡高/行高取**最高的那一个**：同一行看最高的那张，取平均会算少一行。
        卡片模式是**自然高** —— naturalCardH 会先摘掉我们自己写的行高，否则量到的是拉伸后的输出。
        表格模式没有行高拉伸，直接读就是自然高。 */
-    const measured = (table ? naturalRowH(grid, items) : naturalCardH(grid)) || FALLBACK_CARD_H
+    const measured = (table ? naturalRowH(grid, items) : naturalCardH(grid, itemSelector)) || FALLBACK_CARD_H
     if (measured > itemH) itemH = measured
     const cardH = itemH
     /* 锚点是**第一个条目的顶边**，不是容器的顶边：网格里两者相等，但表格里第一个行在表头
@@ -312,8 +328,9 @@ export function useGridPageSize({ enabled, deps,
                   - scroller.getBoundingClientRect().top + scroller.scrollTop
     /* ⚠️ 这里**刻意不传**「这一页几条」：行高只许由屏幕尺寸决定（`target` + `cols` + 可用高），
        传了就会退化成「第 1 页一个行高、第 2 页另一个行高」——用户明确否掉的那个口径。
-       页没铺满就空着，不靠拉伸去填。 */
-    const args = { viewH: scroller.clientHeight, gridTop, cardH, cols, target: TARGET_PAGE_SIZE,
+       页没铺满就空着，不靠拉伸去填。
+       `target` 是实例级配置（卡片 0 = 铺满 / 表格 10），**不是**这一页的张数。 */
+    const args = { viewH: scroller.clientHeight, gridTop, cardH, cols, target,
                    gap: table ? 0 : GRID_GAP,
                    maxRows: table ? MAX_TABLE_ROWS : MAX_ROWS,
                    maxStretch: table ? 1 : MAX_STRETCH }

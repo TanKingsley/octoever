@@ -479,7 +479,7 @@ import { useUiStore } from '../stores/ui.js'
 import { useConfirmStore } from '../stores/confirm.js'
 import { useArmConfirm } from '../utils/arm.js'
 import { categoryTone } from '../utils/tone.js'
-import { useGridPageSize, slicePage } from '../utils/useGridPageSize.js'
+import { useGridPageSize, slicePage, TARGET_PAGE_SIZE } from '../utils/useGridPageSize.js'
 
 defineEmits(['new', 'import'])
 const app = useAppStore()
@@ -834,12 +834,17 @@ const openGroup = computed(() =>
 const openSites = computed(() =>
   openGroup.value ? openGroup.value.subs.flatMap(s => s.sites) : [])
 
-/* ── 层内站点卡分页（v0.75 / v0.79 定条数）────────────────────────────────
-   进层之后站点一多就得滚着找；这里按**实测容器**算行高、**每页固定 10 条**（装不下才退让），
+/* ── 层内站点卡分页（v0.75 / 2026-09-14 改「按容量铺满」）─────────────────
+   进层之后站点一多就得滚着找；这里按**实测容器**算行高、**一页铺满该屏幕放得下的张数**，
    换页栏吸在视口底部，正常情况整页不出现滚动条。测量逻辑全在 utils/useGridPageSize.js。
 
-   🔴 **行高只由屏幕尺寸决定，不逐页重算**：页没铺满就空着，不靠拉伸去填 ——
-   同一屏幕尺寸下第 1 页和第 2 页的卡必须一样高（用户 2026-09-14 明确要求）。
+   **不传 `target`（= 0）= 每页张数就等于容量**。原先和表格一样固定 10 条，代价是两处留白：
+   10 不是列数的整倍数时末行空着（1680 四列 = 4+4+2 空 2 格），且 5 列时 10 张只占 2 行、
+   行高被 MAX_STRETCH 卡在 226px，可用 863px 只用掉 468px。用户 2026-09-14 拍板
+   「首要的应该是页面铺满」，于是改回容量口径（表格侧仍是 10，两个实例互不影响）。
+
+   🔴 仍然成立：**行高只由屏幕尺寸决定，不逐页重算** —— 同一屏幕尺寸下第 1 页和第 2 页的卡
+   必须一样高（用户 2026-09-14 明确要求）。末页没铺满就空着，不靠拉伸去填。
 
    分页单位是**二级分组**，不是整层 —— 上面那句「层内不分页：再翻页会把二级分组切断」
    说的正是这个：整层切页会让某个分组的卡片断在两页里。按组各切各的，组标题永远跟着自己的卡。
@@ -850,6 +855,7 @@ const openSites = computed(() =>
    定住行高，`hideMetrics` 只有「收起指标行真能多放一行」时才为真，
    `fillH` 是**最后一个分组**的 min-height（见下）。 */
 const { pageSize, rowH, fillH, hideMetrics } = useGridPageSize({
+  /* 缺省 target 0 = 按容量铺满（见上），这里刻意不传 */
   enabled: () => !!openFolder.value && innerView.value === 'card',
   deps: () => [openFolder.value, innerView.value],
   /* 两个视图靠 v-show 同时挂在 DOM 里，选择器必须**按视图收窄** ——
@@ -861,7 +867,7 @@ const { pageSize, rowH, fillH, hideMetrics } = useGridPageSize({
 /* ── 层内表格分页（v0.76b / v0.79 定条数）────────────────────────────────
    表格也分页，换页栏同样永远贴在屏幕下方。行高实测（不写死）：同一张表
    1280×800 是 84px、1440×900 是 63px、1680×1050 是 47px —— 主题词那列一挤就折行。
-   **每页固定 10 行**（容量不足 10 行时退让成容量）；行高按**整页行数**把行撑到填满行区
+   **每页固定 10 行**（容量不足 10 行时退让成容量；卡片侧不设目标、铺满为止，见上）；行高按**整页行数**把行撑到填满行区
    （`tableRowH` → `--ds-row-h`），这样整页铺满的页表格底边正好贴着换页栏。
    ⚠️ 分母必须是整页行数而不是「这一页实际几行」：用后者会算出第 1 页 69px、第 2 页 78px，
    同一屏幕尺寸下两页行高不一致（用户明确否掉）。末页只有 7 行时**就短一截**，底部留白，
@@ -870,6 +876,7 @@ const { pageSize, rowH, fillH, hideMetrics } = useGridPageSize({
    分页单位是**整张表**（扁平），不像卡片视图那样按二级分组切：表格本来就没有分组
    标题、顺序是 openSites 的原序，没有「组」可切。两个视图的翻页互不影响。 */
 const { pageSize: tablePageSize, rowH: tableRowH, fillH: tableFillH } = useGridPageSize({
+  target: TARGET_PAGE_SIZE,
   enabled: () => !!openFolder.value && innerView.value === 'table',
   deps: () => [openFolder.value, innerView.value],
   selector: '.ds-table-view .src-table',
@@ -907,7 +914,10 @@ watch([openFolder, q, cat, st], () => { pages.value = {}; tablePage.value = 1 })
 /* 表格那一页的行。切的是 openSites 的**切片**，但拖动落位仍按全量算（onSiteDrop 用的是
    openSites 的 indexOf）—— 同页内拖动与落位索引都对，另一页的行没渲染所以跨页拖不过去，
    与卡片视图是同一个已知边界。 */
-const pagedRows = computed(() => slicePage(openSites.value, tablePage.value, tablePageSize.value))
+const pagedRows = computed(() =>
+  /* `even: true` 只有表格用：容量被屏幕压到 10 行以下时避免「末页孤零零一行」。
+     卡片侧**不能**加 —— 均分会让首页反而空出格子，与「铺满」相反。 */
+  slicePage(openSites.value, tablePage.value, tablePageSize.value, { even: true }))
 
 const pagedSubs = computed(() => {
   const subs = openGroup.value ? openGroup.value.subs : []

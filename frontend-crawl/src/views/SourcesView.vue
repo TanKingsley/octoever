@@ -1,7 +1,10 @@
 <template>
-  <div class="ds-page">
+  <div class="ds-page" :class="{ 'has-sel': !!sel.length }">
     <!-- 指标行（纯前端真实计数，无伪造健康/归档） -->
-    <div class="ds-metrics" aria-label="采集源概览">
+    <!-- 指标行「收起后真能多放一行才收」—— 与站点档案同一条判据（判据在 useGridPageSize）。
+         生产库实测：1280×800 每页 3→6 张、1680×1050 8→12、1920×1080 10→15；
+         1440×900 收起也换不来一行 → 不触发，四张卡照旧在。 -->
+    <div v-if="!metricsHidden" class="ds-metrics" aria-label="采集源概览">
       <div class="ds-metric">
         <div class="ds-metric-info">
           <div class="ds-metric-lbl">采集源总数</div>
@@ -83,139 +86,158 @@
       </div>
     </div>
 
-    <div v-else-if="filtered.length" class="ds-card-grid src-grid">
-      <div v-for="s in paged" :key="s.id" class="source-card" :class="{ selected: sel.includes(s.id) }"
-           :data-tone="toneOf(s)" role="button" tabindex="0" :aria-label="s.name"
-           :title="'查看详情：' + s.name" @click="go('/sources/' + s.id)" @keyup.enter="go('/sources/' + s.id)">
-        <span class="sc-checkbox" :class="{ checked: sel.includes(s.id) }" role="checkbox"
-              :aria-checked="sel.includes(s.id)" :tabindex="0"
-              @click.stop="toggleSel(s)" @keyup.enter.stop="toggleSel(s)">
-          <span v-html="app.icons.check"></span>
-        </span>
-        <!-- ══ 卡内布局 v2：标题行 = 名称(+弱化副标) + 右簇(运行态胶囊 + 操作)；状态胶囊 = 最近一次运行
-              (绿正常/紫抓取中/橙失败/灰未抓取，复用详情页 .sc-run-tag 色板)。归属/审批/启停收进下方单条 meta ══ -->
-        <div class="sc-header">
-          <div class="sc-id">
-            <div class="sc-title" :title="s.name">{{ s.name }}</div>
-            <div class="sc-sub" :title="(s.allowed_domains || []).join('，') + (subExtra(s).length ? ' · ' + subExtra(s).join(' · ') : '')">
-              <span class="sc-sub-item sc-domain">{{ firstDomain(s) }}<template v-if="(s.allowed_domains || []).length > 1"> +{{ s.allowed_domains.length - 1 }}</template></span>
-              <template v-for="(t, i) in subExtra(s)" :key="'s' + i"><span class="sc-sub-sep">·</span><span class="sc-sub-item">{{ t }}</span></template>
-            </div>
-          </div>
-          <div class="sc-cluster">
-            <!-- 编辑 / 提交重审 / 立即抓取 / 删除；整卡点进详情页，编辑走 ✎ -->
-            <span class="sc-run-tag" :class="runTag(s).k" :title="runTag(s).tip">{{ runTag(s).label }}</span>
-            <div class="sc-actions">
-              <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn op-edit" title="编辑" aria-label="编辑" @click.stop="$emit('edit', s)"><span v-html="app.icons.edit"></span></button>
-              <!-- 复制：权限只到 canEdit（不带编辑/删除那层「已批准需超管」）—— 复制不碰原源，
-                   是纯新建，与工具栏「直接新建」同权限面，已批准源也允许复制 -->
-              <button v-if="store.canEdit" class="icon-btn op-copy" title="复制该采集源（含凭据，副本为草稿，需重新审批）" aria-label="复制该采集源" :disabled="busyCopy.has(s.id)" @click.stop="duplicate(s)"><span v-if="busyCopy.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.copy"></span></button>
-              <button v-if="resubmittable(s) && store.canEdit" class="icon-btn op-submit" :title="submitTitle(s)" :aria-label="submitLabel(s)" :disabled="busySubmit.has(s.id)" @click.stop="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.send"></span></button>
-              <button v-if="canRun(s)" class="icon-btn primary" title="立即抓取" aria-label="立即抓取" :disabled="busyRun.has(s.id)" @click.stop="runSource(s)"><span v-if="busyRun.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span></button>
-              <!-- 运行中 → ▶ 原地换 ⏸（v-else-if 保证两者互斥：canRun 只看进程内 live 实况，
-                   不认 crawl_runs 的 running 行，各自 v-if 会在「有 running 行但 live 实况缺失」时并排渲染两个按钮）。
-                   本轮页边界优雅收手，已抓部分落库，run 记 paused（可到任务历史「继续」） -->
-              <button v-else-if="canPause(s)" class="icon-btn op-pause" :class="{ 'is-pausing': isPausing(s) }"
-                      :title="isPausing(s) ? '暂停已受理：引擎在页面边界收手，已抓部分照常保留' : '暂停本次抓取（本轮优雅收手，已抓部分保留；之后到「任务历史」该行点「继续」再抓一次）。注：这是停当前这一轮；右上「启用」开关管的是后续定时触发，关掉不影响正在跑的这轮'"
-                      :aria-label="isPausing(s) ? '暂停已受理' : '暂停本次抓取'"
-                      :disabled="busyPause.has(s.id) || isPausing(s)" @click.stop="pauseRun(s)"><span v-if="busyPause.has(s.id) || isPausing(s)" class="spinner"></span><span v-else v-html="app.icons.pause"></span></button>
-              <!-- 持续任务/账本轮：后端 409（父行被下一 tick 刷回 running）→ 禁用 + 说明，不给可点的死路 -->
-              <button v-else-if="pauseBlocked(s)" class="icon-btn" disabled :title="pauseBlockedTip(s)" aria-label="持续任务不支持暂停"><span v-html="app.icons.pause"></span></button>
-              <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn hover-red" :class="{ 'arm-on': armed === s.id }" :title="armed === s.id ? '再次点击确认删除' : '删除'" aria-label="删除" @click.stop="remove(s)"><span v-if="armed === s.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button>
-            </div>
-          </div>
-        </div>
-
-        <!-- P1 #6/B轮 反爬暂停徽标（站点级/源级）+ 已拒绝原因：任一出现才占一行 -->
-        <div v-if="sitePaused(s) || isPaused(s) || (s.status === 'rejected' && s.reject_reason)" class="src-badges">
-          <template v-if="sitePaused(s)">
-            <span class="drift-badge anti-pause" :title="sitePauseTip(s)">
-              <span v-html="app.icons.alert" style="opacity:.85"></span>站点已暂停至 {{ sitePauseUntil(s) }}
-            </span>
-            <button v-if="store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:2px"
-                    title="站点级反爬暂停：恢复整站抓取（清站点访问风控暂停态、冷却期立即解除）"
-                    @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复站点</button>
-          </template>
-          <template v-else-if="isPaused(s)">
-            <span class="drift-badge anti-pause" :title="pauseTip(s)">
-              <span v-html="app.icons.alert" style="opacity:.85"></span>已暂停至 {{ pauseUntil(s) }}
-            </span>
-            <button v-if="store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:2px"
-                    title="手动恢复采集（清反爬暂停、冷却期立即解除）"
-                    @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复</button>
-          </template>
-          <!-- 已拒绝：显示拒绝原因（可编辑修正后重新提交） -->
-          <div v-if="s.status === 'rejected' && s.reject_reason" class="reject-note" :title="s.reject_reason">{{ s.reject_reason }}</div>
-        </div>
-
-        <!-- 限速 / 成功率 / 累计采集 统计带（同色水洗 + 竖发丝分格） -->
-        <div class="sc-props">
-          <div class="sc-prop">
-            <div class="sc-prop-lbl">{{ rateLabel(s) }}</div>
-            <div class="sc-prop-val mono-num" :title="rateTip(s)">{{ rateText(s) }}</div>
-          </div>
-          <div class="sc-prop">
-            <div class="sc-prop-lbl">可达率</div>
-            <div class="sc-prop-val mono-num" :title="ratePctTip(s)">{{ ratePct(s) }}</div>
-          </div>
-          <div class="sc-prop">
-            <div class="sc-prop-lbl">采集率</div>
-            <div class="sc-prop-val mono-num" :title="collectRateTip(s)">{{ collectRate(s) }}</div>
-          </div>
-          <div class="sc-prop">
-            <div class="sc-prop-lbl">累计采集</div>
-            <div class="sc-prop-val mono-num" :title="producedTip(s)">{{ producedOf(s) }} 条</div>
-          </div>
-        </div>
-
-        <!-- 归属/审批/启停 meta 单行：左簇 = 类型 · 审批态；右簇(margin-left:auto 整体右对齐) =
-             创建人 → 归属站点 chip(端标) → 启停开关(超管玻璃开关 / 非超管只读 pill，紧贴右缘)；
-             meta 在统计带下方，审批态不抢顶部运行态主视觉 -->
-        <div class="sc-meta">
-          <span v-if="s.type" class="tag sc-type-tag">{{ TYPE_LABEL[s.type] || s.type }}</span>
-          <template v-if="store.isSuper">
-            <span class="tag status-pill" :style="statusPill(s.status)">{{ STATUS_LABEL[s.status] }}</span>
-          </template>
-          <template v-else-if="s.status !== 'approved'">
-            <span class="muted sc-approval-muted">{{ STATUS_LABEL[s.status] }}</span>
-          </template>
-          <span class="sc-meta-right">
-            <span class="src-creator">创建人 {{ s.created_by || '—' }}</span>
-            <span v-if="linkedSite(s)" class="tag src-site-chip" role="link" tabindex="0"
-                  :title="'查看归属站点档案（' + (s.data_source_name || '') + '）'"
-                  @click.stop="openDs(s)" @keyup.enter.stop="openDs(s)">
-              <span v-html="app.icons.database" style="margin-right:4px;vertical-align:-1px"></span>{{ s.data_source_name }}
-            </span>
-            <span v-else class="tag src-unlinked-tag">未关联站点</span>
-            <!-- 措辞用「停用」而非「暂停」：与卡片上「暂停本次抓取」区分（本开关管后续调度，
-                 当前正在跑的这一轮不受影响）—— 两者混用是这套 UI 最主要的误读源 -->
-            <label v-if="store.isSuper && s.status === 'approved'" class="toggle mini"
-                   :title="s.enabled ? '停用调度：停止该源后续定时/手动触发（正在跑的这一轮不受影响），配置保留，可随时恢复' : '恢复调度：沿用原定时配置，恢复后续触发'" @click.stop>
-              <input type="checkbox" :checked="s.enabled" :aria-label="s.enabled ? '停用调度' : '恢复调度'" @change="store.toggleEnabled(s)" />
-              <span class="slider"></span>
-            </label>
-            <span v-else-if="s.status === 'approved'" class="tag pill-ds" :class="s.enabled ? 'on' : 'off'">{{ s.enabled ? '已启用' : '已停用' }}</span>
+    <!-- 卡片墙：外面这层 .ds-subgroup 只为了给换页栏兜底（最后一个分组垫到一屏高，
+         换页栏 margin-top:auto 掉到底部）—— 见 crawl.css 的 .ds-pager 段。 -->
+    <div v-else-if="filtered.length" class="ds-subgroup" :class="{ 'has-pager': pages > 1 }" :style="fillStyle">
+      <!-- gridAutoRows：行高由可用高反推（useGridPageSize 的 gridPlan），让这一页正好铺满；
+           末页放不满就空着，不逐页重算行高（同一屏幕尺寸下行高恒定）。 -->
+      <div class="ds-card-grid src-grid" :style="rowH ? { gridAutoRows: `minmax(${rowH}px, auto)` } : null">
+        <div v-for="s in paged" :key="s.id" class="source-card" :class="{ selected: sel.includes(s.id) }"
+             :data-tone="toneOf(s)" role="button" tabindex="0" :aria-label="s.name"
+             :title="'查看详情：' + s.name" @click="go('/sources/' + s.id)" @keyup.enter="go('/sources/' + s.id)">
+          <span class="sc-checkbox" :class="{ checked: sel.includes(s.id) }" role="checkbox"
+                :aria-checked="sel.includes(s.id)" :tabindex="0"
+                @click.stop="toggleSel(s)" @keyup.enter.stop="toggleSel(s)">
+            <span v-html="app.icons.check"></span>
           </span>
-        </div>
-
-        <div class="sc-footer">
-          <div class="sc-metric">
-            <div class="sc-metric-lbl">最近运行</div>
-            <div class="sc-lastrow">
-              <span class="sc-last-time" :class="footLive(s) ? 'run-running' : (footText(s) ? '' : 'is-empty')"
-                    :title="runTag(s).tip">{{ footText(s) || '尚无运行' }}</span>
+          <!-- ══ 卡内布局 v2：标题行 = 名称(+弱化副标) + 右簇(运行态胶囊 + 操作)；状态胶囊 = 最近一次运行
+                (绿正常/紫抓取中/橙失败/灰未抓取，复用详情页 .sc-run-tag 色板)。归属/审批/启停收进下方单条 meta ══ -->
+          <div class="sc-header">
+            <div class="sc-id">
+              <div class="sc-title" :title="s.name">{{ s.name }}</div>
+              <div class="sc-sub" :title="(s.allowed_domains || []).join('，') + (subExtra(s).length ? ' · ' + subExtra(s).join(' · ') : '')">
+                <span class="sc-sub-item sc-domain">{{ firstDomain(s) }}<template v-if="(s.allowed_domains || []).length > 1"> +{{ s.allowed_domains.length - 1 }}</template></span>
+                <template v-for="(t, i) in subExtra(s)" :key="'s' + i"><span class="sc-sub-sep">·</span><span class="sc-sub-item">{{ t }}</span></template>
+              </div>
+            </div>
+            <div class="sc-cluster">
+              <!-- 编辑 / 提交重审 / 立即抓取 / 删除；整卡点进详情页，编辑走 ✎ -->
+              <span class="sc-run-tag" :class="runTag(s).k" :title="runTag(s).tip">{{ runTag(s).label }}</span>
+              <div class="sc-actions">
+                <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn op-edit" title="编辑" aria-label="编辑" @click.stop="$emit('edit', s)"><span v-html="app.icons.edit"></span></button>
+                <!-- 复制：权限只到 canEdit（不带编辑/删除那层「已批准需超管」）—— 复制不碰原源，
+                     是纯新建，与工具栏「直接新建」同权限面，已批准源也允许复制 -->
+                <button v-if="store.canEdit" class="icon-btn op-copy" title="复制该采集源（含凭据，副本为草稿，需重新审批）" aria-label="复制该采集源" :disabled="busyCopy.has(s.id)" @click.stop="duplicate(s)"><span v-if="busyCopy.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.copy"></span></button>
+                <button v-if="resubmittable(s) && store.canEdit" class="icon-btn op-submit" :title="submitTitle(s)" :aria-label="submitLabel(s)" :disabled="busySubmit.has(s.id)" @click.stop="submitSource(s.id)"><span v-if="busySubmit.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.send"></span></button>
+                <button v-if="canRun(s)" class="icon-btn primary" title="立即抓取" aria-label="立即抓取" :disabled="busyRun.has(s.id)" @click.stop="runSource(s)"><span v-if="busyRun.has(s.id)" class="spinner"></span><span v-else v-html="app.icons.play"></span></button>
+                <!-- 运行中 → ▶ 原地换 ⏸（v-else-if 保证两者互斥：canRun 只看进程内 live 实况，
+                     不认 crawl_runs 的 running 行，各自 v-if 会在「有 running 行但 live 实况缺失」时并排渲染两个按钮）。
+                     本轮页边界优雅收手，已抓部分落库，run 记 paused（可到任务历史「继续」） -->
+                <button v-else-if="canPause(s)" class="icon-btn op-pause" :class="{ 'is-pausing': isPausing(s) }"
+                        :title="isPausing(s) ? '暂停已受理：引擎在页面边界收手，已抓部分照常保留' : '暂停本次抓取（本轮优雅收手，已抓部分保留；之后到「任务历史」该行点「继续」再抓一次）。注：这是停当前这一轮；右上「启用」开关管的是后续定时触发，关掉不影响正在跑的这轮'"
+                        :aria-label="isPausing(s) ? '暂停已受理' : '暂停本次抓取'"
+                        :disabled="busyPause.has(s.id) || isPausing(s)" @click.stop="pauseRun(s)"><span v-if="busyPause.has(s.id) || isPausing(s)" class="spinner"></span><span v-else v-html="app.icons.pause"></span></button>
+                <!-- 持续任务/账本轮：后端 409（父行被下一 tick 刷回 running）→ 禁用 + 说明，不给可点的死路 -->
+                <button v-else-if="pauseBlocked(s)" class="icon-btn" disabled :title="pauseBlockedTip(s)" aria-label="持续任务不支持暂停"><span v-html="app.icons.pause"></span></button>
+                <button v-if="store.canEdit && (s.status !== 'approved' || store.isSuper)" class="icon-btn hover-red" :class="{ 'arm-on': armed === s.id }" :title="armed === s.id ? '再次点击确认删除' : '删除'" aria-label="删除" @click.stop="remove(s)"><span v-if="armed === s.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button>
+              </div>
             </div>
           </div>
-          <svg v-if="tileSparkPts(s) || tileSparkDot(s)" class="src-tile-spark" :viewBox="'0 0 92 26'"
-               preserveAspectRatio="none" aria-hidden="true">
-            <polyline v-if="tileSparkPts(s)" :points="tileSparkPts(s)" fill="none" stroke="var(--c-accent)"
-                      stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-            <circle v-else :cx="tileSparkDot(s).x" :cy="tileSparkDot(s).y" r="2.4" fill="var(--c-accent)">
-              <title>仅 1 次运行 —— 单点连不成折线，如需看走势请等第 2 次运行</title>
-            </circle>
-          </svg>
-          <span v-else class="src-no-spark" :title="sparkHintTip(s)">{{ sparkHint(s) }}</span>
+
+          <!-- P1 #6/B轮 反爬暂停徽标（站点级/源级）+ 已拒绝原因：任一出现才占一行 -->
+          <div v-if="sitePaused(s) || isPaused(s) || (s.status === 'rejected' && s.reject_reason)" class="src-badges">
+            <template v-if="sitePaused(s)">
+              <span class="drift-badge anti-pause" :title="sitePauseTip(s)">
+                <span v-html="app.icons.alert" style="opacity:.85"></span>站点已暂停至 {{ sitePauseUntil(s) }}
+              </span>
+              <button v-if="store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:2px"
+                      title="站点级反爬暂停：恢复整站抓取（清站点访问风控暂停态、冷却期立即解除）"
+                      @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复站点</button>
+            </template>
+            <template v-else-if="isPaused(s)">
+              <span class="drift-badge anti-pause" :title="pauseTip(s)">
+                <span v-html="app.icons.alert" style="opacity:.85"></span>已暂停至 {{ pauseUntil(s) }}
+              </span>
+              <button v-if="store.isSuper" class="btn btn-ghost btn-sm" style="margin-left:2px"
+                      title="手动恢复采集（清反爬暂停、冷却期立即解除）"
+                      @click.stop="resume(s)"><span v-html="app.icons.play"></span>恢复</button>
+            </template>
+            <!-- 已拒绝：显示拒绝原因（可编辑修正后重新提交） -->
+            <div v-if="s.status === 'rejected' && s.reject_reason" class="reject-note" :title="s.reject_reason">{{ s.reject_reason }}</div>
+          </div>
+
+          <!-- 限速 / 成功率 / 累计采集 统计带（同色水洗 + 竖发丝分格） -->
+          <div class="sc-props">
+            <div class="sc-prop">
+              <div class="sc-prop-lbl">{{ rateLabel(s) }}</div>
+              <div class="sc-prop-val mono-num" :title="rateTip(s)">{{ rateText(s) }}</div>
+            </div>
+            <div class="sc-prop">
+              <div class="sc-prop-lbl">可达率</div>
+              <div class="sc-prop-val mono-num" :title="ratePctTip(s)">{{ ratePct(s) }}</div>
+            </div>
+            <div class="sc-prop">
+              <div class="sc-prop-lbl">采集率</div>
+              <div class="sc-prop-val mono-num" :title="collectRateTip(s)">{{ collectRate(s) }}</div>
+            </div>
+            <div class="sc-prop">
+              <div class="sc-prop-lbl">累计采集</div>
+              <div class="sc-prop-val mono-num" :title="producedTip(s)">{{ producedOf(s) }} 条</div>
+            </div>
+          </div>
+
+          <!-- 归属/审批/启停 meta 单行：左簇 = 类型 · 审批态；右簇(margin-left:auto 整体右对齐) =
+               创建人(**只留名字**，2026-09-15 用户要求去掉「创建人」三字以让窄卡不折行) →
+               归属站点 chip(端标) → 启停开关(超管玻璃开关 / 非超管只读 pill，紧贴右缘)；
+               meta 在统计带下方，审批态不抢顶部运行态主视觉 -->
+          <div class="sc-meta">
+            <span v-if="s.type" class="tag sc-type-tag">{{ TYPE_LABEL[s.type] || s.type }}</span>
+            <template v-if="store.isSuper">
+              <span class="tag status-pill" :style="statusPill(s.status)">{{ STATUS_LABEL[s.status] }}</span>
+            </template>
+            <template v-else-if="s.status !== 'approved'">
+              <span class="muted sc-approval-muted">{{ STATUS_LABEL[s.status] }}</span>
+            </template>
+            <span class="sc-meta-right">
+              <span class="src-creator" :title="'创建人 ' + (s.created_by || '—')">{{ s.created_by || '—' }}</span>
+              <span v-if="linkedSite(s)" class="tag src-site-chip" role="link" tabindex="0"
+                    :title="'查看归属站点档案（' + (s.data_source_name || '') + '）'"
+                    @click.stop="openDs(s)" @keyup.enter.stop="openDs(s)">
+                <span v-html="app.icons.database" style="margin-right:4px;vertical-align:-1px"></span>{{ s.data_source_name }}
+              </span>
+              <span v-else class="tag src-unlinked-tag">未关联站点</span>
+              <!-- 措辞用「停用」而非「暂停」：与卡片上「暂停本次抓取」区分（本开关管后续调度，
+                   当前正在跑的这一轮不受影响）—— 两者混用是这套 UI 最主要的误读源 -->
+              <label v-if="store.isSuper && s.status === 'approved'" class="toggle mini"
+                     :title="s.enabled ? '停用调度：停止该源后续定时/手动触发（正在跑的这一轮不受影响），配置保留，可随时恢复' : '恢复调度：沿用原定时配置，恢复后续触发'" @click.stop>
+                <input type="checkbox" :checked="s.enabled" :aria-label="s.enabled ? '停用调度' : '恢复调度'" @change="store.toggleEnabled(s)" />
+                <span class="slider"></span>
+              </label>
+              <span v-else-if="s.status === 'approved'" class="tag pill-ds" :class="s.enabled ? 'on' : 'off'">{{ s.enabled ? '已启用' : '已停用' }}</span>
+            </span>
+          </div>
+
+          <div class="sc-footer">
+            <div class="sc-metric">
+              <div class="sc-metric-lbl">最近运行</div>
+              <div class="sc-lastrow">
+                <span class="sc-last-time" :class="footLive(s) ? 'run-running' : (footText(s) ? '' : 'is-empty')"
+                      :title="runTag(s).tip">{{ footText(s) || '尚无运行' }}</span>
+              </div>
+            </div>
+            <svg v-if="tileSparkPts(s) || tileSparkDot(s)" class="src-tile-spark" :viewBox="'0 0 92 26'"
+                 preserveAspectRatio="none" aria-hidden="true">
+              <polyline v-if="tileSparkPts(s)" :points="tileSparkPts(s)" fill="none" stroke="var(--c-accent)"
+                        stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle v-else :cx="tileSparkDot(s).x" :cy="tileSparkDot(s).y" r="2.4" fill="var(--c-accent)">
+                <title>仅 1 次运行 —— 单点连不成折线，如需看走势请等第 2 次运行</title>
+              </circle>
+            </svg>
+            <span v-else class="src-no-spark" :title="sparkHintTip(s)">{{ sparkHint(s) }}</span>
+          </div>
         </div>
+      </div>
+      <!-- 换页栏：与站点档案层内**同一套**（.ds-pager / .tp-*，观感与吸底见 crawl.css） -->
+      <div v-if="pages > 1" class="pagination ds-pager">
+        <span class="tp-total">共 {{ filtered.length }} 个采集源</span>
+        <button class="tp-btn" :disabled="curPage <= 1" @click="gotoPage(curPage - 1)">◀ 上一页</button>
+        <span class="tp-pill">第 {{ curPage }} 页</span>
+        <span class="tp-gap">/ 共 {{ pages }} 页</span>
+        <button class="tp-btn" :disabled="curPage >= pages" @click="gotoPage(curPage + 1)">下一页 ▶</button>
+        <span class="tp-goto">跳至</span>
+        <input v-model.number="jumpPage" class="tp-input" @keyup.enter="gotoPage(jumpPage)"
+               @keyup.esc="jumpPage = null" :placeholder="String(curPage)" aria-label="跳到指定页">
+        <span class="tp-gap">页</span>
       </div>
     </div>
 
@@ -238,14 +260,6 @@
       </template>
     </div>
 
-    <!-- 分页：每页 10 条 -->
-    <div v-if="filtered.length > pageSize" class="page-nav">
-      <span class="hint">第 {{ page }} / {{ totalPages }} 页 · 共 {{ filtered.length }} 条</span>
-      <div class="btn-group">
-        <button class="btn btn-ghost btn-sm" :disabled="page <= 1" @click="page--">上一页</button>
-        <button class="btn btn-ghost btn-sm" :disabled="page >= totalPages" @click="page++">下一页</button>
-      </div>
-    </div>
 
     <!-- 批量栏 -->
     <div v-if="sel.length" class="batch-bar" :class="{ disabled: store.loading }">
@@ -260,7 +274,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { useSourceStore, STATUS_LABEL, TYPE_LABEL } from '../stores/sources.js'
 import { useDataSourceStore } from '../stores/dataSources.js'
@@ -270,6 +284,7 @@ import { statusPill } from '../utils/style.js'
 import { sparkDot, sparkPoints, sparkVals } from '../utils/spark.js'
 import { categoryTone } from '../utils/tone.js'
 import { useArmConfirm } from '../utils/arm.js'
+import { useGridPageSize, slicePage } from '../utils/useGridPageSize.js'
 import { go } from '../router.js'
 
 const emit = defineEmits(['edit', 'fromTemplate', 'newCustom'])
@@ -446,15 +461,56 @@ function toggleSel(s) {
   else sel.value.push(s.id)
 }
 
-/* 客户端分页（与站点档案同款）：每页 10 条 */
+/* 客户端分页（与站点档案层内同款，算法见 utils/useGridPageSize.js）：
+   每页张数由屏幕算出来，**不传 target** → 张数 = 当前容量（页页铺满；末页放不满就空着，不摊平）。 */
+const { pageSize, rowH, fillH, hideMetrics } = useGridPageSize({
+  enabled: () => filtered.value.length > 0,
+  /* ⚠️ `filtered.length` 必须在内：本页数据是**挂载后异步到**的，首帧 `enabled()` 为假 →
+     一次都没量过；数据到达时 `.main-body` 的盒子没变，ResizeObserver **不会响** ——
+     不把条数放进 deps 就会一直停在 FALLBACK_PAGE_SIZE(=10)，直到用户手动拖一下窗口。
+     （站点档案没这个坑：那里是「点开文件夹」才有网格，量的时候数据早就在了。） */
+  deps: () => [filtered.value.length, q.value, st.value, ty.value, sched.value, siteId.value],
+  selector: '.rv-sources .ds-card-grid.src-grid',
+  itemSelector: '.source-card:not(.skel)',
+  subgroupSelector: '.rv-sources .ds-subgroup',
+})
+/* 空态 / 加载中一律显式展开：那时 `enabled()` 为假、量不到东西，`hideMetrics` 可能还留着
+   上一次会话的值 —— 不兜住就会出现「筛到 0 条，顶部连概览卡也不见了」。 */
+const metricsHidden = computed(() => hideMetrics.value && filtered.value.length > 0)
 const page = ref(1)
-const pageSize = 10
-const totalPages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
-const paged = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const paged_ = computed(() => slicePage(filtered.value, page.value, pageSize.value))
+const pages = computed(() => paged_.value.pages)
+/* 越界不在这里修 —— slicePage 读的时候就把页码钳回末页，所以窗口缩小 / 筛选后条数变少 /
+   换页途中容量变了，残留的旧页码也不会切出空页。模板一律显示这个**钳过**的值。 */
+const curPage = computed(() => paged_.value.page)
+const paged = computed(() => paged_.value.items)
+const jumpPage = ref(null)
 
-/* 筛选变化归位第一页；数据量缩小后夹住页码 */
+function gotoPage(n) {
+  page.value = Math.max(1, Math.floor(Number(n)) || 1)
+  jumpPage.value = null
+  pullTopIntoView()
+}
+/* 换页后把列表顶边拉回滚动容器顶部（与站点档案同款）—— 只有「算漏了一行、用户正滚在半空」
+   时才会有实际动作，量准的情况下这一句是空操作。留一手是为了页面尺寸变化后不至于翻完页
+   还停在半截。 */
+function pullTopIntoView() {
+  nextTick(() => {
+    const el = document.querySelector('.rv-sources .ds-card-grid.src-grid')
+    const sc = document.querySelector('.main-body')
+    if (!el || !sc || !sc.scrollTo) return
+    const dy = el.getBoundingClientRect().top - sc.getBoundingClientRect().top
+    if (dy < -2) sc.scrollTo({ top: sc.scrollTop + dy - 8, behavior: 'auto' })
+  })
+}
+/* 只有「有换页栏」时才垫：换页栏靠 margin-top:auto 兜底掉到容器底部（见 crawl.css）。
+   单页没换页栏，垫了只会凭空多出一屏空白。 */
+const fillStyle = computed(() =>
+  pages.value > 1 && fillH.value ? { minHeight: `${fillH.value}px` } : null)
+/* 筛选变化归位第一页。条数缩小后的越界由 slicePage 钳回末页（见 curPage 注释），
+   这里不再夹 —— 夹的话每来一批数据都要写一次 page，反而把「翻到第 3 页再看筛选」这种
+   正常操作打断。 */
 watch([q, st, ty, sched, siteId], () => { page.value = 1 })
-watch(() => store.sources.length, () => { if (page.value > totalPages.value) page.value = totalPages.value })
 
 /* P1 #6 反爬自动暂停：paused_until 到期即隐去（客户端只做展示判定，服务端惰性恢复同口径） */
 function isPaused(s) {
