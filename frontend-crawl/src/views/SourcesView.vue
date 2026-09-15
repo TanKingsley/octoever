@@ -298,6 +298,7 @@ import { sparkDot, sparkPoints, sparkVals } from '../utils/spark.js'
 import { categoryTone } from '../utils/tone.js'
 import { useArmConfirm } from '../utils/arm.js'
 import { useGridPageSize, slicePage } from '../utils/useGridPageSize.js'
+import { byUpdatedDesc } from '../utils/recentFirst.js'
 import { go } from '../router.js'
 
 const emit = defineEmits(['edit', 'fromTemplate', 'newCustom'])
@@ -476,6 +477,11 @@ const disabledCount = computed(() => store.sources.filter(s => s.status === 'app
    partial 有产出，不算异常。 */
 const failedCount = computed(() => store.sources.filter(s => runState(s).failed || runState(s).empty).length)
 
+/* 顺序 = **最近操作在前**（v0.86）：后端下发的是 JSON 数组的插入序（新源 append 到末尾），
+   源一多新建那个就得翻页找。改成按 `updated_at` 倒序 —— 新建的、刚改过的都在最前。
+   `updated_at` 只由用户改配置的写路径刷（后端两个运行态写法刻意不刷，见 recentFirst.js 注释）。
+   ⚠️ `.filter()` 已返回新数组，这里的 `.sort()` **不会动 `store.sources`**；
+   `filtered` 是分页 / 全选 / 概览计数的唯一上游，改这一处即可。 */
 const filtered = computed(() => store.sources.filter(s => {
   if (st.value && s.status !== st.value) return false
   if (ty.value && s.type !== ty.value) return false
@@ -486,7 +492,7 @@ const filtered = computed(() => store.sources.filter(s => {
   return (s.name || '').toLowerCase().includes(t)
     || (s.seeds || []).some(x => String(x).toLowerCase().includes(t))
     || (s.allowed_domains || []).some(x => String(x).toLowerCase().includes(t))
-}))
+}).sort(byUpdatedDesc))
 
 const allChecked = computed(() => filtered.value.length > 0 && sel.value.length === filtered.value.length)
 function toggleAll(e) {
@@ -548,6 +554,10 @@ const fillStyle = computed(() =>
    这里不再夹 —— 夹的话每来一批数据都要写一次 page，反而把「翻到第 3 页再看筛选」这种
    正常操作打断。 */
 watch([q, st, ty, sched, siteId], () => { page.value = 1 })
+/* 列表**变长**（= 新建/复制）→ 回第 1 页：排序只保证新源落在第 1 页，用户要是正停在第 3 页，
+   光排序他还是看不见新建的那个。只在变长时归位 —— **编辑不归位**，改一个老源不该把正在
+   翻页的人拽走（那条只靠排序生效）。 */
+watch(() => store.sources.length, (n, o) => { if (n > o) page.value = 1 })
 
 /* P1 #6 反爬自动暂停：paused_until 到期即隐去（客户端只做展示判定，服务端惰性恢复同口径） */
 function isPaused(s) {

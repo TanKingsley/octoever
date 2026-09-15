@@ -1065,7 +1065,10 @@ class CrawlSourceStore(TenantConfigStoreMixin):
             for k in _RUNTIME_KEYS:
                 if k in patch and patch[k] is not None:
                     target[k] = copy.deepcopy(patch[k])
-            target["updated_at"] = _now_iso()
+            # ⚠️ 这里**刻意不刷 `updated_at`**（v0.86）：该字段的语义是「最后一次**用户**写入」，
+            # 前端两类列表按它倒序排（新建/编辑过的浮到最前）。而本方法是**运行态回写** ——
+            # 漂移检测每轮跑完都会无条件调它（drift.py）、质量检测/反爬暂停/调度器清扫也都走它；
+            # 刷了就等于把列表变成「最近被爬过的排前面」，不是用户要的「最近操作」。
             cfg[_CONFIG_KEY] = items
             self._save_config(session, row, cfg)
             logger.info(f"采集源运行状态已更新: tenant={tenant_id}, id={source_id}, keys={list(patch.keys())}")

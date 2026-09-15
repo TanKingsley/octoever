@@ -493,6 +493,7 @@ import { useConfirmStore } from '../stores/confirm.js'
 import { useArmConfirm } from '../utils/arm.js'
 import { categoryTone } from '../utils/tone.js'
 import { useGridPageSize, slicePage, TARGET_PAGE_SIZE } from '../utils/useGridPageSize.js'
+import { byUpdatedDesc, latestOf, updatedKey } from '../utils/recentFirst.js'
 
 defineEmits(['new', 'import'])
 const app = useAppStore()
@@ -806,22 +807,35 @@ async function commitSiteOrder(ids) {
 
 const folderGroups = computed(() => {
   const map = new Map()  // top → Map(sub → sites[])
+  const latestByTop = new Map()  // top → 该文件夹内最新一条的 updatedKey（文件夹默认序的排序键）
   for (const d of filtered.value) {
     const { top, sub } = catParts(d.category)
     if (!map.has(top)) map.set(top, new Map())
     const subs = map.get(top)
     if (!subs.has(sub)) subs.set(sub, [])
     subs.get(sub).push(d)
+    const k = updatedKey(d)
+    if (k > (latestByTop.get(top) || '')) latestByTop.set(top, k)
   }
   return [...map.entries()]
     .sort(([a], [b]) => {
-      // 拖过的按名单序；两边都没上过名单才落回默认（拼音 + 「其他」沉底）
+      // ① 拖过的按名单序（手动永远优先）；② 两边都没上过名单才落回**默认序**
       const ra = folderRank.value.get(a)
       const rb = folderRank.value.get(b)
       if (ra !== undefined && rb !== undefined) return ra - rb
       if (ra !== undefined) return -1
       if (rb !== undefined) return 1
-      return a === UNGROUPED ? 1 : b === UNGROUPED ? -1 : byZh(a, b)
+      // 「其他」恒沉底（既有刻意规则）。这个默认序下没有漏洞：新建站点的「业务分类」是**必填闸**
+      // （DataSourceFormModal 的 blank() 注释明写「留空逼用户自己挑，默认『其他』才是真坑」），
+      // 从文件夹里点新建还会预填该文件夹名 —— 新站点不会静默掉进「其他」。
+      if (a === UNGROUPED) return 1
+      if (b === UNGROUPED) return -1
+      // 默认序 = **最近动过的文件夹浮到最前**（v0.86）：新建一个分类下的站点，那个文件夹会冒到顶，
+      // 不用满墙找。排序键与文件夹卡上显示的「最近更新」同源（都走 latestOf/updatedKey）。
+      const la = latestByTop.get(a) || ''
+      const lb = latestByTop.get(b) || ''
+      if (la !== lb) return la < lb ? 1 : -1
+      return byZh(a, b)   // 都没时间戳 / 完全同刻 → 落回拼音，保证顺序确定
     })
     .map(([top, subs]) => {
       // 站点顺序名单是**按文件夹分开的**，故在这里按 top 取自己那一份 —— 用全局 Map 会让
@@ -831,13 +845,17 @@ const folderGroups = computed(() => {
       const ordered = [...subs.entries()]
         .sort(([a], [b]) => (a === '' ? 1 : b === '' ? -1 : byZh(a, b)))
         .map(([sub, sites]) => ({ key: sub, sites: [...sites].sort((a, b) => {
-          // 上过名单的排前按名单序；没上过的（新站点）垫后保持接口原序（sort 稳定）
+          // 上过名单的按名单序（手动优先）；**没上过名单的（新建的）插到它们前面**，
+          // 未上名单项之间按最近操作时间倒序 —— 即「拖过的文件夹保持你排的顺序，
+          // 但新建的站点仍排最前」（v0.86 用户拍板）。
+          // ⚠️ 「最前」= **它所属二级分组内的最前**，不是整个文件夹的最前：站点归哪个二级分组由
+          // category 决定，为了排序把它挪出分组等于一个新建动作顺手改了数据（与「跨二级分组不接」同一红线）。
           const ra = srank.get(a.id)
           const rb = srank.get(b.id)
           if (ra !== undefined && rb !== undefined) return ra - rb
-          if (ra !== undefined) return -1
-          if (rb !== undefined) return 1
-          return 0
+          if (ra !== undefined) return 1
+          if (rb !== undefined) return -1
+          return byUpdatedDesc(a, b)
         }) }))
       const flat = ordered.flatMap(s => s.sites)
       // 收起态预览：网格里的文件夹卡不能只有一行标题（否则是一排细条），
@@ -849,7 +867,9 @@ const folderGroups = computed(() => {
       // 就可能 .length/.slice 抛错，把整个文件夹墙打成白屏（preview 曾经被漏过一次）。
       const urls = flat.reduce((n, d) => n + (Number(d.url_count) || 0), 0)
       const sources = flat.reduce((n, d) => n + (Number(d.linked_source_count) || 0), 0)
-      const latest = flat.reduce((m, d) => (d.updated_at && d.updated_at > m ? d.updated_at : m), '')
+      // 「最近更新」聚合与上面的文件夹排序键**必须同源**（同一个 updatedKey/归一化口径），
+      // 否则会出现「卡上显示 10:00 的却排在显示 09:00 的后面」。
+      const latest = latestOf(flat)
       return {
         key: top, count: flat.length, subs: ordered,
         subCount: ordered.filter(s => s.key).length,   // 二级分组数（'' = 未分层，不计）

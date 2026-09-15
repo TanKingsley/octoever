@@ -580,8 +580,13 @@ class DataSourceStore(TenantConfigStoreMixin):
             for k, v in (health_patch or {}).items():
                 if v is not None:
                     health[k] = v
+            # `ac["updated_at"]` 是 **access 块自己的账**（抽屉表单按它重置本地草稿），照常刷。
             ac["updated_at"] = _now_iso()
-            target["updated_at"] = _now_iso()
+            # ⚠️ 站点**自己**的 `updated_at` 刻意不刷（v0.86）：它的语义是「最后一次**用户**写入」，
+            # 前端站点档案按它倒序排。而本方法是**运行态写**（反爬暂停/恢复、调度器每日清扫
+            # scheduler.py 都会打进来）；刷了就等于把文件夹墙/站点卡变成「最近被反爬拦过的排前面」。
+            # 用户改配置的路径（update / rename_category / update_access / add_url / update_url /
+            # remove_url）继续刷，那些才是「操作」。
             cfg[_CONFIG_KEY] = items
             self._save_config(session, row, cfg)
             logger.info(f"站点访问风控 health 已更新: tenant={tenant_id}, ds={ds_id}")
