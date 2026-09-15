@@ -111,6 +111,111 @@ class TestExtractLinkEntries:
         assert extract_links(LIST_HTML, "li.item a", "https://example.com/list") == [u for u, _ in entries]
 
 
+class TestExtractLinkEntriesRegex:
+    """`link_url_regex` + `link_url_template`（v0.85）：锚点链接由 JS 生成时的自救通道。
+
+    原型就是上海市公安局政策解读：`<a href="javascript:toXxs('<hex>')">`，普通路径把整条丢弃
+    （`_push` 过滤 `javascript:`），合规却因为 `_select` 命中 15 个元素而**通过** —— 症状是
+    「审批通过、实跑产出 0」。这里逐个钉住「正则优先、未命中回落」的每条分支。
+    """
+
+    JS_LIST_HTML = (
+        '<html><body><ul id="NewsListUL">'
+        '<li><a class="ppk" href="javascript:toXxs(\'aabbcc\')" title="甲解读">\n  甲解读\n</a>'
+        '<span>2026-08-24</span></li>'
+        '<li><a class="ppk" href="javascript:toXxs(\'ddeeff\')">乙解读</a></li>'
+        '</ul></body></html>'
+    )
+    RX = r"toXxs\('([0-9a-f]+)'\)"
+    TPL = "/shga/wzXxfbGj/detail?pa={1}"
+    BASE = "https://gaj.sh.gov.cn/shga/wzXxfbGj/getList?pa=27cf"
+
+    def test_js_href_is_rescued_by_regex(self):
+        """`javascript:` 的 href 被正则救回 —— 不加正则这里是 `[]`（本次要修的病灶）。"""
+        assert extract_link_entries(self.JS_LIST_HTML, "ul#NewsListUL li a", self.BASE) == []
+        assert extract_link_entries(self.JS_LIST_HTML, "ul#NewsListUL li a", self.BASE,
+                                    link_url_regex=self.RX, link_url_template=self.TPL) == [
+            ("https://gaj.sh.gov.cn/shga/wzXxfbGj/detail?pa=aabbcc", "甲解读"),
+            ("https://gaj.sh.gov.cn/shga/wzXxfbGj/detail?pa=ddeeff", "乙解读"),
+        ]
+
+    def test_root_relative_template_is_joined_against_the_base_host(self):
+        """根相对模板走 urljoin → 拿到基准页的主机，不出现重复路径段（裸相对才是那个坑）。"""
+        out = extract_link_entries(self.JS_LIST_HTML, "ul#NewsListUL li a", self.BASE,
+                                   link_url_regex=self.RX, link_url_template=self.TPL)
+        assert all(u.startswith("https://gaj.sh.gov.cn/shga/wzXxfbGj/detail?pa=") for u, _ in out)
+
+    def test_mixed_page_keeps_the_real_href_via_fallback(self):
+        """**用户拍板的语义**：正则优先、未命中回落普通路径 —— 同页混着两种条目不丢行。"""
+        body = ('<ul><li><a href="javascript:toXxs(\'abc123\')">甲</a></li>'
+                '<li><a href="/real/detail?id=1">乙</a></li>'
+                '<li><a href="#">丙</a></li></ul>')
+        st: dict = {}
+        out = extract_link_entries(body, "ul li a", "https://x.test/list",
+                                   link_url_regex=self.RX, link_url_template="/d?pa={1}",
+                                   stats_out=st)
+        assert out == [("https://x.test/d?pa=abc123", "甲"), ("https://x.test/real/detail?id=1", "乙")]
+        # `#` 那条两条路都不认（正则不中、回落照旧丢弃）—— 不因为配了正则就把它捡回来
+        assert st == {"configured": True, "matched": 1, "by_regex": 1, "by_fallback": 1}
+
+    def test_onclick_is_a_candidate_attribute(self):
+        """真 URL 也能只挂在 `onclick` 上（href 完全没有）。"""
+        body = '<ul><li><a onclick="go(\'/detail?pa=beef\')">甲</a></li></ul>'
+        # 模板 `{1}` 单独成串（捕获组自己就是一条根相对路径）—— 合法，不能按「裸相对」拦
+        assert extract_link_entries(body, "ul li a", "https://x.test/list",
+                                    link_url_regex=r"go\('([^']+)'\)",
+                                    link_url_template="{1}") == [("https://x.test/detail?pa=beef", "甲")]
+
+    def test_container_selector_reaches_onclick_only_anchors(self):
+        """命中容器（li）时，只挂 onclick 的锚点也要找得到 —— XPath 那一档随正则一起补上。"""
+        body = '<ul><li class="item"><a onclick="go(\'p1\')">甲</a></li></ul>'
+        assert extract_link_entries(body, "li.item", "https://x.test/list",
+                                    link_url_regex=r"go\('([^']+)'\)",
+                                    link_url_template="/d/{1}") == [("https://x.test/d/p1", "甲")]
+
+    def test_template_without_placeholder_is_not_enabled(self):
+        """缺 `{1}`：保存闸会拦（no_placeholder），运行时**同步**不启用 —— 不给「配了却静默不生效」留缝。"""
+        st: dict = {}
+        out = extract_link_entries(self.JS_LIST_HTML, "ul#NewsListUL li a", self.BASE,
+                                   link_url_regex=self.RX, link_url_template="/detail",
+                                   stats_out=st)
+        assert out == [] and st["configured"] is False
+
+    def test_half_pair_is_not_enabled(self):
+        """半配对 = 没配（两键都非空才启用），且如实回报 configured=False 而不是假装在用。"""
+        for kw in ({"link_url_regex": self.RX}, {"link_url_template": self.TPL}):
+            st: dict = {}
+            assert extract_link_entries(self.JS_LIST_HTML, "ul#NewsListUL li a", self.BASE,
+                                        stats_out=st, **kw) == []
+            assert st["configured"] is False
+
+    def test_bare_relative_template_is_refused(self):
+        """裸相对模板会 urljoin 出重复路径段（`…/wzXxfbGj/wzXxfbGj/detail?…`）—— 运行时直接不启用。"""
+        st: dict = {}
+        out = extract_link_entries(self.JS_LIST_HTML, "ul#NewsListUL li a", self.BASE,
+                                   link_url_regex=self.RX,
+                                   link_url_template="wzXxfbGj/detail?pa={1}", stats_out=st)
+        assert out == [] and st["configured"] is False
+
+    def test_bad_regex_fails_open_never_raises(self):
+        """`re.error` / 组数不对一律**回落**，绝不抛 —— 接口直调或历史数据也能照常跑完。"""
+        for bad in ("([", "toXxs", ""):
+            st: dict = {}
+            assert extract_link_entries(self.JS_LIST_HTML, "ul#NewsListUL li a", self.BASE,
+                                        link_url_regex=bad, link_url_template=self.TPL,
+                                        stats_out=st) == []
+            assert st == {"configured": False, "matched": 0, "by_regex": 0, "by_fallback": 0}
+
+    def test_default_path_is_untouched(self):
+        """两键不传时与加此特性前逐字节等价 —— `extract_links` 的其它调用方（分页跟随 /
+        附件候选 / 整站边界）就靠这条不被牵连。"""
+        st: dict = {}
+        with_out = extract_link_entries(LIST_HTML, "li.item a", "https://example.com/list", stats_out=st)
+        assert [u for u, _ in with_out] == extract_links(LIST_HTML, "li.item a", "https://example.com/list")
+        assert with_out == [("https://example.com/a", "甲"), ("https://example.com/b", "乙")]
+        assert st["configured"] is False and st["by_fallback"] == 2 and st["by_regex"] == 0
+
+
 class TestExtractLinkEntriesFromJsonHtml:
     def test_carries_anchor_text_through_the_json_shell(self):
         body = json.dumps({"data": {"html": '<div class="list"><a href="/a">甲通知</a></div>'}})

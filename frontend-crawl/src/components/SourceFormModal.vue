@@ -776,6 +776,35 @@
                   <div class="field-note" style="color:var(--c-hint);font-size:11.5px">从浏览器 DevTools → Network 里那条列表请求的 <b>Payload</b> 抄过来。页码占位 <code>{n}</code>（可带偏移 <code>{n-1}</code>）写在值里即可 —— 此时<b>翻页由请求体驱动、种子 URL 恒定</b>，上方「分页选择器」留空；接口翻到底时返回空列表，引擎自动停。⚠️ 该种子会<b>强制静态</b>（渲染只发 GET，对它无效）</div>
                   <div class="field-note" style="color:var(--c-bad,#c0392b);font-size:11.5px" v-if="!form.parse.request_body.trim()">请求体为空 —— POST 打不出去，引擎会退回 GET</div>
                 </div>
+                <!-- 条目链接由 JS 生成（v0.85）：锚点写成 `<a href="javascript:toXxs('<hex>')">`（真 URL 由
+                     页内 JS 拼），普通抽取把整条丢弃 —— 而合规只看「选择器命中几个元素」，
+                     于是**审批通过、实跑产出 0 行**。两个键把真 URL 从锚点属性里取回来。 -->
+                <div class="form-group full">
+                  <label class="form-label">链接正则 <span style="color:var(--c-hint);font-weight:400">（可选 · 条目链接写在锚点 JS 里时用）</span></label>
+                  <!-- 「被站点接管」徽标行（与附件/请求形态同口径）：台账层声明同键会按键无条件盖掉源级，
+                       摊在用户改值的正下方。 -->
+                  <template v-for="k in OVR_ROW_KEYS_LINKURL" :key="k">
+                    <div v-if="overrideKeys[k]" class="ce-ovr" :class="{ strong: overrideKeys[k].changed }">
+                      <span class="ce-ovr-tag">{{ PARSE_KEY_LABELS[k] }}</span>
+                      <span>运行时实际用</span>
+                      <template v-for="(x, i) in overrideKeys[k].values" :key="i">
+                        <span v-if="i" class="ce-ovr-sep">；</span><code>{{ ovrDisplay(k, x.v) }}</code><span class="ce-ovr-from">（{{ x.from }}）</span>
+                      </template>
+                      <span v-if="overrideKeys[k].changed" class="ce-ovr-bad">&#12288;源级此处填的「{{ overrideKeys[k].mine || '（空）' }}」运行时<strong>不生效</strong></span>
+                      <span v-else class="ce-ovr-fb">（与源级同值，当前无影响）</span>
+                    </div>
+                  </template>
+                  <input class="form-input mono" v-model="form.parse.link_url_regex" placeholder="如 toXxs\('([0-9a-f]+)'\)" />
+                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px">在锚点的 <code>href</code> / <code>onclick</code> / <code>data-url</code> 属性值上搜一次（<b>顺序即优先级，首个命中即胜</b>），<b>恰好 1 个捕获组</b>；没命中的锚点照常按普通 href 抽 —— 同页混着两种条目也不会丢行</div>
+                </div>
+                <div class="form-group full">
+                  <label class="form-label">链接 URL 模板 <span style="color:var(--c-hint);font-weight:400">（可选 · 与正则成对）</span></label>
+                  <input class="form-input mono" v-model="form.parse.link_url_template" placeholder="如 /shga/wzXxfbGj/detail?pa={1}" />
+                  <div class="field-note" style="color:var(--c-hint);font-size:11.5px">用捕获组 1 填 <code>{1}</code> 得到详情页 URL。<b>必须以 <code>/</code> 或 <code>http(s)://</code> 开头</b> —— 裸相对路径（如 <code>wzXxfbGj/detail?pa={1}</code>）会拼出重复的路径段，保存前会被拦下</div>
+                  <!-- 输入框旁就地体检：判定全在后端（与引擎运行时同一份判据），前端只渲染；
+                       两键都没填时整块不渲染（默认路径本就如此）。 -->
+                  <LinkUrlPreview :regex="form.parse.link_url_regex" :template="form.parse.link_url_template" />
+                </div>
               </template>
             </div>
           </div>
@@ -1111,6 +1140,7 @@ import PreviewDebugPanel from './PreviewDebugPanel.vue'  // 试抓预览调试�
 import SiteSelect from './SiteSelect.vue'  // 站点下拉自绘（替换原生 select：玻璃主题下原生弹层灰字/灰条不可控）
 import ColTypeField from './ColTypeField.vue'  // 栏目类型自绘可编辑下拉（替换原生 datalist：可重开换选 + 已选词不入列）
 import PaginationPreview from './PaginationPreview.vue'  // 分页模板配置期预览（v0.64）：判定在后端，列出展开后的列表页
+import LinkUrlPreview from './LinkUrlPreview.vue'  // 链接正则配置期体检（v0.85）：判定同样在后端（parser.link_url_verdict 唯一实现），前端只渲染
 import { revealFieldError } from '../utils/fieldError.js'  // 就地错误：字段消息写 reactive + 定位滚动 + 红闪（无 toast）
 import { rejectToastMsg } from '../utils/rejectMsg.js'  // 多项未通过时 toast 只列项名（与 submitSource 同源一份，勿各写一份）
 import { DEFAULT_UA } from '../ua.js'  // 默认 UA 唯一事实源（真实浏览器 UA）
@@ -1132,7 +1162,7 @@ const dsStore = useDataSourceStore()
 const saving = ref(false)
 /* 试抓预览调试工作台：openDebug 快照当前解析配置 → 面板内以草稿规则重跑 /crawl/preview（不入库） */
 const debugOpen = ref(false)
-const debugInit = reactive({ selector: '', title_selector: '', content_selector: '', pagination: '', data_path: '', url_field: '', html_under_json: false, render_wait: 15 })
+const debugInit = reactive({ selector: '', title_selector: '', content_selector: '', pagination: '', data_path: '', url_field: '', html_under_json: false, link_url_regex: '', link_url_template: '', render_wait: 15 })
 const isEdit = !!props.source
 const hasTemplate = !!props.template && !isEdit
 
@@ -1466,6 +1496,8 @@ function blank() {
              /* 直连 POST 列表接口（v0.67）：种子 URL 就是接口地址，页码可放在请求体里。
                 源级用 **GET/POST 二值**（与后端 _normalize_parse 同口径），缺省 GET = 零存量影响 */
              request_method: 'GET', request_body: '',
+             /* 条目链接写在锚点 JS 里（v0.85）：正则 + 模板成对，源级两者都空 = 功能关闭（零存量影响） */
+             link_url_regex: '', link_url_template: '',
              include_title: true, include_content: true, max_pages: _listPagesDefault(), fields: [] },
     parse_rules: [],  // 跨站装配源携带的「站点解析快照」（v0.49）：无归属 list_page 按 URL host 逐站选规则
     parse_from_ledger: false,  // v0.54：无归属源是否按种子域名接管站点台账解析。仅装配屏置 true；手配源缺省 false = 台账完全不参与
@@ -1678,7 +1710,11 @@ const linkedUnrestricted = computed(() => linkLocked.value && !!(selectedDs.valu
    html 白名单（下方 PD_TEXT_KEYS + html_under_json，与后端 _normalize_parse_rules 剥三键双保险）——
    max_pages/include 多站路径引擎读 base 本就无效、fields 一贯源级自写，故不进规则（结构性不变）。
    无 parse_default 的站不产规则 → 该站种子落回表单 base parse。 */
-const PD_TEXT_KEYS = ['content_selector', 'title_selector', 'selector', 'pagination', 'data_path', 'url_field', 'attachment_selector']
+const PD_TEXT_KEYS = ['content_selector', 'title_selector', 'selector', 'pagination', 'data_path', 'url_field', 'attachment_selector',
+                      // link_url_regex / link_url_template（v0.85）：结构性键（后端 _SITE_PARSE_KEYS 同族），
+                      // 站点解析默认会随域名规则下发。漏在这里 → 本表单派生的规则快照把两键静默丢掉，
+                      // 装配源那侧就再也拿不到正则（「配了却不生效」的镜像位点坑）。
+                      'link_url_regex', 'link_url_template']
 function hasParseDefault(ds) {
   const pd = (ds && typeof ds.parse_default === 'object' && ds.parse_default) || {}
   if (pd.html_under_json === true) return true
@@ -1940,6 +1976,8 @@ const OVR_ROW_KEYS_MAIN = ['title_selector', 'content_selector']
 const OVR_ROW_KEYS_ATTACH = ['attachment_selector', 'attachment_mode', 'attachment_min_chars']
 // v0.67 请求形态两键：徽标跟着字段走（与附件同理由），落在「列表接口」区的 POST 块内
 const OVR_ROW_KEYS_REQ = ['request_method', 'request_body']
+// v0.85 链接正则两键：徽标跟着字段走（同理由），落在列表接口区新增的「链接正则」块内
+const OVR_ROW_KEYS_LINKURL = ['link_url_regex', 'link_url_template']
 
 /* ── ASSEMBLE 屏（v0.47）：按栏目类型跨站装配集合源（PICK 第 4 卡） ──
    打标体系 = 入口链接 col_type（主题向，与页面结构 url_type 正交）。装配 = 把全部启用站点里
@@ -2067,6 +2105,9 @@ if (isEdit) {
                     回显的是字面 GET/POST 而不是 ''。请求体原样回显（不 trim）。 */
                  request_method: p.request_method === 'POST' ? 'POST' : 'GET',
                  request_body: p.request_method === 'POST' ? String(p.request_body || '') : '',
+                 /* 链接正则（v0.85）：源级是「两键各自独立文本」，未配对的值照样落库
+                    （后端 _link_url_pair 只做类型收口、不丢弃；配对与否由合规自检带证据驳回） */
+                 link_url_regex: String(p.link_url_regex || ''), link_url_template: String(p.link_url_template || ''),
                  /* 最大抓取列表页回显（存量缺省 → 全局默认，保存即固化）；非 list_page 不下发 */
                  max_pages: _listPagesOf(p.max_pages),
                  /* 默认抓取开关：存量缺键/undefined 均视为开（!== false），编辑回显才不失真 */
@@ -2332,6 +2373,10 @@ function openDebug() {
   debugInit.data_path = p.data_path || ''
   debugInit.url_field = p.url_field || ''
   debugInit.html_under_json = !!(p && p.html_under_json)
+  /* 链接正则带进面板：它是**解析**的一部分（决定条目 URL 怎么来），面板里能看到「正则在这页中了几条」
+     —— 与请求形态（只影响怎么发请求）不同，后者刻意不带。 */
+  debugInit.link_url_regex = p.link_url_regex || ''
+  debugInit.link_url_template = p.link_url_template || ''
   // 面板渲染等待初值 = 源表单当前值（表单可配 0..30；快照进面板便于浏览器模式即时调）
   const fw = Number(form.fetch.render_wait)
   debugInit.render_wait = Number.isFinite(fw) ? Math.max(0, Math.min(30, fw)) : 15
@@ -2362,6 +2407,9 @@ async function runDebugPreview(draft) {
     data_path: String(draft.data_path || '').trim(),
     url_field: String(draft.url_field || '').trim(),
     html_under_json: !!draft.html_under_json,
+    /* 链接正则两键随草稿（v0.85）：面板可改可试 —— 引擎按它们抽条目链接，属「解析」范畴 */
+    link_url_regex: String(draft.link_url_regex || '').trim(),
+    link_url_template: String(draft.link_url_template || '').trim(),
     /* 请求形态不参与面板草稿（面板只试「解析」，不试「怎么发请求」）——沿用表单值，
        否则试抓会用 GET 去打一个只答 POST 的接口，恒 0 命中，用户以为选择器写错了。
        buildPayload 已按「成对」归一，这里原样带过来即可（见那边注释）。 */
@@ -2602,6 +2650,11 @@ function buildPayload() {
       request_method: (_reqMethodOf(form.parse.request_method) && _reqBodyOf(form.parse.request_body))
         ? 'POST' : 'GET',
       request_body: _reqMethodOf(form.parse.request_method) ? _reqBodyOf(form.parse.request_body) : '',
+      /* 链接正则 + 模板（v0.85）：**各自独立下发**、不按成对折（与请求形态刻意相反）—— 后端
+         `_link_url_pair` 不丢弃未配对的值（静默丢掉用户刚写的正则是本仓点名过的失败形态），
+         合法性交给合规配置自检带证据驳回。trim 同其余文本键。 */
+      link_url_regex: (form.parse.link_url_regex || '').trim(),
+      link_url_template: (form.parse.link_url_template || '').trim(),
       /* 默认抓取开关：字面 false 才关，undefined/缺省视为开（后端 normalize 同口径） */
       include_title: form.parse.include_title !== false,
       include_content: form.parse.include_content !== false,

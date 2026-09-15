@@ -1,5 +1,5 @@
 <!-- 台账层解析编辑器（v0.50）——站点「解析默认」（DataSourceFormModal 卡③）与「入口链接独立解析」
-     （ParseOverrideField 内芯）共用同一套字段：结构选择器 6 键 + html 布尔 + 列表页预算 max_pages +
+     （ParseOverrideField 内芯）共用同一套字段：结构选择器 8 键（含 v0.85 的链接正则两键）+ html 布尔 + 列表页预算 max_pages +
      内容提取配置（默认字段两行 + 自定义字段表）。
      键模型 = 后端 _SITE_PARSE_KEYS ∪ 运行时行为键（_normalize_site_parse 口径）；v-model 绑定一个
      **编辑形态**对象（lpBlank/lpFill 产生）：文本键空串占位、html 布尔、max_pages/include **声明式**
@@ -35,6 +35,24 @@
       <div class="form-group">
         <label class="form-label"><span>条目 URL 字段</span></label>
         <input class="form-input mono" v-model="m.url_field" placeholder="url" />
+      </div>
+      <!-- 条目链接由 JS 生成（v0.85）：条目锚点写成 `<a href="javascript:toXxs('<hex>')">`（真 URL 由页内 JS 拼）
+           时用一条正则从锚点属性里取真 URL。本层**声明式**（留空 = 随源级，与附件/请求形态同纪律）——
+           与请求形态**不同**：后端对这两键不要求配对（未配对的值照样落库，合法性由合规自检带证据驳回），
+           故这里两个输入框各自留空即不声明，半声明的红字由卡上方 lpIssues 给出。
+           ⚠️ 与「条目选择器」是两回事：selection 选哪些元素，这里决定从元素上怎么取 URL。 -->
+      <div class="form-group">
+        <label class="form-label"><span>链接正则 <span style="color:var(--c-hint);font-weight:400">（可选 · 留空 = 随源级）</span></span></label>
+        <input class="form-input mono" v-model="m.link_url_regex" placeholder="如 toXxs\('([0-9a-f]+)'\)" />
+        <div class="form-hint" style="color:var(--c-hint);font-size:11.5px">在锚点的 <code>href</code> / <code>onclick</code> / <code>data-url</code> 值上搜一次（顺序即优先级），<b>恰好 1 个捕获组</b>；没命中的锚点照常按普通 href 抽</div>
+      </div>
+      <div class="form-group">
+        <label class="form-label"><span>链接 URL 模板 <span style="color:var(--c-hint);font-weight:400">（可选 · 与正则成对）</span></span></label>
+        <input class="form-input mono" v-model="m.link_url_template" placeholder="如 /shga/wzXxfbGj/detail?pa={1}" />
+        <div class="form-hint" style="color:var(--c-hint);font-size:11.5px">用捕获组 1 填 <code>{1}</code>；须以 <code>/</code> 或 <code>http(s)://</code> 开头（裸相对路径会拼出重复路径段）</div>
+        <!-- 输入框旁就地体检（v0.85）：判定全在后端（与引擎运行时同一份判据），前端只渲染；
+             两键都留空时整块不渲染（不声明本就如此）。 -->
+        <LinkUrlPreview :regex="m.link_url_regex" :template="m.link_url_template" />
       </div>
       <!-- 直连 POST 列表接口（v0.67）：本层**声明式** —— 留空 = 随源级（与附件两个行为键同纪律）。
            两键在后端**成对**落键（只有方法没有体 = 不声明），故这里只在选中 POST 时才要请求体，
@@ -177,6 +195,7 @@ import { useAppStore } from '../stores/app.js'
 import { createSelectorLinter } from '../utils/selectorLint.js'
 import PaginationPreview from './PaginationPreview.vue'  // 分页模板配置期预览（v0.64）：判定在后端
 import AttachmentFields from './AttachmentFields.vue'  // 附件正文字段块（v0.65）：与采集源表单共用同一份，含 declarative 声明式语义
+import LinkUrlPreview from './LinkUrlPreview.vue'  // 链接正则配置期体检（v0.85）：判定同样在后端，前端只渲染
 import { FIELD_SPECS, FIELD_MAX, fieldNameIssue, lpBlank, lpIncludeOn, lpIssues, seedFieldParams, REQUEST_METHOD_LABELS } from '../utils/parseProfile.js'  // _minCharsOf 已随附件块移入 AttachmentFields
 
 const props = defineProps({

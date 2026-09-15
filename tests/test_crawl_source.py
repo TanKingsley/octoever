@@ -493,6 +493,16 @@ def _item(res, name):
 
 _LIST_HTML = '<html><body><ul><li class="item"><a href="/a">A</a></li></ul></body></html>'
 
+# 条目链接由 JS 生成（上海政策解读的真实形态）：`_select` 命中，而 `extract_links` 因为
+# `_push` 过滤 `javascript:` 返回 [] —— 正是「合规通过、实跑产出 0」那份样本。
+_JS_LIST_HTML = ('<html><body><ul id="NewsListUL">'
+                 '<li><a class="ppk" href="javascript:toXxs(\'aabbcc\')">甲解读</a></li>'
+                 '<li><a class="ppk" href="javascript:toXxs(\'ddeeff\')">乙解读</a></li>'
+                 '</ul></body></html>')
+_JS_PARSE = {"selector": "ul#NewsListUL li a",
+             "link_url_regex": r"toXxs\('([0-9a-f]+)'\)",
+             "link_url_template": "/detail?pa={1}"}
+
 
 class TestComplianceDiagnostics:
     """2026-09-14：检查不再「一次只报一个错」，且拒审文案给**证据**而不是猜测。
@@ -628,6 +638,86 @@ class TestComplianceDiagnostics:
         res = _StubRun(src, fetcher)
         assert _item(res, "配置自检")["ok"] is False
         assert _item(res, "robots.txt")["ok"] is False
+
+    # ── P2：链接正则（v0.85）──
+
+    def _run_link_url(self, parse):
+        src = _sample_source(parse={"selector": "ul#NewsListUL li a", **parse})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, _JS_LIST_HTML),
+        })
+        return _StubRun(src, fetcher)
+
+    def test_config_check_link_url_unpaired_rejected(self):
+        """半配对 = 引擎不启用正则 → 静默退回普通抽取，在提交时就该拦下。"""
+        res = self._run_link_url({"link_url_regex": r"toXxs\('([0-9a-f]+)'\)"})
+        assert res["ok"] is False
+        detail = _item(res, "配置自检")["detail"]
+        assert "成对" in detail and "URL 模板" in detail
+
+    def test_config_check_link_url_bad_regex_rejected(self):
+        res = self._run_link_url({"link_url_regex": "([", "link_url_template": "/d?pa={1}"})
+        assert res["ok"] is False
+        assert "编译失败" in _item(res, "配置自检")["detail"]
+
+    def test_config_check_link_url_group_count_rejected(self):
+        """0 个捕获组（没括号）：模板里的 `{1}` 无处安放。"""
+        res = self._run_link_url({"link_url_regex": r"toXxs\('[0-9a-f]+'\)",
+                                  "link_url_template": "/d?pa={1}"})
+        assert res["ok"] is False
+        assert "恰好 1 个捕获组" in _item(res, "配置自检")["detail"]
+
+    def test_config_check_link_url_missing_placeholder_rejected(self):
+        res = self._run_link_url({"link_url_regex": r"toXxs\('([0-9a-f]+)'\)",
+                                  "link_url_template": "/d?pa"})
+        assert res["ok"] is False
+        assert "{1}" in _item(res, "配置自检")["detail"]
+
+    def test_config_check_link_url_bare_relative_rejected(self):
+        """裸相对模板会 urljoin 出重复路径段 —— 实测过的坑，保存前拦下。"""
+        res = self._run_link_url({"link_url_regex": r"toXxs\('([0-9a-f]+)'\)",
+                                  "link_url_template": "wzXxfbGj/detail?pa={1}"})
+        assert res["ok"] is False
+        assert "重复路径" in _item(res, "配置自检")["detail"]
+
+    def test_config_check_link_url_valid_passes(self):
+        res = self._run_link_url(_JS_PARSE)
+        assert res["ok"] is True
+        assert _item(res, "配置自检")["detail"] == "配置自检通过"
+
+    def test_link_url_regex_hits_are_reported(self):
+        """配对了 → 抽链真出得来，且把条数报出来（用户据此确认「正则确实用上了」）。"""
+        res = self._run_link_url(_JS_PARSE)
+        detail = _item(res, "选择器命中")["detail"]
+        assert "选择器命中 2 个元素" in detail and "链接正则抽出 2 条" in detail
+
+    def test_link_url_regex_zero_match_blocks_with_evidence(self):
+        """**本特性的核心判据**：选择器命中 ≠ 抽得到链接。
+
+        `_select` 命中 2 个元素（老判据会判通过），而正则在这批锚点上一处不中 → 实跑必产出 0 条。
+        必须阻断，并给出「锚点上到底挂着什么」的证据，而不是让用户猜正则哪里写错了。
+        """
+        res = self._run_link_url({"selector": "ul#NewsListUL li a",
+                                  "link_url_regex": r"openDetail\('(\d+)'\)",
+                                  "link_url_template": "/d?id={1}"})
+        assert res["ok"] is False
+        detail = _item(res, "选择器命中")["detail"]
+        assert "一处也没命中" in detail
+        assert "javascript:toXxs('aabbcc')" in detail  # 证据：真实的属性值
+
+    def test_link_url_regex_zero_match_when_selector_hits_only_nav(self):
+        """选择器打偏到导航链上（普通 href）—— 正则 0 命中同样要报，不能因「有产出」就放行。"""
+        src = _sample_source(parse={"selector": "li.item a",
+                                    "link_url_regex": r"toXxs\('([0-9a-f]+)'\)",
+                                    "link_url_template": "/d?pa={1}"})
+        fetcher = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/items": (200, _LIST_HTML),
+        })
+        res = _StubRun(src, fetcher)
+        assert res["ok"] is False
+        assert "一处也没命中" in _item(res, "选择器命中")["detail"]
 
     # ── P3：0 命中给证据，不给猜测 ──
 
@@ -1787,6 +1877,126 @@ class TestPreviewPaginationEndpoint:
         """前端可能传来 null / 数字 → str() 兜住，不抛（种子为 null → 按缺种子处理）。"""
         r = _client("crawl_editor").post(self.URL, json={"seed": None, "template": 123})
         assert r.status_code == 200 and r.json()["kind"] == "no_seed"
+
+
+class TestLinkUrlParseKeys:
+    """`link_url_regex`/`link_url_template`（v0.85）的两处白名单 —— 漏一处就是**静默丢弃**。
+
+    源级 `_normalize_parse` 是**硬编码闭合 dict**（不在返回里就没）；台账层要看 `_SITE_PARSE_KEYS`。
+    两边都验，因为「配了却没存上」在本仓是反复栽过的形态。
+    """
+
+    RX = r"toXxs\('([0-9a-f]+)'\)"
+    TPL = "/shga/wzXxfbGj/detail?pa={1}"
+
+    def test_source_level_save_keeps_both_keys(self):
+        it = _new_source(parse={"selector": "ul li a", "link_url_regex": self.RX,
+                                "link_url_template": self.TPL})
+        assert it["parse"]["link_url_regex"] == self.RX
+        assert it["parse"]["link_url_template"] == self.TPL
+
+    def test_missing_keys_default_to_empty(self):
+        """缺键 → 空串（不是 None）：引擎 `(x or "").strip()` 与合规判定都按空串口径。"""
+        parse = _new_source()["parse"]
+        assert parse["link_url_regex"] == "" and parse["link_url_template"] == ""
+
+    def test_non_string_input_is_treated_as_unset(self):
+        """接口直调 / CSV 导入送来的 dict 若被 `str()` 成 Python repr 存下去，就是一条**必然编译失败**
+        的假正则 —— 宁可当没配（同 `_request_body_value` 的判据）。"""
+        it = _new_source(parse={"selector": "ul li a", "link_url_regex": {"a": 1},
+                                "link_url_template": ["/d?pa={1}"]})
+        assert it["parse"]["link_url_regex"] == "" and it["parse"]["link_url_template"] == ""
+
+    def test_ledger_layer_carries_both_keys(self):
+        """结构性键族：站点解析默认 / 入口链接 override 都要能带（同 data_path/url_field）。"""
+        from octoever.crawl.source_store import _normalize_parse_rules, _normalize_site_parse
+
+        site_parse = _normalize_site_parse({"selector": "ul li a", "link_url_regex": self.RX,
+                                            "link_url_template": self.TPL})
+        assert site_parse["link_url_regex"] == self.RX
+        assert site_parse["link_url_template"] == self.TPL
+
+        # 域名规则（站点解析默认快照）只带结构键 —— 这两把键属结构族，必须留住
+        rules = _normalize_parse_rules([{"domains": ["example.com"], "parse": site_parse}])
+        assert rules[0]["parse"]["link_url_regex"] == self.RX
+
+        # URL 规则（入口链接 override）同样带得住
+        rules2 = _normalize_parse_rules([{"urls": ["https://example.com/list"], "parse": site_parse}])
+        assert rules2[0]["parse"]["link_url_template"] == self.TPL
+
+
+class TestPreviewLinkUrlEndpoint:
+    """POST /crawl/preview-link-url —— 链接正则配置期预览（零 IO，不接预览限流器）。"""
+
+    URL = "/api/v1/crawl/preview-link-url"
+    RX = r"toXxs\('([0-9a-f]+)'\)"
+    TPL = "/shga/wzXxfbGj/detail?pa={1}"
+
+    def test_valid_pair_passes(self, _users):
+        r = _client("crawl_editor").post(self.URL, json={
+            "link_url_regex": self.RX, "link_url_template": self.TPL})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True and body["kind"] == "ok"
+        # 候选属性顺序由后端下发，前端不自己列一份
+        assert body["attr_order"] == ["href", "onclick", "data-url"]
+
+    def test_unpaired_diagnosed(self, _users):
+        r = _client("crawl_editor").post(self.URL, json={
+            "link_url_regex": self.RX, "link_url_template": ""})
+        assert r.status_code == 200
+        assert r.json()["kind"] == "unpaired"
+
+    def test_samples_are_tried_and_shown(self, _users):
+        """贴几段真实属性值 → 回显拼出来的 URL（填完即见，不用先存再试抓）。"""
+        r = _client("crawl_editor").post(self.URL, json={
+            "link_url_regex": self.RX, "link_url_template": self.TPL,
+            "samples": ["javascript:toXxs('aabbcc')", "#"]})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True and body["tested"] is True
+        assert body["results"] == [{"value": "javascript:toXxs('aabbcc')",
+                                    "url": "/shga/wzXxfbGj/detail?pa=aabbcc"}]
+
+    def test_zero_hit_samples_blocked(self, _users):
+        r = _client("crawl_editor").post(self.URL, json={
+            "link_url_regex": self.RX, "link_url_template": self.TPL, "samples": ["/a?id=1"]})
+        assert r.status_code == 200
+        assert r.json()["kind"] == "no_match"
+
+    def test_viewer_forbidden(self, _users):
+        r = _client("crawl_viewer").post(
+            self.URL, json={"link_url_regex": self.RX, "link_url_template": self.TPL})
+        assert r.status_code == 403
+
+    def test_requires_token(self, _users):
+        r = TestClient(app).post(self.URL, json={"link_url_regex": self.RX})
+        assert r.status_code == 401
+
+    def test_missing_fields_do_not_500(self, _users):
+        """入参全缺（前端首屏 / 清空输入）→ 恒 200 + 结构化结果，不能 500。"""
+        r = _client("crawl_editor").post(self.URL, json={})
+        assert r.status_code == 200 and r.json()["kind"] == "empty"
+
+    def test_non_string_fields_coerced(self, _users):
+        r = _client("crawl_editor").post(self.URL, json={
+            "link_url_regex": None, "link_url_template": 123})
+        assert r.status_code == 200 and r.json()["kind"] == "empty"
+
+    def test_overlong_input_truncated_not_500(self, _users):
+        """超长入参被钳制（端点无 IO，但不能让它变成内存放大器）。"""
+        r = _client("crawl_editor").post(self.URL, json={
+            "link_url_regex": "x" * 5000, "link_url_template": "/d?pa={1}" + "y" * 5000})
+        assert r.status_code == 200
+        assert r.json()["kind"] in ("group_count", "bad_regex")
+
+    def test_samples_capped(self, _users):
+        """样本最多 20 条 —— 不接预览限流，尺寸上限就是唯一的护栏。"""
+        r = _client("crawl_editor").post(self.URL, json={
+            "link_url_regex": self.RX, "link_url_template": self.TPL,
+            "samples": ["javascript:toXxs('%02x')" % i for i in range(50)]})
+        assert r.status_code == 200
+        assert len(r.json()["results"]) <= 5  # _SHOWN
 
 
 class TestPreviewSelectorHits:

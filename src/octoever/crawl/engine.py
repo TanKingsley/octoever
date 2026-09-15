@@ -1696,6 +1696,23 @@ async def run_crawl(
         # 各处一律 `detail_titles.get(u) or 回落`，缺了就回到 v0.70 的行为。
         # 同名同 URL 重复出现时**首个胜出**（`setdefault`）：与 `_list_extract` 的 URL 去重同序。
         detail_titles: dict[str, str] = {}
+        # 链接正则的落地情况（v0.85 `link_url_regex`/`link_url_template`）：跨列表页累计，
+        # 只用于**试抓预览**回传「配了正则到底用上没有」（正式 run 不写 stats）。
+        # 两条列表路径（`_links_from` 规则路 / `_list_extract` 无规则路）都往这里折 —— 与那两个
+        # 函数本身「必须保持一致」是同一条纪律，漏一处就是「规则源预览正常、普通源看着 0 命中」。
+        link_stats: dict = {"configured": False, "matched": 0, "by_regex": 0, "by_fallback": 0}
+
+        def _note_link_stats(page: dict) -> None:
+            """累计单页的链接正则计数；试抓预览时同步挂到 `stats` 供 routes 回传。"""
+            if page.get("configured"):
+                link_stats["configured"] = True
+            for _k in ("matched", "by_regex", "by_fallback"):
+                link_stats[_k] += int(page.get(_k) or 0)
+            # 仅在**真配了**正则时才挂（与 routes._preview_link_url 的「没配 → None」对齐）：
+            # 没配的源整个键缺席，前端零感知，不用去猜「configured:false 是什么意思」
+            if preview and stats is not None and link_stats["configured"]:
+                stats["link_url_stats"] = dict(link_stats)
+
         # 持续增量（v0.34）：仅「发现新 URL」的列表/站点地图源，且源级开关打开才生效；
         # 试抓/探测（preview）不套基线——展示的是当前页面形态而非增量 diff。
         incremental = (not preview and src_type in _INCREMENTAL_TYPES
@@ -1741,7 +1758,14 @@ async def run_crawl(
                 if bool(dp) or looks_like_json(body):
                     return [(u, "") for u in extract_urls_from_json(body, data_path=dp, url_field=uf, base_url=lp)]
                 # Jpage 内嵌 XML：条目抽取走派生虚拟列表文档（翻页/归档仍用原始 body，见 _list_extract_body）
-                return extract_link_entries(_list_extract_body(body, eff, lp), sel, lp)
+                # 链接正则（v0.85）：与 `_list_extract` 同参 —— 两处形态必须一致（见那里的告诫）。
+                _page_stats: dict = {}
+                out = extract_link_entries(_list_extract_body(body, eff, lp), sel, lp,
+                                           link_url_regex=(eff.get("link_url_regex") or "").strip(),
+                                           link_url_template=(eff.get("link_url_template") or "").strip(),
+                                           stats_out=_page_stats)
+                _note_link_stats(_page_stats)
+                return out
 
             for seed in rules_seeds:
                 if len(collected_r) >= limit or list_attempts_r >= rules_list_limit:
@@ -1884,6 +1908,11 @@ async def run_crawl(
             # html_under_json（异步 CMS 列表）：data_path 落点是「HTML 字符串」而非条目数组——引擎把该
             # 字段内容当 HTML，用条目选择器 selector 二次抽 <a href>（url_field 忽略）。仅 list_page 有效。
             html_under_json = parse_cfg.get("html_under_json") is True
+            # link_url_regex / link_url_template（v0.85）：条目链接由 JS 生成（锚点只挂
+            # `javascript:toXxs('…')`）时，用一条正则从**锚点属性值**取真 URL、按模板拼出来。
+            # 两键都空 = 特性关闭（默认，零存量影响）；判据与编译在 parser.link_url_verdict。
+            link_url_regex = (parse_cfg.get("link_url_regex") or "").strip()
+            link_url_template = (parse_cfg.get("link_url_template") or "").strip()
             seeds = [s for s in source.get("seeds") or [] if s]
             seed_set: set[str] = set(seeds)
             # v0.48：单轮最多抓取的列表页数（含种子页，整轮预算）。逐源 parse.max_pages 可配，
@@ -1949,7 +1978,14 @@ async def run_crawl(
                                                                        url_field=url_field, base_url=lp)]
                 else:
                     # Jpage 内嵌 XML：条目抽取走派生虚拟列表文档（翻页/归档仍用原始 body）
-                    entries = extract_link_entries(_list_extract_body(body, parse_cfg, lp), selector, lp)
+                    # 链接正则（v0.85）：只走 HTML 这一路 —— JSON 两形态的 URL 来自 JSON 字段，
+                    # 不是锚点属性，正则在那里无从下手（`_links_from` 同口径）。
+                    _page_stats: dict = {}
+                    entries = extract_link_entries(_list_extract_body(body, parse_cfg, lp), selector, lp,
+                                                   link_url_regex=link_url_regex,
+                                                   link_url_template=link_url_template,
+                                                   stats_out=_page_stats)
+                    _note_link_stats(_page_stats)
                 return entries, use_json
 
             if is_url_pagination or body_pagination:

@@ -1255,6 +1255,77 @@ def test_read_source_crawl_missing_source_raises(monkeypatch):
 
 # ───────────────────────── 试抓预览（preview=True） ─────────────────────────
 
+class TestListPageLinkUrlRegex:
+    """`link_url_regex` + `link_url_template`（v0.85）**端到端**：引擎两个抽取位点都要传进去。
+
+    原型 = 上海市公安局政策解读：条目锚点只挂 `javascript:toXxs('<hex>')`，`_push` 把整条丢弃
+    （`extract_links` → `[]`），而合规只看 `_select` 命中数 → 通过。症状「审批通过、实跑产出 0」。
+    """
+
+    LIST = ('<html><body><ul id="NewsListUL">'
+            '<li><a class="ppk" href="javascript:toXxs(\'aabbcc\')">甲解读</a></li>'
+            '<li><a class="ppk" href="javascript:toXxs(\'ddeeff\')">乙解读</a></li>'
+            '</ul></body></html>')
+    PARSE = {"selector": "ul#NewsListUL li a", "content_selector": ".detail",
+             "link_url_regex": r"toXxs\('([0-9a-f]+)'\)",
+             "link_url_template": "/shga/wzXxfbGj/detail?pa={1}"}
+
+    def _src(self, **parse_over):
+        parse = dict(self.PARSE)
+        parse.update(parse_over)
+        return _approved_source(type="list_page", seeds=["https://example.com/list"], parse=parse)
+
+    def _fetcher(self):
+        return StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, self.LIST),
+            "https://example.com/shga/wzXxfbGj/detail?pa=aabbcc":
+                (200, '<html><body><div class="detail">正文甲</div></body></html>'),
+            "https://example.com/shga/wzXxfbGj/detail?pa=ddeeff":
+                (200, '<html><body><div class="detail">正文乙</div></body></html>'),
+        })
+
+    def test_regex_rescues_js_links_end_to_end(self, tmp_path):
+        items = asyncio.run(run_crawl(self._src(), fetcher=self._fetcher(), raw_root=tmp_path,
+                                      tenant_id="default"))
+        assert {i["_url"] for i in items} == {
+            "https://example.com/shga/wzXxfbGj/detail?pa=aabbcc",
+            "https://example.com/shga/wzXxfbGj/detail?pa=ddeeff",
+        }
+        # 正则拼出的 URL **真的被当作详情页去抓了**（内容来自那两个桩页，不是列表页自己）
+        assert sorted(i["content"] for i in items) == ["正文乙", "正文甲"]
+
+    def test_without_the_regex_the_source_produces_nothing(self, tmp_path):
+        """病灶本身：不配正则，同一份页面、同一个选择器 → 一条都出不来。"""
+        items = asyncio.run(run_crawl(self._src(link_url_regex="", link_url_template=""),
+                                      fetcher=self._fetcher(), raw_root=tmp_path,
+                                      tenant_id="default"))
+        assert items == []
+
+    def test_half_pair_changes_nothing(self, tmp_path):
+        """只填一个 = 没配（引擎不启用）—— 保存闸会拦，这里是给接口直调/历史数据的兜底。"""
+        items = asyncio.run(run_crawl(self._src(link_url_template=""),
+                                      fetcher=self._fetcher(), raw_root=tmp_path,
+                                      tenant_id="default"))
+        assert items == []
+
+    def test_preview_reports_link_url_stats(self, tmp_path):
+        """试抓预览回传正则落地情况；没配正则的源该键缺席（前端零感知）。"""
+        stats: dict = {}
+        asyncio.run(run_crawl(self._src(status="draft", enabled=False),
+                              fetcher=self._fetcher(), tenant_id="default", rate_per_min=0,
+                              fetch_limit=5, stats=stats, raw_root=tmp_path, preview=True))
+        assert stats.get("link_url_stats") == {"configured": True, "matched": 2,
+                                               "by_regex": 2, "by_fallback": 0}
+
+        stats2: dict = {}
+        asyncio.run(run_crawl(self._src(status="draft", enabled=False,
+                                        link_url_regex="", link_url_template=""),
+                              fetcher=self._fetcher(), tenant_id="default", rate_per_min=0,
+                              fetch_limit=5, stats=stats2, raw_root=tmp_path, preview=True))
+        assert "link_url_stats" not in stats2
+
+
 class TestPreview:
     """preview=True：跳过「已批准且启用」门槛、不写原始 HTML，抓取/解析照常。"""
 

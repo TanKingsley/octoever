@@ -393,7 +393,100 @@ def _strip_tags_fallback(body: str, content_selector: str = "") -> str:
     return text.strip()
 
 
-def extract_link_entries(body: str, selector: str, base_url: str) -> list[tuple[str, str]]:
+# 用户自定义链接正则的候选属性：顺序即优先级，**首个命中即胜**。`onclick` 在列是因为
+# 「锚点只挂 JS 调用、真 URL 藏在参数里」正是本特性的靶心（上海 `toXxs('<hex>')`）。
+_LINK_URL_ATTRS = ("href", "onclick", "data-url")
+# 候选属性值截断：用户正则会跑在**对手可控**的页面内容上，先限长再搜（Python `re` 无超时）。
+_LINK_URL_VALUE_MAX = 4000
+
+
+def link_url_verdict(regex: str, template: str) -> tuple[str, str]:
+    """判定 `link_url_regex` + `link_url_template` 这一对配置 → `(kind, message)`。
+
+    kind ∈ `empty`（两键都空 = 特性关闭，**可用**）/ `ok` / `unpaired` / `bad_regex` /
+    `group_count` / `no_placeholder` / `rel_template`。只有 `empty` 与 `ok` 算通过。
+
+    **这是唯一的判据实现**：运行时（`compile_link_url_regex`）拿它决定要不要启用正则，
+    保存闸与前端体检（`link_url_lint.explain_link_url`）拿它出人话 —— 两处各判各的必然分叉
+    （本仓 legacy_tls / compliance 漏同步那类静默失败）。**纯函数、零 IO、绝不抛异常。**
+
+    模板为什么必须是绝对地址或根相对：`urljoin` 对**裸相对**模板会替换基准 URL 的最后一段 ——
+    `urljoin("…/shga/wzXxfbGj/getList?pa=…", "wzXxfbGj/detail?pa={1}")` 得到
+    `…/shga/wzXxfbGj/wzXxfbGj/detail?pa=…`（重复路径段，实测）。绝对地址与 `/` 开头的根相对都不会。
+    """
+    regex = (regex or "").strip()
+    template = (template or "").strip()
+    if not regex and not template:
+        return "empty", "未配置：条目链接按锚点的 href / data-url 普通抽取。"
+    if not regex or not template:
+        missing = "正则" if not regex else "URL 模板"
+        return "unpaired", (
+            f"两个键必须成对：当前只填了{missing}。半配对时引擎不会启用正则"
+            "（会静默退回普通抽取、什么都抓不到），请补齐另一个或两个都清空。"
+        )
+    try:
+        rx = re.compile(regex)
+    except re.error as e:
+        return "bad_regex", f"正则编译失败：{str(e)[:160]}"
+    if rx.groups != 1:
+        return "group_count", (
+            f"正则需要**恰好 1 个捕获组**（当前 {rx.groups} 个）—— 模板里只有 `{{1}}` 这一个占位，"
+            "把要取的那段用一对括号括起来。"
+        )
+    if "{1}" not in template:
+        return "no_placeholder", (
+            "URL 模板缺少 `{1}` 占位符 —— 没有它，正则捕获到的值无处安放，每条都会拼出同一个地址。"
+        )
+    # 判据看**占位符之前的那段字面量**（head），不是 `template` 整体：`{1}` 单独成串（捕获组自己
+    # 就是一条 `/path`）时 head 为空，urljoin 拼出来是对的，不该拦。真正会拼出重复路径段的只有
+    # 「head 以裸相对片段开头」—— 那种 head 会顶掉基准 URL 的最后一段。
+    head = template.split("{1}", 1)[0]
+    if head and not head.startswith(("http://", "https://", "/")):
+        return "rel_template", (
+            f"URL 模板里 `{{1}}` 之前那段 `{head[:60]}` 是裸相对路径：`urljoin` 会用它**替换掉**基准 "
+            "URL 的最后一段，拼出重复路径（实测 `…/wzXxfbGj/` + `wzXxfbGj/detail` → 两个同名段）。"
+            "请在它前面补 `/`（根相对）或写成完整 `https://` 地址。"
+        )
+    return "ok", "正则与模板可用。"
+
+
+def compile_link_url_regex(regex: str, template: str = ""):
+    """按 `link_url_verdict` 编译链接正则 → `re.Pattern`；不可用 → `None`（回落普通路径）。
+
+    运行时**只认 ok**，其余（含 `empty`）一律当没配：宁可回落也不能让 `m.group(1)` 在
+    组数不对时抛 IndexError。不通过时留一条 WARNING —— 保存闸本该已经拦下，能走到这里
+    说明是接口直调 / 历史数据，日志是唯一的痕迹。
+    """
+    kind, message = link_url_verdict(regex, template)
+    if kind == "empty":
+        return None
+    if kind != "ok":
+        logger.warning("列表页链接正则不可用（%s），回落普通链接抽取: %s", kind, message[:160])
+        return None
+    return re.compile((regex or "").strip())
+
+
+def _regex_link_url(el, rx, template: str) -> str | None:
+    """按 `href` → `onclick` → `data-url` 在**锚点属性值**上跑正则，命中 → 填模板返回 URL。
+
+    **只在属性值上搜，不在整页 HTML 上搜** —— 后者正则会跨标签匹配到无关内容。
+    未命中 / 候选超长 → `None`（调用方回落普通路径）。"""
+    for attr in _LINK_URL_ATTRS:
+        raw = el.get(attr)
+        if not raw:
+            continue
+        if len(raw) > _LINK_URL_VALUE_MAX:
+            continue
+        m = rx.search(raw)
+        if m:
+            return template.replace("{1}", m.group(1))
+    return None
+
+
+def extract_link_entries(body: str, selector: str, base_url: str,
+                         link_url_regex: str = "",
+                         link_url_template: str = "",
+                         stats_out: dict | None = None) -> list[tuple[str, str]]:
     """抽取详情链接**及其锚文本**，解析相对链接，按 URL 去重保留顺序。selector 空 → []。
 
     返回 `[(url, text)]`；`text` = 锚点文本（剥脚本、空白压缩），锚点是纯 `<img>` 等无文字时为 `""`。
@@ -413,7 +506,23 @@ def extract_link_entries(body: str, selector: str, base_url: str) -> list[tuple[
     JS 壳/异步列表套 li.cf>a.fl 一类容器时不再莫名抽 0）。容器无锚点 → 不产出。
     XPath 例：`//a[contains(@class,'item')]` / `xpath://h2/a` / `//li[@class='item']` —— `_is_xpath`
     自动识别，与 CSS 一样返回元素后读取 href。
+
+    **`link_url_regex` + `link_url_template`（v0.85，均可选、默认空）**：条目链接由 JS 生成
+    （`<a href="javascript:toXxs('1b89…')">`）时普通路径会把整条丢弃 —— 这两个键让用户用一条
+    正则从锚点属性值里把真 URL 取出来。**正则优先、未命中回落普通路径**：同一个锚点先按
+    `href` → `onclick` → `data-url` 试正则，不中就走上面那条老路。故**两个键都为空时本函数与
+    加此特性前逐字节等价**，其余调用方（附件候选 / 下一页跟随 / 整站边界）不受影响。
+
+    `stats_out`（出参，可传 None）：回报 `{configured, matched, by_regex, by_fallback}`，
+    合规靠 `matched == 0` 判「正则配了却没用上」。**不改返回类型**。
     """
+    # 只有这一对配置**整体可用**（kind == "ok"）才启用；半配对/编译不过/组数不对 → rx 为 None
+    # 走老路。判据全在 `link_url_verdict`，保存闸用的是同一份。
+    rx = compile_link_url_regex(link_url_regex, link_url_template)
+    if stats_out is not None:
+        # **先于任何 early return** 落 configured：它是「用户配没配」的事实，与这页抽没抽到无关
+        # —— 合规靠「configured 但 matched 恒 0」判「配了却没用上」，configured 不能随返回路径丢。
+        stats_out.update({"configured": rx is not None, "matched": 0, "by_regex": 0, "by_fallback": 0})
     if not selector or not selector.strip():
         return []
     try:
@@ -431,27 +540,56 @@ def extract_link_entries(body: str, selector: str, base_url: str) -> list[tuple[
         return []
     out: list[tuple[str, str]] = []
     seen: set[str] = set()
+    matched = 0  # 正则命中次数（**在去重之前**计）—— 答案「正则有没有用上」不能受去重影响
+    by_regex = 0  # 最终产出的 URL 中，由正则拼出的条数
+    by_fallback = 0  # 最终产出的 URL 中，走普通 href 的条数
+    template = (link_url_template or "").strip()
+
+    def _emit(url: str, el, from_regex: bool) -> None:
+        nonlocal by_regex, by_fallback
+        if not url or url in seen:
+            return
+        seen.add(url)
+        if from_regex:
+            by_regex += 1
+        else:
+            by_fallback += 1
+        out.append((url, _scalar_text(el) if el is not None else ""))
 
     def _push(href: str, el=None) -> None:
         href = (href or "").strip()
         if not href or href.startswith(("#", "javascript:", "mailto:")):
             return
-        url = urllib.parse.urljoin(base_url, href)
-        url = url.split("#")[0]
-        if url not in seen:
-            seen.add(url)
-            out.append((url, _scalar_text(el) if el is not None else ""))
+        _emit(urllib.parse.urljoin(base_url, href).split("#")[0], el, False)
+
+    def _push_one(el) -> None:
+        """单个锚点：**正则优先**（命中 → 填模板），未命中回落今天那条普通路径。"""
+        nonlocal matched
+        if rx is not None:
+            hit = _regex_link_url(el, rx, template)
+            if hit is not None:
+                matched += 1
+                _emit(urllib.parse.urljoin(base_url, hit).split("#")[0], el, True)
+                return
+        _push(el.get("href") or el.get("data-url") or "", el)
 
     for el in hits:
         if not callable(getattr(el, "get", None)):
             continue  # xpath 可能返回字符串/属性等非元素节点 → 跳过
         own = el.get("href") or el.get("data-url") or ""
-        if own.strip():
-            _push(own, el)  # 命中即链接元素（a / 自带 href）：取自身
+        # `onclick` 只在启用正则时算「自身带链接」——否则会把容器当成链接元素，行为就变了
+        if own.strip() or (rx is not None and el.get("onclick")):
+            _push_one(el)  # 命中即链接元素（a / 自带 href / 仅挂 onclick）：取自身
             continue
         # 命中「条目容器」（li 等自身无 href）：取容器内全部详情锚点（容器无锚点 → 不产出）
-        for a in el.xpath(".//a[@href] | .//a[@data-url]"):
-            _push(a.get("href") or a.get("data-url") or "", a)
+        # `@onclick` 一档同样只在启用正则时补上，保证默认路径的 XPath 逐字不变
+        xp = ".//a[@href] | .//a[@data-url]"
+        if rx is not None:
+            xp += " | .//a[@onclick]"
+        for a in el.xpath(xp):
+            _push_one(a)
+    if stats_out is not None:
+        stats_out.update({"matched": matched, "by_regex": by_regex, "by_fallback": by_fallback})
     return out
 
 

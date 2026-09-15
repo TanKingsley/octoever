@@ -142,6 +142,10 @@ def _config_check(source: dict) -> tuple[bool, str]:
        症状是「预览 0 命中、实跑有产出」——两个都静默，只能在这里点破。
     3. **`render_scope` 悬空** —— 设了 `list_only` 却没开渲染：没开渲染就不会渲染任何页，
        该设置纯属无效。用户以为「只渲染列表页」，实际是「什么都不渲染」。
+    4. **链接正则配置不可用**（v0.85 `link_url_regex` + `link_url_template`）—— 半配对 / 编译不过 /
+       捕获组数不对 / 模板缺 `{1}` / 模板是裸相对，五种都会让引擎**静默退回普通抽取**。判据走
+       `parser.link_url_verdict`，与运行时同一份实现；**「配了但一个都没命中」不在这里判** ——
+       那要真页面，见 `_selector_check`。
 
     均无网络请求，故它对「站点挂了」的源同样给得出结论（不会被下游掩盖）。
     """
@@ -165,6 +169,7 @@ def _config_check(source: dict) -> tuple[bool, str]:
     if (source.get("type") or "") == "list_page":
         from .engine import _resolve_parse_for
         from .pagination_lint import explain_pagination
+        from .parser import link_url_verdict
 
         parse_cfg = source.get("parse") or {}
         raw_rules = source.get("parse_rules")
@@ -172,18 +177,31 @@ def _config_check(source: dict) -> tuple[bool, str]:
         # 按 (模板, 结论) 归并：同一份坏模板常被全部种子共用，逐种子列出来只会把文案撑爆
         # （5 个种子 = 同一段 200 字重复 5 遍），而用户要修的只有那一处模板。
         grouped: dict[tuple[str, str], list[str]] = {}
+        link_grouped: dict[tuple[str, str, str], list[str]] = {}
         for seed in [s for s in source.get("seeds") or [] if s][:_MAX_PROBE]:
             eff = _resolve_parse_for(seed, parse_cfg, rules)
             template = (eff.get("pagination") or "").strip()
-            if not template:
-                continue
-            info = explain_pagination(seed, template, eff.get("max_pages"))
-            if info.get("ok") is False:
-                grouped.setdefault((template, str(info.get("message") or "")), []).append(seed)
+            if template:
+                info = explain_pagination(seed, template, eff.get("max_pages"))
+                if info.get("ok") is False:
+                    grouped.setdefault((template, str(info.get("message") or "")), []).append(seed)
+            # 4. **链接正则配置不可用**（v0.85）—— 判据走 `parser.link_url_verdict`，与运行时
+            #    `compile_link_url_regex` **同一份实现**（自己再判一遍必然分叉）。半配对 / 编译不过 /
+            #    捕获组数不对 / 模板缺 `{1}` / 模板是裸相对 —— 五种都会让引擎**静默退回普通抽取**，
+            #    症状是「配了正则却一条都没多出来」，或更糟「看着通过、抓的全是导航链」。
+            lr = (eff.get("link_url_regex") or "").strip()
+            lt = (eff.get("link_url_template") or "").strip()
+            kind, message = link_url_verdict(lr, lt)
+            if kind not in ("empty", "ok"):
+                link_grouped.setdefault((lr, lt, message), []).append(seed)
         for (template, message), seeds_hit in grouped.items():
             where = (seeds_hit[0] if len(seeds_hit) == 1
                      else f"{len(seeds_hit)} 个种子（如 {seeds_hit[0]}）")
             issues.append(f"分页模板 `{template}`（{where}）：{message}")
+        for (lr, lt, message), seeds_hit in link_grouped.items():
+            where = (seeds_hit[0] if len(seeds_hit) == 1
+                     else f"{len(seeds_hit)} 个种子（如 {seeds_hit[0]}）")
+            issues.append(f"链接正则 `{lr}` / URL 模板 `{lt}`（{where}）：{message}")
 
     if not issues:
         return True, "配置自检通过"
@@ -302,6 +320,37 @@ def _zero_hit_detail(body: str, selector: str, seed: str, render: str) -> str:
     return "；".join(parts)
 
 
+def _link_url_miss_detail(body: str, selector: str, regex: str) -> str:
+    """链接正则 **0 命中** 时的样本证据：选择器命中的元素上真正挂着的那几段属性值。
+
+    只报事实、不猜「正则可能写错了」—— 用户要改的是正则，而「锚点上到底挂着什么」只有页面知道。
+    上海政策解读那条：报告 `href=javascript:toXxs('1b89…')` 才是能直接改对正则的证据。
+    """
+    try:
+        from lxml import html as _html
+
+        from .parser import _LINK_URL_ATTRS, _select
+
+        doc = _html.fromstring(body or "")
+        vals: list[str] = []
+        for el in _select(doc, selector):
+            if not callable(getattr(el, "get", None)):
+                continue
+            for attr in _LINK_URL_ATTRS:
+                v = (el.get(attr) or "").strip()
+                if v:
+                    vals.append(f"{attr}=`{v[:80]}`")
+                    break
+            if len(vals) >= 3:
+                break
+        if not vals:
+            return "选择器命中的元素上没有任何 href / onclick / data-url 属性（正则无从下手）"
+        return ("选择器命中的元素上挂的是 " + "、".join(vals)
+                + " —— 正则要能在这几段里搜到，且**恰好用一对括号**把要替换进 URL 的那段括起来")
+    except Exception as e:  # 证据是尽力而为的附加信息，取不到不能反过来把检查搞崩
+        return f"（样本属性未能统计：{type(e).__name__}）"
+
+
 def _json_vs_selector_hint(data_path: str, selector: str) -> str:
     """响应是接口数据、源里却只配了列表选择器时的点破文案（广西/吉林那类第一次就能报出来）。"""
     if data_path or not selector:
@@ -413,7 +462,7 @@ async def _selector_check(source: dict, fetcher, timeout: float, ua: str) -> tup
                 continue
             from lxml import html as _html
 
-            from .parser import _select  # B5：复用运行时选择器口径（CSS / XPath 同判）
+            from .parser import _select, link_url_verdict  # B5：复用运行时选择器口径（CSS / XPath 同判）
 
             # Jpage 内嵌 XML 列表：必须与引擎同口径先派生虚拟列表文档，否则「引擎抓得到、
             # 审批永远过不了」（Jpage 栏目页原 HTML 里没有列表 DOM → 选择器恒 0 命中 → rejected）。
@@ -429,6 +478,27 @@ async def _selector_check(source: dict, fetcher, timeout: float, ua: str) -> tup
             hits = _select(doc, selector)  # _select 内部兜底异常返回 []（与运行时同语义）
             if hits:
                 jp = "（Jpage 内嵌列表派生文档）" if probe_body is not body else ""
+                # v0.85 链接正则落地检查：**只看「选择器命中 N 个元素」会通过，而引擎实跑静默产出 0 条**
+                # —— 上海政策解读实测就是 选择器 15 命中 / extract_links 返回 []（javascript: href 被
+                # 丢弃）。这正是本特性要防的「审批通过、产出 0」，所以判据必须与抽取改动同版本上线。
+                # 判据用**正则命中数**（去重之前），不受「命中的 URL 恰好与回落路径重复」影响。
+                lr = (eff.get("link_url_regex") or "").strip()
+                lt = (eff.get("link_url_template") or "").strip()
+                lkind, _lmsg = link_url_verdict(lr, lt)
+                if lkind == "ok":
+                    from .parser import extract_link_entries  # 与运行时同口径（唯一实现）
+
+                    lstats: dict = {}
+                    extract_link_entries(probe_body, selector, seed,
+                                         link_url_regex=lr, link_url_template=lt, stats_out=lstats)
+                    if not lstats.get("matched"):
+                        fails.append(f"链接正则一处也没命中（{seed}）："
+                                     + _link_url_miss_detail(probe_body, selector, lr))
+                        continue
+                    extra = (f"，另有 {lstats.get('by_fallback')} 条来自普通 href"
+                             if lstats.get("by_fallback") else "")
+                    return True, (f"选择器命中 {len(hits)} 个元素{jp}，"
+                                  f"链接正则抽出 {lstats['matched']} 条{extra}（{seed}）")
                 return True, f"选择器命中 {len(hits)} 个元素{jp}（{seed}）"
             # 0 命中 → 报**样本页实况**（不再给「可能改版或配置有误」这种无从下手的猜测）
             detail = _zero_hit_detail(body, selector, seed, render)

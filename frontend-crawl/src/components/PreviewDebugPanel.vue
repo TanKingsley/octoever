@@ -191,6 +191,36 @@
                 </label>
                 <div class="pd-note">data_path 字段内容是一段 HTML（如 <code>{"data":{"html":"…"}}</code>）：按上方「条目选择器」二次抽详情链接</div>
               </div>
+              <!-- 链接正则（v0.85）：锚点是 `<a href="javascript:…">` 这类点击跳转时，普通抽取把整条丢掉。
+                   两键属「解析」范畴 → 随草稿进面板、可改可试可回填。下面的「本页实测」是**服务端真跑出来的**
+                   落地情况（result.link_url），与「配得对不对」（输入框旁后端 verdict）是两码事。 -->
+              <div class="pd-rf">
+                <div class="pd-rf-h">
+                  <label class="pd-lbl">链接正则 <span class="pd-opt">条目链接写在锚点 JS 里时用</span></label>
+                  <span class="pd-rf-r">
+                    <button v-if="fillable('link_url_regex')" type="button" class="pd-fillbtn" title="把预览验证过的「链接正则」写回编辑表单（点保存采集源后生效）" @click="backfill('link_url_regex')">回填</button>
+                  </span>
+                </div>
+                <input class="form-input pd-mono" v-model="draft.link_url_regex" placeholder="如 toXxs\('([0-9a-f]+)'\)" spellcheck="false" />
+                <div class="pd-note">在锚点的 <code>href</code> / <code>onclick</code> / <code>data-url</code> 值上搜一次（顺序即优先级），恰好 1 个捕获组</div>
+              </div>
+              <div class="pd-rf">
+                <div class="pd-rf-h">
+                  <label class="pd-lbl">链接 URL 模板 <span class="pd-opt">与正则成对</span></label>
+                  <span class="pd-rf-r">
+                    <button v-if="fillable('link_url_template')" type="button" class="pd-fillbtn" title="把预览验证过的「链接 URL 模板」写回编辑表单（点保存采集源后生效）" @click="backfill('link_url_template')">回填</button>
+                  </span>
+                </div>
+                <input class="form-input pd-mono" v-model="draft.link_url_template" placeholder="如 /shga/wzXxfbGj/detail?pa={1}" spellcheck="false" />
+                <!-- 服务端实测的落地情况（仅两键配置时回传）：配得对不对看输入框旁的后端 verdict，
+                     「在这页真中了几条」看这里 —— 合成一句话才是「正则配了却没用上」的全貌。 -->
+                <div v-if="linkStats" class="pd-note">
+                  本页实测：正则抽到 <b>{{ linkStats.by_regex }}</b> 条<template v-if="linkStats.by_fallback">，另有 {{ linkStats.by_fallback }} 条走普通 href</template>
+                </div>
+                <div v-if="linkStats && !linkStats.by_regex" class="pd-note" style="color:var(--c-warning-strong)">
+                  正则在本页一条也没命中 —— 条目 URL 全靠普通 href，核对正则与上方「条目选择器」
+                </div>
+              </div>
             </template>
             <div v-if="anyFillable" class="pd-fill-actions">
               <button type="button" class="pd-fillbtn pd-fillbtn-all" @click="backfillAll"
@@ -312,6 +342,10 @@ const draft = reactive({
   data_path: props.init.data_path || '',
   url_field: props.init.url_field || '',
   html_under_json: !!props.init.html_under_json,
+  // 链接正则两键（v0.85）：与 data_path/url_field 同属「怎么从这个列表拿到条目 URL」，
+  // 故随草稿进入面板、可改可试、可回填（请求形态两键刻意不带：那只影响怎么发请求）。
+  link_url_regex: props.init.link_url_regex || '',
+  link_url_template: props.init.link_url_template || '',
 })
 /* 表单基线 = 打开瞬间父表单各选择器值。草稿值非空且 ≠ 基线 → 该行出「回填」（预览调过、尚未写回）。
    回填某行后把基线同步为该值 → 按钮消失；再次改动又出现。清空不提供回填（防误清源规则）。 */
@@ -322,8 +356,11 @@ const formBase = reactive({
   pagination: props.init.pagination || '',
   data_path: props.init.data_path || '',
   url_field: props.init.url_field || '',
+  link_url_regex: props.init.link_url_regex || '',
+  link_url_template: props.init.link_url_template || '',
 })
-const RULE_FIELDS = ['selector', 'title_selector', 'content_selector', 'pagination', 'data_path', 'url_field']
+const RULE_FIELDS = ['selector', 'title_selector', 'content_selector', 'pagination', 'data_path', 'url_field',
+                     'link_url_regex', 'link_url_template']
 function fieldVal(k) { return String(draft[k] || '').trim() }
 function fillable(k) {
   const v = fieldVal(k)
@@ -401,6 +438,14 @@ const selHits = computed(() => {
   return m
 })
 const hitInfo = key => selHits.value[key] || null
+
+/* 链接正则在**本页**的落地情况（v0.85）：服务端实测（`result.link_url`，仅两键配置时才回传）——
+   与输入框旁那份「配置对不对」的后端 verdict 是两回事：一个答语法，一个答在这一页真中了几条。
+   ⚠️ 草稿改动**不影响**它（它是上次抓取按生效值数出来的），要看新正则得点「重新抓取」。 */
+const linkStats = computed(() => {
+  const s = result.value && result.value.link_url
+  return (s && typeof s === 'object') ? s : null
+})
 
 /* Jpage 内嵌列表（政务模板）：服务端从页面 `<script type="text/xml">` 的 XML 派生出虚拟列表文档。
    渲染与高亮都必须走**派生文档** —— 管线渲染前会剥掉所有 <script>（见 sanitizeHtml），原始页在面板里
@@ -654,7 +699,7 @@ function fetchKey() {
 function parseKey() {
   /* 解析规则：只影响如何从同一份快照里取数/命中 → 变时不重抓，靠本地 iframe 即时核命中 */
   return [draft.selector, draft.title_selector, draft.content_selector, draft.pagination,
-          draft.data_path, draft.url_field]
+          draft.data_path, draft.url_field, draft.link_url_regex, draft.link_url_template]
     .map(s => (s || '').trim()).join('¦') + '¦' + (draft.html_under_json ? '1' : '0')
 }
 const fetchStale = computed(() => !!(appliedFetch.value && appliedFetch.value !== fetchKey()))

@@ -497,3 +497,47 @@ describe('runtimeParseRows 的值→人话映射', () => {
     expect(rows({ request_method: 'GET' }).some(x => x.key === 'request_method')).toBe(false)
   })
 })
+
+/* 条目链接写在锚点 JS 里（v0.85）的 link_url_regex / link_url_template。与请求形态**刻意相反**：
+   后端 `_link_url_pair` 不丢弃未配对的值（静默丢掉用户刚写的正则是本仓点名过的失败形态），
+   故 lpClean 半配对**照落**、lpMeaningful/lpDeclaredCount 各键各计一项，配对与否只由 lpIssues
+   的红字 + 后端合规配置自检管。这两条的判据互为镜像，改一处必须改另一处。 */
+describe('link_url_regex / link_url_template（锚点 JS 取链）沿 lp* 全链生效', () => {
+  const RX = String.raw`toXxs\('([0-9a-f]+)'\)`
+  const TPL = '/shga/wzXxfbGj/detail?pa={1}'
+  const rows = (eff, base = {}) => runtimeParseRows({ parse: eff, site: 'x·y', from: {} }, base)
+
+  it('lpFill / lpClean：两键各自独立落键，半配对**照落不丢**', () => {
+    expect(lpFill({ link_url_regex: RX, link_url_template: TPL }))
+      .toMatchObject({ link_url_regex: RX, link_url_template: TPL })
+    expect(lpClean({ link_url_regex: RX, link_url_template: TPL }))
+      .toEqual({ link_url_regex: RX, link_url_template: TPL })
+    expect(lpClean({ link_url_regex: RX })).toEqual({ link_url_regex: RX })
+    expect(lpClean({ link_url_template: TPL })).toEqual({ link_url_template: TPL })
+    expect(lpClean({ link_url_regex: '   ' }).link_url_regex).toBeUndefined()  // 纯空白仍算没填
+  })
+
+  it('lpMeaningful / lpDeclaredCount：各键各计一项（不做配对折叠）', () => {
+    expect(lpMeaningful({ link_url_regex: RX })).toBe(true)
+    expect(lpDeclaredCount({ link_url_regex: RX, link_url_template: TPL })).toBe(2)
+  })
+
+  it('lpIssues：只填一个 → 成对提示（半配对会静默退回普通抽取，产出 0）', () => {
+    expect(lpIssues({ link_url_regex: RX })).toEqual([expect.stringContaining('模板')])
+    expect(lpIssues({ link_url_template: TPL })).toEqual([expect.stringContaining('正则')])
+    expect(lpIssues({ link_url_regex: RX, link_url_template: TPL })).toEqual([])
+  })
+
+  it('parseOverrideDiff：两键按键覆盖源级；同值不算「被盖掉」', () => {
+    const d = parseOverrideDiff({}, { link_url_regex: RX, link_url_template: TPL })
+    expect(d.link_url_regex).toEqual({ mine: '', theirs: RX, changed: true })
+    expect(d.link_url_template.changed).toBe(true)
+    expect(parseOverrideDiff({ link_url_regex: RX }, { link_url_regex: RX }).link_url_regex.changed).toBe(false)
+  })
+
+  it('runtimeParseRows：两键各有独立行（PARSE_ROW_ORDER 漏一个就整段不显示）', () => {
+    const r = rows({ link_url_regex: RX, link_url_template: TPL })
+    expect(r.find(x => x.key === 'link_url_regex').label).toBe('链接正则')
+    expect(r.find(x => x.key === 'link_url_template').label).toBe('链接 URL 模板')
+  })
+})

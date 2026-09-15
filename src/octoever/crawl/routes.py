@@ -31,6 +31,7 @@ from .detect import analyze as detect_analyze
 from .detect import recommend_template as detect_recommend
 from .engine import _INCREMENTAL_TYPES, extract_embedded_media, run_crawl
 from .fetcher import CrawlFetcher, http_status_hint, legacy_tls_hint
+from .link_url_lint import explain_link_url
 from .pagination_lint import explain_pagination
 from .parser import count_matches
 from .quota import QuotaExceeded, daily_pages, used_today
@@ -1099,6 +1100,34 @@ async def preview_pagination(req: dict, request: Request):
     return explain_pagination(seed, template, (req or {}).get("max_pages"))
 
 
+@router.post("/preview-link-url")
+async def preview_link_url(req: dict, request: Request):
+    """链接正则 + URL 模板**配置期预览**（离线，零 IO、不碰目标站）：填完即见能不能用。
+
+    形制逐字对齐 `/preview-pagination`：判定与运行时共用同一份实现（`parser.link_url_verdict`
+    是唯一判据），故「这里说能用」== 「引擎真会启用正则」。
+
+    - `samples` 可选：调用方把页面上真实的锚点属性值贴进来（试抓预览回传的就是这批），
+      本端点会**顺带试跑一遍**并回显拼出的 URL —— 一条都不中即判不通过（kind=`no_match`），
+      因为那正是最危险的形态：配置看着通过、实跑静默产出 0 条。
+    - **不接预览限流**：零网络/DB/Redis IO、不打目标站（同 `/validate-selectors`、`/preview-pagination`），
+      真正的护栏是下面的尺寸上限（正则/模板各 2000 字符、样本最多 20 条）。
+    """
+    _require_role(request, "editor")
+    # 只认字符串（同 `source_store._link_url_pair` 的口径）：前端送来的一律是文本域里的字符串，
+    # 到这儿还不是字符串说明是接口直调 —— `str()` 会把数字/对象变成另一种东西去判定，给出
+    # 与保存后**不一样**的结论，那比不判更坏。非字符串一律当「没填」。
+    regex = (req or {}).get("link_url_regex")
+    template = (req or {}).get("link_url_template")
+    regex = regex[:2000] if isinstance(regex, str) else ""
+    template = template[:2000] if isinstance(template, str) else ""
+    raw_samples = (req or {}).get("samples")
+    samples = []
+    if isinstance(raw_samples, list):
+        samples = [str(s)[:4000] for s in raw_samples[:20] if isinstance(s, str)]
+    return explain_link_url(regex, template, samples or None)
+
+
 # 逐选择器命中徽标的三项：(选择器键, 中文名, 该选择器作用在哪种样本页)
 _PREVIEW_SEL_KEYS = (
     ("selector", "条目选择器", "list"),
@@ -1191,6 +1220,21 @@ def _preview_jpage(stats: dict) -> dict | None:
     return {"records": int(stats.get("list_parse_records") or 0),
             "url": str(stats.get("list_parse_url") or ""),
             "html": html}
+
+
+def _preview_link_url(stats: dict) -> dict | None:
+    """链接正则的**落地情况**（仅用户配了正则时非 None）——面板据此显示「正则抽到 N 条 / 另有 M 条走 href」。
+
+    ⚠️ 这是**已抓页面上的实测**（引擎写 `stats["link_url_stats"]`），**不是配置判据**：配置语法对不对
+    由 `/preview-link-url` 判（零 IO）。两者刻意分开 —— 一个答「配得对不对」，一个答「在这页上真中了几条」，
+    合起来才是 `matched==0` 那条阻断结论的全貌。
+    """
+    s = stats.get("link_url_stats")
+    if not isinstance(s, dict) or not s.get("configured"):
+        return None
+    return {"matched": int(s.get("matched") or 0),
+            "by_regex": int(s.get("by_regex") or 0),
+            "by_fallback": int(s.get("by_fallback") or 0)}
 
 
 @router.post("/preview")
@@ -1330,14 +1374,16 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
                 "logs": logs[-50:], "parse_used": stats.get("parse_used") or [],
                 # 超时也可能已抓到列表页(甚至详情页) → 照样给出命中数，别让面板白屏
                 "selector_hits": _preview_selector_hits(_pv_req_parse, stats, _pv_off_keys),
-                "jpage": _preview_jpage(stats)}
+                "jpage": _preview_jpage(stats),
+                "link_url": _preview_link_url(stats)}
     except Exception as e:  # noqa: BLE001 —— 预览边界：引擎异常统一兜底为可展示的 {ok:False}
         logger.warning(f"试抓预览异常: {type(e).__name__}: {e}")
         return {"ok": False, "message": str(e), "fetched": stats.get("fetched", 0),
                 "count": 0, "items": [], "html": "", "html_url": "",
                 "logs": logs[-50:], "parse_used": stats.get("parse_used") or [],
                 "selector_hits": [],
-                "jpage": None}  # 异常时连 stats 都未必完整，不硬凑（面板按空数组不渲染徽标）
+                "jpage": None,  # 异常时连 stats 都未必完整，不硬凑（面板按空数组不渲染徽标）
+                "link_url": _preview_link_url(stats)}
     payload = {
         "ok": True,
         "fetched": stats.get("fetched", 0),
@@ -1364,6 +1410,9 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
         "selector_hits": _preview_selector_hits(_pv_req_parse, stats, _pv_off_keys),
         # Jpage 内嵌列表派生结果（None = 未识别）。面板据此渲染派生 DOM 并出提示条。
         "jpage": _preview_jpage(stats),
+        # 链接正则落地情况（None = 没配正则）。**实测值**：命名以 matched 为准（去重前的命中数），
+        # 面板说「正则抽到 N 条」就念它，别拿 by_regex 去说 —— 后者会被同 URL 去重吃掉。
+        "link_url": _preview_link_url(stats),
     }
     # P3-⑤ 0 命中归因（仅 ok 且 count==0）：面板空态直接展示 diagnosis.message
     if len(items) == 0:

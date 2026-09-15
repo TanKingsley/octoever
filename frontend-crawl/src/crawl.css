@@ -2545,6 +2545,14 @@ td .zero{color:var(--c-warning);font-weight:600}
 .pp-pages>li::before{content:counter(pp);flex:0 0 14px;text-align:right;
   color:var(--c-text-secondary);font-variant-numeric:tabular-nums}
 .pp-pages code{background:none;padding:0;font-size:11.5px}
+/* 链接正则配置期体检（v0.85）：形制照 .pp-* —— 正常态只留一行摘要，样本回显（有样本时才有）
+   才铺开。与 .pp-* 分开而不是复用：那组是「第 N 页 + 页数」的语义，这里是「捕获值 → 拼出的 URL」。 */
+.lu-line{display:flex;flex-wrap:wrap;gap:0 4px;align-items:baseline;
+  font-size:11.5px;line-height:1.6;color:var(--c-hint);margin:2px 0 0;word-break:break-all}
+.lu-sep{color:var(--c-text-secondary)}
+.lu-urls{list-style:none;margin:2px 0 0;padding:0}
+.lu-urls>li{font-size:11.5px;color:var(--c-hint);padding:1px 0;word-break:break-all}
+.lu-urls code{background:none;padding:0;font-size:11.5px}
 /* v0.51 源表单「内容提取配置」卡（默认字段 + 自定义字段同卡）。.pf-* 是写死的自定义表网格（字段名/类型/
    规则/删除），默认字段少了「类型」多了「留空时」→ 另起一组 .ce-* 网格；.pf-add/.pf-del/.pf-block 全复用。
    默认字段每行 = 启用勾选(34px) + 字段名 + 选择器 + 留空回退说明，四列与 .pf-* 有意对齐成一张卡的观感。 */

@@ -3,7 +3,8 @@
    PO_TEXT_KEYS/PD_TEXT_KEYS/poClean 三份镜像，避免加键后四处漂移。
 
    编辑形态（编辑器持有，含空占位与字段行内参数）：
-     { content_selector,title_selector,selector,pagination,data_path,url_field: string(''占位),
+     { content_selector,title_selector,selector,pagination,data_path,url_field,
+       attachment_selector, link_url_regex, link_url_template: string(''占位),
        html_under_json: bool, embedded_list: 'auto'|'off',
        request_method: ''|'POST', request_body: string(''占位),  // v0.67 直连 POST 列表接口
        max_pages?: int | undefined,               // undefined = 不声明（随源级）
@@ -17,8 +18,11 @@
 
 /* 文本选择器键（与后端结构键一致；html_under_json 单独布尔）。attachment_selector 是 v0.63 的
    附件链接选择器 —— 同为「非空即声明」的文本键，故并入本表，lpBlank/lpFill/lpClean/lpMeaningful
-   与差异视图自动跟上。它的两个**行为**键（mode / min_chars）在下面单独带。 */
-export const PARSE_TEXT_KEYS = ['content_selector', 'title_selector', 'selector', 'pagination', 'data_path', 'url_field', 'attachment_selector']
+   与差异视图自动跟上。它的两个**行为**键（mode / min_chars）在下面单独带。
+   v0.85 的 link_url_regex / link_url_template 同理并入：两键都是「非空即声明」的文本键，
+   且**后端不做配对归一**（未配对的值照样落库，合法性交给合规配置自检驳回 —— 悄悄丢掉
+   用户刚写的正则是本仓点名过的失败形态），所以它们必须是两条独立文本键，不能折成一条。 */
+export const PARSE_TEXT_KEYS = ['content_selector', 'title_selector', 'selector', 'pagination', 'data_path', 'url_field', 'attachment_selector', 'link_url_regex', 'link_url_template']
 
 /* 附件正文（v0.63）的两个行为键：台账层**声明式**——只有用户显式选/填才落键，留空=随源级。
    与 max_pages/include_* 同纪律（未声明键不参与覆盖，不能落默认值去盖归属源）。 */
@@ -309,6 +313,15 @@ export function lpIssues(o) {
   const rb = _reqBodyOf(s.request_body)
   if (rm && !rb) out.push('选了「POST 直连」但「请求体」为空——请求体是 POST 的必填项（页码占位如 {"pageNo":{n}} 填在这里），留空则退回 GET')
   if (!rm && rb) out.push('填了「请求体」但没选「POST 直连」——请求体会被忽略，请把请求方法选上')
+  /* 链接正则两键必须**成对**（v0.85，口径与后端 link_url_verdict 的 `unpaired` 同源）：
+     引擎只在两键都非空时才启用正则，半配对 = 静默退回普通抽取 —— 而用户恰恰是为了救
+     `<a href="javascript:…">` 这类锚点才配的它，退回普通路径的结果是**一条链接都抽不出来**，
+     却看不到任何报错。这里只报「配对」这层；正则语法 / 捕获组数 / 模板占位符等**判据层级**
+     的检查在保存前的合规配置自检里（带证据驳回），前端不镜像。 */
+  const lr = String(s.link_url_regex || '').trim()
+  const lt = String(s.link_url_template || '').trim()
+  if (lr && !lt) out.push('填了「链接正则」但「链接 URL 模板」为空——两键必须成对，只填一个时正则不生效，会退回普通链接抽取')
+  if (!lr && lt) out.push('填了「链接 URL 模板」但「链接正则」为空——两键必须成对，只填一个时模板不生效，会退回普通链接抽取')
   return out
 }
 
@@ -354,7 +367,7 @@ export function lpIncludeOn(v) { return v !== false }
    看不出「本卡这一项其实被站点台账接管了」—— 用户改了源级选择器却不生效，只看到抽出 0 条。
 
    把「上层（站点 parse_default / 入口 parse_override / 装配 parse_rules）盖掉了本层哪几个键、
-   盖成什么」摊平成一份可渲染的表。键集 = 7 个文本选择器键（PARSE_TEXT_KEYS，不另立镜像）
+   盖成什么」摊平成一份可渲染的表。键集 = 9 个文本选择器键（PARSE_TEXT_KEYS，不另立镜像）
    + html_under_json / embedded_list + 附件正文的两个**行为键**
    （attachment_mode / attachment_min_chars，v0.64 补 —— 它们同样按键无条件覆盖源级）。
    比较口径对齐 lpClean / 后端 _normalize_site_parse：文本键 trim 后非空才算声明，
@@ -435,6 +448,9 @@ export const PARSE_KEY_LABELS = {
   // v0.67 直连 POST 列表接口（列表数据只能 POST 拿到时）
   request_method: '请求方法',
   request_body: '请求体',
+  // v0.85 条目链接由 JS 生成（锚点 href 是 javascript: 点击跳转）
+  link_url_regex: '链接正则',
+  link_url_template: '链接 URL 模板',
 }
 
 /* 试抓面板「这一行的解析值来自哪一层」→ 展示文案（v0.54）。单拎成纯函数只为可单测
@@ -489,14 +505,20 @@ export function parseUsedLabel(row, key) {
 
 const RT_TOGGLE_KEYS = ['include_title', 'include_content']
 
+/* 收在末尾的**低频进阶**文本键：它们的正主（行为键/配套键）都排在后面，故不跟随
+   PARSE_TEXT_KEYS 的常规序上浮，各自在自己的组里挨着排。 */
+const TAIL_TEXT_KEYS = ['attachment_selector', 'link_url_regex', 'link_url_template']
+
 /* 解析键展示顺序（文本键同 PARSE_TEXT_KEYS 序，再补 html_under_json / 行为键 / 自定义字段）。
-   附件三键与请求形态两键**收在最后**且各自挨着排：都是低频进阶能力，混进常规键里只会给差异视图
-   添噪声。请求体紧跟在请求方法后（它是方法的载荷，中间插别的键读不成句）。 */
+   附件三键、请求形态两键、链接正则两键**收在最后**且各自挨着排：都是低频进阶能力，混进常规键里
+   只会给差异视图添噪声。请求体紧跟在请求方法后（它是方法的载荷，中间插别的键读不成句）；
+   链接正则紧跟模板（模板是正则的载荷，同理）。 */
 export const PARSE_ROW_ORDER = [
-  ...PARSE_TEXT_KEYS.filter(k => k !== 'attachment_selector'),
+  ...PARSE_TEXT_KEYS.filter(k => !TAIL_TEXT_KEYS.includes(k)),
   'html_under_json', 'embedded_list', 'max_pages', 'include_title', 'include_content', 'fields',
   'attachment_selector', 'attachment_mode', 'attachment_min_chars',
   'request_method', 'request_body',
+  'link_url_regex', 'link_url_template',
 ]
 
 /* 该键「值本身值得单独一行」吗（= 非默认 / 非空）。生效层用它过滤噪声行。 */

@@ -537,6 +537,12 @@ _SITE_PARSE_KEYS = (
     # 同栏目同构，站点层配一次即全归属源继承（河南「规范性文件」栏即此形态）。
     # 另外两个附件键是**行为**键，见下 _RUNTIME_ONLY_PARSE_KEYS。
     "attachment_selector",
+    # link_url_regex / link_url_template（v0.85 列表页链接由 JS 生成）：条目链接的锚点没有可用
+    # href（`javascript:toXxs('…')`）时，用一条正则从**锚点属性值**里取真 URL，再按模板拼出来。
+    # **结构性**、与 data_path/url_field 同族 —— 都在回答「怎么从这个列表拿到条目 URL」，
+    # 同栏目同构，站点层配一次即全归属源继承。合法性（编译/捕获组数/占位符/相对路径）由
+    # link_url_lint + compliance._config_check 把关，**不在这里静默丢弃**。
+    "link_url_regex", "link_url_template",
 )
 # 仅运行时台账层（parse_default / parse_override）可带的键；**不进跨站规则快照**（域名规则）。
 #
@@ -763,6 +769,19 @@ def _normalize_parse_rules(value) -> list[dict]:
     return out
 
 
+def _link_url_pair(parse: dict) -> tuple[str, str]:
+    """`(link_url_regex, link_url_template)` 归一：只收**非空字符串**原样 trim，其余 → `""`。
+
+    刻意**不在这里判合法性、也不丢弃非法值** —— 保存下来的非法配置必须能被看见（合规配置自检
+    会带着证据驳回），静默丢掉用户刚写的正则是本仓点名过的失败形态。这里只做类型收口：
+    非字符串（接口直调 / CSV 导入）走 `_request_body_value` 同款判据 → 当没配，
+    免得把 dict 的 Python repr 当成正则存进去。
+    """
+    def _one(raw) -> str:
+        return raw.strip() if isinstance(raw, str) else ""
+    return _one(parse.get("link_url_regex")), _one(parse.get("link_url_template"))
+
+
 def _normalize_parse(value) -> dict:
     """解析配置规范化：选择器字符串与 JSON 列表数据路径去空白。
 
@@ -781,6 +800,10 @@ def _normalize_parse(value) -> dict:
     （不解析）——上面那句「正文关 = 每页仍产出一条、正文留空」讲的是**行**，从来不是「附件也不下」。
     """
     parse = value if isinstance(value, dict) else {}
+    # link_url_regex / link_url_template（v0.85 列表页链接由 JS 生成）：两键**要么都填要么都空**。
+    # 引擎侧 `rx` 只在两键都非空时才启用，半配对 = 静默退回普通路径 —— 故 compliance 的配置自检
+    # 把「只填一个」当阻断项报出来；这里不做配对折叠（折叠 = 把用户写的正则悄悄删掉）。
+    lk_regex, lk_template = _link_url_pair(parse)
     return {
         "selector": (parse.get("selector") or "").strip(),
         "content_selector": (parse.get("content_selector") or "").strip(),
@@ -814,6 +837,8 @@ def _normalize_parse(value) -> dict:
         # 接口直调 / CSV 导入 / 绕前端走的后端收口 —— 落 `GET` 是「没声明」的**存储形态**，可见。
         "request_body": _request_body_value(parse.get("request_body")),
         "request_method": _request_method_value(parse.get("request_method"), parse.get("request_body")),
+        "link_url_regex": lk_regex,
+        "link_url_template": lk_template,
         # 默认抓取开关：字面 False 才关；缺键/True/其余 → True（存真布尔，引擎读同一口径）
         "include_title": parse.get("include_title", True) is not False,
         "include_content": parse.get("include_content", True) is not False,
