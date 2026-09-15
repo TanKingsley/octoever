@@ -1812,11 +1812,12 @@ td .zero{color:var(--c-warning);font-weight:600}
 .pd-fill-actions{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 2px 0}
 .pd-fill-note{font-size:10.5px;color:var(--c-text-muted)}
 
-/* ════ 站点选择自绘下拉（SourceFormModal 三处 .ssel，2026-09-03）════
+/* ════ 站点选择自绘下拉（SourceFormModal 三处 .ssel，2026-09-03；限高+搜索 2026-09-15）════
    原生 <select> 弹层由 OS 绘制：玻璃主题下选项灰字/灰条、未选整框像禁用均不可样式化 →
    换自绘组件 SiteSelect.vue。trigger 几何对齐 .form-select（同 extraction 8px/12px 字段），
    列表 Teleport 到 body 绕开 .form-card{overflow:hidden} 裁剪，fixed 定位 + 高 z-index 浮于弹层上。
-   配色全走 --c-token → 浅深主题自动同步。 */
+   配色全走 --c-token → 浅深主题自动同步。
+   v0.86 新增：面板限高（inline maxHeight）+ 内部滚动 + 顶部搜索框，站点多时才选得到。 */
 .ssel{position:relative;width:100%;min-width:0}
 .ssel-trigger{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;
   padding:8px 12px;border:1px solid var(--c-border);border-radius:var(--radius-xs);
@@ -1831,9 +1832,24 @@ td .zero{color:var(--c-warning);font-weight:600}
 .ssel-caret{flex:none;width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;
   border-top:6px solid var(--c-text-muted);transition:transform .15s}
 .ssel-caret.up{transform:rotate(180deg)}
-.ssel-panel{position:fixed;margin:0;padding:6px;z-index:400;box-sizing:border-box;overflow:auto;
+/* v0.86：面板限高 + 顶部搜索（用户报「站点一多就选不到 / 一长条列表」）。
+   限高由 JS 按视口剩余空间写进 inline maxHeight（见 SiteSelect.openPanel），CSS 只负责让它在
+   内部生效：面板是 **flex 列 + overflow:hidden**，只有 .ssel-list 滚 —— 搜索框因此常驻顶部。 */
+.ssel-panel{position:fixed;margin:0;padding:6px;z-index:400;box-sizing:border-box;
+  display:flex;flex-direction:column;overflow:hidden;
   background:color-mix(in srgb,var(--wb-bg) 97%,transparent);
   border:1px solid var(--c-border);border-radius:10px;box-shadow:var(--wb-shadow)}
+/* 搜索框固定不滚（它不在滚动容器里，故不需要 sticky）。 */
+.ssel-search{flex:none;padding:1px 1px 6px}
+.ssel-search-inp{width:100%;box-sizing:border-box;padding:6px 9px;font:inherit;font-size:12.5px;
+  border:1px solid var(--c-border);border-radius:var(--radius-xs);
+  background:var(--c-input-bg);color:var(--c-text)}
+.ssel-search-inp::placeholder{color:var(--c-text-muted)}
+.ssel-search-inp:focus{outline:none;border-color:var(--c-accent);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--c-accent) 25%,transparent)}
+/* min-height:0 是 flex 子项能收缩到**比内容更矮**的必要条件 —— 少了它列表会撑开面板，
+   maxHeight 形同虚设（正是本次修的那个 bug 的 flex 版），滚动条永不出现。 */
+.ssel-list{overflow:auto;min-height:0;flex:1}
 .ssel-item{display:flex;align-items:center;gap:8px;width:100%;padding:6px 10px;box-sizing:border-box;
   border:0;border-radius:6px;background:transparent;color:var(--c-text);font:inherit;font-size:13px;
   text-align:left;cursor:pointer;transition:background .12s}
