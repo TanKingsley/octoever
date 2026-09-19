@@ -1,6 +1,7 @@
 <template>
   <div id="app">
-    <!-- 左侧边栏（extraction / crawl 同款）：告警通知 / 成本管理 -->
+    <!-- 左侧边栏（extraction / crawl 同款）。v0.96：**只剩成本管理** ——
+         告警通知已并回爬虫 / 提取各自的模块子页，不再有跨模块的告警入口。 -->
     <aside class="sidebar" :class="{ collapsed }">
       <div class="sidebar-resize" @mousedown="startResize"></div>
 
@@ -10,7 +11,7 @@
             <line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19,5 12,12 5"/>
           </svg>
         </a>
-        <h1>告警通知</h1>
+        <h1>成本管理</h1>
       </div>
 
       <nav class="sidebar-nav">
@@ -28,24 +29,21 @@
       </div>
     </aside>
 
-    <!-- 主区：**不加 .main-header** —— 两个视图自带 <h2>/<p> 标题，加了会重复一遍。
+    <!-- 主区：**不加 .main-header** —— 成本视图自带 <h2>/<p> 标题，加了会重复一遍。
          .main-body 这层必须留着：布局链是 main.main(flex column) → .main-body(flex:1;min-height:0)
-         → 视图内 .tab-content(flex:1) → 告警页是 .tab-pane（v0.92 三屏）、成本页是 .cost-split。
-         少一层两页就塌成内容高度。 -->
+         → 视图内的 .cost-split。少一层就塌成内容高度。（v0.96 前这里还有第二种视图形态
+         `.tab-content → .tab-pane`，那是告警页的；它搬走后这套嵌套随之消失。） -->
     <main class="main">
       <div class="main-body">
-        <!-- 访问闸门（v0.91）：判定中 / 无权时**不挂载任何视图** —— 视图一挂载就会各自拉数据，
-             后端返 403 而两页的读路径又都是静默 catch，结果是「一片空白 + 网络面板全红」。 -->
+        <!-- 访问闸门（v0.91）：判定中 / 无权时**不挂载视图** —— 视图一挂载就会拉数据，
+             后端返 403 而读路径又是静默 catch，结果是「一片空白 + 网络面板全红」。 -->
         <div v-if="gate === null" class="empty-fill">正在检查访问权限…</div>
         <div v-else-if="!gate.ok" class="empty-fill">
-          <div style="font-size:14px;font-weight:600;color:var(--c-text);margin-bottom:6px">无权访问告警配置</div>
+          <div style="font-size:14px;font-weight:600;color:var(--c-text);margin-bottom:6px">无权访问成本管理</div>
           <div style="font-size:12px">需要分析师及以上权限，请联系管理员开通</div>
           <a href="/" style="margin-top:14px;font-size:12px">← 返回工作台</a>
         </div>
-        <template v-else>
-          <SettingsAlerts v-if="ROUTE === 'alerts'" ref="alertsRef" />
-          <SettingsCost v-else-if="ROUTE === 'cost'" ref="costRef" />
-        </template>
+        <SettingsCost v-else ref="costRef" />
       </div>
     </main>
 
@@ -68,7 +66,6 @@
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useAppStore } from './stores/app.js'
 import { ROUTE, go } from './router.js'
-import SettingsAlerts from './views/SettingsAlerts.vue'
 import SettingsCost from './views/SettingsCost.vue'
 
 const app = useAppStore()
@@ -78,19 +75,21 @@ const TOAST_ICONS = { error: 'alert', warning: 'warn', success: 'check', info: '
 function toastIcon(ty) { return app.icons[TOAST_ICONS[ty] || 'alert'] || '' }
 
 /* ── 导航 ── */
+/* v0.96：只剩成本管理一项。侧栏**保留**（而不是收成单页无导航）—— 它是本 SPA 与
+   extraction / crawl 共用壳的一致性，且品牌区那个「← 返回工作台」按钮要与它并排。 */
 const navs = computed(() => [
-  { route: 'alerts', path: '/alerts', label: '告警通知', icon: app.icons.alert },
   { route: 'cost', path: '/cost', label: '成本管理', icon: app.icons.chart },
 ])
 
-/* ── 访问闸门（v0.91）────────────────────────────────────────────────────────
+/* ── 访问闸门（v0.91，v0.96 收窄到单页）─────────────────────────────────────
    后端把 /alerts 读侧统一收到 analyst+（`routes_alerts.py` 二十个端点全过 `_require_role`），
-   而两页的读路径失败几乎全是**静默 catch** —— 后端一返 403，用户看到的是**空白**，
-   比报错更费解。所以闸门放在外壳判一次：成本页也读 /channels，一处管两页。
+   而成本页的读路径失败几乎全是**静默 catch** —— 后端一返 403，用户看到的是**空白**，
+   比报错更费解。所以闸门放在外壳判一次。
+   （v0.96 前这里是 `max(perms.alert, perms.cost)`，一处管两页；告警页搬走后只剩 cost 一项，
+   但**保留了 max 的语义**：再并进第二个能力门槛时，改的是这一处。） */
 
-   阈值**不写死 60**：`/auth/me` 下发的 `permissions` 就是后端那张能力表
-   （`utils/permissions.PERMISSIONS`），这里只做大小比较，判据仍以服务端为准 ——
-   取两页能力门槛的**较大值**，后端表一改前端自动跟随。
+/* 阈值**不写死 60**：`/auth/me` 下发的 `permissions` 就是后端那张能力表
+   （`utils/permissions.PERMISSIONS`，`cost:60`），这里只做大小比较，判据仍以服务端为准。
    `permissions` 缺失（匿名，或 get_user_info 的异常分支）→ `Infinity` → 一律当**拒绝**。
 
    `gate === null` = 判定中，此时不挂载视图，故不会有任何 /api/v1/alerts/* 请求发出。 */
@@ -103,19 +102,19 @@ async function checkAccess() {
     const r = await fetch('/api/v1/auth/me', { credentials: 'include' })
     if (r.ok) { const me = await r.json(); level = Number(me.level) || 0; perms = me.permissions || {} }
   } catch (e) { /* 网络失败 → level 保持 -1，下面按拒绝处理 */ }
-  const need = Math.max(perms.alert ?? Infinity, perms.cost ?? Infinity)
+  const need = Math.max(perms.cost ?? Infinity)   // 见上：保留 max 形状，将来并门槛改这一处
   gate.value = { ok: level >= need, need }
 }
 const allowed = computed(() => gate.value?.ok === true)
 
-/* 切路由时重新拉数据（两个视图各自 defineExpose 了 loadAlerts / loadCost）。
-   视图用 v-if 挂载/卸载，所以必须等 nextTick 后 ref 才在。 */
-const alertsRef = ref(null)
+/* 切路由时重新拉数据（视图自己 defineExpose 了 loadCost）。
+   视图用 v-if 挂载/卸载，所以必须等 nextTick 后 ref 才在。
+   v0.96：只剩一个视图，`watch(ROUTE)` 与 ROUTE 分支都成了「今天只走一条路」的保守形态 ——
+   留着是因为 router.js 的 `ROUTE` 还在（侧栏高亮也用它），删掉要多改三处而不是少改。 */
 const costRef = ref(null)
 function loadCurrent() {
   if (!allowed.value) return  // 无权时视图根本没挂，ref 恒为 null；挡在这里省一次 nextTick
-  if (ROUTE.value === 'alerts') alertsRef.value?.loadAlerts?.()
-  else if (ROUTE.value === 'cost') costRef.value?.loadCost?.()
+  costRef.value?.loadCost?.()
 }
 watch(ROUTE, () => nextTick(loadCurrent))
 
@@ -160,9 +159,9 @@ function startResize(e) {
    🔴 这段**不是**两个视图自己的代码 —— 它在主壳 `frontend-extraction/src/views/SettingsView.vue`
    的 onMounted 里（原 :49-62），mousedown 事件委托到三个分栏条上。搬页面时漏搬它，症状是
    「拖拽条看着能拖、实际纹丝不动」。三个选择器组逐一对应：
-     .split-divider          → v0.92 起本页**已无消费者**（告警页从左右分栏改成三屏，见
-                               SettingsAlerts.vue）；但审核页在主壳仍用它，且这行要和源函数
-                               逐字一致 —— **别看着「本页没用」就剪掉**
+     .split-divider          → v0.92 起本页**已无消费者**（告警页从左右分栏改成三屏；v0.96
+                               连那个告警页都搬走了，本页更没它的事）；但审核页在主壳仍用它，
+                               且这行要和源函数逐字一致 —— **别看着「本页没用」就剪掉**
      .cost-split-divider     → SettingsCost 左（成本模型）右（记录）
      .review-stats-divider   → 本页**用不到**（审核页留在主壳），留着是为了与源函数逐字一致
    与原版的唯一差别：具名监听并暴露 teardown，在 onBeforeUnmount 里摘掉（原版从不摘）。 */

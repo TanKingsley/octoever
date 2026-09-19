@@ -1,30 +1,29 @@
-/* 告警通知页 hash 路由 —— 零依赖（无 vue-router），照抄 frontend-crawl/src/router.js。
-   子页：告警通知 / 成本管理。
-   深链：/alerts#/cost 直达成本管理；只写 /alerts 时落到 #/alerts（告警通知）。 */
+/* 成本管理页 hash 路由 —— 零依赖（无 vue-router），照抄 frontend-crawl/src/router.js。
+
+   v0.96：**告警通知已并回爬虫 / 提取各自的模块子页**（`/crawl#/alerts`、`/extraction#/alerts`），
+   本 SPA 从此只剩 **成本管理** 一屏。随之删掉的是：
+     · `TAB` 与那套 `?tab=rules|history` 的入口契约 —— 对外已无任何 `?tab=` 链接；
+       带 `?tab=` 的旧书签现在是**无害的**（search 里多一个没人读的参数，照常落成本页）。
+     · 告警视图与它的章鱼空状态组件（`views/SettingsAlerts.vue` / `components/AlertHistoryToggle.vue`）。
+   保留 `ROUTE` 这个 ref（即使今天只有一个取值）：`App.vue` 的侧栏高亮、视图分支、以及
+   `watch(ROUTE)` 的那次重新拉数据都挂在它上面，抽掉它是一次没有收益的改动。
+
+   `/alerts` 这条**路径本身不变**（书签兼容）—— 它现在与 `#/cost` 等价，只是外壳的地址。 */
 import { ref } from 'vue'
 
-export const ROUTE = ref('alerts')        // alerts | cost
+export const ROUTE = ref('cost')          // cost（唯一取值）
 export const PARAMS = ref({})             // 本页无子路由，恒为 {}
 
-/* v0.92：告警页内的子屏。**放模块层而不是视图内** —— `App.vue` 用 `v-if` 挂载视图，
-   去 `#/cost` 再回来会卸载重建，视图内的 ref 会被重置回默认值，模块层的不会。
-   ⚠️ 刻意**不复用 PARAMS**：下面的 `parse()` 每次 hashchange 都无条件 `PARAMS.value = {}`，
-   `#/cost` 往返两次就把它抹了 —— 而把它提到模块层的全部意义正是扛住这次往返。
-   v0.94：`channels` 屏整屏搬去 `/user`，白名单里随之去掉。带 `?tab=channels` 的旧书签/旧入口
-   **静默落到 `rules`**（白名单外 = 不设 TAB，走默认值）—— 这是有意的：那个屏不存在了，
-   跳去规则屏比停在空白屏好解释，也无需再加一层「已搬家」提示。 */
-export const TAB = ref('rules')
-const TABS = ['rules', 'history']
-
 const MAP = {
-  '/alerts': 'alerts',
   '/cost': 'cost',
 }
 
 function parse() {
   let h = (window.location.hash || '').replace(/^#/, '')
-  if (!h) h = '/alerts'
-  ROUTE.value = MAP[h] || 'alerts'
+  if (!h) h = '/cost'
+  // 认不得的 hash 一律落到成本页（唯一一屏）—— 这里**不**做「停在原地」：
+  // 没有第二屏可停，回落目标唯一，不存在「静默改掉地址栏」的歧义。
+  ROUTE.value = MAP[h] || 'cost'
   PARAMS.value = {}
 }
 
@@ -35,24 +34,7 @@ export function go(path) {
 }
 
 if (typeof window !== 'undefined') {
-  /* 入口决定默认屏：各入口带 `?tab=rules|history` 进来 ——
-     主壳侧栏 → rules、爬虫侧栏与两处「查看告警历史」深链 → history。
-     （v0.94 前还有一个「门户左栏 icon → channels」，那个入口在 v0.93 就拆了。）
-     照抄 `frontend-extraction/src/stores/app.js` 的 `?sys=review` 模式：只在这里读一次 +
-     白名单校验 + try/catch（vitest 的 environment 是 node，window 可能不存在）。
-
-     ⚠️ 传的是**目标屏名**，不是来源名。按来源表达不了：主壳里侧栏与任务详情深链同属
-     extraction 却要落**不同**屏，只发得出一个 `?from=extraction`。顺带也解掉收发耦合 ——
-     以后新增入口不必回头改这里。
-
-     注意 `go()` 只赋 `location.hash`、末尾那行也只赋 hash，都不动 search，
-     所以 SPA 内跳转不会把 `?tab=` 冲掉（也不该冲掉：刷新后应回到入口给的默认屏）。 */
-  try {
-    const t = new URLSearchParams(window.location.search).get('tab')
-    if (TABS.includes(t)) TAB.value = t
-  } catch (e) { /* 取不到 window/location → 保持默认屏 rules */ }
-
   window.addEventListener('hashchange', parse)
-  if (!window.location.hash) window.location.hash = '#/alerts'
+  if (!window.location.hash) window.location.hash = '#/cost'
   parse()
 }

@@ -2792,11 +2792,13 @@ app.component('shortcuts-modal', {
    ⚠️ 它原先叫 `alert-channel-modal`，深链 `/?open=alert-channels` 当时开的就是那个弹窗。
    现在深链改成「开系统配置并落在这一屏」（见文件末尾），入口只有一个，不再两处渲染同一份数据。
 
-   🔴 职责边界：这里**只管租户级**（`owner_user_id=""`）。个人渠道与「订阅」强相关（订阅入口在
-   /alerts 的规则屏），留在 `/alerts` 渠道屏。两边各管一层，不存在两个地方配同一批数据。
+   🔴 职责边界：这里**只管租户级**（`owner_user_id=""`）。个人渠道与「订阅」强相关，v0.94 起
+   整屏搬去 `/user?tab=channels`（订阅目标表也是那一页，v0.95）。两边各管一层，
+   不存在两个地方配同一批数据。
    后端判据只有一处：`alerts/store.py` 的 `resolve_instances` —— ① 租户级是**兜底基线**，
    两种 audience 都发，与谁订阅无关；② 个人实例只在 `audience='user'` 时给订阅者加成。
-   **爬虫告警走的就是租户级这一层**（与 /alerts 建的规则无关，那是另一套）。
+   **爬虫告警走的就是租户级这一层**（与提取的 `alert_rules` 无关，那是另一套；
+   那套的编辑面 v0.96 起在 `/extraction#/alerts` 的规则屏）。
 
    🔴 数据源刻意是**列表接口的 payload**，不额外去 `GET /channels/{type}` 拉详情：
    列表对所有角色都摘掉 `password`/`secret_key`/`secret`，写侧再由
@@ -2804,7 +2806,13 @@ app.component('shortcuts-modal', {
    去拉详情会把管理员的 SMTP 密码送进页面，是倒退。 */
 const CHAN_TYPES = ['wecom', 'feishu', 'email', 'webhook', 'sms'];
 const CHAN_ICONS = { wecom:'octoHappy', feishu:'octoFast', email:'mail', webhook:'link', sms:'message' };
-/* 逐类型字段 —— 与 `/alerts` 现有表单逐字段对齐（配置键的唯一事实源是 `alerts/senders.py`）。
+/* 逐类型字段 —— 与个人渠道那张表（`/user?tab=channels`）逐字段对齐
+   （配置键的唯一事实源是 `alerts/senders.py`）。
+   🔴 **租户级渠道只有这里一处编辑面**，个人渠道只有 `/user` 那一处 —— 各一份、不重复。
+   ⚠️ 但**告警规则**从 v0.96 起是**两份**编辑面：提取的在 `/extraction#/alerts` 规则屏
+   （写 `alert_rules`），采集源的在爬虫「采集源 → 编辑 → ⑥ 告警」/`/crawl#/alerts` 总览
+   （写 `source["alerts"]["rules"]`）。**那是有意为之、不是 bug**，别看着像就合并 ——
+   两套规则的事件、判据、落点完全不同（见 `frontend-crawl/src/views/AlertsView.vue` 抬头）。
    `sms` 刻意留空：后端 `_send_sms` 齐全，但两个前端都没有短信表单，本次两边保持一致，
    要修就两边一起修，另开一单。 */
 const CHAN_FIELDS = {
@@ -3051,7 +3059,8 @@ app.component('pin-board-modal', {
 
 /* 深链：`/?open=alert-channels` 直接落在「系统配置 → 告警渠道」那一屏。
    给 `admin/readiness.py` 的「告警渠道未启用」就绪项一个能直达修复点的地址 ——
-   它原先指向 `/alerts`，而那一屏现在只剩个人渠道，指过去修不了。
+   它原先指向 `/alerts`；那条路早已不通（v0.93 租户级渠道搬进「系统配置」、
+   v0.94 个人渠道搬去 `/user`、v0.96 起 `/alerts` 连告警都整个没有了，只剩成本管理）。
 
    v0.93.2 起告警渠道是设置弹窗的一个 tab，不再有独立弹窗，所以这里改成**两件事**：
    `settingsTab`（落哪一屏）+ `settingsOpen`（开弹窗）。`settings-modal` 在 `data()` 里读走

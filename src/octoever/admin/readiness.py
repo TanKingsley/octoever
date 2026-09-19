@@ -85,8 +85,9 @@ def _check_alert_channels() -> dict | None:
         # v0.93：租户级渠道从门户左栏图标搬进「系统配置」；v0.93.2 起它是该弹窗的**第 4 个 tab**
         # （原「快捷键」那一格）。`?open=alert-channels` 仍是它唯一的直达深链 —— 深链的语义没变，
         # 仍是「开系统配置并落到告警渠道这一屏」，只是弹窗从独立入口换成了 tab。
-        # 旧地址 /alerts 现在只剩**个人**渠道那一屏，指过去修不了本项（v0.90 的 /extraction?sys=alerts
-        # 更早已失效——会静默落到「审核管理」）。
+        # 旧地址 /alerts 早已指不到本项：v0.93 租户级渠道搬进「系统配置」、v0.94 个人渠道搬去
+        # /user，v0.96 起 /alerts 只剩成本管理（告警通知并回了爬虫 / 提取各自的模块子页）。
+        # （v0.90 的 /extraction?sys=alerts 失效更早——会静默落到「审核管理」。）
         "href": "/?open=alert-channels",
     }
 
