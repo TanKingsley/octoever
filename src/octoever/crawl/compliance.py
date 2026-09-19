@@ -6,7 +6,8 @@
 1. 结构校验（无网络）：seeds 非空且 http(s)；allowed_domains 可留空（=不限域名），非空时 seeds 域名 ⊆ allowed_domains
 2. 配置自检（无网络）：把**纯配置就能判定的静默坑**提前到提交时暴露 —— 分页模板展开不出页
    （复用 `pagination_lint.explain_pagination`，唯一实现）、`fetch.render` 拼写错、`render_scope` 悬空
-3. robots.txt：GET {origin}/robots.txt，解析 User-agent 组的 Disallow，按路径前缀匹配检查每个 seed
+3. robots.txt：GET {origin}/robots.txt，解析 User-agent 组的 Disallow，按路径前缀匹配检查每个 seed；
+   `respect_robots` 为假时**整项跳过**（提交人显式关闭 —— 与运行时 engine 同一个开关，两处口径必须一致）
 4. 可达性：GET 每个 seed（前 _MAX_PROBE 个），期望 2xx / 3xx
 5. 选择器命中（type=list_page 且 parse.selector 非空）：抓样本页，lxml.cssselect 命中 ≥1
 
@@ -573,8 +574,15 @@ async def run_auto_check(source: dict, fetcher=None) -> dict:
     ok, detail = _config_check(source)
     items.append({"name": "配置自检", "ok": ok, "detail": detail})
 
-    # 3. robots
-    ok, detail = await _robots_check(source, fetcher, timeout, ua)
+    # 3. robots：提交人**显式关闭**「遵守 robots.txt」→ 整项跳过（2026-09-18）。
+    #    这是同一个开关的审批侧：engine.py 关掉时连 `RobotsChecker` 都不建，运行时本就不按 robots 拦，
+    #    审批侧却仍无条件跑 `_robots_check` —— 于是「关了也过不了审批，过了运行时也不拦」，两头不一致
+    #    （实测：重庆 gaj.cq.gov.cn 的 WAF 对 /robots.txt 返 403、正文页 200，被这条硬拒）。
+    #    detail 必须写明白**跳过了什么、谁关的**，而不是一个沉默的绿勾 —— 超管审批队列里看到的就是这句。
+    if source.get("respect_robots", True):
+        ok, detail = await _robots_check(source, fetcher, timeout, ua)
+    else:
+        ok, detail = True, "跳过（提交人已关闭「遵守 robots.txt」，运行时也不会按 robots 拦截）"
     items.append({"name": "robots.txt", "ok": ok, "detail": detail})
 
     # 4. 可达性：用 probe 形态拿失败**比例**，供下一步决定要不要跳过选择器探测

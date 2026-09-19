@@ -210,7 +210,11 @@ def _resolve_data_source_link(tenant: str, req: dict, existing: dict | None) -> 
 
 
 # 敏感字段：修改后须重新审批（种子 URL / 授权域名 / 输出目标 / 类型 / 归属数据源 —— 直接决定「爬什么、写哪」）
-_SENSITIVE_FIELDS = ("seeds", "allowed_domains", "output", "type", "data_source_id", "parse")
+# respect_robots 自 2026-09-18 起也是**合规闸的开关**（关掉 = 提交时跳过 robots 检查，见 compliance
+# 第 3 步），故一并入列：否则一个已批准的源可以把闸静默关掉、而审批痕迹不重走 —— 那正是这个开关
+# 从「运行时行为」升级成「审批语义」之后最不能留的口子。
+_SENSITIVE_FIELDS = ("seeds", "allowed_domains", "output", "type", "data_source_id", "parse",
+                     "respect_robots")
 # parse 里**只有**这两个键敏感（v0.67 直连 POST 列表接口）：请求形态决定「这批数据从哪个接口、
 # 带什么去取」——改 body 等于换了一个数据来源，且 body 可能带 token，故与 seeds 同口径须重审批。
 # **不能**把 parse 整个当敏感块：选择器/翻页/字段天天在调，那样改一个字就触发重审批（同 output
@@ -280,6 +284,12 @@ def _sensitive_changed(old: dict, req: dict) -> bool:
         elif k == "parse":
             # 只比请求形态那两个键（见 _PARSE_SENSITIVE_KEYS 上方注释）；其余解析键改动不触发。
             if _parse_sensitive_key(old.get("parse")) != _parse_sensitive_key(req.get("parse")):
+                return True
+        elif k == "respect_robots":
+            # 布尔，缺省 True（与 store 落库口径同源：source_store 里 `bool(item.get(..., True))`）。
+            # ⚠️ 必须有这个分支 —— 落进最下方那个 `else: # seeds / allowed_domains` 会执行
+            # `for x in True` 直接 TypeError（bool 不可迭代），整条保存链路 500。
+            if bool(old.get(k, True)) != bool(req.get(k, True)):
                 return True
         elif k in ("type", "data_source_id"):
             # 字符串等值比较——不能落进下方列表分支，否则字符串会被逐字符拆

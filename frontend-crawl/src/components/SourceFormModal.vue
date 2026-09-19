@@ -1182,7 +1182,7 @@ const _listEq = (a, b) => {
   return A.length === B.length && A.every((x, i) => x === B[i])
 }
 const sensitiveChanged = computed(() => {
-  if (!props.source) return { seeds: false, domains: false, type: false, output: false, link: false, any: false }
+  if (!props.source) return { seeds: false, domains: false, type: false, output: false, link: false, robots: false, any: false }
   const s = props.source
   const oa = s.output || {}
   const seeds = !_listEq(s.seeds, lst(form.seeds))
@@ -1199,13 +1199,19 @@ const sensitiveChanged = computed(() => {
     || oaFmt !== fmFmt
     || _connKey(oa.conn) !== _connKey(form.output.conn)  // 自定义连接目标改（去 pass）→ 敏感重审批
   const link = (s.data_source_id || '') !== (form.data_source_id || '').trim()
-  return { seeds, domains, type, output, link, any: seeds || domains || type || output || link }
+  // 「遵守 robots.txt」（2026-09-18 起敏感）：它同时是**审批侧合规闸的开关**（关掉 = 提交时跳过
+  // robots 检查），所以改它要重审批。存量源可能没有这个键 → 按缺省 true 归一化再比（后端
+  // routes._sensitive_changed 里那个 respect_robots 分支同口径），否则每次保存都会被误判成改动。
+  const robots = (s.respect_robots !== false) !== (form.respect_robots !== false)
+  return { seeds, domains, type, output, link, robots,
+           any: seeds || domains || type || output || link || robots }
 })
 /* 改动的敏感字段中文名（顶部横幅点名用）——原在保存前弹窗里拼，弹窗去掉后挪到这里。 */
 const sensitiveChangedText = computed(() => {
   const sc = sensitiveChanged.value
   return [sc.seeds ? '种子 URL' : '', sc.domains ? '授权域名' : '',
-          sc.type ? '类型' : '', sc.output ? '输出目标' : '', sc.link ? '归属站点' : '']
+          sc.type ? '类型' : '', sc.output ? '输出目标' : '', sc.link ? '归属站点' : '',
+          sc.robots ? '遵守 robots' : '']
     .filter(Boolean).join('、')
 })
 
