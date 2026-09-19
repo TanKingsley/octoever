@@ -90,8 +90,15 @@ var AppStore = reactive({
   userManageOpen: false,
   auditLogOpen: false,
 
-  can(permission) { const levels={query:20,favorite:20,export:20,share:20,board_view:20,board_create:40,board_delete:60,semantic:60,masking_config:60,system_config:100,user_manage:100}; return this.roleLevel >= (levels[permission]||100); },
-  async loadRole() { try { const r=await fetch('/api/v1/auth/me'); const d=await r.json(); this.role=d.role||'viewer'; this.roleLevel=d.level||0; this.tenant_id=d.tenant_id||this.tenant_id; this.tenant_ids=d.tenant_ids||this.tenant_ids; this.tenant_info=d.tenant_info||[]; localStorage.setItem('nl2sql_role',this.role); localStorage.setItem('nl2sql_level',this.roleLevel); localStorage.setItem('nl2sql_tenant',this.tenant_id); localStorage.setItem('nl2sql_tenant_ids',JSON.stringify(this.tenant_ids)); localStorage.setItem('nl2sql_tenant_info',JSON.stringify(this.tenant_info)); } catch(e) {} },
+  // 能力表**由服务端下发**（/auth/me 的 `permissions`，见 utils/permissions.py 的注释：
+  // 前端只比大小，判据仍以服务端为准）。下面这份只是**拿不到时的兜底**（/auth/me 失败路径
+  // 不返回 permissions）—— 别往这里加新键当权威用：加了 `cost` 这类新能力，
+  // 真值只有服务端那份有，前端抄一份必然漂移（`can('cost')` 会因未知键默认 100 而被静默收窄到 admin）。
+  // 与 role / roleLevel 一样从 localStorage 冷启动（`/user` 等页面不一定会调 loadRole，
+  // 靠这份存量值也能在首帧给出正确的 `can()` 结果）。
+  permissions: (() => { try { return JSON.parse(localStorage.getItem('nl2sql_perms')) || {} } catch (e) { return {} } })(),
+  can(permission) { const fallback={query:20,favorite:20,export:20,share:20,board_view:20,board_create:40,board_delete:60,semantic:60,masking_config:60,system_config:100,user_manage:100}; const levels=Object.keys(this.permissions||{}).length?this.permissions:fallback; return this.roleLevel >= (levels[permission]||100); },
+  async loadRole() { try { const r=await fetch('/api/v1/auth/me'); const d=await r.json(); this.role=d.role||'viewer'; this.roleLevel=d.level||0; this.permissions=d.permissions||{}; this.tenant_id=d.tenant_id||this.tenant_id; this.tenant_ids=d.tenant_ids||this.tenant_ids; this.tenant_info=d.tenant_info||[]; localStorage.setItem('nl2sql_role',this.role); localStorage.setItem('nl2sql_level',this.roleLevel); localStorage.setItem('nl2sql_perms',JSON.stringify(this.permissions)); localStorage.setItem('nl2sql_tenant',this.tenant_id); localStorage.setItem('nl2sql_tenant_ids',JSON.stringify(this.tenant_ids)); localStorage.setItem('nl2sql_tenant_info',JSON.stringify(this.tenant_info)); } catch(e) {} },
 
   toggleSidebar() { this.sidebarOpen = !this.sidebarOpen; try { localStorage.setItem('nl2sql_sidebar_open', this.sidebarOpen ? '1' : '0'); } catch(e) {} },
   toggleRightbar() { this.rightbarOpen = !this.rightbarOpen; try { localStorage.setItem('nl2sql_rightbar_open', this.rightbarOpen ? '1' : '0'); } catch(e) {} },

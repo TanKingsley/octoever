@@ -26,19 +26,10 @@
                  @click="switchSysTab(st.key)">{{ st.label }}</div>
           </div>
         </div>
-        <!-- v0.96：告警通知已并进上面的 `tabs`（本模块子页 `#/alerts`），不再整页跳到 /alerts。
-             这里只剩**成本管理** —— 它是另一套子系统，用户没要求搬、搬过来也没有收益，
-             故保留一次**有意的**整页跳转。`#/cost` 是 frontend-alerts 支持的真深链
-             （`frontend-alerts/src/router.js:18`）；`/alerts` 这个路径本身不变，只写 `/alerts`
-             也会落到成本页。
-             平铺而不塞进上面那个 flyout —— flyout 是 position:fixed 且只在 hover 时展开，
-             把跨模块入口藏在悬停里正是 v0.90 要解决的问题。
-             无需任何样式：extraction.css 的 `a{color;text-decoration:none}` 与 .nav-item 的
-             display/color/gap/padding 已经够用（类选择器压过元素选择器）。 -->
-        <a class="nav-item" href="/alerts#/cost" title="成本管理">
-          <span v-html="app.icons.chart" class="nav-icon"></span>
-          <span v-show="!sidebarCollapsed" class="nav-label">成本管理</span>
-        </a>
+        <!-- v0.97：成本管理入口**已从本侧栏摘掉** —— 同爬虫侧栏，理由一致：
+             成本页算的是**全租户**的账（提取 + 数据问答 + 爬虫），不是本模块的账。
+             入口现在在门户左侧图标栏（`App.can('cost')` = analyst+）与用户中心「我的消耗」。
+             ⚠️ 别再加回来。 -->
       </nav>
       <div class="sidebar-fold-btn" @click="toggleSidebar" :title="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'">
         <svg class="sidebar-fold-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">

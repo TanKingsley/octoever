@@ -155,6 +155,7 @@ app.component('left-nav-bar', {
     <div style="flex:1"></div>
     <a href="/crawl" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="爬虫采集">${Icons.crawler}</a>
     <a href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能提取">${Icons.sparkle}</a>
+    <a v-if="App.can('cost')" href="/cost" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="成本管理">${Icons.chart}</a>
     <button v-if="App.can('semantic')" @click="App.semanticOpen=true" title="语义层配置">${Icons.tag}</button>
     <button v-if="App.can('system_config')" @click="App.datasourceOpen=true" title="数据源管理">${Icons.database}</button>
     <a href="/docs" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="知识库管理">${Icons.doc}</a>
@@ -3060,7 +3061,8 @@ app.component('pin-board-modal', {
 /* 深链：`/?open=alert-channels` 直接落在「系统配置 → 告警渠道」那一屏。
    给 `admin/readiness.py` 的「告警渠道未启用」就绪项一个能直达修复点的地址 ——
    它原先指向 `/alerts`；那条路早已不通（v0.93 租户级渠道搬进「系统配置」、
-   v0.94 个人渠道搬去 `/user`、v0.96 起 `/alerts` 连告警都整个没有了，只剩成本管理）。
+   v0.94 个人渠道搬去 `/user`、v0.96 起 `/alerts` 连告警都整个没有了，只剩成本管理；
+   v0.97 连成本管理也改名成 `/cost` 了 —— 老地址保留 307 跳转，但别再往新代码里写 `/alerts`）。
 
    v0.93.2 起告警渠道是设置弹窗的一个 tab，不再有独立弹窗，所以这里改成**两件事**：
    `settingsTab`（落哪一屏）+ `settingsOpen`（开弹窗）。`settings-modal` 在 `data()` 里读走

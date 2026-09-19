@@ -20,17 +20,12 @@
           <span>{{ n.label }}</span>
           <span v-if="n.badge" class="badge">{{ n.badge }}</span>
         </div>
-        <!-- v0.96：告警通知已并进上面的 navs（本模块子页 `#/alerts`），不再整页跳到 /alerts。
-             这里只剩**成本管理** —— 它是另一套子系统（`cost/store.py` + 成本模型/记录），
-             用户没要求搬、搬过来也没有收益，故保留一次**有意的**整页跳转。
-             `#/cost` 是 frontend-alerts 支持的真深链（`frontend-alerts/src/router.js:18`）；
-             `/alerts` 这个路径本身不变，只写 `/alerts` 也会落到成本页。
-             无需任何样式：extraction.css / crawl.css 里 `.nav-item` 的 display/color/gap/padding
-             对 <a> 同样生效。 -->
-        <a href="/alerts#/cost" class="nav-item" title="成本管理">
-          <span style="display:inline-flex;opacity:.85" v-html="app.icons.metrics"></span>
-          <span>成本管理</span>
-        </a>
+        <!-- v0.97：成本管理入口**已从本侧栏摘掉**。
+             成本页算的是**全租户**的账（提取 + 数据问答 + 爬虫），挂在爬虫侧栏里
+             点进去看到的却是别的模块的花销 —— 与 v0.96 修掉的告警错位是同一类错误。
+             入口现在统一在**门户左侧图标栏**（`static/js/app.js` 的 left-nav-bar，
+             `App.can('cost')` = analyst+）与**用户中心「我的消耗」**（个人视角）。
+             ⚠️ 别再加回来：本模块与成本页之间没有任何归属关系。 -->
       </nav>
 
       <div class="sidebar-fold-btn" @click="toggleSidebar" :title="collapsed ? '展开侧栏' : '折叠侧栏'">
