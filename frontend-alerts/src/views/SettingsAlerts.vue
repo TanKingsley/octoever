@@ -18,28 +18,40 @@
     </div>
     <!-- ── 渠道屏：门户左栏那个 icon 落到这（配置区） ── -->
     <div class="tab-pane" v-if="TAB==='channels'">
-    <!-- 通知渠道 -->
-    <div class="card" style="margin-bottom:8px;overflow:hidden;">
-      <div style="font-weight:600;font-size:13px;padding:10px 16px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:6px;"><span v-html="app.icons.settings" style="width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--c-accent);flex-shrink:0;"></span>通知渠道<span style="flex:1;"></span><span style="font-size:11px;font-weight:400;color:var(--c-text-muted);">全租户生效{{isAdmin?'':' · 仅管理员可改'}}</span></div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;padding:10px 14px;">
-        <div v-for="ch in alertChannels" :key="ch.type" class="model-card" @click="openAlertChannelConfig(ch,'tenant')" :style="{background:ch.connected?'linear-gradient(135deg,'+alertChanColor(ch,0.15)+','+alertChanColor(ch,0.06)+')':'linear-gradient(135deg,'+alertChanColor(ch,0.06)+','+alertChanColor(ch,0.02)+')',boxShadow:ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)}" @mouseenter="$event.currentTarget.style.transform='scale(1.02)';$event.currentTarget.style.boxShadow=ch.connected?'0 8px 24px -4px '+alertChanColor(ch,0.3):'0 4px 16px rgba(0,0,0,.1)'" @mouseleave="$event.currentTarget.style.transform='';$event.currentTarget.style.boxShadow=ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)">
+    <!-- 通知渠道 —— 两个作用域（租户级 / 我的）共用这一套卡面，切换器放卡头。
+         合并前是上下两张**逐像素同构**的卡：同样 5 个类型、同样卡面、同样编辑器，只有卡头一行
+         小字区分，看起来像两个重复功能。其实不是重复功能，是两层（判据见 resolve_instances）：
+         租户级 = 兜底基线，任何告警都发，与订阅无关；我的 = 订阅者额外收到的定向那一份。
+         卡面既然是同一套，就别画两遍；把「发给谁」提成作用域，层级反而一眼可见。 -->
+    <div class="card fill" style="overflow:hidden;">
+      <div style="font-weight:600;font-size:13px;padding:10px 16px 4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <span v-html="app.icons.settings" style="width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--c-accent);flex-shrink:0;"></span>通知渠道
+        <span style="flex:1;"></span>
+        <div class="seg-control" role="tablist" style="font-weight:400;">
+          <button v-for="s in CHAN_SCOPES" :key="s" class="seg-btn" :class="{active:chanScope===s}"
+                  role="tab" :aria-selected="chanScope===s" @click="chanScope=s">{{chanScopeLabel(s)}}</button>
+        </div>
+      </div>
+      <!-- 切换器只给得出「租户级 / 我的」四个字，分工由这行说清。
+           「我的」那半句必须点破**不回落** —— 约束 1 明写个人渠道没配就跳过、绝不退回租户级，
+           但这个真相此前只活在后端注释里：用户配了租户级 webhook、又在规则上点了订阅星标，
+           会合理地以为「我订阅了，应该能收到」，实际只在告警历史里留一条 skipped，
+           不看历史就永远不会发现。 -->
+      <div style="font-size:11px;color:var(--c-text-muted);padding:0 16px 10px;border-bottom:1px solid var(--c-border-light);">
+        <template v-if="chanScope==='tenant'">全租户兜底：任何告警都会发到这里，与订阅无关{{isAdmin?'':' · 仅管理员可改'}}</template>
+        <template v-else>只在你订阅的规则上额外发你一份 · <span style="color:#d97706;">没配置 / 没启用 = 不会回落租户级，你不会额外收到</span></template>
+      </div>
+      <!-- `align-content:start` 不能删：这层既是 flex:1 的滚动容器又是 grid，默认 stretch 会把
+           本来一行高的小卡纵向拉满整个卡片（规则屏那张表不是 grid 才没这个问题）。 -->
+      <div style="flex:1;min-height:0;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;padding:10px 14px;align-content:start;">
+        <!-- 两个列表都可能是空的：viewer 对 /channels 与 /my-channels 都拿不到（v0.91 起两者都要
+             analyst+），请求失败时 loadAlerts 也会兜成 []。合并前是两片空白，合并后是整屏一片空白，
+             更该说一句。**两个原因并列写，不猜是哪个** —— 前端不镜像后端判定。 -->
+        <div v-if="!chanList.length" style="grid-column:1/-1;padding:20px 4px;font-size:12px;color:var(--c-text-muted);">渠道列表不可用 —— 加载失败，或当前角色无权访问</div>
+        <div v-for="ch in chanList" :key="chanScope+'-'+ch.type" class="model-card" @click="openAlertChannelConfig(ch,chanScope)" :style="{background:ch.connected?'linear-gradient(135deg,'+alertChanColor(ch,0.15)+','+alertChanColor(ch,0.06)+')':'linear-gradient(135deg,'+alertChanColor(ch,0.06)+','+alertChanColor(ch,0.02)+')',boxShadow:ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)}" @mouseenter="$event.currentTarget.style.transform='scale(1.02)';$event.currentTarget.style.boxShadow=ch.connected?'0 8px 24px -4px '+alertChanColor(ch,0.3):'0 4px 16px rgba(0,0,0,.1)'" @mouseleave="$event.currentTarget.style.transform='';$event.currentTarget.style.boxShadow=ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
             <span v-html="alertChanIcon(ch)" :style="{width:'20px',height:'20px',display:'inline-flex',color:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#94a3b8'}"></span>
             <span style="width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0;" :style="{background:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#d1d5db',boxShadow:ch.connected===true?'0 0 8px #10b981':ch.connected===false?'none':'none',animation:ch.connected===true?'breathe 2s infinite':'none'}"></span>
-          </div>
-          <div style="font-size:13px;font-weight:600;color:#1f2937;margin-bottom:3px;">{{ch.name}}</div>
-          <div style="font-size:10px;color:#6b7280;">{{ch.enabled!==false?'● 已启用':'○ 未启用'}}{{ch.connected===true?' · 已连接':ch.connected===false&&ch.status_msg?' · 连接失败':''}}</div>
-        </div>
-      </div>
-    </div>
-    <!-- 我的渠道（P1）：owner_user_id = 当前登录用户，只有本人能读写。与上面那栏同一套卡面。 -->
-    <div class="card" style="margin-bottom:8px;overflow:hidden;">
-      <div style="font-weight:600;font-size:13px;padding:10px 16px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:6px;"><span v-html="app.icons.settings" style="width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--c-accent);flex-shrink:0;"></span>我的渠道<span style="flex:1;"></span><span style="font-size:11px;font-weight:400;color:var(--c-text-muted);">只通知你本人 · 需在规则里订阅后才生效</span></div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;padding:10px 14px;">
-        <div v-for="ch in alertMyChannels" :key="ch.type" class="model-card" @click="openAlertChannelConfig(ch,'mine')" :style="{background:ch.connected?'linear-gradient(135deg,'+alertChanColor(ch,0.15)+','+alertChanColor(ch,0.06)+')':'linear-gradient(135deg,'+alertChanColor(ch,0.06)+','+alertChanColor(ch,0.02)+')',boxShadow:ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)}" @mouseenter="$event.currentTarget.style.transform='scale(1.02)';$event.currentTarget.style.boxShadow=ch.connected?'0 8px 24px -4px '+alertChanColor(ch,0.3):'0 4px 16px rgba(0,0,0,.1)'" @mouseleave="$event.currentTarget.style.transform='';$event.currentTarget.style.boxShadow=ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-            <span v-html="alertChanIcon(ch)" :style="{width:'20px',height:'20px',display:'inline-flex',color:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#94a3b8'}"></span>
-            <span style="width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0;" :style="{background:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#d1d5db',boxShadow:ch.connected===true?'0 0 8px #10b981':'none',animation:ch.connected===true?'breathe 2s infinite':'none'}"></span>
           </div>
           <div style="font-size:13px;font-weight:600;color:#1f2937;margin-bottom:3px;">{{ch.name}}</div>
           <div style="font-size:10px;color:#6b7280;">{{ch.enabled!==false?'● 已启用':'○ 未启用'}}{{ch.connected===true?' · 已连接':ch.connected===false&&ch.status_msg?' · 连接失败':''}}</div>
@@ -224,6 +236,14 @@ const alertChannels = ref([]); const alertRules = ref([]); const alertHistory = 
 // P1：个人渠道（owner_user_id = 当前用户名）。作用域由后端按 cookie 会话钉死，前端只负责分栏渲染。
 const alertMyChannels = ref([]); const myRole = ref('')
 const isAdmin = computed(() => myRole.value === 'admin' || myRole.value === 'super_admin')
+/* 渠道屏的作用域（两个作用域共用同一套卡面，故做成切换器而不是上下两张卡）。
+   取值与 `openAlertChannelConfig(ch, scope)` 的第二参、`alertChannelEdit._scope` 同一套词汇。
+   ⚠️ 刻意留在视图内、不进 router.js 模块层：TAB 必须模块层是因为**入口**会给它赋值、
+   且要扛住 #/cost 往返的重建；chanScope 没有任何外部入口，重建后回到「租户级」是合理的。 */
+const chanScope = ref('tenant')
+const CHAN_SCOPES = ['tenant', 'mine']
+const chanScopeLabel = s => (s === 'tenant' ? '租户级' : '我的')
+const chanList = computed(() => (chanScope.value === 'tenant' ? alertChannels.value : alertMyChannels.value))
 const alertRuleEdit = ref(null); const alertWizStep = ref(0); const alertWizMaxStep = ref(0)
 const alertWizChanWarn = ref(false); const alertWizNameWarn = ref(false)
 const alertChannelEdit = ref(null); const channelTestResult = ref(null)
