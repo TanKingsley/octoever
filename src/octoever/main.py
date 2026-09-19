@@ -17,7 +17,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 import subprocess as _sp
 
 from . import __version__
@@ -352,11 +352,11 @@ if static_dir.exists():
     if crawl_dist.exists():
         app.mount("/crawl-dist", StaticFiles(directory=str(crawl_dist)), name="crawl_dist")
 
-    # 告警通知 / 成本管理独立页（v0.90；爬虫侧栏与主壳侧栏共用。v0.93 起根门户左栏那个图标已摘，
-    # 它管的租户级渠道搬进门户「系统配置 → 告警渠道」）
-    alerts_dist = static_dir / "alerts-dist"
-    if alerts_dist.exists():
-        app.mount("/alerts-dist", StaticFiles(directory=str(alerts_dist)), name="alerts_dist")
+    # 成本管理独立页（v0.97 由 `/alerts` 正名而来）。v0.96 起告警通知已并回爬虫 / 提取
+    # 各自的模块子页，这个 SPA 只剩成本管理，故路径与目录一并改名。
+    cost_dist = static_dir / "cost-dist"
+    if cost_dist.exists():
+        app.mount("/cost-dist", StaticFiles(directory=str(cost_dist)), name="cost_dist")
 
     # 页面路由注册：路径 → 文件名 → 可选 headers
     _PAGES = [
@@ -367,7 +367,7 @@ if static_dir.exists():
         ("/board",       "board.html"),
         ("/extraction",  "extraction-dist/index.html"),
         ("/crawl",       "crawl-dist/index.html"),
-        ("/alerts",      "alerts-dist/index.html"),  # 告警通知 / 成本管理（v0.90）
+        ("/cost",        "cost-dist/index.html"),    # 成本管理（v0.97 由 /alerts 正名）
         ("/spaces",      "spaces.html"),
         ("/docs",        "docs.html",  {"Cache-Control": "no-cache, no-store, must-revalidate"}),
     ]
@@ -386,6 +386,18 @@ if static_dir.exists():
             return Response(content=content, media_type="text/html", headers=h)
 
         app.get(_path, include_in_schema=False)(_page)
+
+    @app.get("/alerts", include_in_schema=False)
+    async def alerts_legacy_redirect():
+        """v0.97：成本页由 `/alerts` 正名为 `/cost`，老地址**永久保留跳转**。
+
+        历史书签 / 爬虫与提取侧栏里那条已经删掉的锚点都指向过这里，直接 404 太粗暴。
+        fragment（`#/cost`）按 RFC 3986 由浏览器自行继承到新地址，故 `/alerts#/cost`
+        会落到 `/cost#/cost` —— 后者被 frontend-alerts 的 router 认作成本屏，是对的。
+        ⚠️ 用 `redirect_type="permanent"` 之外的默认（307）保方法语义；这是 GET 页面，
+        307 与 308 对浏览器等价，取 307 与 SSO 那条的既有口径一致。
+        """
+        return RedirectResponse(url="/cost", status_code=307)
 
     @app.get("/share/{sid}", include_in_schema=False)
     async def share_page(sid: str):

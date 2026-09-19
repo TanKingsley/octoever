@@ -205,6 +205,13 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
       <div class="sidebar-tab" :class="{active:tab==='channels'}" @click="tab='channels'">
         <span v-html="Icons.alert"></span>通知渠道<span class="tab-dot"></span>
       </div>
+      <!-- v0.97：成本管理**拆两半** —— 个人消耗（本屏）+ 租户级计费配置（`/cost` 页）。
+           本屏是「我花了多少」，跟「租户一共花了多少、按什么价计费」是两件事，受众也不同。
+           **刻意不给权限门**（与上面「通知渠道」同口径）：`/cost/my-usage` 后端本就不设角色门，
+           低权限用户看自己的花销天经地义；前端不镜像任何阈值判据。 -->
+      <div class="sidebar-tab" :class="{active:tab==='cost'}" @click="tab='cost'">
+        <span v-html="Icons.chart"></span>我的消耗<span class="tab-dot"></span>
+      </div>
       <div class="sidebar-tab" v-if="isSuperAdmin" :class="{active:tab==='spaces'}" @click="tab='spaces'">
         <span v-html="Icons.cube"></span>空间管理<span class="tab-dot"></span>
       </div>
@@ -513,6 +520,109 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
             </div>
             <div v-if="tgtMsg" class="msg" :class="tgtMsgCls" style="margin-top:8px">{{ tgtMsg }}</div>
           </div>
+        </div>
+      </div>
+
+      <!-- Tab: 我的消耗（v0.97）
+           数据来自 `GET /api/v1/cost/my-usage` —— 后端**无角色门**（低权限用户唯一能读的成本接口），
+           归属只认服务端身份（username 从 request.scope 取，query/body 塞什么都不读）。
+           全租户口径与计费配置在 `/cost` 页，两屏互补、互不重复。 -->
+      <div v-if="tab==='cost'">
+        <div class="page-title">我的消耗</div>
+
+        <div class="card" style="font-size:11px;color:var(--text-muted);line-height:1.75">
+          <span class="msg-icon" v-html="Icons.info"></span>
+          这里只统计<strong>你本人</strong>发起的模型调用，按模块与模型分栏。
+          全租户的成本总览与计费配置在<a v-if="canSeeCost" href="/cost" style="color:var(--primary)">成本管理</a><span v-else>成本管理</span>页<span v-if="!canSeeCost">（需分析师及以上权限）</span>。
+          <!-- 未归属条数**如实说明**而不是静默吞掉：存量 nl2sql 记录有约七成没写调用人
+               （历史遗留），那部分谁的账都不算。后端把条数一并返回，前端只负责显示。 -->
+          <br v-if="costUsage.unattributed_calls">
+          <span v-if="costUsage.unattributed_calls">另有 <strong>{{ costUsage.unattributed_calls }}</strong> 条记录<strong>没有归属人</strong>，不计入任何人的消耗。</span>
+        </div>
+
+        <!-- 时间窗 -->
+        <div class="card" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span style="font-size:11px;color:var(--text-muted)">统计范围</span>
+          <button v-for="d in costDayOpts" :key="d" class="btn btn-ghost btn-sm"
+                  :style="{fontSize:'11px',padding:'3px 12px',background:costDays===d?'var(--primary-light)':'',color:costDays===d?'var(--primary)':''}"
+                  @click="costDays=d;loadMyUsage()">近 {{ d }} 天</button>
+          <span style="flex:1"></span>
+          <span v-if="costLoading" class="spinner"></span>
+          <span v-else style="font-size:10px;color:var(--text-dim)">共 {{ costUsage.total_calls || 0 }} 次调用</span>
+        </div>
+
+        <!-- 汇总 -->
+        <div class="card" style="display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap">
+          <div>
+            <div style="font-size:11px;color:var(--text-dim);margin-bottom:4px">合计花费</div>
+            <div style="font-size:24px;font-weight:600;color:var(--primary);line-height:1.2">
+              ¥{{ (costUsage.total_cost || 0).toFixed(2) }}
+            </div>
+          </div>
+          <div style="width:1px;align-self:stretch;background:var(--border)"></div>
+          <div style="flex:1;min-width:280px;display:flex;gap:10px;flex-wrap:wrap">
+            <div v-for="m in costModuleCards" :key="m.type"
+                 style="flex:1;min-width:140px;border:1px solid var(--border);border-radius:var(--r-md);padding:10px 12px">
+              <div style="font-size:11px;color:var(--text-dim);margin-bottom:4px">{{ m.label }}</div>
+              <div style="font-size:15px;font-weight:600;color:var(--text)">¥{{ m.cost.toFixed(2) }}</div>
+              <div style="font-size:10px;color:var(--text-dim);margin-top:3px">
+                {{ m.calls }} 次 · 入 {{ m.input_tokens }} / 出 {{ m.output_tokens }} tokens
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 按模型 -->
+        <div class="card">
+          <div style="font-size:12px;font-weight:600;margin-bottom:10px">按模型</div>
+          <div v-if="costLoading" style="text-align:center;padding:24px"><span class="spinner"></span></div>
+          <div v-else-if="!costModelRows.length" style="text-align:center;padding:24px;font-size:11px;color:var(--text-dim)">
+            这段时间内没有以你名义发生的模型调用
+          </div>
+          <table v-else class="data-table">
+            <thead><tr>
+              <th>模型</th><th style="width:110px;text-align:right">调用次数</th>
+              <th style="width:110px;text-align:right">花费</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="r in costModelRows" :key="r.key">
+                <td>{{ r.name }}</td>
+                <td style="text-align:right">{{ r.calls }}</td>
+                <td style="text-align:right;color:var(--primary);font-weight:600">¥{{ r.cost.toFixed(2) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 最近明细 -->
+        <div class="card">
+          <div style="font-size:12px;font-weight:600;margin-bottom:10px">最近调用</div>
+          <div v-if="costLoading" style="text-align:center;padding:24px"><span class="spinner"></span></div>
+          <div v-else-if="!costUsage.records || !costUsage.records.length" style="text-align:center;padding:24px;font-size:11px;color:var(--text-dim)">
+            暂无记录
+          </div>
+          <table v-else class="data-table">
+            <thead><tr>
+              <th style="width:150px">时间</th>
+              <th style="width:90px;text-align:center">模块</th>
+              <th style="width:150px">模型</th>
+              <th style="width:150px">任务</th>
+              <th style="width:130px;text-align:right">tokens（入/出）</th>
+              <th style="width:90px;text-align:right">花费</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="r in costUsage.records" :key="r.id">
+                <td style="color:var(--text-dim)">{{ r.created_at }}</td>
+                <td style="text-align:center">
+                  <span style="font-size:10px;padding:1px 7px;border-radius:8px;background:var(--primary-light);color:var(--primary)">{{ costTypeLabel(r.record_type) }}</span>
+                </td>
+                <td>{{ r.model_name || r.model_id || '—' }}</td>
+                <td style="color:var(--text-muted)" :title="r.task_id">{{ r.task_name || r.task_id || '—' }}</td>
+                <td style="text-align:right;color:var(--text-muted)">{{ r.input_tokens }} / {{ r.output_tokens }}</td>
+                <td style="text-align:right;color:var(--primary);font-weight:600">¥{{ (r.cost || 0).toFixed(2) }}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
 
@@ -1012,10 +1122,42 @@ const app = Vue.createApp({
       tgtReady: false,       // 后端 `channel_ready`：本渠道的**个人**实例是否已启用且配置完整
       tgtMsg: '',
       tgtMsgCls: '',
+      // ---- 我的消耗（v0.97）----
+      costDays: 30,
+      costDayOpts: [7, 30, 90],
+      costLoading: false,
+      // 后端 `/cost/my-usage` 的整份返回；空对象也要能渲染（全是 `|| 0` / 空数组兜底）
+      costUsage: { total_cost: 0, total_calls: 0, per_module: {}, per_model: {}, records: [], record_type_labels: {}, unattributed_calls: 0 },
     }
   },
   computed: {
     isAdmin() { return window.AppStore?.role === 'admin' || window.AppStore?.role === 'super_admin' },
+    // `/cost` 页要 analyst+。阈值**取服务端下发的能力表**（`AppStore.permissions`，
+    // 见 utils/permissions.py 的注释），本页不另抄一份角色→级别映射。
+    // 取不到能力表时 `can()` 保守返回 false —— 只是少一个跳转链接，不会给死路。
+    canSeeCost() { return !!(window.AppStore?.can && window.AppStore.can('cost')) },
+    // 模块卡：以 `per_module` 为准，但**按 RECORD_TYPES 的固定顺序**排、且只显示有数的，
+    // 免得爬虫还没接模型时摆一张永远 ¥0.00 的卡（口径已登记 ≠ 现在有账）。
+    costModuleCards() {
+      const labels = this.costUsage.record_type_labels || {}
+      const per = this.costUsage.per_module || {}
+      return Object.keys(per)
+        .map(t => ({
+          type: t,
+          label: labels[t] || t,
+          cost: per[t].cost || 0,
+          calls: per[t].calls || 0,
+          input_tokens: per[t].input_tokens || 0,
+          output_tokens: per[t].output_tokens || 0,
+        }))
+        .filter(m => m.calls > 0)
+    },
+    costModelRows() {
+      const per = this.costUsage.per_model || {}
+      return Object.keys(per)
+        .map(k => ({ key: k, name: per[k].name || k, cost: per[k].cost || 0, calls: per[k].calls || 0 }))
+        .sort((a, b) => b.cost - a.cost)
+    },
     // 按 CHAN_TYPES 的固定顺序排（接口顺序不保证），未配置的类型接口也会返回
     chanCards() {
       const by = {}
@@ -1080,8 +1222,8 @@ const app = Vue.createApp({
     document.addEventListener('click', this.onDocClick)
     // 支持 /user?tab=xxx 直达指定 tab（工作台「管理空间」入口 → tab=spaces）
     const qtab = new URLSearchParams(location.search).get('tab')
-    // channels 无权限门：角色不够由接口 403 兜底、屏内如实说明（前端不镜像后端那条 analyst+ 判据）
-    if (qtab && ['overview','channels','members','audit','spaces'].includes(qtab)) {
+    // channels / cost 无权限门：角色不够由接口 403 兜底、屏内如实说明（前端不镜像后端判据）
+    if (qtab && ['overview','channels','cost','members','audit','spaces'].includes(qtab)) {
       const ok = qtab==='spaces' ? this.isSuperAdmin : (qtab==='members'||qtab==='audit') ? this.isAdmin : true
       if (ok) this.tab = qtab
     }
@@ -1089,6 +1231,7 @@ const app = Vue.createApp({
     await this.loadSessions()
     // URL 直达时不触发 watch，需手动加载对应数据
     if (this.tab==='channels') { this.loadChannels() }
+    else if (this.tab==='cost') { this.loadMyUsage() }
     else if (this.tab==='members') { this.loadUsers(); this.loadTenants() }
     else if (this.tab==='audit') { this.loadActionTypes(); this.loadAudit() }
     else if (this.tab==='spaces') { this.loadSpaces() }
@@ -1098,6 +1241,31 @@ const app = Vue.createApp({
     document.removeEventListener('click', this.onDocClick)
   },
   methods: {
+    // ---- 我的消耗（v0.97）----
+    /* 模块名的显示口径**由后端下发**（`record_type_labels`）—— 前端不写死
+       「extraction→智能提取」这张表，否则后端加一个模块这里就显示成裸键名。
+       拿不到的未知类型回落成键名本身（可见即可诊断），刻意不猜。 */
+    costTypeLabel(t) {
+      if (!t) return '—'
+      return (this.costUsage.record_type_labels || {})[t] || t
+    },
+    async loadMyUsage() {
+      this.costLoading = true
+      try {
+        const r = await fetch('/api/v1/cost/my-usage?days=' + this.costDays)
+        if (!r.ok) {
+          // 401/403 不该出现（后端刻意不设角色门）；真出现了就如实说，别装成「没有数据」
+          this.toast('消耗数据读取失败（' + r.status + '）', 'err')
+          this.costUsage = { total_cost: 0, total_calls: 0, per_module: {}, per_model: {}, records: [], record_type_labels: {}, unattributed_calls: 0 }
+          return
+        }
+        this.costUsage = await r.json()
+      } catch (e) {
+        this.toast('网络错误', 'err')
+      } finally {
+        this.costLoading = false
+      }
+    },
     // ---- 个人告警渠道（v0.94）----
     chanIco(t) { return Icons[CHAN_ICONS[t]] || Icons.alert },
     chanSel(c) { return !!(this.chanCur && this.chanCur.type === c.type) },
@@ -1702,6 +1870,7 @@ const app = Vue.createApp({
   watch: {
     tab(v) {
       if (v==='channels') { this.loadChannels(); }
+      if (v==='cost') { this.loadMyUsage(); }
       if (v==='members') { this.loadUsers(); this.loadTenants(); }
       if (v==='audit') { this.loadActionTypes(); this.loadAudit(); }
       if (v==='spaces') { this.loadSpaces() }

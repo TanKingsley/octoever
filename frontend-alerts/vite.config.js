@@ -3,10 +3,12 @@ import vue from '@vitejs/plugin-vue'
 
 export default defineConfig({
   plugins: [vue()],
-  // 与 /extraction-dist、/crawl-dist 同款：产物由 FastAPI 挂载在 /alerts-dist 下
-  base: '/alerts-dist/',
+  // 与 /extraction-dist、/crawl-dist 同款：产物由 FastAPI 挂载在 /cost-dist 下。
+  // v0.97 由 /alerts-dist 正名而来 —— 本 SPA 自 v0.96 起只剩**成本管理**，
+  // 告警通知已并回爬虫/提取各自的模块子页，再叫 alerts 名不副实。
+  base: '/cost-dist/',
   build: {
-    outDir: '../src/octoever/static/alerts-dist',
+    outDir: '../src/octoever/static/cost-dist',
     emptyOutDir: true,
     rollupOptions: {
       output: {

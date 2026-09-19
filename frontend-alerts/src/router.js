@@ -8,7 +8,9 @@
    保留 `ROUTE` 这个 ref（即使今天只有一个取值）：`App.vue` 的侧栏高亮、视图分支、以及
    `watch(ROUTE)` 的那次重新拉数据都挂在它上面，抽掉它是一次没有收益的改动。
 
-   `/alerts` 这条**路径本身不变**（书签兼容）—— 它现在与 `#/cost` 等价，只是外壳的地址。 */
+   v0.97：外壳路径由 `/alerts` **正名为 `/cost`**（本 SPA 只剩成本管理，再叫 alerts 名不副实）。
+   老地址 `/alerts` 由后端保留 307 跳转（`main.py`），历史书签仍可用 —— 它落到 `/cost`，
+   fragment 按 RFC 由浏览器继承，故 `/alerts#/cost` 会变成 `/cost#/cost`，下面照常认。 */
 import { ref } from 'vue'
 
 export const ROUTE = ref('cost')          // cost（唯一取值）
