@@ -30,7 +30,8 @@
 
     <!-- 主区：**不加 .main-header** —— 两个视图自带 <h2>/<p> 标题，加了会重复一遍。
          .main-body 这层必须留着：布局链是 main.main(flex column) → .main-body(flex:1;min-height:0)
-         → 视图内 .tab-content(flex:1) → .split-pane/.cost-split。少一层两页就塌成内容高度。 -->
+         → 视图内 .tab-content(flex:1) → 告警页是 .tab-pane（v0.92 三屏）、成本页是 .cost-split。
+         少一层两页就塌成内容高度。 -->
     <main class="main">
       <div class="main-body">
         <!-- 访问闸门（v0.91）：判定中 / 无权时**不挂载任何视图** —— 视图一挂载就会各自拉数据，
@@ -159,7 +160,9 @@ function startResize(e) {
    🔴 这段**不是**两个视图自己的代码 —— 它在主壳 `frontend-extraction/src/views/SettingsView.vue`
    的 onMounted 里（原 :49-62），mousedown 事件委托到三个分栏条上。搬页面时漏搬它，症状是
    「拖拽条看着能拖、实际纹丝不动」。三个选择器组逐一对应：
-     .split-divider          → SettingsAlerts 左（规则列表）右（告警历史）
+     .split-divider          → v0.92 起本页**已无消费者**（告警页从左右分栏改成三屏，见
+                               SettingsAlerts.vue）；但审核页在主壳仍用它，且这行要和源函数
+                               逐字一致 —— **别看着「本页没用」就剪掉**
      .cost-split-divider     → SettingsCost 左（成本模型）右（记录）
      .review-stats-divider   → 本页**用不到**（审核页留在主壳），留着是为了与源函数逐字一致
    与原版的唯一差别：具名监听并暴露 teardown，在 onBeforeUnmount 里摘掉（原版从不摘）。 */

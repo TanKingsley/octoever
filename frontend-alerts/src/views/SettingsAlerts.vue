@@ -1,8 +1,23 @@
 <template>
   <div class="tab-content">
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-shrink:0;"><div><h2>告警通知</h2><p>管理任务执行异常、完成、资源阈值等场景的通知策略</p></div><button class="tool-btn tool-btn-primary" @click="openAlertRuleEdit(null)"><span v-html="app.icons.edit" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>新建规则</button></div>
-    <div class="split-pane" style="position:relative;flex:1;min-height:0;">
-    <div class="split-left" style="flex:1.6;">
+    <!-- 页头：**始终只有两个孩子**（左标题 / 右操作组）。若把 .seg-control 与「新建规则」摊成三个
+         兄弟，`justify-content:space-between` 会把 tab 条挤到中间，而「新建规则」只在规则屏出现
+         → 切屏时 tab 条在「中间」与「右边」之间横跳。flex-wrap 是补窄屏的：原来是 nowrap，
+         多了 tab 条之后会横向裁掉。 -->
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:14px;flex-shrink:0;">
+      <div><h2>告警通知</h2><p>管理任务执行异常、完成、资源阈值等场景的通知策略</p></div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <!-- 三屏切换复用共享样式表里已有的 .seg-control（extraction.css:1022）—— 零新增共享 CSS。
+             role/aria 是补的：.seg-btn 只是个 <button>，`.active` 类对读屏毫无意义，加端点别漏。 -->
+        <div class="seg-control" role="tablist">
+          <button v-for="t in TABS" :key="t" class="seg-btn" :class="{active:TAB===t}"
+                  role="tab" :aria-selected="TAB===t" @click="openTab(t)">{{TAB_LABELS[t]}}</button>
+        </div>
+        <button v-if="TAB==='rules'" class="tool-btn tool-btn-primary" @click="openAlertRuleEdit(null)"><span v-html="app.icons.edit" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>新建规则</button>
+      </div>
+    </div>
+    <!-- ── 渠道屏：门户左栏那个 icon 落到这（配置区） ── -->
+    <div class="tab-pane" v-if="TAB==='channels'">
     <!-- 通知渠道 -->
     <div class="card" style="margin-bottom:8px;overflow:hidden;">
       <div style="font-weight:600;font-size:13px;padding:10px 16px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:6px;"><span v-html="app.icons.settings" style="width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--c-accent);flex-shrink:0;"></span>通知渠道<span style="flex:1;"></span><span style="font-size:11px;font-weight:400;color:var(--c-text-muted);">全租户生效{{isAdmin?'':' · 仅管理员可改'}}</span></div>
@@ -31,6 +46,9 @@
         </div>
       </div>
     </div>
+    </div>
+    <!-- ── 规则屏：主壳侧栏落到这；裸开 /alerts（无 ?tab=）也落这 ── -->
+    <div class="tab-pane" v-else-if="TAB==='rules'">
     <!-- 告警规则 -->
     <div class="card fill" style="overflow:hidden;">
       <div style="font-weight:600;font-size:13px;padding:12px 20px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">告警规则<span style="flex:1;"></span>
@@ -46,7 +64,7 @@
         <input v-model="ruleSearch" placeholder="搜索规则..." style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:120px;">
       </div>
       <div style="flex:1;min-height:0;overflow-y:auto;" v-if="filteredAlertRules.length>0"><table><thead><tr><th style="width:28px;"><input type="checkbox" @change="toggleAllAlertRules" :checked="selectedAlertIds.length===filteredAlertRules.length&&filteredAlertRules.length>0"></th><th style="width:120px;">规则名称</th><th style="width:100px;text-align:center;">触发类型</th><th style="width:150px;text-align:center;">触发条件</th><th style="width:120px;text-align:center;">通知渠道</th><th style="width:110px;text-align:center;">创建时间</th><th style="width:70px;text-align:center;">状态</th><th style="width:120px;text-align:center;">操作</th></tr></thead><tbody>
-        <tr v-for="r in filteredAlertRules" :key="r.id" class="hover-row" @click="selectedRuleName=selectedRuleName===r.name?'':r.name;histOpen=true" :style="{opacity:r.enabled?'1':'.55',background:selectedRuleName===r.name?'var(--c-accent-light)':''}">
+        <tr v-for="r in filteredAlertRules" :key="r.id" class="hover-row" @click="focusRuleHistory(r)" :style="{opacity:r.enabled?'1':'.55',background:selectedRuleName===r.name?'var(--c-accent-light)':''}">
           <td><input type="checkbox" :value="r.id" v-model="selectedAlertIds" @click.stop></td>
           <td style="font-weight:500;font-size:12px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="r.name">{{r.name}}</td>
           <td style="text-align:center;"><span v-for="t in alertTriggerTypes(r)" :key="t" style="font-size:10px;padding:2px 8px;border-radius:10px;margin:1px 2px;display:inline-block;" :style="{background:t==='metric'?'#fef3c7':t==='quality'?'#fce7f3':t==='resource'?'#f3e8ff':'#eff6ff',color:t==='metric'?'#d97706':t==='quality'?'#db2777':t==='resource'?'#7c3aed':'#2563eb'}">{{typeMap[t]||t}}</span></td>
@@ -56,19 +74,31 @@
           <td style="text-align:center;"><span @click.stop="toggleAlertEnabled(r)" style="display:inline-block;width:32px;height:18px;border-radius:9px;cursor:pointer;transition:background .2s;position:relative;vertical-align:middle;" :style="{background:r.enabled?'#10b981':'#d1d5db'}"><span style="position:absolute;top:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:left .2s;box-shadow:0 1px 3px rgba(0,0,0,.15);" :style="{left:r.enabled?'16px':'2px'}"></span></span></td>
           <td style="text-align:center;" @click.stop><div class="btn-group" style="gap:2px;justify-content:center;"><button class="btn btn-xs btn-icon" :style="isAlertSubbed(r)?{color:'var(--c-accent)',borderColor:'var(--c-accent)'}:{}" @click="toggleAlertSub(r)" :title="isAlertSubbed(r)?'已订阅：本条规则告警会额外通知你本人（点击取消）':'订阅：本条规则告警额外通知你本人'" v-html="app.icons.star"></button><button class="btn btn-xs btn-icon hover-blue" @click="copyAlertRule(r)" title="复制" v-html="app.icons.copy"></button><button class="btn btn-xs btn-icon hover-blue" @click="openAlertRuleEdit(r)" title="编辑" v-html="app.icons.edit"></button><button class="btn btn-xs btn-icon" :style="alertDelConfirm===r.id?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}" :class="alertDelConfirm===r.id?'':'hover-red'" @click="confirmDeleteAlert(r)" title="删除" v-html="app.icons.trash"></button></div></td></tr>
       </tbody></table></div>
-      <div v-if="filteredAlertRules.length===0" class="empty-fill"><span v-html="app.icons.alert" style="width:36px;height:36px;display:inline-flex;opacity:.3;margin-bottom:12px;"></span><div style="font-size:13px;font-weight:600;margin-bottom:4px;">暂无告警规则</div><div style="font-size:11px;margin-bottom:16px;">创建规则实现系统异常自动推送</div><button class="tool-btn tool-btn-primary" @click="openAlertRuleEdit(null)">新建规则</button></div>
+      <!-- 空状态**分两种，别合成一个**：
+           · 真的一条规则都没有 → 八爪鱼。它那 14 句台词全在讲「0 条规则」，放这儿原意才对得上；
+             它自己就是可点的（点开新建向导），所以不再另给「新建规则」按钮。
+           · 有规则、只是被筛掉了 → 下面的「无匹配」。让八爪鱼在这儿说「我数了 8 遍，确实是 0 条
+             规则」是在说谎。
+           八爪鱼靠自身 flex:1;height:100% 撑满卡片，故**不能**再套一层 .empty-fill（那会双重 40px
+           内边距，且它自带 #fafbfc 底色，套进去会变成卡片里的一块方块）。 -->
+      <alert-history-toggle v-if="filteredAlertRules.length===0&&alertRules.length===0" @toggle="openAlertRuleEdit(null)"></alert-history-toggle>
+      <div v-else-if="filteredAlertRules.length===0" class="empty-fill"><span v-html="app.icons.search" style="width:36px;height:36px;display:inline-flex;opacity:.3;margin-bottom:12px;"></span><div style="font-size:13px;font-weight:600;margin-bottom:4px;">没有匹配的告警规则</div><div style="font-size:11px;margin-bottom:16px;">换个筛选条件试试</div><a href="javascript:void(0)" @click="clearRuleFilters">重置筛选</a></div>
     </div>
     </div>
-    <div class="split-divider"></div>
-    <!-- 告警历史 -->
-    <div v-if="!histOpen" style="flex:1;min-width:320px;overflow:hidden;display:flex;flex-direction:column;padding-left:6px;height:100%;"><alert-history-toggle @toggle="histOpen=true" style="flex:1;height:100%;"></alert-history-toggle></div>
-    <div class="split-right" v-if="histOpen">
+    <!-- ── 历史屏：爬虫侧栏 + 两处「查看告警历史」深链落到这 ── -->
+    <div class="tab-pane" v-else>
     <div style="font-weight:600;font-size:13px;padding:12px 20px;border:1px solid var(--c-border);border-bottom:none;border-radius:10px 10px 0 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#fff;flex-shrink:0;">告警历史<span style="flex:1;"></span>
+      <!-- 从「规则」屏点行跳过来时带的筛选条。必须**落屏后可见** —— 否则用户看到的就是少了几行的
+           历史、且无从知道为什么少。这是那个隐形筛选唯一的正常出口（下方「重置筛选」也会清它，
+           直接点「历史」tab 进来时也会清 —— 见 openTab）。 -->
+      <span v-if="selectedRuleName" style="display:inline-flex;align-items:center;gap:4px;font-size:10px;padding:2px 8px;border-radius:10px;background:var(--c-accent-light);color:var(--c-accent);white-space:nowrap;max-width:200px;" :title="'仅显示规则「'+selectedRuleName+'」的告警'"><span style="overflow:hidden;text-overflow:ellipsis;">规则：{{selectedRuleName}}</span><span @click="selectedRuleName=''" style="cursor:pointer;font-weight:700;flex-shrink:0;" title="清除筛选">✕</span></span>
       <select v-model="histTimeFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:80px;"><option value="30d">近30天</option><option value="7d">近7天</option><option value="today">今日</option><option value="yesterday">昨日</option><option value="">全部时间</option></select>
       <select v-model="histStatusFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:80px;"><option value="">全部状态</option><option value="success">成功</option><option value="failed">失败</option><option value="skipped">跳过</option></select>
       <select v-model="histChannelFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:90px;"><option value="">全部渠道</option><option v-for="ch in alertChannels" :key="ch.type" :value="ch.type">{{ch.name}}</option></select>
+      <!-- 搜索框：filteredAlertHistory 一直在读 histSearch、下面「重置筛选」也一直在重置它，
+           但页面上从来没有绑定它的输入框 —— 即它恒为空串，那段重置是空转。历史屏现在整屏归它。 -->
+      <input v-model="histSearch" placeholder="搜索..." style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:120px;">
       <button class="btn btn-xs" @click="exportAlertHistory" style="height:24px;font-size:10px;border-color:var(--c-accent);color:var(--c-accent);"><span v-html="app.icons.export" style="display:inline-flex;margin-right:2px;color:var(--c-accent);"></span>导出</button>
-      <button class="btn btn-xs" @click="histOpen=false" style="height:24px;font-size:10px;border-color:var(--c-accent);color:var(--c-accent);" title="关闭历史面板"><span v-html="app.icons.close" style="display:inline-flex;margin-right:2px;color:var(--c-accent);"></span>关闭</button>
     </div>
     <div class="card fill" style="border-radius:0 0 10px 10px;border-top:none;margin-bottom:0;">
       <div class="col-scroll" style="background:#fafbfc;" v-if="filteredAlertHistory.length>0">
@@ -81,9 +111,8 @@
           <span class="tl-actions"><button class="btn btn-xs btn-icon hover-blue" @click="openAlertDetail(h)" title="详情" v-html="app.icons.edit"></button><button v-if="h.status==='failed'" class="btn btn-xs btn-icon hover-green" @click="resendAlert(h)" title="重发" v-html="app.icons.restart"></button></span>
         </div>
       </div>
-      <div v-if="filteredAlertHistory.length===0&&(histStatusFilter||histChannelFilter||histSearch||histTimeFilter!=='30d')" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:30px;color:var(--c-text-muted);"><span v-html="app.icons.search" style="width:28px;height:28px;display:inline-flex;opacity:.3;margin-bottom:8px;"></span><div style="font-size:12px;">暂无匹配条件的告警历史</div><div style="font-size:10px;margin-top:4px;"><a href="javascript:void(0)" @click="histStatusFilter='';histChannelFilter='';histSearch='';histTimeFilter='30d'">重置筛选</a></div></div>
+      <div v-if="filteredAlertHistory.length===0&&(selectedRuleName||histStatusFilter||histChannelFilter||histSearch||histTimeFilter!=='30d')" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:30px;color:var(--c-text-muted);"><span v-html="app.icons.search" style="width:28px;height:28px;display:inline-flex;opacity:.3;margin-bottom:8px;"></span><div style="font-size:12px;">暂无匹配条件的告警历史</div><div style="font-size:10px;margin-top:4px;"><a href="javascript:void(0)" @click="clearHistFilters">重置筛选</a></div></div>
       <div v-else-if="filteredAlertHistory.length===0" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:30px;color:var(--c-text-muted);"><span v-html="app.icons.history" style="width:28px;height:28px;display:inline-flex;opacity:.3;margin-bottom:8px;"></span><div style="font-size:12px;">暂无告警推送历史记录</div></div>
-    </div>
     </div>
     </div>
     <!-- 告警详情弹窗 -->
@@ -181,9 +210,15 @@
 <script setup>
 import { ref, reactive, computed } from 'vue'
 import { useAppStore } from '../stores/app.js'
+import { TAB } from '../router.js'
 import AlertHistoryToggle from '../components/AlertHistoryToggle.vue'
 
 const app = useAppStore()
+
+/* 页内三屏：规则 / 渠道 / 历史。TAB 是**模块级**的（`router.js`）—— `App.vue` 用 v-if 挂载视图，
+   去 `#/cost` 再回来会卸载重建，放这里的 ref 会被重置回入口给的默认屏，放模块层的不会。 */
+const TABS = ['rules', 'channels', 'history']
+const TAB_LABELS = { rules: '规则', channels: '渠道', history: '历史' }
 
 const alertChannels = ref([]); const alertRules = ref([]); const alertHistory = ref([])
 // P1：个人渠道（owner_user_id = 当前用户名）。作用域由后端按 cookie 会话钉死，前端只负责分栏渲染。
@@ -193,8 +228,8 @@ const alertRuleEdit = ref(null); const alertWizStep = ref(0); const alertWizMaxS
 const alertWizChanWarn = ref(false); const alertWizNameWarn = ref(false)
 const alertChannelEdit = ref(null); const channelTestResult = ref(null)
 const showChanUrl = ref(false); const showChanKey = ref(false)
-const histFilter = ref(''); const histSearch = ref(''); const ruleSearch = ref('')
-const ruleTypeFilter = ref(''); const histOpen = ref(true)
+const histSearch = ref(''); const ruleSearch = ref('')
+const ruleTypeFilter = ref('')
 const selectedAlertIds = ref([]); const alertStatusFilter = ref(''); const alertChannelFilter = ref('')
 const alertDelConfirm = ref(null); const selectedRuleName = ref('')
 const histStatusFilter = ref(''); const histChannelFilter = ref(''); const histTimeFilter = ref('30d')
@@ -205,6 +240,19 @@ const myAlertSubs = ref([])
 const typeMap = { task_status: '任务状态', metric: '执行指标', quality: '结果质量', resource: '资源用量' }
 function subKey(tt, tid) { return tt + '|' + tid }
 function isAlertSubbed(r) { return !!r && myAlertSubs.value.indexOf(subKey('rule', r.id)) >= 0 }
+
+/* ── 三屏切换 ─────────────────────────────────────────────────────────────
+   直接点「历史」tab = 看全量，故先清掉上一次从规则行带过来的规则筛选 —— 不清的话它会静默地
+   一直生效，用户切来切去看到的是残缺历史且无从知道为什么。只有 focusRuleHistory 才把筛选带过去。 */
+function openTab(t) { if (t === 'history') selectedRuleName.value = ''; TAB.value = t }
+/* v0.92：规则行点击从「就地筛选右边的历史面板」（v0.13.10）改成「跳到历史屏并带上这条规则的筛选」。
+   再点同一行 = 取消筛选（原语义保留），但仍然跳过去 —— 落在一个不带筛选的历史上，比停在原地好解释。
+   行高亮（:49 的 background）保留：回到规则屏时能看出上次看的是哪条。 */
+function focusRuleHistory(r) { selectedRuleName.value = selectedRuleName.value === r.name ? '' : r.name; TAB.value = 'history' }
+function clearRuleFilters() { ruleSearch.value = ''; ruleTypeFilter.value = ''; alertStatusFilter.value = ''; alertChannelFilter.value = '' }
+// 注意**含 selectedRuleName** —— 它是从规则屏带过来的隐形筛选，重置筛选却不重置它 = 用户点了「重置」
+// 却仍看不到全部历史。两处空状态（规则屏 / 历史屏）共用它。
+function clearHistFilters() { selectedRuleName.value = ''; histStatusFilter.value = ''; histChannelFilter.value = ''; histSearch.value = ''; histTimeFilter.value = '30d' }
 
 const filteredAlertRules = computed(() => {
   let rs = alertRules.value
@@ -339,6 +387,15 @@ defineExpose({ loadAlerts, alertChannels, alertRules })
 
 <style scoped>
 .tab-content{display:flex;flex-direction:column;flex:1;min-height:0;gap:12px}
+/* 屏内容容器（v0.92 三屏）。
+   🔴 **刻意单独一条、刻意不带 gap**，绝不能并进上面 .tab-content 的选择器：
+   历史屏的工具栏（border-bottom:none + 上圆角）与历史卡片（border-top:none + 下圆角）是拼成
+   一整块的，它们今天能严丝合缝只因为原来的 .split-right 是没有 gap 的 flex 列（extraction.css:1052）。
+   并进去会裂出 12px 白缝；若顺手把 gap 从合并后的规则里删掉，页头间距又会从 26px 缩成 14px。
+   `.card.fill` 的 flex:1 在这里照常生效（嵌套 flex 各自算余量）—— 规则屏与历史屏都能撑满。 */
+.tab-pane{display:flex;flex-direction:column;flex:1;min-height:0}
+/* .seg-control 是 overflow:hidden（extraction.css:1023），会把默认焦点环整个裁掉 */
+.seg-btn:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 h2{font-size:20px;font-weight:700;margin:0}
 h2+p{font-size:12px;color:var(--c-text-muted);margin:4px 0 0}
 </style>

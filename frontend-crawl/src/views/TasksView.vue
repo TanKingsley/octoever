@@ -358,8 +358,9 @@
 
           <!-- v0.90：失败时给一条去 /alerts 看告警历史的路。必须 target="_blank" —— 新页面是另一个 SPA，
                整页跳转会把用户正看着的这个任务抽屉冲掉。
-               float 而非 flex：.drawer-sec 是块级、只有 border-bottom 与文字样式，float:right 直接生效。 -->
-          <div v-if="drawer.error" class="drawer-sec">错误摘要 <a href="/alerts" target="_blank" rel="noopener" style="float:right;font-weight:500">查看告警历史 →</a></div>
+               float 而非 flex：.drawer-sec 是块级、只有 border-bottom 与文字样式，float:right 直接生效。
+               v0.92：`?tab=history` 直达历史屏（与爬虫侧栏同口径）。 -->
+          <div v-if="drawer.error" class="drawer-sec">错误摘要 <a href="/alerts?tab=history" target="_blank" rel="noopener" style="float:right;font-weight:500">查看告警历史 →</a></div>
           <div v-if="drawer.error" class="err-box">{{ drawer.error }}</div>
 
           <template v-if="drawer.failed_urls && drawer.failed_urls.length">

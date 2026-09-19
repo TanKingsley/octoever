@@ -24,8 +24,12 @@
              go() 只认本页 hash。爬虫的每条告警都走这套配置，所以这个入口必须在这。
              无需任何样式：extraction.css 的 `a{color;text-decoration:none}`（本页也链了它）
              + .nav-item 的 display/color/gap/padding 已经够。
-             图标只用 app.icons.alert —— crawl 的 icons.js 里没有 notification 键。 -->
-        <a href="/alerts" class="nav-item" title="告警通知">
+             图标只用 app.icons.alert —— crawl 的 icons.js 里没有 notification 键。
+             v0.92：`?tab=history` 落「历史」屏，**不是**规则屏 —— 爬虫的告警规则在采集源的
+             **源表单**里（crawl/alerts_rules.py，按源存 alerts.rules），在 /alerts 建的规则
+             （alert_rules，唯一消费方是提取引擎）对爬虫**永远不会触发**。把爬虫喂到规则屏
+             等于给他看一张跟他无关的表。 -->
+        <a href="/alerts?tab=history" class="nav-item" title="告警通知">
           <span style="display:inline-flex;opacity:.85" v-html="app.icons.alert"></span>
           <span>告警通知</span>
         </a>

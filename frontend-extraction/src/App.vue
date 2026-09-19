@@ -30,8 +30,11 @@
              平铺而不塞进上面那个 flyout —— flyout 是 position:fixed 且只在 hover 时展开，
              把跨模块入口藏在悬停里正是本次要解决的问题。
              无需任何样式：extraction.css 的 `a{color;text-decoration:none}` 与 .nav-item 的
-             display/color/gap/padding 已经够用（类选择器压过元素选择器）。 -->
-        <a class="nav-item" href="/alerts" title="告警通知">
+             display/color/gap/padding 已经够用（类选择器压过元素选择器）。
+             v0.92：`?tab=rules` 落「规则」屏。传的是**目标屏名**而不是来源名 —— 本页有**两个**
+             入口要落**不同**屏（这里是侧栏要「规则」，下面任务详情的「查看告警历史」要「历史」），
+             按来源只能发出一个 `?from=extraction`，必然有一个落错。 -->
+        <a class="nav-item" href="/alerts?tab=rules" title="告警通知">
           <span v-html="app.icons.alert" class="nav-icon"></span>
           <span v-show="!sidebarCollapsed" class="nav-label">告警通知</span>
         </a>

@@ -237,8 +237,9 @@
       <button v-if="store.detail.status==='running'" class="tool-btn tool-btn-primary" @click="store.cancel(store.detail.id)"><span v-html="app.icons.trash" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>取消</button>
       <button v-if="store.detail.status==='partial'||store.detail.status==='failed'" class="tool-btn tool-btn-primary" @click="retryAndReload"><span v-html="app.icons.restart" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>重试失败</button>
       <!-- v0.90：失败/部分完成时一键去 /alerts 看告警历史。target="_blank" 必须留着 ——
-           否则整页跳走会丢掉当前任务详情的位置。.tool-btn 是类选择器，<a> 挂上就是按钮外观。 -->
-      <a v-if="store.detail.status==='partial'||store.detail.status==='failed'" class="tool-btn" href="/alerts" target="_blank" rel="noopener">查看告警历史</a>
+           否则整页跳走会丢掉当前任务详情的位置。.tool-btn 是类选择器，<a> 挂上就是按钮外观。
+           v0.92：`?tab=history` 直达历史屏（同 SPA 侧栏那条要的是规则屏，故是目标屏名不是来源名）。 -->
+      <a v-if="store.detail.status==='partial'||store.detail.status==='failed'" class="tool-btn" href="/alerts?tab=history" target="_blank" rel="noopener">查看告警历史</a>
     </div>
   </div>
   <div class="main-body">
