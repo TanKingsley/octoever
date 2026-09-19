@@ -144,6 +144,11 @@ _SSRF_BAD = [
     {"url": "http://[::1]:9/x"},                           # 环回 IPv6
     {"webhook_url": "file:///etc/passwd"},                 # 非 http(s)：extract_host 取不出主机名
     {"url": "gopher://127.0.0.1:6379/_x"},                 # 非 http(s) 且指向内网
+    # 非标准 IPv4 写法（v0.98 补齐）：`ipaddress` 不认，但内核照样解析成 127.0.0.1
+    {"url": "http://2130706433/x"},                        # 十进制整数
+    {"url": "http://127.1/x"},                             # 短式
+    {"url": "http://0x7f000001/x"},                        # 十六进制
+    {"url": "http://0177.0.0.1/x"},                        # 八进制
 ]
 
 
@@ -196,22 +201,19 @@ def test_switch_releases_internal_targets(_users, monkeypatch):
     assert r.status_code == 200, r.text
 
 
-def test_known_gap_decimal_and_short_form_ips_are_not_yet_caught(_users):
-    """⚠️ **已知缺口（canary，不是期望行为）**：`http://2130706433/`（十进制 127.0.0.1）与
-    `http://127.1/`（短式 IPv4）**当前不被拦**。
+def test_the_former_canary_is_now_a_blocking_assertion(_users):
+    """✅ **旧 canary 已兑现**（v0.98）：`http://2130706433/`（十进制 127.0.0.1）与
+    `http://127.1/`（短式 IPv4）过去不被拦，v0.98 修好共享库 `crawl/security.py` 的
+    `is_internal_host` 后已能拦下。
 
-    根因在**共享库** `crawl/security.py` 的 `is_internal_host`（只认 `ipaddress` 能解析的标准
-    写法），因此**采集源的校验同样漏这两种** —— 这是 v0.91 之前就存在的老口子，不是本次引入。
-    本次刻意不在告警侧另写一套更严的判据：那会让「渠道地址」比「采集源地址」更严，两个入口
-    对同一件事给出不同答案。要修就修 `crawl/security.py` 一处，两个入口同时受益。
-
-    这条测试**锁的是现状**，为的是让缺口可见：哪天共享库修好了，它会红，然后请把它改成
-    与 `_SSRF_BAD` 同一口径的拦截断言。
+    保留这条**独立于 `_SSRF_BAD` 参数化列表**，是因为它记录着一段因果：修的是共享库一处，
+    告警渠道与**采集源**两个入口同时受益。上面 `_SSRF_BAD` 里那两个地址是结论，
+    这条是「为什么它们会在这儿」的出处。
     """
-    analyst = _client("perm_analyst", "analyst")
     for bypass in ("http://2130706433/x", "http://127.1/x"):
-        r = analyst.put("/api/v1/alerts/my-channels/webhook",
-                        json={"enabled": True, "config": {"url": bypass}})
-        assert r.status_code == 200, (
-            f"{bypass} 现在被拦下了（{r.status_code}）—— 说明 crawl/security.py 已修好，"
-            "请把这条 canary 改成拦截断言并挪进上下文里的说明")
+        r = _client("perm_analyst", "analyst").put(
+            "/api/v1/alerts/my-channels/webhook",
+            json={"enabled": True, "config": {"url": bypass}})
+        assert r.status_code == 400, (
+            f"{bypass} 未被拦下（{r.status_code}）—— crawl/security.py 的内网判定回退了？")
+        assert "内网" in r.text

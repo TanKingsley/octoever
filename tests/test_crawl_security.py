@@ -4,6 +4,9 @@
 IPv6 环回/ULA/链路本地、内网惯用主机名后缀），以及 find_internal_targets 聚合。
 """
 
+import ipaddress
+import socket
+
 import pytest
 
 from octoever.crawl.security import (
@@ -87,6 +90,65 @@ class TestIsInternalHost:
 
     def test_trailing_dot_hostname_not_internal(self):
         assert not is_internal_host("example.com.")
+
+    # ═══ 非标准 IPv4 写法（v0.98）═══
+    #
+    # `ipaddress` 只认点分四段十进制，但这些 BSD `inet_aton` 遗产写法**操作系统照样解析成
+    # 真实地址** —— 内核会连到 127.0.0.1，而闸门放行。修前这四种全漏（见
+    # `test_alerts_api_permissions.py` 那条 canary）。
+
+    @pytest.mark.parametrize("host", [
+        "2130706433",    # 十进制整数 = 127.0.0.1
+        "0x7f000001",    # 十六进制
+        "0177.0.0.1",    # 八进制首段
+        "127.1",         # 短式（两段）
+        "0177.1",        # 短式 + 八进制
+        "127.0.1",       # 短式（三段）
+        "0",             # 0.0.0.0 未指定地址
+        "10.1",          # 短式 → 10.0.0.1 私有
+        "3232235777",    # 十进制 = 192.168.1.1 私有
+        "2851995648",    # 十进制 = 169.254.0.0 链路本地
+    ])
+    def test_legacy_ipv4_forms_are_internal(self, host):
+        assert is_internal_host(host), f"应判定为内网（非标准 IPv4 写法）: {host}"
+
+    @pytest.mark.parametrize("host", [
+        "134744072",     # 十进制 = 8.8.8.8
+        "0x08080808",    # 十六进制 = 8.8.8.8
+        "8.8",           # 短式 = 8.0.0.8，公网
+    ])
+    def test_legacy_ipv4_public_forms_are_not_internal(self, host):
+        """🔴 反向用例：假阳性会让**所有正常渠道/采集源都存不下去**，与漏判同样致命。"""
+        assert not is_internal_host(host), f"不应判定为内网（公网地址的变形）: {host}"
+
+    @pytest.mark.parametrize("legacy,dotted", [
+        ("2130706433", "127.0.0.1"),
+        ("0x7f000001", "127.0.0.1"),
+        ("0177.0.0.1", "127.0.0.1"),
+        ("127.1", "127.0.0.1"),
+        ("0177.1", "127.0.0.1"),
+        ("0", "0.0.0.0"),
+        ("134744072", "8.8.8.8"),
+        ("0x08080808", "8.8.8.8"),
+        ("3232235777", "192.168.1.1"),
+    ])
+    def test_legacy_forms_agree_with_os_resolution(self, legacy, dotted):
+        """🔴 真正要守的不变式：我们的判据 = **内核建连时看到的地址**。
+
+        不写死「2130706433 就是 127.0.0.1」这种映射表（那是把 inet_aton 的规则抄一遍，
+        抄错一处就多一个绕过），而是断言本层的判据与 `socket.inet_aton`（`getaddrinfo`
+        用的同一套规则）解析结果一致。
+        """
+        assert socket.inet_aton(legacy) == socket.inet_aton(dotted), (
+            f"{legacy} 与 {dotted} 在操作系统眼里不是同一个地址")
+        assert is_internal_host(legacy) == is_internal_host(dotted), (
+            f"判定不一致：{legacy} 与 {dotted} 是同一个地址")
+        assert ipaddress.IPv4Address(socket.inet_aton(legacy)) == ipaddress.IPv4Address(dotted)
+
+    def test_non_ip_hostname_still_falls_through(self):
+        """变形写法分支不能把普通域名/畸形串吃掉（in 失败要老实回落主机名判定）。"""
+        for host in ("example.com", "www.gov.cn", "1.2.3.4.5", "", "99999999999999999999"):
+            assert not is_internal_host(host), f"不应判定为内网: {host}"
 
     def test_bare_ipv6_via_extract(self):
         """P2-B2：整链路——裸 IPv6 目标（含 userinfo）经 extract_host 后判内网。"""

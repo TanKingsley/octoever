@@ -7,6 +7,9 @@
 - IP 字面量：IPv4 私有(10/8、172.16/12、192.168/16)、环回(127/8)、链路本地(169.254/16、
   100.64/10)、保留 0.0.0.0/8、文档/测试网段(192.0.2/24 等)、组播(224/4)；IPv6 环回(::1)、
   ULA(fc00::/7)、链路本地(fe80::/10)、组播(ff00::/8)。
+- **非标准 IPv4 写法**：十进制整数(`2130706433`)、十六进制(`0x7f000001`)、八进制(`0177.0.0.1`)、
+  短式(`127.1`、`0177.1`)—— BSD `inet_aton` 的遗产，`ipaddress` 不认但**操作系统照样解析成
+  真实地址**，故必须一并拦（见 `_parse_legacy_ipv4`）。
 - 主机名模式：localhost、*.local、*.internal、*.intranet、*.lan、*.corp、*.home 等内网惯用后缀。
 
 注意：域名解析后才指向内网（如 public.com → 127.0.0.1）的深度 DNS 校验不在本层，
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import socket
 
 # 抓取目标里出现即视为指向内网的主机名（后缀匹配，host 已小写）
 _INTERNAL_SUFFIXES = (
@@ -55,6 +59,26 @@ def extract_host(value: str) -> str | None:
     return host or None
 
 
+def _parse_legacy_ipv4(host: str) -> ipaddress.IPv4Address | None:
+    """解析 `2130706433` / `0x7f000001` / `0177.0.0.1` / `127.1` 这类**非标准 IPv4 写法**。
+
+    `ipaddress` 只认点分四段十进制，但这些写法是 BSD `inet_aton` 的遗产 —— 浏览器、curl、
+    以及 httpx 真正建连时走的 `getaddrinfo` **照样把它们解析成真实地址**。不认它们，
+    SSRF 闸门就是纸糊的：`http://2130706433/` 会被当成一个普通主机名放行，然后由内核连到 127.0.0.1。
+
+    用 `socket.inet_aton` 而不是手写解析：它与 `getaddrinfo` 用的是**同一套规则**，
+    自己写一遍必然与之漂移（少认一种写法 = 又留一个绕过）。解析不出（普通域名、空串、
+    段数越界如 `1.2.3.4.5`）返回 None，由调用方继续走主机名分支。
+
+    ⚠️ `inet_aton` 对超 32 位的数字是**取模**而非报错（`99999999999` → `72.118.231.255`），
+    这与内核行为一致，照单全收即可。
+    """
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(host))
+    except (OSError, ipaddress.AddressValueError, ValueError):
+        return None
+
+
 def is_internal_host(host: str | None) -> bool:
     """host 指向内网 / 环回 / 保留网段？"""
     if not host:
@@ -76,6 +100,12 @@ def is_internal_host(host: str | None) -> bool:
         return ip.is_unspecified or ip.is_multicast or not ip.is_global
     except ValueError:
         pass
+    # 非标准 IPv4 写法（十进制/十六进制/八进制/短式）—— `ipaddress` 在上面就抛了 ValueError，
+    # 落到这里。判据与上面**逐字一致**，只是换了个解析器，不新造口径。
+    # 标准点分四段在上面已 return，走不到这里，无重复。
+    v4 = _parse_legacy_ipv4(host)
+    if v4 is not None:
+        return v4.is_unspecified or v4.is_multicast or not v4.is_global
     if host == "localhost" or host.endswith(_INTERNAL_SUFFIXES):
         return True
     return False
