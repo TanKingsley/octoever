@@ -25,7 +25,17 @@ router = APIRouter(prefix="/alerts", tags=["alerts"])
 # 🔴 读侧摘、写侧照单全收 = 静默抹掉凭据：前端是「读回来 → 编辑 → 原样 PUT 回」，
 # 管理员打开邮件卡片时 config 里根本没有 password，保存一次（哪怕只改「启用」）密码就没了。
 # 所以写侧必须把「没带」当「不改」，见 `_preserve_hidden_credentials`。
-_HIDDEN_CONFIG_KEYS = ("password", "secret_key", "secret")
+#
+# `sign_key`（飞书签名密钥）v0.93 补入：它与 webhook 地址配合可伪造群消息，是凭据不是配置。
+# 此前**只有详情接口对非管理员摘它**，列表接口漏了 → 任何 analyst 都能从列表拿到。
+# 摘了不会伤功能：飞书发送器读的是库里的 config（`senders.py:174`），不走 API 往返。
+# 代价与 password 同款：**没法把已配的签名密钥清空**（清空与「没动」在表单上是同一个状态）。
+#
+# `access_key`（短信的阿里云 AK）**刻意不在**此列：短信渠道两个前端都没有表单、库里也没有
+# 存量（`_ensure_default_channels` 给的 config 是 `{}`），现在加只是给将来补表单时多埋一个
+# 静默坑。真要给短信补表单时，连同它一起处理（同 PRECEDENT：`routes_extraction_utils.py`
+# 的 `_SENSITIVE_KEYS` 已经把 `access_key` 算作敏感）。
+_HIDDEN_CONFIG_KEYS = ("password", "secret_key", "secret", "sign_key")
 
 
 def _strip_config(config: dict) -> dict:
@@ -113,8 +123,10 @@ async def get_channel(channel_type: str, request: Request):
         raise HTTPException(status_code=404, detail="渠道不存在")
     role = request.scope.get("role", "")
     config = ch.config
+    # 非管理员摘掉同一组键 —— **复用 `_HIDDEN_CONFIG_KEYS` 而不是再抄一份字面量**：
+    # 原先这里手抄的四个键比常量多了 `sign_key`，正是那次漂移让列表接口漏了它。
     if role not in ("admin", "super_admin"):
-        config = {k: v for k, v in config.items() if k not in ("password", "secret_key", "secret", "sign_key")}
+        config = _strip_config(config)
     return {"type": ch.type, "name": ch.name, "enabled": ch.enabled,
             "config": config, "connected": ch.connected, "status_msg": ch.status_msg}
 

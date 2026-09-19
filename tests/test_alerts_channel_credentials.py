@@ -16,7 +16,10 @@ from fastapi.testclient import TestClient
 from octoever.main import app
 
 _TENANT = "default"
-_HIDDEN = ("password", "secret_key", "secret")
+# 读侧该摘哪些键 —— 与实现里的 `_HIDDEN_CONFIG_KEYS` 逐字对齐（下面的 test_hidden_key_set_is_pinned
+# 把两者钉在一起）。`sign_key` 是 v0.93 补的：它原先只被**详情**接口对非管理员摘，
+# 列表接口漏了 → 任何 analyst 都能拿到飞书签名密钥。
+_HIDDEN = ("password", "secret_key", "secret", "sign_key")
 
 
 @pytest.fixture(autouse=True)
@@ -51,6 +54,53 @@ def _set_email_password(admin_client, password: str) -> None:
 def _stored_email_config():
     from octoever.alerts.store import get_alert_store
     return get_alert_store(_TENANT).get_channel("email").config
+
+
+def _set_feishu_sign_key(admin_client, sign_key: str) -> None:
+    r = admin_client.put("/api/v1/alerts/channels/feishu", json={
+        "enabled": True,
+        "config": {"webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/test-token",
+                   "sign_key": sign_key},
+    })
+    assert r.status_code == 200
+
+
+def _stored_feishu_config():
+    from octoever.alerts.store import get_alert_store
+    return get_alert_store(_TENANT).get_channel("feishu").config
+
+
+def test_hidden_key_set_is_pinned():
+    """`_HIDDEN_CONFIG_KEYS` 是读侧摘键的**唯一事实源**（列表接口 + 详情接口的非管理员分支
+    都走它）。钉住字面量：往里加键的人会被迫同时改这里，也就被迫读一遍上面那段代价说明。
+    两个接口原先各抄一份字面量，正是那次漂移让 `sign_key` 只在详情里被摘。"""
+    from octoever.api.routes_alerts import _HIDDEN_CONFIG_KEYS
+    assert tuple(_HIDDEN_CONFIG_KEYS) == _HIDDEN
+
+
+def test_list_read_path_hides_the_feishu_sign_key(_admin):
+    """🔴 v0.93 修的洞：飞书签名密钥与 webhook 地址配合可伪造群消息，是凭据不是配置。
+    修前列表接口原样返回它（详情接口却对非管理员摘掉 —— 详情刻意藏的，列表漏了）。"""
+    _set_feishu_sign_key(_admin, "sig-k3y")
+
+    listed = next(c for c in _admin.get("/api/v1/alerts/channels").json()["channels"]
+                  if c["type"] == "feishu")
+    assert "sign_key" not in listed["config"]
+    assert listed["config"]["webhook_url"].startswith("https://")   # 非敏感键照常返回
+    assert _stored_feishu_config()["sign_key"] == "sig-k3y"          # 库里还在
+
+
+def test_feishu_sign_key_survives_a_list_shaped_round_trip(_admin):
+    """摘了就必须在写侧补回 —— 否则「打开卡片 → 保存」会把签名密钥静默抹掉，
+    正是 `password` 当年吃的那个亏（见文件头）。"""
+    _set_feishu_sign_key(_admin, "sig-k3y")
+
+    listed = next(c for c in _admin.get("/api/v1/alerts/channels").json()["channels"]
+                  if c["type"] == "feishu")
+    payload = {"enabled": False, "config": dict(listed["config"], _manual=True)}
+    assert _admin.put("/api/v1/alerts/channels/feishu", json=payload).status_code == 200
+
+    assert _stored_feishu_config()["sign_key"] == "sig-k3y"
 
 
 def test_list_read_path_hides_credentials(_admin):
