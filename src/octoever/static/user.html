@@ -450,14 +450,25 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                  两者同时出现滚动条只在视口 <900px 时会发生（那时上方内容本身就超一屏了）。 -->
             <div v-else style="margin-top:10px;height:max(200px,calc(100vh - 690px));overflow:auto">
               <table class="data-table">
+              <!-- 表头吸顶（用户点名）。`top:0` 相对的是上面那个内滚区，不是视口。
+                   `th` 的背景 `.data-table th{background:var(--primary-light)}` 亮/暗两套都是
+                   **不透明 hex**（#e8f4ff / #0d2847），所以滚上来的行不会透出来 —— 这是前提，
+                   哪天把它改成半透明色，这里立刻糊。
+
+                   🔴 **下划线必须用 `box-shadow` 而不是原来的 `border-bottom`。**
+                   `.data-table{border-collapse:collapse}` 下，边框由**表格的边框层**绘制、
+                   **不跟着 sticky 单元格走** —— 实测：未滚动时主色 2px 线在 y=33/34，
+                   滚到底后**整条消失**。`inset 0 -2px 0` 画在单元格自己身上才会跟着吸顶。
+                   所以每个 `th` 都 `border-bottom:none`（否则未滚动时边框+阴影叠成 4px）。
+                   这段行内样式重复 6 遍是「零 CSS 文件改动」红线的代价，别挪进 <style>。 -->
               <thead>
                 <tr>
-                  <th style="width:20%">名称</th>
-                  <th style="width:10%">所属模块</th>
-                  <th>触发条件</th>
-                  <th style="width:11%">受众</th>
-                  <th style="width:14%">订阅</th>
-                  <th style="width:16%">最近投递</th>
+                  <th style="width:20%;position:sticky;top:0;z-index:2;border-bottom:none;box-shadow:inset 0 -2px 0 var(--primary)">名称</th>
+                  <th style="width:10%;position:sticky;top:0;z-index:2;border-bottom:none;box-shadow:inset 0 -2px 0 var(--primary)">所属模块</th>
+                  <th style="position:sticky;top:0;z-index:2;border-bottom:none;box-shadow:inset 0 -2px 0 var(--primary)">触发条件</th>
+                  <th style="width:11%;position:sticky;top:0;z-index:2;border-bottom:none;box-shadow:inset 0 -2px 0 var(--primary)">受众</th>
+                  <th style="width:14%;position:sticky;top:0;z-index:2;border-bottom:none;box-shadow:inset 0 -2px 0 var(--primary)">订阅</th>
+                  <th style="width:16%;position:sticky;top:0;z-index:2;border-bottom:none;box-shadow:inset 0 -2px 0 var(--primary)">最近投递</th>
                 </tr>
               </thead>
               <tbody>
