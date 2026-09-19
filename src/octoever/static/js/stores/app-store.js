@@ -81,6 +81,7 @@ var AppStore = reactive({
   maskConfigOpen: false,
   emailScheduleOpen: false,
   shareListOpen: false,
+  alertChannelOpen: false,  // v0.93：租户级告警渠道（从门户左栏图标移进「系统配置」工具栏）
   userManageOpen: false,
   auditLogOpen: false,
 

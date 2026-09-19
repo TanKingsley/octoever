@@ -81,8 +81,11 @@ def _check_alert_channels() -> dict | None:
         "title": "告警渠道未启用",
         "detail": "告警渠道出厂为空且未启用——任务失败、巡检异常、成本告警等全部静默，"
                   "出问题只能靠人盯页面。",
-        "action": "到「告警通知」页启用至少一个渠道并点测试验证送达",
-        "href": "/alerts",  # v0.90：告警通知已独立成顶层页（旧地址 /extraction?sys=alerts 会静默落到「审核管理」）
+        "action": "到「系统配置 → 告警渠道」启用至少一个渠道并点测试验证送达",
+        # v0.93：租户级渠道搬进门户「系统配置」工具栏，`?open=alert-channels` 是它唯一的直达深链。
+        # 旧地址 /alerts 现在只剩**个人**渠道那一屏，指过去修不了本项（v0.90 的 /extraction?sys=alerts
+        # 更早已失效——会静默落到「审核管理」）。
+        "href": "/?open=alert-channels",
     }
 
 

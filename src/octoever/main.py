@@ -352,7 +352,8 @@ if static_dir.exists():
     if crawl_dist.exists():
         app.mount("/crawl-dist", StaticFiles(directory=str(crawl_dist)), name="crawl_dist")
 
-    # 告警通知 / 成本管理独立页（v0.90；爬虫、主壳、根门户三处入口共用）
+    # 告警通知 / 成本管理独立页（v0.90；爬虫侧栏与主壳侧栏共用。v0.93 起根门户左栏那个图标已摘，
+    # 它管的租户级渠道搬进门户「系统配置 → 告警渠道」）
     alerts_dist = static_dir / "alerts-dist"
     if alerts_dist.exists():
         app.mount("/alerts-dist", StaticFiles(directory=str(alerts_dist)), name="alerts_dist")

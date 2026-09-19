@@ -16,39 +16,32 @@
         <button v-if="TAB==='rules'" class="tool-btn tool-btn-primary" @click="openAlertRuleEdit(null)"><span v-html="app.icons.edit" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>新建规则</button>
       </div>
     </div>
-    <!-- ── 渠道屏：门户左栏那个 icon 落到这（配置区） ── -->
+    <!-- ── 渠道屏 = **个人渠道**（我的）。租户级已移出门户那个 icon，见下 ── -->
     <div class="tab-pane" v-if="TAB==='channels'">
-    <!-- 通知渠道 —— 两个作用域（租户级 / 我的）共用这一套卡面，切换器放卡头。
-         合并前是上下两张**逐像素同构**的卡：同样 5 个类型、同样卡面、同样编辑器，只有卡头一行
-         小字区分，看起来像两个重复功能。其实不是重复功能，是两层（判据见 resolve_instances）：
-         租户级 = 兜底基线，任何告警都发，与订阅无关；我的 = 订阅者额外收到的定向那一份。
-         卡面既然是同一套，就别画两遍；把「发给谁」提成作用域，层级反而一眼可见。 -->
+    <!-- v0.93 起这一屏只剩**个人渠道**。租户级渠道是管理员的基础设施，已移进门户
+         「系统配置 → 告警渠道」：那一层管「这个租户往哪发」，这一层管「订阅者额外收哪一份」，
+         各管一层，不存在两个地方配同一批数据。`?tab=channels` 的键名刻意不改（向后兼容）。
+         （v0.92.1 曾把两层合并成卡头的作用域切换器；本轮按职责拆开后回退成单作用域，不是遗漏。） -->
     <div class="card fill" style="overflow:hidden;">
-      <div style="font-weight:600;font-size:13px;padding:10px 16px 4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-        <span v-html="app.icons.settings" style="width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--c-accent);flex-shrink:0;"></span>通知渠道
+      <div style="font-weight:600;font-size:13px;padding:12px 20px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span v-html="app.icons.settings" style="width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--c-accent);flex-shrink:0;"></span>我的渠道
         <span style="flex:1;"></span>
-        <div class="seg-control" role="tablist" style="font-weight:400;">
-          <button v-for="s in CHAN_SCOPES" :key="s" class="seg-btn" :class="{active:chanScope===s}"
-                  role="tab" :aria-selected="chanScope===s" @click="chanScope=s">{{chanScopeLabel(s)}}</button>
-        </div>
+        <!-- 指路：拆开之后这屏不再有租户级入口，不写这句用户会找不到原来那张卡。 -->
+        <span style="font-size:11px;color:var(--c-text-muted);font-weight:400;">租户级渠道（全租户兜底）由管理员在 门户 → 系统配置 → 告警渠道 配置</span>
       </div>
-      <!-- 切换器只给得出「租户级 / 我的」四个字，分工由这行说清。
-           「我的」那半句必须点破**不回落** —— 约束 1 明写个人渠道没配就跳过、绝不退回租户级，
-           但这个真相此前只活在后端注释里：用户配了租户级 webhook、又在规则上点了订阅星标，
-           会合理地以为「我订阅了，应该能收到」，实际只在告警历史里留一条 skipped，
-           不看历史就永远不会发现。 -->
-      <div style="font-size:11px;color:var(--c-text-muted);padding:0 16px 10px;border-bottom:1px solid var(--c-border-light);">
-        <template v-if="chanScope==='tenant'">全租户兜底：任何告警都会发到这里，与订阅无关{{isAdmin?'':' · 仅管理员可改'}}</template>
-        <template v-else>只在你订阅的规则上额外发你一份 · <span style="color:#d97706;">没配置 / 没启用 = 不会回落租户级，你不会额外收到</span></template>
+      <!-- 这行是**反直觉真相**，必须留着 —— 约束 1 明写个人渠道没配就跳过、绝不退回租户级。
+           用户配了租户级 webhook、又在规则上点了订阅星标，会合理地以为「我订阅了应该能收到」，
+           实际除租户级基线外什么额外都没有，只在告警历史里留一条 skipped，不看历史永远发现不了。 -->
+      <div style="font-size:11px;color:var(--c-text-muted);padding:10px 20px;border-bottom:1px solid var(--c-border-light);">
+        只在你订阅的规则上额外发你一份 · <span style="color:#d97706;">没配置 / 没启用 = 不会回落租户级，你不会额外收到</span>
       </div>
       <!-- `align-content:start` 不能删：这层既是 flex:1 的滚动容器又是 grid，默认 stretch 会把
            本来一行高的小卡纵向拉满整个卡片（规则屏那张表不是 grid 才没这个问题）。 -->
       <div style="flex:1;min-height:0;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;padding:10px 14px;align-content:start;">
-        <!-- 两个列表都可能是空的：viewer 对 /channels 与 /my-channels 都拿不到（v0.91 起两者都要
-             analyst+），请求失败时 loadAlerts 也会兜成 []。合并前是两片空白，合并后是整屏一片空白，
-             更该说一句。**两个原因并列写，不猜是哪个** —— 前端不镜像后端判定。 -->
-        <div v-if="!chanList.length" style="grid-column:1/-1;padding:20px 4px;font-size:12px;color:var(--c-text-muted);">渠道列表不可用 —— 加载失败，或当前角色无权访问</div>
-        <div v-for="ch in chanList" :key="chanScope+'-'+ch.type" class="model-card" @click="openAlertChannelConfig(ch,chanScope)" :style="{background:ch.connected?'linear-gradient(135deg,'+alertChanColor(ch,0.15)+','+alertChanColor(ch,0.06)+')':'linear-gradient(135deg,'+alertChanColor(ch,0.06)+','+alertChanColor(ch,0.02)+')',boxShadow:ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)}" @mouseenter="$event.currentTarget.style.transform='scale(1.02)';$event.currentTarget.style.boxShadow=ch.connected?'0 8px 24px -4px '+alertChanColor(ch,0.3):'0 4px 16px rgba(0,0,0,.1)'" @mouseleave="$event.currentTarget.style.transform='';$event.currentTarget.style.boxShadow=ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)">
+        <!-- 可能是空的：viewer 对 /my-channels 拿不到（v0.91 起要 analyst+），请求失败时 loadAlerts
+             也会兜成 []。**两个原因并列写，不猜是哪个** —— 前端不镜像后端判定。 -->
+        <div v-if="!alertMyChannels.length" style="grid-column:1/-1;padding:20px 4px;font-size:12px;color:var(--c-text-muted);">渠道列表不可用 —— 加载失败，或当前角色无权访问</div>
+        <div v-for="ch in alertMyChannels" :key="ch.type" class="model-card" @click="openAlertChannelConfig(ch,'mine')" :style="{background:ch.connected?'linear-gradient(135deg,'+alertChanColor(ch,0.15)+','+alertChanColor(ch,0.06)+')':'linear-gradient(135deg,'+alertChanColor(ch,0.06)+','+alertChanColor(ch,0.02)+')',boxShadow:ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)}" @mouseenter="$event.currentTarget.style.transform='scale(1.02)';$event.currentTarget.style.boxShadow=ch.connected?'0 8px 24px -4px '+alertChanColor(ch,0.3):'0 4px 16px rgba(0,0,0,.1)'" @mouseleave="$event.currentTarget.style.transform='';$event.currentTarget.style.boxShadow=ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
             <span v-html="alertChanIcon(ch)" :style="{width:'20px',height:'20px',display:'inline-flex',color:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#94a3b8'}"></span>
             <span style="width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0;" :style="{background:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#d1d5db',boxShadow:ch.connected===true?'0 0 8px #10b981':ch.connected===false?'none':'none',animation:ch.connected===true?'breathe 2s infinite':'none'}"></span>
@@ -230,20 +223,18 @@ const app = useAppStore()
 /* 页内三屏：规则 / 渠道 / 历史。TAB 是**模块级**的（`router.js`）—— `App.vue` 用 v-if 挂载视图，
    去 `#/cost` 再回来会卸载重建，放这里的 ref 会被重置回入口给的默认屏，放模块层的不会。 */
 const TABS = ['rules', 'channels', 'history']
-const TAB_LABELS = { rules: '规则', channels: '渠道', history: '历史' }
+/* `channels` 这个 key 刻意不改名 —— 它是五个入口的 `?tab=channels` 与 router.js 白名单的取值，
+   改 label 只是显示层的事（现在只剩个人渠道，label 得说清）。 */
+const TAB_LABELS = { rules: '规则', channels: '我的渠道', history: '历史' }
 
 const alertChannels = ref([]); const alertRules = ref([]); const alertHistory = ref([])
 // P1：个人渠道（owner_user_id = 当前用户名）。作用域由后端按 cookie 会话钉死，前端只负责分栏渲染。
 const alertMyChannels = ref([]); const myRole = ref('')
 const isAdmin = computed(() => myRole.value === 'admin' || myRole.value === 'super_admin')
-/* 渠道屏的作用域（两个作用域共用同一套卡面，故做成切换器而不是上下两张卡）。
-   取值与 `openAlertChannelConfig(ch, scope)` 的第二参、`alertChannelEdit._scope` 同一套词汇。
-   ⚠️ 刻意留在视图内、不进 router.js 模块层：TAB 必须模块层是因为**入口**会给它赋值、
-   且要扛住 #/cost 往返的重建；chanScope 没有任何外部入口，重建后回到「租户级」是合理的。 */
-const chanScope = ref('tenant')
-const CHAN_SCOPES = ['tenant', 'mine']
-const chanScopeLabel = s => (s === 'tenant' ? '租户级' : '我的')
-const chanList = computed(() => (chanScope.value === 'tenant' ? alertChannels.value : alertMyChannels.value))
+/* v0.93：渠道屏的作用域切换器已拆（租户级搬进门户「系统配置 → 告警渠道」），这里只剩个人渠道，
+   `openAlertChannelConfig` 的 scope 固定传 'mine'。
+   ⚠️ `alertChannels`（租户级列表）**仍然要拉** —— 规则屏的渠道筛选下拉与规则编辑器的渠道勾选框
+   都读它。别顺手把 `GET /channels` 删掉。 */
 const alertRuleEdit = ref(null); const alertWizStep = ref(0); const alertWizMaxStep = ref(0)
 const alertWizChanWarn = ref(false); const alertWizNameWarn = ref(false)
 const alertChannelEdit = ref(null); const channelTestResult = ref(null)

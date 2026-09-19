@@ -155,7 +155,6 @@ app.component('left-nav-bar', {
     <div style="flex:1"></div>
     <a href="/crawl" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="爬虫采集">${Icons.crawler}</a>
     <a href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能提取">${Icons.sparkle}</a>
-    <a href="/alerts?tab=channels" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="告警通知">${Icons.alert}</a>
     <button v-if="App.can('semantic')" @click="App.semanticOpen=true" title="语义层配置">${Icons.tag}</button>
     <button v-if="App.can('system_config')" @click="App.datasourceOpen=true" title="数据源管理">${Icons.database}</button>
     <a href="/docs" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="知识库管理">${Icons.doc}</a>
@@ -2730,6 +2729,7 @@ app.component('settings-modal', {
       <button class="btn btn-sm btn-ghost" @click="App.maskConfigOpen=true"><span v-html="Icons.lock"></span> 脱敏</button>
       <button class="btn btn-sm btn-ghost" @click="App.emailScheduleOpen=true"><span v-html="Icons.mail"></span> 推送</button>
       <button class="btn btn-sm btn-ghost" @click="App.shareListOpen=true"><span v-html="Icons.share"></span> 分享</button>
+      <button v-if="App.can('system_config')" class="btn btn-sm btn-ghost" @click="App.alertChannelOpen=true"><span v-html="Icons.alert"></span> 告警渠道</button>
       <span class="set-toolbar-sep"></span>
       <button class="btn btn-sm btn-ghost" @click="backupAll()"><span v-html="Icons.backup"></span> 备份</button>
       <button class="btn btn-sm btn-ghost" @click="restoreAll()"><span v-html="Icons.restore"></span> 恢复</button>
@@ -2737,6 +2737,176 @@ app.component('settings-modal', {
     <div v-if="isSA" class="set-footer">
       <div class="set-msg" :class="msg&&msg.includes('✅')?'ok':msg&&msg.includes('❌')?'err':''">{{ msg }}</div>
       <button class="btn btn-primary" @click="save" :disabled="loading"><span v-html="Icons.save"></span> 保存配置</button>
+    </div>
+  </div></div>`,
+});
+
+/* Alert Channel Modal — 租户级告警渠道（v0.93：由门户左栏图标移入「系统配置」工具栏）
+
+   🔴 职责边界：这里**只管租户级**（`owner_user_id=""`）。个人渠道与「订阅」强相关（订阅入口在
+   /alerts 的规则屏），留在 `/alerts` 渠道屏。两边各管一层，不存在两个地方配同一批数据。
+   后端判据只有一处：`alerts/store.py` 的 `resolve_instances` —— ① 租户级是**兜底基线**，
+   两种 audience 都发，与谁订阅无关；② 个人实例只在 `audience='user'` 时给订阅者加成。
+   **爬虫告警走的就是租户级这一层**（与 /alerts 建的规则无关，那是另一套）。
+
+   🔴 数据源刻意是**列表接口的 payload**，不额外去 `GET /channels/{type}` 拉详情：
+   列表对所有角色都摘掉 `password`/`secret_key`/`secret`，写侧再由
+   `_preserve_hidden_credentials` 从存量补回 —— 这是**故意**让密码不进浏览器的设计。
+   去拉详情会把管理员的 SMTP 密码送进页面，是倒退。 */
+const CHAN_TYPES = ['wecom', 'feishu', 'email', 'webhook', 'sms'];
+const CHAN_ICONS = { wecom:'octoHappy', feishu:'octoFast', email:'mail', webhook:'link', sms:'message' };
+/* 逐类型字段 —— 与 `/alerts` 现有表单逐字段对齐（配置键的唯一事实源是 `alerts/senders.py`）。
+   `sms` 刻意留空：后端 `_send_sms` 齐全，但两个前端都没有短信表单，本次两边保持一致，
+   要修就两边一起修，另开一单。 */
+const CHAN_FIELDS = {
+  wecom:  [{ k:'webhook_url', label:'Webhook 地址', t:'secret' }],
+  feishu: [{ k:'webhook_url', label:'Webhook 地址', t:'secret' },
+           { k:'sign_key', label:'签名密钥', t:'secret' }],
+  email:  [{ k:'smtp_host', label:'SMTP 主机', t:'text' },
+           { k:'smtp_port', label:'端口', t:'text' },
+           { k:'username', label:'用户名', t:'text' },
+           { k:'password', label:'密码', t:'secret', ph:'留空 = 保持原密码不变' },
+           { k:'from_addr', label:'发件地址', t:'text' },
+           { k:'to_addrs', label:'收件地址（多个用逗号分隔）', t:'text' }],
+  webhook:[{ k:'method', label:'请求方法', t:'select', opts:['POST','GET','PUT'] },
+           { k:'url', label:'地址', t:'secret' },
+           { k:'headers_str', label:'请求头（每行一个 Key: Value）', t:'area' },
+           { k:'body_template', label:'请求体模板', t:'area' }],
+  sms:    [],
+};
+
+app.component('alert-channel-modal', {
+  props: ['open'], emits: ['close'],
+  data() {
+    return { Icons, view:'list', channels:[], loading:false, cur:null,
+             saving:false, testing:false, msg:'', msgCls:'', show:{} };
+  },
+  computed: {
+    /* 按固定顺序排。类型缺失时**不补位** —— 后端 `_ensure_default_channels` 保证五个都在，
+       真缺了说明渠道列表异常，那张卡不该凭空出现。 */
+    cards() { const by = {}; this.channels.forEach(c => { by[c.type] = c; }); return CHAN_TYPES.filter(t => by[t]).map(t => by[t]); },
+    fields() { return (this.cur && CHAN_FIELDS[this.cur.type]) || []; },
+  },
+  mounted() { this.load(); },
+  watch: { open(v) { if (v) this.load(); } },
+  methods: {
+    ico(t) { return Icons[CHAN_ICONS[t]] || Icons.alert; },
+    setMsg(cls, text) { this.msgCls = cls; this.msg = text; },
+    /* `keep` = 保留当前 msg —— 保存/测试成功后要留住回执，不能在重拉列表时被自己的开头清掉 */
+    async load(keep) {
+      this.loading = true;
+      if (!keep) this.msg = '';
+      try {
+        const r = await fetch('/api/v1/alerts/channels');
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const d = await r.json();
+        this.channels = d.channels || [];
+      } catch (e) { this.channels = []; this.setMsg('err', '渠道列表加载失败：' + e.message); }
+      this.loading = false;
+    },
+    openEdit(ch) {
+      this.cur = JSON.parse(JSON.stringify(ch));
+      if (!this.cur.config || typeof this.cur.config !== 'object') this.cur.config = {};
+      this.show = {}; this.setMsg('', ''); this.view = 'edit';
+    },
+    back() { this.view = 'list'; this.cur = null; this.show = {}; this.setMsg('', ''); },
+    async save() {
+      if (this.saving || !this.cur) return;
+      this.saving = true; this.msg = '';
+      try {
+        /* 🔴 `_manual` 必带：`_sync_email_from_config` 在平台级 `smtp_host` 存在且本键为空时，
+           会用平台配置覆盖这里的邮件渠道手工配置 —— 不带 = 管理员填完 SMTP，下次刷新就被冲掉。
+           🔴 `config` 是**整体替换**不是合并（`update_channel` 整块赋值）→ 必须回传完整 config，
+           漏字段 = 静默抹掉。凭据靠写侧 `_preserve_hidden_credentials` 从存量补回。 */
+        const cfg = JSON.parse(JSON.stringify(this.cur.config));
+        cfg._manual = true;
+        const r = await fetch('/api/v1/alerts/channels/' + this.cur.type, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: this.cur.enabled, config: cfg }),
+        });
+        if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.detail || ('HTTP ' + r.status)); }
+        this.cur.config = cfg;
+        this.setMsg('ok', '✅ 已保存');
+        await this.load(true);
+      } catch (e) { this.setMsg('err', '❌ 保存失败：' + e.message); }
+      this.saving = false;
+    },
+    async test() {
+      if (this.testing || !this.cur) return;
+      this.testing = true; this.setMsg('', '测试中…');
+      try {
+        /* 🔴 HTTP 状态码不全是错误：渠道未启用时后端返回 **200 + {ok:false, msg:"渠道未启用"}**，
+           不是 4xx。判定必须读 `ok`，只看 `r.ok` 会把「未启用」显示成测试通过。 */
+        const r = await fetch('/api/v1/alerts/channels/' + this.cur.type + '/test', { method: 'POST' });
+        const d = await r.json().catch(() => ({}));
+        this.setMsg(d.ok ? 'ok' : 'err', (d.ok ? '✅ ' : '❌ ') + (d.msg || (d.ok ? '连接正常' : '连接失败')));
+        if (d.ok) await this.load(true);   // 状态灯写回了 connected，重拉刷新
+      } catch (e) { this.setMsg('err', '❌ 测试失败：' + e.message); }
+      this.testing = false;
+    },
+  },
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:640px;height:76vh">
+    <h2><span class="h2-ico" v-html="Icons.alert"></span> 告警渠道 <span style="font-weight:400;font-size:12px;color:var(--text-dim)">租户级 · 全租户兜底</span> <button class="modal-close" @click="$emit('close')">✕</button></h2>
+
+    <div v-if="view==='list'" style="flex:1;min-height:0;display:flex;flex-direction:column">
+      <div style="font-size:11px;color:var(--text-muted);line-height:1.6;padding:0 0 10px;flex-shrink:0">
+        <span class="icon-12" v-html="Icons.info"></span>
+        这一层是<strong>全租户兜底</strong>：只要规则里写了该类型，任何告警都会发到这里，与谁订阅了无关（爬虫告警走的也是这一层）。
+        个人渠道在 <a href="/alerts?tab=channels" target="_blank" rel="noopener" style="color:var(--primary)">告警通知 → 我的渠道</a>。
+      </div>
+      <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span></div>
+      <div v-else-if="!cards.length" style="text-align:center;padding:40px;color:var(--text-dim);font-size:12px">渠道列表不可用 —— 加载失败，或当前角色无权访问</div>
+      <div v-else style="flex:1;min-height:0;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;align-content:start">
+        <div v-for="c in cards" :key="c.type" @click="openEdit(c)" style="border:1px solid var(--border);border-radius:var(--r-md);padding:12px;cursor:pointer;background:var(--surface);display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0">
+            <span style="width:26px;height:26px;border-radius:7px;background:var(--bg);color:var(--primary);display:flex;align-items:center;justify-content:center;flex-shrink:0" v-html="ico(c.type)"></span>
+            <span style="font-weight:600;font-size:13px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ c.name }}</span>
+          </div>
+          <div style="font-size:11px;display:flex;align-items:center;gap:5px;color:var(--text-dim);min-width:0">
+            <span :style="{width:'7px',height:'7px',borderRadius:'50%',flexShrink:0,background: !c.enabled ? 'var(--border)' : (c.connected ? 'var(--success)' : 'var(--danger)')}"></span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ !c.enabled ? '未启用' : (c.connected ? '连接正常' : (c.status_msg || '未验证')) }}</span>
+          </div>
+        </div>
+      </div>
+      <div v-if="msg" class="set-msg" :class="msgCls" style="flex-shrink:0">{{ msg }}</div>
+    </div>
+
+    <div v-else style="flex:1;min-height:0;display:flex;flex-direction:column">
+      <div style="display:flex;align-items:center;gap:8px;padding:0 0 12px;border-bottom:1px solid var(--border);flex-shrink:0">
+        <button class="btn btn-sm btn-ghost" @click="back()">← 返回</button>
+        <span style="width:26px;height:26px;border-radius:7px;background:var(--bg);color:var(--primary);display:flex;align-items:center;justify-content:center;flex-shrink:0" v-html="ico(cur.type)"></span>
+        <span style="font-weight:600;font-size:14px;color:var(--text)">{{ cur.name }}</span>
+      </div>
+      <div style="flex:1;min-height:0;overflow-y:auto;padding:14px 2px">
+        <div class="set-grid cols-3">
+          <div class="set-field">
+            <label>启用</label>
+            <select v-model="cur.enabled"><option :value="true">是</option><option :value="false">否</option></select>
+          </div>
+          <div v-for="f in fields" :key="f.k" class="set-field" :style="f.t==='area' ? 'grid-column:1/-1' : ''">
+            <label>{{ f.label }}</label>
+            <select v-if="f.t==='select'" v-model="cur.config[f.k]"><option v-for="o in f.opts" :key="o" :value="o">{{ o }}</option></select>
+            <textarea v-else-if="f.t==='area'" v-model="cur.config[f.k]" rows="3"></textarea>
+            <div v-else-if="f.t==='secret'" style="display:flex;gap:6px">
+              <input :type="show[f.k] ? 'text' : 'password'" v-model="cur.config[f.k]" :placeholder="f.ph || ''" autocomplete="new-password">
+              <button class="btn btn-sm btn-ghost" style="flex-shrink:0" @click="show[f.k]=!show[f.k]" :title="show[f.k] ? '隐藏' : '显示'"><span v-html="show[f.k] ? Icons.eyeOff : Icons.eye"></span></button>
+            </div>
+            <input v-else v-model="cur.config[f.k]" :placeholder="f.ph || ''">
+          </div>
+        </div>
+        <div v-if="!fields.length" style="font-size:12px;color:var(--text-muted);line-height:1.7;padding:4px 0">
+          <span class="icon-12" v-html="Icons.info"></span>
+          短信渠道暂无配置表单（后端发送实现是完整的，但前端两处都没有提供输入项），当前只能切换启用状态。
+        </div>
+        <div v-if="msg" class="set-msg" :class="msgCls">{{ msg }}</div>
+        <div style="font-size:11px;color:var(--text-muted);line-height:1.6;padding:8px 0 0">
+          「测试连接」用的是<strong>已保存</strong>的配置 —— 改完先保存，再测试。
+        </div>
+      </div>
+      <div style="padding:10px 0 0;border-top:1px solid var(--border);display:flex;gap:8px;justify-content:flex-end;flex-shrink:0">
+        <button class="btn btn-sm btn-ghost" @click="test()" :disabled="testing || saving">{{ testing ? '测试中…' : '测试连接' }}</button>
+        <button class="btn btn-sm btn-primary" @click="save()" :disabled="saving || testing">{{ saving ? '保存中…' : '保存' }}</button>
+      </div>
     </div>
   </div></div>`,
 });
@@ -2829,6 +2999,18 @@ app.component('pin-board-modal', {
       <button class="btn btn-sm btn-ghost" style="border:1px dashed var(--border);color:var(--primary);justify-content:center" @click="createNew" :disabled="Q.pinning"><span v-html="Icons.plus"></span> 新建看板并固定</button>
     </div></div></div>`,
 });
+
+/* 深链：`/?open=alert-channels` 直接开「告警渠道」弹窗。
+   给 `admin/readiness.py` 的「告警渠道未启用」就绪项一个能直达修复点的地址 ——
+   它原先指向 `/alerts`，而那一屏现在只剩个人渠道，指过去修不了。
+   必须在 mount 之前读：`v-if` 决定弹窗组件是否创建，挂载后再置位会白跑一次。
+   ⚠️ 这里**刻意不套 `App.can('system_config')`**（工具栏那个按钮套了）：`roleLevel` 此刻只有
+   localStorage 里的存量值（`loadRole()` 在根的 mounted 里异步跑），陈旧为 0 时会把真管理员挡在门外。
+   非管理员手敲这个 URL 的代价只是弹窗里一句「渠道列表不可用」——`GET /channels` 要 analyst+，
+   拿不到任何数据，所以不值得为它牺牲深链的可靠性。 */
+try {
+  if (new URLSearchParams(location.search).get('open') === 'alert-channels') App.alertChannelOpen = true;
+} catch (e) { /* 取不到 location（非浏览器环境）→ 保持不打开 */ }
 
 app.mount('#app');
 
