@@ -51,9 +51,49 @@ def _preserve_hidden_credentials(existing, body: dict) -> dict:
     return {**body, "config": config}
 
 
+# 渠道 config 里指向**服务端出站请求**的键：wecom / feishu 用 `webhook_url`，通用 webhook 用 `url`。
+# 刻意**不含** `smtp_host`：企业内网邮件中继（smtp.corp.local）是合法且常见的配置，
+# 且 email 渠道只有 admin 能配 —— 拿它做内网拦截会误伤真实部署。
+_URL_CONFIG_KEYS = ("webhook_url", "url")
+
+
+def _reject_internal_channel_targets(config) -> None:
+    """渠道地址指向内网 / 非 http(s) → 400。判据全部复用 `crawl/security.py`，不另写一套。
+
+    与采集源校验（`crawl/routes.py:304` 的 `_internal_target_block`）**同源**：同一个
+    `find_internal_targets` → `extract_host` + `is_internal_host`，同一个
+    `CRAWL_ALLOW_INTERNAL_TARGETS` 开关，连开头那句「开关为真直接 return」都一样
+    （刻意不新写一套判据 —— 两个入口对同一件事给出不同答案是更坏的结果）。
+
+    ⚠️ 边界：这是**写侧**闸门。发送侧（`alerts/senders.py`）刻意不加拦截 ——
+    升级前已存的内网 webhook 照常投递，不会被升级动作静默掐断，只是下次保存时被拦下。
+    """
+    from ..config import settings
+    if settings.crawl_allow_internal_targets:
+        return  # 自托管内网部署：与采集源共用一个开关，不另设配置面
+    from ..crawl.security import find_internal_targets
+
+    cfg = config if isinstance(config, dict) else {}
+    values = [cfg.get(k) for k in _URL_CONFIG_KEYS]
+
+    # scheme 先判：`file:///etc/passwd` 这类 extract_host 取不出主机名，会从内网判定里溜过去。
+    bad_scheme = [v for v in values
+                  if isinstance(v, str) and v.strip()
+                  and not v.strip().lower().startswith(("http://", "https://"))]
+    if bad_scheme:
+        raise HTTPException(status_code=400,
+                            detail="渠道地址必须是 http(s)：" + "、".join(bad_scheme[:3]))
+
+    bad = find_internal_targets(values)
+    if bad:
+        raise HTTPException(status_code=400,
+                            detail="渠道地址指向内网/私有网段（SSRF 防护已启用）：" + "、".join(bad[:3]))
+
+
 @router.get("/channels")
 async def list_channels(request: Request):
     """列出所有通知渠道配置。"""
+    _require_role(request, "analyst")
     store = get_alert_store(get_tenant(request))
     channels = store.list_channels()
     return {"channels": [
@@ -86,6 +126,7 @@ async def update_channel(channel_type: str, request: Request):
     body = await request.json()
     store = get_alert_store(get_tenant(request))
     body = _preserve_hidden_credentials(store.get_channel(channel_type), body)
+    _reject_internal_channel_targets(body.get("config"))
     result = store.update_channel(channel_type, body)
     if not result:
         raise HTTPException(status_code=404, detail="渠道不存在")
@@ -143,12 +184,16 @@ _PERSONAL_EMAIL_TEST_MSG = "个人邮件渠道沿用租户级 SMTP 服务器，�
 async def list_my_channels(request: Request):
     """列出**当前用户**的个人通知渠道实例。
 
-    刻意不设角色门槛：作用域被 owner_user_id 钉死成请求者自己，任何登录用户都只能
-    看到/改到自己的行（自服务定位）。未配置的类型也返回（与租户级同一套 5 张卡）。
+    v0.91 起**要 analyst+**。此前刻意不设门槛，理由是作用域被 owner_user_id 钉死成请求者
+    自己、任何登录用户都只能看到/改到自己的行（自服务定位）—— 但渠道 config 里的地址就是
+    **服务端出站请求的目标**，无门槛 = 任何 viewer 都能让服务器替自己打内网。
+    作用域（`_current_user`）与角色是**两个正交的闸门**，现在两者都要过。
+    未配置的类型也返回（与租户级同一套 5 张卡）。
 
     与 `/channels` 的差别：**config 原样返回、不摘敏感键** —— 那是本人自己填的值，
     摘掉会让「打开编辑器→保存」这一轮把凭据静默抹掉（`/channels` 现在就吃这个亏）。
     """
+    _require_role(request, "analyst")
     store = get_alert_store(get_tenant(request))
     return {"channels": [_channel_payload(c) for c in store.list_channels(_current_user(request))]}
 
@@ -156,6 +201,7 @@ async def list_my_channels(request: Request):
 @router.get("/my-channels/{channel_type}")
 async def get_my_channel(channel_type: str, request: Request):
     """当前用户的单个渠道详情。"""
+    _require_role(request, "analyst")
     ch = get_alert_store(get_tenant(request)).get_channel(channel_type, _current_user(request))
     if not ch:
         raise HTTPException(status_code=404, detail="渠道不存在")
@@ -165,6 +211,7 @@ async def get_my_channel(channel_type: str, request: Request):
 @router.put("/my-channels/{channel_type}")
 async def update_my_channel(channel_type: str, request: Request):
     """保存当前用户的个人渠道配置。"""
+    _require_role(request, "analyst")
     owner = _current_user(request)
     body = await request.json()
     store = get_alert_store(get_tenant(request))
@@ -172,6 +219,7 @@ async def update_my_channel(channel_type: str, request: Request):
     # 留着是为了让「读侧摘掉的键，写侧不得当删除」成为**这条写路径的固有性质**，
     # 而不是依赖「读侧恰好没摘」这个当下事实。
     body = _preserve_hidden_credentials(store.get_channel(channel_type, owner), body)
+    _reject_internal_channel_targets(body.get("config"))
     result = store.update_channel(channel_type, body, owner)
     if not result:
         raise HTTPException(status_code=404, detail="渠道不存在")
@@ -183,6 +231,7 @@ async def update_my_channel(channel_type: str, request: Request):
 @router.post("/my-channels/{channel_type}/test")
 async def test_my_channel(channel_type: str, request: Request):
     """测试个人渠道连接。前端约定返回 {ok, msg}。"""
+    _require_role(request, "analyst")
     from ..alerts.senders import send_alert
 
     owner = _current_user(request)
@@ -212,6 +261,7 @@ async def test_my_channel(channel_type: str, request: Request):
 @router.get("/rules")
 async def list_rules(request: Request):
     """列出所有告警规则。"""
+    _require_role(request, "analyst")
     store = get_alert_store(get_tenant(request))
     rules = store.list_rules()
     return {"rules": [
@@ -304,12 +354,13 @@ async def reorder_rules(request: Request):
 #
 # 订阅是**纯个人行为**：写入一律用 `_current_user(request)` 钉死作用域，
 # **user_id 绝不从 body 读** —— 否则任何人都能给别人的名字插订阅行。
-# 所以 POST/DELETE 不设角色门槛（与 /my-channels 同口径）；
-# 只有「看全租户订阅名单」这一个管理视角才要 analyst。
+# 但「作用域钉死」≠「不需要角色」：v0.91 起 POST/DELETE 也要 analyst（与 /my-channels 同口径），
+# 于是整个 /alerts 读侧统一在 analyst+ 一条线上，不再有「任何登录用户都能调」的端点。
 
 @router.get("/subscriptions/mine")
 async def list_my_subscriptions(request: Request):
     """我订阅了哪些告警目标（rule / source / cost_model）。"""
+    _require_role(request, "analyst")
     store = get_alert_store(get_tenant(request))
     return {"subscriptions": store.list_subscriptions(_current_user(request))}
 
@@ -317,6 +368,7 @@ async def list_my_subscriptions(request: Request):
 @router.post("/subscriptions")
 async def add_subscription(request: Request):
     """订阅一个告警目标。**幂等** —— 重复订阅返回 ok 而不是报错。"""
+    _require_role(request, "analyst")
     body = await request.json()
     store = get_alert_store(get_tenant(request))
     ok = store.add_subscription(_current_user(request),
@@ -332,6 +384,7 @@ async def add_subscription(request: Request):
 async def remove_subscription(request: Request, target_type: str = Query(""),
                               target_id: str = Query("")):
     """取消订阅（只能取消自己的）。"""
+    _require_role(request, "analyst")
     store = get_alert_store(get_tenant(request))
     ok = store.remove_subscription(_current_user(request), target_type, target_id)
     if not ok:
@@ -363,6 +416,7 @@ async def list_history(request: Request, days: int = Query(30), limit: int = Que
                        rule_id: str = Query(""), status: str = Query(""),
                        channel: str = Query(""), search: str = Query("")):
     """查询告警历史（支持筛选）。"""
+    _require_role(request, "analyst")
     entries = get_alert_store(get_tenant(request)).list_history(days=days, limit=9999)
     if rule_id:
         entries = [h for h in entries if h.rule_id == rule_id]
@@ -387,6 +441,7 @@ async def list_history(request: Request, days: int = Query(30), limit: int = Que
 @router.get("/rules/{rule_id}/history")
 async def get_rule_history(request: Request, rule_id: str, days: int = Query(30), limit: int = Query(50)):
     """查询指定规则的告警历史。"""
+    _require_role(request, "analyst")
     entries = get_alert_store(get_tenant(request)).get_rule_history(rule_id, days=days, limit=limit)
     return {"history": [
         {"id": h.id, "rule_id": h.rule_id, "rule_name": h.rule_name,

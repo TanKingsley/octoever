@@ -7,7 +7,9 @@
 - 取不到用户名时**报错而不是回落空串** —— 空串就是租户级，静默回落等于让普通人
   把配置写进全租户渠道（唯一键 `(tenant, owner, type)` 会顶掉那一行）。
 
-权限刻意不对称：`/my-channels` 不设角色门槛（作用域已经钉死），`/channels` 的写仍是 admin。
+权限（v0.91 起）：`/my-channels` 读写测试**都要 analyst+** —— 作用域钉死 owner 只解决「改谁的」，
+解决不了「谁能改」：渠道 config 里的地址就是服务端出站请求的目标，无门槛 = 任何 viewer 都能
+让服务器替自己打内网。作用域与角色是两个**正交**闸门，现在两者都要过。`/channels` 的写仍是 admin。
 """
 
 import pytest
@@ -39,7 +41,9 @@ def _users(_jwt_secret):
     from octoever.auth.user_store import UserStore
     us = UserStore()
     us.create("chan_alice", "Alice@12345", _TENANT, role="admin")
-    us.create("chan_bob", "Bob@12345", _TENANT, role="viewer")
+    # bob 是 analyst：这些用例测的是**作用域**（owner 钉死），别让他被新的角色门槛挡在前面
+    # 而失去意义。角色维度的边界另有 test_my_channels_role_gate_matches_tenant_write 覆盖。
+    us.create("chan_bob", "Bob@12345", _TENANT, role="analyst")
 
 
 def _client(user: str, role: str) -> TestClient:
@@ -49,7 +53,7 @@ def _client(user: str, role: str) -> TestClient:
 
 def test_my_channels_is_scoped_to_the_caller(_users):
     """alice 存个人企微 → bob 看到的自己那份仍是未配置；租户级那栏两边都不动。"""
-    alice, bob = _client("chan_alice", "admin"), _client("chan_bob", "viewer")
+    alice, bob = _client("chan_alice", "admin"), _client("chan_bob", "analyst")
 
     mine = alice.get("/api/v1/alerts/my-channels").json()["channels"]
     assert [c["type"] for c in mine] == _TYPES
@@ -74,14 +78,24 @@ def test_my_channels_is_scoped_to_the_caller(_users):
     assert tenant_wecom["enabled"] is False
 
 
-def test_my_channels_has_no_role_gate_but_tenant_write_does(_users):
-    """viewer 能改自己的渠道，但不能改租户级的 —— 这是「自服务」与「平台配置」的分界。"""
-    bob = _client("chan_bob", "viewer")
+def test_my_channels_role_gate_matches_tenant_write(_users):
+    """两道闸门的分界（v0.91 翻转自「无门槛」）：
 
-    assert bob.put("/api/v1/alerts/my-channels/feishu",
-                   json={"enabled": True, "config": {}}).status_code == 200
-    assert bob.put("/api/v1/alerts/channels/feishu",
-                   json={"enabled": True, "config": {}}).status_code == 403
+    - 个人渠道：viewer 403、analyst 200 —— 作用域钉死 owner 只管「改谁的」，不管「谁能改」；
+      渠道地址会被服务端真发出去，所以这一层也必须有角色门槛。
+    - 租户级渠道：analyst 仍 403、admin 才 200 —— 平台配置不因个人渠道放开而降级。
+    """
+    viewer = _client("chan_bob", "viewer")      # 同一个用户，只是这次签 viewer 的 token
+    analyst = _client("chan_bob", "analyst")
+    admin = _client("chan_alice", "admin")
+
+    personal = {"enabled": True, "config": {}}
+    assert viewer.put("/api/v1/alerts/my-channels/feishu", json=personal).status_code == 403
+    assert analyst.put("/api/v1/alerts/my-channels/feishu", json=personal).status_code == 200
+
+    tenant = {"enabled": True, "config": {}}
+    assert analyst.put("/api/v1/alerts/channels/feishu", json=tenant).status_code == 403
+    assert admin.put("/api/v1/alerts/channels/feishu", json=tenant).status_code == 200
 
 
 def test_personal_email_test_says_where_to_test(_users):

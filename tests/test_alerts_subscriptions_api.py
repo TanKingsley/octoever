@@ -1,10 +1,11 @@
 """告警订阅 API（P2）+ 规则的 audience 往返。
 
-订阅是**纯个人行为**，所以权限与租户级配置刻意不对称：
+订阅是**纯个人行为**，但 v0.91 起**三个端点都要 analyst**：
 
-- `POST/DELETE /alerts/subscriptions` **无角色门槛** —— 但 user_id 一律钉死成请求者自己，
-  **绝不从 body 读**（否则任何人都能给别人的名字插订阅行）；
-- `GET /alerts/subscriptions`（全租户名单）是管理视角，要 analyst；
+- `POST/DELETE /alerts/subscriptions` 的角色门槛与 `/my-channels` 同口径 —— user_id 一律钉死成
+  请求者自己、**绝不从 body 读**（否则任何人都能给别人的名字插订阅行），但「作用域钉死」只解决
+  「改谁的」，解决不了「谁能改」，于是整个 `/alerts` 读侧统一在 analyst+ 一条线上；
+- `GET /alerts/subscriptions`（全租户名单）是管理视角，同样 analyst；
 - 规则的 audience 是 §3.2 的闸门，必须能从 API 写进去、也能读回来。
 
 `recipients` 字段已随 P2 删除（空壳：库里全 `{}`、代码零引用、与订阅制并存会出现两个真相源）。
@@ -38,7 +39,7 @@ def _users(_jwt_secret):
     from octoever.auth.user_store import UserStore
     us = UserStore()
     us.create("sub_alice", "Alice@12345", _TENANT, role="admin")
-    us.create("sub_bob", "Bob@12345", _TENANT, role="viewer")
+    us.create("sub_bob", "Bob@12345", _TENANT, role="analyst")
 
 
 def _client(user: str, role: str) -> TestClient:
@@ -51,9 +52,9 @@ def _client(user: str, role: str) -> TestClient:
 # ═══════════════════════════════════════════════════════════
 
 
-def test_viewer_can_subscribe_and_list_own(_users):
-    """viewer 订阅不需要额外角色 —— 但只看得见自己的行。"""
-    bob, alice = _client("sub_bob", "viewer"), _client("sub_alice", "admin")
+def test_analyst_can_subscribe_and_list_own(_users):
+    """analyst 订阅后只看得见自己的行 —— 作用域钉死 owner（与角色门槛正交）。"""
+    bob, alice = _client("sub_bob", "analyst"), _client("sub_alice", "admin")
 
     assert bob.post("/api/v1/alerts/subscriptions",
                     json={"target_type": "rule", "target_id": "r1"}).status_code == 200
@@ -67,7 +68,7 @@ def test_viewer_can_subscribe_and_list_own(_users):
 
 def test_subscription_target_is_idempotent_and_validated(_users):
     """重复订阅是 ok（幂等）；非法 target_type / 空 target_id 是 400。"""
-    bob = _client("sub_bob", "viewer")
+    bob = _client("sub_bob", "analyst")
     body = {"target_type": "cost_model", "target_id": "deepseek-chat"}
 
     assert bob.post("/api/v1/alerts/subscriptions", json=body).status_code == 200
@@ -82,7 +83,7 @@ def test_subscription_target_is_idempotent_and_validated(_users):
 
 def test_user_id_in_body_is_ignored(_users):
     """🔴 作用域守卫：别人把 user_id 塞进 body 也不能替我订阅/替别人订阅。"""
-    bob = _client("sub_bob", "viewer")
+    bob = _client("sub_bob", "analyst")
     r = bob.post("/api/v1/alerts/subscriptions",
                  json={"target_type": "rule", "target_id": "r1", "user_id": "sub_alice"})
     assert r.status_code == 200
@@ -93,7 +94,7 @@ def test_user_id_in_body_is_ignored(_users):
 
 
 def test_unsubscribe_only_affects_caller(_users):
-    bob, alice = _client("sub_bob", "viewer"), _client("sub_alice", "admin")
+    bob, alice = _client("sub_bob", "analyst"), _client("sub_alice", "admin")
     for c in (bob, alice):
         c.post("/api/v1/alerts/subscriptions", json={"target_type": "rule", "target_id": "r1"})
 
@@ -109,11 +110,17 @@ def test_unsubscribe_only_affects_caller(_users):
 
 def test_tenant_wide_listing_requires_analyst(_users):
     """全租户订阅名单是管理视角：viewer 403，admin 看得到所有人的行。"""
-    bob, alice = _client("sub_bob", "viewer"), _client("sub_alice", "admin")
+    viewer = _client("sub_bob", "viewer")     # 同一用户签 viewer 的 token，专测闸门
+    bob, alice = _client("sub_bob", "analyst"), _client("sub_alice", "admin")
     bob.post("/api/v1/alerts/subscriptions", json={"target_type": "rule", "target_id": "r1"})
     alice.post("/api/v1/alerts/subscriptions", json={"target_type": "rule", "target_id": "r1"})
 
-    assert bob.get("/api/v1/alerts/subscriptions").status_code == 403
+    assert viewer.get("/api/v1/alerts/subscriptions").status_code == 403
+    # v0.91：订阅**写**也收到 analyst+（读侧口径统一，不再有「任何登录用户都能调」的端点）
+    assert viewer.post("/api/v1/alerts/subscriptions",
+                       json={"target_type": "rule", "target_id": "r1"}).status_code == 403
+    assert viewer.delete("/api/v1/alerts/subscriptions",
+                         params={"target_type": "rule", "target_id": "r1"}).status_code == 403
 
     subs = alice.get("/api/v1/alerts/subscriptions",
                      params={"target_type": "rule", "target_id": "r1"}).json()["subscriptions"]

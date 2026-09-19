@@ -33,8 +33,18 @@
          → 视图内 .tab-content(flex:1) → .split-pane/.cost-split。少一层两页就塌成内容高度。 -->
     <main class="main">
       <div class="main-body">
-        <SettingsAlerts v-if="ROUTE === 'alerts'" ref="alertsRef" />
-        <SettingsCost v-else-if="ROUTE === 'cost'" ref="costRef" />
+        <!-- 访问闸门（v0.91）：判定中 / 无权时**不挂载任何视图** —— 视图一挂载就会各自拉数据，
+             后端返 403 而两页的读路径又都是静默 catch，结果是「一片空白 + 网络面板全红」。 -->
+        <div v-if="gate === null" class="empty-fill">正在检查访问权限…</div>
+        <div v-else-if="!gate.ok" class="empty-fill">
+          <div style="font-size:14px;font-weight:600;color:var(--c-text);margin-bottom:6px">无权访问告警配置</div>
+          <div style="font-size:12px">需要分析师及以上权限，请联系管理员开通</div>
+          <a href="/" style="margin-top:14px;font-size:12px">← 返回工作台</a>
+        </div>
+        <template v-else>
+          <SettingsAlerts v-if="ROUTE === 'alerts'" ref="alertsRef" />
+          <SettingsCost v-else-if="ROUTE === 'cost'" ref="costRef" />
+        </template>
       </div>
     </main>
 
@@ -72,11 +82,37 @@ const navs = computed(() => [
   { route: 'cost', path: '/cost', label: '成本管理', icon: app.icons.chart },
 ])
 
+/* ── 访问闸门（v0.91）────────────────────────────────────────────────────────
+   后端把 /alerts 读侧统一收到 analyst+（`routes_alerts.py` 二十个端点全过 `_require_role`），
+   而两页的读路径失败几乎全是**静默 catch** —— 后端一返 403，用户看到的是**空白**，
+   比报错更费解。所以闸门放在外壳判一次：成本页也读 /channels，一处管两页。
+
+   阈值**不写死 60**：`/auth/me` 下发的 `permissions` 就是后端那张能力表
+   （`utils/permissions.PERMISSIONS`），这里只做大小比较，判据仍以服务端为准 ——
+   取两页能力门槛的**较大值**，后端表一改前端自动跟随。
+   `permissions` 缺失（匿名，或 get_user_info 的异常分支）→ `Infinity` → 一律当**拒绝**。
+
+   `gate === null` = 判定中，此时不挂载视图，故不会有任何 /api/v1/alerts/* 请求发出。 */
+const gate = ref(null)
+async function checkAccess() {
+  let level = -1, perms = {}
+  try {
+    // 刻意用裸 fetch 而非 app.api：后者遇 401 会 localStorage.clear() 并整页跳 /login ——
+    // 一个只读的准入判定不该带那种副作用（未登录看 /alerts 时给提示就够了）。
+    const r = await fetch('/api/v1/auth/me', { credentials: 'include' })
+    if (r.ok) { const me = await r.json(); level = Number(me.level) || 0; perms = me.permissions || {} }
+  } catch (e) { /* 网络失败 → level 保持 -1，下面按拒绝处理 */ }
+  const need = Math.max(perms.alert ?? Infinity, perms.cost ?? Infinity)
+  gate.value = { ok: level >= need, need }
+}
+const allowed = computed(() => gate.value?.ok === true)
+
 /* 切路由时重新拉数据（两个视图各自 defineExpose 了 loadAlerts / loadCost）。
    视图用 v-if 挂载/卸载，所以必须等 nextTick 后 ref 才在。 */
 const alertsRef = ref(null)
 const costRef = ref(null)
 function loadCurrent() {
+  if (!allowed.value) return  // 无权时视图根本没挂，ref 恒为 null；挡在这里省一次 nextTick
   if (ROUTE.value === 'alerts') alertsRef.value?.loadAlerts?.()
   else if (ROUTE.value === 'cost') costRef.value?.loadCost?.()
 }
@@ -150,8 +186,10 @@ function onViewportResize() {
   _rszTimer = setTimeout(() => { if (NARROW_MQ.matches && !collapsed.value) setCollapsed(true) }, 120)
 }
 
-onMounted(() => {
-  nextTick(loadCurrent)
+onMounted(async () => {
+  await checkAccess()      // 先判准入，再决定挂不挂视图（判定期间视图不存在，故无请求）
+  await nextTick()         // 视图这时才挂上，ref 才在
+  loadCurrent()
   setupSplitDrag()
   if (NARROW_MQ.matches) setCollapsed(true)
   window.addEventListener('resize', onViewportResize)
