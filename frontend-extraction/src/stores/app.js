@@ -10,8 +10,11 @@ export const useAppStore = defineStore('app', () => {
   const sysActive = ref('review')
   const sysTabVersion = ref(0)
   // 深链支持：/extraction?sys=review → 直达「系统设置-审核管理」
-  // v0.90：alerts / cost 已搬去独立顶层页 /alerts（不再是本 SPA 的 tab），故不在白名单里 ——
-  // 旧链接 /extraction?sys=alerts 现在会安静地落到默认 tab，这是预期行为。
+  // v0.90：alerts / cost 曾搬去独立顶层页 /alerts，故不在白名单里。
+  // v0.96：**告警通知已并回本模块**（`#/alerts`，见 `App.vue` 的 tabs 与 `stores/hash.js`），
+  //   但**白的仍是这三个** —— `?sys=` 那套是「系统设置」flyout 内部三项的寻址，告警通知
+  //   不是 flyout 成员、也不在系统设置里，它走的是 hash 那条路（`#/alerts`）。
+  //   旧链接 `/extraction?sys=alerts` 仍会安静落到默认 tab，这是预期行为。
   try {
     const _s = new URLSearchParams(window.location.search).get('sys')
     if (_s && ['review', 'schedule', 'perm'].includes(_s)) {

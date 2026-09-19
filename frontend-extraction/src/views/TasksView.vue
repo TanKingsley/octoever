@@ -236,10 +236,14 @@
       <button v-if="store.detail.status==='paused'||store.detail.status==='partial'||store.detail.status==='failed'" class="tool-btn tool-btn-primary" @click="store.resume(store.detail.id)"><span v-html="app.icons.play" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>继续</button>
       <button v-if="store.detail.status==='running'" class="tool-btn tool-btn-primary" @click="store.cancel(store.detail.id)"><span v-html="app.icons.trash" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>取消</button>
       <button v-if="store.detail.status==='partial'||store.detail.status==='failed'" class="tool-btn tool-btn-primary" @click="retryAndReload"><span v-html="app.icons.restart" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>重试失败</button>
-      <!-- v0.90：失败/部分完成时一键去 /alerts 看告警历史。target="_blank" 必须留着 ——
-           否则整页跳走会丢掉当前任务详情的位置。.tool-btn 是类选择器，<a> 挂上就是按钮外观。
-           v0.92：`?tab=history` 直达历史屏（同 SPA 侧栏那条要的是规则屏，故是目标屏名不是来源名）。 -->
-      <a v-if="store.detail.status==='partial'||store.detail.status==='failed'" class="tool-btn" href="/alerts?tab=history" target="_blank" rel="noopener">查看告警历史</a>
+      <!-- v0.96：失败/部分完成时一键看告警历史。**改成本模块内跳转** —— v0.90 起这里是整页跳到
+           /alerts，`target="_blank"` 是为了不让那次整页加载把当前任务详情冲掉；现在只是
+           `app.activeTab` 换一下，任务详情状态（`store.detail`）留在 store 里，切回来还在，
+           所以 **`target="_blank"` 已删、不要再加回来**（加了反而多一个标签页）。
+           `setAlertTab('history')` 先定目标屏再切 tab（App.vue 用 v-if 挂载视图，
+           顺序反了也没关系 —— 子屏状态挂在模块层的 `../router.js`，不受卸载重建影响）。
+           .tool-btn 是类选择器，`<button>` 挂上就有按钮外观。 -->
+      <button v-if="store.detail.status==='partial'||store.detail.status==='failed'" class="tool-btn" @click="setAlertTab('history');app.activeTab='alerts'">查看告警历史</button>
     </div>
   </div>
   <div class="main-body">
@@ -453,6 +457,7 @@
 import { ref, reactive, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useTaskStore } from '../stores/tasks.js'
 import { useAppStore } from '../stores/app.js'
+import { setAlertTab } from '../router.js'  // v0.96 告警通知并回本模块后，就地跳转不再整页加载
 import { marked } from 'marked'
 import * as echarts from 'echarts'
 import TaskOctopus from '../components/TaskOctopus.vue'

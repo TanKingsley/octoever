@@ -1,6 +1,9 @@
 <template>
-  <!-- v0.90：告警通知 / 成本管理已搬到独立顶层页 /alerts（供爬虫、主壳、根门户统一进入）。
-       本页只剩 审核 / 调度 / 权限 三项。setupSplitDrag 保留 —— SettingsReview 仍用 .review-stats-divider。 -->
+  <!-- v0.90：告警通知 / 成本管理曾搬到独立顶层页 /alerts（供爬虫、主壳、根门户统一进入）。
+       v0.96：**告警通知已并回本模块侧栏**（`#/alerts`，就在「数据审校」下面），
+       所以本页从那时起只剩 审核 / 调度 / 权限 三项 —— 而且**本来就该只剩这三项**：
+       它们是「系统设置」flyout 的成员，告警通知不是。
+       setupSplitDrag 保留 —— SettingsReview 仍用 .review-stats-divider。 -->
   <div class="main-body">
     <SettingsReview v-if="active==='review'" ref="reviewRef" />
     <SettingsSchedule v-if="active==='schedule'" ref="scheduleRef" />
