@@ -35,7 +35,8 @@
 巡检/失败/反爬暂停告警的代码链路全通（发 alert_history + 按渠道投递），但默认**不投递**：
 - [ ] 在门户 **系统配置 → 告警渠道**（`/?open=alert-channels` —— 需管理员）配置并启用
   **至少一个租户级渠道**。**爬虫告警走的就是这一层**（`resolve_instances` ①，与谁订阅无关）；
-  `/alerts` 的「我的渠道」屏只有个人渠道，配在那里不影响爬虫告警的投递。
+  个人渠道（**用户中心 → 通知渠道**，`/user?tab=channels`）只影响「订阅者额外收一份」，
+  配在那里**不影响**爬虫告警的投递。
   - 支持类型：`wecom`（企业微信机器人）/ `feishu`（飞书，可带签名）/ `email`（SMTP）/
     `webhook`（通用，支持 method/headers/body 模板）/ `sms`（阿里云）。
   - `email` 渠道只要配了全局 `SMTP_HOST / SMTP_USERNAME / SMTP_PASSWORD / SMTP_FROM_ADDR`

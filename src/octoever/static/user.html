@@ -191,6 +191,13 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
       <div class="sidebar-tab" :class="{active:tab==='overview'}" @click="tab='overview'">
         <span v-html="Icons.user"></span>账户概览<span class="tab-dot"></span>
       </div>
+      <!-- v0.94：个人告警渠道从 /alerts 渠道屏搬来这里 —— 与 v0.93 把**租户级**渠道从门户左栏
+           搬进「系统配置」是对偶的一步：租户级 = 管理员的基础设施 → 系统配置；个人 = 每个人的
+           偏好 → 用户中心。**刻意不给权限门**：角色不够时由接口 403 兜底、屏内如实说明，
+           前端不镜像后端那条「analyst+」的判据（单一事实来源）。 -->
+      <div class="sidebar-tab" :class="{active:tab==='channels'}" @click="tab='channels'">
+        <span v-html="Icons.alert"></span>通知渠道<span class="tab-dot"></span>
+      </div>
       <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='members'}" @click="tab='members'">
         <span v-html="Icons.users"></span>成员管理<span v-if="tab!=='members'" class="tab-count">{{ users.length }}</span><span class="tab-dot"></span>
       </div>
@@ -304,6 +311,99 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
             <button class="btn btn-ghost btn-sm" @click="revokeAll" style="margin-top:12px;color:var(--danger);display:inline-flex;align-items:center"><span class="btn-icon" v-html="Icons.logout"></span>退出所有设备</button>
           </div>
           <div v-else class="empty">暂无设备信息</div>
+        </div>
+      </div>
+
+      <!-- Tab: 通知渠道（个人；v0.94 从 /alerts 渠道屏搬来，见侧栏那条注释） -->
+      <!-- v0.94.1：整屏改「毛玻璃」并**铺满视口高度**（原来只有顶上 340px 有内容、下面 500 多 px 全空）。
+           `min-height:calc(100vh - 48px)` 里的 48 = `.user-main` 的上下 padding(24+24)；
+           `.user-main` 不是 flex 容器，所以用 100vh 显式算，不靠百分比高度传递。 -->
+      <div v-if="tab==='channels'" style="display:flex;flex-direction:column;min-height:calc(100vh - 48px)">
+        <div class="page-title">通知渠道</div>
+        <!-- 这屏最重要的信息是**与「订阅」的耦合**：用户配完渠道却收不到通知、又找不到原因，
+             几乎都是因为没去规则屏点星标。搬运时不能丢。 -->
+        <div class="card" style="font-size:11px;color:var(--text-muted);line-height:1.75">
+          <span class="msg-icon" v-html="Icons.info"></span>
+          这里配的是<strong>你个人</strong>接收告警的渠道，与租户级「全租户兜底」渠道<strong>相互独立</strong>：
+          个人渠道只对<strong>你订阅了的</strong>规则额外发你一份；没配就是跳过，<strong>不会回落到租户级</strong>。
+          所以配完这里，还要去<a href="/alerts?tab=rules" style="color:var(--primary)">告警规则</a>里给想收的规则<strong>点星标订阅</strong>，否则这里配了也收不到。
+          <!-- 租户级那一半的**外链**（跨页跳到门户，故新开标签页 —— 与门户面板里指向本屏那条对称）。
+               深链 `/?open=alert-channels` 是 v0.93.2 就有的（readiness 项也在用），直接落在
+               「系统配置 → 告警渠道」那一屏上。**带 `v-if="isAdmin"`**：那个 tab 要
+               `App.can('system_config')`，非管理员点过去只会看到「无权限」—— 不给死路。
+               门用的是本页既有的 `isAdmin`（与「成员管理」「操作审计」同一口径），不是新造的判据。 -->
+          <br>租户级兜底渠道由<strong>管理员</strong>在<a v-if="isAdmin" href="/?open=alert-channels" target="_blank" rel="noopener" style="color:var(--primary)">门户「系统配置 → 告警渠道」</a><span v-else>门户「系统配置 → 告警渠道」</span>维护<span v-if="!isAdmin">（需管理员权限）</span>。
+        </div>
+
+        <!-- 毛玻璃面板 = 一层**极光底**（下面那串 radial-gradient），卡片是浮在上面的半透明玻璃。
+             🔴 底纹不是装饰：纯色底上做毛玻璃看不出任何效果（`backdrop-filter` 模糊的就是它）。
+             两句 `background` 是刻意的降级 —— 不支持 `color-mix` 的浏览器落回纯 `--surface-alt`。 -->
+        <div class="card" style="margin-bottom:0;flex:1;display:flex;flex-direction:column;padding:20px 22px 24px;background:var(--surface-alt);background:radial-gradient(120% 100% at 6% 0%,color-mix(in srgb,var(--primary) 22%,transparent) 0%,transparent 58%),radial-gradient(110% 110% at 94% 100%,color-mix(in srgb,var(--primary) 16%,transparent) 0%,transparent 55%),radial-gradient(70% 90% at 55% 118%,color-mix(in srgb,var(--primary) 12%,transparent) 0%,transparent 62%),var(--surface-alt)">
+          <h3>
+            <span class="ic" v-html="Icons.alert"></span>我的渠道
+            <span v-if="chanCur" style="margin-left:auto;font-size:10px;font-weight:400;color:var(--text-dim)">点上方卡片可切换渠道，再点一次收起</span>
+          </h3>
+          <div v-if="chanLoading" style="text-align:center;padding:36px"><span class="spinner"></span></div>
+          <div v-else-if="!chanCards.length" style="text-align:center;padding:32px;font-size:12px;color:var(--text-dim)">
+            渠道列表不可用 —— 加载失败，或当前角色无权访问
+          </div>
+          <!-- **刻意不给 `flex:1`**：给了的话卡片被顶到面板最上、编辑表单被推到面板最底，
+               中间裂开一大条空档（选中一张卡时特别明显）。保持自然高度 → 卡墙与表单连着排在顶部，
+               多出来的高度全落在**表单之后**的极光底上。
+               `auto-fit`（不是 `auto-fill`）—— 只有 5 张卡时不留一条空轨道，卡片均分整行。
+               `align-content:start`：行不被抻开，卡片保持自身高度。 -->
+          <div v-else style="display:grid;grid-template-columns:repeat(auto-fit,minmax(206px,1fr));gap:14px;align-content:start">
+            <div v-for="c in chanCards" :key="c.type" @click="chanSelect(c)"
+                 @mouseenter="chanHover=c.type" @mouseleave="chanHover=null"
+                 :style="chanCardStyle(c)">
+              <div style="display:flex;align-items:center;gap:10px;min-width:0">
+                <!-- 图标 svg 的 18px 是写死在 `icons.js` 的行内 style 里的（类选择器压不过行内），
+                     所以放大只能用 `transform:scale()` —— 它不影响布局，不会把 36px 的徽章撑开。 -->
+                <span style="width:36px;height:36px;border-radius:11px;background:var(--primary-light);color:var(--primary);display:flex;align-items:center;justify-content:center;flex-shrink:0">
+                  <span style="display:flex;transform:scale(1.5)" v-html="chanIco(c.type)"></span>
+                </span>
+                <span style="font-weight:600;font-size:15px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ c.name }}</span>
+              </div>
+              <div style="font-size:11px;color:var(--text-muted);line-height:1.55">{{ chanDesc(c.type) }}</div>
+              <div style="margin-top:auto;font-size:11px;display:flex;align-items:center;gap:6px;color:var(--text-muted);min-width:0">
+                <span :style="{width:'7px',height:'7px',borderRadius:'50%',flexShrink:0,background: !c.enabled ? 'var(--border)' : (c.connected ? 'var(--success)' : 'var(--danger)')}"></span>
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ !c.enabled ? '未启用' : (c.connected ? '连接正常' : (c.status_msg || '未验证')) }}</span>
+              </div>
+            </div>
+          </div>
+          <div v-if="!chanCur && chanMsg" class="msg" :class="chanMsgCls">{{ chanMsg }}</div>
+
+          <!-- 就地编辑：不换屏、没有「返回」（再点同一张卡收起） -->
+          <div v-if="chanCur" style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border)">
+            <div class="form-row">
+              <div class="form-group" style="flex:1 1 160px">
+                <label>启用</label>
+                <select class="form-input" v-model="chanCur.enabled"><option :value="true">是</option><option :value="false">否</option></select>
+              </div>
+              <div v-for="f in chanFields" :key="f.k" class="form-group" :style="{flex: f.t==='area' ? '1 1 100%' : '1 1 200px'}">
+                <label>{{ f.label }}</label>
+                <select v-if="f.t==='select'" class="form-input" v-model="chanCur.config[f.k]"><option v-for="o in f.opts" :key="o" :value="o">{{ o }}</option></select>
+                <textarea v-else-if="f.t==='area'" class="form-input" v-model="chanCur.config[f.k]" rows="3" :placeholder="f.ph || ''" style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;resize:vertical"></textarea>
+                <div v-else-if="f.t==='secret'" style="position:relative">
+                  <input class="form-input" :type="chanShow[f.k] ? 'text' : 'password'" v-model="chanCur.config[f.k]" :placeholder="f.ph || ''" autocomplete="new-password" style="width:100%;padding-right:30px">
+                  <span @click="chanShow[f.k]=!chanShow[f.k]" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);cursor:pointer;display:inline-flex;user-select:none;color:var(--text-muted)" v-html="chanShow[f.k] ? Icons.eyeOff : Icons.eye"></span>
+                </div>
+                <input v-else class="form-input" v-model="chanCur.config[f.k]" :placeholder="f.ph || ''" style="width:100%">
+              </div>
+            </div>
+            <div v-if="!chanFields.length" style="font-size:11px;color:var(--text-muted);line-height:1.7">
+              <span class="msg-icon" v-html="Icons.info"></span>
+              短信渠道暂无配置表单（后端发送实现是完整的，但前端没有提供输入项），当前只能切换启用状态。
+            </div>
+            <div v-if="chanMsg" class="msg" :class="chanMsgCls">{{ chanMsg }}</div>
+            <div style="font-size:10px;color:var(--text-dim);line-height:1.6;margin-top:6px">
+              「测试连接」用的是<strong>已保存</strong>的配置 —— 改完先保存，再测试。
+            </div>
+            <div class="form-row" style="justify-content:flex-end;margin-top:10px;margin-bottom:0">
+              <button v-if="chanCanTest(chanCur)" class="btn btn-ghost btn-sm" @click="chanTest" :disabled="chanTesting || chanSaving">{{ chanTesting ? '测试中…' : '测试连接' }}</button>
+              <button class="btn btn-primary btn-sm" @click="chanSave" :disabled="chanSaving || chanTesting">{{ chanSaving ? '保存中…' : '保存' }}</button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -674,6 +774,41 @@ const ROLE_DESC = {
   editor: '可查询数据，创建/编辑看板与图表；不能删除看板或修改数据配置。',
   viewer: '只读。可查询、收藏、导出、分享、查看看板；不能创建或修改任何内容。',
 }
+/* ---- 个人告警渠道（v0.94 从 /alerts 渠道屏搬来）----
+   字段表**刻意与门户那份租户级的分开写**：个人 email 只有「收件人」（SMTP 凭据只挂在租户级实例上），
+   两边字段集本就不同，硬共用一份反而要处处分支。
+   接口：`/api/v1/alerts/my-channels`（读侧**不摘敏感键** —— 那是本人自己填的值，摘了会让
+   「打开编辑器→保存」这一轮把凭据静默抹掉；租户级 `/channels` 才需要脱敏）。 */
+const CHAN_TYPES = ['wecom', 'feishu', 'email', 'webhook', 'sms']
+const CHAN_ICONS = { wecom:'octoHappy', feishu:'octoFast', email:'mail', webhook:'link', sms:'message' }
+/* 卡面那句说明（v0.94.1）。**逐条对着上表的字段写**，不是营销词 ——
+   卡片变大后中间空着难看，但填废话更糟；这里每句都只说「这个渠道是什么、要填什么」。
+   `sms` 那句要点明「暂无输入项」，否则用户点进去只有「启用」会以为是坏了。 */
+const CHAN_DESC = {
+  wecom: '企业微信群机器人 Webhook',
+  feishu: '飞书群机器人，可带签名校验',
+  email: '发到你自己的收件邮箱',
+  webhook: '推给你自有平台的 HTTP 接口',
+  sms: '阿里云短信（暂无可填项）',
+}
+const CHAN_FIELDS = {
+  wecom: [{ k:'webhook_url', label:'Webhook URL', t:'secret', ph:'https://qyapi.weixin.qq.com/...' }],
+  feishu: [
+    { k:'webhook_url', label:'Webhook URL', t:'secret', ph:'https://open.feishu.cn/open-apis/bot/v2/hook/...' },
+    { k:'sign_key', label:'签名密钥', t:'secret', ph:'飞书签名校验密钥' },
+  ],
+  email: [{ k:'to_addrs', label:'收件人（逗号分隔）', t:'text', ph:'a@b.com,c@d.com' }],
+  webhook: [
+    { k:'method', label:'请求方式', t:'select', opts:['POST', 'GET', 'PUT'] },
+    { k:'url', label:'请求地址', t:'secret', ph:'https://your-platform.com/api/alert' },
+    { k:'headers_str', label:'请求头（JSON，可选）', t:'area', ph:'{"Authorization":"Bearer xxx"}' },
+    // `{{message}}` 是**后端模板变量**的字面写法。它只出现在 JS 数据里、经 :placeholder 绑定，
+    // 不进模板编译，所以不会被 Vue 当插值；页面注入的 CACHE_VER 替换也只认 {{CACHE_VER}} 这一个字面量。
+    { k:'body_template', label:'请求体模板', t:'area', ph:'{"msg":"{{message}}","time":"{{time}}"}' },
+  ],
+  sms: [],
+}
+
 const app = Vue.createApp({
   setup() { return { Icons } },
   data() {
@@ -750,10 +885,27 @@ const app = Vue.createApp({
       spEditingId: null,
       spEditForm: { name:'', description:'' },
       spDeletingId: null,
+      // ---- 个人告警渠道（v0.94，见文件上方 CHAN_* 注释）----
+      chanList: [],          // 接口返回的 5 类实例（未配置的类型也返回）
+      chanLoading: false,
+      chanCur: null,         // 正在就地编辑的那张卡（null = 只显示卡墙）。没有 view 开关，再点一次收起
+      chanSaving: false,
+      chanTesting: false,
+      chanMsg: '',
+      chanMsgCls: '',        // 'msg-ok' | 'msg-err' | ''
+      chanShow: {},          // 每个 secret 字段各自的「显示明文」开关
+      chanHover: null,       // 鼠标悬停的那张卡（v0.94.1）。行内样式写不了 `:hover`，只能靠它
     }
   },
   computed: {
     isAdmin() { return window.AppStore?.role === 'admin' || window.AppStore?.role === 'super_admin' },
+    // 按 CHAN_TYPES 的固定顺序排（接口顺序不保证），未配置的类型接口也会返回
+    chanCards() {
+      const by = {}
+      this.chanList.forEach(c => { by[c.type] = c })
+      return CHAN_TYPES.filter(t => by[t]).map(t => by[t])
+    },
+    chanFields() { return (this.chanCur && CHAN_FIELDS[this.chanCur.type]) || [] },
     isSuperAdmin() { return window.AppStore?.role === 'super_admin' },
     initial() { return (this.profile.nickname || this.profile.username || '?').charAt(0).toUpperCase() },
     filteredUsers() {
@@ -810,14 +962,16 @@ const app = Vue.createApp({
     document.addEventListener('click', this.onDocClick)
     // 支持 /user?tab=xxx 直达指定 tab（工作台「管理空间」入口 → tab=spaces）
     const qtab = new URLSearchParams(location.search).get('tab')
-    if (qtab && ['overview','members','audit','spaces'].includes(qtab)) {
+    // channels 无权限门：角色不够由接口 403 兜底、屏内如实说明（前端不镜像后端那条 analyst+ 判据）
+    if (qtab && ['overview','channels','members','audit','spaces'].includes(qtab)) {
       const ok = qtab==='spaces' ? this.isSuperAdmin : (qtab==='members'||qtab==='audit') ? this.isAdmin : true
       if (ok) this.tab = qtab
     }
     await this.loadProfile()
     await this.loadSessions()
     // URL 直达时不触发 watch，需手动加载对应数据
-    if (this.tab==='members') { this.loadUsers(); this.loadTenants() }
+    if (this.tab==='channels') { this.loadChannels() }
+    else if (this.tab==='members') { this.loadUsers(); this.loadTenants() }
     else if (this.tab==='audit') { this.loadActionTypes(); this.loadAudit() }
     else if (this.tab==='spaces') { this.loadSpaces() }
     this.pageLoading = false
@@ -826,6 +980,86 @@ const app = Vue.createApp({
     document.removeEventListener('click', this.onDocClick)
   },
   methods: {
+    // ---- 个人告警渠道（v0.94）----
+    chanIco(t) { return Icons[CHAN_ICONS[t]] || Icons.alert },
+    chanSel(c) { return !!(this.chanCur && this.chanCur.type === c.type) },
+    chanDesc(t) { return CHAN_DESC[t] || '' },
+    chanMsgSet(cls, text) { this.chanMsgCls = cls; this.chanMsg = text },
+    /* 卡片的「毛玻璃」外观（v0.94.1）。**整段返回 CSS 字符串而不是对象**，为的是能对同一个属性
+       写两遍做降级（`background` 先给不透明的 `--surface`，再给 `color-mix` 版）。
+       🔴 **透明度必须走 `color-mix(var(--surface), transparent)`，不能写死 `rgba(255,255,255,.4)`**：
+       `--surface` 亮色是白、暗色是 #132238 —— 写死白色的玻璃在暗色主题下会让卡片变成一块灰板，
+       压在上面的 `--text`（#e2e8f0）直接糊掉到读不清。用 token 做混合，两种主题各自成立。 */
+    chanCardStyle(c) {
+      const on = this.chanSel(c), hot = this.chanHover === c.type
+      // 选中 86% / 悬停 74% / 常态 62% —— 越「实」越靠近前景，选中态因此自己浮起来
+      const alpha = on ? 86 : hot ? 74 : 62
+      return 'cursor:pointer;display:flex;flex-direction:column;gap:9px;padding:16px;min-height:158px;' +
+        'border-radius:var(--r-lg);overflow:hidden;' +
+        'transition:transform .18s ease,box-shadow .18s ease,background .18s ease;' +
+        'transform:translateY(' + (hot && !on ? -2 : 0) + 'px);' +
+        'background:var(--surface);' +
+        'background:color-mix(in srgb,var(--surface) ' + alpha + '%,transparent);' +
+        '-webkit-backdrop-filter:blur(16px) saturate(160%);backdrop-filter:blur(16px) saturate(160%);' +
+        'border:1px solid ' + (on ? 'var(--primary)' : 'color-mix(in srgb,var(--text) 12%,transparent)') + ';' +
+        'box-shadow:' + (on ? '0 0 0 3px var(--primary-light),var(--shadow-lg)'
+          : hot ? 'var(--shadow-lg)' : 'var(--shadow-sm)') + ';'
+    },
+    /* 个人邮件实例不存 SMTP 凭据（只在租户级持有），直发必失败 —— 不给按钮，免得拿一个费解的
+       连接错误糊弄用户。后端同一条判断（会回一句「去租户级测」），两边都拦，后端是权威。 */
+    chanCanTest(ch) { return !(ch && ch.type === 'email') },
+    /* `keep` = 保留当前回执 —— 保存/测试成功后的提示不能在重拉列表时被自己的开头清掉 */
+    async loadChannels(keep) {
+      this.chanLoading = true
+      if (!keep) this.chanMsg = ''
+      try {
+        const r = await fetch('/api/v1/alerts/my-channels')
+        if (!r.ok) throw new Error('HTTP ' + r.status)
+        const d = await r.json()
+        this.chanList = (d.channels || []).filter(c => c && c.type)
+      } catch (e) { this.chanList = []; this.chanMsgSet('msg-err', '渠道列表加载失败：' + e.message) }
+      this.chanLoading = false
+    },
+    /* 点卡片 = 就地展开下方编辑区；**再点同一张 = 收起**（没有「返回」按钮，收起就是退出口）。
+       切到另一张卡直接在副本上重建，未保存的改动丢掉 —— 与旧「返回 → 点另一张」同口径。 */
+    chanSelect(ch) {
+      if (this.chanSel(ch)) { this.chanCur = null; this.chanShow = {}; this.chanMsgSet('', ''); return }
+      this.chanCur = JSON.parse(JSON.stringify(ch))
+      if (!this.chanCur.config || typeof this.chanCur.config !== 'object') this.chanCur.config = {}
+      this.chanShow = {}; this.chanMsgSet('', '')
+    },
+    async chanSave() {
+      if (this.chanSaving || !this.chanCur) return
+      this.chanSaving = true; this.chanMsg = ''
+      try {
+        /* `_manual` 仍要带：`_sync_email_from_config` 在平台级 `smtp_host` 存在且本键为空时，
+           会用平台配置覆盖邮件渠道的手工配置。`config` 也是**整体替换**（不是合并）→ 必须回传完整。 */
+        const cfg = JSON.parse(JSON.stringify(this.chanCur.config))
+        cfg._manual = true
+        const r = await fetch('/api/v1/alerts/my-channels/' + this.chanCur.type, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: this.chanCur.enabled, config: cfg }),
+        })
+        if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.detail || ('HTTP ' + r.status)) }
+        this.chanCur.config = cfg
+        this.chanMsgSet('msg-ok', '✅ 已保存')
+        await this.loadChannels(true)
+      } catch (e) { this.chanMsgSet('msg-err', '❌ 保存失败：' + e.message) }
+      this.chanSaving = false
+    },
+    async chanTest() {
+      if (this.chanTesting || !this.chanCur) return
+      this.chanTesting = true; this.chanMsgSet('', '测试中…')
+      try {
+        /* 🔴 HTTP 状态码不全是错误：渠道未启用时后端返回 **200 + {ok:false, msg:"渠道未启用"}**，
+           不是 4xx。判定必须读 `ok`，只看 `r.ok` 会把「未启用」显示成测试通过。 */
+        const r = await fetch('/api/v1/alerts/my-channels/' + this.chanCur.type + '/test', { method: 'POST' })
+        const d = await r.json().catch(() => ({}))
+        this.chanMsgSet(d.ok ? 'msg-ok' : 'msg-err', (d.ok ? '✅ ' : '❌ ') + (d.msg || (d.ok ? '连接正常' : '连接失败')))
+        if (d.ok) await this.loadChannels(true)   // 状态灯写回了 connected，重拉刷新
+      } catch (e) { this.chanMsgSet('msg-err', '❌ 测试失败：' + e.message) }
+      this.chanTesting = false
+    },
     roleName(r) { return {super_admin:'超级管理员',admin:'管理员',analyst:'分析师',editor:'编辑者',viewer:'查看者'}[r]||r },
     roleIcon(r) { return ROLE_ICONS[r] || Icons.role },
     roleDesc(r) { return ROLE_DESC[r] || '' },
@@ -1245,6 +1479,7 @@ const app = Vue.createApp({
   },
   watch: {
     tab(v) {
+      if (v==='channels') { this.loadChannels(); }
       if (v==='members') { this.loadUsers(); this.loadTenants(); }
       if (v==='audit') { this.loadActionTypes(); this.loadAudit(); }
       if (v==='spaces') { this.loadSpaces() }

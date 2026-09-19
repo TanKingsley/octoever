@@ -6,13 +6,15 @@ import { ref } from 'vue'
 export const ROUTE = ref('alerts')        // alerts | cost
 export const PARAMS = ref({})             // 本页无子路由，恒为 {}
 
-/* v0.92：告警页内的三个子屏（规则 / 渠道 / 历史）。
-   **放模块层而不是视图内** —— `App.vue` 用 `v-if` 挂载视图，去 `#/cost` 再回来会卸载重建，
-   视图内的 ref 会被重置回默认值，模块层的不会。
+/* v0.92：告警页内的子屏。**放模块层而不是视图内** —— `App.vue` 用 `v-if` 挂载视图，
+   去 `#/cost` 再回来会卸载重建，视图内的 ref 会被重置回默认值，模块层的不会。
    ⚠️ 刻意**不复用 PARAMS**：下面的 `parse()` 每次 hashchange 都无条件 `PARAMS.value = {}`，
-   `#/cost` 往返两次就把它抹了 —— 而把它提到模块层的全部意义正是扛住这次往返。 */
+   `#/cost` 往返两次就把它抹了 —— 而把它提到模块层的全部意义正是扛住这次往返。
+   v0.94：`channels` 屏整屏搬去 `/user`，白名单里随之去掉。带 `?tab=channels` 的旧书签/旧入口
+   **静默落到 `rules`**（白名单外 = 不设 TAB，走默认值）—— 这是有意的：那个屏不存在了，
+   跳去规则屏比停在空白屏好解释，也无需再加一层「已搬家」提示。 */
 export const TAB = ref('rules')
-const TABS = ['rules', 'channels', 'history']
+const TABS = ['rules', 'history']
 
 const MAP = {
   '/alerts': 'alerts',
@@ -33,8 +35,9 @@ export function go(path) {
 }
 
 if (typeof window !== 'undefined') {
-  /* 入口决定默认屏：五个入口各自带 `?tab=rules|channels|history` 进来 ——
-     门户左栏 icon → channels、主壳侧栏 → rules、爬虫侧栏与两处「查看告警历史」深链 → history。
+  /* 入口决定默认屏：各入口带 `?tab=rules|history` 进来 ——
+     主壳侧栏 → rules、爬虫侧栏与两处「查看告警历史」深链 → history。
+     （v0.94 前还有一个「门户左栏 icon → channels」，那个入口在 v0.93 就拆了。）
      照抄 `frontend-extraction/src/stores/app.js` 的 `?sys=review` 模式：只在这里读一次 +
      白名单校验 + try/catch（vitest 的 environment 是 node，window 可能不存在）。
 

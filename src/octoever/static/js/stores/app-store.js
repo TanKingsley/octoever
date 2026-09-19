@@ -81,7 +81,12 @@ var AppStore = reactive({
   maskConfigOpen: false,
   emailScheduleOpen: false,
   shareListOpen: false,
-  alertChannelOpen: false,  // v0.93：租户级告警渠道（从门户左栏图标移进「系统配置」工具栏）
+  // v0.93.2：告警渠道由「系统配置 → 工具栏按钮」改挂**弹窗第 4 个 tab**（原「快捷键」那个位置），
+  // 快捷键则挪到工具栏。这里只留一个「这次打开落在哪一屏」的交接字段：
+  // 深链 `/?open=alert-channels` 写 'alerts'，`settings-modal` 在 `data()` 读走后**立刻清空**
+  // （见该组件的 mounted）——不清的话之后每次开设置都会停在告警渠道屏。
+  settingsTab: '',
+  shortcutsOpen: false,   // 快捷键弹窗（v0.93.2：从设置弹窗的 tab 挪到工具栏）
   userManageOpen: false,
   auditLogOpen: false,
 

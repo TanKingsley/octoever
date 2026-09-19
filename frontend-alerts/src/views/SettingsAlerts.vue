@@ -7,7 +7,7 @@
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:14px;flex-shrink:0;">
       <div><h2>告警通知</h2><p>管理任务执行异常、完成、资源阈值等场景的通知策略</p></div>
       <div style="display:flex;align-items:center;gap:8px;">
-        <!-- 三屏切换复用共享样式表里已有的 .seg-control（extraction.css:1022）—— 零新增共享 CSS。
+        <!-- 两屏切换复用共享样式表里已有的 .seg-control（extraction.css:1022）—— 零新增共享 CSS。
              role/aria 是补的：.seg-btn 只是个 <button>，`.active` 类对读屏毫无意义，加端点别漏。 -->
         <div class="seg-control" role="tablist">
           <button v-for="t in TABS" :key="t" class="seg-btn" :class="{active:TAB===t}"
@@ -16,47 +16,18 @@
         <button v-if="TAB==='rules'" class="tool-btn tool-btn-primary" @click="openAlertRuleEdit(null)"><span v-html="app.icons.edit" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>新建规则</button>
       </div>
     </div>
-    <!-- ── 渠道屏 = **个人渠道**（我的）。租户级已移出门户那个 icon，见下 ── -->
-    <div class="tab-pane" v-if="TAB==='channels'">
-    <!-- v0.93 起这一屏只剩**个人渠道**。租户级渠道是管理员的基础设施，已移进门户
-         「系统配置 → 告警渠道」：那一层管「这个租户往哪发」，这一层管「订阅者额外收哪一份」，
-         各管一层，不存在两个地方配同一批数据。`?tab=channels` 的键名刻意不改（向后兼容）。
-         （v0.92.1 曾把两层合并成卡头的作用域切换器；本轮按职责拆开后回退成单作用域，不是遗漏。） -->
-    <div class="card fill" style="overflow:hidden;">
-      <div style="font-weight:600;font-size:13px;padding:12px 20px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span v-html="app.icons.settings" style="width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--c-accent);flex-shrink:0;"></span>我的渠道
-        <span style="flex:1;"></span>
-        <!-- 指路：拆开之后这屏不再有租户级入口，不写这句用户会找不到原来那张卡。 -->
-        <span style="font-size:11px;color:var(--c-text-muted);font-weight:400;">租户级渠道（全租户兜底）由管理员在 门户 → 系统配置 → 告警渠道 配置</span>
-      </div>
-      <!-- 这行是**反直觉真相**，必须留着 —— 约束 1 明写个人渠道没配就跳过、绝不退回租户级。
-           用户配了租户级 webhook、又在规则上点了订阅星标，会合理地以为「我订阅了应该能收到」，
-           实际除租户级基线外什么额外都没有，只在告警历史里留一条 skipped，不看历史永远发现不了。 -->
-      <div style="font-size:11px;color:var(--c-text-muted);padding:10px 20px;border-bottom:1px solid var(--c-border-light);">
-        只在你订阅的规则上额外发你一份 · <span style="color:#d97706;">没配置 / 没启用 = 不会回落租户级，你不会额外收到</span>
-      </div>
-      <!-- `align-content:start` 不能删：这层既是 flex:1 的滚动容器又是 grid，默认 stretch 会把
-           本来一行高的小卡纵向拉满整个卡片（规则屏那张表不是 grid 才没这个问题）。 -->
-      <div style="flex:1;min-height:0;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;padding:10px 14px;align-content:start;">
-        <!-- 可能是空的：viewer 对 /my-channels 拿不到（v0.91 起要 analyst+），请求失败时 loadAlerts
-             也会兜成 []。**两个原因并列写，不猜是哪个** —— 前端不镜像后端判定。 -->
-        <div v-if="!alertMyChannels.length" style="grid-column:1/-1;padding:20px 4px;font-size:12px;color:var(--c-text-muted);">渠道列表不可用 —— 加载失败，或当前角色无权访问</div>
-        <div v-for="ch in alertMyChannels" :key="ch.type" class="model-card" @click="openAlertChannelConfig(ch,'mine')" :style="{background:ch.connected?'linear-gradient(135deg,'+alertChanColor(ch,0.15)+','+alertChanColor(ch,0.06)+')':'linear-gradient(135deg,'+alertChanColor(ch,0.06)+','+alertChanColor(ch,0.02)+')',boxShadow:ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)}" @mouseenter="$event.currentTarget.style.transform='scale(1.02)';$event.currentTarget.style.boxShadow=ch.connected?'0 8px 24px -4px '+alertChanColor(ch,0.3):'0 4px 16px rgba(0,0,0,.1)'" @mouseleave="$event.currentTarget.style.transform='';$event.currentTarget.style.boxShadow=ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-            <span v-html="alertChanIcon(ch)" :style="{width:'20px',height:'20px',display:'inline-flex',color:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#94a3b8'}"></span>
-            <span style="width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0;" :style="{background:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#d1d5db',boxShadow:ch.connected===true?'0 0 8px #10b981':ch.connected===false?'none':'none',animation:ch.connected===true?'breathe 2s infinite':'none'}"></span>
-          </div>
-          <div style="font-size:13px;font-weight:600;color:#1f2937;margin-bottom:3px;">{{ch.name}}</div>
-          <div style="font-size:10px;color:#6b7280;">{{ch.enabled!==false?'● 已启用':'○ 未启用'}}{{ch.connected===true?' · 已连接':ch.connected===false&&ch.status_msg?' · 连接失败':''}}</div>
-        </div>
-      </div>
-    </div>
-    </div>
-    <!-- ── 规则屏：主壳侧栏落到这；裸开 /alerts（无 ?tab=）也落这 ── -->
-    <div class="tab-pane" v-else-if="TAB==='rules'">
+    <!-- ── 规则屏：主壳侧栏落到这；裸开 /alerts（无 ?tab=）也落这 ──
+         v0.94：它是**第一个** pane 了（渠道屏已搬走），故由 `v-else-if` 改回 `v-if`；
+         历史屏继续用 `v-else`（只有两屏，落到 else 即历史）。 -->
+    <div class="tab-pane" v-if="TAB==='rules'">
     <!-- 告警规则 -->
     <div class="card fill" style="overflow:hidden;">
-      <div style="font-weight:600;font-size:13px;padding:12px 20px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">告警规则<span style="flex:1;"></span>
+      <div style="font-weight:600;font-size:13px;padding:12px 20px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">告警规则
+        <!-- v0.94：个人渠道搬去 `/user` 之后的**指路**。必须留 —— 下面的渠道勾选框选的是**租户级**
+             渠道（全租户都发），而「我自己额外收一份」这个动作已经不在这一屏了，没有这行用户找不到。
+             文案刻意说清「谁能收到」而不是「去哪配渠道」：两者是**两层**，不是同一件事的两个入口。 -->
+        <span style="font-size:11px;font-weight:400;color:var(--c-text-muted);">想让某个订阅者额外收到一份？个人渠道在 <a href="/user?tab=channels" style="color:var(--c-accent);">用户中心 → 通知渠道</a></span>
+        <span style="flex:1;"></span>
         <span v-if="selectedAlertIds.length>0" style="display:inline-flex;align-items:center;gap:8px;">
           <span style="font-size:11px;color:var(--c-accent);white-space:nowrap;">已选 {{selectedAlertIds.length}} 项</span>
           <button class="batch-btn" @click="batchToggleAlerts(true)"><span v-html="app.icons.play" style="width:13px;height:13px;display:inline-flex;margin-right:5px;"></span>批量启用</button>
@@ -186,29 +157,6 @@
       </div>
       <div class="modal-footer" style="display:flex;align-items:center;justify-content:space-between;padding:14px 24px;"><button class="btn btn-sm" v-if="alertWizStep>0" @click="alertWizStep--">← 上一步</button><div style="flex:1;"></div><button class="btn btn-sm" @click="alertRuleEdit=null">取消</button><button class="tool-btn tool-btn-primary" v-if="alertWizStep<2" @click="if(alertWizStep===1&&!(alertRuleEdit.channels||[]).length){alertWizChanWarn=true}else{alertWizChanWarn=false;alertWizStep++;alertWizMaxStep=Math.max(alertWizMaxStep,alertWizStep)}" :disabled="alertWizStep===0&&(!alertRuleEdit.condition_groups||!alertRuleEdit.condition_groups.length||!alertRuleEdit.condition_groups[0].length||!alertCondsValid)">下一步 →</button><button class="tool-btn tool-btn-primary" v-if="alertWizStep===2" @click="(alertRuleEdit.name||'').trim()?saveAlertRule():alertWizNameWarn=true">{{alertRuleEdit.id?'保存修改':'创建规则'}}</button></div>
     </div></div>
-    <!-- 渠道编辑器 -->
-    <div class="modal-overlay" v-if="alertChannelEdit" @click.self="alertChannelEdit=null"><div class="modal-box" style="max-width:480px;">
-      <div :style="{padding:'8px 16px',display:'flex',alignItems:'center',justifyContent:'space-between',background:'linear-gradient(135deg,'+alertChanColor(alertChannelEdit,0.08)+','+alertChanColor(alertChannelEdit,0.04)+')',borderBottom:'2px solid '+alertChanColor(alertChannelEdit,0.2)}"><h3 style="font-size:14px;margin:0;">配置 {{alertChannelEdit.name}}<span style="font-size:11px;font-weight:400;color:var(--c-text-muted);margin-left:6px;">{{alertChannelEdit._scope==='mine'?'（我的渠道）':'（全租户）'}}</span></h3><button class="btn btn-ghost btn-sm" @click="alertChannelEdit=null"><span v-html="app.icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></button></div>
-      <div class="modal-body"><div class="form-group"><label class="form-label">启用</label><select class="form-select" v-model="alertChannelEdit.enabled"><option :value="true">是</option><option :value="false">否</option></select></div>
-        <div class="form-group" v-if="alertChannelEdit.type==='wecom'"><label class="form-label">Webhook URL</label><div style="position:relative;"><input class="form-input" :type="showChanUrl?'text':'password'" v-model="alertChannelEdit.config.webhook_url" placeholder="https://qyapi.weixin.qq.com/..." style="padding-right:36px;"><span @click="showChanUrl=!showChanUrl" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);cursor:pointer;color:var(--c-text-muted);width:16px;height:16px;display:inline-flex;" v-html="app.icons.eye"></span></div></div>
-        <div class="form-group" v-if="alertChannelEdit.type==='feishu'"><label class="form-label">Webhook URL</label><div style="position:relative;"><input class="form-input" :type="showChanUrl?'text':'password'" v-model="alertChannelEdit.config.webhook_url" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." style="padding-right:36px;"><span @click="showChanUrl=!showChanUrl" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);cursor:pointer;color:var(--c-text-muted);width:16px;height:16px;display:inline-flex;" v-html="app.icons.eye"></span></div></div>
-        <div class="form-group" v-if="alertChannelEdit.type==='feishu'"><label class="form-label">签名密钥</label><div style="position:relative;"><input class="form-input" :type="showChanKey?'text':'password'" v-model="alertChannelEdit.config.sign_key" placeholder="飞书签名校验密钥" style="padding-right:36px;"><span @click="showChanKey=!showChanKey" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);cursor:pointer;color:var(--c-text-muted);width:16px;height:16px;display:inline-flex;" v-html="app.icons.eye"></span></div></div>
-        <template v-if="alertChannelEdit.type==='webhook'">
-          <div class="form-group"><label class="form-label">请求方式</label><select class="form-select" v-model="alertChannelEdit.config.method"><option value="POST">POST</option><option value="GET">GET</option><option value="PUT">PUT</option></select></div>
-          <div class="form-group"><label class="form-label">请求地址</label><div style="position:relative;"><input class="form-input" :type="showChanUrl?'text':'password'" v-model="alertChannelEdit.config.url" placeholder="https://your-platform.com/api/alert" style="padding-right:36px;"><span @click="showChanUrl=!showChanUrl" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);cursor:pointer;color:var(--c-text-muted);width:16px;height:16px;display:inline-flex;" v-html="app.icons.eye"></span></div></div>
-          <div class="form-group"><label class="form-label">请求头（JSON，可选）</label><textarea class="form-textarea" v-model="alertChannelEdit.config.headers_str" rows="2" placeholder='{"Authorization":"Bearer xxx"}' style="font-family:SF Mono,monospace;font-size:11px;"></textarea></div>
-          <div class="form-group"><label class="form-label">请求体模板</label><textarea class="form-textarea" v-model="alertChannelEdit.config.body_template" rows="3" placeholder='{"msg":"{{message}}","time":"{{time}}"}' style="font-family:SF Mono,monospace;font-size:11px;"></textarea><div style="font-size:10px;color:var(--c-text-muted);margin-top:2px;">变量: <span v-pre>{{message}} {{taskName}} {{status}} {{time}}</span></div></div>
-        </template>
-        <!-- 个人邮件渠道**只填收件人**：SMTP 服务器是租户基础设施，让每个用户各配一份是错的。
-             发送时（P2）由个人实例只覆盖 to_addrs、其余字段取租户级邮件实例。 -->
-        <template v-if="alertChannelEdit.type==='email' && alertChannelEdit._scope==='mine'">
-          <div class="form-group"><label class="form-label">收件人（逗号分隔）</label><input class="form-input" v-model="alertChannelEdit.config.to_addrs" placeholder="a@b.com,c@d.com"></div>
-          <div style="font-size:11px;color:var(--c-text-muted);">SMTP 服务器 / 发件人沿用租户级「邮件」渠道，无需重复填写。</div>
-        </template>
-        <template v-if="alertChannelEdit.type==='email' && alertChannelEdit._scope!=='mine'"><div class="form-group"><label class="form-label">SMTP 服务器</label><input class="form-input" v-model="alertChannelEdit.config.smtp_host" placeholder="smtp.example.com"></div><div class="form-row"><div class="form-group"><label class="form-label">端口</label><input class="form-input" type="number" v-model.number="alertChannelEdit.config.smtp_port"></div><div class="form-group"><label class="form-label">用户名</label><input class="form-input" v-model="alertChannelEdit.config.username"></div></div><div class="form-group"><label class="form-label">密码</label><input class="form-input" type="password" v-model="alertChannelEdit.config.password"></div><div class="form-group"><label class="form-label">发件人</label><input class="form-input" v-model="alertChannelEdit.config.from_addr"></div><div class="form-group"><label class="form-label">收件人（逗号分隔）</label><input class="form-input" v-model="alertChannelEdit.config.to_addrs" placeholder="a@b.com,c@d.com"></div></template>
-      </div>
-      <div class="modal-footer" style="display:flex;align-items:center;justify-content:space-between;"><span v-if="channelTestResult" style="font-size:11px;" :style="{color:channelTestResult.ok?'#10b981':'#ef4444'}">{{channelTestResult.ok?'✅ '+channelTestResult.msg:'❌ '+channelTestResult.msg}}</span><span v-else></span><div style="display:flex;gap:8px;"><button class="btn btn-sm" @click="alertChannelEdit=null">取消</button><button class="btn btn-sm" v-if="canTestChan(alertChannelEdit)" @click="testAlertChannel(alertChannelEdit)" :style="{color:alertChanColor(alertChannelEdit,0.9)}">测试连接</button><button class="tool-btn tool-btn-primary" @click="saveAlertChannel">保存</button></div></div>
-    </div></div>
   </div>
 </template>
 
@@ -220,25 +168,19 @@ import AlertHistoryToggle from '../components/AlertHistoryToggle.vue'
 
 const app = useAppStore()
 
-/* 页内三屏：规则 / 渠道 / 历史。TAB 是**模块级**的（`router.js`）—— `App.vue` 用 v-if 挂载视图，
+/* 页内两屏：规则 / 历史。TAB 是**模块级**的（`router.js`）—— `App.vue` 用 v-if 挂载视图，
    去 `#/cost` 再回来会卸载重建，放这里的 ref 会被重置回入口给的默认屏，放模块层的不会。 */
-const TABS = ['rules', 'channels', 'history']
-/* `channels` 这个 key 刻意不改名 —— 它是五个入口的 `?tab=channels` 与 router.js 白名单的取值，
-   改 label 只是显示层的事（现在只剩个人渠道，label 得说清）。 */
-const TAB_LABELS = { rules: '规则', channels: '我的渠道', history: '历史' }
-
+const TABS = ['rules', 'history']
+const TAB_LABELS = { rules: '规则', history: '历史' }
+/* v0.94：**个人渠道屏已整屏搬去 `/user`「通知渠道」**（与 v0.93 把租户级搬进门户「系统配置」对偶：
+   租户级 = 管理员的基础设施 → 系统配置；个人 = 每个人的偏好 → 用户中心）。此处不再有任何渠道编辑
+   表单，个人渠道那条链路（`alertMyChannels` / `openAlertChannelConfig` / `saveAlertChannel` /
+   `testAlertChannel`）整条删掉 —— 两处配同一批数据是本仓反复踩过的坑，**只能是搬不能是抄**。
+   ⚠️ `alertChannels`（**租户级**列表）**仍然要拉** —— 规则屏的渠道筛选下拉与规则编辑器的渠道勾选框
+   都读它。别顺手把 `GET /channels` 删掉（它跟个人渠道是两回事）。 */
 const alertChannels = ref([]); const alertRules = ref([]); const alertHistory = ref([])
-// P1：个人渠道（owner_user_id = 当前用户名）。作用域由后端按 cookie 会话钉死，前端只负责分栏渲染。
-const alertMyChannels = ref([]); const myRole = ref('')
-const isAdmin = computed(() => myRole.value === 'admin' || myRole.value === 'super_admin')
-/* v0.93：渠道屏的作用域切换器已拆（租户级搬进门户「系统配置 → 告警渠道」），这里只剩个人渠道，
-   `openAlertChannelConfig` 的 scope 固定传 'mine'。
-   ⚠️ `alertChannels`（租户级列表）**仍然要拉** —— 规则屏的渠道筛选下拉与规则编辑器的渠道勾选框
-   都读它。别顺手把 `GET /channels` 删掉。 */
 const alertRuleEdit = ref(null); const alertWizStep = ref(0); const alertWizMaxStep = ref(0)
 const alertWizChanWarn = ref(false); const alertWizNameWarn = ref(false)
-const alertChannelEdit = ref(null); const channelTestResult = ref(null)
-const showChanUrl = ref(false); const showChanKey = ref(false)
 const histSearch = ref(''); const ruleSearch = ref('')
 const ruleTypeFilter = ref('')
 const selectedAlertIds = ref([]); const alertStatusFilter = ref(''); const alertChannelFilter = ref('')
@@ -295,8 +237,7 @@ function alertTriggerTypes(r) { const conds = _alertAllConds(r); if (!conds.leng
 function _alertAllConds(r) { const gs = r.condition_groups || []; if (gs.length) return gs.flat(); return r.conditions || [] }
 function alertTriggerDetail(r) { const conds = _alertAllConds(r); if (!conds.length) return '—'; return conds.map(c => condText(c)).join(' ；') }
 function alertChanLabels(chs) { const m = { wecom: '企微', feishu: '飞书', email: '邮件', webhook: 'Webhook', sms: '短信' }; return (chs || []).map(c => m[c] || c).join('+') || '—' }
-function alertChanColor(ch, a) { const m = { wecom: '16,185,129', feishu: '59,130,246', email: '245,158,11', webhook: '139,92,246', sms: '239,68,68' }; const v = (m[ch && ch.type] || '107,114,128'); return a !== undefined ? 'rgba(' + v + ',' + a + ')' : v }
-function alertChanIcon(ch) { const m = { wecom: 'octoHappy', feishu: 'octoFast', email: 'octoWork', webhook: 'octoThink', sms: 'octoCurl' }; const k = m[ch && ch.type] || 'octopus'; return app.icons[k] }
+// v0.94：`alertChanColor` / `alertChanIcon` 随渠道屏一起删了（唯一消费者是那张卡墙）。
 
 function addAlertGroup() { const gs = alertRuleEdit.value && alertRuleEdit.value.condition_groups; if (!gs) return; gs.push([{ type: 'task_status', status: 'failed', operator: '>', threshold: 0 }]) }
 function removeAlertGroup(gi) { const gs = alertRuleEdit.value && alertRuleEdit.value.condition_groups; if (!gs || gs.length <= 1) return; gs.splice(gi, 1) }
@@ -315,14 +256,6 @@ async function loadAlerts() {
     alertRules.value = ((await (await app.api('/api/v1/alerts/rules')).json()).rules || [])
     const cr = await app.api('/api/v1/alerts/channels'); const cj = await cr.json()
     alertChannels.value = (cj.channels || []).filter(c => c && c.type)
-    // 个人渠道 + 当前角色。角色只用来把租户级那栏对非管理员设成只读，
-    // 免得点开编辑器→保存→404/403 被 catch 吞掉（写门槛仍由后端决定，这里只是不给死路）。
-    if (!myRole.value) { try { myRole.value = ((await (await app.api('/api/v1/auth/me')).json()).role) || '' } catch (e) { /* 静默忽略：原行为，失败时保持原状、不打断渲染 */ } }
-    // 单独兜底：个人渠道拿不到不该把规则/历史一起拖垮（外层 try 一失败整页就空了）
-    try {
-      const mr = await app.api('/api/v1/alerts/my-channels'); const mj = await mr.json()
-      alertMyChannels.value = (mj.channels || []).filter(c => c && c.type)
-    } catch (e) { alertMyChannels.value = [] }
     const hr = await app.api('/api/v1/alerts/history?days=30&limit=50')
     alertHistory.value = ((await hr.json()).history || [])
     // 我的订阅 —— 单独兜底：拿不到不该把规则/历史一起拖垮（同 my-channels 的处理）
@@ -380,18 +313,6 @@ async function saveAlertRule(rule) {
 }
 async function toggleAlertEnabled(r) { r.enabled = !r.enabled; try { await app.api('/api/v1/alerts/rules/' + r.id, { method: 'PUT', body: { enabled: r.enabled } }) } catch (e) { r.enabled = !r.enabled } }
 async function deleteAlertRule(r) { try { await app.api('/api/v1/alerts/rules/' + r.id, { method: 'DELETE' }); loadAlerts() } catch (e) { /* 静默忽略：原行为，失败时保持原状、不打断渲染 */ } }
-// scope: 'tenant'（全租户，需管理员）| 'mine'（个人，任何人）。只影响请求路径。
-function openAlertChannelConfig(ch, scope) {
-  if (scope === 'tenant' && !isAdmin.value) { app.t('租户级渠道需管理员权限', 'error'); return }
-  channelTestResult.value = null; showChanUrl.value = false; showChanKey.value = false
-  alertChannelEdit.value = reactive({ ...JSON.parse(JSON.stringify(ch)), _scope: scope })
-}
-function chanUrl(ch, suffix) { return '/api/v1/alerts/' + (ch._scope === 'mine' ? 'my-channels/' : 'channels/') + ch.type + suffix }
-// 个人邮件实例没有 SMTP 凭据（只在租户级），直发必失败 —— 不给按钮，免得拿一个费解的
-// 连接错误糊弄用户。后端同一条判断，两边都拦（后端是权威，前端只是不给死路）。
-function canTestChan(ch) { return !(ch && ch._scope === 'mine' && ch.type === 'email') }
-async function saveAlertChannel() { const ch = alertChannelEdit.value; const cfg = JSON.parse(JSON.stringify(ch.config)); cfg._manual = true; try { await app.api(chanUrl(ch, ''), { method: 'PUT', body: { enabled: ch.enabled, config: cfg } }); alertChannelEdit.value = null; loadAlerts() } catch (e) { app.t(e.message || '保存失败', 'error') } }
-async function testAlertChannel(ch) { try { const r = await app.api(chanUrl(ch, '/test'), { method: 'POST' }); channelTestResult.value = await r.json(); loadAlerts() } catch (e) { channelTestResult.value = { ok: false, msg: e.message || '测试失败' } } }
 
 defineExpose({ loadAlerts, alertChannels, alertRules })
 </script>

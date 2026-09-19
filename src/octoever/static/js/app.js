@@ -2419,19 +2419,35 @@ app.component('user-manage-modal', {
 /* Settings Modal */
 app.component('settings-modal', {
   props: ['open'], emits: ['close'],
-  data() { return { cfg:{}, loading:false, msg:'', tab:'llm', testMsg:'', llmMsg:'', testing:false,
-    poolDraft:[], poolTestBusy:false, poolSyncBusy:false, relOpen:false, shortcuts: [
-    {key:'Ctrl+Enter', desc:'发送查询'},{key:'Ctrl+K', desc:'切换暗色/亮色'},
-    {key:'Ctrl+B', desc:'切换Schema面板'},{key:'Ctrl+H', desc:'切换历史面板'},
-    {key:'/', desc:'聚焦输入框'},{key:'Escape', desc:'关闭弹窗'},
-    {key:'Enter', desc:'发送查询（输入框聚焦时）'},{key:'Shift+Enter', desc:'输入框换行'},
-  ] }; },
+  /* `tab` 初值三选一：
+     ① 交接字段（深链 `/?open=alert-channels` 写的）—— 组件是 `v-if` 建的 → 每次打开都新建；
+     ② 只有 admin（非超管）能开且他唯一能用的是告警渠道那一屏，那就别让他先看一眼「无权限」提示
+        （tab 条对他根本不渲染，他没有别处可点）；
+     ③ 其余（超管 / 更低的角色）维持原行为 'llm'：超管落 LLM，低角色落那句 `set-notice` 提示。
+     ⚠️ ①读走必须清掉（见 mounted），否则超管下一次从工具栏开设置也会停在告警渠道屏。 */
+  data() { return { cfg:{}, loading:false, msg:'', testMsg:'', llmMsg:'', testing:false,
+    tab: App.settingsTab || (App.can('system_config') && App.role !== 'super_admin' ? 'alerts' : 'llm'),
+    poolDraft:[], poolTestBusy:false, poolSyncBusy:false, relOpen:false }; },
   computed: {
     isSA() { return App.role === 'super_admin'; },
+    /* 前三个 tab 是**超管专属**的全局配置（读 `/api/v1/admin/config`），告警渠道是**租户级**的、
+       admin 就能配（`PUT /channels/*` 要 admin+）。这个 computed 同时管两件事：
+       ① 第 4 个 tab / 面板挂不挂载；② 非超管（= 只有 admin）要不要被送到那一屏（见 watch）。
+       🔴 原先这个入口是工具栏按钮，门就是 `App.can('system_config')` —— 搬进 tab 条时**门必须跟着搬**，
+       否则 admin 会连人带入口一起被 `v-if="isSA"` 挡在外面，相对按钮是功能倒退。 */
+    canChannels() { return App.can('system_config'); },
     poolOkCount() { return this.poolDraft.filter(e => e._status === 'ok').length; },
     poolErrCount() { return this.poolDraft.filter(e => e._status === 'err').length; },
   },
-  async mounted() { if (this.isSA) await this.load(); },
+  watch: {
+    /* `App.can()` 读的 `roleLevel` 是异步的（根的 mounted 里 `loadRole()`；深链可能在它回来之前就把弹窗开了）。
+       冷启动那一刻 `canChannels` 为假 → 落回 `tab='llm'` 的「无权限」提示。等角色到位后把他送到唯一能用的那屏。 */
+    canChannels(v) { if (v && !this.isSA && this.tab !== 'alerts') this.tab = 'alerts'; },
+  },
+  async mounted() {
+    App.settingsTab = '';                       // 交接完毕即清（见 data 注释）
+    if (this.isSA) await this.load();
+  },
   methods: {
     async load() { this.loading=true; try{const r=await fetch('/api/v1/admin/config');const d=await r.json();this.cfg=d.config||{};if(!this.cfg.db)this.cfg.db={db_type:'sqlite',db_host:'',db_port:'',db_user:'',db_pass:'',db_name:''};this.poolDraft=JSON.parse(JSON.stringify(this.cfg.llm_models||[]));this.poolDraft.forEach(e=>{e._expanded=false;if(e.last_test_ok===true){e._status='ok';e._msg='✅ 上次测试成功'+(e.last_test_msg?(': '+e.last_test_msg):'');}else if(e.last_test_ok===false){e._status='err';e._msg='❌ 上次测试失败'+(e.last_test_msg?(': '+e.last_test_msg):'');}else{e._status='idle';e._msg='';}});}catch(e){} this.loading=false; },
     async loadMasking() { this.maskLoading=true; try{const r=await fetch('/api/v1/masking/config'); this.maskConfig=await r.json(); const s=await fetch('/api/v1/schema').then(r=>r.json()); this.maskSchema=s.tables||[]; }catch(e){} this.maskLoading=false; },
@@ -2532,18 +2548,26 @@ app.component('settings-modal', {
       <h2><span class="h2-ico" v-html="Icons.settings"></span> 系统设置</h2>
       <button class="modal-close" @click="$emit('close')">✕</button>
     </div>
+    <!-- 整条 tab 只对超管露面（前三个是他专属的全局配置）。admin 只有「告警渠道」一屏可用，
+        给他一条**只剩一个 tab 的 tab 条**会是一根通栏下划线，像坏了的标题栏 —— 索性不渲染，
+        由下面 tab 的初值直接把他送到那一屏（见 data / watch）。 -->
     <div v-if="isSA" class="set-tabs">
       <button class="set-tab" :class="{active: tab==='llm'}" @click="tab='llm'"><span v-html="Icons.brain"></span> LLM</button>
       <button class="set-tab" :class="{active: tab==='db'}" @click="tab='db'"><span v-html="Icons.connection"></span> 默认连接</button>
       <button class="set-tab" :class="{active: tab==='other'}" @click="tab='other'"><span v-html="Icons.sliders"></span> 高级</button>
-      <button class="set-tab" :class="{active: tab==='shortcuts'}" @click="tab='shortcuts'"><span v-html="Icons.keyboard"></span> 快捷键</button>
+      <button v-if="canChannels" class="set-tab" :class="{active: tab==='alerts'}" @click="tab='alerts'"><span v-html="Icons.alert"></span> 告警渠道</button>
     </div>
     <div class="set-body">
-      <div v-if="loading" class="set-loading"><span class="spinner"></span></div>
+      <!-- 告警渠道**刻意放在 loading 闸之前**：loading 是超管那份 /admin/config 的加载态，
+           而这一屏读的是 /alerts/channels（自己管自己的 loading）。放闸后面的话，超管在告警渠道屏
+           点一下底部「保存配置」就会把整屏换成 spinner —— 面板被卸载重建，编辑到一半的表单直接没了。
+           ⚠️ 模板里是 JS 模板字符串，注释内**不能出现反引号**，会把字符串提前闭合。 -->
+      <div v-if="tab==='alerts' && canChannels"><alert-channel-panel /></div>
+      <div v-else-if="loading" class="set-loading"><span class="spinner"></span></div>
       <template v-else>
         <div v-if="!isSA" class="set-notice">
           <span v-html="Icons.lock"></span>
-          <div class="set-notice-text">LLM / 默认连接 / 高级 等<strong>系统全局配置</strong>由超级管理员统一维护（改动会跨空间热生效），当前账号仅可在此使用底部空间工具（数据源 / 脱敏 / 推送 / 分享）。</div>
+          <div class="set-notice-text">LLM / 默认连接 / 高级 等<strong>系统全局配置</strong>由超级管理员统一维护（改动会跨空间热生效），当前账号仅可在此使用底部空间工具（数据源 / 脱敏 / 推送 / 分享 / 快捷键）。</div>
         </div>
         <div v-else-if="tab==='llm'">
           <div class="set-card">
@@ -2710,17 +2734,6 @@ app.component('settings-modal', {
             </div>
           </div>
         </div>
-        <div v-else-if="tab==='shortcuts'">
-          <div class="set-card">
-            <div class="set-card-title"><span v-html="Icons.keyboard"></span> 快捷键一览</div>
-            <table style="width:100%;font-size:13px;border-collapse:collapse">
-              <tr v-for="s in shortcuts" :key="s.key" style="border-bottom:1px solid var(--border)">
-                <td style="padding:8px 12px;font-family:var(--mono);font-weight:600;color:var(--primary);white-space:nowrap">{{ s.key }}</td>
-                <td style="padding:8px 12px">{{ s.desc }}</td>
-              </tr>
-            </table>
-          </div>
-        </div>
       </template>
     </div>
     <div class="set-toolbar">
@@ -2729,7 +2742,9 @@ app.component('settings-modal', {
       <button class="btn btn-sm btn-ghost" @click="App.maskConfigOpen=true"><span v-html="Icons.lock"></span> 脱敏</button>
       <button class="btn btn-sm btn-ghost" @click="App.emailScheduleOpen=true"><span v-html="Icons.mail"></span> 推送</button>
       <button class="btn btn-sm btn-ghost" @click="App.shareListOpen=true"><span v-html="Icons.share"></span> 分享</button>
-      <button v-if="App.can('system_config')" class="btn btn-sm btn-ghost" @click="App.alertChannelOpen=true"><span v-html="Icons.alert"></span> 告警渠道</button>
+      <!-- v0.93.2：这里原先是「告警渠道」按钮（已上移成第 4 个 tab），快捷键从 tab 挪下来补这个位。
+           刻意**不套权限门** —— 纯静态的按键说明，全员可看；旁边三个空间工具也都没门。 -->
+      <button class="btn btn-sm btn-ghost" @click="App.shortcutsOpen=true"><span v-html="Icons.keyboard"></span> 快捷键</button>
       <span class="set-toolbar-sep"></span>
       <button class="btn btn-sm btn-ghost" @click="backupAll()"><span v-html="Icons.backup"></span> 备份</button>
       <button class="btn btn-sm btn-ghost" @click="restoreAll()"><span v-html="Icons.restore"></span> 恢复</button>
@@ -2741,7 +2756,41 @@ app.component('settings-modal', {
   </div></div>`,
 });
 
-/* Alert Channel Modal — 租户级告警渠道（v0.93：由门户左栏图标移入「系统配置」工具栏）
+/* Shortcuts Modal — v0.93.2：原先它是「系统配置」弹窗的第 4 个 tab，这次把那一格让给「告警渠道」，
+   快捷键降到工具栏（`.set-toolbar` 里原「告警渠道」按钮那一位）另开一个弹窗。
+   内容与原 tab 逐字一致，只是从 `.set-card` 换成普通弹窗壳。
+   刻意不套权限门：纯静态按键说明，原来那个 tab 也不对非超管隐藏（只是他们进不来设置弹窗，
+   而工具栏本来就人人可见）。 */
+app.component('shortcuts-modal', {
+  props: ['open'], emits: ['close'],
+  data() { return { shortcuts: [
+    {key:'Ctrl+Enter', desc:'发送查询'},{key:'Ctrl+K', desc:'切换暗色/亮色'},
+    {key:'Ctrl+B', desc:'切换Schema面板'},{key:'Ctrl+H', desc:'切换历史面板'},
+    {key:'/', desc:'聚焦输入框'},{key:'Escape', desc:'关闭弹窗'},
+    {key:'Enter', desc:'发送查询（输入框聚焦时）'},{key:'Shift+Enter', desc:'输入框换行'},
+  ] }; },
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:520px">
+    <h2><span class="h2-ico" v-html="Icons.keyboard"></span> 快捷键 <button class="modal-close" @click="$emit('close')">✕</button></h2>
+    <div style="overflow-y:auto">
+      <table style="width:100%;font-size:13px;border-collapse:collapse">
+        <tr v-for="s in shortcuts" :key="s.key" style="border-bottom:1px solid var(--border)">
+          <td style="padding:8px 12px;font-family:var(--mono);font-weight:600;color:var(--primary);white-space:nowrap">{{ s.key }}</td>
+          <td style="padding:8px 12px">{{ s.desc }}</td>
+        </tr>
+      </table>
+    </div>
+  </div></div>`,
+});
+
+/* Alert Channel Panel — 租户级告警渠道（v0.93 由门户左栏图标移入「系统配置」；
+   v0.93.2 再由该弹窗的**工具栏按钮**上移成**第 4 个 tab**，原「快捷键」的那一格）
+
+   🔴 这是个**面板不是弹窗**：自身没有 `.modal-overlay`/`.modal-box` 外壳，直接渲染进
+   `settings-modal` 的 `.set-body`（那个容器已经 `overflow-y:auto`）—— 所以内部**不许再套一层滚动容器**，
+   否则两层滚动条打架、外层也量不出真实高度。因此也**没有 `open` prop**：`v-if` 由 tab 决定，
+   挂载即 `load()`。
+   ⚠️ 它原先叫 `alert-channel-modal`，深链 `/?open=alert-channels` 当时开的就是那个弹窗。
+   现在深链改成「开系统配置并落在这一屏」（见文件末尾），入口只有一个，不再两处渲染同一份数据。
 
    🔴 职责边界：这里**只管租户级**（`owner_user_id=""`）。个人渠道与「订阅」强相关（订阅入口在
    /alerts 的规则屏），留在 `/alerts` 渠道屏。两边各管一层，不存在两个地方配同一批数据。
@@ -2775,10 +2824,12 @@ const CHAN_FIELDS = {
   sms:    [],
 };
 
-app.component('alert-channel-modal', {
-  props: ['open'], emits: ['close'],
+app.component('alert-channel-panel', {
+  /* `cur` = 正在**就地编辑**的那个渠道（null = 只显示卡片墙）。
+     没有 `view` 这种模式开关：卡片墙与编辑器同屏，点卡片就在下方展开表单，再点一次收起 ——
+     这也正是这个弹窗里 LLM 池条目的做法（`poolDraft._expanded`），保持一致。 */
   data() {
-    return { Icons, view:'list', channels:[], loading:false, cur:null,
+    return { Icons, channels:[], loading:false, cur:null,
              saving:false, testing:false, msg:'', msgCls:'', show:{} };
   },
   computed: {
@@ -2788,7 +2839,6 @@ app.component('alert-channel-modal', {
     fields() { return (this.cur && CHAN_FIELDS[this.cur.type]) || []; },
   },
   mounted() { this.load(); },
-  watch: { open(v) { if (v) this.load(); } },
   methods: {
     ico(t) { return Icons[CHAN_ICONS[t]] || Icons.alert; },
     setMsg(cls, text) { this.msgCls = cls; this.msg = text; },
@@ -2804,12 +2854,16 @@ app.component('alert-channel-modal', {
       } catch (e) { this.channels = []; this.setMsg('err', '渠道列表加载失败：' + e.message); }
       this.loading = false;
     },
-    openEdit(ch) {
+    sel(c) { return !!(this.cur && this.cur.type === c.type); },
+    /* 点卡片 = 就地展开下方表单；**再点同一张 = 收起**（原来那个「返回」按钮的职责，
+       现在只剩这一个入口，不再需要一个专门的退出口）。
+       切到另一张卡 = 直接在副本上重建，没保存的改动丢掉 —— 与旧的「返回 → 点另一张」同口径。 */
+    select(ch) {
+      if (this.sel(ch)) { this.cur = null; this.show = {}; this.setMsg('', ''); return; }
       this.cur = JSON.parse(JSON.stringify(ch));
       if (!this.cur.config || typeof this.cur.config !== 'object') this.cur.config = {};
-      this.show = {}; this.setMsg('', ''); this.view = 'edit';
+      this.show = {}; this.setMsg('', '');
     },
-    back() { this.view = 'list'; this.cur = null; this.show = {}; this.setMsg('', ''); },
     async save() {
       if (this.saving || !this.cur) return;
       this.saving = true; this.msg = '';
@@ -2845,70 +2899,65 @@ app.component('alert-channel-modal', {
       this.testing = false;
     },
   },
-  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:640px;height:76vh">
-    <h2><span class="h2-ico" v-html="Icons.alert"></span> 告警渠道 <span style="font-weight:400;font-size:12px;color:var(--text-dim)">租户级 · 全租户兜底</span> <button class="modal-close" @click="$emit('close')">✕</button></h2>
-
-    <div v-if="view==='list'" style="flex:1;min-height:0;display:flex;flex-direction:column">
-      <div style="font-size:11px;color:var(--text-muted);line-height:1.6;padding:0 0 10px;flex-shrink:0">
-        <span class="icon-12" v-html="Icons.info"></span>
-        这一层是<strong>全租户兜底</strong>：只要规则里写了该类型，任何告警都会发到这里，与谁订阅了无关（爬虫告警走的也是这一层）。
-        个人渠道在 <a href="/alerts?tab=channels" target="_blank" rel="noopener" style="color:var(--primary)">告警通知 → 我的渠道</a>。
-      </div>
-      <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span></div>
-      <div v-else-if="!cards.length" style="text-align:center;padding:40px;color:var(--text-dim);font-size:12px">渠道列表不可用 —— 加载失败，或当前角色无权访问</div>
-      <div v-else style="flex:1;min-height:0;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;align-content:start">
-        <div v-for="c in cards" :key="c.type" @click="openEdit(c)" style="border:1px solid var(--border);border-radius:var(--r-md);padding:12px;cursor:pointer;background:var(--surface);display:flex;flex-direction:column;gap:8px">
-          <div style="display:flex;align-items:center;gap:8px;min-width:0">
-            <span style="width:26px;height:26px;border-radius:7px;background:var(--bg);color:var(--primary);display:flex;align-items:center;justify-content:center;flex-shrink:0" v-html="ico(c.type)"></span>
-            <span style="font-weight:600;font-size:13px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ c.name }}</span>
-          </div>
-          <div style="font-size:11px;display:flex;align-items:center;gap:5px;color:var(--text-dim);min-width:0">
-            <span :style="{width:'7px',height:'7px',borderRadius:'50%',flexShrink:0,background: !c.enabled ? 'var(--border)' : (c.connected ? 'var(--success)' : 'var(--danger)')}"></span>
-            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ !c.enabled ? '未启用' : (c.connected ? '连接正常' : (c.status_msg || '未验证')) }}</span>
-          </div>
-        </div>
-      </div>
-      <div v-if="msg" class="set-msg" :class="msgCls" style="flex-shrink:0">{{ msg }}</div>
+  template: `<div>
+    <div style="font-size:11px;color:var(--text-muted);line-height:1.6;padding:0 0 10px">
+      <span class="icon-12" v-html="Icons.info"></span>
+      这一层是<strong>全租户兜底</strong>：只要规则里写了该类型，任何告警都会发到这里，与谁订阅了无关（爬虫告警走的也是这一层）。
+      个人渠道在 <a href="/user?tab=channels" target="_blank" rel="noopener" style="color:var(--primary)">用户中心 → 通知渠道</a>。
     </div>
+    <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span></div>
+    <div v-else-if="!cards.length" style="text-align:center;padding:40px;color:var(--text-dim);font-size:12px">渠道列表不可用 —— 加载失败，或当前角色无权访问</div>
+    <div v-else style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px">
+      <div v-for="c in cards" :key="c.type" @click="select(c)"
+           :style="{borderColor: sel(c) ? 'var(--primary)' : 'var(--border)', boxShadow: sel(c) ? '0 0 0 3px var(--primary-light)' : 'none'}"
+           style="border-width:1px;border-style:solid;border-radius:var(--r-md);padding:12px;cursor:pointer;background:var(--surface);display:flex;flex-direction:column;gap:8px;transition:all var(--transition)">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0">
+          <span style="width:26px;height:26px;border-radius:7px;background:var(--bg);color:var(--primary);display:flex;align-items:center;justify-content:center;flex-shrink:0" v-html="ico(c.type)"></span>
+          <span style="font-weight:600;font-size:13px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ c.name }}</span>
+        </div>
+        <div style="font-size:11px;display:flex;align-items:center;gap:5px;color:var(--text-dim);min-width:0">
+          <span :style="{width:'7px',height:'7px',borderRadius:'50%',flexShrink:0,background: !c.enabled ? 'var(--border)' : (c.connected ? 'var(--success)' : 'var(--danger)')}"></span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ !c.enabled ? '未启用' : (c.connected ? '连接正常' : (c.status_msg || '未验证')) }}</span>
+        </div>
+      </div>
+    </div>
+    <div v-if="!cur && msg" class="set-msg" :class="msgCls">{{ msg }}</div>
 
-    <div v-else style="flex:1;min-height:0;display:flex;flex-direction:column">
-      <div style="display:flex;align-items:center;gap:8px;padding:0 0 12px;border-bottom:1px solid var(--border);flex-shrink:0">
-        <button class="btn btn-sm btn-ghost" @click="back()">← 返回</button>
-        <span style="width:26px;height:26px;border-radius:7px;background:var(--bg);color:var(--primary);display:flex;align-items:center;justify-content:center;flex-shrink:0" v-html="ico(cur.type)"></span>
-        <span style="font-weight:600;font-size:14px;color:var(--text)">{{ cur.name }}</span>
+    <div v-if="cur" class="set-card" style="margin:var(--sp-md) 0 0">
+      <div class="set-card-title">
+        <span v-html="ico(cur.type)"></span> {{ cur.name }}
+        <span style="margin-left:auto;font-weight:400;font-size:11px;color:var(--text-dim)">点上方卡片可切换渠道，再点一次收起</span>
       </div>
-      <div style="flex:1;min-height:0;overflow-y:auto;padding:14px 2px">
-        <div class="set-grid cols-3">
-          <div class="set-field">
-            <label>启用</label>
-            <select v-model="cur.enabled"><option :value="true">是</option><option :value="false">否</option></select>
-          </div>
-          <div v-for="f in fields" :key="f.k" class="set-field" :style="f.t==='area' ? 'grid-column:1/-1' : ''">
-            <label>{{ f.label }}</label>
-            <select v-if="f.t==='select'" v-model="cur.config[f.k]"><option v-for="o in f.opts" :key="o" :value="o">{{ o }}</option></select>
-            <textarea v-else-if="f.t==='area'" v-model="cur.config[f.k]" rows="3"></textarea>
-            <div v-else-if="f.t==='secret'" style="display:flex;gap:6px">
-              <input :type="show[f.k] ? 'text' : 'password'" v-model="cur.config[f.k]" :placeholder="f.ph || ''" autocomplete="new-password">
-              <button class="btn btn-sm btn-ghost" style="flex-shrink:0" @click="show[f.k]=!show[f.k]" :title="show[f.k] ? '隐藏' : '显示'"><span v-html="show[f.k] ? Icons.eyeOff : Icons.eye"></span></button>
-            </div>
-            <input v-else v-model="cur.config[f.k]" :placeholder="f.ph || ''">
-          </div>
+      <div class="set-grid cols-3">
+        <div class="set-field">
+          <label>启用</label>
+          <select v-model="cur.enabled"><option :value="true">是</option><option :value="false">否</option></select>
         </div>
-        <div v-if="!fields.length" style="font-size:12px;color:var(--text-muted);line-height:1.7;padding:4px 0">
-          <span class="icon-12" v-html="Icons.info"></span>
-          短信渠道暂无配置表单（后端发送实现是完整的，但前端两处都没有提供输入项），当前只能切换启用状态。
-        </div>
-        <div v-if="msg" class="set-msg" :class="msgCls">{{ msg }}</div>
-        <div style="font-size:11px;color:var(--text-muted);line-height:1.6;padding:8px 0 0">
-          「测试连接」用的是<strong>已保存</strong>的配置 —— 改完先保存，再测试。
+        <div v-for="f in fields" :key="f.k" class="set-field" :style="f.t==='area' ? 'grid-column:1/-1' : ''">
+          <label>{{ f.label }}</label>
+          <select v-if="f.t==='select'" v-model="cur.config[f.k]"><option v-for="o in f.opts" :key="o" :value="o">{{ o }}</option></select>
+          <textarea v-else-if="f.t==='area'" v-model="cur.config[f.k]" rows="3"></textarea>
+          <div v-else-if="f.t==='secret'" style="display:flex;gap:6px">
+            <input :type="show[f.k] ? 'text' : 'password'" v-model="cur.config[f.k]" :placeholder="f.ph || ''" autocomplete="new-password">
+            <button class="btn btn-sm btn-ghost" style="flex-shrink:0" @click="show[f.k]=!show[f.k]" :title="show[f.k] ? '隐藏' : '显示'"><span v-html="show[f.k] ? Icons.eyeOff : Icons.eye"></span></button>
+          </div>
+          <input v-else v-model="cur.config[f.k]" :placeholder="f.ph || ''">
         </div>
       </div>
-      <div style="padding:10px 0 0;border-top:1px solid var(--border);display:flex;gap:8px;justify-content:flex-end;flex-shrink:0">
+      <div v-if="!fields.length" style="font-size:12px;color:var(--text-muted);line-height:1.7">
+        <span class="icon-12" v-html="Icons.info"></span>
+        短信渠道暂无配置表单（后端发送实现是完整的，但前端两处都没有提供输入项），当前只能切换启用状态。
+      </div>
+      <div v-if="msg" class="set-msg" :class="msgCls">{{ msg }}</div>
+      <div style="font-size:11px;color:var(--text-muted);line-height:1.6;padding:8px 0 0">
+        「测试连接」用的是<strong>已保存</strong>的配置 —— 改完先保存，再测试。
+      </div>
+      <div style="margin-top:var(--sp-md);padding-top:var(--sp-md);border-top:1px solid var(--border);display:flex;gap:8px;justify-content:flex-end">
         <button class="btn btn-sm btn-ghost" @click="test()" :disabled="testing || saving">{{ testing ? '测试中…' : '测试连接' }}</button>
         <button class="btn btn-sm btn-primary" @click="save()" :disabled="saving || testing">{{ saving ? '保存中…' : '保存' }}</button>
       </div>
     </div>
-  </div></div>`,
+  </div>`,
 });
 
 /* Profile Modal */
@@ -3000,16 +3049,25 @@ app.component('pin-board-modal', {
     </div></div></div>`,
 });
 
-/* 深链：`/?open=alert-channels` 直接开「告警渠道」弹窗。
+/* 深链：`/?open=alert-channels` 直接落在「系统配置 → 告警渠道」那一屏。
    给 `admin/readiness.py` 的「告警渠道未启用」就绪项一个能直达修复点的地址 ——
    它原先指向 `/alerts`，而那一屏现在只剩个人渠道，指过去修不了。
-   必须在 mount 之前读：`v-if` 决定弹窗组件是否创建，挂载后再置位会白跑一次。
-   ⚠️ 这里**刻意不套 `App.can('system_config')`**（工具栏那个按钮套了）：`roleLevel` 此刻只有
-   localStorage 里的存量值（`loadRole()` 在根的 mounted 里异步跑），陈旧为 0 时会把真管理员挡在门外。
-   非管理员手敲这个 URL 的代价只是弹窗里一句「渠道列表不可用」——`GET /channels` 要 analyst+，
-   拿不到任何数据，所以不值得为它牺牲深链的可靠性。 */
+
+   v0.93.2 起告警渠道是设置弹窗的一个 tab，不再有独立弹窗，所以这里改成**两件事**：
+   `settingsTab`（落哪一屏）+ `settingsOpen`（开弹窗）。`settings-modal` 在 `data()` 里读走
+   `settingsTab` 后立刻清空 —— 那个字段只是「这一次打开」的交接，不是持久偏好。
+
+   必须在 mount 之前置位：`v-if` 决定组件是否创建，挂载后再写 `App.settingsOpen` 会白跑一次，
+   而 `data()` 更是在那之前就执行完了。
+   ⚠️ 这里**刻意不套 `App.can('system_config')`**：`roleLevel` 此刻只有 localStorage 里的存量值
+   （`loadRole()` 在根的 mounted 里异步跑），陈旧为 0 时会把真管理员挡在门外。
+   门在组件内部：`canChannels` 为假时那个 tab 条根本不渲染，`<alert-channel-panel>` 也不挂载，
+   非管理员只会看到「无权限」那句提示（`GET /channels` 要 analyst+，本来也拿不到数据）。 */
 try {
-  if (new URLSearchParams(location.search).get('open') === 'alert-channels') App.alertChannelOpen = true;
+  if (new URLSearchParams(location.search).get('open') === 'alert-channels') {
+    App.settingsTab = 'alerts';
+    App.settingsOpen = true;
+  }
 } catch (e) { /* 取不到 location（非浏览器环境）→ 保持不打开 */ }
 
 app.mount('#app');
