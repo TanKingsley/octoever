@@ -440,7 +440,16 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 
             <div v-if="tgtLoading" style="text-align:center;padding:24px"><span class="spinner"></span></div>
             <div v-else-if="!tgtList.length" class="empty">该渠道下暂无告警目标</div>
-            <table v-else class="data-table" style="margin-top:10px">
+            <!-- 固定高度的**内滚区**（用户点名：表格自己滚、页面不许动、不要页面级滚动条）。
+                 行数再多也不撑高页面 —— 页面高度只由上方（卡墙 + 编辑表单）决定，
+                 切渠道时不再整页跳动。
+                 690 = 表格上方那 640px（实测，与视口无关）+ 面板下 padding 24 + .user-main 下 padding 24。
+                 `max(200px,…)` 是矮窗口兜底（视口 <890px 才生效）：再小连表头带一行都放不下，
+                 那时宁可让页面滚一点。**下限调大会把 900px 这类常见窗口顶出 9px 页面滚动**，别往上调。
+                 ⚠️ 这是本页**唯一**的内滚容器，且与外层 `.user-main{overflow-y:auto}` 是父子关系 ——
+                 两者同时出现滚动条只在视口 <900px 时会发生（那时上方内容本身就超一屏了）。 -->
+            <div v-else style="margin-top:10px;height:max(200px,calc(100vh - 690px));overflow:auto">
+              <table class="data-table">
               <thead>
                 <tr>
                   <th style="width:20%">名称</th>
@@ -485,7 +494,8 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                   </td>
                 </tr>
               </tbody>
-            </table>
+              </table>
+            </div>
             <div v-if="tgtMsg" class="msg" :class="tgtMsgCls" style="margin-top:8px">{{ tgtMsg }}</div>
           </div>
         </div>
