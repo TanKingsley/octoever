@@ -59,19 +59,26 @@ def _client(user: str, role: str) -> TestClient:
     return TestClient(app, headers={"Authorization": f"Bearer {create_token(user, _TENANT, role)}"})
 
 
-# 全部收到 analyst+ 的租户级读端点。
+# 全部收到 analyst+ 的租户级端点。
+#
+# ⚠️ 后两条（`/models/available`、`/models/{id}/check`）原本**无门**：
+# `available` 读的是**提取模块**的 store，会吐出租户下所有测试通过的模型连接清单
+# （连接名 / model_name / mode / max_tokens）—— 放行等于让任何登录用户绕过提取模块的
+# 权限枚举它。两条在全仓（含 dist）都**没有任何调用方**，收口零副作用。
 _ANALYST_ENDPOINTS = [
-    ("get", "/api/v1/cost/models", None),
-    ("get", "/api/v1/cost/stats", None),
-    ("get", "/api/v1/cost/models/m1/records", None),
+    ("get", "/api/v1/cost/models", {}),
+    ("get", "/api/v1/cost/stats", {}),
+    ("get", "/api/v1/cost/models/m1/records", {}),
+    ("get", "/api/v1/cost/models/available", {}),
+    ("post", "/api/v1/cost/models/m1/check", {}),
 ]
 
 
-@pytest.mark.parametrize("method,path,body", _ANALYST_ENDPOINTS)
-def test_viewer_is_403_on_tenant_wide_reads(_users, method, path, body):
+@pytest.mark.parametrize("method,path,kwargs", _ANALYST_ENDPOINTS)
+def test_viewer_is_403_on_tenant_wide_reads(_users, method, path, kwargs):
     """viewer 读全租户成本拿 403（门槛挂在 handler 第一行）。"""
     fn = getattr(_client("cost_viewer", "viewer"), method)
-    r = fn(path)
+    r = fn(path, **kwargs)
     assert r.status_code == 403, f"{method.upper()} {path} → {r.status_code}（漏挂 analyst 门槛？）"
 
 
@@ -80,6 +87,8 @@ def test_analyst_passes_tenant_wide_reads(_users):
     analyst = _client("cost_analyst", "analyst")
     assert analyst.get("/api/v1/cost/models").status_code == 200
     assert analyst.get("/api/v1/cost/stats").status_code == 200
+    assert analyst.get("/api/v1/cost/models/available").status_code == 200
+    assert analyst.post("/api/v1/cost/models/m1/check").status_code == 200
 
 
 def test_my_usage_is_open_to_viewer(_users):

@@ -53,7 +53,13 @@ async def list_available_models(request: Request):
     """返回提取配置中已测试成功、可用于设置成本的模型列表。
 
     优先使用 model_name 作为标识；未填 model_name 时用连接名称兜底。
+
+    ⚠️ 这条**不是纯成本接口**：它读的是**提取模块**的 store，吐出租户下所有测试通过的
+    模型连接（连接名 / model_name / mode / max_tokens / timeout）。不加门就等于让任何
+    登录用户绕过提取模块的权限枚举这份连接清单，故与其余租户级读接口同口径收 analyst+。
+    它唯一的消费场景是成本页的模型选择器，而那页本身就是 analyst+。
     """
+    _require_role(request, "analyst")
     from ..extraction.store import get_extraction_store
     ext_store = get_extraction_store(get_tenant(request))
     cost_store = get_cost_store(get_tenant(request))
@@ -161,6 +167,13 @@ async def delete_model(identifier: str, request: Request):
 
 @router.post("/models/{identifier}/check")
 async def check_identifier(identifier: str, request: Request):
+    """「这个模型标识配过没有」—— 纯存在性探针。
+
+    它本身只泄漏「某 identifier 存不存在」，敏感度低（标识通常就是公开的模型名，
+    且 `/models` 的 `has_pricing` 已给出同样信息）。但它是**新建模型前的可用性预检**，
+    消费方只可能是 analyst+ 的成本编辑面，故一并收口，不留「为什么这条例外」的解释负担。
+    """
+    _require_role(request, "analyst")
     exists = get_cost_store(get_tenant(request)).identifier_exists(identifier)
     return {"exists": exists}
 
