@@ -503,3 +503,24 @@ def ensure_alert_rule_audience_column(engine) -> list[str]:
 def ensure_cost_model_audience_column(engine) -> list[str]:
     """cost_models 补 audience —— 缺列会让成本模型列表/预算接口缺列报错。"""
     return _ensure_columns(engine, "cost_models", [_AUDIENCE_DDL])
+
+
+def ensure_alert_subscriptions_table(engine) -> bool:
+    """缺 `alert_subscriptions` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    同 `ensure_crawl_run_rounds_table` 的理由：迁移 `c2d3e4f5a6b7` 没跑、只重启了新代码时，
+    订阅的**读与写两侧都会炸**（`add_subscription` 只接 `IntegrityError`、`remove_subscription`
+    是 `rollback()` 后**重新抛出**、`list_subscriptions` 干脆没有 try）——
+    表现为规则星标静默失效、个人渠道整条链路拿不到订阅者。
+    live DB 已 `alembic upgrade` 时是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .alerts import AlertSubscription
+
+    inspector = sa_inspect(engine)
+    if "alert_subscriptions" in inspector.get_table_names():
+        return False
+    AlertSubscription.__table__.create(engine)
+    logger.info("📋 alert_subscriptions 表已创建（幂等兜底）")
+    return True

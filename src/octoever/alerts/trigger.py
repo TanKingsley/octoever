@@ -165,6 +165,105 @@ def _match_single_cond(c: dict, task, tenant_id: str = "default") -> bool:
     return False
 
 
+# ── 条件的人类可读摘要（写侧唯一实现）──
+#
+# 为什么放这个文件：条件语义的**归属地**就是 `_match_single_cond`。label 与 matcher 同处
+# 一文件，才是「看到 matcher 改了就知道 label 也要改」；抄到路由层或前端必然漂移。
+#
+# 前端 `frontend-alerts/.../SettingsAlerts.vue` 的 `condText` / `alertLogicPreview` 是
+# **另一份独立实现**（SPA 有自己的构建与生命周期）。这里刻意**不去复用它**，也不去改它 ——
+# 手写页 user.html 拿不到 SPA 的 helper，若在那里再抄一遍就是第三份。
+# 🔴 改这里的 label 时，请顺带看一眼那两个前端函数是否也该同步。
+
+_COND_TYPE_LABEL = {
+    "task_status": "任务状态", "metric": "执行指标",
+    "quality": "结果质量", "resource": "资源用量",
+}
+_COND_STATUS_LABEL = {"failed": "失败", "completed": "完成", "partial": "部分完成"}
+_COND_METRIC_LABEL = {
+    "response_time": "响应时间", "duration": "执行时长", "total_count": "处理条目数",
+}
+
+
+def _num(value, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _fmt_num(value) -> str:
+    """数字去掉无意义的 `.0`（80.0 → 80），整数阈值读起来才不别扭。"""
+    f = _num(value)
+    return str(int(f)) if f == int(f) else f"{f:g}"
+
+
+def condition_text(c: dict) -> str:
+    """单条条件 → 人话。**默认值逐个抄 `_match_single_cond` 的分支**（那里才是语义）。
+
+    🔴 操作符的默认值**按类型不同**：quality 是 `<`，其余是 `>`。曾经在这里写一个
+    共用的 `c.get("operator", ">")`，结果「置信度 > 80%」——与求值方向正好相反，
+    是一句读起来通顺、但和实际判定相反的错话。
+    """
+    if not isinstance(c, dict):
+        return ""
+    ctype = c.get("type", "task_status")
+
+    if ctype == "task_status":
+        status = c.get("status", "failed")
+        operator = c.get("operator", ">")
+        if _num(c.get("threshold")) > 0:
+            return f"{_COND_STATUS_LABEL.get(status, status)}占比 {operator} {_fmt_num(c.get('threshold'))}%"
+        # 阈值为 0 = 精确匹配任务状态（见 `_match_single_cond` 的同一分叉）
+        return f"任务{_COND_STATUS_LABEL.get(status, status)}"
+    if ctype == "metric":
+        metric = c.get("metric", "response_time")
+        operator = c.get("operator", ">")
+        unit = c.get("unit", "s") or "s"
+        return f"{_COND_METRIC_LABEL.get(metric, metric)} {operator} {_fmt_num(c.get('threshold'))}{unit}"
+    if ctype == "quality":
+        operator = c.get("operator", "<")
+        return f"置信度 {operator} {_fmt_num(c.get('threshold', 80))}%"
+    if ctype == "resource":
+        operator = c.get("operator", ">")
+        return f"Token 用量 {operator} {_fmt_num(c.get('threshold', 1000000))}"
+    return _COND_TYPE_LABEL.get(ctype, ctype)
+
+
+def summarize_conditions(rule) -> str:
+    """规则 → 人话摘要。分支顺序与 `_match_condition` 逐条对齐。
+
+    新版条件组（组内 AND、组间 OR）能表达结构，就**保留结构**：
+    `(A AND B) OR C`。旧的线性 `conditions` 按各自的 `logic` 左折叠 ——
+    与 `_match_condition` 的求值顺序同形，读起来才对得上。
+    """
+    groups = getattr(rule, "condition_groups", None) or []
+    if groups:
+        parts = []
+        for grp in groups:
+            if not grp:
+                continue
+            inner = " AND ".join(t for t in (condition_text(c) for c in grp) if t)
+            if not inner:
+                continue
+            parts.append(f"({inner})" if len(grp) > 1 else inner)
+        if parts:
+            return " OR ".join(parts)
+
+    conds = getattr(rule, "conditions", None) or []
+    if conds:
+        texts = [condition_text(c) for c in conds]
+        out = texts[0] if texts else ""
+        for i in range(1, len(texts)):
+            logic = conds[i].get("logic", "and") if isinstance(conds[i], dict) else "and"
+            out += (" OR " if logic == "or" else " AND ") + texts[i]
+        return out
+
+    trigger_type = getattr(rule, "trigger_type", "") or "task_status"
+    tcfg = getattr(rule, "trigger_config", None) or {}
+    return condition_text({"type": trigger_type, **tcfg})
+
+
 def _is_suppressed(store, rule, task) -> bool:
     """检查是否在抑制期内，并处理升级逻辑。"""
     recent = store.get_rule_history(rule.id, days=1, limit=50)

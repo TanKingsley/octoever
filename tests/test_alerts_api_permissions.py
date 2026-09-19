@@ -38,6 +38,7 @@ _ANALYST_ENDPOINTS = [
     ("put", "/api/v1/alerts/rules/r1", {"name": "乙"}),
     ("post", "/api/v1/alerts/rules/reorder", {"rule_ids": []}),
     ("get", "/api/v1/alerts/history", None),
+    ("get", "/api/v1/alerts/targets?channel=wecom", None),
     ("get", "/api/v1/alerts/rules/r1/history", None),
     ("post", "/api/v1/alerts/history/h1/resend", None),
     ("get", "/api/v1/alerts/subscriptions/mine", None),
@@ -125,6 +126,7 @@ def test_analyst_passes_analyst_gate(_users):
     assert analyst.get("/api/v1/alerts/rules").status_code == 200
     assert analyst.get("/api/v1/alerts/history").status_code == 200
     assert analyst.get("/api/v1/alerts/my-channels").status_code == 200
+    assert analyst.get("/api/v1/alerts/targets?channel=wecom").status_code == 200
 
 
 # ═══════════════════════════════════════════════════════════

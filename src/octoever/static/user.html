@@ -325,8 +325,10 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
         <div class="card" style="font-size:11px;color:var(--text-muted);line-height:1.75">
           <span class="msg-icon" v-html="Icons.info"></span>
           这里配的是<strong>你个人</strong>接收告警的渠道，与租户级「全租户兜底」渠道<strong>相互独立</strong>：
-          个人渠道只对<strong>你订阅了的</strong>规则额外发你一份；没配就是跳过，<strong>不会回落到租户级</strong>。
-          所以配完这里，还要去<a href="/alerts?tab=rules" style="color:var(--primary)">告警规则</a>里给想收的规则<strong>点星标订阅</strong>，否则这里配了也收不到。
+          个人渠道只对<strong>你订阅了的</strong>告警额外发你一份；没配就是跳过，<strong>不会回落到租户级</strong>。
+          <!-- v0.95：订阅入口就在本页（点开某类渠道后下方那张表），不再把人指去 /alerts 点星标。
+               三个子系统（提取规则 / 采集源 / 成本模型）在同一张表里，所以这里不写「去某页某处」。 -->
+          所以配完这里，还要在<strong>点开该渠道后下方的表格</strong>里给想收的告警<strong>点「订阅」</strong>，否则这里配了也收不到。
           <!-- 租户级那一半的**外链**（跨页跳到门户，故新开标签页 —— 与门户面板里指向本屏那条对称）。
                深链 `/?open=alert-channels` 是 v0.93.2 就有的（readiness 项也在用），直接落在
                「系统配置 → 告警渠道」那一屏上。**带 `v-if="isAdmin"`**：那个 tab 要
@@ -403,6 +405,83 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <button v-if="chanCanTest(chanCur)" class="btn btn-ghost btn-sm" @click="chanTest" :disabled="chanTesting || chanSaving">{{ chanTesting ? '测试中…' : '测试连接' }}</button>
               <button class="btn btn-primary btn-sm" @click="chanSave" :disabled="chanSaving || chanTesting">{{ chanSaving ? '保存中…' : '保存' }}</button>
             </div>
+          </div>
+
+          <!-- 「会通过这个渠道找到我的告警」（v0.95）—— 点开某类渠道后展开的**派生视图**。
+               放在编辑表单之后：先配好渠道，再看它会承载什么（顺序反了会让人以为得先订阅再配）。
+               这里**只渲染、不推导** —— `reaches_me` / `module_label` / `condition` 全是后端
+               `GET /alerts/targets` 算好的字符串，前端一件判定都不重算（本仓红线：
+               前端不镜像后端判断）。所以订阅成功后是**整表重拉**，而不是本地翻转某个标记。 -->
+          <div v-if="chanCur" style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border)">
+            <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap">
+              <h3 style="margin:0;border:0;padding:0">
+                <span class="ic" v-html="Icons.alert"></span>会通过「{{ chanCur.name }}」找到我的告警
+              </h3>
+              <span v-if="!tgtLoading" style="font-size:11px;color:var(--text-dim)">共 {{ tgtList.length }} 条<span v-if="tgtSubCount">，已订阅 {{ tgtSubCount }} 条</span></span>
+            </div>
+            <div style="font-size:11px;color:var(--text-muted);line-height:1.7;margin-top:4px">
+              订阅后，这些告警触发时会<strong>额外</strong>发你一份到本渠道；取消订阅即停止。
+              「最近投递」是该目标在<strong>本渠道</strong>的最近一次记录，不是只发给你的那几次。
+            </div>
+
+            <div v-if="!tgtAvailable" class="msg msg-err" style="margin-top:10px">
+              <span class="msg-icon" v-html="Icons.info"></span>
+              订阅功能当前不可用（订阅表读取失败）。下方清单仍可查看，但无法订阅或取消。
+            </div>
+            <div v-else-if="!tgtReady" class="msg" style="margin-top:10px;color:var(--text-muted)">
+              <span class="msg-icon" v-html="Icons.info"></span>
+              本渠道在你这里<strong>还没启用、或配置没填完</strong>（保存上方表单后生效）。未配置时个人通知会被跳过，<strong>不会回落到租户级渠道</strong>。
+            </div>
+
+            <div v-if="tgtLoading" style="text-align:center;padding:24px"><span class="spinner"></span></div>
+            <div v-else-if="!tgtList.length" class="empty">该渠道下暂无告警目标</div>
+            <table v-else class="data-table" style="margin-top:10px">
+              <thead>
+                <tr>
+                  <th style="width:20%">名称</th>
+                  <th style="width:10%">所属模块</th>
+                  <th>触发条件</th>
+                  <th style="width:11%">受众</th>
+                  <th style="width:14%">订阅</th>
+                  <th style="width:16%">最近投递</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(t, i) in tgtList" :key="t.target_type + '|' + t.target_id + '|' + t.event + '|' + i">
+                  <td>
+                    <div style="font-weight:600;color:var(--text)" :title="t.target_type + ':' + t.target_id">{{ t.name }}</div>
+                    <div v-if="!t.enabled" style="font-size:10px;color:var(--text-dim)">未启用</div>
+                  </td>
+                  <td>
+                    <span style="font-size:10px;padding:2px 6px;border-radius:4px;background:var(--primary-light);color:var(--primary);white-space:nowrap">{{ t.module_label }}</span>
+                  </td>
+                  <td>
+                    <div style="color:var(--text-muted)">{{ t.condition }}</div>
+                    <div v-if="t.scope" style="font-size:10px;color:var(--text-dim)">范围：{{ t.scope }}</div>
+                    <div v-if="t.note" style="font-size:10px;color:var(--text-dim)">{{ t.note }}</div>
+                  </td>
+                  <td style="font-size:11px;color:var(--text-muted)">{{ t.audience === 'tenant' ? '仅租户级' : '个人可订阅' }}</td>
+                  <td>
+                    <button class="btn btn-sm" :class="tgtBtnPrimary(t) ? 'btn-primary' : 'btn-ghost'"
+                            :style="tgtBtnStyle(t)" :disabled="!tgtCanSub(t) || tgtBusy" @click="tgtToggle(t)">{{ tgtSubLabel(t) }}</button>
+                    <div v-if="t.initiator_seed && !t.subscribed" style="font-size:10px;color:var(--text-dim);margin-top:3px;line-height:1.5">
+                      你自己发起的任务触发它时，不订阅也会发你一份
+                    </div>
+                  </td>
+                  <td>
+                    <template v-if="t.last">
+                      <div style="font-size:11px;color:var(--text-muted)">
+                        <span :style="{display:'inline-block',width:'6px',height:'6px',borderRadius:'50%',marginRight:'5px',background:tgtStatusColor(t.last.status)}"></span>{{ tgtStatusLabel(t.last.status) }}
+                      </div>
+                      <div style="font-size:10px;color:var(--text-dim)">{{ t.last.at }}</div>
+                      <div v-if="t.last.error" style="font-size:10px;color:var(--text-dim);word-break:break-all" :title="t.last.error">{{ t.last.error }}</div>
+                    </template>
+                    <span v-else style="font-size:11px;color:var(--text-dim)">—</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-if="tgtMsg" class="msg" :class="tgtMsgCls" style="margin-top:8px">{{ tgtMsg }}</div>
           </div>
         </div>
       </div>
@@ -895,6 +974,14 @@ const app = Vue.createApp({
       chanMsgCls: '',        // 'msg-ok' | 'msg-err' | ''
       chanShow: {},          // 每个 secret 字段各自的「显示明文」开关
       chanHover: null,       // 鼠标悬停的那张卡（v0.94.1）。行内样式写不了 `:hover`，只能靠它
+      // ---- 「会通过这个渠道找到我的告警」目标表（v0.95，`GET /alerts/targets`）----
+      tgtList: [],           // 当前选中渠道下的全部告警目标（后端已按 channel 过滤 + 排好序）
+      tgtLoading: false,
+      tgtBusy: false,        // 订阅开关在途（防连点）
+      tgtAvailable: true,    // 后端 `subscriptions_available`：订阅表读不出来时为 false
+      tgtReady: false,       // 后端 `channel_ready`：本渠道的**个人**实例是否已启用且配置完整
+      tgtMsg: '',
+      tgtMsgCls: '',
     }
   },
   computed: {
@@ -906,6 +993,7 @@ const app = Vue.createApp({
       return CHAN_TYPES.filter(t => by[t]).map(t => by[t])
     },
     chanFields() { return (this.chanCur && CHAN_FIELDS[this.chanCur.type]) || [] },
+    tgtSubCount() { return this.tgtList.filter(t => t.subscribed).length },
     isSuperAdmin() { return window.AppStore?.role === 'super_admin' },
     initial() { return (this.profile.nickname || this.profile.username || '?').charAt(0).toUpperCase() },
     filteredUsers() {
@@ -1023,10 +1111,15 @@ const app = Vue.createApp({
     /* 点卡片 = 就地展开下方编辑区；**再点同一张 = 收起**（没有「返回」按钮，收起就是退出口）。
        切到另一张卡直接在副本上重建，未保存的改动丢掉 —— 与旧「返回 → 点另一张」同口径。 */
     chanSelect(ch) {
-      if (this.chanSel(ch)) { this.chanCur = null; this.chanShow = {}; this.chanMsgSet('', ''); return }
+      if (this.chanSel(ch)) {
+        this.chanCur = null; this.chanShow = {}; this.chanMsgSet('', '')
+        this.tgtList = []; this.tgtMsgSet('', '')   // 收起 = 目标表也一起收，别留着上一张卡的行
+        return
+      }
       this.chanCur = JSON.parse(JSON.stringify(ch))
       if (!this.chanCur.config || typeof this.chanCur.config !== 'object') this.chanCur.config = {}
-      this.chanShow = {}; this.chanMsgSet('', '')
+      this.chanShow = {}; this.chanMsgSet('', ''); this.tgtMsgSet('', '')
+      this.loadTargets()
     },
     async chanSave() {
       if (this.chanSaving || !this.chanCur) return
@@ -1044,6 +1137,8 @@ const app = Vue.createApp({
         this.chanCur.config = cfg
         this.chanMsgSet('msg-ok', '✅ 已保存')
         await this.loadChannels(true)
+        // 刚保存的启用/配置会改变 `channel_ready`（本渠道配好没有），目标表随之重拉
+        await this.loadTargets(true)
       } catch (e) { this.chanMsgSet('msg-err', '❌ 保存失败：' + e.message) }
       this.chanSaving = false
     },
@@ -1059,6 +1154,82 @@ const app = Vue.createApp({
         if (d.ok) await this.loadChannels(true)   // 状态灯写回了 connected，重拉刷新
       } catch (e) { this.chanMsgSet('msg-err', '❌ 测试失败：' + e.message) }
       this.chanTesting = false
+    },
+    /* ---- 「会通过这个渠道找到我的告警」（v0.95）----
+       本组方法**只做展示与转发**：`reaches_me` / `subscribable` / `module_label` / `condition`
+       全部来自后端 `GET /alerts/targets`，这里只把它们翻成中文、决定按钮是否可点。
+       🔴 刻意**不在前端重算「到底会不会发到我」** —— 那是后端 `alerts/store.py
+       resolve_instances` 的唯一判定，抄一份进来就是第二份会漂移的实现。 */
+
+    /* 按钮可点条件。`subscribable=false`（系统巡检）是后端明说的不可订阅 —— 它的受众被
+       硬编码成 tenant，个人渠道永远收不到；摆一个点了没用的开关比摆一句说明更糟。
+       ⚠️ **已订阅的永远允许取消**：即使受众后来被改成 tenant，也得让人把这条废订阅撤掉。 */
+    tgtCanSub(t) {
+      if (!this.tgtAvailable || !t.subscribable) return false
+      if (t.subscribed) return true
+      return t.reaches_me !== 'tenant_only'
+    },
+    tgtSubLabel(t) {
+      if (!t.subscribable) return '系统级'
+      if (t.reaches_me === 'tenant_only') return t.subscribed ? '已订阅' : '仅租户级'
+      return t.subscribed ? '已订阅' : '订阅'
+    },
+    /* 🔴 只有**真的能点订阅**时才给主色按钮。禁用行若仍挂 `btn-primary`，50% 透明度下
+       仍是一条蓝底按钮，与旁边「已订阅」几乎分不出来 —— 用户会去点一个点不动的控件。 */
+    tgtBtnPrimary(t) { return this.tgtCanSub(t) && !t.subscribed },
+    tgtBtnStyle(t) {
+      if (!this.tgtCanSub(t)) return 'opacity:.5;cursor:not-allowed'
+      if (t.subscribed) return 'color:var(--primary);border-color:var(--primary)'
+      return ''
+    },
+    /* 投递状态只做**配色**：`suppressed` / `skipped` 不是失败，给它们涂红会误导
+       （`skipped` 记的是某个订阅者的个人渠道没配好，与这条目标本身无关）。 */
+    tgtStatusLabel(s) { return ({success:'成功', failed:'失败', skipped:'已跳过', suppressed:'已抑制'})[s] || s || '未知' },
+    tgtStatusColor(s) { return s === 'success' ? 'var(--success)' : (s === 'failed' ? 'var(--danger)' : 'var(--text-dim)') },
+    tgtMsgSet(cls, text) { this.tgtMsgCls = cls; this.tgtMsg = text },
+    /* `keep` = 保留当前回执（订阅成功后的提示不能在重拉时被自己开头那行清掉），
+       与上面的 `loadChannels(keep)` 同一套路。 */
+    async loadTargets(keep) {
+      const ch = this.chanCur && this.chanCur.type
+      if (!ch) { this.tgtList = []; this.tgtLoading = false; return }
+      if (!keep) { this.tgtLoading = true; this.tgtMsg = '' }
+      try {
+        const r = await fetch('/api/v1/alerts/targets?channel=' + encodeURIComponent(ch))
+        if (!r.ok) throw new Error('HTTP ' + r.status)
+        const d = await r.json()
+        this.tgtList = d.targets || []
+        this.tgtAvailable = d.subscriptions_available !== false
+        this.tgtReady = !!d.channel_ready
+      } catch (e) {
+        this.tgtList = []
+        // 403 单说：本页**刻意没有角色门**（见 mounted 里那条注释）—— viewer 能进来，
+        // 于是这里必须把「为什么没有表」说清楚，而不是甩一个 HTTP 码。
+        this.tgtMsgSet('msg-err', e.message === 'HTTP 403'
+          ? '当前角色无权查看告警清单（需要「分析师」及以上）'
+          : '告警清单加载失败：' + e.message)
+      }
+      this.tgtLoading = false
+    },
+    /* 订阅 / 取消订阅。写的是**既有**的 `POST/DELETE /alerts/subscriptions`（person 作用域由
+       后端钉死成请求者自己，body 里不带 user_id）。成功后**整表重拉**而不是本地改标记：
+       `reaches_me` 是后端算的，本地翻转就是镜像后端判定（见本组开头的注释）。 */
+    async tgtToggle(t) {
+      if (this.tgtBusy || !this.tgtCanSub(t)) return
+      this.tgtBusy = true
+      const wasSub = t.subscribed
+      try {
+        const u = '/api/v1/alerts/subscriptions'
+        const r = wasSub
+          ? await fetch(u + '?target_type=' + encodeURIComponent(t.target_type) + '&target_id=' + encodeURIComponent(t.target_id), { method: 'DELETE' })
+          : await fetch(u, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ target_type: t.target_type, target_id: t.target_id }),
+            })
+        if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.detail || ('HTTP ' + r.status)) }
+        this.tgtMsgSet('msg-ok', wasSub ? '已取消订阅' : '✅ 已订阅')
+        await this.loadTargets(true)   // keep：别把上面那条回执清掉；重拉若失败会自己覆盖成错误
+      } catch (e) { this.tgtMsgSet('msg-err', '❌ 操作失败：' + e.message) }
+      this.tgtBusy = false
     },
     roleName(r) { return {super_admin:'超级管理员',admin:'管理员',analyst:'分析师',editor:'编辑者',viewer:'查看者'}[r]||r },
     roleIcon(r) { return ROLE_ICONS[r] || Icons.role },

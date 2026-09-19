@@ -420,6 +420,351 @@ async def list_subscriptions(request: Request, target_type: str = Query(""),
 
 
 # ═══════════════════════════════════════════════════════════
+# 告警目标 —— 「哪些告警会通过这个渠道找到我」（个人渠道页的派生视图）
+# ═══════════════════════════════════════════════════════════
+#
+# 这个端点**只读**，不改任何发送侧逻辑：受众解析的唯一实现仍是
+# `alerts/store.py resolve_instances`，这里只是把它的输入条件**反过来呈现**。
+# 判据必须与 `resolve_instances` ② 段逐条对齐（受众 != tenant、订阅者 ∪ 发起人、
+# 个人实例未配则跳过且不回落），否则这张表会开始「解释」一套并不存在的规则。
+#
+# 🔴 全仓的告警产出只有 4 个子系统、6 个调用点（都经 `alerts/senders.py deliver_alert`）：
+#    提取规则 `alerts/trigger.py` / 采集源 3 条链路 `crawl/{runner,drift,quality}.py` /
+#    成本模型 `background.py _send_cost_alert` / 系统巡检 `background.py _send_patrol_alert`。
+#    **没有「报告」这个子系统** —— 加新出口时记得回来补这里，否则新告警在这张表上不存在。
+
+# 子系统标识 → 展示名。这是**「谁产生的」**的信息分类，不是规则条件的族别
+# （一条规则可以同时挂 task_status 与 metric 条件，族别是多值的，这里刻意是单值）。
+_MODULE_LABEL = {
+    "extraction": "提取规则",
+    "crawl": "采集源",
+    "cost": "成本模型",
+    "patrol": "系统巡检",
+}
+_MODULE_ORDER = ("extraction", "crawl", "cost", "patrol")
+_CHANNEL_TYPES = ("wecom", "feishu", "email", "webhook", "sms")
+
+# 采集源事件 → (展示名, 历史里的 rule_id)。前三个来自 `crawl/source_store.py _ALERT_EVENT_TYPES`；
+# `drift` **不在那个白名单里**（它走 `source["drift"]` 独立配置，不经 `alerts.rules`），
+# 列在这里只是为了给它一个中文名与历史 rule_id。
+_SOURCE_EVENTS = (
+    ("task_failed", "定时任务终局失败", "crawl_failure"),
+    ("anticrawl_pause", "反爬自动暂停", "crawl_anticrawl_pause"),
+    ("quality", "内容质量异常", "crawl_quality"),
+    ("drift", "选择器命中率漂移", "drift"),
+)
+_SOURCE_EVENT_LABEL = {e: lbl for e, lbl, _ in _SOURCE_EVENTS}
+_SOURCE_EVENT_RULE_ID = {e: rid for e, _, rid in _SOURCE_EVENTS}
+
+
+def _hits(channels, ch: str) -> bool:
+    """该目标是否发往 `ch` —— `ch` 空串 = 不筛选（全部返回）。"""
+    return (not ch) or (ch in (channels or []))
+
+
+def _my_subscriptions(store, me: str) -> tuple[set, bool]:
+    """`(我订阅的 (target_type, target_id) 集合, 订阅表是否可用)`。
+
+    🔴 必须兜住异常：`list_subscriptions` **没有 try/except**，而 `alert_subscriptions`
+    在「迁移没跑、只重启了新代码」的库上根本不存在 → 不兜就是整屏 500，
+    连带把只读的那部分（规则/采集源/成本模型清单）一起赔进去。
+    库已经有 `ensure_alert_subscriptions_table` 兜底，这里是第二道 —— 返回值要让前端
+    能如实说明「订阅不可用」，而不是把「读不到」伪装成「没订阅」。
+    """
+    try:
+        subs = store.list_subscriptions(me)
+    except Exception as e:
+        logger.warning("⚠️ 读取告警订阅失败（本次按「未订阅」呈现，只读清单照常返回）: %s", e)
+        return set(), False
+    return {(s.get("target_type", ""), s.get("target_id", "")) for s in subs}, True
+
+
+def _history_index(store, ch: str, days: int = 30, limit: int = 500) -> dict:
+    """最近投递索引，一次查询建两个键。
+
+    - `("r", rule_id, channel)` → 该规则最近一次投递（**跨任务**，提取规则用；
+      规则行手里没有 task.id，只能到这个粒度）
+    - `("s", rule_id, task_id, channel)` → 某规则在某任务/源上的最近一次（采集源用）
+
+    🔴 **爬虫行必须同时按 rule_id 与 task_id 匹配**：rule_id 只区分事件
+    （`crawl_failure` / `crawl_anticrawl_pause` / `crawl_quality` / `drift`），
+    对**所有源是共用的** —— 只按 task_id 匹配会让漂移行捞到反爬行，只按 rule_id 匹配
+    会让 A 源的投递记到 B 源头上。
+
+    🔴 **`task_failed` 行的 last 恒为 null，这是数据本身的限制不是 bug**：
+    `crawl/runner.py` 那里 `task_id=str(run_id)`（数字轮次 id），**不是 source id**，
+    历史行没有任何字段能反查回源。别的三个事件都是 `task_id=source_id`。
+    """
+    out: dict = {}
+    for h in store.list_history(days=days, limit=limit):
+        if ch and (h.channel or "") != ch:
+            continue
+        rid, tid, chn = h.rule_id or "", h.task_id or "", h.channel or ""
+        for key in (("r", rid, chn), ("s", rid, tid, chn)):
+            cur = out.get(key)
+            if cur is None:
+                out[key] = h
+            elif cur.status == "skipped" and h.status != "skipped":
+                # created_at 只到秒，同一批 deliver_alert 的 success 与 skipped 会并列，
+                # 而 list_history 在并列时顺序不定。优先非 skipped —— `skipped` 记的是
+                # **某个订阅者**的个人渠道没配好，拿它当「最近投递」会让人以为整条链路坏了。
+                out[key] = h
+    return out
+
+
+def _last_payload(entry) -> dict | None:
+    if entry is None:
+        return None
+    return {
+        "at": entry.triggered_at or entry.created_at or "",
+        "status": entry.status or "",
+        "error": (entry.error or "")[:200],
+    }
+
+
+def _target_row(*, target_type: str, target_id: str, event: str, name: str,
+                module: str, enabled: bool, channels: list, audience: str,
+                condition: str = "", scope: str = "", note: str = "",
+                subscribable: bool = True, reach: str = "") -> dict:
+    return {
+        "target_type": target_type, "target_id": target_id, "event": event,
+        "name": name, "module": module, "module_label": _MODULE_LABEL.get(module, module),
+        "enabled": bool(enabled), "channels": list(channels or []),
+        "audience": audience, "condition": condition, "scope": scope, "note": note,
+        "subscribable": subscribable, "reaches_me": reach,
+    }
+
+
+def _verdict(*, subscribed: bool, audience: str, subscribable: bool) -> str:
+    """与 `resolve_instances` ② 段同口径的「会不会发到我」。
+
+    🔴 **刻意没有 `initiator` 这一类。** 受众的另一半是发起人种子，而它来自**触发那一刻**
+    的 `task.created_by`（`alerts/trigger.py`），不是规则的静态属性 ——
+    `scope_type='all'` 的规则会被任何人发起的任务触发，读侧想算它得遍历任务表。
+    把不可知的东西说成可知比不显示更糟，所以规则行另给一个静态布尔 `initiator_seed`，
+    由前端文案说明「你自己发起的任务触发它时也会发你一份」。
+    """
+    if not subscribable:
+        return "system"
+    if audience == "tenant":
+        return "tenant_only"
+    return "subscribed" if subscribed else "not_subscribed"
+
+
+def _rule_targets(store, ch: str, subs: set, hist: dict) -> list[dict]:
+    # 条件摘要走服务端唯一实现（`alerts/trigger.py`）—— user.html 是手写页，拿不到 SPA 的
+    # `condText`，在那里再抄一遍就是第三份会漂移的 label 表。
+    from ..alerts.trigger import summarize_conditions
+
+    rows = []
+    for r in store.list_rules():
+        chans = list(r.channels or [])
+        if not _hits(chans, ch):
+            continue
+        row = _target_row(
+            target_type="rule", target_id=r.id, event="", name=r.name or "(未命名规则)",
+            module="extraction", enabled=r.enabled, channels=chans,
+            audience=r.audience or "user",
+            condition=summarize_conditions(r), scope=_scope_text(r),
+        )
+        row["initiator_seed"] = True
+        row["subscribed"] = ("rule", r.id) in subs
+        row["reaches_me"] = _verdict(subscribed=row["subscribed"],
+                                     audience=row["audience"], subscribable=True)
+        row["last"] = _last_payload(hist.get(("r", r.id, ch)))
+        rows.append(row)
+    return rows
+
+
+def _scope_text(rule) -> str:
+    st = getattr(rule, "scope_type", "all") or "all"
+    if st == "all":
+        return "全部任务"
+    cfg = getattr(rule, "scope_config", None) or {}
+    if st == "config":
+        n = len(cfg.get("config_ids", []) or [])
+        return f"指定{n}个任务" if n else "指定任务"
+    if st == "tag":
+        tags = cfg.get("tags") or []
+        return "标签：" + "、".join(str(t) for t in tags) if tags else "标签"
+    return st
+
+
+def _source_targets(tenant: str, ch: str, subs: set, hist: dict) -> list[dict]:
+    """采集源。🔴 渠道/受众**逐事件走 `crawl/alerts_rules.py alert_rule_spec`** ——
+    门控语义（rules 非空即权威 / 未列该 event = 关 / 存量源回退 `alerts.enabled`）
+    只有那一份实现，在这里重写一遍必然漂移。"""
+    from ..crawl.alerts_rules import alert_rule_spec, has_rules
+    from ..crawl.source_store import get_crawl_source_store
+
+    rows = []
+    try:
+        sources = get_crawl_source_store().list(tenant)
+    except Exception as e:
+        logger.warning("⚠️ 读取采集源失败（本次不列采集源告警目标）: %s", e)
+        return rows
+
+    for src in sources or []:
+        sid = src.get("id", "") or ""
+        if not sid:
+            continue
+        name = src.get("name") or sid
+        subscribed = ("source", sid) in subs
+
+        # 每项 = (event, rule_id, 渠道, 受众, 条件文本)
+        specs: list[tuple] = []
+        if has_rules(src):
+            for event, label, rid in _SOURCE_EVENTS:
+                if event == "drift":
+                    continue          # 漂移独立配置，见下
+                chans, aud = alert_rule_spec(src, event)
+                if _hits(chans, ch):
+                    specs.append((event, rid, chans, aud, label))
+        else:
+            # 存量源（`alerts.rules` 空/缺失）= 三个事件共用同一道 `alerts.enabled/channels` 闸门。
+            # 逐事件展开会得到 3 行一模一样的东西 —— 折成一行并把话说清楚，不制造噪声。
+            chans, aud = alert_rule_spec(src, "task_failed")
+            if _hits(chans, ch):
+                specs.append(("", "", chans, aud, "全部事件（旧式配置，三事件共用一条渠道）"))
+
+        drift = src.get("drift") if isinstance(src.get("drift"), dict) else {}
+        if drift.get("enabled") and _hits(drift.get("channels"), ch):
+            _th, _cons = drift.get("threshold", 50), drift.get("consecutive", 3)
+            specs.append(("drift", _SOURCE_EVENT_RULE_ID["drift"],
+                          list(drift.get("channels") or []),
+                          drift.get("audience") or "user",
+                          f"{_SOURCE_EVENT_LABEL['drift']}（连续 {_cons} 次低于 {_th:g}% 触发）"))
+
+        for event, rid, chans, aud, condition in specs:
+            row = _target_row(
+                target_type="source", target_id=sid, event=event, name=name,
+                module="crawl", enabled=bool(src.get("enabled", True)),
+                channels=chans, audience=aud, condition=condition,
+            )
+            row["initiator_seed"] = False
+            row["subscribed"] = subscribed
+            row["reaches_me"] = _verdict(subscribed=subscribed, audience=aud, subscribable=True)
+            row["last"] = _last_payload(hist.get(("s", rid, sid, ch))) if rid else None
+            rows.append(row)
+    return rows
+
+
+def _cost_targets(tenant: str, ch: str, subs: set) -> list[dict]:
+    """成本模型。
+
+    🔴 **join key 是 `m.name or m.id or ""` —— 与发送侧 `background.py:169` 逐字一致。**
+    订阅行里存的就是这个串；这里写成 `m.id` 会让成本行的订阅状态**永远匹配不上且不报错**
+    （`name` 可改、可不唯一、可为空，所以这个 key 天然脆弱 —— 但读写两侧必须用同一个，
+    单方面「修好」反而会让所有存量订阅失配）。行里回传的就是这个串，前端原样 POST 回来。
+
+    ⚠️ **成本告警不写 alert_history**（`background.py _send_cost_alert` 丢弃了
+    `deliver_alert` 的返回值），所以这里没有 `last` 可给 —— 是既有缺口，不在这里补。
+    """
+    from ..cost.store import get_cost_store
+
+    rows = []
+    try:
+        models = get_cost_store(tenant).list_models()
+    except Exception as e:
+        logger.warning("⚠️ 读取成本模型失败（本次不列成本告警目标）: %s", e)
+        return rows
+
+    for m in models or []:
+        key = m.name or m.id or ""
+        if not key:
+            continue
+        subscribed = ("cost_model", key) in subs
+        aud = getattr(m, "audience", "user") or "user"
+        kinds = []
+        if getattr(m, "warn_enabled", False) and _hits(getattr(m, "warn_channels", None), ch):
+            kinds.append(("warn", "预算预警", list(m.warn_channels or [])))
+        if getattr(m, "limit_enabled", False) and _hits(getattr(m, "limit_channels", None), ch):
+            kinds.append(("limit", "预算限额", list(m.limit_channels or [])))
+        for event, label, chans in kinds:
+            row = _target_row(
+                target_type="cost_model", target_id=key, event=event,
+                name=m.name or m.id or key, module="cost", enabled=True,
+                channels=chans, audience=aud, condition=label,
+            )
+            row["initiator_seed"] = False
+            row["subscribed"] = subscribed
+            row["reaches_me"] = _verdict(subscribed=subscribed, audience=aud, subscribable=True)
+            row["last"] = None
+            rows.append(row)
+    return rows
+
+
+def _patrol_targets(ch: str) -> list[dict]:
+    """系统巡检（抓取配额 / 磁盘空间）。
+
+    渠道取**平台级** `settings.crawl_patrol_channels`（不分租户），受众在
+    `background.py` 里**硬编码 `"tenant"`** —— 个人渠道永远收不到，这正是闸门的落点。
+    进这张表是为了让它成为「为什么配额告警没发给我」的答案：可见、可解释、不可订阅。
+    """
+    from ..config import settings
+
+    chans = [c.strip() for c in
+             (settings.crawl_patrol_channels or "").replace("，", ",").split(",") if c.strip()]
+    if not chans or not _hits(chans, ch):
+        return []
+    rows = []
+    for event, label in (("quota", "抓取配额预警"), ("disk", "磁盘空间预警")):
+        row = _target_row(
+            target_type="patrol", target_id=event, event=event, name=label,
+            module="patrol", enabled=True, channels=chans, audience="tenant",
+            condition="平台配额 / 磁盘用量巡检",
+            note="系统级通知，代表平台而非某个用户，不会发到个人渠道",
+            subscribable=False, reach="system",
+        )
+        row["initiator_seed"] = False
+        row["subscribed"] = False
+        row["last"] = None
+        rows.append(row)
+    return rows
+
+
+@router.get("/targets")
+async def list_alert_targets(request: Request, channel: str = Query("")):
+    """「哪些告警会通过这个渠道找到我」—— 用户中心·通知渠道 点开某类渠道后那张表。
+
+    按 `channel` 过滤（空 = 全部）。`reaches_me` 解释**为什么现在收不到**，
+    是这一屏存在的主要理由：用户配完个人渠道最常见的问题就是「配了却没动静」。
+    """
+    _require_role(request, "analyst")
+    tenant = get_tenant(request)
+    store = get_alert_store(tenant)
+    me = _current_user(request)
+
+    ch = (channel or "").strip()
+    if ch and ch not in _CHANNEL_TYPES:
+        raise HTTPException(status_code=400,
+                            detail=f"未知渠道类型：{ch}（可选 {'/'.join(_CHANNEL_TYPES)}）")
+
+    subs, subs_available = _my_subscriptions(store, me)
+    hist = _history_index(store, ch)
+
+    # 「我的这个渠道配好了没」—— 复用 readiness 的**唯一**实现（启用 + 配置可用），
+    # 不在这里重写一遍各类型的必填键。函数内 import：避免 api → admin 的模块级依赖。
+    ready = False
+    if ch:
+        try:
+            from ..admin.readiness import _channel_usable
+            ready = bool(_channel_usable(store.get_channel(ch, me)))
+        except Exception as e:
+            logger.warning("⚠️ 判定个人渠道可用性失败（按不可用呈现）: %s", e)
+
+    rows = (_rule_targets(store, ch, subs, hist)
+            + _source_targets(tenant, ch, subs, hist)
+            + _cost_targets(tenant, ch, subs)
+            + _patrol_targets(ch))
+    rows.sort(key=lambda r: (_MODULE_ORDER.index(r["module"])
+                             if r["module"] in _MODULE_ORDER else 99,
+                             r["name"], r["event"]))
+    return {"channel": ch, "channel_ready": ready,
+            "subscriptions_available": subs_available, "targets": rows}
+
+
+# ═══════════════════════════════════════════════════════════
 # 告警历史
 # ═══════════════════════════════════════════════════════════
 
