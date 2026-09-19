@@ -438,6 +438,22 @@ docker compose up -d
 
 跑完再访问看板。漏跑不报错，但新功能（看板缓存）会静默失效回退为每次直查。
 
+**⚠️ v0.87.1 的迁移属于「`create_all` 复现不了」的那一类 —— 上面两种方式都不能照抄：**
+
+`alert_channels` 由 `PRIMARY KEY (type)` 改为 `PRIMARY KEY (id)`（迁移 `b1c2d3e4f5a6`）。
+原因：旧结构下**全库每种渠道只能存在一行**，第二个租户打开「告警通知」必然报错。
+
+`create_all` **只建缺失的表**，永远不改主键/列类型/索引。所以：
+
+- **方式 A（重启自动补表）对你的库无效** —— 重启不会动 `alert_channels` 的主键，
+  而新代码要读 `id` / `owner_user_id` 两列 → 告警模块直接报错。
+- **方式 B（`alembic upgrade head`）方向是对的**，但前提是库里的迁移版本号与实际结构一致。
+  若版本号停在旧位置、而库结构早已被 create_all 补齐（本仓库常见形态），
+  直接 upgrade 会撞 `1050 already exists` / `1060 Duplicate column`。
+
+正确顺序（含验证命令与「已经误跑过 `stamp head` 怎么救」）见
+[server-upgrade-runbook.md](server-upgrade-runbook.md) §4.6。
+
 ### 查看日志
 
 ```bash

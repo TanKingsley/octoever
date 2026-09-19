@@ -206,8 +206,97 @@ docker compose exec octoever sh -c 'cd /app && alembic upgrade head'   # 只 ALT
 docker compose restart octoever reranker
 ```
 
+> ⚠️ 上面这条只对「`create_all` 能复现」的迁移成立。若新迁移里有**改主键 / 改列类型 / 删列 / 改索引**，
+> 先读 §4.6 —— 那类迁移在 `stamp head` 的库上会被**静默跳过**。
+
 > 注意：若某次迁移半路失败（MySQL DDL 非事务），`alembic_version` 可能停在中间版本 ——
 > 不要重复整跑，先 `alembic current` 看停在哪，再判断是接着 upgrade 还是按 §4.3 收敛。
+
+### 4.6 ⚠️ `create_all` 复现不了的迁移：`stamp head` 会把它**静默跳过**
+
+§4.3 的 `stamp head` 有一个**隐含前提**：
+
+> 物理表结构 == 当前代码 create_all 的产物 == 迁移链 head
+
+对**纯新增**（建表、加列）成立；对下面这些**不成立**，因为 `create_all` 永远不会做它们：
+
+| 变更类型 | `create_all` 会做吗 |
+|---|---|
+| 建缺失的表 | ✅ |
+| 加列（配合 `ensure_*_columns` 幂等补） | ✅ |
+| **改主键 / 唯一约束** | ❌ |
+| **改列类型 / 宽度** | ❌ |
+| **删列** | ❌ |
+| **加 / 改索引** | ❌ |
+
+一旦 head 里含有 ❌ 类变更，`stamp head` 会让它**永远不执行**；而 alembic 认为已到 head，
+之后 `upgrade head` 也不会补 → 新代码读新列直接报错。
+
+#### 本次（v0.87.1）正是第一笔这样的迁移
+
+`alert_channels` 主键 `type` → `id`（迁移 `b1c2d3e4f5a6`）。旧结构下**全库每种渠道只能存在一行**，
+第二个租户打开「告警通知」必然报错。
+
+**正确做法 = 分段 stamp：先认账到「最后一笔 `create_all` 能复现的迁移」，再 `upgrade` 让剩下的真跑。**
+
+```bash
+# ① 先 create_all 补齐缺失的表（同 §4.3 第①步，幂等，不动已有表/数据）
+docker compose exec -T octoever python - <<'PY'
+from octoever.models import Base, get_meta_engine
+Base.metadata.create_all(bind=get_meta_engine())
+print('create_all done')
+PY
+
+# ② 认账到 f4a5b6c7d8e9（它及之前的迁移都是纯新增，create_all 已复现）
+docker compose exec octoever sh -c 'cd /app && alembic stamp f4a5b6c7d8e9'
+
+# ③ 让剩下的真跑 —— 本次 = alert_channels 换主键
+docker compose exec octoever sh -c 'cd /app && alembic upgrade head'
+
+# ④ 应打印 b1c2d3e4f5a6
+docker compose exec octoever sh -c 'cd /app && alembic current'
+```
+
+**主键是否真的换了，必须单独验** —— 这是「`stamp` 有没有把迁移吞掉」的唯一判据，别省：
+
+```bash
+docker compose exec mysql mysql -uroot -p"$(grep '^MYSQL_ROOT_PASSWORD=' .env | cut -d= -f2)" octoever_meta \
+  -e "SHOW CREATE TABLE alert_channels\G" | grep -E 'PRIMARY KEY|UNIQUE KEY'
+# 期望：PRIMARY KEY (`id`)
+#       UNIQUE KEY `uq_alert_channels_scope` (`tenant_id`,`owner_user_id`,`type`)
+```
+
+> **已经照老 §4.3 跑过 `stamp head` 了？** 不丢数据，把版本号**倒回去**再 upgrade 即可：
+>
+> ```bash
+> docker compose exec octoever sh -c 'cd /app && alembic stamp f4a5b6c7d8e9'
+> docker compose exec octoever sh -c 'cd /app && alembic upgrade head'
+> ```
+>
+> `stamp` 只写版本号、不碰业务数据，倒回去是安全的。
+
+#### 另一种常见形态：版本号落后于实际结构
+
+§4.1 只区分了「有没有 `alembic_version` 表」，但还有第三种情况 ——
+**表存在、版本号却停在旧位置**，而更靠后的迁移效果早已被运行期 `create_all` 落库
+（本仓库开发库实测：`alembic_version` 停在 `f3a4b5c6d7e8`，但下一笔 `f4a5b6c7d8e9` 的
+`crawl_runs.continuous/rounds` 两列、`crawl_run_rounds` 表及 3 个索引**全都已存在**）。
+
+此时直接 `upgrade head` 会撞 **`1060 Duplicate column`**（或建表的 `1050`），
+因为那一笔迁移没有存在性守卫。处理同上：**先 `stamp` 到已生效的那一笔，再 `upgrade`**。
+
+> **判断依据永远是自省，不是 `alembic_version`。** 拿不准就先逐项查目标表/列/索引是否存在。
+
+#### 以后该 stamp 到哪：按规则判，别背版本号
+
+打开 `alembic/versions/` 看「head 到目标之间有没有 ❌ 类变更」：
+
+```bash
+docker compose exec octoever sh -c 'cd /app && alembic history -r f4a5b6c7d8e9:head'
+```
+
+- 有 ❌ → 用「stamp 到它之前 + `upgrade head`」；
+- 全是 ✅ → §4.3 的 `stamp head` 依然适用。
 
 ---
 
@@ -257,6 +346,8 @@ curl -s localhost:8000/metrics | head -5                     # prometheus 文本
 | 依赖落后重建 | crawl 指标/合规/预览缓存报 ImportError 或静默降级 | 按 §0 判断后 §2 重建 |
 | create_all 库直接 alembic | `1050 Table 'xxx' already exists` | §4.3：先 create_all 补表 → `stamp head` |
 | stamp 顺序反了 | 新表（crawl_* 等）永远建不出来 | 必须先显式 create_all 再 stamp（§4.3 顺序） |
+| **版本号落后于实际结构** | `1060 Duplicate column` / `1050`（迁移无存在性守卫） | **§4.6**：`stamp` 到**已生效**的那一笔 → `upgrade head`（别信 `alembic_version`，以自省为准） |
+| **`stamp head` 吞掉改主键类迁移** | 版本号显示 head，但表结构是旧的 → 新代码读新列报错 | **§4.6**：`stamp` 到该迁移**之前** → `upgrade head`；`stamp` 只写版本号，倒回去安全 |
 | 老表列宽未加宽 | 写超长 rule_id 等 MySQL 严格模式报错 | §4.4 定向 `MODIFY` |
 | 迁移半路失败 | `alembic current` 停在中间版本 | 先看停点，别整跑；必要时 §4.3 收敛 |
 | reranker 单独 build | 两个服务镜像互相覆盖 | 永远 `docker compose build octoever reranker` 一起 |
