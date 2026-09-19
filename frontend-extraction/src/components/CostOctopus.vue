@@ -1,3 +1,8 @@
+<!-- 空状态八爪鱼（纯装饰，无 props、无对外 API）。
+     ⚠ 本文件有**两份副本**，因为两个 SPA 各自独立构建、不共享源码目录：
+        · frontend-extraction/src/components/CostOctopus.vue ← 模型配置页空状态（ModelsView.vue）
+        · frontend-alerts/src/components/CostOctopus.vue     ← 成本管理页空状态（SettingsCost.vue）
+     改这里请把那份一起改（与 icons.js 各 SPA 一份是同一个理由）。 -->
 <template>
 <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:360px;padding:20px;">
   <div class="octo-bubble-pop" style="position:relative;background:var(--c-surface);border:2px solid var(--c-border-light);border-radius:20px;padding:14px 20px;max-width:340px;margin-bottom:24px;box-shadow:0 4px 20px rgba(0,0,0,.06);text-align:center;">

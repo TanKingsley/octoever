@@ -258,7 +258,7 @@ async function loadAlerts() {
     alertChannels.value = (cj.channels || []).filter(c => c && c.type)
     // 个人渠道 + 当前角色。角色只用来把租户级那栏对非管理员设成只读，
     // 免得点开编辑器→保存→404/403 被 catch 吞掉（写门槛仍由后端决定，这里只是不给死路）。
-    if (!myRole.value) { try { myRole.value = ((await (await app.api('/api/v1/auth/me')).json()).role) || '' } catch (e) {} }
+    if (!myRole.value) { try { myRole.value = ((await (await app.api('/api/v1/auth/me')).json()).role) || '' } catch (e) { /* 静默忽略：原行为，失败时保持原状、不打断渲染 */ } }
     // 单独兜底：个人渠道拿不到不该把规则/历史一起拖垮（外层 try 一失败整页就空了）
     try {
       const mr = await app.api('/api/v1/alerts/my-channels'); const mj = await mr.json()
@@ -271,7 +271,7 @@ async function loadAlerts() {
       const sr = await app.api('/api/v1/alerts/subscriptions/mine'); const sj = await sr.json()
       myAlertSubs.value = (sj.subscriptions || []).map(s => subKey(s.target_type, s.target_id))
     } catch (e) { myAlertSubs.value = [] }
-  } catch (e) {}
+  } catch (e) { /* 静默忽略：原行为，失败时保持原状、不打断渲染 */ }
 }
 // 订阅/取消订阅本条规则。后端把 user_id 钉死成当前登录用户，这里只决定发哪个动词。
 async function toggleAlertSub(r) {
@@ -317,10 +317,10 @@ async function saveAlertRule(rule) {
     else if (c.type === 'resource') { body.trigger_config.operator = '>'; body.trigger_config.threshold = c.threshold || 1000000 }
   }
   const url = isNew ? '/api/v1/alerts/rules' : '/api/v1/alerts/rules/' + r.id
-  try { await app.api(url, { method: isNew ? 'POST' : 'PUT', body: body }); alertRuleEdit.value = null; loadAlerts() } catch (e) {}
+  try { await app.api(url, { method: isNew ? 'POST' : 'PUT', body: body }); alertRuleEdit.value = null; loadAlerts() } catch (e) { /* 静默忽略：原行为，失败时保持原状、不打断渲染 */ }
 }
 async function toggleAlertEnabled(r) { r.enabled = !r.enabled; try { await app.api('/api/v1/alerts/rules/' + r.id, { method: 'PUT', body: { enabled: r.enabled } }) } catch (e) { r.enabled = !r.enabled } }
-async function deleteAlertRule(r) { try { await app.api('/api/v1/alerts/rules/' + r.id, { method: 'DELETE' }); loadAlerts() } catch (e) {} }
+async function deleteAlertRule(r) { try { await app.api('/api/v1/alerts/rules/' + r.id, { method: 'DELETE' }); loadAlerts() } catch (e) { /* 静默忽略：原行为，失败时保持原状、不打断渲染 */ } }
 // scope: 'tenant'（全租户，需管理员）| 'mine'（个人，任何人）。只影响请求路径。
 function openAlertChannelConfig(ch, scope) {
   if (scope === 'tenant' && !isAdmin.value) { app.t('租户级渠道需管理员权限', 'error'); return }

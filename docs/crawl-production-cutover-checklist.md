@@ -33,7 +33,8 @@
 
 ### 1.2 告警要「真到人」——目前最大缺口
 巡检/失败/反爬暂停告警的代码链路全通（发 alert_history + 按渠道投递），但默认**不投递**：
-- [ ] 在**超管「告警渠道」设置页**（frontend-extraction SettingsAlerts.vue）配置并启用**至少一个**渠道：
+- [ ] 在**「告警通知」页**（`/alerts` —— 爬虫侧栏 / 主壳侧栏 / 门户左导航栏均可进入）
+  配置并启用**至少一个**渠道：
   - 支持类型：`wecom`（企业微信机器人）/ `feishu`（飞书，可带签名）/ `email`（SMTP）/
     `webhook`（通用，支持 method/headers/body 模板）/ `sms`（阿里云）。
   - `email` 渠道只要配了全局 `SMTP_HOST / SMTP_USERNAME / SMTP_PASSWORD / SMTP_FROM_ADDR`

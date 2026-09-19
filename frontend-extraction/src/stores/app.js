@@ -6,13 +6,15 @@ import { ref } from 'vue'
 
 export const useAppStore = defineStore('app', () => {
   const activeTab = ref('tasks')
-  const sysTab = ref('alerts')
-  const sysActive = ref('alerts')
+  const sysTab = ref('review')
+  const sysActive = ref('review')
   const sysTabVersion = ref(0)
-  // 深链支持：/extraction?sys=alerts → 直达「系统设置-告警通知」（爬虫页等跳转入口用）
+  // 深链支持：/extraction?sys=review → 直达「系统设置-审核管理」
+  // v0.90：alerts / cost 已搬去独立顶层页 /alerts（不再是本 SPA 的 tab），故不在白名单里 ——
+  // 旧链接 /extraction?sys=alerts 现在会安静地落到默认 tab，这是预期行为。
   try {
     const _s = new URLSearchParams(window.location.search).get('sys')
-    if (_s && ['alerts', 'cost', 'review', 'schedule', 'perm'].includes(_s)) {
+    if (_s && ['review', 'schedule', 'perm'].includes(_s)) {
       activeTab.value = 'sys'
       sysTab.value = _s
     }

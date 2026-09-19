@@ -20,6 +20,15 @@
           <span>{{ n.label }}</span>
           <span v-if="n.badge" class="badge">{{ n.badge }}</span>
         </div>
+        <!-- v0.90：告警通知是独立顶层页 /alerts（另一个 SPA，整页导航），故不能进上面的 navs ——
+             go() 只认本页 hash。爬虫的每条告警都走这套配置，所以这个入口必须在这。
+             无需任何样式：extraction.css 的 `a{color;text-decoration:none}`（本页也链了它）
+             + .nav-item 的 display/color/gap/padding 已经够。
+             图标只用 app.icons.alert —— crawl 的 icons.js 里没有 notification 键。 -->
+        <a href="/alerts" class="nav-item" title="告警通知">
+          <span style="display:inline-flex;opacity:.85" v-html="app.icons.alert"></span>
+          <span>告警通知</span>
+        </a>
       </nav>
 
       <div class="sidebar-fold-btn" @click="toggleSidebar" :title="collapsed ? '展开侧栏' : '折叠侧栏'">

@@ -1,7 +1,7 @@
 <template>
+  <!-- v0.90：告警通知 / 成本管理已搬到独立顶层页 /alerts（供爬虫、主壳、根门户统一进入）。
+       本页只剩 审核 / 调度 / 权限 三项。setupSplitDrag 保留 —— SettingsReview 仍用 .review-stats-divider。 -->
   <div class="main-body">
-    <SettingsAlerts v-if="active==='alerts'" ref="alertsRef" />
-    <SettingsCost v-if="active==='cost'" ref="costRef" />
     <SettingsReview v-if="active==='review'" ref="reviewRef" />
     <SettingsSchedule v-if="active==='schedule'" ref="scheduleRef" />
     <SettingsPerm v-if="active==='perm'" ref="permRef" />
@@ -11,24 +11,18 @@
 <script setup>
 import { ref, watch, onMounted, nextTick } from 'vue'
 import { useAppStore } from '../stores/app.js'
-import SettingsAlerts from './SettingsAlerts.vue'
-import SettingsCost from './SettingsCost.vue'
 import SettingsReview from './SettingsReview.vue'
 import SettingsSchedule from './SettingsSchedule.vue'
 import SettingsPerm from './SettingsPerm.vue'
 
 const app = useAppStore()
-const active = ref('alerts')
+const active = ref('review')
 
-const alertsRef = ref(null)
-const costRef = ref(null)
 const reviewRef = ref(null)
 const scheduleRef = ref(null)
 const permRef = ref(null)
 
 const loaderMap = {
-  alerts: () => alertsRef.value?.loadAlerts?.(),
-  cost: () => costRef.value?.loadCost?.(),
   review: () => reviewRef.value?.loadReview?.(),
   schedule: () => scheduleRef.value?.loadSched?.(),
   perm: () => permRef.value?.loadPerm?.(),

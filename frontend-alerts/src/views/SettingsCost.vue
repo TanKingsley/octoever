@@ -206,7 +206,7 @@ async function loadCostRecords() {
 }
 async function estimateCurrentQps() {
   costQpsEstimating.value = true
-  try { const ident = costEdit.value?.identifier; if (!ident) return; const res = await (await app.api('/api/v1/cost/models/' + ident + '/records?days=30&limit=2000')).json(); costQpsRecords.value = res.records || [] } catch (e) {}
+  try { const ident = costEdit.value?.identifier; if (!ident) return; const res = await (await app.api('/api/v1/cost/models/' + ident + '/records?days=30&limit=2000')).json(); costQpsRecords.value = res.records || [] } catch (e) { /* 静默忽略：原行为，失败时保持原状、不打断渲染 */ }
   costQpsEstimating.value = false
 }
 const filteredCostModels = computed(() => {
@@ -239,10 +239,10 @@ async function toggleCostModel(m) {
 }
 
 async function loadCost() {
-  try { const d = await (await app.api('/api/v1/cost/models')).json(); costModels.value = Array.isArray(d) ? d : (d.models || d.data || []) } catch (e) {}
-  try { const s = await (await app.api('/api/v1/cost/stats')).json(); costStats.value = s || {} } catch (e) {}
-  try { const ml = await (await app.api('/api/v1/extraction/models')).json(); const arr = Array.isArray(ml) ? ml : (ml.models || ml.data || []); availableModels.value = arr.map(m => ({ ...m, identifier: m.id, has_pricing: (Array.isArray(costModels.value) ? costModels.value : []).some(c => c.id === m.id) })) } catch (e) {}
-  try { const cr = await app.api('/api/v1/alerts/channels'); const cj = await cr.json(); alertChannels.value = (cj.channels || []).filter(c => c && c.type) } catch (e) {}
+  try { const d = await (await app.api('/api/v1/cost/models')).json(); costModels.value = Array.isArray(d) ? d : (d.models || d.data || []) } catch (e) { /* 静默忽略：原行为，失败时保持原状、不打断渲染 */ }
+  try { const s = await (await app.api('/api/v1/cost/stats')).json(); costStats.value = s || {} } catch (e) { /* 静默忽略：原行为，失败时保持原状、不打断渲染 */ }
+  try { const ml = await (await app.api('/api/v1/extraction/models')).json(); const arr = Array.isArray(ml) ? ml : (ml.models || ml.data || []); availableModels.value = arr.map(m => ({ ...m, identifier: m.id, has_pricing: (Array.isArray(costModels.value) ? costModels.value : []).some(c => c.id === m.id) })) } catch (e) { /* 静默忽略：原行为，失败时保持原状、不打断渲染 */ }
+  try { const cr = await app.api('/api/v1/alerts/channels'); const cj = await cr.json(); alertChannels.value = (cj.channels || []).filter(c => c && c.type) } catch (e) { /* 静默忽略：原行为，失败时保持原状、不打断渲染 */ }
 }
 function openCostEdit(m) {
   costFormError.value = ''; costPickedModel.value = ''; costSettleOpen.value = false
@@ -254,7 +254,7 @@ async function saveCost() { const c = JSON.parse(JSON.stringify(costEdit.value))
 
 // Charts
 let _costChartInstances = []
-function disposeCostCharts() { _costChartInstances.forEach(c => { try { c.dispose() } catch (e) {} }); _costChartInstances = [] }
+function disposeCostCharts() { _costChartInstances.forEach(c => { try { c.dispose() } catch (e) { /* 静默忽略：原行为，失败时保持原状、不打断渲染 */ } }); _costChartInstances = [] }
 function renderCostCharts() {
   if (!echarts) return; disposeCostCharts(); const records = costRecords.value; if (!records || !records.length) return
   const dayMap = {}; records.forEach(r => { const d = (r.created_at || '').slice(0, 10); if (!dayMap[d]) dayMap[d] = { cost: 0, calls: 0, input: 0, output: 0 }; dayMap[d].cost += r.cost || 0; dayMap[d].calls += 1; dayMap[d].input += r.input_tokens || 0; dayMap[d].output += r.output_tokens || 0 })

@@ -36,7 +36,7 @@ _PUBLIC_PREFIXES = (
     "/api/v1/auth/sso",  # SSO/OIDC 单点登录（state/callback/exchange/status 均匿名）
     "/api/v1/health",
     "/docs", "/api/docs", "/openapi.json", "/redoc",
-    "/static/", "/js/", "/css/", "/img/", "/extraction-dist/", "/crawl-dist/",
+    "/static/", "/js/", "/css/", "/img/", "/extraction-dist/", "/crawl-dist/", "/alerts-dist/",
     "/share/",  # 分享页面静态壳匿名可访问；数据由 /api/v1/shares/{sid} 匿名接口单独提供
     "/favicon.ico",
 )
@@ -44,6 +44,7 @@ _PUBLIC_PREFIXES = (
 _PUBLIC_EXACT = {
     "/login", "/user", "/dashboard", "/", "/board", "/share", "/extraction", "/spaces",
     "/crawl",  # 爬虫采集板块（与 /extraction 同级，页面壳整页导航不带 Authorization）
+    "/alerts",  # 告警通知 / 成本管理（v0.90；壳匿名可下载，数据仍由 /api/v1/alerts 按 cookie 鉴权）
     "/healthz",  # 根路径轻量存活探针（编排 liveness 匿名探，深度健康检查走 /api/v1/health）
     "/login.html", "/dashboard.html", "/board.html", "/share.html",
     "/api/v1/auth/forgot-password",

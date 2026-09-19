@@ -352,6 +352,11 @@ if static_dir.exists():
     if crawl_dist.exists():
         app.mount("/crawl-dist", StaticFiles(directory=str(crawl_dist)), name="crawl_dist")
 
+    # 告警通知 / 成本管理独立页（v0.90；爬虫、主壳、根门户三处入口共用）
+    alerts_dist = static_dir / "alerts-dist"
+    if alerts_dist.exists():
+        app.mount("/alerts-dist", StaticFiles(directory=str(alerts_dist)), name="alerts_dist")
+
     # 页面路由注册：路径 → 文件名 → 可选 headers
     _PAGES = [
         ("/login",       "login.html"),
@@ -361,6 +366,7 @@ if static_dir.exists():
         ("/board",       "board.html"),
         ("/extraction",  "extraction-dist/index.html"),
         ("/crawl",       "crawl-dist/index.html"),
+        ("/alerts",      "alerts-dist/index.html"),  # 告警通知 / 成本管理（v0.90）
         ("/spaces",      "spaces.html"),
         ("/docs",        "docs.html",  {"Cache-Control": "no-cache, no-store, must-revalidate"}),
     ]

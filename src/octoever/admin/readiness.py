@@ -81,8 +81,8 @@ def _check_alert_channels() -> dict | None:
         "title": "告警渠道未启用",
         "detail": "告警渠道出厂为空且未启用——任务失败、巡检异常、成本告警等全部静默，"
                   "出问题只能靠人盯页面。",
-        "action": "到「智能提取控制台 → 系统设置 → 告警通知」启用至少一个渠道并点测试验证送达",
-        "href": "/extraction?sys=alerts",
+        "action": "到「告警通知」页启用至少一个渠道并点测试验证送达",
+        "href": "/alerts",  # v0.90：告警通知已独立成顶层页（旧地址 /extraction?sys=alerts 会静默落到「审核管理」）
     }
 
 

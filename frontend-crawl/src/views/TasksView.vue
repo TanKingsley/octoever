@@ -356,7 +356,10 @@
           </div>
           <div class="kv"><span class="kv-k">数据源</span><span class="kv-v">{{ drawer.datasource_id || '空间默认库' }}</span></div>
 
-          <div v-if="drawer.error" class="drawer-sec">错误摘要</div>
+          <!-- v0.90：失败时给一条去 /alerts 看告警历史的路。必须 target="_blank" —— 新页面是另一个 SPA，
+               整页跳转会把用户正看着的这个任务抽屉冲掉。
+               float 而非 flex：.drawer-sec 是块级、只有 border-bottom 与文字样式，float:right 直接生效。 -->
+          <div v-if="drawer.error" class="drawer-sec">错误摘要 <a href="/alerts" target="_blank" rel="noopener" style="float:right;font-weight:500">查看告警历史 →</a></div>
           <div v-if="drawer.error" class="err-box">{{ drawer.error }}</div>
 
           <template v-if="drawer.failed_urls && drawer.failed_urls.length">
