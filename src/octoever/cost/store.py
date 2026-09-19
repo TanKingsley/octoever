@@ -86,13 +86,20 @@ def _model_from_row(row: CostModelORM) -> CostModel:
 
 
 def _record_to_row(r: CostRecord, tenant_id: str, record_type: str) -> dict:
-    """成本记录 dataclass → ORM 行数据（带 tenant_id + record_type）。"""
-    data = {"tenant_id": tenant_id, "record_type": record_type}
+    """成本记录 dataclass → ORM 行数据（带 tenant_id + record_type）。
+
+    🔴 `record_type` **以入参为准**（它来自 store 的身份），不是记录自带的那个 ——
+    所以必须放在循环**之后**赋值：`record_type` 现在是 `CostRecord` 的字段，
+    循环会把它一起抄进 data，写在循环前会被 `r.record_type`（默认空串）覆盖掉，
+    结果就是每条记录都落成 `record_type=''`、预算池里凭空多出一个空模块。
+    """
+    data: dict = {"tenant_id": tenant_id}
     for f in CostRecord.__dataclass_fields__:
         val = getattr(r, f)
         if f in _RECORD_DT_FIELDS:
             val = _str_to_dt(val)
         data[f] = val
+    data["record_type"] = record_type
     return data
 
 
@@ -206,29 +213,67 @@ class CostRecord:
     currency: str = "CNY"
     status: str = ""              # success | failed
     created_at: str = ""
+    # 这笔花销来自哪个模块（extraction | nl2sql | crawl …，见 RECORD_TYPES）。
+    # 读侧（成本页明细 / 我的消耗 / 预算）要按模块分栏，所以它是记录的一部分；
+    # ⚠️ 写侧以 **store 的 record_type 为准**，见 `_record_to_row`。
+    record_type: str = ""
+
+
+# ── record_type：成本的「模块」维度 ──────────────────────────────────
+# cost_records 用 record_type 区分这笔花销来自哪个模块，同表不同值天然隔离。
+# 列是 String(16)（models/cost.py:75）→ **新增取值不需要迁移**。
+#
+# v0.97 之前 record_type 是散在 10 处查询里的字面量、两个 store 是复制粘贴的兄弟；
+# 现在提到这里成为一等维度。加一个模块 = RECORD_TYPES 加一项 + 一个 `_RecordStore`
+# 子类（通常直接复用 `_GenericRecordStore`），不必再抄一遍整个 store。
+RECORD_TYPE_EXTRACTION = "extraction"
+RECORD_TYPE_NL2SQL = "nl2sql"
+# v0.97 登记：爬虫目前不调 LLM（零 token 消耗），这里先把取值与读写通道铺好 ——
+# 将来爬虫接模型时只需 `wrap_llm(..., record_type=RECORD_TYPE_CRAWL)`。
+RECORD_TYPE_CRAWL = "crawl"
+
+RECORD_TYPES: tuple[str, ...] = (RECORD_TYPE_EXTRACTION, RECORD_TYPE_NL2SQL, RECORD_TYPE_CRAWL)
+
+# 展示用中文名 —— 成本页与用户中心「我的消耗」共用，前端不再各抄一份映射。
+RECORD_TYPE_LABELS: dict[str, str] = {
+    RECORD_TYPE_EXTRACTION: "智能提取",
+    RECORD_TYPE_NL2SQL: "数据问答",
+    RECORD_TYPE_CRAWL: "爬虫采集",
+}
 
 
 # ═══════════════════════════════════════════════════════════
 # 存储层
 # ═══════════════════════════════════════════════════════════
 
-class CostStore:
-    """成本数据持久化存储（meta 库 cost_models / cost_records 表，record_type='extraction'）。
+class _RecordStore:
+    """成本记录存储基类：一个租户 × 一种 record_type。
 
-    历史 JSON（data/{tenant}/cost_models.json + cost_records.json）在首次加载时
-    一次性回填进 DB（逐行跳过脏数据），此后 DB 为唯一事实源；add_record 即时
-    INSERT 提交（零丢失，flush_records 仅为 API 兼容占位）。
+    v0.97 抽出。子类只声明两个类属性（`record_type` / `legacy_json_name`），
+    历史 JSON 一次性回填、即时 INSERT、按类型隔离的查询都在这里，不再复制粘贴。
     """
 
-    def __init__(self, tenant_id: str = "default"):
+    record_type: str = ""        # 子类必须声明
+    legacy_json_name: str = ""   # 子类必须声明（历史 JSON 文件名，回填用）
+
+    def _init_records(self, tenant_id: str) -> None:
+        """由子类 __init__ 调用，初始化记录侧状态（模型侧状态由 CostStore 自己管）。"""
         self._tenant_id = tenant_id
-        base = Path(settings.project_root) / "data" / tenant_id
-        self._models_path = base / "cost_models.json"
-        self._records_path = base / "cost_records.json"
+        self._records_path = Path(settings.project_root) / "data" / tenant_id / self.legacy_json_name
         self._lock = threading.Lock()
         self._loaded = False
 
     # ── 载入 / 一次性 JSON → DB 回填 ──
+
+    def _has_records(self, session) -> bool:
+        return (
+            session.query(CostRecordORM)
+            .filter(
+                CostRecordORM.tenant_id == self._tenant_id,
+                CostRecordORM.record_type == self.record_type,
+            )
+            .count() > 0
+        )
 
     def _ensure_loaded(self) -> None:
         """确保历史 JSON 已回填进 DB（一次性；此后所有读写直接走 DB）。"""
@@ -237,35 +282,117 @@ class CostStore:
         with self._lock:
             if self._loaded:
                 return
-            self._backfill_json()
+            session = get_meta_session()
+            try:
+                self._backfill(session)
+            finally:
+                session.close()
             self._loaded = True
 
-    def _backfill_json(self) -> None:
-        """把历史 JSON 一次性回填进 DB（逐行跳过脏数据）。
+    def _backfill(self, session) -> None:
+        """子类可覆写（CostStore 还要回填模型文件）。默认只回填本类型的记录。"""
+        if not self._has_records(session):
+            self._backfill_records(session)
 
-        两个文件各自独立判断：DB 中该租户已有对应数据则跳过（已迁移）。
-        """
+    def _backfill_records(self, session) -> None:
+        """历史 JSON → DB（逐行跳过脏数据）。"""
+        if not self._records_path.exists():
+            return  # 没有历史文件是常态（新类型从第一天就走 DB），不告警
+        try:
+            data = json.loads(self._records_path.read_text())
+        except Exception as e:  # noqa: BLE001  文件损坏属外部数据，告警后跳过
+            logger.warning(f"[cost] {self._records_path.name} JSON 解析失败，跳过回填: {e}")
+            return
+        if not isinstance(data, list):
+            logger.warning(f"[cost] {self._records_path.name} 顶层不是数组，跳过回填")
+            return
+        n = 0
+        for e in data:
+            try:
+                rec = CostRecord(**e)
+            except Exception as e:  # noqa: BLE001  单条坏数据仅跳行
+                logger.warning(f"[cost] 回填 {self._records_path.name} 脏行跳过: {e}")
+                continue
+            if not rec.id:
+                rec.id = _hash_id(rec.model_id + rec.task_id + _now())
+            rec.created_at = rec.created_at or _now()
+            session.add(CostRecordORM(**_record_to_row(rec, self._tenant_id, self.record_type)))
+            n += 1
+        if n:
+            session.commit()
+            logger.info(f"[cost] 历史成本记录回填 DB: {n} 条（type={self.record_type} tenant={self._tenant_id}）")
+
+    # ── 写 ──
+
+    def _insert_record(self, r: CostRecord) -> CostRecord:
+        """即时 INSERT 提交（零丢失，不攒内存）。"""
+        self._ensure_loaded()
+        if not r.id:
+            r.id = _hash_id(r.model_id + r.task_id + _now())
+        r.created_at = _now()
         session = get_meta_session()
         try:
-            has_models = (
-                session.query(CostModelORM)
-                .filter(CostModelORM.tenant_id == self._tenant_id)
-                .count() > 0
-            )
-            has_records = (
-                session.query(CostRecordORM)
-                .filter(
-                    CostRecordORM.tenant_id == self._tenant_id,
-                    CostRecordORM.record_type == "extraction",
-                )
-                .count() > 0
-            )
-            if not has_models and self._models_path.exists():
-                self._backfill_models(session)
-            if not has_records and self._records_path.exists():
-                self._backfill_records(session)
+            session.add(CostRecordORM(**_record_to_row(r, self._tenant_id, self.record_type)))
+            session.commit()
         finally:
             session.close()
+        return r
+
+    # ── 读：唯一查询原语（tenant_id + record_type 恒为必过滤项）──
+
+    def _query_records(self, *, types=None, model_id: str = "", days: int | None = None,
+                       username: str = "", offset: int = 0, limit: int = 50) -> list[CostRecord]:
+        """types=None → 只本类型；传元组 → 这些类型（预算巡检要全部类型，见 get_all_records）。"""
+        self._ensure_loaded()
+        session = get_meta_session()
+        try:
+            q = session.query(CostRecordORM).filter(
+                CostRecordORM.tenant_id == self._tenant_id,
+                CostRecordORM.record_type.in_(types or (self.record_type,)),
+            )
+            if days is not None:
+                q = q.filter(CostRecordORM.created_at >= datetime.now() - timedelta(days=days))
+            if model_id:
+                q = q.filter(CostRecordORM.model_id == model_id)
+            if username:
+                q = q.filter(CostRecordORM.username == username)
+            rows = (
+                q.order_by(CostRecordORM.created_at.desc())
+                .offset(offset).limit(limit).all()
+            )
+            return [_record_from_row(r) for r in rows]
+        finally:
+            session.close()
+
+
+class CostStore(_RecordStore):
+    """成本数据持久化存储（meta 库 cost_models / cost_records 表，record_type='extraction'）。
+
+    历史 JSON（data/{tenant}/cost_models.json + cost_records.json）在首次加载时
+    一次性回填进 DB（逐行跳过脏数据），此后 DB 为唯一事实源；add_record 即时
+    INSERT 提交（零丢失，flush_records 仅为 API 兼容占位）。
+    """
+
+    record_type = RECORD_TYPE_EXTRACTION
+    # 提取侧的历史文件名没有类型后缀（其它类型是 cost_records_{type}.json）
+    legacy_json_name = "cost_records.json"
+
+    def __init__(self, tenant_id: str = "default"):
+        self._init_records(tenant_id)
+        self._models_path = Path(settings.project_root) / "data" / tenant_id / "cost_models.json"
+
+    # ── 载入 / 一次性 JSON → DB 回填 ──
+
+    def _backfill(self, session) -> None:
+        """模型与记录两个文件各自独立判断：DB 中该租户已有对应数据则跳过（已迁移）。"""
+        has_models = (
+            session.query(CostModelORM)
+            .filter(CostModelORM.tenant_id == self._tenant_id)
+            .count() > 0
+        )
+        if not has_models and self._models_path.exists():
+            self._backfill_models(session)
+        super()._backfill(session)  # 本类型的记录（exists + has_records 两道判断在基类里）
 
     def _backfill_models(self, session) -> None:
         try:
@@ -291,31 +418,6 @@ class CostStore:
         if n:
             session.commit()
             logger.info(f"[cost] 历史模型回填 DB: {n} 条（tenant={self._tenant_id}）")
-
-    def _backfill_records(self, session) -> None:
-        try:
-            data = json.loads(self._records_path.read_text())
-        except Exception as e:  # noqa: BLE001  文件损坏属外部数据，告警后跳过
-            logger.warning(f"[cost] {self._records_path.name} JSON 解析失败，跳过回填: {e}")
-            return
-        if not isinstance(data, list):
-            logger.warning(f"[cost] {self._records_path.name} 顶层不是数组，跳过回填")
-            return
-        n = 0
-        for e in data:
-            try:
-                rec = CostRecord(**e)
-            except Exception as e:  # noqa: BLE001  单条坏数据仅跳行
-                logger.warning(f"[cost] 回填 {self._records_path.name} 脏行跳过: {e}")
-                continue
-            if not rec.id:
-                rec.id = _hash_id(rec.model_id + rec.task_id + _now())
-            rec.created_at = rec.created_at or _now()
-            session.add(CostRecordORM(**_record_to_row(rec, self._tenant_id, "extraction")))
-            n += 1
-        if n:
-            session.commit()
-            logger.info(f"[cost] 历史成本记录回填 DB: {n} 条（tenant={self._tenant_id}）")
 
     # ── 模型 CRUD ──
 
@@ -483,62 +585,38 @@ class CostStore:
     # ── 成本记录 ──
 
     def add_record(self, r: CostRecord) -> CostRecord:
-        self._ensure_loaded()
-        if not r.id:
-            r.id = _hash_id(r.model_id + r.task_id + _now())
-        r.created_at = _now()
-        session = get_meta_session()
-        try:
-            session.add(CostRecordORM(**_record_to_row(r, self._tenant_id, "extraction")))
-            session.commit()
-        finally:
-            session.close()
-        return r
+        """写入一条提取成本记录（即时 INSERT）。"""
+        return self._insert_record(r)
 
     def flush_records(self):
         """兼容占位：add_record 已即时写库，无需批量刷盘。"""
 
     def get_all_records(self, limit: int = 200000) -> list[CostRecord]:
-        """返回该租户全部提取成本记录（巡检按周期聚合用，不限日期窗）。"""
-        self._ensure_loaded()
-        session = get_meta_session()
-        try:
-            rows = (
-                session.query(CostRecordORM)
-                .filter(
-                    CostRecordORM.tenant_id == self._tenant_id,
-                    CostRecordORM.record_type == "extraction",
-                )
-                .order_by(CostRecordORM.created_at.desc())
-                .limit(limit)
-                .all()
-            )
-            return [_record_from_row(r) for r in rows]
-        finally:
-            session.close()
+        """返回该租户**全部模块**的成本记录（不限日期窗）。
 
-    def get_records(self, model_id: str = "", days: int = 30, offset: int = 0, limit: int = 50) -> list[CostRecord]:
-        self._ensure_loaded()
-        cutoff = datetime.now() - timedelta(days=days)
-        session = get_meta_session()
-        try:
-            q = session.query(CostRecordORM).filter(
-                CostRecordORM.tenant_id == self._tenant_id,
-                CostRecordORM.record_type == "extraction",
-                CostRecordORM.created_at >= cutoff,
-            )
-            if model_id:
-                q = q.filter(CostRecordORM.model_id == model_id)
-            rows = (
-                q.order_by(CostRecordORM.created_at.desc())
-                .offset(offset).limit(limit).all()
-            )
-            return [_record_from_row(r) for r in rows]
-        finally:
-            session.close()
+        🔴 v0.97：这里**刻意不再按 record_type 过滤**。它是预算巡检
+        （`background.py run_cost_patrol`）的唯一数据源，而口径已拍板为
+        「一个模型一个预算池」—— 提取 / 数据问答 / 将来爬虫的花费都算进
+        同一个模型的预算。过滤掉任何一类，那类的花费就永远不计入预算。
+        """
+        return self._query_records(types=RECORD_TYPES, limit=limit)
+
+    def get_records(self, model_id: str = "", days: int = 30, offset: int = 0,
+                    limit: int = 50, record_type: str = "") -> list[CostRecord]:
+        """按模型取成本明细。record_type 留空 = **全部模块**（与预算池口径一致）。"""
+        types = (record_type,) if record_type else RECORD_TYPES
+        return self._query_records(types=types, model_id=model_id, days=days,
+                                   offset=offset, limit=limit)
 
     def get_stats(self, days: int = 30) -> dict:
-        """获取整体成本统计。"""
+        """获取整体成本统计（**全部模块**，`per_module` 给按模块分栏）。
+
+        🔴 v0.97：这里同样不再按 record_type 过滤。改前只聚合 `extraction`，
+        而 `_Nl2sqlCostStore` **没有任何 API 读方** —— 数据问答的成本一直写库、
+        却从没在任何页面上显示过（生产库实测 173 行 / ¥7.26 被静默漏掉）。
+        `total_cost` / `total_calls` / `per_model` 现在是全模块合计，
+        `per_module` 给前端做「各模块消耗」分栏。原有键**一个不少**（成本页直读）。
+        """
         self._ensure_loaded()
         cutoff = datetime.now() - timedelta(days=days)
         session = get_meta_session()
@@ -547,7 +625,6 @@ class CostStore:
                 session.query(CostRecordORM)
                 .filter(
                     CostRecordORM.tenant_id == self._tenant_id,
-                    CostRecordORM.record_type == "extraction",
                     CostRecordORM.created_at >= cutoff,
                 )
                 .all()
@@ -564,6 +641,11 @@ class CostStore:
         today_calls = 0
         today = _time.strftime("%Y-%m-%d")
         per_model: dict[str, dict] = {}
+        # 三个模块都预置成零桶：前端不必判 undefined，爬虫接了模型也不用改前端。
+        per_module: dict[str, dict] = {
+            t: {"cost": 0.0, "calls": 0, "input_tokens": 0, "output_tokens": 0}
+            for t in RECORD_TYPES
+        }
 
         for row in rows:
             r = _record_from_row(row)
@@ -575,6 +657,13 @@ class CostStore:
                 per_model[r.model_id] = {"cost": 0.0, "calls": 0, "name": r.model_name}
             per_model[r.model_id]["cost"] += r.cost
             per_model[r.model_id]["calls"] += 1
+            # 库里可能有 RECORD_TYPES 之外的存量取值 → setdefault 兜住，别丢账
+            bucket = per_module.setdefault(
+                row.record_type, {"cost": 0.0, "calls": 0, "input_tokens": 0, "output_tokens": 0})
+            bucket["cost"] += r.cost
+            bucket["calls"] += 1
+            bucket["input_tokens"] += r.input_tokens
+            bucket["output_tokens"] += r.output_tokens
 
         # 计算预算使用率（兼容新旧字段）
         alert_count = 0
@@ -590,12 +679,98 @@ class CostStore:
             m.total_calls = per_model.get(m.identifier, {}).get("calls", 0)
             m.today_calls = 0
 
+        for t, b in per_module.items():
+            b["cost"] = round(b["cost"], 2)
+
         return {
             "total_cost": round(total_cost, 2),
             "total_calls": total_calls,
             "today_calls": today_calls,
             "alert_count": alert_count,
             "per_model": per_model,
+            "per_module": per_module,
+            "record_type_labels": RECORD_TYPE_LABELS,
+        }
+
+    # ── 个人消耗（用户中心「我的消耗」）──
+
+    def get_user_usage(self, username: str, days: int = 30, limit: int = 100) -> dict:
+        """某用户本人的成本消耗，按 record_type × 模型 聚合 + 最近明细。
+
+        🔴 `username` 由调用方从 `request.scope["username"]` 取（服务端身份），
+        **绝不从 query / body 读** —— 否则等于把别人的账本开放成可越权查询。
+
+        归属只认 `cost_records.username`：命中不了就是「未归属」，**不猜、不回落**。
+        未归属条数一并返回，前端如实说明而不是静默吞掉。
+        """
+        self._ensure_loaded()
+        cutoff = datetime.now() - timedelta(days=days)
+        session = get_meta_session()
+        try:
+            rows = (
+                session.query(CostRecordORM)
+                .filter(
+                    CostRecordORM.tenant_id == self._tenant_id,
+                    CostRecordORM.created_at >= cutoff,
+                )
+                .order_by(CostRecordORM.created_at.desc())
+                .all()
+            )
+        finally:
+            session.close()
+
+        mine: list = []
+        unattributed = 0
+        for row in rows:
+            if not (row.username or "").strip():
+                unattributed += 1
+                continue
+            if row.username == username:
+                mine.append(_record_from_row(row))
+
+        total_cost = 0.0
+        per_module: dict[str, dict] = {
+            t: {"cost": 0.0, "calls": 0, "input_tokens": 0, "output_tokens": 0}
+            for t in RECORD_TYPES
+        }
+        per_model: dict[str, dict] = {}
+        for r in mine:
+            total_cost += r.cost
+            # 按模块分桶（用记录自身的 record_type；RECORD_TYPES 之外的存量值 setdefault 兜住，别丢账）
+            tbucket = per_module.setdefault(
+                r.record_type, {"cost": 0.0, "calls": 0, "input_tokens": 0, "output_tokens": 0})
+            tbucket["cost"] += r.cost
+            tbucket["calls"] += 1
+            tbucket["input_tokens"] += r.input_tokens
+            tbucket["output_tokens"] += r.output_tokens
+            key = r.model_id or r.model_name or "未知模型"
+            if key not in per_model:
+                per_model[key] = {"cost": 0.0, "calls": 0, "name": r.model_name or key}
+            per_model[key]["cost"] += r.cost
+            per_model[key]["calls"] += 1
+
+        for t, b in per_module.items():
+            b["cost"] = round(b["cost"], 2)
+        for b in per_model.values():
+            b["cost"] = round(b["cost"], 2)
+
+        return {
+            "username": username,
+            "days": days,
+            "total_cost": round(total_cost, 2),
+            "total_calls": len(mine),
+            "per_module": per_module,
+            "per_model": per_model,
+            "record_type_labels": RECORD_TYPE_LABELS,
+            "unattributed_calls": unattributed,
+            "records": [
+                {"id": r.id, "record_type": r.record_type, "task_id": r.task_id,
+                 "task_name": r.task_name, "model_id": r.model_id, "model_name": r.model_name,
+                 "input_tokens": r.input_tokens, "output_tokens": r.output_tokens,
+                 "cost": r.cost, "currency": r.currency, "status": r.status,
+                 "created_at": r.created_at}
+                for r in mine[: max(0, int(limit))]
+            ],
         }
 
 
@@ -612,11 +787,17 @@ class CostTrackingLLM:
     """
 
     def __init__(self, llm, label: str = "", username: str = "",
-                 use_main_store: bool = False, tenant_id: str = "default"):
+                 use_main_store: bool = False, tenant_id: str = "default",
+                 record_type: str = ""):
         object.__setattr__(self, "_llm", llm)
         object.__setattr__(self, "_label", label)
         object.__setattr__(self, "_username", username)
+        # v0.97：`use_main_store` 这个布尔其实是「记到哪个 record_type」的替身。
+        # 保留它做向后兼容（存量调用点不改），但真正的判据收敛成 record_type ——
+        # 爬虫将来接模型时传 `record_type=RECORD_TYPE_CRAWL` 即可，不必再加一个布尔。
         object.__setattr__(self, "_use_main_store", use_main_store)
+        object.__setattr__(self, "_record_type", record_type or (
+            RECORD_TYPE_EXTRACTION if use_main_store else RECORD_TYPE_NL2SQL))
         object.__setattr__(self, "_tenant_id", tenant_id)
 
     def set_context(self, label: str = "", username: str = "", tenant_id: str | None = None):
@@ -671,11 +852,19 @@ class CostTrackingLLM:
                 f"耗时 {elapsed:.2f}s | "
                 f"input={in_t}tok output={out_t}tok | 输出 {out_len} 字符"
             )
-        if self._use_main_store:
-            asyncio.ensure_future(
-                record_extraction_cost(response, self._label, self._username, tenant_id=self._tenant_id))
+        # 两条定价路径的既有逻辑**刻意不合并**（提取侧与数据问答侧的计费分支略有差异，
+        # 合并=改变存量账面）。这里只把「记到哪个 record_type」这一个维度抽出来。
+        # 判据是 `record_type == extraction`（不是旧的 `use_main_store`）：存量两侧取值完全一致
+        # （提取 = True = extraction；数据问答 = False = nl2sql），行为零变化；
+        # 将来 crawl 走 `_do_record`（通用路径：按响应 model_name 匹配 + 含图片计价）。
+        if self._record_type == RECORD_TYPE_EXTRACTION:
+            asyncio.ensure_future(record_extraction_cost(
+                response, self._label, self._username,
+                tenant_id=self._tenant_id, record_type=self._record_type))
         else:
-            asyncio.ensure_future(_do_record(response, self._label, self._username, tenant_id=self._tenant_id))
+            asyncio.ensure_future(_do_record(
+                response, self._label, self._username,
+                tenant_id=self._tenant_id, record_type=self._record_type))
         return response
 
 
@@ -702,11 +891,16 @@ def invalidate_models_cache(tenant_id: str | None = None):
             _models_cache.pop(tenant_id, None)
 
 
-async def record_extraction_cost(response, label: str = "extraction", username: str = "", tenant_id: str = "default"):
-    """记录提取引擎 LLM 调用成本（写入主 cost_records.json，非 NL2SQL 文件）。"""
+async def record_extraction_cost(response, label: str = "extraction", username: str = "",
+                                 tenant_id: str = "default",
+                                 record_type: str = RECORD_TYPE_EXTRACTION):
+    """记录提取引擎 LLM 调用成本（写入主 cost_records 表，非 NL2SQL 文件）。"""
     try:
-        store = get_cost_store(tenant_id)
-        models = {m.identifier: m for m in store.list_models()}
+        store = _get_record_store(record_type, tenant_id)
+        # 🔴 模型表是**租户级**的，与 record_type 无关 —— 一律从 CostStore 取。
+        # 别改成 `store.list_models()`：`_GenericRecordStore`（crawl 等通用类型）**没有**这个方法，
+        # 而下面那个裸 `except: pass` 会把 AttributeError 吞掉，表现为「成本静默不记账」。
+        models = {m.identifier: m for m in get_cost_store(tenant_id).list_models()}
         if not models:
             return
         import time
@@ -744,8 +938,9 @@ async def record_extraction_cost(response, label: str = "extraction", username: 
         pass
 
 
-async def _do_record(response, label: str, username: str = "", tenant_id: str = "default"):
-    """内部：写入 NL2SQL/洞察成本记录（独立文件，不和提取混在一起，按租户落盘）。"""
+async def _do_record(response, label: str, username: str = "", tenant_id: str = "default",
+                     record_type: str = RECORD_TYPE_NL2SQL):
+    """内部：写入非提取模块的成本记录（同表不同 record_type，与提取天然隔离）。"""
     import logging
     logger = logging.getLogger(__name__)
     try:
@@ -768,7 +963,7 @@ async def _do_record(response, label: str, username: str = "", tenant_id: str = 
             logger.debug(f"[成本] {label}: token 为 0 (keys={list(usage.keys())})，跳过")
             return
 
-        nl2sql_store = _get_nl2sql_store(tenant_id)
+        rec_store = _get_record_store(record_type, tenant_id)
         # 优先匹配 response 中的 model_name，避免向所有模型重复记账
         resp_model = (meta.get("model_name", "") or "").strip().lower()
         recorded = 0
@@ -795,7 +990,7 @@ async def _do_record(response, label: str, username: str = "", tenant_id: str = 
                 cost=round(cost_val, 6),
                 currency=model.currency, status="success",
             )
-            nl2sql_store.add(record)
+            rec_store.add(record)
             recorded += 1
             logger.info(
                 f"[成本] {label} user={username} model={identifier} input={input_t} output={output_t}"
@@ -807,103 +1002,58 @@ async def _do_record(response, label: str, username: str = "", tenant_id: str = 
 
 
 def wrap_llm(llm, label: str = "", username: str = "", use_main_store: bool = False,
-             tenant_id: str = "default"):
-    """给 LLM 实例包一层成本追踪代理。"""
-    return CostTrackingLLM(llm, label, username, use_main_store, tenant_id) if llm else llm
+             tenant_id: str = "default", record_type: str = ""):
+    """给 LLM 实例包一层成本追踪代理。
+
+    `record_type` 决定这笔花销记到哪个模块（见 RECORD_TYPES）。存量调用点继续用
+    `use_main_store=True` 表示提取侧；**爬虫接入时传 `record_type=RECORD_TYPE_CRAWL`**。
+    """
+    return CostTrackingLLM(llm, label, username, use_main_store, tenant_id, record_type) if llm else llm
 
 
-# ── NL2SQL 独立成本记录 ──
+# ── 通用记录 store（数据问答 / 爬虫 / 将来任何新模块）──
 
-class _Nl2sqlCostStore:
+class _GenericRecordStore(_RecordStore):
+    """按 record_type 参数化的成本记录 store —— 没有专属模型/统计需求的模块用它。
+
+    历史 JSON 文件名按类型推导：`cost_records_{record_type}.json`
+    （`nl2sql` → `cost_records_nl2sql.json`，与 v0.97 之前的文件名一致）。
+    """
+
+    def __init__(self, tenant_id: str = "default", record_type: str = RECORD_TYPE_NL2SQL):
+        self.record_type = record_type
+        self.legacy_json_name = f"cost_records_{record_type}.json"
+        self._init_records(tenant_id)
+
+    # 基类里叫 `_ensure_loaded`，这里保留旧名 `_load` 给存量调用点/测试
+    def _load(self):
+        self._ensure_loaded()
+
+    def add(self, r: CostRecord) -> CostRecord:
+        return self._insert_record(r)
+
+    # `_do_record` 走 `add`，但统一走 `add_record` 更省心（两个名字都能用）
+    def add_record(self, r: CostRecord) -> CostRecord:
+        return self._insert_record(r)
+
+    def flush(self):
+        """兼容占位：add 已即时写库，无需批量刷盘。"""
+
+    def flush_records(self):
+        """兼容占位（与 CostStore 同名，供 flush_all_cost_stores 统一调用）。"""
+
+    def get_records(self, days: int = 30, offset: int = 0, limit: int = 50) -> list[CostRecord]:
+        return self._query_records(days=days, offset=offset, limit=limit)
+
+
+class _Nl2sqlCostStore(_GenericRecordStore):
     """NL2SQL 查询 + 洞察/追问成本记录（meta 库 cost_records，record_type='nl2sql'）。
 
     与提取成本（CostStore）同表不同 record_type，天然隔离；add 即时 INSERT。
     """
 
     def __init__(self, tenant_id: str = "default"):
-        self._tenant_id = tenant_id
-        base = Path(settings.project_root) / "data" / tenant_id
-        self._path = base / "cost_records_nl2sql.json"
-        self._lock = threading.Lock()
-        self._loaded = False
-
-    def _load(self):
-        """首次加载：历史 JSON 一次性回填 DB（逐行跳过脏数据，同 CostStore）。"""
-        if self._loaded:
-            return
-        with self._lock:
-            if self._loaded:
-                return
-            session = get_meta_session()
-            try:
-                has_records = (
-                    session.query(CostRecordORM)
-                    .filter(
-                        CostRecordORM.tenant_id == self._tenant_id,
-                        CostRecordORM.record_type == "nl2sql",
-                    )
-                    .count() > 0
-                )
-                if not has_records and self._path.exists():
-                    try:
-                        data = json.loads(self._path.read_text())
-                    except Exception as e:  # noqa: BLE001  文件损坏属外部数据，告警后跳过
-                        logger.warning(f"[cost] {self._path.name} JSON 解析失败，跳过回填: {e}")
-                        data = None
-                    if isinstance(data, list):
-                        n = 0
-                        for e in data:
-                            try:
-                                rec = CostRecord(**e)
-                            except Exception as e:  # noqa: BLE001  单条坏数据仅跳行
-                                logger.warning(f"[cost] 回填 {self._path.name} 脏行跳过: {e}")
-                                continue
-                            if not rec.id:
-                                rec.id = _hash_id(rec.model_id + rec.task_id + _now())
-                            rec.created_at = rec.created_at or _now()
-                            session.add(CostRecordORM(**_record_to_row(rec, self._tenant_id, "nl2sql")))
-                            n += 1
-                        if n:
-                            session.commit()
-                            logger.info(f"[cost] 历史 NL2SQL 成本回填 DB: {n} 条（tenant={self._tenant_id}）")
-            finally:
-                session.close()
-            self._loaded = True
-
-    def add(self, r: CostRecord):
-        self._load()
-        if not r.id:
-            r.id = _hash_id(r.model_id + r.task_id + _now())
-        r.created_at = _now()
-        session = get_meta_session()
-        try:
-            session.add(CostRecordORM(**_record_to_row(r, self._tenant_id, "nl2sql")))
-            session.commit()
-        finally:
-            session.close()
-
-    def flush(self):
-        """兼容占位：add 已即时写库，无需批量刷盘。"""
-
-    def get_records(self, days: int = 30, offset: int = 0, limit: int = 50):
-        self._load()
-        cutoff = datetime.now() - timedelta(days=days)
-        session = get_meta_session()
-        try:
-            rows = (
-                session.query(CostRecordORM)
-                .filter(
-                    CostRecordORM.tenant_id == self._tenant_id,
-                    CostRecordORM.record_type == "nl2sql",
-                    CostRecordORM.created_at >= cutoff,
-                )
-                .order_by(CostRecordORM.created_at.desc())
-                .offset(offset).limit(limit)
-                .all()
-            )
-            return [_record_from_row(r) for r in rows]
-        finally:
-            session.close()
+        super().__init__(tenant_id, RECORD_TYPE_NL2SQL)
 
 
 _nl2sql_stores: dict[str, _Nl2sqlCostStore] = {}
@@ -915,6 +1065,29 @@ def _get_nl2sql_store(tenant_id: str = "default") -> _Nl2sqlCostStore:
         if tenant_id not in _nl2sql_stores:
             _nl2sql_stores[tenant_id] = _Nl2sqlCostStore(tenant_id=tenant_id)
         return _nl2sql_stores[tenant_id]
+
+
+# 通用 store 注册表：key = (tenant_id, record_type)（nl2sql 走它自己的单例，见上）
+_record_stores: dict[tuple[str, str], _GenericRecordStore] = {}
+_record_store_lock = threading.Lock()
+
+
+def _get_record_store(record_type: str, tenant_id: str = "default"):
+    """按 record_type 取写入用的 store。
+
+    `extraction` 有专属的 `CostStore`（模型 CRUD + 统计），其余类型用通用 store。
+    🔴 这是「加一个模块」的唯一入口 —— 新模块只需要在 `RECORD_TYPES` 里登记，
+    不用再抄一份 store，也不用改这里的任何分支（nl2sql 命中上面的专属单例）。
+    """
+    if record_type == RECORD_TYPE_EXTRACTION:
+        return get_cost_store(tenant_id)
+    if record_type == RECORD_TYPE_NL2SQL:
+        return _get_nl2sql_store(tenant_id)
+    with _record_store_lock:
+        key = (tenant_id, record_type)
+        if key not in _record_stores:
+            _record_stores[key] = _GenericRecordStore(tenant_id, record_type)
+        return _record_stores[key]
 
 
 # ── 单例 ──

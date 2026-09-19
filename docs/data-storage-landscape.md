@@ -212,11 +212,17 @@ META_STORE_BACKEND=mysql  # MySQL 模式（当前）
 | 表名 | 说明 | 主要字段 | Store 文件 |
 |------|------|---------|-----------|
 | `cost_models` | 模型计费配置 | id(PK), tenant_id, name, identifier(UNIQUE), provider, pricing_mode(token/token_media/request/duration/periodic), enabled, currency, input/output/image/request/duration_price, periodic_cost, budget_period, budget_limit, warn_enabled/type/value/channels, limit_enabled/type/value/action/channels, throttle_rps, blocked_reason, blocked_at, total_calls, today_calls | `cost/store.py` |
-| `cost_records` | 单次调用成本记录 | id(PK), tenant_id, record_type(extraction/nl2sql), model_id, model_name, task_id, task_name, username, input/output_tokens, image_count, duration_ms, cost, currency, status | `cost/store.py` |
+| `cost_records` | 单次调用成本记录 | id(PK), tenant_id, record_type(extraction/nl2sql/crawl), model_id, model_name, task_id, task_name, username, input/output_tokens, image_count, duration_ms, cost, currency, status | `cost/store.py` |
 
-**关键设计**：`cost_records` 通过 `record_type` 区分来源：
+**关键设计**：`cost_records` 通过 `record_type` 区分来源（取值集见 `cost/store.py` 的 `RECORD_TYPES`
+—— **它是这个维度的唯一定义处**，列是 `String(16)`，加一个模块不需要迁移）：
 - `record_type="extraction"` → 数据提取的 LLM 调用（`CostStore` 管理）
 - `record_type="nl2sql"` → NL2SQL 查询的 LLM 调用（`_Nl2sqlCostStore` 管理）
+- `record_type="crawl"` → 爬虫的 LLM 调用（v0.97 登记；爬虫**当前不调 LLM**，故暂时零记录）
+- 其它类型 → 通用 `_GenericRecordStore`（加模块只需在 `RECORD_TYPES` 登记一项）
+
+⚠️ **`record_type` 只做展示维度，不做预算隔离**：`get_all_records()`（预算巡检的唯一数据源）
+刻意返回**全部类型**，口径是「一个模型一个预算池」—— 按类型过滤会让那类花销永远不进预算。
 
 **流程**：
 

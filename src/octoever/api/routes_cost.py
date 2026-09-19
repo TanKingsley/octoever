@@ -21,6 +21,7 @@ router = APIRouter(prefix="/cost", tags=["cost"])
 
 @router.get("/models")
 async def list_models(request: Request):
+    _require_role(request, "analyst")
     store = get_cost_store(get_tenant(request))
     models = store.list_models()
 
@@ -170,6 +171,7 @@ async def check_identifier(identifier: str, request: Request):
 
 @router.get("/stats")
 async def get_stats(request: Request):
+    _require_role(request, "analyst")
     return get_cost_store(get_tenant(request)).get_stats()
 
 
@@ -179,16 +181,40 @@ async def get_model_records(
     identifier: str,
     days: int = Query(30),
     offset: int = Query(0),
-    limit: int = Query(50)):
+    limit: int = Query(50),
+    record_type: str = Query("", description="按模块筛；留空 = 全部模块")):
+    _require_role(request, "analyst")
     store = get_cost_store(get_tenant(request))
     m = store.get_model(identifier)
     if not m:
         raise HTTPException(status_code=404, detail="模型不存在")
-    records = store.get_records(model_id=identifier, days=days, offset=offset, limit=limit)
+    records = store.get_records(model_id=identifier, days=days, offset=offset,
+                                limit=limit, record_type=record_type)
     return {"records": [
-        {"id": r.id, "task_id": r.task_id, "task_name": r.task_name, "username": r.username,
+        {"id": r.id, "record_type": r.record_type,
+         "task_id": r.task_id, "task_name": r.task_name, "username": r.username,
          "input_tokens": r.input_tokens, "output_tokens": r.output_tokens,
          "image_count": r.image_count, "duration_ms": r.duration_ms,
          "cost": r.cost, "currency": r.currency, "status": r.status, "created_at": r.created_at}
         for r in records
     ]}
+
+
+# ═══════════════════════════════════════════════════════════
+# 个人消耗（用户中心「我的消耗」）
+# ═══════════════════════════════════════════════════════════
+
+@router.get("/my-usage")
+async def get_my_usage(request: Request, days: int = Query(30), limit: int = Query(100)):
+    """当前登录用户**本人**的成本消耗 —— 按模块 × 模型聚合 + 最近明细。
+
+    🔴 **无角色门**（与用户中心「通知渠道」同口径）：这是低权限用户唯一能读的成本接口，
+    低权限用户本就该看得到自己的花销。越权风险由身份来源封死而非角色门：
+    username **只从 `request.scope["username"]` 取**（TenantMiddleware 注入的服务端身份），
+    请求里塞 `?username=xxx` / body 里的同名字段**一律不读**。
+    """
+    username = (request.scope.get("username") or "").strip()
+    if not username:
+        raise HTTPException(status_code=401, detail="未登录")
+    return get_cost_store(get_tenant(request)).get_user_usage(
+        username, days=days, limit=limit)

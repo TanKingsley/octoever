@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
@@ -37,9 +38,11 @@ def cost_env(tmp_path, monkeypatch):
     # 清空模块级单例，避免跨测试污染
     _mod._stores.clear()
     _mod._nl2sql_stores.clear()
+    _mod._record_stores.clear()
     yield tmp_path
     _mod._stores.clear()
     _mod._nl2sql_stores.clear()
+    _mod._record_stores.clear()
 
 
 def test_dirty_row_skipped_not_whole_file(cost_env, caplog):
@@ -234,7 +237,11 @@ def test_tenant_scoped_records(cost_env):
 
 
 def test_nl2sql_and_extraction_same_table_isolated(cost_env):
-    """提取成本与 NL2SQL 成本同表不同 record_type，读侧各自隔离。"""
+    """提取成本与 NL2SQL 成本同表不同 record_type，读侧各自隔离。
+
+    ⚠️ v0.97 起 `get_all_records()` **刻意不再隔离**（它是预算巡检的唯一数据源，
+    过滤掉任何一类那个模块就永远不计入预算）—— 隔离改由 `get_records()` 承担。
+    """
     from octoever.cost.store import _get_nl2sql_store
 
     store = get_cost_store("default")
@@ -242,5 +249,111 @@ def test_nl2sql_and_extraction_same_table_isolated(cost_env):
     store.add_record(CostRecord(id="ext1", model_id="m1", cost=1.0))
     nl.add(CostRecord(id="nl1", model_id="m2", cost=2.0))
 
-    assert [r.id for r in store.get_all_records()] == ["ext1"]
+    # 显式指定 record_type 即按模块隔离
+    assert [r.id for r in store.get_records(days=365, record_type="extraction")] == ["ext1"]
+    assert [r.id for r in store.get_records(days=365, record_type="nl2sql")] == ["nl1"]
+    # 通用 store 天生只认自己那一类
     assert [r.id for r in nl.get_records(days=365)] == ["nl1"]
+    # 不指定 = 全部模块（成本页明细表口径，也是 NL2SQL 不再漏报的原因）
+    assert sorted(r.id for r in store.get_records(days=365)) == ["ext1", "nl1"]
+
+    # 🔴 预算口径：get_all_records 必须两类都在（决策 2「一个模型一个预算池」的唯一防线）
+    assert sorted(r.id for r in store.get_all_records()) == ["ext1", "nl1"]
+
+
+# ═══ v0.97：record_type 升为一等维度 ═══
+
+def test_third_record_type_is_isolated_and_generic(cost_env):
+    """第三个类型（crawl）零成本接入：同表隔离、可读可写，且不必抄 store。"""
+    from octoever.cost.store import RECORD_TYPE_CRAWL, _get_record_store
+
+    ext = get_cost_store("default")
+    crawl = _get_record_store(RECORD_TYPE_CRAWL, "default")
+    ext.add_record(CostRecord(id="e1", model_id="m1", cost=1.0))
+    crawl.add_record(CostRecord(id="c1", model_id="m1", cost=3.0))
+
+    assert [r.id for r in crawl.get_records(days=365)] == ["c1"]          # 通用 store 自隔离
+    assert [r.id for r in ext.get_records(days=365, record_type="crawl")] == ["c1"]  # 主 store 可按模块筛
+    # 同一租户同一类型复用同一个实例（注册表记忆化）
+    assert _get_record_store(RECORD_TYPE_CRAWL, "default") is crawl
+    # 三个类型全在预算池里
+    assert sorted(r.id for r in ext.get_all_records()) == ["c1", "e1"]
+
+
+def test_get_stats_per_module_and_legacy_keys(cost_env):
+    """per_module 按 record_type 分桶；且原有键一个都不能少。"""
+    from octoever.cost.store import _get_record_store
+
+    store = get_cost_store("default")
+    store.add_record(CostRecord(id="e1", model_id="m1", model_name="M1", cost=1.0,
+                                input_tokens=10, output_tokens=5))
+    _get_record_store("nl2sql", "default").add_record(
+        CostRecord(id="n1", model_id="m2", model_name="M2", cost=2.0,
+                   input_tokens=20, output_tokens=7))
+
+    st = store.get_stats(days=365)
+
+    # 原有键保持不动（SettingsCost.vue 直读）
+    for k in ("total_cost", "total_calls", "today_calls", "alert_count", "per_model"):
+        assert k in st, f"原有键 {k} 丢了"
+    # per_module 三类齐全（crawl 未写入 → 零桶，不是缺键）
+    assert set(st["per_module"]) == {"extraction", "nl2sql", "crawl"}
+    assert st["per_module"]["crawl"]["cost"] == 0.0
+    assert st["per_module"]["extraction"]["cost"] == 1.0
+    assert st["per_module"]["nl2sql"]["cost"] == 2.0
+    assert st["per_module"]["nl2sql"]["calls"] == 1
+    assert st["per_module"]["nl2sql"]["input_tokens"] == 20
+    assert st["record_type_labels"]["nl2sql"] == "数据问答"
+
+
+def test_get_stats_counts_nl2sql_in_totals(cost_env):
+    """🔴 漏报修复：NL2SQL 的花销必须计入总量（v0.97 前被静默过滤掉）。"""
+    from octoever.cost.store import _get_record_store
+
+    store = get_cost_store("default")
+    store.add_record(CostRecord(id="e1", model_id="m1", cost=1.0))
+    _get_record_store("nl2sql", "default").add_record(CostRecord(id="n1", model_id="m2", cost=2.0))
+
+    st = store.get_stats(days=365)
+    assert st["total_calls"] == 2
+    assert st["total_cost"] == pytest.approx(3.0)
+
+
+def test_record_extraction_cost_with_generic_type_actually_writes(cost_env):
+    """🔴 回归：`record_extraction_cost` 换类型后仍要真记账。
+
+    它内部原本写的是 `store.list_models()` —— 换成通用 store（crawl 这类）后
+    `_GenericRecordStore` **没有这个方法**，而函数体是裸 `except Exception: pass`，
+    于是 AttributeError 被吞掉、表现为「成本静默不记账」。模型表是租户级的，
+    必须从 `CostStore` 取。这条就是那个静默失败的哨兵。
+    """
+    from octoever.cost.store import _get_record_store, record_extraction_cost
+
+    get_cost_store("default").create_model(
+        CostModel(identifier="m-crawl", name="M", provider="internal",
+                  pricing_mode="token", input_price=1.0, output_price=1.0))
+
+    class _Resp:
+        response_metadata = {"model_name": "m-crawl",
+                             "token_usage": {"input_tokens": 1000, "output_tokens": 0}}
+
+    asyncio.run(record_extraction_cost(_Resp(), label="t1", username="u1",
+                                       record_type="crawl"))
+
+    rows = _get_record_store("crawl", "default").get_records(days=365)
+    assert [r.id for r in rows], "换 record_type 后成本没落库（AttributeError 被静默吞掉）"
+    assert rows[0].cost == pytest.approx(0.001)
+
+
+def test_generic_store_backfills_legacy_json(cost_env):
+    """通用 store 仍按老文件名回填历史 JSON（nl2sql 文件名不许变）。"""
+    from octoever.cost.store import _GenericRecordStore
+
+    base = cost_env / "data" / "default"
+    base.mkdir(parents=True)
+    r = CostRecord(id="old1", model_id="m", cost=0.5, created_at="2026-08-01 00:00:00")
+    base.joinpath("cost_records_nl2sql.json").write_text(
+        json.dumps([r.__dict__], ensure_ascii=False), encoding="utf-8")
+
+    store = _GenericRecordStore("default", "nl2sql")
+    assert [x.id for x in store.get_records(days=365)] == ["old1"]
