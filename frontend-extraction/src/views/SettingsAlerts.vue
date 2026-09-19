@@ -5,12 +5,26 @@
     <div class="split-left" style="flex:1.6;">
     <!-- 通知渠道 -->
     <div class="card" style="margin-bottom:8px;overflow:hidden;">
-      <div style="font-weight:600;font-size:13px;padding:10px 16px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:6px;"><span v-html="app.icons.settings" style="width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--c-accent);flex-shrink:0;"></span>通知渠道</div>
+      <div style="font-weight:600;font-size:13px;padding:10px 16px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:6px;"><span v-html="app.icons.settings" style="width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--c-accent);flex-shrink:0;"></span>通知渠道<span style="flex:1;"></span><span style="font-size:11px;font-weight:400;color:var(--c-text-muted);">全租户生效{{isAdmin?'':' · 仅管理员可改'}}</span></div>
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;padding:10px 14px;">
-        <div v-for="ch in alertChannels" :key="ch.type" class="model-card" @click="openAlertChannelConfig(ch)" :style="{background:ch.connected?'linear-gradient(135deg,'+alertChanColor(ch,0.15)+','+alertChanColor(ch,0.06)+')':'linear-gradient(135deg,'+alertChanColor(ch,0.06)+','+alertChanColor(ch,0.02)+')',boxShadow:ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)}" @mouseenter="$event.currentTarget.style.transform='scale(1.02)';$event.currentTarget.style.boxShadow=ch.connected?'0 8px 24px -4px '+alertChanColor(ch,0.3):'0 4px 16px rgba(0,0,0,.1)'" @mouseleave="$event.currentTarget.style.transform='';$event.currentTarget.style.boxShadow=ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)">
+        <div v-for="ch in alertChannels" :key="ch.type" class="model-card" @click="openAlertChannelConfig(ch,'tenant')" :style="{background:ch.connected?'linear-gradient(135deg,'+alertChanColor(ch,0.15)+','+alertChanColor(ch,0.06)+')':'linear-gradient(135deg,'+alertChanColor(ch,0.06)+','+alertChanColor(ch,0.02)+')',boxShadow:ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)}" @mouseenter="$event.currentTarget.style.transform='scale(1.02)';$event.currentTarget.style.boxShadow=ch.connected?'0 8px 24px -4px '+alertChanColor(ch,0.3):'0 4px 16px rgba(0,0,0,.1)'" @mouseleave="$event.currentTarget.style.transform='';$event.currentTarget.style.boxShadow=ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
             <span v-html="alertChanIcon(ch)" :style="{width:'20px',height:'20px',display:'inline-flex',color:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#94a3b8'}"></span>
             <span style="width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0;" :style="{background:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#d1d5db',boxShadow:ch.connected===true?'0 0 8px #10b981':ch.connected===false?'none':'none',animation:ch.connected===true?'breathe 2s infinite':'none'}"></span>
+          </div>
+          <div style="font-size:13px;font-weight:600;color:#1f2937;margin-bottom:3px;">{{ch.name}}</div>
+          <div style="font-size:10px;color:#6b7280;">{{ch.enabled!==false?'● 已启用':'○ 未启用'}}{{ch.connected===true?' · 已连接':ch.connected===false&&ch.status_msg?' · 连接失败':''}}</div>
+        </div>
+      </div>
+    </div>
+    <!-- 我的渠道（P1）：owner_user_id = 当前登录用户，只有本人能读写。与上面那栏同一套卡面。 -->
+    <div class="card" style="margin-bottom:8px;overflow:hidden;">
+      <div style="font-weight:600;font-size:13px;padding:10px 16px;border-bottom:1px solid var(--c-border-light);display:flex;align-items:center;gap:6px;"><span v-html="app.icons.settings" style="width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--c-accent);flex-shrink:0;"></span>我的渠道<span style="flex:1;"></span><span style="font-size:11px;font-weight:400;color:var(--c-text-muted);">只通知你本人 · 需在规则里订阅后才生效</span></div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;padding:10px 14px;">
+        <div v-for="ch in alertMyChannels" :key="ch.type" class="model-card" @click="openAlertChannelConfig(ch,'mine')" :style="{background:ch.connected?'linear-gradient(135deg,'+alertChanColor(ch,0.15)+','+alertChanColor(ch,0.06)+')':'linear-gradient(135deg,'+alertChanColor(ch,0.06)+','+alertChanColor(ch,0.02)+')',boxShadow:ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)}" @mouseenter="$event.currentTarget.style.transform='scale(1.02)';$event.currentTarget.style.boxShadow=ch.connected?'0 8px 24px -4px '+alertChanColor(ch,0.3):'0 4px 16px rgba(0,0,0,.1)'" @mouseleave="$event.currentTarget.style.transform='';$event.currentTarget.style.boxShadow=ch.connected?'0 4px 16px -4px '+alertChanColor(ch,0.2):'0 2px 8px -2px '+alertChanColor(ch,0.1)">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+            <span v-html="alertChanIcon(ch)" :style="{width:'20px',height:'20px',display:'inline-flex',color:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#94a3b8'}"></span>
+            <span style="width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0;" :style="{background:ch.connected===true?'#10b981':ch.connected===false&&ch.status_msg?'#ef4444':'#d1d5db',boxShadow:ch.connected===true?'0 0 8px #10b981':'none',animation:ch.connected===true?'breathe 2s infinite':'none'}"></span>
           </div>
           <div style="font-size:13px;font-weight:600;color:#1f2937;margin-bottom:3px;">{{ch.name}}</div>
           <div style="font-size:10px;color:#6b7280;">{{ch.enabled!==false?'● 已启用':'○ 未启用'}}{{ch.connected===true?' · 已连接':ch.connected===false&&ch.status_msg?' · 连接失败':''}}</div>
@@ -139,7 +153,7 @@
     </div></div>
     <!-- 渠道编辑器 -->
     <div class="modal-overlay" v-if="alertChannelEdit" @click.self="alertChannelEdit=null"><div class="modal-box" style="max-width:480px;">
-      <div :style="{padding:'8px 16px',display:'flex',alignItems:'center',justifyContent:'space-between',background:'linear-gradient(135deg,'+alertChanColor(alertChannelEdit,0.08)+','+alertChanColor(alertChannelEdit,0.04)+')',borderBottom:'2px solid '+alertChanColor(alertChannelEdit,0.2)}"><h3 style="font-size:14px;margin:0;">配置 {{alertChannelEdit.name}}</h3><button class="btn btn-ghost btn-sm" @click="alertChannelEdit=null"><span v-html="app.icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></button></div>
+      <div :style="{padding:'8px 16px',display:'flex',alignItems:'center',justifyContent:'space-between',background:'linear-gradient(135deg,'+alertChanColor(alertChannelEdit,0.08)+','+alertChanColor(alertChannelEdit,0.04)+')',borderBottom:'2px solid '+alertChanColor(alertChannelEdit,0.2)}"><h3 style="font-size:14px;margin:0;">配置 {{alertChannelEdit.name}}<span style="font-size:11px;font-weight:400;color:var(--c-text-muted);margin-left:6px;">{{alertChannelEdit._scope==='mine'?'（我的渠道）':'（全租户）'}}</span></h3><button class="btn btn-ghost btn-sm" @click="alertChannelEdit=null"><span v-html="app.icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></button></div>
       <div class="modal-body"><div class="form-group"><label class="form-label">启用</label><select class="form-select" v-model="alertChannelEdit.enabled"><option :value="true">是</option><option :value="false">否</option></select></div>
         <div class="form-group" v-if="alertChannelEdit.type==='wecom'"><label class="form-label">Webhook URL</label><div style="position:relative;"><input class="form-input" :type="showChanUrl?'text':'password'" v-model="alertChannelEdit.config.webhook_url" placeholder="https://qyapi.weixin.qq.com/..." style="padding-right:36px;"><span @click="showChanUrl=!showChanUrl" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);cursor:pointer;color:var(--c-text-muted);width:16px;height:16px;display:inline-flex;" v-html="app.icons.eye"></span></div></div>
         <div class="form-group" v-if="alertChannelEdit.type==='feishu'"><label class="form-label">Webhook URL</label><div style="position:relative;"><input class="form-input" :type="showChanUrl?'text':'password'" v-model="alertChannelEdit.config.webhook_url" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." style="padding-right:36px;"><span @click="showChanUrl=!showChanUrl" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);cursor:pointer;color:var(--c-text-muted);width:16px;height:16px;display:inline-flex;" v-html="app.icons.eye"></span></div></div>
@@ -150,9 +164,15 @@
           <div class="form-group"><label class="form-label">请求头（JSON，可选）</label><textarea class="form-textarea" v-model="alertChannelEdit.config.headers_str" rows="2" placeholder='{"Authorization":"Bearer xxx"}' style="font-family:SF Mono,monospace;font-size:11px;"></textarea></div>
           <div class="form-group"><label class="form-label">请求体模板</label><textarea class="form-textarea" v-model="alertChannelEdit.config.body_template" rows="3" placeholder='{"msg":"{{message}}","time":"{{time}}"}' style="font-family:SF Mono,monospace;font-size:11px;"></textarea><div style="font-size:10px;color:var(--c-text-muted);margin-top:2px;">变量: <span v-pre>{{message}} {{taskName}} {{status}} {{time}}</span></div></div>
         </template>
-        <template v-if="alertChannelEdit.type==='email'"><div class="form-group"><label class="form-label">SMTP 服务器</label><input class="form-input" v-model="alertChannelEdit.config.smtp_host" placeholder="smtp.example.com"></div><div class="form-row"><div class="form-group"><label class="form-label">端口</label><input class="form-input" type="number" v-model.number="alertChannelEdit.config.smtp_port"></div><div class="form-group"><label class="form-label">用户名</label><input class="form-input" v-model="alertChannelEdit.config.username"></div></div><div class="form-group"><label class="form-label">密码</label><input class="form-input" type="password" v-model="alertChannelEdit.config.password"></div><div class="form-group"><label class="form-label">发件人</label><input class="form-input" v-model="alertChannelEdit.config.from_addr"></div><div class="form-group"><label class="form-label">收件人（逗号分隔）</label><input class="form-input" v-model="alertChannelEdit.config.to_addrs" placeholder="a@b.com,c@d.com"></div></template>
+        <!-- 个人邮件渠道**只填收件人**：SMTP 服务器是租户基础设施，让每个用户各配一份是错的。
+             发送时（P2）由个人实例只覆盖 to_addrs、其余字段取租户级邮件实例。 -->
+        <template v-if="alertChannelEdit.type==='email' && alertChannelEdit._scope==='mine'">
+          <div class="form-group"><label class="form-label">收件人（逗号分隔）</label><input class="form-input" v-model="alertChannelEdit.config.to_addrs" placeholder="a@b.com,c@d.com"></div>
+          <div style="font-size:11px;color:var(--c-text-muted);">SMTP 服务器 / 发件人沿用租户级「邮件」渠道，无需重复填写。</div>
+        </template>
+        <template v-if="alertChannelEdit.type==='email' && alertChannelEdit._scope!=='mine'"><div class="form-group"><label class="form-label">SMTP 服务器</label><input class="form-input" v-model="alertChannelEdit.config.smtp_host" placeholder="smtp.example.com"></div><div class="form-row"><div class="form-group"><label class="form-label">端口</label><input class="form-input" type="number" v-model.number="alertChannelEdit.config.smtp_port"></div><div class="form-group"><label class="form-label">用户名</label><input class="form-input" v-model="alertChannelEdit.config.username"></div></div><div class="form-group"><label class="form-label">密码</label><input class="form-input" type="password" v-model="alertChannelEdit.config.password"></div><div class="form-group"><label class="form-label">发件人</label><input class="form-input" v-model="alertChannelEdit.config.from_addr"></div><div class="form-group"><label class="form-label">收件人（逗号分隔）</label><input class="form-input" v-model="alertChannelEdit.config.to_addrs" placeholder="a@b.com,c@d.com"></div></template>
       </div>
-      <div class="modal-footer" style="display:flex;align-items:center;justify-content:space-between;"><span v-if="channelTestResult" style="font-size:11px;" :style="{color:channelTestResult.ok?'#10b981':'#ef4444'}">{{channelTestResult.ok?'✅ '+channelTestResult.msg:'❌ '+channelTestResult.msg}}</span><span v-else></span><div style="display:flex;gap:8px;"><button class="btn btn-sm" @click="alertChannelEdit=null">取消</button><button class="btn btn-sm" @click="testAlertChannel(alertChannelEdit)" :style="{color:alertChanColor(alertChannelEdit,0.9)}">测试连接</button><button class="tool-btn tool-btn-primary" @click="saveAlertChannel">保存</button></div></div>
+      <div class="modal-footer" style="display:flex;align-items:center;justify-content:space-between;"><span v-if="channelTestResult" style="font-size:11px;" :style="{color:channelTestResult.ok?'#10b981':'#ef4444'}">{{channelTestResult.ok?'✅ '+channelTestResult.msg:'❌ '+channelTestResult.msg}}</span><span v-else></span><div style="display:flex;gap:8px;"><button class="btn btn-sm" @click="alertChannelEdit=null">取消</button><button class="btn btn-sm" v-if="canTestChan(alertChannelEdit)" @click="testAlertChannel(alertChannelEdit)" :style="{color:alertChanColor(alertChannelEdit,0.9)}">测试连接</button><button class="tool-btn tool-btn-primary" @click="saveAlertChannel">保存</button></div></div>
     </div></div>
   </div>
 </template>
@@ -165,6 +185,9 @@ import AlertHistoryToggle from '../components/AlertHistoryToggle.vue'
 const app = useAppStore()
 
 const alertChannels = ref([]); const alertRules = ref([]); const alertHistory = ref([])
+// P1：个人渠道（owner_user_id = 当前用户名）。作用域由后端按 cookie 会话钉死，前端只负责分栏渲染。
+const alertMyChannels = ref([]); const myRole = ref('')
+const isAdmin = computed(() => myRole.value === 'admin' || myRole.value === 'super_admin')
 const alertRuleEdit = ref(null); const alertWizStep = ref(0); const alertWizMaxStep = ref(0)
 const alertWizChanWarn = ref(false); const alertWizNameWarn = ref(false)
 const alertChannelEdit = ref(null); const channelTestResult = ref(null)
@@ -227,6 +250,14 @@ async function loadAlerts() {
     alertRules.value = ((await (await app.api('/api/v1/alerts/rules')).json()).rules || [])
     const cr = await app.api('/api/v1/alerts/channels'); const cj = await cr.json()
     alertChannels.value = (cj.channels || []).filter(c => c && c.type)
+    // 个人渠道 + 当前角色。角色只用来把租户级那栏对非管理员设成只读，
+    // 免得点开编辑器→保存→404/403 被 catch 吞掉（写门槛仍由后端决定，这里只是不给死路）。
+    if (!myRole.value) { try { myRole.value = ((await (await app.api('/api/v1/auth/me')).json()).role) || '' } catch (e) {} }
+    // 单独兜底：个人渠道拿不到不该把规则/历史一起拖垮（外层 try 一失败整页就空了）
+    try {
+      const mr = await app.api('/api/v1/alerts/my-channels'); const mj = await mr.json()
+      alertMyChannels.value = (mj.channels || []).filter(c => c && c.type)
+    } catch (e) { alertMyChannels.value = [] }
     const hr = await app.api('/api/v1/alerts/history?days=30&limit=50')
     alertHistory.value = ((await hr.json()).history || [])
   } catch (e) {}
@@ -263,9 +294,18 @@ async function saveAlertRule(rule) {
 }
 async function toggleAlertEnabled(r) { r.enabled = !r.enabled; try { await app.api('/api/v1/alerts/rules/' + r.id, { method: 'PUT', body: { enabled: r.enabled } }) } catch (e) { r.enabled = !r.enabled } }
 async function deleteAlertRule(r) { try { await app.api('/api/v1/alerts/rules/' + r.id, { method: 'DELETE' }); loadAlerts() } catch (e) {} }
-function openAlertChannelConfig(ch) { channelTestResult.value = null; showChanUrl.value = false; showChanKey.value = false; alertChannelEdit.value = reactive(JSON.parse(JSON.stringify(ch))) }
-async function saveAlertChannel() { const ch = alertChannelEdit.value; const cfg = JSON.parse(JSON.stringify(ch.config)); cfg._manual = true; try { await app.api('/api/v1/alerts/channels/' + ch.type, { method: 'PUT', body: { enabled: ch.enabled, config: cfg } }); alertChannelEdit.value = null; loadAlerts() } catch (e) {} }
-async function testAlertChannel(ch) { try { const r = await app.api('/api/v1/alerts/channels/' + ch.type + '/test', { method: 'POST' }); channelTestResult.value = await r.json(); loadAlerts() } catch (e) { channelTestResult.value = { ok: false, msg: e.message || '测试失败' } } }
+// scope: 'tenant'（全租户，需管理员）| 'mine'（个人，任何人）。只影响请求路径。
+function openAlertChannelConfig(ch, scope) {
+  if (scope === 'tenant' && !isAdmin.value) { app.t('租户级渠道需管理员权限', 'error'); return }
+  channelTestResult.value = null; showChanUrl.value = false; showChanKey.value = false
+  alertChannelEdit.value = reactive({ ...JSON.parse(JSON.stringify(ch)), _scope: scope })
+}
+function chanUrl(ch, suffix) { return '/api/v1/alerts/' + (ch._scope === 'mine' ? 'my-channels/' : 'channels/') + ch.type + suffix }
+// 个人邮件实例没有 SMTP 凭据（只在租户级），直发必失败 —— 不给按钮，免得拿一个费解的
+// 连接错误糊弄用户。后端同一条判断，两边都拦（后端是权威，前端只是不给死路）。
+function canTestChan(ch) { return !(ch && ch._scope === 'mine' && ch.type === 'email') }
+async function saveAlertChannel() { const ch = alertChannelEdit.value; const cfg = JSON.parse(JSON.stringify(ch.config)); cfg._manual = true; try { await app.api(chanUrl(ch, ''), { method: 'PUT', body: { enabled: ch.enabled, config: cfg } }); alertChannelEdit.value = null; loadAlerts() } catch (e) { app.t(e.message || '保存失败', 'error') } }
+async function testAlertChannel(ch) { try { const r = await app.api(chanUrl(ch, '/test'), { method: 'POST' }); channelTestResult.value = await r.json(); loadAlerts() } catch (e) { channelTestResult.value = { ok: false, msg: e.message || '测试失败' } } }
 
 defineExpose({ loadAlerts, alertChannels, alertRules })
 </script>

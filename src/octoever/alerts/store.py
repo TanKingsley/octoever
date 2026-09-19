@@ -121,7 +121,9 @@ class AlertStore:
     def __init__(self, tenant_id: str = "default"):
         self._tenant_id = tenant_id
 
-        self._channels: dict[str, AlertChannel] = {}
+        # 键是 `(owner_user_id, type)`，不是裸 `type` —— 引入个人渠道后同一个 type
+        # 在每个作用域各有一份实例，裸 type 会互相覆盖（P1）。
+        self._channels: dict[tuple[str, str], AlertChannel] = {}
         self._rules: dict[str, AlertRule] = {}
         self._history: list[AlertHistory] = []
 
@@ -147,16 +149,14 @@ class AlertStore:
 
         session = get_meta_session()
         try:
-            # Load channels —— 只取**租户级**（owner_user_id=''）。
-            # 个人渠道（owner 非空）P1 才接入，这里刻意不载入，避免覆盖同名 type。
-            # 缓存仍按 type 索引（P0 保持 store 公开接口不变）；实例 id 随实例带着走。
+            # Load channels —— **两个作用域一起载入**（租户级 owner='' + 各用户的个人渠道）。
+            # 公开接口仍按 type 调用、owner 默认空串，所以 senders / readiness / 既有路由零改动。
             ch_rows = session.query(AC).filter(
                 AC.tenant_id == self._tenant_id,
-                AC.owner_user_id == "",
             ).all()
             self._channels = {}
             for r in ch_rows:
-                self._channels[r.type] = AlertChannel(
+                self._channels[(r.owner_user_id or "", r.type)] = AlertChannel(
                     id=r.id, type=r.type, owner_user_id=r.owner_user_id or "",
                     name=r.name or "", enabled=bool(r.enabled),
                     config=r.config if r.config else {},
@@ -208,29 +208,39 @@ class AlertStore:
 
     # ── 渠道 CRUD ──
 
-    def list_channels(self) -> list[AlertChannel]:
+    def list_channels(self, owner_user_id: str = "") -> list[AlertChannel]:
+        """列出指定作用域下的渠道实例。
+
+        `owner_user_id=""`（默认）= 租户级；非空 = 该用户的个人渠道。
+        **两个作用域都会补齐缺失的类型**（同一套 5 张卡），所以「我的渠道」首次打开
+        会看到 5 个未配置实例 —— 与租户级同一套 UI 语言，前端不需要两套渲染。
+        """
         self._ensure_loaded()
         types = ["wecom", "feishu", "email", "webhook", "sms"]
         names = ["企业微信", "飞书", "邮件", "Webhook", "短信"]
-        self._sync_email_from_config()
+        if not owner_user_id:
+            # 只有租户级才吃全局 SMTP 配置；个人邮件实例刻意不灌（见 P1 决策：只填收件人）
+            self._sync_email_from_config()
         result = []
         dirty = False
         for i, t in enumerate(types):
-            if t in self._channels:
-                result.append(self._channels[t])
+            ch = self._channels.get((owner_user_id, t))
+            if ch is not None:
+                result.append(ch)
             else:
-                ch = AlertChannel(id=_channel_id(self._tenant_id, t), type=t, name=names[i])
-                self._channels[t] = ch
+                ch = AlertChannel(id=_channel_id(self._tenant_id, t, owner_user_id),
+                                  type=t, owner_user_id=owner_user_id, name=names[i])
+                self._channels[(owner_user_id, t)] = ch
                 result.append(ch)
                 dirty = True
         if dirty:
-            self._ensure_default_channels(types)
+            self._ensure_default_channels(types, owner_user_id)
         return result
 
-    def _ensure_default_channels(self, types: list[str]) -> None:
-        """为本租户缺失的类型创建默认**租户级**渠道行（INSERT IGNORE 语义）。
+    def _ensure_default_channels(self, types: list[str], owner_user_id: str = "") -> None:
+        """为指定作用域缺失的类型创建默认渠道行（INSERT IGNORE 语义）。
 
-        唯一约束是 (tenant_id, owner_user_id, type) —— 每个租户各有自己的一套，
+        唯一约束是 (tenant_id, owner_user_id, type) —— 每个租户、每个用户各有自己的一套，
         不再撞「全库 type 唯一」（旧 PK(type) 下第二个租户必然 IntegrityError）。
         """
         from ..models.base import get_meta_session
@@ -240,7 +250,7 @@ class AlertStore:
         try:
             existing = {r.type for r in session.query(AC.type).filter(
                 AC.tenant_id == self._tenant_id,
-                AC.owner_user_id == "",
+                AC.owner_user_id == owner_user_id,
                 AC.type.in_(types),
             ).all()}
             now = _now()
@@ -248,8 +258,8 @@ class AlertStore:
                 if t not in existing:
                     name_map = {"wecom": "企业微信", "feishu": "飞书", "email": "邮件", "webhook": "Webhook", "sms": "短信"}
                     row = AC(
-                        id=_channel_id(self._tenant_id, t), type=t,
-                        tenant_id=self._tenant_id, owner_user_id="",
+                        id=_channel_id(self._tenant_id, t, owner_user_id), type=t,
+                        tenant_id=self._tenant_id, owner_user_id=owner_user_id,
                         name=name_map.get(t, t),
                         created_at=now, updated_at=now,
                     )
@@ -262,12 +272,12 @@ class AlertStore:
             session.close()
 
     def _sync_email_from_config(self) -> None:
-        """将全局 SMTP 配置同步到邮件渠道。"""
+        """将全局 SMTP 配置同步到**租户级**邮件渠道。"""
         try:
-            ch = self._channels.get("email")
+            ch = self._channels.get(("", "email"))
             if not ch:
                 ch = AlertChannel(id=_channel_id(self._tenant_id, "email"), type="email", name="邮件")
-                self._channels["email"] = ch
+                self._channels[("", "email")] = ch
             if settings.smtp_host and not ch.config.get("_manual"):
                 ch.config.update({
                     "smtp_host": settings.smtp_host,
@@ -281,19 +291,25 @@ class AlertStore:
         except Exception:
             pass
 
-    def get_channel(self, channel_type: str) -> AlertChannel | None:
+    def get_channel(self, channel_type: str, owner_user_id: str = "") -> AlertChannel | None:
         self._ensure_loaded()
-        return self._channels.get(channel_type)
+        return self._channels.get((owner_user_id, channel_type))
 
-    def update_channel(self, channel_type: str, data: dict) -> AlertChannel | None:
+    def update_channel(self, channel_type: str, data: dict,
+                       owner_user_id: str = "") -> AlertChannel | None:
         from ..models.base import get_meta_session
         from ..models.alerts import AlertChannel as AC
 
         self._ensure_loaded()
+        # 缓存里没有该实例 → 先按该作用域补齐默认实例再取。
+        # 旧实现（只有租户级）在这里直接 return None，于是「没先 list_channels 就 update」
+        # 会静默 404 —— P1 顺手消掉这个坑。**锁外调用**：list_channels 内部会取 _load 的锁。
+        if (owner_user_id, channel_type) not in self._channels:
+            self.list_channels(owner_user_id)
         with self._lock:
-            ch = self._channels.get(channel_type)
+            ch = self._channels.get((owner_user_id, channel_type))
             if not ch:
-                return None
+                return None      # 不在 5 种平台类型内 → 调用方 404（白名单未被削弱）
 
             allowed = {"name", "enabled", "config", "connected", "status_msg"}
             now = _now()
@@ -303,13 +319,13 @@ class AlertStore:
                 row = session.query(AC).filter(
                     AC.type == channel_type,
                     AC.tenant_id == self._tenant_id,
-                    AC.owner_user_id == "",
+                    AC.owner_user_id == owner_user_id,
                 ).first()
                 if not row:
-                    # Create if not exists（租户级实例；id 确定性生成，重复调用不会造第二行）
-                    row = AC(id=_channel_id(self._tenant_id, channel_type),
+                    # Create if not exists（id 确定性生成，重复调用不会造第二行）
+                    row = AC(id=_channel_id(self._tenant_id, channel_type, owner_user_id),
                              type=channel_type, tenant_id=self._tenant_id,
-                             owner_user_id="",
+                             owner_user_id=owner_user_id,
                              created_at=now if not ch.created_at else ch.created_at)
                     session.add(row)
                 for k, v in data.items():

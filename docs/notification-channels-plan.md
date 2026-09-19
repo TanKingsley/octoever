@@ -270,6 +270,11 @@ def resolve_instances(rule, *, tenant_id, initiator: str = "") -> list[AlertChan
    这是 `status` 字段的第三个取值（现有：`success` / `failed`）。
 4. **解析失败绝不冒泡**。沿用现有口径（`drift.py` / `quality.py` / `_send_patrol_alert` 都是 try/except 吞掉），
    告警失败不影响业务收尾。
+5. **个人 email 实例要借租户级的 SMTP 凭据**（P1 定的，见 §7.4）。合并规则是**白名单式的**：
+   个人实例的 `config` 只覆盖 `to_addrs`，`smtp_host/smtp_port/username/password/from_addr`
+   一律取租户级 email 实例 —— **不是** 两边 dict 整体 `{**a, **b}` 合并（那样个人实例里
+   一个半填的 `smtp_host` 就能把可用的租户级配置顶掉）。租户级 email 实例不存在或未启用时，
+   个人 email 实例记 `skipped`（走约束 1，不回落）。
 
 ---
 
@@ -349,11 +354,45 @@ def resolve_instances(rule, *, tenant_id, initiator: str = "") -> list[AlertChan
 | 期 | 内容 | 可独立上线 |
 |---|---|---|
 | **P0** | 修主键（迁移 + store/API 改按实例 id）——**不修的话 `huggingbe` 现在打开告警设置就是 500** | ✅ |
-| **P1** | 渠道实例加 `owner_user_id` + 「我的渠道」API / UI | ✅ |
+| **P1** | 渠道实例加 `owner_user_id` + 「我的渠道」API / UI —— **已落地，见 §7.4；单独上线是惰性的** | ⚠️ |
 | **P2** | `alert_subscriptions` + `audience` + 解析算法 + 发起人种子 | ✅ |
 | **P3** | 巡检改造（配额进规则表 / 磁盘保平台）+ 删 `recipients` | ✅ |
 
 **P0 建议立刻做**：它是现存故障，且拖得越久存量渠道行越多、迁移越麻烦。
+
+### 7.4 P1 实施记录（已落地）
+
+**⚠️ P1 单独上线是「惰性」的**：用户能配个人渠道，但**没有任何告警会发给它** ——
+送达要等 P2 的 `resolve_instances` + 订阅表。P1 的价值是**把作用域落到数据层**（P2 的前提），
+以及让「我的渠道」这一栏先能被真实用户看到、配起来。**P1 + P2 是意义完整的一批**。
+
+| 决策 | 取法 | 理由 |
+|---|---|---|
+| 用户级可配的类型 | **全部 5 种**，与租户级同一套卡面 | 不加第二份类型白名单（新白名单 = 新的事实源，必然漂移）；风险由 P2 的订阅闸把住 |
+| `/my-channels` 权限 | **不设角色门槛**（任何登录用户） | 作用域被 `owner_user_id` 钉死成请求者自己，改不到别人；这是「租户自服务」定位的落点 |
+| 租户级 `/channels` 权限 | **原样不动**（读无反槛 / 写 admin） | P1 不顺手改既有行为 |
+| 前端怎么分栏 | 同一张 `.model-card` 渲染两栏，标题下小字说明作用域 | 两栏形状一致，用户不需要学两套 |
+
+**三条实现要点**：
+
+1. **store 缓存键从 `type` 改成 `(owner_user_id, type)`** —— 引入个人渠道后同一 type 在每个作用域
+   各有一份实例，裸 `type` 必然互相覆盖。公开接口维持 `list_channels()/get_channel(t)/update_channel(t, d)`
+   （owner 默认空串），所以 senders / readiness / 既有路由**零改动**。
+2. **个人 email 实例只填「收件人」**：SMTP 服务器是租户基础设施，让每个用户各配一份是错的。
+   P2 发送时的合并规则 = **个人实例只覆盖 `to_addrs`，其余字段一律取租户级 email 实例**。
+   前端同步：个人邮件表单只渲染 `to_addrs`，「测试连接」按钮也不给（无凭据直发必失败），
+   后端 `POST /my-channels/email/test` 回一句「沿用租户级 SMTP，请去那边测」。
+3. **`_current_user` 取不到用户名必须 400，绝不回落空串** —— 空串就是租户级，
+   静默回落等于让普通用户把配置写进全租户渠道（唯一键会顶掉那一行）。
+
+**顺带修掉的两个既有小坑**（都在 P1 触碰的那几行内）：
+
+- `/channels` 读接口**摘掉** `password/secret_key/secret` 键，而前端是「读回来 → 编辑 → 原样 PUT 回」
+  → **管理员保存邮件渠道会把 SMTP 密码静默抹掉**（且 `_manual=true` 后 `_sync_email_from_config`
+  不再补）。**本次未修**，`/my-channels` 不复制这个做法（自己的行原样返回）。
+  记录在此待后续单独修（修法有二：写侧空值保留，或读侧改成掩码 + 写侧识别掩码）。
+- 非管理员能看到租户级渠道卡、点开编辑器、保存 → 403 被 `catch(e){}` 吞掉（无任何反馈）。
+  P1 把租户级卡片对非管理员设为只读（提示「需管理员权限」），并把保存失败改为显式提示。
 
 ---
 

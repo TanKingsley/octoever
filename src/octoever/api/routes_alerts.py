@@ -84,6 +84,91 @@ async def test_channel(channel_type: str, request: Request):
 
 
 # ═══════════════════════════════════════════════════════════
+# 我的渠道（个人作用域，P1）
+# ═══════════════════════════════════════════════════════════
+
+def _current_user(request: Request) -> str:
+    """当前登录用户名 —— 个人渠道的 owner 作用域。
+
+    🔴 取不到时**必须报错**，绝不能回落空串：空串 = 租户级，
+    静默回落等于把「我的渠道」写进全租户渠道（唯一键 (tenant, owner, type) 会顶掉别人那行）。
+    """
+    username = (request.scope.get("username") or "").strip()
+    if not username:
+        raise HTTPException(status_code=400, detail="无法识别当前用户")
+    return username
+
+
+def _channel_payload(c: AlertChannel) -> dict:
+    return {"type": c.type, "name": c.name, "enabled": c.enabled,
+            "config": c.config, "connected": c.connected, "status_msg": c.status_msg}
+
+
+_PERSONAL_EMAIL_TEST_MSG = "个人邮件渠道沿用租户级 SMTP 服务器，连接测试请在租户级「邮件」渠道上做"
+
+
+@router.get("/my-channels")
+async def list_my_channels(request: Request):
+    """列出**当前用户**的个人通知渠道实例。
+
+    刻意不设角色门槛：作用域被 owner_user_id 钉死成请求者自己，任何登录用户都只能
+    看到/改到自己的行（自服务定位）。未配置的类型也返回（与租户级同一套 5 张卡）。
+
+    与 `/channels` 的差别：**config 原样返回、不摘敏感键** —— 那是本人自己填的值，
+    摘掉会让「打开编辑器→保存」这一轮把凭据静默抹掉（`/channels` 现在就吃这个亏）。
+    """
+    store = get_alert_store(get_tenant(request))
+    return {"channels": [_channel_payload(c) for c in store.list_channels(_current_user(request))]}
+
+
+@router.get("/my-channels/{channel_type}")
+async def get_my_channel(channel_type: str, request: Request):
+    """当前用户的单个渠道详情。"""
+    ch = get_alert_store(get_tenant(request)).get_channel(channel_type, _current_user(request))
+    if not ch:
+        raise HTTPException(status_code=404, detail="渠道不存在")
+    return _channel_payload(ch)
+
+
+@router.put("/my-channels/{channel_type}")
+async def update_my_channel(channel_type: str, request: Request):
+    """保存当前用户的个人渠道配置。"""
+    owner = _current_user(request)
+    body = await request.json()
+    result = get_alert_store(get_tenant(request)).update_channel(channel_type, body, owner)
+    if not result:
+        raise HTTPException(status_code=404, detail="渠道不存在")
+    _log(request, "个人告警渠道", f"更新 {channel_type}")
+    logger.info(f"个人告警渠道更新: tenant={get_tenant(request)} owner={owner} type={channel_type}")
+    return {"status": "ok"}
+
+
+@router.post("/my-channels/{channel_type}/test")
+async def test_my_channel(channel_type: str, request: Request):
+    """测试个人渠道连接。前端约定返回 {ok, msg}。"""
+    from ..alerts.senders import send_alert
+
+    owner = _current_user(request)
+    store = get_alert_store(get_tenant(request))
+    ch = store.get_channel(channel_type, owner)
+    if not ch:
+        raise HTTPException(status_code=404, detail="渠道不存在")
+    if not ch.enabled:
+        return {"ok": False, "msg": "渠道未启用"}
+    if channel_type == "email":
+        # 个人邮件实例只存收件人，SMTP 服务器在租户级实例上 —— 拿它直发必然失败，
+        # 与其回一句费解的连接错误，不如如实说清去哪测。
+        return {"ok": False, "msg": _PERSONAL_EMAIL_TEST_MSG}
+    result = await send_alert(channel_type, ch, "OctoEver 连接测试", timeout=10.0)
+    if result.get("success"):
+        store.update_channel(channel_type, {"connected": True, "status_msg": ""}, owner)
+        return {"ok": True, "msg": "连接正常"}
+    store.update_channel(channel_type,
+                         {"connected": False, "status_msg": result.get("error") or "连接失败"}, owner)
+    return {"ok": False, "msg": result.get("error") or "连接失败"}
+
+
+# ═══════════════════════════════════════════════════════════
 # 告警规则
 # ═══════════════════════════════════════════════════════════
 
