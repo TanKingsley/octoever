@@ -191,15 +191,19 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
       <div class="sidebar-tab" :class="{active:tab==='overview'}" @click="tab='overview'">
         <span v-html="Icons.user"></span>账户概览<span class="tab-dot"></span>
       </div>
+      <!-- v0.95.5（用户点名）：**成员管理换到通知渠道前面** —— 原顺序是「通知渠道 → 成员管理」。
+           两屏都只是 `v-if="tab==='…'"`，**换的只是侧栏这两行的先后**：所有分派都按 `tab`
+           这个字符串走（`mounted` 的白名单、`watch:{tab}`、`?tab=` 深链），没有任何按下标取页的逻辑，
+           所以下面那两块 `v-if` 面板的 DOM 顺序**故意没动**（搬它们只是徒增 diff 和出错面）。 -->
+      <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='members'}" @click="tab='members'">
+        <span v-html="Icons.users"></span>成员管理<span v-if="tab!=='members'" class="tab-count">{{ users.length }}</span><span class="tab-dot"></span>
+      </div>
       <!-- v0.94：个人告警渠道从 /alerts 渠道屏搬来这里 —— 与 v0.93 把**租户级**渠道从门户左栏
            搬进「系统配置」是对偶的一步：租户级 = 管理员的基础设施 → 系统配置；个人 = 每个人的
            偏好 → 用户中心。**刻意不给权限门**：角色不够时由接口 403 兜底、屏内如实说明，
            前端不镜像后端那条「analyst+」的判据（单一事实来源）。 -->
       <div class="sidebar-tab" :class="{active:tab==='channels'}" @click="tab='channels'">
         <span v-html="Icons.alert"></span>通知渠道<span class="tab-dot"></span>
-      </div>
-      <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='members'}" @click="tab='members'">
-        <span v-html="Icons.users"></span>成员管理<span v-if="tab!=='members'" class="tab-count">{{ users.length }}</span><span class="tab-dot"></span>
       </div>
       <div class="sidebar-tab" v-if="isSuperAdmin" :class="{active:tab==='spaces'}" @click="tab='spaces'">
         <span v-html="Icons.cube"></span>空间管理<span class="tab-dot"></span>
