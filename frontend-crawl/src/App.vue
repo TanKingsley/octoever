@@ -15,23 +15,21 @@
 
       <nav class="sidebar-nav">
         <div v-for="n in navs" :key="n.route" class="nav-item" :class="{ active: activeNav === n.route }"
-             @click="go(n.path)" :title="n.label">
+             @click="n.on ? n.on() : go(n.path)" :title="n.label">
           <span style="display:inline-flex;opacity:.85" v-html="n.icon"></span>
           <span>{{ n.label }}</span>
           <span v-if="n.badge" class="badge">{{ n.badge }}</span>
         </div>
-        <!-- v0.90：告警通知是独立顶层页 /alerts（另一个 SPA，整页导航），故不能进上面的 navs ——
-             go() 只认本页 hash。爬虫的每条告警都走这套配置，所以这个入口必须在这。
-             无需任何样式：extraction.css 的 `a{color;text-decoration:none}`（本页也链了它）
-             + .nav-item 的 display/color/gap/padding 已经够。
-             图标只用 app.icons.alert —— crawl 的 icons.js 里没有 notification 键。
-             v0.92：`?tab=history` 落「历史」屏，**不是**规则屏 —— 爬虫的告警规则在采集源的
-             **源表单**里（crawl/alerts_rules.py，按源存 alerts.rules），在 /alerts 建的规则
-             （alert_rules，唯一消费方是提取引擎）对爬虫**永远不会触发**。把爬虫喂到规则屏
-             等于给他看一张跟他无关的表。 -->
-        <a href="/alerts?tab=history" class="nav-item" title="告警通知">
-          <span style="display:inline-flex;opacity:.85" v-html="app.icons.alert"></span>
-          <span>告警通知</span>
+        <!-- v0.96：告警通知已并进上面的 navs（本模块子页 `#/alerts`），不再整页跳到 /alerts。
+             这里只剩**成本管理** —— 它是另一套子系统（`cost/store.py` + 成本模型/记录），
+             用户没要求搬、搬过来也没有收益，故保留一次**有意的**整页跳转。
+             `#/cost` 是 frontend-alerts 支持的真深链（`frontend-alerts/src/router.js:18`）；
+             `/alerts` 这个路径本身不变，只写 `/alerts` 也会落到成本页。
+             无需任何样式：extraction.css / crawl.css 里 `.nav-item` 的 display/color/gap/padding
+             对 <a> 同样生效。 -->
+        <a href="/alerts#/cost" class="nav-item" title="成本管理">
+          <span style="display:inline-flex;opacity:.85" v-html="app.icons.metrics"></span>
+          <span>成本管理</span>
         </a>
       </nav>
 
@@ -44,8 +42,10 @@
 
     <!-- 主区 -->
     <main class="main">
-      <!-- 驾驶舱自绘区域1（标题+快捷操作栏），隐藏全局 header 避免重复 -->
-      <div class="main-header" v-if="ROUTE !== 'dashboard'">
+      <!-- 驾驶舱自绘区域1（标题+快捷操作栏），隐藏全局 header 避免重复。
+           告警子页同理自绘（它要的是一条「总览 / 历史」seg 控件，塞不进这里的 primary/secondary
+           两个按钮槽），故一并排除 —— 否则页头会出现两遍标题。 -->
+      <div class="main-header" v-if="ROUTE !== 'dashboard' && ROUTE !== 'alerts'">
         <div>
           <h2>{{ page.title }}</h2>
           <p>{{ page.sub }}</p>
@@ -72,6 +72,7 @@
           @edit="s => ui.open('form', { editing: s })" @snapshot="v => ui.open('snapshot', { version: v })"
           @config="v => ui.open('snapshot', { version: v, view: 'config' })" />
         <TasksView v-else-if="ROUTE==='tasks'" />
+        <AlertsView v-else-if="ROUTE==='alerts'" />
         <UsageView v-else-if="ROUTE==='usage'" />
         <ApprovalView v-else-if="ROUTE==='approval'"
           @check="s => ui.open('check', { source: s })" @reject="s => ui.open('reject', { source: s })" />
@@ -80,7 +81,8 @@
 
     <!-- 弹窗 -->
     <SourceFormModal v-if="ui.modal==='form'" :source="ui.editing" :template="ui.formTemplate"
-      :create-from-site="ui.formCreateFromSite" :site-id="ui.formSiteId" @close="ui.close()" @saved="ui.close()" />
+      :create-from-site="ui.formCreateFromSite" :site-id="ui.formSiteId" :initial-step="ui.formStep"
+      @close="ui.close()" @saved="ui.close()" />
     <TemplateMarketModal v-if="ui.modal==='templates'" @close="ui.close()" />
     <CheckDetailModal v-if="ui.modal==='check'" :source="ui.modalSource" @close="ui.close()" />
     <RejectModal v-if="ui.modal==='reject'" :source="ui.modalSource" @close="ui.close()" @rejected="ui.close()" />
@@ -114,8 +116,9 @@ import { useAppStore } from './stores/app.js'
 import { useSourceStore } from './stores/sources.js'
 import { useDataSourceStore } from './stores/dataSources.js'
 import { useUiStore } from './stores/ui.js'
-import { ROUTE, PARAMS, go } from './router.js'
+import { ROUTE, PARAMS, go, goAlerts } from './router.js'
 import DashboardView from './views/DashboardView.vue'
+import AlertsView from './views/AlertsView.vue'
 import DataSourcesView from './views/DataSourcesView.vue'
 import SourcesView from './views/SourcesView.vue'
 import SourceDetailView from './views/SourceDetailView.vue'
@@ -190,6 +193,15 @@ const navs = computed(() => {
     { route: 'usage', path: '/usage', label: '资源大盘', icon: app.icons.metrics, badge: '' },
     { route: 'approval', path: '/approval', label: '审批管理', icon: app.icons.user,
       badge: store.isSuper && store.kpis.pendingCount ? String(store.kpis.pendingCount) : '' },
+    /* v0.96：告警通知进 navs（原先是一条手写的 <a href="/alerts?tab=history">，因为那时它
+       是另一个 SPA、go() 只认本页 hash）。带 `on` 的项走子屏选择、不带走 go(path) —— 侧栏点
+       进来落**总览**，任务抽屉那条「查看告警历史」落**历史**，两个入口要落不同屏。
+       v0.92 那条判断仍然成立、也是这一屏存在的前提：**爬虫的告警规则在采集源的源表单里**
+       （`crawl/alerts_rules.py`，按源存 `alerts.rules`），`/alerts` 那套 `alert_rules` 的
+       唯一消费方是提取引擎（`alerts/trigger.py`）—— 对爬虫永远不会触发。所以爬虫的「总览」
+       是**采集源告警总览**，而**不是**一张跟它无关的规则表。 */
+    { route: 'alerts', label: '告警通知', icon: app.icons.alert, badge: '',
+      on: () => goAlerts('overview') },
   ]
   return n
 })
@@ -203,6 +215,10 @@ const page = computed(() => {
     tasks: ['任务历史', '执行结果账本：每次抓取（立即抓取/定时）跑完记一条，在此筛选 / 终止 / 重试 / 导出 / 推送落库'],
     usage: ['资源大盘', '抓取/产出趋势 · 按源排行 · 存储占用'],
     approval: ['审批管理', store.isSuper ? '超管审批队列 · 我的提交' : '我的提交 · 审批状态'],
+    /* v0.96：这一项**当前不渲染** —— 上面的 .main-header 把 alerts 排除了（子页自绘标题 +
+       seg 控件）。留着是防「哪天有人拿掉那条排除」时页头标题静默串成驾驶舱的
+       （`titles[ROUTE.value] || titles.dashboard` 是个裸兜底，不报错）。 */
+    alerts: ['告警通知', '采集源告警总览 · 投递历史'],
   }
   const [title, sub] = titles[ROUTE.value] || titles.dashboard
   let primary = null

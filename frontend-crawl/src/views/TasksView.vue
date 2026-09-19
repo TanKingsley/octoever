@@ -356,11 +356,14 @@
           </div>
           <div class="kv"><span class="kv-k">数据源</span><span class="kv-v">{{ drawer.datasource_id || '空间默认库' }}</span></div>
 
-          <!-- v0.90：失败时给一条去 /alerts 看告警历史的路。必须 target="_blank" —— 新页面是另一个 SPA，
-               整页跳转会把用户正看着的这个任务抽屉冲掉。
-               float 而非 flex：.drawer-sec 是块级、只有 border-bottom 与文字样式，float:right 直接生效。
-               v0.92：`?tab=history` 直达历史屏（与爬虫侧栏同口径）。 -->
-          <div v-if="drawer.error" class="drawer-sec">错误摘要 <a href="/alerts?tab=history" target="_blank" rel="noopener" style="float:right;font-weight:500">查看告警历史 →</a></div>
+          <!-- v0.96：失败时给一条去看告警历史的路。**改成模块内跳转**（`goAlerts('history')`）——
+               原先它是一条 `target="_blank"` 的整页导航到另一个 SPA，新开标签是**被迫**的
+               （整页跳转会把当前页冲掉）。并进本模块后不再新开标签。
+               ⚠️ **知情接受**：ROUTE 一变 `App.vue` 就用 v-if 卸载本视图，**抽屉状态会没**
+               （浏览器后退回来是一个没有抽屉的任务列表）。要两者兼得只能把抽屉状态提到全局，
+               那是另一件事，本次不做 —— 别为此把 target="_blank" 加回来。
+               float 而非 flex：.drawer-sec 是块级、只有 border-bottom 与文字样式，float:right 直接生效。 -->
+          <div v-if="drawer.error" class="drawer-sec">错误摘要 <a href="javascript:void(0)" @click="goAlerts('history')" style="float:right;font-weight:500">查看告警历史 →</a></div>
           <div v-if="drawer.error" class="err-box">{{ drawer.error }}</div>
 
           <template v-if="drawer.failed_urls && drawer.failed_urls.length">
@@ -422,7 +425,7 @@ import { useConfirmStore } from '../stores/confirm.js'
 import { useArmConfirm } from '../utils/arm.js'
 import { saveBlob } from '../utils/download.js'
 import TaskDeliverModal from '../components/TaskDeliverModal.vue'
-import { go } from '../router.js'
+import { go, goAlerts } from '../router.js'
 
 const app = useAppStore()
 const store = useSourceStore()

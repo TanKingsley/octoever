@@ -12,6 +12,7 @@ export const useUiStore = defineStore('ui', () => {
   const formTemplate = ref(null)   // 「从模板创建」选中模板（回填表单）
   const formCreateFromSite = ref(false)  // 「从站点创建」进入快捷模式（PICK 首屏直达）
   const formSiteId = ref('')        // 快捷模式预选归属站点（空=弹空站点选择器）
+  const formStep = ref(0)           // 源表单向导的初始步（v0.96：告警总览「配置告警」直达 ⑥）
   const dsDetailId = ref(null)     // 站点详情抽屉（跨视图打开：列表行/采集源归属列）
   const dsDetailTab = ref('info')  // info | urls | sources
   const dsDefaultCategory = ref('')  // 新建站点时预填的业务分类（= 当前所在文件夹名；根级为空串）
@@ -25,6 +26,7 @@ export const useUiStore = defineStore('ui', () => {
     formTemplate.value = payload.template ?? null
     formCreateFromSite.value = payload.createFromSite ?? false
     formSiteId.value = payload.siteId ?? ''
+    formStep.value = payload.step ?? 0
     dsDefaultCategory.value = payload.defaultCategory ?? ''
   }
 
@@ -37,6 +39,7 @@ export const useUiStore = defineStore('ui', () => {
     formTemplate.value = null
     formCreateFromSite.value = false
     formSiteId.value = ''
+    formStep.value = 0
     dsDefaultCategory.value = ''
   }
 
@@ -51,7 +54,7 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   return { modal, editing, modalSource, snapshotVersion, snapshotView, formTemplate,
-           formCreateFromSite, formSiteId,
+           formCreateFromSite, formSiteId, formStep,
            dsDetailId, dsDetailTab, dsDefaultCategory,
            open, close, openDsDetail, closeDsDetail }
 })

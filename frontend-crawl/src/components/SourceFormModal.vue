@@ -1026,7 +1026,7 @@
           <div class="form-card-head"><span class="num">⑥</span><b>告警</b></div>
           <div class="form-card-body">
             <div class="field-note" style="color:var(--c-hint);font-size:12px;margin-bottom:8px">
-              每条规则 = 「事件满足时，按所选渠道发通知」。渠道的收件人 / Webhook / 密钥在平台「告警中心 → 渠道设置」统一配置，这里只勾选要触发的渠道；未启用或未配置的渠道会记一次投递失败，不影响其它渠道。
+              每条规则 = 「事件满足时，按所选渠道发通知」。渠道的收件人 / Webhook / 密钥在这里配不了，要先配好渠道：<b>租户级</b>渠道在门户「系统配置 → 告警渠道」（管理员维护，全租户共用），<b>个人</b>渠道在「用户中心 → 通知渠道」（只给你自己多发一份）。这里只勾选要触发的渠道；未启用或未配置的渠道会记一次投递失败，不影响其它渠道。
             </div>
 
             <div class="alert-rule" v-for="r in form.alerts.rules" :key="r.event">
@@ -1153,6 +1153,9 @@ const props = defineProps({
   template: { type: Object, default: null },
   createFromSite: { type: Boolean, default: false },
   siteId: { type: String, default: '' },
+  // v0.96：向导的**初始步**（0 起）。目前唯一调用方是告警总览的「配置告警」→ 直达 ⑥ 告警。
+  // **只对编辑生效**：新建一律从 ① 开始（下面 activeStep 的初值里有 isEdit 判断）。
+  initialStep: { type: Number, default: 0 },
 })
 const emit = defineEmits(['close', 'saved'])
 
@@ -2468,7 +2471,9 @@ const STEPS = [
   { num: '⑥', name: '告警' },
 ]
 const bodyRef = ref(null)
-const activeStep = ref(0)
+/* 初值只在**第一次**求值 —— 弹窗是 `v-if` 挂载的（App.vue），每次打开都是新实例，
+   所以直接读 props 就够，不需要 watch。夹紧是因为 props 是从 URL/外部来的数。 */
+const activeStep = ref(isEdit ? Math.min(Math.max(0, props.initialStep | 0), STEPS.length - 1) : 0)
 
 function jumpTo(i) {
   activeStep.value = Math.min(STEPS.length - 1, Math.max(0, i))

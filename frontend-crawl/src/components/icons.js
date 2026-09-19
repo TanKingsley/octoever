@@ -38,5 +38,9 @@ export const Icons = {
   info:     I('<circle cx="12" cy="12" r="9"/><line x1="12" y1="11" x2="12" y2="16"/><circle cx="12" cy="8" r=".6" fill="currentColor" stroke="none"/>'),  /* 告知（圆 + i，与 alert 同一外廓） */
   octopus:  I('<circle cx="12" cy="8" r="4"/><path d="M8 12c-2 2-2 6 0 8"/><path d="M10 12c-1 3-1 5 0 7"/><path d="M12 12v8"/><path d="M14 12c1 3 1 5 0 7"/><path d="M16 12c2 2 2 6 0 8"/><circle cx="10.5" cy="7" r="1" fill="currentColor" stroke="none"/><circle cx="13.5" cy="7" r="1" fill="currentColor" stroke="none"/>'),
   lock:     I('<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'),
+  /* v0.96 随告警子页补的两个键（形状与 frontend-alerts / frontend-extraction 的同名图标一致）。
+     ⚠️ `icons.js` 是**查表**：键名写错不报错，只会渲染成一个空的 <span> —— 静默失败。 */
+  star:     I('<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>'),
+  search:   I('<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>'),
   chevronDown: '<svg viewBox="0 0 14 14" width="10" height="10" style="flex-shrink:0"><polyline points="3 5 7 9 11 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 }
