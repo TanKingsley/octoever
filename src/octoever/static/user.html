@@ -478,7 +478,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                     <div v-if="!t.enabled" style="font-size:10px;color:var(--text-dim)">未启用</div>
                   </td>
                   <td>
-                    <span style="font-size:10px;padding:2px 6px;border-radius:4px;background:var(--primary-light);color:var(--primary);white-space:nowrap">{{ t.module_label }}</span>
+                    <span :style="tgtModuleStyle(t.module)" style="font-size:10px;padding:2px 6px;border-radius:4px;white-space:nowrap">{{ t.module_label }}</span>
                   </td>
                   <td>
                     <div style="color:var(--text-muted)">{{ t.condition }}</div>
@@ -1212,6 +1212,27 @@ const app = Vue.createApp({
        （`skipped` 记的是某个订阅者的个人渠道没配好，与这条目标本身无关）。 */
     tgtStatusLabel(s) { return ({success:'成功', failed:'失败', skipped:'已跳过', suppressed:'已抑制'})[s] || s || '未知' },
     tgtStatusColor(s) { return s === 'success' ? 'var(--success)' : (s === 'failed' ? 'var(--danger)' : 'var(--text-dim)') },
+    /* 「所属模块」徽章的配色（用户点名：按模块用不同颜色区分）。
+       键就是后端 `_MODULE_LABEL` 的四个键，**文字仍取 `module_label`** —— 这里只挑颜色，
+       不参与任何判断（前端不镜像后端判断，见 [[alerts-read-side-analyst-gate-v091]] 那条红线）。
+       认不得的模块落回主色，也就是改动前的样子。
+
+       🔴 **文字色不是原色，是往 `--text` 里混 45% 的**：亮色主题的 `--text` 是深色 → 混出来变深，
+       暗色主题反过来变浅。一个表达式同时照顾两套主题。原色直接用不行 ——
+       `--warning`(#f59e0b) 直接写在浅底上对比度只有 ~2.2:1，「成本模型」四个字会糊。
+       **45% 不是拍的**：按 color-mix 的算法把 30%~75% 全跑了一遍，亮色最差那一档
+       （系统巡检的灰）到 50% 还有 4.80:1、55% 就掉到 4.38:1 —— 45% 是留下余量的那档
+       （实测亮 5.3 / 暗 6.6）。改这个数要把对比度重新量一遍，别顺手调大。
+       底色往 `--surface` 里混（**不是** `transparent`）= 不透明，不会把表体的字透出来；
+       `--surface` 亮暗两套都有，所以这里不需要写死任何十六进制。
+       返回值是 **CSS 字符串不是对象**：对象里没法给同一个属性写两遍（v0.94.1 的 `chanCardStyle` 同因）。 */
+    tgtModuleStyle(m) {
+      const base = ({ extraction: 'var(--primary)', crawl: 'var(--success)',
+                      cost: 'var(--warning)', patrol: 'var(--text-muted)' })[m] || 'var(--primary)'
+      return 'background:color-mix(in srgb, ' + base + ' 14%, var(--surface));'
+        + 'color:color-mix(in srgb, ' + base + ' 45%, var(--text));'
+        + 'border:1px solid color-mix(in srgb, ' + base + ' 30%, transparent)'
+    },
     tgtMsgSet(cls, text) { this.tgtMsgCls = cls; this.tgtMsg = text },
     /* `keep` = 保留当前回执（订阅成功后的提示不能在重拉时被自己开头那行清掉），
        与上面的 `loadChannels(keep)` 同一套路。 */
