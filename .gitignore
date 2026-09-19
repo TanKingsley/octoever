@@ -17,6 +17,12 @@ data/huggingbe/
 data/backups/
 data/pg_test/
 data/guard*/
+# 🔴 `src/data/` 是 v0.14.2 之前 store 的数据目录（旧口径），此后已迁到项目根 `data/`。
+# 它在仓库里被跟踪的 8 个 json 是那之前提交的**陈旧快照**，全仓已无消费者
+# （路径都由 `settings.project_root` 算出）——但 `src/data/default/alert_channels.json`
+# 里躺着真实的 SMTP 密码 / 企微 webhook key / 飞书签名密钥。v0.93.1 起不再跟踪；
+# ⚠️ **历史里那份仍在**，凭据必须轮换才算真修好（详见 docs/versions 与 commit 说明）。
+src/data/
 anti_fraud_case_*.sql
 
 # 本地运维备份（站点/源导出快照，机器相关，不入库）
