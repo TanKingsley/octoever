@@ -107,9 +107,17 @@ def _by_type(payload, ttype):
 # 角色门槛 / 参数校验
 # ═══════════════════════════════════════════════════════════
 
-def test_viewer_is_rejected(_users):
-    """与 /alerts 其余读侧同一条线：analyst+。"""
-    assert _client("tgt_view", "viewer").get("/api/v1/alerts/targets").status_code == 403
+def test_viewer_can_read_own_targets(_users):
+    """🔴 v0.98：这是**个人派生视图**（身份被 `_current_user` 钉死），降到 viewer+。
+
+    v0.91 曾与 /alerts 其余读侧统一在 analyst+ —— 但用户中心「通知渠道」那一屏
+    「我的渠道」在上、「哪些告警会找到我」在下，只放开上面会让编辑者看到半屏 403。
+    ⚠️ 已知取舍：行里的**目标名**（规则名/采集源名/成本模型名）是租户级的，降门后 viewer
+    也看得到这些名字 —— 有意接受，不是漏判。
+    """
+    r = _client("tgt_view", "viewer").get("/api/v1/alerts/targets")
+    assert r.status_code == 200, r.text
+    assert "targets" in r.json()
 
 
 def test_unknown_channel_is_rejected(_users):

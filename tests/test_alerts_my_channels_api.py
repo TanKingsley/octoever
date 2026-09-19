@@ -78,24 +78,44 @@ def test_my_channels_is_scoped_to_the_caller(_users):
     assert tenant_wecom["enabled"] is False
 
 
-def test_my_channels_role_gate_matches_tenant_write(_users):
-    """两道闸门的分界（v0.91 翻转自「无门槛」）：
+def test_personal_and_tenant_channels_split_by_scope_not_by_role(_users):
+    """🔴 闸门的分界线是**作用域**，不是角色（v0.98 翻转自 v0.91 的「统一 analyst+」）：
 
-    - 个人渠道：viewer 403、analyst 200 —— 作用域钉死 owner 只管「改谁的」，不管「谁能改」；
-      渠道地址会被服务端真发出去，所以这一层也必须有角色门槛。
-    - 租户级渠道：analyst 仍 403、admin 才 200 —— 平台配置不因个人渠道放开而降级。
+    - **个人渠道**：viewer 也能写（作用域被 `owner_user_id` 钉死成自己，是自服务）。
+      v0.91 曾要求 analyst+，理由是「渠道地址会被服务端真发出去」—— 那个风险的正解是
+      **写侧的地址闸门**（`_reject_internal_channel_targets`，v0.98 已补齐非标准 IPv4 绕过），
+      不是按角色关门。按角色关门的代价是 viewer/editor 连自己的通知偏好都配不了。
+    - **租户级渠道**：analyst 仍 403、admin 才 200 —— 平台配置不因个人渠道放开而降级。
     """
     viewer = _client("chan_bob", "viewer")      # 同一个用户，只是这次签 viewer 的 token
     analyst = _client("chan_bob", "analyst")
     admin = _client("chan_alice", "admin")
 
     personal = {"enabled": True, "config": {}}
-    assert viewer.put("/api/v1/alerts/my-channels/feishu", json=personal).status_code == 403
+    assert viewer.put("/api/v1/alerts/my-channels/feishu", json=personal).status_code == 200
     assert analyst.put("/api/v1/alerts/my-channels/feishu", json=personal).status_code == 200
 
     tenant = {"enabled": True, "config": {}}
     assert analyst.put("/api/v1/alerts/channels/feishu", json=tenant).status_code == 403
     assert admin.put("/api/v1/alerts/channels/feishu", json=tenant).status_code == 200
+
+
+def test_viewer_personal_channel_still_passes_the_ssrf_gate(_users):
+    """🔴 放开角色门的**前提**：地址闸门对 viewer 一样生效。
+
+    这条是这次改动的安全边界 —— 若写侧闸门松了，放开角色门就等于「任何 viewer 都能让
+    服务器替自己打内网」（v0.91 抬门的原始理由）。故拿修前能绕过的写法在 **viewer 身份**下再验一次。
+    """
+    viewer = _client("chan_bob", "viewer")
+    for bypass in ("http://2130706433/x", "http://127.1/x", "http://10.0.0.1/x"):
+        r = viewer.put("/api/v1/alerts/my-channels/webhook",
+                       json={"enabled": True, "config": {"url": bypass}})
+        assert r.status_code == 400, f"viewer 用 {bypass} 绕过了内网闸门（{r.status_code}）"
+
+    # 正常公网地址照常存得下去（别把闸门收紧成谁都用不了）
+    ok = viewer.put("/api/v1/alerts/my-channels/webhook",
+                    json={"enabled": True, "config": {"url": "https://example.com/hook"}})
+    assert ok.status_code == 200, ok.text
 
 
 def test_personal_email_test_says_where_to_test(_users):

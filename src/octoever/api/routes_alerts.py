@@ -196,16 +196,21 @@ _PERSONAL_EMAIL_TEST_MSG = "个人邮件渠道沿用租户级 SMTP 服务器，�
 async def list_my_channels(request: Request):
     """列出**当前用户**的个人通知渠道实例。
 
-    v0.91 起**要 analyst+**。此前刻意不设门槛，理由是作用域被 owner_user_id 钉死成请求者
-    自己、任何登录用户都只能看到/改到自己的行（自服务定位）—— 但渠道 config 里的地址就是
-    **服务端出站请求的目标**，无门槛 = 任何 viewer 都能让服务器替自己打内网。
-    作用域（`_current_user`）与角色是**两个正交的闸门**，现在两者都要过。
+    v0.98 起**降到 viewer+**（此前 v0.91 起要 analyst+）—— 个人通知渠道是**自服务**功能，
+    与「我的消耗」（`/cost/my-usage`）同一定位：低权限用户配置自己的通知偏好天经地义。
+    v0.91 抬到 analyst+ 的理由是「渠道 config 里的地址是**服务端出站请求的目标**，
+    无门槛 = 任何 viewer 都能让服务器替自己打内网」—— 但那个风险的**正解是修地址闸门**，
+    而不是按角色关门：本文件写侧的 `_reject_internal_channel_targets` 才是 SSRF 判据，
+    它在 v0.98 已随共享库 `crawl/security.py` 补上了十进制/十六进制/八进制/短式 IPv4
+    四种绕过（见那条提交）。角色门不再充当 SSRF 的替代品。
+
+    作用域与角色是**两个正交的闸门**：这里作用域仍被 `_current_user` 钉死成请求者自己。
     未配置的类型也返回（与租户级同一套 5 张卡）。
 
     与 `/channels` 的差别：**config 原样返回、不摘敏感键** —— 那是本人自己填的值，
     摘掉会让「打开编辑器→保存」这一轮把凭据静默抹掉（`/channels` 现在就吃这个亏）。
     """
-    _require_role(request, "analyst")
+    _require_role(request, "viewer")
     store = get_alert_store(get_tenant(request))
     return {"channels": [_channel_payload(c) for c in store.list_channels(_current_user(request))]}
 
@@ -213,7 +218,7 @@ async def list_my_channels(request: Request):
 @router.get("/my-channels/{channel_type}")
 async def get_my_channel(channel_type: str, request: Request):
     """当前用户的单个渠道详情。"""
-    _require_role(request, "analyst")
+    _require_role(request, "viewer")
     ch = get_alert_store(get_tenant(request)).get_channel(channel_type, _current_user(request))
     if not ch:
         raise HTTPException(status_code=404, detail="渠道不存在")
@@ -222,8 +227,11 @@ async def get_my_channel(channel_type: str, request: Request):
 
 @router.put("/my-channels/{channel_type}")
 async def update_my_channel(channel_type: str, request: Request):
-    """保存当前用户的个人渠道配置。"""
-    _require_role(request, "analyst")
+    """保存当前用户的个人渠道配置。
+
+    写侧照常过 `_reject_internal_channel_targets` —— 那才是 SSRF 的判据（见 `/my-channels` docstring）。
+    """
+    _require_role(request, "viewer")
     owner = _current_user(request)
     body = await request.json()
     store = get_alert_store(get_tenant(request))
@@ -243,7 +251,7 @@ async def update_my_channel(channel_type: str, request: Request):
 @router.post("/my-channels/{channel_type}/test")
 async def test_my_channel(channel_type: str, request: Request):
     """测试个人渠道连接。前端约定返回 {ok, msg}。"""
-    _require_role(request, "analyst")
+    _require_role(request, "viewer")
     from ..alerts.senders import send_alert
 
     owner = _current_user(request)
@@ -366,13 +374,16 @@ async def reorder_rules(request: Request):
 #
 # 订阅是**纯个人行为**：写入一律用 `_current_user(request)` 钉死作用域，
 # **user_id 绝不从 body 读** —— 否则任何人都能给别人的名字插订阅行。
-# 但「作用域钉死」≠「不需要角色」：v0.91 起 POST/DELETE 也要 analyst（与 /my-channels 同口径），
-# 于是整个 /alerts 读侧统一在 analyst+ 一条线上，不再有「任何登录用户都能调」的端点。
+# 角色门的分界线是**作用域是不是被 `_current_user` 钉死**，不是「读还是写」：
+#   · 个人自服务（本组 + `/my-channels` 全组 + `/targets`）→ **viewer+**
+#   · 租户级（`/channels`、`/rules`、`GET /subscriptions` 全租户名单、`/history` 全组）→ **analyst+**
+# v0.91 曾把整个 /alerts 读侧统一抬到 analyst+，代价是 viewer/editor 连自己的通知偏好都配不了；
+# v0.98 把个人那一半放回来（SSRF 的风险改由写侧地址闸门承担，见 `/my-channels` docstring）。
 
 @router.get("/subscriptions/mine")
 async def list_my_subscriptions(request: Request):
     """我订阅了哪些告警目标（rule / source / cost_model）。"""
-    _require_role(request, "analyst")
+    _require_role(request, "viewer")
     store = get_alert_store(get_tenant(request))
     return {"subscriptions": store.list_subscriptions(_current_user(request))}
 
@@ -380,7 +391,7 @@ async def list_my_subscriptions(request: Request):
 @router.post("/subscriptions")
 async def add_subscription(request: Request):
     """订阅一个告警目标。**幂等** —— 重复订阅返回 ok 而不是报错。"""
-    _require_role(request, "analyst")
+    _require_role(request, "viewer")
     body = await request.json()
     store = get_alert_store(get_tenant(request))
     ok = store.add_subscription(_current_user(request),
@@ -396,7 +407,7 @@ async def add_subscription(request: Request):
 async def remove_subscription(request: Request, target_type: str = Query(""),
                               target_id: str = Query("")):
     """取消订阅（只能取消自己的）。"""
-    _require_role(request, "analyst")
+    _require_role(request, "viewer")
     store = get_alert_store(get_tenant(request))
     ok = store.remove_subscription(_current_user(request), target_type, target_id)
     if not ok:
@@ -729,8 +740,13 @@ async def list_alert_targets(request: Request, channel: str = Query("")):
 
     按 `channel` 过滤（空 = 全部）。`reaches_me` 解释**为什么现在收不到**，
     是这一屏存在的主要理由：用户配完个人渠道最常见的问题就是「配了却没动静」。
+
+    v0.98 起降到 viewer+（与 `/my-channels` 同批）：身份由 `_current_user` 钉死成请求者，
+    是这张个人派生视图；不降的话「我的渠道」能开、下面这张目标表却 403，屏内会多一处无谓的报错。
+    ⚠️ 已知取舍：行里的**目标名**（规则名 / 采集源名 / 成本模型名）是租户级的，降门后
+    viewer 也看得到这些名字 —— 这是有意接受的，不是漏判。
     """
-    _require_role(request, "analyst")
+    _require_role(request, "viewer")
     tenant = get_tenant(request)
     store = get_alert_store(tenant)
     me = _current_user(request)

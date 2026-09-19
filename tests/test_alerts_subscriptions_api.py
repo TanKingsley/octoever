@@ -109,19 +109,29 @@ def test_unsubscribe_only_affects_caller(_users):
 
 
 def test_tenant_wide_listing_requires_analyst(_users):
-    """全租户订阅名单是管理视角：viewer 403，admin 看得到所有人的行。"""
+    """🔴 分界线：**全租户名单**（管理视角）要 analyst，**自己的订阅**谁都能管（v0.98）。
+
+    两者路径前缀相同，差别在语义 —— `/subscriptions` 不带 `target_*` 返回所有人的行，
+    是管理面；`/subscriptions/mine` 与增删（写入恒被 `_current_user` 钉死）是自服务。
+    v0.91 曾把这三条写路径也一并抬到 analyst+，代价是 viewer/editor 连自己的订阅都点不了
+    （用户中心「通知渠道」里那张「哪些告警会找到我」的星标就是走这几个端点）。
+    """
     viewer = _client("sub_bob", "viewer")     # 同一用户签 viewer 的 token，专测闸门
     bob, alice = _client("sub_bob", "analyst"), _client("sub_alice", "admin")
     bob.post("/api/v1/alerts/subscriptions", json={"target_type": "rule", "target_id": "r1"})
     alice.post("/api/v1/alerts/subscriptions", json={"target_type": "rule", "target_id": "r1"})
 
+    # 管理视角（全租户名单）仍要 analyst+
     assert viewer.get("/api/v1/alerts/subscriptions").status_code == 403
-    # v0.91：订阅**写**也收到 analyst+（读侧口径统一，不再有「任何登录用户都能调」的端点）
-    assert viewer.post("/api/v1/alerts/subscriptions",
-                       json={"target_type": "rule", "target_id": "r1"}).status_code == 403
-    assert viewer.delete("/api/v1/alerts/subscriptions",
-                         params={"target_type": "rule", "target_id": "r1"}).status_code == 403
 
+    # 自服务：viewer 能读自己的、能增删自己的 —— 但增删只影响自己那一行
+    assert viewer.get("/api/v1/alerts/subscriptions/mine").status_code == 200
+    assert viewer.post("/api/v1/alerts/subscriptions",
+                       json={"target_type": "rule", "target_id": "r2"}).status_code == 200
+    assert viewer.delete("/api/v1/alerts/subscriptions",
+                         params={"target_type": "rule", "target_id": "r2"}).status_code == 200
+
+    # 🔴 越权红线：viewer 的增删**动不到**别人的行
     subs = alice.get("/api/v1/alerts/subscriptions",
                      params={"target_type": "rule", "target_id": "r1"}).json()["subscriptions"]
     assert {s["user_id"] for s in subs} == {"sub_bob", "sub_alice"}

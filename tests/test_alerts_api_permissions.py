@@ -13,7 +13,19 @@ v0.91 的处理：`/alerts` 读侧统一收到 analyst+（租户级写仍是 adm
 **同源**的 SSRF 闸门（`crawl/security.find_internal_targets` + 同一个 `CRAWL_ALLOW_INTERNAL_TARGETS`
 开关，不新增配置面）。
 
-本文件的参数化列表 = **矩阵即断言**：以后往 routes_alerts.py 加端点忘了挂门槛，这里会红。
+**v0.98 的修正**：v0.91 那道「统一 analyst+」把**个人自服务**也一起关掉了 —— 编辑者/查看者
+连自己的通知渠道都配不了（用户以编辑者身份实测：用户中心「通知渠道」整屏 403）。
+口径改为按**作用域**分，不按读写分：
+
+    · 个人自服务（`/my-channels` 全组 + 个人订阅三条 + `/targets`）→ **viewer+**
+    · 租户级（`/channels`、`/rules`、全租户订阅名单、`/history` 全组）→ **analyst+**
+
+SSRF 的风险改由**写侧地址闸门**承担，角色门不再充当它的替代品 —— 这正是同一轮先修
+`crawl/security.py` 的非标准 IPv4 绕过（见下 `_SSRF_BAD`）的原因：闸门没修好之前，
+放开角色门等于把一个可利用的 SSRF 交给 viewer。
+
+本文件的两张参数化表 = **矩阵即断言**：以后往 routes_alerts.py 加端点忘了挂门槛（或挂错
+一边），这里会红。
 """
 
 import pytest
@@ -24,27 +36,36 @@ from octoever.main import app
 _TENANT = "default"
 
 
-# 全部收到 analyst+ 的端点。逐条对应 routes_alerts.py 里的 `_require_role(request, "analyst")`
+# 收到 analyst+ 的**租户级**端点。逐条对应 routes_alerts.py 里的 `_require_role(request, "analyst")`
 # —— 加端点请同步加一行，漏了就是「新端点又没人管」。
 _ANALYST_ENDPOINTS = [
     ("get", "/api/v1/alerts/channels", None),
     ("get", "/api/v1/alerts/channels/wecom", None),
-    ("get", "/api/v1/alerts/my-channels", None),
-    ("get", "/api/v1/alerts/my-channels/wecom", None),
-    ("put", "/api/v1/alerts/my-channels/wecom", {"enabled": True, "config": {}}),
-    ("post", "/api/v1/alerts/my-channels/wecom/test", None),
     ("get", "/api/v1/alerts/rules", None),
     ("post", "/api/v1/alerts/rules", {"name": "甲"}),
     ("put", "/api/v1/alerts/rules/r1", {"name": "乙"}),
     ("post", "/api/v1/alerts/rules/reorder", {"rule_ids": []}),
     ("get", "/api/v1/alerts/history", None),
-    ("get", "/api/v1/alerts/targets?channel=wecom", None),
     ("get", "/api/v1/alerts/rules/r1/history", None),
     ("post", "/api/v1/alerts/history/h1/resend", None),
+    # 全租户订阅名单（不带 target_* = 管理视角）—— 个人那三条已挪去下面 `_VIEWER_OK_ENDPOINTS`
+    ("get", "/api/v1/alerts/subscriptions", None),
+]
+
+# 🔴 v0.98：**个人自服务**端点放开到 viewer+。分界线是**作用域是不是被 `_current_user` 钉死**，
+# 不是「读还是写」—— 这个矩阵与 `_ANALYST_ENDPOINTS` 对偶，加端点时两边都要摆。
+# v0.91 曾把整个 /alerts 读侧统一抬到 analyst+，代价是 viewer/editor 连自己的通知偏好都配不了
+# （用户以编辑者身份实测：用户中心「通知渠道」整屏 403）。SSRF 风险改由写侧地址闸门承担，
+# 角色门不再充当它的替代品 —— 见 routes_alerts.py 里 `/my-channels` 的 docstring。
+_VIEWER_OK_ENDPOINTS = [
+    ("get", "/api/v1/alerts/my-channels", None),
+    ("get", "/api/v1/alerts/my-channels/wecom", None),
+    ("put", "/api/v1/alerts/my-channels/wecom", {"enabled": True, "config": {}}),
+    ("post", "/api/v1/alerts/my-channels/wecom/test", None),
+    ("get", "/api/v1/alerts/targets?channel=wecom", None),
     ("get", "/api/v1/alerts/subscriptions/mine", None),
     ("post", "/api/v1/alerts/subscriptions", {"target_type": "rule", "target_id": "r1"}),
     ("delete", "/api/v1/alerts/subscriptions?target_type=rule&target_id=r1", None),
-    ("get", "/api/v1/alerts/subscriptions", None),
 ]
 
 # 仍是 admin 专属：个人渠道放开到 analyst **不得**顺带把平台级配置降级。
@@ -103,6 +124,35 @@ def test_viewer_is_403_on_every_gated_endpoint(_users, method, path, body):
     """viewer 对每一个读侧/个人侧端点都拿 403（门槛挂在 handler 第一行，故非法 body 也先 403）。"""
     r = _call(_client("perm_viewer", "viewer"), method, path, body)
     assert r.status_code == 403, f"{method.upper()} {path} → {r.status_code}（漏挂 analyst 门槛？）"
+
+
+# 正向断言里排除 `/test`（与 `_ADMIN_ONLY_NO_SEND` 同口径）：那个端点可能**真的发一次请求**，
+# 单测里不该有真实出站。它的「viewer 不被 403 挡」由上面的 viewer 矩阵与
+# `_SSRF_BAD` 那组（走 PUT 写侧闸门）间接覆盖。
+_VIEWER_OK_NO_SEND = [e for e in _VIEWER_OK_ENDPOINTS if "/test" not in e[1]]
+
+
+@pytest.mark.parametrize("method,path,body", _VIEWER_OK_NO_SEND)
+def test_viewer_is_not_403_on_personal_self_service(_users, method, path, body):
+    """🔴 v0.98：viewer 能用自己的个人自服务端点。
+
+    具体码可能是 200/404（对象不存在），但**绝不能是 403** —— 那正是用户以编辑者身份
+    实测到的毛病：用户中心「通知渠道」整屏 403，配不了自己的通知偏好。
+    """
+    r = _call(_client("perm_viewer", "viewer"), method, path, body)
+    assert r.status_code != 403, f"{method.upper()} {path} → 403（个人自服务被角色门挡住了）"
+
+
+def test_editor_is_not_403_on_personal_self_service(_users):
+    """本案的当事人：编辑者（40）。后端此前按 analyst(60) 判，编辑者整屏 403。"""
+    from octoever.auth.user_store import UserStore
+    UserStore().create("perm_editor", "Editor@12345", _TENANT, role="editor")
+    ed = _client("perm_editor", "editor")
+    assert ed.get("/api/v1/alerts/my-channels").status_code == 200
+    assert ed.get("/api/v1/alerts/targets?channel=wecom").status_code == 200
+    # 租户级照旧挡住 —— 放开个人不等于放开平台配置
+    assert ed.get("/api/v1/alerts/channels").status_code == 403
+    assert ed.get("/api/v1/alerts/rules").status_code == 403
 
 
 @pytest.mark.parametrize("method,path,body", _ADMIN_ONLY)
@@ -217,3 +267,61 @@ def test_the_former_canary_is_now_a_blocking_assertion(_users):
         assert r.status_code == 400, (
             f"{bypass} 未被拦下（{r.status_code}）—— crawl/security.py 的内网判定回退了？")
         assert "内网" in r.text
+
+
+# ═══════════════════════════════════════════════════════════
+# 端到端：编辑者走完用户中心「通知渠道」那一屏的全部动作
+# ═══════════════════════════════════════════════════════════
+
+def test_editor_walks_the_whole_personal_notification_flow(_users):
+    """🔴 本案的回归用例：**编辑者一个人**走完那一屏会发出的每一个请求。
+
+    逐条矩阵（上面两张表）钉的是「单个端点没挂错门」；这条钉的是**它们连起来能走通** ——
+    用户当初看到的就是「每一步都 403」，而逐端点看每一条都「符合预期」。四步分别对应屏上的
+    「我的渠道」列表 → 保存 → 「哪些告警会找到我」清单 → 点星标订阅 → 取消。
+
+    ⚠️ 目标行由 admin 预先造：规则是租户级资产，个人只能订阅、不能创建 —— 这正是
+    「个人自服务放开到 viewer+」不会顺带把租户级配置降级的原因。
+    """
+    from octoever.auth.user_store import UserStore
+    UserStore().create("perm_editor", "Editor@12345", _TENANT, role="editor")
+    editor = _client("perm_editor", "editor")
+    admin = _client("perm_admin", "admin")
+
+    # ① 目标行：一条走 webhook 的规则（admin 造，租户级）
+    created = admin.post("/api/v1/alerts/rules",
+                         json={"name": "端到端规则", "channels": ["webhook"], "audience": "user"})
+    assert created.status_code == 200, created.text
+    rule_id = created.json()["id"]
+
+    # ② 「我的渠道」：列得出来，且含 webhook 这一栏
+    channels = editor.get("/api/v1/alerts/my-channels")
+    assert channels.status_code == 200, channels.text
+    assert "webhook" in [c["type"] for c in channels.json()["channels"]]
+
+    # ③ 保存自己的 webhook —— 公网地址，写侧闸门放行
+    saved = editor.put("/api/v1/alerts/my-channels/webhook",
+                       json={"enabled": True, "config": {"url": "https://example.com/hook"}})
+    assert saved.status_code == 200, saved.text
+
+    # ④ 「哪些告警会找到我」：规则在列、且如实说「你还没订阅」
+    row = next(t for t in editor.get("/api/v1/alerts/targets?channel=webhook").json()["targets"]
+               if t["target_type"] == "rule" and t["target_id"] == rule_id)
+    assert row["reaches_me"] == "not_subscribed"
+
+    # ⑤ 点星标订阅 → ⑥ 再读一次，如实变成 subscribed（这张表的唯一用途就在这一步）
+    assert editor.post("/api/v1/alerts/subscriptions",
+                       json={"target_type": "rule", "target_id": rule_id}).status_code == 200
+    row = next(t for t in editor.get("/api/v1/alerts/targets?channel=webhook").json()["targets"]
+               if t["target_type"] == "rule" and t["target_id"] == rule_id)
+    assert row["reaches_me"] == "subscribed"
+
+    # ⑦ 取消订阅 → 回到 not_subscribed
+    assert editor.delete("/api/v1/alerts/subscriptions",
+                         params={"target_type": "rule", "target_id": rule_id}).status_code == 200
+    row = next(t for t in editor.get("/api/v1/alerts/targets?channel=webhook").json()["targets"]
+               if t["target_type"] == "rule" and t["target_id"] == rule_id)
+    assert row["reaches_me"] == "not_subscribed"
+
+    # 🔴 走完全程也没碰到租户级配置面（那条线仍然只对 analyst+ 开）
+    assert editor.get("/api/v1/alerts/channels").status_code == 403
