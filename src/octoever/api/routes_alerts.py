@@ -21,6 +21,36 @@ router = APIRouter(prefix="/alerts", tags=["alerts"])
 # 通知渠道
 # ═══════════════════════════════════════════════════════════
 
+# 读侧摘掉（不是掩码）的配置键 —— **列表接口对所有角色都摘**。
+# 🔴 读侧摘、写侧照单全收 = 静默抹掉凭据：前端是「读回来 → 编辑 → 原样 PUT 回」，
+# 管理员打开邮件卡片时 config 里根本没有 password，保存一次（哪怕只改「启用」）密码就没了。
+# 所以写侧必须把「没带」当「不改」，见 `_preserve_hidden_credentials`。
+_HIDDEN_CONFIG_KEYS = ("password", "secret_key", "secret")
+
+
+def _strip_config(config: dict) -> dict:
+    return {k: v for k, v in config.items() if k not in _HIDDEN_CONFIG_KEYS}
+
+
+def _preserve_hidden_credentials(existing, body: dict) -> dict:
+    """把读侧隐藏、本次请求又没带的凭据键，从存量配置里补回来。
+
+    「没带」= 缺失、空串、None —— 前两种就是前端往返的形态（它拿到的 config 里没有这个键，
+    用户不重填就一直是缺失），第三种兜住显式传空。
+    带了非空新值则照写：只兜「没带」，不拦正常改密码。
+    代价：**没法把已配的密码清空**（清空与「没动」在表单上是同一个状态）。可以接受 ——
+    清 SMTP 密码不是真实工作流，真要清就先删掉渠道重配。
+    """
+    incoming = body.get("config")
+    if existing is None or not isinstance(incoming, dict):
+        return body
+    config = dict(incoming)
+    for key in _HIDDEN_CONFIG_KEYS:
+        if not config.get(key) and existing.config.get(key):
+            config[key] = existing.config[key]
+    return {**body, "config": config}
+
+
 @router.get("/channels")
 async def list_channels(request: Request):
     """列出所有通知渠道配置。"""
@@ -28,7 +58,7 @@ async def list_channels(request: Request):
     channels = store.list_channels()
     return {"channels": [
         {"type": c.type, "name": c.name, "enabled": c.enabled,
-         "config": {k: v for k, v in c.config.items() if k not in ("password", "secret_key", "secret")},
+         "config": _strip_config(c.config),
          "connected": c.connected, "status_msg": c.status_msg}
         for c in channels
     ]}
@@ -54,7 +84,9 @@ async def update_channel(channel_type: str, request: Request):
     """更新通知渠道配置。"""
     _require_role(request, "admin")
     body = await request.json()
-    result = get_alert_store(get_tenant(request)).update_channel(channel_type, body)
+    store = get_alert_store(get_tenant(request))
+    body = _preserve_hidden_credentials(store.get_channel(channel_type), body)
+    result = store.update_channel(channel_type, body)
     if not result:
         raise HTTPException(status_code=404, detail="渠道不存在")
     _log(request, "告警渠道配置", f"更新 {channel_type}")
@@ -135,7 +167,12 @@ async def update_my_channel(channel_type: str, request: Request):
     """保存当前用户的个人渠道配置。"""
     owner = _current_user(request)
     body = await request.json()
-    result = get_alert_store(get_tenant(request)).update_channel(channel_type, body, owner)
+    store = get_alert_store(get_tenant(request))
+    # `/my-channels` 的读侧目前不摘任何键，所以这一层眼下是空转 ——
+    # 留着是为了让「读侧摘掉的键，写侧不得当删除」成为**这条写路径的固有性质**，
+    # 而不是依赖「读侧恰好没摘」这个当下事实。
+    body = _preserve_hidden_credentials(store.get_channel(channel_type, owner), body)
+    result = store.update_channel(channel_type, body, owner)
     if not result:
         raise HTTPException(status_code=404, detail="渠道不存在")
     _log(request, "个人告警渠道", f"更新 {channel_type}")
