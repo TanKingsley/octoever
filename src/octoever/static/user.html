@@ -329,12 +329,17 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
           <!-- v0.95：订阅入口就在本页（点开某类渠道后下方那张表），不再把人指去 /alerts 点星标。
                三个子系统（提取规则 / 采集源 / 成本模型）在同一张表里，所以这里不写「去某页某处」。 -->
           所以配完这里，还要在<strong>点开该渠道后下方的表格</strong>里给想收的告警<strong>点「订阅」</strong>，否则这里配了也收不到。
-          <!-- 租户级那一半的**外链**（跨页跳到门户，故新开标签页 —— 与门户面板里指向本屏那条对称）。
+          <!-- 租户级那一半的入口（跨页跳到门户）。**同标签页，不新开标签**（v0.95.1，用户点名）。
+               ⚠️ 但「同标签页」≠「不离开本页」：`/user`(user.html) 与 `/`(index.html) 是**两份独立
+               HTML、两个独立 Vue app**，跨过去必然是一次整页加载。真要做到「不跳走」只能把租户级
+               渠道表单再抄一份进本页 —— 那正是这次刻意避开的「同一批数据两个写入面」。
+               回来的路是现成的：门户页头那个头像图标 (`app.js` 指向 `/user`)，与门户里其它
+               `/user` 入口同一口径；本页侧栏也有「← 返回工作台」。
                深链 `/?open=alert-channels` 是 v0.93.2 就有的（readiness 项也在用），直接落在
                「系统配置 → 告警渠道」那一屏上。**带 `v-if="isAdmin"`**：那个 tab 要
                `App.can('system_config')`，非管理员点过去只会看到「无权限」—— 不给死路。
                门用的是本页既有的 `isAdmin`（与「成员管理」「操作审计」同一口径），不是新造的判据。 -->
-          <br>租户级兜底渠道由<strong>管理员</strong>在<a v-if="isAdmin" href="/?open=alert-channels" target="_blank" rel="noopener" style="color:var(--primary)">门户「系统配置 → 告警渠道」</a><span v-else>门户「系统配置 → 告警渠道」</span>维护<span v-if="!isAdmin">（需管理员权限）</span>。
+          <br>租户级兜底渠道由<strong>管理员</strong>在<a v-if="isAdmin" href="/?open=alert-channels" style="color:var(--primary)">门户「系统配置 → 告警渠道」</a><span v-else>门户「系统配置 → 告警渠道」</span>维护<span v-if="!isAdmin">（需管理员权限）</span>。
         </div>
 
         <!-- 毛玻璃面板 = 一层**极光底**（下面那串 radial-gradient），卡片是浮在上面的半透明玻璃。

@@ -2903,7 +2903,7 @@ app.component('alert-channel-panel', {
     <div style="font-size:11px;color:var(--text-muted);line-height:1.6;padding:0 0 10px">
       <span class="icon-12" v-html="Icons.info"></span>
       这一层是<strong>全租户兜底</strong>：只要规则里写了该类型，任何告警都会发到这里，与谁订阅了无关（爬虫告警走的也是这一层）。
-      个人渠道在 <a href="/user?tab=channels" target="_blank" rel="noopener" style="color:var(--primary)">用户中心 → 通知渠道</a>。
+      个人渠道在 <a href="/user?tab=channels" style="color:var(--primary)">用户中心 → 通知渠道</a>。
     </div>
     <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span></div>
     <div v-else-if="!cards.length" style="text-align:center;padding:40px;color:var(--text-dim);font-size:12px">渠道列表不可用 —— 加载失败，或当前角色无权访问</div>
