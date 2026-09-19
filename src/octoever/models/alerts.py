@@ -48,7 +48,9 @@ class AlertRule(Base):
     trigger_type: Mapped[str] = mapped_column(String(32), default="task_status")
     trigger_config: Mapped[dict] = mapped_column(JSON, default=dict)
     channels: Mapped[list] = mapped_column(JSON, default=list)
-    recipients: Mapped[dict] = mapped_column(JSON, default=dict)
+    # 受众闸门：'tenant' = 只发租户级实例、**忽略全部订阅**；'user' = 租户级基线 + 订阅者/发起人的个人实例。
+    # 默认 'user' —— 零订阅时两者等价，所以它不是静默行为变更（见设计 §3.2）。
+    audience: Mapped[str] = mapped_column(String(16), default="user")
     notification_template: Mapped[str] = mapped_column(Text, default="")
     conditions: Mapped[list] = mapped_column(JSON, default=list)
     condition_groups: Mapped[list] = mapped_column(JSON, default=list)
@@ -61,6 +63,30 @@ class AlertRule(Base):
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class AlertSubscription(Base):
+    """「谁订阅了什么」—— 受众的唯一显式来源。
+
+    受众 = 显式订阅 ∪ 发起人种子（发起人不落表：`task.created_by` 现取现用，
+    等价于「建任务时自动插一行」，见设计 §3.1）。
+
+    不建 `target_type='task'`：任务级订阅 ≡ 规则级 + 发起人种子，不值得多一个维度。
+    """
+
+    __tablename__ = "alert_subscriptions"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "user_id", "target_type", "target_id",
+                         name="uq_alert_sub_user_target"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(16), nullable=False)   # rule | source | cost_model
+    target_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 
 class AlertHistory(Base):

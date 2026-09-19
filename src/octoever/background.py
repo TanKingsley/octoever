@@ -137,7 +137,7 @@ def _get_threshold_val(typ: str, val: float, budget: float) -> float:
 def _send_cost_alert(m, level: str, cost: float, budget: float,
                      pct: float, alert_store=None, tenant_id: str = "default") -> None:
     """发送成本告警到配置的通知渠道。"""
-    from octoever.alerts.senders import send_alert_to_channels
+    from octoever.alerts.senders import deliver_alert
     channels = m.warn_channels if level == "warn" else m.limit_channels
     template = m.warn_template if level == "warn" else m.limit_template
     if not channels:
@@ -161,7 +161,13 @@ def _send_cost_alert(m, level: str, cost: float, budget: float,
         if alert_store is None:
             from octoever.alerts.store import get_alert_store
             alert_store = get_alert_store(tenant_id)
-        asyncio.create_task(send_alert_to_channels(channels, alert_store, template))
+        # 受众按模型上的 audience 闸门；成本预警**没有发起人**（定时巡检触发），
+        # 受众 = 显式订阅 target_type='cost_model' 的人。
+        asyncio.create_task(deliver_alert(
+            alert_store, channels, template,
+            audience=getattr(m, "audience", "user") or "user",
+            target_type="cost_model", target_id=m.name or m.id or "",
+        ))
         logger.info(f"💰 成本{level_label}: {m.name} {pct:.1f}% (¥{cost:.2f}/¥{budget:.2f}) → {channels}")
     except Exception as e:
         logger.warning(f"成本{level_label}发送失败: {m.name}, {e}")
@@ -496,12 +502,15 @@ async def _send_patrol_alert(kind: str, tenant_id: str, message: str) -> bool:
     """发送配额/磁盘预警（rule_id=crawl_quota_warn / crawl_disk_warn）。
 
     渠道取平台级 `crawl_patrol_channels`（逗号分隔），空=不告警（返回 False）。链路复用
-    `send_alert_to_channels → 盖 rule 元数据 → add_history`，整体 try/except 不冒泡
+    `deliver_alert → 盖 rule 元数据 → add_history`，整体 try/except 不冒泡
     （告警失败不影响巡检）。返回 True=本次确实发起告警（渠道已配置），调用方据此决定
     是否写去重键 —— 渠道为空/未配置、以及发送异常（false=未完成）都不写，下一轮重试，
     避免告警被静默吞掉或管理员中途补渠道后被误抑制。
+
+    🔴 **audience 硬编码 'tenant'**：配额/磁盘是**系统级**通知，代表平台而非某个用户，
+    不能被个人渠道接走（这正是受众闸门的落点，见设计 §3.2）。别在这里暴露成可配项。
     """
-    from octoever.alerts.senders import send_alert_to_channels
+    from octoever.alerts.senders import deliver_alert
     from octoever.alerts.store import get_alert_store
 
     channels = [c.strip() for c in
@@ -512,7 +521,10 @@ async def _send_patrol_alert(kind: str, tenant_id: str, message: str) -> bool:
     rule_name = "抓取配额预警" if kind == "quota" else "磁盘空间预警"
     store = get_alert_store(tenant_id)
     try:
-        entries = await send_alert_to_channels(channels, store, f"【爬虫{rule_name}】\n{message}")
+        entries = await deliver_alert(
+            store, channels, f"【爬虫{rule_name}】\n{message}",
+            audience="tenant",   # 系统级：订阅一律不生效
+        )
         for entry in entries:
             entry.rule_id = rule_id
             entry.rule_name = rule_name

@@ -454,6 +454,19 @@ docker compose up -d
 正确顺序（含验证命令与「已经误跑过 `stamp head` 怎么救」）见
 [server-upgrade-runbook.md](server-upgrade-runbook.md) §4.6。
 
+**⚠️ v0.89.0 的迁移 `c2d3e4f5a6b7`（告警受众 P2）虽是「含删列」的一类，但守卫齐全，照上面任一方式收敛都不会缺列：**
+
+| 这一笔做的事 | 漏跑会怎样 |
+|---|---|
+| 建 `alert_subscriptions`（订阅表） | 启动时 `create_all` 会补建 ✅ |
+| `alert_rules` / `cost_models` 各加 `audience` | 有运行期 `ensure_*_audience_column` 兜底（启动即 ALTER），迁移那步也带自省守卫 ✅ |
+| `alert_rules` 删 `recipients`（空壳字段） | **跳过无害** —— 模型已不引用该列，留着不报错 ✅ |
+
+所以这笔**先重启还是先 upgrade 都行**（两侧都幂等）。唯一的遗留是：只重启不 upgrade 时
+`recipients` 残留列会留在库里，以及 `alembic_version` 会停在 `b1c2d3e4f5a6`；
+想彻底对齐就在**重建镜像之后**补跑一次方式 B。详见
+[server-upgrade-runbook.md](server-upgrade-runbook.md) §4.6。
+
 ### 查看日志
 
 ```bash

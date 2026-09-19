@@ -223,11 +223,13 @@ def test_get_threshold_val():
 async def test_send_cost_alert_warn_and_template(monkeypatch):
     sent = []
 
-    async def fake_send(channels, store, message):
-        sent.append((channels, message))
+    async def fake_deliver(store, channels, message, **kwargs):
+        sent.append((channels, message, kwargs))
         return []
 
-    monkeypatch.setattr("octoever.alerts.senders.send_alert_to_channels", fake_send)
+    # 打桩点从 send_alert_to_channels 上移到 deliver_alert —— 后者才是发送链路的新入口
+    # （解析受众 + 发送），前者现在收的是「已解析的实例列表」而非渠道类型。
+    monkeypatch.setattr("octoever.alerts.senders.deliver_alert", fake_deliver)
     m = SimpleNamespace(
         name="m3", warn_channels=["dingtalk"], limit_channels=[],
         warn_template="【{{name}}】pct={{pct}} cost={{cost}} limit={{limit}} budget={{budget}} action={{action}}",
@@ -239,6 +241,10 @@ async def test_send_cost_alert_warn_and_template(monkeypatch):
     assert len(sent) == 1
     assert sent[0][0] == ["dingtalk"]
     assert sent[0][1] == "【m3】pct=10.0 cost=¥5.00 limit=¥50.00 budget=¥50.00 action=block"
+    # 成本预警的受众闸门：模型没配 audience → 默认 'user'；目标是该成本模型
+    assert sent[0][2]["audience"] == "user"
+    assert sent[0][2]["target_type"] == "cost_model"
+    assert sent[0][2]["target_id"] == "m3"
 
 
 @pytest.mark.asyncio

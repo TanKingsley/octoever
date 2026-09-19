@@ -54,7 +54,7 @@
           <td style="font-size:11px;color:var(--c-text-muted);text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="alertChanLabels(r.channels)">{{alertChanLabels(r.channels)}}</td>
           <td style="font-size:10px;color:var(--c-text-muted);text-align:center;white-space:nowrap;">{{(r.created_at||'').slice(0,16)}}</td>
           <td style="text-align:center;"><span @click.stop="toggleAlertEnabled(r)" style="display:inline-block;width:32px;height:18px;border-radius:9px;cursor:pointer;transition:background .2s;position:relative;vertical-align:middle;" :style="{background:r.enabled?'#10b981':'#d1d5db'}"><span style="position:absolute;top:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:left .2s;box-shadow:0 1px 3px rgba(0,0,0,.15);" :style="{left:r.enabled?'16px':'2px'}"></span></span></td>
-          <td style="text-align:center;" @click.stop><div class="btn-group" style="gap:2px;justify-content:center;"><button class="btn btn-xs btn-icon hover-blue" @click="copyAlertRule(r)" title="复制" v-html="app.icons.copy"></button><button class="btn btn-xs btn-icon hover-blue" @click="openAlertRuleEdit(r)" title="编辑" v-html="app.icons.edit"></button><button class="btn btn-xs btn-icon" :style="alertDelConfirm===r.id?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}" :class="alertDelConfirm===r.id?'':'hover-red'" @click="confirmDeleteAlert(r)" title="删除" v-html="app.icons.trash"></button></div></td></tr>
+          <td style="text-align:center;" @click.stop><div class="btn-group" style="gap:2px;justify-content:center;"><button class="btn btn-xs btn-icon" :style="isAlertSubbed(r)?{color:'var(--c-accent)',borderColor:'var(--c-accent)'}:{}" @click="toggleAlertSub(r)" :title="isAlertSubbed(r)?'已订阅：本条规则告警会额外通知你本人（点击取消）':'订阅：本条规则告警额外通知你本人'" v-html="app.icons.star"></button><button class="btn btn-xs btn-icon hover-blue" @click="copyAlertRule(r)" title="复制" v-html="app.icons.copy"></button><button class="btn btn-xs btn-icon hover-blue" @click="openAlertRuleEdit(r)" title="编辑" v-html="app.icons.edit"></button><button class="btn btn-xs btn-icon" :style="alertDelConfirm===r.id?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}" :class="alertDelConfirm===r.id?'':'hover-red'" @click="confirmDeleteAlert(r)" title="删除" v-html="app.icons.trash"></button></div></td></tr>
       </tbody></table></div>
       <div v-if="filteredAlertRules.length===0" class="empty-fill"><span v-html="app.icons.alert" style="width:36px;height:36px;display:inline-flex;opacity:.3;margin-bottom:12px;"></span><div style="font-size:13px;font-weight:600;margin-bottom:4px;">暂无告警规则</div><div style="font-size:11px;margin-bottom:16px;">创建规则实现系统异常自动推送</div><button class="tool-btn tool-btn-primary" @click="openAlertRuleEdit(null)">新建规则</button></div>
     </div>
@@ -65,7 +65,7 @@
     <div class="split-right" v-if="histOpen">
     <div style="font-weight:600;font-size:13px;padding:12px 20px;border:1px solid var(--c-border);border-bottom:none;border-radius:10px 10px 0 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#fff;flex-shrink:0;">告警历史<span style="flex:1;"></span>
       <select v-model="histTimeFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:80px;"><option value="30d">近30天</option><option value="7d">近7天</option><option value="today">今日</option><option value="yesterday">昨日</option><option value="">全部时间</option></select>
-      <select v-model="histStatusFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:80px;"><option value="">全部状态</option><option value="success">成功</option><option value="failed">失败</option></select>
+      <select v-model="histStatusFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:80px;"><option value="">全部状态</option><option value="success">成功</option><option value="failed">失败</option><option value="skipped">跳过</option></select>
       <select v-model="histChannelFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:90px;"><option value="">全部渠道</option><option v-for="ch in alertChannels" :key="ch.type" :value="ch.type">{{ch.name}}</option></select>
       <button class="btn btn-xs" @click="exportAlertHistory" style="height:24px;font-size:10px;border-color:var(--c-accent);color:var(--c-accent);"><span v-html="app.icons.export" style="display:inline-flex;margin-right:2px;color:var(--c-accent);"></span>导出</button>
       <button class="btn btn-xs" @click="histOpen=false" style="height:24px;font-size:10px;border-color:var(--c-accent);color:var(--c-accent);" title="关闭历史面板"><span v-html="app.icons.close" style="display:inline-flex;margin-right:2px;color:var(--c-accent);"></span>关闭</button>
@@ -75,7 +75,7 @@
         <div v-for="h in filteredAlertHistory" :key="h.id" class="timeline-entry" :class="{failed:h.status==='failed'}">
           <span class="tl-time">{{(h.triggered_at||h.created_at||'').slice(5,16)}}</span>
           <span class="tl-chan">{{h.channel||'—'}}</span>
-          <span class="tl-status"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;" :style="{background:h.status==='success'?'#10b981':h.status==='failed'?'#ef4444':'#d1d5db'}"></span></span>
+          <span class="tl-status"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;" :style="{background:h.status==='success'?'#10b981':h.status==='failed'?'#ef4444':h.status==='skipped'?'#f59e0b':'#d1d5db'}"></span></span>
           <span class="tl-name" :title="h.rule_name">{{h.rule_name||'—'}}</span>
           <span class="tl-msg" :title="h.message">{{h.message||'—'}}</span>
           <span class="tl-actions"><button class="btn btn-xs btn-icon hover-blue" @click="openAlertDetail(h)" title="详情" v-html="app.icons.edit"></button><button v-if="h.status==='failed'" class="btn btn-xs btn-icon hover-green" @click="resendAlert(h)" title="重发" v-html="app.icons.restart"></button></span>
@@ -145,6 +145,7 @@
         <div v-if="alertWizStep===2"><div style="font-weight:600;font-size:13px;margin-bottom:12px;">高级设置</div>
           <div class="form-group"><label class="form-label">规则名称 <span style="color:#ef4444;">*</span></label><input class="form-input" :class="alertWizNameWarn?'input-invalid':''" v-model="alertRuleEdit.name" maxlength="50" @input="alertWizNameWarn=false" :style="{borderColor:alertWizNameWarn?'#ef4444':''}"><div v-if="alertWizNameWarn" style="font-size:11px;color:#ef4444;margin-top:4px;">⚠️ 请输入规则名称</div></div>
           <div class="form-group"><label class="form-label">生效范围</label><select class="form-select" v-model="alertRuleEdit.scope_type"><option value="all">全部任务</option><option value="config">指定配置</option></select></div>
+          <div class="form-group"><label class="form-label">告警范围</label><select class="form-select" v-model="alertRuleEdit.audience"><option value="user">订阅者 + 发起人（推荐）</option><option value="tenant">仅租户级渠道</option></select><div style="font-size:10px;color:var(--c-text-muted);margin-top:4px;">{{alertRuleEdit.audience==='tenant'?'只发到租户级渠道（如巡检类系统通知），个人订阅一律不生效。':'租户级渠道照发，订阅了本条规则的人另外收到一份个人通知。'}}</div></div>
           <div class="form-row"><div class="form-group"><label class="form-label">抑制间隔 (分钟)</label><input class="form-input" type="number" v-model.number="alertRuleEdit.suppress_interval" min="1"></div><div class="form-group"><label class="form-label">最多通知次数</label><input class="form-input" type="number" v-model.number="alertRuleEdit.max_notifications" min="1" max="100"></div></div>
           <div class="form-group"><label class="form-label">启用状态</label><select class="form-select" v-model="alertRuleEdit.enabled"><option :value="true">● 启用</option><option :value="false">○ 停用</option></select></div>
         </div>
@@ -198,7 +199,12 @@ const selectedAlertIds = ref([]); const alertStatusFilter = ref(''); const alert
 const alertDelConfirm = ref(null); const selectedRuleName = ref('')
 const histStatusFilter = ref(''); const histChannelFilter = ref(''); const histTimeFilter = ref('30d')
 const alertDetail = ref(null)
+// 我订阅了哪些告警目标，元素形如 'rule|<id>'。订阅是纯个人行为（后端按登录用户钉死作用域），
+// 故与 alertRules 平行存放、不自建缓存 —— 每次 loadAlerts 重取，免得两份状态打架。
+const myAlertSubs = ref([])
 const typeMap = { task_status: '任务状态', metric: '执行指标', quality: '结果质量', resource: '资源用量' }
+function subKey(tt, tid) { return tt + '|' + tid }
+function isAlertSubbed(r) { return !!r && myAlertSubs.value.indexOf(subKey('rule', r.id)) >= 0 }
 
 const filteredAlertRules = computed(() => {
   let rs = alertRules.value
@@ -260,12 +266,33 @@ async function loadAlerts() {
     } catch (e) { alertMyChannels.value = [] }
     const hr = await app.api('/api/v1/alerts/history?days=30&limit=50')
     alertHistory.value = ((await hr.json()).history || [])
+    // 我的订阅 —— 单独兜底：拿不到不该把规则/历史一起拖垮（同 my-channels 的处理）
+    try {
+      const sr = await app.api('/api/v1/alerts/subscriptions/mine'); const sj = await sr.json()
+      myAlertSubs.value = (sj.subscriptions || []).map(s => subKey(s.target_type, s.target_id))
+    } catch (e) { myAlertSubs.value = [] }
   } catch (e) {}
+}
+// 订阅/取消订阅本条规则。后端把 user_id 钉死成当前登录用户，这里只决定发哪个动词。
+async function toggleAlertSub(r) {
+  if (!r || !r.id) return
+  const k = subKey('rule', r.id); const has = myAlertSubs.value.indexOf(k) >= 0
+  try {
+    if (has) {
+      await app.api('/api/v1/alerts/subscriptions?target_type=rule&target_id=' + encodeURIComponent(r.id), { method: 'DELETE' })
+      myAlertSubs.value = myAlertSubs.value.filter(x => x !== k)
+      app.t('已取消订阅', 'success')
+    } else {
+      await app.api('/api/v1/alerts/subscriptions', { method: 'POST', body: { target_type: 'rule', target_id: r.id } })
+      myAlertSubs.value = myAlertSubs.value.concat([k])
+      app.t('已订阅，本条规则告警将额外通知你本人', 'success')
+    }
+  } catch (e) { app.t(e.message || '操作失败', 'error') }
 }
 function openAlertRuleEdit(rule) {
   alertWizStep.value = 0; alertWizMaxStep.value = 0; alertWizChanWarn.value = false; alertWizNameWarn.value = false
   if (!rule) {
-    alertRuleEdit.value = reactive({ id: '', name: '', enabled: true, condition_groups: [[{ type: 'task_status', status: 'failed', operator: '>', threshold: 0 }]], channels: [], recipients: {}, notification_template: '📢 任务告警\n\n任务名称：{{taskName}}\n执行状态：{{status}}\n触发时间：{{time}}\n\n执行结果：成功 {{successCount}} / 失败 {{failedCount}} / 总计 {{totalCount}}\n完成进度：{{progressPct}}\n总耗时：{{duration}}（平均 {{avgDuration}}/条）\n\n详情链接：{{detailUrl}}', scope_type: 'all', scope_config: {}, suppress_interval: 30, max_notifications: 1 })
+    alertRuleEdit.value = reactive({ id: '', name: '', enabled: true, condition_groups: [[{ type: 'task_status', status: 'failed', operator: '>', threshold: 0 }]], channels: [], audience: 'user', notification_template: '📢 任务告警\n\n任务名称：{{taskName}}\n执行状态：{{status}}\n触发时间：{{time}}\n\n执行结果：成功 {{successCount}} / 失败 {{failedCount}} / 总计 {{totalCount}}\n完成进度：{{progressPct}}\n总耗时：{{duration}}（平均 {{avgDuration}}/条）\n\n详情链接：{{detailUrl}}', scope_type: 'all', scope_config: {}, suppress_interval: 30, max_notifications: 1 })
   } else {
     const d = JSON.parse(JSON.stringify(rule))
     if (!d.condition_groups || d.condition_groups.length === 0) {

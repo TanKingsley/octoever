@@ -164,6 +164,9 @@ class CostModel:
     limit_action: str = "alert"         # alert | throttle | block | fallback
     limit_channels: list[str] = field(default_factory=list)   # 通知渠道
     limit_template: str = ""            # 通知模板，空则用默认
+    # 受众闸门（预警与限额共用）：'tenant' = 只发租户级渠道；'user' = 租户级 + 订阅者个人渠道。
+    # 默认 'user' —— 零订阅时与 'tenant' 等价（见 docs/notification-channels-plan.md §3.2）。
+    audience: str = "user"
     throttle_rps: float = 1.0           # 限流 QPS（仅 throttle 模式有效）
     blocked_reason: str = ""            # 自动暂停原因（budget_exceeded 为空则正常）
     blocked_at: str = ""                # 自动暂停时间
@@ -383,6 +386,7 @@ class CostStore:
                    "budget_period", "budget_limit",
                    "warn_enabled", "warn_type", "warn_value", "warn_channels", "warn_template",
                    "limit_enabled", "limit_type", "limit_value", "limit_action", "limit_channels", "limit_template", "throttle_rps",
+                   "audience",
                    "blocked_reason", "blocked_at",
                    "monthly_budget", "alert_threshold_80", "alert_threshold_100", "overrun_action",
                    "sort_order", "identifier"}

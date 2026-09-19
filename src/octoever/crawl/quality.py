@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import logging
 
-from ..alerts.senders import send_alert_to_channels
+from ..alerts.senders import deliver_alert
 from ..alerts.store import get_alert_store
 from ..config import settings
 
@@ -190,15 +190,19 @@ async def record_quality(
 
         # 连续质量异常达阈值且未闩锁 → 告警（渠道取 quality 事件规则，规则关/渠道留空只计数不发送）
         if bad and state["consecutive_bad"] >= consecutive and not state.get("triggered"):
-            from .alerts_rules import alert_channels
-            channels = alert_channels(source, "quality")
+            from .alerts_rules import alert_rule_spec
+            channels, audience = alert_rule_spec(source, "quality")
             signals = _quality_signals(quality)
             message = (
                 f"采集源「{source.get('name', '')}」连续 {state['consecutive_bad']} 次质量异常："
                 f"{'；'.join(signals)}。"
                 f"可能是 JS 渲染空壳 / 选择器失效 / 内容全重复，请检查源配置或站点是否改版。"
             )
-            entries = await send_alert_to_channels(channels, get_alert_store(tenant_id), message)
+            entries = await deliver_alert(
+                get_alert_store(tenant_id), channels, message,
+                audience=audience,
+                target_type="source", target_id=source.get("id", "") or "",
+            )
             # 仅当实际产生发送记录才闩锁：渠道为空/未启用 → 不闩锁，连续次数继续累加
             if entries:
                 for entry in entries:

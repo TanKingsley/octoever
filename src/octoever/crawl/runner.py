@@ -572,20 +572,25 @@ async def _send_crawl_alert(source: dict, tenant_id: str, message: str, *,
                             success_prefix: str, warn_tag: str, event: str) -> None:
     """反爬暂停 / 任务失败告警共用发送链路（D9）。
 
-    event 对应告警规则事件（task_failed / anticrawl_pause），渠道经 alerts_rules.alert_channels
+    event 对应告警规则事件（task_failed / anticrawl_pause），渠道与受众经 alerts_rules.alert_rule_spec
     取该事件规则（rules 缺省回退旧 alerts.enabled/channels）；未启用/无渠道 → 静默跳过；整体
-    try/except，告警失败绝不影响运行收尾。send_alert_to_channels → 盖 rule 元数据 → add_history
+    try/except，告警失败绝不影响运行收尾。deliver_alert → 盖 rule 元数据 → add_history
     全在此收敛，调用方只传 message 与 rule/task 元数据。Quota/取消天然不进此路径。
     """
     try:
-        from .alerts_rules import alert_channels
-        channels = alert_channels(source, event)
+        from .alerts_rules import alert_rule_spec
+        channels, audience = alert_rule_spec(source, event)
         if not channels:
             return
-        from ..alerts.senders import send_alert_to_channels
+        from ..alerts.senders import deliver_alert
         from ..alerts.store import get_alert_store
         store = get_alert_store(tenant_id)
-        entries = await send_alert_to_channels(channels, store, message)
+        # 爬虫是定时自动跑，**没有发起人**；受众 = 显式订阅该采集源的人（∪ 空集）
+        entries = await deliver_alert(
+            store, channels, message,
+            audience=audience,
+            target_type="source", target_id=source.get("id", "") or "",
+        )
         for entry in entries:
             entry.rule_id = rule_id
             entry.rule_name = rule_name

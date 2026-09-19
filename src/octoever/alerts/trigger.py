@@ -6,7 +6,7 @@ import logging
 import time as _time
 from typing import TYPE_CHECKING
 
-from .senders import send_alert_to_channels
+from .senders import deliver_alert
 from .store import AlertHistory, get_alert_store
 
 if TYPE_CHECKING:
@@ -50,9 +50,12 @@ async def check_and_trigger(
         # 构建通知内容
         message = _build_message(rule, task)
 
-        # 发送
-        entries = await send_alert_to_channels(
-            rule.channels, store, message,
+        # 发送 —— 受众 = 规则订阅者 ∪ 发起人种子（task.created_by，零额外查询）
+        entries = await deliver_alert(
+            store, rule.channels, message,
+            audience=rule.audience,
+            initiator=task.created_by or "",
+            target_type="rule", target_id=rule.id,
         )
 
         # 记录历史

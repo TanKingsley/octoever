@@ -45,6 +45,9 @@ class CostModel(Base):
     limit_action: Mapped[str] = mapped_column(String(16), default="alert")
     limit_channels: Mapped[list] = mapped_column(JSON, default=list)
     limit_template: Mapped[str] = mapped_column(Text, default="")
+    # 受众闸门（预警与限额共用）：'tenant' = 只发租户级实例；'user' = 租户级基线 + 订阅者个人实例。
+    # 默认 'user' —— 零订阅时与 'tenant' 等价（见 docs/notification-channels-plan.md §3.2）。
+    audience: Mapped[str] = mapped_column(String(16), default="user")
     throttle_rps: Mapped[float] = mapped_column(Float, default=1.0)
     blocked_reason: Mapped[str] = mapped_column(String(64), default="")
     blocked_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)

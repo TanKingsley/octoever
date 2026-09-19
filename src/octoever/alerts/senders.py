@@ -39,28 +39,79 @@ async def send_alert(
         return {"success": False, "error": str(e)[:200]}
 
 
-async def send_alert_to_channels(
-    channels: list[str],
+async def deliver_alert(
     store,  # AlertStore
+    channels: list[str],
+    message: str,
+    *,
+    audience: str = "user",
+    initiator: str = "",
+    target_type: str = "",
+    target_id: str = "",
+    timeout: float = 15.0,
+    retries: int = 3,
+) -> list[AlertHistory]:
+    """**告警发送的唯一入口** —— 解析受众 → 发送 → 连跳过/失败记录一起返回。
+
+    6 个调用点都走这里，各自只补自己的 `audience` / `initiator` / `target_type`。
+    返回值是「未落库」的 `AlertHistory` 列表：调用方负责盖 rule_id / task_id 等元数据
+    再 `store.add_history()`（解析层不知道这些，见 `resolve_instances` 的说明）。
+    """
+    try:
+        instances, notices = store.resolve_instances(
+            channels, audience=audience, initiator=initiator,
+            target_type=target_type, target_id=target_id,
+        )
+    except Exception as e:
+        # 约束 4：解析失败绝不冒泡。告警是业务收尾的旁路，炸了不能影响主流程。
+        logger.error(f"[告警发送] 解析受众失败: {e}")
+        return [AlertHistory(channel="", status="failed",
+                             error=f"解析告警渠道失败: {str(e)[:180]}",
+                             message=message[:200])]
+
+    entries = await send_alert_to_channels(instances, message, timeout=timeout, retries=retries)
+    entries.extend(skipped_entries(notices, message))
+    return entries
+
+
+def skipped_entries(notices: list[dict], message: str) -> list[AlertHistory]:
+    """把 `resolve_instances` 的 notices 转成 `AlertHistory`。
+
+    `status` 由解析层给（`'skipped'` = 有人订阅但个人实例没配好；`'failed'` = 该类型
+    一条记录都没产生）。这是「我配了渠道怎么没收到」的唯一排查线索，不能只写 debug 日志。
+
+    ⚠️ 这些条目**也算「产生了发送记录」** —— 调用方（drift / quality）用 `if entries:`
+    决定是否闩锁，语义与引入受众之前一致：配了渠道类型但实例不可用时闩锁一次、留下这行。
+    """
+    return [AlertHistory(
+        channel=n.get("channel", ""),
+        status=n.get("status", "skipped"),
+        # owner 只进 error 不进 channel：channel 列是 String(32)、username 是 String(64)，
+        # 拼进去可能截断甚至撞值；error 是 Text，放全最稳。
+        error=f"{n.get('reason', '')}（用户: {n.get('owner_user_id', '')}）" if n.get("owner_user_id")
+              else n.get("reason", ""),
+        message=message[:200],
+    ) for n in notices]
+
+
+async def send_alert_to_channels(
+    channels: list[AlertChannel],
     message: str,
     *,
     timeout: float = 15.0,
     retries: int = 3,
 ) -> list[AlertHistory]:
-    """向多个渠道发送告警，返回每条发送记录。"""
+    """向**已经解析好的渠道实例**逐个发送，返回每条发送记录。
+
+    🔴 入参是 `AlertChannel` 实例列表，**不是渠道类型字符串**。旧签名收 `list[str]` + store、
+    在这里现查渠道，是「受众只有一个」时代的写法：同一个 type 现在每个用户各有一份实例，
+    只传类型无法表达「发给谁的哪个实例」。解析统一由 `store.resolve_instances` 负责
+    （受众规则只有一份实现，见设计 §4）。
+    """
     import asyncio as _asyncio
     entries = []
-    for ch_type in channels:
-        channel = store.get_channel(ch_type)
-        if not channel or not channel.enabled:
-            entries.append(AlertHistory(
-                channel=ch_type,
-                status="failed",
-                error="渠道未配置或未启用",
-                message=message[:200],
-            ))
-            continue
-
+    for channel in channels:
+        ch_type = channel.type
         last_error = ""
         for attempt in range(retries):
             result = await send_alert(ch_type, channel, message, timeout=timeout)

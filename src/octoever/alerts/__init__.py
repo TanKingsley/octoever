@@ -8,4 +8,4 @@ from .store import (
     get_alert_store,
 )
 from .trigger import check_and_trigger
-from .senders import send_alert, send_alert_to_channels
+from .senders import deliver_alert, send_alert, send_alert_to_channels

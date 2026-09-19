@@ -464,3 +464,42 @@ def ensure_user_sso_columns(engine) -> list[str]:
     if added:
         logger.info(f"📋 users 表补列: {', '.join(added)}")
     return added
+
+
+# ── 幂等补列：受众闸门（通知渠道分层 P2） ──
+
+
+def _ensure_columns(engine, table: str, cols: list[tuple[str, str]]) -> list[str]:
+    """自省 + ALTER：给已有表补缺失的列，返回真正加上去的列名（幂等，跨 SQLite/MySQL）。
+
+    与 ensure_board_columns 同一模式：`create_all` 只建缺失的表、**从不给已有表加列**，
+    所以新列必须在这里补一次。防的是「重启新代码但迁移没 upgrade」时查询缺列 ——
+    生产库的 alembic stamp 长期落后实际 schema（见 docs/server-upgrade-runbook.md §4.6）。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    existing = {c["name"] for c in sa_inspect(engine).get_columns(table)}
+    added: list[str] = []
+    with engine.connect() as conn:
+        for col, ddl in cols:
+            if col not in existing:
+                conn.execute(sa_text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+                added.append(col)
+        conn.commit()
+    if added:
+        logger.info(f"📋 {table} 表补列: {', '.join(added)}")
+    return added
+
+
+# 默认 'user' 与模型一致：存量行在「零订阅」时行为不变（见设计 §3.2 的论证）
+_AUDIENCE_DDL = ("audience", "VARCHAR(16) NOT NULL DEFAULT 'user'")
+
+
+def ensure_alert_rule_audience_column(engine) -> list[str]:
+    """alert_rules 补 audience —— 缺列会让**整个告警页** 500，最不能省的一处。"""
+    return _ensure_columns(engine, "alert_rules", [_AUDIENCE_DDL])
+
+
+def ensure_cost_model_audience_column(engine) -> list[str]:
+    """cost_models 补 audience —— 缺列会让成本模型列表/预算接口缺列报错。"""
+    return _ensure_columns(engine, "cost_models", [_AUDIENCE_DDL])

@@ -1331,7 +1331,9 @@ def _strip_key(tenant_id, source_id, key):
 class TestDriftStore:
     def test_create_defaults_drift(self):
         src = _new_source()
-        assert src["drift"] == {"enabled": False, "threshold": 50, "consecutive": 3, "channels": []}
+        assert src["drift"] == {"enabled": False, "threshold": 50, "consecutive": 3, "channels": [],
+                                # 受众闸门默认 'user'（零订阅时与 'tenant' 等价，见设计 §3.2）
+                                "audience": "user"}
         assert src["drift_state"] == {"consecutive_low": 0, "last_rate": 100.0,
                                       "last_checked_at": "", "triggered": False}
 

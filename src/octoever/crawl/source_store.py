@@ -252,8 +252,17 @@ def _normalize_alert_rules(raw) -> list[dict]:
             "event": event,
             "enabled": bool(row.get("enabled", False)),
             "channels": _str_list(row.get("channels")),
+            # 受众闸门：'tenant' = 只发租户级渠道；'user' = 租户级 + 订阅该源的个人的渠道。
+            # 🔴 漏掉这一行 = 用户存的受众被**静默丢弃**、保存后悄悄回落到 'user'（白名单是唯一闸门）。
+            "audience": _audience(row.get("audience")),
         })
     return out
+
+
+def _audience(value) -> str:
+    """受众归一 —— 复用 alerts.store 的唯一实现，不在 crawl 侧重写一份。"""
+    from ..alerts.store import normalize_audience
+    return normalize_audience(value)
 
 
 def _normalize_alerts(value) -> dict:
@@ -266,6 +275,7 @@ def _normalize_alerts(value) -> dict:
     return {
         "enabled": bool(alerts.get("enabled", False)),
         "channels": _str_list(alerts.get("channels")),
+        "audience": _audience(alerts.get("audience")),
         "rules": _normalize_alert_rules(alerts.get("rules")),
     }
 
@@ -281,6 +291,7 @@ def _normalize_drift(value) -> dict:
         "threshold": min(100, max(0, _int(drift.get("threshold"), 50))),
         "consecutive": max(1, _int(drift.get("consecutive"), 3)),
         "channels": _str_list(drift.get("channels")),
+        "audience": _audience(drift.get("audience")),
     }
 
 

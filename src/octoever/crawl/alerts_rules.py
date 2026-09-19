@@ -35,6 +35,29 @@ def rule_for(source: dict, event: str) -> dict | None:
     return None
 
 
+def alert_rule_spec(source: dict, event: str) -> tuple[list[str], str]:
+    """事件当前生效的 `(渠道列表, 受众)` —— 发送侧要用的完整闸门。
+
+    渠道部分**直接复用 `alert_channels`**：门控语义（rules 权威 / 未列该 event = 关 /
+    存量源回退 alerts.enabled）只有那一份实现，这里只是多读一个 `audience` 键。
+    复制一份判定逻辑迟早会让两者漂移 —— 那正是「抓得到但批不下来」那类事故的成因。
+
+    受众取值：rules 模式下取命中规则的 `audience`（**不再回落** alerts.audience ——
+    rules 非空即权威，与渠道同一口径）；存量源取 `alerts.audience`。
+    两者都缺 → 'user'（零订阅时与 'tenant' 等价，见设计 §3.2）。
+    """
+    from ..alerts.store import normalize_audience
+
+    channels = alert_channels(source, event)
+    alerts = _alerts_of(source)
+    row = rule_for(source, event)
+    if isinstance(row, dict):
+        raw = row.get("audience")
+    else:
+        raw = alerts.get("audience")
+    return channels, normalize_audience(raw)
+
+
 def alert_channels(source: dict, event: str) -> list[str]:
     """事件当前生效渠道：rules 非空（权威）→ 命中事件规则 enabled 才取其 channels，未列该 event = 关 → []；
     rules 空/缺失 → 回退 alerts.enabled ? alerts.channels : []。alerts 缺失也安全（→ []）。"""

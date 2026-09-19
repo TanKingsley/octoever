@@ -217,7 +217,7 @@ async def list_rules(request: Request):
     return {"rules": [
         {"id": r.id, "name": r.name, "enabled": r.enabled,
          "trigger_type": r.trigger_type, "trigger_config": r.trigger_config,
-         "channels": r.channels, "recipients": r.recipients,
+         "channels": r.channels, "audience": r.audience,
          "notification_template": r.notification_template,
          "scope_type": r.scope_type, "scope_config": r.scope_config,
          "suppress_interval": r.suppress_interval, "max_notifications": r.max_notifications,
@@ -244,7 +244,8 @@ async def create_rule(request: Request):
         trigger_type=body.get("trigger_type", "task_status"),
         trigger_config=body.get("trigger_config", {}),
         channels=body.get("channels", []),
-        recipients=body.get("recipients", {}),
+        # 受众闸门。缺省 'user' —— 零订阅时与 'tenant' 等价，不是静默行为变更（设计 §3.2）
+        audience=body.get("audience", "user"),
         notification_template=body.get("notification_template") or "📢 任务告警\n\n任务名称：{{taskName}}\n执行状态：{{status}}\n触发时间：{{time}}\n\n执行结果：成功 {{successCount}} / 失败 {{failedCount}} / 总计 {{totalCount}}\n完成进度：{{progressPct}}\n总耗时：{{duration}}（平均 {{avgDuration}}/条）\n\n详情链接：{{detailUrl}}",
         scope_type=body.get("scope_type", "all"),
         scope_config=body.get("scope_config", {}),
@@ -295,6 +296,62 @@ async def reorder_rules(request: Request):
     get_alert_store(get_tenant(request)).reorder_rules(rule_ids)
     logger.info(f"告警规则排序: count={len(rule_ids)}")
     return {"status": "ok"}
+
+
+# ═══════════════════════════════════════════════════════════
+# 告警订阅（受众的唯一显式来源）
+# ═══════════════════════════════════════════════════════════
+#
+# 订阅是**纯个人行为**：写入一律用 `_current_user(request)` 钉死作用域，
+# **user_id 绝不从 body 读** —— 否则任何人都能给别人的名字插订阅行。
+# 所以 POST/DELETE 不设角色门槛（与 /my-channels 同口径）；
+# 只有「看全租户订阅名单」这一个管理视角才要 analyst。
+
+@router.get("/subscriptions/mine")
+async def list_my_subscriptions(request: Request):
+    """我订阅了哪些告警目标（rule / source / cost_model）。"""
+    store = get_alert_store(get_tenant(request))
+    return {"subscriptions": store.list_subscriptions(_current_user(request))}
+
+
+@router.post("/subscriptions")
+async def add_subscription(request: Request):
+    """订阅一个告警目标。**幂等** —— 重复订阅返回 ok 而不是报错。"""
+    body = await request.json()
+    store = get_alert_store(get_tenant(request))
+    ok = store.add_subscription(_current_user(request),
+                                str(body.get("target_type") or ""),
+                                str(body.get("target_id") or ""))
+    if not ok:
+        raise HTTPException(status_code=400,
+                            detail="target_type 必须是 rule / source / cost_model 之一，且 target_id 不能为空")
+    return {"status": "ok"}
+
+
+@router.delete("/subscriptions")
+async def remove_subscription(request: Request, target_type: str = Query(""),
+                              target_id: str = Query("")):
+    """取消订阅（只能取消自己的）。"""
+    store = get_alert_store(get_tenant(request))
+    ok = store.remove_subscription(_current_user(request), target_type, target_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="订阅不存在")
+    return {"status": "deleted"}
+
+
+@router.get("/subscriptions")
+async def list_subscriptions(request: Request, target_type: str = Query(""),
+                             target_id: str = Query("")):
+    """订阅名单。带 target_* = 某个目标的订阅者；不带 = 全租户（管理视角，需 analyst）。
+
+    过滤在 Python 层做（订阅行是「人 × 目标」量级的小表，不值得为它再加一个查询分支）。
+    """
+    _require_role(request, "analyst")
+    subs = get_alert_store(get_tenant(request)).list_subscriptions()
+    if target_type and target_id:
+        subs = [s for s in subs
+                if s["target_type"] == target_type and s["target_id"] == target_id]
+    return {"subscriptions": subs}
 
 
 # ═══════════════════════════════════════════════════════════

@@ -5,7 +5,7 @@
 引擎跑完调 `record_run`：
 
 - 命中率低于 `drift.threshold` 记为一次低命中；连续 `drift.consecutive` 次后触发告警；
-- 通过 alerts 模块 `send_alert_to_channels` 推送到 `drift.channels`，并写 AlertHistory；
+- 通过 alerts 模块 `deliver_alert` 推送受众到 `drift.channels`，并写 AlertHistory；
 - 「triggered 闩锁」：持续偏低只告警一次，恢复（命中率回到阈值）后重置可再次告警；
 - 渠道留空 → 只更新连续计数、不发送（用户之后配置渠道仍能告警，且报告真实连续次数）；
 - 全程防御式：任何异常 WARN 记录，绝不让漂移检测破坏爬取主流程。
@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 
-from ..alerts.senders import send_alert_to_channels
+from ..alerts.senders import deliver_alert
 from ..alerts.store import get_alert_store
 
 logger = logging.getLogger(__name__)
@@ -77,8 +77,10 @@ async def record_run(
                 f"连续 {state['consecutive_low']} 次低于 {threshold:g}%，"
                 f"最近命中率 {rate:g}%（{hits}/{total}）。站点可能改版，请检查选择器配置。"
             )
-            entries = await send_alert_to_channels(
-                cfg.get("channels") or [], get_alert_store(tenant_id), message,
+            entries = await deliver_alert(
+                get_alert_store(tenant_id), cfg.get("channels") or [], message,
+                audience=cfg.get("audience") or "user",
+                target_type="source", target_id=source.get("id", "") or "",
             )
             # 仅当实际产生发送记录才闩锁：空渠道 → 不闩锁，连续次数继续累加（之后配渠道仍能告警）
             if entries:

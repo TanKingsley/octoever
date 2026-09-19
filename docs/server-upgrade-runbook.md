@@ -298,6 +298,28 @@ docker compose exec octoever sh -c 'cd /app && alembic history -r f4a5b6c7d8e9:h
 - 有 ❌ → 用「stamp 到它之前 + `upgrade head`」；
 - 全是 ✅ → §4.3 的 `stamp head` 依然适用。
 
+#### ⚠️ 但 ❌ 内部还要再分一次：看**被跳过的后果**，不是看符号
+
+上面那张表按「`create_all` 会不会做」分类，够用但有例外 ——
+**同样是 ❌，跳过之后的后果可能天差地别**：
+
+| ❌ 的种类 | 迁移被 `stamp head` 吞掉后 |
+|---|---|
+| 改主键 / 唯一约束 | 🔴 **新代码读新列直接报错**（`b1c2d3e4f5a6` 就是这类，见上） |
+| 改列类型 / 宽度 | 🔴 同上（旧宽度装不下新值，静默截断或报错） |
+| **删列** | ✅ **无害** —— 新模型已不引用它，多留一列不会报错 |
+| 加索引 | 🟡 只影响性能，功能不受影响 |
+
+**实例：v0.89.0 的 `c2d3e4f5a6b7`（告警受众 P2）属于「❌ 但可以 `stamp head`」**：
+
+- 建 `alert_subscriptions` → `create_all` 会补 ✅
+- `alert_rules` / `cost_models` 加 `audience` → 运行期 `ensure_*_audience_column` 启动即补，
+  迁移那步也**带自省守卫**（`"audience" in _columns(table)` 才 ADD）→ **先重启还是先 upgrade 都幂等** ✅
+- `alert_rules` 删 `recipients` → 空壳字段（库里全 `{}`、代码零引用）→ 跳过无害 ✅
+
+判据一句话：**打开迁移文件看它 `drop_*` 的是「列/表」还是「约束/主键」** ——
+前者被吞掉只是留个残壳，后者被吞掉是新代码当场读错列。
+
 ---
 
 ## 5. 验证（重建 + 迁移都做完后）

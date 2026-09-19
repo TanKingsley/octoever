@@ -5,16 +5,50 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import threading
 import time as _time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
 
 from ..config import settings
 
+logger = logging.getLogger(__name__)
+
+
+# 受众闸门取值 / 订阅目标类型（两处白名单，写侧与读侧共用）
+_AUDIENCES = ("tenant", "user")
+_SUB_TARGET_TYPES = ("rule", "source", "cost_model")
+
+# 个人邮件实例只能覆盖的键；其余 SMTP 字段一律取租户级实例（见设计 §4 约束 5）
+_PERSONAL_EMAIL_OVERRIDE_KEYS = ("to_addrs",)
+_PERSONAL_EMAIL_TENANT_KEYS = ("smtp_host", "smtp_port", "username", "password", "from_addr")
+
 
 def _hash_id(text: str) -> str:
     return hashlib.md5(text.strip().encode()).hexdigest()[:12]
+
+
+def normalize_audience(value) -> str:
+    """受众闸门归一 —— 只认 'tenant'，其余一律 'user'。
+
+    为什么坏值朝 'user' 倒：'user' 是**更宽**的口径（租户级基线 + 订阅者个人实例），
+    而零订阅时两者等价。朝宽处倒不会让告警静默消失（另一半理由见设计 §3.2）。
+    """
+    return "tenant" if str(value or "").strip() == "tenant" else "user"
+
+
+def _personal_email_config(personal: dict, tenant_cfg: dict) -> dict:
+    """个人邮件实例的**有效配置** —— 白名单式合并（设计 §4 约束 5）。
+
+    个人实例只带 `to_addrs`；SMTP 服务器/端口/账号/密码/发件人一律取租户级 email 实例。
+    **不是** `{**tenant, **personal}` —— 那样个人配置里一个半填的 `smtp_host` 就能把可用的
+    租户级服务器顶掉，症状是「配了个人邮件反而发不出去」，且没有任何报错。
+    """
+    merged = {k: (tenant_cfg or {}).get(k) for k in _PERSONAL_EMAIL_TENANT_KEYS}
+    for k in _PERSONAL_EMAIL_OVERRIDE_KEYS:
+        merged[k] = list((personal or {}).get(k) or [])
+    return merged
 
 
 def _channel_id(tenant_id: str, ch_type: str, owner_user_id: str = "") -> str:
@@ -69,7 +103,9 @@ class AlertRule:
 
     # ── 通知配置 ──
     channels: list[str] = field(default_factory=list)  # ["wecom", "email"]
-    recipients: dict = field(default_factory=dict)     # {"wecom": ["@群ID"], "email": ["a@b.com"]}
+    # 受众闸门：'tenant' = 只发租户级实例、忽略全部订阅；'user' = 租户级基线 + 订阅者/发起人的个人实例。
+    # 默认 'user' —— 零订阅时两者等价（谁能收到个人渠道由**显式订阅行**决定，不由默认值决定）。
+    audience: str = "user"
     notification_template: str = "任务【{{taskName}}】{{status}}\n时间: {{time}}\n详情: {{detailUrl}}"
 
     # ── 多条件（新版）──
@@ -176,7 +212,7 @@ class AlertStore:
                     trigger_type=r.trigger_type or "task_status",
                     trigger_config=r.trigger_config if r.trigger_config else {},
                     channels=r.channels if r.channels else [],
-                    recipients=r.recipients if r.recipients else {},
+                    audience=normalize_audience(r.audience),
                     notification_template=r.notification_template or "",
                     conditions=r.conditions if r.conditions else [],
                     condition_groups=r.condition_groups if r.condition_groups else [],
@@ -349,6 +385,211 @@ class AlertStore:
                 ch.created_at = now
             return ch
 
+    # ── 订阅 CRUD ──
+    #
+    # 订阅**刻意不走缓存**（渠道/规则/历史都有进程内缓存）：它是受众的唯一显式来源，
+    # 写一处读一处必须立刻一致；而告警发送不是热路径，一次带索引的查询代价可忽略。
+    # 更重要的是——多实例部署下缓存没有失效通道，读旧值会让「我刚订阅了但没收到」无法解释。
+
+    def list_subscribers(self, target_type: str, target_id: str) -> set[str]:
+        """某告警目标的显式订阅者用户名集合；读失败返回空集（约束 4：不冒泡）。
+
+        返回空集而非抛异常，是让「订阅表不可用」降级成「只有租户级基线照发」，
+        而不是整条告警链路被一个数据问题打穿。
+        """
+        from ..models.base import get_meta_session
+        from ..models.alerts import AlertSubscription as ASUB
+
+        target_type = (target_type or "").strip()
+        target_id = (target_id or "").strip()
+        if not target_type or not target_id:
+            return set()
+        session = get_meta_session()
+        try:
+            rows = session.query(ASUB.user_id).filter(
+                ASUB.tenant_id == self._tenant_id,
+                ASUB.target_type == target_type,
+                ASUB.target_id == target_id,
+            ).all()
+            return {r[0] for r in rows if r[0]}
+        except Exception as e:
+            logger.warning(f"⚠️ 读取告警订阅失败（本次按「无订阅」处理，租户级照发）: {e}")
+            return set()
+        finally:
+            session.close()
+
+    def list_subscriptions(self, user_id: str = "") -> list[dict]:
+        """订阅列表。`user_id` 空串 = 该租户的全部订阅（管理视角）。"""
+        from ..models.base import get_meta_session
+        from ..models.alerts import AlertSubscription as ASUB
+
+        session = get_meta_session()
+        try:
+            q = session.query(ASUB).filter(ASUB.tenant_id == self._tenant_id)
+            if user_id:
+                q = q.filter(ASUB.user_id == user_id)
+            rows = q.order_by(ASUB.created_at.desc()).all()
+            return [{
+                "id": r.id, "user_id": r.user_id or "",
+                "target_type": r.target_type or "", "target_id": r.target_id or "",
+                "created_at": r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+            } for r in rows]
+        finally:
+            session.close()
+
+    def add_subscription(self, user_id: str, target_type: str, target_id: str) -> bool:
+        """幂等新增订阅。参数不合法 → False（不抛）；已存在 → True。
+
+        **user_id 空串直接拒绝** —— 它在这里没有任何「租户级」含义（与渠道的 owner 不同），
+        空 user 的订阅行永远不会被 `list_subscribers` 拿去解析，是个纯脏行。
+        """
+        from ..models.base import get_meta_session
+        from ..models.alerts import AlertSubscription as ASUB
+        from sqlalchemy.exc import IntegrityError
+
+        user_id = (user_id or "").strip()
+        target_type = (target_type or "").strip()
+        target_id = (target_id or "").strip()
+        if not user_id or target_type not in _SUB_TARGET_TYPES or not target_id:
+            return False
+
+        session = get_meta_session()
+        try:
+            exists = session.query(ASUB.id).filter(
+                ASUB.tenant_id == self._tenant_id,
+                ASUB.user_id == user_id,
+                ASUB.target_type == target_type,
+                ASUB.target_id == target_id,
+            ).first()
+            if exists:
+                return True
+            session.add(ASUB(
+                id=_hash_id(f"{self._tenant_id}|{user_id}|{target_type}|{target_id}"),
+                tenant_id=self._tenant_id, user_id=user_id,
+                target_type=target_type, target_id=target_id, created_at=_now(),
+            ))
+            session.commit()
+            return True
+        except IntegrityError:
+            # 并发下两个请求同时插同一行 → 唯一键挡住，但**期望状态已经达成**，算成功
+            session.rollback()
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def remove_subscription(self, user_id: str, target_type: str, target_id: str) -> bool:
+        """取消订阅。返回「是否真的删掉了一行」。"""
+        from ..models.base import get_meta_session
+        from ..models.alerts import AlertSubscription as ASUB
+
+        session = get_meta_session()
+        try:
+            n = session.query(ASUB).filter(
+                ASUB.tenant_id == self._tenant_id,
+                ASUB.user_id == (user_id or "").strip(),
+                ASUB.target_type == (target_type or "").strip(),
+                ASUB.target_id == (target_id or "").strip(),
+            ).delete()
+            session.commit()
+            return bool(n)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    # ── 受众解析（唯一实现，6 个发送调用点都走它）──
+
+    def resolve_instances(self, channels: list[str], *, audience: str = "user",
+                          initiator: str = "", target_type: str = "",
+                          target_id: str = "") -> tuple[list[AlertChannel], list[dict]]:
+        """把「渠道类型列表」解析成「要发哪几个渠道实例」（见设计 §4）。
+
+        🔴 **入参是基本类型，不是 `AlertRule` 对象** —— 6 个调用点里只有
+        `alerts/trigger.py` 手里有规则对象，其余（成本预警、两类巡检、爬虫三条链路）
+        只有类型列表 + 配置字典。收基本类型才可能做到「所有调用点共用同一份解析」，
+        这正是设计里「单一实现」的前提。
+
+        返回 `(instances, notices)` 而不是自己写 AlertHistory：
+        `AlertHistory` 还有 rule_id / rule_name / task_id / task_name 四个元数据字段，
+        只有调用点知道该填什么。解析层若顺手写历史，这些字段就成了空串，
+        「哪条规则、哪个任务」在告警历史里直接丢失。所以这里只**报告**发生了什么，
+        由调用点盖好元数据后落库。
+
+        - `instances` 按**实例 id** 去重（约束 2），调用方按序发送；
+        - `notices` = `[{"channel", "owner_user_id", "status", "reason"}]`。
+          `status` 两个取值：`'skipped'`（有人订阅了但他的个人实例没配好 —— 约束 1/5）
+          与 `'failed'`（该渠道类型**一条记录都没产生**：租户级没启用且无人订阅）。
+        """
+        self._ensure_loaded()
+
+        ch_types: list[str] = []
+        for t in channels or []:
+            if t and t not in ch_types:
+                ch_types.append(t)
+
+        out: list[AlertChannel] = []
+        notices: list[dict] = []
+        seen: set[str] = set()      # 按实例 id 去重，**不按 type**（约束 2）
+        reported: set[str] = set()  # 已对哪些渠道类型留下记录（实例或跳过条）
+
+        def _take(inst: AlertChannel | None) -> None:
+            if inst and inst.enabled and inst.id not in seen:
+                seen.add(inst.id)
+                out.append(inst)
+                reported.add(inst.type)
+
+        def _note(ch_type: str, uid: str, reason: str, status: str = "skipped") -> None:
+            reported.add(ch_type)
+            notices.append({"channel": ch_type, "owner_user_id": uid,
+                            "status": status, "reason": reason})
+
+        # ① 租户级基线 —— **两种 audience 都发**（叠加语义，见 §3.3）
+        for t in ch_types:
+            _take(self.get_channel(t, ""))
+
+        # ② 受众 = 显式订阅 ∪ 发起人种子（audience='tenant' = 系统级闸门，跳过这一步）
+        if normalize_audience(audience) != "tenant":
+            users = self.list_subscribers(target_type, target_id) if target_type else set()
+            if initiator:
+                users.add(initiator)
+
+            # 个人邮件要借租户级的 SMTP 凭据，先取一次（只有类型里真有 email 才取）
+            tenant_email = self.get_channel("email", "") if "email" in ch_types else None
+
+            for uid in sorted(users):
+                if not uid:
+                    continue
+                for t in ch_types:
+                    inst = self.get_channel(t, uid)
+                    if not inst or not inst.enabled:
+                        # 约束 1：**不回落**。回落没有意义 —— 租户级已在 ① 无条件发过了。
+                        _note(t, uid, f"个人渠道「{t}」未配置或未启用，已跳过（不回落租户级）")
+                        continue
+                    if t == "email":
+                        if not tenant_email or not tenant_email.enabled:
+                            _note(t, uid, "个人邮件渠道沿用租户级 SMTP 配置，当前租户级「邮件」渠道未启用，已跳过")
+                            continue
+                        # 约束 5：白名单式合并。**必须复制**（_dc_replace）而不是就地改 config ——
+                        # inst 是 self._channels 里的活对象，就地改会把租户级 SMTP 密码写进
+                        # 缓存里的个人实例，随后 list_channels('alice') 就会把它原样吐给前端。
+                        inst = _dc_replace(inst, config=_personal_email_config(
+                            inst.config, tenant_email.config))
+                    _take(inst)
+
+        # ③ 兜底：某类型**一条记录都没产生** → 记一条 failed。
+        #    这是「我配了渠道怎么没收到」的另一半线索 —— 引入受众之前，源里写了 channels
+        #    但渠道实例未启用会留下这行 failed（且让调用方闩锁）。受众改造不能把它弄丢：
+        #    没有订阅者时（= 今天所有存量配置）这里的行为与改造前**逐字一致**。
+        for t in ch_types:
+            if t not in reported:
+                _note(t, "", "渠道未配置或未启用", status="failed")
+
+        return out, notices
+
     # ── 规则 CRUD ──
 
     def list_rules(self) -> list[AlertRule]:
@@ -379,7 +620,7 @@ class AlertStore:
                 id=rule.id, tenant_id=self._tenant_id, name=rule.name,
                 enabled=rule.enabled, trigger_type=rule.trigger_type,
                 trigger_config=rule.trigger_config,
-                channels=rule.channels, recipients=rule.recipients,
+                channels=rule.channels, audience=normalize_audience(rule.audience),
                 notification_template=rule.notification_template,
                 conditions=rule.conditions, condition_groups=rule.condition_groups,
                 scope_type=rule.scope_type, scope_config=rule.scope_config,
@@ -409,7 +650,7 @@ class AlertStore:
         self._ensure_loaded()
         allowed = {"name", "enabled", "trigger_type", "trigger_config",
                    "conditions", "condition_groups",
-                   "channels", "recipients", "notification_template",
+                   "channels", "audience", "notification_template",
                    "scope_type", "scope_config",
                    "suppress_interval", "max_notifications",
                    "escalate_threshold", "escalate_to", "sort_order"}

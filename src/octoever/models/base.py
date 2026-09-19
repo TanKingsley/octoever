@@ -129,6 +129,13 @@ def init_meta_db() -> None:
         ensure_crawl_run_retry_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ crawl_runs 补列失败（不影响启动，后续调度重试/失败告警不可用）: {e}")
+    # alert_rules 补 audience（受众闸门；缺列会让**整个告警页** 500，而生产 stamp 长期落后）
+    try:
+        from .utilities import ensure_alert_rule_audience_column, ensure_cost_model_audience_column
+        ensure_alert_rule_audience_column(engine)
+        ensure_cost_model_audience_column(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ alert_rules / cost_models 补 audience 列失败（不影响启动，后续告警规则/成本模型接口可能缺列）: {e}")
     # crawl_runs 补 quality_flags（内容质量护栏：空产出/全重复标注 + 告警）
     try:
         from .utilities import ensure_crawl_run_quality_columns
