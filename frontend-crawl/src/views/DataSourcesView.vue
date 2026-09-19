@@ -278,39 +278,92 @@
                       <button v-if="dsStore.canWrite" class="icon-btn hover-red" :class="{ 'arm-on': armed === d.id }" :title="armed === d.id ? '再次点击确认删除' : '删除'" aria-label="删除" @click.stop="remove(d)"><span v-if="armed === d.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button>
                     </div>
                   </div>
-                  <!-- ══ 主体带两栏（v0.80 D）：左 = 业务分类/启停 + 主题词两行，右 = 入口链接/关联源
-                       计数竖排。原先两个计数挤在第一行行内（`.sc-row-stats{margin-left:auto}`），
-                       第二行右侧整片空着；改右栏竖排后计数与两行标签同高，右半边不再空，
-                       两个数一个没少。`.sc-tagcol` 包裹层不能省 —— 少了它两个 .sc-tags 会变成
-                       .sc-body 的**并排两列**而不是上下两行。 ══ -->
-                  <div class="sc-body">
-                    <div class="sc-tagcol">
-                      <div class="sc-tags">
-                        <span class="tag">{{ d.category || '其他' }}</span>
-                        <!-- 启用 = 卡片直拨玻璃开关；无写权限角色保留只读 pill -->
-                        <label v-if="dsStore.canWrite" class="toggle mini" :title="d.enabled ? '停用该站点' : '启用该站点'" @click.stop>
-                          <input type="checkbox" :checked="d.enabled" :aria-label="d.enabled ? '停用该站点' : '启用该站点'" @change="dsStore.toggleDataSource(d)" />
-                          <span class="slider"></span>
-                        </label>
-                        <span v-else class="tag pill-ds" :class="d.enabled ? 'on' : 'off'">{{ d.enabled ? '已启用' : '已停用' }}</span>
-                      </div>
-                      <div v-if="d.tags && d.tags.length" class="sc-tags sc-tags-sub">
-                        <span v-for="t in d.tags" :key="t" class="tag ds-tag">{{ t }}</span>
-                      </div>
-                    </div>
-                    <!-- 入口链接 / 关联源（v0.76 曾折进分类行内、省下一整条 55px 小结带；v0.80 从行内挪到右栏，
-                         高度不变，换来右半边不空） -->
-                    <div class="sc-counts" :title="`入口链接 ${d.url_count} 个 · 关联采集源 ${d.linked_source_count} 个`">
-                      <span class="sc-count"><b>{{ d.url_count }}</b>入口链接</span>
-                      <span class="sc-count"><b>{{ d.linked_source_count }}</b>关联源</span>
-                    </div>
+                  <!-- 反爬暂停告警条（v0.87）：站点被风控拦停时**卡片上直接报警**。此前只有
+                       点进详情抽屉才看得到，站点在列表里「看起来一切正常」—— 这是唯一的事故信号，
+                       所以放在标题正下方（第一眼位置），而不是混进底部状态行。
+                       走 --c-danger 与「备注提示条」的 warning 水洗拉开层级：备注是提示，这条是事故。
+                       正常站点 0/35 命中 ⇒ 绝大多数卡片根本不会多出这一段。 -->
+                  <div v-if="sitePause(d)" class="sc-alert" :title="sitePauseLine(d)">
+                    <span class="sc-alert-ico" aria-hidden="true">⛔</span>
+                    <span class="sc-alert-tx"><b>反爬暂停中</b><span>{{ sitePauseLine(d) }}</span></span>
+                  </div>
+                  <!-- ══ 站点卡纵向分层（v0.87）：标题 → 标签/开关 → 资源数量 → 备注提示 → 抓取状态。
+                       一层只承载一类信息，靠**垂直留白**分区、不用分割线。
+                       原先的 `.sc-body` 两栏（左标签右计数）已拆掉：计数与标签挤同一行是最大的
+                       阅读干扰源，现在它单独成行、靠右。`.sc-tagcol` 随之消失 —— 卡本身是 flex
+                       column，两个 .sc-tags 直接挂上就是上下两行，不再需要包裹层。 ══ -->
+                  <div class="sc-tags">
+                    <span class="tag">{{ d.category || '其他' }}</span>
+                    <!-- 启用 = 卡片直拨玻璃开关；无写权限角色保留只读 pill -->
+                    <label v-if="dsStore.canWrite" class="toggle mini" :title="d.enabled ? '停用该站点' : '启用该站点'" @click.stop>
+                      <input type="checkbox" :checked="d.enabled" :aria-label="d.enabled ? '停用该站点' : '启用该站点'" @change="dsStore.toggleDataSource(d)" />
+                      <span class="slider"></span>
+                    </label>
+                    <span v-else class="tag pill-ds" :class="d.enabled ? 'on' : 'off'">{{ d.enabled ? '已启用' : '已停用' }}</span>
+                    <!-- 访问风控「非默认」摘要（v0.87）：只在偏离默认时出现（渲染 2/35、
+                         旧 TLS 0/35、不限速若干）。中性描边，与左侧有色的业务 chip 拉开 ——
+                         这几枚是**系统标记**，不是业务属性。 -->
+                    <span v-for="f in siteAccessFlags(d)" :key="f.k" class="tag sc-risk" :title="f.tip">{{ f.t }}</span>
+                  </div>
+                  <div v-if="d.tags && d.tags.length" class="sc-tags sc-tags-sub">
+                    <span v-for="t in d.tags" :key="t" class="tag ds-tag">{{ t }}</span>
+                  </div>
+                  <!-- 栏目类型（v0.87）：本站入口链接打过的栏目标签（urls[].col_type），
+                       从后端**已下发**的 urls 数组派生、零新请求。生产 60/64 条有值 ——
+                       这是目前最能「显厚度」的一项。
+                       与上一行「主题词」同形，所以加一个极小行首标区分两排 chip；
+                       若都不加标，两排一模一样的蓝胶囊会读成一坨标签。 -->
+                  <div class="sc-tags sc-tags-sub sc-cols">
+                    <span class="sc-tags-lbl">栏目</span>
+                    <template v-if="siteColTypes(d).length">
+                      <span v-for="c in siteColTypes(d)" :key="c" class="tag ds-tag">{{ c }}</span>
+                      <span v-if="siteColTypesMore(d)" class="tag ds-tag sc-tag-more" :title="`另有 ${siteColTypesMore(d)} 个栏目类型未展示`">+{{ siteColTypesMore(d) }}</span>
+                    </template>
+                    <!-- 无栏目类型时**也占一行**（2026-09-16 用户：「栏目区域固定高度」）：
+                         生产 28/35 有栏目，剩下 7 个如果整行不渲染，段数就少一段、底部那段
+                         富余会明显比别的卡大 —— 卡片等高但内部节奏不一致。占个「—」最省事。 -->
+                    <span v-else class="sc-cols-none" title="该站点还没有入口链接，或链接都未打栏目类型">—</span>
+                  </div>
+                  <!-- 站点资产：单独一行、靠右。入口链接/关联源总数走后端派生计数；
+                       后面的「待审批 / 已停用」细分来自已载入的源列表（取不到就只显示总数）。 -->
+                  <div class="sc-counts" :title="`入口链接 ${d.url_count} 个 · 关联采集源 ${d.linked_source_count} 个`">
+                    <span class="sc-count"><b>{{ d.url_count }}</b>入口链接</span>
+                    <span class="sc-count"><b>{{ d.linked_source_count }}</b>关联源</span>
+                    <span v-if="siteSourceState(d)?.pending" class="sc-count sc-count-warn"
+                          :title="`${siteSourceState(d).pending} 个关联采集源卡在待审批`"><b>{{ siteSourceState(d).pending }}</b>待审批</span>
+                    <span v-if="siteSourceState(d)?.off" class="sc-count"
+                          :title="`${siteSourceState(d).off} 个关联采集源已停用`"><b>{{ siteSourceState(d).off }}</b>已停用</span>
+                  </div>
+                  <!-- 备注区（v0.87）：站点上「遇到过什么 / 解决了什么」，取值口是 siteIntro()
+                       （简介优先，为空回落站点备注）。做成带底色 + ⚠ 的独立提示条，不裸文字混在
+                       业务信息里。
+                       **盒高恒定 2 行，超出内部滚动**（2026-09-16 用户定稿）—— 不是截断出省略号：
+                       截断虽然高度也恒定，但内容被吃掉了；滚动既不撑高卡片又不丢字。
+                       **无条件渲染**（2026-09-15 用户定稿）：空值走 siteIntroPlaceholder() 占位。
+                       空值也占位 ⇒ 每张卡段数一致、space-between 分出的段距一致（全卡样式统一），
+                       卡高也不再随「填没填备注」变化 —— 编辑备注只换字不改高，
+                       分页实例的 deps 不含数据，不重量才是对的（见 crawl.css 该段与 useGridPageSize）。
+                       title 用 `|| null` 而非空串：占位文案不该有「悬停看我一眼」的空气泡。
+
+                       **占位与真备注只差在观感，不差在几何**（2026-09-15 用户：「原来属于空白的
+                       就不要加警告 ⚠ 了，这样也方便查看」）：图标 ⚠→✎、底色橙→中性灰、文字提弱，
+                       而 padding / 圆角 / 2 行定高 / 图标槽宽**逐字相同** —— 高度与段距仍完全统一，
+                       一眼扫过去能直接看出哪几张卡是真有备注的。 -->
+                  <div class="sc-desc" :class="{ 'is-empty': !siteIntro(d) }">
+                    <span class="sc-desc-ico" aria-hidden="true">{{ siteIntro(d) ? '⚠' : '✎' }}</span>
+                    <span class="sc-desc-tx" :title="siteIntro(d) || null">{{ siteIntro(d) || siteIntroPlaceholder(d) }}</span>
                   </div>
                   <div class="sc-footer">
                     <div class="sc-metric">
                       <div class="sc-metric-lbl">最近抓取</div>
+                      <!-- 只留状态标签（2026-09-15 用户：「这是啥时间啊，去掉吧」）—— 那个时间
+                           没有自己的标签、和右边「最近更新」摆在同一基线上，读起来分不清谁是谁。
+                           时间**没丢**，移进了标签的 title（lastRunTip）。
+                           ⚠ `.sc-lastrow` 这层包裹不能删：`.sc-metric` 是 column + align-items:stretch，
+                           去掉后 inline-flex 的 chip 会被拉成整行宽的药丸条。
+                           （别把这层当成站点卡专有 —— 采集源卡也用它，那边放的是实时运行时长。） -->
                       <div class="sc-lastrow">
                         <span class="sc-run-tag" :class="runState(d).k" :title="lastRunTip(d)">{{ runState(d).label }}</span>
-                        <span v-if="runState(d).when" class="sc-last-time">{{ runState(d).when }}</span>
                       </div>
                     </div>
                     <div class="sc-metric sc-metric-right">
@@ -382,6 +435,7 @@
                 <th style="width:34px"><input type="checkbox" :checked="allChecked" @change="toggleAll" /></th>
                 <th>站点</th>
                 <th>主域名</th>
+                <th>简介</th>
                 <th>业务分类</th>
                 <th>主题词</th>
                 <th>入口链接</th>
@@ -409,6 +463,13 @@
                   </div>
                 </td>
                 <td class="muted dom" :title="d.domain">{{ d.domain }}</td>
+                <!-- 简介/备注（v0.87）：**独立一列**，与卡片同一个字段、同一个取值口 siteIntro()。
+                     🔴 必须单行：表格行高由 --ds-row-h 钉死，这一格的自然高一超过它，整行就被撑高、
+                     页容量掉到 10 以下（「十条一页」就没了），表格还会溢出 .table-wrap 把换页栏顶走。 -->
+                <td class="intro-cell">
+                  <span v-if="siteIntro(d)" class="ds-intro" :title="siteIntro(d)">{{ siteIntro(d) }}</span>
+                  <span v-else class="muted">—</span>
+                </td>
                 <td><span class="tag">{{ d.category || '其他' }}</span></td>
                 <td>
                   <div v-if="d.tags && d.tags.length" class="ds-tags">
@@ -440,7 +501,7 @@
                 </td>
               </tr>
               <tr v-if="!openSites.length">
-                <td colspan="11" class="empty-state empty-cell">
+                <td colspan="12" class="empty-state empty-cell">
                   <template v-if="dsStore.dataSources.length">
                     <div class="icon" v-html="app.icons.filter"></div>
                     <h3>没有匹配的站点</h3>
@@ -1176,7 +1237,10 @@ function lastRunText(d) {
 }
 function lastRunTip(d) {
   const r = lastRun(d)
-  return r ? `trigger=${r.trigger} 抓取 ${r.fetched} 产出 ${r.produced}` : '关联采集源暂无运行记录'
+  if (!r) return '关联采集源暂无运行记录'
+  // 时间**前缀**在这里：卡片底部已不再并列显示抓取时间（2026-09-15 移除），
+  // 只剩这一个出口 —— 别删，删了时间就彻底没地方看了。（表格单元格也读它。）
+  return `${fmt(r.finished_at || r.started_at)} · trigger=${r.trigger} 抓取 ${r.fetched} 产出 ${r.produced}`
 }
 function runTone(d) {
   const r = lastRun(d)
@@ -1186,17 +1250,139 @@ function runTone(d) {
 /* 分类色板 tone：走共享 utils/tone.js（站点/采集源两页同源，未知/空分类回落 other） */
 function catTone(d) { return categoryTone(d.category) }
 
+/* 站点卡片与表格上展示的那段自由文本（v0.87）：**简介优先，为空回落站点备注**。
+   只有一个出口 —— 卡片与表格必须同源，否则同一站点两处显示不同的东西。
+   空/纯空白 → 空串，模板据此 v-if 挡掉，顺带杜绝 `title=""` 的「空气泡」。 */
+function siteIntro(d) {
+  return String(d.description || '').trim() || String(d.site_remark || '').trim()
+}
+
+/* 简介/备注为空时的占位文案（2026-09-15 用户定稿：**每张卡都渲染这一段**，
+   空值也不留空带 —— 全卡样式统一，段数一致、space-between 分出的段距才一致）。
+   按站点 id 做**确定性**挑选：同一个站点每次渲染都是同一句。
+   别用 Math.random()—— 每次重渲染换一句会让文字闪、也会让重量测高抖动。 */
+const INTRO_PLACEHOLDERS = [
+  '还没写过备注 —— 站点目前太顺了，顺到无话可说 🍃',
+  '空白区。踩过的坑都还在脑子里，脑子还没同步过来 🧠',
+  '暂无备注 —— 好消息是没坑可记，坏消息是下次还得再踩一遍 🕳️',
+  '这里干干净净，说明这站点还没把人逼疯 🙂',
+  '还没备注过。等它哪天出幺蛾子，这儿就有内容了 🫧',
+  '一片空白 —— 空白本身也是一种记录 📄',
+  '备注栏空空如也，像刚打扫过的机房 🧹',
+  '暂无备注。这站点安静得让人有点不放心 🤔',
+  '还没写。反正写了也没人看，除了三个月后的你 👻',
+  '空白。祝你和这个站点永远不需要在这儿写点什么 🙏',
+  '没有备注 —— 要么太简单，要么太痛苦，懒得写 😮💨',
+  '这里空着。留给未来的坑，和未来的你 ⏳',
+  '暂无备注。好消息是没踩过坑，坏消息是可能只是还没踩到 🍀',
+  '还没动笔。等第一次被反爬拦下来，这儿就热闹了 🚧',
+  '空白一片。备注这种东西，都是出事之后才想起来的 🚨',
+  '暂未备注 —— 站点安分守己，暂时无槽可吐 😶',
+  '空的。写备注的最佳时机是踩坑那天，其次是现在 📝',
+  '还没写备注。别问，问就是一切正常 ✅',
+]
+function siteIntroPlaceholder(d) {
+  let h = 0
+  const s = String(d.id || d.domain || d.name || '')
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0
+  return INTRO_PLACEHOLDERS[h % INTRO_PLACEHOLDERS.length]
+}
+
+/* ══ 站点卡信息增补（v0.87）══ 全部零新请求，数据来源两处：
+   ① `d.urls` —— 后端 list() 原样深拷贝了整份入口链接数组（前端此前只用了 url_count）；
+   ② `srcStore.sources` —— App.vue 启动即 loadAll()，`loadSources` **无分页**（按租户全量），
+      所以按 data_source_id 过滤本站源，与后端算 linked_source_count 的口径一致。 */
+
+/* 本站入口链接打过的「栏目类型」（urls[].col_type 去重，保留首次出现序）。
+   口径与详情抽屉的 colPresent 同源。上限 3 枚 + 「+N」兜底 —— 单站最多见过 4 种，
+   但入口链接可以很多，不设上限会把整行撑破。 */
+const COL_TYPE_MAX = 3
+function siteColTypes(d) {
+  const seen = []
+  for (const u of (d.urls || [])) {
+    const c = String(u.col_type || '').trim()
+    if (c && !seen.includes(c)) seen.push(c)
+  }
+  return seen.slice(0, COL_TYPE_MAX)
+}
+function siteColTypesMore(d) {
+  const n = new Set((d.urls || []).map(u => String(u.col_type || '').trim()).filter(Boolean)).size
+  return Math.max(0, n - COL_TYPE_MAX)
+}
+
+/* 站点 id → 关联源状态细分。**一次性按 data_source_id 分桶**，别让每张卡 × 每个数字
+   都去 filter 一遍全局源列表。只看两件值得上卡的事：卡在审批 / 被停用。 */
+const sourceStateBySite = computed(() => {
+  const m = {}
+  for (const s of srcStore.sources) {
+    const k = s.data_source_id
+    if (!k) continue
+    const e = m[k] || (m[k] = { pending: 0, off: 0 })
+    if (s.status === 'pending_approval') e.pending++
+    if (!s.enabled) e.off++
+  }
+  return m
+})
+/* 细分只在**源列表确实载入且确有值得一说的事**时给 —— 总数以 linked_source_count 为准
+   （后端算的），细分是另一条路来的，硬凑会让「3 关联源」和后面的细分对不上。 */
+function siteSourceState(d) {
+  if (!(d.linked_source_count > 0)) return null
+  const e = sourceStateBySite.value[d.id]
+  return (e && (e.pending || e.off)) ? e : null
+}
+
+/* 站点访问风控的「**非默认**摘要」：只在偏离默认时才出 chip。
+   全出会变噪音 —— 生产 35 个站点里 rate/timeout/retry/UA 100% 有值且几乎全是默认值。
+   能区分站点的只有三件事：
+   - `render` 非空 = 真开了浏览器渲染。⚠ **别用 render_scope 判**：生产 26 个存量站点
+     带着悬空的 render_scope='all' 而 render 为空，那是「没开」（详见 renderer/fetcher）；
+   - `legacy_tls` = 兼容老式 TLS 服务端（老 IIS 一类）；
+   - `rate_per_min === 0` = 显式不限速。0 是**合法配置值不是缺失**，别用 `!v` 判。
+   代理不在其列：列表响应里 access.proxy/proxies 已被 _redact_ds_for_api 置空。 */
+function siteAccessFlags(d) {
+  const a = (d.access && typeof d.access === 'object') ? d.access : {}
+  const out = []
+  if (String(a.render || '').trim()) {
+    const listOnly = a.render_scope === 'list_only'
+    out.push({ k: 'render', t: listOnly ? '渲染·列表页' : '渲染·全部',
+      tip: `用无头浏览器渲染抓取：${listOnly ? '仅列表页（详情页回落直连）' : '列表页 + 详情页'}` })
+  }
+  if (a.legacy_tls) out.push({ k: 'tls', t: '旧版 TLS', tip: '兼容老式 TLS 服务端（不支持 RFC 5746 重协商的站，多为老 IIS）' })
+  if (Number(a.rate_per_min) === 0) out.push({ k: 'unlimited', t: '不限速', tip: '站点未配置节流（rate_per_min=0），直连不等待' })
+  return out
+}
+
+/* 站点级反爬暂停（真正的事故信号）。判据与详情抽屉 sitePaused / 后端 site_health_paused
+   **同口径**：`health.paused` 且 `paused_until` 未到期才算。只看 paused 会把「已到期、
+   只是还没被每日惰性清扫扫到」的站点误报成暂停中。未暂停返回 null。 */
+function sitePause(d) {
+  const h = (d.access && d.access.health && typeof d.access.health === 'object') ? d.access.health : {}
+  if (!h.paused) return null
+  const raw = String(h.paused_until || '')
+  const until = raw ? new Date(raw.replace(' ', 'T')) : null
+  if (!(until && !isNaN(until.getTime()) && until.getTime() > Date.now())) return null
+  const blocks = Number(h.consecutive_blocks) || 0
+  const when = raw.slice(5, 16).replace('T', ' ')
+  return {
+    line: `${h.reason || '连续被反爬拦截'}${blocks ? ` · 连续 ${blocks} 次` : ''}${when ? ` · 暂停至 ${when}` : ''}`,
+  }
+}
+function sitePauseLine(d) {
+  const p = sitePause(d)
+  return p ? p.line : ''
+}
+
 /* 卡片「最近抓取」状态标签：绿=正常 / 紫=运行中 / 橙=异常 / 灰=未抓取·已终止
    （仅小标签着色；卡面统一磨砂白 + data-tone 分类轻点缀：顶部渐变带与分类 chip） */
 function runState(d) {
   const st = enrichState.value[d.id]
-  if (st === true) return { k: 'busy', label: '检测中…', when: '' }
+  if (st === true) return { k: 'busy', label: '检测中…' }
   const r = lastRun(d)
-  if (!r) return { k: 'none', label: '未抓取', when: '' }
+  if (!r) return { k: 'none', label: '未抓取' }
   // partial/empty 必须显式列出：漏掉会走 `|| ['none','—']` 静默显示成「—」，看不出抓了什么
   const M = { success: ['ok', '正常'], running: ['running', '运行中'], error: ['err', '异常'], cancelled: ['cancelled', '已终止'], paused: ['paused', '已暂停'], partial: ['partial', '部分采集'], empty: ['empty', '未采集到'] }
   const pair = M[r.status] || ['none', '—']
-  return { k: pair[0], label: pair[1], when: fmt(r.finished_at || r.started_at) }
+  return { k: pair[0], label: pair[1] }
 }
 
 async function remove(d) {

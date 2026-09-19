@@ -1892,22 +1892,173 @@ td .zero{color:var(--c-warning);font-weight:600}
    同屏卡越高洞越大）。改成 `justify-content:space-between` 后富余由各段**平分**，
    段距变成 12+e / 12+e / 10+e 这种量级 —— 空白总量没变，但从「一个洞」变成「均匀呼吸」。
    各段自带的 margin 仍是保底间距（富余为 0 时自动边距解析成 0，所以不能只靠 auto 边距）。 */
-.ds-card-grid .site-card{display:flex;flex-direction:column;justify-content:space-between}
+/* 🔴 2026-09-16 改回「底部吸附」（用户定稿，推翻 v0.80 的 space-between 均摊）：
+   富余不再平分到各段之间，而是**全部落在备注↔底部那一段**（`.sc-footer{margin-top:auto}`），
+   底部状态行永远贴着卡片底边。段间间距则由各段自己的 margin-bottom 给死 **12px 基线**
+   （见下方分层块），所以「统一 12px」与「底部贴底」两件事同时成立 —— 富余只体现在那一处。
+   `overflow:hidden`：卡片内容一旦超过行高就裁掉而不是外溢。正常不会触发 —— 备注框已定高，
+   全卡内容高度是**常量**，而行高由自然高反推（恒 ≥ 自然高）；真到极小屏，
+   `grid-auto-rows` 的 `minmax(rowH, auto)` 会先把行撑高，也轮不到裁切。 */
+.ds-card-grid .site-card{display:flex;flex-direction:column;overflow:hidden}
 .ds-card-grid .site-card > *{flex:none}   /* 行高比内容矮时也不压扁任何一段（行高恒 ≥ 自然卡高，这里是第二道保险） */
 
-/* 主体两栏（v0.80 D）：左 = 业务分类/启停 + 主题词两行，右 = 入口链接/关联源 计数竖排。
-   原先两个计数挤在第一行行内（`.sc-row-stats{margin-left:auto}`），第二行右侧整片空着；
-   改右栏竖排后计数与两行标签同高，右半边不再空，且两个数一个没少。
-   `.sc-tagcol` 这个包裹层是必须的 —— 少了它，两个 .sc-tags 会变成 .sc-body 的**并排两列**。 */
-/* 上边距取 0：`.sc-header` 自带 margin-bottom:10px，再加就成 20 了 */
-.ds-card-grid .site-card .sc-body{display:flex;gap:14px;align-items:center;margin:0 0 10px}
-.ds-card-grid .site-card .sc-body > .sc-tagcol{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:4px}
-.ds-card-grid .site-card .sc-body .sc-tags{margin-bottom:0}
-.ds-card-grid .site-card .sc-body .sc-tags-sub{margin-top:0}
-.ds-card-grid .site-card .sc-counts{flex:none;display:flex;flex-direction:column;gap:3px;align-items:flex-end;
-  font-size:10.5px;color:var(--c-text-muted);white-space:nowrap;line-height:1.35}
+/* ══ 站点卡纵向分层（v0.87）══ 标题 → 标签/开关 → 资源数量 → 备注提示 → 抓取状态。
+   一层只承载一类信息，**用垂直留白分区、不用分割线**；层距由各段自己的 margin-bottom 给，
+   .site-card 是 flex column + space-between（见上方），富余再均摊到各段之间。
+
+   结构变化：v0.80 的 `.sc-body` 两栏（左=标签/开关，右=计数竖排）已拆掉 —— 计数与标签
+   挤在同一行是最大的阅读干扰源，现在计数单独成行、靠右。`.sc-tagcol` 包裹层随之消失：
+   卡本身是 flex column，两个 .sc-tags 直接挂上就是上下两行。 */
+
+/* 🔴 段间间距**基线统一 12px**（2026-09-16 用户定稿）：从标题到备注，每两块之间恒 12px，
+   不给任何一段开小灶（`.sc-tags-sub` 原先的 -6px 已删，第二行标签也是完整一段）。
+   富余去哪儿了见上方 `.site-card` —— 全落在备注↔底部那一段，别在这里用 auto 边距抢。 */
+.ds-card-grid .site-card .sc-header{margin-bottom:12px}
+/* 字阶（2026-09-16 用户定稿）：**只有标题 16px 高出一档**，域名/栏目/统计/备注/底部全是 12px，
+   主次靠颜色与字重分（标题 --c-text 600 → 统计 --c-text-secondary → 备注/域名 --c-text-secondary
+   / --c-text-muted → 底部标签 --c-text-muted）。基类 .sc-title(15px)/.sc-domain(11.5px) 也被
+   采集源卡共用，所以只在这里加站点卡作用域覆盖，不动基类。 */
+.ds-card-grid .site-card .sc-title{font-size:16px;font-weight:700}
+.ds-card-grid .site-card .sc-domain{font-size:12px}
+/* 标签/开关区。chip 收小：基座 .tag 是 padding:4px 10px/font-size:12px（≈25px 高），卡里太占宽；
+   收到 20px 高 —— 与右侧启停开关的布局盒**同高**，两者这才在同一条中线上。
+   字号 12px 与域名/栏目/统计/备注齐平（2026-09-16 用户定稿的字阶：只有标题 16px 高出一档，
+   其余全是 12px，靠**颜色与字重**分主次，不靠字号）。 */
+.ds-card-grid .site-card .sc-tags{gap:6px;margin:0 0 12px}
+.ds-card-grid .site-card .sc-tags .tag{height:20px;padding:0 8px;font-size:12px;letter-spacing:0;border-radius:999px}
+.ds-card-grid .site-card .sc-tags-sub{margin:0 0 12px}
+/* 启停开关：基座 `scale(.8)` 后视觉只剩 16px，和 20px 的 chip 摆一起就像「上下没对齐」
+   —— 那是尺寸悬殊读出来的错位，不是 flex 没居中。调到 .85 并显式 align-self:center，
+   布局盒恒 20px、与 chip 同高同中线。 */
+.ds-card-grid .site-card .sc-tags .toggle.mini{transform:scale(.85);align-self:center}
+/* 访问风控摘要 chip（v0.87）：中性描边、透明底 —— 与左侧**有色的**业务 chip（分类色 chip /
+   蓝色 .ds-tag）刻意不同形，一眼分清「系统标记」与「业务属性」。只在非默认时渲染。 */
+.ds-card-grid .site-card .sc-tags .tag.sc-risk{background:transparent;border:1px solid var(--c-border);
+  color:var(--c-text-muted)}
+
+/* 「栏目」行首标（v0.87）：上一行主题词与这一行栏目同形，不加标会读成一坨标签。
+   极小、无底、弱化色 —— 它是分组说明不是内容，所以不占 chip 的形（无 padding/无描边）。 */
+.ds-card-grid .site-card .sc-tags-lbl{flex:none;font-size:12px;color:var(--c-text-muted);
+  line-height:20px;letter-spacing:.02em}
+/* 栏目行**恒定一行**（2026-09-16 用户定稿）：基类 `.sc-tags` 是 `flex-wrap:wrap`，
+   这里改 nowrap + `overflow:hidden` —— 多出来的由行尾「+N」交代，绝不折行撑高卡片。
+   装得下：单站栏目类型最多见过 4 种，按 3 枚 + 「+N」在 12px 下约 270px，
+   卡片内容宽约 317px（见模板 siteColTypes 的 COL_TYPE_MAX）。 */
+.ds-card-grid .site-card .sc-cols{flex-wrap:nowrap;overflow:hidden}
+/* 无栏目类型时的占位破折号：与 chip 区分开（无底、无描边），只是个「这里空着」的记号。 */
+.ds-card-grid .site-card .sc-cols-none{font-size:12px;line-height:20px;color:var(--c-text-muted)}
+/* 「主题词」与「栏目」两行的业务 chip：原先只有**恰好排在第一位的**那枚能吃上分类色
+   （见下方 `.sc-tags > .tag:first-child`），其余一律回落基类 `.ds-tag` 的**蓝底蓝字** ——
+   栏目行因为行首多了个「栏目」标，整行都不是 first-child，于是整行发蓝，跟紧邻的紫色
+   主题词 chip 明显不是一路。两行现在都按卡片自己的分类色（--dsc）上色，换分类自动换色。
+   ⚠️ 为什么不用写死的紫色（--c-primary）：--dsc 是逐分类变的（政务 #7c5cf0 紫、新闻 #2f6fed 蓝…），
+   写死紫色只会在政务卡上碰巧对，切到新闻卡就又和主题词/顶带/水洗底打成两路。
+
+   ── 两档强度（2026-09-16 用户第二版：栏目「不要那么占据视野」）──
+   主题词 = 站点的主分类，与分类 chip 同强度（16% 底 / 46% 描边 / 饱和同色字）；
+   栏目 = 入口链接的次级分组，**同色相、整体降一档**：底色减半、描边收到发丝级、
+   字色向弱化灰靠（掺 --c-text-muted），于是它仍然明显地「是这个分类的颜色」，
+   但不再和主题词抢第一眼。
+   两行靠 `:not(.sc-cols)` 分流 —— `.sc-cols` 本身也带 `.sc-tags-sub`，不排除就会互相覆盖。
+   分类 chip 与风控 chip 不在这两条规则里；行尾「+N」靠更高的 `.sc-tag-more`(0,5,0)
+   保持透明中性态，比栏目 chip 还要再弱一档。 */
+.ds-card-grid .site-card .sc-tags-sub:not(.sc-cols) > .tag{color:var(--dsc);
+  background:color-mix(in srgb,var(--dsc) 16%,transparent);
+  border:1px solid color-mix(in srgb,var(--dsc) 46%,transparent)}
+/* 暗色：与分类 chip 同一手法，文字掺白提亮（逐色免维护）。0,6,0 > 上面的 0,5,0。 */
+[data-theme="dark"] .ds-card-grid .site-card .sc-tags-sub:not(.sc-cols) > .tag{
+  color:color-mix(in srgb,var(--dsc) 55%,#fff)}
+
+/* 栏目 chip（弱一档）：8% 底 / 20% 描边 / 字色掺弱化灰。暗色同理掺 --c-text-secondary。 */
+.ds-card-grid .site-card .sc-cols > .tag{color:color-mix(in srgb,var(--dsc) 68%,var(--c-text-muted));
+  background:color-mix(in srgb,var(--dsc) 8%,transparent);
+  border:1px solid color-mix(in srgb,var(--dsc) 20%,transparent)}
+[data-theme="dark"] .ds-card-grid .site-card .sc-cols > .tag{
+  color:color-mix(in srgb,var(--dsc) 42%,var(--c-text-secondary))}
+/* 「+N」兜底：与其它栏目 chip 同形但更弱，避免被当成一个真栏目类型。
+   选择器 5 个类 > 上面换色规则的 4 个，仍是透明底的中性态，不跟着变紫。 */
+.ds-card-grid .site-card .sc-tags .tag.sc-tag-more{background:transparent;color:var(--c-text-muted);
+  border-color:var(--c-border)}
+
+/* 资源数量区：单独一行、靠右。计数是「站点资产」，与标签/开关不是一类信息。
+   🔴 **恒定一行**（2026-09-16 用户定稿）：`flex-wrap:nowrap` —— 折行会把卡片撑高，
+   与「卡片外框尺寸永远统一」直接冲突。4 项在 12px 下约 276px，卡片内容宽约 317px，
+   常规屏装得下；真到极窄屏，由卡片的 `overflow:hidden` 兜底（先裁掉最左的「入口链接」，
+   它是最不关键的一项）。绝不折行。 */
+.ds-card-grid .site-card .sc-counts{display:flex;justify-content:flex-end;align-items:baseline;
+  flex-wrap:nowrap;overflow:hidden;gap:12px;margin:0 0 12px;font-size:12px;color:var(--c-text-muted);
+  white-space:nowrap;line-height:1.35}
 .ds-card-grid .site-card .sc-counts b{font-weight:600;color:var(--c-text-secondary);font-variant-numeric:tabular-nums;
   margin-right:3px}
+/* 「待审批」= 卡在流程里、需要人去动一下 ⇒ 唯一一处给计数上色，别的计数保持弱化。
+   --c-warning-strong 浅深两套都定义了（#d97706 / #fbbf24），不用另写暗色规则。 */
+.ds-card-grid .site-card .sc-counts .sc-count-warn b{color:var(--c-warning-strong)}
+
+/* 底部状态行（2026-09-16 用户定稿）：`margin-top:auto` ⇒ 富余全落在它上方，**永远贴卡片底边**。
+   段间那 12px 基线由各段 margin-bottom 给死，这里只吞剩下的富余。
+   作用域限定 `.site-card` —— `.sc-footer` 是基类，采集源卡有自己的布局，别误伤。
+   字号统一 12px，颜色压到最弱（--c-text-muted），是整张卡视觉权重最低的一档。 */
+.ds-card-grid .site-card > .sc-footer{margin-top:auto}
+.ds-card-grid .site-card .sc-footer .sc-metric-lbl{font-size:12px}
+.ds-card-grid .site-card .sc-footer .sc-last-time{font-size:12px}
+.ds-card-grid .site-card .sc-footer .sc-run-tag{font-size:12px}
+
+/* 反爬暂停告警条（v0.87）：站点被风控拦停的**事故**。
+   🔴 这里刻意**不用**详情抽屉暂停横幅那套 warning 橙（.ds-access-pause）——卡片上橙色
+   会和紧邻的「简介/备注提示条」(.sc-desc，也是极淡橙) 撞成一模一样，那就等于没做告警。
+   走 danger 实线 + --c-danger-light 实底，与「这是失败不是告知」的 .ds-cascade-err 同款；
+   两个 danger token 在 [data-theme="dark"] 里都已覆盖，无需另写暗色规则。
+   正常站点不渲染（生产 0/35 命中），所以它只在出事时改变卡高。 */
+.ds-card-grid .site-card .sc-alert{display:flex;gap:6px;align-items:flex-start;margin:0 0 12px;
+  padding:6px 9px;border-radius:8px;
+  background:var(--c-danger-light);border:1px solid var(--c-danger)}
+.ds-card-grid .site-card .sc-alert-ico{flex:none;font-size:11px;line-height:1.5;color:var(--c-danger)}
+/* 标题与说明同排流动（不折成两行定高）：内容是变量（原因/次数/到期时间），
+   钉死高度反而会在长原因上被截断。窄卡折行由 flex-wrap 兜住。 */
+.ds-card-grid .site-card .sc-alert-tx{min-width:0;display:flex;flex-wrap:wrap;gap:0 6px;
+  font-size:11.5px;line-height:1.5;color:var(--c-danger);overflow-wrap:anywhere}
+.ds-card-grid .site-card .sc-alert-tx b{font-weight:600}
+.ds-card-grid .site-card .sc-alert-tx span{color:var(--c-text-secondary)}
+
+/* 备注区（v0.87 / 2026-09-16 定稿）：站点上「遇到过什么 / 解决了什么」。
+   **每张卡都渲染**，空值走占位文案（不留空带 ⇒ 段数一致、段距一致、卡高恒定）。
+   底色弱化到 5% 水洗 —— 用户明确要求「不要太重的背景，避免抢主信息焦点」，
+   所以正文也压到浅灰（--c-text-secondary）、比统计行还弱一档。
+   走 color-mix 而不是 --c-warning-light：前者随卡面水洗底透出，与 .sc-alert 的
+   danger 实底拉开层次；后者是不透光的实底（两套主题倒是都有定义）。 */
+.ds-card-grid .site-card .sc-desc{display:flex;gap:6px;align-items:flex-start;margin:0 0 12px;
+  padding:6px 9px;border-radius:8px;
+  background:color-mix(in srgb,var(--c-warning) 5%,transparent);
+  border:1px solid color-mix(in srgb,var(--c-warning) 13%,transparent)}
+/* 图标槽**定宽**（13px + 居中）：真备注的 ⚠ 比占位的 ✎ 宽，不定宽的话两种卡的正文
+   左边缘会差 1~2px，同屏并排就能看出没对齐。定了宽，两种卡的文字起点逐像素相同。 */
+.ds-card-grid .site-card .sc-desc-ico{flex:none;width:13px;text-align:center;font-size:12px;line-height:1.5;
+  color:var(--c-warning)}
+/* 占位态（`is-empty`，即简介与站点备注皆空）：⚠→✎、橙→中性灰、正文提弱。
+   **只动观感，不动几何** —— padding / 圆角 / 高度 / 图标槽宽全与真备注相同，
+   所以卡高与段距依旧完全统一，而「哪几张卡真写了备注」一眼可辨。 */
+.ds-card-grid .site-card .sc-desc.is-empty{background:color-mix(in srgb,var(--c-text-muted) 5%,transparent);
+  border-color:color-mix(in srgb,var(--c-text-muted) 16%,transparent)}
+.ds-card-grid .site-card .sc-desc.is-empty .sc-desc-ico{color:var(--c-text-muted)}
+.ds-card-grid .site-card .sc-desc.is-empty .sc-desc-tx{color:var(--c-text-muted)}
+
+/* 🔴 备注正文——**定高 + 内部滚动**，这是「卡片外框尺寸永远统一」的关键（2026-09-16 用户定稿）：
+   原先是 `min-height:3em` + `-webkit-line-clamp:2`（截断出省略号）。截断版虽然高度也恒定，
+   但**内容被吃掉了**，用户想要的是「短备注留白、长备注内部滚，卡片高度不变」。
+   改成 `height:3em`（= 2 行 × line-height 1.5，与 clamp 版同高）+ `overflow-y:auto`：
+   · 短 → 盒高不变，下方留白（不是缩短卡片）；
+   · 长 → 盒内出滚动条，**卡片高度纹丝不动**。
+   所以全卡内容高度是**常量**，`grid-auto-rows` 的 `minmax(rowH, auto)` 那个 `auto` 永远不触发，
+   同屏所有卡片外框逐像素相等。
+   不加 `overscroll-behavior:contain`：滚到备注底部后顺势带动页面滚动，比把滚轮困在卡片里顺手。
+   overflow-wrap:anywhere 兜住长 URL —— 无空格长串不会自己断行，少了它 min-content 会顶破网格轨道。 */
+.ds-card-grid .site-card .sc-desc-tx{min-width:0;height:3em;overflow-y:auto;font-size:12px;line-height:1.5;
+  color:var(--c-text-secondary);overflow-wrap:anywhere}
+/* 细滚动条：默认滚动条在 12px 的小盒里太抢眼（macOS 悬浮式除外，那里本就不显示）。 */
+.ds-card-grid .site-card .sc-desc-tx::-webkit-scrollbar{width:6px}
+.ds-card-grid .site-card .sc-desc-tx::-webkit-scrollbar-thumb{background:var(--c-border);
+  border-radius:3px}
+.ds-card-grid .site-card .sc-desc-tx{scrollbar-width:thin}
 /* 分类色板：12 业务分类各一色（未知/空分类回落 other，缺省蓝） */
 .ds-card-grid .site-card{--dsc:#3b82f6}
 .ds-card-grid .site-card[data-tone="news"]{--dsc:#2f6fed}
@@ -2353,6 +2504,16 @@ td .zero{color:var(--c-warning);font-weight:600}
 .rv-data-sources .ds-table-view .ds-subgroup.has-pager > .card{flex:1;min-height:0;display:flex;flex-direction:column}
 .rv-data-sources .ds-table-view .ds-subgroup.has-pager .table-wrap{flex:1;min-height:0}
 .rv-data-sources .ds-table-view .src-table tbody tr{height:var(--ds-row-h,auto)}
+/* 「简介」列（v0.87）：**独立一列、单行**截断。🔴 单行是硬要求不是审美 ——
+   数据行高由 `--ds-row-h` 钉死（上一条），而 CSS 表布局里行 `height` 只是**下限**：
+   这一格的自然高一旦超过它，整行就被撑高 → 每页行数掉到 10 以下（「十条一页」就没了）、
+   表格还会溢出 .table-wrap（出内部滚动条，把吸底的换页栏顶走，正是上面 :2346-2352 在防的事）。
+   **别在这一列改用 line-clamp:2，也别把简介折进站点格** —— 那等于给每一行加一行高。
+   max-width 防 auto 布局下长简介把这一列越撑越宽；前缀跟既有行高规则走（而非裸 .src-table），
+   将来别的页复用 .src-table 时不被误伤。 */
+.rv-data-sources .ds-table-view .src-table td .ds-intro{display:block;max-width:260px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:11.5px;color:var(--c-text-muted)}
 :is(.rv-data-sources,.rv-sources) .ds-pager{position:sticky;bottom:0;z-index:3;padding:8px 12px;
   border:1px solid var(--c-border);border-radius:12px;
   background:rgba(255,255,255,.78);-webkit-backdrop-filter:var(--wb-glass-blur);backdrop-filter:var(--wb-glass-blur);
