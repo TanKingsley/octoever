@@ -2,18 +2,32 @@
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
 
 
 class AlertChannel(Base):
-    __tablename__ = "alert_channels"
-    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+    """通知渠道**实例**。
 
-    type: Mapped[str] = mapped_column(String(32), primary_key=True)
+    主键是 `id`（实例），**不是** `type` —— 原先 `PRIMARY KEY (type)` 意味着全库每种渠道
+    只能有一行，第二个租户必然 IntegrityError（见迁移 b1c2d3e4f5a6）。
+    渠道的「类型」是平台常量，实例才是可配的东西。
+    """
+
+    __tablename__ = "alert_channels"
+    __table_args__ = (
+        # '' = 租户级（全租户兜底）；非空 = 该用户的个人渠道。**用空串而非 NULL** ——
+        # MySQL 唯一索引里 NULL 互不相等，用 NULL 会让这条约束形同虚设。
+        UniqueConstraint("tenant_id", "owner_user_id", "type", name="uq_alert_channels_scope"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[str] = mapped_column(String(16), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    owner_user_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    type: Mapped[str] = mapped_column(String(32), nullable=False)
     name: Mapped[str] = mapped_column(String(64), default="")
     enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     config: Mapped[dict] = mapped_column(JSON, default=dict)

@@ -17,6 +17,14 @@ def _hash_id(text: str) -> str:
     return hashlib.md5(text.strip().encode()).hexdigest()[:12]
 
 
+def _channel_id(tenant_id: str, ch_type: str, owner_user_id: str = "") -> str:
+    """渠道实例 id —— 确定性生成，(tenant, type, owner) 唯一。
+
+    三段拼接口径与迁移 b1c2d3e4f5a6 的回填 SQL **逐字一致**，两边算出的 id 相同。
+    """
+    return _hash_id(f"{tenant_id}|{ch_type}|{owner_user_id}")
+
+
 def _now() -> str:
     return _time.strftime("%Y-%m-%d %H:%M:%S")
 
@@ -28,9 +36,15 @@ def _now() -> str:
 
 @dataclass
 class AlertChannel:
-    """通知渠道配置。"""
+    """通知渠道**实例**配置。
 
+    `id` 是实例主键；`owner_user_id` 空串 = 租户级，非空 = 该用户的个人渠道（P1 起使用）。
+    `type` 是平台常量（wecom | email | webhook | sms），一套 (tenant, owner, type) 只应有一个实例。
+    """
+
+    id: str = ""
     type: str = ""             # wecom | email | webhook | sms
+    owner_user_id: str = ""    # "" = 租户级
     name: str = ""
     enabled: bool = False
     config: dict = field(default_factory=dict)
@@ -133,14 +147,18 @@ class AlertStore:
 
         session = get_meta_session()
         try:
-            # Load channels
+            # Load channels —— 只取**租户级**（owner_user_id=''）。
+            # 个人渠道（owner 非空）P1 才接入，这里刻意不载入，避免覆盖同名 type。
+            # 缓存仍按 type 索引（P0 保持 store 公开接口不变）；实例 id 随实例带着走。
             ch_rows = session.query(AC).filter(
                 AC.tenant_id == self._tenant_id,
+                AC.owner_user_id == "",
             ).all()
             self._channels = {}
             for r in ch_rows:
                 self._channels[r.type] = AlertChannel(
-                    type=r.type, name=r.name or "", enabled=bool(r.enabled),
+                    id=r.id, type=r.type, owner_user_id=r.owner_user_id or "",
+                    name=r.name or "", enabled=bool(r.enabled),
                     config=r.config if r.config else {},
                     connected=bool(r.connected), status_msg=r.status_msg or "",
                     created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
@@ -201,7 +219,7 @@ class AlertStore:
             if t in self._channels:
                 result.append(self._channels[t])
             else:
-                ch = AlertChannel(type=t, name=names[i])
+                ch = AlertChannel(id=_channel_id(self._tenant_id, t), type=t, name=names[i])
                 self._channels[t] = ch
                 result.append(ch)
                 dirty = True
@@ -210,7 +228,11 @@ class AlertStore:
         return result
 
     def _ensure_default_channels(self, types: list[str]) -> None:
-        """为缺失的类型创建默认渠道行（INSERT IGNORE 语义）。"""
+        """为本租户缺失的类型创建默认**租户级**渠道行（INSERT IGNORE 语义）。
+
+        唯一约束是 (tenant_id, owner_user_id, type) —— 每个租户各有自己的一套，
+        不再撞「全库 type 唯一」（旧 PK(type) 下第二个租户必然 IntegrityError）。
+        """
         from ..models.base import get_meta_session
         from ..models.alerts import AlertChannel as AC
 
@@ -218,6 +240,7 @@ class AlertStore:
         try:
             existing = {r.type for r in session.query(AC.type).filter(
                 AC.tenant_id == self._tenant_id,
+                AC.owner_user_id == "",
                 AC.type.in_(types),
             ).all()}
             now = _now()
@@ -225,7 +248,8 @@ class AlertStore:
                 if t not in existing:
                     name_map = {"wecom": "企业微信", "feishu": "飞书", "email": "邮件", "webhook": "Webhook", "sms": "短信"}
                     row = AC(
-                        type=t, tenant_id=self._tenant_id,
+                        id=_channel_id(self._tenant_id, t), type=t,
+                        tenant_id=self._tenant_id, owner_user_id="",
                         name=name_map.get(t, t),
                         created_at=now, updated_at=now,
                     )
@@ -242,7 +266,7 @@ class AlertStore:
         try:
             ch = self._channels.get("email")
             if not ch:
-                ch = AlertChannel(type="email", name="邮件")
+                ch = AlertChannel(id=_channel_id(self._tenant_id, "email"), type="email", name="邮件")
                 self._channels["email"] = ch
             if settings.smtp_host and not ch.config.get("_manual"):
                 ch.config.update({
@@ -279,10 +303,13 @@ class AlertStore:
                 row = session.query(AC).filter(
                     AC.type == channel_type,
                     AC.tenant_id == self._tenant_id,
+                    AC.owner_user_id == "",
                 ).first()
                 if not row:
-                    # Create if not exists
-                    row = AC(type=channel_type, tenant_id=self._tenant_id,
+                    # Create if not exists（租户级实例；id 确定性生成，重复调用不会造第二行）
+                    row = AC(id=_channel_id(self._tenant_id, channel_type),
+                             type=channel_type, tenant_id=self._tenant_id,
+                             owner_user_id="",
                              created_at=now if not ch.created_at else ch.created_at)
                     session.add(row)
                 for k, v in data.items():
