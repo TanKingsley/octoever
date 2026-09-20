@@ -10,6 +10,9 @@ const Icons = {
   tag:      I('<path d="M12 2H2v10l9.3 9.3a2 2 0 0 0 2.8 0l5.6-5.6a2 2 0 0 0 0-2.8L12 2z"/><circle cx="6" cy="6" r="1" fill="currentColor" stroke="none"/>'),
   bulb:     I('<path d="M10 17h4M10 21h4"/><path d="M14 14.5A5 5 0 1 0 10 8a5 5 0 0 0 4 6.5"/>'),
   chart:    I('<path d="M3 3v18h18"/><path d="M7 16l4-8 4 4 4-6"/>'),
+  /* 钱包 = 成本/花费。**别拿它当通用「图表」用**：那是 `chart` 的活，两者在左侧栏里
+     曾是同一个图标（成本管理 / 运维大盘），用户一眼分不出来。 */
+  wallet:   I('<rect x="2.5" y="6.5" width="19" height="13" rx="3"/><path d="M17 10.5h4.5v5H17a2.5 2.5 0 0 1 0-5z"/><circle cx="17.4" cy="13" r=".7" fill="currentColor" stroke="none"/>'),
   trending: I('<polyline points="3 17 9 11 13 15 21 7"/><polyline points="17 7 21 7 21 11"/>'),
   flame:    I('<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>'),
   sun:      I('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),

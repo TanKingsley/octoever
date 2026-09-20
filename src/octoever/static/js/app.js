@@ -155,7 +155,7 @@ app.component('left-nav-bar', {
     <div style="flex:1"></div>
     <a href="/crawl" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="爬虫采集">${Icons.crawler}</a>
     <a href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能提取">${Icons.sparkle}</a>
-    <a v-if="App.can('cost')" href="/cost" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="成本管理">${Icons.chart}</a>
+    <a v-if="App.can('cost')" href="/cost" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="成本管理">${Icons.wallet}</a>
     <button v-if="App.can('semantic')" @click="App.semanticOpen=true" title="语义层配置">${Icons.tag}</button>
     <button v-if="App.can('system_config')" @click="App.datasourceOpen=true" title="数据源管理">${Icons.database}</button>
     <a href="/docs" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="知识库管理">${Icons.doc}</a>
