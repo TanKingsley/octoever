@@ -209,10 +209,12 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
       </div>
       <!-- v0.97：成本管理**拆两半** —— 个人消耗（本屏）+ 租户级计费配置（`/cost` 页）。
            本屏是「我花了多少」，跟「租户一共花了多少、按什么价计费」是两件事，受众也不同。
+           图标用 `wallet`，与门户左侧栏「成本管理」同一枚 —— **同一概念的两半就该同形**；
+           别改回 `chart`（那是「图表/趋势」的意思，门户右上「运维大盘」用的就是它）。
            **刻意不给权限门**（与上面「通知渠道」同口径）：`/cost/my-usage` 后端本就不设角色门，
            低权限用户看自己的花销天经地义；前端不镜像任何阈值判据。 -->
       <div class="sidebar-tab" :class="{active:tab==='cost'}" @click="tab='cost'">
-        <span v-html="Icons.chart"></span>我的消耗<span class="tab-dot"></span>
+        <span v-html="Icons.wallet"></span>我的消耗<span class="tab-dot"></span>
       </div>
       <div class="sidebar-tab" v-if="isSuperAdmin" :class="{active:tab==='spaces'}" @click="tab='spaces'">
         <span v-html="Icons.cube"></span>空间管理<span class="tab-dot"></span>
