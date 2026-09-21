@@ -180,7 +180,132 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .confirm-row { display: flex; align-items: center; gap: 6px; font-size: 10px; }
 .badge-count { background: var(--primary-light); color: var(--primary); }
 </style>
-<style></style>
+<style>
+/* ══ 成本管理（v1.0 从 /cost SPA 搬来）══════════════════════════════════════════
+   全套 `cm-` 前缀，避免与既有类名撞车。令牌**只用本页那套**（--text / --text-muted /
+   --border / --primary / --surface …）；源页的 `--c-*` 是 extraction.css 的另一套，本页不加载。
+   ⚠️ 刻意**不复用 `.progress`/`.progress-bar`**：app.css 里的 `.progress-bar` 是 4px 轨道
+   （另一种语义），带 success/warning/danger 变体的那套在 extraction.css —— 借过来只会画出一条灰线。
+   ⚠️ 也刻意**不写 `--text-dim`**：那个令牌本文件用了 60 多处但从未定义（app.css 里也没有），
+   照抄只会再添一处失效样式。 */
+.cm-ico { display:inline-flex; width:13px; height:13px; vertical-align:-2px }
+.cm-ico svg { width:13px !important; height:13px !important }
+.cm-sub { font-size:10px; color:var(--text-muted); font-weight:400 }
+.cm-hint { font-size:10px; color:var(--text-muted) }
+.cm-mini { padding:3px 6px; font-size:11px; min-width:0; width:100px }
+
+/* 汇总磁贴：源页那套是 4 张带渐变的 stat-card（stat-grid/stat-card 本页都没有），重写 */
+.cm-stat-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:12px }
+.cm-stat { border:1px solid var(--border); border-radius:8px; padding:10px 12px; cursor:pointer; transition:all .15s }
+.cm-stat:hover { border-color:var(--primary); background:var(--bg) }
+.cm-stat-val { font-size:17px; font-weight:700; color:var(--text); line-height:1.3 }
+.cm-stat-lbl { font-size:10px; color:var(--text-muted); display:flex; align-items:center; margin-top:2px }
+.cm-dot { width:8px; height:8px; border-radius:50%; margin-right:6px; display:inline-block; flex-shrink:0 }
+
+/* 筛选行 / 批量条 / 分页 */
+.cm-filters { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px }
+.cm-sel { min-width:0; width:120px; padding:5px 8px; font-size:11px }
+.cm-search { min-width:0; width:180px; padding:5px 10px; font-size:11px }
+.cm-bulk { display:flex; align-items:center; gap:14px; margin-bottom:10px; padding:8px 14px;
+           border:1px solid var(--border); border-radius:8px; background:var(--primary-light) }
+.cm-pager { display:flex; align-items:center; justify-content:center; gap:8px; padding-top:10px;
+            font-size:11px; color:var(--text-muted) }
+.cm-pager .btn:disabled { opacity:.35; cursor:not-allowed }
+.cm-row { cursor:pointer }
+/* 选中行：左 3px 主色 + 淡蓝底。**用 box-shadow 画左边条而不是 border-left** ——
+   border 会挤动整行布局（列宽跳一下），inset 阴影不动 */
+.cm-row-on td { background:var(--primary-light) }
+.cm-row-on td:first-child { box-shadow:inset 3px 0 0 var(--primary) }
+
+/* 预算进度条 */
+.cm-bar { display:inline-block; vertical-align:middle; width:90px; height:6px; margin-right:6px;
+          background:var(--border); border-radius:3px; overflow:hidden }
+.cm-bar-lg { width:100%; display:block; height:8px; margin:6px 0 }
+.cm-bar-in { height:100%; border-radius:3px; background:var(--success); transition:width .3s }
+.cm-bar-in.cm-warn { background:var(--warning) }
+.cm-bar-in.cm-over { background:var(--danger) }
+.cm-bar-txt { font-size:10px; color:var(--text-muted) }
+
+/* 详情卡 */
+.cm-detail-head { display:flex; align-items:center; gap:8px; padding:0 0 10px; border-bottom:1px solid var(--border) }
+.cm-x { cursor:pointer; font-size:12px; color:var(--text-muted); padding:0 4px }
+.cm-x:hover { color:var(--danger) }
+.cm-tabs { display:flex; gap:0; border-bottom:1px solid var(--border); margin-bottom:14px }
+.cm-tabs button { padding:8px 16px; border:none; background:transparent; cursor:pointer; font-size:12px;
+                  font-weight:600; color:var(--text-muted); border-bottom:2px solid transparent; transition:all .15s }
+.cm-tabs button:hover { color:var(--text) }
+.cm-tabs button.active { color:var(--primary); border-bottom-color:var(--primary) }
+.cm-detail-body { display:flex; flex-direction:column; gap:12px }
+.cm-info-card { border:1px solid var(--border); border-radius:8px; padding:12px 14px }
+.cm-info-title { font-size:12px; font-weight:600; display:flex; align-items:center; gap:5px;
+                 margin-bottom:10px; color:var(--text) }
+.cm-price-list { font-size:12px; line-height:2.1 }
+.cm-price-row { display:flex; justify-content:space-between }
+.cm-price-rule { font-size:10px; color:var(--text-muted); text-align:right }
+.cm-price-sep { border-top:1px dashed var(--border); margin-top:6px; padding-top:6px }
+.cm-budget-trio { display:flex; gap:10px; margin-bottom:8px }
+.cm-budget-trio > div { flex:1; text-align:center }
+.cm-kv-label { font-size:10px; color:var(--text-muted) }
+.cm-kv-big { font-size:18px; font-weight:700 }
+.cm-warn-note { margin-top:4px; padding:5px 10px; background:#fffbeb; color:#92400e;
+                border-radius:6px; font-size:11px }
+.cm-thresh { display:flex; gap:12px; margin-top:10px; font-size:10.5px; color:var(--text-muted); flex-wrap:wrap }
+
+/* 成本明细 */
+.cm-records-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+/* 🔴 图表容器**必须显式给高度**：init() 时容器高 0 会画不出来并抛告警 */
+.cm-chart { position:relative; background:var(--surface-alt); border:1px solid var(--border);
+            border-radius:8px; height:180px; overflow:hidden }
+.cm-chart-tall { margin-bottom:8px }
+.cm-chart-row { display:flex; gap:8px; margin-bottom:8px }
+.cm-chart-row > .cm-chart { flex:1; min-width:0 }
+.cm-chart-cap { position:absolute; top:8px; left:12px; z-index:5; pointer-events:none;
+                font-size:11px; font-weight:600; color:var(--text-muted) }
+.cm-chart-box { width:100%; height:100% }
+.cm-records-wrap { max-height:320px; overflow-y:auto; margin-top:8px }
+.cm-records-table th { position:sticky; top:0; z-index:2 }
+.cm-records-table td, .cm-records-table th { font-size:10.5px; padding:5px 10px; white-space:nowrap }
+
+/* 编辑弹窗。`.modal-overlay`/`.modal-box`/`.modal-close` 来自 app.css，这里只补三段式骨架。
+   `.modal-box` 自带 display:flex / flex-direction:column / max-height:84vh →
+   正确的滚法是「中段自己滚」，**不能**把 overflow 加在 .modal-box 上（那样标题会跟着滚走）。 */
+.cm-modal { max-width:640px }
+.cm-modal-body { flex:1; min-height:0; overflow-y:auto; padding-right:4px }
+.cm-modal-foot { display:flex; align-items:center; gap:8px; padding-top:14px; margin-top:14px;
+                 border-top:1px solid var(--border); flex-shrink:0 }
+.cm-linked { margin-bottom:16px; font-size:12px; color:var(--primary) }
+.cm-box { border:1px solid var(--border); border-radius:8px; margin-bottom:12px; overflow:hidden }
+.cm-box-title { font-size:12px; font-weight:600; padding:8px 12px; display:flex; align-items:center; gap:6px;
+                background:var(--surface-alt); border-bottom:1px solid var(--border) }
+.cm-box-title .cm-ico { color:var(--primary) }
+.cm-box-body { padding:14px }
+.cm-dash { border-top:1px dashed var(--border); padding-top:12px }
+.cm-thresh-box { border:1px solid var(--border); border-radius:6px; padding:10px; margin-top:10px }
+.cm-thresh-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.cm-thresh-detail { margin-top:8px; padding-top:8px; border-top:1px dashed var(--border) }
+.cm-chan-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px }
+.cm-chan { display:inline-flex; align-items:center; gap:4px; font-size:11px; cursor:pointer }
+.cm-area { width:100%; min-width:0; font-family:SF Mono,Menlo,monospace; font-size:11px; resize:vertical }
+.cm-qps { padding:8px 12px; background:#fffbeb; border:1px dashed #fcd34d; border-radius:6px; margin-bottom:6px }
+
+/* 开关。🔴 **不要照抄源页那段行内 style** —— 它把属性名写成了 `borderRadius:`/`boxShadow:`
+   （连字符与驼峰混写，非法 CSS），浏览器整条丢弃，源页那个旋钮其实是个白色小方块。 */
+.cm-switch-row { display:inline-flex; align-items:center; gap:6px; cursor:pointer }
+.cm-switch { position:relative; display:inline-block; width:32px; height:18px; border-radius:9px;
+             background:var(--border); transition:background .2s; flex-shrink:0 }
+.cm-switch.on { background:var(--primary) }
+.cm-switch i { position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%;
+               background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.15); transition:left .2s }
+.cm-switch.on i { left:16px }
+
+@media (max-width:1400px) {
+  .cm-stat-grid { grid-template-columns:repeat(2,1fr) }
+}
+@media (max-width:1100px) {
+  .cm-chart-row { flex-direction:column }
+  .cm-stat-grid { grid-template-columns:repeat(2,1fr) }
+}
+</style>
 </head>
 <body>
 <div id="user-app" style="display:flex;flex-direction:column;height:100vh">
@@ -215,6 +340,17 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
            低权限用户看自己的花销天经地义；前端不镜像任何阈值判据。 -->
       <div class="sidebar-tab" :class="{active:tab==='cost'}" @click="tab='cost'">
         <span v-html="Icons.wallet"></span>我的消耗<span class="tab-dot"></span>
+      </div>
+      <!-- v1.0：成本管理从独立 SPA（`/cost`）搬进用户中心，**并列在「我的消耗」下面**。
+           仍是 v0.97 那条「同一概念的两半」：本屏 = 租户级计费配置，上面那屏 = 我本人的花销。
+           图标沿用 `wallet`（与上面同形）。`/cost` 页与门户左栏入口**暂时都留着**当退路，
+           确认没问题后再一起删（那轮才动 main.py / tenant.py / 那个入口）。 -->
+      <!-- ⚠️ 这里**必须给门**，与上面「我的消耗」刻意不同：那屏后端 `/cost/my-usage` 不设角色门
+           所以前端不设门；本屏走的是 `/cost/models` 等 analyst+ 的接口，**后端有门前端就镜像**。
+           判据取既有 computed `canSeeCost`（`AppStore.can('cost')`）而**不是 `isAdmin`** ——
+           `isAdmin` 没有 analyst 档，会把分析师挡在门外、整屏 403（v0.98 踩过的正是这个坑）。 -->
+      <div class="sidebar-tab" v-if="canSeeCost" :class="{active:tab==='cost-models'}" @click="tab='cost-models'">
+        <span v-html="Icons.wallet"></span>成本管理<span class="tab-dot"></span>
       </div>
       <div class="sidebar-tab" v-if="isSuperAdmin" :class="{active:tab==='spaces'}" @click="tab='spaces'">
         <span v-html="Icons.cube"></span>空间管理<span class="tab-dot"></span>
@@ -635,6 +771,479 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
         </div>
       </div>
 
+      <!-- Tab: 成本管理（v1.0 从独立 SPA `/cost` 搬来，与上面「我的消耗」并列）
+           🔴 **排版是重写的，不是照搬**：源页是左右分栏 + 可拖拽分隔条，本页没有那条高度链
+           （`.user-main` 只是个带 padding 的滚动块），拖拽逻辑还挂在 SPA 外壳的 document 委托上。
+           源页自己就有 `@media(max-width:1400px)` 的竖排档，这里把那档变成唯一档 —— 卡片流。
+           🔴 **状态一律 `cm*` 前缀**：`cost*` 已被上面「我的消耗」占满（costDays / costUsage /
+           costLoading / costModelRows …），同名即互相覆盖。
+           🔴 **布局色一律走本页令牌**（`--text-muted` / `--border` / `--primary`），源页的 `--c-*`
+           是另一套（extraction.css），本页不加载 —— 抄漏一个就是一处失效样式。 -->
+      <div v-if="tab==='cost-models'">
+        <div class="page-title" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <span>成本管理</span><span style="flex:1"></span>
+          <button class="btn btn-primary btn-sm" @click="cmOpenEdit(null)">
+            <span class="cm-ico" v-html="Icons.plus"></span>新增模型
+          </button>
+        </div>
+
+        <!-- 口径说明：这屏管的是「租户怎么计费」，与上一屏「我花了多少」互补 -->
+        <div class="card" style="font-size:11px;color:var(--text-muted);line-height:1.75">
+          <span class="msg-icon" v-html="Icons.info"></span>
+          这里是<strong>租户级</strong>的模型计费规则与预算管控（全空间共用一份）。
+          只统计<strong>你本人</strong>花销的那半在
+          <a @click="tab='cost'" style="color:var(--primary);cursor:pointer">我的消耗</a>。
+          每个模型可单独设置计价方式、预算周期与超限动作；触及预警线/限额线后按配置的通知渠道发出。
+        </div>
+
+        <!-- 汇总磁贴：点「预警模型数」= 把下面的列表筛成预警项，再点一次清除 -->
+        <div class="card">
+          <div class="cm-stat-grid">
+            <div class="cm-stat" @click="cmPickStat('')">
+              <div class="cm-stat-val">{{ cmTotal > 0 ? '¥' + cmTotal.toFixed(2) : '—' }}</div>
+              <div class="cm-stat-lbl"><i class="cm-dot" style="background:#3b82f6"></i>本期总成本</div>
+            </div>
+            <div class="cm-stat" @click="cmPickStat('')">
+              <div class="cm-stat-val" style="color:var(--success)">{{ cmBudgetPct > 0 ? cmBudgetPct.toFixed(1) + '%' : '—' }}</div>
+              <div class="cm-stat-lbl"><i class="cm-dot" style="background:#10b981"></i>预算使用率</div>
+            </div>
+            <div class="cm-stat" :style="cmFilter==='alert' ? {borderColor:'var(--warning)',boxShadow:'0 0 0 2px var(--primary-light)'} : {}" @click="cmPickStat('alert')">
+              <div class="cm-stat-val" style="color:var(--warning)">{{ cmAlertCount }}</div>
+              <div class="cm-stat-lbl"><i class="cm-dot" style="background:#f59e0b"></i>预警模型数</div>
+            </div>
+            <div class="cm-stat" @click="cmPickStat('')">
+              <div class="cm-stat-val" style="color:#8b5cf6">{{ cmStats.total_calls || 0 }}</div>
+              <div class="cm-stat-lbl"><i class="cm-dot" style="background:#8b5cf6"></i>累计调用</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 模型列表 -->
+        <div class="card">
+          <div class="cm-filters">
+            <select class="form-input cm-sel" v-model="cmProvFilter" @change="cmOnFilterChange()">
+              <option value="">全部提供商</option><option value="deepseek">深度求索</option>
+              <option value="anthropic">Anthropic</option><option value="openai">OpenAI</option>
+              <option value="internal">内部模型</option><option value="other">其他</option>
+            </select>
+            <select class="form-input cm-sel" v-model="cmModeFilter" @change="cmOnFilterChange()">
+              <option value="">全部计费模式</option><option value="token">Token 计量</option>
+              <option value="token_media">Token+多媒体</option><option value="request">按请求计量</option>
+              <option value="duration">按推理时长</option><option value="periodic">周期定额</option>
+            </select>
+            <select class="form-input cm-sel" v-model="cmFilter" @change="cmOnFilterChange()">
+              <option value="">全部状态</option><option value="enabled">启用</option>
+              <option value="disabled">停用</option><option value="alert">预警</option>
+            </select>
+            <input class="form-input cm-search" v-model="cmSearch" @input="cmOnFilterChange()" placeholder="搜索模型名称…">
+            <span style="flex:1"></span>
+            <span v-if="cmLoading" class="spinner"></span>
+            <span v-else style="font-size:10px;color:var(--text-muted)">共 {{ cmFilteredModels.length }} 个模型</span>
+          </div>
+
+          <div v-if="cmSelectedIds.length" class="cm-bulk">
+            <span style="font-size:12px;font-weight:600">已选 {{ cmSelectedIds.length }} 项</span>
+            <button class="btn btn-ghost btn-sm" @click="cmSelectedIds=[]">取消选择</button>
+          </div>
+
+          <div v-if="cmLoading && !cmModels.length" style="text-align:center;padding:24px"><span class="spinner"></span></div>
+          <div v-else-if="!cmFilteredModels.length" class="empty">
+            {{ cmModels.length ? '没有符合筛选条件的模型' : '暂无模型配置' }}
+          </div>
+          <table v-else class="data-table">
+            <thead><tr>
+              <th style="width:30px"></th><th>模型名称</th><th style="width:110px">提供商</th>
+              <th style="width:120px;text-align:center">计费模式</th><th style="width:110px">周期花费</th>
+              <th style="width:180px">预算使用率</th><th style="width:80px">状态</th><th style="width:110px">操作</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="m in cmPagedModels" :key="m.identifier" class="cm-row"
+                  :class="{'cm-row-on':cmSelectedId===m.identifier}"
+                  :style="{opacity:m.enabled ? '1' : '.55'}" @click="cmSelectModel(m)">
+                <td @click.stop><input type="checkbox" :value="m.identifier" v-model="cmSelectedIds" style="width:13px;height:13px"></td>
+                <td style="font-weight:500;font-size:12px">{{ m.name }}<div class="cm-sub">{{ m.identifier }}</div></td>
+                <td style="font-size:12px">{{ cmProvLabel(m.provider) }}</td>
+                <td style="font-size:11px;color:var(--text-muted);text-align:center">{{ cmPricingLabel(m.pricing_mode) }}</td>
+                <td style="font-size:11px">{{ (m.month_cost || 0) > 0 ? '¥' + m.month_cost.toFixed(2) : '—' }}</td>
+                <td>
+                  <div class="cm-bar"><div class="cm-bar-in" :class="cmBarCls(m.budget_usage_pct)" :style="{width:Math.min(100, m.budget_usage_pct || 0) + '%'}"></div></div>
+                  <span class="cm-bar-txt">{{ (m.budget_usage_pct || 0) > 0 ? (m.budget_usage_pct).toFixed(1) + '%' : '—' }}</span>
+                </td>
+                <td><span :style="{color:m.enabled ? 'var(--success)' : 'var(--text-muted)', fontSize:'11px'}">● {{ m.enabled ? '启用' : '停用' }}</span></td>
+                <td @click.stop>
+                  <div style="display:flex;gap:6px">
+                    <button class="btn btn-ghost btn-sm" title="编辑" @click="cmOpenEdit(m)"><span class="cm-ico" v-html="Icons.edit"></span></button>
+                    <button class="btn btn-ghost btn-sm" :title="m.enabled ? '停用' : '启用'"
+                            :style="{color:m.enabled ? 'var(--warning)' : 'var(--success)'}"
+                            @click="cmToggle(m)"><span class="cm-ico" v-html="m.enabled ? Icons.pause : Icons.play"></span></button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div v-if="cmTotalPages > 1" class="cm-pager">
+            <button class="btn btn-ghost btn-sm" :disabled="cmPage <= 1" @click="cmPage--">◀</button>
+            <span>{{ cmPage }} / {{ cmTotalPages }}</span>
+            <button class="btn btn-ghost btn-sm" :disabled="cmPage >= cmTotalPages" @click="cmPage++">▶</button>
+          </div>
+        </div>
+
+        <!-- 详情：放在列表卡**正下方**（不是内联展开、不是抽屉）。
+             内联进 <td colspan> 会被列宽约束，且筛选翻页会重建单元格 → 图表反复 init/dispose；
+             本页也没有抽屉组件，引入一套滑出层要多写遮罩 + ESC + 动画。
+             三张图也需要比抽屉给得起的更大的宽度。 -->
+        <div v-if="cmDetail" class="card">
+          <div class="cm-detail-head">
+            <span style="font-weight:600;font-size:13px;flex:1">{{ cmDetail.name }} 详情</span>
+            <span class="cm-x" title="关闭" @click="cmCloseDetail()">✕</span>
+          </div>
+          <div class="cm-tabs">
+            <button :class="{active:cmDetailTab==='basic'}" @click="cmSwitchDetailTab('basic')">基础信息</button>
+            <button :class="{active:cmDetailTab==='records'}" @click="cmSwitchDetailTab('records')">成本明细</button>
+          </div>
+
+          <div v-if="cmDetailTab==='basic'" class="cm-detail-body">
+            <div class="cm-info-card">
+              <div class="cm-info-title"><span class="cm-ico" v-html="Icons.info"></span>基础信息</div>
+              <div class="info-grid">
+                <div class="info-item"><span class="info-label">模型标识</span><span class="info-value">{{ cmDetail.identifier }}</span></div>
+                <div class="info-item"><span class="info-label">提供商</span><span class="info-value">{{ cmProvLabel(cmDetail.provider) }}</span></div>
+                <div class="info-item"><span class="info-label">计费模式</span><span class="info-value">{{ cmPricingLabel(cmDetail.pricing_mode) }}</span></div>
+                <div class="info-item"><span class="info-label">结算币种</span><span class="info-value">{{ cmDetail.currency || 'CNY' }}</span></div>
+                <div class="info-item"><span class="info-label">上下文限制</span><span class="info-value">{{ cmDetail.context_limit || 4096 }} tokens</span></div>
+                <div class="info-item"><span class="info-label">最大输出</span><span class="info-value">{{ cmDetail.max_output_tokens || 8192 }} tokens</span></div>
+                <div class="info-item"><span class="info-label">超时 / 重试</span><span class="info-value">{{ cmDetail.timeout || 60 }}s / {{ cmDetail.max_retries || 3 }} 次</span></div>
+                <div class="info-item"><span class="info-label">状态</span><span class="info-value"
+                  :style="{color:cmDetail.enabled ? 'var(--success)' : 'var(--text-muted)'}">● {{ cmDetail.enabled ? '启用' : (cmDetail.blocked_reason ? '⏸️ 预算暂停' : '停用') }}</span></div>
+              </div>
+            </div>
+
+            <div class="cm-info-card">
+              <div class="cm-info-title"><span class="cm-ico" v-html="Icons.zap"></span>价格档位</div>
+              <div v-if="cmDetail.pricing_mode==='token' || cmDetail.pricing_mode==='token_media'" class="cm-price-list">
+                <div class="cm-price-row"><span>输入单价</span><b>{{ cmCurSym(cmDetail) }}{{ (cmDetail.input_price || 0).toFixed(2) }}</b></div>
+                <div class="cm-price-row"><span>输出单价</span><b>{{ cmCurSym(cmDetail) }}{{ (cmDetail.output_price || 0).toFixed(2) }}</b></div>
+                <div class="cm-price-rule">单位：{{ cmDetail.price_unit || '1M' }} tokens</div>
+              </div>
+              <div v-if="cmDetail.pricing_mode==='token_media'" class="cm-price-list cm-price-sep">
+                <div class="cm-price-row"><span>图片单价</span><b>{{ cmCurSym(cmDetail) }}{{ (cmDetail.image_price || 0).toFixed(4) }}</b></div>
+                <div class="cm-price-rule">单位：张</div>
+              </div>
+              <div v-if="cmDetail.pricing_mode==='request'" class="cm-price-list">
+                <div class="cm-price-row"><span>请求单价</span><b>{{ cmCurSym(cmDetail) }}{{ (cmDetail.request_price || 0).toFixed(4) }}</b></div>
+                <div class="cm-price-rule">单位：次</div>
+              </div>
+              <div v-if="cmDetail.pricing_mode==='duration'" class="cm-price-list">
+                <div class="cm-price-row"><span>推理单价</span><b>{{ cmCurSym(cmDetail) }}{{ (cmDetail.duration_price || 0).toFixed(6) }}</b></div>
+                <div class="cm-price-rule">单位：秒</div>
+              </div>
+              <div v-if="cmDetail.pricing_mode==='periodic'" class="cm-price-list">
+                <div class="cm-price-row"><span>固定成本</span><b>{{ cmCurSym(cmDetail) }}{{ (cmDetail.periodic_cost || 0).toFixed(2) }}</b></div>
+                <div class="cm-price-rule">单位：月</div>
+              </div>
+            </div>
+
+            <div class="cm-info-card">
+              <div class="cm-info-title"><span class="cm-ico" v-html="Icons.chart"></span>预算预警</div>
+              <div class="cm-budget-trio">
+                <div><div class="cm-kv-label">{{ cmBudgetPeriodLabel(cmDetail.budget_period) }}</div>
+                     <div class="cm-kv-big">{{ cmCurSym(cmDetail) }}{{ (cmDetail.budget_limit || cmDetail.monthly_budget || 0).toFixed(2) }}</div></div>
+                <div><div class="cm-kv-label">已消耗</div>
+                     <div class="cm-kv-big" :style="{color:(cmDetail.budget_usage_pct || 0) >= 80 ? 'var(--warning)' : ''}">{{ cmCurSym(cmDetail) }}{{ (cmDetail.month_cost || 0).toFixed(2) }}</div></div>
+                <div><div class="cm-kv-label">使用率</div>
+                     <div class="cm-kv-big" :style="{color:(cmDetail.budget_usage_pct || 0) >= 80 ? 'var(--warning)' : 'var(--success)'}">{{ (cmDetail.budget_usage_pct || 0).toFixed(1) }}%</div></div>
+              </div>
+              <div class="cm-bar cm-bar-lg"><div class="cm-bar-in" :class="cmBarCls(cmDetail.budget_usage_pct)" :style="{width:Math.min(100, cmDetail.budget_usage_pct || 0) + '%'}"></div></div>
+              <div v-if="(cmDetail.budget_usage_pct || 0) >= 80" class="cm-warn-note">
+                ⚠️ 已超 {{ (cmDetail.budget_usage_pct || 0) >= 100 ? 100 : 80 }}% 预警线
+              </div>
+              <div class="cm-thresh">
+                <div v-if="cmDetail.warn_enabled" style="flex:1">
+                  <span style="color:var(--warning)">⚠️ 预警</span>
+                  {{ cmDetail.warn_type === 'percent' ? cmDetail.warn_value + '%' : '¥' + cmDetail.warn_value }}
+                  <span v-if="(cmDetail.warn_channels || []).length"> → {{ cmDetail.warn_channels.join(',') }}</span>
+                </div>
+                <div v-if="cmDetail.limit_enabled" style="flex:1">
+                  <span style="color:var(--danger)">🛑 限额</span>
+                  {{ cmDetail.limit_type === 'percent' ? cmDetail.limit_value + '%' : '¥' + cmDetail.limit_value }}
+                  · {{ cmLimitActionLabel(cmDetail.limit_action) }}
+                  <span v-if="(cmDetail.limit_channels || []).length"> → {{ cmDetail.limit_channels.join(',') }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div v-else class="cm-detail-body">
+            <div class="cm-records-head">
+              <span style="font-size:11px;color:var(--text-muted)">时间范围</span>
+              <select class="form-input cm-sel" v-model.number="cmRecordDays" @change="cmLoadRecords()">
+                <option :value="1">今日</option><option :value="7">近 7 天</option>
+                <option :value="30">近 30 天</option><option :value="90">近 90 天</option>
+              </select>
+              <span style="flex:1"></span>
+              <span v-if="cmRecordsLoading" class="spinner"></span>
+              <span v-else style="font-size:10px;color:var(--text-muted)">{{ cmRecords.length }} 条记录</span>
+            </div>
+
+            <div v-if="cmRecords.length">
+              <div class="cm-chart cm-chart-tall">
+                <span class="cm-chart-cap">每日成本趋势 · ¥{{ cmRecordsTotalCost }}</span>
+                <div id="cmTrendChart" class="cm-chart-box"></div>
+              </div>
+              <div class="cm-chart-row">
+                <div class="cm-chart">
+                  <span class="cm-chart-cap">API 调用次数 · {{ cmRecordsTotalCalls }} 次</span>
+                  <div id="cmCallChart" class="cm-chart-box"></div>
+                </div>
+                <div class="cm-chart">
+                  <span class="cm-chart-cap">Token 消耗量 · {{ cmRecordsTotalTokens }}</span>
+                  <div id="cmTokenChart" class="cm-chart-box"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 表体内部滚动 + 表头吸顶（`.cm-records-wrap` 给 max-height） -->
+            <div class="cm-records-wrap">
+              <table class="data-table cm-records-table">
+                <thead><tr>
+                  <th>用户</th><th>场景</th><th style="text-align:right">输入</th><th style="text-align:right">输出</th>
+                  <th style="text-align:right">耗时</th><th style="text-align:right">成本</th><th style="text-align:center">状态</th><th>时间</th>
+                </tr></thead>
+                <tbody>
+                  <tr v-for="r in cmRecords" :key="r.id">
+                    <td>{{ r.username || '—' }}</td>
+                    <td>{{ r.task_name ? r.task_name.slice(0, 12) : '—' }}</td>
+                    <td style="text-align:right">{{ r.input_tokens || 0 }}</td>
+                    <td style="text-align:right">{{ r.output_tokens || 0 }}</td>
+                    <td style="text-align:right;color:var(--text-muted)">{{ r.duration_ms ? r.duration_ms + 'ms' : '—' }}</td>
+                    <td style="text-align:right">¥{{ (r.cost || 0).toFixed(6) }}</td>
+                    <td style="text-align:center" :style="{color:r.status === 'success' ? 'var(--success)' : 'var(--danger)'}">{{ r.status || '—' }}</td>
+                    <td style="color:var(--text-muted)">{{ (r.created_at || '').slice(5, 16) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div v-if="!cmRecordsLoading && !cmRecords.length" class="empty">这段时间内没有调用记录</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 成本模型编辑弹窗。**复用 app.css 既有的 .modal-overlay/.modal-box/.modal-close**
+           （本页第 11 行已经加载 app.css，所以是现成可用的），不新造一套遮罩。
+           🔴 显隐必须**同时**有 `.open` 类：基线是 `opacity:0;visibility:hidden;pointer-events:none`，
+           只写 `v-if` 会得到一个「在 DOM 里、占着 z-index、但完全看不见」的弹窗（表现为点了没反应）。
+           遮罩常驻才有那 0.15s 淡入；`.modal-box` 挂 `v-if` 换掉表单里满地的空值防护。 -->
+      <div class="modal-overlay" :class="{open: !!cmEdit}" @click.self="cmCloseEdit()">
+        <div v-if="cmEdit" class="modal-box cm-modal">
+          <h2 style="display:flex;align-items:center;gap:8px;margin-bottom:14px;font-size:15px">
+            <span class="h2-ico" v-html="Icons.zap"></span>{{ cmEdit.id ? '编辑' : '新增' }}模型配置
+            <button class="modal-close" title="关闭" @click="cmCloseEdit()">✕</button>
+          </h2>
+
+          <div class="cm-modal-body">
+            <!-- 选择模型（仅新建）。数据源用 `/cost/models/available` —— 它按 identifier 比对
+                 `has_pricing`，与成本模型主键同一命名空间；源页拿 `/extraction/models` 再手工
+                 跨表比 id，两边主键不同源，`has_pricing` 基本恒为 false。 -->
+            <div v-if="!cmEdit.id" class="form-group" style="margin-bottom:16px">
+              <label>选择模型 <span style="color:var(--danger)">*</span></label>
+              <select class="form-input" style="width:100%" v-model="cmPickedModel" @change="cmPickModel()">
+                <option value="">-- 从模型管理中选择已测试成功的模型 --</option>
+                <option v-for="am in cmAvailable" :key="am.identifier" :value="am.identifier" :disabled="am.has_pricing">
+                  {{ am.name }} ({{ am.model_name }}){{ am.has_pricing ? ' — 已定价' : '' }}
+                </option>
+              </select>
+            </div>
+            <div v-if="cmEdit.id && cmEdit.name" class="cm-linked">🔗 已关联模型：{{ cmEdit.name }}（{{ cmEdit.identifier }}）</div>
+
+            <div class="form-row">
+              <div class="form-group" style="flex:1">
+                <label>模型名称 <span style="color:var(--danger)">*</span></label>
+                <input class="form-input" v-model="cmEdit.name" maxlength="64" placeholder="如 DeepSeek V3">
+              </div>
+              <div class="form-group" style="flex:1">
+                <label>模型标识</label>
+                <input class="form-input" v-model="cmEdit.identifier" disabled style="opacity:.7">
+              </div>
+            </div>
+            <div class="form-row" style="margin-bottom:16px">
+              <div class="form-group" style="flex:1">
+                <label>提供商</label>
+                <select class="form-input" v-model="cmEdit.provider" style="width:100%">
+                  <option value="deepseek">深度求索</option><option value="anthropic">Anthropic</option>
+                  <option value="openai">OpenAI</option><option value="internal">内部模型</option><option value="other">其他</option>
+                </select>
+              </div>
+              <div class="form-group" style="flex:1">
+                <label>状态</label>
+                <label class="cm-switch-row" style="height:32px">
+                  <input type="checkbox" v-model="cmEdit.enabled" style="display:none">
+                  <span class="cm-switch" :class="{on:cmEdit.enabled}"><i></i></span>
+                  <span style="font-size:12px">{{ cmEdit.enabled ? '启用' : '停用' }}</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="cm-box">
+              <div class="cm-box-title"><span class="cm-ico" v-html="Icons.zap"></span>计费与计价</div>
+              <div class="cm-box-body">
+                <div class="form-group" style="margin-bottom:12px">
+                  <label>计费模式 <span style="color:var(--danger)">*</span></label>
+                  <select class="form-input" v-model="cmEdit.pricing_mode" style="width:100%">
+                    <option value="token">Token 计量 — 按输入/输出 Token 分别计价</option>
+                    <option value="token_media">Token + 多媒体混合计量 — 同时支持图片计费</option>
+                    <option value="request">按请求计量 — 按 API 调用次数计费</option>
+                    <option value="duration">按推理时长计量 — 按 GPU 推理耗时计费</option>
+                    <option value="periodic">周期定额计费 — 固定周期分摊硬件成本</option>
+                  </select>
+                </div>
+                <div class="cm-dash">
+                  <div v-if="cmEdit.pricing_mode==='token' || cmEdit.pricing_mode==='token_media'">
+                    <div class="form-row">
+                      <div class="form-group" style="flex:1">
+                        <label>输入单价<div class="cm-hint">元 / 百万 tokens</div></label>
+                        <input class="form-input" type="number" v-model.number="cmEdit.input_price" min="0" step="0.00001" placeholder="如 1.0">
+                      </div>
+                      <div class="form-group" style="flex:1">
+                        <label>输出单价<div class="cm-hint">元 / 百万 tokens</div></label>
+                        <input class="form-input" type="number" v-model.number="cmEdit.output_price" min="0" step="0.00001" placeholder="如 2.0">
+                      </div>
+                    </div>
+                    <div v-if="cmEdit.pricing_mode==='token_media'" class="form-group" style="max-width:260px">
+                      <label>图片单价<div class="cm-hint">元 / 张</div></label>
+                      <input class="form-input" type="number" v-model.number="cmEdit.image_price" min="0" step="0.00001" placeholder="如 0.02">
+                    </div>
+                  </div>
+                  <div v-if="cmEdit.pricing_mode==='request'" class="form-group" style="max-width:260px">
+                    <label>请求单价<div class="cm-hint">元 / 次</div></label>
+                    <input class="form-input" type="number" v-model.number="cmEdit.request_price" min="0" step="0.00001" placeholder="如 0.01">
+                  </div>
+                  <div v-if="cmEdit.pricing_mode==='duration'" class="form-group" style="max-width:260px">
+                    <label>推理单价<div class="cm-hint">元 / 秒</div></label>
+                    <input class="form-input" type="number" v-model.number="cmEdit.duration_price" min="0" step="0.00001" placeholder="如 0.0001">
+                  </div>
+                  <div v-if="cmEdit.pricing_mode==='periodic'" class="form-group" style="max-width:260px">
+                    <label>周期固定成本<div class="cm-hint">元 / 月</div></label>
+                    <input class="form-input" type="number" v-model.number="cmEdit.periodic_cost" min="0" step="0.01" placeholder="如 2000">
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="cm-box">
+              <div class="cm-box-title"><span class="cm-ico" v-html="Icons.chart"></span>预算与超限管控</div>
+              <div class="cm-box-body">
+                <div class="form-row">
+                  <div class="form-group" style="flex:1">
+                    <label>预算周期</label>
+                    <select class="form-input" v-model="cmEdit.budget_period" style="width:100%">
+                      <option value="monthly">月度</option><option value="weekly">每周</option><option value="daily">每日</option>
+                    </select>
+                  </div>
+                  <div class="form-group" style="flex:1">
+                    <label>预算上限 <span style="color:var(--danger)">*</span></label>
+                    <input class="form-input" type="number" v-model.number="cmEdit.budget_limit" min="0" step="0.01" placeholder="0.00">
+                  </div>
+                </div>
+
+                <div class="cm-thresh-box">
+                  <div class="cm-thresh-row">
+                    <label class="cm-switch-row">
+                      <input type="checkbox" v-model="cmEdit.warn_enabled" style="display:none">
+                      <span class="cm-switch" :class="{on:cmEdit.warn_enabled}"><i></i></span>
+                    </label>
+                    <span style="font-size:12px;font-weight:500">预警阈值</span>
+                    <select v-if="cmEdit.warn_enabled" class="form-input cm-mini" v-model="cmEdit.warn_type">
+                      <option value="percent">按百分比</option><option value="fixed">按固定金额</option>
+                    </select>
+                    <input v-if="cmEdit.warn_enabled" class="form-input cm-mini" type="number" v-model.number="cmEdit.warn_value"
+                           :placeholder="cmEdit.warn_type === 'percent' ? '80' : '500'">
+                    <span v-if="!cmEdit.warn_enabled" style="font-size:11px;color:var(--text-muted)">未启用</span>
+                  </div>
+                  <div v-if="cmEdit.warn_enabled" class="cm-thresh-detail">
+                    <div class="cm-chan-row">
+                      <span style="font-size:11px;font-weight:500">通知渠道</span>
+                      <label v-for="ch in cmChannels" :key="ch.type" class="cm-chan"
+                             :style="{opacity:(!ch.enabled || ch.connected === false) ? '.4' : '1'}">
+                        <input type="checkbox" :value="ch.type" v-model="cmEdit.warn_channels" :disabled="!ch.enabled || ch.connected === false"> {{ ch.name }}
+                      </label>
+                      <span v-if="!cmChannels.length" style="font-size:11px;color:var(--text-muted)">没有可用渠道（去「通知渠道」配置）</span>
+                    </div>
+                    <div>
+                      <span style="font-size:11px;font-weight:500;display:block;margin-bottom:3px">通知模版</span>
+                      <textarea class="form-input cm-area" v-model="cmEdit.warn_template" rows="2" :placeholder="CM_WARN_TPL_HINT"></textarea>
+                      <!-- 🔴 `v-pre` 不能省：这几个 `{{…}}` 是**给后端模板引擎的字面量**，
+                           不是 Vue 插值。本页模板同样交给 Vue 编译，少了 v-pre 会被渲染成空。 -->
+                      <div class="cm-hint" style="margin-top:2px"><span v-pre>变量: {{name}} {{pct}} {{cost}} {{budget}}</span></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="cm-thresh-box">
+                  <div class="cm-thresh-row">
+                    <label class="cm-switch-row">
+                      <input type="checkbox" v-model="cmEdit.limit_enabled" style="display:none">
+                      <span class="cm-switch" :class="{on:cmEdit.limit_enabled}"><i></i></span>
+                    </label>
+                    <span style="font-size:12px;font-weight:500">限额阈值</span>
+                    <select v-if="cmEdit.limit_enabled" class="form-input cm-mini" v-model="cmEdit.limit_type">
+                      <option value="percent">按百分比</option><option value="fixed">按固定金额</option>
+                    </select>
+                    <input v-if="cmEdit.limit_enabled" class="form-input cm-mini" type="number" v-model.number="cmEdit.limit_value"
+                           :placeholder="cmEdit.limit_type === 'percent' ? '100' : '1000'">
+                    <span v-if="!cmEdit.limit_enabled" style="font-size:11px;color:var(--text-muted)">未启用</span>
+                  </div>
+                  <div v-if="cmEdit.limit_enabled" class="cm-thresh-detail">
+                    <div class="cm-chan-row">
+                      <span style="font-size:11px;font-weight:500">处置动作</span>
+                      <select class="form-input cm-sel" v-model="cmEdit.limit_action">
+                        <option value="alert">仅告警</option><option value="throttle">访问限流</option>
+                        <option value="block">暂停模型调用</option><option value="fallback">自动降级路由</option>
+                      </select>
+                    </div>
+                    <div v-if="cmEdit.limit_action === 'alert'" class="cm-chan-row">
+                      <span style="font-size:11px;font-weight:500">通知渠道</span>
+                      <label v-for="ch in cmChannels" :key="ch.type" class="cm-chan"
+                             :style="{opacity:(!ch.enabled || ch.connected === false) ? '.4' : '1'}">
+                        <input type="checkbox" :value="ch.type" v-model="cmEdit.limit_channels" :disabled="!ch.enabled || ch.connected === false"> {{ ch.name }}
+                      </label>
+                      <span v-if="!cmChannels.length" style="font-size:11px;color:var(--text-muted)">没有可用渠道</span>
+                    </div>
+                    <div v-if="cmEdit.limit_action === 'alert'">
+                      <span style="font-size:11px;font-weight:500;display:block;margin-bottom:3px">通知模版</span>
+                      <textarea class="form-input cm-area" v-model="cmEdit.limit_template" rows="2" :placeholder="CM_LIMIT_TPL_HINT"></textarea>
+                      <div class="cm-hint" style="margin-top:2px"><span v-pre>变量: {{name}} {{pct}} {{cost}} {{budget}} {{action}}</span></div>
+                    </div>
+                    <div v-if="cmEdit.limit_action === 'throttle'" class="cm-qps">
+                      <div class="cm-thresh-row">
+                        <span style="font-size:11px;font-weight:500">限流速率</span>
+                        <input class="form-input cm-mini" type="number" min="0.1" step="0.1" v-model.number="cmEdit.throttle_rps">
+                        <span style="font-size:11px;color:var(--text-muted)">次/秒</span>
+                      </div>
+                      <div class="cm-hint" style="margin-top:4px">
+                        💡 建议设为正常 QPS 的 50%~80%
+                        <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:1px 8px;margin:0 4px;color:var(--primary);border-color:var(--primary)"
+                                :disabled="cmQpsEstimating" @click="cmEstimateQps()">{{ cmQpsEstimating ? '估算中…' : '估算当前 QPS' }}</button>
+                        <span v-if="cmQpsEst !== '—'">→ {{ cmQpsEst }} 次/时（近 {{ cmQpsWindow }} 分钟）</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="cm-modal-foot">
+            <span v-if="cmFormError" class="msg msg-err" style="margin:0">{{ cmFormError }}</span>
+            <span style="flex:1"></span>
+            <button class="btn btn-ghost btn-sm" @click="cmCloseEdit()">取消</button>
+            <button class="btn btn-primary btn-sm" :disabled="cmSaving" @click="cmSave()">
+              {{ cmSaving ? '保存中…' : (cmEdit.id ? '保存修改' : '创建模型') }}
+            </button>
+          </div>
+        </div>
+      </div>
+
       <!-- Tab: 成员管理 (admin only) -->
       <div v-if="tab==='members'">
         <div class="page-title">成员管理</div>
@@ -1037,8 +1646,41 @@ const CHAN_FIELDS = {
   sms: [],
 }
 
+/* ---- echarts 懒注入器（本页副本）----
+   门户有条明确约定：**1MB 的 echarts 不进首帧** —— index.html 不引它，由 js/app.js 的
+   `window.ensureECharts()` 在首次绘图时才注入。但 **user.html 不加载 app.js**，那份注入器用不上，
+   这里放一份同源副本。
+   🔴 URL 的 `?v=20250713` 必须与 `js/app.js:15` 那份**逐字一致** —— 不一致会下两份 1MB 的文件。
+   长期更干净的解法是把它提到 `/js/lib/echarts/loader.js` 给两页共用，但那要动第二个文件，记为后续。
+   只在**打开「成本明细」子页签时**才调用 —— 本页其他屏（消耗 / 渠道 / 审计）都不需要它。 */
+let _cmEchartsP = null
+function ensureCostCharts() {
+  if (window.echarts) return Promise.resolve()
+  if (_cmEchartsP) return _cmEchartsP              // 并发去重：只有一份在途请求
+  _cmEchartsP = new Promise((resolve, reject) => {
+    const s = document.createElement('script')
+    s.src = '/js/lib/echarts/echarts.min.js?v=20250713'
+    s.onload = () => { s.remove(); window.echarts ? resolve() : (_cmEchartsP = null, reject(new Error('echarts 未生效'))) }
+    s.onerror = () => { s.remove(); _cmEchartsP = null; reject(new Error('echarts 加载失败')) }
+    ;(document.head || document.documentElement).appendChild(s)
+  })
+  return _cmEchartsP
+}
+
+/* 图表实例数组。🔴 **放模块作用域，绝不进 `data()`** —— Vue 会把 data 里的对象递归包成 Proxy，
+   echarts 实例内部依赖对象身份比较与私有字段，被代理后会出现「图能画、交互失效」这类难查的怪症。
+   （源页也是模块级 `let _costChartInstances = []`。） */
+let _cmCharts = []
+
+/* ---- 成本管理的长文案常量（放模块级，不进 data：它们不会变、也不该被响应式代理包一层）----
+   ⚠️ 这两串里的 `{{…}}` 是**给后端模板引擎看的字面量**，只经 :placeholder 绑定、不进模板编译。
+   模板里那两处提示文字必须包 `<span v-pre>`。 */
+const CM_WARN_TPL_HINT = '模型 {{name}} 已达预警线 {{pct}}%，当前花费 {{cost}}，预算上限 {{budget}}'
+const CM_LIMIT_TPL_HINT = '模型 {{name}} 已达限额 {{pct}}%，当前花费 {{cost}}，预算上限 {{budget}}，处置: {{action}}'
+
 const app = Vue.createApp({
-  setup() { return { Icons } },
+  // 两串模板提示语走 setup 暴露（它们是模块级常量，不是响应式数据，不该进 data 被包一层）
+  setup() { return { Icons, CM_WARN_TPL_HINT, CM_LIMIT_TPL_HINT } },
   data() {
     return {
       tab: 'overview',
@@ -1141,6 +1783,23 @@ const app = Vue.createApp({
       costLoading: false,
       // 后端 `/cost/my-usage` 的整份返回；空对象也要能渲染（全是 `|| 0` / 空数组兜底）
       costUsage: { total_cost: 0, total_calls: 0, per_module: {}, per_model: {}, records: [], record_type_labels: {}, unattributed_calls: 0 },
+      // ---- 成本管理（v1.0，租户级计费配置）----
+      // 🔴 全部 `cm*` 前缀：`cost*` 已被上面那屏占满，同名即互相覆盖。
+      cmLoaded: false,        // 是否已加载过（切走再切回不重拉，只重绘图表）
+      cmLoading: false,
+      cmModels: [],           // `GET /cost/models` 的 models
+      cmStats: {},            // `GET /cost/stats`
+      cmAvailable: [],        // `GET /cost/models/available`（仅新建时选模型用）
+      cmChannels: [],         // `GET /alerts/channels` 的通知渠道（与告警同源）
+      cmFilter: '',           // '' | enabled | disabled | alert
+      cmProvFilter: '', cmModeFilter: '', cmSearch: '',
+      cmPage: 1, cmPageSize: 10, cmSelectedIds: [],
+      cmSelectedId: '',       // 详情锚点；**明细对象由 computed cmDetail 派生**，不另存一份
+      cmDetailTab: 'basic',
+      cmRecords: [], cmRecordsLoading: false, cmRecordDays: 7, cmRecordsSeq: 0,
+      cmEdit: null,           // 非 null = 弹窗打开。Options API 里**不需要** reactive() 包裹
+      cmPickedModel: '', cmFormError: '', cmSaving: false,
+      cmQpsEstimating: false, cmQpsRecords: null,
     }
   },
   computed: {
@@ -1170,6 +1829,68 @@ const app = Vue.createApp({
       return Object.keys(per)
         .map(k => ({ key: k, name: per[k].name || k, cost: per[k].cost || 0, calls: per[k].calls || 0 }))
         .sort((a, b) => b.cost - a.cost)
+    },
+    // ---- 成本管理（v1.0）----
+    // 🔴 口径**全部照搬源页同名 computed**，不自己重推 —— 尤其是「按未过滤的 cmModels 汇总」
+    //    这一条：磁贴要的是全量口径，跟着筛选变会变成「点一下筛选总数也跟着变」的怪状。
+    /* 🔴 `GET /cost/models` 返回的是 `{"models":[...]}` **不是裸数组**，接口异常时还可能回 `{}`。
+       任何 reduce/filter 前先过一道 Array.isArray，否则一处异常会让整屏 computed 连环抛。 */
+    cmList() { return Array.isArray(this.cmModels) ? this.cmModels : [] },
+    cmFilteredModels() {
+      let l = this.cmList
+      if (this.cmFilter === 'enabled') l = l.filter(m => m.enabled)
+      else if (this.cmFilter === 'disabled') l = l.filter(m => !m.enabled)
+      else if (this.cmFilter === 'alert') l = l.filter(m => m.warn_enabled && (m.budget_usage_pct || 0) >= (m.warn_value || 80))
+      if (this.cmProvFilter) l = l.filter(m => m.provider === this.cmProvFilter)
+      if (this.cmModeFilter) l = l.filter(m => m.pricing_mode === this.cmModeFilter)
+      if (this.cmSearch) { const q = this.cmSearch.toLowerCase(); l = l.filter(m => (m.name || '').toLowerCase().includes(q)) }
+      return l
+    },
+    cmPagedModels() {
+      const s = (this.cmPage - 1) * this.cmPageSize
+      return this.cmFilteredModels.slice(s, s + this.cmPageSize)
+    },
+    cmTotalPages() { return Math.max(1, Math.ceil(this.cmFilteredModels.length / this.cmPageSize)) },
+    /* 详情对象**由 id 派生**，不另存一份。源页把 `selectedCostId` 与 `costDetail` 两份状态并存，
+       `toggleCostModel` 之后 `loadCost()` 换掉了列表里的对象而 `costDetail` 仍指着旧对象
+       → 详情区显示的是**改前的快照**。computed 化后这个 bug 自动消失。
+       取的是**未过滤**的 cmModels：详情不该因为用户改了筛选就凭空消失。 */
+    cmDetail() { return this.cmList.find(m => m.identifier === this.cmSelectedId) || null },
+    cmTotal() { return this.cmList.reduce((s, m) => s + (m.month_cost || 0), 0) },
+    cmBudgetPct() {
+      const tc = this.cmList.reduce((s, m) => s + (m.month_cost || 0), 0)
+      const tb = this.cmList.reduce((s, m) => s + (m.budget_limit || m.monthly_budget || 0), 0)
+      return tb > 0 ? tc / tb * 100 : 0
+    },
+    cmAlertCount() {
+      return this.cmList.filter(m => m.warn_enabled && (m.budget_usage_pct || 0) >= (m.warn_value || 80)).length
+    },
+    cmRecordsTotalCost() {
+      const rs = this.cmRecords; if (!rs || !rs.length) return '0'
+      return rs.reduce((s, r) => s + (r.cost || 0), 0).toFixed(4)
+    },
+    cmRecordsTotalCalls() { return this.cmRecords.length },
+    cmRecordsTotalTokens() {
+      const rs = this.cmRecords; if (!rs || !rs.length) return '0 tokens'
+      const t = rs.reduce((s, r) => s + (r.input_tokens || 0) + (r.output_tokens || 0), 0)
+      return t >= 1000 ? (t / 1000).toFixed(1) + 'k tokens' : t + ' tokens'
+    },
+    /* QPS 估算的窗口：优先用刚拉回来的 30 天记录，没有就用当前明细。
+       ⚠️ 分母要兜底成 1440 —— 只有一条记录时 `max-min` 是 0，直接除会得到 Infinity。 */
+    cmQpsWindow() {
+      const rs = this.cmQpsRecords || this.cmRecords
+      if (!rs || !rs.length) return 1440
+      const times = rs.map(r => new Date(r.created_at).getTime()).filter(Boolean)
+      if (!times.length) return 1440
+      return Math.round((Math.max(...times) - Math.min(...times)) / 60000) || 1440
+    },
+    /* 🔴 只看 `cmQpsRecords`（估算按钮的产物），不回落 `cmRecords` —— 否则没点过估算也会显示
+       一个基于当前明细的「估算值」，用户分不清那到底是不是他刚点的结果。 */
+    cmQpsEst() {
+      const rs = this.cmQpsRecords
+      if (!rs || !rs.length) return '—'
+      const rate = rs.length / (this.cmQpsWindow / 60)
+      return rate >= 0.1 ? rate.toFixed(1) : '<0.1'
     },
     // 按 CHAN_TYPES 的固定顺序排（接口顺序不保证），未配置的类型接口也会返回
     chanCards() {
@@ -1233,13 +1954,17 @@ const app = Vue.createApp({
   async mounted() {
     // B3：会话 = httpOnly cookie，前端无 token 可判；未登录由首个 /api 请求 401 → fetch 覆盖兜底跳 /login
     document.addEventListener('click', this.onDocClick)
+    document.addEventListener('keydown', this.onCostKeydown)
     // 支持 /user?tab=xxx 直达指定 tab（工作台「管理空间」入口 → tab=spaces）
     const qtab = new URLSearchParams(location.search).get('tab')
     // channels / cost 无权限门：角色不够由接口兜底、屏内如实说明（前端不镜像后端判据）。
     // ⚠️ v0.98：这两屏的后端接口现在是真的不设角色门了（channels 那族原先是 analyst+，
     // 编辑者进来整屏 403）。**改这里之前先去 routes_alerts.py 确认后端仍是 viewer+。**
-    if (qtab && ['overview','channels','cost','members','audit','spaces'].includes(qtab)) {
-      const ok = qtab==='spaces' ? this.isSuperAdmin : (qtab==='members'||qtab==='audit') ? this.isAdmin : true
+    if (qtab && ['overview','channels','cost','cost-models','members','audit','spaces'].includes(qtab)) {
+      const ok = qtab==='spaces' ? this.isSuperAdmin
+        : (qtab==='members'||qtab==='audit') ? this.isAdmin
+        : qtab==='cost-models' ? this.canSeeCost    // 🔴 本屏后端有门（analyst+），前端必须同门
+        : true
       if (ok) this.tab = qtab
     }
     await this.loadProfile()
@@ -1247,6 +1972,7 @@ const app = Vue.createApp({
     // URL 直达时不触发 watch，需手动加载对应数据
     if (this.tab==='channels') { this.loadChannels() }
     else if (this.tab==='cost') { this.loadMyUsage() }
+    else if (this.tab==='cost-models') { this.loadCostManagement() }
     else if (this.tab==='members') { this.loadUsers(); this.loadTenants() }
     else if (this.tab==='audit') { this.loadActionTypes(); this.loadAudit() }
     else if (this.tab==='spaces') { this.loadSpaces() }
@@ -1254,6 +1980,10 @@ const app = Vue.createApp({
   },
   beforeUnmount() {
     document.removeEventListener('click', this.onDocClick)
+    // ESC 走**文档级** keydown 而不是模板上的 @keyup.escape —— 后者一旦哪个子元素加了 `.stop`
+    // 就会静默失效，而弹窗这时就再也关不掉了
+    document.removeEventListener('keydown', this.onCostKeydown)
+    this.disposeCostCharts()   // 兜底：本页所有 tab 共用一个根组件，正常永远不会走到这里
   },
   methods: {
     // ---- 我的消耗（v0.97）----
@@ -1280,6 +2010,274 @@ const app = Vue.createApp({
       } finally {
         this.costLoading = false
       }
+    },
+    // ---- 成本管理（v1.0，从 /cost SPA 搬来）----
+    cmProvLabel(p) {
+      const m = { deepseek:'深度求索', anthropic:'Anthropic', openai:'OpenAI', internal:'内部模型', other:'其他' }
+      return m[p] || p || '—'
+    },
+    cmPricingLabel(p) {
+      const m = { token:'Token 计量', token_media:'Token+多媒体', request:'按请求计量', duration:'按推理时长', periodic:'周期定额' }
+      return m[p] || p || '—'
+    },
+    cmLimitActionLabel(a) {
+      const m = { alert:'仅告警', throttle:'访问限流', block:'暂停调用', fallback:'自动降级' }
+      return m[a] || a || '—'
+    },
+    cmBudgetPeriodLabel(p) { return p === 'daily' ? '日预算' : p === 'weekly' ? '周预算' : '月预算' },
+    /* ⚠️ 币种：这里按模型的 `currency` 给符号，但**列表里那几个金额仍是写死的 `¥`**
+       （源页如此，改它要牵涉后端展示口径）—— 已知的、刻意的口径不一致，不是漏改。 */
+    cmCurSym(m) { return (m && m.currency === 'USD') ? '$' : '¥' },
+    /* 阈值分档。源页写的是 `>=80?'warning':>=100?'danger'` —— **danger 分支永远不可达**
+       （100 会先被 80 命中），这里按从高到低判，把那条死分支救回来。 */
+    cmBarCls(pct) { pct = pct || 0; return pct >= 100 ? 'cm-over' : pct >= 80 ? 'cm-warn' : '' },
+    // 磁贴点击：'alert' 是切换，其余是清除筛选；再点同一张 = 取消
+    cmPickStat(v) { this.cmFilter = (v && this.cmFilter !== v) ? v : ''; this.cmOnFilterChange() },
+    // 改筛选时清掉多选：否则批量条还写着「已选 N 项」，而那几行已经不在屏上了
+    cmOnFilterChange() { this.cmPage = 1; this.cmSelectedIds = [] },
+    cmSelectModel(m) {
+      if (this.cmSelectedId === m.identifier) { this.cmCloseDetail(); return }
+      this.cmSelectedId = m.identifier
+      this.cmDetailTab = 'basic'
+      this.cmRecords = []
+    },
+    cmCloseDetail() { this.disposeCostCharts(); this.cmSelectedId = ''; this.cmRecords = []; this.cmRecordsSeq++ },
+    cmSwitchDetailTab(k) {
+      this.cmDetailTab = k
+      if (k === 'records') { this.cmLoadRecords() }
+      // 切回「基础信息」时容器被 v-if 摘掉了，实例必须一起放掉（否则它在监听一个已不存在的 DOM）
+      else { this.disposeCostCharts() }
+    },
+    async cmLoadRecords() {
+      const ident = this.cmSelectedId
+      if (!ident) return
+      /* 请求序号防串台：快速换模型/改时间范围时，旧响应可能后到并覆盖新数据。 */
+      const seq = ++this.cmRecordsSeq
+      this.cmRecordsLoading = true
+      try {
+        const r = await fetch('/api/v1/cost/models/' + encodeURIComponent(ident) + '/records?days=' + this.cmRecordDays + '&limit=2000')
+        if (seq !== this.cmRecordsSeq) return
+        if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.detail || ('HTTP ' + r.status)) }
+        const j = await r.json()
+        this.cmRecords = Array.isArray(j.records) ? j.records : []
+      } catch (e) {
+        if (seq !== this.cmRecordsSeq) return
+        this.cmRecords = []
+        this.toast('调用记录读取失败：' + e.message, 'err')
+      } finally {
+        if (seq === this.cmRecordsSeq) this.cmRecordsLoading = false
+      }
+      // 图表要等那三个容器真的进 DOM 之后再 init
+      this.$nextTick(() => this.cmDraw())
+    },
+    async loadCostManagement() {
+      this.cmLoading = true
+      const fail = []
+      /* 🔴 四路**各自 try 兜底**：任何一路挂掉都不能把整屏拖垮（源页也是四段独立 try）。
+         401/403 与网络错误要分开说 —— 前者要找管理员开角色，后者只要重试。 */
+      try {
+        const r = await fetch('/api/v1/cost/models')
+        if (!r.ok) throw new Error('HTTP ' + r.status)
+        const d = await r.json()
+        this.cmModels = Array.isArray(d) ? d : (d.models || [])
+      } catch (e) { this.cmModels = []; fail.push('模型列表：' + e.message) }
+      try {
+        const r = await fetch('/api/v1/cost/stats')
+        if (r.ok) this.cmStats = (await r.json()) || {}
+      } catch (e) { /* 统计拿不到只是磁贴少个数，不打断整屏 */ }
+      try {
+        // 选模型下拉的数据源。它按 identifier 比对 has_pricing，与成本模型主键同一命名空间；
+        // 源页拿 /extraction/models 再跨表比 id，两边主键不同源 → has_pricing 基本恒为 false。
+        const r = await fetch('/api/v1/cost/models/available')
+        if (r.ok) { const d = await r.json(); this.cmAvailable = Array.isArray(d) ? d : (d.models || []) }
+      } catch (e) { /* 下拉空着即可，不打断列表 */ }
+      try {
+        const r = await fetch('/api/v1/alerts/channels')
+        if (r.ok) { const d = await r.json(); this.cmChannels = (d.channels || []).filter(c => c && c.type) }
+      } catch (e) { /* 渠道拿不到 → 弹窗里那一行显示「没有可用渠道」 */ }
+      // 分页夹紧：重拉后模型变少时 cmPage 可能越界 → 空表且没有任何提示
+      if (this.cmPage > this.cmTotalPages) this.cmPage = this.cmTotalPages
+      // 详情锚点也要确认还活着（模型可能已被别处删掉）
+      if (this.cmSelectedId && !this.cmList.some(m => m.identifier === this.cmSelectedId)) this.cmCloseDetail()
+      this.cmLoaded = true
+      this.cmLoading = false
+      if (fail.length) {
+        const auth = fail.some(m => /HTTP (401|403)/.test(m))
+        this.toast(auth ? '当前角色无权查看成本配置（需分析师及以上）' : fail[0], 'err')
+      }
+    },
+    async cmToggle(m) {
+      /* 🔴 路径参数是 **identifier 不是 id**：`GET /cost/models` 同时返回 `id`（12 位主键）
+         与 `identifier`（模型标识），而 PUT/DELETE 路由与 `store.get_model` 收的都是 **identifier**。
+         源页传的是 `m.id` —— 打到一个不存在的 identifier 上，后端 `update_model` 返回 None
+         但路由照回 `{"status":"ok"}`，于是**乐观翻转看着生效、刷新即回滚**（静默失败）。 */
+      const prev = m.enabled
+      m.enabled = !prev
+      try {
+        const r = await fetch('/api/v1/cost/models/' + encodeURIComponent(m.identifier), {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: m.enabled }),
+        })
+        if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.detail || ('HTTP ' + r.status)) }
+        this.toast(m.enabled ? '已启用' : '已停用', 'ok')
+        await this.loadCostManagement()
+      } catch (e) {
+        m.enabled = prev   // 失败必须回滚，别让界面与后端不一致
+        this.toast('操作失败：' + e.message, 'err')
+      }
+    },
+    /* 新建时的字段全集。`warn_channels`/`limit_channels` **必须显式给 `[]`** ——
+       否则 `v-model` 会在 `undefined` 上做数组操作，勾选时直接报错。 */
+    cmBlank() {
+      return { id:'', identifier:'', name:'', pricing_mode:'token', budget_period:'monthly', budget_limit:0,
+        input_price:0, output_price:0, image_price:0, request_price:0, duration_price:0, periodic_cost:0,
+        warn_enabled:false, warn_type:'percent', warn_value:80, warn_channels:[], warn_template:'',
+        limit_enabled:false, limit_type:'percent', limit_value:100, limit_action:'alert',
+        limit_channels:[], limit_template:'', throttle_rps:1, provider:'deepseek', enabled:true }
+    },
+    cmOpenEdit(m) {
+      this.cmFormError = ''; this.cmPickedModel = ''
+      // 每次都复位 QPS 估算 —— 否则换个模型还看到上一个的估值（源页的跨模型残留）
+      this.cmQpsRecords = null; this.cmQpsEstimating = false
+      if (!m) { this.cmEdit = this.cmBlank(); return }
+      /* 走 `Object.assign` 而不是直接展开列表对象：`cmBlank()` 会把列表里**可能缺失的键**
+         （image_price / request_price / throttle_rps …）补上默认值，免得 v-model 绑到 undefined。 */
+      const o = Object.assign(this.cmBlank(), JSON.parse(JSON.stringify(m)))
+      if (!o.pricing_mode) o.pricing_mode = 'token'
+      o.warn_channels = Array.isArray(o.warn_channels) ? o.warn_channels.slice() : []
+      o.limit_channels = Array.isArray(o.limit_channels) ? o.limit_channels.slice() : []
+      this.cmEdit = o
+    },
+    cmCloseEdit() {
+      this.cmEdit = null; this.cmFormError = ''; this.cmPickedModel = ''
+      this.cmQpsRecords = null; this.cmQpsEstimating = false
+    },
+    cmPickModel() {
+      const m = (this.cmAvailable || []).find(x => x.identifier === this.cmPickedModel)
+      if (!m || !this.cmEdit) return
+      this.cmEdit.name = m.name || m.identifier
+      this.cmEdit.identifier = m.identifier
+    },
+    async cmEstimateQps() {
+      const ident = this.cmEdit && this.cmEdit.identifier
+      /* 🔴 **先判 identifier 再置「估算中」**：源页是先置位、后 `if (!ident) return`，
+         于是新建模型点一次就**永远卡在「估算中…」**（复位那句被 return 跳过）。 */
+      if (!ident) { this.toast('先选择或保存模型，再估算 QPS', 'err'); return }
+      this.cmQpsEstimating = true
+      try {
+        const r = await fetch('/api/v1/cost/models/' + encodeURIComponent(ident) + '/records?days=30&limit=2000')
+        if (!r.ok) throw new Error('HTTP ' + r.status)
+        const j = await r.json()
+        this.cmQpsRecords = Array.isArray(j.records) ? j.records : []
+        if (!this.cmQpsRecords.length) this.toast('该模型近 30 天没有调用记录，无法估算', 'err')
+      } catch (e) {
+        this.cmQpsRecords = null
+        this.toast('估算失败：' + e.message, 'err')
+      } finally {
+        this.cmQpsEstimating = false   // 无论哪条路都复位
+      }
+    },
+    async cmSave() {
+      const c = JSON.parse(JSON.stringify(this.cmEdit || {}))
+      if (!c.name) { this.cmFormError = '请输入模型名称'; return }
+      if (!c.identifier) { this.cmFormError = '请选择关联模型'; return }
+      c.warn_channels = c.warn_channels || []
+      c.limit_channels = c.limit_channels || []
+      const isNew = !c.id
+      this.cmSaving = true; this.cmFormError = ''
+      try {
+        const r = await fetch(isNew ? '/api/v1/cost/models' : '/api/v1/cost/models/' + encodeURIComponent(c.identifier), {
+          method: isNew ? 'POST' : 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c),
+        })
+        if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.detail || ('HTTP ' + r.status)) }
+        this.cmCloseEdit()
+        this.toast(isNew ? '模型已创建' : '已保存', 'ok')
+        await this.loadCostManagement()
+      } catch (e) {
+        this.cmFormError = e.message || '保存失败'   // 就地显示，不弹 toast（弹窗还开着，toast 会飘走）
+      } finally { this.cmSaving = false }
+    },
+    /* ESC 用文档级监听（在 mounted 注册、beforeUnmount 摘），不用模板上的 @keyup.escape ——
+       后者一旦哪个子元素加了 `.stop` 就静默失效，弹窗再也关不掉。 */
+    onCostKeydown(e) {
+      if (e.key !== 'Escape' || this.tab !== 'cost-models') return
+      if (this.cmEdit) this.cmCloseEdit()
+      else if (this.cmSelectedId) this.cmCloseDetail()
+    },
+    // ---- 成本图表 ----
+    disposeCostCharts() {
+      _cmCharts.forEach(c => { try { c.dispose() } catch (e) { /* 已销毁 */ } })
+      _cmCharts = []
+    },
+    /* 🔴 echarts 画在 canvas 上，**不认 CSS 变量** —— 必须在这里把当前主题的令牌读成字面量。
+       源页把坐标轴/文字色写死成 `'#333'`/`'#f3f4f6'`，而本页图表底是 `--surface-alt`
+       （暗色主题下是深蓝），写死的深灰字**完全看不见**。 */
+    _cmTheme() {
+      const cs = getComputedStyle(document.documentElement)
+      const g = (n, d) => (cs.getPropertyValue(n) || '').trim() || d
+      return { text: g('--text-muted', '#64748b'), line: g('--border', '#e2e8f0') }
+    },
+    // 装好库再画。库已在就同步画；不在就等加载完再画（失败静默 —— 图没了但整屏还在）
+    cmDraw() {
+      if (window.echarts) { this.renderCostCharts(); return }
+      ensureCostCharts().then(() => this.renderCostCharts()).catch(() => this.toast('图表组件加载失败，请稍后重试', 'err'))
+    },
+    renderCostCharts() {
+      // 开头先 dispose：本函数在「切子页签 / 换时间范围 / 切走再切回 / 重选模型」时都会被反复调用，
+      // `echarts.init` 对同一 DOM 反复调用会挂多个实例（旧的仍持有 canvas 与全局 resize 监听）
+      this.disposeCostCharts()
+      const records = this.cmRecords
+      if (!window.echarts || !records || !records.length) return
+      // 容器此刻可能并不在 DOM 里（切到了基础信息子页签 / 切走了本屏）—— 那就没有可画的东西
+      if (this.tab !== 'cost-models' || this.cmDetailTab !== 'records') return
+      const th = this._cmTheme()
+      const dayMap = {}
+      records.forEach(r => {
+        const d = (r.created_at || '').slice(0, 10)
+        if (!dayMap[d]) dayMap[d] = { cost: 0, calls: 0, input: 0, output: 0 }
+        dayMap[d].cost += r.cost || 0
+        dayMap[d].calls += 1
+        dayMap[d].input += r.input_tokens || 0
+        dayMap[d].output += r.output_tokens || 0
+      })
+      const days = Object.keys(dayMap).sort()
+      const labels = days.map(d => d.slice(5))
+      const grid = { top: 30, left: 60, right: 18, bottom: 28 }
+      const catAxis = { type: 'category', data: labels,
+        axisLabel: { fontSize: 9, color: th.text }, axisLine: { lineStyle: { color: th.line } } }
+      const valAxis = (fmt) => ({ type: 'value',
+        axisLabel: { fontSize: 9, color: th.text, formatter: fmt },
+        splitLine: { lineStyle: { color: th.line } } })
+      const mk = (id, option) => {
+        const el = document.getElementById(id)
+        if (!el) return
+        const inst = window.echarts.init(el)
+        _cmCharts.push(inst)
+        inst.setOption(option)
+      }
+      mk('cmTrendChart', {
+        tooltip: { trigger: 'axis', formatter: p => p[0].axisValue + '<br/>成本: ¥' + (+p[0].value).toFixed(4) },
+        grid, xAxis: catAxis, yAxis: valAxis('¥{value}'),
+        series: [{ type: 'bar', barWidth: 20, itemStyle: { color: '#3b82f6' },
+                   data: days.map(d => +dayMap[d].cost.toFixed(4)) }],
+      })
+      mk('cmCallChart', {
+        tooltip: { trigger: 'axis', formatter: p => p[0].axisValue + '<br/>调用: ' + p[0].value + ' 次' },
+        grid: Object.assign({}, grid, { left: 56 }), xAxis: catAxis, yAxis: valAxis('{value} 次'),
+        series: [{ type: 'line', smooth: true, symbol: 'circle', symbolSize: 5,
+                   lineStyle: { color: '#3b82f6', width: 2 }, itemStyle: { color: '#3b82f6' },
+                   areaStyle: { color: 'rgba(59,130,246,.08)' }, data: days.map(d => dayMap[d].calls) }],
+      })
+      mk('cmTokenChart', {
+        tooltip: { trigger: 'axis', formatter: ps => ps[0].axisValue +
+          ps.map(p => '<br/>' + p.seriesName + ': ' + (p.value >= 1000 ? (p.value / 1000).toFixed(1) + 'k' : p.value)).join('') },
+        grid: Object.assign({}, grid, { left: 56, right: 14 }), xAxis: catAxis,
+        yAxis: valAxis(v => v >= 1000 ? (v / 1000).toFixed(0) + 'k' : v),
+        series: [
+          { name: '输入', type: 'bar', stack: 'tokens', barWidth: 14, itemStyle: { color: '#3b82f6' }, data: days.map(d => dayMap[d].input) },
+          { name: '输出', type: 'bar', stack: 'tokens', barWidth: 14, itemStyle: { color: '#93c5fd' }, data: days.map(d => dayMap[d].output) },
+        ],
+      })
     },
     // ---- 个人告警渠道（v0.94）----
     chanIco(t) { return Icons[CHAN_ICONS[t]] || Icons.alert },
@@ -1907,6 +2905,14 @@ const app = Vue.createApp({
       if (v==='members') { this.loadUsers(); this.loadTenants(); }
       if (v==='audit') { this.loadActionTypes(); this.loadAudit(); }
       if (v==='spaces') { this.loadSpaces() }
+      if (v==='cost-models') {
+        if (!this.cmLoaded) this.loadCostManagement()
+        // 🔴 **切走再切回必须重绘**：`data()` 活在根组件上、全程不销毁，所以切回来时
+        // `cmDetail` / `cmDetailTab` 都还在（详情卡照常显示），但那三张图的容器是**新建的空 div**。
+        // 只做 dispose 不重绘 → 图永远是空白，且只在「切走再切回」时复现，最容易漏。
+        else this.$nextTick(() => this.cmDraw())
+      }
+      if (v!=='cost-models') { this.disposeCostCharts(); this.cmQpsRecords = null }
     }
   }
 })
