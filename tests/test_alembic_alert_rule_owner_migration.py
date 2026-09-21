@@ -1,4 +1,7 @@
-"""alembic 迁移 d3e4f5a6b7c8 —— alert_rules 加 owner_user_id。
+"""alembic 迁移 d3e4f5a6b7c8（alert_rules 加 owner_user_id）与 e4f5a6b7c8d9（规则模板表）。
+
+两条同属 v0.99，且**串在同一条链上**（e4f5a6b7c8d9 的 down_revision 是 d3e4f5a6b7c8），
+所以放在一个文件里一起验：从 c2d3e4f5a6b7 起 `upgrade head` 必须把两条都跑到。
 
 两个场景（同 `test_alembic_kb_migration.py` 的口径）：
 
@@ -112,6 +115,74 @@ def test_upgrade_is_a_noop_when_table_absent():
 
         _run_upgrade(url)          # 不应抛错
         assert not inspect(create_engine(url)).has_table("alert_rules")
+
+
+# ═══════════════════════════════════════════════════════════
+# e4f5a6b7c8d9 —— alert_rule_templates 建表
+# ═══════════════════════════════════════════════════════════
+
+_TEMPLATE_COLS = {"id", "tenant_id", "name", "description", "enabled",
+                  "sort_order", "payload", "created_at", "updated_at"}
+
+
+def test_upgrade_creates_the_template_table_too():
+    """同一条链上的第二笔：从 down_revision 起 `upgrade head` 把两笔都跑到。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        url = f"sqlite:///{Path(tmp) / 'meta.db'}"
+        _stamp_at(url)
+        _run_upgrade(url)
+
+        insp = inspect(create_engine(url))
+        assert "alert_rule_templates" in insp.get_table_names()
+        assert _TEMPLATE_COLS <= {c["name"] for c in insp.get_columns("alert_rule_templates")}
+        ix = {i["name"] for i in insp.get_indexes("alert_rule_templates")}
+        assert "ix_alert_rule_templates_tenant" in ix
+        # 第一笔也照常跑到（两笔互不干扰）
+        assert "owner_user_id" in {c["name"] for c in insp.get_columns("alert_rules")}
+
+
+def test_template_table_creation_skips_when_already_present():
+    """运行期 `ensure_alert_rule_templates_table` 先建过 → 跳过，不报 table already exists。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        url = f"sqlite:///{Path(tmp) / 'meta.db'}"
+        _stamp_at(url)
+        eng = create_engine(url)
+        with eng.begin() as conn:
+            conn.execute(text(
+                "CREATE TABLE alert_rule_templates ("
+                "id VARCHAR(12) NOT NULL PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL, "
+                "name VARCHAR(64), description VARCHAR(255), enabled BOOLEAN, "
+                "sort_order INTEGER, payload JSON, created_at DATETIME, updated_at DATETIME)"))
+        eng.dispose()
+
+        _run_upgrade(url)          # 不应抛错
+        insp = inspect(create_engine(url))
+        assert "alert_rule_templates" in insp.get_table_names()
+        assert "ix_alert_rule_templates_tenant" in {
+            i["name"] for i in insp.get_indexes("alert_rule_templates")}
+
+
+def test_template_rollback_drops_only_the_template_table():
+    """回退本笔不动 alert_rules（两笔的回退是各自独立的）。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        url = f"sqlite:///{Path(tmp) / 'meta.db'}"
+        _stamp_at(url)
+        _run_upgrade(url)
+
+        from octoever.config import settings
+
+        cfg = Config(str(ROOT / "alembic.ini"))
+        cfg.set_main_option("script_location", str(ALEMBIC_DIR))
+        old = settings.meta_database_url
+        settings.meta_database_url = url
+        try:
+            command.downgrade(cfg, "d3e4f5a6b7c8")
+        finally:
+            settings.meta_database_url = old
+
+        insp = inspect(create_engine(url))
+        assert "alert_rule_templates" not in insp.get_table_names()
+        assert "owner_user_id" in {c["name"] for c in insp.get_columns("alert_rules")}
 
 
 def test_downgrade_drops_index_and_column():

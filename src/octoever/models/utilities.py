@@ -537,3 +537,24 @@ def ensure_alert_subscriptions_table(engine) -> bool:
     AlertSubscription.__table__.create(engine)
     logger.info("📋 alert_subscriptions 表已创建（幂等兜底）")
     return True
+
+
+def ensure_alert_rule_templates_table(engine) -> bool:
+    """缺 `alert_rule_templates` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    同 `ensure_alert_subscriptions_table` 的理由：迁移没跑、只重启了新代码时，
+    「规则模板」那条链路（列表 + 管理员维护 + 首次访问播种）全都会炸。
+    播种是**惰性**的（第一次调 `list_templates` 时才跑），所以缺表在这里补上就够，
+    不必在启动时预热。
+    live DB 已 `alembic upgrade` 时是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .alerts import AlertRuleTemplate
+
+    inspector = sa_inspect(engine)
+    if "alert_rule_templates" in inspector.get_table_names():
+        return False
+    AlertRuleTemplate.__table__.create(engine)
+    logger.info("📋 alert_rule_templates 表已创建（幂等兜底）")
+    return True

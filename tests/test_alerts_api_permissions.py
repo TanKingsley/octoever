@@ -78,6 +78,8 @@ _EDITOR_OK_ENDPOINTS = [
     ("put", "/api/v1/alerts/my-rules/r1", {"name": "改个名"}),
     ("delete", "/api/v1/alerts/my-rules/r1", None),
     ("get", "/api/v1/alerts/my-history", None),
+    # 模板**读**在 editor+（它服务的正是「从模板新建个人规则」那个人）；写侧见 _ADMIN_ONLY
+    ("get", "/api/v1/alerts/rule-templates", None),
 ]
 
 # 仍是 admin 专属：个人渠道放开到 analyst **不得**顺带把平台级配置降级。
@@ -85,6 +87,10 @@ _ADMIN_ONLY = [
     ("put", "/api/v1/alerts/channels/wecom", {"enabled": True, "config": {}}),
     ("post", "/api/v1/alerts/channels/wecom/test", None),
     ("delete", "/api/v1/alerts/rules/r1", None),
+    # 规则模板的**写**侧：模板库是全租户共享的预设，管理员维护（读侧 editor+ 见上）
+    ("post", "/api/v1/alerts/rule-templates", {"name": "新模板", "payload": {}}),
+    ("put", "/api/v1/alerts/rule-templates/t1", {"name": "改名"}),
+    ("delete", "/api/v1/alerts/rule-templates/t1", None),
 ]
 
 # admin 正向断言里排除 `/test` —— 那个端点会**真的发一次请求**（timeout=10s），

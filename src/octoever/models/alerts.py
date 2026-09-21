@@ -78,6 +78,40 @@ class AlertRule(Base):
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 
+class AlertRuleTemplate(Base):
+    """规则的**草稿模板**（v0.99）—— 用户「从模板新建」时预填规则向导。
+
+    🔴 **不参与求值**：`alerts/trigger.py` 只读 `alert_rules`，这里没有任何代码路径
+    能变成一条会发消息的规则。模板 → 规则的唯一通路是**用户在前端确认后**另存一条
+    自己的个人规则（与既有的「复制规则」同一个手法），所以模板既不需要 owner，
+    也没有 enabled 之外的状态机。
+
+    用**一个 `payload` JSON** 而不是把规则表单摊成 15 列：模板字段将来跟着表单长，
+    摊平等于每加一个表单字段就加一次迁移。口径同 `sds_*` 的「JSON config 零迁移」。
+    """
+
+    __tablename__ = "alert_rule_templates"
+    __table_args__ = (
+        Index("ix_alert_rule_templates_tenant", "tenant_id", "sort_order"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(64), default="")
+    description: Mapped[str] = mapped_column(String(255), default="")
+    # 停用的模板不出现在「从模板新建」里，但**保留**（管理员可能只是暂时收起它）。
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    # 整条规则草稿：condition_groups / trigger_type / trigger_config / scope_type /
+    # scope_config / channels / audience / notification_template / suppress_interval /
+    # max_notifications。**原样透传给前端**（前端不镜像判据），字段名与
+    # `AlertRule` / `_rule_from_body` 逐字一致，这样「预填 → 提交」不需要任何翻译层。
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
 class AlertSubscription(Base):
     """「谁订阅了什么」—— 受众的唯一显式来源。
 

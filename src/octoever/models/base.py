@@ -148,6 +148,12 @@ def init_meta_db() -> None:
         ensure_alert_subscriptions_table(engine)
     except Exception as e:
         logger.warning(f"⚠️ alert_subscriptions 建表失败（不影响启动，后续个人渠道订阅不可用）: {e}")
+    # alert_rule_templates 建表（规则模板库：列表/维护/首次访问播种三处都会炸）
+    try:
+        from .utilities import ensure_alert_rule_templates_table
+        ensure_alert_rule_templates_table(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ alert_rule_templates 建表失败（不影响启动，后续规则模板不可用）: {e}")
     # crawl_runs 补 quality_flags（内容质量护栏：空产出/全重复标注 + 告警）
     try:
         from .utilities import ensure_crawl_run_quality_columns

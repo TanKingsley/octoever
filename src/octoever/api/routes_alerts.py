@@ -515,6 +515,83 @@ async def list_my_history(request: Request, days: int = Query(30), limit: int = 
 
 
 # ═══════════════════════════════════════════════════════════
+# 规则模板库（v0.99）—— 纯草稿，不参与求值
+# ═══════════════════════════════════════════════════════════
+#
+# 模板 → 规则的唯一通路是**用户在前端确认后**另存一条自己的个人规则（与既有的
+# 「复制规则」同一个手法，`AlertsView.vue` 的 `copyAlertRule`）。所以这里**没有任何
+# 写进 `alert_rules` 的路径** —— 模板永远变不成一条会自己发消息的规则。
+#
+# 角色门：读 editor+（它服务的正是「从模板新建个人规则」那个人）；维护 admin+。
+# 预设由 `store._ensure_default_templates()` 在首次读取时播种，故「管理员可维护」
+# 与「开箱有东西可用」不矛盾。
+
+def _template_payload(t) -> dict:
+    return {"id": t.id, "name": t.name, "description": t.description,
+            "enabled": t.enabled, "sort_order": t.sort_order,
+            "payload": t.payload or {},
+            "created_at": t.created_at, "updated_at": t.updated_at}
+
+
+@router.get("/rule-templates")
+async def list_rule_templates(request: Request, include_disabled: bool = Query(False)):
+    """列出规则模板。默认只出启用的；`?include_disabled=true`（管理员维护屏）连停用的一起出。
+
+    ⚠️ `include_disabled=true` **不额外要 admin**：停用的模板内容不是机密（它只是一份规则草稿），
+    而维护屏要看得见才删得掉。写侧才需要 admin。
+    """
+    _require_role(request, "editor")
+    store = get_alert_store(get_tenant(request))
+    return {"templates": [_template_payload(t)
+                          for t in store.list_templates(include_disabled=include_disabled)]}
+
+
+@router.post("/rule-templates")
+async def create_rule_template(request: Request):
+    """新增模板（admin+）。"""
+    _require_role(request, "admin")
+    body = await request.json()
+    from ..alerts.store import AlertRuleTemplate
+    name = (body.get("name") or "").strip()
+    if not name or len(name) > 64:
+        raise HTTPException(status_code=400, detail="模板名称 1-64 字")
+    tpl = AlertRuleTemplate(name=name,
+                            description=(body.get("description") or "")[:255],
+                            enabled=body.get("enabled", True),
+                            sort_order=int(body.get("sort_order") or 0),
+                            payload=body.get("payload") or {})
+    out = get_alert_store(get_tenant(request)).create_template(tpl)
+    _log(request, "新增规则模板", out.name)
+    return {"status": "ok", "id": out.id}
+
+
+@router.put("/rule-templates/{template_id}")
+async def update_rule_template(template_id: str, request: Request):
+    """更新模板（admin+）。`id` / `tenant_id` 不在白名单里，改不了归属。"""
+    _require_role(request, "admin")
+    body = await request.json()
+    if not get_alert_store(get_tenant(request)).update_template(template_id, body):
+        raise HTTPException(status_code=404, detail="模板不存在")
+    _log(request, "更新规则模板", template_id)
+    return {"status": "ok"}
+
+
+@router.delete("/rule-templates/{template_id}")
+async def delete_rule_template(template_id: str, request: Request):
+    """删除模板（admin+）。
+
+    ⚠️ 删掉最后一条之后**不会**立刻重新播种（播种判据是「整表为空」，下次写才触发）。
+    真全删光了再刷新会看到内置预设回来 —— 这是 `_ensure_default_templates` 的有意取舍
+    （空模板库 ≈ 尚未初始化），不是 bug。
+    """
+    _require_role(request, "admin")
+    if not get_alert_store(get_tenant(request)).delete_template(template_id):
+        raise HTTPException(status_code=404, detail="模板不存在")
+    _log(request, "删除规则模板", template_id)
+    return {"status": "deleted"}
+
+
+# ═══════════════════════════════════════════════════════════
 # 告警订阅（受众的唯一显式来源）
 # ═══════════════════════════════════════════════════════════
 #

@@ -63,6 +63,81 @@ def _now() -> str:
     return _time.strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _now_dt():
+    """`created_at` / `updated_at` 两列是 DateTime，写模型时得给 datetime 不是字符串。"""
+    from datetime import datetime as _dt
+    return _dt.now()
+
+
+# ═══════════════════════════════════════════════════════════
+# 内置规则模板（首次访问播种，见 `_ensure_default_templates`）
+# ═══════════════════════════════════════════════════════════
+#
+# `payload` 的键与 `AlertRule` / `routes_alerts._rule_from_body` **逐字一致**。
+# `channels` 一律留空：个人规则发的是**各人自己的**个人渠道，任何预设的渠道类型
+# 都可能对某个用户根本没配 —— 让人在向导第一步自己勾，比预填一个发不出去的默认值诚实。
+_DEFAULT_TEMPLATES = [
+    {
+        "name": "任务失败告警",
+        "description": "提取任务执行失败时通知（精确匹配状态，不看失败率）",
+        "payload": {
+            # 无 threshold = 精确匹配 `task.status`，见 `_match_single_cond` 的同一分叉
+            "condition_groups": [[{"type": "task_status", "status": "failed"}]],
+            "trigger_type": "task_status", "trigger_config": {},
+            "scope_type": "all", "scope_config": {},
+            "channels": [], "audience": "user", "notification_template": "",
+            "suppress_interval": 30, "max_notifications": 1,
+        },
+    },
+    {
+        "name": "失败率过高",
+        "description": "任务失败条目占比超过 30% 时通知",
+        "payload": {
+            "condition_groups": [[{"type": "task_status", "status": "failed",
+                                   "operator": ">", "threshold": 30}]],
+            "trigger_type": "task_status", "trigger_config": {},
+            "scope_type": "all", "scope_config": {},
+            "channels": [], "audience": "user", "notification_template": "",
+            "suppress_interval": 30, "max_notifications": 1,
+        },
+    },
+    {
+        "name": "任务部分完成",
+        "description": "任务只完成了一部分（既有成功也有失败）时通知",
+        "payload": {
+            "condition_groups": [[{"type": "task_status", "status": "partial"}]],
+            "trigger_type": "task_status", "trigger_config": {},
+            "scope_type": "all", "scope_config": {},
+            "channels": [], "audience": "user", "notification_template": "",
+            "suppress_interval": 30, "max_notifications": 1,
+        },
+    },
+    {
+        "name": "结果置信度偏低",
+        "description": "提取结果的平均置信度低于 80% 时通知",
+        "payload": {
+            # 🔴 quality 的默认操作符是 `<`（不是 `>`）—— 见 `_match_single_cond`
+            "condition_groups": [[{"type": "quality", "operator": "<", "threshold": 80}]],
+            "trigger_type": "quality", "trigger_config": {},
+            "scope_type": "all", "scope_config": {},
+            "channels": [], "audience": "user", "notification_template": "",
+            "suppress_interval": 30, "max_notifications": 1,
+        },
+    },
+    {
+        "name": "Token 用量超限",
+        "description": "单个任务的 Token 消耗超过 100 万时通知",
+        "payload": {
+            "condition_groups": [[{"type": "resource", "operator": ">", "threshold": 1000000}]],
+            "trigger_type": "resource", "trigger_config": {},
+            "scope_type": "all", "scope_config": {},
+            "channels": [], "audience": "user", "notification_template": "",
+            "suppress_interval": 30, "max_notifications": 1,
+        },
+    },
+]
+
+
 # ═══════════════════════════════════════════════════════════
 # 数据模型
 # ═══════════════════════════════════════════════════════════
@@ -132,6 +207,28 @@ class AlertRule:
     escalate_to: str = ""           # 升级目标（管理员组/角色名）
 
     sort_order: int = 0
+    created_at: str = ""
+    updated_at: str = ""
+
+
+@dataclass
+class AlertRuleTemplate:
+    """规则草稿模板（v0.99）—— 「从模板新建」时预填规则向导。
+
+    🔴 **不参与求值**：`alerts/trigger.py` 只读 `AlertRule`。模板唯一的去向是变成
+    前端草稿，由用户确认后另存成一条**自己的个人规则**。
+
+    `payload` 的键与 `AlertRule` / `routes_alerts._rule_from_body` **逐字一致**
+    （condition_groups / trigger_type / channels / audience / …），
+    这样「预填 → 提交」不需要任何翻译层，也不会出现「模板里的字段名没人认」。
+    """
+
+    id: str = ""
+    name: str = ""
+    description: str = ""
+    enabled: bool = True
+    sort_order: int = 0
+    payload: dict = field(default_factory=dict)
     created_at: str = ""
     updated_at: str = ""
 
@@ -811,6 +908,149 @@ class AlertStore:
             for i, rid in enumerate(rule_ids):
                 if rid in self._rules:
                     self._rules[rid].sort_order = i + 1
+
+    # ── 规则模板 CRUD（v0.99）──
+    #
+    # ⚠️ **刻意不进内存缓存**（`self._rules` / `self._channels` 那套不适用）：模板是
+    # 「读得少、写得少、但改了必须立刻看见」的管理员配置，为它再维护一份缓存失效面
+    # 不划算。每次直读 DB —— 一个租户的模板是 10 条量级。
+    #
+    # `payload` 的键与 `AlertRule` / `routes_alerts._rule_from_body` **逐字一致**，
+    # 所以「从模板预填 → 提交」不需要任何翻译层（这是这套设计最重要的一条约束：
+    # 任何一处改名都会让模板静默丢字段，而不是报错）。
+
+    def list_templates(self, *, include_disabled: bool = False) -> list[AlertRuleTemplate]:
+        """列出模板。`include_disabled=False`（默认）只出 `enabled` 的 —— 「从模板新建」用；
+        管理员的维护屏传 `True`，否则停用一条就再也看不见它、也删不掉。"""
+        self._ensure_default_templates()
+        from ..models.base import get_meta_session
+        from ..models.alerts import AlertRuleTemplate as ART
+
+        session = get_meta_session()
+        try:
+            q = session.query(ART).filter(ART.tenant_id == self._tenant_id)
+            if not include_disabled:
+                q = q.filter(ART.enabled.is_(True))
+            rows = q.all()
+        finally:
+            session.close()
+        out = [AlertRuleTemplate(
+            id=r.id, name=r.name or "", description=r.description or "",
+            enabled=bool(r.enabled), sort_order=r.sort_order or 0,
+            payload=r.payload if r.payload else {},
+            created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+            updated_at=r.updated_at.strftime("%Y-%m-%d %H:%M:%S") if r.updated_at else "",
+        ) for r in rows]
+        out.sort(key=lambda t: (t.sort_order, t.created_at))
+        return out
+
+    def get_template(self, template_id: str) -> AlertRuleTemplate | None:
+        for t in self.list_templates(include_disabled=True):
+            if t.id == template_id:
+                return t
+        return None
+
+    def create_template(self, tpl: AlertRuleTemplate) -> AlertRuleTemplate:
+        from ..models.base import get_meta_session
+        from ..models.alerts import AlertRuleTemplate as ART
+
+        if not tpl.id:
+            tpl.id = _hash_id(f"tpl|{self._tenant_id}|{tpl.name}|{_now()}")
+        if not tpl.sort_order:
+            # 新模板排在最后（`list_templates` 升序）—— 内置预设占着 1..5，不该被插队。
+            tpl.sort_order = (max((t.sort_order for t in self.list_templates(include_disabled=True)),
+                                  default=0) + 1)
+        session = get_meta_session()
+        try:
+            session.add(ART(
+                id=tpl.id, tenant_id=self._tenant_id, name=tpl.name,
+                description=tpl.description, enabled=bool(tpl.enabled),
+                sort_order=tpl.sort_order, payload=tpl.payload or {},
+                created_at=_now_dt(), updated_at=_now_dt(),
+            ))
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+        return tpl
+
+    def update_template(self, template_id: str, data: dict) -> bool:
+        from ..models.base import get_meta_session
+        from ..models.alerts import AlertRuleTemplate as ART
+
+        allowed = {"name", "description", "enabled", "sort_order", "payload"}
+        session = get_meta_session()
+        try:
+            row = session.query(ART).filter(
+                ART.id == template_id, ART.tenant_id == self._tenant_id).first()
+            if not row:
+                return False
+            for k, v in data.items():
+                if k in allowed:
+                    setattr(row, k, v)
+            row.updated_at = _now_dt()
+            session.commit()
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def delete_template(self, template_id: str) -> bool:
+        from ..models.base import get_meta_session
+        from ..models.alerts import AlertRuleTemplate as ART
+
+        session = get_meta_session()
+        try:
+            n = session.query(ART).filter(
+                ART.id == template_id, ART.tenant_id == self._tenant_id).delete()
+            session.commit()
+            return bool(n)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def _ensure_default_templates(self) -> None:
+        """该租户**一张模板都没有**时播种内置预设（幂等）。
+
+        🔴 判据是「整表为空」而**不是**逐条 INSERT-IF-MISSING（后者见
+        `_ensure_default_channels`）：逐条判的话，管理员删掉一条不想要的预设，
+        下次任何人打开模板屏它都会**复活** —— 那比没有预设更让人困惑。
+        代价是「全删光」之后会重新播种一次，这是有意的取舍：空模板库 ≈ 尚未初始化。
+
+        🔴 各条 `operator` 的默认值**逐个照 `alerts/trigger.py _match_single_cond` 的分支**取
+        （`quality` 是 `<`，其余是 `>`；`task_status` 无 threshold = 精确匹配状态）。
+        写成统一的 `>` 会得到一条「读起来通顺、方向正好相反」的模板，而且不报任何错。
+        """
+        from ..models.base import get_meta_session
+        from ..models.alerts import AlertRuleTemplate as ART
+
+        session = get_meta_session()
+        try:
+            if session.query(ART.id).filter(ART.tenant_id == self._tenant_id).first():
+                return
+            now = _now_dt()
+            for i, tpl in enumerate(_DEFAULT_TEMPLATES, start=1):
+                session.add(ART(
+                    id=_hash_id(f"tpl|{self._tenant_id}|{tpl['name']}|seed"),
+                    tenant_id=self._tenant_id, name=tpl["name"],
+                    description=tpl["description"], enabled=True, sort_order=i,
+                    payload=tpl["payload"], created_at=now, updated_at=now,
+                ))
+            session.commit()
+            logger.info(f"📋 alert_rule_templates 播种内置预设: tenant={self._tenant_id} "
+                        f"count={len(_DEFAULT_TEMPLATES)}")
+        except Exception as e:
+            session.rollback()
+            # 播种失败不该让「打开模板屏」整屏炸掉 —— 返回空列表，用户看到的是「还没有模板」
+            logger.warning(f"⚠️ 规则模板播种失败（按空模板库呈现）: {e}")
+        finally:
+            session.close()
 
     # ── 历史记录 ──
 
