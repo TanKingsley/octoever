@@ -814,6 +814,10 @@ app.component('scroll-bottom-fab', {
    渲染与样式全部复用既有的：正文交给全局 `md()`（app.js 的 app.mixin，底层 renderMarkdown
    = marked + DOMPurify + highlight.js，依赖已在 index.html 就位），排版交给 `.md-body`
    （css/app.css 里那套完整的 markdown 样式，含暗色覆盖）—— 本组件不新增一行正文样式。 */
+// 产品文档 FAB 的位置记忆键（存的是**视口坐标**，不是 right/bottom）。
+// 与其它 nl2sql_* 键同族；拖过才写，没拖过不存在这个键。
+const HELP_FAB_POS_KEY = 'nl2sql_help_fab_pos';
+
 app.component('help-center', {
   data() {
     return {
@@ -830,6 +834,17 @@ app.component('help-center', {
         manual:  { loading: false, error: '', text: '', loaded: false },
         api:     { loading: false, error: '', text: '', loaded: false },
       },
+      // FAB 位置。**null = 用户没拖过 → 完全不写 inline style，继续吃 CSS 里那条默认位**
+      // （右下角、让开 #input-area）与窄屏 media query。拖过一次才落库、才接管定位。
+      pos: (function() {
+        try {
+          const p = JSON.parse(localStorage.getItem(HELP_FAB_POS_KEY) || 'null');
+          // 只认两个数字都齐的 —— 手工改坏的 localStorage 不该让按钮消失
+          if (p && typeof p.x === 'number' && typeof p.y === 'number') return p;
+        } catch (e) {}
+        return null;
+      })(),
+      dragging: false,
     };
   },
   computed: {
@@ -856,10 +871,73 @@ app.component('help-center', {
       }
     },
     select(id) { this.tab = id; this.load(id); },
+
+    /* ---- FAB 拖拽 + 位置记忆 --------------------------------------------------
+       用 Pointer Events（不是仓库 resize 那套 mousedown+document 监听）：一套代码同时管鼠标与触摸，
+       且 setPointerCapture 之后事件天然只来这个元素，不必往 document 上挂监听再摘。
+       🔴 坐标必须**始终夹在视口内**：这按钮是产品文档的**唯一入口**，一旦跑到屏幕外就等于功能没了，
+          而用户没有别的办法把它弄回来。所以拖拽落点、窗口缩放、开机读存档，三处都要夹。 */
+    _clampPos(x, y, w, h) {
+      const M = 4;   // 留 4px 缝，别和视口边贴死
+      const maxX = Math.max(M, window.innerWidth  - w - M);
+      const maxY = Math.max(M, window.innerHeight - h - M);
+      return { x: Math.min(Math.max(M, x), maxX), y: Math.min(Math.max(M, y), maxY) };
+    },
+    _savePos() {
+      try {
+        if (this.pos) localStorage.setItem(HELP_FAB_POS_KEY, JSON.stringify(this.pos));
+        else localStorage.removeItem(HELP_FAB_POS_KEY);
+      } catch (e) {}
+    },
+    onFabDown(e) {
+      if (e.button) return;                       // 只认左键 / 触摸，右键不拖
+      const r = e.currentTarget.getBoundingClientRect();
+      this._drag = { id: e.pointerId, offX: e.clientX - r.left, offY: e.clientY - r.top,
+                     sx: e.clientX, sy: e.clientY, w: r.width, h: r.height, moved: false };
+      this._noClick = false;   // 每次按下复位：否则上一次拖拽的抑制标记会吃掉这一次的点击
+      try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
+    },
+    onFabMove(e) {
+      const d = this._drag;
+      if (!d || d.id !== e.pointerId) return;
+      // 3px 阈值：手抖不该被当成拖拽，否则「点一下开抽屉」会偶发失灵
+      if (!d.moved && Math.abs(e.clientX - d.sx) < 3 && Math.abs(e.clientY - d.sy) < 3) return;
+      d.moved = true; this.dragging = true;
+      this.pos = this._clampPos(e.clientX - d.offX, e.clientY - d.offY, d.w, d.h);
+      e.preventDefault();
+    },
+    onFabUp(e) {
+      const d = this._drag;
+      if (!d || d.id !== e.pointerId) return;
+      this._drag = null; this.dragging = false;
+      if (!d.moved) return;                       // 没挪动 → 放行 click，照常开抽屉
+      this._noClick = true;                       // 拖完抬手浏览器会补一个 click，必须吃掉
+      this._savePos();
+    },
+    onFabResize() {                               // 窗口变小后，存档位置可能已在视口外
+      if (!this.pos) return;
+      const el = this.$refs.fab;
+      const r = el ? el.getBoundingClientRect() : { width: 110, height: 36 };
+      this.pos = this._clampPos(this.pos.x, this.pos.y, r.width, r.height);
+      this._savePos();
+    },
+
     // 打开抽屉：先亮出抽屉（loading 态立刻可见），再拉当前 tab 的内容
-    openDrawer() { this.App.helpOpen = true; this.load(this.tab); },
+    openDrawer() {
+      if (this._noClick) { this._noClick = false; return; }   // 刚拖完的那一下不算点击
+      this.App.helpOpen = true; this.load(this.tab);
+    },
   },
-  template: `<button type="button" class="help-fab" @click="openDrawer" title="产品文档：产品逻辑 · 使用手册 · 接口文档"><span class="help-fab-ico" v-html="Icons.question"></span><span class="help-fab-txt">产品文档</span></button>
+  mounted() {
+    this.onFabResize();   // 存档是在**别的窗口尺寸**下存的，开机先夹一次
+    window.addEventListener('resize', this.onFabResize);
+  },
+  beforeUnmount() { window.removeEventListener('resize', this.onFabResize); },
+  template: `<button type="button" ref="fab" class="help-fab" :class="{dragging}"
+    :style="pos ? {left: pos.x + 'px', top: pos.y + 'px', right: 'auto', bottom: 'auto'} : null"
+    @click="openDrawer" @pointerdown="onFabDown" @pointermove="onFabMove"
+    @pointerup="onFabUp" @pointercancel="onFabUp"
+    title="产品文档：产品逻辑 · 使用手册 · 接口文档（可拖动，位置会记住）"><span class="help-fab-ico" v-html="Icons.question"></span><span class="help-fab-txt">产品文档</span></button>
   <div v-if="App.helpOpen" class="help-scrim" @click.self="App.helpOpen=false">
     <aside class="help-drawer" role="dialog" aria-label="产品文档">
       <div class="help-head"><span class="h2-ico" v-html="Icons.octopus"></span><span>产品文档</span>
