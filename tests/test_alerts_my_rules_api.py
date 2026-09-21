@@ -248,3 +248,113 @@ def test_my_history_only_shows_my_rules(_users):
                                    status="failed", message="x", error="个人渠道未配置"))
     statuses = [r["status"] for r in ed.get("/api/v1/alerts/my-history").json()["history"]]
     assert sorted(statuses) == ["failed", "success"]
+
+
+# ═══════════════════════════════════════════════════════════
+# 历史的**第三条出口**：可见性同样按归属收口
+# ═══════════════════════════════════════════════════════════
+#
+# `alert_history` 行上没有 owner 列，只有 `rule_id`。「只有自己可见」在 `GET /rules`
+# 与 `_rule_targets` 各收口过一次，历史是第三条 —— 漏掉它，私有规则的名字与正文
+# （正文里带任务名）照样全租户可读。
+
+
+def _hist(store, rid, name, *, status="success", channel="wecom"):
+    from octoever.alerts.store import AlertHistory
+    h = AlertHistory(id="", rule_id=rid, rule_name=name, channel=channel, status=status,
+                     message=f"{name} 的正文", task_id="t1", task_name="任务",
+                     triggered_at="2026-09-21 10:00:00")
+    store.add_history(h)
+    return h
+
+
+def test_tenant_history_hides_other_peoples_private_rules(_users):
+    """analyst 看得到租户级历史与**自己**的私有规则历史，看不到别人私有规则那几条。"""
+    from octoever.alerts.store import get_alert_store
+
+    other = _client("rule_other", "editor")
+    an = _client("rule_an", "analyst")
+    # analyst 也是 editor+，自己也建得出一条私有规则 —— 「我自己的」与「别人的」要分得开
+    common = an.post("/api/v1/alerts/rules", json={"name": "通用规则", "channels": []}).json()["id"]
+    theirs = _make(other, "乙的私有")
+    my_own = _make(an, "我自己的私有")
+
+    store = get_alert_store(TENANT)
+    _hist(store, common, "通用规则")
+    _hist(store, theirs, "乙的私有")
+    _hist(store, my_own, "我自己的私有")
+
+    names = [h["rule_name"] for h in an.get("/api/v1/alerts/history").json()["history"]]
+    assert "通用规则" in names
+    assert "我自己的私有" in names, "自己看自己的不算泄漏，不该被一起滤掉"
+    assert "乙的私有" not in names, "别人的私有规则名字被列给了全租户"
+
+
+def test_rule_history_is_404_for_others_private_rule(_users):
+    """按 id 直查也要挡住 —— 上面的列表过滤挡不住「拿着 id 直接问」。"""
+    from octoever.alerts.store import get_alert_store
+
+    other = _client("rule_other", "editor")
+    theirs = _make(other, "乙的私有")
+    _hist(get_alert_store(TENANT), theirs, "乙的私有")
+
+    an = _client("rule_an", "analyst")
+    assert an.get(f"/api/v1/alerts/rules/{theirs}/history").status_code == 404
+    # 自己建的仍可查（同一条路径，两种答案）
+    my_own = _make(an, "我自己的私有")
+    assert an.get(f"/api/v1/alerts/rules/{my_own}/history").status_code == 200
+
+
+def test_resend_of_others_private_rule_is_404(_users):
+    from octoever.alerts.store import get_alert_store
+
+    other = _client("rule_other", "editor")
+    theirs = _make(other, "乙的私有")
+    h = _hist(get_alert_store(TENANT), theirs, "乙的私有", status="failed")
+
+    an = _client("rule_an", "analyst")
+    assert an.post(f"/api/v1/alerts/history/{h.id}/resend").status_code == 404
+
+
+def test_my_resend_resolves_my_own_personal_channel(_users, monkeypatch):
+    """🔴 重发**必须落到所有者自己的个人实例**上。
+
+    `entry.channel` 只是个类型串，按它去 `get_channel(type)` 取到的是**租户级**渠道 ——
+    一条私有规则的失败记录点一次重发，正文就进了全租户群。这里用假发送器把传进去的
+    实例抓下来断言归属。
+    """
+    import octoever.alerts.senders as _senders
+    from octoever.alerts.store import get_alert_store
+
+    seen = []
+
+    async def _fake(channel_type, channel, message, *, timeout=15.0):
+        seen.append((channel_type, channel.owner_user_id))
+        return {"success": True, "error": ""}
+
+    monkeypatch.setattr(_senders, "send_alert", _fake)
+
+    ed = _client("rule_ed", "editor")
+    mine = _make(ed, "我的私有")
+    # 个人渠道要有配置才解析得出来（与列表页同一口径）
+    ed.put("/api/v1/alerts/my-channels/wecom",
+           json={"enabled": True, "config": {"webhook_url": "https://example.com/hook"}})
+    h = _hist(get_alert_store(TENANT), mine, "我的私有", status="failed")
+
+    r = ed.post(f"/api/v1/alerts/my-history/{h.id}/resend")
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "ok"
+    assert seen == [("wecom", "rule_ed")], "重发用错了渠道实例（应为本人的个人实例）"
+
+
+def test_my_resend_rejects_someone_elses_entry(_users):
+    from octoever.alerts.store import get_alert_store
+
+    other = _client("rule_other", "editor")
+    theirs = _make(other, "乙的私有")
+    h = _hist(get_alert_store(TENANT), theirs, "乙的私有", status="failed")
+
+    ed = _client("rule_ed", "editor")
+    assert ed.post(f"/api/v1/alerts/my-history/{h.id}/resend").status_code == 404
+    # 通用规则的历史也不归个人端点管（editor 够不到 analyst+ 那条，也没必要够到）
+    assert ed.post("/api/v1/alerts/my-history/nope/resend").status_code == 404

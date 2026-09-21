@@ -78,6 +78,9 @@ _EDITOR_OK_ENDPOINTS = [
     ("put", "/api/v1/alerts/my-rules/r1", {"name": "改个名"}),
     ("delete", "/api/v1/alerts/my-rules/r1", None),
     ("get", "/api/v1/alerts/my-history", None),
+    # 重发自己那条失败告警 —— 作用域被 `_current_user` 钉死，故与 `/my-history` 同档；
+    # 租户级那条 `/history/{id}/resend` 仍是 analyst+（见 _ANALYST_ENDPOINTS）
+    ("post", "/api/v1/alerts/my-history/h1/resend", None),
     # 模板**读**在 editor+（它服务的正是「从模板新建个人规则」那个人）；写侧见 _ADMIN_ONLY
     ("get", "/api/v1/alerts/rule-templates", None),
 ]

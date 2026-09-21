@@ -814,6 +814,18 @@ def _verdict(*, subscribed: bool, audience: str, subscribable: bool, owner: str 
     return "subscribed" if subscribed else "not_subscribed"
 
 
+def _other_private_rule_ids(store, me: str) -> set[str]:
+    """**别人的**个人规则 id 集合（我的那些不在内）。
+
+    `alert_history` 行上**没有 owner 列**，只有 `rule_id` —— 「这条历史是不是别人的私事」
+    只能反查规则表。可见性这条不变式在 `GET /rules` 与 `_rule_targets` 各收口了一次，
+    历史是**第三条**出口：漏掉它，「只有自己可见」就只挡住了名字列表，
+    而 `rule_name` + `message`（正文里带任务名）照样全租户可读。
+    """
+    return {r.id for r in store.list_rules()
+            if (r.owner_user_id or "") and r.owner_user_id != me}
+
+
 def _rule_targets(store, ch: str, subs: set, hist: dict, me: str = "") -> list[dict]:
     # 条件摘要走服务端唯一实现（`alerts/trigger.py`）—— user.html 是手写页，拿不到 SPA 的
     # `condText`，在那里再抄一遍就是第三份会漂移的 label 表。
@@ -1053,9 +1065,15 @@ async def list_alert_targets(request: Request, channel: str = Query("")):
 async def list_history(request: Request, days: int = Query(30), limit: int = Query(200),
                        rule_id: str = Query(""), status: str = Query(""),
                        channel: str = Query(""), search: str = Query("")):
-    """查询告警历史（支持筛选）。"""
+    """查询告警历史（支持筛选）。
+
+    🔴 别人的个人规则产生的历史**不在这里** —— 本端点是 analyst+，不过滤等于把私有规则的
+    名字与正文列给全租户（他们自己看得到的那部分在 `GET /my-history`）。
+    """
     _require_role(request, "analyst")
-    entries = get_alert_store(get_tenant(request)).list_history(days=days, limit=9999)
+    store = get_alert_store(get_tenant(request))
+    hidden = _other_private_rule_ids(store, _current_user(request))
+    entries = [h for h in store.list_history(days=days, limit=9999) if h.rule_id not in hidden]
     if rule_id:
         entries = [h for h in entries if h.rule_id == rule_id]
     if status:
@@ -1078,9 +1096,12 @@ async def list_history(request: Request, days: int = Query(30), limit: int = Que
 
 @router.get("/rules/{rule_id}/history")
 async def get_rule_history(request: Request, rule_id: str, days: int = Query(30), limit: int = Query(50)):
-    """查询指定规则的告警历史。"""
+    """查询指定规则的告警历史。别人的个人规则 → **404**（同 `/rules/{id}` 的口径：不泄漏存在性）。"""
     _require_role(request, "analyst")
-    entries = get_alert_store(get_tenant(request)).get_rule_history(rule_id, days=days, limit=limit)
+    store = get_alert_store(get_tenant(request))
+    if rule_id in _other_private_rule_ids(store, _current_user(request)):
+        raise HTTPException(status_code=404, detail="规则不存在")
+    entries = store.get_rule_history(rule_id, days=days, limit=limit)
     return {"history": [
         {"id": h.id, "rule_id": h.rule_id, "rule_name": h.rule_name,
          "task_id": h.task_id, "task_name": h.task_name,
@@ -1091,24 +1112,77 @@ async def get_rule_history(request: Request, rule_id: str, days: int = Query(30)
     ]}
 
 
-@router.post("/history/{history_id}/resend")
-async def resend_history(history_id: str, request: Request):
-    """重新推送失败的告警历史记录。"""
-    _require_role(request, "analyst")
+def _history_entry_owner(store, entry) -> str:
+    """这条历史属于谁的**个人规则** —— 空串 = 通用规则（或规则已被删掉）。
+
+    规则删了之后历史行还在（级联只删快照/产物那类，见 v0.x 的删除口径），
+    此时 `get_rule` 返回 None → 当通用规则处理，是这里唯一安全的默认值。
+    """
+    rule = store.get_rule(entry.rule_id) if entry.rule_id else None
+    return (rule.owner_user_id or "") if rule else ""
+
+
+async def _resend_history_entry(store, entry, owner: str) -> dict:
+    """重发的**唯一实现**。`owner` 非空 = 个人规则 → 只解析所有者自己的个人实例。
+
+    🔴 不能按 `entry.channel`（那只是个类型串）去取**租户级**渠道：那样一条私有规则的
+    失败记录一点重发，消息正文就进了全租户群。这里刻意复用 `resolve_instances`
+    （受众规则的唯一实现），而不是另拼一个「取某人某类型实例」的旁路 —— 旁路必然漂移。
+    """
     from ..alerts.senders import send_alert
-    store = get_alert_store(get_tenant(request))
-    entry = store.get_history(history_id)
-    if not entry:
-        raise HTTPException(status_code=404, detail="告警记录不存在")
+
     if entry.status == "success":
         return {"status": "skipped", "message": "该记录已推送成功，无需重发"}
-    channel = store.get_channel(entry.channel)
+    if owner:
+        instances, notices = store.resolve_instances([entry.channel], owner_user_id=owner)
+        if not instances:
+            reason = (notices[0].get("reason", "") if notices else "") or "个人渠道未配置，无法重发"
+            return {"status": "failed", "error": reason}
+        channel = instances[0]
+    else:
+        channel = store.get_channel(entry.channel)
     if not channel:
         raise HTTPException(status_code=404, detail="渠道不存在")
     result = await send_alert(entry.channel, channel, entry.message, timeout=15.0)
     if result["success"]:
-        store.update_history(history_id, {"status": "success", "error": ""})
-        logger.info(f"告警重发成功: history_id={history_id[:12]}")
+        store.update_history(entry.id, {"status": "success", "error": ""})
+        logger.info(f"告警重发成功: history_id={entry.id[:12]}")
         return {"status": "ok", "message": "重新推送成功"}
-    logger.warning(f"告警重发失败: history_id={history_id[:12]} error={result.get('error', '')[:100]}")
+    logger.warning(f"告警重发失败: history_id={entry.id[:12]} error={result.get('error', '')[:100]}")
     return {"status": "failed", "error": result.get("error", "未知错误")}
+
+
+@router.post("/history/{history_id}/resend")
+async def resend_history(history_id: str, request: Request):
+    """重新推送失败的告警历史记录。
+
+    🔴 别人的个人规则产生的记录 → **404**；本人的走同一段（`_resend_history_entry`），
+    但落到**所有者自己的个人实例**上。
+    """
+    _require_role(request, "analyst")
+    store = get_alert_store(get_tenant(request))
+    entry = store.get_history(history_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail="告警记录不存在")
+    owner = _history_entry_owner(store, entry)
+    if owner and owner != _current_user(request):
+        raise HTTPException(status_code=404, detail="告警记录不存在")
+    return await _resend_history_entry(store, entry, owner)
+
+
+@router.post("/my-history/{history_id}/resend")
+async def resend_my_history(history_id: str, request: Request):
+    """重发**我的个人规则**产生的失败告警（editor+）。
+
+    单独一条端点，而不是放宽 `/history/{id}/resend` 的角色门：按本仓的分界线
+    （作用域有没有被 `_current_user` 钉死 → 个人档 / 租户档），这条的作用域被钉死成请求者，
+    就不该跟着租户级那条一起要 analyst+ —— 否则编辑者建完私有规则、投递失败了，
+    连重发都点不动，而这一屏正是给他看的。
+    """
+    _require_role(request, "editor")
+    me = _current_user(request)
+    store = get_alert_store(get_tenant(request))
+    entry = store.get_history(history_id)
+    if not entry or _history_entry_owner(store, entry) != me:
+        raise HTTPException(status_code=404, detail="告警记录不存在")
+    return await _resend_history_entry(store, entry, me)
