@@ -138,6 +138,9 @@ const app = createApp({
         if (App.profileOpen) { App.profileOpen = false; return; }
         if (Q.pinBoardOpen) { Q.closePinPicker(); return; }
         if (ERModal.open) { ERModal.open = false; return; }
+        // 产品文档抽屉：位置有讲究 —— 必须**晚于**上面所有 modal（modal 开着时 ESC 先关 modal），
+        // **早于**下面的侧边面板（抽屉是覆盖层，压在右栏/左栏之上，先关它才符合层级直觉）。
+        if (App.helpOpen) { App.helpOpen = false; return; }
         // 关侧边面板
         if (App.rightbarOpen) { App.rightbarOpen = false; return; }
         if (App.sidebarOpen) { App.sidebarOpen = false; return; }
@@ -793,6 +796,85 @@ app.component('scroll-bottom-fab', {
     if (this._timer) clearInterval(this._timer);
   },
   template: `<button v-show="show" class="scroll-bottom-fab" @click="scrollToBottom" title="回到底部"><span class="sb-fab-circle"></span></button>`,
+});
+
+/* HelpCenter — 产品文档入口：右下角常驻 FAB + 右侧滑出抽屉（产品逻辑 / 使用手册 / 接口文档）
+
+   为什么是**抽屉**而不是独立页面：抽屉一个路由都不用加。走独立页要同时改
+   `main.py` 的 `_PAGES` 和 `middleware/tenant.py` 的 `_PUBLIC_EXACT`，漏一处就是 401 白屏。
+   抽屉方案下本轮**零 .py 改动**，也不需要重启服务。
+
+   正文放 `static/help/*.md` 由 fetch 取，不走 JS 模板字面量 —— 那里面有 markdown 的代码围栏
+   反引号，每次人工编辑都要转义，且写错就是**整站白屏**。放独立 .md 后文档故障半径只剩抽屉内部。
+   `cache:'no-cache'`：`_cache_version()` 只扫 js/css，改 .md 不会顶 `?v=`，靠 ETag 重验证拿新内容。
+
+   🔴 抽屉用 `v-if` 而不是常驻 + `.open` 类：v-if 让它的模板**首次打开时才编译**，
+   模板万一写错只坏抽屉、不会波及首页。代价是没有退场动画，用 @keyframes 只做进场。
+
+   渲染与样式全部复用既有的：正文交给全局 `md()`（app.js 的 app.mixin，底层 renderMarkdown
+   = marked + DOMPurify + highlight.js，依赖已在 index.html 就位），排版交给 `.md-body`
+   （css/app.css 里那套完整的 markdown 样式，含暗色覆盖）—— 本组件不新增一行正文样式。 */
+app.component('help-center', {
+  data() {
+    return {
+      TABS: [
+        { id: 'product', label: '产品逻辑', file: 'product-logic.md' },
+        { id: 'manual',  label: '使用手册', file: 'manual.md' },
+        { id: 'api',     label: '接口文档', file: 'api.md' },
+      ],
+      tab: 'product',
+      // 每个 tab 一份独立三态。按需加载 + 记 loaded：切回来不重复 fetch；
+      // 失败**不置** loaded，所以切走再回来会自动重试一次，同时保留手动「重试」。
+      docs: {
+        product: { loading: false, error: '', text: '', loaded: false },
+        manual:  { loading: false, error: '', text: '', loaded: false },
+        api:     { loading: false, error: '', text: '', loaded: false },
+      },
+    };
+  },
+  computed: {
+    // 兜底空对象：tab 万一指向不存在的 id，模板也不会读到 undefined
+    // （渲染期抛错 = 抽屉一片空白，且 prod 版 Vue 把警告剥掉了，现场查不出来）
+    cur() { return this.docs[this.tab] || { loading: false, error: '', text: '', loaded: false }; },
+  },
+  methods: {
+    async load(id, force) {
+      const d = this.docs[id];
+      if (!d || (d.loaded && !force)) return;
+      const t = this.TABS.filter(x => x.id === id)[0];
+      if (!t) return;
+      d.loading = true; d.error = ''; d.loaded = false;
+      try {
+        const r = await fetch('/static/help/' + t.file, { cache: 'no-cache' });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        d.text = await r.text();
+        d.loaded = true;
+      } catch (e) {
+        d.error = (e && e.message) || '网络错误';
+      } finally {
+        d.loading = false;
+      }
+    },
+    select(id) { this.tab = id; this.load(id); },
+    // 打开抽屉：先亮出抽屉（loading 态立刻可见），再拉当前 tab 的内容
+    openDrawer() { this.App.helpOpen = true; this.load(this.tab); },
+  },
+  template: `<button type="button" class="help-fab" @click="openDrawer" title="产品文档：产品逻辑 · 使用手册 · 接口文档"><span class="help-fab-ico" v-html="Icons.question"></span><span class="help-fab-txt">产品文档</span></button>
+  <div v-if="App.helpOpen" class="help-scrim" @click.self="App.helpOpen=false">
+    <aside class="help-drawer" role="dialog" aria-label="产品文档">
+      <div class="help-head"><span class="h2-ico" v-html="Icons.octopus"></span><span>产品文档</span>
+        <button type="button" class="modal-close" @click="App.helpOpen=false" title="关闭 (Esc)">✕</button></div>
+      <div class="help-tabs">
+        <button v-for="t in TABS" :key="t.id" type="button" class="help-tab" :class="{active: tab===t.id}" @click="select(t.id)">{{ t.label }}</button>
+      </div>
+      <div class="help-body">
+        <div v-if="cur.loading" class="help-state"><span class="spinner"></span> 正在加载…</div>
+        <div v-else-if="cur.error" class="help-state help-err"><div>文档加载失败（{{ cur.error }}）</div><button type="button" class="btn btn-sm" @click="load(tab, true)">重试</button></div>
+        <div v-else-if="!cur.text" class="help-state">文档内容为空</div>
+        <div v-else class="md-body" v-html="md(cur.text)"></div>
+      </div>
+    </aside>
+  </div>`,
 });
 
 /* SQL Block with CodeMirror */

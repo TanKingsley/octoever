@@ -184,6 +184,59 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .sb-fab-circle::after { content:''; display:block; width:10px; height:10px; border-right:2.5px solid; border-bottom:2.5px solid; transform:rotate(45deg) translateY(-1px); color:inherit; }
 .scroll-bottom-fab:hover .sb-fab-circle { background:var(--primary); color:#fff; border-color:var(--primary); box-shadow:0 4px 16px rgba(30,144,255,.35); }
 
+/* ===== 产品文档入口（常驻 FAB + 右侧抽屉） =====
+   z-index 分层：FAB 30（与 .scroll-bottom-fab 同层，既有的"浮动件"层）、遮罩 60。
+   —— 高于面板族(9/10/11/12)与锚定浮层(39~50)，低于 .modal-overlay(100)/toast(200)/confirm(10000)。
+   FAB 位置 bottom:96px 是**让开 #input-area**：它在 #main 底部、带 20px 边距，右栏收起时会
+   一直延伸到视口右缘 —— 贴底 24px 会正好压住那颗发送按钮。 */
+.help-fab { position:fixed; right:20px; bottom:96px; z-index:30; display:flex; align-items:center; gap:6px;
+  height:36px; padding:0 14px; border-radius:var(--r-full); cursor:pointer;
+  background:var(--surface); border:1.5px solid var(--border); box-shadow:var(--shadow-lg);
+  color:var(--primary); font-size:var(--text-base); font-family:var(--font); transition:all var(--transition); }
+.help-fab:hover { background:var(--primary); color:#fff; border-color:var(--primary); box-shadow:0 4px 16px rgba(30,144,255,.35); }
+/* 🔴 必须 !important：Icons.* 出来的是**内联** style="width:18px;height:18px"（icons.js:2），
+   内联样式压过普通选择器。仓库既有做法同此（见 index.html 的 .proc-tag svg）。 */
+.help-fab-ico svg { width:16px !important; height:16px !important; }
+
+.help-scrim { position:fixed; inset:0; z-index:60; background:rgba(15,23,42,.45); backdrop-filter:blur(2px); }
+.help-drawer { position:absolute; top:0; right:0; bottom:0; width:min(480px,92vw);
+  display:flex; flex-direction:column; background:var(--surface);
+  border-left:1px solid var(--border); box-shadow:var(--shadow-lg);
+  animation:help-drawer-in .2s cubic-bezier(.4,0,.2,1); }
+@keyframes help-drawer-in { from { transform:translateX(100%); } to { transform:translateX(0); } }
+
+/* 三段式：头部钉住 / 中段唯一滚动（底栏本轮没有）。
+   🔴 不要把 overflow-y:auto 加到 .help-drawer 上 —— 那样标题和 tab 会跟着正文一起滚走。 */
+.help-head { display:flex; align-items:center; gap:8px; flex-shrink:0;
+  padding:var(--sp-md) var(--sp-lg); border-bottom:1px solid var(--border);
+  font-size:var(--text-xl); font-weight:600; color:var(--text); }
+.help-head .h2-ico { display:inline-flex; color:var(--primary); }
+.help-head .modal-close { margin-left:auto; }
+
+.help-tabs { display:flex; flex-shrink:0; gap:var(--sp-xs); padding:0 var(--sp-lg);
+  border-bottom:1px solid var(--border); }
+.help-tab { flex:1; padding:9px 6px; border:none; background:transparent; cursor:pointer;
+  position:relative; white-space:nowrap; font-size:var(--text-md); font-family:var(--font);
+  color:var(--text-muted); transition:color var(--transition); }
+.help-tab:hover { color:var(--text); }
+.help-tab.active { color:var(--primary); font-weight:600; }
+.help-tab.active::after { content:''; position:absolute; left:6px; right:6px; bottom:-1px;
+  height:2px; background:var(--primary); border-radius:2px; }
+
+/* 正文底色用 --surface：让 .md-body 与它在对话回答里的呈现**逐像素一致**，
+   不为抽屉另造一套排版上下文（暗色主题一并对齐）。 */
+.help-body { flex:1; min-height:0; overflow-y:auto; padding:var(--sp-lg) var(--sp-xl); background:var(--surface); }
+.help-state { display:flex; align-items:center; justify-content:center; gap:8px; padding:var(--sp-2xl) 0;
+  color:var(--text-muted); font-size:var(--text-md); }
+.help-err { flex-direction:column; color:var(--danger); }
+
+@media (max-width:720px) {
+  .help-fab { padding:0; width:36px; justify-content:center; bottom:calc(80px + env(safe-area-inset-bottom, 0px)); }
+  .help-fab-txt { display:none; }
+  .help-drawer { width:100vw; }
+  .help-tab { font-size:var(--text-base); padding:8px 4px; }
+}
+
 /* User message */
 .chat-q { position:relative; display:flex; justify-content:flex-end; }
 .edit-confirm-btn, .edit-cancel-btn { width:26px; height:26px; border:none; border-radius:50%; cursor:pointer; display:flex; align-items:center; justify-content:center; transition:all var(--transition); }

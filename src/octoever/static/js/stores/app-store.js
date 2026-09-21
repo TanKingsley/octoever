@@ -89,6 +89,10 @@ var AppStore = reactive({
   shortcutsOpen: false,   // 快捷键弹窗（v0.93.2：从设置弹窗的 tab 挪到工具栏）
   userManageOpen: false,
   auditLogOpen: false,
+  // 产品文档抽屉（右侧滑出，三 tab：产品逻辑 / 使用手册 / 接口文档）。
+  // 与这里其它 xxxOpen 同族：**不落 localStorage**，刷新即回到关闭态 —— 没有"记住上次开着"的需求。
+  // 内容与开关状态都留在组件内，这里只放"开没开"这一个信号，好让 ESC 链和将来可能的左栏入口共用。
+  helpOpen: false,
 
   // 能力表**由服务端下发**（/auth/me 的 `permissions`，见 utils/permissions.py 的注释：
   // 前端只比大小，判据仍以服务端为准）。下面这份只是**拿不到时的兜底**（/auth/me 失败路径

@@ -1,0 +1,363 @@
+> **本文是常用接口的**手写中文速查，为对接方准备，可能滞后于实现。
+> 完整的、由代码自动生成的权威清单见 [Swagger UI](/api/docs) 与 [ReDoc](/redoc)。
+> 两者不一致时，**以 Swagger 为准**。
+
+## 一、通用约定
+
+**Base URL**：所有接口都在 `/api/v1` 之下。
+
+**认证**：两种方式，二选一。
+
+```http
+Authorization: Bearer <token>
+```
+
+或者复用登录时种下的 httpOnly 会话 Cookie（浏览器场景自动带上，无需手动处理）。
+
+**登录拿 token**：
+
+```bash
+curl -X POST http://<host>/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice","password":"******"}'
+```
+
+返回：
+
+```json
+{
+  "token": "eyJhbGciOi...",
+  "user": { "username": "alice", "role": "analyst", "tenant_id": "t1" }
+}
+```
+
+**错误响应**：统一是 FastAPI 的形状，看 `detail`：
+
+```json
+{ "detail": "用户名或密码错误" }
+```
+
+| 状态码 | 含义 |
+|---|---|
+| 400 | 参数不合法（缺必填、超长、不允许的文件类型等） |
+| 401 | 未登录或 token 过期 |
+| 403 | 已登录但**角色不够**（角色门不通过） |
+| 404 | 资源不存在，或**不属于你所在的租户** |
+| 413 | 上传内容超过大小限制 |
+
+**租户**：所有数据都按登录身份所属租户自动隔离，
+**请求里传任何租户/用户字段都会被忽略**，不要试图用它切换身份。
+
+**角色门**：文档里标注的「需 analyst」等，指的是 `viewer(20) < editor(40) < analyst(60) < admin(100) < super_admin(200)`
+这一套级别，高一级自动包含低一级。
+
+---
+
+## 二、认证
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/auth/login` | 用户名密码登录，返回 token 并种下会话 Cookie |
+| GET | `/auth/me` | 当前用户信息（角色、级别、能力表、租户列表）——**前端初始化必调** |
+| POST | `/auth/refresh` | 续期 token |
+| POST | `/auth/logout` | 登出，清除会话 |
+| PUT | `/auth/password` | 修改自己的密码 |
+| GET | `/auth/sessions` | 自己的登录会话列表 |
+| DELETE | `/auth/sessions` | 踢下线指定会话 |
+
+**`GET /auth/me`** 的返回是前端权限判断的唯一依据：
+
+```json
+{
+  "username": "alice",
+  "role": "analyst",
+  "level": 60,
+  "tenant_id": "t1",
+  "tenant_ids": ["t1", "t2"],
+  "permissions": { "query": 20, "semantic": 60, "system_config": 100 }
+}
+```
+
+> 前端各处「按钮显不显示」都由 `level >= permissions[能力名]` 算出来。
+
+---
+
+## 三、查询与问答（核心）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/schema` | 当前目标库的表结构（前端左侧面板的数据源） |
+| POST | `/schema/index` | 重建 Schema 索引 |
+| GET | `/schema/preview/{table_name}` | 预览某张表的数据 |
+| POST | `/query` | **核心**：自然语言 → SQL（可选执行），一次性返回 |
+| POST | `/query/stream` | 同上，但用 SSE 流式推送每个阶段的进度 |
+| POST | `/execute` | 直接执行一段 SQL |
+| POST | `/execute-curated` | 执行「已发布问题」里的预设问题（只接来源 id） |
+| POST | `/export` | 把结果集导出为 XLSX / CSV |
+| POST | `/format-sql` | SQL 格式化 |
+
+### `POST /query`
+
+请求体（`NLQueryRequest`）：
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `question` | string | **必填** | 自然语言问题，1–2000 字 |
+| `qa_mode` | string | `"sql"` | `sql` 走 NL2SQL 管线；`rag` 直接基于知识库回答 |
+| `execute` | bool | `false` | **是否真的执行 SQL**。只想要 SQL 就传 false |
+| `dialect` | string | `"SQL"` | 目标方言：`MySQL` / `PostgreSQL` / `SQLite` / `Oracle` |
+| `include_explanation` | bool | `false` | 是否返回 SQL 的文字解释 |
+| `include_insight` | bool | `true` | 是否生成数据洞察与推荐追问 |
+| `enable_masking` | bool | `false` | 启用脱敏 |
+| `kb_id` | string | null | RAG 模式的知识库 id；为空用租户默认库 |
+| `folder_id` | string | null | RAG 按文件夹检索（跨其下全部库）。**与 `kb_id` 同时传时 `folder_id` 优先** |
+| `datasource_id` | string | null | 数据源 id；为空用空间默认库 |
+| `db_name` | string | null | 实例级数据源下的库名 |
+| `db_names` | string[] | null | 实例级 MySQL **多库**；≥2 个触发跨库模式，与 `db_name` 互斥 |
+| `top_k_schema` | int | 8 | Schema 检索的表数，1–50 |
+| `top_k_fewshot` | int | 5 | Few-shot 示例数，0–20 |
+| `max_rows` | int | null | 本次返回行数上限，1–5000 |
+| `conversation_id` | string | null | 多轮对话 id，为空即单次查询 |
+| `as_of` | string | null | **时间回溯**：crawl 版本 id 或 ISO 时间串 |
+
+最小示例：
+
+```bash
+curl -X POST http://<host>/api/v1/query \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"question":"上个月华东区的销售额是多少","dialect":"MySQL","execute":true}'
+```
+
+响应（`SQLResult`）：
+
+```json
+{
+  "question": "上个月华东区的销售额是多少",
+  "sql": "SELECT region, SUM(amount) ... ",
+  "explanation": "按区域汇总上个月订单金额",
+  "executed": true,
+  "columns": ["region", "total"],
+  "rows": [["华东", 1234567.0]],
+  "row_count": 1,
+  "truncated": false,
+  "retry_count": 0,
+  "from_cache": false,
+  "validation_errors": [],
+  "execution_error": null
+}
+```
+
+关键字段怎么读：
+
+- `executed=false` → 只是生成了 SQL，没跑。
+- `truncated=true` → 结果被行数上限截断了，需要加更严的筛选条件。
+- `retry_count>0` → SQL 报错后被自动修正了几轮。
+- `execution_error` / `validation_errors` 非空 → 本次没成功，看错误内容。
+
+### `POST /query/stream`
+
+请求体与 `/query` **完全相同**，响应是 SSE：
+
+```
+data: {"stage":"schema","...":...}
+
+data: {"stage":"llm","...":...}
+```
+
+阶段顺序固定为：`schema → fewshot → cache → llm → validation → execution → done`。
+前端就是靠它画出「实时处理窗口」的。
+
+### `POST /export`
+
+```json
+{
+  "format": "xlsx",
+  "columns": ["region", "total"],
+  "rows": [["华东", 1234567.0]]
+}
+```
+
+`format` 取 `xlsx` 或 `csv`，返回文件流（带 BOM，Excel 直接打开不乱码）。
+
+---
+
+## 四、知识库与文档
+
+### 知识库 `/kb`
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/kb/list` | 全量知识库平铺列表（含所属文件夹名） |
+| GET | `/kb/tree` | 按文件夹分组的树形结构 |
+| POST | `/kb` | 新建知识库 `{"name":"...","folder_id":null}` |
+| PUT | `/kb/{kb_id}` | 改名等 |
+| PUT | `/kb/{kb_id}/config` | 改检索配置（切分、检索方式、重排等） |
+| DELETE | `/kb/{kb_id}` | 删除知识库 |
+| GET | `/kb/{kb_id}/docs` | 该库下的文档列表 |
+| POST | `/kb/{kb_id}/upload` | 上传文档到该库 |
+| POST | `/kb/{kb_id}/test-retrieve` | **检索测试**：看看能不能召回期望的段落 |
+| GET | `/kb/embed-models` | 可用的向量化模型 |
+| GET | `/kb/rerank/models` | 可用的重排模型 |
+| POST/PUT/DELETE | `/kb/folder`、`/kb/folder/{id}` | 文件夹增删改 |
+
+检索测试请求：
+
+```json
+{ "question": "报销时限是怎么规定的", "top_k": 5, "search_method": "hybrid" }
+```
+
+### 文档 `/docs`
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/docs/upload` | 批量上传（multipart，单次最多 200 个、单个 ≤20MB） |
+| GET | `/docs` | 文档列表 |
+| GET | `/docs/{doc_id}` | 文档详情 |
+| GET | `/docs/{doc_id}/content` | 解析后的正文 |
+| GET | `/docs/{doc_id}/chunks` | 切分后的分块列表 |
+| PUT | `/docs/{doc_id}/chunks/{chunk_index}` | 手动修正某个分块 |
+| POST | `/docs/{doc_id}/process` | 触发解析处理 |
+| POST | `/docs/{doc_id}/reprocess` | 重新解析 |
+| DELETE | `/docs/{doc_id}` | 删除 |
+| POST | `/docs/batch-delete` | 批量删除 |
+| POST | `/docs/test-retrieve` | 跨库检索测试 |
+
+上传用 multipart，字段名是 `files`（可重复）：
+
+```bash
+curl -X POST http://<host>/api/v1/docs/upload \
+  -H "Authorization: Bearer $TOKEN" \
+  -F 'files=@合同A.pdf' -F 'files=@合同B.pdf'
+```
+
+> 上传只是**入库**，不会同步解析。解析由提取任务引擎或后台处理驱动。
+
+---
+
+## 五、智能提取 `/extraction`
+
+**整块需要 analyst 及以上。** 每个接口都要在路径上加前缀 `/api/v1/extraction`。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET/POST | `/tasks` | 任务列表 / 新建抽取任务 |
+| GET | `/tasks/{task_id}` | 任务详情 |
+| POST | `/tasks/{task_id}/pause` | 暂停 |
+| POST | `/tasks/{task_id}/resume` | 继续 |
+| POST | `/tasks/{task_id}/cancel` | 取消 |
+| POST | `/tasks/{task_id}/retry` | **重试失败项**（只重跑失败的那部分） |
+| POST | `/tasks/{task_id}/schedule/toggle` | 开关定时调度 |
+| POST | `/tasks/_validate_dir` | 校验服务器目录路径是否可用 |
+
+以及配置面：`/extraction/configs`、`/extraction/models`（模型池）、`/extraction/chains`（任务链）、
+`/extraction/results`（结果）、`/extraction/review`（审校）。
+
+---
+
+## 六、爬虫采集 `/crawl`
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/crawl/config` | 运行配置（快照 TTL、SSRF 开关、域名黑名单、审批流有效值） |
+| GET | `/crawl/quota` | 租户每日抓取配额用量 |
+| GET | `/crawl/sources` | 采集源列表（含运行状态） |
+| GET | `/crawl/usage` | 资源大盘聚合（近 14 天趋势 + 按源排行 + 存储占用） |
+| GET | `/crawl/templates` | 解析模板目录（内置 + 本租户用户模板） |
+| POST | `/crawl/templates` | 新建用户模板（**需 admin**） |
+| GET | `/crawl/cron/describe` | cron 表达式翻译成人话 + 未来 3 次执行时间 |
+| GET | `/crawl/sources/pending` | 超管审批队列 |
+
+配额返回示例：
+
+```json
+{ "daily_pages": 10000, "used_today": 234, "remaining": 9766 }
+```
+
+> `remaining` 为 `null` 表示每日不限量。
+
+---
+
+## 七、成本 `/cost`
+
+| 方法 | 路径 | 需要角色 | 说明 |
+|---|---|---|---|
+| GET | `/cost/models` | analyst | 成本模型列表（计费方式、单价、预算） |
+| GET | `/cost/models/available` | analyst | 可用于「选择模型」的候选项 |
+| POST | `/cost/models` | analyst | 新建成本模型 |
+| PUT | `/cost/models/{identifier}` | analyst | 修改 |
+| DELETE | `/cost/models/{identifier}` | **admin** | 删除 |
+| POST | `/cost/models/{identifier}/check` | analyst | 估算指定模型的 QPS 与花费 |
+| GET | `/cost/stats` | analyst | 租户级汇总 |
+| GET | `/cost/models/{identifier}/records` | analyst | 某模型的调用明细 |
+| GET | `/cost/my-usage` | **无门** | **当前用户本人**的消耗 |
+
+**`/cost/my-usage`** 是唯一不设角色门的成本接口——
+每个用户都该看得到自己的花销。它**只按登录身份统计**
+（用户名从服务端注入的身份里取，请求里塞 `?username=xxx` **不会**生效）：
+
+```bash
+curl "http://<host>/api/v1/cost/my-usage?days=30&limit=100" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+> ⚠️ `GET /cost/models` 返回的是 `{"models": [...]}`，**不是裸数组**。
+
+---
+
+## 八、告警 `/alerts`
+
+| 方法 | 路径 | 层级 | 说明 |
+|---|---|---|---|
+| GET/POST | `/alerts/rules` | 租户级 | 规则列表 / 新建（需 analyst） |
+| PUT/DELETE | `/alerts/rules/{rule_id}` | 租户级 | 改 / 删规则 |
+| POST | `/alerts/rules/reorder` | 租户级 | 调整规则顺序 |
+| GET/PUT | `/alerts/channels/{channel_type}` | 租户级 | 读 / 改某个类型的渠道 |
+| POST | `/alerts/channels/{channel_type}/test` | 租户级 | 测试该渠道能否送达 |
+| GET/POST | `/alerts/my-rules` | 个人级 | 我自己的告警规则（需 editor） |
+| PUT/DELETE | `/alerts/my-rules/{rule_id}` | 个人级 | 改 / 删我自己的规则 |
+| GET/PUT | `/alerts/my-channels/{channel_type}` | 个人级 | 我自己的通知渠道 |
+| POST | `/alerts/my-channels/{channel_type}/test` | 个人级 | 测试我自己的渠道 |
+| GET | `/alerts/my-history` | 个人级 | 我收到的告警投递历史 |
+| GET/POST | `/alerts/rule-templates` | — | 规则模板库 |
+
+> 注意渠道是**按类型键控**的（`{channel_type}` 如 `email`、`webhook`），不是按 id。
+> 租户级与个人级是**两套独立路径**（`/channels` vs `/my-channels`），不共用。
+
+**告警分两层，配置前先想清楚配的是哪一层：**
+
+- **租户级**：在门户「系统配置 → 告警渠道」里配，向整个租户的相关人发通知。需 analyst 及以上。
+- **个人级**：在「用户中心 → 通知渠道」里配，**只投给配置者本人**。需 editor 及以上。
+  个人渠道**没配就是跳过，不会回退到租户级渠道**。
+
+> 测试渠道接口在渠道未启用时返回的是 **HTTP 200 且 `{"ok": false}`**，不是 4xx——
+> 调用方要读 `ok` 字段，不能只看状态码。
+
+---
+
+## 九、分享与看板
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/shares` | 为一次查询结果生成分享链接 |
+| GET | `/shares/list` | 我创建的分享列表 |
+| GET | `/shares/{sid}` | **匿名可读**的分享内容（分享页靠它渲染） |
+| DELETE | `/shares/{sid}` | 撤销分享 |
+| GET/POST | `/boards` | 业务看板列表 / 新建（新建需 editor） |
+| POST | `/boards/{bid}/cards` | 往看板里固定一个结果 |
+| GET | `/boards/{bid}/results` | 看板内各卡片的取数结果 |
+
+---
+
+## 十、对接建议
+
+1. **先调 `GET /auth/me`** 拿到角色与能力表，再决定界面上给用户显示哪些入口——
+   不要自己在前端硬编码角色判断。
+2. **长问题用 `/query/stream`**，用户能实时看到进度；一次性接口在复杂问题上可能等几十秒。
+3. **只想要 SQL 就传 `execute: false`**，避免在生产库上跑出意料之外的查询。
+4. **注意 `from_cache`**：命中缓存的返回可能不含最新的库内数据。
+5. **分页**：列表类接口普遍接受 `page` / `page_size`（`/crawl/usage`、`/cost/my-usage` 的 `limit` 等），
+   以 Swagger 上的签名为准。
+
+---
+
+> 再次提醒：本文**手写**，可能滞后。完整参数与最新变更请查 [Swagger UI](/api/docs) 或 [ReDoc](/redoc)。

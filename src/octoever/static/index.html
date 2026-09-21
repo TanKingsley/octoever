@@ -103,6 +103,8 @@
   <email-schedule-modal v-if="App.emailScheduleOpen" :open="App.emailScheduleOpen" @close="App.emailScheduleOpen=false"></email-schedule-modal>
   <share-list-modal v-if="App.shareListOpen" :open="App.shareListOpen" @close="App.shareListOpen=false"></share-list-modal>
   <audit-log-modal v-if="App.auditLogOpen" :open="App.auditLogOpen" @close="App.auditLogOpen=false"></audit-log-modal>
+  <!-- 产品文档入口：FAB 常显、抽屉内部自管 v-if，故这里**不加 v-if**。正文在 /static/help/*.md -->
+  <help-center></help-center>
 </div>
 
 <!-- 严禁 async / 严禁乱序：Vue→库→i18n→stores→icons→app.js 全局链依赖文档序。
