@@ -671,14 +671,17 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
       <!-- Tab: 我的消耗（v0.97）
            数据来自 `GET /api/v1/cost/my-usage` —— 后端**无角色门**（低权限用户唯一能读的成本接口），
            归属只认服务端身份（username 从 request.scope 取，query/body 塞什么都不读）。
-           全租户口径与计费配置在 `/cost` 页，两屏互补、互不重复。 -->
+           全租户口径与计费配置在正下方那个并列 tab「成本管理」（`?tab=cost-models`），
+           两屏互补、互不重复：本屏只认「你这个人」，那屏只认「这个租户」。 -->
       <div v-if="tab==='cost'">
         <div class="page-title">我的消耗</div>
 
         <div class="card" style="font-size:11px;color:var(--text-muted);line-height:1.75">
           <span class="msg-icon" v-html="Icons.info"></span>
           这里只统计<strong>你本人</strong>发起的模型调用，按模块与模型分栏。
-          全租户的成本总览与计费配置在<a v-if="canSeeCost" href="/cost" style="color:var(--primary)">成本管理</a><span v-else>成本管理</span>页<span v-if="!canSeeCost">（需分析师及以上权限）</span>。
+          <!-- 指向正下方那个并列 tab。保留 `href` 只为中键 / 新标签页可用（落回本页时
+               `mounted` 的 ?tab= 白名单会接住），左键走 `@click.prevent` 原地切屏、不刷新。 -->
+          全租户的成本总览与计费配置在<a v-if="canSeeCost" href="?tab=cost-models" @click.prevent="tab='cost-models'" style="color:var(--primary)">成本管理</a><span v-else>成本管理</span><span v-if="!canSeeCost">（需分析师及以上权限）</span>。
           <!-- 未归属条数**如实说明**而不是静默吞掉：存量 nl2sql 记录有约七成没写调用人
                （历史遗留），那部分谁的账都不算。后端把条数一并返回，前端只负责显示。 -->
           <br v-if="costUsage.unattributed_calls">

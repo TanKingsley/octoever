@@ -176,10 +176,12 @@ def _match_single_cond(c: dict, task, tenant_id: str = "default") -> bool:
 # 为什么放这个文件：条件语义的**归属地**就是 `_match_single_cond`。label 与 matcher 同处
 # 一文件，才是「看到 matcher 改了就知道 label 也要改」；抄到路由层或前端必然漂移。
 #
-# 前端 `frontend-alerts/.../SettingsAlerts.vue` 的 `condText` / `alertLogicPreview` 是
+# 前端 `frontend-extraction/src/views/AlertsView.vue` 的 `condText` / `alertLogicPreview` 是
 # **另一份独立实现**（SPA 有自己的构建与生命周期）。这里刻意**不去复用它**，也不去改它 ——
 # 手写页 user.html 拿不到 SPA 的 helper，若在那里再抄一遍就是第三份。
 # 🔴 改这里的 label 时，请顺带看一眼那两个前端函数是否也该同步。
+# ⚠️ 那句指针曾写的是 `frontend-alerts/.../SettingsAlerts.vue`：v0.96 告警通知并回各模块
+# 子页后该文件已删，而成本 SPA 整目录也已在成本管理并进用户中心时删除。
 
 _COND_TYPE_LABEL = {
     "task_status": "任务状态", "metric": "执行指标",

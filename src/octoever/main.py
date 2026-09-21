@@ -352,12 +352,6 @@ if static_dir.exists():
     if crawl_dist.exists():
         app.mount("/crawl-dist", StaticFiles(directory=str(crawl_dist)), name="crawl_dist")
 
-    # 成本管理独立页（v0.97 由 `/alerts` 正名而来）。v0.96 起告警通知已并回爬虫 / 提取
-    # 各自的模块子页，这个 SPA 只剩成本管理，故路径与目录一并改名。
-    cost_dist = static_dir / "cost-dist"
-    if cost_dist.exists():
-        app.mount("/cost-dist", StaticFiles(directory=str(cost_dist)), name="cost_dist")
-
     # 页面路由注册：路径 → 文件名 → 可选 headers
     _PAGES = [
         ("/login",       "login.html"),
@@ -367,7 +361,6 @@ if static_dir.exists():
         ("/board",       "board.html"),
         ("/extraction",  "extraction-dist/index.html"),
         ("/crawl",       "crawl-dist/index.html"),
-        ("/cost",        "cost-dist/index.html"),    # 成本管理（v0.97 由 /alerts 正名）
         ("/spaces",      "spaces.html"),
         ("/docs",        "docs.html",  {"Cache-Control": "no-cache, no-store, must-revalidate"}),
     ]
@@ -388,16 +381,21 @@ if static_dir.exists():
         app.get(_path, include_in_schema=False)(_page)
 
     @app.get("/alerts", include_in_schema=False)
-    async def alerts_legacy_redirect():
-        """v0.97：成本页由 `/alerts` 正名为 `/cost`，老地址**永久保留跳转**。
+    @app.get("/cost", include_in_schema=False)
+    async def cost_legacy_redirect():
+        """成本管理的**两代老地址**一并跳去它今天真正所在的地方。
 
-        历史书签 / 爬虫与提取侧栏里那条已经删掉的锚点都指向过这里，直接 404 太粗暴。
-        fragment（`#/cost`）按 RFC 3986 由浏览器自行继承到新地址，故 `/alerts#/cost`
-        会落到 `/cost#/cost` —— 后者被 frontend-alerts 的 router 认作成本屏，是对的。
-        ⚠️ 用 `redirect_type="permanent"` 之外的默认（307）保方法语义；这是 GET 页面，
-        307 与 308 对浏览器等价，取 307 与 SSO 那条的既有口径一致。
+        历史沿革：`/alerts`（v0.90 的第 4 个 SPA 顶层页）→ v0.97 正名为 `/cost` →
+        其后连页带 SPA 并进用户中心，成为「我的消耗」正下方那个并列 tab
+        `?tab=cost-models`（`cost-dist/` 与 `frontend-alerts/` 已删）。
+
+        两代地址都留着跳转：历史书签、爬虫与提取侧栏里那条早已删掉的锚点，
+        以及门户左栏那个刚摘掉的入口，都不至于落到 404。
+        ⚠️ `/cost` 的页面路由已随 `cost-dist/` 删除，**这条跳转是它唯一的出口** ——
+        看着像「多余的兼容层」，其实是当前唯一的对外地址。
+        ⚠️ 用 307（而非 308）保方法语义，与 SSO 那条的既有口径一致。
         """
-        return RedirectResponse(url="/cost", status_code=307)
+        return RedirectResponse(url="/user?tab=cost-models", status_code=307)
 
     @app.get("/share/{sid}", include_in_schema=False)
     async def share_page(sid: str):

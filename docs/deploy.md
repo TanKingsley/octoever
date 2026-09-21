@@ -491,6 +491,16 @@ docker compose up -d
   同样收到 **analyst+**；老地址 `/alerts` 保留 **307 跳转**，历史书签不受影响。
   个人的花销在**用户中心 → 我的消耗**（`/user?tab=cost`），走 `GET /cost/my-usage` ——
   该接口**无角色门**（低权限用户本就该看得到自己的消耗），归属只认服务端身份。
+- **成本管理页已并入用户中心**（本轮）：`/cost` 那个独立 SPA（`frontend-alerts/` 与
+  `static/cost-dist/`）**已删除**，页面重写为「我的消耗」正下方的并列 tab
+  **`/user?tab=cost-models`**（analyst+ 可见）。**API 一律未动** —— `GET /cost/models`、
+  `/cost/stats`、`/cost/models/{identifier}`
+  （⚠️ 键是 `identifier` 不是 `id`）、`/cost/models/available`、`/cost/my-usage` 全部照旧，
+  角色门也不变（读 + PUT = analyst+，DELETE = admin）。
+  门户左栏那个钱包图标入口已摘除。
+  ⚠️ **两代老地址都保留 307 跳转**（`/alerts` → 与 `/cost` → 均指向 `/user?tab=cost-models`）
+  —— `/cost` 的页面路由虽已删除，那条跳转却是它**唯一的出口**，看着像多余的兼容层，
+  其实不能顺手删。
 - **v0.98 权限口径修正 —— 按「作用域」分，不再按「读还是写」分**：
   租户级配置面（`/alerts/channels`、`/alerts/rules`、`/alerts/history`、全租户订阅名单、`/cost/*`）
   仍是 **analyst+ 读 / admin 写**；**个人自服务**（用户中心 → 通知渠道那一屏：`/alerts/my-channels`

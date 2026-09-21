@@ -36,7 +36,7 @@ _PUBLIC_PREFIXES = (
     "/api/v1/auth/sso",  # SSO/OIDC 单点登录（state/callback/exchange/status 均匿名）
     "/api/v1/health",
     "/docs", "/api/docs", "/openapi.json", "/redoc",
-    "/static/", "/js/", "/css/", "/img/", "/extraction-dist/", "/crawl-dist/", "/cost-dist/",
+    "/static/", "/js/", "/css/", "/img/", "/extraction-dist/", "/crawl-dist/",
     "/share/",  # 分享页面静态壳匿名可访问；数据由 /api/v1/shares/{sid} 匿名接口单独提供
     "/favicon.ico",
 )
@@ -44,8 +44,10 @@ _PUBLIC_PREFIXES = (
 _PUBLIC_EXACT = {
     "/login", "/user", "/dashboard", "/", "/board", "/share", "/extraction", "/spaces",
     "/crawl",  # 爬虫采集板块（与 /extraction 同级，页面壳整页导航不带 Authorization）
-    "/cost",    # 成本管理（v0.97 由 /alerts 正名；壳匿名可下载，数据仍由 /api/v1/cost 按 cookie 鉴权）
-    "/alerts",  # v0.97 老地址，只做 /cost 的 307 跳转（保留公开，免得匿名跳转变 401）
+    # 成本管理的两代老地址（v0.90 的 /alerts、v0.97 的 /cost）：页面已并进用户中心
+    # （`?tab=cost-models`），这两个路径只做 307 跳转。**必须保持公开** ——
+    # 否则匿名访问会先被这里拦成 401，永远走不到那个跳转。
+    "/cost", "/alerts",
     "/healthz",  # 根路径轻量存活探针（编排 liveness 匿名探，深度健康检查走 /api/v1/health）
     "/login.html", "/dashboard.html", "/board.html", "/share.html",
     "/api/v1/auth/forgot-password",
