@@ -31,6 +31,9 @@ var AppStore = reactive({
     try { await fetch('/api/v1/auth/logout', { method:'POST', credentials:'include' }); }
     catch(e) {}
     localStorage.clear();
+    // 产品文档 FAB 的"首次引导"标记存在 sessionStorage 里（localStorage.clear 清不到它）。
+    // 清掉它，下次登录才会再完整展示一次那 6 秒的引导 —— 这就是「每次登录后的第一次」。
+    try { sessionStorage.removeItem('nl2sql_help_fab_intro'); } catch(e) {}
     window.location.href = '/login';
   },
 

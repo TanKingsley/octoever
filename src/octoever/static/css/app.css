@@ -184,16 +184,21 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .sb-fab-circle::after { content:''; display:block; width:10px; height:10px; border-right:2.5px solid; border-bottom:2.5px solid; transform:rotate(45deg) translateY(-1px); color:inherit; }
 .scroll-bottom-fab:hover .sb-fab-circle { background:var(--primary); color:#fff; border-color:var(--primary); box-shadow:0 4px 16px rgba(30,144,255,.35); }
 
-/* ===== 产品文档入口（可拖拽的常驻 FAB + 右侧抽屉） =====
+/* ===== 产品文档入口（贴边收起 + 可拖拽的常驻 FAB + 侧边抽屉） =====
    z-index 分层：FAB 30（与 .scroll-bottom-fab 同层，既有的"浮动件"层）、遮罩 60。
    —— 高于面板族(9/10/11/12)与锚定浮层(39~50)，低于 .modal-overlay(100)/toast(200)/confirm(10000)。
 
-   下面这条规则里的 right/bottom **只是首次的默认位**（用户没拖过时生效），一旦拖过，组件会写
-   inline left/top 并落 localStorage（nl2sql_help_fab_pos），这两个值就被 inline 覆盖了。
+   FAB 有三种状态：
+     · 收起（默认，带 .peek）—— 2/3 推出屏幕外，只留靠外那 1/3，也就是那个问号。平时不占地方。
+     · 展开 —— 完整药丸。仅在抽屉开着 / 首次引导那几秒 / 正在拖拽时。
+     · 拖拽中（.dragging）—— 自由跟随光标，靠 inline left/top 定位，此时**不挂 dock-* 类**。
+   收起态按住那 1/3 拖动即可换边（拖到哪半屏就贴哪边），与「点一下展开」靠 3px 阈值区分。
+
+   下面这条规则里的 right/bottom **只是"从没拖过"时的默认位**；拖过一次之后，组件会往
+   localStorage 写 { side, y }（nl2sql_help_fab_pos）并补一个 inline top，
+   横向则始终由下面的 dock-* 规则锚定。
    默认位取 bottom:96px 是让开 #input-area 的：它贴在 #main 底部、只有 10px 下边距，
-   右栏收起时又一直延伸到视口右缘 —— 贴底太近会正好压住那颗发送按钮。
-   注意 #input-area 在带「上下文表」chip 行时会再高一截，所以默认位仍可能与它擦边；
-   这正是要可拖拽的原因（用户话术：「挡住正常使用了」）。 */
+   右栏收起时又一直延伸到视口右缘 —— 贴底太近会正好压住那颗发送按钮。 */
 .help-fab { position:fixed; right:20px; bottom:96px; z-index:30; display:flex; align-items:center; gap:6px;
   height:36px; padding:0 14px; border-radius:var(--r-full); cursor:grab;
   background:var(--surface); border:1.5px solid var(--border); box-shadow:var(--shadow-lg);
@@ -205,8 +210,21 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
   transition:background var(--transition), color var(--transition), border-color var(--transition),
              box-shadow var(--transition), transform var(--transition); }
 .help-fab:hover { background:var(--primary); color:#fff; border-color:var(--primary); box-shadow:0 4px 16px rgba(30,144,255,.35); }
-.help-fab.dragging { cursor:grabbing; transform:scale(1.04); transition:none;
-  box-shadow:0 8px 24px rgba(15,23,42,.3); }
+/* 🔴 .dragging 里**不能有 transform** —— 拖拽时按钮靠 inline left/top 自由跟随光标，
+   任何残留 transform 都会让它的实际位置和 left/top 对不上（贴边收起那套就是靠 transform 实现的）。
+   反馈只给光标与投影。 */
+.help-fab.dragging { cursor:grabbing; transition:none; box-shadow:0 8px 24px rgba(15,23,42,.3); }
+
+/* ---- 贴边：靠哪边由 dock-left/dock-right 决定 ----
+   横向锚定留在 CSS（这样窄屏 media query 与 iOS 安全区照旧管用），JS 只在用户拖过之后补一个
+   inline top 定纵向。收起/展开之间的位移**全部走 transform**，所以能平滑过渡；
+   left/top/right 只在"拖完落位"那一帧改，不参与过渡（也过渡不了，auto 不可插值）。 */
+/* row-reverse 是为了**收起态还能看见问号**：左贴时把图标放到靠屏幕外侧那一头，
+   收进去 2/3 之后露出来的才是「?」而不是「档」字。 */
+.help-fab.dock-right { right:0; left:auto; transform:translateX(-20px); }   /* 展开：向外让开 20px 边距 */
+.help-fab.dock-left  { left:0; right:auto; transform:translateX(20px); flex-direction:row-reverse; }
+.help-fab.dock-right.peek { transform:translateX(66%); }   /* 收起：推出去 2/3 个自身宽度，只留 1/3 */
+.help-fab.dock-left.peek  { transform:translateX(-66%); }
 /* 🔴 必须 !important：Icons.* 出来的是**内联** style="width:18px;height:18px"（icons.js:2），
    内联样式压过普通选择器。仓库既有做法同此（见 index.html 的 .proc-tag svg）。 */
 .help-fab-ico svg { width:16px !important; height:16px !important; }
@@ -246,6 +264,10 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 @media (max-width:720px) {
   .help-fab { padding:0; width:36px; justify-content:center; bottom:calc(80px + env(safe-area-inset-bottom, 0px)); }
   .help-fab-txt { display:none; }
+  /* 窄屏按钮只剩 36px 的圆：再收 2/3 就只有 12px 可见，连问号都被切掉 → 干脆不收，全显。
+     「2/3 收起」本来就是给宽屏那颗长药丸解决占位的。 */
+  .help-fab.dock-right.peek { transform:translateX(-20px); }
+  .help-fab.dock-left.peek  { transform:translateX(20px); }
   .help-drawer { width:100vw; }
   .help-tab { font-size:var(--text-base); padding:8px 4px; }
 }
