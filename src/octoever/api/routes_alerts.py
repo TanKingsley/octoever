@@ -580,9 +580,10 @@ async def update_rule_template(template_id: str, request: Request):
 async def delete_rule_template(template_id: str, request: Request):
     """删除模板（admin+）。
 
-    ⚠️ 删掉最后一条之后**不会**立刻重新播种（播种判据是「整表为空」，下次写才触发）。
-    真全删光了再刷新会看到内置预设回来 —— 这是 `_ensure_default_templates` 的有意取舍
-    （空模板库 ≈ 尚未初始化），不是 bug。
+    ⚠️ 删掉最后一条之后**不会**立刻重新播种（播种发生在 **`list_templates` 里**，
+    即下一次*读*）。所以删光再刷新就会看到内置预设回来 —— 这是 `_ensure_default_templates`
+    的有意取舍（判据是「整表为空」，空模板库 ≈ 尚未初始化），不是 bug；管理员若只想去掉
+    其中一条，其余几条还在时删掉的那条**不会**复活。
     """
     _require_role(request, "admin")
     if not get_alert_store(get_tenant(request)).delete_template(template_id):
