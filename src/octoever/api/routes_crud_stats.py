@@ -11,11 +11,18 @@ from .schemas import DashboardOut
 router = APIRouter()
 
 
-def _require_admin(request: Request) -> None:
-    """仅管理员（admin/super_admin）可访问邮件配置与审计日志。"""
+def _require_admin(request: Request) -> tuple[str, str, bool]:
+    """仅管理员（admin/super_admin）可访问邮件配置与审计日志。
+
+    返回 `(username, tenant_id, is_super_admin)` —— 与 `admin/routes.py` 的同名助手**同签名**，
+    供调用方区分「租户管理员」与「超级管理员」（跨租户读只给后者）。
+    """
     role = request.scope.get("role", "")
     if role not in ("admin", "super_admin"):
         raise HTTPException(status_code=403, detail="仅管理员可访问")
+    return (request.scope.get("username", ""),
+            request.scope.get("tenant_id", "default"),
+            role == "super_admin")
 
 
 # ══ Stats dashboard ══
@@ -74,9 +81,20 @@ async def test_email(request: Request):
 
 @router.get("/audit-log")
 async def get_audit_log(request: Request, action: str = "", limit: int = 100, offset: int = 0):
-    _require_admin(request)
-    from ..utils.audit_log import get_audit_log
-    return [e.to_dict() for e in get_audit_log().list(limit=limit, action=action, all_tenants=True)[offset:offset + limit]]
+    """SPA 的审计弹窗（返回**裸列表**，前端 `app.js` 直接当数组用 —— 别改成 `{entries}` 外壳）。
+
+    🔴 **跨租户审计只给 super_admin**，租户 admin 只能看本空间 —— 与 `/admin/audit`
+    （`admin/routes.py` 的 `query_audit`）同一个口径。原先这里只挡了角色、没有归属过滤，
+    于是**任何租户的管理员都能读到其他空间的 user / action / detail / ip**。
+    """
+    _, tenant_id, is_sa = _require_admin(request)
+    from ..utils.audit_log import list_audit_logs
+    # ⚠️ 取全量再过滤，**不能**把 `limit` 交给 store —— 它在过滤**之前**截断
+    #    （`list()` 是 `items[:limit]`），租户自己的条目可能整批落在窗口之外。
+    entries = list_audit_logs(action=action, all_tenants=True)
+    if not is_sa:
+        entries = [e for e in entries if e.get("tenant_id", "default") == tenant_id]
+    return entries[offset:offset + limit]
 
 
 @router.get("/audit-log/actions")

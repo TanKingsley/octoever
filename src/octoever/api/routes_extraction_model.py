@@ -64,7 +64,10 @@ async def get_model(model_id: str, request: Request):
 
 @router.post("/models")
 async def create_model(request: Request):
-    _require_role(request, "analyst")
+    # 🔴 admin+（原 analyst+）：`base_url` 由请求体原样落入配置，而服务端随后会**主动请求它**
+    #    （`/models/{id}/test`）。即「谁能引入一个任意出站目标」—— 与数据源同一条边界
+    #    （建数据源是 admin+、表单测任意库是超管专属），analyst 不得引入。详见 `_test_unsaved` 处注释。
+    _require_role(request, "admin")
     body = await request.json()
     mode = body.get("mode", "public")
     # PowerAgent / FastGPT: task_id / chat_id 自动生成 UUID
@@ -101,7 +104,8 @@ async def create_model(request: Request):
 
 @router.put("/models/{model_id}")
 async def update_model(model_id: str, request: Request):
-    _require_role(request, "analyst")
+    # 🔴 admin+：同 `create_model` —— 这里是**改** `base_url`，与新建是同一个「引入任意出站目标」的口子。
+    _require_role(request, "admin")
     body = await request.json()
     # 获取旧 model_name，用于同步成本模型
     old_model = get_extraction_store(get_tenant(request)).get_model(model_id)
@@ -269,8 +273,20 @@ async def _test_openai_compatible(body: dict, timeout: int):
 
 @router.post("/models/_test_unsaved")
 async def test_unsaved_model(request: Request):
-    """测试未保存的模型配置——从表单直接传入参数。"""
-    _require_role(request, "analyst")
+    """测试未保存的模型配置——从表单直接传入参数。
+
+    🔴 **admin+（原 analyst+），这是 SSRF 收口**：`base_url` 完全来自请求体，函数体随后
+    让服务端向它发请求，并**把响应内容回吐**（`error` / `response_preview`）—— 等于把服务器
+    当内网探测代理（`http://127.0.0.1:...`、云元数据 `169.254.169.254`…）。
+
+    口径与数据源一致：**「引入任意出站目标」= admin+**（建数据源是 admin+），
+    「测已存的目标」才留给 analyst —— 见下方 `/models/{model_id}/test`（目标取自库里的
+    租户级配置，同数据源走 `datasource_id` 重测而非表单填任意 host 的那条既有分界）。
+
+    ⚠️ 只抬这一处**堵不住**：`create_model`/`update_model` 也能写入任意 `base_url`，
+    所以那两处一并抬到 admin+（见各自注释）。
+    """
+    _require_role(request, "admin")
     body = await request.json()
     logger.info(f"模型测试(未保存)入参: {_json.dumps({k: v for k, v in body.items() if k not in _SENSITIVE_KEYS}, ensure_ascii=False)}")
 
@@ -321,7 +337,12 @@ async def test_unsaved_model(request: Request):
 
 @router.post("/models/{model_id}/test")
 async def test_model(model_id: str, request: Request):
-    """测试模型连接——发送简单 ping，仅验证连通性和认证。"""
+    """测试模型连接——发送简单 ping，仅验证连通性和认证。
+
+    ✅ 保持 analyst+：目标取自**库里这条租户级配置**（`get_extraction_store(get_tenant(...))`），
+    不是请求体 —— 与「`/models/_test_unsaved` 任意目标要 admin」正是那条分界。
+    （写入侧已在 `create_model`/`update_model` 收到 admin+，故 analyst 只能测到别人配好的目标。）
+    """
     _require_role(request, "analyst")
     m = get_extraction_store(get_tenant(request)).get_model(model_id)
     if not m:
