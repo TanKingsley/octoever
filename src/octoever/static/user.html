@@ -305,6 +305,26 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
   .cm-chart-row { flex-direction:column }
   .cm-stat-grid { grid-template-columns:repeat(2,1fr) }
 }
+
+/* ---- 顶部提示卡的手动关闭（v0.101）----
+   卡面本身还是 app.css 的 `.card`，这里只补「右上角那个叉」与「标题行的恢复按钮」。
+   卡内只多了 position:relative 与右侧留白 —— 留白是给绝对定位的叉腾位置的，
+   不然长句子会钻到叉底下。 */
+.hint-card { position:relative; padding-right:34px }
+.hint-x { position:absolute; top:7px; right:7px; width:20px; height:20px; padding:0;
+          display:inline-flex; align-items:center; justify-content:center;
+          border:0; border-radius:5px; background:transparent; color:var(--text-muted);
+          cursor:pointer; opacity:.55; transition:opacity .15s,background .15s }
+.hint-x:hover { opacity:1; background:rgba(127,127,127,.16) }
+.hint-x svg { width:12px; height:12px }
+/* 恢复按钮：**克制的幽灵按钮**，不用 .btn（那是实心主按钮，在一行文字旁边太抢眼）。
+   只在对应提示被关掉后才渲染，所以平时标题行与改动前长得一模一样。 */
+.hint-show { display:inline-flex; align-items:center; gap:4px; padding:3px 9px;
+             border:1px solid var(--border); border-radius:6px; background:transparent;
+             color:var(--text-muted); font-size:11px; cursor:pointer; line-height:1.6;
+             transition:color .15s,border-color .15s }
+.hint-show:hover { color:var(--primary); border-color:var(--primary) }
+.hint-show svg { width:11px; height:11px }
 </style>
 </head>
 <body>
@@ -470,10 +490,16 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
            `min-height:calc(100vh - 48px)` 里的 48 = `.user-main` 的上下 padding(24+24)；
            `.user-main` 不是 flex 容器，所以用 100vh 显式算，不靠百分比高度传递。 -->
       <div v-if="tab==='channels'" style="display:flex;flex-direction:column;min-height:calc(100vh - 48px)">
-        <div class="page-title">通知渠道</div>
+        <div class="page-title" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <span>通知渠道</span><span style="flex:1"></span>
+          <!-- 恢复入口：**只在提示被关掉之后出现**（没关过就没必要占位）。标题行本来就要排成
+               flex 才放得下右侧按钮 —— 这行原先只有纯文字。 -->
+          <button v-if="!hintVisible('channels')" class="hint-show" title="重新显示顶部提示" @click="showHint('channels')"><span v-html="Icons.info"></span>显示提示</button>
+        </div>
         <!-- 这屏最重要的信息是**与「订阅」的耦合**：用户配完渠道却收不到通知、又找不到原因，
              几乎都是因为没去规则屏点星标。搬运时不能丢。 -->
-        <div class="card" style="font-size:11px;color:var(--text-muted);line-height:1.75">
+        <div v-if="hintVisible('channels')" class="card hint-card" style="font-size:11px;color:var(--text-muted);line-height:1.75">
+          <button class="hint-x" title="不再显示此提示" @click="hideHint('channels')" v-html="Icons.close"></button>
           <span class="msg-icon" v-html="Icons.info"></span>
           这里配的是<strong>你个人</strong>接收告警的渠道，与租户级「全租户兜底」渠道<strong>相互独立</strong>：
           个人渠道只对<strong>你订阅了的</strong>告警额外发你一份；没配就是跳过，<strong>不会回落到租户级</strong>。
@@ -674,9 +700,15 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
            全租户口径与计费配置在正下方那个并列 tab「成本管理」（`?tab=cost-models`），
            两屏互补、互不重复：本屏只认「你这个人」，那屏只认「这个租户」。 -->
       <div v-if="tab==='cost'">
-        <div class="page-title">我的消耗</div>
+        <div class="page-title" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <span>我的消耗</span><span style="flex:1"></span>
+          <button v-if="!hintVisible('cost')" class="hint-show" title="重新显示顶部提示" @click="showHint('cost')"><span v-html="Icons.info"></span>显示提示</button>
+        </div>
 
-        <div class="card" style="font-size:11px;color:var(--text-muted);line-height:1.75">
+        <!-- ⚠️ 关掉这张卡会**连带关掉末尾那行动态的「另有 N 条记录没有归属人」** —— 用户明确
+             选了「跟着整卡一起关」。代价是：关掉之后那部分没算在人头上的账就不可见了。 -->
+        <div v-if="hintVisible('cost')" class="card hint-card" style="font-size:11px;color:var(--text-muted);line-height:1.75">
+          <button class="hint-x" title="不再显示此提示" @click="hideHint('cost')" v-html="Icons.close"></button>
           <span class="msg-icon" v-html="Icons.info"></span>
           这里只统计<strong>你本人</strong>发起的模型调用，按模块与模型分栏。
           <!-- 指向正下方那个并列 tab。保留 `href` 只为中键 / 新标签页可用（落回本页时
@@ -785,13 +817,15 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
       <div v-if="tab==='cost-models'">
         <div class="page-title" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
           <span>成本管理</span><span style="flex:1"></span>
+          <button v-if="!hintVisible('cost-models')" class="hint-show" title="重新显示顶部提示" @click="showHint('cost-models')"><span v-html="Icons.info"></span>显示提示</button>
           <button class="btn btn-primary btn-sm" @click="cmOpenEdit(null)">
             <span class="cm-ico" v-html="Icons.plus"></span>新增模型
           </button>
         </div>
 
         <!-- 口径说明：这屏管的是「租户怎么计费」，与上一屏「我花了多少」互补 -->
-        <div class="card" style="font-size:11px;color:var(--text-muted);line-height:1.75">
+        <div v-if="hintVisible('cost-models')" class="card hint-card" style="font-size:11px;color:var(--text-muted);line-height:1.75">
+          <button class="hint-x" title="不再显示此提示" @click="hideHint('cost-models')" v-html="Icons.close"></button>
           <span class="msg-icon" v-html="Icons.info"></span>
           这里是<strong>租户级</strong>的模型计费规则与预算管控（全空间共用一份）。
           只统计<strong>你本人</strong>花销的那半在
@@ -1643,7 +1677,9 @@ const CHAN_FIELDS = {
     { k:'url', label:'请求地址', t:'secret', ph:'https://your-platform.com/api/alert' },
     { k:'headers_str', label:'请求头（JSON，可选）', t:'area', ph:'{"Authorization":"Bearer xxx"}' },
     // `{{message}}` 是**后端模板变量**的字面写法。它只出现在 JS 数据里、经 :placeholder 绑定，
-    // 不进模板编译，所以不会被 Vue 当插值；页面注入的 CACHE_VER 替换也只认 {{CACHE_VER}} 这一个字面量。
+    // 不进模板编译，所以不会被 Vue 当插值；页面注入的 CACHE_VER 替换也只认那一个字面量。
+    // ⚠️ 这里刻意**不把那个占位符原样写出来** —— `main.py` 的替换是纯字符串 `replace`，
+    // 注释里写一遍就会被一并换成版本号（本行原先就是这么被换掉的，读起来莫名奇妙）。
     { k:'body_template', label:'请求体模板', t:'area', ph:'{"msg":"{{message}}","time":"{{time}}"}' },
   ],
   sms: [],
@@ -1681,6 +1717,28 @@ let _cmCharts = []
 const CM_WARN_TPL_HINT = '模型 {{name}} 已达预警线 {{pct}}%，当前花费 {{cost}}，预算上限 {{budget}}'
 const CM_LIMIT_TPL_HINT = '模型 {{name}} 已达限额 {{pct}}%，当前花费 {{cost}}，预算上限 {{budget}}，处置: {{action}}'
 
+/* ---- 顶部提示卡的手动关闭（v0.101）----
+   「通知渠道 / 我的消耗 / 成本管理」三屏顶部各有一张口径说明卡，可手动关掉，且**关掉就持久**
+   （刷新、换天、重开浏览器都不再出现）；关掉后标题行右侧会出现一个小按钮把它找回。
+
+   🔴 落盘的是**按白名单过滤后的 id 数组**，不是把读到的原值回写 —— localStorage 是用户可改的，
+   手改进来的脏值（比如 `["__proto__"]`）不该参与 `hintVisible()` 判定，也不该被我们越写越脏。
+   ⚠️ 读取异常（隐私模式禁用存储、JSON 坏掉）一律**当作「没关过」**：提示宁可多显示一次，
+      也不要因为读不出而让用户以为功能坏了。
+   ⚠️ 登出会 `localStorage.clear()`（本页既有两处：退出登录、改密后重登），所以
+      「换个人登录」= 三张提示自然全部回来，不需要额外写清理逻辑。 */
+const HINTS_KEY = 'nl2sql-hints-hidden'
+const HINT_IDS = ['channels', 'cost', 'cost-models']
+function readHiddenHints() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HINTS_KEY) || '[]')
+    return Array.isArray(raw) ? HINT_IDS.filter(id => raw.indexOf(id) >= 0) : []
+  } catch (e) { return [] }
+}
+function writeHiddenHints(ids) {
+  try { localStorage.setItem(HINTS_KEY, JSON.stringify(ids)) } catch (e) { /* 存不下就退化成「只当次有效」 */ }
+}
+
 const app = Vue.createApp({
   // 两串模板提示语走 setup 暴露（它们是模块级常量，不是响应式数据，不该进 data 被包一层）
   setup() { return { Icons, CM_WARN_TPL_HINT, CM_LIMIT_TPL_HINT } },
@@ -1688,6 +1746,8 @@ const app = Vue.createApp({
     return {
       tab: 'overview',
       pageLoading: true,
+      // 被手动关掉的顶部提示卡 id（白名单见模块级 HINT_IDS）。`mounted` 里从 localStorage 读回。
+      hintsHidden: [],
       profile: { username:'', nickname:'', email:'', avatar:'', tenant_id:'default', role:'viewer', created_at:'', last_login_at:'', totp_enabled:false },
       profileOrig: {},           // 原始值，用于判断是否修改
       profileSaving: false,
@@ -1806,6 +1866,9 @@ const app = Vue.createApp({
     }
   },
   computed: {
+    // 关掉的提示卡做成 Set：模板里 `hintVisible(id)` 每渲染一次问一次，
+    // 数组 `includes` 是 O(n) 且要在三处 × 每次重渲染上跑；Set 是 O(1) 且只为一次变更重算。
+    hintsHiddenSet() { return new Set(Array.isArray(this.hintsHidden) ? this.hintsHidden : []) },
     isAdmin() { return window.AppStore?.role === 'admin' || window.AppStore?.role === 'super_admin' },
     // `/cost` 页要 analyst+。阈值**取服务端下发的能力表**（`AppStore.permissions`，
     // 见 utils/permissions.py 的注释），本页不另抄一份角色→级别映射。
@@ -1956,6 +2019,7 @@ const app = Vue.createApp({
   },
   async mounted() {
     // B3：会话 = httpOnly cookie，前端无 token 可判；未登录由首个 /api 请求 401 → fetch 覆盖兜底跳 /login
+    this.hintsHidden = readHiddenHints()
     document.addEventListener('click', this.onDocClick)
     document.addEventListener('keydown', this.onCostKeydown)
     // 支持 /user?tab=xxx 直达指定 tab（工作台「管理空间」入口 → tab=spaces）
@@ -1989,6 +2053,26 @@ const app = Vue.createApp({
     this.disposeCostCharts()   // 兜底：本页所有 tab 共用一个根组件，正常永远不会走到这里
   },
   methods: {
+    // ---- 顶部提示卡的手动关闭（v0.101）----
+    /* 🔴 **不认得的 id 一律当作「可见」**（fail-open）。模板里把 id 打错一个字的后果，应该
+       是「那张卡一直显示、叉号点了没反应」（看得见、能查），而不是「整张卡静默消失」——
+       后者正是本仓反复踩的那种最难查的坑。 */
+    hintVisible(id) {
+      if (HINT_IDS.indexOf(id) < 0) return true
+      return !this.hintsHiddenSet.has(id)
+    },
+    // 两个写操作都**先过白名单**：脏 id 不写盘、也不动已有状态（否则白名单形同虚设）。
+    hideHint(id) {
+      if (HINT_IDS.indexOf(id) < 0 || this.hintsHiddenSet.has(id)) return
+      this.hintsHidden = HINT_IDS.filter(x => this.hintsHiddenSet.has(x) || x === id)
+      writeHiddenHints(this.hintsHidden)
+    },
+    showHint(id) {
+      if (HINT_IDS.indexOf(id) < 0 || !this.hintsHiddenSet.has(id)) return
+      this.hintsHidden = HINT_IDS.filter(x => x !== id && this.hintsHiddenSet.has(x))
+      writeHiddenHints(this.hintsHidden)
+    },
+
     // ---- 我的消耗（v0.97）----
     /* 模块名的显示口径**由后端下发**（`record_type_labels`）—— 前端不写死
        「extraction→智能提取」这张表，否则后端加一个模块这里就显示成裸键名。
