@@ -136,6 +136,12 @@ def init_meta_db() -> None:
         ensure_cost_model_audience_column(engine)
     except Exception as e:
         logger.warning(f"⚠️ alert_rules / cost_models 补 audience 列失败（不影响启动，后续告警规则/成本模型接口可能缺列）: {e}")
+    # alert_rules 补 owner_user_id（个人规则作用域；同样缺列就让整个告警页 500）
+    try:
+        from .utilities import ensure_alert_rule_owner_column
+        ensure_alert_rule_owner_column(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ alert_rules 补 owner_user_id 列失败（不影响启动，后续告警规则接口可能缺列）: {e}")
     # alert_subscriptions 建表（告警订阅：**读与写两侧都会炸**，缺表时规则星标静默失效）
     try:
         from .utilities import ensure_alert_subscriptions_table

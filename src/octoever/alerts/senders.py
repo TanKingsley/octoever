@@ -48,6 +48,7 @@ async def deliver_alert(
     initiator: str = "",
     target_type: str = "",
     target_id: str = "",
+    owner_user_id: str = "",
     timeout: float = 15.0,
     retries: int = 3,
 ) -> list[AlertHistory]:
@@ -56,11 +57,15 @@ async def deliver_alert(
     6 个调用点都走这里，各自只补自己的 `audience` / `initiator` / `target_type`。
     返回值是「未落库」的 `AlertHistory` 列表：调用方负责盖 rule_id / task_id 等元数据
     再 `store.add_history()`（解析层不知道这些，见 `resolve_instances` 的说明）。
+
+    `owner_user_id` 非空 = **个人规则**（只有 `alerts/trigger.py` 会传）：
+    收件人恒为规则所有者本人，`audience` / `initiator` 一并失效。
     """
     try:
         instances, notices = store.resolve_instances(
             channels, audience=audience, initiator=initiator,
             target_type=target_type, target_id=target_id,
+            owner_user_id=owner_user_id,
         )
     except Exception as e:
         # 约束 4：解析失败绝不冒泡。告警是业务收尾的旁路，炸了不能影响主流程。

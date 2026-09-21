@@ -494,10 +494,23 @@ def _ensure_columns(engine, table: str, cols: list[tuple[str, str]]) -> list[str
 # 默认 'user' 与模型一致：存量行在「零订阅」时行为不变（见设计 §3.2 的论证）
 _AUDIENCE_DDL = ("audience", "VARCHAR(16) NOT NULL DEFAULT 'user'")
 
+# 默认 '' 与模型一致：存量行回填成「通用规则」**恰好就是它们本来的语义**（v0.99 前
+# 不存在个人规则），零数据迁移、零行为变更。
+_OWNER_DDL = ("owner_user_id", "VARCHAR(64) NOT NULL DEFAULT ''")
+
 
 def ensure_alert_rule_audience_column(engine) -> list[str]:
     """alert_rules 补 audience —— 缺列会让**整个告警页** 500，最不能省的一处。"""
     return _ensure_columns(engine, "alert_rules", [_AUDIENCE_DDL])
+
+
+def ensure_alert_rule_owner_column(engine) -> list[str]:
+    """alert_rules 补 owner_user_id —— 缺列同样会让**整个告警页** 500（同 audience 那一处）。
+
+    防的是「重启新代码但迁移没 upgrade」：`_load()` 无条件读这一列，缺了就 1054。
+    生产库的 alembic stamp 长期落后实际 schema（见 docs/server-upgrade-runbook.md §4.6）。
+    """
+    return _ensure_columns(engine, "alert_rules", [_OWNER_DDL])
 
 
 def ensure_cost_model_audience_column(engine) -> list[str]:

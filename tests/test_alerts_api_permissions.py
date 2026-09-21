@@ -68,6 +68,18 @@ _VIEWER_OK_ENDPOINTS = [
     ("delete", "/api/v1/alerts/subscriptions?target_type=rule&target_id=r1", None),
 ]
 
+# 🔴 v0.99：**个人规则**（`/my-rules` 全组 + `/my-history`）→ **editor+**。
+# 第三档，作用域同样被 `_current_user` 钉死，只是能力更重：订个通知渠道 ≠ 定义一条
+# 「什么时候算异常」的判据。三档的分界线始终是同一个（`PERMISSIONS["alert_personal"]`）。
+# 与上面 `_VIEWER_OK_ENDPOINTS` 对偶 —— 端点增删时这两张表都要摆。
+_EDITOR_OK_ENDPOINTS = [
+    ("get", "/api/v1/alerts/my-rules", None),
+    ("post", "/api/v1/alerts/my-rules", {"name": "我的规则", "channels": []}),
+    ("put", "/api/v1/alerts/my-rules/r1", {"name": "改个名"}),
+    ("delete", "/api/v1/alerts/my-rules/r1", None),
+    ("get", "/api/v1/alerts/my-history", None),
+]
+
 # 仍是 admin 专属：个人渠道放开到 analyst **不得**顺带把平台级配置降级。
 _ADMIN_ONLY = [
     ("put", "/api/v1/alerts/channels/wecom", {"enabled": True, "config": {}}),
@@ -141,6 +153,26 @@ def test_viewer_is_not_403_on_personal_self_service(_users, method, path, body):
     """
     r = _call(_client("perm_viewer", "viewer"), method, path, body)
     assert r.status_code != 403, f"{method.upper()} {path} → 403（个人自服务被角色门挡住了）"
+
+
+@pytest.mark.parametrize("method,path,body", _EDITOR_OK_ENDPOINTS)
+def test_viewer_is_403_on_personal_rule_endpoints(_users, method, path, body):
+    """🔴 个人**规则**比个人**渠道**高一档：viewer 在这里拿 403，在 `/my-channels` 拿 200。
+
+    两者都是「作用域被钉死的自服务」，差别只在能力轻重 —— 所以这两条断言是**成对**的，
+    任何一条单独看都像把门槛挂错了。
+    """
+    r = _call(_client("perm_viewer", "viewer"), method, path, body)
+    assert r.status_code == 403, f"{method.upper()} {path} → {r.status_code}（漏挂 editor 门槛？）"
+
+
+@pytest.mark.parametrize("method,path,body", _EDITOR_OK_ENDPOINTS)
+def test_editor_is_not_403_on_personal_rules(_users, method, path, body):
+    """editor 能用自己的个人规则端点 —— 具体码可能是 200/404，但**绝不能是 403**。"""
+    from octoever.auth.user_store import UserStore
+    UserStore().create("perm_editor", "Editor@12345", _TENANT, role="editor")
+    r = _call(_client("perm_editor", "editor"), method, path, body)
+    assert r.status_code != 403, f"{method.upper()} {path} → 403（个人规则被角色门挡住了）"
 
 
 def test_editor_is_not_403_on_personal_self_service(_users):

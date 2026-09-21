@@ -277,46 +277,87 @@ async def test_my_channel(channel_type: str, request: Request):
 # ═══════════════════════════════════════════════════════════
 # 告警规则
 # ═══════════════════════════════════════════════════════════
+#
+# 规则有**两个作用域**，判据在 `owner_user_id`（v0.99 引入，此前规则只有租户级）：
+#   · `''`    = **通用规则** —— 全租户可见、analyst+ 维护、发租户级渠道 + 订阅者/发起人；
+#   · 非空值 = **个人规则** —— 只有本人可见、editor+ 自建、**只发本人的个人渠道**。
+#
+# 两组端点的分界**不是「读还是写」，而是「作用域有没有被 `_current_user` 钉死」**
+# （与 `/channels` vs `/my-channels`、`/subscriptions` 同一口径）。
+
+def _rule_payload(r) -> dict:
+    return {"id": r.id, "name": r.name, "enabled": r.enabled,
+            "owner_user_id": r.owner_user_id or "",
+            "trigger_type": r.trigger_type, "trigger_config": r.trigger_config,
+            "channels": r.channels, "audience": r.audience,
+            "notification_template": r.notification_template,
+            "scope_type": r.scope_type, "scope_config": r.scope_config,
+            "suppress_interval": r.suppress_interval, "max_notifications": r.max_notifications,
+            "escalate_threshold": r.escalate_threshold, "escalate_to": r.escalate_to,
+            "sort_order": r.sort_order,
+            "conditions": r.conditions,
+            "condition_groups": r.condition_groups,
+            "created_at": r.created_at, "updated_at": r.updated_at}
+
+
+def _require_rule_in_scope(store, rule_id: str, owner_user_id: str):
+    """取出规则并**钉死作用域**，不符就 404（不是 403）。
+
+    🔴 用 404 而不是 403 是有意的：403 等于承认「这条 id 存在，只是不归你」，
+    任何人拿 id 试一遍就能枚举出别人建了哪些私有规则（连名字都能从 403/404 的差异里问出来）。
+    「不存在」与「不归你」在调用方看来必须是同一件事。
+
+    这是**唯一的**作用域判据 —— 上面 `/rules` 组传 `""`（只要通用规则），
+    下面 `/my-rules` 组传 `_current_user(request)`（只要本人的）。两处都别自己再写一遍比较。
+    """
+    rule = store.get_rule(rule_id)
+    if not rule or (rule.owner_user_id or "") != owner_user_id:
+        return None
+    return rule
+
 
 @router.get("/rules")
 async def list_rules(request: Request):
-    """列出所有告警规则。"""
+    """列出**通用规则**（`owner_user_id == ''`）。
+
+    ⚠️ 个人规则**不在这里** —— 走 `GET /my-rules`。这不是过滤得太狠：
+    通用规则是「全租户都照它发」的公共资产，个人规则是私有的，
+    两者在界面上就是两个屏（见 `AlertsView.vue` 的作用域切换）。
+    """
     _require_role(request, "analyst")
     store = get_alert_store(get_tenant(request))
-    rules = store.list_rules()
-    return {"rules": [
-        {"id": r.id, "name": r.name, "enabled": r.enabled,
-         "trigger_type": r.trigger_type, "trigger_config": r.trigger_config,
-         "channels": r.channels, "audience": r.audience,
-         "notification_template": r.notification_template,
-         "scope_type": r.scope_type, "scope_config": r.scope_config,
-         "suppress_interval": r.suppress_interval, "max_notifications": r.max_notifications,
-         "escalate_threshold": r.escalate_threshold, "escalate_to": r.escalate_to,
-         "sort_order": r.sort_order,
-         "conditions": r.conditions,
-         "condition_groups": r.condition_groups,
-         "created_at": r.created_at, "updated_at": r.updated_at}
-        for r in rules
-    ]}
+    return {"rules": [_rule_payload(r) for r in store.list_rules("")]}
 
 
-@router.post("/rules")
-async def create_rule(request: Request):
-    """创建告警规则。"""
-    _require_role(request, "analyst")
-    body = await request.json()
-    name = body.get("name", "").strip()
+_DEFAULT_RULE_TEMPLATE = (
+    "📢 任务告警\n\n任务名称：{{taskName}}\n执行状态：{{status}}\n触发时间：{{time}}\n\n"
+    "执行结果：成功 {{successCount}} / 失败 {{failedCount}} / 总计 {{totalCount}}\n"
+    "完成进度：{{progressPct}}\n总耗时：{{duration}}（平均 {{avgDuration}}/条）\n\n"
+    "详情链接：{{detailUrl}}"
+)
+
+
+def _rule_from_body(body: dict, owner_user_id: str = "") -> AlertRule:
+    """请求体 → `AlertRule`（两个作用域的创建端点共用）。
+
+    `owner_user_id` 由**调用方**给：通用规则传 `""`，个人规则传 `_current_user(request)`。
+    🔴 **绝不从 body 读** —— 从 body 读就等于「谁都能给别人建一条以他名义发的规则」，
+    与订阅那半「user_id 绝不从 body 读」（`routes_alerts.py` 订阅段的注释）是同一条铁律。
+    """
+    name = (body.get("name") or "").strip()
     if not name or len(name) < 2 or len(name) > 50:
         raise HTTPException(status_code=400, detail="规则名称 2-50 字")
-    r = AlertRule(
+    return AlertRule(
+        owner_user_id=owner_user_id,
         name=name,
         enabled=body.get("enabled", True),
         trigger_type=body.get("trigger_type", "task_status"),
         trigger_config=body.get("trigger_config", {}),
         channels=body.get("channels", []),
-        # 受众闸门。缺省 'user' —— 零订阅时与 'tenant' 等价，不是静默行为变更（设计 §3.2）
+        # 受众闸门。缺省 'user' —— 零订阅时与 'tenant' 等价，不是静默行为变更（设计 §3.2）。
+        # ⚠️ 对个人规则（owner 非空）**无意义**，投递时被忽略（见 `resolve_instances` 的 owner 分支）。
         audience=body.get("audience", "user"),
-        notification_template=body.get("notification_template") or "📢 任务告警\n\n任务名称：{{taskName}}\n执行状态：{{status}}\n触发时间：{{time}}\n\n执行结果：成功 {{successCount}} / 失败 {{failedCount}} / 总计 {{totalCount}}\n完成进度：{{progressPct}}\n总耗时：{{duration}}（平均 {{avgDuration}}/条）\n\n详情链接：{{detailUrl}}",
+        notification_template=body.get("notification_template") or _DEFAULT_RULE_TEMPLATE,
         scope_type=body.get("scope_type", "all"),
         scope_config=body.get("scope_config", {}),
         suppress_interval=body.get("suppress_interval", 30),
@@ -326,19 +367,29 @@ async def create_rule(request: Request):
         conditions=body.get("conditions", []),
         condition_groups=body.get("condition_groups", []),
     )
-    result = get_alert_store(get_tenant(request)).create_rule(r)
-    _log(request, "创建告警规则", name)
-    logger.info(f"告警规则创建: name={name} id={result.id}")
+
+
+@router.post("/rules")
+async def create_rule(request: Request):
+    """创建**通用规则**（全租户可见，发租户级渠道）。个人规则见 `POST /my-rules`。"""
+    _require_role(request, "analyst")
+    body = await request.json()
+    result = get_alert_store(get_tenant(request)).create_rule(_rule_from_body(body, ""))
+    _log(request, "创建告警规则", result.name)
+    logger.info(f"告警规则创建: name={result.name} id={result.id}")
     return {"status": "ok", "id": result.id}
 
 
 @router.put("/rules/{rule_id}")
 async def update_rule(rule_id: str, request: Request):
-    """更新告警规则。"""
+    """更新**通用规则**。个人规则一律 404（走 `PUT /my-rules/{rule_id}`）。"""
     _require_role(request, "analyst")
+    store = get_alert_store(get_tenant(request))
+    if not _require_rule_in_scope(store, rule_id, ""):
+        raise HTTPException(status_code=404, detail="规则不存在")
     body = await request.json()
-    result = get_alert_store(get_tenant(request)).update_rule(rule_id, body)
-    if not result:
+    body.pop("owner_user_id", None)   # 归属不可改（store 的白名单也不收，这里挡一层是明说）
+    if not store.update_rule(rule_id, body):
         raise HTTPException(status_code=404, detail="规则不存在")
     _log(request, "更新告警规则", rule_id)
     logger.info(f"告警规则更新: id={rule_id}")
@@ -347,10 +398,12 @@ async def update_rule(rule_id: str, request: Request):
 
 @router.delete("/rules/{rule_id}")
 async def delete_rule(rule_id: str, request: Request):
-    """删除告警规则。"""
+    """删除**通用规则**。个人规则一律 404（走 `DELETE /my-rules/{rule_id}`）。"""
     _require_role(request, "admin")
-    ok = get_alert_store(get_tenant(request)).delete_rule(rule_id)
-    if not ok:
+    store = get_alert_store(get_tenant(request))
+    if not _require_rule_in_scope(store, rule_id, ""):
+        raise HTTPException(status_code=404, detail="规则不存在")
+    if not store.delete_rule(rule_id):
         raise HTTPException(status_code=404, detail="规则不存在")
     _log(request, "删除告警规则", rule_id)
     logger.info(f"告警规则删除: id={rule_id}")
@@ -359,13 +412,106 @@ async def delete_rule(rule_id: str, request: Request):
 
 @router.post("/rules/reorder")
 async def reorder_rules(request: Request):
-    """重排告警规则顺序。"""
+    """重排**通用规则**顺序。个人规则的 id 直接丢掉，不报错也不生效。"""
     _require_role(request, "analyst")
     body = await request.json()
-    rule_ids = body.get("rule_ids", [])
-    get_alert_store(get_tenant(request)).reorder_rules(rule_ids)
+    store = get_alert_store(get_tenant(request))
+    # 只放行通用规则：`reorder_rules` 只按 id+tenant 更新，不筛的话 analyst 能改到
+    # 别人的个人规则的 sort_order（不算越权改内容，但没必要留这个口子）。
+    tenant_ids = {r.id for r in store.list_rules("")}
+    rule_ids = [rid for rid in (body.get("rule_ids") or []) if rid in tenant_ids]
+    store.reorder_rules(rule_ids)
     logger.info(f"告警规则排序: count={len(rule_ids)}")
     return {"status": "ok"}
+
+
+# ═══════════════════════════════════════════════════════════
+# 我的规则（个人作用域，v0.99）
+# ═══════════════════════════════════════════════════════════
+#
+# 作用域与角色是**两个正交的闸门**（同 `/my-channels`）：这里作用域被 `_current_user`
+# 钉死成本人，角色门是 editor+（`alert_personal`）。
+#
+# 一条个人规则「只有本人可见」与「只发给本人」是**同一个 `owner_user_id` 的两面**：
+#   · 可见性 —— 这些端点只列出/只放行 `owner == 我` 的行，`GET /rules` 反向排除它们，
+#     `/alerts/targets` 也按归属过滤（否则私有规则的名字会泄给全租户）；
+#   · 投递 —— `alerts/trigger.py` 把 `rule.owner_user_id` 透传给 `resolve_instances`，
+#     那里**同时跳过**租户级基线与订阅者/发起人两段（见该函数的 owner 分支）。
+# 只做前者不做后者 = 私有规则照样捅进全租户群；只做后者不做前者 = 名字先泄了。
+
+@router.get("/my-rules")
+async def list_my_rules(request: Request):
+    """列出**当前用户**的个人告警规则。"""
+    _require_role(request, "editor")
+    store = get_alert_store(get_tenant(request))
+    return {"rules": [_rule_payload(r) for r in store.list_rules(_current_user(request))]}
+
+
+@router.post("/my-rules")
+async def create_my_rule(request: Request):
+    """创建个人规则。**归属由登录身份钉死**，body 里的 `owner_user_id` 一律忽略。"""
+    _require_role(request, "editor")
+    owner = _current_user(request)
+    body = await request.json()
+    store = get_alert_store(get_tenant(request))
+    result = store.create_rule(_rule_from_body(body, owner))
+    _log(request, "创建个人告警规则", result.name)
+    logger.info(f"个人告警规则创建: tenant={get_tenant(request)} owner={owner} id={result.id}")
+    return {"status": "ok", "id": result.id}
+
+
+@router.put("/my-rules/{rule_id}")
+async def update_my_rule(rule_id: str, request: Request):
+    """更新**自己的**个人规则。非本人（或通用规则）→ 404。"""
+    _require_role(request, "editor")
+    store = get_alert_store(get_tenant(request))
+    if not _require_rule_in_scope(store, rule_id, _current_user(request)):
+        raise HTTPException(status_code=404, detail="规则不存在")
+    body = await request.json()
+    body.pop("owner_user_id", None)   # 归属不可改（同上）
+    if not store.update_rule(rule_id, body):
+        raise HTTPException(status_code=404, detail="规则不存在")
+    _log(request, "更新个人告警规则", rule_id)
+    return {"status": "ok"}
+
+
+@router.delete("/my-rules/{rule_id}")
+async def delete_my_rule(rule_id: str, request: Request):
+    """删除**自己的**个人规则。editor+ **不需要 admin** —— 这是个人的东西。"""
+    _require_role(request, "editor")
+    store = get_alert_store(get_tenant(request))
+    if not _require_rule_in_scope(store, rule_id, _current_user(request)):
+        raise HTTPException(status_code=404, detail="规则不存在")
+    if not store.delete_rule(rule_id):
+        raise HTTPException(status_code=404, detail="规则不存在")
+    _log(request, "删除个人告警规则", rule_id)
+    return {"status": "deleted"}
+
+
+@router.get("/my-history")
+async def list_my_history(request: Request, days: int = Query(30), limit: int = Query(50)):
+    """**我的个人规则**产生的告警历史。
+
+    没有它，编辑者建完规则就永远看不到它有没有发出去 —— `GET /alerts/history` 是全租户
+    视角、analyst+，而那正是编辑者够不到的那一档（哪怕只看自己的）。
+
+    过滤口径：`alert_history` **没有 owner 列**（行上的身份只有 `rule_id`），
+    所以这里按「我的个人规则 id 集合」反查。`alerts/trigger.py` 对所有条目
+    （含 skipped / failed 的 notice）都盖了 `rule_id`，所以配了渠道却没配好那一条
+    也查得到 —— 那正是最需要被看到的一条。
+    """
+    _require_role(request, "editor")
+    store = get_alert_store(get_tenant(request))
+    my_ids = {r.id for r in store.list_rules(_current_user(request))}
+    hist = [h for h in store.list_history(days=days, limit=1000) if h.rule_id in my_ids]
+    return {"history": [
+        {"id": h.id, "rule_id": h.rule_id, "rule_name": h.rule_name,
+         "task_id": h.task_id, "task_name": h.task_name,
+         "triggered_at": h.triggered_at, "channel": h.channel,
+         "status": h.status, "message": h.message, "error": h.error,
+         "created_at": h.created_at}
+        for h in hist[:limit]
+    ]}
 
 
 # ═══════════════════════════════════════════════════════════
@@ -377,8 +523,13 @@ async def reorder_rules(request: Request):
 # 角色门的分界线是**作用域是不是被 `_current_user` 钉死**，不是「读还是写」：
 #   · 个人自服务（本组 + `/my-channels` 全组 + `/targets`）→ **viewer+**
 #   · 租户级（`/channels`、`/rules`、`GET /subscriptions` 全租户名单、`/history` 全组）→ **analyst+**
+#   · 个人规则（`/my-rules` 全组 + `/my-history`，见 `alert_personal`）→ **editor+**
+#     —— 作用域同样被 `_current_user` 钉死，只是能力更重：订个通知渠道 ≠ 定义一条
+#     「什么时候算异常」的判据，所以它比上面那半高一档，而不是跟着 viewer+。
 # v0.91 曾把整个 /alerts 读侧统一抬到 analyst+，代价是 viewer/editor 连自己的通知偏好都配不了；
-# v0.98 把个人那一半放回来（SSRF 的风险改由写侧地址闸门承担，见 `/my-channels` docstring）。
+# v0.98 把个人那一半放回来（SSRF 的风险改由写侧地址闸门承担，见 `/my-channels` docstring）；
+# v0.99 在其上再加**个人规则**这一档（editor+），三档的判据始终是同一个：
+# **作用域有没有被 `_current_user` 钉死**，越钉越死 → 越可以放开给低角色，能力越重 → 门槛越高。
 
 @router.get("/subscriptions/mine")
 async def list_my_subscriptions(request: Request):
@@ -394,9 +545,24 @@ async def add_subscription(request: Request):
     _require_role(request, "viewer")
     body = await request.json()
     store = get_alert_store(get_tenant(request))
-    ok = store.add_subscription(_current_user(request),
-                                str(body.get("target_type") or ""),
-                                str(body.get("target_id") or ""))
+    target_type = str(body.get("target_type") or "")
+    target_id = str(body.get("target_id") or "")
+
+    # 🔴 **个人规则不可订阅**（v0.99）。`store.add_subscription` 不校验目标是否存在/可见，
+    # 不堵的话任何人知道 rule id 就能插一行订阅 —— 虽然个人规则恒发本人、这行订阅在投递上
+    # 完全无效（`resolve_instances` 的 owner 分支跳过 ② 段），但它会污染
+    # `GET /subscriptions?target_type=rule&target_id=…` 的名单，也会让人在界面上以为自己「订上了」。
+    # 语义上没有意义的行为，在最靠近写入的地方拒掉。
+    #
+    # ⚠️ 这里**直接 `get_rule` 而不是 `_require_rule_in_scope(store, id, "")`**：后者对
+    # 「不存在的 id」也返回 None，照它写会把「订阅一个不存在的规则」从**允许**（现状：留下死行）
+    # 变成 400 —— 那是另一件事，别顺手改掉。只在「规则确实存在且属于某人」时拒。
+    if target_type == "rule" and target_id:
+        rule = store.get_rule(target_id)
+        if rule and (rule.owner_user_id or ""):
+            raise HTTPException(status_code=400,
+                                detail="个人规则只通知规则所有者本人，无需订阅")
+    ok = store.add_subscription(_current_user(request), target_type, target_id)
     if not ok:
         raise HTTPException(status_code=400,
                             detail="target_type 必须是 rule / source / cost_model 之一，且 target_id 不能为空")
@@ -546,8 +712,15 @@ def _target_row(*, target_type: str, target_id: str, event: str, name: str,
     }
 
 
-def _verdict(*, subscribed: bool, audience: str, subscribable: bool) -> str:
-    """与 `resolve_instances` ② 段同口径的「会不会发到我」。
+def _verdict(*, subscribed: bool, audience: str, subscribable: bool, owner: str = "") -> str:
+    """与 `resolve_instances` 同口径的「会不会发到我」。
+
+    `owner` 非空 = **我的个人规则** —— 走的是 `resolve_instances` 的 owner 分支：
+    受众恒为我自己、**跳过租户级基线与订阅/发起人两段**，所以前三类 verdict 一个都不适用。
+
+    🔴 **`mine` 必须排在 `subscribable` 之前**：个人规则也是 `subscribable=False`
+    （订阅自己恒发的规则没有意义），先判 `subscribable` 会把它 early-return 成 `"system"`
+    —— 「系统级通知」与「你自己的私有规则」是完全相反的两件事。
 
     🔴 **刻意没有 `initiator` 这一类。** 受众的另一半是发起人种子，而它来自**触发那一刻**
     的 `task.created_by`（`alerts/trigger.py`），不是规则的静态属性 ——
@@ -555,6 +728,8 @@ def _verdict(*, subscribed: bool, audience: str, subscribable: bool) -> str:
     把不可知的东西说成可知比不显示更糟，所以规则行另给一个静态布尔 `initiator_seed`，
     由前端文案说明「你自己发起的任务触发它时也会发你一份」。
     """
+    if owner:
+        return "mine"
     if not subscribable:
         return "system"
     if audience == "tenant":
@@ -562,13 +737,20 @@ def _verdict(*, subscribed: bool, audience: str, subscribable: bool) -> str:
     return "subscribed" if subscribed else "not_subscribed"
 
 
-def _rule_targets(store, ch: str, subs: set, hist: dict) -> list[dict]:
+def _rule_targets(store, ch: str, subs: set, hist: dict, me: str = "") -> list[dict]:
     # 条件摘要走服务端唯一实现（`alerts/trigger.py`）—— user.html 是手写页，拿不到 SPA 的
     # `condText`，在那里再抄一遍就是第三份会漂移的 label 表。
     from ..alerts.trigger import summarize_conditions
 
     rows = []
     for r in store.list_rules():
+        owner = r.owner_user_id or ""
+        # 🔴 归属过滤：只出「通用规则」+「我自己的个人规则」。
+        # 这张表是 viewer+（v0.98 降的），不过滤就会把**别人私有规则的名字**列给全租户 ——
+        # 与 `GET /rules` 只出通用规则是同一条理由，只是这里还得放行我自己的那些
+        # （否则「我的规则会通过这个渠道找到我」这个问题的答案里会缺一块）。
+        if owner and owner != me:
+            continue
         chans = list(r.channels or [])
         if not _hits(chans, ch):
             continue
@@ -577,11 +759,17 @@ def _rule_targets(store, ch: str, subs: set, hist: dict) -> list[dict]:
             module="extraction", enabled=r.enabled, channels=chans,
             audience=r.audience or "user",
             condition=summarize_conditions(r), scope=_scope_text(r),
+            # 个人规则**不可订阅**：它恒发本人，订阅它是空的（后端也会 400 拒掉）。
+            subscribable=not owner,
         )
-        row["initiator_seed"] = True
+        # 个人规则没有「订阅者 ∪ 发起人」那一半 —— 收件人被钉死成所有者一个人，
+        # 所以 `initiator_seed` 必须为 False。写 True 会让人以为「别人跑任务我也收得到」。
+        row["initiator_seed"] = not owner
+        row["owner_user_id"] = owner
         row["subscribed"] = ("rule", r.id) in subs
         row["reaches_me"] = _verdict(subscribed=row["subscribed"],
-                                     audience=row["audience"], subscribable=True)
+                                     audience=row["audience"],
+                                     subscribable=not owner, owner=owner)
         row["last"] = _last_payload(hist.get(("r", r.id, ch)))
         rows.append(row)
     return rows
@@ -769,7 +957,7 @@ async def list_alert_targets(request: Request, channel: str = Query("")):
         except Exception as e:
             logger.warning("⚠️ 判定个人渠道可用性失败（按不可用呈现）: %s", e)
 
-    rows = (_rule_targets(store, ch, subs, hist)
+    rows = (_rule_targets(store, ch, subs, hist, me)
             + _source_targets(tenant, ch, subs, hist)
             + _cost_targets(tenant, ch, subs)
             + _patrol_targets(ch))

@@ -173,6 +173,63 @@ def test_rule_rows_carry_initiator_seed_but_never_a_verdict(_users):
 
 
 # ═══════════════════════════════════════════════════════════
+# 个人规则（v0.99）：见得到自己的、见不到别人的
+# ═══════════════════════════════════════════════════════════
+
+def test_my_personal_rule_row_is_marked_mine(_users):
+    """🔴 自己的个人规则：`reaches_me='mine'` + 不可订阅 + 无发起人种子。
+
+    `mine` 必须在 `_verdict` 里**排在 `subscribable` 判断之前** —— 个人规则也是
+    `subscribable=False`，先判那个会把它 early-return 成 `"system"`（「系统级通知」），
+    与「你自己的私有规则」正好是相反的两件事。
+    """
+    from octoever.alerts.store import get_alert_store
+    _make_rule(get_alert_store(_TENANT), name="我的私有规则", channels=["wecom"],
+               owner_user_id="tgt_ana")
+
+    row = _by_type(_targets(_client("tgt_ana", "analyst"), "wecom"), "rule")[0]
+    assert row["reaches_me"] == "mine"          # 不是 "system"
+    assert row["subscribable"] is False
+    assert row["initiator_seed"] is False       # 收件人被钉死成本人，没有发起人那一半
+    assert row["owner_user_id"] == "tgt_ana"
+    assert row["subscribed"] is False
+
+
+def test_other_persons_personal_rule_is_invisible(_users):
+    """🔴 别人的个人规则**完全不出现在我的表里**（连名字都不给）。
+
+    这张表是 viewer+ —— 不过滤就等于把每个人私有规则的名字列给全租户。
+    与 `GET /rules` 只出通用规则是同一条理由，只是这里还得放行我自己的那些。
+    """
+    from octoever.alerts.store import get_alert_store
+    store = get_alert_store(_TENANT)
+    _make_rule(store, name="别人的私有规则", channels=["wecom"], owner_user_id="tgt_view")
+
+    an = _client("tgt_ana", "analyst")
+    view = _client("tgt_view", "viewer")
+
+    assert _by_type(_targets(an, "wecom"), "rule") == []
+    # 本人（viewer 身份）看得到自己那条 —— 降门到 viewer+ 之后这条依然成立
+    mine = _by_type(_targets(view, "wecom"), "rule")
+    assert [r["name"] for r in mine] == ["别人的私有规则"]
+    assert mine[0]["reaches_me"] == "mine"
+
+
+def test_common_and_personal_rules_coexist_in_targets(_users):
+    """通用规则与我的个人规则**同表并存**，各自的 verdict 互不串味。"""
+    from octoever.alerts.store import get_alert_store
+    store = get_alert_store(_TENANT)
+    _make_rule(store, name="通用规则", channels=["wecom"])
+    _make_rule(store, name="我的私有规则", channels=["wecom"], owner_user_id="tgt_ana")
+
+    rows = {t["name"]: t for t in _by_type(_targets(_client("tgt_ana", "analyst"), "wecom"), "rule")}
+    assert rows["通用规则"]["reaches_me"] == "not_subscribed"
+    assert rows["通用规则"]["subscribable"] is True and rows["通用规则"]["initiator_seed"] is True
+    assert rows["我的私有规则"]["reaches_me"] == "mine"
+    assert rows["我的私有规则"]["subscribable"] is False
+
+
+# ═══════════════════════════════════════════════════════════
 # 🔴 成本模型的 join key
 # ═══════════════════════════════════════════════════════════
 

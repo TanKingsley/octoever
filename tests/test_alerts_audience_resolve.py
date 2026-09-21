@@ -273,6 +273,122 @@ def test_no_channel_types_reports_nothing():
 
 
 # ═══════════════════════════════════════════════════════════
+# 个人规则（v0.99）：收件人恒为所有者本人 —— 本轮唯一的真安全问题
+# ═══════════════════════════════════════════════════════════
+#
+# `owner_user_id` 非空 = 个人规则，①② 两段**同时跳过**。下面四条断言把这件事拆成
+# 「必须有谁」与「必须没有谁」两半，任何一半单独被破坏都还是一条能跑通的实现：
+#
+# | 断言 | 被破坏后的症状 |
+# |---|---|
+# | ① 所有者本人在内 | 私有规则**一条都发不出去**（静默） |
+# | ② 租户级基线**不在**内 | 私有规则捅进**全租户群** |
+# | ③ 订阅者**不在**内 | 订阅过租户级规则的人被私有规则顺带命中 |
+# | ④ `initiator`（另一个人）**不在**内 | **别人跑一次任务，我的私有规则发到他的个人渠道** |
+
+
+def test_personal_rule_reaches_only_the_owner():
+    """核心不变式：④ 条断言一次全钉，租户级/订阅者/发起人三者都得缺席。"""
+    store = get_alert_store(TENANT)
+    _enable(store, "wecom", "", {"webhook_url": "https://corp"})     # 租户级基线（必须缺席）
+    _enable(store, "wecom", _ALICE, {"webhook_url": "https://alice"})
+    _enable(store, "wecom", _BOB, {"webhook_url": "https://bob"})     # 发起人（必须缺席）
+    store.add_subscription(_BOB, "rule", "my-rule-1")                 # 订阅者（必须缺席）
+
+    instances, notices = store.resolve_instances(
+        ["wecom"], audience="user", initiator=_BOB,
+        target_type="rule", target_id="my-rule-1", owner_user_id=_ALICE)
+
+    assert _owners(instances) == [_ALICE]                      # ① 只有所有者本人
+    assert [i.config["webhook_url"] for i in instances] == ["https://alice"]
+    assert "" not in _owners(instances)                        # ② 无租户级基线
+    assert _BOB not in _owners(instances)                      # ③ + ④ 无订阅者/发起人
+    assert notices == []                                       # 发到了就不该有 failed 条
+
+
+def test_personal_rule_ignores_audience_tenant():
+    """`audience` 对个人规则**无意义** —— 传 'tenant' 也不能放宽成发基线。"""
+    store = get_alert_store(TENANT)
+    _enable(store, "wecom", "", {"webhook_url": "https://corp"})
+    _enable(store, "wecom", _ALICE, {"webhook_url": "https://alice"})
+
+    instances, _ = store.resolve_instances(
+        ["wecom"], audience="tenant", owner_user_id=_ALICE)
+
+    assert _owners(instances) == [_ALICE]
+
+
+def test_personal_rule_missing_channel_is_failed_not_skipped():
+    """个人渠道没配好 → `failed` 且措辞说到「没有发出去」。
+
+    🔴 不能用 `skipped`：历史屏把 `skipped` 渲染成「已抑制」，读起来像
+    「我们选择不打扰你」—— 与「你这条规则一条都没发出去」正好相反。
+    """
+    store = get_alert_store(TENANT)
+    _enable(store, "wecom", "", {"webhook_url": "https://corp"})   # 租户级配了也没用
+    store.add_subscription(_ALICE, "rule", "r1")
+
+    instances, notices = store.resolve_instances(
+        ["wecom"], owner_user_id=_ALICE)
+
+    assert instances == []                                     # 约束 1：不回落租户级
+    assert _skip_reasons(notices) == [("wecom", _ALICE)]
+    assert notices[0]["status"] == "failed"
+    assert "没有发出去" in notices[0]["reason"]
+
+
+def test_personal_rule_with_no_channels_reports_nothing():
+    """渠道列表为空 → 零记录（与 `test_no_channel_types_reports_nothing` 同口径）。"""
+    store = get_alert_store(TENANT)
+    _enable(store, "wecom", _ALICE)
+    instances, notices = store.resolve_instances([], owner_user_id=_ALICE)
+    assert instances == [] and notices == []
+
+
+def test_personal_rule_email_borrows_tenant_smtp_without_polluting_cache():
+    """约束 5 走 owner 段时同样成立 —— 两条路径共用 `_personal_instance`，这里验的是**没抄漏**。"""
+    store = get_alert_store(TENANT)
+    _enable(store, "email", "", dict(_TENANT_SMTP))
+    _enable(store, "email", _ALICE, {"to_addrs": ["alice@corp"]})
+
+    instances, _ = store.resolve_instances(["email"], owner_user_id=_ALICE)
+
+    assert _owners(instances) == [_ALICE]
+    assert instances[0].config["smtp_host"] == "smtp.corp"
+    assert instances[0].config["to_addrs"] == ["alice@corp"]
+    # 就地改会把这个密码写进缓存里的个人实例
+    assert store.get_channel("email", _ALICE).config == {"to_addrs": ["alice@corp"]}
+
+
+def test_personal_rule_email_requires_tenant_smtp():
+    """租户级邮件缺失 → 个人邮件也发不出（借不到凭据），同样记 failed 不回落。"""
+    store = get_alert_store(TENANT)
+    _enable(store, "email", _ALICE, {"to_addrs": ["alice@corp"]})
+
+    instances, notices = store.resolve_instances(["email"], owner_user_id=_ALICE)
+
+    assert instances == []
+    assert notices[0]["status"] == "failed"
+    assert notices[0]["owner_user_id"] == _ALICE
+
+
+def test_empty_owner_user_id_is_the_old_behaviour():
+    """`owner_user_id=""`（5 个非规则调用点）必须与改造前**逐字一致**：租户级 + 订阅者都发。"""
+    store = get_alert_store(TENANT)
+    _enable(store, "wecom", "")
+    _enable(store, "wecom", _ALICE)
+    store.add_subscription(_ALICE, "rule", "r1")
+
+    a, _ = store.resolve_instances(["wecom"], audience="user",
+                                   target_type="rule", target_id="r1")
+    b, _ = store.resolve_instances(["wecom"], audience="user",
+                                   target_type="rule", target_id="r1",
+                                   owner_user_id="")
+
+    assert _owners(a) == _owners(b) == ["", _ALICE]
+
+
+# ═══════════════════════════════════════════════════════════
 # 订阅 CRUD
 # ═══════════════════════════════════════════════════════════
 

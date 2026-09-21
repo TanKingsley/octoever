@@ -108,6 +108,37 @@ def test_unsubscribe_only_affects_caller(_users):
                       params={"target_type": "rule", "target_id": "r1"}).status_code == 404
 
 
+def test_personal_rule_cannot_be_subscribed(_users):
+    """🔴 v0.99：个人规则恒发本人，订阅它是**空的** —— 在写入处直接 400。
+
+    `store.add_subscription` 不校验目标是否存在/可见，不堵的话任何人知道 rule id 就能插一行。
+    那行在投递上完全无效（`resolve_instances` 的 owner 分支跳过订阅段），但它会污染
+    `GET /subscriptions?target_type=rule&target_id=…` 的名单，也会让人在界面上以为自己订上了。
+
+    ⚠️ 同时钉住**没有顺手改掉**的另一件事：订阅一个**不存在的**规则 id 仍然 200 ——
+    那是本特性之前就有的行为（留下死行），不在这一轮的范围内。
+    """
+    from octoever.alerts.store import AlertRule, get_alert_store
+    store = get_alert_store(_TENANT)
+    personal = store.create_rule(AlertRule(name="某人的私有规则", channels=["wecom"],
+                                           owner_user_id="sub_alice"))
+
+    bob = _client("sub_bob", "analyst")
+    r = bob.post("/api/v1/alerts/subscriptions",
+                 json={"target_type": "rule", "target_id": personal.id})
+    assert r.status_code == 400, r.text
+    assert "本人" in r.text
+    assert store.list_subscribers("rule", personal.id) == set()
+
+    # 通用规则照常可订阅
+    common = store.create_rule(AlertRule(name="通用规则", channels=["wecom"]))
+    assert bob.post("/api/v1/alerts/subscriptions",
+                    json={"target_type": "rule", "target_id": common.id}).status_code == 200
+    # 不存在的 id 仍是 200（既有行为，未改）
+    assert bob.post("/api/v1/alerts/subscriptions",
+                    json={"target_type": "rule", "target_id": "nope"}).status_code == 200
+
+
 def test_tenant_wide_listing_requires_analyst(_users):
     """🔴 分界线：**全租户名单**（管理视角）要 analyst，**自己的订阅**谁都能管（v0.98）。
 

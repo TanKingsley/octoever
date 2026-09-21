@@ -51,11 +51,17 @@ async def check_and_trigger(
         message = _build_message(rule, task)
 
         # 发送 —— 受众 = 规则订阅者 ∪ 发起人种子（task.created_by，零额外查询）
+        #
+        # 🔴 `owner_user_id` 非空 = 个人规则：收件人**恒为规则所有者本人**，
+        # 上面那两样（`audience` 与 `initiator`）在解析层被整体忽略。别以为传了没用就删掉 ——
+        # `initiator` 与所有者是**不同的人**（前者是触发者的 `task.created_by`），
+        # 个人规则分支靠「同时跳过 ① 与 ②」来保证不投给别人，参数照传只是把 diff 压到最小。
         entries = await deliver_alert(
             store, rule.channels, message,
             audience=rule.audience,
             initiator=task.created_by or "",
             target_type="rule", target_id=rule.id,
+            owner_user_id=rule.owner_user_id,
         )
 
         # 记录历史

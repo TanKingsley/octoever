@@ -91,10 +91,17 @@ class AlertChannel:
 
 @dataclass
 class AlertRule:
-    """告警规则。"""
+    """告警规则。
+
+    `owner_user_id` 决定**两件事**，且它们必须同时成立（见 `resolve_instances` 的 owner 分支）：
+    **谁能看见/编辑它**，以及**它把消息发给谁**。
+    `''` = 通用规则（全租户可见，analyst+ 维护，走租户级基线 + 订阅/发起人两段）；
+    非空 = 该用户的个人规则（只有本人可见，且**只投给他自己的个人渠道**）。
+    """
 
     id: str = ""
-    name: str = ""              # 规则名称，2-50字，唯一
+    owner_user_id: str = ""     # "" = 通用规则；非空 = 该用户的个人规则
+    name: str = ""              # 规则名称，2-50字
     enabled: bool = True
 
     # ── 触发条件 ──
@@ -105,6 +112,8 @@ class AlertRule:
     channels: list[str] = field(default_factory=list)  # ["wecom", "email"]
     # 受众闸门：'tenant' = 只发租户级实例、忽略全部订阅；'user' = 租户级基线 + 订阅者/发起人的个人实例。
     # 默认 'user' —— 零订阅时两者等价（谁能收到个人渠道由**显式订阅行**决定，不由默认值决定）。
+    # ⚠️ **对个人规则（owner_user_id 非空）无意义** —— 收件人恒为所有者，两段都不走。
+    # 编辑器对个人规则隐藏这个下拉；后端原样存、投递时忽略。
     audience: str = "user"
     notification_template: str = "任务【{{taskName}}】{{status}}\n时间: {{time}}\n详情: {{detailUrl}}"
 
@@ -208,7 +217,8 @@ class AlertStore:
             self._rules = {}
             for r in rule_rows:
                 self._rules[r.id] = AlertRule(
-                    id=r.id, name=r.name or "", enabled=bool(r.enabled),
+                    id=r.id, owner_user_id=r.owner_user_id or "",
+                    name=r.name or "", enabled=bool(r.enabled),
                     trigger_type=r.trigger_type or "task_status",
                     trigger_config=r.trigger_config if r.trigger_config else {},
                     channels=r.channels if r.channels else [],
@@ -505,7 +515,8 @@ class AlertStore:
 
     def resolve_instances(self, channels: list[str], *, audience: str = "user",
                           initiator: str = "", target_type: str = "",
-                          target_id: str = "") -> tuple[list[AlertChannel], list[dict]]:
+                          target_id: str = "",
+                          owner_user_id: str = "") -> tuple[list[AlertChannel], list[dict]]:
         """把「渠道类型列表」解析成「要发哪几个渠道实例」（见设计 §4）。
 
         🔴 **入参是基本类型，不是 `AlertRule` 对象** —— 6 个调用点里只有
@@ -518,6 +529,9 @@ class AlertStore:
         只有调用点知道该填什么。解析层若顺手写历史，这些字段就成了空串，
         「哪条规则、哪个任务」在告警历史里直接丢失。所以这里只**报告**发生了什么，
         由调用点盖好元数据后落库。
+
+        `owner_user_id` 非空 = **个人规则**：收件人恒为规则所有者本人，
+        ① 租户级基线 与 ② 订阅者/发起人两段**同时跳过**（详见下方 owner 分支）。
 
         - `instances` 按**实例 id** 去重（约束 2），调用方按序发送；
         - `notices` = `[{"channel", "owner_user_id", "status", "reason"}]`。
@@ -547,54 +561,109 @@ class AlertStore:
             notices.append({"channel": ch_type, "owner_user_id": uid,
                             "status": status, "reason": reason})
 
-        # ① 租户级基线 —— **两种 audience 都发**（叠加语义，见 §3.3）
-        for t in ch_types:
-            _take(self.get_channel(t, ""))
+        def _personal_instance(t: str, uid: str, tenant_email) -> AlertChannel | None:
+            """取 `uid` 的个人实例（含 email 借租户级 SMTP），`None` = 未配置/未启用。
 
-        # ② 受众 = 显式订阅 ∪ 发起人种子（audience='tenant' = 系统级闸门，跳过这一步）
-        if normalize_audience(audience) != "tenant":
-            users = self.list_subscribers(target_type, target_id) if target_type else set()
-            if initiator:
-                users.add(initiator)
+            🔴 **两段共用（② 受众段 与 owner 段）**，所以它必须是助手的形状：
+            email 借凭据那条**约束 5** 一旦被抄成两份，就必然有一份会漏掉 `_dc_replace`，
+            而漏掉它 = 把租户级 SMTP 密码写进缓存里的个人实例，
+            随后 `list_channels(uid)` 把它原样吐给前端。**措辞留给调用方**（两段的
+            「为什么跳过了」说得不是一回事），这里只负责取实例。
+            """
+            inst = self.get_channel(t, uid)
+            if not inst or not inst.enabled:
+                return None
+            if t == "email":
+                if not tenant_email or not tenant_email.enabled:
+                    return None
+                # 约束 5：白名单式合并。**必须复制**（_dc_replace）而不是就地改 config ——
+                # inst 是 self._channels 里的活对象，就地改会把租户级 SMTP 密码写进
+                # 缓存里的个人实例，随后 list_channels('alice') 就会把它原样吐给前端。
+                return _dc_replace(inst, config=_personal_email_config(
+                    inst.config, tenant_email.config))
+            return inst
 
-            # 个人邮件要借租户级的 SMTP 凭据，先取一次（只有类型里真有 email 才取）
-            tenant_email = self.get_channel("email", "") if "email" in ch_types else None
+        # 个人邮件要借租户级的 SMTP 凭据，先取一次（两段都要用；只有类型里真有 email 才取）
+        tenant_email = self.get_channel("email", "") if "email" in ch_types else None
 
-            for uid in sorted(users):
-                if not uid:
+        if owner_user_id:
+            # ── 个人规则（v0.99）：收件人**恒为规则所有者本人** ──────────────────────
+            #
+            # 🔴 ① 与 ② **两段同时跳过**，这不是优化而是语义本身：
+            #   · 跳过 ① —— 否则私有规则会把消息捅进**全租户群**（租户级基线是无条件发的）；
+            #   · 跳过 ② —— 否则会按 `订阅者 ∪ initiator` 投给**别人**。`initiator` 是
+            #     **触发那一刻的 `task.created_by`**（`alerts/trigger.py`），不是规则的静态属性：
+            #     一条 `scope_type='all'` 的私有规则会被任何人发起的任务触发，漏放这条
+            #     就等于「别人跑一次任务，能让我的私有规则把消息发到他的个人渠道」。
+            # 现有 `audience` 的两个取值都表达不了这个口径（'tenant' 反而更宽地发基线），
+            # 所以它走的是**独立参数**而不是第三个 audience 取值。
+            for t in ch_types:
+                inst = _personal_instance(t, owner_user_id, tenant_email)
+                if inst is None:
+                    # 约束 1 的同一条理由：**不回落**。个人规则没有租户级兜底可言 ——
+                    # 那正是它要避开的东西。
+                    #
+                    # ⚠️ 这里是 `failed` 而**不是** `skipped`（② 段那种）。同是「实例没配好」，
+                    # 含义却相反：② 段里租户级基线已经在 ① 发过了，少发一份只是没加成；
+                    # 个人规则**一条都没发出去**，用户得去配渠道才行。
+                    # 用 `skipped` 会让历史屏把它渲染成「已抑制」（`AlertsView.vue` 的
+                    # alertDetail 状态映射），读起来像「我们选择不打扰你」—— 与事实相反。
+                    _note(t, owner_user_id,
+                          f"你的个人渠道「{t}」未配置或未启用，本条告警**没有发出去**"
+                          f"（个人规则只发本人、不回落租户级）",
+                          status="failed")
                     continue
-                for t in ch_types:
-                    inst = self.get_channel(t, uid)
-                    if not inst or not inst.enabled:
-                        # 约束 1：**不回落**。回落没有意义 —— 租户级已在 ① 无条件发过了。
-                        _note(t, uid, f"个人渠道「{t}」未配置或未启用，已跳过（不回落租户级）")
+                _take(inst)
+        else:
+            # ① 租户级基线 —— **两种 audience 都发**（叠加语义，见 §3.3）
+            for t in ch_types:
+                _take(self.get_channel(t, ""))
+
+            # ② 受众 = 显式订阅 ∪ 发起人种子（audience='tenant' = 系统级闸门，跳过这一步）
+            if normalize_audience(audience) != "tenant":
+                users = self.list_subscribers(target_type, target_id) if target_type else set()
+                if initiator:
+                    users.add(initiator)
+
+                for uid in sorted(users):
+                    if not uid:
                         continue
-                    if t == "email":
-                        if not tenant_email or not tenant_email.enabled:
-                            _note(t, uid, "个人邮件渠道沿用租户级 SMTP 配置，当前租户级「邮件」渠道未启用，已跳过")
+                    for t in ch_types:
+                        inst = _personal_instance(t, uid, tenant_email)
+                        if inst is None:
+                            # 约束 1：**不回落**。回落没有意义 —— 租户级已在 ① 无条件发过了。
+                            _note(t, uid, f"个人渠道「{t}」未配置或未启用，已跳过（不回落租户级）")
                             continue
-                        # 约束 5：白名单式合并。**必须复制**（_dc_replace）而不是就地改 config ——
-                        # inst 是 self._channels 里的活对象，就地改会把租户级 SMTP 密码写进
-                        # 缓存里的个人实例，随后 list_channels('alice') 就会把它原样吐给前端。
-                        inst = _dc_replace(inst, config=_personal_email_config(
-                            inst.config, tenant_email.config))
-                    _take(inst)
+                        _take(inst)
 
         # ③ 兜底：某类型**一条记录都没产生** → 记一条 failed。
         #    这是「我配了渠道怎么没收到」的另一半线索 —— 引入受众之前，源里写了 channels
         #    但渠道实例未启用会留下这行 failed（且让调用方闩锁）。受众改造不能把它弄丢：
         #    没有订阅者时（= 今天所有存量配置）这里的行为与改造前**逐字一致**。
+        #    ⚠️ owner 段走不到这里：它对每个类型要么 `_take` 要么 `_note(..., failed)`，
+        #    两者都会把该类型记进 `reported`。
         for t in ch_types:
             if t not in reported:
-                _note(t, "", "渠道未配置或未启用", status="failed")
+                _note(t, owner_user_id, "渠道未配置或未启用", status="failed")
 
         return out, notices
 
     # ── 规则 CRUD ──
 
-    def list_rules(self) -> list[AlertRule]:
+    def list_rules(self, owner_user_id: str | None = None) -> list[AlertRule]:
+        """**三态**作用域过滤（照 `list_channels(owner_user_id)` 的读法）：
+
+        - `None`（默认）= **全部** —— 发送侧 `alerts/trigger.py` 用它，
+          通用规则与**同租户每个人的个人规则**一起求值；
+        - `""`          = 通用规则（租户级，全租户可见）；
+        - `"<用户名>"`  = 该用户的个人规则。
+
+        🔴 三个取值都有真实调用方，别把 `None` 和 `""` 合成一个 —— 合了之后
+        发送侧就再也看不到个人规则，症状是「规则建好了、一条都不发」且毫无报错。
+        """
         self._ensure_loaded()
-        rules = list(self._rules.values())
+        rules = [r for r in self._rules.values()
+                 if owner_user_id is None or (r.owner_user_id or "") == owner_user_id]
         rules.sort(key=lambda r: r.created_at or "", reverse=True)
         return rules
 
@@ -608,7 +677,10 @@ class AlertStore:
 
         self._ensure_loaded()
         if not rule.id:
-            rule.id = _hash_id(rule.name + _now())
+            # 🔴 owner 也要拌进 hash：不拌的话，**两个用户在同一秒建一条同名规则**会算出
+            # 同一个 id，第二个人的规则会把第一个人的**顶掉**（主键相同 = UPDATE 语义）。
+            # 存量 id 不回填 —— `_hash_id` 只用于新建，老规则 id 保持原样即可。
+            rule.id = _hash_id(f"{rule.owner_user_id or ''}|{rule.name}|{_now()}")
         rule.created_at = rule.created_at or _now()
         rule.updated_at = _now()
         if not rule.sort_order:
@@ -617,7 +689,8 @@ class AlertStore:
         session = get_meta_session()
         try:
             row = AR(
-                id=rule.id, tenant_id=self._tenant_id, name=rule.name,
+                id=rule.id, tenant_id=self._tenant_id,
+                owner_user_id=rule.owner_user_id or "", name=rule.name,
                 enabled=rule.enabled, trigger_type=rule.trigger_type,
                 trigger_config=rule.trigger_config,
                 channels=rule.channels, audience=normalize_audience(rule.audience),
@@ -648,6 +721,10 @@ class AlertStore:
         from ..models.alerts import AlertRule as AR
 
         self._ensure_loaded()
+        # 🔴 `owner_user_id` **刻意不在白名单里** —— 归属创建后不可改。
+        # 加进来就等于「一个 PUT 就能把别人的规则过继给自己」或反过来把私有规则
+        # 推给全租户（`owner=''` = 通用 = 全租户可见 + 发租户级渠道）。
+        # 作用域只能由路由层的 `_current_user` 在建/删时决定。
         allowed = {"name", "enabled", "trigger_type", "trigger_config",
                    "conditions", "condition_groups",
                    "channels", "audience", "notification_template",

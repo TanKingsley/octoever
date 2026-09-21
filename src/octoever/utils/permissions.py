@@ -31,7 +31,11 @@ PERMISSIONS = {
     "review":       60,  # 审校记录管理
     "chain":        60,  # 任务链管理
     "extraction":   60,  # 数据抽取配置/任务
-    "alert":        60,  # 告警配置/重发
+    "alert":        60,  # 告警配置/重发（**租户级**规则、渠道、全量历史）
+    # 个人告警规则（v0.99）：只有本人可见、只投给本人自己的个人渠道。
+    # 比 `alert` 低一档 —— 它是**个人自服务**，与个人渠道/订阅同一性质；
+    # 而「配个通知渠道」比「定义一条什么时候算异常的判据」轻，故后者留在 editor+。
+    "alert_personal": 40,  # editor+
     "cost":         60,  # 成本统计查看
     "system_config": 100, # admin only
     "user_manage":   100, # admin only
