@@ -828,7 +828,9 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 .welcome p { color:var(--text-secondary); font-size:14px; }
 .welcome-subtitle { font-size:18px !important; font-style:italic; color:var(--text-dim) !important; letter-spacing:1px; animation:subtitle-in .8s ease-out; }
 @keyframes subtitle-in { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
-.welcome-db { display:inline-flex; align-items:center; gap:6px; padding:6px 16px; background:var(--surface); border:1px solid var(--border); border-radius:16px; font-size:12px; color:var(--text-secondary); margin-bottom:20px; }
+/* 库状态胶囊：与下方「两种问法」切换条**同宽同高同圆角**（共同尺寸定义在 .welcome-modes 那条注释旁）。
+   宽度原本随文字变，这里改成 min-width 才可能与切换条相等。 */
+.welcome-db { display:inline-flex; align-items:center; justify-content:center; gap:6px; box-sizing:border-box; min-width:220px; height:32px; padding:0 16px; background:var(--surface); border:1px solid var(--border); border-radius:16px; font-size:12px; color:var(--text-secondary); margin-bottom:20px; }
 .welcome-db em { color:var(--success); font-style:normal; font-weight:500; }
 .welcome-db-dot { width:7px; height:7px; border-radius:50%; flex-shrink:0; }
 .welcome-db-dot.ok { background:var(--success); }
@@ -845,6 +847,25 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 .welcome-hot-chip { padding:6px 14px; background:var(--surface); border:1px solid var(--border); border-radius:16px; cursor:pointer; font-size:11px; color:var(--text); white-space:nowrap; transition:all var(--transition); }
 .welcome-hot-chip:hover { border-color:var(--primary); color:var(--primary); background:var(--primary-light); }
 .welcome-hot-chip em { font-size:9px; color:var(--text-dim); font-style:normal; margin-left:4px; }
+
+/* 空态「两种问法」切换（SQL / RAG）。与输入框上方那组按钮共用 Q.opts.qaMode，只是同一状态的第二个入口。
+   尺寸与上面那个库状态胶囊**逐项对齐**：min-width 220 / height 32 / border-radius 16 / font-size 12。
+   改这里请连同 .welcome-db 一起改，否则两个胶囊就不成对了。 */
+.welcome-modes { display:inline-flex; align-items:center; gap:2px; box-sizing:border-box; min-width:220px; height:32px; padding:0 3px; margin-bottom:12px; background:var(--surface); border:1px solid var(--border); border-radius:16px; font-size:12px; }
+/* flex:1 —— 两段等分撑满整条，不留左右空档；横向 padding 只当极窄屏的下限，不参与撑宽 */
+.welcome-mode-btn { flex:1; height:26px; padding:0 4px; border:0; border-radius:13px; background:transparent; color:var(--text-secondary); font-size:12px; font-weight:600; font-family:inherit; cursor:pointer; transition:all var(--transition); }
+.welcome-mode-btn:hover { color:var(--text); }
+.welcome-mode-btn.active { background:var(--primary); color:#fff; box-shadow:var(--shadow-sm); }
+.welcome-mode-note { margin-bottom:24px; font-size:12px; color:var(--text-muted); line-height:1.6; }
+.welcome-mode-note b { color:var(--primary); font-weight:600; }
+/* RAG 未建库时的就地引导 */
+.welcome-rag-tip { display:flex; flex-direction:column; align-items:center; gap:10px; padding:22px 20px; background:var(--surface); border:1px dashed var(--border); border-radius:14px; }
+.welcome-rag-tip p { max-width:430px; margin:0; font-size:12px; color:var(--text-secondary); line-height:1.9; }
+.welcome-rag-btn { display:inline-flex; align-items:center; gap:6px; padding:7px 18px; background:var(--primary); color:#fff; border-radius:18px; font-size:12px; font-weight:600; text-decoration:none; transition:all var(--transition); }
+.welcome-rag-btn:hover { filter:brightness(1.08); }
+.welcome-rag-btn svg { width:13px !important; height:13px !important; }
+.welcome-rag-hint { margin-top:14px; font-size:11px; color:var(--text-muted); line-height:1.7; }
+.welcome-rag-hint b { color:var(--text-secondary); font-weight:600; }
 
 /* ===== Resize ===== */
 .resize-handle { width:1.5px; cursor:col-resize; background:transparent; transition:background .2s; flex-shrink:0; }
@@ -932,6 +953,8 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
   .welcome-subtitle { font-size:12px !important; }
   .welcome-logo { width:240px; height:180px; }
   .welcome-card { padding:8px 14px; }
+  .welcome-db, .welcome-modes { min-width:190px; }
+  .welcome-mode-btn { font-size:11px; }
   .modal-box { width:98%; padding:var(--sp-md); }
 }
 

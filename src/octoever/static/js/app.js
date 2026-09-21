@@ -422,12 +422,32 @@ app.component('schema-panel', {
 
 /* Welcome */
 app.component('welcome-view', {
-  data() { return { colors: this._shuffle(['#7c3aed','#2563eb','#059669','#d97706','#dc2626','#0891b2','#4f46e5','#b45309']) }; },
+  data() { return {
+    colors: this._shuffle(['#7c3aed','#2563eb','#059669','#d97706','#dc2626','#0891b2','#4f46e5','#b45309']),
+    kbChecked: false,   // 知识库列表是否已确认过（区分「确实没有库」与「还没加载完」，免得闪一下引导）
+    // RAG 示例**手写**、不从知识库派生：库里的文档内容不可预知，派生只会生成没意义的问题。
+    // 点击**只填进输入框、不直接发送** —— RAG 得先选检索范围，且盲发十有八九未命中，
+    // 首屏就撞一句「未检索到」是最坏的第一次体验。填进输入框正好把「选库再问」这个流程教出来。
+    ragExamples: [
+      '这份文件里规定的办理流程是什么',
+      '文档中提到的适用条件有哪些',
+      '相关规定对时间期限是怎么要求的',
+    ],
+  }; },
+  async mounted() {
+    // 启动时 app.js 的 init 已经并发调过一次 Q.loadKbs()；这里只在它还没落地时补一次，
+    // 好让 kbReady 的判定有确定结果（否则空态会先渲染「去建库」再跳回示例）。
+    if (!Q.kbs.length) { try { await Q.loadKbs(); } catch (e) {} }
+    this.kbChecked = true;
+  },
   methods: {
     _shuffle(a) { for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];} return a; },
     focusInput() { const el = document.getElementById('question-input'); if (el) { el.focus(); el.scrollIntoView({behavior:'smooth',block:'center'}); } },
+    // 切到 RAG 并只填入问题（不发送）；模式已是 rag 时 setQAMode 幂等。
+    fillRag(q) { Q.setQAMode('rag'); Q._fillInput(q); this.focusInput(); },
   },
   computed: {
+    kbReady() { const g = Q.kbGroups(); return g.groups.length > 0 || g.root.length > 0; },
     examples() {
       const tables = Q.schema || [];
       const ex = [];
@@ -499,13 +519,43 @@ app.component('welcome-view', {
       <span v-if="App.health.database_connected">{{ Q.activeDbDialect() }} · {{ Q.activeTableCount() }} 张表 · <em>在线</em></span>
       <span v-else>数据库未连接 <em>· 请检查配置</em></span>
     </div>
-    <div class="welcome-section-title">试试这些</div>
-    <div class="welcome-cards">
-      <div class="welcome-card" v-for="(ex,i) in examples" :key="ex.q" @click="$emit('query',ex.q)" :style="{borderColor:colors[i]+'40'}">
-        <span class="welcome-card-dot" :style="{background:colors[i]}"></span>
-        <span class="welcome-card-text">{{ ex.q }}</span>
-      </div>
+    <!-- 两种问法：与输入框上方那组 SQL/RAG 按钮**共用 Q.opts.qaMode**，两处永远同步 -->
+    <div class="welcome-modes">
+      <button class="welcome-mode-btn" :class="{active: Q.opts.qaMode!=='rag'}" @click="Q.setQAMode('sql')">SQL 问答</button>
+      <button class="welcome-mode-btn" :class="{active: Q.opts.qaMode==='rag'}" @click="Q.setQAMode('rag')">RAG 问答</button>
     </div>
+    <div v-if="Q.opts.qaMode!=='rag'" class="welcome-mode-note">问<b>数字</b> —— 多少、排名、趋势、对比，自动写成 SQL 查业务库</div>
+    <div v-else class="welcome-mode-note">问<b>说法</b> —— 制度、条款、流程、说明，基于知识库文档回答并给出来源</div>
+
+    <!-- SQL：示例仍由真实表结构派生（原有逻辑，未动） -->
+    <template v-if="Q.opts.qaMode!=='rag'">
+      <div class="welcome-section-title">试试这些 · 查业务库里的数据</div>
+      <div class="welcome-cards">
+        <div class="welcome-card" v-for="(ex,i) in examples" :key="ex.q" @click="$emit('query',ex.q)" :style="{borderColor:colors[i]+'40'}">
+          <span class="welcome-card-dot" :style="{background:colors[i]}"></span>
+          <span class="welcome-card-text">{{ ex.q }}</span>
+        </div>
+      </div>
+    </template>
+
+    <!-- RAG：有库才给示例；没库就地引导去建库（这是 RAG 唯一会卡死新人的地方） -->
+    <template v-else>
+      <template v-if="kbReady">
+        <div class="welcome-section-title"><span v-html="Icons.robot"></span> 试试这些 · 从知识库文档里找答案</div>
+        <div class="welcome-cards">
+          <div class="welcome-card" v-for="(ex,i) in ragExamples" :key="ex" @click="fillRag(ex)" :style="{borderColor:colors[i]+'40'}">
+            <span class="welcome-card-dot" :style="{background:colors[i]}"></span>
+            <span class="welcome-card-text">{{ ex }}</span>
+          </div>
+        </div>
+        <div class="welcome-rag-hint">点一下只<b>填入</b>输入框、不直接发送 —— 改成你文档里的说法，选好知识库后按 Enter</div>
+      </template>
+      <div v-else-if="kbChecked" class="welcome-rag-tip">
+        <p><b>RAG 问答要先有知识库。</b><br>去「知识库管理」新建一个库并上传文档，回到这里选好库就能问了。</p>
+        <a class="welcome-rag-btn" href="/docs"><span v-html="Icons.doc"></span> 去知识库管理</a>
+      </div>
+    </template>
+
     <div v-if="Q.hotQueries.length" class="welcome-hot">
       <div class="welcome-section-title"><span v-html="Icons.trending"></span> 大家都在问</div>
       <div class="welcome-hot-chips">
