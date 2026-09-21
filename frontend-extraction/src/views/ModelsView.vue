@@ -1,8 +1,8 @@
 <template>
-  <div class="main-header"><div><h2>模型配置</h2><p>配置 LLM 调用参数与认证信息</p></div><button class="btn btn-primary" @click="openNew">＋ 新建模型</button></div>
+  <div class="main-header"><div><h2>模型配置</h2><p>配置 LLM 调用参数与认证信息</p></div><button v-if="canAdmin" class="btn btn-primary" @click="openNew">＋ 新建模型</button></div>
   <div class="main-body" style="background:radial-gradient(ellipse at 20% 30%,rgba(99,102,241,.08),transparent 50%),radial-gradient(ellipse at 80% 70%,rgba(16,185,129,.08),transparent 50%);">
     <div v-if="store.items.length>0" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;">
-      <div v-for="m in store.items" :key="m.id" class="model-card" :class="{selected:selectedIds.includes(m.id)}" :style="{background:m.last_test_ok===true?'linear-gradient(135deg,#ecfdf5,#d1fae5)':m.last_test_ok===false?'linear-gradient(135deg,#fef2f2,#fecaca)':'linear-gradient(135deg,#fff7ed,#fed7aa)',boxShadow:m.last_test_ok===true?'0 4px 16px -4px rgba(16,185,129,.2)':m.last_test_ok===false?'0 4px 16px -4px rgba(239,68,68,.2)':'0 4px 16px -4px rgba(249,115,22,.15)'}" @click="store.openEdit(m)" @mouseenter="hoverIn($event,m)" @mouseleave="hoverOut($event,m)">
+      <div v-for="m in store.items" :key="m.id" class="model-card" :class="{selected:selectedIds.includes(m.id)}" :style="{background:m.last_test_ok===true?'linear-gradient(135deg,#ecfdf5,#d1fae5)':m.last_test_ok===false?'linear-gradient(135deg,#fef2f2,#fecaca)':'linear-gradient(135deg,#fff7ed,#fed7aa)',boxShadow:m.last_test_ok===true?'0 4px 16px -4px rgba(16,185,129,.2)':m.last_test_ok===false?'0 4px 16px -4px rgba(239,68,68,.2)':'0 4px 16px -4px rgba(249,115,22,.15)'}" @click="openCard(m)" @mouseenter="hoverIn($event,m)" @mouseleave="hoverOut($event,m)">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
           <div style="display:flex;align-items:center;gap:8px;"><input type="checkbox" :value="m.id" v-model="selectedIds" @click.stop style="width:14px;height:14px;cursor:pointer;"><span v-html="modeIcon(m.mode)"></span>
             <span style="width:12px;height:12px;border-radius:50%;display:inline-block;flex-shrink:0;" :style="{background:m.last_test_ok===true?'#10b981':m.last_test_ok===false?'#ef4444':'#f59e0b',boxShadow:m.last_test_ok===true?'0 0 8px #10b981':m.last_test_ok===false?'0 0 8px #ef4444':'0 0 8px #f59e0b',animation:m.last_test_ok===true?'breathe 2s infinite':m.last_test_ok===false?'blink .5s infinite':'none'}" :title="m.last_test_ok===true?'服务正常':m.last_test_ok===false?'连接失败':'未测试'"></span>
@@ -39,8 +39,8 @@
 <div v-if="store.testResult&&store.lastTestId===m.id" :class="['test-status',store.testResult.status]" style="margin-top:6px">{{store.testResult.status==='success'?'✅ '+store.testResult.message+' ('+store.testResult.duration_ms+'ms)':'❌ '+store.testResult.error}}</div>
       </div>
     </div>
-    <div v-else><cost-octopus></cost-octopus><div class="quick-actions" style="justify-content:center;margin-top:16px"><button class="btn btn-primary" @click="openNew();store.editing.mode='public'"><span v-html="app.icons.octoFast||''" style="width:16px;height:16px;display:inline-flex;vertical-align:middle;margin-right:4px;color:#3b82f6;"></span>添加公网模型</button><button class="btn" @click="openNew();store.editing.mode='poweragent'"><span v-html="app.icons.octoGrab||''" style="width:16px;height:16px;display:inline-flex;vertical-align:middle;margin-right:4px;color:#f59e0b;"></span>添加业务平台</button></div></div>
-    <div v-if="selectedIds.length" style="position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--c-surface);border-radius:14px;padding:12px 24px;box-shadow:0 8px 32px rgba(0,0,0,.12);z-index:50;display:flex;align-items:center;gap:16px"><span style="font-size:13px;font-weight:600">已选择 {{selectedIds.length}} 个模型</span><button class="btn btn-sm" @click="batchTest"><span v-html="app.icons.zap" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>批量测试</button><button class="btn btn-sm" @click="batchDelete"><span v-html="app.icons.trash" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>批量删除</button></div>
+    <div v-else><cost-octopus></cost-octopus><div v-if="canAdmin" class="quick-actions" style="justify-content:center;margin-top:16px"><button class="btn btn-primary" @click="openNew();store.editing.mode='public'"><span v-html="app.icons.octoFast||''" style="width:16px;height:16px;display:inline-flex;vertical-align:middle;margin-right:4px;color:#3b82f6;"></span>添加公网模型</button><button class="btn" @click="openNew();store.editing.mode='poweragent'"><span v-html="app.icons.octoGrab||''" style="width:16px;height:16px;display:inline-flex;vertical-align:middle;margin-right:4px;color:#f59e0b;"></span>添加业务平台</button></div></div>
+    <div v-if="selectedIds.length" style="position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--c-surface);border-radius:14px;padding:12px 24px;box-shadow:0 8px 32px rgba(0,0,0,.12);z-index:50;display:flex;align-items:center;gap:16px"><span style="font-size:13px;font-weight:600">已选择 {{selectedIds.length}} 个模型</span><button class="btn btn-sm" @click="batchTest"><span v-html="app.icons.zap" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>批量测试</button><button v-if="canAdmin" class="btn btn-sm" @click="batchDelete"><span v-html="app.icons.trash" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>批量删除</button></div>
   </div>
   <!-- 编辑弹窗 -->
   <div v-if="store.editing" class="modal-overlay" @click.self="store.editing=null"><div class="modal-box" style="max-width:640px;border-radius:16px;overflow:hidden;">
@@ -133,7 +133,24 @@ const store=useModelStore();const app=useAppStore();const selectedIds=ref([]);co
 const difyInputs=ref([{key:'input',val:'{{content}}'}])
 const llmPresets={deepseek:{base_url:'https://api.deepseek.com/v1',model_name:'deepseek-chat'},qwen:{base_url:'https://dashscope.aliyuncs.com/compatible-mode/v1',model_name:'qwen-plus'},openai:{base_url:'https://api.openai.com/v1',model_name:'gpt-4o'},moonshot:{base_url:'https://api.moonshot.cn/v1',model_name:'moonshot-v1-8k'},zhipu:{base_url:'https://open.bigmodel.cn/api/paas/v4',model_name:'glm-4-flash'},ollama:{base_url:'http://localhost:11434/v1',model_name:''}}
 const canSaveModel=computed(()=>{if(!store.editing)return true;const m=store.editing;const isNew=!m.id;if(m.mode==='poweragent'){if(!(m.base_url||'').trim()||!(m.agent_id||'').trim())return false}return isNew?!!(store.testResult&&store.testResult.status==='success'):true})
-onMounted(()=>store.load())
+/* 模型**写侧**全是 admin+：`create_model` / `update_model` / `delete_model` / `_test_unsaved`
+   都过 `_require_role(request,"admin")`（`_test_unsaved` 是 SSRF 收口 —— base_url 由请求体给，
+   服务端会向它发请求并把响应回吐）。本页只做**露不露脸**，判据永远在后端。
+   阈值取 `/auth/me` 下发的能力表：表里没有「admin」这个键，取同为 100 的 `system_config`
+   （同 `AlertsView.vue` 的口径，不写死 100）。刻意用**裸 fetch**：`app.api` 遇 401 会
+   `localStorage.clear()` 并整页跳 /login，一个只读的准入判定不该带那种副作用。
+   读不到 = 保持 false（只读），宁可少露按钮也不弹 403。 */
+const canAdmin=ref(false)
+async function checkAccess(){
+  try{
+    const r=await fetch('/api/v1/auth/me',{credentials:'include'})
+    if(r.ok){const me=await r.json();canAdmin.value=(Number(me.level)||0)>=(Number((me.permissions||{}).system_config)||Infinity)}
+  }catch(e){/* 网络失败 → 按只读处理 */}
+}
+onMounted(()=>{store.load();checkAccess()})
+/* 卡片点击 = 打开编辑弹窗（唯一的写入口，弹窗内还有保存/测试连接）。非管理员不打开 ——
+   `openNew` 与这里就是 `store.openEdit` 的**全部**调用点，堵这两处即全覆盖。 */
+function openCard(m){if(canAdmin.value)store.openEdit(m)}
 function openNew(){store.openEdit(null);store.editing.mode='public';showKey.value=false;showSecret.value=false;difyInputs.value=[{key:'input',val:'{{content}}'}]}
 watch(()=>store.editing,(ed,old)=>{if(ed&&ed.mode==='dify'&&(!old||old.mode!=='dify')){try{const parsed=JSON.parse(ed.dify_inputs||'[]');if(parsed.length)difyInputs.value=parsed}catch(e){}}},{immediate:true})
 function modeIcon(mode){const c={public:'#3b82f6',anthropic:'#8b5cf6',poweragent:'#f59e0b',fastgpt:'#10b981',dify:'#e6b422'};const m={public:app.icons.octoFast||'',anthropic:app.icons.octoThink||'',poweragent:app.icons.octoGrab||'',fastgpt:app.icons.octoFast||'',dify:app.icons.octoGrab||''};return'<span style="color:'+(c[mode]||'#f59e0b')+';width:24px;height:24px;display:inline-flex;">'+(m[mode]||app.icons.octoGrab||'')+'</span>'}
