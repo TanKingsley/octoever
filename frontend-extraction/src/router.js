@@ -10,8 +10,12 @@
    v0.96：告警通知从独立顶层页 `/alerts` 并回本模块（`/extraction#/alerts`）。 */
 import { ref } from 'vue'
 
-export const ALERT_TAB = ref('rules')     // rules | history
-const TABS = ['rules', 'history']
+/* v0.99 起四屏：mine（我的个人规则）| rules（通用规则）| templates（模板库）| history。
+   ⚠️ `rules` 这个名字**不能改** —— 它既是 `ALERT_TAB` 的默认值，也是历史深链落点；
+   新加的两屏各是一个新键，改名会打断既有状态。白名单只保证「值合法」，
+   **能不能进那一屏由视图按 `/auth/me` 的能力判定**（见 `AlertsView.vue` 的 `TABS`/`watch`）。 */
+export const ALERT_TAB = ref('rules')
+const TABS = ['mine', 'rules', 'templates', 'history']
 
 export function setAlertTab(t) {
   if (TABS.includes(t)) ALERT_TAB.value = t

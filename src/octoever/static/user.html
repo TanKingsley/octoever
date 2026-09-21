@@ -502,7 +502,10 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                     <div v-if="t.scope" style="font-size:10px;color:var(--text-dim)">范围：{{ t.scope }}</div>
                     <div v-if="t.note" style="font-size:10px;color:var(--text-dim)">{{ t.note }}</div>
                   </td>
-                  <td style="font-size:11px;color:var(--text-muted)">{{ t.audience === 'tenant' ? '仅租户级' : '个人可订阅' }}</td>
+                  <!-- v0.99：`reaches_me === 'mine'` = **我的个人规则**（只有我看得到、只发给我）。
+                       判据串仍由后端 `_verdict` 算好（`mine` 排在 `subscribable` 之前），这里
+                       只翻中文 —— 前端重算就是第二份会漂移的实现。 -->
+                  <td style="font-size:11px;color:var(--text-muted)">{{ t.reaches_me === 'mine' ? '仅你自己' : (t.audience === 'tenant' ? '仅租户级' : '个人可订阅') }}</td>
                   <td>
                     <button class="btn btn-sm" :class="tgtBtnPrimary(t) ? 'btn-primary' : 'btn-ghost'"
                             :style="tgtBtnStyle(t)" :disabled="!tgtCanSub(t) || tgtBusy" @click="tgtToggle(t)">{{ tgtSubLabel(t) }}</button>
@@ -1393,6 +1396,10 @@ const app = Vue.createApp({
       return t.reaches_me !== 'tenant_only'
     },
     tgtSubLabel(t) {
+      /* 🔴 `mine` 必须排在 `!subscribable` **之前**：个人规则也是 `subscribable=false`
+         （订阅自己恒发的规则没有意义，后端还会 400 拒掉），先判 `subscribable` 会把它
+         说成「系统级」—— 与「你自己的私有规则」正好是相反的两件事（同后端 `_verdict`）。 */
+      if (t.reaches_me === 'mine') return '仅你自己'
       if (!t.subscribable) return '系统级'
       if (t.reaches_me === 'tenant_only') return t.subscribed ? '已订阅' : '仅租户级'
       return t.subscribed ? '已订阅' : '订阅'
