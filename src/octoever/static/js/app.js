@@ -832,6 +832,31 @@ function normalizeFabPos(p, vw) {
   return null;
 }
 
+// 目录层：给渲染后的正文 HTML 里的 h1–h3 **就地补锚点 id**，同时抽出目录条目。
+// 输入输出都是字符串，纯 replace —— 刻意不用 DOMParser：校验脚本在 node 里跑 SSR，
+// 那边没有 DOMParser，只有这样浏览器与校验脚本才是**同一份实现**、验的才算数。
+// attrs 一并捕获是为了兼容「将来 marked 自己给标题带 id」：那种写法下若只匹配裸 `<h2>`，
+// 目录会**静默变空**（比报错更难查）。marked 目前输出的标题是裸标签。
+function buildToc(html) {
+  const toc = [];
+  const out = String(html == null ? '' : html)
+    .replace(/<h([1-3])([^>]*)>([\s\S]*?)<\/h\1>/g, function(m, lv, attrs, inner) {
+      let id = 'help-h' + toc.length;
+      const has = attrs.match(/\sid="([^"]*)"/);
+      if (has) id = has[1];                        // 已有 id 就沿用，绝不产出第二个 id
+      else attrs += ' id="' + id + '"';
+      // 标签文案取纯文本：标题里常带 `代码`，直接写进去会连 <code> 一起显示
+      toc.push({ id: id, lv: +lv, label: decodeEntities(inner.replace(/<[^>]*>/g, '')).trim() });
+      return '<h' + lv + attrs + '>' + inner + '</h' + lv + '>';
+    });
+  return { html: out, toc: toc };
+}
+// &amp; 必须最后替换，否则 "&amp;lt;" 会被二次解码成 "<"
+function decodeEntities(s) {
+  return String(s).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+}
+
 app.component('help-center', {
   data() {
     return {
@@ -856,6 +881,8 @@ app.component('help-center', {
         } catch (e) { return null; }
       })(),
       dragging: false,
+      // 目录里高亮的那一条（滚动时自动跟）。id 由 buildToc 发；空串 = 还没滚到任何标题。
+      activeId: '',
       // 首次引导：完整展示几秒，让人知道右下角有这么个入口，然后自动收起成 1/3。
       intro: false,
     };
@@ -864,6 +891,9 @@ app.component('help-center', {
     // 兜底空对象：tab 万一指向不存在的 id，模板也不会读到 undefined
     // （渲染期抛错 = 抽屉一片空白，且 prod 版 Vue 把警告剥掉了，现场查不出来）
     cur() { return this.docs[this.tab] || { loading: false, error: '', text: '', loaded: false }; },
+    // 正文 HTML + 目录，一次算清（切 tab 才重算）。模板里直接吃 page.html / page.toc，
+    // **不再各自调一次 md()** —— 两份渲染结果一旦分叉，锚点 id 就会对不上正文。
+    page() { return buildToc(this.cur.text ? this.md(this.cur.text) : ''); },
     // 收起 = 只留靠屏外那 1/3（正好是问号）。三种情况必须完整可见：
     // 抽屉开着（用户正在用）、首次引导期间（要让人看清它是什么）、拖拽中（要跟手）。
     peek() { return !this.App.helpOpen && !this.intro && !this.dragging; },
@@ -894,8 +924,46 @@ app.component('help-center', {
       } finally {
         d.loading = false;
       }
+      this._syncSoon();
     },
-    select(id) { this.tab = id; this.load(id); },
+    select(id) {
+      this.tab = id;
+      this.activeId = '';
+      const box = this.$refs.body;
+      if (box) box.scrollTop = 0;          // 换一篇就从头看，别继承上一篇的滚动位置
+      this.load(id);
+    },
+
+    /* ---- 目录层 --------------------------------------------------------------
+       目录与正文是**两个各自滚动的栏**，所以跳转不能用 scrollIntoView（它会连带滚外层），
+       直接算目标相对滚动容器的偏移。滚动事件比帧密，activeId 用 rAF 节流。 */
+    jump(id) {
+      const box = this.$refs.body;
+      const el = box && box.querySelector('#' + id);
+      if (!el) return;
+      box.scrollTop = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+      this.activeId = id;   // 立刻点亮，不等 scroll 事件回来（否则点完有一帧空窗）
+    },
+    onBodyScroll() {
+      if (this._tick) return;
+      this._tick = true;
+      requestAnimationFrame(() => { this._tick = false; this._syncActive(); });
+    },
+    // 停在任何位置都该有一条亮着，而不是等用户先滚一下。抽屉是 v-if 整棵重建、
+    // 组件实例却活着 —— 重开时 DOM 已回到顶部而 activeId 还停在上一轮的条目，
+    // 所以 openDrawer 与 load 完成各同步一次。
+    _syncSoon() { this.$nextTick(() => this._syncActive()); },
+    _syncActive() {
+      const box = this.$refs.body;
+      if (!box) return;
+      const top = box.getBoundingClientRect().top;
+      let act = '';
+      // 最后一个「已越过顶部 16px」的标题 = 当前所在章节
+      box.querySelectorAll('.md-body h1[id], .md-body h2[id], .md-body h3[id]').forEach(h => {
+        if (h.getBoundingClientRect().top - top <= 16) act = h.id;
+      });
+      this.activeId = act;
+    },
 
     /* ---- FAB 拖拽 + 位置记忆 --------------------------------------------------
        用 Pointer Events（不是仓库 resize 那套 mousedown+document 监听）：一套代码同时管鼠标与触摸，
@@ -962,7 +1030,9 @@ app.component('help-center', {
     openDrawer() {
       if (this._noClick) { this._noClick = false; return; }   // 刚拖完的那一下不算点击
       this.intro = false;                                     // 用户已经找到这个入口了，引导到此为止
+      this.activeId = '';                                     // 重开时 DOM 在顶部，别留着上一轮的高亮
       this.App.helpOpen = true; this.load(this.tab);
+      this._syncSoon();                                       // 内容已在手（切回来不重新 fetch）时也要点亮首条
     },
   },
   mounted() {
@@ -987,7 +1057,7 @@ app.component('help-center', {
     :style="fabStyle"
     @click="openDrawer" @pointerdown="onFabDown" @pointermove="onFabMove"
     @pointerup="onFabUp" @pointercancel="onFabUp"
-    :title="peek ? '产品文档（点一下展开，按住可拖到另一侧）' : '产品文档：产品逻辑 · 使用手册 · 接口文档'"><span class="help-fab-ico" v-html="Icons.question"></span><span class="help-fab-txt">产品文档</span></button>
+    title="产品文档"><span class="help-fab-ico" v-html="Icons.question"></span><span class="help-fab-txt">产品文档</span></button>
   <div v-if="App.helpOpen" class="help-scrim" @click.self="App.helpOpen=false">
     <aside class="help-drawer" role="dialog" aria-label="产品文档">
       <div class="help-head"><span class="h2-ico" v-html="Icons.octopus"></span><span>产品文档</span>
@@ -995,11 +1065,17 @@ app.component('help-center', {
       <div class="help-tabs">
         <button v-for="t in TABS" :key="t.id" type="button" class="help-tab" :class="{active: tab===t.id}" @click="select(t.id)">{{ t.label }}</button>
       </div>
-      <div class="help-body">
-        <div v-if="cur.loading" class="help-state"><span class="spinner"></span> 正在加载…</div>
-        <div v-else-if="cur.error" class="help-state help-err"><div>文档加载失败（{{ cur.error }}）</div><button type="button" class="btn btn-sm" @click="load(tab, true)">重试</button></div>
-        <div v-else-if="!cur.text" class="help-state">文档内容为空</div>
-        <div v-else class="md-body" v-html="md(cur.text)"></div>
+      <div class="help-main">
+        <nav v-if="page.toc.length" class="help-toc" aria-label="本文目录">
+          <button v-for="h in page.toc" :key="h.id" type="button" class="help-toc-item"
+            :class="['lv' + h.lv, {active: activeId === h.id}]" @click="jump(h.id)">{{ h.label }}</button>
+        </nav>
+        <div class="help-body" ref="body" @scroll="onBodyScroll">
+          <div v-if="cur.loading" class="help-state"><span class="spinner"></span> 正在加载…</div>
+          <div v-else-if="cur.error" class="help-state help-err"><div>文档加载失败（{{ cur.error }}）</div><button type="button" class="btn btn-sm" @click="load(tab, true)">重试</button></div>
+          <div v-else-if="!cur.text" class="help-state">文档内容为空</div>
+          <div v-else class="md-body" v-html="page.html"></div>
+        </div>
       </div>
     </aside>
   </div>`,

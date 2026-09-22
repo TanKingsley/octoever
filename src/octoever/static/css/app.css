@@ -230,7 +230,9 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .help-fab-ico svg { width:16px !important; height:16px !important; }
 
 .help-scrim { position:fixed; inset:0; z-index:60; background:rgba(15,23,42,.45); backdrop-filter:blur(2px); }
-.help-drawer { position:absolute; top:0; right:0; bottom:0; width:min(480px,92vw);
+/* 宽度 840px：正文那栏与加目录之前差不多宽，多出来的部分正好是左边目录栏（200px）。
+   92vw 那道闸**不跟着翻**（1.5×92vw 会超出视口），只在中窄窗兜底；≤720px 另有 width:100vw。 */
+.help-drawer { position:absolute; top:0; right:0; bottom:0; width:min(840px,92vw);
   display:flex; flex-direction:column; background:var(--surface);
   border-left:1px solid var(--border); box-shadow:var(--shadow-lg);
   animation:help-drawer-in .2s cubic-bezier(.4,0,.2,1); }
@@ -254,9 +256,26 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .help-tab.active::after { content:''; position:absolute; left:6px; right:6px; bottom:-1px;
   height:2px; background:var(--primary); border-radius:2px; }
 
-/* 正文底色用 --surface：让 .md-body 与它在对话回答里的呈现**逐像素一致**，
-   不为抽屉另造一套排版上下文（暗色主题一并对齐）。 */
-.help-body { flex:1; min-height:0; overflow-y:auto; padding:var(--sp-lg) var(--sp-xl); background:var(--surface); }
+/* 两栏：左目录、右正文，**各滚各的**（外层的 .help-main 不滚）。
+   正文底色用 --surface：让 .md-body 与它在对话回答里的呈现**逐像素一致**，
+   不为抽屉另造一套排版上下文（暗色主题一并对齐）。
+   min-width:0 让正文这栏能被压窄，否则宽表格会把抽屉横向撑破。 */
+.help-main { flex:1; min-height:0; display:flex; }
+.help-body { flex:1; min-width:0; min-height:0; overflow-y:auto; padding:var(--sp-lg) var(--sp-xl); background:var(--surface); }
+
+/* 目录栏。条目就是普通按钮（键盘 Tab 可达），h3 缩进一级。
+   ⚠️ app.css:406 另有一条**全局** `.active`（给左栏导航用的），它在本块之后、同特异度，
+   下面这条不显式压住的话，它的 border-right 会漏到目录条目上 —— 那是"靠右的竖条"语义，
+   用在左栏导航上对、用在这里就是一根来路不明的线。所以三条属性写全 + 显式 border-right:none。 */
+.help-toc { width:200px; flex-shrink:0; overflow-y:auto; padding:var(--sp-md) var(--sp-sm);
+  border-right:1px solid var(--border); background:var(--surface); }
+.help-toc-item { display:block; width:100%; text-align:left; border:none; background:none; cursor:pointer;
+  padding:5px var(--sp-sm); border-radius:var(--r-sm); font-family:var(--font);
+  font-size:var(--text-base); line-height:1.45; color:var(--text-muted);
+  transition:color var(--transition), background var(--transition); }
+.help-toc-item:hover { color:var(--text); background:var(--surface-alt); }
+.help-toc-item.active { color:var(--primary); background:var(--primary-light); font-weight:600; border-right:none; }
+.help-toc-item.lv3 { padding-left:var(--sp-xl); font-size:var(--text-sm); }
 .help-state { display:flex; align-items:center; justify-content:center; gap:8px; padding:var(--sp-2xl) 0;
   color:var(--text-muted); font-size:var(--text-md); }
 .help-err { flex-direction:column; color:var(--danger); }
@@ -269,6 +288,8 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
   .help-fab.dock-right.peek { transform:translateX(-20px); }
   .help-fab.dock-left.peek  { transform:translateX(20px); }
   .help-drawer { width:100vw; }
+  /* 窄屏正文已经只剩一栏可用，再切 200px 给目录就没法读了 → 目录整栏收起 */
+  .help-toc { display:none; }
   .help-tab { font-size:var(--text-base); padding:8px 4px; }
 }
 
