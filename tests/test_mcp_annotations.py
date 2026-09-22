@@ -51,9 +51,10 @@ _ANNOTATIONS: dict[str, tuple[bool, bool, bool, bool]] = {
     "octoever_describe_capabilities": (True, False, True, False),
     # ── 写组 ──
     # 采集：真实打第三方站点 + 不可撤销地烧配额 ⇒ destructive=True；
-    # open_world=True（它真的与开放互联网交互）；幂等是**如实的** ——
-    # 同源并发守卫让重发得到 409 而不是第二个 run（§7.3）。
-    "octoever_crawl_run": (False, True, True, True),
+    # open_world=True（它真的与开放互联网交互）；
+    # 🔴 幂等 = **False**（E22）：同源守卫只在「那一轮还在跑」时把重发挡成 409，
+    # 且是拒绝而非复用 run ⇒ 隔一会儿再发**会真的起第二轮**。
+    "octoever_crawl_run": (False, True, False, True),
     # 重建向量索引：派生数据、不改业务数据 ⇒ destructive=False；重复调终态相同 ⇒ 幂等。
     "octoever_schema_reindex": (False, False, True, False),
 }

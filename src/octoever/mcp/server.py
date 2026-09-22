@@ -73,14 +73,21 @@ _READ_ONLY = ToolAnnotations(
 #: **不可撤销地烧掉当日抓取配额**（`crawl/quota` 的 used 只增不减）。这两条都
 #: 没有撤销操作 —— 与「重建一个可以从数据源再算出来的索引」完全不是一回事。
 #:
-#: `idempotent_hint=True` 是**如实的**，不是乐观：`launch_run` 带同源并发守卫，
-#: 重发得到 409（或命中正在跑的那次），**不会产生第二个 run**（§7.3）。
+#: `idempotent_hint=False` —— 🔴 **这是一个刻意的更正**（E22），别改回 True。
+#: 设计稿 §3.3/§7.3 说「爬虫的幂等性已经存在」，只对了一半：`launch_run` 的同源
+#: 守卫（`runner.py:205-216` 的进程内快检 + `_RunLease` 租约）只在**那一轮真的还在跑**
+#: 时把重发挡成 409，且是**拒绝**而不是「返回同一个 run」（`find_active_run` 的命中
+#: 被当成崩溃残留**接管**，不是复用，`runner.py:222-229`）。
+#: ⇒ 连发两次（第一次已跑完）**会真的起第二轮采集**，也就真的再烧一次配额。
+#: 规范对 `idempotentHint` 的定义是「重复调用不会产生额外效果」，所以**不成立**。
+#: 对客户端的实际影响很小（`destructive_hint=True` 已经让它每次先问用户），
+#: 但注解写错会让「断线重发」被客户端当成安全操作 —— 而那正是 §7.3 要防的事。
 #: `open_world_hint=True`：它确实与开放互联网交互 —— 与只读工具那批
 #: 「读的是本平台自己的数据」相反（E13 那条的镜像）。
 _WRITE_CRAWL = ToolAnnotations(
     read_only_hint=False,
     destructive_hint=True,
-    idempotent_hint=True,
+    idempotent_hint=False,
     open_world_hint=True,
 )
 

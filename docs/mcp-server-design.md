@@ -36,11 +36,24 @@
 | **正文说** | §6.1 写组三个：`octoever_crawl_run` / `octoever_extraction_run` / `octoever_schema_reindex`；§7.3 表格把提取那格标成「⚠️ 待确认」 |
 | **实测结论** | **确认会重复触发**，而且比 §7.3 猜的更彻底。三条证据：<br>① `POST /extraction/tasks`（[routes_extraction_task.py:101](../src/octoever/api/routes_extraction_task.py#L101)）**完全没有幂等**——每次调用都 `create_task()` 造**一个新 id 的行**，随即 `asyncio.create_task(engine.run_task(t.id))`；<br>② 提取那套 DB 乐观锁锁的是**「同一个任务行的执行权」**（[store.py:709](../src/octoever/extraction/store.py#L709) 的 `claim_task`，条件是 `ET.id == task_id`），拦的是「同一任务被多 worker 重复执行」，**不是**「同一请求重复提交」——新行 = 新 id = 这层锁天然放行；<br>③ [engine.py:193](../src/octoever/extraction/engine.py#L193) 那句「任务已在运行中」也是按 `task_id` 查的，对 create 路径无效 |
 | **后果** | 规范移除 SSE 续传后，「客户端断线换个 request id 重发」是**规范假定会发生的事**。N 次重发 = N 个任务行 = **N 倍 LLM token**（§6.1 自己标的副作用就是「烧 LLM token + 可能写业务库」） |
-| **本批处置** | **不发 `octoever_extraction_run`**。写组只上两个：`octoever_crawl_run`（同源并发守卫是**现成的**，重发得 409 或命中在跑的那次）与 `octoever_schema_reindex`（重复调只是白重建一次索引）。<br>修法（Idempotency-Key / 同 config 单飞 / 只在 MCP 层挡）**待定**，修好之前不发。<br>🔴 守卫：[tests/test_mcp_annotations.py](../tests/test_mcp_annotations.py) 的 `test_write_group_is_exactly_the_expected_two` —— 谁照着 §6.1 的表把第三个补上，当场红 |
+| **本批处置** | **不发 `octoever_extraction_run`**。写组只上两个：`octoever_crawl_run`（同源并发守卫是**现成的**，但那道守卫的覆盖范围**比 §3.3 说的窄**，见 **E22**）与 `octoever_schema_reindex`（重复调只是白重建一次索引）。<br>修法（Idempotency-Key / 同 config 单飞 / 只在 MCP 层挡）**待定**，修好之前不发。<br>🔴 守卫：[tests/test_mcp_annotations.py](../tests/test_mcp_annotations.py) 的 `test_write_group_is_exactly_the_expected_two` —— 谁照着 §6.1 的表把第三个补上，当场红 |
 
 > 📌 **§7.3 的错误映射已落地**：`errors._NEXT_STEP` 给 `(octoever_crawl_run, 409/429)`
 > 追加可操作提示（「**不要重试**，改用 `octoever_crawl_status`」），**按工具区分**——
 > 通用的 429 兜底是「请稍后重试」，而那句话对写工具恰恰是**错的指令**。
+
+### 🔴 E22 —— §3.3/§7.3 说「爬虫的幂等性已经存在」，**只对了一半**
+
+| | |
+|---|---|
+| **正文说** | §3.3 标题「爬虫的**幂等性已经存在**」、§7.3 表格给 `octoever_crawl_run` 打 ✅「已有」，处置写「重发得到 409 **或命中在跑的那次**」 |
+| **实测结论** | 那道守卫的覆盖范围比正文说的小，而且是**拒绝**语义而不是复用语义：<br>① 进程内快检（[runner.py:205-207](../src/octoever/crawl/runner.py#L205-L207)）与 `_RunLease` 租约（[runner.py:213-216](../src/octoever/crawl/runner.py#L213-L216)）都只在**那一轮真的还在跑**时抛 `RuntimeError` → 409。**没有**任何「返回同一个 run_id」的分支；<br>② `find_active_run` 的命中不算复用 —— 持锁成功本身就意味着「无活持有者」，所以那条 running 残留行被当成**崩溃残留直接接管**（[runner.py:222-229](../src/octoever/crawl/runner.py#L222-L229)），不是「命中在跑的那次」 |
+| **后果** | **连发两次（第一次已跑完）会真的起第二轮采集**，再烧一次配额。规范对 `idempotentHint` 的定义是「重复调用不会产生额外效果」⇒ **不成立** |
+| **本批处置** | `_WRITE_CRAWL` 的 `idempotent_hint` 定为 **`False`**（`server.py:76-92`，注释里写明别改回 True）。<br>对客户端影响很小 —— `destructive_hint=True` 已经保证每次调用先问用户；但**注解写错会让「断线重发」被客户端当成安全操作**，而那正是 §7.3 要防的事。<br>🔴 守卫：`test_annotations_match_expectations` 的期望值是 `(False, True, False, True)`，改回 `True` 当场红（变异 ⑬） |
+| **仍未做** | 真正的幂等（Idempotency-Key / 同源单飞改成**复用**在跑的 run 而不是 409）没有实现。这是 §7.3 那条「规范移除续传 ⇒ 客户端会重发」的**未结项**，与 E21 的提取侧修补是同一类问题 |
+
+> 📌 这条的教训与 E20 同型：**设计稿把「有个守卫」当成了「幂等」**。
+> 判据要用规范的定义（重复调用有没有额外效果），不能用「有没有并发锁」代替。
 
 ### 🔴 关于「钉住 SDK v2」：v2 的真实形状与预期不同
 
@@ -242,15 +255,20 @@ from mcp.server.mcpserver import MCPServer, Context
 
 > 👉 **平台的 job 模型天生就是 MCP 想要的形状。** 我们不需要造任何东西。
 
-### 3.3 🔴 仓库侧：爬虫的**幂等性已经存在**（意外之喜）
+### 3.3 🔴 仓库侧：爬虫有**同源并发守卫**（⚠️ 但它不是幂等，见 E22）
 
-规范移除续传 ⇒ 客户端重发是常态 ⇒ 写工具必须幂等。而爬虫**已经有了**：
+规范移除续传 ⇒ 客户端重发是常态 ⇒ 写工具必须幂等。爬虫有一道**并发**守卫：
 
 - `launch_run` 用分布式锁 `crawl:run:{tenant}:{sid}`（timeout=5）+ `find_active_run` **DB 单飞**。
 - 重复触发 → 同源并发 `RuntimeError` → **HTTP 409**（[crawl/routes.py:913-916](../src/octoever/crawl/routes.py#L913-L916)）。
 - 配额超限 → **HTTP 429**（[crawl/routes.py:909-912](../src/octoever/crawl/routes.py#L909-L912)）。
 
-**但提取侧需确认**：有 DB 锁（防并发），但**重复请求是「拒绝」还是「返回同一个 task」未知**。若是拒绝，客户端重发会收到错误而非同一个 id——**可接受但不理想**。⚠️ 开工前必须实测确认（列为 R5）。
+🔴 **但本节的初判「爬虫的幂等性已经存在」是错的**（E22 实测更正）：上面那道守卫
+只在**那一轮还在跑**时生效，而且是**拒绝**（409）而不是「返回同一个 run」。
+隔一会儿再发第二次，**会真的起第二轮、再烧一次配额**。⇒ `idempotentHint` 必须是 `False`。
+
+**提取侧则连这道守卫都没有**：有 DB 锁（防并发），但**重复请求造新任务行**——
+见 E21。⚠️ 本条最初列为 R5，已实测确认。
 
 ### 3.4 仓库侧：角色的读写界线**已经存在**
 
@@ -360,9 +378,9 @@ MCP 授权规范明确**禁止 token passthrough**——即「不能拿客户端
 
 | 工具 | 底层端点 | 角色 | 副作用 | 状态 |
 |---|---|---|---|---|
-| `octoever_crawl_run` | `POST /crawl/sources/{sid}/run` | **`editor`** | 🔴 真实打第三方站点 + 烧每日抓取配额 | ✅ 已发（`destructiveHint=True`） |
+| `octoever_crawl_run` | `POST /crawl/sources/{sid}/run` | **`editor`** | 🔴 真实打第三方站点 + 烧每日抓取配额 | ✅ 已发（`destructiveHint=True`，**`idempotentHint=False`** 见 **E22**） |
 | `octoever_extraction_run` | `POST /extraction/tasks` | **`analyst`** | 🔴 烧 LLM token + 可能写业务库 | ⛔ **不发** —— 该端点无幂等，重发即 N 倍成本，见 **E21** |
-| `octoever_schema_reindex` | `POST /schema/index` | `viewer` | 🟡 重建向量索引 | ✅ 已发（`destructiveHint=False`） |
+| `octoever_schema_reindex` | `POST /schema/index` | `viewer` | 🟡 重建向量索引 | ✅ 已发（`destructiveHint=False`，幂等） |
 
 14 个落在「5–15 个工具 / server」的社区共识区间内。
 （`describe_capabilities` 是 §6.6 定的**必需项**，不是可选项——④ 的已装技能包要靠它暴露。）
@@ -530,8 +548,8 @@ agent ──octoever_crawl_run(source_id)──▶ {run_id: 1234, status: "start
 
 | 工具 | 幂等性 | 处置 |
 |---|---|---|
-| `octoever_crawl_run` | ✅ **已有** | 分布式锁 + `find_active_run` 单飞 → 重发得到 409 或命中在跑的那次（§3.3） |
-| `octoever_extraction_run` | ⚠️ **待确认** | 若有 DB 锁但是「拒绝」语义，重发会报错。可接受但不理想——**开工前实测**（R5） |
+| `octoever_crawl_run` | ~~✅ 已有~~ → 🔴 **其实没有**（E22） | 分布式锁 + `find_active_run` 只在**那一轮还在跑**时给 409，且是拒绝而非复用 ⇒ 隔一会儿重发**会起第二轮**。故 `idempotentHint=False` |
+| `octoever_extraction_run` | ⛔ **确认无幂等**（E21） | 重发造新任务行 = N 倍 LLM token ⇒ **该工具不发** |
 | 只读工具 | ✅ 天然 | 无副作用 |
 
 🔴 **错误映射**：409 / 429 必须映射成**模型能读懂的中文说明**，不能原样抛裸状态码——否则 agent 会反复重试而不是换策略。例：
@@ -705,7 +723,9 @@ def test_mcp_does_not_import_business_modules():
 5. 🔴 **不发 `WWW-Authenticate`**：401 响应**不含**该 header（§5.3）。
 6. **无状态**：同一个 key 连续两次请求**不带任何 session header** 均成功（证明不依赖会话）。
 7. **秒回**：`octoever_crawl_run` 响应时间 < 1s（返回 `run_id` 而非等待完成）。
-8. **幂等**：连续两次 `octoever_crawl_run(same_source)` → 第二次得 409 或同一 `run_id`，**不产生第二个 run**。
+8. ~~**幂等**：连续两次 `octoever_crawl_run(same_source)` → 第二次得 409 或同一 `run_id`，**不产生第二个 run**。~~
+   🔴 **这条断言本身是错的**（E22）：要验的是「**同一轮进行中**重发 → 409」，**不是**「不产生第二个 run」
+   —— 隔一会儿再发会真的起第二轮。**别按原句验**，否则会把正确行为当成 bug。
 9. **错误可读**：配额用尽时返回**中文说明**，不是裸 `429`。
 10. **租户隔离**：租户 A 的 key 看不到租户 B 的采集源。
 
@@ -793,7 +813,7 @@ def test_mcp_does_not_import_business_modules():
       🔴 「默认只读」= 发一把绑 viewer 用户的 key —— 零新机制（§6.3）
 
 长任务：不用 MCP Tasks 扩展。平台本来就是「秒回 id + 轮询」，形状天生吻合。
-        🔴 规范移除续传 ⇒ 客户端会重发 ⇒ 写工具必须幂等（爬虫已有，提取待确认）
+        🔴 规范移除续传 ⇒ 客户端会重发 ⇒ 写工具必须幂等（🔴 实为**两侧都没有**：爬虫只有并发守卫，见 E22；提取连守卫都没有，见 E21 ⇒ `idempotentHint=False`）
 
 三条红线：
   🔴 MCP 工具必须走 HTTP 回环，不得 import 业务模块 —— 用 import 图断言钉死

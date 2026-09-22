@@ -361,7 +361,77 @@ curl "http://<host>/api/v1/cost/my-usage?days=30&limit=100" \
 
 ---
 
-## 十、对接建议
+## 十、MCP 服务端（给外部 AI 客户端）
+
+除了上面这些 REST 接口，平台还把一组能力以 **MCP（Model Context Protocol）工具**的形式暴露出去，
+供 Claude Desktop、MCP Inspector 这类**外部 AI 客户端**直接调用。
+
+| | |
+|---|---|
+| **端点** | `/mcp`（streamable HTTP，无状态，不依赖会话粘性） |
+| **鉴权** | `Authorization: Bearer <API Key>` —— **与本文其余接口共用同一把 Key**，在「用户中心 → API 密钥」签发 |
+| **服务名** | `octoever` |
+
+> **要不要给外部 AI 写权限，是你在签发 Key 时选的。**
+> 给一把**绑定 `viewer` 用户**的 Key，它就只能调下面那批只读工具 —— 这就是只读集成，
+> 不需要任何额外配置。只有想放开写操作，才需要换一把绑定 `editor` 及以上用户的 Key。
+
+### 可用工具（13 个）
+
+**只读（11 个）**——一把 `viewer` 的 Key 即可调用：
+
+| 工具 | 作用 |
+|---|---|
+| `octoever_query` | 自然语言查数据（等价 `POST /query`） |
+| `octoever_schema_describe` | 当前目标库的表结构 |
+| `octoever_schema_preview` | 预览某张表的数据 |
+| `octoever_kb_list` | 知识库列表 |
+| `octoever_kb_search` | 知识库检索 |
+| `octoever_sources_list` | 采集源列表 |
+| `octoever_crawl_status` | 某次采集的进度（按 `run_id`） |
+| `octoever_crawl_quota` | 当日采集配额用量 |
+| `octoever_extraction_configs_list` | 提取配置列表 |
+| `octoever_extraction_status` | 提取任务状态（按 `task_id`） |
+| `octoever_describe_capabilities` | **能力发现**：当前空间开通了哪些模块、装了哪些语义包 |
+
+**写（2 个）**——需要 `editor` 及以上：
+
+| 工具 | 作用 | 到什么程度 |
+|---|---|---|
+| `octoever_crawl_run` | **立即对某个采集源跑一轮采集** | 🔴 真实打第三方站点 + **烧掉当日抓取配额**，不可撤销 |
+| `octoever_schema_reindex` | 重建 Schema 索引 | 🟡 只是重算派生索引，可从数据源再算出来 |
+
+> 工具的 `description` 里，写操作一律以「**【写操作】**」开头 —— 接入方据此决定要不要先问用户。
+
+### 写工具的三个行为，接入方必须知道
+
+1. **`octoever_crawl_run` 不是幂等的。** 隔一会儿用同样的参数再调一次，
+   **会真的起第二轮采集、再烧一次配额**。
+2. **同一轮进行中重发 → `409`**。这时**不要重试** —— 改用 `octoever_crawl_status`
+   查那次进行中的采集（响应体里带 `run_id`）。配额用尽则是 `429`，**重试无用**。
+3. **`octoever_schema_reindex` 是幂等的**，重复调只是白重建一次索引。
+
+> 上述 409 / 429 返回的都是**给模型读的中文说明**，不是裸状态码 —— 里面直接写了下一步该做什么
+> （例如「不要重试，改用 octoever_crawl_status」）。接入方把它原样交给模型即可。
+
+### 接入前要确认的三件事
+
+> ⚠️ **工具清单对所有调用方是同一份。** 这是 MCP 规范的要求（列表不得因连接而异），
+> 于是**模块被关掉的空间，外部 AI 仍然看得见对应工具**，只是调用时才返回 `403`。
+> 接入方应当先调 `octoever_describe_capabilities`，或按 403 的 `detail` 提示处理。
+
+> ⚠️ **没有的工具**：
+> 不暴露 `/execute`（直接跑任意 SQL）；
+> 也没有任何「创建 / 删除提取任务」的工具 —— 提取任务缺少幂等保证，
+> 重复提交会重复消耗模型额度，所以在补齐之前不开放。
+
+> ⚠️ **部署方注意**：服务端有 `MCP_ALLOWED_HOSTS` 白名单，**默认只含 localhost**。
+> 生产环境必须显式配上真实域名，否则 MCP 请求一律返回 **421**。
+> 白名单**不支持 `*` 通配**，只能写精确主机名，端口可用 `host:*` 通配。
+
+---
+
+## 十一、对接建议
 
 1. **先调 `GET /auth/me`** 拿到角色与能力表，再决定界面上给用户显示哪些入口——
    不要自己在前端硬编码角色判断。
@@ -370,6 +440,8 @@ curl "http://<host>/api/v1/cost/my-usage?days=30&limit=100" \
 4. **注意 `from_cache`**：命中缓存的返回可能不含最新的库内数据。
 5. **分页**：列表类接口普遍接受 `page` / `page_size`（`/crawl/usage`、`/cost/my-usage` 的 `limit` 等），
    以 Swagger 上的签名为准。
+6. **接的是外部 AI 客户端**（Claude Desktop 之类）而不是自己的代码，走**第十节**的 MCP 端点，
+   不用逐个对接 REST；两者**共用同一把 API Key**，权限也同样由 Key 绑定的用户决定。
 
 ---
 
