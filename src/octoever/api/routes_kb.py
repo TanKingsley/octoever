@@ -545,6 +545,31 @@ async def kb_test_retrieve(kb_id: str, request: Request):
                                      top_k=top_k, search_method=method)
 
 
+@router.post("/{kb_id}/retrieve")
+async def kb_retrieve(kb_id: str, request: Request):
+    """按知识库检索（**正式产品端点**）。
+
+    与紧邻的 `/{kb_id}/test-retrieve` **行为完全一致，区别只在语义承诺**：
+    那个是给「试检索」调试面板做的、名字里带 `test-`，**不承诺语义稳定**；
+    本端点是 MCP 工具 `octoever_kb_search` 的对外落点 —— 一旦有外部调用方，
+    参数与返回结构就按兼容处理。
+
+    🔴 **不要为了「去重」把两者合并。** `test-retrieve` 有三处既有调用方
+    （本文件按库/按文件夹两处 + `routes_docs.py` 的全局那处），改它等于替调试
+    面板改契约。这一对「同实现、两承诺」是有意的，不是重复代码。
+    """
+    tenant = get_tenant(request)
+    _get_kb(tenant, kb_id)
+    body = await request.json()
+    q = (body.get("question") or "").strip()
+    if not q:
+        raise HTTPException(status_code=400, detail="请输入检索问题")
+    rerank, top_k, method = _retrieve_params(body)
+    store = get_doc_store(tenant_id=tenant)
+    return await store.test_retrieve(q, rerank=rerank, kb_id=kb_id,
+                                     top_k=top_k, search_method=method)
+
+
 @router.post("/folder/{folder_id}/test-retrieve")
 async def folder_test_retrieve(folder_id: str, request: Request):
     """按文件夹检索测试：跨其下全部知识库召回（kb_id 列表 $in 过滤）。

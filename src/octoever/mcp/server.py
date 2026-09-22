@@ -104,6 +104,21 @@ _WRITE_INDEX = ToolAnnotations(
     open_world_hint=False,
 )
 
+#: 🔴 **只给 `octoever_crawl_run` 用**：Anthropic 专有扩展，让 Claude Code
+#: **每次调用都强制弹确认框**，不给 agent 自主循环的可乘之机（设计稿 §6.2）。
+#:
+#: 为什么它不能靠标准注解表达：MCP 的 `ToolAnnotations` 四个位里**没有**「必须人工
+#: 确认」这一维 —— `destructive_hint` 只说「会不会造成破坏」，客户端**可以**据此
+#: 直接跳过确认，也可以只是弹个不同的框。而爬虫要的是**无条件的人类在场**。
+#: 所以这条必须走 `_meta`（`MCPServer.tool(meta=...)`，线上序列化成 `_meta`）。
+#:
+#: ⚠️ 它是**厂商扩展**：需 Claude Code v2.1.199+，其他客户端会把它当未知键忽略。
+#: 与 §6.2 的结论一致 —— **真正鉴权在服务端**（`require_permission` + 模块门控），
+#: 这条只是给支持它的客户端加一道人工闸。
+#:
+#: 不挂给 `schema_reindex`：它非破坏且幂等，加上只会训练用户「闭眼点确认」。
+_REQUIRES_CONFIRMATION: dict[str, Any] = {"anthropic/requiresUserInteraction": True}
+
 
 def _text(resp, tool: str) -> str:
     """把回环响应转成给模型看的文本：2xx 给正文，其余给中文解释。"""
@@ -268,7 +283,7 @@ def build_mcp_server() -> MCPServer:
     @mcp.tool(
         annotations=_READ_ONLY,
         description=(
-            "在指定知识库里做一次检索测试，返回召回的文档片段与相似度。"
+            "在指定知识库里检索，返回召回的文档片段与相似度。"
             "kb_id 取自 octoever_kb_list；top_k 控制召回条数。"
             "**只读检索，不会写入或修改知识库。**"
         ),
@@ -280,9 +295,13 @@ def build_mcp_server() -> MCPServer:
         top_k: int = 5,
         rerank: bool = True,
     ) -> str:
-        """知识库检索测试。"""
+        """知识库检索。"""
+        # 🔴 打的是**正式端点** `/{kb_id}/retrieve`，不是 `/{kb_id}/test-retrieve`。
+        # 后者是「试检索」调试面板的端点（名字里带 test-），按 §6.5 它**不承诺语义
+        # 稳定** —— 调试面板要改它的返回结构随时可以改。本工具是对外契约，不能建在
+        # 一个没有承诺的端点上。两者当前同实现，是有意的「同实现、两承诺」。
         resp = await loopback(
-            ctx, "POST", f"/api/v1/kb/{kb_id}/test-retrieve",
+            ctx, "POST", f"/api/v1/kb/{kb_id}/retrieve",
             json={"question": question, "top_k": top_k, "rerank": rerank},
             tool="octoever_kb_search",
         )
@@ -363,6 +382,7 @@ def build_mcp_server() -> MCPServer:
 
     @mcp.tool(
         annotations=_WRITE_CRAWL,
+        meta=_REQUIRES_CONFIRMATION,
         description=(
             "【写操作】立刻对指定采集源跑一轮采集，**后台执行、立即返回 run_id**，"
             "不等抓完。用 octoever_crawl_status(run_id) 查询进度与产出。\n"

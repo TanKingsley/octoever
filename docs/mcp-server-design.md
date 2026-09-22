@@ -9,9 +9,10 @@
 > **依赖关系是硬的**：③ 必须在 ② 之后——没有 ②，③ 没有任何可用的鉴权输入（见 ② §0 Q3）。
 > 本篇沿用 ①② 的标记：**🟢 已定** = 架构/规范强制；**🟡 建议** = 待拍板。
 >
-> ✅ **状态更新（2026-09-22）：P0 只读打通已实现。** 14 个工具里**已发 11 个只读的**，
-> 3 个写工具（§6.1 的 P0b）按拍板不含在本批。下面这份勘误是实现期**在真 uvicorn + 真 TCP 上
-> 实测**得到的，**按团队惯例显式列出、不静默改写正文**。
+> ✅ **状态更新（2026-09-22）：P0 只读 + P0b 写工具 + P1 已实现，线上共 13 个工具**
+> （11 只读 + 2 写）。设计稿规划的是 14 个（3 个写）——`octoever_extraction_run`
+> 实测无幂等**不发**（R5/E21），`stdio 薄桥` 有意不做（§11 P1）。下面这份勘误是实现期
+> **在真 uvicorn + 真 TCP 上实测**得到的，**按团队惯例显式列出、不静默改写正文**。
 
 ---
 
@@ -280,7 +281,7 @@ from mcp.server.mcpserver import MCPServer, Context
 | `POST /extraction/tasks` | **`analyst`** |
 | `POST /execute`（直接跑 SQL） | **`analyst`** |
 | `POST /query`、`/query/stream` | 无端点级校验 → 登录即 `viewer+` |
-| `POST /kb/{kb_id}/test-retrieve`、`/docs/test-retrieve` | `viewer+` |
+| `POST /kb/{kb_id}/retrieve`（P1 新增）、`/kb/{kb_id}/test-retrieve`、`/docs/test-retrieve` | `viewer+` |
 | `GET /schema`、`/schema/profile`、`/schema/preview/{t}` | `viewer+` |
 | 各 `list` 端点（sources / configs / kb / templates） | `viewer` 或登录即可 |
 
@@ -368,7 +369,7 @@ MCP 授权规范明确**禁止 token passthrough**——即「不能拿客户端
 | `octoever_extraction_configs_list` | `GET /extraction/configs` | 登录 |
 | `octoever_extraction_status` | `GET /extraction/tasks/{task_id}` | 登录 |
 | `octoever_kb_list` | `GET /kb/list` | 登录 |
-| `octoever_kb_search` | `POST /kb/{kb_id}/test-retrieve` | `viewer` |
+| `octoever_kb_search` | `POST /kb/{kb_id}/retrieve`（P1 改指正式端点，见 §6.5） | `viewer` |
 | `octoever_schema_describe` | `GET /schema` | `viewer` |
 | `octoever_schema_preview` | `GET /schema/preview/{table}` | `viewer` |
 | `octoever_query` | ~~`POST /query`（**非** SSE）~~ → **`POST /query/stream`（SSE）**，见勘误 **E20** | `viewer` |
@@ -401,11 +402,22 @@ MCP 授权规范明确**禁止 token passthrough**——即「不能拿客户端
 > 🔴 **工程结论**：如实写（成本极低，支持的客户端会受益），**但真正鉴权必须在服务端做**。
 > 幸好——**我们的服务端鉴权本来就是现成的**（§5.1 第二道关卡）。**annotations 只是锦上添花。**
 
-🟡 若要让 Claude Code **每次调用都强制确认**（用于最危险的 `octoever_crawl_run`，防止 agent 自主循环触发爬虫），可用 Anthropic 专有扩展：
+✅ **已用于 `octoever_crawl_run`（2026-09-22）**——让 Claude Code **每次调用都强制确认**，
+防止 agent 自主循环触发爬虫：
 
 ```python
-_meta: {"anthropic/requiresUserInteraction": True}   # 需 Claude Code v2.1.199+
+@mcp.tool(annotations=_WRITE_CRAWL,
+          meta={"anthropic/requiresUserInteraction": True})   # 需 Claude Code v2.1.199+
 ```
+
+🔴 **为什么它不能靠标准注解表达**：`ToolAnnotations` 四个位里**没有**「必须人工确认」
+这一维 —— `destructiveHint` 只说「会不会造成破坏」，客户端**可以**据此直接跳过确认。
+爬虫要的是**无条件的人类在场**。所以走 `_meta`（`MCPServer.tool(meta=...)`，
+线上序列化成 `_meta`；已实测过线，见 `test_mcp_annotations.py`）。
+
+⚠️ **只挂这一个**。挂给 `schema_reindex`（非破坏 + 幂等）只会把用户训练成闭眼点确认，
+于是真该看的那一次也被忽略。守卫：`test_only_crawl_run_carries_requires_user_interaction`
+（**两个方向都断言**：少了它 = agent 能烧光配额；多挂了它 = 确认框通胀）。
 
 ### 6.3 🔴 D6 详解：「默认只读」**不需要新机制**
 
@@ -428,13 +440,20 @@ _meta: {"anthropic/requiresUserInteraction": True}   # 需 Claude Code v2.1.199+
 1. **200+ 端点**——远超「5–15 个工具」的合理区间，全塞进去会淹掉模型的工具选择。
 2. 🔴 **OpenAPI 里根本没有 securityScheme**（鉴权走自定义中间件，不走 FastAPI `Depends`/`Security`，实测 `HTTPBearer|OAuth2|APIKeyHeader` 全仓零命中）。**自动生成出来的工具描述不含任何鉴权信息。**
 
-> 👉 **手工维护 14 个工具**（每个 ~20 行）**比调教自动生成更省、更可控**。
+> 👉 **手工维护这十几个工具**（每个 ~20 行）**比调教自动生成更省、更可控**。
 
-### 6.5 一个已知的坏味道
+### 6.5 一个已知的坏味道　　✅ **已修（P1，2026-09-22）**
 
-`octoever_kb_search` 底层是 **`POST /kb/{kb_id}/test-retrieve`**——**名字里带 `test-`**。它是为「试检索」调试面板做的端点，现在要作为产品能力对外。
+`octoever_kb_search` 底层原先是 **`POST /kb/{kb_id}/test-retrieve`**——**名字里带 `test-`**。它是为「试检索」调试面板做的端点，现在要作为产品能力对外。
 
 ⚠️ **不是不能这么做**，但要记录在案：**「test」端点的语义稳定性没有承诺**。🟡 建议 P1 补一个正式的 `POST /kb/{kb_id}/retrieve`，MCP 工具改指向它。
+
+**已按建议落地**：新增 `POST /api/v1/kb/{kb_id}/retrieve`（`api/routes_kb.py`），
+MCP 工具改指过去。🔴 **两者是「同实现、两承诺」，不是重复代码 —— 别去重**：
+`test-retrieve` 有**三处**既有调用方（按库 / 按文件夹 / `routes_docs` 的全局那个），
+删或改任一处 = 替「试检索」调试面板改契约。
+守卫在 `tests/test_mcp_kb_retrieve.py`（源码级钉回环目标 + 路由表钉三处旧端点仍在 +
+同输入下两端点响应逐字节相同）。
 
 ### 6.6 🔴 变化传播：什么会跟着变，什么不会
 
@@ -474,7 +493,7 @@ qa_mode: str = Field(default="sql", description="sql | rag：...")   # ⚠️ �
 
 `description` 是给 LLM 读的，**用来判断「什么时候该调这个工具」**。如果语义层扩了、平台加了新能力（比如多了一种 `qa_mode`），而描述没改，**agent 就永远不知道新能力存在**——它是靠描述发现工具的，**不是靠调用失败**。
 
-> ⚠️ 这是手工维护 14 个工具**唯一真实的运维负担**。
+> ⚠️ 这是手工维护这十几个工具**唯一真实的运维负担**。
 > 而 §6.4 否决的「从 OpenAPI 自动生成」**同样解决不了它**——提示词与语义层是**数据**，不是端点，自动生成一样看不见。
 
 #### 🟡 建议：加一个「发现」工具，把会变的东西从 schema 挪到**返回值**
@@ -621,7 +640,13 @@ def test_mcp_does_not_import_business_modules():
 
 🔴 **最需要新增的一条**：**agent 会循环**。人类点一下「跑批」只跑一次，agent 可能连调 20 次 `octoever_crawl_run`。现有防护是「同源单飞 + 每日配额」，能挡住重复，但**挡不住 agent 依次跑遍所有源**。
 
-🟡 建议：**按 key 的调用配额**（与 ② P1 的按 key 限流合并做），以及 `octoever_crawl_run` 考虑加 `anthropic/requiresUserInteraction`（§6.2）。
+✅ **两条都已落地**（2026-09-22）：**按 key 的调用配额**已随 ② P1（`v0.106.0`）上线；
+`octoever_crawl_run` 已加 `anthropic/requiresUserInteraction`（§6.2）。
+
+⚠️ **但仍要清楚这道闸挡不住什么**：它只在**支持这个厂商扩展的客户端**上生效
+（需 Claude Code v2.1.199+），且**用户点了「本次会话都允许」之后就失效**。
+「agent 依次跑遍所有源」这个风险**依然存在** —— 真正的兜底是**按 key 配额**与
+**服务端的 `require_permission`**，不是确认框。
 
 ---
 
@@ -645,7 +670,7 @@ def test_mcp_does_not_import_business_modules():
 租户 `acme` 被关掉 `crawl`（① 的 `features["crawl"]=false`）后：
 
 - `octoever_sources_list` / `octoever_crawl_status` / `octoever_crawl_run` → **全部 403**
-- 但 `tools/list` **仍然返回这 14 个工具**——因为规范要求「列表端点**不得因连接不同而不同**」（D1）。
+- 但 `tools/list` **仍然返回全部 13 个工具**——因为规范要求「列表端点**不得因连接不同而不同**」（D1）。
 
 🔴 **这意味着 agent 会看到它调不动的工具。** 这是**规范的硬性约束**，不是我们的实现缺陷。
 
@@ -683,14 +708,21 @@ def test_mcp_does_not_import_business_modules():
 
 ### P1（≈1.5 人天）
 
-| 工作项 | 人天 |
-|---|---|
-| 按 key 限流（**与 ② 的 P1 共用，不重复计**） | — |
-| stdio 薄桥（可选兼容壳） | 0.5 |
-| 正式 `POST /kb/{kb_id}/retrieve` 替代 `test-retrieve` | 0.25 |
-| `octoever_crawl_run` 加 `anthropic/requiresUserInteraction` | 0.25 |
+| 工作项 | 人天 | 状态 |
+|---|---|---|
+| 按 key 限流（**与 ② 的 P1 共用，不重复计**） | — | ✅ 已随 ② P1 `v0.106.0` 落地 |
+| 正式 `POST /kb/{kb_id}/retrieve` 替代 `test-retrieve` | 0.25 | ✅ **已做**（2026-09-22）。**新增不是替换** —— 旧三处一处没动（§6.5） |
+| `octoever_crawl_run` 加 `anthropic/requiresUserInteraction` | 0.25 | ✅ **已做**（2026-09-22）。走 `MCPServer.tool(meta=...)` ⇒ 线上 `_meta` |
+| stdio 薄桥（可选兼容壳） | 0.5 | ⛔ **有意不做** —— 见下 |
 
-**合计 P0+P0b ≈ 4.5 人天**；含 P1 ≈ **6 人天**。
+🔴 **stdio 薄桥为什么不做的**：它是「给只支持 stdio 的客户端」的兼容壳，但
+**没有真实客户端提出过这个需求**；而 stdio 一旦存在，就等于把「在服务器上
+spawn 子进程」这条路径重新放进代码里 —— ⑤ 的 §7.3 把 stdio 定为**红线**
+（RCE 面 + 完全绕过 SSRF 闸门）。**为假想需求引入一条被自己禁止过的路径，不划算。**
+若将来真有客户端只能 stdio，正确做法是**让它在本地把 stdio 转成 HTTP**，
+而不是我们替他 spawn。要恢复本项，**先拿到那个客户端的具体需求**。
+
+**合计 P0+P0b ≈ 4.5 人天**；含 P1 ≈ **6 人天**。P1 除 stdio 薄桥（有意不做）外已全清。
 
 ---
 
@@ -705,7 +737,7 @@ def test_mcp_does_not_import_business_modules():
 | **R5** | ~~**提取侧幂等未确认**~~ → ✅ **已实测：确认无幂等** | 🟠 | §7.3 / **E21**。`POST /extraction/tasks` 每次调用造新任务行，重复提交 = N 倍 LLM token。**处置：该写工具不发**；补幂等键是将来发它的前置 |
 | **R6** | **agent 自主循环触发写操作** | 🟠 | §9。对策：按 key 配额 + `requiresUserInteraction` + 只读 key 默认 |
 | **R7** | **`tools/list` 无法按租户过滤** | 🟡 | §10.2。规范强制。对策：description 里写明 403 含义 |
-| **R8** | **`test-retrieve` 语义稳定性** | 🟡 | §6.5。P1 补正式端点 |
+| **R8** | **`test-retrieve` 语义稳定性** | 🟡 | §6.5。✅ **已消**（2026-09-22）：MCP 工具改指正式的 `/{kb_id}/retrieve`。⚠️ 旧三处仍在服务调试面板，**它们的语义仍无承诺** —— 但已不影响对外契约 |
 | **R9** | **按 key 限流依赖 ② 的中间件顺序调整** | 🟠 | ② §8.2。跨两篇文档的依赖，容易漏 |
 | **R10** | **有人为「性能」把 MCP 拆成独立进程** | 🟠 | §2 D2。拆了则 R1/R2 两道闸门同时消失。**拆分前必须重做鉴权设计** |
 | **R11** | **工具 `description` 悄悄过期 / 把会变的集合写成 `enum`** | 🟡 | §6.6。不会报错，**只会让 agent 少用一个能力或用一个错的能力**。对策：三条纪律 + `describe_capabilities` 发现工具；**review 里把「改了提示词/语义层要顺手看一眼描述」写进 checklist** |
@@ -732,7 +764,8 @@ def test_mcp_does_not_import_business_modules():
 ### 13.2 人工冒烟
 
 - Claude Code：`claude mcp add --transport http octoever https://<host>/mcp --header "Authorization: Bearer oct_..."`
-- `/mcp` 列表可见 14 个工具；跑一次 `octoever_kb_search` + `octoever_query` 有结果。
+- `/mcp` 列表可见 **13** 个工具（11 只读 + 2 写；设计时写的 14 是估数，`extraction_run` 见 R5 未发）；
+  跑一次 `octoever_kb_search` + `octoever_query` 有结果。
 
 ### 13.3 不跑
 
@@ -747,17 +780,19 @@ def test_mcp_does_not_import_business_modules():
 | 文件 | 内容 |
 |---|---|
 | `src/octoever/mcp/__init__.py` | 包 |
-| `src/octoever/mcp/server.py` | `build_mcp_server()`：14 个工具注册 + annotations |
+| `src/octoever/mcp/server.py` | `build_mcp_server()`：**13** 个工具注册（11 只读 + 2 写）+ annotations |
 | `src/octoever/mcp/client.py` | 🔴 **唯一**的 HTTP 回环客户端（`httpx.AsyncClient`，只允许 import httpx） |
 | `src/octoever/mcp/errors.py` | 状态码 → 中文说明映射（§7.3） |
 | `docs/mcp-server-design.md` | 本文档 |
 | `tests/test_mcp_import_boundary.py` | 🔴 import 红线断言（§8.2） |
+| `tests/test_mcp_kb_retrieve.py` | P1：钉死 `octoever_kb_search` 的回环目标（源码级）+ 三处旧 `test-retrieve` 仍在（路由表）+ 同输入下两端点响应逐字节相同 |
 
 ### 14.2 修改
 
 | 文件 | 改动 |
 |---|---|
 | [main.py](../src/octoever/main.py) | `app.mount("/mcp", ...)` —— **`/mcp` 不进 `_PUBLIC_*`** |
+| [api/routes_kb.py](../src/octoever/api/routes_kb.py) | P1：**新增** `POST /{kb_id}/retrieve`（§6.5）。⚠️ 三处旧 `test-retrieve` **一处没动** |
 | `requirements.txt` / `pyproject.toml` | 钉 `mcp>=2,<3` |
 | [utils/audit_log.py](../src/octoever/utils/audit_log.py) | `CATEGORY_MAP` 登记 MCP 工具调用 action |
 

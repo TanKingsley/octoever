@@ -199,7 +199,8 @@ data: {"stage":"llm","...":...}
 | DELETE | `/kb/{kb_id}` | 删除知识库 |
 | GET | `/kb/{kb_id}/docs` | 该库下的文档列表 |
 | POST | `/kb/{kb_id}/upload` | 上传文档到该库 |
-| POST | `/kb/{kb_id}/test-retrieve` | **检索测试**：看看能不能召回期望的段落 |
+| POST | `/kb/{kb_id}/retrieve` | **按库检索**（正式接口，MCP 工具 `octoever_kb_search` 走这条） |
+| POST | `/kb/{kb_id}/test-retrieve` | **检索测试**：看看能不能召回期望的段落（界面上「试检索」调试面板用的） |
 | GET | `/kb/embed-models` | 可用的向量化模型 |
 | GET | `/kb/rerank/models` | 可用的重排模型 |
 | POST/PUT/DELETE | `/kb/folder`、`/kb/folder/{id}` | 文件夹增删改 |
@@ -209,6 +210,11 @@ data: {"stage":"llm","...":...}
 ```json
 { "question": "报销时限是怎么规定的", "top_k": 5, "search_method": "hybrid" }
 ```
+
+> `/kb/{kb_id}/retrieve` 与 `/kb/{kb_id}/test-retrieve` **行为完全一样**，区别只在
+> **语义承诺**：带 `test-` 的那个是界面上「试检索」调试面板用的，**不承诺返回结构稳定**；
+> 不带 `test-` 的那个是对外接口（MCP 工具走它），**改动按兼容处理**。
+> 对接请一律用 `/retrieve`。
 
 ### 文档 `/docs`
 

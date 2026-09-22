@@ -171,6 +171,37 @@ def test_write_group_is_exactly_the_expected_two():
     )
 
 
+def test_only_crawl_run_carries_requires_user_interaction(mcp_client):
+    """🔴 人工确认标记**只挂 `octoever_crawl_run`**，且必须过线。
+
+    **为什么标准注解不够**：`ToolAnnotations` 四个位里没有「必须人工确认」这一维。
+    `destructiveHint` 只说「会不会造成破坏」，客户端**可以**据此直接跳过确认。
+    而爬虫要的是**无条件的人类在场**（防 agent 自主循环触发采集，§9 R6），
+    所以走 Anthropic 专有扩展 —— 落在 `_meta` 里。
+
+    两个失效方向都要防：
+    - **少了它** ⇒ agent 可以自己把配额烧光（这条工具的破坏是不可撤销的）；
+    - **多挂了它** ⇒ 每个非破坏工具都弹确认框，用户被训练成闭眼点确认，
+      于是真该看的那一次也被忽略。
+
+    验证的是**线上序列化后的形态**：请求方是 `tools/list` 的 HTTP 响应，
+    键名是 `_meta`（带下划线）。本地对象上挂好了、线上被 SDK 丢掉，也是一种
+    静默失效 —— 所以不能只 `list_tools()` 就完事。
+    """
+    with mcp_client(headers={"Authorization": f"Bearer {_issue('ann_meta', 'viewer')}"}) as c:
+        r = _rpc(c, "tools/list")
+    assert r.status_code == 200, f"{r.status_code}: {r.text[:300]}"
+    tools = (r.json().get("result") or {}).get("tools") or []
+
+    flagged = {
+        t["name"] for t in tools
+        if (t.get("_meta") or {}).get("anthropic/requiresUserInteraction") is True
+    }
+    assert flagged == {"octoever_crawl_run"}, (
+        f"人工确认标记该且只该挂在 octoever_crawl_run 上，实得 {sorted(flagged)}"
+    )
+
+
 def test_descriptions_never_pin_volatile_sets_as_enum():
     """🔴 §6.6：会变的集合**不许写成 `enum`**。
 
