@@ -27,12 +27,14 @@
 | **E7** | §3.5 迁移 `down_revision = e4f5a6b7c8d9` | 实际那一刻的 head 是 **`f5a6b7c8d9e0`**（① 的迁移）；而 `e4f5a6b7c8d9` **正是 `f5a6b7c8d9e0` 自己的 `down_revision`** | 照抄 ⇒ **两个 head**，`alembic upgrade head` 直接拒绝执行 |
 | **E9** | §6.3 / §14.2 引用 `get_current_user` / `require_role` | **全仓不存在这两个函数**。真名：`_get_auth` / `_require_admin`（[admin/routes.py](../src/octoever/admin/routes.py)）、`require_permission`（[utils/permissions.py](../src/octoever/utils/permissions.py)）、`require_module`（[utils/module_gate.py](../src/octoever/utils/module_gate.py)） | 照抄 ⇒ ImportError |
 | **E10** | §5.4 要改 `models/__init__.py` | **不用改**：那里已有 `from . import core`，`ApiKey` 放进 `core.py` 即自动可见 | 多改一处（无害但会让人以为漏了什么） |
+| **E21** | §8.2 建议「把 `RateLimitMiddleware` **移到** `TenantMiddleware` 内层」 | 🔴 **照字面做会丢掉「防未认证洪水」那层**：`TenantMiddleware` 对无 token 请求在 [tenant.py](../src/octoever/middleware/tenant.py) 的 401 分支**直接短路返回**（不调 `call_next`），内层的限流器**永远看不到那些请求**。<br>正解是**两层两个类**：IP 层留在外层兜底，**新增** `KeyRateLimitMiddleware` 在 `Tenant` 内层做归因（P1 已实现）。 | 照抄 ⇒ 未认证请求无人可限，**且不报错**（限流器只是「不在那条路径上」） |
 
 ### 实现期的补充发现（设计稿没提到，但会咬人）
 
 | # | 事实 | 为什么要紧 |
 |---|---|---|
-| **E18** | 删 `settings.api_key`（§14.3 的另一半）会**连带弄红两个与 API Key 毫无关系的测试文件**：<br>· [tests/test_integration.py](../tests/test_integration.py) —— 4 处 `monkeypatch.setattr("octoever.config_validator.settings.api_key", ...)`<br>· [tests/test_config_validator.py](../tests/test_config_validator.py) —— 整个 `test_api_key_too_short` | `monkeypatch.setattr` 对**不存在的属性**会抛 `AttributeError` ⇒ 不是断言失败而是**收集期/运行期异常**。<br>⚠️ 设计稿 §14.3 只列了「删哪些源码」，**完全没提测试**。`test_middleware.py`（E5）是第三个 —— 全仓共 3 处。删死代码前应先 `grep -rn "settings\.api_key\|APIKeyMiddleware" tests/` |
+| **E18** | 删 `settings.api_key`（§14.3 的另一半）会**连带弄红三个与 API Key 毫无关系的测试文件**：<br>· [tests/test_integration.py](../tests/test_integration.py) —— 4 处 `monkeypatch.setattr("octoever.config_validator.settings.api_key", ...)`<br>· [tests/test_config_validator.py](../tests/test_config_validator.py) —— 整个 `test_api_key_too_short`<br>· [tests/test_middleware.py](../tests/test_middleware.py)（E5） | `monkeypatch.setattr` 对**不存在的属性**会抛 `AttributeError` ⇒ 不是断言失败而是**收集期/运行期异常**。<br>⚠️ 设计稿 §14.3 只列了「删哪些源码」，**完全没提测试**。删死代码前应先 `grep -rn "settings\.api_key\|APIKeyMiddleware" tests/` |
+| **E22** | 上面 E18 说「全仓共 3 处」 | 🔴 **数少了**：第四处是 [tests/test_api.py](../tests/test_api.py) 的 `_s` fixture 里一句 `monkeypatch.setattr(_s, "api_key", "")`（P1 实现期跑定向回归才发现）。它是 `autouse` fixture 的一句 ⇒ **整个文件 64 个用例全部 ERROR**（不是 1 个失败）。 | P0 的验收是人工 curl + 界面点击，**没跑全量 pytest**，所以从 P0 提交起该文件一直是红的而无人察觉。已删该行（75 passed）。<br>教训：`grep` 时别只搜 `settings.api_key` —— fixture 里用的是**局部别名** `_s`，`grep -rn "settings\.api_key"` **搜不到它** |
 | **补** | 「Bearer + 空格」即 `Authorization: Bearer ` 能过前缀检查、剥出**空串** | 空串是本设计最该避免的返回值（下游会把它解释成「凭据无效」，把「中间件没覆盖 `/mcp`」这个真因盖掉）。已在 [mcp/client.py](../src/octoever/mcp/client.py) 的 `caller_token` 里补了空判断 |
 | **补** | 「明文是随机」这件事**原本没有任何测试守着** | 而它是 §5.3「用 sha256 而不是 bcrypt」的全部论证前提 —— 明文一旦退化成固定串，所有 key 变成可枚举，而 sha256 **不**提供 bcrypt 那种抗爆破。已补 `test_plaintext_is_random_and_long_enough` |
 
@@ -562,7 +564,8 @@ def run_api_key_patrol():
 
 - `user` 填**绑定的 username**（保持成本归因、归属一致）。
 - 🔴 **key 名写进 `detail`**（零迁移）。因为 `user` 只有 64 字符且**语义是「人」**，把 key 名塞进去会污染归属。
-- 🟡 P1 可选：给 `audit_log` 加一个 `api_key_id String(12)` 列（仿 `ensure_board_columns` 幂等补列），让「哪个集成的调用量」可 SQL 聚合。
+- ✅ **P1 已实现**：给 `audit_log` 加了 `api_key_id String(12)` 列（迁移 `c8d9e0f1a2b3` + 运行期 `ensure_audit_log_api_key_column` 幂等补列），让「哪个集成的调用量」可 SQL 聚合。
+  🔴 **实现方式与「仿 `ensure_board_columns`」无关的部分才是关键**：全仓几十处 `audit(...)` 调用点**手里没有 request**（后台任务 / 调度器 / 库函数），所以**不能**给 `audit()` 加签名参数（漏改是静默的：少一列，不报错）。改走 **contextvar**，由 `TenantMiddleware._dispatch_with_tenant` 在 `call_next` 前后 set/reset，与既有的 `_current_tenant` 同一纪律。
 
 > ⚠️ **`action String(32)` 也是紧的**，新增 action 字符串（如 `API密钥管理`）注意长度。
 > 另注：爬虫相关 action 目前大面积落在 `CATEGORY_MAP` 的**「其他」**类（`采集源创建` / `解析模板创建` 等未登记）——这是**既有问题**，本设计不扩大它，但新增的 key 管理 action 应**顺手登记**进 `CATEGORY_MAP`（[audit_log.py:60-87](../src/octoever/utils/audit_log.py#L60-L87)）。
@@ -577,6 +580,11 @@ def run_api_key_patrol():
 2. 让限流器自己解析凭据（重复实现一遍鉴权，不可取）。
 
 **建议**：P1 做，方案取 (1)。同时保留 IP 维度作为**兜底**（防未认证洪水），形成「IP 粗限 + key 细限」两层。
+
+> ❌ **上面这一节的方案 (1) 已被 [E21](#-实现勘误2026-09-22实码复核) 推翻**（P1 实现期发现）：
+> 「移到内层」会让未认证请求绕开限流器。「两层」的结论对，但落地形态是**新增一个类**，
+> 而不是搬动原来那个。实现见 [rate_limit.py](../src/octoever/middleware/rate_limit.py) 的
+> `KeyRateLimitMiddleware`。此处保留原文不改写，以便看清判断是怎么变的。
 
 > 另外：MCP/网关会把**多个外部客户聚合成一个源 IP**——不加 key 维度的话，所有客户共享同一个 `rate_limit_per_minute`，一个客户打满全体遭殃。这是 MCP 上线后**必然会撞上**的问题。
 

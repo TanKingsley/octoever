@@ -615,6 +615,140 @@ async def run_usage_patrol(stop: asyncio.Event) -> None:
             elapsed += chunk
 
 
+# ═══════════════════════════════════════════════════════════
+# ⑫ API Key 空置巡检（② P1）：默认每天一轮 + 按日去重
+# ═══════════════════════════════════════════════════════════
+
+async def _send_api_key_idle_alert(tenant_id: str, message: str) -> bool:
+    """发送「API Key 空置预警」（rule_id=api_key_idle）。
+
+    渠道取平台级 `api_key_patrol_channels`（逗号分隔），**空=不告警**（返回 False）。
+    返回值语义与 `_send_patrol_alert` 一致：True=本次确实发起告警，调用方据此决定是否写
+    去重键；渠道未配置、发送异常（返 False）都不写，下一轮重试 —— 避免告警被静默吞掉，
+    或管理员中途补渠道后被误抑制。
+
+    🔴 **audience 硬编码 'tenant'**（同 `_send_patrol_alert`）：空置 key 是**系统级**
+    通知，代表平台而非某个用户，不能被个人渠道接走。
+    """
+    from octoever.alerts.senders import deliver_alert
+    from octoever.alerts.store import get_alert_store
+
+    channels = [c.strip() for c in
+                (settings.api_key_patrol_channels or "").replace("，", ",").split(",") if c.strip()]
+    if not channels:
+        return False
+    rule_id, rule_name = "api_key_idle", "API Key 空置预警"
+    store = get_alert_store(tenant_id)
+    try:
+        entries = await deliver_alert(
+            store, channels, f"【{rule_name}】\n{message}",
+            audience="tenant",   # 系统级：订阅一律不生效
+        )
+        for entry in entries:
+            entry.rule_id = rule_id
+            entry.rule_name = rule_name
+            entry.task_id = tenant_id
+            entry.task_name = "平台巡检-api_key_idle"
+            store.add_history(entry)
+        if entries:
+            logger.info("🔑 %s: %s → %s", rule_name, message, channels)
+        return True
+    except Exception as e:
+        logger.warning("%s发送失败: %s: %s", rule_name, type(e).__name__, e)
+        return False  # 发送失败=本次未完成，不写去重键（防告警被静默吞掉）
+
+
+async def _api_key_patrol_once() -> None:
+    """单轮巡检：逐租户找空置 API Key 并告警。供 `run_api_key_patrol` 循环调用，测试直调。
+
+    🔴 **只告警、永不自动吊销**（D2 / 设计稿 §7.2）：机器集成可能是**季节性**的
+    （季度报送、年终归档），在对方毫不知情时禁用一把 key 会造成生产事故。
+    吊销必须由人按下按钮 —— 巡检的职责是「让人知道」，不是「替人决定」。
+
+    🔴 **基准 = `last_used_at or created_at`**：从未使用过的 key，时钟从**创建时间**
+    起算。只看 `last_used_at` 会让「昨天刚签发、还没来得及接入」的 key 落进
+    `None` 分支，被当成「从未使用」**每轮误报**（而那正是最正常不过的新 key）。
+    """
+    from datetime import datetime, timedelta
+
+    from octoever.auth.api_key_store import get_api_key_store
+    from octoever.tenant import get_tenant_registry
+    from octoever.utils.settings_store import is_marked, ledger_key, mark
+
+    idle_days = int(settings.api_key_idle_days or 90)
+    cutoff = datetime.now() - timedelta(days=idle_days)
+    today = _time.strftime("%Y-%m-%d")
+    store = get_api_key_store()
+
+    for tenant_id in get_tenant_registry().iter_active() or ["default"]:
+        # 已吊销的不算空置 —— 它们已经失去能力，再报一次是纯噪音。
+        rows = store.list(tenant_id, include_revoked=False)
+        idle = []
+        for k in rows:
+            basis = k.get("last_used_at") or k.get("created_at")
+            if basis is None:
+                continue  # 时间戳都缺（理论上不会）→ 判不了，宁可不报也不误报
+            if basis <= cutoff:
+                idle.append((k, basis))
+        if not idle:
+            continue
+
+        key = ledger_key("api_key_idle", tenant_id, today)
+        if is_marked(key):
+            continue  # 今日已发，去重
+
+        # 🔴 **按租户聚合成一条**，不是每把 key 一条：一个运营久的租户可能攒下十几把
+        # 陈年 key，逐把发会把渠道刷爆，而真正 actionable 的动作只有一个 ——
+        # 「一起看看这些哪些该吊销」。按日去重键也只需要一把。
+        detail = "\n".join(
+            f"  · {k.get('name') or '(未命名)'} …{k.get('key_prefix', '')[-4:]}"
+            f"（{k.get('username', '')}，最后使用 {basis.strftime('%Y-%m-%d')}）"
+            for k, basis in idle
+        )
+        message = (f"租户 {tenant_id} 有 {len(idle)} 把 API Key 已超过 {idle_days} 天未使用：\n"
+                   f"{detail}\n"
+                   f"请确认是否仍需要；如已废弃请在「用户中心 → API Key」中吊销。")
+        if await _send_api_key_idle_alert(tenant_id, message):
+            try:
+                mark(key)
+            except Exception as e:
+                logger.warning("API Key 空置去重键写失败 %s: %s", key, e)
+
+
+async def run_api_key_patrol(stop: asyncio.Event) -> None:
+    """API Key 空置巡检：默认每天一轮，超 `api_key_idle_days` 未用的 key 告警。
+
+    - 开关 `api_key_patrol_enabled`（默认开）；关掉时**直接返回**，连循环都不进。
+    - 渠道为空 ⇒ 静默（`_send_api_key_idle_alert` 返 False，不置账本键）——
+      所以「默认开」在没人配渠道的部署上等于不打扰，这是 D2 的取舍前提。
+    - 多实例用 `distributed_lock("api_key:patrol", timeout=0)` 收敛（非阻塞，拿不到即跳过）。
+    """
+    from octoever.crawl.locks import distributed_lock
+
+    if not settings.api_key_patrol_enabled:
+        logger.info("🔑 API Key 空置巡检未启用（API_KEY_PATROL_ENABLED=false）")
+        return
+
+    # 下限 1 小时：这是个「天」级的事，配成秒级只会白烧 CPU。
+    interval = max(3600, int(settings.api_key_patrol_interval_seconds or 86400))
+    await asyncio.sleep(60)  # 启动延迟（仿成本/配额巡检）
+    logger.info("🔑 API Key 空置巡检已启动（每 %ss 检查，阈值 %s 天）",
+                interval, settings.api_key_idle_days)
+    while not stop.is_set():
+        try:
+            async with distributed_lock("api_key:patrol", timeout=0) as acquired:
+                if not acquired:
+                    continue  # 另一实例正巡检，本轮跳过
+                await _api_key_patrol_once()
+        except Exception as e:
+            logger.warning("API Key 空置巡检异常: %s", e)
+        elapsed = 0
+        while elapsed < interval and not stop.is_set():
+            chunk = min(5, interval - elapsed)
+            await asyncio.sleep(chunk)
+            elapsed += chunk
+
+
 async def run_chroma_orphan_sweep(stop: asyncio.Event) -> None:
     """chroma 孤儿集合日扫（B5-A②）：每天一次，删除已删数据源残留的缓存集合。
 

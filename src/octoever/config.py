@@ -286,6 +286,23 @@ class Settings(BaseSettings):
 
     # 速率限制：每分钟每 IP 最大请求数（0=不限，默认 120）
     rate_limit_per_minute: int = 120
+    # ② P1：每分钟每 **API Key** 最大请求数（0=不限，默认 120）。只对带 key 的请求生效，
+    # JWT 浏览器用户不受影响（他们不写 scope["api_key_id"]）。
+    # 存在意义：MCP 网关把多个外部客户聚合成一个源 IP（客户机 → 网关 → 我们），
+    # 只有 IP 维度时所有客户共享同一个配额，一个客户打满则全体遭殃。
+    # ⚠️ 与 IP 层共用「回环豁免」的前提是 MCP_LOOPBACK_BASE_URL 仍是回环地址；
+    #    若改成容器桥接 IP 或域名，回环请求会被计入 ⇒ 一次工具调用计 2 次，等效配额减半。
+    rate_limit_per_key_per_minute: int = 120
+    # ② P1：API Key 空置巡检。默认开（渠道为空时静默，等于不打扰）。
+    # 🔴 **只告警、永不自动吊销** —— 机器集成可能是季节性的，自动禁用会造成生产事故。
+    api_key_patrol_enabled: bool = True
+    # 巡检间隔（秒）。默认每天一轮；下限 1 小时（这是「天」级的事）。
+    api_key_patrol_interval_seconds: int = 86400
+    # 多久没用算「空置」（天）。判据基准 = last_used_at or created_at（新签发的 key
+    # 从创建时间起算，否则「刚签发还没接入」会被每轮误报）。
+    api_key_idle_days: int = 90
+    # 空置告警的发往渠道（逗号分隔；**空 = 不发**，与 crawl_patrol_channels 同惯例）。
+    api_key_patrol_channels: str = ""
     # 可信反向代理 IP（逗号分隔）。仅当直连对端是这些 IP 时才采信 X-Forwarded-For。
     # 反向代理（Nginx/Docker 网桥）部署时应配置，否则所有客户端会塌缩为代理 IP。
     rate_limit_trusted_proxies: str = ""

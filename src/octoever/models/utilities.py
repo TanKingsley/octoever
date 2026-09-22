@@ -24,6 +24,11 @@ class AuditLogEntry(Base):
     action: Mapped[str] = mapped_column(String(32), default="")
     detail: Mapped[str] = mapped_column(Text, default="")
     ip: Mapped[str] = mapped_column(String(45), default="")
+    # ② P1：发起这次操作的 API Key id（JWT / 匿名请求为空串）。
+    # 🔴 **可空 + 默认空串，不回填**：存量行的「谁在调用」这个信息本来就丢了，
+    # 编一个 id 进去比空着更糟 —— 聚合时会造出一个不存在的集成方。
+    # 宽度对齐 `ApiKey.id` 的 String(12)。
+    api_key_id: Mapped[str] = mapped_column(String(12), default="")
 
 
 class Favorite(Base):
@@ -591,6 +596,18 @@ def ensure_alert_rule_templates_table(engine) -> bool:
     AlertRuleTemplate.__table__.create(engine)
     logger.info("📋 alert_rule_templates 表已创建（幂等兜底）")
     return True
+
+
+def ensure_audit_log_api_key_column(engine) -> list[str]:
+    """audit_log 补 `api_key_id`（② P1）。
+
+    防的是「重启新代码但迁移没 upgrade」：`AuditLog.log()` 现在**无条件**写这一列，
+    缺列时 `INSERT` 直接 1054 —— 而 `audit()` 把异常**全吞**（见 `utils/audit_log.py`），
+    所以缺列的现场表现是**审计静默少行**，不是报错。生产库的 alembic stamp 长期
+    落后实际 schema（见 docs/server-upgrade-runbook.md §4.6），这个兜底不是可选项。
+    """
+    return _ensure_columns(engine, "audit_log",
+                           [("api_key_id", "VARCHAR(12) NOT NULL DEFAULT ''")])
 
 
 def ensure_api_keys_table(engine) -> bool:

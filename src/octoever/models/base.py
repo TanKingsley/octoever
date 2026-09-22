@@ -185,3 +185,9 @@ def init_meta_db() -> None:
         ensure_api_keys_table(engine)
     except Exception as e:
         logger.warning(f"⚠️ api_keys 建表失败（不影响启动，后续密钥管理不可用）: {e}")
+    # audit_log 补 api_key_id（② P1；缺列时 audit() 因全吞异常表现为「审计静默少行」而非报错）
+    try:
+        from .utilities import ensure_audit_log_api_key_column
+        ensure_audit_log_api_key_column(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ audit_log 表补列失败（不影响启动，审计按 key 聚合不可用）: {e}")

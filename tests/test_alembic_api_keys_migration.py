@@ -172,10 +172,32 @@ def test_ensure_api_keys_table_is_idempotent():
 
 def test_single_head_after_migration():
     """🔴 迁移写完之后**必须只有一个 head**（设计稿里的 `down_revision` 是错的，
-    照抄会造出两个 head —— 那时 `alembic upgrade head` 会直接报错拒绝执行）。"""
+    照抄会造出两个 head —— 那时 `alembic upgrade head` 会直接报错拒绝执行）。
+
+    ⚠️ **断言的是「恰好一个」，不是某个具体哈希**：原先这里写死了当时的 head
+    `b7c8d9e0f1a2`，于是**每加一个新迁移都会红**，而红的原因与本用例要防的东西无关
+    （新迁移的 `down_revision` 明明是对的，head 只是正常前移）。那会让下一个人
+    顺手把哈希改成新的 —— 而这个断言真正的价值（「有没有分叉」）就此被稀释。
+    「新迁移接没接对位置」由下面 `test_new_migration_descends_from_api_keys` 单独守，
+    各管一件事。
+    """
     from alembic.script import ScriptDirectory
 
     cfg = Config(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ALEMBIC_DIR))
     heads = ScriptDirectory.from_config(cfg).get_heads()
-    assert heads == ["b7c8d9e0f1a2"], f"head 不止一个：{heads}"
+    assert len(heads) == 1, f"head 不止一个（迁移链分叉了）：{heads}"
+
+
+def test_new_migration_descends_from_api_keys():
+    """② P1 的 audit_log 迁移必须挂在 ② 的 api_keys 之后（而不是旁支）。
+
+    单 head 只能证明「没分叉」，证明不了**新迁移接对了位置**。
+    """
+    from alembic.script import ScriptDirectory
+
+    cfg = Config(str(ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ALEMBIC_DIR))
+    script = ScriptDirectory.from_config(cfg)
+    rev = script.get_revision("c8d9e0f1a2b3")
+    assert rev.down_revision == "b7c8d9e0f1a2"

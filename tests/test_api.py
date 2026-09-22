@@ -177,7 +177,11 @@ def client(monkeypatch, mock_embedding_provider):
     deps._clear_tenant_caches()
 
     monkeypatch.setattr(_s, "cache_enabled", False)
-    monkeypatch.setattr(_s, "api_key", "")
+    # ⚠️ 这里原本还有一行 `monkeypatch.setattr(_s, "api_key", "")` —— ② P0 删掉了
+    # `settings.api_key`（死代码：只被从未注册的 `APIKeyMiddleware` 引用），但漏改了本行。
+    # `monkeypatch.setattr` 对**不存在的属性**抛 `AttributeError` ⇒ 不是断言失败而是
+    # **fixture 异常**，整个文件的用例全部 ERROR（64 个）。P0 的验收是人工 curl/界面，
+    # 没跑全量 pytest，所以一直没人发现。设计稿 E18 当时数了 3 处，**这是漏掉的第 4 处**。
     monkeypatch.setattr(_s, "rate_limit_per_minute", 0)
     # 隔离真实 .env 的 LLM_MODELS：RAG 走池的测试在自己用例里显式覆盖（否则现有打桩 _get_light_llm 的用例会 build 真实池）
     monkeypatch.setattr(_s, "llm_models", "")

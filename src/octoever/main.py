@@ -23,7 +23,7 @@ import subprocess as _sp
 from . import __version__
 from .api.routes import router, shutdown_resources
 from .config import settings
-from .middleware import RateLimitMiddleware
+from .middleware import KeyRateLimitMiddleware, RateLimitMiddleware
 from .middleware.security import SecurityHeadersMiddleware
 from .middleware.tenant import TenantMiddleware
 
@@ -133,6 +133,7 @@ async def _app_lifespan(app: FastAPI):
         run_warmup, run_email_scheduler, run_file_cleanup,
         run_cost_patrol, run_cost_flush, run_text_chars_backfill,
         run_backup, run_usage_patrol, run_chroma_orphan_sweep,
+        run_api_key_patrol,
     )
 
     if settings.embedding_provider == "local":
@@ -178,6 +179,12 @@ async def _app_lifespan(app: FastAPI):
     _asyncio.create_task(run_chroma_orphan_sweep(_stop_chroma))
     logger.info(f"   Chroma: 孤儿集合日扫已启动（每 24h，enabled={settings.chroma_orphan_sweep_enabled}）")
 
+    # ② P1：API Key 空置巡检。渠道为空则静默（发了也没人收）——所以「默认开」不打扰。
+    _stop_api_key = _asyncio.Event()
+    _asyncio.create_task(run_api_key_patrol(_stop_api_key))
+    logger.info(f"   ApiKey: 空置巡检已启动（enabled={settings.api_key_patrol_enabled}，"
+                f"阈值{settings.api_key_idle_days}天，渠道={'已配' if settings.api_key_patrol_channels else '未配(静默)'}）")
+
     yield  # <-- 应用运行期间
 
     # === Shutdown ===
@@ -187,6 +194,7 @@ async def _app_lifespan(app: FastAPI):
     _stop_backup.set()
     _stop_usage.set()
     _stop_chroma.set()
+    _stop_api_key.set()
     # 停止智能提取调度器、任务引擎与爬虫调度器（per-tenant）——先停调度器防停机期间新起任务
     try:
         from octoever.tenant import get_tenant_registry
@@ -313,6 +321,18 @@ class NoCacheStaticMiddleware(BaseHTTPMiddleware):
         return response
 app.add_middleware(NoCacheStaticMiddleware)
 
+# ② P1 按 key 细限 —— 🔴 **必须注册在 TenantMiddleware 之前**（Starlette 后注册的在外层
+# ⇒ 执行在它**之后**）。它读 scope["api_key_id"]，那个键由 TenantMiddleware 解析 key 后写入。
+# 注册顺序反了**不报错**，只会永远读不到 ⇒ 这层静默失效（故 tests 里有一条顺序结构用例）。
+#
+# 🔴 这里**不是**「把 IP 那层挪进来」：TenantMiddleware 对无 token 请求直接 401 短路
+# （不调 call_next），挪进来会让「防未认证洪水」那层彻底失效。两层分工：
+#   IP 层在外兜底（防未认证洪水）→ Tenant（401 短路）→ **key 层在内做归因**。
+# 总开关沿用 D3：IP 层关 ⇒ key 层也不注册，避免「我关了限流」却还有一层在拦。
+if settings.rate_limit_per_minute > 0 and settings.rate_limit_per_key_per_minute > 0:
+    app.add_middleware(KeyRateLimitMiddleware,
+                       max_per_minute=settings.rate_limit_per_key_per_minute)
+
 # Tenant 鉴权（JWT 验证 + 多租户上下文注入）
 app.add_middleware(TenantMiddleware)
 logger.info("   Auth:   JWT 多租户鉴权已启用")
@@ -320,6 +340,8 @@ logger.info("   Auth:   JWT 多租户鉴权已启用")
 if settings.rate_limit_per_minute > 0:
     app.add_middleware(RateLimitMiddleware, max_per_minute=settings.rate_limit_per_minute)
     logger.info(f"   Rate:   {settings.rate_limit_per_minute} req/min 每 IP")
+    if settings.rate_limit_per_key_per_minute > 0:
+        logger.info(f"           {settings.rate_limit_per_key_per_minute} req/min 每 API Key")
 else:
     logger.info("   Rate:   未启用（设置 rate_limit_per_minute 以启用）")
 

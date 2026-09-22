@@ -24,7 +24,7 @@ from ..auth.api_key_store import API_KEY_PREFIX, TOUCH_INTERVAL, get_api_key_sto
 from ..auth.cookies import extract_token, set_session_cookie
 from ..auth.jwt_handler import maybe_reissue_token, verify_token
 from ..auth.user_store import UserStore
-from ..utils.audit_log import set_tenant_context
+from ..utils.audit_log import set_api_key_context, set_tenant_context
 
 logger = logging.getLogger(__name__)
 
@@ -80,13 +80,23 @@ class TenantMiddleware(BaseHTTPMiddleware):
     """
 
     async def _dispatch_with_tenant(self, request: Request, call_next: Callable):
-        """在请求处理期间注入当前租户 contextvar（供审计记录使用），结束后重置。"""
+        """在请求处理期间注入当前租户 / API Key 两个 contextvar（供审计记录使用），结束后重置。
+
+        两个变量**都在 `finally` 里置空**。⚠️ 理由**不是**「下一个请求会继承」——
+        anyio 每个请求一份上下文副本，实测跨请求不会串。真实风险是**同任务派生的子任务**
+        （请求期间 `create_task` 起的后台任务会继承这份上下文继续跑）。
+        完整论证见 `utils/audit_log.py::set_api_key_context`。
+
+        JWT 请求与匿名请求的 `api_key_id` 都是 `None` → 落库成空串（② P1）。
+        """
         tenant_id = request.scope.get("tenant_id", "default")
         set_tenant_context(tenant_id)
+        set_api_key_context(request.scope.get("api_key_id"))
         try:
             return await call_next(request)
         finally:
             set_tenant_context(None)
+            set_api_key_context(None)
 
     async def _dispatch_apikey(self, request: Request, call_next: Callable, token: str):
         """API Key 鉴权分支。返回 None 以外的都是 Response。

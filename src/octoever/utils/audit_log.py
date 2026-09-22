@@ -26,10 +26,32 @@ MAX_ENTRIES = settings.audit_max_entries
 # 当前请求所属空间（由 TenantMiddleware 注入，供审计记录使用）
 _current_tenant: contextvars.ContextVar = contextvars.ContextVar("octoever_current_tenant", default=None)
 
+# 当前请求使用的 API Key id（② P1，由 TenantMiddleware 注入；JWT/匿名请求为 None）
+#
+# 🔴 **为什么是 contextvar 而不是给 `audit()` 加个参数**：全仓有**几十处** `audit(...)`
+# 调用点，其中大多数**手里没有 request**（后台任务、调度器、库函数）。加签名参数意味着
+# 逐个改过去，而**漏改是静默的** —— 少一列，不报错，聚合时才发现少了一批数据。
+# 走 contextvar 则「能拿到 request 的那一处」（中间件）写一次就全覆盖。
+_current_api_key: contextvars.ContextVar[str | None] = contextvars.ContextVar("octoever_current_api_key", default=None)
+
 
 def set_tenant_context(tenant_id: str | None) -> None:
     """设置当前请求的租户上下文（请求处理完由中间件重置为 None）。"""
     _current_tenant.set(tenant_id)
+
+
+def set_api_key_context(api_key_id: str | None) -> None:
+    """设置当前请求的 API Key id（请求处理完由中间件重置为 None）。
+
+    🔴 **必须在 `finally` 里重置** —— 但**理由不是**「下一个请求会继承」（实测过，
+    不会）：anyio 给每个请求任务复制一份上下文，一个请求里 set 的值回不到下一个请求。
+    真实风险是**同一个任务派生的子任务**：请求处理期间 `asyncio.create_task(...)`
+    起的后台任务（如 `deliver_alert`）会**继承这一份上下文继续跑**，之后它写审计就会
+    记上一个与它无关的 key id —— 错得静默，而且看着很合理。
+    `_current_tenant` 早就是同一形状，这里对齐同一纪律。
+    （判别用例：`tests/test_audit_api_key_column.py::test_dispatch_resets_key_contextvar`。）
+    """
+    _current_api_key.set(api_key_id)
 
 # 旧英文 action → 新中文名（兼容历史数据）
 LEGACY_MAP = {
@@ -112,6 +134,9 @@ class AuditEntry:
     detail: str       # 操作描述
     ip: str = ""
     tenant_id: str = ""  # 所属空间（租户）
+    # 发起该操作的 API Key id（② P1）。空串 = JWT 浏览器用户 / 匿名 / 后台任务。
+    # 有了它才能 SQL 聚合出「哪个集成方调了多少」—— key 名仍在 detail 里，那是给人看的。
+    api_key_id: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -206,6 +231,7 @@ class AuditLog:
             detail=row.detail or "",
             ip=row.ip or "",
             tenant_id=row.tenant_id or "",
+            api_key_id=row.api_key_id or "",
         )
 
     def log(self, user: str, action: str, detail: str, ip: str = "") -> AuditEntry:
@@ -215,6 +241,9 @@ class AuditLog:
 
         # 当前请求所属空间（无上下文时回退 default）
         tenant_id = _current_tenant.get() or self._tenant_id
+        # 当前请求的 API Key id（② P1）。空串 = JWT / 匿名 / 后台任务 —— **不是缺失数据**，
+        # 而是「这次操作不是某个集成方发起的」这个事实本身。
+        api_key_id = _current_api_key.get() or ""
         entry_id = uuid.uuid4().hex[:8]
         now = _dt.now()
         ts_str = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -223,6 +252,7 @@ class AuditLog:
             session.add(AuditModel(
                 id=entry_id, tenant_id=tenant_id, timestamp=now,
                 user=user, action=action, detail=detail, ip=ip,
+                api_key_id=api_key_id,
             ))
             session.flush()
             # 超过上限删除最旧记录（照抄 history/store.py 的 max-entries 清理模式）
@@ -234,7 +264,8 @@ class AuditLog:
                 for old_id in all_ids[:len(all_ids) - MAX_ENTRIES]:
                     session.query(AuditModel).filter(AuditModel.id == old_id).delete()
             session.commit()
-            return AuditEntry(id=entry_id, timestamp=ts_str, user=user, action=action, detail=detail, ip=ip, tenant_id=tenant_id)
+            return AuditEntry(id=entry_id, timestamp=ts_str, user=user, action=action,
+                              detail=detail, ip=ip, tenant_id=tenant_id, api_key_id=api_key_id)
         except Exception:
             session.rollback()
             raise
