@@ -231,14 +231,22 @@ RECORD_TYPE_NL2SQL = "nl2sql"
 # v0.97 登记：爬虫目前不调 LLM（零 token 消耗），这里先把取值与读写通道铺好 ——
 # 将来爬虫接模型时只需 `wrap_llm(..., record_type=RECORD_TYPE_CRAWL)`。
 RECORD_TYPE_CRAWL = "crawl"
+# v0.112 登记：智能调度（agent 模块，第 4 个模块）。它**自己调模型**（编排 + 合成答案），
+# 所以本项从一开始就有真实花销，与 crawl 的占位性质不同。
+# ⚠️ 口径：agent 编排的花销记这里；而它调用的工具内部产生的 SQL 花销记 `nl2sql`
+#    （真实归属 —— 钱确实花在 NL2SQL 能力上），见 agent/tools.py。
+RECORD_TYPE_AGENT = "agent"
 
-RECORD_TYPES: tuple[str, ...] = (RECORD_TYPE_EXTRACTION, RECORD_TYPE_NL2SQL, RECORD_TYPE_CRAWL)
+RECORD_TYPES: tuple[str, ...] = (
+    RECORD_TYPE_EXTRACTION, RECORD_TYPE_NL2SQL, RECORD_TYPE_CRAWL, RECORD_TYPE_AGENT,
+)
 
 # 展示用中文名 —— 成本页与用户中心「我的消耗」共用，前端不再各抄一份映射。
 RECORD_TYPE_LABELS: dict[str, str] = {
     RECORD_TYPE_EXTRACTION: "智能提取",
     RECORD_TYPE_NL2SQL: "数据问答",
     RECORD_TYPE_CRAWL: "爬虫采集",
+    RECORD_TYPE_AGENT: "智能调度",
 }
 
 
@@ -274,6 +282,18 @@ MODULE_ROUTES: dict[str, tuple[str, ...]] = {
         "/api/v1/generate-report",
         "/api/v1/analyze",
     ),
+    # 智能调度（v0.112）：**独立前缀**，刻意不复用 /api/v1/query。
+    #
+    # 🔴 为什么不能挂在 nl2sql 名下：本表的模块集合必须**两两无交集**
+    #    （tests/test_module_routes_coverage.py 断言）。若 agent 复用 /api/v1/query/stream，
+    #    那条路径只能归一个模块 ⇒ agent 要么抢走 nl2sql 的路径（关数据问答时把问答也关了），
+    #    要么自己**一个端点都没有** ⇒ 「关掉 agent」在 HTTP 层什么都关不掉，
+    #    正是那个测试专门防的「静默漏门」。独立前缀让闸门第一次有地方挂。
+    #
+    # ⚠️ agent 的工具内部会调 run_pipeline（那是 nl2sql 的执行层闸门，照常生效），
+    #    所以「开了 agent 但关了 nl2sql」时工具集为空 —— 由 agent/tools.build_tools
+    #    按已开通模块动态装配处理，不是靠这里。
+    "agent": ("/api/v1/agent",),
 }
 
 # D2「已进入系统的工作要走完」的 HTTP 续跑入口 —— 必须放行。
@@ -1061,6 +1081,14 @@ async def _do_record(response, label: str, username: str = "", tenant_id: str = 
         usage = meta.get("token_usage", {}) or {}
         input_t = usage.get("input_tokens") or usage.get("prompt_tokens", 0)
         output_t = usage.get("output_tokens") or usage.get("completion_tokens", 0)
+        # v0.112 兼容读取：LangChain 的 `AIMessage` / `AIMessageChunk` 把用量放在**顶层**
+        # `usage_metadata`，而 OpenAI 兼容的原始响应放在 `response_metadata["token_usage"]`。
+        # 智能调度的**流式**轮只有前者可用（见 record_llm_usage 的调用方 agent/loop.py）。
+        # 🔴 仅在上面两个键都为 0 时才回落 ⇒ **既有路径的结果一字不变**。
+        if input_t + output_t <= 0:
+            _um = getattr(response, "usage_metadata", None) or {}
+            input_t = int(_um.get("input_tokens", 0) or 0)
+            output_t = int(_um.get("output_tokens", 0) or 0)
 
         if input_t + output_t <= 0:
             logger.debug(f"[成本] {label}: token 为 0 (keys={list(usage.keys())})，跳过")
@@ -1102,6 +1130,35 @@ async def _do_record(response, label: str, username: str = "", tenant_id: str = 
             logger.debug(f"[成本] {label}: input={input_t} output={output_t} 但无可匹配定价模型")
     except Exception as e:
         logger.warning(f"[成本] {label}: 记录异常 {e}")
+
+
+async def record_llm_usage(response, *, label: str, record_type: str,
+                           username: str = "", tenant_id: str = "default") -> None:
+    """公开的**手动记账**入口 —— 给够不着 `CostTrackingLLM.ainvoke` 的调用方用。
+
+    🔴 为什么需要它（两条已实测确认的缺口，施工记录见 docs/agent-design.md）：
+
+    1. `CostTrackingLLM.__getattr__` 把 `bind_tools` **转发给内层裸 llm**，
+       而全类**唯一**的记账点在 `CostTrackingLLM.ainvoke` 里 ⇒ 一旦走
+       `wrap_llm(...).bind_tools(tools)`，**绑工具的调用全程不记账**。
+       解法是**先绑再包**：`wrap_llm(raw.bind_tools(tools), ...)`。
+    2. 但**流式**那条路连代理都绕开：`astream_completion` 直接打
+       `llm.async_client.create()`（`llm/langchain_agent.py`），一路上没有任何记账点 ——
+       它**已经拿到了 `usage`，只是没人记**。智能调度的最终答案轮走的正是这条路。
+
+    🔴 **`label` 与 `record_type` 是必填、刻意不给默认值。** 默认值会把
+    「忘了传」变成「静默记到别的模块名下」（R7 成本错账），而错账比丢账更难查 ——
+    丢账至少金额对不上会有人问，错账是**看着一切正常**。宁可当场 TypeError。
+
+    Args:
+        response: 带 `usage_metadata` / `response_metadata` 的 LLM 响应对象
+        label: 调用点（排障用），如 `"agent"` / `"agent_tool"`
+        record_type: 归哪个模块的预算（见 `RECORD_TYPES`）——**按真实归属**，
+            不由调用方所在模块决定：agent 工具内部的 SQL 花销记 `nl2sql`
+        username / tenant_id: 归属；tenant_id 漏传会落 default 空间
+    """
+    await _do_record(response, label, username=username, tenant_id=tenant_id,
+                     record_type=record_type)
 
 
 def wrap_llm(llm, label: str = "", username: str = "", use_main_store: bool = False,

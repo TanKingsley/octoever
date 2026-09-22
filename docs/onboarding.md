@@ -63,6 +63,7 @@ octoever/  (= 仓库根)
 │   ├── llm/ embedding/ schema/ fewshot/ validator/ cache/ conversation/  ← NL2SQL 引擎
 │   ├── extraction/ chain/              ← 智能提取引擎 + DAG 编排（/extraction）
 │   ├── crawl/             ← 爬虫采集引擎（~40 模块，/crawl）
+│   ├── agent/             ← 智能调度引擎：工具注册表 + 只读工具 + 手写 agent 循环（/agent）
 │   ├── semantic/ kb/ review/ stats/ cost/ alerts/ schedule/ interpreter/ confidence/
 │   ├── background.py      ← 常驻后台循环（邮件/清理/成本巡检/备份…）
 │   ├── tenant.py          ← 租户懒激活：首次访问起 per-tenant 调度器
@@ -70,6 +71,7 @@ octoever/  (= 仓库根)
 ├── frontend/              ← ⚠️ 历史遗留 Vue 源码，不参与运行时
 ├── frontend-crawl/        ← 爬虫前台（Vue3+Vite+Pinia）→ static/crawl-dist/
 ├── frontend-extraction/   ← 提取前台（Vue3+Vite+Pinia）→ static/extraction-dist/
+├── frontend-agent/        ← 智能调度前台（Vue3+Vite+Pinia）→ static/agent-dist/
 ├── sdk/ octoever_client.py            ← 客户端
 ├── scripts/  deploy/                ← 运维脚本
 ├── tests/                  ← pytest（~114 测试目录，不默认跑，仅要求时跑）
@@ -89,6 +91,7 @@ octoever/  (= 仓库根)
 | **NL2SQL 问数** | 自然语言 → 检索表结构 → LLM 生成 SQL → AST 只读校验 → 执行 → 洞察/追问 | [api/pipeline.py](../src/octoever/api/pipeline.py) `run_pipeline()` → [db/executor.py](../src/octoever/db/executor.py) | CDN 主工作台 `static/index.html`，页 `/` |
 | **爬虫采集** | 公网页面/API → 抓取解析 → 落库成表 + 版本快照，供 NL2SQL/抽取消费 | `crawl/routes.py` → `runner.py` → `engine.py` → `fetcher/parser` → `persist.py` | `frontend-crawl/` → `/crawl` |
 | **智能提取** | 文件/DB/爬虫产物 → LLM → 结构化字段，落业务库 + 刷新 schema 索引 | [extraction/engine.py](../src/octoever/extraction/engine.py) + [extraction/dag_engine.py](../src/octoever/extraction/dag_engine.py) | `frontend-extraction/` → `/extraction` |
+| **智能调度** | 一句话 → 模型自选工具（查库 / 翻文档）→ 多步 → 合成答案 | [agent/loop.py](../src/octoever/agent/loop.py) → [agent/tools.py](../src/octoever/agent/tools.py) → `api/pipeline.py run_pipeline(record=False)` | `frontend-agent/` → `/agent` |
 | **语义层/看板/KB** | 语义字典注入问数 / 策展看板 / 知识库 RAG | [semantic/](../src/octoever/semantic/)、`utils/board_store.py`、[kb/](../src/octoever/kb/)、`api/routes_kb.py` | 嵌主工作台 + `/board` |
 
 **引擎间唯一的"接线点"**：抽取/爬虫把结果写进业务库后，调 [api/deps.py](../src/octoever/api/deps.py) `ensure_schema_indexed()` 刷新 NL2SQL 的 Chroma schema 索引 → 新表立刻可被问。
@@ -105,6 +108,7 @@ octoever/  (= 仓库根)
 | `/board` | `board.html` | 业务看板（viewer 落地页） |
 | `/crawl` | `crawl-dist/index.html` | 爬虫采集台 |
 | `/extraction` | `extraction-dist/index.html` | 智能提取台 |
+| `/agent` | `agent-dist/index.html` | 智能调度台（第 4 个模块，见 [agent-design.md](agent-design.md)） |
 | `/spaces` | `spaces.html` | 空间 |
 | `/docs` | `docs.html` | 知识库/业务文档管理页（KB 前台） |
 | `/user` | `user.html` | 用户中心 |

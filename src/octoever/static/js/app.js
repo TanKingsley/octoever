@@ -162,6 +162,7 @@ app.component('left-nav-bar', {
          ⚠️ 本段是模板字符串里的 HTML 注释，**不能出现反引号**（会提前结束模板串）。 -->
     <a v-if="App.featureOn('crawl')" href="/crawl" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="爬虫采集">${Icons.crawler}</a>
     <a v-if="App.featureOn('extraction')" href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能提取">${Icons.sparkle}</a>
+    <a v-if="App.featureOn('agent')" href="/agent" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能调度">${Icons.brain}</a>
     <button v-if="App.can('semantic')" @click="App.semanticOpen=true" title="语义层配置">${Icons.tag}</button>
     <button v-if="App.can('system_config')" @click="App.datasourceOpen=true" title="数据源管理">${Icons.database}</button>
     <a href="/docs" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="知识库管理">${Icons.doc}</a>
@@ -445,6 +446,10 @@ app.component('module-off-view', {
       const out = [];
       if (App.featureOn('crawl')) out.push({href: '/crawl', label: '爬虫采集'});
       if (App.featureOn('extraction')) out.push({href: '/extraction', label: '智能提取'});
+      // 智能调度也列进来：这个空态页的语义是「**其他**你还能用的模块」，
+      // 空间开没开 agent 与 nl2sql 开没开是两件事（没有 nl2sql 时 agent 仍可对话，
+      // 只是没有工具 —— 见 frontend-agent 的 toolsNote 提示）。不列就是漏报。
+      if (App.featureOn('agent')) out.push({href: '/agent', label: '智能调度'});
       return out;
     },
   },

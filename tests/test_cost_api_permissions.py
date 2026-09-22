@@ -97,7 +97,9 @@ def test_my_usage_is_open_to_viewer(_users):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["username"] == "cost_viewer"
-    assert set(body["per_module"]) == {"extraction", "nl2sql", "crawl"}
+    # 🔴 字面量而非 `set(RECORD_TYPES)`：per_module 由 RECORD_TYPES 派生，
+    # 用派生量断言是同义反复。字面量的作用是「新增模块时有人来看一眼」。
+    assert set(body["per_module"]) == {"extraction", "nl2sql", "crawl", "agent"}
 
 
 # ═══════════════════════════════════════════════════════════

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import hashlib
 import logging
 import threading
 import time
@@ -280,6 +281,35 @@ def _get_prompt_store_cached(tid: str) -> PromptTemplateStore:
 
 def get_prompt_store(tid: str = "default") -> PromptTemplateStore:
     return _get_prompt_store_cached(tid)
+
+
+def get_aux_prompt(tenant_id: str, key: str, fallback: str) -> str:
+    """辅助提示词（meta/闲聊/agent）：从模板存储取可编辑模板，缺失则惰性种子化。
+
+    模板 id 用 `{key}_{md5(tenant)[:6]}` 命名空间——PromptTemplate.id 是全局主键，
+    裸 key 会跨 tenant 撞。id 不以 builtin_ 开头 → 管理后台可编辑。
+
+    ⚠️ 本函数原在 `routes_query.py`，为供 `agent/loop.py` 复用而搬到 deps。
+    **不能**从 routes_query import 它：agent 包的 import 白名单只放行
+    `api.{pipeline,schemas,deps}`（见 tests/test_agent_tools.py），
+    放行 routes_query 会把 1500 行的 HTTP 模块拖进 agent 的 import 图。
+    搬到这里两边共用同一份实现，避免模板 id 命名空间在两处各写一遍而漂移。
+    """
+    store = get_prompt_store(tenant_id)
+    if store is None:
+        return fallback
+    tpl_id = f"{key}_{hashlib.md5(tenant_id.encode()).hexdigest()[:6]}"
+    try:
+        tpl = store.get(tpl_id)
+        if tpl and tpl.system_prompt:
+            return tpl.system_prompt
+        store.create_with_id(tpl_id, name=f"{key}（系统辅助·可编辑）",
+                             system_prompt=fallback,
+                             description="惰性种子化的辅助提示词，可在管理后台编辑",
+                             is_default=False)
+    except Exception as e:  # noqa: BLE001 —— 模板存储任何故障都只该降级成内置兜底，绝不能挡住问答
+        logger.warning(f"辅助模板 {key} 读取/种子化失败，用内置兜底: {e}")
+    return fallback
 
 
 @functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)

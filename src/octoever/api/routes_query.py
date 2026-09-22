@@ -3,7 +3,7 @@
 """
 from __future__ import annotations
 
-import asyncio, hashlib, json, logging, re, time, uuid
+import asyncio, json, logging, re, time, uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, AsyncGenerator, Callable
@@ -30,7 +30,7 @@ from .deps import (
     get_connector, get_executor, get_validator, get_engine,
     get_schema_retriever, get_fewshot_store, get_fewshot_retriever,
     get_cache, get_history_store, get_annotation_store,
-    get_conversation_store, get_prompt_store, get_stats_aggregator,
+    get_conversation_store, get_aux_prompt, get_stats_aggregator,
     shutdown_resources, reset_schema_index, ensure_schema_indexed,
     quote_identifier, audit_action,
 )
@@ -428,26 +428,8 @@ async def preview_table(request: Request, table_name: str, datasource_id: str | 
     }
 
 
-def _get_aux_prompt(tenant_id: str, key: str, fallback: str) -> str:
-    """辅助提示词（meta/闲聊）：从模板存储取可编辑模板，缺失则惰性种子化。
-
-    模板 id 用 `{key}_{md5(tenant)[:6]}` 命名空间——PromptTemplate.id 是全局主键，
-    裸 key 会跨 tenant 撞。id 不以 builtin_ 开头 → 管理后台可编辑。"""
-    store = get_prompt_store(tenant_id)
-    if store is None:
-        return fallback
-    tpl_id = f"{key}_{hashlib.md5(tenant_id.encode()).hexdigest()[:6]}"
-    try:
-        tpl = store.get(tpl_id)
-        if tpl and tpl.system_prompt:
-            return tpl.system_prompt
-        store.create_with_id(tpl_id, name=f"{key}（系统辅助·可编辑）",
-                             system_prompt=fallback,
-                             description="惰性种子化的辅助提示词，可在管理后台编辑",
-                             is_default=False)
-    except Exception as e:
-        logger.warning(f"辅助模板 {key} 读取/种子化失败，用内置兜底: {e}")
-    return fallback
+# 辅助提示词 `get_aux_prompt` 已搬到 `api/deps.py` —— agent 包要复用它，
+# 而 agent 的 import 白名单不放行 routes_query（见 tests/test_agent_tools.py）。
 
 
 _CHAT_SYS = """你是 OctoEver 数据查询助手，用中文与用户轻松交谈。
@@ -468,7 +450,7 @@ async def _build_chat_result(question: str, tenant_id: str) -> dict:
         from langchain_core.messages import HumanMessage, SystemMessage
         from ..interpreter import _get_light_llm
         llm = _get_light_llm("chat")
-        sys_prompt = _get_aux_prompt(tenant_id, "chat_default", _CHAT_SYS)
+        sys_prompt = get_aux_prompt(tenant_id, "chat_default", _CHAT_SYS)
         resp = await llm.ainvoke([
             SystemMessage(content=sys_prompt),
             HumanMessage(content=question),
@@ -810,7 +792,7 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
         from langchain_core.messages import HumanMessage, SystemMessage
         from ..llm.langchain_agent import astream_completion
         t_llm = time.perf_counter()
-        sys_prompt = _get_aux_prompt(tenant_id, "rag_default", _RAG_SYS)
+        sys_prompt = get_aux_prompt(tenant_id, "rag_default", _RAG_SYS)
         user_content = f"【相关资料】\n{context}\n\n【用户问题】\n{effective_question}"
         if history_digest:
             user_content = f"【对话上下文】\n{history_digest}\n\n{user_content}"
@@ -1029,7 +1011,7 @@ async def _build_meta_result(question: str, tenant_id: str, datasource_id: str |
         from ..interpreter import _get_light_llm
         from langchain_core.messages import HumanMessage
         llm = _get_light_llm("meta")
-        prompt = _get_aux_prompt(tenant_id, "meta_default", _META_PROMPT).format(
+        prompt = get_aux_prompt(tenant_id, "meta_default", _META_PROMPT).format(
             profile=profile, schema=_schema_summary(), question=question)
         resp = await llm.ainvoke([HumanMessage(content=prompt)])
         text = (resp.content if hasattr(resp, "content") else str(resp)).strip()

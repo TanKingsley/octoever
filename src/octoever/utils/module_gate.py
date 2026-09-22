@@ -30,6 +30,7 @@ MODULE_LABELS: dict[str, str] = {
     "nl2sql": "数据问答",
     "extraction": "智能提取",
     "crawl": "爬虫采集",
+    "agent": "智能调度",
 }
 
 

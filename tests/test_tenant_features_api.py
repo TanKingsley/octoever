@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from octoever.cost.store import RECORD_TYPES
 from octoever.main import app
 from octoever.utils import tenant_features as tf
 from octoever.utils.tenant_store import get_tenant_store
@@ -57,13 +58,17 @@ def test_put_merges_keywise_not_replaces(sa_client, target_tenant):
     r = sa_client.put(f"/api/v1/admin/tenants/{target_tenant}",
                       json={"features": {"extraction": False, "nl2sql": False}})
     assert r.status_code == 200, r.text
-    assert r.json()["features"] == {"extraction": False, "nl2sql": False, "crawl": True}
+    assert r.json()["features"] == {
+        "extraction": False, "nl2sql": False, "crawl": True, "agent": True,
+    }
 
     r = sa_client.put(f"/api/v1/admin/tenants/{target_tenant}",
                       json={"features": {"crawl": False}})
     assert r.status_code == 200, r.text
     got = r.json()["features"]
-    assert got == {"nl2sql": False, "extraction": False, "crawl": False}, (
+    assert got == {
+        "nl2sql": False, "extraction": False, "crawl": False, "agent": True,
+    }, (
         f"PUT 被写成了整体替换：{got} —— 关掉爬虫却把另外两个打开了"
     )
     assert all(tf.is_enabled(target_tenant, m) is False for m in ("nl2sql", "extraction", "crawl"))
@@ -89,11 +94,15 @@ def test_put_rejects_unknown_feature_key(sa_client, target_tenant):
 
 
 def test_list_returns_normalized_features(sa_client, target_tenant):
-    """🔴 列表里每个空间的 features 都必须是**归一后**的三键齐全 —— 下发 {} 会让前端
-    把三个模块都画成关闭。"""
+    """🔴 列表里每个空间的 features 都必须是**归一后**的全部模块键齐全 —— 下发 {} 会让前端
+    把所有模块都画成关闭。
+
+    键集**从 RECORD_TYPES 派生**而不是写字面量：这条断言的本意就是「所有模块键都出现」，
+    派生比枚举更贴原意，且下次登记第 5 个模块时不用再改这里（改了反而会漏）。
+    """
     rows = sa_client.get("/api/v1/admin/tenants").json()
     row = next(r for r in rows if r["id"] == target_tenant)
-    assert set(row["features"]) == {"nl2sql", "extraction", "crawl"}
+    assert set(row["features"]) == set(RECORD_TYPES)
     assert all(isinstance(v, bool) for v in row["features"].values())
 
 

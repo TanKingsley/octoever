@@ -296,9 +296,14 @@ def test_get_stats_per_module_and_legacy_keys(cost_env):
     # 原有键保持不动（SettingsCost.vue 直读）
     for k in ("total_cost", "total_calls", "today_calls", "alert_count", "per_model"):
         assert k in st, f"原有键 {k} 丢了"
-    # per_module 三类齐全（crawl 未写入 → 零桶，不是缺键）
-    assert set(st["per_module"]) == {"extraction", "nl2sql", "crawl"}
+    # per_module 四类齐全（crawl / agent 未写入 → 零桶，不是缺键）。
+    # 🔴 这里写**字面量**而不是 `set(RECORD_TYPES)`：per_module 本身就是从
+    # RECORD_TYPES 派生的，用派生量断言等于同义反复。字面量的作用是
+    # 「新增模块时必须有人来看一眼这个测试」—— 它就是模块登记的哨兵
+    # （与 test_module_routes_coverage.py 的 n>=5 是同一族手法）。
+    assert set(st["per_module"]) == {"extraction", "nl2sql", "crawl", "agent"}
     assert st["per_module"]["crawl"]["cost"] == 0.0
+    assert st["per_module"]["agent"]["cost"] == 0.0
     assert st["per_module"]["extraction"]["cost"] == 1.0
     assert st["per_module"]["nl2sql"]["cost"] == 2.0
     assert st["per_module"]["nl2sql"]["calls"] == 1

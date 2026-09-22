@@ -46,6 +46,7 @@ _PUBLIC_PREFIXES = (
     "/api/v1/health",
     "/docs", "/api/docs", "/openapi.json", "/redoc",
     "/static/", "/js/", "/css/", "/img/", "/extraction-dist/", "/crawl-dist/",
+    "/agent-dist/",  # 🔴 漏加 = 智能调度的 js/css 全 401 ⇒ **白屏**（不是报错，是空白）
     "/share/",  # 分享页面静态壳匿名可访问；数据由 /api/v1/shares/{sid} 匿名接口单独提供
     "/favicon.ico",
 )
@@ -53,6 +54,9 @@ _PUBLIC_PREFIXES = (
 _PUBLIC_EXACT = {
     "/login", "/user", "/dashboard", "/", "/board", "/share", "/extraction", "/spaces",
     "/crawl",  # 爬虫采集板块（与 /extraction 同级，页面壳整页导航不带 Authorization）
+    # 智能调度板块：页面壳匿名可达 —— 模块开关的**空态只能在 SPA 内渲染**
+    # （壳里塞不进按租户的信息）。SPA 自己拉 /auth/me 判 features.agent。
+    "/agent",
     # 成本管理的两代老地址（v0.90 的 /alerts、v0.97 的 /cost）：页面已并进用户中心
     # （`?tab=cost-models`），这两个路径只做 307 跳转。**必须保持公开** ——
     # 否则匿名访问会先被这里拦成 401，永远走不到那个跳转。

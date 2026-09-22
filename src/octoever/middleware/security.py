@@ -1,7 +1,9 @@
 """安全响应头中间件（B3）——CSP + nosniff + Referrer-Policy。
 
 基线取值对全站零破坏的论证：
-  - 脚本/样式全 self-hosted（/js /css /img /crawl-dist /extraction-dist，无 CDN）→ default/script/style 收 self 无损；
+  - 脚本/样式全 self-hosted（/js /css /img /crawl-dist /extraction-dist /agent-dist，无 CDN）→ default/script/style 收 self 无损；
+    智能调度页的 SSE 走 `fetch` + `ReadableStream` 而不是 `EventSource`（GET-only 塞不进请求体），
+    仍是同源请求 → `connect-src 'self'` 覆盖，**不需要为它开任何新指令**；
   - 8 个经典 html + crawl-dist 含「内联启动脚本」，主 SPA 用 vue.global.prod.js（运行时含编译器，
     模板字符串运行时编译走 new Function）→ script-src 需 'unsafe-inline' + 'unsafe-eval'；
     换 runtime-only 预编译构建后可摘 'unsafe-eval'（见 crawl-production-cutover-checklist 演进项）；

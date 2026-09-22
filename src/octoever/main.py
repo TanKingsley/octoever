@@ -466,6 +466,11 @@ if static_dir.exists():
     if crawl_dist.exists():
         app.mount("/crawl-dist", StaticFiles(directory=str(crawl_dist)), name="crawl_dist")
 
+    # 智能调度（第 4 个模块）—— 与 crawl/extraction 同一套「独立 Vite 工程 + 产物入库」
+    agent_dist = static_dir / "agent-dist"
+    if agent_dist.exists():
+        app.mount("/agent-dist", StaticFiles(directory=str(agent_dist)), name="agent_dist")
+
     # 页面路由注册：路径 → 文件名 → 可选 headers
     _PAGES = [
         ("/login",       "login.html"),
@@ -475,6 +480,8 @@ if static_dir.exists():
         ("/board",       "board.html"),
         ("/extraction",  "extraction-dist/index.html"),
         ("/crawl",       "crawl-dist/index.html"),
+        # 智能调度：页面壳**匿名可达**（与 /extraction、/crawl 同），空态只能在 SPA 内渲染
+        ("/agent",       "agent-dist/index.html"),
         ("/spaces",      "spaces.html"),
         ("/docs",        "docs.html",  {"Cache-Control": "no-cache, no-store, must-revalidate"}),
     ]

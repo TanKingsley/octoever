@@ -118,6 +118,25 @@ class Settings(BaseSettings):
     # 默认 7 天——crawl_versions 留存快照（含不落库留存）全量 data 占存储，按存储压力定。
     crawl_snapshot_ttl_days: int = 7
 
+    # ---- 智能调度（agent，第 4 个模块）----
+    # 编排用的模型。**刻意不从模型池里自动挑**：池里的 poweragent/dify/fastgpt 这类
+    # 不保证支持 tool calling，自动挑中的表现是「从不调工具」—— 不报错、只是永远退化成
+    # 普通对话，排障时极其难定位。要换模型请显式改这一项。
+    agent_model: str = ""
+    agent_max_iters: int = 4              # 每轮全价；4 轮够覆盖 sql + kb + 补充检索
+    agent_tool_sql_timeout: float = 90.0  # sql_query：内含 sql_timeout(30) + sql_fix_timeout(45) 最坏叠加
+    agent_tool_kb_timeout: float = 30.0   # kb_search：对齐 mcp/client.py 的 30s
+    agent_total_timeout: float = 240.0    # 整轮总超时（前端按此给 300s abort）
+    agent_tool_output_max: int = 12000    # 单个工具结果进后续轮上下文的字符上限
+
+    @property
+    def agent_effective_model(self) -> str:
+        """编排模型：未显式配置时回落到 SQL 生成模型。
+
+        单独一个属性而不是调用点各写一遍 `or` —— 漏写一处就会静默用上别的模型。
+        """
+        return self.agent_model or self.sql_gen_model
+
     # 任务台账 TTL（天，B5-A①）：超期收尾任务行由爬虫调度器每日自动清理。
     # 覆盖 crawl_runs / crawl_run_rounds（真·单行持续任务轮次账本）/ crawl_seen（增量去重基线）
     # 三张无界表：历史是 feature（任务页/batch 删除已可人工清理），0=关闭清理（默认，行为不变）。

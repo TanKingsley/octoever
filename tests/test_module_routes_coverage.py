@@ -205,13 +205,30 @@ def test_exempt_paths_all_exist():
         assert p in paths, f"GATE_EXEMPT_PATHS 里的 {p} 在路由表里不存在"
 
 
+#: 每个模块**至少**该有的挂闸端点数。
+#:
+#: 🔴 这不是不变式，而是**按模块体量标定的「漏挂」哨兵**：数字对不上就停下来看一眼
+#: （是漏挂了，还是这个模块的端点面真的变了）。
+#: `agent` 的 2 是**刻意的小**：它 P0 只有 `POST /run` 与 `GET /tools`。
+#: 原来这里写的是所有模块一律 `n >= 5` —— 那是前三个模块体量下的经验值，
+#: 套到新模块上会变成「为了凑数加端点」，那是把测试当成目的。
+#: 真正的不变式是下面那句「声明 == 实际」由
+#: `test_declared_gates_match_applied_gates` 承担（每一个端点都必须与归属表一致）。
+MODULE_GATE_FLOOR = {"nl2sql": 5, "extraction": 5, "crawl": 5, "agent": 2}
+
+
 def test_gate_covers_every_module_route():
-    """每个模块至少真挂了闸（不是整张表空转）。"""
+    """每个模块真挂了闸（不是整张表空转），且端点面没有缩水。"""
     counts: dict[str, int] = {}
     for ctx in _all():
         g = _gate_of(ctx)
         if g:
             counts[g] = counts.get(g, 0) + 1
     assert set(counts) == set(MODULE_ROUTES), f"这些模块一个端点都没挂闸: {set(MODULE_ROUTES) - set(counts)}"
-    for name, n in counts.items():
-        assert n >= 5, f"模块 {name} 只挂了 {n} 个端点，疑似漏挂"
+    # 新增模块必须在 MODULE_GATE_FLOOR 里显式登记下限（否则 KeyError = 逼你来登记）
+    assert set(MODULE_GATE_FLOOR) == set(MODULE_ROUTES), (
+        "MODULE_GATE_FLOOR 与 MODULE_ROUTES 不同步 —— 加模块时两处都要动"
+    )
+    for name, floor in MODULE_GATE_FLOOR.items():
+        n = counts[name]
+        assert n >= floor, f"模块 {name} 只挂了 {n} 个端点（下限 {floor}），疑似漏挂"

@@ -287,6 +287,9 @@ async def run_pipeline(
     datasource_id: str | None = None,
     db_name: str | None = None,
     db_names: list[str] | None = None,
+    *,
+    record: bool = True,
+    cost_label: str = "nl2sql",
 ) -> dict:
     """共享查询流水线：schema → fewshot → cache → LLM → 校验 → 执行。
 
@@ -298,9 +301,35 @@ async def run_pipeline(
         datasource_id: 数据源 id；为空使用空间默认库
         db_name: 数据源下的库名；为空使用该数据源自身库名
         db_names: 实例级数据源多选库名；≥2 个触发跨库模式（与 db_name 互斥）
+        record: 是否把这次运行**当成一次用户请求**来留痕（智能调度的工具会传 False）。
+            默认 True ⇒ 存量调用点行为一字不变。**逐项定性过，不是一刀切**：
+
+            | 关（`record=False` 时跳过） | 为什么 |
+            |---|---|
+            | 查询历史（Step 8） | 子问题是模型自己拟的，不是用户问的；记进去等于污染历史列表 |
+            | 对话轮 + 建对话 | 更要紧：不关的话下一轮 `contextualize` 会把**模型的子问题**当上下文 |
+            | 审计 | 一次提问写 N 条「查询」审计；agent 自己在自己的轨迹里写**恰好一条** |
+            | `_bm_request_duration` | 它的语义就是「**单次请求**总墙钟」⇒ 子查询按请求采样会把「今日请求数」与 p95 系统性拉偏 |
+
+            | **不关** | 为什么 |
+            |---|---|
+            | 🔴 **能力闸门** | 关了 = agent 在 `nl2sql` 未开通的空间上绕过闸门 |
+            | 语义缓存写入 | 关掉 agent 流量永不暖缓存 —— 子查询的 SQL 是真跑出来的，该沉淀 |
+            | few-shot 自动入库 | 同上；质量闸门（置信度/字段校验）与调用方无关 |
+            | `_bm_stage_duration` / `_bm_cache` / `_bm_validation` / `_bm_repair` / `_bm_llm_tokens` | 🔴 这些记的是**真实发生过的内部活动**，不是「一次请求」。尤其 `_bm_llm_tokens` 是**真烧掉的 token** —— 屏蔽它等于让运维看板**少报模型开销**，与监控成本的目的正好相反 |
+
+        cost_label: 这笔 SQL 生成花销记在哪个 `label` 下（**排障用**，不影响 `record_type`
+            = 预算归属）。默认 `"nl2sql"` ⇒ 存量行为不变；智能调度的工具传 `"agent_tool"`
+            以便把「用户问的」与「agent 自己拟的子问题」在成本记录里区分开。
+            ⚠️ label 是**尽力而为**的：`get_engine` 按租户/数据源缓存实例，
+            并发请求下 `set_context` 会相互覆盖（这是既有性质，本参数不新增一类问题）。
 
     Returns:
         dict 包含 SQLResult 所需的所有字段
+
+    🔴 **别再给本函数加 `include_insight` / `include_explanation` 之类的同名 kwarg** ——
+    它们是 `NLQueryRequest` 的**既有字段**，调用方（含 agent 工具）在构造请求时置位即可；
+    加参数会形成两份真值。
     """
     # 🔴 能力闸门（商业分层）：租户未开通数据问答 ⇒ 整条流水线不启动。
     # 抛 HTTPException 而非自造异常，是**唯一**能让两个调用方转成 403 的形态 ——
@@ -680,9 +709,9 @@ async def run_pipeline(
     # 每次查询前更新成本追踪上下文（engine.set_context 透传到默认主模型 + 模型池内已建条目）
     try:
         if hasattr(engine, "set_context"):
-            engine.set_context(label="nl2sql", username=username, tenant_id=tenant_id)
+            engine.set_context(label=cost_label, username=username, tenant_id=tenant_id)
         elif hasattr(engine._llm, "set_context"):
-            engine._llm.set_context(label="nl2sql", username=username, tenant_id=tenant_id)
+            engine._llm.set_context(label=cost_label, username=username, tenant_id=tenant_id)
         from ..interpreter import _get_light_llm as _light, _get_light_llm_creative as _creative
         for _fn in (_light, _creative):
             try:
@@ -1153,7 +1182,8 @@ async def run_pipeline(
     _think("记录查询历史与对话…", "8")
     logger.info(f"[{request_id}] Step 8/8 — 记录历史 + 对话开始")
     history_id = ""
-    if gen_result.sql:
+    # `record=False`（agent 工具）⇒ 不记历史：子问题是模型自己拟的，不是用户问的。
+    if gen_result.sql and record:
         try:
             history_entry = get_history_store(tenant_id).add(
                 question=req.question, sql=gen_result.sql, dialect=req.dialect,
@@ -1166,28 +1196,32 @@ async def run_pipeline(
         except Exception as e:
             logger.warning(f"[{request_id}] Step 8/8 — 历史记录失败: {e}")
     conv_id_out = req.conversation_id
-    try:
-        conv_store = get_conversation_store(tenant_id)
-        if not conv_id_out:
-            conv = conv_store.create(title=req.question[:40])
-            conv_id_out = conv.id
-            logger.info(f"[{request_id}] Step 8/8 — 新对话已创建: {conv.id}")
-        columns_summary = ", ".join(str(c) for c in columns[:5]) if columns else ""
-        key_insight = insight[:200] if insight else ""
-        conv_store.add_turn(
-            conv_id_out, req.question, gen_result.sql,
-            row_count=row_count if executed else 0,
-            columns=columns, columns_summary=columns_summary,
-            executed=executed, execution_error=exec_err or "",
-            key_insight=key_insight,
-            insight=insight,  # 原始洞察（JSON/卡片），前端按格式渲染
-            followup_questions=followup_questions,
-            analysis_type=analysis_type,
-            rows=(rows_data or [])[:3],  # 仅存前 3 行预览，完整数据在查询历史
-        )
-        logger.info(f"[{request_id}] Step 8/8 — 对话已追加 (conv={conv_id_out})")
-    except Exception as e:
-        logger.warning(f"[{request_id}] Step 8/8 — 对话记录失败（非致命）: {e}")
+    # 🔴 `record=False`（agent 工具）⇒ 不建对话、不追加轮。**这条比历史那条更要紧**：
+    # 记进去的话，下一轮 `contextualize` 会把**模型的子问题**当成"上一句用户说的话"
+    # 来补全指代 —— 污染的是后续所有轮次的理解。
+    if record:
+        try:
+            conv_store = get_conversation_store(tenant_id)
+            if not conv_id_out:
+                conv = conv_store.create(title=req.question[:40])
+                conv_id_out = conv.id
+                logger.info(f"[{request_id}] Step 8/8 — 新对话已创建: {conv.id}")
+            columns_summary = ", ".join(str(c) for c in columns[:5]) if columns else ""
+            key_insight = insight[:200] if insight else ""
+            conv_store.add_turn(
+                conv_id_out, req.question, gen_result.sql,
+                row_count=row_count if executed else 0,
+                columns=columns, columns_summary=columns_summary,
+                executed=executed, execution_error=exec_err or "",
+                key_insight=key_insight,
+                insight=insight,  # 原始洞察（JSON/卡片），前端按格式渲染
+                followup_questions=followup_questions,
+                analysis_type=analysis_type,
+                rows=(rows_data or [])[:3],  # 仅存前 3 行预览，完整数据在查询历史
+            )
+            logger.info(f"[{request_id}] Step 8/8 — 对话已追加 (conv={conv_id_out})")
+        except Exception as e:
+            logger.warning(f"[{request_id}] Step 8/8 — 对话记录失败（非致命）: {e}")
     logger.info(f"[{request_id}] Step 8/8 — 记录完成 ({time.perf_counter()-t8:.2f}s)")
 
     # 8b. 知识库自动积累：优质查询自动入库
@@ -1220,16 +1254,26 @@ async def run_pipeline(
 
     total_ms = round((time.perf_counter() - t0) * 1000)
     logger.info(f"[{request_id}] Pipeline 总耗时: {total_ms}ms ({total_ms/1000:.1f}s)")
-    # 请求级总耗时观测（B6）：SSE 主路径 return 前记一次
-    _bm_request_duration(tenant_id, total_ms)
+    # 请求级总耗时观测（B6）：SSE 主路径 return 前记一次。
+    # 🔴 `record=False`（agent 工具）⇒ 不记。这是**唯一**一个要抑制的 B6 指标：
+    # 它的语义是「单次请求总墙钟」，而工具子查询不是用户请求 —— 一次提问按 N 次采样，
+    # 「今日请求数」和 p95 会被系统性拉偏。
+    # ⚠️ 其余 `_bm_*`（stage_duration / cache / validation / repair / llm_tokens）**照记**：
+    # 它们记的是真实发生过的内部活动，尤其 llm_tokens 是真烧掉的钱 ——
+    # 屏蔽了等于让运维看板**少报模型开销**，与监控成本的目的正好相反。
+    if record:
+        _bm_request_duration(tenant_id, total_ms)
 
     # 空 SQL 兜底：前端在 !sql && explanation 时展示 chat 卡片（见 query-store L838），
     # 借 explanation 把可读的失败原因透出去，替代笼统的『查询未返回有效 SQL』。
     if not gen_result.sql.strip() and not explanation and validation_errors:
         explanation = "；".join(validation_errors)
 
-    from ..utils.audit_log import audit
-    audit(username or "用户", "查询", f"查询: {req.question[:80]}", "")
+    # `record=False`（agent 工具）⇒ 不写审计：否则一次提问写 N 条「查询」。
+    # agent 在自己的轨迹（`rag_meta`）里写**恰好一条**覆盖整次提问，见 agent/loop.py。
+    if record:
+        from ..utils.audit_log import audit
+        audit(username or "用户", "查询", f"查询: {req.question[:80]}", "")
 
     return dict(
         question=req.question,

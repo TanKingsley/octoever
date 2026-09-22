@@ -64,11 +64,20 @@ def _build_llm(
     cost_username: str = "",
     base_url: str | None = None,
     api_key: str | None = None,
+    stream_usage: bool = False,
 ) -> BaseChatModel:
     """构造 LangChain 兼容的 LLM 实例（可选自动成本追踪）。
 
     ``base_url`` / ``api_key`` 允许调用方显式覆盖（如模型连通性测试），
     避免通过全局 ``settings`` 临时改写造成并发竞态；未提供时回退到 settings。
+
+    ``stream_usage``（v0.112 新增，**默认关 ⇒ 存量调用点行为一字不变**）：
+    🔴 只对 OpenAI 兼容分支生效。langchain-openai 仅在「默认 base_url + 默认 client」
+    时才自动打开它；**本仓一律配了自定义 base_url**（deepseek 等）⇒ 它保持 None
+    ⇒ 请求里不带 `stream_options.include_usage` ⇒ **流式响应里根本没有 usage**。
+    后果：任何走 `astream` 的调用方都拿不到 token 数，**记不了账**。
+    智能调度（agent）的最终答案轮正是流式 ⇒ 必须显式打开它才记得到账
+    （见 agent/loop.py 与 docs/agent-design.md）。
     """
     provider = provider or settings.llm_provider
 
@@ -111,6 +120,9 @@ def _build_llm(
             kwargs["base_url"] = _url
         # 禁用系统代理（避免 macOS 失效代理导致 SSL 失败）
         kwargs["http_client"] = httpx.Client(trust_env=False, timeout=60.0)
+        if stream_usage:
+            # 见 docstring：自定义 base_url 下必须显式要，否则流式响应无 usage
+            kwargs["stream_usage"] = True
         llm = ChatOpenAI(**kwargs)
 
     if cost_label:
