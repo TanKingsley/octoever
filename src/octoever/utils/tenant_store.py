@@ -31,11 +31,6 @@ class Tenant:
     # features 缺键 = **开**；skill_packs 缺键 = **未安装**（空集）。
     # 两者**绝不能合并成一个 dict**，见 packs_of 的 docstring（R1/R2）。
     skill_packs: dict = field(default_factory=dict)
-    # 「技能」记录 {skill_id: {name, instruction, triggers, ...}}（触发式提示词片段）。
-    # 原始值，**可能缺键** —— 🔴 判定一律走 utils/tenant_skills.skills_of，
-    # 那里的归一方向与 skill_packs **相同**（缺键 = 空集）、与 features **相反**。
-    # ⚠️ 与 skill_packs 只差一个词：前者是**内容包**的装载记录，后者是**提示词片段**。
-    skills: dict = field(default_factory=dict)
     created_at: str = ""
     user_count: int = 0
 
@@ -59,7 +54,6 @@ class TenantStore:
             database_url=row.database_url or "",
             features=dict(row.features) if getattr(row, "features", None) else {},
             skill_packs=dict(row.skill_packs) if getattr(row, "skill_packs", None) else {},
-            skills=dict(row.skills) if getattr(row, "skills", None) else {},
             created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
         )
 
@@ -157,8 +151,7 @@ class TenantStore:
     def update(self, tenant_id: str, name: str | None = None,
                description: str | None = None, database_url: str | None = None,
                features: dict | None = None,
-               skill_packs: dict | None = None,
-               skills: dict | None = None) -> Tenant | None:
+               skill_packs: dict | None = None) -> Tenant | None:
         import time as _time
         from ..models.base import get_meta_session
         from ..models.core import Tenant as TenantModel
@@ -191,13 +184,6 @@ class TenantStore:
                 merged_packs = dict(row.skill_packs) if row.skill_packs else {}
                 merged_packs.update(skill_packs)
                 row.skill_packs = merged_packs
-            if skills is not None:
-                # 「技能」：同样**按键合并**，方向与 features 相反（多出来的键 = 存了东西）。
-                # 整体替换会让「保存技能 B」把「技能 A」的记录抹掉，表现是
-                # **另一条技能凭空消失**（用户会以为自己没保存上，反复重试）。
-                merged_skills = dict(row.skills) if row.skills else {}
-                merged_skills.update(skills)
-                row.skills = merged_skills
             row.updated_at = _time.strftime("%Y-%m-%d %H:%M:%S")
             session.commit()
             logger.info(f"空间已更新: id={tenant_id}")
@@ -237,45 +223,6 @@ class TenantStore:
             row.updated_at = _time.strftime("%Y-%m-%d %H:%M:%S")
             session.commit()
             logger.info(f"空间技能包已卸载: id={tenant_id}, packs={pack_ids}")
-            return self._row_to_tenant(row)
-        except Exception:
-            session.rollback()
-            raise
-        finally:
-            session.close()
-
-    def remove_skills(self, tenant_id: str, skill_ids: list[str]) -> Tenant | None:
-        """从 `tenants.skills` 里**删掉点名的键**（技能删除）。
-
-        🔴 与上面的 `remove_skill_packs` 是同款专用方法，**理由完全相同**：
-        `update()` 的语义是按键合并（`merged.update(...)`），只能加键、改值，
-        **删不掉键**。把 `{skill_id: None}` 塞进去只会留一个值为 `None` 的键，
-        下游 `skills_of` 拿到它仍判定「存在」（键在），
-        表现是**删完刷新页面又回来了**。所以删除必须有这个只做 `pop` 的方法。
-
-        （两条方法看着像重复代码 —— 但它们的操作对象是**两个不同且默认值语义
-        各自独立**的列，合并成一个共用方法反而会让「改哪一列」这件事变隐晦。）
-
-        不存在的键静默忽略（删除已删的要幂等，不能报错）。租户不存在返回 None。
-        """
-        import time as _time
-        from ..models.base import get_meta_session
-        from ..models.core import Tenant as TenantModel
-
-        session = get_meta_session()
-        try:
-            row = session.query(TenantModel).filter(
-                TenantModel.tenant_id == tenant_id,
-            ).first()
-            if row is None:
-                return None
-            current = dict(row.skills) if row.skills else {}
-            for sid in skill_ids:
-                current.pop(sid, None)
-            row.skills = current
-            row.updated_at = _time.strftime("%Y-%m-%d %H:%M:%S")
-            session.commit()
-            logger.info(f"空间技能已删除: id={tenant_id}, skills={skill_ids}")
             return self._row_to_tenant(row)
         except Exception:
             session.rollback()

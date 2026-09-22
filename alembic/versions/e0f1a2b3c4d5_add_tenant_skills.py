@@ -1,18 +1,32 @@
-"""技能：tenants 加 skills 列（触发式提示词片段）
+"""技能：tenants 加 skills 列（触发式提示词片段）—— ⚠️ 该功能已于同日撤下
+
+🔴🔴 **先读这段：本迁移对应的功能已经不存在了，但这个文件必须保留。**
+
+「技能」（触发式提示词片段，界面名「技能」）在 2026-09-22 上线当天就被整包撤下
+（理由：与语义层职责重叠，且两个相邻概念抬高了管理员的理解成本）。代码在
+git 历史 `65738c2` / `v0.108.0`，将来若要复活可以捡回来。
+
+**保留本文件（而不是删掉它）是刻意的**：生产库的 `alembic_version` 字面就是
+`e0f1a2b3c4d5`（这条真跑过，而且它就是当时的 head）。删掉这个文件 ⇒ head 退回
+`d9e0f1a2b3c4`，而生产库的版本指针仍指着 `e0f1a2b3c4d5` ⇒ **该库上任何 alembic
+命令都会报 `Can't locate revision identified by 'e0f1a2b3c4d5'`**（含部署流程里的
+`upgrade head`），只能手工 UPDATE `alembic_version` 才能救回来。
+⇒ **撤功能时删代码、不删迁移。**
+
+**同样刻意的是：没有新写一条 drop 列的迁移。** `tenants.skills` 现在是个**惰性孤儿列**
+（模型里已无对应字段，没有任何代码读它）。为删一个不占查询路径的可空 JSON 列，
+在生产库跑一次不可逆的破坏性 DDL —— 收益为零、风险非零。留着它，复活时还能直接用。
+
+下面的原始说明仅为历史记录：
 
 一条技能 = 一组**触发词** + 一段**指令正文**。用户提问命中触发词 ⇒ 这段指令被拼进
 SQL 生成的提示词，AI 因此改变做法（输出格式 / 业务口径 / 列名风格）。
+记录 `{skill_id: {name, instruction, triggers, match_mode, priority, enabled,
+builtin_id, version, created_at, updated_by}}`。缺键 = 无技能生效（空集），方向与同表
+的 `skill_packs` 相同、与 `features` 相反。
 
-本迁移只做一件事：`tenants.skills` —— 记录 `{skill_id: {name, instruction, triggers,
-match_mode, priority, enabled, builtin_id, version, created_at, updated_by}}`。
-
-🔴 **缺键 = 无技能生效**（空集）。方向与同表的 `skill_packs` **相同**、与 `features`
-**相反**（features 缺键 = 开）。三者的对照表写在 `utils/tenant_skills.py::skills_of`
-的 docstring 里。列必须可空、绝不写 NOT NULL 默认值 —— 同 ① 的 f5a6b7c8d9e0 与
-④ 的 d9e0f1a2b3c4 的论证：回滚只需回代码，不必 down 迁移。
-
-🔴 **不做任何数据迁移**：不存在「默认技能」这种东西，空列就是正确初值。
-写一段回填反而会给所有存量租户凭空灌入内置技能，静默改变每一次查询的输出。
+列可空、绝不写 NOT NULL 默认值（同 ① 的 f5a6b7c8d9e0 与 ④ 的 d9e0f1a2b3c4 的论证：
+回滚只需回代码，不必 down 迁移）。不做任何数据迁移。
 
 DDL 全部用自省守卫包住：运行期 `create_all` / `ensure_tenant_feature_columns`
 可能已经补过列（「重启了新代码但没跑迁移」是常态）。

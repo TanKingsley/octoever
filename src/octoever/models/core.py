@@ -53,19 +53,6 @@ class Tenant(Base):
     # 灌入全部行业术语（静默污染语义层，可能几周后才被发现）。
     # 本列只存「装了什么 + 什么版本」，**不存清单内容** —— 内容行在语义层各表里。
     skill_packs: Mapped[dict] = mapped_column(JSON, default=dict)
-    # 「技能」记录：{skill_id: {name, instruction, triggers, match_mode, ...}}。
-    # 一条技能 = 一组**触发词** + 一段**指令正文**：提问命中触发词 ⇒ 这段指令被拼进
-    # SQL 生成的提示词，AI 因此改变做法（输出格式 / 业务口径 / 列名风格）。
-    # 🔴 **缺键 = 无技能生效**（空集）—— 方向与 skill_packs **相同**、与 features **相反**，
-    # 见 utils/tenant_skills.py::skills_of 的「同形一族」对照表。写反 = 升级即给所有租户
-    # 灌入内置技能，静默改变每一次查询的输出（用户看不见提示词，只会觉得「AI 答得怪」）。
-    # ⚠️ 列名 `skills` 与上面的 `skill_packs` 只差一个词，**极易混淆**：
-    #    `skill_packs` = 装**内容**（术语/指标/关联，来自行业包）
-    #    `skills`      = 装**指令**（提示词片段，来自租户自己写或内置种子）
-    # 两者是**独立**的列、独立的 helper、独立的默认值实现，绝不能合并。
-    # 与 skill_packs 的另一处不同：技能记录**自足**（名字/正文/触发词都在记录里），
-    # 不依赖任何代码目录 —— 内置目录只提供「添加时拷贝一份」的种子。
-    skills: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 

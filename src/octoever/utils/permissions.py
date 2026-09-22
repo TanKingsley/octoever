@@ -37,10 +37,6 @@ PERMISSIONS = {
     # 而「配个通知渠道」比「定义一条什么时候算异常的判据」轻，故后者留在 editor+。
     "alert_personal": 40,  # editor+
     "cost":         60,  # 成本统计查看
-    # 技能（触发式提示词片段）：比 `semantic`(=60) 严一档，**admin only**。
-    # 理由：技能会改变**每一次**命中查询的输出，而用户**看不见提示词** ——
-    # 影响面大、可观测性差（术语错了在答案里看得见，技能错了只表现为「AI 怪怪的」）。
-    "skill":        100, # admin only
     "system_config": 100, # admin only
     "user_manage":   100, # admin only
 }
