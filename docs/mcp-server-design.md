@@ -29,6 +29,19 @@
 | **E3** | §4「四个接入检查项」无 host/origin | SDK **默认开 DNS-rebinding 保护且只允许 localhost** | nginx 后面带真实 `Host` 的请求**一律 421**，且发生在任何 MCP 逻辑之前（日志里都看不出是我们的代码）。必须显式配 `TransportSecuritySettings` |
 | **E20** | §6.1 工具表：`octoever_query` → `POST /query`（**非** SSE），还特意加粗强调 | 🔴 **这条是错的，而且是本篇里唯一一条"上线后真炸了"的**（2026-09-22，MCP Inspector 实测 `httpx.ReadTimeout`）。理由不是"流式更快"——总耗时一模一样——而是 **httpx 的读超时是「每次读」的超时**：非流式 `/query` **整条流水线跑完才吐第一个字节**（时间解析 LLM → 取 schema → Prompt → SQL 生成 LLM → 执行 `sql_timeout=30` → 修复重试 `sql_fix_timeout=45`×2 → 解读 LLM，分钟级），而超时值是 30 秒 ⇒ **必炸**。改走 `POST /query/stream`：阶段事件把连接焐热（SQL 生成阶段还逐 token 推 `llm_delta`），超时只需覆盖**两个事件之间的最大间隔**——一个有上界、看得见摸得着的数 | 工具打回非流式端点就复发。<br>配套：读超时另立 `LOOPBACK_STREAM_READ_TIMEOUT`（120s，覆盖最慢的静默操作 `sql_timeout=30`）而**不是**把全局超时调大——后者是"猜一个够大的数"，随模型与数据规模无上限地涨。<br>另注：流式端点把行数按 `sse_rows_cap`（500）截断，非流式的 `max_result_rows` 是 1000 |
 
+### 🔴 E21 —— §6.1 的写组是**三个**，实际只发了**两个**（R5 实测后砍掉一个）
+
+| | |
+|---|---|
+| **正文说** | §6.1 写组三个：`octoever_crawl_run` / `octoever_extraction_run` / `octoever_schema_reindex`；§7.3 表格把提取那格标成「⚠️ 待确认」 |
+| **实测结论** | **确认会重复触发**，而且比 §7.3 猜的更彻底。三条证据：<br>① `POST /extraction/tasks`（[routes_extraction_task.py:101](../src/octoever/api/routes_extraction_task.py#L101)）**完全没有幂等**——每次调用都 `create_task()` 造**一个新 id 的行**，随即 `asyncio.create_task(engine.run_task(t.id))`；<br>② 提取那套 DB 乐观锁锁的是**「同一个任务行的执行权」**（[store.py:709](../src/octoever/extraction/store.py#L709) 的 `claim_task`，条件是 `ET.id == task_id`），拦的是「同一任务被多 worker 重复执行」，**不是**「同一请求重复提交」——新行 = 新 id = 这层锁天然放行；<br>③ [engine.py:193](../src/octoever/extraction/engine.py#L193) 那句「任务已在运行中」也是按 `task_id` 查的，对 create 路径无效 |
+| **后果** | 规范移除 SSE 续传后，「客户端断线换个 request id 重发」是**规范假定会发生的事**。N 次重发 = N 个任务行 = **N 倍 LLM token**（§6.1 自己标的副作用就是「烧 LLM token + 可能写业务库」） |
+| **本批处置** | **不发 `octoever_extraction_run`**。写组只上两个：`octoever_crawl_run`（同源并发守卫是**现成的**，重发得 409 或命中在跑的那次）与 `octoever_schema_reindex`（重复调只是白重建一次索引）。<br>修法（Idempotency-Key / 同 config 单飞 / 只在 MCP 层挡）**待定**，修好之前不发。<br>🔴 守卫：[tests/test_mcp_annotations.py](../tests/test_mcp_annotations.py) 的 `test_write_group_is_exactly_the_expected_two` —— 谁照着 §6.1 的表把第三个补上，当场红 |
+
+> 📌 **§7.3 的错误映射已落地**：`errors._NEXT_STEP` 给 `(octoever_crawl_run, 409/429)`
+> 追加可操作提示（「**不要重试**，改用 `octoever_crawl_status`」），**按工具区分**——
+> 通用的 429 兜底是「请稍后重试」，而那句话对写工具恰恰是**错的指令**。
+
 ### 🔴 关于「钉住 SDK v2」：v2 的真实形状与预期不同
 
 | # | 正文说 | 实测（`mcp==2.2.0`） |
@@ -345,14 +358,16 @@ MCP 授权规范明确**禁止 token passthrough**——即「不能拿客户端
 
 **写组**（`readOnlyHint: false`）：
 
-| 工具 | 底层端点 | 角色 | 副作用 |
-|---|---|---|---|
-| `octoever_crawl_run` | `POST /crawl/sources/{sid}/run` | **`editor`** | 🔴 真实打第三方站点 + 烧每日抓取配额 |
-| `octoever_extraction_run` | `POST /extraction/tasks` | **`analyst`** | 🔴 烧 LLM token + 可能写业务库 |
-| `octoever_schema_reindex` | `POST /schema/index` | `viewer` | 🟡 重建向量索引 |
+| 工具 | 底层端点 | 角色 | 副作用 | 状态 |
+|---|---|---|---|---|
+| `octoever_crawl_run` | `POST /crawl/sources/{sid}/run` | **`editor`** | 🔴 真实打第三方站点 + 烧每日抓取配额 | ✅ 已发（`destructiveHint=True`） |
+| `octoever_extraction_run` | `POST /extraction/tasks` | **`analyst`** | 🔴 烧 LLM token + 可能写业务库 | ⛔ **不发** —— 该端点无幂等，重发即 N 倍成本，见 **E21** |
+| `octoever_schema_reindex` | `POST /schema/index` | `viewer` | 🟡 重建向量索引 | ✅ 已发（`destructiveHint=False`） |
 
 14 个落在「5–15 个工具 / server」的社区共识区间内。
 （`describe_capabilities` 是 §6.6 定的**必需项**，不是可选项——④ 的已装技能包要靠它暴露。）
+
+> ⚠️ **实际发出的是 13 个，不是 14** —— `octoever_extraction_run` 被砍掉了，见 **E21**。
 
 ### 6.2 🔴 `annotations` 要如实写，但**安全边界不能建在它上面**
 
@@ -635,12 +650,18 @@ def test_mcp_does_not_import_business_modules():
 | 审计接入 | 0.25 |
 | 测试（接入项 1 的中间件覆盖、无 `WWW-Authenticate`、幂等、租户隔离） | 1.0 |
 
-### P0b（≈1 人天）——写工具
+### P0b（≈1 人天）——写工具　　✅ 已发两个（2026-09-22）
 
-| 工作项 | 人天 |
-|---|---|
-| 3 个写工具 + `destructiveHint` 显式标注 | 0.5 |
-| 409/429 语义化 + 提取侧幂等实测与修补 | 0.5 |
+| 工作项 | 人天 | 状态 |
+|---|---|---|
+| 3 个写工具 + `destructiveHint` 显式标注 | 0.5 | ✅ **发了 2 个**：`crawl_run`（`destructiveHint=True`）+ `schema_reindex`（`False`）。`extraction_run` **不发**，见 E21 |
+| 409/429 语义化 | 0.25 | ✅ `errors._NEXT_STEP`，**按工具区分** |
+| 提取侧幂等实测与修补 | 0.25 | ✅ **实测完成**（结论见 E21：确认无幂等）；⛔ **修补未做**，那是发 `extraction_run` 的前置 |
+
+> 测试：[tests/test_mcp_write_tools.py](../tests/test_mcp_write_tools.py)（14 条，含
+> 「0 不许发成 `fetch_limit`」「409 提示不许串到别的工具」这类反向断言）；
+> 注解表在 [tests/test_mcp_annotations.py](../tests/test_mcp_annotations.py) 里由
+> 「全只读」改成了**逐工具期望表**。变异验证 12/12 全红。
 
 ### P1（≈1.5 人天）
 
@@ -663,7 +684,7 @@ def test_mcp_does_not_import_business_modules():
 | **R2** | 🔴 **中间件没盖到 `/mcp`** | 🔴 | 若 `mount` 的中间件覆盖假设不成立，② 的校验与 ① 的门控**同时静默失效**。**必须写测试**（§4 接入项 1） |
 | **R3** | **SDK v2 的 `FastMCP` 改名** | 🟠 | `from mcp.server.fastmcp import FastMCP` → `ModuleNotFoundError`。这是 v1 写法里最常撞的一条（§2 D7） |
 | **R4** | **规范仍在演进** | 🟠 | 2026-07-28 才落地（约两个月前），生态报告称 52% 的远程 MCP 端点已废弃或报错。对策：**钉 SDK 版本 + 只做扎实的部分，不追 tasks 这类薄支持特性** |
-| **R5** | **提取侧幂等未确认** | 🟠 | §7.3。若重发会重复触发，须补幂等键 |
+| **R5** | ~~**提取侧幂等未确认**~~ → ✅ **已实测：确认无幂等** | 🟠 | §7.3 / **E21**。`POST /extraction/tasks` 每次调用造新任务行，重复提交 = N 倍 LLM token。**处置：该写工具不发**；补幂等键是将来发它的前置 |
 | **R6** | **agent 自主循环触发写操作** | 🟠 | §9。对策：按 key 配额 + `requiresUserInteraction` + 只读 key 默认 |
 | **R7** | **`tools/list` 无法按租户过滤** | 🟡 | §10.2。规范强制。对策：description 里写明 403 含义 |
 | **R8** | **`test-retrieve` 语义稳定性** | 🟡 | §6.5。P1 补正式端点 |

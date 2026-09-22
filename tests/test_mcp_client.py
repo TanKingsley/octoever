@@ -80,7 +80,7 @@ def test_caller_token_raises_clearly_on_missing_credential(headers):
 
 
 def test_no_tool_accepts_a_credential_parameter():
-    """🔴 AST 钉死：11 个工具的参数里**不许出现任何凭据类名字**。
+    """🔴 AST 钉死：13 个工具的参数里**不许出现任何凭据类名字**。
 
     写这条是因为它是**唯一一条不写就没人会想起来**的约束：加一个 `token: str = ""`
     参数能让工具在测试里好用得多（不用造请求头），代价是模型可以指定用谁的 key。
@@ -98,7 +98,7 @@ def test_no_tool_accepts_a_credential_parameter():
         bad = names & _FORBIDDEN_PARAMS
         if bad:
             offenders.append(f"{node.name}: {sorted(bad)}")
-    assert len(seen) == 11, f"预期 11 个工具，实得 {len(seen)}：{seen}"
+    assert len(seen) == 13, f"预期 13 个工具，实得 {len(seen)}：{seen}"
     assert not offenders, "工具有凭据类参数（模型可自选身份）：\n  " + "\n  ".join(offenders)
 
 

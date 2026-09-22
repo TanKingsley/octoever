@@ -1,7 +1,19 @@
-"""MCP 服务端（③）—— 只读工具集。
+"""MCP 服务端（③）—— 11 个只读工具 + 2 个写工具。
 
 **这个模块里所有工具都只做一件事：把参数拼成一次回环 HTTP 调用。**
 没有一条业务逻辑住在这里（见 `client.py` 顶部那段承重墙说明）。
+
+## 🔴 为什么写工具只有两个（`octoever_extraction_run` 缺席）
+
+P0b 原本是三个写工具。**实测（R5）后砍掉了一个**：`POST /extraction/tasks`
+**完全没有幂等**（[routes_extraction_task.py:101](../api/routes_extraction_task.py#L101)
+每次调用都 `create_task()` 造新行），而提取那套 DB 乐观锁锁的是「同一个任务行的
+执行权」（`ET.id == task_id`），**拦不住重复提交**。规范移除 SSE 续传之后，
+「客户端断线换新 request id 重发」是**规范假定会发生的事** —— 直接上就是
+N 倍 LLM token。修法待定，修好之前不发这个工具。
+
+`octoever_crawl_run` 没有这个问题：`launch_run` 本来就带同源并发守卫（409），
+`octoever_schema_reindex` 重复调只是白重建一次索引。**这就是为什么写组只剩两个。**
 
 ## 三条必须守住的纪律
 
@@ -55,6 +67,36 @@ _READ_ONLY = ToolAnnotations(
     open_world_hint=False,
 )
 
+#: `octoever_crawl_run` 的注解 —— 🔴 **全工具集里唯一 `destructive_hint=True` 的那个**。
+#:
+#: 为什么它算「破坏性」而 `schema_reindex` 不算：它**真实打第三方站点**、并且
+#: **不可撤销地烧掉当日抓取配额**（`crawl/quota` 的 used 只增不减）。这两条都
+#: 没有撤销操作 —— 与「重建一个可以从数据源再算出来的索引」完全不是一回事。
+#:
+#: `idempotent_hint=True` 是**如实的**，不是乐观：`launch_run` 带同源并发守卫，
+#: 重发得到 409（或命中正在跑的那次），**不会产生第二个 run**（§7.3）。
+#: `open_world_hint=True`：它确实与开放互联网交互 —— 与只读工具那批
+#: 「读的是本平台自己的数据」相反（E13 那条的镜像）。
+_WRITE_CRAWL = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=True,
+    open_world_hint=True,
+)
+
+#: `octoever_schema_reindex` 的注解。
+#:
+#: `destructive_hint=False` 是**判断的结果**而不是偷懒：它重建的是向量索引
+#: （从数据源重新算出来的派生数据），既不改业务数据也不删任何东西，重复调
+#: 得到的终态一样。所以「非破坏 + 幂等 + 封闭世界」三条全部成立。
+#: ⚠️ 不写 `destructive_hint=False` 会被规范当成 `true` ⇒ 每次重建都弹确认框。
+_WRITE_INDEX = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=False,
+)
+
 
 def _text(resp, tool: str) -> str:
     """把回环响应转成给模型看的文本：2xx 给正文，其余给中文解释。"""
@@ -99,7 +141,7 @@ _STAGE_TOTAL = 8
 
 
 def build_mcp_server() -> MCPServer:
-    """构建并返回配好 11 个只读工具的 MCP 服务端。
+    """构建并返回配好 11 个只读工具 + 2 个写工具的 MCP 服务端。
 
     **只在 `main.py` 模块级调用一次** —— `streamable_http_app()` 必须在模块级
     就调过，`session_manager` 才会存在（详见 `main.py` 里的挂载段）。
@@ -108,9 +150,11 @@ def build_mcp_server() -> MCPServer:
         name="octoever",
         title="OctoEver 数据平台",
         instructions=(
-            "OctoEver 数据平台的外部集成接口（只读）。可用工具覆盖："
+            "OctoEver 数据平台的外部集成接口。可用工具覆盖："
             "数据问答（NL2SQL / 知识库问答）、数据表结构与预览、知识库检索、"
             "爬虫采集与智能提取的任务状态查询。\n\n"
+            "绝大多数工具是**只读**的；少数几个会改数据或产生外部副作用，"
+            "它们的 description 以「【写操作】」开头，调用前请先向用户确认。\n\n"
             "建议先调用 octoever_describe_capabilities 了解当前空间开通了哪些模块 ——"
             "未开通的模块调用会返回 403 且重试无用。"
         ),
@@ -306,6 +350,75 @@ def build_mcp_server() -> MCPServer:
                               tool="octoever_extraction_status")
         return _text(resp, "octoever_extraction_status")
 
+    # ══ 写工具（P0b）═══════════════════════════════════════════════════
+    # ⚠️ **写组只有两个**：`octoever_extraction_run` 因 R5（提取侧无幂等）**缺席**，
+    # 理由见模块顶部那段。别照设计稿 §6.1 的表把第三个补上。
+
+    @mcp.tool(
+        annotations=_WRITE_CRAWL,
+        description=(
+            "【写操作】立刻对指定采集源跑一轮采集，**后台执行、立即返回 run_id**，"
+            "不等抓完。用 octoever_crawl_status(run_id) 查询进度与产出。\n"
+            "source_id 取自 octoever_sources_list。fetch_limit 留空则沿用该采集源的"
+            "自身配置（推荐留空）；仅在想临时覆盖单轮抓取条数时才传正数。\n"
+            "⚠️ 会真实访问第三方站点并消耗当日采集配额，**配额不可撤销**。\n"
+            "仅「已批准且启用」的采集源可跑；同一采集源已有任务在跑时返回 409，"
+            "**此时不要重试**，改用 octoever_crawl_status 查看那次进度。\n"
+            "⚠️ 需要 editor 及以上角色；模块未开通返回 403。"
+        ),
+    )
+    async def octoever_crawl_run(
+        source_id: str,
+        ctx: Context,
+        fetch_limit: int = 0,
+    ) -> str:
+        """立即触发一轮采集（后台跑，秒回 run_id）。"""
+        params: dict[str, Any] = {}
+        # 🔴 **0 是「未指定」而不是「抓 0 条」**：端点的 `fetch_limit: int | None = None`
+        # 区分得了「没传」（→ 回退到**源级配置**）和「传了 0」（→ 直接回全局默认，
+        # **跳过源级配置**）。所以这里宁可少发一个参数，也不要把 0 发出去 ——
+        # 发出去就等于悄悄替用户忽略了他在源上设的单轮条数。
+        # 这正是本仓记过档的 `x or 60` 吞 0 那一类坑的镜像写法。
+        if fetch_limit > 0:
+            params["fetch_limit"] = fetch_limit
+
+        resp = await loopback(ctx, "POST", f"/api/v1/crawl/sources/{source_id}/run",
+                              tool="octoever_crawl_run", params=params or None)
+        return _text(resp, "octoever_crawl_run")
+
+    @mcp.tool(
+        annotations=_WRITE_INDEX,
+        description=(
+            "【写操作】重建数据表的 schema 向量索引（供问数时做表/列召回）。"
+            "索引是**从数据源重新算出来的派生数据**：不改业务数据、不删任何东西，"
+            "重复调用终态相同。\n"
+            "新建数据源、或在数据库侧增删了表之后调一次，让新结构进入召回范围。\n"
+            "参数全部留空 = 重建当前空间默认库；datasource_id 取自数据源列表，"
+            "db_names 为逗号分隔的多库（传 ≥2 个库触发跨库重建）。"
+        ),
+    )
+    async def octoever_schema_reindex(
+        ctx: Context,
+        datasource_id: str = "",
+        db_name: str = "",
+        db_names: str = "",
+    ) -> str:
+        """重建 schema 向量索引。"""
+        # 与 `octoever_query` 同一条纪律：空串一律**整个字段不发** ——
+        # 这几个字段后端是 `str | None`，传空串会落到「指定了一个空库名」的路径上，
+        # 而不是「用默认」。
+        params: dict[str, Any] = {}
+        if datasource_id:
+            params["datasource_id"] = datasource_id
+        if db_name:
+            params["db_name"] = db_name
+        if db_names:
+            params["db_names"] = db_names
+
+        resp = await loopback(ctx, "POST", "/api/v1/schema/index",
+                              tool="octoever_schema_reindex", params=params or None)
+        return _text(resp, "octoever_schema_reindex")
+
     # ══ 能力发现 ═══════════════════════════════════════════════════════
 
     @mcp.tool(
@@ -407,6 +520,12 @@ async def _describe_capabilities(ctx: Context) -> str:
     return _dump({
         "modules": modules,
         "skill_packs": skill_packs,
+        # 🔴 这份清单是**能力形状**，不是租户数据 ⇒ **不按调用者角色裁剪**
+        # （§10.2：`tools/list` 对所有人逐字节相同，这里同理）。哪些工具**调得动**
+        # 由内层端点的 `require_permission` 说了算，探针（`_PROBES`）探的是模块闸门。
+        #
+        # `write` 标记照 §6.2「如实写」：它是给模型看的**行为提示**（写操作要先问用户），
+        # 不是安全边界 —— 安全边界在服务端的角色校验里，这里写错只会让模型少问一句。
         "tools": [
             {"name": "octoever_query",
              "summary": "自然语言问数（NL2SQL / 知识库问答）"},
@@ -419,6 +538,13 @@ async def _describe_capabilities(ctx: Context) -> str:
             {"name": "octoever_crawl_quota", "summary": "查询采集配额用量"},
             {"name": "octoever_extraction_configs_list", "summary": "列出提取配置"},
             {"name": "octoever_extraction_status", "summary": "查询提取任务状态"},
+            {"name": "octoever_crawl_run", "write": True,
+             "summary": "【写】立即触发一轮采集（消耗配额、真实访问第三方站点）"},
+            {"name": "octoever_schema_reindex", "write": True,
+             "summary": "【写】重建 schema 向量索引（不改业务数据）"},
         ],
-        "note": "本工具集为只读：不包含发起采集、创建提取任务、执行写操作的工具。",
+        "note": (
+            "除标注 write 的两个外，其余工具均为只读。本工具集**不包含**创建/删除提取任务、"
+            "修改采集源配置、执行任意 SQL 的工具。"
+        ),
     })

@@ -34,9 +34,30 @@ def _detail_of(body: str) -> str:
     return ""
 
 
+#: `(工具, 状态码)` → 追加在通用文案后的**下一步动作**。
+#:
+#: 🔴 这一层**只加动作引导，不改判定** —— 谁该放行仍由真端点的闸门决定。
+#: 它存在的理由很具体：通用文案里 `429` 的兜底是「请稍后重试」，而这句话对写工具
+#: 恰恰是**错的指令**。对同源并发守卫（409）来说重试**永远不会成功**，
+#: 正确动作是去看那一次进行中的 run；配额（429）也一样，重试只会白烧请求。
+#: 模型读到一个「说了等于没说」的兜底就会开始换参数重试 —— §7.3 要治的就是这个。
+_NEXT_STEP: dict[tuple[str, int], str] = {
+    ("octoever_crawl_run", 409): (
+        "该采集源已有一轮采集正在进行中（同源并发守卫）。"
+        "**不要重试**，改用 octoever_crawl_status 查询那次采集的进度"
+        "（响应体里会带 run_id，直接用它）。"
+    ),
+    ("octoever_crawl_run", 429): (
+        "今日采集配额已用尽，**重试无用**。可用 octoever_crawl_quota 查看用量，"
+        "或请管理员提高配额、或等次日配额重置。"
+    ),
+}
+
+
 def map_status(status: int, body: str, tool: str) -> str:
     """把 HTTP 状态码翻译成一句给模型看的话。"""
     detail = _detail_of(body)
+    nxt = _NEXT_STEP.get((tool, status))
 
     if status == 401:
         # 走到这里说明 key 本身有问题（无效 / 已吊销 / 已过期 / 绑定用户已删）。
@@ -61,11 +82,13 @@ def map_status(status: int, body: str, tool: str) -> str:
     if status == 404:
         return f"调用失败：目标不存在（404）。{detail or '请检查传入的 ID 是否正确'}。"
     if status == 409:
-        return f"调用失败：状态冲突（409）。{detail or '该对象当前处于不允许此操作的状态'}。"
+        base = f"调用失败：状态冲突（409）。{detail or '该对象当前处于不允许此操作的状态'}。"
+        return f"{base} {nxt}" if nxt else base
     if status == 422:
         return f"调用失败：参数不合法（422）。{detail or '请检查参数类型与取值范围'}。"
     if status == 429:
-        return f"调用失败：请求过于频繁或已达配额（429）。{detail or '请稍后重试'}。"
+        base = f"调用失败：请求过于频繁或已达配额（429）。{detail or '请稍后重试'}。"
+        return f"{base} {nxt}" if nxt else base
     if 500 <= status:
         # 服务端错误是**唯一**值得重试的一类：明确说出来，否则模型会一律放弃。
         return f"调用失败：服务端错误（{status}）。{detail or '这是平台内部问题，可稍后重试'}。"
