@@ -28,6 +28,9 @@ class Term:
     sql_fragment: str = ""   # 对应的 SQL 片段
     tags: str = ""           # 标签，逗号分隔
     category: str = ""       # 分组/文件夹
+    # 来源（④ 技能包）：空串 = 手工创建的行。卸载只按 pack_id 匹配，空串行永不被删。
+    pack_id: str = ""
+    pack_version: str = ""
     created_at: str = ""
 
     def to_dict(self) -> dict:
@@ -53,6 +56,9 @@ class Metric:
     definition: str = ""     # 指标字典：人工可读定义
     published: bool = True   # 指标字典：发布开关（True 才进业务字典）
     visible_roles: list[str] = field(default_factory=list)  # 指标级 ACL：角色白名单（空=全角色可见）
+    # 来源（④ 技能包）—— 语义同 Term.pack_id。
+    pack_id: str = ""
+    pack_version: str = ""
     created_at: str = ""
 
     def to_dict(self) -> dict:
@@ -91,6 +97,9 @@ class Relation:
     to_col: str = ""         # 目标列，如 users.id
     join_type: str = "LEFT JOIN"  # LEFT JOIN / INNER JOIN
     description: str = ""    # 说明
+    # 来源（④ 技能包）—— 语义同 Term.pack_id。
+    pack_id: str = ""
+    pack_version: str = ""
     created_at: str = ""
 
     def to_dict(self) -> dict:
@@ -154,6 +163,7 @@ class SemanticStore:
                 id=r.id, name=r.name or "", aliases=r.aliases or "",
                 definition=r.definition or "", sql_fragment=r.sql_fragment or "",
                 tags=r.tags or "", category=r.category or "",
+                pack_id=r.pack_id or "", pack_version=r.pack_version or "",
                 created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
             ) for r in term_rows]
 
@@ -169,6 +179,7 @@ class SemanticStore:
                 definition=r.definition or "",
                 published=bool(r.published) if r.published is not None else True,
                 visible_roles=list(r.visible_roles) if getattr(r, "visible_roles", None) else [],
+                pack_id=r.pack_id or "", pack_version=r.pack_version or "",
                 created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
             ) for r in metric_rows]
 
@@ -179,6 +190,7 @@ class SemanticStore:
             self.relations = [Relation(
                 id=r.id, from_col=r.from_col or "", to_col=r.to_col or "",
                 join_type=r.join_type or "LEFT JOIN", description=r.description or "",
+                pack_id=r.pack_id or "", pack_version=r.pack_version or "",
                 created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
             ) for r in rel_rows]
 
@@ -307,6 +319,10 @@ class SemanticStore:
                     sql_fragment=kwargs.get("sql_fragment", ""),
                     tags=kwargs.get("tags", ""),
                     category=kwargs.get("category", ""),
+                    # 来源列只由 installer 传入；用户可写的 schema 里没有这两个键
+                    # （见 api/schemas.py），否则用户能给自己手工行打标 ⇒ 卸载时被删。
+                    pack_id=kwargs.get("pack_id", "") or None,
+                    pack_version=kwargs.get("pack_version", "") or None,
                     created_at=now,
                 )
                 session.add(row)
@@ -415,6 +431,9 @@ class SemanticStore:
                     definition=kwargs.get("definition", ""),
                     published=kwargs.get("published", True),
                     visible_roles=kwargs.get("visible_roles") or [],
+                    # 来源列只由 installer 传入（同 add_term 的注释）
+                    pack_id=kwargs.get("pack_id", "") or None,
+                    pack_version=kwargs.get("pack_version", "") or None,
                     created_at=now,
                 )
                 session.add(row)
@@ -518,6 +537,9 @@ class SemanticStore:
                     id=rid, tenant_id=self._tenant_id, from_col=from_col, to_col=to_col,
                     join_type=kwargs.get("join_type", "LEFT JOIN"),
                     description=kwargs.get("description", ""),
+                    # 来源列只由 installer 传入（同 add_term 的注释）
+                    pack_id=kwargs.get("pack_id", "") or None,
+                    pack_version=kwargs.get("pack_version", "") or None,
                     created_at=now,
                 )
                 session.add(row)
@@ -594,6 +616,84 @@ class SemanticStore:
                 logger.info(f"🔗 关联删除(MySQL): id={rid}")
                 return True
         return False
+
+    # ---- 技能包（④）：按来源批量删除 ----
+
+    def reload(self) -> None:
+        """强制从库重读，重建全部内存列表。
+
+        🔴 **批量改库之后必须调用。** 本 store 是「内存缓存 + 写穿透」：`_load()` 只在首次
+        加载时读库，之后所有读（`GET /semantic`、`SemanticResolver._build_prompt` 的提示词
+        注入）都走内存 list。批量删库而不重读，用户看到的表现是**「点了卸载没反应」** ——
+        术语/指标还在列表里、还在往 prompt 里塞，但库里已经没有了。
+        单个 `delete_term/metric/relation` 不需要它（那几个方法各自重建了内存 list）。
+
+        持 `self._lock`（与 `_ensure_loaded` 同款）。⚠️ `threading.Lock` **不可重入**，
+        所以本方法只能从**未持锁**的路径调用 —— 别在 `_load()`/`_ensure_loaded()` 内部调它。
+        """
+        with self._lock:
+            self._load()
+            self._loaded = True
+
+    def delete_by_pack(self, pack_id: str) -> dict[str, int]:
+        """删除本租户由 `pack_id` 这个包带来的全部行，返回各段删除条数（④ 技能包卸载）。
+
+        🔴 **`pack_id = ?` 是唯一判据**（设计稿 D5）。绝不能改成「按名字删」「按 category 删」
+        —— 手工建的术语与包带来的术语**可以同名同分组**，按名字删会删掉用户自己的数据。
+        SQL 里 `NULL = 'x'` 为 NULL 不为真，所以 `pack_id IS NULL` 的历史行（= 手工行）
+        **永远不会命中**这条 WHERE，不需要额外的 `IS NOT NULL` 条件。
+
+        🔴 **第一行的空判据守卫生死攸关**：`pack_id=""` 会让 `WHERE pack_id = ''` 命中所有
+        「来源是空串」的行（模型里 default 就是空串），任何把它退化成省略 WHERE 条件的重构
+        都会**删光本租户的语义层**。这是 D5 的最后一道闸。
+
+        ⚠️ **单进程假设**：本 store 是**进程内**单例，且没有 ① 的 `_features_cache` 那样的
+        TTL 兜底。多副本部署时，副本 A 卸载后副本 B 的内存仍陈旧（直到它自己重启）。
+        扩副本前需要先给这里补跨进程失效 —— 同 `utils/tenant_features.py:44-52` 登记的那条前置条件。
+        """
+        empty = {"terms": 0, "metrics": 0, "relations": 0}
+        if not pack_id:
+            return empty
+
+        from ..models.base import get_meta_session
+        from ..models.semantic import (
+            SemanticMetric as SMModel,
+            SemanticRelation as SRModel,
+            SemanticTerm as STModel,
+        )
+
+        self._ensure_loaded()          # 锁外先加载（_load 内部会取锁，别嵌套）
+        session = get_meta_session()
+        try:
+            counts: dict[str, int] = {}
+            for key, model in (("terms", STModel), ("metrics", SMModel), ("relations", SRModel)):
+                counts[key] = session.query(model).filter(
+                    model.tenant_id == self._tenant_id,
+                    model.pack_id == pack_id,
+                ).delete(synchronize_session=False)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+        self.reload()                  # 🔴 库删完了，内存必须紧跟，否则「点了卸载没反应」
+        if any(counts.values()):
+            logger.info(f"🗑️ 技能包卸载(MySQL): pack={pack_id}, {counts}")
+        return counts
+
+    def count_by_pack(self, pack_id: str) -> dict[str, int]:
+        """统计本租户当前实有的、来自 `pack_id` 的各段行数（列表接口报「实有」用）。"""
+        empty = {"terms": 0, "metrics": 0, "relations": 0}
+        if not pack_id:
+            return empty
+        self._ensure_loaded()
+        return {
+            "terms": sum(1 for t in self.terms if t.pack_id == pack_id),
+            "metrics": sum(1 for m in self.metrics if m.pack_id == pack_id),
+            "relations": sum(1 for r in self.relations if r.pack_id == pack_id),
+        }
 
 
 # 全局单例

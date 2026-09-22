@@ -145,9 +145,30 @@ async def semantic_stats(request: Request):
 
 @router.get("/semantic/presets")
 async def list_presets(request: Request):
-    """列出可用的行业预设。"""
+    """列出可用的行业预设（旧口径，**向后兼容**）。
+
+    ④ 技能包起，`installed` / `installed_version` / `pack_id` 三个键**追加**在原有键之后，
+    原有的 `name` / `terms` / `metrics` 一字不改 —— 老前端（以及任何按老响应解析的调用方）
+    不受影响。新前端请改用 `GET /api/v1/skill-packs`（那里还带 `updatable` / `description`）。
+    """
     from ..semantic.presets import INDUSTRY_PRESETS
-    return [{"name": k, "terms": len(v["terms"]), "metrics": len(v["metrics"])} for k, v in INDUSTRY_PRESETS.items()]
+    from ..skill_packs import pack_id_for
+    from ..utils.tenant_packs import installed_version
+
+    tid = get_tenant(request)
+    out = []
+    for k, v in INDUSTRY_PRESETS.items():
+        pid = pack_id_for(k) or ""
+        ver = installed_version(tid, pid) if pid else ""
+        out.append({
+            "name": k,
+            "terms": len(v["terms"]),
+            "metrics": len(v["metrics"]),
+            "pack_id": pid,
+            "installed": bool(ver),
+            "installed_version": ver,
+        })
+    return out
 
 @router.get("/semantic/export")
 async def export_semantic(request: Request):
@@ -203,35 +224,40 @@ async def import_semantic(request: Request, file: UploadFile = File(...)):
 
 @router.post("/semantic/presets/{name}")
 async def import_preset(name: str, request: Request):
-    """导入行业预设包。"""
+    """导入行业预设包（④ 起改走技能包装配器，响应体**向后兼容**）。
+
+    🔴 **计数口径有一处诚实的修正**：旧实现循环里无条件 `imported["terms"] += 1`，
+    那个数字是**循环次数**不是真实新增数 —— 重复导入时明明一行没进库，它照样报
+    「导入 30 个术语」，用户看到「导入成功但列表没变（因为本来就有）」。
+    现在 `imported` 报**真实新增**，并额外给出 `skipped`（因同名被跳过的）与 `changed`。
+    保留 `imported` 这个键名与三元组形状，老调用方不会解析失败。
+    """
     require_permission(request, "semantic")
-    from ..semantic.presets import INDUSTRY_PRESETS
-    from ..semantic.store import get_semantic_store
-    if name not in INDUSTRY_PRESETS:
+    from ..skill_packs import install
+    from ..skill_packs.catalog import pack_id_for
+
+    pack_id = pack_id_for(name)
+    if pack_id is None:
         raise HTTPException(status_code=404, detail="预设包不存在")
-    preset = INDUSTRY_PRESETS[name]
-    store = get_semantic_store(get_tenant(request))
-    imported = {"terms": 0, "metrics": 0}
-    for t in preset["terms"]:
-        store.add_term(t["name"], aliases=t.get("aliases",""), definition=t.get("definition",""),
-                       sql_fragment=t.get("sql_fragment",""), category=t.get("category",""), tags=t.get("tags",""))
-        imported["terms"] += 1
-    for m in preset["metrics"]:
-        store.add_metric(m["name"], aliases=m.get("aliases",""), expr=m.get("expr",""),
-                         default_table=m.get("default_table",""), default_filter=m.get("default_filter",""),
-                         format=m.get("format",""), target=m.get("target",""), category=m.get("category",""))
-        imported["metrics"] += 1
-    imported["relations"] = 0
-    for r in preset.get("relations", []):
-        store.add_relation(r.get("from_col",""), r.get("to_col",""),
-                           join_type=r.get("join_type","LEFT JOIN"),
-                           description=r.get("description",""))
-        imported["relations"] += 1
+
+    result = install(get_tenant(request), pack_id, by=request.scope.get("username", ""))
+    if result is None:                                  # 目录与预设不同步，理论上不可达
+        raise HTTPException(status_code=404, detail="预设包不存在")
+
     from ..utils.audit_log import audit
     audit(request.scope.get("username", ""), "语义层配置",
-          f"导入预设包: {name}, 术语={imported['terms']}, 指标={imported['metrics']}, 关联={imported['relations']}",
+          f"导入预设包: {name}, 新增 术语={result['added']['terms']}, "
+          f"指标={result['added']['metrics']}, 关联={result['added']['relations']}",
           request.client.host if request.client else "")
-    return {"status": "ok", "imported": imported, "name": name}
+    return {
+        "status": "ok",
+        "name": name,
+        "pack_id": pack_id,
+        "imported": dict(result["added"]),      # 向后兼容：键名与形状同旧版，值改成真实新增数
+        "skipped": result["skipped"],
+        "changed": result["changed"],
+        "version": result["version"],
+    }
 
 @router.post("/semantic/folders/{ftype}")
 async def add_folder(ftype: str, req: dict, request: Request):

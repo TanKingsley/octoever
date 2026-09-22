@@ -1,0 +1,154 @@
+"""技能包目录 —— 首期内置在代码里（零文件、零迁移）。
+
+设计稿 §5.2 的两个案子里选了「直接读代码 dict」：本仓的 7 个行业包本来就是
+`semantic/presets.py` 里的 Python dict，把它搬到文件里只是多一层「加载/解析/出错」，
+唯一的好处（不改代码就能加包）首期没有需求 —— 那是 P1「包文件化」的事，本批不做。
+
+🔴 **id 用 ASCII slug 不用中文包名**：id 同时是 API 路径段（`/api/v1/skill-packs/finance/install`）、
+租户配置里的键、审计文本。中文做路径段要百分号转义，做配置键则是「显示名一改，
+已装记录就对不上」。显示名（`name`）将来可以改，id 不该跟着变。
+"""
+
+from __future__ import annotations
+
+import re
+
+from .manifest import CONTENT_SECTIONS, SkillPack, validate_pack
+
+#: 🔴 中文包名（= `INDUSTRY_PRESETS` 的键，也就是旧的 `POST /semantic/presets/{name}` 的 name）
+#: → 技能包元数据。`pack_id` 是 ASCII slug，`preset` 是它在 `INDUSTRY_PRESETS` 里的键。
+PACK_META: dict[str, dict] = {
+    "公安": {"pack_id": "public-security", "version": "1.0.0", "vendor": "内置",
+             "description": "公安行业术语与指标：人员管控、分析研判、布控预警、案件管理、数据源"},
+    "金融": {"pack_id": "finance", "version": "1.0.0", "vendor": "内置",
+             "description": "银行金融术语与指标：风控、风险、监管、客户、经营、产品"},
+    "电商": {"pack_id": "ecommerce", "version": "1.0.0", "vendor": "内置",
+             "description": "电商零售术语与指标：核心指标、用户、营销、商品、售后、物流、供应链"},
+    "医疗": {"pack_id": "healthcare", "version": "1.0.0", "vendor": "内置",
+             "description": "医疗行业术语与指标：运营、控费、医保、质量、检查"},
+    "制造": {"pack_id": "manufacturing", "version": "1.0.0", "vendor": "内置",
+             "description": "制造业术语与指标：生产、质量、设备、物料、供应链"},
+    "法律": {"pack_id": "legal", "version": "1.0.0", "vendor": "内置",
+             "description": "法律行业术语与指标：案件、合同、诉讼、争议解决、知识产权、合规"},
+    "反诈": {"pack_id": "anti-fraud", "version": "1.0.0", "vendor": "内置",
+             "description": "反诈案件语义：资金流向、账户维度、人员维度、案件维度（含表关联）"},
+}
+
+
+def _check_catalog() -> None:
+    """🔴 钉死「`PACK_META` 的键集 == `INDUSTRY_PRESETS` 的键集」。
+
+    这是防「加了新预设忘了登记 id」的**唯一**机制 —— 忘了登记的后果不是报错，而是
+    新包**在技能包列表里根本不出现**（列表以 PACK_META 为准），但旧的
+    `POST /semantic/presets/{中文名}` 又能装上，用户看到两份不一致的清单。
+    """
+    from ..semantic.presets import INDUSTRY_PRESETS
+
+    missing = set(INDUSTRY_PRESETS) - set(PACK_META)
+    extra = set(PACK_META) - set(INDUSTRY_PRESETS)
+    if missing or extra:
+        raise RuntimeError(
+            f"技能包目录与行业预设不一致：缺登记 {sorted(missing)}，多余 {sorted(extra)}。"
+            f"新增行业预设时必须同时在 PACK_META 里登记一个 ASCII pack_id。"
+        )
+    # id 必须两两不同 —— 撞 id 的后果是「装 A 包实际装了 B 包的内容」，且卸载会删错行。
+    ids = [m["pack_id"] for m in PACK_META.values()]
+    if len(ids) != len(set(ids)):
+        raise RuntimeError(f"技能包 id 有重复: {sorted(ids)}")
+
+
+_check_catalog()
+
+
+def preset_name_for(pack_id: str) -> str | None:
+    """`pack_id` → `INDUSTRY_PRESETS` 的键（旧的中文名）。未知返回 None。"""
+    for preset, meta in PACK_META.items():
+        if meta["pack_id"] == pack_id:
+            return preset
+    return None
+
+
+def pack_id_for(preset: str) -> str | None:
+    """`INDUSTRY_PRESETS` 的键（中文名）→ `pack_id`。未知返回 None。"""
+    meta = PACK_META.get(preset)
+    return meta["pack_id"] if meta else None
+
+
+def build_pack(preset: str) -> SkillPack:
+    """按中文预设名构造 `SkillPack`（内容直接引用 `INDUSTRY_PRESETS`，不复制）。"""
+    from ..semantic.presets import INDUSTRY_PRESETS
+
+    meta = PACK_META[preset]
+    contents = INDUSTRY_PRESETS[preset]
+    pack = SkillPack(
+        id=meta["pack_id"],
+        name=preset,
+        version=meta["version"],
+        vendor=meta["vendor"],
+        description=meta["description"],
+        # 🔴 只取三段已知内容，**不整段 dict 拷贝** —— 万一 presets 里将来多出一个段名
+        # （比如 "rules"），`validate_pack` 会因未知段报错，而不是把它静默带进来。
+        contents={s: list(contents.get(s) or []) for s in CONTENT_SECTIONS},
+    )
+    validate_pack(pack)
+    return pack
+
+
+def get_pack(pack_id: str) -> SkillPack | None:
+    """按 `pack_id` 取包；未知返回 None（调用方负责 404）。"""
+    preset = preset_name_for(pack_id)
+    return build_pack(preset) if preset else None
+
+
+# ── 版本比较（`updatable` 判据）─────────────────────────────────────────
+
+def _parse_ver(v) -> tuple[int, ...] | None:
+    parts = re.split(r"[.\-+]", str(v or "").strip())
+    out: list[int] = []
+    for p in parts:
+        if p.isdigit():
+            out.append(int(p))
+        elif p:
+            return None      # 有非数字段（如 "1.0.0-rc1"）⇒ 退回字符串比较
+    return tuple(out) if out else None
+
+
+def is_newer(candidate: str, current: str) -> bool:
+    """目录里的版本是否比已装的**新**。
+
+    解析不出来就退回「不相等」，即**保守地认为可更新** —— 提示用户「有新版」而实际没有，
+    代价是一次没必要但幂等的重装；反过来的代价是用户永远看不到有更新。
+    """
+    a, b = _parse_ver(candidate), _parse_ver(current)
+    if a is None or b is None:
+        return str(candidate or "") != str(current or "")
+    return a > b
+
+
+def list_packs(tenant_id: str) -> list[dict]:
+    """列出全部内置包 + 本租户的装载状态（GET 端点的数据源）。
+
+    `installed` / `installed_version` 来自 `tenants.skill_packs`；
+    `counts` 报**包声明**的条目数（"装这个包会带来什么"），
+    租户**实有**的行数由 `SemanticStore.count_by_pack` 单独给（两者可能不等：
+    用户手工删过包行、或与手工行同名被跳过）。
+    """
+    from ..utils.tenant_packs import installed_version
+
+    out: list[dict] = []
+    for preset, meta in PACK_META.items():
+        pack = build_pack(preset)
+        ver = installed_version(tenant_id, pack.id)
+        out.append({
+            "pack_id": pack.id,
+            "name": pack.name,
+            "preset": preset,              # 兼容旧的 /semantic/presets/{name} 调用方
+            "version": pack.version,
+            "vendor": pack.vendor,
+            "description": pack.description,
+            "counts": pack.counts(),
+            "installed": bool(ver),
+            "installed_version": ver,
+            "updatable": bool(ver) and is_newer(pack.version, ver),
+        })
+    return out

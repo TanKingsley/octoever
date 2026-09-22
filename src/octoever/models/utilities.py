@@ -231,11 +231,20 @@ _TENANT_NEW_COLS = [
     # ① 存量租户读出来是 NULL/{}，判定函数按「缺键 = 开」处理（见 utils/tenant_features.py）
     # ② 可空还有个附带好处：回滚时只需回代码、不必 down 迁移（设计稿 §15.2）
     ("features", "JSON"),
+    # ④ 技能包：已装记录 {pack_id: {version, ...}}。**与 features 同表同批列**，但
+    # 🔴 **缺省语义相反**（features 缺键 = 开；skill_packs 缺键 = 未安装）——
+    # 见 utils/tenant_packs.py::packs_of 与 models/core.py 里 Tenant.skill_packs 的注释。
+    ("skill_packs", "JSON"),
 ]
 
 
 def ensure_tenant_feature_columns(engine) -> list[str]:
-    """给已有 tenants 表补 features 列（幂等，跨 SQLite/MySQL）。
+    """给已有 tenants 表补授权面列（features + skill_packs，幂等，跨 SQLite/MySQL）。
+
+    ⚠️ 本函数同时管**两个默认值相反的 dict**：features 缺键 = 开（① 商业分层）、
+    skill_packs 缺键 = 未安装（④ 技能包）。名字保留 feature 是历史原因（① 先落地），
+    改名的收益只有好看，却要动 base.py 的调用点。
+
 
     与 ensure_board_columns 同款写法：create_all 只建缺失的表、不会给已存在的表加列，
     这里先自省再 ALTER。在 alembic 与 create_all 两种模式下都执行，

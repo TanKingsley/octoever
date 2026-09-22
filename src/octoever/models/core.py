@@ -46,6 +46,13 @@ class Tenant(Base):
     # 与 config 分列：config 是各模块自己的配置杂项，features 是授权面，
     # 两者的「缺省语义」正好相反（features 缺 = 开），塞一起迟早写错。
     features: Mapped[dict] = mapped_column(JSON, default=dict)
+    # 已安装的技能包记录：{pack_id: {version, installed_at, installed_by}}（④ 技能包）。
+    # 🔴 **缺键 = 未安装**（空集）—— 与上面 features 的「缺键 = 开」**方向相反**，见
+    # utils/tenant_packs.py::packs_of。两者绝不能合并成一个 dict：写反任何一个的后果不对称，
+    # features 写反 = 升级即所有模块全关（立刻被发现）；skill_packs 写反 = 升级即给所有租户
+    # 灌入全部行业术语（静默污染语义层，可能几周后才被发现）。
+    # 本列只存「装了什么 + 什么版本」，**不存清单内容** —— 内容行在语义层各表里。
+    skill_packs: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 

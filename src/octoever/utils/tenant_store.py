@@ -26,6 +26,11 @@ class Tenant:
     # 按租户能力开关（商业分层）。原始值，**可能缺键**——判定一律走
     # utils/tenant_features.get_features()，那里才有「缺键 = 开」的归一。
     features: dict = field(default_factory=dict)
+    # 已安装的技能包记录 {pack_id: {version, ...}}（④）。原始值，**可能缺键**——
+    # 🔴 判定一律走 utils/tenant_packs.packs_of，那里的归一方向与 features **相反**：
+    # features 缺键 = **开**；skill_packs 缺键 = **未安装**（空集）。
+    # 两者**绝不能合并成一个 dict**，见 packs_of 的 docstring（R1/R2）。
+    skill_packs: dict = field(default_factory=dict)
     created_at: str = ""
     user_count: int = 0
 
@@ -48,6 +53,7 @@ class TenantStore:
             description=row.description or "",
             database_url=row.database_url or "",
             features=dict(row.features) if getattr(row, "features", None) else {},
+            skill_packs=dict(row.skill_packs) if getattr(row, "skill_packs", None) else {},
             created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
         )
 
@@ -144,7 +150,8 @@ class TenantStore:
 
     def update(self, tenant_id: str, name: str | None = None,
                description: str | None = None, database_url: str | None = None,
-               features: dict | None = None) -> Tenant | None:
+               features: dict | None = None,
+               skill_packs: dict | None = None) -> Tenant | None:
         import time as _time
         from ..models.base import get_meta_session
         from ..models.core import Tenant as TenantModel
@@ -170,9 +177,52 @@ class TenantStore:
                 merged = dict(row.features) if row.features else {}
                 merged.update(features)
                 row.features = merged
+            if skill_packs is not None:
+                # ④ 技能包：同样**按键合并**。注意方向与 features 相反——这里多出来的键是
+                # 「装了东西」，少键 = 没装。整体替换会让「装 A 包」把「已装 B 包」的记录抹掉，
+                # 表现是**另一个包凭空变成未安装**（内容行还在库里，但列表里查不到、也卸不掉）。
+                merged_packs = dict(row.skill_packs) if row.skill_packs else {}
+                merged_packs.update(skill_packs)
+                row.skill_packs = merged_packs
             row.updated_at = _time.strftime("%Y-%m-%d %H:%M:%S")
             session.commit()
             logger.info(f"空间已更新: id={tenant_id}")
+            return self._row_to_tenant(row)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def remove_skill_packs(self, tenant_id: str, pack_ids: list[str]) -> Tenant | None:
+        """从 `tenants.skill_packs` 里**删掉点名的键**（④ 技能包卸载）。
+
+        🔴 为什么卸载不能走 `update()`：那个方法的语义是**按键合并**（`merged.update(...)`），
+        只能加键、改值，**删不掉键**。把 `{pack_id: None}` 塞进去只会留一个值为 None 的键，
+        下游 `packs_of` 拿到它仍判定「装了」（键存在），表现是**卸载后刷新页面又变回已安装**。
+        所以卸载必须有这个只做 `pop` 的专用方法。
+
+        不存在的键静默忽略（卸载未装过的包要幂等，不能报错）。
+        租户不存在返回 None。
+        """
+        import time as _time
+        from ..models.base import get_meta_session
+        from ..models.core import Tenant as TenantModel
+
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            current = dict(row.skill_packs) if row.skill_packs else {}
+            for pid in pack_ids:
+                current.pop(pid, None)
+            row.skill_packs = current
+            row.updated_at = _time.strftime("%Y-%m-%d %H:%M:%S")
+            session.commit()
+            logger.info(f"空间技能包已卸载: id={tenant_id}, packs={pack_ids}")
             return self._row_to_tenant(row)
         except Exception:
             session.rollback()

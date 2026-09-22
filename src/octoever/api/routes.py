@@ -11,6 +11,7 @@ router = APIRouter(prefix="/api/v1", tags=["octoever"])
 from .routes_auth import router as auth_router
 from .routes_query import router as query_router
 from .routes_semantic import router as semantic_router
+from .routes_skill_packs import router as skill_packs_router
 from .routes_crud import router as crud_router
 from .routes_masking import router as masking_router
 from .routes_approval import router as approval_router
@@ -33,6 +34,7 @@ router.include_router(schedule_router)
 router.include_router(chain_router)
 router.include_router(query_router)
 router.include_router(semantic_router)
+router.include_router(skill_packs_router)
 router.include_router(crud_router)
 router.include_router(masking_router)
 router.include_router(approval_router)

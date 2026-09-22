@@ -323,6 +323,9 @@ NON_MODULE_ROUTES: tuple[str, ...] = (
     "/api/v1/schedule",
     "/api/v1/semantic",
     "/api/v1/shares",
+    # ④ 技能包：内容面，与 /api/v1/semantic 同族 ⇒ 同属平台层（关掉业务模块不锁术语库，D6）。
+    # 段边界匹配 ⇒ /api/v1/skill-packs/{id}/install 自动覆盖，无需逐条登记。
+    "/api/v1/skill-packs",
     "/api/v1/stats",
     "/api/v1/system",            # 🔴 永不挂闸：排障入口
 )

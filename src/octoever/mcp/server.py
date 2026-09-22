@@ -311,7 +311,7 @@ def build_mcp_server() -> MCPServer:
     @mcp.tool(
         annotations=_READ_ONLY,
         description=(
-            "探测当前**这把密钥所属空间**开通了哪些模块，并列出可用工具。"
+            "探测当前**这把密钥所属空间**开通了哪些模块、已安装哪些行业语义包，并列出可用工具。"
             "建议在会话开始时先调一次：未开通的模块调用只会拿到 403，重试无用。"
         ),
     )
@@ -355,8 +355,58 @@ async def _describe_capabilities(ctx: Context) -> str:
         else:
             modules[key] = f"{label}：状态未知（探测返回 {resp.status_code}）"
 
+    # ── ④ 技能包：单独一段探针，**刻意不并入 `_PROBES`** ──
+    # `_PROBES` 那三条语义是「**模块闸门**开没开」（200 / 403 两种确定态），
+    # 这里问的是「装了哪些**内容包**」—— 一个包都没装是完全正常的 200，
+    # 混进同一张表会让两边都读不懂。
+    #
+    # 🔴 **失败 / 非 200 一律「状态未知」，绝不写成「未安装」**（③ §6.6 的谎报红线）。
+    # 「未装任何包」和「没探到」对模型是两件事：前者可以直接干活，后者要重试或换问法。
+    # 把后者写成前者，会让模型认定这个空间没有行业术语可用而放弃 —— 正是 ③ 禁止的。
+    skill_packs: dict[str, Any]
+    try:
+        resp = await loopback(ctx, "GET", "/api/v1/skill-packs",
+                              tool="octoever_describe_capabilities")
+    except Exception as e:  # noqa: BLE001  探针失败不该让整个工具炸掉
+        logger.warning("MCP 技能包探测失败: %s", e)
+        skill_packs = {"status": "unknown", "installed": None,
+                       "note": "状态未知（探测请求失败），不代表未安装"}
+    else:
+        if resp.status_code != 200:
+            skill_packs = {"status": "unknown", "installed": None,
+                           "note": f"状态未知（探测返回 {resp.status_code}），不代表未安装"}
+        else:
+            try:
+                # 🔴 只 `json.loads` 响应文本，绝不 import `octoever.skill_packs` ——
+                # 本模块的 import 边界由 tests/test_mcp_import_boundary.py 用 AST 钉死，
+                # 破了第 1 条纪律会让模块闸门与密钥校验**双双静默失效**。
+                data = json.loads(resp.text)
+                rows = data.get("packs") or []
+                installed = [
+                    {
+                        "pack_id": p.get("pack_id"),
+                        "name": p.get("name"),
+                        "version": p.get("installed_version") or p.get("version"),
+                        "updatable": bool(p.get("updatable")),
+                    }
+                    for p in rows if isinstance(p, dict) and p.get("installed")
+                ]
+                skill_packs = {
+                    "status": "ok",
+                    "installed": installed,
+                    "note": ("已安装的行业语义包（术语/指标/表关联）。"
+                             "未列出的包表示本空间未安装，可按需向管理员申请。"
+                             if installed else
+                             "本空间尚未安装任何行业语义包。"),
+                }
+            except Exception as e:  # noqa: BLE001
+                logger.warning("MCP 技能包响应解析失败: %s", e)
+                skill_packs = {"status": "unknown", "installed": None,
+                               "note": "状态未知（响应无法解析），不代表未安装"}
+
     return _dump({
         "modules": modules,
+        "skill_packs": skill_packs,
         "tools": [
             {"name": "octoever_query",
              "summary": "自然语言问数（NL2SQL / 知识库问答）"},

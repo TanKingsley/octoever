@@ -23,6 +23,12 @@ class SemanticTerm(Base):
     sql_fragment: Mapped[str] = mapped_column(Text, default="")
     tags: Mapped[str] = mapped_column(String(256), default="")
     category: Mapped[str] = mapped_column(String(64), default="")
+    # 来源（④ 技能包）：本行由哪个包带来。**可空、绝不回填**（R5）——
+    # NULL = 手工创建的行。这个区分是卸载的**唯一**安全判据：
+    # 卸载只 `DELETE WHERE pack_id = ?`，NULL 的行永不被触碰（D5）。
+    # ⚠️ 回填会把手工行标成包行，卸载时被删；所以迁移里只有 ADD COLUMN，没有数据迁移。
+    pack_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pack_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 
@@ -43,6 +49,9 @@ class SemanticMetric(Base):
     definition: Mapped[str] = mapped_column(Text, default="")     # 指标字典：人工可读定义
     published: Mapped[bool] = mapped_column(Boolean, default=True)  # 指标字典：发布开关（True 才进业务字典）
     visible_roles: Mapped[list | None] = mapped_column(JSON, default=list)  # 指标级 ACL：角色白名单（空=全角色可见）
+    # 来源（④ 技能包）—— 语义同 SemanticTerm.pack_id，见那里的注释。
+    pack_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pack_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 
@@ -56,6 +65,9 @@ class SemanticRelation(Base):
     to_col: Mapped[str] = mapped_column(String(256), default="")
     join_type: Mapped[str] = mapped_column(String(16), default="LEFT JOIN")
     description: Mapped[str] = mapped_column(String(512), default="")
+    # 来源（④ 技能包）—— 语义同 SemanticTerm.pack_id，见那里的注释。
+    pack_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pack_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 
@@ -88,4 +100,27 @@ def ensure_semantic_metric_acl_column(engine) -> list[str]:
         conn.commit()
     if added:
         logger.info(f"📋 semantic_metrics 表补列: {', '.join(added)}")
+    return added
+
+
+#: ④ 技能包的来源列。**可空、无默认值** —— `pack_id IS NULL` 就是「手工行」这个语义本身，
+#: 给它一个 DEFAULT '' 会让存量行变成「来源是空串的包行」，卸载判据就废了（R5）。
+_PACK_COLS = [("pack_id", "VARCHAR(64)"), ("pack_version", "VARCHAR(16)")]
+
+
+def ensure_semantic_pack_columns(engine) -> list[str]:
+    """给三张语义表补 `pack_id` / `pack_version` 来源列（④ 技能包，幂等，跨 SQLite/MySQL）。
+
+    🔴 **只加列，绝不回填**：历史行的 `pack_id IS NULL` 语义**正确** = 手工创建。
+    写一段「数据迁移」去回填，等于把手工行标成包行，卸载时被一并删掉（设计稿 R5）。
+
+    与 `ensure_semantic_metric_acl_column` 同一个挂载点（`models/base.py`），但内部
+    **复用** `models/utilities.py::_ensure_columns` —— 本仓已有三份各自复刻的
+    「自省 + ALTER」逻辑，不要再复刻第四份。
+    """
+    from .utilities import _ensure_columns
+
+    added: list[str] = []
+    for table in ("semantic_terms", "semantic_metrics", "semantic_relations"):
+        added += [f"{table}.{c}" for c in _ensure_columns(engine, table, _PACK_COLS)]
     return added

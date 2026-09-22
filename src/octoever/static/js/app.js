@@ -1978,6 +1978,9 @@ app.component('semantic-modal', {
     selectedFolder:'', showNewFolder:false, newFolderName:'', showForm:false, search:'',
     selectedItems:[], batchMode:false, showBatchMove:false, testQuery:'', testResult:null,
     suggestions:[], showSuggest:false, suggestLoading:false,
+    // ④ 技能包：packs 来自 GET /api/v1/skill-packs（**含未装的**，未装的显示为可装 chip）；
+    // packBusy 是正在装卸的 pack_id，用来禁用那一个 chip 的重复点击。
+    packs:[], packBusy:'',
     aclRoles:[{key:'viewer',label:'业务访客'},{key:'editor',label:'数据编辑'},{key:'analyst',label:'分析师'}],
     editing:null, form:{name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:'',
       expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,
@@ -2000,7 +2003,7 @@ app.component('semantic-modal', {
     },
   },
   methods: {
-    async load() { this.loading=true; this.sdata={terms:[],metrics:[],relations:[],term_folders:[],metric_folders:[]}; try{this.sdata=await fetch('/api/v1/semantic').then(r=>r.json()); this.sdata.term_folders=this.sdata.term_folders||[]; this.sdata.metric_folders=this.sdata.metric_folders||[]; try{this.stats=await fetch('/api/v1/semantic/stats').then(r=>r.json());}catch(e){this.stats={};} }catch(e){} this.loading=false; },
+    async load() { this.loading=true; this.sdata={terms:[],metrics:[],relations:[],term_folders:[],metric_folders:[]}; try{this.sdata=await fetch('/api/v1/semantic').then(r=>r.json()); this.sdata.term_folders=this.sdata.term_folders||[]; this.sdata.metric_folders=this.sdata.metric_folders||[]; try{this.stats=await fetch('/api/v1/semantic/stats').then(r=>r.json());}catch(e){this.stats={};} }catch(e){} this.loading=false; this.loadPacks(); },
     heat(id) { const n= (this.stats||{})[id]||0; const f=(c)=>'<span class="sem-heat">'+Array(c).fill(Icons.flame).join('')+'</span>'; if(n>=20)return f(3); if(n>=10)return f(2); if(n>=5)return f(1); return ''; },
     resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,visible_roles:[],from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; },
     selectFolder(f) { this.selectedFolder=f; this.resetForm(); this.showSuggest=false; this.suggestions=[]; this.selectedItems=[]; this.batchMode=false; },
@@ -2052,13 +2055,67 @@ app.component('semantic-modal', {
       this.aiBusy = false;
     },
     async importPreset(name) {
+      // 旧入口（未装/升级之前的老路径）。保留是因为 chips 之外的调用点可能还在用，
+      // 语义上等价于 installPack(pack_id)，只是入参是中文预设名。
       try {
-        if (!confirm('导入「'+name+'」预设？已有数据不会被覆盖。')) return;
         const r = await fetch('/api/v1/semantic/presets/'+encodeURIComponent(name), { method:'POST' });
         const d = await r.json();
         if (r.ok) { Q.toast('已导入 '+d.imported.terms+' 术语, '+d.imported.metrics+' 指标', 'success'); await this.load(); }
         else Q.toast('导入失败', 'error');
       } catch(e) { Q.toast('导入失败', 'error'); }
+    },
+    // ── ④ 技能包 ──────────────────────────────────────────────────────
+    packChipStyle(p) {
+      // 已装 = 实心强调（主色描边 + 主色淡底），未装 = 中性描边。
+      // 底色必须用 color-mix 而不是 rgba：主题色变量在不同主题下不是固定 RGB。
+      const base = 'font-size:10px;border-radius:14px;cursor:pointer;padding:3px 10px;white-space:nowrap;transition:all .15s;';
+      return base + (p.installed
+        ? 'border:1px solid var(--primary);background:color-mix(in srgb, var(--primary) 12%, transparent);color:var(--primary);'
+        : 'border:1px solid var(--border);background:var(--bg);color:var(--text-muted);');
+    },
+    async loadPacks() {
+      // fire-and-forget：包列表挂了不该拖垮术语/指标列表的渲染，所以整体 try 吞掉。
+      try {
+        const d = await fetch('/api/v1/skill-packs').then(r=>r.json());
+        this.packs = d.packs || [];
+      } catch(e) { this.packs = []; }
+    },
+    async installPack(p) {
+      if (this.packBusy) return;
+      const verb = p.installed ? '更新' : '安装';
+      const tip = p.installed
+        ? '更新「'+p.name+'」到 v'+p.version+'？\n不会覆盖你改过的行，也不会删除你手工创建的内容。'
+        : '安装「'+p.name+'」技能包？\n会新增该行业的内置术语/指标/表关联，不覆盖你已有的同名词条。';
+      if (!confirm(tip)) return;
+      this.packBusy = p.pack_id;
+      try {
+        const r = await fetch('/api/v1/skill-packs/'+encodeURIComponent(p.pack_id)+'/install', { method:'POST' });
+        const d = await r.json();
+        if (r.ok) {
+          // 如实报告：跳过数是「你的同名词条没被覆盖」的证据，别藏起来。
+          const sk = d.skipped ? (d.skipped.terms + d.skipped.metrics + d.skipped.relations) : 0;
+          Q.toast('已'+verb+' '+d.name+' v'+d.version+'：新增 '+
+                  (d.added.terms + d.added.metrics + d.added.relations) + ' 条' +
+                  (sk ? '，跳过同名 '+sk+' 条' : ''), 'success');
+          await this.load();
+        } else Q.toast(d.detail || '操作失败', 'error');
+      } catch(e) { Q.toast('操作失败', 'error'); }
+      this.packBusy = '';
+    },
+    async uninstallPack(p) {
+      if (this.packBusy) return;
+      // 🔴 文案必须说清「删的是包带来的，不是你的」—— 这是卸载最容易被误解的一点。
+      if (!confirm('卸载「'+p.name+'」？\n\n会删除该包带来的术语/指标/表关联，但你手工创建的内容不受影响。')) return;
+      this.packBusy = p.pack_id;
+      try {
+        const r = await fetch('/api/v1/skill-packs/'+encodeURIComponent(p.pack_id), { method:'DELETE' });
+        const d = await r.json();
+        if (r.ok) {
+          Q.toast('已卸载 '+p.name+'：删除 '+(d.removed_total||0)+' 条', 'success');
+          await this.load();
+        } else Q.toast(d.detail || '卸载失败', 'error');
+      } catch(e) { Q.toast('卸载失败', 'error'); }
+      this.packBusy = '';
     },
     async exportSemantic() {
       try {
@@ -2200,7 +2257,7 @@ app.component('semantic-modal', {
       <button @click="tab='relations'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='relations'?'var(--primary)':'transparent'),color:tab==='relations'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='relations'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.link"></span> 表关联 <span style="font-size:10px;opacity:.6">({{ sdata.relations.length }})</span></button>
       <button @click="tab='graph'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='graph'?'var(--primary)':'transparent'),color:tab==='graph'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='graph'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.nodes"></span> 图谱</button>
     </div>
-    <div v-if="tab!=='relations'&&tab!=='graph'" style="display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap"><span style="font-size:10px;color:var(--text-dim);display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.download"></span> 预设:</span><button v-for="p in ['公安','金融','电商','医疗','制造','法律']" :key="p" @click="importPreset(p)" style="font-size:10px;border:1px solid var(--border);border-radius:14px;background:var(--bg);color:var(--text-muted);cursor:pointer;padding:3px 10px;white-space:nowrap;transition:all .15s" @mouseenter="$event.currentTarget.style.borderColor='var(--primary)';$event.currentTarget.style.color='var(--primary)'" @mouseleave="$event.currentTarget.style.borderColor='var(--border)';$event.currentTarget.style.color='var(--text-muted)'">{{ p }}</button><span style="flex:1"></span><button @click="exportSemantic()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.upload"></span> 导出</button><button @click="importSemanticFile()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.download"></span> Excel</button></div>
+<div v-if="tab!=='relations'&&tab!=='graph'" style="display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap"><span style="font-size:10px;color:var(--text-dim)">技能包:</span><span v-for="p in packs" :key="p.pack_id" style="display:inline-flex;align-items:center;gap:2px"><button @click="installPack(p)" :disabled="packBusy===p.pack_id" :title="(p.description||'')+(p.installed?('（已装 v'+p.installed_version+(p.updatable?('，可更新到 v'+p.version):'')+'）'):('（未安装，共 '+(p.counts.terms+p.counts.metrics+p.counts.relations)+' 条）'))" :style="packChipStyle(p)" @mouseenter="$event.currentTarget.style.opacity='.8'" @mouseleave="$event.currentTarget.style.opacity='1'">{{ p.name }}<template v-if="p.installed"> ✓{{ p.installed_version }}</template><template v-if="p.updatable"> ↑{{ p.version }}</template></button><button v-if="p.installed" @click="uninstallPack(p)" :disabled="packBusy===p.pack_id" title="卸载（不会删除你手工创建的术语/指标）" style="font-size:10px;line-height:1;border:1px solid var(--border);border-radius:10px;background:none;color:var(--text-dim);cursor:pointer;padding:3px 5px;transition:all .15s" @mouseenter="$event.currentTarget.style.borderColor='var(--danger,#e5484d)';$event.currentTarget.style.color='var(--danger,#e5484d)'" @mouseleave="$event.currentTarget.style.borderColor='var(--border)';$event.currentTarget.style.color='var(--text-dim)'">✕</button></span><span v-if="!packs.length" style="font-size:10px;color:var(--text-dim)">加载中…</span><span style="flex:1"></span><button @click="exportSemantic()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.upload"></span> 导出</button><button @click="importSemanticFile()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.download"></span> Excel</button></div>
     <div v-show="!loading" style="display:flex;gap:6px;padding:6px 0"><input v-model="search" placeholder="搜索术语/指标..." style="flex:1;font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)"><button v-if="search" @click="search=''" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer">✕ 清除</button></div>
     <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span> 加载中...</div>
     <div v-else style="flex:1;overflow-y:auto;margin-top:10px">

@@ -123,6 +123,12 @@ def init_meta_db() -> None:
         ensure_semantic_metric_acl_column(engine)
     except Exception as e:
         logger.warning(f"⚠️ semantic_metrics 表补列失败（不影响启动，后续指标 ACL 不可用）: {e}")
+    # 三张语义表补 pack_id / pack_version（④ 技能包来源列；缺列会让装载/卸载两处都炸）
+    try:
+        from .semantic import ensure_semantic_pack_columns
+        ensure_semantic_pack_columns(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ 语义表 pack 来源列补列失败（不影响启动，技能包装卸不可用）: {e}")
     # crawl_runs 补 retry_count / next_retry_at（调度失败自动重试 + 终局告警）
     try:
         from .utilities import ensure_crawl_run_retry_columns
@@ -173,12 +179,13 @@ def init_meta_db() -> None:
         ensure_user_sso_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ users 表补列失败（不影响启动，后续 SSO 登录不可用）: {e}")
-    # tenants 补 features（按租户能力开关；缺列时判定函数会回落「全开」，但补上才能持久化）
+    # tenants 补 features + skill_packs（① 能力开关 / ④ 技能包装载记录；缺 features 时
+    # 判定函数回落「全开」，缺 skill_packs 时回落「未装」，但都补上才能持久化）
     try:
         from .utilities import ensure_tenant_feature_columns
         ensure_tenant_feature_columns(engine)
     except Exception as e:
-        logger.warning(f"⚠️ tenants 表补列失败（不影响启动，能力开关退化为全开）: {e}")
+        logger.warning(f"⚠️ tenants 表补列失败（不影响启动，能力开关退化全开、技能包记录不可用）: {e}")
     # api_keys 建表（对外集成凭据；缺表 = 鉴权路径 500，比缺业务表严重）
     try:
         from .utilities import ensure_api_keys_table
