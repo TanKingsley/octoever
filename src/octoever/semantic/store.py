@@ -499,31 +499,39 @@ class SemanticStore:
         from ..models.semantic import SemanticRelation as SRModel
 
         self._ensure_loaded()
-        rid = uuid.uuid4().hex[:8]
-        now = datetime.now()
-        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
-
-        session = get_meta_session()
-        try:
-            row = SRModel(
-                id=rid, tenant_id=self._tenant_id, from_col=from_col, to_col=to_col,
-                join_type=kwargs.get("join_type", "LEFT JOIN"),
-                description=kwargs.get("description", ""),
-                created_at=now,
-            )
-            session.add(row)
-            session.commit()
-        except Exception:
-            session.rollback()
-            raise
-        finally:
-            session.close()
-
-        r = Relation(id=rid, from_col=from_col, to_col=to_col, created_at=now_str, **kwargs)
         with self._lock:
+            # 与 add_term / add_metric 同款去重：同一条 (from_col, to_col) 只留一行。
+            # 缺这道检查时，重复导入带 relations 的预设包会让关联成倍增长
+            # （add_term / add_metric 早已去重，只有这里漏了）。
+            for existing in self.relations:
+                if existing.from_col == from_col and existing.to_col == to_col:
+                    logger.debug(f"🔗 关联已存在，跳过: {from_col} -> {to_col}")
+                    return existing
+
+            rid = uuid.uuid4().hex[:8]
+            now = datetime.now()
+            now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+
+            session = get_meta_session()
+            try:
+                row = SRModel(
+                    id=rid, tenant_id=self._tenant_id, from_col=from_col, to_col=to_col,
+                    join_type=kwargs.get("join_type", "LEFT JOIN"),
+                    description=kwargs.get("description", ""),
+                    created_at=now,
+                )
+                session.add(row)
+                session.commit()
+            except Exception:
+                session.rollback()
+                raise
+            finally:
+                session.close()
+
+            r = Relation(id=rid, from_col=from_col, to_col=to_col, created_at=now_str, **kwargs)
             self.relations.append(r)
-        logger.info(f"🔗 关联添加(MySQL): {from_col} -> {to_col}, id={r.id}")
-        return r
+            logger.info(f"🔗 关联添加(MySQL): {from_col} -> {to_col}, id={r.id}")
+            return r
 
     def update_relation(self, rid: str, **kwargs) -> Relation | None:
         from ..models.base import get_meta_session

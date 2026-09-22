@@ -272,7 +272,7 @@ MCP 授权规范明确**禁止 token passthrough**——即「不能拿客户端
 
 ## §6 工具设计
 
-### 6.1 工具清单（13 个）
+### 6.1 工具清单（14 个）
 
 命名 `octoever_<域>_<动作>`。
 
@@ -290,6 +290,7 @@ MCP 授权规范明确**禁止 token passthrough**——即「不能拿客户端
 | `octoever_schema_describe` | `GET /schema` | `viewer` |
 | `octoever_schema_preview` | `GET /schema/preview/{table}` | `viewer` |
 | `octoever_query` | `POST /query`（**非** SSE） | `viewer` |
+| `octoever_describe_capabilities` | 聚合多个只读端点（**§6.6**） | `viewer`，**内容按角色裁剪** |
 
 **写组**（`readOnlyHint: false`）：
 
@@ -299,7 +300,8 @@ MCP 授权规范明确**禁止 token passthrough**——即「不能拿客户端
 | `octoever_extraction_run` | `POST /extraction/tasks` | **`analyst`** | 🔴 烧 LLM token + 可能写业务库 |
 | `octoever_schema_reindex` | `POST /schema/index` | `viewer` | 🟡 重建向量索引 |
 
-13 个落在「5–15 个工具 / server」的社区共识区间内。
+14 个落在「5–15 个工具 / server」的社区共识区间内。
+（`describe_capabilities` 是 §6.6 定的**必需项**，不是可选项——④ 的已装技能包要靠它暴露。）
 
 ### 6.2 🔴 `annotations` 要如实写，但**安全边界不能建在它上面**
 
@@ -342,7 +344,7 @@ _meta: {"anthropic/requiresUserInteraction": True}   # 需 Claude Code v2.1.199+
 1. **200+ 端点**——远超「5–15 个工具」的合理区间，全塞进去会淹掉模型的工具选择。
 2. 🔴 **OpenAPI 里根本没有 securityScheme**（鉴权走自定义中间件，不走 FastAPI `Depends`/`Security`，实测 `HTTPBearer|OAuth2|APIKeyHeader` 全仓零命中）。**自动生成出来的工具描述不含任何鉴权信息。**
 
-> 👉 **手工维护 13 个工具**（每个 ~20 行）**比调教自动生成更省、更可控**。
+> 👉 **手工维护 14 个工具**（每个 ~20 行）**比调教自动生成更省、更可控**。
 
 ### 6.5 一个已知的坏味道
 
@@ -388,7 +390,7 @@ qa_mode: str = Field(default="sql", description="sql | rag：...")   # ⚠️ �
 
 `description` 是给 LLM 读的，**用来判断「什么时候该调这个工具」**。如果语义层扩了、平台加了新能力（比如多了一种 `qa_mode`），而描述没改，**agent 就永远不知道新能力存在**——它是靠描述发现工具的，**不是靠调用失败**。
 
-> ⚠️ 这是手工维护 13 个工具**唯一真实的运维负担**。
+> ⚠️ 这是手工维护 14 个工具**唯一真实的运维负担**。
 > 而 §6.4 否决的「从 OpenAPI 自动生成」**同样解决不了它**——提示词与语义层是**数据**，不是端点，自动生成一样看不见。
 
 #### 🟡 建议：加一个「发现」工具，把会变的东西从 schema 挪到**返回值**
@@ -406,9 +408,26 @@ qa_mode: str = Field(default="sql", description="sql | rag：...")   # ⚠️ �
 
 **效果**：语义层一变，agent 下一次调这个工具就看到了新指标——**零代码改动**。
 
-> 🟡 **待拍板**：`GET /prompts` 是 **analyst+**，而只读 key 绑的是 `viewer`。
-> 建议**把该工具拆成两档**——字典/知识库/采集源给所有角色，**模板列表单独一档**。
-> 理由：「能看见有哪些模板」与「能用模板跑查询」本来就该是两件事。
+#### ✅ 决策：**一个工具，返回值按调用者角色裁剪**（不是"拆两档"）
+
+`GET /prompts` 是 **analyst+**，而只读 key 绑的往往是 `viewer`——这构成一个真实的分歧点。
+**本稿初版建议"拆成两个工具"，已推翻。**
+
+🔴 **为什么不能拆两个工具**：规范强制「列表结果不得因连接而异」（§10.2）⇒ **不按租户过滤 `tools/list` 同样不按角色过滤**。
+拆两档的后果是 **viewer 会永远看到一个调不动的工具**——比内容裁剪更糟：它把 §10.2 那条
+"模块关掉的租户仍会看到调不动的工具（403）"的已知代价，**从"模块级"放大到"角色级"**。
+
+✅ **正解**：`octoever_describe_capabilities` 是**一个工具**，**内容按调用者的 role 裁剪**：
+
+```python
+# 伪代码：工具体内部按 scope["role"] 决定返回哪些段
+caps = {"qa_modes": [...], "kb": [...], "sources": [...]}          # viewer 可见
+if role in ("analyst", "admin", "superadmin"):
+    caps["prompt_templates"] = [...]                                # analyst+ 才给
+```
+
+**三个好处**：① 工具清单对所有人一致，不违反规范；② 不会出现"看得见调不动"的工具；
+③ 与 §6.3 的 D6 完全同构——**权限判定复用既有的角色门槛，零新机制**。
 
 #### 🔴 纪律三：`description` **不能含租户相关内容**
 
@@ -542,7 +561,7 @@ def test_mcp_does_not_import_business_modules():
 租户 `acme` 被关掉 `crawl`（① 的 `features["crawl"]=false`）后：
 
 - `octoever_sources_list` / `octoever_crawl_status` / `octoever_crawl_run` → **全部 403**
-- 但 `tools/list` **仍然返回这 13 个工具**——因为规范要求「列表端点**不得因连接不同而不同**」（D1）。
+- 但 `tools/list` **仍然返回这 14 个工具**——因为规范要求「列表端点**不得因连接不同而不同**」（D1）。
 
 🔴 **这意味着 agent 会看到它调不动的工具。** 这是**规范的硬性约束**，不是我们的实现缺陷。
 
@@ -621,7 +640,7 @@ def test_mcp_does_not_import_business_modules():
 ### 13.2 人工冒烟
 
 - Claude Code：`claude mcp add --transport http octoever https://<host>/mcp --header "Authorization: Bearer oct_..."`
-- `/mcp` 列表可见 13 个工具；跑一次 `octoever_kb_search` + `octoever_query` 有结果。
+- `/mcp` 列表可见 14 个工具；跑一次 `octoever_kb_search` + `octoever_query` 有结果。
 
 ### 13.3 不跑
 
@@ -636,7 +655,7 @@ def test_mcp_does_not_import_business_modules():
 | 文件 | 内容 |
 |---|---|
 | `src/octoever/mcp/__init__.py` | 包 |
-| `src/octoever/mcp/server.py` | `build_mcp_server()`：13 个工具注册 + annotations |
+| `src/octoever/mcp/server.py` | `build_mcp_server()`：14 个工具注册 + annotations |
 | `src/octoever/mcp/client.py` | 🔴 **唯一**的 HTTP 回环客户端（`httpx.AsyncClient`，只允许 import httpx） |
 | `src/octoever/mcp/errors.py` | 状态码 → 中文说明映射（§7.3） |
 | `docs/mcp-server-design.md` | 本文档 |
@@ -697,7 +716,8 @@ def test_mcp_does_not_import_business_modules():
 鉴权：复用 ② 的 API key，透明转发到内层 HTTP 调用 —— MCP 层零权限逻辑。
       🔴 不发 WWW-Authenticate（发了会把客户端卡进 OAuth 发现流程）
 
-工具：13 个（10 读 + 3 写），一动作一工具（annotations 是工具级的）。
+工具：14 个（11 读 + 3 写），一动作一工具（annotations 是工具级的）。
+      会变的东西走 describe_capabilities 的**返回值**，不写进 schema——🔴 enum 纪律
       🔴 「默认只读」= 发一把绑 viewer 用户的 key —— 零新机制（§6.3）
 
 长任务：不用 MCP Tasks 扩展。平台本来就是「秒回 id + 轮询」，形状天生吻合。

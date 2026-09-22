@@ -36,16 +36,30 @@
 
 因为**语义层这一条是坏的**，实测：
 
-```
-POST /semantic/presets/{name}   →  routes_semantic.py:207
-    for t in preset["terms"]:  store.add_term(...)     # 🔴 无条件 INSERT
-```
-
-- 🔴 **非幂等**：再点一次「导入公安包」→ 术语翻倍（无唯一约束、无存在性检查）
 - 🔴 **无来源**：`semantic_terms` / `semantic_metrics` / `semantic_relations` **都没有 `pack_id` 之类的来源列**（[models/semantic.py:13-58](../src/octoever/models/semantic.py#L13-L58)）⇒ 装完之后**无法回答「哪些行是哪个包带来的」**⇒ 卸载做不到、重装做不到、升级做不到
 - 🟠 导入后**与包再无关系**——包改了，已装租户不跟随（这是复制式的固有属性，但至少要有版本号才能提示）
 
-**结论：把语义层补到「幂等 + 有来源列 + 能卸载」= 技能包工作量的 80%。** 剩下 20% 是统一门面。
+> ⚠️ **勘误（2026-09-22 实测修正）**：本稿初版断言「`POST /semantic/presets/{name}` 重复调用**翻倍**」，
+> 理由写的是「无条件 INSERT、无唯一约束」。**这个结论只在 relations 上成立，对 terms/metrics 是错的**——
+> 我把路由层的 `for t in preset["terms"]: store.add_term(...)` 当成了无条件 INSERT，
+> **没有读 `add_term` 的函数体**。实际上 [store.py:292](../src/octoever/semantic/store.py#L292) 早已按 name 去重：
+> ```python
+> for existing in self.terms:
+>     if existing.name == name:
+>         return existing          # ← 已存在则跳过
+> ```
+> `add_metric`（:395）同款，且**测试里就有一条 `test_add_term_dedup`**。
+>
+> **真正漏掉去重的是 `add_relation`**（:497，无任何存在性检查）——而 7 个预设包里
+> **只有「反诈」带 relations**（6 条），所以这个洞长期没暴露。
+> **该洞已修**（`add_relation` 补上与两个兄弟函数同款的 `(from_col, to_col)` 去重）+ 回归测试
+> `tests/test_semantic_store.py::TestPresetImportIdempotent`（撤掉修复即 `assert 18 == 6` 失败）。
+>
+> **对 ④ 的影响**：`terms`/`metrics` 那两段的幂等**是现成的**，本方案不用重做；
+> 剩下要补的仍然只有**来源列 + 卸载**（§0 Q2 原结论不变，只是理由更正）。
+
+**结论：把语义层补到「有来源列 + 能卸载」= 技能包工作量的 80%。** 剩下 20% 是统一门面。
+（幂等那条：terms/metrics 现成，relations 见上面的勘误、已修。）
 
 ### Q3 跟 ① 的关系？（🔴 用户原话里有个坑）
 
@@ -61,7 +75,7 @@ POST /semantic/presets/{name}   →  routes_semantic.py:207
 
 **目标**
 - 把 `INDUSTRY_PRESETS` 这类**内置内容集合**产品化为「技能包」：可列出、可安装、可卸载。
-- 补上语义层的**来源列 + 幂等安装 + 卸载**（修既有洞，不只是为技能包）。
+- 补上语义层的**来源列 + 卸载**（修既有洞，不只是为技能包）。
 - 给四条既有实现一个**统一的装卸入口**（不要求统一存储——见 §5.4）。
 - 与 ③ 的发现工具对接：装了什么，agent 要能看见。
 
@@ -94,7 +108,7 @@ POST /semantic/presets/{name}   →  routes_semantic.py:207
 |---|---|---|---|---|
 | 有内置集合 | ✅ | ✅ | ✅ | ✅ |
 | 租户可覆盖 | ✅ | ✅ | ✅ | ✅（导入即写入） |
-| **幂等安装** | ✅（按 id upsert） | ✅ | ✅ | ❌ **翻倍** |
+| **幂等安装** | ✅（按 id upsert） | ✅ | ✅ | 🟠 terms/metrics 按 name 跳过 ✅；relations 曾缺去重 —— **已修**（§0 Q2 勘误） |
 | **来源可追溯** | 🟠 内置靠 `builtin_` 前缀 | 🟠 同 | ✅ `builtin` 标志 | ❌ **无** |
 | **可卸载** | ✅ | ✅ | ✅ **+ 孤儿守卫** | ❌ |
 | 全局覆盖层 | ❌ | ❌ | ✅ `update_builtin` | ❌ |
@@ -255,7 +269,7 @@ DELETE /api/v1/skill-packs/{pack_id}           卸载
 install(pack_id, tenant_id)
   ├─ 1. 取 manifest（内置目录）。不存在 → 404
   ├─ 2. 幂等判定：packs_of(tenant_id) 里已有该 pack_id？
-  │      ├─ 同版本 → 直接返回 {"status":"ok","changed":0}   ← ✅ 修掉 §0 Q2 的翻倍洞
+  │      ├─ 同版本 → 直接返回 {"status":"ok","changed":0}   ← 省掉一次无意义的写
   │      └─ 旧版本 → 走升级（§7.3）
   ├─ 3. 按 contents 逐段写入，每行带 pack_id + pack_version
   ├─ 4. 记录 tenants.skill_packs[pack_id] = {version, installed_at, installed_by}
@@ -263,7 +277,11 @@ install(pack_id, tenant_id)
 ```
 
 🔴 **第 3 步的幂等键**：`(tenant_id, pack_id, name)`——已存在则 **UPDATE 而非 INSERT**。
-这条同时是「重复安装不再翻倍」与「升级能覆盖」的同一个实现。
+这条同时是「重复安装不产生重复行」与「升级能覆盖」的同一个实现。
+
+> ⚠️ 注意与 §7.3 的**升级口径**是同一件事：现有 store 的 `add_term`/`add_metric` 是「**已存在则跳过**」
+> （不更新），所以当前语义层的实际行为 = §7.3 选的保守方案 (a)。
+> 本方案要的「UPDATE」是**为了升级**，不只是为了去重——去重已经现成了。
 
 ### 6.3 前端
 
@@ -383,7 +401,8 @@ DELETE FROM semantic_relations WHERE tenant_id = ? AND pack_id = ?
 | **P1** | 升级（§7.3）；crawl 模板并入统一门面；孤儿守卫（**依赖 §7.2 的实测**）；包文件化 | **1.5–2.5** |
 | | | **合计 ≈ 5–6** |
 
-**P0 独立可用**：手工调 API 就能装包，且已经修掉了「重复导入翻倍」这个既有 bug。
+**P0 独立可用**：手工调 API 就能装包。
+（⚠️ 初版说 P0「顺带修掉重复导入翻倍」——**该 bug 已单独修掉**，见 §0 Q2 勘误，不再是 P0 的内容。）
 
 ---
 
@@ -406,7 +425,7 @@ DELETE FROM semantic_relations WHERE tenant_id = ? AND pack_id = ?
 
 **可脚本验证（P0 必须全过）**
 1. 空租户 `packs_of(t)` → `{}`（**缺键=未安装**的断言，R1）
-2. 装 `public-security` 两次 → 第二次 `{"changed": 0}`，术语数**不翻倍**（修掉 §0 Q2 的洞）
+2. 装同一个包两次 → 第二次 `{"changed": 0}`，各类行数**不增长**
 3. 装包后每行的 `pack_id` = 包 id、`pack_version` = manifest 版本
 4. 手工建一条术语 → 装包 → 卸载 → **手工那条仍在**（R3）
 5. 卸载后 `packs_of(t)` 里没有该 pack_id
@@ -433,7 +452,7 @@ DELETE FROM semantic_relations WHERE tenant_id = ? AND pack_id = ?
 - `src/octoever/models/semantic.py` —— 三张表各加 `pack_id String(64) nullable` + `pack_version String(16) nullable`（**可空、不回填**）
 - `src/octoever/semantic/presets.py` —— 保留为数据源；`INDUSTRY_PRESETS` 或迁成 manifest 内容段
 - `src/octoever/semantic/store.py` —— `add_term/add_metric/add_relation` 增加 `pack_id`/`pack_version` 参数
-- `src/octoever/api/routes_semantic.py:207` —— **`import_preset` 改调 installer**（这是修「翻倍」的落点）
+- `src/octoever/api/routes_semantic.py:207` —— **`import_preset` 改调 installer**（换取来源列 + 幂等记录）
 - `src/octoever/main.py` —— 注册新 router
 - `src/octoever/admin/routes.py` —— 租户详情/列表若需展示已装包（可选）
 - 前端语义层页 —— 技能包区块
@@ -479,8 +498,9 @@ DELETE FROM semantic_relations WHERE tenant_id = ? AND pack_id = ?
 🔴 卸载：只按 pack_id 删，pack_id IS NULL 的行永不触碰（D5）
        ⚠️ 孤儿守卫的引用面【未实测】，查不清就宁可不提供卸载。
 
-🔴 修既有 bug：POST /semantic/presets/{name} 现在重复调用会翻倍（无条件 INSERT、无唯一约束）
-       幂等键 (tenant_id, pack_id, name) → UPDATE 而非 INSERT
+✅ 既有 bug 已修（2026-09-22）：add_relation 曾缺去重 ⇒ 重复导入「反诈」包会让关联成倍增长。
+       ⚠️ 初版说「terms/metrics 也会翻倍」是**错的**——它们早已按 name 去重（见 §0 Q2 勘误）。
+       来源列 + 卸载仍然是 ④ 要补的东西。
 
 🔴 与 ①：装/卸不受门控拦截（内容不是"新进入系统的工作"，同 ①-R10 判断）
 🟢 与 ②：写操作，沿用 require_permission("semantic")，零新逻辑
