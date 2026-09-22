@@ -179,3 +179,9 @@ def init_meta_db() -> None:
         ensure_tenant_feature_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ tenants 表补列失败（不影响启动，能力开关退化为全开）: {e}")
+    # api_keys 建表（对外集成凭据；缺表 = 鉴权路径 500，比缺业务表严重）
+    try:
+        from .utilities import ensure_api_keys_table
+        ensure_api_keys_table(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ api_keys 建表失败（不影响启动，后续密钥管理不可用）: {e}")

@@ -37,8 +37,12 @@ logger = logging.getLogger(__name__)
 # ---- Lifespan ----
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    """应用生命周期管理：启动初始化 + 关闭清理。"""
+async def _app_lifespan(app: FastAPI):
+    """应用生命周期管理：启动初始化 + 关闭清理。
+
+    ⚠️ **改名过**（原 `lifespan`）：下面那个 `lifespan` 把它包了一层以启动 MCP
+    的 session manager。这个函数体本身**一字未动**。
+    """
     # === Startup ===
     from .config_validator import validate_config
 
@@ -211,6 +215,60 @@ async def lifespan(app: FastAPI):
     shutdown_resources()
 
 
+# ---- MCP 服务端（③）----
+#
+# 🔴 **这一段有三个坑，任何一个都会让 ③ 完全不可用，且都是静默的：**
+#
+# 1. **`streamable_http_path="/"`** —— SDK 的 `streamable_http_app()` 内部**默认
+#    已经把端点挂在 `/mcp`**，不写这一句就变成挂在 `/mcp/mcp`。
+#
+# 2. **lifespan 必须自己包** —— `Mount` 只匹配 http/websocket 两种 scope，
+#    `Router` 在 lifespan scope 上直接 `return`，所以**子应用的 lifespan 永远
+#    不会跑**。不包的结果是每次调用 `RuntimeError: Task group is not initialized`。
+#
+# 3. **`TransportSecuritySettings` 必须显式配 host** —— SDK 默认开 DNS-rebinding
+#    保护且只放行 localhost；nginx 后面带真实 Host 的请求会**一律 421**，且发生在
+#    任何 MCP 逻辑之前（连日志都看不出是我们的代码）。
+#    ⚠️ `allowed_hosts` **没有通配**：只认精确串，或 `host:*` 端口通配。写 `*`
+#    一个都匹配不上。
+from .mcp.server import build_mcp_server  # noqa: E402
+from mcp.server.transport_security import TransportSecuritySettings  # noqa: E402
+
+
+def build_mcp_http_app(mcp):
+    """把 `MCPServer` 装配成可挂载的 ASGI app —— 上面三个坑的**唯一**落点。
+
+    抽成函数是为了让测试能拿一个**全新的**实例来装配：`session_manager.run()`
+    每个实例**只能进一次**（SDK 里是硬性 check），而模块级的 `_mcp` 是进程单例，
+    所以「第二个用到 lifespan 的用例」必然撞上它。测试调本函数重建，就不会为了
+    可测性把 `streamable_http_path` 之类的关键参数**抄第二遍**（抄的那份迟早跟
+    这份走散，而走散的后果是 421/404 这类静默失败）。
+    """
+    return mcp.streamable_http_app(
+        json_response=True,
+        stateless_http=True,
+        streamable_http_path="/",                 # 坑 1：不写 → 真实端点是 /mcp/mcp
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=settings.mcp_allowed_hosts_list,   # 坑 3：不配 → 生产全 421
+        ),
+    )
+
+
+_mcp = build_mcp_server()
+_mcp_app = build_mcp_http_app(_mcp)
+# `_mcp.session_manager` 只有调过 `streamable_http_app()` 之后才存在 —— 所以 app
+# 在**模块级**建好，只在 lifespan 里*进入*它。
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """MCP session manager + 应用本体，两层生命周期。"""
+    async with _mcp.session_manager.run():
+        async with _app_lifespan(app):
+            yield
+
+
 # ---- App ----
 
 app = FastAPI(
@@ -297,6 +355,40 @@ logger.info("   Security: CSP + nosniff + Referrer-Policy 已启用")
 app.include_router(router)
 from .admin import admin_router
 app.include_router(admin_router)
+
+# ---- MCP 端点挂载（③）----
+#
+# 🔴 **不用 `app.mount("/mcp", ...)`**：Starlette 的 `Mount` 正则形如
+# `^/mcp/(?P<path>.*)$` —— 裸 `/mcp`（没有尾斜杠、后面也没内容）**匹配不上**，
+# 于是 Starlette 回一个 307 重定向。而真实 MCP 客户端（httpx 系）默认
+# `follow_redirects=False`，会当场失败。所以自己写一个 ASGI 垫片改写路径，
+# 用两条 `Route` 同时接住 `/mcp` 与 `/mcp/...`。
+#
+# ⚠️ `/mcp` **刻意不进** `middleware/tenant.py` 的 `_PUBLIC_PREFIXES` /
+# `_PUBLIC_EXACT` —— 它默认就受 TenantMiddleware 保护，那正是本设计要的：
+# 没有有效 API Key 的请求在进 MCP 逻辑**之前**就被 401 掉。
+class _McpPathShim:
+    """把 `/mcp` 与 `/mcp/<rest>` 都转成子应用根路径 `/` 或 `/<rest>`。"""
+
+    def __init__(self, sub_app):
+        self._sub_app = sub_app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return
+        rest = scope.get("path", "")[len("/mcp"):]
+        # scope 是**每请求新建**的 dict，但下游子应用会拿它构造 Request，
+        # 直接改比拷贝更贴近 Starlette 自己的 Mount 行为。
+        scope["path"] = rest or "/"
+        await self._sub_app(scope, receive, send)
+
+
+from starlette.routing import Route  # noqa: E402
+
+_mcp_shim = _McpPathShim(_mcp_app)
+app.router.routes.append(Route("/mcp", endpoint=_mcp_shim))
+app.router.routes.append(Route("/mcp/{rest:path}", endpoint=_mcp_shim))
+logger.info(f"   MCP:   已挂载 /mcp（allowed_hosts={settings.mcp_allowed_hosts_list}）")
 
 # ---- Prometheus 指标 ----
 try:

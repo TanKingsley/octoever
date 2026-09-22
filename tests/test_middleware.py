@@ -1,5 +1,9 @@
 """
-中间件测试 —— API Key 鉴权 + 速率限制。
+中间件测试 —— 租户鉴权（JWT + API Key）+ 速率限制。
+
+注：旧的 `APIKeyMiddleware`（单一静态 key 的全局鉴权）已随 ② API Key 落地删除
+（用户 2026-09-22 拍板）。它测的「静态共享 key」语义已被 `TenantMiddleware` 里
+按行校验的 `oct_` key 取代，新闸门用例见 `tests/test_api_key_middleware.py`。
 """
 
 import pytest
@@ -7,81 +11,8 @@ from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 
-from octoever.middleware.auth import APIKeyMiddleware
 from octoever.middleware.rate_limit import RateLimitMiddleware
 from octoever.middleware.tenant import TenantMiddleware
-
-
-class TestAPIKeyMiddleware:
-    """测试 API Key 鉴权中间件。"""
-
-    @pytest.fixture
-    def client_with_auth(self):
-        app = FastAPI()
-
-        @app.get("/api/v1/health")
-        async def health():
-            return {"status": "ok"}
-
-        @app.get("/api/v1/protected")
-        async def protected():
-            return {"data": "secret"}
-
-        @app.post("/api/v1/protected")
-        async def protected_post():
-            return {"data": "created"}
-
-        app.add_middleware(APIKeyMiddleware, api_key="test-key-123")
-        return TestClient(app)
-
-    @pytest.fixture
-    def client_no_auth(self):
-        app = FastAPI()
-
-        @app.get("/protected")
-        async def protected():
-            return {"data": "secret"}
-
-        app.add_middleware(APIKeyMiddleware, api_key="")
-        return TestClient(app)
-
-    def test_health_bypasses_auth(self, client_with_auth):
-        resp = client_with_auth.get("/api/v1/health")
-        assert resp.status_code == 200
-
-    def test_no_key_rejected(self, client_with_auth):
-        resp = client_with_auth.get("/api/v1/protected")
-        assert resp.status_code == 401
-
-    def test_invalid_key_rejected(self, client_with_auth):
-        resp = client_with_auth.get(
-            "/api/v1/protected",
-            headers={"Authorization": "Bearer wrong-key"},
-        )
-        assert resp.status_code == 401
-
-    def test_valid_key_accepted(self, client_with_auth):
-        resp = client_with_auth.get(
-            "/api/v1/protected",
-            headers={"Authorization": "Bearer test-key-123"},
-        )
-        assert resp.status_code == 200
-        assert resp.json() == {"data": "secret"}
-
-    def test_valid_key_post(self, client_with_auth):
-        resp = client_with_auth.post(
-            "/api/v1/protected",
-            headers={"Authorization": "Bearer test-key-123"},
-        )
-        assert resp.status_code == 200
-
-    def test_empty_api_key_disables_auth(self, client_no_auth):
-        resp = client_no_auth.get("/protected")
-        assert resp.status_code == 200
-
-    def test_docs_bypasses_auth(self, client_with_auth):
-        resp = client_with_auth.get("/docs")
-        assert resp.status_code == 200
 
 
 class TestRateLimitMiddleware:
@@ -450,7 +381,13 @@ class TestSharePublicRead:
 class TestCombinedMiddleware:
     """测试鉴权 + 限流组合。"""
 
-    def test_auth_before_rate_limit(self):
+    @pytest.fixture
+    def _sec(self, monkeypatch):
+        """关闭测试旁路，使用固定 JWT 密钥。"""
+        monkeypatch.setattr("octoever.config.settings.jwt_secret", "test-secret-mw")
+        monkeypatch.setattr("octoever.config.settings.test_auth_bypass", "")
+
+    def test_auth_before_rate_limit(self, _sec):
         """未授权请求应在限流检查前被拒绝（返回 401 而非 429）。
 
         FastAPI 中间件是反向执行：后注册的先运行。
@@ -464,7 +401,7 @@ class TestCombinedMiddleware:
 
         # 注册顺序：Rate Limit 先，Auth 后 → 执行顺序：Auth 先，Rate Limit 后
         app.add_middleware(RateLimitMiddleware, max_per_minute=1)
-        app.add_middleware(APIKeyMiddleware, api_key="secret")
+        app.add_middleware(TenantMiddleware)
         client = TestClient(app)
 
         # 无 token：应返回 401 而不是 429

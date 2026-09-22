@@ -179,6 +179,12 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .edit-inline input:focus { box-shadow: 0 0 0 2px var(--primary-light); }
 .confirm-row { display: flex; align-items: center; gap: 6px; font-size: 10px; }
 .badge-count { background: var(--primary-light); color: var(--primary); }
+/* API 密钥（② v0.105）：明文一次性面板。用等宽字体 + 可横向滚动 ——
+   密钥是 47 个字符的长串，按比例字体渲染时连自己抄错一个字符都看不出来。 */
+.ak-secret { display: flex; align-items: center; gap: 10px; }
+.ak-secret-val { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-family: var(--mono);
+  font-size: 12px; padding: 9px 12px; border-radius: 6px; background: var(--bg); color: var(--text);
+  border: 1px dashed var(--primary); user-select: all; }
 </style>
 <style>
 /* ══ 成本管理（v1.0 从 /cost SPA 搬来）══════════════════════════════════════════
@@ -377,6 +383,12 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
       </div>
       <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='audit'}" @click="tab='audit'">
         <span v-html="Icons.doc"></span>操作审计<span class="tab-dot"></span>
+      </div>
+      <!-- ② 对外集成凭据（API Key，v0.105）。门取 `isAdmin`，与后端 `_require_admin` 同档：
+           密钥是**能绕过登录直接以某人身份调用**的长期凭据，签发权不该低于「管理成员」。
+           图标用 `key` —— 与成员表里的 admin 角色徽章同一枚（都表示「凭据」这件事）。 -->
+      <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='api-keys'}" @click="tab='api-keys'">
+        <span v-html="Icons.key"></span>API 密钥<span class="tab-dot"></span>
       </div>
       <div class="sidebar-footer">
         <div class="footer-logout" @click="doLogout">
@@ -1650,6 +1662,128 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
           <div v-if="!spLoading && !tenants.length" class="empty">暂无空间，请创建一个</div>
         </div>
       </div>
+      <!-- Tab: API 密钥（② 对外集成凭据，v0.105）-->
+      <div v-if="tab==='api-keys'">
+        <div class="page-title">API 密钥</div>
+
+        <!-- 🔴 明文一次性面板。**放在签发卡与列表卡的上面**：签发成功那一刻用户的眼睛
+             还在这儿，把唯一一次能看到的东西塞到折叠区或列表行里必然被划过去。 -->
+        <div v-if="akCreated" class="card" style="border:1px solid var(--primary);background:var(--primary-light)">
+          <h3 style="display:flex;align-items:center;gap:6px;margin:0 0 10px;font-size:14px;color:var(--primary)">
+            <span v-html="Icons.key"></span>密钥已签发 —— 请立即复制
+          </h3>
+          <div style="font-size:11px;color:var(--text-muted);margin-bottom:10px;line-height:1.7">
+            这是密钥<strong style="color:var(--danger)">唯一一次</strong>完整显示。关闭后无法再次查看，
+            只能吊销后重新签发。请把它交给需要调用的程序（如 MCP 客户端、自动化脚本）。
+          </div>
+          <div class="ak-secret">
+            <code class="ak-secret-val">{{ akCreated.key }}</code>
+            <button class="btn btn-primary btn-sm" style="font-size:11px" @click="copyApiKey"><span v-html="Icons.doc"></span> 复制</button>
+          </div>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:10px">
+            绑定用户 <strong>{{ akCreated.username }}</strong> ·
+            空间 <strong>{{ akCreated.tenant_id }}</strong> ·
+            名称 <strong>{{ akCreated.name || '（未命名）' }}</strong>
+          </div>
+          <div style="margin-top:12px">
+            <button class="btn btn-ghost btn-sm" style="font-size:11px" @click="akCreated=null">我已保存，关闭</button>
+          </div>
+        </div>
+
+        <!-- 签发 -->
+        <div class="card">
+          <h3 style="display:flex;align-items:center;gap:6px;margin:0 0 12px;font-size:14px"><span v-html="Icons.plus"></span>签发新密钥</h3>
+          <div class="form-row">
+            <div class="form-group">
+              <label>名称</label>
+              <input class="form-input" v-model="akForm.name" placeholder="如：运维脚本" style="width:150px">
+            </div>
+            <div class="form-group">
+              <label>绑定用户 *</label>
+              <!-- 用下拉而不是自由输入：key 的身份**就是**这一行用户名，打错一个字
+                   要么 404、要么（更糟）把凭据挂到另一个人身上。 -->
+              <select class="form-input" v-model="akForm.username" style="width:170px">
+                <option value="">请选择用户</option>
+                <option v-for="u in akCandidateUsers" :key="u.username" :value="u.username">{{ u.nickname || u.username }} ({{ u.username }})</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>所属空间 *</label>
+              <select v-if="isSuperAdmin && tenants.length" class="form-input" v-model="akForm.tenant_id" style="width:150px">
+                <option value="">请选择空间</option>
+                <option v-for="t in tenants" :key="t.id" :value="t.id">{{ t.name || t.id }}</option>
+              </select>
+              <input v-else class="form-input" v-model="akForm.tenant_id" placeholder="空间 ID" style="width:150px">
+            </div>
+            <div class="form-group">
+              <label>有效期至</label>
+              <input class="form-input" v-model="akForm.expires_at" type="date" style="width:140px">
+              <div style="font-size:10px;color:var(--text-dim);margin-top:3px">留空 = 永久有效</div>
+            </div>
+            <button class="btn btn-primary" @click="createApiKey" :disabled="akCreating"><span v-if="akCreating" v-html="Icons.radar"></span>{{ akCreating ? '签发中...' : '签发' }}</button>
+          </div>
+          <div v-if="akMsg" class="msg" :class="akMsgCls">{{ akMsg }}</div>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:10px;line-height:1.7">
+            密钥以绑定用户的身份调用接口，权限与该用户的角色一致。
+            <strong>修改该用户的密码不会使密钥失效</strong>；要一次性作废某人的全部密钥，
+            用下表上方的「全部吊销」。
+          </div>
+        </div>
+
+        <!-- 列表 -->
+        <div class="card">
+          <h3 style="margin:0 0 12px;font-size:14px;display:flex;align-items:center;gap:6px">
+            <span v-html="Icons.key"></span>密钥列表 ({{ akList.length }})
+            <label style="margin-left:auto;font-size:11px;font-weight:400;color:var(--text-muted);display:flex;align-items:center;gap:5px;cursor:pointer">
+              <input type="checkbox" v-model="akShowRevoked" @change="loadApiKeys">显示已吊销
+            </label>
+          </h3>
+          <div v-if="akLoading && !akList.length" style="text-align:center;padding:20px"><span class="spinner"></span></div>
+          <table v-else-if="akList.length" class="data-table">
+            <thead><tr>
+              <th style="width:160px">名称</th>
+              <th style="width:150px">绑定用户</th>
+              <th style="width:110px">空间</th>
+              <th style="width:120px">前缀</th>
+              <th style="width:130px">签发时间</th>
+              <th style="width:130px">最后使用</th>
+              <th style="width:90px">状态</th>
+              <th style="width:150px">操作</th>
+            </tr></thead>
+            <tbody>
+              <tr v-for="k in akList" :key="k.id">
+                <td><span style="font-weight:600;font-size:12px">{{ k.name || '（未命名）' }}</span></td>
+                <td style="font-size:12px">{{ k.username }}</td>
+                <td style="font-family:var(--mono);font-size:10px;color:var(--text-muted)">{{ k.tenant_id }}</td>
+                <td><code style="font-size:11px;color:var(--text-muted)">{{ k.key_prefix }}...</code></td>
+                <td style="font-size:10px;color:var(--text-dim)">{{ fmtTime(k.created_at) || '—' }}</td>
+                <!-- 从未使用过就写「从未使用」，别留空 —— 空单元格读起来像「加载失败」 -->
+                <td style="font-size:10px;color:var(--text-dim)">{{ fmtTime(k.last_used_at) || '从未使用' }}</td>
+                <td>
+                  <span v-if="k.revoked_at" class="badge" style="background:var(--danger-light,#fee);color:var(--danger)">已吊销</span>
+                  <span v-else-if="k.expires_at && new Date(k.expires_at) < new Date()" class="badge" style="background:var(--bg);color:var(--text-dim)">已过期</span>
+                  <span v-else class="badge badge-count">有效</span>
+                </td>
+                <td style="white-space:nowrap">
+                  <template v-if="k.revoked_at">
+                    <span style="font-size:10px;color:var(--text-dim)">by {{ k.revoked_by || '—' }}</span>
+                  </template>
+                  <template v-else-if="akRevokingId === k.id">
+                    <span class="confirm-row">确定吊销？
+                      <button class="btn btn-danger btn-sm" style="font-size:10px;padding:2px 6px" @click="revokeApiKey(k.id)">确认</button>
+                      <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px" @click="akRevokingId=null">取消</button>
+                    </span>
+                  </template>
+                  <template v-else>
+                    <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;color:var(--danger);border-color:var(--danger)" @click="akRevokingId=k.id"><span v-html="Icons.trash"></span> 吊销</button>
+                  </template>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-else class="empty">还没有签发过密钥</div>
+        </div>
+      </div>
       </template>
     </div>
   </div>
@@ -1843,6 +1977,21 @@ const app = Vue.createApp({
         { key:'extraction', label:'智能提取' },
         { key:'crawl',      label:'爬虫采集' },
       ],
+      // ---- 对外集成凭据（API Key，v0.105）----
+      // 🔴 前缀**不在这里硬编码**：`akPrefix` 由 `GET /_meta` 下发。前端写死 `oct_`
+      // 的后果是将来换前缀后，这把 key 在界面上看着正常、拿去调就 401。
+      akPrefix: 'oct_',
+      akList: [],
+      akLoading: false,
+      akCreating: false,
+      akForm: { name:'', username:'', tenant_id:'', expires_at:'' },
+      akMsg: '', akMsgCls: '',
+      /* 🔴 明文只在 POST 响应里存在一次。**单独存一个字段而不是塞进 akList** ——
+         列表是「库里的真相」，明文是「一次性的展示物」，混在一起迟早会被某次
+         loadApiKeys() 冲掉；分开存则刷新列表天然清不掉它，只能靠用户点「我已保存」。 */
+      akCreated: null,        // { key, name, username, tenant_id }
+      akRevokingId: null,     // 内联「确认吊销」的 id
+      akShowRevoked: false,   // 默认隐藏已吊销的（列表接口支持 include_revoked）
       // ---- 个人告警渠道（v0.94，见文件上方 CHAN_* 注释）----
       chanList: [],          // 接口返回的 5 类实例（未配置的类型也返回）
       chanLoading: false,
@@ -1899,6 +2048,12 @@ const app = Vue.createApp({
     // 见 utils/permissions.py 的注释），本页不另抄一份角色→级别映射。
     // 取不到能力表时 `can()` 保守返回 false —— 只是少一个跳转链接，不会给死路。
     canSeeCost() { return !!(window.AppStore?.can && window.AppStore.can('cost')) },
+    /* 签发表单的候选用户。**刻意不过滤「级别不高于自己」** —— 那条门槛由后端
+       `_resolve_target` 判并给出具体理由（「不能为级别高于自己的用户签发密钥」）。
+       前端若自己筛一遍，就得在第二处维护一份「角色 → 级别」的镜像表，而那正是
+       本文件反复申明的纪律（见侧栏「通知渠道」上方那段注释）：前端不镜像后端判据。
+       空值归一放在这里，只为让模板不必写 `users || []`。 */
+    akCandidateUsers() { return Array.isArray(this.users) ? this.users : [] },
     // 模块卡：以 `per_module` 为准，但**按 RECORD_TYPES 的固定顺序**排、且只显示有数的，
     // 免得爬虫还没接模型时摆一张永远 ¥0.00 的卡（口径已登记 ≠ 现在有账）。
     costModuleCards() {
@@ -2052,9 +2207,9 @@ const app = Vue.createApp({
     // channels / cost 无权限门：角色不够由接口兜底、屏内如实说明（前端不镜像后端判据）。
     // ⚠️ v0.98：这两屏的后端接口现在是真的不设角色门了（channels 那族原先是 analyst+，
     // 编辑者进来整屏 403）。**改这里之前先去 routes_alerts.py 确认后端仍是 viewer+。**
-    if (qtab && ['overview','channels','cost','cost-models','members','audit','spaces'].includes(qtab)) {
+    if (qtab && ['overview','channels','cost','cost-models','members','audit','spaces','api-keys'].includes(qtab)) {
       const ok = qtab==='spaces' ? this.isSuperAdmin
-        : (qtab==='members'||qtab==='audit') ? this.isAdmin
+        : (qtab==='members'||qtab==='audit'||qtab==='api-keys') ? this.isAdmin
         : qtab==='cost-models' ? this.canSeeCost    // 🔴 本屏后端有门（analyst+），前端必须同门
         : true
       if (ok) this.tab = qtab
@@ -2068,6 +2223,7 @@ const app = Vue.createApp({
     else if (this.tab==='members') { this.loadUsers(); this.loadTenants() }
     else if (this.tab==='audit') { this.loadActionTypes(); this.loadAudit() }
     else if (this.tab==='spaces') { this.loadSpaces() }
+    else if (this.tab==='api-keys') { this.loadApiKeys() }
     this.pageLoading = false
   },
   beforeUnmount() {
@@ -3016,6 +3172,84 @@ const app = Vue.createApp({
         }
       } catch(e) { this.toast('网络错误','err') }
     },
+    // ---- API 密钥（② 对外集成凭据，v0.105）----
+    // 挂载点：`/api/v1/admin/api-keys`（admin 路由族，不随业务模块开关一起关）。
+    async loadApiKeys() {
+      this.akLoading = true
+      try {
+        // 签发下拉要选人。`loadUsers()` 是既有的成员管理取数（`isAdmin` 同档，本页同门）。
+        if (!this.users.length) this.loadUsers()
+        if (this.isSuperAdmin && !this.tenants.length) this.loadTenants()
+        // 前缀从服务端取，**不在前端硬编码**（见 data 里 akPrefix 的注释）。
+        fetch('/api/v1/admin/api-keys/_meta').then(r => r.ok ? r.json() : null)
+          .then(d => { if (d && d.prefix) this.akPrefix = d.prefix }).catch(() => {})
+        const r = await fetch('/api/v1/admin/api-keys?include_revoked=' + (this.akShowRevoked ? 'true' : 'false'))
+        if (r.ok) {
+          const d = await r.json()
+          this.akList = d.keys || []
+        } else if (r.status === 403) {
+          this.toast('无权限查看密钥', 'err')
+        } else {
+          this.toast('密钥列表读取失败（' + r.status + '）', 'err')
+        }
+      } catch(e) { this.toast('加载失败', 'err') }
+      this.akLoading = false
+    },
+    async createApiKey() {
+      const f = this.akForm
+      if (!f.username) { this.akMsgCls = 'msg-err'; this.akMsg = '请选择绑定用户'; return }
+      if (!f.tenant_id) { this.akMsgCls = 'msg-err'; this.akMsg = '请选择所属空间'; return }
+      this.akCreating = true; this.akMsg = ''; this.akMsgCls = ''
+      try {
+        // 空的 expires_at 必须**整个字段不发**（不是发空串）：后端是 `datetime | None`，
+        // 空串会 422 而不是「永久有效」。
+        const body = { name: f.name, username: f.username, tenant_id: f.tenant_id }
+        if (f.expires_at) body.expires_at = new Date(f.expires_at + 'T23:59:59').toISOString()
+        const r = await fetch('/api/v1/admin/api-keys', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        })
+        const d = await r.json()
+        if (r.ok) {
+          // 🔴 明文只在这里存在一次，存进 akCreated 让上方面板渲染。
+          this.akCreated = { key: d.key, name: d.name, username: d.username, tenant_id: d.tenant_id }
+          this.akForm = { name: '', username: '', tenant_id: f.tenant_id, expires_at: '' }
+          await this.loadApiKeys()
+        } else {
+          this.akMsgCls = 'msg-err'
+          this.akMsg = d.detail || '签发失败'
+        }
+      } catch(e) { this.akMsgCls = 'msg-err'; this.akMsg = '网络错误' }
+      this.akCreating = false
+    },
+    async copyApiKey() {
+      const t = this.akCreated && this.akCreated.key
+      if (!t) return
+      try {
+        // `navigator.clipboard` 在 http（非 localhost）下是 undefined —— 自托管内网部署
+        // 就是这个形状，所以必须有回退，否则「复制」按钮静默什么都不做。
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(t)
+        } else {
+          const ta = document.createElement('textarea')
+          ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0'
+          document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove()
+        }
+        this.toast('已复制到剪贴板', 'ok')
+      } catch(e) { this.toast('复制失败，请手动选中复制', 'err') }
+    },
+    async revokeApiKey(id) {
+      this.akRevokingId = null
+      try {
+        const r = await fetch('/api/v1/admin/api-keys/' + encodeURIComponent(id), { method: 'DELETE' })
+        if (r.ok) {
+          this.toast('密钥已吊销，立即失效', 'ok')
+          await this.loadApiKeys()
+        } else {
+          const d = await r.json().catch(() => ({}))
+          this.toast(d.detail || '吊销失败', 'err')
+        }
+      } catch(e) { this.toast('网络错误', 'err') }
+    },
   },
   watch: {
     tab(v) {
@@ -3024,6 +3258,7 @@ const app = Vue.createApp({
       if (v==='members') { this.loadUsers(); this.loadTenants(); }
       if (v==='audit') { this.loadActionTypes(); this.loadAudit(); }
       if (v==='spaces') { this.loadSpaces() }
+      if (v==='api-keys') { this.loadApiKeys() }
       if (v==='cost-models') {
         if (!this.cmLoaded) this.loadCostManagement()
         // 🔴 **切走再切回必须重绘**：`data()` 活在根组件上、全程不销毁，所以切回来时

@@ -591,3 +591,22 @@ def ensure_alert_rule_templates_table(engine) -> bool:
     AlertRuleTemplate.__table__.create(engine)
     logger.info("📋 alert_rule_templates 表已创建（幂等兜底）")
     return True
+
+
+def ensure_api_keys_table(engine) -> bool:
+    """缺 `api_keys` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    迁移没跑、只重启了新代码时，key 那条链路（签发 / 校验 / 列表 / 吊销）全都会炸，
+    而它是**鉴权路径**——炸在这里表现为全站 500，比缺一张业务表严重得多。
+    live DB 已 `alembic upgrade` 时是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .core import ApiKey
+
+    inspector = sa_inspect(engine)
+    if "api_keys" in inspector.get_table_names():
+        return False
+    ApiKey.__table__.create(engine)
+    logger.info("🔑 api_keys 表已创建（幂等兜底）")
+    return True

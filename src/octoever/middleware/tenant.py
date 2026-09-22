@@ -1,17 +1,26 @@
 """
-多租户中间件 —— JWT 验证 + tenant_id 注入。
-替代原 APIKeyMiddleware，支持 Bearer Token (JWT) 鉴权。
+多租户中间件 —— 凭据验证 + tenant_id 注入。
+
+两种凭据，在 `dispatch` 里靠前缀分流：
+- **JWT**（`eyJ...`）：人用，随密码轮换失效，可滑动续期；
+- **API Key**（`oct_...`）：对外集成的机器身份，不随密码失效，不续期、不下发 cookie。
+
+两条路都汇到 `_dispatch_with_tenant`，并把同一组 `scope` 键填好，
+所以下游（审计、`require_module`、各端点）对两者无感。
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Callable
+from datetime import datetime
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from ..auth.api_key_store import API_KEY_PREFIX, TOUCH_INTERVAL, get_api_key_store
 from ..auth.cookies import extract_token, set_session_cookie
 from ..auth.jwt_handler import maybe_reissue_token, verify_token
 from ..auth.user_store import UserStore
@@ -79,6 +88,57 @@ class TenantMiddleware(BaseHTTPMiddleware):
         finally:
             set_tenant_context(None)
 
+    async def _dispatch_apikey(self, request: Request, call_next: Callable, token: str):
+        """API Key 鉴权分支。返回 None 以外的都是 Response。
+
+        检查顺序（先便宜的先做，且**先把拒绝理由收窄到不泄露信息**）：
+        存在 → 未吊销 → 未过期 → 绑定用户仍在 → 该用户确实可达 key 上的租户。
+
+        🔴 与 JWT 分支的三点不同，都是有意的：
+        1. **不校验 `token_version`** —— 改密码不连坐吊销 key（D6）。
+        2. **不下发 `X-Refresh-Token` / 不种 cookie** —— key 不过期就没有续期一说，
+           而给机器调用方种会话 cookie 只会让凭据面变模糊。
+        3. **`tenant_id` 取自 key 行，不取 `user.tenant_id`** —— key 签发时钉死在
+           某个租户上；用户后来切了默认租户，不代表这把 key 跟着换空间。
+        """
+        store = get_api_key_store()
+        key_hash = hashlib.sha256(token.encode()).hexdigest()
+        key = store.get_by_hash(key_hash)
+        if key is None:
+            return JSONResponse(status_code=401, content={"detail": "Invalid API key"})
+        if key["revoked_at"] is not None:
+            return JSONResponse(status_code=401, content={"detail": "API key has been revoked"})
+        if key["expires_at"] is not None and key["expires_at"] < datetime.now():
+            return JSONResponse(status_code=401, content={"detail": "API key has expired"})
+
+        # 绑定用户必须真实存在 —— 删用户即等于吊销其全部 key。
+        user = _get_cached_user_store().get(key["username"])
+        if user is None:
+            return JSONResponse(status_code=401, content={"detail": "User no longer exists"})
+
+        # key 上的租户必须在该用户的可达集合内（防手改库把 key 指向别的租户）。
+        accessible = {user.tenant_id} | set(user.tenant_ids or [])
+        if key["tenant_id"] not in accessible:
+            logger.warning(
+                "🔑 API key 租户越界被拒: key=%s user=%s tenant=%s",
+                key["id"], key["username"], key["tenant_id"],
+            )
+            return JSONResponse(status_code=401, content={"detail": "API key tenant mismatch"})
+
+        # 写入和 JWT 分支同名的键 ⇒ 下游（审计上下文、require_module、各端点）无感。
+        request.scope["tenant_id"] = key["tenant_id"]
+        request.scope["username"] = key["username"]
+        request.scope["role"] = user.role          # 活值：改角色即时生效
+        request.scope["api_key_id"] = key["id"]
+        request.scope["api_key_name"] = key["name"]
+
+        # 用量时间戳节流写入（不阻塞鉴权；失败也不影响放行）。
+        last = key["last_used_at"]
+        if last is None or (datetime.now() - last) > TOUCH_INTERVAL:
+            store.touch(key["id"])
+
+        return await self._dispatch_with_tenant(request, call_next)
+
     async def dispatch(self, request: Request, call_next: Callable):
         path = request.url.path
 
@@ -117,6 +177,12 @@ class TenantMiddleware(BaseHTTPMiddleware):
         token = extract_token(request)
         if not token:
             return JSONResponse(status_code=401, content={"detail": "Missing authentication token"})
+
+        # API Key 分流：必须在 verify_token 之前。JWT 是 `eyJ...`，两者前缀不相交。
+        #  🔴 这里的顺序也是安全性的一部分：`oct_` 开头的串交给 JWT 解析只会得到
+        #  「invalid」，永远不会被当成有效 token，反之亦然。
+        if token.startswith(API_KEY_PREFIX):
+            return await self._dispatch_apikey(request, call_next, token)
 
         payload = verify_token(token)
         if not payload:

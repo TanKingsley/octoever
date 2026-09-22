@@ -70,6 +70,42 @@ class SsoFlow(Base):
     used: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class ApiKey(Base):
+    """对外集成凭据（API Key）—— 外部 agent / 自动化脚本的身份。
+
+    一条 key 必须能推导出 `(tenant_id, username, role)` 三元组，且 `username`
+    对着一个**真实存在的 User 行**（角色每次请求现读，改角色即时生效）。
+
+    🔴 **与密码/`token_version` 解耦**：改密码（`token_version += 1`）不会连坐吊销
+    key（D6，用户 2026-09-22 拍板）。要一次踢掉某人的全部 key，走显式且可审计的
+    `POST /api/v1/admin/api-keys/revoke-all`。
+
+    🔴 **`last_used_at` 绝不放进 `Tenant.config`**：那个 store 每写一次就对整行
+    `SELECT ... FOR UPDATE`，每请求都写的字段放进去会把该租户的所有 config 写串行化。
+
+    存 `sha256` 而非 bcrypt：明文是 32 字节 CSPRNG（无字典可猜），而它**每个请求**
+    都要校验一次，bcrypt 的慢在这里是纯开销。
+    """
+
+    __tablename__ = "api_keys"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    username: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # 明文只出现一次（签发响应），库里只有它的 sha256。
+    key_hash: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
+    key_prefix: Mapped[str] = mapped_column(String(16), default="")   # 明文前 12 字符，供列表页辨认
+    name: Mapped[str] = mapped_column(String(64), default="")
+    scopes: Mapped[list | None] = mapped_column(JSON, nullable=True)  # 预留（D3），P0 恒 null
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revoked_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
 class PlatformSetting(Base):
     """平台级键值设置（meta 库）—— 运行时可通过 API 覆盖/持久化的开关等。
 

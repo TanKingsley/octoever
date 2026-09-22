@@ -1,11 +1,43 @@
 # 对外集成凭据（API Key）设计方案
 
-> **状态：设计稿，未实现。** 与 [租户能力开关设计](tenant-capability-design.md)（下称「①」）是姊妹篇。
+> **状态：✅ P0 已实现（2026-09-22）** —— 实码复核出的偏差见下方「实现勘误」。
+> 与 [租户能力开关设计](tenant-capability-design.md)（下称「①」）是姊妹篇。
 > ① 决定「**哪个租户能用哪个模块**」；本篇决定「**谁在以哪个租户的身份调用**」。
 > 两者不是先后关系，是**同一个坐标系的两条轴**：`tenant_id` 是横轴（谁），`features` 是纵轴（能用什么），交点决定一次调用是否放行。
 >
 > 文档里凡标 **🟢 已定** 的，是**架构强制**（不这么做就会撞上现有代码的假设，没有商量余地）；
 > 凡标 **🟡 建议** 的，是我的推荐，**待拍板**。
+>
+> ✅ **状态更新（2026-09-22）：本篇 P0 已实现。**（③ 同日落地只读打通，见
+> [mcp-server-design.md](mcp-server-design.md)。）下面这份勘误是**实现期用实码逐行复核**
+> 的结论，**按团队惯例显式列出、不静默改写正文** —— 正文里的原始判断保留，
+> 读者对本篇任何一节有疑义时以本表为准。
+
+---
+
+## 🔴 实现勘误（2026-09-22，实码复核）
+
+本篇写于 ① 落地**之前**，有 6 处与实码不符，其中 **3 处会直接写出 bug**。
+
+| # | 正文说 | 实际 | 后果 |
+|---|---|---|---|
+| **E4** | §14.2 要改 `static/js/app.js` + `static/css/app.css` | 用户中心是 [static/user.html](../src/octoever/static/user.html) **自包含**（内联 `<style>` + 内联 Vue） | 改错文件 —— 界面根本不出现，且**不报错** |
+| **E5** | §14.3 删 `APIKeyMiddleware` | [tests/test_middleware.py](../tests/test_middleware.py) `import` 了它，并有一整个 `TestAPIKeyMiddleware` 类在测它 | 删了类 ⇒ 该测试文件**当场 import 失败**（设计稿完全没提） |
+| **E6** | §14.2 新 router 挂进 `api/routes.py` | [tests/test_module_routes_coverage.py](../tests/test_module_routes_coverage.py) 断言每个 `/api/v1/*` 都被归类 | 新增 `/api/v1/api-keys` 未归类 ⇒ 测试变红。**改挂 `/api/v1/admin/api-keys` 即可零改动**（`NON_MODULE_ROUTES` 已覆盖 `/api/v1/admin`） |
+| **E7** | §3.5 迁移 `down_revision = e4f5a6b7c8d9` | 实际那一刻的 head 是 **`f5a6b7c8d9e0`**（① 的迁移）；而 `e4f5a6b7c8d9` **正是 `f5a6b7c8d9e0` 自己的 `down_revision`** | 照抄 ⇒ **两个 head**，`alembic upgrade head` 直接拒绝执行 |
+| **E9** | §6.3 / §14.2 引用 `get_current_user` / `require_role` | **全仓不存在这两个函数**。真名：`_get_auth` / `_require_admin`（[admin/routes.py](../src/octoever/admin/routes.py)）、`require_permission`（[utils/permissions.py](../src/octoever/utils/permissions.py)）、`require_module`（[utils/module_gate.py](../src/octoever/utils/module_gate.py)） | 照抄 ⇒ ImportError |
+| **E10** | §5.4 要改 `models/__init__.py` | **不用改**：那里已有 `from . import core`，`ApiKey` 放进 `core.py` 即自动可见 | 多改一处（无害但会让人以为漏了什么） |
+
+### 实现期的补充发现（设计稿没提到，但会咬人）
+
+| # | 事实 | 为什么要紧 |
+|---|---|---|
+| **E18** | 删 `settings.api_key`（§14.3 的另一半）会**连带弄红两个与 API Key 毫无关系的测试文件**：<br>· [tests/test_integration.py](../tests/test_integration.py) —— 4 处 `monkeypatch.setattr("octoever.config_validator.settings.api_key", ...)`<br>· [tests/test_config_validator.py](../tests/test_config_validator.py) —— 整个 `test_api_key_too_short` | `monkeypatch.setattr` 对**不存在的属性**会抛 `AttributeError` ⇒ 不是断言失败而是**收集期/运行期异常**。<br>⚠️ 设计稿 §14.3 只列了「删哪些源码」，**完全没提测试**。`test_middleware.py`（E5）是第三个 —— 全仓共 3 处。删死代码前应先 `grep -rn "settings\.api_key\|APIKeyMiddleware" tests/` |
+| **补** | 「Bearer + 空格」即 `Authorization: Bearer ` 能过前缀检查、剥出**空串** | 空串是本设计最该避免的返回值（下游会把它解释成「凭据无效」，把「中间件没覆盖 `/mcp`」这个真因盖掉）。已在 [mcp/client.py](../src/octoever/mcp/client.py) 的 `caller_token` 里补了空判断 |
+| **补** | 「明文是随机」这件事**原本没有任何测试守着** | 而它是 §5.3「用 sha256 而不是 bcrypt」的全部论证前提 —— 明文一旦退化成固定串，所有 key 变成可枚举，而 sha256 **不**提供 bcrypt 那种抗爆破。已补 `test_plaintext_is_random_and_long_enough` |
+
+> **验证方式**：以上每条都有对应的定向测试（`tests/test_api_key_*.py`、`tests/test_middleware.py`），
+> 关键闸门另有**变异验证**记录在 [tests/test_api_key_middleware.py](../tests/test_api_key_middleware.py) 顶部。
 
 ---
 

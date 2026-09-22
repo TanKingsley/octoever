@@ -79,6 +79,18 @@ class Settings(BaseSettings):
     api_host: str = "0.0.0.0"
     api_port: int = 8000
 
+    # ---- MCP 服务端（③）----
+    # DNS-rebinding 保护的 Host 白名单（逗号分隔）。🔴 **不是通配匹配**：SDK 只认
+    # 精确串，或 `host:*` 这种端口通配；写 `*` 一个都匹配不上，结果是所有请求 421。
+    # 默认只放行本机 —— 本仓的部署形态（nginx 在同机反代）下这足够；跨机反代要把
+    # 真实域名**和**带端口的写法都列上，如 `mcp.example.com,mcp.example.com:*`。
+    mcp_allowed_hosts: str = "127.0.0.1,localhost,127.0.0.1:8000,localhost:8000"
+
+    # MCP 工具回环调用自己的基址。🔴 **不能复用 `api_host`** —— 那是**绑定地址**
+    # （默认 `0.0.0.0`），不是可连接地址，拿它拼 URL 必然连不上。留空则用
+    # `http://127.0.0.1:{api_port}`。
+    mcp_loopback_base_url: str = ""
+
     # ---- 语义缓存 ----
     cache_enabled: bool = True
     doc_retrieval_enabled: bool = True  # 管线是否整合文档检索
@@ -272,8 +284,6 @@ class Settings(BaseSettings):
     # server_dir 数据源允许读取的根目录（为空则禁用该数据源，防止任意文件读取）
     server_dir_root: str = ""
 
-    # API 鉴权（为空则不启用）
-    api_key: str = ""
     # 速率限制：每分钟每 IP 最大请求数（0=不限，默认 120）
     rate_limit_per_minute: int = 120
     # 可信反向代理 IP（逗号分隔）。仅当直连对端是这些 IP 时才采信 X-Forwarded-For。
@@ -389,6 +399,28 @@ class Settings(BaseSettings):
     @property
     def project_root(self) -> Path:
         return Path(__file__).resolve().parent.parent.parent
+
+    @property
+    def mcp_allowed_hosts_list(self) -> list[str]:
+        """`mcp_allowed_hosts` 的 CSV 展开，去掉空项。
+
+        🔴 **过滤空串是必须的**：`allowed_hosts` 里混进一个 `""` 不会报错，
+        但会让 SDK 的 host 校验多一条永远匹配不上的规则，掩盖配置写错这件事。
+        `"*"` 也一并剔除 —— SDK 没有通配，留着它只会让人误以为配了「全放行」。
+        """
+        raw = [h.strip() for h in (self.mcp_allowed_hosts or "").split(",")]
+        return [h for h in raw if h and h != "*"]
+
+    @property
+    def mcp_loopback_url(self) -> str:
+        """MCP 工具回环调用的基址（无尾斜杠）。**与同名字段是两个东西**：字段是
+        用户在 .env 里填的原始值（可能为空串），本属性是展开后的可用地址。
+
+        留空回落到 `http://127.0.0.1:{api_port}`。**刻意不回落 `api_host`** ——
+        它是绑定地址（`0.0.0.0`），不是可连接地址。
+        """
+        v = (self.mcp_loopback_base_url or "").strip().rstrip("/")
+        return v or f"http://127.0.0.1:{self.api_port}"
 
 
 # 全局单例

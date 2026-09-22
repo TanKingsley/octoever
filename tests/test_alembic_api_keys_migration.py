@@ -1,0 +1,181 @@
+"""② 的 alembic 迁移 —— `api_keys` 建表 + 运行期建表守卫。
+
+两个场景，对应两种真实部署顺序：
+
+1. **全新库**：迁移从 `f5a6b7c8d9e0` 升到 head ⇒ 表 + 三个索引齐全。
+2. **「重启了新代码但没跑迁移」**（这是常态，不是异常）：`ensure_api_keys_table`
+   已经在启动时建过表了，此时再跑迁移 ⇒ 必须**跳过**而不是撞 MySQL 1050。
+
+第 2 条正是 `upgrade()` 里那段自省守卫存在的理由 —— 没有它，这个迁移在**已经
+跑过新代码的库上必然失败**，而失败信息（「table already exists」）完全不指向真因。
+"""
+
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+from alembic.config import Config
+from sqlalchemy import create_engine, inspect, text
+
+from alembic import command
+
+ROOT = Path(__file__).resolve().parent.parent
+ALEMBIC_DIR = ROOT / "alembic"
+
+#: 本迁移的 `down_revision`（① 的迁移）。
+_DOWN_REV = "f5a6b7c8d9e0"
+
+_COLS = (
+    "id", "tenant_id", "username", "key_hash", "key_prefix", "name", "scopes",
+    "created_by", "created_at", "last_used_at", "expires_at", "revoked_at", "revoked_by",
+)
+
+_INDEXES = {"ix_api_keys_key_hash", "ix_api_keys_tenant_id", "ix_api_keys_username"}
+
+#: 与迁移逐列镜像 —— 存量库场景用它预建表。
+_LEGACY_DDL = (
+    "CREATE TABLE api_keys ("
+    "id VARCHAR(12) NOT NULL PRIMARY KEY, "
+    "tenant_id VARCHAR(64) NOT NULL, "
+    "username VARCHAR(64) NOT NULL, "
+    "key_hash VARCHAR(128) NOT NULL, "
+    "key_prefix VARCHAR(16) NOT NULL DEFAULT '', "
+    "name VARCHAR(64) NOT NULL DEFAULT '', "
+    "scopes JSON, "
+    "created_by VARCHAR(64) NOT NULL DEFAULT '', "
+    "created_at DATETIME, last_used_at DATETIME, expires_at DATETIME, "
+    "revoked_at DATETIME, revoked_by VARCHAR(64))"
+)
+
+
+def _stamp_at(url: str, pre_create: bool = False) -> None:
+    """预建 alembic_version 并 stamp 到 down_revision；可选预建 api_keys 表。"""
+    eng = create_engine(url)
+    with eng.begin() as conn:
+        if pre_create:
+            conn.execute(text(_LEGACY_DDL))
+        conn.execute(text(
+            "CREATE TABLE alembic_version "
+            "(version_num VARCHAR(32) NOT NULL PRIMARY KEY)"
+        ))
+        conn.execute(text("INSERT INTO alembic_version (version_num) VALUES (:v)"),
+                     {"v": _DOWN_REV})
+    eng.dispose()
+
+
+def _run_upgrade(url: str) -> None:
+    from octoever.config import settings
+
+    cfg = Config(str(ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ALEMBIC_DIR))
+    old = settings.meta_database_url
+    settings.meta_database_url = url
+    try:
+        command.upgrade(cfg, "head")
+    finally:
+        settings.meta_database_url = old
+
+
+def test_upgrade_creates_api_keys_table_with_indexes():
+    """全新库：表 + 三个索引齐全，且 `key_hash` 的索引是**唯一**的。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        url = f"sqlite:///{Path(tmp) / 'meta.db'}"
+        _stamp_at(url, pre_create=False)
+        _run_upgrade(url)
+
+        insp = inspect(create_engine(url))
+        assert "api_keys" in insp.get_table_names()
+
+        cols = {c["name"] for c in insp.get_columns("api_keys")}
+        assert set(_COLS) <= cols, f"缺列：{set(_COLS) - cols}"
+
+        idx = {ix["name"]: ix for ix in insp.get_indexes("api_keys")}
+        assert _INDEXES <= set(idx), f"缺索引：{_INDEXES - set(idx)}"
+        # ⚠️ 不用 `is True`：SQLite 的 inspector 把 unique 报成整数 1，MySQL 报 bool。
+        # 而且要验的是**行为**（下面真的插两行试试），不是 inspector 的一个标志位。
+        assert idx["ix_api_keys_key_hash"].get("unique"), (
+            "key_hash 的索引不是唯一的 —— 同一个 hash 能存两行，验签会随缘命中"
+        )
+
+
+def test_key_hash_uniqueness_is_enforced_by_the_database():
+    """🔴 唯一性要**真的由库**保证，不能只信模型上的 `unique=True`。
+
+    验签是「按 hash 取一行」—— 同一个 hash 若能有第二行，取到哪一行就随缘了
+    （想象同一个用户的两把 key 哈希碰撞后再吊销其中一把：另一把会被误杀或误活）。
+    这里直接插两行相同的 hash，必须被库拒。
+    """
+    from sqlalchemy.exc import IntegrityError
+
+    with tempfile.TemporaryDirectory() as tmp:
+        url = f"sqlite:///{Path(tmp) / 'meta.db'}"
+        _stamp_at(url, pre_create=False)
+        _run_upgrade(url)
+
+        eng = create_engine(url)
+        row = ("INSERT INTO api_keys (id, tenant_id, username, key_hash, key_prefix, name) "
+               "VALUES (:i, 'default', 'u', :h, 'oct_xxxxxxx', 'x')")
+
+        # 第一行单独提交 —— 否则下面的 IntegrityError 会把整个事务（含这一行）一起回滚，
+        # 于是「库里剩几行」这件事就测不出任何东西了。
+        with eng.begin() as conn:
+            conn.execute(text(row), {"i": "dup000000001", "h": "a" * 64})
+
+        try:
+            with eng.begin() as conn:
+                conn.execute(text(row), {"i": "dup000000002", "h": "a" * 64})
+        except IntegrityError:
+            pass  # 正是期望：库拒绝了重复 hash
+        else:
+            raise AssertionError("同一个 key_hash 被存进了两行 —— 唯一约束没生效")
+
+        with eng.begin() as conn:
+            n = conn.execute(text("SELECT COUNT(*) FROM api_keys")).scalar()
+        assert n == 1, f"期望只留下先插的那 1 行，实得 {n}"
+        eng.dispose()
+
+
+def test_upgrade_skips_when_table_already_exists():
+    """存量库（新代码先启动、建表守卫先跑过）：迁移必须**安静跳过**。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        url = f"sqlite:///{Path(tmp) / 'meta.db'}"
+        _stamp_at(url, pre_create=True)
+        _run_upgrade(url)  # 不应抛「table already exists」
+
+        insp = inspect(create_engine(url))
+        assert "api_keys" in insp.get_table_names()
+        assert set(_COLS) <= {c["name"] for c in insp.get_columns("api_keys")}
+
+
+def test_ensure_api_keys_table_is_idempotent():
+    """运行期守卫连调两次：第二次返回 `False` 且不抛。
+
+    `False` 是它的契约（「这次没建」）—— 迁移与 `init_meta_db` 都靠它区分
+    「建了」和「本来就有」，改掉返回值不会有任何报错，只会让调用方的判断失准。
+    """
+    from octoever.models.utilities import ensure_api_keys_table
+
+    with tempfile.TemporaryDirectory() as tmp:
+        url = f"sqlite:///{Path(tmp) / 'meta.db'}"
+        eng = create_engine(url)
+        try:
+            assert ensure_api_keys_table(eng) is not False, "首次应真的建表"
+            assert ensure_api_keys_table(eng) is False, "二次调用应返回 False（已存在）"
+        finally:
+            eng.dispose()
+
+        insp = inspect(create_engine(url))
+        assert "api_keys" in insp.get_table_names()
+        assert _INDEXES <= {ix["name"] for ix in insp.get_indexes("api_keys")}
+
+
+def test_single_head_after_migration():
+    """🔴 迁移写完之后**必须只有一个 head**（设计稿里的 `down_revision` 是错的，
+    照抄会造出两个 head —— 那时 `alembic upgrade head` 会直接报错拒绝执行）。"""
+    from alembic.script import ScriptDirectory
+
+    cfg = Config(str(ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ALEMBIC_DIR))
+    heads = ScriptDirectory.from_config(cfg).get_heads()
+    assert heads == ["b7c8d9e0f1a2"], f"head 不止一个：{heads}"

@@ -36,6 +36,15 @@ chromadb==1.5.9
 fastapi==0.141.1
 uvicorn[standard]==0.52.1
 
+# ---- MCP 服务端（③）----
+# 🔴 **不是可选项**：main.py 在**模块级** import 它（`build_mcp_server`
+# 与 `TransportSecuritySettings`），缺了这个包整个应用起不来，不只是 MCP 不可用。
+# 钉住 v2 —— `FastMCP` 这个名字在 v2 里已经没了（改用 `MCPServer`），
+# 且工具注解从 dict 改成了 `ToolAnnotations` 对象（详见 docs/mcp-server-design.md 勘误 E14）。
+# 它顺带引入 httpx2==2.13.0 / mcp-types==2.2.0 / sse-starlette==3.4.11；
+# httpx2 与上面的 httpx 0.28.1 是**两个独立发行包**，不会互相污染。
+mcp==2.2.0
+
 # ---- 工具 ----
 pydantic==2.13.4
 pydantic-settings==2.15.0

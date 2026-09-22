@@ -34,6 +34,9 @@ dependencies = [
     # ---- Web 框架 ----
     "fastapi>=0.115.0,<1.0.0",
     "uvicorn[standard]>=0.30.0,<1.0.0",
+    # MCP 服务端（③）。main.py 在模块级 import 它 ⇒ 缺了它整个应用起不来。
+    # 钉 v2：FastMCP 在 v2 里改名 MCPServer，注解也从 dict 改成 ToolAnnotations 对象。
+    "mcp>=2.2.0,<3.0.0",
 
     # ---- 工具 ----
     "pydantic>=2.0.0,<3.0.0",

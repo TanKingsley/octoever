@@ -169,3 +169,58 @@ def test_engine() -> Engine:
 def mock_embedding_provider() -> MockEmbeddingProvider:
     """提供 Mock Embedding Provider。"""
     return MockEmbeddingProvider(dimension=64)
+
+
+# ---- MCP 测试夹具（③）----
+
+@pytest.fixture
+def mcp_client():
+    """工厂：造一个**带新鲜 MCP session manager** 的 TestClient。
+
+    「为什么不能直接 `TestClient(app)`」：MCP 的 `session_manager.run()` **每个实例
+    只能进一次**（SDK 里的硬性 check），而 `octoever.main._mcp` 是进程级单例 ——
+    同一个进程里第二个用到 lifespan 的用例必然撞 `RuntimeError`。
+
+    做法：用 `octoever.main.build_mcp_http_app`（**与生产同一份装配代码**）新建一个
+    实例，再把 `app.router` 上那两条 `/mcp` 路由临时指向它。路由、中间件栈、装配参数
+    全是真的，只有 server 实例是新的 —— 所以 `streamable_http_path="/"` 之类的关键
+    参数仍然只有一处定义，不会为可测性抄出第二份。
+    """
+    import contextlib
+
+    from starlette.routing import Route
+
+    from octoever.main import _McpPathShim, app, build_mcp_http_app
+    from octoever.mcp.server import build_mcp_server
+
+    @contextlib.contextmanager
+    def _factory(base_url: str = "http://127.0.0.1:8000", **kwargs):
+        server = build_mcp_server()
+        shim = _McpPathShim(build_mcp_http_app(server))
+
+        @contextlib.asynccontextmanager
+        async def _mcp_only_lifespan(_app):
+            async with server.session_manager.run():
+                yield
+
+        routes = app.router.routes
+        saved = [
+            (i, r) for i, r in enumerate(routes)
+            if getattr(r, "path", None) in ("/mcp", "/mcp/{rest:path}")
+        ]
+        assert len(saved) == 2, f"预期有两条 /mcp 路由，实得 {len(saved)}"
+        for i, r in saved:
+            routes[i] = Route(r.path, endpoint=shim)
+
+        original_lifespan = app.router.lifespan_context
+        app.router.lifespan_context = _mcp_only_lifespan
+        try:
+            from fastapi.testclient import TestClient
+            with TestClient(app, base_url=base_url, **kwargs) as client:
+                yield client
+        finally:
+            app.router.lifespan_context = original_lifespan
+            for i, r in saved:
+                routes[i] = r
+
+    return _factory

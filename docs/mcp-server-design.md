@@ -1,12 +1,63 @@
 # MCP 服务端设计（平台能力对外暴露）
 
-> **状态：设计稿，未实现。** 三姊妹篇的第三篇。
+> **状态：✅ P0 只读打通已实现（2026-09-22，11 个只读工具）** —— 实测复核出的偏差见下方「实现勘误」。
+> 三姊妹篇的第三篇。
 > [① 租户能力开关](tenant-capability-design.md) 决定「**哪个租户能用哪个模块**」；
 > [② 对外集成凭据](api-key-design.md) 决定「**谁在以哪个租户的身份调用**」；
 > ③（本篇）决定「**这些能力以什么形状交给外部 agent**」。
 >
 > **依赖关系是硬的**：③ 必须在 ② 之后——没有 ②，③ 没有任何可用的鉴权输入（见 ② §0 Q3）。
 > 本篇沿用 ①② 的标记：**🟢 已定** = 架构/规范强制；**🟡 建议** = 待拍板。
+>
+> ✅ **状态更新（2026-09-22）：P0 只读打通已实现。** 14 个工具里**已发 11 个只读的**，
+> 3 个写工具（§6.1 的 P0b）按拍板不含在本批。下面这份勘误是实现期**在真 uvicorn + 真 TCP 上
+> 实测**得到的，**按团队惯例显式列出、不静默改写正文**。
+
+---
+
+## 🔴 实现勘误（2026-09-22，实测复核）
+
+本篇 §4「形态：挂载」那一段**照字面写会得到三个全都不可用的结果**，而且三个都**不报错**——
+只是 404 / 每次 RuntimeError / 每次 421。这是本篇最需要先读的一节。
+
+### 🔴 会直接写出 bug 的
+
+| # | 正文说 | 实际 | 后果 |
+|---|---|---|---|
+| **E1** | §4 `app.mount("/mcp", mcp.streamable_http_app())` | `streamable_http_app()` **内部已经把端点挂在 `/mcp`**（默认 `streamable_http_path="/mcp"`） | 真实端点变成 `/mcp/mcp` ⇒ **404**。必须传 `streamable_http_path="/"` |
+| **E2** | §4/§14.2 只字未提 lifespan | **子应用的 lifespan 永远不会跑** —— `Mount` 只匹配 http/websocket 两种 scope，`Router` 在 lifespan scope 上直接 `return`，不遍历子路由 | `session_manager.run()` 没进 ⇒ **每次调用 `RuntimeError: Task group is not initialized`**。必须在 `main.py` 自己的 lifespan 里进 |
+| **E3** | §4「四个接入检查项」无 host/origin | SDK **默认开 DNS-rebinding 保护且只允许 localhost** | nginx 后面带真实 `Host` 的请求**一律 421**，且发生在任何 MCP 逻辑之前（日志里都看不出是我们的代码）。必须显式配 `TransportSecuritySettings` |
+| **E20** | §6.1 工具表：`octoever_query` → `POST /query`（**非** SSE），还特意加粗强调 | 🔴 **这条是错的，而且是本篇里唯一一条"上线后真炸了"的**（2026-09-22，MCP Inspector 实测 `httpx.ReadTimeout`）。理由不是"流式更快"——总耗时一模一样——而是 **httpx 的读超时是「每次读」的超时**：非流式 `/query` **整条流水线跑完才吐第一个字节**（时间解析 LLM → 取 schema → Prompt → SQL 生成 LLM → 执行 `sql_timeout=30` → 修复重试 `sql_fix_timeout=45`×2 → 解读 LLM，分钟级），而超时值是 30 秒 ⇒ **必炸**。改走 `POST /query/stream`：阶段事件把连接焐热（SQL 生成阶段还逐 token 推 `llm_delta`），超时只需覆盖**两个事件之间的最大间隔**——一个有上界、看得见摸得着的数 | 工具打回非流式端点就复发。<br>配套：读超时另立 `LOOPBACK_STREAM_READ_TIMEOUT`（120s，覆盖最慢的静默操作 `sql_timeout=30`）而**不是**把全局超时调大——后者是"猜一个够大的数"，随模型与数据规模无上限地涨。<br>另注：流式端点把行数按 `sse_rows_cap`（500）截断，非流式的 `max_result_rows` 是 1000 |
+
+### 🔴 关于「钉住 SDK v2」：v2 的真实形状与预期不同
+
+| # | 正文说 | 实测（`mcp==2.2.0`） |
+|---|---|---|
+| **E14** | §6.2 写 `annotations={"readOnlyHint": True, ...}`（dict） | 装饰器收的是 **`ToolAnnotations` 对象不是 dict**，且字段是 **snake_case**（`read_only_hint` 等），序列化到线上**才是** camelCase。用 `ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)` |
+| **E15** | §12 风险表写 `allowed_hosts=["*", "*:*"]` | `_validate_host` **没有通配**：只认精确串，或 `host:*` 端口通配。写 `"*"` **一个 host 都匹配不上** ⇒ 全 421（「想省事写星号」的直觉在这里是反的） |
+| **E16** | §4 `app.mount("/mcp", ...)` | `Mount` 的正则是 `^/mcp/(?P<path>.*)$` —— **裸 `/mcp` 不匹配** ⇒ Starlette 回 **307**；而 httpx 默认 `follow_redirects=False` ⇒ 客户端直接失败。本实现改用 **ASGI shim + 两条 `Route`**，`/mcp` 与 `/mcp/` 都是 200 |
+| **E17** | §13.1 验收「POST 一个规范形状的 tools/call」 | 2026-07-28 **无状态**协议要求 `params._meta` 带两个保留键（`io.modelcontextprotocol/protocolVersion` / `io.modelcontextprotocol/clientCapabilities`），且 HTTP 头 `MCP-Protocol-Version` / `Mcp-Method` 要与 body 自洽 ⇒ 否则 **400**。写测试夹具时必须带上 |
+
+### 🟠 会让人写错地方的
+
+| # | 正文说 | 实际 |
+|---|---|---|
+| **E8** | ①②③ 三篇都称 `_PAGES` 在 `middleware/tenant.py` | 在 [main.py](../src/octoever/main.py)（**当前 `:448`**），且在 `if static_dir.exists():` **里面** |
+| **E11** | §14.2「登记 CATEGORY_MAP 的 MCP 工具调用 action」 | **建议不登记**（本实现即如此）：回环调用**已经在真端点上审计过**（带绑定用户名 + ② 的 key 名），MCP 层再 import `utils.audit_log` 会**为了一条无新信息量的记录破坏 §8.2 的 import 红线**。工具名改由 `X-Octoever-MCP-Tool` 请求头流到内层端点 |
+| **E12** | §6.6 用 `if role in ("analyst", ...)` 裁剪能力 | 改成 **能力探针**（拿真实端点的 200/403 判定）。按角色裁剪等于把角色表**镜像到第二处**，那份表一定会跟 `require_permission` 走散 |
+| **E13** | §6.2 未提 `openWorldHint` | 11 个只读工具读的是**本平台自己的数据**，应显式 `open_world_hint=False` |
+| **E19** | §14 改动文件清单**没提依赖清单** | 必须把 `mcp` 加进 [pyproject.toml](../pyproject.toml) 与 [requirements.txt](../requirements.txt)。🔴 因为 `main.py` 在**模块级** import 它 —— 漏了不是「MCP 不可用」，而是**整个应用起不来**（连登录页都没有）。这是本次新增的一条 |
+
+
+> 🔴 **E13 的孪生兄弟（正文没写，但同样会让客户端行为出错）**：`destructiveHint`
+> 在规范里**默认是 `true`**。省略它 = 每一次无害查询都弹一个「此操作可能造成破坏」的确认框。
+> 已用测试钉死「必须是显式 `False`」。
+
+> **三条红线（正文 §8）在实现里各自有测试**：import 红线 →
+> [tests/test_mcp_import_boundary.py](../tests/test_mcp_import_boundary.py)（含**变异用例**：
+> 注入一行业务 import 必须变红）；回环必须真 TCP → `tests/test_mcp_client.py` 断言
+> `ASGITransport` 不出现在 AST 里；`/mcp` 必须被 `TenantMiddleware` 盖住 →
+> [tests/test_mcp_mount.py](../tests/test_mcp_mount.py)（含**正向对照**：陌生 Host 必须 421）。
 
 ---
 
@@ -289,7 +340,7 @@ MCP 授权规范明确**禁止 token passthrough**——即「不能拿客户端
 | `octoever_kb_search` | `POST /kb/{kb_id}/test-retrieve` | `viewer` |
 | `octoever_schema_describe` | `GET /schema` | `viewer` |
 | `octoever_schema_preview` | `GET /schema/preview/{table}` | `viewer` |
-| `octoever_query` | `POST /query`（**非** SSE） | `viewer` |
+| `octoever_query` | ~~`POST /query`（**非** SSE）~~ → **`POST /query/stream`（SSE）**，见勘误 **E20** | `viewer` |
 | `octoever_describe_capabilities` | 聚合多个只读端点（**§6.6**） | `viewer`，**内容按角色裁剪** |
 
 **写组**（`readOnlyHint: false`）：
@@ -550,7 +601,7 @@ def test_mcp_does_not_import_business_modules():
 2. 客户把 key 填进 MCP 客户端配置
 3. agent 调 octoever_query(question)
 4. ├─ /mcp 收到请求 → TenantMiddleware → ② 校验 key → scope 有 (acme, mcp-bot, viewer)
-5. └─ MCP 工具转发 → GET /api/v1/query（同一把 key）
+5. └─ MCP 工具转发 → POST /api/v1/query/stream（同一把 key；走 SSE，见勘误 E20）
 6.     └─ TenantMiddleware 再校验一次 → ① 检查 acme 有没有开 nl2sql
 7.         └─ require_permission("query") → viewer 通过
 8.             └─ 返回结果 + 审计

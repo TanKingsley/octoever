@@ -79,10 +79,11 @@ class TestSecurityValidation:
         result = validate_config()
         assert any("0-1" in w for w in result.warnings)
 
-    def test_api_key_too_short(self, mock_settings, monkeypatch):
-        monkeypatch.setattr(mock_settings, "api_key", "123")
-        result = validate_config()
-        assert any("长度" in w for w in result.warnings)
+    # 原 `test_api_key_too_short` 已删（2026-09-22，② API Key 落地）：
+    # 它断言的是 `settings.api_key`（单一静态 key）的长度校验，而那个字段连同
+    # `APIKeyMiddleware` 一起作为死代码删掉了。`monkeypatch.setattr` 对**不存在的
+    # 属性**会抛 AttributeError ⇒ 这个用例留着会**直接弄红本文件**。
+    # 新的密钥管理走「签发/吊销 + 逐 key 的 sha256」，没有「全局 key 长度」这个概念了。
 
 
 class TestValidationResult:

@@ -108,9 +108,6 @@ def validate_config() -> ValidationResult:
     elif len(settings.jwt_secret) < 16:
         result.warnings.append(f"JWT_SECRET 长度 {len(settings.jwt_secret)} 字符，建议 >= 32 字符")
 
-    if settings.api_key and len(settings.api_key) < 8:
-        result.warnings.append("API Key 长度 < 8 字符，安全性较弱")
-
     # 邮件加密密钥：用了 SMTP 却未设独立加密密钥 → 提示（回退派生仍可用，但建议解耦）
     if settings.smtp_password or settings.smtp_username:
         if not settings.email_encryption_key:

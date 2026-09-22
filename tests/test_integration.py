@@ -95,7 +95,6 @@ class TestConfigValidator:
         monkeypatch.setattr("octoever.config_validator.settings.max_result_rows", 1000)
         monkeypatch.setattr("octoever.config_validator.settings.cache_enabled", True)
         monkeypatch.setattr("octoever.config_validator.settings.cache_similarity_threshold", 0.08)
-        monkeypatch.setattr("octoever.config_validator.settings.api_key", "")
 
         result = validate_config()
         assert result.ok is False  # 空 DB URL 是错误
@@ -112,7 +111,6 @@ class TestConfigValidator:
         monkeypatch.setattr("octoever.config_validator.settings.max_result_rows", 1000)
         monkeypatch.setattr("octoever.config_validator.settings.cache_enabled", True)
         monkeypatch.setattr("octoever.config_validator.settings.cache_similarity_threshold", 0.08)
-        monkeypatch.setattr("octoever.config_validator.settings.api_key", "")
 
         result = validate_config()
         assert result.ok is False
@@ -129,27 +127,10 @@ class TestConfigValidator:
         monkeypatch.setattr("octoever.config_validator.settings.max_result_rows", 1000)
         monkeypatch.setattr("octoever.config_validator.settings.cache_enabled", True)
         monkeypatch.setattr("octoever.config_validator.settings.cache_similarity_threshold", 0.08)
-        monkeypatch.setattr("octoever.config_validator.settings.api_key", "")
 
         result = validate_config()
         assert result.ok is True
         assert len(result.errors) == 0
-
-    def test_validate_warns_on_small_api_key(self, monkeypatch, tmp_path):
-        from octoever.config_validator import validate_config
-        monkeypatch.setattr("octoever.config_validator.settings.database_url", "sqlite:///:memory:")
-        monkeypatch.setattr("octoever.config_validator.settings.llm_provider", "openai")
-        monkeypatch.setattr("octoever.config_validator.settings.openai_api_key", "sk-12")
-        monkeypatch.setattr("octoever.config_validator.settings.embedding_provider", "local")
-        monkeypatch.setattr("octoever.config_validator.settings.chroma_persist_dir", str(tmp_path / "chroma"))
-        monkeypatch.setattr("octoever.config_validator.settings.sql_timeout", 30)
-        monkeypatch.setattr("octoever.config_validator.settings.max_result_rows", 1000)
-        monkeypatch.setattr("octoever.config_validator.settings.cache_enabled", True)
-        monkeypatch.setattr("octoever.config_validator.settings.cache_similarity_threshold", 0.08)
-        monkeypatch.setattr("octoever.config_validator.settings.api_key", "short")
-
-        result = validate_config()
-        assert any("API Key" in w for w in result.warnings)
 
 
 class TestConversationAPI:

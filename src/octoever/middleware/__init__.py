@@ -1,8 +1,8 @@
 """
-FastAPI 中间件 —— API Key 鉴权 + 速率限制。
+FastAPI 中间件 —— 租户鉴权（JWT + API Key）与速率限制。
 """
 
-from .auth import APIKeyMiddleware
 from .rate_limit import RateLimitMiddleware
+from .tenant import TenantMiddleware
 
-__all__ = ["APIKeyMiddleware", "RateLimitMiddleware"]
+__all__ = ["RateLimitMiddleware", "TenantMiddleware"]
