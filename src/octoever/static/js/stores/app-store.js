@@ -72,6 +72,9 @@ var AppStore = reactive({
   })(),
   rightTab: 'history', // 'history' | 'favorites' | 'annotations' | 'approvals'
   tplModalOpen: false,
+  // 「技能」（触发式提示词片段）配置弹窗。⚠️ 与 ④ 的「语义包」是**两回事**：
+  // 语义包装的是内容（术语/指标/关联），技能装的是**指令**（命中触发词就拼进提示词）。
+  skillsOpen: false,
   paramModalOpen: false,
   settingsOpen: false,
   profileOpen: false,

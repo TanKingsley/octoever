@@ -235,15 +235,22 @@ _TENANT_NEW_COLS = [
     # 🔴 **缺省语义相反**（features 缺键 = 开；skill_packs 缺键 = 未安装）——
     # 见 utils/tenant_packs.py::packs_of 与 models/core.py 里 Tenant.skill_packs 的注释。
     ("skill_packs", "JSON"),
+    # 技能（触发式提示词片段）：{skill_id: {name, instruction, triggers, ...}}。
+    # 🔴 **缺键 = 无技能生效**，方向与 skill_packs **相同**、与 features **相反** ——
+    # 见 utils/tenant_skills.py::skills_of 的「同形一族」对照表。
+    # （注意：列名 `skills` 与 ④ 的包名 `skill_packs` 只差一个词，极易混淆：
+    #  `skill_packs` 装的是**内容**（术语/指标/关联），`skills` 装的是**指令**（拼进提示词）。）
+    ("skills", "JSON"),
 ]
 
 
 def ensure_tenant_feature_columns(engine) -> list[str]:
-    """给已有 tenants 表补授权面列（features + skill_packs，幂等，跨 SQLite/MySQL）。
+    """给已有 tenants 表补授权面列（features + skill_packs + skills，幂等，跨 SQLite/MySQL）。
 
-    ⚠️ 本函数同时管**两个默认值相反的 dict**：features 缺键 = 开（① 商业分层）、
-    skill_packs 缺键 = 未安装（④ 技能包）。名字保留 feature 是历史原因（① 先落地），
-    改名的收益只有好看，却要动 base.py 的调用点。
+    ⚠️ 本函数同时管**三个 dict、两套默认值语义**：
+    `features` 缺键 = **开**（① 商业分层）；`skill_packs` 缺键 = **未安装**（④ 技能包）；
+    `skills` 缺键 = **无技能生效**（技能）—— 后两者同向，与第一个相反。
+    名字保留 feature 是历史原因（① 先落地），改名的收益只有好看，却要动 base.py 的调用点。
 
 
     与 ensure_board_columns 同款写法：create_all 只建缺失的表、不会给已存在的表加列，

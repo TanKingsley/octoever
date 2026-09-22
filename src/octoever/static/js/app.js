@@ -128,6 +128,7 @@ const app = createApp({
         if (App.semanticOpen) { App.semanticOpen = false; return; }
         if (App.datasourceOpen) { App.datasourceOpen = false; return; }
         if (App.tplModalOpen) { App.tplModalOpen = false; return; }
+        if (App.skillsOpen) { App.skillsOpen = false; return; }
         if (App.insightTplOpen) { App.insightTplOpen = false; return; }
         if (App.paramModalOpen) { App.paramModalOpen = false; return; }
         if (App.maskConfigOpen) { App.maskConfigOpen = false; return; }
@@ -1869,6 +1870,10 @@ app.component('query-controls', {
       <button class="ctrl-edit" @click="App.tplModalOpen=true" title="编辑 Prompt 模板">✎</button>
     </div>
     <div class="ctrl-group">
+      <span class="ctrl-item" title="技能：问题命中触发词时，自动把这段指令拼进 SQL 生成的提示词（改变 AI 的输出口径与格式）"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8.6 1.8 2.4 9.2h4.2l-.8 5 6.2-7.4H7.8z"/></svg><span class="ctrl-label">技能</span></span>
+      <button class="ctrl-edit" @click="App.skillsOpen=true" title="配置技能（触发式提示词）">✎</button>
+    </div>
+    <div class="ctrl-group">
       <span class="ctrl-item" title="洞察分析提示词模板"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.9a4.5 4.5 0 1 0 0 9a4.5 4.5 0 0 0 0-9z"/><path d="M6 11.7h4"/><path d="M6.6 13.6h2.8"/></svg><span class="ctrl-label">洞察</span> <app-select title="洞察分析提示词模板" :model-value="Q.insightTemplateId" :options="[{value:'',label:'默认通用'}, ...(Q.insightTemplates||[]).map(t=>({value:t.id,label:t.name+(t.is_default?'⭐':'')}))]" @update:model-value="Q.insightTemplateId=$event" width="130"></app-select></span>
       <button class="ctrl-edit" @click="App.insightTplOpen=true" title="编辑洞察模板">✎</button>
     </div>
@@ -1952,6 +1957,167 @@ app.component('tpl-modal', {
   template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:960px;height:80vh"><h2><span class="h2-ico" v-html="Icons.prompt"></span> Prompt 模板 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2><div style="display:flex;gap:14px;flex:1;overflow:hidden"><div style="width:200px;border-right:1px solid var(--border);overflow-y:auto"><button class="btn btn-sm btn-primary" @click="newTpl" style="width:100%;margin-bottom:6px">+ 新建</button><div v-for="t in tplList" :key="t.id" style="padding:6px 8px;cursor:pointer;border-radius:4px;font-size:11px;margin-bottom:1px" :style="{background:editingId===t.id?\'var(--primary-light)\':\'\',borderLeft:editingId===t.id?\'2px solid var(--primary)\':\'\'}" @click="select(t.id)">{{ t.name }} <span v-if="t.is_default" style="font-size:9px;color:var(--success)">默认</span><span v-if="(t.id||\'\').indexOf(\'builtin_\')===0" style="font-size:9px;color:var(--text-dim)"> 内置</span></div></div><div style="flex:1;display:flex;flex-direction:column;gap:6px;overflow-y:auto"><div style="display:flex;flex-wrap:wrap;gap:3px"><span v-for="(desc,k) in vars" :key="k" style="font-size:10px;background:var(--primary-light);color:var(--primary);padding:2px 6px;border-radius:3px;cursor:pointer;font-family:monospace" @click="insertVar(k)" :title="desc">{{ \'{\'+k+\'}\' }}</span></div><input v-model="name" placeholder="模板名称" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><input v-model="desc" placeholder="用途说明" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><label style="font-size:11px;color:var(--text-muted)">System Prompt</label><textarea v-model="sys" rows="10" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><label style="font-size:11px;color:var(--text-muted)">User Prompt</label><textarea v-model="usr" rows="3" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><div style="display:flex;gap:6px;justify-content:flex-end"><button class="btn btn-sm btn-ghost" @click="insertJSON" style="color:var(--primary)"><span v-html="Icons.copy"></span> JSON示例</button><button class="btn btn-sm btn-ghost" @click="setDefault"><span v-html="Icons.star"></span> 设为默认</button><button class="btn btn-sm btn-ghost" @click="del" style="color:var(--danger)" :disabled="isBuiltin"><span v-html="Icons.trash"></span> 删除</button><button class="btn btn-sm btn-primary" @click="save" :disabled="isBuiltin"><span v-html="Icons.save"></span> 保存</button></div></div></div></div></div>',
 });
 
+/* 技能（触发式提示词片段）配置弹窗。
+
+   ⚠️ 与 ④ 的「语义包」（`semantic-modal` 里那排「语义包:」chips）**是两回事**：
+   语义包装的是**内容**（术语/指标/表关联），技能装的是**指令**（命中触发词就拼进提示词）。
+   两个词的相似度极高，改这里之前先确认你要改的是哪一个。
+
+   权限：admin+（后端 `require_permission(request, "skill")` = 100）。
+   非管理员仍能打开并**看**列表（GET 无权限位，那是给 MCP 能力探针留的），
+   但任何写操作都会 403 —— 这里如实把服务端的 detail 弹出来，不做前端假闸门。 */
+app.component('skills-modal', {
+  props: ['open'], emits: ['close'],
+  data() {
+    return {
+      list: [], builtin: [], editingId: null, loading: true, busy: false,
+      name: '', instruction: '', triggers: '', matchMode: 'any', priority: 50, enabled: true,
+    };
+  },
+  computed: {
+    current() { return this.list.find(x => x.skill_id === this.editingId) || null; },
+    isNew() { return this.editingId === '__new__'; },
+    // 触发词：允许中英文逗号、顿号、换行分隔
+    triggerList() {
+      return (this.triggers || '').split(/[,，、\n]/).map(s => s.trim()).filter(Boolean);
+    },
+    charCount() { return (this.instruction || '').length; },
+    canSave() { return !!this.name.trim() && !!this.instruction.trim() && this.triggerList.length > 0; },
+  },
+  async mounted() { await this.load(); if (this.list.length) this.select(this.list[0].skill_id); else this.newSkill(); },
+  methods: {
+    async load() {
+      this.loading = true;
+      try {
+        const d = await fetch('/api/v1/skills').then(r => r.json());
+        this.list = d.skills || []; this.builtin = d.builtin || [];
+      } catch(e) { Q.toast('技能列表加载失败', 'error'); }
+      this.loading = false;
+    },
+    select(id) {
+      const s = this.list.find(x => x.skill_id === id); if (!s) return;
+      this.editingId = id; this.name = s.name; this.instruction = s.instruction;
+      this.triggers = (s.triggers || []).join('、'); this.matchMode = s.match_mode;
+      this.priority = s.priority; this.enabled = s.enabled;
+    },
+    newSkill() {
+      this.editingId = '__new__'; this.name = ''; this.instruction = '';
+      this.triggers = ''; this.matchMode = 'any'; this.priority = 50; this.enabled = true;
+    },
+    // 统一收口写侧的错误文案：服务端 400/403/409 的 detail 是人话，直接转述，别自己编。
+    async _send(method, url, body) {
+      this.busy = true;
+      try {
+        const r = await fetch(url, {
+          method, headers: body ? { 'Content-Type': 'application/json' } : undefined,
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) { Q.toast(d.detail || ('操作失败（' + r.status + '）'), 'error'); return null; }
+        return d;
+      } catch(e) { Q.toast('请求失败：' + e.message, 'error'); return null; }
+      finally { this.busy = false; }
+    },
+    async addBuiltin(bid) {
+      if (!bid) return;
+      const d = await this._send('POST', '/api/v1/skills', { builtin_id: bid });
+      if (!d) return;
+      await this.load(); this.select(d.skill_id);
+    },
+    async save() {
+      const body = { name: this.name, instruction: this.instruction, triggers: this.triggerList,
+                     match_mode: this.matchMode, priority: Number(this.priority) || 50,
+                     enabled: this.enabled };
+      const d = this.isNew
+        ? await this._send('POST', '/api/v1/skills', body)
+        : await this._send('PUT', '/api/v1/skills/' + encodeURIComponent(this.editingId), body);
+      if (!d) return;
+      await this.load(); this.select(d.skill_id);
+      Q.toast('已保存技能「' + d.name + '」', 'success');
+    },
+    async toggleEnabled(s) {
+      const d = await this._send('PUT', '/api/v1/skills/' + encodeURIComponent(s.skill_id),
+                                 { enabled: !s.enabled });
+      if (!d) return;
+      await this.load(); if (this.editingId === s.skill_id) this.enabled = d.enabled;
+    },
+    async del() {
+      if (this.isNew) return;
+      if (!confirm('确定删除技能「' + this.name + '」？删除后命中它的查询不再受这段指令影响。')) return;
+      const d = await this._send('DELETE', '/api/v1/skills/' + encodeURIComponent(this.editingId));
+      if (!d) return;
+      this.editingId = null; await this.load();
+      if (this.list.length) this.select(this.list[0].skill_id); else this.newSkill();
+    },
+  },
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')">
+  <div class="modal-box" style="max-width:960px;height:80vh">
+    <h2><span class="h2-ico" v-html="Icons.sparkle"></span> 技能
+      <span style="font-size:11px;font-weight:400;color:var(--text-dim);margin-left:6px">问题命中触发词时，自动把这段指令拼进 SQL 生成的提示词</span>
+      <button class="modal-close" @click="$emit('close')">✕</button></h2>
+    <div style="display:flex;gap:14px;flex:1;overflow:hidden">
+      <div style="width:200px;border-right:1px solid var(--border);overflow-y:auto;display:flex;flex-direction:column;gap:4px">
+        <button class="btn btn-sm btn-primary" @click="newSkill" style="width:100%">+ 新建技能</button>
+        <select v-if="builtin.length" class="ctrl-narrow" style="width:100%;font-size:11px" @change="addBuiltin($event.target.value); $event.target.value=''">
+          <option value="">+ 从内置添加…</option>
+          <option v-for="b in builtin" :key="b.skill_id" :value="b.skill_id">{{ b.name }}</option>
+        </select>
+        <div v-if="loading" style="font-size:11px;color:var(--text-dim);padding:6px 0">加载中…</div>
+        <div v-for="s in list" :key="s.skill_id" style="padding:6px 8px;cursor:pointer;border-radius:4px;font-size:11px"
+             :style="{background: editingId===s.skill_id ? 'var(--primary-light)' : '', borderLeft: editingId===s.skill_id ? '2px solid var(--primary)' : ''}"
+             @click="select(s.skill_id)">
+          <div style="display:flex;align-items:center;gap:5px">
+            <input type="checkbox" :checked="s.enabled" @click.stop="toggleEnabled(s)" title="停用/启用：停用的技能不参与匹配">
+            <span :style="{opacity: s.enabled ? 1 : .45}">{{ s.name }}</span>
+            <span v-if="s.builtin" style="font-size:9px;color:var(--text-dim)">示例</span>
+          </div>
+          <div style="font-size:9px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ s.triggers.join('、') }}</div>
+        </div>
+        <div v-if="!loading && !list.length" style="font-size:11px;color:var(--text-dim);padding:6px 0">还没有技能 —— 点上面「+ 新建技能」，或从内置示例添加一条。</div>
+      </div>
+      <div style="flex:1;display:flex;flex-direction:column;gap:6px;overflow-y:auto">
+        <input v-model="name" placeholder="技能名称（例如：周报格式）" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px">
+        <label style="font-size:11px;color:var(--text-muted)">
+          触发词 <span style="color:var(--text-dim)">（用逗号或顿号分隔，每条至少 2 个字；中文按「包含」匹配，纯英文词按整词匹配）</span>
+        </label>
+        <input v-model="triggers" placeholder="周报、写周报、本周总结" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px">
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <label style="font-size:11px;color:var(--text-muted)">匹配方式
+            <select v-model="matchMode" style="font-size:11px;padding:2px 4px">
+              <option value="any">任一触发词命中（any）</option>
+              <option value="all">全部触发词都出现（all，触发词较宽泛时用）</option>
+            </select>
+          </label>
+          <label style="font-size:11px;color:var(--text-muted)">优先级
+            <input type="number" v-model.number="priority" min="0" max="999" style="width:60px;font-size:11px;padding:2px 4px">
+          </label>
+          <label class="ctrl-toggle" style="font-size:11px;color:var(--text-muted)"><input type="checkbox" v-model="enabled"> 启用</label>
+        </div>
+        <label style="font-size:11px;color:var(--text-muted)">
+          指令正文 <span style="color:var(--text-dim)">（{{ charCount }} / 4000 字；原样拼进提示词 —— 不支持模板变量，<code>{question}</code> 这类写法不会被替换）</span>
+        </label>
+        <textarea v-model="instruction" rows="12" placeholder="例如：结果按部门维度组织，每个部门一行，按汇总值从高到低排序；金额保留两位小数。"
+                  style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea>
+        <div style="font-size:10px;color:var(--text-dim)">
+          命中后，查询的进度流里会出现「技能：命中「…」」——那是核对是否误触发的唯一途径。
+        </div>
+        <div style="display:flex;gap:6px;justify-content:flex-end;align-items:center">
+          <span v-if="current && current.created_at" style="font-size:10px;color:var(--text-dim);margin-right:auto">
+            创建于 {{ current.created_at }}<template v-if="current.updated_by">，最近由 {{ current.updated_by }} 修改</template>
+          </span>
+          <button class="btn btn-sm btn-ghost" @click="del" style="color:var(--danger)" :disabled="isNew || busy">
+            <span v-html="Icons.trash"></span> 删除
+          </button>
+          <button class="btn btn-sm btn-primary" @click="save" :disabled="!canSave || busy">
+            <span v-html="Icons.save"></span> 保存
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>`,
+});
+
 /* Insight Template Modal */
 app.component('insight-tpl-modal', {
   props: ['open'], emits: ['close'],
@@ -1978,7 +2144,7 @@ app.component('semantic-modal', {
     selectedFolder:'', showNewFolder:false, newFolderName:'', showForm:false, search:'',
     selectedItems:[], batchMode:false, showBatchMove:false, testQuery:'', testResult:null,
     suggestions:[], showSuggest:false, suggestLoading:false,
-    // ④ 技能包：packs 来自 GET /api/v1/skill-packs（**含未装的**，未装的显示为可装 chip）；
+    // ④ 语义包（原「技能包」，为「技能」让名）：packs 来自 GET /api/v1/skill-packs（**含未装的**，未装的显示为可装 chip）；
     // packBusy 是正在装卸的 pack_id，用来禁用那一个 chip 的重复点击。
     packs:[], packBusy:'',
     aclRoles:[{key:'viewer',label:'业务访客'},{key:'editor',label:'数据编辑'},{key:'analyst',label:'分析师'}],
@@ -2064,7 +2230,7 @@ app.component('semantic-modal', {
         else Q.toast('导入失败', 'error');
       } catch(e) { Q.toast('导入失败', 'error'); }
     },
-    // ── ④ 技能包 ──────────────────────────────────────────────────────
+    // ── ④ 语义包（原「技能包」，为「技能」让名） ──────────────────────────────────────────────────────
     packChipStyle(p) {
       // 已装 = 实心强调（主色描边 + 主色淡底），未装 = 中性描边。
       // 底色必须用 color-mix 而不是 rgba：主题色变量在不同主题下不是固定 RGB。
@@ -2085,7 +2251,7 @@ app.component('semantic-modal', {
       const verb = p.installed ? '更新' : '安装';
       const tip = p.installed
         ? '更新「'+p.name+'」到 v'+p.version+'？\n不会覆盖你改过的行，也不会删除你手工创建的内容。'
-        : '安装「'+p.name+'」技能包？\n会新增该行业的内置术语/指标/表关联，不覆盖你已有的同名词条。';
+        : '安装「'+p.name+'」语义包？\n会新增该行业的内置术语/指标/表关联，不覆盖你已有的同名词条。';
       if (!confirm(tip)) return;
       this.packBusy = p.pack_id;
       try {
@@ -2257,7 +2423,7 @@ app.component('semantic-modal', {
       <button @click="tab='relations'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='relations'?'var(--primary)':'transparent'),color:tab==='relations'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='relations'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.link"></span> 表关联 <span style="font-size:10px;opacity:.6">({{ sdata.relations.length }})</span></button>
       <button @click="tab='graph'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='graph'?'var(--primary)':'transparent'),color:tab==='graph'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='graph'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.nodes"></span> 图谱</button>
     </div>
-<div v-if="tab!=='relations'&&tab!=='graph'" style="display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap"><span style="font-size:10px;color:var(--text-dim)">技能包:</span><span v-for="p in packs" :key="p.pack_id" style="display:inline-flex;align-items:center;gap:2px"><button @click="installPack(p)" :disabled="packBusy===p.pack_id" :title="(p.description||'')+(p.installed?('（已装 v'+p.installed_version+(p.updatable?('，可更新到 v'+p.version):'')+'）'):('（未安装，共 '+(p.counts.terms+p.counts.metrics+p.counts.relations)+' 条）'))" :style="packChipStyle(p)" @mouseenter="$event.currentTarget.style.opacity='.8'" @mouseleave="$event.currentTarget.style.opacity='1'">{{ p.name }}<template v-if="p.installed"> ✓{{ p.installed_version }}</template><template v-if="p.updatable"> ↑{{ p.version }}</template></button><button v-if="p.installed" @click="uninstallPack(p)" :disabled="packBusy===p.pack_id" title="卸载（不会删除你手工创建的术语/指标）" style="font-size:10px;line-height:1;border:1px solid var(--border);border-radius:10px;background:none;color:var(--text-dim);cursor:pointer;padding:3px 5px;transition:all .15s" @mouseenter="$event.currentTarget.style.borderColor='var(--danger,#e5484d)';$event.currentTarget.style.color='var(--danger,#e5484d)'" @mouseleave="$event.currentTarget.style.borderColor='var(--border)';$event.currentTarget.style.color='var(--text-dim)'">✕</button></span><span v-if="!packs.length" style="font-size:10px;color:var(--text-dim)">加载中…</span><span style="flex:1"></span><button @click="exportSemantic()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.upload"></span> 导出</button><button @click="importSemanticFile()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.download"></span> Excel</button></div>
+<div v-if="tab!=='relations'&&tab!=='graph'" style="display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap"><span style="font-size:10px;color:var(--text-dim)">语义包:</span><span v-for="p in packs" :key="p.pack_id" style="display:inline-flex;align-items:center;gap:2px"><button @click="installPack(p)" :disabled="packBusy===p.pack_id" :title="(p.description||'')+(p.installed?('（已装 v'+p.installed_version+(p.updatable?('，可更新到 v'+p.version):'')+'）'):('（未安装，共 '+(p.counts.terms+p.counts.metrics+p.counts.relations)+' 条）'))" :style="packChipStyle(p)" @mouseenter="$event.currentTarget.style.opacity='.8'" @mouseleave="$event.currentTarget.style.opacity='1'">{{ p.name }}<template v-if="p.installed"> ✓{{ p.installed_version }}</template><template v-if="p.updatable"> ↑{{ p.version }}</template></button><button v-if="p.installed" @click="uninstallPack(p)" :disabled="packBusy===p.pack_id" title="卸载（不会删除你手工创建的术语/指标）" style="font-size:10px;line-height:1;border:1px solid var(--border);border-radius:10px;background:none;color:var(--text-dim);cursor:pointer;padding:3px 5px;transition:all .15s" @mouseenter="$event.currentTarget.style.borderColor='var(--danger,#e5484d)';$event.currentTarget.style.color='var(--danger,#e5484d)'" @mouseleave="$event.currentTarget.style.borderColor='var(--border)';$event.currentTarget.style.color='var(--text-dim)'">✕</button></span><span v-if="!packs.length" style="font-size:10px;color:var(--text-dim)">加载中…</span><span style="flex:1"></span><button @click="exportSemantic()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.upload"></span> 导出</button><button @click="importSemanticFile()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.download"></span> Excel</button></div>
     <div v-show="!loading" style="display:flex;gap:6px;padding:6px 0"><input v-model="search" placeholder="搜索术语/指标..." style="flex:1;font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)"><button v-if="search" @click="search=''" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer">✕ 清除</button></div>
     <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span> 加载中...</div>
     <div v-else style="flex:1;overflow-y:auto;margin-top:10px">

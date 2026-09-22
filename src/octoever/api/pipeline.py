@@ -101,6 +101,14 @@ def _build_fix_schema(sql: str, tenant_id: str, fallback: str, datasource_id: st
     - 幻觉表：SQL 引用了不存在的表（如 accounts 而真实表是 case_account）时，
       附全部真实表名清单 + 全量 DDL（库表少时），让模型从真实表里选对名字。
     - 解析失败 / 无相关表：回退完整 schema_prompt，不劣化。
+
+    🔴 **「技能」在正常分支拿不到，这是已知且有意为之的**（`semantic_context` 同款）。
+    上面那句「省掉文档/语义/时间上下文」里的「语义」指的正是术语与技能这两样：
+    正常分支只留 DDL。代价是修复时模型可能重新猜口径 ——
+    要修得给本函数加一个 `extra: str = ""` 参数，那是 P1。
+    **别以为技能在这里生效**（否则下一个人会照这个错误前提写代码）。
+    反过来说：「解析失败 / 无相关表」那条 `return fallback` 拿到的是完整
+    `schema_prompt`，**那条路是带着技能的**。
     """
     try:
         if db_names:
@@ -516,6 +524,47 @@ async def run_pipeline(
             logger.warning(f"[{request_id}] Step 1.5/8 — 文档检索失败: {e}")
     _think(f"文档检索：命中 {len(doc_context)} 字符业务文档上下文" if doc_context else "文档检索：无匹配业务文档", "1.5")
     logger.info(f"[{request_id}] Step 1.5/8 — 文档检索 ({time.perf_counter()-t15:.2f}s, {'hit' if doc_context else 'skip'})")
+
+    # ============================================================
+    #  Step 1.6 — 技能注入（触发式提示词片段）
+    # ============================================================
+    # 一条「技能」= 一组触发词 + 一段指令正文。问题命中触发词 ⇒ 这段指令被追加进
+    # schema_prompt，AI 因此改变做法（输出格式 / 业务口径 / 列名风格）。
+    #
+    # 🔴 **独立 try/except，不与上面 Step 0 的语义解析共用失败域。**
+    # 塞进同一个 try 的话，技能侧的一次异常会把 semantic_context 一起清空 ——
+    # 两个互不依赖的子系统被耦合成同一个失败面。
+    #
+    # 🔴 **位置必须在 Schema 之后**（这里是 schema 组装的最末尾）。理由见上面 Step 1.5
+    # 那段文档注入的注释：它记载了一个**已验证的反面先例** —— 把口语化的业务说明
+    # 前置到 Schema 前，会让模型把口语词（「金额/转入/地区」）当成列名，
+    # 幻觉出 region/inflow。技能正文同样充满「部门/环比/口径」这类口语名词，
+    # 所以只能追加在后、并靠自带的 `##` 标题 + 免责声明自证身份。
+    # 注在这里而不是紧挨 L455 的语义注入点，还有第二个理由：那之前会落进
+    # db_profile 的 `# 本次查询相关表结构` 包裹里，被读成表结构。
+    skill_context = ""
+    try:
+        from ..skills.matcher import attach_to_schema, match_skills
+
+        # ⚠️ 已知限制：正常修复路径（`_build_fix_schema`）只带 DDL，
+        # **拿不到技能** —— 与 semantic_context 同款，见该函数的 docstring。
+        skill_result = match_skills(effective_question, tenant_id)
+        if skill_result.prompt:
+            skill_context = skill_result.prompt
+            # 🔴 **追加，绝不前置** —— 规则与其理由全在 `attach_to_schema` 的 docstring 里，
+            # 那里也有一条用例钉着「技能必须在 Schema 之后」。
+            schema_prompt = attach_to_schema(schema_prompt, skill_context)
+            names = "、".join(skill_result.names)
+            # 🔴 进度流提示是**技能唯一的自查手段**：技能只活在提示词里，答案里看不见它。
+            # 没有这一行，误触发时用户只会觉得「AI 今天答得怪怪的」，查不出原因。
+            _think(f"技能：命中「{names}」", "1.5")
+            logger.info(f"[{request_id}] Step 1.6/8 — 技能注入: "
+                        f"{[s.skill_id for s in skill_result.matched]} ({len(skill_context)} chars)")
+            if skill_result.skipped:
+                logger.warning(f"[{request_id}] Step 1.6/8 — 技能因条数/字符预算被跳过: "
+                               f"{skill_result.skipped}")
+    except Exception as e:
+        logger.warning(f"[{request_id}] Step 1.6/8 — 技能匹配失败（非致命，本次不注入）: {e}")
 
     # ============================================================
     #  Step 2 — Few-shot 检索

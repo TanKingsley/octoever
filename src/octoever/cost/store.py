@@ -326,6 +326,10 @@ NON_MODULE_ROUTES: tuple[str, ...] = (
     # ④ 技能包：内容面，与 /api/v1/semantic 同族 ⇒ 同属平台层（关掉业务模块不锁术语库，D6）。
     # 段边界匹配 ⇒ /api/v1/skill-packs/{id}/install 自动覆盖，无需逐条登记。
     "/api/v1/skill-packs",
+    # 技能（触发式提示词片段）：同为**配置/内容面** ⇒ 平台层，与 /api/v1/semantic 同族。
+    # ⚠️ 与上面那条只差一个词、且按字母序紧邻 —— 两者是不同的功能（内容包 vs 提示词片段），
+    # 别因为看着像就合并掉一条。段边界匹配 ⇒ /api/v1/skills/{id} 自动覆盖。
+    "/api/v1/skills",
     "/api/v1/stats",
     "/api/v1/system",            # 🔴 永不挂闸：排障入口
 )

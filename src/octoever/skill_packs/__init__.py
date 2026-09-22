@@ -10,6 +10,11 @@
    不做模板求值、不读 URL、不装依赖（设计稿 D1，功能边界不是待办）。
 3. 卸载的**唯一**安全判据是 `semantic_*.pack_id = ?`。手工建的行 `pack_id IS NULL`，
    永远不被触碰（D5/R3）。
+
+🔴 **不要与 `octoever.skills` 混淆**（前缀只差一个词，两者毫无关系）：
+本包装的是**内容**（术语/指标/关联，存在语义层三张表里，界面名已改为「**语义包**」）；
+`octoever.skills` 装的是**指令**（一段拼进 SQL 生成提示词的文字，存在 `tenants.skills`，
+界面名「技能」）。一张完整的对照表在 `octoever/skills/__init__.py` 的 docstring 里。
 """
 
 from .catalog import (
