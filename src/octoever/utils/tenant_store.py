@@ -23,6 +23,9 @@ class Tenant:
     name: str
     description: str = ""
     database_url: str = ""
+    # 按租户能力开关（商业分层）。原始值，**可能缺键**——判定一律走
+    # utils/tenant_features.get_features()，那里才有「缺键 = 开」的归一。
+    features: dict = field(default_factory=dict)
     created_at: str = ""
     user_count: int = 0
 
@@ -44,6 +47,7 @@ class TenantStore:
             name=row.name,
             description=row.description or "",
             database_url=row.database_url or "",
+            features=dict(row.features) if getattr(row, "features", None) else {},
             created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
         )
 
@@ -139,7 +143,8 @@ class TenantStore:
             session.close()
 
     def update(self, tenant_id: str, name: str | None = None,
-               description: str | None = None, database_url: str | None = None) -> Tenant | None:
+               description: str | None = None, database_url: str | None = None,
+               features: dict | None = None) -> Tenant | None:
         import time as _time
         from ..models.base import get_meta_session
         from ..models.core import Tenant as TenantModel
@@ -157,6 +162,14 @@ class TenantStore:
                 row.description = description
             if database_url is not None:
                 row.database_url = database_url
+            if features is not None:
+                # 🔴 **按键合并，不是整体替换**（设计稿 §8.2.1）。
+                # 整体替换 = 前端只传 {crawl: false} 就把另外两个键抹掉；
+                # 而「抹掉」在读取侧 = 缺键 = **开** ⇒ 用户想关爬虫，结果把
+                # 数据问答和智能提取一起"打开"了。同一族坑在 alert_channels 出现过一次。
+                merged = dict(row.features) if row.features else {}
+                merged.update(features)
+                row.features = merged
             row.updated_at = _time.strftime("%Y-%m-%d %H:%M:%S")
             session.commit()
             logger.info(f"空间已更新: id={tenant_id}")

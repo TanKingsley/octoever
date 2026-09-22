@@ -47,9 +47,16 @@
   <div id="app-body">
     <left-nav-bar></left-nav-bar>
     <div class="resize-handle" @mousedown="Q.startResize($event,'leftnav')"></div>
-    <schema-panel></schema-panel>
-    <div class="resize-handle" @mousedown="Q.startResize($event,'sidebar')"></div>
+    <!-- 数据问答的三块工作区按租户能力开关整体显隐（① §7.3）。
+         `featureOn()` 缺键=开 ⇒ 冷启动首帧（/auth/me 还没回来）不会闪空态，只会在
+         确认「确实关了」之后才切换 —— 与后端 `features_of()` 同一条 fail-open 不变式。
+         左栏左导航与状态栏**不隐藏**：它们是平台层（知识库/用户中心/主题/退出），
+         关掉数据问答的人仍然要能走得出去。 -->
+    <schema-panel v-if="App.featureOn('nl2sql')"></schema-panel>
+    <div v-if="App.featureOn('nl2sql')" class="resize-handle" @mousedown="Q.startResize($event,'sidebar')"></div>
     <div id="main">
+      <module-off-view v-if="!App.featureOn('nl2sql')"></module-off-view>
+      <template v-else>
       <div id="chat">
         <welcome-view v-if="!Q.messages.length" @query="Q.doQuery($event)"></welcome-view>
         <template v-for="(m, i) in Q.messages" :key="m.id">
@@ -82,11 +89,12 @@
           <button class="send-btn" @click="Q.doQuery()" :disabled="Q.executing" title="发送 (Enter)"></button>
         </div>
       </div>
+      </template>
     </div>
-    <div class="resize-handle" @mousedown="Q.startResize($event,'rightbar')"></div>
-    <button type="button" class="rightbar-toggle" @click="App.toggleRightbar()" v-show="!App.rightbarOpen" title="展开面板">◀</button>
-    <button type="button" class="rightbar-toggle rightbar-toggle-close" @click="App.toggleRightbar()" v-show="App.rightbarOpen" title="关闭面板">▶</button>
-    <history-panel></history-panel>
+    <div v-if="App.featureOn('nl2sql')" class="resize-handle" @mousedown="Q.startResize($event,'rightbar')"></div>
+    <button v-if="App.featureOn('nl2sql')" type="button" class="rightbar-toggle" @click="App.toggleRightbar()" v-show="!App.rightbarOpen" title="展开面板">◀</button>
+    <button v-if="App.featureOn('nl2sql')" type="button" class="rightbar-toggle rightbar-toggle-close" @click="App.toggleRightbar()" v-show="App.rightbarOpen" title="关闭面板">▶</button>
+    <history-panel v-if="App.featureOn('nl2sql')"></history-panel>
   </div>
   <toast-container></toast-container>
   <er-modal></er-modal>

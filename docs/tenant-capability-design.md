@@ -361,6 +361,23 @@ def invalidate_features(tenant_id: str) -> None:
 
 ## 6. 服务端闸门
 
+> 🔴 **勘误（2026-09-22，实码逐行复核）**：本节初版有 **5 处描述与实码不符**，其中两处会**直接写出 bug**。
+> 已**在下面原位更正**（不静默改写，保留错处可见），另附本表备查：
+>
+> | # | 初版说法 | 实际 | 后果 |
+> |---|---|---|---|
+> | 1 | §6.2.1「`_tick` **开头** return」 | `_retry_due_runs` 在**源循环之后**（`scheduler.py:138`） | 🔴🔴 开头 return 会**杀掉禁用租户全部到期重试** → 违反 D2 |
+> | 2 | §6.2 放行集合 `{"resume","retry"}` | `"retry"` 是**死值**（`retry_failed` 不走 `run_task`）；真正会卡死的 **`"dequeue"`** 未提 | 🔴🔴 关闭前已排队的任务**永远卡在 pending** |
+> | 3 | §6.5「整片前缀一刀切」 | 提取前缀下 `/tasks/{id}/retry`、`/resume` 是 D2 续跑入口 | 🔴 整片挂会把它们一起 403 → 违反 D2 |
+> | 4 | §6.1/§6.2 `run_pipeline`「抛异常」 | 两个调用方都是裸 `except Exception` | 🔴 403 被吞成 **500**；SSE 那条连状态码都改不了 |
+> | 5 | §14.2 提取只写 `_tick` 早退 | `_catch_up`(`:114`) **先建行再 run_task** | 🟠 禁用租户每次重启堆一条永远 pending 的补齐行 |
+>
+> 另有三处 🟡 级补充：§6.2.1 漏了第四处 `except RuntimeError`（`scheduler.py:202-205` → 无限重排）、
+> §6.1 把 `run_pipeline` 当 nl2sql 执行咽喉（`/execute`、`/execute-curated` 绕开它）、
+> §6.2.1 引用的行号偏移（RuntimeError 捕获在 `:133` 非 `:130`；手动 409 在 `:913-916` 非 `:912`）。
+>
+> **实施以 [plan](../../.claude/plans/wondrous-percolating-aurora.md) 为准**（每条都读过实码）。
+
 ### 6.0 设计原则
 
 > **执行层是真正的安全边界，HTTP 层只是给人看的错误信息。**
@@ -373,8 +390,15 @@ def invalidate_features(tenant_id: str) -> None:
 | 位置 | 改造 |
 |---|---|
 | [crawl/runner.py:142](../src/octoever/crawl/runner.py#L142) `launch_run` | 按 `trigger` 判定（见 6.2） |
+| [crawl/scheduler.py](../src/octoever/crawl/scheduler.py) `_tick` | **只把源循环包进闸门**，重试留在外面（见 6.2.1） |
 | [extraction/engine.py:128](../src/octoever/extraction/engine.py#L128) `run_task` | 加 `origin` 参数（见 6.2） |
-| [api/pipeline.py:272](../src/octoever/api/pipeline.py#L272) `run_pipeline` | 直接查 `nl2sql` |
+| [extraction/scheduler.py](../src/octoever/extraction/scheduler.py) `_tick` **与 `_catch_up`** | 两处都要早退（见 6.2.1） |
+| [api/pipeline.py:272](../src/octoever/api/pipeline.py#L272) `run_pipeline` | 直接查 `nl2sql`；🔴 抛 `HTTPException`，**两个调用方各要补一条 `except`**（见 6.2.2） |
+
+> ⚠️ **`run_pipeline` 不是 nl2sql 的唯一执行路径**：`/execute`、`/execute-curated` **绕开它**
+> （它只被 `/query`(:1110) 与 `/query/stream`(:1173) 调用）⇒ 那两个端点**只有 HTTP 403 一道**，
+> 没有执行层闸门。D1 下够用；一旦将来给某类 nl2sql 端点开白名单，它们会立刻变成无执行层保护的口子。
+> **这是已知缺口，照实记录，别当成全覆盖。**
 
 ### 6.2 🔴 闸门必须按「调用来源」判定（D2 的落地）
 
@@ -387,10 +411,45 @@ if trigger != "schedule_retry" and not get_features(tenant_id).get("crawl", True
 ```
 
 **智能提取**——**不能只在 `run_task` 头上加判断**，因为：
-- `resume_task`（[:345](../src/octoever/extraction/engine.py#L345)）**内部调 `run_task`** ⇒ 会被误拦，与 D2 矛盾
-- `retry_failed`（[:377](../src/octoever/extraction/engine.py#L377)）**不走 `run_task`** ⇒ 需单独处理
+- `resume_task`（[:345](../src/octoever/extraction/engine.py#L345)）**有一条分支调 `run_task`** ⇒ 会被误拦，与 D2 矛盾
+- `retry_failed`（[:377](../src/octoever/extraction/engine.py#L377)）**不走 `run_task`** ⇒ 本就无需处理
 
-规格：`run_task(..., origin)`，`origin in ("resume", "retry")` 放行。
+> 🔴 **勘误（2026-09-22）**：初版规格写的 `origin in ("resume", "retry")` **自相矛盾** ——
+> 既然 `retry_failed` 不走 `run_task`，`"retry"` 就**永远没人传**（死值）；
+> 而**真正会卡死的来源漏掉了**：`"dequeue"`。
+>
+> 排队容量满时任务落成 **pending 行**（[engine.py:198-205](../src/octoever/extraction/engine.py#L198-L205)
+> → `sched.enqueue`），靠 [schedule/engine.py:271](../src/octoever/schedule/engine.py#L271)
+> 的 `asyncio.create_task(self._executor(item.task_id))` 重新拉起。**该任务在入队那刻就已进入系统。**
+> 漏了 `"dequeue"` ⇒ **关闭前已排队的任务永远卡在 pending**，正面违反不变式。
+>
+> 另：初版说 `resume_task`「内部调 `run_task`」也不准 —— `_RUNNING_TASKS` 里还留着 ctrl 的那条分支
+> （[:352-355](../src/octoever/extraction/engine.py#L352-L355)）**根本不经过 `run_task`**，天然绕过闸门
+> （与 D2 同向，是对的）；只有"重启恢复/后台丢任务"那条（[:359](../src/octoever/extraction/engine.py#L359)）才调。
+>
+> 还有：`run_task` 实际有 **8 个调用点**，不是初版说的"手动+定时+补齐"三个。
+
+**正确规格**：
+
+```python
+# extraction/engine.py 模块级
+_GATE_EXEMPT_ORIGINS = frozenset({"resume", "dequeue", "retry"})  # retry 保留仅为将来新调用方
+
+async def run_task(self, task_id, on_event=None, *, origin: str = "manual") -> None:
+    if origin not in _GATE_EXEMPT_ORIGINS and not get_features(self._tenant_id).get("extraction", True):
+        logger.info("[提取] 租户未开通智能提取，拒绝启动: task=%s origin=%s", task_id[:12], origin)
+        return          # 返回而非抛：调用方全是 create_task，抛 = 未处理的任务异常
+```
+
+**默认值取 `"manual"`（最严）⇒ 8 个调用点只有 4 处要改**：
+
+| 调用点 | 改成 | 理由 |
+|---|---|---|
+| [engine.py:359](../src/octoever/extraction/engine.py#L359) `resume_task` | `origin="resume"` | 恢复，D2 |
+| [engine.py:197](../src/octoever/extraction/engine.py#L197) `sched.set_executor` | `origin="dequeue"` | 出队，D2 |
+| [tenant.py:47](../src/octoever/tenant.py#L47) `sched_engine.set_executor` | `origin="dequeue"` | 出队，D2 |
+| [api/_shared.py:61](../src/octoever/api/_shared.py#L61) SSE 打开 pending/paused | `origin="resume"` | 拉起已有行 |
+| `routes_extraction_task.py:125,127` / `routes_chains.py:259` / `scheduler.py:114,209` | **不动** | 默认即拦（新工作） |
 
 ### 6.2.1 🔴 闸门必须抛 `RuntimeError`，**不要新造异常类型**
 
@@ -399,27 +458,85 @@ if trigger != "schedule_retry" and not get_features(tenant_id).get("crawl", True
 
 | 调用方 | `RuntimeError` 的待遇 | 副作用 |
 |---|---|---|
-| 调度器 [:130](../src/octoever/crawl/scheduler.py#L130) | `due_skipped += 1` + `logger.warning`（"被拦截"） | ✅ **不建失败 run、不发告警** |
-| 手动路由 [:912](../src/octoever/crawl/routes.py#L912) | → HTTP **409** | ✅ 语义正确的拒绝 |
-| 调度器 [:133](../src/octoever/crawl/scheduler.py#L133) | `except Exception` → **`logger.error`** | ❌ 错误级日志噪音 |
+| 调度器 [:133](../src/octoever/crawl/scheduler.py#L133) | `due_skipped += 1` + `logger.warning`（"被拦截"） | ✅ **不建失败 run、不发告警** |
+| 手动路由 [:913-916](../src/octoever/crawl/routes.py#L913-L916) | → HTTP **409** | ✅ 语义正确的拒绝 |
+| 调度器 [:136](../src/octoever/crawl/scheduler.py#L136) | `except Exception` → **`logger.error`** | ❌ 错误级日志噪音 |
+| 🔴 调度器 [:202-205](../src/octoever/crawl/scheduler.py#L202-L205) | `reschedule_retry(+5min)` | ⚠️ **不是安全网，是隐形死循环** |
+
+> 🔴 **第四处最值得注意**（初版漏了）：`_retry_due_runs` 内的 `except RuntimeError` 会**重新排期 5 分钟后重试**。
+> 所以 `schedule_retry` 万一哪天被误拦（比如 trigger 条件写反），
+> **不会静默丢弃，而是每 5 分钟无限重排** —— 不报错、不告警、行永远在。
+> **建议在 `launch_run` 的 trigger 判断旁写一条注释点明这层耦合。**
+>
+> 行号勘误：初版引的 `:130` 实为 `:133`（`:130` 是 `await launch_run` 那行）、
+> `:912` 实为 `:913-916`（`:909-912` 是 `QuotaExceeded` → **429**，不是 409）。
 
 ⇒ **若自造一个 `ModuleDisabled`，会掉进最后一行**：每分钟每个采集源刷一条 ERROR，
 却不产生失败 run、不发告警——日志里看着像故障，实际是正常行为，**运维会被误导**。
 
-**同时**：不要在关闭时逐源 raise。应在调度器 tick 的**租户级早退**：
+**同时**：不要在关闭时逐源 raise，应在调度器里**租户级跳过**。
+
+> 🔴🔴 **勘误（2026-09-22，本节初版会直接写出 bug）**：初版写的是「`_tick` **开头** `return`」。
+> 但 `_tick` 的实际结构是 `清理 → 源循环 → _retry_due_runs(:138) → metrics(:139)`，
+> **`_retry_due_runs` 在源循环之后** ⇒ 开头 return 会让 `:138` **永不执行** ⇒
+> **杀掉禁用租户的全部到期重试**，正面违反 D2，且 §13 验收项「关掉 crawl 后已排队的 retry 仍然执行」
+> 当场变红。
+>
+> **正确形态：只把源循环包进闸门，重试留在闸门外。**
 
 ```python
-# crawl/scheduler.py _tick 开头
-if not get_features(self._tenant_id).get("crawl", True):
-    return          # 整个租户本轮不调度，连遍历都省了
+# crawl/scheduler.py _tick
+due_skipped = 0
+if get_features(self._tenant_id).get("crawl", True):
+    ...站点 health 映射（原 :101-109 原样缩进进来）...
+    for source in get_crawl_source_store().list(self._tenant_id):   # 原 :110-137 原样缩进
+        ...
+await self._retry_due_runs(minute_key)      # 原 :138 ← 必须在 if 之外，始终执行
+metrics.set_queue_depth(self._tenant_id, due_skipped)   # 禁用租户恒 0，不污染容量告警
 ```
 
-理由：逐源 raise 会让 `due_skipped` 随租户的采集源数量每分钟累加，
-并经 `metrics.set_queue_depth` 表现为"队列积压"——**一个已关闭的租户在监控上看起来像在积压**，
-会污染容量告警的口径。
+这样一举两得：① 不逐源 raise（`due_skipped` 不随源数累加）② `set_queue_depth` 报 0
+（**一个已关闭的租户在监控上不会看起来像在积压**，不污染容量告警口径）—— 而重试照跑。
 
 > **`launch_run` 里的判断仍然保留**，作为手动路径与未来新调用方的兜底。
-> 两处都要有：tick 早退是"省事 + 不污染监控"，`launch_run` 是"安全边界"。
+> 两处都要有：调度器跳过是"省事 + 不污染监控"，`launch_run` 是"安全边界"。
+
+**🔴 提取侧还有一处初版漏掉的**：[extraction/scheduler.py:113-114](../src/octoever/extraction/scheduler.py#L113-L114)
+的 `_catch_up` 是**先 `create_task` 建行、再 `run_task`** ⇒ 只在 `run_task` 拦的话，
+禁用租户**每次应用重启都会新增一条永远 pending 的「补齐」行**（每个定时任务一条），无人回收。
+**所以 `_catch_up` 与 `_tick` 两处都要早退。**
+
+⚠️ **`_tick` 的早退位置放在 `_maybe_cleanup` 之后**（TTL 清理 + 日闸）：清理是卫生工作，
+不是"新进入系统的工作"，停掉它会让禁用租户的数据无限增长，与不变式同向。
+
+### 6.2.2 🔴 nl2sql 侧：`run_pipeline` 抛异常**拿不到 403**（初版完全没说）
+
+两个调用方都是**裸 `except Exception`**：
+
+| 调用方 | 行为 | 后果 |
+|---|---|---|
+| [routes_query.py:1116](../src/octoever/api/routes_query.py#L1116) `POST /query` | `logger.exception` → 重抛 `HTTPException(500)` | `HTTPException` 正是 `Exception` 子类 ⇒ **403 被吞成 500** |
+| [routes_query.py:1196](../src/octoever/api/routes_query.py#L1196) `POST /query/stream` | 往队列塞泛化 `error` 事件 | StreamingResponse 响应头**已发出**，状态码根本改不了 |
+
+⇒ **`run_pipeline` 里用 `HTTPException(403)`，两个调用方各补一条**，否则执行层闸门永远只表现为
+500／泛化错误：
+
+```python
+# pipeline.py 顶部加 from fastapi import HTTPException；函数体第一行
+if not get_features(tenant_id).get("nl2sql", True):
+    raise HTTPException(status_code=403, detail="模块未开通：数据问答")
+```
+
+```python
+# routes_query.py:1116 之前
+except HTTPException:
+    raise
+# routes_query.py:1196 之前（SSE 后台协程）
+except HTTPException as e:
+    await queue.put({'stage': 'error', 'error': e.detail, 'code': 'module_disabled'})
+```
+
+> 用 `HTTPException` 而非自造异常类型，正是为了让两个调用方**各加一行就能原样透出**。
 
 ### 6.3 ✅ 必须有的测试
 
@@ -445,6 +562,7 @@ if not get_features(self._tenant_id).get("crawl", True):
 # cost/store.py，紧邻 RECORD_TYPES
 MODULE_ROUTES: dict[str, tuple[str, ...]] = {
     "crawl":      ("/api/v1/crawl/",),
+    # 🔴 勘误：整片前缀挂闸会把 D2 的续跑入口一起 403 —— 见下方说明
     "extraction": ("/api/v1/extraction/",),
     # 数据问答无前缀，必须显式枚举；/system 与 /health **不属于任何模块**，永不加闸
     "nl2sql": (
@@ -498,10 +616,41 @@ def matches_module(path: str, prefixes: tuple[str, ...]) -> bool:
 `_PAGES` 里的页面是**无条件**注册的（[main.py:356-381](../src/octoever/main.py#L356-L381)），
 `read_text()` 读不到文件会**抛服务端错误**，不是 404。
 
+> 🔴 **勘误（2026-09-22）**：上面这张表把 `extraction` 写成整片前缀 `/api/v1/extraction/`，
+> 但该前缀下有 **D2 的续跑入口**：
+> `POST /api/v1/extraction/tasks/{id}/retry`（[:192](../src/octoever/api/routes_extraction.py#L192)）与
+> `POST /api/v1/extraction/tasks/{id}/resume`（[:170](../src/octoever/api/routes_extraction.py#L170)）。
+> **整片挂闸会把它们一起 403 ⇒ 正面违反 D2。**
+>
+> **正确做法：提取侧必须逐端点挂，并显式排除这两个**（爬虫侧无 HTTP 续跑端点，故无此问题）。
+> 这与下方 §6.5「整片前缀一刀切」**不冲突** —— §6.5 简化的是"不区分读写谓词"，
+> 而不是"可以无视续跑端点"。
+
+> 🔴 **勘误①-补（2026-09-22，实现期实测）**：上面这条勘误自己**还漏了第三条** ——
+> `GET /api/v1/extraction/tasks/{task_id}/progress`（SSE）。
+> 它不是普通的进度查询：该端点的实现是
+> `build_sse_event_stream(...)` → `engine.run_task(task_id, origin="resume")`
+> ——**打开进度流会真的把任务拉起来跑**。所以它同样属于 D2 的续跑入口，必须一并放行，
+> 否则「关掉提取后，一个正在跑的任务连进度都看不到，且再也推不动」。
+>
+> **D2 的 HTTP 例外共三条，缺一不可**（实现见 [cost/store.py](../src/octoever/cost/store.py) 的 `GATE_EXEMPT_PATHS`）：
+>
+> | 例外端点 | 为什么 |
+> |---|---|
+> | `POST /api/v1/extraction/tasks/{id}/retry` | 失败重试 = 既有工作的延续 |
+> | `POST /api/v1/extraction/tasks/{id}/resume` | 恢复暂停 = 既有工作的延续 |
+> | `GET  /api/v1/extraction/tasks/{id}/progress` | 🔴 **SSE 会触发 `run_task(origin="resume")`**，不是只读查询 |
+>
+> `tests/test_module_routes_coverage.py::test_exempt_paths_all_exist` 会断言这三条路径真实存在
+> ——写错一个字就等于"以为放行了，其实没这条"。
+
 ### 6.5 D1（读全拦）的实现简化
 
-既然读也拦，闸门**不需要区分读写谓词**，整片前缀一刀切。
-省掉一个最容易出错的分类维度（"这个 GET 算读还是算执行"）。
+既然读也拦，闸门**不需要区分读写谓词**，省掉一个最容易出错的分类维度
+（"这个 GET 算读还是算执行"）。
+
+> 🔴 **但"一刀切"仅限于此，不等于"整片前缀无脑挂"**：D2 的续跑端点（提取的 `retry`/`resume`）
+> 读侧写侧都要放行，它们是**唯一必须逐个排除的例外**。见上方 §6.4 的勘误。
 
 ### 6.6 D3 的代价要写进运维手册
 
@@ -754,7 +903,7 @@ audit(username, "修改租户能力", f"{tenant_id}: crawl={...} extraction={...
 **初稿给的第 (c) 选项「写入面禁止这种组合」不成立**：这是「全局开关 × 租户能力」的交叉，
 联动开关在平台配置页、能力开关在租户管理页，**任何单一写入点都校验不了**。已删除该选项。
 
-### 10.3 ✅ 建议（待拍板）：在接线处判能力
+### 10.3 ✅ 已拍板（2026-09-22）：在接线处判能力
 
 ```python
 # extraction/engine_persist.py  _ensure_crawl_landing_queryable 开头
@@ -772,7 +921,7 @@ if not get_features(tenant_id).get("nl2sql", True):
 | # | 理由 |
 |---|---|
 | ① | **成本几乎为零**：几行 + 一条 `emit_log`，落在 P0-2 内，不需单独排期 |
-| ② | 🔴 **不留洞——这条决定了它能做**。`ensure_schema_indexed` 是**自愈**的：比对「已索引表名集合」与「当前库表名集合」，**不一致即清空重建**（[api/deps.py:384-387](../src/octoever/api/deps.py#L384-L387)），且它就在**正常查询路径**上（[api/pipeline.py:412](../src/octoever/api/pipeline.py#L412)）⇒ 关闭期间落库的表**在重新开通后的下一次任意查询即自动补齐**。若它不是自愈的，本条建议不成立——那会把一个噪音问题换成一个数据问题 |
+| ② | 🔴 **不留洞——这条决定了它能做**。`ensure_schema_indexed` 是**自愈**的：比对「已索引表名集合」与「当前库表名集合」，**不一致即清空重建**（[api/deps.py:428-430](../src/octoever/api/deps.py#L428-L430)，2026-09-22 实码复核更正），且它就在**正常查询路径**上（[api/pipeline.py:412](../src/octoever/api/pipeline.py#L412)）⇒ 关闭期间落库的表**在重新开通后的下一次任意查询即自动补齐**。若它不是自愈的，本条建议不成立——那会把一个噪音问题换成一个数据问题 |
 | ③ | **把行为从"偶然正确"变成"显式正确"**：现在跑不跑取决于超管有没有同时踩两个开关；加 guard 后无论怎么配都一致 |
 | ④ | **顺带得到排查线索**：那条 `emit_log` 就是"爬虫数据为什么在问数里查不到"的直接答案——**现在这个问题没有任何日志能回答** |
 | ⑤ | **与 D1 的精神一致**：既然选了"读全拦"，就该"关了是真关"，后台不该偷偷为一个关掉的模块干活 |
@@ -781,7 +930,14 @@ if not get_features(tenant_id).get("nl2sql", True):
 联动默认关、且只能由超管开启 ⇒ 这是平台方自己的配置矛盾，不是客户能触发的。
 但代价是**没有任何机制会提醒他踩了这个组合**，后果是沉默地干多余的活 + 一个没人能解释的排查黑洞。
 
-**⚠️ 状态：建议 (b)，待产品侧确认。** 确认前，实现时至少不要写成"按 `extraction` 判"。
+**✅ 状态：2026-09-22 产品侧确认，采纳 (b)。** 实现时注意两处细节：
+
+- 判据是 **`nl2sql`**，不是 `extraction`（`crawl_extraction_link` 这个开关名会误导人）
+- guard 放在**函数开头一处**即覆盖全部 3 个调用点
+  （[crawl/persist.py:565](../src/octoever/crawl/persist.py#L565)、
+  [engine_persist.py:199](../src/octoever/extraction/engine_persist.py#L199)、
+  [crawl/routes.py:1906](../src/octoever/crawl/routes.py#L1906)），
+  比逐个改调用点干净。该函数整体被 try/except 包住降级成 WARN，guard 放开头不改变任何异常语义。
 
 ---
 
@@ -820,7 +976,7 @@ if not get_features(tenant_id).get("nl2sql", True):
 | **R3** | 端点归属漏门 | 🟠 | 数据问答无前缀 + 与平台端点混在一个 router。对策就是 §6.4 那条覆盖测试，别靠人肉检查 |
 | **R4** | 孤儿 `/spaces` 页 | 🟠 | 第二个租户写入口。已核实不会擦掉能力（update 是部分更新且不碰 config），但会形成两处 UI 不同步 |
 | **R5** | 前端快照导致"改了没生效" | 🟠 | 见 §7.4。纯文案问题，但会反复产生支持工单 |
-| **R10** | 联动**拦不住**：问数已关，爬虫落库仍替它注册数据源 + 建索引 | 🟠 | 见 §10。⚠️ 建议加 guard，**待拍板**。🔴 判 `nl2sql` 不判 `extraction` |
+| **R10** | 联动**拦不住**：问数已关，爬虫落库仍替它注册数据源 + 建索引 | 🟠 | 见 §10。✅ **2026-09-22 拍板加 guard**。🔴 判 `nl2sql` 不判 `extraction` |
 | **R6** | 403 切断观测面 | ✅ 已接受 | D1 的结果。排障必须先改开关（§2.2），要写进运维手册 |
 | **R8** | 超管不豁免 | ✅ 已接受 | D3 的结果。收益：所有窥探留痕 |
 | **R9** | 重试算不算新任务 | ✅ 已定 | D2：不算，放行。实现见 §6.2，测试见 §6.3 |
@@ -838,6 +994,9 @@ if not get_features(tenant_id).get("nl2sql", True):
 - [ ] 关掉 `crawl` 后：`GET /crawl/tasks` **也**返回 403（D1）
 - [ ] 关掉 `crawl` 后：超管账号访问同样 403（D3）
 - [ ] 关掉 `crawl` 后：库里既有的 run / 快照 / 交付产物**一条没少**
+- [ ] 🔴 关掉 `extraction` 后：`POST /tasks/{id}/retry` 仍返回 **200**（D2；最易被整片前缀闸门误伤，§6.4 勘误）
+- [ ] 关掉 `crawl` 后：`POST /crawl/sources/{id}/run` 执行层给 **409**、HTTP 层给 403（两者语义不同，§6.2.1）
+- [ ] 🔴 关掉 `nl2sql` 后：`POST /query` 返回 **403 而非 500**（易被 `except Exception` 吞成 500，§6.2.2）
 - [ ] 关掉 `nl2sql` 后：`/api/v1/health` **仍然 200**（容器不能被判 unhealthy，§3.4）
 - [ ] 关掉 `nl2sql` 后：`/api/v1/system` 仍然 200（平台端点不归任何模块）
 - [ ] 覆盖测试：枚举 `app.routes`，每个 `/api/v1/*` 都有明确归属，无"未知"
@@ -876,14 +1035,17 @@ if not get_features(tenant_id).get("nl2sql", True):
 | `utils/module_gate.py` | **新增**：FastAPI 依赖 `require_module(name)` → 未开通抛 403 |
 | [crawl/routes.py](../src/octoever/crawl/routes.py) | 挂闸（§6.4） |
 | [crawl/data_source_routes.py](../src/octoever/crawl/data_source_routes.py) | 挂闸（**独立 router，不能漏**） |
-| [api/routes_extraction.py](../src/octoever/api/routes_extraction.py) | 挂闸（1 主 + 4 子 router） |
+| [api/routes_extraction.py](../src/octoever/api/routes_extraction.py) | **逐端点**挂闸，🔴 **显式排除 `/tasks/{id}/retry`、`/tasks/{id}/resume`**（§6.4 勘误） |
 | [api/routes_query.py](../src/octoever/api/routes_query.py) | **逐端点**挂闸。🔴 **`/system`、`/health` 绝不加**（§3.4） |
 | [crawl/runner.py](../src/octoever/crawl/runner.py) | `launch_run` 闸门，**抛 `RuntimeError`**（§6.2.1） |
-| [crawl/scheduler.py](../src/octoever/crawl/scheduler.py) | `_tick` 租户级**早退**（§6.2.1） |
-| [extraction/engine.py](../src/octoever/extraction/engine.py) | `run_task` 加 `origin`；`retry_failed` 放行（§6.2） |
-| [extraction/scheduler.py](../src/octoever/extraction/scheduler.py) | `_tick` 早退（与爬虫对齐） |
-| [extraction/engine_persist.py](../src/octoever/extraction/engine_persist.py) | `_ensure_crawl_landing_queryable` 开头加 guard，**判 `nl2sql`**（§10.3，⚠️ 待拍板） |
-| [api/pipeline.py](../src/octoever/api/pipeline.py) | `run_pipeline` 闸门 |
+| [crawl/scheduler.py](../src/octoever/crawl/scheduler.py) | `_tick`：🔴 **只把源循环包进闸门**，`_retry_due_runs` 留在外面（§6.2.1 勘误） |
+| [extraction/engine.py](../src/octoever/extraction/engine.py) | `run_task` 加 `origin`；🔴 放行集合 `{resume, dequeue, retry}`，**`retry_failed` 本身不用改**（§6.2 勘误） |
+| [extraction/scheduler.py](../src/octoever/extraction/scheduler.py) | 🔴 **`_tick` 与 `_catch_up` 两处**都要早退；`_tick` 的早退放在 `_maybe_cleanup` **之后**（§6.2.1 勘误） |
+| [tenant.py](../src/octoever/tenant.py) | `set_executor` 回调传 `origin="dequeue"`（§6.2 勘误） |
+| [api/_shared.py](../src/octoever/api/_shared.py) | SSE 打开 pending/paused 任务传 `origin="resume"`（§6.2） |
+| [api/pipeline.py](../src/octoever/api/pipeline.py) | `run_pipeline` 闸门，🔴 抛 `HTTPException`（§6.2.2） |
+| [api/routes_query.py](../src/octoever/api/routes_query.py) | 🔴 **另需**在 `:1116`、`:1196` 两处补 `except HTTPException`，否则 403 被吞成 500（§6.2.2） |
+| [extraction/engine_persist.py](../src/octoever/extraction/engine_persist.py) | `_ensure_crawl_landing_queryable` 开头加 guard，**判 `nl2sql`**（§10.3；✅ **2026-09-22 已拍板**） |
 
 ### 14.3 后端 — 写侧
 

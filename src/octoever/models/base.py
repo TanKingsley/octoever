@@ -173,3 +173,9 @@ def init_meta_db() -> None:
         ensure_user_sso_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ users 表补列失败（不影响启动，后续 SSO 登录不可用）: {e}")
+    # tenants 补 features（按租户能力开关；缺列时判定函数会回落「全开」，但补上才能持久化）
+    try:
+        from .utilities import ensure_tenant_feature_columns
+        ensure_tenant_feature_columns(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ tenants 表补列失败（不影响启动，能力开关退化为全开）: {e}")

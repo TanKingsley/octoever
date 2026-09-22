@@ -12,6 +12,8 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Callable
 
+from fastapi import HTTPException
+
 from ..config import settings
 from ..llm.base import GenerationResult
 from ..llm.langchain_agent import LangChainSQLAgent
@@ -295,6 +297,15 @@ async def run_pipeline(
     Returns:
         dict 包含 SQLResult 所需的所有字段
     """
+    # 🔴 能力闸门（商业分层）：租户未开通数据问答 ⇒ 整条流水线不启动。
+    # 抛 HTTPException 而非自造异常，是**唯一**能让两个调用方转成 403 的形态 ——
+    # 但光抛还不够：两个调用方都是裸 except Exception，会把 403 吞成 500（routes_query.py
+    # 的 /query 与 /query/stream 各补了一条 except HTTPException，改这里别忘同步）。
+    # ⚠️ 已知缺口：/execute 与 /execute-curated 绕开本函数，只有 HTTP 层一道闸。
+    from ..utils.tenant_features import get_features
+    if not get_features(tenant_id).get("nl2sql", True):
+        raise HTTPException(status_code=403, detail="模块未开通：数据问答")
+
     def _emit(data: dict) -> None:
         if on_event:
             on_event(data)

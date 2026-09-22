@@ -58,7 +58,8 @@ async def build_sse_event_stream(
             await asyncio.sleep(1)
 
     if task.status in ("pending", "paused"):
-        asyncio.create_task(engine.run_task(task_id, on_event=_on_event))
+        # origin="resume"：SSE 打开的是**已存在**的 pending/paused 行，属 D2 放行范围（不是新工作）
+        asyncio.create_task(engine.run_task(task_id, on_event=_on_event, origin="resume"))
 
         while True:
             ev = await queue.get()

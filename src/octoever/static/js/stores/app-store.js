@@ -105,7 +105,18 @@ var AppStore = reactive({
   // 靠这份存量值也能在首帧给出正确的 `can()` 结果）。
   permissions: (() => { try { return JSON.parse(localStorage.getItem('nl2sql_perms')) || {} } catch (e) { return {} } })(),
   can(permission) { const fallback={query:20,favorite:20,export:20,share:20,board_view:20,board_create:40,board_delete:60,semantic:60,masking_config:60,system_config:100,user_manage:100}; const levels=Object.keys(this.permissions||{}).length?this.permissions:fallback; return this.roleLevel >= (levels[permission]||100); },
-  async loadRole() { try { const r=await fetch('/api/v1/auth/me'); const d=await r.json(); this.role=d.role||'viewer'; this.roleLevel=d.level||0; this.permissions=d.permissions||{}; this.tenant_id=d.tenant_id||this.tenant_id; this.tenant_ids=d.tenant_ids||this.tenant_ids; this.tenant_info=d.tenant_info||[]; localStorage.setItem('nl2sql_role',this.role); localStorage.setItem('nl2sql_level',this.roleLevel); localStorage.setItem('nl2sql_perms',JSON.stringify(this.permissions)); localStorage.setItem('nl2sql_tenant',this.tenant_id); localStorage.setItem('nl2sql_tenant_ids',JSON.stringify(this.tenant_ids)); localStorage.setItem('nl2sql_tenant_info',JSON.stringify(this.tenant_info)); } catch(e) {} },
+
+  // 模块能力开关（商业分层 ①）：当前空间开通了哪几个模块，服务端在 /auth/me 里全量下发。
+  // 🔴 **绝不复用 `can()`**：`permissions` 里根本没有 `crawl` 这个键，而 `can()` 对未知键
+  // 默认阈值 100 ⇒ `can('crawl')` 会把 analyst/editor 全部误挡。两者判的是完全不同的东西：
+  // `can()` = 「这个人有没有这个权限」，`featureOn()` = 「这个空间买没买这个模块」。
+  // 🔴 **缺键=开**（`!== false`）：与后端 `features_of()` 同一条不变式 —— 读不到 ≠ 没开通。
+  // 写成 falsy 判定（`!!this.features[name]`）会让首帧/离线/接口失败时整个模块消失。
+  // 冷启动先读 localStorage（`/user`、`/cost` 这些页面不一定会调 loadRole）。
+  features: (() => { try { return JSON.parse(localStorage.getItem('nl2sql_features') || '{}') } catch (e) { return {}; } })(),
+  featureOn(name) { return (this.features || {})[name] !== false; },
+
+  async loadRole() { try { const r=await fetch('/api/v1/auth/me'); const d=await r.json(); this.role=d.role||'viewer'; this.roleLevel=d.level||0; this.permissions=d.permissions||{}; this.features=d.features||{}; this.tenant_id=d.tenant_id||this.tenant_id; this.tenant_ids=d.tenant_ids||this.tenant_ids; this.tenant_info=d.tenant_info||[]; localStorage.setItem('nl2sql_role',this.role); localStorage.setItem('nl2sql_level',this.roleLevel); localStorage.setItem('nl2sql_perms',JSON.stringify(this.permissions)); localStorage.setItem('nl2sql_features',JSON.stringify(this.features)); localStorage.setItem('nl2sql_tenant',this.tenant_id); localStorage.setItem('nl2sql_tenant_ids',JSON.stringify(this.tenant_ids)); localStorage.setItem('nl2sql_tenant_info',JSON.stringify(this.tenant_info)); } catch(e) {} },
 
   toggleSidebar() { this.sidebarOpen = !this.sidebarOpen; try { localStorage.setItem('nl2sql_sidebar_open', this.sidebarOpen ? '1' : '0'); } catch(e) {} },
   toggleRightbar() { this.rightbarOpen = !this.rightbarOpen; try { localStorage.setItem('nl2sql_rightbar_open', this.rightbarOpen ? '1' : '0'); } catch(e) {} },

@@ -9,6 +9,8 @@ import logging
 from fastapi import APIRouter, HTTPException, Request
 
 from ..api.schemas import TenantCreateRequest, TenantUpdateRequest, TenantOut
+from ..cost.store import RECORD_TYPES
+from ..utils.tenant_features import features_of, invalidate_features
 from ..utils.tenant_store import get_tenant_store
 
 from .routes import _mask_url_password
@@ -44,6 +46,7 @@ async def list_tenants(request: Request):
             database_url=_mask_url_password(t.database_url),
             created_at=t.created_at,
             user_count=t.user_count,
+            features=features_of(t.features),
         )
         for t in tenants
     ]
@@ -64,22 +67,49 @@ async def create_tenant(req: TenantCreateRequest, request: Request):
         database_url=_mask_url_password(t.database_url),
         created_at=t.created_at,
         user_count=t.user_count,
+        # 新建空间 features 为空 ⇒ 归一化成「三个模块全开」（R7：缺键=开）
+        features=features_of(t.features),
     )
 
 
 @router.put("/{tenant_id}", response_model=TenantOut)
 async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Request):
-    """更新空间名称/描述（super_admin 专属）。"""
-    _require_super_admin(request)
+    """更新空间名称/描述/能力开关（super_admin 专属）。"""
+    username = _require_super_admin(request)[0]
     store = get_tenant_store()
+
+    # ── 能力开关校验：未知键**拒绝**，不静默忽略 ──
+    # 静默忽略的后果是「管理员以为关掉了，其实没关」—— 这是安全开关，不能猜。
+    features = None
+    if req.features is not None:
+        unknown = sorted(set(req.features) - set(RECORD_TYPES))
+        if unknown:
+            raise HTTPException(
+                status_code=400,
+                detail=f"未知的能力键: {', '.join(unknown)}（可用: {', '.join(RECORD_TYPES)}）",
+            )
+        features = {k: bool(v) for k, v in req.features.items()}
+
     database_url = req.database_url
     # 回传的是脱敏值 → 保留原 database_url，避免把 *** 写进连接串
     if database_url is not None and "***" in database_url:
         existing = store.get(tenant_id)
         database_url = existing.database_url if existing else ""
-    t = store.update(tenant_id, name=req.name, description=req.description, database_url=database_url)
+    t = store.update(tenant_id, name=req.name, description=req.description,
+                     database_url=database_url, features=features)
     if t is None:
         raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
+
+    if features is not None:
+        # 主动失效：本进程立即生效。
+        # 🔴 只在单进程下成立 —— 扩副本时其他副本要等 TTL（utils/tenant_features._TTL）自然过期，
+        #    不会报错、不会崩，只是**静默地**晚几十秒。与「扩 worker/副本前须先补跨进程终止」同类。
+        invalidate_features(tenant_id)
+        from ..utils.audit_log import audit
+        audit(username, "修改租户能力",
+              f"空间={tenant_id} 能力={t.features}",
+              request.client.host if request.client else "")
+
     return TenantOut(
         id=t.id,
         name=t.name,
@@ -87,6 +117,7 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
         database_url=_mask_url_password(t.database_url),
         created_at=t.created_at,
         user_count=t.user_count,
+        features=features_of(t.features),
     )
 
 

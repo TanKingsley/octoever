@@ -6,10 +6,11 @@ import asyncio
 import logging
 import time as _time
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from ..extraction.store import ExtractionTask, get_extraction_store, _now
 from ..extraction.engine import get_extraction_engine
+from ..utils.module_gate import require_module
 from ._shared import build_sse_event_stream, sse_response
 from .routes_extraction_utils import _require_role, _log, get_tenant
 
@@ -17,12 +18,20 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["extraction"])
 
+# 🔴 能力闸门（商业分层）：本 router **逐端点挂**，不能整片挂 ——
+# 其中三个端点是 D2「已进入系统的工作要走完」的续跑入口，整片挂会把它们一起 403：
+#   POST /tasks/{id}/resume   显式续跑
+#   POST /tasks/{id}/retry    失败重跑
+#   GET  /tasks/{id}/progress SSE —— 内部走 build_sse_event_stream → run_task(origin="resume")
+# 三者都**不挂**，其余全挂。归属声明见 cost/store.py 的 MODULE_ROUTES / GATE_EXEMPT_PATHS。
+_GATE = [Depends(require_module("extraction"))]
+
 
 # ═══════════════════════════════════════════════════════════
 # 任务 CRUD
 # ═══════════════════════════════════════════════════════════
 
-@router.get("/tasks")
+@router.get("/tasks", dependencies=_GATE)
 async def list_tasks(
     request: Request,
     status: str = Query("", description="状态筛选"),
@@ -64,7 +73,7 @@ async def list_tasks(
     } for t in tasks], "total": total}
 
 
-@router.get("/tasks/{task_id}")
+@router.get("/tasks/{task_id}", dependencies=_GATE)
 async def get_task(task_id: str, request: Request):
     t = get_extraction_store(get_tenant(request)).get_task(task_id)
     if not t:
@@ -89,7 +98,7 @@ async def get_task(task_id: str, request: Request):
     }
 
 
-@router.post("/tasks")
+@router.post("/tasks", dependencies=_GATE)
 async def create_task(request: Request):
     _require_role(request, "analyst")
     body = await request.json()
@@ -131,7 +140,7 @@ async def create_task(request: Request):
     return {"status": "ok", "id": t.id}
 
 
-@router.delete("/tasks/{task_id}")
+@router.delete("/tasks/{task_id}", dependencies=_GATE)
 async def delete_task(task_id: str, request: Request):
     _require_role(request, "admin")
     ok = get_extraction_store(get_tenant(request)).delete_task(task_id)
@@ -141,7 +150,7 @@ async def delete_task(task_id: str, request: Request):
     return {"status": "deleted"}
 
 
-@router.put("/tasks/{task_id}")
+@router.put("/tasks/{task_id}", dependencies=_GATE)
 async def update_task(task_id: str, request: Request):
     _require_role(request, "analyst")
     body = await request.json()
@@ -156,7 +165,7 @@ async def update_task(task_id: str, request: Request):
 # 任务控制
 # ═══════════════════════════════════════════════════════════
 
-@router.post("/tasks/{task_id}/pause")
+@router.post("/tasks/{task_id}/pause", dependencies=_GATE)
 async def pause_task(task_id: str, request: Request):
     _require_role(request, "analyst")
     ok = await get_extraction_engine(get_tenant(request)).pause_task(task_id)
@@ -167,6 +176,8 @@ async def pause_task(task_id: str, request: Request):
     return {"status": "paused"}
 
 
+# 🔴 不挂闸（D2 续跑入口）：恢复的是**已经存在**的任务行，不是新进入系统的工作。
+# 执行层同样放行 —— 见 extraction/engine.py 的 _GATE_EXEMPT_ORIGINS。
 @router.post("/tasks/{task_id}/resume")
 async def resume_task(task_id: str, request: Request):
     _require_role(request, "analyst")
@@ -178,7 +189,7 @@ async def resume_task(task_id: str, request: Request):
     return {"status": "resumed"}
 
 
-@router.post("/tasks/{task_id}/cancel")
+@router.post("/tasks/{task_id}/cancel", dependencies=_GATE)
 async def cancel_task(task_id: str, request: Request):
     _require_role(request, "analyst")
     ok = await get_extraction_engine(get_tenant(request)).cancel_task(task_id)
@@ -189,6 +200,8 @@ async def cancel_task(task_id: str, request: Request):
     return {"status": "cancelled"}
 
 
+# 🔴 不挂闸（D2）：失败重跑走 engine.retry_failed → _extract_one，从不调用 run_task，
+# 本就在执行层闸门覆盖面外 —— 这正是 D2 想要的，HTTP 层别把它拉回来。
 @router.post("/tasks/{task_id}/retry")
 async def retry_task(task_id: str, request: Request):
     """重试任务中的失败项。"""
@@ -204,7 +217,7 @@ async def retry_task(task_id: str, request: Request):
 # 定时调度管理
 # ═══════════════════════════════════════════════════════════
 
-@router.post("/tasks/{task_id}/schedule/toggle")
+@router.post("/tasks/{task_id}/schedule/toggle", dependencies=_GATE)
 async def toggle_schedule(task_id: str, request: Request):
     """启用/暂停定时调度。"""
     _require_role(request, "analyst")
@@ -219,7 +232,7 @@ async def toggle_schedule(task_id: str, request: Request):
     return {"status": "ok", "schedule_enabled": not current}
 
 
-@router.get("/tasks/{task_id}/schedule/next")
+@router.get("/tasks/{task_id}/schedule/next", dependencies=_GATE)
 async def get_next_run(task_id: str, request: Request):
     """获取定时任务的下次执行时间。"""
     from ..extraction.scheduler import get_extraction_scheduler
@@ -235,7 +248,7 @@ async def get_next_run(task_id: str, request: Request):
 # 工具端点
 # ═══════════════════════════════════════════════════════════
 
-@router.post("/tasks/_validate_dir")
+@router.post("/tasks/_validate_dir", dependencies=_GATE)
 async def validate_dir(request: Request):
     """校验服务器目录路径。"""
     _require_role(request, "analyst")
@@ -259,7 +272,7 @@ async def validate_dir(request: Request):
     return {"valid": True, "file_count": len(files), "sample": [str(f.relative_to(p))[:80] for f in files[:10]]}
 
 
-@router.get("/stats/overview")
+@router.get("/stats/overview", dependencies=_GATE)
 async def extraction_stats(request: Request):
     """全局统计概览。"""
     store = get_extraction_store(get_tenant(request))
@@ -280,7 +293,7 @@ async def extraction_stats(request: Request):
     }
 
 
-@router.post("/tasks/_validate_cron")
+@router.post("/tasks/_validate_cron", dependencies=_GATE)
 async def validate_cron(request: Request):
     """验证 cron 表达式并返回下次执行时间。"""
     from ..extraction.scheduler import _next_cron
@@ -298,7 +311,7 @@ async def validate_cron(request: Request):
         return {"valid": False, "error": str(e)[:200]}
 
 
-@router.get("/schedules")
+@router.get("/schedules", dependencies=_GATE)
 async def list_scheduled_tasks(request: Request):
     """列出所有定时任务及其状态。"""
     from ..extraction.scheduler import get_extraction_scheduler
@@ -324,6 +337,10 @@ async def list_scheduled_tasks(request: Request):
 # SSE 实时进度
 # ═══════════════════════════════════════════════════════════
 
+# 🔴 不挂闸（D2）：SSE 打开一条 pending/paused 行时会 run_task(origin="resume")
+# （见 api/_shared.py build_sse_event_stream）—— 它本身就是续跑入口。
+# 设计稿 §6.4 的例外清单只写了 retry/resume 两个，**漏了这条**：漏了则
+# 「模块关闭前已排队的任务」连进度都看不了，正是 D2 要避免的。
 @router.get("/tasks/{task_id}/progress")
 async def task_progress_stream(task_id: str, request: Request):
     """SSE 实时推送任务执行进度。"""
@@ -338,7 +355,7 @@ async def task_progress_stream(task_id: str, request: Request):
 # 日志查询
 # ═══════════════════════════════════════════════════════════
 
-@router.get("/tasks/{task_id}/logs")
+@router.get("/tasks/{task_id}/logs", dependencies=_GATE)
 async def get_task_logs(
     request: Request,
     task_id: str,

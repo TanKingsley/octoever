@@ -8,15 +8,17 @@ import logging
 import time as _time
 import uuid as _uuid
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..config import settings
 from ..extraction.store import ModelConfig, get_extraction_store
+from ..utils.module_gate import require_module
 from .routes_extraction_utils import _require_role, get_tenant, _mask_sensitive, _log, _SENSITIVE_KEYS
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["extraction"])
+router = APIRouter(tags=["extraction"],
+                   dependencies=[Depends(require_module("extraction"))])
 
 
 # ═══════════════════════════════════════════════════════════

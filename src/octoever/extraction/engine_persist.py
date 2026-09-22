@@ -295,6 +295,22 @@ async def _ensure_crawl_landing_queryable(tenant_id: str, datasource_id: str | N
     - 落默认库时若该库未注册为租户数据源 → 自动注册（数据源选择器可见）；
     - 触发 ensure_schema_indexed：新表立即入 schema 索引，NL2SQL 无需等首次查询懒补齐。
     """
+    # 🔴 能力闸门（R10）：租户未开通**数据问答**时跳过接线。
+    #
+    # 判据是 `nl2sql` 而**不是** `extraction` —— 调用方那个开关叫 `crawl_extraction_link`，
+    # 但它干的事是「把爬虫落地表接入数据问答」（自动注册数据源 + 建 schema 索引），
+    # 消费方是数据问答。按名字判 `extraction` 是最自然的误写，且多数场景看起来是对的
+    # （客户往往两模块一起开），只在「爬虫开、提取关、问数关/开」这种组合下才暴露。
+    #
+    # 为什么安全（不会留洞）：ensure_schema_indexed 是**自愈**的（api/deps.py 比对已索引
+    # 表名集合与当前库表名集合，不一致即 rebuild_index），且跑在正常查询路径上 ⇒
+    # 关闭期间落库的表，在重新开通后的**下一次任意查询**即自动补齐。
+    # 本函数整体被 try/except 兜底降级成 WARN，guard 放开头不改变任何异常语义。
+    from ..utils.tenant_features import is_enabled
+    if not is_enabled(tenant_id, "nl2sql"):
+        emit_log("INFO", f"[crawl] 租户未开通数据问答，跳过可查性接线: table={target_table}")
+        return
+
     try:
         from ..api.deps import ensure_schema_indexed
         from ..db.tenant_connector import resolve_tenant_database_url

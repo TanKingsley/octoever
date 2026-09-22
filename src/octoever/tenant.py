@@ -44,7 +44,8 @@ class TenantRegistry:
                 from octoever.extraction.engine import get_extraction_engine
                 sched_engine = await get_schedule_engine(tenant_id)
                 ext_engine = get_extraction_engine(tenant_id)
-                sched_engine.set_executor(lambda tid, eng=ext_engine: eng.run_task(tid))
+                # origin="dequeue"：出队回调拉起的是**入队那刻就已进入系统**的任务（决策 D2 放行）
+                sched_engine.set_executor(lambda tid, eng=ext_engine: eng.run_task(tid, origin="dequeue"))
                 sched_engine.start()
 
                 self._active[tenant_id] = True

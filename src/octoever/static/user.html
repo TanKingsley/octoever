@@ -1585,6 +1585,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <th>空间名称</th>
               <th>ID</th>
               <th>描述</th>
+              <th style="width:180px">已开通能力</th>
               <th style="width:60px">用户数</th>
               <th style="width:130px">创建时间</th>
               <th style="width:150px">操作</th>
@@ -1607,6 +1608,23 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                     </div>
                   </template>
                   <template v-else><span style="font-size:11px;color:var(--text-dim)">{{ t.description || '—' }}</span></template>
+                </td>
+                <td>
+                  <!-- 能力开关（① 商业分层）：查看态只读展示，编辑态才可点。
+                       编辑态用 span 不用 button —— 本行整体在 <td> 里，button 会被
+                       表格的默认样式（.data-table button）接管，勾选态反而不明显。 -->
+                  <template v-if="spEditingId === t.id">
+                    <span v-for="m in spModules" :key="m.key" @click="spToggleFeature(m.key)"
+                          :title="'点击切换「' + m.label + '」'"
+                          style="display:inline-block;cursor:pointer;user-select:none;font-size:10px;padding:2px 7px;margin:1px 3px 1px 0;border-radius:10px;border:1px solid"
+                          :style="spEditForm.features[m.key] !== false
+                            ? {color:'var(--primary)',borderColor:'var(--primary)'}
+                            : {color:'var(--text-dim)',borderColor:'var(--border)',textDecoration:'line-through'}">{{ m.label }}</span>
+                  </template>
+                  <template v-else>
+                    <span v-for="m in spModules" :key="m.key" v-show="spFeatureOn(t, m.key)"
+                          style="display:inline-block;font-size:10px;padding:2px 7px;margin:1px 3px 1px 0;border-radius:10px;background:var(--primary-light);color:var(--primary)">{{ m.label }}</span>
+                  </template>
                 </td>
                 <td style="text-align:center"><span class="badge badge-count">{{ t.user_count ?? 0 }}</span></td>
                 <td style="font-size:10px;color:var(--text-dim)">{{ fmtTime(t.created_at) || '—' }}</td>
@@ -1816,8 +1834,15 @@ const app = Vue.createApp({
       spCreateForm: { id:'', name:'', description:'' },
       spCreateMsg: '',
       spEditingId: null,
-      spEditForm: { name:'', description:'' },
+      spEditForm: { name:'', description:'', features:{} },
       spDeletingId: null,
+      // 模块能力开关（① 商业分层）：键必须与后端 `cost/store.RECORD_TYPES` 逐一对应
+      // ——写错一个键名 PUT 会 400（后端拒绝未知键，不静默忽略），错在这里最好，别等到线上。
+      spModules: [
+        { key:'nl2sql',     label:'数据问答' },
+        { key:'extraction', label:'智能提取' },
+        { key:'crawl',      label:'爬虫采集' },
+      ],
       // ---- 个人告警渠道（v0.94，见文件上方 CHAN_* 注释）----
       chanList: [],          // 接口返回的 5 类实例（未配置的类型也返回）
       chanLoading: false,
@@ -2952,12 +2977,19 @@ const app = Vue.createApp({
     },
     startEditSpace(t) {
       this.spEditingId = t.id
-      this.spEditForm = { name: t.name, description: t.description || '' }
+      // 🔴 必须**拷贝**一份再改：`t.features` 是列表接口下发的对象，直接引用会让
+      // 「取消编辑」撤销不掉（勾选框已经改到了原对象上，界面看着像保存成功了）。
+      // 后端返回的 features 是**归一后三键齐全**的（§3.5），这里不用担心缺键。
+      this.spEditForm = { name: t.name, description: t.description || '', features: { ...(t.features || {}) } }
     },
     cancelEditSpace() {
       this.spEditingId = null
-      this.spEditForm = { name:'', description:'' }
+      this.spEditForm = { name:'', description:'', features:{} }
     },
+    // 能力开关的可读文案：`!== false` 与后端 features_of() 的「缺键=开」同一条不变式
+    //（列刚加、老行 features 为空时，界面不能把三个模块都画成关闭）。
+    spFeatureOn(t, key) { return ((t.features || {})[key]) !== false },
+    spToggleFeature(key) { this.spEditForm.features = { ...this.spEditForm.features, [key]: !this.spEditForm.features[key] } },
     async doUpdateSpace(tid) {
       try {
         const r = await fetch('/api/v1/admin/tenants/'+tid, { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(this.spEditForm) })

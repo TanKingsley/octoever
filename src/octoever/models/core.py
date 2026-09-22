@@ -42,6 +42,10 @@ class Tenant(Base):
     description: Mapped[str] = mapped_column(String(512), default="")
     database_url: Mapped[str] = mapped_column(String(512), default="")
     config: Mapped[dict] = mapped_column(JSON, default=dict)
+    # 按租户能力开关（商业分层）。**缺键 = 开**，见 utils/tenant_features.py。
+    # 与 config 分列：config 是各模块自己的配置杂项，features 是授权面，
+    # 两者的「缺省语义」正好相反（features 缺 = 开），塞一起迟早写错。
+    features: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 

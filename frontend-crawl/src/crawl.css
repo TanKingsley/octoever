@@ -3133,3 +3133,18 @@ td .zero{color:var(--c-warning);font-weight:600}
   background:none;color:inherit;opacity:.5;font-size:14px;line-height:1;cursor:pointer;
   font-family:inherit;transition:opacity .15s,background-color .15s}
 .inline-err-x:hover{opacity:1;background:color-mix(in srgb,currentColor 12%,transparent)}
+
+/* ── 模块未开通整壳空态（① 商业分层 §7.3）─────────────────────────────
+   `/crawl` 页面壳是**匿名可达**的（middleware/tenant.py 的 _PUBLIC_EXACT），
+   所以关掉模块后直接敲 URL 仍会进到这个 SPA —— 空态只能在这里渲染，在服务端做不了。
+   用 .app 同款的满屏底色，视觉上就是「这一页本来长这样」，而不是出错。 */
+.module-off{display:flex;align-items:center;justify-content:center;height:100vh;
+  background:var(--c-bg);color:var(--c-text);padding:24px}
+.module-off-card{max-width:460px;text-align:center;line-height:1.9}
+.module-off-card h1{font-size:22px;font-weight:700;margin:0 0 12px}
+.module-off-card p{margin:0 0 8px;font-size:13px;color:var(--c-text-secondary)}
+.module-off-hint{color:var(--c-text-muted);font-size:12px}
+.module-off-btn{display:inline-block;margin-top:20px;padding:8px 20px;border-radius:8px;
+  border:1px solid var(--c-accent);color:var(--c-accent);text-decoration:none;font-size:13px;
+  transition:background-color .15s}
+.module-off-btn:hover{background:color-mix(in srgb,var(--c-accent) 10%,transparent)}

@@ -1,5 +1,19 @@
 <template>
-  <div class="app">
+  <!-- 模块未开通 ⇒ 整壳换成空态（① §7.3）。
+       🔴 **服务端拦不住这个页面壳**：`/crawl` 同时列在 middleware/tenant.py 的
+       `_PUBLIC_EXACT` 与 main.py 的 `_PAGES` 里，**匿名可达**（壳公开、数据接口另有 JWT 门）。
+       所以直接敲 URL 仍会进这个 SPA —— 空态只能在 SPA 内渲染，在 nginx/后端做不了。
+       封壳不是选项：那会把「空态」变成白屏 401。 -->
+  <div v-if="!moduleOn" class="module-off">
+    <div class="module-off-card">
+      <h1>爬虫采集未开通</h1>
+      <p>当前空间未开通「爬虫采集」模块。</p>
+      <p class="module-off-hint">该模块由管理员在门户「系统配置 → 空间管理」中按空间开通，开通后刷新本页即可使用。</p>
+      <a class="module-off-btn" href="/">← 返回工作台</a>
+    </div>
+  </div>
+
+  <div v-else class="app">
     <!-- 左侧边栏（extraction 同款）：驾驶舱 / 采集源管理 / 任务历史 / 审批管理 -->
     <aside class="sidebar" :class="{ collapsed }">
       <div class="sidebar-resize" @mousedown="startResize"></div>
@@ -244,7 +258,24 @@ function onViewportResize() {
   clearTimeout(_rszTimer)
   _rszTimer = setTimeout(() => { if (NARROW_MQ.matches && !collapsed.value) setCollapsed(true) }, 120)
 }
-onMounted(() => {
+/* ── 能力开关（① 商业分层）──
+ * 🔴 **缺键=开**（`!== false`），与后端 `features_of()` 同一条不变式：
+ * 匿名（401）、接口失败、老租户 features 为空 —— 都必须**照常显示**，
+ * 写成 falsy 判定会让首帧/网络抖动把整个模块变成空态。
+ * 这里只判「显不显示壳」，**不是安全边界**：后端在执行层与 HTTP 层各有一道闸。 */
+const moduleOn = ref(true)
+async function probeModule() {
+  try {
+    const r = await app.api('/api/v1/auth/me', { _silent: true })
+    if (r && r.ok) { const d = await r.json(); moduleOn.value = (d.features || {}).crawl !== false }
+  } catch (e) { /* 读不到 ≠ 没开通：保持 true */ }
+}
+
+onMounted(async () => {
+  await probeModule()
+  // 模块未开通就不拉数据了：这些接口此刻**全是 403**，拉了只会刷一屏无意义的错误提示，
+  // 而空态页本身不需要任何数据。
+  if (!moduleOn.value) return
   store.loadAll(); dsStore.loadDataSources(); dsStore.loadColTypeVocab()
   dsStore.loadFolderOrder(); dsStore.loadSiteOrder()
   if (NARROW_MQ.matches) setCollapsed(true)

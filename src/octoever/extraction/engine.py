@@ -35,6 +35,7 @@ from .engine_persist import (
     _recalc_stats as _recalc_stats_impl,
 )
 from ..utils.tracing import trace_context
+from ..utils.tenant_features import is_enabled
 from . import metrics as _metrics
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,18 @@ RESULT_FLUSH_INTERVAL = 1  # 每条 result 都刷一次（前端轮询可见进�
 
 # 运行中的任务控制（tenant_id → task_id → Control）
 _RUNNING_TASKS: dict[str, dict[str, _TaskControl]] = {}
+
+# 🔴 能力闸门放行集合（决策 D2）：这些 origin 是「**已进入系统的工作**」的续跑，
+# 模块被关闭时**仍然放行**。详见 docs/tenant-capability-design.md §6.2。
+#
+# "dequeue" —— **最容易漏的一个**：排队容量满时任务落成 pending 行
+#   （_run_task_inner 里 sched.enqueue 返回 "queued"），靠 schedule/engine.py 的
+#   executor 回调重新拉起。该任务**在入队那一刻就已进入系统** ——
+#   漏掉 dequeue 会让「关闭前已排队的任务」永远卡在 pending。
+# "resume"  —— 恢复暂停/中断的任务（含服务重启后重新拉起）。
+# "retry"   —— 目前**没有调用方传**（retry_failed 直接走 _extract_one，不经过 run_task），
+#   保留仅为将来新增调用方时不必再动闸门。
+_GATE_EXEMPT_ORIGINS: frozenset[str] = frozenset({"resume", "dequeue", "retry"})
 
 
 class _TaskControl:
@@ -129,12 +142,24 @@ class ExtractionEngine:
         self,
         task_id: str,
         on_event: Callable[[dict], None] | None = None,
+        *,
+        origin: str = "manual",
     ) -> None:
         """执行任务（主入口）。trace_id 贯通本轮全部模块日志（JSON 格式下自动带 trace_id 字段）。
 
         入队提前 return（queued）发生在 _run_task_inner 内，调度 executor 之后再次调用
         run_task 时是全新一次 scope，各自带 task-{task_id}。
+
+        `origin`（按租户能力闸门，见 docs/tenant-capability-design.md §6.2）：
+        表示「这次执行是谁发起的」，决定模块被关闭时是否放行 —— 决策 D2 只放行
+        **已进入系统的工作**的续跑，不放行新工作（见 _GATE_EXEMPT_ORIGINS）。
+        **默认值 `"manual"`（最严）**：新增调用点若忘了传 origin，是**被拦**而不是被放行。
         """
+        if origin not in _GATE_EXEMPT_ORIGINS and not is_enabled(self._tenant_id, "extraction"):
+            logger.info("[提取] 租户未开通智能提取，拒绝启动: task=%s origin=%s",
+                        task_id[:12], origin)
+            # 返回而非抛：调用方几乎都是 asyncio.create_task，抛 = 未处理的任务异常
+            return
         with trace_context(f"task-{task_id}"):
             await self._run_task_inner(task_id, on_event)
 
@@ -194,7 +219,8 @@ class ExtractionEngine:
             task_pri = int(task.exec_settings.get("priority", 5) or 5)
             username = task.created_by or ""
             if not sched._executor:
-                sched.set_executor(lambda tid: self.run_task(tid))
+                # origin="dequeue"：出队回调拉起的是**入队那刻就已进入系统**的任务（见 _GATE_EXEMPT_ORIGINS）
+                sched.set_executor(lambda tid: self.run_task(tid, origin="dequeue"))
             result = await sched.enqueue(task_id, task.name, task_pri, is_scheduled, username=username)
             if result == "rejected":
                 self._update_status(task, "cancelled", error="调度拒绝: 队列已满")
@@ -356,7 +382,8 @@ class ExtractionEngine:
         # 不在内存中（服务重启等）→ 重新拉起
         task = self._get_store_for_task(task_id).get_task(task_id)
         if task and task.status in ("paused", "pending", "partial", "failed"):
-            asyncio.create_task(self.run_task(task_id, on_event))
+            # origin="resume"：恢复已有任务，属 D2 放行范围
+            asyncio.create_task(self.run_task(task_id, on_event, origin="resume"))
             return True
         return False
 

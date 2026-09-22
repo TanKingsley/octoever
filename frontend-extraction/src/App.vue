@@ -1,5 +1,18 @@
 <template>
-  <div id="app">
+  <!-- 模块未开通 ⇒ 整壳换成空态（① §7.3）。
+       🔴 **服务端拦不住这个页面壳**：`/extraction` 同时列在 middleware/tenant.py 的
+       `_PUBLIC_EXACT` 与 main.py 的 `_PAGES` 里，**匿名可达**（壳公开、数据接口另有 JWT 门）。
+       所以直接敲 URL 仍会进这个 SPA —— 空态只能在 SPA 内渲染，封壳只会把「空态」变成白屏 401。 -->
+  <div v-if="!moduleOn" class="module-off">
+    <div class="module-off-card">
+      <h1>智能提取未开通</h1>
+      <p>当前空间未开通「智能提取」模块。</p>
+      <p class="module-off-hint">该模块由管理员在门户「系统配置 → 空间管理」中按空间开通，开通后刷新本页即可使用。</p>
+      <a class="module-off-btn" href="/">← 返回工作台</a>
+    </div>
+  </div>
+
+  <div v-else id="app">
     <aside class="sidebar" :class="{ collapsed: sidebarCollapsed }">
       <div class="sidebar-resize" @mousedown="startResize"></div>
       <div class="sidebar-brand">
@@ -162,7 +175,22 @@ async function loadBadges(){
   try{const r=await app.api('/api/v1/chains?limit=200',{_silent:true});const j=await r.json();dagRunning.value=(j.tasks||[]).filter(t=>t.status==='running').length}catch(e){}
   try{const r=await app.api('/api/v1/review/records?limit=9999',{_silent:true});const j=await r.json();reviewPending.value=(j.records||[]).filter(r=>r.status==='pending').length}catch(e){}
 }
-onMounted(() => {
+/* ── 能力开关（① 商业分层）──
+ * 🔴 **缺键=开**（`!== false`），与后端 `features_of()` 同一条不变式：
+ * 匿名（401）、接口失败、老租户 features 为空 —— 都必须**照常显示**。
+ * 这里只判「显不显示壳」，**不是安全边界**：后端有执行层 + HTTP 层两道闸。 */
+const moduleOn = ref(true)
+async function probeModule() {
+  try {
+    const r = await app.api('/api/v1/auth/me', { _silent: true })
+    if (r && r.ok) { const d = await r.json(); moduleOn.value = (d.features || {}).extraction !== false }
+  } catch (e) { /* 读不到 ≠ 没开通：保持 true */ }
+}
+
+onMounted(async () => {
+  await probeModule()
+  // 模块未开通就不拉数据了：这些接口此刻**全是 403**，拉了只会刷一屏无意义的错误提示。
+  if (!moduleOn.value) return
   loadBadges()
   setInterval(loadBadges, 30000)
   if (NARROW_MQ.matches) setCollapsed(true)
@@ -192,4 +220,14 @@ onBeforeUnmount(() => { window.removeEventListener('resize', onViewportResize) }
 /* Flyout alignment */
 .nav-flyout { justify-content: space-between; }
 .sidebar.collapsed .nav-flyout { justify-content: center; }
+/* 模块未开通整壳空态（① 商业分层 §7.3）：`/extraction` 页面壳**匿名可达**
+   （middleware/tenant.py 的 _PUBLIC_EXACT），关掉模块后直接敲 URL 仍会进这个 SPA，
+   空态只能在这里渲染。用页面同款底色，读起来是「这一页本来长这样」，而不是出错。 */
+.module-off { display: flex; align-items: center; justify-content: center; height: 100vh; background: var(--c-bg); color: var(--c-text); padding: 24px; }
+.module-off-card { max-width: 460px; text-align: center; line-height: 1.9; }
+.module-off-card h1 { font-size: 22px; font-weight: 700; margin: 0 0 12px; }
+.module-off-card p { margin: 0 0 8px; font-size: 13px; color: var(--c-text-secondary); }
+.module-off-hint { color: var(--c-text-muted); font-size: 12px; }
+.module-off-btn { display: inline-block; margin-top: 20px; padding: 8px 20px; border-radius: 8px; border: 1px solid var(--c-accent); color: var(--c-accent); text-decoration: none; font-size: 13px; transition: background-color .15s; }
+.module-off-btn:hover { background: color-mix(in srgb, var(--c-accent) 10%, transparent); }
 </style>

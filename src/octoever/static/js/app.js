@@ -156,8 +156,12 @@ app.component('left-nav-bar', {
     <button @click="App.toggleSidebar()" title="切换Schema面板 (Ctrl+B)" :class="{active:App.sidebarOpen}">☰</button>
     <span class="nav-divider"></span>
     <div style="flex:1"></div>
-    <a href="/crawl" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="爬虫采集">${Icons.crawler}</a>
-    <a href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能提取">${Icons.sparkle}</a>
+    <!-- 入口按租户能力开关显隐（① §14.4）：判据是 featureOn()（这个空间买没买），
+         不是 can()（这个人有没有权限）—— 后者没有 crawl 键、未知键默认阈值 100，
+         会把 analyst/editor 一起误挡。缺键=开，见 stores/app-store.js。
+         ⚠️ 本段是模板字符串里的 HTML 注释，**不能出现反引号**（会提前结束模板串）。 -->
+    <a v-if="App.featureOn('crawl')" href="/crawl" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="爬虫采集">${Icons.crawler}</a>
+    <a v-if="App.featureOn('extraction')" href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能提取">${Icons.sparkle}</a>
     <button v-if="App.can('semantic')" @click="App.semanticOpen=true" title="语义层配置">${Icons.tag}</button>
     <button v-if="App.can('system_config')" @click="App.datasourceOpen=true" title="数据源管理">${Icons.database}</button>
     <a href="/docs" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="知识库管理">${Icons.doc}</a>
@@ -421,6 +425,48 @@ app.component('schema-panel', {
       <div v-if="previewLoad" style="text-align:center;padding:40px"><span class="spinner"></span></div>
     </div></div>
   </aside>`,
+});
+
+/* 模块未开通 —— 数据问答整页空态（① §7.3）
+ *
+ * 🔴 **为什么必须有这一页**：数据问答就是门户主壳 `/` 本身，**没有入口可以隐藏**。
+ * D3（超管不豁免）之下，关掉 nl2sql 后连平台方自己进来也是满屏 403 ——
+ * 没有这一页，看起来就是「系统坏了」，而不是「这个空间没买这个模块」。
+ *
+ * ⚠️ **没有直接复用 `welcome-view`**：那个组件里有示例卡片（点了直接 `Q.doQuery()`）、
+ * 「大家都在问」热词（点了也直发），全是**对话入口**；而本页的要求恰恰是「不给对话入口」。
+ * 复用的是它的**样式类**（`.welcome*`）与视觉形态，不是它的行为。
+ * 表单式的「去开通」入口也刻意不给 —— 开关是超管在「系统配置 → 空间管理」里改的，
+ * 普通用户点了只会拿到 403。
+ */
+app.component('module-off-view', {
+  computed: {
+    otherModules() {
+      const out = [];
+      if (App.featureOn('crawl')) out.push({href: '/crawl', label: '爬虫采集'});
+      if (App.featureOn('extraction')) out.push({href: '/extraction', label: '智能提取'});
+      return out;
+    },
+  },
+  // 外层自己撑满 #main 并居中：`.welcome` 本身只是 max-width + auto 边距，
+  // 原本靠 `#chat` 的 flex 布局定位；这里没有 #chat，得自己给一个居中容器。
+  template: `<div style="flex:1;display:flex;align-items:center;justify-content:center;overflow-y:auto;padding:24px 0">
+  <div class="welcome">
+    <div class="welcome-hero">
+      <video class="welcome-logo" src="/img/octoever_vedio.mp4" muted autoplay playsinline></video>
+      <h1>数据问答未开通</h1>
+      <p class="welcome-subtitle">当前空间（{{ App.tenant_id }}）未开通「数据问答」模块</p>
+    </div>
+    <div style="max-width:520px;text-align:center;line-height:1.9;color:var(--text-secondary);font-size:var(--text-base)">
+      <p style="margin:0 0 12px">该模块由管理员在「系统配置 → 空间管理」中按空间开通。<br>开通后刷新本页即可使用。</p>
+      <p v-if="otherModules.length" style="margin:0;color:var(--text-muted);font-size:var(--text-sm)">
+        本空间已开通：
+        <a v-for="m in otherModules" :key="m.href" :href="m.href"
+           style="color:var(--primary);text-decoration:none;margin:0 4px">{{ m.label }}</a>
+      </p>
+    </div>
+  </div>
+  </div>`,
 });
 
 /* Welcome */

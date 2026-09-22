@@ -16,12 +16,13 @@ import logging
 import re
 import time
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 
 from ..api.deps import get_tenant
 from ..api.routes_extraction_utils import _log, _require_role
 from ..config import settings
+from ..utils.module_gate import require_module
 from .access import effective_source, site_health_paused  # B 轮：运行源合并 / 站点暂停注解
 from .access import site_transport_display  # 已归属源限速回显（源级无该键，读站点档）
 from .access import runtime_parse_display  # 详情页解析卡回显（实际生效值 + 逐键出处，只读页口径）
@@ -107,7 +108,12 @@ _PREVIEW_TIMEOUT_SECONDS = 10.0
 # 不落库、不碰站点/源配置（effective_source 已 deepcopy，改动只作用于本次 run_source）。
 _PREVIEW_RENDER_PAGE_TIMEOUT_SECONDS = 60.0
 
-router = APIRouter(prefix="/crawl", tags=["crawl"])
+# 🔴 能力闸门（商业分层）：本 router 下**条条属于爬虫**（站点台账是另一个 router，
+# 同样纯爬虫），所以整片挂闸是安全的 —— 少数几个能整片挂的地方。
+# 对照：routes_query.py 含 /health、routes_extraction_task.py 含 D2 续跑端点，
+# 那两处**必须**逐端点挂。
+router = APIRouter(prefix="/crawl", tags=["crawl"],
+                   dependencies=[Depends(require_module("crawl"))])
 
 
 def _preview_seed(source: dict) -> str:

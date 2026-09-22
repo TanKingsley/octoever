@@ -498,6 +498,11 @@ class TenantUpdateRequest(BaseModel):
     name: str | None = None
     description: str | None = None
     database_url: str | None = None
+    # 按租户能力开关（商业分层）。语义 = **按键合并**，不是整体替换：
+    # 传 {"crawl": False} 只有爬虫被关，另外两个模块**不受影响**。
+    # （反面教材：告警渠道的 config 是整体替换，少回传一个键就等于删掉它 —— 这里刻意不那样。）
+    # 未知键在路由里**拒绝**（400），不静默忽略：静默忽略会让人以为「已经关掉了」而其实没关。
+    features: dict[str, bool] | None = None
 
 class TenantOut(BaseModel):
     id: str
@@ -506,6 +511,9 @@ class TenantOut(BaseModel):
     database_url: str = ""
     created_at: str = ""
     user_count: int = 0
+    # ✅ 已按「缺键 = 开」归一化（utils.tenant_features.features_of）—— 三个键恒存在。
+    # 存量租户读出来是 {}，直接下发空 dict 会让前端把三个模块都画成关闭。
+    features: dict[str, bool] = Field(default_factory=dict)
 
 class TenantSwitchRequest(BaseModel):
     tenant_id: str = Field(..., min_length=1, max_length=64)

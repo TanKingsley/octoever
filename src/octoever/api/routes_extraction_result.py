@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from ..extraction.store import get_extraction_store
+from ..utils.module_gate import require_module
 from ._shared import export_results, save_results_to_db
 from .routes_extraction_utils import _require_role, get_tenant, _log
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["extraction"])
+router = APIRouter(tags=["extraction"],
+                   dependencies=[Depends(require_module("extraction"))])
 
 
 # ═══════════════════════════════════════════════════════════

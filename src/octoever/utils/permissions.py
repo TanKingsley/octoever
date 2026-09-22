@@ -80,14 +80,23 @@ def get_user_info(request: Request) -> dict:
         from ..api.deps import get_user_store
         user = get_user_store().get(username)
         tenant_ids = user.tenant_ids if user else [tenant_id]
+        from ..utils.tenant_features import get_features
         from ..utils.tenant_store import tenant_ids_with_names
         # `permissions` 一并下发：前端要判「这个人能不能进某页」时，阈值直接取这里的能力表，
         # 不必在前端另抄一份 角色→级别 的镜像（前端只比大小，判据仍以服务端为准）。
         # 静态表、非机密；后端 403 永远是权威闸门，前端只是别把没权限的人放进页面。
+        #
+        # `features` 是**当前空间**（JWT 里的 tenant_id）开通了哪些模块，全量下发、所有键都出现
+        # —— 归一在服务端收口，前端不做「缺键=开」的二次推断（那样就有两份默认值实现）。
+        # 前端判据只需 `features[name] !== false`：只有**显式 false** 才隐藏入口（fail-open）。
         return {"username": username, "tenant_id": tenant_id, "tenant_ids": tenant_ids,
                 "role": role, "level": get_role_level(role),
                 "permissions": PERMISSIONS,
+                "features": get_features(tenant_id),
                 "tenant_info": tenant_ids_with_names(tenant_ids)}
     except Exception:
+        # 取不到就**全开**：读不到 ≠ 没开通，宁可放行也不能把客户整个模块关掉。
+        from ..utils.tenant_features import DEFAULT_FEATURES
         return {"username": "", "tenant_id": "default", "tenant_ids": ["default"],
-                "role": "viewer", "level": 0}
+                "role": "viewer", "level": 0,
+                "features": dict(DEFAULT_FEATURES)}

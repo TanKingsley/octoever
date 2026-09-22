@@ -96,45 +96,57 @@ class CrawlScheduler:
             minute_key = time.strftime("%Y-%m-%d %H:%M", now)
             self._maybe_cleanup(now)
             due_skipped = 0  # 到期但未启动（运行重叠/锁/配额拦截）→ 近似队列深度
-            # B 轮：每 tick 一次站点 access 装载 → {ds_id: health} 映射（热循环禁逐源 effective/DB 查）。
-            # 装载失败降级为空映射（站点暂停按未暂停处理，本次 tick 保守放行，下轮再试）。
-            site_health_map: dict[str, dict] = {}
-            try:
-                from .data_source_store import get_data_source_store
-                for _ds in get_data_source_store().list(self._tenant_id):
-                    _ac = _ds.get("access")
-                    if isinstance(_ac, dict) and isinstance(_ac.get("health"), dict):
-                        site_health_map[_ds["id"]] = _ac["health"]
-            except Exception as e:
-                logger.warning("⏰ 站点 health 映射装载失败（本轮站点暂停按未暂停处理）: %s", e)
-            for source in get_crawl_source_store().list(self._tenant_id):
-                if source.get("status") != STATUS_APPROVED or not source.get("enabled"):
-                    continue
-                if is_source_paused(source) or site_health_paused(
-                        site_health_map.get((source.get("data_source_id") or "").strip())):
-                    due_skipped += 1  # 源级或所属站点级反爬暂停冷却期：跳过本轮（到期自动放行）
-                    continue
-                sched = source.get("schedule") or {}
-                if not self._due(sched, now):
-                    continue
-                sid = source.get("id")
-                if self._last_triggered.get(sid) == minute_key:
-                    continue  # 本分钟已触发过
-                if is_running(sid):
-                    due_skipped += 1  # 重叠保护：仍在运行则跳过本次
-                    continue
-                self._last_triggered[sid] = minute_key
-                logger.info("⏰ 爬虫定时触发: [%s] @ %s", source.get("name"), minute_key)
+            # 🔴 能力闸门（商业分层）**只包住「源触发」这一段**。
+            #
+            # 绝不能写成 _tick 开头 `return`：`_retry_due_runs` 在本段**之后**（下面一行），
+            # 开头 return 会把禁用租户的**全部到期重试**一起杀掉 —— 正面违反决策 D2，
+            # 且验收项「关掉 crawl 后已排队的 retry 仍然执行」会当场变红。
+            #
+            # 另外这里也不逐源 raise：逐源 raise 会让 due_skipped 随租户的采集源数量每分钟累加，
+            # 经 metrics.set_queue_depth 表现为「队列积压」—— 一个已关闭的租户在监控上看起来像在积压。
+            # 整段跳过 ⇒ due_skipped 恒 0，监控口径干净。
+            from ..utils.tenant_features import is_enabled
+            if is_enabled(self._tenant_id, "crawl"):
+                # B 轮：每 tick 一次站点 access 装载 → {ds_id: health} 映射（热循环禁逐源 effective/DB 查）。
+                # 装载失败降级为空映射（站点暂停按未暂停处理，本次 tick 保守放行，下轮再试）。
+                site_health_map: dict[str, dict] = {}
                 try:
-                    # 真·单行持续任务：有定时源走常驻父行复用（crawl_continuous_schedule 开时），
-                    # 每轮不新建 crawl_runs 行，只写 crawl_run_rounds 账本并累加父行。
-                    await launch_run(source, self._tenant_id, trigger="schedule",
-                                     continuous=_continuous_enabled())
-                except RuntimeError as e:
-                    due_skipped += 1  # 配额/单飞锁等拦截 → 下轮再试
-                    logger.warning("⏰ 爬虫定时触发被拦截 [%s]: %s", source.get("name"), e)
+                    from .data_source_store import get_data_source_store
+                    for _ds in get_data_source_store().list(self._tenant_id):
+                        _ac = _ds.get("access")
+                        if isinstance(_ac, dict) and isinstance(_ac.get("health"), dict):
+                            site_health_map[_ds["id"]] = _ac["health"]
                 except Exception as e:
-                    logger.error("⏰ 爬虫定时触发失败 [%s]: %s", source.get("name"), type(e).__name__)
+                    logger.warning("⏰ 站点 health 映射装载失败（本轮站点暂停按未暂停处理）: %s", e)
+                for source in get_crawl_source_store().list(self._tenant_id):
+                    if source.get("status") != STATUS_APPROVED or not source.get("enabled"):
+                        continue
+                    if is_source_paused(source) or site_health_paused(
+                            site_health_map.get((source.get("data_source_id") or "").strip())):
+                        due_skipped += 1  # 源级或所属站点级反爬暂停冷却期：跳过本轮（到期自动放行）
+                        continue
+                    sched = source.get("schedule") or {}
+                    if not self._due(sched, now):
+                        continue
+                    sid = source.get("id")
+                    if self._last_triggered.get(sid) == minute_key:
+                        continue  # 本分钟已触发过
+                    if is_running(sid):
+                        due_skipped += 1  # 重叠保护：仍在运行则跳过本次
+                        continue
+                    self._last_triggered[sid] = minute_key
+                    logger.info("⏰ 爬虫定时触发: [%s] @ %s", source.get("name"), minute_key)
+                    try:
+                        # 真·单行持续任务：有定时源走常驻父行复用（crawl_continuous_schedule 开时），
+                        # 每轮不新建 crawl_runs 行，只写 crawl_run_rounds 账本并累加父行。
+                        await launch_run(source, self._tenant_id, trigger="schedule",
+                                         continuous=_continuous_enabled())
+                    except RuntimeError as e:
+                        due_skipped += 1  # 配额/单飞锁等拦截 → 下轮再试
+                        logger.warning("⏰ 爬虫定时触发被拦截 [%s]: %s", source.get("name"), e)
+                    except Exception as e:
+                        logger.error("⏰ 爬虫定时触发失败 [%s]: %s", source.get("name"), type(e).__name__)
+            # 🔴 重试阶段**在闸门之外**，始终执行（D2：已进入系统的工作要走完）。
             await self._retry_due_runs(minute_key)
             metrics.set_queue_depth(self._tenant_id, due_skipped)
 

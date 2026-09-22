@@ -82,6 +82,13 @@ class ExtractionScheduler:
         async with distributed_lock(f"extraction:scheduler:{self._tenant_id}", timeout=0) as acquired:
             if not acquired:
                 return  # 其他实例正在补齐（已覆盖本租户全部任务，无需再补）
+            # 🔴 能力闸门（商业分层）：模块未开通 ⇒ 不补齐。
+            # 必须在**建行之前**早退：本方法是先 create_task 建行（:113）再 run_task（:114），
+            # 只靠 run_task 里的闸门拦的话，禁用租户**每次应用重启都会新增一条永远 pending 的
+            # 「补齐」行**（每个定时任务一条），无人回收。
+            from ..utils.tenant_features import is_enabled
+            if not is_enabled(self._tenant_id, "extraction"):
+                return
             now_str = _time.strftime("%Y-%m-%d %H:%M")
             tasks = self._store.list_tasks(limit=9999)
             caught = 0
@@ -162,6 +169,13 @@ class ExtractionScheduler:
                 self._maybe_cleanup(now)
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"⏰ 提取存储生命周期清理异常: {e}")
+
+            # 🔴 能力闸门（商业分层）：模块未开通 ⇒ 本轮不触发任何定时任务。
+            # **放在 _maybe_cleanup 之后** —— 清理是卫生工作，不是「新进入系统的工作」，
+            # 停掉它会让禁用租户的数据无限增长，与「闸门只挡新进入系统的工作」这条不变式同向。
+            from ..utils.tenant_features import is_enabled
+            if not is_enabled(self._tenant_id, "extraction"):
+                return
 
             tasks = self._store.list_tasks(limit=9999)
             for task in tasks:

@@ -243,6 +243,106 @@ RECORD_TYPE_LABELS: dict[str, str] = {
 
 
 # ═══════════════════════════════════════════════════════════
+# MODULE_ROUTES：HTTP 端点 → 模块归属（能力开关第 2 层闸门）
+# ═══════════════════════════════════════════════════════════
+# ⚠️ 这里只是**归属声明**，本身不拦任何请求。真正生效的是逐端点的
+#    `dependencies=[Depends(require_module(...))]`（utils/module_gate.py）。
+#    两者必须一致，由 tests/test_module_routes_coverage.py 双向校验：
+#      · 声明了却没挂闸 → 静默漏门（半年后没人记得）
+#      · 挂了闸却没声明 → 归属漂移，测试当场红
+#
+# 🔴 匹配是「精确 or 段边界」，**不许裸 startswith**：已实测 /api/v1/export（数据问答）
+#    与 /api/v1/export-report（平台）会撞车 —— 裸前缀会变成「关掉数据问答 ⇒ 一个平台
+#    功能静默失效」，且没有任何测试会红。实现见下方 matches_module。
+MODULE_ROUTES: dict[str, tuple[str, ...]] = {
+    # 爬虫两个 router（routes.py + data_source_routes.py）都挂在 /crawl 前缀下。
+    "crawl": ("/api/v1/crawl",),
+    # 提取：config/model/result 三个子 router 整片挂闸；task 子 router 逐端点挂，
+    # 因为其中两个是 D2 的续跑入口（见 GATE_EXEMPT_PATHS）。
+    "extraction": ("/api/v1/extraction",),
+    # 数据问答**没有统一前缀** ⇒ 只能显式枚举。范围 = routes_query.py 的全部端点
+    # 减掉 /health 与 /system 两个平台端点（见 NON_MODULE_ROUTES）。
+    "nl2sql": (
+        "/api/v1/schema",       # 段边界：含 /schema/index、/schema/profile、/schema/preview/{table}
+        "/api/v1/query",
+        "/api/v1/query/stream",
+        "/api/v1/export",       # 段边界：**不会**命中平台的 /api/v1/export-report
+        "/api/v1/format-sql",
+        "/api/v1/execute",
+        "/api/v1/execute-curated",
+        "/api/v1/polish-text",
+        "/api/v1/generate-report",
+        "/api/v1/analyze",
+    ),
+}
+
+# D2「已进入系统的工作要走完」的 HTTP 续跑入口 —— 必须放行。
+# 提取：三个端点都落在 /api/v1/extraction 前缀内，整片挂闸会把它们一起 403 ⇒ 正面违反 D2。
+#   · /progress 是 SSE，打开 pending/paused 行时会 run_task(origin="resume")（api/_shared.py）
+#     —— 设计稿 §6.4 的例外清单只写了 retry/resume 两个，**漏了这条**（勘误已记入设计稿）。
+# 爬虫：无 HTTP 续跑端点（继续抓取走 POST /sources/{id}/run，那**是**新工作，照拦）。
+GATE_EXEMPT_PATHS: frozenset[str] = frozenset({
+    "/api/v1/extraction/tasks/{task_id}/retry",
+    "/api/v1/extraction/tasks/{task_id}/resume",
+    "/api/v1/extraction/tasks/{task_id}/progress",
+})
+
+# 不属于任何模块的 `/api/v1` 前缀 —— 平台层与共享面。
+#
+# 🔴 归到这里 **≠** 这些端点属于「平台」。它只表示**本轮不随模块开关一并关闭**。
+#    分类口径：端点是否**只**为某一个可售卖模块的工作流服务。
+#    语义层、问答历史、会话、问题库、示例、看板等是模块周边的**共享面**，
+#    本轮按平台层处理（设计稿 §6.4 的 nl2sql 清单也只到 routes_query.py 这一层）。
+#    ⇒ 已知边界，不是遗漏：关掉数据问答后，这些读写面仍然可用。
+#    要收紧时改这张表 + 对应端点挂闸 + 跑 tests/test_module_routes_coverage.py。
+NON_MODULE_ROUTES: tuple[str, ...] = (
+    "/api/v1/admin",
+    "/api/v1/alerts",
+    "/api/v1/annotations",
+    "/api/v1/audit-log",
+    "/api/v1/auth",
+    "/api/v1/boards",
+    "/api/v1/cache",
+    "/api/v1/chains",
+    "/api/v1/conversations",
+    "/api/v1/cost",
+    "/api/v1/dml",
+    "/api/v1/docs",
+    "/api/v1/email-schedule",
+    "/api/v1/examples",
+    "/api/v1/export-report",     # ⚠️ 与数据问答的 /api/v1/export 同族不同物，靠段边界区分
+    "/api/v1/favorites",
+    "/api/v1/health",            # 🔴 永不挂闸：判 unhealthy 会让容器被反复重启
+    "/api/v1/history",
+    "/api/v1/insight-feedback",
+    "/api/v1/insight-templates",
+    "/api/v1/kb",
+    "/api/v1/masking",
+    "/api/v1/prompts",
+    "/api/v1/review",
+    "/api/v1/schedule",
+    "/api/v1/semantic",
+    "/api/v1/shares",
+    "/api/v1/stats",
+    "/api/v1/system",            # 🔴 永不挂闸：排障入口
+)
+
+
+def matches_module(path: str, prefixes: tuple[str, ...]) -> bool:
+    """精确匹配，或**段边界**匹配（前缀不是以 / 收尾时按 + "/" 判）。
+
+    /api/v1/export        → 命中 "/api/v1/export"      ✓
+    /api/v1/export-report → 不命中（下一段是 "-report" 而非 "/"）✓
+    /api/v1/schema/index  → 命中 "/api/v1/schema"      ✓
+    /api/v1/schemas       → 不命中                     ✓
+    """
+    for p in prefixes:
+        if path == p or path.startswith(p if p.endswith("/") else p + "/"):
+            return True
+    return False
+
+
+# ═══════════════════════════════════════════════════════════
 # 存储层
 # ═══════════════════════════════════════════════════════════
 

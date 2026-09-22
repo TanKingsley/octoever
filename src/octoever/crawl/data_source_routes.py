@@ -18,11 +18,12 @@ import logging
 import re
 from datetime import date
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from ..api.deps import get_tenant
 from ..api.routes_extraction_utils import _log, _require_role
 from ..config import settings
+from ..utils.module_gate import require_module
 from .col_type_store import get_col_type_store
 from .data_source_store import (CAT_SEG_MAX, CAT_SEP, URL_TYPES,  # 分类解析口径单一事实源（后端只此一份）
                                 cat_join, cat_parts, get_data_source_store)
@@ -34,7 +35,11 @@ from .template_store import get_crawl_template_store
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/crawl", tags=["crawl"])
+# 🔴 能力闸门（商业分层）：本 router 全是爬虫站点台账，条条属于爬虫 ⇒ 整片挂闸。
+# ⚠️ `POST /data-sources/{ds_id}/resume` 是「站点反爬暂停的恢复」，**不是** D2 的
+#    「已进入系统的工作续跑」—— 它本身不拉起任何任务，照拦。
+router = APIRouter(prefix="/crawl", tags=["crawl"],
+                   dependencies=[Depends(require_module("crawl"))])
 
 
 def _store():

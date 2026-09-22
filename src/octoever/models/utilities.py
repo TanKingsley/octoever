@@ -219,6 +219,39 @@ def ensure_board_columns(engine) -> list[str]:
     return added
 
 
+# ── 幂等补列：tenants 表加能力开关（商业分层） ──
+
+_TENANT_NEW_COLS = [
+    # 🔴 必须可空、绝不加 NOT NULL 默认值。
+    # ① 存量租户读出来是 NULL/{}，判定函数按「缺键 = 开」处理（见 utils/tenant_features.py）
+    # ② 可空还有个附带好处：回滚时只需回代码、不必 down 迁移（设计稿 §15.2）
+    ("features", "JSON"),
+]
+
+
+def ensure_tenant_feature_columns(engine) -> list[str]:
+    """给已有 tenants 表补 features 列（幂等，跨 SQLite/MySQL）。
+
+    与 ensure_board_columns 同款写法：create_all 只建缺失的表、不会给已存在的表加列，
+    这里先自省再 ALTER。在 alembic 与 create_all 两种模式下都执行，
+    防「重启新代码但迁移未升级」时能力判定缺列。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    existing = {c["name"] for c in inspector.get_columns("tenants")}
+    added: list[str] = []
+    with engine.connect() as conn:
+        for col, ddl in _TENANT_NEW_COLS:
+            if col not in existing:
+                conn.execute(sa_text(f"ALTER TABLE tenants ADD COLUMN {col} {ddl}"))
+                added.append(col)
+        conn.commit()
+    if added:
+        logger.info(f"🏢 tenants 表补列: {', '.join(added)}")
+    return added
+
+
 # ── 幂等补列：shares 表加分享类型（单卡 / 整板合集） ──
 
 _SHARE_NEW_COLS = [

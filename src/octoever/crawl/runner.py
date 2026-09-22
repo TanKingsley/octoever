@@ -161,6 +161,22 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
     from .quota import QuotaExceeded, budget
     from .runs_store import (fail_continuous_run, find_active_run, finish_run,
                              finish_continuous_round, start_continuous_round, start_run)
+    from ..utils.tenant_features import is_enabled
+
+    # 🔴 能力闸门（商业分层）：模块未开通 ⇒ 拒绝启动**新**工作。
+    # 放在抢配额锁**之前**：被拦时不烧配额、不抢锁、不建任务行。
+    # `trigger="schedule_retry"` 放行 —— 失败重试是「已进入系统的工作」的续跑，不是新工作（决策 D2）。
+    #
+    # 必须抛 RuntimeError，**不要新造异常类型**：调用方对它已有既定待遇 ——
+    #   调度器（scheduler.py:133）→ due_skipped += 1 + warning，**不建失败 run、不发告警**；
+    #   手动路由（routes.py:913-916）→ HTTP 409。
+    # 自造异常会掉进 scheduler.py:136 的 `except Exception` → 每分钟每源一条 ERROR，
+    # 日志里看着像故障、实际是正常行为，运维会被误导。
+    #
+    # ⚠️ 反向耦合：scheduler.py:202 的 `except RuntimeError` 会 reschedule_retry(+5min)。
+    # 所以 `schedule_retry` 若哪天被误拦，不是静默丢弃，而是**每 5 分钟无限重排**（不报错、不告警）。
+    if trigger != "schedule_retry" and not is_enabled(tenant_id, "crawl"):
+        raise RuntimeError("模块未开通：爬虫采集")
 
     # 配额原子预留（B7）：租户级分布式锁内串行化「查余额 → 建行预留」，两个源并发启动
     # 不能同时过检（原实现先查余额、落账在 finish_run，跨源并发各读到同一余额 → 超配额）。

@@ -1,0 +1,217 @@
+"""端点归属覆盖率 —— 能力闸门（商业分层）真正的交付物。
+
+没有这个测试，半年后有人加了新端点没人归类，就是一道**静默的漏门**；
+有了它，漏门当场红。三条断言：
+
+1. 每个 `/api/v1/*` 路径要么归某个模块、要么明确归平台层 —— 不允许「未知归属」；
+2. 任意两个模块的路径集合**无交集**（`/api/v1/export` vs `/api/v1/export-report`
+   那类撞车当场红 —— 这是唯一能自动发现「新增端点与既有模块前缀撞车」的机制）；
+3. 声明与实际一致：`MODULE_ROUTES` 说该挂闸的端点，路由上**真的**挂了闸。
+   🔴 只断言「归属表写得对」是不够的 —— 表里写了、装饰器上忘了加，一样是漏门。
+   靠 `require_module` 在依赖函数上留的 `__module_gate__` 标记把两边对上。
+
+⚠️ FastAPI ≥0.141 把 `include_router` 的结果包成 `_IncludedRouter`（惰性展开），
+`app.routes` 里直接看不到 APIRoute —— 必须走 `effective_route_contexts()`。见 `_iter_ctx`。
+"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.routing import APIRoute
+
+from octoever.cost.store import (
+    GATE_EXEMPT_PATHS,
+    MODULE_ROUTES,
+    NON_MODULE_ROUTES,
+    matches_module,
+)
+from octoever.main import app
+
+API_PREFIX = "/api/v1"
+
+
+def _iter_ctx(routes):
+    """把 app.routes 展平成可读 (path, methods, dependencies) 的路由上下文。
+
+    三种形态都要处理：_IncludedRouter（惰性包裹）、APIRoute（顶层页面路由）、
+    以及普通 APIRouter/Mount（`.routes` 递归）。
+    """
+    from fastapi.routing import _IncludedRouter
+
+    for r in routes:
+        if isinstance(r, _IncludedRouter):
+            yield from r.effective_route_contexts()
+        elif isinstance(r, APIRoute):
+            yield r
+        elif hasattr(r, "routes"):
+            yield from _iter_ctx(r.routes)
+
+
+def _api_ctxs() -> list:
+    out = []
+    for ctx in _iter_ctx(app.routes):
+        path = getattr(ctx, "path", None)
+        if not path or not path.startswith(API_PREFIX):
+            continue
+        out.append(ctx)
+    return out
+
+
+def _deps_of(ctx) -> list:
+    deps = getattr(ctx, "dependencies", None)
+    if deps is not None:
+        return list(deps)
+    orig = getattr(ctx, "original_route", None)
+    return list(getattr(orig, "dependencies", []) or [])
+
+
+def _gate_of(ctx) -> str | None:
+    """这个端点上实际挂着的能力闸门（模块名）；没挂返回 None。"""
+    for d in _deps_of(ctx):
+        mod = getattr(getattr(d, "dependency", None), "__module_gate__", None)
+        if mod:
+            return mod
+    return None
+
+
+def _path_of(ctx) -> str:
+    return getattr(ctx, "path", "") or getattr(getattr(ctx, "starlette_route", None), "path", "")
+
+
+def _module_of(path: str) -> str | None:
+    for name, prefixes in MODULE_ROUTES.items():
+        if matches_module(path, prefixes):
+            return name
+    return None
+
+
+ALL_CTXS = None  # 惰性：模块导入期就建 app 太早，首次用到再算
+
+
+def _all():
+    global ALL_CTXS
+    if ALL_CTXS is None:
+        ALL_CTXS = _api_ctxs()
+    return ALL_CTXS
+
+
+# ═══════════════════════════════════════════════════════════
+# 1. 归属完备
+# ═══════════════════════════════════════════════════════════
+
+def test_every_api_route_is_classified():
+    """每个 /api/v1 路径要么属于某模块，要么明确归平台层。"""
+    unclassified = []
+    for ctx in _all():
+        path = _path_of(ctx)
+        if _module_of(path) is not None:
+            continue
+        if not matches_module(path, NON_MODULE_ROUTES):
+            unclassified.append(path)
+    assert not unclassified, (
+        "以下端点既不属于任何模块、也没归入平台层 —— 新加端点请补 cost/store.py 的 "
+        f"MODULE_ROUTES 或 NON_MODULE_ROUTES：\n  " + "\n  ".join(sorted(set(unclassified)))
+    )
+
+
+def test_route_sample_is_non_empty():
+    """防空转：枚举机制坏掉时（比如 FastAPI 换了包法）本文件其余断言会全部空过。"""
+    paths = {_path_of(c) for c in _all()}
+    assert len(paths) > 200, f"只枚举到 {len(paths)} 个 /api/v1 路径，枚举机制可能已失效"
+    assert "/api/v1/health" in paths
+    assert "/api/v1/query" in paths
+
+
+# ═══════════════════════════════════════════════════════════
+# 2. 两两无交集
+# ═══════════════════════════════════════════════════════════
+
+def test_module_path_sets_are_pairwise_disjoint():
+    """任意两模块的路径集合无交集 —— 前缀撞车当场红。"""
+    by_module: dict[str, set[str]] = {}
+    for ctx in _all():
+        mod = _module_of(_path_of(ctx))
+        if mod:
+            by_module.setdefault(mod, set()).add(_path_of(ctx))
+
+    names = sorted(by_module)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            overlap = by_module[a] & by_module[b]
+            assert not overlap, (
+                f"模块 {a} 与 {b} 的路径集合有交集：{sorted(overlap)}\n"
+                "（多半是前缀匹配越界 —— 检查 cost/store.matches_module 的段边界语义）"
+            )
+
+
+def test_export_family_does_not_collide():
+    """🔴 已实测的撞车点：数据问答的 /api/v1/export ≠ 平台的 /api/v1/export-report。"""
+    assert matches_module("/api/v1/export", MODULE_ROUTES["nl2sql"])
+    assert not matches_module("/api/v1/export-report", MODULE_ROUTES["nl2sql"])
+    # 若哪天有人把 nl2sql 的 "/api/v1/export" 改成裸 startswith，这条会红
+    assert _module_of("/api/v1/export-report") is None
+
+
+# ═══════════════════════════════════════════════════════════
+# 3. 平台端点永不被模块命中
+# ═══════════════════════════════════════════════════════════
+
+@pytest.mark.parametrize("path", [
+    "/api/v1/health",   # 🔴 挂了闸 ⇒ 403 ⇒ 容器被判 unhealthy ⇒ 反复重启 ⇒ 全站故障
+    "/api/v1/system",   # 🔴 排障入口
+    "/api/v1/admin/tenants",
+    "/api/v1/auth/me",
+    "/api/v1/cost/stats",
+])
+def test_platform_routes_never_matched_by_module(path):
+    for name, prefixes in MODULE_ROUTES.items():
+        assert not matches_module(path, prefixes), f"平台端点 {path} 被模块 {name} 命中"
+    assert _module_of(path) is None
+
+
+def test_platform_routes_never_gated():
+    """上一条的**事实**版：这些端点上确实没挂任何模块闸门。"""
+    seen = {_path_of(c): _gate_of(c) for c in _all()}
+    for path in ("/api/v1/health", "/api/v1/system"):
+        assert seen.get(path) is None, f"{path} 竟然挂了闸门 {seen.get(path)}"
+
+
+# ═══════════════════════════════════════════════════════════
+# 4. 声明 == 实际（本文件最要紧的一条）
+# ═══════════════════════════════════════════════════════════
+
+def test_declared_gates_match_applied_gates():
+    """归属表说该挂闸的端点，路由上真的挂了；例外清单也真的被排除了。"""
+    mismatched = []
+    for ctx in _all():
+        path = _path_of(ctx)
+        applied = _gate_of(ctx)
+        if path in GATE_EXEMPT_PATHS:
+            want = None
+        else:
+            want = _module_of(path)
+        if applied != want:
+            mismatched.append((path, sorted(getattr(ctx, "methods", None) or []), want, applied))
+    assert not mismatched, (
+        "「声明 vs 实际」不符（path, methods, 应有闸门, 实际闸门）：\n  "
+        + "\n  ".join(map(str, mismatched))
+    )
+
+
+def test_exempt_paths_all_exist():
+    """例外清单里的路径必须真实存在 —— 写错一个字就等于「以为放行了，其实没这条」。"""
+    paths = {_path_of(c) for c in _all()}
+    for p in sorted(GATE_EXEMPT_PATHS):
+        assert p in paths, f"GATE_EXEMPT_PATHS 里的 {p} 在路由表里不存在"
+
+
+def test_gate_covers_every_module_route():
+    """每个模块至少真挂了闸（不是整张表空转）。"""
+    counts: dict[str, int] = {}
+    for ctx in _all():
+        g = _gate_of(ctx)
+        if g:
+            counts[g] = counts.get(g, 0) + 1
+    assert set(counts) == set(MODULE_ROUTES), f"这些模块一个端点都没挂闸: {set(MODULE_ROUTES) - set(counts)}"
+    for name, n in counts.items():
+        assert n >= 5, f"模块 {name} 只挂了 {n} 个端点，疑似漏挂"

@@ -8,7 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, AsyncGenerator, Callable
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse, Response
 import openpyxl
 
@@ -23,6 +23,7 @@ from ..llm.base import GenerationResult
 from ..llm.langchain_agent import LangChainSQLAgent
 from ..auth import create_token, UserStore
 from ..utils.tracing import trace_context
+from ..utils.module_gate import require_module
 from .pipeline import run_pipeline, _classify_intent
 from .deps import (
     get_tenant, fix_llm_json, insight_to_text,
@@ -76,6 +77,13 @@ _start_time = __import__("time").time()
 
 import platform as _platform
 _start_time = time.time()
+
+# 🔴 能力闸门（商业分层）：本文件是数据问答的 HTTP 面，但**不能整片 router 挂闸** ——
+# 下面 /system 与 /health 是同 router 的平台端点，挂上闸门会让
+# `/api/v1/health` 返回 403 ⇒ **容器被判 unhealthy → 反复重启 → 全站故障**。
+# 所以逐端点挂：除 /system、/health 外全部。归属声明见 cost/store.py 的 MODULE_ROUTES。
+_GATE = [Depends(require_module("nl2sql"))]
+
 
 @router.get("/system")
 async def system_info(request: Request):
@@ -170,7 +178,7 @@ async def health_check(request: Request, response: Response):
     )
 
 
-@router.get("/schema", response_model=SchemaInfo)
+@router.get("/schema", response_model=SchemaInfo, dependencies=_GATE)
 async def get_schema(request: Request, datasource_id: str | None = None, db_name: str | None = None,
                      ignore_scope: bool = False, db_names: str | None = None):
     """获取数据库完整 schema 信息。
@@ -249,7 +257,7 @@ def _prune_stale_cache(tables, tenant_id: str, datasource_id: str | None,
         return 0
 
 
-@router.post("/schema/index")
+@router.post("/schema/index", dependencies=_GATE)
 async def index_schema(request: Request, datasource_id: str | None = None, db_name: str | None = None,
                        db_names: str | None = None):
     """手动重建 schema 向量索引。db_names 逗号分隔多库选择，≥2 触发跨库重建。"""
@@ -296,7 +304,7 @@ async def index_schema(request: Request, datasource_id: str | None = None, db_na
     return {"status": "ok", "indexed_tables": len(tables), "pruned": pruned}
 
 
-@router.get("/schema/profile")
+@router.get("/schema/profile", dependencies=_GATE)
 async def get_schema_profile(request: Request, table: str | None = None, datasource_id: str | None = None,
                              db_name: str | None = None, db_names: str | None = None):
     """获取表数据画像：行数、列 NULL 比例、去重值数。
@@ -376,7 +384,7 @@ _CHAT_KEYWORDS = [
 ]
 
 
-@router.get("/schema/preview/{table_name}")
+@router.get("/schema/preview/{table_name}", dependencies=_GATE)
 async def preview_table(request: Request, table_name: str, datasource_id: str | None = None, db_name: str | None = None,
                         db_names: str | None = None):
     """预览单张表：列信息 + 样例数据（0 LLM 调用，复用采样缓存）。
@@ -1081,7 +1089,7 @@ async def _build_meta_result(question: str, tenant_id: str, datasource_id: str |
     }
 
 
-@router.post("/query", response_model=SQLResult)
+@router.post("/query", response_model=SQLResult, dependencies=_GATE)
 async def natural_language_query(req: NLQueryRequest, request: Request):
     """核心接口：自然语言 → SQL → (可选执行)。"""
     request_id = uuid.uuid4().hex[:8]
@@ -1113,12 +1121,17 @@ async def natural_language_query(req: NLQueryRequest, request: Request):
                                       db_names=req.db_names)
             logger.info(f"[{request_id}] 请求完成，总耗时 {time.perf_counter()-t0:.3f}s")
             return SQLResult(**data)
+        except HTTPException:
+            # 显式 HTTP 错误（如 run_pipeline 的能力闸门 403）照原样透传。
+            # 🔴 必须排在 except Exception 之前：HTTPException 是 Exception 子类，
+            # 少这一条则「模块未开通」在用户侧表现为 500「查询处理失败」。
+            raise
         except Exception as e:
             logger.exception(f"[{request_id}] 查询失败")
             raise HTTPException(status_code=500, detail="查询处理失败，请检查服务日志或稍后重试")
 
 
-@router.post("/query/stream")
+@router.post("/query/stream", dependencies=_GATE)
 async def natural_language_query_stream(req: NLQueryRequest, request: Request):
     """SSE 流式查询：每个阶段实时推送进度事件。
 
@@ -1193,6 +1206,13 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
                     'is_dml': data.get('is_dml', False),
                     'as_of_note': data.get('as_of_note', ''),
                 })
+            except HTTPException as e:
+                # 响应头此时早已发出 ⇒ 改不了状态码，只能作为流内错误事件送达。
+                # code 供前端区分「模块未开通」与真正的运行失败。
+                logger.info(f"[{request_id}] SSE 查询被拒: {e.detail}")
+                await queue.put({
+                    'stage': 'error', 'error': e.detail, 'code': 'module_disabled',
+                })
             except Exception as e:
                 logger.exception(f"[{request_id}] SSE 查询失败")
                 await queue.put({
@@ -1237,7 +1257,9 @@ def _csv_cell_safe(value) -> str:
     return s
 
 
-@router.post("/export")
+# ⚠️ 段边界匹配：这里只拦 /api/v1/export，**不会**命中平台的 /api/v1/export-report
+# （那是 routes_crud_insight.py 的报告导出）。见 cost/store.matches_module。
+@router.post("/export", dependencies=_GATE)
 async def export_data(request: Request, req: ExportRequest):
     """导出查询结果为 XLSX 或 CSV 文件。"""
     logger.info(f"数据导出: format={req.format} rows={len(req.rows)}")
@@ -1299,7 +1321,7 @@ async def export_data(request: Request, req: ExportRequest):
         raise HTTPException(status_code=501, detail="openpyxl not installed. pip install openpyxl")
 
 
-@router.post("/format-sql")
+@router.post("/format-sql", dependencies=_GATE)
 async def format_sql(request: Request, req: FormatSQLRequest):
     """格式化 SQL（用于前端 SQL 编辑器美化）。"""
     from ..validator.sql_validator import SQLValidator
@@ -1333,7 +1355,7 @@ def _clean_execute_rows(result) -> list[list[Any]]:
     return clean_rows
 
 
-@router.post("/execute", response_model=SQLResult)
+@router.post("/execute", response_model=SQLResult, dependencies=_GATE)
 async def execute_sql(req: ExecuteSQLRequest, request: Request):
     """直接执行 SQL（安全模式：只读 + 超时 + 行数限制）。"""
     # 角色门控：直接执行原始 SQL 属于分析师及以上能力，viewer/editor 走自然语言查询接口
@@ -1368,7 +1390,7 @@ async def execute_sql(req: ExecuteSQLRequest, request: Request):
     )
 
 
-@router.post("/execute-curated", response_model=SQLResult)
+@router.post("/execute-curated", response_model=SQLResult, dependencies=_GATE)
 async def execute_curated(req: ExecuteCuratedRequest, request: Request):
     """点选即查：按已发布策展来源执行 SQL（viewer 可调）。
 
@@ -1440,7 +1462,7 @@ async def execute_curated(req: ExecuteCuratedRequest, request: Request):
     )
 
 
-@router.post("/polish-text")
+@router.post("/polish-text", dependencies=_GATE)
 async def polish_text(request: Request, req: dict):
     """用轻量 LLM 润色文本（静默，不记录历史）。"""
     text = req.get("text", "").strip()
@@ -1457,7 +1479,7 @@ async def polish_text(request: Request, req: dict):
     return {"original": text, "polished": (response.content or "").strip()}
 
 
-@router.post("/generate-report")
+@router.post("/generate-report", dependencies=_GATE)
 async def generate_report(req: dict, request: Request):
     """基于看板数据生成自然语言周报/月报。"""
     cards = req.get("cards", [])
@@ -1498,7 +1520,7 @@ async def generate_report(req: dict, request: Request):
 
 # ---- 轻量分析（直接调 LLM，不走 SQL 管线） ----
 
-@router.post("/analyze")
+@router.post("/analyze", dependencies=_GATE)
 async def analyze_data(req: dict, request: Request):
     """直接调 LLM 分析数据，不触发 SQL 管线。"""
     from ..interpreter import _get_light_llm

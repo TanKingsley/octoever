@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..extraction.store import ExtractionConfig, get_extraction_store
+from ..utils.module_gate import require_module
 from .routes_extraction_utils import _require_role, get_tenant, _log
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["extraction"])
+router = APIRouter(tags=["extraction"],
+                   dependencies=[Depends(require_module("extraction"))])
 
 
 @router.get("/configs")
