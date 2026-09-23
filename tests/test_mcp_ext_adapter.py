@@ -58,32 +58,30 @@ def _remote(name="fetch_page", *, description="取一个页面", schema=_UNSET, 
 
 @pytest.fixture
 def wired(monkeypatch):
-    """把装配路径的四处外部依赖换成可控的：平台配置 / 租户开关 / 空间能力包闸门 / 发现缓存。
+    """把装配路径的四处外部依赖换成可控的：平台配置 / 租户开关 / 空间停用表 / 发现缓存。
 
-    🔴 **`mcp_ext_skills` 必须一起 patch**（⑥ 加的空间侧逐能力包闸门）。不补这一行的话，
-    这一批用例会去**读真库**、拿到空集合 ⇒ 每个能力包都被判成"本空间没勾"
-    ⇒ **全部装配出 0 个 spec** ⇒ 集体变红，而红的原因和它们各自要测的东西毫无关系。
+    🔴 **`mcp_ext_disabled_skills` 必须一起 patch**（⑥ 加的空间侧逐能力包闸门）。
+    它是**停用表**：默认值取**空集 = 全开** —— 保持既有用例的原意（它们测的是
+    **平台侧**那几道闸门，不是空间侧这道）。
 
-    默认值取"**这个空间勾了平台上配的每一个包**" —— 保持既有用例的原意：
-    它们测的是**平台侧**那几道闸门，不是空间侧这道。
+    🔴🔴 **这个默认值是"退化值"**：空集既是夹具默认值、也是生产读库失败的回落值、
+    还是"库里根本没写这个键"的常态 ⇒ **把上面那行 `monkeypatch.setattr` 整个删掉，
+    本文件其余用例仍然全绿**（翻转前不是这样：旧夹具的默认值要真算一遍 `skills_of`）。
+    ⇒ 用 `test_wired_space_gate_are_live`（本文件末尾）显式传一个**非空**停用集来兜底，
+    那是唯一会因此变红的地方。**别把这里改成非空默认值** —— 那会让本文件几十个
+    测平台侧闸门的用例一起被空间侧噪声污染。
     """
-    import octoever.mcp_ext as mcp_ext_pkg
     import octoever.mcp_ext.config_store as cs
 
-    def _wire(servers, *, allow=(), enabled=True, tenant_on=True, space_keys=None):
+    def _wire(servers, *, allow=(), enabled=True, tenant_on=True, off=None):
         cfg = {"enabled": enabled, "internal_host_allowlist": list(allow),
                "servers": servers}
         monkeypatch.setattr(cs, "load_config", lambda **kw: cfg)
         monkeypatch.setattr(loader, "mcp_ext_enabled", lambda _tid: tenant_on)
-        if space_keys is None:
-            keys = frozenset(
-                mcp_ext_pkg.skill_key(s["id"], sk["id"])
-                for s in servers
-                for sk in cs.skills_of(s)
-            )
-        else:
-            keys = frozenset(space_keys)
-        monkeypatch.setattr(loader, "mcp_ext_skills", lambda _tid: keys)
+        # 🔴 走**模块级名字**（`loader.mcp_ext_disabled_skills`）—— 生产代码也必须这么调，
+        # 写成全限定的 `tenant_mcp_ext.mcp_ext_disabled_skills(...)` 时 monkeypatch 打不中。
+        monkeypatch.setattr(loader, "mcp_ext_disabled_skills",
+                            lambda _tid: frozenset(off or ()))
         return cfg
 
     return _wire
@@ -315,6 +313,25 @@ def test_server_and_platform_switches(wired):
 
     wired([_server(tools=tools)])                         # 三道全开
     assert [s.name for s in loader.external_specs("t", None)] == ["mcp__srv__q"]
+
+
+def test_wired_space_gate_is_live(wired):
+    """🔴 **夹具自检**：`off=` 真的被装配路径读到了（第四道闸门存在）。
+
+    为什么单独要这一条：本夹具的**默认值与生产回落值相同**（空停用集 = 全开，
+    见 `wired` 的 docstring）⇒ 把夹具里那行 `monkeypatch.setattr` 整个删掉，
+    本文件其余用例**仍然全绿**。这条是唯一会因此变红的地方。
+
+    变异（两种都会红）：删掉夹具里那行 setattr；把 `loader.py` 里
+    `if skill_key(...) in space_disabled: continue` 摘掉。
+    """
+    _seed_cache("srv", [_tool(name="q"), _tool(name="r")])
+    wired([_server(tools={"q": {"enabled": True, "data_egress": "none"},
+                          "r": {"enabled": True, "data_egress": "none"}})],
+          off={"srv/q"})
+    # 🔴 断言的是「**只**少这一个」：写成 `== []` 的话，"一个元素就全灭"
+    # （把停用表读成白名单）也能过。
+    assert [s.name for s in loader.external_specs("t", None)] == ["mcp__srv__r"]
 
 
 def test_crypt_failed_server_not_assembled(wired):

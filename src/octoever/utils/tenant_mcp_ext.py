@@ -1,21 +1,27 @@
 """按租户开通「外部工具」—— 读取、归一与缓存（外部 MCP 客户端 P0b）。
 
-🔴 **本模块是 `utils/tenant_features.py` / `utils/tenant_packs.py` 之后的第三个成员，
-默认值方向与 `tenant_features` 相反、与 `tenant_packs` 相同：缺键 = 关。**
+🔴 **本模块是 `utils/tenant_features.py` / `utils/tenant_packs.py` 之后的第三个成员。
+它上面挂着两个键，默认值方向**正好相反** —— 这不是笔误，是两件不同的事。**
 
-| | `features_of` | `packs_of` | **`mcp_ext_on`** |
-|---|---|---|---|
-| 缺键含义 | 开（全模块可用） | 未安装（空集） | **未开通** |
-| 读不到时回落 | 全开 | 空集 | **关** |
+| 键 | 归一函数 | 缺键含义 | 读不到时回落 | 管的是 |
+|---|---|---|---|---|
+| `mcp_ext.enabled` | `mcp_ext_on` | **关** | 关 | **授权**：允不允许把本空间数据发给平台外的第三方 |
+| `mcp_ext.disabled_skills` | `skills_off` | **全开** | 空集 | **运营裁剪**：平台已决定要用的那批包，本空间不想要哪个 |
 
-**为什么这里是「缺键 = 关」**，而 `features` 那边必须是「缺键 = 开」：
-`features` 的键是「**系统给这个客户开了什么模块**」，缺键是升级前的历史行，
-默认给全最多是"多给了"；而本键是「**允不允许把数据发给平台外的第三方**」——
-默认给全 = **给所有存量空间静默开通一个第三方工具面**，没有任何人点过同意
-（设计稿 R4：这是全案唯一「写错就变成安全事故」的地方）。
+**为什么同一个 dict 里两个键方向可以相反**：`enabled` 的键是「**允不允许把数据发给平台外的
+第三方**」—— 默认给全 = **给所有存量空间静默开通一个第三方工具面**，没有任何人点过同意
+（设计稿 R4：这是全案唯一「写错就变成安全事故」的地方）⇒ 必须**缺键 = 关**。
+而 `disabled_skills` 的前提（授权）**已经由 `enabled` 给过**，它只是在这个前提下做裁剪 ⇒
+缺键 = 全开，空间自动跟随平台新增的包。
 
-⇒ 🚨 **绝不能把它塞进 `features` 那个 dict、也绝不能写成 `feats.get("mcp_ext", True)`。
-两者默认值方向相反，合并 = 必然有一边写错。**
+⇒ 🚨 **绝不能把 `enabled` 塞进 `features` 那个 dict、也绝不能写成 `feats.get("mcp_ext", True)`。
+`features` 与本键默认值方向相反，合并 = 必然有一边写错。**
+
+🔴 **命名纪律：本模块的函数名一律带 `off` / `disabled`。**
+`disabled_skills` 是**停用表**（列出来的才算停用），所以归一函数叫 `skills_off`、
+对外读取叫 `mcp_ext_disabled_skills`。**本模块不允许再出现 `skills_on` 这个反义名** ——
+留着它的话，读 `loader.py` 里 `in space_disabled` 那一行的人会照名字理解，
+把它「修」成 `not in`（静默全关）、写侧同理（静默全开），而两次都不会有任何用例变红。
 """
 
 from __future__ import annotations
@@ -38,25 +44,29 @@ def mcp_ext_on(raw: dict | None) -> bool:
     return raw.get("enabled") is True
 
 
-def skills_on(raw: dict | None) -> frozenset[str]:
-    """这个空间勾选了哪些**能力包**（⑥）。键形状 `<server_id>/<skill_id>`。
+def skills_off(raw: dict | None) -> frozenset[str]:
+    """这个空间**停用了**哪些能力包（⑥）。键形状 `<server_id>/<skill_id>`。
 
-    🔴 **与 `mcp_ext_on` 同一条严格口径**：只认值**恰好是 `True`** 的条目。
-    这里**绝不能用 `bool(v)`** —— 理由与模块 docstring 那条同源，而且这里更险：
-    2026-09-22 撤下的旧「技能」功能曾在 `tenants.skills` 列里写过 **dict 值**，
-    而宽容解读的方向是**静默开通一个第三方工具面**。`{"a/b": {}}` / `{"a/b": "true"}`
-    / `{"a/b": 1}` 一律**不算**勾选。
+    🔴 **这是停用表，不是白名单**：列出来的算停用，**没列出来的一律可用**。
+    缺键 / 空数组 / 非数组 / 脏元素 ⇒ 空集 ⇒ **全开**（空间自动跟随平台新增的包）。
 
-    ⚠️ 与 `mcp_ext_on` 一样是**缺键 = 关**：升级到 ⑥ 之后，已开通外部工具的空间
-    能力包数为 **0**，要逐个勾选。这是 fail-closed 的方向（不是 bug），
-    且 `empty_toolset_reason` 有一支专门把这件事说成人话（否则表现为"什么都没有"）。
+    与 `mcp_ext_on` 的严格口径一致：只认字符串元素。但**方向相反** ——
+    这里的宽容解读是**多挂一个包**（fail-open），而 `mcp_ext_on` 那边是**静默开通第三方面**。
+    方向相反的理由见模块 docstring（授权 vs 运营裁剪）。
+
+    ⚠️ **`isinstance(raw, str)` 必须显式排除**：字符串是序列，`for x in "a/b"` 会**逐字符迭代**
+    ⇒ 一个手写的 `"legal/q"` 会被读成 `{"l", "e", "g", ...}`，全是垃圾键。垃圾键在这里是**无害的**
+    （匹配不上任何真实包 ⇒ 等于没停用），但那是**碰巧**无害，不是设计意图，所以直接拒掉。
+
+    ⚠️ 只认**字符串元素**（不是"只认恰好 `True`"）：`["a/b", 1, null]` 里非字符串的元素被忽略，
+    其余照常生效 —— 不因为一个脏元素就把整张表扔掉（那会让**一次误写静默恢复全部**）。
     """
     if not isinstance(raw, dict):
         return frozenset()
-    table = raw.get("skills")
-    if not isinstance(table, dict):
+    table = raw.get("disabled_skills")
+    if not isinstance(table, list):
         return frozenset()
-    return frozenset(k for k, v in table.items() if isinstance(k, str) and v is True)
+    return frozenset(k for k in table if isinstance(k, str))
 
 
 # ── 进程内缓存 ─────────────────────────────────────────────────────────
@@ -65,28 +75,41 @@ def skills_on(raw: dict | None) -> frozenset[str]:
 # **每一次智能调度问答**的装配路径上（`build_tools` → `external_specs`），
 # 不缓存 = 每轮多一次查库。缓存结构与 `tenant_features` 同形，失效同理：
 # 显式失效只在单进程成立，TTL 是扩副本后唯一的兜底。
+#
+# 🔴 **扩副本后 TTL 漂移的方向是 fail-open**：② 是停用表，陈旧副本意味着
+# 一个**刚被停用的包在最长 `_TTL` 秒内仍然挂着**（翻转前是反过来：白名单陈旧 =
+# 少挂，反而是保守的）。这是本次翻转唯一把「陈旧副本」从保守变成宽松的地方，
+# 已知且接受（`docs/agent-cockpit-stage2-risks.md` 那张进程内状态表已同步）。
+# 真要收窄只能靠多副本共享失效（⑤ P1 的配额计数落 DB 是同一条路）。
 
-#: `tenant_id -> (到期时刻, 开关, 勾选的能力包)`。
+#: `tenant_id -> (到期时刻, 开关, 停用的能力包)`。
 #: ⚠️ ⑥ 把它从 2 元组扩成 3 元组（`tests/test_mcp_ext_tenant_switch.py` 有一行**直接构造**
 #: 这个元组 —— 那是有意的耦合，跟着改那一行即可）。
-#: 🔴 **不另开一个 skills 缓存**：两份失效逻辑的症状是"改了 skills 要等 45s、
+#: 🔴 **不另开一个停用表缓存**：两份失效逻辑的症状是"改了停用表要等 45s、
 #: 改了 enabled 立刻生效"，而没人会去查为什么。两者同源同失效。
 _cache: dict[str, tuple[float, bool, frozenset[str]]] = {}
 _TTL = 45.0
 _lock = threading.Lock()
 
+#: 读库失败时的回落值。🔴 **两个值必须成对，绝不允许只改一半**：
+#: `False`（不开通）配上「空停用集」单独看是**最宽松**的组合（不开通 ⇒ 无所谓，
+#: 但万一哪天 `enabled` 那一半被改成 True，空集就意味着**全开**）。
+#: 本模块的 fail-closed **完全依赖这两个值同源同败**（同一个 `try`、同一个 `raw`）,
+#: `tests/test_mcp_ext_tenant_switch.py` 有一条端到端用例专门钉这件事。
+_FAIL_CLOSED: tuple[bool, frozenset[str]] = (False, frozenset())
+
 
 def _snapshot(tenant_id: str) -> tuple[bool, frozenset[str]]:
-    """查一次库，两个值一起拿。**任何异常都回落成「关 + 空集」**（见 `_load`）。"""
+    """查一次库，两个值一起拿。**任何异常都回落成 `_FAIL_CLOSED`**（见那个常量）。"""
     try:
         from .tenant_store import get_tenant_store
 
         t = get_tenant_store().get(tenant_id)
         raw = getattr(t, "mcp_ext", None) if t else None
-        return mcp_ext_on(raw), skills_on(raw)
+        return mcp_ext_on(raw), skills_off(raw)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"⚠️ 读取租户外部工具开关失败，按未开通处理: tenant={tenant_id}, err={e}")
-        return False, frozenset()
+        return _FAIL_CLOSED
 
 
 def _cached(tenant_id: str) -> tuple[bool, frozenset[str]]:
@@ -110,10 +133,13 @@ def mcp_ext_enabled(tenant_id: str) -> bool:
     return _cached(tenant_id)[0]
 
 
-def mcp_ext_skills(tenant_id: str) -> frozenset[str]:
-    """某租户勾选了哪些能力包（键 `<server_id>/<skill_id>`）。**缺键 = 关。**
+def mcp_ext_disabled_skills(tenant_id: str) -> frozenset[str]:
+    """某租户**停用了**哪些能力包（键 `<server_id>/<skill_id>`）。**缺键 = 全开。**
 
     与 `mcp_ext_enabled` **共用同一次读**（同一条缓存、同一次失效）。
+
+    🔴 **名字里的 `disabled` 是承重的**（见模块 docstring 的命名纪律）：
+    调用方全部按「列在这里面的 ⇒ 不挂」来用。
     """
     return _cached(tenant_id)[1]
 
@@ -121,7 +147,7 @@ def mcp_ext_skills(tenant_id: str) -> frozenset[str]:
 def invalidate_mcp_ext(tenant_id: str) -> None:
     """写侧调用：admin PUT 改完立即清，免得等满 TTL。
 
-    ⚠️ 一次清**整条**（开关 + 能力包）—— 它们本来就是同一次读出来的。
+    ⚠️ 一次清**整条**（开关 + 停用表）—— 它们本来就是同一次读出来的。
     """
     with _lock:
         _cache.pop(tenant_id, None)

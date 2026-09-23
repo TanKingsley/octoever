@@ -539,9 +539,14 @@ class TenantUpdateRequest(BaseModel):
     # 🔴 **与 features 的默认值方向相反**：这里缺键 = 关（未开通），
     # 所以**前端回显时拿到的一定是归一后的显式 `{"enabled": false}`**（见 TenantOut）——
     # 否则前端只能靠"键不存在"去猜，而猜错的方向是把第三方工具面开给客户。
-    # ⑥ 起多一个 `skills` 子键：`{"enabled": bool, "skills": {"<服务id>/<能力包id>": bool}}`。
-    # ⚠️ 值必须是**真布尔**（路由里 400 拒绝其它类型）—— 读侧只认 `is True`，
-    # 写侧若把 `"true"` / `1` / `{}` 宽容成 True，就是**静默开通一个第三方工具面**。
+    # ⑥ 起多一个 `disabled_skills` 子键（**停用表**，数组）：
+    # `{"enabled": bool, "disabled_skills": ["<服务id>/<能力包id>", ...]}`。
+    # 🔴 **与 `enabled` 的默认值方向相反**：`enabled` 缺键 = 关（**授权**：允不允许把数据
+    # 发给平台外）；`disabled_skills` 缺键 / 空数组 = **全开**（**运营裁剪**：平台已决定要用的
+    # 那批包，本空间不想要哪个）。授权必须先给过，裁剪才有意义 ⇒ 两者方向相反不是笔误。
+    # ⚠️ 元素必须是**字符串**且形状为 `<服务id>/<能力包id>`（路由里 400 拒绝其它类型）。
+    # 🔴 遗留的 `skills` 键（本批之前的门户页发的白名单形状）**不在白名单里 ⇒ 400**，
+    # 这正是"老页面静默全开"那个窗口被结构性关掉的地方，别为兼容把它加回来。
     mcp_ext: dict | None = None
 
 class TenantOut(BaseModel):
@@ -554,11 +559,12 @@ class TenantOut(BaseModel):
     # ✅ 已按「缺键 = 开」归一化（utils.tenant_features.features_of）—— 三个键恒存在。
     # 存量租户读出来是 {}，直接下发空 dict 会让前端把三个模块都画成关闭。
     features: dict[str, bool] = Field(default_factory=dict)
-    # ✅ 已按「缺键 = 关」归一化 —— 恒为 `{"enabled": bool, "skills": {<键>: true}}`。
-    # ⚠️ 与上一行的方向**相反**，别顺手抄 features 的写法（抄错 = 前端以为已开通）。
-    # 🔴 `skills` **恒在**（哪怕空对象）：缺了它前端回显不出已勾的包，
-    # 用户随手保存一次（改个名字）就把这个空间的勾选全丢掉。
-    mcp_ext: dict = Field(default_factory=lambda: {"enabled": False, "skills": {}})
+    # ✅ 已归一化 —— 恒为 `{"enabled": bool, "disabled_skills": []}`（**停用表，缺键 = 全开**）。
+    # 🔴 本 dict 里**两个键的默认方向相反**（`enabled` 缺键 = 关；`disabled_skills` 缺键 = 开），
+    # 别顺手抄 features 的写法（抄错 = 前端以为已开通）。
+    # 🔴 `disabled_skills` **恒在**（哪怕空数组）：缺了它前端画不出停用态 ——
+    # 而空数组在新语义下是"**全开**"，画错的方向是把这个空间的工具全画成停用。
+    mcp_ext: dict = Field(default_factory=lambda: {"enabled": False, "disabled_skills": []})
 
 class TenantSwitchRequest(BaseModel):
     tenant_id: str = Field(..., min_length=1, max_length=64)

@@ -118,19 +118,20 @@ def _server(sid="srv", *, url=_INTERNAL_URL, tools=None):
             "crypt_failed": False, "headers": {}}
 
 
-def _wire(monkeypatch, servers):
+def _wire(monkeypatch, servers, *, off=None):
     import octoever.mcp_ext.config_store as cs
     cfg = {"enabled": True, "internal_host_allowlist": [], "servers": servers}
     monkeypatch.setattr(cs, "load_config", lambda **kw: cfg)
     monkeypatch.setattr(loader, "mcp_ext_enabled", lambda _t: True)
-    # 🔴 ⑥ 起空间侧还有一道**逐能力包**的闸门（`mcp_ext.skills`）。本文件测的是
+    # 🔴 ⑥ 起空间侧还有一道**逐能力包**的闸门（`mcp_ext.disabled_skills`）。本文件测的是
     # **退化行为**（配置炸了 / 发现失败 / 缓存过期），全部发生在平台侧 ⇒
-    # 这里一律让"空间勾了平台上配的每一个包"，否则它们会去读真库、拿到空集合、
-    # **集体变成"什么都没装配"**，而红的原因与它们各自要测的东西毫无关系。
-    # ⚠️ 用**生产同一个实现**算键（`skills_of` + `skill_key`）—— 别在测试里手拼 `/`。
-    from octoever.mcp_ext import skill_key
-    keys = {skill_key(s["id"], sk["id"]) for s in servers for sk in cs.skills_of(s)}
-    monkeypatch.setattr(loader, "mcp_ext_skills", lambda _t: frozenset(keys))
+    # 这里一律让"空间一个包都没停用"（= 全开）。
+    # ⚠️ 🔴 **这个默认值是退化值**：它与生产"库里没这个键"的回落**完全同形**
+    # ⇒ 把下面那行 `monkeypatch.setattr` 整个删掉，本文件其余用例**仍然全绿**。
+    # ⇒ 靠 `test_wired_space_gate_is_live`（本文件末尾）显式传一个**非空**停用集兜底。
+    # **别把默认值改成非空** —— 那会让这里每一个测平台侧退化路径的用例被空间侧噪声污染。
+    monkeypatch.setattr(loader, "mcp_ext_disabled_skills",
+                        lambda _t: frozenset(off or ()))
 
 
 def test_failed_discovery_clears_stale_cache_and_still_runs(monkeypatch):
@@ -307,3 +308,24 @@ def test_reason_falls_back_when_status_explodes(monkeypatch):
     _stub_features(monkeypatch, {"nl2sql": True})
     monkeypatch.setattr(cs, "load_config", lambda **kw: (_ for _ in ()).throw(RuntimeError("x")))
     assert "没有可用的工具" in empty_toolset_reason("t_deg")
+
+
+def test_wired_space_gate_is_live(monkeypatch):
+    """🔴 **夹具自检**：`_wire(off=...)` 真的被装配路径读到了（第四道闸门存在）。
+
+    为什么单独要这一条：`_wire` 的**默认值与生产回落值相同**（空停用集 = 全开）
+    ⇒ 把夹具里那行 `monkeypatch.setattr` 整个删掉，本文件其余用例**仍然全绿**。
+    这条是唯一会因此变红的地方。
+
+    变异（两种都会红）：删掉夹具里那行 setattr；把 `loader.py` 里
+    `if skill_key(...) in space_disabled: continue` 摘掉。
+    """
+    _wire(monkeypatch, [_server(tools={"q": {"enabled": True, "data_egress": "none"},
+                                       "r": {"enabled": True, "data_egress": "none"}})],
+          off={"srv/q"})
+    loader._CACHE["srv"] = loader._Entry(
+        tools=[{"name": "q", "description": "", "schema": {"type": "object"}, "readonly": True},
+               {"name": "r", "description": "", "schema": {"type": "object"}, "readonly": True}],
+        expire_at=time.monotonic() + 60)
+    # 🔴 断言「**只**少这一个」：写成 `== []` 的话"一个元素就全灭"也能过。
+    assert [s.name for s in loader.external_specs("t_deg", _ctx())] == ["mcp__srv__r"]

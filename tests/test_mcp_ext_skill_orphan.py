@@ -44,14 +44,16 @@ def _packs(*ids, tool="q"):
 
 @pytest.fixture
 def wired(monkeypatch):
-    import octoever.mcp_ext as pkg
-
-    def _wire(servers):
+    def _wire(servers, *, off=None):
         cfg = {"enabled": True, "internal_host_allowlist": [], "servers": servers}
         monkeypatch.setattr(cs, "load_config", lambda **kw: cfg)
         monkeypatch.setattr(loader, "mcp_ext_enabled", lambda _t: True)
-        monkeypatch.setattr(loader, "mcp_ext_skills", lambda _t: frozenset(
-            pkg.skill_key(s["id"], sk["id"]) for s in servers for sk in cs.skills_of(s)))
+        # 🔴 空间侧那道闸门（⑥）是**停用表**，默认空集 = 全开 —— 本文件测的是**孤儿**
+        # 信号，不是空间侧那道闸门 ⇒ 默认全开。
+        # ⚠️ 🔴 **这个默认值是退化值**（与生产"库里没这个键"的回落同形）⇒ 删掉这一行，
+        # 本文件其余用例仍然全绿。靠 `test_wired_space_gate_is_live`（文件末尾）兜底。
+        monkeypatch.setattr(loader, "mcp_ext_disabled_skills",
+                            lambda _t: frozenset(off or ()))
         return cfg
 
     return _wire
@@ -241,3 +243,20 @@ def test_probe_connection_error_also_carries_orphans(wired, monkeypatch):
     monkeypatch.setattr(loader, "_discover_once", _boom)
     out = asyncio.run(loader.probe(srv))
     assert out["ok"] is False and out["orphans"] == [] and out["tools"] == []
+
+
+def test_wired_space_gate_is_live(wired):
+    """🔴 **夹具自检**：`off=` 真的被装配路径读到了（第四道闸门存在）。
+
+    为什么单独要这一条：夹具的**默认值与生产回落值相同**（空停用集 = 全开）
+    ⇒ 把夹具里那行 `monkeypatch.setattr` 整个删掉，本文件其余用例**仍然全绿**
+    （它们测的是孤儿信号，与空间侧闸门无关）。这条是唯一会因此变红的地方。
+
+    变异（两种都会红）：删掉夹具里那行 setattr；把 `loader.py` 里
+    `if skill_key(...) in space_disabled: continue` 摘掉。
+    """
+    wired([_server(tools=("q", "r"), skills=_packs("a", tool="q") + _packs("b", tool="r"))],
+          off={"srv/a"})
+    _seed("srv", ["q", "r"])
+    # 🔴 断言「**只**少这一个」：写成 `== []` 的话"一个元素就全灭"也能过。
+    assert [s.name for s in loader.external_specs("t_orph", None)] == ["mcp__srv__b"]

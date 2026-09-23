@@ -1247,7 +1247,7 @@ agent 循环**同步等待**工具结果，拿到才能回喂模型、继续下�
 | 阶段 | 状态 | 实际落地 |
 |---|---|---|
 | **P0** | ✅ **已实现**（工作区，未提交） | `mcp_ext/{config_store,loader,guard,errors}.py` + `agent/registry.py` 三个可选字段 + `loop.py` 的 `pre_check`/`post_process`/`untrusted_output` 顺序与 `mcp__` 前缀超时 + `tools.py::build_tools` 合并 + 目录程序化注入（同一条 system message） |
-| **P0b** | ✅ **已实现**（同上） | 租户列 `mcp_ext`（缺键=关）+ 迁移 `f6a7b8c9d0e1` + 管理面 `admin/mcp_ext_routes.py`（GET/PUT/probe）+ 门户 SPA「外部工具」tab + `user.html` 空间开关 + `ChatView.vue` 上 DOMPurify |
+| **P0b** | ✅ **已实现**（同上） | 租户列 `mcp_ext`（缺键=关）+ 迁移 `f6a7b8c9d0e1` + 管理面 `admin/mcp_ext_routes.py`（GET/PUT/probe）+ 门户 SPA「外部工具」tab + `user.html` 空间开关 + `ChatView.vue` 上 DOMPurify<br>⚠️ 🆕 **「缺键=关」只对 `mcp_ext.enabled`（授权）成立** —— ⑥（`docs/mcp-skill-design.md`）在同一列里加了第二个子键 `disabled_skills`（**停用表，缺键 = 全开**，2026-09-23 由白名单翻案而来）。**两个键方向相反是有依据的**（授权 vs 运营裁剪），别当成笔误去"统一" |
 | **P1** | ✅ **已实现**（工作区，未提交） | `mcp_ext/{breaker,usage,metrics}.py` + `models/mcp_ext.py` + 迁移 `a1b2c3d4e5f7`；`loader._handler` 三处记账（熔断 / 指标 / 配额）+ `external_specs` 两道闸门；`agent/tools.py::empty_toolset_reason` 补跳闸·超配额两支（**必须排在 `servers_ready` 之前**）；`background.py` 用量巡检第三段 + `mcp_ext_quota_warn`；`status()` 扩 5 个键；`ExtView.vue` 运行态行 + `agent.css` 一枚 `.ext-badge.warn` |
 
 **P1 行里**已经做掉的**（写于 P0 之前，别重复劳动）**：
@@ -1276,6 +1276,9 @@ agent 循环**同步等待**工具结果，拿到才能回喂模型、继续下�
 2. 🟠 **内网白名单与采集源的那套不合并**（D22 / §5.1）—— 合并要动 `crawl/` 那侧，属独立拍板。
 3. 🟢 租户总开关在门户里的形态是**虚线框 chip**（与「已开通能力」的实心模块 chip 在视觉上区分），
    因为「外部工具」是**横切准入开关**，不是第 5 个业务模块（`RECORD_TYPES` 里**没有**它）。
+   ⚠️ 🆕 **⑥ 在同一张表格里加了第二组 chip（能力包，实心、可点灰）** ——
+   **两者的默认方向相反**：这个虚线框 chip **缺键 = 关**（授权），能力包 chip **缺键 = 全开**（运营裁剪）。
+   别在界面上把两者做成同一个视觉范式（`docs/mcp-skill-design.md` 勘误 13）。
 4. 🔴 `mcp__brand_new__whatever` 这类**陌生** `mcp__` 前缀名也走 MCP 超时那一档 ——
    前缀判据是**按前缀**（不是按已装配的名字），否则将来加一档超时会漏。
 5. 🟢 出站字节上限用 `_CappedTransport`（自定义 `AsyncHTTPTransport`）**在读的过程中**中断

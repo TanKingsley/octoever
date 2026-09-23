@@ -31,10 +31,11 @@ class Tenant:
     # features 缺键 = **开**；skill_packs 缺键 = **未安装**（空集）。
     # 两者**绝不能合并成一个 dict**，见 packs_of 的 docstring（R1/R2）。
     skill_packs: dict = field(default_factory=dict)
-    # 是否开通「外部工具」（⑤ 外部 MCP 客户端）{"enabled": bool}。原始值，可能缺键——
-    # 🔴 判定一律走 utils/tenant_mcp_ext.mcp_ext_enabled，那里是「**缺键 = 关**」。
-    # 与 skill_packs 同向、与 features **反向**；三个 dict 都**绝不合并**，
-    # 具体见 tenant_mcp_ext.py 的对照表（本列写反 = 静默把数据开给第三方）。
+    # 「外部工具」（⑤ 外部 MCP 客户端 / ⑥ 能力包）`{"enabled": bool, "disabled_skills": [...]}`。
+    # 原始值，可能缺键。🔴 **两个子键的归一方向相反**（见 tenant_mcp_ext.py 的对照表）：
+    # `enabled` 缺键 = **关**（判定走 mcp_ext_enabled，写反 = 静默把数据开给第三方）；
+    # `disabled_skills` 缺键 = **全开**（判定走 mcp_ext_disabled_skills，那是停用表）。
+    # 三个 dict（features / skill_packs / mcp_ext）都**绝不合并**。
     mcp_ext: dict = field(default_factory=dict)
     created_at: str = ""
     user_count: int = 0
@@ -192,10 +193,15 @@ class TenantStore:
                 merged_packs.update(skill_packs)
                 row.skill_packs = merged_packs
             if mcp_ext is not None:
-                # ⑤ 外部工具开关：同样**按键合并**，方向与 skill_packs 一致（缺键 = 关）。
+                # ⑤ 外部工具开关：同样**按键合并**（缺键 = 关）。
                 # ⚠️ 本键与另两个不同的一点：它的"整体替换"不会造成静默开通，
                 # 但会**静默关掉**（替换成 {} ⇒ 缺键 ⇒ 关）—— 表现为"管理员改了别的空间，
                 # 这个空间的外部工具莫名其妙没了"。所以照样合并。
+                # 🔴 **本条的"缺键 = 关"只适用于 `enabled`**：子键 `disabled_skills` 是
+                # **停用表**（缺键 = 开），合并语义对它没有"保守方向"可言，
+                # 但它与 enabled 同进同出（调用方要么两个都发、要么都不发）。
+                # ⚠️ 合并是**顶层按键**的 ⇒ 传了 `disabled_skills` 就是**整块替换**，
+                # 而"从数组里删掉一项"正是取消停用的唯一手段（见 tenant_routes 的注释）。
                 merged_ext = dict(row.mcp_ext) if row.mcp_ext else {}
                 merged_ext.update(mcp_ext)
                 row.mcp_ext = merged_ext

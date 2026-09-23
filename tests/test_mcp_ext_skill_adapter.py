@@ -11,18 +11,24 @@
 
 本文件守的是**装配条件**（"什么情况下不挂"），安全属性优先：
 
-· **六道闸门**：平台 `enabled` + 服务 `enabled` + 空间总开关 + 空间逐包勾选
+· **六道闸门**：平台 `enabled` + 服务 `enabled` + 空间总开关 + 空间逐包**停用表**
   + 工具 `enabled` + `data_egress` 已表态 —— 本文件补的是**第四道**（空间逐包）；
 · **孤儿**（包指向的远端工具没了）⇒ 不挂，且**不影响同一台服务上的其它包**；
 · **一个包配坏了只少这一个工具** —— 不是让整个空间的全部外部工具下线。
 
 ## 🔴 本文件最容易写成空用例的两处
 
-① 空间侧闸门：`space_keys` 不给全 ⇒ 断言必须是**「那个包不在、其它包还在」**。
-只断言整个列表为空的话，一个"空间侧闸门恒为关"的实现照样绿
-（而那个实现等于把本功能整个关掉）。
+① 空间侧闸门：`off=` 给了某一个包 ⇒ 断言必须是**「那个包不在、其它包还在」**。
+只断言整个列表为空的话，"停用表被读回成白名单"（一个元素就全灭）也能过
+—— 那个实现等于把本功能整个关掉。
 ② 逐包 try：必须**真的让某一个包抛异常**（本文件用 `make_post_process` 打桩），
 只断言"坏包不在"同样是空用例 —— 那个包本来就可能因为别的原因不在。
+
+## ⚠️ 夹具的默认值是**退化值**
+
+`wired()` 默认给**空停用集 = 全开** —— 与生产"库里没这个键"的回落**完全同形**
+⇒ 删掉夹具里那行 `monkeypatch.setattr`，只有显式传 `off=` 的那几条会红
+（本文件第 2 节的用例**天然就是那个 canary**，不用另加）。
 """
 
 from __future__ import annotations
@@ -62,28 +68,24 @@ _OK = {"enabled": True, "data_egress": "none"}
 
 @pytest.fixture
 def wired(monkeypatch):
-    """把装配路径的外部依赖换成可控的（同 `test_mcp_ext_adapter.py` 的那只，多一个 `space`）。
+    """把装配路径的外部依赖换成可控的（同 `test_mcp_ext_adapter.py` 的那只，多一个 `off`）。
 
-    `space=None`（默认）⇒ 「本空间勾了平台上配的**每一个**包」。要测空间侧那道闸门时
-    显式传一个集合 —— 而**必须**同时断言"没勾的那个不在、勾了的那个还在"，
-    否则「闸门恒为关」也能过（见模块 docstring）。
+    `off=None`（默认）⇒ 「本空间**一个包都没停用**」= 全开（停用表的缺键语义）。
+    要测空间侧那道闸门时显式传一个集合 —— 而**必须**同时断言
+    "停用的那个不在、没停的那个还在"，否则「闸门恒为关」或「一个元素就全灭」都能过
+    （见模块 docstring）。
     """
-    import octoever.mcp_ext as pkg
     import octoever.mcp_ext.config_store as cs
 
-    def _wire(servers, *, space=None, enabled=True, tenant_on=True):
+    def _wire(servers, *, off=None, enabled=True, tenant_on=True):
         cfg = {"enabled": enabled, "internal_host_allowlist": [], "servers": servers}
         monkeypatch.setattr(cs, "load_config", lambda **kw: cfg)
         monkeypatch.setattr(loader, "mcp_ext_enabled", lambda _t: tenant_on)
-        if space is None:
-            keys = frozenset(pkg.skill_key(s["id"], sk["id"])
-                             for s in servers for sk in cs.skills_of(s))
-        else:
-            keys = frozenset(space)
-        # 🔴 走**模块级名字**（`loader.mcp_ext_skills`）—— 生产代码也必须这么调，
-        # 写成全限定的 `tenant_mcp_ext.mcp_ext_skills(...)` 时 monkeypatch 打不中，
-        # 于是这些用例会去读真库（拿到空集合）而**仍然是绿的**。
-        monkeypatch.setattr(loader, "mcp_ext_skills", lambda _t: keys)
+        # 🔴 走**模块级名字**（`loader.mcp_ext_disabled_skills`）—— 生产代码也必须这么调，
+        # 写成全限定的 `tenant_mcp_ext.mcp_ext_disabled_skills(...)` 时 monkeypatch 打不中，
+        # 于是这些用例会去读真库（拿到空集合 = 全开）而**仍然是绿的**。
+        monkeypatch.setattr(loader, "mcp_ext_disabled_skills",
+                            lambda _t: frozenset(off or ()))
         return cfg
 
     return _wire
@@ -140,47 +142,73 @@ def test_two_skills_on_two_servers_do_not_collide(wired):
 
 
 # ═══════════════════════════════════════════════════════════
-# 2. 空间侧逐包勾选（第四道闸门）—— **必须逐包判，不是全局开关**
+# 2. 空间侧逐包**停用表**（第四道闸门）—— **必须逐包判，不是全局开关**
 # ═══════════════════════════════════════════════════════════
 
 def test_space_gate_is_per_skill_not_all_or_nothing(wired):
-    """🔴 空间只勾了其中一个包 ⇒ **只挂那一个**。
+    """🔴 空间只停用了其中一个包 ⇒ **只有那个不挂，其余照挂**。
 
-    变异：把 `skill_key(...) not in space_keys` 那行摘掉 ⇒ 第一个断言红；
-    改成"只要 `space_keys` 非空就全挂" ⇒ 第一个断言红（这正是一个
-    "逐包闸门写成了总开关"的实现 —— 表现是管理员取消勾选后工具还在）。
+    （⑥ 翻转前这条断言的是反过来的 `["mcp__srv__a"]`；翻转后同一个场景的正确结果
+    是 `["mcp__srv__b"]` —— 这正是"停用表 vs 白名单"可执行的那一处差别。）
+
+    变异：把 `skill_key(...) in space_disabled` 那行摘掉 ⇒ 断言红；
+    写成 `not in`（把停用表读回成白名单）⇒ 断言红；
+    改成"只要 `space_disabled` 非空就一个都不挂" ⇒ 断言红。
     """
     wired([_server(tools={"q": _OK, "r": _OK},
                    skills=[_pack("a", tool="q"), _pack("b", tool="r")])],
-          space={"srv/a"})
+          off={"srv/a"})
     _seed("srv", [_tool("q"), _tool("r")])
-    assert _names() == ["mcp__srv__a"], "没勾的那个包也挂上了（或勾了的没挂上）"
+    assert _names() == ["mcp__srv__b"], "停用的那个没停掉，或一停就全灭"
 
 
-def test_space_checked_nothing_means_nothing(wired):
-    """🔴 一个包都没勾 ⇒ **一个都不挂**（`mcp_ext.skills` 缺键 = 关）。
+def test_space_disabled_everything_means_nothing(wired):
+    """🔴 把平台可用的包**全部**停用 ⇒ 一个都不挂（`mcp_ext.disabled_skills` 的极端值）。
 
-    这是**升级悬崖**的装配层形态：⑤ 的存量空间行里只有 `{"enabled": true}`，
-    升级到 ⑥ 之后全部落到这一支。用户可见的症状是"什么都没有"，
-    所以要靠 `empty_toolset_reason` 那一支说明白（见 `test_agent_tools.py`）。
+    这是 `empty_toolset_reason` 第三支**唯一**能触发的方式
+    （翻转前那一支由"缺键 = 关"的升级悬崖触发，现在没有那个悬崖了）
+    —— 用户可见的症状仍是"什么都没有"，所以那一支仍然必须存在，
+    只是文案从"一个包都没启用"改成了"把全部能力包都停用了"
+    （见 `test_agent_tools.py`）。
+
+    变异：把 `loader.py` 里 `if skill_key(...) in space_disabled: continue` 那行摘掉 ⇒ 红。
     """
-    wired([_server(tools={"q": _OK}, skills=[_pack("a", tool="q")])], space=set())
-    _seed("srv", [_tool("q")])
+    wired([_server(tools={"q": _OK, "r": _OK},
+                   skills=[_pack("a", tool="q"), _pack("b", tool="r")])],
+          off={"srv/a", "srv/b"})
+    _seed("srv", [_tool("q"), _tool("r")])
     assert _names() == []
 
 
-def test_space_key_is_server_scoped(wired):
-    """🔴 键里有 `server_id`：`a/q` 不能把 `b/q` 也开通。
+def test_space_disabling_nothing_is_not_disabling_everything(wired):
+    """🔴 **缺省即全开**：`off=None`（库里根本没这个键的形态）⇒ 全部包照挂。
 
-    变异：`skill_key` 只用 skill_id（丢掉 server_id）⇒ 本用例第一个断言红。
-    这是"两个服务各有同名工具"时的越权面，不是命名美观问题。
+    这一条是翻转本身的证据。翻转前 `space_keys` 缺省 = 空 ⇒ **零个包**
+    （升级悬崖）；翻转后同一个缺省 = **全部包**。谁把停用表改回白名单，
+    这条与 `test_space_gate_is_per_skill_not_all_or_nothing` 会一起红。
+
+    ⚠️ 它同时是 `wired` 夹具的 canary 之一（夹具默认值与生产回落值同形）。
+    """
+    wired([_server(tools={"q": _OK, "r": _OK},
+                   skills=[_pack("a", tool="q"), _pack("b", tool="r")])])
+    _seed("srv", [_tool("q"), _tool("r")])
+    assert _names() == ["mcp__srv__a", "mcp__srv__b"]
+
+
+def test_space_key_is_server_scoped(wired):
+    """🔴 键里有 `server_id`：停用 `a/q` 不能把 `b/q` 也停掉。
+
+    变异：`skill_key` 只用 skill_id（丢掉 server_id）⇒ 本用例断言红
+    （`b/q` 会一起消失）。
+    这是"两个服务各有同名工具"时的越权面，不是命名美观问题：
+    空间管理员停用 A 服务上的工具，不该连带停掉 B 服务上同名的那个。
     """
     wired([_server(sid="a", tools={"q": _OK}, skills=[_pack("q", tool="q")]),
            _server(sid="b", tools={"q": _OK}, skills=[_pack("q", tool="q")])],
-          space={"a/q"})
+          off={"a/q"})
     _seed("a", [_tool("q")])
     _seed("b", [_tool("q")])
-    assert _names() == ["mcp__a__q"]
+    assert _names() == ["mcp__b__q"]
 
 
 def test_pack_own_switch(wired):

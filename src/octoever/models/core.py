@@ -53,11 +53,14 @@ class Tenant(Base):
     # 灌入全部行业术语（静默污染语义层，可能几周后才被发现）。
     # 本列只存「装了什么 + 什么版本」，**不存清单内容** —— 内容行在语义层各表里。
     skill_packs: Mapped[dict] = mapped_column(JSON, default=dict)
-    # 是否开通「外部工具」（外部 MCP 客户端 P0b）：{"enabled": bool}。
-    # 🔴 **缺键 = 关**（未开通）—— 与 skill_packs 同向、与 features **反向**。
-    # 本列是三者里唯一「默认给全就会变成安全事故」的一个：它的语义是
-    # **允不允许把本租户的数据发给平台外的第三方**。features 写反 = 多给几个模块（可见），
-    # 本列写反 = 给所有存量空间静默开通一个第三方工具面，**没有任何人点过同意**。
+    # 「外部工具」（外部 MCP 客户端 P0b/⑥）：`{"enabled": bool, "disabled_skills": [...]}`。
+    # 🔴 **两个子键的缺省方向相反**：
+    #   · `enabled` 缺键 = **关**（未开通）—— 与 skill_packs 同向、与 features **反向**。
+    #     这是三者里唯一「默认给全就会变成安全事故」的一个：它的语义是
+    #     **允不允许把本租户的数据发给平台外的第三方**。features 写反 = 多给几个模块（可见），
+    #     本键写反 = 给所有存量空间静默开通一个第三方工具面，**没有任何人点过同意**。
+    #   · `disabled_skills` 缺键 = **全开**（空停用表）—— 这一半是**运营裁剪**不是授权，
+    #     前提（同意）已由 `enabled` 给过。
     # 见 utils/tenant_mcp_ext.py。它属于授权面，所以与 features/skill_packs 同表同批，
     # ⛔ 绝不塞进 config（那是各模块的配置杂项，且每写一次就整行加锁）。
     mcp_ext: Mapped[dict] = mapped_column(JSON, default=dict)

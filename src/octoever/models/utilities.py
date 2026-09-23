@@ -235,12 +235,13 @@ _TENANT_NEW_COLS = [
     # 🔴 **缺省语义相反**（features 缺键 = 开；skill_packs 缺键 = 未安装）——
     # 见 utils/tenant_packs.py::packs_of 与 models/core.py 里 Tenant.skill_packs 的注释。
     ("skill_packs", "JSON"),
-    # ⑤ 外部工具开关 {"enabled": bool}；⑥ 起多一个子键
-    # `{"enabled": bool, "skills": {"<服务id>/<能力包id>": true}}`（空间侧逐能力包勾选）。
-    # **缺键 = 未开通 / 未勾选**（与 skill_packs 同向）。🔴 一个"子键"而已，
-    # **不是新列** ⇒ ⑥ 零迁移。
-    # 🔴 这是三者里唯一「默认给全 = 安全事故」的一个 —— 它管的是"允不允许把本租户的
-    # 数据发给平台外的第三方"。见 utils/tenant_mcp_ext.py。
+    # ⑤ 外部工具开关；⑥ 起多一个子键，🔴 **两个子键的缺省方向相反**：
+    #   · `enabled` ∶ bool —— **缺键 = 关**（授权：允不允许把本租户数据发给平台外的第三方）。
+    #     这是三者里唯一「默认给全 = 安全事故」的一个（与 skill_packs **同向**）。
+    #   · `disabled_skills` ∶ ["<服务id>/<能力包id>"] —— **缺键 = 全开**（运营裁剪：
+    #     平台已决定要用的那批包，本空间不想要哪个）。授权必须先给过，裁剪才有意义。
+    # ⇒ 一个"子键"而已，**不是新列** ⇒ ⑥ 零迁移。
+    # 见 utils/tenant_mcp_ext.py 的对照表（那里写死了"函数名一律带 off/disabled"的纪律）。
     # ⚠️ 上一段那条历史：本批**绝不复用** 2026-09-22 撤下的「技能」留下的孤儿列
     # `tenants.skills`（`alembic/versions/e0f1a2b3c4d5`，模型里无字段、零代码读它）。
     # 复用 = 把"看到它=遗迹不是待办"那条注释变成错的，且旧功能上线过一天 ⇒

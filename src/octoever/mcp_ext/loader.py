@@ -49,7 +49,7 @@ from dataclasses import dataclass, field
 import httpx2
 
 from ..config import settings
-from ..utils.tenant_mcp_ext import mcp_ext_enabled, mcp_ext_skills
+from ..utils.tenant_mcp_ext import mcp_ext_disabled_skills, mcp_ext_enabled
 from . import (
     NAME_MAX,
     PREFIX,
@@ -530,8 +530,10 @@ def external_specs(tenant_id: str, ctx=None) -> list:
         allowlist = cfg["internal_host_allowlist"]
         # 🔴 空间侧按能力包的闸门（D11）：**循环外读一次**（有 45s TTL 缓存，
         # 但没必要每个包读一次）。`skill_key` 与写入侧**同一个实现** ——
-        # 一边拼 `/`、另一边拼别的分隔符的症状是「永远勾不上、且不报错」。
-        space_keys = mcp_ext_skills(tenant_id)
+        # 一边拼 `/`、另一边拼别的分隔符的症状是「永远停用不掉、且不报错」。
+        # ⚠️ 这是**停用表**（列出来的不挂，没列出来的全挂），**不是白名单** ——
+        # 变量名带 `disabled`，别照 `skills` 的老读法把它改成 `not in`（静默全关）。
+        space_disabled = mcp_ext_disabled_skills(tenant_id)
         stale = False
         for s in cfg["servers"]:
             if not s["enabled"]:
@@ -560,8 +562,8 @@ def external_specs(tenant_id: str, ctx=None) -> list:
                 try:
                     if not sk["enabled"]:
                         continue
-                    if skill_key(s["id"], sk["id"]) not in space_keys:
-                        continue        # 本空间没勾这个能力包
+                    if skill_key(s["id"], sk["id"]) in space_disabled:
+                        continue        # 本空间**停用了**这个能力包（默认是全开）
                     tcfg = (s.get("tools") or {}).get(sk["tool"]) or {}
                     if not _tool_eligible(tcfg):
                         continue        # 🔴 准入层（D9）—— 一个字不改
@@ -571,7 +573,7 @@ def external_specs(tenant_id: str, ctx=None) -> list:
                         # 信号在管理面（`orphans_by_server` / `probe`），不在问答路径上。
                         continue
                     # 🔴 这里**不再**有只读判定（D24）。准入就是上面那几行：
-                    # 平台开 + 服务开 + 空间开 + 空间勾了这个包 + 工具勾了启用
+                    # 平台开 + 服务开 + 空间开 + 空间**没停用**这个包 + 工具勾了启用
                     # + 表态了数据出境口径 —— 全是管理员的显式决定。
                     # `readonly` / `side_effect` 只作为标签往下传。
                     specs.append(ToolSpec(
@@ -608,7 +610,7 @@ def external_specs(tenant_id: str, ctx=None) -> list:
 #   ② 孤儿要遍历「全部 server × 缓存条目」，放进去等于**每问一次都算一遍**
 #      —— 而绝大多数空间根本没用外部工具。
 # ⇒ 都做成**单独调用**：孤儿走管理面（`orphans_by_server` / `probe`），
-#   勾选现状走工具集为空那一条解释路径（`skills_gate_summary`）。
+#   停用现状走工具集为空那一条解释路径（`skills_gate_summary`）。
 
 def orphans_by_server() -> dict[str, list[dict]]:
     """`{server_id: [{skill_id, remote_tool}, ...]}` —— **孤儿能力包**。只列非空的。
@@ -653,19 +655,23 @@ def orphans_by_server() -> dict[str, list[dict]]:
 
 
 def skills_gate_summary(tenant_id: str) -> tuple[int, int]:
-    """`(平台可授权的能力包数, 本空间勾了且平台仍在的包数)`。**绝不抛**（失败返回 `(0, 0)`）。
+    """`(平台可用的能力包数, 本空间实际还装得上的包数)`。**绝不抛**（失败返回 `(0, 0)`）。
 
-    给 `empty_toolset_reason` 的**升级悬崖**那一支用（⑥ 之前开通了外部工具的空间，
-    升级后 `mcp_ext.skills` 缺键 ⇒ 能力包数为 0，表现为"什么都没有"
-    —— 与"没开通""发现失败"完全同形 ⇒ 必须有一支专门说人话）。
+    给 `empty_toolset_reason` 的**全部停用**那一支用：⑥ 的闸门是**停用表**
+    （`mcp_ext.disabled_skills`，缺键 = 全开），所以这一支**只有一种触发方式** ——
+    管理员把平台当前可用的包**一个不剩地全停用了**，表现为"什么都没有"
+    （与"没开通""发现失败"完全同形 ⇒ 必须有一支专门说人话）。
 
-    🔴 **"勾了"要取交集**，不是数一数空间里存了几个键：空间里可能留着**指向已删除的
-    能力包**的陈旧键（那样算出来非 0，于是这一支不触发，而实际一个包都装不上
-    —— 用户看到的还是"什么都没有"）。交集才是**真的装得上几个**。
+    🔴 **"还装得上"要取差集**，不是数一数平台有几个包减去空间里存了几个键：
+    停用表里可能留着**指向已删除能力包**的陈旧键（那样算出来偏小，于是这一支不触发，
+    而实际一个包都装不上 —— 用户看到的还是"什么都没有"）。差集才是**真的装得上几个**。
+    ⚠️ 那批陈旧键在这里**天然无害**：`skill_key` 不在 `avail` 里 ⇒ 减法对它无操作，
+    不需要额外过滤（也别"顺手"给停用表做一次存在性清洗 —— 那只会在平台侧包被临时
+    关掉时把用户的选择删掉）。
 
     ⚠️ 只统计**启用中**的服务与**启用中**的包：关掉的不可能被装配，
-    把它们算进"平台已配置 N 个"会让上面的文案承诺一个不存在的选项。
-    返回 `(0, 0)` 时调用方**不触发**那一支（而不是说"平台配了 0 个包，你没开"
+    把它们算进"平台现有 N 个可用"会让上面的文案承诺一个不存在的选项。
+    返回 `(0, 0)` 时调用方**不触发**那一支（而不是说"平台配了 0 个包，你全停了"
     —— 那种情况落到底部的兜底文案才是对的）。
     """
     try:
@@ -677,7 +683,7 @@ def skills_gate_summary(tenant_id: str) -> tuple[int, int]:
             for sk in config_store.skills_of(s):
                 if sk.get("enabled"):
                     avail.add(skill_key(s["id"], sk["id"]))
-        return len(avail), len(mcp_ext_skills(tenant_id) & avail)
+        return len(avail), len(avail - mcp_ext_disabled_skills(tenant_id))
     except Exception as e:  # noqa: BLE001 —— 解释现状失败不该让问答失败
         logger.warning(f"[mcp_ext] 统计能力包开通现状失败: {e}")
         return 0, 0

@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from ..api.schemas import TenantCreateRequest, TenantUpdateRequest, TenantOut
 from ..cost.store import RECORD_TYPES
 from ..utils.tenant_features import features_of, invalidate_features
-from ..utils.tenant_mcp_ext import invalidate_mcp_ext, mcp_ext_on, skills_on
+from ..utils.tenant_mcp_ext import invalidate_mcp_ext, mcp_ext_on, skills_off
 from ..utils.tenant_store import get_tenant_store
 
 from .routes import _mask_url_password
@@ -35,49 +35,62 @@ def _require_super_admin(request: Request) -> tuple[str, str]:
 
 #: 能力包键（`<服务id>/<能力包id>`）的长度上限。**宽松形状校验**，不是字符集白名单 ——
 #: 严格的字符集在这里会变成**第二份**实现（真值在 `mcp_ext/config_store`），
-#: 而两边漂移的症状是"平台配得出来、空间却勾不上"，且不报错。
+#: 而两边漂移的症状是"平台配得出来、空间却停用不掉"，且不报错。
 _SKILL_KEY_MAX = 128
 
 
 def _mcp_ext_out(raw) -> dict:
-    """回显这一列。🔴 **必须同时带 `skills`** —— 少了它，前端保存一次就把勾选全丢掉。
+    """回显这一列。🔴 **必须同时带 `disabled_skills`** —— 少了它，前端保存一次就把停用表全丢掉。
 
-    归一方向与读侧**同源**（`mcp_ext_on` / `skills_on`，都是同一个模块）：
-    库里是脏值时回显的是「关 + 空」，而不是把脏值原样丢给前端去猜。
+    归一方向与读侧**同源**（`mcp_ext_on` / `skills_off`，都是同一个模块）：
+    库里是脏值时回显的是「关 + 空表」，而不是把脏值原样丢给前端去猜。
     ⚠️ 排序（`sorted`）只为**输出稳定**：`frozenset` 的迭代顺序跨进程不保证，
     不稳定的话同一份数据两次请求回显不同 ⇒ 前端 diff/测试都变成随机。
     """
     return {"enabled": mcp_ext_on(raw),
-            "skills": {k: True for k in sorted(skills_on(raw))}}
+            "disabled_skills": sorted(skills_off(raw))}
 
 
-def _parse_skills_payload(raw) -> dict:
-    """校验空间侧提交的能力包勾选。**非法 ⇒ 400**（绝不静默丢弃、绝不宽容解读）。
+def _parse_disabled_skills(raw) -> list[str]:
+    """校验空间侧提交的**能力包停用表**。**非法 ⇒ 400**（绝不静默丢弃、绝不宽容解读）。
 
-    🔴 **值必须是真布尔**（不是 `bool(v)`）：读侧只认 `v is True`，写侧若把 `"no"` /
-    `1` / `{}` 归一成 `True`，症状是**静默开通一个第三方工具面** —— 这正是本模块
-    全篇在防的那件事（`utils/tenant_mcp_ext` 的模块 docstring）。
+    🔴 **必须是数组**（`list`），且**显式排除 `str`**：字符串是序列，
+    `for x in "legal/q"` 会**逐字符迭代** ⇒ 提交一个光秃秃的字符串会被读成
+    `{"l", "e", "g", ...}` 并**原样入库**（读侧全是匹配不上的垃圾键 ⇒ 等于没停用，
+    表现为"我明明停用了它却还在"，而库里躺着一条畸形值）。HTTP 层不做这个区分，
+    只能在这里挡。
+
+    🔴 **元素形状沿用键形状校验**（`<服务id>/<能力包id>`）：与回显、读侧、装配侧
+    **同一个形状** —— 一边拼 `/`、另一边拼别的分隔符的症状是"永远停用不掉、且不报错"。
 
     ⚠️ 这里**不校验"这个包存在"**：空间里允许保留指向**已删除**的能力包的键
-    （读了不算数即可，见 `skills_on`）。多一条"存在性"校验就得同步两份配置，
+    （读了不算数即可，见 `skills_off`）。多一条"存在性"校验就得同步两份配置，
     而那份配置随时可能变 —— 删包时按这里校验会把删除操作卡死。
+
+    🔴 **"取消停用" = 从这个数组里删掉它**，没有别的写入面：`store.update` 是
+    **顶层整块替换**（见下面 PUT 里的注释）⇒ 前端提交一份不含该键的数组，
+    库里那一项就真的没了。别在这加"空数组 = 不改动"之类的特判 —— 那会让**唯一**的
+    恢复手段失效。
     """
-    if not isinstance(raw, dict):
-        raise HTTPException(status_code=400,
-                            detail="skills 必须是一个对象：{<服务id>/<能力包id>: true}")
-    out: dict[str, bool] = {}
-    for k, v in raw.items():
-        if not isinstance(v, bool):
-            raise HTTPException(status_code=400,
-                                detail=f"能力包 {k!r} 的取值必须是 true / false")
-        sid, sep, kid = k.partition("/") if isinstance(k, str) else ("", "", "")
+    if not isinstance(raw, list) or isinstance(raw, str):
+        raise HTTPException(
+            status_code=400,
+            detail="disabled_skills 必须是一个数组：[<服务id>/<能力包id>, ...]")
+    out: set[str] = set()
+    for k in raw:
+        if not isinstance(k, str):
+            raise HTTPException(
+                status_code=400,
+                detail=f"停用项 {k!r} 必须是字符串（<服务id>/<能力包id>）")
+        sid, sep, kid = k.partition("/")
         if not sep or not sid or not kid or "/" in kid or len(k) > _SKILL_KEY_MAX \
                 or any(c.isspace() for c in k):
             raise HTTPException(
                 status_code=400,
                 detail=f"能力包键 {k!r} 形状不对（应为 <服务id>/<能力包id>，如 legal/law_search）")
-        out[k] = v
-    return out
+        out.add(k)
+    # 🔴 去重 + 排序：返回 `frozenset` 语义落到**稳定数组**（理由同 `_mcp_ext_out` 的排序）
+    return sorted(out)
 
 
 @router.get("", response_model=list[TenantOut])
@@ -146,21 +159,32 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
     # 静默忽略一个拼错的键 ⇒ 管理员以为开通了（或以为关掉了），而实际相反。
     mcp_ext = None
     if req.mcp_ext is not None:
-        unknown = sorted(set(req.mcp_ext) - {"enabled", "skills"})
+        # 🔴 未知键白名单**就是老门户页的 400 闸门**：本批之前的门户页发的是
+        # `{"enabled": ..., "skills": {<键>: true}}`（旧的白名单形状），而 `skills`
+        # 现在不在白名单里 ⇒ 老页面一提交就 400，**不是静默全开**。
+        # ⚠️ 别为了"兼容老页面"把 `skills` 加回来 —— 读侧已经不认它了，
+        # 收下它 = 老页面每次保存都静默清空/无效化用户看到的那份配置。
+        unknown = sorted(set(req.mcp_ext) - {"enabled", "disabled_skills"})
         if unknown:
             raise HTTPException(
                 status_code=400,
-                detail=f"未知的外部工具键: {', '.join(unknown)}（可用: enabled, skills）")
+                detail=f"未知的外部工具键: {', '.join(unknown)}"
+                       "（可用: enabled, disabled_skills）")
         mcp_ext = {"enabled": bool(req.mcp_ext.get("enabled"))}
-        # 🔴 **只在客户端**带了这个键时**才下发它**（不写成 `.get("skills", {})`）：
-        # `store.update` 的合并是**顶层按键**的，传了 `skills` 就会整块替换。
-        # 老前端（本批之前的门户页）根本不发这个键 ⇒ 补默认值等于**每次改名字都把
-        # 这个空间勾好的能力包全抹掉**（表现是"工具莫名其妙全没了"）。
-        if "skills" in req.mcp_ext:
-            # ⚠️ 整块替换**保留**，不做嵌套合并：嵌套合并 = 永远删不掉一个键
-            # （只能置 false 让它变成永久噪声），而这里的方向是 fail-closed
-            # （少勾 = 少挂工具），且 UI 每次都提交完整的一份。
-            mcp_ext["skills"] = _parse_skills_payload(req.mcp_ext.get("skills"))
+        # 🔴 **只在客户端**带了这个键时**才下发它**（不写成 `.get("disabled_skills", [])`）：
+        # `store.update` 的合并是**顶层按键**的，传了 `disabled_skills` 就会整块替换。
+        # 不带这个键的调用方（例如只改名字的脚本）不该把用户的停用表抹掉。
+        if "disabled_skills" in req.mcp_ext:
+            # ⚠️ 整块替换**保留**，不做嵌套合并 —— 🔴 **理由与翻转前相反**：
+            # 旧语义（白名单）留它是 fail-closed；新语义下"**从数组里删掉 = 取消停用**"
+            # 是唯一的恢复手段，嵌套合并就永远重新启用不了（与旧版"嵌套合并就永远
+            # 删不掉一个键"正好镜像）。
+            # ⚠️ 风险也随之变化：调用方**省略**这个键 = 恢复启用（旧语义下那是保守方向）。
+            # 已接受：① UI 每次都提交完整一份（`startEditSpace` 浅拷贝 + 逐个 toggle）；
+            # ② 上限被 mcp_ext.enabled 与平台侧 enabled 夹住，这是**空间偏好**不是授权；
+            # ③ 可审计 —— 审计行里"已停用 N 个"掉数就是踪迹。
+            mcp_ext["disabled_skills"] = _parse_disabled_skills(
+                req.mcp_ext.get("disabled_skills"))
 
     database_url = req.database_url
     # 回传的是脱敏值 → 保留原 database_url，避免把 *** 写进连接串
@@ -188,11 +212,13 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
         # 🔴 **这一笔审计比能力开关那笔重要**：它是"数据可以出平台"这件事的唯一记录。
         # 写清楚"开/关"和操作人，而不是只记一个 dict（回看时 dict 还得人脑解释）。
         from ..utils.audit_log import audit
-        # ⑥ 起带上"勾了几个能力包"：只有"开通/关闭"的话，回看时看不出
-        # 「开通了但一个包都没勾」（正是让整空间完全没有外部工具的那种状态）。
+        # ⑥ 起带上"停用了几个能力包"：只有"开通/关闭"的话，回看时看不出
+        # 「开通了但把包全停用了」（正是让整空间完全没有外部工具的那种状态）。
+        # 🔴 数的是**停用表长度**，不是"启用了几个" —— 翻转后没有"启用"这个写入面，
+        # 数反了事后复盘完全误导（这是一个"数据可以出平台"的开关）。
         packs = ""
-        if "skills" in mcp_ext:
-            packs = f"、已勾选 {sum(1 for v in mcp_ext['skills'].values() if v is True)} 个能力包"
+        if "disabled_skills" in mcp_ext:
+            packs = f"、已停用 {len(mcp_ext['disabled_skills'])} 个能力包"
         audit(username, "修改租户外部工具开关",
               f"空间={tenant_id} {'已开通' if mcp_ext['enabled'] else '已关闭'}外部工具{packs}",
               request.client.host if request.client else "")
