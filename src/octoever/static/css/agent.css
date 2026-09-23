@@ -140,7 +140,12 @@ input,select,textarea,button{font-family:inherit}
 .composer-send:disabled{opacity:.4;cursor:not-allowed}
 .composer-send svg{width:16px;height:16px}
 .composer-send.stop{background:var(--c-danger)}
-.composer-foot{margin-top:7px;font-size:11px;color:var(--c-text-muted);display:flex;justify-content:space-between;gap:12px}
+.composer-foot{margin-top:7px;font-size:11px;color:var(--c-text-muted);display:flex;justify-content:space-between;gap:12px;align-items:center}
+/* 右侧一组（新对话 + 数据脱敏）：外面那层是 space-between，三个孩子会让提示跑到中间去 */
+.composer-foot .foot-right{display:flex;align-items:center;gap:14px}
+.new-conv{background:none;border:none;padding:0;font:inherit;color:var(--c-text-muted);cursor:pointer;display:inline-flex;align-items:center;gap:4px;transition:color .15s}
+.new-conv:hover:not(:disabled){color:var(--c-accent)}
+.new-conv:disabled{opacity:.5;cursor:not-allowed}
 
 /* ═══════════ 空态 ═══════════ */
 .empty-fill{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px;color:var(--c-text-muted);text-align:center}

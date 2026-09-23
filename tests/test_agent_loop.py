@@ -521,3 +521,107 @@ async def test_tool_message_ids_are_backfilled(env):
     # 助手消息本身也要带上（否则模型看不到自己调过什么）
     ai_msgs = [m for m in llm.seen[1] if getattr(m, "type", "") == "ai"]
     assert ai_msgs and ai_msgs[0].tool_calls[0]["name"] == "t1"
+
+
+# ═══════════════════════════════════════════════════════════
+#  多轮上下文：历史怎么拼进 messages
+# ═══════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_history_is_framed_and_alternates(env):
+    """🔴 有历史时的消息序：`System(系统词) → System(历史说明) → Human/AI… → Human(本轮)`。
+
+    ⚠️ 那个 `_HISTORY_FRAME` **不是装饰**（见其定义处的长注释）：`_AGENT_SYS` 的安全约束
+    只管「工具返回的内容」，而历史里的助手回答**没有那层保护** —— 系统提示词要求模型
+    摘抄文档原文，一段恶意文档经「模型摘抄 → 落库 → 下一轮回灌」就从 `ToolMessage`
+    （不可信）变成了 `AIMessage`（脱掉包裹且信任层级更高）。这条说明是当前架构下
+    唯一能做的降级。
+
+    变异：`if history:` 那段去掉 `messages.append(SystemMessage(content=_HISTORY_FRAME))` ⇒ 变红。
+    """
+    e, _, _ = env
+    llm = _ScriptedLLM([_say("答")])
+    e.install(llm)
+
+    await L.run_agent("那按这个口径再算一次", _ctx(),
+                      history=[("上次问的", "上次答的"), ("再上次问的", "再上次答的")])
+
+    msgs = llm.seen[0]
+    types = [getattr(m, "type", "?") for m in msgs]
+    assert types == ["system", "system", "human", "ai", "human", "ai", "human"], types
+    assert msgs[1].content == L._HISTORY_FRAME, "历史之前没有那条固定说明"
+
+    # 交替与顺序：问句在前、答案是模型的上一轮输出
+    assert [msgs[2].content, msgs[3].content] == ["上次问的", "上次答的"]
+    assert [msgs[4].content, msgs[5].content] == ["再上次问的", "再上次答的"]
+    # 本轮问句在最后
+    assert msgs[6].content == "那按这个口径再算一次"
+
+
+@pytest.mark.asyncio
+async def test_no_history_frame_when_there_is_no_history(env):
+    """🔴 没有历史时**不插**那条说明 —— 首轮提问不该为它付 token。
+
+    变异：把 `if history:` 去掉、无条件 append ⇒ 变红。
+    """
+    e, _, _ = env
+    llm = _ScriptedLLM([_say("答")])
+    e.install(llm)
+
+    await L.run_agent("你好", _ctx(), history=[])
+
+    msgs = llm.seen[0]
+    assert [getattr(m, "type", "?") for m in msgs] == ["system", "human"]
+    assert all(m.content != L._HISTORY_FRAME for m in msgs)
+
+
+@pytest.mark.asyncio
+async def test_history_never_injects_tool_messages(env):
+    """🔴 历史里**绝不能**出现 `ToolMessage` 或带 `tool_calls` 的 `AIMessage`。
+
+    变异：把工具轮次也回灌 ⇒ 变红。
+    历史里若出现**没有对应请求的工具结果**，模型会把它当成事实；
+    而且这是模型可间接影响的内容（同 `_HISTORY_FRAME` 那条注释的威胁模型）。
+
+    ⚠️ 这条**不能只靠假 LLM 收到的 messages 来测** —— 假 LLM 收到的是 `run_agent`
+    拼好的东西，若实现把工具轮也拼进去，这里就能看见。
+    """
+    e, _, _ = env
+
+    async def _h(_a, _c):
+        return "工具结果"
+
+    # 第一轮调工具、第二轮出答案 —— 制造出真实的工具轮次
+    llm = _ScriptedLLM([_call("t1", {}), _say("答")])
+    e.install(llm, specs=[_spec("t1", _h)])
+    await L.run_agent("首轮", _ctx())
+    assert [m for m in llm.seen[1] if getattr(m, "type", "") == "tool"], "前置条件：首轮确实调了工具"
+
+    # 第二轮带历史（历史按契约只有问答对）
+    llm2 = _ScriptedLLM([_say("答2")])
+    e.install(llm2)
+    await L.run_agent("追问", _ctx(), history=[("首轮", "答")])
+
+    hist_msgs = llm2.seen[0][1:]  # 跳过系统词
+    assert not [m for m in hist_msgs if getattr(m, "type", "") == "tool"], "历史里混进了 ToolMessage"
+    assert not [m for m in hist_msgs if getattr(m, "tool_calls", None)], "历史里混进了带 tool_calls 的 AIMessage"
+
+
+@pytest.mark.asyncio
+async def test_historical_question_is_not_wrapped_as_untrusted(env):
+    """🔴 历史里的用户问句是**合法指令**，不能包成不可信内容。
+
+    变异：给历史 Human 消息套上 `<untrusted_document>`（照搬工具结果的待遇）⇒ 变红。
+
+    ⚠️ 三层信任必须分开：工具输出 = 不可信 / 历史助手回答 = 历史（降权）/
+    用户问句 = **指令**。包错层级会让模型不敢执行用户的追问，语义也是错的。
+    """
+    e, _, _ = env
+    llm = _ScriptedLLM([_say("答")])
+    e.install(llm)
+
+    await L.run_agent("追问", _ctx(), history=[("把华东区换成华南区", "好的")])
+
+    q = llm.seen[0][2]
+    assert q.content == "把华东区换成华南区", f"历史问句被改写了：{q.content!r}"
+    assert "untrusted" not in q.content.lower()

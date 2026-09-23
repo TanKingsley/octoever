@@ -209,12 +209,13 @@ def test_exempt_paths_all_exist():
 #:
 #: 🔴 这不是不变式，而是**按模块体量标定的「漏挂」哨兵**：数字对不上就停下来看一眼
 #: （是漏挂了，还是这个模块的端点面真的变了）。
-#: `agent` 的 2 是**刻意的小**：它 P0 只有 `POST /run` 与 `GET /tools`。
+#: `agent` 的 4 是**按期体量**，不是凑的：`POST /run`、`GET /tools`，
+#: 加上多轮上下文带来的 `GET /conversation`（刷新恢复）与 `POST /conversation`（新对话）。
 #: 原来这里写的是所有模块一律 `n >= 5` —— 那是前三个模块体量下的经验值，
 #: 套到新模块上会变成「为了凑数加端点」，那是把测试当成目的。
 #: 真正的不变式是下面那句「声明 == 实际」由
 #: `test_declared_gates_match_applied_gates` 承担（每一个端点都必须与归属表一致）。
-MODULE_GATE_FLOOR = {"nl2sql": 5, "extraction": 5, "crawl": 5, "agent": 2}
+MODULE_GATE_FLOOR = {"nl2sql": 5, "extraction": 5, "crawl": 5, "agent": 4}
 
 
 def test_gate_covers_every_module_route():

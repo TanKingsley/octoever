@@ -198,3 +198,9 @@ def init_meta_db() -> None:
         ensure_audit_log_api_key_column(engine)
     except Exception as e:
         logger.warning(f"⚠️ audit_log 表补列失败（不影响启动，审计按 key 聚合不可用）: {e}")
+    # agent 会话两张表（④ 智能调度多轮上下文；缺表 = /agent 首屏拉会话就报错）
+    try:
+        from .utilities import ensure_agent_conversation_tables
+        ensure_agent_conversation_tables(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ agent 会话表建表失败（不影响启动，智能调度回车即报错）: {e}")

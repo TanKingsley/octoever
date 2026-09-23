@@ -122,12 +122,19 @@ def test_tools_endpoint_says_why_when_empty(_user, monkeypatch):
 def _fake_agent(monkeypatch):
     """把 `run_agent` 换成一个脚本化的假实现（**不打桩 HTTP 与 SSE 本身**）。
 
-    这样能测到真正属于端点的那部分：事件转发、`done` 载荷、审计。
+    这样能测到真正属于端点的那部分：事件转发、`done` 载荷、审计、多轮历史的取用。
+
+    🔴 `_install.calls` 逐次记下端点实际传进来的 `history`，供「第二轮真的收到了上一轮
+    问答」这类用例断言 —— **只断言事件流是测不出这件事的**：历史是在**端点**里取好、
+    作为入参交给 `run_agent` 的，流里不会有它的痕迹。
     """
     import octoever.api.routes_agent as RA
 
+    calls: list[dict] = []
+
     def _install(events: list[dict], result: dict | None = None):
-        async def _fake(question, ctx, *, on_event=None):
+        async def _fake(question, ctx, *, history=None, on_event=None):
+            calls.append({"question": question, "history": list(history or [])})
             for e in events:
                 on_event(e)
             return result or {
@@ -136,6 +143,7 @@ def _fake_agent(monkeypatch):
             }
         monkeypatch.setattr(RA, "run_agent", _fake)
 
+    _install.calls = calls  # type: ignore[attr-defined]
     return _install
 
 
@@ -314,3 +322,319 @@ def test_agent_dist_is_mounted_and_whitelisted_together(monkeypatch, tmp_path):
     assert "agent_dist" in names, (
         "main.py 没挂 /agent-dist —— 白名单放行了却没有这个静态目录，表现为白屏"
     )
+
+
+# ═══════════════════════════════════════════════════════════
+# 4. 多轮上下文与会话持久化（本批新增）
+# ═══════════════════════════════════════════════════════════
+
+@pytest.fixture
+def _second_user(_jwt_secret):
+    """第二个用户 —— 越权用例需要「同租户的另一个人」。"""
+    from octoever.auth.user_store import UserStore
+    UserStore().create("other_user", "Other@12345", TENANT, role="analyst")
+
+
+def _run(client, question: str, **extra):
+    return client.post("/api/v1/agent/run", json={"question": question, **extra})
+
+
+def _done_of(resp) -> dict:
+    """取出 SSE 流里的 `done` 事件。"""
+    for ev in _sse_events(resp.text):
+        if ev.get("stage") == "done":
+            return ev
+    raise AssertionError(f"流里没有 done 事件：{resp.text[:400]}")
+
+
+def test_run_lazily_creates_a_conversation_and_returns_its_id(_user, _fake_agent, monkeypatch):
+    """`conversation_id` 不传 ⇒ 懒建一条线程，`done` 回吐 id。
+
+    变异：`done` 载荷去掉 `conversation_id` ⇒ 变红 ——
+    前端拿不到 id 就续不上下一轮，多轮上下文等于没做。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+
+    ev = _done_of(_run(_client(), "本月案情"))
+    assert ev["conversation_id"], "done 里没有回吐 conversation_id"
+
+
+def test_second_round_receives_the_previous_turn_as_history(_user, _fake_agent, monkeypatch):
+    """🔴 第二轮带上 `conversation_id` ⇒ `run_agent` 收到的 `history` 里有上一轮的问答。
+
+    这是本批的**核心目的**：「那按这个口径再算一次」要能接得上。
+
+    变异：端点不把 `store.history(...)` 传给 `run_agent`（或传 `history=[]`）⇒ 变红。
+    ⚠️ 只断言 SSE 事件是测不出这件事的 —— 历史不经过事件流。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([], result={
+        "answer": "第一轮的答案", "agent_trace": [], "tools_available": [],
+        "note": "", "unfinished": "", "iters": 1, "elapsed_ms": 1,
+    })
+    client = _client()
+
+    cid = _done_of(_run(client, "本月案件的同比"))["conversation_id"]
+    _run(client, "那按这个口径再算一次", conversation_id=cid)
+
+    history = _fake_agent.calls[-1]["history"]
+    assert history == [("本月案件的同比", "第一轮的答案")], history
+
+
+def test_conversation_get_restores_turns_with_trace(_user, _fake_agent, monkeypatch):
+    """刷新恢复：`GET /agent/conversation` 能拿回 `question` / `answer` / `trace`。
+
+    变异：`append_turn` 不写 `trace` ⇒ 变红 —— 前端要靠它重绘过程卡。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([], result={
+        "answer": "合成答案",
+        "agent_trace": [{"tool": "sql_query", "ok": True, "elapsed_ms": 120}],
+        "tools_available": ["sql_query"], "note": "", "unfinished": "", "iters": 2,
+        "elapsed_ms": 500,
+    })
+    client = _client()
+    _run(client, "本月案情")
+
+    body = client.get("/api/v1/agent/conversation").json()
+    assert body["count"] == 1
+    t = body["turns"][0]
+    assert t["question"] == "本月案情"
+    assert t["answer"] == "合成答案"
+    assert t["trace"] == [{"tool": "sql_query", "ok": True, "elapsed_ms": 120}]
+
+
+def test_conversation_get_is_empty_for_a_new_user_not_404(_user, monkeypatch):
+    """🔴 空线程是**正常初态**，必须 200 + 空轮次，不能 404。
+
+    变异：改成 `raise HTTPException(404)` ⇒ 变红 —— 前端首次进入就报错。
+    """
+    _stub_features(monkeypatch, {"agent": True})
+
+    r = _client().get("/api/v1/agent/conversation")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"conversation_id": "", "turns": [], "count": 0}
+
+
+def test_conversation_get_does_not_return_tools_available(_user, monkeypatch):
+    """🔴 `GET /agent/conversation` **不回吐** `tools_available` / `note`。
+
+    变异：把 `build_tools` 的结果也塞进这个端点 ⇒ 变红。
+    理由：它们只依赖租户、与会话无关，已有 `GET /agent/tools`。塞进来等于把装配规则
+    复制到第二个端点，将来改装配口径时两处必然漂移。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+
+    body = _client().get("/api/v1/agent/conversation").json()
+    assert "tools_available" not in body
+    assert "note" not in body
+
+
+def test_new_conversation_rotates_and_leaves_old_turns_behind(_user, _fake_agent, monkeypatch):
+    """🔴 「新对话」= **轮转**：返回新 id，且旧线程的轮次**不在**新线程里。
+
+    变异：`POST /conversation` 改成复用当前线程 ⇒ 变红（新线程会带着旧轮次）。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+    client = _client()
+
+    old = _done_of(_run(client, "旧线程的问句"))["conversation_id"]
+    new = client.post("/api/v1/agent/conversation").json()["conversation_id"]
+
+    assert new and new != old
+    body = client.get("/api/v1/agent/conversation").json()
+    assert body["conversation_id"] == new
+    assert body["turns"] == [], "新线程里带着旧线程的轮次"
+
+
+def test_new_conversation_survives_a_refresh_without_asking_anything(
+        _user, _fake_agent, monkeypatch):
+    """🔴 「新对话」后**不提问直接刷新** ⇒ 拿到的仍是新的空线程。
+
+    这条是**新增 `POST /agent/conversation` 的全部理由**（设计评审的结论）。
+    若「新对话」只在前端清状态、等下次 run 懒建，这里 `GET` 会按 `updated_at`
+    返回数据库里最新那条**旧**线程 —— 「新对话」静默失效。
+
+    变异：去掉 `POST /conversation`（改回纯前端清状态）⇒ 本用例无法表达，
+    退化成 `test_new_conversation_rotates_...` 那条。两处一起把 D3 钉住。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+    client = _client()
+
+    old = _done_of(_run(client, "旧线程的问句"))["conversation_id"]
+    new = client.post("/api/v1/agent/conversation").json()["conversation_id"]
+    assert new != old
+
+    # 「刷新」= 重新拉当前线程
+    body = client.get("/api/v1/agent/conversation").json()
+    assert body["conversation_id"] == new, "点完「新对话」再刷新，退回了旧线程"
+    assert body["turns"] == []
+
+
+# ═══════════════════════════════════════════════════════════
+# 5. 🔴 会话归属（本批唯一的安全面）
+# ═══════════════════════════════════════════════════════════
+
+def test_another_users_conversation_id_is_404_and_leaks_nothing(
+        _user, _second_user, _fake_agent, monkeypatch):
+    """🔴 越权：拿别人的 `conversation_id` ⇒ **404**，且响应体**不含**那条线程的任何内容。
+
+    变异：端点只按 `conversation_id` 取历史、不校验归属 ⇒ 变红
+    （别人的问答原文会被注入模型并**合成进你的答案** —— 比直接回显更隐蔽）。
+
+    ⚠️ 是 404 不是 403：403 等于承认「这条 id 存在，只是不归你」，
+    拿 id 试一遍就能枚举出别人有哪些线程（照 `routes_alerts._require_rule_in_scope`）。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([], result={
+        "answer": "机密答案", "agent_trace": [], "tools_available": [],
+        "note": "", "unfinished": "", "iters": 1, "elapsed_ms": 1,
+    })
+
+    victim = _client("agent_user")
+    cid = _done_of(_run(victim, "机密问句"))["conversation_id"]
+
+    r = _run(_client("other_user"), "偷看", conversation_id=cid)
+    assert r.status_code == 404, f"期望 404，实得 {r.status_code}：{r.text[:200]}"
+    assert "机密" not in r.text, "404 的响应体里泄漏了别人的内容"
+    assert cid not in r.text, "404 的响应体里回显了别人的 conversation_id"
+    # 关键：越权请求**根本没跑到模型**（否则内容已经被注入上游了）
+    assert [c for c in _fake_agent.calls if c["question"] == "偷看"] == [], \
+        "越权的请求竟然调用了模型"
+
+
+def test_cross_tenant_conversation_id_is_404(_user, _fake_agent, monkeypatch):
+    """🔴 跨租户同理 404 —— 只校验 `username` 不校验 `tenant_id` 会漏掉这一条。
+
+    变异：store 的过滤条件去掉 `tenant_id` ⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+
+    cid = _done_of(_run(_client("agent_user"), "本租户的问句"))["conversation_id"]
+
+    from octoever.auth.jwt_handler import create_token
+    other = TestClient(app, headers={
+        "Authorization": f"Bearer {create_token('agent_user', 'another-tenant', 'analyst')}"})
+    r = other.post("/api/v1/agent/run",
+                   json={"question": "偷看", "conversation_id": cid})
+    assert r.status_code == 404, r.text[:200]
+
+
+def test_current_user_rejects_a_blank_username():
+    """🔴 取不到用户名时 `_current_user` **必须报错**，绝不回落空串。
+
+    变异：`raise` 改成 `return ""` ⇒ 变红。
+
+    ⚠️ 这条走**函数级**而不是端点级：`(tenant_id, username)` 桶里的空串会让同租户
+    所有无用户名的调用者**共用一条线程**（A 的问答被 B 看到）。
+    照抄 `routes_alerts._current_user` 的同一条判例。
+    """
+    import octoever.api.routes_agent as RA
+    from fastapi import HTTPException
+
+    for scope in ({}, {"username": ""}, {"username": "   "}, {"username": None}):
+        class _Req:
+            def __init__(self, s):
+                self.scope = s
+
+        with pytest.raises(HTTPException) as ei:
+            RA._current_user(_Req(scope))
+        assert ei.value.status_code == 400, scope
+
+    # 正常的用户名照常放行（不是「一律拒绝」）
+    class _Ok:
+        scope = {"username": " agent_user "}
+
+    assert RA._current_user(_Ok()) == "agent_user"
+
+
+def test_store_is_built_from_the_authenticated_user(_user, _fake_agent, monkeypatch):
+    """端点构造 store 用的是**认证中间件给的**用户名，不是请求体里的任何东西。
+
+    变异：`_store()` 从 `request.scope.get("username", "")` 取 ⇒ 本用例仍绿
+    （那条路也是认证给的），所以这条**不**替代 `test_current_user_rejects_a_blank_username`；
+    它守的是另一件事：归属维度确实来自 scope。
+    """
+    import octoever.api.routes_agent as RA
+    from octoever.agent.conversation_store import AgentConversationStore
+
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+
+    seen: list[tuple[str, str]] = []
+    real = RA.AgentConversationStore
+
+    def _spy(tenant_id, username):
+        seen.append((tenant_id, username))
+        return real(tenant_id, username)
+
+    monkeypatch.setattr(RA, "AgentConversationStore", _spy)
+    _run(_client(), "问")
+
+    assert seen, "端点没有构造 store"
+    assert seen[0] == (TENANT, "agent_user"), seen
+
+
+# ═══════════════════════════════════════════════════════════
+# 6. 落库位置与闸门
+# ═══════════════════════════════════════════════════════════
+
+def test_done_is_still_emitted_when_persisting_fails(_user, _fake_agent, monkeypatch):
+    """🔴 落库失败**不能连累**一个已经生成好的答案：`done` 必须照发。
+
+    变异：把 `store.append_turn` 挪进 `_drive()` 那个裸 `try`（或去掉它自己的
+    兜底 try/except 并让异常冒泡）⇒ 变红 —— 用户会因为一次 DB 抖动丢掉整段答案。
+    """
+    import octoever.api.routes_agent as RA
+
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+
+    class _Boom:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def create(self):
+            return "c_boom"
+
+        def owns(self, _cid):
+            return True
+
+        def history(self, _cid, limit=None):
+            return []
+
+        def append_turn(self, *_a, **_kw):
+            raise RuntimeError("DB 挂了")
+
+        def current(self):
+            return "", []
+
+    monkeypatch.setattr(RA, "AgentConversationStore", _Boom)
+
+    ev = _done_of(_run(_client(), "本月案情"))
+    assert ev["answer"], "答案丢了"
+
+
+def test_new_conversation_endpoints_403_when_module_disabled(_user, monkeypatch):
+    """🔴 `agent` 关闭 ⇒ 两个新端点也必须 **403**（新端点最容易漏挂闸）。
+
+    变异：新端点忘了写 `dependencies=_GATE` ⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"agent": False})
+    client = _client()
+
+    assert client.get("/api/v1/agent/conversation").status_code == 403
+    assert client.post("/api/v1/agent/conversation").status_code == 403
+
+
+def test_conversation_endpoints_require_auth(monkeypatch):
+    """未登录 ⇒ 401（照既有两条端点的口径）。"""
+    _stub_features(monkeypatch, {"agent": True})
+    anon = TestClient(app)
+
+    assert anon.get("/api/v1/agent/conversation").status_code in (401, 403)
+    assert anon.post("/api/v1/agent/conversation").status_code in (401, 403)

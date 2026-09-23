@@ -102,12 +102,22 @@
       </div>
       <div class="composer-foot">
         <span>Enter 发送 · Shift+Enter 换行 · 最多 5 分钟</span>
-        <!-- 脱敏口径是**服务端上下文**（模型改不了，见 routes_agent._build_ctx），
-             但要不要开由用户定 —— 不暴露这个开关，agent 就永远查的明文。 -->
-        <label style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;">
-          <input type="checkbox" v-model="masking" :disabled="sending" style="cursor:pointer;">
-          数据脱敏
-        </label>
+        <div class="foot-right">
+          <!-- 🔴 「新对话」是**服务端动作**（`POST /agent/conversation`，见 stores/app.js）：
+               只在前端清空、等下次提问再懒建的话，用户点完不提问直接刷新会被
+               `GET /agent/conversation` 按 `updated_at` 拉回**旧线程**，「新对话」静默失效。
+               ⚠️ 旧线程**不删**（服务端只是轮转）；本批没有任何 UI 能再走到它。 -->
+          <button class="new-conv" :disabled="sending" @click="startNew"
+                  title="开一条新的会话线程（当前这条仍保留在服务端）">
+            <span v-html="Icons.plus" style="width:13px;height:13px;"></span>新对话
+          </button>
+          <!-- 脱敏口径是**服务端上下文**（模型改不了，见 routes_agent._build_ctx），
+               但要不要开由用户定 —— 不暴露这个开关，agent 就永远查的明文。 -->
+          <label style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;">
+            <input type="checkbox" v-model="masking" :disabled="sending" style="cursor:pointer;">
+            数据脱敏
+          </label>
+        </div>
       </div>
     </div>
   </div>
@@ -183,6 +193,52 @@ function fill(q) {
   taEl.value && taEl.value.focus()
 }
 
+/* ── 刷新恢复：把服务端持久化的轮次还原成消息流 ──────────────────────────
+   🔴 过程卡由 `trace` 重绘，字段名必须与 SSE `tool_result` **逐字一致**
+   （`tool` / `ok` / `elapsed_ms` / `summary`）—— 恢复出来必须和实时看到的长得一样，
+   否则这个功能唯一要保证的事就没了。`args` 取自 `tool_call` 那一帧的同名字段。
+   `trace` 里**没有 `idx`**（那是流内配对进度用的），下标用数组位置补。 */
+function restore(turns) {
+  const out = []
+  for (const t of turns) {
+    out.push({ role: 'user', text: t.question || '' })
+    out.push(reactive({
+      role: 'assistant',
+      procs: (t.trace || []).map((p, i) => ({
+        idx: String(i),
+        tool: p.tool || '',
+        args: p.args || '',
+        status: p.ok ? 'ok' : 'fail',
+        summary: p.summary || '',
+        ms: p.elapsed_ms || 0,
+      })),
+      answer: t.answer || '',
+      thinking: '',
+      unfinished: t.unfinished || '',
+      err: '',
+      meta: { iters: t.iters || 0, total_elapsed_ms: t.elapsed_ms || 0, trace: t.trace || [] },
+      streaming: false,
+    }))
+  }
+  return out
+}
+
+/** 「新对话」—— 见 composer 里那段说明：必须落服务端。 */
+async function startNew() {
+  if (sending.value) return
+  try {
+    await app.newConversation()
+  } catch (e) {
+    // 🔴 失败**必须说出来**：吞掉的话界面清空了、服务端没建，
+    // 用户刷新一下又回到旧线程，会以为是「新对话坏了」而不是「刚才没建成」。
+    app.t('新建对话失败：' + ((e && e.message) || e), 'error')
+    return
+  }
+  messages.value = []
+  input.value = ''
+  nextTick(() => { autoGrow(); taEl.value && taEl.value.focus() })
+}
+
 function cancel() {
   if (abortCtl) abortCtl.abort()
 }
@@ -205,11 +261,25 @@ function handleEvent(evt, m) {
       p.ms = evt.elapsed_ms || 0
     }
   } else if (stage === 'done') {
+    // 记下服务端回吐的线程 id —— 懒建时前端手里是空的，不回吐下一轮就续不上。
+    // 🔴 只在「线程指针没被挪动过」时采纳（`m.cid` = 本轮发出时挂的那条）：
+    // 用户中途点了「新对话」，这一轮的 done 属于**旧**线程，照单全收会把刚开的新线程顶掉。
+    if (evt.conversation_id && app.conversationId === m.cid) {
+      app.conversationId = evt.conversation_id
+    }
     // 🔴 `done.answer` 是**权威全文**：逐字替换掉流式累积的那份，
     // 因为服务端才存着最终答案（流式期间若有重试/拼接，累积值可能与它不一致）。
     m.answer = evt.answer || m.answer
     m.unfinished = evt.unfinished || ''
-    m.meta = evt
+    // 🔴 元信息**逐字段显式取**，不是 `m.meta = evt`：`done` 里的轨迹字段叫
+    // `agent_trace`，而模板读的是 `meta.trace` —— 直接赋值会让「工具 N 次」
+    // 在**实时**那一轮永远显示「未调用工具」（v0.112.0 的真实 bug），
+    // 而恢复出来的那一轮却显示正确 —— 同一屏两种口径。
+    m.meta = {
+      iters: evt.iters || 0,
+      total_elapsed_ms: evt.total_elapsed_ms || 0,
+      trace: evt.agent_trace || [],
+    }
     if (evt.note && !m.thinking) m.thinking = evt.note
   } else if (stage === 'error') {
     m.err = evt.error || '处理失败'
@@ -226,7 +296,7 @@ async function send() {
   // 🔴 必须 `reactive(m)` 再 push，**不能 push 裸对象后继续改那个局部变量** ——
   // Vue 的响应式发生在代理上，改原对象上的属性不会触发重渲染（表现：流式期间界面不动，
   // 直到别的什么把它碰一下才一次性刷出来）。
-  const m = reactive({ role: 'assistant', procs: [], answer: '', thinking: '', unfinished: '', err: '', meta: null, streaming: true })
+  const m = reactive({ role: 'assistant', procs: [], answer: '', thinking: '', unfinished: '', err: '', meta: null, streaming: true, cid: app.conversationId })
   messages.value.push(m)
   sending.value = true
   scrollToEnd()
@@ -242,7 +312,10 @@ async function send() {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question: q, enable_masking: masking.value }),
+      // `conversation_id` 为 `null` ⇒ 服务端**懒建**一条新线程（首次提问走这条）。
+      // 只传 id、不传历史：历史由服务端按 (租户, 用户) 从库里取，
+      // 客户端塞历史等于把「模型看到什么」交给浏览器 —— 那是一条注入面。
+      body: JSON.stringify({ question: q, enable_masking: masking.value, conversation_id: m.cid || null }),
       signal: ctl.signal,
     })
 
@@ -288,8 +361,18 @@ async function send() {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   taEl.value && taEl.value.focus()
+  // 取「当前线程」的轮次。与 App.vue 的 `bootstrap()` **并发**（不 await 它）：
+  // 本模块未开通时整壳已被 App 换掉、这个组件随即卸载，返回的轮次无用也无害；
+  // 而 await bootstrap 会让首次进入多等一个来回。
+  const turns = await app.loadConversation()
+  // 🔴 只在「用户还没开始说话」时覆盖 —— 网络慢时用户可能已经问上了，
+  // 那时把 messages 整个换掉会把在飞的那一轮从界面上抹掉（后端其实还在跑）。
+  if (turns.length && !messages.value.length && !sending.value) {
+    messages.value = restore(turns)
+    scrollToEnd()
+  }
 })
 onBeforeUnmount(() => { if (abortCtl) abortCtl.abort() })
 </script>

@@ -128,6 +128,13 @@ class Settings(BaseSettings):
     agent_tool_kb_timeout: float = 30.0   # kb_search：对齐 mcp/client.py 的 30s
     agent_total_timeout: float = 240.0    # 整轮总超时（前端按此给 300s abort）
     agent_tool_output_max: int = 12000    # 单个工具结果进后续轮上下文的字符上限
+    # 多轮上下文：把最近 N 轮的「问句 + 它自己的答案」原文拼进模型 messages。
+    # 🔴 3 轮足够覆盖「那按这个口径再重算一次」「换成华东区」这类追问；
+    #    调大会让**每次提问**的输入 token 随轮数线性涨（历史是成本）。
+    agent_context_turns: int = 3
+    # 每条历史答案的字符上限，超出截断并标注「…（答案过长已截断）」。
+    # 🔴 不设上限的话，一次长答案（工具产出被合成后常有几千字）会连着后续每一轮复利。
+    agent_context_answer_max: int = 1000
 
     @property
     def agent_effective_model(self) -> str:

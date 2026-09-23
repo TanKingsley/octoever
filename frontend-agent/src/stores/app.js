@@ -27,6 +27,13 @@ export const useAppStore = defineStore('app', () => {
   const toolsNote = ref('')
   const toolsLoaded = ref(false)
 
+  // ── 会话线程（D1：每人一条「当前线程」）───────────────────────────────
+  // 🔴 服务端才是**唯一真值**：这里只存「我接着哪条线程说话」。
+  // 轮次本身不进 store —— ChatView 用 v-if 挂载，切到「可用能力」再切回来会**卸载重建**，
+  // 每次挂载都从 `GET /agent/conversation` 重新还原，比在 store 里维护一份易失副本更不容易漂。
+  // 空串 = 前端还没定线程 ⇒ 下次 run 让服务端懒建（`conversation_id: null`）。
+  const conversationId = ref('')
+
   function t(msg, ty = 'success') {
     toasts.value.push({ msg, ty })
     setTimeout(() => toasts.value.shift(), 3000)
@@ -80,5 +87,38 @@ export const useAppStore = defineStore('app', () => {
     toolsLoaded.value = true
   }
 
-  return { activeTab, toasts, busy, moduleOn, tools, toolsNote, toolsLoaded, t, api, bootstrap }
+  /** 拉当前线程的轮次（刷新恢复 / 切屏回来）。
+   *
+   * 🔴 **失败时返回 `[]` 而不是抛** —— 恢复失败只该是「这次没恢复出来」，
+   * 不该把用户已经打好字的输入框连带炸掉。但 `conversationId` **必须保持不动**：
+   * 置空的话下一次提问会懒建一条新线程，用户会以为自己刚才的对话被清空了。
+   */
+  async function loadConversation() {
+    try {
+      const r = await api('/api/v1/agent/conversation', { _silent: true })
+      const d = await r.json()
+      conversationId.value = d.conversation_id || ''
+      return d.turns || []
+    } catch (e) {
+      return []
+    }
+  }
+
+  /** 「新对话」：**服务端**开一条空线程（D3）。
+   *
+   * 🔴 不能只在前端清空本地状态再靠下次提问懒建 —— 那样「点完新对话没提问就刷新」时，
+   * `GET /agent/conversation` 仍会按 `updated_at` 返回库里最新那条**旧**线程，
+   * 「新对话」静默失效。所以这个动作必须落库。
+   * 抛错由调用方渲染（不能被吞掉：吞掉后界面清空了、服务端没建，刷新就退回旧线程）。
+   */
+  async function newConversation() {
+    const r = await api('/api/v1/agent/conversation', { method: 'POST' })
+    const d = await r.json()
+    conversationId.value = d.conversation_id || ''
+    return conversationId.value
+  }
+
+  return { activeTab, toasts, busy, moduleOn, tools, toolsNote, toolsLoaded,
+           conversationId, loadConversation, newConversation,
+           t, api, bootstrap }
 })

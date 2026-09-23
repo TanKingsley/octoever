@@ -36,15 +36,25 @@ class NLQueryRequest(BaseModel):
 class AgentRunRequest(BaseModel):
     """智能调度的一次提问。
 
-    🔴 **这里刻意没有 `qa_mode` / `conversation_id` / `execute` / `include_insight`**：
+    🔴 **这里刻意没有 `qa_mode` / `execute` / `include_insight`**：
     选哪条路、要不要执行、要不要生成洞察，全部由**模型在循环里自己决定**
     （`agent/loop.py`）。暴露成入参就等于把「自主决策」又交回给了调用方，
     模块也就失去了存在理由。
+
+    ⚠️ **`conversation_id` 不违反上面那条**，别照着「入参越少越好」把它删掉 ——
+    两者判据不同：`qa_mode` / `execute` 决定**这次怎么跑**（那是模型的活），
+    `conversation_id` 只决定**这轮接在哪段历史后面**（那是调用方的活，模型无从知晓）。
+    它**不参与任何决策**，只用于取历史 + 落库。
 
     下面这些字段是**服务端上下文**，会原样进 `ToolCtx` 交给工具用 ——
     模型**看不到也改不了**（工具入参 schema 里没有它们，见 `agent/tools.py`）。
     """
     question: str = Field(..., description="用户的一句话需求", min_length=1, max_length=2000)
+    # 🔴 **归属校验在服务端**（`(tenant_id, username)` 双重过滤，不符一律 404）——
+    # 这个 id 从客户端来，直接拿去查库等于绕开租户隔离（见 `agent/conversation_store.py`）。
+    # 传 `null` ⇒ 懒建一条新线程，`done` 事件里回吐真实 id。
+    conversation_id: str | None = Field(
+        default=None, description="接着哪条会话线程；为空则新建一条")
     datasource_id: str | None = Field(default=None, description="数据源 id；为空使用空间默认库")
     db_name: str | None = Field(default=None, description="数据源下的库名；仅实例级数据源使用")
     db_names: list[str] | None = Field(default=None, description="实例级 MySQL 数据源多选库名")

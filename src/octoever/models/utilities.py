@@ -636,3 +636,33 @@ def ensure_api_keys_table(engine) -> bool:
     ApiKey.__table__.create(engine)
     logger.info("🔑 api_keys 表已创建（幂等兜底）")
     return True
+
+
+def ensure_agent_conversation_tables(engine) -> list[str]:
+    """缺 `agent_conversations` / `agent_turns` 时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    防的是「重启新代码但迁移没 upgrade」：`GET/POST /agent/conversation` 和每次落库
+    都会撞缺表，表现为**智能调度整页报错**（首屏就要拉会话），不是少个功能。
+
+    🔴 **必须先父表、后子表**：这里的建表是**逐表** `__table__.create`，
+    不像 `create_all` 会拓扑排序。`agent_turns` 现在没有 FK（见 `models/agent.py` 的说明），
+    所以顺序在此只是习惯性防守 —— 但保持两条腿（迁移 / 兜底）的 schema 同构更好核对。
+
+    🔴 `agent_turns` 的复合索引 `ix_agent_turns_conv_seq` 定义在**模型**的 `__table_args__` 里，
+    所以 `__table__.create` 会自动带上它 —— 与迁移那条腿产出同构 schema。
+    别把它挪到只写在迁移里（那样走兜底的库会缺索引）。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .agent import AgentConversation, AgentTurn
+
+    created: list[str] = []
+    existing = set(sa_inspect(engine).get_table_names())
+    for model in (AgentConversation, AgentTurn):
+        if model.__tablename__ in existing:
+            continue
+        model.__table__.create(engine)
+        created.append(model.__tablename__)
+    if created:
+        logger.info(f"🧠 agent 会话表已创建（幂等兜底）：{', '.join(created)}")
+    return created
