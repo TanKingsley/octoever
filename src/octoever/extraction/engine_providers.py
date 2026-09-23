@@ -56,11 +56,20 @@ class _PoolCompatibleMixin:
         """同步置空底连接引用（httpx AsyncClient 的同步 close 由 ModelPool.close 负责）。"""
         self._client = None
 
-    def set_context(self, label: str = "", username: str = ""):
+    def set_context(self, label: str = "", username: str = "", tenant_id: str | None = None):
+        """兼容 `ModelPool.set_context` / `CostTrackingLLM.set_context` 的调用形状。
+
+        🔴 **`tenant_id` 必须收下并透传**（v0.114 修）：以前签名里没有它，而
+        `FailoverLLM.set_context`（`llm/model_pool.py`）是按
+        `llm.set_context(label=…, username=…, tenant_id=…)` 调的 ⇒ **TypeError**
+        被这里的 except 吞成一条 warning ⇒ 定制平台（PowerAgent 等）的账
+        **静默落 default 空间**。用户名也一起丢了。
+        """
         try:
-            self.set_task_context(username=username)
-        except Exception:
-            pass
+            self.set_task_context(username=username, tenant_id=tenant_id or "default")
+        except Exception as e:
+            # 不静默：这里失败 = 这一批调用的归属全错，而「错归属」比丢账更难查
+            logger.warning(f"[{type(self).__name__}] set_context 失败: {e}")
 
     async def astream(self, messages, **kwargs):
         """非流式平台统一走 ainvoke，单次 yield 全量结果（astream_completion 通用通道）。"""

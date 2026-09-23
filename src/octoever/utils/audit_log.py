@@ -40,6 +40,16 @@ def set_tenant_context(tenant_id: str | None) -> None:
     _current_tenant.set(tenant_id)
 
 
+def current_tenant() -> str:
+    """当前请求所属空间（无请求上下文时返回空串）。
+
+    读侧出口 —— 成本记账也要用它来定归属（见 `cost/store.py::_resolve_owner`）。
+    🔴 **空间只有这一个真值**：不要在成本侧另起一个租户 contextvar，
+    否则「审计记的空间」与「成本记的空间」会在某个入口悄悄分叉。
+    """
+    return _current_tenant.get() or ""
+
+
 def set_api_key_context(api_key_id: str | None) -> None:
     """设置当前请求的 API Key id（请求处理完由中间件重置为 None）。
 

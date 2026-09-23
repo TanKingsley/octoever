@@ -9,7 +9,9 @@ add_record 即时 INSERT（零丢失，无需批量刷盘）。
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import itertools
 import json
 import logging
 import threading
@@ -17,11 +19,16 @@ import time as _time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
+
+from sqlalchemy.exc import IntegrityError
 
 from ..config import settings
 from ..models.base import get_meta_session
 from ..models.cost import CostModel as CostModelORM
 from ..models.cost import CostRecord as CostRecordORM
+from ..utils.audit_log import current_tenant
+from ..utils.cost_context import current_cost_user
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +39,27 @@ def _hash_id(text: str) -> str:
 
 def _now() -> str:
     return _time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+# ── 成本记录主键：唯一生成点 ────────────────────────────────────────
+# 🔴 旧写法 `_hash_id(model_id + task_id + _now())` 的 `_now()` 只到**秒** ⇒
+# 同一秒内同 model_id + 同 task_id 的两笔生成**相同 id** ⇒ 裸 INSERT 撞主键 ⇒
+# 被记账函数的 except 吞成一条 warning ⇒ **静默丢账**。
+#
+# 「同秒同模型同 label」不是理论情形，是本仓的常态：
+#   · `api/pipeline.py` 的 3 路候选温度并行（同一个 cost_label="nl2sql"）；
+#   · `llm/langchain_agent.py` 的「空输出 → 关思考重试」是**同一轮的第二次调用**，
+#     两笔都是真钱，且由同一个 asyncio.gather 驱动 ⇒ 大概率落同一秒。
+#
+# 补「进程标识 + 进程内自增序号」：同进程内绝不重复，跨进程也不会撞。
+# `_insert_record` 另有撞车主键重试兜底（md5 前 12 位仍有理论碰撞可能）。
+_PROC_TAG = uuid4().hex[:8]
+_id_seq = itertools.count(1)
+
+
+def _new_record_id(model_id: str, task_id: str) -> str:
+    """成本记录 id —— **唯一**生成点（即时写入与历史回填共用）。"""
+    return _hash_id(f"{model_id}|{task_id}|{_now()}|{_PROC_TAG}|{next(_id_seq)}")
 
 
 # ── dataclass ↔ ORM 行转换 ──────────────────────────────────────────
@@ -437,7 +465,7 @@ class _RecordStore:
                 logger.warning(f"[cost] 回填 {self._records_path.name} 脏行跳过: {e}")
                 continue
             if not rec.id:
-                rec.id = _hash_id(rec.model_id + rec.task_id + _now())
+                rec.id = _new_record_id(rec.model_id, rec.task_id)
             rec.created_at = rec.created_at or _now()
             session.add(CostRecordORM(**_record_to_row(rec, self._tenant_id, self.record_type)))
             n += 1
@@ -448,17 +476,34 @@ class _RecordStore:
     # ── 写 ──
 
     def _insert_record(self, r: CostRecord) -> CostRecord:
-        """即时 INSERT 提交（零丢失，不攒内存）。"""
+        """即时 INSERT 提交（零丢失，不攒内存）。
+
+        🔴 主键冲突 ⇒ **换一个新 id 重试**，而不是丢弃。冲突在「同秒同模型同 label」
+        下是常态（理由见 `_new_record_id`），而丢账是**静默**的 —— 只有这个重试循环
+        能把它从「没记上」变成「记上了」。
+        ⚠️ **只捕 `IntegrityError`**：其余异常原样上抛，不拿重试掩盖真错误。
+        """
         self._ensure_loaded()
-        if not r.id:
-            r.id = _hash_id(r.model_id + r.task_id + _now())
         r.created_at = _now()
-        session = get_meta_session()
-        try:
-            session.add(CostRecordORM(**_record_to_row(r, self._tenant_id, self.record_type)))
-            session.commit()
-        finally:
-            session.close()
+        last_err: Exception | None = None
+        for _ in range(3):
+            if not r.id:
+                r.id = _new_record_id(r.model_id, r.task_id)
+            session = get_meta_session()
+            try:
+                session.add(CostRecordORM(**_record_to_row(r, self._tenant_id, self.record_type)))
+                session.commit()
+                return r
+            except IntegrityError as e:
+                last_err = e
+                session.rollback()
+                r.id = ""  # 下一轮重新生成
+            finally:
+                session.close()
+        logger.error(
+            f"[cost] 记录落库连续 3 次主键冲突，放弃 model={r.model_id} "
+            f"task={r.task_id} cost={r.cost}: {last_err}"
+        )
         return r
 
     # ── 读：唯一查询原语（tenant_id + record_type 恒为必过滤项）──
@@ -899,14 +944,178 @@ class CostStore(_RecordStore):
 
 # ── 通用 LLM 成本追踪 ──
 
+# ── 归属解析：全仓唯一的「这笔账算谁的」 ──
+
+_warned_keys: set[str] = set()
+_warned_lock = threading.Lock()
+
+
+def _warn_once(key: str, message: str) -> bool:
+    """同一 key 每进程只告警一次（返回 True 表示这次真打了）。
+
+    只用于「这件事本身要可见、但每次调用都打会淹掉日志」的两处：未归属记账、
+    未支持的 pricing_mode。⚠️ **不是**用来把调试信息降噪的。
+    """
+    with _warned_lock:
+        if key in _warned_keys:
+            return False
+        _warned_keys.add(key)
+    logger.warning(message)
+    return True
+
+
+def _resolve_owner(explicit_username: str = "", explicit_tenant: str = "") -> tuple[str, str]:
+    """定「这笔账算谁的」—— **全仓唯一**的归属解析点（两套计价共用）。
+
+    🔴 **优先级：请求级 contextvar > 显式入参 > 兜底。**
+
+    这个顺序是刻意的，反直觉但必须这样：13 个轻量角色
+    （`precheck`/`context`/`dbprofile`/`semantic`/`chat`/`meta`/… ）的
+    `_tenant_id`/`_username` 停在**构造期默认值** `"default"`/`""` —— 那不是
+    「有人指定了 default 空间」，而是**没人指定**。若优先显式入参，这批账会继续
+    被钉死在 default 空间且无归属（生产日志实证 `[成本] dbprofile user=`）。
+
+    反过来，请求级身份是中间件从**真实请求**注入的，严格更具体；而后台任务
+    （抽取/爬虫调度、成本巡检）根本不经过中间件 ⇒ contextvar 为 `None`
+    ⇒ 自然回落到各自入口 `set_context` 传进来的显式值。
+
+    ⚠️ **空间只有这一个真值**（`utils/audit_log.py::current_tenant`），
+    不要在成本侧另起一个租户 contextvar。
+    """
+    tenant = current_tenant() or explicit_tenant or "default"
+    username = current_cost_user() or explicit_username or ""
+    if not username:
+        _warn_once(
+            f"unowned:{tenant}",
+            f"[成本] 记账没有调用者归属（tenant={tenant}）—— 这笔钱算不到任何用户名下。"
+            f"检查该入口是否经过 TenantMiddleware，或是否漏了 set_context/set_cost_user",
+        )
+    return username, tenant
+
+
+def _usage_pair(usage) -> tuple[int, int]:
+    """从各种 usage 形状里取 `(输入, 输出)` token 数。
+
+    兼容三种来源：openai SDK 的 `CompletionUsage` 对象（`prompt_tokens`/
+    `completion_tokens`）、langchain 的 `usage_metadata` dict
+    （`input_tokens`/`output_tokens`）、以及手工构造的 dict。
+    """
+    if not usage:
+        return 0, 0
+    if isinstance(usage, dict):
+        return (
+            int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0),
+            int(usage.get("output_tokens") or usage.get("completion_tokens") or 0),
+        )
+    return (
+        int(getattr(usage, "prompt_tokens", 0) or 0),
+        int(getattr(usage, "completion_tokens", 0) or 0),
+    )
+
+
+class _Recordable:
+    """流式出口交给记账函数的**最小响应对象**。
+
+    两个计价函数都从 `response_metadata` 取 `token_usage` + `model_name`，
+    而 `_do_record` 另有顶层 `usage_metadata` 兜底 —— 这里**两者都给**，
+    因此无论落到哪条计价分支都取得到值。
+
+    ⚠️ `model_name` **必须给**：`_do_record` 靠它筛出发起调用的那个模型
+    （`identifier != resp_model` 则跳过）；留空会让它**向所有启用模型各记一笔**
+    （重复记账）。流式 chunk 本身不带模型名，值取自内层 llm 的 `model_name`/`model`。
+    """
+
+    def __init__(self, in_tokens: int, out_tokens: int, model_name: str = "",
+                 t0: float | None = None):
+        total = in_tokens + out_tokens
+        usage = {
+            "prompt_tokens": in_tokens,
+            "completion_tokens": out_tokens,
+            "total_tokens": total,
+        }
+        self.response_metadata = {"model_name": model_name, "token_usage": usage}
+        self.usage_metadata = {
+            "input_tokens": in_tokens,
+            "output_tokens": out_tokens,
+            "total_tokens": total,
+        }
+        # `_do_record` / `record_extraction_cost` 用它算 duration（duration 计价模式需要）
+        if t0 is not None:
+            self._cost_t0 = t0
+
+
+class _AsyncCompletionsShim:
+    """`CostTrackingLLM.async_client` 的替身 —— 流式记账垫片（v0.114 新增）。
+
+    **为什么需要它**：`llm/langchain_agent.py::astream_completion` 在 OpenAI 兼容通道
+    里 `await llm.async_client.create(**payload)` 拿流式响应，**整条路绕开 `ainvoke`**
+    ⇒ 以前 usage 明明拿到了却没人记账（生产日志实证 13 次
+    `[cost] LLM stream ... input=1086tok output=6526tok`）。而这条通道覆盖的正是
+    **花钱最多**的 SQL 生成 / SQL 修复 / 洞察 / RAG 生成。
+
+    🔴 **必须完全透明**：`_run_openai` 对返回的流**只做 `async for`**，不调任何方法
+    （`langchain_agent.py:220-222`）⇒ 逐块透传、**不改块**即可，不必转发 `close`/
+    `aclose`。`tests/test_langchain_agent.py` 的 payload 与降级重试用例是这条的守门人。
+
+    🔴 `create` 失败**原样上抛** —— `astream_completion` 的降级参数重试依赖它。
+    """
+
+    def __init__(self, inner, owner: "CostTrackingLLM"):
+        self._inner = inner
+        self._owner = owner
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    async def create(self, *args, **kwargs):
+        t0 = _time.time()
+        resp = await self._inner.create(*args, **kwargs)
+        if not hasattr(resp, "__aiter__"):
+            # `stream=False` 之类的非流式用法：按 response.usage 记一笔后原样返回
+            in_t, out_t = _usage_pair(getattr(resp, "usage", None))
+            self._owner._record(
+                _Recordable(in_t, out_t, self._owner._model_name(), t0))
+            return resp
+
+        async def _gen():
+            in_t = out_t = 0
+            try:
+                async for chunk in resp:
+                    u = getattr(chunk, "usage", None)
+                    if u:
+                        # ⚠️ 用量只在**尾部块**上（payload 里 stream_options.include_usage=True）
+                        in_t, out_t = _usage_pair(u)
+                    yield chunk
+            finally:
+                # 🔴 只 ensure_future、不 await（见 CostTrackingLLM._record）
+                self._owner._record(
+                    _Recordable(in_t, out_t, self._owner._model_name(), t0))
+        return _gen()
+
+
 class CostTrackingLLM:
-    """LLM 代理 —— 自动记录每次 ainvoke 的 Token 消耗成本。
+    """LLM 代理 —— 自动记录每次调用的 Token 消耗成本。
 
     用法:
         from ..cost.store import wrap_llm
         llm = wrap_llm(original_llm, label="nl2sql")
 
-    无需改动任何调用点，所有通过此实例的 ainvoke 调用自动记账。
+    🔴 **三个记账出口，结构互斥**（v0.114 起）：
+
+    | 出口 | 覆盖 | 说明 |
+    |---|---|---|
+    | `ainvoke` | 全部非流式调用 | 原样传 response，保留 provider 给的 `model_name` |
+    | `astream` | langchain 原生流式（`astream_completion._run_generic` → 经 `FailoverLLM` 穿透到**每个候选**，而候选本身就是本类） | 取末块的 `usage_metadata` |
+    | `async_client` | OpenAI 兼容流式的**裸打**（`astream_completion._run_openai`） | 经 `_AsyncCompletionsShim` 垫片 |
+
+    🔴 **为什么不需要幂等/去重**：`astream_completion` 走 `_run_openai` **当且仅当**
+    `getattr(llm, "async_client", None)` 非空，而 `FailoverLLM` **刻意不暴露
+    `async_client`**（也不实现 `__getattr__`）⇒ 一次调用只可能命中一个出口。
+    补幂等键反而有害：本仓真实存在**同秒同模型同 label 且数值相同**的两笔
+    （3 路候选并行、空输出关思考重试），任何指纹去重都会把真钱合并成一笔 ⇒ 漏记。
+
+    ⚠️ **其余未显式定义的名字仍经 `__getattr__` 转发给内层裸 llm** ⇒
+    **新增出口时要同步 `__getattr__` 的说明**，否则新出口会静默裸奔。
     """
 
     def __init__(self, llm, label: str = "", username: str = "",
@@ -933,7 +1142,78 @@ class CostTrackingLLM:
             object.__setattr__(self, "_tenant_id", tenant_id)
 
     def __getattr__(self, name):
+        """未显式定义的名字一律转发给内层裸 llm。
+
+        🔴 这是**默认裸奔**：只有本类显式定义的名字才记账（见类 docstring 的三个出口）。
+        ⚠️ 加了新出口就更新这张表，否则新出口的行为是「转发 ⇒ 不记账」，而且**静默**。
+        （历史教训：`bind_tools` 一度就是这样绕开代理的，解法是调用方**先绑再包**；
+        流式的 `astream`/`async_client` 则是 v0.114 补上的。）
+        """
         return getattr(self._llm, name)
+
+    def _model_name(self) -> str:
+        """内层 llm 的模型名 —— 流式记账要用它筛出「到底是哪个模型花的钱」。
+
+        ⚠️ 留空会让 `_do_record` **向所有启用模型各记一笔**（见 `_Recordable` 的说明）。
+        """
+        return (
+            getattr(self._llm, "model_name", None)
+            or getattr(self._llm, "model", None)
+            or ""
+        )
+
+    def _record(self, response) -> None:
+        """三个出口共用的落账入口（fire-and-forget）。
+
+        🔴 **绝不阻塞、绝不抛**：记账是旁路，任何失败都只记一条 warning。
+        在异步生成器的 `finally` 里尤其不能 `await` —— 客户端提前断开时会让
+        记账的异常反过来污染已经产出的内容。
+        """
+        try:
+            asyncio.ensure_future(record_llm_usage(
+                response, label=self._label, record_type=self._record_type,
+                username=self._username, tenant_id=self._tenant_id))
+        except Exception as e:
+            logger.warning(f"[成本] {self._label}: 记账调度失败（不影响本次生成）: {e}")
+
+    async def astream(self, *args, **kwargs):
+        """流式出口（langchain 原生 `astream`）—— 取末块 usage 后落账。
+
+        覆盖 `astream_completion._run_generic`：它调 `llm.astream(messages)`，而
+        经 `FailoverLLM` 时最终落到**每个候选自己的 `astream`**（候选 = 本类实例）
+        ⇒ 记账点自然落在「真正花的那个模型」上，无需调用方知道是哪个候选。
+
+        也是任何未来 `llm.astream` 直连的兜底。
+
+        ⚠️ `usage_metadata` 通常**只挂在最后一块** `AIMessageChunk` 上，所以这里保留
+        「最后一个非空 usage」而不是逐块累加 —— 两者等价（`agent/loop.py` 用累加
+        `acc + chunk` 拿到的是同一个值），但不构造完整消息对象，开销更小。
+        """
+        t0 = _time.time()
+        in_t = out_t = 0
+        try:
+            async for chunk in self._llm.astream(*args, **kwargs):
+                um = getattr(chunk, "usage_metadata", None)
+                if um:
+                    in_t, out_t = _usage_pair(um)
+                yield chunk
+        finally:
+            self._record(_Recordable(in_t, out_t, self._model_name(), t0))
+
+    @property
+    def async_client(self):
+        """记账垫片（见 `_AsyncCompletionsShim`）。
+
+        ⚠️ 必须是**显式属性**：`__getattr__` 只在内层**没有**该属性时才被调用，
+        而这里要的恰恰是**拦截**内层的 `async_client`。内层没有时抛 `AttributeError`
+        —— 于是 `astream_completion` 的 `getattr(llm, "async_client", None)` 得到
+        `None`，正确地走通用 `astream` 通道（两条通道结构互斥，见类 docstring）。
+        """
+        inner = getattr(self._llm, "async_client", None)
+        if inner is None:
+            raise AttributeError("async_client")
+        return _AsyncCompletionsShim(inner, self)
+
 
     def __setattr__(self, name, value):
         try:
@@ -975,33 +1255,39 @@ class CostTrackingLLM:
                 f"耗时 {elapsed:.2f}s | "
                 f"input={in_t}tok output={out_t}tok | 输出 {out_len} 字符"
             )
-        # 两条定价路径的既有逻辑**刻意不合并**（提取侧与数据问答侧的计费分支略有差异，
-        # 合并=改变存量账面）。这里只把「记到哪个 record_type」这一个维度抽出来。
-        # 判据是 `record_type == extraction`（不是旧的 `use_main_store`）：存量两侧取值完全一致
-        # （提取 = True = extraction；数据问答 = False = nl2sql），行为零变化；
-        # 将来 crawl 走 `_do_record`（通用路径：按响应 model_name 匹配 + 含图片计价）。
-        if self._record_type == RECORD_TYPE_EXTRACTION:
-            asyncio.ensure_future(record_extraction_cost(
-                response, self._label, self._username,
-                tenant_id=self._tenant_id, record_type=self._record_type))
-        else:
-            asyncio.ensure_future(_do_record(
-                response, self._label, self._username,
-                tenant_id=self._tenant_id, record_type=self._record_type))
+        # 落账走**三个出口共用的唯一派发点**（`record_llm_usage` 按 record_type 分派到
+        # 两套计价口径，归属由 `_resolve_owner` 统一解析）。
+        # 🔴 以前这里是内联的两个分支。抽出来的理由不是洁癖：流式那两个出口必须走
+        # **同一套**归属解析，否则「同一笔调用的归属规则」会有两份实现 —— 而两份
+        # 归属规则迟早会分叉，表现为「同一个人的账出现在两个空间里」。
+        self._record(response)
         return response
 
 
-_models_cache: dict[str, dict] = {}  # {tenant_id: {model_id: model}}
+# 模型表缓存：{tenant_id: (取到的时间, {model_id: model})}
+#
+# 🔴 TTL 的理由（v0.114 新增）：原先只在 `CostModel` CRUD 的 `finally` 里失效（同进程）
+# ⇒ **多 worker 下永不失效**，单进程改价也要等重启。而本批之后记账金额会成为
+# **预算告警与自动停用模型**（`background.run_cost_patrol` 的 `limit_action="block"`）
+# 的依据 ⇒ 按老价记账＝**按错误金额停模型**。60s 是「改价一分钟内生效」与
+# 「不每次调用都查库」之间的折中。
+_MODELS_CACHE_TTL = 60.0
+_models_cache: dict[str, tuple[float, dict]] = {}
 _models_cache_lock = threading.Lock()
 
 
 def _get_models_cached(tenant_id: str = "default"):
-    if tenant_id not in _models_cache:
-        with _models_cache_lock:
-            if tenant_id not in _models_cache:
-                store = get_cost_store(tenant_id)
-                _models_cache[tenant_id] = {m.identifier: m for m in store.list_models()}
-    return _models_cache[tenant_id]
+    now = _time.monotonic()
+    hit = _models_cache.get(tenant_id)
+    if hit is not None and now - hit[0] < _MODELS_CACHE_TTL:
+        return hit[1]
+    with _models_cache_lock:
+        hit = _models_cache.get(tenant_id)
+        if hit is None or _time.monotonic() - hit[0] >= _MODELS_CACHE_TTL:
+            store = get_cost_store(tenant_id)
+            hit = (_time.monotonic(), {m.identifier: m for m in store.list_models()})
+            _models_cache[tenant_id] = hit
+        return hit[1]
 
 
 def invalidate_models_cache(tenant_id: str | None = None):
@@ -1033,6 +1319,14 @@ async def record_extraction_cost(response, label: str = "extraction", username: 
         usage = meta.get("token_usage", {}) or {}
         input_t = usage.get("input_tokens") or usage.get("prompt_tokens") or usage.get("total_tokens", 0)
         output_t = usage.get("output_tokens") or usage.get("completion_tokens", 0)
+        # v0.114 对称补上 `usage_metadata` 兜底（与 `_do_record` 里那处对齐）：
+        # 提取侧接上流式出口后，`AIMessageChunk` 的用量只在**顶层** `usage_metadata`，
+        # 没有兜底就永远取不到 ⇒ **静默不记账**。仅在两键都为 0 时回落，
+        # 所以既有路径的结果一字不变。
+        if input_t + output_t <= 0:
+            _um = getattr(response, "usage_metadata", None) or {}
+            input_t = int(_um.get("input_tokens", 0) or 0)
+            output_t = int(_um.get("output_tokens", 0) or 0)
         resp_model = (meta.get("model_name", "") or "").strip().lower()
         for identifier, model in models.items():
             if not model.enabled:
@@ -1057,8 +1351,10 @@ async def record_extraction_cost(response, label: str = "extraction", username: 
             logging.getLogger(__name__).info(
                 f"[成本] {label} user={username} model={identifier} input={input_t} output={output_t}"
                 f" duration={duration_ms:.0f}ms cost={round(cost_val,6)} {model.currency}")
-    except Exception:
-        pass
+    except Exception as e:
+        # ⚠️ 这里以前是裸 `except: pass` —— 完全静默。流式出口接上之后，
+        # 「提取侧的账为什么没记上」必须有迹可循，否则又是一个静默缺口。
+        logger.warning(f"[成本] {label}: 提取侧记录异常 {e}")
 
 
 async def _do_record(response, label: str, username: str = "", tenant_id: str = "default",
@@ -1104,12 +1400,23 @@ async def _do_record(response, label: str, username: str = "", tenant_id: str = 
             if model.pricing_mode == "token":
                 cost_val = (input_t / 1_000_000) * model.input_price + (output_t / 1_000_000) * model.output_price
             elif model.pricing_mode == "token_media":
+                # ⚠️ 这里**不等价于 token** —— 图片计价（`image_count`/`image_price`）
+                # 目前全仓从不参与计算。补之前必须先定口径：OpenAI 系的图片 token
+                # **已含在 `prompt_tokens`** 里，再乘图片单价会**双算**。
                 cost_val = (input_t / 1_000_000) * model.input_price + (output_t / 1_000_000) * model.output_price
             elif model.pricing_mode == "request":
                 cost_val = model.request_price
             elif model.pricing_mode == "duration":
                 cost_val = (duration_ms / 1000) * model.duration_price
             else:
+                # 未实现的计价模式（`periodic` 包月等）—— 以前是**静默** `continue`，
+                # 表现为「这个模型的调用一分钱都不产生记录」而无人察觉。改成每进程每模式
+                # 一条 WARN（不改计价行为，只是让缺口可见）。
+                _warn_once(
+                    f"pricing:{model.pricing_mode}",
+                    f"[成本] 计价模式 {model.pricing_mode!r} 未实现 ⇒ 模型 {identifier} 的"
+                    f"调用**不会产生任何记录**（periodic 包月模式尚未定义如何摊到每次调用）",
+                )
                 continue
             if cost_val <= 0:
                 continue
@@ -1133,32 +1440,50 @@ async def _do_record(response, label: str, username: str = "", tenant_id: str = 
 
 
 async def record_llm_usage(response, *, label: str, record_type: str,
-                           username: str = "", tenant_id: str = "default") -> None:
-    """公开的**手动记账**入口 —— 给够不着 `CostTrackingLLM.ainvoke` 的调用方用。
+                           username: str = "", tenant_id: str = "") -> None:
+    """**全仓唯一的记账派发点** —— `CostTrackingLLM` 的三个出口（`ainvoke` /
+    `astream` / `async_client` 垫片）都经它落账。
 
-    🔴 为什么需要它（两条已实测确认的缺口，施工记录见 docs/agent-design.md）：
+    两件事在这里收口，都只做一次：
 
-    1. `CostTrackingLLM.__getattr__` 把 `bind_tools` **转发给内层裸 llm**，
-       而全类**唯一**的记账点在 `CostTrackingLLM.ainvoke` 里 ⇒ 一旦走
-       `wrap_llm(...).bind_tools(tools)`，**绑工具的调用全程不记账**。
-       解法是**先绑再包**：`wrap_llm(raw.bind_tools(tools), ...)`。
-    2. 但**流式**那条路连代理都绕开：`astream_completion` 直接打
-       `llm.async_client.create()`（`llm/langchain_agent.py`），一路上没有任何记账点 ——
-       它**已经拿到了 `usage`，只是没人记**。智能调度的最终答案轮走的正是这条路。
+    1. **归属解析**（`_resolve_owner`）：contextvar（请求级）> 显式入参 > 兜底。
+       流式与非流式**共用同一套规则** —— 否则「同一笔调用的归属」会有两份实现，
+       迟早分叉成「同一个人的账出现在两个空间里」。
+    2. **按 `record_type` 分派计价口径**：`extraction` → `record_extraction_cost`，
+       其余 → `_do_record`。两侧口径**刻意不合并**（见那两个函数的注释）。
+
+    🔴 **为什么不给 `CostStore` 补一个 `add` 别名了事**：`_do_record` 用 `store.add()`，
+    而提取侧的 `CostStore` 只有 `add_record()`（`_GenericRecordStore` 两个名字都有）。
+    补别名会让**提取调用静默改走通用计价口径** ⇒ 存量账面被悄悄改动。
+    分派则保持「每个 record_type 只有一套计价真值」。
+    （历史症状：`record_llm_usage(record_type="extraction")` 曾抛 `AttributeError`，
+    被外层 except 吞成一条 warning ⇒ **静默不记账**。）
 
     🔴 **`label` 与 `record_type` 是必填、刻意不给默认值。** 默认值会把
-    「忘了传」变成「静默记到别的模块名下」（R7 成本错账），而错账比丢账更难查 ——
-    丢账至少金额对不上会有人问，错账是**看着一切正常**。宁可当场 TypeError。
+    「忘了传」变成「静默记到别的模块名下」，而错账比丢账更难查 —— 丢账至少金额
+    对不上会有人问，错账是**看着一切正常**。宁可当场 TypeError。
+
+    ⚠️ **仍有一个已知缺口（本批有意不做）**：`CostTrackingLLM.__getattr__` 把
+    `bind_tools` **转发给内层裸 llm** ⇒ 一旦写成 `wrap_llm(...).bind_tools(tools)`，
+    绑工具的调用**全程不记账**。现有调用方靠**先绑再包**
+    （`wrap_llm(raw.bind_tools(tools), ...)`）规避，见 `agent/loop.py`。
+    受影响的是 `sql_gen_mode="agent"`（默认 `direct`，未启用）。
 
     Args:
         response: 带 `usage_metadata` / `response_metadata` 的 LLM 响应对象
-        label: 调用点（排障用），如 `"agent"` / `"agent_tool"`
+        label: 调用点（排障用），如 `"nl2sql"` / `"agent"` / `"agent_tool"`
         record_type: 归哪个模块的预算（见 `RECORD_TYPES`）——**按真实归属**，
             不由调用方所在模块决定：agent 工具内部的 SQL 花销记 `nl2sql`
-        username / tenant_id: 归属；tenant_id 漏传会落 default 空间
+        username / tenant_id: 归属的**兜底值**；留空 ⇒ 用请求级 contextvar，
+            再留空 ⇒ `""` / `"default"`（并打一条 warning）
     """
-    await _do_record(response, label, username=username, tenant_id=tenant_id,
-                     record_type=record_type)
+    user, tenant = _resolve_owner(username, tenant_id)
+    if record_type == RECORD_TYPE_EXTRACTION:
+        await record_extraction_cost(response, label, user,
+                                     tenant_id=tenant, record_type=record_type)
+    else:
+        await _do_record(response, label, user,
+                         tenant_id=tenant, record_type=record_type)
 
 
 def wrap_llm(llm, label: str = "", username: str = "", use_main_store: bool = False,

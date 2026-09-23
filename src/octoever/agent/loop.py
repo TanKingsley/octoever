@@ -12,15 +12,19 @@
 慢一倍。本实现的写法让**不用工具时恰好 1 次调用**，与数据问答的直答 UX 同量级。
 （`tests/test_agent_loop.py::test_degenerate_path_is_one_llm_call` 钉死这条。）
 
-## 🔴 三条成本红线（都是实测确认过的坑，见 cost/store.py 的 `record_llm_usage`）
+## 🔴 三条成本红线（都是实测确认过的坑，见 cost/store.py 的 `CostTrackingLLM`）
 
 1. **先绑再包**：`wrap_llm(raw.bind_tools(tools), ...)`。
-   `CostTrackingLLM.__getattr__` 会把 `bind_tools` 转发给**内层裸 llm**，
-   而全类唯一的记账点在 `CostTrackingLLM.ainvoke` ⇒ 反过来写就**全程不记账**。
-2. **每轮流式之后手动记账**：`astream` 同样经 `__getattr__` 绕开代理，
-   代理一层都不起作用。所以每轮显式 `await record_llm_usage(acc, ...)`。
-3. **必须先 `set_context(tenant_id=...)`**：`wrap_llm` 的 `tenant_id` 默认是
-   `"default"`，漏了这笔花销会**静默记到 default 空间**（金额对、归属错，比丢账更难查）。
+   `CostTrackingLLM.__getattr__` 会把 `bind_tools` 转发给**内层裸 llm**
+   ⇒ 反过来写就**全程不记账**。
+2. **每轮的花销由代理自己记 —— 别再手工记账**（v0.114 起）：
+   `CostTrackingLLM.astream` 是显式出口，每轮流出结束自动落账（`record_type=agent`）。
+   ⚠️ 这里曾有 `await record_llm_usage(acc, ...)`，那是代理还没有流式出口时的补丁；
+   留着会**每轮记两笔**。
+3. **`set_context(tenant_id=...)` 仍要传**：`wrap_llm` 的构造期默认值 `"default"`
+   只在**请求级 contextvar 拿不到**时才生效（后台任务、非 HTTP 调用）。
+   HTTP 请求的归属由 `TenantMiddleware` 注入的 contextvar 决定
+   —— 见 `utils/cost_context.py` 与 `cost/store.py::_resolve_owner`。
 
 ## 🔴 为什么不用 `astream_completion`（langchain_agent.py 里那个保 reasoning 的）
 
@@ -47,7 +51,7 @@ from langchain_core.messages import (
 )
 
 from ..config import settings
-from ..cost.store import RECORD_TYPE_AGENT, record_llm_usage, wrap_llm
+from ..cost.store import RECORD_TYPE_AGENT, wrap_llm
 from .registry import ToolCtx, ToolSpec
 from .tools import build_tools, empty_toolset_reason
 
@@ -364,8 +368,12 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                     unfinished = f"模型调用失败：{e}"
                     break
 
-                # 🔴 每轮显式记账 —— `astream` 经 `__getattr__` 绕开了成本代理。
-                await _record_round(acc, ctx, iters)
+                # 记账**不在这里做**：`llm` 是 `wrap_llm(...)` 的产物，
+                # `CostTrackingLLM.astream` 已在每轮流出结束时落账
+                # （record_type=agent，归属走请求级 contextvar）。见文件头红线 2。
+                # ⚠️ 这里曾有一个 `_record_round(acc, ctx, iters)` 手工记账 ——
+                # 留着会**每轮记两笔**。工具内部 `run_pipeline` 的 SQL 花销是**另一笔**，
+                # 按真实归属记 `nl2sql`（见 `agent/tools.py`），两者不混。
 
                 content = _text_of(acc)
                 if not getattr(acc, "tool_calls", None):
@@ -424,17 +432,3 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         "iters": iters,
         "elapsed_ms": elapsed_ms,
     }
-
-
-async def _record_round(acc: AIMessage, ctx: ToolCtx, iters: int) -> None:
-    """记这一轮的 token 花销。**记账失败绝不能拖垮推理**，所以整段吞异常。
-
-    🔴 `record_type=RECORD_TYPE_AGENT`：agent 编排自身的花销。
-    工具内部 `run_pipeline` 的 SQL 生成花销是**另一笔**，按真实归属记 `nl2sql`
-    （见 `agent/tools.py` 与计划 §5.1）—— 两者不能混。
-    """
-    try:
-        await record_llm_usage(acc, label="agent", record_type=RECORD_TYPE_AGENT,
-                               username=ctx.username, tenant_id=ctx.tenant_id)
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"[agent] 第 {iters} 轮成本记录失败: {e}")

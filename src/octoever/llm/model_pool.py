@@ -234,16 +234,30 @@ class ModelPool:
         cooldown: 默认冷却秒数；mark_failure 会优先读 settings.llm_failover_cooldown 动态值。
         cost_label: 构建 LLM 时写入的成本标签（SQL 主链路 "nl2sql"，RAG 回答 "rag"）。
         temperature: 构建 LLM 时写入的采样温度（SQL 主链路 0.0，RAG 回答 0.3 与 light_model 一致）。
+        required_tag: 非空时只返回带该 tag 的条目（轻量池传 "light"）。
+        stream_usage: 透传给 `_build_llm`，让**流式**响应带上 usage（默认关）。
+            只有「池内候选 + 通用 astream 通道」需要它，理由见 `__init__` 里的注释。
     """
 
     def __init__(self, entries_json: str, llm_builder: Callable | None = None,
                  cooldown: float = 60.0, cost_label: str = "nl2sql",
-                 temperature: float = 0.0, required_tag: str | None = None) -> None:
+                 temperature: float = 0.0, required_tag: str | None = None,
+                 stream_usage: bool = False) -> None:
         self._builder = llm_builder or _default_builder
         self._cooldown = cooldown
         self._cost_label = cost_label
         self._temperature = temperature
         self._required_tag = required_tag  # 非空时 healthy_llms 只返回带该 tag 的条目
+        # 透传到 `_build_llm(stream_usage=...)`。**默认关 ⇒ 存量调用方一字不变。**
+        # 🔴 需要打开的只有「池内候选 + 走通用 `astream` 通道」这一种情形：`FailoverLLM`
+        # 刻意不暴露 `async_client` ⇒ `astream_completion` 走 `_run_generic` ⇒ 拿不到
+        # 用量就记不了账（自定义 base_url 下 langchain-openai 不会自动要 usage，
+        # 详见 `_build_llm` 的 docstring）。主池不用开 —— 它走 `_run_openai`，
+        # payload 里 `stream_options` 是硬编码的。
+        # ⚠️ 打开后每个流式请求会带 `stream_options.include_usage`；不认这个参数的
+        # OpenAI 兼容网关会 400 —— 由 `FailoverLLM` 的冷却切换兜底（切下一候选，
+        # 全挂则回退不带该参数的单模型）。
+        self._stream_usage = stream_usage
         self._lock = threading.Lock()
         # 按 (priority, 原配置序号) 稳定升序 → 高优先级模型排前，同优先级保持配置顺序
         parsed = parse_model_entries(entries_json)
@@ -273,6 +287,7 @@ class ModelPool:
                     base_url=e.base_url,
                     api_key=e.api_key,
                     entry=e,
+                    stream_usage=self._stream_usage,
                 )
                 e.build_error = ""
             except Exception as ex:

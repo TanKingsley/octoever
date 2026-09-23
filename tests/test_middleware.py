@@ -216,6 +216,72 @@ class TestTenantMiddlewareSecurity:
         assert resp.json() == {"status": "ok"}
 
 
+class TestCostUserContextInjection:
+    """🔴 成本记账的「算谁的」由**中间件**注入 —— 这一行是 13 个轻量角色的全部依据。
+
+    背景（v0.114）：那 13 个角色（`precheck`/`context`/`dbprofile`/…）经
+    `_get_light_llm(role)` 构造，`tenant_id` 停在构造期默认值 `"default"`、
+    `username` 停在 `""`。逐个调用点 `set_context` 是改不过来的（几十处、漏改静默），
+    所以归属统一走请求级 contextvar，而**唯一**的写入点就是这里。
+    删掉那一行 ⇒ 账继续落 default 且无归属，且**没有任何东西会报错**。
+
+    ⚠️ 只在**请求内**断言。`TestClient` 每次请求走独立 portal/线程 ⇒ 请求外读
+    contextvar 得到的是测试自己的上下文，断言「有没有重置」是恒绿的假用例。
+    """
+
+    @pytest.fixture
+    def _sec(self, monkeypatch):
+        monkeypatch.setattr("octoever.config.settings.jwt_secret", "test-secret-cost")
+        monkeypatch.setattr("octoever.config.settings.test_auth_bypass", "")
+
+    def _client(self):
+        from octoever.utils.audit_log import current_tenant
+        from octoever.utils.cost_context import current_cost_user
+
+        app = FastAPI()
+
+        @app.get("/api/v1/whoami")
+        async def whoami():
+            # 端点与中间件同处一个上下文 ⇒ 中间件注入了这里就读得到
+            return {"tenant": current_tenant(), "user": current_cost_user()}
+
+        app.add_middleware(TenantMiddleware)
+        return TestClient(app)
+
+    def test_request_identity_is_injected(self, _sec):
+        """请求里的空间 + 用户名 == JWT 里的那两个值（不是空串、不是 default）。"""
+        from octoever.auth.jwt_handler import create_token
+        from octoever.auth.user_store import UserStore
+        UserStore().create("carol", "Passw0rd!", "t_acme", role="analyst")
+        token = create_token("carol", "t_acme", "analyst")
+
+        resp = self._client().get("/api/v1/whoami",
+                                  headers={"Authorization": f"Bearer {token}"})
+
+        assert resp.status_code == 200
+        assert resp.json() == {"tenant": "t_acme", "user": "carol"}
+
+    def test_api_key_identity_is_injected_too(self, _sec):
+        """**机器调用方**（API Key / MCP）的账也要算到绑定用户名下。
+
+        两条鉴权分支最后汇到同一个注入点，但 `scope["username"]` 是**各自**写的
+        （JWT 分支 :227、API-Key 分支 :158）—— 少写一处，那一类请求的账就静默无归属。
+        ⚠️ 本用例只在真 `jwt_secret` 下有意义：test-bypass 分支在 API-Key 分支
+        **之上**，bypass 打开时任何 `oct_` key 都被绕过（见 test_api_key_middleware.py）。
+        """
+        from octoever.auth.api_key_store import get_api_key_store
+        from octoever.auth.user_store import UserStore
+        UserStore().create("machine", "Passw0rd!", "t_robot", role="analyst")
+        _row, plaintext = get_api_key_store().generate(
+            username="machine", tenant_id="t_robot", name="成本归属用例")
+
+        resp = self._client().get("/api/v1/whoami",
+                                  headers={"Authorization": f"Bearer {plaintext}"})
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"tenant": "t_robot", "user": "machine"}
+
+
 class TestSlidingTokenRefresh:
     """滑动续期：token 接近过期时，中间件随响应头 X-Refresh-Token 签发新 token，前端静默替换。
 

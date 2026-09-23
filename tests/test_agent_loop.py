@@ -38,25 +38,39 @@ def _ctx(**kw) -> ToolCtx:
 _CHUNK = 30
 
 
-def _say(text: str) -> list[AIMessageChunk]:
-    """一轮「纯文本回答」（分块流式，模拟真实 delta）。"""
-    return [AIMessageChunk(content=text[i:i + _CHUNK])
-            for i in range(0, len(text), _CHUNK)] or [AIMessageChunk(content="")]
+def _say(text: str, usage: dict | None = None) -> list[AIMessageChunk]:
+    """一轮「纯文本回答」（分块流式，模拟真实 delta）。
+
+    `usage` 只挂在**末块**上 —— 真实流就是这样（`stream_options.include_usage`），
+    而 `CostTrackingLLM.astream` 正是取末块的 `usage_metadata`。
+    """
+    chunks = [AIMessageChunk(content=text[i:i + _CHUNK])
+              for i in range(0, len(text), _CHUNK)] or [AIMessageChunk(content="")]
+    if usage:
+        last = chunks[-1]
+        chunks[-1] = AIMessageChunk(content=last.content, usage_metadata=usage)
+    return chunks
 
 
-def _call(name: str, args: dict, index: int = 0) -> list[AIMessageChunk]:
+def _call(name: str, args: dict, index: int = 0,
+          usage: dict | None = None) -> list[AIMessageChunk]:
     """一轮「工具调用」——拆成两块，模拟真实流式的 name/args 分片。
 
     ⚠️ 一轮里调多个工具时**必须给不同的 `index`**：分片是靠 index 归并的，
     index 相同会被累积成**一个**名字为 `a` + `b` 的诡异工具（真实流永远带对 index）。
     """
     raw = json.dumps(args, ensure_ascii=False)
-    return [
+    chunks = [
         AIMessageChunk(content="", tool_call_chunks=[
             {"name": name, "args": raw[: len(raw) // 2], "id": f"c_{name}", "index": index}]),
         AIMessageChunk(content="", tool_call_chunks=[
             {"name": None, "args": raw[len(raw) // 2:], "id": None, "index": index}]),
     ]
+    if usage:
+        last = chunks[-1]
+        chunks[-1] = AIMessageChunk(content=last.content, usage_metadata=usage,
+                                    tool_call_chunks=last.tool_call_chunks)
+    return chunks
 
 
 class _ScriptedLLM:
@@ -66,10 +80,18 @@ class _ScriptedLLM:
     迭代上限那条用例才有判别力。
     """
 
+    model_name = "agent-model"   # 记账靠它筛出「是哪个模型花的钱」（见 _Recordable）
+
     def __init__(self, rounds: list[list[AIMessageChunk]]):
         self.rounds = rounds
         self.calls = 0
         self.seen: list[list] = []
+        self.bound: list = []
+
+    def bind_tools(self, tools):
+        """真实装配是 `raw.bind_tools(...)`（见 `_build_agent_llm`）—— 返回自己即可。"""
+        self.bound = tools
+        return self
 
     async def astream(self, messages, **kw):
         self.seen.append(list(messages))
@@ -89,15 +111,16 @@ def _spec(name: str, handler) -> ToolSpec:
 
 @pytest.fixture
 def env(monkeypatch):
-    """把 `run_agent` 的外部依赖收口到可替换处，默认装配一个空工具集。"""
+    """把 `run_agent` 的外部依赖收口到可替换处，默认装配一个空工具集。
+
+    🔴 **只把最内层的 `_build_llm` 换成脚本 LLM**，`_build_agent_llm` 本体照常跑
+    （`raw.bind_tools(...)` → `wrap_llm(...)` → `set_context(...)`）。
+    以前这里直接替换 `_build_agent_llm` 的返回值、再 spy `record_llm_usage` ——
+    那让「装配顺序」「账归谁」两条契约在**所有**用例里都被绕过，测试与真实装配脱节。
+    """
     events: list[dict] = []
-    calls: list[dict] = []
 
-    async def _rec(response, *, label, record_type, username="", tenant_id="default"):
-        calls.append({"label": label, "record_type": record_type,
-                      "username": username, "tenant_id": tenant_id})
-
-    monkeypatch.setattr(L, "record_llm_usage", _rec)
+    monkeypatch.setattr("octoever.llm.langchain_agent._build_llm", lambda **kw: None)
     monkeypatch.setattr(L, "build_tools", lambda tid, ctx: [])
     monkeypatch.setattr(L, "empty_toolset_reason", lambda tid: "当前空间没有可用的工具。")
     monkeypatch.setattr(L, "_agent_sys_prompt", lambda tid: "SYS")
@@ -106,9 +129,9 @@ def env(monkeypatch):
         def install(self, llm, specs=None):
             if specs is not None:
                 monkeypatch.setattr(L, "build_tools", lambda tid, ctx: specs)
-            monkeypatch.setattr(L, "_build_agent_llm", lambda ctx, sp: llm)
+            monkeypatch.setattr("octoever.llm.langchain_agent._build_llm", lambda **kw: llm)
 
-    return _Env(), events, calls
+    return _Env(), events
 
 
 # ═══════════════════════════════════════════════════════════
@@ -123,7 +146,7 @@ async def test_degenerate_path_streams_directly(env, monkeypatch):
     「先跑规划轮再决定要不要用工具」会让一次「你好」变成 2 次调用、慢一倍；
     这条与下一条一起把退化路径的**成本与 UX**两个面钉死。
     """
-    e, events, _ = env
+    e, events = env
     text = "你好，我是智能调度。" * 7
     # 🔴 自检：这个长度必须真的在轮末**留下尾巴**，否则本用例对 `_flush_delta`
     # 完全没有判别力（它只是在复述攒批逻辑，而不是在验证它）。
@@ -157,7 +180,7 @@ async def test_degenerate_path_is_one_llm_call(env):
 
     变异：在循环前加一个「规划轮」⇒ `calls == 2` ⇒ 变红。
     """
-    e, _, _ = env
+    e, _ = env
     llm = _ScriptedLLM([_say("好的")])
     e.install(llm)
 
@@ -172,7 +195,7 @@ async def test_llm_delta_shape_matches_pipeline(env):
 
     变异：去掉 `phase` / 把 `step` 改成 int ⇒ 变红（前端按 `phase|step|cand` 聚合卡片）。
     """
-    e, events, _ = env
+    e, events = env
     e.install(_ScriptedLLM([_say("x" * 100)]))
 
     await L.run_agent("你好", _ctx(), on_event=events.append)
@@ -193,7 +216,7 @@ async def test_iteration_cap_bounds_a_tool_looping_model(env, monkeypatch):
     变异：`max_iters = max(1, int(settings.agent_max_iters))` 改成 `10` ⇒ 变红。
     没有上限就是**成本 DoS**：一次提问可以无限轮全价调用。
     """
-    e, _, _ = env
+    e, _ = env
     monkeypatch.setattr(settings, "agent_max_iters", 4)
 
     async def _noop(_a, _c):
@@ -221,7 +244,7 @@ async def test_total_timeout_degrades_instead_of_hanging(env, monkeypatch):
     变异：去掉 `async with asyncio.timeout(...)` ⇒ 「超时」文案不再出现 ⇒ 变红
     （且耗时会从 ~0.3s 涨到十几秒）。
     """
-    e, _, _ = env
+    e, _ = env
     monkeypatch.setattr(settings, "agent_total_timeout", 0.3)
 
     async def _slow(_a, _c):
@@ -248,7 +271,7 @@ async def test_single_tool_timeout_is_not_fatal(env, monkeypatch):
     （trace 变空、答案变空）。工具超时 = 整轮 agent 失败是**过度反应**：
     「这个工具没查成」是个正常结果，错误该回喂给模型让它换个问法。
     """
-    e, _, _ = env
+    e, _ = env
     monkeypatch.setattr(settings, "agent_tool_kb_timeout", 0.2)
 
     async def _slow(_a, _c):
@@ -280,7 +303,7 @@ async def test_unknown_tool_name_is_told_not_executed(env):
     变异：`_run_one_tool` 里去掉 `spec is None` 分支（改用 `specs[0]`）⇒ 变红。
     这是白名单的一道侧门：注册表里没有的名字，模型喊了也不该有东西被执行。
     """
-    e, _, _ = env
+    e, _ = env
 
     async def _noop(_a, _c):
         return "不该被执行"
@@ -304,7 +327,7 @@ async def test_tool_output_is_truncated(env, monkeypatch):
 
     变异：`_truncate` 直接 `return text` ⇒ 变红。
     """
-    e, _, _ = env
+    e, _ = env
     monkeypatch.setattr(settings, "agent_tool_output_max", 1000)
 
     async def _huge(_a, _c):
@@ -322,47 +345,96 @@ async def test_tool_output_is_truncated(env, monkeypatch):
 # ═══════════════════════════════════════════════════════════
 #  4. 成本记账（用例 #18 / #19 / #20）
 # ═══════════════════════════════════════════════════════════
+#
+# 🔴 这几条**断言真库里的成本记录**，不再 spy `record_llm_usage`。
+# 理由：本批把记账从「调用方手工记」改成了「代理自己记」，spy 那个被删掉的函数
+# 只会测出一个已不存在的实现细节；而 spy 还让「装配顺序」「归属」集体失效。
+# 记账是 fire-and-forget（`ensure_future`）⇒ 断言前必须让事件循环跑一轮。
+
+_USAGE = {"input_tokens": 1000, "output_tokens": 100, "total_tokens": 1100}
+
+
+@pytest.fixture
+def agent_cost_env():
+    """给 agent 记账用例准备一个成本模型（单价 1 元/百万 token）。
+
+    模型 `identifier` 必须与 `_ScriptedLLM.model_name` 一致 —— `_do_record` 靠它
+    筛出「到底是哪个模型花的钱」，不一致就一条都不记（而且不报错）。
+    """
+    from octoever.cost.store import CostModel, get_cost_store, invalidate_models_cache
+
+    get_cost_store("t_agent").create_model(CostModel(
+        identifier="agent-model", name="Agent", provider="internal",
+        pricing_mode="token", input_price=1.0, output_price=1.0))
+    invalidate_models_cache()
+    yield
+    invalidate_models_cache()
+
+
+def _agent_rows(tenant_id: str = "t_agent"):
+    from octoever.cost.store import _get_record_store
+    return _get_record_store("agent", tenant_id).get_records(days=365)
+
+
+async def _drain() -> None:
+    for _ in range(5):
+        await asyncio.sleep(0)
+
 
 @pytest.mark.asyncio
-async def test_every_round_is_cost_recorded(env, monkeypatch):
-    """🔴 **每一轮**都记账，含**最终流式答案轮**。
+async def test_every_round_is_cost_recorded(env, agent_cost_env, monkeypatch):
+    """🔴 **每一轮**都记账，含**最终流式答案轮**；且每轮**恰好一笔**。
 
-    变异：把 `await _record_round(...)` 挪到 `if not acc.tool_calls: break` **之后**
-    ⇒ 只有工具轮被记、答案轮漏记 ⇒ `len(calls) == 1` ⇒ 变红。
-    `astream` 经 `CostTrackingLLM.__getattr__` 绕开了成本代理，
-    不显式记账 ⇒ **流式答案的 token 一分钱都记不上**。
+    变异①：只让 `ainvoke` 记账、不给 `astream` 出口 ⇒ 0 笔 ⇒ 变红
+    （`run_agent` 每轮都走 `llm.astream`）。
+    变异②：把 `record_llm_usage` 的调用也留在循环里（v0.114 之前的手工记账）
+    ⇒ 工具轮被记两次 ⇒ `len(rows) == 3` ⇒ 变红。
+    🔴 ①与②必须同时被这条挡住：改前是「漏」，改后是「重」，而**重记比漏记更难发现**
+    （账面偏高 ⇒ 预算提前告警 ⇒ 用户以为花超了）。
     """
-    e, _, calls = env
+    e, _ = env
     monkeypatch.setattr(settings, "agent_max_iters", 4)
 
     async def _h(_a, _c):
         return "r"
 
-    llm = _ScriptedLLM([_call("t1", {}), _say("最终答案")])
+    llm = _ScriptedLLM([_call("t1", {}, usage=_USAGE), _say("最终答案", usage=_USAGE)])
     e.install(llm, specs=[_spec("t1", _h)])
 
     out = await L.run_agent("q", _ctx())
+    await _drain()
 
     assert out["answer"] == "最终答案"
-    assert len(calls) == 2, f"记了 {len(calls)} 轮账，应为 2 轮（工具轮 + 答案轮）"
-    assert all(c["record_type"] == "agent" for c in calls)
-    assert all(c["label"] == "agent" for c in calls)
+    rows = _agent_rows()
+    assert len(rows) == 2, f"记了 {len(rows)} 笔，应为 2 笔（工具轮 + 答案轮）"
+    assert all(r.task_id == "agent" for r in rows), "label 不是 agent，排障时对不上"
+    assert all(r.input_tokens == 1000 for r in rows)
 
 
 @pytest.mark.asyncio
-async def test_cost_carries_request_tenant_not_default(env, monkeypatch):
-    """🔴 成本记录的 `tenant_id` == **请求租户**，不是默认值 `"default"`。
+async def test_cost_carries_request_tenant_not_default(env, agent_cost_env):
+    """🔴 成本记录的**空间与用户**来自请求，不是构造期的 `"default"` / 空串。
 
-    变异：`_record_round` 里去掉 `tenant_id=ctx.tenant_id` ⇒ 变红。
-    后果：金额对、归属错 —— **比丢账更难查**（看板一切正常，只是钱记在别的空间）。
+    变异：`_build_agent_llm` 里 `wrap_llm(...)` 与下面那句 `set_context(...)`
+    **两处**的 `username=` / `tenant_id=` 一起去掉 ⇒ 账落 default 空间且无归属
+    （而 default 空间没这个模型 ⇒ **0 笔**）⇒ 变红。
+    后果：金额对、归属错 —— **比丢账更难查**（看板一切正常，只是钱记在别人的空间）。
+    ⚠️ 只去掉其中一处**不会红**：那两处是刻意的双保险（`wrap_llm` 的入参 +
+    `set_context` 兜底）。想让本用例有判别力，两处必须同去。
+
+    ⚠️ 模型只能播在 `t_agent`（`cost_models.identifier` **全局** unique，两个租户
+    不能有同名模型），所以「落错空间」的判据是「`t_agent` 里没有」。
     """
-    e, _, calls = env
-    e.install(_ScriptedLLM([_say("好")]))
+    e, _ = env
+    e.install(_ScriptedLLM([_say("好", usage=_USAGE)]))
 
-    await L.run_agent("q", _ctx(tenant_id="t_acme", username="bob"))
+    await L.run_agent("q", _ctx(tenant_id="t_agent", username="bob"))
+    await _drain()
 
-    assert calls and calls[0]["tenant_id"] == "t_acme", calls
-    assert calls[0]["username"] == "bob"
+    rows = _agent_rows("t_agent")
+    assert len(rows) == 1, "账没落到请求租户"
+    assert rows[0].username == "bob"
+    assert _agent_rows("default") == []
 
 
 # ═══════════════════════════════════════════════════════════
@@ -401,8 +473,10 @@ def test_llm_is_bound_before_wrapped(monkeypatch):
     `bind_tools` 转发给**内层裸 llm**，返回的是 `_BoundFake`；此时 `llm._llm` 是
     `_RawFake` 而不是 `_BoundFake` ⇒ 变红。
 
-    为什么这条重要：`CostTrackingLLM` 全类**唯一**的记账点在 `ainvoke` 里。
-    顺序反了，绑了工具的调用就**全程不记账**（金额静默少一大截，且不报错）。
+    为什么这条重要：`bind_tools` 不在 `CostTrackingLLM` 的显式出口里
+    （`ainvoke` / `astream` / `async_client` 三个，见该类 docstring），
+    所以 `wrap_llm(raw, ...).bind_tools(tools)` 拿到的是**裸 llm 绑出来的对象**，
+    后面那次 `astream` 完全绕开代理 ⇒ 这一轮**全程不记账**（金额静默少一大截）。
     """
     raw = _RawFake()
     monkeypatch.setattr("octoever.llm.langchain_agent._build_llm", lambda **kw: raw)
@@ -463,7 +537,7 @@ async def test_empty_toolset_still_answers_and_says_why(env):
     「没开通模块」和「模型没选工具」的排障路径完全不同；
     不说的话用户只看到 agent「答非所问」。
     """
-    e, events, _ = env
+    e, events = env
     e.install(_ScriptedLLM([_say("我只能凭已有知识回答。")]))
 
     out = await L.run_agent("q", _ctx(), on_event=events.append)
@@ -481,7 +555,7 @@ async def test_model_failure_degrades_not_raises(env):
 
     变异：去掉 `except Exception` ⇒ 变红。
     """
-    e, _, _ = env
+    e, _ = env
 
     class _Boom:
         calls = 0
@@ -505,7 +579,7 @@ async def test_tool_message_ids_are_backfilled(env):
     OpenAI 兼容接口对「助手消息里的 tool_call 没有对应 tool 消息」直接 **400**，
     而那个 400 发生在**第三轮**——前两轮全跑完了，表现为「莫名其妙中断」。
     """
-    e, _, _ = env
+    e, _ = env
 
     async def _h(_a, _c):
         return "r"
@@ -539,7 +613,7 @@ async def test_history_is_framed_and_alternates(env):
 
     变异：`if history:` 那段去掉 `messages.append(SystemMessage(content=_HISTORY_FRAME))` ⇒ 变红。
     """
-    e, _, _ = env
+    e, _ = env
     llm = _ScriptedLLM([_say("答")])
     e.install(llm)
 
@@ -564,7 +638,7 @@ async def test_no_history_frame_when_there_is_no_history(env):
 
     变异：把 `if history:` 去掉、无条件 append ⇒ 变红。
     """
-    e, _, _ = env
+    e, _ = env
     llm = _ScriptedLLM([_say("答")])
     e.install(llm)
 
@@ -586,7 +660,7 @@ async def test_history_never_injects_tool_messages(env):
     ⚠️ 这条**不能只靠假 LLM 收到的 messages 来测** —— 假 LLM 收到的是 `run_agent`
     拼好的东西，若实现把工具轮也拼进去，这里就能看见。
     """
-    e, _, _ = env
+    e, _ = env
 
     async def _h(_a, _c):
         return "工具结果"
@@ -616,7 +690,7 @@ async def test_historical_question_is_not_wrapped_as_untrusted(env):
     ⚠️ 三层信任必须分开：工具输出 = 不可信 / 历史助手回答 = 历史（降权）/
     用户问句 = **指令**。包错层级会让模型不敢执行用户的追问，语义也是错的。
     """
-    e, _, _ = env
+    e, _ = env
     llm = _ScriptedLLM([_say("答")])
     e.install(llm)
 

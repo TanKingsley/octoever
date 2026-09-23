@@ -25,6 +25,7 @@ from ..auth.cookies import extract_token, set_session_cookie
 from ..auth.jwt_handler import maybe_reissue_token, verify_token
 from ..auth.user_store import UserStore
 from ..utils.audit_log import set_api_key_context, set_tenant_context
+from ..utils.cost_context import set_cost_user
 
 logger = logging.getLogger(__name__)
 
@@ -84,23 +85,36 @@ class TenantMiddleware(BaseHTTPMiddleware):
     """
 
     async def _dispatch_with_tenant(self, request: Request, call_next: Callable):
-        """在请求处理期间注入当前租户 / API Key 两个 contextvar（供审计记录使用），结束后重置。
+        """在请求处理期间注入租户 / API Key / 调用者三个 contextvar，结束后重置。
 
-        两个变量**都在 `finally` 里置空**。⚠️ 理由**不是**「下一个请求会继承」——
+        - `tenant_id` / `api_key_id` → 供**审计记录**（`utils/audit_log.py`）
+        - `username` → 供**成本记账**的归属（`utils/cost_context.py`）
+
+        🔴 成本那一个（v0.114 新增）补的是「账算不到人头上」：13 个轻量角色
+        （`precheck`/`dbprofile`/`semantic`/`meta`/`chat` …）经 `_get_light_llm(role)`
+        构造，构造期 `username` 停在 `""`、`tenant_id` 停在 `"default"`，而全仓只有
+        4 处调用点记得 `set_context`。从这里注入一次即全覆盖，理由与两条去重的
+        代价论证见 `utils/cost_context.py` 与 `utils/audit_log.py::set_api_key_context`。
+
+        三个变量**都在 `finally` 里置空**。⚠️ 理由**不是**「下一个请求会继承」——
         anyio 每个请求一份上下文副本，实测跨请求不会串。真实风险是**同任务派生的子任务**
         （请求期间 `create_task` 起的后台任务会继承这份上下文继续跑）。
-        完整论证见 `utils/audit_log.py::set_api_key_context`。
 
         JWT 请求与匿名请求的 `api_key_id` 都是 `None` → 落库成空串（② P1）。
+
+        ⚠️ 调用时机：本方法在三个鉴权分支里**都在 `scope` 写完之后**被调用
+        （JWT 分支 :214 写 `username` → :221 调本方法），所以这里读得到调用者。
         """
         tenant_id = request.scope.get("tenant_id", "default")
         set_tenant_context(tenant_id)
         set_api_key_context(request.scope.get("api_key_id"))
+        set_cost_user(request.scope.get("username"))
         try:
             return await call_next(request)
         finally:
             set_tenant_context(None)
             set_api_key_context(None)
+            set_cost_user(None)
 
     async def _dispatch_apikey(self, request: Request, call_next: Callable, token: str):
         """API Key 鉴权分支。返回 None 以外的都是 Response。

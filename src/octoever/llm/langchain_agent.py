@@ -27,6 +27,10 @@ from .model_pool import ModelPool
 
 logger = logging.getLogger(__name__)
 
+# 「流式拿不到 usage ⇒ 这笔调用不计价」的告警去重键（(标签, 模型)）。
+# 这类端点每次调用都会命中，逐次告警会把日志淹掉；它要传达的是「配置需要改」，一次就够。
+_stream_usage_warned: set[tuple[str, str]] = set()
+
 # LangChain SQL Agent 的 system prompt 模板
 SQL_AGENT_PROMPT = """You are an expert SQL query generator. Your task is to convert natural
 language questions into valid, efficient SQL queries.
@@ -195,7 +199,12 @@ async def astream_completion(
     if settings.llm_reasoning_effort and not suppress_reasoning:
         payload["reasoning_effort"] = settings.llm_reasoning_effort
 
-    stream_ctl = getattr(llm, "async_client", None)  # langchain-openai 直接暴露 AsyncCompletions；ChatOllama 等无 async_client → None
+    # langchain-openai 直接暴露 AsyncCompletions；ChatOllama 等无 async_client → None。
+    # 🔴 `CostTrackingLLM` 现在把它换成了**记账垫片**（`_AsyncCompletionsShim`），
+    # 语义不变：仍是「拿得到 async_client 就走裸打 `create`、否则走通用 astream」。
+    # ⚠️ `FailoverLLM` 仍**刻意不暴露**它 ⇒ 池化路径恒走通用通道，两条通道结构互斥
+    # —— `CostTrackingLLM` 的两个流式出口因此不需要幂等去重（见该类的 docstring）。
+    stream_ctl = getattr(llm, "async_client", None)
     full_text = ""
     full_reasoning = ""
     usage: Any = None
@@ -244,6 +253,21 @@ async def astream_completion(
                     "completion_tokens": int(um.get("output_tokens", 0) or 0),
                     "total_tokens": int(um.get("total_tokens", 0) or 0),
                 }
+        # 🔴 拿不到 usage ⇒ 这笔调用**不会被计价**（记账代理见 usage 为空会直接跳过）。
+        # 以前这里彻底静默，于是「漏账看不见」—— 生产日志里 13 次
+        # `[cost] LLM stream ... input=1086tok output=6526tok` 就是这么来的：
+        # OpenAI 兼容分支硬编码了 `stream_options`，通用分支没有。
+        # ⚠️ 按 (标签, 模型) 只告警一次：这类端点**每次调用都会命中**，
+        # 逐次告警会淹掉日志，而它要传达的是「这个配置需要改」。
+        if usage is None:
+            key = (getattr(llm, "_label", "") or "", _model or "")
+            if key not in _stream_usage_warned:
+                _stream_usage_warned.add(key)
+                logger.warning(
+                    f"[成本] {key[0] or '-'} [{key[1] or '-'}] 流式**未拿到 usage** ⇒ 本次调用不计价。"
+                    f"OpenAI 兼容端点需要 `stream_usage=True`（构造期）或端点回传 "
+                    f"stream_options.include_usage；模型池候选经 ModelPool(stream_usage=True) 打开"
+                )
 
     _run = _run_openai if stream_ctl is not None else _run_generic
 

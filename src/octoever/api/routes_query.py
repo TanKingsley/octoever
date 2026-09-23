@@ -611,7 +611,9 @@ def _get_rag_pool() -> Any | None:
         return None
     try:
         from ..llm.model_pool import ModelPool
-        pool = ModelPool(src, cost_label="rag", temperature=0.3)
+        # `stream_usage=True`：RAG 生成走 `astream_completion`（SSE），而池化后经
+        # `FailoverLLM` 落到通用 `astream` 通道 ⇒ 不显式要 usage 就**记不了账**。
+        pool = ModelPool(src, cost_label="rag", temperature=0.3, stream_usage=True)
     except Exception as e:
         logger.warning(f"[rag] RAG 模型池初始化失败，回退单模型: {e}")
         pool = None

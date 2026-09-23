@@ -37,7 +37,8 @@ def _get_light_pool(temp: float = 0.3):
     pool = None
     if (src or "").strip():
         try:
-            pool = ModelPool(src, cost_label="light", temperature=temp, required_tag=LIGHT_USE_TAG)
+            pool = ModelPool(src, cost_label="light", temperature=temp,
+                             required_tag=LIGHT_USE_TAG, stream_usage=True)
         except Exception as e:
             logger.warning(f"[model_pool] 轻量模型池初始化失败，回退单模型: {e}")
     _light_pool_cache[temp] = (src, pool)
@@ -68,7 +69,11 @@ def _build_light_failover(role: str, temp: float):
 
     def _fallback():
         from ..llm.langchain_agent import _build_llm
-        return _build_llm(model=settings.light_model, temperature=temp, cost_label=role)
+        # `stream_usage=True` 是必需的，别删：回退模型是经 `FailoverLLM.astream` 被调用的
+        # ⇒ 走 `astream_completion._run_generic`，**拿不到硬编码的 stream_options**
+        # （那条只在 `_run_openai` 里）。少了它，池全挂回退时这笔调用的账记不上。
+        return _build_llm(model=settings.light_model, temperature=temp,
+                          cost_label=role, stream_usage=True)
 
     return FailoverLLM(candidates_fn=_candidates, fallback_builder=_fallback,
                        temperature=temp, model_name=settings.light_model)
