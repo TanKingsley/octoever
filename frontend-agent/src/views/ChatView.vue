@@ -126,6 +126,7 @@
 <script setup>
 import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { marked } from 'marked'
+import DOMPurify from 'dompurify'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 
@@ -161,14 +162,31 @@ let abortCtl = null
 const noTools = computed(() => app.toolsLoaded && app.tools.length === 0 && app.moduleOn)
 
 /* ── markdown 渲染 ──────────────────────────────────────────────────────
-   🔴 **比 extraction 多一步转义**，因为它渲染的是「模型读了不可信文档后写出来的话」：
-   agent 的上下文里一定有 KB 文档（analyst 就能上传），而 CSP 带着 `unsafe-inline`
-   —— 模型若被诱导吐出 `<img src=x onerror=…>`，`marked` 会**原样透传**成真标签。
-   把源文本里的 `<` 先转成 `&lt;` 即可根除一切标签注入，markdown 语法一位不受影响
-   （行首的 `>` 引用不受累 —— 只动 `<`）。 */
+   它渲染的是「模型读了不可信文档后写出来的话」：agent 的上下文里一定有 KB 文档
+   （analyst 就能上传），**而且从 v0.115 起还可能有平台外接入的工具的返回值**；
+   CSP 带着 `unsafe-inline` ⇒ 这里出来的 HTML 一律当作**外部输入**对待。
+
+   两道，缺一不可，它们拦的不是同一类东西：
+
+   ① `replace(/</g,'&lt;')` —— 把源文本里的 `<` 全转成 `&lt;`，**根除原始标签注入**
+      （`<img src=x onerror=…>` 会变成一段无害的文本），markdown 语法一位不受影响
+      （行首的 `>` 引用不受累 —— 只动 `<`）。
+   ② `DOMPurify.sanitize` —— 🔴 **① 拦不住 URL 型注入**：markdown 的链接语法不需要 `<`，
+      而 `marked` 原样透传 href ⇒ `[点我](javascript:alert(1))` 会渲染出一个**真的**
+      `<a href="javascript:…">`，点一下就执行。`data:text/html;base64,…` 同理。
+      DOMPurify 会把这类协议从 href/src 上剥掉。
+
+   两道都留：①是零成本的主防线，②是①的补集。 */
 function render(raw) {
   const src = String(raw || '').replace(/</g, '&lt;')
-  try { return marked.parse(src) } catch (e) {
+  let html
+  try { html = marked.parse(src) } catch (e) {
+    html = src.replace(/\n/g, '<br>')
+  }
+  // 🔴 消毒器自身出问题时**回落到纯文本**，不回落成 `html` ——
+  // 后者是 fail-open：sanitize 一旦不可用（依赖导入形态变了、被 tree-shake 掉），
+  // 整条防线就静默消失，而界面看起来一切正常。
+  try { return DOMPurify.sanitize(html) } catch (e) {
     return src.replace(/\n/g, '<br>')
   }
 }

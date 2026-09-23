@@ -26,6 +26,16 @@ export const useAppStore = defineStore('app', () => {
   const tools = ref([])
   const toolsNote = ref('')
   const toolsLoaded = ref(false)
+  // 🔴 由**服务端**判，不在前端镜像角色表（同 `App.can()` 那条教训）。
+  // 用途：侧栏「外部工具」那一项渲不渲染（= 那**一整个平台配置屏**的开关）。
+  //
+  // 🔴🔴 它来自 `GET /api/v1/auth/me`，**不是** `/agent/tools` —— 这一点是刻意的，
+  // 别为了"就近"挪回去。外部工具是**平台级**配置，跟「智能调度」开不开通无关；
+  // 而 `/api/v1/agent/*` 整个挂着 `require_module("agent")`，模块一关整片 403 ⇒
+  // 旗标在**最需要它的场景**（超管进未开通的空间）恰恰取不到。
+  // 这也是 `docs/mcp-client-design.md` D25 那个错误的**同一个形状**：
+  // 把"决定界面显不显示的开关"留在了比界面更先生效的闸门后面。
+  const canConfigureExternal = ref(false)
 
   // ── 会话线程（D1：每人一条「当前线程」）───────────────────────────────
   // 🔴 服务端才是**唯一真值**：这里只存「我接着哪条线程说话」。
@@ -62,15 +72,20 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
-  /** 探一次能力：模块开关 + 工具集。**失败一律保持「开」**（读不到 ≠ 没开通）。 */
+  /** 探一次能力：模块开关 + 平台配置权 + 工具集。**失败一律保持「开」**（读不到 ≠ 没开通）。 */
   async function bootstrap() {
+    // 🔴 `canConfigureExternal` 必须在这里赋值 —— **在下面那句早退之前**。
+    // 它俩同出一个响应体，但一个走 `features`（缺键=开），一个走顶层键（缺键=关）：
+    // 模块关掉时正是**只有它还需要被读出来**的场景（超管要在未开通的空间里配外部工具）。
+    // 曾经它挂在 `/agent/tools` 上、赋值在早退之后 ⇒ 那一屏在最需要它的场景里永远是空的。
     try {
       const r = await api('/api/v1/auth/me', { _silent: true })
       if (r && r.ok) {
         const d = await r.json()
         moduleOn.value = (d.features || {}).agent !== false
+        canConfigureExternal.value = d.can_configure_external_tools === true
       }
-    } catch (e) { /* 保持 true */ }
+    } catch (e) { /* 保持 true / false */ }
 
     if (!moduleOn.value) return
 
@@ -119,6 +134,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   return { activeTab, toasts, busy, moduleOn, tools, toolsNote, toolsLoaded,
+           canConfigureExternal,
            conversationId, loadConversation, newConversation,
            t, api, bootstrap }
 })

@@ -122,11 +122,17 @@ async def list_tools(request: Request):
     specs = build_tools(ctx.tenant_id, ctx)
     return {
         "tools": [
-            {"name": s.name, "description": s.description, "readonly": s.readonly}
+            {"name": s.name, "description": s.description,
+             "readonly": s.readonly, "side_effect": s.side_effect}
             for s in specs
         ],
         "count": len(specs),
         "note": "" if specs else empty_toolset_reason(ctx.tenant_id),
+        # 🔴 这里**故意不再回** `can_configure_external_tools`。
+        # 它是**平台级**能力旗标，而本端点挂着 `require_module("agent")`：
+        # 「智能调度」一关，整个端点 403 ⇒ 旗标在最需要它的场景（超管进未开通空间）
+        # 恰恰取不到。它现在由 `GET /api/v1/auth/me` 下发（平台级旗标挂平台级端点），
+        # 那边**没挂模块闸**。别为了"方便"在这里补一份 —— 两处并存 = 两份真值。
     }
 
 

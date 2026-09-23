@@ -167,12 +167,26 @@ input,select,textarea,button{font-family:inherit}
 .chip{font-size:10px;padding:2px 8px;border-radius:10px;font-weight:500;flex-shrink:0}
 .chip.ro{background:var(--c-success-light);color:#0a7a55}
 .chip.rw{background:var(--c-danger-light);color:#a02020}
+/* 🆕 「未声明只读性」**必须中性**，不能跟着 rw 一起红（D24）：
+   红的含义是"对方主动说了这工具会写，留意"，而这一个的含义是"对方什么都没说"。
+   都染成红 = 把唯一值得看的那个信号稀释掉 —— 满屏红等于没有红。 */
+.chip.unk{background:var(--c-surface-alt);color:var(--c-text-muted)}
+/* 副作用提醒（只在 write 时出现，后端 `_side_effect_note` 同一口径：unknown 不给句子） */
+.tool-card .tc-warn{margin-top:8px;font-size:11.5px;line-height:1.8;color:#a02020}
+/* 指路块：外部工具配在**平台**，这里只说明 + 跳转（不是配置面）。
+   `a` 的颜色走全局那条 `a{color:var(--c-accent)}`，这里只加粗。 */
+.tools-config-hint{margin-top:20px;padding:12px 16px;border:1px dashed var(--c-border);border-radius:var(--radius);
+  font-size:11.5px;line-height:1.9;color:var(--c-text-secondary)}
+.tools-config-hint a{font-weight:600}
 [data-theme="dark"] .chip.ro{color:#6ee7b7}
 [data-theme="dark"] .chip.rw{color:#f1a1a1}
+[data-theme="dark"] .tool-card .tc-warn{color:#f1a1a1}
 
 /* ═══════════ 模块未开通（整壳空态）═══════════
    🔴 服务端拦不住这个页面壳：`/agent` 与 `/agent-dist/` 都在白名单里、**匿名可达**。
-   所以直接敲 URL 仍会进这个 SPA —— 空态只能在 SPA 内渲染，封壳只会把空态变白屏 401。 */
+   所以直接敲 URL 仍会进这个 SPA —— 空态只能在 SPA 内渲染，封壳只会把空态变白屏 401。
+   ⚠️ 判据是「一个可显示的屏都没有」，不是「模块没开通」——
+      平台配置屏（外部工具）不归模块开关管，见 App.vue 的 `tabs`。 */
 .module-off{display:flex;align-items:center;justify-content:center;height:100vh;background:var(--c-bg);color:var(--c-text);padding:24px}
 .module-off-card{max-width:460px;text-align:center;line-height:1.9}
 .module-off-card h1{font-size:22px;font-weight:700;margin:0 0 12px}
@@ -180,3 +194,78 @@ input,select,textarea,button{font-family:inherit}
 .module-off-hint{font-size:12px;color:var(--c-text-muted)}
 .module-off-btn{display:inline-block;margin-top:18px;padding:9px 22px;border-radius:var(--radius-sm);background:var(--c-accent);color:#fff;font-size:13px;font-weight:500;transition:background .15s}
 .module-off-btn:hover{background:var(--c-accent-hover);color:#fff}
+
+/* ═══════════ 外部工具（平台级配置屏）═══════════
+   与上面三个业务屏不是一回事：它归 `can_configure_external_tools`（超管）管，
+   **不归模块开关管**。侧栏那一项同理，用一条分隔线把它和业务屏分开。 */
+.nav-sep{height:1px;margin:8px 6px;background:color-mix(in srgb,var(--c-text-muted) 22%,transparent)}
+.sidebar.collapsed .nav-sep{margin:8px 4px}
+
+.ext-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
+.ext-view h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
+.ext-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.8;margin-bottom:16px}
+.ext-dim{font-size:11px;color:var(--c-text-muted);line-height:1.8}
+
+.ext-notice{display:flex;gap:9px;align-items:flex-start;margin-bottom:16px;padding:11px 15px;border-radius:var(--radius-sm);
+  background:var(--c-warning-light);border:1px solid color-mix(in srgb,var(--c-warning) 30%,transparent);
+  color:#92610a;font-size:11.5px;line-height:1.9}
+[data-theme="dark"] .ext-notice{color:#f0c674}
+.ext-notice-ico{width:15px;height:15px;flex-shrink:0;margin-top:3px;display:inline-flex}
+.ext-notice-ico svg{width:15px;height:15px}
+
+.ext-card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);padding:14px 18px;margin-bottom:10px}
+.ext-card-title{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;margin-bottom:10px}
+.ext-card-title>span:first-child{display:inline-flex;color:var(--c-text-muted)}
+.ext-title-actions{margin-left:auto;display:inline-flex;gap:6px}
+
+.ext-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.ext-span2{grid-column:span 2}
+@media (max-width:900px){.ext-grid{grid-template-columns:1fr}.ext-span2{grid-column:auto}}
+.ext-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.ext-field>label{font-size:11px;color:var(--c-text-secondary);line-height:1.7}
+.ext-field input,.ext-field textarea,.ext-field select,.ext-tool input,.ext-tool select,.ext-hrow input{
+  padding:6px 9px;border:1px solid var(--c-border);border-radius:var(--radius-xs);font-size:12px;
+  background:var(--c-surface-alt);color:var(--c-text);outline:none;transition:border-color .15s,box-shadow .15s;min-width:0}
+.ext-field input:focus,.ext-field textarea:focus,.ext-field select:focus,.ext-tool input:focus,.ext-tool select:focus,.ext-hrow input:focus{
+  border-color:var(--c-accent);box-shadow:0 0 0 3px var(--c-accent-light)}
+.ext-field textarea{resize:vertical;font-family:var(--font-mono);font-size:11.5px}
+.ext-field input.mono,.ext-tool input.mono{font-family:var(--font-mono);font-size:11px}
+
+.ext-inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+/* 开关：本 SPA 之前没有表单，这是第一个 —— 画法与门户那份同形。 */
+.ext-toggle{position:relative;display:inline-flex;width:34px;height:19px;flex-shrink:0;cursor:pointer}
+.ext-toggle input{position:absolute;opacity:0;width:0;height:0}
+.ext-toggle span{position:absolute;inset:0;background:var(--c-border);border-radius:10px;transition:background .15s}
+.ext-toggle span::before{content:"";position:absolute;left:2px;top:2px;width:15px;height:15px;border-radius:50%;
+  background:#fff;box-shadow:var(--shadow-sm);transition:transform .15s}
+.ext-toggle input:checked+span{background:var(--c-accent)}
+.ext-toggle input:checked+span::before{transform:translateX(15px)}
+
+.ext-badge{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;padding:1px 7px;border-radius:9px;
+  background:var(--c-accent-light);color:var(--c-accent)}
+.ext-badge svg{width:11px;height:11px}
+
+.ext-hrow{display:flex;gap:6px;margin-bottom:4px;align-items:center}
+/* 待删的行：**压暗 + 划线**，且必须保留可点（那个按钮就是撤销入口）。 */
+.ext-hrow.del{opacity:.45;text-decoration:line-through}
+
+.ext-tool{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 0;border-top:1px solid var(--c-border-light)}
+.ext-reason{font-size:10px;color:var(--c-text-muted)}
+.ext-note{flex-basis:100%;font-size:10px;color:var(--c-warning);padding-left:34px;line-height:1.7}
+
+.ext-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px}
+.ext-btn{display:inline-flex;align-items:center;gap:5px;padding:6px 12px;border:1px solid var(--c-border);border-radius:var(--radius-xs);
+  background:var(--c-surface);color:var(--c-text-secondary);font-size:12px;cursor:pointer;transition:all .15s}
+.ext-btn svg{width:14px;height:14px}
+.ext-btn:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-accent)}
+.ext-btn:disabled{opacity:.5;cursor:not-allowed}
+.ext-btn.primary{background:var(--c-accent);border-color:var(--c-accent);color:#fff}
+.ext-btn.primary:hover:not(:disabled){background:var(--c-accent-hover);color:#fff}
+.ext-btn.danger:hover:not(:disabled){border-color:var(--c-danger);color:var(--c-danger)}
+
+.ext-msg{margin-top:10px;font-size:11.5px;line-height:1.8}
+.ext-msg.ok{color:var(--c-success)}
+.ext-msg.err{color:var(--c-danger)}
+.ext-spin{display:inline-block;width:12px;height:12px;border:2px solid var(--c-border);border-top-color:var(--c-accent);
+  border-radius:50%;animation:agent-spin .7s linear infinite;vertical-align:-2px;margin-right:5px}

@@ -136,6 +136,23 @@ class Settings(BaseSettings):
     # 🔴 不设上限的话，一次长答案（工具产出被合成后常有几千字）会连着后续每一轮复利。
     agent_context_answer_max: int = 1000
 
+    # ---- 外部工具（`mcp_ext/`，第三方的 MCP server）----
+    # 单工具上限。🔴 **必须独立于 `agent_tool_kb_timeout`** —— 让第三方继承 KB 的旋钮，
+    # 等于「将来调 KB 超时会连带改变第三方调用的行为」。默认与 KB 同阶。
+    # ⚠️ SDK 自带的默认读超时是 **300s**（`MCP_DEFAULT_SSE_READ_TIMEOUT`），
+    #    **大于** `agent_total_timeout` ⇒ 不自建 http client 就必然把整轮预算吃光。
+    agent_tool_mcp_timeout: float = 30.0
+    # 出站响应的累计字节上限。SDK 只有**服务端入站**的 4 MiB，出站一个字节都不限。
+    mcp_ext_output_max_bytes: int = 4 * 1024 * 1024
+    # 工具发现缓存的本地 TTL（秒）。服务端给了 `ttl_ms` 时以它为准；给 0 或没给才用这个。
+    mcp_ext_discovery_ttl: float = 300.0
+    # 建连/读/写/池四个超时（秒）—— 交给自建的 `httpx2.AsyncClient`。
+    # ⚠️ 读超时的语义是「**每次读**」，不是总耗时。
+    mcp_ext_connect_timeout: float = 10.0
+    mcp_ext_read_timeout: float = 60.0
+    # 🔴 **凭据绝不进这里**（`mcp_ext` 的 headers 存在 platform_settings 且加密落库）——
+    # 留一个 env 写死凭据的口子，等于绕过 `/admin/mcp-ext` 的脱敏与审计。
+
     @property
     def agent_effective_model(self) -> str:
         """编排模型：未显式配置时回落到 SQL 生成模型。

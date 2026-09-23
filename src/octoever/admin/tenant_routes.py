@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from ..api.schemas import TenantCreateRequest, TenantUpdateRequest, TenantOut
 from ..cost.store import RECORD_TYPES
 from ..utils.tenant_features import features_of, invalidate_features
+from ..utils.tenant_mcp_ext import invalidate_mcp_ext, mcp_ext_on
 from ..utils.tenant_store import get_tenant_store
 
 from .routes import _mask_url_password
@@ -47,6 +48,7 @@ async def list_tenants(request: Request):
             created_at=t.created_at,
             user_count=t.user_count,
             features=features_of(t.features),
+            mcp_ext={"enabled": mcp_ext_on(t.mcp_ext)},
         )
         for t in tenants
     ]
@@ -69,6 +71,8 @@ async def create_tenant(req: TenantCreateRequest, request: Request):
         user_count=t.user_count,
         # 新建空间 features 为空 ⇒ 归一化成「三个模块全开」（R7：缺键=开）
         features=features_of(t.features),
+        # ⚠️ 方向相反：外部工具**新建空间一律未开通**（缺键=关），要超管显式勾。
+        mcp_ext={"enabled": mcp_ext_on(t.mcp_ext)},
     )
 
 
@@ -90,13 +94,24 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
             )
         features = {k: bool(v) for k, v in req.features.items()}
 
+    # ── 外部工具开关（⑤）：同样未知键**拒绝** ──
+    # 这里比 features 更要紧：本开关的语义是"允不允许把本租户数据发给平台外的第三方"，
+    # 静默忽略一个拼错的键 ⇒ 管理员以为开通了（或以为关掉了），而实际相反。
+    mcp_ext = None
+    if req.mcp_ext is not None:
+        unknown = sorted(set(req.mcp_ext) - {"enabled"})
+        if unknown:
+            raise HTTPException(
+                status_code=400, detail=f"未知的外部工具键: {', '.join(unknown)}（可用: enabled）")
+        mcp_ext = {"enabled": bool(req.mcp_ext.get("enabled"))}
+
     database_url = req.database_url
     # 回传的是脱敏值 → 保留原 database_url，避免把 *** 写进连接串
     if database_url is not None and "***" in database_url:
         existing = store.get(tenant_id)
         database_url = existing.database_url if existing else ""
     t = store.update(tenant_id, name=req.name, description=req.description,
-                     database_url=database_url, features=features)
+                     database_url=database_url, features=features, mcp_ext=mcp_ext)
     if t is None:
         raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
 
@@ -110,6 +125,16 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
               f"空间={tenant_id} 能力={t.features}",
               request.client.host if request.client else "")
 
+    if mcp_ext is not None:
+        # 与 features 同款：本进程立即生效，扩副本要等 TTL（utils/tenant_mcp_ext._TTL）。
+        invalidate_mcp_ext(tenant_id)
+        # 🔴 **这一笔审计比能力开关那笔重要**：它是"数据可以出平台"这件事的唯一记录。
+        # 写清楚"开/关"和操作人，而不是只记一个 dict（回看时 dict 还得人脑解释）。
+        from ..utils.audit_log import audit
+        audit(username, "修改租户外部工具开关",
+              f"空间={tenant_id} {'已开通' if mcp_ext['enabled'] else '已关闭'}外部工具",
+              request.client.host if request.client else "")
+
     return TenantOut(
         id=t.id,
         name=t.name,
@@ -118,6 +143,7 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
         created_at=t.created_at,
         user_count=t.user_count,
         features=features_of(t.features),
+        mcp_ext={"enabled": mcp_ext_on(t.mcp_ext)},
     )
 
 

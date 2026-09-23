@@ -41,14 +41,26 @@ _TURN_INDEXES = {"ix_agent_turns_tenant_id", "ix_agent_turns_conversation_id",
 
 
 def _stamp_at(url: str) -> None:
-    """预建 alembic_version 并 stamp 到 down_revision。
+    """预建存量 schema + alembic_version，并 stamp 到 down_revision。
 
     ⚠️ **不能整链重放**：链上的 `461650d6ae07` 用了 MySQL-only 语法，SQLite 上跑不通
     （见 memory「隔离验证 alembic 迁移」）。所以只把临时库造在 `down_revision` 上，
     单跑这一条。
+
+    ⚠️ `tenants` 必须预建（哪怕本迁移一个字都不碰它）：`_upgrade` 走的是 **`head`**，
+    而 head 会随着新迁移往后走 —— ⑤ 那条（`f6a7b8c9d0e1`）要 `sa.inspect(tenants)`
+    去自省列。一个**真的**停在 `e0f1a2b3c4d5` 的库必然有这张表（它在链的最前面建的），
+    所以这不是"为了迁就实现"，而是把夹具补成它声称要模拟的那个状态。
+    与 `test_alembic_skill_packs_migration.py::_LEGACY_DDL` 同款做法。
     """
     eng = create_engine(url)
     with eng.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE tenants ("
+            "tenant_id VARCHAR(64) NOT NULL PRIMARY KEY, name VARCHAR(128) NOT NULL DEFAULT '', "
+            "description VARCHAR(512) NOT NULL DEFAULT '', database_url VARCHAR(512) NOT NULL DEFAULT '', "
+            "config JSON, features JSON, skill_packs JSON, created_at DATETIME, updated_at DATETIME)"
+        ))
         conn.execute(text(
             "CREATE TABLE alembic_version "
             "(version_num VARCHAR(32) NOT NULL PRIMARY KEY)"

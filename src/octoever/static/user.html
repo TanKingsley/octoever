@@ -1632,10 +1632,21 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                           :style="spEditForm.features[m.key] !== false
                             ? {color:'var(--primary)',borderColor:'var(--primary)'}
                             : {color:'var(--text-dim)',borderColor:'var(--border)',textDecoration:'line-through'}">{{ m.label }}</span>
+                    <!-- 外部工具开关（⑤）：**与上面那几个不是一回事** —— 上面是"给不给模块"，
+                         这个是"允不允许把本空间的数据发给平台外的第三方"。所以：形状上换成
+                         虚线框、文案带前缀，避免被当成第 5 个模块；默认是**关**（后端缺键=关）。 -->
+                    <span @click="spToggleExt()"
+                          title="外部工具：开通后本空间的「智能调度」可以调用平台外接入的工具（数据会作为入参发给对方）。默认关闭。"
+                          style="display:inline-block;cursor:pointer;user-select:none;font-size:10px;padding:2px 7px;margin:1px 3px 1px 0;border-radius:10px;border:1px dashed"
+                          :style="spEditForm.mcp_ext && spEditForm.mcp_ext.enabled
+                            ? {color:'var(--warning,#b45309)',borderColor:'var(--warning,#b45309)'}
+                            : {color:'var(--text-dim)',borderColor:'var(--border)'}">外部工具{{ (spEditForm.mcp_ext && spEditForm.mcp_ext.enabled) ? '：开' : '：关' }}</span>
                   </template>
                   <template v-else>
                     <span v-for="m in spModules" :key="m.key" v-show="spFeatureOn(t, m.key)"
                           style="display:inline-block;font-size:10px;padding:2px 7px;margin:1px 3px 1px 0;border-radius:10px;background:var(--primary-light);color:var(--primary)">{{ m.label }}</span>
+                    <span v-if="spExtOn(t)"
+                          style="display:inline-block;font-size:10px;padding:2px 7px;margin:1px 3px 1px 0;border-radius:10px;border:1px dashed var(--warning,#b45309);color:var(--warning,#b45309)">外部工具</span>
                   </template>
                 </td>
                 <td style="text-align:center"><span class="badge badge-count">{{ t.user_count ?? 0 }}</span></td>
@@ -3137,16 +3148,22 @@ const app = Vue.createApp({
       // 🔴 必须**拷贝**一份再改：`t.features` 是列表接口下发的对象，直接引用会让
       // 「取消编辑」撤销不掉（勾选框已经改到了原对象上，界面看着像保存成功了）。
       // 后端返回的 features 是**归一后三键齐全**的（§3.5），这里不用担心缺键。
-      this.spEditForm = { name: t.name, description: t.description || '', features: { ...(t.features || {}) } }
+      this.spEditForm = { name: t.name, description: t.description || '', features: { ...(t.features || {}) },
+        // 🔴 外部工具开关（⑤）**单独一列**，与 features 分开：它的默认值方向与
+        // features 相反（features 缺键=开，这个缺键=**关**），合并进同一个 dict 必然有一边写错。
+        mcp_ext: { enabled: !!(t.mcp_ext && t.mcp_ext.enabled) } }
     },
     cancelEditSpace() {
       this.spEditingId = null
-      this.spEditForm = { name:'', description:'', features:{} }
+      this.spEditForm = { name:'', description:'', features:{}, mcp_ext:{ enabled:false } }
     },
     // 能力开关的可读文案：`!== false` 与后端 features_of() 的「缺键=开」同一条不变式
     //（列刚加、老行 features 为空时，界面不能把三个模块都画成关闭）。
     spFeatureOn(t, key) { return ((t.features || {})[key]) !== false },
     spToggleFeature(key) { this.spEditForm.features = { ...this.spEditForm.features, [key]: !this.spEditForm.features[key] } },
+    // 外部工具（⑤）：**默认关**（`=== true` 才亮），与上面那条 `!== false` 是同一条不变式的另一面。
+    spExtOn(t) { return !!(t.mcp_ext && t.mcp_ext.enabled) },
+    spToggleExt() { this.spEditForm.mcp_ext = { enabled: !(this.spEditForm.mcp_ext || {}).enabled } },
     async doUpdateSpace(tid) {
       try {
         const r = await fetch('/api/v1/admin/tenants/'+tid, { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(this.spEditForm) })

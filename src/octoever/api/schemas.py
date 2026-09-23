@@ -535,6 +535,11 @@ class TenantUpdateRequest(BaseModel):
     # （反面教材：告警渠道的 config 是整体替换，少回传一个键就等于删掉它 —— 这里刻意不那样。）
     # 未知键在路由里**拒绝**（400），不静默忽略：静默忽略会让人以为「已经关掉了」而其实没关。
     features: dict[str, bool] | None = None
+    # 是否开通「外部工具」（⑤ 外部 MCP 客户端）{"enabled": bool}。同样按键合并。
+    # 🔴 **与 features 的默认值方向相反**：这里缺键 = 关（未开通），
+    # 所以**前端回显时拿到的一定是归一后的显式 `{"enabled": false}`**（见 TenantOut）——
+    # 否则前端只能靠"键不存在"去猜，而猜错的方向是把第三方工具面开给客户。
+    mcp_ext: dict | None = None
 
 class TenantOut(BaseModel):
     id: str
@@ -546,6 +551,9 @@ class TenantOut(BaseModel):
     # ✅ 已按「缺键 = 开」归一化（utils.tenant_features.features_of）—— 三个键恒存在。
     # 存量租户读出来是 {}，直接下发空 dict 会让前端把三个模块都画成关闭。
     features: dict[str, bool] = Field(default_factory=dict)
+    # ✅ 已按「缺键 = 关」归一化 —— 恒为 `{"enabled": bool}`。
+    # ⚠️ 与上一行的方向**相反**，别顺手抄 features 的写法（抄错 = 前端以为已开通）。
+    mcp_ext: dict = Field(default_factory=lambda: {"enabled": False})
 
 class TenantSwitchRequest(BaseModel):
     tenant_id: str = Field(..., min_length=1, max_length=64)

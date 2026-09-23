@@ -19,6 +19,14 @@ export const Icons = {
   refresh:  I('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>'),
   history:  I('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>'),
   plus:     I('<path d="M12 5v14M5 12h14"/>'),
+  // ── 以下为「外部工具」配置屏（⑥ 起，见 docs/mcp-skill-design.md §5）所用 ──
+  // 与主仓 `static/js/icons.js` 逐字同形（那里也有 nodes/shield/trash/restore/service/save）。
+  nodes:    I('<circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><line x1="5" y1="8" x2="5" y2="14"/><line x1="19" y1="8" x2="19" y2="14"/><path d="M5 14a4 4 0 0 0 7 4M19 14a4 4 0 0 1-7 4"/>'),
+  shield:   I('<path d="M12 2L3 7v5c0 5 3.5 9.5 9 12 5.5-2.5 9-7 9-12V7l-9-5z"/><path d="M9 12l2 2 4-4"/>'),
+  trash:    I('<path d="M4 7h16M6 7v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>'),
+  restore:  I('<path d="M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>'),
+  service:  I('<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M10 12H6M18 12h-4"/><path d="M12 10V8M12 16v-2"/>'),
+  save:     I('<path d="M15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8l-6-5z"/><path d="M15 3v5h5M9 21v-7h6v7"/>'),
 }
 
 export default Icons

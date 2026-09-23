@@ -114,6 +114,49 @@ def test_tools_endpoint_says_why_when_empty(_user, monkeypatch):
     assert body["note"] and "数据问答" in body["note"]
 
 
+def test_tools_endpoint_exposes_the_side_effect_label(_user, monkeypatch):
+    """🔴 每条工具都要带 `side_effect`，且**内置工具**是空串（它们不是外部工具）。
+
+    为什么必须有这个字段：`readonly=False` 一个布尔把两件事压成了一句
+    「可写」——「对方明确标了可写」（有信息量）与「对方什么都没说」（零信息量）。
+    能力清单要如实标注三态，就得有地方读它（D24）。
+
+    变异：把 `/tools` 里 `"side_effect": s.side_effect` 删掉 ⇒ 变红
+    （前端会拿 `undefined` 当"没声明"，把所有内置工具标成「未声明只读性」）。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    body = _client().get("/api/v1/agent/tools").json()
+    assert all("side_effect" in t for t in body["tools"])
+    assert [t["side_effect"] for t in body["tools"]] == ["", "", ""], (
+        "内置工具不是外部工具 ⇒ 三态字段留空，不是 'read'")
+
+
+def test_external_config_flag_comes_from_the_platform_endpoint(_user, monkeypatch):
+    """🔴 「能不能去配外部工具」是**平台级**旗标 ⇒ 必须由**平台级端点**答。
+
+    它一度挂在 `GET /agent/tools` 上，而那个端点挂着 `require_module("agent")` ——
+    「智能调度」一关，整个端点 403 ⇒ 旗标在**最需要它的场景**（超管进**未开通**的空间）
+    恰恰取不到：前端 `bootstrap()` 在 `moduleOn === false` 处早退，请求根本不发。
+    这和 `App.vue` 那道 `moduleOn` 门是**同一个错误**（把决定 UI 显不显示的开关，
+    留在了比 UI 更先生效的闸门后面）。
+
+    ⇒ 改由 `GET /api/v1/auth/me` 下发（那边**没挂模块闸**）。
+    ⚠️ 顺带一条：平台级配置屏正是靠它决定渲不渲染，所以**不许跟着 `features` 一起
+    fail-open** —— 身份取不到就没有超管可言（见 `permissions.get_user_info`）。
+
+    ⚠️ 判别力**两侧都要有**：analyst 假、super_admin 真。只断言假的那半边的话，
+    一个恒返回 `False` 的实现也能过。
+    ⚠️ 最后一段是**反向断言**：模块端点不许再回这个键。少了它，将来有人
+    "顺手"补回去（两处并存 = 两份真值）测试照样全绿。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    assert _client().get("/api/v1/auth/me").json()["can_configure_external_tools"] is False
+    assert _client(role="super_admin").get(
+        "/api/v1/auth/me").json()["can_configure_external_tools"] is True
+    assert "can_configure_external_tools" not in _client(
+        role="super_admin").get("/api/v1/agent/tools").json()
+
+
 # ═══════════════════════════════════════════════════════════
 # 3. SSE 协议（用例 #13 的端点侧）
 # ═══════════════════════════════════════════════════════════

@@ -93,10 +93,17 @@ def get_user_info(request: Request) -> dict:
                 "role": role, "level": get_role_level(role),
                 "permissions": PERMISSIONS,
                 "features": get_features(tenant_id),
-                "tenant_info": tenant_ids_with_names(tenant_ids)}
+                "tenant_info": tenant_ids_with_names(tenant_ids),
+                "can_configure_external_tools": role == "super_admin"}
     except Exception:
         # 取不到就**全开**：读不到 ≠ 没开通，宁可放行也不能把客户整个模块关掉。
         from ..utils.tenant_features import DEFAULT_FEATURES
         return {"username": "", "tenant_id": "default", "tenant_ids": ["default"],
                 "role": "viewer", "level": 0,
-                "features": dict(DEFAULT_FEATURES)}
+                "features": dict(DEFAULT_FEATURES),
+                # 🔴 这一条**不跟着 fail-open**：模块开不开是"读不到 ≠ 没开通"，
+                # 而这个键决定的是**平台级配置屏要不要渲染**。取不到身份就没有超管可言，
+                # 宁可少渲染一个入口（真超管刷新一次就回来了），
+                # 也不能给一个身份未确认的会话摆出配置面。缺键与 False 同义，仍显式写出来
+                # —— 与上面 `features` 同一条「归一在服务端收口」。
+                "can_configure_external_tools": False}

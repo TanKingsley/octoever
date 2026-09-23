@@ -328,7 +328,12 @@ def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
     —— 与后端 `tenant_features.is_enabled` 必须同一条不变式，否则
     「没配过的空间」在这里会被判成关闭，表现为「agent 什么都不做」。
 
-    🔴 **非只读工具一律不装配**（§3.4）。将来加写工具时，这一行就是闸门。
+    🔴 **只读闸门只筛内置工具**（§3.4）。将来给内置工具加写工具时，下面那一行就是闸门。
+
+    ⚠️ **外部工具不过这道筛**（D24）：它们的准入是「逐工具勾了启用 + 表态了数据出境口径」，
+    而 `readonly` 在那里已经降级成**界面标签**。再拿它筛一次 = 闸门其实还在，
+    表现就是"管理员全勾了、工具还是一个都不挂"（Arcade 官方 demo 的 `annotations`
+    整个缺失，实测一个都装不上）。
     """
     from ..utils.tenant_features import get_features
 
@@ -338,7 +343,29 @@ def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
         # P1 待接：if feats.get("crawl", True): specs += [SOURCES_LIST, CRAWL_RUN]
         #         if feats.get("extraction", True): specs += [EXTRACTION_RUN]
         specs += [SQL_QUERY, KB_SEARCH, KB_LIST]
-    return [s for s in specs if s.readonly]
+    return [s for s in specs if s.readonly] + _external_specs(tenant_id, ctx)
+
+
+def _external_specs(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
+    """外部（第三方 MCP）工具。**同步、只读缓存、绝不抛**。
+
+    🔴 这一层包裹存在的唯一理由：`build_tools` 是**同步且绝不抛**的
+    （两个调用点：`loop.py::run_agent`、`api/routes_agent.py`），
+    而它的返回值决定整轮 agent 能不能跑起来。外部工具只是**增强**、
+    不是唯一路径 ⇒ 这段代码里发生的**任何**事情都不允许让整轮问答失败，
+    包括"import 失败"这种在装配层看不出来的故障。
+
+    内部还有一层兜底（`mcp_ext/loader.py::external_specs` 自己吞异常），
+    故意**两层都留**：内层保「一个坏 server 不影响别的 server」，
+    外层保「整个 mcp_ext 包出问题不影响内置三工具」。
+    """
+    try:
+        from ..mcp_ext.loader import external_specs
+
+        return external_specs(tenant_id, ctx)
+    except Exception as e:  # noqa: BLE001 —— 见 docstring：绝不致命
+        logger.warning(f"[agent] 装配外部工具失败（本轮不挂外部工具）: {e}")
+        return []
 
 
 def empty_toolset_reason(tenant_id: str) -> str:
@@ -347,10 +374,30 @@ def empty_toolset_reason(tenant_id: str) -> str:
     必须区分「没开通模块」和「模型没选工具」—— 这两者的排障路径完全不同：
     一个要去空间管理里开开关，一个是模型行为问题。返回空列表了事的话，
     用户只会看到 agent「答非所问」。
+
+    ⚠️ **外部工具这一支同样重要**：管理员配完 server、打开开关之后，
+    最可能的失败是「什么都没发生」—— 因为发现失败 / 未勾选工具 / 未声明数据出境口径
+    全都表现为"装配不上"。没有这一支，管理员唯一的线索就是「没有可用的工具」，
+    只能靠翻日志（而这恰恰是设计稿 §7.5 要避免的）。
+
+    跳闸 / 超配额两支属 P1（本批不含熔断与配额）。
     """
     from ..utils.tenant_features import get_features
 
     feats = get_features(tenant_id)
     if not feats.get("nl2sql", True):
         return "当前空间未开通「数据问答」，没有可调度的能力（查询业务库 / 知识库检索都依赖它）。"
+    # 内置工具被关掉了，这时才轮到解释外部工具为什么没挂上。
+    try:
+        from ..mcp_ext import loader
+
+        st = loader.status()
+    except Exception:  # noqa: BLE001 —— 解释失败不该让问答失败
+        return "当前空间没有可用的工具。"
+    if st["platform_enabled"] and not st["servers_configured"]:
+        return "平台未配置任何外部服务，当前空间没有可用的工具。"
+    if st["platform_enabled"] and st["servers_configured"] and not st["servers_ready"]:
+        tail = f"（{st['last_error']}）" if st["last_error"] else ""
+        return (f"已配置 {st['servers_configured']} 个外部服务，但当前都不可用{tail}。"
+                "请检查外部服务是否可访问，或在「系统配置 → 外部工具」里重新检测。")
     return "当前空间没有可用的工具。"

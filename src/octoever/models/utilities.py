@@ -235,14 +235,19 @@ _TENANT_NEW_COLS = [
     # 🔴 **缺省语义相反**（features 缺键 = 开；skill_packs 缺键 = 未安装）——
     # 见 utils/tenant_packs.py::packs_of 与 models/core.py 里 Tenant.skill_packs 的注释。
     ("skill_packs", "JSON"),
+    # ⑤ 外部工具开关 {"enabled": bool}。**缺键 = 未开通**（与 skill_packs 同向）。
+    # 🔴 这是三者里唯一「默认给全 = 安全事故」的一个 —— 它管的是"允不允许把本租户的
+    # 数据发给平台外的第三方"。见 utils/tenant_mcp_ext.py。
+    ("mcp_ext", "JSON"),
 ]
 
 
 def ensure_tenant_feature_columns(engine) -> list[str]:
-    """给已有 tenants 表补授权面列（features + skill_packs，幂等，跨 SQLite/MySQL）。
+    """给已有 tenants 表补授权面列（features + skill_packs + mcp_ext，幂等，跨 SQLite/MySQL）。
 
-    ⚠️ 本函数同时管**两个 dict、两套相反的默认值语义**：
-    `features` 缺键 = **开**（① 商业分层）；`skill_packs` 缺键 = **未安装**（④ 语义包）。
+    ⚠️ 本函数同时管**三个 dict、两套相反的默认值语义**：
+    `features` 缺键 = **开**（① 商业分层）；`skill_packs` 缺键 = **未安装**（④ 语义包）；
+    `mcp_ext` 缺键 = **未开通**（⑤ 外部工具）。后两者同向，与第一个相反。
     名字保留 feature 是历史原因（① 先落地），改名的收益只有好看，却要动 base.py 的调用点。
 
 

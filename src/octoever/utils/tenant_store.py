@@ -31,6 +31,11 @@ class Tenant:
     # features 缺键 = **开**；skill_packs 缺键 = **未安装**（空集）。
     # 两者**绝不能合并成一个 dict**，见 packs_of 的 docstring（R1/R2）。
     skill_packs: dict = field(default_factory=dict)
+    # 是否开通「外部工具」（⑤ 外部 MCP 客户端）{"enabled": bool}。原始值，可能缺键——
+    # 🔴 判定一律走 utils/tenant_mcp_ext.mcp_ext_enabled，那里是「**缺键 = 关**」。
+    # 与 skill_packs 同向、与 features **反向**；三个 dict 都**绝不合并**，
+    # 具体见 tenant_mcp_ext.py 的对照表（本列写反 = 静默把数据开给第三方）。
+    mcp_ext: dict = field(default_factory=dict)
     created_at: str = ""
     user_count: int = 0
 
@@ -54,6 +59,7 @@ class TenantStore:
             database_url=row.database_url or "",
             features=dict(row.features) if getattr(row, "features", None) else {},
             skill_packs=dict(row.skill_packs) if getattr(row, "skill_packs", None) else {},
+            mcp_ext=dict(row.mcp_ext) if getattr(row, "mcp_ext", None) else {},
             created_at=row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else "",
         )
 
@@ -151,7 +157,8 @@ class TenantStore:
     def update(self, tenant_id: str, name: str | None = None,
                description: str | None = None, database_url: str | None = None,
                features: dict | None = None,
-               skill_packs: dict | None = None) -> Tenant | None:
+               skill_packs: dict | None = None,
+               mcp_ext: dict | None = None) -> Tenant | None:
         import time as _time
         from ..models.base import get_meta_session
         from ..models.core import Tenant as TenantModel
@@ -184,6 +191,14 @@ class TenantStore:
                 merged_packs = dict(row.skill_packs) if row.skill_packs else {}
                 merged_packs.update(skill_packs)
                 row.skill_packs = merged_packs
+            if mcp_ext is not None:
+                # ⑤ 外部工具开关：同样**按键合并**，方向与 skill_packs 一致（缺键 = 关）。
+                # ⚠️ 本键与另两个不同的一点：它的"整体替换"不会造成静默开通，
+                # 但会**静默关掉**（替换成 {} ⇒ 缺键 ⇒ 关）—— 表现为"管理员改了别的空间，
+                # 这个空间的外部工具莫名其妙没了"。所以照样合并。
+                merged_ext = dict(row.mcp_ext) if row.mcp_ext else {}
+                merged_ext.update(mcp_ext)
+                row.mcp_ext = merged_ext
             row.updated_at = _time.strftime("%Y-%m-%d %H:%M:%S")
             session.commit()
             logger.info(f"空间已更新: id={tenant_id}")
