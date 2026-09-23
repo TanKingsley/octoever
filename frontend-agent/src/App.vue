@@ -25,8 +25,10 @@
       </div>
       <nav class="sidebar-nav">
         <template v-for="t in tabs" :key="t.key">
-          <!-- 平台配置屏与业务屏之间的一条分界线：它**不是**本模块的功能，
-               而是「平台级配置」。这个区分在界面上要看得见（docs/mcp-skill-design.md §5.1）。 -->
+          <!-- 屏与屏之间的分界线。现在有**两条**（`tabs` 里按顺序给 `sep`）：
+                 业务屏（对话 / 可用能力）│ 内部调试（执行轨迹）│ 平台配置（外部工具）。
+               后两类都**不是**本模块的业务功能 —— 这个区分在界面上要看得见
+               （docs/mcp-skill-design.md §5.1），否则"排障用的屏"会被当成给用户的功能。 -->
           <div v-if="t.sep" class="nav-sep"></div>
           <div class="nav-item" :class="{ active: app.activeTab === t.key }"
                @click="app.activeTab = t.key" :title="t.label" style="justify-content:flex-start;">
@@ -51,6 +53,23 @@
       <ChatView v-if="app.activeTab === 'chat'" />
       <ToolsView v-if="app.activeTab === 'tools'" />
       <ExtView v-if="app.activeTab === 'ext'" />
+
+      <!-- 调试屏 = 三栏（装配栏 │ 对话 │ 执行轨迹）。
+           🔴 装配栏**复用 `ExtView` 组件本身**，不在调试屏里另镜像一份能力包清单 ——
+           一份清单两个写法，第二次改就会漏一处（`docs/agent-cockpit-plan.md` §1.2）。
+           它默认**收起**：调试屏要看的是「模型刚才调了什么」，装配栏是旁边的参考资料；
+           摊开会把对话区挤到不足一屏（`.ext-grid` 是三列栅格，窄栏里会挤成一条条）。
+           收起的写法是「不渲染」而不是「宽度 0」—— 后者会让整张配置屏先生成再被裁掉。 -->
+      <div v-if="app.activeTab === 'debug'" class="dbg-wrap">
+        <div class="dbg-rail" :class="{ collapsed: !railOpen }">
+          <div class="dbg-rail-head" @click="railOpen = !railOpen">
+            <span v-html="Icons.chevronRight" class="dbg-rail-ico" :class="{ open: railOpen }"></span>
+            <span v-show="railOpen">装配栏 · 能力包 / 外部工具</span>
+          </div>
+          <ExtView v-if="railOpen" />
+        </div>
+        <ChatView show-trace />
+      </div>
     </main>
 
     <div class="toast-container" style="position:fixed;top:16px;right:16px;z-index:9999;display:flex;flex-direction:column;gap:6px;">
@@ -77,12 +96,29 @@ const app = useAppStore()
      · 对话 / 可用能力 —— 归**模块开关**（`features.agent`，缺键=开，① 商业分层）
      · 外部工具       —— 归**平台配置权**（`can_configure_external_tools`，缺键=关）
    平台配置必须在该模块关掉时仍可达，所以它**不**在 `moduleOn` 里。
-   ⚠️ 非超管**连骨架都不给**（而不是"渲染出来、点了 403" —— 后者教用户去点一个必然失败的东西）。 */
+   ⚠️ 非超管**连骨架都不给**（而不是"渲染出来、点了 403" —— 后者教用户去点一个必然失败的东西）。
+
+   第三类屏：「执行轨迹」= **内部调试观测面板**（`docs/agent-cockpit-plan.md` 阶段 1 §1.2）。
+   🔴 它的门是**两个条件相与**（`moduleOn` **且** `canConfigureExternal`），不是其中一个 ——
+   这一条最容易写错：只看平台配置权的话，超管进一个**未开通**智能调度的空间时，
+   侧栏会出现一个"轨迹"屏，点进去 `ChatView` 去拉 `/api/v1/agent/conversation`，
+   而那个前缀整个挂着 `require_module("agent")` ⇒ 一片空的、不报错。
+   这正是 `docs/mcp-client-design.md` D25 那个错误的形状（把开关留在比界面更先生效的闸门后面），
+   也是 `ext` 那一屏**必须**留在 `moduleOn` 之外的理由 —— **两者方向相反，别统一**：
+     · 外部工具是**平台配置**，模块关掉时恰恰最需要它 ⇒ 不归模块开关管；
+     · 执行轨迹读的是**这个模块的运行时数据**，模块关掉时根本没有数据可读 ⇒ 必须归它管。
+
+   ⚠️ 面板本身只能看**自己的线程**（`conversation_store.turns()` 的 JOIN 钉死了
+   `username`）⇒ 超管**看不到别人的业务轨迹**。这是已知且刻意的：看别人的会话
+   需要独立权限 + 一条新的读路径，属阶段 2 的评审项，本批不做。 */
 const tabs = computed(() => {
   const out = []
   if (app.moduleOn) {
     out.push({ key: 'chat',  label: '对话',     icon: Icons.brain })
     out.push({ key: 'tools', label: '可用能力', icon: Icons.tool })
+  }
+  if (app.moduleOn && app.canConfigureExternal) {
+    out.push({ key: 'debug', label: '执行轨迹', icon: Icons.activity, sep: out.length > 0 })
   }
   if (app.canConfigureExternal) {
     out.push({ key: 'ext', label: '外部工具', icon: Icons.nodes, sep: out.length > 0 })
@@ -99,6 +135,10 @@ watch(tabs, (list) => {
 }, { immediate: true })
 
 const sidebarCollapsed = ref(false)
+
+/* 调试屏的装配栏默认收起（见模板里那段说明）。**不持久化**：它是一次排障会话的临时状态，
+   跨会话记住"上次是开的"只会让下次进来莫名其妙少一半宽度。 */
+const railOpen = ref(false)
 
 // 统一收/展写宽路径（防 .collapsed 被残留内联 width 顶掉）—— 与 extraction/crawl 同形。
 function setCollapsed(v) {

@@ -45,6 +45,8 @@ import re
 
 from ..crawl.security import _host_key
 from ..utils.settings_store import get_override, set_override
+from . import NAME_MAX, skill_key, tool_name
+from .postproc import MASK_MODES
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +96,200 @@ def _norm_tool(raw) -> dict:
     return out
 
 
+#: 🔴 能力包的 id 字符集：**与 `_TOOL_NAME_RE` 同族，不是 `_ID_RE`**。
+#:
+#: 为什么不能像 `server_id` 那样限死小写字母/数字/下划线（§3.2 的合成会撞上）：
+#: 老配置（⑤ 的形状）里没有 `skills`，我们要从 `tools` **合成**能力包，而合成时
+#: `id = 远端工具名` 才能让工具名**逐字不变**。远端工具名允许 `[A-Za-z0-9_.\-]`
+#: 且最长 64 ⇒ `get-weather` / `FetchPage.v2` 这类名字按 `_ID_RE` 校验**全都非法**。
+#: 两条路都坏：严格校验 ⇒ 老配置第一次 PUT **必 400**（管理员什么都没改，保存失败）；
+#: 归一时静默改名 ⇒ 工具名变了 ⇒ 缓存键 / 审计文本 / 成本 label / 超时判据**四处同时改变**。
+#: ⇒ 放宽 id 字符集，改用**真实长度校验**兜住（见 `validate` 里的 `NAME_MAX`）。
+_ID_LEN_MAX = 64
+_SKILL_ID_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+
+#: 🔴 `rules` 的键 = **远端工具的参数名**。字符集必须**含 `_`**。
+#:
+#: 设计稿 §3.3 给的是 `^[A-Za-z0-9_.\-]{1,64}$`（不含下划线）—— 照抄会把
+#: 真实存在的参数名整片拒掉（⑤ 的广西 bmwj 案例正好是 5 个 `channel_id`）。
+#: 参数名是**远端 schema 里的既有事实**，我们没有理由比它更严。
+_ARG_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+
+#: 能力包可填的字段（多出来的键**丢掉**，不报错 —— 与 `_norm_tool` 同风格）。
+_SKILL_STR_MAX = {"name": 64, "description": 2000, "icon": 64}
+
+
+def _norm_str(raw, limit: int) -> str:
+    if not isinstance(raw, str):
+        return ""
+    return raw.strip()[:limit]
+
+
+def _norm_rules(raw) -> dict:
+    """归一 `rules`。**空的按参数项丢掉**（没有任何约束的参数不需要在表里占位）。
+
+    ⚠️ `rules` 的键**只表示"这个参数有收窄约束"**。它**不是**"这个参数是 URL"的声明
+    —— 那个声明在**工具级 `url_fields`**（内网闸门的地板，见 `guard.make_pre_check`）。
+    两者是"地板 + 天花板"，取并集，都只能收紧。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    for arg, spec in raw.items():
+        if not isinstance(arg, str) or not _ARG_RE.match(arg) or not isinstance(spec, dict):
+            # 键本身不是个参数名 ⇒ 它不可能匹配到任何入参，丢掉它不改变任何判定的覆盖面。
+            continue
+        item: dict = {}
+        # 🔴 **约束"存在但不可用"一律抛**（由 `skills_of` 把整个包丢掉）——
+        # 不能"跳过这一条、装剩下的"：这三样都是**收窄**，而"不装这道收窄"
+        # 等于**不限制** —— 那是放宽。丢整个包 = 这个工具干脆不挂（可见、fail-closed）。
+        # ⚠️ 三种"存在但不可用"都要抛，**不能只判 `[]`**：
+        #   `hosts: "corp.local"`（字符串，不是数组）—— `_as_str_list` 给 `[]`，
+        #   若按"空 ⇒ 不装这道收窄"处理，结果与 `[]` 一样是**静默放开域名**，
+        #   而它在界面上长得就像一条**已经配好的**收窄。
+        #   `max_len: "100"`（字符串）亦然：丢掉 = 没有长度上限。
+        # 写入侧由 `validate` 挡在前面（400），所以这条路只对"手改过库值"生效。
+        if "hosts" in spec:
+            hosts = _as_str_list(spec.get("hosts"))
+            if not hosts:
+                raise ConfigError(f"参数 {arg} 的 hosts 不是有效的域名数组")
+            norm = []
+            for h in hosts:
+                hk = _norm_allow_entry(h)
+                if hk not in norm:
+                    norm.append(hk)
+            item["hosts"] = norm
+        if "max_len" in spec:
+            ml = spec.get("max_len")
+            if not isinstance(ml, int) or isinstance(ml, bool) or ml <= 0:
+                raise ConfigError(f"参数 {arg} 的 max_len 不是正整数")
+            item["max_len"] = ml
+        if "one_of" in spec:
+            one_of = _as_str_list(spec.get("one_of"))
+            if not one_of:
+                raise ConfigError(f"参数 {arg} 的 one_of 不是有效的取值数组")
+            item["one_of"] = one_of
+        if item:
+            out[arg] = item
+    return out
+
+
+def _norm_post(raw) -> dict:
+    """归一 `post`。**只认预设模式名与布尔/正整数**（没有脚本，见 `postproc.py`）。"""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    for mode in MASK_MODES:
+        if raw.get(mode) is True:
+            out[mode] = True
+    mc = raw.get("max_chars")
+    if isinstance(mc, int) and not isinstance(mc, bool) and mc > 0:
+        out["max_chars"] = mc
+    if raw.get("strip_html") is True:
+        out["strip_html"] = True
+    return out
+
+
+def _norm_skill(raw) -> dict | None:
+    """归一一个能力包。结构不可辨认 ⇒ `None`（**丢掉那一条**，同 `_norm_tool` 的风格）。
+
+    ⚠️ `_norm_rules` 里的 `ConfigError` **从这里透出去**，由 `skills_of` 接住并丢掉整个包
+    —— 「这一条不能被相信」的正确处理是不挂它，不是挂着它、少装一道收窄（那是放宽）。
+    """
+    if not isinstance(raw, dict):
+        return None
+    skill_id = raw.get("id")
+    tool = raw.get("tool")
+    if not isinstance(skill_id, str) or not _SKILL_ID_RE.match(skill_id):
+        return None
+    if not isinstance(tool, str) or not _TOOL_NAME_RE.match(tool):
+        return None
+    return {
+        "id": skill_id,
+        "tool": tool,
+        "enabled": raw.get("enabled") is True,
+        "name": _norm_str(raw.get("name"), _SKILL_STR_MAX["name"]),
+        "description": _norm_str(raw.get("description"), _SKILL_STR_MAX["description"]),
+        "icon": _norm_str(raw.get("icon"), _SKILL_STR_MAX["icon"]),
+        "allow_args": _as_str_list(raw.get("allow_args")),
+        "deny_args": _as_str_list(raw.get("deny_args")),
+        "rules": _norm_rules(raw.get("rules")),
+        "post": _norm_post(raw.get("post")),
+    }
+
+
+def _skills_from_tools(tools) -> list[dict]:
+    """🔴 **唯一一处兼容代码**：老配置（⑤ 的 `tools` 形状，没有 `skills`）→ 合成能力包。
+
+    合成的 id **逐字等于远端工具名** ⇒ 最终工具名 `mcp__<sid>__<远端名>` **与 ⑤ 完全一致**
+    （缓存键 / 审计文本 / 成本 label / 超时判据四处都不动）。
+
+    只合成 `enabled is True` 的项：⑤ 里没勾启用的工具本来就不装配，
+    在这里也**不该**冒出一个"启用的"能力包来（界面会骗人）。
+    ⚠️ 不在这里判 `data_egress` —— 那是**准入层**的活（装配时 `_tool_eligible`），
+    在这里判会让同一个判据出现两份。
+
+    🔴 `rules` **产出空的** —— URL 声明留在工具级 `url_fields`（M1）。
+    因此这里**不存在**"空的 `hosts` 该算什么"这个问题（D6 无条件成立）。
+    """
+    if not isinstance(tools, dict):
+        return []
+    out: list[dict] = []
+    for name, tcfg in tools.items():
+        if not isinstance(name, str) or not _TOOL_NAME_RE.match(name):
+            continue
+        if not isinstance(tcfg, dict) or tcfg.get("enabled") is not True:
+            continue
+        out.append({
+            "id": name,
+            "tool": name,
+            "enabled": True,
+            "name": "",
+            "description": "",
+            "icon": "",
+            "allow_args": [],
+            "deny_args": [],
+            "rules": {},
+            "post": {},
+        })
+    return out
+
+
+def skills_of(server) -> list[dict]:
+    """取一个 server 的能力包列表。**纯函数、绝不抛、点用即调。**
+
+    🔴 **为什么是"点用即调"而不是"只在 `_norm_server` 里落一个键"**：
+    `tests/test_mcp_ext_adapter.py` 的 `wired` 夹具直接 `monkeypatch.setattr(cs, "load_config", ...)`
+    —— 喂进 `external_specs` 的是**未经 `_norm_server` 的原始 dict**（`test_mcp_ext_degrade.py` 同款）。
+    只在 `_norm_server` 里合成的实现对这些调用方**不可见**：写 `s["skills"]` 就 KeyError
+    （被最外层 `except` 吞 ⇒ 既有测试文件全红）；写 `s.get("skills") or []` 就
+    **老配置一个工具都不挂、而所有用例全绿**（合成没发生、没人报错 —— 最坏的一种）。
+
+    判据是**键存在**，不是**非空**：管理员把能力包删光之后，老配置**不许**又长回来。
+    """
+    if not isinstance(server, dict):
+        return []
+    raw = server.get("skills")
+    if isinstance(raw, list):
+        out: list[dict] = []
+        seen: set[str] = set()
+        for item in raw:
+            try:
+                sk = _norm_skill(item)
+            except ConfigError as e:
+                # 畸形的收窄规则 ⇒ 丢整个包（fail-closed，见 `_norm_rules`）。
+                logger.warning(f"[mcp_ext] 跳过能力包（规则不合法）: {e}")
+                continue
+            # 库里可能有手工改出来的重名（`validate` 只在写入时挡）——
+            # 重名会让装配出**两个同名 ToolSpec**，而 `_run_one_tool` 的查找恒取第一个
+            # ⇒ 第二个永远调不到、界面上却两个都在。这里按 id 去重，留第一个。
+            if sk is not None and sk["id"] not in seen:
+                seen.add(sk["id"])
+                out.append(sk)
+        return out
+    return _skills_from_tools(server.get("tools"))
+
+
 def _decrypt_headers(raw: dict | None) -> tuple[dict[str, str], bool]:
     """解密 headers，返回 `(明文头, 是否解密失败)`。
 
@@ -139,6 +335,9 @@ def _norm_server(raw, *, decrypt: bool) -> dict | None:
         for name, tcfg in tools_raw.items():
             if isinstance(name, str) and _TOOL_NAME_RE.match(name):
                 server["tools"][name] = _norm_tool(tcfg)
+    # ⑥：能力包。用 `skills_of`（点用即调）保证**这里和装配侧取到的是同一份**；
+    # 键存在（哪怕 `[]`）⇒ 以它为准；不存在 ⇒ 从上面的 `tools` 合成（老配置）。
+    server["skills"] = skills_of(raw)
     if decrypt:
         headers, failed = _decrypt_headers(raw.get("headers"))
         server["headers"] = headers
@@ -240,6 +439,109 @@ def _norm_allowlist(raw) -> list[str]:
     return out
 
 
+def _validate_skills(sid: str, skills) -> None:
+    """能力包的写入侧校验。消息直接给管理员看，所以要说人话、要指出改哪个键。"""
+    if not isinstance(skills, list):
+        raise ConfigError(f"外部服务 {sid} 的能力包必须是数组")
+    seen: set[str] = set()
+    for j, sk in enumerate(skills, 1):
+        where = f"外部服务 {sid} 的第 {j} 个能力包"
+        if not isinstance(sk, dict):
+            raise ConfigError(f"{where}不是对象")
+        skill_id = sk.get("id")
+        if not isinstance(skill_id, str) or not _SKILL_ID_RE.match(skill_id):
+            raise ConfigError(
+                f"{where}的 id 只能用字母/数字/下划线/点/连字符，1-{_ID_LEN_MAX} 位")
+        if skill_id in seen:
+            # 🔴 **拒绝**，不做 ④ 式"只跳过"：④ 的 M1 管的是**跨批次**（导入的清单撞上库里的
+            # 记录，跳过 = 不动已有数据）；这里是**同一份 payload 内部的打字错误**，
+            # 跳过 = 把管理员刚敲进去的东西悄悄丢掉一个，而**留下哪个取决于遍历顺序**。
+            # 更糟的是两条同名都会装配出同名 ToolSpec，而 `_run_one_tool` 的查找恒取第一个
+            # ⇒ 第二个永远调不到，界面上却两个都在。400 是唯一在界面上看得见的选择。
+            raise ConfigError(f"外部服务 {sid} 的能力包 id 重复：{skill_id}")
+        seen.add(skill_id)
+        tool = sk.get("tool")
+        if not isinstance(tool, str) or not _TOOL_NAME_RE.match(tool):
+            raise ConfigError(f"{where}没有指定它封装的是哪个远端工具")
+        # 🔴 长度按**最终工具名**算（`loader._NAME_MAX` 同一条口径）。不校验的话，
+        # 一个长 server_id + 长 skill_id 会拼出超长名，而那要到 `bind_tools` 那一步才炸
+        # （整轮问答 500，而本批绝不允许）。用 `NAME_MAX` 常量而不是字面 64 ——
+        # `config_store` 不能 import `loader`（方向相反），常量共用是唯一的同源办法。
+        if len(tool_name(sid, skill_id)) > NAME_MAX:
+            raise ConfigError(
+                f"{where}的 id 过长（与外部服务 id 拼起来超过 {NAME_MAX} 字符）")
+        # ⚠️ **不校验 `tool` 在远端是否真的存在** —— 那要连一次第三方，
+        # 而写入路径必须离线可判。这件事交给孤儿信号（管理面 `orphans` / 探针）。
+        for key, limit in _SKILL_STR_MAX.items():
+            v = sk.get(key)
+            if v is not None and (not isinstance(v, str) or len(v) > limit):
+                raise ConfigError(f"{where}的 {key} 必须是不超过 {limit} 字的文本")
+        rules = sk.get("rules")
+        if rules is not None:
+            if not isinstance(rules, dict):
+                raise ConfigError(f"{where}的 rules 必须是对象")
+            for arg, spec in rules.items():
+                if not isinstance(arg, str) or not _ARG_RE.match(arg):
+                    raise ConfigError(f"{where}的 rules 里 {arg!r} 不是合法的参数名")
+                if not isinstance(spec, dict):
+                    raise ConfigError(f"{where}的参数 {arg} 的规则必须是对象")
+                # 🔴 未知键 ⇒ 400（**不静默丢弃**）。`_norm_rules` 只读这三样，
+                # 一个拼错的 `host` 会被**静默丢掉**，而管理员在界面上看到的是一条
+                # **已经配好的域名收窄** —— 他以为限制了，其实一次都没判。同类错法见
+                # `admin/tenant_routes.py` 的「未知的外部工具键」那条（同一个理由）。
+                unknown_rule = sorted(set(spec) - {"hosts", "max_len", "one_of"})
+                if unknown_rule:
+                    raise ConfigError(
+                        f"{where}的参数 {arg} 有无法识别的规则键: "
+                        f"{', '.join(unknown_rule)}（可用: hosts, max_len, one_of）")
+                hosts = spec.get("hosts")
+                if hosts is not None:
+                    if not isinstance(hosts, list):
+                        raise ConfigError(f"{where}的参数 {arg} 的 hosts 必须是数组")
+                    if not hosts:
+                        # 🔴 D6：空数组**拒绝**。它有两种都说得通的解释
+                        # （"什么都不许" / "不限制"），而猜错的那个方向恰好是**静默放开**。
+                        raise ConfigError(
+                            f"{where}的参数 {arg} 的 hosts 是空的 —— "
+                            "要么**删掉 hosts 这个键**（= 不限制域名），要么至少填一条")
+                    for h in hosts:
+                        if not isinstance(h, str) or not h.strip():
+                            raise ConfigError(f"{where}的参数 {arg} 的 hosts 里不能有空白条目")
+                        _norm_allow_entry(h)   # 归一口径与内网白名单同源；结果由 save_config 落库
+                ml = spec.get("max_len")
+                if ml is not None and (not isinstance(ml, int)
+                                       or isinstance(ml, bool) or ml <= 0):
+                    raise ConfigError(f"{where}的参数 {arg} 的 max_len 必须是正整数")
+                one_of = spec.get("one_of")
+                if one_of is not None:
+                    if not isinstance(one_of, list) or not one_of:
+                        raise ConfigError(
+                            f"{where}的参数 {arg} 的 one_of 必须是非空数组（空 = 什么都不许，请删掉这个键）")
+                    for v in one_of:
+                        if not isinstance(v, str) or not v.strip():
+                            raise ConfigError(f"{where}的参数 {arg} 的 one_of 里不能有空白条目")
+        post = sk.get("post")
+        if post is not None:
+            if not isinstance(post, dict):
+                raise ConfigError(f"{where}的 post 必须是对象")
+            # 🔴 未知键 ⇒ 400（同上）。这里比 `rules` 那处更险：`post` 里的东西是
+            # **脱敏开关**，而"写错了名字"⇒ 静默不脱敏 —— 管理员以为数据被处理过了。
+            # （⚠️ 这里只说"降低概率"，不承诺脱敏；见 `postproc.py` 的 D8。）
+            unknown_post = sorted(set(post) - set(MASK_MODES) - {"max_chars", "strip_html"})
+            if unknown_post:
+                raise ConfigError(
+                    f"{where}的 post 有无法识别的键: {', '.join(unknown_post)}"
+                    f"（可用: {', '.join(MASK_MODES)}, max_chars, strip_html）")
+            for mode in MASK_MODES:
+                v = post.get(mode)
+                if v is not None and not isinstance(v, bool):
+                    raise ConfigError(f"{where}的 post.{mode} 必须是布尔值")
+            mc = post.get("max_chars")
+            if mc is not None and (not isinstance(mc, int)
+                                   or isinstance(mc, bool) or mc <= 0):
+                raise ConfigError(f"{where}的 post.max_chars 必须是正整数")
+
+
 def validate(cfg: dict) -> None:
     """结构校验。不合法 ⇒ `ConfigError`（消息直接给人看，所以要说人话）。"""
     if not isinstance(cfg, dict):
@@ -294,6 +596,9 @@ def validate(cfg: dict) -> None:
                 fields = tcfg.get("url_fields")
                 if fields is not None and not isinstance(fields, list):
                     raise ConfigError(f"外部服务 {sid} 的工具 {name} 的 url_fields 必须是数组")
+        skills = s.get("skills")
+        if skills is not None:
+            _validate_skills(sid, skills)
     allow = cfg.get("internal_host_allowlist")
     if allow is not None:
         if not isinstance(allow, list):
@@ -402,6 +707,32 @@ def save_config(cfg: dict, *, prev: dict | None = None) -> dict:
                 for name, tcfg in (s.get("tools") or {}).items()
             },
         }
+        # 🔴 **当且仅当 payload 里带了 `skills` 才写它**。
+        #
+        # 绝不能无条件写 `s.get("skills") or []`：老配置（只有 `tools`）第一次 PUT 之后
+        # 会得到一个**存在且为空**的 `skills` 键 ⇒ `skills_of` 走"以它为准"那条路
+        # ⇒ 合成永久停用 ⇒ **全部外部工具下线**，而探针照旧绿、发现缓存照旧有工具，
+        # 只有问答时"什么都没有"。
+        # 保留缺键 = 不做数据迁移（§3.2）：老配置照旧走合成，直到管理员真的编辑了能力包。
+        if "skills" in s:
+            item["skills"] = [
+                sk for sk in (_norm_skill(x) for x in (s.get("skills") or []))
+                if sk is not None
+            ]
+        else:
+            # 载荷里**没碰**这块 ⇒ **整体不动**（照库里已有的原样带过去）。
+            # 与 `merge_headers` 的 `None` 语义同源，也照采集源那套「写侧空值保留」的精神。
+            #
+            # 🔴 这条不是洁癖，是堵一条 **fail-open** 路径：库里已经是新形状、而载荷没带
+            # `skills`（老客户端 / 手工构造的 payload / 只改了地址）时，若就这么把键丢掉，
+            # 读侧会退回**合成** —— 管理员当初删掉的那个"一个远端工具一个包、**没有任何
+            # 域名收窄**"的合成包会**自己长回来**，而这个新出现的工具在界面上看不见。
+            # 保留键的方向恰好相反：少一个包 = 少一个工具（可见、fail-closed）。
+            prev_skills = (prev_by_id.get(s["id"]) or {}).get("skills")
+            if isinstance(prev_skills, list):
+                item["skills"] = [
+                    sk for sk in (_norm_skill(x) for x in prev_skills) if sk is not None
+                ]
         servers_out.append(item)
 
     out = {
@@ -446,5 +777,11 @@ def config_for_api() -> dict:
             "tools": {
                 name: dict(tcfg) for name, tcfg in s["tools"].items()
             },
+            # ⑥ 能力包。**必须回显**（脱敏口径不变：能力包里没有凭据）——
+            # 不回的话 SPA 的 `fromApi` 拿不到，下一次保存发回 `skills: []`
+            # ⇒ 撞上 `save_config` 那条"空 skills 键 = 合成永久停用 = 外部工具全下线"。
+            # 这里回的是 `load_config` 归一后的结果（老配置已合成好）⇒ **GET→PUT 回环
+            # 会把老配置迁成新形状**，这正是 §3.2「读时归一、写时只写新形状」的机制。
+            "skills": [dict(sk) for sk in s.get("skills") or []],
         })
     return out

@@ -268,9 +268,14 @@ class AgentConversationStore:
     # ── 序列化 ────────────────────────────────────────────────
     @staticmethod
     def _turn_dict(row) -> dict:
-        """🔴 `trace` 字段名必须与 SSE `tool_result` 事件**逐字一致**
-        （`tool` / `ok` / `elapsed_ms`）—— 前端拿它重绘过程卡，
+        """🔴 `trace` 与 SSE `tool_result` 事件**共有的键**必须逐字一致
+        （`tool` / `ok` / `elapsed_ms` / `summary`）—— 前端拿它重绘过程卡，
         不一致就会出现「实时渲染的样子」和「刷新后恢复的样子」不一样。
+
+        ⚠️ `trace` **不止那四个**：还有 `args`（截断 160）与 `iter`（0 基轮次号）。
+        后两个**只在库里**（SSE 那边用 `idx="轮.slot"`）⇒ 本函数**原样透传**，
+        不做任何裁剪（调试面板正是靠 `iter` 还原"第 N 轮调了哪几个工具"）。
+        字段表的另一份副本在 `models/agent.py::AgentTurn.trace` 的注释里，**两处要同步**。
         """
         return {
             "id": row.id,

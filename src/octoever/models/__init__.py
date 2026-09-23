@@ -20,3 +20,4 @@ from . import utilities   # noqa: F401
 from . import kb          # noqa: F401
 from . import crawl       # noqa: F401
 from . import agent       # noqa: F401
+from . import mcp_ext     # noqa: F401

@@ -496,6 +496,9 @@ async def run_backup(stop: asyncio.Event) -> None:
 
 # ═══════════════════════════════════════════════════════════
 # ⑪ 配额/磁盘巡检（P1 #9）：阈值预警 + 按日去重
+# 🔴 P1 ⑤ 起，这条巡检**同时**承载外部工具（`mcp_ext`）的用量预警。
+# 渠道复用 `crawl_patrol_channels`（它实质上就是"平台运维告警渠道"，只是名字带 crawl_）——
+# 那是**有意**的复用，不是漏改。改名要动部署配置，另说。
 # ═══════════════════════════════════════════════════════════
 
 async def _send_patrol_alert(kind: str, tenant_id: str, message: str) -> bool:
@@ -517,8 +520,14 @@ async def _send_patrol_alert(kind: str, tenant_id: str, message: str) -> bool:
                 (settings.crawl_patrol_channels or "").replace("，", ",").split(",") if c.strip()]
     if not channels:
         return False
-    rule_id = "crawl_quota_warn" if kind == "quota" else "crawl_disk_warn"
-    rule_name = "抓取配额预警" if kind == "quota" else "磁盘空间预警"
+    # 🔴 三支**必须**是显式映射，别退回 `if/else` —— P1 加 mcp_quota 时那个二元表达式
+    # 会把新 kind 静默归到磁盘那一支（rule_id 写错 = 告警在历史里分类错乱）。
+    _RULES = {
+        "quota": ("crawl_quota_warn", "抓取配额预警"),
+        "disk": ("crawl_disk_warn", "磁盘空间预警"),
+        "mcp_quota": ("mcp_ext_quota_warn", "外部工具用量预警"),
+    }
+    rule_id, rule_name = _RULES.get(kind, _RULES["disk"])
     store = get_alert_store(tenant_id)
     try:
         entries = await deliver_alert(
@@ -540,7 +549,11 @@ async def _send_patrol_alert(kind: str, tenant_id: str, message: str) -> bool:
 
 
 async def _usage_patrol_once() -> None:
-    """单轮巡检：配额（逐租户）+ 磁盘（平台级一次）。供 run_usage_patrol 循环调用，测试直调。"""
+    """单轮巡检：抓取配额（逐租户）+ 外部工具用量（逐租户）+ 磁盘（平台级一次）。
+
+    供 run_usage_patrol 循环调用，测试直调。三段同形：
+    `配额>0 才查 → is_marked 去重 → _send_patrol_alert → 成功才 mark`。
+    """
     import shutil
 
     from octoever.crawl.quota import daily_pages, used_today
@@ -567,6 +580,39 @@ async def _usage_patrol_once() -> None:
                     mark(key)
                 except Exception as e:
                     logger.warning("配额去重键写失败 %s: %s", key, e)
+
+    # 外部工具用量预警（逐租户；配额 0=无限跳过）
+    # 🔴 **文案不许写成"第三方配额预警"**（设计稿 §8.3 / R21）：第三方账户的额度
+    # **我们看不见**，这只是**我方调用量**的代理指标 —— 说成对方的额度会让管理员
+    # 去第三方后台找一个根本不存在的计数器。
+    try:
+        from octoever.mcp_ext import config_store as mcp_cfg_store
+        from octoever.mcp_ext import usage as mcp_usage
+
+        # 平台级没启用 ⇒ 整段跳过（省掉逐租户查询；绝大多数部署从没配过外部服务）
+        if mcp_cfg_store.load_config(decrypt=False)["enabled"]:
+            mcp_cap = mcp_usage.daily_calls()
+            mcp_pct = int(settings.mcp_ext_quota_warn_pct or 80)
+            if mcp_cap > 0:
+                for tenant_id in get_tenant_registry().iter_active() or ["default"]:
+                    used = mcp_usage.used_today(tenant_id)
+                    pct = round(used / mcp_cap * 100, 1)
+                    if pct < mcp_pct:
+                        continue
+                    key = ledger_key("mcp_quota", tenant_id, today)
+                    if is_marked(key):
+                        continue  # 今日已发，去重
+                    if await _send_patrol_alert(
+                            "mcp_quota", tenant_id,
+                            f"今日外部（第三方）工具调用已用 {pct:.1f}%（{used}/{mcp_cap} 次，"
+                            f"预警线 {mcp_pct}%）。"
+                            "⚠️ 这是**本平台发起的调用量**，不是第三方账户的剩余额度。"):
+                        try:
+                            mark(key)
+                        except Exception as e:
+                            logger.warning("外部工具用量去重键写失败 %s: %s", key, e)
+    except Exception as e:
+        logger.warning("外部工具用量巡检失败: %s", e)
 
     # 磁盘预警（平台级一次；路径不存在/不可用 → WARN 跳过不误报）
     disk_pct = int(settings.crawl_disk_warn_pct or 85)

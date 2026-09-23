@@ -128,10 +128,26 @@ def check_url(url: str, allowlist) -> str | None:
     return None
 
 
-def make_pre_check(server_id: str, url_fields, allowlist) -> Callable[[dict], str | None]:
+def make_pre_check(server_id: str, url_fields=None, allowlist=(),
+                   *, skill: dict | None = None) -> Callable[[dict], str | None]:
     """面 2：造一个 `ToolSpec.pre_check` 闭包。
 
-    `url_fields` 是管理员为**这个工具**写死的「哪些入参是 URL」的字段名列表。
+    ## 两道判据，**地板 + 天花板**（⑥ 起；两者取并集，都只能收紧）
+
+    | | 来源 | 粒度 | 语义 |
+    |---|---|---|---|
+    | **地板** | `url_fields`（**工具级**） | 一个远端工具一次 | 这些入参是 URL ⇒ 逐个跑内网闸门 |
+    | **天花板** | `skill.rules.<arg>.hosts`（能力包级） | 每个能力包各自 | 这些域名之外**一律拒**（业务收窄） |
+
+    🔴 **地板为什么不搬进能力包**（设计稿 §3.1 曾说要搬）：内网闸门是**安全**声明，
+    粒度必须是"一个远端工具一次"。搬进 skill 之后，管理员给同一个远端工具新建**第二个**
+    能力包时，只要"URL 类入参"那组表单没填，`rules` 就是空的 ⇒ **这道 SSRF 闸门静默消失**
+    —— 而"一个远端工具封装 N 个包"正是本层的核心动机，新增路径天然更容易漏。
+    收窄（域名白名单）才是 1:N 的动机，那一半放能力包里是对的。
+
+    🔴 **签名保持位置兼容**（`url_fields` / `allowlist` 仍是位置参数）：`tests/test_mcp_ext_ssrf.py`
+    有 11 处位置调用，改成 `(server_id, skill, allowlist)` 只会让它们全红而收益为零。
+    新增的 `skill` 走 **keyword-only**。
 
     🔴 **返回文本 = 拒绝**（那段文本按正常工具结果回喂给模型），返回 `None` = 放行 ——
     与 `_run_one_tool` 的"永不抛"契约一致，模型能看到原因并换个做法（换地址 / 换工具）。
@@ -139,9 +155,42 @@ def make_pre_check(server_id: str, url_fields, allowlist) -> Callable[[dict], st
     """
     fields = [f for f in (url_fields or []) if isinstance(f, str) and f]
 
+    # ── 编译（装配时一次，不是每次调用现算）──────────────────────────
+    # 🔴 现算意味着归一/校验代码在**闭包体内**跑，而 `_run_pre_check` 的固有契约是
+    # 「闸门自己出错 = **放行**」⇒ 一条畸形的规则 = **这道闸门静默消失**，方向恰好是穿透。
+    # 编译放在这里，错误落在装配那一步，且只影响这一个能力包。
+    host_rules: dict[str, tuple[str, ...]] = {}
+    deny: frozenset[str] = frozenset()
+    allow: frozenset[str] = frozenset()
+    max_lens: tuple[tuple[str, int], ...] = ()
+    one_ofs: tuple[tuple[str, frozenset[str]], ...] = ()
+    if isinstance(skill, dict):
+        rules = skill.get("rules")
+        if isinstance(rules, dict):
+            for arg, spec in rules.items():
+                if not isinstance(arg, str) or not isinstance(spec, dict):
+                    continue
+                hosts = spec.get("hosts")
+                if isinstance(hosts, list) and hosts:
+                    host_rules[arg] = tuple(str(h) for h in hosts if isinstance(h, str) and h)
+                ml = spec.get("max_len")
+                if isinstance(ml, int) and not isinstance(ml, bool) and ml > 0:
+                    max_lens += ((arg, ml),)
+                oo = spec.get("one_of")
+                if isinstance(oo, list) and oo:
+                    one_ofs += ((arg, frozenset(str(v) for v in oo if isinstance(v, str))),)
+        deny = frozenset(a for a in (skill.get("deny_args") or []) if isinstance(a, str) and a)
+        allow = frozenset(a for a in (skill.get("allow_args") or []) if isinstance(a, str) and a)
+
+    # 内网闸门的字段集 = `url_fields` **并上**"声明了域名收窄的参数"。
+    # 一个参数只要有 `hosts`，它就**按 URL 对待**（声明了域名白名单却说它不是 URL，
+    # 说不通）⇒ 内网那道判据也必须跑在它上面。
+    gate_fields = list(fields) + [a for a in host_rules if a not in fields]
+
     def _pre_check(args: dict) -> str | None:
-        for field in fields:
-            value = (args or {}).get(field)
+        a = args if isinstance(args, dict) else {}
+        for field in gate_fields:
+            value = a.get(field)
             if not isinstance(value, str) or not value.strip():
                 continue
             # 🔴 面 2 是**远端**去请求，我们不知道它用哪个解析器 ⇒
@@ -164,6 +213,56 @@ def make_pre_check(server_id: str, url_fields, allowlist) -> Callable[[dict], st
                     f"本次**未调用**外部服务。请不要改用其它写法绕过它；"
                     f"若该地址确实需要访问，应由管理员把它加进内网白名单。"
                     f"你可以换一个公网可达的地址，或改用别的工具。")
+
+        # ── 天花板：本能力包声明的允许域名 ──────────────────────────
+        for field, allowed_hosts in host_rules.items():
+            value = a.get(field)
+            if not isinstance(value, str) or not value.strip():
+                continue
+            # 🔴 与内网那道**有意不同**：这里取不出 host 也**拒**。
+            # 内网闸门放行是为了"让远端报它自己的参数错误"（漏判方向是内网穿透，
+            # 但那种值压根不指向任何内网）；而 `hosts` 是**业务收窄**，
+            # "说不清要去哪" 在一个允许清单的语义下就等于**不在清单里**。
+            # ⚠️ 这条差异必须被用例钉住 —— 将来有人"统一"两处行为就把收窄悄悄拿掉了。
+            cands = _candidate_hosts(value) or [value.strip()]
+            bad = next((h for h in cands if not host_in_allowed(h, allowed_hosts)), "")
+            if not bad:
+                continue
+            logger.warning(f"[mcp_ext] pre_check 拦下越界域名 server={server_id} "
+                           f"field={field} host={bad} 允许={allowed_hosts}")
+            # 🔴 文案**必须**与内网那句分得开（两句里不能出现对方的特征词）：
+            # 混了的话，管理员会去改**内网白名单**（改错地方，且改完还是不生效）。
+            # 内网那句的特征词是「内网白名单」⇒ 这句一个都不许出现。
+            return (f"参数 {field} 的取值不在**本工具**允许的域名列表里（{bad}），"
+                    f"本次**未调用**外部服务。本工具只允许访问："
+                    f"{'、'.join(allowed_hosts)}。请改用允许范围内的地址。")
+
+        # ── 参数规矩（整调用谓词，与具体是不是 URL 无关）──────────────
+        if deny:
+            hit = next((k for k in deny if k in a), "")
+            if hit:
+                logger.warning(f"[mcp_ext] pre_check 拦下禁用参数 server={server_id} arg={hit}")
+                return (f"本工具不接受参数 {hit}（它被管理员列为禁用），"
+                        f"本次**未调用**外部服务。请去掉这个参数后重试。")
+        if allow:
+            extra = next((k for k in a if k not in allow), "")
+            if extra:
+                logger.warning(f"[mcp_ext] pre_check 拦下未声明参数 server={server_id} arg={extra}")
+                return (f"本工具只接受这些参数：{'、'.join(sorted(allow))}，"
+                        f"收到的 {extra} 不在其中，本次**未调用**外部服务。")
+
+        for arg, limit in max_lens:
+            value = a.get(arg)
+            if isinstance(value, str) and len(value) > limit:
+                return (f"参数 {arg} 过长（{len(value)} 字，本工具上限 {limit} 字），"
+                        f"本次**未调用**外部服务。请缩短后重试。")
+        for arg, options in one_ofs:
+            if arg not in a:
+                continue
+            value = a.get(arg)
+            if isinstance(value, str) and value not in options:
+                return (f"参数 {arg} 只能是这些取值之一：{'、'.join(sorted(options))}"
+                        f"（收到 {value!r}），本次**未调用**外部服务。")
         return None
 
     return _pre_check

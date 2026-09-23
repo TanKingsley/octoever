@@ -134,11 +134,13 @@ A 厂商爬虫的 schema/描述与 B 厂商不同 ⇒ 模型的选择行为会�
 | **D18** | 🆕 **不做平台侧工具编排**（多工具串联） | 🟠 | **agent 循环本来就在做这件事**（`agent_max_iters=4`）；平台侧再叠一层 = **两套调度器打架**（§11） |
 | **D19** | 🆕 **P0 不做路径 B（普通 HTTP 适配器）**；将来做也只允许**受限映射** | 🟠 | 「响应解析**脚本**」= 在服务器上跑用户提供的代码，与 stdio 同级红线。照爬虫 `data_path` 的形状（§18.5 / §12.13） |
 | **D20** | 🆕 🔴 **入参里的 URL 也必须过 SSRF 闸门** | 🔴 安全 | 这是第二稿的**真缺口**（§5.1）：外部爬取类工具的参数就是 URL，而**去请求它的是远端**。远端若在同一内网 ⇒ 模型生成 `http://127.0.0.1:8000/...` = **经第三方绕回打我们自己的 API** |
-| **D21** | 🆕 🔴 **本批 = P0 + P0b（4 人天），P1 全部延后** | 🔴 范围 | 用户 2026-09-23 拍板。**P0 与 P0b 必须同一批**：只上 P0 而没有租户总开关（D5）= 给所有已启用「智能调度」的存量空间静默开一个第三方工具面。P1（熔断 / 硬配额 / 指标告警 / 分类文案补齐）延后见 §13 |
+| **D21** | 🆕 🔴 **本批 = P0 + P0b（4 人天），P1 全部延后** | 🔴 范围 | 用户 2026-09-23 拍板。**P0 与 P0b 必须同一批**：只上 P0 而没有租户总开关（D5）= 给所有已启用「智能调度」的存量空间静默开一个第三方工具面。P1（熔断 / 硬配额 / 指标告警 / 分类文案补齐）延后见 §13<br>⚠️ **同日后半天被 D26 推翻**（P1 也做进了同一个未提交的工作区）—— 留此条是为了记住当时的理由（P0b 不可拆），不是为了"P1 别做" |
 | **D22** | 🆕 🟠 **允许内网 MCP，但走显式 host 白名单**（`internal_host_allowlist`） | 🟠 安全 | 用户同日拍板。🔴 **绝不放宽 `is_internal_host`** —— 白名单**只对已被判为内网的 host 生效**，绝不扩宽公网侧。形状与「不支持 CIDR」的取舍见 §5.1。⚠️ 设计稿原建议的「与采集源合并成一套白名单」**本批不做**（那要动采集源那侧，得单独拍板） |
 | **D23** | 🆕 🟠 **发现缓存由「两处」填，且「启动预热」有意不做** | 🟠 | §4.3 原写"三处"（含 `main.py` 启动预热）。实现时**去掉**了启动预热：那要求应用启动时**无条件**向配置里的第三方拨号，而本仓**没有任何测试期检测惯例**（grep 过 `PYTEST_CURRENT_TEST` 一类写法，一处都没有）⇒ 每一次 `TestClient(app)` 进 lifespan 都会真的外呼一次。代价是**重启后的第一问**少挂外部工具（后台刷新在那一问同时被排程，第二问就有）。**改回去要连"测试期怎么隔离"一起解决** |
 | **D24** | 🆕 🔴 **`readonly` 从「装配闸门」降级成「界面标签」** | 🔴 范围/安全 | 用户 2026-09-23 拍板（原话：「我既然想要使用外部的工具，数据肯定是要出去的，这一块数据不担心是否会涉及读写的」）。**装配条件由六条收敛到五条**：平台 `enabled` + server `enabled` + 空间开关 + 工具 `enabled` + 工具 `data_egress` 已表态。论证与两个闸门的位置见 §5.3；探针三态（`read`/`write`/`unknown`）见 §7.5。🆕 三态落进 `ToolSpec.side_effect` 供能力清单展示，见 §4.6 |
 | **D25** | 🆕 🟠 ~~配置面留在「系统配置」，不搬进智能调度~~ ⇒ 🔴 **已修订：搬**（同日） | 🟠 架构 | 用户 2026-09-23 提出「从系统配置挪到智能调度是否可行」，我答**不搬**；同日用户第三次追问后**自己复核，发现原结论错了**，改为**搬**。❗**原四条理由全部是关于「数据/权限放在哪」的，却被用来回答「界面长在哪」——那是一个不同的命题。** 两道前置条件（`App.vue` 的 `moduleOn` 门 · `can_configure_external_tools` 挂在模块闸门后的端点）见 §5.7。🔴 **同日追加复核（见 §5.7 末）：搬家的理由「配置面必须在该模块关掉时仍可达」本身不成立**（那个场景没有用户）⇒ **不为此加任何门户入口**，搬迁留下的理由降级为**内聚**。 ⚠️ 本条**只涉及 UI 落点**；`/api/v1/admin/mcp-ext` **一行不改** |
+| **D26** | 🆕 **P1 也进本批**（并入 ⑤ 的未提交工作区） | 🟠 范围 | 用户 2026-09-23 后半日拍板（推翻 D21 的「P1 全部延后」）。理由：⑤ 尚未提交 ⇒ **零沉没成本**，分成两批反而要多一次「部署 + 迁移 + 重启 + 冒烟」的往返。🔴 落地形状与本稿计划的**五处偏离**见 §13 表下方的偏离表 |
+| **D27** | 🆕 🔴 **硬配额读库失败 ⇒ fail-open（当作没超）** | 🔴 姿态 | 用户同日拍板。论证见 §8.3：配额是**成本**控制，不是**安全**控制 —— 安全那道是 §5.1 的 SSRF 闸门，不受影响。反方向（库一抖就把所有空间的外部工具静默关掉）正是 §7.5 要避免的「什么都没发生，只能翻日志」。⚠️ 实现上**不能复用 `remaining()`**（它吞异常返回 0，会把"读失败"判成"额度用尽"） |
 
 ---
 
@@ -977,6 +979,25 @@ agent 循环**同步等待**工具结果，拿到才能回喂模型、继续下�
 🟡 为什么"不装配"而不是"装上了再拒绝"：装了再去连 = **每轮问答都要白等一个超时**；
 而且模型看不到不可用工具时，会自然地走别的路径（外部工具只是**增强**，不是唯一路径）。
 
+#### ✅ P1 实现期补的三条（2026-09-23，都在 `mcp_ext/breaker.py` + `loader._handler`）
+
+1. 🔴 **只挂调用路径，不挂 `refresh()`。** `refresh()` 的失败已由 `status()` 的
+   `servers_ready` / `last_error` 完整暴露，且它是**后台任务**（`_kick_refresh`）⇒ 不占用户
+   等待时间、不构成本节要解决的那个痛点；混进来还会产生"一次宕机被数两次"的双计。
+2. 🔴 **超时到达时的异常是 `CancelledError`（`BaseException`），不是 `TimeoutError`。**
+   `agent/loop.py` 用 `asyncio.wait_for(…, agent_tool_mcp_timeout)` 包着外部调用 ⇒ 30s 一到，
+   **被调方（`_handler`）内部收到的是 `CancelledError`**，`TimeoutError` 只抛给 `wait_for` 的调用方。
+   ⇒ 记账的 `except` 必须是 `except BaseException`，且 `CancelledError` **原样重抛**
+   （不能翻成 `RuntimeError`，那会把"整轮被取消"变成"工具报错"）。
+   写成 `except Exception` 的实现**在超时这一最主要的故障形态上永远不跳闸**，而**配额照记**
+   （外层 `finally` 在取消传播时仍执行）—— 两条路径漏的不是同一件事，用例分开断言
+   （`tests/test_mcp_ext_breaker.py::test_handler_records_failure_and_quota_on_timeout`，已变异验证）。
+3. 🔴 **半开试探失败 ⇒ 立刻回到跳闸**，不是重新攒满 N 次。否则每次冷却到期，用户都要再白等
+   N × 30s（`agent_tool_mcp_timeout`）才再次跳闸。
+4. 🟠 **`ModelPool` 照抄不够**：它是"**一次失败即冷却**"（`model_pool.py:333-348`，
+   直接 `fail_until = max(fail_until, now + cooldown)`），**没有连败计数器**。
+   本节要的"连续 5 次"那个计数器是 P1 自己加的。
+
 ---
 
 ## §8 可观测与计费
@@ -1003,17 +1024,25 @@ agent 循环**同步等待**工具结果，拿到才能回喂模型、继续下�
 
 ⇒ 外部 MCP 的调用要**同时**带这两个：`request_id` 进日志前缀，`trace_id` 随 contextvar 自动传播。
 🟡 建议**另存一个 per-server 的调用记录**（工具名、耗时、错误类别）以便排查第三方问题 ——
-落点是 §8.3 的指标 + §8.1 的审计，**不新建表**。
+落点是 §8.3 的指标 + §8.1 的审计。
+🔴 **本稿原写"不新建表"，P1 翻了**（理由见 §8.3 的「硬配额」）：配额要有**跨重启、跨进程**的
+计数载体，而 Prometheus 计数器与 `audit_log` 都不承担那个角色。表是 `mcp_ext_calls`
+（迁移 `a1b2c3d4e5f7`），§8.2 这条建议的"per-server 调用记录"顺带在它身上落了地。
 
 ### 8.3 用量与计费（🔴 不新增 `record_type`）
 
 - **工具调用本身不消耗我们的 LLM token** ⇒ **不进 `cost_records`**。
   它耗费的是**第三方的配额**，跟我们的成本账不是一个口径。
   （工具 handler 内部若调 LLM，那些调用**已被既有代理自动记账**，不需要在这里做任何事。）
-- **调用计数**：走 `metrics_business.py` 的 Prometheus Counter（照 `execution()` `:119-123` 的三行形状），
-  标签建议 `tenant_id` + `server_id` + `outcome`。开关是 `BUSINESS_METRICS_ENABLED`（`:43`）。
+- **调用计数**：走独立模块 `mcp_ext/metrics.py`，**形状照 `crawl/metrics.py`**
+  （模块级 `_metric()` 工厂 + prometheus 缺失降级成 `None` + 调用点先判 `is not None`），
+  🔴 **不是**照 `metrics_business.py`（那是 NL2SQL 专用文件，只有命名风格可借）。
+  四个指标：`mcp_ext_calls_total{tenant_id,server_id,outcome}`、
+  `mcp_ext_tool_duration_seconds`（Histogram）、`mcp_ext_breaker_open_total{server_id}`、
+  `mcp_ext_quota_denied_total{tenant_id}`。开关 `mcp_ext_metrics_enabled`（与 `crawl_metrics_enabled` 同族），
+  **不是** `BUSINESS_METRICS_ENABLED`。
   ⚠️ 仓内**没有**通用的「非成本调用计数」DB 表；`cost_records` 的 `calls` 是 `get_stats` **聚合出来的派生量**，
-  不是可写的独立字段。
+  不是可写的独立字段 —— 这正是下面要新建表的原因。
 - 🔴 **不新增 `RECORD_TYPES` 取值**（`cost/store.py:268-270` 四个：extraction / nl2sql / crawl / agent）。
   新增会牵动 `tenant_features.DEFAULT_FEATURES`、`admin/tenant_routes.py` 的校验、成本页分类 ——
   而本方案的调用**本来就不该进成本页**。
@@ -1022,10 +1051,55 @@ agent 循环**同步等待**工具结果，拿到才能回喂模型、继续下�
 
 | 项 | 做法 |
 |---|---|
-| 形状 | 照 `crawl/quota.py`：`used_today(tenant_id)` + `QuotaExceeded`（`:45`）+ 配置 `crawl_quota_daily_pages=0`（**0 = 无限，默认行为零变化**） |
+| 形状 | 照 `crawl/quota.py`：`used_today(tenant_id)` + 配置 `mcp_ext_quota_daily_calls=0`（**0 = 无限，默认行为零变化**） |
 | 维度 | **per-租户合计**（主）+ 可选 **per-server 上限**（防一个坏 server 吃掉全部额度）。两个配置项，0 = 无限 |
 | 超限姿态 | **不装配** + `empty_toolset_reason` 给出"已超配额"（与 §7.6 跳闸、§4.3 发现失败**同一口径**：三条出口一个形状） |
-| ⚠️ 计数落点 | **进程内 + 落库**？—— 与熔断不同：熔断可丢（重启清零无害），**配额丢了就是漏闸**。照 `crawl/quota.py` 的既有做法（它落库），**别自己发明** |
+| ⚠️ 计数落点 | **落库**（新表 `mcp_ext_calls`）。与熔断不同：熔断可丢（重启清零无害），**配额丢了就是漏闸** |
+
+##### ✅ 落地（P1，2026-09-23）—— 🔴 **新建了表 `mcp_ext_calls`**（`models/mcp_ext.py`，迁移 `a1b2c3d4e5f7`）
+
+本稿原写"不新建表"（§8.2 亦然），**翻了**。翻转的理由只有一条，但它是硬的：
+
+> crawl 之所以能**不建表**，是因为它**已经有一张运行历史表**（`crawl_runs`）可以聚合。
+> MCP **一张调用记录表都没有**（已全仓核实）。而配额必须**跨重启、跨进程** ——
+> Prometheus 计数器重启即丢（且是进程内的），`audit_log` 只有"一次问答一条"的轨迹、
+> 没有租户×服务的可聚合形状。⇒ 不建表就只能做**进程内**配额，那不是"硬配额"。
+
+| 列 | 说明 |
+|---|---|
+| `id` / `tenant_id` / `server_id` / `tool` | 排查用；`tenant_id` 是配额聚合键 |
+| `ok` / `elapsed_ms` | 🔴 **只做排查，绝不进配额口径** —— 配额是"**调用量**"，不是"成功率"（拿 `ok` 过滤 = "失败的调用不花钱"的错觉） |
+| `started_at` | 🔴 **本地自然日**口径（与 `crawl/runs_store._sum_fetched_today` 一致）—— 别一个 UTC 一个本地 |
+
+- 两条复合索引：`(tenant_id, started_at, id)` + `(tenant_id, server_id, started_at, id)`，
+  对应 `used_today` / `used_today_by_server` 两个查询形状。**迁移与模型的索引集合有集合比较用例**
+  （`tests/test_alembic_mcp_ext_calls_migration.py`）—— 只写一边的话，"重启了新代码但没跑迁移"
+  的库会缺索引，而配额查询正好走它 ⇒ 全表扫且不报错。
+- 🔴 **迁移不回填任何行**（同文件有用例钉）：回填一个假历史会让配额在升级当天**直接超限**。
+- 🔴 **被 `guard` 拦下的调用不记**（压根没拨号；记了就成"安全闸门在吃配额"），
+  **被 `pre_check` 拒的也不记**。计数点 = `_handler` 的 `finally`、且在 guard 之后。
+
+##### 🔴 读库失败 ⇒ **fail-open**（拍板 S5，2026-09-23）
+
+`within()` / `server_within()` 的异常一律**放行**（当作没超）。理由是**这个闸门的性质**：
+配额是**成本**控制，不是**安全**控制 —— 安全那道是 §5.1 的 SSRF 闸门（`guard.py` / `_handler`），
+离这条路径很远、不受影响。反方向（库一抖就把所有空间的外部工具静默关掉）正是 §7.5 要避免的
+"什么都没发生，只能翻日志"。
+
+⚠️ 实现上有个坑：**不能复用 `remaining()`** —— 它自己吞异常返回 0，而 `0 > 0` 为假
+⇒ 恰好把"读库失败"判成"额度用尽"，方向正好反。`within()` 直接调**会抛**的 `_count()`。
+
+##### 🔴 告警：挂**后台用量巡检**，不接 `alerts/`（拍板 S4）
+
+`alerts/` 是**任务级**的（`trigger.py::check_and_trigger(rule, task)`，每个 `_get_metric_value`
+都吃 `task`），而 MCP 调用**没有 task** ⇒ 接进去要改触发源入口，是另一块设计。
+改在 `background.py::_usage_patrol_once` 加第三段（与"没有 task"的现状天然契合，有现成范本）：
+逐租户比对 `mcp_ext_quota_warn_pct`（默认 80）+ 按日去重键 `ledger_key("mcp_quota", tenant_id, today)`，
+`rule_id = mcp_ext_quota_warn`。渠道**复用 `crawl_patrol_channels`**（它实质上就是"平台运维告警渠道"，
+只是名字带 `crawl_`）—— 那是**有意**的复用，改名要动部署配置、不在本批。
+
+⚠️ `_send_patrol_alert` 的 `rule_id` 原本是**二元**表达式（`quota` 否则磁盘）。加第三档时
+必须改成**显式映射**，否则新 kind 会**静默**归到磁盘那一支（告警照发、历史分类错）。
 
 #### 🟡 两个概念要分清，别混着承诺
 
@@ -1174,7 +1248,27 @@ agent 循环**同步等待**工具结果，拿到才能回喂模型、继续下�
 |---|---|---|
 | **P0** | ✅ **已实现**（工作区，未提交） | `mcp_ext/{config_store,loader,guard,errors}.py` + `agent/registry.py` 三个可选字段 + `loop.py` 的 `pre_check`/`post_process`/`untrusted_output` 顺序与 `mcp__` 前缀超时 + `tools.py::build_tools` 合并 + 目录程序化注入（同一条 system message） |
 | **P0b** | ✅ **已实现**（同上） | 租户列 `mcp_ext`（缺键=关）+ 迁移 `f6a7b8c9d0e1` + 管理面 `admin/mcp_ext_routes.py`（GET/PUT/probe）+ 门户 SPA「外部工具」tab + `user.html` 空间开关 + `ChatView.vue` 上 DOMPurify |
-| **P1** | ⏳ **本批不做** | 熔断 / 硬配额 / 指标告警 / `empty_toolset_reason` 的跳闸·超配额两支 / `mcp__*` 审计分类 |
+| **P1** | ✅ **已实现**（工作区，未提交） | `mcp_ext/{breaker,usage,metrics}.py` + `models/mcp_ext.py` + 迁移 `a1b2c3d4e5f7`；`loader._handler` 三处记账（熔断 / 指标 / 配额）+ `external_specs` 两道闸门；`agent/tools.py::empty_toolset_reason` 补跳闸·超配额两支（**必须排在 `servers_ready` 之前**）；`background.py` 用量巡检第三段 + `mcp_ext_quota_warn`；`status()` 扩 5 个键；`ExtView.vue` 运行态行 + `agent.css` 一枚 `.ext-badge.warn` |
+
+**P1 行里**已经做掉的**（写于 P0 之前，别重复劳动）**：
+
+| P1 行里的项 | 现状 |
+|---|---|
+| 凭据 AES-GCM 加密 + fail-closed | ✅ **P0 已做** |
+| `mcp__*` 审计进 `CATEGORY_MAP` | ✅ **P0b 已做**（`audit_log.py:128-131` 三条 action 全在）。🔴 且 §12.9 红线是「**MCP 层自身不写审计**」⇒ 这条本就不该有增量 |
+| 租户/全局限流 | ⛔ **有意不做**：每问 ≤ `agent_max_iters=4` 次调用；HTTP 层已 120/min/IP+key —— 第三层是同一件事做三遍 |
+| 一回合一条连接的优化 | ⛔ §13 原文标「**若实测需要**」⇒ 无实测证据 |
+
+**P1 实现期偏离本稿的地方**：
+
+1. 🔴 **新建了表 `mcp_ext_calls`**（本稿 §8.2/§8.3 原写"不新建表"）—— 理由见 §8.3。
+2. 🔴 **指标模块换源**：`crawl/metrics.py` 的形状 + `mcp_ext_metrics_enabled`，
+   **不是**本稿写的 `metrics_business.py` + `BUSINESS_METRICS_ENABLED`。
+3. 🔴 **告警不接 `alerts/`**（本稿没写清落点）—— 挂 `background.py` 的用量巡检，理由见 §8.3。
+4. 🟠 **配额读失败 = fail-open**（本稿未表态）—— 理由见 §8.3。
+5. 🟠 管理面**不显示逐空间配额用量**（本稿没提 GUI）：那一屏是平台级的，
+   摆某个空间的**用量**是苹果比橘子 ⇒ 只报平台合计 `calls_today` + 配置上限 `quota_limit`。
+   某个空间超额时，用户那边由 `empty_toolset_reason` 给出"已达上限"的说明。
 
 **实现期偏离计划稿的地方**（都在 §2/§4.3/§5.1 有对应条目）：
 
@@ -1219,9 +1313,13 @@ agent 循环**同步等待**工具结果，拿到才能回喂模型、继续下�
 
 ## §15 验收标准
 
-⚠️ **本节是计划稿的验收清单**（含 P1 项）。**实际落地到哪一步看 §13「落地状态」** ——
-下列标 🆕 的第 14/16 条（熔断跳闸 / 超日配额）与 §16 里的 `breaker.py` / `test_mcp_ext_breaker_quota.py`
-**本批没有做**，是 P1（D21）。别按本节验收现状。
+⚠️ **本节是计划稿的验收清单**（含 P1 项）。**实际落地到哪一步看 §13「落地状态」**。
+
+🆕 **P1 已于同日（2026-09-23）补做**（工作区，未提交）⇒ 下列标 🆕 的第 14/16 条
+（熔断跳闸 / 超日配额）与 §16 里的 `breaker.py` **现在都是现状**了。
+⚠️ 但落地形状与本节的计划稿有**五处偏离**（新建表 / 指标模块换源 / 告警不接 `alerts/` /
+fail-open / 管理面不显示逐空间用量）—— **验收请照 §13「落地状态」下面那张偏离表**，
+别照本节的文字验收。
 
 **可脚本验证（P0）**
 
@@ -1311,8 +1409,19 @@ agent 循环**同步等待**工具结果，拿到才能回喂模型、继续下�
 | `alembic/versions/f6a7b8c9d0e1_add_tenant_mcp_ext.py` | `tenants.mcp_ext`（JSON，可空） |
 | `tests/test_mcp_ext_{ssrf,adapter,degrade,tenant_switch,config_store,timeout,admin_api}.py` + `tests/test_agent_mcp_catalog.py` | 见 §15 |
 
-⚠️ **没有** `mcp_ext/breaker.py`、**没有** `test_mcp_ext_breaker_quota.py`、**没有** `mcp_quota_daily_calls`
-—— 熔断与硬配额是 P1（D21）。计划稿 §16 里列了它们，是**计划**，不是现状。
+🆕 **P1 已补上**（同日，工作区未提交）—— 上面这份 P0/P0b 清单之外**另有**：
+
+| 新增 | 说明 |
+|---|---|
+| `src/octoever/mcp_ext/breaker.py` | 纯内存 per-server 熔断（连败计数 + 惰性半开） |
+| `src/octoever/mcp_ext/usage.py` | 每日配额 + 调用记录（`record` 绝不抛） |
+| `src/octoever/mcp_ext/metrics.py` | 四个 Prometheus 指标（照 `crawl/metrics.py` 形状） |
+| `src/octoever/models/mcp_ext.py` + `alembic/versions/a1b2c3d4e5f7_add_mcp_ext_calls.py` | 表 `mcp_ext_calls`（🔴 §8.2/§8.3 原写"不新建表"，已翻） |
+| `tests/test_mcp_ext_{quota,patrol,status_keys}.py` + `tests/test_mcp_ext_breaker.py`（扩） + `tests/test_alembic_mcp_ext_calls_migration.py` | 见 §15 |
+
+⚠️ 配置项名是 `mcp_ext_quota_daily_calls` / `mcp_ext_quota_per_server_calls` / `mcp_ext_quota_warn_pct`
+/ `mcp_ext_breaker_failures` / `mcp_ext_breaker_cooldown` / `mcp_ext_metrics_enabled`
+（计划稿写的 `mcp_quota_daily_calls` 这个名字**从未存在**，别去找它）。
 
 **修改**（与计划稿的差异：租户读取函数落在 `utils/tenant_mcp_ext.py`，**不是** `tenant_packs.py` 同级；
 `main.py` **没有**改动 —— 无启动预热，D23）

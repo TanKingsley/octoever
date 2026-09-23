@@ -150,6 +150,22 @@ class Settings(BaseSettings):
     # ⚠️ 读超时的语义是「**每次读**」，不是总耗时。
     mcp_ext_connect_timeout: float = 10.0
     mcp_ext_read_timeout: float = 60.0
+    # ---- 外部工具的 P1 加固：硬配额 / 熔断 / 指标 ----
+    # 每日调用量上限（**按空间**，本地自然日）。🔴 **0 = 无限**（默认，行为与加配额前逐字节一致）。
+    # 三处必须协作才等价于 crawl 的同一语义：这里归一化 >= 0 + `quota.remaining` 里
+    # `cap <= 0 ⇒ None` + 默认值 0。少一处就变成「默认把外部工具全关掉」。
+    mcp_ext_quota_daily_calls: int = 0
+    # 单个外部服务的每日上限（0 = 无限）。防一个坏 server 吃光整个空间的额度。
+    # ⚠️ 触发时只停**那一个** server，不牵连其余。
+    mcp_ext_quota_per_server_calls: int = 0
+    # 用量巡检预警线（%）。复用 `background.run_usage_patrol`，渠道也复用 crawl_patrol_channels。
+    mcp_ext_quota_warn_pct: int = 80
+    # 熔断：**连续**多少次「暂时性故障」后暂停该 server。🔴 确定性失败不计
+    # （`isError` / 401/403 / 响应过大 / 配置错）—— 见 `mcp_ext/errors.is_transient`。
+    mcp_ext_breaker_failures: int = 5
+    # 跳闸冷却（秒）。到期后**惰性**半开（无定时器）；下一次成功即清零。
+    mcp_ext_breaker_cooldown: float = 60.0
+    mcp_ext_metrics_enabled: bool = True
     # 🔴 **凭据绝不进这里**（`mcp_ext` 的 headers 存在 platform_settings 且加密落库）——
     # 留一个 env 写死凭据的口子，等于绕过 `/admin/mcp-ext` 的脱敏与审计。
 

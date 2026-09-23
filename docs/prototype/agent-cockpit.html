@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智能体驾驶舱 · 交互原型（mock）</title>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     这是**静态交互原型**，`docs/agent-cockpit-plan.md` 阶段 1 的交付物 A。
+
+     🔴 三条使用前提（写在最前面，因为这份文件会被截图、会被链接给别人看）：
+
+     1. **不是产品，是原型。** 数据全部是下面 `MOCK` 里构造的常量，**没有后台**。
+        页面上的「暂停 / 继续 / 停止 / 新建任务」是本页的 local state，
+        刷新即丢；后端**没有**任务对象、没有状态机、没有规划器（见 §1.0）。
+     2. **不进 `src/octoever/static/`。** 那个目录是被静态服务暴露的；
+        这份文件只该被 `file://` 打开或随仓库阅读。
+     3. **左栏（装配栏）在真实实现里受权限门控**（`canConfigureExternal`，=超管，缺键=关）。
+        本页右上角放了一个开关来演示这件事 —— 关掉时左栏**完全不渲染**，
+        不是"渲染出来但禁用"（点一个必然失败的东西比看不见它更糟）。
+
+     为什么值得先做原型：这一屏的**信息密度**是它的全部价值，
+     但「密度」是唯一没法在文档里评审的东西 —— 只有摆出来看才知道够不够、乱不乱。
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+  :root{
+    --bg:#f6f8fb; --surface:#fff; --surface-alt:#f8fafc;
+    --border:#e9edf2; --border-light:#f1f4f8;
+    --text:#1a1d23; --text-2:#5b6270; --muted:#9499a6;
+    --accent:#4f6ef7; --accent-light:#eef1fe;
+    --success:#10b981; --success-light:#ecfdf5;
+    --warning:#f59e0b; --warning-light:#fffbeb; --warning-text:#92610a;
+    --danger:#ef4444; --danger-light:#fef2f2;
+    --radius:12px; --radius-sm:8px; --radius-xs:6px;
+    --font:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;
+    --mono:'SF Mono','Cascadia Code','Fira Code','Consolas',monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:var(--font);background:var(--bg);color:var(--text);font-size:13px;line-height:1.6}
+  button{font-family:inherit;font-size:inherit;cursor:pointer;border:none;background:none;color:inherit}
+
+  /* ── 顶部原型横幅：**常驻、不可关**。它必须比页面上任何内容都更早被看到 ── */
+  .proto-bar{background:#111827;color:#fde68a;font-size:12px;line-height:1.7;
+    padding:8px 18px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .proto-bar b{color:#fff}
+  .proto-bar .tag{background:#f59e0b;color:#1f2937;border-radius:4px;padding:1px 6px;font-weight:700;flex-shrink:0}
+
+  /* ── 状态条（顶栏）：暂停/继续/停止 这三个动作属于**阶段 2 才有**的任务对象 ── */
+  .topbar{background:var(--surface);border-bottom:1px solid var(--border);
+    padding:10px 18px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .topbar h1{font-size:15px;font-weight:700;letter-spacing:-.3px;margin-right:6px}
+  .chip{font-size:11.5px;border-radius:999px;padding:2px 10px;border:1px solid transparent}
+  .chip.plan{background:var(--accent-light);color:var(--accent);border-color:#c7d2fe}
+  .chip.run{background:var(--warning-light);color:var(--warning-text);border-color:#fcd9a0}
+  .chip.done{background:var(--success-light);color:#0b7a5b;border-color:#a7f3d0}
+  .btn{border:1px solid var(--border);background:var(--surface);border-radius:var(--radius-sm);
+    padding:5px 12px;font-size:12px;color:var(--text-2)}
+  .btn:hover{border-color:var(--accent);color:var(--accent)}
+  .btn.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+  .btn.danger{color:#a02020;border-color:#f6c6c6}
+  .topbar .spacer{flex:1}
+  .switch{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted)}
+
+  /* ── 三栏：每栏都能独立收起（宽 0），收起后留一条竖排标签 ── */
+  .cockpit{display:flex;align-items:stretch;height:calc(100vh - 88px);min-height:520px}
+  .col{display:flex;flex-direction:column;min-width:0;background:var(--surface);border-right:1px solid var(--border)}
+  .col:last-child{border-right:none}
+  .col-rail{width:300px;flex-shrink:0}
+  .col-center{flex:1}
+  .col-obs{width:360px;flex-shrink:0;background:var(--surface-alt)}
+  .col.collapsed{width:34px;flex-shrink:0;overflow:hidden;background:var(--surface-alt)}
+  .col.collapsed .col-body{display:none}
+  .col-head{display:flex;align-items:center;gap:6px;padding:9px 10px;cursor:pointer;
+    border-bottom:1px solid var(--border-light);font-size:11.5px;color:var(--muted);white-space:nowrap;flex-shrink:0}
+  .col-head:hover{color:var(--accent);background:var(--accent-light)}
+  .col-head .chev{display:inline-flex;transition:transform .15s;flex-shrink:0}
+  .col-head .chev.open{transform:rotate(90deg)}
+  .col-body{flex:1;min-height:0;overflow-y:auto;padding:12px}
+  .col.collapsed .col-head{padding:9px 7px;border-bottom:none}
+
+  .sec{font-size:10.5px;font-weight:600;letter-spacing:.4px;color:var(--muted);margin:12px 0 6px}
+  .sec:first-child{margin-top:0}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);
+    padding:9px 11px;margin-bottom:8px}
+  .card .nm{font-family:var(--mono);font-size:11.5px;word-break:break-all}
+  .card .dim{font-size:11px;color:var(--muted);line-height:1.7;margin-top:3px}
+
+  /* 装配栏里的能力包：可勾选（演示「本空间开通了哪些」） */
+  .pack{display:flex;align-items:flex-start;gap:8px;border:1px dashed var(--border);
+    border-radius:var(--radius-xs);padding:7px 9px;margin-bottom:6px}
+  .pack .box{width:13px;height:13px;border:1.5px solid var(--muted);border-radius:3px;flex-shrink:0;margin-top:3px}
+  .pack.on .box{background:var(--accent);border-color:var(--accent)}
+  .pack .t{font-size:12px;font-weight:600}
+  .pack .d{font-size:10.5px;color:var(--muted);line-height:1.65}
+
+  /* 会话区 */
+  .msg{display:flex;gap:9px;margin-bottom:14px}
+  .msg.user{flex-direction:row-reverse}
+  .av{width:26px;height:26px;border-radius:7px;flex-shrink:0;display:flex;align-items:center;
+    justify-content:center;font-size:11px;color:#fff;background:linear-gradient(135deg,#94a3b8,#64748b)}
+  .msg.ai .av{background:linear-gradient(135deg,var(--accent),#818cf8)}
+  .bubble{max-width:min(560px,84%);font-size:12.5px;line-height:1.8}
+  .msg.user .bubble{background:var(--accent-light);border:1px solid #dbe3fd;border-radius:var(--radius);padding:8px 12px}
+  .msg.ai .bubble{flex:1;min-width:0}
+
+  /* 过程卡：**按时序平铺**，不做理想化的固定管线（阶段 1 的红线之一） */
+  .step{border-left:2px solid var(--accent);background:var(--surface-alt);border-radius:var(--radius-xs);
+    padding:6px 9px;margin-bottom:5px}
+  .step.bad{border-left-color:var(--danger)}
+  .step .h{display:flex;align-items:center;gap:6px;font-size:11.5px}
+  .step .h code{font-family:var(--mono);font-size:11px}
+  .step .h .ms{margin-left:auto;color:var(--muted);font-size:10.5px}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--success);flex-shrink:0}
+  .step.bad .dot{background:var(--danger)}
+  .kv{font-size:10.5px;color:var(--text-2);margin-top:4px;line-height:1.7;word-break:break-all}
+  .kv b{color:var(--muted);font-weight:600;font-family:var(--mono)}
+  .cut{color:var(--warning-text);background:var(--warning-light);border-radius:3px;padding:0 3px;
+    font-size:10px;font-family:var(--mono)}
+
+  /* 人机介入（HITL）卡片 —— 🔴 阶段 2 才有的东西，这里**只做视觉**，且每张都带 mock 标 */
+  .hitl{border:1px solid #fcd9a0;background:var(--warning-light);border-radius:var(--radius);
+    padding:10px 12px;margin:10px 0}
+  .hitl .mock{font-size:10px;color:#92400e;background:#fde68a;border-radius:3px;
+    padding:0 5px;font-weight:700;flex-shrink:0}
+  .hitl .h{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;color:var(--warning-text)}
+  .hitl .q{font-size:11.5px;color:var(--text-2);line-height:1.75;margin:6px 0 8px}
+  .hitl .acts{display:flex;gap:6px}
+
+  /* 观测面板 */
+  .obs-turn{border-top:1px solid var(--border-light);padding:8px 0}
+  .obs-turn:first-child{border-top:none}
+  .obs-head{display:flex;align-items:center;gap:7px;font-size:12px;cursor:pointer}
+  .obs-body{margin-top:6px}
+  .badge{font-size:10.5px;border-radius:999px;padding:1px 7px;border:1px solid transparent}
+  .badge.ok{background:var(--success-light);color:#0b7a5b;border-color:#a7f3d0}
+  .badge.warn{background:var(--warning-light);color:var(--warning-text);border-color:#fcd9a0}
+  .badge.run{background:var(--accent-light);color:var(--accent);border-color:#c7d2fe}
+  .why{font-size:11.5px;line-height:1.7;color:var(--warning-text);background:var(--warning-light);
+    border-radius:var(--radius-xs);padding:6px 8px;margin:6px 0}
+  .agg{display:flex;align-items:center;gap:8px;font-size:11px;padding:2px 0}
+  .agg code{font-family:var(--mono);font-size:11px}
+  .agg .n{color:var(--muted)}
+  .agg .f{color:var(--danger)}
+  .note{font-size:11px;line-height:1.75;color:var(--text-2);background:var(--warning-light);
+    border:1px solid #fcd9a0;border-radius:var(--radius-xs);padding:8px 10px;margin-bottom:10px}
+  .note code{font-family:var(--mono);font-size:10.5px;background:#fde68a;border-radius:3px;padding:0 3px}
+</style>
+</head>
+<body>
+
+<div class="proto-bar">
+  <span class="tag">原型模拟</span>
+  <span><b>无真实后台断点</b>，刷新丢失状态；本页数据为<b>构造的演示数据</b>。</span>
+  <span>后端当前<b>没有</b>任务对象、状态机与规划器 —— 本页演示的是<b>目标形态</b>，不是现状。</span>
+</div>
+
+<div class="topbar">
+  <h1>智能体驾驶舱</h1>
+  <span class="chip plan" id="taskChip">规划中</span>
+  <span class="chip done" id="stageChip" style="background:var(--surface-alt);color:var(--muted);border-color:var(--border)">
+    当前：第 2 轮 / 共 4 轮
+  </span>
+  <button class="btn" id="btnPause" onclick="setTask('paused')">暂停</button>
+  <button class="btn" onclick="setTask('running')">继续</button>
+  <button class="btn danger" onclick="setTask('stopped')">停止</button>
+  <button class="btn" onclick="setTask('planning')">新建任务</button>
+  <span class="spacer"></span>
+  <label class="switch">
+    <input type="checkbox" id="permSwitch" checked onchange="toggleRail(this.checked)">
+    平台配置权（canConfigureExternal）
+  </label>
+</div>
+
+<div class="cockpit">
+  <!-- 左：装配栏。关掉权限开关时**整栏从 DOM 里消失**（下面 JS 里 remove） -->
+  <aside class="col col-rail" id="colRail">
+    <div class="col-head" onclick="toggleCol('colRail')">
+      <span class="chev open">▶</span><span>装配 · 能力包</span>
+    </div>
+    <div class="col-body">
+      <div class="note">
+        装配栏 = <b>这个空间现在有哪些能力</b>。它是<b>平台配置</b>（超管），
+        与"本空间开没开通智能调度"无关。
+      </div>
+      <div class="sec">已开通（本空间）</div>
+      <div class="pack on">
+        <div class="box"></div>
+        <div><div class="t">查询业务库</div><div class="d">内置 · 只读 · 走空间自己的数据源</div></div>
+      </div>
+      <div class="pack on">
+        <div class="box"></div>
+        <div><div class="t">知识库检索</div><div class="d">内置 · 只读 · 空间内的 KB</div></div>
+      </div>
+      <div class="pack on">
+        <div class="box"></div>
+        <div><div class="t">案件统计口径查询</div><div class="d">外部工具 · 来源：省厅 MCP · 只读</div></div>
+      </div>
+      <div class="pack">
+        <div class="box"></div>
+        <div><div class="t">名单核验</div><div class="d">外部工具 · 来源：省厅 MCP · <span style="color:var(--warning-text)">未开通（本空间）</span></div></div>
+      </div>
+      <div class="sec">未接入</div>
+      <div class="card"><div class="nm dim">— 暂无 —</div></div>
+    </div>
+  </aside>
+
+  <!-- 中：会话区 -->
+  <section class="col col-center" id="colChat">
+    <div class="col-head" onclick="toggleCol('colChat')">
+      <span class="chev open">▶</span><span>会话</span>
+    </div>
+    <div class="col-body" id="chatBody">
+      <div class="msg user"><div class="av">我</div>
+        <div class="bubble">本月 XX 类案件同比上升多少？按现行规程该怎么处置？</div></div>
+
+      <div class="msg ai">
+        <div class="av">AI</div>
+        <div class="bubble">
+          <div class="sec" style="margin-top:0">执行过程</div>
+          <!-- 🔴 时序**平铺**：真实链路是 查库 → 查库（失败）→ 换口径再查 → 翻文档，
+               不是"先规划、再执行、再反思"那种理想化管线。原型若画成理想管线，
+               评审就会以为它本来就长那样。 -->
+          <div class="step"><div class="h"><span class="dot"></span><code>sql_query</code><span class="ms">412 ms</span></div>
+            <div class="kv"><b>入参</b> SELECT count(*) FROM cases WHERE category='XX' AND …</div>
+            <div class="kv"><b>结果</b> 1 行 · 本月 1,204 件</div></div>
+          <div class="step bad"><div class="h"><span class="dot"></span><code>sql_query</code><span class="ms">388 ms</span></div>
+            <div class="kv"><b>入参</b> SELECT count(*) FROM cases WHERE category='XX' AND year=2024 …</div>
+            <div class="kv"><b>结果</b> 失败：字段 year 不存在（该表用 stat_year）</div></div>
+          <div class="step"><div class="h"><span class="dot"></span><code>sql_query</code><span class="ms">455 ms</span></div>
+            <div class="kv"><b>入参</b> SELECT count(*) FROM cases WHERE category='XX' AND stat_year=2024 … <span class="cut">截断（160 字符上限）</span></div>
+            <div class="kv"><b>结果</b> 1 行 · 去年同期 1,098 件</div></div>
+          <div class="step"><div class="h"><span class="dot"></span><code>kb_search</code><span class="ms">730 ms</span></div>
+            <div class="kv"><b>入参</b> XX 类案件 处置规程 现行</div>
+            <div class="kv"><b>结果</b> 3 段 · 命中《XX 类案件办理规程（2025 修订）》第 4.2 条</div></div>
+
+          <div class="hitl">
+            <div class="h"><span class="mock">MOCK · 阶段 2 才有</span>等待人工确认</div>
+            <div class="q">下一步将调用 <code style="font-family:var(--mono)">external_case_verify</code>，
+              会把<b>案件编号列表（23 条）</b>发给平台外的省厅服务。是否继续？</div>
+            <div class="acts">
+              <button class="btn primary" onclick="hitlSay(this)">继续</button>
+              <button class="btn" onclick="hitlSay(this)">换一种做法</button>
+              <button class="btn danger" onclick="hitlSay(this)">终止</button>
+            </div>
+            <div class="dim" style="margin-top:6px"><b>原型模拟</b>：无真实后台断点，刷新丢失状态；
+              本卡片数据为构造的演示数据。点任意按钮只是把这张卡片换成一句说明。</div>
+          </div>
+
+          <div class="sec">综合回答</div>
+          <div>本月 XX 类案件 1,204 件，去年同期 1,098 件，<b>同比上升 9.7%</b>。按《XX 类案件办理规程（2025 修订）》第 4.2 条…（演示文本）</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 右：观测面板。**执行状态 + 执行时序在前，计划模块后置**（§1.1 的编排要求） -->
+  <aside class="col col-obs" id="colObs">
+    <div class="col-head" onclick="toggleCol('colObs')">
+      <span class="chev open">▶</span><span>观测 · 执行轨迹</span>
+    </div>
+    <div class="col-body">
+      <div class="note">
+        · 这是<b>执行轨迹回放</b>，不是任务规划器；看到的都是<b>已经发生的事实</b>。<br>
+        · <b>截断 ≠ 脱敏</b>：<code>args</code> <b>从不脱敏</b>（截 160 字）；
+          <code>summary</code> 截 120 字，是否脱敏取决于该能力包配没配掩码规则。<br>
+        · <b>没有「模型思考」</b>：后端当前不回吐 reasoning。<br>
+        · <b>严禁交付给业务操作人员查看。</b>
+      </div>
+
+      <div class="sec">执行状态</div>
+      <div class="card">
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="badge run" id="obsState">执行中</span>
+          <span class="dim" style="margin:0">2 轮 · 1,985 ms · 工具 4 次</span>
+        </div>
+      </div>
+
+      <div class="sec">执行时序</div>
+      <div class="obs-turn">
+        <div class="obs-head"><span class="badge ok">已完成</span><span class="dim" style="margin:0">第 1 轮 · 1 笔</span></div>
+        <div class="obs-body">
+          <div class="step"><div class="h"><span class="dot"></span><code>sql_query</code><span class="ms">412 ms</span></div>
+            <div class="kv"><b>入参</b> SELECT count(*) FROM cases …</div>
+            <div class="kv"><b>结果</b> 1 行 · 1,204 件</div></div>
+        </div>
+      </div>
+      <div class="obs-turn">
+        <div class="obs-head"><span class="badge warn">未得出结论</span><span class="dim" style="margin:0">第 2 轮 · 3 笔</span></div>
+        <div class="obs-body">
+          <div class="why">已达到最大工具调用轮次（4 轮）仍未得出结论。以下是已取得的证据，请提问更聚焦一些。</div>
+          <div class="step bad"><div class="h"><span class="dot"></span><code>sql_query</code><span class="ms">388 ms</span></div>
+            <div class="kv"><b>入参</b> SELECT count(*) … WHERE year=2024 …</div>
+            <div class="kv"><b>结果</b> 失败：字段 year 不存在</div></div>
+          <div class="step"><div class="h"><span class="dot"></span><code>sql_query</code><span class="ms">455 ms</span></div>
+            <div class="kv"><b>入参</b> … AND stat_year=2024 … <span class="cut">截断（160 字符上限）</span></div>
+            <div class="kv"><b>结果</b> 1 行 · 1,098 件</div></div>
+          <div class="step"><div class="h"><span class="dot"></span><code>kb_search</code><span class="ms">730 ms</span></div>
+            <div class="kv"><b>入参</b> XX 类案件 处置规程 现行</div>
+            <div class="kv"><b>结果</b> 3 段 · 命中第 4.2 条</div></div>
+        </div>
+      </div>
+
+      <div class="sec">工具聚合</div>
+      <div class="agg"><code>sql_query</code><span class="n">3 次</span><span class="f">失败 1</span><span class="n">中位 412 ms</span></div>
+      <div class="agg"><code>kb_search</code><span class="n">1 次</span><span class="n">中位 730 ms</span></div>
+
+      <div class="sec">任务计划（后置 · 阶段 2）</div>
+      <div class="card">
+        <div class="dim">当前后端<b>没有</b>计划对象 —— 这一块在原型里只是<b>占位</b>，
+          用来说明"如果真的上规划器，它会长在这里"。<br>
+          <span style="color:var(--warning-text)">⚠️ 别让这块的观感先行：它一旦看起来像现成的，
+          评审就会按"已经有了"来讨论阶段 2。</span></div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<script>
+/* 🔴 本页**零依赖、零外呼**：所有交互只改本页 DOM。没有 fetch、没有 localStorage
+   （最后一条是有意的：原型里"记住上次状态"会让人以为它是有状态的系统）。 */
+
+function toggleCol(id){
+  var col = document.getElementById(id)
+  col.classList.toggle('collapsed')
+  var chev = col.querySelector('.col-head .chev')
+  if (chev) chev.classList.toggle('open', !col.classList.contains('collapsed'))
+}
+
+/* 权限开关：关掉时整栏**视觉上完全不存在**（`display:none`，不是 disabled、不是宽度 0）。
+   真实实现里它是更彻底的一步：判断在渲染**之前**，tab 与那一栏根本不会被生成
+   （`App.vue` 的 `tabs`）—— 摆出一个禁用的入口，等于教用户去点一个必然失败的东西。 */
+function toggleRail(on){
+  var col = document.getElementById('colRail')
+  col.style.display = on ? '' : 'none'
+}
+
+/* 顶部三个动作：**只改标签**，用来演示"状态标签分色"这一件事。
+   ⚠️ 规划中 / 执行中 用的是**不同视觉**（冷色 vs 暖色），不是同一个标签换文字 ——
+   这两个状态的用户含义完全不同（一个是"还没开始花钱"，一个是"正在花钱"）。 */
+function setTask(state){
+  var chip = document.getElementById('taskChip')
+  var stg = document.getElementById('stageChip')
+  var obs = document.getElementById('obsState')
+  var map = {
+    planning:['规划中','plan','第 0 轮 / 共 4 轮','待执行'],
+    running: ['执行中','run', '第 2 轮 / 共 4 轮','执行中'],
+    paused:  ['已暂停','warn','第 2 轮 / 共 4 轮','已暂停'],
+    stopped: ['已停止','done','第 2 轮 / 共 4 轮','已停止']
+  }[state]
+  chip.textContent = map[0]
+  chip.className = 'chip ' + map[1]
+  stg.textContent = '当前：' + map[2]
+  obs.textContent = map[3]
+  obs.className = 'badge ' + (state === 'running' ? 'run' : 'warn')
+}
+
+/* HITL 卡片：点完变一句话，**不留任何"已确认"的状态** ——
+   真实现里那个确认必须由服务端签发、一次性、绑 (租户, 用户, 能力包)，
+   前端本地标记等于把授权放在客户端（直连 API 带个标记就绕过了）。 */
+function hitlSay(btn){
+  var card = btn.closest('.hitl')
+  var txt = btn.textContent
+  card.innerHTML = '<div class="h"><span class="mock">MOCK</span>已选：' + txt +
+    '</div><div class="q">真实现里这一步要由服务端签发一次性确认凭据（短 TTL、绑租户/用户/能力包），' +
+    '确认后<b>重做整轮</b> —— 因为已执行的工具调用不会回滚。刷新本页即恢复初始状态。</div>'
+}
+</script>
+</body>
+</html>

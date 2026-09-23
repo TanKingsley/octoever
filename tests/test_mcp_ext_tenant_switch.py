@@ -17,6 +17,14 @@
 
 ⚠️ 另一条同样重要：**它必须是**独立的一列，不能塞进 `features`。
 `test_switch_is_not_inside_features` 盯这条 —— 塞进去的第一个后果就是默认值方向打架。
+
+## ⑥ 起这一列多了个 `skills` 子键，**同一列、同一条严格口径**
+
+空间侧逐能力包勾选（`{"enabled": bool, "skills": {"<服务id>/<能力包id>": true}}`）。
+它**不是新列**（所以 ⑥ 零迁移），而且与总开关**共用同一次读、同一条缓存**。
+🔴 `skills_on` 只认值**恰好是 `True`** 的项，**绝不用 `bool(v)`** —— 见
+`utils/tenant_mcp_ext.skills_on` 的 docstring（旧「技能」功能在孤儿列里写过 dict 值，
+宽容解读的方向是**静默开通第三方工具面**）。写侧同一口径：值不是真布尔 ⇒ 400。
 """
 
 from __future__ import annotations
@@ -159,6 +167,11 @@ def test_loader_gates_on_tenant_switch_end_to_end():
 
     这样一条用例能同时证明三件事：开关真的读得到、真的在装配路径上、
     关掉之后**不是"少挂一个工具"而是"一个都不挂"**。
+
+    🔴 ⑥ 追加一段：**「开通了但一个能力包都没勾」也要一个都不挂**（D11 缺键 = 关）。
+    这不是多余的重复 —— 它是**升级悬崖**的自动闸门：⑤ 的存量空间行里只有
+    `{"enabled": true}`，升级到 ⑥ 之后全部落到这一支上。谁把空间侧的逐能力包闸门
+    摘掉（或让它"缺键 = 继承"），这一段立刻变红。
     """
     tid = _tenant("t_ext_live")
     _warm_platform_config_and_cache()
@@ -167,23 +180,42 @@ def test_loader_gates_on_tenant_switch_end_to_end():
         "租户没开通，外部工具却挂上了"
 
     store = get_tenant_store()
+    # ⚠️ 这就是升级那一刻的存量行：`enabled` 开着、**没有 skills 键**。
     store.update(tid, mcp_ext={"enabled": True})
     tme.invalidate_mcp_ext(tid)          # 写侧必须主动失效，否则要等满 TTL
+    assert loader.external_specs(tid, _ctx(tid)) == [], \
+        "开通了但没勾任何能力包，却挂上了工具（升级悬崖：必须 fail-closed）"
+
+    # 勾上这个能力包 ⇒ 才真的装配。工具名与 ⑤ **逐字相同**（合成 id = 远端工具名）。
+    store.update(tid, mcp_ext={"enabled": True, "skills": {"legal/q": True}})
+    tme.invalidate_mcp_ext(tid)
     assert [s.name for s in loader.external_specs(tid, _ctx(tid))] == ["mcp__legal__q"]
 
-    store.update(tid, mcp_ext={"enabled": False})
+    # 只关能力包、总开关还开着 ⇒ 同样一个都不挂。
+    store.update(tid, mcp_ext={"enabled": True, "skills": {"legal/q": False}})
+    tme.invalidate_mcp_ext(tid)
+    assert loader.external_specs(tid, _ctx(tid)) == [], \
+        "能力包勾选值是 False，却当成勾上了"
+
+    store.update(tid, mcp_ext={"enabled": False, "skills": {"legal/q": True}})
     tme.invalidate_mcp_ext(tid)
     assert loader.external_specs(tid, _ctx(tid)) == []
 
 
 def test_tenant_cache_is_actually_used():
-    """进程内 TTL 缓存确实生效（它在**每一次问答**的装配路径上，不缓存 = 每轮多查一次库）。"""
+    """进程内 TTL 缓存确实生效（它在**每一次问答**的装配路径上，不缓存 = 每轮多查一次库）。
+
+    ⚠️ ⑥ 起缓存值是 **3 元组** `(到期, 开关, 勾选的能力包)` —— 这里的构造跟着改，
+    用例意图不变（「写进缓存的值被直接读到，且失效后回落查库」）。
+    """
     tid = _tenant("t_ext_cache")
     assert tme.mcp_ext_enabled(tid) is False
-    tme._cache[tid] = (time.monotonic() + 45, True)     # 直接改缓存
+    tme._cache[tid] = (time.monotonic() + 45, True, frozenset({"srv/a"}))
     assert tme.mcp_ext_enabled(tid) is True
+    assert tme.mcp_ext_skills(tid) == frozenset({"srv/a"})
     tme.invalidate_mcp_ext(tid)
     assert tme.mcp_ext_enabled(tid) is False
+    assert tme.mcp_ext_skills(tid) == frozenset()
 
 
 def test_read_failure_falls_back_to_off(monkeypatch):
@@ -204,12 +236,72 @@ def test_put_enables_and_reads_back(sa_client):
     tid = _tenant("t_ext_api")
     r = sa_client.put(f"/api/v1/admin/tenants/{tid}", json={"mcp_ext": {"enabled": True}})
     assert r.status_code == 200, r.text
-    assert r.json()["mcp_ext"] == {"enabled": True}
+    assert r.json()["mcp_ext"] == {"enabled": True, "skills": {}}
     assert tme.mcp_ext_enabled(tid) is True, "PUT 之后没清缓存，开关要等 TTL 才生效"
 
     r = sa_client.put(f"/api/v1/admin/tenants/{tid}", json={"mcp_ext": {"enabled": False}})
-    assert r.json()["mcp_ext"] == {"enabled": False}
+    assert r.json()["mcp_ext"] == {"enabled": False, "skills": {}}
     assert tme.mcp_ext_enabled(tid) is False
+
+
+def test_skills_round_trip(sa_client):
+    """🔴 ⑥：空间侧勾选的能力包要能**写进去、读回来**，并且立刻在装配闸门上生效。
+
+    变异：`_mcp_ext_out` 去掉 `skills` 那半 ⇒ 本用例第一处断言红；
+    `invalidate_mcp_ext` 从 `mcp_ext is not None` 那支里摘掉 ⇒ 最后一处红（要等满 TTL）。
+    """
+    tid = _tenant("t_ext_api_skills")
+    r = sa_client.put(f"/api/v1/admin/tenants/{tid}",
+                      json={"mcp_ext": {"enabled": True,
+                                        "skills": {"legal/q": True, "srv/two": True}}})
+    assert r.status_code == 200, r.text
+    assert r.json()["mcp_ext"]["skills"] == {"legal/q": True, "srv/two": True}
+    assert tme.mcp_ext_skills(tid) == frozenset({"legal/q", "srv/two"})
+
+    # 取消勾选：写 **false**（而不是删键）—— 读侧只认 `is True`，两种都算没勾。
+    r = sa_client.put(f"/api/v1/admin/tenants/{tid}",
+                      json={"mcp_ext": {"enabled": True, "skills": {"legal/q": False}}})
+    assert r.json()["mcp_ext"]["skills"] == {}, "值为 False 的项不该回显成已勾选"
+    assert tme.mcp_ext_skills(tid) == frozenset(), "False 被当成了勾上"
+
+
+@pytest.mark.parametrize("bad", [
+    {"legal/q": "true"},          # 字符串：宽容解读的方向是**静默开通第三方工具面**
+    {"legal/q": 1},
+    {"legal/q": {}},              # 旧「技能」功能在孤儿列里写过的形状
+    {"legal/q": None},
+])
+def test_put_rejects_non_bool_skill_values(sa_client, bad):
+    """🔴 值必须是**真布尔**，否则 400。
+
+    与 `test_mcp_ext_on_only_accepts_explicit_true` 是同一条不变式的**写侧**：
+    读侧只认 `is True`，写侧一旦把 "true"/1/{} 归一成 True，两者就不在讲同一件事了
+    —— 而差额恰好是「该空间多了一个能往外发数据的工具」。``{}`` 尤其不是假想：
+    2026-09-22 撤下的旧「技能」在 `tenants.skills` 列里写的就是 dict 值。
+    """
+    tid = _tenant("t_ext_api_bad")
+    r = sa_client.put(f"/api/v1/admin/tenants/{tid}",
+                      json={"mcp_ext": {"enabled": True, "skills": bad}})
+    assert r.status_code == 400, r.text
+    assert tme.mcp_ext_skills(tid) == frozenset(), "非法 payload 不得改动库里的值"
+
+
+@pytest.mark.parametrize("bad", [
+    {"legal": True},              # 少了 `/`（真值源是 skill_key，不是这里的猜测）
+    {"/q": True},
+    {"legal/": True},
+    {"legal/a/b": True},
+    {"legal/a b": True},
+    {"l" * 200 + "/q": True},
+])
+def test_put_rejects_malformed_skill_keys(sa_client, bad):
+    """键形状 = `<服务id>/<能力包id>`。**宽松**校验（长度/分隔/空白），不做字符集白名单 ——
+    字符集真值在 `mcp_ext/config_store`，在这里再写一份就是**第二份实现**，
+    漂移的症状是"平台配得出来、空间却勾不上"，而且不报错。"""
+    tid = _tenant("t_ext_api_key_shape")
+    r = sa_client.put(f"/api/v1/admin/tenants/{tid}",
+                      json={"mcp_ext": {"enabled": True, "skills": bad}})
+    assert r.status_code == 400, r.text
 
 
 def test_list_always_carries_the_flag(sa_client):
@@ -221,17 +313,31 @@ def test_list_always_carries_the_flag(sa_client):
     tid = _tenant("t_ext_list")
     rows = sa_client.get("/api/v1/admin/tenants").json()
     row = next(r for r in rows if r["id"] == tid)
-    assert row["mcp_ext"] == {"enabled": False}
+    assert row["mcp_ext"] == {"enabled": False, "skills": {}}
 
 
 def test_put_without_the_key_leaves_it_untouched(sa_client):
-    """只改名字 ⇒ 开关原样不动（PUT 是**按键合并**，不是整体替换）。"""
+    """🔴 只改名字 ⇒ 开关**和勾选**原样不动（PUT 是**按键合并**，不是整体替换）。
+
+    🔴 ⑥ 追加的后半段是本用例的真正重量所在：`mcp_ext` 里**没有** `skills` 键时，
+    路由**绝不能**给它补一个默认 `{}` —— `store.update` 的合并是**顶层按键**的，
+    补了就等于整块替换 ⇒ 管理员改一次空间名字，这个空间勾好的能力包**全部消失**
+    （表现是"工具莫名其妙全没了"，而且审计里只有一笔改名）。
+    """
     tid = _tenant("t_ext_keep")
-    sa_client.put(f"/api/v1/admin/tenants/{tid}", json={"mcp_ext": {"enabled": True}})
-    r = sa_client.put(f"/api/v1/admin/tenants/{tid}", json={"name": "改个名字"})
+    sa_client.put(f"/api/v1/admin/tenants/{tid}",
+                  json={"mcp_ext": {"enabled": True, "skills": {"legal/q": True}}})
+    # 完整回传（UI 的正常行为）：改名字 + 原样的 skills。
+    r = sa_client.put(f"/api/v1/admin/tenants/{tid}",
+                      json={"name": "改个名字", "mcp_ext": {"enabled": True, "skills": {"legal/q": True}}})
     assert r.status_code == 200, r.text
-    assert r.json()["mcp_ext"] == {"enabled": True}
+    assert r.json()["mcp_ext"] == {"enabled": True, "skills": {"legal/q": True}}
     assert r.json()["name"] == "改个名字"
+
+    # 只改名字、**一个字都不提 mcp_ext** ⇒ 两者都不许动。
+    r = sa_client.put(f"/api/v1/admin/tenants/{tid}", json={"name": "再改一次"})
+    assert r.json()["mcp_ext"] == {"enabled": True, "skills": {"legal/q": True}}, \
+        "改名字把外部工具开关/勾选带走了"
 
 
 def test_two_switches_do_not_cross_write(sa_client):
@@ -242,7 +348,7 @@ def test_two_switches_do_not_cross_write(sa_client):
     tid = _tenant("t_ext_cross")
     sa_client.put(f"/api/v1/admin/tenants/{tid}", json={"mcp_ext": {"enabled": True}})
     r = sa_client.put(f"/api/v1/admin/tenants/{tid}", json={"features": {"crawl": False}})
-    assert r.json()["mcp_ext"] == {"enabled": True}, "改能力把外部工具开关带走了"
+    assert r.json()["mcp_ext"] == {"enabled": True, "skills": {}}, "改能力把外部工具开关带走了"
     assert r.json()["features"]["crawl"] is False
 
     r = sa_client.put(f"/api/v1/admin/tenants/{tid}", json={"mcp_ext": {"enabled": False}})

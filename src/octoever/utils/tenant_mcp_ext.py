@@ -38,6 +38,27 @@ def mcp_ext_on(raw: dict | None) -> bool:
     return raw.get("enabled") is True
 
 
+def skills_on(raw: dict | None) -> frozenset[str]:
+    """这个空间勾选了哪些**能力包**（⑥）。键形状 `<server_id>/<skill_id>`。
+
+    🔴 **与 `mcp_ext_on` 同一条严格口径**：只认值**恰好是 `True`** 的条目。
+    这里**绝不能用 `bool(v)`** —— 理由与模块 docstring 那条同源，而且这里更险：
+    2026-09-22 撤下的旧「技能」功能曾在 `tenants.skills` 列里写过 **dict 值**，
+    而宽容解读的方向是**静默开通一个第三方工具面**。`{"a/b": {}}` / `{"a/b": "true"}`
+    / `{"a/b": 1}` 一律**不算**勾选。
+
+    ⚠️ 与 `mcp_ext_on` 一样是**缺键 = 关**：升级到 ⑥ 之后，已开通外部工具的空间
+    能力包数为 **0**，要逐个勾选。这是 fail-closed 的方向（不是 bug），
+    且 `empty_toolset_reason` 有一支专门把这件事说成人话（否则表现为"什么都没有"）。
+    """
+    if not isinstance(raw, dict):
+        return frozenset()
+    table = raw.get("skills")
+    if not isinstance(table, dict):
+        return frozenset()
+    return frozenset(k for k, v in table.items() if isinstance(k, str) and v is True)
+
+
 # ── 进程内缓存 ─────────────────────────────────────────────────────────
 #
 # 🔴 这里**需要** TTL 缓存（与 `tenant_packs` 刻意不缓存的理由相反）：本函数在
@@ -45,41 +66,62 @@ def mcp_ext_on(raw: dict | None) -> bool:
 # 不缓存 = 每轮多一次查库。缓存结构与 `tenant_features` 同形，失效同理：
 # 显式失效只在单进程成立，TTL 是扩副本后唯一的兜底。
 
-_cache: dict[str, tuple[float, bool]] = {}
+#: `tenant_id -> (到期时刻, 开关, 勾选的能力包)`。
+#: ⚠️ ⑥ 把它从 2 元组扩成 3 元组（`tests/test_mcp_ext_tenant_switch.py` 有一行**直接构造**
+#: 这个元组 —— 那是有意的耦合，跟着改那一行即可）。
+#: 🔴 **不另开一个 skills 缓存**：两份失效逻辑的症状是"改了 skills 要等 45s、
+#: 改了 enabled 立刻生效"，而没人会去查为什么。两者同源同失效。
+_cache: dict[str, tuple[float, bool, frozenset[str]]] = {}
 _TTL = 45.0
 _lock = threading.Lock()
 
 
-def mcp_ext_enabled(tenant_id: str) -> bool:
-    """某租户是否开通了外部工具。**缺键 = 关**（见模块 docstring）。"""
-    now = time.monotonic()
-    hit = _cache.get(tenant_id)
-    if hit and hit[0] > now:
-        return hit[1]
-    value = _load(tenant_id)
-    with _lock:
-        _cache[tenant_id] = (now + _TTL, value)
-    return value
-
-
-def invalidate_mcp_ext(tenant_id: str) -> None:
-    """写侧调用：admin PUT 改完立即清，免得等满 TTL。"""
-    with _lock:
-        _cache.pop(tenant_id, None)
-
-
-def _load(tenant_id: str) -> bool:
-    """查库读原始值。**任何异常都回落成「关」** —— 读不到 ≠ 已开通。
-
-    ⚠️ 与 `tenant_features._load_features` 的回落方向**相反**且**必须相反**：
-    那边读不到按"全开"（关掉客户模块比多给严重），这边读不到按"关"
-    （多发数据给第三方比少发严重）。
-    """
+def _snapshot(tenant_id: str) -> tuple[bool, frozenset[str]]:
+    """查一次库，两个值一起拿。**任何异常都回落成「关 + 空集」**（见 `_load`）。"""
     try:
         from .tenant_store import get_tenant_store
 
         t = get_tenant_store().get(tenant_id)
-        return mcp_ext_on(getattr(t, "mcp_ext", None) if t else None)
+        raw = getattr(t, "mcp_ext", None) if t else None
+        return mcp_ext_on(raw), skills_on(raw)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"⚠️ 读取租户外部工具开关失败，按未开通处理: tenant={tenant_id}, err={e}")
-        return False
+        return False, frozenset()
+
+
+def _cached(tenant_id: str) -> tuple[bool, frozenset[str]]:
+    now = time.monotonic()
+    hit = _cache.get(tenant_id)
+    if hit and hit[0] > now:
+        return hit[1], hit[2]
+    enabled, skills = _snapshot(tenant_id)
+    with _lock:
+        _cache[tenant_id] = (now + _TTL, enabled, skills)
+    return enabled, skills
+
+
+def mcp_ext_enabled(tenant_id: str) -> bool:
+    """某租户是否开通了外部工具。**缺键 = 关**（见模块 docstring）。
+
+    🔴 **签名与语义一字不许改**：`tests/test_mcp_ext_adapter.py` 靠
+    `monkeypatch.setattr(loader, "mcp_ext_enabled", ...)` 来关这道闸 ——
+    换成"从别处读"会让那一整批用例变成**空用例**（永远绿，且测不到东西）。
+    """
+    return _cached(tenant_id)[0]
+
+
+def mcp_ext_skills(tenant_id: str) -> frozenset[str]:
+    """某租户勾选了哪些能力包（键 `<server_id>/<skill_id>`）。**缺键 = 关。**
+
+    与 `mcp_ext_enabled` **共用同一次读**（同一条缓存、同一次失效）。
+    """
+    return _cached(tenant_id)[1]
+
+
+def invalidate_mcp_ext(tenant_id: str) -> None:
+    """写侧调用：admin PUT 改完立即清，免得等满 TTL。
+
+    ⚠️ 一次清**整条**（开关 + 能力包）—— 它们本来就是同一次读出来的。
+    """
+    with _lock:
+        _cache.pop(tenant_id, None)

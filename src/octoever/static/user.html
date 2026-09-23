@@ -1641,12 +1641,27 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                           :style="spEditForm.mcp_ext && spEditForm.mcp_ext.enabled
                             ? {color:'var(--warning,#b45309)',borderColor:'var(--warning,#b45309)'}
                             : {color:'var(--text-dim)',borderColor:'var(--border)'}">外部工具{{ (spEditForm.mcp_ext && spEditForm.mcp_ext.enabled) ? '：开' : '：关' }}</span>
+                    <!-- 能力包逐包勾选（⑥）——**只在总开关打开时出现**：开关关着的时候
+                         让他挑包是误导（挑了也不会装配）。形状延续上面那条虚线框，
+                         但换成实心填充以区分"开关"与"选项"。 -->
+                    <div v-if="spEditForm.mcp_ext && spEditForm.mcp_ext.enabled"
+                         style="margin:3px 0 1px;padding:4px 6px;border-radius:6px;background:var(--bg-soft,#f8fafc);border:1px solid var(--border)">
+                      <div style="font-size:10px;color:var(--text-dim);margin-bottom:3px">已开通能力（逐个勾选，不勾=不给）</div>
+                      <span v-for="sk in spSkillChips(t)" :key="sk.key"
+                            @click="spToggleSkill(sk.key)"
+                            :title="sk.title"
+                            style="display:inline-block;cursor:pointer;user-select:none;font-size:10px;padding:2px 7px;margin:1px 3px 1px 0;border-radius:10px;border:1px solid"
+                            :style="spEditForm.mcp_ext.skills[sk.key]
+                              ? {color:'var(--primary)',borderColor:'var(--primary)'}
+                              : {color:'var(--text-dim)',borderColor:'var(--border)',textDecoration: sk.stale ? 'line-through' : 'none'}">{{ sk.label }}</span>
+                      <span v-if="!spSkillChips(t).length" style="font-size:10px;color:var(--text-dim)">平台还没有配置任何能力包</span>
+                    </div>
                   </template>
                   <template v-else>
                     <span v-for="m in spModules" :key="m.key" v-show="spFeatureOn(t, m.key)"
                           style="display:inline-block;font-size:10px;padding:2px 7px;margin:1px 3px 1px 0;border-radius:10px;background:var(--primary-light);color:var(--primary)">{{ m.label }}</span>
                     <span v-if="spExtOn(t)"
-                          style="display:inline-block;font-size:10px;padding:2px 7px;margin:1px 3px 1px 0;border-radius:10px;border:1px dashed var(--warning,#b45309);color:var(--warning,#b45309)">外部工具</span>
+                          style="display:inline-block;font-size:10px;padding:2px 7px;margin:1px 3px 1px 0;border-radius:10px;border:1px dashed var(--warning,#b45309);color:var(--warning,#b45309)">外部工具<span v-if="spSkillCount(t)"> · {{ spSkillCount(t) }} 个能力包</span></span>
                   </template>
                 </td>
                 <td style="text-align:center"><span class="badge badge-count">{{ t.user_count ?? 0 }}</span></td>
@@ -1979,8 +1994,17 @@ const app = Vue.createApp({
       spCreateForm: { id:'', name:'', description:'' },
       spCreateMsg: '',
       spEditingId: null,
-      spEditForm: { name:'', description:'', features:{} },
+      // 🔴 `mcp_ext.skills` **必须恒在**（哪怕是空对象）：PUT 的载荷就是整个 form，
+      // 缺这个子键时后端会**保留库里已有的勾选**（⑥ 起），但界面上先出现一次
+      // "看着是空的"仍然会让人以为勾选丢了。
+      spEditForm: { name:'', description:'', features:{}, mcp_ext:{ enabled:false, skills:{} } },
       spDeletingId: null,
+      // 能力包清单（⑥）：来自 `GET /api/v1/admin/mcp-ext` 的 `servers[].skills`，摊平成
+      // `{key:'<sid>/<skill_id>', label, tool}`。**零新端点**（H4）——那个 GET 本来就是
+      // 这一屏的同一档权限（超管），且本批起 `servers[]` 也回 `skills`。
+      // ⚠️ 键的拼法与生产**逐字一致**：`<server_id>/<skill_id>`（`mcp_ext.skill_key`）。
+      // 一边用 `/` 另一边用别的分隔符，症状是**永远勾不上且不报错**。
+      mcpExtSkills: [],
       // 模块能力开关（① 商业分层）：键必须与后端 `cost/store.RECORD_TYPES` 逐一对应
       // ——写错一个键名 PUT 会 400（后端拒绝未知键，不静默忽略），错在这里最好，别等到线上。
       spModules: [
@@ -3124,6 +3148,51 @@ const app = Vue.createApp({
         else if (r.status === 403) { this.toast('无权限查看空间','err') }
       } catch(e) { this.toast('加载失败','err') }
       this.spLoading = false
+      this.loadSkillCatalog()      // 不 await：清单取不到也不该让空间列表转不出来
+    },
+    // 能力包清单（⑥，H4：**零新端点**，复用超管那一档的 `GET /api/v1/admin/mcp-ext`）。
+    // 🔴 摊平后**必须再并入"本空间勾了、但平台上已经没有"的那些键**（在 `spSkillChips` 里做）：
+    // 平台删掉一个包之后，勾选仍留在空间的 `mcp_ext.skills` 里 —— 不画出来的话
+    // 管理员**没有任何地方能取消勾选**（界面看着是空的、库里却挂着一个键）。
+    async loadSkillCatalog() {
+      try {
+        const r = await fetch('/api/v1/admin/mcp-ext')
+        // 403/失败一律当作"清单为空"，不弹错：这一屏的主语是**空间**，
+        // 外部工具的配置面取不到不该在这里刷一条红字。
+        if (!r.ok) { this.mcpExtSkills = []; return }
+        const cfg = await r.json()
+        const out = []
+        for (const s of (cfg.servers || [])) {
+          for (const sk of (s.skills || [])) {
+            out.push({ key: s.id + '/' + sk.id, sid: s.id, id: sk.id,
+                       label: sk.name || sk.id, tool: sk.tool || '' })
+          }
+        }
+        this.mcpExtSkills = out
+        // ⚠️ **有意每次都重新拉**，不做"拉过就不再拉"的缓存标记：这一屏是**授权面**
+        // （给空间勾第三方工具），清单陈旧的方向是"管理员看不到刚建的包 ⇒ 勾不上"，
+        // 比多一次请求坏得多。后端那一档是**纯读**（`config_for_api` + `status` +
+        // `orphans_by_server`，无 probe、无 kick_refresh）⇒ 重复调用不伤服务端。
+      } catch(e) { this.mcpExtSkills = [] }
+    },
+    // 这一行的可勾选清单 = 平台清单 ∪ 本空间**已勾但已失效**的键（幂等去重）。
+    spSkillChips(t) {
+      const chips = this.mcpExtSkills.map(s => ({ ...s,
+        title: s.sid + '/' + s.id + (s.tool ? ' → ' + s.tool : ''), stale: false }))
+      const known = new Set(chips.map(c => c.key))
+      for (const key of Object.keys((t && t.mcp_ext && t.mcp_ext.skills) || {})) {
+        if (known.has(key)) continue
+        chips.push({ key, sid: key.split('/')[0], id: key.split('/')[1] || key,
+                     label: key, tool: '', stale: true,
+                     title: '平台上已经没有这个能力包了（勾选仍保留着，取消勾选即可清掉）' })
+      }
+      return chips
+    },
+    // 查看态的计数：数的是**真的勾了的**（与 `mcp_ext_skills` 的严格口径一致 ——
+    // 值不是 `true` 的一律不算，比如旧「技能」在库里留过的 dict 值）。
+    spSkillCount(t) {
+      const sk = (t && t.mcp_ext && t.mcp_ext.skills) || {}
+      return Object.keys(sk).filter(k => sk[k] === true).length
     },
     async doCreateSpace() {
       const f = this.spCreateForm
@@ -3151,11 +3220,14 @@ const app = Vue.createApp({
       this.spEditForm = { name: t.name, description: t.description || '', features: { ...(t.features || {}) },
         // 🔴 外部工具开关（⑤）**单独一列**，与 features 分开：它的默认值方向与
         // features 相反（features 缺键=开，这个缺键=**关**），合并进同一个 dict 必然有一边写错。
-        mcp_ext: { enabled: !!(t.mcp_ext && t.mcp_ext.enabled) } }
+        // ⑥ 起同一个 dict 里还有 `skills`（逐包勾选）——**两层都要浅拷贝**，
+        // 直接引用会让"取消编辑"撤销不掉（与上面 features 那条同一条理由）。
+        mcp_ext: { enabled: !!(t.mcp_ext && t.mcp_ext.enabled),
+                   skills: { ...((t.mcp_ext && t.mcp_ext.skills) || {}) } } }
     },
     cancelEditSpace() {
       this.spEditingId = null
-      this.spEditForm = { name:'', description:'', features:{}, mcp_ext:{ enabled:false } }
+      this.spEditForm = { name:'', description:'', features:{}, mcp_ext:{ enabled:false, skills:{} } }
     },
     // 能力开关的可读文案：`!== false` 与后端 features_of() 的「缺键=开」同一条不变式
     //（列刚加、老行 features 为空时，界面不能把三个模块都画成关闭）。
@@ -3163,7 +3235,21 @@ const app = Vue.createApp({
     spToggleFeature(key) { this.spEditForm.features = { ...this.spEditForm.features, [key]: !this.spEditForm.features[key] } },
     // 外部工具（⑤）：**默认关**（`=== true` 才亮），与上面那条 `!== false` 是同一条不变式的另一面。
     spExtOn(t) { return !!(t.mcp_ext && t.mcp_ext.enabled) },
-    spToggleExt() { this.spEditForm.mcp_ext = { enabled: !(this.spEditForm.mcp_ext || {}).enabled } },
+    // 🔴 ⑥ 起这里**必须带上 `skills`**：老写法是整个对象换新（`{ enabled: ... }`），
+    // 于是"点一下外部工具开关"会把刚勾好的能力包**全丢掉** —— 而且保存是成功的，
+    // 用户看到的是"我明明勾了，保存完又没了"（与 `spToggleFeature` 那条 `...` 同理）。
+    spToggleExt() {
+      const cur = this.spEditForm.mcp_ext || {}
+      this.spEditForm.mcp_ext = { ...cur, enabled: !cur.enabled, skills: { ...(cur.skills || {}) } }
+    },
+    // 逐包勾选（⑥）。值一律写**真布尔** —— 后端对非布尔值直接 400
+    // （不宽容解读：库里可能留着旧「技能」的 dict 值，宽容=静默开闸）。
+    spToggleSkill(key) {
+      const cur = this.spEditForm.mcp_ext || {}
+      const skills = { ...(cur.skills || {}) }
+      skills[key] = !(skills[key] === true)
+      this.spEditForm.mcp_ext = { ...cur, skills }
+    },
     async doUpdateSpace(tid) {
       try {
         const r = await fetch('/api/v1/admin/tenants/'+tid, { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(this.spEditForm) })

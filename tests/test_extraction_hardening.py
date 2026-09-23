@@ -128,7 +128,7 @@ def test_run_task_db_claim_releases_when_lost(monkeypatch):
 
     engine._execute = _execute_never
 
-    asyncio.get_event_loop_policy().get_event_loop().run_until_complete(engine.run_task(task.id))
+    asyncio.run(engine.run_task(task.id))
 
     assert ran == [], "DB 认领失败必须让出，不得执行"
     assert task.id not in _RUNNING_TASKS.get(tenant, {}), "让出时必须释放进程内登记"

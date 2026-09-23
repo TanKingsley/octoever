@@ -27,6 +27,13 @@ export const Icons = {
   restore:  I('<path d="M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>'),
   service:  I('<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M10 12H6M18 12h-4"/><path d="M12 10V8M12 16v-2"/>'),
   save:     I('<path d="M15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8l-6-5z"/><path d="M15 3v5h5M9 21v-7h6v7"/>'),
+  edit:     I('<path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M16 2.5a1.5 1.5 0 0 1 2.1 2.1L11 16l-3 .7.7-3 7.3-7.2z"/>'),
+  // 折叠箭头（⑥ 能力包列表用）。与主仓 `static/js/icons.js` 的 `chevronRight` **逐字同形**：
+  // 那是给 `v-html` 内联的裸 svg（不带 `I()` 的 18px 包装）—— 本屏要的就是小尺寸，
+  // 于是按主仓原样拷过来，展开态用 CSS `transform:rotate(90deg)` 转成朝下。
+  chevronRight: '<svg viewBox="0 0 14 14" width="10" height="10" style="flex-shrink:0"><polyline points="5 3 9 7 5 11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  // 「执行轨迹」屏用。从主仓 `static/js/icons.js` 的 `activity` **逐字拷来**（本文件的既定规矩）。
+  activity: I('<polyline points="3 12 7 8 11 14 16 6 21 10"/><circle cx="7" cy="8" r="1.2" fill="currentColor" stroke="none"/><circle cx="11" cy="14" r="1.2" fill="currentColor" stroke="none"/><circle cx="16" cy="6" r="1.2" fill="currentColor" stroke="none"/>'),
 }
 
 export default Icons

@@ -1,125 +1,131 @@
 <template>
-  <div class="chat-wrap">
-    <div class="chat-head">
-      <div>
-        <h2>智能调度</h2>
-        <p>一句话说清你要什么，模型自己决定查业务库还是检索知识库，多步就自己串多步</p>
-      </div>
-      <div class="tools-hint" v-if="app.tools.length">
-        本空间可用能力：
-        <code v-for="t in app.tools" :key="t.name">{{ labelOf(t.name) }}</code>
-      </div>
-    </div>
-
-    <!-- ── 告警条（就地，**不弹 toast**）────────────────────────────────
-         爬虫/提取的既定口径：判据是「用户是否需据此改变行为」—— 这两条都需要，
-         所以它们常驻在对话上方，而不是 3 秒后自己消失。 -->
-    <div v-if="noTools" class="chat-banner warn">
-      <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
-      <div>
-        <b>当前空间没有可作为工具的能力</b>，智能调度会退化成普通对话 ——
-        它**查不到你的数据**，只能凭已有知识回答。<br>
-        <span style="opacity:.85">{{ app.toolsNote || '该空间未开通「数据问答」模块。' }}</span>
-      </div>
-    </div>
-
-    <div class="msg-list" ref="listEl">
-      <!-- 空态：给三条**多跳 / 跨源**的示例 —— 这正是本模块相对数据问答的不可替代性，
-           单跳问题不该往这里引（R1：与数据问答重叠是最大的产品风险）。 -->
-      <div v-if="!messages.length" class="empty-fill">
-        <div class="eh">丢一句话，我来拆解</div>
-        <div class="es">我会自己判断该查业务库、该翻文档，还是两边都要；需要多步就自己串起来，最后给你一个合成的答案。</div>
-        <div class="samples">
-          <div v-for="(s, i) in SAMPLES" :key="i" class="sample" @click="fill(s.q)">
-            <b>{{ s.t }}</b>{{ s.q }}
-          </div>
+  <div class="chat-wrap" :class="{ 'with-trace': showTrace }">
+    <div class="chat-col">
+      <div class="chat-head">
+        <div>
+          <h2>智能调度</h2>
+          <p>一句话说清你要什么，模型自己决定查业务库还是检索知识库，多步就自己串多步</p>
+        </div>
+        <div class="tools-hint" v-if="app.tools.length">
+          本空间可用能力：
+          <code v-for="t in app.tools" :key="t.name">{{ labelOf(t.name) }}</code>
         </div>
       </div>
 
-      <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
-        <div class="msg-avatar" v-if="m.role === 'user'"><span v-html="Icons.doc"></span></div>
-        <div class="msg-avatar" v-else><span v-html="Icons.brain"></span></div>
+      <!-- ── 告警条（就地，**不弹 toast**）────────────────────────────────
+           爬虫/提取的既定口径：判据是「用户是否需据此改变行为」—— 这两条都需要，
+           所以它们常驻在对话上方，而不是 3 秒后自己消失。 -->
+      <div v-if="noTools" class="chat-banner warn">
+        <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
+        <div>
+          <b>当前空间没有可作为工具的能力</b>，智能调度会退化成普通对话 ——
+          它<strong>查不到你的数据</strong>，只能凭已有知识回答。<br>
+          <span style="opacity:.85">{{ app.toolsNote || '该空间未开通「数据问答」模块。' }}</span>
+        </div>
+      </div>
 
-        <div class="msg-body" v-if="m.role === 'user'">{{ m.text }}</div>
-
-        <div class="msg-body" v-else>
-          <div v-if="m.thinking" class="chat-banner warn" style="margin:0 0 10px;">
-            <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
-            <div>{{ m.thinking }}</div>
-          </div>
-
-          <!-- 过程卡：工具调用轨迹。`tool_call` 只有入参摘要、`tool_result` 只有一句结论
-               —— 后端**不推全文**（防淹没），所以这里也没有正文区。 -->
-          <div v-for="p in m.procs" :key="p.idx" class="proc">
-            <div class="proc-head">
-              <span v-if="p.status === 'running'" class="spin"></span>
-              <span v-else-if="p.status === 'ok'" class="tick" v-html="Icons.check"></span>
-              <span v-else class="cross" v-html="Icons.close"></span>
-              <span class="nm">{{ labelOf(p.tool) }}</span>
-              <span>{{ p.status === 'running' ? '调用中…' : p.status === 'ok' ? '已完成' : '失败' }}</span>
-              <span class="ms" v-if="p.ms">{{ p.ms }} ms</span>
+      <div class="msg-list" ref="listEl">
+        <!-- 空态：给三条**多跳 / 跨源**的示例 —— 这正是本模块相对数据问答的不可替代性，
+             单跳问题不该往这里引（R1：与数据问答重叠是最大的产品风险）。 -->
+        <div v-if="!messages.length" class="empty-fill">
+          <div class="eh">丢一句话，我来拆解</div>
+          <div class="es">我会自己判断该查业务库、该翻文档，还是两边都要；需要多步就自己串起来，最后给你一个合成的答案。</div>
+          <div class="samples">
+            <div v-for="(s, i) in SAMPLES" :key="i" class="sample" @click="fill(s.q)">
+              <b>{{ s.t }}</b>{{ s.q }}
             </div>
-            <div v-if="p.args" class="proc-args">{{ p.args }}</div>
-            <div v-if="p.summary" class="proc-sum" :class="{ fail: p.status === 'fail' }">{{ p.summary }}</div>
           </div>
+        </div>
 
-          <div v-if="m.answer || m.streaming" class="answer" :class="{ pending: !m.answer }">
-            <div v-if="m.answer" class="md" v-html="render(m.answer)"></div>
-            <span v-else>正在思考…</span>
-            <span v-if="m.streaming" class="caret"></span>
-          </div>
+        <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
+          <div class="msg-avatar" v-if="m.role === 'user'"><span v-html="Icons.doc"></span></div>
+          <div class="msg-avatar" v-else><span v-html="Icons.brain"></span></div>
 
-          <div v-if="m.unfinished" class="answer-foot">
-            <span v-html="Icons.alert" style="width:13px;height:13px;flex-shrink:0;margin-top:2px;"></span>
-            <span>{{ m.unfinished }}</span>
-          </div>
+          <div class="msg-body" v-if="m.role === 'user'">{{ m.text }}</div>
 
-          <div v-if="m.err" class="chat-banner err" style="margin:0;">
-            <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
-            <div>{{ m.err }}</div>
-          </div>
+          <div class="msg-body" v-else>
+            <div v-if="m.thinking" class="chat-banner warn" style="margin:0 0 10px;">
+              <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
+              <div>{{ m.thinking }}</div>
+            </div>
 
-          <div v-if="m.meta" class="answer-meta">
-            <span>{{ m.meta.iters }} 轮</span>
-            <span>{{ m.meta.total_elapsed_ms }} ms</span>
-            <span v-if="m.meta.trace && m.meta.trace.length">工具 {{ m.meta.trace.length }} 次</span>
-            <span v-else>未调用工具</span>
+            <!-- 过程卡：工具调用轨迹。`tool_call` 只有入参摘要、`tool_result` 只有一句结论
+                 —— 后端**不推全文**（防淹没），所以这里也没有正文区。 -->
+            <div v-for="p in m.procs" :key="p.idx" class="proc">
+              <div class="proc-head">
+                <span v-if="p.status === 'running'" class="spin"></span>
+                <span v-else-if="p.status === 'ok'" class="tick" v-html="Icons.check"></span>
+                <span v-else class="cross" v-html="Icons.close"></span>
+                <span class="nm">{{ labelOf(p.tool) }}</span>
+                <span>{{ p.status === 'running' ? '调用中…' : p.status === 'ok' ? '已完成' : '失败' }}</span>
+                <span class="ms" v-if="p.ms">{{ p.ms }} ms</span>
+              </div>
+              <div v-if="p.args" class="proc-args">{{ p.args }}</div>
+              <div v-if="p.summary" class="proc-sum" :class="{ fail: p.status === 'fail' }">{{ p.summary }}</div>
+            </div>
+
+            <div v-if="m.answer || m.streaming" class="answer" :class="{ pending: !m.answer }">
+              <div v-if="m.answer" class="md" v-html="render(m.answer)"></div>
+              <span v-else>正在思考…</span>
+              <span v-if="m.streaming" class="caret"></span>
+            </div>
+
+            <div v-if="m.unfinished" class="answer-foot">
+              <span v-html="Icons.alert" style="width:13px;height:13px;flex-shrink:0;margin-top:2px;"></span>
+              <span>{{ m.unfinished }}</span>
+            </div>
+
+            <div v-if="m.err" class="chat-banner err" style="margin:0;">
+              <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
+              <div>{{ m.err }}</div>
+            </div>
+
+            <div v-if="m.meta" class="answer-meta">
+              <span>{{ m.meta.iters }} 轮</span>
+              <span>{{ m.meta.total_elapsed_ms }} ms</span>
+              <span v-if="m.meta.trace && m.meta.trace.length">工具 {{ m.meta.trace.length }} 次</span>
+              <span v-else>未调用工具</span>
+            </div>
           </div>
         </div>
       </div>
-    </div>
 
-    <div class="composer">
-      <div class="composer-box">
-        <textarea ref="taEl" v-model="input" rows="1" :placeholder="sending ? '正在处理…' : '例如：本月案件同比上升多少？按现行规程该怎么处置？'"
-                  @keydown.enter.exact.prevent="send" @input="autoGrow" :disabled="sending"></textarea>
-        <button v-if="sending" class="composer-send stop" @click="cancel" title="停止">
-          <span v-html="Icons.stop"></span>
-        </button>
-        <button v-else class="composer-send" :disabled="!input.trim()" @click="send" title="发送">
-          <span v-html="Icons.send"></span>
-        </button>
-      </div>
-      <div class="composer-foot">
-        <span>Enter 发送 · Shift+Enter 换行 · 最多 5 分钟</span>
-        <div class="foot-right">
-          <!-- 🔴 「新对话」是**服务端动作**（`POST /agent/conversation`，见 stores/app.js）：
-               只在前端清空、等下次提问再懒建的话，用户点完不提问直接刷新会被
-               `GET /agent/conversation` 按 `updated_at` 拉回**旧线程**，「新对话」静默失效。
-               ⚠️ 旧线程**不删**（服务端只是轮转）；本批没有任何 UI 能再走到它。 -->
-          <button class="new-conv" :disabled="sending" @click="startNew"
-                  title="开一条新的会话线程（当前这条仍保留在服务端）">
-            <span v-html="Icons.plus" style="width:13px;height:13px;"></span>新对话
+      <div class="composer">
+        <div class="composer-box">
+          <textarea ref="taEl" v-model="input" rows="1" :placeholder="sending ? '正在处理…' : '例如：本月案件同比上升多少？按现行规程该怎么处置？'"
+                    @keydown.enter.exact.prevent="send" @input="autoGrow" :disabled="sending"></textarea>
+          <button v-if="sending" class="composer-send stop" @click="cancel" title="停止">
+            <span v-html="Icons.stop"></span>
           </button>
-          <!-- 脱敏口径是**服务端上下文**（模型改不了，见 routes_agent._build_ctx），
-               但要不要开由用户定 —— 不暴露这个开关，agent 就永远查的明文。 -->
-          <label style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;">
-            <input type="checkbox" v-model="masking" :disabled="sending" style="cursor:pointer;">
-            数据脱敏
-          </label>
+          <button v-else class="composer-send" :disabled="!input.trim()" @click="send" title="发送">
+            <span v-html="Icons.send"></span>
+          </button>
+        </div>
+        <div class="composer-foot">
+          <span>Enter 发送 · Shift+Enter 换行 · 最多 5 分钟</span>
+          <div class="foot-right">
+            <!-- 🔴 「新对话」是**服务端动作**（`POST /agent/conversation`，见 stores/app.js）：
+                 只在前端清空、等下次提问再懒建的话，用户点完不提问直接刷新会被
+                 `GET /agent/conversation` 按 `updated_at` 拉回**旧线程**，「新对话」静默失效。
+                 ⚠️ 旧线程**不删**（服务端只是轮转）；本批没有任何 UI 能再走到它。 -->
+            <button class="new-conv" :disabled="sending" @click="startNew"
+                    title="开一条新的会话线程（当前这条仍保留在服务端）">
+              <span v-html="Icons.plus" style="width:13px;height:13px;"></span>新对话
+            </button>
+            <!-- 脱敏口径是**服务端上下文**（模型改不了，见 routes_agent._build_ctx），
+                 但要不要开由用户定 —— 不暴露这个开关，agent 就永远查的明文。 -->
+            <label style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;">
+              <input type="checkbox" v-model="masking" :disabled="sending" style="cursor:pointer;">
+              数据脱敏
+            </label>
+          </div>
         </div>
       </div>
     </div>
+
+    <!-- 执行轨迹（内部调试观测面板）—— 与主区**共用同一份 messages 状态**：
+         实时那一轮与刷新恢复那一轮因此长得一模一样，面板不需要自己的取数逻辑。 -->
+    <TracePanel v-if="showTrace" :messages="messages" :label-of="labelOf" />
   </div>
 </template>
 
@@ -129,6 +135,15 @@ import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
+import TracePanel from '../components/TracePanel.vue'
+
+/* 🔴 `showTrace` 由 App.vue 在**「执行轨迹」那一屏**传进来（见那里的 tab 定义）。
+   它没做成 ChatView 内部的一个开关按钮，是因为「能不能看轨迹」是**权限**问题：
+   非超管连这个屏（含 tab 本身）都不该出现在侧栏里 ⇒ 判定权在壳上，
+   而不是在组件里放一个"点了会 403"的按钮。 */
+defineProps({
+  showTrace: { type: Boolean, default: false },
+})
 
 const app = useAppStore()
 

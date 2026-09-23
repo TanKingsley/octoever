@@ -119,9 +119,23 @@ class TestFetcherForwardsRenderWait:
 
 
 class _FakePage:
+    """只实现 `fetch` 实际用到的那几口：on / goto / wait_for_load_state / content / close。
+
+    🔴 `on` **必须存在**：`fa95bef`（渲染抓取如实回传 HTTP 状态）让 `renderer.fetch` 一进来
+    就 `page.on("response", ...)`，而这一个文件里的替身当时漏了它 ⇒ 这个类的四条用例
+    （`TestRendererBoundedWait`）从那天起一直红，红的原因与它们要测的"等待预算"毫无关系。
+    本类**不触发**回调（这些用例只断言等待行为，不关心状态）—— 真要验状态回传的替身在
+    `tests/test_crawl_renderer.py`，那里的 `_FakePage` 会 `_fire`。
+    """
+
     def __init__(self, wait_error=None):
         self.calls = []
         self.error = wait_error
+        self.handlers = []
+
+    def on(self, event, fn):
+        if event == "response":
+            self.handlers.append(fn)
 
     async def goto(self, url, *, wait_until=None, timeout=None):
         self.calls.append(("goto", wait_until, timeout))

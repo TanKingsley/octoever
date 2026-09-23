@@ -231,6 +231,12 @@ async def test_iteration_cap_bounds_a_tool_looping_model(env, monkeypatch):
     assert len(out["agent_trace"]) == 4
     assert out["unfinished"], "触顶了却不说「未完成」—— 用户会以为这就是完整答案"
     assert "最大工具调用轮次" in out["unfinished"]
+    # 🔴 `iter` = **0 基轮次号**（`for i in range(max_iters)` 的那个 `i`）。
+    # 没有它，一条 trace 就只是扁平时序：看不出"失败之后下一轮换了什么招"。
+    assert [t["iter"] for t in out["agent_trace"]] == [0, 1, 2, 3], (
+        "轮次号不对 —— 跨轮因果（第 N 轮调了什么）全靠它，"
+        "`agent/stats.py` 的失败后换招统计也靠它"
+    )
 
 
 # ═══════════════════════════════════════════════════════════
@@ -292,6 +298,9 @@ async def test_single_tool_timeout_is_not_fatal(env, monkeypatch):
     assert [t["tool"] for t in out["agent_trace"]] == ["slow_tool", "fast_tool"]
     assert out["agent_trace"][0]["ok"] is False, "超时的工具被当成了成功"
     assert out["agent_trace"][1]["ok"] is True, "成功的工具被超时拖累了"
+    # 同一轮内的两个调用 `iter` **相同** —— 这正是它和 `tool`/`idx` 的区别：
+    # 「同一轮并行/连续调了两个」与「跨两轮各调一个」在扁平时序上长得一模一样。
+    assert [t["iter"] for t in out["agent_trace"]] == [0, 0]
     assert out["answer"], "一个工具超时就把整轮答案丢了"
     assert llm.calls == 2, "该继续跑第二轮合成答案"
 

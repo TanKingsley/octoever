@@ -1,0 +1,382 @@
+"""智能调度执行统计（`agent/stats.py` + `GET /api/v1/admin/agent/stats`）。
+
+这个文件守四件事，每件都对应一个"数字会骗人"的方向：
+
+1. **四个失败分支都要分得开**。旧口径只认"触顶/超时"两个 —— 而
+   `loop.py:488`（模型调用失败）和 `:541`（空答案）会**静默漏掉**，
+   于是"模型坏了"会被读成"任务做不完、需要加轮次/上规划器"，把结论引向错误的方向。
+2. 🔴 **主判据必须是文案，不是数值**。`iters >= max_iters` 在"最后一轮模型失败"时
+   也成立 ⇒ 数值判据会把模型故障记成触顶。本文件用一条**专门构造两判据矛盾**的
+   用例把这个决定钉住（`test_llm_error_on_last_round_is_not_iters_exhausted`）。
+3. **兜底桶 + 原文明细必须都活着**：`loop.py` 将来加了第五个分支、或有人改了措辞，
+   后果只能是"计数掉进 `other` 且原文看得见"，**不能是静默消失**。
+4. **覆盖范围要自报**：`iter` 是后加的 ⇒ 跨轮口径只覆盖一部分轮次，
+   响应里必须带着这个数字，否则读的人会把它当全量。
+
+🔴 每条标了「变异」的用例都做过变异验证 —— 本仓铁律：**没红的用例是空用例**。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from octoever.agent import stats
+from octoever.config import settings
+
+LOOP_SRC = Path(__file__).resolve().parent.parent / "src" / "octoever" / "agent" / "loop.py"
+
+TENANT = "default"
+
+#: `loop.py` 四处 `unfinished` 的**真实文案**（与源码逐字一致的形态）。
+TEXT_LLM_ERROR = "模型调用失败：ConnectionError('boom')"
+TEXT_ITERS = ("已达到最大工具调用轮次（4 轮）仍未得出结论。"
+              "以下是已取得的证据，请提问更聚焦一些。")
+TEXT_TIMEOUT = "处理超时（超过 240 秒）。以下是已完成部分的回答，可以追问以继续。"
+TEXT_EMPTY = "模型没有返回任何内容，请重试或换一种问法。"
+
+
+def _seed(*, unfinished: str = "", iters: int = 1, elapsed_ms: int = 1000,
+          trace: list | None = None, tenant_id: str = TENANT,
+          age_days: float = 0.0, created_at: datetime | None = None) -> str:
+    """直接落一行 `agent_turns`。
+
+    走模型而不是 `AgentConversationStore.append_turn` —— 后者把 `created_at`
+    钉成"此刻"且要求先有线程，而本文件要控的是**窗口**、`iters`、`elapsed_ms`
+    与 `trace` 的任意组合（`age_days` 就是为此）。
+    """
+    import uuid
+
+    from octoever.models.agent import AgentTurn
+    from octoever.models.base import get_meta_session
+
+    session = get_meta_session()
+    try:
+        row = AgentTurn(
+            id=uuid.uuid4().hex[:12],
+            tenant_id=tenant_id,
+            conversation_id=uuid.uuid4().hex[:12],
+            seq=1,
+            question="q", answer="a",
+            trace=list(trace or []),
+            unfinished=unfinished,
+            iters=iters,
+            elapsed_ms=elapsed_ms,
+            created_at=created_at or (datetime.now() - timedelta(days=age_days)),
+        )
+        session.add(row)
+        session.commit()
+        return row.id
+    finally:
+        session.close()
+
+
+def _entry(tool: str, ok: bool, *, it: int | None = 0) -> dict:
+    """一笔 trace —— 与 `loop.py` 的 `trace.append` 同形。"""
+    e = {"tool": tool, "args": "x=1", "ok": ok, "elapsed_ms": 10, "summary": "s"}
+    if it is not None:
+        e["iter"] = it
+    return e
+
+
+# ═══════════════════════════════════════════════════════════
+# 0. 硬耦合钉死：文案改了必须两处一起改
+# ═══════════════════════════════════════════════════════════
+
+def test_reason_prefixes_still_exist_in_loop():
+    """🔴 分桶前缀与 `loop.py` 的文案是**硬耦合** —— 扫源码钉住。
+
+    为什么用文本扫而不是 AST：这些是 **f-string 的片段**（`f"模型调用失败：{e}"`），
+    AST 取到的常量会把插值一起带进来，脆弱且难读；而"这两段字符串还在一处"正是
+    我们唯一要保证的事。
+
+    变异：把 `stats._REASON_BUCKETS` 里任一前缀改掉（或 `loop.py` 里改文案）⇒ 变红。
+    """
+    src = LOOP_SRC.read_text(encoding="utf-8")
+    for prefix, bucket in stats._REASON_BUCKETS:
+        assert prefix in src, (
+            f"分桶前缀「{prefix}」（桶 {bucket}）在 agent/loop.py 里找不到了 —— "
+            "要么是文案改了（两处必须一起改），要么是这个失败分支被删了"
+            "（那就要把桶也删掉，别留一个永远为 0 的桶）"
+        )
+    # 兜底桶不得与任何已知前缀同名，否则 `classify_unfinished` 的分支会互相遮蔽
+    assert stats.OTHER_BUCKET not in {name for _, name in stats._REASON_BUCKETS}
+
+
+def test_classify_unfinished_basics():
+    """四桶各归各位；空串 ⇒ `None`（正常结束，不是失败）。"""
+    assert stats.classify_unfinished("") is None
+    assert stats.classify_unfinished("   ") is None
+    assert stats.classify_unfinished(TEXT_LLM_ERROR) == "llm_error"
+    assert stats.classify_unfinished(TEXT_ITERS) == "iters_exhausted"
+    assert stats.classify_unfinished(TEXT_TIMEOUT) == "timeout"
+    assert stats.classify_unfinished(TEXT_EMPTY) == "empty_answer"
+    assert stats.classify_unfinished("以后新加的某种失败") == stats.OTHER_BUCKET
+
+
+# ═══════════════════════════════════════════════════════════
+# 1. 🔴 数值判据会误判 —— 这是"文本为主"的唯一理由
+# ═══════════════════════════════════════════════════════════
+
+def test_llm_error_on_last_round_is_not_counted_as_iters_exhausted():
+    """🔴 **模型在最后一轮失败**：`iters` 顶到上限，但原因**不是**轮次不够。
+
+    `loop.py` 的 `for … else`（触顶）与 `break`（模型调用失败）都可能让
+    `iters == max_iters` ⇒ 数值判据（`iters >= max_iters` 即触顶）在这里会**把
+    模型故障记成"轮次不够"**，进而把结论引向"加轮次/上规划器"。
+
+    所以：主判据是文案；数值判据**并列上报**，两者不一致正是要让人看见的东西。
+
+    变异：把 `overview` 改成按数值分桶（忽略文案）⇒ 本用例红。
+    """
+    max_iters = int(settings.agent_max_iters)
+    _seed(unfinished=TEXT_LLM_ERROR, iters=max_iters, elapsed_ms=1000)
+
+    out = stats.overview(days=30)
+
+    assert out["buckets"]["llm_error"] == 1
+    assert out["buckets"]["iters_exhausted"] == 0, (
+        "模型在最后一轮失败被记成了「触顶」—— 这会把结论引向「轮次不够，加轮次/上规划器」"
+    )
+    # 而数值判据**确实**说它触顶了 —— 两者并列，正是这条用例要展示的矛盾
+    assert out["cross_check"]["iters_exhausted"] == 1
+    assert out["cross_check"]["max_iters"] == max_iters
+
+
+def test_timeout_text_is_not_double_counted():
+    """超时那一行的 `iters` 通常远小于上限 ⇒ 两个判据一致，不重复计数。"""
+    _seed(unfinished=TEXT_TIMEOUT, iters=2, elapsed_ms=250_000)
+    out = stats.overview(days=30)
+    assert out["buckets"]["timeout"] == 1
+    assert out["buckets"]["iters_exhausted"] == 0
+    assert out["buckets"]["unfinished_total"] == 1
+    assert out["cross_check"]["timeout"] == 1
+
+
+# ═══════════════════════════════════════════════════════════
+# 2. 兜底桶 + 原文明细：未知原因不许静默消失
+# ═══════════════════════════════════════════════════════════
+
+def test_unknown_reason_lands_in_other_and_stays_visible():
+    """🔴 `loop.py` 将来加了第五个分支 / 改了措辞 ⇒ 必须**看得见**。
+
+    兜底桶非零 = "有个失败原因我没归类"；原文明细 = "是哪一个"。
+    只报桶不报原文 → 你知道有漏但不知道漏了什么；只报明细不报桶 → 数不出总量。
+
+    变异：删掉 `OTHER_BUCKET` 兜底（返回 None 或并进 timeout）⇒ 本用例红。
+    """
+    _seed(unfinished="将来才有的第五种失败原因")
+    _seed(unfinished=TEXT_ITERS, iters=4)
+
+    out = stats.overview(days=30)
+
+    assert out["buckets"][stats.OTHER_BUCKET] == 1
+    assert out["buckets"]["iters_exhausted"] == 1
+    assert out["buckets"]["unfinished_total"] == 2, "两行 unfinished，总量对不上"
+    texts = {r["text"]: r["count"] for r in out["unfinished_reasons"]}
+    assert texts["将来才有的第五种失败原因"] == 1
+    assert len(out["unfinished_reasons"]) == 2
+
+
+def test_reasons_detail_is_sorted_by_count_desc():
+    """明细按次数降序 —— 看的人第一眼要看到最常见的那一种。"""
+    for _ in range(3):
+        _seed(unfinished=TEXT_EMPTY)
+    _seed(unfinished=TEXT_TIMEOUT)
+
+    out = stats.overview(days=30)
+    assert [r["text"] for r in out["unfinished_reasons"]] == [TEXT_EMPTY, TEXT_TIMEOUT]
+
+
+# ═══════════════════════════════════════════════════════════
+# 3. 窗口 / 上限 / 覆盖范围
+# ═══════════════════════════════════════════════════════════
+
+def test_window_excludes_older_turns():
+    """窗口外的轮次不算 —— 否则"最近变差了"永远看不出来。
+
+    变异：去掉 `created_at >= cutoff` 条件 ⇒ 20 天前那行被算进来，本用例红。
+    """
+    _seed(unfinished=TEXT_ITERS, iters=4, age_days=180)
+    _seed()
+
+    assert stats.overview(days=30)["totals"]["turns"] == 1
+    assert stats.overview(days=365)["totals"]["turns"] == 2
+
+
+def test_window_is_clamped():
+    """`days` 被夹到 `[1, MAX_WINDOW_DAYS]` —— 无非是防止 `days=0` 静默变成空样本。"""
+    _seed()
+    assert stats.overview(days=0)["window"]["days"] == 1
+    assert stats.overview(days=99999)["window"]["days"] == stats.MAX_WINDOW_DAYS
+
+
+def test_truncated_is_reported_not_silent(monkeypatch):
+    """🔴 采样被行数上限截断时**必须自报** —— 静默截断 = "样本看起来挺小"的假象。
+
+    变异：去掉 `len(rows) > MAX_ROWS` 判断（恒 False）⇒ 本用例红。
+    """
+    monkeypatch.setattr(stats, "MAX_ROWS", 2)
+    for _ in range(3):
+        _seed()
+
+    out = stats.overview(days=30)
+    assert out["coverage"]["truncated"] is True
+    assert out["coverage"]["row_cap"] == 2
+    assert out["coverage"]["turns"] == 2
+
+
+def test_coverage_counts_turns_with_iter():
+    """🔴 `iter` 是后加的 ⇒ 跨轮口径只覆盖一部分轮次，这个数字必须在响应里。
+
+    一行带 `iter`、一行不带 ⇒ `turns_with_iter` 只能是 1。
+    变异：把 `turns_with_iter` 恒写成 `turns` ⇒ 本用例红。
+    """
+    _seed(trace=[_entry("t", True, it=0)])
+    _seed(trace=[_entry("t", True, it=None)])
+
+    out = stats.overview(days=30)
+    assert out["coverage"]["turns"] == 2
+    assert out["coverage"]["turns_with_trace"] == 2
+    assert out["coverage"]["turns_with_iter"] == 1, (
+        "把「有几行带 iter」写成了「有几行」—— 读的人会以为跨轮统计是全量的"
+    )
+
+
+# ═══════════════════════════════════════════════════════════
+# 4. 工具层：失败率 + "失败了之后换招了吗"
+# ═══════════════════════════════════════════════════════════
+
+def test_after_failure_classification():
+    """失败之后**下一笔**的三种去向要分得开。
+
+    - `["ok", "fail", "ok"]` ⇒ 一对 (fail → ok)
+    - 末尾失败 ⇒ 不算"下一笔"（`turn_ended`），因为它**没得换招**，
+      单列出来而不是混进失败率 —— 否则"失败了就没下文"会被读成"换招也失败"。
+    """
+    _seed(trace=[_entry("a", True), _entry("b", False), _entry("c", True)])
+    _seed(trace=[_entry("a", True), _entry("b", False)], unfinished=TEXT_ITERS, iters=4)
+
+    out = stats.overview(days=30)
+    tools = out["tools"]
+
+    assert tools["calls"] == 5
+    assert tools["failed"] == 2
+    assert tools["fail_ratio"] == pytest.approx(0.4)
+    af = tools["after_failure"]
+    assert af["pairs"] == 1 and af["next_ok"] == 1 and af["next_ok_ratio"] == 1.0
+    assert af["turn_ended"] == 1
+    assert af["turn_ended_unfinished"] == 1, "末尾失败且整轮没结论 —— 这是最坏的一种"
+
+
+def test_after_failure_ignores_non_dict_entries():
+    """`trace` 是 JSON 列 ⇒ 历史/脏数据里可能有非 dict 元素：**跳过，不许炸**。"""
+    _seed(trace=[_entry("a", True), "垃圾", None, _entry("b", False)])
+    out = stats.overview(days=30)
+    assert out["tools"]["calls"] == 2
+    assert out["tools"]["failed"] == 1
+
+
+# ═══════════════════════════════════════════════════════════
+# 5. 作用域：全平台 vs 下钻
+# ═══════════════════════════════════════════════════════════
+
+def test_per_tenant_breakdown_and_filter():
+    """🔴 超管的默认视角是**全平台**（取自己的租户会把"全平台多严重"变成"我多严重"）；
+    `tenant_id` 只用于下钻。
+
+    变异：把 `tenant_id` 默认取调用者的租户（或永远过滤）⇒ 本用例红。
+    """
+    _seed(unfinished=TEXT_ITERS, iters=4, tenant_id="t1")
+    _seed(tenant_id="t1")
+    _seed(unfinished=TEXT_TIMEOUT, elapsed_ms=250_000, tenant_id="t2")
+
+    all_out = stats.overview(days=30)
+    assert all_out["totals"]["turns"] == 3
+    assert [t["tenant_id"] for t in all_out["per_tenant"]] == ["t1", "t2"], "按轮次降序"
+    assert all_out["per_tenant"][0]["unfinished"] == 1
+    assert all_out["per_tenant"][0]["buckets"] == {"iters_exhausted": 1}
+
+    one = stats.overview(tenant_id="t2", days=30)
+    assert one["totals"]["turns"] == 1
+    assert one["buckets"]["timeout"] == 1
+    assert one["buckets"]["iters_exhausted"] == 0
+
+
+def test_empty_db_is_all_zero_not_an_error():
+    """空库（新部署）⇒ 全 0，**不是**异常：`ratio` 不能变成除零。"""
+    out = stats.overview(days=30)
+    assert out["totals"] == {"turns": 0, "unfinished": 0, "unfinished_ratio": 0.0,
+                             "avg_iters": 0.0, "avg_elapsed_ms": 0}
+    assert out["unfinished_reasons"] == []
+    assert out["tools"]["fail_ratio"] == 0.0
+    assert out["tools"]["after_failure"]["next_ok_ratio"] == 0.0
+
+
+# ═══════════════════════════════════════════════════════════
+# 6. HTTP 面：闸门 + 形状
+# ═══════════════════════════════════════════════════════════
+
+JWT_SECRET = "test-secret-for-agent-stats-0123456789"
+STATS_URL = "/api/v1/admin/agent/stats"
+
+
+def _token(username: str, role: str, tenant_id: str = "default") -> str:
+    import octoever.config as _config
+    _config.settings.jwt_secret = JWT_SECRET
+    from octoever.auth.jwt_handler import create_token
+    from octoever.auth.user_store import UserStore
+    UserStore().create(username, "Dummy@12345", tenant_id, role=role)
+    return create_token(username, tenant_id, role)
+
+
+def _client(role: str):
+    from fastapi.testclient import TestClient
+
+    from octoever.main import app
+    return TestClient(app, headers={
+        "Authorization": f"Bearer {_token(f'u_{role}', role)}"})
+
+
+def test_stats_requires_super_admin():
+    """🔴 这是"看业务数据汇总"的面 ⇒ 低于 super_admin 一律 403。
+
+    变异：把 `_require_super_admin` 换成 `_require_admin` ⇒ 本用例红。
+    """
+    _seed(unfinished=TEXT_ITERS, iters=4)
+    for role in ("viewer", "analyst", "admin"):
+        r = _client(role).get(STATS_URL)
+        assert r.status_code == 403, f"{role} 拿到了执行统计：{r.status_code}"
+
+
+def test_stats_endpoint_shape_and_buckets():
+    """超管拿到的是分好桶的统计，且**默认全平台**（不带 tenant_id 也能用）。"""
+    _seed(unfinished=TEXT_LLM_ERROR, iters=4)
+    _seed(unfinished=TEXT_EMPTY)
+
+    r = _client("super_admin").get(STATS_URL)
+    assert r.status_code == 200, r.text
+    body = r.json()
+
+    assert body["buckets"]["llm_error"] == 1
+    assert body["buckets"]["empty_answer"] == 1
+    assert body["buckets"]["other"] == 0, "有未归类的原因 —— 说明分桶该更新了"
+    assert body["coverage"]["turns"] == 2
+    # 工具集大小**有意不在这个端点**（唯一真值是 GET /api/v1/agent/tools）
+    assert "toolsets" not in body
+    assert "工具集大小不在这里" in body["note"]
+
+
+def test_stats_tenant_drilldown_via_query():
+    """`?tenant_id=` 下钻；给了不存在的租户 ⇒ 全 0 而不是 404（只读统计不玩 404）。"""
+    _seed(unfinished=TEXT_ITERS, iters=4, tenant_id="t1")
+    _seed(tenant_id="t1")
+
+    c = _client("super_admin")
+    one = c.get(STATS_URL, params={"tenant_id": "t1"}).json()
+    assert one["totals"]["turns"] == 2
+
+    none = c.get(STATS_URL, params={"tenant_id": "nope"}).json()
+    assert none["totals"]["turns"] == 0

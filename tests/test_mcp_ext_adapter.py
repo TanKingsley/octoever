@@ -58,14 +58,32 @@ def _remote(name="fetch_page", *, description="取一个页面", schema=_UNSET, 
 
 @pytest.fixture
 def wired(monkeypatch):
-    """把装配路径的三处外部依赖换成可控的：平台配置 / 租户开关 / 发现缓存。"""
+    """把装配路径的四处外部依赖换成可控的：平台配置 / 租户开关 / 空间能力包闸门 / 发现缓存。
+
+    🔴 **`mcp_ext_skills` 必须一起 patch**（⑥ 加的空间侧逐能力包闸门）。不补这一行的话，
+    这一批用例会去**读真库**、拿到空集合 ⇒ 每个能力包都被判成"本空间没勾"
+    ⇒ **全部装配出 0 个 spec** ⇒ 集体变红，而红的原因和它们各自要测的东西毫无关系。
+
+    默认值取"**这个空间勾了平台上配的每一个包**" —— 保持既有用例的原意：
+    它们测的是**平台侧**那几道闸门，不是空间侧这道。
+    """
+    import octoever.mcp_ext as mcp_ext_pkg
     import octoever.mcp_ext.config_store as cs
 
-    def _wire(servers, *, allow=(), enabled=True, tenant_on=True):
+    def _wire(servers, *, allow=(), enabled=True, tenant_on=True, space_keys=None):
         cfg = {"enabled": enabled, "internal_host_allowlist": list(allow),
                "servers": servers}
         monkeypatch.setattr(cs, "load_config", lambda **kw: cfg)
         monkeypatch.setattr(loader, "mcp_ext_enabled", lambda _tid: tenant_on)
+        if space_keys is None:
+            keys = frozenset(
+                mcp_ext_pkg.skill_key(s["id"], sk["id"])
+                for s in servers
+                for sk in cs.skills_of(s)
+            )
+        else:
+            keys = frozenset(space_keys)
+        monkeypatch.setattr(loader, "mcp_ext_skills", lambda _tid: keys)
         return cfg
 
     return _wire

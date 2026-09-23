@@ -93,9 +93,18 @@ class AgentTurn(Base):
     seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     question: Mapped[str] = mapped_column(Text, default="")
     answer: Mapped[str] = mapped_column(Text, default="")
-    # agent_trace：工具名/成败/耗时。前端**恢复时按它重绘过程卡**，
-    # 所以字段名必须与 SSE `tool_result` 事件逐字一致（`tool` / `ok` / `elapsed_ms`），
+    # agent_trace：一笔一个工具调用，字段由 `agent/loop.py` 的 `trace.append` 定义。
+    # 前端**恢复时按它重绘过程卡** —— 所以它与 SSE `tool_result` 事件**共有的那几个键**
+    # （`tool` / `ok` / `elapsed_ms` / `summary`）必须逐字一致，
     # 否则「实时渲染的样子」和「刷新后恢复的样子」会不一样。
+    #
+    # 🔴 **实际字段有六个，不是三个**（旧注释只列了共有的三个，会让下一个人以为
+    # 「trace 里没有入参」而放弃一个本来做得成的功能）：
+    #   `tool` · `iter`（0 基轮次号，2026-09 起）· `args`（截断 160）·
+    #   `ok` · `elapsed_ms` · `summary`（截断 120）
+    # `iter` 与 `args` **只在库里**，SSE 事件里没有（那边用 `idx="轮.slot"` 表达轮次）
+    # ⇒ 加字段时**不必**回头改 SSE 事件，但**必须**同步本注释与
+    # `agent/conversation_store.py::_turn_dict` 的注释（两处都是字段表的副本）。
     trace: Mapped[list] = mapped_column(JSON, default=list)
     # 触顶/超时原因**文本**（不是 bool）—— 刷新恢复后仍要看得到这条排障信息。
     # ⚠️ 非空的轮次**不进下一轮的历史**（截断的结论当完整答案回灌，模型会把半截当事实）。

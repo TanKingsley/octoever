@@ -204,3 +204,9 @@ def init_meta_db() -> None:
         ensure_agent_conversation_tables(engine)
     except Exception as e:
         logger.warning(f"⚠️ agent 会话表建表失败（不影响启动，智能调度回车即报错）: {e}")
+    # mcp_ext_calls 建表（⑤ P1 外部工具每日硬配额；缺表**不报错**，只会让配额静默失效）
+    try:
+        from .utilities import ensure_mcp_ext_calls_table
+        ensure_mcp_ext_calls_table(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ mcp_ext_calls 建表失败（不影响启动，外部工具每日配额会静默失效）: {e}")

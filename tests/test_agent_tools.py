@@ -81,6 +81,99 @@ def test_empty_toolset_says_why(monkeypatch):
 
 
 # ═══════════════════════════════════════════════════════════
+# 1b. ⑥「一个能力包都没勾」那一支 —— **顺序即契约**
+# ═══════════════════════════════════════════════════════════
+
+def _stub_mcp_ext(monkeypatch, *, enabled=True, avail=0, granted=0, **status):
+    """把外部工具的三处探测一起打桩（`status` 的键按 `loader.status` 的真实形状给全）。"""
+    from octoever.mcp_ext import loader
+    st = {"platform_enabled": True, "quota_limit": 0, "quota_used": 0,
+          "breaker_open_servers": [], "servers_configured": 1, "servers_ready": 1,
+          "last_error": ""}
+    st.update(status)
+    monkeypatch.setattr(loader, "status", lambda _t: dict(st))
+    monkeypatch.setattr(loader, "mcp_ext_enabled", lambda _t: enabled)
+    monkeypatch.setattr(loader, "skills_gate_summary", lambda _t: (avail, granted))
+
+
+def test_empty_toolset_names_the_skills_gate(monkeypatch):
+    """🔴 ⑥ 起：**开通了外部工具但一个能力包都没勾**时必须说这一句，而不是"服务不可用"。
+
+    这是**升级悬崖**唯一的出口：升级到 ⑥ 之后每个已开通空间的能力包数都是 0，
+    而它在装配层与「没开通」「发现失败」**完全同形**。不说出来，管理员只会看到
+    agent「答非所问」，然后去「重新检测服务」——那是白跑一趟。
+
+    变异：删掉那一支（或把条件写成 `if granted:`）⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"nl2sql": True})
+    _stub_mcp_ext(monkeypatch, avail=3, granted=0)
+    reason = empty_toolset_reason("t_agent")
+    assert "能力包" in reason, f"升级悬崖是静默的：{reason!r}"
+    assert "3" in reason, "没说平台上有几个可用的包（管理员无从判断是不是自己漏勾）"
+
+
+def test_skills_gate_branch_precedes_servers_ready(monkeypatch):
+    """🔴 **位置**：那一支必须在 `servers_ready == 0` 那条**之前**（顺序是契约）。
+
+    为什么这条要单独钉：空间一个包都没勾时，**每个服务都健康**也照样一个工具都没有 ——
+    这时 `servers_ready` 恰好为 0 也别无二致，两支的文案在这个场景下**同时成立**，
+    所以"哪支先命中"完全由代码顺序决定。排在后面 ⇒ ⑥ 的文案是**死代码**，
+    用户被指向「重新检测服务」（他做完了也不会有任何变化）。
+
+    变异：把 ⑥ 那一支挪到 `servers_ready` 检查**之后** ⇒ 本用例红。
+    """
+    _stub_features(monkeypatch, {"nl2sql": True})
+    _stub_mcp_ext(monkeypatch, avail=2, granted=0,
+                  servers_configured=2, servers_ready=0, last_error="连接超时")
+    reason = empty_toolset_reason("t_agent")
+    assert "能力包" in reason, f"被「服务不可用」那支抢先了：{reason!r}"
+    assert "都不可用" not in reason, "两支的文案混在了一起（动作相反：勾选 vs 排查连接）"
+
+
+def test_skills_gate_branch_explains_action_not_diagnosis(monkeypatch):
+    """文案必须指到**空间管理员自己能做完的那个动作**（勾选），而不是平台排障。"""
+    _stub_features(monkeypatch, {"nl2sql": True})
+    _stub_mcp_ext(monkeypatch, avail=1, granted=0)
+    reason = empty_toolset_reason("t_agent")
+    assert "勾选" in reason and "空间" in reason, reason
+
+
+@pytest.mark.parametrize("case,kw", [
+    # ① 勾了至少一个包 ⇒ 这一支不该说话（工具集为空的病因另有其人）
+    ("granted", {"avail": 3, "granted": 1}),
+    # ② 平台压根没配包 ⇒ `avail == 0`，落到底部兜底才对
+    ("no_packs", {"avail": 0, "granted": 0}),
+])
+def test_skills_gate_branch_is_silent_when_not_applicable(monkeypatch, case, kw):
+    """成对断言：**不该说话时一个字都不许说**（否则它会盖住真正的病因）。
+
+    `avail and not granted` 两个条件都要 —— 少了 `avail`，平台没配包时会去让管理员
+    「勾选」一个不存在的包；少了 `not granted`，已经勾好的空间会被反复劝去勾选。
+
+    变异：把条件写成 `if avail:` 或 `if not granted:` ⇒ 本用例红。
+    """
+    _stub_features(monkeypatch, {"nl2sql": True})
+    _stub_mcp_ext(monkeypatch, servers_configured=1, servers_ready=0, **kw)
+    reason = empty_toolset_reason("t_agent")
+    assert "能力包" not in reason, f"[{case}] 不该说话时说话了：{reason!r}"
+    assert "都不可用" in reason, f"[{case}] 没落到下一支：{reason!r}"
+
+
+def test_skills_gate_branch_requires_tenant_switch(monkeypatch):
+    """🔴 ⑥ 那一支的前置是**本空间开通了外部工具**（`mcp_ext_enabled`）。
+
+    没开通外部工具的空间去读"勾选能力包"是**指错地方**：他的工具箱是空的，
+    该做的是「空间设置 → 外部工具」那道开关，不是逐包勾选。
+
+    变异：去掉 `if loader.mcp_ext_enabled(tenant_id):` 那层 ⇒ 本用例红。
+    """
+    _stub_features(monkeypatch, {"nl2sql": True})
+    _stub_mcp_ext(monkeypatch, enabled=False, avail=3, granted=0)
+    reason = empty_toolset_reason("t_agent")
+    assert "能力包" not in reason, f"没开通外部工具的空间被劝去勾包：{reason!r}"
+
+
+# ═══════════════════════════════════════════════════════════
 # 2. 注册表里没有写工具（用例 #24）
 # ═══════════════════════════════════════════════════════════
 

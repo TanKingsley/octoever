@@ -45,6 +45,80 @@ def describe_exception(exc: BaseException, tool_name: str) -> str:
         return f"调用外部工具 {tool_name} 失败（无法识别的错误）。"
 
 
+def is_transient(exc: BaseException) -> bool:
+    """这次失败**重试有可能成功**吗？—— 熔断的计入判据（P1）。
+
+    🔴 **只把暂时性故障计进熔断。** 确定性失败计进去是**有害**的，不只是没用：
+    一个凭据过期的配置错误会让该 server 看起来「挂了」，把管理员的排查方向
+    从自己的凭据指向第三方的日志 —— 而那正是 `_describe` 里那条「不归因」注释
+    要避免的事。
+
+    判据位置有意放在**本文件**：`_describe` 已经把"对方的问题 vs 本平台的问题"
+    逐类分好了，在 `breaker.py` 里抄第二份必然与这里漂移。
+
+    | 计入（重试可能成功） | 不计入（确定性） |
+    |---|---|
+    | `TimeoutError`（连接/读超时） | `is_error: true` 业务错误（**根本走不到这里**，见下） |
+    | 🔴 `asyncio.CancelledError`（见下） | HTTP 401/403（凭据被拒 —— 重试无用，换凭据才有用） |
+    | httpx2 `Connect*` / `Transport*` / `Read*` / `Write*` | 🔴 `ResponseTooLarge`（**我们自己的闸门**，参数不变则永远复现） |
+    | `MCPError` 协议层错误 | `UNSUPPORTED_PROTOCOL_VERSION`（对方版本不会自己变） |
+    | HTTP 5xx（对方内部故障） | **兜底一律不计**（原因可能来自我们自己，见 `_describe` 末段） |
+
+    🔴 **`CancelledError` 必须计入 —— 这是本函数最容易写错的一条。**
+    `agent/loop.py:367` 用 `asyncio.wait_for(..., timeout=agent_tool_mcp_timeout)` 包着调用，
+    而 30s 一到，**`_handler` 内部收到的是 `CancelledError`，不是 `TimeoutError`**
+    （`TimeoutError` 只抛给 `wait_for` 的调用方，那里是 `loop.py`，不是我们）。
+    ⇒ 不认它的话，**超时这一类故障永远不跳闸**，而超时恰恰是 §7.6 要挡的主要形态
+    （第三方不响应时，用户每次都白等 30s）。
+
+    ⚠️ 代价是进程关闭 / 客户端断开时的取消也会计一次。可以接受：
+    那是**内存态**，随进程一起消失；且"一次没跑完的外部调用"按事实本就该计。
+
+    ⚠️ `is_error: true` 不在此函数的射程内：它**不是异常**，是正常返回
+    （`loader._handler` 里 `_format_result` 之后那个分支）⇒ 调用点必须**两处都判**
+    —— 只靠本函数会在"远端返回业务错误"时错误地记成成功或失败。
+    """
+    import asyncio
+
+    from mcp import MCPError
+    from mcp_types.jsonrpc import UNSUPPORTED_PROTOCOL_VERSION
+
+    # 🔴 见 docstring：`wait_for` 的时间预算用尽时，我们收到的是这个
+    if isinstance(exc, asyncio.CancelledError):
+        return True
+
+    # 🔴 自有闸门触发，不是对方故障（同 `_describe` 的第一支）
+    if isinstance(exc, ResponseTooLarge):
+        return False
+
+    # 对方明确拒绝我们：凭据过期 / 配额被停 / IP 未放行 —— 重试一万次也是同一个结果
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int):
+        if status in (401, 403):
+            return False
+        if 500 <= status < 600:
+            return True   # 对方内部故障，通常自愈
+        if 400 <= status < 500:
+            return False  # 4xx（401/403 之外）也是确定性拒绝
+
+    if isinstance(exc, MCPError):
+        # 版本不兼容是确定性的（对方不会自己升级），与 `_describe` 的判据保持一致
+        return getattr(exc, "code", None) != UNSUPPORTED_PROTOCOL_VERSION
+
+    if isinstance(exc, TimeoutError):
+        return True
+
+    # 连接类：按**类名**判，不 import 具体异常（同 `_describe` 的理由：
+    # 它们是 httpx2 的实现细节，收敛成一个判断更稳）
+    name = _kind_of(exc)
+    if "Connect" in name or "Transport" in name or "Read" in name or "Write" in name:
+        return True
+
+    # 🔴 兜底**不计**：走到这里的原因可能来自我们自己（凭据解密失败、配置被改坏、
+    # 名字对不上）。判成暂时性 = 拿我们自己的 bug 去惩罚第三方 ⇒ 保守方向是**不计**。
+    return False
+
+
 def _describe(exc: BaseException, tool_name: str) -> str:
     from mcp import MCPError
     from mcp_types.jsonrpc import UNSUPPORTED_PROTOCOL_VERSION

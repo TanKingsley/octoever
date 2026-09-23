@@ -64,6 +64,12 @@ async def get_mcp_ext(request: Request):
     # 附上发现现状：管理员最常问的是"配了、为什么用不了"，
     # 这里直接告诉他"有几个 server 连上了、发现了几个工具"。
     cfg["status"] = loader.status()
+    # 🔴 ⑥ 孤儿能力包（D12）：包指向的远端工具在**发现结果**里找不到了。
+    # 单独一个顶层键、**不进 `status()`** —— 判据见 `loader.orphans_by_server`
+    # （要给"全部 server × 缓存条目"逐个比对，而 `status()` 在
+    # `empty_toolset_reason` 的**热路径**上，放进去等于每问一次都算一遍）。
+    # 只有非空的 server 才出现在这里（前端不用判空数组）。
+    cfg["orphans"] = loader.orphans_by_server()
     return cfg
 
 

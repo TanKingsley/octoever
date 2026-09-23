@@ -511,6 +511,15 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                         tc, specs, ctx, i, slot, emit)
                     trace.append({
                         "tool": tc.get("name") or "",
+                        # 🔴 轮次号（0 基，`for i in range(max_iters)` 的那个 `i`）。
+                        # 没有它，一条 `trace` 就只是**扁平时序**：能看出调了几次工具、
+                        # 谁失败了，但**看不出"第 2 轮一口气调了 2 个"**（同一轮内 `slot`
+                        # 递增、`iter` 相同），也看不出"失败之后**下一轮**换了什么招"
+                        # （跨轮的因果需要轮边界）。
+                        # ⚠️ 不在 SSE 的 `tool_result` 事件里（那里用 `idx="轮.slot"` 表示同一件事），
+                        # 只有落库的 trace 有它 ⇒ 历史轮次（本行上线前）没有这个键，
+                        # 读方（`agent/stats.py`）必须按"缺键 = 未知"处理，别当 0。
+                        "iter": i,
                         "args": _brief_args(tc.get("args") or {}),
                         "ok": ok,
                         "elapsed_ms": elapsed_ms,

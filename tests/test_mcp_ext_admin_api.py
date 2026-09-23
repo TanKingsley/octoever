@@ -235,6 +235,107 @@ def test_probe_requires_id_and_url(sa_client):
                           json={"id": "legal"}).status_code == 400
 
 
+def test_probe_returns_the_input_schema(sa_client):
+    """🔴 探针要回**入参 schema**：能力包的「入参规矩」是按**参数名**写的，而参数名
+    只有对方知道（`@_fake_discovery` 给的 `echo` 有一个 `text` 入参）。
+
+    这条**不考"页面画得对不对"**，只钉住这个事实：**这个键真的被发出来了**。
+    缺了它的症状在管理面**完全不可见** —— 表单照样渲染、保存照样成功，
+    只是参数名只能靠猜，猜错时那条规矩**永不生效且不报错**（全屏绿的死规矩）。
+    ⇒ 删掉 `loader.probe` 里那行 `input_schema` 本用例必红。
+    """
+    r = sa_client.post("/api/v1/admin/mcp-ext/probe",
+                      json={"id": "legal", "url": "https://mcp.example.com/mcp"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is True, body
+
+    echo = next(t for t in body["tools"] if t["name"] == "echo")
+    assert echo["input_schema"] == {
+        "type": "object", "properties": {"text": {"type": "string"}}}
+    # 形状统一：**每一个**工具都带这个键（前端不必判键存在）
+    assert all("input_schema" in t for t in body["tools"])
+
+
+# ═══════════════════════════════════════════════════════════
+# 3b. ⑥ 能力包：HTTP 面的往返、人话 400、孤儿信号
+# ═══════════════════════════════════════════════════════════
+
+def _skill(sid="a", tool="echo", **over):
+    sk = {"id": sid, "tool": tool, "enabled": True}
+    sk.update(over)
+    return sk
+
+
+def test_skills_round_trip_through_the_admin_api(sa_client):
+    """`PUT` → `GET` 往返：能力包**逐字段原样回来**（前端要靠它编辑）。
+
+    变异：`config_for_api` 不回显 `skills`（或 `save_config` 重建时把它丢了）
+    ⇒ 变红。症状是"保存成功，但界面上的包全没了"——与 ④/⑤ 同一类失败。
+    """
+    r = sa_client.put("/api/v1/admin/mcp-ext", json=_payload(servers=[{
+        "id": "legal", "url": "https://mcp.example.com/mcp", "enabled": True, "tools": {},
+        "skills": [_skill("law_search", name="法规检索",
+                          description="查法规原文", rules={"url": {"hosts": ["gov.cn"]}},
+                          post={"phone": True, "max_chars": 2000})]}]))
+    assert r.status_code == 200, r.text
+
+    sk = sa_client.get("/api/v1/admin/mcp-ext").json()["servers"][0]["skills"][0]
+    assert sk["id"] == "law_search" and sk["tool"] == "echo" and sk["enabled"] is True
+    assert sk["name"] == "法规检索" and sk["description"] == "查法规原文"
+    assert sk["rules"] == {"url": {"hosts": ["gov.cn"]}}
+    assert sk["post"] == {"phone": True, "max_chars": 2000}
+
+
+def test_bad_skills_are_400_not_500(sa_client):
+    """🔴 能力包写错 ⇒ **400 + 人话**（不是 500，也不是静默丢掉那个包）。
+
+    静默丢的症状最坏：管理员对着屏幕看到包配好了，库里却没有 —— 而工具**照样能调**，
+    于是他以为域名收窄生效了。变异：`skills` 的校验抛的不是 `ConfigError` ⇒ 变红。
+    """
+    cases = [
+        ("skills 不是数组", {"skills": {"a": {}}}),
+        ("id 撞名", {"skills": [_skill("dup"), _skill("dup")]}),
+        ("id 不是合法形状", {"skills": [_skill("有中文")]}),
+        ("hosts 是空数组（歧义）", {"skills": [_skill(rules={"url": {"hosts": []}})]}),
+        ("rules 里有拼错的键", {"skills": [_skill(rules={"url": {"host": ["gov.cn"]}})]}),
+        ("post 里有拼错的键", {"skills": [_skill(post={"mask": True})]}),
+    ]
+    for why, over in cases:
+        payload = _payload(servers=[{"id": "legal", "url": "https://mcp.example.com/mcp",
+                                     "enabled": True, "tools": {}, **over}])
+        r = sa_client.put("/api/v1/admin/mcp-ext", json=payload)
+        assert r.status_code == 400, f"[{why}] 没有 400：{r.status_code} {r.text}"
+        assert r.json()["detail"], f"[{why}] 400 但没给原因"
+    assert get_override(cs.KEY) is None, "校验失败却写了库"
+
+
+def test_get_reports_orphan_skills(sa_client):
+    """🔴 `orphans` 出现在 `GET` 的**顶层**（D12：不进 `status()`）。
+
+    假发现固定返回 `echo` ⇒ 指向 `gone` 的包就是孤儿，指向 `echo` 的**不是**
+    （成对断言：一个恒报全部或恒报空的实现过不了这两半）。
+
+    变异：`get_mcp_ext` 不加 `cfg["orphans"]`（或改成恒 `{}`）⇒ 变红。
+    """
+    sa_client.put("/api/v1/admin/mcp-ext", json=_payload(servers=[{
+        "id": "legal", "url": "https://mcp.example.com/mcp", "enabled": True, "tools": {},
+        "skills": [_skill("good", tool="echo"), _skill("lost", tool="gone")]}]))
+    body = sa_client.get("/api/v1/admin/mcp-ext").json()
+    assert body["orphans"] == {"legal": [{"skill_id": "lost", "remote_tool": "gone"}]}
+    # 顺带钉住"孤儿**不是** status 的键"（那个集合被 `test_mcp_ext_status_keys.py`
+    # 钉死为恰好 10 个，且它在 `empty_toolset_reason` 的热路径上）
+    assert "orphans" not in body["status"]
+
+
+def test_get_orphans_is_empty_when_every_pack_resolves(sa_client):
+    """成对的一半：没有孤儿时那是个**空 dict**（前端 `Object.keys(...).length` 直接可用）。"""
+    sa_client.put("/api/v1/admin/mcp-ext", json=_payload(servers=[{
+        "id": "legal", "url": "https://mcp.example.com/mcp", "enabled": True, "tools": {},
+        "skills": [_skill("good", tool="echo")]}]))
+    assert sa_client.get("/api/v1/admin/mcp-ext").json()["orphans"] == {}
+
+
 # ═══════════════════════════════════════════════════════════
 # 4. 审计
 # ═══════════════════════════════════════════════════════════

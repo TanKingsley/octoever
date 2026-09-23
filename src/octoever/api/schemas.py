@@ -539,6 +539,9 @@ class TenantUpdateRequest(BaseModel):
     # 🔴 **与 features 的默认值方向相反**：这里缺键 = 关（未开通），
     # 所以**前端回显时拿到的一定是归一后的显式 `{"enabled": false}`**（见 TenantOut）——
     # 否则前端只能靠"键不存在"去猜，而猜错的方向是把第三方工具面开给客户。
+    # ⑥ 起多一个 `skills` 子键：`{"enabled": bool, "skills": {"<服务id>/<能力包id>": bool}}`。
+    # ⚠️ 值必须是**真布尔**（路由里 400 拒绝其它类型）—— 读侧只认 `is True`，
+    # 写侧若把 `"true"` / `1` / `{}` 宽容成 True，就是**静默开通一个第三方工具面**。
     mcp_ext: dict | None = None
 
 class TenantOut(BaseModel):
@@ -551,9 +554,11 @@ class TenantOut(BaseModel):
     # ✅ 已按「缺键 = 开」归一化（utils.tenant_features.features_of）—— 三个键恒存在。
     # 存量租户读出来是 {}，直接下发空 dict 会让前端把三个模块都画成关闭。
     features: dict[str, bool] = Field(default_factory=dict)
-    # ✅ 已按「缺键 = 关」归一化 —— 恒为 `{"enabled": bool}`。
+    # ✅ 已按「缺键 = 关」归一化 —— 恒为 `{"enabled": bool, "skills": {<键>: true}}`。
     # ⚠️ 与上一行的方向**相反**，别顺手抄 features 的写法（抄错 = 前端以为已开通）。
-    mcp_ext: dict = Field(default_factory=lambda: {"enabled": False})
+    # 🔴 `skills` **恒在**（哪怕空对象）：缺了它前端回显不出已勾的包，
+    # 用户随手保存一次（改个名字）就把这个空间的勾选全丢掉。
+    mcp_ext: dict = Field(default_factory=lambda: {"enabled": False, "skills": {}})
 
 class TenantSwitchRequest(BaseModel):
     tenant_id: str = Field(..., min_length=1, max_length=64)

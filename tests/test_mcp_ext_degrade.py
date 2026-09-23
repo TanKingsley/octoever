@@ -123,6 +123,14 @@ def _wire(monkeypatch, servers):
     cfg = {"enabled": True, "internal_host_allowlist": [], "servers": servers}
     monkeypatch.setattr(cs, "load_config", lambda **kw: cfg)
     monkeypatch.setattr(loader, "mcp_ext_enabled", lambda _t: True)
+    # 🔴 ⑥ 起空间侧还有一道**逐能力包**的闸门（`mcp_ext.skills`）。本文件测的是
+    # **退化行为**（配置炸了 / 发现失败 / 缓存过期），全部发生在平台侧 ⇒
+    # 这里一律让"空间勾了平台上配的每一个包"，否则它们会去读真库、拿到空集合、
+    # **集体变成"什么都没装配"**，而红的原因与它们各自要测的东西毫无关系。
+    # ⚠️ 用**生产同一个实现**算键（`skills_of` + `skill_key`）—— 别在测试里手拼 `/`。
+    from octoever.mcp_ext import skill_key
+    keys = {skill_key(s["id"], sk["id"]) for s in servers for sk in cs.skills_of(s)}
+    monkeypatch.setattr(loader, "mcp_ext_skills", lambda _t: frozenset(keys))
 
 
 def test_failed_discovery_clears_stale_cache_and_still_runs(monkeypatch):

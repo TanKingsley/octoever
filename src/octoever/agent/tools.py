@@ -380,7 +380,17 @@ def empty_toolset_reason(tenant_id: str) -> str:
     全都表现为"装配不上"。没有这一支，管理员唯一的线索就是「没有可用的工具」，
     只能靠翻日志（而这恰恰是设计稿 §7.5 要避免的）。
 
-    跳闸 / 超配额两支属 P1（本批不含熔断与配额）。
+    ## 🔴 四个出口一个形状：发现失败 / **正在跳闸** / **已超配额** / **一个能力包都没勾**
+
+    后三支是 ⑤ P1 与 ⑥ 加的。它们与"发现失败"在**装配层**完全同形（都是不挂 + 空列表），
+    所以必须在这里分开说 —— 否则管理员看到的永远是
+    「已配置 N 个外部服务，但当前都不可用 / 请检查是否可访问」，
+    而真相可能是「你在冷却期」「你今天超额了」「你一个包都没勾」，三者的动作完全相反。
+
+    🔴 **顺序是契约**：下面这几支必须排在 `servers_ready == 0` 那条**之前**。
+    跳闸与超配额**恰好**表现为 `servers_ready == 0` ⇒ 排在后面就永远命中不了，
+    新写的文案是死代码（用例盯这一点）。⑥ 那一支同理偏爱更早：
+    空间一个包都没勾时，就算每个服务都健康也照样一个工具都没有。
     """
     from ..utils.tenant_features import get_features
 
@@ -391,13 +401,43 @@ def empty_toolset_reason(tenant_id: str) -> str:
     try:
         from ..mcp_ext import loader
 
-        st = loader.status()
+        st = loader.status(tenant_id)
     except Exception:  # noqa: BLE001 —— 解释失败不该让问答失败
         return "当前空间没有可用的工具。"
-    if st["platform_enabled"] and not st["servers_configured"]:
+    if not st["platform_enabled"]:
+        return "当前空间没有可用的工具。"
+    # ---- P1 第一支：超配额（最可行动 —— 要管理员改配额或等明天）----
+    limit = int(st.get("quota_limit") or 0)
+    if limit > 0 and int(st.get("quota_used") or 0) >= limit:
+        return (f"本空间今日外部工具调用已达上限（{limit} 次），"
+                "外部工具今天不再可用，**明日自动恢复**。"
+                "如需提高上限请管理员调整配额配置。")
+    # ---- P1 第二支：正在跳闸（短暂，会自愈）----
+    open_servers = st.get("breaker_open_servers") or []
+    if open_servers:
+        names = "、".join(open_servers)
+        return (f"外部服务 {names} 连续多次连接失败，已**暂时暂停**（约 1 分钟后自动重试）。"
+                "这不是配置问题；若长时间不恢复，请检查该服务是否可访问。")
+    # ---- ⑥ 第三支：开通了外部工具，但**一个能力包都没勾**（升级悬崖）----
+    # ⑥ 起空间侧的准入多了一道：开通外部工具 ≠ 有工具，还要逐包勾选
+    # （`mcp_ext.skills` 缺键 = 关，与总开关同一条严格口径）。
+    # 🔴 这一支必须存在，且是**唯一**能把这件事说出来的地方：升级到 ⑥ 之后，
+    # 每个已开通外部工具的空间能力包数都是 0，而它的表现
+    # 与「没开通」「发现失败」**完全同形**（都是不挂 + 空列表）。
+    # 🔴 **顺序是契约**：排在 `servers_ready == 0` 那条**之前** —— 空间一个包都没勾时，
+    # 就算每个服务都健康也照样一个工具都没有；这时让人去"重新检测服务"是白跑一趟
+    # （而"去勾选"是空间管理员自己就能做完的动作）。
+    # ⚠️ `avail and not granted` 两个条件都要：`avail == 0`（平台压根没配包）时
+    # 这一支不该说话（那种情况落到底部的兜底文案才对）。
+    if loader.mcp_ext_enabled(tenant_id):
+        avail, granted = loader.skills_gate_summary(tenant_id)
+        if avail and not granted:
+            return (f"本空间已开通外部工具，但**一个能力包都没启用**（平台现有 {avail} 个可用），"
+                    "因此没有可用的外部工具。请空间管理员在「空间设置 → 编辑 → 已开通能力」里勾选。")
+    if not st["servers_configured"]:
         return "平台未配置任何外部服务，当前空间没有可用的工具。"
-    if st["platform_enabled"] and st["servers_configured"] and not st["servers_ready"]:
+    if not st["servers_ready"]:
         tail = f"（{st['last_error']}）" if st["last_error"] else ""
         return (f"已配置 {st['servers_configured']} 个外部服务，但当前都不可用{tail}。"
-                "请检查外部服务是否可访问，或在「系统配置 → 外部工具」里重新检测。")
+                "请检查外部服务是否可访问，或在「智能调度 → 外部工具」里重新检测。")
     return "当前空间没有可用的工具。"

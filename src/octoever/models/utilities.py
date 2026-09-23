@@ -235,9 +235,16 @@ _TENANT_NEW_COLS = [
     # 🔴 **缺省语义相反**（features 缺键 = 开；skill_packs 缺键 = 未安装）——
     # 见 utils/tenant_packs.py::packs_of 与 models/core.py 里 Tenant.skill_packs 的注释。
     ("skill_packs", "JSON"),
-    # ⑤ 外部工具开关 {"enabled": bool}。**缺键 = 未开通**（与 skill_packs 同向）。
+    # ⑤ 外部工具开关 {"enabled": bool}；⑥ 起多一个子键
+    # `{"enabled": bool, "skills": {"<服务id>/<能力包id>": true}}`（空间侧逐能力包勾选）。
+    # **缺键 = 未开通 / 未勾选**（与 skill_packs 同向）。🔴 一个"子键"而已，
+    # **不是新列** ⇒ ⑥ 零迁移。
     # 🔴 这是三者里唯一「默认给全 = 安全事故」的一个 —— 它管的是"允不允许把本租户的
     # 数据发给平台外的第三方"。见 utils/tenant_mcp_ext.py。
+    # ⚠️ 上一段那条历史：本批**绝不复用** 2026-09-22 撤下的「技能」留下的孤儿列
+    # `tenants.skills`（`alembic/versions/e0f1a2b3c4d5`，模型里无字段、零代码读它）。
+    # 复用 = 把"看到它=遗迹不是待办"那条注释变成错的，且旧功能上线过一天 ⇒
+    # 列里可能有 **dict 值**，宽容解读就是**静默开闸**。
     ("mcp_ext", "JSON"),
 ]
 
@@ -640,6 +647,31 @@ def ensure_api_keys_table(engine) -> bool:
         return False
     ApiKey.__table__.create(engine)
     logger.info("🔑 api_keys 表已创建（幂等兜底）")
+    return True
+
+
+def ensure_mcp_ext_calls_table(engine) -> bool:
+    """缺 `mcp_ext_calls` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    防的是「重启新代码但迁移没 upgrade」：这张表**从不参与业务写入**，
+    缺了不会报错、不会 500 —— 它只会让**每日硬配额**的计数恒为 0，
+    也就是**配额静默失效**（读失败一律 fail-open，见 `mcp_ext/usage.py`）。
+
+    🔴 正因为失败形态是"什么都不发生"，这个兜底**不可省**：§8.3 的口径是
+    「配额丢了就是漏闸」，而"设计上 fail-open"与"因为忘了跑迁移而 fail-open"
+    在日志里长得一模一样（都只有一条 WARNING）。live DB 已 `alembic upgrade` 时是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .mcp_ext import McpExtCall
+
+    inspector = sa_inspect(engine)
+    if "mcp_ext_calls" in inspector.get_table_names():
+        return False
+    # 🔴 两条复合索引在**模型**的 `__table_args__` 里 ⇒ `__table__.create` 自动带上，
+    # 与迁移那条腿产出同构 schema（有用例做集合比较，见 test_alembic_mcp_ext_calls_migration.py）。
+    McpExtCall.__table__.create(engine)
+    logger.info("📞 mcp_ext_calls 表已创建（幂等兜底，外部工具配额计数）")
     return True
 
 
