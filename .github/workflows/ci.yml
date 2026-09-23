@@ -18,6 +18,13 @@ jobs:
         with:
           fetch-depth: 0   # lint-diff 需要 base SHA 的 git show / worktree 历史
 
+      # 凭据泄漏闸（硬闸，绝不用 || true）：扫**已跟踪文件**里的真实凭据形状。
+      # 放在装依赖之前——一个把 webhook/SMTP 授权码提交进仓库的改动不该跑到构建阶段。
+      # 缘起：src/data/ 曾是 store 数据目录，迁移后 .gitignore 的 `data/default/` 没盖住它，
+      # 真实凭据随陈旧快照进了远端（2026-09-23 起补闸）。详见脚本头部注释。
+      - name: No leaked credentials in tracked files
+        run: bash scripts/check-leaked-secrets.sh
+
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
