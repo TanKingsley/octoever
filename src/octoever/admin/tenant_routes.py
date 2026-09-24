@@ -11,7 +11,8 @@ from fastapi import APIRouter, HTTPException, Request
 from ..api.schemas import TenantCreateRequest, TenantUpdateRequest, TenantOut
 from ..cost.store import RECORD_TYPES
 from ..utils.tenant_features import features_of, invalidate_features
-from ..utils.tenant_mcp_ext import invalidate_mcp_ext, mcp_ext_on, skills_off
+from ..utils.tenant_mcp_ext import (invalidate_mcp_ext, mcp_ext_on, skills_off,
+                                    tools_off)
 from ..utils.tenant_store import get_tenant_store
 
 from .routes import _mask_url_password
@@ -38,17 +39,24 @@ def _require_super_admin(request: Request) -> tuple[str, str]:
 #: 而两边漂移的症状是"平台配得出来、空间却停用不掉"，且不报错。
 _SKILL_KEY_MAX = 128
 
+#: 内置工具名的长度上限（裸名，如 `schema_preview`）。同样**宽松形状校验** ——
+#: 真值在 `agent/registry.py` 的命名约束与 `agent/tools.py::TOOL_REGISTRY`。
+_TOOL_NAME_MAX = 64
+
 
 def _mcp_ext_out(raw) -> dict:
-    """回显这一列。🔴 **必须同时带 `disabled_skills`** —— 少了它，前端保存一次就把停用表全丢掉。
+    """回显这一列。🔴 **必须同时带两个停用表** —— 少任何一个，前端保存一次就把它全丢掉。
 
-    归一方向与读侧**同源**（`mcp_ext_on` / `skills_off`，都是同一个模块）：
+    归一方向与读侧**同源**（`mcp_ext_on` / `skills_off` / `tools_off`，都是同一个模块）：
     库里是脏值时回显的是「关 + 空表」，而不是把脏值原样丢给前端去猜。
     ⚠️ 排序（`sorted`）只为**输出稳定**：`frozenset` 的迭代顺序跨进程不保证，
     不稳定的话同一份数据两次请求回显不同 ⇒ 前端 diff/测试都变成随机。
+    🔴 **`disabled_tools` 恒在（哪怕空数组）**：缺了它前端画不出内置工具的停用态，
+    而空数组在新语义下是「全开」⇒ 画错的方向是把本空间的工具全画成停用。
     """
     return {"enabled": mcp_ext_on(raw),
-            "disabled_skills": sorted(skills_off(raw))}
+            "disabled_skills": sorted(skills_off(raw)),
+            "disabled_tools": sorted(tools_off(raw))}
 
 
 def _parse_disabled_skills(raw) -> list[str]:
@@ -90,6 +98,40 @@ def _parse_disabled_skills(raw) -> list[str]:
                 detail=f"能力包键 {k!r} 形状不对（应为 <服务id>/<能力包id>，如 legal/law_search）")
         out.add(k)
     # 🔴 去重 + 排序：返回 `frozenset` 语义落到**稳定数组**（理由同 `_mcp_ext_out` 的排序）
+    return sorted(out)
+
+
+def _parse_disabled_tools(raw) -> list[str]:
+    """校验空间侧提交的**内置工具停用表**。**非法 ⇒ 400**（与能力包那张表同一纪律）。
+
+    与 `_parse_disabled_skills` 的差别**只有键形状**：内置工具是**裸名**
+    （`registry.py:55` 的命名约束「内置工具用裸名」），能力包是 `<服务id>/<能力包id>`。
+
+    🔴 **必须显式拒绝带 `/` 的名字**，这不是洁癖：两张表住在同一列里、读侧是两个函数，
+    一个带 `/` 的键写进 `disabled_tools` 会**永远匹配不上任何内置工具**
+    （表现为"我明明停用了它却还在"，而库里躺着一条看着很合理的值）。
+    把它挡在写入侧 = 这个形状**根本没有存进去的路径**。
+
+    ⚠️ **不校验"这个工具存在"** —— 与 `_parse_disabled_skills` 同理：平台删掉一个工具后，
+    存量空间里指向它的键**不该让任何人出错**（读侧匹配不上即无效），
+    在这里加存在性校验反而会让"平台删工具"这件事卡住。
+    """
+    if not isinstance(raw, list) or isinstance(raw, str):
+        raise HTTPException(
+            status_code=400,
+            detail="disabled_tools 必须是一个数组：[<内置工具名>, ...]")
+    out: set[str] = set()
+    for k in raw:
+        if not isinstance(k, str):
+            raise HTTPException(
+                status_code=400,
+                detail=f"停用项 {k!r} 必须是字符串（内置工具名）")
+        if not k or "/" in k or len(k) > _TOOL_NAME_MAX or any(c.isspace() for c in k):
+            raise HTTPException(
+                status_code=400,
+                detail=f"内置工具名 {k!r} 形状不对（应为裸名，如 schema_preview；不含 /）")
+        out.add(k)
+    # 🔴 去重 + 排序：理由同 `_parse_disabled_skills`
     return sorted(out)
 
 
@@ -164,12 +206,12 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
         # 现在不在白名单里 ⇒ 老页面一提交就 400，**不是静默全开**。
         # ⚠️ 别为了"兼容老页面"把 `skills` 加回来 —— 读侧已经不认它了，
         # 收下它 = 老页面每次保存都静默清空/无效化用户看到的那份配置。
-        unknown = sorted(set(req.mcp_ext) - {"enabled", "disabled_skills"})
+        unknown = sorted(set(req.mcp_ext) - {"enabled", "disabled_skills", "disabled_tools"})
         if unknown:
             raise HTTPException(
                 status_code=400,
                 detail=f"未知的外部工具键: {', '.join(unknown)}"
-                       "（可用: enabled, disabled_skills）")
+                       "（可用: enabled, disabled_skills, disabled_tools）")
         mcp_ext = {"enabled": bool(req.mcp_ext.get("enabled"))}
         # 🔴 **只在客户端**带了这个键时**才下发它**（不写成 `.get("disabled_skills", [])`）：
         # `store.update` 的合并是**顶层按键**的，传了 `disabled_skills` 就会整块替换。
@@ -185,6 +227,13 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
             # ③ 可审计 —— 审计行里"已停用 N 个"掉数就是踪迹。
             mcp_ext["disabled_skills"] = _parse_disabled_skills(
                 req.mcp_ext.get("disabled_skills"))
+        # 🔴 内置工具的停用表：**同一列、同样的"只在带了才下发"**，但**方向与语义完全独立**
+        # —— 它跟"数据能不能出平台"没有任何关系（见 `utils/tenant_mcp_ext.py` 的模块 docstring）。
+        # ⚠️ 别把它挂进 `if req.mcp_ext.get("enabled")` 之类的分支：没开通外部工具的空间
+        # **照样要能停用自己的内置工具**，而这个分支会导致"开关一关，停用表跟着丢"。
+        if "disabled_tools" in req.mcp_ext:
+            mcp_ext["disabled_tools"] = _parse_disabled_tools(
+                req.mcp_ext.get("disabled_tools"))
 
     database_url = req.database_url
     # 回传的是脱敏值 → 保留原 database_url，避免把 *** 写进连接串
@@ -219,8 +268,15 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
         packs = ""
         if "disabled_skills" in mcp_ext:
             packs = f"、已停用 {len(mcp_ext['disabled_skills'])} 个能力包"
+        # 🆕 内置工具的停用数**另记一节**，不并进上面那句话：两者是两件事
+        # （一个是"数据出不出平台"，一个是"本空间想不想要平台自带的能力"），
+        # 合成一句的话，回看审计的人会以为 `sql_query` 被停用等于外部工具出了问题。
+        tools = ""
+        if "disabled_tools" in mcp_ext:
+            names = "、".join(mcp_ext["disabled_tools"][:10]) or "无"
+            tools = f"、已停用 {len(mcp_ext['disabled_tools'])} 个内置工具（{names}）"
         audit(username, "修改租户外部工具开关",
-              f"空间={tenant_id} {'已开通' if mcp_ext['enabled'] else '已关闭'}外部工具{packs}",
+              f"空间={tenant_id} {'已开通' if mcp_ext['enabled'] else '已关闭'}外部工具{packs}{tools}",
               request.client.host if request.client else "")
 
     return TenantOut(

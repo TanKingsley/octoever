@@ -1,0 +1,856 @@
+"""阶段 2 任务的持久化 —— 读写的**唯一入口**。
+
+## 这里是「多副本」这件事的落点，不是风格问题
+
+控制信号（暂停 / 终止）**只能**通过 `agent_tasks.control_req` 这一列传递，执行体在
+循环的四个边界轮询它。本仓已有一处反例：`crawl/runner.py::request_signal` 用**进程内**
+`asyncio.Event`，拿不到就 409「多副本部署暂不支持跨进程收手」
+（`crawl/routes.py:1931-1948`）——`docs/deploy.md` 也因此写着「请勿扩多副本」。
+agent 任务明确要求支持多副本 ⇒ ⛔ **绝不要在这里加进程内的加速通道**
+（`asyncio.Event` / 内存标志 / 全局字典）：那会让另一半副本永远看不到这条请求，
+而失败形态是**静默的** —— 用户点了暂停，任务照跑，界面显示「已暂停」。
+
+## 🔴 作用域内置在这个类里，不在调用方
+
+构造时收 `tenant_id` + `username`，**每个查询自带这两个条件**（照
+`conversation_store.py::AgentConversationStore` 那一套）。`task_id` 从**客户端**来，
+若「先按 id 取出来、再比对归属」，别人的行已经被读进进程了。
+
+取不到返回 `None` / 空列表，由调用方翻译成 **404**（不是 403 —— 沿用
+`api/routes_alerts.py:_require_rule_in_scope` 的成文教义：**「不存在」与「不归你」
+在调用方看来必须是同一件事**，403 等于承认这条 id 存在）。
+
+## 🔴 状态迁移一律用 `WHERE` 里的 CAS，不用「先读再判再写」
+
+`UPDATE … WHERE id=:id AND status='paused'` 的 `rowcount` 才是判据。
+「先 `get()` 再判 `status` 再写」的形状（`utils/approval_store.py:150-171` +
+`routes_approval.py:237` 就是那样写的）**允许两个并发请求都通过** ——
+在本批里这直接表现为「连点两次恢复，任务跑两遍、外部工具被调两次」。
+本仓惯例：这种形状要用例钉死 —— 本批的 `claim_resume` 那条钉在
+`tests/test_agent_resume.py::test_begin_resume_conflicts_while_the_task_is_running`
+（⚠️ 没有单独的 `test_agent_task_store.py`，别去找）。
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import datetime
+
+from ..config import settings
+
+logger = logging.getLogger(__name__)
+
+
+def _now() -> datetime:
+    """全仓口径的**秒级朴素**时间戳 —— 本模块所有时间列的唯一写入口。
+
+    🔴 **不加 `tz`，这不是疏忽**：`models/*` 里所有时间列都是 naive `DateTime`
+    （`created_at` / `updated_at` / `heartbeat_at`），存量行也是这么写的。
+    写 tz-aware 会让 MySQL 按会话时区解释同一个列 —— 新旧行**不可比**，
+    而 `heartbeat_is_stale` 正是靠两行相减判残留，算出来直接是错的。
+
+    所以 ruff 的 `DTZ005` 在**这一个函数**上豁免，而不是在 12 处调用点上各写一遍
+    ——后者会让「到底该不该带 tz」重新变成每行都要重新判一次的问题。
+    """
+    return datetime.now()  # noqa: DTZ005
+
+
+# ── 状态机 ────────────────────────────────────────────────────
+STATUS_RUNNING = "running"
+STATUS_WAITING_HUMAN = "waiting_human"
+STATUS_PAUSED = "paused"
+STATUS_COMPLETED = "completed"
+STATUS_FAILED = "failed"
+
+#: 终态：到了这里就没有执行体了，任何控制请求都只能得到 409
+TERMINAL_STATUSES = frozenset({STATUS_COMPLETED, STATUS_FAILED})
+
+# ── 控制信号 ──────────────────────────────────────────────────
+CONTROL_NONE = ""
+CONTROL_PAUSE = "pause"
+CONTROL_STOP = "stop"
+
+# ── 人工决定的三种落点 ────────────────────────────────────────
+DECISION_PENDING = "pending"
+DECISION_APPROVED = "approved"
+DECISION_REJECTED = "rejected"
+
+#: 单条任务列表 / 单条回吐的最大条数（防长列表整表回吐 JSON 快照）
+MAX_LIST_TASKS = 100
+
+#: 冻结的入参 JSON 的最大字符数（`args` 是给审批人看的，不需要无限长）
+_ARGS_MAX = 2000
+
+
+class AgentTaskStore:
+    """一个 (租户, 用户) 桶内的任务读写。"""
+
+    def __init__(self, tenant_id: str, username: str):
+        self._tenant_id = tenant_id
+        self._username = username
+
+    # ── 内部：带作用域的基础查询 ────────────────────────────────
+    def _scoped(self, session):
+        """**所有**任务查询都从这里出发 —— 作用域只在这一处定义。"""
+        from ..models.agent import AgentTask as TaskModel
+
+        return session.query(TaskModel).filter(
+            TaskModel.tenant_id == self._tenant_id,
+            TaskModel.username == self._username,
+        )
+
+    # ══ 写 ══════════════════════════════════════════════════════
+    def create(self, conversation_id: str, question: str, *, owner: str = "") -> str:
+        """新建一个任务行（`status=running`），返回 id。
+
+        ⚠️ `owner` 是**抢到执行权的副本标识**。所有终态写入都 CAS 在它上面 ——
+        租约可能因 DBA 改 `wait_timeout` / 中间代理而**静默丢失**，
+        所以必须在写入时再确认一次「这行仍然是我的」（见 `finish`）。
+        """
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.base import get_meta_session
+
+        task_id = uuid.uuid4().hex[:12]
+        now = _now()
+        session = get_meta_session()
+        try:
+            session.add(TaskModel(
+                id=task_id,
+                tenant_id=self._tenant_id,
+                username=self._username,
+                conversation_id=conversation_id,
+                question=question or "",
+                status=STATUS_RUNNING,
+                control_req=CONTROL_NONE,
+                owner_instance=owner or "",
+                answer="",
+                unfinished="",
+                iters=0,
+                resume_count=0,
+                # 建行即心跳一次：否则「刚建就被对账扫到」那一瞬间它看起来是「从未心跳」
+                # = 老得不能再老 ⇒ 只有锁探针那一层拦着它。
+                heartbeat_at=now,
+                created_at=now,
+                updated_at=now,
+            ))
+            session.commit()
+        finally:
+            session.close()
+        return task_id
+
+    def request_control(self, task_id: str, kind: str) -> str:
+        """请求暂停/终止。返回 `'signalled'` / `'stopped'` / `'terminal'` / `'not_found'`。
+
+        🔴 **`paused` / `waiting_human` 上的 `stop` 直接落终态，不写信号列**：
+        那两个状态下**没有执行体在读**这一列，写进去就是一条永远没人消费的请求
+        —— 用户会看到「点了终止，状态还是暂停」。这是「无执行体也能控制」的落点。
+
+        ⚠️ 返回 `'signalled'` **只表示信号已写进 DB**，不代表执行体已经处理完。
+        端点据此立刻回 202（绝不阻塞等执行体 —— 不可重放的工具在途时最坏要等
+        它的工具超时上限）。
+        """
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.base import get_meta_session
+
+        if kind not in (CONTROL_PAUSE, CONTROL_STOP):
+            raise ValueError(f"未知的控制信号：{kind!r}")
+
+        session = get_meta_session()
+        try:
+            row = self._scoped(session).filter(TaskModel.id == task_id).first()
+            if row is None:
+                return "not_found"
+            if row.status in TERMINAL_STATUSES:
+                return "terminal"
+            now = _now()
+            if kind == CONTROL_STOP and row.status in (STATUS_PAUSED, STATUS_WAITING_HUMAN):
+                # CAS：只有仍是那个状态才落终态（并发下另一个请求可能已经改过）
+                n = (
+                    session.query(TaskModel)
+                    .filter(TaskModel.id == task_id,
+                            TaskModel.tenant_id == self._tenant_id,
+                            TaskModel.username == self._username,
+                            TaskModel.status == row.status)
+                    .update({"status": STATUS_FAILED,
+                             "unfinished": "任务已被终止。",
+                             "control_req": CONTROL_NONE,
+                             "updated_at": now},
+                            synchronize_session=False)
+                )
+                session.commit()
+                return "stopped" if n == 1 else "terminal"
+            # 🔴 `stop` 覆盖 `pause`（终止是更强的意图）：执行体只认最后一个信号，
+            # 而「先点暂停、再点终止」是自然操作顺序 —— 保留 pause 会让终止**静默失效**。
+            row.control_req = kind
+            row.updated_at = now
+            session.commit()
+            return "signalled"
+        except Exception as e:
+            session.rollback()
+            logger.warning(f"[agent] 写控制信号失败（任务 {task_id}）：{e}")
+            raise
+        finally:
+            session.close()
+
+    def claim_resume(self, task_id: str, *, owner: str) -> bool:
+        """`paused` → `running` 的 **CAS**。返回是否赢得这次恢复。
+
+        🔴 **判据必须在 `WHERE` 里**。换成「先 `get()` 再判 `status` 再写」的话，
+        两个并发的恢复请求会**都**通过检查 —— 结果是任务被执行两遍、
+        有副作用的外部工具被调两次。这不是理论：那正是
+        `utils/approval_store.py:150-171` 现有的形状，本批**不抄它**。
+
+        🔴 谓词**写死 `paused`**，绝不放宽成 `IN ('paused','running')` 之类的「兼容」写法：
+        放宽之后「任务正在跑时再点恢复」会返回 202 并**再起一个执行体**，
+        幂等就被打穿了。`tests/test_agent_resume.py::test_begin_resume_conflicts_while_the_task_is_running`
+        钉死这一条；`tests/test_agent_approval.py` 另钉一条同族的
+        （`claim_resume` 谓词不得含 `waiting_human`）。
+
+        ⚠️ 同时**清空 `control_req`**：上一次的暂停/终止请求已经消费掉了，
+        留着会让恢复后的执行体在第一个边界立刻又停下。
+        """
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            n = (
+                session.query(TaskModel)
+                .filter(TaskModel.id == task_id,
+                        TaskModel.tenant_id == self._tenant_id,
+                        TaskModel.username == self._username,
+                        TaskModel.status == STATUS_PAUSED)
+                .update({"status": STATUS_RUNNING,
+                         "control_req": CONTROL_NONE,
+                         "owner_instance": owner,
+                         "resume_count": TaskModel.resume_count + 1,
+                         "updated_at": _now()},
+                        synchronize_session=False)
+            )
+            session.commit()
+            return n == 1
+        except Exception as e:  # noqa: BLE001
+            session.rollback()
+            logger.warning(f"[agent] 恢复任务的 CAS 失败（任务 {task_id}）：{e}")
+            return False
+        finally:
+            session.close()
+
+    def claim_after_decision(self, task_id: str, *, owner: str) -> bool:
+        """人工决定之后**重新认领**任务行：`running` + **无主** → `running` + 本副本。
+
+        ## 🔴 为什么需要第二把 CAS（`claim_resume` 不够）
+
+        `claim_resume` 的谓词写死 `status='paused'`，而人工确认那条路上任务是
+        `waiting_human → running`（由 `decide` 在**它自己的事务里**改的）。
+        两个入口、同一段执行体 ⇒ 各要一把自己的 CAS。⛔ 别为了「少一个方法」
+        把两个谓词合成一个：合出来的那个必然放宽（要么允许 `waiting_human`，
+        要么允许「已认领的 running」），而放宽的后果是把正在跑的任务再跑一遍。
+
+        ## 🔴 谓词里的 `owner_instance = ''` 才是安全性的那一半
+
+        `decide` 把 owner 清空（见那边的注释）⇒ **「无主的 running 行」恰好等于
+        「已经决定、但还没有执行体接手」**。少了这个条件，一个晚到的批准请求会把
+        **另一个副本正在执行**的任务抢过来 —— 结果是同一轮工具调用跑两遍，
+        有副作用的外部工具被调两次。
+
+        ⚠️ 与 `claim_resume` 一样**同时清空 `control_req`**：等待人工确认期间用户
+        可能点过暂停/终止（那是写进信号列的），不清的话恢复后的执行体在第一个边界
+        立刻又停下 —— 表现是「批准了，但任务一秒后又回到暂停」。
+        """
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            n = (
+                session.query(TaskModel)
+                .filter(TaskModel.id == task_id,
+                        TaskModel.tenant_id == self._tenant_id,
+                        TaskModel.username == self._username,
+                        TaskModel.status == STATUS_RUNNING,
+                        TaskModel.owner_instance == "")
+                .update({"control_req": CONTROL_NONE,
+                         "owner_instance": owner,
+                         "resume_count": TaskModel.resume_count + 1,
+                         "updated_at": _now()},
+                        synchronize_session=False)
+            )
+            session.commit()
+            return n == 1
+        except Exception as e:  # noqa: BLE001
+            session.rollback()
+            logger.warning(f"[agent] 认领人工确认后的任务失败（任务 {task_id}）：{e}")
+            return False
+        finally:
+            session.close()
+
+    def abandon_unclaimed(self, task_id: str, *, reason: str) -> bool:
+        """把一条**已决定但接不回去**的任务行落成 `failed`（CAS `owner_instance=''`）。
+
+        🔴 只在一种情形下调：人工决定已经落了，但**断点快照不在了**
+        （`loop._save_checkpoint` 写失败——它刻意不抛，或快照被人工删过）。
+        此时这一行是 `running` + 无主 + 无执行体：
+
+        - 界面上它显示「运行中」，而**没有任何人在跑它** —— 一个纯粹的谎；
+        - 用户也**控制不了**它：`stop` 只会往没人读的信号列里写一个请求，
+          端点照回 202（那条请求永远不会有消费者）；
+        - 启动对账**能**收敛它，但那要等到**下次重启**。
+
+        ⇒ 当场落 `failed` 并留下原因，才是诚实的收敛。
+
+        ⚠️ `owner_instance=''` 是**安全条件**，不是顺手写的：若另一个副本已经
+        （在我们读断点与这次 UPDATE 之间）认领了它，这次写入必须**什么都没改到**
+        —— 否则就是把一个正在跑的任务抢先打死，而且打死它的理由是错的
+        （接手方会因为同样的快照缺失很快自己落 `failed`，但状态与文案都对不上）。
+        """
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            n = (
+                session.query(TaskModel)
+                .filter(TaskModel.id == task_id,
+                        TaskModel.tenant_id == self._tenant_id,
+                        TaskModel.username == self._username,
+                        TaskModel.status == STATUS_RUNNING,
+                        TaskModel.owner_instance == "")
+                .update({"status": STATUS_FAILED,
+                         "control_req": CONTROL_NONE,
+                         "unfinished": reason or "",
+                         "heartbeat_at": _now(),
+                         "updated_at": _now()},
+                        synchronize_session=False)
+            )
+            session.commit()
+            return n == 1
+        except Exception as e:  # noqa: BLE001 —— 收敛失败不该让调用方崩掉
+            session.rollback()
+            logger.warning(f"[agent] 收敛无人接手的人工确认任务失败（任务 {task_id}）：{e}")
+            return False
+        finally:
+            session.close()
+
+    def finish(self, task_id: str, *, status: str, owner: str, answer: str = "",
+               unfinished: str = "", iters: int = 0) -> bool:
+        """落终态（或 `paused`），**CAS on `owner_instance`**。
+
+        🔴 **`rowcount == 0` 必须大声记日志，而不是盲写**：租约可能已经静默易主
+        （另一个副本接管了这个任务），此时这次写入是**陈旧副本的**，
+        盲写会把接管方刚写的状态覆盖掉。
+        """
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            n = (
+                session.query(TaskModel)
+                .filter(TaskModel.id == task_id,
+                        TaskModel.tenant_id == self._tenant_id,
+                        TaskModel.username == self._username,
+                        TaskModel.owner_instance == (owner or ""))
+                .update({"status": status,
+                         "control_req": CONTROL_NONE,
+                         "answer": answer or "",
+                         "unfinished": unfinished or "",
+                         "iters": int(iters or 0),
+                         # 终态**同时推进心跳**：对账的判据是「锁探针说没人持 + 心跳很老」，
+                         # 而刚落终态的行若心跳很老、锁刚巧那一刻空着，就会被再判一次残留
+                         # （幂等上无害，但会在日志里留下一条假的「收敛了别人的任务」）。
+                         "heartbeat_at": _now(),
+                         "updated_at": _now()},
+                        synchronize_session=False)
+            )
+            session.commit()
+            if n == 0:
+                logger.warning(
+                    f"[agent] 任务 {task_id} 的终态写入被拒（owner 不再是本副本 "
+                    f"{owner or '(空)'}）—— 说明租约已易主，本次写入是陈旧副本的，已丢弃")
+            return n == 1
+        except Exception as e:  # noqa: BLE001 —— 落终态失败不该让执行体崩掉
+            session.rollback()
+            logger.warning(f"[agent] 落任务终态失败（任务 {task_id}）：{e}")
+            return False
+        finally:
+            session.close()
+
+    def touch_heartbeat(self, task_id: str) -> bool:
+        """推进一次心跳。**不 CAS、不检查任何状态**。
+
+        🔴 **故意不判状态**：这个写入要么发生在执行体还活着的时候（那时状态必然是
+        `running`），要么是它在被收敛之后又挣着写了一次 —— 后者无害
+        （对账已经落了终态，这一列只影响「还能不能再被判残留」，而终态行不再进对账）。
+        加上状态判定反而多一个分支、多一处可能与对账打架的地方。
+        """
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            session.query(TaskModel).filter(
+                TaskModel.id == task_id,
+                TaskModel.tenant_id == self._tenant_id,
+            ).update({"heartbeat_at": _now()}, synchronize_session=False)
+            session.commit()
+            return True
+        except Exception as e:  # noqa: BLE001 —— 心跳失败只是让本任务更容易被判残留
+            session.rollback()
+            logger.warning(f"[agent] 写心跳失败（任务 {task_id}）：{e}")
+            return False
+        finally:
+            session.close()
+
+    def save_checkpoint(self, task_id: str, payload: dict) -> bool:
+        """写断点快照（每任务至多一条，存在则覆盖）。"""
+        from ..models.agent import AgentTaskCheckpoint as CkptModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            existing = (
+                session.query(CkptModel)
+                .filter(CkptModel.task_id == task_id,
+                        CkptModel.tenant_id == self._tenant_id)
+                .first()
+            )
+            if existing is not None:
+                existing.payload = payload
+                existing.created_at = _now()
+            else:
+                session.add(CkptModel(
+                    id=uuid.uuid4().hex[:12],
+                    tenant_id=self._tenant_id,
+                    task_id=task_id,
+                    payload=payload,
+                    created_at=_now(),
+                ))
+            session.commit()
+            return True
+        except Exception as e:  # noqa: BLE001
+            session.rollback()
+            logger.warning(f"[agent] 写断点快照失败（任务 {task_id}）：{e}")
+            return False
+        finally:
+            session.close()
+
+    def clear_checkpoint(self, task_id: str) -> None:
+        """删掉断点快照（任务走到终态时调 —— 断点只在非终态有意义）。"""
+        from ..models.agent import AgentTaskCheckpoint as CkptModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            session.query(CkptModel).filter(
+                CkptModel.task_id == task_id,
+                CkptModel.tenant_id == self._tenant_id,
+            ).delete(synchronize_session=False)
+            session.commit()
+        except Exception as e:  # noqa: BLE001 —— 删不掉只是留一条垃圾行
+            session.rollback()
+            logger.warning(f"[agent] 清理断点快照失败（任务 {task_id}）：{e}")
+        finally:
+            session.close()
+
+    # ── 人工决定（HITL） ───────────────────────────────────────
+    def add_decision(self, task_id: str, *, tool: str, args: dict) -> dict | None:
+        """落一条待决行，返回 `{"id", "grant_id", "tool", "args"}`（取不到任务返 `None`）。
+
+        🔴 `grant_id` **由服务端签发**，是这次授权的一次性凭证。它**只在响应里出现**，
+        客户端**绝不可能**用它之外的东西自称「我已确认」——那等于把高危工具的门
+        交给客户端。
+        """
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.agent import AgentTaskDecision as DecModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            row = self._scoped(session).filter(TaskModel.id == task_id).first()
+            if row is None:
+                return None
+            did = uuid.uuid4().hex[:12]
+            grant = uuid.uuid4().hex
+            # 入参是给**审批人**看的，原样存不下就截断成一句可读的说明（不静默丢字段）
+            try:
+                frozen = {k: str(v)[:200] for k, v in dict(args or {}).items()}
+            except Exception:  # noqa: BLE001 —— args 形状不可控（模型给的）
+                frozen = {"_raw": str(args)[:_ARGS_MAX]}
+            session.add(DecModel(
+                id=did,
+                tenant_id=self._tenant_id,
+                task_id=task_id,
+                grant_id=grant,
+                tool=tool or "",
+                args=frozen,
+                status=DECISION_PENDING,
+                decided_by="",
+                decided_at=None,
+                created_at=_now(),
+            ))
+            session.commit()
+            return {"id": did, "grant_id": grant, "tool": tool or "", "args": frozen}
+        except Exception as e:  # noqa: BLE001
+            session.rollback()
+            logger.warning(f"[agent] 落待决行失败（任务 {task_id}）：{e}")
+            return None
+        finally:
+            session.close()
+
+    def decide(self, task_id: str, decision_id: str, *, approve: bool,
+               username: str) -> str:
+        """批准/拒绝。返回 `'ok'` / `'conflict'` / `'not_found'`。
+
+        🔴 **第一句 CAS 就是闸门**（`status='pending'` 谓词），它与下面那句改
+        `agent_tasks` 在**同一事务**里 ⇒ 没有窗口。两次并发批准只有一次能过。
+
+        `'not_found'` / `'conflict'` 的分工（端点据此回 404 / 409）：
+        **任务不在作用域**或**这条决定不属于本任务** ⇒ `not_found`（404）；
+        存在但**已经不是 `pending`** ⇒ `conflict`（409）。分界线是
+        「这个 (task_id, decision_id) 组合有没有存在过」，不是「谁先到」。
+
+        ⛔ 不接受任何客户端携带的「我已确认」标记；`decision_id` 必须与 `task_id`
+        同时匹配（`grant` 绑 `(task_id, decision_id)`，**不绑工具** —— 绑工具的话
+        用户确认一次就能对别的任务复用同一把钥匙）。
+
+        🔴 **它只负责「决定落了」，不负责「接着跑」**：任务行被放回 `running` 且
+        **owner 置空**（见下面 update 里的注释），执行体由**端点**在返回之前
+        `runner.begin_after_decision` 起（那边用 `claim_after_decision` 重新认领）。
+        把「起执行体」塞进这个事务是做不到的 —— 它是另一个协程、另一条调用栈，
+        而 SQL 事务里等不了它。
+        """
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.agent import AgentTaskDecision as DecModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            # 任务必须在当前作用域内（越权 ⇒ not_found ⇒ 404）
+            task = self._scoped(session).filter(TaskModel.id == task_id).first()
+            if task is None:
+                return "not_found"
+            target = DECISION_APPROVED if approve else DECISION_REJECTED
+            now = _now()
+            n = (
+                session.query(DecModel)
+                .filter(DecModel.id == decision_id,
+                        DecModel.task_id == task_id,
+                        DecModel.tenant_id == self._tenant_id,
+                        DecModel.status == DECISION_PENDING)
+                .update({"status": target,
+                         "decided_by": username,
+                         "decided_at": now},
+                        synchronize_session=False)
+            )
+            if n != 1:
+                session.rollback()
+                # 🔴 CAS 的 `rowcount == 0` **自己分不出**两种原因，而它们对调用方的
+                # 含义完全相反：「这条待决项已经决过了」（并发/重复提交，重试没用）
+                # 与「这个 id 根本不是本任务的」（调用方搞错了，重试也没用，但
+                # 那是另一个 bug）。所以失败路径上补一次**只读**探测 ——
+                # 它没有 TOCTOU 后果：两种结果都只是换一句话，状态早就不动了。
+                # ⚠️ 探测**必须带 `task_id`**：只按 `decision_id` 探的话，
+                # 「别人任务上的决定」会被报成「已决」，等于承认那个 id 存在。
+                exists = (
+                    session.query(DecModel.id)
+                    .filter(DecModel.id == decision_id,
+                            DecModel.task_id == task_id,
+                            DecModel.tenant_id == self._tenant_id)
+                    .first()
+                )
+                return "conflict" if exists else "not_found"
+            # 同事务内把任务放回 running（由执行体在那个边界接管并继续）
+            if task.status == STATUS_WAITING_HUMAN:
+                session.query(TaskModel).filter(
+                    TaskModel.id == task_id,
+                    TaskModel.tenant_id == self._tenant_id,
+                    TaskModel.username == self._username,
+                    TaskModel.status == STATUS_WAITING_HUMAN,
+                ).update({"status": STATUS_RUNNING,
+                          "control_req": CONTROL_NONE,
+                          # 🔴 **同时解除认领**（`owner_instance` 置空）：决定落了之后，
+                          # 执行体要**重新认领**这一行才能接着跑（`claim_after_decision`），
+                          # 而它的谓词是 `owner_instance = ''`。不清空的话，上一任副本的
+                          # 名字还留在列上 ⇒ 新执行体认领失败 ⇒ 任务停在 `running`
+                          # 而**没有任何人在跑它**（界面显示「运行中」，`stop` 也只能往
+                          # 没人读的信号列里写请求）。
+                          # ⚠️ 顺带这也让**崩溃窗口**可收敛：`decide` 与「执行体认领」
+                          # 之间进程若死掉，留下的是 `running` + owner 空 + 租约空，
+                          # 启动对账按「没有活执行体」把它收敛成 `paused`（有断点）。
+                          "owner_instance": "",
+                          "updated_at": now},
+                         synchronize_session=False)
+            session.commit()
+            return "ok"
+        except Exception as e:  # noqa: BLE001
+            session.rollback()
+            logger.warning(f"[agent] 落人工决定失败（任务 {task_id}）：{e}")
+            return "conflict"
+        finally:
+            session.close()
+
+    # ══ 读 ══════════════════════════════════════════════════════
+    def get(self, task_id: str) -> dict | None:
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            row = self._scoped(session).filter(TaskModel.id == task_id).first()
+            return _task_dict(row) if row is not None else None
+        finally:
+            session.close()
+
+    def active(self, limit: int = MAX_LIST_TASKS) -> list[dict]:
+        """**非终态**的任务，最近在前（前端刷新靠它找回自己的任务）。
+
+        ⚠️ 排序 `created_at DESC, id DESC` —— `created_at` 是秒级，同一秒建两个任务时
+        必须靠 `id` 兜底，否则「刚建的那个」可能不在第一条（与
+        `AgentConversationStore.current` 同一条理由）。
+        """
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            rows = (
+                self._scoped(session)
+                .filter(~TaskModel.status.in_(tuple(TERMINAL_STATUSES)))
+                .order_by(TaskModel.created_at.desc(), TaskModel.id.desc())
+                .limit(max(1, int(limit)))
+                .all()
+            )
+            return [_task_dict(r) for r in rows]
+        finally:
+            session.close()
+
+    def control_of(self, task_id: str) -> str:
+        """读一次控制信号（执行体的轮询点走它）。取不到返回 `''`。"""
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            row = (
+                session.query(TaskModel.control_req, TaskModel.status)
+                .filter(TaskModel.id == task_id,
+                        TaskModel.tenant_id == self._tenant_id,
+                        TaskModel.username == self._username)
+                .first()
+            )
+            return (row[0] or "") if row is not None else ""
+        finally:
+            session.close()
+
+    def load_checkpoint(self, task_id: str) -> dict | None:
+        from ..models.agent import AgentTaskCheckpoint as CkptModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            row = (
+                session.query(CkptModel)
+                .filter(CkptModel.task_id == task_id,
+                        CkptModel.tenant_id == self._tenant_id)
+                .first()
+            )
+            if row is None:
+                return None
+            payload = row.payload
+            return payload if isinstance(payload, dict) else None
+        finally:
+            session.close()
+
+    def pending_decisions(self, task_id: str) -> list[dict]:
+        from ..models.agent import AgentTaskDecision as DecModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            rows = (
+                session.query(DecModel)
+                .filter(DecModel.task_id == task_id,
+                        DecModel.tenant_id == self._tenant_id,
+                        DecModel.status == DECISION_PENDING)
+                .order_by(DecModel.created_at.asc(), DecModel.id.asc())
+                .all()
+            )
+            return [{"id": r.id, "grant_id": r.grant_id, "tool": r.tool,
+                     "args": r.args or {}, "created_at": _iso(r.created_at)} for r in rows]
+        finally:
+            session.close()
+
+    def decision_statuses(self, task_id: str) -> dict[str, str]:
+        """本任务**所有**人工决定的状态：`{decision_id: 'approved'|'rejected'|'pending'}`。
+
+        🔴 恢复路径靠它把快照里的 `awaiting` 行翻成动作（真的执行 / 喂一句「被拒绝」）。
+        没有它就只能拿 `(tool, args)` 去猜是哪一条 —— 而模型对同一个工具给出**相同入参**
+        是常态（失败后重试），猜错等于放行一次**用户没批准过**的调用。
+
+        ⚠️ 只按 `tenant_id` 收窄、**不含 `username`**，与 `load_checkpoint` 逐字同形：
+        调用方（`loop.run_agent`）手里的 `task_id` 已经过作用域校验，这里再收一次
+        没有增量；少一个条件还顺带让「决定是谁做的」不影响恢复（跨用户 HITL 本批
+        不做，真做的时候这里也不用动）。
+
+        ⚠️ 读失败**不抛**，返回空 dict —— 由调用方 fail-closed（拿不到决定 ⇒
+        `awaiting` 那一行**不执行**，见 `loop._prepare_resume`）。这里抛会把一次
+        DB 抖动升级成执行体崩溃，而两者的正确处置是同一件事。
+        """
+        from ..models.agent import AgentTaskDecision as DecModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            rows = (
+                session.query(DecModel.id, DecModel.status)
+                .filter(DecModel.task_id == task_id,
+                        DecModel.tenant_id == self._tenant_id)
+                .all()
+            )
+            return {r[0]: (r[1] or "") for r in rows}
+        except Exception as e:  # noqa: BLE001 —— 见 docstring
+            logger.warning(f"[agent] 读人工决定失败（任务 {task_id}）：{e}")
+            return {}
+        finally:
+            session.close()
+
+    def has_checkpoint(self, task_id: str) -> bool:
+        return self.load_checkpoint(task_id) is not None
+
+
+# ══ 节律配置（心跳间隔 / 判残留阈值）—— 在 `AgentTaskStore` 之外 ══
+#
+# 🔴 放模块级而不是类方法：它们是**平台口径**，而 `touch_heartbeat` 与启动对账
+# 要读的正是「该多密地跳、多老才算死」。
+# ⚠️ 这两个函数**必须落在类体之外**：插进类体中间会把其后的方法整个吞成
+# `stranded_after_seconds` 的局部函数 —— 症状是 `AgentTaskStore.get` 之类
+# 凭空消失、调用处报 AttributeError（缩进看起来毫无问题）。
+
+def heartbeat_interval_seconds() -> float:
+    """心跳间隔。下限 5s：更密只是白写 DB，对账要分辨的是分钟级的死活。"""
+    return max(5.0, float(settings.agent_task_heartbeat_s))
+
+
+def stranded_after_seconds() -> float:
+    """心跳老于这个秒数才允许被判残留。
+
+    🔴 **必须是「间隔 × 宽限」而不是一个独立的绝对秒数**：两处独立可调时，
+    把心跳调密而忘了调宽限，会出现「刚心跳完就判残留」—— 对账开始**误杀活任务**，
+    而误杀的形态是任务被跑两遍（有副作用的外部工具被调两次）。
+    """
+    return heartbeat_interval_seconds() * max(1, int(settings.agent_task_stranded_grace))
+
+
+# ══ 平台级（跨租户）—— 只给 `reconcile_on_startup` 用 ══════════════
+#
+# 🔴 这两个函数**刻意不做租户收窄**：崩溃对账要扫全平台，启动时也没有「当前租户」
+# 这个概念。它们的返回值里含 `tenant_id`/`username`，调用方据此构造带作用域的
+# store 继续操作 —— 除此之外**不要**用它们做任何面向用户的读。
+
+
+def running_tasks() -> list[dict]:
+    """全平台处于 `running` 的任务（含归属与心跳），供启动对账使用。"""
+    from ..models.agent import AgentTask as TaskModel
+    from ..models.base import get_meta_session
+
+    session = get_meta_session()
+    try:
+        rows = (
+            session.query(TaskModel)
+            .filter(TaskModel.status == STATUS_RUNNING)
+            .order_by(TaskModel.created_at.asc(), TaskModel.id.asc())
+            .all()
+        )
+        return [{"id": r.id, "tenant_id": r.tenant_id, "username": r.username,
+                 "owner_instance": r.owner_instance or "",
+                 "heartbeat_at": r.heartbeat_at} for r in rows]
+    except Exception as e:  # noqa: BLE001 —— 对账失败不该拦住启动
+        logger.warning(f"[agent] 扫描残留 running 任务失败：{e}")
+        return []
+    finally:
+        session.close()
+
+
+def heartbeat_is_stale(heartbeat_at, *, now: datetime | None = None) -> bool:
+    """心跳是否老到「可以认为执行体已经没了」。
+
+    🔴 `None`（从未心跳过 —— 早期版本建的行）算**陈旧**：那种行没有执行体在跑
+    （有的话第一次心跳就写了），留着它等于让界面永远转圈。
+    ⚠️ 判据只能放宽、不能收紧：把「新鲜」误判成「陈旧」会**杀掉正在跑的任务**。
+    """
+    if heartbeat_at is None:
+        return True
+    return ((now or _now()) - heartbeat_at).total_seconds() > stranded_after_seconds()
+
+
+def mark_stranded(task_id: str, *, has_checkpoint: bool) -> str:
+    """把一条**没有活执行体**的 `running` 行收敛掉。返回落到的状态。
+
+    有断点 ⇒ `paused`（可恢复，这是暂停的价值所在）；无断点 ⇒ `failed`
+    （**没有断点就没有恢复的起点**，留着 `running` 会让界面永远转圈）。
+
+    ⚠️ 这里**不** CAS on `owner_instance`：对账的前提就是「原 owner 已经没了」。
+
+    🔴 调用方必须先确认「确实没有活执行体」（见 `agent/runner.py::reconcile_on_startup`），
+    判据是 **`租约探针说没人持` 或 `心跳很老`** —— 是**或**不是与：两个信号各自
+    足够证明「没人管这一行了」（探针准确覆盖崩溃/关机/SIGKILL；心跳覆盖半开 TCP 下
+    探针**撒谎**的场景），而写成**与**会让「正常关机后快速重启」的残留行
+    **永远收敛不掉**（那时租约已空、心跳还新鲜）。该文件里有完整的推导过程。
+
+    ⚠️ CAS 落在 `status` 上（`WHERE status='running'`）：并发的两轮对账只有一个能改，
+    第二个 `rowcount=0`。这不是幂等装饰 —— 两个副本同时启动时会真的并发跑到这里。
+    """
+    from ..models.agent import AgentTask as TaskModel
+    from ..models.base import get_meta_session
+
+    status = STATUS_PAUSED if has_checkpoint else STATUS_FAILED
+    note = ("进程重启时该任务没有活着的执行体，已保留断点，可恢复。"
+            if has_checkpoint else
+            "进程重启时该任务没有活着的执行体，且没有留下断点，无法恢复。")
+    session = get_meta_session()
+    try:
+        session.query(TaskModel).filter(
+            TaskModel.id == task_id,
+            TaskModel.status == STATUS_RUNNING,
+        ).update({"status": status, "control_req": CONTROL_NONE,
+                  "unfinished": note, "updated_at": _now()},
+                 synchronize_session=False)
+        session.commit()
+    except Exception as e:  # noqa: BLE001
+        session.rollback()
+        logger.warning(f"[agent] 收敛残留任务失败（任务 {task_id}）：{e}")
+    finally:
+        session.close()
+    return status
+
+
+def poll_interval_seconds() -> float:
+    """控制轮询间隔。下限 0.1s：更密只是白烧 DB 查询，不会更快（工具调用本身是秒级的）。"""
+    return max(0.1, float(settings.agent_task_poll_ms) / 1000.0)
+
+
+def _iso(dt) -> str:
+    return dt.isoformat() if dt is not None else ""
+
+
+def _task_dict(row) -> dict:
+    """任务行 → 给前端的 dict。
+
+    ⚠️ 字段表在 `models/agent.py::AgentTask` 的 docstring 里也有一份**注释副本**，
+    加字段时两处要一起改（本仓惯例：字段表的副本必须同步）。
+    """
+    return {
+        "id": row.id,
+        "conversation_id": row.conversation_id,
+        "question": row.question or "",
+        "status": row.status or "",
+        "control_req": row.control_req or "",
+        "answer": row.answer or "",
+        "unfinished": row.unfinished or "",
+        "iters": int(row.iters or 0),
+        "resume_count": int(row.resume_count or 0),
+        "created_at": _iso(row.created_at),
+        "updated_at": _iso(row.updated_at),
+    }

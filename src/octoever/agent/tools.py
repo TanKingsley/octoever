@@ -9,8 +9,40 @@
 |---|---|---|
 | `sql_query` | `run_pipeline(record=False)`，请求里置 `include_insight=False` / `include_explanation=False` | 洞察、解释、历史、对话、审计（那都是「用户面」的留痕） |
 | `kb_search` | `DocStore.test_retrieve`（**纯检索，零 LLM**） | `_build_rag_answer`（内部还会再调 2 次 LLM） |
+| `kb_list` | 直接查 `KnowledgeBase` 行 | —— |
+| 🆕 `schema_describe` | `get_connector(...)` + `get_all_tables_info()`（**走连接器的内省缓存**） | 向量索引、语义检索 |
+| 🆕 `schema_preview` | 同上 + `get_table_sample()`（**走 5 分钟采样缓存**） | —— |
+| 🆕 `describe_capabilities` | `tenant_features.is_enabled`（**与 `require_module` 同一判据**） | 语义包那半段（`skill_packs` 不在 import 白名单里） |
+| 🆕 `sources_list` | 回环 `GET /api/v1/crawl/sources`（**脱敏在路由里**） | 全量配置块（只取"在不在"要的几个字段） |
+| 🆕 `crawl_quota` | 回环 `GET /api/v1/crawl/quota` | —— |
+| 🆕 `extraction_configs_list` | 回环 `GET /api/v1/extraction/configs` | —— |
 
 顺带解决 import 图：不碰 `routes_query`（1500+ 行的 HTTP 模块），无循环 import。
+
+## 🆕 工具目录扩容（`docs/agent-tools-design.md`，P0 六个只读）
+
+**机制分两档，判据是「要复刻的闸门栈有多厚」，不是「读还是写」**：
+
+* **薄闸门 → 直调**（本文件）：`schema_describe` / `schema_preview` / `describe_capabilities`
+  的模块半段。它们要复刻的东西是**零** —— 无脱敏、无审计、无独立模块闸门
+  （`api.deps` / `db` / `utils` 本来就在 `agent/` 的 import 白名单里）。
+* **厚闸门 → 回环**（`agent/loopback.py`）：其余全部。四项闸门（模块 / 角色 / 脱敏 / 审计）
+  实测都存在，直调等于在 agent 侧重写一遍，而其中**脱敏漏了 = 真实凭据进模型上下文**。
+
+⛔ **没有第四条路**（D10）：把闸门栈抽成共享函数放进 `utils/`（白名单内）⇒
+`agent/` 一次合法 import 就触达了写操作，**红灯会变绿**。那比改红线更坏，因为它给的是假保证。
+
+## 🔴 逐项启停（空间侧停用表）与**模块闸门**是两件事，两道都要过
+
+`build_tools` 里每个工具都是 `模块闸门 ∧ (工具名 ∉ 空间停用表)`：
+
+* **模块闸门**（`feats["crawl"]` 这类）= 「这个空间买没买这个模块」。**缺键 = 开**。
+* **停用表**（`builtin_tools_off(tenant_id)`）= 「买了，但这次不想要它」。
+  **缺键 = 全开**（`mcp_ext.disabled_tools`，零迁移，见 `utils/tenant_mcp_ext.py`）。
+
+🔴 **后者绝不看 `mcp_ext.enabled`**：内置换工具是平台自带的，不需要任何授权；
+顺手看一眼前者会让**所有没开通外部工具的空间连 `sql_query` 一起丢**（模块静默退化成普通聊天）。
+用例 `tests/test_agent_tools.py::test_builtin_tools_survive_without_mcp_ext` 钉死这一点。
 
 ## 🔴 P0 只有只读工具 —— 这是**有理由**的，不是「慢慢来」
 
@@ -39,6 +71,18 @@ _MAX_ROWS_TO_MODEL = 50
 # （doc_store.py，与 `_build_rag_answer` 的 context 是同一口径，**不是缺陷**），
 # 取 3~5 条时模型拿到的上下文会薄得答不出东西。
 _DEFAULT_KB_TOP_K = 8
+
+# ── 表结构类工具的输出上限 ───────────────────────────────────────────
+# 🔴 **这几个必须有**，理由与 `_MAX_ROWS_TO_MODEL` 同源但更尖锐：`schema_describe`
+# 的原始输出是「每张表 × 每个字段」的**笛卡尔展开**，几百张表的库上是几十万字符。
+# 循环层那条 `agent_tool_output_max`（12000）只保证**不超过上限**，
+# 它截断的是**尾部** ⇒ 不在这里按表/列收口的话，模型看到的是「前 60 张表的前几十个字段
+# 加一张被腰斩的表」，而**看不出自己被截断了**。⇒ 显式收口 + 显式告知。
+_MAX_TABLES_TO_MODEL = 60
+_MAX_COLUMNS_PER_TABLE = 40
+#: `schema_preview` 的样例行数。与 REST `/schema/preview` 的 `limit=5` **保持一致** ——
+#: 两个口径不同的话，同一张表在对话里与在界面上看到的样本不一样，排查时先怀疑自己。
+_PREVIEW_ROWS = 5
 
 
 # ═══════════════════════════════════════════════════════════
@@ -247,6 +291,421 @@ async def _kb_list(args: dict, ctx) -> str:
 
 
 # ═══════════════════════════════════════════════════════════
+#  工具 4-6：库表结构 / 单表预览 / 本空间能力（🆕 直调档）
+# ═══════════════════════════════════════════════════════════
+
+
+class _ToolUnavailable(Exception):
+    """内部信号：**这次读不了**，携带一句要给模型看的话。
+
+    ⚠️ 与「出错」刻意分开：它描述的不是异常情形，而是**正常结果的一种**
+    （用户还没选库）。用异常只因为它是**两条出口共用的**（`schema_describe` /
+    `schema_preview`）；让它冒到 `_run_one_tool` 会被"永不抛"契约兜住 ——
+    那是对的兜底，但模型拿到的会是一句没有信息量的话。
+    """
+
+
+def _business_tables(ctx) -> tuple[object, list]:
+    """解析本次提问的库范围，列出**在范围内**的表。返回 `(connector, tables)`。
+
+    ## 🔴 入参只从 `ctx` 取
+
+    `datasource_id` / `db_name` / `db_names` 全部由外层请求派生，**不是工具入参** ——
+    与 `_sql_query` / `_kb_search` 同一条红线：模型若能指定数据源或库，
+    就能绕开用户在界面上选定的范围去翻别的地方。
+
+    ## 与 REST `/api/v1/schema` 的关系（**有意的一处收窄**）
+
+    口径逐行对齐那个端点：多库折叠（`resolve_db_scope`）、≥2 库走
+    `get_multi_db_tables_info` 并按 `db_name` 套白名单、单库按 `db_name` 套白名单。
+
+    🔴 **唯一的差别：预览也套白名单。** REST 的 `/schema/preview/{table_name}`
+    **没有**这个过滤（读源码核过，不是漏看），而这里两处都套。理由不是"顺手加严"：
+
+    * 白名单是空间自己配的「这些表才许用」，**套上永远是更窄的方向**，不引入新可达面；
+    * 不加的话，模型会看到一张它**随后查不到**的表（`sql_query` 走的管线校验与
+      白名单同源），于是表现为"表明明在、一问就报错"。这种自相矛盾比"少看到一张表"
+      难排障得多。
+
+    ⚠️ REST 那条端点的缺口**本批不动**（不在这份设计稿的范围里，且真去改它会顺带
+    影响 `/mcp` 的 `octoever_schema_preview`）。登记在此，别把它当成"我这里写的重复逻辑"。
+
+    `get_table_scope` 返回 `None` = **该数据源没配白名单**（不是"空范围"）——
+    两者含义相反，所以判 `is None` 而不是判真值。
+    """
+    from ..api.deps import get_connector
+    from ..db.tenant_connector import resolve_db_scope
+    from ..utils.datasource_store import get_datasource_store
+
+    db_name, db_names = resolve_db_scope(ctx.db_name, ctx.db_names)
+    if db_names:
+        connector = get_connector(ctx.tenant_id, ctx.datasource_id, None, db_names)
+        tables = connector.get_multi_db_tables_info(db_names)
+        if ctx.datasource_id:
+            store = get_datasource_store()
+            tables = [t for t in tables
+                      if store.get_table_scope(ctx.tenant_id, ctx.datasource_id, t.db_name) is None
+                      or t.name in store.get_table_scope(ctx.tenant_id, ctx.datasource_id, t.db_name)]
+        return connector, tables
+    # 实例级数据源未选库 ⇒ 服务器级连接无默认库，连表都列不出来。
+    # 与 REST `/api/v1/schema` 的兜底同一个意思（那段代码在 `routes_query.py:214-218`）。
+    if ctx.datasource_id and not (db_name or "").strip():
+        ds = get_datasource_store().get(ctx.tenant_id, ctx.datasource_id)
+        if ds is not None and not (ds.get("db_name") or "").strip():
+            raise _ToolUnavailable(
+                "当前数据源是**实例级**的，且还没有选定要查询的库，所以看不到任何表。"
+                "请让用户先在界面上选好数据库再问。")
+    connector = get_connector(ctx.tenant_id, ctx.datasource_id, db_name)
+    tables = connector.get_all_tables_info()
+    if ctx.datasource_id:
+        scope = get_datasource_store().get_table_scope(ctx.tenant_id, ctx.datasource_id, db_name)
+        if scope is not None:
+            tables = [t for t in tables if t.name in scope]
+    return connector, tables
+
+
+async def _schema_describe(args: dict, ctx) -> str:
+    """列出本空间可查询的表（表名 / 表注释 / 字段名与类型）。
+
+    场景：模型不知道库长什么样时先看一眼，免得 `sql_query` 拿字段名瞎猜。
+    也回答「这个空间到底有没有数据 / 有哪些表」这类**用 `sql_query` 答不了**的问题
+    （库里没有匹配行 与 库里压根没这张表，是完全不同的两件事）。
+
+    🔴 **不吐外键、不吐字段注释**（与 REST 那个端点的返回刻意不同）：
+    本工具的产物是**进模型上下文**的，而库里几百张表时「每表 × 每字段」是笛卡尔展开。
+    外键是给 SQL 生成器用的（管线自己会带上完整 schema），agent 需要的只是
+    「有哪些表、字段叫什么」—— 字段语义交给 `schema_preview` 按需看。
+    """
+    try:
+        _conn, tables = _business_tables(ctx)
+    except _ToolUnavailable as e:
+        return str(e)
+    except Exception as e:  # noqa: BLE001 —— 工具永不抛，见 `_sql_query` 的 docstring
+        logger.warning(f"[agent] schema_describe 失败: {e}")
+        return f"读取数据库表结构失败：{e}"
+
+    if not tables:
+        return ("当前数据源里没有可查询的表。可能是库是空的，"
+                "也可能是「表范围」白名单把这些表都排除了。")
+
+    lines = [f"本空间可查询的数据表共 {len(tables)} 张："]
+    for t in tables[:_MAX_TABLES_TO_MODEL]:
+        cols = [f"{c.get('name')}({c.get('type')})" for c in (t.columns or [])]
+        if len(cols) > _MAX_COLUMNS_PER_TABLE:
+            cols = cols[:_MAX_COLUMNS_PER_TABLE] + [f"…另 {len(cols) - _MAX_COLUMNS_PER_TABLE} 个字段"]
+        name = t.qualified_name if t.db_name else t.name
+        head = name + (f"（{t.comment}）" if (t.comment or "").strip() else "")
+        lines.append(f"- {head}：{', '.join(cols) if cols else '(无字段)'}")
+    if len(tables) > _MAX_TABLES_TO_MODEL:
+        lines.append(f"（只列出了前 {_MAX_TABLES_TO_MODEL} 张，共 {len(tables)} 张）")
+    return "\n".join(lines)
+
+
+async def _schema_preview(args: dict, ctx) -> str:
+    """看某张表的字段明细（含注释）+ 样例行。
+
+    场景：字段语义不明时看样本值 —— 比如「案由」到底存的是代码还是中文。
+    它回答的是 `schema_describe` 答不了的那一半问题。
+
+    🔴 **表名是唯一允许模型填的东西**（库范围仍在 `ctx` 里）：
+    `table_name` 只用来在**已经算好的那张表清单**里按名字匹配，找不到就如实说
+    "没有这张表"。⇒ 模型给不出一个清单外的表，也就没有"用表名注入"的路径
+    （`get_table_sample` 自己另有一道标识符正则，那是第二道）。
+    """
+    table_name = str(args.get("table_name") or args.get("name") or "").strip()
+    if not table_name:
+        return "错误：table_name 不能为空。请先用 schema_describe 看有哪些表。"
+
+    try:
+        connector, tables = _business_tables(ctx)
+    except _ToolUnavailable as e:
+        return str(e)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[agent] schema_preview 失败: {e}")
+        return f"读取表结构失败：{e}"
+
+    want = table_name.lower()
+    target = next((t for t in tables if (t.qualified_name if t.db_name else t.name).lower() == want), None)
+    if target is None:
+        # ⚠️ 别只说"不存在"：**"不在白名单里"与"真的没有这张表"的处置完全相反**
+        # （一个是去找管理员开范围，一个是换个表名）。而两者在这个位置**完全同形**
+        # （都不在那份已经过滤过的清单里）⇒ 把判断口径说出来，让模型能往下问一句。
+        return (f"没有找到名为「{table_name}」的表。可能是表名写错了，"
+                "也可能它不在本数据源已配置的「表范围」白名单里。"
+                "请先用 schema_describe 看清单里的准确表名。")
+
+    try:
+        if target.db_name:
+            from ..db.connector import split_qualified
+
+            _qdb, _tbl = split_qualified(target.qualified_name)
+            rows = connector.get_table_sample_qualified(_qdb, _tbl, limit=_PREVIEW_ROWS) or []
+        else:
+            # 走连接器自带的 5 分钟采样缓存（与 REST 预览共用同一份缓存）
+            rows = connector.get_table_sample(target.name, limit=_PREVIEW_ROWS) or []
+    except Exception as e:  # noqa: BLE001 —— 采样失败不该让整个工具失败
+        logger.warning(f"[agent] schema_preview 采样失败 {table_name}: {e}")
+        rows = []
+        sample_note = f"（取样例数据失败：{e}）"
+    else:
+        sample_note = ""
+
+    cols = [str(c.get("name")) for c in (target.columns or [])]
+    lines = [f"表 {target.qualified_name}，共 {len(cols)} 个字段："]
+    for c in (target.columns or []):
+        ctype = c.get("type") or "?"
+        comment = (c.get("comment") or "").strip()
+        mark = "（主键）" if c.get("primary_key") else ""
+        lines.append(f"- {c.get('name')} {ctype}{mark}" + (f"：{comment}" if comment else ""))
+    if target.foreign_keys:
+        fks = "，".join(f"{f.get('column')}→{f.get('referred_table')}.{f.get('referred_column')}"
+                        for f in target.foreign_keys[:_MAX_COLUMNS_PER_TABLE])
+        lines.append(f"外键：{fks}")
+    if rows:
+        lines.append(f"样例数据（前 {len(rows)} 行）：")
+        lines.append("  " + " | ".join(cols))
+        for r in rows:
+            lines.append("  " + " | ".join(str(v) for v in r))
+    else:
+        lines.append("（这张表当前没有数据，或取样例失败）" + sample_note)
+    return "\n".join(lines)
+
+
+async def _describe_capabilities(args: dict, ctx) -> str:
+    """本空间开通了哪些模块**与装了哪些语义包**。
+
+    场景：用户问「你能干什么 / 为什么这个查不了」。**这句话在加这个工具之前会让模型瞎猜**
+    —— 它没有任何路径知道模块被关了，只会把"没开通"说成"没找到数据"。
+
+    🔴 **模块判据必须与 `require_module` 同源**：用 `tenant_features.is_enabled`
+    （`utils/module_gate.py` 用的就是它）。自己再推断一次 = 第二处授权逻辑，
+    而两处迟早分叉，症状是"闸门说关着、这个工具说开着"。
+
+    ## 🔴 这是本组唯一「两半走两条路」的工具（设计稿 §4.6）
+
+    * **模块半段 → 直调**：`is_enabled` 就在白名单里，要复刻的闸门是零。
+    * **语义包半段 → 回环** `GET /api/v1/skill-packs`：`skill_packs.*` 不在
+      `agent/` 的 import 白名单里，且那个端点的权限语义是**刻意**的
+      （无 `require_module`、无 `require_permission`，viewer 可达）—— 直调等于
+      在这里再写一遍"谁可以看包清单"这条判断。
+
+    🔴 **语义包那一半失败 / 非 200 一律「状态未知」，绝不写成「未安装」**
+    （沿用 MCP `server.py::_describe_capabilities` 的谎报红线，③ §6.6）：
+    「一个包都没装」和「没探到」对模型是两件事 —— 前者可以直接干活，
+    后者要重试或换问法。把后者写成前者，会让模型认定这个空间没有行业术语可用而放弃。
+    """
+    from ..cost.store import RECORD_TYPES, RECORD_TYPE_LABELS
+    from ..utils.tenant_features import is_enabled
+
+    try:
+        opened = {m: is_enabled(ctx.tenant_id, m) for m in RECORD_TYPES}
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[agent] describe_capabilities 失败: {e}")
+        return f"读取本空间能力失败：{e}"
+
+    lines = ["本空间已开通的模块："]
+    for m in RECORD_TYPES:
+        lines.append(f"- {RECORD_TYPE_LABELS.get(m, m)}：{'已开通' if opened[m] else '未开通'}")
+    off = [RECORD_TYPE_LABELS.get(m, m) for m in RECORD_TYPES if not opened[m]]
+    if off:
+        lines.append(f"（未开通的是：{'、'.join(off)}。相关的问题答不了，"
+                     "需要空间管理员开通后才能用。）")
+
+    lines.append("")
+    how, names = await _installed_packs(ctx)
+    lines.append(_pack_line(how, names))
+    return "\n".join(lines)
+
+
+async def _installed_packs(ctx) -> tuple[str, list[str]]:
+    """回环取已安装的语义包，返回 `(状态, 包名列表)`。
+
+    状态 ∈ `ok` / `unknown`（**只有这两种**），`unknown` 时列表为空且**含义是"不知道"**。
+    """
+    from .loopback import fetch_json
+
+    ok, data = await fetch_json(ctx, "GET", "/api/v1/skill-packs",
+                                tool="describe_capabilities")
+    if not ok:
+        logger.info(f"[agent] 语义包探测失败：{data}")
+        return "unknown", []
+    rows = data.get("packs") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return "unknown", []
+    names = []
+    for p in rows:
+        if isinstance(p, dict) and p.get("installed"):
+            names.append(str(p.get("name") or p.get("pack_id") or "?"))
+    return "ok", names
+
+
+def _pack_line(how: str, names: list[str]) -> str:
+    """语义包那一段的**唯一出口**（三种状态的措辞是契约，另有用例逐字钉住）。"""
+    if how == "unknown":
+        return ("本空间装了哪些行业语义包：**状态未知**（这次没探到）"
+                "——注意这不等于「没装」，请不要据此告诉用户没有术语可用。")
+    if not names:
+        return "本空间**尚未安装**任何行业语义包（术语/指标/表关联）。"
+    return f"本空间已安装 {len(names)} 个行业语义包：" + "、".join(names) + "。"
+
+
+# ═══════════════════════════════════════════════════════════
+#  工具 7-9：采集源 / 采集配额 / 提取配置（🆕 回环档）
+# ═══════════════════════════════════════════════════════════
+#
+# 🔴 **这一组与上面三个的机制刻意不同**（`docs/agent-tools-design.md` §5.2）：
+# 判据不是「读还是写」，是「**要复刻的闸门栈有多厚**」。
+# 上面三个要复刻的东西是**零**（无脱敏、无审计、无独立模块闸门）⇒ 直调；
+# 这一组四项闸门**实测都存在** ⇒ 回环到自己的 REST，闸门栈保持**一份实现**。
+# 其中最贵的一项是**脱敏**：`sources_list` 直调会把 `cookies` / `login` /
+# `proxy` / `output.conn.pass` 直接喂进模型上下文（脱敏的唯一实现在路由里）。
+
+
+#: 采集源清单进模型上下文的最多条数。
+#: 🔴 **必须有上限**：源里的 `fetch`/`parse`/`output` 是配置块，一个源展开就是几百字，
+#: 而这条工具的场景只是"确认某个源在不在"。超出的条数如实告知（不静默截断）。
+_SOURCES_MAX = 40
+
+#: 采集源状态 → 人话（`crawl/source_store.py:38-42`）。缺键回落裸值。
+_SOURCE_STATUS = {
+    "draft": "草稿（还没提交审批）",
+    "auto_check": "自动检查中",
+    "pending_approval": "待审批",
+    "approved": "已批准",
+    "rejected": "已退回",
+}
+
+
+def _source_line(s: dict) -> str:
+    """一个采集源 → 一行。**只取"它在不在、能不能跑"需要的那几个字段。**
+
+    🔴 绝不把整份脱敏 dict 塞给模型（那是 `GET /crawl/sources` 的形状）：
+    它含 `output.conn` 的 host/port/user/db_name（**交付库的坐标**，脱敏只置空了口令）、
+    选择器、调度、漂移阈值 —— 那些既烧 token 又与"有没有这个源"无关。
+    """
+    sid = s.get("id") or "?"
+    name = (s.get("name") or "").strip() or "(未命名)"
+    bits = [_SOURCE_STATUS.get(s.get("status") or "", str(s.get("status") or "?"))]
+    if not s.get("enabled"):
+        bits.append("已停用")
+    if s.get("site_paused"):
+        bits.append("站点反爬暂停中")
+    rs = s.get("run_state") if isinstance(s.get("run_state"), dict) else {}
+    if rs.get("running"):
+        bits.append("正在采集")
+    lc = s.get("last_check") if isinstance(s.get("last_check"), dict) else {}
+    if lc.get("status"):
+        bits.append(f"最近检查：{lc['status']}")
+    seeds = s.get("seeds") if isinstance(s.get("seeds"), list) else []
+    tail = f"，入口 {len(seeds)} 个" if seeds else ""
+    return f"- {name}（{sid}）：{'、'.join(bits)}{tail}"
+
+
+async def _sources_list(args: dict, ctx) -> str:
+    """本空间有哪些采集源。
+
+    场景：用户说「把某某网站的最新公告拉进来」时，先确认这个源**存不存在**
+    —— 不存在就该如实说，而不是含糊地说"我试试"。
+
+    🔴 **走回环**（`agent/loopback.py`），不直调 `crawl/source_store.py::list`：
+    直调拿到的是**未脱敏**的 dict（`cookies` / `login` / `proxy` / `output.conn.pass`），
+    脱敏的唯一实现在**路由里**（`crawl/redact.py::redact_source_for_api`）
+    ⇒ 直调 = **真实凭据进模型上下文**，而且它同时是一条提示词注入的放大路径。
+    """
+    from .loopback import fetch_json, rows_of
+
+    ok, data = await fetch_json(ctx, "GET", "/api/v1/crawl/sources", tool="sources_list")
+    if not ok:
+        return str(data)
+    rows = rows_of(data, "sources", "items")
+    if rows is None:
+        # 🔴 认不出形状时**必须说出来**：返回"0 个源"与"这个空间确实没有源"
+        # 完全同形，模型会据此告诉用户"你还没有采集源"，而那是错的。
+        return "采集源接口返回了无法识别的格式，本次读不到，请如实告知用户稍后再试。"
+    if not rows:
+        return "本空间目前**没有配置任何采集源**。（需要先在「爬虫采集」里新增并审批。）"
+    lines = [f"本空间有 {len(rows)} 个采集源："]
+    lines += [_source_line(s) for s in rows[:_SOURCES_MAX] if isinstance(s, dict)]
+    if len(rows) > _SOURCES_MAX:
+        lines.append(f"（只列出前 {_SOURCES_MAX} 个，共 {len(rows)} 个。）")
+    return "\n".join(lines)
+
+
+async def _crawl_quota(args: dict, ctx) -> str:
+    """今天还能抓多少页。
+
+    🔴 **口径必须照实说**：`crawl/quota.py::daily_pages()` 读的是**平台全局**配置
+    （不是按空间分配的），而 `used_today(tenant_id)` 是**本空间**的用量。
+    照抄 MCP 那句「当前空间的配额」是**描述比实现宽**（设计稿 §3.5 已记）。
+    ⇒ 这里写成「本空间今日已用 N 页（上限为**平台全局配置** M 页）」。
+    """
+    from .loopback import fetch_json
+
+    ok, data = await fetch_json(ctx, "GET", "/api/v1/crawl/quota", tool="crawl_quota")
+    if not ok:
+        return str(data)
+    if not isinstance(data, dict):
+        return "采集配额接口返回了无法识别的格式，本次读不到，请如实告知用户稍后再试。"
+    cap = data.get("daily_pages")
+    used = data.get("used_today")
+    if cap is None or used is None:
+        return "采集配额接口没有回每日上限/已用量，本次读不到，请如实告知用户稍后再试。"
+    cap, used = int(cap or 0), int(used or 0)
+    if cap <= 0:
+        # `remaining=None` / `enabled=False` 的语义就是**每日不限**
+        # （`crawl/quota.py` 自己写的），说成"配额 0、抓不动了"会把方向说反。
+        return (f"本空间今日已抓取 **{used}** 页。本平台**没有设置**每日抓取上限"
+                "（无限额）。")
+    left = max(0, cap - used)
+    tail = ("今天已经用完，新的采集会被拒绝（429），只能等明天。" if left == 0
+            else f"今天还剩 **{left}** 页可用。")
+    return (f"本空间今日已抓取 **{used}** 页，上限是 **{cap}** 页"
+            f"（上限为**平台全局配置**，不是每个空间单独分配的）。{tail}")
+
+
+async def _extraction_configs_list(args: dict, ctx) -> str:
+    """本空间有哪些智能提取配置（抽取模板）。
+
+    场景：用户说「按 XX 规则把附件里的字段抽出来」时做对话式澄清 ——
+    先看看现成的配置里有没有，而不是凭空编一个配置名。
+
+    🔴 走回环：`extraction` 的模块闸门挂在 **router** 上
+    （`api/routes_extraction_config.py:15-16` 的 `require_module("extraction")`），
+    直调会把那道闸门整个绕过去 —— 闸门失效**不报错**，只是"明明没开通却能用"。
+    """
+    from .loopback import fetch_json, rows_of
+
+    ok, data = await fetch_json(ctx, "GET", "/api/v1/extraction/configs",
+                                tool="extraction_configs_list")
+    if not ok:
+        return str(data)
+    rows = rows_of(data, "configs", "items")
+    if rows is None:
+        return "提取配置接口返回了无法识别的格式，本次读不到，请如实告知用户稍后再试。"
+    if not rows:
+        return ("本空间目前**没有配置任何智能提取模板**。"
+                "（需要先在「智能提取」里建一个配置，才能按它抽取。）")
+    lines = [f"本空间有 {len(rows)} 个提取配置："]
+    for c in rows:
+        if not isinstance(c, dict):
+            continue
+        name = (c.get("name") or "").strip() or "(未命名)"
+        bits = []
+        if c.get("mode"):
+            bits.append(f"模式 {c['mode']}")
+        if c.get("field_count") is not None:
+            bits.append(f"{c['field_count']} 个字段")
+        if c.get("rule_type"):
+            bits.append(f"规则 {c['rule_type']}")
+        if not c.get("enabled", True):
+            bits.append("**已停用**")
+        if c.get("usage_count"):
+            bits.append(f"用过 {c['usage_count']} 次")
+        lines.append(f"- {name}（{c.get('id') or '?'}）" + (f"：{'、'.join(bits)}" if bits else ""))
+    return "\n".join(lines)
+
+
+# ═══════════════════════════════════════════════════════════
 #  注册表 + 动态装配
 # ═══════════════════════════════════════════════════════════
 
@@ -270,6 +729,17 @@ SQL_QUERY = ToolSpec(
     },
     readonly=True,
     handler=_sql_query,
+    # 🆕 阶段 2：可重放（被「调用中暂停」打断后，恢复时重调一次是无害的）。
+    #
+    # 🔴 **这个 `True` 是有条件的，条件不在本文件里** —— 它依赖
+    # `api/pipeline.py:957-963` 的 DML 检测：`SQLExecutor.is_dml(sql)` 为真时
+    # 置 `is_dml=True`，而 `:968` 的执行条件是 `… and not is_dml`
+    # ⇒ **`sql_query` 永不执行 DML，只读**。
+    # 哪天那道跳过被去掉（或改成"先执行再审批"），这里立刻变成一个**静默的双写通道**：
+    # 模型在暂停边界被重放的会是一条真的写语句，而模型看到的仍是"查询结果"。
+    # ⇒ 改 `pipeline.py` 那道闸门时**必须**同时回来重估这一行。
+    # `tests/test_agent_tools.py` 钉死了三个内置工具的取值（改动会红）。
+    replayable=True,
 )
 
 KB_SEARCH = ToolSpec(
@@ -296,6 +766,8 @@ KB_SEARCH = ToolSpec(
     },
     readonly=True,
     handler=_kb_search,
+    # 🆕 阶段 2：可重放 —— 纯检索，重调一次无副作用（重放只影响耗时与一次 embed 花销）
+    replayable=True,
 )
 
 KB_LIST = ToolSpec(
@@ -308,42 +780,287 @@ KB_LIST = ToolSpec(
     input_schema={"type": "object", "properties": {}},
     readonly=True,
     handler=_kb_list,
+    # 🆕 阶段 2：可重放 —— 只列知识库，无副作用
+    replayable=True,
+)
+
+
+SCHEMA_DESCRIBE = ToolSpec(
+    name="schema_describe",
+    description=(
+        "列出当前数据源里**可查询的表**，以及每张表的字段名与类型。"
+        "当你不确定库里有没有某类数据、或不确定表名/字段名怎么写时先用它，"
+        "不要凭猜测直接写 question 交给 sql_query。"
+        "字段的含义（某个字段存的是代码还是中文）看不出来时，再用 schema_preview 看样例行。"
+    ),
+    input_schema={"type": "object", "properties": {}},
+    readonly=True,
+    handler=_schema_describe,
+    # 🆕 只读 ⇒ 可重放（内省 + 5 分钟缓存，重调一次无副作用）
+    replayable=True,
+)
+
+SCHEMA_PREVIEW = ToolSpec(
+    name="schema_preview",
+    description=(
+        "查看**单张表**的字段明细（含中文注释、主键、外键）与前几行样例数据。"
+        "用于确认字段的实际取值形式（例如「案由」存的是代码还是中文名）。"
+        "table_name 要用 schema_describe 返回的准确表名（跨库时是 db.table 限定名）。"
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "table_name": {
+                "type": "string",
+                "description": "要预览的表名，取自 schema_describe 的返回；跨库时写 db.table",
+            },
+        },
+        "required": ["table_name"],
+    },
+    readonly=True,
+    handler=_schema_preview,
+    # 🆕 只读 ⇒ 可重放
+    replayable=True,
+)
+
+DESCRIBE_CAPABILITIES = ToolSpec(
+    name="describe_capabilities",
+    description=(
+        "列出本空间**已开通的模块**（数据问答 / 智能提取 / 爬虫采集 / 智能调度）。"
+        "当用户问「你能做什么」「为什么这个问题你答不了」「能不能帮你采集」时用它，"
+        "以便如实说明是哪个能力没有开通，而不是把「没开通」含糊地说成「没查到」。"
+    ),
+    input_schema={"type": "object", "properties": {}},
+    readonly=True,
+    handler=_describe_capabilities,
+    # 🆕 只读 ⇒ 可重放
+    replayable=True,
+)
+
+
+SOURCES_LIST = ToolSpec(
+    name="sources_list",
+    description=(
+        "列出本空间已配置的**采集源**（爬虫要抓哪些站）。"
+        "当用户说「把某某网站的东西拉进来」「能不能每天盯着某个站」时，"
+        "先用它确认那个源**存不存在**，再据实回答 —— 不要凭空说「我试试」。"
+        "⚠️ 这条只**列出**，不会发起任何采集。"
+    ),
+    input_schema={"type": "object", "properties": {}},
+    readonly=True,
+    handler=_sources_list,
+    # 🆕 只读 ⇒ 可重放。⚠️ 依赖 `crawl/redact.py` 那道脱敏仍在路由上
+    # （重放时同样是打真端点，脱敏自动生效），别改成直调。
+    replayable=True,
+)
+
+CRAWL_QUOTA = ToolSpec(
+    name="crawl_quota",
+    description=(
+        "查询**今天还能抓多少页**（本空间今日已用页数、平台每日上限、剩余）。"
+        "当用户问「今天还抓得动吗」「要不要现在跑采集」时用它。"
+        "⚠️ 上限是**平台全局配置**，不是每个空间单独分配的 —— 回答时照实说。"
+    ),
+    input_schema={"type": "object", "properties": {}},
+    readonly=True,
+    handler=_crawl_quota,
+    # 🆕 只读 ⇒ 可重放（纯读计数，重放一次不会多烧一页）。
+    replayable=True,
+)
+
+EXTRACTION_CONFIGS_LIST = ToolSpec(
+    name="extraction_configs_list",
+    description=(
+        "列出本空间已配置的**智能提取模板**（抽取哪些字段、按什么规则）。"
+        "当用户说「按 XX 规则把材料里的字段抽出来」时先用它做澄清 ——"
+        "看看现成的模板里有没有对得上的，而不是凭空编一个模板名。"
+        "⚠️ 这条只**列出**，不会创建或启动任何提取任务。"
+    ),
+    input_schema={"type": "object", "properties": {}},
+    readonly=True,
+    handler=_extraction_configs_list,
+    # 🆕 只读 ⇒ 可重放。
+    replayable=True,
 )
 
 
 #: 全部**已注册**的工具。🔴 这是白名单 —— `build_tools` 只从这里挑，
 #: 模型没有任何路径能调到一个不在此表中的工具。
+#:
+#: ⚠️ 这里的顺序**不决定**装配顺序（`build_tools` 自己拼列表），也不要依赖它；
+#: 用例只断言**集合**。`build_tools` 的返回顺序才是模型看到的顺序。
+#:
+#: 🔴 **`sources_list` / `crawl_quota` / `extraction_configs_list` 不归 `nl2sql` 管**
+#: —— 它们各归自己的模块（`crawl` / `extraction`，`build_tools` 里逐档挂）。
+#: 这条与"只读工具"无关：模块闸门问的是「这个空间买没买这个模块」。
 TOOL_REGISTRY: dict[str, ToolSpec] = {
-    t.name: t for t in (SQL_QUERY, KB_SEARCH, KB_LIST)
+    t.name: t for t in (
+        SQL_QUERY, KB_SEARCH, KB_LIST,
+        SCHEMA_DESCRIBE, SCHEMA_PREVIEW, DESCRIBE_CAPABILITIES,
+        SOURCES_LIST, CRAWL_QUOTA, EXTRACTION_CONFIGS_LIST,
+    )
+}
+
+
+def space_toggleable(spec: ToolSpec) -> bool:
+    """空间停用表**管得着**吗 —— 即 `build_tools` 的只读闸门自己。
+
+    🔴 抽出来是为了让「门户画得出的 chip」与「`build_tools` 装得上的工具」
+    **同一条判据**。两边各写一份 `s.readonly` 的失效形态完全没有红灯：
+    门户上会多出一个**点了没有任何作用**的 chip（勾了停用、工具照旧装配），
+    而用户以为是自己没保存成功。
+
+    ⚠️ 外部工具**不适用**（D24）：它们的 `readonly` 已降级成界面标签，
+    准入走的是「逐工具勾了启用 + 表态了数据出境口径」，再拿这条筛一次就是
+    「管理员全勾了、工具一个都不挂」。所以它**只用于内置工具**。
+    """
+    return bool(spec.readonly)
+
+
+def builtin_tool_catalog() -> list[dict]:
+    """平台**全部内置工具**的清单（与租户无关），给超管门户的停用表 chip 用。
+
+    ## 为什么这个函数存在（而不是在门户里写死六个名字）
+
+    `docs/agent-tools-design.md` §7.5 只说「chip 形状沿用能力包那一组」，
+    **没说清单从哪来**。手写在 `static/user.html` 里的失效形态是静默的：
+    平台加一个内置工具 ⇒ 它**在门户上根本没有 chip** ⇒ 空间管理员**无从停用**
+    （而他不会知道自己少了什么）。这与 `TOOL_TIMEOUT_SETTING` / `_CATALOG_BUILTINS`
+    是同一条纪律：**能推导的名单绝不手写**。
+
+    ## 为什么在 `admin/mcp_ext_routes.py` 那个端点上回（零新端点）
+
+    门户已经在那里读能力包清单（⑥，`GET /api/v1/admin/mcp-ext`，fail-soft），
+    加一个顶层键是**改响应**而不是加端点。命名不精确（"mcp-ext" 现在实际是
+    「平台级工具面配置读口」）是已知代价，写在这里而不是等评审时被发现。
+
+    ## 为什么不过模块闸门
+
+    模块闸门与停用表是**两道独立的筛**（§7.6），且停用表是**运营裁剪**：
+    超管应当能在模块开通**之前**就把不想要的工具先停掉。
+    ⇒ 回的是**平台有什么**，不是"这个空间现在能装什么"。
+    （某个工具是否真的会装配，还要过 `feats[...]` —— 门户在同一个表单里
+    画着三个模块开关，不再重复声明这层关系。）
+
+    ⚠️ 回的是**裸名**（`schema_describe`），不是中文标签：门户那边是给超管看的
+    配置面，工具名要与日志、`agent_turns.steps`、错误文案对得上。中文标签是
+    **纯装饰**且只活在 SPA 侧（`ChatView.vue::TOOL_LABELS`，缺键回落裸名）。
+    """
+    return [{"name": s.name, "description": s.description}
+            for s in TOOL_REGISTRY.values() if space_toggleable(s)]
+
+
+#: 🔴 **内置工具 → 超时档的配置键名**（不是值）。D9 把这张表搬来与 `ToolSpec` 同处，
+#: 理由是「加一个内置工具」应当只动一处 —— 而漏动的症状是**静默落进 30s 的 KB 档**：
+#: 对 `sql_query` 那是必然顶穿（它内含 `sql_timeout(30) + sql_fix_timeout(45)` 的
+#: 最坏叠加），对新工具则是"没人想过"的默认值。⇒ 它不是缓存，是**装配表的一部分**，
+#: `tests/test_agent_tools.py` 有一条用例断言它**恰好覆盖 `TOOL_REGISTRY`**（漏一个就红）。
+#:
+#: ⚠️ **存键名不存值**：`settings` 是可在测试里 monkeypatch 的，存值会让
+#: `_tool_timeout` 在 import 那一刻就固化住配置（monkeypatch 静默失效）。
+#:
+#: ⚠️ 外部工具的档**不在这张表里** —— 它们按**前缀**判
+#: （`loop.py::_tool_timeout` 的第一支）。写成名单的话，第三方新增一个 server
+#: 就得来这里补一条，而漏了的表现同样是静默用错超时。
+TOOL_TIMEOUT_SETTING: dict[str, str] = {
+    "sql_query": "agent_tool_sql_timeout",
+    "kb_search": "agent_tool_kb_timeout",
+    "kb_list": "agent_tool_kb_timeout",
+    "schema_describe": "agent_tool_schema_timeout",
+    "schema_preview": "agent_tool_schema_timeout",
+    # 🆕 语义包那半段走回环，外层必须**大于**内层读超时（见下一条的注释）。
+    "describe_capabilities": "agent_tool_loopback_outer_timeout",
+    # 🆕 回环档三兄弟。🔴 **外层这一档必须严格大于** `loopback.py::fetch_json` 自己
+    # 夹的 `agent_tool_loopback_timeout`（内层 httpx 读超时）。顺序反了的话，
+    # 先到点的是外层，模型拿到的是一句笼统的"工具超时"，
+    # 而内层本来能给出**准确**的那一句（403 = 模块没开 / 网络失败 / 格式不识别）——
+    # 一个信息量更大的诊断被一个更差的覆盖掉，且症状是"偶发超时"，没有日志指向回环。
+    "sources_list": "agent_tool_loopback_outer_timeout",
+    "crawl_quota": "agent_tool_loopback_outer_timeout",
+    "extraction_configs_list": "agent_tool_loopback_outer_timeout",
 }
 
 
 def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
-    """按**已开通模块**动态装配工具集。
+    """按**已开通模块** ∧ **空间停用表**动态装配工具集。
 
-    P0：这三个工具全部由「数据问答」（`nl2sql`）提供 —— 它们底层走的正是
-    `run_pipeline` 与知识库。所以 `nl2sql` 关闭时工具集为空。
+    🔴 **工具按能力归属各自的模块**（不是"全都归 nl2sql"）：
+
+    | 模块（`feats` 键） | 工具 |
+    |---|---|
+    | `nl2sql` | `sql_query` / `kb_search` / `kb_list` / `schema_describe` / `schema_preview` / `describe_capabilities` |
+    | `crawl` | `sources_list` / `crawl_quota` |
+    | `extraction` | `extraction_configs_list` |
+
+    ⚠️ 由此**不要**再假设「`nl2sql` 关 ⇒ 工具集为空」：`crawl` 开着的空间里，
+    agent 仍会拿到采集那两个（它跑得起来，只是没有问数能力）。这不是缺陷，
+    是"每个模块各自供工具"的直接后果 —— 但**它意味着 `_AGENT_SYS` 里硬编码的
+    "你有 sql_query/kb_search/kb_list" 可能与实际装配不符**（种子提示词是客户资产，
+    绝不改；运行时目录 `loop.py::_tool_catalog` 只**追加**，不声明"只有这些"）。
+    `tests/test_agent_tools.py::test_tools_follow_enabled_modules` 逐档钉住上表。
+
+    ## 🔴 两道筛，缺一不可
+
+    1. **模块闸门**（`feats[...]`）—— 「这个空间**买没买**这个模块」。
+    2. **停用表**（`builtin_tools_off`）—— 「买了，但这次**不想要**它」。
+
+    它们的默认方向**相反**，且都是刻意的：模块**缺键 = 开**（存量空间不能被升级关掉），
+    停用表**缺键 = 全开**（空间自动跟随平台新增的工具）。
+
+    🔴 **`builtin_tools_off` 绝不与 `mcp_ext_enabled` 相与。** 内置换工具是平台自带的，
+    不需要任何授权；顺手看一眼前者会让**所有没开通外部工具的空间连 `sql_query` 一起丢**
+    —— 整个模块静默退化成普通聊天，界面上没有任何红灯。这是本批最容易犯的错。
 
     🔴 **缺键 = 开**，用 `feats.get("nl2sql", True)` 而不是 `if "nl2sql" in feats`
     —— 与后端 `tenant_features.is_enabled` 必须同一条不变式，否则
     「没配过的空间」在这里会被判成关闭，表现为「agent 什么都不做」。
 
-    🔴 **只读闸门只筛内置工具**（§3.4）。将来给内置工具加写工具时，下面那一行就是闸门。
+    🔴 **只读闸门只筛内置工具**（§3.4）。将来给内置工具加写工具时，下面那一行就是闸门
+    —— 判据收在 `space_toggleable()` 里，与门户画 chip 用的是**同一个函数**
+    （两边各写一份的失效形态是"门户上有个点了没用的 chip"）。
 
-    ⚠️ **外部工具不过这道筛**（D24）：它们的准入是「逐工具勾了启用 + 表态了数据出境口径」，
+    ⚠️ **外部工具两道筛都不过**（D24）：它们的准入是「逐工具勾了启用 + 表态了数据出境口径」，
     而 `readonly` 在那里已经降级成**界面标签**。再拿它筛一次 = 闸门其实还在，
     表现就是"管理员全勾了、工具还是一个都不挂"（Arcade 官方 demo 的 `annotations`
-    整个缺失，实测一个都装不上）。
+    整个缺失，实测一个都装不上）。同理，那张停用表的键形状是**裸名**（内置工具），
+    外部工具的键带 `<server_id>/<skill_id>`，两者**天然不撞也不该合并**
+    （见 `utils/tenant_mcp_ext.py` 的 D7）。
     """
     from ..utils.tenant_features import get_features
 
     feats = get_features(tenant_id)
     specs: list[ToolSpec] = []
     if feats.get("nl2sql", True):
-        # P1 待接：if feats.get("crawl", True): specs += [SOURCES_LIST, CRAWL_RUN]
-        #         if feats.get("extraction", True): specs += [EXTRACTION_RUN]
-        specs += [SQL_QUERY, KB_SEARCH, KB_LIST]
-    return [s for s in specs if s.readonly] + _external_specs(tenant_id, ctx)
+        specs += [SQL_QUERY, KB_SEARCH, KB_LIST,
+                  SCHEMA_DESCRIBE, SCHEMA_PREVIEW, DESCRIBE_CAPABILITIES]
+    if feats.get("crawl", True):
+        specs += [SOURCES_LIST, CRAWL_QUOTA]
+    if feats.get("extraction", True):
+        specs += [EXTRACTION_CONFIGS_LIST]
+    # P1/P2 待接（写工具，需 `needs_approval` + 阶段 2 已部署）：
+    #   crawl  → schema_reindex？否：那归 nl2sql。crawl_run 归 crawl。
+    #   extraction → 建/跑任务（P2 之后单独拍板）
+    return ([s for s in specs
+             if space_toggleable(s) and s.name not in _tools_off(tenant_id)]
+            + _external_specs(tenant_id, ctx))
+
+
+def _tools_off(tenant_id: str) -> frozenset[str]:
+    """空间停用表（裸工具名）。**缺键 / 读不到 ⇒ 空集（全开）**，绝不抛。
+
+    🔴 这一层 `try` 与 `_external_specs` 的同一理由：`build_tools` 是**同步且绝不抛**的，
+    而它的返回值决定整轮 agent 能不能跑起来。"读停用表失败"绝不该让问答失败。
+    ⚠️ 回落方向是 **fail-open**（全开）—— 与 `mcp_ext.enabled` 刻意相反，
+    因为它只是**运营裁剪**，而一个读不到配置的空间把工具全丢了是更坏的结果
+    （见 `utils/tenant_mcp_ext.py` 的模块 docstring）。
+    """
+    try:
+        from ..utils.tenant_mcp_ext import builtin_tools_off
+
+        return builtin_tools_off(tenant_id)
+    except Exception as e:  # noqa: BLE001 —— 见 docstring：绝不致命
+        logger.warning(f"[agent] 读取内置工具停用表失败（本轮按全开处理）: {e}")
+        return frozenset()
 
 
 def _external_specs(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
@@ -380,23 +1097,39 @@ def empty_toolset_reason(tenant_id: str) -> str:
     全都表现为"装配不上"。没有这一支，管理员唯一的线索就是「没有可用的工具」，
     只能靠翻日志（而这恰恰是设计稿 §7.5 要避免的）。
 
-    ## 🔴 四个出口一个形状：发现失败 / **正在跳闸** / **已超配额** / **把包全停用了**
+    ## 🔴 五个出口一个形状：发现失败 / **正在跳闸** / **已超配额** / **把包全停用了** / **把内置工具全停用了**
 
-    后三支是 ⑤ P1 与 ⑥ 加的。它们与"发现失败"在**装配层**完全同形（都是不挂 + 空列表），
+    后四支是 ⑤ P1、⑥ 与本批加的。它们与"发现失败"在**装配层**完全同形（都是不挂 + 空列表），
     所以必须在这里分开说 —— 否则管理员看到的永远是
     「已配置 N 个外部服务，但当前都不可用 / 请检查是否可访问」，
-    而真相可能是「你在冷却期」「你今天超额了」「你把包全停了」，三者的动作完全相反。
+    而真相可能是「你在冷却期」「你今天超额了」「你把包全停了」「你把内置工具全停了」，
+    四者的动作完全相反。
 
     🔴 **顺序是契约**：下面这几支必须排在 `servers_ready == 0` 那条**之前**。
     跳闸与超配额**恰好**表现为 `servers_ready == 0` ⇒ 排在后面就永远命中不了，
     新写的文案是死代码（用例盯这一点）。⑥ 那一支同理偏爱更早：
     空间把包全停用时，就算每个服务都健康也照样一个工具都没有。
+    🆕 **本批新增的那一支排在更前面**（紧跟模块闸门）：它把内置工具全停了 ⇒ 工具集必空，
+    而下面 `platform_enabled` 那条会抢先给出"平台没开通外部工具"这个**与真因无关**的说法。
     """
     from ..utils.tenant_features import get_features
 
     feats = get_features(tenant_id)
     if not feats.get("nl2sql", True):
         return "当前空间未开通「数据问答」，没有可调度的能力（查询业务库 / 知识库检索都依赖它）。"
+    # ---- 🆕 第二支：模块开着，但**把内置工具全停用了** ----
+    # 空间侧的逐项启停（`mcp_ext.disabled_tools`，缺键 = 全开）也能把工具集清空。
+    # 🔴 这一支**必须排在任何外部工具的说明之前**，理由与 ⑥ 那一支完全相同：
+    # 那种状态下 `loader.status()` 说"平台没开通外部工具"，于是命中的是下面
+    # `platform_enabled` 那条通用文案 —— 而真因是**空间管理员自己刚做的动作**，
+    # 处置（去空间设置里勾回来）与"请平台开通外部工具"完全不同。
+    # ⚠️ 判据用**全部内置工具名**而不是"当前模块该挂的那些"：`nl2sql` 已在上面确认开着，
+    # 所以全停 = 工具集必空。少判一个工具名只会让这一支在该说话时沉默。
+    off = _tools_off(tenant_id)
+    builtin_names = set(TOOL_REGISTRY)
+    if builtin_names and builtin_names <= off:
+        return ("本空间**把全部内置工具都停用了**，因此没有可调度的能力。"
+                "请空间管理员在「空间设置 → 编辑 → 内置工具」里重新勾选启用。")
     # 内置工具被关掉了，这时才轮到解释外部工具为什么没挂上。
     try:
         from ..mcp_ext import loader

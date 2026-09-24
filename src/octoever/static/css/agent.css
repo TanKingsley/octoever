@@ -333,7 +333,17 @@ input,select,textarea,button{font-family:inherit}
    但它的读者只有排障的人（且只有超管能进来），**不做响应式折叠** ——
    加一套折叠逻辑就多一处会坏的地方，而它服务的场景不需要。 */
 .chat-wrap.with-trace{flex-direction:row;align-items:stretch}
-.chat-col{flex:1;min-width:0;display:flex;flex-direction:column}
+/* 🔴 `min-height:0` **不是装饰**，删掉它输入框会整个消失（2026-09-24 实测复现）：
+   `.chat-col` 在**纵向**的 `.chat-wrap`（「对话」屏）里是 flex item，而没有
+   `min-height:0` 时它的 `min-height:auto` 会解析成**内容最小高度** ⇒ 消息流
+   一长（或有几张待决卡）它就不再压缩内层、而是**自己长高**越过容器，
+   由 `.main{overflow:hidden}` 把排在最后的 `.composer` 裁到视口外 ——
+   **不报错、不留滚动条**，看起来就是"输入框凭空没了"。
+   （`.msg-list` 自己有 `min-height:0`，所以问题只在这一层。）
+   ⚠️ 这一点「执行轨迹」屏反而看不出来：那一屏 `.chat-wrap.with-trace` 是**横向**
+   flex，`.chat-col` 的高度由 `align-items:stretch` 给定，`min-height:auto` 在交叉轴上
+   不参与计算 —— **同一份数据、两屏表现相反**，所以别按那一屏的表现下结论。 */
+.chat-col{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
 
 .trace-panel{width:340px;flex-shrink:0;border-left:1px solid var(--c-border);background:var(--c-surface-alt);
   display:flex;flex-direction:column;overflow-y:auto;padding:14px 14px 24px}
@@ -410,3 +420,81 @@ input,select,textarea,button{font-family:inherit}
 .dbg-rail-ico.open{transform:rotate(90deg)}
 /* 收起时只留那一个 chevron：把标题竖排会撑出横向滚动条 */
 .dbg-rail.collapsed .dbg-rail-head{padding:10px 7px}
+
+/* ══ 任务（阶段 2：`TaskCard.vue` / `TasksView.vue` / 对话里的任务区）══════
+   「事中」这一层的三个落点共用一套样式：气泡里的控制面、钉在对话下方的
+   未完成任务、以及「任务」屏。⛔ 别在别处再各写一份（同一个形状两处维护
+   第二次改必然漏一处，这是本仓的既有教训）。 */
+
+/* 钉在对话下方的那一块（`.chat-col` 是纵向 flex，它排在消息流与输入框之间）。 */
+.chat-tasks{flex-shrink:0;margin:0 24px 12px;padding:10px 12px;max-height:38vh;overflow-y:auto;
+  background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-sm);
+  display:flex;flex-direction:column;gap:8px}
+.chat-tasks-head{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;
+  color:var(--c-text-secondary)}
+.chat-tasks-head>span:first-child{display:inline-flex;color:var(--c-text-muted)}
+
+.tk-card{background:var(--c-surface-alt);border:1px solid var(--c-border);
+  border-left:3px solid var(--c-border);border-radius:var(--radius-sm);padding:10px 12px;
+  display:flex;flex-direction:column;gap:7px}
+.tk-card.dense{padding:9px 11px;gap:6px}
+/* 状态色只走左边那一条：整块染色会让一屏多张卡变成"红黄绿混战"，
+   而它们的**可操作性**并不相同（红/黄才需要人动手）。 */
+.tk-card.st-running{border-left-color:var(--c-accent)}
+.tk-card.st-pausing,.tk-card.st-stopping{border-left-color:var(--c-warning)}
+.tk-card.st-paused{border-left-color:var(--c-text-muted)}
+.tk-card.st-hitl{border-left-color:var(--c-warning)}
+.tk-card.st-done{border-left-color:var(--c-success)}
+.tk-card.st-failed{border-left-color:var(--c-danger)}
+
+.tk-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tk-chip{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:600;
+  padding:2px 8px;border-radius:9px;flex-shrink:0;background:var(--c-surface-alt);
+  color:var(--c-text-secondary)}
+.tk-chip.running{background:var(--c-accent-light);color:var(--c-accent)}
+.tk-chip.pausing,.tk-chip.stopping{background:var(--c-warning-light);color:var(--c-warning-text)}
+.tk-chip.paused{background:var(--c-surface-alt);color:var(--c-text-secondary)}
+.tk-chip.hitl{background:var(--c-warning-light);color:var(--c-warning-text)}
+.tk-chip.done{background:var(--c-success-light);color:#0a7a55}
+.tk-chip.failed{background:var(--c-danger-light);color:#a02020}
+.tk-ico,.tk-ico svg{width:12px;height:12px;display:inline-flex}
+.tk-spin{width:11px;height:11px;border:2px solid var(--c-border);border-top-color:var(--c-accent);
+  border-radius:50%;animation:agent-spin .7s linear infinite;flex-shrink:0}
+/* 问题原文在卡上只做**定位用**：一整行会被折行撑爆卡片，而全文在对话里。
+   悬停给 `title`（组件里已给），这里只截断。 */
+.tk-q{font-size:12px;color:var(--c-text-secondary);overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;max-width:min(420px,60%)}
+.tk-meta,.tk-dim{font-size:10.5px;color:var(--c-text-muted);line-height:1.75}
+.tk-meta{margin-left:auto}
+
+.tk-hitl{background:var(--c-warning-light);border:1px solid color-mix(in srgb,var(--c-warning) 30%,transparent);
+  border-radius:var(--radius-xs);padding:9px 11px;display:flex;flex-direction:column;gap:7px}
+.tk-hitl-head{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--c-warning-text)}
+.tk-hitl-head code{font-family:var(--font-mono);font-size:11px;background:var(--c-surface);
+  padding:1px 5px;border-radius:4px}
+/* 入参是**模型的提议**、不可信：等宽展示、允许横向滚动，绝不按标记解析。 */
+.tk-args{font-family:var(--font-mono);font-size:11px;line-height:1.65;color:var(--c-text-secondary);
+  background:var(--c-surface);border:1px solid var(--c-border-light);border-radius:var(--radius-xs);
+  padding:7px 9px;margin:0;max-height:150px;overflow:auto;white-space:pre-wrap;word-break:break-all}
+
+.tk-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.tk-btn{display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border:1px solid var(--c-border);
+  border-radius:var(--radius-xs);background:var(--c-surface);color:var(--c-text-secondary);
+  font-size:11.5px;cursor:pointer;transition:all .15s}
+.tk-btn svg{width:13px;height:13px}
+.tk-btn:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-accent)}
+.tk-btn:disabled{opacity:.5;cursor:not-allowed}
+.tk-btn.primary{background:var(--c-accent);border-color:var(--c-accent);color:#fff}
+.tk-btn.primary:hover:not(:disabled){background:var(--c-accent-hover);color:#fff}
+.tk-btn.danger:hover:not(:disabled){border-color:var(--c-danger);color:var(--c-danger)}
+
+/* 就地提示（本仓口径：类失败的信息就地显示、不弹 toast）。 */
+.tk-note{font-size:11px;line-height:1.8;color:var(--c-warning-text);
+  background:var(--c-warning-light);border-radius:var(--radius-xs);padding:7px 10px}
+.tk-note.err{color:#a02020;background:var(--c-danger-light)}
+
+/* 「任务」屏：复用 `.ext-view` 的排版节奏（同样的标题层级与留白）。 */
+.tasks-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
+.tasks-view h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
+.tasks-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.8;margin-bottom:16px}
+.tk-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}

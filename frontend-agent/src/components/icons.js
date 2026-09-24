@@ -18,6 +18,9 @@ export const Icons = {
   folder:   I('<path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z"/>'),
   refresh:  I('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>'),
   history:  I('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>'),
+  // 任务屏（阶段 2）。用「清单」而不是时钟/历史：这一屏列的是**还在动**的任务，
+  // 历史复盘在驾驶舱（`/admin`）——图标跟着语义走，别让两者在界面上长得一样。
+  list:     I('<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="3.5" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="3.5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="3.5" cy="18" r="1.2" fill="currentColor" stroke="none"/>'),
   plus:     I('<path d="M12 5v14M5 12h14"/>'),
   // ── 以下为「外部工具」配置屏（⑥ 起，见 docs/mcp-skill-design.md §5）所用 ──
   // 与主仓 `static/js/icons.js` 逐字同形（那里也有 nodes/shield/trash/restore/service/save）。

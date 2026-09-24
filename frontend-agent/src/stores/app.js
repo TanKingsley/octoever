@@ -1,6 +1,13 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
+/*: 任务的**终态** —— 服务端 `agent/task_store.py` 那两个 `STATUS_*` 的镜像。
+   🔴 只有这两个。`paused` / `waiting_human` **都还在生命周期里**（各有自己的出口：
+   恢复 / 决定）—— 把它们当"完了"处理，界面就会把一条还能救回来的任务渲染成结束，
+   而那条待决的高危调用会从此没有任何入口。 */
+export const TASK_TERMINAL = ['completed', 'failed']
+export function isTerminal(status) { return TASK_TERMINAL.includes(status) }
+
 // B3：会话 = httpOnly cookie。前端**不读 localStorage 的 token、不注入 Authorization** ——
 // 续期由服务端滑动 Set-Cookie 完成；请求带 `credentials:'include'`（同源 + 跨端口开发都携 cookie）。
 // 与 frontend-extraction/src/stores/app.js 是同一份实现，逐字对齐以保持行为一致。
@@ -133,8 +140,128 @@ export const useAppStore = defineStore('app', () => {
     return conversationId.value
   }
 
+  /* ── 阶段 2：任务（`agent/tasks` 六个端点在这里各有一份实现）──────────
+     🔴 三条调用方必须记住的契约（全在 `api/routes_agent.py` 的 docstring 里）：
+
+     ① 控制类端点回 **202**，含义是「**请求已受理**」而**不是**「已经生效」——
+        暂停要等执行体走到下一个检查点（不可重放的工具在途时最坏要等它自己的超时）
+        ⇒ 界面上那是**第三态**「暂停中…」，不是「已暂停」。
+     ② **状态一律以回读为准**：本层不本地推断、不本地改状态。202 之后由调用方
+        轮询 `getTask` 拿真值，否则界面会领先于事实。
+     ③ 越权一律 **404**（作用域写在服务端的 `WHERE` 里），所以前端**不判角色**、
+        也不把 404 翻译成「没权限」——那等于承认这条 id 存在。
+
+     `MAX_LIST_TASKS`（100）是服务端硬上限，且只回**非终态**的行。 */
+  async function listTasks() {
+    const r = await api('/api/v1/agent/tasks', { _silent: true })
+    const d = await r.json()
+    return d.tasks || []
+  }
+
+  /** 单条任务（含待决的人工确认）。`grant_id` 已由服务端剥掉 —— 前端永远不需要它。 */
+  async function getTask(id) {
+    const r = await api('/api/v1/agent/tasks/' + encodeURIComponent(id), { _silent: true })
+    return await r.json()
+  }
+
+  /** 暂停 / 终止 / 恢复。
+   *
+   * ⚠️ `resume` **只对 `paused` 有效**：`waiting_human` 的出口是「批准/拒绝」
+   * （服务端的 CAS 谓词是分开写死的）—— 拿恢复去放行一条待决任务，
+   * 等于让一次**没有人批准过**的高危调用被重放。调用方**不许**给
+   * `waiting_human` 渲染恢复按钮（`TaskCard.vue` 里那一处有完整交代）。 */
+  async function controlTask(id, kind) {
+    const r = await api(`/api/v1/agent/tasks/${encodeURIComponent(id)}/${kind}`,
+                        { method: 'POST', _silent: true })
+    return await r.json()
+  }
+
+  /** 人工确认（HITL）。返回体里的 `resumed` 才是「这一票有没有把执行体接回去」——
+   *  `false` 时决定**已经生效**（重试只会拿到 409「已经决过了」），所以文案要说
+   *  「已生效但没接回执行体」，⛔ 不能说「请重试」。 */
+  async function decideTask(id, decisionId, approve) {
+    const r = await api(
+      `/api/v1/agent/tasks/${encodeURIComponent(id)}/decisions/${encodeURIComponent(decisionId)}`
+      + (approve ? '/approve' : '/reject'),
+      { method: 'POST', _silent: true })
+    return await r.json()
+  }
+
+  /** 轮询一条任务直到它进入终态。**返回停止函数**（组件卸载时必须调）。
+   *
+   * 🔴 停止函数必须被调用：不调的话组件卸载后回调仍会去写已经脱离的响应式对象，
+   * 而且定时器会一直打服务端。本仓既有教训是「任务被 GC 掉」那一类**静默**
+   * 失效 —— 这里反过来，漏掉的表现是**永远在打接口**（账单上看得见，界面上没有）。
+   *
+   * ⚠️ 失败**不终止轮询**：一次网络抖动不该让界面永久停在「进行中」。
+   * 连续失败到 `giveUpAfter` 次才停 —— 那时把最后一次的错抛给调用方去显示。
+   *
+   * 🔴 **`onEnd(row, err)` 的三档不是同义词，调用方必须分**（`err.reason`）：
+   *   · `row` 非空            ⇒ 真的进终态了，`row` 是权威行；
+   *   · `err.status === 404`  ⇒ 这条任务**不在我的作用域里了**（换账号 / 被清）。
+   *        ⛔ 这是**唯一**能断言「它不在了」的一档；
+   *   · `err.reason` 是 `timeout` / `unreachable` ⇒ **只说明这一路轮询停了**，
+   *        任务很可能**还在服务端活着**（一条 `waiting_human` 天生会等很久 ——
+   *        等到超时是**正常**的）。把这一档也当成"没了"，界面就会对着一条
+   *        正等着人点头的任务说「查不到了」，并把那张带「批准」按钮的卡抹掉。
+   *        所以这一档**必须留着卡片**，只说「自动刷新停了」。 */
+  function pollTask(id, { onTick, onEnd } = {}, opts = {}) {
+    const interval = opts.interval || 1500
+    const limitMs = opts.timeoutMs || 20 * 60 * 1000
+    const deadline = Date.now() + limitMs
+    let stopped = false
+    let misses = 0
+    let timer = null
+
+    const tick = async () => {
+      if (stopped) return
+      try {
+        const row = await getTask(id)
+        misses = 0
+        if (stopped) return
+        onTick && onTick(row)
+        if (isTerminal(row.status)) { stopped = true; onEnd && onEnd(row); return }
+      } catch (e) {
+        misses++
+        // 404：已经不在我的作用域里了，再轮下去只会一直 404，直接收工。
+        if (e && e.status === 404) {
+          stopped = true
+          onEnd && onEnd(null, e)
+          return
+        }
+        if (misses >= 5) {
+          stopped = true
+          const err = new Error(`连续 ${misses} 次没读到状态`)
+          err.reason = 'unreachable'   // ⚠️ 不等于「它不在了」，见上面那段
+          onEnd && onEnd(null, err)
+          return
+        }
+      }
+      if (Date.now() > deadline) {
+        stopped = true
+        const err = new Error(`已连续轮询 ${Math.round(limitMs / 60000)} 分钟`)
+        err.reason = 'timeout'         // ⚠️ 同上
+        onEnd && onEnd(null, err)
+        return
+      }
+      timer = setTimeout(tick, interval)
+    }
+    /* 🔴 第一跳**立即**（`setTimeout 0`，不是等一个 `interval`）：调用方都是在
+       "状态刚变了"的那一刻起轮的（收到 `paused` 帧 / 流断了），那时手里那张卡
+       还是**帧里那点字段拼的**（没有待决项 ⇒ 一条 `waiting_human` 的任务会有
+       最多一个 `interval` 长的时间显示着「等你确认」却**没有批准按钮**）。
+       ⚠️ 用 `setTimeout 0` 而不是直接 `tick()`：调用方是在本函数**返回之后**
+       才把停止函数记进它自己的表里（`polls.set(...)`），而 `onEnd` 会去删那一条
+       —— 同步跑完的话顺序就反了：表里留下一条**已经结束**的登记，
+       之后 `watchTask(id)` 见"已经在轮"就早退 ⇒ **那条任务再也不会被轮询**。 */
+    timer = setTimeout(tick, 0)
+
+    return () => { stopped = true; if (timer) clearTimeout(timer) }
+  }
+
   return { activeTab, toasts, busy, moduleOn, tools, toolsNote, toolsLoaded,
            canConfigureExternal,
            conversationId, loadConversation, newConversation,
+           listTasks, getTask, controlTask, decideTask, pollTask,
            t, api, bootstrap }
 })

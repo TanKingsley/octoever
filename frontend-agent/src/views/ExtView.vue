@@ -187,6 +187,12 @@
               <span class="ext-sk-flags">
                 <span v-if="hasRules(sk)" class="ext-badge" title="配了入参规矩">规矩</span>
                 <span v-if="hasPost(sk)" class="ext-badge" title="配了结果收尾">收尾</span>
+                <!-- 🆕 阶段 2：这两个旗标必须在**列表上**看得见。藏在编辑弹窗里的话，
+                     「这个工具的每次调用都会停下来问人」这件事只对刚配过它的人可见。 -->
+                <span v-if="sk.needs_approval" class="ext-badge warn"
+                      title="每次调用都会先停下来等人确认（在对话里出待决卡片）">需确认</span>
+                <span v-if="sk.replayable" class="ext-badge"
+                      title="被暂停/终止打断后，恢复时会重新调用一次">可重放</span>
               </span>
               <span class="ext-title-actions">
                 <button class="ext-btn" @click="editSkill(si, ki)">
@@ -295,6 +301,13 @@ function skillFromApi(sk) {
     id: sk.id || '', tool: sk.tool || '', enabled: sk.enabled === true,
     name: sk.name || '', icon: sk.icon || '', description: sk.description || '',
     allow_args: [...(sk.allow_args || [])], deny_args: [...(sk.deny_args || [])],
+    /* 🆕 阶段 2 的两个旗标。🔴 它们**必须**在这条往返里（这里 + `ExtSkillForm._init`
+       + `ExtSkillForm.submit` + 下面的 `save()` 载荷，四处缺一不可）：
+       保存是「整份 `skills` 全量发」，而后端对每个包跑 `_norm_skill` ——
+       严格 `raw.get(k) is True` ⇒ **缺键就是 `false`**。少写一处的表现是
+       「管理员点一次保存，刚配好的人工确认**静默消失**」，而保存成功、提示是绿的。 */
+    needs_approval: sk.needs_approval === true,
+    replayable: sk.replayable === true,
     rules: JSON.parse(JSON.stringify(sk.rules || {})),
     post: JSON.parse(JSON.stringify(sk.post || {})),
   }
@@ -503,6 +516,9 @@ async function save() {
             enabled: sk.enabled === true,
             name: sk.name || '', icon: sk.icon || '', description: sk.description || '',
             allow_args: sk.allow_args || [], deny_args: sk.deny_args || [],
+            // 🆕 阶段 2（见 `skillFromApi` 里那段：这四处少一处就是静默清掉旗标）
+            needs_approval: sk.needs_approval === true,
+            replayable: sk.replayable === true,
             rules: sk.rules || {}, post: sk.post || {},
           })),
         })),

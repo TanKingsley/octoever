@@ -80,6 +80,39 @@ def _local_lock(name: str) -> threading.Lock:
         return _local_locks.setdefault(name, threading.Lock())
 
 
+def lock_is_held(name: str) -> bool:
+    """**只读探针**：这个 advisory lock 名字此刻是否被（**任意连接**）持有。
+
+    🆕 智能体驾驶舱阶段 2 加的：`agent/runner.py::reconcile_on_startup` 要靠它判断
+    「那条 `running` 行还有没有活着的执行体」，据此决定能不能把它收敛掉。
+    （爬虫侧一个字都没用到它 —— 这里只是把锁名折叠 `_lock_key` **共用**出来。）
+
+    🔴 **折叠必须共用**：`GET_LOCK` / `IS_USED_LOCK` 认的是**折叠后**的名字。
+    探针若自己折一份、而折法漂移，它会去问一个**没人持的**名字 ⇒ 恒「未持有」
+    ⇒ 对账把**另一个副本正在跑**的任务判死（任务被跑两遍）。
+    这是一个真实的正确性要求，不是为了少写几行。
+
+    ⚠️ **探针失败一律返回 `True`（当作「有人持着」）**：调用方拿它当「能不能杀掉」
+    的判据，而「锁服务抖了」与「真的没人持」的代价方向完全不同
+    —— 前者若返回 False，一次 DB 抖动会**集体误杀**在跑的任务。
+    与 `distributed_lock` 里 D7 的 fail-closed（宁可本次不执行）相反，
+    是因为两处问的问题不同：那里问「我能不能进临界区」，这里问「别人是不是在跑」。
+    """
+    if not _is_mysql():
+        return _local_lock(_lock_key(name)).locked()
+    try:
+        eng = _get_lock_engine()
+        if eng is None:     # 理论上到不了（上面 `_is_mysql()` 已经为真），显式挡一下更稳
+            return True
+        with eng.connect() as conn:
+            return conn.execute(
+                text("SELECT IS_USED_LOCK(:name)"), {"name": _lock_key(name)}
+            ).scalar() is not None
+    except Exception as e:  # noqa: BLE001 —— 见 docstring：fail-closed 且已记 warning
+        logger.warning("⚠️ 分布式锁探针失败（按「有人持着」处理，不误杀）: %s", e)
+        return True
+
+
 class distributed_lock:
     """异步上下文管理器：`async with distributed_lock(name, timeout) as acquired:`。
 

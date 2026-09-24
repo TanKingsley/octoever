@@ -149,15 +149,28 @@ def test_both_legs_produce_the_same_index_set():
     这是 `ix_agent_turns_conv_seq` 声明在**模型** `__table_args__` 里的理由：
     若只写在迁移里，「重启了新代码但没跑迁移」的库会缺这个索引 ——
     **正确性不受影响，但查询变慢，且两路 schema 不一致**，排查时没人会想到。
-    """
-    from octoever.models.utilities import ensure_agent_conversation_tables
 
+    🆕 **阶段 2 起本用例覆盖 `agent_tasks` 三张表与 `agent_turns` 的两列**：
+    腿 A 走的是**真实启动路径**（`base.py` 里那三个 `ensure_*` 按顺序全跑），
+    腿 B 升到 head。⚠️ 腿 A 少跑一个 `ensure_*` 就会让这条红 —— 那是**对的**，
+    别用「把断言放宽成子集」来止红：这条的全部价值就是守住「两条腿同构」。
+    """
+    from octoever.models.utilities import (
+        ensure_agent_conversation_tables,
+        ensure_agent_task_tables,
+        ensure_agent_turn_task_columns,
+    )
+
+    # 🔴 三个 `ensure_*` 的顺序**必须**是「先建会话表 → 再补列 → 再建任务表」，
+    # 与 `models/base.py` 的调用顺序一致（补列那条的自省需要表已存在）。
     with tempfile.TemporaryDirectory() as tmp:
         # 腿 A：ensure_*
         url_a = f"sqlite:///{Path(tmp) / 'a.db'}"
         eng_a = create_engine(url_a)
         try:
             ensure_agent_conversation_tables(eng_a)
+            ensure_agent_turn_task_columns(eng_a)
+            ensure_agent_task_tables(eng_a)
         finally:
             eng_a.dispose()
         insp_a = inspect(create_engine(url_a))
@@ -168,7 +181,8 @@ def test_both_legs_produce_the_same_index_set():
         _upgrade(url_b)
         insp_b = inspect(create_engine(url_b))
 
-        for table in ("agent_conversations", "agent_turns"):
+        for table in ("agent_conversations", "agent_turns", "agent_tasks",
+                      "agent_task_checkpoints", "agent_task_decisions"):
             sa_idx = {ix["name"] for ix in insp_a.get_indexes(table)}
             mig_idx = {ix["name"] for ix in insp_b.get_indexes(table)}
             assert sa_idx == mig_idx, (

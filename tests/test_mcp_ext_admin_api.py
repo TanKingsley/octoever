@@ -140,6 +140,43 @@ def test_put_roundtrip_keeps_credentials(sa_client):
     assert cs.get_server("legal")["url"] == "https://mcp2.example.com/mcp"
 
 
+def test_get_exposes_the_platform_builtin_tool_catalog(sa_client):
+    """🆕 门户那组「内置工具·点一下=停用」的 chip 靠这个键画。
+
+    🔴 它**必须在同一个 GET 里回来**（零新端点）：门户已经在读这个端点且是
+    fail-soft 的（取不到就画空清单，不弹错）。给 `builtin_tool_catalog` 单开一个
+    端点的话，那一档权限与 fail-soft 口径要再写一遍。
+
+    变异：把 `cfg["builtin_tools"] = builtin_tool_catalog()` 那行删掉 ⇒ 变红。
+    """
+    from octoever.agent.tools import TOOL_REGISTRY
+
+    body = sa_client.get("/api/v1/admin/mcp-ext").json()
+    assert [b["name"] for b in body["builtin_tools"]] == list(TOOL_REGISTRY)
+    assert all(b["description"] for b in body["builtin_tools"]), "chip 的 title 会是空的"
+
+
+def test_builtin_tool_catalog_is_not_writable(sa_client):
+    """🔴 这个键**只出不进**：`PUT` 不认它（`save_config` 只写自己的白名单）。
+
+    理由不是洁癖，而是 GET→PUT 回环是**门户的标准动作**（改个地址就整份回传）：
+    只要 `PUT` 认了它，一次回环就会把「平台工具清单」当成配置写进库里 ——
+    而它下次读出来就是**陈旧副本**，加了工具也不出现（正是这个键要防的那件事）。
+
+    变异：在 `save_config` 的 `out` 里加一句 `cfg.get("builtin_tools")` ⇒ 变红。
+    """
+    view = sa_client.get("/api/v1/admin/mcp-ext").json()
+    view["builtin_tools"] = [{"name": "伪造的工具", "description": "x"}]
+    assert sa_client.put("/api/v1/admin/mcp-ext", json=view).status_code == 200
+
+    body = sa_client.get("/api/v1/admin/mcp-ext").json()
+    assert "伪造的工具" not in [b["name"] for b in body["builtin_tools"]]
+    # 库里那一份（JSON 文本）也不许出现它 —— 否则下次读出来就是陈旧副本
+    raw = get_override(cs.KEY)
+    assert raw is not None, "这次 PUT 应该真的写了库"
+    assert "builtin_tools" not in raw
+
+
 def test_probe_error_text_has_no_credentials(sa_client):
     """探针失败也只回一句人话（**不回显凭据**，它会原样进浏览器）。"""
     r = sa_client.post("/api/v1/admin/mcp-ext/probe", json={

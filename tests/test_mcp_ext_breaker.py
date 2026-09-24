@@ -337,3 +337,102 @@ async def test_handler_does_not_count_deterministic_failure(monkeypatch):
         await handler({}, None)
 
     assert marked == [], "401 被计进了熔断（会把凭据问题伪装成服务挂了）"
+
+
+# ══ D. 🆕 阶段 2：平台主动暂停**不是**外部服务的故障 ══════════════════════
+
+@pytest.mark.asyncio
+async def test_platform_pause_does_not_harm_the_breaker_or_the_quota(monkeypatch):
+    """🔴 **本批最重要的一条运维用例**：用户点一次暂停，不能误伤一个外部服务。
+
+    场景与上面那条「超时」用例**逐字相同**（`call_tool` 里抛 `CancelledError`），
+    唯一的区别是：这次取消是**平台主动暂停**发起的（`pause_hit()` 为真）。
+    没有旁路的话，用户每点一次暂停都会：① 给这个外部服务记一次熔断失败
+    （攒够阈值就跳闸，而熔断**波及整个空间**）；② 在 `finally` 里被扣一次调用配额。
+    症状不是「停不住」，而是「暂停键在悄悄吃掉额度」—— 没有任何报错。
+
+    变异：
+    - 删掉 `_handler` 里那段暂停旁路 ⇒ 两条断言都红；
+    - 把判据从 `_pause_hit()` 改成「装了信号就算」（`control.current() is not None`）⇒
+      下面的 `test_a_real_cancellation_is_still_counted` 红（真故障被静默吞掉）。
+
+    ⚠️ **两条断言必须分开写**（熔断 / 配额是两个出口）：改对一处、另一处仍错时，
+    合成一条断言就看不出来了 —— 这正是上面那条超时用例留下的教训。
+    """
+    recorded: list[tuple] = []
+    monkeypatch.setattr("octoever.mcp_ext.usage.record",
+                        lambda *a, **kw: recorded.append(("usage", a, kw)))
+    monkeypatch.setattr("octoever.mcp_ext.breaker.mark_failure",
+                        lambda sid: recorded.append(("mark_failure", sid)))
+    monkeypatch.setattr(settings, "mcp_ext_breaker_failures", 1)
+
+    async def _hang():
+        raise asyncio.CancelledError()
+
+    _patch_mcp_call(monkeypatch, behaviour=_hang)
+
+    from octoever.agent import control
+    from octoever.mcp_ext.loader import _make_handler
+
+    sig = control.new_signal()
+    token = control.bind(sig)
+    try:
+        # 模拟 K2 竞速里的顺序：**先翻标记、再取消**（`control.mark_hit`）
+        sig.hit = True
+        sig.kind = "pause"
+        handler = _make_handler(_server(), "remote_tool", [], "t1")
+        with pytest.raises(asyncio.CancelledError):
+            await handler({}, None)
+    finally:
+        control.unbind(token)
+
+    assert ("mark_failure", "s1") not in recorded, (
+        "平台暂停被记成了外部服务的故障 —— 攒够阈值就把整个空间的外部工具一起熔断"
+    )
+    assert not [r for r in recorded if r[0] == "usage"], (
+        f"平台暂停被计进了调用配额：{recorded} —— 「点暂停」会变成一种消耗额度的方式"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_real_cancellation_is_still_counted(monkeypatch):
+    """🔴 旁路的判据是 `.hit`，**不是**「装了信号」—— 真故障必须照记。
+
+    变异：把旁路条件从 `isinstance(e, CancelledError) and _pause_hit()`
+    放宽成 `isinstance(e, CancelledError)`（或 `control.current() is not None`）⇒
+    本用例红。
+    🔴 为什么值一条独立用例：超时与暂停**都**以 `CancelledError` 出现在这里
+    （`wait_for` 到点时 handler 内部收到的就是它），所以旁路的判据必须是
+    「这一次是不是平台发起的」。写成「有没有信号」时，**带任务行的任务**里
+    每一次工具超时都会被静默吞掉 —— 熔断永不跳闸，而熔断是六道闸门之一。
+    """
+    recorded: list[tuple] = []
+    monkeypatch.setattr("octoever.mcp_ext.usage.record",
+                        lambda *a, **kw: recorded.append(("usage", a, kw)))
+    monkeypatch.setattr("octoever.mcp_ext.breaker.mark_failure",
+                        lambda sid: recorded.append(("mark_failure", sid)))
+    monkeypatch.setattr(settings, "mcp_ext_breaker_failures", 1)
+
+    async def _hang():
+        raise asyncio.CancelledError()
+
+    _patch_mcp_call(monkeypatch, behaviour=_hang)
+
+    from octoever.agent import control
+    from octoever.mcp_ext.loader import _make_handler
+
+    sig = control.new_signal()
+    token = control.bind(sig)
+    try:
+        # ⚠️ **不翻 `.hit`** —— 装了信号，但这次取消是超时 / 关机，不是平台暂停
+        assert sig.hit is False
+        handler = _make_handler(_server(), "remote_tool", [], "t1")
+        with pytest.raises(asyncio.CancelledError):
+            await handler({}, None)
+    finally:
+        control.unbind(token)
+
+    assert ("mark_failure", "s1") in recorded, (
+        "真故障的取消被当成平台暂停放过了 —— 熔断在带任务行的任务里永不跳闸"
+    )
+    assert [r for r in recorded if r[0] == "usage"], "真故障的调用没有被计入配额"

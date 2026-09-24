@@ -107,6 +107,8 @@ class AgentConversationStore:
         unfinished: str = "",
         iters: int = 0,
         elapsed_ms: int = 0,
+        task_id: str = "",
+        max_iters: int = 0,
     ) -> bool:
         """落一轮问答，并推进线程的 `title`（首轮）与 `updated_at`。
 
@@ -116,6 +118,15 @@ class AgentConversationStore:
 
         🔴 `seq` 是线程内自增，**排序的唯一真实依据**：`created_at` 是秒级，
         同一秒落两轮时 `ORDER BY created_at` 顺序不确定。
+
+        🆕 阶段 2 的两个新参数（都**只追加**，既有调用方不传 ⇒ 与之前逐字同行为）：
+
+        - `task_id` —— 这一轮属于哪个 `agent_tasks` 行（**子链接**，可空；降级路径
+          下没有任务行 ⇒ 空串）。⛔ **不是外键**：任务行会被清理而轮次不该被连带删。
+        - `max_iters` —— 本轮**实际**用的轮次上限。🔴 `0` = **未知**，且**刻意不回填**
+          存量行：那些行生成时的配置今天已不可知，按当前配置编一个会让复盘拿到
+          「看起来精确的错数」，而这一列存在的全部意义就是消灭这种错数
+          （见 `models/agent.py::AgentTurn.max_iters`）。
         """
         from sqlalchemy import func as sa_func
 
@@ -148,6 +159,8 @@ class AgentConversationStore:
                 unfinished=unfinished or "",
                 iters=int(iters or 0),
                 elapsed_ms=int(elapsed_ms or 0),
+                task_id=task_id or "",
+                max_iters=int(max_iters or 0),
                 created_at=now,
             ))
             # 首轮问句当前 40 字当标题（口径同 `ConversationStore.create` 的「新对话」）

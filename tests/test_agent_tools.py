@@ -18,8 +18,11 @@ import pytest
 
 from octoever.agent.registry import ToolCtx
 from octoever.agent.tools import (
+    DESCRIBE_CAPABILITIES,
     KB_LIST,
     KB_SEARCH,
+    SCHEMA_DESCRIBE,
+    SCHEMA_PREVIEW,
     TOOL_REGISTRY,
     _kb_search,
     _sql_query,
@@ -43,17 +46,67 @@ def _stub_features(monkeypatch, feats: dict):
     monkeypatch.setattr(tf, "get_features", lambda _tid: dict(feats))
 
 
-def test_tools_follow_enabled_modules(monkeypatch):
-    """`nl2sql` 关闭 ⇒ 工具集为空；开启 ⇒ 三个都在。
+def _stub_tools_off(monkeypatch, off=()):
+    """把「空间停用表」钉成确定值。
 
-    变异：`build_tools` 里写死 `return [SQL_QUERY, KB_SEARCH, KB_LIST]` ⇒ 变红。
+    🔴 **不钉的话这些用例会去读真租户库**，而 `_tools_off` 是 **fail-open** 的
+    ⇒ 读不到就返回空集，用例照样绿，但**它守的那条路径与真实环境不是同一条**
+    （一个真把 `sql_query` 停用了的空间上，装配结果完全不同）。
     """
-    _stub_features(monkeypatch, {"nl2sql": False})
-    assert build_tools("t_agent", _ctx()) == [], "数据问答已关闭，工具集却非空"
+    import octoever.utils.tenant_mcp_ext as tme
+    monkeypatch.setattr(tme, "builtin_tools_off", lambda _tid: frozenset(off))
 
+
+@pytest.fixture(autouse=True)
+def _hermetic_stop_table(monkeypatch):
+    """🔴 默认全空间「没停用任何工具」。
+
+    要测停用表本身的用例，在**自己的函数体里**再 `_stub_tools_off(monkeypatch, …)`
+    一次即可 —— pytest 按顺序应用 `setattr`，后设置的生效。
+    """
+    _stub_tools_off(monkeypatch)
+
+
+#: 工具**按能力归属各自的模块**（`build_tools` 的装配表）。加工具时**只改这里**。
+#: ⚠️ 它同时是「加工具时会被打破的那 15 处」之一 —— 见 `docs/agent-tools-design.md` §9.4。
+MODULE_BUILTINS = {
+    "nl2sql": ["sql_query", "kb_search", "kb_list",
+               "schema_describe", "schema_preview", "describe_capabilities"],
+    "crawl": ["sources_list", "crawl_quota"],
+    "extraction": ["extraction_configs_list"],
+}
+
+#: `nl2sql` 开、空间没有停用任何工具时装配出来的那一档（历史用例按它写）。
+NL2SQL_BUILTINS = MODULE_BUILTINS["nl2sql"]
+
+#: 全模块开 + 无停用 = 平台**全部**内置工具。停用表/目录类用例按它写。
+ALL_BUILTINS = [n for names in MODULE_BUILTINS.values() for n in names]
+
+
+def test_tools_follow_enabled_modules(monkeypatch):
+    """🔴 **逐模块**装配：每个模块只供自己那几个工具，且互不牵连。
+
+    变异：`build_tools` 里写死 `return [SQL_QUERY, KB_SEARCH, KB_LIST]`
+    ⇒ `nl2sql` 那一档红。
+
+    ⚠️ **本用例在加回环档时被改写过（`nl2sql` 关 ≠ 工具集为空）**：
+    那时六个工具全由 `nl2sql` 提供，所以「关了就空」成立；现在 `crawl`/`extraction`
+    各自供工具，关掉 `nl2sql` 仍会给采集那两个。**这是语义变了，不是数字变了** ——
+    所以下面逐档断言，而不是把 `"数据问答已关闭"` 那半句删掉了事。
+    """
+    for mod, names in MODULE_BUILTINS.items():
+        off = {m: True for m in MODULE_BUILTINS}
+        off[mod] = False
+        _stub_features(monkeypatch, off)
+        got = [s.name for s in build_tools("t_agent", _ctx())]
+        assert got == [n for n in ALL_BUILTINS if n not in names], (
+            f"{mod} 关闭 ⇒ 它的工具该一个都不在，且**只有**它们不在")
+        assert names, f"{mod} 这一档是空的 ⇒ 这个循环没在测任何东西"
+
+    # 只给 `nl2sql` 这一个键 ⇒ 另两个**缺键** ⇒ 按「缺键=开」全给 ⇒ 全集。
     _stub_features(monkeypatch, {"nl2sql": True})
     names = [s.name for s in build_tools("t_agent", _ctx())]
-    assert names == ["sql_query", "kb_search", "kb_list"], names
+    assert names == ALL_BUILTINS, names
 
 
 def test_missing_key_means_enabled(monkeypatch):
@@ -193,7 +246,7 @@ def test_registry_has_no_write_tools():
     理由不是「慢慢来」：写工具是提示词注入的**兑现目标**，且爬虫 `launch_run`
     不可撤销地烧当日配额、提取建任务端点无幂等 ⇒ 双倍 token。
     """
-    assert set(TOOL_REGISTRY) == {"sql_query", "kb_search", "kb_list"}, set(TOOL_REGISTRY)
+    assert set(TOOL_REGISTRY) == set(ALL_BUILTINS), set(TOOL_REGISTRY)
     assert all(s.readonly for s in TOOL_REGISTRY.values()), "注册表里出现了非只读工具"
     for banned in ("crawl_run", "extraction_run", "schema_reindex", "execute_sql"):
         assert banned not in TOOL_REGISTRY, f"写工具 {banned} 混进了白名单"
@@ -221,7 +274,236 @@ def test_build_tools_filters_non_readonly(monkeypatch):
 
     got = [s.name for s in T.build_tools("t_agent", _ctx())]
     assert "crawl_run" not in got, "非只读工具被装配给了模型"
-    assert got == ["sql_query", "kb_list"], got
+    assert got == [n for n in ALL_BUILTINS if n != "kb_search"], got
+
+
+# ═══════════════════════════════════════════════════════════
+# 2a. 内置工具**清单**（超管门户那组 chip 的数据源）
+# ═══════════════════════════════════════════════════════════
+
+def test_catalog_is_derived_from_the_registry_not_handwritten():
+    """🔴 门户的 chip 清单**由注册表推导**。
+
+    手写名单的失效形态**完全没有红灯**：平台加一个内置工具 ⇒ 门户上**没有它的 chip**
+    ⇒ 空间管理员**无从停用**它（而他不会知道自己少了什么）。这与 `TOOL_TIMEOUT_SETTING`
+    / `loop.py::_CATALOG_BUILTINS` 是同一条纪律。
+
+    变异：把 `builtin_tool_catalog` 改成回一个写死的六个名字的列表 ⇒ 本用例仍绿
+    （同一份数据）；所以它钉的是**推导关系**，真正的判别力在下一条
+    （清单必须与「`build_tools` 装得上的」逐字一致）。
+    """
+    import octoever.agent.tools as T
+
+    cat = T.builtin_tool_catalog()
+    assert [c["name"] for c in cat] == list(TOOL_REGISTRY)
+    assert all(set(c) == {"name", "description"} for c in cat)
+    # ⚠️ 回的是**裸名**（门户 chip 上写的就是它）；中文标签是 SPA 侧的纯装饰。
+    assert all(not any(ch in c["name"] for ch in "/ ") for c in cat)
+
+
+def test_catalog_matches_exactly_what_the_stop_table_can_address(monkeypatch):
+    """🔴 清单与「`build_tools` 装得上的内置工具」**逐字一致**（同一判据）。
+
+    两边各写一份只读谓词的失效形态：门户上多出一个**点了没有任何作用**的 chip
+    （勾了停用、工具照旧装配），而用户以为是自己没保存成功。
+    ⇒ 判据收在 `space_toggleable()`，这条用例钉住"两边用的是同一个"。
+
+    变异：把 `space_toggleable` 改成 `return True` 或 `return spec.name in TOOL_REGISTRY`
+    ⇒ 加入非只读工具时两边一起漂（本用例仍绿，但
+    `test_build_tools_filters_non_readonly` 会红）——两条合起来才是完整的闸门。
+    """
+    import octoever.agent.tools as T
+    from octoever.agent.registry import ToolSpec
+
+    async def _noop(_a, _c):
+        return ""
+
+    writer = ToolSpec(name="crawl_run", description="x", input_schema={},
+                      readonly=False, handler=_noop)
+    # 直接把注册表撑大（`TOOL_REGISTRY` 是模块级 dict，`monkeypatch.setitem` 自动还原）
+    monkeypatch.setitem(T.TOOL_REGISTRY, "crawl_run", writer)
+    _stub_features(monkeypatch, {"nl2sql": True})
+
+    names = {c["name"] for c in T.builtin_tool_catalog()}
+    assembled = {s.name for s in T.build_tools("t_agent", _ctx())}
+    assert "crawl_run" not in names, "写工具出现在了门户的 chip 清单里（勾了也没用）"
+    assert assembled <= names, f"装上了却没 chip 可停用：{assembled - names}"
+    # 反向也要成立：清单里的每一条，模块全开时**真的**装得上（否则 chip 是无意义的）
+    assert names == assembled, f"有 chip 装了却不上：{names - assembled}"
+
+
+def test_catalog_ignores_the_module_gate():
+    """🔴 清单**不过模块闸门**：回的是「平台有什么」，不是"这个空间现在能装什么"。
+
+    停用表是**运营裁剪**，超管应当能在模块开通**之前**先把不想要的工具停掉
+    （两道筛独立，`docs/agent-tools-design.md` §7.6）。
+
+    变异：给 `builtin_tool_catalog` 加一个 `tenant_id` 参数并过 `get_features`
+    ⇒ 本用例红（签名变了）**且** `test_catalog_matches_...` 在 `nl2sql=False` 时红。
+    只钉签名是因为它是**前置条件**：一旦吃了 tenant_id，"平台有什么"这个语义就没了，
+    后面怎么实现都是错的。
+    """
+    import inspect
+
+    import octoever.agent.tools as T
+
+    params = inspect.signature(T.builtin_tool_catalog).parameters
+    assert not params, f"清单函数吃参数了（{list(params)}）⇒ 它开始按空间变化了"
+    assert {c["name"] for c in T.builtin_tool_catalog()} == set(TOOL_REGISTRY)
+
+
+# ═══════════════════════════════════════════════════════════
+# 2b. 逐项启停：空间停用表（`mcp_ext.disabled_tools`，缺键 = 全开）
+# ═══════════════════════════════════════════════════════════
+
+def test_stop_table_removes_only_the_listed_tools(monkeypatch):
+    """停用表命中的那个不挂，**其余一律照挂**（它是裁剪，不是白名单）。
+
+    变异：把 filter 写成 `s.name in off`（方向反了）⇒ 只剩被停用的那几个 ⇒ 变红。
+    变异 ②：写成"整个内置清单全砍" ⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"nl2sql": True})
+    _stub_tools_off(monkeypatch, {"sql_query", "schema_preview"})
+
+    got = [s.name for s in build_tools("t_agent", _ctx())]
+    assert "sql_query" not in got and "schema_preview" not in got, got
+    assert got == [n for n in ALL_BUILTINS
+                   if n not in {"sql_query", "schema_preview"}], got
+
+
+def test_unknown_name_in_stop_table_is_harmless(monkeypatch):
+    """前向兼容：停用表里塞一个**不存在**的工具名 ⇒ 不报错、也不影响别的。
+
+    ⚠️ 这条**不是**"防御性编程"：平台删掉一个工具后，存量空间里那条键仍在库里。
+    那时它必须只是"匹配不上"，而不是让这个空间的装配整个失败。
+    """
+    _stub_features(monkeypatch, {"nl2sql": True})
+    _stub_tools_off(monkeypatch, {"this_tool_was_deleted", "crawl_run"})
+
+    assert [s.name for s in build_tools("t_agent", _ctx())] == ALL_BUILTINS
+
+
+def test_builtin_tools_survive_without_mcp_ext(monkeypatch):
+    """🔴🔴 **内置工具绝不看「外部工具开关」** —— 本批最容易犯、也最难发现的错。
+
+    `mcp_ext.enabled` 管的是「允不允许把本空间数据发给平台外的第三方」，
+    而内置工具是**平台自带**的，不需要任何授权（借 `mcp_ext` 那一列只是**零迁移**）。
+    两者一旦在 `build_tools` 里被写成 `and`：
+
+    没开通外部工具的空间（**绝大多数**）会**连 `sql_query` 一起丢** ——
+    整个智能调度静默退化成普通聊天，界面上没有任何红灯
+    （`empty_toolset_reason` 只会说"没开通数据问答"，与真因无关）。
+
+    变异：`build_tools` 里加一句 `if mcp_ext_enabled(tenant_id):` 包住内置那一段
+    （或把停用表读成 `mcp_ext_enabled(t) and tools_off(...)`）⇒ 本用例红。
+    """
+    from octoever.mcp_ext import loader
+
+    _stub_features(monkeypatch, {"nl2sql": True})
+    # 外部工具：没开通 + 平台压根没配 server —— 全是最坏的一档
+    monkeypatch.setattr(loader, "mcp_ext_enabled", lambda _t: False)
+    monkeypatch.setattr(loader, "external_specs", lambda _t, _c: [])
+
+    got = [s.name for s in build_tools("t_agent", _ctx())]
+    assert got == ALL_BUILTINS, f"没开通外部工具的空间丢了内置工具：{got}"
+
+
+def test_stop_table_never_filters_external_tools(monkeypatch):
+    """🔴 停用表只管**内置**工具，绝不筛外部工具（两张表键形状不同、含义也不同，D7）。
+
+    外部工具的准入完全是另一件事（`mcp_ext` 的逐工具配置 + 数据出境口径），
+    在这里再筛一次 = 把它们的闸门复制到 agent 侧，而两份迟早分叉。
+
+    变异：把 filter 挪到 `_external_specs(...)` 的返回值上（或写在拼接之后）⇒ 变红。
+    """
+    from octoever.agent.registry import ToolSpec
+    from octoever.mcp_ext import loader
+
+    async def _h(_a, _c):
+        return "x"
+
+    ext = ToolSpec(name="mcp__srv__q", description="d", input_schema={"type": "object"},
+                   readonly=True, handler=_h)
+    _stub_features(monkeypatch, {"nl2sql": True})
+    monkeypatch.setattr(loader, "external_specs", lambda _t, _c: [ext])
+    # 空间这张表里**恰好有一个和外部工具同名的键**（裸名不带前缀，正常不会出现，
+    # 但正是在这种"看起来像"的时候，写错的那一版才会露出马脚）
+    _stub_tools_off(monkeypatch, {"mcp__srv__q"})
+
+    got = [s.name for s in build_tools("t_agent", _ctx())]
+    assert "mcp__srv__q" in got, "外部工具被内置停用表筛掉了"
+    assert got == ALL_BUILTINS + ["mcp__srv__q"], got
+
+
+def test_timeout_table_covers_every_registered_builtin():
+    """🔴 D9：超时名单**恰好覆盖** `TOOL_REGISTRY` —— 加工具忘了登记档位 ⇒ 红。
+
+    没这条用例的话，「加一个内置工具」与「它的超时是对的」之间多了一个**静默**步骤：
+    `_tool_timeout` 会把它落进 KB 档（30s），不报错、不打日志（日志那支只在
+    名字根本取不到时打）。对 `sql_query` 那种内含叠加的工具就是**必然顶穿**。
+    """
+    from octoever.agent.tools import TOOL_TIMEOUT_SETTING
+
+    assert set(TOOL_TIMEOUT_SETTING) == set(TOOL_REGISTRY), (
+        f"超时名单与注册表不一致：多={set(TOOL_TIMEOUT_SETTING) - set(TOOL_REGISTRY)}，"
+        f"少={set(TOOL_REGISTRY) - set(TOOL_TIMEOUT_SETTING)}")
+    # 且每个档位都真的存在于 settings（键名写错也一样是静默失效）
+    from octoever.config import settings
+    for name, key in TOOL_TIMEOUT_SETTING.items():
+        assert hasattr(settings, key), f"{name} 的超时档配置键 {key!r} 不存在于 settings"
+
+
+def test_empty_toolset_reason_names_the_builtin_stop_table(monkeypatch):
+    """🔴 把**全部内置工具**停用掉时，必须说这一句 —— 而不是"平台没开通外部工具"。
+
+    症状与 ⑥ 那一支完全同形（装配层都是"不挂 + 空列表"），而动作相反：
+    一个是**空间管理员自己刚做的动作**（去空间设置里勾回来），
+    一个是等平台开通外部工具。排在 `platform_enabled` 那条之后 ⇒ 本支是死代码。
+
+    变异：删掉这一支，或把它挪到 `platform_enabled` 检查之后 ⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"nl2sql": True})
+    # ⚠️ 必须是**注册表全集**：判据是 `set(TOOL_REGISTRY) <= off`（三个模块都有工具了），
+    # 只停 `nl2sql` 那一档**这一支根本不成立**（采集那两个还挂着 ⇒ 工具集非空）。
+    _stub_tools_off(monkeypatch, set(ALL_BUILTINS))
+    _stub_mcp_ext(monkeypatch, enabled=False)      # 外部工具没开通 → 那条通用文案正张着嘴
+
+    reason = empty_toolset_reason("t_agent")
+    assert "内置工具" in reason and "停用" in reason, f"没说真因：{reason!r}"
+    assert "空间" in reason, f"没指到空间管理员自己能做完的那个动作：{reason!r}"
+
+
+def test_builtin_stop_branch_is_silent_when_only_some_are_off(monkeypatch):
+    """成对断言：**只停了一部分**时这一支一个字都不许说（工具集并不空）。
+
+    变异：条件写成 `if off:` ⇒ 本用例红（会把还有工具可用的空间劝去"重新勾选"）。
+    """
+    _stub_features(monkeypatch, {"nl2sql": True})
+    _stub_tools_off(monkeypatch, {"sql_query"})
+    _stub_mcp_ext(monkeypatch, enabled=False)
+
+    reason = empty_toolset_reason("t_agent")
+    assert "内置工具" not in reason, f"不该说话时说话了：{reason!r}"
+
+
+def test_builtin_stop_branch_yields_to_the_module_gate(monkeypatch):
+    """🔴 **顺序是契约**：`nl2sql` 没开通时必须先说模块那一支。
+
+    两者在装配层同形（工具集都空），但病因与动作完全不同：一个是"没买"，
+    一个是"买了但你自己关的"。模块那支排前面是有意的 —— 没开通模块的空间里
+    「把内置工具勾回来」根本不会有任何效果（工具还是挂不上）。
+
+    变异：把新的一支挪到 `nl2sql` 检查**之前** ⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"nl2sql": False})
+    # 两条支**同时成立**（全停 + 模块没开）才谈得上"顺序"；只停 nl2sql 那一档时
+    # 第二支根本不会被求值，本用例就变成了空用例。
+    _stub_tools_off(monkeypatch, set(ALL_BUILTINS))
+    _stub_mcp_ext(monkeypatch, enabled=False)
+
+    reason = empty_toolset_reason("t_agent")
+    assert "数据问答" in reason, f"模块闸门那支被抢走了：{reason!r}"
+    assert "内置工具" not in reason, reason
 
 
 # ═══════════════════════════════════════════════════════════
@@ -434,6 +716,236 @@ async def test_kb_list_says_empty_when_no_kb(monkeypatch):
     monkeypatch.setattr(base, "get_meta_session", lambda: _S())
     out = await KB_LIST.handler({}, _ctx())
     assert "还没有创建任何知识库" in out
+
+
+# ═══════════════════════════════════════════════════════════
+# 4b. 直调档三个新工具（`schema_describe` / `schema_preview` / `describe_capabilities`）
+# ═══════════════════════════════════════════════════════════
+
+def _table(name, cols=("id", "title"), comment="", db_name=""):
+    from octoever.db.connector import TableInfo
+
+    return TableInfo(
+        name=name,
+        columns=[{"name": c, "type": "varchar", "nullable": True,
+                  "primary_key": (i == 0), "comment": f"{c} 的中文注释"}
+                 for i, c in enumerate(cols)],
+        foreign_keys=[], comment=comment, db_name=db_name)
+
+
+class _FakeConnector:
+    def __init__(self, tables, samples=None, boom=False):
+        self._tables, self._samples, self._boom = tables, samples or {}, boom
+        self.calls: list[tuple] = []
+
+    def get_all_tables_info(self, use_cache=True):
+        if self._boom:
+            raise RuntimeError("连不上业务库")
+        return list(self._tables)
+
+    def get_multi_db_tables_info(self, db_names):
+        if self._boom:
+            raise RuntimeError("连不上业务库")
+        return list(self._tables)
+
+    def get_table_sample(self, name, limit=3):
+        self.calls.append(("sample", name, limit))
+        if name == "boom_table":
+            raise ValueError(f"非法表名: {name}")   # 连接器那道标识符正则的真实行为
+        return self._samples.get(name)
+
+    def get_table_sample_qualified(self, db, tbl, limit=3):
+        return self._samples.get(f"{db}.{tbl}")
+
+
+class _FakeStore:
+    def __init__(self, scope=None, ds=None):
+        self._scope, self._ds = scope, ds
+
+    def get_table_scope(self, tenant_id, ds_id, db_name=None):
+        return self._scope
+
+    def get(self, tenant_id, ds_id):
+        return self._ds
+
+
+def _wire_schema(monkeypatch, connector, store=None):
+    import octoever.api.deps as deps
+    import octoever.utils.datasource_store as ds_mod
+
+    monkeypatch.setattr(deps, "get_connector", lambda *a, **k: connector)
+    monkeypatch.setattr(ds_mod, "get_datasource_store", lambda: store or _FakeStore())
+
+
+@pytest.mark.asyncio
+async def test_schema_describe_lists_tables_with_comments(monkeypatch):
+    """列出的每张表带注释与字段名/类型 —— 模型据此决定问什么、怎么问。"""
+    conn = _FakeConnector([_table("cases", ("id", "cause"), comment="案件表"),
+                           _table("banks", ("id",), comment="银行表")])
+    _wire_schema(monkeypatch, conn)
+
+    out = await SCHEMA_DESCRIBE.handler({}, _ctx())
+    assert "共 2 张" in out, out
+    assert "cases（案件表）" in out and "id(varchar)" in out
+    assert "banks（银行表）" in out
+
+
+@pytest.mark.asyncio
+async def test_schema_describe_applies_the_table_scope_whitelist(monkeypatch):
+    """🔴 表白名单必须套上 —— 否则模型会看到一张它**随后查不到**的表。
+
+    `sql_query` 走的管线校验与白名单同源 ⇒ 不套的话表现为"表明明在、一问就报错"，
+    这种自相矛盾比"少看到一张表"难排障得多。
+
+    变异：把 `_business_tables` 里那两处 `if scope is not None` 删掉 ⇒ 变红。
+    """
+    conn = _FakeConnector([_table("in_scope"), _table("out_of_scope")])
+    _wire_schema(monkeypatch, conn, _FakeStore(scope={"in_scope"}))
+
+    out = await SCHEMA_DESCRIBE.handler({}, _ctx(datasource_id="ds1"))
+    assert "in_scope" in out, out
+    assert "out_of_scope" not in out, f"白名单外的表漏给了模型：{out!r}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope,n_expect", [
+    (None, 2),      # 没配白名单 ⇒ 全放行
+    (set(), 0),     # 配了但一个都没勾 ⇒ **一张表都不许给**（不是"全放行"）
+    ({"a"}, 1),
+])
+async def test_schema_describe_distinguishes_no_scope_from_empty_scope(
+        monkeypatch, scope, n_expect):
+    """🔴 `get_table_scope` 返回 `None` = **该数据源没配白名单**，`set()` = 配了但空。
+
+    **两者含义正好相反，而两者都是 falsy。**
+
+    变异：把 `if scope is not None:` 写成 `if scope:`（判真值）⇒ **`set()` 那一格**
+    静默变成"全放行" —— 一个把表范围全部排除掉的空间，会看到**全部表**。
+    这一格是本用例唯一的判别力所在，别删（判真值那版在另外两格上完全一样）。
+    """
+    conn = _FakeConnector([_table("a"), _table("b")])
+    _wire_schema(monkeypatch, conn, _FakeStore(scope=scope))
+
+    out = await SCHEMA_DESCRIBE.handler({}, _ctx(datasource_id="ds1"))
+    got = [n for n in ("a", "b") if f"- {n}" in out]
+    assert len(got) == n_expect, f"scope={scope!r} 时给出了 {got}：{out!r}"
+
+
+@pytest.mark.asyncio
+async def test_schema_describe_never_raises(monkeypatch):
+    """🔴 工具契约「永不抛」：连不上库 = 一句中文，不是整轮 500。"""
+    _wire_schema(monkeypatch, _FakeConnector([], boom=True))
+    out = await SCHEMA_DESCRIBE.handler({}, _ctx())
+    assert isinstance(out, str) and "失败" in out, out
+
+
+@pytest.mark.asyncio
+async def test_schema_tools_ignore_model_supplied_scope(monkeypatch):
+    """🔴 模型能在 `args` 里填 `datasource_id` / `db_name` —— **必须毫无作用**。
+
+    与 `test_kb_search_uses_ctx_kb_id_ignoring_model` 同一条红线（`ToolCtx` 的 docstring）：
+    模型若能指定数据源或库，就能绕开用户在界面上选定的范围去翻别的地方。
+
+    变异：`_business_tables` 里把 `ctx.datasource_id` 改成 `args.get("datasource_id")`
+    ⇒ 本用例红（且 `SCHEMA_PREVIEW.input_schema` 那条静态断言也会红）。
+    """
+    conn = _FakeConnector([_table("cases", ("id", "cause"))], samples={"cases": [[1, "盗窃"]]})
+    seen: dict = {}
+    import octoever.api.deps as deps
+
+    def _spy(tenant_id, datasource_id=None, db_name=None, db_names=None):
+        seen.update(tenant_id=tenant_id, datasource_id=datasource_id,
+                    db_name=db_name, db_names=db_names)
+        return conn
+
+    _wire_schema(monkeypatch, conn)
+    monkeypatch.setattr(deps, "get_connector", _spy)
+
+    evil = {"table_name": "cases", "datasource_id": "别人的源", "db_name": "别人的库"}
+    await SCHEMA_PREVIEW.handler(evil, _ctx(datasource_id="ds_mine", db_name="db_mine"))
+    assert seen["datasource_id"] == "ds_mine" and seen["db_name"] == "db_mine", seen
+    assert seen["tenant_id"] == "t_agent", seen
+
+
+def test_schema_preview_schema_only_exposes_table_name():
+    """🔴 静态钉死：`input_schema` 里**只有** `table_name` 这一个业务入参。"""
+    props = SCHEMA_PREVIEW.input_schema["properties"]
+    assert set(props) == {"table_name"}, props
+    assert SCHEMA_DESCRIBE.input_schema["properties"] == {}
+    assert DESCRIBE_CAPABILITIES.input_schema["properties"] == {}
+
+
+@pytest.mark.asyncio
+async def test_schema_preview_returns_columns_and_samples(monkeypatch):
+    conn = _FakeConnector([_table("cases", ("id", "cause"), comment="案件表")],
+                          samples={"cases": [[1, "盗窃"]]})
+    _wire_schema(monkeypatch, conn)
+
+    out = await SCHEMA_PREVIEW.handler({"table_name": "cases"}, _ctx())
+    assert "cause varchar" in out and "cause 的中文注释" in out
+    assert "盗窃" in out, f"样例行没给出来（模型看不出字段存的是代码还是中文）：{out!r}"
+    assert conn.calls == [("sample", "cases", 5)], conn.calls
+
+
+@pytest.mark.asyncio
+async def test_schema_preview_unknown_table_explains_both_causes(monkeypatch):
+    """🔴 找不到表时**必须把两种可能都说了**：名字写错 / 不在白名单里。
+
+    两者的处置完全相反（换表名 vs 找管理员开范围），而它们在这个位置**完全同形**。
+    """
+    _wire_schema(monkeypatch, _FakeConnector([_table("cases")]))
+    out = await SCHEMA_PREVIEW.handler({"table_name": "nope"}, _ctx())
+    assert "nope" in out and "表范围" in out, out
+
+
+@pytest.mark.asyncio
+async def test_schema_preview_never_raises_on_bad_table_name(monkeypatch):
+    """`get_table_sample` 对非法表名**抛 ValueError**（连接器那道正则）—— 不能冒上去。
+
+    变异：把那段 `try/except` 去掉 ⇒ 本用例红（工具抛异常 = 整轮 500）。
+    """
+    conn = _FakeConnector([_table("boom_table")])
+    _wire_schema(monkeypatch, conn)
+    out = await SCHEMA_PREVIEW.handler({"table_name": "boom_table"}, _ctx())
+    assert isinstance(out, str) and "boom_table" in out
+    assert "字段" in out, f"列信息不该因为取样失败就丢掉：{out!r}"
+
+
+@pytest.mark.asyncio
+async def test_describe_capabilities_reports_each_module(monkeypatch):
+    """逐个模块报开 / 关 —— 用户问「为什么这个查不了」时唯一能说出真因的地方。"""
+    _stub_features(monkeypatch, {"nl2sql": True, "crawl": False,
+                                 "extraction": True, "agent": True})
+    out = await DESCRIBE_CAPABILITIES.handler({}, _ctx())
+    assert "数据问答：已开通" in out, out
+    assert "爬虫采集：未开通" in out, out
+    assert "未开通的是：爬虫采集" in out, out
+
+
+@pytest.mark.asyncio
+async def test_describe_capabilities_uses_the_gate_predicate(monkeypatch):
+    """🔴 判据必须与 `require_module` **同源**（`is_enabled`），不能自己推断一次。
+
+    变异：把它换成直接读 `get_features(...)[m]`（缺了那个"未知模块回落开"的口径）
+    或写死 `True` ⇒ 本用例红。
+    """
+    import octoever.utils.tenant_features as tf
+    monkeypatch.setattr(tf, "get_features", lambda _t: {"nl2sql": False, "crawl": True})
+    # 注意 `is_enabled` 会落到 `get_features`，所以这里走的就是真判据链
+    out = await DESCRIBE_CAPABILITIES.handler({}, _ctx())
+    assert "数据问答：未开通" in out and "爬虫采集：已开通" in out, out
+
+
+@pytest.mark.asyncio
+async def test_describe_capabilities_never_raises(monkeypatch):
+    import octoever.utils.tenant_features as tf
+
+    def _boom(_t):
+        raise RuntimeError("租户库抖了")
+
+    monkeypatch.setattr(tf, "get_features", _boom)
+    out = await DESCRIBE_CAPABILITIES.handler({}, _ctx())
+    assert isinstance(out, str) and "失败" in out, out
 
 
 # ═══════════════════════════════════════════════════════════

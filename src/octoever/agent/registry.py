@@ -81,6 +81,51 @@ class ToolSpec:
             🔴 默认 `False`。KB 工具**自己**逐片段包 `<untrusted_document source=…>`
             （比循环层能生成的更丰富，见 `tools.py::_kb_search`）⇒ 这里留 False 才不会双重包装；
             MCP 外部工具返回值来源不可控 ⇒ 置 `True`，交给循环层统一包。
+        replayable: 🆕 阶段 2 —— **被「调用中暂停」打断后，能不能再调一次**。
+            🔴 **绝不能用 `side_effect` 代替它**：那个字段是「单纯的回显」，
+            谁都**不许读它做判断**（D24 的成文红线），而且它的取值是远端的**自述**
+            （对方标 `write` 的唯一价值就是那句真话，不等于「未标就是只读」）。
+            这里要的是一个**平台侧自己拍的**、可以承担后果的判断，两者不是一回事。
+
+            语义 = **「重调一次是无害的」**（幂等 / 只读 / 可安全重复），不是「能重试」：
+            `True` ⇒ 恢复时**真的重放**这次调用；
+            `False`（**默认**）⇒ **不重放**，喂一条 `tool_call_id` 对齐的 `ToolMessage`：
+            「该调用在平台暂停时被中断，**结果未知**，不要假定它没有发生」。
+            ⚠️ 默认 `False` 是 fail-closed 方向：**在途被取消的写操作到底有没有落到第三方，
+            原则上不可知** ⇒ 默认措辞是「未知」而不是「没发生」，模型不会据此以为可以重做。
+
+            🔴 **`True` 只对「重调一次也无副作用」的调用成立 —— 改它之前先确认那件事还成立。**
+            典型陷阱：`sql_query` 的 `True` **依赖 `pipeline.py` Step 7a 永不执行 DML**；
+            哪天那个跳过被去掉，这里就变成一个**静默的双写通道**（模型看到的仍是查询结果）。
+            `tests/test_agent_tools.py` 钉死了内置三工具的取值。
+        needs_approval: 🆕 阶段 2 —— 该工具在**发出去之前**必须停下来等人点头（HITL）。
+
+            ## ✅ 本批已接线（此条曾是「只落旗标、循环里没人读」—— **已翻案**）
+
+            `True` ⇒ 循环**不调它**：落一条 `agent_task_decisions` 待决行 + 把这一步
+            记成 `STEP_AWAITING`（快照里带 `decision_id`），任务转 `waiting_human`。
+            批准 ⇒ 执行体从断点**重放**这一次调用（与 `STEP_INTERRUPTED` 共用
+            `_run_one_tool`）；拒绝 ⇒ 喂一条「被用户拒绝、别重试」的 `ToolMessage`
+            让它换条路。唯一实现：`loop.py::_needs_approval` / `_stop_for_approval`
+            与 `_prepare_resume` 里的 `awaiting` 分支。
+
+            ⚠️ **它只在「有任务行」时生效**（`loop.py` 的 `controllable`——
+            `task_id` 非空且 `store` 在）。唯一的例外是 `runner.start_task` 的
+            **降级路径**：任务行建不出来时（缺表 / DB 抖）它按老路径跑完，
+            `task_id=""` ⇒ 这条闸门**整个不生效**，标 `True` 等于没标。
+            这是有意的降级（没有任务行就没有「等谁点头、决定记在哪」这件事），
+            但拿它当安全边界的人必须知道有这个边界。
+
+            🔴 **闸门的位置**（`loop.py` 的主循环）：在 K1（`raise_if_requested`）
+            **之后**、调用**发出去之前** —— 已经请求暂停的任务不该再产生一条待决行，
+            而这一步还没发出任何请求 ⇒ 被拦下的调用**可证明无副作用**。
+
+            ## 🔴 但它**不是**平台的准入闸门（fail-open 是被迫的，且会一直是）
+
+            默认 `False`，且平台侧已有的六道闸门（启用开关 / 数据出境 / `url_fields`
+            白名单 / `allow_args`+`deny_args` / 熔断 / 配额）才是真正的准入。
+            这道闸门是**给用户自己加的**额外一层（比如那个工具会改对方系统里的数据），
+            ⇒ 它**不承担**「防止模型乱调」的职责，别把安全论证建立在它上面。
     """
 
     name: str
@@ -92,6 +137,8 @@ class ToolSpec:
     post_process: Callable[[str], str] | None = None
     side_effect: str = ""
     untrusted_output: bool = False
+    replayable: bool = False
+    needs_approval: bool = False
 
     def to_llm_tool(self) -> dict:
         """转成 LangChain `bind_tools(...)` 认的 OpenAI function 形态。

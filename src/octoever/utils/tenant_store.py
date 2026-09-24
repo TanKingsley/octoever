@@ -31,10 +31,14 @@ class Tenant:
     # features 缺键 = **开**；skill_packs 缺键 = **未安装**（空集）。
     # 两者**绝不能合并成一个 dict**，见 packs_of 的 docstring（R1/R2）。
     skill_packs: dict = field(default_factory=dict)
-    # 「外部工具」（⑤ 外部 MCP 客户端 / ⑥ 能力包）`{"enabled": bool, "disabled_skills": [...]}`。
-    # 原始值，可能缺键。🔴 **两个子键的归一方向相反**（见 tenant_mcp_ext.py 的对照表）：
+    # 「外部工具」（⑤ 外部 MCP 客户端 / ⑥ 能力包 / 🆕 内置工具停用表）
+    # `{"enabled": bool, "disabled_skills": [...], "disabled_tools": [...]}`。
+    # 原始值，可能缺键。🔴 **三个子键的归一方向不一致**（见 tenant_mcp_ext.py 的对照表）：
     # `enabled` 缺键 = **关**（判定走 mcp_ext_enabled，写反 = 静默把数据开给第三方）；
-    # `disabled_skills` 缺键 = **全开**（判定走 mcp_ext_disabled_skills，那是停用表）。
+    # 两张 `disabled_*` 缺键 = **全开**（判定走 mcp_ext_disabled_skills /
+    # `builtin_tools_off`，那是停用表）。
+    # ⚠️ `disabled_tools` 是**内置**工具的停用表，与外部工具无关（借这一列只为零迁移）
+    # —— 别因为它住在这里就以为它受 `enabled` 管。
     # 三个 dict（features / skill_packs / mcp_ext）都**绝不合并**。
     mcp_ext: dict = field(default_factory=dict)
     created_at: str = ""
@@ -197,11 +201,14 @@ class TenantStore:
                 # ⚠️ 本键与另两个不同的一点：它的"整体替换"不会造成静默开通，
                 # 但会**静默关掉**（替换成 {} ⇒ 缺键 ⇒ 关）—— 表现为"管理员改了别的空间，
                 # 这个空间的外部工具莫名其妙没了"。所以照样合并。
-                # 🔴 **本条的"缺键 = 关"只适用于 `enabled`**：子键 `disabled_skills` 是
-                # **停用表**（缺键 = 开），合并语义对它没有"保守方向"可言，
-                # 但它与 enabled 同进同出（调用方要么两个都发、要么都不发）。
-                # ⚠️ 合并是**顶层按键**的 ⇒ 传了 `disabled_skills` 就是**整块替换**，
+                # 🔴 **本条的"缺键 = 关"只适用于 `enabled`**：两个子键 `disabled_skills` /
+                # `disabled_tools` 都是**停用表**（缺键 = 开），合并语义对它们没有
+                # "保守方向"可言，但它们与 enabled 同进同出（调用方要么都发、要么都不发）。
+                # ⚠️ 合并是**顶层按键**的 ⇒ 传了某张停用表就是**整块替换**，
                 # 而"从数组里删掉一项"正是取消停用的唯一手段（见 tenant_routes 的注释）。
+                # 🔴 两张停用表**各管各的整块替换**：只传 `disabled_skills` 的调用方
+                # 不该动到 `disabled_tools`（反之亦然）—— 这是顶层合并自动给的，
+                # 别为了"一次写全"把两个数组合并成一个。
                 merged_ext = dict(row.mcp_ext) if row.mcp_ext else {}
                 merged_ext.update(mcp_ext)
                 row.mcp_ext = merged_ext

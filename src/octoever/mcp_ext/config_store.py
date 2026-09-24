@@ -215,6 +215,14 @@ def _norm_skill(raw) -> dict | None:
         "deny_args": _as_str_list(raw.get("deny_args")),
         "rules": _norm_rules(raw.get("rules")),
         "post": _norm_post(raw.get("post")),
+        # 🆕 阶段 2 的两个旗标。**都放在能力包顶层**（`allow_args`/`deny_args` 的兄弟），
+        # 与**留在工具级**的 `url_fields` 不同 —— 那个留工具级是因为 1:N 之后
+        # 内网闸门会**静默消失**（一个工具挂两个包时按包算会漏）；这两个旗标
+        # **缺键 = False 是 fail-closed 方向**（不重放 / 不额外拦），
+        # 且写入者是超管，放宽它不构成"把闸门交给不可信输入"。
+        # 严格 `is True`：手改库值写成 `"true"` / `1` 一律按 False 处理（与 `enabled` 同口径）。
+        "replayable": raw.get("replayable") is True,
+        "needs_approval": raw.get("needs_approval") is True,
     }
 
 
@@ -251,6 +259,13 @@ def _skills_from_tools(tools) -> list[dict]:
             "deny_args": [],
             "rules": {},
             "post": {},
+            # 🆕 两个旗标**必须在这里显式产出**（值都是 False，但键要在）：
+            # 老配置合成出来的包与 `_norm_skill` 产出的包**形状必须一致**。
+            # ⚠️ 少写这两个键的失效形态本仓已经有过一次同族先例（`skills_of` 那段的注释）：
+            # 装配侧若用 `sk["replayable"]` 直取就 KeyError，用 `sk.get(...)` 就**安静地
+            # 全按 False 走** —— 后者更坏，因为老配置会**看起来一切正常**。
+            "replayable": False,
+            "needs_approval": False,
         })
     return out
 
@@ -476,6 +491,15 @@ def _validate_skills(sid: str, skills) -> None:
             v = sk.get(key)
             if v is not None and (not isinstance(v, str) or len(v) > limit):
                 raise ConfigError(f"{where}的 {key} 必须是不超过 {limit} 字的文本")
+        # 🆕 阶段 2 的两个旗标：**非布尔一律 400**，不许"归一成 False 就算了"。
+        # 🔴 理由：`_norm_skill` 用的是严格 `is True` ⇒ 界面传 `"true"`（字符串）
+        # 会计成 **False**，而管理员的意图是开。那条静默反向正是本仓反复吃亏的形状
+        # （`crawl` 的 `render` 拼错成 `palywright` = 「真跑渲染、预览不渲染」）。
+        # 拒绝比静默降级好在**界面上看得见**。缺键仍然合法（= False）。
+        for key in ("replayable", "needs_approval"):
+            v = sk.get(key)
+            if v is not None and not isinstance(v, bool):
+                raise ConfigError(f"{where}的 {key} 必须是真的或假的（不要传字符串）")
         rules = sk.get("rules")
         if rules is not None:
             if not isinstance(rules, dict):

@@ -126,6 +126,14 @@ class Settings(BaseSettings):
     agent_max_iters: int = 4              # 每轮全价；4 轮够覆盖 sql + kb + 补充检索
     agent_tool_sql_timeout: float = 90.0  # sql_query：内含 sql_timeout(30) + sql_fix_timeout(45) 最坏叠加
     agent_tool_kb_timeout: float = 30.0   # kb_search：对齐 mcp/client.py 的 30s
+    # 🆕 `schema_describe` / `schema_preview` 的读超时。🔴 **必须与 sql / kb 都分开**：
+    # 这两个是**业务库元数据内省**，成本量级由库的大小决定 —— 首次
+    # `get_all_tables_info()` 是 N+1 次内省（每表一次），几百张表的库上十几秒很正常；
+    # 而之后走 5 分钟缓存就是毫秒级。用 KB 的 30s 会让大库**第一次问必失败**，
+    # 而"第一次必失败、再问就好"是最难被当成 bug 报上来的症状之一。
+    # ⚠️ 它**不**包含 `sql_query` 那种「生成 + 修复重试」的叠加（那是 sql 档独有的），
+    # 所以不需要 90s；60s 是「大库首次内省跑得完」与「不把整轮预算吃光」之间的取值。
+    agent_tool_schema_timeout: float = 60.0
     agent_total_timeout: float = 240.0    # 整轮总超时（前端按此给 300s abort）
     agent_tool_output_max: int = 12000    # 单个工具结果进后续轮上下文的字符上限
     # 多轮上下文：把最近 N 轮的「问句 + 它自己的答案」原文拼进模型 messages。
@@ -135,6 +143,45 @@ class Settings(BaseSettings):
     # 每条历史答案的字符上限，超出截断并标注「…（答案过长已截断）」。
     # 🔴 不设上限的话，一次长答案（工具产出被合成后常有几千字）会连着后续每一轮复利。
     agent_context_answer_max: int = 1000
+    # 🆕 阶段 2：执行体查 `agent_tasks.control_req` 的间隔（毫秒）。
+    # 🔴 **这是「多副本可用」的代价本体** —— 控制信号走 DB 列，没有推送通道，只能轮询。
+    #    500ms 是「用户感知不到延迟」与「每任务每秒 2 次 SELECT」之间的折中；
+    #    调到 100ms 以下只是白烧 DB 查询，**不会更早生效**（工具调用本身是秒级的）。
+    # ⚠️ 只在**有 task_id** 的路径上轮询（老的 `POST /agent/run` 零变化），
+    #    所以这条配置不会给普通问答带来任何额外查询。
+    agent_task_poll_ms: int = 500
+    # 🆕 阶段 2：执行体推进 `agent_tasks.heartbeat_at` 的间隔（秒）。
+    # 🔴 它**不是**冗余的锁探针：半开 TCP 连接下 MySQL 仍认为 advisory lock 被持有，
+    #    那时心跳是对账**唯一**还看得见的活性信号（见 `models/agent.py` 该列）。
+    # ⚠️ 与轮询间隔（500ms）**刻意不同量级**：轮询是读（便宜、要快），
+    #    心跳是**写**（每任务每分钟 2 次 UPDATE）；按轮询频率写会把 DB 打爆，且毫无必要
+    #    —— 对账要分辨的是「活着」与「死了几分钟」，不是「活着」与「死了半秒」。
+    agent_task_heartbeat_s: int = 30
+    # 🆕 对账的宽限：心跳老于 `agent_task_heartbeat_s * 本值` 才允许收敛（默认 3 个周期）。
+    # 🔴 乘数而不是绝对值：改心跳频率时宽限跟着走，不会出现「心跳调到 5s、宽限还是 90s」
+    #    那种两处各自调、谁也不知道对不对的状态。
+    agent_task_stranded_grace: int = 3
+
+    # ---- 智能调度 → 平台自己的 REST（回环，见 docs/agent-tools-design.md §5.5 / §6）----
+    # 回环工具（`sources_list` / `crawl_quota` / `extraction_configs_list` / `describe_capabilities`
+    # 的语义包半段）的读超时（秒）。照 `mcp/client.py::LOOPBACK_TIMEOUT` 的 30s ——
+    # 这几个端点都是「算完才吐第一个字节」的元数据查询，30 秒绰绰有余。
+    # ⚠️ 这条与 `agent_tool_kb_timeout` **刻意分开**：回环要过一整趟本进程的 HTTP 栈
+    #    （含中间件与本进程的线程池），让"KB 检索调快了"连带改变回环行为是错的耦合。
+    # 🔴 它**不覆盖** `/query/stream` 那种流式端点 —— 本批的回环工具里没有流式的
+    #    （`sql_query` 走的是进程内直调，不是回环），所以不需要 `LOOPBACK_STREAM_READ_TIMEOUT`
+    #    那条"每次读"的教训。真要加流式回环工具，必须**同时**加一条流式读超时（E20）。
+    agent_tool_loopback_timeout: float = 30.0
+    # 🔴 **外层**（`loop.py::_tool_timeout` 给 `asyncio.wait_for` 的那一档）**必须大于**
+    # 上面那条内层读超时。先到点的是谁决定了模型看到哪句话：
+    # 内层到点会返回一句准确的「平台内部接口调用失败（网络或超时）」，
+    # 而外层到点只会说「工具超时」——**把真正的原因丢掉**，且症状是
+    # 「偶发超时」而没有一条日志指向回环。40 = 30（内层）+ 签发令牌/查库/建连的余量。
+    agent_tool_loopback_outer_timeout: float = 40.0
+    # 内部窄令牌的 TTL（秒）。见 `auth/jwt_handler.py::create_task_token`。
+    # 🔴 **这是那条风险论证唯一的有效期约束**（一个泄漏的令牌几分钟后自己死掉），
+    #    别为了"少签几次"调大它；`create_task_token` 里另有 300s 的硬上限再夹一次。
+    agent_loopback_token_ttl: int = 60
 
     # ---- 外部工具（`mcp_ext/`，第三方的 MCP server）----
     # 单工具上限。🔴 **必须独立于 `agent_tool_kb_timeout`** —— 让第三方继承 KB 的旋钮，
@@ -144,6 +191,17 @@ class Settings(BaseSettings):
     agent_tool_mcp_timeout: float = 30.0
     # 出站响应的累计字节上限。SDK 只有**服务端入站**的 4 MiB，出站一个字节都不限。
     mcp_ext_output_max_bytes: int = 4 * 1024 * 1024
+    # 单条工具**说明**的字符上限（远端给的与能力包写的**都**算）。超出即截断 + 留标记。
+    # 🔴 为什么必须有这条：说明是外部工具**唯一**的发现面（`loader.py::_describe`），
+    #    所以它**同时**进 `bind_tools` 的 schema 与运行时目录 —— **每个字符付两次**，
+    #    而且**每一轮都付**（`agent_max_iters` 轮里 system/工具前缀重复发送）。
+    #    加这条之前它**完全无上限**：实测 30 个工具 × 4000 字 ⇒ 每轮 ≈ 48 万 token，
+    #    ×4 轮就是百万级输入，而**没有任何红灯** —— 症状只会是"这个空间最近又慢又贵"，
+    #    排查方向会被引到模型或数据库上去。
+    # ⚠️ 与上面那条是两件事：`mcp_ext_output_max_bytes` 管**调用返回**，这条管**发现面**。
+    # ⚠️ 取值**不是**「0 = 不限」（本文件别处用 0 表示不限）：这个口子一旦放开就是静默的
+    #    成本泄漏，所以下面 `_cap_desc` 里用它时**夹了下限 80**，⛔ 0 不等于关闭上限。
+    mcp_ext_description_max: int = 600
     # 工具发现缓存的本地 TTL（秒）。服务端给了 `ttl_ms` 时以它为准；给 0 或没给才用这个。
     mcp_ext_discovery_ttl: float = 300.0
     # 建连/读/写/池四个超时（秒）—— 交给自建的 `httpx2.AsyncClient`。

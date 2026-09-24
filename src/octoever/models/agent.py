@@ -28,6 +28,25 @@
 **2. 排序一律用 `seq`，不用 `created_at`。** `created_at` 是**秒级** `DateTime`（全仓口径），
 同一秒落两轮时 `ORDER BY created_at` 顺序不确定 —— 而「取最近 N 轮」和「整段还原」
 都靠它。`seq` 在线程内自增，查询一律 `ORDER BY seq, id`。
+
+## 3. 阶段 2：任务生命周期（`agent_tasks` + 两张子表）
+
+阶段 1（观测）只做事后回看；阶段 2 让一次提问成为一个**有生命周期、可暂停、可恢复**的任务。
+`AgentTurn` 是**一轮问答的结果**，`AgentTask` 是**这次提问的执行过程** —— 两者 1:1 但**职责不同**，
+所以 `agent_turns.task_id` 只是一条**子链接**（可空），不是替代。
+
+**🔴 `agent_tasks.control_req` 是「多副本可用」的唯一实现。**
+控制信号**只能走 DB 列 + 执行体边界轮询** —— 全仓已有一处反例：`crawl/runner.py` 的
+`request_signal` 用**进程内** `asyncio.Event`，拿不到就 409「多副本部署暂不支持跨进程收手」
+（`crawl/routes.py:1931-1948`），`docs/deploy.md` 也因此写着「请勿扩多副本」。
+agent 任务必须走 DB，否则那句「支持多副本」当场变假，而重做的成本是重写整条控制路径。
+
+**🔴 断点快照另立 `agent_task_checkpoints`，绝不塞进 `AgentTurn`。**
+上面那条「只存最终答案，不存工具轮次的中间消息」的顾虑，靠的是
+`conversation_store.history()` **不读**工具结果；而 `history()` 正是把 `AgentTurn`
+回灌给模型的地方。⇒ 快照一旦进 `AgentTurn`，那条建模决定立刻失效，
+「孤儿工具结果被模型当成事实」就会复活。**新表 + `history()` 一字不改 = 该顾虑结构性不成立**，
+而不是靠自觉。
 """
 
 from datetime import datetime
@@ -111,5 +130,224 @@ class AgentTurn(Base):
     unfinished: Mapped[str] = mapped_column(String(512), default="")
     iters: Mapped[int] = mapped_column(Integer, default=0)
     elapsed_ms: Mapped[int] = mapped_column(Integer, default=0)
+    # 🆕 阶段 2：产生这一轮的**任务**（子链接，可空 —— 阶段 1 的存量行与
+    # 不产生 task 的老路径都留空）。**不是外键**，理由同 `conversation_id`。
+    task_id: Mapped[str] = mapped_column(String(12), default="", index=True)
+    # 🆕 阶段 2：本轮实际用的 max_iters。
+    #
+    # 🔴 **这是「阶段 2 准入闸门第三个子项」从「结构上判不了」变成可判的唯一手段。**
+    # `admin/agent_routes.py` 的统计按「触顶」分桶，判据是 `iters == max_iters`；
+    # 而在此之前 `max_iters` 是**读时**从 `settings` 取的（`stats.py:171`）——
+    # 配置一改，**历史数据的分桶全错**（昨天 4 轮触顶的记录，今天按 8 算就成了「轮次不够」，
+    # 而这两者的处置方向**正好相反**：一个是「该加轮次」，一个是「模型有故障」）。
+    # ⇒ 必须随行落库，读侧不再碰 `settings`。
+    #
+    # ⚠️ **`0` = 未知**（阶段 1 的存量行、以及加这一列之前的所有行）。迁移**不回填**
+    # —— 那些行生成时的 `agent_max_iters` 是多少，今天已经不可知，按当前配置**编一个**
+    # 会让复盘拿到一个看起来精确的错数（正是这条列要消灭的东西）。
+    # ⇒ 读侧必须把 `max_iters <= 0` 当**未知**处理，不要参与「触顶 / 轮次不够」的分桶。
+    max_iters: Mapped[int] = mapped_column(Integer, default=0)
     # 仅展示用，**不参与排序**
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class AgentTask(Base):
+    """一次提问的**执行过程**（阶段 2）：状态机 + 跨进程控制信道。
+
+    五个状态（`status`）：
+
+    | 状态 | 含义 | 谁写 | 出口 |
+    |---|---|---|---|
+    | `running` | 执行体持有，正在跑 | `agent/runner.py` | 终态 / `paused` / `waiting_human` |
+    | `waiting_human` | 撞上 `needs_approval` 的工具，等人点头 | 同上（K1′ 的 `control.raise_for_approval`） | 批准 / 拒绝 ⇒ `running` |
+    | `paused` | 被暂停，断点已落库，可恢复 | 同上（收到 `control_req='pause'`） | `POST /resume` ⇒ `running` |
+    | `completed` | 正常收尾（含触顶/超时那种「有答案但有 unfinished」的收尾） | 同上 | 终态 |
+    | `failed` | 终止 / 快照损坏 / 无断点的崩溃残留 / 人工决定落了却接不回去 | 同上 + `reconcile_on_startup` | 终态 |
+
+    🔴 **`paused` 与 `waiting_human` 的出口是两条不同的路**（`claim_resume` 的谓词
+    写死 `status='paused'`，人工确认那条走 `claim_after_decision`）：
+    在界面上两者都是「停住了」，所以很容易被合并 —— 而合并的后果是
+    **一次没有人批准过的高危调用被放行**（拿恢复端点把待决任务推回 `running`）。
+    ⛔ 别为了「少一个状态」把 `waiting_human` 并进 `paused`。
+
+    🔴 **`control_req` 是唯一的控制信道**（`''` / `'pause'` / `'stop'`）。
+    端点写这一列就返回 202，**绝不阻塞等执行体**；执行体在 K0–K3 四个边界轮询。
+    ⛔ 不要在这里加进程内的 `asyncio.Event` 加速 —— 那会让「多副本」下另一半副本
+    永远看不到这条请求，而失败形态是**静默的**（用户点了暂停，任务照跑）。
+
+    ⚠️ `waiting_human` 期间这两个端点写进去的控制请求**没有消费者**（那段没有执行体
+    在轮询）—— `stop` 由 `request_control` 当场落终态兜住，`pause` 则是一条死信号，
+    由 `decide` / `claim_after_decision` 两处清空来收口（它们都在写状态的同时
+    `control_req = ''`）。这个「先写后清」的形状是**有意**的：等待期间用户点暂停
+    不该被拒（他会以为按钮坏了），而清了它才能保证恢复后不会一秒又停下。
+    """
+
+    __tablename__ = "agent_tasks"
+    __table_args__ = (
+        # 「某人的活跃任务」列表面（`GET /agent/tasks`）走它
+        Index("ix_agent_tasks_owner_status", "tenant_id", "username", "status"),
+        _MYSQL,
+    )
+
+    id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # 归属到**人**，理由同 `AgentConversation.username`（取不到一律 400，绝不回落空串）
+    username: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    conversation_id: Mapped[str] = mapped_column(String(12), nullable=False, index=True)
+    question: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="running", index=True)
+    # 🔴 跨进程控制信道本体：端点写、执行体在边界轮询
+    control_req: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    # 抢到执行权的副本标识。**所有终态写入都是 CAS on 这一列** ——
+    # 租约可能因 DBA 改 `wait_timeout` / 中间代理而**静默丢失**，
+    # 所以必须在写入时再确认一次「这行仍然是我的」，rowcount=0 就大声记日志而不是盲写。
+    owner_instance: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    answer: Mapped[str] = mapped_column(Text, default="")
+    unfinished: Mapped[str] = mapped_column(String(512), default="")
+    iters: Mapped[int] = mapped_column(Integer, default=0)
+    # 恢复了几次。**展示用**，不参与任何判定（幂等靠 CAS，不靠它）。
+    resume_count: Mapped[int] = mapped_column(Integer, default=0)
+    # 🆕 执行体的心跳（每 `agent_task_heartbeat_s` 秒推进一次，与状态无关）。
+    #
+    # 🔴 **为什么不能省这一列、只靠 `IS_USED_LOCK` 探租约**：租约是 MySQL advisory lock，
+    # 进程**正常**退出 / 被 SIGKILL 时连接随之关闭、锁立刻释放，探针看得见。
+    # 但**半开的 TCP 连接**（A 还活着、MySQL 也还活着，中间那条会话静默死了）下
+    # MySQL 仍认为那把锁被持有 ⇒ 探针恒说「有人持着」⇒ 那条 `running` 行
+    # **永远收敛不掉**（界面永远转圈），而 `reconcile_on_startup` 正是为它写的。
+    # 心跳是那个场景下**唯一**还看得见的信号。
+    #
+    # ⚠️ **刻意不复用 `updated_at`**：本仓已经因为「一个时间列兼顾两种语义」吃过亏
+    # （爬虫侧 `updated_at` 被迫收窄成「最后一次用户写入」）。心跳是**机器**在写、
+    # 状态迁移是**逻辑**在写 —— 混在一列里，将来没人能回答「这行 30 秒前动过，
+    # 是有人操作了还是执行体还在喘气」。
+    #
+    # 🔴 对账判据是「租约探针说**没人持**」**或**「心跳**老于**
+    # `agent_task_heartbeat_s * agent_task_stranded_grace`」，两者取**或**。
+    # ⚠️ **这个「或」与初版计划稿写的「与」相反，且是写代码时发现并改的**：
+    # 正常关机时执行体不落终态、租约随连接关闭立刻释放、心跳停在最后一次 tick ——
+    # 取「与」的话，快速重启（宽限期内）时两个信号都不满足，那一行**永远收敛不掉**，
+    # 而 `reconcile_on_startup` 只在启动跑一次 ⇒ 界面上它就永远转圈。
+    # 完整推导见 `agent/runner.py::reconcile_on_startup` 的 docstring
+    #（两个信号各自充分：探针覆盖崩溃/关机/SIGKILL，心跳覆盖半开 TCP 下探针撒谎）。
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class AgentTaskCheckpoint(Base):
+    """断点快照：**每个任务至多一条**（`task_id` 唯一）。
+
+    `payload` 是 JSON，形状由 `agent/loop.py::_snapshot_payload` 定义
+    （**那边是唯一定义处，这里是给人读的副本 —— 改那边要同步这里**）：
+
+    ```
+    {"messages":  [...],   # 到断点为止的完整消息列表（含 ToolMessage）
+     "steps":     [...],   # 每个工具调用一行，见下
+     "tool_names":[...],   # 断点时的工具集
+     "iters":     N,       # 断点发生在第几轮
+     "question":  "...",   # 让 payload 自解释，排障时不依赖任务行还在不在
+     "ctx":       {...}}   # 当初那次提问的**服务端口径**（数据源/脱敏/行数上限/as_of）
+    ```
+
+    `steps` 每项 = `{id, iter, slot, tool, args, state, out_final, ok, elapsed_ms}`
+    （`ok`/`elapsed_ms` 是 `done` 之后才有的，`pending` 行上没有），其中：
+
+    - `state` 有**六**档：`done`（结果已拿到）/ `interrupted`（调用中被暂停且**可重放**
+      ⇒ 恢复时真的重跑）/ `interrupted_unknown`（**默认**：不可重放 ⇒ 恢复时喂一条
+      「结果未知」的 ToolMessage）/ `pending`（模型要求了、还没发出去）/
+      `awaiting`（🆕 HITL：**已经轮到它、但被人工确认闸门拦下** ⇒ 恢复时按那一行的
+      `decision_id` 去查人的决定：批准 = 与 `interrupted` 逐字同路地**重放**，
+      拒绝 = 喂一条「被用户明确拒绝、别重试」的 ToolMessage 并就地改写成 `skipped`；
+      **查不到决定 ⇒ `SnapshotCorrupt`**，fail-closed）/ `skipped`（🆕 判定为不执行，
+      已用「未执行」回填）。
+      ⚠️ `awaiting` 行上**多一个 `decision_id` 键**（`decision_statuses` 的键，
+      也是恢复时唯一的取回途径 —— 少写它，恢复时任务白挂一次）。它只在这一档上有，
+      其余各行没有这个键。
+      ⚠️ 快照里**正常执行永远写不出 `skipped`** —— 看到它就说明这一轮的上下文
+      是从断点重建出来的（`agent/loop.py` 的 `STEP_SKIPPED` 有完整理由）；
+      `awaiting` 则相反：它**只由正常执行写出**（`loop.py::_stop_for_approval`），
+      恢复时那一行不会被留成 `awaiting`。
+    - 🔴 `out_final` 存的是**已 `_truncate` 且已 `_wrap_untrusted` 之后**的文本
+      —— 恢复时若重做后处理，`untrusted_output` 那类会被**双重包裹**
+      （`agent/loop.py` 的 `_wrap_untrusted` docstring 明写「两边都包 = 双重包装」，
+      且 `tests/test_agent_loop.py` 有钉子盯它）。
+    - `id`/`iter`/`slot` 是恢复时**对齐回 `messages`** 用的：`id` 是 `tool_call.id`
+      （每个必须恰好回填一条 `ToolMessage`），`slot` 是它在同一轮里的下标。
+
+    `tool_names` 是断点时的工具集：恢复可能落到**另一个副本**、或工具已被平台/空间停用
+    ⇒ 消失的工具要**如实告知模型**，不假装它还在（进程内熔断/缓存状态**无法对账**，
+    这是本设计明确没有消除的风险）。
+
+    `ctx` 🔴 **是计划稿没列、写代码时补上的**：业务口径（`datasource_id` / `db_name` /
+    `enable_masking` / `max_rows` / `as_of`）属于**当初那次提问**，恢复请求里没有它们 ——
+    不存就只能按空口径跑完，而那是**答案静默换了口径**（没有任何地方会报错）。
+    恢复时的合并规则：业务口径来自本列，**认证事实（租户/用户/角色）一律来自
+    恢复请求本身**（见 `agent/loop.py::ctx_from_snapshot`）。
+    """
+
+    __tablename__ = "agent_task_checkpoints"
+    __table_args__ = (
+        # 每任务至多一条：恢复只认最新断点，多写一条就是「哪条有效」的歧义
+        Index("ix_agent_task_checkpoints_task", "task_id", unique=True),
+        _MYSQL,
+    )
+
+    id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    task_id: Mapped[str] = mapped_column(String(12), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class AgentTaskDecision(Base):
+    """HITL 待决/已决：撞上 `needs_approval` 的工具时停下来等人点头（阶段 2）。
+
+    形状照 `models/utilities.py` 的 `approvals`（DML 审批）—— 那已经是本仓
+    「**停下来 → 落 MySQL → 在另一个 HTTP 请求里放行 → 再执行**」的对口范式，
+    且提出请求的那条 SSE 早就结束了。
+
+    🔴 **「一次性授权」落在哪一列**：不是 `grant_id`，而是**这一行的 `status`**。
+    闸门是 `decide` 的第一句 CAS（谓词写死 `status='pending'`，`rowcount==1` 才算拿到
+    这次授权），它与下面改 `agent_tasks` 的那句**在同一个事务里** ⇒ 没有窗口，
+    两次并发批准只有一次能过。
+
+    ⚠️ **`grant_id` 现状是「只写不读」**：服务端签发、落库、`GET` 时剥掉，
+    但**今天没有任何地方拿它做判断**（批准端点收的是 `decision_id`）。
+    它留在表里是为**跨用户 HITL**（批准人 ≠ 提问人）预留的凭证位 —— 那时
+    「谁批准」不再由 URL 上的拥有者作用域保证，需要一件能被核验的东西。
+    ⇒ **别把它当现行闸门**，也别因为「没人用」就顺手删列（列在，迁移不用再来一次）。
+
+    🔴 **它只负责「决定落了」，不负责「接着跑」**：任务行被放回 `running` 且
+    **`owner_instance` 同时置空**，执行体由**端点**在返回之前用
+    `runner.begin_after_decision`（内部 CAS = `claim_after_decision`，谓词
+    `status='running' AND owner_instance=''`）重新认领。两步必须分开写：起执行体是
+    另一个协程、另一条调用栈，SQL 事务里等不了它。
+    ⇒ 崩溃窗口的残留形态是 `running` + 无主 + 租约空，由 `reconcile_on_startup`
+    收敛成 `paused`（有断点）/ `failed`（没有）—— 而不是卡在 `running` 骗人。
+
+    ⛔ **绝不接受客户端携带的「我已确认」标记**（那等于把高危工具的门交给客户端）。
+    决定行绑 `(task_id, decision_id)`、**不绑工具** —— 绑工具的话，用户确认一次
+    就能对**别的任务**复用同一把钥匙。
+    """
+
+    __tablename__ = "agent_task_decisions"
+    __table_args__ = (
+        # 「某任务还有没有待决」与「某任务的所有决定」两个查询面
+        Index("ix_agent_task_decisions_task_status", "task_id", "status"),
+        _MYSQL,
+    )
+
+    id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    task_id: Mapped[str] = mapped_column(String(12), nullable=False, index=True)
+    # 🔴 服务端签发的一次性授权令牌。**今天只写不读**（见类 docstring）：
+    # 从不接受客户端传回，`GET` 时也剥掉 ⇒ 它既不在请求体里、也不在响应里。
+    # 留列是为跨用户 HITL 预留的凭证位，别当现行闸门、也别顺手删。
+    grant_id: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    tool: Mapped[str] = mapped_column(String(128), default="")
+    # 待批的入参。**原样存**（审批人必须看得到自己要批什么），展示层负责截断。
+    args: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", index=True)
+    decided_by: Mapped[str] = mapped_column(String(64), default="")
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)

@@ -589,6 +589,13 @@ def external_specs(tenant_id: str, ctx=None) -> list:
                             s["id"], tcfg.get("url_fields"), allowlist, skill=sk),
                         post_process=postproc.make_post_process(sk),
                         untrusted_output=True,   # 🔴 远端返回不可控 ⇒ 交给循环层统一包不可信块
+                        # 🆕 阶段 2：两个旗标从**能力包顶层**取（不是工具级）。
+                        # ⚠️ 用 `.get` 且 `is True` 双保险：能力包 dict 的**两个生产者**
+                        # （`_norm_skill` / `_skills_from_tools`）都显式写了这两个键，
+                        # 但 `tests/test_mcp_ext_adapter.py` 那类夹具会喂**未经归一**的原始
+                        # dict 进来 ⇒ 缺键是常态。缺键 = False = fail-closed，与旗标语义一致。
+                        replayable=(sk.get("replayable") is True),
+                        needs_approval=(sk.get("needs_approval") is True),
                     ))
                 except Exception as e:  # noqa: BLE001 —— 只跳过这一个能力包
                     logger.warning(f"[mcp_ext] 跳过能力包 {s['id']}/{sk.get('id')}: {e}")
@@ -689,6 +696,31 @@ def skills_gate_summary(tenant_id: str) -> tuple[int, int]:
         return 0, 0
 
 
+#: 说明被截断时追加的尾巴。🔴 **必须让模型看出来"这里被截了"** —— 说明是外部工具
+#: **唯一**的发现面，一段静默变短的说明会让模型以为自己已经读全了，于是按残缺的语义选工具。
+_DESC_CUT = "……（说明过长，平台已截断）"
+
+
+def _cap_desc(body: str) -> str:
+    """说明的字符上限，见 `config.py::mcp_ext_description_max`（那里有完整的成本账）。
+
+    🔴 **只截 body，绝不截 head**（调用方负责拼 head）：头部回显的是
+    `server_id / 远端工具名`，⑥ 起工具名已经是能力包 id、远端名不再出现在名字里
+    ⇒ 头部是排障时**唯一**能把"模型调的是哪个包"对上远端日志的线索。
+    ⇒ head 本身超限（极端：远端工具名极长）时结果会略超上限，这是**有意**的取舍。
+
+    ⚠️ 下限 80 字符是防呆：配置写成 0/负数时**不是**"不限"，而是"最短可用的说明"
+    （见 config.py 里那条 ⛔ 注释）—— 这个口子放开是静默的成本泄漏，不许用 0 关闸。
+    """
+    limit = max(80, int(settings.mcp_ext_description_max or 0))
+    body = str(body or "")
+    if len(body) <= limit:
+        return body
+    logger.warning(f"[mcp_ext] 工具说明过长（{len(body)} > {limit} 字符），已截断 —— "
+                   f"说明同时进 schema 与目录、每个字付两次，请让管理员把说明改短")
+    return body[:limit] + _DESC_CUT
+
+
 def _describe(server_id: str, tool: dict, skill: dict | None = None) -> str:
     """给模型的描述。⚠️ **不含任何租户内容**（同 ③ §6.6 那条）。
 
@@ -701,6 +733,10 @@ def _describe(server_id: str, tool: dict, skill: dict | None = None) -> str:
     说明文字的优先级：**能力包写的 > 远端给的**。
     ⚠️ 能力包没写说明时**回落远端**、而不是拒绝装配 —— 拿"管理员有没有写文案"
     当准入门槛是错的（D24 那条教训：只读标记也不该当准入条件）。
+
+    🆕 **两个来源都受 `mcp_ext_description_max` 约束**（不区别对待）：远端那份我们控制不了，
+    能力包那份是管理员在 textarea 里写的 —— 后者同样没有天然上限，不夹住等于把每轮成本
+    交给一个输入框。截断只作用于 body，head 永不截（见 `_cap_desc`）。
     """
     remote = tool.get("name") or ""
     head = f"【外部工具：{server_id} / {remote}】"
@@ -710,7 +746,7 @@ def _describe(server_id: str, tool: dict, skill: dict | None = None) -> str:
     body = (skill or {}).get("description") or tool.get("description") or ""
     if not body:
         body = f"平台外接入的工具 {remote}（对方未提供说明，谨慎使用）。"
-    return f"{head}{body}"
+    return f"{head}{_cap_desc(body)}"
 
 
 def _make_handler(server: dict, remote_name: str, allowlist, tenant_id: str):
@@ -772,6 +808,16 @@ def _make_handler(server: dict, remote_name: str, allowlist, tenant_id: str):
                                 read_timeout_seconds=float(settings.mcp_ext_read_timeout),
                             )
             except BaseException as e:  # noqa: BLE001 —— 🔴 BaseException：见 docstring 第 1 条
+                # 🆕 阶段 2 暂停旁路：**平台主动中断不是外部服务的故障**。
+                # 🔴 必须排在下面 `is_transient` 之前 —— 那一条认 `CancelledError`
+                # 为「暂时性故障」（为了超时能跳闸），于是用户每点一次「暂停」都会
+                # 给这个外部服务记一次失败（攒够阈值就熔断，而熔断**波及整个空间**），
+                # 同时在 `finally` 里被扣一次配额。见 `agent/control.py` 文件头。
+                # ⚠️ 判据取 `.hit`（引用共享对象的属性）而不是「装没装信号」：
+                # 后者为真时**真故障的取消**也会被误放过去。
+                if isinstance(e, asyncio.CancelledError) and _pause_hit():
+                    outcome = "paused"
+                    raise       # 原样重抛（下面是同一个语义），只是不再走记账
                 # 🔴 **只把暂时性故障计进熔断**。确定性失败（401/403、响应过大、
                 # 配置错）计进去会让"凭据过期"伪装成"服务挂了"，把管理员引向第三方的日志。
                 transient = errors.is_transient(e)
@@ -801,18 +847,44 @@ def _make_handler(server: dict, remote_name: str, allowlist, tenant_id: str):
         finally:
             # 🔴 成功失败都记（配额是「调用量」口径，不是「成功率」口径）。
             # 两个 record 都**自己绝不抛** —— 记账失败绝不能让调用结果丢失。
-            elapsed = time.monotonic() - t0
-            metrics.record_call(tenant_id, sid, outcome, elapsed)
-            # ⚠️ **1:N 的已知缺口（留给 P1，本批不动表）**：这里记的是 `remote_name`
-            # （远端工具名），而 ⑥ 起一个远端工具可以被**多个能力包**封装 ⇒ 用量行
-            # **分不清是哪个包调的**。挂上来的工具名是 `skill_id`，两者不同名。
-            # 归因要靠表上加一列（`mcp_ext_calls` 加 `skill_id`）才有落点，
-            # 而本批的配额/熔断口径全都按 **server** 聚合（`usage`/`breaker` 的键都是 sid）
-            # ⇒ 加这一列**不改任何判定**，纯粹是记账精度 ⇒ 排到 P1 与表结构一起做。
-            usage.record(tenant_id, sid, remote_name, ok=(outcome == "ok"),
-                         elapsed_ms=int(elapsed * 1000))
+            # 🆕 唯一的例外：`paused`（平台主动中断，上面那条旁路设的）。
+            # 一次**从未跑完**的调用不该计入调用量 —— 否则「用户点暂停」这种行为
+            # 会变成一种消耗额度的方式。它也不算失败（不计熔断，上面已分流）。
+            # 🔴 **这里绝不能写成 `if outcome == "paused": return`** ——
+            # `finally` 里的 `return` 会把正在往上走的 `raise CancelledError`
+            # **整个吞掉**：暂停变成了「静默成功」，而上面那句「原样重抛」失效。
+            # 条件是**反向**的，为的就是不改变控制流。
+            if outcome != "paused":
+                elapsed = time.monotonic() - t0
+                metrics.record_call(tenant_id, sid, outcome, elapsed)
+                # ⚠️ **1:N 的已知缺口（留给 P1，本批不动表）**：这里记的是 `remote_name`
+                # （远端工具名），而 ⑥ 起一个远端工具可以被**多个能力包**封装 ⇒ 用量行
+                # **分不清是哪个包调的**。挂上来的工具名是 `skill_id`，两者不同名。
+                # 归因要靠表上加一列（`mcp_ext_calls` 加 `skill_id`）才有落点，
+                # 而本批的配额/熔断口径全都按 **server** 聚合（`usage`/`breaker` 的键都是 sid）
+                # ⇒ 加这一列**不改任何判定**，纯粹是记账精度 ⇒ 排到 P1 与表结构一起做。
+                usage.record(tenant_id, sid, remote_name, ok=(outcome == "ok"),
+                             elapsed_ms=int(elapsed * 1000))
 
     return _handler
+
+
+def _pause_hit() -> bool:
+    """这次取消是不是**平台主动暂停/终止**发起的（见 `_handler` 的暂停旁路）。
+
+    🔴 **必须函数内懒导入**（与 `external_specs` 里那行
+    `from ..agent.registry import ToolSpec` 同一先例）：模块顶层 import
+    `agent.control` 会引入 `agent ↔ mcp_ext` 的 import 环。
+
+    ⚠️ **任何异常都返回 `False`（= 当成真故障处理）**：这里是故障判定路径，
+    认不出来就必须按原来的口径走（记熔断、扣配额）—— 反过来会把真故障静默吞掉。
+    """
+    try:
+        from ..agent.control import pause_hit
+
+        return pause_hit()
+    except Exception:  # noqa: BLE001 —— 见 docstring
+        return False
 
 
 def _format_result(res) -> tuple[str, bool]:

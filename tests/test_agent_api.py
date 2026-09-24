@@ -93,11 +93,21 @@ def test_agent_endpoints_require_auth(monkeypatch):
 # ═══════════════════════════════════════════════════════════
 
 def test_tools_endpoint_lists_available(_user, monkeypatch):
-    """`nl2sql` 开 ⇒ 三个只读工具；且**只读标志要如实回传**（前端据此提示）。"""
+    """`nl2sql` 开 ⇒ 全部内置只读工具；且**只读标志要如实回传**（前端据此提示）。
+
+    ⚠️ 清单是**逐字**断言的（不是 `count > 0`）：能力清单是这个端点唯一的产品产出，
+    写成"至少有一个"就等于不测。加内置工具时来这里补一条 —— 这是设计稿 §9.4
+    那份清单的一处，改动本身就是要被看见的。
+    """
     _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
     body = _client().get("/api/v1/agent/tools").json()
-    assert [t["name"] for t in body["tools"]] == ["sql_query", "kb_search", "kb_list"]
-    assert body["count"] == 3
+    assert [t["name"] for t in body["tools"]] == [
+        "sql_query", "kb_search", "kb_list",
+        "schema_describe", "schema_preview", "describe_capabilities",
+        # 🆕 回环档：工具**按能力归属模块**，这里只开了 `nl2sql`；
+        # 采集/提取那三个是靠**缺键=开**（`_stub_features` 给的是一个不完整的 dict）进来的。
+        "sources_list", "crawl_quota", "extraction_configs_list"]
+    assert body["count"] == 9
     assert all(t["readonly"] for t in body["tools"])
     assert body["note"] == ""
 
@@ -107,8 +117,14 @@ def test_tools_endpoint_says_why_when_empty(_user, monkeypatch):
 
     变异：`"note": "" if specs else ...` 改成 `""` ⇒ 变红。
     用户必须能区分「没开通模块」和「模型没选工具」—— 排障路径完全不同。
+
+    ⚠️ **本用例在加回环档时被改写过**：原先只关 `nl2sql` 就能把工具集清空，
+    那条路**已经不存在**了（工具现在按能力归属各自的模块，关掉一个模块
+    不再动别的模块的工具）。⇒ 要构造空工具集，必须**三个模块全关**。
+    这是语义变了，不是数字变了。
     """
-    _stub_features(monkeypatch, {"agent": True, "nl2sql": False})
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": False,
+                                 "crawl": False, "extraction": False})
     body = _client().get("/api/v1/agent/tools").json()
     assert body["tools"] == [] and body["count"] == 0
     assert body["note"] and "数据问答" in body["note"]
@@ -127,7 +143,7 @@ def test_tools_endpoint_exposes_the_side_effect_label(_user, monkeypatch):
     _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
     body = _client().get("/api/v1/agent/tools").json()
     assert all("side_effect" in t for t in body["tools"])
-    assert [t["side_effect"] for t in body["tools"]] == ["", "", ""], (
+    assert {t["side_effect"] for t in body["tools"]} == {""}, (
         "内置工具不是外部工具 ⇒ 三态字段留空，不是 'read'")
 
 
@@ -170,21 +186,30 @@ def _fake_agent(monkeypatch):
     🔴 `_install.calls` 逐次记下端点实际传进来的 `history`，供「第二轮真的收到了上一轮
     问答」这类用例断言 —— **只断言事件流是测不出这件事的**：历史是在**端点**里取好、
     作为入参交给 `run_agent` 的，流里不会有它的痕迹。
+
+    ⚠️ 阶段 2 起 `run_agent` 的调用方是 `agent/runner.py`（执行体搬了家），
+    所以 patch 目标也跟着搬 —— 打在 `RA` 上**不会报错**，只会打在一个没人读的名字上，
+    测试当场红在 `AttributeError`（这是好事：本地化失败比静默失效强）。
     """
-    import octoever.api.routes_agent as RA
+    import octoever.agent.runner as _runner
 
     calls: list[dict] = []
 
     def _install(events: list[dict], result: dict | None = None):
-        async def _fake(question, ctx, *, history=None, on_event=None):
-            calls.append({"question": question, "history": list(history or [])})
+        # ⚠️ 形参表必须与 `run_agent` 的**真实签名**同步（含 `resume_from`）：
+        # 这是个假实现，签名漂了不会静默通过 —— 会当场 `TypeError`
+        # （本批加 `resume_from` 时这里就红过一次，那是好事）。
+        async def _fake(question, ctx, *, history=None, on_event=None,
+                 store=None, task_id="", resume_from=None):
+            calls.append({"question": question, "history": list(history or []),
+                          "resume_from": resume_from})
             for e in events:
                 on_event(e)
             return result or {
                 "answer": "合成答案", "agent_trace": [], "tools_available": ["sql_query"],
                 "note": "", "unfinished": "", "iters": 1, "elapsed_ms": 12,
             }
-        monkeypatch.setattr(RA, "run_agent", _fake)
+        monkeypatch.setattr(_runner, "run_agent", _fake)
 
     _install.calls = calls  # type: ignore[attr-defined]
     return _install
@@ -210,7 +235,11 @@ def test_run_streams_tool_events_and_done(_user, _fake_agent, monkeypatch):
     assert r.headers["content-type"].startswith("text/event-stream")
 
     events = _sse_events(r.text)
-    assert [e["stage"] for e in events] == ["llm_delta", "tool_call", "tool_result", "done"]
+    # 🔴 首帧是 `task`（🆕 阶段 2）：它把 `task_id` 交给前端 —— 没有它，前端在模型
+    # 正跑着的时候**没有暂停按钮可点**（暂停端点要的就是这个 id，而它此前只出现在
+    # 终止帧里）。变异：删掉 `start_task` 里那次 emit ⇒ 这条变红。
+    assert [e["stage"] for e in events] == [
+        "task", "llm_delta", "tool_call", "tool_result", "done"]
     done = events[-1]
     for key in ("answer", "agent_trace", "tools_available", "note", "unfinished",
                 "iters", "total_elapsed_ms"):
@@ -223,13 +252,14 @@ def test_run_streams_error_event_on_failure(_user, _fake_agent, monkeypatch):
 
     变异：去掉 `except Exception` ⇒ 变红（TestClient 里直接冒异常）。
     """
-    import octoever.api.routes_agent as RA
+    import octoever.agent.runner as _runner
     _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
 
-    async def _boom(question, ctx, *, on_event=None):
+    async def _boom(question, ctx, *, on_event=None, store=None, task_id="",
+                    resume_from=None):
         raise RuntimeError("上游炸了")
 
-    monkeypatch.setattr(RA, "run_agent", _boom)
+    monkeypatch.setattr(_runner, "run_agent", _boom)
 
     r = _client().post("/api/v1/agent/run", json={"question": "x"})
     assert r.status_code == 200, "流已开始，状态码不该变"
@@ -252,11 +282,14 @@ def test_exactly_one_audit_per_request(_user, _fake_agent, monkeypatch):
     见 tests/test_pipeline_record_flag.py::test_record_false_skips_history_and_audit。
     两条合起来才是「1 条」这个不变量。
     """
-    import octoever.api.routes_agent as RA
+    import octoever.api.deps as _deps
     _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
 
     written: list[tuple] = []
-    monkeypatch.setattr(RA, "audit_action",
+    # ⚠️ 审计的写入点搬到了 `agent/runner.py::_emit_terminal`，而它**在函数内**
+    # 懒导入 `audit_action`（模块层导入会踩循环 import，见那边的注释）⇒
+    # 唯一可拦截的点是 `api.deps` 自己的模块属性。断言一个字没改。
+    monkeypatch.setattr(_deps, "audit_action",
                         lambda request, action, detail: written.append((action, detail)))
     _fake_agent([], result={
         "answer": "答", "tools_available": ["sql_query"], "note": "", "unfinished": "",

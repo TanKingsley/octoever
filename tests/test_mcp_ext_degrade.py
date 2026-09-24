@@ -32,6 +32,15 @@ from octoever.mcp_ext import loader
 #: 内网地址 ⇒ 面 1 在**拨号之前**就拦下（本文件绝不产生真实外呼）。
 _INTERNAL_URL = "http://127.0.0.1:1/mcp"
 
+#: `nl2sql` 开着、未开通外部工具时的**内置**工具清单。
+#: 🔴 本文件里它是一条**不变式**的右边：不管外部工具怎么坏，左边必须恒等于它。
+#: ⚠️ 加内置工具时要来这里补一条（与 `docs/agent-tools-design.md` §9.4 那份 15 处清单同源）
+#: —— 这正是"改工具目录必然要逐处过一遍"的验收清单本身，不是可以绕开的噪音。
+_BUILTIN = ["sql_query", "kb_search", "kb_list",
+            "schema_describe", "schema_preview", "describe_capabilities",
+            # 🆕 回环档（与外部工具无关 ⇒ 「外部工具坏 ⇒ 它们照挂」对它们同样成立）
+            "sources_list", "crawl_quota", "extraction_configs_list"]
+
 
 def _ctx() -> ToolCtx:
     return ToolCtx(tenant_id="t_deg", username="alice")
@@ -51,7 +60,7 @@ def _clean():
 # ═══════════════════════════════════════════════════════════
 
 def test_config_explosion_never_reaches_the_agent(monkeypatch):
-    """🔴 配置层抛任何异常 ⇒ 外部工具为空，**且内置三工具照常装配**。
+    """🔴 配置层抛任何异常 ⇒ 外部工具为空，**且内置工具一个不少地照常装配**。
 
     变异：去掉 `loader.external_specs` 最外层那个 try/except ⇒ 变红
     （线上表现是「智能调度整个 500」，而不只是"外部工具不可用"）。
@@ -62,17 +71,19 @@ def test_config_explosion_never_reaches_the_agent(monkeypatch):
 
     assert loader.external_specs("t_deg", _ctx()) == []
     names = [s.name for s in build_tools("t_deg", _ctx())]
-    assert names == ["sql_query", "kb_search", "kb_list"], f"外部工具故障连累了内置工具：{names}"
+    assert names == _BUILTIN, f"外部工具故障连累了内置工具：{names}"
 
 
 def test_not_configured_means_builtin_tools_only():
-    """完全没有配置（绝大多数部署的现状）⇒ 装配结果**与加本功能之前完全一致**。
+    """完全没有配置（绝大多数部署的现状）⇒ 外部工具一个都不挂，**内置工具一个不少**。
 
-    这里走的是**真**的 `mcp_ext_enabled`（不 stub）：租户 `t_deg` 没有那一列 ⇒ 未开通 ⇒
-    外部工具为空。承重墙 #3 在装配层的这一句。
+    ⚠️ 这里走的是**真**的 `mcp_ext_enabled`（不 stub）：租户 `t_deg` 没有那一列 ⇒ 未开通 ⇒
+    外部工具为空。承重墙 #3 在装配层的这一句 —— 但注意它守的是**外部工具那一半**：
+    翻转 ⑥ 与"新增内置工具"之后，"装配结果与加本功能之前完全一致"这句已不再成立
+    （内置清单变长了）。变的是清单长度，不变的是**外部工具为空**。
     """
     names = [s.name for s in build_tools("t_deg", _ctx())]
-    assert names == ["sql_query", "kb_search", "kb_list"]
+    assert names == _BUILTIN
 
 
 # ═══════════════════════════════════════════════════════════
@@ -151,7 +162,7 @@ def test_failed_discovery_clears_stale_cache_and_still_runs(monkeypatch):
     assert "srv" in errors and errors["srv"], errors
     assert loader.external_specs("t_deg", _ctx()) == [], "发现失败后仍在用陈旧缓存装配"
     # 且**内置工具不受影响**（成对断言，见文件 docstring）
-    assert len(build_tools("t_deg", _ctx())) == 3
+    assert [s.name for s in build_tools("t_deg", _ctx())] == _BUILTIN
 
 
 def test_expired_cache_does_not_assemble_and_schedules_refresh(monkeypatch):

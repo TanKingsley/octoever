@@ -70,6 +70,32 @@
               <span v-if="m.streaming" class="caret"></span>
             </div>
 
+            <!-- ── 阶段 2：这一轮任务的**控制面** ────────────────────────────
+                 ① 还在跑（`m.streaming`）⇒ 给「暂停 / 终止」两个按钮；
+                 ② 已经停下来等人（`paused` / `waiting_human`）⇒ 交给 `TaskCard`
+                   （恢复 / 批准 / 拒绝 / 终止的唯一实现，任务屏里也是它）。
+                 🔴 按钮只在拿到 `task_id` 之后才出现 —— 那个 id 来自流**第一帧**
+                 （`stage: "task"`）；没有它就只有「按问题原文去列表里猜是哪一条」
+                 那种会认错行的写法，而认错行的代价是暂停掉别人的任务。 -->
+            <div v-if="m.streaming && m.taskId && !m.controlPending" class="tk-actions" style="margin-top:10px">
+              <button class="tk-btn" @click="pauseRun(m)"
+                      title="请求暂停：执行体走到下一个检查点才停（工具在途时要等它返回）">
+                <span v-html="Icons.stop"></span> 暂停
+              </button>
+              <button class="tk-btn danger" @click="stopRun(m)"
+                      title="终止：立刻结束这一轮，不保留断点（与暂停不同，之后无法恢复）">
+                <span v-html="Icons.close"></span> 终止
+              </button>
+            </div>
+            <div v-if="m.controlPending" class="tk-note">
+              {{ m.controlPending === 'pause' ? '已请求暂停' : '已请求终止' }}：执行体走到下一个检查点
+              才会停 —— <strong>工具正在调用中时要等它自己返回</strong>
+              （不可重放的工具没法假装没发生）。
+            </div>
+
+            <TaskCard v-if="m.task" :task="m.task" dense :show-question="false"
+                      @changed="onTaskChanged" />
+
             <div v-if="m.unfinished" class="answer-foot">
               <span v-html="Icons.alert" style="width:13px;height:13px;flex-shrink:0;margin-top:2px;"></span>
               <span>{{ m.unfinished }}</span>
@@ -88,6 +114,25 @@
             </div>
           </div>
         </div>
+      </div>
+
+      <!-- ── 未完成的任务（阶段 2）──────────────────────────────────────────
+           🔴 为什么必须**钉在对话下方**而不是塞进消息流：那几条任务**在消息流里
+           没有对应的一行** —— 被暂停/终止的那一轮不落 `agent_turns`
+           （`runner._execute` 里刻意跳过：计划的冒烟判据是「暂停再恢复 ⇒ 只有一行」）。
+           刷新之后消息流里空着，而任务还活着、还在等一个人点「批准」或者「恢复」。
+           列表只装**消息流里没有**的那些（`pinnedTasks` 按 id 去重）—— 同一条任务
+           在气泡里已经有一张卡了，再钉一份就成了两个写着不同状态的按钮。 -->
+      <div v-if="pinnedTasks.length || taskNotes.length" class="chat-tasks">
+        <div class="chat-tasks-head">
+          <span v-html="Icons.list" style="width:13px;height:13px;"></span>
+          未完成的任务
+        </div>
+        <!-- 本次会话里**亲眼看着结束**的任务。服务端的列表只回非终态的行
+             ⇒ 一条在这里结束的任务下一跳就会从列表里消失，不留一句小结的话，
+             用户看到的是「我刚才点的那条自己没了」。仅本会话可见，刷新即清。 -->
+        <div v-for="(n, i) in taskNotes" :key="i" class="tk-note">{{ n }}</div>
+        <TaskCard v-for="t in pinnedTasks" :key="t.id" :task="t" @changed="refreshTasks" />
       </div>
 
       <div class="composer">
@@ -136,6 +181,7 @@ import DOMPurify from 'dompurify'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 import TracePanel from '../components/TracePanel.vue'
+import TaskCard from '../components/TaskCard.vue'
 
 /* 🔴 `showTrace` 由 App.vue 在**「执行轨迹」那一屏**传进来（见那里的 tab 定义）。
    它没做成 ChatView 内部的一个开关按钮，是因为「能不能看轨迹」是**权限**问题：
@@ -153,10 +199,20 @@ const app = useAppStore()
 const CLIENT_TIMEOUT_MS = 300_000
 
 // 工具名 → 人话。后端 `ToolSpec.name` 是给模型看的标识符，不该直接摆给用户。
+//
+// 🔴 这张表是**纯装饰**（缺键 `labelOf` 回落成裸名，不会坏），所以平台加工具时
+// 漏补这里**没有红灯**，也不会有人因此少用工具 —— 只是步骤条上多一个英文标识符。
+// 「工具清单本身」在超管门户那边走的是 `GET /api/v1/admin/mcp-ext` 的
+// `builtin_tools`（数据驱动，见 `agent/tools.py::builtin_tool_catalog`）：
+// 那个地方漏了会**让人无从停用**，所以不能手写。两处的性质不同，别抄错。
 const TOOL_LABELS = {
   sql_query: '查询业务库',
   kb_search: '知识库检索',
   kb_list:  '知识库列表',
+  // 🆕 P0 目录扩容（`docs/agent-tools-design.md`）
+  schema_describe:      '看表与字段',
+  schema_preview:       '看样例数据',
+  describe_capabilities: '看已开通能力',
 }
 function labelOf(name) { return TOOL_LABELS[name] || name }
 
@@ -175,6 +231,161 @@ const taEl = ref(null)
 let abortCtl = null
 
 const noTools = computed(() => app.toolsLoaded && app.tools.length === 0 && app.moduleOn)
+
+/* ── 阶段 2：未完成的任务 ────────────────────────────────────────────────
+   `pinnedAll` = 服务端那几条**非终态**的任务（刷新后据此找回"还活着的那个"）。
+   🔴 过滤掉消息流里已经有的：气泡里那张卡是**同一个组件**渲染的，同一条任务
+   铺两张卡 = 两处都能点，而它们的状态可能差一个轮询周期（用户会看到
+   "上面写着暂停中、下面写着进行中"）。 */
+const pinnedAll = ref([])
+const taskNotes = ref([])
+const pinnedTasks = computed(() => {
+  const inStream = new Set(messages.value.filter(m => m.taskId).map(m => m.taskId))
+  return pinnedAll.value.filter(t => !inStream.has(t.id))
+})
+/** `taskId -> 停止函数`。**卸载时必须逐个停掉**（见 `pollTask` 的注释）。 */
+const polls = new Map()
+
+async function refreshTasks() {
+  try {
+    const rows = await app.listTasks()
+    /* 只给 `waiting_human` 的行补详情 —— 待决行与那个状态是同一件事
+       （行在进入该状态**之前**落下，决定之后立刻翻成 approved/rejected），
+       逐行取详情会在 100 条上限上打出 100 个请求，其中 99 个恒定为空。 */
+    const need = rows.filter(t => t.status === 'waiting_human')
+    const details = await Promise.all(need.map(t => app.getTask(t.id).catch(() => null)))
+    const byId = {}
+    details.forEach(d => { if (d) byId[d.id] = d })
+    pinnedAll.value = rows.map(t => byId[t.id] || t)
+
+    // 每条都在被轮询（已经轮着的不重复起）：它们的终态要在这里被看到，
+    // 否则界面会一直停在"进行中"——服务端跑完了，卡片还在。
+    pinnedAll.value.forEach(t => watchTask(t.id))
+  } catch (e) {
+    /* 拉不到**不等于没有**：不动 `pinnedAll`（保持上一次的），不编原因。
+       这一屏的主职责是问答，任务区不该因为一次抖动把用户的问题连带炸掉。 */
+  }
+}
+
+/** 轮询一条任务，直到它进入终态（或挂了太多次）。已经轮着的不重复起。 */
+function watchTask(id) {
+  if (!id || polls.has(id)) return
+  const stop = app.pollTask(id, {
+    onTick: (row) => applyRow(row),
+    onEnd: (row, err) => {
+      polls.delete(id)
+      onTaskEnd(id, row, err)
+    },
+  })
+  polls.set(id, stop)
+}
+
+/** 把回读到的**权威行**贴回它该在的地方（气泡里 / 钉住的列表里）。 */
+function applyRow(row) {
+  if (!row || !row.id) return
+  const m = messages.value.find(x => x.taskId === row.id)
+  if (m) { m.task = row; return }
+  const i = pinnedAll.value.findIndex(t => t.id === row.id)
+  if (i >= 0) pinnedAll.value.splice(i, 1, row)
+}
+
+function onTaskEnd(id, row, err) {
+  const m = messages.value.find(x => x.taskId === id)
+  /* 🔴 「轮询停了」有三种，**只有一种是「它不在了」**（`stores/app.js` 里那段有全表）：
+     · 404 ⇒ 真不在我的作用域里了（换账号 / 被清）；
+     · 终态 ⇒ 服务端的列表下次回读就不会再有它（那列只回**非终态**）。
+   这两种才从钉住的列表里摘掉。⚠️ 超时/网络断**不摘** —— 一条 `waiting_human`
+   的任务天生会等人等到超时，摘掉它等于把那张**带「批准」按钮的卡**扔了，
+   而服务端那条待决调用还挂着。 */
+  const gone = !row && err && err.status === 404
+  if (row || gone) pinnedAll.value = pinnedAll.value.filter(t => t.id !== id)
+
+  if (!row) {
+    const why = err ? '（' + (err.message || err) + '）' : ''
+    if (gone) {
+      if (m) { m.task = null; m.unfinished = '这条任务不见了，刷新页面看看最新状态。' + why }
+      else taskNotes.value.push('有一条任务不见了' + why)
+      return
+    }
+    /* 🔴 **没读到 ≠ 它不存在**：只说明这一路轮询停了。断言的措辞必须留在
+       「自动刷新停了」这个范围内 —— 说「查不到了」是编造一个结论，
+       而用户会据此以为那条待决项没了（它没有，它在等人点头）。 */
+    taskNotes.value.push(
+      '有一条任务的自动刷新停了' + why + ' —— 它还在，点卡片上的按钮或刷新页面继续看。')
+    if (taskNotes.value.length > 5) taskNotes.value.shift()
+    return
+  }
+
+  /* 小结那一行**只在用户不会看到结果的时候**留：跑完并且就在这条线程里的话，
+     下面那句重画会把最终答案摆上来 —— 再补一句「任务已完成」是纯噪音。 */
+  const note = (extra) => {
+    taskNotes.value.push(
+      `任务「${(row.question || '').slice(0, 20)}${(row.question || '').length > 20 ? '…' : ''}」`
+      + (row.status === 'completed' ? '已完成' : '已结束')
+      + (row.unfinished ? '：' + row.unfinished : '') + (extra || ''))
+    if (taskNotes.value.length > 5) taskNotes.value.shift()
+  }
+
+  if (!m) { note(); return }
+
+  /* 🔴 **只有 `completed` 才重画整条消息流**，而且只在没在发新一轮的时候：
+     服务端的轮次行是"跑完才落"的 ⇒ 被终止的任务**根本没有那一行**，
+     照着服务端重画会把这个用户的问题连同半截答案一起从屏幕上抹掉
+     （看起来像"我的提问丢了"）。所以：
+       · completed ⇒ 从服务端重画（拿回最终答案 + 轨迹，与刷新后长得一样）；
+       · 其它终态 ⇒ 保留屏幕上的东西，把卡片换成一行说明。 */
+  const sameThread = !row.conversation_id || row.conversation_id === app.conversationId
+  if (row.status === 'completed' && sameThread && !sending.value) {
+    reloadFromServer()
+    return
+  }
+  m.task = null
+  m.unfinished = row.status === 'completed'
+    ? '任务已完成，但它属于另一条会话线程 —— 切回那条线程就能看到结果。'
+    : (row.unfinished || '任务已结束。')
+}
+
+/** 从服务端重画整条消息流（与刷新页面走的是同一条路）。失败**不抛**：
+    屏幕上已经有半截答案了，不该因为一次重读失败把它变成一片空白。 */
+async function reloadFromServer() {
+  try {
+    const turns = await app.loadConversation()
+    if (turns.length) messages.value = restore(turns)
+  } catch (e) { /* 保持现状 */ }
+}
+
+function stopAllPolls() {
+  for (const stop of polls.values()) stop()
+  polls.clear()
+}
+
+/* 气泡里那两个按钮（只在**流还没结束**时出现）。
+   ⚠️ 点下去只置一个**本地**的"正在请求"提示，不本地改任务状态：真正的状态由
+   服务端回读（`control_req` 那一列），而这一刻任务确实还在跑 —— 本地改成
+   "已暂停"就是界面领先于事实（那正是设计稿要求有第三态的原因）。 */
+async function pauseRun(m) {
+  m.controlPending = 'pause'
+  try { await app.controlTask(m.taskId, 'pause') } catch (e) {
+    m.controlPending = ''
+    m.err = '暂停请求失败：' + ((e && e.message) || e)
+  }
+}
+async function stopRun(m) {
+  m.controlPending = 'stop'
+  try { await app.controlTask(m.taskId, 'stop') } catch (e) {
+    m.controlPending = ''
+    m.err = '终止请求失败：' + ((e && e.message) || e)
+  }
+}
+/** 卡片里的动作（批准/拒绝/恢复/终止）已经自己处理了失败提示 —— 这里只负责
+    立刻回读一次任务列表，别等下一个轮询周期（用户刚点了按钮，界面要马上有反应）。
+    🔴 **绝不在这里重画消息流**：这些动作回的是 202（已受理），此刻任务多半
+    还在跑 —— 照着服务端重画会把带着那张卡的消息行整个换掉（用户看到"我刚点的
+    那个框没了"），而任务其实正在按他的意思继续。重画只发生在 `onTaskEnd`。 */
+function onTaskChanged() {
+  refreshTasks()
+  messages.value.forEach(m => { if (m.taskId) watchTask(m.taskId) })
+}
 
 /* ── markdown 渲染 ──────────────────────────────────────────────────────
    它渲染的是「模型读了不可信文档后写出来的话」：agent 的上下文里一定有 KB 文档
@@ -278,6 +489,37 @@ function cancel() {
 
 function handleEvent(evt, m) {
   const stage = evt.stage
+  /* 🆕 阶段 2：**流的第一帧**，把任务 id 交给前端。
+     🔴 它是「调用中暂停」唯一可能的入口：在此之前 `task_id` 只出现在终止帧里，
+     而那时任务已经停了 —— 没有这一帧，跑着的时候就没有按钮可点。
+     ⚠️ 不认识它的前端会静默忽略（本函数就是 if/else 链），所以这一帧是纯追加。 */
+  if (stage === 'task') {
+    m.taskId = evt.task_id || ''
+    return
+  }
+  if (stage === 'paused') {
+    /* 🆕 任务停下来了（暂停 / 等你确认 / 被终止），**不是 `done`**：
+       没有答案，任务还在，可以恢复或被批准。`task_status` 是这三者的判别依据
+       （`paused` / `waiting_human` / `failed`），别只看"停没停"。 */
+    m.taskId = evt.task_id || m.taskId
+    m.streaming = false
+    m.controlPending = ''
+    if (evt.conversation_id && app.conversationId === m.cid) {
+      app.conversationId = evt.conversation_id
+    }
+    m.ended = true
+    // 先用帧里那点字段撑起一张卡（轮询 1.5s 内就会把权威行填进来）：
+    // 用户在流刚断的那一瞬间就该看见"发生了什么"，而不是一个空白气泡。
+    m.task = {
+      id: m.taskId, status: evt.task_status || '', control_req: '',
+      question: '', answer: '', unfinished: evt.text || '', iters: 0, resume_count: 0,
+      is_stub: true,
+    }
+    // 任务行建不出来时（降级路径）`task_id` 是空的 ⇒ 只能当成一句说明来显示。
+    if (!m.taskId) { m.task = null; m.unfinished = evt.text || '任务已暂停。' }
+    else watchTask(m.taskId)
+    return
+  }
   if (stage === 'llm_delta') {
     if (evt.text) m.answer += evt.text
     if (evt.reasoning) m.thinking += evt.reasoning
@@ -294,6 +536,9 @@ function handleEvent(evt, m) {
       p.ms = evt.elapsed_ms || 0
     }
   } else if (stage === 'done') {
+    m.ended = true
+    m.controlPending = ''
+    m.taskId = evt.task_id || m.taskId
     // 记下服务端回吐的线程 id —— 懒建时前端手里是空的，不回吐下一轮就续不上。
     // 🔴 只在「线程指针没被挪动过」时采纳（`m.cid` = 本轮发出时挂的那条）：
     // 用户中途点了「新对话」，这一轮的 done 属于**旧**线程，照单全收会把刚开的新线程顶掉。
@@ -315,6 +560,8 @@ function handleEvent(evt, m) {
     }
     if (evt.note && !m.thinking) m.thinking = evt.note
   } else if (stage === 'error') {
+    m.ended = true
+    m.controlPending = ''
     m.err = evt.error || '处理失败'
   }
 }
@@ -389,6 +636,15 @@ async function send() {
     sending.value = false
     m.streaming = false
     abortCtl = null
+    // 「已经请求了暂停」那句提示是**流内**的临时状态：流一断就交给轮询的回读
+    // （卡上的状态色来自服务端那一列），留着它会让界面永远停在一句过期的承诺上。
+    m.controlPending = ''
+    /* 🔴 流断了但**没有终止帧**（用户点了停止 / 客户端 300s 超时 / 网络断）⇒
+       服务端那次提问**还在跑**：阶段 1 已实测「断连不取消」（`runner.py` 文件头）。
+       所以要接手把它看起来 —— 否则用户既看不到它、也停不掉它，
+       而它照样花着钱、落着库。这是阶段 2 之前那个「不可见的孤儿」在界面上的正面处理。
+       ⚠️ 只在拿到过 `task_id` 时成立（降级路径没有任务行，那时真的没有东西可看）。 */
+    if (m.taskId && !m.ended) watchTask(m.taskId)
     scrollToEnd()
     nextTick(() => taEl.value && taEl.value.focus())
   }
@@ -406,6 +662,16 @@ onMounted(async () => {
     messages.value = restore(turns)
     scrollToEnd()
   }
+  // 🆕 阶段 2：**还活着的任务**（暂停的 / 等你确认的）在消息流里没有对应的一行
+  // —— 被暂停/终止的那一轮不落 `agent_turns`。不主动去取的话，用户刷新之后
+  // 那条等着批准的调用就再没有任何入口了（服务端还挂着它）。
+  // ⚠️ 与上面并发、不 await：任务区慢不该拖住对话的首屏。
+  refreshTasks()
 })
-onBeforeUnmount(() => { if (abortCtl) abortCtl.abort() })
+onBeforeUnmount(() => {
+  if (abortCtl) abortCtl.abort()
+  // 🔴 漏了这句的表现是**静默的**：轮询继续打服务端，而回调去写一个已经卸载的
+  // 组件里的响应式对象（不报错、界面上也看不见）。
+  stopAllPolls()
+})
 </script>

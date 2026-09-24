@@ -18,15 +18,20 @@
 ⚠️ 另一条同样重要：**它必须是**独立的一列，不能塞进 `features`。
 `test_switch_is_not_inside_features` 盯这条 —— 塞进去的第一个后果就是默认值方向打架。
 
-## ⑥ 起这一列多了个 `disabled_skills` 子键，**与总开关方向相反**
+## ⑥ / 本批起这一列多了**两张停用表**，**与总开关方向相反**
 
-`{"enabled": bool, "disabled_skills": ["<服务id>/<能力包id>", ...]}`。
-它不是新列（所以 ⑥ 零迁移），而且与总开关**共用同一次读、同一条缓存**。
+`{"enabled": bool, "disabled_skills": ["<服务id>/<能力包id>", ...],
+   "disabled_tools": ["<内置工具裸名>", ...]}`。
+两张表都不是新列（所以 ⑥ 与本批都是零迁移），而且与总开关**共用同一次读、同一条缓存**。
 
-🔴 **两个子键缺省方向相反，这是本文件第二半的全部重量**：
+🔴 **`disabled_tools` 与「外部工具」毫无关系** —— 内置工具是平台自带的，不需要任何授权，
+借这一列纯粹为零迁移。判据是「这个空间想不想要平台自带的能力」，不是「数据出不出平台」。
+（用例见 `test_agent_tools.py::test_builtin_tools_survive_without_mcp_ext`。）
+
+🔴 **三个子键缺省方向不一致，这是本文件第二半的全部重量**：
 `enabled` 缺键 = **关**（**授权**：允不允许把数据发给平台外）；
-`disabled_skills` 缺键 = **全开**（**运营裁剪**：平台已决定要用的那批包，本空间不想要哪个）。
-授权必须先给过，裁剪才有意义 ⇒ 方向相反不是笔误。见
+两张 `disabled_*` 缺键 = **全开**（**运营裁剪**：本空间不想要哪个）。
+授权必须先给过，裁剪才有意义 ⇒ 方向不同不是笔误。见
 `utils/tenant_mcp_ext` 的模块 docstring（那里还写死了"函数名一律带 `off`/`disabled`"的纪律
 —— 旧名 `skills_on` / `mcp_ext_skills` 留着的话，照名字读代码的人会把它改成 `not in`，
 **静默全关**，而不会有任何用例变红）。
@@ -37,10 +42,10 @@
 
 ## 🔴 fail-closed 现在**完全依赖两个值同源同败**
 
-`_snapshot` 读库失败回落 `_FAIL_CLOSED = (False, frozenset())`。翻转后"空集 = 全开"
-⇒ 单独看第二个值是**最宽松**的。两者必须来自同一个 `try`、同一个 `raw`。
+`_snapshot` 读库失败回落 `_FAIL_CLOSED = (False, frozenset(), frozenset())`。
+翻转后"空集 = 全开" ⇒ 单独看后两个值是**最宽松**的。三者必须来自同一个 `try`、同一个 `raw`。
 `test_read_failure_falls_back_to_off` 用**端到端**（`external_specs == []`）钉这件事 ——
-只断言 `mcp_ext_enabled is False` 是不够的（那钉不住第二元）。
+只断言 `mcp_ext_enabled is False` 是不够的（那钉不住后两元）。
 """
 
 from __future__ import annotations
@@ -110,6 +115,19 @@ def _tenant(tid: str) -> str:
     return tid
 
 
+def _ext(**kw) -> dict:
+    """`GET/PUT` 回显里那一列的**完整**形状。
+
+    🔴 抽成一处是**有意的**：本批之前，每一处断言都手写
+    `{"enabled": …, "disabled_skills": …}`，加第三个子键时**六处全红** ——
+    而红的原因是"形状变了"，不是"语义变了"，逐处去改等于把同一个形状抄六遍。
+    ⇒ 每加/改一个子键**只改这里**（写侧的 `_mcp_ext_out` 是它的镜像）。
+    """
+    d = {"enabled": False, "disabled_skills": [], "disabled_tools": []}
+    d.update(kw)
+    return d
+
+
 # ═══════════════════════════════════════════════════════════
 # 1. 归一函数：只认显式的 {"enabled": True}
 # ═══════════════════════════════════════════════════════════
@@ -168,6 +186,56 @@ def test_skills_off_reads_only_string_elements(raw, expected):
     ⇒ `["a/b", 1, None]` 那行红。
     """
     assert tme.skills_off(raw) == frozenset(expected)
+
+
+@pytest.mark.parametrize("raw,expected", [
+    (None, set()),                                    # 列是 NULL —— 存量行的真实形态
+    ({}, set()),
+    ({"disabled_tools": []}, set()),                  # 空停用表 —— 与缺键同义（**全开**）
+    ({"disabled_tools": ["sql_query"]}, {"sql_query"}),
+    ({"disabled_tools": ["sql_query", "kb_list"]}, {"sql_query", "kb_list"}),
+    ({"disabled_tools": "sql_query"}, set()),         # 🔴 字符串不是数组（逐字符迭代的坑）
+    ({"disabled_tools": ["sql_query", 1, None]}, {"sql_query"}),  # 脏元素被忽略，其余照常生效
+    # 🔴 与另两个子键**互不影响**：三张表住在同一个 dict 里，读侧必须是三个独立函数
+    ({"enabled": True, "disabled_tools": ["kb_list"]}, {"kb_list"}),
+    ({"disabled_skills": ["srv/a"], "disabled_tools": ["kb_list"]}, {"kb_list"}),
+    ("sql_query", set()),
+])
+def test_tools_off_reads_only_string_elements(raw, expected):
+    """🔴 **内置工具**的停用表：与 `skills_off` 同一条实现（`_stop_list`），缺键 = 全开。
+
+    ⚠️ 与 `skills_off` **必须**是两份独立读取：合并成一张表的症状是
+    「停用 `sql_query`」与「停用某个恰好叫 `sql_query` 的能力包」变成同一句话 ——
+    而前者根本不需要任何授权（内置工具是平台自带的）。
+
+    变异：把 `_stop_list(raw, "disabled_tools")` 的键名改成 `"disabled_skills"`
+    ⇒ 中间几行红（读的是另一张表）。
+    """
+    assert tme.tools_off(raw) == frozenset(expected)
+
+
+def test_builtin_tools_off_never_consults_enabled():
+    """🔴🔴 **本批最容易犯、症状最像"没配好"的一个错的判决用例。**
+
+    `builtin_tools_off` 与 `mcp_ext_enabled` 住在同一个模块、读同一次库、共用同一条缓存
+    ⇒ 下一个人**极容易**顺手写成「开通了外部工具才谈得上停用内置工具」。
+    写错的后果：**所有没开通外部工具的空间连 `sql_query` 一起丢**，
+    整个「智能调度」退化成普通聊天，而界面上没有任何红灯。
+
+    变异：`builtin_tools_off` 里加一句 `if not mcp_ext_enabled(tid): return frozenset()`
+    ⇒ 本用例红。**注意 `_FAIL_CLOSED` 那一半也要一起看**：读库失败时两个值同时回落，
+    所以"enabled=False 但停用表仍被读到"这个组合**只能**由这条用例覆盖。
+    """
+    tid = _tenant("t_ext_tools_off")
+    # 列是 NULL ⇒ enabled=False，但停用表**照样读得到**（缺键 = 空集 = 全开）
+    assert tme.mcp_ext_enabled(tid) is False
+    assert tme.builtin_tools_off(tid) == frozenset()
+    # 写进一个停用项，**总开关仍然关着** —— 读侧必须原样读出来
+    get_tenant_store().update(tid, mcp_ext={"disabled_tools": ["kb_list"]})
+    tme.invalidate_mcp_ext(tid)
+    assert tme.mcp_ext_enabled(tid) is False, "这条用例的前提：总开关是关的"
+    assert tme.builtin_tools_off(tid) == frozenset({"kb_list"}), \
+        "总开关关着时内置工具停用表读不到了 —— 这会连 sql_query 一起丢"
 
 
 # ═══════════════════════════════════════════════════════════
@@ -269,17 +337,21 @@ def test_loader_gates_on_tenant_switch_end_to_end():
 def test_tenant_cache_is_actually_used():
     """进程内 TTL 缓存确实生效（它在**每一次问答**的装配路径上，不缓存 = 每轮多查一次库）。
 
-    ⚠️ ⑥ 起缓存值是 **3 元组** `(到期, 开关, 停用的能力包)` —— 这里的构造跟着改，
+    ⚠️ ⑥ 起缓存值是 **3 元组**、本批扩成 **4 元组**
+    `(到期, 开关, 停用的能力包, 停用的内置工具)` —— 这里的构造跟着改，
     用例意图不变（「写进缓存的值被直接读到，且失效后回落查库」）。
     """
     tid = _tenant("t_ext_cache")
     assert tme.mcp_ext_enabled(tid) is False
-    tme._cache[tid] = (time.monotonic() + 45, True, frozenset({"srv/a"}))
+    tme._cache[tid] = (time.monotonic() + 45, True,
+                       frozenset({"srv/a"}), frozenset({"kb_list"}))
     assert tme.mcp_ext_enabled(tid) is True
     assert tme.mcp_ext_disabled_skills(tid) == frozenset({"srv/a"})
+    assert tme.builtin_tools_off(tid) == frozenset({"kb_list"})
     tme.invalidate_mcp_ext(tid)
     assert tme.mcp_ext_enabled(tid) is False
     assert tme.mcp_ext_disabled_skills(tid) == frozenset()
+    assert tme.builtin_tools_off(tid) == frozenset()
 
 
 def test_skills_gate_summary_subtracts_not_intersects():
@@ -368,11 +440,11 @@ def test_put_enables_and_reads_back(sa_client):
     tid = _tenant("t_ext_api")
     r = sa_client.put(f"/api/v1/admin/tenants/{tid}", json={"mcp_ext": {"enabled": True}})
     assert r.status_code == 200, r.text
-    assert r.json()["mcp_ext"] == {"enabled": True, "disabled_skills": []}
+    assert r.json()["mcp_ext"] == _ext(enabled=True)
     assert tme.mcp_ext_enabled(tid) is True, "PUT 之后没清缓存，开关要等 TTL 才生效"
 
     r = sa_client.put(f"/api/v1/admin/tenants/{tid}", json={"mcp_ext": {"enabled": False}})
-    assert r.json()["mcp_ext"] == {"enabled": False, "disabled_skills": []}
+    assert r.json()["mcp_ext"] == _ext()
     assert tme.mcp_ext_enabled(tid) is False
 
 
@@ -473,7 +545,7 @@ def test_list_always_carries_the_flag(sa_client):
     tid = _tenant("t_ext_list")
     rows = sa_client.get("/api/v1/admin/tenants").json()
     row = next(r for r in rows if r["id"] == tid)
-    assert row["mcp_ext"] == {"enabled": False, "disabled_skills": []}
+    assert row["mcp_ext"] == _ext()
 
 
 def test_put_without_the_key_leaves_it_untouched(sa_client):
@@ -494,12 +566,12 @@ def test_put_without_the_key_leaves_it_untouched(sa_client):
                       json={"name": "改个名字",
                             "mcp_ext": {"enabled": True, "disabled_skills": ["legal/q"]}})
     assert r.status_code == 200, r.text
-    assert r.json()["mcp_ext"] == {"enabled": True, "disabled_skills": ["legal/q"]}
+    assert r.json()["mcp_ext"] == _ext(enabled=True, disabled_skills=["legal/q"])
     assert r.json()["name"] == "改个名字"
 
     # 只改名字、**一个字都不提 mcp_ext** ⇒ 两者都不许动。
     r = sa_client.put(f"/api/v1/admin/tenants/{tid}", json={"name": "再改一次"})
-    assert r.json()["mcp_ext"] == {"enabled": True, "disabled_skills": ["legal/q"]}, \
+    assert r.json()["mcp_ext"] == _ext(enabled=True, disabled_skills=["legal/q"]), \
         "改名字把外部工具开关/停用表带走了"
 
 
@@ -511,7 +583,7 @@ def test_two_switches_do_not_cross_write(sa_client):
     tid = _tenant("t_ext_cross")
     sa_client.put(f"/api/v1/admin/tenants/{tid}", json={"mcp_ext": {"enabled": True}})
     r = sa_client.put(f"/api/v1/admin/tenants/{tid}", json={"features": {"crawl": False}})
-    assert r.json()["mcp_ext"] == {"enabled": True, "disabled_skills": []}, \
+    assert r.json()["mcp_ext"] == _ext(enabled=True), \
         "改能力把外部工具开关带走了"
     assert r.json()["features"]["crawl"] is False
 

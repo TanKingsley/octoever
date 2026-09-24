@@ -1,15 +1,23 @@
 """工具目录注入 + 不可信块包装（⑤ 外部工具接缝的两条契约）。
 
-## 🔴 承重墙 #3：没有外部工具时，请求体**逐字节不变**
+## 🔴 承重墙 #3：没有额外工具时，请求体**逐字节不变**
 
 `_AGENT_SYS` 是**可编辑、惰性种子化**的提示词（`api/deps.py::get_aux_prompt`），
 存量部署的库里已经有那段旧文本，而它逐条硬编码了三个内置工具的用法。
-⇒ 外部工具的清单**不能**写进种子文本（管理员一改就没了），只能运行时拼。
-但拼了就会改请求体 ⇒ 必须做到"没有外部工具时一个字符都不加"。
+⇒ 工具清单**不能**写进种子文本（管理员一改就没了），只能运行时拼。
+但拼了就会改请求体 ⇒ 必须做到"没有额外工具时一个字符都不加"。
 
-`test_system_prompt_byte_identical_without_external_tools` 是这条的哨兵：
-它跑**真的** `run_agent`（只把最内层 `_build_llm` 换成脚本 LLM），
-断言模型收到的 system content 与 `_agent_sys_prompt()` 的返回值**完全相等**。
+两条哨兵，跑**真的** `run_agent`（只把最内层 `_build_llm` 换成脚本 LLM）：
+
+| 哨兵 | 装配来源 | 守什么 |
+|---|---|---|
+| `..._without_external_tools` | 注入三个老内置 | **机制**：清单为空时一个字符都不加 |
+| `..._when_new_builtins_are_disabled` | **真** `build_tools` | 放宽 filter 之后，这个状态**仍然可达** |
+
+⚠️ **保证比 ⑤ 时弱了**（设计稿 §8.2）：D6「新增工具默认开」之后，存量空间一定会多出
+内置工具清单，所以「没有额外工具」不再等于「默认配置」。第二条哨兵是按**可达方式**
+复现那个状态（停用全部新内置工具 ⇒ 等于用户自己关掉），而**默认配置下的请求体
+从此与 ⑤ 之前不再逐字节一致** —— 这是「默认开」的真实代价，不是缺陷。
 
 ## 🔴 不可信块不能包两遍
 
@@ -112,6 +120,103 @@ async def test_catalog_lists_external_tools_in_same_system_message(install):
     assert "mcp__legal__fetch" in content, "外部工具没进目录 ⇒ 模型看不见它"
     assert "查法条（外部）" in content
     assert content != expected and len(content) > len(expected)
+
+
+# ═══════════════════════════════════════════════════════════
+# 8.1/8.2 目录放宽到「外部工具 ∪ 新内置工具」之后的四条
+# ═══════════════════════════════════════════════════════════
+
+def test_catalog_builtins_is_derived_from_the_registry():
+    """🔴 进目录的内置名单**由注册表推导**，不是手写的。
+
+    手写名单的失效形态完全没有红灯：加了工具 → 装配上了、schema 也发了，
+    但**模型基本不会用它**（模型倾向严格照 system 里的清单行事），
+    而排查方向会被引到"模型能力"上去。⇒ 这条钉死推导关系。
+    """
+    from octoever.agent.tools import TOOL_REGISTRY
+
+    assert L._CATALOG_BUILTINS == set(TOOL_REGISTRY) - {"sql_query", "kb_search", "kb_list"}
+    assert L._SYS_HARDCODED_BUILTINS == {"sql_query", "kb_search", "kb_list"}
+
+
+@pytest.mark.asyncio
+async def test_new_builtins_are_listed_in_the_catalog(install):
+    """🆕 新内置工具**必须进目录**（种子提示词只硬编码了三个，永不可改）。
+
+    变异：把 filter 收回成"只看前缀"（D8 之前的样子）⇒ 新工具一条都进不去 ⇒ 变红。
+    """
+    from octoever.agent.tools import (DESCRIBE_CAPABILITIES, KB_LIST, KB_SEARCH,
+                                      SCHEMA_DESCRIBE, SCHEMA_PREVIEW, SQL_QUERY)
+
+    llm = _ScriptedLLM()
+    install(llm, [SQL_QUERY, KB_SEARCH, KB_LIST,
+                  SCHEMA_DESCRIBE, SCHEMA_PREVIEW, DESCRIBE_CAPABILITIES])
+    await L.run_agent("你好", _ctx(), on_event=None)
+
+    content = [m for m in llm.seen[0] if isinstance(m, SystemMessage)][0].content
+    for name in ("schema_describe", "schema_preview", "describe_capabilities"):
+        assert name in content, f"新内置工具 {name} 没进目录 ⇒ 模型看不见它"
+    # 已在种子文本里的那三个**不进目录**（进了就是把同一件事说两遍）
+    for name in ("sql_query", "kb_search", "kb_list"):
+        assert f"- {name}：" not in content, f"{name} 进了目录 = 与种子里那段重复"
+
+
+@pytest.mark.asyncio
+async def test_external_entries_carry_the_marker_and_the_warning(install):
+    """🔴 外部工具的警告**只对带标记的那几条成立**。
+
+    内置工具返回的是**平台自己的数据**；把"以下内容来自平台外部"套到它们头上，
+    会让模型对平台自己的数据过度怀疑 —— 而这句标记必须严格保持"只表示外部来源"，
+    否则它作为一个信号就失效了（与 `untrusted_output` 那条同源）。
+    """
+    from octoever.agent.tools import SCHEMA_DESCRIBE, SQL_QUERY
+
+    llm = _ScriptedLLM()
+    install(llm, [SQL_QUERY, SCHEMA_DESCRIBE, _ext()])
+    await L.run_agent("你好", _ctx(), on_event=None)
+
+    content = [m for m in llm.seen[0] if isinstance(m, SystemMessage)][0].content
+    assert "- schema_describe：" in content, "内置工具那一行不该带外部标记"
+    assert "- [平台外部] mcp__legal__fetch：" in content
+    assert "来自平台外部" in content
+
+
+@pytest.mark.asyncio
+async def test_system_prompt_byte_identical_when_new_builtins_are_disabled(monkeypatch):
+    """🔴 **承重墙 #3 的降级版**（设计稿 §8.2）—— 走**真**的 `build_tools`。
+
+    上一条哨兵注入的是写死的 `[SQL_QUERY, KB_SEARCH, KB_LIST]`，它证明的是**机制**
+    （没有额外工具 ⇒ 一个字符都不加）。但 D6（新增工具**默认开**）之后，
+    真实空间一定会多出内置工具清单 ⇒「没有额外工具时逐字节一致」这句话
+    对**存量空间已不再成立**。
+
+    ⇒ 这条按**可达方式**复现那个状态：把新内置工具全部停用 + 无外部工具。
+    本文件里只有它走真装配链（其余三条都注入 specs），所以它是唯一能发现
+    "filter 放宽了但 `build_tools` 没接上"的那条。
+
+    ⚠️ **它仍然是回归护栏，但保证比原来弱**：不再覆盖"默认配置"下的请求体。
+    这是「默认开」的真实代价，记在这里而不是等评审时被发现。
+    """
+    import octoever.utils.tenant_features as tf
+    import octoever.utils.tenant_mcp_ext as tme
+    from octoever.agent.tools import TOOL_REGISTRY
+    from octoever.mcp_ext import loader
+
+    monkeypatch.setattr(tf, "get_features", lambda _t: {"nl2sql": True})
+    monkeypatch.setattr(tme, "builtin_tools_off",
+                        lambda _t: frozenset(set(TOOL_REGISTRY) - {"sql_query", "kb_search", "kb_list"}))
+    monkeypatch.setattr(loader, "external_specs", lambda _t, _c: [])
+    monkeypatch.setattr("octoever.llm.langchain_agent._build_llm", lambda **kw: None)
+
+    llm = _ScriptedLLM()
+    monkeypatch.setattr("octoever.llm.langchain_agent._build_llm", lambda **kw: llm)
+    await L.run_agent("你好", _ctx(), on_event=None)
+
+    expected = L._agent_sys_prompt(_ctx().tenant_id)
+    system_msgs = [m for m in llm.seen[0] if isinstance(m, SystemMessage)]
+    assert len(system_msgs) == 1, "多了第二条 system message"
+    assert system_msgs[0].content == expected, (
+        "把新内置工具全停用、又没有外部工具时，请求体仍被改动了")
 
 
 def test_catalog_is_empty_when_no_external_tools():

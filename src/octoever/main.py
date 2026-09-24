@@ -127,6 +127,28 @@ async def _app_lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001  非致命，恢复失败不影响启动
         logger.warning(f"⚠️  文档处理状态恢复失败（非致命）: {e}")
 
+    # 🆕 阶段 2：智能调度任务对账 —— 上次进程留下的 running 行没有活执行体，
+    # 有断点转 paused（可恢复）/ 无断点转 failed（见 `agent/runner.py`）。
+    # 🔴 **必须在这里（yield 之前）跑完**，不能丢进 `create_task`：
+    # 它决定的是「界面上那些任务现在是什么状态」，早一秒收敛掉，用户刷新就少看一秒假转圈。
+    # 🔴 租约探针**在这里注入**（`held=`）：`agent/` 不许 import `crawl.*`
+    # （`tests/test_agent_tools.py::test_no_write_capable_imports` 是 AST 硬闸，
+    # 函数内懒导入也拦），而租约名的折叠只能有一份（`crawl/locks.py::_lock_key`）
+    # —— 组装根是唯一同时认识这两边的地方。
+    # ⚠️ 非致命：对账失败不该拦住服务启动（内部已各自吞异常，这层是兜底）。
+    try:
+        # ⚠️ 两条 import 必须**相邻**（中间不夹注释）：夹了会被 ruff 判成两个块
+        # 而报 I001，而这里确实是同一个块的两次导入。
+        from octoever.agent.runner import reconcile_on_startup
+        from octoever.crawl.locks import lock_is_held
+        stats = await reconcile_on_startup(held=lock_is_held)
+        if stats.get("checked"):
+            logger.info(f"✅ 智能调度任务对账: 扫描 {stats['checked']} 条残留 running "
+                        f"（paused {stats['paused']} / failed {stats['failed']} / "
+                        f"保留 {stats['kept']}）")
+    except Exception as e:  # noqa: BLE001  非致命，对账失败不影响启动
+        logger.warning(f"⚠️  智能调度任务对账失败（非致命）: {e}")
+
     # ── 后台任务启动 ──
     import asyncio as _asyncio
     from .background import (
@@ -213,6 +235,15 @@ async def _app_lifespan(app: FastAPI):
         await drain_doc_processes(30)
     except Exception as e:  # noqa: BLE001  非致命，超时取消由下次启动恢复兜底
         logger.warning(f"排干在跑文档处理任务失败: {e}")
+    # 排干在跑智能调度任务（最长 30s）。⚠️ 与上面爬虫那条**有意不同**：超时取消的任务
+    # **不写终态**（留在 `running`），由下次启动的 `reconcile_on_startup` 按「租约空了」
+    # 收敛 —— 关机时刻的任务没有断点（本批明确不做关机快照），所以它**恢复不了**，
+    # 在这里抢先写 `failed` 只会与接管方抢同一行（见 `agent/runner.py::start_task`）。
+    try:
+        from octoever.agent.runner import drain_agent_tasks
+        await drain_agent_tasks(30)
+    except Exception as e:  # noqa: BLE001  非致命，残留行由下次启动对账兜底
+        logger.warning(f"排干在跑智能调度任务失败: {e}")
     # 成本记录一次性刷盘（默认 5s 窗口内攒在内存的数据，进程退出前必须落盘）
     try:
         from octoever.cost.store import flush_all_cost_stores

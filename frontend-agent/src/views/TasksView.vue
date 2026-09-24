@@ -1,0 +1,92 @@
+<template>
+  <div class="tasks-view">
+    <h2>任务</h2>
+    <p>
+      你和模型之间<strong>还没走完</strong>的那几次提问 —— 暂停的、等着你确认的。
+      🔴 一条任务在你自己点了「终止」（或跑完）之前一直在这里，所以<strong>刷新页面也找得回来</strong>。
+      <span class="tk-dim">已经结束的任务不在这里：复盘要去门户的驾驶舱看逐轮轨迹。</span>
+    </p>
+
+    <div class="tk-bar">
+      <button class="tk-btn" :disabled="state === 'loading'" @click="load(true)">
+        <span v-html="Icons.refresh"></span> 刷新
+      </button>
+      <span class="tk-dim">每 {{ Math.round(POLL_MS / 1000) }} 秒自动刷新一次</span>
+      <span v-if="msg" class="tk-note err" style="margin:0 0 0 auto">{{ msg }}</span>
+    </div>
+
+    <!-- 🔴 三态：**别让「还没读到」渲染成「一条都没有」** —— 那是本仓反复
+         吃过的形状（一条假的空态会让人以为任务丢了，然后去别处找）。 -->
+    <div v-if="state === 'loading'" class="empty-fill" style="padding:40px 0;">
+      <span class="tk-spin" style="width:14px;height:14px"></span>
+      <div style="margin-top:10px">正在读取任务…</div>
+    </div>
+
+    <div v-else-if="state === 'error'" class="chat-banner err" style="margin:0;">
+      <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
+      <div><b>读取失败</b><br>{{ msg }}</div>
+    </div>
+
+    <div v-else-if="!rows.length" class="empty-fill">
+      <div class="eh">现在没有进行中的任务</div>
+      <div class="es">去「对话」里提问吧 —— 需要你确认、或者被你暂停的任务会出现在这里。</div>
+    </div>
+
+    <TaskCard v-else v-for="t in rows" :key="t.id" :task="t" @changed="load(true)" />
+  </div>
+</template>
+
+<script setup>
+import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { useAppStore } from '../stores/app.js'
+import { Icons } from '../components/icons.js'
+import TaskCard from '../components/TaskCard.vue'
+
+const app = useAppStore()
+
+/*: 自动刷新间隔。**不为了"实时"调小**：这一屏列的是人的动作（暂停/批准）的结果，
+   1 秒和 3 秒对使用者的差别只在于服务端的账单上。 */
+const POLL_MS = 2500
+
+const rows = ref([])
+const state = ref('loading')
+const msg = ref('')
+let timer = null
+
+/* `silent` = 轮询触发的刷新：失败时**不动** `state`（界面不该因为一次网络抖动
+   从"有内容"跳回"读取中"），只在角落里放一句提示。 */
+async function load(silent = false) {
+  if (!silent) { state.value = 'loading'; msg.value = '' }
+  try {
+    const tasks = await app.listTasks()
+    /* 🔴 只给 `waiting_human` 的行补详情，不是省事：待决行是在**进入那个状态
+       之前**落下的，决定之后立刻翻成 approved/rejected ⇒ 「有待决项」与
+       「状态是 waiting_human」是同一件事。逐行取详情会在 100 条上限上打出
+       100 个请求，而其中 99 个的答案恒定为空。 */
+    const need = tasks.filter(t => t.status === 'waiting_human')
+    const details = await Promise.all(need.map(t => app.getTask(t.id).catch(() => null)))
+    const byId = {}
+    details.forEach(d => { if (d) byId[d.id] = d })
+    rows.value = tasks.map(t => byId[t.id] || t)
+    state.value = 'ok'
+    msg.value = ''
+  } catch (e) {
+    if (silent) msg.value = '刷新失败：' + ((e && e.message) || e)
+    else { state.value = 'error'; msg.value = (e && e.message) || '加载失败' }
+  }
+}
+
+/* 定时器**自续**（不是 setInterval）：`load()` 慢于间隔时 setInterval 会叠请求，
+   而上一次还没回来就又发一次 —— 服务端看到的是同一个用户重复拉同一份列表。 */
+function schedule() {
+  clearTimeout(timer)
+  timer = setTimeout(async () => {
+    // 后台标签页不拉：这一屏没有需要"立刻看到"的东西（有待决项时用户会回来）。
+    if (document.visibilityState === 'visible') await load(true)
+    schedule()
+  }, POLL_MS)
+}
+
+onMounted(async () => { await load(); schedule() })
+onBeforeUnmount(() => clearTimeout(timer))
+</script>

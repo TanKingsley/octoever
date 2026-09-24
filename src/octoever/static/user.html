@@ -1597,7 +1597,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <th>空间名称</th>
               <th>ID</th>
               <th>描述</th>
-              <th style="width:180px">已开通能力 / 已停用能力包</th>
+              <th style="width:180px">已开通能力 / 已停用工具与能力包</th>
               <th style="width:60px">用户数</th>
               <th style="width:130px">创建时间</th>
               <th style="width:150px">操作</th>
@@ -1658,12 +1658,39 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                               : {color:'var(--primary)',borderColor:'var(--primary)'}">{{ sk.label }}</span>
                       <span v-if="!spSkillChips(t).length" style="font-size:10px;color:var(--text-dim)">平台还没有配置任何能力包</span>
                     </div>
+                    <!-- 🆕 内置工具**停用表**。🔴 **必须在上面那个 `v-if="...mcp_ext.enabled"` 之外**：
+                         它跟"外部工具总开关"**毫无关系**（内置工具是平台自带的，不需要任何授权）。
+                         放进去的话，一个从没开通外部工具的空间就**永远改不了内置工具** ——
+                         而那样的空间恰恰是绝大多数，症状是"这一组根本不出现"，没有任何报错。
+                         🔴 判据与上一组同向：**不在数组里 = 启用**（淡色 + 删除线 = 已停用）。
+                         ⚠️ chip 上写的是**裸工具名**（`schema_describe` 这类）不是中文标签：
+                         这一屏是配置面，工具名要与日志 / `agent_turns.steps` / 错误文案对得上；
+                         中文标签是纯装饰且只活在 SPA 侧（`ChatView.vue::TOOL_LABELS`，缺键回落裸名），
+                         在这里再抄一份就是第三个副本。说明走 `title`（= 后端 `description`）。 -->
+                    <div style="margin:3px 0 1px;padding:4px 6px;border-radius:6px;background:var(--bg-soft,#f8fafc);border:1px solid var(--border)">
+                      <div style="font-size:10px;color:var(--text-dim);margin-bottom:3px">内置工具（默认全部启用；点一下 = 停用，再点一下恢复）</div>
+                      <span v-for="tl in spToolChips(t)" :key="tl.key"
+                            @click="spToggleTool(tl.key)"
+                            :title="spToolDisabled(tl.key) ? ('已停用：' + tl.title) : tl.title"
+                            style="display:inline-block;cursor:pointer;user-select:none;font-size:10px;padding:2px 7px;margin:1px 3px 1px 0;border-radius:10px;border:1px solid;font-family:var(--mono)"
+                            :style="spToolDisabled(tl.key)
+                              ? {color:'var(--text-dim)',borderColor:'var(--border)',textDecoration:'line-through'}
+                              : {color:'var(--primary)',borderColor:'var(--primary)'}">{{ tl.label }}</span>
+                      <span v-if="!spToolChips(t).length" style="font-size:10px;color:var(--text-dim)">取不到平台内置工具清单（不影响其他设置）</span>
+                    </div>
                   </template>
                   <template v-else>
                     <span v-for="m in spModules" :key="m.key" v-show="spFeatureOn(t, m.key)"
                           style="display:inline-block;font-size:10px;padding:2px 7px;margin:1px 3px 1px 0;border-radius:10px;background:var(--primary-light);color:var(--primary)">{{ m.label }}</span>
                     <span v-if="spExtOn(t)"
                           style="display:inline-block;font-size:10px;padding:2px 7px;margin:1px 3px 1px 0;border-radius:10px;border:1px dashed var(--warning,#b45309);color:var(--warning,#b45309)">外部工具<span v-if="spDisabledSkillCount(t)"> · 已停用 {{ spDisabledSkillCount(t) }} 个能力包</span><span v-else> · 能力包全开</span></span>
+                    <!-- 🆕 内置工具停用数。🔴 **无条件渲染**（不挂在 `spExtOn` 上）：
+                         内置工具不需要外部工具授权，挂在上面的话"没开通外部工具的空间"
+                         （= 绝大多数）会把这一格整个吞掉，而它正是唯一能看出
+                         "这个空间被裁过工具"的地方。
+                         ⚠️ 恒为 0 时**也要画**、且改说「全开」：与 ⑥ 那条同一条理由 ——
+                         这一格是超管扫一眼的屏，"没有数字"在翻转前后含义相反。 -->
+                    <span style="display:inline-block;font-size:10px;padding:2px 7px;margin:1px 3px 1px 0;border-radius:10px;background:var(--bg-soft,#f8fafc);border:1px solid var(--border);color:var(--text-dim)">内置工具<span v-if="spDisabledToolCount(t)"> · 已停用 {{ spDisabledToolCount(t) }} 个</span><span v-else> · 全开</span></span>
                   </template>
                 </td>
                 <td style="text-align:center"><span class="badge badge-count">{{ t.user_count ?? 0 }}</span></td>
@@ -1996,11 +2023,14 @@ const app = Vue.createApp({
       spCreateForm: { id:'', name:'', description:'' },
       spCreateMsg: '',
       spEditingId: null,
-      // 🔴 `mcp_ext.disabled_skills` **必须恒在**（哪怕是空数组）：PUT 的载荷就是整个
-      // form，缺这个子键时后端会**保留库里已有的停用表**（⑥ 起），但界面上先出现一次
-      // "看着是空的"会让人以为停用记录丢了 —— 而空数组在新语义下是**全开**，
-      // 画错的方向是把这一格整个解读反。
-      spEditForm: { name:'', description:'', features:{}, mcp_ext:{ enabled:false, disabled_skills:[] } },
+      // 🔴 `mcp_ext.disabled_skills` / `disabled_tools` **必须恒在**（哪怕是空数组）：
+      // PUT 的载荷就是整个 form，缺这个子键时后端会**保留库里已有的停用表**（⑥ 起），
+      // 但界面上先出现一次"看着是空的"会让人以为停用记录丢了 —— 而空数组在新语义下是
+      // **全开**，画错的方向是把这一格整个解读反。
+      // ⚠️ 本仓「三个子键恒在」这条纪律从 ⑥ 起就写在设计稿 §7.5，新增子键时
+      // **四个字面量都要补**（本行 / `startEditSpace` / `cancelEditSpace` / `spToggleExt`）
+      // —— 漏一处的症状是"点一下外部工具开关，刚停用的内置工具全回来了"。
+      spEditForm: { name:'', description:'', features:{}, mcp_ext:{ enabled:false, disabled_skills:[], disabled_tools:[] } },
       spDeletingId: null,
       // 能力包清单（⑥）：来自 `GET /api/v1/admin/mcp-ext` 的 `servers[].skills`，摊平成
       // `{key:'<sid>/<skill_id>', label, tool}`。**零新端点**（H4）——那个 GET 本来就是
@@ -2008,6 +2038,14 @@ const app = Vue.createApp({
       // ⚠️ 键的拼法与生产**逐字一致**：`<server_id>/<skill_id>`（`mcp_ext.skill_key`）。
       // 一边用 `/` 另一边用别的分隔符，症状是**永远勾不上且不报错**。
       mcpExtSkills: [],
+      // 🆕 **内置工具清单**：来自同一个 GET 的顶层 `builtin_tools`
+      // （`[{name, description}]`，后端 `agent/tools.py::builtin_tool_catalog` 推导）。
+      // 🔴 为什么**不能**在门户里写死六个名字：平台加一个内置工具时，写死的版本
+      // 只是"门户上少一个 chip"—— 而少了 chip 就等于**空间管理员无从停用**它，
+      // 且没有任何红灯（他不会知道自己少了什么）。名字由后端推导 ⇒ 加工具即自动出现。
+      // ⚠️ 它与 `mcpExtSkills` 是**两组互不相干的东西**：这组是平台自带的工具，
+      // 那组是要发给第三方的能力包（判据、停用表键形状、默认方向都不同，别合并）。
+      mcpExtBuiltins: [],
       // 模块能力开关（① 商业分层）：键必须与后端 `cost/store.RECORD_TYPES` 逐一对应
       // ——写错一个键名 PUT 会 400（后端拒绝未知键，不静默忽略），错在这里最好，别等到线上。
       spModules: [
@@ -3162,8 +3200,17 @@ const app = Vue.createApp({
         const r = await fetch('/api/v1/admin/mcp-ext')
         // 403/失败一律当作"清单为空"，不弹错：这一屏的主语是**空间**，
         // 外部工具的配置面取不到不该在这里刷一条红字。
-        if (!r.ok) { this.mcpExtSkills = []; return }
+        if (!r.ok) { this.mcpExtSkills = []; this.mcpExtBuiltins = []; return }
         const cfg = await r.json()
+        // 🆕 内置工具清单（顶层 `builtin_tools`）。**与下面摊平能力包无关**，
+        // 只是恰好同一个 GET 回来 —— 这组是平台自带的工具，不需要任何授权。
+        // ⚠️ 这一支**不判 `cfg.enabled`**：外部工具总开关关着的时候，内置工具的
+        // 停用表照样要能编辑（把这两件事绑在一起是本批最想避免的错）。
+        // ⚠️ 只认 `name` 是字符串的元素：库/服务端形状坏掉时宁可少画一个 chip，
+        // 也不要画出一个 key 为 undefined 的、点了会写脏值的 chip。
+        this.mcpExtBuiltins = (Array.isArray(cfg.builtin_tools) ? cfg.builtin_tools : [])
+          .filter(b => b && typeof b.name === 'string')
+          .map(b => ({ name: b.name, description: b.description || '' }))
         const out = []
         for (const s of (cfg.servers || [])) {
           for (const sk of (s.skills || [])) {
@@ -3179,8 +3226,9 @@ const app = Vue.createApp({
         // ⚠️ **有意每次都重新拉**，不做"拉过就不再拉"的缓存标记：这一屏是**授权面**
         // （给空间开第三方工具），清单陈旧的方向是"管理员看不到刚建的包 ⇒ 无从停用"，
         // 比多一次请求坏得多。后端那一档是**纯读**（`config_for_api` + `status` +
-        // `orphans_by_server`，无 probe、无 kick_refresh）⇒ 重复调用不伤服务端。
-      } catch(e) { this.mcpExtSkills = [] }
+        // `orphans_by_server` + `builtin_tools`，无 probe、无 kick_refresh）
+        // ⇒ 重复调用不伤服务端。
+      } catch(e) { this.mcpExtSkills = []; this.mcpExtBuiltins = [] }
     },
     // 这一行的可勾选清单 = 平台清单 ∪ 本空间**已停用但已失效**的键（幂等去重）。
     // ⚠️ 孤儿项**保留渲染**（不是垃圾）：不画出来的话，用户保存一次就把它静默
@@ -3217,6 +3265,53 @@ const app = Vue.createApp({
     spDisabledSkillCount(t) {
       return this.spDisabledKeys(t).length
     },
+    // ── 🆕 内置工具停用表（`mcp_ext.disabled_tools`）────────────────────────────
+    // 与上面那三件是**同构**的，但**不是同一件事**，所以刻意另写一份而不是参数化：
+    // 键形状不同（内置工具是**裸名**，能力包是 `<sid>/<skill_id>`）、
+    // 默认方向不同（都是缺键=开，但内置工具跟 `mcp_ext.enabled` **毫无关系**）、
+    // 合并方向不同（后端 D7 明写两者天然不撞也**不该合并**）。
+    // 参数化会让人以为它们可以互换，而互换的后果是**静默停错东西**。
+    //
+    // 这一行的可勾选清单 = 平台内置工具 ∪ 本空间**已停用但平台上已没有**的键。
+    // ⚠️ 孤儿项保留渲染的理由与能力包**逐字相同**：不画出来用户就没地方清掉它。
+    spToolChips(t) {
+      const chips = this.mcpExtBuiltins.map(b => ({ key: b.name, label: b.name,
+        title: b.name + (b.description ? '：' + b.description : ''), stale: false }))
+      const known = new Set(chips.map(c => c.key))
+      for (const key of this.spDisabledToolKeys(t)) {
+        if (known.has(key)) continue
+        chips.push({ key, label: key, stale: true,
+                     title: '平台上已经没有这个内置工具了（停用记录已失效，点一下即可清掉）' })
+      }
+      return chips
+    },
+    // 本空间的内置工具**停用表**原样（数组）。口径与 `spDisabledKeys` 逐字相同。
+    spDisabledToolKeys(t) {
+      const arr = (t && t.mcp_ext && t.mcp_ext.disabled_tools) || []
+      return Array.isArray(arr) ? arr.filter(k => typeof k === 'string') : []
+    },
+    // 编辑态判据：**在停用表里 = 停用**。读的是 `spEditForm`（草稿），不是 `t`。
+    spToolDisabled(key) {
+      const arr = (this.spEditForm.mcp_ext && this.spEditForm.mcp_ext.disabled_tools) || []
+      return Array.isArray(arr) && arr.indexOf(key) !== -1
+    },
+    // 查看态计数。🔴 与 `spDisabledSkillCount` 同理：0 时调用方改说「全开」，
+    // 不能只显示"0 个" —— 翻转前后"没有数字"的含义相反。
+    // ⚠️ 它与 `spExtOn(t)` **无关**：内置工具不需要外部工具授权，所以这一格
+    // **不能**塞进「外部工具」那个 chip 里（那个 chip 在没开通外部工具时压根不画，
+    // 于是"这个空间停了哪些内置工具"会整片消失）。
+    spDisabledToolCount(t) {
+      return this.spDisabledToolKeys(t).length
+    },
+    // 逐工具**停用 / 恢复**。提交的必须是**字符串数组**（后端 `_parse_disabled_tools`
+    // 对非数组 / 非字符串元素直接 400）。形状与 `spToggleSkill` 逐字相同：
+    // 已在数组里 ⇒ `filter` 掉（恢复 = 从数组里删）；不在 ⇒ 追加。
+    spToggleTool(key) {
+      const cur = this.spEditForm.mcp_ext || {}
+      const arr = Array.isArray(cur.disabled_tools) ? cur.disabled_tools : []
+      const next = arr.indexOf(key) === -1 ? arr.concat([key]) : arr.filter(k => k !== key)
+      this.spEditForm.mcp_ext = { ...cur, disabled_tools: next }
+    },
     async doCreateSpace() {
       const f = this.spCreateForm
       if (!f.id || !f.name) { this.spCreateMsg = '请填写空间 ID 和名称'; return }
@@ -3243,14 +3338,15 @@ const app = Vue.createApp({
       this.spEditForm = { name: t.name, description: t.description || '', features: { ...(t.features || {}) },
         // 🔴 外部工具开关（⑤）**单独一列**，与 features 分开：它的默认值方向与
         // features 相反（features 缺键=开，这个缺键=**关**），合并进同一个 dict 必然有一边写错。
-        // ⑥ 起同一个 dict 里还有 `disabled_skills`（停用表）——**两层都要拷贝**，
-        // 直接引用会让"取消编辑"撤销不掉（与上面 features 那条同一条理由）。
+        // ⑥ 起同一个 dict 里还有两张停用表（`disabled_skills` / `disabled_tools`）
+        // ——**两层都要拷贝**，直接引用会让"取消编辑"撤销不掉（与上面 features 同一条理由）。
         mcp_ext: { enabled: !!(t.mcp_ext && t.mcp_ext.enabled),
-                   disabled_skills: this.spDisabledKeys(t).slice() } }
+                   disabled_skills: this.spDisabledKeys(t).slice(),
+                   disabled_tools: this.spDisabledToolKeys(t).slice() } }
     },
     cancelEditSpace() {
       this.spEditingId = null
-      this.spEditForm = { name:'', description:'', features:{}, mcp_ext:{ enabled:false, disabled_skills:[] } }
+      this.spEditForm = { name:'', description:'', features:{}, mcp_ext:{ enabled:false, disabled_skills:[], disabled_tools:[] } }
     },
     // 能力开关的可读文案：`!== false` 与后端 features_of() 的「缺键=开」同一条不变式
     //（列刚加、老行 features 为空时，界面不能把三个模块都画成关闭）。
@@ -3258,13 +3354,16 @@ const app = Vue.createApp({
     spToggleFeature(key) { this.spEditForm.features = { ...this.spEditForm.features, [key]: !this.spEditForm.features[key] } },
     // 外部工具（⑤）：**默认关**（`=== true` 才亮），与上面那条 `!== false` 是同一条不变式的另一面。
     spExtOn(t) { return !!(t.mcp_ext && t.mcp_ext.enabled) },
-    // 🔴 ⑥ 起这里**必须带上 `disabled_skills`**：老写法是整个对象换新（`{ enabled: ... }`），
+    // 🔴 ⑥ 起这里**必须带上两张停用表**：老写法是整个对象换新（`{ enabled: ... }`），
     // 于是"点一下外部工具开关"会把刚停用的记录**全丢掉**（= 全部恢复启用）—— 而且保存是成功的，
     // 用户看到的是"我明明停用了，保存完又回来了"（与 `spToggleFeature` 那条 `...` 同理）。
+    // ⚠️ `...cur` 已经捎带了两个子键，下面两行是**显式再拷一层数组**：`cur` 是草稿对象，
+    // 直接共享同一个数组引用时「取消编辑」撤销不掉（与 `startEditSpace` 同一条理由）。
     spToggleExt() {
       const cur = this.spEditForm.mcp_ext || {}
       this.spEditForm.mcp_ext = { ...cur, enabled: !cur.enabled,
-        disabled_skills: (cur.disabled_skills || []).slice() }
+        disabled_skills: (cur.disabled_skills || []).slice(),
+        disabled_tools: (cur.disabled_tools || []).slice() }
     },
     // 逐包**停用 / 恢复**（⑥）。数组增删，不再有布尔值可写：
     // · 已在数组里 ⇒ `filter` 掉它（**恢复 = 从数组里删**，配合后端 `store.update` 的

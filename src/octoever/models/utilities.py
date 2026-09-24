@@ -704,3 +704,89 @@ def ensure_agent_conversation_tables(engine) -> list[str]:
     if created:
         logger.info(f"🧠 agent 会话表已创建（幂等兜底）：{', '.join(created)}")
     return created
+
+
+# 与迁移 `bb22cc33dd44` 那条腿**逐字一致**（两条腿同构）
+_TURN_TASK_ID_DDL = ("task_id", "VARCHAR(12) NOT NULL DEFAULT ''")
+_TURN_MAX_ITERS_DDL = ("max_iters", "INT NOT NULL DEFAULT 0")
+
+# 与 `alembic/versions/bb22cc33dd44_add_agent_tasks.py::_TASK_HEARTBEAT_DDL` **逐字一致**
+# （两条腿同构）。可空 ⇒ 不需要默认值回填，存量行留 NULL = 「从未心跳过」。
+_TASK_HEARTBEAT_DDL = ("heartbeat_at", "DATETIME NULL")
+
+
+def ensure_agent_task_tables(engine) -> list[str]:
+    """缺阶段 2 的三张表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    防的是「重启新代码但迁移没 upgrade」：缺表的失败形态**各不相同**，且都不是「少个功能」：
+
+    - 缺 `agent_tasks` ⇒ 每次提问都撞缺表 ⇒ **智能调度整页报错**（最响的一处）；
+    - 缺 `agent_task_checkpoints` ⇒ **暂停看起来成功了**（状态改得动），但恢复时读不到断点
+      ⇒ 任务被静默置 `failed`。这是**最危险的一处**：失败发生在几小时之后、另一个副本上，
+      日志里只有一条「断点已失效」，现象与「用户自己删了」完全同形；
+    - 缺 `agent_task_decisions` ⇒ 撞上需人工确认的工具时任务卡死在 `waiting_human`，
+      而**没有任何待决行可批准** ⇒ 只能靠终止收场。
+
+    🔴 `agent_tasks` 必须**先于**两张子表：这里是逐表 `__table__.create`，
+    `create_all` 会拓扑排序而它不会。三张表都没有 FK（见 `models/agent.py`），
+    所以顺序在此只是习惯性防守 —— 但保持两条腿 schema 同构更好核对。
+
+    ⚠️ **补列也在本函数里**（`heartbeat_at`）：`__table__.create` 对**已存在**的表
+    一个字节都不改 ⇒ 「表是早期版本建的、还没心跳列」那个库只能靠 `_ensure_columns`。
+    与 `agent_turns` 那两列的处境同款，只是那一列属于**已存在**的表、这里是
+    「表已存在但列是后加的」——从运行期兜底的角度看是**同一件事**。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .agent import AgentTask, AgentTaskCheckpoint, AgentTaskDecision
+
+    created: list[str] = []
+    existing = set(sa_inspect(engine).get_table_names())
+    for model in (AgentTask, AgentTaskCheckpoint, AgentTaskDecision):
+        if model.__tablename__ in existing:
+            continue
+        # ⚠️ `type: ignore[attr-defined]`：循环变量是三个模型的联合类型，mypy 把
+        # `__table__` 解析成 `FromClause`（没有 `.create`）。本文件既有的同类循环
+        # （`ensure_agent_conversation_tables` 等）也是同一形状，只是那几处记在存量
+        # 债务里；新增代码按 CI 的「增量闸」要求必须干净。
+        model.__table__.create(engine)  # type: ignore[attr-defined]
+        created.append(model.__tablename__)
+    # 表若本来就在，补它缺的列（幂等；没有缺列时返回空列表）
+    _ensure_columns(engine, AgentTask.__tablename__, [_TASK_HEARTBEAT_DDL])
+    if created:
+        logger.info(f"🎛️ agent 任务表已创建（幂等兜底）：{', '.join(created)}")
+    return created
+
+
+def ensure_agent_turn_task_columns(engine) -> list[str]:
+    """给已有的 `agent_turns` 补 `task_id` / `max_iters` 两列（幂等）。
+
+    🔴 **这条兜底不是可选的，理由与建表那条不同**：`create_all` / `__table__.create`
+    **只建缺失的表，从不给已有表加列**。`agent_turns` 是阶段 1 就存在的表
+    ⇒ 「重启了新代码但迁移没 upgrade」时它**不会**被重建，这两列会一直缺着。
+
+    缺列的失败形态是**静默**的：`task_id` 缺 ⇒ 任务与轮次的子链接断掉（不影响作答）；
+    `max_iters` 缺 ⇒ 阶段 1 的统计报 1054，**整个驾驶舱打不开**。
+
+    ⚠️ `max_iters` 的 `DEFAULT 0` = **未知**，与模型注释一致：**刻意不回填**
+    （存量行生成时的 `agent_max_iters` 已不可知，按当前配置编一个会让复盘拿到错数）。
+    读侧必须把 `<= 0` 当未知处理。
+    """
+    added = _ensure_columns(engine, "agent_turns",
+                            [_TURN_TASK_ID_DDL, _TURN_MAX_ITERS_DDL])
+    # 索引单独补：`_ensure_columns` 只管列（照 `ensure_board_columns` 的分工）
+    if added:
+        try:
+            # ⚠️ 两行分开写（本文件其余同类块是合并写法）—— ruff 的 isort 要求
+            # 带别名的多路导入拆行，合并写会报 I001；这里不改别处，只让新增代码干净。
+            from sqlalchemy import inspect as sa_inspect
+            from sqlalchemy import text as sa_text
+            names = {i["name"] for i in sa_inspect(engine).get_indexes("agent_turns")}
+            if "ix_agent_turns_task_id" not in names:
+                with engine.connect() as conn:
+                    conn.execute(sa_text(
+                        "CREATE INDEX ix_agent_turns_task_id ON agent_turns (task_id)"))
+                    conn.commit()
+        except Exception as e:  # noqa: BLE001 —— 兜底自己绝不抛（详情见 docstring）
+            logger.warning(f"agent_turns.task_id 索引补建失败（不影响读写正确性）: {e}")
+    return added

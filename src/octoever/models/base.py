@@ -210,3 +210,16 @@ def init_meta_db() -> None:
         ensure_mcp_ext_calls_table(engine)
     except Exception as e:
         logger.warning(f"⚠️ mcp_ext_calls 建表失败（不影响启动，外部工具每日配额会静默失效）: {e}")
+    # 🔴 agent_turns 补 task_id / max_iters（阶段 2）。**必须排在 ensure_agent_conversation_tables 之后**
+    # —— 那条腿管建表、这条腿管给**已有表**加列；表还不存在时这条的自省会直接报错。
+    try:
+        from .utilities import ensure_agent_turn_task_columns
+        ensure_agent_turn_task_columns(engine)
+    except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
+        logger.warning(f"⚠️ agent_turns 补列失败（不影响启动，驾驶舱统计会报错）: {e}")
+    # 阶段 2 任务三张表（缺 checkpoints 的失败形态**最隐晦**：暂停照常成功、恢复静默置 failed）
+    try:
+        from .utilities import ensure_agent_task_tables
+        ensure_agent_task_tables(engine)
+    except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
+        logger.warning(f"⚠️ agent 任务表建表失败（不影响启动，阶段 2 任务/暂停/恢复不可用）: {e}")

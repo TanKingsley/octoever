@@ -355,3 +355,111 @@ def test_output_is_marked_untrusted(wired):
     wired([_server(tools={"q": _OK}, skills=[_pack("a", tool="q")])])
     _seed("srv", [_tool("q")])
     assert loader.external_specs("t", None)[0].untrusted_output is True
+
+
+# ═══════════════════════════════════════════════════════════
+# 7. 说明的**长度上限**：每个字付两次、每一轮都付（见 config.py 的成本账）
+# ═══════════════════════════════════════════════════════════
+
+_HEAD = "【外部工具：srv / q】"
+
+
+def _solo(wired, monkeypatch, *, limit, remote="", pack=None, pack_name=""):
+    """装**一个**包，返回它的 `ToolSpec.description`（上限夹到 `limit`）。"""
+    from octoever.config import settings
+
+    monkeypatch.setattr(settings, "mcp_ext_description_max", limit)
+    wired([_server(tools={"q": _OK},
+                   skills=[_pack("a", tool="q", name=pack_name,
+                                 description=(pack if pack is not None else ""))])])
+    _seed("srv", [_tool("q", description=remote)])
+    return loader.external_specs("t", None)[0].description
+
+
+def test_long_remote_description_is_capped_to_the_configured_limit(wired, monkeypatch):
+    """🔴 说明是唯一发现面 ⇒ 它**同时**进 schema 与目录，**每个字符付两次**，且每轮都付。
+
+    断言长度**恰好**等于配置的上限（不是"变短了"）：只断言"变短"的话，
+    把上限写成硬编码、配置项被无视的实现照样能过 —— 那条配置存在的意义正是
+    不同部署能自己调（远端话多/话少差别极大）。
+
+    变异：`_cap_desc` 里直接 `return body` ⇒ 红。
+    """
+    desc = _solo(wired, monkeypatch, limit=100, remote="甲" * 5000)
+    assert desc == _HEAD + "甲" * 100 + loader._DESC_CUT, desc[:50]
+
+
+def test_head_survives_truncation(wired, monkeypatch):
+    """🔴 截断**只作用于 body**：头部（`server_id / 远端名 / 能力包名`）必须完整保留。
+
+    ⑥ 起工具名是**能力包 id**、远端名不再出现在名字里 ⇒ 头部是排障时唯一能把
+    「模型调的是哪个包」对上远端那一屏的线索。截断它是**用可观测性换 token**。
+
+    变异：把 `f"{head}{_cap_desc(body)}"` 改成对整个 `head + body` 截断 ⇒ 红。
+
+    🔴 断言必须**精确到字符数**，不能只写「以 head 开头 + 有截断标记」——
+    头部（本例 19 字符）短于上限时，"连头一起截"的实现**照样满足那两条**
+    （实测：那样写就是一条空用例，变异跑不红）。
+    """
+    desc = _solo(wired, monkeypatch, limit=80, remote="甲" * 3000,
+                 pack="乙" * 3000, pack_name="查法条")
+    assert desc == _HEAD + "「查法条」" + "乙" * 80 + loader._DESC_CUT, desc[:60]
+
+
+def test_pack_written_description_is_capped_too(wired, monkeypatch):
+    """能力包写的说明**同样**受限。
+
+    优先级是「能力包写的 > 远端给的」（见 §6），但**优先级不是免检通道**：
+    管理员在输入框里写 3000 字，与远端写 3000 字，对每轮成本是**同一件事** ——
+    而且它比远端那份更该被夹住，因为它没有天然上限（远端至少还有个 `tools/list` 的规模）。
+
+    变异：给能力包那一支开后门（`if _packed := (skill or {}).get("description"): return f"{head}{_packed}"`
+    —— "管理员自己写的，可信"）⇒ 红。
+    """
+    desc = _solo(wired, monkeypatch, limit=100, remote="远端说明",
+                 pack="乙" * 5000)
+    assert desc == _HEAD + "乙" * 100 + loader._DESC_CUT, desc[:50]
+
+
+def test_exactly_at_the_limit_is_not_marked_as_truncated(wired, monkeypatch):
+    """边界：恰好等于上限 ⇒ **不**加截断标记。
+
+    这条不是凑数：标记是给模型的信号（"这段说明不完整"），
+    在不该出现的地方出现会让模型怀疑一段**完整**的说明 —— 而它正是选工具的依据。
+    """
+    desc = _solo(wired, monkeypatch, limit=100, remote="甲" * 100)
+    assert desc == _HEAD + "甲" * 100, desc[:50]
+    assert loader._DESC_CUT not in desc
+
+
+def test_zero_means_the_floor_not_unlimited(wired, monkeypatch):
+    """⛔ 本文件别处用 `0 = 不限`（如每日配额），这条**刻意相反**：0 走 80 的下限。
+
+    上限存在的意义就是堵一个**静默的**成本口子（无红灯）⇒ 允许用 0 关掉它，
+    等于把这个口子原样还回去。方向与配额那条相反是**有意的**，不是不一致。
+
+    变异：`max(80, int(...))` 改成 `int(...)`（0 即不限）⇒ 红。
+    """
+    desc = _solo(wired, monkeypatch, limit=0, remote="甲" * 500)
+    assert loader._DESC_CUT in desc
+    assert len(desc) == len(_HEAD) + 80 + len(loader._DESC_CUT), len(desc)
+
+
+def test_catalog_line_reuses_the_same_capped_text(wired, monkeypatch):
+    """运行时目录那一行与 `bind_tools` 的 schema 用的是**同一个** `spec.description`
+    ⇒ 截断一次、两边同时生效。
+
+    🔴 这条钉的是那个**耦合**（就是"每个字付两次"那笔账的落点）：哪天有人在目录侧
+    另取一份原始说明，就变成"schema 截了、目录没截" —— 白截，且**不会红**。
+
+    变异：让目录侧取 `tool.get("description")` 原值（或在 `_describe` 之外再拼一遍）⇒ 红。
+    """
+    from octoever.agent.loop import _tool_catalog
+
+    limit = 100
+    _solo(wired, monkeypatch, limit=limit, remote="甲" * 5000)
+    spec = loader.external_specs("t", None)[0]
+    cat = _tool_catalog([spec])
+    assert "甲" * limit in cat            # 上限之内的部分在
+    assert loader._DESC_CUT in cat        # 而且**带着**截断标记（模型要知道它不完整）
+    assert "甲" * (limit + 1) not in cat  # 超出的部分两处都没漏出去

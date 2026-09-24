@@ -133,7 +133,47 @@
           </div>
         </div>
 
-        <!-- ④ 结果收尾（D7 / D8） -->
+        <!-- ④ 逐次点头与重放（阶段 2）——两个旗标，方向**相反**，别合并成一句 -->
+        <div class="ext-sk-group">
+          <div class="ext-sk-gtitle">人工确认与重放</div>
+
+          <div class="ext-field">
+            <label>
+              <span class="ext-inline">
+                <label class="ext-toggle">
+                  <input type="checkbox" v-model="form.needs_approval"><span></span>
+                </label>
+                <strong>每次调用都要人先点头（人工确认）</strong>
+              </span>
+            </label>
+            <div class="ext-dim">
+              打开后，模型每一次调用这个工具都会<strong>先停下来问你</strong>（在对话里出待决卡片），
+              你批准那次调用才真的发出去；拒绝只是跳过这一次，任务会换条路继续。<br>
+              🔴 这是<strong>逐步闸门</strong>，与「这个工具装不装」是两件事 ——
+              它拦的是<strong>每一次</strong>调用，而不是整个工具。只读、无副作用的工具打开它多半是自找麻烦。
+            </div>
+          </div>
+
+          <div class="ext-field" style="margin-top:8px">
+            <label>
+              <span class="ext-inline">
+                <label class="ext-toggle">
+                  <input type="checkbox" v-model="form.replayable"><span></span>
+                </label>
+                <strong>被打断之后可以重放（可重放）</strong>
+              </span>
+            </label>
+            <div class="ext-dim">
+              只在「暂停/终止时这个工具正在调用中」时有意义：可重放 ⇒ 恢复时<strong>再调一次</strong>；
+              关着（默认）⇒ 恢复时如实告诉模型「那次调用被中断了、结果未知，别当它没发生」，
+              <strong>不会再发一次</strong>。<br>
+              🔴 判断标准是<strong>重复执行一次会不会有额外后果</strong>：查询类可以打开，
+              写、提交、发消息、扣配额的一律别打开 —— 重放一次就是<strong>真的又做了一次</strong>。
+            </div>
+          </div>
+        </div>
+
+        <!-- ⑤ 结果收尾（D7 / D8） -->
         <div class="ext-sk-group">
           <div class="ext-sk-gtitle">结果收尾</div>
           <div class="ext-dim" style="margin-bottom:6px">
@@ -237,6 +277,12 @@ function _init() {
     rules,
     allow_args: (s.allow_args || []).join(', '),
     deny_args: (s.deny_args || []).join(', '),
+    // 🔴 这两个字段**一个都不能漏**（见 `ExtView.skillFromApi` 那条注释）：
+    // 表单是「编辑 → 逐字段重建 → 保存」，漏掉的字段后端会按缺键归一成
+    // `false`（严格的 `is True`）⇒ 管理员点一次保存就把刚配好的人工确认**静默关掉**，
+    // 而界面会绿字提示"已保存"、探针照旧通过。
+    needs_approval: s.needs_approval === true,
+    replayable: s.replayable === true,
     post,
   }
 }
@@ -332,6 +378,9 @@ function submit() {
     description: form.value.description.trim(),
     allow_args: _csv(form.value.allow_args),
     deny_args: _csv(form.value.deny_args),
+    // 🆕 阶段 2 的两个旗标：**必须原样带回去**（见 `_init()` 里那条注释）
+    needs_approval: form.value.needs_approval === true,
+    replayable: form.value.replayable === true,
     rules,
     post,
   })

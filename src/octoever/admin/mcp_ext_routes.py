@@ -8,6 +8,12 @@
 | `PUT /api/v1/admin/mcp-ext` | 写配置（凭据加密落库；**写后主动失效发现缓存**） |
 | `POST /api/v1/admin/mcp-ext/probe` | 探针：连一次，逐个工具回「能不能用 / 为什么不能」 |
 
+🆕 **这个端点实际已是「平台级工具面的配置读口」**（名字不精确是已知代价）。
+`GET` 除了外部工具配置，还回三个**只读附加键**：`status`（发现现状）、
+`orphans`（⑥ 孤儿能力包）、`builtin_tools`（🆕 平台内置工具清单，给门户的
+「内置工具·点一下=停用」那组 chip 用 —— 判据 `agent/tools.py::builtin_tool_catalog`）。
+三者都**只出不进**（`save_config` 只写自己的白名单）⇒ GET→PUT 回环安全。
+
 ## 🔴 三条本文件必须守住的线
 
 1. **凭据只进不出**：`GET` 一律走 `config_store.config_for_api()`（脱敏 + `credentials_set`），
@@ -34,6 +40,7 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Request
 
+from ..agent.tools import builtin_tool_catalog
 from ..mcp_ext import config_store, loader
 
 from .routes import _require_super_admin
@@ -70,6 +77,18 @@ async def get_mcp_ext(request: Request):
     # `empty_toolset_reason` 的**热路径**上，放进去等于每问一次都算一遍）。
     # 只有非空的 server 才出现在这里（前端不用判空数组）。
     cfg["orphans"] = loader.orphans_by_server()
+    # 🆕 **平台内置工具清单**（模块闸门之外的"平台有什么"）。
+    # 给超管门户画「内置工具（默认全部启用；点一下 = 停用）」那组 chip 用。
+    #
+    # 🔴 为什么在这里回、而不是让门户写死六个名字：写死的失效形态是静默的 ——
+    # 平台加一个内置工具 ⇒ 门户上**没有它的 chip** ⇒ 空间管理员**无从停用**。
+    # 判据（只读、与 `build_tools` 同一条）收在 `agent/tools.py::builtin_tool_catalog`。
+    #
+    # ⚠️ 它**不过模块闸门**：停用表是运营裁剪，超管应当能在模块开通之前先把
+    # 不想要的工具停掉（两道筛独立，见 `docs/agent-tools-design.md` §7.6）。
+    # ⚠️ 与 `status` / `orphans` 一样是**只读附加键**：`PUT` 那边不认它
+    # （`config_store.save_config` 只写自己的白名单），GET→PUT 回环因此是安全的。
+    cfg["builtin_tools"] = builtin_tool_catalog()
     return cfg
 
 

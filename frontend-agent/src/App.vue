@@ -51,6 +51,7 @@
       <!-- ⚠️ 每一屏都用 v-if（不是 v-if/v-else），新增一屏不必回头改结构。
            但 `tabs` 与这里必须**逐一同步** —— 漏一个的症状是「点了没反应」，不是报错。 -->
       <ChatView v-if="app.activeTab === 'chat'" />
+      <TasksView v-if="app.activeTab === 'tasks'" />
       <ToolsView v-if="app.activeTab === 'tools'" />
       <ExtView v-if="app.activeTab === 'ext'" />
 
@@ -86,6 +87,7 @@ import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useAppStore } from './stores/app.js'
 import { Icons } from './components/icons.js'
 import ChatView from './views/ChatView.vue'
+import TasksView from './views/TasksView.vue'
 import ToolsView from './views/ToolsView.vue'
 import ExtView from './views/ExtView.vue'
 
@@ -93,7 +95,7 @@ const app = useAppStore()
 
 /* 可显示的屏 —— 状态机不引 vue-router（没有真路由需求）。
    🔴 **两组的开关不是同一个**，这是本文件最容易写错的地方：
-     · 对话 / 可用能力 —— 归**模块开关**（`features.agent`，缺键=开，① 商业分层）
+     · 对话 / 任务 / 可用能力 —— 归**模块开关**（`features.agent`，缺键=开，① 商业分层）
      · 外部工具       —— 归**平台配置权**（`can_configure_external_tools`，缺键=关）
    平台配置必须在该模块关掉时仍可达，所以它**不**在 `moduleOn` 里。
    ⚠️ 非超管**连骨架都不给**（而不是"渲染出来、点了 403" —— 后者教用户去点一个必然失败的东西）。
@@ -115,6 +117,12 @@ const tabs = computed(() => {
   const out = []
   if (app.moduleOn) {
     out.push({ key: 'chat',  label: '对话',     icon: Icons.brain })
+    /* 🆕 阶段 2：「任务」= 还没走完的那几次提问（暂停的、等你确认的）。
+       🔴 它归**模块开关**（同「对话」）而不是平台配置权：读的是这个模块的运行时数据，
+       模块关掉时根本没有数据可读 —— 与「外部工具」那一屏**方向相反**（见下面那段）。
+       判据是「用户点过暂停/正在等确认」，所以它必须**看得见**：没有这一屏，
+       一条 `waiting_human` 的任务在刷新之后就再也没有任何入口。 */
+    out.push({ key: 'tasks', label: '任务',     icon: Icons.list })
     out.push({ key: 'tools', label: '可用能力', icon: Icons.tool })
   }
   if (app.moduleOn && app.canConfigureExternal) {

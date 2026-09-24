@@ -7,12 +7,20 @@
 |---|---|---|---|---|
 | `mcp_ext.enabled` | `mcp_ext_on` | **关** | 关 | **授权**：允不允许把本空间数据发给平台外的第三方 |
 | `mcp_ext.disabled_skills` | `skills_off` | **全开** | 空集 | **运营裁剪**：平台已决定要用的那批包，本空间不想要哪个 |
+| `mcp_ext.disabled_tools` | `tools_off` | **全开** | 空集 | **运营裁剪**：本空间**不想要哪个内置工具**（裸名） |
 
-**为什么同一个 dict 里两个键方向可以相反**：`enabled` 的键是「**允不允许把数据发给平台外的
+**为什么同一个 dict 里三个键方向可以相反**：`enabled` 的键是「**允不允许把数据发给平台外的
 第三方**」—— 默认给全 = **给所有存量空间静默开通一个第三方工具面**，没有任何人点过同意
 （设计稿 R4：这是全案唯一「写错就变成安全事故」的地方）⇒ 必须**缺键 = 关**。
-而 `disabled_skills` 的前提（授权）**已经由 `enabled` 给过**，它只是在这个前提下做裁剪 ⇒
-缺键 = 全开，空间自动跟随平台新增的包。
+而两个 `disabled_*` 的前提（授权 / 平台自带）**都不需要空间点头**，它们只是做裁剪 ⇒
+缺键 = 全开，空间自动跟随平台新增的包与工具。
+
+🔴🔴 **`disabled_tools` 骑在这一列上，但它跟「外部工具」毫无关系。** 内置工具
+（`sql_query` / `kb_search` / …）是**平台自带**的，不需要任何授权 —— 借 `mcp_ext` 这一列
+只是**零迁移**（`api/schemas.py` 的 `mcp_ext` 是无类型 `dict`，多一个子键不触发任何校验）。
+⇒ **内置工具的读函数绝不碰 `enabled`**：`build_tools` 若顺手看一眼 `mcp_ext_enabled()`，
+则**所有没开通外部工具的空间会连 `sql_query` 一起丢**（模块静默退化成普通聊天）。
+那座悬崖在 ⑥ 刚出现过一次（`v0.116.0` → `v0.116.1`），别再挖一遍。
 
 ⇒ 🚨 **绝不能把 `enabled` 塞进 `features` 那个 dict、也绝不能写成 `feats.get("mcp_ext", True)`。
 `features` 与本键默认值方向相反，合并 = 必然有一边写错。**
@@ -22,6 +30,7 @@
 对外读取叫 `mcp_ext_disabled_skills`。**本模块不允许再出现 `skills_on` 这个反义名** ——
 留着它的话，读 `loader.py` 里 `in space_disabled` 那一行的人会照名字理解，
 把它「修」成 `not in`（静默全关）、写侧同理（静默全开），而两次都不会有任何用例变红。
+`disabled_tools` / `tools_off` / `builtin_tools_off` 同一纪律。
 """
 
 from __future__ import annotations
@@ -61,9 +70,46 @@ def skills_off(raw: dict | None) -> frozenset[str]:
     ⚠️ 只认**字符串元素**（不是"只认恰好 `True`"）：`["a/b", 1, null]` 里非字符串的元素被忽略，
     其余照常生效 —— 不因为一个脏元素就把整张表扔掉（那会让**一次误写静默恢复全部**）。
     """
+    return _stop_list(raw, "disabled_skills")
+
+
+def tools_off(raw: dict | None) -> frozenset[str]:
+    """这个空间**停用了**哪些**内置**工具。键形状 = 裸工具名（如 `schema_preview`）。
+
+    🔴 **这是停用表，不是白名单**：列出来的算停用，**没列出来的一律可用**（缺键 = 全开）。
+    与 `skills_off` **逐字同一条实现**（`_stop_list`）—— 唯一的差别是键名与「键里有没有 `/`」，
+    而那个差别属于**写侧的形状校验**（`admin/tenant_routes.py::_parse_disabled_tools`），
+    不属于读侧：读侧多一条 `"/" not in k` 只会让「形状漂移」这类故障**静默**变成「停用失效」。
+
+    ⚠️ 内置工具名**不含 `/`**（`registry.py:55` 的命名约束），能力包键**一律含 `/`**
+    ⇒ 两张表天然不撞，**不需要前缀**（D7）。但两张表**也不能合并**：合并后
+    「管理员想停用 `sql_query`」与「想停用某个叫 `sql_query` 的包」是同一句话，
+    而它们的授权含义完全不同（前者不需要任何授权）。
+
+    前向兼容：塞一个**不存在**的工具名 ⇒ 匹配不上任何东西 ⇒ 不报错、不影响其他工具。
+    这是**有意的**（与 `skills_off` 一样）：平台删掉一个工具后，存量空间里那条键
+    不该让任何人出错。
+    """
+    return _stop_list(raw, "disabled_tools")
+
+
+def _stop_list(raw: dict | None, key: str) -> frozenset[str]:
+    """停用表的共同实现：取 `raw[key]`，只认**字符串元素**，其余形状 ⇒ 空集（全开）。
+
+    🔴 **抽出来不是为了少写两行** —— 三张表（能力包 / 内置工具 / 将来可能还有别的）
+    如果各写一份，漂移的形态是「其中一张表对脏值的宽容度不同」，而两张表**都是 fail-open**，
+    所以漂移**永远不会被任何用例发现**（两边都"不报错"）。一个实现 = 一个口径。
+
+    ⚠️ **`not isinstance(table, list)` 这一句必须留着**：字符串是序列，
+    `for x in "a/b"` 会**逐字符迭代** ⇒ 一个手写的 `"legal/q"` 会被读成
+    `{"l", "e", "g", ...}`，全是垃圾键。垃圾键在这里是**碰巧无害的**
+    （匹配不上任何真实项 ⇒ 等于没停用），但那是碰巧，不是设计意图，所以直接拒掉。
+    ⚠️ 只认**字符串元素**（不是"只认恰好 `True`"）：`["a", 1, null]` 里非字符串的元素被忽略，
+    其余照常生效 —— 不因为一个脏元素就把整张表扔掉（那会让**一次误写静默恢复全部**）。
+    """
     if not isinstance(raw, dict):
         return frozenset()
-    table = raw.get("disabled_skills")
+    table = raw.get(key)
     if not isinstance(table, list):
         return frozenset()
     return frozenset(k for k in table if isinstance(k, str))
@@ -82,45 +128,51 @@ def skills_off(raw: dict | None) -> frozenset[str]:
 # 已知且接受（`docs/agent-cockpit-stage2-risks.md` 那张进程内状态表已同步）。
 # 真要收窄只能靠多副本共享失效（⑤ P1 的配额计数落 DB 是同一条路）。
 
-#: `tenant_id -> (到期时刻, 开关, 停用的能力包)`。
-#: ⚠️ ⑥ 把它从 2 元组扩成 3 元组（`tests/test_mcp_ext_tenant_switch.py` 有一行**直接构造**
-#: 这个元组 —— 那是有意的耦合，跟着改那一行即可）。
+#: `tenant_id -> (到期时刻, 开关, 停用的能力包, 停用的内置工具)`。
+#: ⚠️ ⑥ 把它从 2 元组扩成 3 元组、本批再扩成 4 元组
+#: （`tests/test_mcp_ext_tenant_switch.py` 有一行**直接构造**这个元组 ——
+#: 那是有意的耦合，跟着改那一行即可）。
 #: 🔴 **不另开一个停用表缓存**：两份失效逻辑的症状是"改了停用表要等 45s、
-#: 改了 enabled 立刻生效"，而没人会去查为什么。两者同源同失效。
-_cache: dict[str, tuple[float, bool, frozenset[str]]] = {}
+#: 改了 enabled 立刻生效"，而没人会去查为什么。三张表同源同失效。
+_cache: dict[str, tuple[float, bool, frozenset[str], frozenset[str]]] = {}
 _TTL = 45.0
 _lock = threading.Lock()
 
-#: 读库失败时的回落值。🔴 **两个值必须成对，绝不允许只改一半**：
-#: `False`（不开通）配上「空停用集」单独看是**最宽松**的组合（不开通 ⇒ 无所谓，
+#: 读库失败时的回落值。🔴 **三个值必须成对，绝不允许只改一半**：
+#: `False`（不开通）配上「两个空停用集」单独看是**最宽松**的组合（不开通 ⇒ 无所谓，
 #: 但万一哪天 `enabled` 那一半被改成 True，空集就意味着**全开**）。
-#: 本模块的 fail-closed **完全依赖这两个值同源同败**（同一个 `try`、同一个 `raw`）,
+#: 本模块的 fail-closed **完全依赖这三个值同源同败**（同一个 `try`、同一个 `raw`）,
 #: `tests/test_mcp_ext_tenant_switch.py` 有一条端到端用例专门钉这件事。
-_FAIL_CLOSED: tuple[bool, frozenset[str]] = (False, frozenset())
+#:
+#: ⚠️ **第三个空集（工具停用表）的方向与 `enabled` 相同、与它的"同源"无关**：
+#: 它缺了也意味着**全开**，而那正是本批要的语义（内置工具不该被一次 DB 抖动关掉）。
+#: ⇒ 三元的**保守性只由第一个值承担**，后两个值是**运营裁剪**，抖动时全开是对的。
+_FAIL_CLOSED: tuple[bool, frozenset[str], frozenset[str]] = (
+    False, frozenset(), frozenset())
 
 
-def _snapshot(tenant_id: str) -> tuple[bool, frozenset[str]]:
-    """查一次库，两个值一起拿。**任何异常都回落成 `_FAIL_CLOSED`**（见那个常量）。"""
+def _snapshot(tenant_id: str) -> tuple[bool, frozenset[str], frozenset[str]]:
+    """查一次库，三个值一起拿。**任何异常都回落成 `_FAIL_CLOSED`**（见那个常量）。"""
     try:
         from .tenant_store import get_tenant_store
 
         t = get_tenant_store().get(tenant_id)
         raw = getattr(t, "mcp_ext", None) if t else None
-        return mcp_ext_on(raw), skills_off(raw)
+        return mcp_ext_on(raw), skills_off(raw), tools_off(raw)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"⚠️ 读取租户外部工具开关失败，按未开通处理: tenant={tenant_id}, err={e}")
         return _FAIL_CLOSED
 
 
-def _cached(tenant_id: str) -> tuple[bool, frozenset[str]]:
+def _cached(tenant_id: str) -> tuple[bool, frozenset[str], frozenset[str]]:
     now = time.monotonic()
     hit = _cache.get(tenant_id)
     if hit and hit[0] > now:
-        return hit[1], hit[2]
-    enabled, skills = _snapshot(tenant_id)
+        return hit[1], hit[2], hit[3]
+    enabled, skills, tools = _snapshot(tenant_id)
     with _lock:
-        _cache[tenant_id] = (now + _TTL, enabled, skills)
-    return enabled, skills
+        _cache[tenant_id] = (now + _TTL, enabled, skills, tools)
+    return enabled, skills, tools
 
 
 def mcp_ext_enabled(tenant_id: str) -> bool:
@@ -142,6 +194,21 @@ def mcp_ext_disabled_skills(tenant_id: str) -> frozenset[str]:
     调用方全部按「列在这里面的 ⇒ 不挂」来用。
     """
     return _cached(tenant_id)[1]
+
+
+def builtin_tools_off(tenant_id: str) -> frozenset[str]:
+    """某空间**停用了**哪些**内置**工具（裸名）。**缺键 = 全开。**
+
+    与 `mcp_ext_enabled` / `mcp_ext_disabled_skills` **共用同一次读**（同一条缓存、同一次失效）。
+    唯一的读侧调用点是 `agent/tools.py::build_tools`。
+
+    🔴🔴 **本函数与 `mcp_ext_enabled` 没有任何关系，调用方绝不许把它们写成 `and`。**
+    这是本批最容易犯、且**症状最像"没配好"的**一个错：写成 `mcp_ext_enabled(t) and ...`
+    之后，**所有没开通外部工具的空间会连 `sql_query` 一起丢** —— 整个模块退化成普通聊天，
+    而界面上没有任何红灯（`empty_toolset_reason` 只会说"没开通数据问答"，与真因无关）。
+    用例 `tests/test_agent_tools.py::test_builtin_tools_survive_without_mcp_ext` 钉死这一点。
+    """
+    return _cached(tenant_id)[2]
 
 
 def invalidate_mcp_ext(tenant_id: str) -> None:
