@@ -100,6 +100,16 @@ input,select,textarea,button{font-family:inherit}
 .msg.user .msg-body{background:var(--c-accent-light);border:1px solid color-mix(in srgb,var(--c-accent) 14%,transparent);border-radius:var(--radius);padding:10px 14px;font-size:13px;line-height:1.75;word-break:break-word;white-space:pre-wrap}
 .msg.assistant .msg-body{width:100%}
 
+/* ── 右栏「定位」的目标高亮（`ChatView.vue::locateTurn`）───────────────────
+   用 `box-shadow` 而不是背景色/内边距：后两者**会改变布局** —— 高亮一条长气泡时
+   整列会抖一下，而用户此刻正盯着这一列在找位置。
+   `1.5s` 比 `locateTurn` 里那个 1600ms 的定时器稍短：class 移除得比动画结束晚一点，
+   动画就不会被打断（反过来会看到一次突兀的截断）。 */
+@keyframes msg-flash{
+  from{box-shadow:0 0 0 3px color-mix(in srgb,var(--c-accent) 45%,transparent)}
+  to{box-shadow:0 0 0 3px transparent}}
+.msg-list .msg.flash{border-radius:var(--radius-sm);animation:msg-flash 1.5s ease-out}
+
 /* ── 过程卡（工具调用轨迹）────────────────────────────────────────────
    与数据问答的 think/step 聚合是**同一套视觉语言**：一行话术 + 展开细节。
    🔴 后端 `tool_call`/`tool_result` **不推全文**（防淹没），所以这里没有正文区。 */
@@ -115,6 +125,20 @@ input,select,textarea,button{font-family:inherit}
 .proc-args{padding:0 13px 10px 35px;font-family:var(--font-mono);font-size:11px;color:var(--c-text-muted);word-break:break-all;line-height:1.6}
 .proc-sum{padding:0 13px 10px 35px;font-size:11.5px;color:var(--c-text-secondary);line-height:1.7;word-break:break-word}
 .proc-sum.fail{color:var(--c-danger)}
+
+/* ── 模型思考（deepseek `reasoning_content`，2026-09-24）────────────────────
+   卡面与 `.proc` 同一套（surface + 发丝描边），读者一眼能认出"这是同一类过程信息"。
+   差异只在配色：思考用**中性**灰，不当成告警 —— 旧的实现把它塞进 `.chat-banner warn`
+   （琥珀底 + 感叹号），那是在把"模型在想"说成"出事了"。 */
+.think-box{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-sm);margin-bottom:10px;overflow:hidden}
+.think-box>summary{display:flex;align-items:center;gap:7px;padding:9px 13px;font-size:12px;color:var(--c-text-secondary);cursor:pointer;list-style:none}
+.think-box>summary::-webkit-details-marker{display:none}
+.think-box>summary::before{content:'▸';font-size:10px;color:var(--c-text-muted);flex-shrink:0}
+.think-box[open]>summary::before{content:'▾'}
+.think-body{padding:0 13px 11px 33px;font-size:11.5px;line-height:1.75;color:var(--c-text-secondary);white-space:pre-wrap;word-break:break-word}
+.think-live{margin-left:auto;font-size:11px;color:var(--c-accent)}
+/* 「历史轮次未留存」那一行：**故意做得很轻**，它是边界说明不是提示或告警。 */
+.think-gap{margin:0 0 10px;font-size:11px;line-height:1.7;color:var(--c-text-muted)}
 
 /* ── 答案区（markdown）── */
 .answer{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);padding:14px 18px;font-size:13.5px;line-height:1.85;word-break:break-word}
@@ -354,13 +378,64 @@ input,select,textarea,button{font-family:inherit}
   display:flex;flex-direction:column;overflow-y:auto;padding:14px 14px 24px}
 .trace-panel .tp-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
 .trace-panel .tp-head h3{font-size:14px;font-weight:700}
-.trace-panel .tp-badge{font-size:11px;color:var(--c-text-muted);background:var(--c-surface);
-  border:1px solid var(--c-border-light);border-radius:999px;padding:1px 8px}
+/* 导出按钮：**推到最后**（`margin-left:auto`）。原来这里是一个「N 轮」徽标，
+   轮数已经进下面的汇总卡片了 ⇒ 徽标删掉、位置留给导出（同一个 slot 不摆两样东西）。 */
+.trace-panel .tp-export{margin-left:auto;font:inherit;font-size:11px;line-height:1;
+  color:var(--c-text-secondary);background:var(--c-surface);cursor:pointer;
+  border:1px solid var(--c-border-light);border-radius:999px;padding:4px 9px;transition:all .15s}
+.trace-panel .tp-export:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-accent)}
+.trace-panel .tp-export:disabled{opacity:.45;cursor:not-allowed}
 
-/* 边界提示行：**常驻**，不可折叠 —— 这三句是读这份数据的前提（尤其 args 不脱敏）。 */
+/* ── 汇总卡片 + 筛选（2026-09-24）──────────────────────────────────────
+   卡片数的是**本线程全部轮次**，筛选只改下面渲染哪几轮 —— 两者不一致时靠
+   `.tp-hit` 那行说明（让计数跟着筛选走，会把"失败调用 3"缩成"1"）。 */
+.trace-panel .tp-card{background:var(--c-surface);border:1px solid var(--c-border-light);
+  border-radius:var(--radius-sm);padding:9px 10px;margin-bottom:10px}
+.trace-panel .tp-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.trace-panel .tp-stat{display:flex;flex-direction:column;align-items:center;gap:1px;
+  padding:2px 0;border-radius:var(--radius-xs)}
+.trace-panel .tp-stat b{font-size:15px;font-weight:700;font-family:var(--font-mono);
+  color:var(--c-text);line-height:1.2}
+.trace-panel .tp-stat span{font-size:10px;color:var(--c-text-muted);white-space:nowrap}
+/* 🔴 **只有非零才上色**：0 是个好消息，给 0 上红底会让人以为出事了。 */
+.trace-panel .tp-stat.hot b{color:var(--c-danger)}
+.trace-panel .tp-stat.hot{background:var(--c-danger-light)}
+.trace-panel .tp-filter{display:flex;align-items:center;gap:6px;margin-top:7px;
+  padding-top:7px;border-top:1px dashed var(--c-border-light)}
+.trace-panel .tp-filter label{display:flex;align-items:center;gap:5px;font-size:11px;
+  color:var(--c-text-muted)}
+.trace-panel .tp-filter select{font:inherit;font-size:11px;color:var(--c-text);
+  background:var(--c-surface-alt);border:1px solid var(--c-border-light);
+  border-radius:var(--radius-xs);padding:2px 4px;cursor:pointer;max-width:120px}
+.trace-panel .tp-hit{margin-left:auto;font-size:10.5px;color:var(--c-text-muted);
+  font-family:var(--font-mono);flex-shrink:0}
+
+/* 「展开前 N 轮 / 只看最新一轮」：整行一条，与 `.tp-call` 同语言但更轻
+   （它是视图开关，不是数据行 —— 做成卡片会让人以为它也是一条记录）。 */
+.trace-panel .tp-more{display:block;width:100%;text-align:center;font:inherit;
+  font-size:11px;color:var(--c-text-secondary);background:none;cursor:pointer;
+  border:1px dashed var(--c-border);border-radius:var(--radius-xs);padding:5px;
+  margin-bottom:2px;transition:all .15s}
+.trace-panel .tp-more:hover{border-color:var(--c-accent);color:var(--c-accent)}
+.trace-panel .tp-loc{margin-left:auto;font:inherit;font-size:10px;line-height:1;
+  color:var(--c-text-muted);background:none;cursor:pointer;flex-shrink:0;
+  border:1px solid var(--c-border-light);border-radius:999px;padding:2px 6px;transition:all .15s}
+.trace-panel .tp-loc:hover{border-color:var(--c-accent);color:var(--c-accent)}
+
+/* 边界提示行：**收成一行 + 可展开**（2026-09-24 用户拍板）。
+   原来是常驻的 5 行 —— 改动是**省地方**，不是降低它的分量：那一行仍是琥珀色
+   （与中性的数据卡片区分开），且收起态自带最要紧的两条（args 不脱敏 / 严禁外发）。
+   ⚠️ 内边距搬到 `>summary` 与 `.tp-note-body` 上：容器带 padding 的话，
+   展开时那五行的缩进会与收起态那一行**对不齐**。 */
 .trace-panel .tp-note{font-size:11px;line-height:1.75;color:var(--c-text-secondary);
   background:var(--c-warning-light);border:1px solid color-mix(in srgb,var(--c-warning) 30%,transparent);
-  border-radius:var(--radius-xs);padding:8px 10px;margin-bottom:12px}
+  border-radius:var(--radius-xs);margin-bottom:12px}
+.trace-panel .tp-note>summary{display:flex;align-items:flex-start;gap:6px;
+  padding:7px 10px;cursor:pointer;list-style:none}
+.trace-panel .tp-note>summary::-webkit-details-marker{display:none}
+.trace-panel .tp-note>summary::before{content:'▸';font-size:10px;color:var(--c-text-muted);flex-shrink:0}
+.trace-panel .tp-note[open]>summary::before{content:'▾'}
+.trace-panel .tp-note-body{padding:0 10px 8px}
 .trace-panel .tp-note strong{font-weight:600}
 .trace-panel .tp-note code{font-family:var(--font-mono);font-size:10.5px;
   background:color-mix(in srgb,var(--c-warning) 12%,transparent);padding:0 3px;border-radius:3px}
@@ -373,6 +448,13 @@ input,select,textarea,button{font-family:inherit}
 .trace-panel .tp-turn summary{display:flex;align-items:center;gap:8px;cursor:pointer;
   list-style:none;font-size:12px;padding:2px 0}
 .trace-panel .tp-turn summary::-webkit-details-marker{display:none}
+/* 轮次那一层原先**没有任何折叠标记**（`list-style:none` 去掉了原生三角，又没补），
+   只能靠"整行可点"自己发现。补上与迭代层同一套 `▸/▾`（2026-09-24）。
+   ⚠️ 两条都必须带 `>`：`.tp-turn summary` 是**后代**选择器，会连里面每一轮的
+   summary 一起选中 —— 用 `>` 钉死"只作用于外层那个 details 的自己那个 summary"。 */
+.trace-panel .tp-turn > details > summary::before{content:'▸';font-size:10px;
+  color:var(--c-text-muted);flex-shrink:0}
+.trace-panel .tp-turn > details[open] > summary::before{content:'▾'}
 .trace-panel .tp-status{font-size:10.5px;padding:1px 7px;border-radius:999px;flex-shrink:0;
   border:1px solid transparent}
 .trace-panel .tp-status.ok{background:var(--c-success-light);color:#0b7a5b;border-color:color-mix(in srgb,var(--c-success) 30%,transparent)}
@@ -388,9 +470,44 @@ input,select,textarea,button{font-family:inherit}
 
 .trace-panel .tp-sec{font-size:10.5px;font-weight:600;letter-spacing:.4px;color:var(--c-text-muted);
   margin:10px 0 5px}
-.trace-panel .tp-round{margin-bottom:6px}
-.trace-panel .tp-round-head{font-size:11px;color:var(--c-text-secondary);font-weight:600;
-  padding:2px 0 3px}
+/* 迭代分组：`<details>` 的 summary 就是原先那行「第 N 轮」文字（2026-09-24 改成可折叠）。
+   🔴 这里**一律用子选择器 `>`**（下面几条也是），所以 `class="tp-round"` 必须挂在
+   `<details>` **自己身上**，⛔ 不能外面再套一个 div —— 那种写法**不报错**，
+   只是这几条规则全都匹配不到（折叠标记、粗体、缩进静悄悄消失）。
+   与上层 `.tp-turn summary`（**后代**选择器，可以隔着 wrapper div）是两种形态，
+   ⛔ 别看着那边"套了 div 也没事"就照搬过来。 */
+/* 🔴 每轮一条**彩色左边条**（2026-09-24 用户要求）：连着往下滚时，
+   「这一段属于第几轮」靠颜色分辨，不必再回去读轮号。
+   ⚠️ 颜色只表示**"这一轮里的第几段"**（按出现顺序取模），⛔ 不是语义字段 ——
+   `第 N 轮` 那个数字才是。老数据（`iter` 为 null）也照样按顺序取色。
+   ⚠️ 五个色都是**中间调**：白底上不发飘、深色底上不发暗，所以**不需要**
+   `[data-theme="dark"]` 再覆盖一组 —— ⛔ 别为此加。 */
+.trace-panel .tp-round{margin-bottom:6px;border-left:3px solid var(--rc,var(--c-border));
+  padding-left:9px}
+.trace-panel .tp-round.rc0{--rc:#4f6ef7}
+.trace-panel .tp-round.rc1{--rc:#8b5cf6}
+.trace-panel .tp-round.rc2{--rc:#06b6d4}
+.trace-panel .tp-round.rc3{--rc:#ec4899}
+.trace-panel .tp-round.rc4{--rc:#64748b}
+.trace-panel .tp-round > summary{display:flex;align-items:center;gap:7px;cursor:pointer;
+  list-style:none;font-size:11px;font-weight:600;color:var(--c-text-secondary);padding:2px 0 3px}
+.trace-panel .tp-round > summary::-webkit-details-marker{display:none}
+/* 折叠标记用**换字符**而不是 `transform: rotate()`：两个字符直接把两个状态写死，
+   不必去推理旋转方向与基线偏移。`.tp-note` 那个收起/展开的标记是同一套做法。 */
+.trace-panel .tp-round > summary::before{content:'▸';font-size:9px;flex-shrink:0;
+  color:var(--c-text-muted)}
+.trace-panel .tp-round[open] > summary::before{content:'▾'}
+.trace-panel .tp-round-n{flex-shrink:0}
+.trace-panel .tp-round-c{font-weight:400;color:var(--c-text-muted);flex-shrink:0}
+/* summary 是粗体，那块状态胶囊**不跟着粗**（同一颗胶囊在外层是非粗的，
+   粗起来会显得比外层的"已完成"更重，而它是下一级的信号）。 */
+.trace-panel .tp-round > summary .tp-status{font-weight:400}
+/* 缩进阶梯（2026-09-24 用户说"看上去还是扁平的"）：
+   `.tp-sec` 栏宽 0 → 左边条 0~3 → 轮标题 12（= 3 + 下面那句 padding 9）
+   → 工具卡盒 20（+8）→ 卡内文字 30（+2 边框 +8 内边距）。
+   ⚠️ 卡片自己那条左边框（成功绿 / 失败红）**保留** —— 与颜色条是两个层次的东西
+   （条 = 哪一轮，框 = 这一调成功没有），别为了"少一条竖线"把它去掉。 */
+.trace-panel .tp-round > .tp-call{margin-left:8px}
 .trace-panel .tp-call{background:var(--c-surface);border:1px solid var(--c-border-light);
   border-left:2px solid var(--c-success);border-radius:var(--radius-xs);
   padding:6px 8px;margin-bottom:4px}
@@ -515,14 +632,39 @@ body.col-resizing iframe{pointer-events:none}
 .cfg-tool{display:flex;align-items:center;gap:7px;padding:5px 0;
   font-size:11.5px;border-top:1px solid var(--c-border-light)}
 .cfg-tool:first-of-type{border-top:0}
-/* 恒为禁用（见 `AgentConfigPanel.vue` 里那段说明）：后端还没回停用态，
-   这个框**画不出真实状态**，所以它必须看起来就点不动。 */
-.cfg-tool input[type=checkbox]{flex-shrink:0;cursor:not-allowed;opacity:.55}
+/* 勾选框现在是**真能点的**（步 2 接上了停用表）。
+   ⚠️ 别再把 `not-allowed` 写在无条件的选择器上 —— 那会让一个能点、点了有用的框
+   看起来点不动（上一版就是这样，当时框确实是禁用的，理由已随停用态一起作废）。 */
+.cfg-tool input[type=checkbox]{flex-shrink:0;cursor:pointer}
+/* 只有**真正点不动**的那种才给 not-allowed：知识库勾满上限后的未勾选项
+   （模板里 `:disabled`，两者是同一条判据）。 */
+.cfg-tool input[type=checkbox]:disabled{cursor:not-allowed}
+/* 置灰 = 这一行「现在不是开着的」：技能=已停用，知识库=到上限后不能再选。
+   ⚠️ 技能那行**虽然灰但框仍可点** —— 点它就是重新启用，这是唯一的恢复手段。 */
+.cfg-tool.off{opacity:.6}
+/* 面板上那种「不是报错、但必须知道」的实话（如多库检索配置的已知代价）。
+   ⛔ 别用 `.cfg-miss`（黄底警告）—— 那不是施工未完成，也不是错误；染色会让
+   用户去"处理"一件他处理不了的事。 */
+.cfg-note{font-size:11px;color:var(--c-text-muted)}
 .cfg-tool-nm{color:var(--c-text)}
+/* 知识库那一行的文件夹名：只是为了分辨重名的库，⛔ 不抢名字的视觉权重。 */
+.cfg-tool-fd{font-size:10.5px;color:var(--c-text-muted)}
 .cfg-tool code{font-family:var(--font-mono);font-size:10.5px;color:var(--c-text-muted)}
 .cfg-tag{margin-left:auto;flex-shrink:0;font-size:10px;padding:0 6px;border-radius:999px;
   border:1px solid var(--c-border-light);color:var(--c-text-muted);background:var(--c-surface-alt)}
 .cfg-tag.hi{color:var(--c-warning-text);background:var(--c-warning-light);border-color:color-mix(in srgb,var(--c-warning) 30%,transparent)}
+/* 知识库行上的 ⚠ 用 `inline` 取消 `.cfg-tag` 的 `margin-left:auto`。
+   🔴 那个 auto 是给**技能行**的（一行一个标签，顶到行尾、与"停用"语义对得上）；
+   知识库行要的是 `库名 · 文件夹 · ⚠ · id` **顺序读下来** ——
+   跟着 auto 会让 ⚠ 和它右边的 id 一起被推到行尾，标签看起来在修饰 id。 */
+.cfg-tag.inline{margin-left:0}
+/* ⚠️ 这里**故意**用了黄色（`.cfg-tag.hi`），与上面 `.cfg-note` 那条"别用 `.cfg-miss`"
+   的纪律不冲突：那条纪律禁的是**用户处理不了**的事（多库检索配置），着色只会让人瞎忙；
+   而这个标记说的是一件**逐行、用户当场就能处置**的事（"这个库在这里勾了也没用"）。
+   有一条判据就够：**这个标记指向的动作，用户做得到吗。** */
+/* 「（默认）」——库名后面的括注，**不是**标签：它修饰的是名字本身，
+   所以 ⛔ 不能 `margin-left:auto`（会飘到行尾去修饰 id）。 */
+.cfg-kb-def{flex-shrink:0;font-size:10.5px;color:var(--c-text-muted)}
 
 /* ══ 任务（阶段 2：`TaskCard.vue` / `TasksView.vue` / 对话里的任务区）══════
    「事中」这一层的三个落点共用一套样式：气泡里的控制面、钉在对话下方的

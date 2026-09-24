@@ -40,7 +40,12 @@ class ToolCtx:
     db_name: str | None = None
     db_names: list[str] | None = None
     # 以下走 NLQueryRequest 的既有字段（run_pipeline 从 req 读它们）
-    kb_id: str | None = None
+    # 🔴 `kb_id` 是**联合类型**，不是笔误：`folder_id` 那条路径**今天就在往里塞列表**
+    # （`tools.py::_kb_search` 的 folder 分支把文件夹下全部库展开后赋值），
+    # 而工作台左栏的「多选知识库」也走同一条路。注解原先写的是 `str | None`，
+    # 一直是**漏的**（类型上说不通，运行时靠 `test_retrieve` 本来就收列表而侥幸成立）
+    # ⇒ 本批顺手订正，别看到它就把调用方"改回"单值。
+    kb_id: str | list[str] | None = None
     folder_id: str | None = None
     enable_masking: bool = False
     max_rows: int | None = None

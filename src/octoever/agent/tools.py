@@ -950,6 +950,75 @@ def builtin_tool_catalog() -> list[dict]:
             for s in TOOL_REGISTRY.values() if space_toggleable(s)]
 
 
+def configurable_builtins(tenant_id: str) -> list[dict]:
+    """工作台左栏「技能」组的**可配置目录** —— 与 `builtin_tool_catalog` 同一份名单，
+    外加每个工具的**停用态**。
+
+    ## 🔴 为什么必须与 `build_tools` 的返回值分开（这一步决定了整个特性的形状）
+
+    `build_tools` **在装配时就把停用的工具滤掉了**（那个函数的最后一行）：
+    一个被停用的工具**不在**它的返回值里。所以左栏若照 `GET /agent/tools` 的 `tools`
+    画，**停用一个 ⇒ 那一行从界面上消失 ⇒ 再也没有勾回来的入口** ——
+    用户会以为"这个东西本来就没有"，而这正是最难查的一类静默失效。
+
+    ⇒ 目录投影必须是**另一条路**：从 `TOOL_REGISTRY`（平台有什么，恒定）
+    而不是从 `specs`（这次装了什么，会变）取。
+
+    ## 与 `builtin_tool_catalog()` 的两处**有意**差别
+
+    1. **多回 `readonly` / `side_effect` / `disabled` 三个字段** —— `builtin_tool_catalog`
+       被 `tests/test_agent_tools.py` 钉死为**恰好** `{name, description}`
+       （超管门户的 chip 只要名字）。本函数是给**要画勾选框的界面**用的，不是同一个用途。
+    2. ⛔ 但**名单的筛法一字不改**：同样 `space_toggleable`、同样**不过模块闸门**
+       （理由见 `builtin_tool_catalog` 的 docstring：停用表是运营裁剪，应当在模块开通
+       **之前**就能操作）。⇒ 界面可能列出几个当前模块没开的工具，那是**如实**的
+       「平台有、你还没开」，⛔ 别在这里加一层 `feats` 把它藏起来 ——
+       藏起来之后「模块一开它就自动是停用的」这件事就没有任何地方能看见了。
+
+    ⚠️ `side_effect` 原样回吐（内置工具恒 `""`），**判"高危"的活儿不在这里**：
+    那是前端按 `readonly` 做的（见 `AgentConfigPanel.vue`）。本函数不产出
+    「是不是高危」这种派生结论 —— 一个字段两个地方各解释一次，就会出现
+    「界面说高危、装配说只读」这种没人查得动的分歧。
+
+    ## 🔴 于是「高危」标在**结构上**永远画不出来 —— 这是如实，不是漏做
+
+    `space_toggleable(s)` 的判据就是 `bool(s.readonly)`（见上面那个函数）。
+    ⇒ 一份进来就要**先过它**的名单里，`readonly` **恒为 `True`** ⇒
+    界面那个「高危 / 普通」标会**恒读「普通」**。
+
+    而这不是"今天恰好如此"：写工具**不该**出现在这张表里。它们的闸门是
+    **装配闸门**（`build_tools` 最后那一行的 `space_toggleable(s)`，§3.4：
+    「非只读的内置工具在有人工确认闸门之前一律不装配」），不是这张停用表 ——
+    给一个永远不会被装配的工具画勾选框，正是 `space_toggleable` 的 docstring
+    点名要避免的那种「点了没有任何作用的 chip」。
+
+    ⇒ 前端照 `readonly` 判高危**是对的**，它会在**哪天 `space_toggleable` 放宽到
+    写工具（= P1/P2 的写工具落地 + `needs_approval` 接线）时自动亮起来**。
+    ⛔ 别为了"让橙标出现"把写工具塞进这张表，也别造一个恒 `false` 的
+    `needs_approval` 字段回吐给界面 —— 那两样都会让一个**将来**才成立的状态
+    看起来像**现在**已经处理好了。
+    """
+    off = disabled_builtins(tenant_id)
+    return [{"name": s.name, "description": s.description,
+             "readonly": bool(s.readonly),
+             "side_effect": s.side_effect,
+             "disabled": s.name in off}
+            for s in TOOL_REGISTRY.values() if space_toggleable(s)]
+
+
+def disabled_builtins(tenant_id: str) -> frozenset[str]:
+    """本空间**停用了**哪些内置工具（裸名）。**缺键 / 读不到 ⇒ 空集（全开）**。
+
+    这是 `_tools_off` 的**公开别名** —— 加它只为一件事：让「装配用的那一份」与
+    「界面画的那一份」**是同一次读**。若路由层另调一次 `builtin_tools_off`，
+    两边各读各的缓存，就会出现「`GET /agent/tools` 说它停了、而这一轮其实还挂着」
+    那种只有对着日志才看得出的漂移。
+
+    ⚠️ 它**绝不抛**（`_tools_off` 内部已经吞掉一切并回落全开，见那个函数的 docstring）。
+    """
+    return _tools_off(tenant_id)
+
+
 #: 🔴 **内置工具 → 超时档的配置键名**（不是值）。D9 把这张表搬来与 `ToolSpec` 同处，
 #: 理由是「加一个内置工具」应当只动一处 —— 而漏动的症状是**静默落进 30s 的 KB 档**：
 #: 对 `sql_query` 那是必然顶穿（它内含 `sql_timeout(30) + sql_fix_timeout(45)` 的

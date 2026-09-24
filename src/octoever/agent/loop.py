@@ -30,8 +30,14 @@
 
 它只支持**纯文本补全**：直打 `llm.async_client.create()`，**不带 tools**。
 agent 的每一轮都要能返回 `tool_calls`，所以只能走 langchain 的 `astream`。
-代价：deepseek 的 `reasoning_content` 在 langchain 流式里被剥掉 ⇒
-**agent 的思考过程不展示**（P0 接受；数据问答那条路的 reasoning 不受影响）。
+
+⚠️ 2026-09-24 订正：原先接着写的是「代价：`reasoning_content` 在 langchain 流式里
+被剥掉 ⇒ agent 的思考不展示」。**前半句对，后半句错** —— 剥掉它的是
+langchain-openai 的**转换函数**，不是 `astream` 本身，而那一层可以覆写。
+现在 `_build_llm` 用 `_ReasoningPreservingChatOpenAI` 把字段接回 `additional_kwargs`，
+`_reasoning_of` 再读出来 ⇒ **agent 这一路也有思考了**。
+⛔ 别照旧注释认定"agent 拿不到 reasoning"：那是把一个**可以改的实现细节**
+当成了**通道的固有性质**。取舍与实核依据见该类 docstring。
 """
 
 from __future__ import annotations
@@ -153,40 +159,55 @@ def _agent_sys_prompt(tenant_id: str) -> str:
 # ═══════════════════════════════════════════════════════════
 
 def _mk_delta_cb(step: int, emit: Callable[[dict], None],
-                 state: dict) -> Callable[[str], None]:
+                 state: dict) -> Callable[[str, str], None]:
     """造 `llm_delta` 回调 —— 推出去的**事件字典**与 `api/pipeline.py` 逐字同形，前端才复用得上。
 
-    ⚠️ 回调**本身**只收一个 `text`（pipeline 那个是 `(text, reasoning)`）：deepseek 的
-    `reasoning_content` 在流里已被剥掉，这里没有 reasoning 可推，事件里恒为空串。
+    🔴 回调签名是 **`(reasoning, text)`**，与 `api/pipeline.py:362` 和
+    `api/routes_query.py:656` 的同名回调**同序**（那两处也是 `_cb(reasoning, text)`）。
+    ⛔ 别调成 `(text, reasoning)`：两个都是 str、不会报错，只会把思考当答案推给前端。
+
+    🆕 2026-09-24：**思考真的有内容了**（`_reasoning_of` + `_ReasoningPreservingChatOpenAI`），
+    所以从一个缓冲（只看 text）变成两个：二者**各自攒够 `_DELTA_FLUSH` 就一起发**。
+    这是复用前端渲染的前提 —— 前端对 `llm_delta` 的累加是 `answer += text` /
+    `thinking += reasoning`，两路都必须**只发增量、不重发**。
+
+    ⚠️ 攒批**规则本身与 pipeline 不同**，是有意的：那边判的是
+    `len(buf) - rl >= 40`，而 `rl` 记的是**重置前**的长度（`api/pipeline.py:369`）
+    ⇒ 实际阈值随缓冲增长而变大（第二次实际要 160 字才发）。它只是让事件更稀，
+    不是缺陷，但也没必要复制过来 —— 这里沿用 agent 原来的**绝对阈值**
+    （`len(buf) >= 40`，重置即归零），语义直白。⛔ 别为了"两边同形"去改任一边。
 
     `state["full"]` 累积本轮全文，供整体超时时交出「已生成的部分」而不是空串。
     """
-    def _cb(text: str) -> None:
-        if not text:
-            return
-        state["full"] += text
-        state["buf"] += text
-        if len(state["buf"]) >= _DELTA_FLUSH:
+
+    def _cb(reasoning: str, text: str) -> None:
+        if reasoning:
+            state["rbuf"] += reasoning
+        if text:
+            state["full"] += text
+            state["tbuf"] += text
+        if len(state["rbuf"]) >= _DELTA_FLUSH or len(state["tbuf"]) >= _DELTA_FLUSH:
             emit({"stage": "llm_delta", "phase": "agent", "step": str(step), "cand": 0,
-                  "reasoning": "", "text": state["buf"]})
-            state["buf"] = ""
+                  "reasoning": state["rbuf"], "text": state["tbuf"]})
+            state["rbuf"], state["tbuf"] = "", ""
     return _cb
 
 
 def _flush_delta(state: dict, emit: Callable[[dict], None], step: int) -> None:
-    """把攒批里**剩下的尾巴**推出去。
+    """把攒批里**剩下的尾巴**推出去（text 与 reasoning 各一条）。
 
     ⚠️ 这是对 `api/pipeline.py` 的**有意改进**：那边的 `_mk_llm_delta_cb` 只在攒够
     40 字符时推，轮末不足 40 字节的尾巴**直接丢掉**。对数据问答影响小（用户在等完整
     结果），但 agent 的答案就是这一轮的全文 —— 丢了尾巴 = 流式看到的答案**少几个字**，
     而 `done` 载荷又是完整的 ⇒ 前后对不上。补这一下，让
-    `"".join(所有 delta) == answer` 成为一条恒等式（用例钉死）。
+    `"".join(所有 delta 的 text) == answer` 成为一条恒等式（用例钉死）。
     """
-    if not state.get("buf"):
+    if not state.get("tbuf") and not state.get("rbuf"):
         return
     emit({"stage": "llm_delta", "phase": "agent", "step": str(step), "cand": 0,
-          "reasoning": "", "text": state["buf"]})
-    state["buf"] = ""
+          "reasoning": state["rbuf"], "text": state["tbuf"]})
+    state["rbuf"] = ""
+    state["tbuf"] = ""
 
 
 async def _stream_round(llm, messages: list, on_delta) -> AIMessage:
@@ -195,13 +216,19 @@ async def _stream_round(llm, messages: list, on_delta) -> AIMessage:
     🔴 必须用 `+` 累积而不是取最后一块：`usage_metadata` 只挂在**最后那一块**上，
     而它要靠 `AIMessageChunk.__add__` 的合并才能落到累积结果里 ——
     直接取 `chunks[-1]` 会丢掉前面所有轮次的内容，不累积则丢掉 usage（记不了账）。
+
+    🔴 `on_delta` 的签名是 **`(reasoning, content)`**，与 `api/pipeline.py` /
+    `api/routes_query.py` 的同名回调**同序**（那两处也是 `_cb(reasoning, text)`，
+    也是 `astream_completion` 的 `on_chunk(r, c)`）—— ⛔ 别写成 `(content, reasoning)`：
+    两个 str 不会报错，只会把思考显示成答案、答案显示成思考。
     """
     acc: AIMessage | None = None
     async for chunk in llm.astream(messages):
         acc = chunk if acc is None else acc + chunk
         content = _text_of(chunk)
-        if content:
-            on_delta(content)
+        reasoning = _reasoning_of(chunk)
+        if content or reasoning:
+            on_delta(reasoning, content)
     if acc is None:
         # 空流：不能返回 None（调用方要读 .tool_calls）。给一个空 AI 消息，
         # 让它走「无 tool_calls ⇒ 这就是答案」的退化路径，最后由空答案文案兜住。
@@ -218,6 +245,24 @@ def _text_of(msg: Any) -> str:
         return "".join(c.get("text", "") for c in content
                        if isinstance(c, dict) and c.get("type") in (None, "text"))
     return str(content or "")
+
+
+def _reasoning_of(msg: Any) -> str:
+    """取这一块的**思考增量**（deepseek 的 `reasoning_content`）。
+
+    🆕 2026-09-24 之前这里恒为空 —— 当时记的理由是「langchain 流式把
+    `reasoning_content` 剥掉了」。**那半句是对的，结论却是错的**：剥掉它的是
+    langchain-openai 的转换函数，不是 `astream`；`_build_llm` 现在用
+    `_ReasoningPreservingChatOpenAI` 覆写那一层把字段接回 `additional_kwargs`
+    （取舍与实核依据见该类 docstring）。所以这里**直接读那个键**。
+
+    ⚠️ **只对 OpenAI 兼容通道有效**：anthropic / ollama 恒取不到 ⇒ 返回空串，
+    面板上就是思考区不出现。⛔ 别去 `content` 的块里翻替代品：思考与正文混流后
+    前端会把思考当成答案的一部分显示 —— 那是**编造**，比没有更糟。
+    """
+    ak = getattr(msg, "additional_kwargs", None) or {}
+    r = ak.get("reasoning_content")
+    return r if isinstance(r, str) else ""
 
 
 # ═══════════════════════════════════════════════════════════
@@ -1070,7 +1115,9 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     unfinished = ""
     max_iters = max(1, int(settings.agent_max_iters))
     total_timeout = float(settings.agent_total_timeout)
-    state = {"full": "", "buf": ""}
+    # `full` = 本轮全文（超时交出用）；`tbuf`/`rbuf` = 尚未发射的正文/思考增量
+    # （各自攒够 `_DELTA_FLUSH` 就一起发，见 `_mk_delta_cb`）。
+    state = {"full": "", "tbuf": "", "rbuf": ""}
     # ⚠️ `controllable` 已在**恢复分支之前**定义（那里要用它决定读不读人工决定）。
 
     try:
@@ -1081,7 +1128,8 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                 if controllable:
                     control.raise_if_requested(store, task_id)
                 state["full"] = ""
-                state["buf"] = ""
+                state["tbuf"] = ""
+                state["rbuf"] = ""
                 try:
                     acc = await _stream_round(llm, messages, _mk_delta_cb(i, emit, state))
                     _flush_delta(state, emit, i)

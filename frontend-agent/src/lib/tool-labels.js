@@ -28,11 +28,11 @@ export const TOOL_LABELS = {
 
 export function labelOf(name) { return TOOL_LABELS[name] || name }
 
-/* 内置 / 外部的**唯一判别式是名字前缀**（`mcp_ext/loader.py` 装配时统一加 `mcp__`）。
- *
- * 🔴 别拿 `side_effect` 或 `readonly` 当判别式：`GET /agent/tools` 只回
- * `name / description / readonly / side_effect` 四个字段，而**内置工具没有 `side_effect`**
- * （回落空串）—— 那是"对方没表态"，不是"它是内置的"。用空串判会把
- * 「外部的、但对方没声明只读性」的那批误判成内置工具，而那恰恰是最该提醒的一批。
- */
-export function isBuiltinTool(t) { return !String(t.name || '').startsWith('mcp__') }
+/* 🔴 这里**曾经**有一个 `isBuiltinTool(t) = !name.startsWith('mcp__')`（按名字前缀判内置）。
+   步 2 之后它**已删除**，因为它成了一个**陷阱**：按前缀判只是一条启发式，而
+   `GET /agent/tools` 的 `configurable` 是服务端从 `TOOL_REGISTRY` 投影出来的
+   **权威口径**（还带 `readonly`，并按 `space_toggleable` 筛过）。
+   留着两条口径，下一个人问"哪些是内置工具"会得到**两个不同的答案**。
+   ⇒ 要这类信息就去读那个字段（`stores/app.js::builtinCatalog`），⛔ 别再按名字猜。
+   ⚠️ 顺带记着一条仍成立的教训：`tools` 那四个字段**判不出内置/外部** ——
+   内置工具没有 `side_effect`（回落空串），那是"对方没表态"，不是"它是内置的"。 */

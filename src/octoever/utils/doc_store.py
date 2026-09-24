@@ -1342,6 +1342,59 @@ async def drain_doc_processes(timeout: float = 30) -> int:
     return len(cancelled)
 
 
+def owned_kb_ids(tenant_id: str, kb_ids: list[str] | None) -> list[str]:
+    """从一批候选 kb_id 里挑出**确实属于这个租户**的那些（**保序**）。
+
+    与 `resolve_folder_kb_ids` 同形、同租户过滤，差别只在「按 `folder_id` 查」还是
+    「按 id 白名单查」。
+
+    ## 🔴 为什么必须有这个函数（而不是"查不到就返回空"）
+
+    `get_config(外来 id)` **不报错** —— 它在 `KnowledgeBase` 里查不到那一行，
+    就静默回落旧全局配置、再回落默认值（见本文件 `get_config` 的三段回退）。
+    对**配置读取**那是合理的（少个库不该让检索整体失败），但对**归属**是致命的：
+    「这个 id 不属于我」与「这个 id 不存在」在返回值上**长得一模一样**，
+    调用方**没有任何办法**从结果里发现越权。
+
+    所以归属校验必须**显式**做一次，用**真实租户**去查，结论只有「在 / 不在」。
+
+    ## 两个调用点，两种失效形态（都必须是这一个实现）
+
+    - **写侧**（`PUT /api/v1/agent/config`）：`set(候选) - set(owned)` 非空 ⇒ **400**
+      并指名哪几个不属于本空间。用户当场知道要改什么。
+    - **读侧**（`api/routes_agent.py::_build_ctx`）：取**交集**。配置里的库被删了、
+      或被移到了别的空间 ⇒ **静默收窄**，绝不把外空间的 id 传进检索路径，
+      也绝不让一次陈旧的配置把整轮问答打成 500。
+
+    ⚠️ **不校验"这些库有没有内容 / 能不能检索"** —— 那是检索侧的事。
+    本函数只回答一个问题：**在不在这个租户名下**。
+    """
+    ids = [k for k in (kb_ids or []) if isinstance(k, str) and k]
+    if not ids:
+        return []
+    from ..models.base import get_meta_session
+    from ..models.kb import KnowledgeBase
+    session = get_meta_session()
+    try:
+        rows = session.query(KnowledgeBase.id).filter(
+            KnowledgeBase.tenant_id == tenant_id,
+            KnowledgeBase.id.in_(ids),
+        ).all()
+        owned = {r[0] for r in rows}
+        # 🔴 保序 + 去重：调用方拿到的顺序就是它传进来的顺序（勾选顺序对用户有意义），
+        # 而 `.in_()` 的返回顺序由数据库决定、不可依赖。去重是因为 in_ 天然去重，
+        # 而输入可能带重复 ⇒ 不判的话「传了 3 个回来 2 个」会看起来像丢了一个库。
+        seen: set[str] = set()
+        out: list[str] = []
+        for k in ids:
+            if k in owned and k not in seen:
+                seen.add(k)
+                out.append(k)
+        return out
+    finally:
+        session.close()
+
+
 def resolve_folder_kb_ids(tenant_id: str, folder_id: str) -> list[str]:
     """文件夹 → 其下全部知识库 id 列表（跨库检索用）。
 

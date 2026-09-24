@@ -4,84 +4,189 @@
        业务版驾驶舱要另起一份（阶段 3），**别把这个直接改造成那个** ——
        两者的读者不同（这里是排障的人，那里是业务用户），要求的安全边界也不同。
 
-       🔴 它**不做**"反思/思考"视图。不是没做，是**没有数据源**：
-       `loop.py:29-34` 明写 agent 每轮必须能返回 `tool_calls` ⇒ 只能走 langchain 的
-       `astream`，而 deepseek 的 `reasoning_content` 在那条路径上被剥掉（P0 有意接受）
-       ⇒ SSE 恒发 `"reasoning": ""`。所以面板上摆一个"思考"区只会永远空着，
-       那比不做更糟：看的人会以为"模型没思考"。理由写在面板顶部。 -->
+       🔴 它**不做**"反思/思考"视图 —— 这条 **2026-09-24 之后仍然成立**，但理由换了：
+       旧理由是"后端恒发 `reasoning: ""`"（那条结论是**错的**，见 `loop.py` 模块头订正：
+       被剥掉的是 langchain-openai 的转换层，不是通道性质，现在已接回）。
+       新理由是**这份数据本身的性质**：思考是**轮次级、且不落库**的 ——
+       `trace` 的每一行只有 `tool/iter/args/ok/elapsed_ms/summary`，没有思考；
+       思考只在实时那一轮经 SSE 推给**对话流**（`ChatView` 里那张「模型思考」卡）。
+       ⇒ 面板这里按轮次摆一个"思考"区，对**历史轮次**永远只能是空的，
+       那比不做更糟：看的人会以为"模型没思考"。边界行里如实写着。 -->
   <aside class="trace-panel">
     <div class="tp-head">
-      <h3>执行轨迹</h3>
-      <span class="tp-badge">{{ turnCount }} 轮</span>
+      <!-- 🔴 标题是「Trace 观测」，**不是**「执行轨迹」—— 2026-09-24 用户改的。
+           那个旧名字在 `docs/agent-workbench-design.md` 里曾经是**有意保留**的
+           （「面板自己那一层的含义仍然准确」），所以那两处记录也一并订正了；
+           ⛔ 别照旧文档把它改回去。
+           ⚠️ 正文里「执行轨迹回放」那句**不动** —— 它说的是**这份数据的性质**
+           （已发生事实的回放，无暂停/续跑），与标题叫什么是两件事。 -->
+      <h3>Trace 观测</h3>
+      <!-- 导出**永远导全部轮次**（`turn_count` 与筛选无关）—— ⛔ 别改成"导出你看到的那几行"：
+           筛完再导，拿到的文件会**静默**缺掉没命中的那些，而排障恰恰要看全量。
+           当前筛选只作为 `filter_at_export` 记进文件（"导出时你在看什么"）。 -->
+      <button class="tp-export" :disabled="!turns.length" @click="doExport"
+              title="导出本线程**全部**轮次的 trace（当前筛选不影响导出范围）">导出 JSON</button>
     </div>
 
-    <!-- 边界提示行：常驻，不是可折叠的说明。每一句都是**读这份数据时必须知道的事**，
-         漏一句就会得出错误结论（尤其「截断 ≠ 脱敏」那句：
-         看到一段短摘要会以为它被脱敏处理过了，其实只是被截断了）。
-         措辞与 `docs/agent-cockpit-plan.md` §1.5、§1.2 的边界表**同义**，改一处要回去看那两处。 -->
-    <div class="tp-note">
-      <div>· 这是<strong>执行轨迹回放</strong>，不是任务规划器 —— 看到的都是<strong>已经发生的事实</strong>；无暂停/续跑。</div>
-      <div>· <strong>截断 ≠ 脱敏</strong>：<code>args</code> <strong>从不脱敏</strong>（只截 160 字）；
-        <code>summary</code> 截 120 字，是否脱敏取决于该能力包配没配掩码规则，未配（默认）就是原文。</div>
-      <div>· 只看得到<strong>你自己的线程</strong>（服务端按租户 + 用户过滤，超管也不例外）。</div>
-      <div>· <strong>没有「模型思考」</strong>：后端当前不回吐 reasoning，这一栏不存在是有意的。</div>
-      <div>· <strong>严禁交付给业务操作人员查看。</strong></div>
-    </div>
+    <!-- 边界提示行：**收成一行、可展开**（2026-09-24 用户拍的）。
+         每一句都是**读这份数据时必须知道的事**，漏一句就会得出错误结论
+         （尤其「截断 ≠ 脱敏」那句：看到一段短摘要会以为它被脱敏处理过了，
+         其实只是被截断了 —— 实核在 `agent/loop.py::_brief_text`，
+         它**只截断、零掩码**；而 `_run_post_process` 只在能力包配了掩码时才改 summary）。
+
+         🔴 **收起态那一行必须自带最要紧的两条信号**（args 从不脱敏 / 严禁外发），
+         ⛔ 不能只写「ⓘ 边界说明」：折叠着 = 没人会展开，而这两条恰恰是
+         **"看错了也不会去查文档"** 的那一类 —— 剩下的三条读错顶多是想偏，
+         这两条读错是**把明文数据发出去**。措辞与 `docs/agent-cockpit-plan.md`
+         §1.5、§1.2 的边界表**同义**，改一处要回去看那两处。 -->
+    <details class="tp-note">
+      <summary>
+        <span>5 条边界：<strong>args 从不脱敏</strong> · <strong>严禁外发</strong></span>
+      </summary>
+      <div class="tp-note-body">
+        <div>· 这是<strong>执行轨迹回放</strong>，不是任务规划器 —— 看到的都是<strong>已经发生的事实</strong>；无暂停/续跑。</div>
+        <div>· <strong>截断 ≠ 脱敏</strong>：<code>args</code> <strong>从不脱敏</strong>（只截 160 字）；
+          <code>summary</code> 截 120 字，是否脱敏取决于该能力包配没配掩码规则，未配（默认）就是原文。</div>
+        <div>· 只看得到<strong>你自己的线程</strong>（服务端按租户 + 用户过滤，超管也不例外）。</div>
+        <div>· <strong>没有「模型思考」栏</strong>：思考**不落库**（只在实时那一轮推给左边对话流），
+          `trace` 的每一行也不带它 ⇒ 历史轮次无从还原。它是有意不做的，不是漏了。</div>
+        <div>· <strong>严禁交付给业务操作人员查看。</strong></div>
+      </div>
+    </details>
 
     <div v-if="!turns.length" class="tp-empty">
       还没有可看的轨迹 —— 问一句话，这里会显示它调了什么工具、哪一步失败了。
     </div>
 
-    <div v-for="(t, i) in turns" :key="i" class="tp-turn">
-      <!-- 最新的那一轮默认展开，历史折叠（<details> 是原生元素，零依赖、零状态） -->
-      <details :open="i === turns.length - 1">
-        <summary>
-          <span class="tp-status" :class="t.cls">{{ t.statusText }}</span>
-          <span class="tp-sum-line">
-            {{ t.iters }} 轮 · {{ t.ms }} ms · 工具 {{ t.rows.length }} 次
+    <template v-else>
+      <!-- ── 汇总卡片 ────────────────────────────────────────────────────
+           🔴 **它数的是本线程全部轮次，与上面的筛选无关** —— 筛选只改下面渲染哪几轮。
+           让计数跟着筛选走的话，「失败调用 3」会在筛成 1 轮后变成「1」，
+           而那个 3 正是要人看见的东西。两者不一致时由 `tp-hit` 那行说明。
+           4 个数字**逐个都来自 trace 本身**，不在前端另算口径（跨租户的那一份在
+           `agent/stats.py`）。 -->
+      <div class="tp-card" title="本线程全部轮次的计数 —— 与下面的筛选无关">
+        <div class="tp-stats">
+          <div class="tp-stat"><b>{{ turns.length }}</b><span>轮</span></div>
+          <div class="tp-stat"><b>{{ sum.calls }}</b><span>工具调用</span></div>
+          <div class="tp-stat" :class="{ hot: sum.fails }"><b>{{ sum.fails }}</b><span>失败调用</span></div>
+          <div class="tp-stat" :class="{ hot: sum.bad }"><b>{{ sum.bad }}</b><span>未得出结论</span></div>
+        </div>
+        <div class="tp-filter">
+          <label>
+            <span>筛选</span>
+            <select v-model="filter">
+              <option v-for="(label, k) in FILTERS" :key="k" :value="k">{{ label }}</option>
+            </select>
+          </label>
+          <span v-if="filter !== 'all'" class="tp-hit">
+            命中 {{ shown.length }} / 共 {{ turns.length }} 轮
           </span>
-        </summary>
+        </div>
+      </div>
 
-        <!-- 「未得出结论」的**原文**照摆，不在前端重新分桶：分桶口径只在服务端
-             （`agent/stats.py`）有一份，这里再写一份就会两处漂移。 -->
-        <div v-if="t.unfinished" class="tp-why">{{ t.unfinished }}</div>
-        <div v-if="t.err" class="tp-why err">{{ t.err }}</div>
+      <div v-if="!shown.length" class="tp-none">
+        没有符合「{{ FILTERS[filter] }}」的轮次 —— 本线程共 {{ turns.length }} 轮，切回「全部轮次」看。
+      </div>
 
-        <!-- 1. 执行时序：**按轮次分组**。"同一轮调了两个"与"两轮各调一个"
-             在扁平时序上长得一样，而排障时这个区别是第一个要看的
-             （哪一轮开始走偏）。`iter` 是阶段 1 才加进 trace 的 ⇒ 老数据没有它。 -->
-        <div class="tp-sec">执行时序</div>
-        <div v-if="!t.groups.length" class="tp-none">这一轮没有调用工具</div>
-        <div v-for="g in t.groups" :key="g.key" class="tp-round">
-          <div class="tp-round-head">{{ g.iter === null ? '轮次未知' : ('第 ' + (g.iter + 1) + ' 轮') }}</div>
-          <div v-for="(r, j) in g.items" :key="j" class="tp-call" :class="{ fail: !r.ok }">
-            <div class="tp-call-head">
-              <span class="tp-dot"></span>
-              <code>{{ r.tool }}</code>
-              <span class="tp-ms">{{ r.ms }} ms</span>
+      <template v-else>
+        <!-- 「默认只看最新 + 收起历史」：默认**只渲染最后那一轮**，历史整段不渲染
+             （不是渲染成一排折叠行 —— 30 轮就是 30 行，在 340px 的栏里仍是一堵墙）。
+             🔴 筛选一激活就自动展开全部命中（见下面那个 `watch`）：
+             人点筛选是想**找**东西，把命中的行藏在折叠区后面等于"点开筛选什么都没看到"。 -->
+        <button v-if="shown.length > 1" class="tp-more" @click="showAll = !showAll">
+          {{ showAll ? '只看最新一轮' : `展开前 ${shown.length - 1} 轮` }}
+        </button>
+
+        <div v-for="(t, k) in list" :key="t.mi" class="tp-turn">
+          <!-- 最新的那一轮默认展开，历史折叠（<details> 是原生元素，零依赖、零状态） -->
+          <details :open="k === list.length - 1">
+            <summary>
+              <span class="tp-status" :class="t.cls">{{ t.statusText }}</span>
+              <!-- 🔴 这里数的是**模型循环的迭代次数**，而卡片的「轮」和筛选的「轮次」
+                   数的是**问答轮次**。同一个字两个意思、而且就挨在下面那排「第 N 轮」上方，
+                   读起来会像是重复了一遍。⇒ 改成「迭代 N 次」，把「轮」留给底下那层。 -->
+              <span class="tp-sum-line">
+                迭代 {{ t.iters }} 次 · {{ secs(t.ms) }} · 工具 {{ t.rows.length }} 次
+              </span>
+              <!-- 「定位」到中栏那条消息。🔴 传的是 `messages` 的**下标**（见 ChatView
+                   的 `locateTurn`）：轮次 id 只有回放出来的轮次才有（`done` 帧不带它），
+                   用 id 会让**实时**那一轮点了没反应。 -->
+              <button class="tp-loc" title="在中栏把这一轮滚出来" @click.stop="emit('locate', t.mi)">
+                定位
+              </button>
+            </summary>
+
+            <!-- 「未得出结论」的**原文**照摆，不在前端重新分桶：分桶口径只在服务端
+                 （`agent/stats.py`）有一份，这里再写一份就会两处漂移。 -->
+            <div v-if="t.unfinished" class="tp-why">{{ t.unfinished }}</div>
+            <div v-if="t.err" class="tp-why err">{{ t.err }}</div>
+
+            <!-- 1. 执行时序：**按迭代轮次分组**。"同一轮调了两个"与"两轮各调一个"
+                 在扁平时序上长得一样，而排障时这个区别是第一个要看的
+                 （哪一轮开始走偏）。`iter` 是阶段 1 才加进 trace 的 ⇒ 老数据没有它。
+
+                 🔴 这一层是**可折叠的分组**（2026-09-24 用户要求）：
+                 原先「第 N 轮」只是一行文字，本轮的工具调用全部平铺在它下面，
+                 一轮调了八次就是**八张卡竖着铺满一栏**，想单看某一轮只能靠滚。
+                 现在 summary 自带 `M 次调用` + 成功/失败，**不过折叠也知道该收哪一段**。
+                 ⚠️ 这是**嵌套 `<details>`**（外面那层是"轮次"）。原生行为是对的：
+                 点内层 summary 只切内层，不会把外层一起收掉 —— ⛔ 别为此改成手写状态机。 -->
+            <div class="tp-sec">执行时序</div>
+            <div v-if="!t.groups.length" class="tp-none">这一轮没有调用工具</div>
+            <!-- ⚠️ `class="tp-round"` 挂在 **`<details>` 自己身上**，⛔ 不是外面再套一个 div：
+                 套了 div 的话 `.tp-round > summary` 全都匹配不到（summary 是 details 的孩子），
+                 而那是一种**不报错的失效** —— 界面还是能用，只是折叠标记和排版静悄悄没了。 -->
+            <!-- 🔴 `rc0`~`rc4` 是**左边条的颜色档**（只给颜色，语义在 CSS 里）。
+                 取的是 `idx % 5`（**出现顺序**）而不是 `iter`：老数据 `iter` 是 null，
+                 而按顺序取色对它们一样成立。`max_iters` 默认 4 ⇒ 正常情况根本轮不到重复。 -->
+            <details v-for="g in t.groups" :key="g.key" class="tp-round" :class="'rc' + (g.idx % 5)" open>
+              <!-- 默认 **open**：这一屏就是拿来逐条读 args 的，
+                   默认收起等于每次进来都要先点开 N 下（"折叠"在这里是**给控制**，
+                   不是"默认替你藏起来"）。 -->
+              <summary>
+                <span class="tp-round-n">{{ g.iter === null ? '轮次未知' : ('第 ' + (g.iter + 1) + ' 轮') }}</span>
+                <span class="tp-round-c">{{ g.items.length }} 次调用</span>
+                <span class="tp-status" :class="g.fails ? 'warn' : 'ok'">
+                  {{ g.fails ? ('失败 ' + g.fails) : '成功' }}
+                </span>
+              </summary>
+              <div v-for="(r, j) in g.items" :key="j" class="tp-call" :class="{ fail: !r.ok }">
+                <div class="tp-call-head">
+                  <span class="tp-dot"></span>
+                  <code>{{ r.tool }}</code>
+                  <!-- 秒、两位小数；**几毫秒的调用显示 `<0.01 s` 而不是 `0.00 s`** ——
+                       这一格正是"哪一步慢"的读数，把 4ms 写成 0.00 就是编造事实。
+                       口径与理由（含"恰好 0 为什么反而是 `0.00 s`"）在 `lib/duration.js`，
+                       五处共用那一份，⛔ 别在这里就地写 toFixed。 -->
+                  <span class="tp-ms">{{ secs(r.ms) }}</span>
+                </div>
+                <div v-if="r.args" class="tp-args">{{ r.args }}</div>
+                <div v-if="r.summary" class="tp-sum">{{ r.summary }}</div>
+              </div>
+            </details>
+
+            <!-- 2. 工具聚合：同一轮里哪个工具在反复失败。逐个数字都来自 trace 本身，
+                 不在前端另算口径（服务端 `agent/stats.py` 是跨轮的那一份）。 -->
+            <div class="tp-sec">工具聚合</div>
+            <div v-if="!t.agg.length" class="tp-none">—</div>
+            <div v-for="a in t.agg" :key="a.tool" class="tp-agg">
+              <code>{{ labelOf(a.tool) }}</code>
+              <span class="tp-agg-n">{{ a.calls }} 次</span>
+              <span v-if="a.fails" class="tp-agg-f">失败 {{ a.fails }}</span>
+              <span class="tp-agg-n">中位 {{ secs(a.median) }}</span>
             </div>
-            <div v-if="r.args" class="tp-args">{{ r.args }}</div>
-            <div v-if="r.summary" class="tp-sum">{{ r.summary }}</div>
-          </div>
+          </details>
         </div>
-
-        <!-- 2. 工具聚合：同一轮里哪个工具在反复失败。逐个数字都来自 trace 本身，
-             不在前端另算口径（服务端 `agent/stats.py` 是跨轮的那一份）。 -->
-        <div class="tp-sec">工具聚合</div>
-        <div v-if="!t.agg.length" class="tp-none">—</div>
-        <div v-for="a in t.agg" :key="a.tool" class="tp-agg">
-          <code>{{ labelOf(a.tool) }}</code>
-          <span class="tp-agg-n">{{ a.calls }} 次</span>
-          <span v-if="a.fails" class="tp-agg-f">失败 {{ a.fails }}</span>
-          <span class="tp-agg-n">中位 {{ a.median }} ms</span>
-        </div>
-      </details>
-    </div>
+      </template>
+    </template>
   </aside>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { secs } from '../lib/duration.js'
+import { useAppStore } from '../stores/app.js'
 
 const props = defineProps({
   // 就是 ChatView 的 `messages`（**共用同一份状态**）：实时那轮与刷新恢复那轮
@@ -91,11 +196,63 @@ const props = defineProps({
   labelOf: { type: Function, default: (n) => n },
 })
 
-const turns = computed(() => props.messages
-  .filter(m => m.role === 'assistant')
-  .map(build))
+// 「定位」是**中栏的事**（滚到那条消息 / 闪一下）—— 面板只报"哪一条"，
+// ⛔ 不在这里去查 DOM：面板与对话列是两个组件，跨组件摸 DOM 会把两边的
+// 结构耦死（中栏换个容器，这里静默失效且不报错）。
+const emit = defineEmits(['locate'])
 
-function build(m) {
+const app = useAppStore()
+
+/* 筛选项 → 人话。键是**判据名**，值是**给人看的词**。
+   ⛔ 别把键写成中文再在下面比字符串：那样加一项要改两处，且拼错一个字就静默恒假。 */
+const FILTERS = { all: '全部轮次', bad: '仅异常', tool: '仅工具调用' }
+const filter = ref('all')
+
+const turns = computed(() => {
+  const out = []
+  props.messages.forEach((m, i) => { if (m.role === 'assistant') out.push(build(m, i)) })
+  return out
+})
+
+/** 「异常」= **这一轮有任何一处不对**，三档并列，缺一不可：
+ *   ① `err`（请求/流失败）② `unfinished` 非空（未得出结论）③ 有工具调用失败。
+ *  ⚠️ 只判 ② 会漏掉最该看的一类：「工具全炸了、模型还是硬给了一个答案」的轮次 ——
+ *  它的 `unfinished` 是空的。 */
+function hasIssue(m, rows) {
+  return !!(m.err || m.unfinished || rows.some(r => !r.ok))
+}
+
+const shown = computed(() => turns.value.filter(t => {
+  if (filter.value === 'bad') return t.hasIssue
+  if (filter.value === 'tool') return t.rows.length > 0
+  return true
+}))
+
+/* 「只看最新」= 只渲染最后那一轮。`list` 就是**渲染范围**，⛔ 别在模板里用
+   `v-show` 代替 —— 隐藏行仍会渲染整棵子树（每个工具调用一个节点），
+   30 轮的历史在收起状态下白建 30 份 DOM。 */
+const showAll = ref(false)
+const list = computed(() => (showAll.value ? shown.value : shown.value.slice(-1)))
+
+// 🔴 筛选一激活就展开全部命中（理由见模板里那段）。
+// ⚠️ 是**单方向**的：切回「全部轮次」不自动收起 —— 那会把用户刚看的那几行
+// 又藏起来，而他什么都没改（只是把筛选清掉了）。
+watch(filter, (v) => { if (v !== 'all') showAll.value = true })
+
+/* 汇总的四个数字。**口径与 `agent/stats.py` 不同**：那边是跨会话/跨用户的聚合，
+   这边只数本线程、且只数面板手里这些行。⛔ 别为了"两边一致"把这里的口径改成那边的
+   ——它们回答的不是同一个问题，混起来会让"本线程 3 次失败"和"全平台 3 次失败"看起来一样。 */
+const sum = computed(() => {
+  let calls = 0, fails = 0, bad = 0
+  for (const t of turns.value) {
+    calls += t.rows.length
+    fails += t.rows.filter(r => !r.ok).length
+    if (t.err || t.unfinished) bad++
+  }
+  return { calls, fails, bad }
+})
+
+function build(m, mi) {
   // 结束的轮次读 `meta.trace`（有 `iter`）；进行中的轮次只有 `procs`
   // （SSE `tool_call` 的 `idx` 是 `"轮.slot"` ⇒ 轮次号从它来，别丢）。
   const trace = (m.meta && m.meta.trace) || []
@@ -124,8 +281,13 @@ function build(m) {
   for (const r of rows) {
     const key = r.iter === null ? '?' : String(r.iter)
     let g = groups.find(x => x.key === key)
-    if (!g) { g = { key, iter: r.iter, items: [] }; groups.push(g) }
+    // `idx` = **这一轮里的第几段**（出现顺序，0 基）—— 只用来选左边条的颜色。
+    if (!g) { g = { key, iter: r.iter, items: [], fails: 0, idx: groups.length }; groups.push(g) }
     g.items.push(r)
+    // 失败数**数在分组上**（折叠面板收起时，summary 上那个"失败 N"是**唯一**
+    // 还看得见的信号）。⛔ 别在模板里现算 `g.items.filter(...)` ——
+    // 同一份口径出现两处，迟早只改一处。
+    if (!r.ok) g.fails++
   }
 
   const byTool = new Map()
@@ -150,13 +312,85 @@ function build(m) {
       : streaming ? '进行中' : '已完成'
 
   return {
+    // `messages` 里的下标 —— 「定位」靠它（见上面 `emit('locate')` 那段）。
+    mi,
     iters: (m.meta && m.meta.iters) || 0,
     ms: (m.meta && m.meta.total_elapsed_ms) || 0,
+    // 回放出来的轮次带服务端的行 id / 落库时间（`ChatView.restore` 保留了它们）
+    // ——**只进导出**，界面上不显示（340px 的栏里塞一行 UUID 只是噪音）。
+    turnId: m.turnId || '',
+    createdAt: m.createdAt || '',
     rows, groups, agg, cls, statusText,
+    hasIssue: hasIssue(m, rows),
     unfinished: m.unfinished || '',
     err: m.err || '',
   }
 }
 
-const turnCount = computed(() => turns.value.length)
+/* ── 导出 JSON ────────────────────────────────────────────────────────────
+   🔴 这个文件会**离开这一屏**（存盘、贴进工单、发给别人），所以它必须自带
+   那两行边界说明 —— 面板上那几行提示留在面板上，文件里不写就没人看得见。
+   三处如实标注的缺口（`_excluded` / `_truncation` / 逐轮的 `turn_id: null`）
+   宁可让文件"看起来不完整"，也不能让它看起来比实际知道的多。 */
+function doExport() {
+  const payload = {
+    _warning: '内部调试数据。**严禁交付给业务操作人员查看。**',
+    _truncation: 'args 由服务端截到 160 字、summary 截到 120 字 —— 这里没有全文。'
+      + 'args **从不脱敏**（短摘要是被截断的结果，不是被脱敏过）；'
+      + 'summary 是否脱敏取决于该能力包的掩码配置，未配（默认）就是原文。',
+    _excluded: '不含模型思考（reasoning_content）：服务端不落库，也不在 trace 里 —— '
+      + '它只在实时生成时经 SSE 推给对话流（刷新即失）。',
+    _scope: '本文件的 turns 是**本线程全部轮次**，与导出时面板上的筛选无关'
+      + '（filter_at_export 只记录当时在看什么）。',
+    _turn_id_gap: '实时生成的那几轮 turn_id / created_at 为 null：终止帧（done）不带轮次行 id，'
+      + '只有从服务端回放出来的轮次才有。它不代表那一轮没落库。',
+    exported_at: new Date().toISOString(),
+    conversation_id: app.conversationId || '',
+    filter_at_export: filter.value,
+    summary: { turns: turns.value.length, ...sum.value },
+    turns: turns.value.map((t, k) => ({
+      turn_no: k + 1,
+      turn_id: t.turnId || null,
+      created_at: t.createdAt || null,
+      status: t.statusText,
+      iters: t.iters,
+      elapsed_ms: t.ms,
+      unfinished: t.unfinished || null,
+      error: t.err || null,
+      tool_calls: t.rows.map(r => ({
+        tool: r.tool,
+        // 0 基轮次号；`null` = 上线前的历史行没有这个字段（不是"第 0 轮"）
+        iter: r.iter,
+        ok: r.ok,
+        elapsed_ms: r.ms,
+        args: r.args,
+        summary: r.summary,
+      })),
+    })),
+  }
+  // 文件名用**本地时间**（人对着文件名找东西时，本地时间才对得上），
+  // 文件里的 `exported_at` 仍是 ISO/UTC（跨机器比对时那个才无歧义）—— 两个都要。
+  // ⚠️ 别拿 `toISOString()` 去 `replace(/[-:T]/g,'')` 再切片：那串里还有一个小数点，
+  // 切到 15 位会切出 `20260924134530.`，文件名带一个孤零零的点。
+  const d = new Date()
+  const p2 = n => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}`
+    + `-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`
+  const conv = (app.conversationId || 'live').slice(0, 8)
+  download(`trace-${conv}-${stamp}.json`, JSON.stringify(payload, null, 2))
+}
+
+function download(name, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  // 🔴 延后一拍再释放：立刻 revoke 在部分浏览器上会把**还没开始读**的下载掐掉
+  // （表现是"点了导出，什么都没发生"，且不报错）。不 revoke 则是泄漏一块
+  // 直到刷新才释放的内存 —— 两个都要，所以用 0ms 的延时。
+  setTimeout(() => URL.revokeObjectURL(url), 0)
+}
 </script>

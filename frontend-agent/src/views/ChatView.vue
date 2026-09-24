@@ -37,16 +37,43 @@
           </div>
         </div>
 
-        <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
+        <!-- `data-mi` = 这一条在 `messages` 里的下标，**只给右栏的「定位」用**
+             （见 `locateTurn`）。用它而不是轮次 id：实时那一轮没有 id。 -->
+        <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role" :data-mi="i">
           <div class="msg-avatar" v-if="m.role === 'user'"><span v-html="Icons.doc"></span></div>
           <div class="msg-avatar" v-else><span v-html="Icons.brain"></span></div>
 
           <div class="msg-body" v-if="m.role === 'user'">{{ m.text }}</div>
 
           <div class="msg-body" v-else>
-            <div v-if="m.thinking" class="chat-banner warn" style="margin:0 0 10px;">
+            <!-- 平台说明（`think` 事件 / `done.note`）。🔴 与下面的「模型思考」**必须分开**：
+                 这里装的是**平台的话**（"当前空间没有可用的工具""任务已暂停"），
+                 那边是**模型的话**。合成一个框就等于把平台的话冒充成模型的思考。
+                 ⚠️ 2026-09-24 之前两者共用 `m.thinking` —— 当时 `llm_delta.reasoning`
+                 恒空，这个字段事实上只装平台说明，所以问题不存在；现在它真的有内容了，
+                 不拆就会混流。 -->
+            <div v-if="m.notes" class="chat-banner warn" style="margin:0 0 10px;">
               <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
-              <div>{{ m.thinking }}</div>
+              <div>{{ m.notes }}</div>
+            </div>
+
+            <!-- 模型思考 = deepseek 的 `reasoning_content`，经 `llm_delta.reasoning` 实时推来。
+                 默认展开：思考的价值就在于**边跑边看**（它先于答案到达），折叠着等于没做。 -->
+            <details v-if="m.thinking" class="think-box" open>
+              <summary>
+                <span v-html="Icons.brain" style="width:13px;height:13px;"></span>
+                模型思考
+                <span v-if="m.streaming" class="think-live">生成中…</span>
+              </summary>
+              <div class="think-body">{{ m.thinking }}</div>
+            </details>
+
+            <!-- 🔴 历史轮次的思考**看不到**，这是**已知缺口的显式说明**，不是占位符。
+                 思考只走 SSE（`trace` / `done` 都不带它、服务端不落库）⇒ 刷新后 `restore()`
+                 拿不到。⛔ 别为了"界面干净"删掉这一行：删了之后"这一轮模型没思考"与
+                 "思考没留存"在界面上长得一模一样，而前者不是事实 —— 那是在编造。 -->
+            <div v-else-if="m.restored" class="think-gap">
+              这一轮的模型思考看不到 —— 它只在实时生成时推送，服务端不落库（刷新即失）。
             </div>
 
             <!-- 过程卡：工具调用轨迹。`tool_call` 只有入参摘要、`tool_result` 只有一句结论
@@ -58,7 +85,7 @@
                 <span v-else class="cross" v-html="Icons.close"></span>
                 <span class="nm">{{ labelOf(p.tool) }}</span>
                 <span>{{ p.status === 'running' ? '调用中…' : p.status === 'ok' ? '已完成' : '失败' }}</span>
-                <span class="ms" v-if="p.ms">{{ p.ms }} ms</span>
+                <span class="ms" v-if="p.ms">{{ secs(p.ms) }}</span>
               </div>
               <div v-if="p.args" class="proc-args">{{ p.args }}</div>
               <div v-if="p.summary" class="proc-sum" :class="{ fail: p.status === 'fail' }">{{ p.summary }}</div>
@@ -108,7 +135,7 @@
 
             <div v-if="m.meta" class="answer-meta">
               <span>{{ m.meta.iters }} 轮</span>
-              <span>{{ m.meta.total_elapsed_ms }} ms</span>
+              <span>{{ secs(m.meta.total_elapsed_ms) }}</span>
               <span v-if="m.meta.trace && m.meta.trace.length">工具 {{ m.meta.trace.length }} 次</span>
               <span v-else>未调用工具</span>
             </div>
@@ -174,7 +201,8 @@
          （拎走就得把 `messages` / `labelOf` 提到 store，那是重写不是搬家）。
          宽度可拖：把手在它**左边缘**（`dir:-1`），所以拖左变宽。 -->
     <div v-if="showTrace" class="col-handle" @mousedown="startTraceResize"></div>
-    <TracePanel v-if="showTrace" :style="{ width: traceW + 'px' }" :messages="messages" :label-of="labelOf" />
+    <TracePanel v-if="showTrace" :style="{ width: traceW + 'px' }" :messages="messages"
+                :label-of="labelOf" @locate="locateTurn" />
   </div>
 </template>
 
@@ -187,6 +215,7 @@ import { Icons } from '../components/icons.js'
 import TracePanel from '../components/TracePanel.vue'
 import TaskCard from '../components/TaskCard.vue'
 import { labelOf } from '../lib/tool-labels.js'
+import { secs } from '../lib/duration.js'
 import { useColumnResize } from '../lib/useColumnResize.js'
 
 /* 🔴 `showTrace` 由 App.vue 从**「对话」那一屏**传进来（见那里的 tab 定义 + 权限降解表），
@@ -227,6 +256,8 @@ const masking = ref(false)
 const listEl = ref(null)
 const taEl = ref(null)
 let abortCtl = null
+/** 右栏「定位」的闪光计时器（见 `locateTurn`）—— 卸载时要清掉。 */
+let flashTimer = null
 
 const noTools = computed(() => app.toolsLoaded && app.tools.length === 0 && app.moduleOn)
 
@@ -422,6 +453,28 @@ function scrollToEnd() {
   })
 }
 
+/** 右栏 Trace 面板点「定位」时把那一轮滚出来并闪一下。
+ *
+ * 🔴 **靠下标（`data-mi`），不靠轮次 id** —— 面板与中栏用的是**同一个 `messages`
+ * 数组**（同一份状态、同一个 tick 渲染），所以下标精确。轮次 id 只有回放出来的
+ * 那一轮有（`done` 帧不带行 id，见 `runner.py::_emit_terminal` 的载荷）
+ * ⇒ 用 id 定位会让**实时**那一轮点了没反应，而那正是最需要定位的一轮。
+ *
+ * ⚠️ 找不到就静默返回：定位失败只该是"没滚过去"，不该弹一条错。
+ */
+function locateTurn(mi) {
+  const el = listEl.value && listEl.value.querySelector(`[data-mi="${mi}"]`)
+  if (!el) return
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  // 重排一次再挂 class：连点两下时，第二次的 remove+add 在同一个 tick 里
+  // 浏览器只看得到"还是那个 class"，动画不会重播（表现为"第二次点了没反应"）。
+  el.classList.remove('flash')
+  void el.offsetWidth
+  el.classList.add('flash')
+  if (flashTimer) clearTimeout(flashTimer)
+  flashTimer = setTimeout(() => el.classList.remove('flash'), 1600)
+}
+
 function autoGrow() {
   const el = taEl.value
   if (!el) return
@@ -456,6 +509,17 @@ function restore(turns) {
       })),
       answer: t.answer || '',
       thinking: '',
+      // 🔴 服务端的行 id / 落库时间**只给右栏导出用**（`turnId` / `createdAt`），
+      // 界面上不显示。实时那一轮这两个是空的 —— `done` 帧不带它们，
+      // ⛔ 别为了"补齐"去编一个：导出文件里如实写着 null 是什么含义。
+      turnId: t.id || '',
+      createdAt: t.created_at || '',
+      // `restored: true` 只表示「这条是从服务端回放出来的」—— 模板靠它显示
+      // 「思考未留存」那一行（见模板里那段说明）。⛔ 别用 `!thinking` 代替它：
+      // 实时那一轮**也可能**没有思考（非 OpenAI 兼容 provider / 全是工具调用），
+      // 那时说"未留存"同样是编造。
+      restored: true,
+      notes: '',
       unfinished: t.unfinished || '',
       err: '',
       meta: { iters: t.iters || 0, total_elapsed_ms: t.elapsed_ms || 0, trace: t.trace || [] },
@@ -520,9 +584,13 @@ function handleEvent(evt, m) {
   }
   if (stage === 'llm_delta') {
     if (evt.text) m.answer += evt.text
+    // 🔴 `reasoning` 是**模型思考**（deepseek 的 `reasoning_content`）。
+    // 它走的是「两块缓冲各自攒够 40 字就一起发」的攒批（见 `agent/loop.py::_mk_delta_cb`）
+    // ⇒ 每次事件里 text 或 reasoning **可能有一个是空的**，两条累加都必须是"有才加"。
     if (evt.reasoning) m.thinking += evt.reasoning
   } else if (stage === 'think') {
-    m.thinking += (m.thinking ? '\n' : '') + (evt.text || '')
+    // `think` 是**平台**的话（工具集为空的原因 / 任务状态），进 `notes` 而不是 `thinking`。
+    m.notes += (m.notes ? '\n' : '') + (evt.text || '')
   } else if (stage === 'tool_call') {
     m.procs.push({ idx: String(evt.idx ?? m.procs.length), tool: evt.tool, args: evt.args || '', status: 'running', summary: '', ms: 0 })
   } else if (stage === 'tool_result') {
@@ -556,7 +624,9 @@ function handleEvent(evt, m) {
       total_elapsed_ms: evt.total_elapsed_ms || 0,
       trace: evt.agent_trace || [],
     }
-    if (evt.note && !m.thinking) m.thinking = evt.note
+    // `done.note` 与 `think` 同类（平台的话）⇒ 同进 `notes`。
+    // ⚠️ 判空键也必须是 `notes`：写成 `!m.thinking` 会让模型思考把平台这句挤掉。
+    if (evt.note && !m.notes) m.notes = evt.note
   } else if (stage === 'error') {
     m.ended = true
     m.controlPending = ''
@@ -574,7 +644,7 @@ async function send() {
   // 🔴 必须 `reactive(m)` 再 push，**不能 push 裸对象后继续改那个局部变量** ——
   // Vue 的响应式发生在代理上，改原对象上的属性不会触发重渲染（表现：流式期间界面不动，
   // 直到别的什么把它碰一下才一次性刷出来）。
-  const m = reactive({ role: 'assistant', procs: [], answer: '', thinking: '', unfinished: '', err: '', meta: null, streaming: true, cid: app.conversationId })
+  const m = reactive({ role: 'assistant', procs: [], answer: '', thinking: '', notes: '', restored: false, unfinished: '', err: '', meta: null, streaming: true, cid: app.conversationId })
   messages.value.push(m)
   sending.value = true
   scrollToEnd()
@@ -668,6 +738,9 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   if (abortCtl) abortCtl.abort()
+  // 闪光那个 timer 不清的话，卸载 1.6s 后回调会去碰一个已经不在 DOM 里的节点
+  // （`classList.remove` 不报错，属于静默的无效操作 —— 但白留一个定时器）。
+  if (flashTimer) { clearTimeout(flashTimer); flashTimer = null }
   // 🔴 漏了这句的表现是**静默的**：轮询继续打服务端，而回调去写一个已经卸载的
   // 组件里的响应式对象（不报错、界面上也看不见）。
   stopAllPolls()

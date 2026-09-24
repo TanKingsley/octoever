@@ -221,7 +221,7 @@ def test_exempt_paths_all_exist():
 #: 套到新模块上会变成「为了凑数加端点」，那是把测试当成目的。
 #: 真正的不变式是下面那句「声明 == 实际」由
 #: `test_declared_gates_match_applied_gates` 承担（每一个端点都必须与归属表一致）。
-MODULE_GATE_FLOOR = {"nl2sql": 5, "extraction": 5, "crawl": 5, "agent": 11}
+MODULE_GATE_FLOOR = {"nl2sql": 5, "extraction": 5, "crawl": 5, "agent": 13}
 
 
 def test_gate_covers_every_module_route():

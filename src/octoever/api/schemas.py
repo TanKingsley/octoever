@@ -65,6 +65,30 @@ class AgentRunRequest(BaseModel):
     as_of: str | None = Field(default=None, description="时间回溯：crawl 版本 id 或 ISO 时间串")
 
 
+class AgentConfigRequest(BaseModel):
+    """工作台左栏的**写面**（`PUT /api/v1/agent/config`）—— 一个面板一次保存两组。
+
+    🔴 **两个字段都是「只在带了才写」**（`None` = 这次不动它），不是「缺省 = 清空」。
+    照 `admin/tenant_routes.py` 处理 `mcp_ext` 的既有口径：不带某个键的调用方
+    （例如只想改知识库的脚本、或将来某次只提交一半的表单）**不该把另一组抹掉**。
+    ⛔ 别为了"省一次分支"写成 `disabled_tools or []` —— 那是**静默清空**。
+
+    🔴 **`kb_ids` 的 `max_length` 是权威上限之一**（另一处在
+    `utils/agent_config_store.py::MAX_KB_IDS`，前端禁用计数也照它）。三处同一条口径：
+    这里是**协议层**（超了 422）、store 是**落盘层**（防绕过协议层的调用方）、
+    前端是**交互层**（到 5 个就点不动，别让用户填完才被拒）。
+    """
+
+    disabled_tools: list[str] | None = Field(
+        default=None,
+        description="内置工具的**停用表**（裸名，如 schema_preview）。列出来的算停用；"
+                    "传空数组 = 全部恢复启用。⛔ 与「外部工具」的授权开关无关。")
+    kb_ids: list[str] | None = Field(
+        default=None, max_length=5,
+        description="本空间默认检索的知识库 id（最多 5 个）。空数组 = 走租户默认库。"
+                    "每个 id 都必须属于本空间，否则整个请求 400。")
+
+
 class TrainExampleRequest(BaseModel):
     question: str = Field(..., min_length=1)
     sql: str = Field(..., min_length=1)

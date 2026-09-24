@@ -693,3 +693,118 @@ class TestModelPoolFailover:
         a = agent._pool._entries[0]
         assert a.fail_until > 0      # A 已冷却
         assert "SELECT 9" in "".join(chunks)
+
+
+class TestReasoningPreservingChatOpenAI:
+    """🔴 「agent 拿不到思考」这个旧结论错在哪，以及现在靠什么拿回来。
+
+    为什么这几条**不能**放进 `test_agent_loop.py`：那边的 `env` fixture 把
+    `_build_llm` **整个**换成了脚本 LLM（见该 fixture 的 docstring），
+    于是"子类到底有没有装上"在那边**恒绿** —— 把 `_build_llm` 改回裸 `ChatOpenAI`
+    一条都不会红。装配这件事只能在本文件钉。
+    """
+
+    def _model(self):
+        from octoever.llm.langchain_agent import _ReasoningPreservingChatOpenAI
+        return _ReasoningPreservingChatOpenAI(
+            model="m", api_key="t", base_url="http://localhost:1")
+
+    def _chunk(self, **delta):
+        return {"choices": [{"index": 0, "delta": {"role": "assistant", **delta}}]}
+
+    def test_raw_field_survives_model_dump(self):
+        """前提守卫①：`_stream` 在调转换函数前会 `chunk.model_dump()`，字段必须留得住。
+
+        这条红 = openai 的 `ChoiceDelta` 不再把未声明字段带进 `model_dump()`
+        ⇒ 我们的覆写层**根本看不到** `reasoning_content`（拿到的永远是空的），
+        需要换一个挂载点（例如改覆写 `_stream`）。⛔ 到时别只把用例删掉。
+        """
+        from openai.types.chat.chat_completion_chunk import ChoiceDelta
+
+        dumped = ChoiceDelta.model_validate(
+            {"role": "assistant", "content": "", "reasoning_content": "想"}
+        ).model_dump()
+        assert dumped.get("reasoning_content") == "想"
+
+    def test_subclass_keeps_it_while_plain_chatopenai_drops_it(self):
+        """🔴 旧结论对在哪半句：**裸 `ChatOpenAI` 确实会丢**，丢在转换函数里。
+
+        前半条是**前提守卫**：它红 = langchain-openai 自己开始保留了
+        ⇒ 我们这个覆写已成多余，**应删掉子类**（别留着两份实现）。
+        后半条是本改动本身：覆写把字段接进 `additional_kwargs`。
+        变异：去掉 `_convert_chunk_to_generation_chunk` 覆写 ⇒ 后半条红。
+        """
+        from langchain_core.messages import AIMessageChunk
+        from langchain_openai import ChatOpenAI
+
+        chunk = self._chunk(reasoning_content="先想一下")
+
+        plain = ChatOpenAI(model="m", api_key="t", base_url="http://localhost:1")
+        plain_gen = plain._convert_chunk_to_generation_chunk(chunk, AIMessageChunk, None)
+        assert "reasoning_content" not in (plain_gen.message.additional_kwargs or {}), (
+            "langchain-openai 现在自己保留 reasoning_content 了 ⇒ "
+            "`_ReasoningPreservingChatOpenAI` 已成多余的覆写，应当删掉"
+        )
+
+        gen = self._model()._convert_chunk_to_generation_chunk(chunk, AIMessageChunk, None)
+        assert gen.message.additional_kwargs["reasoning_content"] == "先想一下"
+
+    def test_it_is_never_sent_back_to_the_api(self):
+        """🔴 装进 `additional_kwargs` 的**安全性全靠这一条**。
+
+        累积的 `acc` 会进 `messages` 再发下一轮，而 `_convert_message_to_dict`
+        只放行 `name`/`tool_calls`/`function_call`/`audio`/`__openai_role__`，
+        其余键不转发 —— deepseek 不接收入参里的 `reasoning_content`，转回去会 400。
+
+        这条红 = langchain 开始转发任意 `additional_kwargs` ⇒ **第二轮起必然 400**。
+        修法：在 `_stream_round` 进 `messages` 之前把该键弹掉（或改存
+        `response_metadata`）。⛔ 别把断言删了了事。
+        """
+        from langchain_core.messages import AIMessage
+        from langchain_openai.chat_models.base import _convert_message_to_dict
+
+        d = _convert_message_to_dict(
+            AIMessage(content="hi", additional_kwargs={"reasoning_content": "想过了"}))
+        assert "reasoning_content" not in d
+        # 🔴 自证这条**不是空用例**：得先证明这个函数**确实会**转发
+        # `additional_kwargs` 里的某些键（`tool_calls` 就是被放行的一个），
+        # 否则"没有 reasoning_content"可能只是"它什么都不转发"的同义反复 ——
+        # 那种情况下这条断言恒真，也就永远不保护任何东西。
+        d2 = _convert_message_to_dict(AIMessage(
+            content="", additional_kwargs={"tool_calls": [
+                {"id": "c1", "type": "function",
+                 "function": {"name": "f", "arguments": "{}"}}]}))
+        assert d2.get("tool_calls"), "该函数不再转发 tool_calls ⇒ 上面的断言沦为同义反复"
+
+    def test_build_llm_wires_the_subclass(self):
+        """装配：OpenAI 兼容分支必须用子类 —— 这是"agent 能否看到思考"的唯一开关。
+
+        变异：`_build_llm` 里改回 `ChatOpenAI(**kwargs)` ⇒ 变红。
+        ⚠️ 这一条正是 `test_agent_loop.py` 那 22 条**测不到**的那一格（见类 docstring）。
+        """
+        import octoever.llm.langchain_agent as la
+
+        llm = la._build_llm(provider="openai", model="m", api_key="t",
+                            base_url="http://localhost:1")
+        assert isinstance(llm, la._ReasoningPreservingChatOpenAI)
+
+    def test_bind_tools_preserves_the_subclass(self):
+        """🔴 `raw.bind_tools(...)` 之后覆写必须还在 —— agent **每一轮**都走这条路。
+
+        变异（这个才是真正危险的失败模式）：若哪天 `bind_tools` 改为**复制/重建**
+        实例，覆写会**静默消失**：没报错、没日志，只是思考又不显示了，
+        而本文件其余用例全绿（它们不经过 `bind_tools`）。
+        """
+        from octoever.llm.langchain_agent import _ReasoningPreservingChatOpenAI
+
+        bound = self._model().bind_tools([{
+            "type": "function",
+            "function": {"name": "f", "description": "d",
+                         "parameters": {"type": "object", "properties": {}}},
+        }])
+        # 🔴 断言必须对着**子类本身**写，不能写 `type(self._model())` ——
+        # 那样基准与被测对象同源，`bind_tools` 换成任何东西都恒真（实测确实恒真：
+        # 把 `_model()` 换成裸 `ChatOpenAI` 后这条**照样绿**）。
+        assert isinstance(getattr(bound, "bound", None), _ReasoningPreservingChatOpenAI), (
+            "bind_tools 换了实例 ⇒ 覆写丢失，agent 每一轮都静默拿不到思考"
+        )

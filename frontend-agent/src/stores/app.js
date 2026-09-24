@@ -36,6 +36,40 @@ export const useAppStore = defineStore('app', () => {
   const tools = ref([])
   const toolsNote = ref('')
   const toolsLoaded = ref(false)
+
+  // ── 可配置目录（工作台左栏「技能」组）───────────────────────────────────
+  // 🔴 **它与 `tools` 是两条口径，绝不能用其中一个代替另一个**：
+  //   · `tools`        = 模型**这次能调什么**（后端装配时已滤掉停用的）
+  //   · `builtinCatalog` = 平台**有什么、各自停没停**（**含已停用的**）
+  // 拿 `tools` 画勾选框的失效形态是：停用一个 ⇒ 那行从界面上消失 ⇒
+  // **再也没有勾回来的入口**，而用户以为"平台本来就没这个工具"。
+  // 后端那两条口径的完整交代见 `agent/tools.py::configurable_builtins`。
+  const builtinCatalog = ref([])
+
+  // ── 左栏的两组配置（知识库勾选 + 工具停用表）────────────────────────────
+  // 🔴 **服务端才是唯一真值**：这里存的是"最近一次从服务端读到的值"，
+  // 每个勾选动作都**乐观更新本地 + 防抖落库**（B5），失败时**回滚**（见 `saveAgentConfig`）。
+  // ⚠️ `kbMax` 从**后端**下发（`GET /agent/config` 的 `kb_max`），⛔ 不在这里写死 5 ——
+  // 两处写死的话，后端调上限时界面会继续在旧值上禁用未勾选项。
+  // 🔴 `loaded` = **权威的那份（`GET /agent/config`）读到过没有** —— ⛔ 不是"界面用没用上"，
+  // 也不是"脏"。`bootstrap` 的兜底播种靠它决定该不该拿一份较旧的目录快照去覆盖
+  // （见 `bootstrap` 里那段：不播的话，已停用的工具会被画成已勾选）。
+  // ⚠️ 初值 `false` 是**声明的一部分、不是可省的字面量**：它把"还没读过"这件事写出来，
+  // 读的人才知道这个键存在以及为什么 `false` 是安全的初值（= 允许播种）。
+  const agentCfg = ref({ kbIds: [], kbMax: 5, disabledTools: [], loaded: false })
+  const kbList = ref([])
+  const kbLoaded = ref(false)
+
+  /*: 上一次 `saveAgentConfig` 的防抖计时器 + 待发的合并补丁 + 请求序号。
+     🔴 `_pending` 必须**累积合并**：800ms 内先勾一个工具、再勾一个库，两次调用带的是
+     **不同的键** —— 只留最后一次的话，前一个键的修改**静默丢失**
+     （用户看到勾上了、刷新就没了）。`{..._pending, ...patch}` 就是为这一句。
+     ⚠️ 这三个**故意声明在 `loadAgentConfig` 之前**：那个函数要读它们来避开
+     「回读盖掉未落库修改」的时序问题（见它的守卫），写在后面虽然运行时也不会错
+     （store 的 setup 会整个跑完才有人调它），但读的人得先往下翻两百行才看得到定义。 */
+  let _cfgTimer = null
+  let _pending = null
+  let _cfgSeq = 0
   // 🔴 由**服务端**判，不在前端镜像角色表（同 `App.can()` 那条教训）。
   // 用途：侧栏「外部工具」那一项渲不渲染（= 那**一整个平台配置屏**的开关）。
   //
@@ -68,8 +102,9 @@ export const useAppStore = defineStore('app', () => {
   // 🔴 `idle` 时 Header 的灯**整个不渲染**（见 App.vue 那段）：删掉手动保存后，
   // "有未持久化修改"这个状态几乎不存在（改完 800ms 就落库了），所以这盏灯报的
   // **不是"脏"**，而是**保存这件事本身的进行态** —— 常驻一个灰灯只会让人去猜它为什么灰。
-  // ⚠️ 现在**没有任何写入方**（左栏的写面在施工步 2）。留着是因为它属于步 1 的 Header 骨架，
-  // 且留在 `idle` 时零视觉重量 —— 那时它只是一盏不存在的灯，不是一段假状态。
+  // ✅ 它现在**有写入方了**：`saveAgentConfig`（左栏的两组配置，施工步 2/步 3）。
+  // ⚠️ 「脏标记」**仍然是刻意不做的**：一个"改了还没保存"的红点在本设计里没有意义
+  // （没有手动保存按钮可点，改完 800ms 就落了）。
   const cfgSave = ref('idle')
 
   // ── 会话线程（D1：每人一条「当前线程」）───────────────────────────────
@@ -132,12 +167,160 @@ export const useAppStore = defineStore('app', () => {
       const d = await r.json()
       tools.value = d.tools || []
       toolsNote.value = d.note || ''
+      builtinCatalog.value = d.configurable || []
+      // 🔴 **兜底播种**（不是"两份真值"）：权威的那一份在 `GET /agent/config`
+      // （它同时带 `kb_max`），但那条路径可能失败而这条成功了。这时若什么都不播种，
+      // 左栏会把**每一个已被停用的工具画成已勾选** —— 用户一点就把它启用回来了，
+      // 而他以为自己在"确认"。
+      // ⚠️ 只在**权威的那份还没读到过**时播（`agentCfg.loaded`）—— 否则会用
+      // 一个较旧的服务端快照盖掉用户刚刚落库的修改。
+      if (!agentCfg.value.loaded) {
+        agentCfg.value.disabledTools = builtinCatalog.value
+          .filter(x => x.disabled).map(x => x.name)
+      }
     } catch (e) {
       // 工具清单拉不到**不等于**没有工具：不动 tools（保持空），也不编造原因。
       // 界面靠 `toolsLoaded` 区分「还没拉到」与「确实为空」。
       toolsNote.value = ''
     }
     toolsLoaded.value = true
+  }
+
+  /** 读左栏的两组配置（**权威的一份**）。失败**不动**现值 —— 见 `bootstrap` 里的兜底播种。
+   *
+   * 🔴 **有未落库的修改在飞时直接放弃这次回读。** 这条守卫不是洁癖：面板是
+   * `v-if` 挂载的（收起再展开会**销毁重建**），重建时的 `onMounted` 会调到这里。
+   * 若用户刚勾完一个工具就收起了面板，800ms 防抖还没到点 ⇒ 服务端此刻还是旧值 ⇒
+   * 回读会用旧值盖掉刚勾上的那一个。而防抖到点后 PUT 仍会按**捕获的 body** 落库，
+   * 于是**界面与服务端相反** —— 且这个错会一直摆到下次刷新。
+   */
+  async function loadAgentConfig() {
+    if (_pending || _cfgTimer) return
+    try {
+      const r = await api('/api/v1/agent/config', { _silent: true })
+      const d = await r.json()
+      agentCfg.value = {
+        kbIds: d.kb_ids || [],
+        // ⚠️ 上限**从后端下发**，⛔ 不写死 5：两处写死的话，后端调上限时前端会继续
+        // 在旧值上禁用未勾选项（表现是"我明明能选 10 个，第 6 个点不动"）。
+        kbMax: typeof d.kb_max === 'number' ? d.kb_max : agentCfg.value.kbMax,
+        disabledTools: d.disabled_tools || [],
+        loaded: true,
+      }
+    } catch (e) {
+      // 读不到就保持现值（可能是 bootstrap 播的那份，也可能是空）——
+      // ⛔ 不要 `agentCfg.value = {kbIds: [], ...}`：那会把"没读到"变成"用户什么都没选"。
+    }
+  }
+
+  /** 知识库平铺列表（勾选框的行）+ 行上两个标记要用的**服务端事实**。**只拉一次**。
+   *
+   * 两个标记（2026-09-24）：
+   *   · `isDefault`     —— 哪个库是**不勾任何框**时的兜底（行上标「（默认）」）
+   *   · `modelMismatch` —— 哪个库在这一栏勾了也**检不到**（行上标 ⚠）
+   *
+   * 🔴 `modelMismatch` 的判据是**生效向量模型 ≠ 系统默认**，⛔ 不是「`embed_model` 非空」：
+   * 显式填了系统默认那个字符串的库**完全没问题**（同一个 base 集合），
+   * 按"非空"判会给它打一个**假的 ⚠**。判据的根据已实核（`utils/doc_store.py`，
+   * 按函数名找，⛔ 行号会漂）：
+   *   · `_model_from_cfg`  —— 空值回落到 `settings.embedding_model`（即"生效模型"）
+   *   · `_collection_name_for` —— 默认模型 → base 集合；**非默认 → 另一个带后缀的集合**
+   *   · `_model_for`        —— 走列表路径，读的是 `get_config(list)` 的默认配置
+   *                            ⇒ 恒等于系统默认 ⇒ **永远查 base 集合**
+   * ⇒ 那些库的分块**从来不在被检索的那个集合里**，且**不报错、无日志**。
+   *
+   * ⚠️ **两个事实都从服务端取，⛔ 一个字都不许在本地推**：
+   *   · 默认库 id 在服务端是 `md5("default_kb:" + 租户)` 算出来的 —— 前端算不出来，
+   *     也**不许按名字猜**（`"默认知识库"` 只是建行时的初值，可改）。
+   *   · 系统默认模型名由 `GET /kb/embed-models` 的 `default` 字段下发（`settings.embedding_model`）。
+   * 两条取不到时**两个标记都不打**（fail-quiet）—— ⛔ 不是"当成不匹配"：
+   * 打错的 ⚠ 会让用户把一个好库划掉，那比不标更糟。
+   */
+  async function loadKbs() {
+    if (kbLoaded.value) return
+    try {
+      const r = await api('/api/v1/kb/list', { _silent: true })
+      const d = await r.json()
+      // 🔴 每一行的 `config` **本来就在响应里**（`routes_kb.py::_kb_dict` 带着
+      // `_config_dict(k)`，其中就有 `embed_model`），此前这里把它丢了 ⇒
+      // 只能写一段面向所有人的散文去描述「哪些库会检不到」，
+      // 而那个答案**逐行就在手上**。
+      const rows = Array.isArray(d) ? d : []
+      const one = async (url, key) => {
+        try {
+          const x = await api(url, { _silent: true })
+          const j = await x.json()
+          return j[key] || ''
+        } catch (e) { return '' }      // 取不到 ⇒ 后面按"判不了"处理，不打标记
+      }
+      const [defId, embDefault] = await Promise.all([
+        one('/api/v1/kb/tree', 'default_kb_id'),
+        one('/api/v1/kb/embed-models', 'default'),
+      ])
+      // 三个基础字段就够画勾选框了。`id` 与 `folder` 都是**为了分辨重名的库**：
+      // 「客户资料」这种名字两个文件夹里各有一个是常态，只显示名字的话
+      // 用户会勾错一个而看不出区别。
+      // 🔴 `folder_name` 是 `/list` **路由自己**补上的（`routes_kb.py::kb_list` 里
+      // `d["folder_name"] = ...`），⛔ 不在 `_kb_dict` 里 —— 只看 `_kb_dict` 会以为没有它。
+      kbList.value = rows.map(k => {
+        const eff = ((k.config || {}).embed_model || '').trim() || embDefault
+        return {
+          id: k.id, name: k.name || k.id, folder: k.folder_name || '',
+          isDefault: !!defId && k.id === defId,
+          // `!!embDefault` 是**守卫**：没拿到系统默认值时 `eff` 会等于它自己 ⇒
+          // 恒不匹配。少这个守卫的表现是"整列表全是 ⚠"，而原因只是那个请求失败。
+          modelMismatch: !!embDefault && eff !== embDefault,
+        }
+      })
+    } catch (e) {
+      kbList.value = []      // 拉不到 = 空列表；界面显示"本空间还没有知识库"
+    }
+    kbLoaded.value = true
+  }
+
+  /** 左栏配置的自动保存（B5：800ms 防抖）。**乐观更新 + 失败回滚**。
+   *
+   * ## 三件事按这个顺序，一件都不能省
+   *
+   * 1. **本地先改**（乐观）：勾选框立刻响应，否则用户点一下要等一个来回；
+   * 2. **防抖 800ms 后 PUT**（`PUT /api/v1/agent/config` 只在带了才写两组）；
+   * 3. **失败则回读服务端真值**（`loadAgentConfig`）—— 这是**回滚**。
+   *    ⛔ 不回滚的话，界面会显示一个**服务端并不存在**的配置：用户以为配好了，
+   *    而实际请求是那个 400（比如勾了一个不属于本空间的库，或超过 5 个）。
+   *    这条路径在真实使用里会遇到 —— 归属校验是**服务端**才知道的事。
+   *
+   * 🔴 灯（`cfgSave`）报的是**保存这件事的进行态**，⛔ 不是"脏"（B9）：
+   * 没有手动保存按钮可点，改完 800ms 就落库了，"改了还没保存"这个状态几乎不存在。
+   */
+  function saveAgentConfig(patch) {
+    if (patch.kb_ids !== undefined) agentCfg.value.kbIds = patch.kb_ids
+    if (patch.disabled_tools !== undefined) agentCfg.value.disabledTools = patch.disabled_tools
+    _pending = { ...(_pending || {}), ...patch }
+    cfgSave.value = 'saving'
+    if (_cfgTimer) clearTimeout(_cfgTimer)
+    _cfgTimer = setTimeout(() => {
+      _cfgTimer = null
+      const body = _pending
+      _pending = null
+      _flushAgentConfig(body)
+    }, 800)
+  }
+
+  async function _flushAgentConfig(body) {
+    // 🔴 序号用来判"我这一发是不是最新的"：两次保存叠在一起时，**先发出的那一发**
+    // 无论是成功还是失败都不该改灯 —— 它的结论已经被后一发取代了。
+    // ⛔ 少了这个判断的表现是：快速连点两下，服务端两次都成功，灯却停在
+    // 「自动保存失败」或提前回到 idle。
+    const seq = ++_cfgSeq
+    try {
+      await api('/api/v1/agent/config', { method: 'PUT', body, _silent: true })
+      if (seq === _cfgSeq) cfgSave.value = 'idle'
+    } catch (e) {
+      if (seq !== _cfgSeq) return
+      cfgSave.value = 'error'
+      t(e.message || '自动保存失败', 'error')
+      await loadAgentConfig()   // 回滚：界面必须与**服务端真值**一致
+    }
   }
 
   /** 拉当前线程的轮次（刷新恢复 / 切屏回来）。
@@ -291,6 +474,8 @@ export const useAppStore = defineStore('app', () => {
   }
 
   return { activeTab, toasts, busy, moduleOn, tools, toolsNote, toolsLoaded,
+           builtinCatalog,
+           agentCfg, kbList, kbLoaded, loadAgentConfig, loadKbs, saveAgentConfig,
            canConfigureExternal, role, level, cfgSave,
            conversationId, loadConversation, newConversation,
            listTasks, getTask, controlTask, decideTask, pollTask,

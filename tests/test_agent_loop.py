@@ -206,6 +206,149 @@ async def test_llm_delta_shape_matches_pipeline(env):
 
 
 # ═══════════════════════════════════════════════════════════
+#  1b. 思考（reasoning_content）—— 2026-09-24 新增
+# ═══════════════════════════════════════════════════════════
+
+def _think(text: str) -> list[AIMessageChunk]:
+    """思考分片：**只带 `additional_kwargs`、`content` 为空**。
+
+    🔴 刻意**不**把思考与正文塞进同一块。真实的 deepseek 流就是分开的
+    （先连续若干 reasoning 块、再连续若干 content 块），而"思考混进答案"
+    这个缺陷只有在两者分开时才暴露 —— 同块的话它会被 `text` 一路掩盖过去。
+    """
+    return [AIMessageChunk(content="",
+                           additional_kwargs={"reasoning_content": text[i:i + _CHUNK]})
+            for i in range(0, len(text), _CHUNK)]
+
+
+def _say_with_reasoning(reasoning: str, text: str) -> list[AIMessageChunk]:
+    """一轮「先想后答」：思考在前、正文在后，两段各自分片。"""
+    return _think(reasoning) + _say(text)
+
+
+@pytest.mark.asyncio
+async def test_reasoning_streams_on_its_own_channel(env):
+    """🔴 模型的思考必须走 `reasoning` 那条通道，**一个字都不许混进答案**。
+
+    变异（两条都会红）：
+    · `loop.py::_reasoning_of` 改成 `return ""`（= 退回"agent 拿不到思考"的旧状）
+      ⇒ 事件里 `reasoning` 恒空，第一条断言红；
+    · `_stream_round` 里把 `on_delta(reasoning, content)` 写成 `(content, reasoning)`
+      ⇒ 两个都是 str、**不报错**，只是思考进了答案、答案进了思考通道 ⇒ 三条全红。
+    第二条正是这个改动最危险的失败模式：用户看到的答案里混着模型的草稿，
+    界面不报任何错。
+    """
+    e, events = env
+    reasoning = "先看用户问的是哪个空间……再决定要不要调工具。" * 3
+    text = "你好，我是智能调度。" * 5
+    e.install(_ScriptedLLM([_say_with_reasoning(reasoning, text)]))
+
+    out = await L.run_agent("你好", _ctx(), on_event=events.append)
+
+    got = "".join(x["reasoning"] for x in events if x["stage"] == "llm_delta")
+    assert got == reasoning, f"思考没有完整流出：{len(got)} vs {len(reasoning)} 字符"
+    deltas = "".join(x["text"] for x in events if x["stage"] == "llm_delta")
+    assert deltas == text, f"正文流里混进了思考（或丢了尾巴）：{len(deltas)} vs {len(text)}"
+    assert out["answer"] == text, "最终答案里混进了思考"
+
+
+@pytest.mark.asyncio
+async def test_reasoning_does_not_break_tool_calls(env):
+    """🔴 思考与 `tool_calls` 可以出现在**同一轮**：注入 `additional_kwargs` 不能碰坏它。
+
+    `_ReasoningPreservingChatOpenAI` 往 `additional_kwargs` 里加键，而
+    `langchain_openai.chat_models.base::_convert_message_to_dict` 读的
+    **正是这个键里的 `tool_calls`** —— 两者共存是这条改动的隐含前提。
+
+    变异：把思考写进 `content`（而不是 `additional_kwargs`）⇒ 这一轮的
+    `content` 变成思考文本，工具的调用判据被打乱 ⇒ 变红。
+    """
+    e, events = env
+    seen: list[dict] = []
+
+    async def _probe(a, _c):
+        seen.append(a)
+        return "结果"
+
+    rounds = [_think("我要先探一下。") + _call("probe", {"x": 1}), _say("好了。")]
+    e.install(_ScriptedLLM(rounds), specs=[_spec("probe", _probe)])
+
+    out = await L.run_agent("干活", _ctx(), on_event=events.append)
+
+    assert seen == [{"x": 1}], "思考块把工具调用带坏了（工具没被调用或入参不对）"
+    assert out["answer"] == "好了。"
+    assert [t["tool"] for t in out["agent_trace"]] == ["probe"]
+    got = "".join(x["reasoning"] for x in events if x["stage"] == "llm_delta")
+    assert "我要先探一下。" in got, "带工具调用那一轮的思考没有流出"
+
+
+@pytest.mark.asyncio
+async def test_reasoning_survives_the_real_llm_stack(monkeypatch):
+    """🔴 全链路（**不替换 `_build_llm`**）：真实的 `ChatOpenAI` 子类 + 只在 HTTP 层打桩。
+
+    上面两条喂的是**已经装好 `additional_kwargs`** 的脚本块 ⇒ 它们验证的是
+    「loop 认这个键」，**不验证这个键真的会出现**。这一条补上缺的那半：
+    真实 `_build_llm` → `_ReasoningPreservingChatOpenAI` → `_astream`
+    （`langchain_openai/chat_models/base.py:1326`，其 `async for` 里逐个调
+    `_convert_chunk_to_generation_chunk`）→ `additional_kwargs` → `_reasoning_of` → SSE。
+
+    变异：`_build_llm` 退回裸 `ChatOpenAI` ⇒ 思考恒空 ⇒ 变红。
+    ⚠️ 它还是**唯一**挡得住「langchain 换了内部调用点」的用例：
+    `_astream` 一旦不再经过 `_convert_chunk_to_generation_chunk`，
+    覆写会**静默失效** —— 不报错、没日志，只是思考又不见了，而其余用例全绿。
+
+    ⚠️ 本用例**自己**patch 掉三处会连库的依赖（`build_tools` / `empty_toolset_reason`
+    / `_agent_sys_prompt`，理由同 `env` fixture）—— ⛔ 别再让它去读真实模板存储：
+    `_agent_sys_prompt` 会**惰性种子化**，而那是**写库**。
+    """
+    import openai.resources.chat.completions as _completions
+
+    # 只为过构造期校验，不打任何真实请求（`monkeypatch` 会在用例结束后还原）
+    monkeypatch.setattr(settings, "openai_api_key", "t")
+    monkeypatch.setattr(settings, "openai_base_url", "http://localhost:1")
+    monkeypatch.setattr(settings, "llm_provider", "openai")
+    monkeypatch.setattr(settings, "agent_model", "fake-model")
+    monkeypatch.setattr(L, "build_tools", lambda tid, ctx: [])
+    monkeypatch.setattr(L, "empty_toolset_reason", lambda tid: "")
+    monkeypatch.setattr(L, "_agent_sys_prompt", lambda tid: "SYS")
+
+    # 假流：形状与真实 deepseek 分片一致（思考块不带 content、正文块不带 reasoning）
+    chunks = [
+        {"choices": [{"index": 0, "delta": {"role": "assistant", "content": "",
+                                           "reasoning_content": "先判断这是闲聊"}}]},
+        {"choices": [{"index": 0, "delta": {"content": "你好，我是智能调度。"}}]},
+    ]
+
+    class _Stream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        def __aiter__(self):
+            async def _gen():
+                for c in chunks:
+                    yield c
+            return _gen()
+
+    async def _fake_create(_self, **_kw):
+        return _Stream()
+
+    monkeypatch.setattr(_completions.AsyncCompletions, "create", _fake_create)
+
+    events: list[dict] = []
+    out = await L.run_agent("你好", _ctx(), on_event=events.append)
+
+    got = "".join(x["reasoning"] for x in events if x["stage"] == "llm_delta")
+    assert got == "先判断这是闲聊", (
+        f"真实装配下思考没有流出来（{got!r}）—— 覆写层或异步路径断了"
+    )
+    assert out["answer"] == "你好，我是智能调度。"
+    assert "先判断这是闲聊" not in out["answer"]
+
+
+# ═══════════════════════════════════════════════════════════
 #  2. 迭代上限（用例 #15）
 # ═══════════════════════════════════════════════════════════
 

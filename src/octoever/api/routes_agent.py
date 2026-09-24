@@ -22,13 +22,19 @@
 | `POST /agent/tasks/{id}/pause` · `/stop` | 🆕 请求暂停 / 终止（**202，不等执行体**） |
 | `POST /agent/tasks/{id}/resume` | 🆕 从断点恢复（幂等：并发只有一次 202，其余 409） |
 | `POST /agent/tasks/{id}/decisions/{did}/approve` · `/reject` | 🆕 人工确认（HITL） |
+| `GET  /agent/config` | 🆕 工作台左栏的配置读面（勾选的知识库 + 工具停用表） |
+| `PUT  /agent/config` | 🆕 工作台左栏的配置写面（**`admin`+**，B8） |
 
 ⚠️ `tests/test_module_routes_coverage.py::test_gate_covers_every_module_route`
 原本要求每个模块 `n >= 5` 个挂闸端点 —— 那是**按前三个模块的体量标定的经验值**。
 本模块端点数按模块声明的表走（见 `MODULE_GATE_FLOOR`），**不为凑数加端点**：
 凑出来的端点没有用户，只会变成要维护的面。
 🆕 阶段 2 把下限从 4 抬到 11（**不是计划稿写的 10** —— 上面表里数出来是
-4 老 + 7 新，按实际个数写，`MODULE_GATE_FLOOR` 里那段注释有完整交代）。
+4 老 + 7 新，按实际个数写，`MODULE_GATE_FLOOR` 里那段注释有完整交代）；
+🆕 工作台步 2/步 3 再加两个 ⇒ 13。
+
+🔴 **`GET /config` 与 `PUT /config` 的准入不同**（读面不判角色、写面判 `admin`+）——
+理由写在各自 handler 的 docstring 里，⛔ 不要为了"对齐"给读面也加一道角色门。
 
 ## 🔴 控制类端点一律 **202 + 结果字符串**，绝不阻塞等执行体
 
@@ -80,7 +86,12 @@ from ..agent.task_store import (
     CONTROL_STOP,
     AgentTaskStore,
 )
-from ..agent.tools import build_tools, empty_toolset_reason
+from ..agent.tools import (
+    build_tools,
+    configurable_builtins,
+    disabled_builtins,
+    empty_toolset_reason,
+)
 
 # 🔴 租约由**组装根**注入给执行体（`runner.begin_resume(lock=...)`），原因是
 # `agent/` 不许 import `crawl.*`（`tests/test_agent_tools.py` 的 AST 硬闸）——
@@ -93,7 +104,7 @@ from ..crawl.locks import distributed_lock
 from ..utils.module_gate import require_module
 from ..utils.tracing import trace_context
 from .deps import get_tenant
-from .schemas import AgentRunRequest
+from .schemas import AgentConfigRequest, AgentRunRequest
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +150,56 @@ def _store(request: Request) -> AgentConversationStore:
     return AgentConversationStore(get_tenant(request), _current_user(request))
 
 
+def _resolve_kb_ids(req: AgentRunRequest, tenant_id: str) -> str | list[str] | None:
+    """`ToolCtx.kb_id` 的取值 —— **请求显式指定 > 左栏勾选 > 空（默认库）**。
+
+    🔴 **请求级永远压过配置级**：左栏那份是**空间默认值**，而 `POST /agent/run` 的
+    `kb_id` / `folder_id` 是**这一次提问的显式指定**（还有调用方可能根本不用工作台，
+    比如 MCP 工具的那个回环）。默认值盖掉显式指定 = 用户选了 A 库、检索却去了 B 库。
+
+    | 优先级 | 条件 | 传下去的东西 |
+    |---|---|---|
+    | 1 | `req.folder_id` **或** `req.kb_id` 非空 | `req.kb_id` **原样**（展开文件夹的活儿在 `_kb_search`） |
+    | 2 | 两者都为空，且配置里有 | `Tenant.config["agent_config"].kb_ids` 的**归属过滤后**列表 |
+    | 3 | 都没有 / 过滤后为空 | `None` ⇒ 走租户默认库（与今天零变化） |
+
+    ## 🔴 第 3 档必须过归属校验，而 1/2 档**今天还不是**
+
+    `doc_store.get_config(外来 id)` **不报错** —— 查不到就静默回落默认值
+    （`utils/doc_store.py::get_config` 的三段回退）。所以「这个库不属于我」与
+    「这个库不存在」在返回值上长得一模一样，**调用方从结果里发现不了越权**。
+    设计稿 §4.3 明写这一点：「必须确认列表里每个库都属于本租户，**别靠"查不到就返回空"**」。
+
+    配置里的 id 被删 / 被移走 ⇒ 这里**静默收窄**（取交集），绝不 500、
+    也绝不把外空间的 id 传进检索路径。收窄而不是 400：这份配置是**上一次**写的，
+    用户没做错任何事，而库可能是别人删的。
+
+    ⚠️ **1/2 档的越权面今天仍然敞着**（`req.kb_id` 直接透传），本批**没动它**：
+    那两条路径的入参校验属于 `AgentRunRequest` 的既有口径，改动会同时影响
+    `/query` 系列（同一个 `kb_id` 语义）。本批只把**新引入**的第 3 档做对，
+    并把这个缺口如实记在 `docs/agent-workbench-design.md` 里 —— 别在这里
+    顺手"统一"了，那是一个跨模块的行为变更。
+    """
+    # 🔴 `req.kb_id` **原样透传**（即使同时给了 folder_id）—— `_kb_search` 里那句
+    # `resolve_folder_kb_ids(...) or kb_id` 就是它的用处：文件夹解析为空时回落它。
+    # 这里若"顺手"返回 None，那个回落就静默没了（表现：配了 A 库 + 一个空文件夹 ⇒
+    # 检索去了默认库），而这条路径本批**一个字都不该改**。
+    if req.folder_id or req.kb_id:
+        return req.kb_id
+
+    cfg_ids = _agent_cfg_store().kb_ids(tenant_id)
+    if not cfg_ids:
+        return None
+    from ..utils.doc_store import owned_kb_ids
+
+    owned = owned_kb_ids(tenant_id, cfg_ids)
+    if not owned:
+        # 配过的库全没了（被删/被移走）⇒ 回落默认库，而不是拿一个空列表去检索
+        # （空列表在 `_kb_search` 里是"检索了但没命中"，与"没配过"是两件事）。
+        return None
+    return owned
+
+
 def _build_ctx(req: AgentRunRequest, request: Request) -> ToolCtx:
     """从**请求上下文**派生 `ToolCtx` —— 工具能用的每个能力口径都在这里定死。
 
@@ -146,14 +207,15 @@ def _build_ctx(req: AgentRunRequest, request: Request) -> ToolCtx:
     `tenant_id` / `username` / `role` 来自认证中间件（不是请求体），
     `enable_masking` / `max_rows` 来自显式入参，工具 schema 里一个都没有。
     """
+    tenant_id = get_tenant(request)
     return ToolCtx(
-        tenant_id=get_tenant(request),
+        tenant_id=tenant_id,
         username=request.scope.get("username", "") or "",
         role=request.scope.get("role", "viewer") or "viewer",
         datasource_id=req.datasource_id,
         db_name=req.db_name,
         db_names=req.db_names,
-        kb_id=req.kb_id,
+        kb_id=_resolve_kb_ids(req, tenant_id),
         folder_id=req.folder_id,
         enable_masking=req.enable_masking,
         max_rows=req.max_rows,
@@ -183,12 +245,220 @@ async def list_tools(request: Request):
         ],
         "count": len(specs),
         "note": "" if specs else empty_toolset_reason(ctx.tenant_id),
+        # 🆕 **可配置目录**（工作台左栏「技能」组用）—— 与上面 `tools` 是**两条不同的口径**：
+        # `tools` = 「模型这次能调什么」（**已滤掉停用的**），本键 = 「平台有什么、各自停没停」
+        # （**含已停用的**）。🔴 界面必须照本键画 —— 照 `tools` 画的话，
+        # 停用一个工具 ⇒ 那一行从界面上消失 ⇒ **再也没有勾回来的入口**
+        # （完整理由见 `agent/tools.py::configurable_builtins`）。
+        # ⚠️ `count` 仍然是 `tools` 的长度（"模型能调几个"），**别把它改成 configurable 的长度**
+        # —— 那个数在别处被用来判"工具集是不是空的"。
+        "configurable": configurable_builtins(ctx.tenant_id),
         # 🔴 这里**故意不再回** `can_configure_external_tools`。
         # 它是**平台级**能力旗标，而本端点挂着 `require_module("agent")`：
         # 「智能调度」一关，整个端点 403 ⇒ 旗标在最需要它的场景（超管进未开通空间）
         # 恰恰取不到。它现在由 `GET /api/v1/auth/me` 下发（平台级旗标挂平台级端点），
         # 那边**没挂模块闸**。别为了"方便"在这里补一份 —— 两处并存 = 两份真值。
     }
+
+
+# ═══════════════════════════════════════════════════════════
+#  左栏配置（工作台步 2 / 步 3）
+# ═══════════════════════════════════════════════════════════
+
+def _agent_cfg_store():
+    """`Tenant.config["agent_config"]` 的 store（函数级取，沿用本文件的懒取惯例）。"""
+    from ..utils.agent_config_store import get_agent_config_store
+
+    return get_agent_config_store()
+
+
+def _require_admin(request: Request) -> str:
+    """**空间管理员（`admin`+）**才能过 —— 设计稿 B8。返回操作人用户名（给审计用）。
+
+    ## 为什么是复用 `api/routes_crud_stats.py::_require_admin` 而不是自己判一次
+
+    那个函数就是"admin / super_admin 二选一、否则 403"这件事的**唯一实现**
+    （`role not in ("admin", "super_admin")` ⇒ 403）。本仓**没有** `Depends()` 形式的
+    角色门（唯一的 `Depends` 是 `require_module`），所以这里按**引用**复用，
+    ⛔ 不新写一份判等 —— 两份的漂移形态是"某个端点悄悄放宽了角色"，
+    而那正是 `utils/permissions.py` 存在的意义。
+
+    🔴 **`level` 口径与前端同源**：`admin` = 100（`utils/permissions.py`），
+    而前端 `App.vue::canConfigAgent` 判的就是 `app.level >= 100`。两边写的**不是**
+    同一个东西（一边角色名、一边级别数），但 `_require_admin` 的角色名集合
+    与级别 100 在 `PERMISSIONS` 里是对齐的。⚠️ 真要收紧到"级别 ≥ N"时**改这里**，
+    别去动那个共享函数（它同时还守着邮件配置与审计日志两个端点）。
+
+    ## ⚠️ 函数级 import 是**必须**的，不是风格
+
+    `admin/tenant_routes.py` 在**模块头** import 了 `..api.schemas`，而
+    `api/routes.py` ↔ `admin/routes.py` 之间本来就有一个已知的环
+    （`admin/routes.py` 自己就是用函数级 import 躲开的）。放在模块头 = 走一遍那个环，
+    零收益。
+    """
+    from .routes_crud_stats import _require_admin as _impl
+
+    username, _tenant, _is_sa = _impl(request)
+    return username
+
+
+@router.get("/config", dependencies=_GATE)
+async def get_agent_config(request: Request):
+    """工作台左栏的**读面** —— 一次给全左栏要的两组配置态。
+
+    回 `{kb_ids, kb_max, disabled_tools}`：
+
+    - `kb_ids` 是**归属过滤后**的值（不是库里那份原值）。理由与读路径同源：
+      一个已被删除 / 被移走的库在界面上没有任何对应的勾选框，把它回吐出来
+      只会让"界面上有 N 个勾、但列表里只有 N-1 行"变成一个无法解释的现象。
+      ⚠️ 这**不会**让陈旧配置"消失得无声无息"—— 它本来就在检索时静默收窄（见
+      `_resolve_kb_ids`），这里只是让界面说同一件事。
+    - `kb_max` = 上限（`utils/agent_config_store.py::MAX_KB_IDS`）。**从后端下发而不是
+      前端写死 5**：两处写死的话，后端调上限时前端会继续在 5 个上禁用未勾选项，
+      表现是"我明明能选 10 个，第 6 个点不动"。
+    - `disabled_tools` 是**停用表本身**（列出来的 = 停用），不是"启用清单"。
+      ⛔ 别在响应里翻成布尔 `enabled` —— 那个名字会让下一个读它的人
+      按"缺键 = 关"去理解，而这张表的缺键语义恰好相反（见 `utils/tenant_mcp_ext.py`）。
+
+    ## 为什么读面**不判角色**（写面判）
+
+    它回的东西全都是本空间自己的、不敏感的（库里那份停用表 + 勾选的库 id），
+    与 `GET /agent/tools` 同级。加一道角色门只会多一个失败模式
+    （左栏是 admin+ 才渲染的，一个 analyst 拿不到这些也没有任何界面会去拿）。
+    ⇒ 「谁能改」由写面把关，读面与模块闸门对齐。
+    """
+    tenant_id = get_tenant(request)
+    from ..utils.agent_config_store import MAX_KB_IDS
+    from ..utils.doc_store import owned_kb_ids
+
+    raw = _agent_cfg_store().kb_ids(tenant_id)
+    return {
+        "kb_ids": owned_kb_ids(tenant_id, raw),
+        "kb_max": MAX_KB_IDS,
+        "disabled_tools": sorted(disabled_builtins(tenant_id)),
+    }
+
+
+@router.put("/config", dependencies=_GATE)
+async def put_agent_config(req: AgentConfigRequest, request: Request):
+    """工作台左栏的**写面**（B8：`admin`+）。一个面板一次保存两组，**只在带了才写**。
+
+    ## 🔴 与 `/admin/tenants/{id}` 是两个面改同一个字段 —— 有意为之，别合并
+
+    | 面 | 归谁 | 管什么 |
+    |---|---|---|
+    | `PUT /admin/tenants/{id}` | **超管** | 跨空间，`mcp_ext` 全量（`enabled` + 两张停用表） |
+    | `PUT /agent/config`（本端点） | **空间管理员** | 只在自己空间里，只有 `disabled_tools` |
+
+    两边写的是**同一列**（`tenants.mcp_ext.disabled_tools`），互为镜像 ——
+    用户在设计稿里已认可（§10.3）。方向上也安全：停用表是**运营裁剪**，
+    空间管理员只能在自己的空间上做减法，**构不成越权**（他改不动 `enabled`，
+    那是"数据能不能出平台"，只有超管能碰）。
+
+    ## 🔴 `disabled_tools` 走 `tenant_store.update` 的**顶层按键合并**
+
+    传 `mcp_ext={"disabled_tools": [...]}` ⇒ **只替换这一个子键**，
+    `enabled` 与 `disabled_skills` **原封不动**。这是 `Tenant.config` 那族坑的同一形状
+    （整体替换 = 顺手抹掉别的键），由 `utils/tenant_store.py::update` 的合并语义兜住。
+
+    ## 两组**要么都写、要么都不写**（校验全部前置）
+
+    前端把两组合在**一个** PUT 里（左栏一次保存两组）。所以这里先把两组都验完，
+    再依次落库 —— 一组非法 ⇒ 另一组也**不写**，整体 400。
+
+    🔴 刻意**不做**"一组非法、另一组照写"：那会留下半成功状态（工具那半边真生效了，
+    而前端收到 400 去回读服务端 ⇒ 界面显示"自动保存失败"、改动却生效了一半），
+    用户无法解释也无法预测。原子失败更可预测 —— 前端拿到 400 后整体回滚到服务端真值，
+    界面与服务端始终一致。
+
+    ⚠️ 唯一的残余例外是**空间在两次写之间被删**（`update` 成功、`set_kb_ids` 返回 `None`）
+    —— 那是个竞态，不为此加事务。
+    """
+    username = _require_admin(request)
+    tenant_id = get_tenant(request)
+
+    if req.disabled_tools is None and req.kb_ids is None:
+        # 🔴 空请求**报错而不是"什么也不做"**：`PUT` 一个什么都没带的 body 意味着
+        # 调用方以为自己在保存，而实际上什么都没发生 —— 静默 200 会让这类
+        # 前端 bug（漏传字段）表现得像"保存成功但没生效"。
+        raise HTTPException(status_code=400,
+                            detail="至少要带 disabled_tools 或 kb_ids 之一")
+
+    # ══ ① 先把**两组都验完**，再动库 ══════════════════════════════════════
+    # 🔴 顺序是**有意的**，别把校验挪回各分支里：那样工具停用表会先落库，
+    # 之后知识库那组 400 ⇒ 留下一个**半成功**状态 —— 前端收到失败、去回读服务端，
+    # 于是界面显示"自动保存失败"但工具那半边**确实生效了**。用户无法解释。
+    names: list[str] | None = None
+    to_save: list[str] | None = None
+
+    if req.disabled_tools is not None:
+        # 形状校验**复用超管那个写面的实现**（裸名、显式拒 `/`、去重 + 排序）。
+        # ⚠️ 跨包引用一个私有函数是**有意的**：这族校验（`_parse_disabled_skills` /
+        # `_parse_disabled_tools`）一旦有两份，漂移的形态是"两条路的形状口径不同"，
+        # 而后果是**一条带 `/` 的键存进停用表** —— 它永远匹配不上任何内置工具
+        # （表现为"我明明停用了它却还在"，而库里躺着一条看着很合理的值）。
+        # 同 `admin/mcp_ext_routes.py` 引用 `_require_super_admin` 的先例。
+        from ..admin.tenant_routes import _parse_disabled_tools
+        names = _parse_disabled_tools(req.disabled_tools)
+
+    if req.kb_ids is not None:
+        from ..utils.agent_config_store import MAX_KB_IDS
+        from ..utils.doc_store import owned_kb_ids
+
+        wanted = list(dict.fromkeys(k for k in req.kb_ids if isinstance(k, str) and k))
+        # pydantic 的 `max_length=5` 已经在协议层拦过一次；这里是**第二道**，
+        # 防的是绕过协议层的调用方（内部直调 / 将来某个不走 pydantic 的入口）。
+        if len(wanted) > MAX_KB_IDS:
+            raise HTTPException(
+                status_code=400, detail=f"最多只能勾选 {MAX_KB_IDS} 个知识库")
+        owned = owned_kb_ids(tenant_id, wanted)
+        owned_set = set(owned)
+        foreign = [k for k in wanted if k not in owned_set]
+        if foreign:
+            # 🔴 **400 而不是静默过滤**：写侧与读侧的失效形态**必须不同**。
+            # 读侧收窄是因为那份配置是**上一次**写的、用户此刻没做错事；
+            # 而写侧是他**现在**提交的 —— 悄悄丢掉一个库，他会以为勾上了。
+            # 收 400 并**指名哪几个**，他当场知道要改什么。
+            raise HTTPException(
+                status_code=400,
+                detail=f"以下知识库不属于本空间：{'、'.join(foreign)}")
+        to_save = owned
+
+    # ══ ② 两组都合法，这才开始写 ══════════════════════════════════════════
+    out: dict = {}
+
+    if names is not None:
+        from ..utils.tenant_mcp_ext import invalidate_mcp_ext
+        from ..utils.tenant_store import get_tenant_store
+
+        t = get_tenant_store().update(tenant_id, mcp_ext={"disabled_tools": names})
+        if t is None:
+            raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
+        # 🔴 **必须清缓存**（45s TTL）。不调的话：改完要等最长 45 秒才生效，
+        # 而界面上勾选框**当场就变了**（前端是乐观更新）—— 用户看到"停了但还能调"，
+        # 再点一次又好了，这是最难复现的一类报告。
+        invalidate_mcp_ext(tenant_id)
+        out["disabled_tools"] = names
+
+    if to_save is not None:
+        saved = _agent_cfg_store().set_kb_ids(tenant_id, to_save)
+        if saved is None:
+            raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
+        out["kb_ids"] = saved
+
+    from ..utils.audit_log import audit
+
+    # 🔴 审计里数的是**停用表长度**，与超管那条同口径（`admin/tenant_routes.py`）。
+    # 数反了（写成"启用了几个"）事后回看完全误导：这是一张"列出来才算停用"的表。
+    bits = []
+    if "disabled_tools" in out:
+        bits.append(f"停用内置工具 {len(out['disabled_tools'])} 个")
+    if "kb_ids" in out:
+        bits.append(f"勾选知识库 {len(out['kb_ids'])} 个")
+    audit(username, "修改智能调度配置",
+          f"空间={tenant_id} {'、'.join(bits) or '无变化'}",
+          request.client.host if request.client else "")
+    return out
 
 
 @router.post("/run", dependencies=_GATE)

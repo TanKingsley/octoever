@@ -60,6 +60,60 @@ If you need to explain anything, put it in SQL comments (-- comment).
 """
 
 
+class _ReasoningPreservingChatOpenAI(ChatOpenAI):
+    """`ChatOpenAI` 的**唯一**改动：把流里的 `delta.reasoning_content` 捡回来。
+
+    🔴 为什么需要它 —— 本仓长期认为「走 `astream` 就拿不到 deepseek 的思考」，
+    这个结论**只对一半**：丢思考的是 langchain-openai 的**转换函数**，不是 `astream` 本身。
+    `_convert_delta_to_message_chunk`（base.py:325-379）**只读五个键**
+    （`id`/`role`/`content`/`function_call`/`tool_calls`）⇒ `reasoning_content`
+    既不在 `content` 里、也不进 `additional_kwargs`，凭空消失。
+    ⛔ 别改用 `ainvoke` 绕：非流式的 `_convert_dict_to_message`（:140-181）同样丢它。
+    ⛔ 也别自己裸打 `async_client.create` 再手搓 `tool_calls` 合并 —— 那要重写
+    分片合并与 usage 记账两条**已经正确**的逻辑，只为换一个字段（净亏）。
+
+    🟢 挂载点 `_convert_chunk_to_generation_chunk`（base.py:910-962，被 `_stream`
+    在 :1131 逐块调用）是**唯一**不必重写上面任何逻辑的位置：原始 `chunk` 字典到这一层
+    还带着 `reasoning_content`。上游 `_stream` 先做 `chunk.model_dump()`（:1130），
+    而 openai 的 `ChoiceDelta` 是 `extra="allow"` ⇒ 未声明的键**留得住**
+    （实测：`model_dump()` 原样带出）。丢弃只发生在它**之后**那一步。
+
+    🟢 装进 `additional_kwargs` 是安全的，两条都实读过源码（不是推断）：
+    * **不会被回传**：`_convert_message_to_dict`（:253-306）只放行 `name` /
+      `tool_calls` / `function_call` / `audio` / `__openai_role__`，其余键一律不转发。
+      这条很要紧 —— 累积的 `acc` 会进 `messages` 再发下一轮，而 deepseek
+      不接收入参里的 `reasoning_content`（转回去会 400）。
+    * **累积正确**：`AIMessageChunk.__add__` 走 `merge_dicts`，它对 `str` 值是
+      **拼接**（`langchain_core/utils/_merge.py`：`merged[right_k] += right_v`）
+      ⇒ 累加后 `acc.additional_kwargs["reasoning_content"]` 就是本轮思考全文。
+
+    ⚠️ **只对 OpenAI 兼容通道有效**：anthropic / ollama 没有这个字段
+    （它们的思考在 `content` 的块里），那两个 provider 下仍然拿不到 ——
+    是**显式降级**，不是回归。⛔ 别去 `content` 的块里翻替代品：思考混进正文会被前端
+    当成答案的一部分显示出来。
+    """
+
+    def _convert_chunk_to_generation_chunk(
+        self,
+        chunk: dict,
+        default_chunk_class: Any,
+        base_generation_info: dict | None,
+    ) -> Any:
+        gen = super()._convert_chunk_to_generation_chunk(
+            chunk, default_chunk_class, base_generation_info)
+        if gen is None:
+            # `content.delta` / `delta is None` 的块，父类本来就不产消息，照旧跳过
+            return None
+        choices = chunk.get("choices") or []
+        if not choices:
+            return gen
+        delta = choices[0].get("delta") or {}
+        r = delta.get("reasoning_content")
+        if r:
+            gen.message.additional_kwargs["reasoning_content"] = r
+        return gen
+
+
 def _build_llm(
     provider: str = "openai",
     model: str | None = None,
@@ -127,7 +181,10 @@ def _build_llm(
         if stream_usage:
             # 见 docstring：自定义 base_url 下必须显式要，否则流式响应无 usage
             kwargs["stream_usage"] = True
-        llm = ChatOpenAI(**kwargs)
+        # 🆕 用子类而不是 `ChatOpenAI`：唯一区别是把流里的 `reasoning_content` 捡回来
+        # （走 `astream` 的调用方此前恒拿不到思考）。见该类 docstring 的取舍。
+        # ⚠️ anthropic / ollama 分支**不改** —— 那两个 provider 没有这个字段。
+        llm = _ReasoningPreservingChatOpenAI(**kwargs)
 
     if cost_label:
         from ..cost.store import wrap_llm

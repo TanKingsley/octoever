@@ -38,15 +38,25 @@
 
 **① 「反思 / thinking」视图没有数据源，且不是加接口能修的。**
 
-- `agent/loop.py:29-34` 明写：agent 每一轮**必须能返回 `tool_calls`** ⇒ 只能走 langchain 的
-  `astream`；而 deepseek 的 `reasoning_content` 在这条流式路径上**被剥掉** ⇒
-  **「agent 的思考过程不展示」（P0 有意接受）**。
-- 佐证：SSE 事件里 `loop.py:169` / `:186` **恒发 `"reasoning": ""`**；`models/agent.py` 只存
-  `trace`，**没有 thinking 列**。
-- ⚠️ 那条保 reasoning 的 `astream_completion` **不带 tools**，agent 用不了 ⇒ 要捞回来得动
-  **流式实现**（或按 provider 分叉）。
-- ⇒ **本阶段不做反思视图。**（deepseek 有 `suppress_reasoning` 前史 ⇒ 将来真做，界面必须能说
-  "本次无思考片段"，而不是显示空白。）
+> 🔴 **2026-09-24 订正（结论不变，理由作废一半）**：下面这条原始记录里
+> 「`reasoning_content` 在 `astream` 路径上被剥掉」**是真的**，但由此推出的
+> 「所以 agent 拿不到思考」**是错的** —— 剥掉它的是 langchain-openai 的**转换函数**，
+> 不是通道性质，而那一层可覆写。现已接入：`llm/langchain_agent.py` 的
+> `_ReasoningPreservingChatOpenAI` + `loop.py::_reasoning_of` ⇒ 实时那一轮的思考
+> **已经推到对话流**（`ChatView` 的「模型思考」卡）。
+> **本阶段"不做反思视图"的决定仍然成立**，理由换成**数据本身的性质**：思考是
+> 轮次级、**不落库**，而 `trace` 每一行也不带它 ⇒ 面板按轮次摆思考区，对历史轮次
+> 永远只能是空的（见 `frontend-agent/src/components/TracePanel.vue` 抬头）。
+
+- 原始记录（保留，见上方订正）：`agent/loop.py:29-34` 明写：agent 每一轮**必须能返回
+  `tool_calls`** ⇒ 只能走 langchain 的 `astream`；而 deepseek 的 `reasoning_content`
+  在这条流式路径上**被剥掉** ⇒ **「agent 的思考过程不展示」（P0 有意接受）**。
+- 佐证（**已失效**）：SSE 事件里 `loop.py:169` / `:186` 曾**恒发 `"reasoning": ""`**；
+  ✅ 仍然有效的一半：`models/agent.py` 只存 `trace`，**没有 thinking 列** ⇒ 思考不落库。
+- ⚠️ 那条保 reasoning 的 `astream_completion` **不带 tools**（**仍然成立**）
+  —— 所以借的不是它，而是它底下那个可覆写的转换钩子。
+- ⇒ **本阶段不做反思视图**（理由见顶部订正）。（deepseek 有 `suppress_reasoning` 前史
+  ⇒ 将来真做，界面必须能说 "本次无思考片段"，而不是显示空白。）
 
 **② trace 比注释写的富一倍 —— 右侧面板的数据**已经全部**在库里**。
 
@@ -242,6 +252,12 @@ CI 硬闸（`.github/workflows/ci.yml:114-120`）。
 1. **交付物 D 没有独立文件** —— §1.5 那份边界表就留在本文件 §1.5，
    另在 `TracePanel.vue` 顶部常驻一行同义提示（读者在界面上，不在文档里）。
    要不要单独抽一份文档，等拍板。
+   - ⚠️ **2026-09-24 订正**：界面那一块**已从「常驻 5 行」改成「一行 + 可展开」**
+     （用户拍板，理由是占地方）⇒ 上面那句「**同义**提示」**不再准确**：
+     收起态那一行只放得下两条。🔴 但**放的是哪两条是有规矩的** ——
+     必须是 `args 从不脱敏` 与 `严禁外发`，因为其余三条读错顶多想偏，
+     这两条读错是**把明文数据发出去**；只写「ⓘ 边界说明」等于这段说明没有了。
+     （五句原文一字未改，都在展开体里。）
 2. **`debug` tab 的门是两条件相与**（`moduleOn` **且** `canConfigureExternal`），
    本节原写"gate = `canConfigureExternal`"。原因见 `App.vue` 的注释：
    只看配置权的话，超管进未开通的空间会看到一个点进去空白的屏
