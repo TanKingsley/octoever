@@ -132,7 +132,7 @@ def overview(*, tenant_id: str | None = None, days: int = DEFAULT_WINDOW_DAYS) -
 
     `tenant_id=None` ⇒ **全平台**（给超管看总量）；传了就只统计那一个空间（下钻）。
 
-    🔴 只 SELECT 聚合需要的五列，**绝不取 `answer`** —— 那是 `Text` 且可能很长，
+    🔴 只 SELECT 聚合需要的六列，**绝不取 `answer`** —— 那是 `Text` 且可能很长，
     取回来只为统计等于把全表的答案正文读进内存（真正会拖垮这个端点的一步）。
     """
     from ..models.agent import AgentTurn as TurnModel
@@ -151,6 +151,11 @@ def overview(*, tenant_id: str | None = None, days: int = DEFAULT_WINDOW_DAYS) -
             TurnModel.elapsed_ms,
             TurnModel.unfinished,
             TurnModel.trace,
+            # 🆕 该行**落库的**本轮轮次上限（`models/agent.py::AgentTurn.max_iters`）。
+            # 🔴 「触顶」的数值判据必须用它，**不许**用当前的 `settings.agent_max_iters`
+            # —— `loop.py:1251-1255` 写下了理由：读时现取的话配置一改，
+            # 历史行的分桶就全错，而「是轮次不够」与「是模型故障」的处置方向**相反**。
+            TurnModel.max_iters,
         ).filter(TurnModel.created_at.isnot(None),
                  TurnModel.created_at >= cutoff)
         if tenant_id:
@@ -165,25 +170,33 @@ def overview(*, tenant_id: str | None = None, days: int = DEFAULT_WINDOW_DAYS) -
     truncated = len(rows) > MAX_ROWS
     rows = rows[:MAX_ROWS]
 
-    # 交叉校验用的**当前**设置 —— ⚠️ 是"此刻"的值，不是历史那一刻的值：
-    # 管理员改过 `agent_max_iters` 之后，历史行的数值判据会跟着变。
-    # 所以它只当**交叉校验**（两条独立判据互相印证），不当主判据（主判据是文案）。
-    max_iters = max(1, int(settings.agent_max_iters))
+    # 🔴 `max_iters` 那一项**不再取设置** —— 改用每行落库的值（见上），
+    # 「配置一改，历史行的分桶就跟着变」这个结构性缺陷到此关掉。
+    # ⚠️ 但 `agent_total_timeout` **没有落库列** ⇒ 超时那一项**仍然取「此刻的值」**，
+    # 管理员改过之后历史行的数值判据会跟着变。这是**已知且如实标注**的残留
+    # （比 `max_iters` 轻：超时不分桶，只做交叉校验）。别把它当成已完成。
     total_timeout_ms = float(settings.agent_total_timeout) * 1000.0
 
     buckets: dict[str, int] = {name: 0 for _, name in _REASON_BUCKETS}
     buckets[OTHER_BUCKET] = 0
     reasons: dict[str, int] = {}
     totals = {"turns": len(rows), "unfinished": 0, "iters_sum": 0, "elapsed_sum": 0}
-    cross = {"iters_exhausted": 0, "timeout": 0}
+    cross = {"iters_exhausted": 0, "timeout": 0,
+             # 🔴 「这次判定到底覆盖了多少行」—— 与 `turns_with_iter` 同一个理由：
+             # `0` 不等于"没问题"。上限未知的行**判不了**，数量必须并列上报，
+             # 否则「存量行多 ⇒ `iters_exhausted` 变小」会被读成「最近变好了」。
+             "iters_judged": 0, "iters_unknown": 0}
     cov = {"turns_with_trace": 0, "turns_with_iter": 0}
     tools = {"calls": 0, "failed": 0, "next_ok": 0, "next_fail": 0,
              "ended": 0, "ended_unfinished": 0}
     per_tenant: dict[str, dict] = {}
 
-    for tid, iters, elapsed_ms, unfinished, trace in rows:
+    for tid, iters, elapsed_ms, unfinished, trace, row_max_iters in rows:
         iters = int(iters or 0)
         elapsed_ms = int(elapsed_ms or 0)
+        # `<= 0` = **未知**（加 `max_iters` 列之前的存量行；迁移刻意不回填 ——
+        # 按当前配置替它们编一个上限，正是这列要消灭的「看起来精确的错数」）。
+        row_max = int(row_max_iters or 0)
         text = (unfinished or "").strip()
         bucket = classify_unfinished(text)
         totals["iters_sum"] += iters
@@ -200,8 +213,15 @@ def overview(*, tenant_id: str | None = None, days: int = DEFAULT_WINDOW_DAYS) -
             t["unfinished"] += 1
             t["buckets"][bucket] = t["buckets"].get(bucket, 0) + 1
             # 数值判据（并列上报，只做交叉校验）
-            if iters >= max_iters:
-                cross["iters_exhausted"] += 1
+            # 🔴 用**该行落库的**上限。`row_max <= 0` = 未知 ⇒ **不参与**，
+            # **也不回落 `settings`**（`loop.py:1255`：「存量轮次的这一列是 `0` = 未知，
+            # 读侧不许当 0 参与分桶」）。判不了的行数照实记 —— 见 `cross` 的注释。
+            if row_max > 0:
+                cross["iters_judged"] += 1
+                if iters >= row_max:
+                    cross["iters_exhausted"] += 1
+            else:
+                cross["iters_unknown"] += 1
             if elapsed_ms >= total_timeout_ms:
                 cross["timeout"] += 1
 
@@ -260,12 +280,15 @@ def overview(*, tenant_id: str | None = None, days: int = DEFAULT_WINDOW_DAYS) -
             for k, v in sorted(reasons.items(), key=lambda kv: -kv[1])
         ],
         "cross_check": {
-            "max_iters": max_iters,
             "total_timeout_ms": int(total_timeout_ms),
             **cross,
             "note": "数值推导只作交叉校验（主判据是文案）：触顶与最后一轮模型失败"
-                    "都可能让 iters 等于上限；且这两个设置取的是**当前值**，"
-                    "改过之后历史行会跟着变。",
+                    "都可能让 iters 等于上限。`iters_exhausted` 按**每行落库的**上限判定"
+                    "⇒ 改 `agent_max_iters` **不会**再改变历史行的分桶；"
+                    "`iters_unknown` 是上限未知（加 `max_iters` 列之前的存量行）"
+                    "**判不了**的行数 —— 它非零时 `iters_exhausted` 偏小，别读成「没有触顶」。"
+                    "⚠️ `total_timeout` 没有落库列，那一项**仍取当前值**，"
+                    "改配置仍会让历史行跟着变。",
         },
         "tools": out_tools,
         "per_tenant": sorted(per_tenant.values(),

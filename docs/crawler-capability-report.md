@@ -236,7 +236,15 @@
   ② **拆源绕不过去**（传输键站点权威，同站两源共享一份 `access`）。方案见
   **`docs/crawl-per-link-render-plan.md`**（URL 行新增 `fetch_override`，白名单只 `render`/`render_scope`；
   引擎按链分组跑；~3.5–4.5 人日，**建议有实站再动**）。
-- **列表接口是 POST 的站点不支持**（2026-09-11 记录，用户报 `gat.jiangxi.gov.cn` 类站点：列表 JS 动态渲染 + POST 取数）。
+- ✅ **列表接口是 POST 的站点不支持 → 已修**（v0.67 / `014b138`，2026-09-24 追记）。
+  下面是**记录当时的现状与判据**，留作决策痕迹 —— **「缺的只是用 POST 去拿」这句已经不成立**：
+  `crawl/engine.py::resolve_post_request`（`:509`）落地了直连 POST，配置键 = `request_method` + `request_body`
+  （两个必须同时声明）。方案与边界见 `docs/crawl-post-list-api-plan.md`（该文件头部也已改标 ✅）。
+  ⚠️ 本节**②「翻页是否也是 POST（点按钮触发）」那条仍然成立** —— 直连 POST **不驱动点击**，
+  按钮翻页的站点依然不在覆盖范围内（那是 Playwright 点击驱动，另一件事）。
+
+  **以下为 2026-09-11 的原始记录（历史，勿当待办）**：
+  **列表接口是 POST 的站点不支持**（2026-09-11 记录，用户报 `gat.jiangxi.gov.cn` 类站点：列表 JS 动态渲染 + POST 取数）。
   **现状**：出站请求**全是 GET**（唯一 POST 是 `fetcher._do_login` 的表单自动登录，只发一次只为拿 Cookie）；
   `fetcher.fetch(url)` 无 method/body，`renderer.fetch` 是 `page.goto` 亦 GET。**JSON 响应解析早已支持**
   （`list_page` 的 `data_path`/`url_field`/`html_under_json` + `pagination` 的 `{n}`/`paramJson` 翻页，见 §2.2），

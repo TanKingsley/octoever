@@ -1,6 +1,11 @@
 # 选择器「验一下」—— 输入框旁的**匹配级**校验（方案 B）· 待办
 
 > 状态：**方案已出、暂不实施**（2026-09-13 定稿）｜需求来源：2026-09-13 广西公安事故 —— 入口 `//div[class="zfxxgk-more"]//li/a` **语法合法**（`class` 被 XPath 当成子元素节点测试，不是属性）→ 语法体检放行 → 一直拖到**提交审核**才被合规检查拦下。
+>
+> ✅ **复核结论（2026-09-24）：这条状态行仍准确，真·待办。**
+> `crawl/routes.py` 内 `verify` **零命中**（无 `POST /crawl/verify-selectors`）；
+> `frontend-crawl/src/` 下**没有** `SelectorVerifyButton.vue`，也无 `selectorVerify.js`。
+> ⇒ **别把它当"漏更的状态行"去改**（同 `docs/crawler-capability-report.md` §9 的口径）。
 > 用户在三案中选 **B**（每个输入框旁「验一下」按钮 + 匹配级端点）。
 
 ## 0. 一句话

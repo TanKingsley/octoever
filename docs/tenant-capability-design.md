@@ -2,7 +2,15 @@
 
 > 适用：要给**不同客户开通不同模块**（数据问答 / 智能提取 / 爬虫采集），平台方一处配置、租户间互不影响。
 > 面向实现者：每一节都精确到**文件:行号**，可以直接照着改。
-> 状态：**设计稿，尚未实现**。三条关键语义已由产品侧拍定（见 §2）。
+> ✅ **状态：已实现并已提交**（`a0159b2` / **v0.104.0**）。
+> ⚠️ 原文写的是「**设计稿，尚未实现**」—— 那是**写作时点**的实况，已过期（2026-09-24 订正）。
+> **落地判据**（现查）：读取/缓存 `utils/tenant_features.py::get_features`（`:59`，进程内 TTL）·
+> 闸门工厂 `utils/module_gate.py::require_module`（`:37`，未开通抛 403）·
+> **真实挂闸点 8 处**（`api/routes_query.py:85` · extraction 四文件 · `crawl/routes.py:116` 与
+> `crawl/data_source_routes.py:42` · `api/routes_agent.py:104`）·
+> 执行层兜底 `crawl/runner.py:178` / `crawl/scheduler.py:108` 直调 `is_enabled` · 迁移 `f5a6b7c8d9e0`。
+> ⚠️ 落地比本稿**多一个模块键** `agent`（智能调度，第 4 个模块）。
+> 三条关键语义已由产品侧拍定（见 §2）—— **那三条仍是权威口径，别因为"已实现"就跳过**。
 >
 > 基线：2026-09-22 由「商业分层 + 物理拆解」讨论触发。
 > 关联：[module-assessment.md](module-assessment.md)（模块现状评估）、

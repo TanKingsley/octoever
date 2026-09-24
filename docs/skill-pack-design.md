@@ -1,6 +1,14 @@
 # 技能包（Skill Packs）设计方案
 
-> **状态**：设计稿，**未实现**。姊妹篇之四。
+> ✅ **状态：已实现并已提交**（`d8daca0` / **v0.107.0**）。
+> ⚠️ 原文写的是「设计稿，**未实现**」—— 已过期（2026-09-24 订正）。
+> **落地判据**（现查）：`src/octoever/skill_packs/`（`manifest.py::SkillPack` · `catalog.py` · `installer.py`）·
+> `utils/tenant_packs.py`（`packs_of` / `is_installed` / `installed_version` / `record_install`）·
+> `api/routes_skill_packs.py`（GET 列表 / POST install / DELETE 三个路由）·
+> `Tenant.skill_packs` 列（`models/core.py:55`）+ 迁移 `d9e0f1a2b3c4`。
+> 🔴 **缺键语义与 ① 相反**（`skill_packs` 缺键 = **未安装**，而 `features` 缺键 = **开**）——
+> 这条设计约束落地时确实照做了，`models/utilities.py` 有明确注释；⛔ **别把两者塞进同一个 dict**。
+> 姊妹篇之四。
 > 系列：① [租户能力门控](tenant-capability-design.md) → ② [API Key 凭据](api-key-design.md) → ③ [MCP 服务端](mcp-server-design.md) → **④ 本篇** → ⑤ [MCP 客户端](mcp-client-design.md)
 >
 > **依赖**：④ 与 ① 共用 `tenants` 表（见 §4，**建议同一个迁移落地**）；与 ②③ 无硬依赖。
@@ -328,6 +336,14 @@ DELETE FROM semantic_relations WHERE tenant_id = ? AND pack_id = ?
 
 > ⚠️ 这一条**必须先实测再定**。crawl 的守卫能写出来是因为它清楚引用键是 `template_id`；
 > 语义层的引用面本方案**尚未核实**，标为开工前必做。
+>
+> ✅ **已办结（2026-09-24 追记）：实测过了，结论是「不做孤儿守卫」。**
+> 落地时把这条列为**与设计稿的三处偏离**之一（**M2**，见 `skill_packs/installer.py:12-21` 的模块头）：
+> **已实测语义层无硬引用** ⇒ 据此**提供卸载**，**不写守卫**（R3/D5 那条「手工行 `pack_id IS NULL`
+> 永不触碰」由卸载实现本身保证，与引用面无关）。
+> ⇒ ⛔ **别再把下面这段当成"待实测项"去查那三个引用面**（会白做一遍）；
+> 读作「当时为什么想加、后来凭什么判断不用加」的决策记录。
+> 🔴 但**上面那句仍然成立且已落地**：删除判据只能是 `pack_id = ?`（`uninstall()` 正是这么写的）。
 
 ### 7.3 升级
 

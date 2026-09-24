@@ -29,6 +29,36 @@ class JSONFormatter(logging.Formatter):
         return json.dumps(payload, ensure_ascii=False)
 
 
+class TextFormatter(logging.Formatter):
+    """文本格式：当前上下文有 `trace_id` 时给整行加 `[trace_id] ` 前缀。
+
+    🔴 **没有 trace 作用域时，输出与改造前逐字节相同。** 这是契约不是巧合：
+    全仓的日志消费方（grep、人工排查）默认看的就是这个格式，加前缀只该让
+    **已经带 id 的那条链路**更可读，不该动其余的一切。
+    `tests/test_logging_trace.py::test_text_format_without_trace_is_byte_identical`
+    把这条钉住 —— 它是本改造唯一的"不破坏"保证。
+
+    为什么改在这里，而不是去 `mcp_ext` 里一行行手抄前缀：本仓有**两套**链路标识
+    （`docs/mcp-client-design.md` §8.2），而第二套（`utils/tracing.py` 的 contextvar）
+    的设计意图就是**自动传播** —— `create_task(_drive())` 开在
+    `with trace_context(f"agent-{request_id}")` 之内（`api/routes_agent.py:286-287`），
+    所以外部工具调用的日志**天然继承**它（`trace_id` 形如 `agent-1a2b3c4d`，
+    本身就把 `request_id` 带在里面）。缺的从来不是"把 id 传下去"，是
+    "**文本模式下根本不渲染**" —— 而 `LOG_FORMAT` 默认就是 `text`。
+    ⇒ 补完既有机制，一处改动全仓受益（crawl / extraction / agent 同源），
+    `mcp_ext` 零改动。
+
+    ⚠️ 前缀加在**整行最前**（时间戳之前），不是插进消息体：行的形状仍可被
+    既有的按列解析逻辑识别，且与 `[{request_id}]` 那种"消息体内的前缀"不冲突
+    —— 两者会同时出现，前者定位链路、后者定位那一次提问。
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        line = super().format(record)
+        tid = get_trace_id()
+        return f"[{tid}] {line}" if tid else line
+
+
 def setup_logging(log_format: str = "text", log_dir: str = "") -> None:
     """根据配置设置根日志格式。
 
@@ -46,7 +76,7 @@ def setup_logging(log_format: str = "text", log_dir: str = "") -> None:
     if log_format == "json":
         console.setFormatter(JSONFormatter())
     else:
-        console.setFormatter(logging.Formatter(
+        console.setFormatter(TextFormatter(
             "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         ))
@@ -66,7 +96,7 @@ def setup_logging(log_format: str = "text", log_dir: str = "") -> None:
         if log_format == "json":
             file_handler.setFormatter(JSONFormatter())
         else:
-            file_handler.setFormatter(logging.Formatter(
+            file_handler.setFormatter(TextFormatter(
                 "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
                 datefmt="%Y-%m-%d %H:%M:%S",
             ))

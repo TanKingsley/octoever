@@ -168,9 +168,13 @@
       </div>
     </div>
 
-    <!-- 执行轨迹（内部调试观测面板）—— 与主区**共用同一份 messages 状态**：
-         实时那一轮与刷新恢复那一轮因此长得一模一样，面板不需要自己的取数逻辑。 -->
-    <TracePanel v-if="showTrace" :messages="messages" :label-of="labelOf" />
+    <!-- 右栏 = Trace 观测（工作台的第三栏）。与中栏**共用同一份 messages 状态**：
+         实时那一轮与刷新恢复那一轮因此长得一模一样，面板不需要自己的取数逻辑，
+         也就不会与主界面漂移 —— 这是它**没有**被拎到 App.vue 当独立一列的**唯一**理由
+         （拎走就得把 `messages` / `labelOf` 提到 store，那是重写不是搬家）。
+         宽度可拖：把手在它**左边缘**（`dir:-1`），所以拖左变宽。 -->
+    <div v-if="showTrace" class="col-handle" @mousedown="startTraceResize"></div>
+    <TracePanel v-if="showTrace" :style="{ width: traceW + 'px' }" :messages="messages" :label-of="labelOf" />
   </div>
 </template>
 
@@ -182,14 +186,23 @@ import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 import TracePanel from '../components/TracePanel.vue'
 import TaskCard from '../components/TaskCard.vue'
+import { labelOf } from '../lib/tool-labels.js'
+import { useColumnResize } from '../lib/useColumnResize.js'
 
-/* 🔴 `showTrace` 由 App.vue 在**「执行轨迹」那一屏**传进来（见那里的 tab 定义）。
-   它没做成 ChatView 内部的一个开关按钮，是因为「能不能看轨迹」是**权限**问题：
-   非超管连这个屏（含 tab 本身）都不该出现在侧栏里 ⇒ 判定权在壳上，
-   而不是在组件里放一个"点了会 403"的按钮。 */
+/* 🔴 `showTrace` 由 App.vue 从**「对话」那一屏**传进来（见那里的 tab 定义 + 权限降解表），
+   绑的是 Header 上那个「观测」开关，**默认关**。
+   ⚠️ 它没做成 ChatView 内部的开关按钮，本来理由是「能不能看轨迹是权限问题」；
+   **2026-09-24 起这条理由已作废**（用户拍板：观测对所有能进这一屏的人开放），
+   但**结构不变** —— 开关归壳上，因为它是这一屏 Header 的一部分，
+   且默认值要跟工作台的另外两个开关（左栏展开 / 观测关闭）放在一处才好对照。
+   🔴 同时它也是"这一屏为什么不是光板聊天"的答案，别顺手删掉。 */
 defineProps({
   showTrace: { type: Boolean, default: false },
 })
+
+/* 右栏的宽度。下限 240 是 `TracePanel` 里 `code`（工具名）与 `tp-args`（单行 JSON）
+   不折成两截定的；上限 700 之后交给窗口宽的一半再收一道（见 `useColumnResize`）。 */
+const { width: traceW, start: startTraceResize } = useColumnResize(340, { min: 240, max: 700, dir: -1 })
 
 const app = useAppStore()
 
@@ -198,23 +211,8 @@ const app = useAppStore()
    宁可让服务端先超时并给出「未完成」的体面降级（它有自己的 asyncio.timeout）。 */
 const CLIENT_TIMEOUT_MS = 300_000
 
-// 工具名 → 人话。后端 `ToolSpec.name` 是给模型看的标识符，不该直接摆给用户。
-//
-// 🔴 这张表是**纯装饰**（缺键 `labelOf` 回落成裸名，不会坏），所以平台加工具时
-// 漏补这里**没有红灯**，也不会有人因此少用工具 —— 只是步骤条上多一个英文标识符。
-// 「工具清单本身」在超管门户那边走的是 `GET /api/v1/admin/mcp-ext` 的
-// `builtin_tools`（数据驱动，见 `agent/tools.py::builtin_tool_catalog`）：
-// 那个地方漏了会**让人无从停用**，所以不能手写。两处的性质不同，别抄错。
-const TOOL_LABELS = {
-  sql_query: '查询业务库',
-  kb_search: '知识库检索',
-  kb_list:  '知识库列表',
-  // 🆕 P0 目录扩容（`docs/agent-tools-design.md`）
-  schema_describe:      '看表与字段',
-  schema_preview:       '看样例数据',
-  describe_capabilities: '看已开通能力',
-}
-function labelOf(name) { return TOOL_LABELS[name] || name }
+/* 工具名 → 人话的那张表**搬去了 `lib/tool-labels.js`**（2026-09-24）：
+   工作台左栏「技能」也要它，两份必然漏一处。加工具时改那一个文件。 */
 
 const SAMPLES = [
   { t: '跨源多跳', q: '本月 XX 类案件同比上升多少？按现行规程该怎么处置？' },

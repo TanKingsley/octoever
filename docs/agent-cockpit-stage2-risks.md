@@ -37,8 +37,9 @@
 | 状态 | 位置 | 多副本下的症状 |
 |---|---|---|
 | 熔断计数 / 跳闸时刻 | [breaker.py:44,46](../src/octoever/mcp_ext/breaker.py#L44) | 各副本各跳各的；A 的成功清不掉 B 的计数 ⇒ **熔断基本失效** |
+| 🆕 外部工具**并发名额**（bulkhead） | [bulkhead.py](../src/octoever/mcp_ext/bulkhead.py) `_sems`（按 running loop 懒建） | ⚠️🔴 **形态与上一条不同，别照抄它的处置**：熔断是**机制失效**（该跳闸不跳），bulkhead 是**限额被放大** —— 每个副本各有一份 `全局 32 / 每空间 8`，部署 N 个副本 ⇒ 上游实际可能被打到 **N 倍**。功能照常、不报错，只是"你填的数字被乘了副本数"。⇒ 缓解是**把配置值除以副本数**（或按副本数重估 32/8），**不是"修失效"**；要全局精确就得把计数移出进程 |
 | 远端工具发现缓存 | [loader.py:346](../src/octoever/mcp_ext/loader.py#L346) `_CACHE` | 每副本各发现一次（**N 倍外呼**），且**孤儿/失败信号各副本不同** |
-| 空间外部工具开关 + 能力包停用表 | [tenant_mcp_ext.py:74](../src/octoever/utils/tenant_mcp_ext.py#L74) | 45s TTL 内**各副本读到不同值**。⚠️ 🔴 **两个子键的失效方向相反**：`enabled`（授权）陈旧 ⇒ 部分副本**继续放行**（**fail-open**）；`disabled_skills`（⑥ 的停用表，**缺键=全开**）陈旧 ⇒ 部分副本**多挂一个刚被本空间停用的包**（**也是 fail-open**，最长 45s）。🆕 **⑥ 翻转（白名单→停用表）把第二项从 fail-closed 也变成了 fail-open** —— 这是本次唯一一处「陈旧副本」从保守变宽松的地方 |
+| 空间外部工具开关 + 能力包停用表 + **内置工具停用表** | [tenant_mcp_ext.py:74](../src/octoever/utils/tenant_mcp_ext.py#L74) | 45s TTL 内**各副本读到不同值**。⚠️ 🔴 **三个子键，方向是 1 保守 + 2 宽松**：`enabled`（授权）陈旧 ⇒ 部分副本**继续放行**（**fail-open**）；`disabled_skills`（⑥ 的停用表，**缺键=全开**）陈旧 ⇒ 部分副本**多挂一个刚被本空间停用的包**（**fail-open**，最长 45s）；🆕 `disabled_tools`（工具目录 P0 新增的**第三个**子键，同一批 `v0.117.0`，**缺键=全开**）陈旧 ⇒ 部分副本**多挂一个刚被本空间停用的内置工具**（**fail-open**，最长 45s）。🆕 **两处改动都把「陈旧副本」从保守变成了宽松**：⑥ 那次是白名单→停用表翻转，工具目录 P0 那次是多了一个同向子键 —— ②③ 是本表里**唯一**这类项 |
 | 爬虫任务运行态 / 单飞 | `crawl/runner.py` `_run_state` | 已在生产上解决（见 §1.1 的 `distributed_lock`） |
 | 后台常驻任务 | [background.py](../src/octoever/background.py) | 每个副本**各跑一遍**巡检/清理（成本告警会重复发） |
 
@@ -78,7 +79,7 @@ agent_conversations = 4     agent_turns = 5（unfinished = 1）
 
 ### 1.1 后台执行体运行模式
 
-**🔴 风险**：进程崩溃 ⇒ 内存驻留任务全丢；多副本 ⇒ §0.3 五个状态各说各话。
+**🔴 风险**：进程崩溃 ⇒ 内存驻留任务全丢；多副本 ⇒ §0.3 六个状态各说各话。
 
 **现状**：[background.py](../src/octoever/background.py) 提供了同款模式
 （`stop: asyncio.Event` + lifespan 启动，**纯进程内**）；执行体现在绑 HTTP（§0.1）。
@@ -89,7 +90,7 @@ agent_conversations = 4     agent_turns = 5（unfinished = 1）
 |---|---|---|
 | A 单实例 + 内存队列 | 崩溃丢任务；重启后"跑到一半"的任务无痕 | 任务时长 < 1 分钟、可接受重跑 |
 | B 单实例 + 断点落库 | 崩溃可恢复；**要幂等 + CAS** | 任务时长分钟~十分钟级 |
-| C 多副本 + 跨进程认领 | 上面全部 + §0.3 五项 + 运维复杂度 | 单机扛不住并发时**才**考虑 |
+| C 多副本 + 跨进程认领 | 上面全部 + §0.3 六项 + 运维复杂度 | 单机扛不住并发时**才**考虑 |
 
 **✅ 可复用的既有资产**：[crawl/locks.py](../src/octoever/crawl/locks.py) 的
 `distributed_lock` —— **MySQL `GET_LOCK` 的跨进程互斥，已在生产上用**

@@ -1,5 +1,24 @@
 # OctoEver 功能模块盘点与评分报告
 
+> **⚠️ 本文件是 2026-08-27 的快照**，未随代码演进更新 —— **不能当待办清单用，引用前必须逐条复核**。
+>
+> **2026-09-24 逐条核完「三、优化优先级路线」的 🔴 P0 五条 ⇒ 实质已全部结清**（当年跨多个提交做完）——
+> 但**本文档 P0 段读起来仍像「全未做」**，所以：**别拿它当待办清单**。
+>
+> | # | P0 条目 | 实核结论（2026-09-24） |
+> |---|---|---|
+> | 1a | `query_audit` / `/audit-log` 跨租户只给超管 | ✅ **已修** —— `api/routes_crud_stats.py::get_audit_log`：`_require_admin` 取 `is_sa`，非超管按 `tenant_id` 过滤（docstring 自记了这次修复） |
+> | 1b | `update_config` 敏感字段从 `_ALLOWED_FIELDS` 移除 | ⚠️ **判据本身作废** —— `_ALLOWED_FIELDS`（`admin/routes.py:99`）**已不是入参白名单**，现在是 `.env` **键集**（`_read_env_file` 用它补齐缺失值）⇒ 按旧描述判不了「修没修」，**要按当前形状重写这条判据再核** |
+> | 1c | `test_db_connection` 加租户绑定/白名单 | ✅ **已修** —— `admin/routes.py:597` 起有 `_require_admin` 守卫 |
+> | 2 | review 的 `list_rules` / `list_auditors` 补鉴权 | ✅ **已修** —— 两处均已加 `_require_role(request, "analyst")` |
+> | 3 | 分享 sid 熵 `hex[:8]` → ≥16 | ✅ **已修** —— `utils/share_store.py:87` `sid = uuid.uuid4().hex`（注释写明「旧 8 位 hex 仅 32bit」）+ `models/utilities.py::ensure_share_columns` 幂等扩列 |
+> | 4 | CSV 公式注入防护 + `/analyze` 错误脱敏 | ✅ **已修** —— `routes_query._csv_cell_safe` 与 `crawl/export.py` 同款（`=+-@` 及制表/回车开头加单引号，`export.py:3` 注明同源） |
+> | 5 | admin 账号纳入登录锁定 | ✅ **已修** —— `auth/user_store.py:151` 明写「登录锁定对 admin/super_admin 同样生效」 |
+>
+> ⚠️ **P1/P2 未复核**（那份清单里带 ✅ 的多是**当时**的落地记录，可信度高于 P0 段，但同样别直接照信）。
+> 📌 **这一栏的教训本身值得留着**：P0 段没随着修复被划掉，于是一份"全都已修"的清单看起来像"全都未修" ——
+> ⚠️ 而按它的旧描述去核（`_ALLOWED_FIELDS` 那条）**会得出错误结论**，因为**判据的形状本身变了**。
+>
 > 评估日期：2026-08-27 ｜ 评估方式：四个并行探索 agent 对全仓实际代码通读
 > 仓库规模：154 个 Python 文件 / 约 3.5 万行后端代码；40 个前端文件；53 个测试文件；主分支 791 个提交（截至 2026-08）。
 

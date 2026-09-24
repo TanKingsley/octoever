@@ -445,7 +445,7 @@ POST /crawl/sources/{id}/run (或调度器)
 | 实体 | 职责 |
 |---|---|
 | **站点档案 Site**（sds_*） | 唯一绑定域名；**已归属采集源的全站访问风控唯一权威**（`access` 块 = rate/timeout/retry/proxy/proxies/render + UA + 站点级反爬暂停 health，B 轮 v0.36 上收落地；**真·跨 run 共享令牌桶的契约字面义未做**，见 B 轮剩余增强），同域名全部已归属源强制共用、不可被源单独覆盖；可选维护**静态快捷预设配方**（seed_url + template_id + remark，仅作新建填充快照，无运行/调度/生命周期）——A 轮已落地入口链接 `template_id`+`remark` 两键（血缘与备注）；**改删同步存量采集源的种子**（2026-09-11 口径翻转：改 URL 级联改写、删链接级联摘除引用源的 seeds，站点侧不触发重审批） |
-| **解析模板 ParserTemplate** | 独立维护、跨站点复用、支持复制派生；站点预设与采集源最终都只绑**模板 ID 引用**。A 轮落地范围：**租户级**（`Tenant.config["crawl_templates"]` + 内置 6 preset 读代码合并目录，admin 维护，删除守卫只扫本租户）；**MVP 裁剪**（不做完整结构表单编辑器，三来源取餐=内置基座/从源导入/复制模板 + 精简字段）。**平台级全局共享 / 跨租户扫引用的契约字面义未做**（见决策点 1） |
+| **解析模板 ParserTemplate** | 独立维护、跨站点复用、支持复制派生；站点预设与采集源最终都只绑**模板 ID 引用**。A 轮落地范围：**租户级**（`Tenant.config["crawl_templates"]` + 内置 6 preset 读代码合并目录，admin 维护，删除守卫只扫本租户）；**MVP 裁剪**（不做完整结构表单编辑器，三来源取餐=内置基座/从源导入/复制模板 + 精简字段）。**平台级全局共享 / 跨租户扫引用** —— ⚠️ **2026-09-24 订正：这两半已落地**（内置 preset 平台级覆盖存 `platform_settings['crawl_templates_global']`，`template_store.py:64`；跨租户扫引用守卫 `template_store.py:439`「扫描**全部租户** cfg……跨租户前缀标注」）。**仍未做的是「用户自建模板的跨租户共享」**，不是契约字面义（见决策点 1） |
 | **采集源 CrawlSource**（cs_*） | **唯一可调度执行单元**：独立种子/模板绑定/启停/定时/日志/告警；创建来源=①站点预设配方自动回填后成独立实例（此后与预设彻底解耦）或②完全自定义；一旦创建，与站点预设互不影响。A 轮已落地 `cs_*.template_id` 纯血缘引用（改它不改运行时、不重审批） |
 
 ### A 轮：模板实体化 + 入口链接增强 —— ✅ 已落地 v0.35.0（cc257c2）
@@ -459,12 +459,12 @@ POST /crawl/sources/{id}/run (或调度器)
 - **落地形态**：`sds_*` 新增 `access` 块（`default_access()` 全量模板含 `health` 子块，纯 JSON 零迁移）；纯核心 `crawl/access.py` `effective_source(source, tenant_id)` = **唯一 merge 点**（幂等：已归属→站点传输键覆盖进运行源 fetch + UA 随站 + `health.paused` 翻译成运行源 anti_crawl；无归属/悬链→原样）；引擎/合规探测/反爬闸对已归属源统一读运行源（runner/orchestrator/scheduler/engine_sources/routes.preview/合规探测全接线，探测通道与运行通道一致）；**反爬暂停上收站点级双轨**——已归属 403/429 连续超阈值写 `access.health`（整站冷却，`pause_site`），无归属维持源级 `cs.anti_crawl`；`PUT /data-sources/{ds_id}/access`（admin，改站点档**不触发源重审批**）+ `POST /data-sources/{ds_id}/resume`（super_admin，站点级恢复管理端入口补位）；一次性回填 `crawl.access.aggregate_access` + `scripts/consolidate_site_access.py`（整 cell 单次加锁、幂等、默认 dry-run）。
 - **前端**：站点详情抽屉「访问风控」区（admin 编辑 + 反爬暂停横幅 + 超管恢复）；建源/编辑源已归属→传输字段只读继承（提示去站点档案改）+ 会话凭据仍可填，无归属→软提示；归属站点进敏感字段集合（改即重审批）。
 - **存量盘点**（live MySQL，default 租户）：4 源 fetch 全同默认、0 站点内冲突、2 个 active 源全无归属、sds 全无 access → **存量聚合风险≈0、按拍板口径零迁移**（R1/R4/R5/R6 存量零变化，R2/R3 无实际变化面）。
-- **剩余增强**（非排期承诺）：真·站点级全局令牌桶（跨 run 共享、按域键控——契约「限流令牌桶」合并流量治理字面义，需引擎加全局共享限速器 + 跨进程一致性）；平台级/跨租户模板共享（决策点 1，字面义未做）。
+- **剩余增强**（非排期承诺）：真·站点级全局令牌桶（跨 run 共享、按域键控——契约「限流令牌桶」合并流量治理字面义，需引擎加全局共享限速器 + 跨进程一致性）；平台级/跨租户模板共享（决策点 1）—— ⚠️ **2026-09-24 订正：内置 preset 的平台级覆盖与跨租户扫引用**都已落地**（`template_store.py:64` 的 `crawl_templates_global` / `:439` 扫全部租户的孤儿守卫）；**仍未做的是用户自建模板的跨租户共享**。⇒ **本条里唯一仍成立的是上面那条「真·站点级全局令牌桶」**（`src/octoever/crawl/` 内 `token_bucket` / `令牌桶` **零命中**，已复核）。
 - **测试**：`tests/test_crawl_access.py` **+42 用例**（effective 合并/悬链/暂停翻译/取档规则/RBAC/脱敏）+ scheduler +6；module-description 同步见 §2.1/§3/§5 数据源 access 相关描述与本 §13。
 
 ### 决策点结果（2026-09-02 已拍板，A 轮按此落地）
 
-1. **模板作用域 = 租户级**：`Tenant.config` 新键 `crawl_templates`（第三键共存），admin 维护，删除守卫只扫本租户（**未做**契约字面义的平台级 `platform_settings` + 跨租户扫引用——如后续需跨租户共享模板再上收）。
+1. **模板作用域 = 租户级**：`Tenant.config` 新键 `crawl_templates`（第三键共存），admin 维护，删除守卫只扫本租户（⚠️ **2026-09-24 订正：契约字面义的平台级 `platform_settings` + 跨租户扫引用**都已落地**（`template_store.py:64` / `:439`）；**仍未做的是用户自建模板的跨租户共享**——如后续需要再上收）。
 2. **A 轮接受 MVP 裁剪**：模板编辑器不做完整结构表单，改「从现有采集源一键存为模板」+「复制内置再改」+精简字段表单（省 0.5~1 天，落地见 §5.6/§6 与 v0.35.0 版本记录）。
 
 ---

@@ -1,6 +1,19 @@
 # PRD：业务文档管理器 v2.0
 
-> 合并版 | 日期：2026-07-11 | 状态：开发中
+> 合并版 | 日期：2026-07-11 | 状态：~~开发中~~ → ✅ **已上线（2026-09-24 订正）**
+>
+> ⚠️ **本 PRD「本期范围」的绝大多数已实现并已上线**，原文的「开发中」与 §八 状态列里成片的「待开发」
+> **都已过期**。落地判据（现查）：`api/routes_docs.py`（`router = APIRouter(prefix="/docs")`，`:14`）
+> 含 §五 列的端点 —— `POST /upload`（`:46`）· `GET ""`（`:70`）· `POST /{doc_id}/process`（`:81`）·
+> `GET /{doc_id}`（`:93`）· `/content`（`:104`）· `/chunks`（`:113`）· `POST /test-retrieve`（`:119`）·
+> `DELETE /{doc_id}`（`:130`）· `POST /batch-delete`（`:141`）· `PUT /{doc_id}/chunks/{i}`（`:193`）·
+> `POST /{doc_id}/reprocess`（`:209`），另有 PRD 未列的 `GET /{doc_id}/table`（`:156`）。
+> 实现体量：`utils/doc_store.py` **1361 行** · `doc_chunker.py` · `doc_parser.py`；
+> 前端 = `static/docs.html` + `static/js/docs-page.js`（页内注释自记「由原业务文档管理页重构而来」）。
+>
+> ✅ **唯一仍然成立的是分块策略那一处的裁剪**：`doc_chunker.py:15-16` 只给 `recursive` 建了映射，
+> **Semantic 策略未落地**（`:125` 注释「分隔符分块无结果 → 降级为 recursive」）——
+> 与 §三 / §八 把 Semantic 标为 P2 延后是一致的，**别把它当漏做**。
 
 ## 一、背景与目标
 

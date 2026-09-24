@@ -119,6 +119,36 @@ jobs:
             exit 1
           }
 
+  # 智能提取 SPA：与上两个 job 同形。🆕 补这道闸门之前，它是三个前端里**唯一**
+  # 会静默漂移的那个 —— `extraction-dist/` 入库且被跟踪，却没有任何 job 校验它，
+  # 于是「改了 src 忘了重建」在 CI 上是**全绿**的。
+  # ⚠️ 同 `frontend-agent`：本工程**没有** eslint / vitest（`package.json` 里只有
+  # `build`/`dev`/`preview`），所以这里不写 `npm run lint` / `npm run test`。
+  frontend-extraction:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend-extraction
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend-extraction/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Build
+        run: npm run build
+      - name: Verify committed dist is up-to-date
+        working-directory: .
+        run: |
+          git diff --exit-code -- src/octoever/static/extraction-dist/ || {
+            echo "::error::src/octoever/static/extraction-dist/ 与本次构建不一致，请提交重新构建的产物（npm run build 后 git add）"
+            exit 1
+          }
+
   docker:
     runs-on: ubuntu-latest
     needs: test

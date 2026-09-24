@@ -35,7 +35,10 @@ export const Icons = {
   // 那是给 `v-html` 内联的裸 svg（不带 `I()` 的 18px 包装）—— 本屏要的就是小尺寸，
   // 于是按主仓原样拷过来，展开态用 CSS `transform:rotate(90deg)` 转成朝下。
   chevronRight: '<svg viewBox="0 0 14 14" width="10" height="10" style="flex-shrink:0"><polyline points="5 3 9 7 5 11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  // 「执行轨迹」屏用。从主仓 `static/js/icons.js` 的 `activity` **逐字拷来**（本文件的既定规矩）。
+  // ⚠️ **当前无引用**：它原本是「执行轨迹」那一屏（后改名「调试工作台」）的 tab 图标，
+  // 2026-09-24 两屏合一后那个 tab 没了。**刻意留着** —— 图标是纯数据、零成本，
+  // 而设计稿的后续步骤还要动这一屏（`docs/agent-workbench-design.md` §9 步 2/3）。
+  // 从主仓 `static/js/icons.js` 的 `activity` **逐字拷来**（本文件的既定规矩）。
   activity: I('<polyline points="3 12 7 8 11 14 16 6 21 10"/><circle cx="7" cy="8" r="1.2" fill="currentColor" stroke="none"/><circle cx="11" cy="14" r="1.2" fill="currentColor" stroke="none"/><circle cx="16" cy="6" r="1.2" fill="currentColor" stroke="none"/>'),
 }
 

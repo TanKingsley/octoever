@@ -1,6 +1,10 @@
 # 智能调度的工具目录：能力扩容 + 逐项启停（设计稿）
 
-> 状态：**已实现（P0，未提交）** —— 用户 2026-09-24 批准了正文 + §13 三条建议
+> ✅ **状态：P0 已实现并已提交**（`0de35d2` / **v0.117.0**，2026-09-24）。
+> ⚠️ 原文写的是「已实现（P0，**未提交**）」—— 那是**写作时点**的实况，已过期：
+> 本文件与 `agent/tools.py` / `agent/loopback.py` 等**在同一次提交里入库**（见 §14 表尾）。
+> 🔴 **P0 已提交 ≠ 全稿已落地**：**P1 / P2 仍未开始**（需阶段 2 先部署，见 §13 表尾「另立批次」）。
+> 用户 2026-09-24 批准了正文 + §13 三条建议
 > （窄令牌：批 · 新工具默认开：批 · `crawl_run`：缓），实现补记见 §9.3 / §9.4 / §12.6 与 §14。
 > 前置：阶段 2 后端地基（`docs/agent-cockpit-stage2-design.md`）—— 本稿的**写**工具**依赖它的 HITL 闸门**
 > 用户已定口径（2026-09-24）：**「可以不去用但是需要有，用户可以自行勾选是否启用，哪怕是内置工具」**
@@ -322,7 +326,7 @@ _ALLOWED_API = {"pipeline", "schemas", "deps"}
 
 | # | 改哪 | 改什么 |
 |---|---|---|
-| 1 | `agent/tools.py` | 加 `ToolSpec(readonly=False, replayable=True, needs_approval=True)` + handler = 一次 `fetch_json(ctx, "POST", "/api/v1/schema/index", …)`（**空串整个字段不发**，照 `mcp/server.py:437` 的纪律）；进 `TOOL_REGISTRY` + `MODULE_BUILTINS["nl2sql"]` + `TOOL_TIMEOUT_SETTING`（漏了**静默落 30s KB 档**，见 D9） |
+| 1 | `agent/tools.py` | 加 `ToolSpec(readonly=False, replayable=True, needs_approval=True)` + handler = 一次 `fetch_json(ctx, "POST", "/api/v1/schema/index", …)`（**空串整个字段不发**，照 `mcp/server.py:437` 的纪律）；进 `TOOL_REGISTRY` + **`build_tools` 里 `if feats.get("nl2sql", True)` 那条分支**（`tools.py:1033-1035`）+ `TOOL_TIMEOUT_SETTING`（漏了**静默落 30s KB 档**，见 D9）。⚠️ **`MODULE_BUILTINS` 不在 `src/` 里**（见 §14 勘误）—— 那个常量在**测试侧** `tests/test_agent_tools.py:72`，加工具时**两处都要动** |
 | 2 | 🔴 `space_toggleable()` | **唯一真正的行为改动**：`bool(spec.readonly)` 会把写工具**两道筛都滤掉**，判据要变成「`readonly or needs_approval`」 |
 | 3 | 三条反写工具的用例 | `test_agent_tools.py::test_registry_has_no_write_tools`（逐名 ban 了 `schema_reindex`）· `test_build_tools_filters_non_readonly`（第二道闸）· `test_agent_control.py::test_builtin_tools_are_replayable`（断言每项 `readonly is True`）⇒ 属**语义变了**，重写成「写工具进注册表的唯一通行证 = `needs_approval=True`」，⛔ 不能只是删断言 |
 | 4 | 前端 / 迁移 | 都不用动。工具名与门户 chip 全由注册表推导；🟢 中文标签会缺（`TOOL_LABELS` 缺键回落裸名） |
@@ -664,13 +668,14 @@ _ cataloged = [s for s in specs if s.name.startswith(_EXTERNAL_PREFIX) or s.name
 
 | 判定 | 处 | 改法 |
 |---|---|---|
-| **数量变了**（10 条） | `test_agent_tools.py` 的 6 条 + `test_agent_api.py::test_tools_endpoint_lists_available` + `test_mcp_ext_degrade.py` 的 3 条 | 把"六个名字"的常量扩成**按模块推导**的全集 |
+| **数量变了**（10 条） | `test_agent_tools.py` 的 6 条 + `test_agent_api.py::test_tools_endpoint_lists_available` + `test_mcp_ext_degrade.py` 的 3 条 | 扩成**九个名字**。⚠️ **不是都改成了"推导"** —— 见下方勘误 ② |
 | 🔴 **语义变了**（4 条） | `test_agent_tools.py::test_tools_follow_enabled_modules` · `test_agent_api.py::test_tools_endpoint_says_why_when_empty` · `test_agent_tools.py` 的两条停用表用例 · `test_agent_control.py::test_builtin_tools_are_replayable` | 见下 |
 
 **语义变了的那四条，一句话概括**：
 
 1. 🔴 **「`nl2sql` 关 ⇒ 工具集为空」不再成立。** 工具现在**按能力归属各自的模块**
-   （`build_tools` 的装配表 = `MODULE_BUILTINS`），关掉一个模块**不再动别的模块的工具**。
+   （`build_tools` 的装配表 = `tools.py:1033-1039` **三条并排的 `if feats.get(...)` 分支**），
+   关掉一个模块**不再动别的模块的工具**。
    ⇒ 那条用例重写成**逐模块参数化**：每个模块关掉时，断言"它的工具一个都不在，
    **且只有它们不在**"。⚠️ 顺手把 `empty_toolset_reason` 的空工具集构造也改成
    **三个模块全关** —— 只关 `nl2sql` 时工具集非空，用例会**空转成绿**
@@ -689,6 +694,26 @@ _ cataloged = [s for s in specs if s.name.startswith(_EXTERNAL_PREFIX) or s.name
 ⚠️ 顺带别误改同名噪音：`tests/test_api.py:701`（pipeline 的 folder→kb，与工具无关）、
 `src/octoever/api/routes_kb.py:145`（HTTP 端点函数名）、
 `tests/test_mcp_*.py` 里的 `octoever_kb_*`（**MCP 服务端的另一套工具**）。
+
+#### 🔴 勘误（2026-09-24 复核，本节此前两处不实）
+
+**① `MODULE_BUILTINS` 不在 `src/` 里。** 它在 `tests/test_agent_tools.py:72` —— 是**测试侧**的
+镜像常量。`src/` 那边的装配表是 `tools.py:1033-1039` 的**三条并排 `if feats.get(...)` 分支**
+（每条 `specs += [...]`），**没有**一个叫 `MODULE_BUILTINS` 的常量可指。
+⇒ 本文件里四处引用（§4.7.1 的 P1 清单、§9.4 补记 1、§14 表）此前把两个位置写成了一个名字；
+**加工具时两处都要动**，§4.7.1 那条清单的序号「1」实际含两个落点。
+
+**② §9.4 补记那张表说的「改成按模块推导」只在一处成立。** 实际状态：
+
+| 文件 | 现状 | 该不该改成推导 |
+|---|---|---|
+| `tests/test_agent_tools.py` | ✅ **已推导** —— `MODULE_BUILTINS:72` 是唯一手写源，`ALL_BUILTINS:83` 由它展开 | 保持（这正是"只改这里"的落点） |
+| `tests/test_agent_api.py:104-109` | ❌ **仍是手抄九个名字**（`== ["sql_query", …]` 的逐字断言） | ⚠️ **可选**。它是**纯镜像**、不含独立判据 ⇒ 改不改都行；但既然要动就得连 `count == 9` 一起改 |
+| `tests/test_mcp_ext_degrade.py:39-42` | ❌ **仍是手抄**（`_BUILTIN`） | 🔴 **绝不能改** —— 它是**不变式的右边**（「外部工具怎么坏，左边必须恒等于它」）。改成从注册表推导 = **变成恒真式**，判据当场失效 |
+
+⇒ 补记里那句「把"六个名字"的常量扩成按模块推导的全集」**只对第一行成立**，
+写成了一般性结论。三处的**性质不同**（一个推导源 / 一个纯镜像 / 一条不变式右边），
+后两处**不是"还没改完"**，是**按各自的性质本就该长这样** —— 别照那句话去批量"收尾"。
 
 ---
 
@@ -723,9 +748,10 @@ _ cataloged = [s for s in specs if s.name.startswith(_EXTERNAL_PREFIX) or s.name
 
 **P1 / P2 另立批次**（P1 需阶段 2 已部署）。
 
-⚠️ **本批改动尚未提交**：`agent/tools.py` 等 `.py` 改完要**重启 :8000**（无 `--reload`），
-并且 `frontend-agent/` 源码改过 ⇒ **dist 产物必须一并点名提交**（CI 硬闸）。
-先跑一次 `alembic upgrade head`（**哈希现查**）比较稳妥 —— 本批**零迁移**，但前一阶段留下过未跑的。
+✅ **本批改动已提交**（`0de35d2` / **v0.117.0**）：`frontend-agent/` 源码与 **dist 产物**同批入库
+（CI 硬闸要求点名提交 `src/octoever/static/agent-dist/`）。
+⚠️ 部署时该提交**带迁移**（`bb22cc33dd44`，来自阶段 2、**不是本批**）⇒ `alembic upgrade head`（**哈希现查**）；
+`agent/tools.py` 等 `.py` 改动**需重启 :8000**（无 `--reload`，**绝不自己杀进程**）。
 
 ---
 
@@ -733,7 +759,7 @@ _ cataloged = [s for s in specs if s.name.startswith(_EXTERNAL_PREFIX) or s.name
 
 | 文件 | 改动 |
 |---|---|
-| `agent/tools.py` | 装配表改**逐模块**（`MODULE_BUILTINS` 的形状）· `space_toggleable` / `builtin_tool_catalog` · 三个回环工具 + 三个 handler + `_source_line` / `_pack_line` / `_installed_packs` · `TOOL_TIMEOUT_SETTING` 三处 · `empty_toolset_reason` 新增全停用那一支 |
+| `agent/tools.py` | 装配表改**逐模块**（`tools.py:1033-1039` **三条并排的 `if feats.get(...)` 分支**，见下方勘误）· `space_toggleable` / `builtin_tool_catalog` · 三个回环工具 + 三个 handler + `_source_line` / `_pack_line` / `_installed_packs` · `TOOL_TIMEOUT_SETTING` 三处 · `empty_toolset_reason` 新增全停用那一支 |
 | `agent/loopback.py` | **新文件**（本批唯一的原语）：`fetch_json` / `_mint` / `_explain` / `rows_of` |
 | `auth/jwt_handler.py` | `create_task_token` + `_INTERNAL_TOKEN_TTL_MAX = 300` |
 | `config.py` | `agent_tool_loopback_outer_timeout`（**外层 > 内层**是契约，见 §5.5 补记） |

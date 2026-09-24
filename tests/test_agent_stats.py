@@ -40,12 +40,17 @@ TEXT_EMPTY = "模型没有返回任何内容，请重试或换一种问法。"
 
 def _seed(*, unfinished: str = "", iters: int = 1, elapsed_ms: int = 1000,
           trace: list | None = None, tenant_id: str = TENANT,
-          age_days: float = 0.0, created_at: datetime | None = None) -> str:
+          age_days: float = 0.0, created_at: datetime | None = None,
+          max_iters: int = 0) -> str:
     """直接落一行 `agent_turns`。
 
     走模型而不是 `AgentConversationStore.append_turn` —— 后者把 `created_at`
     钉成"此刻"且要求先有线程，而本文件要控的是**窗口**、`iters`、`elapsed_ms`
     与 `trace` 的任意组合（`age_days` 就是为此）。
+
+    ⚠️ `max_iters` **默认 0 = 未知**，这是**存量行**的真实形态（`bb22cc33dd44`
+    之前的行都没这一列，迁移刻意不回填）⇒ 数值判据会跳过它。要测「触顶」那条路
+    必须**显式**传一个正数。
     """
     import uuid
 
@@ -64,6 +69,7 @@ def _seed(*, unfinished: str = "", iters: int = 1, elapsed_ms: int = 1000,
             unfinished=unfinished,
             iters=iters,
             elapsed_ms=elapsed_ms,
+            max_iters=max_iters,
             created_at=created_at or (datetime.now() - timedelta(days=age_days)),
         )
         session.add(row)
@@ -132,7 +138,10 @@ def test_llm_error_on_last_round_is_not_counted_as_iters_exhausted():
     变异：把 `overview` 改成按数值分桶（忽略文案）⇒ 本用例红。
     """
     max_iters = int(settings.agent_max_iters)
-    _seed(unfinished=TEXT_LLM_ERROR, iters=max_iters, elapsed_ms=1000)
+    # 🔴 `max_iters=` 必须**显式**给：数值判据现在读的是**该行落库的**上限
+    # （`<= 0` = 未知 ⇒ 不参与判定），不给就等于在测「判不了」那条路。
+    _seed(unfinished=TEXT_LLM_ERROR, iters=max_iters, elapsed_ms=1000,
+          max_iters=max_iters)
 
     out = stats.overview(days=30)
 
@@ -142,7 +151,65 @@ def test_llm_error_on_last_round_is_not_counted_as_iters_exhausted():
     )
     # 而数值判据**确实**说它触顶了 —— 两者并列，正是这条用例要展示的矛盾
     assert out["cross_check"]["iters_exhausted"] == 1
-    assert out["cross_check"]["max_iters"] == max_iters
+    assert out["cross_check"]["iters_judged"] == 1
+    assert out["cross_check"]["iters_unknown"] == 0
+
+
+def test_recorded_max_iters_wins_over_current_settings(monkeypatch):
+    """🔴 数值判据读**该行落库的**上限，不是当前的 `settings.agent_max_iters`。
+
+    这是那一列存在的**唯一目的**（`models/agent.py:136-148`）：配置一改，历史行的
+    「触顶 / 轮次不够」分桶**不许**跟着变 —— 两者处置方向**相反**
+    （前者加轮次、后者查模型），跟着变等于让复盘拿到一个"看起来精确的错数"。
+
+    构造两行：上限 **2** 跑了 2 轮（= 触顶）、上限 **8** 跑了 2 轮（≠ 触顶），
+    然后把 `agent_max_iters` 改成好几种值 —— 两行的判定都不许动。
+
+    变异：把 `row_max` 换回 `max(1, int(settings.agent_max_iters))` ⇒ 下面每条都红。
+    """
+    _seed(unfinished=TEXT_ITERS, iters=2, max_iters=2)
+    _seed(unfinished=TEXT_ITERS, iters=2, max_iters=8)
+
+    for current in (2, 3, 4, 8, 99):
+        monkeypatch.setattr(settings, "agent_max_iters", current)
+        # 🔴 先证明变异**真的生效** —— 否则 monkeypatch 静默没打上，这条用例就成了
+        # 「实现怎么写都绿」的空用例（本仓的假绿陷阱之一，见 `false-green-test-traps`）。
+        assert int(settings.agent_max_iters) == current
+
+        cc = stats.overview(days=30)["cross_check"]
+        assert cc["iters_exhausted"] == 1, (
+            f"把 agent_max_iters 改成 {current} 之后历史分桶跟着变了 —— "
+            "读侧又回去碰 settings 了"
+        )
+        assert cc["iters_judged"] == 2 and cc["iters_unknown"] == 0
+
+
+def test_unknown_max_iters_rows_are_not_judged_and_are_reported():
+    """🔴 上限**未知**的行（`max_iters <= 0` = 加这一列之前的存量行）⇒ 数值判据**跳过**，
+    且被跳过的行数**必须自报**。
+
+    两条都要，方向相反：
+    - **不许回落 `settings`**：按当前配置替存量行编一个上限，正是这列要消灭的
+      「看起来精确的错数」（`loop.py:1255` 明写「读侧不许当 0 参与分桶」）。
+    - **不许静默跳过**：`iters_unknown` 不报的话，「存量行多 ⇒ `iters_exhausted` 变小」
+      会被读成「最近没有触顶」，正好反了（与 `turns_with_iter` 同一条理由）。
+
+    ⚠️ 本用例里**文案桶说触顶、数值判据说判不了** —— 这个不一致是**设计**
+    （主判据是文案、数值只做交叉校验），不是 bug。
+
+    变异：把 `else: cross["iters_unknown"] += 1` 换成回落 `settings` ⇒ 两条断言都红。
+    """
+    _seed(unfinished=TEXT_ITERS, iters=4)  # 不传 max_iters ⇒ 0 = 未知
+
+    out = stats.overview(days=30)
+
+    assert out["buckets"]["iters_exhausted"] == 1, "文案主判据不受影响"
+    cc = out["cross_check"]
+    assert cc["iters_exhausted"] == 0, "上限未知的行被当成触顶了（回落了 settings）"
+    assert cc["iters_judged"] == 0
+    assert cc["iters_unknown"] == 1, (
+        "判不了的行数没自报 —— 读的人会把 iters_exhausted=0 读成「没有触顶」"
+    )
 
 
 def test_timeout_text_is_not_double_counted():

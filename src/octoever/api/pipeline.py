@@ -1232,7 +1232,14 @@ async def run_pipeline(
             and _conf_score >= 80 and gen_result.sql):
         try:
             from ..fewshot.store import FewShotExample
-            example = FewShotExample(question=req.question, sql=gen_result.sql, tags=["auto"])
+            # 🔴 `record=False` = 这一笔是**智能调度**的工具子查询（判据同 `:1258`）⇒
+            # 多盖一个 `auto_agent`。依据 `docs/agent-design.md:157`：「few-shot 自动入库
+            # **不关**，加 `auto_agent` tag **便于将来过滤**」—— 即**当前没有消费方**，
+            # 是留给以后的区分面（别顺手去加一个过滤，那是一次产品决定）。
+            # ⚠️ `"auto"` 不是这里保证的：`FewShotStore.add_auto()`（`fewshot/store.py:186`）
+            # 是 `tags | {"auto"}` 的**并集**，它必然会盖上去；这里只加它盖不了的那一个。
+            example = FewShotExample(question=req.question, sql=gen_result.sql,
+                                     tags=["auto", "auto_agent"] if not record else ["auto"])
             store = get_fewshot_store(tenant_id)
             # P3 闸门：表名/字段不在当前 schema 白名单内的样本不入库
             _ingest_validation = validator.validate(

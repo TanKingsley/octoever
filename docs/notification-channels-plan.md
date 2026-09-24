@@ -1,6 +1,19 @@
 # 通知渠道分层（租户 / 用户）— 设计报告
 
-> 状态：**设计已定稿，未实施**。2026-09-19。
+> ✅ **状态订正（2026-09-24）：P0 + P1 + P2 均已落地，P3 只做了一半。**
+> ⚠️ 原文写的是「设计已定稿，**未实施**」—— 那是**写作时点**的实况，已过期；
+> **而且本文件自己就自相矛盾**：§7.4 早就写着「P1 实施记录（已落地）」。
+>
+> | 阶段 | 实况 | 落地判据（现查） |
+> |------|------|------------------|
+> | **P0** 主键重建 | ✅ 已落地 | `models/alerts.py:11-29`：主键改 `id` + `owner_user_id` + `UniqueConstraint(tenant_id, owner_user_id, type)` |
+> | **P1** 「我的渠道」个人作用域 | ✅ 已落地 | `api/routes_alerts.py:195/218/228` 的 `/my-channels`；提交 `9c31829`（v0.88）+ `38396c2`（v0.88.1，§7.4 末那条凭据往返修复） |
+> | **P2** 订阅表 + `audience` + 运行时解析 | ✅ 已落地 | `models/alerts.py:66`（`audience` 默认 `"user"`）· `:115` `AlertSubscription` · 迁移 `c2d3e4f5a6b7` · `alerts/store.py:613` `resolve_instances` · `alerts/senders.py:65` 调用 · `routes_alerts.py:612-674` 订阅端点 |
+> | **P3** `recipients` 退场 + 配额巡检走系统规则 | 🟠 **半数** | `recipients` **已删**（`models/alerts.py` / `alerts/` / `routes_alerts.py` 三处零命中）；但配额巡检**仍取平台级** `settings.crawl_patrol_channels`（`background.py:507/519`、`routes_alerts.py:989`）—— `background.py:500-501` 注释称这是**有意复用**、不是漏改 |
+>
+> 🔴 **本稿的口径仍然是权威的**（叠加不替换 · 个人**没配=跳过绝不回落** · 订阅 `user_id` 绝不从 body 读
+> · `owner_user_id` 空串非 NULL）—— 别因为「已实施」就跳过 §一 的家底与 §七 的口径。
+> ⛔ 也别照 §八「技术实现（本期范围）」的状态列去排期：那一列与这份表头同步过期。
 > 目标：把「通知渠道」从**平台单例**改成**租户级 + 用户级**两层实例，并补上全仓缺失的**受众**概念；
 > 各板块按**类型**引用渠道，运行时按**层级 + 订阅关系**解析。
 

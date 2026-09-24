@@ -6,12 +6,16 @@
 
 ⚠️ **不是**照 `metrics_business.py` —— 那是 NL4SQL 专用文件，只有命名风格可借。
 
-四个指标（标签均含 tenant_id，多租户隔离；server 维度另带 server_id）：
+五个指标（标签均含 tenant_id，多租户隔离；server 维度另带 server_id）：
 - `mcp_ext_calls_total{tenant_id,server_id,outcome}`：外部调用按结果分桶，
   outcome ∈ {ok, remote_error, transport_error}
 - `mcp_ext_tool_duration_seconds{tenant_id,server_id}`：外部调用耗时直方图
 - `mcp_ext_breaker_open_total{server_id}`：熔断跳闸**次数**（每次跳闸 +1，不是当前状态）
 - `mcp_ext_quota_denied_total{tenant_id}`：因超配额而未装配的次数
+- 🆕 `mcp_ext_bulkhead_full_total{tenant_id,scope}`：因**并发已满**而**未发出请求**的次数
+  （scope ∈ {tenant, global}）。🔴 它与 `mcp_ext_calls_total` **没有**互补关系 ——
+  被拒的请求**根本不在** `calls_total` 里（对方从未收到请求），所以这个数是观测
+  "有人被打满"的**唯一**来源，不是重复计数。
 
 🔴 **`outcome` 的三档与熔断的计入判据是两件事**，别混：
 `remote_error` 含「业务错误」与「4xx 拒绝」，它们**进指标但不进熔断**。
@@ -69,6 +73,12 @@ MCP_QUOTA_DENIED = _metric(
     ("tenant_id",),
     Counter,
 )
+MCP_BULKHEAD_FULL = _metric(
+    "mcp_ext_bulkhead_full_total",
+    "因并发已满而未发出的外部工具调用次数（scope: tenant / global）",
+    ("tenant_id", "scope"),
+    Counter,
+)
 
 
 def record_call(tenant_id: str, server_id: str, outcome: str, elapsed_s: float) -> None:
@@ -101,5 +111,18 @@ def record_quota_denied(tenant_id: str) -> None:
     try:
         if MCP_QUOTA_DENIED is not None:
             MCP_QUOTA_DENIED.labels(tenant_id=tenant_id).inc()
+    except Exception:  # pragma: no cover
+        pass
+
+
+def record_bulkhead_full(tenant_id: str, scope: str) -> None:
+    """记一次「并发已满 ⇒ 这次调用**没有发出去**」。🔴 绝不抛。
+
+    ⚠️ 调用点在 `bulkhead.acquire` 的**异常回滚**分支里（`except BaseException`）——
+    那里已经有一句 `raise`，这个函数抛出去就会**替换掉 `CancelledError`**（暂停语义靠它）。
+    """
+    try:
+        if MCP_BULKHEAD_FULL is not None:
+            MCP_BULKHEAD_FULL.labels(tenant_id=tenant_id, scope=scope).inc()
     except Exception:  # pragma: no cover
         pass

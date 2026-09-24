@@ -138,10 +138,17 @@ def env(monkeypatch, mock_embedding_provider):
 
     tf._features_cache.clear()
 
-    async def run(record: bool, question: str = "查询所有用户"):
+    async def run(record: bool, question: str = "查询所有用户",
+                  execute: bool = False):
+        """⚠️ `execute` 默认 **False**，与 `NLQueryRequest` 的默认一致（存量用例不变）。
+
+        但 few-shot 自动入库（Step 8b）的门槛里有 `executed and row_count > 0`
+        （`pipeline.py:1231`）⇒ 要测那条路必须 `execute=True`。
+        测试库的 `users` 有 2 行（`tests/test_api.py:27-28`）⇒ `row_count=2`。
+        """
         return await P.run_pipeline(
-            NLQueryRequest(question=question), f"rid-{record}", tenant_id=TENANT,
-            username="alice", record=record,
+            NLQueryRequest(question=question, execute=execute), f"rid-{record}",
+            tenant_id=TENANT, username="alice", record=record,
         )
 
     return types.SimpleNamespace(
@@ -323,3 +330,86 @@ async def test_cost_label_reaches_engine(env, monkeypatch):
     await P.run_pipeline(NLQueryRequest(question="用户的直接提问"), "rid-label2",
                          tenant_id=TENANT, username="alice")
     assert seen == ["nl2sql"], f"默认 label 变了，存量账目被改写：{seen}"
+
+
+# ═══════════════════════════════════════════════════════════
+# 7. few-shot 自动入库的 `auto_agent` 标签
+#    （`docs/agent-design.md:157` / 验收 §13.1 #10）
+# ═══════════════════════════════════════════════════════════
+
+class _NoRetriever:
+    """空替身：`add_example` 是入库收尾里的 `await`（`pipeline.py:1254`），
+    外面裹着 `except Exception: pass` ⇒ 给个能 await 的即可，别去建 chroma。"""
+
+    async def add_example(self, *_a, **_k):
+        return None
+
+    async def retrieve_prompt(self, *_a, **_k):
+        return ""
+
+
+@pytest.fixture
+def tag_env(env, monkeypatch):
+    """在 `env` 之上补两样，专测**入库标签**。
+
+    · `get_fewshot_store` ⇒ 换成**真的** `FewShotStore`（本空间），好按标签直接查；
+    · `compute_signals` ⇒ 钉成高分。🔴 **必须钉**：入库前置是 `confidence >= 80`
+      （`pipeline.py:1231`），而真实打分手多步依赖 SQL 形态 ⇒ 不钉的话这条用例会
+      「因为一次都没入库」而**全绿** —— 正是本仓最怕的**假绿**。
+      ⚠️ 它是**函数内局部导入**（`pipeline.py:947`）⇒ 只能打**源模块**
+      `octoever.confidence.scorer`，打在 `pipeline` 命名空间上不生效。
+    """
+    import octoever.confidence.scorer as scorer
+    from octoever.api import pipeline as P
+    from octoever.fewshot.store import FewShotStore
+
+    fs = FewShotStore(tenant_id=TENANT)
+    monkeypatch.setattr(P, "get_fewshot_store", lambda *a, **k: fs)
+    monkeypatch.setattr(P, "get_fewshot_retriever", lambda *a, **k: _NoRetriever())
+    monkeypatch.setattr(scorer, "compute_signals",
+                        lambda *a, **k: scorer.ConfidenceScore(score=95, level="high"))
+    env.fewshot = fs
+    return env
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_query_tags_fewshot_with_auto_agent(tag_env):
+    """🔴 工具子查询（`record=False`）落库的 few-shot 多一个 `auto_agent` 标签。
+
+    依据 `docs/agent-design.md:157`（验收 §13.1 #10）：「few-shot 自动入库**不关**，
+    加 `auto_agent` tag **便于将来过滤**」—— 是留给以后的**区分面**，当前没有消费方。
+
+    ⚠️ **两行只留一行**，不是 bug：`FewShotStore.add_auto` 按 **SQL 骨架**去重
+    （`fewshot/store.py:181-185`），而 `MockEngine` 恒返回同一条 `MOCK_SQL`
+    ⇒ 第二次入库会把第一次的**淘汰掉**。所以断言写成「唯一的那一条带不带标签」，
+    而不是「有几条」—— 后者会被这个去重搅成假红/假绿。
+
+    🔴 **前置断言是判别力所在**：先证明「真的入库了」，否则「标签不存在」与
+    「压根没入库」长得一模一样。
+
+    变异：把 `tags=[...] if not record else ["auto"]` 改回恒 `["auto"]` ⇒ 实验组变红。
+    """
+    # 对照组：普通用户请求 ⇒ 不该带 agent 标签
+    await tag_env.run(record=True, question="查询所有用户", execute=True)
+    ctrl = tag_env.fewshot.search_by_tag("auto")
+    assert ctrl, (
+        "对照组一条都没入库 —— 脚手架根本没走到 Step 8b，后面的断言等于没测"
+        "（先查 `compute_signals` 的桩和 `MockEngine` 的 row_count）"
+    )
+    ctrl_tags = set(ctrl[0].tags)
+    assert "auto" in ctrl_tags, "`add_auto` 的 auto 标签没盖上 —— 去重/入库逻辑变了"
+    assert "auto_agent" not in ctrl_tags, (
+        "普通用户请求也盖了 auto_agent —— 这个标签就此失去区分力"
+    )
+
+    # 实验组：agent 的工具子查询
+    await tag_env.run(record=False, question="换个问题", execute=True)
+    got = tag_env.fewshot.search_by_tag("auto")
+    assert got, "实验组没入库 —— 判据同对照组"
+    assert "auto_agent" in set(got[0].tags), (
+        "agent 工具子查询没带 auto_agent 标签"
+        "（docs/agent-design.md:157 的验收项 §13.1 #10）"
+    )
+    assert len(tag_env.fewshot.search_by_tag("auto_agent")) == 1, (
+        "auto_agent 应当**只**落在 agent 那一笔上"
+    )

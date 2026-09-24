@@ -271,22 +271,33 @@ LLM 调用 → CostTrackingLLM.ainvoke 拦截
 
 | 表名 | 说明 | 主要字段 | Store 文件 |
 |------|------|---------|-----------|
-| `audit_log` | 操作审计 | id(PK), tenant_id, username, action, detail, ip_address, created_at | `admin/routes.py`（直写） |
+| `audit_log` | 操作审计 | id(PK), tenant_id, username, action, detail, ip_address, created_at | `utils/audit_log.py` |
 
-**注意**：`audit_log` 有 MySQL 表，但当前代码中仍使用 JSON 文件写入（`data/{tenant_id}/audit_log.json`），尚未切换到 MySQL。
+**注意**：`audit_log` **早已切到 MySQL**（`octoever_meta.audit_log`）。写入主路径是
+`utils/audit_log.py::AuditLog.log`（`:258` 起，`session.add` → `flush` → 超限清理 → `commit`），
+**全程无任何 JSON 写入**；`data/{tenant_id}/audit_log.json` 只是**一次性存量导入**的来源
+（`_migrate_json_once`，`:174`，受 `_migrated` 双检保护、导入后把 JSON 改名为
+`audit_log.json.migrated.bak`，失败则保留待重试）。
+⛔ 原文写「仍使用 JSON 文件写入、尚未切换到 MySQL」，且 Store 列写 `admin/routes.py`（直写）
+—— **两处都已过期**（2026-09-24 订正，磁盘佐证：`audit_log.json` 已不存在，只剩 `.migrated.bak`）。
 
 ---
 
 ## 四、JSON 文件存储（未入 MySQL 的数据）
 
-以下数据目前**仅使用 JSON 文件**，尚未纳入 MySQL：
+⚠️ 原标题是「以下数据**仅使用 JSON 文件**，尚未纳入 MySQL」，下面并排列了 4 项 ——
+但其中 3 项**今天已经在 MySQL 里**，且后两项的行内注本来就已经写着「已切 MySQL」
+⇒ **表头与表内自相矛盾**，整节读起来像「4 项都还没迁」。**2026-09-24 逐项实核后订正如下**：
 
-| 文件路径 | 说明 | 原因 |
-|---------|------|------|
-| `data/{tenant_id}/audit_log.json` | 审计日志 | 有 MySQL 表但代码未切 |
-| `data/{tenant_id}/semantic_stats.json` | 语义使用统计缓存 | 临时统计数据，无需持久化到 MySQL |
-| `data/tenants.json` | 租户列表 | 已切 MySQL，JSON 为历史遗留 |
-| `data/users.json` | 用户列表 | 已切 MySQL，JSON 为历史遗留 |
+| 文件路径 | 说明 | 今天的实况 |
+|---------|------|-----------|
+| `data/{tenant_id}/semantic_stats.json` | 语义使用统计缓存 | ✅ **仍是 JSON**（唯一的真项）—— 活路径：写 `semantic/resolver.py:91`、读 `api/routes_semantic.py:140` |
+| `data/{tenant_id}/audit_log.json` | 审计日志 | ⛔ **已切 MySQL**（`octoever_meta.audit_log`）；文件已不存在，只剩一次性导入的 `audit_log.json.migrated.bak` |
+| `data/tenants.json` | 租户列表 | ⛔ **已切 MySQL**（`octoever_meta.tenants`，`utils/tenant_store.py`）；文件已不存在 |
+| `data/users.json` | 用户列表 | ⛔ **已切 MySQL**（`octoever_meta.users`，`auth/user_store.py`）；文件已不存在 |
+
+**结论：今天真正"仅 JSON"的只有 `semantic_stats.json` 一项。**
+（磁盘佐证：`data/default/` 下只有 `semantic_stats.json` 与 `audit_log.json.migrated.bak`。）
 
 ---
 

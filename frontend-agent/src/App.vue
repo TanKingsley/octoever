@@ -25,10 +25,13 @@
       </div>
       <nav class="sidebar-nav">
         <template v-for="t in tabs" :key="t.key">
-          <!-- 屏与屏之间的分界线。现在有**两条**（`tabs` 里按顺序给 `sep`）：
-                 业务屏（对话 / 可用能力）│ 内部调试（执行轨迹）│ 平台配置（外部工具）。
-               后两类都**不是**本模块的业务功能 —— 这个区分在界面上要看得见
-               （docs/mcp-skill-design.md §5.1），否则"排障用的屏"会被当成给用户的功能。 -->
+          <!-- 屏与屏之间的分界线。现在只有**一条**（`tabs` 里按顺序给 `sep`）：
+                 业务屏（对话 / 任务 / 可用能力）│ 平台配置（外部工具）。
+               平台配置**不是**本模块的业务功能 —— 这个区分在界面上要看得见
+               （docs/mcp-skill-design.md §5.1），否则它会被当成给用户的功能。
+               ⚠️ 2026-09-24 两屏合一后「内部调试」那一组没了：原来它在
+               业务屏与平台配置**之间**，分的是三类东西；现在「对话」本身就是
+               那张编排面，再给它单列一组就等于把业务屏劈成两半。 -->
           <div v-if="t.sep" class="nav-sep"></div>
           <div class="nav-item" :class="{ active: app.activeTab === t.key }"
                @click="app.activeTab = t.key" :title="t.label" style="justify-content:flex-start;">
@@ -50,26 +53,73 @@
     <main class="main">
       <!-- ⚠️ 每一屏都用 v-if（不是 v-if/v-else），新增一屏不必回头改结构。
            但 `tabs` 与这里必须**逐一同步** —— 漏一个的症状是「点了没反应」，不是报错。 -->
-      <ChatView v-if="app.activeTab === 'chat'" />
       <TasksView v-if="app.activeTab === 'tasks'" />
       <ToolsView v-if="app.activeTab === 'tools'" />
       <ExtView v-if="app.activeTab === 'ext'" />
 
-      <!-- 调试屏 = 三栏（装配栏 │ 对话 │ 执行轨迹）。
-           🔴 装配栏**复用 `ExtView` 组件本身**，不在调试屏里另镜像一份能力包清单 ——
-           一份清单两个写法，第二次改就会漏一处（`docs/agent-cockpit-plan.md` §1.2）。
-           它默认**收起**：调试屏要看的是「模型刚才调了什么」，装配栏是旁边的参考资料；
-           摊开会把对话区挤到不足一屏（`.ext-grid` 是三列栅格，窄栏里会挤成一条条）。
-           收起的写法是「不渲染」而不是「宽度 0」—— 后者会让整张配置屏先生成再被裁掉。 -->
-      <div v-if="app.activeTab === 'debug'" class="dbg-wrap">
-        <div class="dbg-rail" :class="{ collapsed: !railOpen }">
-          <div class="dbg-rail-head" @click="railOpen = !railOpen">
-            <span v-html="Icons.chevronRight" class="dbg-rail-ico" :class="{ open: railOpen }"></span>
-            <span v-show="railOpen">装配栏 · 能力包 / 外部工具</span>
+      <!-- 「对话」屏 = Header + 三栏（Agent 配置 │ 对话调试 │ Trace 观测）。
+           见 `docs/agent-workbench-design.md` §3（三栏骨架）、§5（Header）。
+
+           🔴 **它曾经是两屏**（2026-09-24 用户拍板合并）：老的「对话」= 光板 `ChatView`，
+           老的「调试工作台」= 这一坨。两者挂的是**同一个 `ChatView`**、指向
+           **同一条会话**（`conversationId` 在 store 里，不分屏）⇒ 切 tab 只是
+           卸载重挂 + `loadConversation()` 把同一串消息**再拉一遍**，
+           功能重合约九成。用户原话：「正常的对话 tab 就应该长成调试工作台这样」。
+
+           ⇒ **合并后这一屏的形状按权限降解**（两个开关都问过用户，别自行放大）：
+             · 门 = **`moduleOn`**，不再是 `moduleOn && canConfigureExternal`。
+               这条是**硬要求**：`canConfigureExternal` 是超管专属，不收宽的话
+               除超管外**所有人就没有对话屏了**（只剩「任务」「可用能力」两个 tab）。
+             · 左栏 Agent 配置 + Header 的应用名/草稿/两态灯 = **`admin`+**（设计稿 B8）。
+               普通用户这一栏**整个不渲染**，对话占满宽度 —— ⛔ 不做「渲染出来但禁用」：
+               那正是本文件下面骂过的「教用户去点一个必然失败的东西」。
+             · 右侧「观测」开关 = **所有能进这一屏的人**（用户拍板）。
+               判据：`TracePanel` 读的是**你自己这条会话**的轨迹（`messages` 就是
+               中栏那一份，`conversation_store.turns()` 的 JOIN 钉死了 `username`），
+               不构成越权；它也正是"这一屏凭什么和普通聊天不一样"的那点内容。
+
+           三处从旧 `.dbg-wrap` 继承下来的结构，别改回去：
+             · 左栏**不装 `ExtView`**。能力包曾因"没有别的落点"被塞在这里；现在它在
+               「外部工具」屏有独立入口（`app.activeTab==='ext'`），而这一栏的语义已是
+               「Agent 配置」⇒ 继续复用就是**两份真值**。正式归属是「可用能力」屏（A2）。
+             · 右栏（Trace）由 **Header 的「观测」开关**控制，默认**关**。它仍是
+               `ChatView` 内部的一列（`show-trace` prop）—— 因为它与中栏**共用同一份
+               messages 状态**，拎出来就得把那份状态提到 store。
+             · 左栏可收起（收成 34px 竖条），两栏都能拖（`.col-handle`）。 -->
+      <div v-if="app.activeTab === 'chat'" class="wb-wrap">
+        <div class="wb-head">
+          <!-- 应用名/草稿只对**配得动的人**显示（B8）。对普通用户它是"一个你无权过问的
+               东西的名字"，渲染出来只会引发"我是不是改错了什么"的疑问。 -->
+          <div v-if="canConfigAgent" class="wb-app">
+            <span class="wb-app-name">默认应用</span>
+            <!-- B1：本批**只有一个默认应用** ⇒ 下拉不做（做了也只有一项，白占位）。
+                 日后加应用实体时，这里换成真下拉即可。 -->
+            <span class="wb-app-badge">草稿</span>
           </div>
-          <ExtView v-if="railOpen" />
+          <div class="wb-head-r">
+            <!-- B9 两态灯：只在**正在保存 / 保存失败**时出现，**不表示"脏"**。
+                 删除手动保存后，"有未持久化修改"这个状态几乎不存在（防抖 800ms 就落了），
+                 所以红点表示脏只会闪 800ms。⇒ 它现在报的是**保存这件事本身的进行态**。
+                 `idle` 时**整个不渲染** —— 常驻一个灰灯只会让人去猜它为什么灰。 -->
+            <span v-if="canConfigAgent && app.cfgSave !== 'idle'" class="wb-lamp" :class="app.cfgSave">
+              <span class="wb-lamp-dot"></span>{{ app.cfgSave === 'saving' ? '正在保存…' : '自动保存失败' }}
+            </span>
+            <button class="wb-obs" :class="{ on: traceOpen }" @click="traceOpen = !traceOpen"
+                    title="显示 / 隐藏右侧 Trace 观测栏">观测</button>
+          </div>
         </div>
-        <ChatView show-trace />
+
+        <div class="wb-cols">
+          <AgentConfigPanel v-if="canConfigAgent && cfgOpen" :style="{ width: cfgW + 'px' }" @collapse="cfgOpen = false" />
+          <!-- 收起态是**另一个元素**（不是同一元素的窄态）：只留一个 chevron，
+               拖拽把手也一起消失 —— 对着 34px 的竖条调宽度没有意义。
+               用 `v-if` 而不是「宽度 0」：后者会让整张配置面板**先生成再被裁掉**。 -->
+          <div v-else-if="canConfigAgent" class="wb-cfg-rail" title="展开 Agent 配置" @click="cfgOpen = true">
+            <span v-html="Icons.chevronRight" class="wb-cfg-rail-ico"></span>
+          </div>
+          <div v-if="canConfigAgent && cfgOpen" class="col-handle" @mousedown="startCfgResize"></div>
+          <ChatView :show-trace="traceOpen" />
+        </div>
       </div>
     </main>
 
@@ -90,8 +140,19 @@ import ChatView from './views/ChatView.vue'
 import TasksView from './views/TasksView.vue'
 import ToolsView from './views/ToolsView.vue'
 import ExtView from './views/ExtView.vue'
+import AgentConfigPanel from './components/AgentConfigPanel.vue'
+import { useColumnResize } from './lib/useColumnResize.js'
 
 const app = useAppStore()
+
+/* 「Agent 配置」那道门 = 设计稿 B8（`admin`+，level ≥ 100）。
+   🔴 **阈值写数字、不写角色名**：与后端 `PERMISSIONS` 的级别口径同源
+   （`utils/permissions.py:9-15`：super_admin 200 / admin 100 / analyst 60 / …），
+   这样将来插入一个介于 admin 与 analyst 之间的档位时不会静默错判。
+   🔴 **它与 `canConfigureExternal`（超管专属）不是一个东西**，两者**不能互相顶替**：
+   后者管的是「外部工具」那一整屏平台配置，比 B8 更窄。
+   ⚠️ `level` 取不到时是 0 ⇒ 配置面不渲染（fail-closed，见 store 里 `role`/`level` 的注释）。 */
+const canConfigAgent = computed(() => app.level >= 100)
 
 /* 可显示的屏 —— 状态机不引 vue-router（没有真路由需求）。
    🔴 **两组的开关不是同一个**，这是本文件最容易写错的地方：
@@ -100,22 +161,29 @@ const app = useAppStore()
    平台配置必须在该模块关掉时仍可达，所以它**不**在 `moduleOn` 里。
    ⚠️ 非超管**连骨架都不给**（而不是"渲染出来、点了 403" —— 后者教用户去点一个必然失败的东西）。
 
-   第三类屏：「执行轨迹」= **内部调试观测面板**（`docs/agent-cockpit-plan.md` 阶段 1 §1.2）。
-   🔴 它的门是**两个条件相与**（`moduleOn` **且** `canConfigureExternal`），不是其中一个 ——
-   这一条最容易写错：只看平台配置权的话，超管进一个**未开通**智能调度的空间时，
-   侧栏会出现一个"轨迹"屏，点进去 `ChatView` 去拉 `/api/v1/agent/conversation`，
-   而那个前缀整个挂着 `require_module("agent")` ⇒ 一片空的、不报错。
-   这正是 `docs/mcp-client-design.md` D25 那个错误的形状（把开关留在比界面更先生效的闸门后面），
-   也是 `ext` 那一屏**必须**留在 `moduleOn` 之外的理由 —— **两者方向相反，别统一**：
-     · 外部工具是**平台配置**，模块关掉时恰恰最需要它 ⇒ 不归模块开关管；
-     · 执行轨迹读的是**这个模块的运行时数据**，模块关掉时根本没有数据可读 ⇒ 必须归它管。
+   🔴 **「对话」这一屏的门 2026-09-24 收窄过一次，改回去会出事**：
+   它原来是两个 tab（光板「对话」+ 三栏「调试工作台」，后者门是
+   `moduleOn && canConfigureExternal`）。合并成这一屏后门取 **`moduleOn`** ——
+   这是**硬要求**不是放宽：`canConfigureExternal` 是**超管专属**，若沿用，
+   除超管外**所有人就没有对话屏了**（只剩「任务」「可用能力」）。
+   这也是 `docs/mcp-client-design.md` D25 那个错误的**反向**形状：
+   别把"决定界面显不显示的开关"留在比界面更先生效的闸门后面。
 
-   ⚠️ 面板本身只能看**自己的线程**（`conversation_store.turns()` 的 JOIN 钉死了
+   ⚠️ 而 `ext` 那一屏**必须**留在 `moduleOn` 之外 —— **两者方向相反，别统一**：
+     · 外部工具是**平台配置**，模块关掉时恰恰最需要它 ⇒ 不归模块开关管；
+     · 对话读的是**这个模块的运行时数据**，模块关掉时根本没有数据可读 ⇒ 必须归它管。
+
+   ⚠️ Trace 面板只能看**自己的线程**（`conversation_store.turns()` 的 JOIN 钉死了
    `username`）⇒ 超管**看不到别人的业务轨迹**。这是已知且刻意的：看别人的会话
-   需要独立权限 + 一条新的读路径，属阶段 2 的评审项，本批不做。 */
+   需要独立权限 + 一条新的读路径，属阶段 2 的评审项，本批不做。
+   ★ 也正因为如此，「观测」开关才敢对所有能进这一屏的人开放（用户拍板）：
+   它读的就是中栏那一份 `messages`，不构成越权。 */
 const tabs = computed(() => {
   const out = []
   if (app.moduleOn) {
+    // 「对话」现在**本身就是**那张三栏编排面（左配置 │ 中对话 │ 右轨迹），
+    // 不再是"光板聊天"。旧名「调试工作台」已撤 —— 它意味着两个屏，而两屏已合一，
+    // 且顶部那个「← 返回工作台」指的是**门户**，留着同名会让人以为是同一个地方。
     out.push({ key: 'chat',  label: '对话',     icon: Icons.brain })
     /* 🆕 阶段 2：「任务」= 还没走完的那几次提问（暂停的、等你确认的）。
        🔴 它归**模块开关**（同「对话」）而不是平台配置权：读的是这个模块的运行时数据，
@@ -124,9 +192,6 @@ const tabs = computed(() => {
        一条 `waiting_human` 的任务在刷新之后就再也没有任何入口。 */
     out.push({ key: 'tasks', label: '任务',     icon: Icons.list })
     out.push({ key: 'tools', label: '可用能力', icon: Icons.tool })
-  }
-  if (app.moduleOn && app.canConfigureExternal) {
-    out.push({ key: 'debug', label: '执行轨迹', icon: Icons.activity, sep: out.length > 0 })
   }
   if (app.canConfigureExternal) {
     out.push({ key: 'ext', label: '外部工具', icon: Icons.nodes, sep: out.length > 0 })
@@ -142,11 +207,32 @@ watch(tabs, (list) => {
   }
 }, { immediate: true })
 
-const sidebarCollapsed = ref(false)
+/* 🔴 侧栏**默认就是图标态**（50px），不是 188px（2026-09-24 改，用户提出）。
+   它是**唯一**的换屏入口（这个 SPA 没有 vue-router），所以**不能撤**；
+   但 50px 的图标态与 188px 的功能完全相同 —— 省下的 138px 正是工作台左栏要的宽度。
+   四个图标形状互不相似（脑 / 清单 / 扳手 / 节点图）+ 各带 `title` 悬停，
+   撑得住无文字；底部那个折叠按钮随时能把文字展开。
+   ⚠️ 代价是**首次进入少一层可发现性**（五个未标注的图标）。
+   如果这一点在真实使用中碍事，就把这个初值改回 `false` —— **只需要改这一行**。 */
+const sidebarCollapsed = ref(true)
 
-/* 调试屏的装配栏默认收起（见模板里那段说明）。**不持久化**：它是一次排障会话的临时状态，
-   跨会话记住"上次是开的"只会让下次进来莫名其妙少一半宽度。 */
-const railOpen = ref(false)
+/* ── 工作台三栏的开合与宽度（`docs/agent-workbench-design.md` §3 / §9 步 1）──
+   🔴 **两个开关的默认值刻意相反，别统一**：
+     · 左栏（Agent 配置）默认**展开** —— 这一屏的用途就是编排，"配置"是主内容；
+     · 右栏（Trace）默认**关闭** —— 观测是**按需**打开的：它读的是"刚刚那一轮"，
+       常驻会白占 1/3 宽度，而且 PRD 明写「可收起默认关闭」。
+   ⚠️ 两者的开合**都不持久化**：一次排障会话的临时状态，跨会话记住它只会让下次进来
+   莫名其妙少一半宽度（沿用改版前 `railOpen` 那条注释的理由）。 */
+const cfgOpen = ref(true)
+const traceOpen = ref(false)
+
+/* 拖拽调宽。左栏 `dir:+1`（把手在它右边缘）。
+   默认 380 / 下限 300 的依据是**最长的那一行**：`.cfg-tool` 是
+   `复选框 + 中文名 + code(工具名) + 标签` 挤在一行，而最长的工具名是
+   `extraction_configs_list`（23 个等宽字符）。
+   ⚠️ **这个数是按字符数估的，不是量的** —— 真要看会不会折行得在浏览器里看。
+   上限交给窗口宽的一半再收一道（见 `useColumnResize` 的 `onMove`）。 */
+const { width: cfgW, start: startCfgResize } = useColumnResize(380, { min: 300, max: 760, dir: 1 })
 
 // 统一收/展写宽路径（防 .collapsed 被残留内联 width 顶掉）—— 与 extraction/crawl 同形。
 function setCollapsed(v) {

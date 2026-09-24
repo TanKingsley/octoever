@@ -13,8 +13,11 @@ export function isTerminal(status) { return TASK_TERMINAL.includes(status) }
 // 与 frontend-extraction/src/stores/app.js 是同一份实现，逐字对齐以保持行为一致。
 
 export const useAppStore = defineStore('app', () => {
-  // 唯一的两个屏：对话 / 工具。**没有真路由需求** —— 用 activeTab 状态机即可，
+  // 换屏用状态机：**没有真路由需求** —— 屏的清单与准入全在 `App.vue` 的 `tabs` 里
+  // （唯一的真值），本文件只存「现在在哪一屏」。
   // 不需要 extraction 那套 `stores/hash.js`（它服务的是「系统设置」flyout 的深链）。
+  // ⚠️ 初值只是占位：`App.vue` 那个 `watch(tabs, …, {immediate:true})` 会立刻按
+  // **可显示的屏**纠正它（超管进未开通的空间时没有对话屏，写死 `'chat'` 会留一片空白）。
   const activeTab = ref('chat')
 
   const toasts = ref([])
@@ -43,6 +46,31 @@ export const useAppStore = defineStore('app', () => {
   // 这也是 `docs/mcp-client-design.md` D25 那个错误的**同一个形状**：
   // 把"决定界面显不显示的开关"留在了比界面更先生效的闸门后面。
   const canConfigureExternal = ref(false)
+
+  // ── 当前用户身份（`role` + `level`）────────────────────────────────────
+  // 用途只有一个：工作台左栏「Agent 配置」这道门要按**设计稿 B8**（`admin`+，level ≥ 100）
+  // 判，而 B8 比 `canConfigureExternal`（超管专属）**更宽** —— 两个旗标不能互相顶替。
+  //
+  // 🟢 **零后端改动**：`GET /auth/me` 早就一并下发 `role` / `level` / 整张 `PERMISSIONS`
+  // （见 `utils/permissions.py:92-97` 的注释），此前只是前端没接。
+  // 🔴 阈值**写 100，不写角色名** —— 与后端 `PERMISSIONS` 的级别口径同源，
+  // 这样「新增一个介于 admin 与 analyst 之间的档位」不会静默错判（同 `App.can()` 的教训）。
+  //
+  // 🔴 **取不到一律按 `level = 0`**（= 谁都不是）—— **刻意不跟着 `features` fail-open**。
+  // 理由与下面 `can_configure_external_tools` 逐字相同：模块开不开是「读不到 ≠ 没开通」，
+  // 而这两个键决定的是**配置面要不要渲染**。真配得动的人刷新一次就回来了；
+  // 反过来给一个身份未确认的会话摆出配置面，才是真的错。
+  const role = ref('')
+  const level = ref(0)
+
+  // ── 工作台左栏的自动保存状态（B5 防抖自动保存 / B9 两态灯）──────────────
+  // `'idle' | 'saving' | 'error'` —— **三态，不是布尔**。
+  // 🔴 `idle` 时 Header 的灯**整个不渲染**（见 App.vue 那段）：删掉手动保存后，
+  // "有未持久化修改"这个状态几乎不存在（改完 800ms 就落库了），所以这盏灯报的
+  // **不是"脏"**，而是**保存这件事本身的进行态** —— 常驻一个灰灯只会让人去猜它为什么灰。
+  // ⚠️ 现在**没有任何写入方**（左栏的写面在施工步 2）。留着是因为它属于步 1 的 Header 骨架，
+  // 且留在 `idle` 时零视觉重量 —— 那时它只是一盏不存在的灯，不是一段假状态。
+  const cfgSave = ref('idle')
 
   // ── 会话线程（D1：每人一条「当前线程」）───────────────────────────────
   // 🔴 服务端才是**唯一真值**：这里只存「我接着哪条线程说话」。
@@ -91,6 +119,9 @@ export const useAppStore = defineStore('app', () => {
         const d = await r.json()
         moduleOn.value = (d.features || {}).agent !== false
         canConfigureExternal.value = d.can_configure_external_tools === true
+        // 同一次响应、同一个赋值点：三个键要么一起拿到，要么一起保持默认。
+        role.value = d.role || ''
+        level.value = typeof d.level === 'number' ? d.level : 0
       }
     } catch (e) { /* 保持 true / false */ }
 
@@ -260,7 +291,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   return { activeTab, toasts, busy, moduleOn, tools, toolsNote, toolsLoaded,
-           canConfigureExternal,
+           canConfigureExternal, role, level, cfgSave,
            conversationId, loadConversation, newConversation,
            listTasks, getTask, controlTask, decideTask, pollTask,
            t, api, bootstrap }

@@ -1,6 +1,11 @@
 # 入口链接级渲染开关（逐 URL `render`）—— 方案 · 待办
 
 > 状态：**方案已出、暂不实施**（2026-09-13 定稿）｜需求来源：2026-09-13 用户问「站点的入口链接是不是也可以选择是否 playwright 渲染，而不只是站点或采集源」。
+>
+> ✅ **复核结论（2026-09-24）：这条状态行仍准确，真·待办。**
+> `crawl/data_source_store.py:114` 的 `_URL_EDITABLE_KEYS` **仍无 `fetch_override`**（与 §1 引的现状逐字一致），
+> 全仓 `fetch_override` **零命中**、`crawl/access.py` 无 `_resolve_fetch_for`。
+> ⇒ **别把它当"漏更的状态行"去改**（同 `docs/crawler-capability-report.md` §9 的口径）。
 > 现状答案：**不能** —— 渲染是站点权威传输键，入口链接级只有解析覆盖（`parse_override`）。本文是把「能不能加」展开成方案。
 
 ## 0. 一句话

@@ -55,6 +55,7 @@ from . import (
     PREFIX,
     SEP,
     breaker,
+    bulkhead,
     config_store,
     errors,
     guard,
@@ -788,6 +789,15 @@ def _make_handler(server: dict, remote_name: str, allowlist, tenant_id: str):
             # 记了就成"安全闸门在吃配额"—— 管理员会发现额度被一堆从未发生的调用耗尽。
             raise RuntimeError(f"外部服务地址被安全策略拒绝：{reason}")
 
+        # 🆕 并发隔离（D14 / §7.2）：占一个名额，拿不到就抛 `BulkheadFull`。
+        # 🔴 **必须在下面 `try` 之外**（与上面那条 guard 同一口径）—— 排队失败时
+        #    **对方从未收到请求** ⇒ 不进记账区：不计熔断、不计配额、`elapsed` 也不含排队时间。
+        #    挪进 `try` 里的症状是「本平台主动拒绝」被记成「外部服务失败」，
+        #    攒够阈值就把一个完全健康的 server 熔断掉（而熔断波及整个空间）。
+        # ⚠️ 它也是**唯一**可能在 `t0` 之前抛的一行，所以 `slot` 一旦绑定，
+        #    下面那个 `finally` 必然已经可达（不存在"没拿到名额却要还"的路径）。
+        slot = await bulkhead.acquire(tenant_id)
+
         sid = server["id"]
         t0 = time.monotonic()
         # 🔴 三档结果由**唯一**一个变量收口，`finally` 才能记对：
@@ -845,6 +855,13 @@ def _make_handler(server: dict, remote_name: str, allowlist, tenant_id: str):
             outcome = "ok"
             return text
         finally:
+            # 🆕 还名额 —— 🔴 **必须是 `finally` 的第一句**，两个理由：
+            # ① 放进下面 `if outcome != "paused":` 里 ⇒ **暂停路径漏还**
+            #    （暂停恰恰是最容易连续发生的操作，点几次就把上限吃光了）；
+            # ② 放到那两个 `record` 之后 ⇒ 它们虽然契约"绝不抛"，但 `usage.record`
+            #    是在异步函数里做**同步 DB 提交**，万一抛了名额就**永久**丢一个。
+            # ⛔ 仍然绝不加 `return`（见下面对 `paused` 的明文禁令）。
+            bulkhead.release(slot)
             # 🔴 成功失败都记（配额是「调用量」口径，不是「成功率」口径）。
             # 两个 record 都**自己绝不抛** —— 记账失败绝不能让调用结果丢失。
             # 🆕 唯一的例外：`paused`（平台主动中断，上面那条旁路设的）。
