@@ -98,7 +98,14 @@ async def submit_dml(request: Request):
     if not sql:
         raise HTTPException(status_code=400, detail="SQL 不能为空")
     if not SQLExecutor.is_dml(sql):
-        raise HTTPException(status_code=400, detail="仅支持提交 INSERT/UPDATE/DELETE 操作")
+        raise HTTPException(status_code=400, detail="仅支持提交 INSERT/UPDATE 操作")
+    # 🔴 用**执行时那一套判据**（`validate(allow_dml=True)` ⇒ `_WRITE_OK`）在入口就把关。
+    #    少了这一步，`DELETE` / `ALTER` / `CREATE` 能提交进队列，而审批通过时
+    #    **永远执行失败**（执行走的是同一个 `validate`）⇒ 队列里攒下一批僵尸条目。
+    #    ⚠️ `is_dml` 是**检测**集合（宽，故意含 Delete/Alter/Create），**不能**当准入判据用。
+    _ok, _err = get_executor(get_tenant(request)).validate(sql, allow_dml=True)
+    if not _ok:
+        raise HTTPException(status_code=400, detail=f"仅支持提交 INSERT/UPDATE 操作（{_err}）")
 
     entry = get_approval_store(get_tenant(request)).submit(question, sql, username)
     from ..utils.audit_log import audit
@@ -111,6 +118,10 @@ def _build_dml_preview(sql: str, read_dialect: str | None) -> tuple[str | None, 
     """将单条 UPDATE/DELETE 用 sqlglot AST 重写为 SELECT COUNT(*)（不拼接原始 SQL）。
 
     返回 (dml_type, preview_sql)；非 UPDATE/DELETE、多语句或解析失败时返回 (None, None)。
+
+    ⚠️ **DELETE 那一支已不可达**（本批收紧后 `_WRITE_OK` 只放增改 ⇒ 提交入口就拒了 DELETE）。
+    保留实现而不删，是为了让「删不行」这条口径**将来若要翻案**时，预览能力还在原处；
+    读的时候别误以为它今天还能被触发。
     """
     try:
         stmts = sqlglot.parse(sql, read=read_dialect)
@@ -237,7 +248,7 @@ async def approve_dml(entry_id: str, request: Request):
     if entry.status != "pending":
         raise HTTPException(status_code=400, detail=f"审批状态为 {entry.status}，不可操作")
 
-    # 执行 DML（admin 审批通过，允许增删改）
+    # 执行 DML（admin 审批通过 ⇒ 只放行「增改」，Delete/Alter/Create 连这里也拒）
     username = request.scope.get("username", "")
     executor = get_executor(get_tenant(request))
     valid, err = executor.validate(entry.sql, allow_dml=True)

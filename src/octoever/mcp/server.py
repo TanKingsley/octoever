@@ -3,17 +3,23 @@
 **这个模块里所有工具都只做一件事：把参数拼成一次回环 HTTP 调用。**
 没有一条业务逻辑住在这里（见 `client.py` 顶部那段承重墙说明）。
 
-## 🔴 为什么写工具只有两个（`octoever_extraction_run` 缺席）
+## 🔴 为什么写工具只有两个（`octoever_extraction_run` 仍缺席）
 
-P0b 原本是三个写工具。**实测（R5）后砍掉了一个**：`POST /extraction/tasks`
-**完全没有幂等**（[routes_extraction_task.py:101](../api/routes_extraction_task.py#L101)
-每次调用都 `create_task()` 造新行），而提取那套 DB 乐观锁锁的是「同一个任务行的
-执行权」（`ET.id == task_id`），**拦不住重复提交**。规范移除 SSE 续传之后，
-「客户端断线换新 request id 重发」是**规范假定会发生的事** —— 直接上就是
-N 倍 LLM token。修法待定，修好之前不发这个工具。
+P0b 原本是三个写工具。**实测（R5）后砍掉了一个**：`POST /extraction/tasks` 当时**完全没有幂等**
+（[routes_extraction_task.py:101](../api/routes_extraction_task.py#L101) 每次调用都 `create_task()`
+造新行），而提取那套 DB 乐观锁锁的是「同一个任务行的执行权」（`ET.id == task_id`），
+**拦不住重复提交**。规范移除 SSE 续传之后，「客户端断线换新 request id 重发」是**规范假定会发生的事**
+—— 直接上就是 N 倍 LLM token。
 
-`octoever_crawl_run` 没有这个问题：`launch_run` 本来就带同源并发守卫（409），
-`octoever_schema_reindex` 重复调只是白重建一次索引。**这就是为什么写组只剩两个。**
+✅ **2026-09-26：R5 已修** —— 提交端点改为按**请求身份指纹**做幂等重放
+（[`docs/extraction-submit-idempotency-design.md`](../../../docs/extraction-submit-idempotency-design.md)）。
+⚠️ **但工具仍未发**：**修好阻塞项 ≠ 到了发的时候**，那个工具本身还要过 §6 那张表
+（annotations / description / 确认口径 / 角色门）。
+⇒ ⛔ **别把这一段读成"可以顺手补上第三个"**；本组仍是两个。
+
+`octoever_crawl_run` 从没有这个问题：`launch_run` 本来就带同源并发守卫（409，是**拒绝**而非
+"返回同一个 run"），`octoever_schema_reindex` 重复调只是白重建一次索引。
+**这就是为什么写组从来只有两个。**
 
 ## 三条必须守住的纪律
 
@@ -377,8 +383,9 @@ def build_mcp_server() -> MCPServer:
         return _text(resp, "octoever_extraction_status")
 
     # ══ 写工具（P0b）═══════════════════════════════════════════════════
-    # ⚠️ **写组只有两个**：`octoever_extraction_run` 因 R5（提取侧无幂等）**缺席**，
-    # 理由见模块顶部那段。别照设计稿 §6.1 的表把第三个补上。
+    # ⚠️ **写组只有两个**：`octoever_extraction_run` **仍缺席** —— R5（提取侧无幂等）已于
+    # 2026-09-26 修好，但**修好阻塞项 ≠ 到了发的时候**，那个工具还要过 §6 那张表。
+    # 理由见模块顶部那段。⛔ 别照设计稿 §6.1 的表把第三个补上。
 
     @mcp.tool(
         annotations=_WRITE_CRAWL,

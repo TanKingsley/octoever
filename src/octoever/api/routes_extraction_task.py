@@ -8,7 +8,12 @@ import time as _time
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from ..extraction.store import ExtractionTask, get_extraction_store, _now
+from ..extraction.store import (
+    ExtractionTask,
+    dedupe_key_for,
+    get_extraction_store,
+    _now,
+)
 from ..extraction.engine import get_extraction_engine
 from ..utils.module_gate import require_module
 from ._shared import build_sse_event_stream, sse_response
@@ -113,7 +118,20 @@ async def create_task(request: Request):
     if not task.name:
         raise HTTPException(status_code=400, detail="任务名称不能为空")
 
-    t = get_extraction_store(get_tenant(request)).create_task(task)
+    # 幂等键 = 请求身份指纹 ⇒ 同一次提交重发会算出同一个 id ⇒ 建行时被识别为重放（R5）。
+    # 🔴 必须先于下面所有**写**动作求出来并使用：估算是 `update_task(total_count/pending_count)`，
+    #    而重放撞上的很可能是一条**正在跑**的行 ⇒ 写它就是把在跑的进度抹了。
+    _dedupe_key = dedupe_key_for(
+        tenant_id=get_tenant(request), created_by=task.created_by,
+        name=task.name, config_id=task.config_id, model_id=task.model_id,
+        source=task.source, exec_settings=task.exec_settings,
+    )
+    t = get_extraction_store(get_tenant(request)).create_task(task, dedupe_key=_dedupe_key)
+
+    if t.reused:
+        # 🔴 重放 ⇒ **立刻返回**：不估算、⛔ 绝不起第二次 run（那正是 N 倍 token 的来源）。
+        logger.info(f"重复提交已合并: name={task.name} id={t.id} by={task.created_by}")
+        return {"status": "ok", "id": t.id, "reused": True}
 
     # 快速估算数据源条目数（不加载全部数据）
     try:
@@ -137,7 +155,7 @@ async def create_task(request: Request):
 
     logger.info(f"创建任务: name={body.get('name','')} id={t.id}")
     _log(request, "创建任务", body.get("name", ""))
-    return {"status": "ok", "id": t.id}
+    return {"status": "ok", "id": t.id, "reused": False}
 
 
 @router.delete("/tasks/{task_id}", dependencies=_GATE)

@@ -145,12 +145,23 @@ class SQLExecutor:
                 except AttributeError:
                     pass  # 旧版 oracledb 可能不支持
 
-    _DML_TYPES = {"Insert", "Update", "Delete", "Alter", "Create"}  # allow_dml 时放行的写操作
+    # ⚠️ 这两个集合**用途不同，别合并**：
+    #   `_DML_TYPES` = **检测**集合，只给 `is_dml()` 用（「这条 SQL 有写操作吗」）
+    #                  ⇒ `execute()` 靠它把「没走审批的写」劝去审批（`DML_REQUIRES_APPROVAL`）
+    #                  ⇒ **故意保持宽**：Delete/Alter/Create 也在这里，缩窄会让那句提示消失，
+    #                    错误信息退化成「不允许的 SQL 语句类型」（不再告诉用户该走哪条路）。
+    #   `_WRITE_OK`  = **放行**集合，只给 `validate(allow_dml=True)` 用（「批准后允许哪些操作」）
+    #                  ⇒ **只有「增改」**。Delete/Drop/Truncate/Alter/Create/Replace/Merge
+    #                    永不进入这里（用户口径：增改查可、删不行）。
+    _DML_TYPES = {"Insert", "Update", "Delete", "Alter", "Create"}  # 检测用（见上）
+    _WRITE_OK = {"Insert", "Update"}                                # 放行用（见上）
 
     @classmethod
     def is_dml(cls, sql: str) -> bool:
-        """检测 SQL 是否包含 DML 语句（INSERT/UPDATE/DELETE）。"""
-        """检测 SQL 是否包含 DML 语句（INSERT/UPDATE/DELETE）。"""
+        """检测 SQL 是否包含写操作（Insert/Update/Delete/Alter/Create，含子查询内）。
+
+        ⚠️ 判据是 `_DML_TYPES`（**检测**集合），与 `validate(allow_dml=True)` 放行什么无关。
+        """
         import re as _re
         import sqlglot as _sg
         # 先剥 markdown 代码块（LLM 输出通常带 ```sql ... ```）
@@ -178,7 +189,7 @@ class SQLExecutor:
         return False
 
     def validate(self, sql: str, allow_dml: bool = False) -> tuple[bool, str | None]:
-        """基于 AST 的 SQL 安全校验 —— 只允许只读语句类型。
+        """基于 AST 的 SQL 安全校验 —— 默认只允许只读语句类型。
 
         使用 sqlglot 解析 SQL 为抽象语法树，遍历顶层语句，
         拒绝任何非只读操作（INSERT/UPDATE/DELETE/DROP/CREATE/ALTER 等）。
@@ -186,7 +197,10 @@ class SQLExecutor:
 
         Args:
             sql: 待校验 SQL
-            allow_dml: True 时放行 INSERT/UPDATE/DELETE（仅 admin 审批通过后）
+            allow_dml: True 时**只**额外放行 INSERT / UPDATE（「增改」）。
+                🔴 DELETE / DROP / TRUNCATE / ALTER / CREATE / REPLACE / MERGE
+                **任何情况下都不放行**（用户口径：增改查可、删不行）——
+                连 admin 审批通道也一样，见 `_WRITE_OK` 的注释。
         """
         import sqlglot
         from sqlglot import exp
@@ -203,12 +217,16 @@ class SQLExecutor:
         if not statements:
             return False, "SQL 解析结果为空"
 
-        # allow_dml 时放行 INSERT/UPDATE/DELETE
+        # allow_dml 时**只**放行「增改」（Insert/Update）
         forbidden_set = set(_FORBIDDEN_STATEMENT_TYPES)
         allowed_set = set(_ALLOWED_STATEMENT_TYPES)
         if allow_dml:
-            forbidden_set -= self._DML_TYPES
-            allowed_set |= self._DML_TYPES
+            # ⚠️ 必须**成对**，且只对 `_WRITE_OK` 成对：Insert/Update **同时也在这张黑名单里**
+            #    （见 `_FORBIDDEN_STATEMENT_TYPES`），只加白的会被黑名单先杀掉 ⇒ 增改全被拒。
+            #    而 Delete/Alter/Create **刻意不从黑名单里减** ⇒ 黑白两道同时挡住，
+            #    修掉的就是旧写法「成对挪整套 `_DML_TYPES`」那个最脆的地方。
+            forbidden_set -= self._WRITE_OK
+            allowed_set |= self._WRITE_OK
 
         for stmt in statements:
             if stmt is None:
@@ -304,7 +322,9 @@ class SQLExecutor:
 
         Args:
             sql: 待执行的 SQL
-            allow_dml: 是否放行 INSERT/UPDATE/DELETE（仅 admin 审批通过后）
+            allow_dml: 是否放行 INSERT/UPDATE（「增改」；仅 admin 审批通过后）。
+                🔴 DELETE / ALTER / CREATE 等**不放行** —— 走 `validate` 的同一套 `_WRITE_OK`
+                ⇒ 审批通道也跑不了 DELETE（「删不行」是全平台的唯一口径，不是"少给一个工具"）
             max_rows: 本次查询返回行数上限；为空使用全局 settings.max_result_rows，
                       超出全局上限时收敛到全局上限（双重保护）
         """
@@ -338,6 +358,8 @@ class SQLExecutor:
                 result = conn.execute(stmt)
 
                 # DML 语句没有结果集，返回 rowcount
+                # ⚠️ 这里用**检测**集合（宽）是安全的**过度近似**：走到这说明 `validate` 已过，
+                # 而 allow_dml 下只有 Insert/Update 过得去（`_WRITE_OK`）⇒ 不会把只读语句当写提交。
                 _is_dml = allow_dml and self.is_dml(sql)
                 if _is_dml:
                     conn.commit()  # DML 需要显式提交

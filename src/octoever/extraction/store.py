@@ -9,7 +9,8 @@ import json
 import logging
 import threading
 import time as _time
-from dataclasses import dataclass, field
+import uuid
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..config import settings
@@ -170,6 +171,9 @@ class ExtractionTask:
     actual_concurrency: int = 0
     created_at: str = ""
     created_by: str = ""
+    #: 幂等重放标记 —— **不落库**：`create_task` 是逐字段构造 ORM 行的，不反射 dataclass。
+    #: 见 `create_task(dedupe_key=...)`。⚠️ 别把它加进任何 `asdict(**row)` 式的写路径。
+    reused: bool = False
 
 
 @dataclass
@@ -200,6 +204,60 @@ def _hash_id(text: str) -> str:
 
 def _now() -> str:
     return _time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+#: 🔴 **幂等重放**只在任务**还没跑完**（或停着等恢复）时成立 —— 这是 R5 的判据，不是时间窗。
+#: ⚠️ 别把它扩成"永久去重"：终态后不去重是**刻意**的，理由见 `create_task` 的 docstring。
+#: ⚠️ 注意状态词表是 `TASK_STATUSES`（终态叫 **`completed`**，不是 `success` ——
+#:    `success` 是**结果行** `ExtractionResult` 的状态，两套词表别混）。
+_DEDUPE_ACTIVE_STATUSES = ("pending", "running", "paused")
+
+
+def dedupe_key_for(*, tenant_id: str, created_by: str, name: str, config_id: str,
+                   model_id: str, source: dict, exec_settings: dict) -> str:
+    """请求身份指纹 —— 同一次提交重发 ⇒ 同一个键 ⇒ 同一个 id ⇒ 幂等重放。
+
+    🔴 必须**稳定序列化**（`sort_keys=True` + 固定分隔符）：否则同一份 JSON 换个键序
+       就是两个指纹 ⇒ **去重静默失效**，而症状与"根本没做幂等"长得一模一样。
+    ⚠️ 含 `created_by`：不同人各自的意图不该互相合并（甲的重发不能吞掉乙的新建）。
+    ⚠️ 含 `tenant_id`：跨租户必须分开。
+    """
+    def _stable(d: dict) -> str:
+        return json.dumps(d or {}, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+    return "|".join([
+        tenant_id, created_by, name, config_id, model_id,
+        _stable(source), _stable(exec_settings),
+    ])
+
+
+def _row_to_task(r) -> ExtractionTask:
+    """ORM 行 → `ExtractionTask`（`_load` 与幂等重放**共用这一份**，⛔ 别写第二份）。"""
+    return ExtractionTask(
+        id=r.id, name=r.name or "", config_id=r.config_id or "",
+        model_id=r.model_id or "",
+        source=r.source if r.source else {},
+        exec_settings=r.exec_settings if r.exec_settings else {},
+        status=r.status or "pending",
+        total_count=r.total_count or 0,
+        success_count=r.success_count or 0,
+        failed_count=r.failed_count or 0,
+        pending_count=r.pending_count or 0,
+        progress_pct=r.progress_pct or 0.0,
+        started_at=r.started_at.strftime("%Y-%m-%d %H:%M:%S") if r.started_at else "",
+        finished_at=r.finished_at.strftime("%Y-%m-%d %H:%M:%S") if r.finished_at else "",
+        total_duration_ms=r.total_duration_ms or 0.0,
+        avg_duration_ms=r.avg_duration_ms or 0.0,
+        model_avg_ms=r.model_avg_ms or 0.0,
+        error=r.error or "",
+        logs=r.logs if r.logs else [],
+        failure_items=r.failure_items if r.failure_items else [],
+        cursor=r.cursor if r.cursor else {},
+        schedule_history=r.schedule_history if r.schedule_history else [],
+        actual_concurrency=r.actual_concurrency or 0,
+        created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+        created_by=r.created_by or "",
+    )
 
 
 
@@ -282,31 +340,7 @@ class ExtractionStore:
             task_rows = session.query(ET).filter(ET.tenant_id == self._tenant_id).all()
             self._tasks = {}
             for r in task_rows:
-                self._tasks[r.id] = ExtractionTask(
-                    id=r.id, name=r.name or "", config_id=r.config_id or "",
-                    model_id=r.model_id or "",
-                    source=r.source if r.source else {},
-                    exec_settings=r.exec_settings if r.exec_settings else {},
-                    status=r.status or "pending",
-                    total_count=r.total_count or 0,
-                    success_count=r.success_count or 0,
-                    failed_count=r.failed_count or 0,
-                    pending_count=r.pending_count or 0,
-                    progress_pct=r.progress_pct or 0.0,
-                    started_at=r.started_at.strftime("%Y-%m-%d %H:%M:%S") if r.started_at else "",
-                    finished_at=r.finished_at.strftime("%Y-%m-%d %H:%M:%S") if r.finished_at else "",
-                    total_duration_ms=r.total_duration_ms or 0.0,
-                    avg_duration_ms=r.avg_duration_ms or 0.0,
-                    model_avg_ms=r.model_avg_ms or 0.0,
-                    error=r.error or "",
-                    logs=r.logs if r.logs else [],
-                    failure_items=r.failure_items if r.failure_items else [],
-                    cursor=r.cursor if r.cursor else {},
-                    schedule_history=r.schedule_history if r.schedule_history else [],
-                    actual_concurrency=r.actual_concurrency or 0,
-                    created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
-                    created_by=r.created_by or "",
-                )
+                self._tasks[r.id] = _row_to_task(r)
         finally:
             session.close()
 
@@ -632,13 +666,82 @@ class ExtractionStore:
         self._ensure_loaded()
         return self._tasks.get(task_id)
 
-    def create_task(self, task: ExtractionTask) -> ExtractionTask:
+    def _find_dedupe_row(self, task_id: str):
+        """按 `(id, tenant)` 取已有行 —— 幂等判据的**唯一读取点**（只读，不写）。"""
+        from ..models.base import get_meta_session
+        from ..models.extraction import ExtractionTask as ET
+
+        session = get_meta_session()
+        try:
+            return session.query(ET).filter(
+                ET.id == task_id,
+                ET.tenant_id == self._tenant_id,
+            ).first()
+        finally:
+            session.close()
+
+    def _find_replay(self, task_id: str) -> ExtractionTask | None:
+        """已有行**且非终态** ⇒ 这是同一次提交的重发，返回它；否则 `None`。
+
+        🔴 **只读** —— 一个字段都不许写（连 `updated_at` / 计数都不许）。撞上的那一行可能是
+        别人的真实任务（id 只是 48 bit 哈希），写它就是改别人的数据；而
+        `skill_packs/installer.py` 的教训正是"改"会连锁到"删"（`docs/skill-pack-design.md`
+        §78：**撞名只跳过，绝不 UPDATE**）。⇒ 本函数**没有**任何 `session.commit()`。
+        """
+        existing = self._find_dedupe_row(task_id)
+        if existing is None or existing.status not in _DEDUPE_ACTIVE_STATUSES:
+            return None
+        replayed = _row_to_task(existing)
+        replayed.reused = True
+        # 优先回内存那一份（比刚读的行新：引擎的进度先落内存、后落库）。
+        # ⚠️ 但也**不把**刚读的行写回缓存 —— 那会把内存里的新进度盖回旧值。
+        cached = self._tasks.get(replayed.id)
+        if cached is not None:
+            # 🔴 回**副本**，⛔ 不改缓存里那一份：缓存里那个对象就是"第一次提交"那次调用
+            #    **返回给调用方的同一个实例**，就地置 `reused` 会把它**追溯性**标成重放 ——
+            #    第一次调用方手里的旗标被后一次调用改掉（实测：`first.reused` 变 True）。
+            return replace(cached, reused=True)
+        return replayed
+
+    def create_task(self, task: ExtractionTask, dedupe_key: str = "") -> ExtractionTask:
+        """建任务行。
+
+        Args:
+            task: 任务（`id` 为空时按下方规则派生）。
+            dedupe_key: **可选**幂等键（`dedupe_key_for(...)`，只有提交端点传）。
+                ⛔ 空串 = 现行派生（`_hash_id(name + _now())`）—— 调度器与链任务走这条，
+                **行为逐字未变**：调度器**刻意**每次新建一行（那是它记 `schedule_history`
+                的方式），任何无条件改 id 派生的做法都会让它第二次触发就撞上第一次的 id，
+                表现是「**定时任务静默不再运行**」。
+
+                非空时按状态分流：
+                  - 撞上已有行且**非终态**（`_DEDUPE_ACTIVE_STATUSES`）⇒ **幂等重放**：
+                    返回那一行（`reused=True`），不新建、不写它一个字段。断线重发时第一次
+                    八成还在跑 —— 这正是要拦的那一次（R5：N 倍 LLM token）。
+                  - 撞上已有行但是**终态** ⇒ **不去重**，换一个唯一 id 建新行。
+                    ⚠️ 这是**刻意**的：「同一份配置再跑一遍」是合法意图，调度器每次触发都在做；
+                    永久去重会让"重跑"静默失效。且终态意味着**没在花钱**，代价本来就低。
+        """
         from ..models.base import get_meta_session
         from ..models.extraction import ExtractionTask as ET
 
         self._ensure_loaded()
         if not task.id:
-            task.id = _hash_id(task.name + _now())
+            if dedupe_key:
+                task.id = _hash_id(dedupe_key)
+            else:
+                task.id = _hash_id(task.name + _now())
+
+        if dedupe_key:
+            replayed = self._find_replay(task.id)
+            if replayed is not None:
+                return replayed
+            if self._find_dedupe_row(task.id) is not None:
+                # 终态 ⇒ 本次是"再跑一遍"。⚠️ 换 id 时要掺随机量：只加 `_now()` 的话
+                # 「同一秒内两次刻意的重跑」仍会撞主键（那正是 `_hash_id(name + _now())`
+                # 今天的既有毛病，⛔ 别把它搬过来）。
+                task.id = _hash_id(f"{dedupe_key}|{_now()}|{uuid.uuid4().hex[:8]}")
+
         task.created_at = task.created_at or _now()
 
         session = get_meta_session()
@@ -666,6 +769,14 @@ class ExtractionStore:
             session.commit()
         except Exception:
             session.rollback()
+            if dedupe_key:
+                # 并发重发：两边都没查到 ⇒ 两边都插 ⇒ 一边撞主键（断线重发风暴 / 双击的真实形状）。
+                # 🔴 **按结果判**，⛔ 不解析错误串：`Duplicate entry` / `UNIQUE constraint failed`
+                #    是方言相关的，而一旦把外键 / 非空的 `IntegrityError` 误判成"重放"，
+                #    症状是**静默丢一次任务**（比 500 更坏）。查得到那一行才算重放，查不到原样抛。
+                replayed = self._find_replay(task.id)
+                if replayed is not None:
+                    return replayed
             raise
         finally:
             session.close()
