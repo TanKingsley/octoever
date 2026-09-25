@@ -46,6 +46,18 @@ export const useAppStore = defineStore('app', () => {
   // 后端那两条口径的完整交代见 `agent/tools.py::configurable_builtins`。
   const builtinCatalog = ref([])
 
+  // ── 外部能力包目录（工作台左栏「外部能力包」组）─────────────────────────
+  // 🔴 与 `builtinCatalog` **同性质**（含已停用的、含平台侧装不上的），
+  // 与 `tools` 是两条口径 —— 理由逐字同上。
+  // 🔴 **三态，⛔ 一个都不能混**：
+  //   · `null`        = **读不到 / 后端没下发**（非 admin、或后端版本旧）⇒ **整组不渲染**
+  //   · `[]`          = 平台**确实一个包都没有** ⇒ 显示"平台还没有接入任何外部能力包"
+  //   · 非空          = 逐行画
+  // 混掉 `null` 与 `[]` 的症状是：非 admin 读到一句**假话**"平台还没有配置任何外部能力包"。
+  const extCatalog = ref(null)
+  // ⚠️ 「还没拉到」≠「确实一个都没有」—— 照 `toolsLoaded` 那条既有纪律。
+  const extCatalogLoaded = ref(false)
+
   // ── 左栏的两组配置（知识库勾选 + 工具停用表）────────────────────────────
   // 🔴 **服务端才是唯一真值**：这里存的是"最近一次从服务端读到的值"，
   // 每个勾选动作都**乐观更新本地 + 防抖落库**（B5），失败时**回滚**（见 `saveAgentConfig`）。
@@ -56,7 +68,11 @@ export const useAppStore = defineStore('app', () => {
   // （见 `bootstrap` 里那段：不播的话，已停用的工具会被画成已勾选）。
   // ⚠️ 初值 `false` 是**声明的一部分、不是可省的字面量**：它把"还没读过"这件事写出来，
   // 读的人才知道这个键存在以及为什么 `false` 是安全的初值（= 允许播种）。
-  const agentCfg = ref({ kbIds: [], kbMax: 5, disabledTools: [], loaded: false })
+  // ⚠️ `disabledSkills` 的**初值 `[]` 是必须的**（⛔ 不是可有可无的占位）：
+  // `loadAgentConfig` 是**整体替换**（`agentCfg.value = {...}`），漏了这个键那里
+  // 就会把它写成 `undefined` ⇒ `toggleExtSkill` 里 `new Set(undefined)` **当场抛**
+  // （"undefined is not iterable"），而症状看着像"外部那组点一下就白屏"。
+  const agentCfg = ref({ kbIds: [], kbMax: 5, disabledTools: [], disabledSkills: [], loaded: false })
   const kbList = ref([])
   const kbLoaded = ref(false)
 
@@ -80,6 +96,17 @@ export const useAppStore = defineStore('app', () => {
   // 这也是 `docs/mcp-client-design.md` D25 那个错误的**同一个形状**：
   // 把"决定界面显不显示的开关"留在了比界面更先生效的闸门后面。
   const canConfigureExternal = ref(false)
+
+  /* ── 能力包搬家（A2 步 5）的一次性跳转意图 ────────────────────────────────
+     外部工具屏的裸工具行上那句「新建能力包」要把目的地（服务 + 裸工具）交给
+     「可用能力」屏，而那是一次**跨屏**动作 ⇒ 必须借道 store（两屏是 `v-if` 挂载，
+     谁也读不到对方的局部状态）。
+     ⚠️ 它是**一次性**的：消费方读完**立刻清空**（`ToolsView` 挂载时取走并置 null）。
+     留着的话，之后每次进「可用能力」都会**再弹一次**新建弹窗 —— 那种"关不掉的弹窗"
+     正是本仓反复吃亏的形状（`App.vue` 里那句"教用户去点一个必然失败的东西"同族）。
+     ⚠️ 也**不做深链**（`?new_skill=...`）：D25 修订后本 SPA 已无 hash/query 路由，
+     为一个跨屏跳转把整套路由加回来，是拿一个大件换一个小件。 */
+  const pendingNewSkill = ref(null)
 
   // ── 当前用户身份（`role` + `level`）────────────────────────────────────
   // 用途只有一个：工作台左栏「Agent 配置」这道门要按**设计稿 B8**（`admin`+，level ≥ 100）
@@ -168,6 +195,22 @@ export const useAppStore = defineStore('app', () => {
       tools.value = d.tools || []
       toolsNote.value = d.note || ''
       builtinCatalog.value = d.configurable || []
+      // 🔴 **`|| null` 而不是 `|| []`**（`d.configurable_external` 非 admin 时是
+      // 后端**显式**回的 `null`）—— 写成 `|| []` 就把"你看不到这份目录"
+      // 和"平台一个包都没有"合并了，非 admin 会读到一句假话。
+      // ⚠️ 老后端（没有这个键）⇒ `undefined` ⇒ 也回落 `null` = 整组不渲染。
+      extCatalog.value = d.configurable_external ?? null
+      // 🔴 只有**读到过这份目录**才允许播种（见下面那段）。⛔ 别把它挪到 `catch` 外面
+      // —— 那次请求失败时它还是 `false`，正好挡住"用空的目录把停用态抹掉"。
+      extCatalogLoaded.value = true
+      // 🔴 **同一条兜底播种，理由逐字相同**：不播的话，已被本空间停用的外部包
+      // 会被画成**已勾选**，用户一点就把它启用回来了，而他以为自己在"确认"。
+      // ⚠️ 与 `disabledTools` 分开两个判断：`disabledTools` 有 `builtinCatalog` 兜底，
+      // 而外部的播种**必须** `extCatalogLoaded` 为真（否则拿一份空表盖掉真值）。
+      if (!agentCfg.value.loaded && extCatalog.value) {
+        agentCfg.value.disabledSkills = extCatalog.value
+          .filter(x => x.space_disabled).map(x => x.key)
+      }
       // 🔴 **兜底播种**（不是"两份真值"）：权威的那一份在 `GET /agent/config`
       // （它同时带 `kb_max`），但那条路径可能失败而这条成功了。这时若什么都不播种，
       // 左栏会把**每一个已被停用的工具画成已勾选** —— 用户一点就把它启用回来了，
@@ -186,7 +229,7 @@ export const useAppStore = defineStore('app', () => {
     toolsLoaded.value = true
   }
 
-  /** 读左栏的两组配置（**权威的一份**）。失败**不动**现值 —— 见 `bootstrap` 里的兜底播种。
+  /** 读左栏的**三组**配置（**权威的一份**）。失败**不动**现值 —— 见 `bootstrap` 里的兜底播种。
    *
    * 🔴 **有未落库的修改在飞时直接放弃这次回读。** 这条守卫不是洁癖：面板是
    * `v-if` 挂载的（收起再展开会**销毁重建**），重建时的 `onMounted` 会调到这里。
@@ -205,6 +248,10 @@ export const useAppStore = defineStore('app', () => {
         // 在旧值上禁用未勾选项（表现是"我明明能选 10 个，第 6 个点不动"）。
         kbMax: typeof d.kb_max === 'number' ? d.kb_max : agentCfg.value.kbMax,
         disabledTools: d.disabled_tools || [],
+        // 🔴 这个键是**回滚的唯一来源**（`_flushAgentConfig` 的 catch 里调回本函数）：
+        // `agentCfg.value` 是**整体替换** ⇒ 漏这一行的话，回滚会把 `disabledSkills`
+        // 写成 `undefined`，而下一步点勾 `new Set(undefined)` 当场抛。
+        disabledSkills: d.disabled_skills || [],
         loaded: true,
       }
     } catch (e) {
@@ -295,6 +342,13 @@ export const useAppStore = defineStore('app', () => {
   function saveAgentConfig(patch) {
     if (patch.kb_ids !== undefined) agentCfg.value.kbIds = patch.kb_ids
     if (patch.disabled_tools !== undefined) agentCfg.value.disabledTools = patch.disabled_tools
+    // 🔴 **必须有这一行 `!== undefined` 的守卫**：无条件写会把"这次没带这个键"
+    // 也当成"要清空它" —— 而服务端语义恰好相反（`None` = 不动它）。
+    // 更要命的是**发键**那一侧：`disabled_skills` 一旦进 body 就是**整表替换**
+    // ⇒ 误发 `[]` = **静默恢复本空间全部停用的包**、保存 200、提示还是绿的。
+    if (patch.disabled_skills !== undefined) agentCfg.value.disabledSkills = patch.disabled_skills
+    // ⚠️ `_pending` 的**累积合并**是必须的：800ms 内先点技能再点外部包，
+    // 两次调用带的是**不同的键** —— 只留最后一次的话，前一个键的修改**静默丢失**。
     _pending = { ...(_pending || {}), ...patch }
     cfgSave.value = 'saving'
     if (_cfgTimer) clearTimeout(_cfgTimer)
@@ -474,9 +528,9 @@ export const useAppStore = defineStore('app', () => {
   }
 
   return { activeTab, toasts, busy, moduleOn, tools, toolsNote, toolsLoaded,
-           builtinCatalog,
+           builtinCatalog, extCatalog, extCatalogLoaded,
            agentCfg, kbList, kbLoaded, loadAgentConfig, loadKbs, saveAgentConfig,
-           canConfigureExternal, role, level, cfgSave,
+           canConfigureExternal, pendingNewSkill, role, level, cfgSave,
            conversationId, loadConversation, newConversation,
            listTasks, getTask, controlTask, decideTask, pollTask,
            t, api, bootstrap }

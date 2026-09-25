@@ -1,0 +1,405 @@
+"""左栏「外部能力包」目录（`loader.configurable_external`）—— 恒定源 + 反漂移。
+
+本文件存在的**唯一理由**是这个特性只有一条护栏：
+
+    🔴 `装配出来的外部工具集合` == `目录里 blocked_by 空且 space_disabled 为假 的集合`
+
+没有它，「界面说能装、装配说不能」这类漂移**没有任何红灯**（`agent/tools.py::
+space_toggleable` 的 docstring 点的正是这一族）。所以第 1 节是头条，
+其余用例每条都写成"改哪一行会红"。
+
+⚠️ 与 `test_mcp_ext_skill_adapter.py` 的分工：那边守**装配条件**（什么情况下不挂），
+这边守**目录投影**（界面看到的那些行、以及"装不上是因为哪一层"）。
+两边共用同一个 `wired` 夹具 —— 目录的判据必须是装配的**同一个** `_pack_blockers`，
+各写一份夹具反而会把这条前提藏起来。
+"""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from octoever.mcp_ext import loader
+
+#: 工具级的"显式同意"（准入层）。**别 inline 写字面量**：它与
+#: `test_mcp_ext_skill_adapter._OK` 是同一份口径，改了要一起改。
+_OK = {"enabled": True, "data_egress": "none"}
+
+
+@pytest.fixture
+def wired(monkeypatch):
+    """同 `test_mcp_ext_skill_adapter.py::wired`（那边有完整交代），独立一份避免跨文件耦合。"""
+    import octoever.mcp_ext.config_store as cs
+
+    def _wire(servers, *, off=None, enabled=True, tenant_on=True):
+        cfg = {"enabled": enabled, "internal_host_allowlist": [], "servers": servers}
+        monkeypatch.setattr(cs, "load_config", lambda **kw: cfg)
+        monkeypatch.setattr(loader, "mcp_ext_enabled", lambda _t: tenant_on)
+        monkeypatch.setattr(loader, "mcp_ext_disabled_skills",
+                            lambda _t: frozenset(off or ()))
+        return cfg
+
+    return _wire
+
+
+@pytest.fixture(autouse=True)
+def _clean():
+    loader.invalidate()
+    yield
+    loader.invalidate()
+
+
+def _server(sid="srv", *, url="https://mcp.example.com/mcp", tools=None,
+            skills=None, enabled=True):
+    s = {"id": sid, "url": url, "enabled": enabled,
+         "tools": tools if tools is not None else {}, "crypt_failed": False, "headers": {}}
+    if skills is not None:
+        s["skills"] = skills
+    return s
+
+
+def _pack(skill_id="a", tool="q", *, enabled=True, name="", **kw):
+    return {"id": skill_id, "tool": tool, "enabled": enabled, "name": name, **kw}
+
+
+def _tool(name="q", **kw):
+    return {"name": name, "description": kw.pop("description", "远端说明"),
+            "schema": kw.pop("schema", {"type": "object"}),
+            "readonly": kw.pop("readonly", True)}
+
+
+def _seed(sid, tools, *, expire_at=None):
+    """种一个**成功且新鲜**的发现缓存（默认 60s 后过期）。"""
+    loader._CACHE[sid] = loader._Entry(
+        tools=list(tools), expire_at=expire_at or (time.monotonic() + 60))
+
+
+def _rows(tenant="t"):
+    return loader.configurable_external(tenant)
+
+
+def _by_key(rows):
+    return {r["key"]: r for r in rows}
+
+
+# ═══════════════════════════════════════════════════════════
+# 1. 🔴 头条：反漂移
+# ═══════════════════════════════════════════════════════════
+
+def test_catalog_matches_assembler(wired):
+    """🔴 **装配出来的**集合 == 目录里 `blocked_by` 空且 `space_disabled` 为假的集合。
+
+    这是本特性**唯一的护栏**：它把"界面画得出"与"装配挂得上"钉成同一件事。
+
+    ## 夹具要有判别力 —— 否则这条是恒真的空用例
+
+    🔴 **变异：改 `_pack_blockers` 里任意一条判据 ⇒ 当场红。**
+    ⚠️ 但只有在场上有**每一种阻断各一例**时才成立：全是"能装"的话，
+    两个集合都是全量、恒等。⇒ 下面这份夹具刻意摆齐六种形态
+    （可装 / 服务停 / 包停 / 工具没勾 / 没表态出境 / 远端没这个工具 / 本空间停用）。
+    """
+    wired(
+        [_server("on", tools={"q": _OK, "off_tool": {"enabled": False, "data_egress": "none"},
+                              "no_egress": {"enabled": True}},
+                 skills=[_pack("ok", tool="q"),
+                         _pack("tool_off", tool="off_tool"),
+                         _pack("egress_unset", tool="no_egress"),
+                         _pack("orphan", tool="gone"),
+                         _pack("skill_off", tool="q", enabled=False),
+                         _pack("space_off", tool="q")]),
+         _server("srvoff", tools={"q": _OK}, skills=[_pack("a", tool="q")], enabled=False)],
+        off={"on/space_off"},
+    )
+    _seed("on", [_tool("q"), _tool("off_tool"), _tool("no_egress")])
+    _seed("srvoff", [_tool("q")])   # 🔴 连停用服务的缓存也种上：它必须**不进目录**
+
+    assembled = sorted(s.name for s in loader.external_specs("t", None))
+    rows = _rows()
+    catalog = sorted(r["key"] for r in rows
+                     if not r["blocked_by"] and not r["space_disabled"])
+    # 两侧都非空：否则"两个空集合相等"也是一条恒真的假绿。
+    assert assembled, "夹具没判别力：装配侧一个都没有"
+    # 🔴 判别力**不在装配侧的条数上** —— 这份夹具刻意只让一个包过全闸门
+    # （其余每条各撞一种阻断），"装配侧 ≥2"是**写错了的门槛**（我第一版就是）。
+    # 真正的判别力来自"目录里同时有多条被阻断的行"：一个把 `blocked_by` 恒清空的
+    # 实现会让下面那两个集合都变成全量、仍然相等 ⇒ 那种实现只能靠这个下限打红。
+    blocked = [r for r in rows if r["blocked_by"] or r["space_disabled"]]
+    assert len(blocked) >= 4, f"夹具没判别力：只有 {len(blocked)} 条被阻断"
+    assert {f"{r['server_id']}/{r['skill_id']}" for r in rows if not r["blocked_by"]
+            and not r["space_disabled"]} == set(catalog)
+
+    # 工具名与键的对应也必须一致（`tool_name` 的第二段是**能力包 id**，不是远端名）
+    assert assembled == sorted(
+        f"mcp__{sid}__{kid}" for sid, kid in (k.split("/", 1) for k in catalog))
+
+
+def test_catalog_matches_assembler_when_all_blocked(wired):
+    """反漂移的**边界**：全部装不上 ⇒ 两侧都空。
+
+    ⚠️ 与前一条配套：只留前一条的话，一个"永远回空目录"的实现会在
+    夹具齐全时**恰好**与装配一致（因为装配也只剩一个）—— 而把两侧都清空时，
+    恒空的实现与恒全量的实现都过不了这一条。两条一起才有判别力。
+    """
+    wired([_server("a", tools={"q": _OK}, skills=[_pack("x", tool="q")])],
+          tenant_on=False)
+    _seed("a", [_tool("q")])
+
+    assert loader.external_specs("t", None) == []
+    rows = _rows()
+    assert len(rows) == 1, "目录**照样要列出**那一行（否则没有任何地方能看见它）"
+    assert rows[0]["blocked_by"] == ["tenant_off"]
+    assert rows[0]["assemblable"] is False
+
+
+def test_platform_off_is_reported(wired):
+    """🔴 平台级总开关与空间级开关是**两道**，各自有码（`platform_off` / `tenant_off`）。
+
+    两条的修法在**不同的屏**上（一个在平台配置、一个在空间管理），合成一个码
+    会让管理员找错地方。⚠️ 这条是补写的：写变异清单时才发现 `wired(enabled=False)`
+    此前**一次都没被用过** ⇒ `platform_off` 那一行是唯一没有任何用例钉着的判据。
+    变异：去掉 `_pack_blockers` 里 `if not cfg_on:` 那一支 ⇒ 红。
+    """
+    wired([_server(tools={"q": _OK}, skills=[_pack("a", tool="q")])], enabled=False)
+    _seed("srv", [_tool("q")])
+
+    assert loader.external_specs("t", None) == []
+    rows = _rows()
+    assert rows[0]["blocked_by"] == ["platform_off"]
+    assert rows[0]["assemblable"] is False
+    # 反漂移也照样成立（两边都空）
+    assert [r["key"] for r in rows
+            if not r["blocked_by"] and not r["space_disabled"]] == []
+
+
+# ═══════════════════════════════════════════════════════════
+# 2. 恒定源：停用的那一行**不许消失**
+# ═══════════════════════════════════════════════════════════
+
+def test_catalog_keeps_disabled_rows(wired):
+    """🔴 本空间停用了一个包 ⇒ 装配少一个、而**目录一行不少**。
+
+    变异：目录照 `build_tools` 的 `specs`（或 `external_specs`）取名单 ⇒ 那行消失。
+    那正是"**再也没有勾回来的入口**"。
+    """
+    wired([_server(tools={"q": _OK}, skills=[_pack("a", tool="q"), _pack("b", tool="q")])],
+          off={"srv/b"})
+    _seed("srv", [_tool("q")])
+
+    assert sorted(s.name for s in loader.external_specs("t", None)) == ["mcp__srv__a"]
+    rows = _by_key(_rows())
+    assert set(rows) == {"srv/a", "srv/b"}, "停用的那一行必须仍在目录里"
+    assert rows["srv/b"]["space_disabled"] is True
+    assert rows["srv/b"]["blocked_by"] == ["space_disabled"]
+    assert rows["srv/a"]["space_disabled"] is False
+
+
+def test_catalog_keeps_platform_disabled_rows(wired):
+    """平台侧关掉的服务 / 包，目录里**也要出现**（用户拍板 2：全部列出并标原因）。
+
+    变异：循环里对 `not s["enabled"]` / `not sk["enabled"]` 加 `continue` ⇒ 红。
+    """
+    wired([_server("off", tools={"q": _OK}, skills=[_pack("a", tool="q")], enabled=False),
+           _server("on", tools={"q": _OK}, skills=[_pack("b", tool="q", enabled=False)])])
+    _seed("off", [_tool("q")])
+    _seed("on", [_tool("q")])
+
+    rows = _by_key(_rows())
+    assert set(rows) == {"off/a", "on/b"}
+    assert rows["off/a"]["blocked_by"] == ["server_off"]
+    assert rows["on/b"]["blocked_by"] == ["skill_off"]
+
+
+# ═══════════════════════════════════════════════════════════
+# 3. 逐条原因：**拆分**、顺序、三态
+# ═══════════════════════════════════════════════════════════
+
+def test_tool_off_and_egress_unset_are_reported_separately(wired):
+    """🔴 `tool_off` 与 `egress_unset` **分开报**，⛔ 不是一句"未准入"。
+
+    两者的修法完全不同（一个去勾启用、一个去声明出境口径），合成一个码
+    会让管理员在一屏里反复试。教训同 crawl 侧「自动合规检查改『一次报全 + 给证据』」。
+
+    变异：`_pack_blockers` 里改回调 `_tool_eligible` 出一码 ⇒ 红。
+    """
+    wired([_server(tools={"t1": {"enabled": False, "data_egress": "none"},
+                          "t2": {"enabled": True},
+                          "t3": {"enabled": False}},
+                 skills=[_pack("p1", tool="t1"), _pack("p2", tool="t2"), _pack("p3", tool="t3")])])
+    _seed("srv", [_tool("t1"), _tool("t2"), _tool("t3")])
+
+    rows = _by_key(_rows())
+    assert rows["srv/p1"]["blocked_by"] == ["tool_off"]
+    assert rows["srv/p2"]["blocked_by"] == ["egress_unset"]
+    # 🔴 两个都不满足 ⇒ **两条都报**（不是只报第一个）
+    assert rows["srv/p3"]["blocked_by"] == ["tool_off", "egress_unset"]
+
+
+def test_block_order_follows_assembly(wired):
+    """原因按装配闸门的顺序排（从最外层往里）—— 顺序是契约，两条行钉满十一个码。
+
+    🔴 **这一条是补写过的，记一下为什么**：第一版只有一条行（租户关 + 缓存冷），
+    它的 `blocked_by` 里**从来没有同时出现过 `tenant_off` 与 `platform_off`**
+    ⇒ 把这两段对调，整份用例**全绿**。「顺序是契约」那句当时是**没有用例撑着的空话**
+    —— 这正是"没红的用例是空用例"那条纪律要抓的东西。
+    ⇒ 现在用两条行把**每一个码的位置**都夹住：
+
+    | 行 | 场景 | 钉住的相对次序 |
+    |---|---|---|
+    | `srv/a` | 五层全坏 + 缓存冷 | 三个整层码 → `orphan_unknown` → 包级 → 工具级 |
+    | `srv/b` | 清单新鲜 + 包停 + 空间停 + 工具没勾 + 远端无此工具 | 工具级 → `orphan`（**最后**） |
+
+    ⚠️ `orphan` 与 `orphan_unknown` **不可能同行**（前者要 `remote_ready`、后者要反过来）
+    ⇒ 只能拆两行，合并成一行会写成恒假。
+
+    变异：调换 `_pack_blockers` 里任意两段的先后 ⇒ 红（B10 就是这样抓出来的）。
+    """
+    wired([_server(tools={}, skills=[_pack("a", tool="q", enabled=False)],
+                   enabled=False)],
+          tenant_on=False, enabled=False, off={"srv/a"})
+    rows = _by_key(_rows())
+    assert rows["srv/a"]["blocked_by"] == [
+        "tenant_off", "platform_off", "server_off", "orphan_unknown",
+        "skill_off", "space_disabled", "tool_off", "egress_unset"]
+    # ⚠️ 上面末尾**没有** `orphan`：缓存冷 ⇒ `remote_ready` 为假，`orphan` 是**三态**
+    #    判据（见 `test_orphan_is_three_state_not_guessed`），此时**绝不猜**。
+
+    # 第二条行：清单**新鲜**，于是 `orphan` 才出现 —— 且必须排在最末
+    wired([_server("s2", tools={}, skills=[_pack("b", tool="q", enabled=False)])],
+          off={"s2/b"})
+    _seed("s2", [_tool("other")])
+    assert _by_key(_rows())["s2/b"]["blocked_by"] == [
+        "skill_off", "space_disabled", "tool_off", "egress_unset", "orphan"]
+
+
+def test_orphan_is_three_state_not_guessed(wired):
+    """🔴 发现缓存**冷 / 过期** ⇒ 只报 `orphan_unknown`，**绝不猜成 `orphan`**。
+
+    猜成"不是孤儿"（= 可装配）会让界面显示一个装不上的包；猜成"是孤儿"会让管理员
+    去删一个**本来就对**的配置。⚠️ 与 `orphans_by_server` 的判据**刻意不同**
+    （那边 `entry.error` 为空即报）—— 见 `_pack_blockers` 的 docstring。
+
+    变异：缺缓存时回 `assemblable: true` / 或报成 `orphan` ⇒ 红。
+    """
+    wired([_server(tools={"q": _OK}, skills=[_pack("a", tool="q")])])
+    # ① 冷缓存
+    assert _by_key(_rows())["srv/a"]["blocked_by"] == ["orphan_unknown"]
+    assert loader.external_specs("t", None) == []
+    # ② 过期但**成功**的条目（`orphans_by_server` 会照报孤儿，这里不许）
+    _seed("srv", [_tool("q")], expire_at=time.monotonic() - 1)
+    assert _by_key(_rows())["srv/a"]["blocked_by"] == ["orphan_unknown"]
+    assert loader.external_specs("t", None) == []
+    # ③ 新鲜且远端**没有**这个工具 ⇒ 才是真的 orphan
+    _seed("srv", [_tool("other")])
+    assert _by_key(_rows())["srv/a"]["blocked_by"] == ["orphan"]
+
+
+# ═══════════════════════════════════════════════════════════
+# 4. 陈旧停用键（平台已无此包）
+# ═══════════════════════════════════════════════════════════
+
+def test_stale_keys_are_listed_and_marked(wired):
+    """🔴 本空间停用过、而平台**已无此包**的键必须列出来。
+
+    门户既有口径：不画出来，管理员**没有任何地方**能清掉它。
+    变异：去掉差集那一段 ⇒ 红。
+    """
+    wired([_server(tools={"q": _OK}, skills=[_pack("a", tool="q")])], off={"srv/gone"})
+    _seed("srv", [_tool("q")])
+
+    rows = _by_key(_rows())
+    assert set(rows) == {"srv/a", "srv/gone"}
+    gone = rows["srv/gone"]
+    assert gone["blocked_by"] == ["pack_gone"]
+    assert gone["space_disabled"] is True, "必须是「停用中」⇒ 前端才画得出可用的勾选框"
+    assert gone["name"] is None and gone["tool"] is None and gone["enabled"] is None
+
+
+def test_stale_marking_is_fail_quiet_on_empty_platform(wired):
+    """🔴 平台**一个服务都没有**（读失败与它**返回值同形**）⇒ 不敢断言 `pack_gone`。
+
+    `config_store.load_config` 的读失败回落成 `_EMPTY`（与"平台零服务"完全同形）
+    ⇒ 无守卫时一次库抖动会把**每一条**停用记录都标成"平台已无此包"。
+    宁可不说（打错的 ⚠ 比不打更糟）。⚠️ 这一条与门户那份**有意不同**（那份没有守卫）。
+
+    🔴 这条用例钉的是**两件**事，两个变异各打红一件：
+      ① `blocked_by` 不许是 `pack_gone` —— 变异：去掉 `trust_gone` 守卫 ⇒ 红。
+      ② 行**必须照画**（它是唯一能清掉那些键的地方）—— 变异：把守卫套在**整个循环**
+         外面（我第一版就是这么写的，且注释还写着"行照画不误"）⇒ 这条的第一行断言红。
+         那个写法的症状是"平台零服务时这批键**永远清不掉**"，且**不报错**。
+    """
+    wired([], off={"gone/x", "also_gone/y"})
+    rows = _by_key(_rows())
+    assert set(rows) == {"gone/x", "also_gone/y"}, "行必须照画（否则这批键永远清不掉）"
+    for r in rows.values():
+        assert r["blocked_by"] == ["pack_gone_unknown"], "平台零服务时不许断言「平台已无此包」"
+        assert r["space_disabled"] is True   # ⇒ 前端照常画得出可用的勾选框（唯一清法）
+        assert r["assemblable"] is False
+
+
+# ═══════════════════════════════════════════════════════════
+# 5. 形状：字段恰好、且**绝不含地址与凭据**
+# ═══════════════════════════════════════════════════════════
+
+def test_row_shape_is_exact_and_leaks_nothing(wired):
+    """🔴 行的键**恰好九个**，且没有 `url` / `headers` / 服务名 / 凭据。
+
+    ⚠️ 期望值**写死在这里**，⛔ 不许 import loader 的常量当期望 ——
+    期望值取自被测对象 = 恒真的假绿断言。
+    变异：把 server 条目原样回吐（带上 `url`）⇒ 红。
+    """
+    wired([_server(tools={"q": _OK}, skills=[_pack("a", tool="q", name="查法条")])])
+    _seed("srv", [_tool("q")])
+    row = _rows()[0]
+
+    assert set(row) == {"key", "server_id", "skill_id", "name", "tool",
+                        "enabled", "assemblable", "blocked_by", "space_disabled"}
+    assert row["key"] == "srv/a"          # `skill_key` 的唯一实现拼的
+    assert row["name"] == "查法条"
+    assert row["enabled"] is True
+    assert row["assemblable"] is True
+    # 🔴 结构性保证：整个返回值里**一个**敏感串都不出现
+    import json
+    blob = json.dumps(_rows(), ensure_ascii=False)
+    for bad in ("url", "headers", "mcp.example.com", "oc1:", "allowlist"):
+        assert bad not in blob, f"目录里不该出现 {bad!r}"
+
+
+def test_loader_does_not_ask_for_decryption(wired, monkeypatch):
+    """🔴 目录走 `load_config(decrypt=False)`（读面不解密凭据）。
+
+    变异：改成 `load_config()` ⇒ 红。
+    ⚠️ 这条同时钉住那个**静默变空**的风险：`_norm_server` 若哪天改成
+    "只有 decrypt 时才填 skills"，这里会因为拿到空 servers 而红。
+    """
+    import octoever.mcp_ext.config_store as cs
+
+    # ⚠️ 先 `wired(...)` **再**装 spy：`wired` 内部就是往同一个属性上装 lambda，
+    #    顺序反了会把 spy 整个盖掉 ⇒ `seen` 恒空 ⇒ 这条看着在测、其实是空用例。
+    wired([_server(tools={"q": _OK}, skills=[_pack("a", tool="q")])])
+    _seed("srv", [_tool("q")])
+
+    seen = []
+    real = cs.load_config          # ← 夹具装上去的那个
+
+    def spy(**kw):
+        seen.append(kw.get("decrypt"))
+        return real(**kw)
+
+    monkeypatch.setattr(cs, "load_config", spy)
+
+    rows = _rows()
+    assert seen, "spy 没被调到（装反了 ⇒ 这条是空用例）"
+    assert seen == [False], f"读面不该解密（实际 decrypt={seen}）"
+    assert [r["key"] for r in rows] == ["srv/a"], "decrypt=False 下目录**不许变空**"
+
+
+def test_catalog_never_raises(monkeypatch):
+    """🔴 平台配置读炸了 ⇒ 回空表，**绝不抛**（左栏读不到不能拖垮对话屏）。"""
+    import octoever.mcp_ext.config_store as cs
+
+    def boom(**kw):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(cs, "load_config", boom)
+    assert loader.configurable_external("t") == []

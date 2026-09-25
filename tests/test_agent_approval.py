@@ -932,3 +932,250 @@ def test_the_resume_endpoint_can_not_release_a_waiting_task(
         "待决项被恢复请求顺手决掉了"
     )
     assert st.get(tid)["status"] != STATUS_PAUSED
+
+
+# ═══════════════════════════════════════════════════════════
+#  5. §11.3：确认卡片的 `replayable` —— **读时解析，不入库**
+# ═══════════════════════════════════════════════════════════
+#
+# 卡片的说明文案原来**无条件**写着「且不可撤销」。对幂等的写工具
+# （`schema_reindex`，①面 `mcp/server.py:119` 甚至**刻意**没给它挂确认卡）
+# 那是假描述，而假描述的代价是**训练用户对着真·不可撤销的调用也照点**
+# —— 那个反射最后会用在 `crawl_run` 上（`docs/agent-crawl-run-tool-design.md` §11.3）。
+
+def _task_with_decisions(tools: list[str], user: str = "agent_user"):
+    """建一条任务 + N 条待决行（工具名逐一指定）。"""
+    st = _store(user)
+    tid = st.create("c00000000009", "问题", owner="replica-a")
+    ids = []
+    for i, tool in enumerate(tools):
+        dec = st.add_decision(tid, tool=tool, args={"i": i})
+        assert dec is not None, tool
+        ids.append(dec)
+    st.finish(tid, status=STATUS_WAITING_HUMAN, owner="replica-a", answer="")
+    return st, tid, ids
+
+
+def test_get_task_sends_replayable_per_decision(_api_user, monkeypatch):
+    """🔴 每条待决行都带上 `replayable`，且**按工具名现算**。
+
+    三档一起钉（缺任何一档，这个特性就有一半是空的）：
+
+    | 工具 | 期望 | 为什么 |
+    |---|---|---|
+    | `schema_reindex` | `True` | 内置、幂等（重调只是白重建一次） |
+    | `crawl_run` | `False` | 内置、🔴 **非幂等**（重放 = 再烧一份配额） |
+    | `danger`（名字不认识） | `False` | fail-closed —— 见下一条用例 |
+
+    变异 ①：`routes_agent::get_task` 里不送这个键 ⇒ 红
+      （前端 `d.replayable` 恒 `undefined` ⇒ 卡片恒显示"不可撤销"）。
+    变异 ②：把解析写成 `replayable=True` 的常量 ⇒ `crawl_run` 那档红。
+    """
+    _open_the_gate(monkeypatch)
+    _, tid, ids = _task_with_decisions(["schema_reindex", "crawl_run", "danger"])
+
+    body = _api().get(f"/api/v1/agent/tasks/{tid}").json()
+
+    got = {d["tool"]: d for d in body["pending_decisions"]}
+    assert set(got) == {"schema_reindex", "crawl_run", "danger"}, got
+    assert got["schema_reindex"]["replayable"] is True, got["schema_reindex"]
+    assert got["crawl_run"]["replayable"] is False, (
+        "非幂等的写工具被标成了可重放 —— 卡片会说「重复执行结果相同」，"
+        f"而它其实会再烧一份配额：{got['crawl_run']}")
+    assert got["danger"]["replayable"] is False, got["danger"]
+    # ⚠️ 顺带守住那条红线：`grant_id` 仍然不许出现在待决行里
+    assert all("grant_id" not in d for d in body["pending_decisions"]), body
+
+
+def test_an_unresolvable_tool_name_fails_closed_to_not_replayable(
+        _api_user, monkeypatch):
+    """🔴 **认不出来 ⇒ `False`**（说更重的那一档）—— 本批最有价值的一个方向。
+
+    "认不出来"是真会发生的：包被删/改名、平台配置读不到 —— 而这些时刻
+    **恰好**是"用户正对着一个历史待决项"的时刻。
+
+    ⚠️ 反方向的代价不对称：把不可撤销的**说轻了**，用户会以为可以随便点
+    （真实后果 = 又烧一次配额）；说重了只是多一句提醒。所以默认值必须是
+    "不可撤销"那一档，与后端 `tool_replayable`、前端 `canReplay` 三处同向。
+
+    变异：把默认值改成 `True` / 改成 `spec.get("replayable", True)` ⇒ 红。
+    ⚠️ 也要防"名字里有 `mcp__` 前缀就当外部包回 True"那种写法 ⇒ 下一条用例管。
+    """
+    _open_the_gate(monkeypatch)
+    fake = ["mcp__nope__gone", "danger", "", "mcp__"]
+    _, tid, _ = _task_with_decisions(fake)
+
+    body = _api().get(f"/api/v1/agent/tasks/{tid}").json()
+
+    for d in body["pending_decisions"]:
+        assert d["replayable"] is False, (
+            f"认不出的工具名 {d['tool']!r} 被判成了可重放：{d}")
+    assert len(body["pending_decisions"]) == len(fake)
+
+
+def test_replayable_is_resolved_at_read_time_not_stored(monkeypatch):
+    """🔴 解析发生在**读**的时候：`tool_replayable` 是唯一实现，且它不落库。
+
+    ⚠️ 这条测的是**结构**而不是输出，理由是它要防的失效形态没有别的观测面：
+    哪天有人为了"省一次解析"把 `replayable` 写进 `agent_task_decisions` 的新列，
+    输出**完全一样**（甚至更快），但会多出一个"什么时候写的、之后改没改"的歧义
+    —— 而那一列要一条迁移（本批明文拒绝，§11.3）。
+
+    变异：把 `_task_with_decisions` 里那条待决行的 `replayable` 预写进 args ⇒ 红
+    （args 是**模型的提议**，⛔ 不许混进服务端事实）。
+
+    🔴 **顺带记一条实测事实，它本身就是"别往 args 里塞"的实证**：
+    `add_decision` 会把 args 的每个值 **`str(v)[:200]`**（`task_store.py:481`
+    明文：「入参是给**审批人**看的，原样存不下就截断成一句可读的说明」）。
+    ⇒ 塞进去的 `False` 会变成**字符串 `"False"`**，而 `bool("False") is True`
+    —— 一个比原问题更坏的坑，且它会以"所有工具都显示可重放"的形式静默生效。
+    """
+    from octoever.agent import tools as T
+
+    _, tid, ids = _task_with_decisions(["schema_reindex"])
+    # ① 落库的 args 只有模型给的那一个键（没有偷偷塞进去的 replayable），
+    #    且它**确实**被 `str(v)` 加工过（`0` ⇒ `'0'`）—— 见上面那段
+    assert ids[0]["args"] == {"i": "0"}, ids[0]["args"]
+    assert "replayable" not in ids[0]["args"], "服务端事实被写进了模型的 args"
+    # ② 判据只有一处实现，且它对四类输入都给出确定答案
+    assert T.tool_replayable("schema_reindex") is True
+    assert T.tool_replayable("crawl_run") is False
+    assert T.tool_replayable("no_such_tool") is False
+    assert T.tool_replayable("") is False
+
+
+# ═══════════════════════════════════════════════════════════
+#  6. §9.1 头条：**批准之前，那个端点一次都没被调到**
+# ═══════════════════════════════════════════════════════════
+#
+# 上面第 1 节的闸门用例用的是**假工具**（`_Tools`）—— 它证明的是循环层的行为。
+# 这一节把**真的 `CRAWL_RUN` 规格 + 真的 handler** 接上去，只把回环传输换成假的
+# （照 `test_agent_loopback.py` 的理由：真回环会打到用户正在跑的 :8000 上，
+# **真的发起一轮采集、真的烧掉配额**）。
+#
+# 它多证明的那一件事：**规格上的 `needs_approval` 与循环层读到的那个旗标是同一次读**
+# —— 两边接错（比如装配表里挂的是另一个 spec）在上面那些用例里是完全透明的。
+
+class _FakeClient:
+    """只记请求、不发出去（形状照 `loopback.fetch_json` 的唯一用法）。"""
+
+    def __init__(self, calls: list[dict], status: int, text: str, **_kw):
+        self._calls, self._status, self._text = calls, status, text
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+    async def request(self, method, url, params=None, json=None, headers=None):
+        import httpx
+        self._calls.append({"method": method, "url": url,
+                            "params": params, "headers": dict(headers or {})})
+        return httpx.Response(self._status, text=self._text,
+                              request=httpx.Request(method, url))
+
+
+def _fake_wire(monkeypatch, *, text='{"status":"started","run_id":77}') -> list[dict]:
+    from octoever.agent import loopback
+
+    calls: list[dict] = []
+    monkeypatch.setattr(loopback.httpx, "AsyncClient",
+                        lambda **kw: _FakeClient(calls, 200, text, **kw))
+    return calls
+
+
+@pytest.fixture
+def _alice_exists(_jwt_secret):
+    """回环签令牌会**查库确认这个用户存在**（`loopback.py:111`）。
+
+    ⚠️ 不建的话，handler 会在**发请求之前**就失败（日志：「用户 'alice' 不存在」）
+    ⇒ 用例红在一个与被测行为无关的地方（批准之后 0 次调用），
+    而人很容易把它读成"闸门坏了"。这条 fixture 本身不是断言，是**把噪声挪走**。
+    """
+    from octoever.auth.user_store import UserStore
+
+    UserStore().create("alice", "Dummy@12345", "t_hitl", role="analyst")
+
+
+@pytest.mark.asyncio
+async def test_crawl_run_is_not_sent_until_someone_approves(
+        env, signal, monkeypatch, _alice_exists):
+    """🔴 第一次跑：**零次**网络调用 + 一条待决行；批准之后**恰好一次**。
+
+    变异（两条，都必须红）：
+    - 把 `CRAWL_RUN.needs_approval` 改成 `False` ⇒ 第一次就有 1 条调用 ⇒ 红。
+      线上形态：用户问一句「帮我跑一轮采集」，agent **当场真的发起采集、
+      当场烧掉当日配额**，而用户以为自己还有一次点头的机会；
+    - handler 里改成"先打一次看看"（比如为了拿源名）⇒ 第一次就非零 ⇒ 红
+      （那条纪律写在 `_crawl_run` 的 docstring 里，理由：第二次调用**失败**时
+      handler 只能报"失败"，而那一轮采集**其实已经真的启动了**）。
+    """
+    from octoever.agent.tools import CRAWL_RUN
+
+    calls = _fake_wire(monkeypatch)
+    store = _FakeStore()
+    llm = _ScriptedLLM([_call("crawl_run", args={"source_id": "src_abc"})])
+
+    out = await _run(env, store, llm, [CRAWL_RUN])
+
+    assert out["paused"] is True and out["pause_kind"] == control.KIND_APPROVAL
+    assert calls == [], (
+        f"批准之前就把请求发出去了（{calls}）—— 那是**真的发起了一轮采集**，"
+        "而且真的烧掉了当日配额，不是纸面问题")
+    assert [d["tool"] for d in store.added] == ["crawl_run"], store.added
+    assert store.added[0]["args"] == {"source_id": "src_abc"}, (
+        f"审批人看到的入参与模型提的不一致：{store.added[0]['args']}")
+    assert store.ckpt["steps"][0]["state"] == L.STEP_AWAITING
+
+    # ── 批准之后：**恰好**一次，且打的是那条真实端点 ──
+    approved = store.added[0]["id"]
+    store.decisions[approved] = DECISION_APPROVED
+    payload = store.ckpt
+    llm2 = _ScriptedLLM([_say("好，已经在跑了。")])
+
+    await _resume(env, store, llm2, [CRAWL_RUN], payload)
+
+    assert len(calls) == 1, f"批准之后应当恰好打一次，实得 {calls}"
+    assert (calls[0]["method"], calls[0]["url"].split("/api/v1")[-1]) == (
+        "POST", "/crawl/sources/src_abc/run"), calls[0]
+    assert calls[0]["headers"][loopback_header()] == "crawl_run", calls[0]
+
+
+def loopback_header() -> str:
+    from octoever.agent import loopback
+    return loopback.AGENT_TOOL_HEADER
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_crawl_run_is_never_sent(env, signal, monkeypatch, _alice_exists):
+    """拒绝 ⇒ **零次**网络调用，且喂给模型的那句话含「被拒绝」。
+
+    🔴 与上一条**分开**：上一条证明"批准才发"，这条证明"拒绝**永远**不发"。
+    只有上一条的话，一个"拒绝也发、只是把结果丢掉"的实现是绿的
+    —— 而它的后果是**配额白烧**、且用户在界面上看到的是"已拒绝"。
+
+    变异：`_prepare_resume` 里 `rejected` 那一支改成走 `_run_one_tool` ⇒ 红。
+    """
+    from octoever.agent.tools import CRAWL_RUN
+
+    calls = _fake_wire(monkeypatch)
+    store = _FakeStore()
+    llm = _ScriptedLLM([_call("crawl_run", args={"source_id": "src_abc"})])
+    await _run(env, store, llm, [CRAWL_RUN])
+
+    refused = store.added[0]["id"]
+    store.decisions[refused] = DECISION_REJECTED
+    llm2 = _ScriptedLLM([_say("好的，不跑。")])
+
+    await _resume(env, store, llm2, [CRAWL_RUN], store.ckpt)
+
+    assert calls == [], f"被拒绝的采集还是发出去了：{calls}"
+    fed = json.dumps([_plain(m) for m in llm2.seen[0]], ensure_ascii=False)
+    assert "被拒绝" in fed or "拒绝" in fed, (
+        f"模型没被告知那一步是被拒绝的：{fed[:300]}")
+
+
+def _plain(msg) -> str:
+    content = getattr(msg, "content", "")
+    return content if isinstance(content, str) else str(content)

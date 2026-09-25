@@ -44,8 +44,17 @@ def _detail_of(body: str) -> str:
 _NEXT_STEP: dict[tuple[str, int], str] = {
     ("octoever_crawl_run", 409): (
         "该采集源已有一轮采集正在进行中（同源并发守卫）。"
-        "**不要重试**，改用 octoever_crawl_status 查询那次采集的进度"
-        "（响应体里会带 run_id，直接用它）。"
+        "**不要重试**。要查那一轮的进度，先 octoever_sources_list 找到该源 —— "
+        "它带回的 run_state.run_id 就是正在跑的那一轮（`crawl/runner.py:250`），"
+        "再拿这个 id 调 octoever_crawl_status(run_id)。"
+        # 🔴 2026-09-25 更正（`docs/agent-crawl-run-tool-design.md` §11.1）：
+        # 这里原来写的是「响应体里会带 run_id，直接用它」—— **假的**。
+        # `crawl/routes.py:919-922` 抛的是 `HTTPException(409, detail=str(e))`，
+        # 响应体只有 `{"detail": …}`，**没有任何 run_id**（活动 run 的 id 在
+        # **另一个进程**的 `_run_state` 里，这一侧根本不知道）
+        # ⇒ 那句文案在教模型去一个不存在的字段里找东西（本仓点名的"假描述陷阱"）。
+        # ⚠️ `octoever_crawl_status` 的 run_id 是**必填位置参数**（`server.py:332`），
+        # 所以"不带 run_id 直接查"这条路**不存在** —— 改这句时必须走 sources_list 中转。
     ),
     ("octoever_crawl_run", 429): (
         "今日采集配额已用尽，**重试无用**。可用 octoever_crawl_quota 查看用量，"
@@ -79,6 +88,16 @@ def map_status(status: int, body: str, tool: str) -> str:
             f"若是「权限不足」，需更换一个权限更高的用户。重试无用。"
         )
 
+    if status == 400:
+        # 🔴 2026-09-25 新增（`docs/agent-crawl-run-tool-design.md` §11.2）：
+        # 少了这一支，400 会落到最后那句「返回了**意外的**状态码 400」——
+        # 而「源未批准/未启用」是一次**完全正常**的业务拒绝，说成"意外"会把
+        # 用户引去查平台故障（方向完全错）。
+        # ⚠️ **不带"重试无用"**：400 有两个来源 —— 「参数不合法」（改参数就能过）
+        # 与「当前状态不允许」（改了也没用），**API 的 detail 分得清、这一层分不清**
+        # ⇒ 与 403 那条同一条纪律：不在这里猜，把 detail 原样带出去。
+        return (f"调用失败：请求被拒绝（400）。"
+                f"{detail or '参数或当前状态不允许这次调用'}。")
     if status == 404:
         return f"调用失败：目标不存在（404）。{detail or '请检查传入的 ID 是否正确'}。"
     if status == 409:

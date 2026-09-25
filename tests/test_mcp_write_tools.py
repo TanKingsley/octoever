@@ -255,6 +255,75 @@ def test_409_hint_is_scoped_to_crawl_run(monkeypatch, mcp_client):
     assert "octoever_crawl_status" not in text, f"采集专属提示泄漏到了别的工具：{text}"
 
 
+def test_crawl_run_409_no_longer_points_at_a_run_id_that_is_not_there(
+        monkeypatch, mcp_client):
+    """🔴 那句「响应体里会带 run_id，直接用它」**必须彻底消失**（2026-09-25 更正）。
+
+    `crawl/routes.py:919-922` 抛的是 `HTTPException(409, detail=str(e))`
+    ⇒ 响应体**只有** `{"detail": …}`，**没有任何 run_id**（活动 run 的 id 在
+    **另一个进程**的 `_run_state` 里，这一侧根本不知道）。
+    而 `octoever_crawl_status` 的 `run_id` 是**必填位置参数**（`server.py:332`）
+    ⇒ "拿响应体里的 run_id 去查"这条路**不存在**：原句在教模型去一个不存在的
+    字段里找东西（本仓点名的「假描述陷阱」）。
+
+    🔴 **本用例断言的是"旧句不在"，⛔ 不是"新句在"**：只断新句的话，把新句
+    **追加**在旧句后面照样绿 —— 而旧句仍在骗人。⚠️ 连上面那条
+    `test_crawl_run_409_tells_the_model_not_to_retry` 也拦不住这种变异，
+    因为它只断「有『不要重试』和『octoever_crawl_status』」。
+
+    变异：把「响应体里会带 run_id」加回 `_NEXT_STEP` ⇒ 红。
+    """
+    _install(monkeypatch, lambda path: _Resp(409, '{"detail":"该采集源已有任务在运行中"}'))
+    text = _call(mcp_client, "octoever_crawl_run", {"source_id": "src_abc"})
+
+    for forbidden in ("响应体里会带 run_id", "直接用它"):
+        assert forbidden not in text, (
+            f"409 文案里又出现了那句假描述「{forbidden}」：{text}")
+    # 正向：改后的指路必须落在一个**真的存在**的字段上
+    assert "run_state" in text and "octoever_sources_list" in text, (
+        f"改后的指路没落到 sources_list 的 run_state 上：{text}")
+
+
+def test_400_is_reported_as_a_business_rejection_not_an_unexpected_code(
+        monkeypatch, mcp_client):
+    """400（源未批准/未启用、参数不合法）是**正常业务拒绝**，不许说成"意外状态码"。
+
+    少了这一支，`map_status` 会落到最后那句「返回了**意外的**状态码 400」——
+    而「这个采集源还没被批准」是一次完全正常的拒绝，说成"意外"会把用户和模型
+    一起引去查平台故障（**方向完全错**，本仓反复记档的那类失效）。
+
+    🔴 同时**不许**带「重试无用」：400 有两个来源（参数不合法 ⇒ 改参数就能过 /
+    当前状态不允许 ⇒ 改了也没用），**API 的 detail 分得清、这一层分不清**
+    ⇒ 与 403 同一条纪律：不在这里猜，把 `detail` 原样带出去。
+
+    变异：删掉 `if status == 400` 那一支 ⇒ 红（落回「意外的状态码」）。
+    """
+    _install(monkeypatch, lambda path: _Resp(
+        400, json.dumps({"detail": "采集源未批准，无法执行"}, ensure_ascii=False)))
+    text = _call(mcp_client, "octoever_crawl_run", {"source_id": "src_abc"})
+
+    assert "意外的状态码" not in text, f"把一次正常业务拒绝说成了平台异常：{text}"
+    assert "采集源未批准" in text, f"API 给的 detail 没有原样带出去：{text}"
+    assert "重试无用" not in text, f"这一层分不清 400 的两种来源，不该替用户下结论：{text}"
+
+
+def test_400_branch_also_covers_the_read_only_tools(monkeypatch, mcp_client):
+    """⚠️ 400 那一支是 `map_status` 的**公共**分支，⛔ 不是采集专属的。
+
+    单独写一条是因为上一条的变异（在 `if status == 400` 里顺手加一个
+    `tool == "octoever_crawl_run"` 的条件）在只测采集的用例下**也是绿的**，
+    而症状是别的工具拿到 400 时又说回"意外的状态码"。
+
+    变异：给那一支加工具名条件 ⇒ 红。
+    """
+    _install(monkeypatch, lambda path: _Resp(
+        400, json.dumps({"detail": "datasource_id 不合法"}, ensure_ascii=False)))
+    text = _call(mcp_client, "octoever_schema_reindex", {"datasource_id": "x"})
+
+    assert "意外的状态码" not in text, f"非采集工具拿到 400 又被说成异常：{text}"
+    assert "datasource_id 不合法" in text, text
+
+
 # ══ 3. 发现面（§6.6 纪律二：description 是发现面）══════════════════════
 
 def test_write_tools_are_marked_in_their_description(monkeypatch, mcp_client):

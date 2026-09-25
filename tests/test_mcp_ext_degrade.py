@@ -38,8 +38,18 @@ _INTERNAL_URL = "http://127.0.0.1:1/mcp"
 #: —— 这正是"改工具目录必然要逐处过一遍"的验收清单本身，不是可以绕开的噪音。
 _BUILTIN = ["sql_query", "kb_search", "kb_list",
             "schema_describe", "schema_preview", "describe_capabilities",
+            # 🆕 写工具批：**唯一一个非只读**的内置工具，归 nl2sql。
+            # 放在这里不是顺手：它**同样**必须与外部工具的生死无关 ——
+            # 「外部 MCP 挂了 ⇒ 连重建索引都不能用了」是一条会被当成
+            # "平台整体故障"报上来的症状，而真因只在一行日志里。
+            "schema_reindex",
             # 🆕 回环档（与外部工具无关 ⇒ 「外部工具坏 ⇒ 它们照挂」对它们同样成立）
-            "sources_list", "crawl_quota", "extraction_configs_list"]
+            "sources_list", "crawl_quota",
+            # 🆕 P2 写工具：**非幂等**、要人工确认，但"要不要确认"与
+            # "外部 MCP 是不是挂了"是**两件无关的事** —— 外部工具全灭时
+            # 这一条**照样**要被装配出来（有没有人点头是闸门 A 与 HITL 的事）。
+            "crawl_run",
+            "extraction_configs_list"]
 
 
 def _ctx() -> ToolCtx:

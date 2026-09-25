@@ -2,7 +2,8 @@
 
 本文件守的是**安全属性**，不是功能：
 · 工具集按已开通模块装配，且**为空时明说原因**（不静默退化）；
-· 注册表里**没有写工具**，且非只读工具一律不装配；
+· 注册表里的**写工具必须带着闸门**（`needs_approval` + `write_op ∈ WRITE_OPS`），
+  装配层两把钥匙缺一不装，且任意 SQL / 删 / DDL 的形态**永不装配**；
 · `enable_masking` / `kb_id` / 行数上限**从外层请求继承**，模型碰不到；
 · 召回内容包在不可信块里；`test_retrieve` 的两个「不报错的坑」被堵住；
 · `agent/` 的 import 白名单（AST 静态钉死）。
@@ -70,9 +71,21 @@ def _hermetic_stop_table(monkeypatch):
 #: 工具**按能力归属各自的模块**（`build_tools` 的装配表）。加工具时**只改这里**。
 #: ⚠️ 它同时是「加工具时会被打破的那 15 处」之一 —— 见 `docs/agent-tools-design.md` §9.4。
 MODULE_BUILTINS = {
+    # ⚠️ 顺序 = `build_tools` 里 `specs += [...]` 的顺序，不是字典序
+    # （几条用例拿 `ALL_BUILTINS` 与装配结果**逐字**比）。
     "nl2sql": ["sql_query", "kb_search", "kb_list",
-               "schema_describe", "schema_preview", "describe_capabilities"],
-    "crawl": ["sources_list", "crawl_quota"],
+               "schema_describe", "schema_preview", "describe_capabilities",
+               # 🆕 写工具批：**第一个非只读**的内置工具，归 nl2sql
+               # （重建的是问数用的表召回索引）。它能被装配是因为
+               # `needs_approval=True` 且 `write_op="update"` 两条都满足。
+               "schema_reindex"],
+    "crawl": ["sources_list", "crawl_quota",
+              # 🆕 P2：**第一个非幂等**的内置工具（`replayable=False`）。
+              # 它能被装配是因为 `needs_approval=True` 且 `write_op="create"` 两条都满足
+              # —— 注意 `replayable` **不是**装配条件，它只决定"被打断后能不能重放"
+              # （见 `test_builtin_tools_declare_repeatability_explicitly` 的两档断言）。
+              "crawl_run"],
+
     "extraction": ["extraction_configs_list"],
 }
 
@@ -235,30 +248,78 @@ def test_skills_gate_branch_requires_tenant_switch(monkeypatch):
 
 
 # ═══════════════════════════════════════════════════════════
-# 2. 注册表里没有写工具（用例 #24）
+# 2. 写工具的**准入闸门**（写工具批：语义变了两条，不是删了断言）
 # ═══════════════════════════════════════════════════════════
 
-def test_registry_has_no_write_tools():
-    """🔴 注册表里**只有只读工具**。
+#: ⛔ **永不装配**的形态 —— 任意 SQL 写 / 删 / DDL。它们不是"还没做"，是**不做**
+#: （`docs/agent-write-tools-design.md` §8 / §12 的拍板）。
+#: ⚠️ 这几个名字在这里是**哨兵**：哪天有人真加了其中一个，下面那条用例会先红一次，
+#: 逼着回去过一遍 §12 的六条拍板 —— 那正是它存在的意义。
+_NEVER_ASSEMBLED = ("execute_sql", "run_sql", "raw_sql",
+                    "delete_records", "delete_rows", "drop_table", "truncate_table")
 
-    变异：往 `TOOL_REGISTRY` 里加一个 `crawl_run`（readonly=False）⇒ 变红。
-    这是「将来有人用『反正是异步的』把写工具加回来」的那道闸门。
-    理由不是「慢慢来」：写工具是提示词注入的**兑现目标**，且爬虫 `launch_run`
-    不可撤销地烧当日配额、提取建任务端点无幂等 ⇒ 双倍 token。
+
+def test_registry_write_tools_all_pass_the_approval_gate():
+    """🔴 注册表里**凡是非只读的**，必须两把钥匙都满足。
+
+    ⚠️ **这条替换了原来那句 `assert all(s.readonly ...)`，是语义变了不是断言删了**：
+    原来守的是「注册表里没有写工具」，现在守的是「**写工具必须带着闸门**」——
+    闸门已接线（`loop.py::_needs_approval`），写工具不再是绝对禁止的东西，
+    但它**必须** `needs_approval=True` 且 `write_op ∈ WRITE_OPS`，
+    否则 `space_toggleable` 根本不装它（这条只保证"注册表里没有漏标闸门的"，
+    装配那一层由下面的 `test_build_tools_gate_needs_both_keys` 守）。
+
+    🔴 **第三条断言是反向的、且不能省**：只读工具**不许**带 `write_op`。
+    一个只读工具挂着 `write_op="update"` 会先被 `if spec.readonly` 那一支接住
+    ⇒ 它带着一个**看起来被准入过**的类别标签装配，而 `needs_approval` 是 `False`
+    ⇒ 下一个照它抄的人会以为"填了 write_op 就等于准入了"。
+
+    变异：`SCHEMA_REINDEX` 的 `needs_approval` 改 `False` ⇒ 红；
+    `write_op` 改 `"delete"` ⇒ 红；给任一**只读**工具填 `write_op` ⇒ 红。
     """
+    from octoever.agent.tools import WRITE_OPS
+
     assert set(TOOL_REGISTRY) == set(ALL_BUILTINS), set(TOOL_REGISTRY)
-    assert all(s.readonly for s in TOOL_REGISTRY.values()), "注册表里出现了非只读工具"
-    for banned in ("crawl_run", "extraction_run", "schema_reindex", "execute_sql"):
-        assert banned not in TOOL_REGISTRY, f"写工具 {banned} 混进了白名单"
+    for name, spec in TOOL_REGISTRY.items():
+        if spec.readonly:
+            assert spec.write_op == "", (
+                f"{name} 是只读工具却声明了 write_op={spec.write_op!r} —— "
+                "它会绕过「只读」那一支、带着准入标签装配，而 needs_approval 多半是 False")
+            continue
+        assert spec.needs_approval is True, f"写工具 {name} 没挂人工确认闸门"
+        assert spec.write_op in WRITE_OPS, (
+            f"{name} 的 write_op={spec.write_op!r} 不在 WRITE_OPS 里 ⇒ 装了也过不了闸门")
+    # 否则上面那个循环的**右半边**空转成绿（注册表全只读时它一行都不执行）
+    assert any(not s.readonly for s in TOOL_REGISTRY.values()), (
+        "注册表里一个写工具都没有 ⇒ 准入那半段没在测任何东西")
+
+    for banned in _NEVER_ASSEMBLED:
+        assert banned not in TOOL_REGISTRY, f"{banned} 混进了白名单（见 _NEVER_ASSEMBLED）"
 
 
-def test_build_tools_filters_non_readonly(monkeypatch):
-    """即使有人把一个非只读工具塞进了候选，装配层也必须滤掉它（第二道闸）。
+@pytest.mark.parametrize("case,flags,assembled", [
+    # ① 只挂人工确认、没声明操作类别 ⇒ 不许装配
+    ("approval_only", {"needs_approval": True}, False),
+    # ② 声明了允许的类别、但没挂闸门 ⇒ 不许装配
+    ("op_only", {"write_op": "create"}, False),
+    # ③ 两条都有但类别不在集合里（用户口径的「删」）⇒ 不许装配 —— 本用例最值钱的一条
+    ("delete_op", {"needs_approval": True, "write_op": "delete"}, False),
+    # ④ 两条都满足 ⇒ **必须装配**（否则"放宽"这半件事没有任何用例在测）
+    ("both_keys", {"needs_approval": True, "write_op": "create"}, True),
+])
+def test_build_tools_gate_needs_both_keys(monkeypatch, case, flags, assembled):
+    """装配闸门 = **两把钥匙**：缺一把滤掉、类别不合也滤掉、两条齐了才装。
 
-    变异：把 `return [s for s in specs if s.readonly]` 的 filter 去掉 ⇒ 变红。
+    这是上一条的**第二道**（那条管注册表，这条管装配）：哪怕注册表里混进了
+    不合格的写工具，也进不了模型手里 —— 与 `test_registry_has_no_write_tools`
+    当年的两层结构完全同构，只是判据从「只读」换成了「准入」。
 
-    这道闸与 `test_registry_has_no_write_tools` 是**两层**，不是重复：
-    那条管「注册表里没有写工具」，这条管「哪怕有，也进不了模型手里」。
+    ⚠️ 第 ④ 例是**必须**有的：一个只会拒绝的闸门，和"什么都不装"完全同形 ——
+    没有它，把 `space_toggleable` 写成 `return spec.readonly` 是绿的。
+
+    变异：`space_toggleable` 的 `and` 改 `or` ⇒ ①②红；
+    去掉 `spec.write_op in WRITE_OPS` 那半 ⇒ ③红；
+    写成 `return spec.readonly` ⇒ ④红。
     """
     import octoever.agent.tools as T
     from octoever.agent.registry import ToolSpec
@@ -266,15 +327,131 @@ def test_build_tools_filters_non_readonly(monkeypatch):
     async def _noop(_a, _c):
         return ""
 
-    writer = ToolSpec(name="crawl_run", description="x", input_schema={},
-                      readonly=False, handler=_noop)
-    # 只把 KB_SEARCH 换成写工具 —— 装配源里从此混着一个非只读的
+    writer = ToolSpec(name="unsafe_write_tool", description="x", input_schema={},
+                      readonly=False, handler=_noop, **flags)
+    # 只把 KB_SEARCH 换成这个写工具 —— 装配源里从此混着一个非只读的
     monkeypatch.setattr(T, "KB_SEARCH", writer)
     _stub_features(monkeypatch, {"nl2sql": True})
 
     got = [s.name for s in T.build_tools("t_agent", _ctx())]
-    assert "crawl_run" not in got, "非只读工具被装配给了模型"
-    assert got == [n for n in ALL_BUILTINS if n != "kb_search"], got
+    if not assembled:
+        assert "unsafe_write_tool" not in got, f"[{case}] 未准入的写工具被装配给了模型"
+    else:
+        assert "unsafe_write_tool" in got, f"[{case}] 两把钥匙都满足却没装配 ⇒ 闸门只会拒绝"
+    # 其余工具一律**逐字不变**（顺序也管）—— 别让一个写工具的准入把别人挤掉
+    assert [n for n in got if n != "unsafe_write_tool"] == [n for n in ALL_BUILTINS
+                                                            if n != "kb_search"], got
+
+
+def test_schema_reindex_declares_all_four_flags_on_purpose():
+    """🔴 `schema_reindex` 的四个旗标**逐个**钉住 —— 它们各自的理由都不一样。
+
+    | 旗标 | 值 | 一句话理由 |
+    |---|---|---|
+    | `readonly` | `False` | 它会改状态（向量集合被清空重建） |
+    | `write_op` | `"update"` | 按**用户意图**归类：覆盖重建，不是"新建一个东西" |
+    | `replayable` | `True` | **幂等**：重调只白重建一次，终态相同 |
+    | `needs_approval` | `True` | 慢、烧 embed 钱、期间召回是空的 |
+
+    🔴 **`readonly=False` 与 `replayable=True` 并存是刻意的**，别把其中一个"修掉"：
+    前者说"会不会改状态"，后者说"重来一次有没有害"。这正是
+    `registry.py::ToolSpec.replayable` 那段警告的反面 —— 那里警告的是
+    **非幂等的**写被标成可重放（= 静默双写），这里两件事都成立。
+
+    变异：`replayable` 改 `False` ⇒ 红（但那只是少了个优化，不是安全问题）；
+    `needs_approval` 改 `False` ⇒ **同时**红在上一条用例上（那才是安全问题）。
+    ⛔ 哪天这个端点变成"清空后不重建"或"追加式重建"，**这条用例必须先改**。
+    """
+    from octoever.agent.tools import SCHEMA_REINDEX, WRITE_OPS
+
+    s = SCHEMA_REINDEX
+    assert s.name == "schema_reindex"
+    assert s.readonly is False
+    assert s.write_op == "update" and s.write_op in WRITE_OPS
+    assert s.replayable is True
+    assert s.needs_approval is True
+    # 入参只有这三个可选 scope，⛔ 没有 `tenant_id` / `username` / `execute` 这类
+    # 「模型自己挑身份或挑行为」的字段（与 `ToolCtx` 的红线同源）。
+    assert set(s.input_schema["properties"]) == {"datasource_id", "db_name", "db_names"}
+    assert "required" not in s.input_schema or not s.input_schema["required"]
+
+
+def test_crawl_run_declares_all_four_flags_on_purpose():
+    """🔴 `crawl_run` 的四个旗标**逐个**钉住 —— 与 `schema_reindex` 恰好**三处相反**。
+
+    | 旗标 | 值 | 为什么**不是**另一个值 |
+    |---|---|---|
+    | `readonly` | `False` | 它会改状态（真的发一轮采集出去） |
+    | `write_op` | `"create"` | 语义是"弄出一次新的采集" ⇒ 不是覆盖，与 `update` 划清界限 |
+    | `replayable` | 🔴 `False` | **非幂等**：连发两次会真的起第二轮、再烧一份配额 |
+    | `needs_approval` | `True` | 不可撤销 + 烧配额 ⇒ 每一次都要人点头 |
+
+    🔴🔴 **`write_op="create"` 与 `replayable=False` 是同一个判断的两面**，
+    而它们在 `schema_reindex` 上正好相反（`update` / `True`）—— 这正是
+    `tests/test_agent_control.py::test_builtin_tools_declare_repeatability_explicitly`
+    那条 `create ⇒ 不许 replayable` 判据的来源。⛔ 别把 `write_op` 改成 `"update"`
+    去"统一"两个工具：`update` 的语义是"同一件事再做一遍"，而这条**不是**。
+
+    变异：`replayable` 改 `True` ⇒ 红（**这条是本批最重要的一个变异**：
+    它红了才证明"非幂等"这件事真的被钉住了，而不是靠注释在说）；
+    `needs_approval` 改 `False` ⇒ 同时红在准入闸门那条上；
+    `write_op` 改 `"update"` / `"delete"` ⇒ 红（后者还会红在 `WRITE_OPS` 上）。
+    """
+    from octoever.agent.tools import CRAWL_RUN, WRITE_OPS
+
+    s = CRAWL_RUN
+    assert s.name == "crawl_run"
+    assert s.readonly is False
+    assert s.write_op == "create" and s.write_op in WRITE_OPS
+    assert s.replayable is False, (
+        "crawl_run 被标成了可重放 —— 重放 = 再起一轮采集、再烧一份当日配额，"
+        "而模型会把它读成「成功」（双写，见设计稿 §7.2）")
+    assert s.needs_approval is True
+    # 入参只有这两个，⛔ 没有 `tenant_id` / `username` / `role` 这类
+    # 「模型自己挑身份」的字段（与 `ToolCtx` 的红线同源）。
+    assert set(s.input_schema["properties"]) == {"source_id", "fetch_limit"}
+    assert s.input_schema["required"] == ["source_id"], (
+        "缺少 required ⇒ 模型可以不带 source_id 调它，而 handler 只能回一句"
+        "「没有给出采集源 id」（那本来就该由 schema 拦住）")
+
+
+def test_crawl_run_description_names_every_branch_by_sentence():
+    """🔴 description 是**唯一的发现面** ⇒ 逐句点名，⛔ 不是 `in` 一个词。
+
+    ⚠️ 这条的写法本身就是被测对象：本仓在 P1 上刚踩过「一条 `or` 写法把变异放过去」**
+    的坑（`docs/agent-write-tools-design.md` §14.4），所以下面**每条 P 都写成
+    "一个完整的动作句"**，而不是关键词 —— 关键词式断言在"整段被换成别的文案"
+    时仍然是绿的。
+
+    🔴 **四条 P 各自对应的失效形态不同**（这也是为什么不能合并成一条）：
+
+    | 句 | 少了它会发生什么 |
+    |---|---|
+    | 先 `sources_list` 确认源存在 | 模型凭印象编一个 source_id ⇒ 404，用户看到"平台坏了" |
+    | 回答里写出**源名** | 确认卡上只有 id ⇒ 用户在不知道是哪个源的情况下点批准 |
+    | 409 **不要重试** | 模型换参数重试 ⇒ 对写工具，重试就是再烧配额 |
+    | 403 = 权限问题**不是平台故障** | 用户去查平台故障，而真因是他的角色不够 |
+
+    变异：删掉任一 P ⇒ 红（⛔ 这里**不许**改成 `assert "重试" in desc`——
+    那种写法在整句被删掉、只剩一个"重试"词时也绿）。
+    """
+    from octoever.agent.tools import CRAWL_RUN
+
+    desc = CRAWL_RUN.description
+    must_have = [
+        ("【写操作】", "模型的**行为提示**靠它（先向用户确认）"),
+        ("用 sources_list 确认这个源**存在**", "不确认就去编 id ⇒ 404 被当成平台故障"),
+        ("写明你要跑的是哪一个源", "确认卡上只有 id ⇒ 用户不知道批的是哪个源"),
+        ("不要重试", "409 的唯一正确动作（重试 = 再烧配额）"),
+        ("需要 editor 及以上角色", "403 的两种来源里必须能说出「权限不够」这一种"),
+        ("不是平台故障", "403 被读成故障 ⇒ 排障方向完全反"),
+        ("重试无用", "429 的唯一正确动作（次日才重置）"),
+    ]
+    for needle, why in must_have:
+        assert needle in desc, f"description 少了「{needle}」（{why}）"
+    # ⛔ 反向：这是**写**工具，不许出现任何鼓励"先调一次看看"的措辞
+    for banned in ("可以先试一次", "自动重试"):
+        assert banned not in desc, f"description 里出现了「{banned}」"
 
 
 # ═══════════════════════════════════════════════════════════
@@ -318,15 +495,15 @@ def test_catalog_matches_exactly_what_the_stop_table_can_address(monkeypatch):
     async def _noop(_a, _c):
         return ""
 
-    writer = ToolSpec(name="crawl_run", description="x", input_schema={},
+    writer = ToolSpec(name="unsafe_write_tool", description="x", input_schema={},
                       readonly=False, handler=_noop)
     # 直接把注册表撑大（`TOOL_REGISTRY` 是模块级 dict，`monkeypatch.setitem` 自动还原）
-    monkeypatch.setitem(T.TOOL_REGISTRY, "crawl_run", writer)
+    monkeypatch.setitem(T.TOOL_REGISTRY, "unsafe_write_tool", writer)
     _stub_features(monkeypatch, {"nl2sql": True})
 
     names = {c["name"] for c in T.builtin_tool_catalog()}
     assembled = {s.name for s in T.build_tools("t_agent", _ctx())}
-    assert "crawl_run" not in names, "写工具出现在了门户的 chip 清单里（勾了也没用）"
+    assert "unsafe_write_tool" not in names, "写工具出现在了门户的 chip 清单里（勾了也没用）"
     assert assembled <= names, f"装上了却没 chip 可停用：{assembled - names}"
     # 反向也要成立：清单里的每一条，模块全开时**真的**装得上（否则 chip 是无意义的）
     assert names == assembled, f"有 chip 装了却不上：{names - assembled}"
@@ -376,9 +553,15 @@ def test_unknown_name_in_stop_table_is_harmless(monkeypatch):
 
     ⚠️ 这条**不是**"防御性编程"：平台删掉一个工具后，存量空间里那条键仍在库里。
     那时它必须只是"匹配不上"，而不是让这个空间的装配整个失败。
+
+    ⚠️ 假名字**必须挑明摆着不存在的**（`…_was_deleted` / `…_gone`）。
+    这里原来写的是 `crawl_run` —— 那时它确实是虚构的，而 P2 把它做成了真工具
+    ⇒ 这条用例**当场变红**（"停用"了一个真工具，装配结果当然少一个）。
+    它红得对，但那是一次**夹具腐化**，不是被测行为的回归 —— 教训是：
+    这里别用"像真工具的"名字。
     """
     _stub_features(monkeypatch, {"nl2sql": True})
-    _stub_tools_off(monkeypatch, {"this_tool_was_deleted", "crawl_run"})
+    _stub_tools_off(monkeypatch, {"this_tool_was_deleted", "another_gone_tool"})
 
     assert [s.name for s in build_tools("t_agent", _ctx())] == ALL_BUILTINS
 

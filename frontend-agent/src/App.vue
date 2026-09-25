@@ -231,8 +231,21 @@ const traceOpen = ref(false)
    `复选框 + 中文名 + code(工具名) + 标签` 挤在一行，而最长的工具名是
    `extraction_configs_list`（23 个等宽字符）。
    ⚠️ **这个数是按字符数估的，不是量的** —— 真要看会不会折行得在浏览器里看。
-   上限交给窗口宽的一半再收一道（见 `useColumnResize` 的 `onMove`）。 */
-const { width: cfgW, start: startCfgResize } = useColumnResize(380, { min: 300, max: 760, dir: 1 })
+   上限交给窗口宽的一半再收一道（见 `useColumnResize` 的 `onMove`）。
+
+   🆕 **2026-09-25：380 → 506（+1/3，用户口径「再宽一点」）**。
+   由头是**「外部能力包」组（分组 2b）比工具行更长**：那是
+   `名称 + 原因行 + <server>/<包id>` 三行，而原因行最长的一条是
+   `读不到平台配置，无法判断它还在不在（取消停用即可清掉这条）`（约 34 个字）
+   —— 按 12.5px 中文 + 两侧内边距估，380 那一档必然折行。
+   ⚠️ 仍然**是估的**，不是量的（沿用上面那条自我声明）。
+   ⚠️ 下限 300 保持不变：那个宽度现在的用途是"临时让它窄一点看对话"，
+   真要回到旧观感拖一下就够，不必把下限抬上来。
+   ⚠️ **已知边角**：`initial` 走的是**不过窗口半宽那道闸**的直赋值
+   （闸只在 `onMove` 里）⇒ 窗口窄于 ~1012px 时这 506 会挤压中栏。
+   1020px 以下侧栏本就自动收成图标栏，且中栏是 `flex:1;min-width:0`（不会出横向滚动条），
+   故**只登记不处理**；要处理得把闸挪进 composable 的初始化里。 */
+const { width: cfgW, start: startCfgResize } = useColumnResize(506, { min: 300, max: 760, dir: 1 })
 
 // 统一收/展写宽路径（防 .collapsed 被残留内联 width 顶掉）—— 与 extraction/crawl 同形。
 function setCollapsed(v) {

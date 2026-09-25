@@ -64,14 +64,74 @@
             <span class="cfg-tool-nm">{{ labelOf(t.name) }}</span>
             <code>{{ t.name }}</code>
             <!-- 🔴 判定用 `readonly`，⛔ **不是** `side_effect === 'write'` ——
-                 后者对内冒工具**恒假**（内置工具没有 `side_effect` 字段，见
-                 `lib/tool-labels.js` 那张表）。而 `readonly` 是**结构性**的：
-                 能进这一栏的工具必然只读（后端用 `space_toggleable = bool(readonly)`
-                 筛过），所以这个「普通」标**今天永远亮着**，那是如实、不是漏做 ——
-                 等写工具（`tools.py` 里 "P1/P2 待接" 那批）落地，橙标会自动变亮。
-                 ⛔ 别为了"让橙标出现"造一个假字段。 -->
+                 后者对内置工具**恒假**（它们没有 `side_effect` 字段，见
+                 `lib/tool-labels.js` 那张表）。
+
+                 ✅ **写工具批（2026-09-25）起「高危」标真的会亮了**：后端
+                 `space_toggleable` 已放宽成「只读 **or**（needs_approval 且
+                 write_op ∈ WRITE_OPS）」，`schema_reindex` 是第一个进来的写工具。
+                 **本文件一个字没改**就是当初把判据收在 `readonly` 上的收益 ——
+                 那个注释写的预言（"等写工具落地，橙标会自动变亮"）已兑现。
+
+                 ⚠️ 但「高危」只说明**它会改东西**，⛔ 不是"用户要额外做什么"：
+                 那一层的动作是**批准**（`TaskCard.vue` 的批准条），每次调用单独点头，
+                 与本屏的停用/启用**互不替代**。 -->
+            <!-- ⛔ 别为了让橙标出现去造一个假字段：这个标读的就是 `readonly`。 -->
             <span v-if="t.readonly" class="cfg-tag">普通</span>
             <span v-else class="cfg-tag hi">高危</span>
+          </label>
+        </div>
+      </details>
+
+      <!-- ══ 分组 2b · 外部能力包 ═════════════════════════════════════════
+           🔴 **不是**「技能」组的一部分（B3：技能 = 内置工具）—— 所以另起一组，
+           ⛔ 别往上一组里塞。它也不是「可用能力 / 外部工具」那两屏的副本：
+           那两屏是**平台侧**的建/编面（超管），本组只做**本空间粒度的停用/恢复**（减法）。
+
+           🔴 **数据源是 `app.extCatalog`，⛔ 不是 `app.tools`，也不是 `app.builtinCatalog`。**
+           它与 `builtinCatalog` 同性质（恒定源、**含已停用与平台侧装不上的**）：
+           拿 `tools` 画的失效形态是「停用一个 ⇒ 那行消失 ⇒ **再也没有勾回来的入口**」。
+           ⇒ 后端的完整交代见 `mcp_ext/loader.py::configurable_external`。
+
+           🔴 **`null` / `[]` / 非空 三态**：`null` = 读不到（非 admin 或后端未下发）
+           ⇒ **整组不渲染**（连标题都不给，否则非 admin 会读到"平台一个包都没有"这句假话）。 -->
+      <details v-if="app.extCatalog" class="cfg-grp" open>
+        <summary>
+          外部能力包<span class="cfg-n">{{ extOnCount }}/{{ extTotal }}</span>
+        </summary>
+        <div class="cfg-in">
+          <p class="cfg-lead">
+            平台接入的<strong>第三方能力包</strong>。取消勾选 = <strong>本空间停用</strong>它
+            （只影响本空间，改完自动保存）；恢复就在同一行再勾回来。
+          </p>
+
+          <!-- 「还没拉到」与「确实一个都没有」**必须分开说** —— 同上一组的纪律。 -->
+          <div v-if="!app.extCatalogLoaded" class="cfg-none">正在读取外部能力包清单…</div>
+          <div v-else-if="!app.extCatalog.length" class="cfg-none">
+            平台还没有接入任何外部能力包。
+          </div>
+
+          <!-- 🔴 勾选态读 **`agentCfg.disabledSkills`（本地乐观值）**，
+               ⛔ 不是 `r.space_disabled`（目录快照）—— 用后者点一下会**弹回原状**。
+               目录只负责"有哪些、平台侧各自挡在哪一层"，状态归 `agentCfg`。
+               🔴 判据「给不给勾选框」= 除 `space_disabled` 之外没有别的阻断，
+               **或者**这行现在就停用着（`isExtOff`）—— 后半句是必需的：
+               本空间停用一个平台侧也装不上的包时，**取消停用是唯一能清掉它的动作**，
+               不给框就等于那个键永远清不掉。 -->
+          <label v-for="r in app.extCatalog" :key="r.key" class="cfg-tool"
+                 :class="{ off: isExtOff(r.key) }" :title="r.key">
+            <input v-if="canToggleExt(r)" type="checkbox" :checked="!isExtOff(r.key)"
+                   @change="toggleExtSkill(r)">
+            <span class="cfg-tool-nm">{{ r.name || r.skill_id }}</span>
+            <!-- 🔴 装不上时**照实说挡在哪一层**，⛔ 不画一个"点了没有任何作用的框"
+                 （`agent/tools.py::space_toggleable` 点名要避免的那一族）。
+                 着色：照 `agent.css` 那条判据「这个标记指向的动作，用户做得到吗」
+                 —— 这几层**全是超管专属** ⇒ 一律 `.cfg-note`（灰、**不染色**），
+                 ⛔ 别用 `.cfg-miss`：那会让人去"处理"一件他处理不了的事。 -->
+            <span v-if="extBlockedOther(r).length" class="cfg-note">
+              装不上：{{ extBlockedText(r) }}
+            </span>
+            <code>{{ r.key }}</code>
           </label>
         </div>
       </details>
@@ -174,7 +234,9 @@ import { labelOf } from '../lib/tool-labels.js'
 
 /* 左栏 = PRD 的「Agent 配置」，5 个分组。
  *
- * ⚠️ 施工状态：**步 1 骨架 + 步 2 技能启停 + 步 3 知识库多选**都已落地。
+ * ⚠️ 施工状态：**步 1 骨架 + 步 2 技能启停 + 步 3 知识库多选 + 步 5 外部能力包**都已落地。
+ * 🆕 「外部能力包」编为**分组 2b**（排在「技能」之后）：它**不对应 PRD 的任何编号**，
+ * 也不占「环境变量」那个凑数位 —— 编号取 2b 是为了不动既有那五处「分组 N」注释。
  * 仍然空着的是「提示词」与「记忆设置」两组 —— 它们是**诚实占位**：写明将来放什么、
  * 以及**为什么现在还没有**。那两组的 `⛔ 待接入` 红字**不动**，它们描述的事本批没做。
  *
@@ -210,6 +272,68 @@ const atKbCap = computed(() => app.agentCfg.kbIds.length >= app.agentCfg.kbMax)
 
 function isToolOff(name) { return app.agentCfg.disabledTools.includes(name) }
 function isKbOn(id) { return app.agentCfg.kbIds.includes(id) }
+
+/* ── 外部能力包（分组 2b）──────────────────────────────────────────────────
+   🔴 阻断码 → 人话。**码表与后端 `mcp_ext/loader.py::BLOCKERS` 一一对应**
+   （那边是唯一权威，加新码时这里跟着加）。
+   ⚠️ **缺码回落成码本身**（`|| code`）而不是空串：一个新码会露在界面上，
+   而空串会表现成「装不上：」后面什么都没有 —— 后者看上去像渲染 bug、不指向答案。 */
+const EXT_BLOCK_TEXT = {
+  tenant_off: '本空间未开通外部工具（要平台管理员在空间管理里开通）',
+  platform_off: '平台侧总开关关着',
+  server_off: '这个服务没启用',
+  orphan_unknown: '远端清单未就绪（要平台管理员在「外部工具」屏点一次检测）',
+  skill_off: '平台侧这个能力包没启用',
+  tool_off: '远端工具没勾选启用',
+  egress_unset: '没声明数据出境口径',
+  orphan: '远端已经没有这个工具了',
+  pack_gone: '平台配置里已经没有这个能力包了',
+  // 🔴 与上一行**不是同一件事**：这条是"读不到平台配置，判不了"（可能还在）。
+  // 归一成 `pack_gone` 会让一次库抖动把每条停用记录都显示成"平台已无此包"。
+  pack_gone_unknown: '读不到平台配置，无法判断它还在不在（取消停用即可清掉这条）',
+}
+
+/** 本空间停用了没（**本地乐观值**，⛔ 不是目录里的 `space_disabled`）。 */
+function isExtOff(key) { return app.agentCfg.disabledSkills.includes(key) }
+
+/** 除「本空间停用」之外的阻断码。⛔ **必须排掉 `space_disabled`** ——
+    那个码说的是"这行是你自己关的"（可处置、且是下面那个框要管的事），
+    留着它会让**每一行停用中的包**都多出一句"装不上"，把真正装不上的那些淹掉。 */
+function extBlockedOther(r) {
+  return (r.blocked_by || []).filter(c => c !== 'space_disabled')
+}
+
+function extBlockedText(r) {
+  return extBlockedOther(r).map(c => EXT_BLOCK_TEXT[c] || c).join('、')
+}
+
+/** 给不给勾选框：平台侧没有别的阻断 ⇒ 给；**或者**这行现在就停用着 ⇒ 也给
+    （取消停用是清掉它的**唯一**动作，⛔ 不能因为"平台侧也装不上"就把这个入口收掉）。 */
+function canToggleExt(r) {
+  return extBlockedOther(r).length === 0 || isExtOff(r.key)
+}
+
+/* 计数**只数"可装配的那部分"**（`blocked_by` 为空的）：
+   把平台侧装不上的行算进分母，比例会永远到不了 M/M，看上去像坏了。
+   ⚠️ 断言的基准是**目录里那份** `blocked_by`（平台事实，不随本地点击变），
+   ⛔ 不是本地停用表 —— 拿本地那份数，用户刚点一下分母就跟着动。 */
+const extTotal = computed(
+  () => (app.extCatalog || []).filter(r => (r.blocked_by || []).length === 0).length)
+const extOnCount = computed(
+  () => (app.extCatalog || []).filter(
+    r => (r.blocked_by || []).length === 0 && !isExtOff(r.key)).length)
+
+/* 🔴 发的是**整表**（后端对每张停用表是**整块替换**，不是增量）——
+   增量发的失效形态是"停用一个把别的全恢复了"。用后端下发的 `r.key`，
+   ⛔ 前端**不许**自己拼 `server_id + '/' + skill_id`（那是 `skill_key` 的第二个实现，
+   两边分隔符漂移的症状是「永远停用不掉、且不报错」）。 */
+function toggleExtSkill(r) {
+  const off = new Set(app.agentCfg.disabledSkills)
+  if (isExtOff(r.key)) off.delete(r.key)
+  else off.add(r.key)
+  // 排序只为让落库的值稳定（后端 `GET /config` 也回排好序的），⛔ 不是语义要求。
+  app.saveAgentConfig({ disabled_skills: [...off].sort() })
+}
 
 /* 🔴 `disabled_tools` 是**停用表**（列在里面 = 停用；缺键 = 全开），
    ⛔ 不是启用表 —— 写反了的表现是"勾一个反而把其它的全停了"。

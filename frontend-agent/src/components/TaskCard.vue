@@ -27,7 +27,7 @@
       <pre class="tk-args">{{ argsText(d) }}</pre>
       <div class="tk-actions">
         <button class="tk-btn primary" :disabled="!!busy" @click="approve(d)"
-                title="批准：这次调用会真的执行（不可撤销）">
+                :title="approveTitle(d)">
           <span v-html="Icons.check"></span> 批准并执行
         </button>
         <button class="tk-btn" :disabled="!!busy" @click="reject(d)"
@@ -35,9 +35,18 @@
           <span v-html="Icons.close"></span> 拒绝
         </button>
       </div>
+      <!-- 🔴 两档文案，判据是服务端给的 `d.replayable`。**原来这一句是无条件的
+           「且不可撤销」** —— 对幂等的写工具（`schema_reindex`）那是假描述，
+           而假描述的代价是训练用户对着真·不可撤销的调用也照点（§11.3）。 -->
       <div class="tk-dim">
-        批准之后这条调用会真的发出去，且不可撤销；拒绝只是<strong>跳过这一次</strong>，
-        任务会换条路继续（不会因此失败）。
+        <template v-if="canReplay(d)">
+          批准之后这条调用会真的发出去。这一步<strong>可以重放</strong>：重复执行的结果
+          相同，不会因为重跑多出第二次副作用。
+        </template>
+        <template v-else>
+          批准之后这条调用会真的发出去，且不可撤销。
+        </template>
+        拒绝只是<strong>跳过这一次</strong>，任务会换条路继续（不会因此失败）。
       </div>
     </div>
 
@@ -123,6 +132,25 @@ const can = computed(() => {
 
 function argsText(d) {
   try { return JSON.stringify(d.args || {}, null, 2) } catch (e) { return String(d.args) }
+}
+
+/** 这一步能不能**重放**（`agent-crawl-run-tool-design.md` §11.3）。
+ *
+ * 🔴 **缺键 = 不可重放**，与后端 `tool_replayable` 的 fail-closed 默认**同一方向**
+ * （那边认不出来也回 `false`）。报错的那一档必须是**更重**的那一档：
+ * 说错了的代价是不对称的 —— 把不可撤销的说成可重放会让人少想一秒，
+ * 反过来只是多一句提醒。
+ *
+ * ⚠️ 判据是**服务端给的这一位**，⛔ 不是前端按工具名猜（另一份名单必然会漂移）。 */
+function canReplay(d) {
+  return d && d.replayable === true
+}
+
+/** 批准按钮的 tooltip。两档的差别只在**这一次点下去会不会不可逆**。 */
+function approveTitle(d) {
+  return canReplay(d)
+    ? '批准：这次调用会真的执行；这一步是幂等的（重复执行结果相同，可安全重放）'
+    : '批准：这次调用会真的执行（不可撤销）'
 }
 
 /** 出错时给一句**能据此行动**的话。409/404 的 `detail` 服务端已经写成人话了。 */

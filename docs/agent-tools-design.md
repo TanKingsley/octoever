@@ -3,7 +3,10 @@
 > ✅ **状态：P0 已实现并已提交**（`0de35d2` / **v0.117.0**，2026-09-24）。
 > ⚠️ 原文写的是「已实现（P0，**未提交**）」—— 那是**写作时点**的实况，已过期：
 > 本文件与 `agent/tools.py` / `agent/loopback.py` 等**在同一次提交里入库**（见 §14 表尾）。
-> 🔴 **P0 已提交 ≠ 全稿已落地**：**P1 / P2 仍未开始**（需阶段 2 先部署，见 §13 表尾「另立批次」）。
+> 🔴 **P0 已提交 ≠ 全稿已落地**：**P1 与 P2 都已施工**（2026-09-25，**均未提交、未部署**）
+> —— 见 §13 表尾「另立批次」指向的
+> [`docs/agent-write-tools-design.md`](agent-write-tools-design.md)（施工记录 §14）与
+> [`docs/agent-crawl-run-tool-design.md`](agent-crawl-run-tool-design.md)（施工记录 §14）。
 > 用户 2026-09-24 批准了正文 + §13 三条建议
 > （窄令牌：批 · 新工具默认开：批 · `crawl_run`：缓），实现补记见 §9.3 / §9.4 / §12.6 与 §14。
 > 前置：阶段 2 后端地基（`docs/agent-cockpit-stage2-design.md`）—— 本稿的**写**工具**依赖它的 HITL 闸门**
@@ -746,7 +749,26 @@ _ cataloged = [s for s in specs if s.name.startswith(_EXTERNAL_PREFIX) or s.name
 | 6 | **回环档**：`sources_list` / `crawl_quota` / `extraction_configs_list` | 全绿 | ✅ |
 | 7 | 设计文档收口 + `docs/` 同步 | — | ✅（本节 + §14） |
 
-**P1 / P2 另立批次**（P1 需阶段 2 已部署）。
+**P1 / P2 另立批次** ⇒ 🔴 **那个批次已经立了**：
+**[`docs/agent-write-tools-design.md`](agent-write-tools-design.md)**（写工具 + 闸门放宽）。
+
+- **P1 `schema_reindex`**：✅ **已施工**（2026-09-25），施工记录见该文件 **§14**。
+  实际改了 **5 处**既有断言（不是设计稿里数的 3 条），改动清单在 §14.2。
+  ⚠️ 该批**必须重启 :8000 才生效**（有 `.py` 改动，无 `--reload`）。
+- **P2 `crawl_run`**：✅ **已施工**（2026-09-25）。
+  用户 2026-09-25 拍板「**那么就按照你的建议来改一版呗**」⇒ 五条全采纳（4 除外），
+  并**另立设计稿** [`docs/agent-crawl-run-tool-design.md`](agent-crawl-run-tool-design.md)
+  （本文件 §12 第 4 条那个「待拍板」的答案**展开在那边**，⛔ 不在本文件补写）。
+  施工记录见该文件 **§14**：15/15 后端变异 + 5/5 前端变异、
+  **6 处既有断言按新语义重写**（其中一个夹具里的 `crawl_run` 原本是个**假名字**，见 §14.3）、
+  以及 `replayable` 定为**读时解析不落库**（§14.2，理由是不能塞进 `args`：`add_decision` 会
+  `str(v)` 把 `False` 变成真值串 `"False"`）。
+  ⚠️ 原文那句「P1 需阶段 2 已部署」在**今天的代码上已经不成立**：
+  阶段 2 的迁移 `bb22cc33dd44` **至今没跑过** ⇒ HITL 的待决表不存在，
+  `loop.py:1082` 的 `controllable` 拿不到任务行 ⇒ **批准路径整条是死的**。
+  P1/P2 的**施工与验证都不依赖它**（用例纯内存断言）所以没卡住，但**人工冒烟一定卡** ⇒
+  部署时先跑 `alembic upgrade head`（**哈希现查**），否则 `crawl_run` 会卡在 `waiting_human`
+  **且没有任何出口**。
 
 ✅ **本批改动已提交**（`0de35d2` / **v0.117.0**）：`frontend-agent/` 源码与 **dist 产物**同批入库
 （CI 硬闸要求点名提交 `src/octoever/static/agent-dist/`）。
@@ -850,7 +872,7 @@ _ cataloged = [s for s in specs if s.name.startswith(_EXTERNAL_PREFIX) or s.name
 |---|---|---|---|---|
 | 1 | **是否引入内部窄令牌**（§6） | **引入**（P0 回环档的前提） | ✅ 引入 | 砍掉全部回环工具，只剩三个直调档；或回到 R1（改红线 + 三项复刻风险） |
 | 2 | **新增工具默认开还是默认关**（D6） | **默认开** | ✅ 默认开 | 默认关 = 走近 ⑥ 那个悬崖的形状；但「默认开」要接受 §8.2 的哨兵降级 |
-| 3 | **`crawl_run`（P2）要不要做** | **先不做**，等 HITL 上线后单独拍 | ✅ 缓 | 少了「一句话触发采集」；换来的是不碰不可逆配额 |
+| 3 | **`crawl_run`（P2）要不要做** | **先不做**，等 HITL 上线后单独拍 | 🔁 **已重开并施工**（2026-09-25）：HITL 上线后用户重新拍板「做」⇒ 见 [`agent-crawl-run-tool-design.md`](agent-crawl-run-tool-design.md) | ~~少了「一句话触发采集」~~ 现已可做；代价改由「强制人工批准 + `replayable=False`」承担 |
 
 ⚠️ 拍板 1 的**持续义务**：`create_task_token` 的调用点**只有一处**
 （`agent/loopback.py::_mint`）。§6.4 那条"进程里从此有一个能签发身份的东西"的缓解

@@ -1,0 +1,668 @@
+# 内置写工具（P1/P2/P3）：增改查可、删不行（设计稿）
+
+> ✅ **状态：P1 与 P2 均已施工**（2026-09-25，**均未提交、未部署**）。§10 的
+> **步 0–4 全部落地**（机制 + 第一个写工具 `schema_reindex`），
+> **步 6（P2 `crawl_run`）也已落地** —— 用户 2026-09-25 拍板「做，但先出设计方案」
+> 再「按你的建议改一版」⇒ 方案与施工记录**另立一稿**：
+> [`docs/agent-crawl-run-tool-design.md`](agent-crawl-run-tool-design.md)（其 §14）。
+> 本稿的施工记录、实际跑出来的数字、四条新发现见 **§14**。
+> §12 第 4・7 条**已结案**（见下表）。
+> ⚠️ 当前工作区**未提交**（与步 2b、左栏加宽同一批）。
+>
+> **本稿不重写** `docs/agent-tools-design.md` §4.7 —— 那两张代价表（`schema_reindex` / `crawl_run`
+> 的幂等·配额·审计·闸门四行）与 §4.7.1 的 P1 动手清单**原文有效**，直接引用。本稿新增的是四件它没有的事：
+>
+> 1. 用户 2026-09-25 新定的口径「**增改查都可以，删就不行**」—— 它落在哪一层、怎么实现；
+> 2. 第三个写操作（**提取**）的真实阻塞原因 —— 是**实测缺陷**（R5），不是政策；
+> 3. **闸门 A（工具装配）放宽**的完整设计 —— §4.7 只给了判据一行 + 两个待拍板副作用；
+> 4. **闸门 B（SQL 执行）的建议形态** —— ⛔ **本稿不落地**，等 §12 拍板。
+>
+> **解锁条件已满足**：§4.7 末尾那条硬顺序写着「`needs_approval` 的消费点目前未提交 ⇒ 阶段 2 落地前
+> 做不了 P1」。**阶段 2 已随 `0de35d2` / v0.117.0 入库**，HITL 全栈在位（§3.1 逐处实测）。
+> §13 那次把 `crawl_run` 判成「**缓**（等 HITL 上线后单独拍）」—— **那个"单独拍"就是本稿**。
+>
+> 用户原话（2026-09-25）：「跑提取任务，爬虫任务，写入数据库等等，**我都希望最终能实现的**」
+> 「**增改查都可以，删就不行**」。
+>
+> 前置：`docs/agent-tools-design.md`（P0，工具目录与回环机制）· `docs/agent-cockpit-stage2-design.md`（HITL）。
+
+---
+
+## §0 三句话结论
+
+1. **写工具的技术前置今天齐了。** HITL 的消费点（`loop.py::_needs_approval` / `_stop_for_approval` K1′）、
+   待决表（`bb22cc33dd44` 的 `agent_task_decisions`）、裁决端点、前端处置界面**全部在位**
+   ⇒ §4.7 那次「缓」的**唯一**理由已消失，可以重开。
+2. **「删不行」不是工具层的事。** 它必须落在 `SQLExecutor.validate`（**闸门 B**）—— 因为 `sql_query`
+   是一条**任意 SQL 通道**，只要执行层放开，"删"就绕开**全部**工具闸门从 SQL 进来（§8.1）。
+3. **三个愿望里，提取那个卡在一个实测缺陷上，不是政策。** `POST /extraction/tasks`
+   **完全没有幂等**（R5，`mcp/server.py` 模块 docstring 原文），而规范假定「客户端断线换新 request id
+   重发」**必然发生** ⇒ 直接上就是 N 倍 LLM token。**修法待定，修好之前不发这个工具。**
+
+---
+
+## §1 目标与非目标
+
+### 1.1 目标
+
+- 让智能调度能**发起**平台已有的事务性动作：重建索引（P1）、跑一轮采集（P2）、建/跑提取任务（P3）。
+- 口径按用户 2026-09-25 定：**凡是「增」「改」「查」性质的都允许**（含幂等的重建类），**「删」一律不允许**。
+- 每一个写操作都必须**在发出去之前有人点头**（HITL），且**可证明无副作用**（闸门位置在 K1′）。
+
+### 1.2 非目标（本稿明确不做）
+
+- ⛔ **不给「删」开任何档位** —— 不开给空间、不开给超管、不做「二次确认后可删」。理由见 §8。
+- ⛔ **不做「写入数据库」的设计** —— 用户把它列进了愿望，但它**不在 §4.7 的清单里**，
+  且它与「删不行」直接冲突（§8.3）。本稿只把边界和必须回答的问题写下来，不设计。
+- ⛔ **不动 ①面**（`/mcp` 那 13 个工具）与 **③面**（外部能力包）。三张工具面各自独立。
+- ⛔ **不改 `readonly` 字段的语义**（§5.1 给了理由）。
+- ⛔ **零迁移**（本批全部落在既有列/既有表上）。
+
+---
+
+## §2 决策记录
+
+### D1 — 「增改查 / 删」是**语句类型**的区分，不是工具的区分
+
+工具层只能回答「这个工具装不装」。`sql_query` 一个工具就能产出任意语句类型
+⇒ **这条口径必须按语句类型实现，不能按工具名实现**。落到 §8。
+
+### D2 — 🔴「删不行」的实现位置 = **闸门 B**（`SQLExecutor.validate`），不是闸门 A
+
+| 若实现错了位置 | 失效形态 |
+|---|---|
+| 只在闸门 A（工具层）挡 | 模型改用 `sql_query` 写一条 `DELETE` ⇒ **绕开全部工具闸门**，且没有任何红灯 |
+| 只在提示词里写 | 对话屏里"用户"就是提问的人，模型可能自己点头 ⇒ 等于没挡 |
+
+⇒ 唯一挡得住的地方是**执行层**。而执行层今天是**白名单 + 黑名单双保险**，白名单那一支是决定性的
+（§3.4 实测）。
+
+### D3 — `replayable` 的判据 = **幂等性**，不是「读还是写」
+
+registry 的契约（`agent/registry.py:101-105`）原文：`True` 只对「重调一次也无副作用」的调用成立。
+批准后的恢复是**从断点重放这一次调用** ⇒ **非幂等的写工具标 `replayable=True` 就是一次静默双写**
+（模型看到的还是"成功"）。逐工具取值见 §6 那张表。
+
+⚠️ 这条不是理论：registry 自己点名了同族陷阱 —— `sql_query` 的 `True` **依赖
+`api/pipeline.py:957-963` 的 DML 跳过**，「哪天那个跳过被去掉，这里就变成一个**静默的双写通道**」。
+
+### D4 — 闸门 A 放宽的判据：`readonly or (write_op in WRITE_OPS and needs_approval)`
+
+§4.7 第 2 条给的是「`readonly or needs_approval`」。本稿**收紧一档**：写工具想装配，必须
+**同时**满足「操作在允许集合内」**且**「有人工确认」—— 这样「删」是**两道都过不去**，
+而不是靠一条口头纪律。见 §5.1。
+
+### D5 — 🔴 `write_op` 只能加在**内置**工具上，⛔ 不能拿外部工具的 `side_effect` 当闸门
+
+内置工具的字段是**我们写的** ⇒ 可信、能当闸门。
+外部工具的 `side_effect` 明文规定「**谁都不许读它做判断**」(D24)，因为那个值来自**远端、不可信**。
+**这个区别正是前者能当闸门、后者不能的原因** —— 两者形式像，地位相反，别混。
+
+### D6 — 风险排序：`schema_reindex` < `crawl_run` < `extraction_run` < 写 SQL
+
+判据是**「不可逆性」**，不是「写还是读」：
+
+| | 不可逆的部分 | 排序 |
+|---|---|---|
+| `schema_reindex` | 无（**派生数据，可从数据源重算**，重复调终态相同） | 1 |
+| `crawl_run` | 🔴 **不可撤销地烧当日配额** + 真实访问第三方站点 | 2 |
+| `extraction_run` | 🔴 **N 倍 LLM token**（无幂等，R5）+ 建新任务行 | 3（**先修 R5**） |
+| 写 SQL | 改**业务库**，误写可能无法回滚 | 4（**未设计**） |
+
+### D7 — 写工具与只读工具**共用同一个回环原语**，⛔ 不为写另造一套
+
+`agent/loopback.py::fetch_json`（`loopback.py:59`）已经是回环的唯一实现，窄令牌身份、超时、脱敏、
+审计、模块闸门**全在真端点上自动成立**（§5.3 of 那份稿）。写工具只是**换一个 path + 一个 method**。
+
+---
+
+## §3 现状事实（本稿逐条实测，行号对当前工作区）
+
+### 3.1 ✅ HITL 全栈在位（这是「解锁」的依据）
+
+| 层 | 位置 | 做了什么 |
+|---|---|---|
+| 判据 | `agent/loop.py:938 _needs_approval` | 读出这个工具要不要先问人 |
+| 闸门位置 | `agent/loop.py:1040` **K1′** | K1（暂停请求）**之后**、调用**发出去之前** ⇒ 被拦下的调用**可证明无副作用** |
+| 停下来 | `_stop_for_approval`（`loop.py:951`） | 落 `agent_task_decisions` 待决行 · 该步记 `STEP_AWAITING` · 任务转 `waiting_human` |
+| 表 | 迁移 `bb22cc33dd44`（现查 = **heads**） | 建 `agent_tasks` / `agent_task_checkpoints` / `agent_task_decisions` |
+| 裁决 | `api/routes_agent.py:987` `.post("/tasks/{id}/decisions/{did}/approve")` · `:1001` `/reject` | 批准 ⇒ 从断点重放；拒绝 ⇒ 喂「被用户拒绝、别重试」 |
+| 查 | `api/routes_agent.py:785 pending_decisions` | 任务详情里带 `pending_decisions` |
+| 前端 | `frontend-agent/src/components/TaskCard.vue` · `views/TasksView.vue` | 处置界面已存在 |
+
+### 3.2 三道程序化闸门今天的形状
+
+| # | 闸门 | 位置 | 今天的判据 |
+|---|---|---|---|
+| A | 工具装配 | `agent/tools.py:1120` | `space_toggleable(s) and s.name not in _tools_off(tenant_id)` |
+| A′ | 那个谓词本身 | `agent/tools.py:917 space_toggleable` | **`bool(spec.readonly)`** |
+| B | SQL 执行 | `db/executor.py:180 validate` + `:302 execute` | 白名单 `_ALLOWED_STATEMENT_TYPES` + 黑名单 `_FORBIDDEN_STATEMENT_TYPES`，`allow_dml` 时各挪一格 |
+
+⚠️ `space_toggleable` 有**两个消费方**：`build_tools`（装配）与 `builtin_tool_catalog`（门户 chip 的数据源）。
+放宽它 = **两边同时放宽**（这是有意的，见 §5.2）。
+
+### 3.3 🔴 那三条「反写工具」用例 —— **本批唯一真闸门**
+
+**这就是今天挡住写的全部力量**（不是权限，是用例）：
+
+| 用例 | 逐字钉死了什么 |
+|---|---|
+| `tests/test_agent_tools.py:241 test_registry_has_no_write_tools` | `all(s.readonly …)` **且** 逐名 ban 了**四个**：<br>`("crawl_run", "extraction_run", "schema_reindex", "execute_sql")` |
+| `tests/test_agent_tools.py:255 test_build_tools_filters_non_readonly` | 第二道闸：哪怕混进候选，装配层也滤掉 |
+| `tests/test_agent_control.py:475 test_builtin_tools_are_replayable` | 对**每一个**成员断言：`readonly is True` · `replayable is True` · `needs_approval is False` |
+
+🔴 **注意那张 ban 名单**：`crawl_run` / `extraction_run` / `schema_reindex` / `execute_sql`
+—— **恰好就是用户 2026-09-25 说的那三件事加一个写 SQL**。也就是说：**这台平台的既有设计，
+把用户想要的东西逐名写在了一张"禁止名单"上**。§5.3 讲这三条用例怎么重写（**语义变了，不是删断言**）。
+
+⚠️ 还有一份**手抄名单**：`tests/test_agent_tools.py:72 MODULE_BUILTINS`（工具 → 模块归属表）。
+加工具时**只改这里**（它同时是 §9.4 说的「加工具会被打破的 15 处」之一）。
+
+### 3.4 闸门 B 的真实档位（**今天做不到「只放增改」**）
+
+```python
+_DML_TYPES = {"Insert", "Update", "Delete", "Alter", "Create"}   # db/executor.py:148
+```
+
+```python
+# db/executor.py:210-211 —— 注意是**成对**挪的
+forbidden_set -= self._DML_TYPES
+allowed_set   |= self._DML_TYPES
+```
+
+| `allow_dml` | 效果 | 谁在用 |
+|---|---|---|
+| `False` | 五类**全拒** ⇒ `DML_REQUIRES_APPROVAL`（`executor.py:317`） | 内置 `sql_query`（经 `api/pipeline.py:957-963` 跳过执行） |
+| `True` | 🔴 **五类全放行**：增、改、**删**、改表、建表 | **已经上线**：`api/routes_approval.py:42`/`:46`（`POST /api/v1/approval/execute`，门 = `role in ("admin","super_admin")`） |
+
+⇒ **「只放增改」这一档不存在。** 打开开关给你的**不只是"增改"**。这正是用户口径与现状的**第一个正面冲突**。
+
+### 3.5 ⚠️ `is_dml` 覆盖不到 `Drop` / `Truncate` —— 今天靠黑名单兜住
+
+`is_dml`（`db/executor.py:151`）判的就是 `_DML_TYPES` 那五类，**不含 `Drop` / `Truncate` /
+`Replace` / `Merge`**。今天没出事，只是因为 `validate()` 的黑名单
+（`db/executor.py:43-47`）里有它们。
+
+🔴 **推论**：照 `is_dml` 去实现「删不行」，**`DROP TABLE` 会直接漏过去**。
+⇒ ⛔ 判据必须走 `validate()` 那套，不能走 `is_dml`。
+
+### 3.6 🔴 提取侧无幂等（R5）—— `mcp/server.py` 模块 docstring 原文
+
+> **实测（R5）后砍掉了一个**：`POST /extraction/tasks` **完全没有幂等**
+> （`api/routes_extraction_task.py:101` 每次调用都 `create_task()` 造新行），而提取那套 DB 乐观锁锁的是
+> 「同一个任务行的执行权」（`ET.id == task_id`），**拦不住重复提交**。规范移除 SSE 续传之后，
+> 「客户端断线换新 request id 重发」是**规范假定会发生的事** —— 直接上就是 N 倍 LLM token。
+> **修法待定，修好之前不发这个工具。**
+>
+> ⚠️ 同一段还写着：「别照设计稿 §6.1 的表把第三个补上。」
+> ⇒ 提取那个写工具**不是排队等做，是等技术问题先解决**。§4.3 把它列为**阻塞**。
+
+### 3.7 `crawl_run` 的端点闸门（回环会自动带上，逐条实测 `crawl/routes.py:897`）
+
+| 闸门 | 值 |
+|---|---|
+| 角色 | `_require_role(request, "editor")`（`:905`）⇒ **viewer 提问会被 403** |
+| 源状态 | 非「已批准 + 已启用」⇒ **400**（`:911-912`） |
+| 源不存在 | **404**（`:910`） |
+| 同源并发 | running ⇒ **409**（docstring `:901`）—— MCP 的 description 明说「**此时不要重试**」 |
+| 配额 | `QuotaExceeded` ⇒ **429**（`:918`），**不可撤销** |
+| 传参 | `fetch_limit: int | None = None`：**0 ≠ 未传**（0 = 跳过源级配置、直接回全局默认） |
+
+---
+
+## §4 写操作清单（逐件写清「内部是什么 / 机制 / 幂等 / 代价 / 状态」）
+
+### 4.1 P1 — `schema_reindex`（重建 schema 向量索引）
+
+- **内部**：回环 `POST /api/v1/schema/index`（`api/routes_query.py:260`）。§4.7 已核过：`clear_index()` +
+  `index_tables()` + `_prune_stale_cache` **都已在那一个端点里**。
+- **机制**：回环（R2）。理由 = 模块闸门 + 脱敏 + 审计（§4.7 表）。
+- **幂等**：✅ **幂等、可从数据源重算**（不改业务数据、不删任何东西，重复调终态相同）。
+- **代价**：不烧配额、无审计丢失风险。⚠️ **可能顶穿 30s 内层超时**（重建大库索引）—— §4.7 已登记。
+- **状态**：🟢 **可以施工**。动手清单 = §4.7.1 那四条，**原文有效**，本稿不重复。补两条它没写的：
+  - 归属模块 = **`nl2sql`**（`MODULE_BUILTINS["nl2sql"]`）；
+  - `TOOL_TIMEOUT_SETTING` 要**单配一档**（漏了会**静默落 30s KB 档**，见 D9 那条纪律），
+    且**外层仍须严格大于内层**（§5.5 补记的契约）。
+
+### 4.2 P2 — `crawl_run`（跑一轮采集）
+
+- **内部**：回环 `POST /api/v1/crawl/sources/{source_id}/run`。
+  ✅ **参照实现已经存在且在跑**：`mcp/server.py:397 octoever_crawl_run`（含参数拼法、409 文案、
+  「0 = 未指定」那条镜像写法 —— 见 §3.7 末行）。
+- **机制**：回环。**必须** —— 审计的 `_log(request, …)` 需要 `Request`，直调会丢（§5.3）。
+- **幂等**：🔴 **非幂等**（MCP 侧 E22 已钉死 `idempotentHint=False`）⇒ **`replayable=False`**。
+- **代价**：🔴 **不可撤销地烧当日配额** + 真实访问第三方站点。§4.7 表 + §10.3 已登记。
+- **状态**：🟡 **可以施工**（§13 那次「缓」的理由 = 等 HITL，**今天满足**）。归属模块 = **`crawl`**。
+- ⚠️ **角色**：端点要 `editor+`，而回环令牌带的是**提问者本人的角色**（阶段 2 的 `role` 查库现取）
+  ⇒ viewer 提问 ⇒ 403。工具的 `description` **必须写明这条**（MCP 那句写得好，可直译），
+  否则模型会把 403 说成"平台坏了"。
+
+### 4.3 P3 — `extraction_run`（建/跑提取任务）—— 🔴 **阻塞，先修 R5**
+
+- **内部**：回环 `POST /api/v1/extraction/tasks`。
+- **幂等**：🔴 **完全没有**（§3.6 原文）。这是**唯一**卡住它的东西。
+- **状态**：🔴 **阻塞**。前置 = 「提交端点幂等化」**单独立项**（幂等键？还是"同配置同参数 N 秒内视为同一次"？）。
+  ⛔ **不要在本批顺手改它** —— 那段是提取模块的核心路径，改动面远大于本批。
+- 修好之后，它才进入 §6 那张表的流程。
+
+### 4.4 P4 — 写入数据库 —— ⛔ **本稿不设计**
+
+用户把它列进了愿望，但它：
+1. **不在 §4.7 的清单里**（那张表只有 P1/P2）；`tools.py:1109` 那条代码注释也只点名了
+   `crawl_run` 与 extraction；
+2. 与「删不行」**直接冲突** —— 见 §8.3，那是本稿最重要的一节。
+
+⇒ **单独立项**，前置是 §12 那个拍板。本稿只写下必须回答的四个问题（§8.3）。
+
+---
+
+## §5 闸门 A：放宽的完整设计
+
+### 5.1 判据（唯一实现，仍是 `space_toggleable`）
+
+```python
+# agent/tools.py —— 今天
+def space_toggleable(spec: ToolSpec) -> bool:
+    return bool(spec.readonly)
+
+# 本批
+def space_toggleable(spec: ToolSpec) -> bool:
+    """空间停用表**管得着**吗 —— 即 `build_tools` 的只读闸门自己。"""
+    if spec.readonly:
+        return True
+    # 🆕 写工具：允许集合 **且** 有人工确认，两条都满足才进得来。
+    return spec.write_op in WRITE_OPS and spec.needs_approval
+```
+
+**为什么要真改这个函数、而不是在 `build_tools` 里绕开它**：`space_toggleable` 是
+「门户画得出的 chip」与「`build_tools` 装得上的工具」的**同一条判据**（`:906-911` 的 docstring 原文）。
+绕开它 = 两边各写一份 ⇒ 门户上多出一个**点了没有任何作用**的 chip，而用户以为是自己没保存成功。
+（这条失效形态本仓已经踩过并记档。）
+
+### 5.2 ⚠️ 连带影响：**门户那组 chip 会第一次出现写工具**
+
+`builtin_tool_catalog()`（门户 `/admin/mcp-ext` 的 `builtin_tools` 键）与 `build_tools` 用的是**同一个函数**
+（那是有意的）。判据一放宽 ⇒ **超管门户的内置工具 chip 上会出现第一个可写工具**。
+
+§4.7 已把这个列为**待拍板**，倾向是「**允许停用**（停用是收紧，方向安全），但勾选框**绝不能**替代 HITL
+—— 「启用」不等于「已授权这一次调用」」。**本稿照此执行，并请用户在 §12 一并确认。**
+
+⚠️ 还有一个**必须同时放宽**的地方：`builtin_tool_catalog()` 里
+`if space_toggleable(s)` 这条筛选（`tools.py:1006`）—— 不改它，写工具会**只装不上、也没 chip**，
+那正是 §5.1 要避免的漂移。
+
+### 5.3 🔴 三条用例怎么重写（**语义变了，不是删断言**）
+
+§4.7.1 第 3 条已经定了调子，本稿落成逐条：
+
+| 用例 | 现在的断言 | 本批改成 | ⛔ 不许怎么做 |
+|---|---|---|---|
+| `test_registry_has_no_write_tools` | 逐名 ban 四个 | **改名 + 换语义**：`test_registry_write_tools_all_pass_the_approval_gate` —— 对**每一个** `readonly=False` 的成员断言 `needs_approval is True` 且 `write_op in WRITE_OPS`；保留一份**仍然 ban 的名单**（`execute_sql` 之类「删 / 任意 SQL」形态） | ⛔ 只把四个名字从 ban 名单里删掉 |
+| `test_build_tools_filters_non_readonly` | 非只读一律滤掉 | **拆两半**：① 非只读 **且未准入**（`write_op` 为空或 `needs_approval=False`）⇒ 仍必须被滤掉 ② 非只读**且两条都满足** ⇒ 必须装配 | ⛔ 删掉这条 |
+| `test_builtin_tools_are_replayable` | 断言三项全 `readonly/replayable=True`、`needs_approval=False` | **改成按读写分档的不变式**：`readonly=True` ⇒ `replayable=True` 且 `needs_approval=False`；`readonly=False` ⇒ `needs_approval=True`（`replayable` 按 §6 表逐工具核，**不写死**） | ⛔ 把三项断言一起删 |
+
+🔴 三条都必须**先红后绿**（本仓铁律）。**判据**：改完之后往注册表里塞一个
+`readonly=False, needs_approval=False` 的工具 ⇒ **必须红**；塞一个
+`readonly=False, write_op="delete"`（允许集合外）的 ⇒ **也必须红**。
+
+### 5.4 `write_op` 字段（`agent/registry.py` 新增）
+
+```python
+write_op: str = ""     # ""=只读或未声明；"create"/"update"/"delete"/"ddl"…
+```
+
+- **取值由我们写死在内置工具的 `ToolSpec` 上**（D5：可信、能当闸门）。
+- ⛔ **外部工具不填、也不许填** —— 它们走 D24 那条「`side_effect` 只回显、不做判断」的既有纪律。
+- ⛔ **不加 `Literal` 强类型**（本仓既有字段全用裸 `bool`/`str` + docstring 立契约的写法；
+  且 §8 那套取值还没拍板，先别把它冻进类型）。
+
+### 5.5 `WRITE_OPS`（允许集合）—— **本稿只放两个**
+
+```python
+WRITE_OPS = frozenset({"create", "update"})     # 「增」「改」
+```
+
+🔴 **`delete` 不在里面，且本稿不建议将来加** —— 见 §8。⛔ `ddl`（建表/改表）也**不在**。
+
+### 5.6 前端
+
+🟢 **零改动**（沿用 §4.7.1 第 4 条的结论）：工具名与门户 chip 全由注册表推导。
+🟡 **唯一缺口**：中文标签会缺（`ChatView.vue::TOOL_LABELS` 缺键**回落裸名**）⇒ 建议补上
+`schema_reindex` / `crawl_run` 两个中文名，**并重新构建 dist**（CI 硬闸，需点名提交）。
+
+---
+
+## §6 写工具的通用契约（每个新写工具都要过这张表）
+
+| 字段 | 规则 | `schema_reindex` | `crawl_run` |
+|---|---|---|---|
+| `readonly` | **必须 `False`**（它就是闸门 A 的入口条件） | `False` | `False` |
+| `write_op` | 必须在 `WRITE_OPS` 内 | `"update"` | `"create"` |
+| `needs_approval` | 🔴 **写工具恒 `True`** —— 这是 §4.7 的硬要求，也是它进得来的**通行证** | `True` | `True` |
+| `replayable` | **判据 = 幂等性**（D3）。🔴 标错 = 静默双写 | `True`（幂等） | **`False`**（非幂等） |
+| `side_effect` | 内置工具**留空 `""`**（那是外部工具的字段） | `""` | `""` |
+| handler | 一次 `fetch_json(ctx, method, path, tool=…, params=…)`；**空串整个字段不发** | `POST /api/v1/schema/index` | `POST /api/v1/crawl/sources/{id}/run` |
+| `description` | **发现面**：写清"什么时候该用我" + **三条必写**：① 写操作的性质与不可逆点 ② 403/409/429 分别意味着什么、**要不要重试** ③ 需要什么角色 | 见下 | 见下 |
+| `TOOL_TIMEOUT_SETTING` | **逐工具一条**，漏了会**静默落 30s KB 档** | 单配一档 | 沿用回环档 |
+| `MODULE_BUILTINS`（测试侧） | 归属模块 | `nl2sql` | `crawl` |
+| 超级管理员 | 走同一套闸门，**不豁免** | 同左 | 同左 |
+
+**description 的三条必写**（照 `mcp/server.py` 那两条的写法，它们写得很准，可直译）：
+- `crawl_run`：「⚠️ 会真实访问第三方站点并消耗当日采集配额，**配额不可撤销**」·
+  「同一采集源已有任务在跑时返回 **409，此时不要重试**」·「需要 **editor 及以上**角色；模块未开通返回 403」。
+- `schema_reindex`：「索引是**从数据源重新算出来的派生数据**：不改业务数据、**不删任何东西**，
+  重复调用终态相同」。
+
+🔴 **绝不在 description 里写租户内容**（不许出现真实库名/表名）—— `mcp/server.py` 纪律 3 原文。
+
+---
+
+## §7 🔴 三条会**静默出事**的边界
+
+### 7.1 `needs_approval` 在**降级路径**上整个不生效
+
+`agent/registry.py:106-130` 原文：它**只在「有任务行」时生效**（`controllable` = `task_id` 非空且 `store` 在）。
+唯一的例外是 `runner.start_task` 的**降级路径**：任务行建不出来时（缺表 / DB 抖）按老路径跑完，
+`task_id=""` ⇒ **这条闸门整个不生效，标 `True` 等于没标**。
+
+⇒ **这是一条有意的降级**（没有任务行就没有"等谁点头、决定记在哪"），
+但**拿它当安全边界的人必须知道有这个边界**。本批的缓解：§9 如实登记，**不假装它不存在**。
+
+### 7.2 `replayable` 标错 = **双写**，且模型看到的是"成功"
+
+见 D3。**本批每个写工具的 `replayable` 取值必须逐工具在 §6 表里显式写下来**，
+⛔ 不许"按 read/write 一刀切"。
+
+### 7.3 回环令牌的角色 vs 端点的角色闸门
+
+回环令牌带的是**提问者本人的角色**（阶段 2 的 `role` **查库现取**）⇒ viewer 让 agent 跑采集，
+拿到的是端点的 **403**。⇒ 见 §6「description 三条必写」②，**必须把 403 的原因写进 description**，
+否则模型会把「你的角色不够」说成「平台故障」，而用户会来报 bug。
+
+---
+
+## §8 闸门 B：「删不行」的建议形态 —— ⛔ **本稿不落地，待 §12 拍板**
+
+### 8.1 为什么必须落在这一层
+
+`sql_query` 是**任意 SQL 通道**：只要执行层放开，"删"就**绕开全部工具闸门**从 SQL 进来。
+闸门 A 能做的只是"模型看不见某个工具"，**它挡不住一条 SQL 文本**。
+
+### 8.2 建议改法：**扩白名单，不动黑名单**
+
+```python
+# db/executor.py:148 —— 今天
+_DML_TYPES = {"Insert", "Update", "Delete", "Alter", "Create"}
+
+# 建议：拆成两个集合
+_WRITE_OK = {"Insert", "Update"}      # 「增改」—— allow_dml 时放行
+# Delete / Drop / Truncate / Alter / Create / Replace / Merge 永不进入 _WRITE_OK
+```
+
+```python
+# db/executor.py:210-211 —— 今天（**成对**挪）
+forbidden_set -= self._DML_TYPES
+allowed_set   |= self._DML_TYPES
+
+# 建议：只加白的
+if allow_dml:
+    allowed_set |= _WRITE_OK
+    # ⛔ 绝不写 forbidden_set -= _WRITE_OK
+```
+
+**为什么是"扩白名单、不动黑名单"**：`validate()` 是白名单 + 黑名单双保险，而**白名单那一支是决定性的**
+（`executor.py:225 allowed = any(…)`，不在 `allowed_set` 就拒）。只加白的 ⇒ 效果相同，
+**且不会因为"忘了从黑名单里减哪个"而漏**。这正是现在那段成对写法**最脆**的地方。
+
+### 8.3 🔴🔴 三个后果，**两个必须用户拍板**
+
+1. **会拿掉一条既有能力。** `POST /api/v1/approval/execute`（`routes_approval.py:42`/`:46`，
+   门 = `admin`/`super_admin`）**今天就是 `allow_dml=True`** ⇒ 收紧 `_DML_TYPES` 会**同时**让
+   「超管批准后能跑 `DELETE` / `ALTER` / `CREATE`」这条**既有功能**消失。
+   ⇒ **两条路用同一套口径、还是分开？** 我建议**一起收紧**（否则同一个平台两套规则，
+   而用户眼里是同一个"管理员"概念）。**但这是产品决定。**
+2. **「写入数据库」与「删不行」直接冲突。** 一旦允许模型生成写 SQL，`DELETE` 就是**一条语句**的事，
+   ⛔ 不是"少给一个工具"能挡的。⇒ 两个愿望**不能同时全要**，除非接受"只在 SQL 解析层硬挡删"。
+   ⇒ **建议**：写 SQL 这条路，**先只做 `INSERT` / `UPDATE`**；如果将来一定要放开任意写，
+   那"删不行"这条口径必须**作废**，而不是靠解析器打补丁。
+3. **若真要做写 SQL，必须先答四个问题**（本稿只列，不设计）：
+   ① **写的是谁的库**（业务库 = 甲方生产数据，不是平台的库）；
+   ② **谁有资格写**（角色 / 空间 / 是否要超管）；
+   ③ **模型生成的写语句怎么审**（HITL 只解决"发之前问一句"，不解决"这句话对不对"）；
+   ④ **误写怎么回滚**（业务库有没有备份点？`api/routes_approval.py` 那条审批通道有没有回滚语义？）。
+
+---
+
+## §9 本设计**没有**消除的风险（如实写进评审）
+
+1. 🔴 **`needs_approval` 在降级路径上不生效**（§7.1）—— 本批**不修**，只登记。
+2. 🔴 **「写工具能被停用」不等于「写工具被授权」**（§5.2）—— 门户那个勾选框是**运营裁剪**，
+   不是授权。这个区别**没有任何程序化闸门**，靠文案。
+3. **回环的自我依赖**（承 §10.1 of 那份稿）：后台任务调自己的 REST，单副本 + 线程池打满存在
+   **自我阻塞**的理论路径。**没有实测过。** 写工具会让它更常发生（写端点通常更慢）。
+4. **`crawl_run` 的不可逆配额**（§4.2）—— HITL 让用户**知情**，但**不减少**消耗。
+   一个被批准的点错，配额就没了。
+5. **工具变多之后模型选不准**（承 §10.4）：现在是 9 个，本批后 11 个，其中**两个是写操作**。
+   选错的后果从"答得不好"变成"**做了事**"。⚠️ 没有任何自动化判据，只能人工冒烟。
+6. **`test_registry_has_no_write_tools` 那份逐名 ban 名单被改写之后**，
+   「四个名字」这道**很硬的**护栏就只剩「不变式」了。这是**合法的代价**（不变式覆盖面更广），
+   但要承认：**判据从"点名"变成了"性质"**，性质判据的失效形态是**漏掉一个没想过的性质**。
+7. **闸门 B 若按 §8.2 改，`_WRITE_OK` 的成员资格就成了全平台唯一的"能写什么"清单** ——
+   而它有**两个消费方在别的模块**（`api/routes_approval.py` 那条审批通道）。
+   ⇒ 改它等于**同时改 NL2SQL 那条既有路径**，这一点必须写进 §8.3 那个拍板里。
+
+---
+
+## §10 施工顺序（每步可回退）
+
+| # | 动作 | 之后 pytest | 前置 | 状态 |
+|---|---|---|---|---|
+| 0 | 基线：`test_agent_*` / `test_mcp_ext_*` / `test_module_routes_coverage` | 全绿 | — | ✅ 全绿 |
+| 1 | `registry.py` 加 `write_op` 字段（**默认 `""`**）+ `tools.py` 加 `WRITE_OPS` | 全绿（**此时无人读它**） | — | ✅ |
+| 2 | 三条反写工具用例**先重写**（§5.3）⇒ 此时仍全绿（注册表还没写工具） | 全绿 | — | ✅ 实际改了 **5 处**，见 §14.2 |
+| 3 | `space_toggleable` 放宽（§5.1）+ `builtin_tool_catalog` 同一处 | 全绿 | 1、2 | ✅ 两者本来**就共用**这一个函数，未新增第二处 |
+| 4 | **P1 `schema_reindex`**（照 §4.7.1 四条 + §4.1 两条补充） | 新用例先红后绿 | 3 + **迁移已跑** | ✅ 18/18 变异红，见 §14.4 |
+| 5 | 人工冒烟（§11.4）① | — | 用户重启 :8000 | ⏳ **等用户** |
+| 6 | **P2 `crawl_run`**（照 §4.2） | 新用例先红后绿 | 5 | ✅ **已施工**（另立批次，见 [`agent-crawl-run-tool-design.md`](agent-crawl-run-tool-design.md) §14）；15/15 变异红。⚠️ 那份推翻本 §4.2 的**两处**判断：「可直译」是**错的**（它 §2.3）、`_NEXT_STEP` 那句**要管**（它 D6） |
+| 7 | 人工冒烟 ② | — | **用户重启 :8000** + 🔴 **`alembic upgrade head`** | ⏳ 等用户 |
+| 8 | 设计文档收口 + 更新 `docs/agent-tools-design.md` §11 的「另立批次」那一行 | — | 4–7 | ✅ 本 §14 即此项；P2 完工后两份状态行**又各同步过一次** |
+| 9 | **P3 `extraction_run`** | — | 🔴 **R5 修好**（另立项） | ⏸ |
+| 10 | **P4 写 SQL** | — | 🔴 §8.3 三个后果拍板 | ⏸ |
+
+✅ **每步都能单独回退**（1–3 是纯机制、4/6 各是一个工具，互不依赖）。
+
+⚠️ **步 4 的「迁移已跑」这一前置实际不成立** —— 见 §14.1：HITL 的表在这批代码里**今天是死的**，
+但施工与验证**全都不依赖它**（用例不落库、纯内存断言），所以没有恢复成阻塞。**步 5 破功的时候先查这条。**
+
+---
+
+## §11 验证
+
+命令：`PYTHONPATH=src .venv/bin/python -m pytest <file> -q --no-cov`（**`--no-cov` 必须**）。
+
+### 11.1 头条：**不变式先红后绿**（本仓铁律：没红的用例是空用例）
+
+逐条变异，**每条都必须变红**：
+
+| # | 变异 | 期望红 |
+|---|---|---|
+| 1 | 往注册表塞 `readonly=False, needs_approval=False` 的工具 | 「通行证 = `needs_approval`」那条 |
+| 2 | 往注册表塞 `readonly=False, write_op="delete"` | 「必须在 `WRITE_OPS` 内」那条 |
+| 3 | `space_toggleable` 改回 `return bool(spec.readonly)` | 装配层那条（写工具装不上） |
+| 4 | `space_toggleable` 改成 `return True` | chip 名单那条（装上了却没 chip） |
+| 5 | `schema_reindex` 的 `replayable` 改成 `False`（或 `crawl_run` 的改成 `True`） | §6 表逐工具核对那条 |
+| 6 | `crawl_run` 的 `needs_approval` 改成 `False` | 通行证那条 |
+| 7 | `crawl_run` 的 handler 把 `fetch_limit=0` 发出去 | 「0 = 未指定」那条 |
+| 8 | 写工具的 description 带一个真实库名 | 「不含租户内容」那条 |
+
+⚠️ 变异**本身必须先合法**（本仓踩过：插在 400 路径执行不到的位置 ⇒ 它什么都没测）。
+
+### 11.2 HITL 接线（本批的真价值）
+
+- `crawl_run` 被调用 ⇒ 任务转 `waiting_human` + `agent_task_decisions` 有 `pending` 行 +
+  该步是 `STEP_AWAITING`；**批准前那个端点一次都没被调到** —— 照 `tests/test_agent_loopback.py:68-92`
+  的既有写法：`monkeypatch.setattr(loopback.httpx, "AsyncClient", …)` 换上一个**把请求记进 `calls`**
+  的假客户端 ⇒ 断言 `calls == []`。（⚠️ 本仓不用 `respx`，别引新依赖。）
+- 批准 ⇒ 端点被调 **1 次**；拒绝 ⇒ 端点**0 次**，且模型收到的文本含「被拒绝、别重试」。
+- 🔴 **`replayable=False` 的工具在中断恢复后不重放**（这条就是 D3 那个双写闸门）。
+
+### 11.3 定向回归
+
+`test_agent_*`（全部）· `test_agent_control.py` · `test_mcp_ext_*`（全部）·
+`test_module_routes_coverage.py` · `test_mcp_import_boundary.py`。
+⚠️ **既有红（非本批）**：`test_model_pool.py` 与 `test_extraction_hardening` **同跑必红**。
+
+### 11.4 人工冒烟（用户重启 :8000 后）
+
+① 问「表结构变了，重建一下索引」⇒ 应出现**待决卡片**（不是直接执行）⇒ 批准 ⇒ 回「重建完成」；
+② 问「帮我跑一轮 XX 采集源」⇒ 待决卡片 ⇒ 批准 ⇒ 回 run_id；**再问一次同一个源**（趁在跑）
+⇒ 应回 409 且**不重试**、改用查进度；
+③ 用 **viewer** 账号问 ② ⇒ 应回「你的角色不够」而**不是**"平台故障"（验 §7.3）；
+④ 超管门户的「内置工具」chip 里**应出现**写工具，且**能停用**（验 §5.2）；
+⑤ 停用 `crawl_run` ⇒ 对话里模型看不见它（验闸门 A 与停用表同源）。
+
+---
+
+## §12 待用户拍板
+
+| # | 事项 | 我的建议 | 状态 | 不批的后果 |
+|---|---|---|---|---|
+| 1 | **门户 chip 是否允许停用写工具**（§5.2） | **允许**（停用是收紧，方向安全） | ✅ **已按建议落地**（`space_toggleable` 一处判据，自动生效） | 超管无法在不改模块的情况下拦住某个写工具 |
+| 2 | **`WRITE_OPS` 是否只放 `create`/`update`**（§5.5） | **只放这两个** | ✅ **已按建议落地**（§14.4 有两道用例钉住） | 放 `delete`/`ddl` ⇒ 与用户口径直接矛盾 |
+| 3 | 🔴 **闸门 B 两条路是否一起收紧**（§8.3） | **一起收紧**（同一平台一套口径） | ⏳ **待拍板**（本批一行未改） | 两边口径不同 ⇒ 用户眼里的"管理员"有两套规则 |
+| 4 | **`crawl_run` 是否现在做**（§13 那次判「缓」的理由已消失） | **做**（P1 之后） | ✅ **已施工**：方案见 [`agent-crawl-run-tool-design.md`](agent-crawl-run-tool-design.md)，用户 2026-09-25 采纳其 §11 五条（4 除外），施工记录在该文件 **§14** | 维持现状：一句话触发采集仍然做不到 |
+| 5 | **P3 提取是否先修 R5**（§4.3） | **先修 R5 再谈工具** | ⏳ 待拍板 | 直接上 = N 倍 LLM token |
+| 6 | **写 SQL 要不要做**（§8.3 第 3 条四问） | **暂不做** | ⏳ 待拍板 | — |
+| 🆕 7 | **幂等的写工具要不要也强制人工确认**（§14.3 发现一） | 本批**保持 `True`**（闸门结构要求），但要改确认文案 | ✅ **按建议落地**（两半都落了）：①**弹**——`needs_approval` 一律 `True` 不动；②**文案分两档**——`TaskCard` 按 `replayable` 说「可以重放」/「不可撤销」，施工记录见 [`agent-crawl-run-tool-design.md`](agent-crawl-run-tool-design.md) **§11.3 + §14.2**。⚠️ ①面 `mcp/server.py:119` 对同一能力**刻意不弹**，这个**两边口径相反**的事实**仍然成立**（本仓有意为之的两个受众，不是遗漏）——若要统一，那是另一条待办 | — |
+
+---
+
+## §13 本批**不做**（诚实清单）
+
+- ⛔ **不为「删」开任何档位**（连超管也没有，见 §1.2 / §8）
+- ⛔ **不设计写 SQL**（§4.4 / §8.3）
+- ⛔ **不修 R5**（提取提交端点的幂等，**单独立项**）
+- ⛔ **不修 `needs_approval` 的降级路径**（§7.1，只登记）
+- ⛔ **不动 ①面**（`/mcp` 13 个工具）与 **③面**（外部能力包）
+- ⛔ **不改 `readonly` 字段的语义**（D4 用 `write_op` 正交解决）
+- ⛔ **不加新的 DB 表 / 迁移**（HITL 的表已经在了）
+- ⛔ **不做「回滚」**（写工具的回滚语义 = 各自端点的既有语义，本批不新增）
+
+---
+
+## §14 施工记录（P1，2026-09-25）
+
+### 14.1 落地了什么
+
+| 文件 | 改动 | 说明 |
+|---|---|---|
+| `agent/registry.py` | `ToolSpec` 加 `write_op: str = ""` | 末位字段 + 属性 docstring；**与外部能力包的 `side_effect` 无关**（D24：形式像、地位相反） |
+| `agent/tools.py` | `WRITE_OPS = frozenset({"create", "update"})` | `delete` / `ddl` **刻意不在**；§14.4 有两道用例钉它 |
+| `agent/tools.py` | `space_toggleable` 放宽 | `readonly or (needs_approval and write_op in WRITE_OPS)` |
+| `agent/tools.py` | 新 handler `_schema_reindex` + `SCHEMA_REINDEX` 规格 + 进 `TOOL_REGISTRY` + `build_tools` 的 nl2sql 分支 | |
+| `agent/tools.py` | `TOOL_TIMEOUT_SETTING["schema_reindex"]` | 外层 150s |
+| `agent/loopback.py` | `_INNER_TIMEOUT_SETTING` + `inner_timeout(tool)`，`fetch_json` 改用它 | 内层 120s |
+| `config.py` | `agent_tool_schema_index_timeout=120.0` / `agent_tool_schema_index_outer_timeout=150.0` | 见 §14.3 发现一 |
+| `frontend-agent/src/lib/tool-labels.js` | `schema_reindex: '重建表索引'` | |
+| `frontend-agent/src/views/ToolsView.vue` | 新增第四态「写操作」 | 🔴 **修的是一个真缺陷**，见 §14.3 发现三 |
+| `frontend-agent/src/components/AgentConfigPanel.vue` | 只改注释（那段「今天永远亮着」的预言已作废） | 逻辑零改动 |
+| `src/octoever/static/agent-dist/` | 重建：`index.YdGGjWc8.js` | 内容哈希换名，`index.html` 同步 |
+
+**实测数字**：定向集 **193 passed**（§11.3 那六个文件）；广域 agent/mcp 回归 **900 passed**。
+⚠️ 后者里 `test_model_pool.py` 与 `test_extraction_hardening` 那条**既有红**未触发（没同跑）。
+
+### 14.2 用例改写：实际改了 **5 处**（§5.3 只列了 3 条）
+
+比设计稿多出来两处，**是因为跑了一次广域回归才发现的**（不是设计稿数错了）：
+
+| 原用例 | 改成 | 为什么 |
+|---|---|---|
+| `test_registry_has_no_write_tools` | `test_registry_write_tools_all_pass_the_approval_gate` + `_NEVER_ASSEMBLED` 哨兵 | 原用例断的是「注册表里没有写工具」，而那句现在**恒假**；换成"每一个写工具都必须两把钥匙齐全"，并把「任意 SQL / 删 / DDL」的名字形式收成一张**禁止表**（触发它就强制回头重读 §12） |
+| `test_build_tools_filters_non_readonly` | 参数化 `test_build_tools_gate_needs_both_keys`（4 例） | 4 例分别钉：①只读⇒装配 ②写但无 `write_op`⇒不装配 ③`write_op="delete"`⇒不装配 ④**两把钥匙齐全⇒必须装配**（④是新的，原用例没有"必须装上"这一面） |
+| `test_builtin_tools_are_replayable` | `test_builtin_tools_declare_repeatability_explicitly` | 逐条**显式**断言，而不是靠 `all()` 兜 |
+| `test_agent_api.py` 里 `all(t["readonly"])` | `[t["name"] for t in … if not t["readonly"]] == ["schema_reindex"]` | 原断言是"全部只读"，恒假；换成**点名清单**（多一个写工具就得改这一行，改的时候必须想一次） |
+| `test_configurable_excludes_write_tools` | `test_configurable_includes_only_tools_that_can_be_assembled` | 三条子断言：无钥匙的写工具**不进**、`write_op="delete"` **不进**、有钥匙的写工具**进**，且 `readonly` 如实回吐 |
+
+⛔ **一条断言都没删** —— 每一条都是语义变了所以重写（本仓铁律）。另有 `MODULE_BUILTINS` 夹具、`_BUILTIN` 名单、计数 9/8/10 等**同一批的连带修改**。
+
+### 14.3 四条新发现（施工中冒出来的，设计稿没预见）
+
+**发现一：内层超时必须单配一档，而原稿只提了外层。**
+`/api/v1/schema/index` 是**同步阻塞**的（每张表 embed 一遍再 upsert），默认 30s 内层读超时在大库上**必然先到**，
+而先到的那一方决定模型看到哪句话 —— 内层先到 ⇒ 模型看到「平台内部接口调用失败（网络或超时）」，
+**而服务端其实还在正常跑**（一个把"慢"报成"坏"的假故障，还会诱发模型换个说法重试）。
+⇒ 新增 `agent_tool_schema_index_timeout=120s`（内）/ `agent_tool_schema_index_outer_timeout=150s`（外），
+仍严格小于 `agent_total_timeout=240`，保住「外层 > 内层」那条不变式。
+🔴 内层档与 `agent_tool_schema_timeout`（60s，`schema_describe` 用的）**同名不同物**，`config.py` 里已写清；
+失败模式很阴 —— **大库第一次重建必失败、小库永远全绿**。
+⇒ `inner_timeout()` 抽成唯一实现，用例必须调它（自己写死 30s 去比外层的用例，在新工具上是**空用例**）。
+
+**发现二：`MCP` 侧对同一个能力**刻意**不弹确认，两边口径今天是反的。**
+`mcp/server.py:119` 明文：不给 `schema_reindex` 挂确认，理由是「它非破坏且幂等，加上只会训练用户『闭眼点确认』」。
+而 agent 侧 `needs_approval=True` 是**闸门结构的硬要求**（`space_toggleable` 的两把钥匙之一，去掉就等于不许装配）。
+⇒ 同一个能力，①面不弹、②面弹。本批**保持 `True`**（不给闸门开后门），但确认卡片上的文案是**无条件**的
+「不可撤销」—— 对幂等工具是**假描述**。⇒ §12 第 7 条等拍板（两条路：改文案，或让闸门认幂等）。
+
+**发现三：`ToolsView.vue` 会把新工具标成「未声明只读性」—— 已修。**
+`side_effect` 是**外部能力包**的字段，内置工具恒为空串 ⇒ 原回退分支 `t.readonly ? 只读 : unknown`
+把 `readonly=false` 的内置写工具直接落到 `unknown`，在「可用能力」屏上显示成一个**看起来像平台配错了**的标记。
+⇒ 加第四态 `builtin_write = {label:'写操作'}` 与一行说明（点它会发生什么）。**这是本批引入的真缺陷，不是既有 bug。**
+
+**发现四：`AgentConfigPanel.vue` 那段「今天永远亮着」的预言兑现了。**
+上一版注释写着「能进这一栏的工具必然只读 ⇒ 高危标永远画不出来」。
+本批**前端一字未改**，那个橙标就自己亮了（判据在后端）。⇒ 注释改写为记录这次兑现，
+并写明 🔴 **那一栏的勾选框绝不能替代 HITL 批准**（一个是"能不能被 agent 用"，一个是"这次要不要放行"）。
+
+### 14.4 变异验证：**18/18 全红**
+
+脚本 `/tmp/write_tools_mutate.py`（18 条，覆盖 `tools.py` / `loopback.py` / `config.py` / `routes_agent.py`），
+全部落到 §5.1 / §5.5 / §14.3 的判据上，其中：
+
+- `space_toggleable` 改回 `return bool(spec.readonly)` ⇒ 装配用例红
+- `space_toggleable` 改成 `return True` ⇒ chip 名单用例红
+- `WRITE_OPS` 里加 `"delete"` ⇒ 红
+- `_schema_reindex` 的 0 张表当成功报 ⇒ 红（🔴 这条**我第一版的断言是空的**：`"重建完成" not in out or "0" in out`
+  会被"0 张表也报成功"的变异蒙混过去，因为它同时含 `"0"`。**在跑之前**改成按分支逐句点名断言）
+- `fetch_json` 改回硬编码 `settings.agent_tool_loopback_timeout` ⇒ 内层档用例红
+- 内层/外层数字对调 ⇒ 不变式用例红
+
+✅ 5 个文件从 `/tmp` 备份**逐字节 `cmp` 校验还原**（⛔ 全程没用过 `git checkout`）。
+
+### 14.5 本批**没做**（与 §12 一一对应）
+
+> ⚠️ 下面是**本批（P1）收工当天**的清单。其中两条**已由紧随其后的 P2 批次结案**。
+
+- ✅ ~~📐 **P2 `crawl_run`**~~ —— **2026-09-25 施工完成**（用户拍板「做，先出设计方案」→
+  「按你的建议改一版」）：方案与施工记录见
+  [`agent-crawl-run-tool-design.md`](agent-crawl-run-tool-design.md)（它 §14）。
+  🔴 那份核代码时推翻本稿两处判断，见它 §2.3 / D6。
+- ⏸ **闸门 B 收紧**（§8）—— 一行未改
+- ✅ **「不可撤销」文案 / 幂等写工具要不要弹确认**（§12 第 7 条）—— 由 P2 一并结案：
+  `needs_approval` 保持 `True`（闸门结构要求），文案按 `replayable` **分两档**
+  （`TaskCard.vue`，见那份 §11.3）。⚠️ ①面**刻意不弹**这一事实仍在。
+- ⏸ **人工冒烟**（步 5）—— 🔴 **依赖用户重启 :8000**，且 ⚠️ **`alembic upgrade head` 不跑的话 HITL 整条路径是死的**：
+  `loop.py:1082` 的 `controllable = bool(task_id and store is not None)` 要求有任务行，
+  而待决表来自 `bb22cc33dd44` —— **表不存在 ⇒ `add_decision` 失败 ⇒ `ApprovalUnavailable`**。
+  本批的**施工与验证都不依赖它**（用例纯内存断言），所以没有卡住。
+- ✅ 记忆已更新（`agent-write-tools-gate-and-p1`）
+- ⏸ **提交 / 推送**（**均未做**；推送不可逆且对外，**要用户明确点名才推**）
+
+---
+
+## 附：与既有文档的关系
+
+- `docs/agent-tools-design.md` **§4.7** —— 🔴 **本稿的前提，原文有效，不重写**。
+  两张代价表、P1 动手清单、`_prune_stale_cache` 那条勘误、超时档那条 ⚠️ 全部沿用。
+  本稿只补：`MODULE_BUILTINS` 归属、`TOOL_TIMEOUT_SETTING` 单配一档。
+- `docs/agent-tools-design.md` **§11 的「P1 / P2 另立批次」** —— **本稿就是那个批次**。
+  ✅ **已回指 + 已同步**（2026-09-25，P2 完工后**二次更新**）：那一行现在写成「**P1 与 P2 都已施工**」
+  并分别链到本文件与 [`agent-crawl-run-tool-design.md`](agent-crawl-run-tool-design.md)；
+  该文件开头的状态行同步改过（原文「P1 / P2 仍未开始」→「P2 未开工」→「都已施工」）。
+- `docs/agent-tools-design.md` **§13 拍板 3（`crawl_run` 缓）** —— 本稿 §12 第 4 条**请求重开**，
+  理由：那次"缓"的唯一条件是「等 HITL 上线」，**HITL 已随 v0.117.0 落地**。
+- `docs/agent-cockpit-stage2-design.md` —— `needs_approval` / `replayable` 的**契约原文在
+  `agent/registry.py:101-130`**，本稿 D3 / §6 / §7.1 全部照它写。
+- `docs/mcp-server-design.md` —— ①面**不动**；但 `server.py:397` / `:427` 那两条写工具
+  是**最好的参照实现**（description 的写法可直接直译），R5 那段是**本稿 P3 阻塞的唯一依据**。
+- `docs/agent-workbench-design.md` —— 左栏面板是**读面**，本批不改它；
+  但 §5.2 那个 chip 出现在**门户**，不在左栏。

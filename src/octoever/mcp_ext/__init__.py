@@ -58,3 +58,18 @@ NAME_MAX = 64
 #: 门户（`static/user.html`）是手写页、无法 import，**必然**镜像一份 —— 改动时两边一起改。
 def skill_key(server_id: str, skill_id: str) -> str:
     return f"{server_id}/{skill_id}"
+
+
+def parse_skill_key(key: str) -> tuple[str, str]:
+    """`skill_key` 的**逆运算**：`"<sid>/<kid>"` ⇒ `(sid, kid)`。**唯一实现**。
+
+    🔴 别在调用方就地 `key.split("/")`：那是**第二份**实现，而它与 `skill_key`
+    的漂移症状是「停用不掉 / 清不掉，且不报错」。需要"只拆两段"的地方一律走这里。
+    ⚠️ 两段各自的字符集都不含 `/`（`_parse_disabled_skills` 拒多段），
+    ⇒ `split("/", 1)` 唯一；非法形状（无 `/` / 空段）返回 `("", "")`，
+    ⛔ 不抛 —— 调用方多在**读路径**上（读到一个手改坏的库值不该让整屏 500）。
+    """
+    sid, sep, kid = key.partition("/")
+    if not sep or not sid or not kid:
+        return "", ""
+    return sid, kid

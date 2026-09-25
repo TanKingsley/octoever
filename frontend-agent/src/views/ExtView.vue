@@ -134,6 +134,17 @@
               <option value="business">含业务数据</option>
             </select>
             <input v-model="t.url_fields" placeholder="URL 类入参字段名（逗号分隔）" style="flex:1;min-width:150px">
+            <!-- 🔴 A2 搬家：能力包的定义面在「可用能力」屏（本屏只留**连接配置**）。
+                 这里是**跨屏**跳转，所以走 `app.pendingNewSkill` 而不是本屏的 ref ——
+                 目标屏挂载时读一次就清空（见 `ToolsView.onMounted`）。
+                 ⚠️ `v-if="app.moduleOn"`：模块关掉时**根本没有「可用能力」这一屏**，
+                 留着这个按钮就是指向空气（点了什么都不发生，用户以为坏了）。
+                 ⚠️ 还要 `t.name` 非空：空名的行是"刚点开还没填"，跳过去只会预填一个空工具名。 -->
+            <button v-if="app.moduleOn && t.name" class="ext-btn" style="margin-left:auto"
+                    title="去「可用能力」屏给这个远端工具建能力包"
+                    @click="newSkillFor(s.id, t.name)">
+              <span v-html="Icons.plus"></span> 新建能力包
+            </button>
             <span v-if="s.toolReasons[t.name]" class="ext-reason">{{ s.toolReasons[t.name] }}</span>
             <div v-if="s.toolNotes[t.name]" class="ext-note">{{ s.toolNotes[t.name] }}</div>
           </div>
@@ -146,73 +157,18 @@
 
         <div v-if="s.probeMsg" class="ext-msg" :class="s.probeOk ? 'ok' : 'err'">{{ s.probeMsg }}</div>
 
-        <!-- ── 能力包（⑥）──────────────────────────────────────────────
-             一个远端工具可以被封装成 **N 个**能力包（不同的说明 / 入参规矩 / 结果收尾），
-             每个包在空间侧单独授权。工具名从 `mcp__<服务id>__<远端名>` 变成
-             `mcp__<服务id>__<能力包id>`。
-             ⚠️ 本屏只列**已经配好的**包。一个远端工具**没有**任何包 ⇒ 它不会被装配
-             （这是有意的：远端新增工具不再自动变成可调工具）。 -->
-        <div class="ext-sk">
-          <div class="ext-sk-bar" @click="toggleSk(s.id)">
-            <span v-html="Icons.tool"></span>
-            <strong>能力包</strong>
-            <span class="ext-dim">{{ s.skills.length }} 个<template v-if="enabledCount(s)"> · {{ enabledCount(s) }} 个启用</template></span>
-            <span v-if="orphanCount(s)" class="ext-badge warn">
-              <span v-html="Icons.alert"></span> {{ orphanCount(s) }} 个指向的远端工具已不存在
-            </span>
-            <span class="ext-sk-chev" :class="{ open: skOpen[s.id] }" v-html="Icons.chevronRight"></span>
-          </div>
-
-          <div v-if="skOpen[s.id]" class="ext-sk-list">
-            <div v-if="!s.skills.length" class="ext-dim" style="padding:4px 0 8px">
-              还没有能力包 —— <strong>没有包的工具不会被装配</strong>。先点「检测」拿到工具清单，
-              再给要用的那个建一个包（可以建多个，各自配不同的说明与规矩）。
-            </div>
-
-            <!-- 🔴 `:key="sk.id"`，**不是下标** —— 后端保证 server 内 `id` 唯一、且非空
-                 （新建只能走弹窗，所以列表里永远是已定名的包）。用下标的话删掉中间一个包
-                 会让 DOM 被复用给下面那一行，勾选框/焦点落在错误的包上。
-                 ⚠️ id 编辑态是**禁用**的（见 `ExtSkillForm`），所以 key 不会中途改。 -->
-            <div v-for="(sk, ki) in s.skills" :key="sk.id" class="ext-sk-row">
-              <label class="ext-toggle" :title="sk.enabled ? '停用这个能力包' : '启用这个能力包'">
-                <input type="checkbox" v-model="sk.enabled"><span></span>
-              </label>
-              <code class="ext-sk-id">{{ sk.id }}</code>
-              <span class="ext-dim">→ {{ sk.tool }}</span>
-              <span v-if="sk.name" class="ext-sk-name">{{ sk.name }}</span>
-              <span v-if="isOrphan(s, sk)" class="ext-badge warn"
-                    :title="'远端的发现结果里已经没有 ' + sk.tool + ' 了 —— 这个包不会被装配（远端恢复后会自动回来，别急着删）'">
-                <span v-html="Icons.alert"></span> 远端已无此工具
-              </span>
-              <span class="ext-sk-flags">
-                <span v-if="hasRules(sk)" class="ext-badge" title="配了入参规矩">规矩</span>
-                <span v-if="hasPost(sk)" class="ext-badge" title="配了结果收尾">收尾</span>
-                <!-- 🆕 阶段 2：这两个旗标必须在**列表上**看得见。藏在编辑弹窗里的话，
-                     「这个工具的每次调用都会停下来问人」这件事只对刚配过它的人可见。 -->
-                <span v-if="sk.needs_approval" class="ext-badge warn"
-                      title="每次调用都会先停下来等人确认（在对话里出待决卡片）">需确认</span>
-                <span v-if="sk.replayable" class="ext-badge"
-                      title="被暂停/终止打断后，恢复时会重新调用一次">可重放</span>
-              </span>
-              <span class="ext-title-actions">
-                <button class="ext-btn" @click="editSkill(si, ki)">
-                  <span v-html="Icons.edit"></span> 编辑
-                </button>
-                <button class="ext-btn danger" @click="delSkill(si, ki)" title="删掉这个能力包（保存后生效）">
-                  <span v-html="Icons.trash"></span>
-                </button>
-              </span>
-            </div>
-
-            <div v-if="dupHint(s)" class="ext-sk-hint">
-              ⚠️ {{ dupHint(s) }} —— 同一个远端工具挂多个启用中的能力包时，<strong>模型是照着各自的说明来选的</strong>。
-              请确认这些说明彼此<strong>互斥且可判别</strong>（哪句话该用哪个包），否则它会在两者间随机挑。
-            </div>
-
-            <button class="ext-btn" style="margin-top:7px" @click="addSkill(si)">
-              <span v-html="Icons.plus"></span> 新建能力包
-            </button>
-          </div>
+        <!-- ── 能力包：**编辑面已搬到「可用能力」屏**（A2 步 5）──────────────
+             🔴 本屏**只剩连接配置**（地址 / 凭据 / 环境变量 / 工具勾选与数据出境口径）。
+             搬家理由见 `docs/agent-workbench-design.md` §11；一句话：本屏回答的是
+             "连不连得上"，而能力包回答的是"模型看得见什么、怎么用"，
+             两件事的**读者与出错时的排查路径都不一样**。
+             ⛔ 别再在这里加任何能力包的读/写面：一份配置两个编辑入口，
+             谁最后保存谁赢，而输的那边**不报错**。 -->
+        <div class="ext-dim" style="margin-top:10px">
+          能力包（把某个远端工具封装成模型可见的工具 —— 说明 / 入参规矩 / 结果收尾 / 需确认 / 可重放）
+          已移到<strong>「可用能力」</strong>屏。上面每行的「新建能力包」按钮会带你过去并预填这个工具。<br>
+          ⚠️ 一个远端工具<strong>没有</strong>任何能力包 ⇒ 它不会被装配（有意的：远端新增工具不会自动变成可调工具）。
+          各行的启用/停用与孤儿状态也都在那一屏看。
         </div>
       </div>
 
@@ -225,13 +181,7 @@
       <div v-if="msg" class="ext-msg" :class="msgOk ? 'ok' : 'err'">{{ msg }}</div>
     </template>
 
-    <!-- 能力包编辑弹窗（⑥）。`v-if` 挂载 —— 本仓零 modal 依赖。 -->
-    <ExtSkillForm v-if="skEdit"
-                  :server-id="cfg.servers[skEdit.si] ? cfg.servers[skEdit.si].id : ''"
-                  :skill="skEdit.ki === null ? null : cfg.servers[skEdit.si].skills[skEdit.ki]"
-                  :remote-tools="skillToolOptions(skEdit.si)"
-                  :param-hints="cfg.servers[skEdit.si] ? (cfg.servers[skEdit.si].paramHints || {}) : {}"
-                  @save="onSkillSave" @cancel="skEdit = null" />
+    <!-- 能力包编辑弹窗已随编辑面搬到「可用能力」屏（A2 步 5）。 -->
   </div>
 </template>
 
@@ -239,7 +189,6 @@
 import { ref, computed, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
-import ExtSkillForm from '../components/ExtSkillForm.vue'
 
 const app = useAppStore()
 
@@ -250,15 +199,6 @@ const saving = ref(false)
 const probing = ref({})
 const status = ref({})
 const cfg = ref({ enabled: false, allowText: '', servers: [] })
-/* ⑥ 孤儿能力包：`{<服务id>: [{skill_id, remote_tool}, ...]}`，只有**有孤儿**的服务出现。
-   来自 `GET` 的**顶层** `orphans`（不进 `status` —— 见后端 `loader.orphans_by_server` 的注释：
-   要给全部服务逐个比对发现缓存，而 `status()` 在每次问答的装配热路径上）。 */
-const orphans = ref({})
-/* 能力包折叠区的展开态（`{<卡片下标>: bool}`）。本仓无 accordion 组件 ⇒ 一个 `ref` 记下来，
-   不引组件库。 */
-const skOpen = ref({})
-/* 正在编辑的能力包：`{si, ki}`（`ki === null` = 新建）。 */
-const skEdit = ref(null)
 
 /* 🔴 走 `computed` 而不是在模板里写 `status.xxx || []`/`?.`：
    ① 键**可能整个不在**（后端回退到旧版本、或端点回了个更窄的形状）——
@@ -283,34 +223,17 @@ function newServer(over) {
   return Object.assign({
     id: '', url: '', enabled: true, credentials_set: false,
     headers: [], tools: [], toolReasons: {}, toolNotes: {}, probeMsg: '', probeOk: false,
-    skills: [],
     /* 🔴 `paramHints` = **只活在这一个会话里的提示**，`{工具名: [{name, required}]}`。
        它**绝不进 `save()` 的载荷**（`save()` 是逐字段映射，这里不加映射就出不去），
        也**不落库** —— 它是对方**这一刻**的入参清单快照，存下来就是第二份事实源、
-       必然与对方漂移。第 398 行那条注释说的就是这件事。
-       用途只有一个：能力包的「入参规矩」写参数名时给个候选 + 一句"没有这个参数"的提醒。 */
+       必然与对方漂移。
+       ⚠️ 步 5 搬家后它在本屏**已经没有消费者**了：能力包表单搬到了「可用能力」屏，
+       而那边的入参提示是**试跑端点现取**的（`run_skill_once` 回的 `args_hints`，
+       比这里"上次探针那一刻"的快照更新）。留着这份计算是**有意**的：探针结果里的
+       工具清单本身就是本屏要展示的东西，而 `paramsOf` 只是顺手把同一份 schema 解一遍；
+       真正该删的是"拿它当语义输入"这件事 —— 已经没有了。 */
     paramHints: {},
   }, over || {})
-}
-
-/* 能力包的读入。🔴 **一个字段都不能漏**：这里是"编辑→保存"的往返，
-   漏掉的字段会在管理员点一次保存之后被后端归一成空值（静默丢掉一段配置）。
-   ⚠️ `rules` / `post` 原样带过去（表单组件负责把它们编回同一形状）。 */
-function skillFromApi(sk) {
-  return {
-    id: sk.id || '', tool: sk.tool || '', enabled: sk.enabled === true,
-    name: sk.name || '', icon: sk.icon || '', description: sk.description || '',
-    allow_args: [...(sk.allow_args || [])], deny_args: [...(sk.deny_args || [])],
-    /* 🆕 阶段 2 的两个旗标。🔴 它们**必须**在这条往返里（这里 + `ExtSkillForm._init`
-       + `ExtSkillForm.submit` + 下面的 `save()` 载荷，四处缺一不可）：
-       保存是「整份 `skills` 全量发」，而后端对每个包跑 `_norm_skill` ——
-       严格 `raw.get(k) is True` ⇒ **缺键就是 `false`**。少写一处的表现是
-       「管理员点一次保存，刚配好的人工确认**静默消失**」，而保存成功、提示是绿的。 */
-    needs_approval: sk.needs_approval === true,
-    replayable: sk.replayable === true,
-    rules: JSON.parse(JSON.stringify(sk.rules || {})),
-    post: JSON.parse(JSON.stringify(sk.post || {})),
-  }
 }
 
 function fromApi(d) {
@@ -326,7 +249,9 @@ function fromApi(d) {
         return { name: n, enabled: t.enabled === true, data_egress: t.data_egress || '',
                  url_fields: (t.url_fields || []).join(', ') }
       }),
-      skills: (s.skills || []).map(skillFromApi),
+      /* ⚠️ **不再读 `s.skills`**（步 5 搬家）：能力包的编辑面在「可用能力」屏，
+         而 `save()` 也不再发 `skills` 键 ⇒ 这里读了也没人用。
+         🔴 但**别顺手把 `skills` 键从 `save()` 的载荷里"补"回来** —— 见 `save()` 那段。 */
     })),
   }
 }
@@ -368,7 +293,6 @@ async function load(refresh = false) {
     const d = await r.json()
     cfg.value = fromApi(d)
     status.value = d.status || {}
-    orphans.value = d.orphans || {}
     state.value = 'ok'
   } catch (e) {
     if (refresh) {
@@ -381,42 +305,18 @@ async function load(refresh = false) {
   }
 }
 
-/* ── 能力包（⑥）──────────────────────────────────────────────────────
-   列表上的这些计算都不落库：`skills` 原样进 `save()` 的载荷，后端归一后回读。 */
+/* ── 能力包：**全部搬去「可用能力」屏**（步 5 / A2）────────────────────
+   这里留的是**出站口**：每行裸工具一个「新建能力包」，跳过去并预填工具名。 */
 
-/* 🔴 用**服务 id**当键，不用数组下标：`load()` 会整份换掉 `cfg.servers`，
-   下标含义随时会变 ⇒ 展开状态会挂到另一个服务上（用户看到的是"我展开的这屏自己合上了"）。
-   同一个坑本仓踩过：站点下拉的「首次选站丢选」就是下标/身份混淆。 */
-function toggleSk(sid) { skOpen.value = { ...skOpen.value, [sid]: !skOpen.value[sid] } }
-
-function enabledCount(s) { return (s.skills || []).filter(x => x.enabled === true).length }
-
-/* 孤儿：包指向的远端工具**这一轮发现结果里没有**。信号来自服务端
-   （`orphans`），前端**不自己推断** —— 它必须区分"远端没这个工具了"与
-   "我们还没连上过"，后者不该被标成孤儿（管理员会照着一个假信号删掉正确的配置）。 */
-function isOrphan(s, sk) {
-  return (orphans.value[s.id] || []).some(o => o.skill_id === sk.id)
-}
-function orphanCount(s) { return (orphans.value[s.id] || []).length }
-
-function hasRules(sk) { return Object.keys(sk.rules || {}).length > 0 }
-function hasPost(sk) { return Object.keys(sk.post || {}).length > 0 }
-
-/* D14：同一个远端工具下**有 ≥2 个启用中的**包 ⇒ 一句存在性提示。
-   🔴 只做存在性，**不做描述相似度检测**（那会变成"平台猜你的意图"，
-   而猜错的代价是管理员按它的建议改坏一个本来正确的说明）。 */
-function dupHint(s) {
-  const byTool = {}
-  for (const sk of (s.skills || [])) {
-    if (sk.enabled === true) byTool[sk.tool] = (byTool[sk.tool] || 0) + 1
-  }
-  const n = Object.values(byTool).filter(c => c >= 2).length
-  return n ? `有 ${n} 个远端工具挂了多个启用中的能力包` : ''
+/* 🔴 跨屏传参走 store，⛔ 不走 `activeTab` 之外的深链 —— 本模块的 tab 早已
+   收成纯内存状态（D25 修订把 hash/query 路由删干净了），再造一条深链
+   等于把"能从地址栏进到某一条能力包"重新发明一遍。
+   目标屏挂载时读一次就清空（见 `ToolsView.onMounted`）。 */
+function newSkillFor(sid, tool) {
+  app.pendingNewSkill = { server_id: sid, tool }
+  app.activeTab = 'tools'
 }
 
-/* 表单里"远端工具"下拉的候选 = 这个服务**已发现**的工具名（探针把结果写进 `s.tools`）。
-   ⚠️ 只有这一份事实源：另存一份发现结果必然与工具行漂移。没检测过的服务候选为空，
-   表单那边有"手填"这一条兜底（否则在空白下拉框前连一个包都建不出来）。 */
 /* JSON Schema（MCP 的 `input_schema`）→ `[{name, required}]`。
    ⚠️ 判据宽松：对方给的 schema 未必规范（`properties` 可能没有、`required` 可能是 null），
    任何取不到的情况一律**返回空数组**——调用方把空数组当"不知道"，回落成自由填写，
@@ -427,36 +327,11 @@ function paramsOf(schema) {
   return Object.keys(props).map(n => ({ name: n, required: req.has(n) }))
 }
 
-function skillToolOptions(si) {
-  const s = cfg.value.servers[si]
-  return s ? (s.tools || []).map(t => (t.name || '').trim()).filter(Boolean) : []
-}
-
-function addSkill(si) { skEdit.value = { si, ki: null } }
-function editSkill(si, ki) { skEdit.value = { si, ki } }
-
-function delSkill(si, ki) {
-  const sk = cfg.value.servers[si].skills[ki]
-  if (!confirm(`删掉能力包「${sk.name || sk.id}」？（保存后生效）`)) return
-  cfg.value.servers[si].skills.splice(ki, 1)
-  // 折叠区与"正在编辑"的下标都会因为这一行消失而错位 ⇒ 直接收起编辑态。
-  if (skEdit.value && skEdit.value.si === si) skEdit.value = null
-}
-
-function onSkillSave(sk) {
-  const { si, ki } = skEdit.value || {}
-  const list = cfg.value.servers[si].skills
-  if (ki === null) list.push(sk)
-  else list.splice(ki, 1, sk)
-  skEdit.value = null
-}
-
 function addServer() { cfg.value.servers.push(newServer()) }
 
 function delServer(i) {
   if (!confirm('移除这个外部服务？（保存后生效）')) return
   cfg.value.servers.splice(i, 1)
-  if (skEdit.value && skEdit.value.si === i) skEdit.value = null
 }
 
 async function probe(s, si) {
@@ -505,22 +380,18 @@ async function save() {
       body: {
         enabled: cfg.value.enabled === true,
         internal_host_allowlist: (cfg.value.allowText || '').split('\n').map(x => x.trim()).filter(Boolean),
+        /* ⛔ **绝对不要在这里补一个 `skills` 键**（步 5 / A2 搬家后）。
+           `config_store.save_config` 的语义是**按键在不在**分岔：
+           载荷**带** `skills` ⇒ 整体替换这个服务的能力包；**缺键** ⇒ 原样保留库里的。
+           ⇒ 本屏搬走编辑面之后**必须缺键**，这正是"我不编辑它，也不动它"的唯一正确表达。
+           🔴 反面：写 `skills: []`（或 `(s.skills || []).map(...)`，而 `s.skills` 已经没人填）
+           = 把平台**全部能力包删掉**，而保存返回 200、提示是**绿的**。
+           历史提醒：搬家前这里写的是「整份 `skills` 都要发」—— 那条现在是**反向指示**，
+           照着做就是删库。
+           ⚠️ 对称的坑在 `tools` 上更狠：那个键**没有**"缺键=保留"的保护 ⇒ 它必须继续整份发。 */
         servers: cfg.value.servers.map(s => ({
           id: (s.id || '').trim(), url: (s.url || '').trim(), enabled: s.enabled === true,
           headers: headersOf(s, false), tools: toolsOf(s),
-          // 🔴 ⑥：**整份 `skills` 都要发**。漏了它 = 后端按"载荷没带 skills"处理，
-          // 于是带过库里已有的（老形状则**合成**）—— 界面上的新建/删除/改名全部白做，
-          // 而保存是成功的、提示是绿的。
-          skills: (s.skills || []).map(sk => ({
-            id: (sk.id || '').trim(), tool: (sk.tool || '').trim(),
-            enabled: sk.enabled === true,
-            name: sk.name || '', icon: sk.icon || '', description: sk.description || '',
-            allow_args: sk.allow_args || [], deny_args: sk.deny_args || [],
-            // 🆕 阶段 2（见 `skillFromApi` 里那段：这四处少一处就是静默清掉旗标）
-            needs_approval: sk.needs_approval === true,
-            replayable: sk.replayable === true,
-            rules: sk.rules || {}, post: sk.post || {},
-          })),
         })),
       },
     })

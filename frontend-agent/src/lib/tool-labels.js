@@ -24,6 +24,17 @@ export const TOOL_LABELS = {
   sources_list:            '采集源列表',
   crawl_quota:             '今日采集额度',
   extraction_configs_list: '提取模板列表',
+  // 🆕 写工具批：**第一个写工具**。⚠️ 标签要让人一眼看出"它会改东西"，
+  // 别写成「Schema 索引」那种中性词 —— 步骤条上那一刻用户正在看的是
+  // 「要不要批准」，而这一步的真实动作是**重建索引**（可感知但幂等）。
+  // 🔴 真正的写操作警告**不靠这个标签**：那是 TaskCard 批准条的「不可撤销」tooltip。
+  schema_reindex:          '重建表索引',
+  // 🆕 P2：**第一个非幂等**的内置工具（`docs/agent-crawl-run-tool-design.md`）。
+  // ⚠️ 标签刻意用**动词短语 + 「一轮」**（不是「采集」这个名词）：步骤条上这一刻
+  // 用户看的是「要不要批准一次会真的打第三方站点的动作」，名词会读成"采集功能"。
+  // 🔴 与上一条同理：真正的警告**不靠这个标签**，它在 `TaskCard` 的批准条上，
+  // 而且那一处**分两档**（幂等说"可重放"、非幂等才说"不可撤销"）。
+  crawl_run:               '跑一轮采集',
 }
 
 export function labelOf(name) { return TOOL_LABELS[name] || name }

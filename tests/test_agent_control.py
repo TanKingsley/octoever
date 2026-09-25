@@ -472,28 +472,62 @@ def test_toolspec_defaults_are_fail_closed():
     assert spec.needs_approval is False
 
 
-def test_builtin_tools_are_replayable():
-    """**全部**内置工具都是只读 ⇒ 可重放。
+def test_builtin_tools_declare_repeatability_explicitly():
+    """每个内置工具都要**明写** `replayable`，且**按幂等性分档**——写工具必须挂闸门。
+
+    ## 口径变迁（两次，都是**语义变了**，不是断言删了）
+
+    1. 写工具批之前：三句连写（「只读 ⇒ 可重放 ⇒ 不需确认」）。那时注册表全只读，
+       中间那句**恒真**，所以它从来没在测任何东西。
+    2. 写工具批：注册表里出现了**幂等的**写工具（`schema_reindex`，
+       `readonly=False` 但 `replayable=True`）⇒ 改成「每个成员都 `replayable is True`」。
+    3. 🆕 P2：出现了**非幂等的**内置工具（`crawl_run`）⇒ 上一版那条**当场变红**。
+       这正是它该有的反应，但也说明「都必须是 True」这句话本身就是过期的口径。
+
+    ⇒ 现在是**两档**，而档的归属由**性质推导**，⛔ 不是
+    `if name == "crawl_run"` 那种名字白名单（名字白名单的失效形态是本仓点名的：
+    新加一个非幂等工具时**没有任何红灯**，白名单只是"没提到它"）。
+
+    ## 三条不变式
+
+    1. 🔴 **`write_op == "create"` ⇒ `replayable is False`**。
+       这是本用例的**主判据**，也是"两档"的分界线：`create` 的语义是"弄出一个新东西"
+       ⇒ 再执行一次就是**第二个**（`crawl_run` 会再烧一份当日采集配额）。
+       `update`（覆盖式重建）才允许声明幂等。
+       ⚠️ 这是**必要条件不是充分条件**：反过来不成立 —— `update` 也可以是**非幂等**的
+       （比如"追加式重建"），那时它照样该填 `False`。所以下面还要钉住"两档都真的有人"。
+    2. 非只读 ⇒ `needs_approval is True`（与
+       `test_agent_tools.py::test_registry_write_tools_all_pass_the_approval_gate` 同源）。
+    3. 🔴 **`replayable` 与 `needs_approval` 是两个独立的位**：写工具里**两档都有人**
+       —— 否则把 `needs_approval` 写成 `replayable` 的别名不会红，
+       而那会把「要不要人点头」和「被打断能不能重放」压成一个东西（见
+       `registry.py::ToolSpec` 两个字段各自的 docstring）。
 
     🔴 `sql_query` 的 `True` 依赖 `api/pipeline.py:957-963` 的 DML 跳过
     （`is_dml` ⇒ `:968` 的 `not is_dml` 不让执行）。**改那道闸门必须回来重估这一行**
     —— 否则它变成一个静默的双写通道（见 `tools.py` 该行的注释）。
-
-    ⚠️ 断言写成"遍历注册表"而不是"这三个名字"：下面的不变式（只读 ⇒ 可重放 ⇒
-    不需人工确认）对**每一个**内置工具都必须成立，逐字列名字只会漏掉新加的那个。
     """
     from octoever.agent.tools import TOOL_REGISTRY
 
-    # 🔴 **不在这里逐字列名字**：注册表的**成员**由
-    # `tests/test_agent_tools.py::test_registry_has_no_write_tools` 精确钉死（那份名单
-    # 从装配表推导）。这里守的是**对每一个成员都成立的不变式** —— 新加一个工具而漏标
-    # `replayable`，下面那个循环自己就会红，不需要第二份手抄名单（两份迟早分叉）。
-    # 只留一句非空断言，否则有人把注册表清空时这个循环会**空转成绿**。
+    # 只留一句非空断言，否则有人把注册表清空时下面的循环会**空转成绿**。
     assert TOOL_REGISTRY, "注册表空了 ⇒ 下面的循环没在测任何东西"
+
+    replays: set[bool] = set()
     for name, spec in TOOL_REGISTRY.items():
-        assert spec.readonly is True, f"{name} 不是只读工具（注册表是白名单）"
-        assert spec.replayable is True, f"{name} 应标为可重放（只读）"
-        assert spec.needs_approval is False, f"{name} 不该需要人工确认"
+        assert spec.replayable in (True, False), f"{name} 的 replayable 不是布尔"
+        replays.add(spec.replayable)
+        if spec.write_op == "create":
+            assert spec.replayable is False, (
+                f"{name} 是 `create` 却标了可重放 —— 重来一次就是**第二个**，"
+                "不是同一个（`crawl_run` 那一档会再烧一份当日配额）")
+        if not spec.readonly:
+            assert spec.needs_approval is True, f"写工具 {name} 没挂人工确认闸门"
+            # 只读工具挂确认闸门是**允许**的（慢且期间结果不可用也可以问），
+            # 所以这里不反向断言；但写工具**必须**挂，见上。
+
+    assert replays == {True, False}, (
+        "内置工具里只有一档 replayable ⇒ 上面那条 create 判据的右半边空转成绿："
+        f"现在是 {replays}")
 
 
 def test_config_store_normalizes_both_flags_and_keeps_the_key():

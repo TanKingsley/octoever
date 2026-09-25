@@ -93,22 +93,36 @@ def test_agent_endpoints_require_auth(monkeypatch):
 # ═══════════════════════════════════════════════════════════
 
 def test_tools_endpoint_lists_available(_user, monkeypatch):
-    """`nl2sql` 开 ⇒ 全部内置只读工具；且**只读标志要如实回传**（前端据此提示）。
+    """`nl2sql` 开 ⇒ 全部内置工具；且**只读标志要如实回传**（前端据此提示）。
 
     ⚠️ 清单是**逐字**断言的（不是 `count > 0`）：能力清单是这个端点唯一的产品产出，
     写成"至少有一个"就等于不测。加内置工具时来这里补一条 —— 这是设计稿 §9.4
     那份清单的一处，改动本身就是要被看见的。
+
+    🔴 **`readonly` 照实回传**，⛔ 不是"全 True"：写工具批之后这份清单里
+    出现了 `readonly=False` 的成员（`schema_reindex` / `crawl_run`），
+    而前端正是靠这个字段决定要不要标「写操作」。
+    把它写成 `all(t["readonly"])` 就等于**要求端点撒谎**，而谎言的方向是
+    「这个工具不会改东西」—— 恰好是最不该撒的那个方向。
     """
     _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
     body = _client().get("/api/v1/agent/tools").json()
     assert [t["name"] for t in body["tools"]] == [
         "sql_query", "kb_search", "kb_list",
         "schema_describe", "schema_preview", "describe_capabilities",
+        # 🆕 写工具批：**第一个写工具**，归 nl2sql（它重建的是问数用的表召回索引）
+        "schema_reindex",
         # 🆕 回环档：工具**按能力归属模块**，这里只开了 `nl2sql`；
-        # 采集/提取那三个是靠**缺键=开**（`_stub_features` 给的是一个不完整的 dict）进来的。
-        "sources_list", "crawl_quota", "extraction_configs_list"]
-    assert body["count"] == 9
-    assert all(t["readonly"] for t in body["tools"])
+        # 采集/提取那四个是靠**缺键=开**（`_stub_features` 给的是一个不完整的 dict）进来的。
+        "sources_list", "crawl_quota",
+        # 🆕 P2：`crawl_run` 归 `crawl` —— 与 `crawl_quota` **同一个模块**，
+        # 所以这里它出现/消失与 `sources_list` 同步（见上面那条缺键=开）。
+        "crawl_run", "extraction_configs_list"]
+    assert body["count"] == 11
+    # 写工具**如实**标出来（**两个**），其余全部只读
+    assert [t["name"] for t in body["tools"] if not t["readonly"]] == [
+        "schema_reindex", "crawl_run"], (
+        "写工具的 readonly 标志没有如实回传（前端据此标「写操作」）")
     assert body["note"] == ""
 
 

@@ -55,6 +55,37 @@ logger = logging.getLogger(__name__)
 #: 只是审计里少一列，而"事后发现少了一列"的成本远高于现在就带上。
 AGENT_TOOL_HEADER = "X-Octoever-Agent-Tool"
 
+#: 🆕 逐工具的**内层**读超时档（存**键名**不存值 —— 理由同
+#: `tools.py::TOOL_TIMEOUT_SETTING`：`settings` 是可 monkeypatch 的，存值会在
+#: import 那一刻固化住配置）。
+#:
+#: 🔴 **默认不在表里 = 用 `agent_tool_loopback_timeout` 的 30s**，那对「算完才吐
+#: 第一个字节」的元数据查询绰绰有余。**只有真的慢的端点才进这张表**，
+#: 而进表的同时必须在 `config.py` 写清"为什么它特殊" —— 否则下一个人看到的
+#: 就是一个没有理由的例外。
+#:
+#: ⚠️ 这张表只管**内层**。外层那一档在 `tools.py::TOOL_TIMEOUT_SETTING`，
+#: 两处分开是**故意的**（内层是"我最多等多久"，外层是"先报哪句话"），
+#: 而 `tests/test_agent_loopback.py` 拿这里的值去比外层 —— 那正是
+#: `inner_timeout()` 存在的理由。
+_INNER_TIMEOUT_SETTING: dict[str, str] = {
+    # 同步阻塞重建索引（每张表 embed 一遍），见 config.py 该档的注释
+    "schema_reindex": "agent_tool_schema_index_timeout",
+}
+
+
+def inner_timeout(tool: str) -> float:
+    """本工具的**内层**读超时（秒）。**唯一实现**，`fetch_json` 与不变式用例共用。
+
+    🔴 抽出来不是为了少写一行：用例若自己写死 `settings.agent_tool_loopback_timeout`
+    去比外层，那么给 `schema_reindex` 新加一档之后**那条用例仍然全绿**
+    —— 它在拿一个与新工具无关的值做比较，而真正该被断言的那件事
+    （外层 150s 真的大于内层 120s 吗？）**没有任何地方在看**。
+    ⇒ 用例必须调这个函数，才能"表里加一条"就自动被覆盖到。
+    """
+    key = _INNER_TIMEOUT_SETTING.get(tool)
+    return float(getattr(settings, key)) if key else settings.agent_tool_loopback_timeout
+
 
 async def fetch_json(ctx: ToolCtx, method: str, path: str, *,
                      tool: str, params: dict | None = None,
@@ -83,7 +114,7 @@ async def fetch_json(ctx: ToolCtx, method: str, path: str, *,
 
     url = settings.mcp_loopback_url + path
     try:
-        async with httpx.AsyncClient(timeout=settings.agent_tool_loopback_timeout) as client:
+        async with httpx.AsyncClient(timeout=inner_timeout(tool)) as client:
             resp = await client.request(
                 method, url, params=params, json=json_body,
                 headers={"Authorization": f"Bearer {token}", AGENT_TOOL_HEADER: tool})

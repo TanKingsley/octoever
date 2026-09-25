@@ -16,6 +16,8 @@
 | 🆕 `sources_list` | 回环 `GET /api/v1/crawl/sources`（**脱敏在路由里**） | 全量配置块（只取"在不在"要的几个字段） |
 | 🆕 `crawl_quota` | 回环 `GET /api/v1/crawl/quota` | —— |
 | 🆕 `extraction_configs_list` | 回环 `GET /api/v1/extraction/configs` | —— |
+| 🆕 `schema_reindex` | 回环 `POST /api/v1/schema/index`（**写工具批的第一个写操作**） | 直调 `schema/retriever`（绕模块闸门 + 绕审计 + 拿不到 `_SCHEMA_INDEXED` 那面旗） |
+| 🆕 `crawl_run` | 回环 `POST /api/v1/crawl/sources/{id}/run`（**第一个非幂等的写操作**） | 直调 `crawl/runner.py::launch_run`（绕脱敏 + 绕审计 `_log` + 绕角色闸门 —— 而它**真的打第三方站点**） |
 
 顺带解决 import 图：不碰 `routes_query`（1500+ 行的 HTTP 模块），无循环 import。
 
@@ -46,14 +48,27 @@
 
 ## 🔴 P0 只有只读工具 —— 这是**有理由**的，不是「慢慢来」
 
+> ✅ **本段的前提已兑现，「限制」随之解除**（写工具批，`docs/agent-write-tools-design.md`）：
+> 人工确认闸门早已接线（`loop.py::_needs_approval` / `_stop_for_approval`），
+> `schema_reindex` / `crawl_run` 是本文件**仅有的两个** `readonly=False` 内置工具
+> （P2 见 `docs/agent-crawl-run-tool-design.md`）。
+> 🔴 **但下面两条理由一个字都没过期** —— 它们正是这两个写工具**为什么必须**
+> `needs_approval=True` 的原因，也是「删」永远不进 `WRITE_OPS` 的原因。
+> ⛔ 别把本段当"过期限制"删掉：它是那两个字段的论证，删了它们就变成没有理由的旗标。
+
 1. **写工具是提示词注入的兑现目标。** KB 文档 `admin|analyst` 就能上传，内容会进
    agent 上下文。只读工具下，注入的最大杀伤是「答案被带偏」（与今天的 RAG 同级）；
    一旦有写工具，就升级成**借用 agent 的工具权限**。
 2. 爬虫 `launch_run` **不可撤销地烧当日配额**；提取 `run_task` 更彻底 —— task_id 必须
    已存在，而建任务端点的**无幂等** ⇒ 双倍 token。
+   ⚠️ **前半句已经不是假设了**：`crawl_run` 把它接进了对话（P2）——
+   这正是那条工具**每一次**都要人点头、且 `replayable=False` 的原因。
 
-⚠️ 将来要加写工具，必须先补「人工确认闸门」（镜像 ③ 的 `anthropic/requiresUserInteraction`），
-**别用「反正是异步的」把它加回来**。
+⚠️ 加写工具的**前置**（人工确认闸门）**已兑现**（`loop.py:1198`）。
+🔴 **但别把"闸门在了"读成"以后加写工具容易了"**：每个新的写工具仍然必须
+`needs_approval=True` **且** `write_op ∈ WRITE_OPS`，否则 `space_toggleable` **根本不装它**
+（两把钥匙，缺一即不装配）；而 `replayable` 必须与那个端点的**真实幂等性**一致
+（标错的后果是双写）。⛔ 也不许用「反正是异步的」把确认去掉。
 """
 
 from __future__ import annotations
@@ -663,6 +678,73 @@ async def _crawl_quota(args: dict, ctx) -> str:
             f"（上限为**平台全局配置**，不是每个空间单独分配的）。{tail}")
 
 
+async def _crawl_run(args: dict, ctx) -> str:
+    """跑一轮采集（写工具批 P2，`docs/agent-crawl-run-tool-design.md`）。
+
+    ## 为什么是它、而不是"顺带加个 `force` 参数"
+
+    端点 `POST /api/v1/crawl/sources/{id}/run`（`crawl/routes.py:897`）**秒回**
+    （后台跑、立即给 run_id）⇒ 沿用回环默认档就够，**不需要**像 `schema_reindex`
+    那样单配一档超时。⚠️ 哪天它改成"等这一轮跑完"必须同时配档。
+
+    ## 🔴 三条纪律
+
+    1. **只打一次回环**，绝不为了拿源名再调一次 `sources_list`。理由不是省事：
+       第二次调用**失败**时 handler 只能报"失败"，而那一轮采集**其实已经真的启动了**
+       —— 「已启动但我报失败」是最坏的输出。源名由**模型自己说**（它调之前刚列过源）。
+    2. **「已启动」必须由 `run_id` 的存在证明**。200 但形状不认识 / `status != "started"` /
+       没有 `run_id` —— 三种都只许说「**无法确认是否已启动**」，⛔ 不许说「已开始」。
+       （与 `_schema_reindex` 那条「0 张表不许报成功」是同一类谎，方向不同。）
+    3. **`fetch_limit` 的 0 绝不发出去**（照①面 `mcp/server.py:404-410`）：端点的签名是
+       `int | None = None`，**0 与"没传"是两回事** —— 传 0 会**跳过源级配置**直接回全局默认，
+       等于悄悄替用户忽略他在源上设的单轮条数。这正是本仓记过档的 `x or 60` 吞 0 那类坑。
+    """
+    from .loopback import fetch_json
+
+    source_id = str(args.get("source_id") or "").strip()
+    if not source_id:
+        return ("没有给出采集源 id，本次没有发起任何采集。"
+                "请先用 sources_list 列出本空间的采集源，拿到 id 后再调一次。")
+
+    # 🔴 纪律 3：`> 0` 才发。⛔ 别写成 `params["fetch_limit"] = int(... or 0)`。
+    params: dict[str, int] = {}
+    try:
+        limit = int(args.get("fetch_limit") or 0)
+    except (TypeError, ValueError):
+        # 模型给了个非数字（"50 条"这种）。**不猜**，按"未指定"处理并如实说明。
+        limit = 0
+    if limit > 0:
+        params["fetch_limit"] = limit
+
+    ok, data = await fetch_json(ctx, "POST",
+                                f"/api/v1/crawl/sources/{source_id}/run",
+                                tool="crawl_run", params=params or None)
+    if not ok:
+        # `loopback._explain` 已经给了一句**给人看的中文**（403 = 角色不够 /
+        # 400 = 源未批准 / 409 = 已有一轮在跑 / 429 = 配额用尽）。
+        # ⛔ 绝不再包一层"调用失败" —— 那会把 409/429 那两句关键引导淹掉。
+        return str(data)
+
+    # 🔴 纪律 2：三条"说不清"的出口，全都只能说「无法确认」。
+    if not isinstance(data, dict):
+        return ("采集启动接口返回了无法识别的格式，**无法确认这一轮是否已启动**。"
+                "请如实告知用户去「爬虫采集」界面确认，不要假定它已经在跑。")
+    if data.get("status") != "started":
+        return (f"采集启动接口返回了预期外的状态（{data.get('status')!r}），"
+                "**无法确认这一轮是否已启动**。请如实告知用户去「爬虫采集」界面确认。")
+    run_id = data.get("run_id")
+    if run_id is None or isinstance(run_id, bool) or not str(run_id).strip():
+        return ("采集启动接口没有回任务号，**无法确认这一轮是否已启动**。"
+                "请如实告知用户去「爬虫采集」界面确认。")
+
+    used = data.get("fetch_limit")
+    how = (f"本轮**单轮抓取条数按你的要求临时设为 {int(used)}**"
+           if params.get("fetch_limit") else "单轮抓取条数**沿用该采集源自身的配置**")
+    return (f"已开始采集：源 `{source_id}`，{how}，任务号 run_id={run_id}。"
+            "抓取在**后台**进行、不等它抓完。请告诉用户可以过一会儿去「爬虫采集」界面看进度；"
+            "⚠️ 本轮消耗的当日配额**不可撤销**。")
+
+
 async def _extraction_configs_list(args: dict, ctx) -> str:
     """本空间有哪些智能提取配置（抽取模板）。
 
@@ -703,6 +785,81 @@ async def _extraction_configs_list(args: dict, ctx) -> str:
             bits.append(f"用过 {c['usage_count']} 次")
         lines.append(f"- {name}（{c.get('id') or '?'}）" + (f"：{'、'.join(bits)}" if bits else ""))
     return "\n".join(lines)
+
+
+# ═══════════════════════════════════════════════════════════
+#  工具 10：重建 schema 索引（**第一个写工具**）
+# ═══════════════════════════════════════════════════════════
+
+async def _schema_reindex(args: dict, ctx) -> str:
+    """重建数据表的 schema 向量索引（问数时用来召回"有哪些表/字段"）。
+
+    场景：用户说「新建的数据源问不出来」「库里加了新表但查不到」。
+
+    🔴 **这是本仓第一个 `readonly=False` 的内置工具**，而它**可以**是 ——
+    写的是**平台自己的派生索引**（向量库里那个集合），不改业务数据、不删任何东西，
+    且重复调用终态相同。三个旗标各自的理由**不一样**，别合并成一句"它是写工具"：
+
+    | 旗标 | 取值 | 理由 |
+    |---|---|---|
+    | `readonly` | `False` | 它会改状态（向量集合被清空重建） |
+    | `write_op` | `"update"` | 按**用户意图**归类：已有索引的覆盖重建，不是"新建一个东西" |
+    | `replayable` | `True` | **幂等**：重调只是白重建一次，终态相同 |
+    | `needs_approval` | `True` | 慢（大库几十秒）、烧 embed 钱，且重建期间那条空间的召回是空的 |
+
+    ⚠️ `readonly=False` 与 `replayable=True` **不矛盾**，这正是
+    `registry.py::ToolSpec.replayable` 那段警告的**反面例子** ——
+    那里警告的是"**非幂等的**写被标成可重放 = 静默双写"，这里两件事都成立。
+    ⛔ 哪天这个端点变成"清空后不重建"或"追加式重建"，`replayable` 必须先改回 `False`。
+
+    🔴 **走回环**，理由同其余五个：模块闸门挂在 router 上
+    （`routes_query.py` 的 `_GATE`），直调会把它整个绕过去 —— 闸门失效不报错，
+    只是"明明没开通问数却能用"。附带还拿到审计与 `_SCHEMA_INDEXED` 那面旗。
+
+    🔴 **它跑得比默认档慢得多**，所以内层超时单独一档
+    （`config.py::agent_tool_schema_index_timeout`，经 `loopback.inner_timeout` 取；
+    外层档在 `TOOL_TIMEOUT_SETTING` 里配对）。这**不是**优化，是正确性：
+    30s 档的失效形态是「大库第一次重建必失败、小库永远全绿」。
+
+    ⚠️ **不带 `datasource_id` 时重建的是本空间默认库** —— 与界面
+    「数据问答 → 重建索引」同一个端点、同一份语义。模型只有在用户**明确**提到
+    某个数据源/某个库时才该填这三个参数。
+    """
+    from .loopback import fetch_json
+
+    # 🔴 与 MCP 侧 `octoever_schema_reindex` **同一条纪律**：空串一律
+    # **整个字段不发** —— 这三个字段后端是 `str | None`，传空串会落到
+    # 「指定了一个空库名」那条路径上，而不是「用默认」。
+    params: dict[str, str] = {}
+    for key in ("datasource_id", "db_name", "db_names"):
+        v = str(args.get(key) or "").strip()
+        if v:
+            params[key] = v
+
+    ok, data = await fetch_json(ctx, "POST", "/api/v1/schema/index",
+                                tool="schema_reindex", params=params or None)
+    if not ok:
+        return str(data)
+    if not isinstance(data, dict):
+        # 🔴 认不出形状**必须说出来**：说得像"重建好了"会让用户以为新表已经能查了，
+        # 而他下次问还是查不到 —— 那时他会去怀疑 SQL 生成，方向完全错。
+        return ("索引重建接口返回了无法识别的格式，**无法确认是否重建成功**。"
+                "请如实告知用户去「数据问答」界面手动点一次「重建索引」。")
+    if data.get("skipped"):
+        return ("本次**没有重建任何索引**：该数据源尚未选中默认库，没有可内省的表。"
+                "请如实告知用户需要先去数据源里选一个库。")
+    n = data.get("indexed_tables")
+    if n is None:
+        return "索引重建接口没有回表数量，无法确认结果，请如实告知用户去界面确认。"
+    if int(n) == 0:
+        # 🔴 「重建成功但 0 张表」与「重建成功」是两件事，别混着说
+        return ("索引重建已执行，但**一张表都没有索引到**。这通常意味着该库的表"
+                "全部被「业务表白名单」过滤掉了，或者库里确实还没有表。"
+                "请**如实**告知用户这个结果，不要只说「重建成功」。")
+    pruned = data.get("pruned")
+    tail = f"，并清理了 {int(pruned)} 条引用失效表/列的 SQL 缓存" if pruned else ""
+    return (f"索引重建完成：**{int(n)} 张表**已重新索引{tail}。"
+            "接下来再问涉及这些表的问题就能召回它们了。")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -868,6 +1025,57 @@ CRAWL_QUOTA = ToolSpec(
     replayable=True,
 )
 
+CRAWL_RUN = ToolSpec(
+    name="crawl_run",
+    description=(
+        "【写操作】立刻对指定的采集源跑一轮采集，后台执行、立即返回任务号，不等抓完。"
+        "⚠️ 这是**不可撤销**的操作：会真实访问第三方站点，并消耗当日采集配额"
+        "（配额只减不增，重发一次就是再烧一次）。\n"
+        "调用前必须做两件事："
+        "① 用 sources_list 确认这个源**存在**、并记住它的**名字**，source_id 不要凭印象编；"
+        "② 在回答里**写明你要跑的是哪一个源**（用那个名字），"
+        "让用户能在确认框弹出前核对是哪个源。\n"
+        "只对「已批准且启用」的采集源有效（否则 400）；源不存在 404。\n"
+        "同一源已有一轮在跑时返回 409 —— **不要重试**：用 sources_list 看该源是否标着"
+        "「正在采集」，并如实告诉用户上一次可能还在跑"
+        "（也可能是平台暂时无法保证单源串行，稍后再试）。\n"
+        "当日配额用尽返回 429 —— **重试无用**（次日才重置），可用 crawl_quota 看用量。\n"
+        "⚠️ 需要 editor 及以上角色；角色不够或模块未开通会返回 403 —— "
+        "那是**权限问题、不是平台故障**，如实说，别换个说法重试。\n"
+        "fetch_limit 留空（或 0）＝沿用该采集源自己配置的单轮抓取条数（**推荐留空**）；"
+        "只有用户明确要求临时覆盖时才传正数。"
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "source_id": {
+                "type": "string",
+                "description": "采集源 id，取自 sources_list 的输出（形如 src_xxxx）",
+            },
+            "fetch_limit": {
+                "type": "integer",
+                "default": 0,
+                "description": "单轮抓取条数上限。0 或留空 = 沿用该源的自身配置（推荐）",
+            },
+        },
+        "required": ["source_id"],
+    },
+    readonly=False,
+    handler=_crawl_run,
+    # 🔴 **非幂等**（`docs/agent-crawl-run-tool-design.md` §2.2）：同源并发守卫只挡
+    # 「那一轮真的还在跑」（`runner.py:205-216` 的进程内快检 + `_RunLease`），
+    # 而 `find_active_run` 的命中被当成**崩溃残留接管**、不是复用
+    # ⇒ **连发两次（第一次已跑完）会真的起第二轮采集，真的再烧一次配额。**
+    # ⇒ `replayable=False`：被「调用中暂停」打断时落 `interrupted_unknown`、**不重放**
+    # （重放 = 再烧一次配额，而模型会把它读成"成功" —— 那是双写，见设计稿 §7.2）。
+    # ⛔ 别改成 True：①面 `mcp/server.py` 的 `idempotent_hint=False` 是同一判断（E22）。
+    replayable=False,
+    # 🔴 每一次都要人点头 —— 这是 `space_toggleable` 的两把钥匙之一，
+    # **不是**"可以商量的安全措施"：去掉它这个工具就装配不上（见那样例）。
+    needs_approval=True,
+    write_op="create",
+)
+
 EXTRACTION_CONFIGS_LIST = ToolSpec(
     name="extraction_configs_list",
     description=(
@@ -881,6 +1089,42 @@ EXTRACTION_CONFIGS_LIST = ToolSpec(
     handler=_extraction_configs_list,
     # 🆕 只读 ⇒ 可重放。
     replayable=True,
+)
+
+SCHEMA_REINDEX = ToolSpec(
+    name="schema_reindex",
+    description=(
+        "重建数据表的 schema 向量索引（问数时用来召回「库里有哪些表/字段」）。"
+        "当用户说「新建的数据源查不出来」「库里加了新表但问不到」「同步一下表结构」时用它。"
+        "索引是**从数据源重新算出来的派生数据**：不改业务数据、不删任何东西，重复调用终态相同。"
+        "参数**全部留空** = 重建本空间的默认库（推荐）；只有用户明确提到某个数据源/某个库时才填。"
+        "⚠️ 这是**写操作**，会先请用户确认；大库上可能要跑几十秒。"
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "datasource_id": {
+                "type": "string",
+                "description": "数据源 id，取自数据源列表；留空 = 用本空间默认数据源",
+            },
+            "db_name": {
+                "type": "string",
+                "description": "单库名；留空 = 用该数据源的默认库",
+            },
+            "db_names": {
+                "type": "string",
+                "description": "多库，逗号分隔（≥2 个触发跨库重建）；与 db_name 二选一",
+            },
+        },
+    },
+    readonly=False,
+    handler=_schema_reindex,
+    # 🔴 三个旗标的理由**各不相同**，见 `_schema_reindex` 的 docstring 那张表。
+    # 一句话版：会改状态（readonly=False）／覆盖重建而非新建（write_op="update"）／
+    # 重调终态相同（replayable=True）／慢且期间召回是空的（needs_approval=True）。
+    replayable=True,
+    needs_approval=True,
+    write_op="update",
 )
 
 
@@ -898,23 +1142,58 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         SQL_QUERY, KB_SEARCH, KB_LIST,
         SCHEMA_DESCRIBE, SCHEMA_PREVIEW, DESCRIBE_CAPABILITIES,
         SOURCES_LIST, CRAWL_QUOTA, EXTRACTION_CONFIGS_LIST,
+        # 🆕 写工具批 P2：本表里**第一个 `replayable=False`**（非幂等）的成员。
+        # 它能进来与 `SCHEMA_REINDEX` 同因（两把钥匙齐），⛔ 不是"注册了就会装上"。
+        CRAWL_RUN,
+        # 🆕 写工具批：本表里**第一个** `readonly=False` 的成员。它能进来是因为
+        # `needs_approval` 与 `write_op` 两条都满足（见 `space_toggleable`）——
+        # 装配与否由那两个字段决定，⛔ 不是"注册了就会装上"。
+        SCHEMA_REINDEX,
     )
 }
 
 
+#: 🆕 写工具批：**允许装配的写操作类别**（`ToolSpec.write_op` 的取值域）。
+#:
+#: 🔴 用户口径（2026-09-25）：「**增改查都可以，删就不行**」。所以这里只有两个取值，
+#: 而 `"delete"` / `"ddl"`（建表改表）**刻意不在**里面 —— 它们不是"还没加"，
+#: 是**不加**（`docs/agent-write-tools-design.md` §8 / §12）。
+#:
+#: ⚠️ **这个集合不是「删」的防线**，甚至不是主要那道：`sql_query` 是一条
+#: **任意 SQL 通道**，模型能用它写一条 `DELETE` 绕开**全部**工具层闸门。
+#: 真正挡得住的地方是执行层（`db/executor.py::validate` 的白名单 + 黑名单）。
+#: 这里只负责一件事：**让「写工具装不装」有据可依**。
+WRITE_OPS: frozenset[str] = frozenset({"create", "update"})
+
+
 def space_toggleable(spec: ToolSpec) -> bool:
-    """空间停用表**管得着**吗 —— 即 `build_tools` 的只读闸门自己。
+    """空间停用表**管得着**吗 —— 即 `build_tools` 的装配闸门自己。
 
     🔴 抽出来是为了让「门户画得出的 chip」与「`build_tools` 装得上的工具」
     **同一条判据**。两边各写一份 `s.readonly` 的失效形态完全没有红灯：
     门户上会多出一个**点了没有任何作用**的 chip（勾了停用、工具照旧装配），
     而用户以为是自己没保存成功。
 
+    🆕 **写工具批：判据从「只读」放宽成「只读 or 已准入的写」**，而
+    「已准入」= **两把钥匙同时**（`needs_approval` **且** `write_op in WRITE_OPS`）。
+    两把而不是一把是刻意的：单独一把「有人工确认」能被将来某个"我就想让它自动跑"
+    的需求绕开，加上"操作类别"那把自己钉在允许集合上，才拦得住。
+
+    ⚠️ **改这个函数的唯一许可条件**是 `docs/agent-write-tools-design.md` §5.3
+    那三条「反写工具」用例**跟着改成不变式** —— ⛔ 只把断言删掉等于把闸门拆了。
+
+    ⚠️ **连带影响（有意保留）**：`builtin_tool_catalog()` 用的是同一个函数
+    ⇒ 门户那组 chip 会第一次出现写工具。停用是收紧、方向安全，但那个勾选框
+    **绝不能**替代 HITL —— 「启用」不等于「已授权这一次调用」。
+
     ⚠️ 外部工具**不适用**（D24）：它们的 `readonly` 已降级成界面标签，
     准入走的是「逐工具勾了启用 + 表态了数据出境口径」，再拿这条筛一次就是
     「管理员全勾了、工具一个都不挂」。所以它**只用于内置工具**。
+    （外部工具的 `write_op` 恒为 `""` ⇒ 哪天真被喂进来也进不了写那一支。）
     """
-    return bool(spec.readonly)
+    if spec.readonly:
+        return True
+    return spec.needs_approval and spec.write_op in WRITE_OPS
 
 
 def builtin_tool_catalog() -> list[dict]:
@@ -980,23 +1259,27 @@ def configurable_builtins(tenant_id: str) -> list[dict]:
     「是不是高危」这种派生结论 —— 一个字段两个地方各解释一次，就会出现
     「界面说高危、装配说只读」这种没人查得动的分歧。
 
-    ## 🔴 于是「高危」标在**结构上**永远画不出来 —— 这是如实，不是漏做
+    ## 🔴 「高危」标**已经亮了** —— 这是"那一版预言的兑现"，不是新特性
 
-    `space_toggleable(s)` 的判据就是 `bool(s.readonly)`（见上面那个函数）。
-    ⇒ 一份进来就要**先过它**的名单里，`readonly` **恒为 `True`** ⇒
-    界面那个「高危 / 普通」标会**恒读「普通」**。
+    改这一版之前，`space_toggleable(s)` 的判据就是 `bool(s.readonly)`，
+    而一份进来就要先过它的名单里 `readonly` 恒为 `True` ⇒ 界面那个
+    「高危 / 普通」标**恒读「普通」**。当时的 docstring 把这件事写成了**预言**：
+    「前端照 `readonly` 判高危**是对的**，它会在**哪天 `space_toggleable` 放宽到
+    写工具时自动亮起来**」。
 
-    而这不是"今天恰好如此"：写工具**不该**出现在这张表里。它们的闸门是
-    **装配闸门**（`build_tools` 最后那一行的 `space_toggleable(s)`，§3.4：
-    「非只读的内置工具在有人工确认闸门之前一律不装配」），不是这张停用表 ——
-    给一个永远不会被装配的工具画勾选框，正是 `space_toggleable` 的 docstring
-    点名要避免的那种「点了没有任何作用的 chip」。
+    ✅ **那一天是「写工具批」**：`space_toggleable` 已放宽到
+    「只读 **or**（`needs_approval` 且 `write_op ∈ WRITE_OPS`）」，
+    而 `schema_reindex` 两条都满足 ⇒ **它出现在这张表里、且 `readonly=False`**
+    ⇒ 界面那个橙标第一次真的会亮。
 
-    ⇒ 前端照 `readonly` 判高危**是对的**，它会在**哪天 `space_toggleable` 放宽到
-    写工具（= P1/P2 的写工具落地 + `needs_approval` 接线）时自动亮起来**。
-    ⛔ 别为了"让橙标出现"把写工具塞进这张表，也别造一个恒 `false` 的
-    `needs_approval` 字段回吐给界面 —— 那两样都会让一个**将来**才成立的状态
-    看起来像**现在**已经处理好了。
+    ⚠️ **前端一个字都不用改**，这正是当初把判据留在 `readonly` 上的收益。
+    ⛔ 但也别顺手把 `needs_approval` / `write_op` 回吐给界面（本函数仍然只回
+    name/description/readonly/side_effect/disabled 五项）—— 界面拿这两个字段
+    没有任何能做的动作，多回一个就多一处"两个地方各解释一次"的分歧。
+
+    🔴 **那个勾选框绝不能替代 HITL**：停用是**收紧**（装了的东西少一个），
+    而「勾着启用」**不等于**「已授权这一次调用」—— 后者每次都要单独点头。
+    这个区别写在界面上就是：停用表管"能不能用"，`needs_approval` 管"这一下要不要问"。
     """
     off = disabled_builtins(tenant_id)
     return [{"name": s.name, "description": s.description,
@@ -1017,6 +1300,47 @@ def disabled_builtins(tenant_id: str) -> frozenset[str]:
     ⚠️ 它**绝不抛**（`_tools_off` 内部已经吞掉一切并回落全开，见那个函数的 docstring）。
     """
     return _tools_off(tenant_id)
+
+
+def tool_replayable(name: str) -> bool:
+    """工具名 → **它到底能不能重放**。给「待决的人工确认」那张卡分档文案用。
+
+    ## 为什么需要它
+
+    确认卡上原来写着一句**无条件**的「批准之后这条调用会真的发出去，**且不可撤销**」。
+    对 `schema_reindex` 那是**假描述**（`replayable=True`：重调只是白重建一次，
+    终态相同；①面 `mcp/server.py:119` 甚至**刻意**没给它挂确认卡）——
+    而假描述的代价不是"多写了一句"，是**训练用户对着真·不可撤销的调用也照点**。
+    ⇒ 卡片按这个位分两档说。（设计稿 `docs/agent-crawl-run-tool-design.md` §11.3）
+
+    ## 🔴 判据只有一处：`ToolSpec.replayable` 本身
+
+    ⛔ 别在这里另立一份"哪些工具算幂等"的名单 —— 那与 `registry.py` 上那段
+    「`replayable` 必须与端点的**真实**幂等性一致」是同一件事的两个说法，
+    漂移的症状是卡片说"安全"而调用真的重放了。
+
+    ## 两条来源、一个默认值
+
+    - 内置工具 ⇒ `TOOL_REGISTRY`（**代码常量，零 I/O**）；
+    - 外部能力包 ⇒ 包顶层的 `replayable`（`mcp_ext.loader.external_replayable`）；
+    - **其余一律 `False`**。这是 fail-closed：认不出来时说的是**更重**的那一档
+      （「不可撤销」）。反过来的默认值会在一个认不出的名字上给出**"安全"的错觉**，
+      而那正是这一批想治的病。⚠️ 认不出来是真会发生的：包被删/改名、平台配置读不到
+      —— 而这些时刻**恰好**是"用户正对着一个历史待决项"的时刻。
+
+    ⚠️ 本函数**绝不抛**（`GET /agent/tasks/{id}` 的返回值决定整张任务卡能不能画出来，
+    文案分档失败不该让整条待决项消失）。
+    """
+    spec = TOOL_REGISTRY.get(name)
+    if spec is not None:
+        return bool(spec.replayable)
+    try:
+        from ..mcp_ext.loader import external_replayable
+
+        return external_replayable(name) is True
+    except Exception as e:  # noqa: BLE001 —— 见 docstring：绝不致命
+        logger.warning(f"[agent] 解析 {name} 的 replayable 失败（按不可重放处理）: {e}")
+        return False
 
 
 #: 🔴 **内置工具 → 超时档的配置键名**（不是值）。D9 把这张表搬来与 `ToolSpec` 同处，
@@ -1047,6 +1371,19 @@ TOOL_TIMEOUT_SETTING: dict[str, str] = {
     "sources_list": "agent_tool_loopback_outer_timeout",
     "crawl_quota": "agent_tool_loopback_outer_timeout",
     "extraction_configs_list": "agent_tool_loopback_outer_timeout",
+    # 🆕 P2：**与上面三兄弟同档**，理由不是"忘不了"而是**核过**：那个端点
+    # **秒回**（`crawl/routes.py:899`「不阻塞请求」，后台跑完再落库）⇒ 30s 内层绰绰有余。
+    # 🔴 它与 `schema_reindex` 的区别正在这里：后者是**同步阻塞**的重建，才需要单配档。
+    # ⚠️ 哪天这个端点改成"等这一轮跑完"，**必须同时**给它单配一档（照 P1 的 120/150）。
+    "crawl_run": "agent_tool_loopback_outer_timeout",
+    # 🆕 写工具批：`schema_reindex` **不共用**上面那一档。它是一个**同步阻塞**的
+    # 重建（每张表 embed 一遍），那个端点在 40s 的档上必被顶穿，而症状是
+    # 「大库重建永远超时、小库永远正常」—— 具体论证见 config.py 那两条的注释。
+    # 🔴 它**同时**是 `loopback.py::_INNER_TIMEOUT_SETTING` 里那条的配对项：
+    # 两边都填了才算完整（用例 `test_outer_timeout_strictly_exceeds_the_inner_one`
+    # 逐工具核这件事）。只填一边 ⇒ 外层档沿用 40s 配内层 120s ⇒ 模型永远拿到
+    # 那句没信息量的「工具超时」。
+    "schema_reindex": "agent_tool_schema_index_outer_timeout",
 }
 
 
@@ -1101,14 +1438,17 @@ def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
     specs: list[ToolSpec] = []
     if feats.get("nl2sql", True):
         specs += [SQL_QUERY, KB_SEARCH, KB_LIST,
-                  SCHEMA_DESCRIBE, SCHEMA_PREVIEW, DESCRIBE_CAPABILITIES]
+                  SCHEMA_DESCRIBE, SCHEMA_PREVIEW, DESCRIBE_CAPABILITIES,
+                  SCHEMA_REINDEX]
     if feats.get("crawl", True):
-        specs += [SOURCES_LIST, CRAWL_QUOTA]
+        specs += [SOURCES_LIST, CRAWL_QUOTA, CRAWL_RUN]
     if feats.get("extraction", True):
         specs += [EXTRACTION_CONFIGS_LIST]
-    # P1/P2 待接（写工具，需 `needs_approval` + 阶段 2 已部署）：
-    #   crawl  → schema_reindex？否：那归 nl2sql。crawl_run 归 crawl。
-    #   extraction → 建/跑任务（P2 之后单独拍板）
+    # ✅ 写工具批已接两个：`schema_reindex` 归 **nl2sql**（重建的是问数用的表召回索引，
+    # 与采集/提取无关）；`crawl_run` 归 **crawl**（跑的就是采集源）
+    # —— 「归哪个模块」问的是**这个能力属于谁**，不是"它碰了谁的库"。
+    # 仍在待接（各自独立拍板）：
+    #   extraction → 建/跑任务（⛔ R5 未修之前不做：建任务端点无幂等 ⇒ 双倍 token）
     return ([s for s in specs
              if space_toggleable(s) and s.name not in _tools_off(tenant_id)]
             + _external_specs(tenant_id, ctx))
@@ -1152,6 +1492,31 @@ def _external_specs(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
     except Exception as e:  # noqa: BLE001 —— 见 docstring：绝不致命
         logger.warning(f"[agent] 装配外部工具失败（本轮不挂外部工具）: {e}")
         return []
+
+
+def configurable_external_catalog(tenant_id: str) -> list[dict] | None:
+    """左栏「外部能力包」组的**可配置目录**（外部包版的 `configurable_builtins`）。
+
+    与 `configurable_builtins` 是**对位**的两条：恒定源（⛔ 不是 `build_tools` 的
+    `specs`，那里已滤掉停用的 ⇒ 停用后那一行消失、再也勾不回来）。
+    本函数只管取数，**判角色不在这里**（角色是 API 层的事，见 `routes_agent`）。
+
+    🔴 这一层包裹的理由与 `_external_specs` **同一个**：`GET /agent/tools` 的返回值
+    决定整块左栏能不能画出来，而 `mcp_ext` 只是**增强** ⇒ 包括"import 失败"在内，
+    这里发生的任何事情都不允许让那个端点 500。
+    返回 `None` = "读不到这份目录"（⛔ 与 `[]` = "平台确实一个包都没有" 必须分开：
+    后者会被画成一句假话"平台还没有配置任何外部能力包"）。
+
+    ⚠️ 函数级 import 是**必须**的（方向：`agent` → `mcp_ext` 只许懒取；
+    `mcp_ext` 反过来 import `agent.registry` 也是函数级的，模块头会成环）。
+    """
+    try:
+        from ..mcp_ext.loader import configurable_external
+
+        return configurable_external(tenant_id)
+    except Exception as e:  # noqa: BLE001 —— 见 docstring：绝不致命
+        logger.warning(f"[agent] 投影外部能力包目录失败（左栏不显示这一组）: {e}")
+        return None
 
 
 def empty_toolset_reason(tenant_id: str) -> str:

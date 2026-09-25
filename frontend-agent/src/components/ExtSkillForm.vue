@@ -200,6 +200,68 @@
           </div>
         </div>
 
+        <!-- ⑥ 试跑（工作台步 5）—— "配置时先试再存"，与 `POST /crawl/preview` 同一个思路。
+             🔴 它跑的是**表单里这份还没保存的草稿**（这正是它存在的理由：保存前就能验证），
+             并复用生产路径的四段闸门（SSRF / 入参规矩 / 出口脱敏 / 并发名额），
+             但**不碰**每日配额 / 熔断 / 指标（见后端 `loader.run_skill_once` 的 docstring 那张表）。 -->
+        <div class="ext-sk-group">
+          <div class="ext-sk-gtitle">试跑（真的调一次）</div>
+
+          <div class="ext-dim" style="margin-bottom:6px">
+            🔴 点下去会<strong>真的出网</strong>调一次对方服务，用的是<strong>上面这份还没保存</strong>的配置
+            —— 所以它证明得了"生产能不能过"（走的是同一条 SSRF 闸门、同一套入参规矩、同一个出口脱敏）。<br>
+            它<strong>不占</strong>每日额度、<strong>不动</strong>熔断状态、<strong>不记</strong>调用量 ——
+            一次配置测试不该顺手改生产可用性。
+          </div>
+
+          <div class="ext-inline">
+            <button type="button" class="ext-btn" @click="fetchHints" :disabled="running || !form.id.trim()">
+              <span v-html="Icons.refresh"></span>
+              {{ runHints === null ? '取入参清单' : '重新取' }}
+            </button>
+            <button type="button" class="ext-btn primary" @click="runOnce" :disabled="running || !canRun">
+              <span v-html="Icons.tool"></span> {{ running ? '调用中…' : '试跑一次' }}
+            </button>
+            <span class="ext-dim">
+              {{ runHints === null
+                 ? '先取一次清单，就知道这个工具要哪些参数（不必先去「外部工具」屏点检测）。'
+                 : '清单来自对方此刻的声明 —— 与下面「入参规矩」的候选用的是同一份。' }}
+            </span>
+          </div>
+
+          <!-- 入参：按对方声明的清单逐项填。没有清单（对方没声明参数 / 名字不对）⇒ 手写 JSON，
+               ⛔ 绝不显示成"这个工具没有参数"。 -->
+          <div v-if="runHints && runHints.length" class="ext-grid" style="margin-top:8px">
+            <div v-for="h in runHints" :key="h.name" class="ext-field">
+              <label class="mono">{{ h.name }}<span v-if="h.required" style="color:var(--c-danger)"> *必填</span></label>
+              <input v-model="runArgs[h.name]" :placeholder="h.required ? '（必填）' : '（可留空 = 不发这个参数）'">
+            </div>
+          </div>
+          <div v-else-if="runHints" class="ext-field" style="margin-top:8px">
+            <label>对方<strong>没有声明任何入参</strong>（或工具名对不上）⇒ 需要入参就手写一个 JSON 对象</label>
+            <textarea v-model="runRaw" rows="2" placeholder='例：{"query": "试用期规定"}'></textarea>
+          </div>
+
+          <div v-if="runErr" class="ext-msg err">{{ runErr }}</div>
+
+          <div v-if="runOut" class="cap-run-out">
+            <div class="ext-msg" :class="runOut.ok === false ? 'err' : (runOut.ok ? 'ok' : '')">
+              <template v-if="runOut.ok === null">
+                ℹ️ 只取了入参清单，<strong>还没有真的调用</strong> —— 填好参数后点「试跑一次」。
+              </template>
+              <template v-else-if="runOut.ok">✅ 对方正常应答（{{ runOut.elapsed_ms }} ms）</template>
+              <template v-else>❌ {{ runOut.error || '调用失败' }}</template>
+            </div>
+            <template v-if="runOut.result">
+              <div class="ext-dim" style="margin-top:4px">
+                远端返回（{{ runOut.post_applied ? '已按本包的「结果收尾」处理' : '本包没有配「结果收尾」' }}）：
+              </div>
+              <pre class="cap-run-body">{{ runOut.result }}</pre>
+            </template>
+            <div v-for="(n, i) in runOut.notes" :key="i" class="ext-dim" style="margin-top:3px">{{ n }}</div>
+          </div>
+        </div>
+
         <div v-if="err" class="ext-msg err">{{ err }}</div>
       </div>
 
@@ -215,8 +277,13 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { Icons } from '../components/icons.js'
+import { useAppStore } from '../stores/app.js'
+
+/* 试跑要发请求 ⇒ 走 store 的 `api()`（401 跳登录 + 把后端的 `detail` 提成 message）。
+   ⛔ 不在这里直接 `fetch` —— 那等于把这两件事各抄一份（本仓最贵的一类重复）。 */
+const app = useAppStore()
 
 /* 🔴 只认这四个**模式名**（`postproc.MASK_MODES` 的镜像）—— 本层没有"写正则"
    这种能力，那是代码执行面（RCE），永不开放（D4）。 */
@@ -233,7 +300,14 @@ const props = defineProps({
   remoteTools: { type: Array, default: () => [] },
   //: `{工具名: [{name, required}]}` —— **本次检测**拿到的入参清单，只用来做候选与提醒。
   //: 空对象 = 这个会话没检测过 ⇒ 全部回落成自由填写（**不是**"这个工具没有参数"）。
+  //: ⚠️ 搬进「可用能力」屏之后这里通常是空的（那屏没有探针结果）；入参候选改由下面的
+  //: **试跑**取回（`/skills/test` 的 `args_hints`，与这里同源同形状）。两条都给 `knownParams`
+  //: 供件，本条留着是为了"从外部工具屏带着探针结果进来"这条路仍然成立。
   paramHints: { type: Object, default: () => ({}) },
+  //: 这个服务的地址。🔴 试跑的载荷要**与 `/probe` 完全同形**（服务草稿 + 包草稿），
+  //: 而草稿里必须带 `url`（后端 400）；凭据那一半后端会回落库里解密后的那份。
+  //: 空串 = 拿不到地址 ⇒ 试跑按钮整个禁用（⛔ 不静默用一个假地址去试）。
+  serverUrl: { type: String, default: '' },
 })
 const emit = defineEmits(['save', 'cancel'])
 
@@ -311,6 +385,13 @@ const DL_ID = 'ext-sk-params-dl'
 /* 当前选中的远端工具的入参清单。`undefined`/`[]` 一律当"不知道"：
    手填的工具名（还没检测过）与孤儿工具都会走到这里，此时**不提示任何东西**。 */
 const knownParams = computed(() => {
+  /* 🔴 优先用**试跑取回**的那份（`runHints`）：它是同一刻从对方 `input_schema` 现取的
+     （后端 `/skills/test` 的 `args_hints`），比探针那份更新。搬进「可用能力」屏之后
+     这里通常也只有它 —— 那屏没有探针结果。
+     ⚠️ `runHints` 定义在本文件下方（`computed` 是惰性的，求值发生在 setup 跑完之后），
+     ⛔ 别把它挪到这里来"按顺序读"时改成普通 `const` 求值。 */
+  const live = runHints.value
+  if (live && live.length) return live
   const list = (props.paramHints || {})[form.value.tool]
   return (list && list.length) ? list : null
 })
@@ -346,11 +427,15 @@ function ruleHint(r) {
   return ''
 }
 
-function submit() {
+/* 🔴 「确定」与「试跑」必须发**同一份**包 —— 这就是它单独成一个函数的原因。
+   各拼一份的失效形态是：试跑绿了、保存后却不生效（或反过来），而两边都"看着对"。
+   返回 `null` = 校验没过（原因已写进 `err`）。 */
+function buildSkill() {
+  err.value = ''
   const id = form.value.id.trim()
-  if (!id) { err.value = '能力包 ID 不能为空'; return }
+  if (!id) { err.value = '能力包 ID 不能为空'; return null }
   const tool = form.value.tool === FREE ? form.value.toolFree.trim() : form.value.tool.trim()
-  if (!tool) { err.value = '请选择或填写它封装的是哪个远端工具'; return }
+  if (!tool) { err.value = '请选择或填写它封装的是哪个远端工具'; return null }
   const rules = {}
   for (const r of form.value.rules) {
     const arg = r.arg.trim()
@@ -369,7 +454,7 @@ function submit() {
   if (form.value.post.strip_html) post.strip_html = true
   const mc = String(form.value.post.max_chars || '').trim()
   if (mc) post.max_chars = Number(mc)
-  emit('save', {
+  return {
     id,
     tool,
     enabled: props.skill ? props.skill.enabled === true : false,   // 见模板里那条提示
@@ -383,7 +468,91 @@ function submit() {
     replayable: form.value.replayable === true,
     rules,
     post,
+  }
+}
+
+function submit() {
+  const sk = buildSkill()
+  if (sk) emit('save', sk)
+}
+
+/* ── 试跑（工作台步 5）──────────────────────────────────────────────────── */
+
+/*: 对方这一刻声明的入参清单。`null` = **还没取过**（⛔ 不等于"没有参数" ——
+    那个要取过一次、拿到空数组才算，两者的界面文案完全不同）。 */
+const runHints = ref(null)
+const runArgs = ref({})
+const runRaw = ref('')
+const runOut = ref(null)
+const runErr = ref('')
+const running = ref(false)
+
+const canRun = computed(() =>
+  !!props.serverId && !!props.serverUrl && !!form.value.id.trim() &&
+  (form.value.tool !== FREE ? !!form.value.tool.trim() : !!form.value.toolFree.trim()))
+
+/* 🔴 换了远端工具 ⇒ 清单与上一次的结果**全部作废**：它们说的是**上一个**工具的入参与返回，
+   留着会让人以为"改完名字试跑还是绿的"（实际是旧结果）。 */
+watch(() => form.value.tool, () => {
+  runHints.value = null; runArgs.value = {}; runRaw.value = ''; runOut.value = null; runErr.value = ''
+})
+
+async function _test(args) {
+  const sk = buildSkill()
+  if (!sk) return null
+  const r = await app.api('/api/v1/admin/mcp-ext/skills/test', {
+    // 载荷口径与 `/probe` **同源**（服务草稿 + 包草稿）：凭据不带 ⇒ 后端回落库里解密后的那份。
+    body: { server: { id: props.serverId, url: props.serverUrl }, skill: sk, args },
   })
+  return await r.json()
+}
+
+async function fetchHints() {
+  running.value = true; runErr.value = ''; runOut.value = null
+  try {
+    const d = await _test(undefined)      // 🔴 `args` **这个键整个不发** ⇒ 后端只回清单、不拨号
+    if (!d) return
+    runHints.value = Array.isArray(d.args_hints) ? d.args_hints : []
+    const a = {}
+    runHints.value.forEach(h => { a[h.name] = '' })
+    runArgs.value = a
+    runOut.value = d                     // `ok === null` ⇒ 界面说"还没有真的调用"
+  } catch (e) {
+    runErr.value = '❌ ' + (e.message || '取入参清单失败')
+  }
+  running.value = false
+}
+
+async function runOnce() {
+  running.value = true; runErr.value = ''; runOut.value = null
+  try {
+    let args = {}
+    if (runHints.value && runHints.value.length) {
+      // 留空的字段**不发**（"我没填"≠"我填了空串"）：发空串等于替管理员声明了一个值，
+      // 而对方可能因此报参数错误 —— 那种红字会把人引向错误的排查方向。
+      runHints.value.forEach(h => {
+        const v = (runArgs.value[h.name] || '').trim()
+        if (v) args[h.name] = v
+      })
+    } else {
+      const raw = (runRaw.value || '').trim()
+      if (raw) {
+        let parsed
+        try { parsed = JSON.parse(raw) } catch (e) {
+          runErr.value = '❌ 入参不是一个合法的 JSON 对象'; running.value = false; return
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          runErr.value = '❌ 入参必须是一个 JSON 对象（形如 {"关键字": "值"}）'; running.value = false; return
+        }
+        args = parsed
+      }
+    }
+    const d = await _test(args)
+    if (d) runOut.value = d
+  } catch (e) {
+    runErr.value = '❌ ' + (e.message || '试跑失败')
+  }
+  running.value = false
 }
 
 function cancel() { emit('cancel') }

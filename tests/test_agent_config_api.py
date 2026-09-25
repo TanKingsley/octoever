@@ -13,12 +13,17 @@
    "别人删了个库我就打不了字"。两个方向都错。
 4. 🔴 **写后立即生效** —— `invalidate_mcp_ext` 那一下不能漏（45s TTL）。
 
-## ⚠️ 一条**结构性**事实，不是"今天恰好"
+## 🔴 `configurable` 的名单与 `build_tools` 共用 `space_toggleable()`（一条不变式）
 
-`configurable` 的名单与 `build_tools` 共用 `space_toggleable()`（= `bool(readonly)`）
-⇒ 里面 `readonly` **恒为 True**、写工具**根本不进来** ⇒ 界面那个「高危 / 普通」标
-**恒读「普通」**。这是如实（写工具的闸门是**装配闸门**，不是这张停用表），
-`test_configurable_excludes_write_tools` 把这条钉死 —— 别为了"让橙标出现"放宽它。
+⚠️ **写工具批之后那句话的内容变了，关系没变**：以前它等价于 `bool(readonly)`
+⇒ 目录里 `readonly` 恒为 `True`、写工具根本不进来；现在是
+「只读 **or**（`needs_approval` 且 `write_op ∈ WRITE_OPS`）」
+⇒ `schema_reindex` 第一次带着 `readonly=False` 出现在目录里，界面那个
+「写操作」标跟着亮起来（前端一个字没改，这正是当初把判据收在一处的收益）。
+
+⛔ **但"两边必须同一条判据"仍然是铁律**：各写一份的失效形态是「界面说能装、
+装配说不能」，而两边都没有红灯。`test_configurable_includes_only_tools_that_can_be_assembled`
+四档钉死它（未准入的进不来、已准入的必须进得来）。
 """
 
 from __future__ import annotations
@@ -150,7 +155,7 @@ def test_configurable_includes_disabled_tools(monkeypatch):
 
     # ① 装配口径：停用的那个**不在**（build_tools 真的滤了）
     assert "schema_preview" not in _names(body)
-    assert body["count"] == len(_names(body)) == 8
+    assert body["count"] == len(_names(body)) == 10
     # ② 目录口径：它**在**，且如实标了停用
     assert "schema_preview" in _cfg_names(body)
     row = next(t for t in body["configurable"] if t["name"] == "schema_preview")
@@ -171,22 +176,26 @@ def test_configurable_count_is_independent_of_tools_count(monkeypatch):
     _set_mcp_ext(TENANT, disabled_tools=["schema_preview", "kb_list"])
 
     body = _client().get("/api/v1/agent/tools").json()
-    assert body["count"] == 7
-    assert len(body["configurable"]) == 9
+    assert body["count"] == 9      # 11 个内置 − 停用的 2 个
+    assert len(body["configurable"]) == 11   # 目录**恒定**：平台有什么就是几个
     assert body["count"] != len(body["configurable"])
 
 
-def test_configurable_excludes_write_tools(monkeypatch):
-    """🔴 写工具**不进** `configurable` —— 它的闸门是**装配闸门**，不是这张停用表。
+def test_configurable_includes_only_tools_that_can_be_assembled(monkeypatch):
+    """🔴 目录的筛子 = `space_toggleable`（**与装配同一份**），四档逐一钉住。
 
-    变异：把 `configurable_builtins` 的筛子从 `space_toggleable(s)`
-    改成 `True`（"全都列出来给管理员看"）⇒ 变红。
+    ⚠️ **本用例的口径在写工具批变过一次**（语义变了，不是断言删了）：
+    它原来叫 `test_configurable_excludes_write_tools`，断言「写工具不进这张表」+
+    「进来的必然只读」。写工具批把 `space_toggleable` 放宽成
+    「只读 **or**（`needs_approval` 且 `write_op ∈ WRITE_OPS`）」⇒ 原来那两句话
+    **都不再成立**（名字再留着就是一句假描述）。但它真正要守的东西一个字没变：
 
-    ⚠️ 这条同时钉住一条**结构性**事实：既然进来的都过了 `space_toggleable`
-    （= `bool(readonly)`），**`configurable` 里的 `readonly` 恒为 True**
-    ⇒ 界面那个「高危 / 普通」标恒读「普通」。
-    ⛔ 别为了"让橙标出现"放宽这个筛子：给一个永远不会被装配的工具画勾选框，
-    正是 `space_toggleable` 的 docstring 点名要避免的那类「点了没用的 chip」。
+    > 目录里的每一条，都是**真装得上**的那种 —— ⛔ 不许出现"画了勾选框、
+    > 却永远不装配"的 chip（`space_toggleable` 的 docstring 点名的那类失效）。
+
+    变异：筛子从 `space_toggleable(s)` 改成 `True`（"全都列给管理员看"）⇒ ①②红。
+    变异 ②：筛子改成 `s.readonly`（不放宽）⇒ ③红 —— 而**这个方向更危险**：
+    一个真的会改东西的工具**没有 chip** ⇒ 管理员无从停用它。
     """
     from octoever.agent.registry import ToolSpec
     from octoever.agent.tools import TOOL_REGISTRY, configurable_builtins
@@ -194,19 +203,29 @@ def test_configurable_excludes_write_tools(monkeypatch):
     async def _noop(_args, _ctx):  # pragma: no cover —— 只为满足签名
         return ""
 
-    monkeypatch.setitem(TOOL_REGISTRY, "fake_write_tool", ToolSpec(
-        name="fake_write_tool", description="假的写工具", input_schema={},
-        readonly=False, handler=_noop))
+    def _add(name: str, **flags):
+        monkeypatch.setitem(TOOL_REGISTRY, name, ToolSpec(
+            name=name, description="假的写工具", input_schema={},
+            readonly=False, handler=_noop, **flags))
+
     monkeypatch.setitem(TOOL_REGISTRY, "fake_read_tool", ToolSpec(
         name="fake_read_tool", description="假的读工具", input_schema={},
         readonly=True, handler=_noop))
+    _add("fake_ungated_writer")                                        # ① 一把钥匙都没有
+    _add("fake_delete_writer", needs_approval=True, write_op="delete")  # ② 类别不在集合里
+    _add("fake_gated_writer", needs_approval=True, write_op="create")   # ③ 两条齐了
 
     rows = configurable_builtins(TENANT)
-    names = [r["name"] for r in rows]
-    assert "fake_read_tool" in names, "只读工具必须能配"
-    assert "fake_write_tool" not in names, "写工具不该进这张表（它由装配闸门管）"
-    assert all(r["readonly"] is True for r in rows), (
-        "过得了 space_toggleable 的必然只读 ⇒ 高危标在结构上画不出来，这是如实")
+    got = {r["name"]: r for r in rows}
+    assert "fake_read_tool" in got, "只读工具必须能配"
+    assert "fake_ungated_writer" not in got, "未准入的写工具混进了目录（画了也装不上）"
+    assert "fake_delete_writer" not in got, "「删」进了目录 ⇒ 用户能勾一个永远装不上的东西"
+    assert "fake_gated_writer" in got, (
+        "已准入的写工具没有 chip ⇒ 管理员**无从停用**一个真会改东西的工具")
+    assert got["fake_gated_writer"]["readonly"] is False, (
+        "只读标志要如实回传 —— 界面那个「写操作」标就靠它")
+    # 平台自己那一个（本批真正落地的那一个）也必须如实标出来
+    assert got["schema_reindex"]["readonly"] is False
 
 
 # ═══════════════════════════════════════════════════════════
@@ -513,3 +532,320 @@ def test_resolve_kb_ids_empty_config_means_default_kb(monkeypatch):
     _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
     _tenant()
     assert _resolve({}) is None
+
+
+# ═══════════════════════════════════════════════════════════
+# 5. 🆕 外部能力包停用表（`disabled_skills`）—— 第二个空间侧停用面
+# ═══════════════════════════════════════════════════════════
+#
+# ⚠️ 这一节与第 2 节（`disabled_tools`）**逐条镜像**，这不是重复：两张表住在
+# **同一列**（`tenants.mcp_ext`）里，任何"顺手"（并成一个数组 / 一次写全 /
+# 共用 parser）都会在**其中一侧**留下静默回滚，而两侧的失效症状长得一样。
+# ⇒ 每条不变式都要**两遍**，各自钉住自己的那一半。
+
+def test_put_disabled_skills_takes_effect_immediately(monkeypatch):
+    """🔴 写了能力包停用表 ⇒ **当场**生效（`invalidate_mcp_ext` 那一下不能漏）。
+
+    ⚠️ **必须先预热缓存**，否则这条是**空用例**：缓存本来就是空的，漏掉失效
+    也照样读到新值。判据函数就是装配侧自己调的那个（`mcp_ext_disabled_skills`，
+    与 `loader.external_specs` **同一次读**）。
+
+    变异：把 `put_agent_config` 里那句 `invalidate_mcp_ext(tenant_id)` 删掉 ⇒ 变红
+    （45s TTL 内读到旧值，而界面上勾选框**当场就变了** —— 用户看到"停了但还能调"）。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    _set_mcp_ext(TENANT, enabled=True)
+    from octoever.utils.tenant_mcp_ext import mcp_ext_disabled_skills
+
+    assert mcp_ext_disabled_skills(TENANT) == frozenset()      # ← 预热（不能省）
+
+    r = _client().put("/api/v1/agent/config",
+                      json={"disabled_skills": ["legal/law_search"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["disabled_skills"] == ["legal/law_search"]
+
+    # ① 装配层**当场**看得见
+    assert mcp_ext_disabled_skills(TENANT) == frozenset({"legal/law_search"})
+    # ② 读面同样当场看得见（前端每次挂载的回读就靠它）
+    assert _client().get("/api/v1/agent/config").json()["disabled_skills"] == [
+        "legal/law_search"]
+
+    # ③ **空数组 = 全部恢复**（`_parse_disabled_skills` 的唯一"取消"手段）
+    r2 = _client().put("/api/v1/agent/config", json={"disabled_skills": []})
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["disabled_skills"] == []
+    assert mcp_ext_disabled_skills(TENANT) == frozenset()
+
+
+def test_put_skills_preserves_enabled_and_tools(monkeypatch):
+    """🔴 只带 `disabled_skills` ⇒ `enabled` 与 `disabled_tools` **原封不动**。
+
+    变异：把落库那一句写成 `mcp_ext={"enabled": True, "disabled_skills": ...}`
+    （或整个 dict 替换）⇒ 变红。
+
+    ⚠️ 这是**真的会伤人**的一半：`enabled` 是授权键（"数据能不能出平台"），
+    与"空间管理员想让 agent 少一个能力"在语义上毫无关系。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    _set_mcp_ext(TENANT, enabled=True, disabled_tools=["kb_list"])
+
+    r = _client().put("/api/v1/agent/config",
+                      json={"disabled_skills": ["legal/law_search"]})
+    assert r.status_code == 200, r.text
+
+    from octoever.utils.tenant_store import get_tenant_store
+    raw = get_tenant_store().get(TENANT).mcp_ext
+    assert raw.get("enabled") is True, "顺手把「数据能不能出平台」改了"
+    assert raw.get("disabled_tools") == ["kb_list"], "内置工具停用表被抹了"
+    assert raw.get("disabled_skills") == ["legal/law_search"]
+
+
+def test_put_tools_only_preserves_skills(monkeypatch):
+    """🔴 反方向：只带 `disabled_tools` ⇒ 能力包停用表**一格不动**。
+
+    变异：把 `patch` 写成"两个子键都放进去"（`patch["disabled_skills"] =
+    sorted(mcp_ext_disabled_skills(...))`，即"顺手补齐"）⇒ 变红。
+
+    ⚠️ 那条变异的**失效形态特别隐蔽**：它读到的是"当前值"，所以单跑一次看不出问题，
+    只有**两个写面交错**时才丢改动（门户超管刚加了停用、空间管理员随手点一下内置工具
+    ⇒ 那次停用被静默回滚）。这正是"一次写全"在本仓被点名的那族坑。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    _set_mcp_ext(TENANT, enabled=True, disabled_skills=["legal/law_search"])
+
+    r = _client().put("/api/v1/agent/config", json={"disabled_tools": ["kb_list"]})
+    assert r.status_code == 200, r.text
+
+    from octoever.utils.tenant_store import get_tenant_store
+    raw = get_tenant_store().get(TENANT).mcp_ext
+    assert raw.get("disabled_skills") == ["legal/law_search"], "能力包停用表被静默回滚了"
+    # 回显里也**不该**多出这一组（前端据此更新本地态 ⇒ 多回一个键会覆盖本地乐观值）
+    assert "disabled_skills" not in r.json()
+
+
+def test_put_skills_only_preserves_kb_ids(monkeypatch):
+    """只带 `disabled_skills` ⇒ 知识库勾选**不动**（三组互不越界）。
+
+    变异：把知识库那一支写成 `set_kb_ids(tenant_id, to_save or [])` ⇒ 变红
+    （没带就是这个空间的库全被取消勾选）。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    _kbs(TENANT, ["kb_s1"])
+    from octoever.utils.agent_config_store import get_agent_config_store
+    get_agent_config_store().set_kb_ids(TENANT, ["kb_s1"])
+    _set_mcp_ext(TENANT, enabled=True)
+
+    assert _client().put("/api/v1/agent/config",
+                         json={"disabled_skills": ["legal/a"]}).status_code == 200
+    assert get_agent_config_store().kb_ids(TENANT) == ["kb_s1"], "勾选被清空了"
+    assert _client().get("/api/v1/agent/config").json()["kb_ids"] == ["kb_s1"]
+
+
+def test_put_rejects_bad_skill_key_shape(monkeypatch):
+    """形状非法（缺 `/` / 多段 / 空白 / 超长 / 空段）⇒ **400**，不是存进去一条废键。
+
+    变异：把 `_parse_disabled_skills` 换成 `list[str]` 不校验 ⇒ 变红。
+
+    🔴 为什么这条值得单写：存进去的废键**永远匹配不上任何能力包**，
+    症状是「我明明停用了它却还在」，而库里躺着一条**看着很合理**的值
+    —— 排障时没人会怀疑它。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    _set_mcp_ext(TENANT, enabled=True)
+
+    for bad in (["no_slash"], ["/leading"], ["trailing/"], ["a/b/c"],
+                ["has space/x"], [""], ["x" * 200]):
+        r = _client().put("/api/v1/agent/config", json={"disabled_skills": bad})
+        assert r.status_code in (400, 422), f"{bad!r} 应被拒，实际 {r.status_code}: {r.text}"
+
+    from octoever.utils.tenant_store import get_tenant_store
+    assert "disabled_skills" not in (get_tenant_store().get(TENANT).mcp_ext or {}), \
+        "400 之后不该有任何一部分落库"
+
+
+def test_parse_disabled_skills_rejects_bare_string_directly():
+    """🔴 光秃秃的字符串 ⇒ **400**（HTTP 层到不了这条守卫，所以要**直调**钉住）。
+
+    `list[str]` 字段在 pydantic 层就把 `"legal/q"` 拒了 ⇒ 上面那条**测不到**这里。
+    但本函数还有**别的调用方**（超管门户那条路 / 内部直调）：字符串是序列，
+    `for x in "legal/q"` 会**逐字符迭代** ⇒ 存进去 `{"l","e","g",...}` 七个废键。
+
+    变异：删掉 `or isinstance(raw, str)` ⇒ 变红。
+    """
+    from fastapi import HTTPException
+
+    from octoever.admin.tenant_routes import _parse_disabled_skills
+
+    with pytest.raises(HTTPException) as ei:
+        _parse_disabled_skills("legal/q")
+    assert ei.value.status_code == 400
+    # ⚠️ 顺带钉住"去重 + 排序"（回显与库里都靠它稳定）
+    assert _parse_disabled_skills(["b/y", "a/x", "b/y"]) == ["a/x", "b/y"]
+
+
+def test_put_accepts_key_for_unknown_pack(monkeypatch):
+    """🔴 指向**不存在的能力包**的键 ⇒ **200**（这是清掉陈旧键的唯一路）。
+
+    变异：给它加一道存在性校验（查平台配置里有没有这个包）⇒ 变红。
+
+    ⚠️ 反向的后果比"存了废键"更重：平台删掉一个能力包后，存量空间里那条键
+    会让**每一次保存都 400**，而左栏里那行（`blocked_by: ["pack_gone"]`）
+    是**唯一**能把它清掉的地方 —— 校验一加，那行就永远点不动了。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    _set_mcp_ext(TENANT, enabled=True, disabled_skills=["dead_pack/x"])
+
+    r = _client().put("/api/v1/agent/config",
+                      json={"disabled_skills": ["never_existed/y"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["disabled_skills"] == ["never_existed/y"]
+    # 清掉那条陈旧的
+    assert _client().put("/api/v1/agent/config",
+                         json={"disabled_skills": []}).status_code == 200
+
+
+def test_put_skills_is_atomic_with_kb_ids(monkeypatch):
+    """🔴 三组**要么都写、要么都不写**：`kb_ids` 非法 ⇒ 能力包停用表**也不落库**。
+
+    变异：把 `skill_keys` 的落库挪回它自己的校验分支里（即回到"各自落库"）⇒ 变红。
+
+    ⚠️ 与第 2 节那条同源，但**这一组的后果更重**：`disabled_skills` 是**整表替换**，
+    半成功之后前端拿到 400 回读服务端 ⇒ 回读的是"已经改了一半"的那份，
+    界面与服务端**当场分叉**，而用户只看到一句"保存失败"。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    _kbs(TENANT, ["kb_s1"])
+    _set_mcp_ext(TENANT, enabled=True, disabled_skills=["keep/me"])
+
+    r = _client().put("/api/v1/agent/config", json={
+        "disabled_skills": ["legal/a"], "kb_ids": ["kb_s1", "kb_foreign"]})
+    assert r.status_code == 400, r.text
+    assert "kb_foreign" in r.text
+
+    from octoever.utils.tenant_store import get_tenant_store
+    raw = get_tenant_store().get(TENANT).mcp_ext
+    assert raw.get("disabled_skills") == ["keep/me"], \
+        "知识库那组 400 了，能力包停用表却已经落库 —— 半成功状态"
+    # 🟢 反过来：合法的那一组**照常**能写
+    assert _client().put("/api/v1/agent/config",
+                         json={"disabled_skills": ["legal/a"]}).status_code == 200
+    assert get_tenant_store().get(TENANT).mcp_ext["disabled_skills"] == ["legal/a"]
+
+
+def test_get_config_returns_disabled_skills_sorted(monkeypatch):
+    """🔴 读面**必须**回这个键 —— 它是前端 `agentCfg.disabledSkills` 的**回滚唯一来源**。
+
+    变异：从 `get_agent_config` 的返回里删掉 `"disabled_skills"` ⇒ 变红。
+
+    ⚠️ 漏掉的后果不是"少显示一行"：`saveAgentConfig` 失败时前端会
+    `loadAgentConfig()` 拿服务端值盖回本地 ⇒ `d.disabled_skills` 是 `undefined`
+    ⇒ 下一次点任何勾选框时 `new Set(undefined)` **当场抛**，整个左栏点不动。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    _set_mcp_ext(TENANT, enabled=True, disabled_skills=["legal/law_search", "crm/b"])
+
+    body = _client().get("/api/v1/agent/config").json()
+    assert body["disabled_skills"] == ["crm/b", "legal/law_search"], \
+        "必须是排序过的停用表（与 disabled_tools 同口径）"
+    # 与内置工具那张表**各回各的键**（⛔ 不许合并成一个数组）
+    assert isinstance(body["disabled_tools"], list)
+    assert set(body["disabled_skills"]) != set(body["disabled_tools"])
+
+
+def test_get_tools_catalog_is_admin_only_and_null_not_empty(monkeypatch):
+    """🔴 平台侧目录**只给 admin+**，且非 admin 拿到的是 **`null`** 而不是 `[]`。
+
+    变异：把 `if _is_admin(request)` 去掉（回 `[]`）⇒ 变红。
+    ⚠️ 两侧都要断言（admin 真、analyst 假）：只判 analyst 拿到 `null` 的话，
+    一个**恒 `null`** 的实现也能过 —— 那等于这个特性对谁都没生效。
+
+    🔴 `null` 与 `[]` **必须分开**（用户拍板 3）：`null` = "你看不到这份目录"、
+    `[]` = "平台确实一个外部包都没有"。合成一个 ⇒ 非 admin 会看到
+    「平台还没有接入任何外部能力包」这句**假话**（同 `AgentConfigPanel.vue`
+    那条「『还没拉到』与『确实一个都没有』必须分开说」的纪律）。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+
+    admin = _client(role="admin").get("/api/v1/agent/tools").json()
+    assert "configurable_external" in admin, "键必须**在**（缺键与 null 是两件事）"
+    assert isinstance(admin["configurable_external"], list)
+
+    for role in ("analyst", "viewer", "editor"):
+        body = _client(role=role).get("/api/v1/agent/tools").json()
+        assert body["configurable_external"] is None, f"{role} 不该拿到平台侧目录"
+        # 🟢 同屏的 `configurable`（**本空间**的内置工具目录）不受影响 ——
+        # 它是空间自己的东西，不需要按角色收（见 `get_agent_config` 的 docstring）
+        assert isinstance(body["configurable"], list)
+
+
+def test_audit_counts_skills_separately_from_tools(monkeypatch):
+    """🔴 审计里两张停用表**各列一条**，且数的是**停用表长度**（同口径）。
+
+    变异：把两句合成 `停用工具 N 个`（或数成"启用了几个"）⇒ 变红。
+
+    ⚠️ 数反了事后回看完全误导：这是一张"**列出来才算停用**"的表，
+    数成"启用了几个"会让人以为停用表越大、可用能力越多。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    _set_mcp_ext(TENANT, enabled=True)
+
+    import octoever.utils.audit_log as al
+    seen: list[tuple] = []
+    monkeypatch.setattr(al, "audit", lambda *a, **kw: seen.append(a))
+
+    assert _client().put("/api/v1/agent/config",
+                         json={"disabled_skills": ["legal/a", "crm/b"]}).status_code == 200
+    assert len(seen) == 1, f"应恰好记一条，实际 {len(seen)}"
+    detail = seen[0][2]
+    assert "停用外部能力包 2 个" in detail, detail
+    assert "停用内置工具" not in detail, f"这条请求没带内置工具那组：{detail}"
+
+    # 两组一起带 ⇒ **两条独立的子句**（⛔ 不合并成一句）
+    seen.clear()
+    assert _client().put("/api/v1/agent/config", json={
+        "disabled_tools": ["kb_list"], "disabled_skills": ["legal/a"]}).status_code == 200
+    detail = seen[0][2]
+    assert "停用内置工具 1 个" in detail and "停用外部能力包 1 个" in detail, detail
+
+
+def test_put_tools_only_does_not_roll_back_a_newer_skills_change(monkeypatch):
+    """🔴 只带内置工具那组的 PUT，**不许回滚**期间新加的能力包停用。
+
+    场景：空间管理员的左栏里 `disabled_skills` 还是上一次读到的值（45s TTL 内），
+    期间**另一个写面**（门户超管 / 另一个标签页）给这个空间加了一条停用；
+    他随手点了内置工具的一个勾选框 —— 若实现是"顺手把另一张表补齐成**我读到的值**"，
+    那次停用就被静默回滚了，而两边都收到 200、界面全绿。
+
+    变异：`patch["disabled_skills"] = sorted(mcp_ext_disabled_skills(tenant_id))`
+    （"一次写全"）⇒ 变红。
+
+    🔴 **判别力只来自"先预热、再改库"这个顺序** —— 不预热的话读到的就是最新值、
+    写回去等于没写，一条恒真的空用例。所以下面那两行顺序**不能调换**。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    _set_mcp_ext(TENANT, enabled=True)
+    from octoever.utils.tenant_mcp_ext import mcp_ext_disabled_skills
+    from octoever.utils.tenant_store import get_tenant_store
+
+    assert mcp_ext_disabled_skills(TENANT) == frozenset()      # ← ① 预热（不能省）
+
+    # ② 另一个写面**绕过缓存的失效**直接落库（模拟"别的标签页刚存过"）
+    get_tenant_store().update(TENANT, mcp_ext={"disabled_skills": ["legal/newer"]})
+
+    r = _client().put("/api/v1/agent/config", json={"disabled_tools": ["kb_list"]})
+    assert r.status_code == 200, r.text
+    raw = get_tenant_store().get(TENANT).mcp_ext
+    assert raw.get("disabled_skills") == ["legal/newer"], \
+        "这一次保存把另一处的改动静默回滚了（库里现在是我读到的那份旧值）"
+    assert raw.get("disabled_tools") == ["kb_list"]

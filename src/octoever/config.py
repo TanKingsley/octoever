@@ -178,6 +178,25 @@ class Settings(BaseSettings):
     # 而外层到点只会说「工具超时」——**把真正的原因丢掉**，且症状是
     # 「偶发超时」而没有一条日志指向回环。40 = 30（内层）+ 签发令牌/查库/建连的余量。
     agent_tool_loopback_outer_timeout: float = 40.0
+    # 🆕 写工具批：`schema_reindex`（回环 `POST /api/v1/schema/index`）的**内层**读超时。
+    # 🔴 **必须单独一档，⛔ 不能继承回环那 30s** —— 上面那 30s 的论证前提是
+    #    「算完才吐第一个字节的**元数据查询**」，而这个端点**不是**：它是
+    #    **同步阻塞**的（`routes_query.py::index_schema` 直接
+    #    `await retriever.index_tables(tables)`，`schema/retriever.py` 里对**每张表**
+    #    embed 一遍再 upsert 进向量库）。
+    #    几百张表的库上跑几十秒到几分钟都正常，30s 的失效形态是
+    #    **大库第一次重建必失败、小库永远全绿** —— 又是一条"只有大客户才撞得上、
+    #    而撞上时看起来像偶发网络问题"的坑。
+    # ⚠️ 与 `agent_tool_schema_timeout`(60s) **同名不同物**：那一个管的是
+    #    `schema_describe` / `schema_preview`（**读**内省缓存），完全不走回环。
+    #    两个名字像到会被顺手复用，所以这条注释必须留在这里。
+    agent_tool_schema_index_timeout: float = 120.0
+    # 🔴 外层的同一条不变式：**严格大于**上面那档（论证见
+    #    `agent_tool_loopback_outer_timeout` 那段 —— 先到点的是谁决定模型看到哪句话）。
+    # ⚠️ 120 + 30 = 150，仍在 `agent_total_timeout`(240) 之内，但**一次重建会吃掉
+    #    整轮预算的六成** —— 这是**刻意**的：这个工具天生就是"慢且必须等"的那一类，
+    #    把外层压小只会让大库拿到一句笼统的"工具超时"而不是内层的准确诊断。
+    agent_tool_schema_index_outer_timeout: float = 150.0
     # 内部窄令牌的 TTL（秒）。见 `auth/jwt_handler.py::create_task_token`。
     # 🔴 **这是那条风险论证唯一的有效期约束**（一个泄漏的令牌几分钟后自己死掉），
     #    别为了"少签几次"调大它；`create_task_token` 里另有 300s 的硬上限再夹一次。

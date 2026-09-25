@@ -60,6 +60,7 @@ from . import (
     errors,
     guard,
     metrics,
+    parse_skill_key,
     postproc,
     skill_key,
     tool_name,
@@ -493,11 +494,110 @@ def _kick_refresh() -> None:
 #  适配成 ToolSpec（同步、只读缓存、绝不抛）
 # ═══════════════════════════════════════════════════════════
 
-def _tool_eligible(tcfg: dict) -> bool:
-    """工具级的"显式同意"：**要勾上启用，还要表态数据出境口径**（不表态不装配）。"""
+def _tool_blockers(tcfg: dict) -> list[str]:
+    """工具级准入（D9）装不上，是**因为哪一条**。空表 = 通过了。
+
+    🔴 **拆成两条而不是一句话**：`tool_off`（没勾启用）与 `egress_unset`（没表态
+    数据出境口径）的**修法完全不同**，合成一个"未准入"会让管理员在一屏里反复试。
+    教训同 `crawl` 侧「自动合规检查改『一次报全 + 给证据』v0.74」。
+    """
+    out: list[str] = []
     if tcfg.get("enabled") is not True:
-        return False
-    return tcfg.get("data_egress") in DATA_EGRESS
+        out.append("tool_off")
+    if tcfg.get("data_egress") not in DATA_EGRESS:
+        out.append("egress_unset")
+    return out
+
+
+def _tool_eligible(tcfg: dict) -> bool:
+    """工具级的"显式同意"：**要勾上启用，还要表态数据出境口径**（不表态不装配）。
+
+    ⚠️ 这只是 `_tool_blockers` 的**布尔门面**（`admin/mcp_ext_routes.py` 与试跑那两处
+    要的就是一个是非）。判据本身**只有一份**，别在这里另写一遍 `if`。
+    """
+    return not _tool_blockers(tcfg)
+
+
+#: 逐能力包的**配置性**阻断码 —— 装配（`external_specs`）与目录（`configurable_external`）
+#: **共用同一份判据**。前端的 `AgentConfigPanel.vue::EXT_BLOCK_TEXT` 把它们画成人话；
+#: **缺码回落成码本身**（不静默、不留空白）。
+#:
+#: 🔴 **为什么不给目录另写一份"装配性判据"**：两边各解释一次的失效形态是
+#: 「界面说能装、装配说不能，而**两边都没有红灯**」—— `agent/tools.py::space_toggleable`
+#: 的 docstring 点名的正是这一族（那里是 `readonly`，这里是准入层）。⇒ 全仓只有这一份。
+BLOCKERS: tuple[str, ...] = (
+    "tenant_off",       # 本空间未开通外部工具（超管在空间管理里开）
+    "platform_off",     # 平台级总开关关着
+    "server_off",       # 这个服务没启用
+    "orphan_unknown",   # 远端清单不可用（缓存冷 / 过期）⇒ 判不了，**绝不猜**
+    "skill_off",        # 平台侧这个能力包自己没启用
+    "space_disabled",   # 本空间停用了它 ← **本屏唯一能处置的一条**
+    "tool_off",         # 裸工具未勾选启用
+    "egress_unset",     # 裸工具未声明数据出境口径
+    "orphan",           # 远端没有这个工具
+    # ⚠️ 下面两个**不由本函数产出**（由 `configurable_external` 直接写）：
+    # 它们说的是"平台配置里已经没有这个能力包了"，而上面是"平台有这个包、远端下架了工具"。
+    # 两件事的修法完全不同（一个无事可做、一个要去改 `tool` 名）⇒ ⛔ 不许共用 `orphan`
+    # （"同一个字两个意思"）。在这里登记是为了让码表**完整**（前端映射表照这份抄）。
+    "pack_gone",         # 平台配置里已无此包（陈旧停用键，只能清掉）
+    # 🔴 与上面那条**必须分开**：`load_config` 的**读失败与"平台零服务"返回值同形**
+    #    ⇒ 一次库抖动会让**每一条**停用记录都变成 `pack_gone`。这条是那句"不敢断言"。
+    "pack_gone_unknown",  # 平台配置读不到 ⇒ 判不了它还在不在（行照画，可清掉）
+)
+
+
+def _pack_blockers(*, tenant_on: bool, cfg_on: bool, server: dict, skill: dict,
+                   by_remote: dict | None, space_disabled, remote_ready: bool) -> list[str]:
+    """一个能力包装不上，是**因为哪些配置**。空表 = 配置层面可装配。
+
+    返回值按「从最外层往里」排（= 装配闸门的实际顺序，见 `external_specs`），
+    🔴 而且**一次报全，不只报第一个** —— 与 `crawl` 侧「自动合规检查改『一次报全 +
+    给证据』」是同一个教训：只报首因的话，管理员修完一条才发现下面还有一条。
+
+    ## 🔴 两个调用方各自供什么
+
+    | 参数 | `external_specs` 传 | `configurable_external` 传 |
+    |---|---|---|
+    | `tenant_on` / `cfg_on` | 恒 `True`（它在进来之前已经 `return []` 过了） | 实读 |
+    | `server` | 循环里那个（**已经**过了 `s["enabled"]` 那一关） | 每个服务都传 |
+    | `remote_ready` / `by_remote` | 循环里那两项 | 实读发现缓存 |
+
+    ⚠️ **三个「整层」码（`tenant_off` / `platform_off` / `server_off`）在装配路径上
+    永远不会出现** —— `external_specs` 在进到逐包循环前已经用同样的判据
+    `return` / `continue` 过了。那里**不能**改成调本函数来消掉这份重复：
+    `if not s["enabled"]: continue` 排在**发现缓存检查之前**，换顺序会让一个
+    **停用服务**的陈旧缓存去 kick 一次后台刷新（行为就变了）。
+    ⇒ 本函数照样再判一次，那一次是给**目录**用的；判据内容仍是这一份。
+
+    ## 🔴 `remote_ready=False` 时只报 `orphan_unknown`，**绝不报 `orphan`**
+
+    这是**三态**，照孤儿信号在管理面那条既有口径：缓存冷 / 过期时我们**不知道**
+    远端有没有这个工具。猜成"不是孤儿"（= 可装配）会让界面显示一个装不上的包，
+    猜成"是孤儿"会让管理员去删一个**本来就对**的配置。
+    ⚠️ 与 `orphans_by_server` 的判据**刻意不同**（那边是 `entry.error` 为空即报）：
+    那边是**给人看的信号**（宁可漏报不可误报），这里是**装配判决**，
+    必须与 `external_specs` 的 `entry.fresh()` 逐字一致，否则上方那条"唯一判据"就是假的。
+    """
+    out: list[str] = []
+    if not tenant_on:
+        out.append("tenant_off")
+    if not cfg_on:
+        out.append("platform_off")
+    if not server.get("enabled"):
+        out.append("server_off")
+    if not remote_ready:
+        out.append("orphan_unknown")
+    if not skill.get("enabled"):
+        out.append("skill_off")
+    if skill_key(server["id"], skill["id"]) in space_disabled:
+        out.append("space_disabled")
+    # 工具级两条（`_tool_blockers` = 准入层 D9 的唯一实现，`_tool_eligible` 的门面背后）
+    tcfg = (server.get("tools") or {}).get(skill["tool"]) or {}
+    out.extend(_tool_blockers(tcfg))
+    # 只有清单可用时才敢说"远端没这个工具"（见 docstring）。
+    if remote_ready and skill["tool"] not in (by_remote or {}):
+        out.append("orphan")
+    return out
 
 
 def external_specs(tenant_id: str, ctx=None) -> list:
@@ -561,18 +661,20 @@ def external_specs(tenant_id: str, ctx=None) -> list:
                 # 没有这层的话，`t["schema"]` 这类异常会被最外层 `except` 吞掉 ⇒
                 # **一个坏包让这个空间的全部外部工具下线**，而且没有任何线索指向它。
                 try:
-                    if not sk["enabled"]:
-                        continue
-                    if skill_key(s["id"], sk["id"]) in space_disabled:
-                        continue        # 本空间**停用了**这个能力包（默认是全开）
                     tcfg = (s.get("tools") or {}).get(sk["tool"]) or {}
-                    if not _tool_eligible(tcfg):
-                        continue        # 🔴 准入层（D9）—— 一个字不改
-                    t = by_remote.get(sk["tool"])
-                    if t is None:
-                        # 远端没有这个工具 ⇒ 不挂（**孤儿**）。
-                        # 信号在管理面（`orphans_by_server` / `probe`），不在问答路径上。
+                    # 🔴 逐包闸门**只有一份实现**（`_pack_blockers`），左栏目录**共用它**
+                    # 来标"这个包装不上是因为哪一层"。任何阻断都跳过 —— 语义与它诞生前
+                    # 那串 `continue` **逐条同序同义**（`tenant_on` / `cfg_on` 恒 True：
+                    # 上面已经 `return []` 过；`remote_ready` 恒 True：上一行已 `continue`）。
+                    # ⛔ 别把**运营性**的闸门（配额 / 熔断 / 发现缓存）搬进去 ——
+                    # 它们会自愈，放进目录会让那一栏随跳闸闪烁。
+                    if _pack_blockers(
+                        tenant_on=True, cfg_on=True, server=s, skill=sk,
+                        by_remote=by_remote, space_disabled=space_disabled,
+                        remote_ready=True,
+                    ):
                         continue
+                    t = by_remote[sk["tool"]]
                     # 🔴 这里**不再**有只读判定（D24）。准入就是上面那几行：
                     # 平台开 + 服务开 + 空间开 + 空间**没停用**这个包 + 工具勾了启用
                     # + 表态了数据出境口径 —— 全是管理员的显式决定。
@@ -608,17 +710,59 @@ def external_specs(tenant_id: str, ctx=None) -> list:
     return specs
 
 
+def external_replayable(name: str) -> bool | None:
+    """外部工具名（`mcp__<sid>__<包id>`）→ 那个能力包顶层的 `replayable`。
+
+    **`None` = 这个名字现在解析不到**（不是外部工具名 / 包被删了 / 改名了 /
+    平台配置读不到）—— 调用方（`agent/tools.py::tool_replayable`）一律 fail-closed
+    成 `False`。⛔ 这个函数**不替调用方做默认值**：`None` 与 `False` 在这里是
+    **两件事**（"不知道" vs "知道它不能重放"），压成一个位就没法在别处改主意了。
+
+    ## 为什么是"枚举比对"而不是"解析名字"
+
+    🔴 `mcp_ext/__init__.py` 明文写着这个工具名**不可反解**（`server_id` 允许 `_`，
+    与分隔符 `__` 撞）⇒ 任何 `name.split("__")` 都是在写**第二份**命名实现，
+    而它与 `tool_name` 漂移的症状是「查得到 / 查不到」随 id 里有没有下划线而变，
+    **不报错**。所以这里是拿唯一的 `tool_name()` 把全部（server × 包）拼一遍再比。
+
+    ⚠️ 与 `external_specs` 的差别是**故意的**：那个函数要过七道装配闸门（配额 /
+    熔断 / 发现缓存…），而这里问的是「**这个包的作者声明过它幂等吗**」——
+    一个纯粹的配置事实，与它此刻装不装得上**无关**。让确认卡的文案随熔断跳闸
+    而变化，等于让用户对着同一张卡看到两套说法。
+
+    ⚠️ 每次调用都读一遍平台配置（`load_config` **没有缓存**）。这**只**发生在
+    渲染待决确认卡时（`GET /agent/tasks/{id}`，不是热路径），且 `decrypt=False`
+    ⇒ 不解密凭据。⛔ 别为了"省一次"在这里加缓存：配置改完到生效之间多一个窗口，
+    而这个窗口的表现是文案说错话。
+    """
+    if not name.startswith(PREFIX):
+        # 内置工具名走 `TOOL_REGISTRY`，不进这一层（少一次配置读）
+        return None
+    try:
+        from .config_store import load_config
+
+        for s in load_config(decrypt=False)["servers"]:
+            for sk in s.get("skills") or []:
+                if tool_name(s["id"], sk["id"]) == name:
+                    return sk.get("replayable") is True
+    except Exception as e:  # noqa: BLE001 —— 文案分档失败不该让任务详情 500
+        logger.warning(f"[mcp_ext] 解析外部工具的 replayable 失败（按不可重放处理）: {e}")
+        return None
+    return None
+
+
 # ═══════════════════════════════════════════════════════════
-#  ⑥ 能力包：**不进 `status()`** 的两个信号
+#  ⑥ 能力包：**不进 `status()`** 的三个信号
 # ═══════════════════════════════════════════════════════════
 #
-# 🔴 这两个都**有意**不放进 `status()`：
+# 🔴 这三个都**有意**不放进 `status()`：
 #   ① `status()` 的键集合被 `tests/test_mcp_ext_status_keys.py` 钉死为**恰好 10 个**，
 #      且它在 `empty_toolset_reason` 的**热路径**上；
 #   ② 孤儿要遍历「全部 server × 缓存条目」，放进去等于**每问一次都算一遍**
 #      —— 而绝大多数空间根本没用外部工具。
 # ⇒ 都做成**单独调用**：孤儿走管理面（`orphans_by_server` / `probe`），
-#   停用现状走工具集为空那一条解释路径（`skills_gate_summary`）。
+#   停用现状走工具集为空那一条解释路径（`skills_gate_summary`），
+#   可配置目录走左栏（`configurable_external`，只给 admin+）。
 
 def orphans_by_server() -> dict[str, list[dict]]:
     """`{server_id: [{skill_id, remote_tool}, ...]}` —— **孤儿能力包**。只列非空的。
@@ -695,6 +839,125 @@ def skills_gate_summary(tenant_id: str) -> tuple[int, int]:
     except Exception as e:  # noqa: BLE001 —— 解释现状失败不该让问答失败
         logger.warning(f"[mcp_ext] 统计能力包开通现状失败: {e}")
         return 0, 0
+
+
+def configurable_external(tenant_id: str) -> list[dict]:
+    """左栏「外部能力包」组的**可配置目录**。同步、只读缓存、**绝不抛**。
+
+    返回值：**行列表**（每行的字段**恰好**是
+    `key` / `server_id` / `skill_id` / `name` / `tool` / `enabled` /
+    `assemblable` / `blocked_by` / `space_disabled` 九个）。
+    ⛔ 服务名 / `url` / `headers` / 凭据 **绝不出现**：`_norm_server` 根本没有
+    服务名字段，而 `url` 是平台合作伙伴信息（`_describe` 已把 `server_id` 给了
+    所有空间用户，那不是新增泄露；但"**一次给全**"与"逐条撞见"是不同的可见度）。
+    ⇒ 定形状的用例把这九个键**写死**，⛔ 不许 import 本模块的常量当期望值
+    （期望值取自被测对象 = 恒真的假绿断言）。
+
+    🔴 **恒定源 = `config_store.load_config`（平台配了什么）**，⛔ **不是**
+    `external_specs()`（这一次装了什么）。理由逐字同
+    `agent/tools.py::configurable_builtins`：装配侧进循环时就把停用的滤掉了
+    ⇒ 照它画的话「停用一个 ⇒ 那一行消失 ⇒ **再也没有勾回来的入口**」。
+    恒定源对应内置那一侧的 `TOOL_REGISTRY`。
+
+    🔴 **`decrypt=False`**：目录不需要明文 headers。已核实 `_norm_server`
+    无论 `decrypt` 与否都填 `skills` / `tools` / `enabled`（`config_store.py:341-364`）
+    ⇒ 不解密也能投影（`status()` / `orphans_by_server` / `skills_gate_summary`
+    都是这个先例）。⚠️ 哪天把它改成"只有 decrypt 时才填 `skills`"，这里会
+    **静默变空**（反漂移用例钉住了这一点）。
+
+    🔴 **阻断判据只有一份**：逐行调 `_pack_blockers` —— 与装配侧**同一个函数**。
+    两边各解释一次的症状正是 `space_toggleable` docstring 点名的那一族
+    「界面说能装、装配说不能，而**两边都没有红灯**」。
+    ⛔ **运营性**闸门（配额 / 熔断 / 发现缓存不新鲜）**有意不进目录** ——
+    它们会自愈，进来就会让这一栏随跳闸闪烁。
+
+    ⚠️ **成本**：未开通外部工具的空间，这条路径会**多一次 `load_config`**
+    （`external_specs` 在 `mcp_ext_enabled` 那一步就早退了，根本不读配置）。
+    本函数挂在 `GET /agent/tools` 上，SPA 启动时一次 ⇒ 可接受，但别当成免费。
+
+    ⚠️ **权限（只给 admin+）不在这里判** —— 角色是 API 层的事（`routes_agent`），
+    非 admin 拿到的是 `null` 而不是 `[]`（"你看不到"与"平台一个都没有"
+    必须分开说，同 `AgentConfigPanel.vue` 那条 `toolsLoaded` 纪律）。
+    """
+    try:
+        cfg = config_store.load_config(decrypt=False)
+        # 🔴 全局两层**照实读**（不早退）：决策 2 要求"平台侧装不上的也全列出来、
+        # 逐条标清被哪一层挡住" ⇒ 这一栏正是让管理员看见"为什么现在一个都没有"的地方。
+        tenant_on = mcp_ext_enabled(tenant_id)
+        cfg_on = bool(cfg["enabled"])
+        # 🔴 与装配侧**同一次读**（`_cache`，45s TTL）—— 这里若各读各的，
+        # 就会出现「界面说它停了、而这一轮其实还挂着」（见 `agent/tools.py` 同款纪律）。
+        space_disabled = mcp_ext_disabled_skills(tenant_id)
+        entries = _entries()
+        platform_keys: set[str] = set()
+        rows: list[dict] = []
+        for s in cfg["servers"]:
+            entry = entries.get(s["id"])
+            # 🔴 与装配侧"远端清单可用"**逐字同判据**（见 `_pack_blockers` docstring）：
+            # 不一致的话，目录会与装配给出**不同的** `orphan` 判决。
+            remote_ready = entry is not None and entry.fresh()
+            by_remote = {t["name"]: t for t in entry.tools} if remote_ready else None
+            for sk in config_store.skills_of(s):
+                key = skill_key(s["id"], sk["id"])
+                platform_keys.add(key)
+                blocked = _pack_blockers(
+                    tenant_on=tenant_on, cfg_on=cfg_on, server=s, skill=sk,
+                    by_remote=by_remote, space_disabled=space_disabled,
+                    remote_ready=remote_ready,
+                )
+                rows.append({
+                    "key": key,
+                    "server_id": s["id"],
+                    "skill_id": sk["id"],
+                    # 展示名（`_norm_skill` 已带上限）；没写名字就回落成 id
+                    "name": sk.get("name") or sk["id"],
+                    "tool": sk["tool"],
+                    # 平台侧这个包自己开没开（= `skill_off` 的可读版）
+                    "enabled": bool(sk.get("enabled")),
+                    # 🔴 名字**故意不叫 `available`**：它只表示「**配置层**装得上」，
+                    # **不含**配额 / 熔断 / 发现缓存那三层**瞬态**闸门。
+                    # ⇒ 前端文案只能说「可装配」，⛔ 不能说「现在就能用」。
+                    "assemblable": not blocked,
+                    "blocked_by": blocked,
+                    "space_disabled": key in space_disabled,
+                })
+        # ── 并集：本空间**停用过、而平台已无此包**的陈旧键 ──
+        # 门户既有口径（`user.html` 明文）：不画出来，管理员**没有任何地方**能清掉它。
+        # ⚠️ 这些键**天然不在**上面的循环里（键对不上，`mcp_ext_disabled_skills` 只是
+        # 一个字符串数组，没有外键、也没有任何清理机制）。
+        # 🔴 **fail-quiet 压的是"标记"，⛔ 不是"行"** —— 行**必须照画**（它仍是唯一
+        # 能清掉那些键的地方）。这个位置很容易写错：把 `if cfg["servers"]:` 套在
+        # **整个循环**外面，表现是"平台零服务时那一行都不显示" ⇒ 那批键
+        # **永远清不掉**，正是本段开头那句要防的事。
+        # 判据：`load_config` 的**读失败与"平台零服务"返回值同形**（都是 `_EMPTY`，
+        # 见 `config_store.load_config` 的 except）⇒ 平台一个服务都没有时**不敢断言**
+        # "平台已无此包"，否则一次库抖动会把**每一条**停用记录都标成"平台已无此包"。
+        # 宁可不说（照 `stores/app.js` 的 `modelMismatch` 那条守卫的同一句）。
+        # ⚠️ 这一条与门户那份**有意不同** —— 那份没有守卫。
+        trust_gone = bool(cfg["servers"])
+        for key in sorted(space_disabled - platform_keys):
+            sid, kid = parse_skill_key(key)
+            rows.append({
+                "key": key,
+                "server_id": sid,
+                "skill_id": kid,
+                "name": None,           # 平台侧已经没有它的名字了
+                "tool": None,
+                "enabled": None,
+                # ⚠️ `False` 在两种情况（真的没了 / 读不到）**都对装配成立**：
+                # 配置读失败时 `external_specs` 走的也是同一份 `_EMPTY` ⇒ 它同样不挂。
+                # ⇒ 这个位**不是**猜测，它两边都与装配一致（反漂移用例钉着）。
+                "assemblable": False,
+                # ⛔ 不用 `orphan`：那是"平台有这个包、远端下架了工具"，
+                # 修法是去改 `tool` 名；这里是"平台配置里已经没这个包了"，
+                # 无事可做、只能清掉。同一个字两个意思 = 排障方向反的。
+                "blocked_by": ["pack_gone" if trust_gone else "pack_gone_unknown"],
+                "space_disabled": True,  # ⇒ 前端照常画**可用**的勾选框（唯一清法）
+            })
+        return rows
+    except Exception as e:  # noqa: BLE001 —— 左栏读不到目录，绝不能拖垮对话屏
+        logger.warning(f"[mcp_ext] 投影外部能力包目录失败: {e}")
+        return []
 
 
 #: 说明被截断时追加的尾巴。🔴 **必须让模型看出来"这里被截了"** —— 说明是外部工具
@@ -1015,6 +1278,201 @@ async def probe(server: dict) -> dict:
                for sk in config_store.skills_of(server) if sk["tool"] not in known]
     return {"ok": True, "error": "", "tools": out, "orphans": orphans,
             "ttl_seconds": int(ttl)}
+
+
+# ═══════════════════════════════════════════════════════════
+#  管理面：试跑（能力包草稿 + 入参 → 真拨号一次）
+# ═══════════════════════════════════════════════════════════
+
+#: 试跑结果的**统一形状**（照 `probe` 的四出口约定：键齐 ⇒ 前端不必判键存在）。
+#: `ok` 是**三态**：`True` = 对方正常应答；`False` = 拦下 / 拨号失败 / 对方判成错误；
+#: `None` = 还没试（只回了入参提示）。
+_RUN_SHAPE: dict = {
+    "ok": None,
+    "error": "",
+    "remote_tool": "",
+    "args_hints": [],
+    "result": "",
+    "post_applied": False,
+    "elapsed_ms": 0,
+    "notes": [],
+}
+
+
+def _run_out(**kw) -> dict:
+    """按 `_RUN_SHAPE` 造一个试跑结果（可变值逐个拷一份，别让调用方共享字面量）。
+
+    🔴 **有 `error` 就一定是"没成"**：这里兜底把 `ok` 从 `None` 改成 `False`。
+    `ok=None` 是**专指"还没试"**的那一态（只回了入参提示），那种出口的 `error` 恒为空串。
+    不兜底的话每个失败分支都要手写一遍 `ok=False`，漏一个的形态是**界面上把它显示成
+    「未执行」而其实是被拦下了 / 拨号失败了** —— 与 `probe` 的四出口约定同一个理由：
+    三态里最贵的错误是把"失败"读成"还没试"（管理员会以为填完入参就好）。
+    """
+    out = {k: (list(v) if isinstance(v, list) else v) for k, v in _RUN_SHAPE.items()}
+    out.update(kw)
+    if out["error"] and out["ok"] is None:
+        out["ok"] = False
+    return out
+
+
+async def run_skill_once(server: dict, skill: dict, args: dict | None = None,
+                         tenant_id: str = "") -> dict:
+    """试跑一个**还没保存**的能力包草稿：真拨号一次，把结果与判决回给管理面。
+
+    "配置时先试再存"——与 `POST /crawl/preview` 同一个思路；载荷口径与 `probe` 同源
+    （一个 server 草稿，明文 headers 也可以，**不落库**）。
+
+    ## 🔴 与生产路径的分段：**四段真跑、三段绝不碰**
+
+    | 段 | 生产 `_handler` | 试跑 | 为什么 |
+    |---|---|---|---|
+    | SSRF 闸门 `guard.check_url` | ✅ | ✅ **真跑** | 是"这个配置对不对"的一部分 |
+    | 入参规矩 `guard.make_pre_check` | ✅ | ✅ **真跑** | 同上（按**参数名**写的规矩猜错了从不报错） |
+    | 出口脱敏 `postproc.make_post_process` | ✅ | ✅ **真跑** | 同上（DLP 没生效在界面上是看不出来的） |
+    | 并发名额 `bulkhead` | ✅ | ✅ 占 | 真出网，就该保护对方服务 |
+    | 每日配额 `usage.within` / `usage.record` | ✅ | ⛔ **不碰** | 一次配置测试不该扣用户额度 |
+    | 熔断 `breaker.mark_*` | ✅ | ⛔ **不碰** | 不该让健康服务跳闸，也不该把跳闸的服务清零 |
+    | 指标 `metrics.record_call` | ✅ | ⛔ **不碰** | 这不是一次业务调用 |
+
+    ⇒ 前四段少跑一段，试跑就**证明不了"生产会通过"**（而那是本端点唯一的价值）；
+    后三段碰了就是"改配置顺手改了生产可用性"。
+
+    ⚠️ **刻意不复用 `_make_handler`**：它的 `finally`（`:857-884`）把
+    `bulkhead.release` + `metrics.record_call` + `usage.record` 焊在一起了。
+    给它开一个 `record=` 参数等于把"运营状态"变成可关的开关 —— 那正是本批不要的形状。
+
+    ## 三个可能让人误读的地方，都写进 `notes`
+
+    - 目标远端工具**未 `_tool_eligible`**（没勾启用 / 没声明数据出境口径）⇒ 试跑照跑
+      （管理员可能正是在配它），但明说"生产路径下这个包不会被装配"；
+    - 能力包指向的远端工具**这次发现里没有** ⇒ 孤儿，直接 `error`，不拨号；
+    - 对方把这次调用判成错误 ⇒ `ok=False`，但照常过滤脱敏，并说明**这是对方的报错**。
+
+    🔴 **绝不回显任何凭据**：出去的只有远端工具名、入参与对方返回的文本（照 `probe`）。
+    """
+    sid = str(server.get("id") or "")
+    remote = str((skill or {}).get("tool") or "") if isinstance(skill, dict) else ""
+    if not remote:
+        return _run_out(error="试跑需要一份能力包草稿，且它必须指定封装的是哪个远端工具"
+                              "（「封装哪个远端工具」那一栏）")
+    if args is not None and not isinstance(args, dict):
+        return _run_out(error="测试入参必须是一个对象（形如 {\"关键字\": \"值\"}）")
+
+    allowlist = _probe_allowlist(server)
+
+    # ── 面 1：连接前的 SSRF 闸门。与 `_handler` 里那一句同一条，**真跑** ──
+    url_reason = guard.check_url(server.get("url") or "", allowlist)
+    if url_reason:
+        return _run_out(error=f"外部服务地址被安全策略拒绝：{url_reason}")
+    if server.get("crypt_failed"):
+        return _run_out(error="凭据解密失败（换过 jwt_secret？）")
+
+    # ── 发现：**本次现发现**，不用缓存 ──
+    # 与 `probe` 同一条理由：管理员点"试跑"的**全部意义**就是"以现在这一刻为准"，
+    # 拿缓存算会让刚在远端改掉的东西继续按旧样子判。
+    try:
+        tools, _ttl = await _discover_once(server)
+    except Exception as e:  # noqa: BLE001 —— 试跑的失败也要给人看，不是 500
+        return _run_out(error=errors.describe_exception(e, sid))
+    by_remote = {t.get("name"): t for t in tools}
+    t = by_remote.get(remote)
+    if t is None:
+        return _run_out(
+            error=f"远端这次没有名为「{remote}」的工具（这个能力包是**孤儿**）",
+            remote_tool=remote,
+            notes=[f"该服务这次共发现 {len(tools)} 个工具。"
+                   "是不是对方改名了？去「外部工具」屏重新检测一下。"])
+    schema = t.get("schema") or {}
+    required = set(schema.get("required") or [])
+    hints = [{"name": n, "required": n in required}
+             for n in (schema.get("properties") or {})]
+
+    tcfg = (server.get("tools") or {}).get(remote) or {}
+    notes: list[str] = []
+    if not _tool_eligible(tcfg):
+        # 🔴 照跑，但必须说清 —— 否则一次成功的试跑会被读成"这个包在生产上能用"。
+        notes.append("⚠️ 这个远端工具在本平台**未启用**（要勾选启用，并声明数据出境口径）"
+                     "⇒ 生产路径下这个能力包**不会被装配**。本次试跑只验证连通与入参规矩。")
+
+    if args is None:
+        notes.append("填入参后点「试跑」就会真的调一次。")
+        return _run_out(ok=None, remote_tool=remote, args_hints=hints, notes=notes)
+
+    # ── 面 2：入参规矩。与生产**同一个闭包工厂**（地板 = 工具级 url_fields，
+    #    天花板 = 本包的 hosts 收窄）──
+    pre = guard.make_pre_check(sid, tcfg.get("url_fields"), allowlist, skill=skill)
+    try:
+        reason = pre(args)
+    except Exception as e:  # noqa: BLE001 —— 闸门自身故障按**放行**：与
+        # `agent/loop.py::_run_pre_check` 同一条契约（校验器的故障 ≠ 这个入参危险），
+        # 且真正拨号那一层还会再查一次面 1。改这条契约要**两处一起改**。
+        logger.warning(f"[mcp_ext] 试跑的入参校验自身出错（按放行处理）: {e}")
+        reason = None
+    if isinstance(reason, str) and reason.strip():
+        return _run_out(error=f"入参被拦下：{reason}", remote_tool=remote,
+                        args_hints=hints,
+                        notes=notes + ["⛔ 远端一次都没被调用 —— 这正是生产路径的行为"
+                                       "（`pre_check` 排在拨号之前）。"])
+
+    # ── 拨号：这段与生产同构（一条连接一次调用，D10），但**只在 `finally` 里还名额** ──
+    slot = None
+    t0 = time.monotonic()
+    try:
+        try:
+            slot = await bulkhead.acquire(tenant_id)
+        except bulkhead.BulkheadFull:
+            # 🔴 只用它自己的类型判定 —— 文案里**不含"超时"二字**（`BulkheadFull`
+            #    docstring 那条：措辞本身是给排障者的信号，别在这里重新描一遍）。
+            return _run_out(error="本平台的并发名额已满，稍后再试（远端侧没有任何变化）",
+                            remote_tool=remote, args_hints=hints, notes=notes)
+        except Exception as e:  # noqa: BLE001 —— 其余排队故障同样给人看，不是 500
+            return _run_out(error=f"占用并发名额失败（{type(e).__name__}）",
+                            remote_tool=remote, args_hints=hints, notes=notes)
+        try:
+            from mcp.client.session import ClientSession
+            from mcp.client.streamable_http import streamable_http_client
+
+            async with build_client(server) as client:
+                async with streamable_http_client(server["url"], http_client=client) as (read, write):
+                    async with ClientSession(
+                        read, write,
+                        read_timeout_seconds=float(settings.mcp_ext_read_timeout),
+                    ) as session:
+                        await _negotiate(session)
+                        res = await session.call_tool(
+                            remote, args,
+                            read_timeout_seconds=float(settings.mcp_ext_read_timeout),
+                        )
+        except Exception as e:  # noqa: BLE001 —— 见 docstring：失败也给人看
+            return _run_out(error=errors.describe_exception(e, remote),
+                            remote_tool=remote, args_hints=hints, notes=notes,
+                            elapsed_ms=int((time.monotonic() - t0) * 1000))
+    finally:
+        # 🔴 **只还名额**。配额/熔断/指标三样一律不碰（见 docstring 那张表）——
+        # 这里少一句就多一份"配置动作改了生产状态"，而它在界面上完全看不出来。
+        if slot is not None:
+            bulkhead.release(slot)
+
+    elapsed = int((time.monotonic() - t0) * 1000)
+    text, is_error = _format_result(res)
+
+    # ── 面 3：出口过滤 / 脱敏。与生产**同一个闭包工厂**（`post` 那份配置）──
+    post = postproc.make_post_process(skill)
+    applied = post is not None
+    if post is not None:
+        try:
+            out = post(text)
+            if isinstance(out, str):
+                text = out
+        except Exception as e:  # noqa: BLE001 —— 与 `loop._run_post_process` 同契约：
+            # 收尾是装饰性的，坏了**用原文**（绝不改写成空串，那会看起来像"对方返回了空"）。
+            logger.warning(f"[mcp_ext] 试跑的收尾处理出错（用原文）: {e}")
+            applied = False
+    if is_error:
+        notes.append("⚠️ 这次是**对方服务**判的错误，不是本平台的结论；"
+                     "过滤/脱敏照常生效（与生产一致）。")
+    return _run_out(ok=not is_error, remote_tool=remote, args_hints=hints,
+                    result=text, post_applied=applied, elapsed_ms=elapsed, notes=notes)
 
 
 def _side_effect_note(t: dict) -> str:

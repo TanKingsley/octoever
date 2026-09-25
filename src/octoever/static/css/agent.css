@@ -351,6 +351,31 @@ input,select,textarea,button{font-family:inherit}
   border-top:1px solid var(--c-border-light)}
 .ext-sk-foot .ext-dim{flex:1;min-width:200px}
 
+/* ══ 能力包（步 5 / A2 搬家后的落点：「可用能力」屏）═══════════════════════
+   ⚠️ 这一节**只加"这一屏独有"的三样**（节标题、裸工具名、导入判决表），
+   其余全部复用上面的 `.ext-*`（同一个仓库、同一个视觉语言；另起一套 `.cap-row`
+   只会让"这两处长得一样却不是同一个组件"变成永久事实）。
+   ⚠️ 能力包**没有**自己的卡片样式：它按服务分组，卡片就是 `.ext-card`。 */
+.tools-view .cap-sec{margin-top:26px;padding-top:20px;border-top:1px solid var(--c-border)}
+.tools-view .cap-h{font-size:15px;font-weight:600;letter-spacing:-0.2px;margin-bottom:6px}
+.cap-toolname{font-family:var(--font-mono);font-size:10.5px;background:var(--c-surface-alt);
+  padding:1px 6px;border-radius:3px;border:1px solid var(--c-border-light);margin:0 3px 3px 0;
+  display:inline-block;color:var(--c-text-secondary)}
+/* 导入判决表：`dry_run` 的预演与真导入**共用**这一段（同一个响应形状）——
+   所以在预演上也必须看起来像"一份结果"，而不是一句提示。 */
+.cap-imp-row{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;
+  padding:3px 0;border-top:1px solid var(--c-border-light);font-size:11.5px}
+.cap-imp-row code{font-family:var(--font-mono);font-size:11px;color:var(--c-text)}
+/* 试跑结果（在 `ExtSkillForm` 里）。`pre` 必须 `white-space:pre-wrap` + `word-break`：
+   远端回的是**一段文本**（可能是一大坨 JSON 或一整页 HTML），
+   `overflow:auto` 的横向滚动在弹窗里等于"结果只有一行可见"。 */
+.cap-run-out{margin-top:9px;padding:9px 11px;background:var(--c-surface-alt);
+  border:1px solid var(--c-border-light);border-radius:var(--radius-sm)}
+.cap-run-body{margin:4px 0 0;padding:8px 9px;background:var(--c-surface);
+  border:1px solid var(--c-border-light);border-radius:var(--radius-xs);
+  font-family:var(--font-mono);font-size:10.5px;line-height:1.75;color:var(--c-text-secondary);
+  white-space:pre-wrap;word-break:break-word;max-height:220px;overflow-y:auto}
+
 /* ══ 执行轨迹（内部调试观测面板）════════════════════════════════════════
    布局：把 `.chat-wrap` 从"一列"改成"两列"，主区那一列是原来的 `.chat-col`。
    ⚠️ 主区**不能**用 `grid` 摊平（`.chat-col` 是刻意的一层包装）：里面

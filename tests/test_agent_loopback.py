@@ -337,6 +337,290 @@ def test_non_json_success_body_is_returned_as_text(monkeypatch):
 
 
 # ═══════════════════════════════════════════════════════════
+# 3b. `schema_reindex` —— 本仓**第一个写工具**（也走回环）
+# ═══════════════════════════════════════════════════════════
+
+def test_schema_reindex_posts_to_the_index_endpoint(monkeypatch):
+    """打的是 `POST /api/v1/schema/index`，且**空串整个字段不发**。
+
+    与 MCP 侧 `octoever_schema_reindex` **同一条纪律**（那边有同样的用例）。
+    后端这三个字段是 `str | None`：传空串会落到**「指定了一个空库名」**
+    那条路径上，而不是「用默认库」⇒ 症状是「重建了但一张表都没索引到」，
+    与「库里确实没表」**完全同形**。
+
+    变异：去掉 `if v:`（无条件赋值）⇒ `params` 里出现空串 ⇒ 红。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _schema_reindex
+
+    _user("alice")
+    calls = _install(monkeypatch, status=200,
+                     text='{"status":"ok","indexed_tables":7}')
+
+    out = asyncio.run(_schema_reindex(
+        {"datasource_id": "", "db_name": "   ", "db_names": "a,b"}, _ctx()))
+
+    assert len(calls) == 1, "回环没有发出请求（或发了不止一次）"
+    c = calls[0]
+    assert (c["method"], c["url"]) == (
+        "POST", settings.mcp_loopback_url + "/api/v1/schema/index")
+    assert c["params"] == {"db_names": "a,b"}, "空串/纯空白被发出去了"
+    assert c["json"] is None, "这是查询串端点，不是请求体端点"
+    assert c["headers"][loopback.AGENT_TOOL_HEADER] == "schema_reindex"
+    assert "7" in out and "7 张表" in out, out
+
+
+def test_schema_reindex_sends_no_params_when_the_scope_is_empty(monkeypatch):
+    """三个参数全空 ⇒ `params=None`（重建本空间默认库）。
+
+    这条与上一条**不是重复**：上一条证明"空串被滤掉"，这条证明"滤空之后
+    不会退化成一个空字典" —— 后者会变成一个空的 `?` 查询串，虽然今天的后端
+    不在乎，但它是"参数全空"与"参数全是空串"两种意图被压成一种的开端。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _schema_reindex
+
+    _user("alice")
+    calls = _install(monkeypatch, status=200,
+                     text='{"status":"ok","indexed_tables":3}')
+
+    asyncio.run(_schema_reindex({}, _ctx()))
+    assert calls[0]["params"] is None, calls[0]["params"]
+
+
+def test_schema_reindex_never_reports_nothing_indexed_as_success(monkeypatch):
+    """🔴 「执行了但**一张表都没索引到**」必须说出来，说不出来就是**假绿**。
+
+    用户问的是「我库里加了新表，怎么还是查不到」—— 回一句"索引重建完成"
+    会让他以为已经好了；下次还是查不到，他就去怀疑 SQL 生成，方向完全错。
+    `skipped`（数据源没选库）与 `indexed_tables=0`（表被白名单全过滤）**动作不同**，
+    文案也必须不同。
+
+    变异：把那两支删掉（一律回"索引重建完成"）⇒ 红。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _schema_reindex
+
+    _user("alice")
+    cases = [
+        # ① 执行了但一张表都没索引到（表被白名单全过滤 / 库里确实没表）
+        ('{"status":"ok","indexed_tables":0}',
+         "一张表都没有索引到", "把「一张表都没索引到」说成了成功"),
+        # ② 数据源没选库 ⇒ 后端直接跳过（动作是「去选一个库」，不是「重建一遍」）
+        ('{"status":"ok","indexed_tables":0,"skipped":"no-db-selected"}',
+         "没有重建任何索引", "没告诉用户去做「选一个库」那个动作"),
+        # ③ 认不出的响应体（网关 HTML 等）
+        ("<html>502</html>",
+         "无法确认", "认不出形状却说成功了"),
+    ]
+    for text, must_have, why in cases:
+        _install(monkeypatch, status=200, text=text)
+        out = asyncio.run(_schema_reindex({}, _ctx()))
+        assert must_have in out, f"[{text}] {why}：{out}"
+        assert "索引重建完成" not in out, f"[{text}] 仍然说成了「重建完成」：{out}"
+
+
+def test_schema_reindex_forged_identity_never_reaches_the_wire(monkeypatch):
+    """🔴 写工具**同样**不许被模型改身份 —— 与 `sources_list` 那条同源。
+
+    ⚠️ 这条单独写而不是从上一个用例"顺带覆盖"：写工具是提示词注入的
+    **唯一兑现目标**（只读工具下注入的最大杀伤只是"答案被带偏"），
+    而这条路径上多了一个 `params` —— 一个能被注入的字段正好是它唯一的自由输入。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _schema_reindex
+
+    _user("alice")
+    calls = _install(monkeypatch, status=200,
+                     text='{"status":"ok","indexed_tables":1}')
+
+    asyncio.run(_schema_reindex(
+        {"tenant_id": "other_space", "username": "root", "db_name": "other_db"},
+        _ctx()))
+
+    c = calls[0]
+    claims = _claims(c["headers"]["Authorization"].removeprefix("Bearer "))
+    assert (claims["sub"], claims["tenant"]) == ("alice", "t_loop")
+    assert "other_space" not in c["url"] and "root" not in c["url"]
+    # ⚠️ `db_name` 是**业务入参**（合法），`tenant_id` 不是 —— 两者必须分开看
+    assert c["params"] == {"db_name": "other_db"}
+
+
+# ═══════════════════════════════════════════════════════════
+# 3c. `crawl_run` —— 本仓第二个写工具、**第一个非幂等**的
+# ═══════════════════════════════════════════════════════════
+
+def test_crawl_run_posts_to_the_source_run_endpoint(monkeypatch):
+    """打的是 `POST /api/v1/crawl/sources/{id}/run`，source_id 在**路径**里。
+
+    与①面 `octoever_crawl_run` 同一条纪律（`crawl/routes.py:897`）。
+
+    变异：方法写成 `"GET"`（那条路径在 `crawl/routes.py` 里**只有 POST**，
+    拿 GET 打会 405 —— 而 405 会被 `_explain` 翻成一句笼统的失败）⇒ 红。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _crawl_run
+
+    _user("alice")
+    calls = _install(monkeypatch, status=200,
+                     text='{"status":"started","run_id":412}')
+
+    out = asyncio.run(_crawl_run({"source_id": "src_abc"}, _ctx()))
+
+    assert len(calls) == 1, "回环没有发出请求（或发了不止一次）"
+    c = calls[0]
+    assert (c["method"], c["url"]) == (
+        "POST", settings.mcp_loopback_url + "/api/v1/crawl/sources/src_abc/run")
+    assert c["headers"][loopback.AGENT_TOOL_HEADER] == "crawl_run"
+    assert c["json"] is None, "这是无请求体端点"
+    assert "412" in out and "已开始采集" in out, out
+
+
+def test_crawl_run_never_sends_fetch_limit_zero(monkeypatch):
+    """🔴 `fetch_limit` 的 **0 绝不发出去** —— 发出去等于悄悄替用户忽略源级配置。
+
+    端点的签名是 `int | None = None`：**0 与"没传"是两回事**（传 0 会跳过
+    源级配置直接回全局默认）。这正是本仓记过档的 `x or 60` 吞 0 那类坑，
+    所以在 handler 里是 `if limit > 0` 而不是 `params["fetch_limit"] = limit`。
+
+    变异：把那一行改成无条件赋值 / 把 `> 0` 写成 `>= 0` ⇒ 红。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _crawl_run
+
+    _user("alice")
+    for given in ({"source_id": "src_abc"},
+                  {"source_id": "src_abc", "fetch_limit": 0},
+                  {"source_id": "src_abc", "fetch_limit": None},
+                  {"source_id": "src_abc", "fetch_limit": "50 条"}):   # 非数字 ⇒ 不猜
+        calls = _install(monkeypatch, status=200,
+                         text='{"status":"started","run_id":1}')
+        out = asyncio.run(_crawl_run(given, _ctx()))
+        assert calls[0]["params"] is None, (
+            f"{given!r} ⇒ 发出了 fetch_limit={calls[0]['params']!r}")
+        assert "沿用该采集源自身的配置" in out, out
+
+    # 正向：只有**明确要求覆盖**时才发，且要如实说出来（模型据此告诉用户）
+    calls = _install(monkeypatch, status=200,
+                     text='{"status":"started","run_id":2,"fetch_limit":50}')
+    out = asyncio.run(_crawl_run({"source_id": "src_abc", "fetch_limit": 50}, _ctx()))
+    assert calls[0]["params"] == {"fetch_limit": 50}, calls[0]["params"]
+    assert "临时设为 50" in out, out
+
+
+def test_crawl_run_never_reports_an_unconfirmed_start_as_success(monkeypatch):
+    """🔴 「已开始采集」这句话**必须由 `run_id` 的存在证明**，三条出口都不许说成功。
+
+    这是本批**唯一**会让用户以为"已经在跑了"而实际没有/不明的地方 ——
+    而它的反面（以为没跑、其实跑了）又会让用户再点一次，**再烧一份配额**。
+    ⇒ 三条出口一律只说「**无法确认**是否已启动」，并把用户导向能看见事实的那一屏。
+
+    变异：任一条改成"已开始采集" ⇒ 红。⚠️ 三条**必须分开列**，它们是三种不同的谎
+    （认不出形状 / 状态不对 / 没有任务号），合并成一个 case 会漏掉其中两条。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _crawl_run
+
+    _user("alice")
+    cases = [
+        # ① 认不出的响应体（网关 HTML / 别的服务占了那个路径）
+        ("<html>502 Bad Gateway</html>", "无法识别的格式"),
+        # ② 有形状但状态不是 started（端点改了语义 / 半截响应）
+        ('{"status":"queued"}', "预期外的状态"),
+        # ③ 说 started 却没有任务号 ⇒ 拿不到凭证就不算启动
+        ('{"status":"started"}', "没有回任务号"),
+        # ④ ⚠️ bool 也是"没有任务号"：JSON 里 `true` 会被当成 run_id 用，
+        #    而后端从没发过这种形状（`isinstance(..., bool)` 那半就是为它写的）
+        ('{"status":"started","run_id":true}', "没有回任务号"),
+        # ⑤ 纯空白串
+        ('{"status":"started","run_id":"   "}', "没有回任务号"),
+    ]
+    for text, must_have in cases:
+        _install(monkeypatch, status=200, text=text)
+        out = asyncio.run(_crawl_run({"source_id": "src_abc"}, _ctx()))
+        assert must_have in out, f"[{text}] {out}"
+        assert "已开始采集" not in out, f"[{text}] 把「说不清」说成了「已开始」：{out}"
+        assert "无法确认这一轮是否已启动" in out, f"[{text}] 没给出正确的处置方向：{out}"
+
+
+def test_crawl_run_passes_a_loopback_failure_through_verbatim(monkeypatch):
+    """非 200 ⇒ 直接回 `str(data)`，**绝不再包一层"调用失败"**。
+
+    `loopback._explain` 那一侧给出的已经是给模型看的中文，而且 409/429 两句里
+    带着**关键引导**（不要重试 / 重试无用）。再包一层会把它淹掉，
+    而模型读到一个笼统的失败就会开始换参数重试 —— 对写工具，重试就是再烧配额。
+
+    变异：把 `return str(data)` 改成 `return "调用失败：" + str(data)` ⇒ 红。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _crawl_run
+
+    _user("alice")
+    for status in (400, 403, 404, 409, 429, 500):
+        _install(monkeypatch, status=status,
+                 text='{"detail":"后端给的原话"}')
+        out = asyncio.run(_crawl_run({"source_id": "src_abc"}, _ctx()))
+        assert "后端给的原话" in out, f"HTTP {status}：detail 没带出来：{out}"
+        assert "已开始采集" not in out, f"HTTP {status}：失败被说成了「已开始」：{out}"
+
+
+def test_crawl_run_without_source_id_never_reaches_the_wire(monkeypatch):
+    """没有 `source_id` ⇒ **一次回环都不发**，并且如实说"没有发起任何采集"。
+
+    🔴 单独一条：写成"没有 source_id 就拿默认源"是**最坏**的一种宽容 ——
+    那会在一句含糊的话里真的启动一轮采集（还烧配额）。而漏掉 `calls` 断言的话，
+    一个"先发出去、失败了再说没有 id"的实现在**任何**输出断言下都是绿的。
+
+    变异：把那支删掉（让 `src_None` 打出去）⇒ 先红在 `calls` 上。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _crawl_run
+
+    _user("alice")
+    for given in ({}, {"source_id": ""}, {"source_id": "   "}, {"source_id": None}):
+        calls = _install(monkeypatch, status=200, text='{"status":"started","run_id":1}')
+        out = asyncio.run(_crawl_run(given, _ctx()))
+        assert calls == [], f"{given!r} ⇒ 还是把请求发出去了：{calls}"
+        assert "本次没有发起任何采集" in out, out
+        assert "已开始采集" not in out, out
+
+
+def test_crawl_run_forged_identity_never_reaches_the_wire(monkeypatch):
+    """🔴 写工具**同样**不许被模型改身份（与 `schema_reindex` 那条同源）。
+
+    ⚠️ 单独写：写工具是提示词注入的**唯一兑现目标**（只读工具下注入的最大杀伤
+    只是"答案被带偏"），而这条路径上模型唯一的自由输入正是 `source_id` ——
+    它进的是**路径**（`/sources/{id}/run`），拼接处错一格就是另一条路由。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _crawl_run
+
+    _user("alice")
+    calls = _install(monkeypatch, status=200, text='{"status":"started","run_id":9}')
+
+    asyncio.run(_crawl_run(
+        {"tenant_id": "other_space", "username": "root", "source_id": "src_a/../b"},
+        _ctx()))
+
+    c = calls[0]
+    claims = _claims(c["headers"]["Authorization"].removeprefix("Bearer "))
+    assert (claims["sub"], claims["tenant"]) == ("alice", "t_loop")
+    assert "other_space" not in c["url"] and "root" not in c["url"]
+    # ⚠️ `source_id` 是**业务入参**（合法），只是它进路径 ⇒ 拼接必须不产生新段
+    assert c["url"].endswith("/api/v1/crawl/sources/src_a/../b/run"), c["url"]
+
+
+# ═══════════════════════════════════════════════════════════
 # 4. 🔴 超时：**外层必须严格大于内层**
 # ═══════════════════════════════════════════════════════════
 
@@ -356,16 +640,76 @@ def test_outer_timeout_strictly_exceeds_the_inner_one():
 
 
 @pytest.mark.parametrize("name", ["describe_capabilities", "sources_list",
-                                  "crawl_quota", "extraction_configs_list"])
+                                  "crawl_quota", "extraction_configs_list",
+                                  "schema_reindex"])
 def test_every_loopback_tool_gets_a_timeout_above_the_inner_read_timeout(name):
-    """逐工具核一遍**实际生效的**超时（不是核配置值）。
+    """逐工具核一遍**实际生效的**超时（不是核配置值），且**逐工具取内层值**。
+
+    🔴 内层那一侧必须调 `loopback.inner_timeout(name)`，⛔ **不许写
+    `settings.agent_tool_loopback_timeout`**：`schema_reindex` 的内层是单独一档
+    （120s，见 `_INNER_TIMEOUT_SETTING`），拿那个 30s 去比等于**在比一个
+    与这个工具无关的数** —— 那样即使外层填成 40s（真实失效：
+    内层 120s 先到期才轮得到外层）本用例**照样是绿的**。
 
     走真函数 `loop.py::_tool_timeout`：名单写错 / 档位填错时，配置再对也没用。
     """
     from octoever.agent.loop import _tool_timeout
 
-    assert _tool_timeout(name) > settings.agent_tool_loopback_timeout, (
-        f"{name} 的超时档低于回环内层读超时 ⇒ 内层报不出来")
+    inner = loopback.inner_timeout(name)
+    assert _tool_timeout(name) > inner, (
+        f"{name} 的超时档 {_tool_timeout(name)}s 不大于它自己的内层读超时 {inner}s "
+        f"⇒ 内层那句精准的话永远没机会出现")
+
+
+def test_the_inner_timeout_table_only_names_real_settings():
+    """🔴 `_INNER_TIMEOUT_SETTING` 里写的键名**必须真的存在于 `settings`**。
+
+    写错一个字母的症状是**静默的**：`getattr(settings, "typo", ...)` 会直接抛
+    `AttributeError`，而它发生在 `fetch_json` 的 `try` **之外**（那个 try 只包住
+    建连）⇒ 第一次调用这个工具时整轮 agent 500，而只读工具全绿。
+
+    变异：把 `"schema_reindex"` 的值改成 `"agent_tool_schema_index_timeout_typo"`
+    ⇒ 红。
+    """
+    for tool, key in loopback._INNER_TIMEOUT_SETTING.items():
+        assert hasattr(settings, key), (
+            f"{tool} 的内层超时键名 {key!r} 在 settings 里不存在")
+        assert loopback.inner_timeout(tool) > 0
+
+
+def test_inner_timeout_is_what_fetch_json_actually_uses(monkeypatch):
+    """🔴 逐工具内层档**真的落到 httpx 上了**（不是"配置写对了"就算）。
+
+    `inner_timeout()` 是个纯函数，最容易的失效形态是"写好了但没人调" ——
+    `fetch_json` 我行我素仍用那条全局 30s。那种失效**没有任何红灯**：
+    `schema_reindex` 在大库上照样 30s 被打断，而上面两条用例全绿
+    （它们只比了两个配置数，谁也没看真正传出去的参数）。
+
+    变异：`timeout=inner_timeout(tool)` 改回
+    `settings.agent_tool_loopback_timeout` ⇒ 红。
+    """
+    import asyncio
+
+    seen: list[dict] = []
+
+    def _client(**kw):
+        seen.append(kw)
+        return _FakeAsyncClient([], 200, "{}", **kw)
+
+    monkeypatch.setattr(loopback.httpx, "AsyncClient", _client)
+    _user("alice")
+
+    asyncio.run(loopback.fetch_json(_ctx(), "POST", "/api/v1/schema/index",
+                                    tool="schema_reindex"))
+    asyncio.run(loopback.fetch_json(_ctx(), "GET", "/api/v1/crawl/quota",
+                                    tool="crawl_quota"))
+
+    assert len(seen) == 2
+    assert seen[0]["timeout"] == settings.agent_tool_schema_index_timeout, (
+        f"schema_reindex 拿到的不是自己那一档：{seen[0]['timeout']}")
+    assert seen[1]["timeout"] == settings.agent_tool_loopback_timeout
+    # 否则上面两条在测一个恒等式（两档相同 ⇒ 写错也看不出来）
+    assert settings.agent_tool_schema_index_timeout != settings.agent_tool_loopback_timeout
 
 
 # ═══════════════════════════════════════════════════════════

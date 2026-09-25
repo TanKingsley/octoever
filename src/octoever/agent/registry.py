@@ -9,7 +9,8 @@
 🔴 **注册表是白名单，且不动态注册。** 模型只能调这里**已在列表里**的工具；
 `build_tools` 是唯一的装配入口，模型给不出一个"凭名字要一个工具"的路径。
 ⚠️ **外部工具不进 `TOOL_REGISTRY`** —— 它是"随配置变化"的集合，只从
-`build_tools` 的返回值合并（`tests/test_agent_tools.py` 断言该表恒等于三个内置项）。
+`build_tools` 的返回值合并（`tests/test_agent_tools.py` 断言该表恒等于
+`MODULE_BUILTINS` 展平后的那份清单，**不是**写死的几个名字）。
 """
 
 from __future__ import annotations
@@ -131,6 +132,26 @@ class ToolSpec:
             白名单 / `allow_args`+`deny_args` / 熔断 / 配额）才是真正的准入。
             这道闸门是**给用户自己加的**额外一层（比如那个工具会改对方系统里的数据），
             ⇒ 它**不承担**「防止模型乱调」的职责，别把安全论证建立在它上面。
+        write_op: 🆕 写工具批 —— **这个工具会做哪一类事**（`""` = 只读，或未声明）。
+            取值由**我们写死在内置工具的 `ToolSpec` 上**，取值域 = `tools.py::WRITE_OPS`
+            （今天只有 `"create"` / `"update"`）。
+
+            🔴 **它是装配闸门的第二把钥匙**（`tools.py::space_toggleable`）：非只读的
+            内置工具想装配，必须 `needs_approval is True` **且** `write_op in WRITE_OPS`
+            —— **两条同时满足**。所以「删」（`"delete"`）是**两道都过不去**，
+            而不是靠一条口头纪律；`needs_approval` 单独一把钥匙是可以被将来某个
+            "我就想让它自动跑"的需求绕开的，两把一起才拦得住。
+
+            ⛔ **外部工具不填、也不许拿 `side_effect` 顶上。** 那个字段明文
+            「**谁都不许读它做判断**」（D24），因为它的取值是**远端的自述**、不可信；
+            而这里的取值是**平台自己拍的**、可以承担后果。**形式像，地位相反** ——
+            这就是前者能当闸门、后者不能的原因。
+            （`side_effect` 那段还有一句同源的话：`replayable` 也「绝不能用
+            `side_effect` 代替」。同一族红线。）
+
+            ⚠️ **改这个字段 = 改安全边界。** 往 `WRITE_OPS` 里加一个取值，或给一个
+            已装配的写工具换 `write_op`，都要重新过评审
+            （`docs/agent-write-tools-design.md` §8 / §12）。
     """
 
     name: str
@@ -144,6 +165,7 @@ class ToolSpec:
     untrusted_output: bool = False
     replayable: bool = False
     needs_approval: bool = False
+    write_op: str = ""
 
     def to_llm_tool(self) -> dict:
         """转成 LangChain `bind_tools(...)` 认的 OpenAI function 形态。
