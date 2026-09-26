@@ -80,6 +80,18 @@ class CostRecord(Base):
     username: Mapped[str] = mapped_column(String(64), default="")
     input_tokens: Mapped[int] = mapped_column(Integer, default=0)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    # 🔴 输入 token 里**其中**有多少是 prompt 前缀缓存命中的（成本口径 ①，只做展示）。
+    # 「可空 + `default=None`」三条都是**实测**得来的，别凭直觉改成 `Mapped[int]` / `default=0`：
+    #   1. `Mapped[int]` **隐含 `nullable=False`** ⇒ 只有 `int | None` 才可空；
+    #   2. `default=0` 会在属性**显式为 `None` 时照样生效**（实测：传 None 落库得到 0）
+    #      ⇒ 「不知道」会被**在 ORM 层**静默变成「确实没命中」，而这对所有不上报缓存的
+    #      provider（ollama / poweragent / dify / fastgpt）**每次调用**都发生；
+    #   3. `Mapped[int]` + 传 `None` ⇒ NOT NULL 违例，而那是个 `IntegrityError`
+    #      ⇒ `_insert_record`（只捕 IntegrityError）会误诊成**主键冲突**、重试 3 次后
+    #      打出「连续 3 次主键冲突，放弃」并**丢掉这条记录**（全新库走 create_all 时会触发）。
+    # ⛔ 金额一分不改：`input_tokens` 本身已含这部分，再乘一次价 = 双算
+    #    （同 `image_count` 那条注释的口径）。
+    cached_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
     image_count: Mapped[int] = mapped_column(Integer, default=0)
     duration_ms: Mapped[float] = mapped_column(Float, default=0.0)
     cost: Mapped[float] = mapped_column(Float, default=0.0)

@@ -96,6 +96,12 @@ class AgentConfigRequest(BaseModel):
         default=None, max_length=5,
         description="本空间默认检索的知识库 id（最多 5 个）。空数组 = 走租户默认库。"
                     "每个 id 都必须属于本空间，否则整个请求 400。")
+    mcp_ext_baseline: dict | None = Field(
+        default=None,
+        description="**内容 CAS**：本面板上次读到的两张停用表（照 `GET /agent/config` 的 "
+                    "`disabled_tools` / `disabled_skills` 原样回传）。与库里的当前值不一致 "
+                    "⇒ 409「有人在你编辑期间改过」，请回读后重试。"
+                    "⛔ 不传 = 不判定（旧调用方行为逐字不变）。")
 
 
 class TrainExampleRequest(BaseModel):
@@ -587,6 +593,16 @@ class TenantUpdateRequest(BaseModel):
     # ⚠️ 元素必须是**裸工具名**且**不含 `/`** —— 带 `/` 的键写进来会永远匹配不上任何内置工具
     # （读侧是两个独立函数），所以路由里 400 拒绝。
     mcp_ext: dict | None = None
+    # 🔴 **内容 CAS（乐观并发）**：把「你打开这一屏时看到的 `mcp_ext`」（照 `_mcp_ext_out`
+    # 的原样回传，即 `{"enabled": bool, "disabled_skills": [...], "disabled_tools": [...]}`）
+    # 一起发回来。服务端在落库**之前**拿它与库里的**当前值**比（两侧过同一套归一函数），
+    # 不一致 ⇒ **409 + 一句人话**，而不是静默覆盖。
+    # 修的缺陷：两个写面（超管门户 / 空间工作台）都是「GET 存草稿 → 改 → 整份 PUT」，
+    # 而 `tenant_store.update` 是顶层按键合并 ⇒ 输的那边**不报错**、改动无声消失。
+    # ⚠️ **可选**：不传 = 不判定 ⇒ 旧调用方行为逐字不变（⛔ 别把它设成必填，
+    # 那会让所有现存脚本 422）。只有 `mcp_ext` 也在同一次请求里时才判定。
+    # ⚠️ 只比**出现过的子键**：`{"disabled_skills": [...]}` 这种部分基线是合法的。
+    mcp_ext_baseline: dict | None = None
 
 class TenantOut(BaseModel):
     id: str

@@ -97,6 +97,10 @@ class ScheduleEngine:
         self._tenant_id = tenant_id
         self._queue: asyncio.PriorityQueue[_QueueItem] = asyncio.PriorityQueue()
         self._running: dict[str, _QueueItem] = {}     # task_id → item
+        #: 在 `_queue` 里排着的 task_id（`PriorityQueue` 自己不查重，这份集合是它的影子）。
+        #: 🔴 只允许经 `_put_item` / `_get_item_nowait` 维护 —— 任何一处直接动 `_queue`
+        #: 都会让影子漂移，症状是「有的任务永远排不进去」（影子说有、实际队列没有）。
+        self._queued_ids: set[str] = set()
         self._sems: dict[str, tuple[ResizableSemaphore, int]] = {}  # task_id → (sem, original_concurrency)
         self._executor: Callable[[str], Awaitable[None]] | None = None
         self._dequeue_task: asyncio.Task | None = None
@@ -106,6 +110,23 @@ class ScheduleEngine:
     def set_executor(self, fn: Callable[[str], Awaitable[None]]) -> None:
         """设置任务执行回调（由 ExtractionEngine 注入）。"""
         self._executor = fn
+
+    # ── 队列读写（唯一入口，见 `_queued_ids` 的注释）──
+
+    async def _put_item(self, item: _QueueItem) -> None:
+        """入队并登记影子集合。`PriorityQueue` 无上限 ⇒ 此处 `put` 不会阻塞。"""
+        self._queued_ids.add(item.task_id)
+        await self._queue.put(item)
+
+    def _get_item_nowait(self) -> _QueueItem:
+        """出队并销掉影子登记。空队列时 `QueueEmpty` 原样抛出（调用方语义不变）。
+
+        出队即销登记：**丢弃**（排队超时）与**执行**都不该留着影子，否则该 task_id
+        再也排不进来。
+        """
+        item = self._queue.get_nowait()
+        self._queued_ids.discard(item.task_id)
+        return item
 
     # ── 排队 ──
 
@@ -122,6 +143,20 @@ class ScheduleEngine:
             raise
 
     async def _enqueue_locked(self, task_id, task_name, priority, is_scheduled, username):
+        # ── 去重：同一 task_id 只允许在系统里占一份 ──
+        # `_running` 以 task_id 为键 ⇒ 重复入队会**覆盖**条目（`len(_running)` 不变 ⇒
+        # 槽位计数低估、可击穿 max_concurrent_tasks）；`_queue` 不查重 ⇒ 同一 task_id
+        # 排两份、被消费两次（各派发一次）。真正的去重 `_try_claim` 在 enqueue **之后**
+        # （extraction/engine.py），那时败者已经覆盖过胜者条目了。
+        # 🔴 沿用既有三值、不新增第四个：调用方把 "running" 当「有容量，继续执行」，
+        # 重复入队照旧走到 `_try_claim` 被拦成既有的「任务已在运行中」警告。
+        if task_id in self._running:
+            logger.info(f"[调度] 任务 {task_id} 已在运行中，忽略重复入队")
+            return "running"
+        if task_id in self._queued_ids:
+            logger.info(f"[调度] 任务 {task_id} 已在队列中，忽略重复入队")
+            return "queued"
+
         can_run, reason = await self._check_limits(is_scheduled)
         if not can_run and reason == "rejected":
             logger.warning(f"[调度] 任务 {task_id} 被拒绝: {reason}")
@@ -159,7 +194,7 @@ class ScheduleEngine:
         if max_queue > 0 and self._queue.qsize() >= max_queue:
             logger.warning(f"[调度] 任务 {task_id}({task_name}) 被拒绝: 队列已满 ({self._queue.qsize()}/{max_queue})")
             return "rejected"
-        await self._queue.put(item)
+        await self._put_item(item)
         logger.info(f"[调度] 任务 {task_id}({task_name}) 加入队列 priority={priority} reason={reason}")
         return "queued"
 
@@ -187,7 +222,7 @@ class ScheduleEngine:
             await ext.pause_task(tid)
         self._running.pop(tid, None)
         ri.priority = -lowest_pri  # 保持原优先级
-        await self._queue.put(ri)
+        await self._put_item(ri)
         logger.info(f"[调度] 抢占: 任务 {new_item.task_id}(p={new_priority}) 暂停了 {tid}(p={lowest_pri})")
         return True
 
@@ -208,7 +243,7 @@ class ScheduleEngine:
                     await asyncio.sleep(0.5)
 
                 try:
-                    item = self._queue.get_nowait()
+                    item = self._get_item_nowait()
                 except asyncio.QueueEmpty:
                     await asyncio.sleep(1)
                     continue
@@ -244,7 +279,7 @@ class ScheduleEngine:
                             drained = []
                             while True:
                                 try:
-                                    oi = self._queue.get_nowait()
+                                    oi = self._get_item_nowait()
                                     drained.append(oi)
                                     if oi.username != item.username:
                                         other_users = True
@@ -252,10 +287,10 @@ class ScheduleEngine:
                                     break
                             # 把取出的任务放回队列
                             for oi in drained:
-                                await self._queue.put(oi)
+                                await self._put_item(oi)
                             # 有其他用户 → 跳过当前任务，让给他人
                             if other_users:
-                                await self._queue.put(item)
+                                await self._put_item(item)
                                 await asyncio.sleep(0.5)
                                 continue
                             # 无其他用户 → 队列全是该用户的，允许执行

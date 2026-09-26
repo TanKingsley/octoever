@@ -245,6 +245,15 @@ class CostRecord:
     # 读侧（成本页明细 / 我的消耗 / 预算）要按模块分栏，所以它是记录的一部分；
     # ⚠️ 写侧以 **store 的 record_type 为准**，见 `_record_to_row`。
     record_type: str = ""
+    # 输入 token 里**其中**有多少是 prompt 前缀缓存命中（成本口径 ①，**只做展示**）。
+    # 🔴 三态：`None` = 不知道（历史行 / 该 provider 不上报），`0` = 确实没命中。
+    #    ⛔ 绝不 `or 0` / `default=0` —— 那就把「没这数据」说成「一次都没命中」。
+    # ⛔ 绝不进计价：`input_tokens` 本身**已含**这部分（provider 的 `prompt_tokens` 是
+    #    「命中 + 未命中」的总数），再乘一次价就是双算。
+    # ⚠️ 加在**最后**（`record_type` 之后）：它是位置参数构造的尾部，插在中间会让
+    #    既有的位置传参静默错位。`_record_to_row` 反射 `__dataclass_fields__`，
+    #    所以这一个字段同时接好了 ORM 那侧，只需 `models/cost.py` 有对应的列。
+    cached_tokens: int | None = None
 
 
 # ── record_type：成本的「模块」维度 ──────────────────────────────────
@@ -276,6 +285,72 @@ RECORD_TYPE_LABELS: dict[str, str] = {
     RECORD_TYPE_CRAWL: "爬虫采集",
     RECORD_TYPE_AGENT: "智能调度",
 }
+
+
+# ── 前缀缓存（成本口径 ①）：按模块分桶 ────────────────────────────────
+# ⚠️ 别叫「缓存命中」——本仓**已经在用**那个词指 NL2SQL 结果缓存
+#   （`metrics_business.nl2sql_cache_hit_rate`、`dashboard.html`、`api/pipeline.py`
+#   的 `cache_hit` 指的是**整个 LLM 调用被跳过**）。两个仪表盘上两个意思 = 客诉生成器。
+#   文案一律写「前缀缓存 / prompt 缓存」，需要编码「子集」时用「其中」。
+
+
+def _new_module_bucket() -> dict:
+    """按模块聚合的桶初值 —— **三处**（`get_stats` / `get_user_usage` / setdefault 兜底）
+    必须共用这一个工厂，⛔ 别各自手写字面量：漏一个键就是那条路径永远不显示缓存。"""
+    return {
+        "cost": 0.0, "calls": 0, "input_tokens": 0, "output_tokens": 0,
+        # 🔴 缓存三个数**只统计「已知行」**：
+        #   `cached_tokens`          —— 已知行的命中数之和
+        #   `cache_known_calls`      —— 有**可信**缓存数的条数
+        #   `cache_unknown_calls`    —— 没有该数据 / 数值不可信的条数（如实返回，别藏）
+        #   `cache_known_input_tokens` —— 命中率的**分母**，只算已知行的输入量
+        # ⛔ 分母绝不能是全体 `input_tokens`：那会把历史行的输入量当成「没命中」，
+        #    系统性拉低命中率（与「成本被高估」同一类的不准）。
+        # `cache_hit_rate` = `None` 表示**数据不足**（⛔ 不是 0% —— 0% 是在说「一次都没命中」）。
+        "cached_tokens": 0,
+        "cache_known_calls": 0,
+        "cache_unknown_calls": 0,
+        "cache_known_input_tokens": 0,
+        "cache_hit_rate": None,
+    }
+
+
+def _cache_is_known(r: CostRecord) -> bool:
+    """这一行的缓存数**可信**吗 —— ⚠️ 不是「非空」就算。
+
+    `None` = 不知道（历史行 / 该 provider 不上报）⇒ 不可信（**不当作 0**）。
+    此外 `cached > input` 是脏值（`record_extraction_cost` 那个 `total_tokens` 兜底
+    会让两者不同源），计进命中率会把比率抬到 100% 以上 ⇒ 一并按不可信处理。
+    ⚠️ 这只影响**聚合**，不改行内那个值本身（明细照原样显示，前端只在不越界时渲染百分比）。
+    """
+    c = r.cached_tokens
+    return c is not None and 0 <= c <= (r.input_tokens or 0)
+
+
+def _cache_accumulate(bucket: dict, r: CostRecord) -> None:
+    """把一条记录的缓存数并进桶，并就地刷新命中率。
+
+    每次累加都刷新（而不是只在循环后算一次）：调用方忘了收尾也不会得到一个陈旧的比率。
+    """
+    if _cache_is_known(r):
+        bucket["cached_tokens"] += r.cached_tokens
+        bucket["cache_known_calls"] += 1
+        bucket["cache_known_input_tokens"] += r.input_tokens or 0
+    else:
+        bucket["cache_unknown_calls"] += 1
+    bucket["cache_hit_rate"] = _cache_rate(bucket)
+
+
+def _cache_rate(bucket: dict) -> float | None:
+    """命中率 = 已知行命中数 / **已知行输入量**；分母为 0 ⇒ `None`（= 数据不足）。
+
+    🔴 **全仓唯一**的比率实现（后端算好给前端）—— 前端自己重算必然有人拿全体
+    `input_tokens` 当分母，那就是那个系统性拉低的坑。
+    """
+    denom = bucket["cache_known_input_tokens"]
+    if denom <= 0:
+        return None
+    return round(bucket["cached_tokens"] / denom, 4)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -326,7 +401,9 @@ MODULE_ROUTES: dict[str, tuple[str, ...]] = {
 
 # D2「已进入系统的工作要走完」的 HTTP 续跑入口 —— 必须放行。
 # 提取：三个端点都落在 /api/v1/extraction 前缀内，整片挂闸会把它们一起 403 ⇒ 正面违反 D2。
-#   · /progress 是 SSE，打开 pending/paused 行时会 run_task(origin="resume")（api/_shared.py）
+#   · /resume 是**唯一的续跑入口**（/progress 已改纯只读，不再替调用方 run_task）。
+#   · /progress 仍留在豁免集里，理由换成了「观察窗」：用户刚 /resume 放行的任务立刻
+#     进入 running，闸门若拦掉这条 GET，用户看不见自己刚放行的任务。
 #     —— 设计稿 §6.4 的例外清单只写了 retry/resume 两个，**漏了这条**（勘误已记入设计稿）。
 # 爬虫：无 HTTP 续跑端点（继续抓取走 POST /sources/{id}/run，那**是**新工作，照拦）。
 GATE_EXEMPT_PATHS: frozenset[str] = frozenset({
@@ -482,6 +559,12 @@ class _RecordStore:
         下是常态（理由见 `_new_record_id`），而丢账是**静默**的 —— 只有这个重试循环
         能把它从「没记上」变成「记上了」。
         ⚠️ **只捕 `IntegrityError`**：其余异常原样上抛，不拿重试掩盖真错误。
+        🔴 `cost_records` **缺列**（`ensure_cost_record_cache_columns` 没生效）时这里会直接抛
+        `OperationalError`，本函数**刻意不做**「去掉那个字段再写一次」的降级 —— 实测该降级
+        **不可能生效**：`session.add(CostRecordORM(**data))` 是 ORM 对象，映射过的列**无论
+        kwargs 里有没有**都会进 SQL ⇒ 弹出字典键只是白做（连 `_ensure_loaded()` 里那句
+        `count(*)` 探针都带这一列）。缺列 = 整个成本模块（读 + 写 + 预算巡检）一起停摆，
+        正确做法是让补列成功，不是在写侧做半截兜底（详见 docs/cost-cache-token-design.md §7）。
         """
         self._ensure_loaded()
         r.created_at = _now()
@@ -491,7 +574,8 @@ class _RecordStore:
                 r.id = _new_record_id(r.model_id, r.task_id)
             session = get_meta_session()
             try:
-                session.add(CostRecordORM(**_record_to_row(r, self._tenant_id, self.record_type)))
+                data = _record_to_row(r, self._tenant_id, self.record_type)
+                session.add(CostRecordORM(**data))
                 session.commit()
                 return r
             except IntegrityError as e:
@@ -810,10 +894,7 @@ class CostStore(_RecordStore):
         today = _time.strftime("%Y-%m-%d")
         per_model: dict[str, dict] = {}
         # 三个模块都预置成零桶：前端不必判 undefined，爬虫接了模型也不用改前端。
-        per_module: dict[str, dict] = {
-            t: {"cost": 0.0, "calls": 0, "input_tokens": 0, "output_tokens": 0}
-            for t in RECORD_TYPES
-        }
+        per_module: dict[str, dict] = {t: _new_module_bucket() for t in RECORD_TYPES}
 
         for row in rows:
             r = _record_from_row(row)
@@ -826,12 +907,12 @@ class CostStore(_RecordStore):
             per_model[r.model_id]["cost"] += r.cost
             per_model[r.model_id]["calls"] += 1
             # 库里可能有 RECORD_TYPES 之外的存量取值 → setdefault 兜住，别丢账
-            bucket = per_module.setdefault(
-                row.record_type, {"cost": 0.0, "calls": 0, "input_tokens": 0, "output_tokens": 0})
+            bucket = per_module.setdefault(row.record_type, _new_module_bucket())
             bucket["cost"] += r.cost
             bucket["calls"] += 1
             bucket["input_tokens"] += r.input_tokens
             bucket["output_tokens"] += r.output_tokens
+            _cache_accumulate(bucket, r)
 
         # 计算预算使用率（兼容新旧字段）
         alert_count = 0
@@ -897,20 +978,17 @@ class CostStore(_RecordStore):
                 mine.append(_record_from_row(row))
 
         total_cost = 0.0
-        per_module: dict[str, dict] = {
-            t: {"cost": 0.0, "calls": 0, "input_tokens": 0, "output_tokens": 0}
-            for t in RECORD_TYPES
-        }
+        per_module: dict[str, dict] = {t: _new_module_bucket() for t in RECORD_TYPES}
         per_model: dict[str, dict] = {}
         for r in mine:
             total_cost += r.cost
             # 按模块分桶（用记录自身的 record_type；RECORD_TYPES 之外的存量值 setdefault 兜住，别丢账）
-            tbucket = per_module.setdefault(
-                r.record_type, {"cost": 0.0, "calls": 0, "input_tokens": 0, "output_tokens": 0})
+            tbucket = per_module.setdefault(r.record_type, _new_module_bucket())
             tbucket["cost"] += r.cost
             tbucket["calls"] += 1
             tbucket["input_tokens"] += r.input_tokens
             tbucket["output_tokens"] += r.output_tokens
+            _cache_accumulate(tbucket, r)
             key = r.model_id or r.model_name or "未知模型"
             if key not in per_model:
                 per_model[key] = {"cost": 0.0, "calls": 0, "name": r.model_name or key}
@@ -935,6 +1013,9 @@ class CostStore(_RecordStore):
                 {"id": r.id, "record_type": r.record_type, "task_id": r.task_id,
                  "task_name": r.task_name, "model_id": r.model_id, "model_name": r.model_name,
                  "input_tokens": r.input_tokens, "output_tokens": r.output_tokens,
+                 # 🔴 `None` 与 `0` 必须原样传出去（前者=不知道、后者=确实没命中）：
+                 # 这里 `or 0` 一下，前端那两种状态就再也分不开了。
+                 "cached_tokens": r.cached_tokens,
                  "cost": r.cost, "currency": r.currency, "status": r.status,
                  "created_at": r.created_at}
                 for r in mine[: max(0, int(limit))]
@@ -953,8 +1034,10 @@ _warned_lock = threading.Lock()
 def _warn_once(key: str, message: str) -> bool:
     """同一 key 每进程只告警一次（返回 True 表示这次真打了）。
 
-    只用于「这件事本身要可见、但每次调用都打会淹掉日志」的两处：未归属记账、
-    未支持的 pricing_mode。⚠️ **不是**用来把调试信息降噪的。
+    只用于「这件事本身要可见、但每次调用都打会淹掉日志」的两处：
+      1. 未归属记账（每笔都可能命中）；
+      2. 未支持的 `pricing_mode`。
+    ⚠️ **不是**用来把调试信息降噪的。
     """
     with _warned_lock:
         if key in _warned_keys:
@@ -993,23 +1076,99 @@ def _resolve_owner(explicit_username: str = "", explicit_tenant: str = "") -> tu
     return username, tenant
 
 
-def _usage_pair(usage) -> tuple[int, int]:
-    """从各种 usage 形状里取 `(输入, 输出)` token 数。
+# ── 前缀缓存命中数：**唯一**取值实现（全函数，⛔ 别在别处再写第二份）──────────
+# 三家 provider 各发各的形状，这里一次收口：
+#   DeepSeek  → 顶层扁平键 `prompt_cache_hit_tokens`
+#   OpenAI 系 → `prompt_tokens_details.cached_tokens`
+#               （openai SDK 里它是 `Optional[...] = None`，而 **DeepSeek 根本不发**）
+#   LangChain → `usage_metadata.input_token_details.cache_read`
+# ⛔ 不放进 `llm/langchain_agent.py`：`cost/store.py` 刻意**不 import langchain**，
+#    反向依赖会造出「成本层 → LLM 层」的真 import 边；而且 `_usage_pair` 已经是
+#    dict/pydantic 宽容取值的那唯一原语，分两处必然漂移。
+_CACHE_FLAT_KEYS = ("prompt_cache_hit_tokens",)
+# ⚠️ 列名 `cached_tokens` 这个字面量在**本模块之外还有三处**，必须逐字一致：
+#    `models/cost.py` 的 ORM 列 · `models/utilities.py::_COST_RECORD_CACHE_DDL` ·
+#    同名那条 alembic 迁移。改一处就必须三处同改（两条腿产出的 schema 必须同构）。
+_CACHE_NESTED_KEYS = (
+    ("prompt_tokens_details", "cached_tokens"),
+    ("input_token_details", "cache_read"),
+)
+
+
+def _get_any(u, key):
+    """dict / pydantic 双形状取键 —— 取不到一律 `None`。**绝不抛**。"""
+    if u is None:
+        return None
+    try:
+        if isinstance(u, dict):
+            return u.get(key)
+        return getattr(u, key, None)
+    except Exception:  # noqa: BLE001 —— 取值器必须全函数，任何形状怪病都不许冒泡
+        return None
+
+
+def _as_count(v) -> int | None:
+    """非负整数，否则 `None`。⛔ **不回落 0** —— 0 的意思是「确实没命中」。"""
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    return n if n >= 0 else None
+
+
+def _cached_of(usage) -> int | None:
+    """从 usage 里取「prompt 前缀缓存**命中**的输入 token 数」。取不到 = `None`。
+
+    🔴 **必须是全函数**（任何缺失 / 形状不符 / 非数字一律 `None`，绝不抛）：它在异步
+    生成器的 `finally` 里被调（`_AsyncCompletionsShim` / `CostTrackingLLM.astream`），
+    **不在 `_record` 的保护性 try 之内**（那里只护 `ensure_future`，实参早已求值）
+    ⇒ 抛出去会一路冒到调用方：shim 路径被 `langchain_agent` 捕成「降级」并**截断用户
+    已收到的答案**，agent 路径被 `loop.py` 报成「**模型调用失败**」——
+    而这一切只为了一列展示字段。
+
+    🔴 **必须与 `input_tokens` 同源取**（调用方在「读 input 的同一个对象」上读它），
+    否则可能产出 `cached > input`，界面开始说谎。
+    ⚠️ 这个子集关系**只在规范化对象上**成立：Anthropic 原始 `usage.input_tokens`
+    **不含**缓存 token，是 langchain 把它加回去的 ⇒ 将来若有人把取值器指向原始
+    Anthropic 对象，子集关系会**静默反转**。
+
+    语义（三态，读侧与前端都要区分）：`None` = 不知道（历史行 / 该 provider 不上报）；
+    `0` = 确实没命中；`> 0` = 命中这么多。
+    """
+    for key in _CACHE_FLAT_KEYS:
+        n = _as_count(_get_any(usage, key))
+        if n is not None:
+            return n
+    for outer, inner in _CACHE_NESTED_KEYS:
+        n = _as_count(_get_any(_get_any(usage, outer), inner))
+        if n is not None:
+            return n
+    return None
+
+
+def _usage_pair(usage) -> tuple[int, int, int | None]:
+    """从各种 usage 形状里取 `(输入, 输出, 缓存命中)` token 数。
 
     兼容三种来源：openai SDK 的 `CompletionUsage` 对象（`prompt_tokens`/
     `completion_tokens`）、langchain 的 `usage_metadata` dict
     （`input_tokens`/`output_tokens`）、以及手工构造的 dict。
+
+    🔴 第三个元素**同源取自同一个 `usage`**（见 `_cached_of`），不是另找一处取值。
     """
     if not usage:
-        return 0, 0
+        return 0, 0, None
     if isinstance(usage, dict):
         return (
             int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0),
             int(usage.get("output_tokens") or usage.get("completion_tokens") or 0),
+            _cached_of(usage),
         )
     return (
         int(getattr(usage, "prompt_tokens", 0) or 0),
         int(getattr(usage, "completion_tokens", 0) or 0),
+        _cached_of(usage),
     )
 
 
@@ -1023,22 +1182,39 @@ class _Recordable:
     ⚠️ `model_name` **必须给**：`_do_record` 靠它筛出发起调用的那个模型
     （`identifier != resp_model` 则跳过）；留空会让它**向所有启用模型各记一笔**
     （重复记账）。流式 chunk 本身不带模型名，值取自内层 llm 的 `model_name`/`model`。
+
+    🔴 `cached` **必须从三个出口一路传进来**（成本口径 ①）：本类只接两个 int，
+    缓存信息**在到达派发点之前就被丢掉了** —— 而三个出口里**有两个是流式**，
+    其中 `astream` 那条正是 **agent 路径**（花钱最多的一条）。
+    漏传的表现是「非流式有值、流式恒 `NULL`」：**在审查里看着对、在非流式用例里也绿**，
+    而真正重要的那条路永远是空的。
     """
 
     def __init__(self, in_tokens: int, out_tokens: int, model_name: str = "",
-                 t0: float | None = None):
+                 t0: float | None = None, cached: int | None = None):
         total = in_tokens + out_tokens
         usage = {
             "prompt_tokens": in_tokens,
             "completion_tokens": out_tokens,
             "total_tokens": total,
         }
-        self.response_metadata = {"model_name": model_name, "token_usage": usage}
-        self.usage_metadata = {
+        # ⚠️ 两个 dict 都标 `object`：下面按**知道才加**的语义塞进嵌套结构
+        # （`input_token_details` 是 dict 不是 int）—— 不标的话 mypy 按字面量
+        # 把 `um` 收成 `dict[str, int]`，那一行赋值就成了类型错（CI 是增量闸：
+        # 新增一条就红）。
+        um: dict[str, object] = {
             "input_tokens": in_tokens,
             "output_tokens": out_tokens,
             "total_tokens": total,
         }
+        # 只在**知道**时才加这两个键（照 provider 各自的真实形状命名，`_cached_of` 认得）：
+        # `prompt_cache_hit_tokens` 是 DeepSeek 的扁平键、`input_token_details.cache_read`
+        # 是 langchain 的规范化形状。`cached=None` 时**一个键都不加** ⇒ 存量路径一字不变。
+        if cached is not None:
+            usage["prompt_cache_hit_tokens"] = cached
+            um["input_token_details"] = {"cache_read": cached}
+        self.response_metadata = {"model_name": model_name, "token_usage": usage}
+        self.usage_metadata = um
         # `_do_record` / `record_extraction_cost` 用它算 duration（duration 计价模式需要）
         if t0 is not None:
             self._cost_t0 = t0
@@ -1072,24 +1248,25 @@ class _AsyncCompletionsShim:
         resp = await self._inner.create(*args, **kwargs)
         if not hasattr(resp, "__aiter__"):
             # `stream=False` 之类的非流式用法：按 response.usage 记一笔后原样返回
-            in_t, out_t = _usage_pair(getattr(resp, "usage", None))
+            in_t, out_t, cached_t = _usage_pair(getattr(resp, "usage", None))
             self._owner._record(
-                _Recordable(in_t, out_t, self._owner._model_name(), t0))
+                _Recordable(in_t, out_t, self._owner._model_name(), t0, cached_t))
             return resp
 
         async def _gen():
             in_t = out_t = 0
+            cached_t: int | None = None
             try:
                 async for chunk in resp:
                     u = getattr(chunk, "usage", None)
                     if u:
                         # ⚠️ 用量只在**尾部块**上（payload 里 stream_options.include_usage=True）
-                        in_t, out_t = _usage_pair(u)
+                        in_t, out_t, cached_t = _usage_pair(u)
                     yield chunk
             finally:
                 # 🔴 只 ensure_future、不 await（见 CostTrackingLLM._record）
                 self._owner._record(
-                    _Recordable(in_t, out_t, self._owner._model_name(), t0))
+                    _Recordable(in_t, out_t, self._owner._model_name(), t0, cached_t))
         return _gen()
 
 
@@ -1191,14 +1368,15 @@ class CostTrackingLLM:
         """
         t0 = _time.time()
         in_t = out_t = 0
+        cached_t: int | None = None
         try:
             async for chunk in self._llm.astream(*args, **kwargs):
                 um = getattr(chunk, "usage_metadata", None)
                 if um:
-                    in_t, out_t = _usage_pair(um)
+                    in_t, out_t, cached_t = _usage_pair(um)
                 yield chunk
         finally:
-            self._record(_Recordable(in_t, out_t, self._model_name(), t0))
+            self._record(_Recordable(in_t, out_t, self._model_name(), t0, cached_t))
 
     @property
     def async_client(self):
@@ -1319,6 +1497,8 @@ async def record_extraction_cost(response, label: str = "extraction", username: 
         usage = meta.get("token_usage", {}) or {}
         input_t = usage.get("input_tokens") or usage.get("prompt_tokens") or usage.get("total_tokens", 0)
         output_t = usage.get("output_tokens") or usage.get("completion_tokens", 0)
+        # 缓存命中数**与 input_t 同源取**（见 `_cached_of`）—— 非同源可能产出 cached > input
+        cached_t = _cached_of(usage)
         # v0.114 对称补上 `usage_metadata` 兜底（与 `_do_record` 里那处对齐）：
         # 提取侧接上流式出口后，`AIMessageChunk` 的用量只在**顶层** `usage_metadata`，
         # 没有兜底就永远取不到 ⇒ **静默不记账**。仅在两键都为 0 时回落，
@@ -1327,6 +1507,8 @@ async def record_extraction_cost(response, label: str = "extraction", username: 
             _um = getattr(response, "usage_metadata", None) or {}
             input_t = int(_um.get("input_tokens", 0) or 0)
             output_t = int(_um.get("output_tokens", 0) or 0)
+            # 🔴 换了源就必须**跟着换**缓存值（同上：同源是 `cached <= input` 的全部依据）
+            cached_t = _cached_of(_um)
         resp_model = (meta.get("model_name", "") or "").strip().lower()
         for identifier, model in models.items():
             if not model.enabled:
@@ -1345,6 +1527,8 @@ async def record_extraction_cost(response, label: str = "extraction", username: 
                 model_id=identifier, model_name=model.name,
                 task_id=label, task_name=label, username=username,
                 input_tokens=input_t, output_tokens=output_t,
+                # ⛔ 展示字段，**不参与** 上面那行 `cost_val`
+                cached_tokens=cached_t,
                 duration_ms=round(duration_ms, 1),
                 cost=round(cost_val, 6), currency=model.currency, status="success"))
             import logging
@@ -1377,6 +1561,8 @@ async def _do_record(response, label: str, username: str = "", tenant_id: str = 
         usage = meta.get("token_usage", {}) or {}
         input_t = usage.get("input_tokens") or usage.get("prompt_tokens", 0)
         output_t = usage.get("output_tokens") or usage.get("completion_tokens", 0)
+        # 缓存命中数**与 input_t 同源取**（见 `_cached_of`）—— 非同源可能产出 cached > input
+        cached_t = _cached_of(usage)
         # v0.112 兼容读取：LangChain 的 `AIMessage` / `AIMessageChunk` 把用量放在**顶层**
         # `usage_metadata`，而 OpenAI 兼容的原始响应放在 `response_metadata["token_usage"]`。
         # 智能调度的**流式**轮只有前者可用（见 record_llm_usage 的调用方 agent/loop.py）。
@@ -1385,6 +1571,8 @@ async def _do_record(response, label: str, username: str = "", tenant_id: str = 
             _um = getattr(response, "usage_metadata", None) or {}
             input_t = int(_um.get("input_tokens", 0) or 0)
             output_t = int(_um.get("output_tokens", 0) or 0)
+            # 🔴 换了源就必须**跟着换**缓存值（同上：同源是 `cached <= input` 的全部依据）
+            cached_t = _cached_of(_um)
 
         if input_t + output_t <= 0:
             logger.debug(f"[成本] {label}: token 为 0 (keys={list(usage.keys())})，跳过")
@@ -1424,6 +1612,8 @@ async def _do_record(response, label: str, username: str = "", tenant_id: str = 
                 model_id=identifier, model_name=model.name,
                 task_id=label, task_name=label, username=username,
                 input_tokens=input_t, output_tokens=output_t,
+                # ⛔ 展示字段，**不参与** 上面那些 `cost_val` 分支
+                cached_tokens=cached_t,
                 duration_ms=round(duration_ms, 1),
                 cost=round(cost_val, 6),
                 currency=model.currency, status="success",

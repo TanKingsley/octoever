@@ -223,3 +223,20 @@ def init_meta_db() -> None:
         ensure_agent_task_tables(engine)
     except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
         logger.warning(f"⚠️ agent 任务表建表失败（不影响启动，阶段 2 任务/暂停/恢复不可用）: {e}")
+    # cost_records 补 cached_tokens（成本口径 ①：prompt 前缀缓存命中的输入 token，只做展示）。
+    # 🔴 这条腿失败的后果**比本文件其余所有补列腿都重**，所以文案点名后果而不只是「补列失败」：
+    #    ORM 声明了这一列之后它就在**每一条**语句里（含 `_ensure_loaded()` 的 `count(*)` 探针）
+    #    ⇒ 缺列时**整个成本模块读写全停**：建模型、`get_all_records()`、INSERT 全部抛。
+    #    而 `get_all_records()` 是 `background.run_cost_patrol` 的**唯一数据源**，巡检体整个
+    #    包在 `except Exception → logger.warning` 里 ⇒ 预算预警与 `limit_action="block"`
+    #    自动停用会**永久静默停摆**（每周期只留一条 warning），且**每一笔成本都记不进去**。
+    #    ⛔ 写侧**没有**兜底（实测「去掉该字段再写一次」做不到，见设计稿 §7）⇒ 不能写
+    #    「只丢一列展示字段」，那是假的。
+    try:
+        from .utilities import ensure_cost_record_cache_columns
+        ensure_cost_record_cache_columns(engine)
+    except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
+        logger.warning(
+            f"⚠️ cost_records 补 cached_tokens 失败（不影响启动；但缺列时**整个成本模块"
+            f"读写全停**：每一笔成本都记不进去、成本页 500、**预算告警与 limit_action=block"
+            f" 自动停用会静默停摆**。写侧无兜底，见 docs/cost-cache-token-design.md §7）: {e}")

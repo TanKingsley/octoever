@@ -1,8 +1,12 @@
 """管理 API 测试 —— 配置管理 + 用户管理 + 数据库 URL 拼接。"""
 
+import hashlib
+import io
 import json
 import tempfile
+import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -870,3 +874,208 @@ def test_readiness_surfaces_backup_gap_over_http(sa_client, monkeypatch):
     assert data["ready"] is False
     assert data["total"] >= 1
     assert data["items"][0]["key"] == "backup"
+
+
+# ═══════════════════════════════════════════════════════════
+#  备份 / 恢复收门（2026-09-26：`_require_admin` → `_require_super_admin`）
+#
+#  这两个 handler 整份读写的是**写死的** `data/default`（平台空间，不是「当前租户」的
+#  目录），restore 收尾还会清掉**全部租户**的 LRU 缓存 ⇒ 门必须只到超管。
+#  收门前：任何空间的 admin 都能下载 / 覆盖 default 的全量 JSON 状态。
+# ═══════════════════════════════════════════════════════════
+
+
+@pytest.fixture
+def tmp_project_root(tmp_path, monkeypatch):
+    """把两个 handler 眼里的 `project_root` 换到临时目录。
+
+    🔴 **不是讲究，是安全**：`settings.project_root` 是**只读 property**（由 `__file__` 推，
+    见 config.py:572-574）⇒ 换不掉实例属性；而这两个 handler 里 `settings` **只**用于
+    `project_root`。不换的话，本组用例在做变异验证（把闸门降回 `_require_admin`）时
+    会**真的写进仓库的 `data/default`** —— 那正是收门前的行为。
+    """
+    from octoever.admin import routes as admin_routes
+    monkeypatch.setattr(admin_routes, "settings", SimpleNamespace(project_root=tmp_path))
+    (tmp_path / "data" / "default").mkdir(parents=True, exist_ok=True)
+    return tmp_path
+
+
+def _tree(root: Path) -> dict:
+    """整树快照 `{相对路径: sha256}` —— 判「有没有被写过」用整树，不抽查字段。"""
+    return {str(f.relative_to(root)): hashlib.sha256(f.read_bytes()).hexdigest()
+            for f in sorted(root.rglob("*")) if f.is_file()}
+
+
+def _zip_of(entries: dict) -> bytes:
+    """`{文件名: 文本}` ⇒ zip 字节（文本按 utf-8 编，别在字面量里写非 ASCII 的 bytes）。"""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, body in entries.items():
+            zf.writestr(name, body.encode("utf-8"))
+    return buf.getvalue()
+
+
+def test_tenant_admin_cannot_download_backup(client, tmp_project_root):
+    """租户 admin 下载 default 空间的备份 ⇒ 403，且响应体**不是一个 ZIP**。
+
+    ⚠️ 光断 403 不够：`backupAll` 收门前是「拿 `r.blob()` 直接下载」—— 403 的错误 JSON
+    会被存成 `nl2sql_backup_*.zip` 并报「备份已下载」。所以这里同时钉住"没吐出 zip"。
+
+    变异：把 `backup_data` 的 `_require_super_admin` 改回 `_require_admin` ⇒ 200 + zip ⇒ 红。
+    """
+    (tmp_project_root / "data" / "default" / "secret.json").write_text('{"k": 1}')
+
+    r = client.get("/api/v1/admin/backup")
+
+    assert r.status_code == 403, r.text
+    assert not r.content.startswith(b"PK"), "403 里不该有 zip 字节"
+    assert b"secret" not in r.content
+
+
+def test_tenant_admin_cannot_restore(client, tmp_project_root):
+    """租户 admin 覆盖 default 空间的**合法 zip** ⇒ 403，且磁盘上**一个字节都没动**。
+
+    🔴 用整树 sha256 快照判定，不抽查字段：写侧有两个后果（新增文件 + 覆盖既有文件），
+    只断言其中一个都会漏。
+
+    变异：把 `restore_data` 的 `_require_super_admin` 改回 `_require_admin`
+    ⇒ 200 且树被改写 ⇒ 红。（本用例跑在 `tmp_project_root` 下，变异不会碰真实仓库。）
+    """
+    data_dir = tmp_project_root / "data" / "default"
+    (data_dir / "keep.json").write_text('{"k": "原始内容"}')
+    before = _tree(data_dir)
+
+    r = client.post("/api/v1/admin/restore",
+                    files={"file": ("b.zip",
+                                    _zip_of({"keep.json": '{"k": "被覆盖"}',
+                                             "pwned.json": '{"smtp_pass": "attacker"}'}),
+                                    "application/zip")})
+
+    assert r.status_code == 403, r.text
+    assert _tree(data_dir) == before, "403 却动了磁盘"
+    assert not (data_dir / "pwned.json").exists()
+    assert (data_dir / "keep.json").read_text() == '{"k": "原始内容"}'
+
+
+def test_viewer_cannot_download_backup(client, tmp_project_root):
+    """viewer ⇒ 403（新闸门的**地板**：旧门拦 admin 以下的，新门也得拦）。
+
+    ⚠️ 借 `client` 夹具先把 `jwt_secret` 铺好（夹具副作用），否则 viewer 的 token 签出来验不过。
+
+    变异：把闸门放宽成只 `_get_auth(request)` ⇒ viewer 也能下 ⇒ 红。
+    """
+    from octoever.auth.jwt_handler import create_token
+    from octoever.auth.user_store import UserStore
+    UserStore().create("vwr", "Viewer@12345", "default", role="viewer")
+    c = TestClient(app, headers={"Authorization": f"Bearer {create_token('vwr', 'default', 'viewer')}"})
+
+    assert c.get("/api/v1/admin/backup").status_code == 403
+
+
+def test_super_admin_backup_restore_round_trip(sa_client, tmp_project_root):
+    """超管：GET 下下来的 zip 就是那份目录，POST 回去能把它复原（收门没把超管一起挡了）。
+
+    顺带钉住一条**不变式**：restore 是"按包内条目覆盖"，**不是整树替换** —— 包外的文件
+    原样留着（收门前就是这个语义，本批不动）。
+
+    变异：把闸门写成 `_require_admin` 之外的更严形式（如只认某个用户名）⇒ 200 变 403 ⇒ 红。
+    """
+    data_dir = tmp_project_root / "data" / "default"
+    (data_dir / "foo.json").write_text('{"k": 1}')
+
+    r = sa_client.get("/api/v1/admin/backup")
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"].startswith("application/zip")
+    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+        assert zf.namelist() == ["foo.json"]
+        assert zf.read("foo.json") == b'{"k": 1}'
+
+    (data_dir / "foo.json").write_text('{"k": 2}')      # 篡改
+    (data_dir / "other.json").write_text('{"k": 9}')    # 包外文件
+
+    r2 = sa_client.post("/api/v1/admin/restore",
+                        files={"file": ("b.zip", r.content, "application/zip")})
+
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["restored"] == ["foo.json"]
+    assert (data_dir / "foo.json").read_text() == '{"k": 1}'
+    assert (data_dir / "other.json").read_text() == '{"k": 9}', "restore 不该删包外文件"
+
+
+def test_non_zip_upload_is_rejected_as_bad_request(sa_client, tmp_project_root):
+    """非 ZIP ⇒ 400 人话（此前 `BadZipFile` 冒泡成 **500**："服务端坏了"，其实是调用方给错了）。
+
+    变异：删掉 `except zipfile.BadZipFile ⇒ 400` ⇒ 500 ⇒ 红。
+    """
+    r = sa_client.post("/api/v1/admin/restore",
+                       files={"file": ("x.zip", b"this is not a zip", "application/zip")})
+
+    assert r.status_code == 400, r.text
+    assert "ZIP" in r.json()["detail"]
+
+
+# ═══════════════════════════════════════════════════════════
+#  2026-09-26 补：restore 的三道**既有**闸门此前一条用例都没有
+#  （「9/9 变异全红」证明不了它们 —— 变异集里一条都没碰过这几行）
+# ═══════════════════════════════════════════════════════════
+
+
+def test_restore_rejects_sibling_directory_escape(sa_client, tmp_project_root):
+    """条目名 `sub/../../default_evil/x.json` **不许**写到 `data/default` 的隔壁。
+
+    🔴 这是该闸门此前唯一的漏法：越界判定写成字符串前缀
+    （`str(target).startswith(str(data_dir.resolve()))` —— 前缀**没有分隔符**）⇒
+    `data/default_evil/x.json` 被判成"在 data/default 里"。
+    ⚠️ 别以为上面那条点号规则已经管了 —— 被挡的是 **`..` 开头**的名字，中间带 `..`
+    的照样进来。所以判据必须是**路径层级**（`is_relative_to`）。
+
+    变异：`target.is_relative_to(root)` 换回 `str(target).startswith(str(root))`
+    ⇒ `evil.json` 落到隔壁 `data/default_evil/` ⇒ 红。
+    """
+    data_dir = tmp_project_root / "data" / "default"
+
+    r = sa_client.post("/api/v1/admin/restore",
+                       files={"file": ("b.zip",
+                                       _zip_of({"sub/../../default_evil/evil.json": '{"pwned": 1}',
+                                                "sub/ok.json": '{"k": 2}'}),
+                                       "application/zip")})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["restored"] == ["sub/ok.json"], "越界条目不该出现在 restored 里"
+    assert not (tmp_project_root / "data" / "default_evil").exists(), "写到 data/default 隔壁去了"
+    assert (data_dir / "sub" / "ok.json").read_text() == '{"k": 2}', "正常嵌套路径被一起挡掉了"
+
+
+def test_restore_tolerates_directory_entries(sa_client, tmp_project_root):
+    """`zip -r` 造的包一律带 `dir/` 条目 ⇒ 跳过，否则会先落一个同名**文件**顶死后面。
+
+    变异：去掉 `if name.endswith("/"): continue` ⇒ `sub/` 先落成**文件**，
+    随后 `sub/ok.json` 的 `target.parent.mkdir(parents=True, exist_ok=True)`
+    撞上它（`exist_ok` 只对目录生效）⇒ FileExistsError ⇒ **500 且已恢复一半** ⇒ 红。
+    """
+    data_dir = tmp_project_root / "data" / "default"
+
+    r = sa_client.post("/api/v1/admin/restore",
+                       files={"file": ("b.zip", _zip_of({"sub/": "", "sub/ok.json": '{"k": 2}'}),
+                                       "application/zip")})
+
+    assert r.status_code == 200, r.text
+    assert (data_dir / "sub").is_dir(), "`sub` 必须还是目录，不是同名文件"
+    assert (data_dir / "sub" / "ok.json").read_text() == '{"k": 2}'
+
+
+def test_restore_skips_entry_that_resolves_to_a_directory(sa_client, tmp_project_root):
+    """条目名解析到一个**已存在的目录**（`x/..` 解析回 data_dir 本身）⇒ 跳过，别 500。
+
+    变异：去掉 `or target.is_dir()` ⇒ `write_bytes` 打在目录上 ⇒ IsADirectoryError ⇒ 红。
+    """
+    data_dir = tmp_project_root / "data" / "default"
+    (data_dir / "keep.json").write_text('{"k": 1}')
+
+    r = sa_client.post("/api/v1/admin/restore",
+                       files={"file": ("b.zip", _zip_of({"x/..": '{"x": 1}', "ok.json": '{"k": 2}'}),
+                                       "application/zip")})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["restored"] == ["ok.json"]
+    assert (data_dir / "keep.json").read_text() == '{"k": 1}'

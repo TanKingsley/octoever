@@ -275,6 +275,31 @@ class ChainStore:
         return task
 
     def update_task(self, task_id: str, data: dict) -> ChainTask | None:
+        """🔴 **登记在案、本批不修**：本方法与 `extraction/store.py::update_task`
+        是同一款实现的兄弟 —— 同样把 `data` 里每个键无条件 `setattr` 到 ORM 行
+        （只过滤 `hasattr(row, k) and not k.startswith("_")`）⇒ **同一个缺口**。
+        `ChainTask` 有 `status` 与 `tenant_id` 两列（`models/chain.py:16/22`），
+        而 `claim_task`（本文件 :326）的乐观锁前提正是
+        `status IN ('pending','paused','failed','partial')`
+        ⇒ 改 `status` 能**重跑已终结的任务链**，改 `tenant_id` 能**把链迁租户**。
+
+        🔴 **缺口是外部可达的**（别以为它只在内部）：`routes_chains.py:265`
+        `PUT /api/v1/chains/{task_id}` 把 `await request.json()` **原样**转给本方法，
+        同一形状的还有 `:400` `POST /api/v1/chains/{task_id}/results/{result_id}`
+        → `update_result`。当前 SPA 不调这两个端点（DagView 只用 GET / `/{action}` POST），
+        但任何 analyst 角色持 JWT 就能直接打 —— 「前端不用」不是一道门。
+        ⇒ 提取侧那两个已经堵了（C 批 #1 / #1b），**链侧这两个是同一批债的余项**。
+
+        ⛔ **之所以仍然不在这里顺手改**：本批 #1 的白名单判据落在**路由层**
+        （store 侧只加 `allowed_fields`），而链侧的可改面要与链的编辑语义一起定
+        （前端现在不改链任务，白名单该收成什么没有依据）；两处循环同判据、
+        外加一条"内层默认 `None`"的用例，是一整套独立工作。
+        **别只搬签名**：`allowed_fields` 在一个**没有路由层传值**的地方永远是
+        `None` ⇒ 看着修了、一行行为都没变（那是比不修更坏的假绿）。
+
+        🆕 **下一个批次：照 `PUT /extraction/tasks/{id}` 的样子做**
+        （常量 + store 两侧循环同判据 + 路由层白名单 400 且点名 + 四类用例）。
+        """
         from ..models.base import get_meta_session
         from ..models.chain import ChainTask as CT
 
@@ -619,6 +644,16 @@ class ChainStore:
             session.close()
 
     def update_result(self, task_id: str, result_id: str, data: dict) -> bool:
+        """🔴 **登记在案、本批不修**（与上面 `update_task` 同一条；见那里的完整理由）。
+
+        同样无白名单：`data` 里每个键直接 `setattr` 到 ORM 行 ⇒ 可改写 `id` /
+        `task_id` / `tenant_id`。而且这里操作的是**同一张表** `ExtractionResult`
+        （`models/extraction.py`，链与提取共用）⇒ 改 `tenant_id` 与提取侧 #1b
+        是**完全同一件事**。
+        外部面：`routes_chains.py:400` `POST /api/v1/chains/{task_id}/results/{result_id}`
+        把 `await request.json()` 原样转进来（SPA 当前不调它，但端点可达）。
+        🆕 修法与 `POST /extraction/tasks/{id}/results/{rid}` 逐字同构。
+        """
         from ..models.base import get_meta_session
         from ..models.extraction import ExtractionResult as ER
 

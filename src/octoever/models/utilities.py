@@ -790,3 +790,47 @@ def ensure_agent_turn_task_columns(engine) -> list[str]:
         except Exception as e:  # noqa: BLE001 —— 兜底自己绝不抛（详情见 docstring）
             logger.warning(f"agent_turns.task_id 索引补建失败（不影响读写正确性）: {e}")
     return added
+
+
+# ── 幂等补列：cost_records 加「前缀缓存命中数」（成本口径 ①，2026-09-26） ──
+
+# 🔴 与 `models/cost.py::CostRecord.cached_tokens` 和 alembic `d4e5f6a7b8c9` 那条腿**同构**。
+# 「**可空、无默认值**」是这条 DDL 的全部要点，⛔ 别顺手写成 `INTEGER NOT NULL DEFAULT 0`：
+#   · `NULL` = **不知道**（历史行 / 该 provider 不上报缓存）—— 前端必须显示成「—」
+#   · `0`    = **确实一次都没命中**
+# 写成 NOT NULL DEFAULT 0 会把前者**静默**变成后者，而对 ollama / poweragent / dify /
+# fastgpt 这些自造 metadata、不上报缓存的 provider，**每一次调用**都会发生这件事。
+# ⚠️ 列名还要与 `cost/store.py::_CACHE_COL_NAME` 逐字一致（那边用它做降级写入的判据）。
+_COST_RECORD_CACHE_DDL = ("cached_tokens", "INTEGER NULL")
+
+
+def ensure_cost_record_cache_columns(engine) -> list[str]:
+    """给已有 cost_records 表补 cached_tokens 列（幂等，跨 SQLite/MySQL）。
+
+    与 `ensure_crawl_run_*_columns` 同一模式：`create_all` 不碰已有表，先自省再 ALTER。
+    防「重启新代码但迁移未 upgrade」时成本页与预算巡检缺列报错。
+
+    🔴 **这条腿的失败形态是本文件所有 `ensure_*` 里最坏的一种**：别的腿丢掉的是一个页面，
+    这条丢掉的是**整个成本模块**（读写全停 + 钱的执行）—— ORM 一旦声明了这一列，
+    它就在**每一条**语句里（含 `_ensure_loaded()` 里 `_has_records()` 那句 `count(*)` 探针）：
+    连建成本模型都建不了、`get_all_records()` 抛、`_insert_record()` 的 INSERT 抛。
+    而 `get_all_records()` 是 `background.run_cost_patrol` 的**唯一数据源**，巡检体整个包在
+    `except Exception → logger.warning` 里 ⇒ 预算预警与 `limit_action="block"`
+    自动停用会**永久静默停摆**（每个周期只留一条 warning，界面上完全看不出来），
+    同时**每一笔成本都记不进去**。
+    🔴 **写侧没有兜底，也不该有**：实测「去掉该字段再写一次」做不到 ——
+    `session.add(CostRecordORM(**data))` 是 ORM 对象，映射过的列**无论 kwargs 里有没有**
+    都会进 SQL。⇒ 唯一出路是让本函数**成功** ⇒ `base.py` 那条 warning **点名了后果**，
+    而且文案不能只写「补列失败」（也不能写成「只丢一列展示字段」，那是假的）。
+    详见 `docs/cost-cache-token-design.md` §7。
+
+    ⚠️ 先查 `get_table_names()`：表还不存在时 `_ensure_columns` 里的 `get_columns` 会抛
+    `NoSuchTableError`（照 `ensure_crawl_run_continuous_columns` 那道守卫的写法）。
+    表不存在是**正常**的（`create_all` 那条腿随后会按 ORM 建出来，自带这一列），
+    不该在这里报警。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    if "cost_records" not in sa_inspect(engine).get_table_names():
+        return []
+    return _ensure_columns(engine, "cost_records", [_COST_RECORD_CACHE_DDL])

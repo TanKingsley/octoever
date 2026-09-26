@@ -288,8 +288,13 @@ async function deleteTask(id){
 
 function avgConf(r){const c=r.confidence||{};const v=Object.values(c).filter(x=>typeof x==='number');return v.length?v.reduce((a,b)=>a+b,0)/v.length:0}
 let _chainPoll=null,_chainSSE=null
+// 🔴 后端 `GET /progress` 已改成**纯只读**（此前打开 pending/paused 行会静默 run_task）。
+// 排队中（pending）的任务链要显式续跑一次，否则打开详情页就永远停在「排队中」。
+// `paused` **不在此列**（用户主动暂停的，交还「继续」按钮）。
+// ⛔ 不复用 chainCtrl('resume')：它成功后会回调本函数 ⇒ 任务仍在排队时无限递归。
 async function openTaskDetail(id){
   try{detailTask.value=await(await app.api('/api/v1/chains/'+id)).json()}catch(e){}
+  if(detailTask.value&&detailTask.value.status==='pending'){try{await app.api('/api/v1/chains/'+id+'/resume',{method:'POST'});detailTask.value=await(await app.api('/api/v1/chains/'+id)).json()}catch(e){}}
   chainDetailTab.value='results';chainResFilter.value='';chainResPage.value=1;chainFailPage.value=1
   loadChainResults();loadChainLogs()
   connectChainSSE(id)

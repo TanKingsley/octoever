@@ -6,9 +6,9 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from ..extraction.store import get_extraction_store
+from ..extraction.store import RESULT_EDITABLE_FIELDS, get_extraction_store
 from ..utils.module_gate import require_module
-from ._shared import export_results, save_results_to_db
+from ._shared import export_results, read_json_object, save_results_to_db
 from .routes_extraction_utils import _require_role, get_tenant, _log
 
 logger = logging.getLogger(__name__)
@@ -46,10 +46,22 @@ async def get_result(task_id: str, result_id: str, request: Request):
 
 @router.post("/tasks/{task_id}/results/{result_id}")
 async def update_result(task_id: str, result_id: str, request: Request):
-    """手动修正单条结果。"""
+    """手动修正单条结果。**只认白名单里的键**（`RESULT_EDITABLE_FIELDS`）。
+
+    🔴 未知键 ⇒ 400 且点名（理由同 `PUT /tasks/{id}`）：此前 body 里每个键都直接
+    `setattr` 到 ORM 行 ⇒ `id` / `task_id` / `tenant_id` 可被改写（最后一个是**迁租户**）。
+    """
     _require_role(request, "analyst")
-    body = await request.json()
-    ok = get_extraction_store(get_tenant(request)).update_result(task_id, result_id, body)
+    # ⚠️ 同一道形状闸门（空体 / 数组 / 字符串一律 400）—— 与 `PUT /tasks/{id}` 同源
+    body = await read_json_object(request)
+    unknown = sorted(set(body) - RESULT_EDITABLE_FIELDS)
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持更新这些字段：{unknown}"
+                   f"（本端点只接受 {sorted(RESULT_EDITABLE_FIELDS)}）")
+    ok = get_extraction_store(get_tenant(request)).update_result(
+        task_id, result_id, body, allowed_fields=RESULT_EDITABLE_FIELDS)
     if not ok:
         raise HTTPException(status_code=404, detail="结果不存在")
     _log(request, "编辑结果", f"任务{task_id} 结果#{result_id}")

@@ -86,6 +86,12 @@ export const useAppStore = defineStore('app', () => {
   let _cfgTimer = null
   let _pending = null
   let _cfgSeq = 0
+  /*: 内容 CAS 的基线 —— **上一次从服务端读到的两张停用表**（`loadAgentConfig` 里刷新）。
+     🔴 只在**本次真会写**的那个子键上带它（见 `_flushAgentConfig`）：带上别的键会拦住
+     一次本来碰不到它的写入（比如只改知识库的保存被停用表的并发改动卡住）。
+     ⚠️ 成功后必须把它推进到**刚发出去的那份**，否则紧接着的第二次保存会拿着上一次的
+     基线 ⇒ **自己把自己判成冲突**（连点两下，第二下必 409）。 */
+  let _mcpBaseline = null
   // 🔴 由**服务端**判，不在前端镜像角色表（同 `App.can()` 那条教训）。
   // 用途：侧栏「外部工具」那一项渲不渲染（= 那**一整个平台配置屏**的开关）。
   //
@@ -242,6 +248,11 @@ export const useAppStore = defineStore('app', () => {
     try {
       const r = await api('/api/v1/agent/config', { _silent: true })
       const d = await r.json()
+      // 🔴 内容 CAS 的基线：与 `agentCfg.value` **同一次读**刷新 —— 分两次读的话
+      // 基线可能与界面不同源，于是"我明明刚回读过"却依然被 409 拦住。
+      // ⛔ 别在这里只记其中一张表：另一个键就是下一次被静默覆盖的那个。
+      _mcpBaseline = { disabled_tools: d.disabled_tools || [],
+                       disabled_skills: d.disabled_skills || [] }
       agentCfg.value = {
         kbIds: d.kb_ids || [],
         // ⚠️ 上限**从后端下发**，⛔ 不写死 5：两处写死的话，后端调上限时前端会继续
@@ -366,9 +377,25 @@ export const useAppStore = defineStore('app', () => {
     // ⛔ 少了这个判断的表现是：快速连点两下，服务端两次都成功，灯却停在
     // 「自动保存失败」或提前回到 idle。
     const seq = ++_cfgSeq
+    // 🔴 内容 CAS：只给**本次真会写**的子键带基线（服务端按"基线里出现过的键"逐个比）。
+    // 带上没写的那个键 = 一次只改知识库的保存会被停用表的并发改动卡住 —— 而他根本没碰它。
+    const baseline = {}
+    if (_mcpBaseline) {
+      if (body.disabled_tools !== undefined) baseline.disabled_tools = _mcpBaseline.disabled_tools
+      if (body.disabled_skills !== undefined) baseline.disabled_skills = _mcpBaseline.disabled_skills
+    }
+    const payload = Object.keys(baseline).length ? { ...body, mcp_ext_baseline: baseline } : body
     try {
-      await api('/api/v1/agent/config', { method: 'PUT', body, _silent: true })
+      await api('/api/v1/agent/config', { method: 'PUT', body: payload, _silent: true })
       if (seq === _cfgSeq) cfgSave.value = 'idle'
+      // 🔴 成功了就把基线推进到**刚发出去的那份**（服务端已按它落库）：
+      // 不推进的话，紧接着的第二次保存会拿着上一次的基线 ⇒ **自己把自己判成冲突**
+      // （症状：连点两下，第二下必 409 —— 而两次都是自己发的）。
+      // ⚠️ 逐键推进（只推动这次写过的），与上面"只带写过的键"是同一条口径。
+      if (_mcpBaseline) {
+        if (baseline.disabled_tools !== undefined) _mcpBaseline.disabled_tools = body.disabled_tools
+        if (baseline.disabled_skills !== undefined) _mcpBaseline.disabled_skills = body.disabled_skills
+      }
     } catch (e) {
       if (seq !== _cfgSeq) return
       cfgSave.value = 'error'

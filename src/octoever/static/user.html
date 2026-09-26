@@ -760,6 +760,21 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <div style="font-size:10px;color:var(--text-dim);margin-top:3px">
                 {{ m.calls }} 次 · 入 {{ m.input_tokens }} / 出 {{ m.output_tokens }} tokens
               </div>
+              <!-- 前缀缓存（**只陈述事实**：命中多少 / 占比多少）。
+                   ⛔ 刻意不写「因此金额偏高」、也不加任何解释性文案 —— 用户拍板的口径。
+                   🔴 `null`（后端 = 数据不足）显示成「数据不足」，⛔ **绝不显示 0%**：
+                      0% 是在说「一次都没命中」，而这里是真的**没有数据**（历史行 +
+                      自造 metadata 的 provider 不上报缓存）。两者必须长得不一样。
+                   🔴 命中率**只用「已知行」当分母**，由后端算好（见 cost/store.py）。
+                   🔴 有调用**没上报**时**必须把覆盖面说出来**（「仅统计有上报的 N/M 次」）：
+                      否则「3 次有数据、97 次没有」会渲染成一句像是全模块的命中率
+                      —— 那已经不是「只陈述事实」了，是一个**新的**误导数字。 -->
+              <div v-if="m.cache_hit_rate !== null" style="font-size:10px;color:var(--text-dim);margin-top:2px">
+                其中前缀缓存 {{ m.cached_tokens }}（{{ (m.cache_hit_rate * 100).toFixed(0) }}%<template
+                  v-if="m.cache_unknown_calls > 0">，仅统计有上报的 {{ m.calls - m.cache_unknown_calls }}/{{ m.calls }} 次</template>）
+              </div>
+              <div v-else style="font-size:10px;color:var(--text-dim);margin-top:2px">前缀缓存：数据不足<template
+                v-if="m.cache_unknown_calls > 0">（{{ m.calls }} 次调用均未上报）</template></div>
             </div>
           </div>
         </div>
@@ -810,7 +825,11 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                 </td>
                 <td>{{ r.model_name || r.model_id || '—' }}</td>
                 <td style="color:var(--text-muted)" :title="r.task_id">{{ r.task_name || r.task_id || '—' }}</td>
-                <td style="text-align:right;color:var(--text-muted)">{{ r.input_tokens }} / {{ r.output_tokens }}</td>
+                <td style="text-align:right;color:var(--text-muted)">
+                  {{ r.input_tokens }} / {{ r.output_tokens }}
+                  <!-- 前缀缓存：`null` ⇒ 空串（什么都不显示），⛔ 不是「0」 -->
+                  <div v-if="rowCacheHint(r)" style="font-size:10px;color:var(--text-dim)">{{ rowCacheHint(r) }}</div>
+                </td>
                 <td style="text-align:right;color:var(--primary);font-weight:600">¥{{ (r.cost || 0).toFixed(2) }}</td>
               </tr>
             </tbody>
@@ -1063,7 +1082,11 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                   <tr v-for="r in cmRecords" :key="r.id">
                     <td>{{ r.username || '—' }}</td>
                     <td>{{ r.task_name ? r.task_name.slice(0, 12) : '—' }}</td>
-                    <td style="text-align:right">{{ r.input_tokens || 0 }}</td>
+                    <td style="text-align:right">
+                      {{ r.input_tokens || 0 }}
+                      <!-- 前缀缓存：`null` ⇒ 空串（什么都不显示），⛔ 不是「0」 -->
+                      <div v-if="rowCacheHint(r)" style="font-size:10px;color:var(--text-dim)">{{ rowCacheHint(r) }}</div>
+                    </td>
                     <td style="text-align:right">{{ r.output_tokens || 0 }}</td>
                     <td style="text-align:right;color:var(--text-muted)">{{ r.duration_ms ? r.duration_ms + 'ms' : '—' }}</td>
                     <td style="text-align:right">¥{{ (r.cost || 0).toFixed(6) }}</td>
@@ -2033,10 +2056,12 @@ const app = Vue.createApp({
       spEditForm: { name:'', description:'', features:{}, mcp_ext:{ enabled:false, disabled_skills:[], disabled_tools:[] } },
       spDeletingId: null,
       // 能力包清单（⑥）：来自 `GET /api/v1/admin/mcp-ext` 的 `servers[].skills`，摊平成
-      // `{key:'<sid>/<skill_id>', label, tool}`。**零新端点**（H4）——那个 GET 本来就是
+      // `{key, label, tool, enabled}`。**零新端点**（H4）——那个 GET 本来就是
       // 这一屏的同一档权限（超管），且本批起 `servers[]` 也回 `skills`。
-      // ⚠️ 键的拼法与生产**逐字一致**：`<server_id>/<skill_id>`（`mcp_ext.skill_key`）。
-      // 一边用 `/` 另一边用别的分隔符，症状是**永远勾不上且不报错**。
+      // 🔴 `key`（`<server_id>/<skill_id>`）**由后端下发**，门户只搬运，⛔ 不自己拼
+      // —— 自己拼就是 `mcp_ext.skill_key` 的第二个实现，一边用 `/` 另一边用别的
+      // 分隔符的症状是**永远勾不上且不报错**。（拆分出来的 `sid`/`id` 全页无人读，
+      // 本批一并删掉：留着就是下一次"顺手拿它拼点什么"的引子。）
       mcpExtSkills: [],
       // 🆕 **内置工具清单**：来自同一个 GET 的顶层 `builtin_tools`
       // （`[{name, description}]`，后端 `agent/tools.py::builtin_tool_catalog` 推导）。
@@ -2144,6 +2169,13 @@ const app = Vue.createApp({
           calls: per[t].calls || 0,
           input_tokens: per[t].input_tokens || 0,
           output_tokens: per[t].output_tokens || 0,
+          /* 前缀缓存（只做展示）：`cache_hit_rate` 由**后端**算好 —— 分母只含「已知行」。
+             前端重算必然有人拿全体 input_tokens 当分母 ⇒ 系统性拉低命中率。
+             ⚠️ `?? null` 而不是 `|| null`：真实命中率 `0`（有已知行、一次都没命中）
+                与 `null`（数据不足）是**两个**意思，用 `||` 会把 0 也变成 null。 */
+          cached_tokens: per[t].cached_tokens || 0,
+          cache_hit_rate: per[t].cache_hit_rate ?? null,
+          cache_unknown_calls: per[t].cache_unknown_calls || 0,
         }))
         .filter(m => m.calls > 0)
     },
@@ -2338,6 +2370,25 @@ const app = Vue.createApp({
     costTypeLabel(t) {
       if (!t) return '—'
       return (this.costUsage.record_type_labels || {})[t] || t
+    },
+    /* 前缀缓存提示（明细行）—— **只陈述事实**：命中多少 / 占比多少。
+       ⛔ 不写「因此金额偏高」（用户拍板的口径，见 docs/cost-cache-token-design.md §8）。
+       🔴 三态必须分得开：
+          · `null`（不知道：历史行 / 该 provider 不上报）⇒ 返回**空串**，那格什么都不显示；
+          · `0`（确实一次都没命中）⇒ 显示「其中前缀缓存 0」；
+          · `> 0` ⇒ 显示命中数 + 占比。
+          三者混成一样（尤其 `|| 0` 把 null 变成 0）就是在**说谎**，而不是「显示得简洁」。
+       🔴 比率**夹取**：只在 `0 <= cached <= input` 时渲染百分比，否则只显示原值 ——
+          `record_extraction_cost` 有个 `total_tokens` 兜底会让两者不同源，
+          ⛔ 不能让脏值渲染成「命中 120%」。 */
+    rowCacheHint(r) {
+      const c = r.cached_tokens
+      if (c === null || c === undefined) return ''
+      const n = Number(c)
+      if (!Number.isFinite(n) || n < 0) return ''
+      const inp = Number(r.input_tokens || 0)
+      if (inp > 0 && n <= inp) return '其中前缀缓存 ' + n + '（' + (n / inp * 100).toFixed(0) + '%）'
+      return '其中前缀缓存 ' + n
     },
     async loadMyUsage() {
       this.costLoading = true
@@ -3217,7 +3268,11 @@ const app = Vue.createApp({
             // ⚠️ `enabled` **必须带上**（平台侧那个包自己开没开）：不带的话
             // "我这边一个都没停用，怎么还是没工具"这类问题在这一屏上无解 ——
             // 平台侧的包默认是**停用的**，空间侧看起来却一切正常。
-            out.push({ key: s.id + '/' + sk.id, sid: s.id, id: sk.id,
+            // 🔴 `key` 是**后端算好下发的**（`config_store.config_for_api` 里的 `skill_key`），
+            // ⛔ 门户**不许**自己拼 `s.id + '/' + sk.id` —— 那是 `mcp_ext.skill_key` 的
+            // 第二个实现，两边分隔符一旦漂移，症状是「能力包永远勾不上/停用不掉，且不报错」
+            // （`frontend-agent` 那条路早就是只搬运 `key` 的）。
+            out.push({ key: sk.key,
                        label: sk.name || sk.id, tool: sk.tool || '',
                        enabled: sk.enabled !== false })
           }
@@ -3234,14 +3289,18 @@ const app = Vue.createApp({
     // ⚠️ 孤儿项**保留渲染**（不是垃圾）：不画出来的话，用户保存一次就把它静默
     // 带走了 —— 而"带走"在这里等于把一条记录悄悄 GC 掉，没人看得见。
     spSkillChips(t) {
+      // 🔴 title 用 `s.key`（后端下发的那份），⛔ 不再自己拼 `s.sid + '/' + s.id`
+      // —— 拼一份就有第二处漂移点（title 与 chip 的 key 可能不一致，而没人看得见）。
       const chips = this.mcpExtSkills.map(s => ({ ...s,
-        title: s.sid + '/' + s.id + (s.tool ? ' → ' + s.tool : '')
+        title: s.key + (s.tool ? ' → ' + s.tool : '')
                + (s.enabled ? '' : '（平台已停用这个能力包）'), stale: false }))
       const known = new Set(chips.map(c => c.key))
       for (const key of this.spDisabledKeys(t)) {
         if (known.has(key)) continue
-        chips.push({ key, sid: key.split('/')[0], id: key.split('/')[1] || key,
-                     label: key, tool: '', enabled: false, stale: true,
+        // ⚠️ 这一支的键**只在库里有**（平台上已经没有这个包了）⇒ 后端无从下发它。
+        // 只画 `key` 本身即可：`sid`/`id` 从前是 `key.split('/')` 拆出来的，
+        // 而全页**没有任何地方读它们**（死字段）—— 白拆一次就是再开一个漂移点。
+        chips.push({ key, label: key, tool: '', enabled: false, stale: true,
                      title: '平台上已经没有这个能力包了（停用记录已失效，点一下即可清掉）' })
       }
       return chips
@@ -3342,7 +3401,20 @@ const app = Vue.createApp({
         // ——**两层都要拷贝**，直接引用会让"取消编辑"撤销不掉（与上面 features 同一条理由）。
         mcp_ext: { enabled: !!(t.mcp_ext && t.mcp_ext.enabled),
                    disabled_skills: this.spDisabledKeys(t).slice(),
-                   disabled_tools: this.spDisabledToolKeys(t).slice() } }
+                   disabled_tools: this.spDisabledToolKeys(t).slice() },
+        // 🔴 内容 CAS 的**基线**：服务端下发的原样一份（`t.mcp_ext` 已过
+        // `_mcp_ext_out` 归一 + 排序，三键恒在）。服务端会在落库前拿它比当前值，
+        // 不一致 ⇒ 409（有人在你编辑期间改过这一列）而不是**静默覆盖**。
+        // ⛔ 别拿 `spEditForm.mcp_ext` 当基线：那是草稿，用户一勾选就不等于"打开时的版本"了。
+        mcp_ext_baseline: this.spMcpBaseline(t) }
+    },
+    // 基线的**唯一**产地（`startEditSpace` 与 409 后的重取都用它）。
+    // ⚠️ 三个子键都要带：只带停用表的话，「超管把外部工具开关关掉」这件事会被
+    // 一个只改停用表的保存静默盖回去 —— 而那是**授权键**。
+    spMcpBaseline(t) {
+      return { enabled: !!(t && t.mcp_ext && t.mcp_ext.enabled),
+               disabled_skills: this.spDisabledKeys(t).slice(),
+               disabled_tools: this.spDisabledToolKeys(t).slice() }
     },
     cancelEditSpace() {
       this.spEditingId = null
@@ -3386,7 +3458,20 @@ const app = Vue.createApp({
           await this.loadSpaces()
         } else {
           const d = await r.json()
-          this.toast(d.detail || '更新失败','err')
+          if (r.status === 409) {
+            // 🔴 内容 CAS 冲突：有人在你编辑期间改了这一列（超管门户 / 另一个标签页 /
+            // 空间工作台）。**如实告诉他 + 把基线换成服务端真值**，他再点一次保存即生效
+            // —— 那时他看到的是"我的改动覆盖了别人的"，因为已经被明确告知过一次。
+            // ⛔ 不在这里 cancelEditSpace：那会把他刚做的勾选全丢掉，而他并没有做错事。
+            // ⛔ 也不能只 toast 不刷新：基线不动 ⇒ 他再点一百次还是 409。
+            this.toast(d.detail || '这一列刚被别处改过，请刷新后重试','err')
+            await this.loadSpaces()
+            const fresh = (this.tenants || []).find(x => x.id === tid)
+            if (!fresh) { this.cancelEditSpace(); return }
+            this.spEditForm.mcp_ext_baseline = this.spMcpBaseline(fresh)
+          } else {
+            this.toast(d.detail || '更新失败','err')
+          }
         }
       } catch(e) { this.toast('网络错误','err') }
     },

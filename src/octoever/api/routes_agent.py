@@ -427,9 +427,11 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
     + 本端点（空间管理员，**整表替换**）+ 平台侧（改的是"能不能装"）。
     两个方向都会丢：① 超管在门户里开着陈旧草稿保存 ⇒ 盖掉空间管理员刚做的停用；
     ② 空间管理员下一次**任意**点击发的是**整表**（他手里那份来自上次 `GET`）
-    ⇒ 盖掉超管期间的改动。**本批只做**：面板每次挂载回读（窗口天然变窄）
+    ⇒ 盖掉超管期间的改动。**已有的三层缓解**：面板每次挂载回读（窗口天然变窄）
     + 两侧都写审计（事后能对出"谁最后写的"）+ 本段登记。
-    ⛔ **本批不做**乐观锁 / 版本号 —— 那要新列新语义，收益与代价不成比例。
+    🆕 **C 批补上第四层：内容 CAS**（见下）—— 输的那一边现在会收到 409 而不是静默丢弃。
+    ⛔ **仍然不做**「版本号 / 新列」那类乐观锁：内容 CAS 零 DDL，且**不传基线 = 旧行为**，
+    代价与收益才对得上。要真做版本列时，这里的两处 409 就是现成的挂点。
 
     ## 🔴 两张停用表走 `tenant_store.update` 的**顶层按键合并**
 
@@ -519,6 +521,18 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
                 status_code=400,
                 detail=f"以下知识库不属于本空间：{'、'.join(foreign)}")
         to_save = owned
+
+    # ── 内容 CAS：这两张停用表在编辑期间被别人改过 ⇒ 409，不静默覆盖 ──
+    # 🔴 这是本端点 docstring 里那句「谁最后保存谁赢」的收敛：面板挂载时回读一份草稿，
+    # 用户在面板上点勾选的每一发都是**整表替换** ⇒ 期间别处（超管门户 / 另一个标签页）
+    # 的改动会被无声盖掉。基线只覆盖**本次真会写**的那两张表。
+    # ⚠️ 判定放在**三组都验完之后**（同 400 的顺序理由：可自己改的先说）。
+    if req.disabled_tools is not None or req.disabled_skills is not None:
+        from ..utils.tenant_mcp_ext import stop_table_conflict
+
+        reason = stop_table_conflict(tenant_id, req.mcp_ext_baseline)
+        if reason:
+            raise HTTPException(status_code=409, detail=reason)
 
     # ══ ② 三组都合法，这才开始写 ══════════════════════════════════════════
     out: dict = {}

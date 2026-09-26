@@ -490,11 +490,25 @@ async def query_audit(request: Request, type: str = "", category: str = "", tena
 
 
 # ---- 备份恢复 ----
+#
+# 🔴 两个端点都是 **super_admin 专属**（2026-09-26 收门，与 B4 的 `/config`、`/test-llm`
+# 同一条口径：全局状态不是空间级状态）。
+# ① 路径**写死 `data/default`** —— 那不是「当前租户的目录」，是**平台自己的空间**。
+#    挂 `_require_admin` 时，任何空间的 admin 都能整份导出/覆盖 default 的 JSON 状态
+#    （含 `email_schedule.json` 里的 smtp 口令密文）。
+# ② restore 收尾调的 `_clear_tenant_caches()`（api/deps.py:351）**清的是全部租户**的
+#    LRU 缓存，`reset_schema_index()` 也是全局动作 —— 这是本仓**唯一**能从一次请求触发
+#    它的端点，更不该由某个租户的 admin 按下去。
+# ⛔ **别"顺手修"成 `data/{tenant_id}`**：参数化不是修越权，是发明一个新能力（任意空间
+#    管理员可整份覆盖自己空间的 JSON 状态 + 触发上面那条全局清缓存）。真备份的正路是
+#    `scripts/backup.py`（全量 + `--force` + 先停服务，见 docs/deploy.md §备份数据）。
+# ⛔ 也别把门降回 `_require_admin` —— 它的返回值本来就是被丢掉的（两个 handler 都不用）。
+
 
 @router.get("/backup")
 async def backup_data(request: Request):
-    """备份全部配置数据为 ZIP（递归包含子目录）。"""
-    _require_admin(request)
+    """备份 `data/default` 的 JSON/SQLite 状态为 ZIP（递归包含子目录）。**超管专属。**"""
+    _require_super_admin(request)
     import io, zipfile
     buf = io.BytesIO()
     data_dir = settings.project_root / "data" / "default"
@@ -518,8 +532,8 @@ _MAX_DECOMPRESSION_RATIO = 10         # 最大解压比，防 ZIP 炸弹
 
 @router.post("/restore")
 async def restore_data(file: UploadFile = File(...), request: Request = None):
-    """从 ZIP 恢复配置数据（含路径穿越防护 + ZIP 炸弹防护）。"""
-    _require_admin(request)
+    """从 ZIP 恢复 `data/default`（含路径穿越防护 + ZIP 炸弹防护）。**超管专属。**"""
+    _require_super_admin(request)
     import io, zipfile, os as _os
     data_dir = settings.project_root / "data" / "default"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -530,8 +544,16 @@ async def restore_data(file: UploadFile = File(...), request: Request = None):
     if compressed_size > _MAX_RESTORE_SIZE:
         raise HTTPException(status_code=400, detail=f"文件过大（最大 50MB），当前 {compressed_size // 1024 // 1024}MB")
 
+    # 体形状闸门：非 ZIP（乱码 / 改后缀的 .docx / 空文件）此前让 `BadZipFile` 冒泡成
+    # **500**（"服务端坏了"），而它其实是**调用方给错了东西** ⇒ 400 人话。
+    try:
+        _zf = zipfile.ZipFile(io.BytesIO(content))
+    except zipfile.BadZipFile as e:
+        raise HTTPException(status_code=400, detail="上传的不是一个有效的 ZIP 文件") from e
+
     restored: list[str] = []
-    with zipfile.ZipFile(io.BytesIO(content)) as zf:
+    root = data_dir.resolve()
+    with _zf as zf:
         for name in zf.namelist():
             # 不再恢复 .env（避免覆盖密钥配置）
             if name == "dot_env":
@@ -539,9 +561,23 @@ async def restore_data(file: UploadFile = File(...), request: Request = None):
                 continue
             if name.startswith(".") or name.startswith("/"):
                 continue
+            # 🔴 越界判定必须按**路径层级**，不能按字符串前缀。此前是
+            # `str(target).startswith(str(data_dir.resolve()))` —— 前缀没有分隔符，
+            # 于是 `data/default_evil/x.json` **确实**以 `data/default` 开头 ⇒ 一条
+            # `sub/../../default_evil/x.json` 就写到 default 的**隔壁**去了。
+            # ⚠️ 别因为"看着像被上面那条点号规则挡住了"就放过：`..` **开头**的名字才被挡，
+            # 中间带 `..` 的挡不住（这正是本闸门此前唯一的漏法，2026-09-26 修）。
             target = (data_dir / name).resolve()
-            if not str(target).startswith(str(data_dir.resolve())):
-                logger.warning(f"备份恢复拒绝路径穿越: {name}")
+            # 后半句 `is_dir()` 挡的是"条目名解析到一个**已存在的目录**"（如 `x/..` 解析回
+            # data_dir 本身，或与数据目录里既有的子目录重名）⇒ 否则 write_bytes 抛
+            # IsADirectoryError 变成 500。
+            if not target.is_relative_to(root) or target.is_dir():
+                logger.warning(f"备份恢复拒绝越界条目: {name}")
+                continue
+            # 目录条目（`zip -r` 造的包一律带 `dir/`）直接跳过：写下去会先在盘上造一个
+            # **同名文件**，后面真正的 `dir/x.json` 再 `mkdir(parents=True, exist_ok=True)`
+            # 撞上它 ⇒ FileExistsError ⇒ **500 且已恢复一半**。
+            if name.endswith("/"):
                 continue
 
             # 读取并写入，检查解压比（防 ZIP 炸弹）
@@ -555,7 +591,12 @@ async def restore_data(file: UploadFile = File(...), request: Request = None):
             target.write_bytes(entry_data)
             restored.append(name)
 
-    from ..api.routes import reset_schema_index, _clear_tenant_caches
+    # 🔴 这两个函数在 `api/deps.py`，**不在** `api/routes.py`（本行此前写成
+    # `from ..api.routes import ...`）⇒ `ImportError` ⇒ **恢复的成功路径一直返回 500**，
+    # 而文件**已经全写完了**（上面的循环在这行之前）⇒ 界面报「恢复失败 / 请重启服务都没提示」，
+    # 数据其实已被覆盖。同目录的 datasource_routes.py:104 用的就是下面这条正确路径。
+    # 2026-09-26 随「收门」一并修（本批补了首个成功路径用例才暴露）。
+    from ..api.deps import reset_schema_index, _clear_tenant_caches
     reset_schema_index()
     _clear_tenant_caches()
     return {"status": "ok", "restored": restored}

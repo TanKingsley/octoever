@@ -235,6 +235,20 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
             mcp_ext["disabled_tools"] = _parse_disabled_tools(
                 req.mcp_ext.get("disabled_tools"))
 
+    # ── 内容 CAS：这一列在编辑期间被别人改过 ⇒ 409，不静默覆盖 ──
+    # 🔴 只在**本次真会写 mcp_ext** 时才判定（`mcp_ext is not None`）：只改名字 /
+    # 连接串的调用方不该因为一个陈旧的基线被拦住 —— 那种请求结构上碰不到这一列。
+    # 🔴 放在形状校验**之后**：先告诉他"你发的键不合法"（400，他能自己改），
+    # 再告诉他"你手里的版本旧了"（409，得去刷新）—— 两条都成立时 400 更可操作。
+    # ⚠️ 比对两侧都过同一套归一函数（见 `stop_table_conflict`），拿原始值比会在
+    # 一个未排序/手改过的数组上造假 409，而假 409 比静默覆盖更坏。
+    if mcp_ext is not None:
+        from ..utils.tenant_mcp_ext import stop_table_conflict
+
+        reason = stop_table_conflict(tenant_id, req.mcp_ext_baseline)
+        if reason:
+            raise HTTPException(status_code=409, detail=reason)
+
     database_url = req.database_url
     # 回传的是脱敏值 → 保留原 database_url，避免把 *** 写进连接串
     if database_url is not None and "***" in database_url:

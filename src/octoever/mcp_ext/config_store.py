@@ -806,6 +806,15 @@ def config_for_api() -> dict:
             # ⇒ 撞上 `save_config` 那条"空 skills 键 = 合成永久停用 = 外部工具全下线"。
             # 这里回的是 `load_config` 归一后的结果（老配置已合成好）⇒ **GET→PUT 回环
             # 会把老配置迁成新形状**，这正是 §3.2「读时归一、写时只写新形状」的机制。
-            "skills": [dict(sk) for sk in s.get("skills") or []],
+            #
+            # 🔴 `key` = `<服务id>/<能力包id>`，**由后端算好下发**（唯一实现 `skill_key`）。
+            # 为什么要在这里下发：门户 `static/user.html` 是**手写无构建页**，import 不了
+            # Python ⇒ 它此前只能自己 `s.id + '/' + sk.id` 拼一份 —— 那是 `skill_key` 的
+            # **第二个实现**，两边分隔符一旦漂移，症状是「能力包**永远勾不上/停用不掉，且不报错**」。
+            # `frontend-agent` 那条路早就是这么做的（`loader.configurable_external` 逐行带 `key`）
+            # ⇒ 本行是把门户也收进同一条纪律。⚠️ 加了这个键**不破坏 GET→PUT 回环**：
+            # `_norm_skill` 是显式构造返回 dict（未知键直接丢），`save_config` 见不到它。
+            "skills": [{**sk, "key": skill_key(s["id"], sk["id"])}
+                       for sk in s.get("skills") or []],
         })
     return out

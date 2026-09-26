@@ -18,6 +18,31 @@ from fastapi.responses import PlainTextResponse, Response, StreamingResponse
 from .routes_extraction_utils import _log
 
 
+async def read_json_object(request: Request, *, what: str = "请求体") -> dict:
+    """读请求体并要求它是一个 JSON **对象**（`dict`）。三种输入一律 **400**。
+
+    - **空体 / 非法 JSON** ⇒ `await request.json()` 抛 `JSONDecodeError`。
+      不接住它**就是 500**（此前正是如此：`PUT` 不带 body = 500，日志里一条
+      traceback，调用方看到的是"服务器坏了"而不是"你发的体不对"）。
+    - **数组 / 字符串** ⇒ 是合法 JSON 但不是对象。🔴 光靠"未知键"那道检查
+      **拦不住**：`set([1, 2])` = `{1, 2}`、`set("abc")` = `{'a','b','c'}`
+      ⇒ 它们会被当成**键集**，报出「不支持更新这些字段：[1, 2]」——
+      调用方照着这条改也改不对（那根本不是键）。HTTP 层不做这个区分
+      （JSON 里顶层可以是任何值），只能在这里挡。
+
+    ⚠️ 与 `admin/tenant_routes.py` 对未知键的纪律同源：**400 且说人话**，
+    ⛔ 不静默丢弃（静默丢弃的症状是"看着成功、其实没生效"）。
+    """
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError) as e:   # JSONDecodeError ⊂ ValueError
+        raise HTTPException(status_code=400,
+                            detail=f"{what}必须是一个 JSON 对象") from e
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail=f"{what}必须是一个 JSON 对象")
+    return body
+
+
 # ═══════════════════════════════════════════════════════════
 # SSE 实时进度
 # ═══════════════════════════════════════════════════════════
@@ -31,14 +56,6 @@ async def build_sse_event_stream(
 ) -> AsyncGenerator[str, None]:
     """生成 SSE 事件流 — 用于所有任务类型（提取/任务链）的实时进度推送。"""
 
-    queue: asyncio.Queue[dict] = asyncio.Queue()
-
-    def _on_event(data: dict) -> None:
-        try:
-            queue.put_nowait(data)
-        except asyncio.QueueFull:
-            pass
-
     task = store.get_task(task_id)
     if not task:
         yield f"data: {json.dumps({'stage': 'error', 'data': missing_msg})}\n\n"
@@ -48,24 +65,21 @@ async def build_sse_event_stream(
         yield f"data: {json.dumps({'stage': 'done', 'data': {'status': task.status, 'total': task.total_count, 'success': task.success_count, 'failed': task.failed_count}})}\n\n"
         return
 
-    if task.status == "running":
-        while True:
-            t = store.get_task(task_id)
-            if not t or t.status in ("completed", "partial", "failed", "cancelled"):
-                yield f"data: {json.dumps({'stage': 'done', 'data': {'status': t.status if t else 'unknown', 'total': t.total_count if t else 0, 'success': t.success_count if t else 0, 'failed': t.failed_count if t else 0}})}\n\n"
-                return
-            yield f"data: {json.dumps({'stage': 'progress', 'data': {'completed': t.success_count + t.failed_count, 'total': t.total_count, 'success': t.success_count, 'failed': t.failed_count, 'pct': t.progress_pct}})}\n\n"
-            await asyncio.sleep(1)
-
-    if task.status in ("pending", "paused"):
-        # origin="resume"：SSE 打开的是**已存在**的 pending/paused 行，属 D2 放行范围（不是新工作）
-        asyncio.create_task(engine.run_task(task_id, on_event=_on_event, origin="resume"))
-
-        while True:
-            ev = await queue.get()
-            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
-            if ev.get("stage") in ("done", "error"):
-                break
+    # 🔴 本函数**纯只读**：任何非终态都只是轮询等待，绝不替调用方续跑。
+    # 此前 `pending|paused` 会 `create_task(run_task(origin="resume"))` ⇒ 打开详情页 =
+    # 静默改状态 —— 而 `paused` 只由显式暂停端点写入（无任何崩溃恢复把它当载体），
+    # 于是「点开一个已暂停的任务」= 静默解除暂停。
+    # 续跑改由 `POST /tasks/{id}/resume`（本身在闸门豁免集里）显式完成，前端在
+    # `status === "pending"` 时先调它再来连这条流；`paused` 交还用户（UI 有「继续」按钮）。
+    # ⚠️ 本函数被提取任务与任务链共用（routes_chains.py）⇒ 两边口径必须一致。
+    # `engine` 参数因此不再使用，但保留在签名里：调用方（含任务链）无需改动。
+    while True:
+        t = store.get_task(task_id)
+        if not t or t.status in ("completed", "partial", "failed", "cancelled"):
+            yield f"data: {json.dumps({'stage': 'done', 'data': {'status': t.status if t else 'unknown', 'total': t.total_count if t else 0, 'success': t.success_count if t else 0, 'failed': t.failed_count if t else 0}})}\n\n"
+            return
+        yield f"data: {json.dumps({'stage': 'progress', 'data': {'completed': t.success_count + t.failed_count, 'total': t.total_count, 'success': t.success_count, 'failed': t.failed_count, 'pct': t.progress_pct}})}\n\n"
+        await asyncio.sleep(1)
 
 
 def sse_response(event_stream: AsyncGenerator[str, None]) -> StreamingResponse:

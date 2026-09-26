@@ -207,6 +207,9 @@ async def get_model_records(
         {"id": r.id, "record_type": r.record_type,
          "task_id": r.task_id, "task_name": r.task_name, "username": r.username,
          "input_tokens": r.input_tokens, "output_tokens": r.output_tokens,
+         # 🔴 `None`（不知道：历史行 / 该 provider 不上报）与 `0`（确实没命中）
+         # 必须原样传出去，⛔ 别在这里 `or 0` 抹平 —— 前端靠它决定显示「—」还是「0」。
+         "cached_tokens": r.cached_tokens,
          "image_count": r.image_count, "duration_ms": r.duration_ms,
          "cost": r.cost, "currency": r.currency, "status": r.status, "created_at": r.created_at}
         for r in records

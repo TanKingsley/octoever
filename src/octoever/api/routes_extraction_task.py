@@ -9,6 +9,7 @@ import time as _time
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from ..extraction.store import (
+    PUT_EDITABLE_FIELDS,
     ExtractionTask,
     dedupe_key_for,
     get_extraction_store,
@@ -16,7 +17,7 @@ from ..extraction.store import (
 )
 from ..extraction.engine import get_extraction_engine
 from ..utils.module_gate import require_module
-from ._shared import build_sse_event_stream, sse_response
+from ._shared import build_sse_event_stream, read_json_object, sse_response
 from .routes_extraction_utils import _require_role, _log, get_tenant
 
 logger = logging.getLogger(__name__)
@@ -25,9 +26,11 @@ router = APIRouter(tags=["extraction"])
 
 # 🔴 能力闸门（商业分层）：本 router **逐端点挂**，不能整片挂 ——
 # 其中三个端点是 D2「已进入系统的工作要走完」的续跑入口，整片挂会把它们一起 403：
-#   POST /tasks/{id}/resume   显式续跑
+#   POST /tasks/{id}/resume   显式续跑（**唯一的续跑入口**）
 #   POST /tasks/{id}/retry    失败重跑
-#   GET  /tasks/{id}/progress SSE —— 内部走 build_sse_event_stream → run_task(origin="resume")
+#   GET  /tasks/{id}/progress SSE —— 纯只读轮询；续跑由前端先调 /resume 完成，
+#        而 /resume 之后任务处于 running ⇒ 闸门若拦掉这条 GET，用户看不见自己
+#        刚放行的任务（D2 要避免的正是这个）。
 # 三者都**不挂**，其余全挂。归属声明见 cost/store.py 的 MODULE_ROUTES / GATE_EXEMPT_PATHS。
 _GATE = [Depends(require_module("extraction"))]
 
@@ -170,9 +173,27 @@ async def delete_task(task_id: str, request: Request):
 
 @router.put("/tasks/{task_id}", dependencies=_GATE)
 async def update_task(task_id: str, request: Request):
+    """改名 / 改执行设置。**只认白名单里的键**（`PUT_EDITABLE_FIELDS`）。
+
+    🔴 **未知键 ⇒ 400，且点名**（⛔ 不静默丢弃）：这个端点此前把 body 里**每个**键
+    无条件 `setattr` 到 ORM 行 —— 含 `status` 与 `tenant_id`。前者把一条已终结的任务
+    改回 `pending` 就能**重跑**（`claim_task` 的乐观锁前提正是 `WHERE status IN (...)`），
+    后者等于**把任务迁到别的租户**。静默丢弃会让这类调用**看着成功、其实没生效**，
+    与"把闸门交给不可信输入"是同一类问题；400 让它当场暴露。
+    ⚠️ 白名单键集在 `extraction/store.py` —— 加字段只改那一处 + 补一条用例。
+    """
     _require_role(request, "analyst")
-    body = await request.json()
-    result = get_extraction_store(get_tenant(request)).update_task(task_id, body)
+    # ⚠️ 空体 / 数组 / 字符串一律 400（见 `_shared.read_json_object`）——
+    # 此前是裸 `await request.json()`：**没带 body 的 PUT = 500**。
+    body = await read_json_object(request)
+    unknown = sorted(set(body) - PUT_EDITABLE_FIELDS)
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持更新这些字段：{unknown}"
+                   f"（本端点只接受 {sorted(PUT_EDITABLE_FIELDS)}）")
+    result = get_extraction_store(get_tenant(request)).update_task(
+        task_id, body, allowed_fields=PUT_EDITABLE_FIELDS)
     if not result:
         raise HTTPException(status_code=404, detail="任务不存在")
     logger.info(f"更新任务: id={task_id[:12]} fields={list(body.keys())}")
@@ -355,10 +376,11 @@ async def list_scheduled_tasks(request: Request):
 # SSE 实时进度
 # ═══════════════════════════════════════════════════════════
 
-# 🔴 不挂闸（D2）：SSE 打开一条 pending/paused 行时会 run_task(origin="resume")
-# （见 api/_shared.py build_sse_event_stream）—— 它本身就是续跑入口。
-# 设计稿 §6.4 的例外清单只写了 retry/resume 两个，**漏了这条**：漏了则
-# 「模块关闭前已排队的任务」连进度都看不了，正是 D2 要避免的。
+# 🔴 不挂闸（D2）：本端点**只读**（build_sse_event_stream 不做任何写入），
+# 但它是「已进入系统的工作」的唯一观察窗：用户先 `POST /tasks/{id}/resume`
+# 放行一个排队的任务，任务随即进入 running；此刻闸门若拦掉这条 GET，
+# 用户就看不见自己刚放行的任务 —— 正是 D2 要避免的。
+# 设计稿 §6.4 的例外清单只写了 retry/resume 两个，**漏了这条**。
 @router.get("/tasks/{task_id}/progress")
 async def task_progress_stream(task_id: str, request: Request):
     """SSE 实时推送任务执行进度。"""

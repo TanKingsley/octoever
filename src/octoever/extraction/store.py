@@ -10,6 +10,7 @@ import logging
 import threading
 import time as _time
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -23,6 +24,32 @@ TASK_STATUSES = [
     "pending", "running", "paused", "partial",
     "completed", "failed", "cancelled",
 ]
+
+#: `PUT /api/v1/extraction/tasks/{id}` 的**外部可改面**（白名单，不是黑名单）。
+#:
+#: 🔴 **为什么 `status` 不在里面**：它是**状态机**，不是用户字段。放它进来 = 允许把一条
+#: 已终结的任务改回 `pending`，而 `claim_task` 的乐观锁前提正是 `WHERE status IN (...)`
+#: （见 `claim_task`）⇒ **已终结的任务可以被重跑**；`id` / `tenant_id` 同理能改写
+#: （查询按旧租户过滤、写时改新值 = 把任务迁到别的租户）。
+#: 任务的状态只该由引擎（`engine._update_status`）与三个控制端点改写。
+#:
+#: 取值来自**实测的外部调用面**：`frontend-extraction` 只发 `name` 与 `exec_settings`
+#: （`TasksView.vue` 改名 / 切冲突策略 / 覆盖重试回写、`ReviewDeskView.vue` 右键改名）。
+#: 将来要给外部开新的可改字段，**在这里加一个键并补一条用例**，⛔ 别放宽成黑名单。
+#:
+#: ⚠️ 白名单**只在路由层生效**（`update_task(..., allowed_fields=PUT_EDITABLE_FIELDS)`）：
+#: 同一方法的内部调用者（引擎、调度器、DAG）正当需要写 status/progress/cursor 等十余个字段，
+#: 把白名单写死在 store 的默认值里 = 打断内部调用；写成宽名单 = 洞没堵上。
+PUT_EDITABLE_FIELDS = frozenset({"name", "exec_settings"})
+
+#: `POST /api/v1/extraction/tasks/{id}/results/{rid}` 的**外部可改面**。
+#:
+#: 🔴 **`status` 在这里是正当要写的**（与 `PUT_EDITABLE_FIELDS` 相反）：这个端点的语义是
+#: 「人工修正单条结果」，前端修正完就把该条标成 `success`（`TasksView.vue` / `ReviewDeskView.vue`）
+#: ⇒ 它是**结果**的状态，不是任务的状态机（后者才是重跑的入口）。
+#: `id` / `task_id` / `tenant_id` 照样必须在名单外 —— 它们能改写主键与归属。
+#: 取值来自实测的前端调用面（那两处 + `TasksView.vue` 的单条落库）。
+RESULT_EDITABLE_FIELDS = frozenset({"extracted", "raw_response", "status", "saved_to_db"})
 
 SOURCE_TYPES = ["db_field", "file_upload", "server_dir", "existing_files"]
 SCHEDULE_TYPES = ["once", "hourly", "daily", "weekly", "cron"]
@@ -785,7 +812,16 @@ class ExtractionStore:
             self._tasks[task.id] = task
         return task
 
-    def update_task(self, task_id: str, data: dict) -> ExtractionTask | None:
+    def update_task(self, task_id: str, data: dict,
+                    allowed_fields: Collection[str] | None = None) -> ExtractionTask | None:
+        """按 `data` 更新任务行 + 内存副本。
+
+        🔴 `allowed_fields`：**外部调用方必须传** `PUT_EDITABLE_FIELDS`（见那个常量的注释）。
+        `None` = 不限制 ⇒ **只有内部调用者可以用**（引擎 / 调度器 / DAG / 重放路径），
+        它们正当需要写 `status` / `progress_pct` / `cursor` 等十余个字段。
+        ⚠️ 这里的两处循环（ORM 行 + 内存副本）**必须用同一份判据** —— 只改一处会让
+        「库里改了、界面还是旧的」（或反过来），且不报错。
+        """
         from ..models.base import get_meta_session
         from ..models.extraction import ExtractionTask as ET
 
@@ -799,6 +835,8 @@ class ExtractionStore:
             if not row:
                 return None
             for k, v in data.items():
+                if allowed_fields is not None and k not in allowed_fields:
+                    continue
                 if hasattr(row, k) and not k.startswith("_"):
                     setattr(row, k, v)
             session.commit()
@@ -812,6 +850,8 @@ class ExtractionStore:
             t = self._tasks.get(task_id)
             if t:
                 for k, v in data.items():
+                    if allowed_fields is not None and k not in allowed_fields:
+                        continue
                     if hasattr(t, k) and not k.startswith("_"):
                         setattr(t, k, v)
                 return t
@@ -1030,7 +1070,14 @@ class ExtractionStore:
         finally:
             session.close()
 
-    def update_result(self, task_id: str, result_id: str, data: dict) -> bool:
+    def update_result(self, task_id: str, result_id: str, data: dict,
+                      allowed_fields: Collection[str] | None = None) -> bool:
+        """按 `data` 更新单条结果。
+
+        🔴 `allowed_fields`：**外部调用方必须传** `RESULT_EDITABLE_FIELDS`（见该常量）。
+        `None` = 不限制 ⇒ 只给内部调用者（引擎重跑回写整个结果 dict、审核放行、
+        覆写落库标记等 —— 它们写的键比外部面宽）。
+        """
         from ..models.base import get_meta_session
         from ..models.extraction import ExtractionResult as ER
 
@@ -1044,6 +1091,8 @@ class ExtractionStore:
             if not row:
                 return False
             for k, v in data.items():
+                if allowed_fields is not None and k not in allowed_fields:
+                    continue
                 if hasattr(row, k):
                     setattr(row, k, v)
             session.commit()

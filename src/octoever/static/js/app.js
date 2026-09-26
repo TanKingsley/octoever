@@ -2901,8 +2901,8 @@ app.component('settings-modal', {
       if (rule) this.maskConfig[table][col] = rule; else delete this.maskConfig[table][col];
     },
     async save() { this.loading=true;this.msg=''; try{var p=this.cfg;p.llm_models=this.poolDraft;const r=await fetch('/api/v1/admin/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});const d=await r.json();this.msg=r.ok?('✅ '+(d.note||'已保存，模型/数据库配置立即生效')):'❌ '+(d.detail||'保存失败');}catch(e){this.msg='❌ 网络错误'} this.loading=false; },
-    async backupAll() { try{const r=await fetch('/api/v1/admin/backup');const blob=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='nl2sql_backup_'+new Date().toISOString().slice(0,10)+'.zip';a.click();Q.toast('备份已下载','success');}catch(e){Q.toast('备份失败','error');} },
-    restoreAll() { const input=document.createElement('input');input.type='file';input.accept='.zip';input.onchange=async()=>{const f=input.files[0];if(!f)return;if(!confirm('恢复将覆盖当前全部配置数据，确定？'))return;const form=new FormData();form.append('file',f);try{const r=await fetch('/api/v1/admin/restore',{method:'POST',body:form});const d=await r.json();if(r.ok){Q.toast('已恢复 '+d.restored.length+' 个文件，请重启服务','success');}else{Q.toast('恢复失败','error');}}catch(e){Q.toast('恢复失败','error');}};input.click();},
+    async backupAll() { try{const r=await fetch('/api/v1/admin/backup'); if(!r.ok){ const d=await r.json().catch(()=>({})); Q.toast('备份失败：'+(d.detail||r.status),'error'); return; } const blob=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='nl2sql_backup_'+new Date().toISOString().slice(0,10)+'.zip';a.click();Q.toast('备份已下载','success');}catch(e){Q.toast('备份失败','error');} },
+    restoreAll() { const input=document.createElement('input');input.type='file';input.accept='.zip';input.onchange=async()=>{const f=input.files[0];if(!f)return;if(!confirm('恢复将覆盖当前全部配置数据，确定？'))return;const form=new FormData();form.append('file',f);try{const r=await fetch('/api/v1/admin/restore',{method:'POST',body:form});const d=await r.json();if(r.ok){Q.toast('已恢复 '+d.restored.length+' 个文件，请重启服务','success');}else{Q.toast('恢复失败：'+(d.detail||'未知错误'),'error');}}catch(e){Q.toast('恢复失败','error');}};input.click();},
     async testLLM() { this.testing=true;this.llmMsg='测试中...'; try{const r=await fetch('/api/v1/admin/test-llm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.cfg)});const d=await r.json();if(!r.ok){this.llmMsg='❌ '+(d.detail||'失败');return;}this.llmMsg=d.ok?'✅ 成功! 响应: '+d.response:'❌ '+ (d.error||'失败');}catch(e){this.llmMsg='❌ 网络错误'} this.testing=false; },
     async testConnection() { this.testing=true;this.testMsg='测试中...'; try{const r=await fetch('/api/v1/admin/test-db',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({db:this.cfg.db})});const d=await r.json();if(!r.ok){this.testMsg='❌ '+(d.detail||'失败');return;}const cnt=d.list_mode==='databases'?(d.databases||[]).length:(d.tables||[]).length;this.testMsg=d.ok?('✅ 连接成功! '+cnt+(d.list_mode==='databases'?' 个库':' 表')):'❌ '+(d.error||'失败')+(d.url?' ['+d.url+']':'');}catch(e){this.testMsg='❌ 网络错误'} this.testing=false; },
     isSQLite() { return (this.cfg.db||{}).db_type==='sqlite'; },
@@ -3189,9 +3189,16 @@ app.component('settings-modal', {
       <!-- v0.93.2：这里原先是「告警渠道」按钮（已上移成第 4 个 tab），快捷键从 tab 挪下来补这个位。
            刻意**不套权限门** —— 纯静态的按键说明，全员可看；旁边三个空间工具也都没门。 -->
       <button class="btn btn-sm btn-ghost" @click="App.shortcutsOpen=true"><span v-html="Icons.keyboard"></span> 快捷键</button>
-      <span class="set-toolbar-sep"></span>
-      <button class="btn btn-sm btn-ghost" @click="backupAll()"><span v-html="Icons.backup"></span> 备份</button>
-      <button class="btn btn-sm btn-ghost" @click="restoreAll()"><span v-html="Icons.restore"></span> 恢复</button>
+      <!-- 备份/恢复 = **超管专属**（后端两个端点 2026-09-26 收成 _require_super_admin）。
+           它们整份读写的是**平台空间 data/default**（不是「当前租户」的目录），restore 收尾
+           还会清掉**全部租户**的 LRU 缓存 ⇒ 门必须与后端同档，否则 admin 点一下是后端 403 +
+           界面报「备份失败」，成了我们自己的假故障。
+           ⚠️ 分隔符**一起门**，不然 admin 那里会留一根悬空竖线。
+           🔴 本段是 JS 模板字符串里的 HTML 注释，**绝不能出现反引号**（会把模板串提前闭合）——
+           我刚写这行时犯过一次，真编模板的用例当场打红。 -->
+      <span v-if="isSA" class="set-toolbar-sep"></span>
+      <button v-if="isSA" class="btn btn-sm btn-ghost" @click="backupAll()"><span v-html="Icons.backup"></span> 备份</button>
+      <button v-if="isSA" class="btn btn-sm btn-ghost" @click="restoreAll()"><span v-html="Icons.restore"></span> 恢复</button>
     </div>
     <div v-if="isSA" class="set-footer">
       <div class="set-msg" :class="msg&&msg.includes('✅')?'ok':msg&&msg.includes('❌')?'err':''">{{ msg }}</div>

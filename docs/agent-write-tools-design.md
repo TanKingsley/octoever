@@ -562,7 +562,7 @@ if allow_dml:
 | 4 | **`crawl_run` 是否现在做**（§13 那次判「缓」的理由已消失） | **做**（P1 之后） | ✅ **已施工**：方案见 [`agent-crawl-run-tool-design.md`](agent-crawl-run-tool-design.md)，用户 2026-09-25 采纳其 §11 五条（4 除外），施工记录在该文件 **§14** | 维持现状：一句话触发采集仍然做不到 |
 | 5 | **P3 提取是否先修 R5**（§4.3） | **先修 R5 再谈工具** | ✅ **2026-09-25 拍板：先修 R5**（`extraction_run` 工具仍未开工） | 直接上 = N 倍 LLM token |
 | 6 | **写 SQL 要不要做**（§8.3 第 3 条四问） | **暂不做** | ✅ **2026-09-25 拍板：维持「暂不做」**（四问未答，本批也未开工） | — |
-| 🆕 8 | **`/api/v1/admin/backup` / `/restore` 是否收超管门** | **收**（`routes.py:494`/`:519` 都是 `_require_admin`，而它们整份读写 `data/default` **含真实凭据** ⇒ 数据面越权） | ⏸ **2026-09-25 未开工**（用户本轮未选） | 普通 admin 能整份导出/覆盖含凭据的数据目录 |
+| 🆕 8 | **`/api/v1/admin/backup` / `/restore` 是否收超管门** | **收**（`admin/routes.py` 的 `backup_data` / `restore_data` 都挂 `_require_admin`，而它们整份读写 `data/default` ⇒ 数据面越权） | ✅ **2026-09-26 已按建议收门**（两个 handler 都换成 `_require_super_admin`，门户两个按钮同步挂 `v-if="isSA"`）—— 施工记录见 **§16**。⚠️ 原措辞「**含真实凭据**」**不准确**，实情见 §16.1 ① | 普通 admin 能整份导出/覆盖 `default` 空间的 JSON 状态，并触发一次**全局**清缓存 |
 | 🆕 9 | **Skill 级配额的归属维度** | **先定维度再做**（不定就先做全局配额 = 同一件事做两遍） | ⏸ **2026-09-25 未开工**（用户本轮未选） | 维度后补 ⇒ 配额记账要重做一遍 |
 | 🆕 7 | **幂等的写工具要不要也强制人工确认**（§14.3 发现一） | 本批**保持 `True`**（闸门结构要求），但要改确认文案 | ✅ **按建议落地**（两半都落了）：①**弹**——`needs_approval` 一律 `True` 不动；②**文案分两档**——`TaskCard` 按 `replayable` 说「可以重放」/「不可撤销」，施工记录见 [`agent-crawl-run-tool-design.md`](agent-crawl-run-tool-design.md) **§11.3 + §14.2**。⚠️ ①面 `mcp/server.py:119` 对同一能力**刻意不弹**，这个**两边口径相反**的事实**仍然成立**（本仓有意为之的两个受众，不是遗漏）——若要统一，那是另一条待办 | — |
 
@@ -775,6 +775,117 @@ _WRITE_OK  = {"Insert", "Update"}                                # 放行用（v
 🔴 有 `.py` 改动 ⇒ **请用户重启 :8000**（无 `--reload`，**绝不自己杀**）。本批**零迁移**。
 ⚠️ **用户可感知的行为变化**：管理员在 `/approval` 屏提交/直接执行 `DELETE`/`ALTER`/`CREATE`
 现在会被拒（400）。这是拍板时**明确接受**的代价，不是回归。
+
+---
+
+## §16 施工记录（备份/恢复收门，2026-09-26）
+
+对应 §12 第 8 条。**收门** = [admin/routes.py](../src/octoever/admin/routes.py) 的
+`backup_data` / `restore_data` 由 `_require_admin`（放行 admin + super_admin）改为
+`_require_super_admin`；门户 [static/js/app.js](../src/octoever/static/js/app.js)
+工具栏那两个按钮同步挂 `v-if="isSA"`（**连分隔符一起**，否则 admin 那里留一根悬空竖线）。
+
+### 16.1 三条更正（原文措辞不准的地方）
+
+1. 🔴 **「含真实凭据」不成立**（§12 第 8 条的原文）：`data/default` 现实内容只有 4 个
+   `.json`（`cost_models` / `db_profile` / `semantic_stats` / `email_schedule`），其中
+   `email_schedule.json` 的 `smtp_pass` 是 **Fernet 密文**（存量 XOR 形态读盘即迁移），
+   密钥不在包内。**读侧的准确说法**是「别人的空间状态 + 一份离线可攻击的密文」，
+   不是明文凭据泄漏。
+2. **写侧比读侧重得多**，且原文没提：restore 收尾调 `_clear_tenant_caches()`
+   （`api/deps.py:351-358`）—— 它 `cache_clear()` 的是**全部租户**的 LRU 缓存，
+   ⚠️ **本仓唯一能从一次 HTTP 请求触发它的端点就是这里**。
+3. **包的范围比听上去小**：ZIP 只收 `.json`/`.db` 且跳过点开头的文件 ⇒
+   知识库文档（pdf/docx/xlsx/txt/md）、`crawl_raw`（html）、`crawl_attach` **都不进包**。
+
+### 16.2 🔴 收门时撞出的两个**既有**缺陷（都不是本批引入的）
+
+1. **`restore` 的成功路径一直返回 500**：`from ..api.routes import reset_schema_index,
+   _clear_tenant_caches` —— 这两个函数在 `api/deps.py`，`api/routes.py` **从来没有过**
+   ⇒ `ImportError`。而写文件的循环在**这行之前** ⇒ **文件已经全写完了才报错**，
+   用户看到的是「恢复失败 / 请重启服务」都没提示，数据其实已被覆盖。
+   同目录 `admin/datasource_routes.py:104` 用的就是正确路径。**已修**。
+   ⚠️ 这也解释了为什么此前没人发现：这对端点**一个用例都没有**（本批补了首个成功路径用例）。
+2. **非 ZIP 上传 = 500**：`zipfile.BadZipFile` 冒泡成「服务端坏了」，而它是调用方给错了
+   ⇒ 改 400 人话。**已修**（与本仓 C 批那处「空体 PUT ⇒ 500」同一类）。
+
+### 16.3 用例与变异
+
+- `tests/test_admin_routes.py` 新增 `TestBackupRestoreGate`（5 条）：admin 下载 ⇒ 403 且
+  **不是 zip**、admin 覆盖 ⇒ 403 且**整树 sha256 逐字节未变**、viewer ⇒ 403（地板）、
+  超管**往返**（GET 下来的包 POST 回去能复原 + **不删包外文件**）、非 ZIP ⇒ 400。
+  🔴 这组用例跑在一个把 `project_root` 换到 tmp 的夹具下 —— `settings.project_root` 是
+  **只读 property**（由 `__file__` 推）⇒ 实例属性换不掉；不换的话，做「闸门降回 admin」
+  那条变异时会**真的写进仓库的 `data/default`**（那正是收门前的行为）。
+- `tests/test_admin_backup_ui_gate.py` 新增 4 条：真编设置弹窗模板（`@vue/compiler-dom`）、
+  走 AST 把门钉在那两个 button 节点上（「文件里有 `v-if="isSA"`」在一个**挂错元素**的
+  实现上照样绿，本仓犯过这类错），外加源级断言 `backupAll` 判了 `r.ok` 才下载。
+- **变异 9/9 全红**（M1/M2 两处闸门、M3 放宽到只认登录、M4 删 400 分支、M5 删 import 修正、
+  M6 删按钮 v-if、M7 门换成 `App.can('system_config')`、M8 删分隔符 v-if、M9 删 `r.ok` 守卫）。
+  ⚠️ **这 9 条没能证明 `restore_data` 里那三道既有闸门**（变异集一条都没碰过它们）——
+  二轮补到 **12/12**，见 **16.6**。
+
+### 16.4 顺带修好的**假成功**
+
+`backupAll` 此前没有 `r.ok` 判断 ⇒ 403/500 的错误 JSON 会被 `r.blob()` 存成
+`nl2sql_backup_*.zip` 并报「备份已下载」。门一收，这就是 admin 的**常态路径** ⇒ 一起修
+（非 2xx 读 `detail` 报人话、不下载）；`restoreAll` 的失败分支也补上 `detail`。
+
+### 16.5 明确没做（登记）
+
+- ⛔ **不**把 `data/default` 参数化成 `data/{tenant_id}`：那是**发明新能力**（任意空间
+  管理员可整份覆盖自己空间的 JSON 状态 + 触发 16.1 ② 的**全局**清缓存），不是修越权。
+  真备份的正路是 `scripts/backup.py`（全量 + `--force` + 先停服务）。
+- ⛔ 另外 5 处同样**丢掉 `_require_admin` 返回值**的地方（`admin/api_key_routes.py:162`、
+  `api/routes_crud_stats.py:58/65/75/102`）—— 它们的作用域取自请求/body、**不碰硬编码
+  default** ⇒ 只登记。
+- 🆕 登记一条：`utils/permissions.py` 的 `"system_config"` / `"user_manage"` 两个
+  admin-only 权限键**全仓从未被任何调用点引用**（门户那份 `App.can()` 是前端自己的表）
+  ⇒ 疑似死配置键。
+
+### 16.6 二轮复检补修：restore 的三道**既有**闸门此前零用例
+
+用户追问「这一块还需要修吗」后逐行复检 `restore_data`，撞出 16.2 之外的**第三个**既有缺陷。
+🔴 而 16.3 那「9/9 全红」**恰好证明不了它**：变异集里**一条都没碰过**这几行（它们在我这次
+diff 之外）。**没被变异碰过的分支，绿是零信息** —— 见 `false-green-test-traps`。
+
+1. 🔴 **路径穿越判定写成字符串前缀 = 没防护**：`if not str(target).startswith(str(data_dir.resolve()))`
+   —— 前缀**没有分隔符** ⇒ `data/default_evil/x.json` 被判成「在 `data/default` 里」。
+   实测（`/tmp` 里逐字复刻那两道判定 + **真造 zip** 走 handler）：条目名
+   **`sub/../../default_evil/evil.json`** 两道闸全过，文件落到**隔壁** `data/default_evil/`。
+   ⚠️ **别以为点号规则已经管了**：被挡的只有 **`..` 开头**的名字，**中间**带 `..` 的照样进
+   —— 这正是该闸门此前**唯一**的漏法。判据必须是**路径层级**：改 `target.is_relative_to(root)`
+   （本仓既有先例 `extraction/engine_sources.py:41`）。逃逸面仅限 `data/` 下名字以 `default`
+   开头的兄弟目录，且门已收超管 ⇒ **不是提权**，是「明写着『含路径穿越防护』的闸门其实不防护」。
+2. **目录条目 ⇒ 500 且已恢复一半**：`zip -r` 造的包**一律带 `dir/` 条目**（自家
+   `backup_data` 用 `zf.write(file)` 造包所以没有，但用户拿 `zip -r` 备份就撞上）：`dir/` 先在
+   盘上落成**同名文件**，随后真正的 `dir/x.json` 再 `mkdir(parents=True, exist_ok=True)`
+   撞上它（`exist_ok` **只对目录生效**）⇒ `FileExistsError` ⇒ 500。已加
+   `if name.endswith("/"): continue`。
+3. **条目名解析到一个既存目录 ⇒ 500**：如 `x/..` 解析回 `data_dir` 本身 ⇒ `write_bytes`
+   打在目录上 ⇒ `IsADirectoryError`。已加 `or target.is_dir()`。
+
+**用例 +3**：隔壁逃逸（同时断言**正常嵌套 `sub/ok.json` 不许被一起挡掉**）、`zip -r` 风格
+目录条目、解析到目录的条目。
+**变异 12/12 全红**（新增 M10 换回 `startswith` · M11 去掉 `is_dir` · M12 去掉目录条目跳过；
+M1~M9 回归确认仍全红）。
+ruff **0 → 0**（两个改动文件）、mypy **619 → 617**（−2，全部来自 16.2 那处 import；本轮的
+新增代码**零新增错误**）。限定套件 `test_admin_routes` + `test_admin_backup_ui_gate` +
+`test_admin_readiness` + `test_module_routes_coverage` = **91 passed**。
+⚠️ 变异脚本改用**新**备份名（旧的 `/tmp` 备份是修复前的 `routes.py`，复用会把本轮修复冲掉）。
+
+⚠️ **登记（本批不改 —— 这三条都是策略选择，不替你拍）**：
+
+- `_MAX_DECOMPRESSION_RATIO` 拿**单条目**跟**整个上传包**比（`entry_size > compressed_size * 10`），
+  且**没有总解压量上限** ⇒ 50MB 的包可含 N 个各 ~490MB 的条目（deflate 上限约 1032:1）⇒ 几十 GB 落盘。
+- 恢复循环**逐条写、无事务**：中途 400/500 ⇒ 留下**恢复一半**的中间态。
+- `backup_data` 直接拷**正在写的 SQLite `.db`** ⇒ 撕裂副本。
+
+### 16.7 部署
+
+🔴 有 `.py` 改动 ⇒ **请用户重启 :8000**（无 `--reload`，**绝不自己杀**）。
+`app.js` 是静态文件改完即生效（`?v=` 由 `_cache_version()` 按 mtime 现算，无需手动改）。
+**零迁移、零 DDL、无 dist 重建**。
 
 ---
 

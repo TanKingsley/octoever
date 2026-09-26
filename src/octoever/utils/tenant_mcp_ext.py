@@ -115,6 +115,78 @@ def _stop_list(raw: dict | None, key: str) -> frozenset[str]:
     return frozenset(k for k in table if isinstance(k, str))
 
 
+# ── 写侧内容 CAS（两个写面共用）─────────────────────────────────────────
+
+#: 回显子键（`admin/tenant_routes.py::_mcp_ext_out` 就回这三个）。
+#: 🔴 三个都要比：只比停用表的话，「超管把 `enabled` 关掉」这件事会被一个
+#: 只改停用表的空间管理员静默盖回去（那是**授权键**，见模块 docstring）。
+_CONFLICT_KEYS: tuple[str, ...] = ("enabled", "disabled_skills", "disabled_tools")
+
+
+def stop_table_conflict(tenant_id: str, baseline: dict | None) -> str | None:
+    """内容 CAS：客户端提交的**基线**是否仍是库里的当前值。冲突 ⇒ 一句人话，否则 `None`。
+
+    ## 它修的缺陷
+
+    `tenants.mcp_ext` 有两个写面（超管门户 / 空间工作台），两边都是
+    「先 GET 存草稿 → 改 → 整份 PUT」。`tenant_store.update` 是**顶层按键合并**，
+    只有**子键的值**（那个数组）是整块替换 ⇒ 输的那一边**不报错**，
+    它的改动无声消失。加了这道 CAS：基线不等于当前值 ⇒ 409 + 一句人话。
+
+    ## 🔴 两侧都必须过同一套归一函数（`mcp_ext_on` / `skills_off` / `tools_off`）
+
+    拿**原始值**比会造假 409：库里一个未排序的数组（手改 / 老版本写的）与客户端
+    `_mcp_ext_out` 回来的**已排序**数组语义相同、字面不同 ⇒ 用户被拦住，
+    而他改一个字都不需要。**假 409 比静默覆盖更坏** —— 前者让人保存不了，
+    后者至少还留下一个"谁最后写谁赢"的确定性。
+
+    ## 🔴 只比 `baseline` **出现过的**子键
+
+    没出现的子键 = 调用方没声称自己有那部分的基线（例如只改名字的脚本）⇒ 不判定。
+    这也让「不传基线」与「传部分基线」都退化成旧行为（向后兼容）。
+
+    ## 读不到当前值时**放行**（`None`）
+
+    与读侧的 fail-closed 方向相反，是**有意的**：读侧读不到 ⇒ 按"没开通"（少发数据，
+    保守的方向）；这里是**拦不拦一次写入**，读不到就拦 = 所有写入在一个 DB 抖动
+    窗口里全部失败，且文案说不清原因。⇒ 放行，让写路径自己去报错。
+
+    ⛔ **本模块不许 import FastAPI**（它返回字符串，由两个路由各自转 409）——
+    `utils/` 是平台无关层，且这条判断有两个形状不同的调用方。
+    """
+    if not isinstance(baseline, dict) or not baseline:
+        return None
+
+    try:
+        from .tenant_store import get_tenant_store
+
+        t = get_tenant_store().get(tenant_id)
+        raw = getattr(t, "mcp_ext", None) if t else None
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"⚠️ 内容 CAS 读当前值失败，按无冲突放行: tenant={tenant_id}, err={e}")
+        return None
+
+    current = {"enabled": mcp_ext_on(raw),
+               "disabled_skills": skills_off(raw),
+               "disabled_tools": tools_off(raw)}
+    for key in _CONFLICT_KEYS:
+        if key not in baseline:
+            continue
+        claimed = mcp_ext_on(baseline) if key == "enabled" else \
+            (skills_off(baseline) if key == "disabled_skills" else tools_off(baseline))
+        if claimed != current[key]:
+            return (f"这一列刚被别处改过（{key}）：你打开时是 {_fmt_claim(claimed)}，"
+                    f"现在是 {_fmt_claim(current[key])}。请刷新后重新保存。")
+    return None
+
+
+def _fmt_claim(v) -> str:
+    """把归一值写成给人看的一小段（只在 409 文案里用）。"""
+    if isinstance(v, bool):
+        return "开" if v else "关"
+    return "、".join(sorted(v)) if v else "（空）"
+
+
 # ── 进程内缓存 ─────────────────────────────────────────────────────────
 #
 # 🔴 这里**需要** TTL 缓存（与 `tenant_packs` 刻意不缓存的理由相反）：本函数在
