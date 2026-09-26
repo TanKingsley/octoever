@@ -579,8 +579,17 @@ onMounted(async()=>{store.detail=null;store.load();store.loadStats()
   try{configs.value=await(await app.api('/api/v1/extraction/configs')).json()}catch(e){}
   try{models.value=await(await app.api('/api/v1/extraction/models')).json()}catch(e){}
   loadCrawlSources()
-  setInterval(()=>{if(app.activeTab==='tasks'&&!store.detail){const active=store.list.some(t=>t.status==='running'||t.status==='pending'||t.status==='paused');if(active||!store.list.length){console.log('[poll] triggered, active='+active+' len='+store.list.length);store.load();store.loadStats()}else{console.log('[poll] skip, no active tasks, list len='+store.list.length)}}},2200)})
-onUnmounted(()=>{if(_rowObserver){_rowObserver.disconnect();_rowObserver=null}})
+  // 🔴 这个句柄**必须存下来**：`App.vue` 用 `v-if` 切 tab，本组件在切走时卸载 ——
+  //    句柄不存就没法 clear，定时器会一直活着（切回来还会与新的那个并存 ⇒ 重复拉取）。
+  _listPoll=setInterval(()=>{if(app.activeTab==='tasks'&&!store.detail){const active=store.list.some(t=>t.status==='running'||t.status==='pending'||t.status==='paused');if(active||!store.list.length){store.load();store.loadStats()}}},2200)})
+// 🔴 卸载时必须把**本组件拥有的一切异步生产者**收干净：定时器 + SSE 长连接
+//    （`stopPoll()` 原先只有 `backToList()` 在调 ⇒ 点侧栏切走会把 EventSource 留在后台，
+//    每访问一次攒一条，永远不关）。
+onUnmounted(()=>{
+  if(_rowObserver){_rowObserver.disconnect();_rowObserver=null}
+  if(_listPoll){clearInterval(_listPoll);_listPoll=null}
+  stopPoll()
+})
 
 // ── Methods: list ──
 function toggleFilter(s){store.filter.status=store.filter.status===s?'':s;store.page=1;store.load()}
@@ -590,7 +599,10 @@ function goPage(){const n=Math.min(store.totalPages,Math.max(1,parseInt(jumpPage
 function cfgName(id){const c=configs.value.find(x=>x.id===id);return c?c.name:id?.slice(0,8)||'—'}
 function mdlName(id){const m=models.value.find(x=>x.id===id);return m?m.name:id?.slice(0,8)||'—'}
 function failTip(t){if(!t)return'';if(t.status==='failed')return t.last_error||t.error_msg||'任务执行失败';if(t.status==='partial')return '部分完成: '+(t.failed_count||0)+'/'+t.total_count+' 失败';return''}
-let _poll=null,_sseSource=null
+// `_listPoll` = 列表页的 2200ms 刷新（在 onMounted 里赋值）。它与下面这两个**不是一回事**，
+// ⛔ 别折进 `stopPoll()`：那个在 `connectSSE()` 开头就会被调（打开详情时），
+// 而列表刷新在详情打开期间本来就靠自己的守卫让路、回到列表还要继续用。
+let _poll=null,_sseSource=null,_listPoll=null
 // 🔴 后端 `GET /progress` 已改成**纯只读**（此前打开 pending/paused 行会静默 run_task）。
 // 排队中（pending）的任务要显式续跑，否则打开详情页就永远停在「排队中」——
 // 那正是「先 GET 后改」的旧副作用，只是换了个方向。`paused` **不在此列**：
@@ -598,7 +610,7 @@ let _poll=null,_sseSource=null
 async function openDetail(id){detailTab.value='results';resFilter.value='';failPage.value=1;store.resPage=1;await store.loadDetail(id);await resumeIfQueued(id);loadResults();connectSSE(id)}
 async function resumeIfQueued(id){try{if(!store.detail||store.detail.status!=='pending')return;await app.api('/api/v1/extraction/tasks/'+id+'/resume',{method:'POST'});await store.loadDetail(id)}catch(e){/* 续跑失败不挡开屏：SSE 仍能显示排队/失败状态 */}}
 function stopPoll(){if(_poll){clearInterval(_poll);_poll=null}if(_sseSource){_sseSource.close();_sseSource=null}}
-function backToList(){console.log('[backToList] clearing detail, returning to list');stopPoll();store.detail=null;resFilter.value='';editingTaskName.value='';store.resPage=1;store.load()}
+function backToList(){stopPoll();store.detail=null;resFilter.value='';editingTaskName.value='';store.resPage=1;store.load()}
 async function resumeFromCheckpoint(){if(!store.detail)return;try{await store.resume(store.detail.id);app.t('已从断点继续','success');await store.loadDetail(store.detail.id);loadResults();connectSSE(store.detail.id)}catch(e){app.t('恢复失败: '+(e.message||''),'error')}}
 async function retryAndReload(){if(!store.detail)return;try{await store.retryFailed(store.detail.id);await store.loadDetail(store.detail.id);loadResults();connectSSE(store.detail.id)}catch(e){}}
 function startEditTaskName(){editingTaskName.value=store.detail.name;setTimeout(()=>{if(taskNameInput.value)taskNameInput.value.focus()},50)}

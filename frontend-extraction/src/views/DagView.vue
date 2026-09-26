@@ -228,7 +228,15 @@ const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'�
 const dagRowHeight=ref(60);let _dagRowObserver=null
 function setupDagRowObserver(el){if(_dagRowObserver)_dagRowObserver.disconnect();_dagRowObserver=new ResizeObserver(()=>{const th=el.querySelector('thead');const pg=el.querySelector('.pagination');const thH=th?th.offsetHeight:32;const pgH=pg?pg.offsetHeight:0;dagRowHeight.value=Math.max(40,Math.min(80,Math.floor((el.clientHeight-thH-pgH)/10)))});_dagRowObserver.observe(el)}
 onMounted(()=>{loadAll();startChainPoll()})
-onUnmounted(()=>{if(_dagRowObserver){_dagRowObserver.disconnect();_dagRowObserver=null}})
+// 🔴 卸载时必须把**本组件拥有的一切异步生产者**收干净：链轮询定时器 + SSE 长连接。
+//    `stopChainPoll()` 原先只有 `closeDetail()` / `connectChainSSE()` / 终态帧在调 ⇒
+//    点侧栏切走（`App.vue` 是 `v-if`）会把两者都留在后台：每访问一次攒一个 1500ms 定时器，
+//    详情的 EventSource 也永远不关。
+onUnmounted(()=>{
+  if(_dagRowObserver){_dagRowObserver.disconnect();_dagRowObserver=null}
+  if(_chainTimer){clearInterval(_chainTimer);_chainTimer=null}
+  stopChainPoll()
+})
 let _chainTimer=null
 function startChainPoll(){
   if(_chainTimer)clearInterval(_chainTimer)
