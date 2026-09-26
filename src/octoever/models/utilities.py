@@ -706,9 +706,44 @@ def ensure_agent_conversation_tables(engine) -> list[str]:
     return created
 
 
+def ensure_agent_prompt_history_table(engine) -> bool:
+    """缺 `agent_prompt_history` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    防的是「重启新代码但迁移没 upgrade」。🔴 **失败形态是静默的，所以这条兜底不可省**：
+    缺表时**读**当前提示词照常正常（它读的是 `prompt_templates`），界面看着一切正常；
+    只有**保存**和**回滚**会炸 —— 而那时用户已经在编辑框里敲了字、点了保存才看到 500，
+    且更坏的一种可能：留档那一步失败被上层 `try/except` 吞掉（本仓 SSE/落库的既有姿势），
+    于是**保存成功了但历史里没有那条旧值** ⇒ 「回滚」这个功能在用户最需要它的时候是空的。
+    与 `ensure_mcp_ext_calls_table` 同一理由：**"设计上 fail-quiet" 与 "忘了跑迁移" 长得一样**。
+
+    live DB 已 `alembic upgrade` 时是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .nl2sql import AgentPromptHistory
+
+    inspector = sa_inspect(engine)
+    if AgentPromptHistory.__tablename__ in inspector.get_table_names():
+        return False
+    # 🔴 两个索引（`tpl_id` / `tenant_id`）都写在**模型**的列定义里 ⇒ `__table__.create`
+    # 自动带上，与迁移那条腿产出同构 schema。⛔ 别挪到只写在迁移里（走兜底的库会缺索引）。
+    # ⚠️ `type: ignore[attr-defined]`：mypy 把 `__table__` 解析成 `FromClause`
+    # （没有 `.create`）—— 与本文件既有那几处同一形状（见 `ensure_agent_task_tables`
+    # 里那段说明：存量那几处记在债务里，新增代码必须过 CI 的「增量闸」）。
+    AgentPromptHistory.__table__.create(engine)  # type: ignore[attr-defined]
+    logger.info("📝 agent_prompt_history 表已创建（幂等兜底，提示词快照/回滚）")
+    return True
+
+
 # 与迁移 `bb22cc33dd44` 那条腿**逐字一致**（两条腿同构）
 _TURN_TASK_ID_DDL = ("task_id", "VARCHAR(12) NOT NULL DEFAULT ''")
 _TURN_MAX_ITERS_DDL = ("max_iters", "INT NOT NULL DEFAULT 0")
+_TURN_TOTAL_TIMEOUT_DDL = ("total_timeout_ms", "INT NOT NULL DEFAULT 0")
+# 🆕 每轮模型正文。与迁移 `f1a2b3c4d5e6_add_agent_turn_rounds.py` **逐字一致**（两条腿同构）。
+# 🔴 **可空、无 DEFAULT**（先例 `("visible_roles", "JSON")`）：JSON 列加不上跨库一致的
+# DEFAULT，而存量行「当时模型说了什么」本来就不可知 —— 编一个 `'[]'` 会让复盘读到
+# 「这一轮模型什么都没说」这个**看起来是事实**的错结论。
+_TURN_ROUNDS_DDL = ("rounds", "JSON")
 
 # 与 `alembic/versions/bb22cc33dd44_add_agent_tasks.py::_TASK_HEARTBEAT_DDL` **逐字一致**
 # （两条腿同构）。可空 ⇒ 不需要默认值回填，存量行留 NULL = 「从未心跳过」。
@@ -759,21 +794,30 @@ def ensure_agent_task_tables(engine) -> list[str]:
 
 
 def ensure_agent_turn_task_columns(engine) -> list[str]:
-    """给已有的 `agent_turns` 补 `task_id` / `max_iters` 两列（幂等）。
+    """给已有的 `agent_turns` 补 `task_id` / `max_iters` / `total_timeout_ms` 三列（幂等）。
 
     🔴 **这条兜底不是可选的，理由与建表那条不同**：`create_all` / `__table__.create`
     **只建缺失的表，从不给已有表加列**。`agent_turns` 是阶段 1 就存在的表
-    ⇒ 「重启了新代码但迁移没 upgrade」时它**不会**被重建，这两列会一直缺着。
+    ⇒ 「重启了新代码但迁移没 upgrade」时它**不会**被重建，这几列会一直缺着。
 
     缺列的失败形态是**静默**的：`task_id` 缺 ⇒ 任务与轮次的子链接断掉（不影响作答）；
-    `max_iters` 缺 ⇒ 阶段 1 的统计报 1054，**整个驾驶舱打不开**。
+    `max_iters` / `total_timeout_ms` 缺 ⇒ 阶段 1 的统计报 1054，**整个驾驶舱打不开**
+    （⚠️ 与模型里的 ORM 映射同款理由：映射列**必定**进 SELECT，写侧想降级也做不到）。
+    `rounds` 缺 ⇒ 同样是 1054（本轮新加的映射列），只是它只影响的是 Trace 面板那行说明。
 
-    ⚠️ `max_iters` 的 `DEFAULT 0` = **未知**，与模型注释一致：**刻意不回填**
-    （存量行生成时的 `agent_max_iters` 已不可知，按当前配置编一个会让复盘拿到错数）。
+    🔴 **函数名里的 `task` 是历史包袱**（它现在补四列，其中三列与 task 无关）——
+    ⛔ 别因为名字而把新列加到别处：`base.py::init_meta_db` 调的就是这一个。
+    改名要连带 `base.py` 与 `tests/test_meta_schema_self_heal.py`（若存在）。
+
+    ⚠️ `max_iters` / `total_timeout_ms` 的 `DEFAULT 0` = **未知**，与模型注释一致：
+    **刻意不回填**（存量行生成时的配置值已不可知，按当前配置编一个会让复盘拿到错数）。
     读侧必须把 `<= 0` 当未知处理。
+    ⚠️ `rounds` 是**可空无默认**（不是 `DEFAULT 0` 那种「未知」哨兵）—— 形状天然分得开
+    （`NULL` = 这一行没有这个信息，`[]` = 有信息但每轮模型都没说话）。
     """
     added = _ensure_columns(engine, "agent_turns",
-                            [_TURN_TASK_ID_DDL, _TURN_MAX_ITERS_DDL])
+                            [_TURN_TASK_ID_DDL, _TURN_MAX_ITERS_DDL,
+                             _TURN_TOTAL_TIMEOUT_DDL, _TURN_ROUNDS_DDL])
     # 索引单独补：`_ensure_columns` 只管列（照 `ensure_board_columns` 的分工）
     if added:
         try:

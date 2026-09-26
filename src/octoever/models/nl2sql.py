@@ -99,6 +99,50 @@ class PromptTemplate(Base):
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 
+class AgentPromptHistory(Base):
+    """`agent` 系统提示词的**历史版本**（工作台「提示词」分组的快照 / 回滚）。
+
+    ## 为什么是独立一张表，而不是给 `prompt_templates` 加列
+
+    `prompt_templates` 是**问数模板库**（用户能建 N 个、能选默认）——一个"当前值"语义的
+    表。历史版本是**一对多**的时间序列，塞进去要么用 JSON 列（就没法按版本排序/分页），
+    要么加 `prev_id` 自链表（那等于把这张表变成两份语义混用）。
+    独立表还有个直接好处：**删模板时历史不必跟着走**（历史是审计物证，
+    ⛔ 别让它随被审计对象一起消失）。
+
+    ## 🔴 `tpl_id` **不是外键**（与 `agent_turns.conversation_id` 同一条理由）
+
+    外键会让「删掉模板」变成"要么删不掉、要么历史级联消失"，而这两条都不是我们要的。
+    它只是一个**命名空间内的字符串引用**：`agent_default_<md5(tenant)[:6]>`（见
+    `api/deps.py::get_aux_prompt`）。
+
+    ## ⚠️ 存的是**被替换掉的旧值**，不是新值
+
+    语义是"保存前先给旧值留档"（见 `api/routes_agent.py::put_agent_prompt`）——
+    这样"回滚到某一条"就是"把那条的内容写回去"，而**回滚本身也会走同一条留档路径**
+    （⇒ 回滚可撤销，不会把当前值凭空丢掉）。⛔ 别改成存新值：那样"最新一条"与
+    "当前值"永远重复，而**当前值反而没有留档**（它才是要保护的那个）。
+    """
+
+    __tablename__ = "agent_prompt_history"
+    # ⚠️ **元组形态**（本文件其余模型用的是裸 dict）：`RUF012` 警告的是"可变的类属性"
+    # ——dict 挂在类上，运行期谁改一下就是**全局**生效。元组是不可变的，于是这条
+    # 警告从**根上**不成立（不是加 noqa 压掉）。SQLAlchemy 两种形态都认（元组末尾
+    # 那个 dict 就是表参数），schema 产出逐字相同。
+    __table_args__ = ({"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},)
+
+    id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    # 🔴 查询主键：历史一律**按模板 id**取（跨租户不可能撞 —— 模板 id 里带了租户哈希）
+    tpl_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # ⚠️ 冗余存一份租户：`tpl_id` 里的哈希**不能反解**，没有它就答不出"这行属于谁"，
+    # 而多租户下"答不出归属"等于不能清理、不能审计。与 `agent_turns.tenant_id` 同款。
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    system_prompt: Mapped[str] = mapped_column(Text, default="")
+    # 操作人用户名（审计：出事了要答"谁在什么时候把提示词改成了这样"）
+    author: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
 class InsightTemplate(Base):
     __tablename__ = "insight_templates"
     __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}

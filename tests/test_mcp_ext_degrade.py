@@ -49,7 +49,9 @@ _BUILTIN = ["sql_query", "kb_search", "kb_list",
             # "外部 MCP 是不是挂了"是**两件无关的事** —— 外部工具全灭时
             # 这一条**照样**要被装配出来（有没有人点头是闸门 A 与 HITL 的事）。
             "crawl_run",
-            "extraction_configs_list"]
+            # 🆕 P0b 写工具：同上 —— 「外部 MCP 挂了 ⇒ 连提取都不能建了」同样是
+            # 一条会被当成平台整体故障报上来的症状，而它与外部工具毫无关系。
+            "extraction_configs_list", "extraction_run"]
 
 
 def _ctx() -> ToolCtx:

@@ -1,14 +1,19 @@
 <template>
   <div class="chat-wrap" :class="{ 'with-trace': showTrace }">
     <div class="chat-col">
+      <!-- 🔴 右上角原来贴着一串「本空间可用能力：<code>…</code>」（`app.tools` 逐个渲成
+           `labelOf` 的名字），**2026-09-26 由用户点掉，⛔ 别再加回来**：
+           十来枚工具名挤在窄栏里既读不出重点，也不是给人照单核对的清单 ——
+           要核「这个空间到底开了什么」，权威面是「可用能力」屏（`ToolsView`），
+           那里每项还带启停开关与说明；左栏配置面（admin+）另有同一份。
+           ⚠️ 这里**不能**贴一份静态的清单副本：它会随平台加工具**静默腐烂**。
+           ⇒ 判据：**这一屏只留名字与一句话说明**（`h2` + `p`），工具面留给工具屏。
+           ⚠️ 下方的「没有可用能力」告警条（`.chat-banner.warn`）**不在此列、必须留** ——
+           那是**反常**态（工具集为空 ⇒ 会退化成普通对话），与"清单太长"是两回事。 -->
       <div class="chat-head">
         <div>
           <h2>智能调度</h2>
           <p>一句话说清你要什么，模型自己决定查业务库还是检索知识库，多步就自己串多步</p>
-        </div>
-        <div class="tools-hint" v-if="app.tools.length">
-          本空间可用能力：
-          <code v-for="t in app.tools" :key="t.name">{{ labelOf(t.name) }}</code>
         </div>
       </div>
 
@@ -164,8 +169,11 @@
 
       <div class="composer">
         <div class="composer-box">
+          <!-- 🔴 回车走 `onEnter` 而**不是**直接 `send`：拼音**组词中**那一下回车是
+               「选中候选字」，直接发出去就把半截问句送走了。守卫与门槛（为什么不能写成
+               `.prevent="send"`）在 script 里 `onEnter` 上方那段，两处一起看。 -->
           <textarea ref="taEl" v-model="input" rows="1" :placeholder="sending ? '正在处理…' : '例如：本月案件同比上升多少？按现行规程该怎么处置？'"
-                    @keydown.enter.exact.prevent="send" @input="autoGrow" :disabled="sending"></textarea>
+                    @keydown.enter.exact="onEnter" @input="autoGrow" :disabled="sending"></textarea>
           <button v-if="sending" class="composer-send stop" @click="cancel" title="停止">
             <span v-html="Icons.stop"></span>
           </button>
@@ -174,7 +182,13 @@
           </button>
         </div>
         <div class="composer-foot">
-          <span>Enter 发送 · Shift+Enter 换行 · 最多 5 分钟</span>
+          <!-- 🔴 后面那半句**不是写死的**：它来自 `GET /agent/config` 的 `total_timeout_s`，
+               来源与取值理由在 script 里 `budgetSec` / `durHint` 上方那段（两处一起看）。
+               ⚠️ 插值**只负责时长那半句**，键位说明（逗号面那截）刻意留在静态文本里 ——
+               于是「模板里不许出现数字」是一条**真判据**（见 AST 检查），
+               而不是"整句都搬进 script 之后自然成立"的空话。
+               ⚠️ `:title` 里刻意**不出现数字**（它是语义说明，不随配置变）—— 一处数字，一处来源。 -->
+          <span :title="'单轮 = 一次提问到一次作答（含这轮里所有工具调用）。超过则交出已完成的部分并保留上下文，可以追问继续 —— 不会报错。'">Enter 发送 · Shift+Enter 换行{{ durHint }}</span>
           <div class="foot-right">
             <!-- 🔴 「新对话」是**服务端动作**（`POST /agent/conversation`，见 stores/app.js）：
                  只在前端清空、等下次提问再懒建的话，用户点完不提问直接刷新会被
@@ -230,15 +244,54 @@ defineProps({
 })
 
 /* 右栏的宽度。下限 240 是 `TracePanel` 里 `code`（工具名）与 `tp-args`（单行 JSON）
-   不折成两截定的；上限 700 之后交给窗口宽的一半再收一道（见 `useColumnResize`）。 */
-const { width: traceW, start: startTraceResize } = useColumnResize(340, { min: 240, max: 700, dir: -1 })
+   不折成两截定的；上限 700 之后交给窗口宽的一半再收一道（见 `useColumnResize`）。
+   🔴 **这个默认值与 `agent.css` 里 `.trace-panel` 的 `width` 是同一个数**：
+   平时是**这里**的内联 style 说了算（它盖住那条 CSS），但那条 CSS 仍是
+   「没挂内联样式」时的兜底，也是设计稿里那些宽度算术（`.chat-wrap` 的 `min-width:0`、
+   「窄屏不默认展开」的下限）引用的口径 ⇒ **改一处必须改另一处**（AST 脚本钉两者相等）。
+   2026-09-26 用户要求 340 → 360 → 380（同一晚连提两次，第二次是「380px 吧」）。 */
+const { width: traceW, start: startTraceResize } = useColumnResize(380, { min: 240, max: 700, dir: -1 })
 
 const app = useAppStore()
 
-/* 客户端超时给 300s，比服务端总超时（240s）**更宽**：
+/* ── 整轮预算：页脚那句提示 + 客户端中止定时器，**同一个来源** ─────────────────────
+   来源是 `GET /agent/config` 的 `total_timeout_s`（← `settings.agent_total_timeout`），
+   ⛔ 不在这里写死。🔴 这里**踩过**：页脚原本写死「最多 5 分钟」，而服务端是 240s
+   ⇒ 那句承诺**从来就不是真的**（4 分钟就降级了），用户看着它以为"整个流程有五分钟"，
+   而且他无从判断该信哪个。⇒ 界面上任何**对用户的承诺**，来源只能是真正执行它的那处配置。
+   同类先例：`kbMax` / `contextTurnsMin/Max`（同端点下发，见 stores/app.js 那条注释）。
+
+   `0` = **还没读到**（不是"0 秒预算"，见 app.js 里 `totalTimeoutS` 初值那段）： */
+const budgetSec = computed(() => {
+  const s = app.agentCfg.totalTimeoutS
+  return typeof s === 'number' && s > 0 ? s : 0
+})
+
+/* 客户端中止 = 预算 + 60s 缓冲，方向是**让服务端先到点**：
    先到的那一方如果是客户端，用户看到的是「已取消」，而后端其实还在算 —— 那是白花钱。
-   宁可让服务端先超时并给出「未完成」的体面降级（它有自己的 asyncio.timeout）。 */
-const CLIENT_TIMEOUT_MS = 300_000
+   宁可让服务端先超时并给出「未完成」的体面降级（它有自己的 asyncio.timeout）。
+   ⚠️ 预算未知时回落 `FALLBACK_ABORT_MS`（= 这条腿**修之前那个值**）——
+   这个兜底**从不显示给用户**，所以它偏宽是安全的（唯一后果是"该由服务端降级的那一轮
+   多等一会儿"）；偏窄才是错的，那会把一轮正在正常跑的对话切掉。 */
+const ABORT_SLACK_MS = 60_000
+const FALLBACK_ABORT_MS = 300_000
+const abortMs = computed(() => (budgetSec.value
+  ? budgetSec.value * 1000 + ABORT_SLACK_MS
+  : FALLBACK_ABORT_MS))
+
+/* 页脚提示里**时长那半句**（逗号面「Enter 发送 / Shift+Enter 换行」在模板上）。
+   ⚠️ 数字**未知时回空串 ⇒ 那小半句整段不出现**（宁可不说，不说错）—— 回落到某个
+   字面量就又是"界面承诺一个它并不知道的数字"，正是这一条要修的毛病。
+   ⚠️ 说「**单轮**」不是啰嗦：用户原先把「最多 5 分钟」读成了"整个流程的时长上限"，
+   而它约束的是**一次提问到一次作答**（含这轮里所有工具调用）；超时不是报错，
+   是交出已完成部分（那句解释在 `:title` 上，见模板）。 */
+const durHint = computed(() => {
+  const s = budgetSec.value
+  if (!s) return ''
+  // 整分钟就说分钟（240 ⇒ 「4 分钟」），否则说秒（90 ⇒ 「90 秒」）——
+  // 后者是运维把预算调成 90s 这种值时的诚实说法，⛔ 别四舍五入成「2 分钟」。
+  return s % 60 === 0 ? ` · 单轮最长 ${s / 60} 分钟` : ` · 单轮最长 ${Math.round(s)} 秒`
+})
 
 /* 工具名 → 人话的那张表**搬去了 `lib/tool-labels.js`**（2026-09-24）：
    工作台左栏「技能」也要它，两份必然漏一处。加工具时改那一个文件。 */
@@ -522,7 +575,18 @@ function restore(turns) {
       notes: '',
       unfinished: t.unfinished || '',
       err: '',
-      meta: { iters: t.iters || 0, total_elapsed_ms: t.elapsed_ms || 0, trace: t.trace || [] },
+      // 🆕 `rounds` = 每个「要了工具的轮」里模型自己说的话（`[{iter, text}]`），
+      // 右栏 Trace 按 `iter` 并进轮分组 —— 回答「为什么又开了一轮」。
+      // 🔴 **这一处与 `done` 分支那一处必须同时存在**：只做一处就是
+      // 「实时有、刷新没有」（那一对不一致是本文件已经栽过的坑，见 `done` 里那段）。
+      // ⚠️ `|| []` 兜的是**存量行**：这一列加之前落的轮次在库里是 NULL，
+      // 服务端 `_turn_dict` 已经兜成 `[]`，这里再兜一次是防旧服务端/降级路径。
+      meta: {
+        iters: t.iters || 0,
+        total_elapsed_ms: t.elapsed_ms || 0,
+        trace: t.trace || [],
+        rounds: t.rounds || [],
+      },
       streaming: false,
     }))
   }
@@ -623,6 +687,10 @@ function handleEvent(evt, m) {
       iters: evt.iters || 0,
       total_elapsed_ms: evt.total_elapsed_ms || 0,
       trace: evt.agent_trace || [],
+      // 🆕 每轮模型正文（`[{iter, text}]`）—— 右栏 Trace 按 `iter` 并进轮分组。
+      // 🔴 字段名与 `restore()` 里那一处**逐字相同**（键名不同就要多一条转换，
+      // 而那条转换只会活在两处之一）：服务端 `done` 帧与 REST 载荷刻意同形。
+      rounds: evt.rounds || [],
     }
     // `done.note` 与 `think` 同类（平台的话）⇒ 同进 `notes`。
     // ⚠️ 判空键也必须是 `notes`：写成 `!m.thinking` 会让模型思考把平台这句挤掉。
@@ -632,6 +700,20 @@ function handleEvent(evt, m) {
     m.controlPending = ''
     m.err = evt.error || '处理失败'
   }
+}
+
+/* ── 回车发送：**组词中那一下回车是选字，不是发送** ──────────────────────────
+   🔴 口径与门户提问框**逐字同源**（`src/octoever/static/js/stores/query-store.js`
+   的 `onEnter`）：`isComposing` 是主判据，`keyCode === 229` 兜底 Safari / 旧浏览器
+   —— 组词中那条 keydown 的 `key` 可能是 `Process`，只认 `isComposing` 会漏。
+   ⚠️ **`preventDefault()` 必须排在守卫之后**：组词中把这一下拦掉，等于把输入法
+   「确认候选」的默认行为一起拦了。⇒ ⛔ 别改回模板上的 `@keydown.enter.exact.prevent="send"`
+   —— `.prevent` 是**先拦后调**，守卫写在函数里也来不及，而且 `send` 一定会跑。
+   `.exact` 仍留在模板上：Shift+回车要留给「换行」（见下方 foot 文案）。 */
+function onEnter(e) {
+  if (e.isComposing || e.keyCode === 229) return
+  e.preventDefault()
+  send()
 }
 
 async function send() {
@@ -652,7 +734,10 @@ async function send() {
   const ctl = new AbortController()
   abortCtl = ctl
   // 不用 `AbortSignal.timeout()`：它无法与「手动点停止」共用同一个 controller。
-  const timer = setTimeout(() => ctl.abort(), CLIENT_TIMEOUT_MS)
+  // ⚠️ 在这里（发起时）取 `abortMs.value`，⛔ 不在别处缓存一份：配置是**随时可到的**
+  // （`loadAgentConfig` 可能在面板收起再展开时重读），缓存会让"改完配置重启、界面仍按旧值
+  // 中止"变成一个查不出来的现象。取值理由（预算 + 60s 缓冲 / 未知时的兜底）见顶部那段。
+  const timer = setTimeout(() => ctl.abort(), abortMs.value)
   const tick = setInterval(scrollToEnd, 400)
 
   try {
@@ -735,6 +820,15 @@ onMounted(async () => {
   // 那条等着批准的调用就再没有任何入口了（服务端还挂着它）。
   // ⚠️ 与上面并发、不 await：任务区慢不该拖住对话的首屏。
   refreshTasks()
+
+  // 🆕 页脚那半句「单轮最长 N 分钟」要的预算，就在这一步取。
+  // 🔴 **必须在这里主动取**：权威的那份（`GET /agent/config`）原本**只有左栏配置面板
+  // 挂载时**才读（`AgentConfigPanel.vue` 的 onMounted），而左栏是 admin+ 才渲染的、
+  // 还能整个收起 ⇒ 只靠那条路径的话，**非 admin 用户与从没展开过左栏的人永远看不到那个数字**
+  // （页脚一直缺那半句），而这条链上**没有任何一环会报错**。
+  // ⚠️ 与上面并发、不 await：它是 `_silent` 的、读不到就保持现值（`0` = 那半句不出现），
+  // 不该拖住首屏、也不该在模块/网络异常时把对话拦下来。
+  app.loadAgentConfig()
 })
 onBeforeUnmount(() => {
   if (abortCtl) abortCtl.abort()

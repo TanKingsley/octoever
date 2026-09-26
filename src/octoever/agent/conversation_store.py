@@ -109,6 +109,8 @@ class AgentConversationStore:
         elapsed_ms: int = 0,
         task_id: str = "",
         max_iters: int = 0,
+        total_timeout_ms: int = 0,
+        rounds: list | None = None,
     ) -> bool:
         """落一轮问答，并推进线程的 `title`（首轮）与 `updated_at`。
 
@@ -127,6 +129,17 @@ class AgentConversationStore:
           存量行：那些行生成时的配置今天已不可知，按当前配置编一个会让复盘拿到
           「看起来精确的错数」，而这一列存在的全部意义就是消灭这种错数
           （见 `models/agent.py::AgentTurn.max_iters`）。
+        - 🆕 `rounds` —— 每个「要了工具的轮」里模型自己说的话 `[{iter, text}]`，
+          Trace 面板靠它回答「为什么又开了一轮」。
+          🔴 **不传 ⇒ 存 `NULL`，不存 `[]`**（下面 INSERT 那行因此是 `None if … else …`
+          而不是习惯性的 `list(rounds or [])`）：`NULL` = **没有这个信息**（存量行、
+          以及不追踪轮次正文的调用方），`[]` = **有这个信息、但每轮都没说话**。
+          这两个在库里**存得住**（列可空），所以别在第一道口子上把前者压成后者
+          —— 那正是这一列刻意不用 `DEFAULT '[]'` 要躲的错结论
+          （见 `models/agent.py::AgentTurn.rounds`）。
+          ⚠️ 但 REST 载荷把两者都收敛成 `[]`（`_turn_dict` 的 `or []`）：
+          前端只需要一个数组，多给一个"未知"三态就会多一条没人处理的 `null` 分支。
+          这是**有意的不对称**，不是漏了。
         """
         from sqlalchemy import func as sa_func
 
@@ -161,6 +174,12 @@ class AgentConversationStore:
                 elapsed_ms=int(elapsed_ms or 0),
                 task_id=task_id or "",
                 max_iters=int(max_iters or 0),
+                # 🔴 毫秒（列名带单位）。调用方传的已经是毫秒（`loop.py` 乘过 1000）。
+                total_timeout_ms=int(total_timeout_ms or 0),
+                # 🆕 `None` 保持 `None`（⇒ 库里是 NULL = **没有这个信息**）；
+                # 给了列表才落 JSON。**别写成 `list(rounds or [])`** —— 那会把
+                # 「不知道」写成「知道，且空」，见形参说明里那条分界。
+                rounds=None if rounds is None else list(rounds),
                 created_at=now,
             ))
             # 首轮问句当前 40 字当标题（口径同 `ConversationStore.create` 的「新对话」）
@@ -248,6 +267,31 @@ class AgentConversationStore:
         finally:
             session.close()
 
+    def _context_turns(self) -> int:
+        """本空间配置的记忆轮数；**未配置 / 读失败 ⇒ 回落 `settings.agent_context_turns`**。
+
+        🔴 **读配置失败必须回落，不能冒泡**：这条路径在每次 `POST /agent/run` 都要走
+        （拼上下文），而"多带/少带几轮历史"是**质量**问题，让它变成"提问直接 500"
+        是拿一个必需功能去赌一个可选配置的可读性。
+        `AgentConfigStore.context_turns` 自己也是 fail-open 的（畸形 ⇒ `None`），
+        这里再兜一层是因为**那个 store 本身也可能抛**（缺列 / 库抖动 / 空间被删）。
+
+        ⚠️ **一次提问一次 DB 读**（`Tenant.config` 没有进程内缓存），
+        而这一层是每轮**迭代**调不到的（`history()` 在流开始前调一次）——
+        如实记着这个代价，⛔ 别为此在 `agent/` 里自建一份租户配置缓存
+        （第二份真值 + 失效时机没人管）。
+        """
+        try:
+            from ..utils.agent_config_store import get_agent_config_store
+
+            configured = get_agent_config_store().context_turns(self._tenant_id)
+        except Exception as e:  # noqa: BLE001 —— 见 docstring：读不到就该回落，不该挡问答
+            logger.warning(f"[agent] 读记忆轮数配置失败，回落进程默认值：{e}")
+            return int(settings.agent_context_turns)
+        # 🔴 `None` 才回落，⛔ **别写成 `configured or int(settings...)`** —— `0` 是
+        # 合法取值（"这一轮不带上历史"），`or` 会把它静默换成默认轮数。
+        return int(settings.agent_context_turns) if configured is None else configured
+
     def history(self, conv_id: str, limit: int | None = None) -> list[tuple[str, str]]:
         """拼模型上下文用的历史 —— 最近 N 轮的 `(问句, 答案)`，时间顺序。
 
@@ -261,9 +305,14 @@ class AgentConversationStore:
         ⚠️ 历史里的问句是**用户的合法指令**，不是不可信内容 —— 所以这里**不做**
         `untrusted_document` 之类的包裹（那是 KB 文档的待遇）。护栏在 `loop.py` 里
         由 `_HISTORY_FRAME` 那条固定说明承担。
+
+        ## 🆕 `limit is None` ⇒ 取**本空间配置**的轮数（工作台「记忆轮数」）
+
+        优先级：**显式 `limit` 形参 > 空间配置 > 平台默认**。形参最高优先是刻意的
+        （既有调用方/用例靠它精确控制取几轮，⛔ 别让它被配置盖掉）。
         """
         cap = int(settings.agent_context_answer_max)
-        n = int(settings.agent_context_turns) if limit is None else int(limit)
+        n = self._context_turns() if limit is None else int(limit)
         if n <= 0:
             return []
 
@@ -296,6 +345,13 @@ class AgentConversationStore:
             "question": row.question or "",
             "answer": row.answer or "",
             "trace": list(row.trace or []),
+            # 🆕 每轮模型正文 `[{iter, text}]`，前端把它按 `iter` 并进 `trace` 的轮分组
+            # —— 「实时那一遍」（SSE `done` 帧）与「刷新那一遍」（这里）**形状必须一致**，
+            # 理由与上面 `trace` 那条逐字相同。
+            # 🔴 `or []` **是必须的**（不是习惯性防御）：列可空、且**存量行就是 NULL**
+            # （当时"模型说了什么"根本不存在）⇒ 少了它，一次刷新就在前端炸
+            # `null.length`（模型那列的 `Mapped[list | None]` 就是为这条留的口子）。
+            "rounds": list(row.rounds or []),
             "unfinished": row.unfinished or "",
             "iters": int(row.iters or 0),
             "elapsed_ms": int(row.elapsed_ms or 0),

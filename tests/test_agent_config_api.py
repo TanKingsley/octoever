@@ -155,7 +155,7 @@ def test_configurable_includes_disabled_tools(monkeypatch):
 
     # ① 装配口径：停用的那个**不在**（build_tools 真的滤了）
     assert "schema_preview" not in _names(body)
-    assert body["count"] == len(_names(body)) == 10
+    assert body["count"] == len(_names(body)) == 11
     # ② 目录口径：它**在**，且如实标了停用
     assert "schema_preview" in _cfg_names(body)
     row = next(t for t in body["configurable"] if t["name"] == "schema_preview")
@@ -176,8 +176,8 @@ def test_configurable_count_is_independent_of_tools_count(monkeypatch):
     _set_mcp_ext(TENANT, disabled_tools=["schema_preview", "kb_list"])
 
     body = _client().get("/api/v1/agent/tools").json()
-    assert body["count"] == 9      # 11 个内置 − 停用的 2 个
-    assert len(body["configurable"]) == 11   # 目录**恒定**：平台有什么就是几个
+    assert body["count"] == 10     # 12 个内置 − 停用的 2 个
+    assert len(body["configurable"]) == 12   # 目录**恒定**：平台有什么就是几个
     assert body["count"] != len(body["configurable"])
 
 
@@ -470,6 +470,33 @@ def test_kb_ids_roundtrip(monkeypatch):
     assert body["kb_ids"] == ["kb_o3", "kb_o1"]
     assert body["kb_max"] == 5
     assert body["disabled_tools"] == []
+
+
+def test_get_config_reports_total_timeout_from_settings(monkeypatch):
+    """🆕 `total_timeout_s` = 服务端**真正执行的那个**整轮预算，且**跟着配置走**。
+
+    🔴 变异判据在这里：断言的不是"等于某个数"（那只证明今天恰好是 240），
+    而是把 `settings.agent_total_timeout` 改成一个**别处不可能出现的怪值**再看响应 ——
+    路由里若写死字面量、或把值缓存在模块级，这条当场红。
+    它守的是工作台页脚那句「单轮最长 N 分钟」：那个数字曾经是写死的 `5 分钟`，
+    而服务端是 240s ⇒ 界面对用户的承诺**从来就不是真的**，用户也无从知道该信哪个。
+
+    ⚠️ 连**类型**一起钉：前端按**秒**乘 1000 得中止定时器 ⇒ 回 `int`（截断）或回毫秒
+    都会让那句提示与中止时点双双算错，而它们都不会让前端报错（只是静默错）。
+    ⚠️ 第二个值刻意带上小数：证明路由**没有**在往下发之前做取整 / 归一化
+    （`float(...)` 是唯一的加工）。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    from octoever.config import settings
+
+    monkeypatch.setattr(settings, "agent_total_timeout", 137.0)
+    got = _client().get("/api/v1/agent/config").json()["total_timeout_s"]
+    assert got == 137.0, f"下发的是 {got!r} —— 不是 `settings.agent_total_timeout`（写死了？）"
+    assert isinstance(got, float), f"必须是 float（秒），实际 {type(got).__name__}"
+
+    monkeypatch.setattr(settings, "agent_total_timeout", 90.5)
+    assert _client().get("/api/v1/agent/config").json()["total_timeout_s"] == 90.5
 
 
 # ═══════════════════════════════════════════════════════════

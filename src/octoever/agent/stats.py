@@ -156,6 +156,10 @@ def overview(*, tenant_id: str | None = None, days: int = DEFAULT_WINDOW_DAYS) -
             # —— `loop.py:1251-1255` 写下了理由：读时现取的话配置一改，
             # 历史行的分桶就全错，而「是轮次不够」与「是模型故障」的处置方向**相反**。
             TurnModel.max_iters,
+            # 🆕 孪生列：该行**落库的**总预算（毫秒）。理由逐字同上
+            # （`loop.py` 里那两处 `total_timeout_ms` 的注释），⛔ 别再回落
+            # `settings.agent_total_timeout`。
+            TurnModel.total_timeout_ms,
         ).filter(TurnModel.created_at.isnot(None),
                  TurnModel.created_at >= cutoff)
         if tenant_id:
@@ -170,13 +174,6 @@ def overview(*, tenant_id: str | None = None, days: int = DEFAULT_WINDOW_DAYS) -
     truncated = len(rows) > MAX_ROWS
     rows = rows[:MAX_ROWS]
 
-    # 🔴 `max_iters` 那一项**不再取设置** —— 改用每行落库的值（见上），
-    # 「配置一改，历史行的分桶就跟着变」这个结构性缺陷到此关掉。
-    # ⚠️ 但 `agent_total_timeout` **没有落库列** ⇒ 超时那一项**仍然取「此刻的值」**，
-    # 管理员改过之后历史行的数值判据会跟着变。这是**已知且如实标注**的残留
-    # （比 `max_iters` 轻：超时不分桶，只做交叉校验）。别把它当成已完成。
-    total_timeout_ms = float(settings.agent_total_timeout) * 1000.0
-
     buckets: dict[str, int] = {name: 0 for _, name in _REASON_BUCKETS}
     buckets[OTHER_BUCKET] = 0
     reasons: dict[str, int] = {}
@@ -185,13 +182,16 @@ def overview(*, tenant_id: str | None = None, days: int = DEFAULT_WINDOW_DAYS) -
              # 🔴 「这次判定到底覆盖了多少行」—— 与 `turns_with_iter` 同一个理由：
              # `0` 不等于"没问题"。上限未知的行**判不了**，数量必须并列上报，
              # 否则「存量行多 ⇒ `iters_exhausted` 变小」会被读成「最近变好了」。
-             "iters_judged": 0, "iters_unknown": 0}
+             "iters_judged": 0, "iters_unknown": 0,
+             # 🆕 同上，这一对是**预算**那一侧的覆盖率。两条数值判据现在**完全同构**
+             # （都按每行落库的值判、都把判不了的行数报出来）。
+             "timeout_judged": 0, "timeout_unknown": 0}
     cov = {"turns_with_trace": 0, "turns_with_iter": 0}
     tools = {"calls": 0, "failed": 0, "next_ok": 0, "next_fail": 0,
              "ended": 0, "ended_unfinished": 0}
     per_tenant: dict[str, dict] = {}
 
-    for tid, iters, elapsed_ms, unfinished, trace, row_max_iters in rows:
+    for tid, iters, elapsed_ms, unfinished, trace, row_max_iters, row_timeout_ms in rows:
         iters = int(iters or 0)
         elapsed_ms = int(elapsed_ms or 0)
         # `<= 0` = **未知**（加 `max_iters` 列之前的存量行；迁移刻意不回填 ——
@@ -222,8 +222,17 @@ def overview(*, tenant_id: str | None = None, days: int = DEFAULT_WINDOW_DAYS) -
                     cross["iters_exhausted"] += 1
             else:
                 cross["iters_unknown"] += 1
-            if elapsed_ms >= total_timeout_ms:
-                cross["timeout"] += 1
+            # 🆕 预算那一侧，判据**逐字同款**：拿**该行落库的**预算比 `elapsed_ms`。
+            # 🔴 `row_budget <= 0` = 未知（加列之前的存量行）⇒ 不参与、**也不回落
+            # `settings`** —— 回落就等于把这一列要消灭的缺陷（配置一改、历史判据就变）
+            # 原样请回来，而且这次是**静默**的（`0` 与"没超时"长得一样）。
+            row_budget = int(row_timeout_ms or 0)
+            if row_budget > 0:
+                cross["timeout_judged"] += 1
+                if elapsed_ms >= row_budget:
+                    cross["timeout"] += 1
+            else:
+                cross["timeout_unknown"] += 1
 
         entries = trace if isinstance(trace, list) else []
         if entries:
@@ -280,15 +289,20 @@ def overview(*, tenant_id: str | None = None, days: int = DEFAULT_WINDOW_DAYS) -
             for k, v in sorted(reasons.items(), key=lambda kv: -kv[1])
         ],
         "cross_check": {
-            "total_timeout_ms": int(total_timeout_ms),
+            # ⚠️ **仅作参照**：这是**此刻配置的**总预算，**不是**判定用的那个数 ——
+            # 判定一律用**每行落库的** `AgentTurn.total_timeout_ms`（同 `iters_exhausted`）。
+            # 键名里那个 `_configured` 就是用来让读的人**一眼**看出它不解释 `timeout`。
+            "total_timeout_ms_configured": int(float(settings.agent_total_timeout) * 1000),
             **cross,
             "note": "数值推导只作交叉校验（主判据是文案）：触顶与最后一轮模型失败"
                     "都可能让 iters 等于上限。`iters_exhausted` 按**每行落库的**上限判定"
                     "⇒ 改 `agent_max_iters` **不会**再改变历史行的分桶；"
                     "`iters_unknown` 是上限未知（加 `max_iters` 列之前的存量行）"
                     "**判不了**的行数 —— 它非零时 `iters_exhausted` 偏小，别读成「没有触顶」。"
-                    "⚠️ `total_timeout` 没有落库列，那一项**仍取当前值**，"
-                    "改配置仍会让历史行跟着变。",
+                    "🆕 `timeout` 与 `iters_exhausted` 现在**完全同构**：同样按**每行落库的**"
+                    "预算判定，同样把判不了的行数报在 `timeout_unknown` 里"
+                    "⇒ 改 `agent_total_timeout` **不会**再改变历史行，"
+                    "而 `timeout_unknown` 非零时 `timeout` 偏小，别读成「没有超时」。",
         },
         "tools": out_tools,
         "per_tenant": sorted(per_tenant.values(),

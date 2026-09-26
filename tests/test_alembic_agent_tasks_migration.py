@@ -53,6 +53,16 @@ _DEC_INDEXES = {"ix_agent_task_decisions_tenant_id", "ix_agent_task_decisions_ta
 _TURN_NEW_COLS = {"task_id", "max_iters"}
 _TURN_NEW_INDEX = "ix_agent_turns_task_id"
 
+#: 🔴 `ensure_agent_turn_task_columns` 至今补的**全部**列（跨多条迁移）。
+#: ⚠️ 它比 `_TURN_NEW_COLS` **宽**，两者不可互换：`_TURN_NEW_COLS` 是**这一条迁移**
+#: （`bb22cc33dd44`）的判据（用在「这条迁移补了哪些列」那几处断言上），
+#: 而这个常量只用于断言**该函数的返回值**（它是个跨迁移的累计动作）。
+#: 🆕 `total_timeout_ms` 由 `e5f6a7b8c9d0` 补上、`rounds` 由 `f1a2b3c4d5e6`
+#: 补上 —— 后两者的两条腿同构由各自的迁移用例单独钉着。
+#: ⚠️ **以后每加一条补列迁移，这里都要补一项**：本文件的断言是**精确相等**
+#: （`== _ENSURE_TURN_COLS`），漏补的表现是这条老用例红在一个与它无关的迁移上。
+_ENSURE_TURN_COLS = _TURN_NEW_COLS | {"total_timeout_ms", "rounds"}
+
 #: `aa11bb22cc33` 建出来的 `agent_conversations` / `agent_turns`（**加两列之前**的形状）。
 #: 必须逐字模拟，否则测的不是「存量表」—— 而**新代码的建表会自带那两列**
 #: （`AgentTurn` 模型已经声明了它们），所以「补列」这条腿只有在这张**遗表**上才有事可做。
@@ -246,7 +256,9 @@ def test_upgrade_skips_when_everything_already_exists():
 
             # ⚠️ 存量库的 `agent_turns` 是本文件用裸 DDL 建的（阶段 1 形状）⇒ 这条腿要补列。
             # 它必须在 `ensure_agent_task_tables` **之后**跑，与 `base.py` 的调用顺序一致。
-            assert set(ensure_agent_turn_task_columns(eng)) == _TURN_NEW_COLS
+            # ⚠️ 断言用 `_ENSURE_TURN_COLS`（跨迁移累计），不是 `_TURN_NEW_COLS`
+            # —— 后者是**这一条迁移**的判据，本函数现在还补着后加的列。
+            assert set(ensure_agent_turn_task_columns(eng)) == _ENSURE_TURN_COLS
         finally:
             eng.dispose()
 
@@ -264,6 +276,13 @@ def test_both_legs_produce_the_same_schema():
     声明在**模型** `__table_args__` 里的理由：只写在迁移里的话，
     「重启了新代码但没跑迁移」的库会缺这些索引 —— **正确性不受影响，但查询变慢、
     且 `task_id` 那个唯一约束会缺**（缺了就能为同一任务写下多条断点，恢复时不知认哪条）。
+
+    🔴 **腿 B 必须升到 `head`（不是本迁移的 revision 号）** —— 这条用例比的是
+    「两条腿**整体**是否同构」，而 `ensure_*` 是**跨迁移累计**的。钉在 `bb22cc33dd44`
+    上只能证明"这一条迁移的范围里同构"；后来任何一条针对这几张表的迁移都会**静默**
+    让这条用例失去覆盖（本文件其余用例钉 revision 号是对的 —— 它们验的是**单条**迁移；
+    🆕 实测：`total_timeout_ms` 落地时，腿 A 有、腿 B 没有 ⇒ 这条用例红，
+    这正是它该有的反应）。
     """
     from octoever.models.utilities import (
         ensure_agent_conversation_tables,
@@ -286,10 +305,10 @@ def test_both_legs_produce_the_same_schema():
             eng_a.dispose()
         insp_a = _inspect(url_a)
 
-        # 腿 B：迁移
+        # 腿 B：迁移（升到 head —— 见 docstring）
         url_b = f"sqlite:///{Path(tmp) / 'b.db'}"
         _stamp_at(url_b)
-        _upgrade(url_b)
+        _upgrade(url_b, "head")
         insp_b = _inspect(url_b)
 
         for table in tables:
@@ -361,8 +380,8 @@ def test_turn_column_adder_is_idempotent():
     """补列守卫连调两次：第二次返回空列表且不抛。
 
     🔴 **必须在「阶段 1 形状」的表上测**（`_create_legacy_turn_table`）。
-    `AgentTurn` 模型**已经声明**了 `task_id` / `max_iters` ⇒ 新库走
-    `ensure_agent_conversation_tables` 建出来的表**自带这两列**，补列那一步是**空操作**。
+    `AgentTurn` 模型**已经声明**了 `task_id` / `max_iters` / `total_timeout_ms` ⇒ 新库走
+    `ensure_agent_conversation_tables` 建出来的表**自带这几列**，补列那一步是**空操作**。
     在全新库上测这个函数 = 它什么都没做，用例恒绿、零判别力（本仓的「空用例」陷阱）。
     它真正要防的是：**旧表 + 新代码**（表存在所以建表那条腿跳过，列只能靠这条补）。
     """
@@ -374,8 +393,8 @@ def test_turn_column_adder_is_idempotent():
 
         eng = create_engine(url)
         try:
-            assert set(ensure_agent_turn_task_columns(eng)) == _TURN_NEW_COLS, \
-                "阶段 1 形状的表上，首次调用应真的补上两列"
+            assert set(ensure_agent_turn_task_columns(eng)) == _ENSURE_TURN_COLS, \
+                "阶段 1 形状的表上，首次调用应真的补上全部这几列"
             assert ensure_agent_turn_task_columns(eng) == [], "二次调用应返回空（已存在）"
         finally:
             eng.dispose()

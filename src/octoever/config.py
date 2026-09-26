@@ -123,7 +123,16 @@ class Settings(BaseSettings):
     # 不保证支持 tool calling，自动挑中的表现是「从不调工具」—— 不报错、只是永远退化成
     # 普通对话，排障时极其难定位。要换模型请显式改这一项。
     agent_model: str = ""
-    agent_max_iters: int = 4              # 每轮全价；4 轮够覆盖 sql + kb + 补充检索
+    # 每轮全价（一次模型调用 + 它要的那批工具，见 `loop.py` 的 `for i in range(...)`）。
+    # 🆕 2026-09-26：**4 → 5**。起因是一次实测触顶样本（4 轮 / 7 次工具 / 100.67s
+    # 仍无结论）—— 4 这个数是按**三个内置工具**（sql + kb + 补充检索）估的，
+    # 而工具目录已扩到回环档那一批（`sources_list` / `crawl_run` / `extraction_configs_list` …）
+    # ⇒ 同一个问句要走的步子变多了，旧估值偏小。
+    # ⚠️ **与 `agent_total_timeout` 是耦合的**：加轮次 = 加最坏耗时。5 轮 × 那次实测的
+    # ~25s/轮 ≈ 125s，仍在 240s 之内；但**一个吃满自己那一档的工具**（`schema_reindex`
+    # 外层 150s）本来就能把整轮预算吃掉大半 ⇒ 再往上加轮次时必须同时复核那个预算，
+    # 否则症状会从「触顶」变成「处理超时」（两个桶、两种处置方向）。
+    agent_max_iters: int = 5
     agent_tool_sql_timeout: float = 90.0  # sql_query：内含 sql_timeout(30) + sql_fix_timeout(45) 最坏叠加
     agent_tool_kb_timeout: float = 30.0   # kb_search：对齐 mcp/client.py 的 30s
     # 🆕 `schema_describe` / `schema_preview` 的读超时。🔴 **必须与 sql / kb 都分开**：

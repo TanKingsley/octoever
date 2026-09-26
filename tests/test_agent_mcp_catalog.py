@@ -1,18 +1,25 @@
 """工具目录注入 + 不可信块包装（⑤ 外部工具接缝的两条契约）。
 
-## 🔴 承重墙 #3：没有额外工具时，请求体**逐字节不变**
+## 🔴 承重墙 #3：目录**只在有额外工具时**才拼（不再是"逐字节不变"）
 
 `_AGENT_SYS` 是**可编辑、惰性种子化**的提示词（`api/deps.py::get_aux_prompt`），
 存量部署的库里已经有那段旧文本，而它逐条硬编码了三个内置工具的用法。
 ⇒ 工具清单**不能**写进种子文本（管理员一改就没了），只能运行时拼。
-但拼了就会改请求体 ⇒ 必须做到"没有额外工具时一个字符都不加"。
+但拼了就会改请求体 ⇒ 当初的判据是"没有额外工具时一个字符都不加"。
 
-两条哨兵，跑**真的** `run_agent`（只把最内层 `_build_llm` 换成脚本 LLM）：
+🆕 **2026-09-26 起这条判据改了**：装配点还多拼了一句**恒非空**的行为指示
+`_ROUND_NARRATION`（让模型在工具轮先说一句中文，否则 83% 的工具轮 `content` 是
+空串、`rounds` 落不下来）⇒ "逐字节不变"**已不成立**。承重墙 #3 现在守的是
+**目录的缺席**：没有额外工具时 content = 种子 + 那句指示，**不含目录**。
+判别力没减（无条件拼目录的变异照样红），但**别再把这句话读成"一个字符都不加"**。
+
+三条哨兵，跑**真的** `run_agent`（只把最内层 `_build_llm` 换成脚本 LLM）：
 
 | 哨兵 | 装配来源 | 守什么 |
 |---|---|---|
-| `..._without_external_tools` | 注入三个老内置 | **机制**：清单为空时一个字符都不加 |
+| `..._without_external_tools` | 注入三个老内置 | **机制**：清单为空时不拼目录 |
 | `..._when_new_builtins_are_disabled` | **真** `build_tools` | 放宽 filter 之后，这个状态**仍然可达** |
+| `..._round_narration_shares_the_same_system_message` | 注入含外部工具 | 🆕 那句指示真进了请求体、进的是**同一条** system |
 
 ⚠️ **保证比 ⑤ 时弱了**（设计稿 §8.2）：D6「新增工具默认开」之后，存量空间一定会多出
 内置工具清单，所以「没有额外工具」不再等于「默认配置」。第二条哨兵是按**可达方式**
@@ -82,9 +89,12 @@ def _ext(name="mcp__legal__fetch", desc="查法条（外部）") -> ToolSpec:
 
 @pytest.mark.asyncio
 async def test_system_prompt_byte_identical_without_external_tools(install):
-    """🔴 **承重墙 #3**：只有内置工具时，system content 与加本功能之前**逐字节一致**。
+    """🔴 **承重墙 #3**：只有内置工具时，system content = 种子提示词 + **那句行为指示**
+    （且**没有**目录）—— 即"目录没有被无条件拼上去"。
 
-    变异：把 `_tool_catalog` 改成"永远拼一段目录"（哪怕只有内置工具）⇒ 变红。
+    ⚠️ 本批起期望值多了 `_ROUND_NARRATION`（它**恒非空**，所以"与加本功能之前逐字节
+    一致"这句话已不成立 —— 那是它之前的形状）。**判别力没变**：变异"把 `_tool_catalog`
+    改成永远拼一段目录（哪怕只有内置工具）" ⇒ content 里多出目录 ⇒ 照样变红。
     """
     from octoever.agent.tools import KB_LIST, KB_SEARCH, SQL_QUERY
 
@@ -92,7 +102,7 @@ async def test_system_prompt_byte_identical_without_external_tools(install):
     install(llm, [SQL_QUERY, KB_SEARCH, KB_LIST])
     await L.run_agent("你好", _ctx(), on_event=None)
 
-    expected = L._agent_sys_prompt(_ctx().tenant_id)
+    expected = L._agent_sys_prompt(_ctx().tenant_id) + L._ROUND_NARRATION
     system_msgs = [m for m in llm.seen[0] if isinstance(m, SystemMessage)]
     assert len(system_msgs) == 1, "多了第二条 system message"
     assert system_msgs[0].content == expected, "没有外部工具时请求体被改动了"
@@ -120,6 +130,42 @@ async def test_catalog_lists_external_tools_in_same_system_message(install):
     assert "mcp__legal__fetch" in content, "外部工具没进目录 ⇒ 模型看不见它"
     assert "查法条（外部）" in content
     assert content != expected and len(content) > len(expected)
+
+
+@pytest.mark.asyncio
+async def test_round_narration_shares_the_same_system_message(install):
+    """🆕 那句行为指示（`_ROUND_NARRATION`）也必须拼进**同一条** system message，且在末尾。
+
+    ## 为什么这条非有不可
+
+    它是**恒非空**的追加项（`_tool_catalog` 在没有外部工具时是空串）⇒ 上面那条
+    「逐字节一致」的承重墙**必然**为它让路。让路之后，**没有任何一条**断言还看着
+    「它到底进没进请求体」：删掉拼接、或改成 `messages.append(...)`，其余用例**全绿**。
+    这条就是补那个缺口。
+
+    变异：
+      · 删掉装配点的 `+ _ROUND_NARRATION` ⇒ `in content` 红；
+      · 改成另起一条 system message ⇒ `len(system_msgs) == 1` 红；
+      · 把它挪到种子/目录**之前** ⇒ `endswith` 红。
+    """
+    from octoever.agent.tools import SQL_QUERY
+
+    llm = _ScriptedLLM()
+    install(llm, [SQL_QUERY, _ext()])
+    await L.run_agent("你好", _ctx(), on_event=None)
+
+    # 🔴 先自证这个常量非空：`"" in content` 与 `content.endswith("")` **都是 True**
+    # ⇒ 常量哪天被清空，下面两条断言会**静默**变成空操作（假绿陷阱第 1 条）。
+    assert L._ROUND_NARRATION.strip(), "常量是空的 —— 下面两条断言会静默失效"
+
+    system_msgs = [m for m in llm.seen[0] if isinstance(m, SystemMessage)]
+    assert len(system_msgs) == 1, "那句行为指示另起了一条 system message"
+    content = system_msgs[0].content
+    assert L._ROUND_NARRATION in content, "指示没进请求体 ⇒ 模型不会在工具轮写正文"
+    assert content.endswith(L._ROUND_NARRATION), "它应拼在最后（种子 → 目录 → 指示）"
+    # ⛔ 种子提示词里**不能**有这句话：那是客户资产（管理员可改、有快照回滚），
+    # 运行时拼就是为了不去动它，见常量自己的 docstring。
+    assert L._ROUND_NARRATION not in L._agent_sys_prompt(_ctx().tenant_id)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -212,7 +258,8 @@ async def test_system_prompt_byte_identical_when_new_builtins_are_disabled(monke
     monkeypatch.setattr("octoever.llm.langchain_agent._build_llm", lambda **kw: llm)
     await L.run_agent("你好", _ctx(), on_event=None)
 
-    expected = L._agent_sys_prompt(_ctx().tenant_id)
+    # 期望值 = 种子 + 那句行为指示（恒非空），仍然**不含**目录 —— 判别力同上一条。
+    expected = L._agent_sys_prompt(_ctx().tenant_id) + L._ROUND_NARRATION
     system_msgs = [m for m in llm.seen[0] if isinstance(m, SystemMessage)]
     assert len(system_msgs) == 1, "多了第二条 system message"
     assert system_msgs[0].content == expected, (

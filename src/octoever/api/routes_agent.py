@@ -22,8 +22,11 @@
 | `POST /agent/tasks/{id}/pause` · `/stop` | 🆕 请求暂停 / 终止（**202，不等执行体**） |
 | `POST /agent/tasks/{id}/resume` | 🆕 从断点恢复（幂等：并发只有一次 202，其余 409） |
 | `POST /agent/tasks/{id}/decisions/{did}/approve` · `/reject` | 🆕 人工确认（HITL） |
-| `GET  /agent/config` | 🆕 工作台左栏的配置读面（勾选的知识库 + 工具停用表） |
+| `GET  /agent/config` | 🆕 工作台左栏的配置读面（勾选的知识库 + 工具停用表 + 记忆轮数） |
 | `PUT  /agent/config` | 🆕 工作台左栏的配置写面（**`admin`+**，B8） |
+| `GET  /agent/prompt` | 🆕 提示词面板读面：当前生效的提示词 + 内置原文 + 历史版本 |
+| `PUT  /agent/prompt` | 🆕 保存提示词（**`admin`+**，先给旧值留档） |
+| `POST /agent/prompt/rollback` | 🆕 回滚到某个历史版本（**`admin`+**，回滚本身也留档） |
 
 ⚠️ `tests/test_module_routes_coverage.py::test_gate_covers_every_module_route`
 原本要求每个模块 `n >= 5` 个挂闸端点 —— 那是**按前三个模块的体量标定的经验值**。
@@ -31,7 +34,7 @@
 凑出来的端点没有用户，只会变成要维护的面。
 🆕 阶段 2 把下限从 4 抬到 11（**不是计划稿写的 10** —— 上面表里数出来是
 4 老 + 7 新，按实际个数写，`MODULE_GATE_FLOOR` 里那段注释有完整交代）；
-🆕 工作台步 2/步 3 再加两个 ⇒ 13。
+🆕 工作台步 2/步 3 再加两个 ⇒ 13；🆕 提示词面板再加三个 ⇒ 16。
 
 🔴 **`GET /config` 与 `PUT /config` 的准入不同**（读面不判角色、写面判 `admin`+）——
 理由写在各自 handler 的 docstring 里，⛔ 不要为了"对齐"给读面也加一道角色门。
@@ -106,7 +109,12 @@ from ..crawl.locks import distributed_lock
 from ..utils.module_gate import require_module
 from ..utils.tracing import trace_context
 from .deps import get_tenant
-from .schemas import AgentConfigRequest, AgentRunRequest
+from .schemas import (
+    AgentConfigRequest,
+    AgentPromptRequest,
+    AgentPromptRollbackRequest,
+    AgentRunRequest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -335,9 +343,10 @@ def _require_admin(request: Request) -> str:
 
 @router.get("/config", dependencies=_GATE)
 async def get_agent_config(request: Request):
-    """工作台左栏的**读面** —— 一次给全左栏要的**三组**配置态。
+    """工作台左栏的**读面** —— 一次给全左栏要的**四组**配置态。
 
-    回 `{kb_ids, kb_max, disabled_tools, disabled_skills}`：
+    回 `{kb_ids, kb_max, disabled_tools, disabled_skills, context_turns,
+    context_turns_is_default, context_turns_min, context_turns_max, total_timeout_s}`：
 
     - `kb_ids` 是**归属过滤后**的值（不是库里那份原值）。理由与读路径同源：
       一个已被删除 / 被移走的库在界面上没有任何对应的勾选框，把它回吐出来
@@ -355,6 +364,20 @@ async def get_agent_config(request: Request):
       ⚠️ `disabled_skills` 是前端 `agentCfg.disabledSkills` 的**回滚唯一来源**
       （`saveAgentConfig` 失败时 `loadAgentConfig()` 拿它盖回去）⇒ 漏回这个键
       的后果不是"少显示一行"，是**回滚把状态写成 `undefined`**、下一步点勾当场抛。
+    - 🆕 `context_turns`：**没配过的空间回的是平台默认值**（不是 `null`）+ 一个
+      `context_turns_is_default` 布尔。理由见下面那段（两份默认值会漂移）。
+      `context_turns_min` / `context_turns_max` 同理下发 —— 前端的滑块上下界
+      **不从后端取就会写死**，而后端改范围时前端会继续夹在旧范围上。
+    - 🆕 `total_timeout_s` = **一轮对话的服务端总预算**（秒，`settings.agent_total_timeout`）。
+      还是同一条理由，但这一处是**已经踩过**的那个：工作台页脚曾经写死
+      「最多 5 分钟」，而服务端当时是 240s ⇒ 那个数字**从来就不是真的**，
+      用户看着它以为"整个流程有五分钟"，实际 4 分钟就降级了，而且他无从判断该信哪个。
+      ⇒ 界面上任何承诺给用户的数字，来源只能是**真正执行它的那一处配置**。
+      ⚠️ 它同时是前端中止定时器的基准（前端 = 本值 + 60s 缓冲）。缓冲的方向是
+      **让服务端先到点**：服务端超时是**体面降级**（交出已完成部分 + 说明），
+      客户端先超时则是用户看到「已取消」而后端还在算 —— 那一轮的钱白花。
+      ⚠️ 单位是**秒**（`float`），⛔ 不是毫秒：`agent_total_timeout` 本身就是秒，
+      这里换个单位只会凭空多出一处换算错的机会。
 
     ## 为什么读面**不判角色**（写面判）
 
@@ -367,7 +390,8 @@ async def get_agent_config(request: Request):
     本端点的两张停用表是**本空间自己的**，两者不是一回事，⛔ 别为"对齐"给它加门。
     """
     tenant_id = get_tenant(request)
-    from ..utils.agent_config_store import MAX_KB_IDS
+    from ..config import settings
+    from ..utils.agent_config_store import MAX_CONTEXT_TURNS, MAX_KB_IDS, MIN_CONTEXT_TURNS
     from ..utils.doc_store import owned_kb_ids
     # 🔴 直接调 `mcp_ext_disabled_skills` 就**已经是"同一次读"** ——
     # 它正是 `loader.external_specs` 自己调的那个函数（同一个 45s TTL 缓存），
@@ -378,11 +402,27 @@ async def get_agent_config(request: Request):
     from ..utils.tenant_mcp_ext import mcp_ext_disabled_skills
 
     raw = _agent_cfg_store().kb_ids(tenant_id)
+    # 记忆轮数：`None` = 本空间没配过 ⇒ 回吐**平台默认值**（而不是 `null`），
+    # 并另给一个布尔说明这是不是默认。
+    turns = _agent_cfg_store().context_turns(tenant_id)
     return {
         "kb_ids": owned_kb_ids(tenant_id, raw),
         "kb_max": MAX_KB_IDS,
         "disabled_tools": sorted(disabled_builtins(tenant_id)),
         "disabled_skills": sorted(mcp_ext_disabled_skills(tenant_id)),
+        "context_turns": turns if turns is not None else int(settings.agent_context_turns),
+        # 🔴 为什么要多这一个布尔而不是回吐 `null`：前端滑块只能表示**一个数**，
+        # 回 `null` 时它得自己决定显示什么（= 要在前端复制一份"默认是多少"的逻辑），
+        # 而两份默认值的漂移形态是"界面显示 5、实际按 3 跑"。⇒ 默认值由后端下发，
+        # 布尔只用于在界面上标注「跟随平台默认」这句话。
+        "context_turns_is_default": turns is None,
+        "context_turns_min": MIN_CONTEXT_TURNS,
+        "context_turns_max": MAX_CONTEXT_TURNS,
+        # 🆕 整轮总预算（秒）。**下发而不是让前端写死** —— 理由与 `kb_max` 同源，
+        # 但这一处那个写死的值（「最多 5 分钟」）已经骗过用户一次，见 docstring 那条。
+        # ⚠️ 取的是 `settings` 的**实时值**（不缓存）：运维改完重启界面跟着变，
+        # 这正是下发它的全部意义 —— 缓存的话只是把"写死"从前端搬到了这里。
+        "total_timeout_s": float(settings.agent_total_timeout),
     }
 
 
@@ -458,15 +498,16 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
     tenant_id = get_tenant(request)
 
     if all(getattr(req, f) is None
-           for f in ("disabled_tools", "disabled_skills", "kb_ids")):
+           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns")):
         # 🔴 空请求**报错而不是"什么也不做"**：`PUT` 一个什么都没带的 body 意味着
         # 调用方以为自己在保存，而实际上什么都没发生 —— 静默 200 会让这类
         # 前端 bug（漏传字段）表现得像"保存成功但没生效"。
-        # ⚠️ 判据写成**遍历三个字段名**而不是 `a is None and b is None and c is None`：
-        # 下次再加第四组时漏改这里的症状是**整个新组不可用**（只带它 ⇒ 400），
-        # 而既有用例全绿。加字段时这里不用改。
-        raise HTTPException(status_code=400,
-                            detail="至少要带 disabled_tools、disabled_skills 或 kb_ids 之一")
+        # ⚠️ 判据写成**遍历四个字段名**而不是 `a is None and b is None and c is None`：
+        # 形状不用随字段数变，但**新字段名必须加进这个元组** —— 漏加的症状是
+        # **整个新组不可用**（只带它 ⇒ 400），而既有用例全绿。
+        raise HTTPException(
+            status_code=400,
+            detail="至少要带 disabled_tools、disabled_skills、kb_ids 或 context_turns 之一")
 
     # ══ ① 先把**三组都验完**，再动库 ══════════════════════════════════════
     # 🔴 顺序是**有意的**，别把校验挪回各分支里：那样工具停用表会先落库，
@@ -475,6 +516,7 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
     names: list[str] | None = None
     skill_keys: list[str] | None = None
     to_save: list[str] | None = None
+    turns: int | None = None
 
     if req.disabled_tools is not None:
         # 形状校验**复用超管那个写面的实现**（裸名、显式拒 `/`、去重 + 排序）。
@@ -522,6 +564,19 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
                 detail=f"以下知识库不属于本空间：{'、'.join(foreign)}")
         to_save = owned
 
+    if req.context_turns is not None:
+        # pydantic 的 `ge=0, le=30` 已经在协议层拦过一次；这里是**第二道**，
+        # 防的是绕过协议层的调用方（内部直调 / 将来某个不走 pydantic 的入口）。
+        # ⚠️ 与 `kb_ids` 那条**逐字同源**（范围常量取自 store）——
+        # 三处（协议层 / 这里 / 前端滑块）同一条口径，改一处要一起改。
+        from ..utils.agent_config_store import MAX_CONTEXT_TURNS, MIN_CONTEXT_TURNS
+
+        if not (MIN_CONTEXT_TURNS <= req.context_turns <= MAX_CONTEXT_TURNS):
+            raise HTTPException(
+                status_code=400,
+                detail=f"记忆轮数必须在 {MIN_CONTEXT_TURNS}~{MAX_CONTEXT_TURNS} 之间")
+        turns = int(req.context_turns)
+
     # ── 内容 CAS：这两张停用表在编辑期间被别人改过 ⇒ 409，不静默覆盖 ──
     # 🔴 这是本端点 docstring 里那句「谁最后保存谁赢」的收敛：面板挂载时回读一份草稿，
     # 用户在面板上点勾选的每一发都是**整表替换** ⇒ 期间别处（超管门户 / 另一个标签页）
@@ -567,7 +622,15 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
         saved = _agent_cfg_store().set_kb_ids(tenant_id, to_save)
         if saved is None:
             raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
+        # 🔴 回吐的是**落库后的值**（去重保序后的），不是请求里的原值 ——
+        # 前端据此覆盖本地状态，回吐原值会让"我传了 [A,A]"在界面上留两个勾。
         out["kb_ids"] = saved
+
+    if turns is not None:
+        saved_turns = _agent_cfg_store().set_context_turns(tenant_id, turns)
+        if saved_turns is None:
+            raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
+        out["context_turns"] = saved_turns
 
     from ..utils.audit_log import audit
 
@@ -583,10 +646,249 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
         bits.append(f"停用外部能力包 {len(out['disabled_skills'])} 个")
     if "kb_ids" in out:
         bits.append(f"勾选知识库 {len(out['kb_ids'])} 个")
+    if "context_turns" in out:
+        # 🔴 数的是**轮数本身**（不是长度）。⚠️ `0` 会走到这里（`"context_turns" in out`
+        # 判的是键在不在，不是值真不真）—— 若写成 `if out.get("context_turns")`，
+        # "把记忆关掉"这个**最该留痕**的操作会不进审计。
+        bits.append(f"记忆轮数={out['context_turns']}")
     audit(username, "修改智能调度配置",
           f"空间={tenant_id} {'、'.join(bits) or '无变化'}",
           request.client.host if request.client else "")
     return out
+
+
+# ═══════════════════════════════════════════════════════════
+#  系统提示词（工作台「提示词」分组：预览 / 编辑 / 快照回滚）
+# ═══════════════════════════════════════════════════════════
+
+def _agent_tpl_id(tenant_id: str) -> str:
+    """当前空间那条 agent 系统提示词模板的 id。
+
+    🔴 **不许在本文件重算一遍 id 公式**（`{key}_{md5(tenant)[:6]}`）——
+    读侧（`agent/loop.py::_agent_sys_prompt` → `deps.get_aux_prompt`）用的是
+    `deps.aux_template_id`，写侧若各算一份，漂移的形态是**"保存成功了但不生效"**
+    （写进 tpl A、每轮读的是 tpl B，两边都成功、没有报错）。⇒ 唯一实现，从那里取。
+    """
+    from ..agent.loop import AGENT_SYS_PROMPT_KEY
+    from .deps import aux_template_id
+
+    return aux_template_id(AGENT_SYS_PROMPT_KEY, tenant_id)
+
+
+def _read_effective_prompt(tenant_id: str) -> str:
+    """**当前生效**的提示词 —— 走 `agent/loop.py` 每轮自己那条读路径。
+
+    ⚠️ 刻意调 `get_aux_prompt`（它顺带做惰性种子化）而不是 `store.get(tpl_id)`：
+    后者在模板还没种子化的空间上会回一个"空提示词"，而**模型实际用的是内置原文**
+    ⇒ 面板会显示成空白，用户以为提示词是空的。前者回的就是**模型真正收到的那段**。
+
+    🔴 **这里拿到的绝不含工具清单**：`_tool_catalog(specs)` 是 `loop.py:1099` 每轮
+    现拼上去的（按空间开关 + 外部能力包现算），**不在模板里**。⛔ 本文件任何地方都
+    不许把清单拼进来回吐 —— 那会让用户一保存就把一份**会过期的清单**冻进提示词，
+    表现为"我在左栏关掉了某个工具，模型却还在调它"（清单里还写着它能用）。
+    """
+    from ..agent.loop import AGENT_SYS_PROMPT_KEY, agent_default_prompt
+    from .deps import get_aux_prompt
+
+    return get_aux_prompt(tenant_id, AGENT_SYS_PROMPT_KEY, agent_default_prompt())
+
+
+def _prompt_preview(text: str, n: int = 200) -> str:
+    """历史列表里的一行摘要。**换行折成空格**：JSON 里留着 `\\n` 会让前端列表项
+    高度不受控（一段提示词的换行数不可控）。
+
+    ⚠️ 这只是**列表用**的摘要；`system_prompt` 全文字段**同时**在响应里（见
+    `_prompt_payload`）⇒ 前端点开"预览"用的是全文，不是这段摘要。
+    """
+    flat = " ".join((text or "").split())
+    return flat[:n] + ("…" if len(flat) > n else "")
+
+
+def _prompt_payload(tenant_id: str, *, message: str = "",
+                    snapshot_saved: bool = True, changed: bool = True) -> dict:
+    """提示词面板的**唯一**响应形状 —— GET / PUT / 回滚**三个端点共用**。
+
+    🔴 三个端点回同一个形状是**有意的**：前端在保存/回滚成功后直接用响应覆盖本地状态
+    （照 `saveAgentConfig` 的乐观更新姿势）。若写端点回的形状与读端点不同，
+    前端就得"保存完再 GET 一次"——而"忘记再 GET"的表现是**面板显示旧内容**
+    （用户刚改完，界面上是自己改之前的样子），极难自查。
+    """
+    from ..agent import prompt_history
+
+    tpl_id = _agent_tpl_id(tenant_id)
+    current = _read_effective_prompt(tenant_id)
+    from ..agent.loop import agent_default_prompt
+    from ..utils.agent_config_store import (
+        MAX_CONTEXT_TURNS,
+        MIN_CONTEXT_TURNS,
+    )
+
+    seed = agent_default_prompt()
+    return {
+        "tpl_id": tpl_id,
+        "system_prompt": current,
+        # 内置种子的**原文** —— 面板的"恢复内置原文"按钮把它填进编辑框，
+        # 用户确认后走同一条 `PUT`（⛔ 不做一个"恢复默认"的专用写端点：
+        # 那条路会绕过留档，于是恢复默认本身变得不可撤销）。
+        "default_system_prompt": seed,
+        # ⚠️ 这是**逐字比较**得到的提示，不是存储里的一个标记位（没有那个位）。
+        # 名字里的 `is_seed` 就是让它别被读成"用户从没改过"——用户完全可能
+        # 改完之后又手动敲回一模一样的文本。
+        "is_seed_prompt": current.strip() == seed.strip(),
+        "versions": [
+            {**v, "preview": _prompt_preview(v["system_prompt"])}
+            for v in prompt_history.versions(tpl_id)
+        ],
+        "max_versions": prompt_history.MAX_VERSIONS,
+        # 本轮这次操作的结果（GET 时恒为"无操作"，见默认值）
+        "changed": changed,
+        # 🔴 留档失败**必须**让用户看见（`record` 返回 `False` 时不抛）——
+        # 静默吞掉的表现是"保存成功了但历史里没有这条"，而回滚功能正是为此存在。
+        "snapshot_saved": snapshot_saved,
+        "message": message,
+        "context_turns_min": MIN_CONTEXT_TURNS,
+        "context_turns_max": MAX_CONTEXT_TURNS,
+    }
+
+
+@router.get("/prompt", dependencies=_GATE)
+async def get_agent_prompt(request: Request):
+    """提示词面板的**读面**：当前生效的提示词 + 内置原文 + 历史版本列表。
+
+    ## 为什么读面**不判角色**（与 `GET /config` 同一条理由）
+
+    它回的是**本空间自己的**一段提示词文本（是给模型看的说明，不是任何凭据/数据）
+    + 它的历史。写面（`PUT` / 回滚）判 `admin`+ ⇒ 「谁能改」由写面把关。
+    ⛔ 别为了"对齐"给读面也加一道角色门：那只会多一个失败模式（左栏本来就是
+    admin+ 才渲染的）。
+
+    ## 🔴 不回吐工具清单
+
+    见 `_read_effective_prompt` 的红线。这段文本**就是存储里的那一份**，
+    模型收到的"模板 + 清单"是运行时拼的，两者不是一回事。
+    """
+    tenant_id = get_tenant(request)
+    return _prompt_payload(tenant_id)
+
+
+@router.put("/prompt", dependencies=_GATE)
+async def put_agent_prompt(req: AgentPromptRequest, request: Request):
+    """保存提示词（`admin`+）。**先给旧值留档，再写新值**。
+
+    ## 🔴 空提示词 ⇒ 400（不能存）
+
+    存成空串会让 `deps.get_aux_prompt` 的 `if tpl and tpl.system_prompt` **静默回落**
+    内置种子 ⇒ 用户清空保存后看到的仍是老提示词（还以为是缓存）——
+    **"我做了什么"与"实际生效什么"不一致**正是本仓最排斥的那类失败。
+    要恢复内置原文，请显式把 `default_system_prompt` 存回来（那样历史里也有痕）。
+
+    ## 🔴 留档失败不抛，但**如实上报**
+
+    见 `agent/prompt_history.py::record` 的 docstring：响应里的 `snapshot_saved`
+    为 `False` 时这次保存**内容生效了、但没留档** ⇒ 前端必须提示用户
+    （否则"回滚"在用户最需要它的时候是空的：他以为有历史，其实没有）。
+    """
+    username = _require_admin(request)
+    tenant_id = get_tenant(request)
+
+    new_prompt = req.system_prompt
+    if not new_prompt.strip():
+        raise HTTPException(status_code=400, detail="系统提示词不能为空（要恢复内置原文请显式保存它）")
+
+    from ..agent import prompt_history
+
+    tpl_id = _agent_tpl_id(tenant_id)
+    current = _read_effective_prompt(tenant_id)
+
+    if new_prompt == current:
+        # 逐字没变 ⇒ **不写也不留档**（写了只是把当前值复制进历史，破坏
+        # "历史里只有被替换过的值"这条不变式）。⚠️ 但**别静默 200**：
+        # `changed=False` + 一句人话，让"我点了保存怎么没反应"有答案。
+        return _prompt_payload(tenant_id, changed=False,
+                               message="内容与当前值相同，未做改动。")
+
+    # 🔴 顺序：**先留档旧值，再写新值**。反过来的话写成功而留档失败 ⇒ 旧值**永久丢失**，
+    # 而"旧值"正是回滚唯一的往返回路。反过来失败（留档成功、写入失败）最坏是
+    # 历史里多一条与当前值相同的记录 —— `record` 的值去重会让下一次保存不再重复。
+    snapshot_ok = prompt_history.record(tpl_id, tenant_id, current, username)
+
+    from .deps import get_prompt_store
+
+    store = get_prompt_store(tenant_id)
+    if store is None or store.update(tpl_id, system_prompt=new_prompt) is None:
+        # 模板行没了 / id 落在 `BUILTIN_PRESETS`（不该发生）。⚠️ **不吞**：
+        # 用户以为保存了、实际没生效，比报错坏得多。
+        raise HTTPException(status_code=404, detail="提示词模板不存在（请刷新后重试）")
+
+    from ..utils.audit_log import audit
+
+    # 🔴 审计**只记长度与是否留档，不记正文**：提示词可能含业务口径/内部表名，
+    # 而审计日志是给更广的角色看的（见 `utils/audit_log.py` 的可见范围）。
+    audit(username, "修改智能调度提示词",
+          f"空间={tenant_id} 长度={len(new_prompt)} 留档={'是' if snapshot_ok else '否'}",
+          request.client.host if request.client else "")
+    return _prompt_payload(tenant_id, snapshot_saved=snapshot_ok, changed=True,
+                           message="已保存。" if snapshot_ok else
+                                   "已保存，但旧版本**没有留档成功**（本次无法回滚到它）。")
+
+
+@router.post("/prompt/rollback", dependencies=_GATE)
+async def rollback_agent_prompt(req: AgentPromptRollbackRequest, request: Request):
+    """把某个历史版本写回当前值（`admin`+）。**回滚本身也先留档当前值** ⇒ 可撤销。
+
+    ## 🔴 为什么是 `POST` 而不是 `GET` / 不是一个"撤销"按钮
+
+    回滚是**写操作**，语义是"用这一版覆盖当前值"。它**不是** `PUT` 的别名：载荷是
+    **版本 id** 而不是正文（正文在库里，前端不必来回搬运 4KB 文本）。
+    🔴 且它**必须**留档当前值 —— 否则"回滚"会成为一个比"保存"更危险的操作
+    （点错了没有往返回路），而人点回滚的时机恰恰是"我慌了"。
+
+    ## 🔴 覆盖不了"本空间的模板"
+
+    `get_version(tpl_id, version_id)` **两个条件都要**（见 `prompt_history.py`）：
+    只按版本 id 查等于把"拿到别人空间的历史行"留成一个可能 —— id 虽难猜，
+    但"难猜"不是访问控制。取不到一律 **404**（沿用"不存在与不归你必须是同一件事"）。
+    """
+    username = _require_admin(request)
+    tenant_id = get_tenant(request)
+
+    from ..agent import prompt_history
+
+    tpl_id = _agent_tpl_id(tenant_id)
+    version = prompt_history.get_version(tpl_id, req.version_id)
+    if version is None:
+        raise HTTPException(status_code=404, detail="该历史版本不存在")
+
+    target = version["system_prompt"]
+    if not target.strip():
+        # 与 `PUT` 同一条护栏：空提示词存进去会被 `get_aux_prompt` 静默回落成内置种子
+        # ⇒ "回滚成功了但看起来没变"。⛔ 别为了"能清空"放行。
+        raise HTTPException(status_code=400, detail="该版本内容为空，无法回滚（空提示词会被静默回落）")
+
+    current = _read_effective_prompt(tenant_id)
+    if target == current:
+        # 已经是这一版 ⇒ 不写、不留档（否则每点一次都塞一条重复历史）。
+        return _prompt_payload(tenant_id, changed=False,
+                               message="当前已是这一版，未做改动。")
+
+    snapshot_ok = prompt_history.record(tpl_id, tenant_id, current, username)
+
+    from .deps import get_prompt_store
+
+    store = get_prompt_store(tenant_id)
+    if store is None or store.update(tpl_id, system_prompt=target) is None:
+        raise HTTPException(status_code=404, detail="提示词模板不存在（请刷新后重试）")
+
+    from ..utils.audit_log import audit
+
+    audit(username, "回滚智能调度提示词",
+          f"空间={tenant_id} 版本={req.version_id}（{version['created_at']}）"
+          f" 留档={'是' if snapshot_ok else '否'}",
+          request.client.host if request.client else "")
+    return _prompt_payload(tenant_id, snapshot_saved=snapshot_ok, changed=True,
+                           message=f"已回滚到 {version['created_at']} 的版本。" if snapshot_ok
+                                   else f"已回滚到 {version['created_at']} 的版本，"
+                                        f"但回滚前的值**没有留档成功**。")
 
 
 @router.post("/run", dependencies=_GATE)

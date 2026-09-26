@@ -283,11 +283,27 @@ def get_prompt_store(tid: str = "default") -> PromptTemplateStore:
     return _get_prompt_store_cached(tid)
 
 
+def aux_template_id(key: str, tenant_id: str) -> str:
+    """辅助提示词的**模板 id**：`{key}_{md5(tenant)[:6]}`。
+
+    🔴 **抽成独立函数是有意的**（2026-09-26）：调试工作台的提示词写面
+    （`api/routes_agent.py::put_agent_prompt` / `rollback_agent_prompt`）必须往
+    **同一个 id** 上写。id 公式若有第二份拷贝，漂移的形态是**"保存成功了但不生效"**：
+    写面把值存进 tpl A，而 `agent/loop.py` 每轮读的是 `get_aux_prompt` 算出来的 tpl B
+    —— 两边各自都"成功"，用户在界面上看到自己的新提示词，而**模型用的是旧的**，
+    且没有任何报错、日志、异常。⇒ 唯一实现，读侧写侧都从这里取。
+
+    命名空间的理由：`PromptTemplate.id` 是**全局主键**，裸 key 会跨 tenant 撞；
+    id 不以 `builtin_` 开头 ⇒ 落在"可编辑"那一侧（`PromptTemplateStore.update` 对
+    `BUILTIN_PRESETS` 里的 id 直接返回 `None`）。
+    """
+    return f"{key}_{hashlib.md5(tenant_id.encode()).hexdigest()[:6]}"
+
+
 def get_aux_prompt(tenant_id: str, key: str, fallback: str) -> str:
     """辅助提示词（meta/闲聊/agent）：从模板存储取可编辑模板，缺失则惰性种子化。
 
-    模板 id 用 `{key}_{md5(tenant)[:6]}` 命名空间——PromptTemplate.id 是全局主键，
-    裸 key 会跨 tenant 撞。id 不以 builtin_ 开头 → 管理后台可编辑。
+    模板 id 用 `aux_template_id(key, tenant_id)`（命名空间与理由见那个函数）。
 
     ⚠️ 本函数原在 `routes_query.py`，为供 `agent/loop.py` 复用而搬到 deps。
     **不能**从 routes_query import 它：agent 包的 import 白名单只放行
@@ -298,7 +314,7 @@ def get_aux_prompt(tenant_id: str, key: str, fallback: str) -> str:
     store = get_prompt_store(tenant_id)
     if store is None:
         return fallback
-    tpl_id = f"{key}_{hashlib.md5(tenant_id.encode()).hexdigest()[:6]}"
+    tpl_id = aux_template_id(key, tenant_id)
     try:
         tpl = store.get(tpl_id)
         if tpl and tpl.system_prompt:

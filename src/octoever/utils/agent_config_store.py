@@ -110,6 +110,46 @@ def _ordered_unique(kb_ids) -> list[str]:
     return out
 
 
+#: 记忆轮数的取值范围（含端点）。**与 `api/schemas.py::AgentConfigRequest.context_turns`
+#: 的 `ge/le` 和路由层的第二道校验同一条口径**（三处同源，改一处要一起改）。
+#: - `0` = **不带上历史**（合法的、有意义的取值：有些问句就该独立回答）
+#: - ⛔ 别把下界写成 1：那会让"不要历史"这个正当需求表达不出来，
+#:   而它的表现形式会是"我设了 0，它却按 5 轮回答"。
+#: 上限 30 是**成本闸**：每多一轮就多一份 `agent_context_answer_max` 长的上下文进
+#: 每次模型调用，30 轮 × 长答案已经是单轮 token 的大头。
+MIN_CONTEXT_TURNS = 0
+MAX_CONTEXT_TURNS = 30
+
+#: 记忆轮数的内层键名。
+_CONTEXT_TURNS_SUBKEY = "context_turns"
+
+
+def _merge_block(cfg: dict, patch: dict) -> None:
+    """把 `patch` 合并进内层 `agent_config` 块 —— **其余子键原封不动**。
+
+    ## 🔴 这个函数存在是因为这里有一个**必踩**的坑（已踩过一次）
+
+    加 `context_turns` 之前，`set_kb_ids` 写的是**整块替换**：
+    `cfg[_CONFIG_KEY] = {"kb_ids": clean}`。当时块里只有一个键 ⇒ 看不出问题。
+    一旦块里有**第二个**写面（记忆轮数），整块替换的后果是：
+    **存知识库选择会抹掉轮数、存轮数会抹掉知识库** —— 而两次保存都会返回 200，
+    用户看到的是"我设好的轮数自己变回默认了"，且**没有任何报错**。
+    ⇒ 写内层必须**读-改-写**（这里），⛔ 别在任何子键的 setter 里重建整个 dict。
+
+    ## ⚠️ 两个刻意的选择
+
+    1. **不认识的子键保留**（`{**block, **patch}`）——块里可能有过别的写面留下的键
+       （例如超管门户 / 将来别的分组的配置），整块重建等于顺手删掉它们。
+    2. **畸形块当空块**（不是抛）：块不是 dict 时（手改过库 / 早期版本写坏）
+       按"没配过"处理 ⇒ 本次写入之后块变正常，而不是永远写不进去。
+       与 `kb_ids_of` 的"任何畸形 ⇒ 走默认"同一条纪律：一次误写不该让功能永久卡死。
+    """
+    block = cfg.get(_CONFIG_KEY)
+    if not isinstance(block, dict):
+        block = {}
+    cfg[_CONFIG_KEY] = {**block, **patch}
+
+
 class AgentConfigStore(TenantConfigStoreMixin):
     """按空间读写 `Tenant.config["agent_config"]`。
 
@@ -135,10 +175,12 @@ class AgentConfigStore(TenantConfigStoreMixin):
 
     @_config_locked
     def set_kb_ids(self, tenant_id: str, kb_ids) -> list[str] | None:
-        """整块替换勾选表，返回落库后的值（去重保序）；**租户不存在时返回 `None`**。
+        """**整表**替换勾选表（这一个子键），返回落库后的值（去重保序）；租户不存在 ⇒ `None`。
 
-        🔴 **整块替换，不做嵌套合并** —— 与 `mcp_ext.disabled_skills` 翻转后的口径一致：
-        「从数组里删掉 = 取消勾选」是唯一的恢复手段，合并就永远取消不了。
+        🔴 「整块替换」的范围是**`kb_ids` 这个子键**，不是整个 `agent_config` 块
+        —— 块级的合并由 `_merge_block` 负责（⚠️ 那里写着"整块替换会抹掉别的键"那个坑）。
+        `kb_ids` 自身仍是整表语义，与 `mcp_ext.disabled_skills` 翻转后的口径一致：
+        「从数组里删掉 = 取消勾选」是唯一的恢复手段，**子键内**合并就永远取消不了。
 
         ⚠️ 不校验归属、不校验上限：调用方（`PUT /agent/config`）必须做，且它必须在
         **拿到真实 `tenant_id`** 的地方做。本函数只负责落盘。
@@ -152,7 +194,7 @@ class AgentConfigStore(TenantConfigStoreMixin):
             if row is None:
                 return None
             cfg = self._get_config(session, tenant_id)
-            cfg[_CONFIG_KEY] = {"kb_ids": clean}
+            _merge_block(cfg, {"kb_ids": clean})
             self._save_config(session, row, cfg)
             return clean
         except Exception:
@@ -160,6 +202,80 @@ class AgentConfigStore(TenantConfigStoreMixin):
             raise
         finally:
             session.close()
+
+    # ── 记忆轮数（工作台「记忆轮数」分组） ────────────────────────
+    def context_turns(self, tenant_id: str) -> int | None:
+        """本空间配置的**记忆轮数**；**没配过 / 值畸形 ⇒ `None`**（= 跟随平台默认）。
+
+        🔴 `None` 与 `0` 是**两件事**，⛔ 别在调用方用 `or` 合并：
+        `None` = 这个空间没表过态 ⇒ 回落 `settings.agent_context_turns`（平台默认）；
+        `0` = 空间管理员明确要求**不带上历史**。写成 `context_turns(...) or default`
+        会让 `0`（合法取值）被静默改成默认值 —— 这正是本仓
+        `crawler-p0-hardening` 里记着的那个"`x or 60` 吞掉 0"的老坑。
+
+        ⚠️ **读面 fail-open**：任何异常（缺列/库抖动）都当"没配过"⇒ 回落平台默认。
+        历史读不到**不该**让整轮问答崩（消费点在
+        `agent/conversation_store.py::history`，那是每次提问的必经之路）。
+        """
+        session = get_meta_session()
+        try:
+            cfg = self._get_config(session, tenant_id) or {}
+        finally:
+            session.close()
+        return context_turns_of(cfg.get(_CONFIG_KEY))
+
+    @_config_locked
+    def set_context_turns(self, tenant_id: str, turns: int) -> int | None:
+        """写记忆轮数（子键级合并，见 `_merge_block`）；租户不存在 ⇒ `None`。
+
+        ⚠️ 范围校验**不在这里**（调用方 `PUT /agent/config` 必须做，且必须在拿到
+        真实 `tenant_id` 的地方做）—— 与 `set_kb_ids` 同一条分工。本函数只落盘。
+        🔴 但**类型**要归一：传进来的若是 `bool`（`True` 是 `int` 的子类）或字符串，
+        落库会变成 `true` / `"5"`，而读侧只认 int ⇒ 表现为"设了但没生效"。
+        这里 `int(turns)` + 显式拒 `bool`。
+        """
+        if isinstance(turns, bool):
+            raise TypeError("context_turns 不接受 bool（True/False 是 int 的子类）")
+        value = int(turns)
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            _merge_block(cfg, {_CONTEXT_TURNS_SUBKEY: value})
+            self._save_config(session, row, cfg)
+            return value
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+
+def context_turns_of(raw) -> int | None:
+    """把库里读到的原始值归一成 `int | None`。**畸形 ⇒ `None`**（= 跟随平台默认）。
+
+    🔴 与 `kb_ids_of` 逐字同一条纪律，但**方向相反**：那边畸形 ⇒ 空列表
+    （fail-**safe**：少检索一个库），这里畸形 ⇒ `None`（fail-**open**：跟随平台默认）。
+    两者的共同点是「一次误写不该静默变成另一件事」—— 这里的具体意思是：
+    一个 `"abc"` / `True` / `3.7` 都不该被 `int()` 硬塞成一个看着合理的轮数。
+
+    ⚠️ `bool` 必须显式排掉：`isinstance(True, int)` 为真 ⇒ 不排的话
+    `True` 会被读成 **1 轮**（一个没表过态的库突然开始只带 1 轮历史）。
+    ⚠️ 越界值（0~30 之外，手改过库）也当畸形 ⇒ `None`：**不在读侧夹取**。
+    夹取会让"库里躺着 500"变成一个静默的 30，而对不上的是**用户以为设了什么**。
+    """
+    if not isinstance(raw, dict):
+        return None
+    value = raw.get(_CONTEXT_TURNS_SUBKEY)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value < MIN_CONTEXT_TURNS or value > MAX_CONTEXT_TURNS:
+        return None
+    return value
 
 
 _store: AgentConfigStore | None = None

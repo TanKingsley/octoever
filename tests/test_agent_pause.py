@@ -696,6 +696,11 @@ async def test_a_pause_keeps_the_partial_answer_and_the_same_return_shape(env, s
     最不该出错的路径上。
     ⚠️ `iters == 1` 同时钉住「这一次停在**第 1 轮的 K3**」：被下一轮 K0 接住的话
     它会变成 2，而 `state["full"]` 在轮首被清空 ⇒ 答案也跟着没了。
+
+    🆕 这个暂停点正好是「**用户正盯着的那一轮**」的样本（K3 停在轮中途）⇒ 下面顺带
+    钉住 `rounds` 里补上了这一轮的正文（`{"iter": 0, "text": "前半"}`）。
+    ⚠️ 「前半」是模型的**正文**，不是答案 —— 它落在 `rounds[0].text` 里，
+    与 `answer` 恰好同值只是因为这一轮被掐断在说完话、没进下一轮。
     """
     store = FakeStore()
     t = Tools(store, pause_after={"a"})
@@ -707,8 +712,11 @@ async def test_a_pause_keeps_the_partial_answer_and_the_same_return_shape(env, s
     assert out["paused"] is True
     assert set(out) == {
         "answer", "agent_trace", "tools_available", "note", "unfinished",
-        "iters", "elapsed_ms", "max_iters", "paused", "pause_kind",
+        "iters", "elapsed_ms", "max_iters", "total_timeout_ms",
+        "paused", "pause_kind", "rounds",
     }, "暂停的返回形状与正常返回不一致 —— 落库方会 KeyError"
+    assert out["rounds"] == [{"iter": 0, "text": "前半"}], (
+        "被暂停的那一轮没有留下「它想干什么」—— 而它恰是用户正盯着的那一轮")
     assert out["answer"] == "前半", "已经生成的部分答案被丢掉了"
     assert out["iters"] == 1, "暂停之后又多跑了一轮 —— 部分答案会被轮首清空"
     assert len(out["agent_trace"]) == 1

@@ -277,7 +277,7 @@ agent_conversations = 4     agent_turns = 5（unfinished = 1）
 
 ### 2.1 🔴 成本：确认 / 恢复 = **重做整轮，重新付费**
 
-- 每轮模型调用是**全价**（`agent_max_iters` 默认 4 ⇒ 最坏 4 倍）。
+- 每轮模型调用是**全价**（`agent_max_iters` 默认 **5**（2026-09-26 由 4 改）⇒ 最坏 5 倍）。
 - `AgentTurn` **只存 (question, answer)** ⇒ 第二次 run 拿不到第一次的任何中间结果。
 - 更狠的一层：[conversation_store.py:243](../src/octoever/agent/conversation_store.py#L243)
   的 `history()` **把 `unfinished` 非空的轮次整条跳过**

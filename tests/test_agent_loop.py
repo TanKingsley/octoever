@@ -175,6 +175,31 @@ async def test_degenerate_path_streams_directly(env, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_the_return_carries_the_total_budget_in_milliseconds(env, monkeypatch):
+    """🔴 返回体里的 `total_timeout_ms` = 本轮实际预算，且**单位是毫秒**。
+
+    为什么值得单写一条：单位错（秒当毫秒写）**没有任何红灯** ——
+    落库、读库、比大小全都"能跑"，只在很久以后表现为
+    「超时判定几乎从不成立」（`elapsed_ms` 是个几万的数，与 `240` 比永远更大？
+    不，是**永远更小** ⇒ `timeout` 恒 0，一次超时都统计不出来）。
+    这类错**不会**被集成用例逮到：`test_agent_runner` 那条用的是假 `_out()`。
+
+    变异：`int(total_timeout * 1000)` 写成 `int(total_timeout)` ⇒ 变红。
+    """
+    e, _ = env
+    # ⚠️ 取一个**与默认 240 不同**的值，并自检变体生效（否则 mutation 未生效 = 空用例）
+    monkeypatch.setattr(settings, "agent_total_timeout", 123.0)
+    assert float(settings.agent_total_timeout) == 123.0
+
+    e.install(_ScriptedLLM([_say("答")]))
+    out = await L.run_agent("你好", _ctx())
+
+    assert out["total_timeout_ms"] == 123_000, (
+        f"预算不是 123 秒的毫秒数（拿到 {out.get('total_timeout_ms')!r}）—— "
+        "要么单位写成了秒，要么没随返回体带出来")
+
+
+@pytest.mark.asyncio
 async def test_degenerate_path_is_one_llm_call(env):
     """🔴 退化路径**恰好 1 次** LLM 调用。
 

@@ -268,7 +268,7 @@ def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
 ② `AgentExecutor.invoke` 同步阻塞事件循环；③ 手写才能逐轮推 SSE、加三层超时、逐轮记账。
 
 ```python
-for i in range(settings.agent_max_iters):          # 4
+for i in range(settings.agent_max_iters):          # 默认 5（2026-09-26 由 4 改，见 config.py）
     ai = await _stream_round(bound, messages, on_delta)   # content 边生成边推 llm_delta
     if not ai.tool_calls:                          # 没用工具 ⇒ 这段 content 就是答案
         return answer(ai)

@@ -147,6 +147,47 @@ class AgentTurn(Base):
     # 会让复盘拿到一个看起来精确的错数（正是这条列要消灭的东西）。
     # ⇒ 读侧必须把 `max_iters <= 0` 当**未知**处理，不要参与「触顶 / 轮次不够」的分桶。
     max_iters: Mapped[int] = mapped_column(Integer, default=0)
+    # 🆕 本轮实际用的**总预算**（毫秒，`loop.py` 的 `total_timeout` 那个值）。
+    #
+    # 与上面 `max_iters` **同一条理由、同一批次**：统计侧要判「这一轮是不是**超时**结束的」，
+    # 而判据是 `elapsed_ms >= total_timeout*1000`。在加这一列之前，那个阈值是**读时**
+    # 从 `settings.agent_total_timeout` 取的 —— 配置一改，**历史行的判定语义就变了**：
+    # 昨天真超时的行，今天阈值调大 ⇒ 变成「没超时」，而这两种结论的处置方向**相反**
+    # （一个是「预算给少了 / 该排查为什么这么慢」，一个是「正常完成」）。
+    # ⇒ 与 `max_iters` 一样：**随行落库，读侧不再碰 `settings`**。
+    #
+    # 🔴 **单位是毫秒**，与 `elapsed_ms` 对齐（设置项 `agent_total_timeout` 是**秒**，
+    # 写入时乘 1000）。⛔ 别在列里存秒 —— 列名已经带了单位，存错单位不会有任何红灯，
+    # 只会在很久以后表现为「超时判定几乎从不成立」。
+    #
+    # ⚠️ **`0` = 未知**（加这一列之前的所有行）。迁移**不回填**，理由逐字同 `max_iters`：
+    # 按当前配置给存量行编一个值，会让复盘拿到一个**看起来精确的错数**。
+    # ⇒ 读侧必须把 `total_timeout_ms <= 0` 当**未知**处理，**不要**去比大小
+    # （未知 + 比较 = 把每一行都判成"没超时"，正是这条列要消灭的东西）。
+    total_timeout_ms: Mapped[int] = mapped_column(Integer, default=0)
+    # 🆕 **每个「要了工具的轮」里模型自己说的话** —— 形状 `[{"iter": 0, "text": "…"}]`
+    # （`iter` 0 基，与 `trace` 每行的 `iter` 同源同值；`text` 由 `loop.py` 截断）。
+    # 定义处是 `agent/loop.py::run_agent` 里的 `rounds` 列表。
+    #
+    # 🔴 **存在的理由**：Trace 面板按轮分组**早就有**（标题 =「第 N 轮 · M 次调用 · 成功/失败」），
+    # 但那只说得出这一轮**干了什么**，说不出**想干什么** —— 而「为什么又开了一轮」的直接证据
+    # 只有模型那一轮的正文。在加这一列之前它**不落库**（`trace` 每行只有
+    # `tool/iter/args/ok/elapsed_ms/summary`，最后那个是**工具输出**的摘要）⇒ 刷新后
+    # 那一轮为什么存在永远无从还原。2026-09-26 用户拍板：正文落库并在面板显示。
+    #
+    # 🔴 **落的是正文（`content`），不是 `reasoning_content`** —— 思考仍然不落库、
+    # 面板仍然不做思考视图（那三处注释说的是思考，改完仍然为真）。
+    #
+    # 🔴⛔ **绝不回灌给模型**：本类 docstring 那条「只存最终答案，不存工具轮次的中间消息」
+    # 约束的是 `messages`/历史（`history()` 只读 `question`/`answer`/`unfinished`），
+    # 这一列**不进**那条路。把这段当 assistant 消息喂回上下文，等于重新打开
+    # `loop.py::_HISTORY_FRAME` 就是为堵住的那个注入洗白口子。
+    #
+    # ⚠️ **`| None` 不是可选的**：`Mapped[list]` 会被推导成 `NOT NULL`，而 ensure 腿/迁移腿
+    # 只能给已有表加出**可空**列（存量行是 NULL）⇒ 写成非 Optional 就是 `create_all` 与
+    # `ALTER TABLE` 两条腿**不同构**。今天的迁移用例只比**列名**，这种分歧会静默出货。
+    # ⇒ 读侧必须 `list(row.rounds or [])` 兜 NULL。
+    rounds: Mapped[list | None] = mapped_column(JSON, default=list)
     # 仅展示用，**不参与排序**
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
@@ -246,7 +287,8 @@ class AgentTaskCheckpoint(Base):
      "tool_names":[...],   # 断点时的工具集
      "iters":     N,       # 断点发生在第几轮
      "question":  "...",   # 让 payload 自解释，排障时不依赖任务行还在不在
-     "ctx":       {...}}   # 当初那次提问的**服务端口径**（数据源/脱敏/行数上限/as_of）
+     "ctx":       {...},   # 当初那次提问的**服务端口径**（数据源/脱敏/行数上限/as_of）
+     "rounds":    [...]}   # 🆕 每轮模型正文 `[{iter, text}]`，见下
     ```
 
     `steps` 每项 = `{id, iter, slot, tool, args, state, out_final, ok, elapsed_ms}`
@@ -283,6 +325,13 @@ class AgentTaskCheckpoint(Base):
     不存就只能按空口径跑完，而那是**答案静默换了口径**（没有任何地方会报错）。
     恢复时的合并规则：业务口径来自本列，**认证事实（租户/用户/角色）一律来自
     恢复请求本身**（见 `agent/loop.py::ctx_from_snapshot`）。
+
+    🆕 `rounds` **是这里唯一一个「形状不对也不 fail-closed」的键** 🔴：`messages` /
+    `steps` / `ctx` 判断失败一律 `SnapshotCorrupt`（错了会破坏上下文或编造事实），
+    而 `rounds` 判型失败只记 warning 当空 —— 它是**纯展示**的，为它让一个本来能恢复的
+    任务 `failed`（用户丢掉暂停下来的那次工作）代价远大于收益。⛔ 别按别的键的尺子
+    去"统一"它，那两条尺子的分界线写在 `agent/loop.py::run_agent` 的恢复分支里。
+    ⚠️ 存量快照**没有这个键**（加它之前落的）—— 那是正常情况，不是损坏。
     """
 
     __tablename__ = "agent_task_checkpoints"

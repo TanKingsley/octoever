@@ -117,11 +117,14 @@ def test_tools_endpoint_lists_available(_user, monkeypatch):
         "sources_list", "crawl_quota",
         # 🆕 P2：`crawl_run` 归 `crawl` —— 与 `crawl_quota` **同一个模块**，
         # 所以这里它出现/消失与 `sources_list` 同步（见上面那条缺键=开）。
-        "crawl_run", "extraction_configs_list"]
-    assert body["count"] == 11
-    # 写工具**如实**标出来（**两个**），其余全部只读
+        "crawl_run", "extraction_configs_list",
+        # 🆕 P0b：`extraction_run` 归 `extraction` —— 与 `extraction_configs_list`
+        # **同一个模块**，所以它出现/消失与那个同步。
+        "extraction_run"]
+    assert body["count"] == 12
+    # 写工具**如实**标出来（**三个**），其余全部只读
     assert [t["name"] for t in body["tools"] if not t["readonly"]] == [
-        "schema_reindex", "crawl_run"], (
+        "schema_reindex", "crawl_run", "extraction_run"], (
         "写工具的 readonly 标志没有如实回传（前端据此标「写操作」）")
     assert body["note"] == ""
 

@@ -77,7 +77,14 @@ def _job(store: AgentTaskStore | None = None, user: str = "alice",
 
 def _out(**kw) -> dict:
     base = {"answer": "答", "agent_trace": [], "tools_available": ["sql_query"],
-            "note": "", "unfinished": "", "iters": 1, "elapsed_ms": 3, "max_iters": 5}
+            "note": "", "unfinished": "", "iters": 1, "elapsed_ms": 3, "max_iters": 5,
+            # 🔴 `total_timeout_ms` 刻意取一个**与 `settings.agent_total_timeout`
+            # (240s) 不同**的值：相同的话，"读侧回落 settings"与"读侧用落库值"
+            # 会得出同一个数 ⇒ 那条用例是空用例（假绿陷阱）。
+            "total_timeout_ms": 300_000,
+            # 🆕 每轮模型正文。这里给一条**非空**的：`done` 帧与 `append_turn`
+            # 都读它，空列表的话"读到了"与"读了个空"长得一样。
+            "rounds": [{"iter": 0, "text": "先查知识库"}]}
     base.update(kw)
     return base
 
@@ -322,12 +329,16 @@ async def test_a_stop_lands_failed_without_a_checkpoint():
 
 
 async def test_the_turn_row_carries_the_task_link_and_the_iters_cap(monkeypatch):
-    """🔴 轮次行必须带上 `task_id` 与**本轮实际**的 `max_iters`。
+    """🔴 轮次行必须带上 `task_id` 与**本轮实际**的 `max_iters` / `total_timeout_ms`
+    以及 🆕 每轮模型正文 `rounds`。
 
     变异：`_finish_after_answer` 里把 `task_id=task_id` 写成 `task_id=""`，
-    或 `max_iters=out.get("max_iters", 0)` 写成 `max_iters=0` ⇒ 变红。
-    线上形态：`stats.py` 的「触顶」分桶退回读时现取 `settings`，配置一改历史分桶
-    全错 —— 而「该加轮次」与「模型有故障」的**处置方向相反**。
+    或 `max_iters=out.get("max_iters", 0)` 写成 `max_iters=0`，
+    或 `total_timeout_ms=out.get("total_timeout_ms", 0)` 写成 `total_timeout_ms=0`，
+    或把 `rounds=out.get("rounds") or []` 整行删掉（列退回 NULL ⇒ 刷新后
+    面板上每轮的说明全没了）⇒ 变红。
+    线上形态：`stats.py` 的「触顶 / 超时」两个数值判据退回读时现取 `settings`，
+    配置一改历史判定全错 —— 而「该加轮次」与「模型有故障」的**处置方向相反**。
 
     ⚠️ 本条与下面那条 `_emit_terminal` 的用例分工不同：那条只看**事件载荷**，
     本条的判据落在**数据库里的 turn 行**（`append_turn` 的实参），两者不重叠。
@@ -352,6 +363,11 @@ async def test_the_turn_row_carries_the_task_link_and_the_iters_cap(monkeypatch)
         assert row.task_id == tid, "轮次行没有指向任务行（复盘时无法从轮次找回任务）"
         assert row.max_iters == 5, (
             "轮次行没记下本轮实际用的轮次上限 —— 「触顶」分桶会退回读时配置")
+        assert row.total_timeout_ms == 300_000, (
+            "轮次行没记下本轮实际用的总预算（毫秒）—— 「超时」判据会退回读时配置")
+        assert row.rounds == [{"iter": 0, "text": "先查知识库"}], (
+            "轮次行没记下每轮模型正文 —— 刷新后 Trace 面板每轮的说明全没了"
+            "（实时那一遍显示、刷新那一遍不显示，是最难查的一种不一致）")
     finally:
         session.close()
 
@@ -372,7 +388,31 @@ async def test_a_normal_finish_writes_completed_and_keeps_the_stage1_done_payloa
     assert ev["answer"] == "答" and ev["iters"] == 3
     assert ev["task_id"] == tid and ev["task_status"] == STATUS_COMPLETED
     assert ev["total_elapsed_ms"] >= 0
+    # 🆕 实时那一遍的来源：前端 `done` 分支读的就是这个键，与刷新后读
+    # `agent_turns.rounds` 的**必须是同一份形状**（否则两种到达方式长得不一样）。
+    assert ev["rounds"] == [{"iter": 0, "text": "先查知识库"}]
     assert st.get(tid)["status"] == STATUS_COMPLETED
+
+
+async def test_the_done_frame_carries_an_empty_rounds_list_when_the_run_has_none():
+    """🔴 `out` 里**没有** `rounds` 键时，`done` 帧发 `[]` —— 不是 `KeyError`。
+
+    为什么这条必须有：`run_agent` 的返回确实带这个键，但**手搓 `out` 的调用方
+    真实存在**（本文件的 `_fake_llm`、`test_agent_resume.py` 里脚本化的那段都一样）。
+    直取 `out["rounds"]` 在线上永远不会炸，只在用例里炸 —— 而那时人的第一反应是
+    「用例该改了」，于是把一条**接口约定**当成测试噪音抹掉。本仓既有约定是
+    新增键一律 `.get(...)`（`max_iters` / `total_timeout_ms` 就是这么写的）。
+
+    变异：`"rounds": out.get("rounds") or []` 改成 `out["rounds"]` ⇒ 本用例 KeyError ⇒ 红。
+    """
+    st, tid = _task(owner=INSTANCE_ID)
+    events: list[dict] = []
+    out = {k: v for k, v in _out().items() if k != "rounds"}
+
+    await runner._emit_terminal(_job(store=st), events.append, tid,
+                                out, 0.0, control.new_signal())
+
+    assert events[0]["rounds"] == []
 
 
 # ═══════════════════════════════════════════════════════════

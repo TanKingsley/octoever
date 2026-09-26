@@ -534,6 +534,18 @@ def _finish_after_answer(job: Job, task_id: str, out: dict, t0: float) -> None:
             # （`stats.py` 的「触顶」分桶靠它；配置一改，历史分桶就全错，而
             #  「该加轮次」与「模型有故障」的处置方向**相反**）。见 `models/agent.py`。
             max_iters=out.get("max_iters", 0),
+            # 🆕 孪生列：本轮**实际**用的总预算（毫秒）。理由同 `max_iters`
+            # —— 落库而不是读时现取 `settings`，否则配置一改历史行的判定就漂。
+            # ⚠️ `.get(..., 0)` 的兜底口径与上面一致：**缺键 = 未知（0）**，
+            # ⛔ 不许写成"取不到就用当前设置替它编一个"。
+            total_timeout_ms=out.get("total_timeout_ms", 0),
+            # 🆕 每轮模型正文（`[{iter, text}]`）—— 面板按轮显示「这一轮想干什么」。
+            # ⚠️ `.get("rounds") or []` 不是 `.get("rounds", [])`：**两者在这里等价**
+            # （下面没有别的 `or` 分支），写 `or` 是明确**把 `None` 也当空**，
+            # 与列的可空性（存量行 = NULL）同一口径，读的人不必回头确认列注释。
+            # ⚠️ 与 `max_iters`/`total_timeout_ms` 的 `0` 一样，**缺键 = 没有这个信息**，
+            # 别在这里"用当前配置编一个"。
+            rounds=out.get("rounds") or [],
         )
         if not ok:
             logger.warning(f"[{job.request_id}] 会话 {job.conversation_id} 轮次未落库")
@@ -638,6 +650,13 @@ async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
         "note": out["note"],
         "unfinished": out["unfinished"],
         "iters": out["iters"],
+        # 🆕 每轮模型正文（`[{iter, text}]`）—— Trace 面板把它按 `iter` 并进轮分组，
+        # 实时那一遍与刷新后走 REST 的那一遍**必须是同一份形状**
+        # （前端两处各取一次：`done` 事件取这里，`restore()` 取 `agent_turns.rounds`）。
+        # 🔴 **必须 `.get`**：`run_agent` 的返回里现在有这个键，但**用例会手搓返回值**
+        # （`test_agent_resume.py` 那条脚本化结果就没有它，而它照样走到这个 done 帧）
+        # ⇒ 直取是 KeyError：一条**只有测试才复现**的 500，线上永远看不见。
+        "rounds": out.get("rounds") or [],
         "total_elapsed_ms": round((time.perf_counter() - t0) * 1000),
         "task_id": task_id,
         # 降级（没建成任务行）时如实说是空的，而不是编一个没有对应行的状态

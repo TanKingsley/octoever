@@ -66,9 +66,9 @@ class AgentRunRequest(BaseModel):
 
 
 class AgentConfigRequest(BaseModel):
-    """工作台左栏的**写面**（`PUT /api/v1/agent/config`）—— 一个面板一次保存**三组**。
+    """工作台左栏的**写面**（`PUT /api/v1/agent/config`）—— 一个面板一次保存**四组**。
 
-    🔴 **三个字段都是「只在带了才写」**（`None` = 这次不动它），不是「缺省 = 清空」。
+    🔴 **四个字段都是「只在带了才写」**（`None` = 这次不动它），不是「缺省 = 清空」。
     照 `admin/tenant_routes.py` 处理 `mcp_ext` 的既有口径：不带某个键的调用方
     （例如只想改知识库的脚本、或将来某次只提交一半的表单）**不该把另一组抹掉**。
     ⛔ 别为了"省一次分支"写成 `disabled_tools or []` —— 那是**静默清空**。
@@ -96,12 +96,52 @@ class AgentConfigRequest(BaseModel):
         default=None, max_length=5,
         description="本空间默认检索的知识库 id（最多 5 个）。空数组 = 走租户默认库。"
                     "每个 id 都必须属于本空间，否则整个请求 400。")
+    context_turns: int | None = Field(
+        default=None, ge=0, le=30,
+        # 🔴 范围是**与 store 同源的第二道**（权威在
+        # `utils/agent_config_store.py::MIN/MAX_CONTEXT_TURNS`，前端滑块也照它）。
+        # ⛔ 别把下界写成 `ge=1`：`0` 是**合法且有意义的**取值（"这一轮不带上历史"）。
+        description="回答时回灌多少轮历史（0~30）。`0` = 不带上历史；"
+                    "不传 = 这次不动它（**不是**清空）。"
+                    "因为 `0` 与「不传」是两件事：前者是明确要求，后者只是这次没提到它。")
     mcp_ext_baseline: dict | None = Field(
         default=None,
         description="**内容 CAS**：本面板上次读到的两张停用表（照 `GET /agent/config` 的 "
                     "`disabled_tools` / `disabled_skills` 原样回传）。与库里的当前值不一致 "
                     "⇒ 409「有人在你编辑期间改过」，请回读后重试。"
                     "⛔ 不传 = 不判定（旧调用方行为逐字不变）。")
+
+
+class AgentPromptRequest(BaseModel):
+    """`PUT /api/v1/agent/prompt` —— 保存智能调度的**系统提示词**。
+
+    🔴 **只接一个字段，且是整份覆盖**（不是 patch）：提示词是**一段文本**，
+    "改一个字"和"重写一遍"在存储上无法区分，而且用户是按整段在编辑框里改的。
+    ⛔ 别为了让"只改一处"更省事而做成 diff/patch —— 那要求服务端理解文本语义。
+
+    ⚠️ **这个 body 里没有任何"工具清单"字段**（见 `routes_agent.py::get_agent_prompt`
+    的红线）：工具清单是每轮**运行时**由 `agent/loop.py::_tool_catalog(specs)` 拼出来的，
+    它随空间开关/外部能力包现算。让它可写 = 让用户把一份**会过期的清单**冻进提示词，
+    表现为"我在左栏关掉了一个工具，模型却还在调它"（清单里还写着）。
+    """
+
+    system_prompt: str = Field(
+        ..., min_length=1, max_length=20000,
+        description="整份系统提示词。**空串会被拒（400/422）** —— 存成空会让"
+                    "`get_aux_prompt` 的 `if tpl and tpl.system_prompt` 静默回落到内置种子，"
+                    "表现为「我明明清空保存了，它还是老样子」。要恢复内置原文请显式保存它。")
+
+
+class AgentPromptRollbackRequest(BaseModel):
+    """`POST /api/v1/agent/prompt/rollback` —— 把某个**历史版本**写回当前值。
+
+    🔴 回滚是**写操作**（`POST` 而不是 `GET`），且本身**也会先留档当前值**
+    （见 `agent/prompt_history.py` 的模块 docstring）⇒ 点错了能再点回去。
+    """
+
+    version_id: str = Field(..., min_length=1, max_length=64,
+                            description="`GET /agent/prompt` 返回的历史条目 id。"
+                                        "不属于本空间/本模板 ⇒ 404。")
 
 
 class TrainExampleRequest(BaseModel):

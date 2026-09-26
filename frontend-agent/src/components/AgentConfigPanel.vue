@@ -10,18 +10,58 @@
 
     <div class="wb-cfg-body">
       <!-- ══ 分组 1 · 提示词 ══════════════════════════════════════════════
-           PRD 分组 1。后端**已经有**这份东西（`PromptTemplate` + `deps.py::get_aux_prompt`
-           惰性种子化 `agent_default_<md5(tenant)[:6]>`），只是编辑面在管理后台。
-           ⇒ 本步（施工步 1）只摆分组，读写在步 2。 -->
+           PRD 分组 1。后端那份东西在 `PromptTemplate` 表（`agent_default_<md5(tenant)[:6]>`
+           一行）+ `deps.py::get_aux_prompt` 的惰性种子化里。
+           🔴 **本组走 `/agent/prompt` 那三个端点**，⛔ 不是管理后台那个「提示词模板」屏：
+           写面刻意**只放一处**（设计稿 §8.4「别在两处各放一份写面」）。
+
+           🔴 **编辑面只回显提示词本身**：`loop.py` 每轮现拼
+           `_agent_sys_prompt(tid) + _tool_catalog(specs)`，工具清单**运行时生成**、
+           **不是模板的一部分**。弹窗里若把清单也回显，用户一保存就把它冻进模板 ——
+           而种子提示词是客户资产（见 `docs/agent-tools-design.md`）。
+           ✅ 服务端守着同一条线，且有一把哨兵用例钉着
+           （`test_agent_prompt_api.py::test_get_never_echoes_the_runtime_tool_catalog`）
+           ⇒ 前端**只管别自己拼**，不需要再做一次防御。 -->
       <details class="cfg-grp" open>
-        <summary>提示词</summary>
+        <summary>
+          提示词<span v-if="promptOn && prompt.versions.length" class="cfg-n">
+            历史 {{ prompt.versions.length }}</span>
+        </summary>
         <div class="cfg-in">
-          <p>本空间那一份系统提示词已经存在，此刻在<strong>管理后台 → 提示词模板</strong>里编辑。</p>
-          <!-- 🔴 编辑面**只回显提示词本身**：`loop.py` 每轮现拼
-               `_agent_sys_prompt(tid) + _tool_catalog(specs)`，工具清单**运行时生成**、
-               **不是模板的一部分**。弹窗里若把清单也回显，用户一保存就把它冻进模板 ——
-               而种子提示词是客户资产（见 `docs/agent-tools-design.md`）。 -->
-          <p class="cfg-miss">⛔ 待接入（步 2）：<code>/agent</code> 侧的读端点、编辑弹窗、快照 / 一键回滚。</p>
+          <p class="cfg-lead">
+            模型每次提问收到的<strong>系统提示词</strong>。改完<strong>下一次提问</strong>就生效
+            （不用重启、也不用新开对话）。
+          </p>
+
+          <!-- 🔴 三态必须分开说（见 store 里 `loadAgentPrompt` 的注释）：
+               把「读不到」画成空白框 = 告诉用户"你的提示词是空的"，那是个**假结论**，
+               而他下一步的动作（重写一份）会把真提示词覆盖掉。 -->
+          <div v-if="!prompt.loaded" class="cfg-none">正在读取提示词…</div>
+          <div v-else-if="prompt.failed" class="cfg-miss">
+            ⛔ 读不到提示词 —— 这<strong>不是</strong>「本空间没有提示词」。刷新重试。
+          </div>
+          <template v-else>
+            <!-- 全文回显（不截断、不加省略号）：种子只有 18 行，而截断会让用户
+                 在"我到底改了哪一段"上瞎猜。长了由 CSS 限高 + 滚动兜住。 -->
+            <pre class="cfg-prompt">{{ prompt.systemPrompt }}</pre>
+            <div class="cfg-acts">
+              <button class="ext-btn" @click="openPromptEdit">
+                <span v-html="Icons.edit"></span>编辑…
+              </button>
+              <button class="ext-btn" @click="openPromptHistory">
+                <span v-html="Icons.history"></span>历史版本
+                <span class="cfg-n">{{ prompt.versions.length }}/{{ prompt.maxVersions }}</span>
+              </button>
+              <!-- `is_seed_prompt` 是**逐字比较**出来的提示，⛔ 不是存储里的一个标记位 ——
+                   用户完全可能改完又手动敲回一模一样的文本，那时这里会重新亮，
+                   而"他从没改过"这句话是**推不出来**的（所以措辞只说"当前与内置一致"）。 -->
+              <span v-if="prompt.isSeedPrompt" class="cfg-tag">与内置一致</span>
+            </div>
+            <p class="cfg-note">
+              ⚠️ 这段文本<strong>不含</strong>工具清单 —— 清单是每轮按「技能 / 外部能力包」
+              两组开关现拼的，所以改那边的开关<strong>不必</strong>重存提示词。
+            </p>
+          </template>
         </div>
       </details>
 
@@ -199,49 +239,176 @@
 
       <!-- ══ 分组 4 · 记忆设置 ════════════════════════════════════════════
            🔴 「轮数」与「持久记忆」**是两个独立维度**（B6），别画成互相依赖。 -->
-      <details class="cfg-grp">
-        <summary>记忆设置</summary>
+      <details class="cfg-grp" open>
+        <summary>
+          记忆设置<span class="cfg-n">{{ app.agentCfg.contextTurns }} 轮</span>
+        </summary>
         <div class="cfg-in">
-          <p>
-            短期记忆 = 这次对话往回带几轮，现在有一份<strong>进程级</strong>默认值、还没有按空间覆盖的机制；
-            持久记忆（跨会话抽取 / 召回）是一个<strong>子系统，不是开关</strong>，本批不做，已登记为待办。
+          <p class="cfg-lead">
+            短期记忆 = 一次提问往回带<strong>几轮</strong>对话（含工具调用与结果）。
+            改完自动保存，<strong>下一次提问</strong>生效。
           </p>
-          <p class="cfg-miss">⛔ 待接入（步 3）：轮数落 <code>Tenant.config</code>。持久记忆见待办，不画这个开关。</p>
-        </div>
-      </details>
 
-      <!-- ══ 分组 5 · 环境变量 ════════════════════════════════════════════
-           PRD 分组 5。**用户 2026-09-24 自己答不上"删掉它损失什么"** ⇒ 本批不做（设计稿 §4.5）。
-           这一格保留只是为了让 PRD 的五个分组在界面上**数得齐**，不是待建清单。 -->
-      <details class="cfg-grp">
-        <summary>环境变量</summary>
-        <div class="cfg-in">
-          <p class="cfg-dim">
-            平台侧零对应物。<strong>本批不做</strong> —— 内置工具的参数由模型填、连接串在数据源台账、
-            密钥在空间配置或环境里，暂时说不出多加这一层会换来什么。
-          </p>
+          <!-- ⚠️ 「读不到」在这里读起来像一句无害的提示，但它与"配置确实是这个值"
+               不是一回事 —— 所以这句话里**写明了**这个状态会一直停着。
+               （⛔ 不画一个可拖的滑块：那会用一个**可能是旧值**的数字让用户以为配置好了。） -->
+          <div v-if="!app.agentCfg.loaded" class="cfg-none">
+            正在读取记忆设置…（读不到就会一直停在这句，刷新重试）
+          </div>
+          <template v-else>
+            <div class="cfg-slider">
+              <!-- ⚠️ 用 `@change`（松手/键盘提交）而不是 `v-model`：`input` 每拖一格就发一次，
+                   800ms 防抖也压不住"拖到底 = 几十次 PUT"，而每次 PUT 都要写一遍租户配置。
+                   `@input` 只更新**草稿**（数字跟着手指走），提交只在松手时发生。 -->
+              <input type="range" :min="app.agentCfg.contextTurnsMin"
+                     :max="app.agentCfg.contextTurnsMax" step="1"
+                     :value="turnsDraft" @input="onTurnsInput" @change="commitTurns">
+              <span class="cfg-slider-v">{{ turnsDraft }} 轮</span>
+            </div>
+            <!-- 🔴 「跟随平台默认」这件事**必须说出来**，因为它是一个**单向门**：
+                 后端 `context_turns=None`（没表态）与 `=N`（表态了）是两条路，
+                 而本批**刻意不做**"恢复跟随默认"的写入口（`None` 的语义是"不动它"）
+                 ⇒ 拖过一次之后，平台调默认值就不会再影响本空间。
+                 把这句话省掉 = 用户以为自己只是"试试"，实际是**永久脱离**平台默认。 -->
+            <p class="cfg-note">
+              <template v-if="app.agentCfg.contextTurnsDefault">
+                本空间<strong>没有单独设置过</strong> ⇒ 现在跟随平台默认（{{ app.agentCfg.contextTurns }} 轮）。
+                一旦拖动，就变成<strong>本空间自己的值</strong>，以后平台改默认不会再跟过来。
+              </template>
+              <template v-else>
+                这是<strong>本空间自己的值</strong>，不再跟随平台默认
+                （⛔ 目前没有"改回跟随"的入口，要跟平台一致就手动拖到那个数）。
+              </template>
+            </p>
+            <!-- `0` 是个**合法且有意义的**值（服务端与前端都刻意不用真值判它），
+                 所以它值得一句自己的话 —— 否则拖到 0 的用户会以为滑块坏了。 -->
+            <p v-if="turnsDraft === 0" class="cfg-note">
+              0 轮 = <strong>不带任何历史</strong>：每次提问模型只看这一问
+              （多轮追问里的"它/那个"就没法指代了）。
+            </p>
+            <p class="cfg-note">
+              轮数越多，每次提问重发的历史越长 ⇒ <strong>输入 token 也越多</strong>。
+              上限 {{ app.agentCfg.contextTurnsMax }} 轮。
+            </p>
+            <p class="cfg-dim">
+              持久记忆（跨会话的抽取 / 召回）是一个<strong>子系统，不是开关</strong>，
+              本批不做，已登记为待办。
+            </p>
+          </template>
         </div>
       </details>
+    </div>
+
+    <!-- ══ 提示词的两个弹窗 ══════════════════════════════════════════════
+         🔴 挂在**根节点上、`.wb-cfg-body` 之外**：`.wb-cfg-body` 是 `overflow-y:auto`
+         的滚动容器，弹窗留在里面虽然 `position:fixed` 也能跑，但一旦哪天有人给某个
+         祖先加上 `transform`（本仓零 modal 依赖，全靠 fixed），它就会被**裁进滚动区** ——
+         而那个症状（弹窗只露一半、拖不动）跟"样式写错了"长得一样，排查方向全错。
+
+         🔴 复用 `.ext-sk-mask` / `.ext-sk-modal` / `.ext-btn`（同在 `agent.css`）：
+         ⛔ 别为这两个弹窗再写一套遮罩 —— 同一个形状两处维护，第二次改必然漏一处。 -->
+    <div v-if="editOpen" class="ext-sk-mask" @click.self="closePromptEdit">
+      <div class="ext-sk-modal" style="width:min(760px,100%)">
+        <div class="ext-sk-head">
+          <span v-html="Icons.doc"></span>
+          <span>编辑系统提示词</span>
+          <code class="ext-sk-sid">{{ prompt.tplId }}</code>
+          <button class="ext-btn" style="margin-left:auto" @click="closePromptEdit"
+                  :disabled="promptSave === 'saving'" title="关闭（不保存）">
+            <span v-html="Icons.close"></span>
+          </button>
+        </div>
+        <div class="ext-sk-body">
+          <!-- ⚠️ 编辑框里是**存储里的那份 system_prompt**（= 当前生效的那段），
+               ⛔ 不是"当前 + 工具清单"：清单是每轮现拼的，冻进模板就成了会过期的假说明。 -->
+          <textarea v-model="promptDraft" class="cfg-prompt-edit" spellcheck="false"
+                    placeholder="系统提示词…"></textarea>
+          <p class="cfg-note">
+            保存时会<strong>先把当前这份存进历史</strong>，所以改错了能在「历史版本」里回滚。
+            🔴 这里<strong>只有提示词本身</strong> —— 工具清单由平台每轮现拼（它随「技能 /
+            外部能力包」两组开关变），⛔ 别把清单粘进来。
+          </p>
+          <!-- 「改回内置」走**同一条 PUT**（⛔ 不单做一个"恢复默认"端点）：
+               那样这条恢复动作会**绕过留档**，于是"恢复默认"本身不可撤销。 -->
+          <p v-if="editErr" class="ext-msg err">{{ editErr }}</p>
+        </div>
+        <div class="ext-sk-foot">
+          <button class="ext-btn primary" :disabled="editBusy || !promptDraft.trim()"
+                  @click="submitPromptEdit">
+            {{ editBusy ? '保存中…' : '保存' }}
+          </button>
+          <button class="ext-btn" :disabled="editBusy" @click="closePromptEdit">取消</button>
+          <button class="ext-btn" :disabled="editBusy || promptDraft === prompt.defaultSystemPrompt"
+                  title="把内置原文填进编辑框（仍然要点保存才生效）"
+                  @click="promptDraft = prompt.defaultSystemPrompt">
+            填入内置原文
+          </button>
+          <span class="cfg-note" style="margin-left:auto">保存后下一次提问生效</span>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="historyOpen" class="ext-sk-mask" @click.self="historyOpen = false">
+      <div class="ext-sk-modal" style="width:min(760px,100%)">
+        <div class="ext-sk-head">
+          <span v-html="Icons.history"></span>
+          <span>提示词历史版本</span>
+          <span class="cfg-n">{{ prompt.versions.length }}/{{ prompt.maxVersions }}（留最近这些）</span>
+          <button class="ext-btn" style="margin-left:auto" @click="historyOpen = false"
+                  :disabled="promptSave === 'saving'" title="关闭">
+            <span v-html="Icons.close"></span>
+          </button>
+        </div>
+        <div class="ext-sk-body">
+          <!-- 🔴 这句是这一屏最要紧的一句实话：列表里**每一行都是"被替换掉的那一版"**，
+               ⛔ 不含当前值。不写清楚的话，用户会以为"第一行不见了 = 丢了"，
+               或者把最后一行当成"最新一版"（它其实是**上一次被顶掉的那个值**）。 -->
+          <p class="cfg-note">
+            每保存一次，<strong>被替换掉的那一版</strong>就存一条到这里（⛔ 列表里没有"当前值"）。
+            回滚会把选中的那一版写回，<strong>并且先把当前值也存一条</strong> ⇒ 回滚本身也能再回滚。
+          </p>
+          <div v-if="!prompt.versions.length" class="cfg-none">
+            还没有历史版本 —— 这个空间的提示词还是内置原文，或者所有改动都发生在留档功能上线之前。
+          </div>
+          <div v-for="v in prompt.versions" :key="v.id" class="cfg-ver">
+            <div class="cfg-ver-hd">
+              <span class="cfg-ver-time">{{ v.created_at }}</span>
+              <span v-if="v.author" class="cfg-ver-by">{{ v.author }}</span>
+              <button class="ext-btn" style="margin-left:auto"
+                      :disabled="promptSave === 'saving'" @click="doRollback(v)">
+                <span v-html="Icons.restore"></span>回滚到这一版
+              </button>
+            </div>
+            <div class="cfg-ver-pv">{{ v.preview }}</div>
+          </div>
+          <p v-if="histErr" class="ext-msg err">{{ histErr }}</p>
+        </div>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 import { labelOf } from '../lib/tool-labels.js'
 
-/* 左栏 = PRD 的「Agent 配置」，5 个分组。
+/* 左栏 = PRD 的「Agent 配置」。
  *
- * ⚠️ 施工状态：**步 1 骨架 + 步 2 技能启停 + 步 3 知识库多选 + 步 5 外部能力包**都已落地。
+ * ⚠️ 施工状态：**步 1 骨架 + 步 2 技能启停 + 步 3 知识库多选 + 步 4 提示词与记忆轮数
+ * + 步 5 外部能力包**都已落地。
  * 🆕 「外部能力包」编为**分组 2b**（排在「技能」之后）：它**不对应 PRD 的任何编号**，
- * 也不占「环境变量」那个凑数位 —— 编号取 2b 是为了不动既有那五处「分组 N」注释。
- * 仍然空着的是「提示词」与「记忆设置」两组 —— 它们是**诚实占位**：写明将来放什么、
- * 以及**为什么现在还没有**。那两组的 `⛔ 待接入` 红字**不动**，它们描述的事本批没做。
+ * 编号取 2b 是为了不动既有那几处「分组 N」注释。
  *
- * 🔴 「环境变量」那组**本批不做**（B6 之外的另一条，见设计稿 §4.5）：答不上
- * "多加这一层换来什么"，保留只是为了 PRD 五个分组在界面上数得齐。
+ * 🔴 步 4 的两组各有一条**「读不到」与「确实是空/默认」必须分开说**的纪律：
+ * 提示词读不到时**不许画输入框**（那等于告诉用户"你的提示词是空的"——假结论，
+ * 他据此重写一份就把真提示词覆盖了）；轮数读不到时不许画滑块（同理）。见各组的模板注释。
+ *
+ * 🗑️ PRD 的「**分组 5 · 环境变量**」**已删除**（2026-09-26 用户拍板）。它平台侧零对应物、
+ * 当初留着只是让 PRD 的五个分组在界面上"数得齐" —— 而**凑数位本身是误导**：它让面板
+ * 看起来"还有一个待建功能"，那个功能却连"删掉它损失什么"都答不上来。
+ * ⇒ 分组编号**从此与 PRD 的五个编号不再一一对应**（缺 5），这是有意的，⛔ 别为对齐再补回来。
  *
  * 🔴 这里不做权限判定。左栏的写权限（B8：空间管理员及以上）在**壳**上定，
  * 同 `ChatView.showTrace` 那条注释的理由：能不能看到这一栏是**准入**问题，
@@ -257,12 +424,107 @@ defineEmits(['collapse'])
 /* 参数（有哪些工具/库）在这里读；**状态**（各自开没开）归 `app.agentCfg`。
    两条分开的理由写在模板里那段注释上 —— 合成一条的失效形态是"点了弹回原状"。 */
 onMounted(() => {
-  // ⚠️ 两者都在 store 里自带守卫：`loadAgentConfig` 会放过未落库的修改，
-  // `loadKbs` 只真拉一次。面板是 v-if 挂载的（收起再展开会重建），
-  // 所以这里的重复调用是常态，不是异常。
+  // ⚠️ 三者都在 store 里自带守卫：`loadAgentConfig` 会放过未落库的修改，
+  // `loadKbs` 只真拉一次，`loadAgentPrompt` 每次真拉（提示词可能被**别的**管理员
+  // 在另一处改过 —— 这条读面本来就该是新的一次）。面板是 v-if 挂载的
+  // （收起再展开会重建），所以这里的重复调用是常态，不是异常。
   app.loadAgentConfig()
   app.loadKbs()
+  app.loadAgentPrompt()
 })
+
+// ── 提示词（分组 1）───────────────────────────────────────────────────────
+const prompt = computed(() => app.agentPrompt)
+/** 「拿得到内容」才算这一组话能说 —— 读失败时**连历史条数都不显示**：
+ *  那个 `0` 是假的（历史读不到 ≠ 没有历史），而它是用户判断"能不能回滚"的唯一依据。 */
+const promptOn = computed(() => prompt.value.loaded && !prompt.value.failed)
+
+const editOpen = ref(false)
+const promptDraft = ref('')
+const editErr = ref('')
+/** 🔴 保存中 = 编辑器**整个锁住**（按钮 disabled + 关闭按钮也锁）。
+ *  不锁的话：连点两次保存 = 两次 PUT = 历史里两条（第二轮 `record` 拿到的 current
+ *  已经被第一次改了，值不同 ⇒ **去重拦不住**）⇒ 把 50 条上限白白吃掉两条。 */
+const editBusy = computed(() => app.promptSave === 'saving')
+
+const historyOpen = ref(false)
+const histErr = ref('')
+
+function openPromptEdit() {
+  promptDraft.value = prompt.value.systemPrompt
+  editErr.value = ''
+  editOpen.value = true
+}
+
+/** 🔴 关闭**只关弹窗，不回滚草稿**（草稿留在 `promptDraft` 里，下次打开会重新取当前值）。
+ *  ⛔ 不做"未保存就拦一下"的二次确认：这个弹窗没有"脏了就丢重要东西"的形态
+ *  （提示词在服务端有历史、且取消就是取消），多加一道确认只会训练用户无脑点"确定"。 */
+function closePromptEdit() {
+  editOpen.value = false
+  editErr.value = ''
+}
+
+async function submitPromptEdit() {
+  editErr.value = ''
+  try {
+    const d = await app.saveAgentPrompt(promptDraft.value)
+    // ⚠️ `changed=false` 是**成功**语义（内容与当前值逐字相同，服务端没写也没留档），
+    // 照实把它的话转出来，⛔ 别一律报"已保存" —— 那会让"我点了保存怎么历史没变"
+    // 变成一个无法解释的现象。
+    // ⚠️ 本仓的 toast 只有**两种颜色**（`App.vue`：error 红、其余绿）⇒ 这里不传第二参：
+    // 那句"未做改动"是实话，但它**不是错误**（染红会让人以为白改了）。
+    app.t(d.message || '已保存')
+    closePromptEdit()
+  } catch (e) {
+    // 🔴 **留在弹窗里**：关掉的话，用户那段千字提示词随弹窗一起没了，
+    // 而这次 400/403 **不会留下任何痕迹**（审计也不会有 —— 请求没走完）。
+    editErr.value = e.message || '保存失败'
+  }
+}
+
+function openPromptHistory() {
+  histErr.value = ''
+  historyOpen.value = true
+}
+
+async function doRollback(v) {
+  histErr.value = ''
+  try {
+    const d = await app.rollbackAgentPrompt(v.id)
+    app.t(d.message || '已回滚')
+    // ⛔ **不关历史弹窗**：回滚成功后列表会刷新（响应里带新历史），
+    // 用户很可能想接着往回或往前再走一步 —— 关掉他就得重新点开、
+    // 而"重新点开"这一步在新手眼里等于"刚才那下到底成没成"。
+  } catch (e) {
+    histErr.value = e.message || '回滚失败'
+  }
+}
+
+// ── 记忆轮数（分组 4）─────────────────────────────────────────────────────
+// 🔴 草稿与真值**分开放**：滑块绑的是 `turnsDraft`（跟手指走），落库只发生在松手时
+// （`@change`）。直接把滑块的 `input` 接到 `saveAgentConfig` 的话，拖到底会发几十次
+// PUT —— 800ms 防抖能合并一部分，但中间那几次是**真写库**的（每次都要写一遍租户配置）。
+const turnsDraft = ref(0)
+// ⚠️ 用 `watch` 而不是在 `onMounted` 里赋一次：`loadAgentConfig` 是**异步**的，
+// 挂载那一刻它还没回来 ⇒ 只赋一次会把草稿钉在初值 0 上，而滑块看上去是"设成 0 了"。
+watch(() => app.agentCfg.contextTurns, v => { turnsDraft.value = v }, { immediate: true })
+
+function onTurnsInput(e) {
+  // `<input type=range>` 的 `value` 是**字符串** ⇒ 必须 `Number()`：
+  // 直接存字符串的话，`turnsDraft === 0` 这个判断（下面那句 0 轮的说明）永远不成立
+  // —— 而 `"0" === 0` 是 `false` 这种错**不会报任何东西**。
+  turnsDraft.value = Number(e.target.value)
+}
+
+function commitTurns() {
+  // 🔴 数字没变就**一个字节都不发** —— 哪怕这一格现在还是「跟随平台默认」。
+  // 发的话会把 `None`（没表态）变成 `N`（表态了），而**数字上一个字都没变**：
+  // 用户只是点了一下滑块、松了手，代价却是**永久脱离平台默认**（见下面那句单向门）。
+  // ⚠️ `change` 事件在"点了但没拖动"时**照样会触发** ⇒ 少了这道守卫，
+  // 误触一下就静默改了语义。
+  if (turnsDraft.value === app.agentCfg.contextTurns) return
+  app.saveAgentConfig({ context_turns: turnsDraft.value })
+}
 
 /** 目录里那份停用态**只用于兜底播种**（`bootstrap` 里），界面一律读本地乐观值。 */
 const enabledCount = computed(

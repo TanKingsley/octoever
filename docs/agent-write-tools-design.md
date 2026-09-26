@@ -240,7 +240,7 @@ allowed_set   |= self._DML_TYPES
   ⇒ viewer 提问 ⇒ 403。工具的 `description` **必须写明这条**（MCP 那句写得好，可直译），
   否则模型会把 403 说成"平台坏了"。
 
-### 4.3 P3 — `extraction_run`（建/跑提取任务）—— ✅ **阻塞已解除，工具本身仍未发**
+### 4.3 P3 — `extraction_run`（建/跑提取任务）—— ✅ **2026-09-26 已发布**
 
 - **内部**：回环 `POST /api/v1/extraction/tasks`。
 - **幂等**：🔴 原为**完全没有**（§3.6 原文），这是**唯一**卡住它的东西。
@@ -248,12 +248,22 @@ allowed_set   |= self._DML_TYPES
   [`docs/extraction-submit-idempotency-design.md`](extraction-submit-idempotency-design.md)
   （用户拍板：B-1 复用主键零迁移 / 指纹含 `created_by` / 重放回 200+`reused` /
   终态不去重 / 接受服务端推导 / 将来那个工具走「建+跑」）。
-- **状态**：🟡 **前置已清，但没开工**。⇒ ⚠️ **修好阻塞项 ≠ 到了发的时候**：
-  它还要过 §6 那张表（annotations / description / 确认口径 / 角色门），是**独立的下一批**。
-  ⛔ **别把本节读成"现在可以顺手补上第三个写工具"**。
-- ⚠️ 另有一条**未做**且与它相邻：`PUT /extraction/tasks/{id}` 把 body 每个 key 无条件
-  `setattr` 到 ORM 行（含 `status`），没有白名单 —— 同属"写路径缺闸门"家族，
-  本批只**登记**不修（见 R5 设计稿 §8）。
+- **状态**：✅ **已发布**（用户拍板「现在就发」）。落地位置 `agent/tools.py::EXTRACTION_RUN` +
+  `_extraction_run`；过完了 §6 那张表。几处**拍板时的口径**，后来者别当成疏漏：
+  - `replayable=False` 是**性质推导**（`write_op=="create"` ⇒ 不可重放），不是选的；
+  - **默认任务名必须确定性**（`f"智能提取 · {config_id}"`，⛔ 不含时间戳）——
+    R5 的指纹里含 `name`，塞时间戳 = 把去重**静默**关掉；
+  - `call_mode` **不暴露**且执行期强制 `"async"`（`"sync"` 会让回环自己阻塞）；
+  - ⛔ `/mcp` **不暴露** `octoever_extraction_run`（R5 稿 §8 已定）——
+    `tests/test_mcp_annotations.py` 的 `_EXPECTED = 13` 保持 13 就是这条的判据。
+  - ⚠️ `schedule_type != "once"` = **周期任务**，而 HITL 确认**只在创建那一次**发生
+    ⇒ 一次批准可以造出一笔**持续花钱**的循环。用户知情选择保留该参数面。
+- ✅ 相邻那条**已修**（本条原写"本批只登记不修"）：`PUT /api/v1/extraction/tasks/{id}`
+  现在有字段白名单（`extraction/store.py::PUT_EDITABLE_FIELDS`，未知键路由层 400 点名）。
+  🆕 同一形状也补到了**链侧**：`chain/store.py::CHAIN_TASK_EDITABLE_FIELDS` /
+  `CHAIN_RESULT_EDITABLE_FIELDS`，用例 `tests/test_chain_put_whitelist.py`。
+  ⇒ ⚠️ **本条曾是一处"部分过期"的登记**（写着"未做"而实际已落地）：判据永远是
+  **代码里那个函数在不在**，不是本节这句话。
 
 ### 4.4 P4 — 写入数据库 —— ⛔ **本稿不设计**
 
@@ -661,22 +671,35 @@ if allow_dml:
 
 ### 14.5 本批**没做**（与 §12 一一对应）
 
-> ⚠️ 下面是**本批（P1）收工当天**的清单。其中两条**已由紧随其后的 P2 批次结案**。
+> ⚠️ 下面是**本批（P1）收工当天**的清单 —— **是历史快照，不是待办表**。
+> 原先标 ⏸ 的三行里**两行**已被后续批次结案（闸门 B → §15；提交/推送 → P2 那批的提交），
+> 第三行（人工冒烟）**只剩"人工点一次"这个动作本身**。2026-09-26 复核时它们仍写着 ⏸、
+> 与 §15/§16 自相矛盾 ⇒ **部分过期比全过期更险**，已逐行就地订正。
 
 - ✅ ~~📐 **P2 `crawl_run`**~~ —— **2026-09-25 施工完成**（用户拍板「做，先出设计方案」→
   「按你的建议改一版」）：方案与施工记录见
   [`agent-crawl-run-tool-design.md`](agent-crawl-run-tool-design.md)（它 §14）。
   🔴 那份核代码时推翻本稿两处判断，见它 §2.3 / D6。
-- ⏸ **闸门 B 收紧**（§8）—— 一行未改
+- ✅ ~~**闸门 B 收紧**（§8）~~ —— **2026-09-25 施工完成**（`2812f53` = v0.121.0，
+  `git merge-base --is-ancestor 2812f53 origin/main` 通过 ⇒ 已推远端）：施工记录见 **§15**。
+  本行原先写「一行未改」，在 §15 落地后**已过期**。
 - ✅ **「不可撤销」文案 / 幂等写工具要不要弹确认**（§12 第 7 条）—— 由 P2 一并结案：
   `needs_approval` 保持 `True`（闸门结构要求），文案按 `replayable` **分两档**
   （`TaskCard.vue`，见那份 §11.3）。⚠️ ①面**刻意不弹**这一事实仍在。
-- ⏸ **人工冒烟**（步 5）—— 🔴 **依赖用户重启 :8000**，且 ⚠️ **`alembic upgrade head` 不跑的话 HITL 整条路径是死的**：
-  `loop.py:1082` 的 `controllable = bool(task_id and store is not None)` 要求有任务行，
-  而待决表来自 `bb22cc33dd44` —— **表不存在 ⇒ `add_decision` 失败 ⇒ `ApprovalUnavailable`**。
-  本批的**施工与验证都不依赖它**（用例纯内存断言），所以没有卡住。
+- ⏸ **人工冒烟**（步 5）—— 前半条**已满足**：`:8000` 已于 **2026-09-26 10:43** 重启
+  （PID 48653，晚于 `src/octoever/**` 全部 `.py` 的 mtime）⇒ HITL 接线**已生效**。
+  🔴 但「**`alembic upgrade head` 不跑的话 HITL 整条路径是死的**」这句**本身是错的，已更正**
+  （2026-09-26 复核）：`models/base.py:222-223` 的 `ensure_agent_task_tables(engine)` 在
+  `init_meta_db()` 里**无条件**执行（在 `if not alembic_managed:` **之外**），而 `main.py:86`
+  启动即调 `init_meta_db()` ⇒ 三张 `agent_task_*` 表 + 心跳列 + 两列 + 索引**都由兜底补齐**，
+  迁移只影响 `alembic_version` 是否诚实，不是"HITL 是死的"。本行原引用 `loop.py:1082`
+  的 `controllable = bool(task_id and store is not None)` 说的是另一件事（内存任务行），与迁移无关。
+  ⇒ 现在真正欠的只剩「**人工在界面上点一次**」本身（⚠️ 是否点过**无记录可查**）。
 - ✅ 记忆已更新（`agent-write-tools-gate-and-p1`）
-- ⏸ **提交 / 推送**（**均未做**；推送不可逆且对外，**要用户明确点名才推**）
+- ✅ ~~**提交 / 推送**（**均未做**）~~ —— **提交早已完成、且已推远端**：本批所在提交为
+  `70c171b`（= v0.120.0），`git merge-base --is-ancestor 70c171b origin/main` 通过。
+  本行原先写「均未做」**已过期**。⚠️ 规矩不变：**将来的推送仍要用户明确点名**（点名推 tag，
+  ⛔ 不用 `--tags`/`--force`）；未推送时以 `git rev-list --count origin/main..main` 现查。
 
 ---
 

@@ -223,6 +223,15 @@ def init_meta_db() -> None:
         ensure_agent_task_tables(engine)
     except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
         logger.warning(f"⚠️ agent 任务表建表失败（不影响启动，阶段 2 任务/暂停/恢复不可用）: {e}")
+    # agent_prompt_history 建表（工作台「提示词」的快照 / 回滚）。
+    # 🔴 缺表的失败形态**只在写侧发生、且可能被吞**：读当前提示词走 `prompt_templates`（照常），
+    #    只有保存/回滚会炸；而留档那一步若被上层 try/except 吞掉，就是「保存成功了、
+    #    但历史里没有旧值」⇒ 回滚在用户最需要它的时候是空的（理由详见该函数 docstring）。
+    try:
+        from .utilities import ensure_agent_prompt_history_table
+        ensure_agent_prompt_history_table(engine)
+    except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
+        logger.warning(f"⚠️ agent_prompt_history 建表失败（不影响启动，提示词快照/回滚不可用）: {e}")
     # cost_records 补 cached_tokens（成本口径 ①：prompt 前缀缓存命中的输入 token，只做展示）。
     # 🔴 这条腿失败的后果**比本文件其余所有补列腿都重**，所以文案点名后果而不只是「补列失败」：
     #    ORM 声明了这一列之后它就在**每一条**语句里（含 `_ensure_loaded()` 的 `count(*)` 探针）

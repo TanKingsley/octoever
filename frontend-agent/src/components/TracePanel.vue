@@ -11,7 +11,13 @@
        `trace` 的每一行只有 `tool/iter/args/ok/elapsed_ms/summary`，没有思考；
        思考只在实时那一轮经 SSE 推给**对话流**（`ChatView` 里那张「模型思考」卡）。
        ⇒ 面板这里按轮次摆一个"思考"区，对**历史轮次**永远只能是空的，
-       那比不做更糟：看的人会以为"模型没思考"。边界行里如实写着。 -->
+       那比不做更糟：看的人会以为"模型没思考"。边界行里如实写着。
+
+       🆕 2026-09-26：**这一轮模型说的话（正文）现在落库了**，并显示在每个轮次分组
+       标题下面（`.tp-round-say`）。⚠️ 这**没有**推翻上面那条 —— 落的是 `content`
+       （模型对外说的话），不是 `reasoning_content`（它的思考）。两者是两种东西，
+       而且看到正文那一行的人最容易把前者当成后者 ⇒ 三条注释里都刻意分成两句写
+       （模板头 / 边界行第 4 条 / 导出的 `_excluded`），⛔ 别合并回去。 -->
   <aside class="trace-panel">
     <div class="tp-head">
       <!-- 🔴 标题是「Trace 观测」，**不是**「执行轨迹」—— 2026-09-24 用户改的。
@@ -48,8 +54,11 @@
         <div>· <strong>截断 ≠ 脱敏</strong>：<code>args</code> <strong>从不脱敏</strong>（只截 160 字）；
           <code>summary</code> 截 120 字，是否脱敏取决于该能力包配没配掩码规则，未配（默认）就是原文。</div>
         <div>· 只看得到<strong>你自己的线程</strong>（服务端按租户 + 用户过滤，超管也不例外）。</div>
-        <div>· <strong>没有「模型思考」栏</strong>：思考**不落库**（只在实时那一轮推给左边对话流），
-          `trace` 的每一行也不带它 ⇒ 历史轮次无从还原。它是有意不做的，不是漏了。</div>
+        <div>· <strong>没有「模型思考」栏</strong>：思考（<code>reasoning_content</code>）**不落库**
+          （只在实时那一轮推给左边对话流），`trace` 的每一行也不带它 ⇒ 历史轮次无从还原。
+          它是有意不做的，不是漏了。
+          🆕 但每轮标题下面那行是<strong>模型说的话</strong>（落库的正文，截 200 字）——
+          那是"它打算干什么"，<strong>不是它的思考</strong>，别当成同一个东西。</div>
         <div>· <strong>严禁交付给业务操作人员查看。</strong></div>
       </div>
     </details>
@@ -91,7 +100,7 @@
 
       <template v-else>
         <!-- 「默认只看最新 + 收起历史」：默认**只渲染最后那一轮**，历史整段不渲染
-             （不是渲染成一排折叠行 —— 30 轮就是 30 行，在 340px 的栏里仍是一堵墙）。
+             （不是渲染成一排折叠行 —— 30 轮就是 30 行，在窄栏（默认 380px）里仍是一堵墙）。
              🔴 筛选一激活就自动展开全部命中（见下面那个 `watch`）：
              人点筛选是想**找**东西，把命中的行藏在折叠区后面等于"点开筛选什么都没看到"。 -->
         <button v-if="shown.length > 1" class="tp-more" @click="showAll = !showAll">
@@ -151,6 +160,24 @@
                   {{ g.fails ? ('失败 ' + g.fails) : '成功' }}
                 </span>
               </summary>
+              <!-- 🆕 这一轮模型**自己说的话**（落库的 `content`，截 200 字）——
+                   它回答的是「为什么又开了一轮」，而下面每张卡只答得出"干了什么"。
+                   🔴 位置是硬约束，只有这里对：放进 `<summary>` ⇒ 折叠起来才看得见
+                   （而这一屏的默认是展开、要的是**逐条读**）；放进下面某张
+                   `.tp-call` ⇒ 变成"某一次工具调用的附属说明"，而它属于**整轮**。
+                   ⚠️ 它是 `.tp-round` 的**直接子节点**（与下面那串卡片同级）——
+                   因此 CSS 里不能给它加 `margin-left` 缩进，否则它会看起来像
+                   某张卡的子项（缩进阶梯见 `agent.css` 里那段注释）。
+                   ⛔ 不显示 `reasoning`（思考）：它照旧不落库，也没有这个字段。 -->
+              <!-- 🆕 行首那个标签（2026-09-26 用户报「不够显目」时加的）：
+                   把"这是模型自己的话"写出来，不让读者自己推。
+                   🔴 **刻意用「模型说」而不是「思路」**：它落的是 `content`（正文），
+                   而 `reasoning`（思考）**不落库、不展示**（模板头那三处注释在守这条线）。
+                   「思路」在中文里就是 reasoning 的近义词 ⇒ 会把两件事重新搅在一起。
+                   ⛔ 别改成「思路」/「思考」/「想法」。
+                   ⚠️ 文案与样式各占一半：`.tp-say-tag` 的规则在 `agent.css`，
+                   改类名要两处一起改（只改一处 = 静默套不上样式，构建照样绿）。 -->
+              <div v-if="g.text" class="tp-round-say"><span class="tp-say-tag">模型说</span>{{ g.text }}</div>
               <div v-for="(r, j) in g.items" :key="j" class="tp-call" :class="{ fail: !r.ok }">
                 <div class="tp-call-head">
                   <span class="tp-dot"></span>
@@ -282,12 +309,33 @@ function build(m, mi) {
     const key = r.iter === null ? '?' : String(r.iter)
     let g = groups.find(x => x.key === key)
     // `idx` = **这一轮里的第几段**（出现顺序，0 基）—— 只用来选左边条的颜色。
-    if (!g) { g = { key, iter: r.iter, items: [], fails: 0, idx: groups.length }; groups.push(g) }
+    // `text` = 🆕 这一轮模型自己说的话（下面按 `iter` 从 `meta.rounds` 里并进来）；
+    // 先给空串，模板才能一律写 `v-if="g.text"`。
+    if (!g) { g = { key, iter: r.iter, items: [], fails: 0, idx: groups.length, text: '' }; groups.push(g) }
     g.items.push(r)
     // 失败数**数在分组上**（折叠面板收起时，summary 上那个"失败 N"是**唯一**
     // 还看得见的信号）。⛔ 别在模板里现算 `g.items.filter(...)` ——
     // 同一份口径出现两处，迟早只改一处。
     if (!r.ok) g.fails++
+  }
+
+  /* 🆕 每轮模型正文（`[{iter, text}]`）并进轮分组 —— 面板靠它回答
+     「**为什么又开了一轮**」（`trace` 每行只说得出这一轮"干了什么"）。
+
+     🔴 **按 `iter` 配、不是按数组下标**：`rounds` 与 `trace` 是**两条**服务端数组，
+     前者不含退化轮、不含空正文的轮、也不含工具全失败后仍给出答案的那一轮 ⇒
+     下标一定错位，而且错得**看不出来**（说明摆在第 2 轮标题下面，读的人只会
+     以为模型在第 2 轮说了那句话）。`iter` 是两边同源同值的那个号（见 `loop.py`）。
+
+     ⚠️ 找不到组的那条**丢掉**（`if (g)`）：出现在「模型说完话、第一个工具还没
+     发出去就被暂停」—— 那一轮确实一条 `trace` 都没有，而它的正文已经作为
+     **部分答案**显示在中栏了 ⇒ 这里丢掉不损失信息，反倒是凭空造一个
+     「第 N 轮 · 0 次调用 · 成功」的分组在说一句没发生过的话。
+     ⚠️ `m.meta` 判空是必须的：`done` 之前它是 `null`（进行中的轮次只有 `procs`）。 */
+  for (const e of ((m.meta && m.meta.rounds) || [])) {
+    if (!e || typeof e !== 'object' || typeof e.iter !== 'number') continue
+    const g = groups.find(x => x.key === String(e.iter))
+    if (g) g.text = e.text || ''
   }
 
   const byTool = new Map()
@@ -317,10 +365,14 @@ function build(m, mi) {
     iters: (m.meta && m.meta.iters) || 0,
     ms: (m.meta && m.meta.total_elapsed_ms) || 0,
     // 回放出来的轮次带服务端的行 id / 落库时间（`ChatView.restore` 保留了它们）
-    // ——**只进导出**，界面上不显示（340px 的栏里塞一行 UUID 只是噪音）。
+    // ——**只进导出**，界面上不显示（窄栏里塞一行 UUID 只是噪音）。
     turnId: m.turnId || '',
     createdAt: m.createdAt || '',
     rows, groups, agg, cls, statusText,
+    // 🆕 原始 `rounds`（`[{iter, text}]`）—— 界面上只经 `groups[].text` 显示，
+    // 留着它是给**导出**用：`groups[].text` 已经把那条并进去了，但导出要如实
+    // 还出服务端给的那份形状（含 `iter`），而不是让读文件的人从 DOM 结构里猜。
+    rounds: (m.meta && m.meta.rounds) || [],
     hasIssue: hasIssue(m, rows),
     unfinished: m.unfinished || '',
     err: m.err || '',
@@ -335,11 +387,14 @@ function build(m, mi) {
 function doExport() {
   const payload = {
     _warning: '内部调试数据。**严禁交付给业务操作人员查看。**',
-    _truncation: 'args 由服务端截到 160 字、summary 截到 120 字 —— 这里没有全文。'
+    _truncation: 'args 由服务端截到 160 字、summary 截到 120 字、每轮模型正文'
+      + '（rounds[].text）截到 200 字 —— 这里没有全文。'
       + 'args **从不脱敏**（短摘要是被截断的结果，不是被脱敏过）；'
       + 'summary 是否脱敏取决于该能力包的掩码配置，未配（默认）就是原文。',
     _excluded: '不含模型思考（reasoning_content）：服务端不落库，也不在 trace 里 —— '
-      + '它只在实时生成时经 SSE 推给对话流（刷新即失）。',
+      + '它只在实时生成时经 SSE 推给对话流（刷新即失）。'
+      + '⚠️ 与此**不同**：每轮的 `rounds[].text` 是模型**说的话**（正文，已落库、已截断），'
+      + '它是"这一轮打算干什么"，别把两者当成同一个东西读。',
     _scope: '本文件的 turns 是**本线程全部轮次**，与导出时面板上的筛选无关'
       + '（filter_at_export 只记录当时在看什么）。',
     _turn_id_gap: '实时生成的那几轮 turn_id / created_at 为 null：终止帧（done）不带轮次行 id，'
@@ -357,6 +412,11 @@ function doExport() {
       elapsed_ms: t.ms,
       unfinished: t.unfinished || null,
       error: t.err || null,
+      // 🆕 每个「要了工具的轮」里模型说的话（`[{iter, text}]`，服务端已截到 200 字）。
+      // ⚠️ 与 `tool_calls` **并列**而不是塞进某一条调用里：它属于整轮。
+      // 🔴 这里导的是**原始数组**（不是渲染用的 `groups[].text`）：读文件的人
+      // 要能对上服务端那一列，而不是猜这段文字挂在哪一轮上。
+      rounds: t.rounds,
       tool_calls: t.rows.map(r => ({
         tool: r.tool,
         // 0 基轮次号；`null` = 上线前的历史行没有这个字段（不是"第 0 轮"）

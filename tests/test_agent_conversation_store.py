@@ -162,6 +162,56 @@ def test_append_turn_records_trace_and_unfinished_text():
     assert (t["iters"], t["elapsed_ms"]) == (4, 999)
 
 
+def test_append_turn_records_the_rounds_and_the_rest_payload_carries_them():
+    """🆕 `rounds`（每轮模型正文）落库 + 从 REST 载荷里原样读回。
+
+    🔴 两个断言都要：**键在**（`ChatView.restore` 依赖它 —— 少键会让刷新后
+    每轮的说明全没了，而实时那一遍有）与**值对**（前端按 `iter` 归组）。
+    变异：`_turn_dict` 里去掉 `"rounds": list(row.rounds or [])` ⇒ 键断言变红。
+    """
+    s = _store("alice")
+    cid = s.create()
+    rounds = [{"iter": 0, "text": "知识库里没有，我改查业务库。"},
+              {"iter": 1, "text": "业务库只回了条数。"}]
+    s.append_turn(cid, question="问", answer="答", rounds=rounds)
+
+    t = s.turns(cid)[0]
+    assert t["rounds"] == rounds
+    assert "rounds" in t
+
+
+def test_a_legacy_row_without_rounds_reads_back_as_an_empty_list():
+    """🔴 存量行（这一列加之前落的）是 `NULL` ⇒ REST 载荷里读成 `[]`，**键仍在**。
+
+    变异：`_turn_dict` 里写成 `list(row.rounds)`（不兜 `or []`）⇒ 存量行
+    `TypeError: 'NoneType' object is not iterable` ⇒ 整个会话恢复接口 500 ⇒ 红。
+    ⚠️ `NULL`（没有这个信息）与 `[]`（有这个信息、但每轮都没说话）在**库里**
+    是两件事，到载荷这一层被有意收敛成一件 —— 见 `append_turn` 的形参说明。
+    """
+    s = _store("alice")
+    cid = s.create()
+    s.append_turn(cid, question="问", answer="答")     # 不传 rounds ⇒ 列是 NULL
+
+    t = s.turns(cid)[0]
+    assert t["rounds"] == []
+    assert "rounds" in t
+
+    # 🔴 库里必须是 **NULL**，不是 `'[]'`：这一列的可空性正是「不知道」的唯一表达。
+    # 变异：`append_turn` 里写成 `rounds=list(rounds or [])` ⇒ 这里读出 `[]`（不是 None）
+    # ⇒ 红。线上形态：将来有人按这一列统计「模型在多少轮里说了话」，存量行会被
+    # 计成"说了 0 句"，而真相是"当时根本没记"。
+    from octoever.models.agent import AgentTurn as TurnModel
+    from octoever.models.base import get_meta_session
+
+    session = get_meta_session()
+    try:
+        row = (session.query(TurnModel)
+               .filter(TurnModel.conversation_id == cid).one())
+        assert row.rounds is None, "不传 `rounds` 时列上被写了空数组 —— 「没有这个信息」丢了"
+    finally:
+        session.close()
+
+
 # ═══════════════════════════════════════════════════════════
 # 3. 🔴 回灌历史的三条护栏
 # ═══════════════════════════════════════════════════════════

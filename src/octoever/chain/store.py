@@ -8,12 +8,50 @@ import hashlib
 import logging
 import threading
 import time as _time
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import settings
 
 logger = logging.getLogger(__name__)
+
+# ── 常量 ──
+
+#: `PUT /api/v1/chains/{task_id}` 的**外部可改面**（白名单，不是黑名单）。
+#:
+#: 🔴 **为什么 `status` 不在里面**：它是**状态机**，不是用户字段。放它进来 = 允许把一条
+#: 已终结的链改回 `pending`，而 `claim_task`（本文件）的乐观锁前提正是
+#: `WHERE status IN ('pending','paused','failed','partial')`
+#: ⇒ **已终结的任务链可以被重跑**（整条 DAG 重跑一遍 = N 倍 LLM token）。
+#: `id` / `tenant_id` 同理能改写（查询按旧租户过滤、写时改新值 = 把链迁到别的租户），
+#: 而 `cursor` 是**增量续跑位置** —— 改它 = 重抽或漏抽，且两种都不报错。
+#: 链的状态只该由引擎（`engine._update_status`）与三个控制端点改写。
+#:
+#: 取值来自**实测的外部调用面**：本仓前端（`frontend-extraction` 的 `DagView.vue` /
+#: `App.vue`）对这两个端点**零调用方** —— 只调 `GET /chains/{id}`、`DELETE /chains/{id}`、
+#: `POST /chains/{id}/{action}` 与 `GET /chains/{id}/results`。⇒ 白名单按「与提取侧同构的
+#: 最小集」收，而不是按前端需求收（没有需求可依据）。
+#: 将来要给外部开新的可改字段，**在这里加一个键并补一条用例**，⛔ 别放宽成黑名单。
+#:
+#: ⚠️ 白名单**只在路由层生效**（`update_task(..., allowed_fields=CHAIN_TASK_EDITABLE_FIELDS)`）：
+#: 同一方法的内部调用者（`routes_chains.py` 建任务后回写 `total_count`/`pending_count`、
+#: 引擎与调度器写 `status`/`progress_pct`/`cursor`/`schedule_history` 等十余个字段）
+#: **正当需要**写这些键，把白名单写死在 store 的默认值里 = 打断内部调用（且是**静默**的）；
+#: 写成宽名单 = 洞没堵上。
+CHAIN_TASK_EDITABLE_FIELDS = frozenset({"name", "exec_settings"})
+
+#: `POST /api/v1/chains/{task_id}/results/{result_id}` 的**外部可改面**。
+#:
+#: 🔴 **`status` 在这里是正当要写的**（与 `CHAIN_TASK_EDITABLE_FIELDS` 相反）：这个端点的
+#: 语义是「人工修正单条结果」—— 修正完要把该条标成 `success`，否则它在结果列表里
+#: 永远显示为失败/待处理。⇒ 它是**单条结果**的状态，不是任务的状态机
+#: （后者才是重跑的入口，见上一个常量）。
+#: `id` / `task_id` / `tenant_id` 照样必须在名单外 —— 它们能改写主键与归属。
+#:
+#: ⚠️ 链结果与提取结果**是同一张表** `ExtractionResult`（`task_type` 区分）
+#: ⇒ 这里的取值与 `extraction/store.py::RESULT_EDITABLE_FIELDS` 保持逐字一致是有意的。
+CHAIN_RESULT_EDITABLE_FIELDS = frozenset({"extracted", "raw_response", "status", "saved_to_db"})
 
 # ── 数据模型 ──
 
@@ -274,31 +312,17 @@ class ChainStore:
             self._tasks[task.id] = task
         return task
 
-    def update_task(self, task_id: str, data: dict) -> ChainTask | None:
-        """🔴 **登记在案、本批不修**：本方法与 `extraction/store.py::update_task`
-        是同一款实现的兄弟 —— 同样把 `data` 里每个键无条件 `setattr` 到 ORM 行
-        （只过滤 `hasattr(row, k) and not k.startswith("_")`）⇒ **同一个缺口**。
-        `ChainTask` 有 `status` 与 `tenant_id` 两列（`models/chain.py:16/22`），
-        而 `claim_task`（本文件 :326）的乐观锁前提正是
-        `status IN ('pending','paused','failed','partial')`
-        ⇒ 改 `status` 能**重跑已终结的任务链**，改 `tenant_id` 能**把链迁租户**。
+    def update_task(self, task_id: str, data: dict,
+                    allowed_fields: Collection[str] | None = None) -> ChainTask | None:
+        """按 `data` 更新任务行 + 内存副本（与 `ExtractionStore.update_task` 同构）。
 
-        🔴 **缺口是外部可达的**（别以为它只在内部）：`routes_chains.py:265`
-        `PUT /api/v1/chains/{task_id}` 把 `await request.json()` **原样**转给本方法，
-        同一形状的还有 `:400` `POST /api/v1/chains/{task_id}/results/{result_id}`
-        → `update_result`。当前 SPA 不调这两个端点（DagView 只用 GET / `/{action}` POST），
-        但任何 analyst 角色持 JWT 就能直接打 —— 「前端不用」不是一道门。
-        ⇒ 提取侧那两个已经堵了（C 批 #1 / #1b），**链侧这两个是同一批债的余项**。
-
-        ⛔ **之所以仍然不在这里顺手改**：本批 #1 的白名单判据落在**路由层**
-        （store 侧只加 `allowed_fields`），而链侧的可改面要与链的编辑语义一起定
-        （前端现在不改链任务，白名单该收成什么没有依据）；两处循环同判据、
-        外加一条"内层默认 `None`"的用例，是一整套独立工作。
-        **别只搬签名**：`allowed_fields` 在一个**没有路由层传值**的地方永远是
-        `None` ⇒ 看着修了、一行行为都没变（那是比不修更坏的假绿）。
-
-        🆕 **下一个批次：照 `PUT /extraction/tasks/{id}` 的样子做**
-        （常量 + store 两侧循环同判据 + 路由层白名单 400 且点名 + 四类用例）。
+        🔴 `allowed_fields`：**外部调用方必须传** `CHAIN_TASK_EDITABLE_FIELDS`（见那个常量
+        的注释 —— 为什么 `status` / `tenant_id` / `cursor` 必须在名单外）。
+        `None` = 不限制 ⇒ **只有内部调用者可以用**（`routes_chains.py` 建任务后回写
+        计数、引擎 / 调度器写 status/progress/cursor/schedule_history 等），
+        它们正当需要写十余个字段。
+        ⚠️ 这里的两处循环（ORM 行 + 内存副本 `self._tasks`）**必须用同一份判据** ——
+        只改一处会让「库里改了、界面还是旧的」（或反过来），且**不报错**。
         """
         from ..models.base import get_meta_session
         from ..models.chain import ChainTask as CT
@@ -313,6 +337,8 @@ class ChainStore:
             if not row:
                 return None
             for k, v in data.items():
+                if allowed_fields is not None and k not in allowed_fields:
+                    continue
                 if hasattr(row, k) and not k.startswith("_"):
                     setattr(row, k, v)
             session.commit()
@@ -326,6 +352,8 @@ class ChainStore:
             t = self._tasks.get(task_id)
             if t:
                 for k, v in data.items():
+                    if allowed_fields is not None and k not in allowed_fields:
+                        continue
                     if hasattr(t, k) and not k.startswith("_"):
                         setattr(t, k, v)
                 return t
@@ -643,16 +671,14 @@ class ChainStore:
         finally:
             session.close()
 
-    def update_result(self, task_id: str, result_id: str, data: dict) -> bool:
-        """🔴 **登记在案、本批不修**（与上面 `update_task` 同一条；见那里的完整理由）。
+    def update_result(self, task_id: str, result_id: str, data: dict,
+                      allowed_fields: Collection[str] | None = None) -> bool:
+        """按 `data` 更新单条结果（与 `ExtractionStore.update_result` 同构）。
 
-        同样无白名单：`data` 里每个键直接 `setattr` 到 ORM 行 ⇒ 可改写 `id` /
-        `task_id` / `tenant_id`。而且这里操作的是**同一张表** `ExtractionResult`
-        （`models/extraction.py`，链与提取共用）⇒ 改 `tenant_id` 与提取侧 #1b
-        是**完全同一件事**。
-        外部面：`routes_chains.py:400` `POST /api/v1/chains/{task_id}/results/{result_id}`
-        把 `await request.json()` 原样转进来（SPA 当前不调它，但端点可达）。
-        🆕 修法与 `POST /extraction/tasks/{id}/results/{rid}` 逐字同构。
+        🔴 `allowed_fields`：**外部调用方必须传** `CHAIN_RESULT_EDITABLE_FIELDS`（见该常量）。
+        `None` = 不限制 ⇒ 只给内部调用者（引擎重跑回写整个结果 dict、落库标记等）。
+        ⚠️ 这里操作的 `ExtractionResult` 与提取共用同一张表 ⇒ 白名单必须堵住
+        `id` / `task_id` / `tenant_id`（改写主键与归属）。
         """
         from ..models.base import get_meta_session
         from ..models.extraction import ExtractionResult as ER
@@ -667,6 +693,8 @@ class ChainStore:
             if not row:
                 return False
             for k, v in data.items():
+                if allowed_fields is not None and k not in allowed_fields:
+                    continue
                 if hasattr(row, k):
                     setattr(row, k, v)
             session.commit()

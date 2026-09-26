@@ -115,6 +115,42 @@ _HISTORY_FRAME = """以下是本对话**先前轮次**的历史记录，供你�
 - 若历史里的结论与本轮工具返回的证据冲突，**以本轮证据为准**，并说明口径变了。"""
 
 
+#: 🆕 运行时追加的**行为指示** —— 让模型在每一轮工具调用前先说一句中文。
+#:
+#: ## 为什么必须有它（实测，不是推断）
+#:
+#: `rounds` 那一列落的是**这一轮模型自己说的话**（`content`）。但
+#: `deepseek-v4-flash` 在「要工具的那一轮」**绝大多数时候不写正文** —— 它的
+#: 想法全在 `reasoning_content` 里。同一套隔离装置（真模型 + 假工具 + 假 store）
+#: 实测：**9 个工具轮里 8 个 `content` 是空串**（约 83%），而 `reasoning_content`
+#: 每次都非空。⇒ 没有这句指示时，Trace 面板的「每轮说明」**约 83% 是空的**，
+#: 用户看到的就是「为什么这一轮没有解释」——正是这个功能要回答的问题本身。
+#:
+#: 断言这句话的效力必须有**端到端**装置（真模型 + 假工具 + 假 store），⛔ 不要用假 LLM
+#: 去钉它：假 LLM 的 `content` 是测试自己造的，恒非空 ⇒ 那种用例**永远绿**，零信息量。
+#: ⚠️ 这套端到端装置**刻意没有进仓**（它要真调模型、要花 token 且结果依分布而非确定），
+#: 所以这里只能给出口径，不能指一个文件 —— 别照抄"见 tests/xxx.py"。
+#: 进仓的是**接线**那半条（那句指示有没有进请求体、进的是不是同一条 system）：
+#: `tests/test_agent_mcp_catalog.py::test_round_narration_shares_the_same_system_message`。
+#:
+#: ## 为什么在**运行时拼**、而不是写进种子提示词
+#:
+#: 与 `_tool_catalog` 逐字同一条理由：`_AGENT_SYS` 是**客户资产**（管理员能在后台改、
+#: 有快照与回滚），存量部署的库里已经有那段旧文本 —— 去改种子等于**替客户改资产**，
+#: 且改了只对**新种子**的部署生效。所以追加在运行时拼、拼进**同一条** System message
+#: （多 system message 在各家 OpenAI 兼容网关上的接受度不一，见 `_tool_catalog`）。
+#:
+#: ## ⚠️ 措辞是实测调出来的，改一个字都要重测
+#:
+#: 这两句是 A/B 出来的（现状 17% 命中 → 加指示 100%），且**合并措辞单独复测过**
+#: （8 个工具轮 → 8 条说明、全中文、无空文本）。换措辞、换语序、删括号里的那句
+#: 「会显示给用户看」，都要重跑那套端到端验证 —— 模型对措辞的反应不是可推导的。
+#: 中文那句（「请始终用中文进行思考」）是**用户拍板**的：思考本身不落库、不展示，
+#: 但要求中文能让整轮的语感一致。
+_ROUND_NARRATION = ("\n\n请始终用中文进行思考。在调用任何工具之前，先用一句简短的中文说明"
+                    "你这一步要做什么（这句话会显示给用户看）。")
+
+
 # ═══════════════════════════════════════════════════════════
 #  LLM 构造
 # ═══════════════════════════════════════════════════════════
@@ -143,6 +179,24 @@ def _build_agent_llm(ctx: ToolCtx, specs: list[ToolSpec]):
     return llm
 
 
+#: 辅助提示词在模板表里的**裸 key**（完整 id 是 `{key}_{md5(tenant)[:6]}`，
+#: 由 `api/deps.py::aux_template_id` 算）。⚠️ 读侧（本文件）与写侧
+#: （`api/routes_agent.py` 的三个 `/agent/prompt*` 端点）**必须用同一个 key**，
+#: 否则漂移形态是"保存成功了但模型用的是旧的"。⛔ 别在别处再写一遍这个字面量。
+AGENT_SYS_PROMPT_KEY = "agent_default"
+
+
+def agent_default_prompt() -> str:
+    """内置的**种子原文** —— 即 `_AGENT_SYS` 的唯一对外出口。
+
+    给调试工作台用：面板要能显示"内置原文"并让用户保存回它（= 恢复出厂提示词）。
+    ⛔ **不要**让路由层直接 import `_AGENT_SYS`（下划线私有名跨模块引用会让"谁在用
+    这份文本"没法 grep），也**不要**在路由层复制一份 —— 两份原文的漂移形态是
+    "用户点了恢复默认，恢复到的是一份过期的旧文"。
+    """
+    return _AGENT_SYS
+
+
 def _agent_sys_prompt(tenant_id: str) -> str:
     """可编辑的系统提示词（管理员能在后台改），缺失则惰性种子化。
 
@@ -151,7 +205,7 @@ def _agent_sys_prompt(tenant_id: str) -> str:
     """
     from ..api.deps import get_aux_prompt
 
-    return get_aux_prompt(tenant_id, "agent_default", _AGENT_SYS)
+    return get_aux_prompt(tenant_id, AGENT_SYS_PROMPT_KEY, _AGENT_SYS)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -490,9 +544,38 @@ def _brief_args(args: dict, limit: int = 160) -> str:
     return _brief_text(" | ".join(f"{k}={v}" for k, v in args.items()), limit)
 
 
+#: 每轮模型正文落库时的截断长度（`rounds` 那一列的 `text`）。
+#: ⚠️ **比 `summary` 的 120 宽**，它俩是两种东西：`summary` 是工具**输出**的摘要，
+#: 而这一格是**为什么又开了一轮**的原话，要容得下一两句（「知识库里没查到，我改查业务库」）。
+#: 200 字在 340px 的 Trace 栏里约 5~8 行；再宽就不是一句话而是一堵墙。
+#: ⚠️ 与 `_brief_text` 一样**只截断、零掩码** —— 它是模型自己写的话，
+#: 里面可能复述了业务数据，这个口径与 `args` 一致（面板的边界行里有说明）。
+_ROUND_TEXT_MAX = 200
+
+
 def _brief_text(text: str, limit: int = 120) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _note_round(rounds: list[dict], iter_no: int, text: str) -> None:
+    """给第 `iter_no` 轮记一条「模型**当时说了什么**」（`rounds` 那一列的一行）。
+
+    调用点有三处：本轮工具全部跑完之后（正常路径）、以及 `TimeoutError` / `_Paused`
+    两个 `except` 里的补记 —— 那两个补记的存在理由是**用户正盯着的那一轮，
+    恰恰是唯一走不到正常 append 点的那一轮**（超时与暂停都发生在轮中途）。
+
+    - **空正文不记**：一轮只要了工具、一句话没说，是很常见的形状。存一条 `""`
+      只会让 JSON 变大，并在面板里渲染一个空 div。
+    - **同 `iter` 只留一条**（upsert）：三个调用点里有两个是按「缓冲区属于哪一轮」
+      **推断**出来的，推断可能对同一轮触发两次；同一轮出现两条互相矛盾的说明，
+      比少一条说明更坏（读的人会以为模型改口了）。
+    """
+    text = _brief_text(text, _ROUND_TEXT_MAX)
+    if not text:
+        return
+    rounds[:] = [r for r in rounds if r.get("iter") != iter_no]
+    rounds.append({"iter": iter_no, "text": text})
 
 
 # ═══════════════════════════════════════════════════════════
@@ -877,7 +960,8 @@ async def _race_tool_call(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
 
 
 def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
-                      iters: int, question: str, ctx: ToolCtx) -> dict:
+                      iters: int, question: str, ctx: ToolCtx,
+                      rounds: list[dict] | None = None) -> dict:
     """攒断点快照的 payload。**这是快照格式的唯一定义处**（`models/agent.py` 里那份
     是给人读的副本，改这里要同步那边）。
 
@@ -887,7 +971,8 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
      "tool_names":[...],   # 断点时的工具集
      "iters":     N,       # 断点发生在第几轮（= 里面那个 `i + 1`）
      "question":  "...",   # 让 payload 自解释，排障时不依赖任务行还在不在
-     "ctx":       {...}}   # 🆕 当初那次提问的服务端口径（数据源 / 脱敏 / 行数上限 / as_of）
+     "ctx":       {...},   # 🆕 当初那次提问的服务端口径（数据源 / 脱敏 / 行数上限 / as_of）
+     "rounds":    [...]}   # 🆕 每轮模型正文 `[{iter, text}]`（暂停前那几轮的说明）
     ```
 
     🔴 **存的是「最终字节」**：`steps[].out_final` 里放的是**已经 `_truncate` 且
@@ -905,6 +990,12 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
 
     ⚠️ `tool_names` 也存：恢复时工具可能已被停用，要**如实告诉模型「这个工具现在没了」**
     （不假装还在）。
+
+    🆕 `rounds` 也存（**纯展示**，恢复时会被下一个 `run_agent` 读回来接着用）：暂停**不写**
+    `agent_turns` 行（`runner.py` 的 `if not signal.hit`），暂停前那几轮的正文**只在这里**
+    ⇒ 不存的话，恢复过的轮次在面板上前面几轮永远没有解释，而没暂停过的有。
+    ⚠️ 它是**唯一**一个「形状不对也不 fail-closed」的键：读侧判型失败只记 warning 当空
+    （理由见 `run_agent` 恢复分支那段注释）—— 别按 `messages`/`steps` 的尺子把它也弄成 `SnapshotCorrupt`。
     """
     from dataclasses import asdict
 
@@ -917,12 +1008,13 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
         "iters": iters,
         "question": question,
         "ctx": asdict(ctx),
+        "rounds": list(rounds or []),
     }
 
 
 def _save_checkpoint(store, task_id: str, messages: list, steps: list[dict],
                      tool_names: list[str], iters: int, question: str,
-                     ctx: ToolCtx) -> None:
+                     ctx: ToolCtx, rounds: list[dict] | None = None) -> None:
     """落快照。**存不下也要让暂停照常完成**（记 warning 就够）。
 
     ⚠️ 反过来说：存不下 ⇒ 这次暂停**恢复不了**（恢复端点会因为没有断点返回 409，
@@ -930,7 +1022,7 @@ def _save_checkpoint(store, task_id: str, messages: list, steps: list[dict],
     """
     try:
         store.save_checkpoint(task_id, _snapshot_payload(
-            messages, steps, tool_names, iters, question, ctx))
+            messages, steps, tool_names, iters, question, ctx, rounds))
     except Exception as e:  # noqa: BLE001 —— 见 docstring
         logger.warning(f"[agent] 断点快照落库失败（任务 {task_id}，将无法恢复）：{e}")
 
@@ -1022,7 +1114,12 @@ async def run_agent(question: str, ctx: ToolCtx, *,
 
     Returns:
         `{answer, agent_trace, tools_available, note, unfinished, iters, elapsed_ms,
-        max_iters, paused, pause_kind}`
+        max_iters, total_timeout_ms, rounds, paused, pause_kind}`
+
+        🆕 `rounds` = 每个「要了工具的轮」里**模型自己说的话** `[{iter, text}]`，与
+        `agent_trace` 每行的 `iter` 同源 ⇒ 面板把两者按 `iter` 并成一栏，回答
+        「**为什么又开了一轮**」。🔴 落的是正文（`content`）**不是思考**
+        （`reasoning_content` 照旧不落库、照旧不做视图），且**绝不回灌**给模型（见返回处注释）。
 
     🔴 **本函数不写审计**（审计由端点写，因为要带上 API Key id / IP）——
     但它保证「一次 run_agent = 一次审计」是可做到的：`record=False` 让工具内部
@@ -1074,6 +1171,11 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     #: ⚠️ 恢复时下面那一支会把它整个换成快照里的那份（**不是追加**）。
     steps: list[dict] = []
     trace: list[dict] = []
+    #: 🆕 **每个「要了工具的轮」里模型自己说的话**：`[{"iter": 0, "text": "…"}]`。
+    #: 面板靠它在每轮分组里回答「**为什么又开了一轮**」—— `trace` 只能说这一轮干了什么。
+    #: 🔴 `iter` 与 `trace` 行长**同源同值**（都取自循环那个 `i`），面板按 `iter` 归组。
+    #: ⚠️ 下面恢复分支会把它换成快照里的那份（**不是追加**），见那里。
+    rounds: list[dict] = []
     # 🆕 阶段 2：控制面只在「有任务行」时启用。空 ⇒ 下面每一处 K 点都是常量跳过的
     # no-op，老路径（建行失败的降级 / 阶段 1 的调用方）行为逐字不变。
     # 🔴 **必须在恢复分支之前**：那个分支要用它决定**要不要去读人工决定**
@@ -1093,10 +1195,41 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         messages, steps, start_iter = await _prepare_resume(
             resume_from, specs, ctx, emit, trace, decisions)
         _note_gone_tools(messages, resume_from.get("tool_names") or [], tool_names)
+        # 🆕 暂停前那几轮的正文**只在快照里**（暂停那一轮不落 `agent_turns` 行 ——
+        # 只有恢复跑完才写一行，见 `runner.py` 的 `if not signal.hit`）⇒ 不接过来
+        # 就等于「恢复过的轮次前面几轮永远没有解释」。
+        # ⛔ **不用 `or []`**：快照是 JSON，一个「真值但不是 list」的值（比如 dict）
+        # 会一路活到下面第一次 `rounds.append` 才炸成 `AttributeError`，
+        # 而那已经是**恢复跑了一半**的时候了。这里当场判型。
+        # 🔴 形状不对 ⇒ **记 warning + 当空，不抛 `SnapshotCorrupt`**：这一列是**纯展示**的，
+        # 为它让一个本来能恢复的任务 `failed`（用户丢掉暂停下来的那次工作），
+        # 代价远大于收益。⚠️ 这与 `_prepare_resume` 对 `messages`/`steps` 的 fail-closed
+        # 是**两条不同的尺子**，判据是「错了会不会编造事实/破坏上下文」—— 会，才 fail-closed；
+        # 这一列错了最坏只是面板少一行说明。两条尺子都写在注释里，别互相"统一"。
+        raw_rounds = resume_from.get("rounds")
+        if isinstance(raw_rounds, list):
+            rounds = [r for r in raw_rounds if isinstance(r, dict)]
+            if len(rounds) != len(raw_rounds):
+                logger.warning("[agent] 快照里的 rounds 有条目不是对象，已丢弃那些条目")
+        elif raw_rounds is None:
+            rounds = []          # 加这一列之前的老快照：正常情况，不是异常
+        else:
+            # ⚠️ 不做 `len(raw_rounds)` 之类的探测 —— 这里拿到的是 JSON 反序列化的任意值，
+            # 对 int/str 取 len 会自己抛异常，把「记个 warning」变成「任务 failed」。
+            logger.warning(f"[agent] 快照里的 rounds 形状非法（{type(raw_rounds).__name__}），"
+                           "按空处理（只影响 Trace 面板每轮的说明，不影响作答）")
+            rounds = []
     else:
-        # 🔴 工具目录拼在**同一条** system content 之后（见 `_tool_catalog` 的 docstring）：
-        # 没有外部工具时它是空串 ⇒ content 与加这个功能之前逐字节一致。
-        messages = [SystemMessage(content=_agent_sys_prompt(ctx.tenant_id) + _tool_catalog(specs))]
+        # 🔴 工具目录与那句行为指示都拼在**同一条** system content 之后
+        # （理由分别见 `_tool_catalog` / `_ROUND_NARRATION` 的 docstring）。
+        # ⚠️ 与更早版本的**唯一**有意差异：`_ROUND_NARRATION` 恒非空 ⇒
+        # 「没有外部工具时 content 与加这个功能之前逐字节一致」这句话**已不成立**，
+        # 别再照抄（它此前为真，是因为当时只有 `_tool_catalog` 这一个追加项）。
+        # ⚠️ **恢复路径不经过这里**（`messages` 来自快照）：加这句话之前落的快照里
+        # 没有它 ⇒ 那些轮仍可能没有正文。改不了，如实记着即可。
+        messages = [SystemMessage(content=(_agent_sys_prompt(ctx.tenant_id)
+                                           + _tool_catalog(specs)
+                                           + _ROUND_NARRATION))]
         start_iter = 0
     # 多轮上下文：`Human(问句) / AI(最终答案)` 交替，前有 `_HISTORY_FRAME` 定调。
     # 🔴 顺序是 System → [Frame → Human/AI…] → Human(本轮)。历史里**没有**工具轮次。
@@ -1116,8 +1249,11 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     max_iters = max(1, int(settings.agent_max_iters))
     total_timeout = float(settings.agent_total_timeout)
     # `full` = 本轮全文（超时交出用）；`tbuf`/`rbuf` = 尚未发射的正文/思考增量
-    # （各自攒够 `_DELTA_FLUSH` 就一起发，见 `_mk_delta_cb`）。
-    state = {"full": "", "tbuf": "", "rbuf": ""}
+    # （各自攒够 `_DELTA_FLUSH` 就一起发，见 `_mk_delta_cb`）；
+    # `cur` = **这个缓冲区属于哪一轮**（每轮开头写，见那处的注释）。
+    # 🔴 必须显式写 `dict[str, Any]`：字面量会被推导成 `dict[str, str]`，而 `cur` 是
+    # `int` ⇒ 赋值与读取两处各报一条 mypy（`scripts/lint-diff.sh` 的增量闸会红）。
+    state: dict[str, Any] = {"full": "", "tbuf": "", "rbuf": ""}
     # ⚠️ `controllable` 已在**恢复分支之前**定义（那里要用它决定读不读人工决定）。
 
     try:
@@ -1130,6 +1266,13 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                 state["full"] = ""
                 state["tbuf"] = ""
                 state["rbuf"] = ""
+                # 🆕 **本缓冲区属于哪一轮**（0 基）。上面三个 buffer 是**跨轮复用**的
+                # （每轮开头清零），所以「缓冲区里现在装的是哪一轮的话」这件事
+                # **只能靠这个变量回答**，而下面两个 `except` 里的补记正要问它。
+                # 🔴 位置在这里、不在 `iters = i + 1` 那里：K0 的抛点在 `iters` 赋值
+                # **之后**、这三行**之前** ⇒ 若在那里写，K0 暂停会把**上一轮**的正文
+                # 记到这一轮名下（重复 + 错轮），而那一轮的文字与被中断的那一轮无关。
+                state["cur"] = i
                 try:
                     acc = await _stream_round(llm, messages, _mk_delta_cb(i, emit, state))
                     _flush_delta(state, emit, i)
@@ -1230,6 +1373,17 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                     # ── K3：结果**已拿到**（快照里这条是 `done`，恢复时不必重跑）──
                     if controllable:
                         control.raise_if_requested(store, task_id)
+                # 🆕 本轮的调用**全部跑完**了 —— 记下模型当时说的话。
+                # 🔴 位置是硬约束，三选一里只有这一处对：
+                #  · 放在 K3 的 `raise_if_requested` **之前** ⇒ 那个 K 点本来是「结果已拿到，
+                #    停在这里不亏」的边界，插在它后面等于把「已跑完的这一轮」的说明
+                #    漏掉（用户看到的仍是"没有解释的那一轮"）；
+                #  · 放在内层 `for slot` **里面** ⇒ 同一轮记 N 次（`rounds` 会随工具数变长）；
+                #  · 放这里 = 一轮恰好一条，且这一轮确实是"已经完整发生过"的。
+                # ⚠️ 末轮（要工具的最后一轮）**故意也在内**：它的正文和触顶文案说的
+                # 往往是同一件事，但**面板要的是"这一轮想干什么"**，而触顶文案是
+                # 平台的话、不是模型的话。
+                _note_round(rounds, i, content)
             else:
                 unfinished = (
                     f"已达到最大工具调用轮次（{max_iters} 轮）仍未得出结论。"
@@ -1238,6 +1392,12 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     except TimeoutError:
         # 🔴 整体超时**不抛 500**：交出已生成的部分 + 明确说明，SSE 照常发 done
         logger.warning(f"[agent] 整体超时（>{total_timeout:.0f}s），返回降级结果")
+        # 🆕 补记**正被掐断的这一轮**：超时永远发生在轮中途，走不到正常那个 append 点
+        # ⇒ 不补的话，用户正盯着的那一轮恰是唯一没有解释的那一轮。
+        # 🔴 必须读 `state["full"]` 而不是 `content`：第 0 轮里超时时 `content` 还没绑定。
+        # 🔴 必须带这个守卫（理由见下面 `_Paused` 里那段，两处同一个陷阱）。
+        if state.get("cur") == iters - 1:
+            _note_round(rounds, state["cur"], state["full"])
         answer = state["full"]
         unfinished = (f"处理超时（超过 {total_timeout:.0f} 秒）。"
                       "以下是已完成部分的回答，可以追问以继续。")
@@ -1245,7 +1405,18 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 🆕 阶段 2：**被暂停不是失败** —— 走「正常返回」这条路，把已生成的部分答案
         # 与断点一起交出去。🔴 这里**不发任何终止事件**：终局由 `runner._emit_terminal`
         # 按 `signal.hit` 决定发 `paused` 还是 `done`（本函数根本不认识 SSE 阶段表）。
-        _save_checkpoint(store, task_id, messages, steps, tool_names, iters, question, ctx)
+        # 🆕 补记**被暂停的这一轮**（同超时那条：暂停也发生在轮中途）。
+        # 🔴 守卫 `state["cur"] == iters - 1` 是**必须的**，别以为 `state["cur"]` 就是答案：
+        # K0 的抛点在 `iters = i + 1`(:1202) **之后**、`state["cur"] = i`(:1212) **之前**
+        # ⇒ 在那里暂停时 `state["cur"]` 仍指着**上一轮**、`state["full"]` 也还是**上一轮的全文**
+        # ⇒ 裸记 = 把上一轮的话安到这一轮头上（错轮 + 与已记的那条重复但轮号不同，
+        # upsert 按 `iter` 去重**拦不住**它）。相等才说明「缓冲区装的正是被中断的这一轮」。
+        # ⚠️ 三种暂停（终止 / 等人工确认 / 暂停）都走这里 —— 三者被中断的那一轮
+        # 都同样需要一条说明，所以**不按 `p.kind` 分叉**。
+        if state.get("cur") == iters - 1:
+            _note_round(rounds, state["cur"], state["full"])
+        _save_checkpoint(store, task_id, messages, steps, tool_names, iters, question, ctx,
+                         rounds)
         logger.info(f"[agent] 第 {iters} 轮被平台中断（{p.kind}），已落断点："
                     f"steps={len(steps)} done={sum(1 for s in steps if s['state'] == STEP_DONE)}")
         answer = state["full"]
@@ -1270,6 +1441,16 @@ async def run_agent(question: str, ctx: ToolCtx, *,
             "iters": iters,
             "elapsed_ms": elapsed_ms,
             "max_iters": max_iters,
+            # 🆕 本轮实际用的**总预算**（毫秒）。与 `max_iters` **同一条理由、同一批次**：
+            # 统计侧判「这轮是不是超时结束的」要拿 `elapsed_ms` 与它比，而
+            # `agent_total_timeout` 是**设置**（读时现取 ⇒ 配置一改，历史行的判定语义就变）。
+            # 🔴 单位是**毫秒**（列名带单位）；设置项是**秒**，这里乘 1000。
+            "total_timeout_ms": int(total_timeout * 1000),
+            # 🆕 每轮模型正文（`[{iter, text}]`）—— 面板按 `iter` 归到轮分组里，
+            # 回答「**为什么又开了一轮**」（`agent_trace` 只说得清"干了什么"）。
+            # ⚠️ 暂停这条路上它是**残缺**的：暂停那一轮的正文要等恢复跑完、写
+            # `agent_turns` 行时才补齐（暂停不写轮次行），前端那份靠快照接力。
+            "rounds": rounds,
             "paused": True,
             "pause_kind": paused_kind,
         }
@@ -1302,4 +1483,18 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 而「是轮次不够」与「是模型故障」的处置方向**相反**（前者加轮次、后者查模型）。
         # ⚠️ 存量轮次的这一列是 `0` = **未知**，读侧不许当 0 参与分桶。
         "max_iters": max_iters,
+        # 🆕 本轮**实际**用的总预算（毫秒）—— `max_iters` 的孪生列，理由逐字同上：
+        # `agent/stats.py` 判「超时结束」要拿 `elapsed_ms` 比它，⛔ 别再回头取
+        # `settings.agent_total_timeout`（那会让历史行的判定随配置漂移）。
+        # 🔴 单位毫秒（列名带单位）；设置项 `agent_total_timeout` 是秒。
+        # ⚠️ 存量轮次这一列是 `0` = **未知**，读侧**不许**参与比较（见列注释）。
+        "total_timeout_ms": int(total_timeout * 1000),
+        # 🆕 每个「要了工具的轮」里模型自己说的话：`[{"iter": 0, "text": "…"}]`。
+        # `iter` 与 `agent_trace` 每行的 `iter` **同源同值**（都取自循环那个 `i`）⇒
+        # 面板按它归组；`text` 已按 `_ROUND_TEXT_MAX` 截断。
+        # ⚠️ 最后那个退化轮（没要工具、正文即答案）**不在内**（它没有轮分组可挂）；
+        # 空正文的轮也不在内。读侧别把"缺一条"当成"这一轮没发生过"。
+        # 🔴 它是**纯展示**数据：**绝不回灌**给模型（`history()` 只读 question/answer），
+        # 当成 assistant 消息喂回去等于给 `_HISTORY_FRAME` 堵上的那个注入口子洗白。
+        "rounds": rounds,
     }

@@ -86,7 +86,11 @@ MODULE_BUILTINS = {
               # （见 `test_builtin_tools_declare_repeatability_explicitly` 的两档断言）。
               "crawl_run"],
 
-    "extraction": ["extraction_configs_list"],
+    "extraction": ["extraction_configs_list",
+                   # 🆕 P0b：**第三个写工具**。阻塞项是 R5（建任务端点无幂等 ⇒ 重发
+                   # 翻倍 token），已于 v0.121.0 修好才发的。同样：`needs_approval=True`
+                   # 且 `write_op="create"` 两条都满足才装配得上。
+                   "extraction_run"],
 }
 
 #: `nl2sql` 开、空间没有停用任何工具时装配出来的那一档（历史用例按它写）。

@@ -8,9 +8,22 @@ import time as _time
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from ..chain.store import ChainTask, DAGPolicy, get_chain_store, _now
+from ..chain.store import (
+    CHAIN_RESULT_EDITABLE_FIELDS,
+    CHAIN_TASK_EDITABLE_FIELDS,
+    ChainTask,
+    DAGPolicy,
+    get_chain_store,
+    _now,
+)
 from ..extraction.engine import get_extraction_engine
-from ._shared import build_sse_event_stream, export_results, save_results_to_db, sse_response
+from ._shared import (
+    build_sse_event_stream,
+    export_results,
+    read_json_object,
+    save_results_to_db,
+    sse_response,
+)
 from .routes_extraction_utils import _require_role, _log, get_tenant
 
 logger = logging.getLogger(__name__)
@@ -265,9 +278,25 @@ async def create_chain_task(request: Request):
 
 @router.put("/{task_id}")
 async def update_chain_task(task_id: str, request: Request):
+    """改名 / 改执行设置。**只认白名单里的键**（`CHAIN_TASK_EDITABLE_FIELDS`）。
+
+    🔴 此前这里是 `body = await request.json()` 原样转给 store ⇒ `status` / `tenant_id` /
+    `cursor` 都能写（改 `status` 能重跑已终结的链、改 `tenant_id` 能把链迁租户）。
+    与 `PUT /api/v1/extraction/tasks/{id}`（`routes_extraction_task.py`）逐字同构。
+    """
     _require_role(request, "analyst")
-    body = await request.json()
-    result = get_chain_store(get_tenant(request)).update_task(task_id, body)
+    # ⚠️ 空体 / 数组 / 字符串一律 400（见 `_shared.read_json_object`）——
+    # 裸 `await request.json()` 在这些形状下会抛 500 / 把键集算错。
+    body = await read_json_object(request)
+    unknown = sorted(set(body) - CHAIN_TASK_EDITABLE_FIELDS)
+    if unknown:
+        raise HTTPException(status_code=400,
+                            detail=f"不支持更新这些字段：{unknown}"
+                                   f"（本端点只接受 {sorted(CHAIN_TASK_EDITABLE_FIELDS)}）")
+    # ⚠️ 白名单检查必须排在 404 之前：先探存在性会把"这个键能不能改"这个问题
+    # 变成一个 404，调用方无法区分"任务不存在"和"字段不允许"。
+    result = get_chain_store(get_tenant(request)).update_task(
+        task_id, body, allowed_fields=CHAIN_TASK_EDITABLE_FIELDS)
     if not result:
         raise HTTPException(status_code=404, detail="任务链不存在")
     logger.info(f"更新链任务: id={task_id[:12]} fields={list(body.keys())}")
@@ -400,10 +429,21 @@ async def get_chain_result(task_id: str, result_id: str, request: Request):
 
 @router.post("/{task_id}/results/{result_id}")
 async def update_chain_result(task_id: str, result_id: str, request: Request):
-    """手动修正单条结果。"""
+    """手动修正单条结果。**只认白名单里的键**（`CHAIN_RESULT_EDITABLE_FIELDS`）。
+
+    与 `POST /api/v1/extraction/tasks/{id}/results/{rid}` 逐字同构；`status` 在结果侧
+    **是正当要写的**（修正完要把该条标成 success），名单外的 `id` / `task_id` /
+    `tenant_id` 能改写主键与归属。
+    """
     _require_role(request, "analyst")
-    body = await request.json()
-    ok = get_chain_store(get_tenant(request)).update_result(task_id, result_id, body)
+    body = await read_json_object(request)
+    unknown = sorted(set(body) - CHAIN_RESULT_EDITABLE_FIELDS)
+    if unknown:
+        raise HTTPException(status_code=400,
+                            detail=f"不支持更新这些字段：{unknown}"
+                                   f"（本端点只接受 {sorted(CHAIN_RESULT_EDITABLE_FIELDS)}）")
+    ok = get_chain_store(get_tenant(request)).update_result(
+        task_id, result_id, body, allowed_fields=CHAIN_RESULT_EDITABLE_FIELDS)
     if not ok:
         raise HTTPException(status_code=404, detail="结果不存在")
     _log(request, "编辑链结果", f"task={task_id} result={result_id}")

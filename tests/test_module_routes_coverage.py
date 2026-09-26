@@ -110,7 +110,7 @@ def test_every_api_route_is_classified():
             unclassified.append(path)
     assert not unclassified, (
         "以下端点既不属于任何模块、也没归入平台层 —— 新加端点请补 cost/store.py 的 "
-        f"MODULE_ROUTES 或 NON_MODULE_ROUTES：\n  " + "\n  ".join(sorted(set(unclassified)))
+        "MODULE_ROUTES 或 NON_MODULE_ROUTES：\n  " + "\n  ".join(sorted(set(unclassified)))
     )
 
 
@@ -221,7 +221,12 @@ def test_exempt_paths_all_exist():
 #: 套到新模块上会变成「为了凑数加端点」，那是把测试当成目的。
 #: 真正的不变式是下面那句「声明 == 实际」由
 #: `test_declared_gates_match_applied_gates` 承担（每一个端点都必须与归属表一致）。
-MODULE_GATE_FLOOR = {"nl2sql": 5, "extraction": 5, "crawl": 5, "agent": 13}
+#: 🆕 工作台「提示词」分组再加三个（13 → 16）：`GET /prompt`（读当前 + 内置原文 +
+#: 历史列表）、`PUT /prompt`（保存，先给旧值留档）、`POST /prompt/rollback`（回滚）。
+#: ⚠️ 写面刻意**放在 `/agent` 而不是 `/admin`**（`docs/agent-workbench-design.md` §8.4
+#: 「别在两处各放一份写面」）⇒ 它们也算进本模块的端点面，别去 `MODULE_ROUTES` 里
+#: 给 `admin` 记账。
+MODULE_GATE_FLOOR = {"nl2sql": 5, "extraction": 5, "crawl": 5, "agent": 16}
 
 
 def test_gate_covers_every_module_route():

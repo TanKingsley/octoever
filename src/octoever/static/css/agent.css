@@ -71,14 +71,15 @@ input,select,textarea,button{font-family:inherit}
 /* 🔴 `min-width:0` 与 `min-height:0` **是两回事，都要有**：
    `min-height` 服务的是「对话」屏（纵向，不加会让输入框被裁到视口外，见 `.chat-col` 那条）；
    `min-width` 服务的是工作台（横向三栏）—— 不加的话它的 `min-width:auto` 解析成
-   内容最小宽度（= 固定 340px 的右栏 + 把手），中栏就没法再被压缩，
+   内容最小宽度（= 默认 380px 的右栏 + 把手，见 `.trace-panel` 那条），中栏就没法再被压缩，
    窗口一窄就溢出、出现横向滚动条。两条各管一个轴。 */
 .chat-wrap{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column}
 .chat-head{padding:18px 24px 12px;border-bottom:1px solid var(--c-border-light);flex-shrink:0;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .chat-head h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:2px}
 .chat-head p{font-size:12px;color:var(--c-text-muted)}
-.chat-head .tools-hint{font-size:11px;color:var(--c-text-muted);text-align:right;line-height:1.7;max-width:340px}
-.chat-head .tools-hint code{font-family:var(--font-mono);font-size:10.5px;background:var(--c-surface-alt);padding:1px 5px;border-radius:4px;border:1px solid var(--c-border-light)}
+/* `.chat-head .tools-hint` 两条**已随那块 UI 一起删**（2026-09-26，用户点掉右上角
+   「本空间可用能力」那串工具名，理由写在 `ChatView.vue` 的 `.chat-head` 上方）。
+   ⛔ 别为了"将来可能用得上"留着 —— 一个没有消费者的类就是一处会腐烂的描述。 */
 
 /* 顶部告警条：工具集为空 / 会话出错 —— **不弹 toast**（用户不需据此立刻改行为），
    就地一条说明＋原因，正是爬虫/提取的既定口径。 */
@@ -399,7 +400,13 @@ input,select,textarea,button{font-family:inherit}
    不参与计算 —— **同一份数据、两屏表现相反**，所以别按那一屏的表现下结论。 */
 .chat-col{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
 
-.trace-panel{width:340px;flex-shrink:0;border-left:1px solid var(--c-border);background:var(--c-surface-alt);
+/* 🔴 这个 `width` 与 `ChatView.vue` 的 `useColumnResize(380, {min:240,max:700,dir:-1})`
+   是**同一个数**：平时是那边的**内联 style** 说了算（内联盖过样式表，而且这一栏可拖），
+   这一行只在"没挂内联宽度"时兜底，同时也是设计稿里宽度算术引用的口径
+   —— 别把它当"已经不生效的死值"随手改/删（`agent.css:74` 与「窄屏不默认展开」
+   那两处账都是按它算的）⇒ **改一处必须改另一处**（AST 脚本钉着两者相等）。
+   2026-09-26：用户要求 340 → 360 → 380（同一晚连提两次）。 */
+.trace-panel{width:380px;flex-shrink:0;border-left:1px solid var(--c-border);background:var(--c-surface-alt);
   display:flex;flex-direction:column;overflow-y:auto;padding:14px 14px 24px}
 .trace-panel .tp-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
 .trace-panel .tp-head h3{font-size:14px;font-weight:700}
@@ -527,9 +534,36 @@ input,select,textarea,button{font-family:inherit}
 /* summary 是粗体，那块状态胶囊**不跟着粗**（同一颗胶囊在外层是非粗的，
    粗起来会显得比外层的"已完成"更重，而它是下一级的信号）。 */
 .trace-panel .tp-round > summary .tp-status{font-weight:400}
+/* 🆕 这一轮模型自己说的话（`rounds[].text`，服务端已截 200 字）——
+   「为什么又开了一轮」的原话，摆在轮标题下面、工具卡上面。
+   🔴 **不设 `margin-left`**：它是轮标题的**同一层**（都是 `.tp-round` 的直接子节点），
+   加了缩进就会看起来像下面某张工具卡的子项 —— 而它属于**整轮**。
+   ⚠️ 因此它落在缩进阶梯的 **12** 档（父层 padding-left 9 + 左边条 3），
+   与 `.tp-round-n` 那个轮号对齐；下面那串卡片才是 20 档。
+   🆕 2026-09-26 用户报「有展示了，但**不够显目**」。🔴 根因**不是"不够粗"** ——
+   它当时与 `.tp-args` / `.tp-sum` **完全同款**（11px + `--c-text-secondary`）
+   ⇒ 读起来像"又一条工具元数据"，而不是"模型说的话"。要跳出来只有一条路：
+   让它**变成另一种东西**。现在借用本轮已有的 `--rc`（就是左边条那个色）
+   做 8% 底 + 3px 左条，正文提到主文色，行首加「模型说」标签。
+   ⚠️ 底色**刻意只用 8%**：再重就与工具卡（`--c-surface` + 边框）抢层级。
+   ⛔ 别退回"同款 11px 灰字"，那是被明确否掉的形态。 */
+.trace-panel .tp-round-say{font-size:12px;color:var(--c-text);line-height:1.6;
+  margin:3px 0 6px;word-break:break-word;border-radius:var(--radius-xs);
+  background:color-mix(in srgb,var(--rc,var(--c-border)) 8%,transparent);
+  border-left:3px solid var(--rc,var(--c-border-light));padding:5px 8px}
+/* 🆕 「模型说」标签：把"这是模型自己的话"**直接写出来**，不让读者自己推。
+   🔴 **刻意不叫「思路」**：这个面板**不展示** `reasoning`（思考）是当初明确划的一条线
+   （见 `TracePanel.vue` 模板头那三处注释）。而「思路」在中文里就是 reasoning 的
+   近义词 ⇒ 那个词会把"正文"与"思考"重新搅在一起，正是那三处注释在防的错读。
+   ⛔ 别顺手改成「思路」/「思考」/「想法」。
+   ⚠️ 颜色跟本轮 `--rc` 走（与那块底色同源），换轮自动换色系；
+   深浅两种主题下都不用再覆盖一组 —— 与 `--rc` 那五档同一条理由。 */
+.trace-panel .tp-say-tag{font-size:10px;font-weight:600;letter-spacing:.4px;
+  color:var(--rc,var(--c-text-secondary));margin-right:5px}
 /* 缩进阶梯（2026-09-24 用户说"看上去还是扁平的"）：
    `.tp-sec` 栏宽 0 → 左边条 0~3 → 轮标题 12（= 3 + 下面那句 padding 9）
    → 工具卡盒 20（+8）→ 卡内文字 30（+2 边框 +8 内边距）。
+   🆕 每轮那句正文也在 12 档（它是轮标题那一层，见上面那条注释）。
    ⚠️ 卡片自己那条左边框（成功绿 / 失败红）**保留** —— 与颜色条是两个层次的东西
    （条 = 哪一轮，框 = 这一调成功没有），别为了"少一条竖线"把它去掉。 */
 .trace-panel .tp-round > .tp-call{margin-left:8px}
@@ -690,6 +724,41 @@ body.col-resizing iframe{pointer-events:none}
 /* 「（默认）」——库名后面的括注，**不是**标签：它修饰的是名字本身，
    所以 ⛔ 不能 `margin-left:auto`（会飘到行尾去修饰 id）。 */
 .cfg-kb-def{flex-shrink:0;font-size:10.5px;color:var(--c-text-muted)}
+
+/* ── 提示词预览 / 编辑 / 历史（分组 1，施工步 4）───────────────────────────
+   🔴 预览**全文回显、不截断**（种子只有 18 行）：加省略号会让人在"我到底改了哪一段"
+   上瞎猜，而这一栏的存在意义就是"让我看清模型收到了什么"。长了由 `max-height` +
+   滚动兜住 —— ⛔ 别改成 `-webkit-line-clamp`：那会在**任意位置**切断（可能切掉
+   一整段约束），而用户看不见被切掉的部分、也不知道有东西被切掉了。 */
+.cfg-prompt{margin:6px 0;padding:8px 10px;max-height:190px;overflow:auto;white-space:pre-wrap;
+  word-break:break-word;font-family:var(--font-mono);font-size:10.5px;line-height:1.75;
+  color:var(--c-text);background:var(--c-surface-alt);
+  border:1px solid var(--c-border-light);border-radius:var(--radius-xs)}
+.cfg-acts{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:7px 0 5px}
+/* 弹窗里的编辑框：`.ext-sk-body` 已经有了内边距与外滚动，这里只管自己的高度与等宽。 */
+.cfg-prompt-edit{width:100%;min-height:46vh;padding:10px 12px;resize:vertical;
+  font-family:var(--font-mono);font-size:11px;line-height:1.75;
+  color:var(--c-text);background:var(--c-surface-alt);
+  border:1px solid var(--c-border);border-radius:var(--radius-xs)}
+.cfg-prompt-edit:focus{outline:none;border-color:var(--c-accent)}
+/* 历史每一行：`时间 · 作者 · [回滚]` 一行，下面一行摘要（两行而不是一行 ——
+   时间和摘要挤在一行时，长摘要会把这个行的时间顶出可视区）。 */
+.cfg-ver{padding:8px 0;border-top:1px solid var(--c-border-light)}
+.cfg-ver:first-of-type{border-top:0}
+.cfg-ver-hd{display:flex;align-items:center;gap:8px}
+.cfg-ver-time{font-family:var(--font-mono);font-size:11px;color:var(--c-text)}
+.cfg-ver-by{font-size:10.5px;color:var(--c-text-muted)}
+/* 摘要是**单行截断**（这里可以截：它是给人认版本的线索，全文点开就有）——
+   与上面 `.cfg-prompt` 的"不许截断"不矛盾，两处截的后果不一样。 */
+.cfg-ver-pv{margin-top:3px;font-size:10.5px;line-height:1.7;color:var(--c-text-muted);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* 记忆轮数（分组 4）：滑块 + 右边的数字。数字用等宽、宽度固定 ——
+   从 9 拖到 10 时标签宽度变化会把滑块的右端**推着走**，手感像"越拖越长"。 */
+.cfg-slider{display:flex;align-items:center;gap:9px;margin:7px 0 4px}
+.cfg-slider input[type=range]{flex:1;min-width:0;accent-color:var(--c-accent);cursor:pointer}
+.cfg-slider-v{flex-shrink:0;min-width:44px;text-align:right;
+  font-family:var(--font-mono);font-size:11px;color:var(--c-text)}
 
 /* ══ 任务（阶段 2：`TaskCard.vue` / `TasksView.vue` / 对话里的任务区）══════
    「事中」这一层的三个落点共用一套样式：气泡里的控制面、钉在对话下方的

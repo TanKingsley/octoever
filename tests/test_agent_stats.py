@@ -41,16 +41,17 @@ TEXT_EMPTY = "模型没有返回任何内容，请重试或换一种问法。"
 def _seed(*, unfinished: str = "", iters: int = 1, elapsed_ms: int = 1000,
           trace: list | None = None, tenant_id: str = TENANT,
           age_days: float = 0.0, created_at: datetime | None = None,
-          max_iters: int = 0) -> str:
+          max_iters: int = 0, total_timeout_ms: int = 0) -> str:
     """直接落一行 `agent_turns`。
 
     走模型而不是 `AgentConversationStore.append_turn` —— 后者把 `created_at`
     钉成"此刻"且要求先有线程，而本文件要控的是**窗口**、`iters`、`elapsed_ms`
     与 `trace` 的任意组合（`age_days` 就是为此）。
 
-    ⚠️ `max_iters` **默认 0 = 未知**，这是**存量行**的真实形态（`bb22cc33dd44`
-    之前的行都没这一列，迁移刻意不回填）⇒ 数值判据会跳过它。要测「触顶」那条路
-    必须**显式**传一个正数。
+    ⚠️ `max_iters` / `total_timeout_ms` **默认 0 = 未知**，这是**存量行**的真实形态
+    （加列之前的行都没有它们，迁移刻意不回填）⇒ 数值判据会跳过。要测「触顶」或
+    「超时」那两条路，必须**显式**传一个正数 —— 🔴 而这同时也是本文件最容易写出的
+    空用例：两个参数都吃默认值时，两条数值判据**都跳过**，用例照样绿。
     """
     import uuid
 
@@ -70,6 +71,7 @@ def _seed(*, unfinished: str = "", iters: int = 1, elapsed_ms: int = 1000,
             iters=iters,
             elapsed_ms=elapsed_ms,
             max_iters=max_iters,
+            total_timeout_ms=total_timeout_ms,
             created_at=created_at or (datetime.now() - timedelta(days=age_days)),
         )
         session.add(row)
@@ -213,13 +215,134 @@ def test_unknown_max_iters_rows_are_not_judged_and_are_reported():
 
 
 def test_timeout_text_is_not_double_counted():
-    """超时那一行的 `iters` 通常远小于上限 ⇒ 两个判据一致，不重复计数。"""
-    _seed(unfinished=TEXT_TIMEOUT, iters=2, elapsed_ms=250_000)
+    """超时那一行的 `iters` 通常远小于上限 ⇒ 两个判据一致，不重复计数。
+
+    🔴 `total_timeout_ms=` 与 `max_iters=` **同理必须显式给**：预算那一侧的数值判据
+    现在读的也是**该行落库的**值（`<= 0` = 未知 ⇒ 不参与判定）。不给的话本用例的
+    `cross_check.timeout == 1` 会变成「判不了」—— 那是另一条路（下面 `timeout_unknown`
+    那条用例）。⚠️ 这正是本仓记过的空用例形态：断言写得像是"超时被判出来了"，
+    实际因为预算未知、那一项恒 0。
+    """
+    _seed(unfinished=TEXT_TIMEOUT, iters=2, elapsed_ms=250_000,
+          total_timeout_ms=240_000)
     out = stats.overview(days=30)
     assert out["buckets"]["timeout"] == 1
     assert out["buckets"]["iters_exhausted"] == 0
     assert out["buckets"]["unfinished_total"] == 1
     assert out["cross_check"]["timeout"] == 1
+    assert out["cross_check"]["timeout_judged"] == 1
+    assert out["cross_check"]["timeout_unknown"] == 0
+
+
+def test_recorded_total_timeout_wins_over_current_settings(monkeypatch):
+    """🔴 预算那一侧的数值判据读**该行落库的**值，不是当前的 `settings.agent_total_timeout`。
+
+    与 `test_recorded_max_iters_wins_over_current_settings` **逐字同构** —— 这是
+    `AgentTurn.total_timeout_ms` 那一列存在的**唯一目的**：配置一改，历史行的
+    「超时 / 没超时」判定**不许**跟着变（前者该查"为什么这么慢 / 预算是不是给少了"，
+    后者是"正常完成"，处置方向**相反**；跟着变等于让复盘拿到一个看起来精确的错数）。
+
+    构造两行（同一 `elapsed_ms`，预算 200s / 400s ⇒ 一行超时、一行没超时），
+    然后把 `agent_total_timeout` 改成好几种值 —— 两行的判定都不许动。
+
+    变异：把 `row_budget` 换回 `float(settings.agent_total_timeout) * 1000`
+    ⇒ 下面每条都红。
+    """
+    _seed(unfinished=TEXT_TIMEOUT, elapsed_ms=250_000, total_timeout_ms=200_000)
+    _seed(unfinished=TEXT_TIMEOUT, elapsed_ms=250_000, total_timeout_ms=400_000)
+
+    for current in (60, 200, 240, 400, 999):
+        monkeypatch.setattr(settings, "agent_total_timeout", current)
+        # 🔴 先证明变异**真的生效** —— 否则 monkeypatch 静默没打上，这条用例就成了
+        # 「实现怎么写都绿」的空用例（本仓的假绿陷阱之一，见 `false-green-test-traps`）。
+        assert float(settings.agent_total_timeout) == float(current)
+
+        cc = stats.overview(days=30)["cross_check"]
+        assert cc["timeout"] == 1, (
+            f"把 agent_total_timeout 改成 {current} 之后历史判定跟着变了 —— "
+            "读侧又回去碰 settings 了"
+        )
+        assert cc["timeout_judged"] == 2 and cc["timeout_unknown"] == 0
+
+
+def test_unknown_total_timeout_rows_are_not_judged_and_are_reported():
+    """🔴 预算**未知**的行（`total_timeout_ms <= 0` = 加这一列之前的存量行）
+    ⇒ 数值判据**跳过**，且被跳过的行数**必须自报**。
+
+    与 `test_unknown_max_iters_rows_are_not_judged_and_are_reported` 同构，两条方向相反：
+    - **不许回落 `settings`**：按当前配置替存量行编一个预算，正是这列要消灭的
+      「看起来精确的错数」；
+    - **不许静默跳过**：`timeout_unknown` 不报的话，「存量行多 ⇒ `timeout` 变小」
+      会被读成「最近没有超时」，正好反了。
+
+    ⚠️ 本用例里**文案桶说超时、数值判据说判不了** —— 这个不一致是**设计**
+    （主判据是文案、数值只做交叉校验），不是 bug。
+    """
+    _seed(unfinished=TEXT_TIMEOUT, elapsed_ms=250_000)  # 不传预算 ⇒ 0 = 未知
+
+    out = stats.overview(days=30)
+
+    assert out["buckets"]["timeout"] == 1, "文案主判据不受影响"
+    cc = out["cross_check"]
+    assert cc["timeout"] == 0, "预算未知的行被当成超时了（回落了 settings）"
+    assert cc["timeout_judged"] == 0
+    assert cc["timeout_unknown"] == 1, (
+        "判不了的行数没自报 —— 读的人会把 timeout=0 读成「没有超时」"
+    )
+
+
+def test_the_configured_budget_is_reported_but_not_used_for_judging():
+    """🔴 响应里那个 `_configured` 标量**只是参照**，不许拿它解释 `timeout`。
+
+    这条钉的是**字段语义**（键名带 `_configured` 就是为了这个）：把配置值改成
+    与任何一行都无关的数，只有那个标量动、`timeout` 不动。
+    """
+    _seed(unfinished=TEXT_TIMEOUT, elapsed_ms=250_000, total_timeout_ms=200_000)
+
+    cc = stats.overview(days=30)["cross_check"]
+
+    assert cc["timeout"] == 1
+    assert cc["total_timeout_ms_configured"] == int(
+        float(settings.agent_total_timeout) * 1000)
+    # ⚠️ 反向断言：这个标量**不是** 200_000（那行的落库预算）—— 两者恰好不同，
+    # 所以「实现里悄悄把它换成落库值」也会被这条逮到。
+    assert cc["total_timeout_ms_configured"] != 200_000
+
+
+#: 🔴 「预算读的是当前配置」那一族**已经变成假话**的说法。按**语义**列举而不是
+#: 抄一整句：换一种措辞重新写出来的同一个错误，也必须被拦住。
+_STALE_BUDGET_CLAIMS = ("仍取当前值", "没有落库列", "改配置仍会", "仍会让历史行跟着变")
+
+
+def test_the_note_does_not_still_claim_the_budget_is_read_at_read_time():
+    """🔴 那句给人看的话**不许留着过期版本**。
+
+    加这一列**之前**这段 note 写着「`total_timeout` 没有落库列，那一项**仍取当前值**，
+    改配置仍会让历史行跟着变」—— 那是一句**老实话**，而修完之后它就是**假的**。
+    假描述比没描述更险：读的人会照着它去解释一个已经不存在的行为
+    （本仓记过的「自己写的因果句不会被审」）。
+
+    这条同时钉两个方向：新语义**在**、旧说法**不在**。
+
+    ⚠️ 两边都是**按语义列举**，不是抄一整句 —— 理由见 `_STALE_BUDGET_CLAIMS` 的注释，
+    以及下面那条「换个说法也要拦住」的用例。
+    """
+    _seed(unfinished=TEXT_TIMEOUT, elapsed_ms=250_000, total_timeout_ms=200_000)
+
+    note = stats.overview(days=30)["cross_check"]["note"]
+
+    assert "timeout_unknown" in note, (
+        "note 没交代「判不了的行数」这一项 —— 读的人会把 timeout=0 读成「没有超时」")
+    stale = [s for s in _STALE_BUDGET_CLAIMS if s in note]
+    assert not stale, (
+        f"note 里还留着「预算读的是当前配置」那一族的旧说法：{stale} —— "
+        "它现在已经是假的（判定改读每行落库的值了）")
+
+
+# ⚠️ 这里**刻意没有**一条「自证上面那份短语表能拦住重写」的用例：那种用例只对着
+# 本文件里的常量自说自话（拿我写的串去比我自己列的短语），**不碰任何生产代码**，
+# 恒绿且零判别力。判据的牙齿由变异 harness 证明（把旧说法换个措辞写回 note 的位置
+# ⇒ 上面那条必须红），那是**跑一次**的证据，不是一条常驻的假用例。
 
 
 # ═══════════════════════════════════════════════════════════

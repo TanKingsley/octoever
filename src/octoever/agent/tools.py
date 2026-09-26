@@ -787,6 +787,182 @@ async def _extraction_configs_list(args: dict, ctx) -> str:
     return "\n".join(lines)
 
 
+#: `extraction_run` **允许**的取数方式。🔴 这是**执行期白名单**，不只是 schema 里的
+#: 提示 —— handler 拿它做判定（见 `_extraction_run` 第 2 步）。
+#:
+#: ⛔ **刻意不在里面的三种**（`extraction/engine_sources.py:134-149` 的完整分派）：
+#: - `server_dir`：`dir_path` 指的是**服务器自己的文件系统**（`_read_dir` 的
+#:   `_resolve_server_dir` 围栏是给**人类操作员**用的，不是给模型的）。让模型填一个
+#:   路径 = 让它探服务器目录。
+#: - `file_upload`：需要一次真实上传，模型做不了 ⇒ 填了也只能建出一条注定失败的任务。
+#: - `existing_files`：`file_ids` 是服务端 id，模型**无从得知**，只能编。
+#: 将来若要放开其中任何一个，必须**同时**改这里与 `EXTRACTION_RUN` 的 schema。
+_EXTRACTION_SOURCE_TYPES = frozenset({"crawl", "db_field"})
+
+#: `extraction_run` 允许的调度类型。⚠️ 非 `once` = **周期任务**（见 `EXTRACTION_RUN`
+#: 的描述里那段提醒）：HITL 确认**只在创建那一次**发生 ⇒ 一次批准可以换来持续消耗。
+_EXTRACTION_SCHEDULES = frozenset({"once", "daily", "hourly", "weekly"})
+
+
+async def _extraction_run(args: dict, ctx) -> str:
+    """建一个智能提取任务并启动它（写工具批 P0b，`docs/extraction-submit-idempotency-design.md`）。
+
+    ## 为什么现在才发
+
+    这个工具的**阻塞项是 R5**（建任务端点无幂等 ⇒ 重发一次 = 建两行 = **N 倍 LLM token**），
+    已于 v0.121.0 修好（`routes_extraction_task.py:127-137` 的请求身份指纹 + 重放早返回）。
+    ⇒ 现在同一个意图重发会**复用同一行**，不再翻倍。
+
+    ## 端点**秒回** ⇒ 不单配超时档
+
+    `POST /api/v1/extraction/tasks` 对默认的 `call_mode="async"` 走
+    `asyncio.create_task(engine.run_task(...))`（`routes_extraction_task.py:157`）⇒ **立即返回**，
+    与 `crawl_run` 同档（`agent_tool_loopback_outer_timeout`），
+    ⛔ **不是** `schema_reindex` 那档同步阻塞的。⚠️ 哪天改成"等这一轮跑完"必须同时配档。
+
+    ## 🔴 四条纪律
+
+    1. **只打一次回环**（照 `_crawl_run` 纪律 1）。为了拼一句"按 XXX 模板"再调一次
+       `extraction_configs_list`，那次调用**失败**时我就只能报失败 —— 而任务**其实已经建了**。
+       模板名由**模型自己说**（它调之前刚列过）。
+    2. **"已创建"必须由 `id` 的存在证明**。200 但形状不认识 / 没有 `id` —— 两种都只许说
+       「**无法确认是否已创建**」，⛔ 不许说「已开始」。
+    3. 🔴 **`source` 与 `exec_settings` 都是白名单重建的，不是把模型给的 dict 原样转发**。
+       schema 里的 `enum` 只是**提示**：模型完全可以发一个 schema 外的值，
+       而端点会照单全收（它只做 `body.get("source", {})`）⇒ `{"type":"server_dir"}`
+       会真的去读服务器目录。**闸门必须在执行期**。
+    4. **`call_mode` 固定 `async` 且不暴露给模型**：`"sync"` 会让**回环自己阻塞**整轮提取
+       （`routes_extraction_task.py:155` 是 `await engine.run_task`），
+       表现是"慢"被报成"坏"，且会吃穿外层超时 ⇒ 模型拿到一句没信息量的超时。
+    """
+    from .loopback import fetch_json
+
+    # ── 1. 模板 id（必填）──────────────────────────────────
+    config_id = str(args.get("config_id") or "").strip()
+    if not config_id:
+        return ("没有给出提取模板 id，本次**没有创建任何任务**。"
+                "请先用 extraction_configs_list 列出本空间的提取模板，"
+                "确认用户要的是哪一个、拿到它的 id 之后再调一次。")
+
+    # ── 2. 数据源（必填，且按白名单重建）────────────────────
+    raw_source = args.get("source")
+    if not isinstance(raw_source, dict) or not raw_source:
+        return ("没有说明这批材料在哪儿，本次**没有创建任何任务**。"
+                "创建提取任务必须给出 source；请在回答里先向用户确认"
+                "（是爬取来的内容，还是某个库表里的字段），再带上 source 调一次。")
+    stype = str(raw_source.get("type") or "").strip()
+    if stype not in _EXTRACTION_SOURCE_TYPES:
+        return (f"不支持的数据源类型（{stype or '未填'}），本次**没有创建任何任务**。"
+                f"目前只支持 {'、'.join(sorted(_EXTRACTION_SOURCE_TYPES))}；"
+                "如果用户要的是服务器本地目录或上传的文件，请如实告知需要去"
+                "「智能提取」界面手工建这个任务。")
+
+    source: dict = {"type": stype}
+    if stype == "crawl":
+        ids = raw_source.get("source_ids")
+        if isinstance(ids, str):                     # 容错：模型常把数组写成逗号分隔
+            ids = [x.strip() for x in ids.split(",")]
+        ids = [str(x).strip() for x in ids] if isinstance(ids, list) else []
+        ids = [x for x in ids if x]
+        if not ids:
+            return ("爬取来源没有给出任何采集源 id，本次**没有创建任何任务**。"
+                    "请先用 sources_list 列出本空间的采集源，拿到 id 后再调一次。")
+        source["crawl_source_ids"] = ids
+        # 🔴 与 `_crawl_run` 纪律 3 同款：`> 0` 才发，⛔ 别写成 `int(... or 0)`。
+        # 端点的 `fetch_limit` 缺省 = 沿用源自身配置；发 0 是另一个意思 → 不要发。
+        _put_positive_int(source, raw_source, "fetch_limit")
+        _put_positive_int(source, raw_source, "concurrency", hi=20)
+    else:                                            # db_field
+        table = str(raw_source.get("table_name") or "").strip()
+        field = str(raw_source.get("field_name") or "").strip()
+        if not table or not field:
+            return ("数据库字段来源需要同时给出 table_name 与 field_name，"
+                    "本次**没有创建任何任务**。请先用 schema_describe 确认表名与字段名。")
+        source["table_name"] = table
+        source["field_name"] = field
+        _put_positive_int(source, raw_source, "batch_size")
+        pk = str(raw_source.get("pk_field") or "").strip()
+        if pk:
+            source["pk_field"] = pk
+        # ⛔ `where_clause` **刻意不发**（即便模型给了）：它是一段自由 SQL 片段，
+        # 只有引擎侧 `_validate_read_sql` 一道读校验，而模型**没有预览行数的能力**
+        # ⇒ 一句 `WHERE 1=1` 就能把「抽这一列」变成"抽整张表"，消耗不可预估。
+        # 用户要筛选就让他去界面改（那边有预览）。
+
+    # ── 3. 执行设置（同样按白名单重建）──────────────────────
+    sched = str(args.get("schedule_type") or "once").strip() or "once"
+    if sched not in _EXTRACTION_SCHEDULES:
+        return (f"不支持的调度类型（{sched}），本次**没有创建任何任务**。"
+                f"可选：{'、'.join(sorted(_EXTRACTION_SCHEDULES))}。")
+    exec_settings: dict = {
+        "schedule_type": sched,
+        # 🔴 纪律 4：显式写死 async。模型改不了它（schema 里没有这个键）。
+        "call_mode": "async",
+    }
+    _put_positive_int(exec_settings, args, "concurrency", hi=10)
+    retries = args.get("max_retries")
+    try:
+        if retries is not None and int(retries) >= 0:
+            exec_settings["max_retries"] = min(int(retries), 5)
+    except (TypeError, ValueError):
+        pass                                          # 非数字 ⇒ 按"未指定"，别猜
+
+    # ── 4. 任务名 ─────────────────────────────────────────
+    # 🔴 **必须确定性**（不含时间戳）：R5 的指纹去重把 `name` 算进 dedupe_key
+    # ⇒ 名字里塞一个"现在几点"，同一个意图重发就**算不出同一个 id**，去重直接失效。
+    name = str(args.get("name") or "").strip() or f"智能提取 · {config_id}"
+
+    ok, data = await fetch_json(ctx, "POST", "/api/v1/extraction/tasks",
+                                tool="extraction_run",
+                                json_body={"name": name, "config_id": config_id,
+                                           "source": source, "exec_settings": exec_settings})
+    if not ok:
+        # `loopback._explain` / `mcp.errors.map_status` 已经给了一句给人看的中文
+        # （403 = 模块未开通或角色不够；400 = 参数不被接受）。⛔ 绝不再包一层"调用失败"。
+        return str(data)
+
+    # ── 5. 纪律 2：从 `id` 的存在才能说"已创建" ──────────────
+    if not isinstance(data, dict):
+        return ("提取接口返回了无法识别的格式，**无法确认这个任务是否已创建**。"
+                "请如实告知用户去「智能提取」界面确认，不要假定它已经在跑。")
+    task_id = data.get("id")
+    if task_id is None or isinstance(task_id, bool) or not str(task_id).strip():
+        return (f"提取接口返回了预期外的形状（{data.get('status')!r}），"
+                "**无法确认这个任务是否已创建**。请如实告知用户去「智能提取」界面确认。")
+
+    if data.get("reused"):
+        # 🔴 这一支必须说清楚"**没有重复消耗**"：平台识别出这次提交与上一次
+        # 是**同一个意图**（请求身份指纹相同）⇒ 复用了那一行。
+        # 只报"已创建"会让用户以为又烧了一遍 token。
+        return (f"这次提交与刚才那次**是同一个任务**（平台按内容识别并合并了，"
+                f"task_id={task_id}），**没有重复创建、也没有重复消耗**。"
+                "请告诉用户不用再点一次。")
+
+    if sched != "once":
+        return (f"已创建提取任务（task_id={task_id}），但它是**定时任务**（{sched}）："
+                "**不会立刻开始**，要等调度器按计划触发。"
+                "❗请务必在回答里写明这一点 —— 用户批准时看到的是「创建」，"
+                "而实际后果是**此后会按周期反复消耗模型配额**，"
+                "要停请去「智能提取」界面把该任务停用。")
+    return (f"已创建并启动提取任务：task_id={task_id}。"
+            "提取在**后台**进行、不等它跑完；⚠️ 本轮消耗的模型配额**不可撤销**。"
+            "请告诉用户可以过一会儿去「智能提取」界面看进度与结果。")
+
+
+def _put_positive_int(dst: dict, src: dict, key: str, *, hi: int = 0) -> None:
+    """把 `src[key]` 按**正数**语义抄进 `dst`（缺省 / 非数字 / `<=0` 一律**不发**）。
+
+    🔴 与 `_crawl_run` 纪律 3 同源：`0` 与"没传"在服务端往往是**两件事**
+    （`int(x or 0)` 把用户的显式 0 吞成默认值，是本仓记过档的坑）。
+    """
+    try:
+        val = int(src.get(key) or 0)
+    except (TypeError, ValueError):
+        return
+    if val > 0:
+        dst[key] = min(val, hi) if hi else val
+
+
 # ═══════════════════════════════════════════════════════════
 #  工具 10：重建 schema 索引（**第一个写工具**）
 # ═══════════════════════════════════════════════════════════
@@ -1091,6 +1267,94 @@ EXTRACTION_CONFIGS_LIST = ToolSpec(
     replayable=True,
 )
 
+EXTRACTION_RUN = ToolSpec(
+    name="extraction_run",
+    description=(
+        "【写操作】建一个智能提取任务并启动它（后台执行、立即返回任务号）。"
+        "⚠️ 这是**不可撤销**的操作：会**新建一行任务**，并真实调用大模型逐条抽取"
+        "（**每条材料一次模型调用** ⇒ 材料多时开销是条目数的倍数），消耗的配额只减不增。\n"
+        "调用前必须做三件事："
+        "① 用 extraction_configs_list 确认模板**存在**、记住它的**名字**，config_id 不要编；"
+        "② 确认材料在哪儿（爬取来的用 sources_list 拿采集源 id；库表用 schema_describe 拿表名/字段名），"
+        "source 必须给出；"
+        "③ 在回答里**写明用哪个模板、抽哪批材料**，让用户能在确认框弹出前核对。\n"
+        "⚠️ **调度**：schedule_type 留空 = 只跑这一次（推荐）。填 daily/hourly/weekly 建的是"
+        "**周期任务** —— 用户只在**创建这一次**点确认，此后它会**反复**消耗模型配额；"
+        "真要建周期任务，必须在回答里显式写明周期，让用户在确认框里看得见。\n"
+        "只对「已批准且启用」的采集源有效（否则 400）；参数不被接受也返回 400；"
+        "⚠️ 需要 analyst 及以上角色；角色不够或提取模块未开通返回 403 —— "
+        "那是**权限/开通问题、不是平台故障**，如实说，别换个说法重试。\n"
+        "重复提交同一批任务时平台会**自动合并**（返回里 reused=true），"
+        "此时**没有**重复消耗 —— 如实告诉用户不用再点一次。"
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "config_id": {
+                "type": "string",
+                "description": "提取模板 id，取自 extraction_configs_list 的输出",
+            },
+            "name": {
+                "type": "string",
+                "description": "任务名，让用户能认出这是哪一批；留空 = 自动取名",
+            },
+            "source": {
+                "type": "object",
+                "description": "材料在哪儿。type=crawl 抽已采集的内容；type=db_field 抽库表字段",
+                "properties": {
+                    "type": {"type": "string", "enum": ["crawl", "db_field"],
+                             "description": "取数方式"},
+                    "source_ids": {
+                        "type": "array", "items": {"type": "string"},
+                        "description": "type=crawl 时必填：采集源 id 列表，取自 sources_list",
+                    },
+                    "fetch_limit": {
+                        "type": "integer",
+                        "description": "type=crawl：每个源抓取上限；留空 = 沿用源自身配置（推荐）",
+                    },
+                    "table_name": {
+                        "type": "string", "description": "type=db_field 时必填：表名",
+                    },
+                    "field_name": {
+                        "type": "string", "description": "type=db_field 时必填：要抽取的文本字段名",
+                    },
+                    "batch_size": {
+                        "type": "integer", "description": "type=db_field：读取条数上限，留空不限",
+                    },
+                    "pk_field": {
+                        "type": "string", "description": "type=db_field：主键字段名，默认 id",
+                    },
+                },
+                "required": ["type"],
+            },
+            "schedule_type": {
+                "type": "string", "enum": ["once", "daily", "hourly", "weekly"],
+                "default": "once",
+                "description": "留空/once = 只跑这一次（推荐）；其余为**周期任务**（会反复消耗配额）",
+            },
+            "concurrency": {
+                "type": "integer",
+                "description": "并发条数，1~10；留空 = 用平台默认（推荐）",
+            },
+            "max_retries": {
+                "type": "integer",
+                "description": "失败条目重试次数，0~5；留空 = 用平台默认（推荐）",
+            },
+        },
+        "required": ["config_id", "source"],
+    },
+    readonly=False,
+    handler=_extraction_run,
+    # 🔴 **非幂等**：`write_op="create"` ⇒ 按 `tests/test_agent_control.py` 那条**性质推导**
+    # 的规则，`replayable` **必须**是 False（新写工具进来时那条用例会直接拦下）。
+    # 业务上也确实不可重放：即便 R5 的去重能把重发合并掉，**写一行新任务**这个动作
+    # 本身不是"终态相同"的 —— 而"能去重"是端点的性质，不是本工具的性质。
+    replayable=False,
+    # 🔴 每一次都要人点头 —— `space_toggleable` 的两把钥匙之一，去掉就装配不上。
+    needs_approval=True,
+    write_op="create",
+)
+
 SCHEMA_REINDEX = ToolSpec(
     name="schema_reindex",
     description=(
@@ -1145,6 +1409,9 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         # 🆕 写工具批 P2：本表里**第一个 `replayable=False`**（非幂等）的成员。
         # 它能进来与 `SCHEMA_REINDEX` 同因（两把钥匙齐），⛔ 不是"注册了就会装上"。
         CRAWL_RUN,
+        # 🆕 写工具批 P0b：第三个写工具。它的阻塞项是 R5（建任务端点无幂等），
+        # 已于 v0.121.0 修好 ⇒ 才敢发。同样"注册了 ≠ 会装上"（两把钥匙）。
+        EXTRACTION_RUN,
         # 🆕 写工具批：本表里**第一个** `readonly=False` 的成员。它能进来是因为
         # `needs_approval` 与 `write_op` 两条都满足（见 `space_toggleable`）——
         # 装配与否由那两个字段决定，⛔ 不是"注册了就会装上"。
@@ -1376,6 +1643,12 @@ TOOL_TIMEOUT_SETTING: dict[str, str] = {
     # 🔴 它与 `schema_reindex` 的区别正在这里：后者是**同步阻塞**的重建，才需要单配档。
     # ⚠️ 哪天这个端点改成"等这一轮跑完"，**必须同时**给它单配一档（照 P1 的 120/150）。
     "crawl_run": "agent_tool_loopback_outer_timeout",
+    # 🆕 P0b：**与上面同档**，理由同样是**核过**而不是"跟着抄"：建任务端点对默认的
+    # `call_mode="async"` 走 `asyncio.create_task(engine.run_task(...))` ⇒ **秒回**。
+    # ⚠️ 与 `schema_reindex` 的区别正在这里（那个是同步阻塞的，才需要单配一档）。
+    # 🔴 本工具**不暴露** `call_mode`，并把 `"sync"` 挡在门外（`_extraction_run` 纪律 4）：
+    # `"sync"` 会让**回环自己阻塞**整轮提取 ⇒ 30s 内层必被顶穿、症状是"慢"被报成"坏"。
+    "extraction_run": "agent_tool_loopback_outer_timeout",
     # 🆕 写工具批：`schema_reindex` **不共用**上面那一档。它是一个**同步阻塞**的
     # 重建（每张表 embed 一遍），那个端点在 40s 的档上必被顶穿，而症状是
     # 「大库重建永远超时、小库永远正常」—— 具体论证见 config.py 那两条的注释。
@@ -1443,12 +1716,11 @@ def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
     if feats.get("crawl", True):
         specs += [SOURCES_LIST, CRAWL_QUOTA, CRAWL_RUN]
     if feats.get("extraction", True):
-        specs += [EXTRACTION_CONFIGS_LIST]
-    # ✅ 写工具批已接两个：`schema_reindex` 归 **nl2sql**（重建的是问数用的表召回索引，
-    # 与采集/提取无关）；`crawl_run` 归 **crawl**（跑的就是采集源）
+        specs += [EXTRACTION_CONFIGS_LIST, EXTRACTION_RUN]
+    # ✅ 写工具批已接三个：`schema_reindex` 归 **nl2sql**（重建的是问数用的表召回索引，
+    # 与采集/提取无关）；`crawl_run` 归 **crawl**（跑的就是采集源）；
+    # `extraction_run` 归 **extraction**（建的就是提取任务）
     # —— 「归哪个模块」问的是**这个能力属于谁**，不是"它碰了谁的库"。
-    # 仍在待接（各自独立拍板）：
-    #   extraction → 建/跑任务（⛔ R5 未修之前不做：建任务端点无幂等 ⇒ 双倍 token）
     return ([s for s in specs
              if space_toggleable(s) and s.name not in _tools_off(tenant_id)]
             + _external_specs(tenant_id, ctx))

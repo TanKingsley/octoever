@@ -72,9 +72,42 @@ export const useAppStore = defineStore('app', () => {
   // `loadAgentConfig` 是**整体替换**（`agentCfg.value = {...}`），漏了这个键那里
   // 就会把它写成 `undefined` ⇒ `toggleExtSkill` 里 `new Set(undefined)` **当场抛**
   // （"undefined is not iterable"），而症状看着像"外部那组点一下就白屏"。
-  const agentCfg = ref({ kbIds: [], kbMax: 5, disabledTools: [], disabledSkills: [], loaded: false })
+  // 🆕 记忆轮数（分组 4）。**四个键都要有初值，理由同一个 `disabledSkills`**：
+  // `loadAgentConfig` 是整体替换 ⇒ 漏键就是 `undefined` ⇒ 滑块 `:max="undefined"`
+  // 会退化成浏览器默认的 100，而用户拖出来的数字随便就超了后端的 0~30 上限（400）。
+  // ⚠️ `contextTurnsDefault = true` 是**声明**（不是占位）：它说"这个空间没配过轮数"，
+  // 与"配过且恰好等于平台默认值"是两件事（后端用 `context_turns_is_default` 区分），
+  // 界面上靠它决定要不要标「跟随平台默认」。
+  // 🆕 `totalTimeoutS`（整轮总预算，秒）初值**必须是 `0`**，而 `0` 是**三态里的第三态**：
+  // 「还没读到」，⛔ 不是"0 秒预算"。判据是 `> 0` 才认（见 ChatView 的 `budgetSec`）——
+  // 于是配置没读到时**页脚那句整段不出现**（宁可不说，不说错），而中止定时器另走兜底。
+  // ⛔ 别把服务端的 240 抄到这里当默认值：那就又变成"前端自己存了一份数字"，
+  // 而这一条要修的正是「界面上的数字与真正执行它的配置对不上」。
+  const agentCfg = ref({ kbIds: [], kbMax: 5, disabledTools: [], disabledSkills: [],
+                         contextTurns: 0, contextTurnsDefault: true,
+                         contextTurnsMin: 0, contextTurnsMax: 30,
+                         totalTimeoutS: 0, loaded: false })
   const kbList = ref([])
   const kbLoaded = ref(false)
+
+  // ── 系统提示词（分组 1）───────────────────────────────────────────────
+  // 🔴 **三态，⛔ 一个都不能混**（与 `extCatalog` 那条同款纪律，这里更险）：
+  //   · `loaded=false`          = **还没读到**（正在读 / 读失败）⇒ 显示"正在读取…"，
+  //                               ⛔ **绝不能画一个空白框**
+  //   · `loaded=true` + 空文本   = 服务端确实回了一段空提示词（不该发生：`PUT` 拒空）；
+  //                               ⛔ 也别画成"读取中"
+  //   · `loaded=true` + 有文本   = 正常
+  // 合成一句的症状：接口慢半秒 / 401 时，用户读到的是"我这个空间的提示词是空的" ——
+  // 那是个**假结论**，而他下一步的动作（重新写一份）会把真正的提示词覆盖掉。
+  // ⚠️ `versions` 里每项是**被替换掉的旧值**（不是当前值），回滚按钮写回的是它。
+  const agentPrompt = ref({ loaded: false, failed: false, tplId: '',
+                            systemPrompt: '', defaultSystemPrompt: '', isSeedPrompt: true,
+                            versions: [], maxVersions: 50 })
+  /** 提示词保存 / 回滚的**进行态**（弹窗里的按钮靠它禁用，防连点两次写两行历史）。
+   *  ⚠️ 与 `cfgSave` **刻意分开**：那盏灯长在 Header 上、报的是左栏「自动保存」，
+   *  而提示词是**手动保存**（弹窗里点确定）—— 两条路径共用一个灯，会出现
+   *  "弹窗里正在保存、Header 上却什么都没变"这种读不懂的状态。 */
+  const promptSave = ref('idle')
 
   /*: 上一次 `saveAgentConfig` 的防抖计时器 + 待发的合并补丁 + 请求序号。
      🔴 `_pending` 必须**累积合并**：800ms 内先勾一个工具、再勾一个库，两次调用带的是
@@ -263,6 +296,22 @@ export const useAppStore = defineStore('app', () => {
         // `agentCfg.value` 是**整体替换** ⇒ 漏这一行的话，回滚会把 `disabledSkills`
         // 写成 `undefined`，而下一步点勾 `new Set(undefined)` 当场抛。
         disabledSkills: d.disabled_skills || [],
+        // 🆕 记忆轮数。🔴 **服务端回的是解析后的值**（没配过的空间回平台默认值，
+        // ⛔ 不是 `null`）⇒ 这里不需要、也**不许**在前端复制一份"默认是多少"
+        // 的逻辑：两份默认值漂移的形态是"界面显示 5、实际按 3 跑"。
+        // `contextTurnsDefault` 只用于在界面上标「跟随平台默认」那句话。
+        // ⚠️ 上下界同样**从后端下发**（与 `kbMax` 同一条理由：写死的话后端改范围时
+        // 滑块会继续夹在旧范围上，表现是"我明明能拖到 30，第 21 格就拖不动了"）。
+        contextTurns: typeof d.context_turns === 'number' ? d.context_turns : agentCfg.value.contextTurns,
+        contextTurnsDefault: d.context_turns_is_default !== false,
+        contextTurnsMin: typeof d.context_turns_min === 'number' ? d.context_turns_min : agentCfg.value.contextTurnsMin,
+        contextTurnsMax: typeof d.context_turns_max === 'number' ? d.context_turns_max : agentCfg.value.contextTurnsMax,
+        // 🆕 整轮总预算（秒）—— 工作台页脚那句「单轮最长 N 分钟」与客户端中止定时器
+        // 都从它推。🔴 这里**只搬不改**：⛔ 别在这里、也别在 ChatView 里对它做加工
+        // （换算 / 取整 / 加缓冲都留给消费点，且只有消费点那一处知道为什么要这么加工）。
+        // ⚠️ 回落 `agentCfg.value.totalTimeoutS`（= 上一次读到的值，或初值 `0`）——
+        // 与 `kbMax` 同款；⛔ 不回落一个字面量（那就等于前端的第二份默认值）。
+        totalTimeoutS: typeof d.total_timeout_s === 'number' ? d.total_timeout_s : agentCfg.value.totalTimeoutS,
         loaded: true,
       }
     } catch (e) {
@@ -358,6 +407,19 @@ export const useAppStore = defineStore('app', () => {
     // 更要命的是**发键**那一侧：`disabled_skills` 一旦进 body 就是**整表替换**
     // ⇒ 误发 `[]` = **静默恢复本空间全部停用的包**、保存 200、提示还是绿的。
     if (patch.disabled_skills !== undefined) agentCfg.value.disabledSkills = patch.disabled_skills
+    // 🆕 记忆轮数。⛔ **判 `!== undefined`，不是 `if (patch.context_turns)`**：
+    // `0` 是**合法值**（= 这个空间明确不要历史），用真值判会把"关掉记忆"这一格
+    // **静默吞掉**（服务端没收到这个键 = 不动它 = 用户拖到 0、刷新又弹回 5）。
+    // 🔴 同理，服务端那句也不能写成 `or`：`None`（没表态）与 `0`（表态了）在两处
+    // 必须是两条路（见 `utils/agent_config_store.py::context_turns`）。
+    if (patch.context_turns !== undefined) {
+      agentCfg.value.contextTurns = patch.context_turns
+      // ⚠️ **本地立即翻掉这个标记**（乐观）：服务端此刻仍然认为它"没配过"，
+      // 但界面上那句「跟随平台默认」必须在拖动的**当下**消失 —— 不翻的话，
+      // 用户拖完 800ms 内看到的仍是"跟随平台默认（8）"却说不出到底跟不跟。
+      // 失败回滚时 `loadAgentConfig()` 会把它照服务端真值盖回来。
+      agentCfg.value.contextTurnsDefault = false
+    }
     // ⚠️ `_pending` 的**累积合并**是必须的：800ms 内先点技能再点外部包，
     // 两次调用带的是**不同的键** —— 只留最后一次的话，前一个键的修改**静默丢失**。
     _pending = { ...(_pending || {}), ...patch }
@@ -401,6 +463,83 @@ export const useAppStore = defineStore('app', () => {
       cfgSave.value = 'error'
       t(e.message || '自动保存失败', 'error')
       await loadAgentConfig()   // 回滚：界面必须与**服务端真值**一致
+    }
+  }
+
+  // ── 系统提示词（分组 1：读 / 存 / 回滚）──────────────────────────────────
+  //
+  // 🔴 **三个端点回的是同一个形状**（`routes_agent.py::_prompt_payload`），所以
+  // 下面三条路径成功后都走同一个 `_applyPrompt`。⛔ 写完之后再 GET 一次是**错**的：
+  // 那不是"多一次保险"，而是多出一条会漂的路径 —— 而"保存完忘记再 GET"的失效形态是
+  // **面板显示旧内容**（用户刚改完，界面上是自己改之前的样子），极难自查。
+
+  /** 把三个端点的响应写进本地状态。**整体替换**（与 `agentCfg` 同款）。 */
+  function _applyPrompt(d) {
+    agentPrompt.value = {
+      loaded: true,
+      failed: false,
+      tplId: d.tpl_id || '',
+      systemPrompt: d.system_prompt || '',
+      defaultSystemPrompt: d.default_system_prompt || '',
+      isSeedPrompt: d.is_seed_prompt === true,
+      versions: Array.isArray(d.versions) ? d.versions : [],
+      maxVersions: typeof d.max_versions === 'number' ? d.max_versions : agentPrompt.value.maxVersions,
+    }
+  }
+
+  /** 读当前提示词 + 内置原文 + 历史版本。
+   *
+   * 🔴 **失败时必须把 `failed` 翻起来**，⛔ 不能像 `loadAgentConfig` 那样"读不到就保持
+   * 现值"：那一栏的现值恰好是**空字符串**（初值），于是"读失败"与"这个空间没有提示词"
+   * 在界面上长得一模一样 —— 而后者是个**假结论**，用户据此重写一份就把真提示词覆盖了。
+   *  ⇒ 这里必须让读失败**看得见**（面板画一句"读不到"，⛔ 不画输入框）。
+   */
+  async function loadAgentPrompt() {
+    try {
+      const r = await api('/api/v1/agent/prompt', { _silent: true })
+      _applyPrompt(await r.json())
+    } catch (e) {
+      agentPrompt.value = { ...agentPrompt.value, loaded: true, failed: true }
+    }
+  }
+
+  /** 保存提示词（**手动**，没有防抖）。成功时用响应覆盖本地状态。
+   *
+   * 🔴 **失败必须抛出去**（⛔ 不在这里吞掉 + toast）：调用方是弹窗，它要靠这个异常
+   * 决定**不关闭**、并把服务端的原话显示在编辑框旁边。吞掉的话弹窗会照常关闭，
+   * 用户以为存上了 —— 而那次 400（空提示词）或 403（不是空间管理员）**没有任何痕迹**，
+   * 他改的那段千字提示词**当场丢了**。
+   *  ⇒ 成功返回响应体（调用方拿 `message` / `changed` / `snapshot_saved` 去做提示），
+   *    失败原样抛（调用方 catch 后留在弹窗里）。
+   */
+  async function saveAgentPrompt(text) {
+    promptSave.value = 'saving'
+    try {
+      const r = await api('/api/v1/agent/prompt', {
+        method: 'PUT', body: { system_prompt: text }, _silent: true,
+      })
+      const d = await r.json()
+      _applyPrompt(d)
+      return d
+    } finally {
+      promptSave.value = 'idle'
+    }
+  }
+
+  /** 回滚到某个历史版本。语义与 `saveAgentPrompt` 逐条相同（**失败原样抛**）。
+   *  ⚠️ 载荷是**版本 id**，⛔ 不是正文：正文在库里，前端不必来回搬运几 KB 文本；
+   *  且回滚本身在服务端也会先给当前值留档 ⇒ 回滚是**可撤销**的。 */
+  async function rollbackAgentPrompt(versionId) {
+    promptSave.value = 'saving'
+    try {
+      const r = await api('/api/v1/agent/prompt/rollback', {
+        method: 'POST', body: { version_id: versionId }, _silent: true,
+      })
+      const d = await r.json()
+      _applyPrompt(d)
+      return d
+    } finally {
+      promptSave.value = 'idle'
     }
   }
 
@@ -557,6 +696,7 @@ export const useAppStore = defineStore('app', () => {
   return { activeTab, toasts, busy, moduleOn, tools, toolsNote, toolsLoaded,
            builtinCatalog, extCatalog, extCatalogLoaded,
            agentCfg, kbList, kbLoaded, loadAgentConfig, loadKbs, saveAgentConfig,
+           agentPrompt, promptSave, loadAgentPrompt, saveAgentPrompt, rollbackAgentPrompt,
            canConfigureExternal, pendingNewSkill, role, level, cfgSave,
            conversationId, loadConversation, newConversation,
            listTasks, getTask, controlTask, decideTask, pollTask,

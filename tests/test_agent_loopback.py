@@ -639,9 +639,62 @@ def test_outer_timeout_strictly_exceeds_the_inner_one():
         f"{settings.agent_tool_loopback_timeout}s ⇒ 内层那句精准的话永远说不出来")
 
 
-@pytest.mark.parametrize("name", ["describe_capabilities", "sources_list",
-                                  "crawl_quota", "extraction_configs_list",
-                                  "schema_reindex"])
+def _loopback_tool_names() -> frozenset[str]:
+    """🔴 从**源码**推导「哪些内置工具真的走回环」—— ⛔ 名单不手写。
+
+    判据 = 这个工具的处理函数（含它所调用的 `tools.py` **内部**辅助函数）最终会走到
+    `loopback.fetch_json`。**判据与实现同源** ⇒ 新加一个回环工具时它**自动**进入本名单，
+    不需要谁记得回来补一行 —— 就是 `tools.py::builtin_tool_catalog` 那句
+    「能推导的名单绝不手写」的同一条纪律。
+
+    🔴 **为什么必须做传递闭包**：`describe_capabilities` 自己的函数体里**没有**
+    `fetch_json(` 字样，它调的是 `_installed_packs`（那里才有）。只扫一层会把它
+    **静默漏掉**，而漏掉的后果正是本文件 §4 要防的东西 —— 一个**看起来**在逐个核
+    每个回环工具的用例，实际少核了一个，且没有任何红灯。
+
+    ⚠️ 误报（把非回环工具算进来）是**无害**的（它们的档位同样大于内层默认值）；
+    漏报才危险 ⇒ 由 `test_the_loopback_derivation_is_not_silently_narrow` 兜底。
+    """
+    from octoever.agent import tools as _t
+
+    funcs = {n: o for n, o in vars(_t).items()
+             if inspect.isfunction(o) and getattr(o, "__module__", "") == _t.__name__}
+    srcs: dict[str, str] = {}
+    for n, o in funcs.items():
+        try:
+            srcs[n] = inspect.getsource(o)
+        except OSError:  # pragma: no cover —— 拿不到源码（交互式 / 打包）时的兜底
+            srcs[n] = ""
+
+    loop_capable = {n for n, s in srcs.items() if "fetch_json(" in s}
+    changed = True
+    while changed:  # 到不动点：谁调用了已知会走回环的函数，谁也算
+        changed = False
+        for n, s in srcs.items():
+            if n not in loop_capable and any(f"{m}(" in s for m in loop_capable):
+                loop_capable.add(n)
+                changed = True
+
+    return frozenset(s.name for s in _t.TOOL_REGISTRY.values()
+                     if getattr(s.handler, "__name__", "") in loop_capable)
+
+
+def test_the_loopback_derivation_is_not_silently_narrow():
+    """🔴 兜「推导自己坏了」：名单少一个名字 = 那条逐工具用例**少跑一个参数**，
+    而 pytest 少跑一个参数是**没有红灯**的（本仓反复记过的"空用例"形态）。
+
+    下面这份是**下限**（不是名单本身）：推导逻辑一变导致其中任何一个掉出去 ⇒ 红。
+    🆕 `crawl_run` / `extraction_run` 就是**原来那份手写名单漏掉的两个**
+    （手写名单只列了 5 个），本条把"漏掉"变成红灯。
+    """
+    assert _loopback_tool_names() >= {
+        "describe_capabilities", "sources_list", "crawl_quota",
+        "extraction_configs_list", "crawl_run", "extraction_run",
+        "schema_reindex",
+    }
+
+
+@pytest.mark.parametrize("name", sorted(_loopback_tool_names()))
 def test_every_loopback_tool_gets_a_timeout_above_the_inner_read_timeout(name):
     """逐工具核一遍**实际生效的**超时（不是核配置值），且**逐工具取内层值**。
 
@@ -955,3 +1008,367 @@ def test_describe_capabilities_reports_unknown_packs_as_unknown(monkeypatch):
     out = asyncio.run(_describe_capabilities({}, _ctx()))
     assert "状态未知" in out, out
     assert "尚未安装" not in out, out
+
+
+# ═══════════════════════════════════════════════════════════
+# 3d. `extraction_run` —— 本仓第三个写工具、**第一个"建行"型**的
+# ═══════════════════════════════════════════════════════════
+#
+# 🔴 这一节的重心与 `crawl_run` 那节**不同**：那个工具的自由输入只有一个
+# `fetch_limit`，而这个工具有**两个结构化入参**（`source` / `exec_settings`）。
+# 结构化的东西看起来"已经由 schema 约束住了"，其实 **schema 只是提示** ——
+# 端点那边是 `body.get("source", {})` 照单全收。所以本节的主线是：
+# **执行期白名单**，而不是"schema 里写了 enum"。
+
+def test_extraction_run_posts_to_the_task_create_endpoint(monkeypatch):
+    """打的是 `POST /api/v1/extraction/tasks`，参数全在**请求体**里。
+
+    变异：路径写成 `/api/v1/extraction/configs`（那是**建模板**的端点，
+    会把一次提取变成一次模板创建 —— 一个完全不同、且更难撤销的动作）⇒ 红。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _extraction_run
+
+    _user("alice")
+    calls = _install(monkeypatch, status=200, text='{"status":"ok","id":"ext_1"}')
+
+    out = asyncio.run(_extraction_run(
+        {"config_id": "cfg_1", "source": {"type": "crawl", "source_ids": ["src_a"]}},
+        _ctx()))
+
+    assert len(calls) == 1, f"回环发出去的请求数不是 1：{len(calls)}"
+    c = calls[0]
+    assert (c["method"], c["url"]) == (
+        "POST", settings.mcp_loopback_url + "/api/v1/extraction/tasks")
+    assert c["headers"][loopback.AGENT_TOOL_HEADER] == "extraction_run"
+    assert c["params"] is None, "这个端点的参数在 body 里，不在 query string"
+    assert c["json"]["config_id"] == "cfg_1"
+    assert c["json"]["source"] == {"type": "crawl", "crawl_source_ids": ["src_a"]}
+    assert "ext_1" in out and "已创建并启动" in out, out
+
+
+def test_extraction_run_accepts_source_ids_as_a_comma_separated_string(monkeypatch):
+    """🔴 模型把数组写成逗号分隔串时，**这条容错分支不能崩**。
+
+    为什么单写这一条：上面那条正例传的是**列表**，所以这条分支在整个 3d 节里
+    **一次都没被走到** —— 而它当时真的写错了（元素表达式里是个未定义的名字，
+    走到这里必 `NameError`）。`ruff` 的 F821 是在**事后**扫出来的，而 13 条变异
+    + 全部用例**全绿**：变异只碰它瞄准的那几行，**碰不到没被任何用例执行的行**
+    ⇒ 绿是零信息（本仓记过的「9/9 全红证明不了没被变异碰过的分支」）。
+
+    变异：把关卡删掉（`isinstance(ids, str)` 那一支整个去掉）⇒ 空列表被拒 ⇒ 红。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _extraction_run
+
+    _user("alice")
+    calls = _install(monkeypatch, status=200, text='{"status":"ok","id":"ext_9"}')
+
+    asyncio.run(_extraction_run(
+        {"config_id": "cfg_1",
+         "source": {"type": "crawl", "source_ids": "src_a, src_b ,"}},  # 带空格 + 末尾逗号
+        _ctx()))
+
+    assert len(calls) == 1, "逗号分隔串没有被当成采集源列表 ⇒ 请求根本没发出去"
+    # 🔴 空格要剥掉、空段要丢掉 —— 否则会去查一个叫 `" src_b "` 的采集源（查不到）
+    assert calls[0]["json"]["source"] == {
+        "type": "crawl", "crawl_source_ids": ["src_a", "src_b"]}
+
+
+def test_extraction_run_refuses_server_dir_at_execution_time(monkeypatch):
+    """🔴🔴 **本节的头条**：`server_dir` 必须在 handler 里被挡掉，**不是**只在 schema 里缺席。
+
+    为什么这条是头条：`server_dir` 的 `dir_path` 指的是**服务器自己的文件系统**。
+    schema 里不写它，只挡住了"模型照着 schema 填"；模型完全可以（而且很容易）
+    发一个 schema 外的值 —— 而端点只做 `body.get("source", {})`，
+    会把它一路带到 `_read_dir` 去真的读服务器目录。
+
+    ⚠️ 所以判据必须是**两件事同时**：① 结果里说的是"不支持"；② `calls == []`
+    —— **请求根本没发出去**。只看①的话，一个"先转发再拒绝"的实现也能全绿。
+
+    变异：把 `_EXTRACTION_SOURCE_TYPES` 的判定换成 `if not stype`（只校验非空）
+    ⇒ `server_dir` 被转发 ⇒ `calls` 非空 ⇒ 红。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _extraction_run
+
+    _user("alice")
+    for stype, extra in (("server_dir", {"dir_path": "/etc"}),
+                         ("file_upload", {"parse_mode": "local"}),
+                         ("existing_files", {"file_ids": ["f1"]})):
+        calls = _install(monkeypatch, status=200, text='{"status":"ok","id":"x"}')
+        out = asyncio.run(_extraction_run(
+            {"config_id": "cfg_1", "source": dict(extra, type=stype)}, _ctx()))
+        assert calls == [], f"[{stype}] 请求发出去了（信了 schema 外的 type）：{calls[0]}"
+        assert "不支持的数据源类型" in out, f"[{stype}] {out}"
+        assert "没有创建任何任务" in out, f"[{stype}] {out}"
+
+
+def test_extraction_run_never_forwards_a_where_clause(monkeypatch):
+    """🔴 `where_clause` 是一段**自由 SQL 片段**，绝不由模型转发。
+
+    理由不是洁癖：`_read_db` 是 `f"SELECT ... WHERE {where}"` **字符串拼接**
+    （只有 `_validate_read_sql` 一道读校验），而模型**没有预览行数的能力** ——
+    一句 `WHERE 1=1` 就把「抽这一列」变成"抽整张表"，而这是 `write_op="create"` 型
+    工具，消耗是**条目数倍**的模型调用。用户要筛选请他去界面改（那边有预览）。
+
+    变异：把 `where_clause` 抄进 `source` ⇒ 红。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _extraction_run
+
+    _user("alice")
+    calls = _install(monkeypatch, status=200, text='{"status":"ok","id":"ext_2"}')
+
+    asyncio.run(_extraction_run({
+        "config_id": "cfg_1",
+        "source": {"type": "db_field", "table_name": "t", "field_name": "c",
+                   "where_clause": "1=1", "batch_size": 50},
+    }, _ctx()))
+
+    src = calls[0]["json"]["source"]
+    assert "where_clause" not in src, src
+    # 正向对照：白名单里的那几个**必须**照样带过去（否则本用例可以被"什么都不发"骗过）
+    assert src == {"type": "db_field", "table_name": "t",
+                   "field_name": "c", "batch_size": 50}, src
+
+
+def test_extraction_run_forces_async_call_mode(monkeypatch):
+    """🔴 `call_mode` 固定 `async`，**且模型改不动它**。
+
+    `"sync"` 会让**回环自己阻塞**整轮提取（`routes_extraction_task.py:155` 是
+    `await engine.run_task`）⇒ 30s 内层读超时必被顶穿，症状是"慢"被报成"坏"，
+    而且模型拿到的是一句没信息量的超时。
+
+    变异：把 `"call_mode": "async"` 那一行换成 `args.get("call_mode", "async")`
+    ⇒ 模型传 `"sync"` 就能生效 ⇒ 红。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _extraction_run
+
+    _user("alice")
+    calls = _install(monkeypatch, status=200, text='{"status":"ok","id":"ext_3"}')
+
+    asyncio.run(_extraction_run({
+        "config_id": "cfg_1",
+        "source": {"type": "crawl", "source_ids": ["src_a"]},
+        "call_mode": "sync",           # ← schema 里没有这个键，模型硬塞
+        "policy_id": "p_evil",         # ← 同上
+    }, _ctx()))
+
+    es = calls[0]["json"]["exec_settings"]
+    assert es["call_mode"] == "async", es
+    assert "policy_id" not in es, es
+
+
+def test_extraction_run_default_name_is_deterministic(monkeypatch):
+    """🔴 默认任务名**必须不含时间戳**，否则 R5 的去重直接失效。
+
+    端点的幂等键（`dedupe_key_for`）把 `name` 算进指纹（`routes_extraction_task.py:127-131`）
+    ⇒ 名字里塞一个"现在几点"，**同一个意图**两次调用会算出**两个不同的 id**，
+    于是建两行、跑两遍、N 倍 token —— 那正是 R5 修掉的那个缺陷，
+    而这里会在**工具的默认值**上把它重新打开（修好的东西从旁边的门漏回去）。
+
+    变异：把默认名改成 `f"智能提取 · {config_id} · {_now()}"` ⇒ 两次调用不同 ⇒ 红。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _extraction_run
+
+    _user("alice")
+    names = []
+    for _ in range(2):
+        calls = _install(monkeypatch, status=200, text='{"status":"ok","id":"ext_4"}')
+        asyncio.run(_extraction_run(
+            {"config_id": "cfg_1", "source": {"type": "crawl", "source_ids": ["s"]}},
+            _ctx()))
+        names.append(calls[0]["json"]["name"])
+
+    assert names[0] == names[1], f"两次调用给了两个不同的默认名：{names}"
+    assert "cfg_1" in names[0], names[0]      # 且能认出是哪个模板
+
+
+def test_extraction_run_says_reused_means_no_double_spend(monkeypatch):
+    """`reused=true` 时必须说清「**没有重复消耗**」。
+
+    🔴 这一支是有意写在服务端的（R5）：平台按请求身份指纹认出这是**同一个意图**
+    ⇒ 复用那一行。模型若只报"已创建"，用户会以为又烧了一遍 token 而白白紧张，
+    或者反过来 —— 以为可以靠"再点一次"来重跑。
+
+    变异：删掉 `if data.get("reused")` 那一支 ⇒ 红。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _extraction_run
+
+    _user("alice")
+    _install(monkeypatch, status=200,
+             text='{"status":"ok","id":"ext_5","reused":true}')
+
+    out = asyncio.run(_extraction_run(
+        {"config_id": "cfg_1", "source": {"type": "crawl", "source_ids": ["s"]}}, _ctx()))
+
+    assert "没有重复创建" in out and "没有重复消耗" in out, out
+    assert "ext_5" in out, out
+    assert "已创建并启动" not in out, f"把复用说成了新建：{out}"
+
+
+def test_extraction_run_warns_that_a_scheduled_task_keeps_spending(monkeypatch):
+    """🔴 周期任务那支必须**显式警醒**：确认只发生一次，消耗是持续的。
+
+    这是本工具唯一一个"批准时看到的"与"实际后果"**不同量级**的分支：
+    用户点的是「创建」，拿到的是此后按周期反复消耗模型配额。
+
+    变异：把 `if sched != "once"` 那一支删掉（一律回"已创建并启动"）⇒ 红。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _extraction_run
+
+    _user("alice")
+    _install(monkeypatch, status=200, text='{"status":"ok","id":"ext_6"}')
+
+    out = asyncio.run(_extraction_run(
+        {"config_id": "cfg_1", "source": {"type": "crawl", "source_ids": ["s"]},
+         "schedule_type": "daily"}, _ctx()))
+
+    assert "定时任务" in out and "反复消耗" in out, out
+    assert "不会立刻开始" in out, out
+    assert "已创建并启动" not in out, f"把周期任务说成了「立刻启动」：{out}"
+
+
+def test_extraction_run_refuses_an_unknown_schedule(monkeypatch):
+    """调度类型也走**执行期白名单**（与 `source.type` 同一条纪律）。
+
+    变异：把 `_EXTRACTION_SCHEDULES` 的判定换成 `if not sched` ⇒ 红。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _extraction_run
+
+    _user("alice")
+    calls = _install(monkeypatch, status=200, text='{"status":"ok","id":"x"}')
+
+    out = asyncio.run(_extraction_run(
+        {"config_id": "cfg_1", "source": {"type": "crawl", "source_ids": ["s"]},
+         "schedule_type": "every_minute"}, _ctx()))
+
+    assert calls == [], "不支持的调度被转发出去了"
+    assert "不支持的调度类型" in out and "没有创建任何任务" in out, out
+
+
+def test_extraction_run_never_reports_an_unconfirmed_create_as_success(monkeypatch):
+    """🔴 「已创建」必须由 `id` 的存在证明 —— 与 `crawl_run` 纪律 2 同源。
+
+    200 但形状不认识 / 没有 `id`：两种都只能说「**无法确认**」。
+    ⛔ 尤其**不许**说"已开始提取" —— 那会让用户以为已经花掉钱了，
+    而实际上可能一行都没建。
+
+    变异：把 `if not isinstance(data, dict)` 与 `if task_id is None` 两支删掉
+    （一律回"已创建并启动"）⇒ 红。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _extraction_run
+
+    _user("alice")
+    for text in ("<html>502</html>", '{"status":"ok"}', '{"status":"ok","id":""}'):
+        _install(monkeypatch, status=200, text=text)
+        out = asyncio.run(_extraction_run(
+            {"config_id": "cfg_1", "source": {"type": "crawl", "source_ids": ["s"]}},
+            _ctx()))
+        assert "无法确认这个任务是否已创建" in out, f"[{text}] {out}"
+        assert "已创建并启动" not in out, f"[{text}] 认不出形状却说创建成功：{out}"
+
+
+def test_extraction_run_passes_a_loopback_failure_through_verbatim(monkeypatch):
+    """403 / 400 的中文由 `_explain`/`map_status` 给，**原样透传、不再包一层**。
+
+    变异：`return str(data)` 改成 `return "调用失败：" + str(data)` ⇒ 红
+    （多包一层会把 403 那句"去开通模块或换账号"的关键引导挤到后面）。
+
+    ⚠️ 判据**不能**写成「`out` 里不含『调用失败』」：`map_status` 自己的 403 文案
+    就以那四个字开头（实测过，第一版这么写，红得毫无意义）。
+    ⇒ 期望值取自**依赖**（直接调一次 `fetch_json` 拿它给的那句话），
+    断言两者**逐字相等** —— 这样"多包一层"才会真的红，而"文案本身改了"不会误伤。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _extraction_run
+
+    _user("alice")
+    given = {"config_id": "cfg_1", "source": {"type": "crawl", "source_ids": ["s"]}}
+
+    _install(monkeypatch, status=403, text='{"detail":"模块未开通"}')
+    ok, expected = asyncio.run(loopback.fetch_json(
+        _ctx(), "POST", "/api/v1/extraction/tasks", tool="extraction_run", json_body={}))
+    assert ok is False and isinstance(expected, str), expected
+
+    _install(monkeypatch, status=403, text='{"detail":"模块未开通"}')
+    out = asyncio.run(_extraction_run(given, _ctx()))
+
+    assert out == expected, f"回环那句话被加工过了：\n  期望 {expected!r}\n  实得 {out!r}"
+    assert "模块未开通" in out, out
+
+
+def test_extraction_run_without_config_or_source_never_reaches_the_wire(monkeypatch):
+    """缺 `config_id` / 缺 `source` / crawl 但没给源 id ⇒ 都是**本地就拒**，一次都不发。
+
+    变异：把任一个前置返回删掉 ⇒ 那个入参会被发出去 ⇒ 红。
+
+    🔴 为什么"一次都不发"值得单独钉：这些缺项**服务端也会拒**（400），
+    但那样走一圈的结果是「一次注定失败的写请求」—— 它会进日志、进审计、
+    还会让模型的上下文里多一条"平台报错了"，而正确的动作是**先去列模板/列来源**。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _extraction_run
+
+    _user("alice")
+    cases = [
+        ({"source": {"type": "crawl", "source_ids": ["s"]}}, "没有给出提取模板 id"),
+        ({"config_id": "cfg_1"}, "没有说明这批材料在哪儿"),
+        ({"config_id": "cfg_1", "source": {"type": "crawl", "source_ids": []}},
+         "没有给出任何采集源 id"),
+        ({"config_id": "cfg_1", "source": {"type": "db_field", "table_name": "t"}},
+         "需要同时给出 table_name 与 field_name"),
+    ]
+    for given, must_have in cases:
+        calls = _install(monkeypatch, status=200, text='{"status":"ok","id":"x"}')
+        out = asyncio.run(_extraction_run(given, _ctx()))
+        assert calls == [], f"{given!r} ⇒ 发出了请求：{calls[0]}"
+        assert must_have in out, f"{given!r} ⇒ {out}"
+        assert "没有创建任何任务" in out, f"{given!r} ⇒ {out}"
+
+
+def test_extraction_run_forged_identity_never_reaches_the_wire(monkeypatch):
+    """写工具**同样**不许被模型改身份（与 `schema_reindex` / `crawl_run` 同源）。
+
+    ⚠️ 本工具尤其要钉：它是唯一一个**有请求体**的工具，而 body 里理论上能塞下
+    `tenant_id` / `created_by` 这类字段（端点是 `body.get(...)` 取值）。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _extraction_run
+
+    _user("alice")
+    calls = _install(monkeypatch, status=200, text='{"status":"ok","id":"ext_7"}')
+
+    asyncio.run(_extraction_run({
+        "config_id": "cfg_1",
+        "source": {"type": "crawl", "source_ids": ["s"]},
+        "tenant_id": "other_space", "username": "root", "created_by": "root",
+    }, _ctx()))
+
+    c = calls[0]
+    claims = _claims(c["headers"]["Authorization"].removeprefix("Bearer "))
+    assert (claims["sub"], claims["tenant"]) == ("alice", "t_loop")
+    body = c["json"]
+    assert set(body) == {"name", "config_id", "source", "exec_settings"}, body
+    assert "other_space" not in c["url"]
+    assert "root" not in str(body)
