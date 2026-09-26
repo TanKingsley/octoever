@@ -515,6 +515,13 @@ async def backup_data(request: Request):
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
         if data_dir.exists():
             for f in sorted(data_dir.rglob("*")):
+                # 🔴 `.db` 这道后缀过滤**保留**（2026-09-26 用户拍板 C②），但要知道它今天
+                # 选不中任何东西：`data/default` 实测只有 4 个 `.json`（约 100K），**没有**
+                # SQLite —— 全仓唯一的 SQLite 是 `data/chroma/chroma.sqlite3`，在
+                # `data/default` **之外**。所以"备份拷到正在写的库 ⇒ 撕裂副本"这条**今天
+                # 不成立**（登记时我把它当成在发生的事，是错的）。
+                # ⚠️ 但真要有库落到这里，这个后缀就是**故意收的**：宁可备份里没有它，也别
+                # 收一份边写边拷的撕裂副本 —— 撕裂的备份比没有备份更坏（恢复回去是坏库）。
                 if f.is_file() and not f.name.startswith(".") and f.suffix in ('.json', '.db'):
                     arcname = str(f.relative_to(data_dir))
                     zf.write(f, arcname)
@@ -528,11 +535,26 @@ async def backup_data(request: Request):
 
 _MAX_RESTORE_SIZE = 50 * 1024 * 1024  # 50 MB
 _MAX_DECOMPRESSION_RATIO = 10         # 最大解压比，防 ZIP 炸弹
+# 🔴 **解压总量上限**（2026-09-26 用户拍板 200MB）。此前只有那条「单条目 vs 整个上传包」的
+# 比值判定 ⇒ 一个 50MB 的包可以塞 N 个各 ~490MB 的条目（deflate 上限约 1032:1）⇒ 几十 GB 落盘。
+# 取 200MB 的依据：`data/default` 里**会进包**的文件实测只有 4 个 json、共 **100K**
+# （KB 文档 / `crawl_raw` 的 html / 附件**都不进包**，见 `backup_data` 的后缀过滤）
+# ⇒ 这个上限比真实包大两千倍，正常恢复碰不到它。
+_MAX_TOTAL_UNCOMPRESSED = 200 * 1024 * 1024  # 200 MB
 
 
 @router.post("/restore")
 async def restore_data(file: UploadFile = File(...), request: Request = None):
-    """从 ZIP 恢复 `data/default`（含路径穿越防护 + ZIP 炸弹防护）。**超管专属。**"""
+    """从 ZIP 恢复 `data/default`（含路径穿越防护 + ZIP 炸弹防护）。**超管专属。**
+
+    🔴 **两遍法：先整包校验，一个字节都不写；全部通过才落盘**（2026-09-26）。
+    单遍「边校验边写」时，任何**在后面**才发现的失败（总量超限 / 解压比异常 / 包损坏）
+    都会把**前面已写下去**的条目留在盘上 ⇒ 用户拿到 400，数据却是**半还原**的 ——
+    而他会以为"报错了，应该什么都没变"。
+
+    ⚠️ 第一遍的职责**不止**"查大小"：凡是能让**第二遍中途抛异常**的形状都必须在第一遍
+    挡掉（见下面那个祖先目录循环），否则两遍法只是把 500 推迟一遍。
+    """
     _require_super_admin(request)
     import io, zipfile, os as _os
     data_dir = settings.project_root / "data" / "default"
@@ -553,6 +575,12 @@ async def restore_data(file: UploadFile = File(...), request: Request = None):
 
     restored: list[str] = []
     root = data_dir.resolve()
+    # ── 第一遍：**只校验，一个字节都不写** ──
+    planned: list[str] = []
+    # 第二遍要写到的**绝对路径**集合：第一遍靠它发现"包内既是文件又是目录前缀"的自冲突
+    # （盘上还没写，`is_file()` 查不出来，见下面那个祖先循环）。
+    planned_targets: set = set()
+    total_uncompressed = 0
     with _zf as zf:
         for name in zf.namelist():
             # 不再恢复 .env（避免覆盖密钥配置）
@@ -580,13 +608,54 @@ async def restore_data(file: UploadFile = File(...), request: Request = None):
             if name.endswith("/"):
                 continue
 
-            # 读取并写入，检查解压比（防 ZIP 炸弹）
+            # 🔴 第一遍必须**替第二遍排掉所有能让它中途炸掉的东西**，否则"两遍法"只是空话：
+            # 第二遍写到一半 500，盘上照样是半还原态。下面走 target 的每一级祖先目录
+            # （不含 root 自己），排掉**两张同形的脸** —— 都会让第二遍的
+            # `mkdir(parents=True, exist_ok=True)` 抛 FileExistsError（`exist_ok=True`
+            # **只对目录生效**，与上面那条 `dir/` 跳过是同一个坑的两张脸）：
+            #   ① 某一级**在本包第一遍里已被排进 planned**（包里同时有 `a` 与 `a/b.json`）
+            #      —— 盘上此刻还没有它，`is_file()` **看不见** ⇒ 只能靠 planned 集合发现。
+            #   ② 某一级**在盘上已经是个文件**（数据目录里有 `a` 这个文件，包里又来
+            #      `a/b.json`）—— 内容与包无关，光靠本包查不出来。
+            blocked = None
+            _p = target.parent
+            while _p != root and _p != _p.parent:
+                if _p in planned_targets or _p.is_file():
+                    blocked = _p
+                    break
+                _p = _p.parent
+            if blocked is not None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(f"包内条目与目录结构冲突：{name} 需要 `{blocked.name}` 是目录，"
+                            f"但它{'在包内已是一个文件' if blocked in planned_targets else '在数据目录里已是一个文件'}"))
+
+            # 🔴 **按剩余额度读**（`remaining + 1`）而不是读完再判：这样内存也一并被上限
+            # 兜住 —— 否则一个声明/实际 5GB 的条目会在检查**之前**就被读进内存（OOM 先到）。
+            # 判据是**实际解压字节**，⛔ 不信 zip 头部声明的 `file_size`（头可以撒谎）。
+            remaining = _MAX_TOTAL_UNCOMPRESSED - total_uncompressed
             with zf.open(name) as src:
-                entry_data = src.read()
+                entry_data = src.read(remaining + 1)
             entry_size = len(entry_data)
+            if entry_size > remaining:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(f"包内解压总量过大：上限 "
+                            f"{_MAX_TOTAL_UNCOMPRESSED // 1024 // 1024}MB，"
+                            f"在 {name} 处就已超出"))
+            # 原有那条「单条目 vs 整个上传包」的比值判定保留（第二道，管的是**单个**炸弹）
             if entry_size > compressed_size * _MAX_DECOMPRESSION_RATIO and compressed_size > 1024:
                 raise HTTPException(status_code=400, detail=f"ZIP 解压比异常: {name} ({entry_size} vs {compressed_size})")
 
+            total_uncompressed += entry_size
+            planned.append(name)
+            planned_targets.add(target)
+
+        # ── 第二遍：整包都过了才落盘（第一遍已把大小 / 路径 / 包完整性全验完）──
+        for name in planned:
+            with zf.open(name) as src:
+                entry_data = src.read()
+            target = (data_dir / name).resolve()
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(entry_data)
             restored.append(name)

@@ -838,10 +838,12 @@ _WRITE_OK  = {"Insert", "Update"}                                # 放行用（v
   真备份的正路是 `scripts/backup.py`（全量 + `--force` + 先停服务）。
 - ⛔ 另外 5 处同样**丢掉 `_require_admin` 返回值**的地方（`admin/api_key_routes.py:162`、
   `api/routes_crud_stats.py:58/65/75/102`）—— 它们的作用域取自请求/body、**不碰硬编码
-  default** ⇒ 只登记。
-- 🆕 登记一条：`utils/permissions.py` 的 `"system_config"` / `"user_manage"` 两个
+  default** ⇒ 只登记。✅ **三轮已按 D② 只补注释**（不改行为），见 §16.7。
+- ~~🆕 登记一条：`utils/permissions.py` 的 `"system_config"` / `"user_manage"` 两个
   admin-only 权限键**全仓从未被任何调用点引用**（门户那份 `App.can()` 是前端自己的表）
-  ⇒ 疑似死配置键。
+  ⇒ 疑似死配置键。~~
+  🔴 **本条已被推翻**（我当时只 grep 了 Python）：`App.can()` 读的**就是**服务端下发的
+  `PERMISSIONS`，前端 8 处在用、后端 2 条用例钉着 ⇒ **不是死键**，见 **§16.7** 的 E③。
 
 ### 16.6 二轮复检补修：restore 的三道**既有**闸门此前零用例
 
@@ -881,7 +883,86 @@ ruff **0 → 0**（两个改动文件）、mypy **619 → 617**（−2，全部�
 - 恢复循环**逐条写、无事务**：中途 400/500 ⇒ 留下**恢复一半**的中间态。
 - `backup_data` 直接拷**正在写的 SQLite `.db`** ⇒ 撕裂副本。
 
-### 16.7 部署
+### 16.7 三轮：用户拍板的四条落地（A① / B① / C② / D②）+ 一条**更正**（E③）
+
+16.5 / 16.6 里我登记了 5 条「只登记不修」，用户逐条拍了：**A① 200MB · B① · C② · D② · E③**。
+
+**A①（解压总量上限）+ B①（两遍法）—— 这两条是一体的**
+
+- 新增 `_MAX_TOTAL_UNCOMPRESSED = 200 * 1024 * 1024`。依据**实测**：`data/default` 里**会进包**
+  的文件只有 4 个 json、约 100K ⇒ 上限比真实包大两千倍，正常恢复碰不到它。
+- `restore_data` 改**两遍法**：第一遍只校验（越界 / 冲突 / 大小 / 总量），一个字节都不写；
+  第二遍才落盘。🔴 只加上限**不加两遍法**最坏：任何"在后面才发现的"失败都留下**半还原**
+  的盘面，而用户只拿到 400 —— 他会以为"报错了，应该什么都没变"。
+- 🔴 **按剩余额度读**（`src.read(remaining + 1)`），判据是**实际解压字节**，⛔ 不信 zip 头部
+  声明的 `file_size`（头可以撒谎）；顺带把内存也一并兜住（否则 5GB 的条目会在检查**之前**
+  先进内存 ⇒ OOM 先到）。
+- 🔴🔴 **第一遍的职责不止"查大小"**：凡是能让**第二遍中途抛异常**的形状都必须在第一遍挡掉，
+  否则两遍法只是把 500 推迟一遍。⇒ 补一个**祖先目录循环**，排掉两张同形的脸（都会让
+  `mkdir(parents=True, exist_ok=True)` 抛 `FileExistsError` —— `exist_ok=True` **只对目录生效**）：
+  ① 某一级**在本包第一遍里已被排进 `planned`**（包里同时有 `a` 与 `a/b.json`）—— 盘上此刻还
+  没有它，`is_file()` **看不见** ⇒ 只能靠 planned 集合发现；② 某一级**在盘上已经是个文件**。
+  正常盘面与 `zip -r` 都造不出这两种形状 ⇒ 只有手工包会走到这里（400 人话，此前是 500）。
+
+**C②**：`backup_data` 的 `.db` 后缀过滤**保留**，补注释写明它今天**选不中任何东西**
+（`data/default` 里没有 SQLite；全仓唯一那个在 `data/chroma/`，在 `default` **之外**）——
+同时写明**为什么要留着**：真要有库落到那里，宁可备份里没有它，也别收一份边写边拷的
+**撕裂副本**（撕裂的备份比没有备份更坏，恢复回去是坏库）。
+
+**D②**：5 处丢弃 `_require_admin` 返回值的地方（`admin/api_key_routes.py:162`、
+`api/routes_crud_stats.py:58/65/75/102`）**只补注释、不改行为**，注释统一指向同文件里
+**反例**（`routes_crud_stats.py:90 get_audit_log` 与 `api_key_routes.py:78/105/120/145`
+—— 签名一模一样，但那些要点名"替谁看/建"，**必须**接住返回值，漏接 = 越权）。
+⚠️ 纯注释**没有用例**（也写不出有意义的用例）—— 这条的保证只有"注释在现场"。
+
+**E③ ⇒ 我自己的登记被推翻（第 2 次同类翻车）**
+
+16.5 我登记「`system_config` / `user_manage` 两个权限键**全仓从未被引用** ⇒ 疑似死配置键」
+—— **是错的**。当时只 grep 了 Python。事实：
+
+- 它俩经 `/api/v1/auth/me`（`utils/permissions.py::get_user_info()` 的 `"permissions": PERMISSIONS`）
+  **全量下发**到前端；
+- `App.can()`（`static/js/stores/app-store.js:107`）**读的就是这份表**（冷启动兜底表里
+  还把这两个键**硬编了一遍**）：
+  ```js
+  can(permission) { const fallback={…,system_config:100,user_manage:100};
+    const levels=Object.keys(this.permissions||{}).length?this.permissions:fallback;
+    return this.roleLevel >= (levels[permission]||100); }
+  ```
+- 前端**8 处在用**：`system_config` 6 处（工具栏「数据源管理」·查询屏「＋连接本空间数据源」·
+  设置弹窗空态「打开数据源管理」·告警渠道 tab 门 `canChannels()` ·设置弹窗默认 tab 兜底）、
+  `user_manage` 2 处（用户管理面板）；
+- 后端还有**两条既有用例钉着**：`tests/test_user_center.py::test_user_manage_admin_only`
+  断言 `PERMISSIONS["user_manage"] == 100`、`tests/test_permissions.py:41` 也在用。
+
+**E③ 要的答案 —— 这两个键担在谁身上**（判据是**级别比较**，不是角色白名单）：
+
+| 键 | 阈值 | 放行 | 挡掉 |
+|---|---|---|---|
+| `system_config` | 100 | `admin`(100) · `super_admin`(200) | `analyst`(60) · `editor`(40) · `viewer`(20) · 未知角色(0) |
+| `user_manage` | 100 | 同上 | 同上 |
+
+⇒ 真正可议的**不是"是不是死的"，而是命名**：`system_config` 实际管的是**数据源管理 +
+告警渠道**，与"系统配置"没关系；`App.can()` 对**未知键默认阈值 100** ⇒ 改键名/加键都得
+同时动前端那份兜底表（`app-store.js:107`），否则会静默收窄到 admin。
+
+**用例与变异**（`tests/test_admin_routes.py` **+6**）：上限常数 = 200MB · 总量超限 400 且盘面为空 ·
+**B① 判据**（前一条合法、后一条才炸 ⇒ 整树 sha256 逐字节未变）· 包内自冲突（`a` + `a/b.json`）·
+盘上文件挡路 · **阳性对照**（`a/b/c.json` 正常嵌套**不许**被一起挡掉）。
+**变异 10/10 全红**：M1 删上限 · M2 回单遍法 · M3 删祖先循环 · M4 常数改 250MB ·
+M5 闸门过宽 · M6 换回字符串前缀 · M7 删目录条目跳过 · M8 删 `is_dir()` · M9 闸门降回 admin ·
+M10 祖先循环只看 planned、不看盘上文件。全程 `/tmp` 备份 + **`cmp` 逐字节还原**（⛔ 未用 `git checkout`）。
+ruff **0 → 0**（4 个改动文件）、mypy **617 → 617**（零增量；逐文件 `admin/routes.py` 11 → 11）。
+限定套件 `test_admin_routes` + `test_admin_backup_ui_gate` + `test_module_routes_coverage` +
+`test_permissions` + `test_user_center` = **114 passed**。
+
+⚠️ **一条方法论（第 2 次同类翻车）**：我的"全仓从未被引用"来自**只 grep 了 Python** ⇒
+「全仓」这个词要有**语言/目录边界**的自觉：本仓的"调用点"至少分布在 `src/**/*.py`、
+`src/octoever/static/js/**`、`src/octoever/static/*.html` 三处。同类前科：16.6 之前那条
+「`backup` 拷正在写的 SQLite」也是**没实测就登记**（实测 `data/default` 里根本没有 `.db`）。
+⇒ **登记一条"疑似死代码/在发生的事"之前，先拿事实贴出来**，贴不出就别写。
+
+### 16.8 部署
 
 🔴 有 `.py` 改动 ⇒ **请用户重启 :8000**（无 `--reload`，**绝不自己杀**）。
 `app.js` 是静态文件改完即生效（`?v=` 由 `_cache_version()` 按 mtime 现算，无需手动改）。

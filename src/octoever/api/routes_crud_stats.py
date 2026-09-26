@@ -55,6 +55,9 @@ async def stats_top_tables(request: Request, limit: int = 10):
 
 @router.get("/email-schedule")
 async def get_email_schedule(request: Request):
+    # 🔴 返回值**有意**丢弃（2026-09-26 逐处标注，见 docs/agent-write-tools-design.md §16）：
+    # 作用域由 `get_tenant(request)` 取（= 调用者自己的空间），不按超管分叉。
+    # 对照本文件 :90 `get_audit_log` —— 它要跨空间读审计，就**必须**接住 `is_sa` 再过滤。
     _require_admin(request)
     from ..utils.email_scheduler import get_email_scheduler
     return get_email_scheduler(get_tenant(request)).get_config()
@@ -62,6 +65,8 @@ async def get_email_schedule(request: Request):
 
 @router.put("/email-schedule")
 async def set_email_schedule(req: dict, request: Request):
+    # 🔴 返回值**有意**丢弃：作用域由 `get_tenant(request)` 取（= 调用者自己的空间），
+    # 不按超管分叉。对照本文件 :90 `get_audit_log` —— 跨空间读就**必须**接住 `is_sa`。
     _require_admin(request)
     from ..utils.email_scheduler import get_email_scheduler
     from ..utils.audit_log import audit
@@ -72,6 +77,8 @@ async def set_email_schedule(req: dict, request: Request):
 
 @router.post("/email-schedule/test")
 async def test_email(request: Request):
+    # 🔴 返回值**有意**丢弃：作用域由 `get_tenant(request)` 取（= 调用者自己的空间），
+    # 不按超管分叉。对照本文件 :90 `get_audit_log` —— 跨空间读就**必须**接住 `is_sa`。
     _require_admin(request)
     from ..utils.email_scheduler import get_email_scheduler
     return {"result": get_email_scheduler(get_tenant(request)).send_test()}
@@ -99,6 +106,8 @@ async def get_audit_log(request: Request, action: str = "", limit: int = 100, of
 
 @router.get("/audit-log/actions")
 async def get_audit_actions(request: Request):
+    # 🔴 返回值**有意**丢弃：本端点只回**动作词表**（全局常量、不含任何租户条目），
+    # 所以不需要 `is_sa` 去过滤 —— 与上面 `get_audit_log` 取全量再按租户裁那条**不同**。
     _require_admin(request)
     from ..utils.audit_log import get_action_types
     return get_action_types()

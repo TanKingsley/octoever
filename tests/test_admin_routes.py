@@ -1079,3 +1079,133 @@ def test_restore_skips_entry_that_resolves_to_a_directory(sa_client, tmp_project
     assert r.status_code == 200, r.text
     assert r.json()["restored"] == ["ok.json"]
     assert (data_dir / "keep.json").read_text() == '{"k": 1}'
+
+
+# ═══════════════════════════════════════════════════════════
+#  2026-09-26 二轮（用户拍板 A① / B①）：总量上限 + **两遍法**
+#  🔴 这两条是一体的：只加上限**不加两遍法**，任何"在后面才发现的"失败都会留下
+#     **半还原**的盘面，而用户拿到的是一句 400 —— 他会以为"报错了，什么都没变"。
+# ═══════════════════════════════════════════════════════════
+
+_CAP_100 = 100  # 小到一条用例就能撞穿，不必真造 200MB
+
+
+def test_restore_cap_constant_is_200mb():
+    """钉住上限的**数值**：用户 2026-09-26 明确拍了 200MB，别被人顺手改成别的数。
+
+    依据（写在这里免得下次重新论证）：`data/default` 里**会进包**的文件实测只有 4 个 json、
+    共约 100K ⇒ 200MB 比真实包大两千倍，正常恢复碰不到它。
+    变异：把 `_MAX_TOTAL_UNCOMPRESSED` 改成任何别的数 ⇒ 红。
+    """
+    from octoever.admin.routes import _MAX_TOTAL_UNCOMPRESSED
+
+    assert _MAX_TOTAL_UNCOMPRESSED == 200 * 1024 * 1024
+
+
+def test_restore_rejects_archive_exceeding_total_uncompressed_cap(
+        sa_client, tmp_project_root, monkeypatch):
+    """A①：整包**解压后总量**超上限 ⇒ 400 人话。
+
+    🔴 为什么单条目比值不够（此前只有那一道）：50MB 的包可以塞 N 个各 ~490MB 的条目
+    （deflate 上限约 1032:1）⇒ 几十 GB 落盘，而每条都"不比整包大 10 倍"。
+
+    变异：删掉上限判定 ⇒ 200（文件全写下去）⇒ 红。
+    """
+    from octoever.admin import routes as admin_routes
+    monkeypatch.setattr(admin_routes, "_MAX_TOTAL_UNCOMPRESSED", _CAP_100)
+    data_dir = tmp_project_root / "data" / "default"
+
+    r = sa_client.post("/api/v1/admin/restore",
+                       files={"file": ("b.zip", _zip_of({"a.json": "A" * 60, "b.json": "B" * 60}),
+                                       "application/zip")})
+
+    assert r.status_code == 400, r.text
+    assert "解压总量" in r.json()["detail"], "400 必须说清是总量超了，不是别的"
+    assert _tree(data_dir) == {}, "判定失败时不许落下任何文件"
+
+
+def test_restore_writes_nothing_when_a_later_entry_fails(sa_client, tmp_project_root, monkeypatch):
+    """B① 两遍法：**前面那条是合法的、后面那条才炸** ⇒ 盘上必须一个字节都没动。
+
+    🔴 这是「两遍法」唯一真正的判据。单遍「边校验边写」时 `a.json` **已经被写下去**，
+    用户却只拿到 400 —— 他会以为"报错了，应该什么都没变"，而盘上已经是**半还原**态
+    （实际后果：一部分文件是新的、一部分是旧的，彼此还互相引用）。
+
+    ⚠️ 断言用**整树快照**而不是只看 `a.json` 在不在：后者在一个"先写全部、失败后回滚"
+    的假实现上照样绿（回滚了），而"有没有落过盘"才是这条要钉的事实。
+
+    变异：第一遍改成"边 append 边 write"（把第二遍的 `write_bytes` 挪进第一遍）⇒
+    `a.json` 落到盘上 ⇒ 红。
+    """
+    from octoever.admin import routes as admin_routes
+    monkeypatch.setattr(admin_routes, "_MAX_TOTAL_UNCOMPRESSED", _CAP_100)
+    data_dir = tmp_project_root / "data" / "default"
+    (data_dir / "before.json").write_text('{"orig": 1}')
+    snapshot = _tree(tmp_project_root)
+
+    # 顺序要紧：`a.json` 先过校验，`b.json` 在它之后才撞穿上限。
+    r = sa_client.post("/api/v1/admin/restore",
+                       files={"file": ("b.zip", _zip_of({"a.json": "A" * 60, "b.json": "B" * 60}),
+                                       "application/zip")})
+
+    assert r.status_code == 400, r.text
+    assert not (data_dir / "a.json").exists(), "第一遍就落盘了 —— 这正是单遍法的病"
+    assert _tree(tmp_project_root) == snapshot, "整树必须逐字节回到请求前的样子"
+
+
+def test_restore_rejects_entry_whose_parent_is_also_a_file_in_the_zip(
+        sa_client, tmp_project_root):
+    """包内自冲突（`a` 与 `a/b.json` 同时存在）⇒ 400，别等到第二遍才 500。
+
+    🔴 第一遍必须**替第二遍排掉所有能让它中途炸掉的东西**，否则"两遍法"是空话：
+    第二遍写 `a` 之后再 `mkdir(a)` ⇒ FileExistsError（`exist_ok` **只对目录生效**）。
+    ⚠️ 盘上此刻还没有 `a` ⇒ `is_file()` **看不见**它，只能靠第一遍的 planned 集合发现。
+    （正常盘面造不出"同名文件又是目录"，`zip -r` 也造不出 ⇒ 只有手工包会走到这里。）
+
+    变异：去掉那个祖先目录循环 ⇒ 第二遍 FileExistsError ⇒ 500 ⇒ 红。
+    """
+    data_dir = tmp_project_root / "data" / "default"
+
+    r = sa_client.post("/api/v1/admin/restore",
+                       files={"file": ("b.zip", _zip_of({"a": "not a dir", "a/b.json": '{"k": 2}'}),
+                                       "application/zip")})
+
+    assert r.status_code == 400, r.text
+    assert "冲突" in r.json()["detail"]
+    assert _tree(data_dir) == {}, "冲突包不许落下半个文件"
+
+
+def test_restore_rejects_entry_whose_parent_is_a_file_on_disk(sa_client, tmp_project_root):
+    """盘上已有**同名文件**挡在中间 ⇒ 400（同一张脸的另一面：内容与包无关，光查包查不出来）。
+
+    变异：去掉祖先循环里的 `_p.is_file()` 分支 ⇒ 第二遍 `mkdir` 撞上那个文件 ⇒ 500 ⇒ 红。
+    """
+    data_dir = tmp_project_root / "data" / "default"
+    (data_dir / "a").write_text("disk file, not a dir")
+    snapshot = _tree(tmp_project_root)
+
+    r = sa_client.post("/api/v1/admin/restore",
+                       files={"file": ("b.zip", _zip_of({"a/b.json": '{"k": 2}'}),
+                                       "application/zip")})
+
+    assert r.status_code == 400, r.text
+    assert "冲突" in r.json()["detail"]
+    assert _tree(tmp_project_root) == snapshot, "判定失败时盘面必须不动"
+
+
+def test_restore_allows_deeply_nested_paths(sa_client, tmp_project_root):
+    """阳性对照：上面那道"祖先里不许有文件"的闸门**别把正常嵌套一起挡掉**。
+
+    🔴 没有这条，一个"把所有带 `/` 的条目都拒掉"的实现也能让冲突用例全绿。
+    变异（用来验它真在测东西）：去掉祖先循环 ⇒ 本用例仍绿（它测的是**反向**：
+    闸门过宽）。所以本条的变异是**把闸门改成一律拒绝**（`raise` 无条件触发）⇒ 红。
+    """
+    data_dir = tmp_project_root / "data" / "default"
+
+    r = sa_client.post("/api/v1/admin/restore",
+                       files={"file": ("b.zip", _zip_of({"a/b/c.json": '{"k": 3}'}),
+                                       "application/zip")})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["restored"] == ["a/b/c.json"]
+    assert (data_dir / "a" / "b" / "c.json").read_text() == '{"k": 3}'
