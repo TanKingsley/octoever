@@ -458,7 +458,7 @@ import { ref, reactive, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useTaskStore } from '../stores/tasks.js'
 import { useAppStore } from '../stores/app.js'
 import { setAlertTab } from '../router.js'  // v0.96 告警通知并回本模块后，就地跳转不再整页加载
-import { marked } from 'marked'
+import { escHtml, syntaxHighlight, renderMarkdown } from '../lib/render.js'
 import * as echarts from 'echarts'
 import TaskOctopus from '../components/TaskOctopus.vue'
 
@@ -526,10 +526,10 @@ const isMarkdownMode=computed(()=>{
 
 const outputTypeLabel=computed(()=>isMarkdownMode.value?'MD':'JSON')
 
+// 消毒在 lib/render.js::renderMarkdown 里（照抄 agent 前端那套双层 + fail-closed）
 const renderedMarkdown=computed(()=>{
   if(!isMarkdownMode.value)return''
-  const raw=previewItem.value?.raw_response||''
-  try{return marked.parse(raw)}catch(e){return raw.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>')}
+  return renderMarkdown(previewItem.value?.raw_response||'')
 })
 
 const previewFieldDefs=computed(()=>{
@@ -566,7 +566,10 @@ const highlightedSource=computed(()=>{
   return result
 })
 
-const showHighlightedSource=computed(()=>highlightedSource.value||(previewItem.value?previewItem.value.source_content||'':''))
+// 🔴 兜底那一支今天是**死的**（highlightedSource 对任何非空 source_content 都返回非空的转义串），
+//    但仍然必须转义：它拿的是**用户上传的原文**，谁给 highlightedSource 加一个 early return，
+//    兜底立刻变成拿原文喂 v-html 的活口子。成本一行，不留这个"一次编辑之外"的坑。
+const showHighlightedSource=computed(()=>highlightedSource.value||(previewItem.value?escHtml(previewItem.value.source_content||''):''))
 const speedPerMin=computed(()=>{if(!store.detail||!store.detail.total_duration_ms||store.detail.total_duration_ms<1000)return'-';const n=store.detail.success_count+store.detail.failed_count;return Math.round(n/(store.detail.total_duration_ms/60000))+'/min'})
 const currentSpeed=computed(()=>speedPerMin.value)
 const etaText=computed(()=>{if(!store.detail||!store.detail.pending_count||!store.detail.avg_duration_ms)return'';const eta=store.detail.pending_count*store.detail.avg_duration_ms;if(eta<60000)return Math.round(eta/1000)+' s';return Math.round(eta/60000)+' min'})
@@ -721,17 +724,8 @@ function formatJsonOutput(r){
   try{const obj=JSON.parse(raw);formattedJson.value=syntaxHighlight(JSON.stringify(obj,null,2))}catch(e){formattedJson.value=escHtml(raw)||'<span style="color:#676e95">// 无模型输出</span>'}
 }
 
-function syntaxHighlight(json){
-  return json.replace(/("(\\u[a-fA-F0-9]{4}|\\[^u]|[^"\\])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,m=>{
-    let cls='number'
-    if(/^"/.test(m))cls=/:$/.test(m)?'key':'string'
-    else if(/true|false/.test(m))cls='boolean'
-    else if(/null/.test(m))cls='null'
-    return'<span class="json-'+cls+'">'+m+'</span>'
-  })
-}
-
-function escHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+// syntaxHighlight / escHtml 已搬到 lib/render.js —— 这两个函数原先在本文件与
+// ReviewDeskView.vue 里各有一份逐字相同的副本（bug 也逐字相同）。别再往这里抄回来。
 
 function highlightInSource(val){
   if(!val||!previewItem.value)return

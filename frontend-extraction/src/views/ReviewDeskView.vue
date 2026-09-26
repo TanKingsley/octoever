@@ -148,7 +148,7 @@
 <script setup>
 import { ref, reactive, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useAppStore } from '../stores/app.js'
-import { marked } from 'marked'
+import { escHtml, syntaxHighlight, renderMarkdown } from '../lib/render.js'
 
 const app=useAppStore()
 const records=ref([]);const selected=ref(null);const search=ref('');const statusFilter=ref('pending');const ruleFilter=ref('');const loading=ref(false)
@@ -188,7 +188,8 @@ const isMarkdownMode=computed(()=>{
   return !configs.value.find(x=>x.id===detailTask.value?.config_id&&x.fields&&x.fields.length)
 })
 const outputTypeLabel=computed(()=>isMarkdownMode.value?'MD':'JSON')
-const renderedMarkdown=computed(()=>{if(!isMarkdownMode.value)return'';const raw=previewResult.value?.raw_response||'';try{return marked.parse(raw)}catch(e){return raw.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>')}})
+// 消毒在 lib/render.js::renderMarkdown 里（照抄 agent 前端那套双层 + fail-closed）
+const renderedMarkdown=computed(()=>{if(!isMarkdownMode.value)return'';return renderMarkdown(previewResult.value?.raw_response||'')})
 
 const previewFieldDefs=computed(()=>{
   if(!previewResult.value)return[];const ext=previewResult.value.extracted||{};const cfg=configs.value.find(x=>x.id===detailTask.value?.config_id)
@@ -206,7 +207,10 @@ const highlightedSource=computed(()=>{
   let result=src.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
   Object.keys(uniq).sort((a,b)=>b.length-a.length).forEach(v=>{const re=new RegExp(v.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi');result=result.replace(re,m=>'<mark class="src-extracted">'+m+'</mark>')});return result
 })
-const showHighlightedSource=computed(()=>highlightedSource.value||(previewResult.value?previewResult.value.source_content||'':''))
+// 🔴 兜底那一支今天是**死的**（highlightedSource 对任何非空 source_content 都返回非空的转义串），
+//    但仍然必须转义：它拿的是**用户上传的原文**，谁给 highlightedSource 加一个 early return，
+//    兜底立刻变成拿原文喂 v-html 的活口子。成本一行，不留这个"一次编辑之外"的坑。
+const showHighlightedSource=computed(()=>highlightedSource.value||(previewResult.value?escHtml(previewResult.value.source_content||''):''))
 
 async function load(){
   loading.value=true
@@ -270,8 +274,8 @@ async function transferConfirm(){const to=transferIds.value[0];if(!to||!selected
 
 // Preview editing
 function formatJsonOutput(r){const raw=(r&&r.raw_response)||(previewResult.value&&previewResult.value.raw_response)||'';try{const obj=JSON.parse(raw);formattedJson.value=syntaxHighlight(JSON.stringify(obj,null,2))}catch(e){formattedJson.value=escHtml(raw)||'<span style="color:#676e95">// 无模型输出</span>'}}
-function syntaxHighlight(json){return json.replace(/("(\\u[a-fA-F0-9]{4}|\\[^u]|[^"\\])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,m=>{let cls='number';if(/^"/.test(m))cls=/:$/.test(m)?'key':'string';else if(/true|false/.test(m))cls='boolean';else if(/null/.test(m))cls='null';return'<span class="json-'+cls+'">'+m+'</span>'})}
-function escHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+// syntaxHighlight / escHtml 已搬到 lib/render.js —— 这两个函数原先在本文件与
+// TasksView.vue 里各有一份逐字相同的副本（bug 也逐字相同）。别再往这里抄回来。
 function highlightInSource(val){if(!val||!previewResult.value)return;const text=previewResult.value.source_content||'';if(val!==_lastSearchTerm.value){_matchPositions.value=[];_matchIndex.value=-1;_lastSearchTerm.value=val;activeSearchVal.value=val;const re=new RegExp(val.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi');let m;while((m=re.exec(text))!==null)_matchPositions.value.push({idx:m.index,len:m[0].length})}if(_matchPositions.value.length===0){sourceHighlight.value='';return}_matchIndex.value=(_matchIndex.value+1)%_matchPositions.value.length;const cur=_matchPositions.value[_matchIndex.value];sourceHighlight.value=text.slice(0,cur.idx).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')+'<mark style="background:#fde68a;border-radius:2px;padding:1px 2px;">'+text.slice(cur.idx,cur.idx+cur.len).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')+'</mark>'+text.slice(cur.idx+cur.len).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');nextTick(()=>{const el=document.querySelector('.col-original mark');if(el)el.scrollIntoView({behavior:'smooth',block:'center'})})}
 async function saveResultEdit(){const p=previewResult.value;if(!p||!selected.value)return;if(!isMarkdownMode.value)syncJsonFromExtracted();else formattedJson.value=escHtml(p.raw_response||'');try{await app.api('/api/v1/extraction/tasks/'+selected.value.task_id+'/results/'+p.id,{method:'POST',body:{extracted:p.extracted,raw_response:p.raw_response,status:'success',saved_to_db:false}});p.status='success';previewEdit.value=false}catch(e){}}
 function syncJsonFromExtracted(){if(!previewResult.value)return;const ext=previewResult.value.extracted||{};const raw=previewResult.value.raw_response||'';try{const obj=JSON.parse(raw);if(!obj||typeof obj!=='object')return;deepMerge(obj,ext);previewResult.value.raw_response=JSON.stringify(obj);formattedJson.value=syntaxHighlight(JSON.stringify(obj,null,2))}catch(e){}}
