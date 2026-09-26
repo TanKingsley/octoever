@@ -78,9 +78,11 @@ async function loadSched() {
   if (schedTab.value === 'monitor') _delay(renderSchedTrend, 300)
 }
 function openSchedEdit(p) { schedEdit.value = p ? reactive(JSON.parse(JSON.stringify(p))) : reactive({ id: '', name: '', policy_type: 'rate_limit', enabled: true, config: { max_concurrent: 5, per_user_max: 0, overflow: 'queue', reserved_slots: 0 } }) }
-async function saveSched() { const p = schedEdit.value; const isNew = !p.id; await app.api(isNew ? '/api/v1/schedule/policies' : '/api/v1/schedule/policies/' + p.id, { method: isNew ? 'POST' : 'PUT', body: p }); schedEdit.value = null; loadSched() }
-async function toggleSchedPolicy(p) { p.enabled = !p.enabled; try { await app.api('/api/v1/schedule/policies/' + p.id, { method: 'PUT', body: { enabled: p.enabled } }) } catch (e) { p.enabled = !p.enabled } }
-async function deleteSchedPolicy(p) { await app.api('/api/v1/schedule/policies/' + p.id, { method: 'DELETE' }); loadSched() }
+/* 写操作：失败弹 error。开关类是**乐观更新**（先翻 UI、失败再翻回来）⇒ 回滚时必须说一句话，
+   否则 UI 悄悄弹回去、用户以为是鼠标点歪了。 */
+async function saveSched() { const p = schedEdit.value; const isNew = !p.id; try { await app.api(isNew ? '/api/v1/schedule/policies' : '/api/v1/schedule/policies/' + p.id, { method: isNew ? 'POST' : 'PUT', body: p }); schedEdit.value = null; loadSched() } catch (e) { app.t(e.message || '保存策略失败', 'error') } }
+async function toggleSchedPolicy(p) { p.enabled = !p.enabled; try { await app.api('/api/v1/schedule/policies/' + p.id, { method: 'PUT', body: { enabled: p.enabled } }) } catch (e) { p.enabled = !p.enabled; app.t(e.message || '启停策略失败', 'error') } }
+async function deleteSchedPolicy(p) { try { await app.api('/api/v1/schedule/policies/' + p.id, { method: 'DELETE' }); loadSched() } catch (e) { app.t(e.message || '删除策略失败', 'error') } }
 
 let _schedChartInstances = []
 function _disposeSchedCharts() { _schedChartInstances.forEach(c => { try { c.dispose() } catch (e) {} }); _schedChartInstances = [] }

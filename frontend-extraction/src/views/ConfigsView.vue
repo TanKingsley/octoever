@@ -121,11 +121,18 @@ function relTime(ts){if(!ts)return'';const d=new Date(ts);if(isNaN(d.getTime()))
 function toggleAll(){if(allSelected.value)store.selectedIds=store.selectedIds.filter(id=>!filteredPage.value.some(c=>c.id===id));else filteredPage.value.forEach(c=>{if(!store.selectedIds.includes(c.id))store.selectedIds.push(c.id)})}
 function goCfgPage(){const n=Math.min(totalPages.value,Math.max(1,parseInt(cfgJumpPage.value)||1));store.page=n;cfgJumpPage.value=''}
 function confirmDelete(c){if(confirmingDelete.value===c.id){store.remove(c.id);confirmingDelete.value=null}else confirmingDelete.value=c.id}
-async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=true;setTimeout(()=>confirmingBatch.value=false,3000);return};for(const id of store.selectedIds){try{await app.api('/api/v1/extraction/configs/'+id,{method:'DELETE'})}catch(e){}};store.selectedIds=[];confirmingBatch.value=false;store.load()}
-async function batchExport(){const all=[];for(const id of store.selectedIds){all.push(await(await app.api('/api/v1/extraction/configs/'+id)).json())};const b=new Blob([JSON.stringify(all,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='configs.json';a.click()}
+/* 批量：逐条请求 ⇒ 逐条成败。**部分成功必须说出来**（否则用户以为全成了），
+   全失败用 error、部分失败用 warning（同一档 8s，见 stores/app.js 顶部）。全成功不弹：列表已刷新。 */
+async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=true;setTimeout(()=>confirmingBatch.value=false,3000);return};let ok=0,fail=0,first='';for(const id of store.selectedIds){try{await app.api('/api/v1/extraction/configs/'+id,{method:'DELETE'});ok++}catch(e){fail++;if(!first)first=e.message||'删除失败'}};store.selectedIds=[];confirmingBatch.value=false;store.load();if(fail)app.t(`删除 ${ok} 个，${fail} 个失败（${first}）`,ok?'warning':'error')}
+/* 只读导出：失败必须弹 —— 用户点的是「导出」，失败时**浏览器不会有任何反应**（拿不到文件），
+   静默等于「点了没用」。 */
+async function batchExport(){try{const all=[];for(const id of store.selectedIds){all.push(await(await app.api('/api/v1/extraction/configs/'+id)).json())};const b=new Blob([JSON.stringify(all,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='configs.json';a.click()}catch(e){app.t(e.message||'导出失败','error')}}
 function pickImport(){importInput.value.click()}
-async function doImport(e){const f=e.target.files[0];if(!f)return;try{const list=JSON.parse(await f.text());if(!Array.isArray(list))return;for(const item of list){delete item.id;delete item.created_at;delete item.updated_at;item.enabled=true;try{await app.api('/api/v1/extraction/configs',{method:'POST',body:item})}catch(ex){}};store.load()}catch(ex){};e.target.value=''}
-async function copyConfig(id){try{const d=await(await app.api('/api/v1/extraction/configs/'+id)).json();const base=(d.name||'')+' (副本)';let nm=base,n=1;while(store.items.some(x=>x.name===nm)){n++;nm=base+n};d.name=nm;delete d.id;await app.api('/api/v1/extraction/configs',{method:'POST',body:d});store.load()}catch(e){}}
+/* 🔴 这里原来是**双层空 catch**：文件不是 JSON、顶层不是数组、单条 POST 失败（例如 `block_on_required`
+   写成了字符串 ⇒ 服务端 400）三种情形**全都静默**，用户看到的是「选了文件、什么也没发生」。
+   现在三层各自说清楚：文件读不出来 / 顶层形状不对 / 逐条成败（部分成功用 warning，并带上第一条的原因）。 */
+async function doImport(e){const f=e.target.files[0];if(!f)return;try{const list=JSON.parse(await f.text());if(!Array.isArray(list)){app.t('导入文件格式不对：顶层应是配置数组','error');return}let ok=0,fail=0,first='';for(const item of list){delete item.id;delete item.created_at;delete item.updated_at;item.enabled=true;try{await app.api('/api/v1/extraction/configs',{method:'POST',body:item});ok++}catch(ex){fail++;if(!first)first=(item.name||'未命名')+'：'+(ex.message||'导入失败')}};store.load();if(fail)app.t(`导入 ${ok} 个，${fail} 个失败（${first}）`,ok?'warning':'error')}catch(ex){app.t('导入失败：'+(ex.message||'文件读不出来'),'error')}finally{e.target.value=''}}
+async function copyConfig(id){try{const d=await(await app.api('/api/v1/extraction/configs/'+id)).json();const base=(d.name||'')+' (副本)';let nm=base,n=1;while(store.items.some(x=>x.name===nm)){n++;nm=base+n};d.name=nm;delete d.id;await app.api('/api/v1/extraction/configs',{method:'POST',body:d});store.load()}catch(e){app.t(e.message||'复制配置失败','error')}}
 function goTasks(cid){cfgHighlightId.value=cid;const ts=useTaskStore();ts.filter.status='';ts.filter.type='';ts.filter.search='';ts.filter.source='';ts.filter.config_id=cid;ts.page=1;app.activeTab='tasks';ts.load()}
 function goToTasksFromCalls(){activeCard.value='calls';const ts=useTaskStore();ts.resetFilter();app.activeTab='tasks'}
 function usePreset(type){
@@ -154,7 +161,7 @@ async function confirmToggleConfig(){
 }
 
 async function doToggleConfig(c){
-  try{await app.api(`/api/v1/extraction/configs/${c.id}/toggle`,{method:'POST'});store.load()}catch(e){app.t('操作失败','error')}
+  try{await app.api(`/api/v1/extraction/configs/${c.id}/toggle`,{method:'POST'});store.load()}catch(e){app.t(e.message||'启停失败','error')}
 }
 
 function stLabelShort(st){const m={pending:'待执行',running:'运行中',completed:'完成',failed:'失败',paused:'已暂停',partial:'部分完成',cancelled:'已取消'};return m[st]||st||'-'}

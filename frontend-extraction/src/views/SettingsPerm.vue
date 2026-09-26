@@ -28,8 +28,9 @@ const userEdit = ref(null)
 
 async function loadPerm() { try { permUsers.value = await (await app.api('/api/v1/admin/users')).json() } catch (e) {} }
 function openUserEdit(u) { userEdit.value = u ? { ...u, _isNew: false, password: '' } : { _isNew: true, username: '', password: '', role: 'analyst', nickname: '', email: '' } }
-async function saveUser() { const u = userEdit.value; await app.api(u._isNew ? '/api/v1/admin/users' : `/api/v1/admin/users/${u.username}`, { method: u._isNew ? 'POST' : 'PUT', body: u }); userEdit.value = null; loadPerm() }
-async function delUser(u) { if (!confirm(`确认删除「${u.username}」？`)) return; await app.api(`/api/v1/admin/users/${u.username}`, { method: 'DELETE' }); loadPerm() }
+/* 写操作：失败弹 error，且**不关弹窗 / 不刷新**（关掉 = 丢掉刚填的表单，而失败正是还想再试的时候） */
+async function saveUser() { const u = userEdit.value; try { await app.api(u._isNew ? '/api/v1/admin/users' : `/api/v1/admin/users/${u.username}`, { method: u._isNew ? 'POST' : 'PUT', body: u }); userEdit.value = null; loadPerm() } catch (e) { app.t(e.message || '保存用户失败', 'error') } }
+async function delUser(u) { if (!confirm(`确认删除「${u.username}」？`)) return; try { await app.api(`/api/v1/admin/users/${u.username}`, { method: 'DELETE' }); loadPerm() } catch (e) { app.t(e.message || '删除用户失败', 'error') } }
 
 defineExpose({ loadPerm })
 </script>

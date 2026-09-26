@@ -116,49 +116,60 @@ export const useTaskStore = defineStore('tasks', () => {
     } catch (e) {}
   }
 
+  /* ── 写操作：一律 catch 后弹 error，**失败时后续几步（关向导 / 关弹窗 / 刷新 / 成功提示）都不执行**
+     ⇒ 用户看到的是「没发生」，而不是「看起来成功了但其实没有」。
+     ⚠️ 成功类提示已按采集那套口径清掉：行状态本身自明（列表已刷新、状态标签已变），不该再打断。 ── */
   async function create() {
     const app = useAppStore()
-    await app.api('/api/v1/extraction/tasks', { method: 'POST', body: { ...newTask } })
-    creating.value = false
-    wizardStep.value = 0
-    load()
-    app.t('任务已创建', 'success')
+    try {
+      await app.api('/api/v1/extraction/tasks', { method: 'POST', body: { ...newTask } })
+      creating.value = false
+      wizardStep.value = 0
+      load()
+    } catch (e) { app.t(e.message || '创建任务失败', 'error') }   // 向导保持打开，参数还在，改完可直接重试
   }
 
   async function remove(id) {
     const app = useAppStore()
-    await app.api(`/api/v1/extraction/tasks/${id}`, { method: 'DELETE' })
-    load()
-    app.t('已删除', 'success')
+    try {
+      await app.api(`/api/v1/extraction/tasks/${id}`, { method: 'DELETE' })
+      load()
+    } catch (e) { app.t(e.message || '删除任务失败', 'error') }
   }
 
   async function pause(id) {
     const app = useAppStore()
-    await app.api(`/api/v1/extraction/tasks/${id}/pause`, { method: 'POST' })
-    load()
-    app.t('已暂停', 'success')
+    try {
+      await app.api(`/api/v1/extraction/tasks/${id}/pause`, { method: 'POST' })
+      load()
+    } catch (e) { app.t(e.message || '暂停失败', 'error') }
   }
 
   async function resume(id) {
     const app = useAppStore()
-    await app.api(`/api/v1/extraction/tasks/${id}/resume`, { method: 'POST' })
-    load()
-    app.t('已恢复', 'success')
+    try {
+      await app.api(`/api/v1/extraction/tasks/${id}/resume`, { method: 'POST' })
+      load()
+    } catch (e) { app.t(e.message || '恢复失败', 'error') }
   }
 
   async function cancel(id) {
     const app = useAppStore()
-    await app.api(`/api/v1/extraction/tasks/${id}/cancel`, { method: 'POST' })
-    load()
-    app.t('已取消', 'success')
+    try {
+      await app.api(`/api/v1/extraction/tasks/${id}/cancel`, { method: 'POST' })
+      load()
+    } catch (e) { app.t(e.message || '取消失败', 'error') }
   }
 
   async function retryFailed(id) {
     const app = useAppStore()
-    const r = await app.api(`/api/v1/extraction/tasks/${id}/retry`, { method: 'POST' })
-    const d = await r.json()
-    app.t(`重试 ${d.retried} 条`, 'success')
-    load()
+    try {
+      const r = await app.api(`/api/v1/extraction/tasks/${id}/retry`, { method: 'POST' })
+      const d = await r.json()
+      // 告知型：重试了**几条**是这一屏读不出来的（行状态只显示成功/失败，不显示"这条是重试来的"）
+      app.t(`重试 ${d.retried} 条`, 'info')
+      load()
+    } catch (e) { app.t(e.message || '重试失败', 'error') }
   }
 
   function resetFilter() {

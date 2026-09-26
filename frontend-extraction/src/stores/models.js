@@ -16,22 +16,29 @@ export const useModelStore = defineStore('models', () => {
 
   async function save(m) {
     const app = useAppStore()
-    if (m.id) {
-      await app.api(`/api/v1/extraction/models/${m.id}`, { method: 'PUT', body: m })
-      const idx=items.value.findIndex(x=>x.id===m.id)
-      if(idx>=0){ const cur=items.value[idx]; Object.assign(cur,m); items.value[idx]=cur }
-    } else {
-      const r=await app.api('/api/v1/extraction/models', { method: 'POST', body: m })
-      load()
-    }
-    editing.value = null
+    try {
+      if (m.id) {
+        await app.api(`/api/v1/extraction/models/${m.id}`, { method: 'PUT', body: m })
+        const idx=items.value.findIndex(x=>x.id===m.id)
+        if(idx>=0){ const cur=items.value[idx]; Object.assign(cur,m); items.value[idx]=cur }
+      } else {
+        const r=await app.api('/api/v1/extraction/models', { method: 'POST', body: m })
+        load()
+      }
+      editing.value = null
+    } catch (e) { app.t(e.message || '保存模型失败', 'error') }   // 弹窗保持打开，别丢表单
   }
 
   async function remove(id) {
     const app = useAppStore()
-    await app.api(`/api/v1/extraction/models/${id}`, { method: 'DELETE' }); load()
+    try {
+      await app.api(`/api/v1/extraction/models/${id}`, { method: 'DELETE' }); load()
+    } catch (e) { app.t(e.message || '删除模型失败', 'error') }
   }
 
+  /* ⛔ `@no-toast-ok` 理由：失败走**内联结果面板**，不弹 toast ——
+     `testResult.value = { status:'failed', error }`（catch 里那句），面板就渲染在按钮旁边。
+     弹一条 toast 反而是重复：用户刚点完「测试」，眼睛就在那个位置上。 */
   async function test(id, body) {
     // body 传入 = 测弹窗表单里的当前参数（新建 _new 或编辑已有模型）；
     // 否则 = 测已保存的模型配置（卡片 ⚡ 图标 / 批量测试）。

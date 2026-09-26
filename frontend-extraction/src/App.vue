@@ -72,9 +72,19 @@
            class="placeholder-tab">Tab "{{ app.activeTab }}" 不存在</div>
     </main>
 
-    <!-- Toast -->
-    <div class="toast-container">
-      <div v-for="(t, i) in app.toasts" :key="i" :class="['toast', 'toast-' + t.ty]">{{ t.msg }}</div>
+    <!-- 提示队列（失败/部分成功才入队；成功类已按采集同口径清掉）。
+         行为在 `stores/app.js`（8s 自走 / 同文案合并 `×N` / 上限 4 先挤非 error / 按 id 关），
+         ⚠️ 样式写在本文件的 `<style>` 里 —— `extraction.css` 的 `.toast*` 是**与采集共用的
+         红线文件**（采集那套正是靠 crawl.css 同名覆盖的），提取这边同理只在自己 bundle 里覆盖。 -->
+    <div class="toast-container" v-if="app.toasts.length">
+      <button v-if="app.toasts.length > 1" class="toast-clear" type="button" @click="app.clearToasts()">全部关闭</button>
+      <div v-for="t in app.toasts" :key="t.id" :class="['toast', 'toast-' + t.ty]"
+           :role="t.ty === 'error' ? 'alert' : 'status'">
+        <span class="toast-ic" aria-hidden="true" v-html="toastIcon(t.ty)"></span>
+        <span class="toast-tx">{{ t.msg }}</span>
+        <span v-if="t.n > 1" class="toast-n" :title="'同一条提示重复了 ' + t.n + ' 次'">×{{ t.n }}</span>
+        <button class="toast-x" type="button" aria-label="关闭提示" title="关闭" @click="app.closeToast(t.id)">×</button>
+      </div>
     </div>
   </div>
 </template>
@@ -101,6 +111,12 @@ const AlertsView = defineAsyncComponent(() => import('./views/AlertsView.vue'))
 
 const app = useAppStore()
 const taskStore = useTaskStore()
+
+/* 提示图标：`ty → icons.js 的键`（⚠️ 采集那边用的是 `warn`，本仓 icons.js 里叫 `warning` ——
+   按下标取图标时，键写错不会报错，只会**静默没有图标**，所以这里对着 `components/icons.js` 的键名写）*/
+const TOAST_ICONS = { error: 'alert', warning: 'warning', success: 'check', info: 'info' }
+function toastIcon(ty) { return app.icons[TOAST_ICONS[ty] || 'alert'] || '' }
+
 const sidebarCollapsed = ref(false)
 // 统一收/展写宽路径（防 class .collapsed 被残留内联 width 顶掉）
 function setCollapsed(v) {
@@ -214,13 +230,36 @@ onBeforeUnmount(() => { window.removeEventListener('resize', onViewportResize) }
 </script>
 
 <style>
-/* Toast - extraction.css无此样式 */
-.toast-container { position: fixed; top: 16px; right: 16px; z-index: 9999; display: flex; flex-direction: column; gap: 6px; }
-.toast { padding: 10px 18px; border-radius: 8px; font-size: 13px; color: #fff; box-shadow: 0 4px 12px rgba(0,0,0,.15); animation: slideUp .2s; }
-.toast-success { background: #10b981; }
-.toast-error { background: #ef4444; }
-.toast-warning { background: #f59e0b; color: #1e293b; }
+/* 提示队列 —— ⚠️ `extraction.css` 里那套 `.toast*` 是**与采集/爬虫共用的红线文件**
+   （采集侧的同款覆盖写在 crawl.css，那儿注释写着「改不得」），提取这边同理**只在本文件覆盖**：
+   本文件的样式只进提取自己的 bundle，作用域天然限定。
+   ① 位置：右上 → **右下**，与采集一致（error 要停 8s，压住页头/主标题比压住右下角糟得多）。
+   ② 配色：原来这边把 `-success/-error/-warning` 覆盖成**实色**，而 `color` 仍继承共用表里的
+      深红/深棕 ⇒ 深字压深底。改回共用样式表的**浅底深字**（与采集同一套观感）。 */
+.toast-container { position: fixed; top: auto; bottom: 20px; left: auto; right: 20px; transform: none;
+  z-index: 9999; display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+  max-height: calc(100vh - 40px); overflow-y: auto; }
+.toast { display: flex; align-items: flex-start; gap: 8px; text-align: left;
+  padding: 10px 10px 10px 12px; border-radius: 10px; font-weight: 500;
+  max-width: min(420px, calc(100vw - 40px)); animation: slideUp .22s cubic-bezier(.2,.8,.3,1); }
 @keyframes slideUp { from { opacity: 0; transform: translateY(10px) } to { opacity: 1; transform: translateY(0) } }
+.toast-ic { flex: none; display: inline-flex; margin-top: 1px; opacity: .8; }
+.toast-tx { flex: 1; min-width: 0; line-height: 1.5; word-break: break-word; }
+/* 合并计数徽标：批量操作下「同一条重复 N 次」一眼可见，比堆 N 个长条可读 */
+.toast-n { flex: none; font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 99px;
+  background: color-mix(in srgb, currentColor 14%, transparent); opacity: .8; }
+.toast-x { flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 6px;
+  background: none; color: inherit; opacity: .5; font-size: 15px; line-height: 1; cursor: pointer;
+  font-family: inherit; transition: opacity .15s, background-color .15s; }
+.toast-x:hover { opacity: 1; background: color-mix(in srgb, currentColor 12%, transparent); }
+.toast-clear { pointer-events: auto; align-self: flex-end; padding: 3px 10px; border-radius: 99px;
+  border: 1px solid var(--c-border); background: var(--c-surface); color: var(--c-text-muted);
+  font-size: 11px; font-family: inherit; cursor: pointer; transition: color .15s, border-color .15s; }
+.toast-clear:hover { color: var(--c-text); border-color: var(--c-text-muted); }
+@media (max-width: 760px) {
+  .toast-container { left: 12px; right: 12px; bottom: 12px; align-items: stretch; }
+  .toast { max-width: none; }
+}
 /* Badge */
 .nav-badge { font-size: 10px; padding: 2px 6px; border-radius: 10px; font-weight: 600; line-height: 1; flex-shrink: 0; }
 /* Flyout alignment */

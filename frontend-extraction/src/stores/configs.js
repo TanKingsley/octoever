@@ -32,24 +32,32 @@ export const useConfigStore = defineStore('configs', () => {
     } catch (e) {}
   }
 
+  /* 写操作：catch 后弹 error；**失败不关编辑弹窗**（`editing=null` 只在成功路径上）——
+     关掉弹窗等于把用户刚填的表单丢掉，而失败恰恰是他还想再试一次的时候。 */
   async function save(c) {
     const app = useAppStore()
-    if (c.id) await app.api(`/api/v1/extraction/configs/${c.id}`, { method: 'PUT', body: c })
-    else await app.api('/api/v1/extraction/configs', { method: 'POST', body: c })
-    editing.value = null
-    load()
+    try {
+      if (c.id) await app.api(`/api/v1/extraction/configs/${c.id}`, { method: 'PUT', body: c })
+      else await app.api('/api/v1/extraction/configs', { method: 'POST', body: c })
+      editing.value = null
+      load()
+    } catch (e) { app.t(e.message || '保存配置失败', 'error') }
   }
 
   async function remove(id) {
     const app = useAppStore()
-    await app.api(`/api/v1/extraction/configs/${id}`, { method: 'DELETE' })
-    load()
+    try {
+      await app.api(`/api/v1/extraction/configs/${id}`, { method: 'DELETE' })
+      load()
+    } catch (e) { app.t(e.message || '删除配置失败', 'error') }
   }
 
   async function toggleEnabled(c) {
     const app = useAppStore()
-    const r = await app.api(`/api/v1/extraction/configs/${c.id}/toggle`, { method: 'POST' })
-    load()
+    try {
+      await app.api(`/api/v1/extraction/configs/${c.id}/toggle`, { method: 'POST' })
+      load()
+    } catch (e) { app.t(e.message || '启停失败', 'error') }
   }
 
   async function openEdit(cfg) {

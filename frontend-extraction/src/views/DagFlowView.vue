@@ -206,14 +206,19 @@ async function openEditor(f){
   const d=JSON.parse(JSON.stringify(toRaw(f))); if(!d.config||!d.config.dag_nodes){d.config=d.config||{};d.config.dag_nodes=[];d.config.dag_edges=[]}
   dagFlowEdit.value=reactive(d); dagSelected.value=-1; _invalidateMaps(); const v=d.config._view||{}; dagZoom.value=v.z||1; dagPanX.value=v.px||0; dagPanY.value=v.py||0; if(d.config.dag_nodes.length>0&&!v.z)nextTick(()=>dagFitView())
 }
-async function doRename(f){if(renameVal.value.trim()){f.name=renameVal.value.trim();try{await app.api('/api/v1/chains/flows/'+f.id,{method:'PUT',body:{name:f.name}})}catch(e){}};renameId.value=''}
+/* 行内改名是**乐观更新**（先改本地 `f.name` 再发请求）⇒ 失败必须说出来 + 把名字改回去，
+   否则卡片上显示的是个**没存进去**的名字。 */
+async function doRename(f){if(renameVal.value.trim()){const before=f.name;f.name=renameVal.value.trim();try{await app.api('/api/v1/chains/flows/'+f.id,{method:'PUT',body:{name:f.name}})}catch(e){f.name=before;app.t(e.message||'重命名失败','error')}};renameId.value=''}
 function delToggle(f){if(delId.value===f.id){delFlow(f);delId.value=null}else delId.value=f.id}
-async function delFlow(f){try{await app.api('/api/v1/chains/flows/'+f.id,{method:'DELETE'});load()}catch(e){}}
-async function copyFlow(f){const d=JSON.parse(JSON.stringify(f));d.id='';d.name=(f.name||'编排')+' (副本)';try{await app.api('/api/v1/chains/flows',{method:'POST',body:d});load()}catch(e){}}
+async function delFlow(f){try{await app.api('/api/v1/chains/flows/'+f.id,{method:'DELETE'});load()}catch(e){app.t(e.message||'删除编排失败','error')}}
+async function copyFlow(f){const d=JSON.parse(JSON.stringify(f));d.id='';d.name=(f.name||'编排')+' (副本)';try{await app.api('/api/v1/chains/flows',{method:'POST',body:d});load()}catch(e){app.t(e.message||'复制编排失败','error')}}
 function exportFlow(f){const b=new Blob([JSON.stringify(f,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=(f.name||'dag')+'.json';a.click()}
 function pickImport(){importInput.value.click()}
-async function doImport(e){const f=e.target.files[0];if(!f)return;try{const d=JSON.parse(await f.text());d.id='';await app.api('/api/v1/chains/flows',{method:'POST',body:d});load()}catch(ex){};e.target.value=''}
-async function aiSummary(f){if(f._aiLoading)return;f._aiLoading=true;try{const r=await app.api('/api/v1/chains/dag/summarize',{method:'POST',body:{nodes:f.config?.dag_nodes||[],edges:f.config?.dag_edges||[]}});const d=await r.json();if(d.status==='success')f._aiSummary=d.summary;else f._aiSummary='分析失败'}catch(e){f._aiSummary='分析失败'}f._aiLoading=false}
+/* 🔴 原来是**空 catch**：文件不是 JSON ⇒ 选中文件后「什么也没发生」。现在按两种失败分开说。 */
+async function doImport(e){const f=e.target.files[0];if(!f)return;try{const d=JSON.parse(await f.text());d.id='';await app.api('/api/v1/chains/flows',{method:'POST',body:d});load()}catch(ex){app.t(/JSON|Unexpected|token/i.test(ex.message||'')?'导入失败：文件不是合法的 JSON':'导入失败：'+(ex.message||''),'error')}finally{e.target.value=''}}
+/* ⛔ `@no-toast-ok` 理由：失败写进**这张卡片自己的** `f._aiSummary`（含 `分析失败：` 前缀），
+   卡片当场显示这段文案 ⇒ 回执在同一处，弹 toast 等于把同一句话说两遍。 */
+async function aiSummary(f){if(f._aiLoading)return;f._aiLoading=true;try{const r=await app.api('/api/v1/chains/dag/summarize',{method:'POST',body:{nodes:f.config?.dag_nodes||[],edges:f.config?.dag_edges||[]}});const d=await r.json();if(d.status==='success')f._aiSummary=d.summary;else f._aiSummary='分析失败'}catch(e){f._aiSummary='分析失败：'+(e.message||'AI 分析接口调用失败')}f._aiLoading=false}
 function miniPos(f,nid){const nodes=f.config?.dag_nodes||[];const n=nodes.find(x=>x.id===nid);if(!n)return{x:0,y:40};if(!f._mini){const xs=nodes.map(x=>x.x),ys=nodes.map(x=>x.y);const minX=Math.min(...xs),maxX=Math.max(...xs)||400,minY=Math.min(...ys),maxY=Math.max(...ys)||200;const bw=Math.max(maxX-minX,50),bh=Math.max(maxY-minY,50);const cx=(minX+maxX)/2,cy=(minY+maxY)/2;f._mini={cx,cy,bw,bh};}const m=f._mini,scale=Math.min(260/m.bw,60/m.bh,1.5);return{x:Math.round((n.x-m.cx)*scale+150),y:Math.round((n.y-m.cy)*scale+40)}}
 
 // ── DAG 画布状态 ──
@@ -364,7 +369,11 @@ function onKeyUp(e){if(e.key===' '){dagSpaceHeld.value=false;dagPanning.value=fa
 
 // ── 保存 ──
 function _dagTrimForSave(nodes){return(nodes||[]).map(n=>{const t={id:n.id,type:n.type,x:n.x,y:n.y};if(n.config_id)t.config_id=n.config_id;if(n.model_id)t.model_id=n.model_id;if(n.max_retries)t.max_retries=n.max_retries;if(n.retry_interval)t.retry_interval=n.retry_interval;if(n.fallback_model_id)t.fallback_model_id=n.fallback_model_id;if(n.cond_field)t.cond_field=n.cond_field;if(n.cond_field_name)t.cond_field_name=n.cond_field_name;if(n.cond_op)t.cond_op=n.cond_op;if(n.cond_value)t.cond_value=n.cond_value;if(n.vote_strategy)t.vote_strategy=n.vote_strategy;if(n.merge_strategy)t.merge_strategy=n.merge_strategy;if(n.http_url)t.http_url=n.http_url;if(n.http_method)t.http_method=n.http_method;if(n.http_headers)t.http_headers=n.http_headers;if(n.http_body)t.http_body=n.http_body;if(n.transform_template)t.transform_template=n.transform_template;if(n.output_mode)t.output_mode=n.output_mode;if(n.target_table)t.target_table=n.target_table;if(n.conflict_strategy)t.conflict_strategy=n.conflict_strategy;if(n.export_format)t.export_format=n.export_format;if(n.filename_template)t.filename_template=n.filename_template;if(n.callback_url)t.callback_url=n.callback_url;if(n.callback_method)t.callback_method=n.callback_method;return t})}
-function dagAutoSave(){if(!dagFlowEdit.value||!dagFlowEdit.value.id)return;clearTimeout(dagAutoSaveTimer);dagAutoSaveTimer=setTimeout(()=>{const p=dagFlowEdit.value;if(!p||!p.id)return;const fp=JSON.stringify({n:p.config.dag_nodes,e:p.config.dag_edges,z:{z:dagZoom.value||1,px:dagPanX.value||0,py:dagPanY.value||0}});if(fp===_dagSavedFingerprint)return;p.config._view={z:dagZoom.value||1,px:dagPanX.value||0,py:dagPanY.value||0};const body=JSON.parse(JSON.stringify(p));body.config.dag_nodes=_dagTrimForSave(body.config.dag_nodes);_dagSavedFingerprint=fp;app.api('/api/v1/chains/flows/'+p.id,{method:'PUT',body:body}).catch(()=>{})},800)}
+function dagAutoSave(){if(!dagFlowEdit.value||!dagFlowEdit.value.id)return;clearTimeout(dagAutoSaveTimer);dagAutoSaveTimer=setTimeout(()=>{const p=dagFlowEdit.value;if(!p||!p.id)return;const fp=JSON.stringify({n:p.config.dag_nodes,e:p.config.dag_edges,z:{z:dagZoom.value||1,px:dagPanX.value||0,py:dagPanY.value||0}});if(fp===_dagSavedFingerprint)return;p.config._view={z:dagZoom.value||1,px:dagPanX.value||0,py:dagPanY.value||0};const body=JSON.parse(JSON.stringify(p));body.config.dag_nodes=_dagTrimForSave(body.config.dag_nodes);/* 🔴 自动保存（抽屉 mouseleave 触发，不是按钮）**不能静默**：失败时用户的改动**没进库**，
+   而 `_dagSavedFingerprint` 已经把这一版记成「存过了」⇒ 下次 mouseleave 也不再重试，最后是无声丢改动。
+   ⇒ 失败要说出来 + 把指纹清掉让它还能再试。同文案会被队列合并成 ×N，不会刷屏。 */
+      _dagSavedFingerprint=fp
+      app.api('/api/v1/chains/flows/'+p.id,{method:'PUT',body:body}).catch(e=>{_dagSavedFingerprint='';app.t(e.message||'自动保存失败，请点「保存」','error')})},800)}
 function validateDag(){
   const nodes=dagFlowEdit.value?.config?.dag_nodes||[];
   const edges=dagFlowEdit.value?.config?.dag_edges||[];
@@ -384,7 +393,7 @@ function validateDag(){
   return errors
 }
 const dagErrors=ref([])
-async function saveDagFlow(){const p=dagFlowEdit.value;if(!p||!(p.name||'').trim()){dagFlowNameErr.value=true;return}dagFlowNameErr.value=false;const errs=validateDag();if(errs.length){dagErrors.value=errs;return}dagErrors.value=[];p.config._view={z:dagZoom.value||1,px:dagPanX.value||0,py:dagPanY.value||0};const isNew=!p.id;const url=isNew?'/api/v1/chains/flows':'/api/v1/chains/flows/'+p.id;const body=JSON.parse(JSON.stringify(p));body.config.dag_nodes=_dagTrimForSave(body.config.dag_nodes);try{await app.api(url,{method:isNew?'POST':'PUT',body:body});dagFlowEdit.value=null;load()}catch(e){}}
+async function saveDagFlow(){const p=dagFlowEdit.value;if(!p||!(p.name||'').trim()){dagFlowNameErr.value=true;return}dagFlowNameErr.value=false;const errs=validateDag();if(errs.length){dagErrors.value=errs;return}dagErrors.value=[];p.config._view={z:dagZoom.value||1,px:dagPanX.value||0,py:dagPanY.value||0};const isNew=!p.id;const url=isNew?'/api/v1/chains/flows':'/api/v1/chains/flows/'+p.id;const body=JSON.parse(JSON.stringify(p));body.config.dag_nodes=_dagTrimForSave(body.config.dag_nodes);try{await app.api(url,{method:isNew?'POST':'PUT',body:body});dagFlowEdit.value=null;load()}catch(e){app.t(e.message||'保存编排失败','error')}}  // 抽屉保持打开：图还在，改完能直接再存
 
 // ── 生命周期 ──
 onMounted(async()=>{await load();document.addEventListener('keydown',onKeyDown);document.addEventListener('keyup',onKeyUp);if(app._autoEditFlowId){const fid=app._autoEditFlowId;app._autoEditFlowId=null;const f=flows.value.find(x=>x.id===fid);if(f)openEditor(f)}else if(app._autoCreateFlow){app._autoCreateFlow=null;openEditor(null)}})

@@ -128,12 +128,14 @@ function rvLogTaskName(l) { const t = l.target || ''; const m = t.match(/^任务
 function rvLogFileName(l) { const t = l.target || ''; const m = t.match(/^任务(.+)$/); if (m) { const tid = m[1]; const rr = reviewRecords.value.find(r => r.task_id === tid); return (rr && rr.source_ref) || '' } return '' }
 function rvConfigLabel(r) { const ids = r.config_ids || []; if (!ids.length) return '全部'; return ids.map(id => { const c = allConfigs.value.find(x => x.id === id); return c ? c.name : id.slice(0, 8) }).join(',') }
 function openReviewRuleEdit(r) { reviewEdit.value = r ? { ...r, conditions: r.conditions || [] } : { id: '', name: '', enabled: true, config_ids: [], conditions: [], audit_mode: 'single', trigger_mode: 'any', primary_auditor: '', backup_auditors: [], audit_timeout: 24, timeout_action: 'auto_pass', joint_timeout: 48, batch_limit: 50, allow_transfer: true } }
-async function saveReview() { const r = reviewEdit.value; if (!r.name.trim()) return; await app.api(r.id ? `/api/v1/review/rules/${r.id}` : '/api/v1/review/rules', { method: r.id ? 'PUT' : 'POST', body: r }); reviewEdit.value = null; loadReview() }
-async function toggleReviewRule(r) { r.enabled = !r.enabled; try { await app.api('/api/v1/review/rules/' + r.id, { method: 'PUT', body: { enabled: r.enabled } }) } catch (e) { r.enabled = !r.enabled } }
-async function deleteReviewRule(r) { await app.api('/api/v1/review/rules/' + r.id, { method: 'DELETE' }); loadReview() }
+/* 写操作：失败弹 error，**不关编辑弹窗**（失败时用户正想改一改再来一次）。
+   开关类走乐观更新 ⇒ 回滚时必须说一句话（否则 UI 悄悄弹回去像「鼠标点歪了」）。 */
+async function saveReview() { const r = reviewEdit.value; if (!r.name.trim()) return; try { await app.api(r.id ? `/api/v1/review/rules/${r.id}` : '/api/v1/review/rules', { method: r.id ? 'PUT' : 'POST', body: r }); reviewEdit.value = null; loadReview() } catch (e) { app.t(e.message || '保存规则失败', 'error') } }
+async function toggleReviewRule(r) { r.enabled = !r.enabled; try { await app.api('/api/v1/review/rules/' + r.id, { method: 'PUT', body: { enabled: r.enabled } }) } catch (e) { r.enabled = !r.enabled; app.t(e.message || '启停规则失败', 'error') } }
+async function deleteReviewRule(r) { try { await app.api('/api/v1/review/rules/' + r.id, { method: 'DELETE' }); loadReview() } catch (e) { app.t(e.message || '删除规则失败', 'error') } }
 function openAuditorEdit(a) { auditorEdit.value = a ? { ...a, _new: false } : { _new: true, username: '', config_types: [], daily_limit: 200, priority: 'high', status: 'online' } }
-async function saveAuditor() { const a = auditorEdit.value; if (!a.username.trim()) return; await app.api(a._new ? '/api/v1/review/auditors' : '/api/v1/review/auditors/' + a.username, { method: a._new ? 'POST' : 'PUT', body: a }); auditorEdit.value = null; loadReview() }
-async function delAuditor(uname) { await app.api('/api/v1/review/auditors/' + uname, { method: 'DELETE' }); loadReview() }
+async function saveAuditor() { const a = auditorEdit.value; if (!a.username.trim()) return; try { await app.api(a._new ? '/api/v1/review/auditors' : '/api/v1/review/auditors/' + a.username, { method: a._new ? 'POST' : 'PUT', body: a }); auditorEdit.value = null; loadReview() } catch (e) { app.t(e.message || '保存审核员失败', 'error') } }
+async function delAuditor(uname) { try { await app.api('/api/v1/review/auditors/' + uname, { method: 'DELETE' }); loadReview() } catch (e) { app.t(e.message || '删除审核员失败', 'error') } }
 
 function renderReviewTrend() {
   setTimeout(async () => {

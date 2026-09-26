@@ -618,16 +618,23 @@ function _disposePerfCharts(){_perfCharts.forEach(c=>{try{c.dispose()}catch(e){}
 // 那正是「先 GET 后改」的旧副作用，只是换了个方向。`paused` **不在此列**：
 // 它是用户主动暂停的，交还给「继续」按钮（UI 本来就有）。
 async function openDetail(id){detailTab.value='results';resFilter.value='';failPage.value=1;store.resPage=1;await store.loadDetail(id);await resumeIfQueued(id);loadResults();connectSSE(id)}
-async function resumeIfQueued(id){try{if(!store.detail||store.detail.status!=='pending')return;await app.api('/api/v1/extraction/tasks/'+id+'/resume',{method:'POST'});await store.loadDetail(id)}catch(e){/* 续跑失败不挡开屏：SSE 仍能显示排队/失败状态 */}}
+/* ⛔ `@silent-ok` 理由：这里**刻意不弹提示**（与写操作的默认口径相反，写下来免得被当成漏点）——
+   这是「打开详情」的**附带**动作，不是用户点的按钮；任务本来就在 pending，失败后 SSE 仍会显示真实状态。
+   若在这里弹，正常打开一个刚创建（还没被调度器领走）的任务也会冒一条错。 */
+async function resumeIfQueued(id){try{if(!store.detail||store.detail.status!=='pending')return;await app.api('/api/v1/extraction/tasks/'+id+'/resume',{method:'POST'});await store.loadDetail(id)}catch(e){}}
 function stopPoll(){if(_poll){clearInterval(_poll);_poll=null}if(_sseSource){_sseSource.close();_sseSource=null}}
 function backToList(){stopPoll();store.detail=null;resFilter.value='';editingTaskName.value='';store.resPage=1;store.load()}
-async function resumeFromCheckpoint(){if(!store.detail)return;try{await store.resume(store.detail.id);app.t('已从断点继续','success');await store.loadDetail(store.detail.id);loadResults();connectSSE(store.detail.id)}catch(e){app.t('恢复失败: '+(e.message||''),'error')}}
+/* 成功后不弹：`loadDetail` 会立刻重取，状态标签/进度条就是结果。失败必须弹。 */
+async function resumeFromCheckpoint(){if(!store.detail)return;try{await store.resume(store.detail.id);await store.loadDetail(store.detail.id);loadResults();connectSSE(store.detail.id)}catch(e){app.t('恢复失败: '+(e.message||''),'error')}}
 async function retryAndReload(){if(!store.detail)return;try{await store.retryFailed(store.detail.id);await store.loadDetail(store.detail.id);loadResults();connectSSE(store.detail.id)}catch(e){}}
 function startEditTaskName(){editingTaskName.value=store.detail.name;setTimeout(()=>{if(taskNameInput.value)taskNameInput.value.focus()},50)}
-async function saveTaskName(){const nm=(editingTaskName.value||'').trim();if(!nm||nm===store.detail.name){editingTaskName.value='';return};store.detail.name=nm;editingTaskName.value='';try{await app.api('/api/v1/extraction/tasks/'+store.detail.id,{method:'PUT',body:{name:nm}});store.load()}catch(e){}}
+/* 乐观更新（先改本地名再发请求）⇒ 失败必须**改回原名 + 说一句**，否则屏幕上是个没存进去的名字。 */
+async function saveTaskName(){const nm=(editingTaskName.value||'').trim();if(!nm||nm===store.detail.name){editingTaskName.value='';return};const before=store.detail.name;store.detail.name=nm;editingTaskName.value='';try{await app.api('/api/v1/extraction/tasks/'+store.detail.id,{method:'PUT',body:{name:nm}});store.load()}catch(e){store.detail.name=before;app.t(e.message||'重命名失败','error')}}
 function confirmDelete(t){if(confirmingDelete.value===t.id){store.remove(t.id);confirmingDelete.value=null}else confirmingDelete.value=t.id}
-async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=true;setTimeout(()=>confirmingBatch.value=false,3000);return};confirmingBatch.value=false;for(const id of store.selectedIds){try{await app.api('/api/v1/extraction/tasks/'+id,{method:'DELETE'})}catch(e){}};store.selectedIds=[];store.load()}
-async function batchExport(){for(const id of store.selectedIds){try{const r=await app.api('/api/v1/extraction/tasks/'+id+'/export',{method:'POST',body:{format:'xlsx'}});const b=await r.blob();downloadBlob(b,id+'.xlsx')}catch(e){}}}
+/* 批量逐条成败：部分失败必须说出来。全成功不弹（列表已刷新）。 */
+async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=true;setTimeout(()=>confirmingBatch.value=false,3000);return};confirmingBatch.value=false;let ok=0,fail=0,first='';for(const id of store.selectedIds){try{await app.api('/api/v1/extraction/tasks/'+id,{method:'DELETE'});ok++}catch(e){fail++;if(!first)first=e.message||'删除失败'}};store.selectedIds=[];store.load();if(fail)app.t(`删除 ${ok} 个，${fail} 个失败（${first}）`,ok?'warning':'error')}
+/* 导出失败必须弹：拿不到文件时浏览器毫无反应，静默 = 「点了没用」。逐条导出、逐条成败。 */
+async function batchExport(){let ok=0,fail=0,first='';for(const id of store.selectedIds){try{const r=await app.api('/api/v1/extraction/tasks/'+id+'/export',{method:'POST',body:{format:'xlsx'}});const b=await r.blob();downloadBlob(b,id+'.xlsx');ok++}catch(e){fail++;if(!first)first=e.message||'导出失败'}};if(fail)app.t(`导出 ${ok} 个，${fail} 个失败（${first}）`,ok?'warning':'error')}
 function cloneTask(t){
   newTask.name=(t.name||'')+' (副本)';newTask.config_id=t.config_id;newTask.model_id=t.model_id
   newTask.source=JSON.parse(JSON.stringify(t.source||{}))
@@ -643,12 +650,20 @@ function goConfigs(cid){store.filter.config_id=cid;store.page=1;store.load()}
 function openCreateWizard(type){showCreateTask.value=true;wizardStep.value=0;resetWizValidation();newTask.source.type=type;loadSchema()}
 function onTaskOctopusSelect(method){const m={database:'db_field',file:'file_upload',server:'server_dir'};openCreateWizard(m[method]||'file_upload')}
 function stagePct(st){const t=store.detail;if(!t||!t.total_count)return 0;const done=t.success_count+t.failed_count;if(st==='read')return 100;if(st==='call')return t.total_count>0?Math.round(done/t.total_count*100):0;if(st==='parse')return done>0?Math.round(t.success_count/done*100):0;if(st==='save')return t.status==='completed'||t.status==='partial'?100:0;return 0}
-async function setConflictStrategy(s){store.detail.exec_settings.conflict_strategy=s;await app.api("/api/v1/extraction/tasks/"+store.detail.id,{method:"PUT",body:{exec_settings:store.detail.exec_settings}});cfgConflictOpen.value=false}
+/* 原来是「先发请求、成功与否都关下拉」。失败必须弹并且**不关**（关掉看着像已生效，实际这条设置没落库）。 */
+async function setConflictStrategy(s){const before=store.detail.exec_settings.conflict_strategy;store.detail.exec_settings.conflict_strategy=s;try{await app.api("/api/v1/extraction/tasks/"+store.detail.id,{method:"PUT",body:{exec_settings:store.detail.exec_settings}});cfgConflictOpen.value=false}catch(e){store.detail.exec_settings.conflict_strategy=before;app.t(e.message||"设置冲突策略失败","error")}}
 function toggleAllResults(){if(resSelectedIds.value.length===store.results.length)resSelectedIds.value=[];else resSelectedIds.value=store.results.map(r=>r.id)}
-async function selectAllResults(v){if(!v){resSelectedIds.value=[];return};const allIds=[];let p=1;const total=store.resTotal;while(allIds.length<total){const r=await app.api('/api/v1/extraction/tasks/'+store.detail.id+'/results?offset='+((p-1)*10)+'&limit=10');const j=await r.json();const items=j.results||j||[];allIds.push(...items.map(x=>x.id));if(items.length<10)break;p++};resSelectedIds.value=allIds}
+/* 全选要**翻页拉全量 id**（不只这一屏）⇒ 中途失败必须说：静默失败会得到一个「看着像全选、其实少了一截」的集合，
+   后面无论落库还是导出都按这个残缺集合走。 */
+async function selectAllResults(v){if(!v){resSelectedIds.value=[];return};const allIds=[];let p=1;const total=store.resTotal;try{while(allIds.length<total){const r=await app.api('/api/v1/extraction/tasks/'+store.detail.id+'/results?offset='+((p-1)*10)+'&limit=10',{_silent:true});const j=await r.json();const items=j.results||j||[];allIds.push(...items.map(x=>x.id));if(items.length<10)break;p++};resSelectedIds.value=allIds}catch(e){resSelectedIds.value=allIds.length?allIds:[];app.t(`全选未完成（已取 ${allIds.length}/${total} 条）：`+(e.message||''),'error')}}
+/* ⛔ `@no-toast-ok` 理由：落库结果走 `showSaveResult(...)` **内联面板**（成功/失败两个分支都调它），
+   面板列在结果表上方；toast 会把「哪几条落失败了」这条信息压成一句话。 */
 async function saveOneToDb(r){try{await app.api('/api/v1/extraction/tasks/'+store.detail.id+'/results/'+r.id,{method:'POST',body:{saved_to_db:true}});r.saved_to_db=true;showSaveResult(true,1,0,'',[])}catch(e){const msg=e.message||'';showSaveResult(false,0,0,'',e.status?'HTTP '+e.status+': '+msg:msg)}}
+/* ⛔ `@no-toast-ok` 理由：同 `saveOneToDb` —— 逐条累计后由 `showSaveResult(...)` 一次性报
+   成功数/失败数/跳过数，`j.table` 指向新建的表名。这句「几成几败」toast 装不下。 */
 async function batchSaveToDb(){try{const ids=resSelectedIds.value.slice();const selected=store.results.filter(r=>ids.indexOf(r.id)>=0);const unsaved=selected.filter(r=>r.status==='success'&&!r.saved_to_db);if(unsaved.length===0){showSaveResult(true,0,0,'',['所选条目已全部落库或无落库条件']);return}const warnings=[];selected.forEach(r=>{if(r.status==='failed')warnings.push(r.source_ref+': '+(r.error||'失败'));else if(r.status==='pending_review'&&r.error)warnings.push(r.source_ref+': '+r.error)});const r=await app.api('/api/v1/extraction/tasks/'+store.detail.id+'/save',{method:'POST',body:{result_ids:ids}});const j=await r.json();const ok=j.saved||0,fail=j.failed||0;const skipped=unsaved.length-ok;const errMsg=ok===0&&skipped>0?'所有条目已存在，使用「覆盖已有」策略重试':(ok===0&&j.detail?j.detail:'');store.results.forEach(r=>{if(ids.indexOf(r.id)>=0&&unsaved.some(x=>x.id===r.id))r.saved_to_db=true});if(errMsg)showSaveResult(false,0,fail,j.table||'',errMsg,skipped);else showSaveResult(true,ok,fail,j.table||'',warnings,skipped)}catch(e){const msg=e.message||'';showSaveResult(false,0,0,'',e.status?'HTTP '+e.status+': '+msg:msg)}}
-async function exportResults(fmt){const r=await app.api("/api/v1/extraction/tasks/"+store.detail.id+"/export",{method:"POST",body:{format:fmt}});if(fmt==="json"){const d=await r.json();downloadBlob(JSON.stringify(d.results,null,2),store.detail.id+".json","application/json")}else{const b=await r.blob();downloadBlob(b,store.detail.id+"."+fmt)}resExportOpen.value=false}
+/* 导出失败必须弹（拿不到文件时浏览器毫无反应）且**不关**导出下拉。 */
+async function exportResults(fmt){try{const r=await app.api("/api/v1/extraction/tasks/"+store.detail.id+"/export",{method:"POST",body:{format:fmt}});if(fmt==="json"){const d=await r.json();downloadBlob(JSON.stringify(d.results,null,2),store.detail.id+".json","application/json")}else{const b=await r.blob();downloadBlob(b,store.detail.id+"."+fmt)}resExportOpen.value=false}catch(e){app.t(e.message||"导出失败","error")}}
 
 // ── 向导方法 ──
 function resetWizValidation(){wizValidating.value=false;wizShakeField.value='';wizNameError.value=''}
@@ -675,7 +690,7 @@ async function doCreateTask(){
 // ── Schema ──
 async function loadSchema(){try{const r=await app.api('/api/v1/schema');const d=await r.json();schemaTables.value=d.tables||[]}catch(e){}}
 function onTableChange(){schemaFields.value=[];tablePreview.value=null;const t=schemaTables.value.find(x=>x.name===newTask.source.table_name);if(t){const tt=['TEXT','VARCHAR','CHAR','CLOB','LONGTEXT','MEDIUMTEXT','TINYTEXT','NVARCHAR','NCHAR','NTEXT','STRING'];schemaFields.value=(t.columns||[]).filter(c=>{const ty=(c.type||'').toUpperCase();return tt.some(tx=>ty.indexOf(tx)>=0)})}newTask.source.field_name=''}
-async function previewTableData(){const tn=newTask.source.table_name;if(!tn)return;previewLoading.value=true;tablePreview.value=null;try{const r=await app.api('/api/v1/schema/preview/'+encodeURIComponent(tn));const d=await r.json();d.col_names=(d.columns||[]).map(c=>c.name).join(', ');tablePreview.value=d}catch(e){app.t('预览失败','error')}previewLoading.value=false}
+async function previewTableData(){const tn=newTask.source.table_name;if(!tn)return;previewLoading.value=true;tablePreview.value=null;try{const r=await app.api('/api/v1/schema/preview/'+encodeURIComponent(tn));const d=await r.json();d.col_names=(d.columns||[]).map(c=>c.name).join(', ');tablePreview.value=d}catch(e){app.t(e.message||'预览失败','error')}previewLoading.value=false}
 
 // ── File upload ──
 function pickFile(){if(fileInput.value)fileInput.value.click()}
@@ -686,10 +701,15 @@ function addFile(f){const ext=(f.name||'').split('.').pop().toLowerCase();const 
 function handleFiles(e){addFiles(Array.from(e.target.files||[]));e.target.value=''}
 function handleDrop(e){dragOver.value=false;addFiles(Array.from(e.dataTransfer.files||[]))}
 function addFiles(files){files.forEach(f=>{const ext=(f.name||'').split('.').pop().toLowerCase();const allowed=['pdf','docx','doc','txt','md','xlsx','xls','csv'];if(allowed.indexOf(ext)<0){app.t('不支持: '+f.name,'warning');return}if(f.size>20*1024*1024){app.t(f.name+' 超20MB','warning');return}if(uploadFiles.value.length>=100){app.t('最多100个','warning');return}uploadFiles.value.push({name:f.name,size:f.size,status:'uploading',doc_id:'',file:f});uploadOne(f,uploadFiles.value[uploadFiles.value.length-1])})}
+/* ⛔ `@no-toast-ok` 理由：同 `DagView.uploadOne` —— 逐文件上传，失败落在那行的 ✗ 状态位上。 */
 async function uploadOne(f,item){try{const fd=new FormData();fd.append('files',f);const r=await app.api('/api/v1/docs/upload',{method:'POST',body:fd});const j=await r.json();const first=(j.results||[])[0];if(first&&first.id){item.doc_id=first.id;item.status='done'}else{item.status='error';item.error='上传失败'}}catch(e){item.status='error';item.error=e.message||'上传失败'}}
+/* ⛔ `@no-toast-ok` 理由：校验结果写进 `dirValidate.value`，模板把它直接渲染在输入框下面
+   （绿 `✅ 匹配 N 个文件` + 取样文件名 / 红 `dirValidate.error`）⇒ 回执就在被打断的那一处。
+   注意这条**不弹 error 是对的**：目录配错时用户要的是「改成什么」，不是一句失败通知。 */
 async function validateDir(){const dp=newTask.source.dir_path;if(!dp){app.t('请输入目录路径','warning');return}try{const r=await app.api('/api/v1/extraction/tasks/_validate_dir',{method:'POST',body:{dir_path:dp,file_pattern:newTask.source.file_pattern,recursive:newTask.source.recursive}});dirValidate.value=await r.json()}catch(e){dirValidate.value={valid:false,error:e.message||'验证失败'}}}
 function formatSize(n){if(!n)return'0B';if(n<1024)return n+'B';if(n<1048576)return (n/1024).toFixed(1)+'KB';return (n/1048576).toFixed(1)+'MB'}
-async function loadDocList(){try{const r=await app.api('/api/v1/docs');docList.value=await r.json()}catch(e){app.t('加载失败','error')}}
+/* 「选择已有文件」弹窗里的列表是用户点开后**要据以选择**的 ⇒ 取不到必须说（空列表会被读成「没有文件」）。 */
+async function loadDocList(){try{const r=await app.api('/api/v1/docs');docList.value=await r.json()}catch(e){app.t(e.message||'文件列表加载失败','error')}}
 function togglePickFile(id){const i=pickFileIds.value.indexOf(id);if(i>=0)pickFileIds.value.splice(i,1);else pickFileIds.value.push(id)}
 function tabIcon(dt){const m={results:app.icons.table,failures:app.icons.alert,perf:app.icons.chart,logs:app.icons.log};return m[dt]||""}
 function tabLabel(dt){const m={results:"结果预览",failures:"失败记录",perf:"性能分析",logs:"执行日志"};return m[dt]||dt}
@@ -773,7 +793,8 @@ function highlightInSource(val){
 
 const hasFailedItem=computed(()=>store.results.some(x=>x.status==='failed'))
 const pendingReviewId=computed(()=>{if(!previewItem.value||!store.detail)return null;return previewItem.value._reviewId||null})
-async function doReview(action){if(!pendingReviewId.value)return;try{await app.api('/api/v1/review/records/'+pendingReviewId.value,{method:'PUT',body:{action:action}});previewItem.value._reviewId=null;app.t(action==='approve'?'已通过':'已驳回','success')}catch(e){}}
+/* 成功后不弹：`_reviewId` 清空后待审标记就消失了，卡片本身是回执。失败必须弹（并**保留待审标记**）。 */
+async function doReview(action){if(!pendingReviewId.value)return;try{await app.api('/api/v1/review/records/'+pendingReviewId.value,{method:'PUT',body:{action:action}});previewItem.value._reviewId=null}catch(e){app.t(e.message||(action==='approve'?'通过失败':'驳回失败'),'error')}}
 function jumpToFailed(){const f=store.results.find(x=>x.status==='failed');if(f)previewItem.value=f}
 function navPreview(dir){
   if(!previewItem.value||!store.results.length)return
@@ -785,7 +806,13 @@ function navPreview(dir){
 async function saveResultEdit(){
   const p=previewItem.value;if(!p||!store.detail)return
   if(!isMarkdownMode.value)syncJsonFromExtracted();else formattedJson.value=escHtml(p.raw_response||'')
-  try{await app.api('/api/v1/extraction/tasks/'+store.detail.id+'/results/'+p.id,{method:'POST',body:{extracted:p.extracted,raw_response:p.raw_response,status:'success',saved_to_db:false}});p.status='success';p.saved_to_db=false;previewEdit.value=false;if(detailTab.value==='results')store.loadDetail(store.detail.id);app.api('/api/v1/review/logs',{method:'POST',body:{action:'correct',target:p.source_ref||p.id,detail:'修正提取字段'}}).catch(()=>{})}catch(e){}
+  /* ⚠️ 两条调用**必须分行**：留痕那条要打调用点标记，而标记是**按行**认的 ——
+     挤回一行会把同行的主写 PUT 一起豁免掉，主写从此可以静默失败。 */
+  try{
+    await app.api('/api/v1/extraction/tasks/'+store.detail.id+'/results/'+p.id,{method:'POST',body:{extracted:p.extracted,raw_response:p.raw_response,status:'success',saved_to_db:false}})
+    p.status='success';p.saved_to_db=false;previewEdit.value=false;if(detailTab.value==='results')store.loadDetail(store.detail.id)
+    app.api('/api/v1/review/logs',{method:'POST',body:{action:'correct',target:p.source_ref||p.id,detail:'修正提取字段'}},{_silent:true}).catch(()=>{})   // @silent-ok 理由：纯留痕请求，结果不在屏上体现（`_silent` 已压掉忙碌条）
+  }catch(e){app.t(e.message||'保存修正失败','error')}  // 失败不退出编辑态：改了一半的内容还在。
 }
 
 function syncJsonFromExtracted(){
@@ -862,10 +889,13 @@ function resumeSaveTimer(){saveResult._timer=setTimeout(()=>{saveResult.show=fal
 async function retrySaveWithOverwrite(){
   saveResult.show=false;if(!store.detail)return
   const orig=store.detail.exec_settings.conflict_strategy;store.detail.exec_settings.conflict_strategy='overwrite'
-  try{await app.api('/api/v1/extraction/tasks/'+store.detail.id,{method:'PUT',body:{exec_settings:store.detail.exec_settings}})}catch(e){}
+  /* 这一次 PUT 失败**绝不能继续**：`batchSaveToDb` 会拿着旧策略跑，用户点的是「覆盖已有」
+     却得到同一句「所有条目已存在」，而错误被吞掉、无从解释。 */
+  try{await app.api('/api/v1/extraction/tasks/'+store.detail.id,{method:'PUT',body:{exec_settings:store.detail.exec_settings}})}catch(e){store.detail.exec_settings.conflict_strategy=orig;app.t('切换「覆盖已有」失败：'+(e.message||''),'error');return}
   await batchSaveToDb()
   store.detail.exec_settings.conflict_strategy=orig
-  try{await app.api('/api/v1/extraction/tasks/'+store.detail.id,{method:'PUT',body:{exec_settings:store.detail.exec_settings}})}catch(e){}
+  /* 回填失败 ⇒ 库里留着临时的 overwrite（**下次落库会静默覆盖已有数据**，是实质破坏）⇒ 必须说。 */
+  try{await app.api('/api/v1/extraction/tasks/'+store.detail.id,{method:'PUT',body:{exec_settings:store.detail.exec_settings}})}catch(e){app.t('冲突策略没能改回「'+(orig||'默认')+'」，请到任务设置里确认：'+(e.message||''),'warning')}
 }
 </script>
 <style scoped>

@@ -39,7 +39,7 @@ export const useScheduleStore = defineStore('schedules', () => {
     try {
       await app.api(`/api/v1/extraction/tasks/${id}/schedule/toggle`, { method: 'POST' })
       load()
-    } catch (e) {}
+    } catch (e) { app.t(e.message || '启停调度失败', 'error') }
   }
 
   function schType(t) {

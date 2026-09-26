@@ -156,8 +156,11 @@ watch(()=>store.editing,(ed,old)=>{if(ed&&ed.mode==='dify'&&(!old||old.mode!=='d
 function modeIcon(mode){const c={public:'#3b82f6',anthropic:'#8b5cf6',poweragent:'#f59e0b',fastgpt:'#10b981',dify:'#e6b422'};const m={public:app.icons.octoFast||'',anthropic:app.icons.octoThink||'',poweragent:app.icons.octoGrab||'',fastgpt:app.icons.octoFast||'',dify:app.icons.octoGrab||''};return'<span style="color:'+(c[mode]||'#f59e0b')+';width:24px;height:24px;display:inline-flex;">'+(m[mode]||app.icons.octoGrab||'')+'</span>'}
 function hoverIn(e,m){e.currentTarget.style.transform='scale(1.03)';e.currentTarget.style.boxShadow=m.last_test_ok===true?'0 8px 24px -4px rgba(16,185,129,.35)':m.last_test_ok===false?'0 8px 24px -4px rgba(239,68,68,.35)':'0 8px 24px -4px rgba(249,115,22,.25)'}
 function hoverOut(e,m){e.currentTarget.style.transform='';e.currentTarget.style.boxShadow=m.last_test_ok===true?'0 4px 16px -4px rgba(16,185,129,.2)':m.last_test_ok===false?'0 4px 16px -4px rgba(239,68,68,.2)':'0 4px 16px -4px rgba(249,115,22,.15)'}
-async function batchDelete(){for(const id of selectedIds.value){try{await app.api('/api/v1/extraction/models/'+id,{method:'DELETE'})}catch(e){}};selectedIds.value=[];store.load()}
-async function batchTest(){for(const id of selectedIds.value){try{await store.test(id)}catch(e){}};app.t('批量测试完成','success')}
+/* 批量逐条成败：部分失败必须说出来（否则「点了一下，少了一个模型」没法归因）。全成功不弹。 */
+async function batchDelete(){let ok=0,fail=0,first='';for(const id of selectedIds.value){try{await app.api('/api/v1/extraction/models/'+id,{method:'DELETE'});ok++}catch(e){fail++;if(!first)first=e.message||'删除失败'}};selectedIds.value=[];store.load();if(fail)app.t(`删除 ${ok} 个，${fail} 个失败（${first}）`,ok?'warning':'error')}
+/* 批量测试：每条结果各自显示在卡片上（测试状态行），**完成不弹**——`已选了 N 条` 那一栏会消失就是结束信号。
+   `store.test` 自己把失败写进 `testResult`，不会抛 ⇒ 这里无需 catch。 */
+async function batchTest(){for(const id of selectedIds.value){try{await store.test(id)}catch(e){}}}
 function applyPreset(){const p=llmPresets[llmPreset.value];if(p&&store.editing){store.editing.base_url=p.base_url;store.editing.model_name=p.model_name}}
 function beforeSave(){if(store.editing&&store.editing.mode==='dify')store.editing.dify_inputs=JSON.stringify(difyInputs.value);store.save(store.editing)}
 function testEditing(){if(store.editing&&store.editing.mode==='dify')store.editing.dify_inputs=JSON.stringify(difyInputs.value);store.test(store.editing.id||'_new',store.editing)}

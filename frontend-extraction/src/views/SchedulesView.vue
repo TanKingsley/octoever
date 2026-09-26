@@ -54,5 +54,7 @@ import { useTaskStore } from '../stores/tasks.js'
 const store = useScheduleStore(); const app = useAppStore()
 const schedOpen = reactive({})
 onMounted(()=>store.load())
-function openTaskDetail(id){ app.activeTab='tasks'; setTimeout(()=>{ const ts=useTaskStore();ts.loadDetail(id);const u='/api/v1/extraction/tasks/'+id+'/results?offset=0&limit=10';app.api(u).then(r=>r.json()).then(j=>{ts.results=j.results||(Array.isArray(j)?j:[]);ts.resTotal=j.total||(Array.isArray(j)?j.length:0)}).catch(e=>{}) },100) }
+/* 只读：跳去任务屏时顺带预取结果列表。失败**静默**（详情本身由 `ts.loadDetail` 负责提示，
+   这里再弹一条就成了同一件事弹两次）；用 `_silent` 免得跳屏瞬间闪一下忙碌条。 */
+function openTaskDetail(id){ app.activeTab='tasks'; setTimeout(()=>{ const ts=useTaskStore();ts.loadDetail(id);const u='/api/v1/extraction/tasks/'+id+'/results?offset=0&limit=10';app.api(u,{_silent:true}).then(r=>r.json()).then(j=>{ts.results=j.results||(Array.isArray(j)?j:[]);ts.resTotal=j.total||(Array.isArray(j)?j.length:0)}).catch(e=>{}) },100) }
 </script>

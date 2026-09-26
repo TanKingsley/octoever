@@ -210,7 +210,8 @@ const chainTotalPages=computed(()=>Math.max(1,Math.ceil(chainTotal.value/chainPa
 const filteredDagTasks=computed(()=>{let l=dagTasks.value;if(chainFilter.status)l=l.filter(t=>t.status===chainFilter.status);if(chainFilter.search){const q=chainFilter.search.toLowerCase();l=l.filter(t=>t.name.toLowerCase().includes(q))};return l.slice((chainPage.value-1)*chainPageSize,chainPage.value*chainPageSize)})
 const chainAllSelected=computed(()=>filteredDagTasks.value.length>0&&filteredDagTasks.value.every(t=>chainSelectedIds.value.includes(t.id)))
 function toggleAllChain(){if(chainAllSelected.value)chainSelectedIds.value=[];else chainSelectedIds.value=filteredDagTasks.value.map(t=>t.id)}
-async function batchDeleteChain(){if(!chainDelConfirm.value){chainDelConfirm.value=true;return};for(const id of chainSelectedIds.value){try{await app.api('/api/v1/chains/'+id,{method:'DELETE'})}catch(e){}};chainSelectedIds.value=[];chainDelConfirm.value=false;setTimeout(async()=>{await loadAll()},500)}
+/* 批量逐条成败：部分失败必须说出来。全成功不弹（列表 500ms 后自己刷新）。 */
+async function batchDeleteChain(){if(!chainDelConfirm.value){chainDelConfirm.value=true;return};let ok=0,fail=0,first='';for(const id of chainSelectedIds.value){try{await app.api('/api/v1/chains/'+id,{method:'DELETE'});ok++}catch(e){fail++;if(!first)first=e.message||'删除失败'}};chainSelectedIds.value=[];chainDelConfirm.value=false;setTimeout(async()=>{await loadAll()},500);if(fail)app.t(`删除 ${ok} 个，${fail} 个失败（${first}）`,ok?'warning':'error')}
 function batchExportChain(){const names=chainSelectedIds.value.join(',');const a=document.createElement('a');a.href='/api/v1/chains/export?ids='+names;a.download='dag_tasks_export.json';a.click()}
 const dagCreateName=ref('');const dagCreatePolicyId=ref('');const dagCreateNameErr=ref(false);const dagCreatePolicyErr=ref(false);const dagCreateSourceErr=ref(false)
 const dagCreateSourceType=ref('file_upload')
@@ -286,11 +287,11 @@ async function doDagCreate(){
   try{
     await app.api('/api/v1/chains',{method:'POST',body:{name:dagCreateName.value,source:src,exec_settings:{policy_id:dagCreatePolicyId.value,dag_snapshot:dagSnapshot,call_mode:'async',concurrency:dagCreateConcurrency.value,priority:dagCreatePriority.value,timeout:120,max_retries:1,save_to_db:false}}})
     dagCreateOpen.value=false;chainPage.value=1;setTimeout(async()=>{await loadAll()},800)
-  }catch(e){app.t('创建失败','error')}
+  }catch(e){app.t(e.message||'创建失败','error')}   // 弹窗保持打开：参数与已上传文件都还在
 }
 
 async function deleteTask(id){
-  if(confirmingDelete.value===id){await app.api('/api/v1/chains/'+id,{method:'DELETE'});confirmingDelete.value=null;await loadAll();return}
+  if(confirmingDelete.value===id){try{await app.api('/api/v1/chains/'+id,{method:'DELETE'});confirmingDelete.value=null;await loadAll()}catch(e){app.t(e.message||'删除失败','error')}return}
   confirmingDelete.value=id;setTimeout(()=>confirmingDelete.value=null,3000)
 }
 
@@ -301,14 +302,16 @@ let _chainPoll=null,_chainSSE=null
 // `paused` **不在此列**（用户主动暂停的，交还「继续」按钮）。
 // ⛔ 不复用 chainCtrl('resume')：它成功后会回调本函数 ⇒ 任务仍在排队时无限递归。
 async function openTaskDetail(id){
-  try{detailTask.value=await(await app.api('/api/v1/chains/'+id)).json()}catch(e){}
-  if(detailTask.value&&detailTask.value.status==='pending'){try{await app.api('/api/v1/chains/'+id+'/resume',{method:'POST'});detailTask.value=await(await app.api('/api/v1/chains/'+id)).json()}catch(e){}}
+  /* 详情本身是**用户点开的** ⇒ 取不到必须说（否则抽屉是空的、看着像没有数据）。
+     续跑（POST resume）失败则上面那条详情已经拿到、页面可用 ⇒ 单说一句即可，⛔ 别把它一起吞掉。 */
+  try{detailTask.value=await(await app.api('/api/v1/chains/'+id)).json()}catch(e){app.t(e.message||'加载任务详情失败','error')}
+  if(detailTask.value&&detailTask.value.status==='pending'){try{await app.api('/api/v1/chains/'+id+'/resume',{method:'POST'});detailTask.value=await(await app.api('/api/v1/chains/'+id)).json()}catch(e){app.t(e.message||'续跑失败','error')}}
   chainDetailTab.value='results';chainResFilter.value='';chainResPage.value=1;chainFailPage.value=1
   loadChainResults();loadChainLogs()
   connectChainSSE(id)
 }
 function closeDetail(){stopChainPoll();detailTask.value=null;chainResults.value=[];chainLogs.value=[];chainPage.value=1;startChainPoll();loadAll()}
-async function cloneChainTask(t){try{const d=await(await app.api('/api/v1/chains/'+t.id)).json();dagCreateName.value=(d.name||'')+' (副本)';dagCreatePolicyId.value=(d.exec_settings||{}).policy_id||'';dagCreateNameErr.value=false;dagCreatePolicyErr.value=false;dagCreateSourceErr.value=false;dagCreatePriority.value=(d.exec_settings||{}).priority||5;dagCreateConcurrency.value=(d.exec_settings||{}).concurrency||3;if(d.source){dagCreateSourceType.value=d.source.type||'file_upload';if(d.source.type==='server_dir')dagCreateDirPath.value=d.source.dir_path||'';else if(d.source.type==='db_field')dagCreateTableName.value=d.source.table_name||''}dagCreatePrevZoom.value=0.8;dagPrevFit.value=null;dagCreateOpen.value=true;calcPrevFit(dagCreatePolicyId.value)}catch(e){app.t('复制失败','error')}}
+async function cloneChainTask(t){try{const d=await(await app.api('/api/v1/chains/'+t.id)).json();dagCreateName.value=(d.name||'')+' (副本)';dagCreatePolicyId.value=(d.exec_settings||{}).policy_id||'';dagCreateNameErr.value=false;dagCreatePolicyErr.value=false;dagCreateSourceErr.value=false;dagCreatePriority.value=(d.exec_settings||{}).priority||5;dagCreateConcurrency.value=(d.exec_settings||{}).concurrency||3;if(d.source){dagCreateSourceType.value=d.source.type||'file_upload';if(d.source.type==='server_dir')dagCreateDirPath.value=d.source.dir_path||'';else if(d.source.type==='db_field')dagCreateTableName.value=d.source.table_name||''}dagCreatePrevZoom.value=0.8;dagPrevFit.value=null;dagCreateOpen.value=true;calcPrevFit(dagCreatePolicyId.value)}catch(e){app.t(e.message||'复制失败','error')}}
 function stopChainPoll(){if(_chainPoll){clearInterval(_chainPoll);_chainPoll=null}if(_chainSSE){_chainSSE.close();_chainSSE=null}}
 function connectChainSSE(id){
   stopChainPoll()
@@ -333,7 +336,8 @@ async function loadChainLogs(){
 }
 async function chainCtrl(action){
   if(!detailTask.value)return
-  try{await app.api('/api/v1/chains/'+detailTask.value.id+'/'+action,{method:'POST'});app.t('操作成功','success');openTaskDetail(detailTask.value.id)}catch(e){app.t('操作失败','error')}
+  /* 成功后不弹：`openTaskDetail` 会立刻重取详情，状态标签就是结果本身。失败必须弹。 */
+  try{await app.api('/api/v1/chains/'+detailTask.value.id+'/'+action,{method:'POST'});openTaskDetail(detailTask.value.id)}catch(e){app.t(e.message||'操作失败','error')}
 }
 function scrollLog(){setTimeout(()=>{const el=document.querySelector('.log-console');if(el)el.scrollTop=el.scrollHeight},100)}
 function editDagFlow(pid){ app.activeTab='dagflow'; app._autoEditFlowId=pid }
@@ -345,6 +349,9 @@ function handleDrop(e){dragOver.value=false;addFiles(Array.from(e.dataTransfer.f
 function handleFolder(e){const files=e.target.files;if(!files||!files.length)return;Array.from(files).forEach(f=>addFile(f));e.target.value=''}
 function addFiles(files){files.forEach(f=>addFile(f))}
 function addFile(f){const ext=(f.name||'').split('.').pop().toLowerCase();const allowed=['pdf','docx','doc','txt','md','xlsx','xls','csv'];if(!allowed.includes(ext))return;if(f.size>20*1024*1024)return;uploadFiles.value.push({name:f.name,size:f.size,status:'uploading',doc_id:'',file:f});uploadOne(f,uploadFiles.value[uploadFiles.value.length-1])}
+/* ⛔ `@no-toast-ok` 理由：**逐文件**上传，失败落在那一行的状态位上（`item.status='error'`
+   + `item.error` 渲染成 ✗ 与原因）。批量传 10 个文件时弹 10 条 toast 会把别的东西全顶掉 ——
+   行级回执才是对的粒度；提交时 `dagCreateSourceErr` 还会再拦一次「一个都没成功」。 */
 async function uploadOne(f,item){try{const fd=new FormData();fd.append('files',f);const r=await app.api('/api/v1/docs/upload',{method:'POST',body:fd});const j=await r.json();const first=(j.results||[])[0];if(first&&first.id){item.doc_id=first.id;item.status='done'}else{item.status='error';item.error='上传失败'}}catch(e){item.status='error';item.error=e.message||'上传失败'}}
 </script>
 <style scoped>

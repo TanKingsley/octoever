@@ -122,8 +122,10 @@ jobs:
   # 智能提取 SPA：与上两个 job 同形。🆕 补这道闸门之前，它是三个前端里**唯一**
   # 会静默漂移的那个 —— `extraction-dist/` 入库且被跟踪，却没有任何 job 校验它，
   # 于是「改了 src 忘了重建」在 CI 上是**全绿**的。
-  # ⚠️ 同 `frontend-agent`：本工程**没有** eslint / vitest（`package.json` 里只有
-  # `build`/`dev`/`preview`），所以这里不写 `npm run lint` / `npm run test`。
+  # ⚠️ 同 `frontend-agent`：本工程**没有** eslint，所以这里不写 `npm run lint`。
+  # 🆕 有 vitest（`src/**/*.test.js`）—— 测的是**没有 DOM 断言也能测**的那两层：
+  # ① `stores/app.js` 的提示队列（纯数据）；② 反馈层契约（扫源码的 AST 结构性断言，
+  # 钉「每个写操作的失败在界面上有回执」）。UI 渲染本身仍然无人测，别把这两层读成「前端有测试了」。
   frontend-extraction:
     runs-on: ubuntu-latest
     defaults:
@@ -139,6 +141,8 @@ jobs:
           cache-dependency-path: frontend-extraction/package-lock.json
       - name: Install dependencies
         run: npm ci
+      - name: Test
+        run: npm run test
       - name: Build
         run: npm run build
       - name: Verify committed dist is up-to-date

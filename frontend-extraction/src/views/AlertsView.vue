@@ -398,10 +398,14 @@ function addAlertGroup() { const gs = alertRuleEdit.value && alertRuleEdit.value
 function removeAlertGroup(gi) { const gs = alertRuleEdit.value && alertRuleEdit.value.condition_groups; if (!gs || gs.length <= 1) return; gs.splice(gi, 1) }
 function copyAlertGroup(gi) { const gs = alertRuleEdit.value && alertRuleEdit.value.condition_groups; if (!gs || totalAlertConds.value + gs[gi].length > 8) return; const clone = JSON.parse(JSON.stringify(gs[gi])); gs.splice(gi + 1, 0, clone) }
 function toggleAllAlertRules() { if (selectedAlertIds.value.length === filteredAlertRules.value.length) selectedAlertIds.value = []; else selectedAlertIds.value = filteredAlertRules.value.map(r => r.id) }
-function batchToggleAlerts(enable) { const ids = selectedAlertIds.value; if (!ids.length) return; ids.forEach(id => { const r = activeRules.value.find(x => x.id === id); if (r && r.enabled !== enable) { r.enabled = enable; saveAlertRule(r) } }); selectedAlertIds.value = []; app.t((enable ? '已启用' : '已停用') + ids.length + '条规则', 'success') }
+/* 逐条保存，逐条成败 ⇒ 结尾那句「已启用 N 条」必须按**真实成功数**说（原来不管成败都报 N）。 */
+function batchToggleAlerts(enable) { const ids = selectedAlertIds.value; if (!ids.length) return; let n = 0; ids.forEach(id => { const r = activeRules.value.find(x => x.id === id); if (r && r.enabled !== enable) { r.enabled = enable; n++; saveAlertRule(r) } }); selectedAlertIds.value = [];
+  // saveAlertRule 自己会弹失败；这里只在**一条都没发出去**时说一句，避免和它重复
+  if (n === 0) app.t('所选规则已是该状态', 'info') }
 function batchDeleteAlerts() { const ids = selectedAlertIds.value; if (!ids.length) return; if (alertDelConfirm.value === 'batch') { ids.forEach(id => { deleteAlertRule(activeRules.value.find(x => x.id === id)) }); selectedAlertIds.value = []; alertDelConfirm.value = null } else { alertDelConfirm.value = 'batch' } }
 function confirmDeleteAlert(r) { if (alertDelConfirm.value === r.id) { deleteAlertRule(r); alertDelConfirm.value = null } else { alertDelConfirm.value = r.id; app.t('再次点击删除确认', 'warning') } }
-function copyAlertRule(r) { const d = JSON.parse(JSON.stringify(r)); d.id = ''; d.name = (r.name || '规则') + '-副本'; openAlertRuleEdit(d); app.t('已复制规则配置', 'success') }
+/* 原名 `已复制规则配置` 容易读成「副本已保存」—— 实际只是把参数填进编辑弹窗，**还没提交**。改口径。 */
+function copyAlertRule(r) { const d = JSON.parse(JSON.stringify(r)); d.id = ''; d.name = (r.name || '规则') + '-副本'; openAlertRuleEdit(d); app.t('已填入副本参数，确认后保存', 'info') }
 function openAlertDetail(h) { alertDetail.value = h }
 /* 重发的地址按**这条历史属于谁**选：我的个人规则走 `/my-history/{id}/resend`（editor+），
    其余走租户级那条（analyst+）。判据是「这条规则在不在我的个人规则列表里」——
@@ -463,7 +467,8 @@ function useTemplate(t) {
   const p = t.payload || {}
   openAlertRuleEdit(null, Object.assign({}, p, { name: p.name || t.name }))
   alertRuleEdit.value.name = t.name          // 名字默认取模板名，用户可改
-  app.t('已按模板预填，确认后保存为你自己的规则', 'success')
+  // 不弹提示：回执就是**眼前被填满的那个向导**（和 `copyAlertRule` 的 info 不同，
+  // 那条说的是「还没提交」，这里用户点保存前也看得见草稿）。
 }
 function openTemplateEdit(t) {
   alertWizStep.value = 0; alertWizMaxStep.value = 0; alertWizChanWarn.value = false; alertWizNameWarn.value = false
@@ -492,8 +497,7 @@ async function saveTemplate() {
   const url = isNew ? '/api/v1/alerts/rule-templates' : '/api/v1/alerts/rule-templates/' + t.id
   try {
     await app.api(url, { method: isNew ? 'POST' : 'PUT', body: body })
-    alertRuleEdit.value = null; loadTemplates()
-    app.t(isNew ? '模板已创建' : '模板已保存', 'success')
+    alertRuleEdit.value = null; loadTemplates()   // 弹窗关闭 + 列表刷新即回执，成功不弹提示
   } catch (e) { app.t(e.message || '保存失败', 'error') }
 }
 function confirmDeleteTemplate(t) { if (templateDelConfirm.value === t.id) { deleteTemplate(t); templateDelConfirm.value = null } else { templateDelConfirm.value = t.id; app.t('再次点击删除确认', 'warning') } }
@@ -509,12 +513,12 @@ async function toggleAlertSub(r) {
     if (has) {
       await app.api('/api/v1/alerts/subscriptions?target_type=rule&target_id=' + encodeURIComponent(r.id), { method: 'DELETE' })
       myAlertSubs.value = myAlertSubs.value.filter(x => x !== k)
-      app.t('已取消订阅', 'success')
     } else {
       await app.api('/api/v1/alerts/subscriptions', { method: 'POST', body: { target_type: 'rule', target_id: r.id } })
       myAlertSubs.value = myAlertSubs.value.concat([k])
-      app.t('已订阅，本条规则告警将额外通知你本人', 'success')
     }
+    // 成功不弹提示：回执是**这颗星变不变色**（模板里按 `isAlertSubbed` 上色）。
+    // 「额外通知你本人」这层语义不靠这句话传达 —— 它就在星标的 `title` 里，hover 即见。
   } catch (e) { app.t(e.message || '操作失败', 'error') }
 }
 const _DEFAULT_TEMPLATE_TEXT = '📢 任务告警\n\n任务名称：{{taskName}}\n执行状态：{{status}}\n触发时间：{{time}}\n\n执行结果：成功 {{successCount}} / 失败 {{failedCount}} / 总计 {{totalCount}}\n完成进度：{{progressPct}}\n总耗时：{{duration}}（平均 {{avgDuration}}/条）\n\n详情链接：{{detailUrl}}'
@@ -574,10 +578,13 @@ async function saveAlertRule(rule) {
   }
   const base = _ruleUrl(r)
   const url = isNew ? base : base + '/' + r.id
-  try { await app.api(url, { method: isNew ? 'POST' : 'PUT', body: body }); alertRuleEdit.value = null; loadAlerts() } catch (e) { /* 静默忽略：原行为，失败时保持原状、不打断渲染 */ }
+  /* ⚠️ 原来这里写的是「静默忽略：原行为」：保存**规则**（写操作）失败时弹窗照关、列表照旧，
+     用户以为存上了 ⇒ 这里必须提示。失败也不关弹窗（刚配的条件组还在）。 */
+  try { await app.api(url, { method: isNew ? 'POST' : 'PUT', body: body }); alertRuleEdit.value = null; loadAlerts() } catch (e) { app.t(e.message || '保存规则失败', 'error') }
 }
-async function toggleAlertEnabled(r) { r.enabled = !r.enabled; try { await app.api(_ruleUrl(r) + '/' + r.id, { method: 'PUT', body: { enabled: r.enabled } }) } catch (e) { r.enabled = !r.enabled } }
-async function deleteAlertRule(r) { try { await app.api(_ruleUrl(r) + '/' + r.id, { method: 'DELETE' }); loadAlerts() } catch (e) { /* 静默忽略：原行为，失败时保持原状、不打断渲染 */ } }
+/* 乐观更新 ⇒ 回滚必须说一句，否则开关自己弹回去像「鼠标点歪了」 */
+async function toggleAlertEnabled(r) { r.enabled = !r.enabled; try { await app.api(_ruleUrl(r) + '/' + r.id, { method: 'PUT', body: { enabled: r.enabled } }) } catch (e) { r.enabled = !r.enabled; app.t(e.message || '启停规则失败', 'error') } }
+async function deleteAlertRule(r) { try { await app.api(_ruleUrl(r) + '/' + r.id, { method: 'DELETE' }); loadAlerts() } catch (e) { app.t(e.message || '删除规则失败', 'error') } }
 
 defineExpose({ loadAlerts, alertChannels, alertRules })
 </script>
