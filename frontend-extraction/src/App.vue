@@ -80,18 +80,24 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
 import { useAppStore } from './stores/app.js'
 import { useTaskStore } from './stores/tasks.js'
+// 下面 9 屏由本组件用 `v-if` 一次只挂一个 ⇒ 静态 import 会把**全部 9 屏**塞进入口 chunk，
+// 而首屏只用到其中一个。改成 `defineAsyncComponent` 后 Rollup 按屏切 chunk，点开哪个拉哪个。
+// 🔴 `TasksView` **保持 eager**：`stores/app.js:8` 的 `activeTab` 初值就是 `'tasks'` ⇒ 首屏
+//    渲染的就是它，懒加载只会给首屏平白加一次往返。判断依据是那个初值，⛔ 不是"哪个最大"。
+//    （`stores/app.js:18-24` 的 `?sys=review|schedule|perm` 深链会跳过它 —— 那种入口多一次
+//    往返是可接受的，别为它把 `SettingsView` 改回 eager。）
 import TasksView from './views/TasksView.vue'
-import DagView from './views/DagView.vue'
-import SchedulesView from './views/SchedulesView.vue'
-import ConfigsView from './views/ConfigsView.vue'
-import ModelsView from './views/ModelsView.vue'
-import ReviewDeskView from './views/ReviewDeskView.vue'
-import SettingsView from './views/SettingsView.vue'
-import DagFlowView from './views/DagFlowView.vue'
-import AlertsView from './views/AlertsView.vue'
+const DagView = defineAsyncComponent(() => import('./views/DagView.vue'))
+const SchedulesView = defineAsyncComponent(() => import('./views/SchedulesView.vue'))
+const ConfigsView = defineAsyncComponent(() => import('./views/ConfigsView.vue'))
+const ModelsView = defineAsyncComponent(() => import('./views/ModelsView.vue'))
+const ReviewDeskView = defineAsyncComponent(() => import('./views/ReviewDeskView.vue'))
+const SettingsView = defineAsyncComponent(() => import('./views/SettingsView.vue'))
+const DagFlowView = defineAsyncComponent(() => import('./views/DagFlowView.vue'))
+const AlertsView = defineAsyncComponent(() => import('./views/AlertsView.vue'))
 
 const app = useAppStore()
 const taskStore = useTaskStore()

@@ -49,7 +49,8 @@
 <script setup>
 import { ref, reactive, computed, onUnmounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
-import * as echarts from 'echarts'
+// ⛔ 别改回静态 `import * as echarts from 'echarts'`（1MB 会进入口 chunk）。见 lib/echarts.js。
+import { loadEcharts } from '../lib/echarts.js'
 
 const app = useAppStore()
 const schedPolicies = ref([]); const schedEdit = ref(null); const schedTab = ref('policies')
@@ -83,8 +84,10 @@ async function deleteSchedPolicy(p) { await app.api('/api/v1/schedule/policies/'
 
 let _schedChartInstances = []
 function _disposeSchedCharts() { _schedChartInstances.forEach(c => { try { c.dispose() } catch (e) {} }); _schedChartInstances = [] }
-function renderSchedTrend() {
+async function renderSchedTrend() {
   _disposeSchedCharts(); const tasks = allTasks.value; if (!tasks || !tasks.length) return
+  let echarts; try { echarts = await loadEcharts() } catch (e) { return }  // 图表是装饰性的，拉不到就静默不出图
+  // ⚠️ 两个 `getElementById` 必须在 await **之后**：等待期间组件可能已卸载，元素随之消失。
   const el1 = document.getElementById('schedTrendChart'); if (el1) {
     const hourMap = {}; for (let i = 0; i < 24; i++) hourMap[i] = 0
     tasks.forEach(t => { try { const h = new Date(t.created_at).getHours(); if (h >= 0 && h < 24) hourMap[h]++ } catch (e) {} })

@@ -459,7 +459,9 @@ import { useTaskStore } from '../stores/tasks.js'
 import { useAppStore } from '../stores/app.js'
 import { setAlertTab } from '../router.js'  // v0.96 告警通知并回本模块后，就地跳转不再整页加载
 import { escHtml, syntaxHighlight, renderMarkdown } from '../lib/render.js'
-import * as echarts from 'echarts'
+// ⛔ 别改回 `import * as echarts from 'echarts'` —— 静态 import 会把 1MB 的 echarts 钉进入口
+//    chunk（本页是默认 tab ⇒ 首屏白付），而图表只在「性能」页签里用。见 lib/echarts.js。
+import { loadEcharts } from '../lib/echarts.js'
 import TaskOctopus from '../components/TaskOctopus.vue'
 
 const store=useTaskStore();const app=useAppStore()
@@ -588,6 +590,10 @@ onMounted(async()=>{store.detail=null;store.load();store.loadStats()
 onUnmounted(()=>{
   if(_rowObserver){_rowObserver.disconnect();_rowObserver=null}
   if(_listPoll){clearInterval(_listPoll);_listPoll=null}
+  // 图表实例同理：`echarts.init` 在同一个 DOM 上重复调用会**另建一个实例**（并打印警告），
+  // 旧实例的事件监听与 ResizeObserver 会一直挂着 —— 原先这里三个实例全裸、无人 dispose。
+  // 同一件事的样板在 `SettingsSchedule.vue::_disposeSchedCharts`。
+  _disposePerfCharts()
   stopPoll()
 })
 
@@ -603,6 +609,10 @@ function failTip(t){if(!t)return'';if(t.status==='failed')return t.last_error||t
 // ⛔ 别折进 `stopPoll()`：那个在 `connectSSE()` 开头就会被调（打开详情时），
 // 而列表刷新在详情打开期间本来就靠自己的守卫让路、回到列表还要继续用。
 let _poll=null,_sseSource=null,_listPoll=null
+// 「性能」页签那三个 echarts 实例（`renderPerf` 建、每次重渲染前先全部 dispose）。
+// 与上面几个是同一类东西：**本组件建出来的、必须由本组件收干净**。
+let _perfCharts=[]
+function _disposePerfCharts(){_perfCharts.forEach(c=>{try{c.dispose()}catch(e){}});_perfCharts=[]}
 // 🔴 后端 `GET /progress` 已改成**纯只读**（此前打开 pending/paused 行会静默 run_task）。
 // 排队中（pending）的任务要显式续跑，否则打开详情页就永远停在「排队中」——
 // 那正是「先 GET 后改」的旧副作用，只是换了个方向。`paused` **不在此列**：
@@ -704,7 +714,11 @@ function scrollLogToBottom(){setTimeout(()=>{const el=document.querySelector(".l
 function downloadLogs(){const logs=(store.detail?.logs)||[];const text=logs.map(l=>l.time+' ['+l.level+'] '+l.msg).join('\n');const b=new Blob([text],{type:'text/plain'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='task_'+store.detail.id+'.log';a.click()}
 function showRawOutput(f){app.t((f.raw_response||'').slice(0,200),'warning')}
 function avgConf(r){const c=r.confidence||{};const v=Object.values(c).filter(x=>typeof x==='number');return v.length?v.reduce((a,b)=>a+b,0)/v.length:0}
-function renderPerf(){setTimeout(()=>{const rs=store.results;if(!rs.length)return;const durBins=[0,0,0,0,0];rs.forEach(r=>{const d=r.duration_ms||0;if(d<500)durBins[0]++;else if(d<1000)durBins[1]++;else if(d<30000)durBins[2]++;else if(d<60000)durBins[3]++;else durBins[4]++});const fails={};rs.filter(r=>r.status==='failed').forEach(r=>{const k=r.error||'未知';fails[k]=(fails[k]||0)+1});const trendData=rs.slice(-50).map((r,i)=>[i,r.duration_ms||0]);const el=document.getElementById('chart-duration');if(el&&echarts){const c=echarts.init(el);c.setOption({tooltip:{trigger:'axis'},xAxis:{data:['0-500ms','0.5-1s','1-30s','30s-1m','>1m'],axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'bar',data:durBins,itemStyle:{color:'#6366f1'}}],grid:{top:10,left:40,right:10,bottom:30}});const el2=document.getElementById('chart-failure');if(el2){const c2=echarts.init(el2);c2.setOption({tooltip:{trigger:'item'},series:[{type:'pie',radius:['40%','70%'],data:Object.entries(fails).map(e=>({name:e[0].slice(0,20),value:e[1]})),label:{fontSize:10}}],grid:{top:10}})}const el3=document.getElementById('chart-trend');if(el3&&trendData.length>1){const c3=echarts.init(el3);c3.setOption({tooltip:{trigger:'axis'},xAxis:{axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'line',data:trendData.map(d=>d[1]),smooth:true,itemStyle:{color:'#10b981'}}],grid:{top:10,left:50,right:20,bottom:28}})}}},300)}
+function renderPerf(){setTimeout(async()=>{const rs=store.results;if(!rs.length)return
+  // 先 await 再查 DOM：`await` 之后组件可能已经卸载，元素随之消失 ⇒ 那三个 `getElementById`
+  // 必须放到 await **之后**（放在之前的话，拿到的可能是即将被摘掉的元素）。
+  let echarts;try{echarts=await loadEcharts()}catch(e){return}   // 图表是装饰性的，拉不到就静默不出图
+  const durBins=[0,0,0,0,0];rs.forEach(r=>{const d=r.duration_ms||0;if(d<500)durBins[0]++;else if(d<1000)durBins[1]++;else if(d<30000)durBins[2]++;else if(d<60000)durBins[3]++;else durBins[4]++});const fails={};rs.filter(r=>r.status==='failed').forEach(r=>{const k=r.error||'未知';fails[k]=(fails[k]||0)+1});const trendData=rs.slice(-50).map((r,i)=>[i,r.duration_ms||0]);_disposePerfCharts();const el=document.getElementById('chart-duration');if(el){const c=echarts.init(el);_perfCharts.push(c);c.setOption({tooltip:{trigger:'axis'},xAxis:{data:['0-500ms','0.5-1s','1-30s','30s-1m','>1m'],axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'bar',data:durBins,itemStyle:{color:'#6366f1'}}],grid:{top:10,left:40,right:10,bottom:30}});const el2=document.getElementById('chart-failure');if(el2){const c2=echarts.init(el2);_perfCharts.push(c2);c2.setOption({tooltip:{trigger:'item'},series:[{type:'pie',radius:['40%','70%'],data:Object.entries(fails).map(e=>({name:e[0].slice(0,20),value:e[1]})),label:{fontSize:10}}],grid:{top:10}})}const el3=document.getElementById('chart-trend');if(el3&&trendData.length>1){const c3=echarts.init(el3);_perfCharts.push(c3);c3.setOption({tooltip:{trigger:'axis'},xAxis:{axisLabel:{fontSize:10}},yAxis:{axisLabel:{fontSize:10}},series:[{type:'line',data:trendData.map(d=>d[1]),smooth:true,itemStyle:{color:'#10b981'}}],grid:{top:10,left:50,right:20,bottom:28}})}}},300)}
 
 // ── Methods: preview ──
 function previewResult(r){

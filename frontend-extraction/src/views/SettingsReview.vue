@@ -96,9 +96,10 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onUnmounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
-import * as echarts from 'echarts'
+// ⛔ 别改回静态 `import * as echarts from 'echarts'`（1MB 会进入口 chunk）。见 lib/echarts.js。
+import { loadEcharts } from '../lib/echarts.js'
 
 const app = useAppStore()
 const reviewSubTab = ref('rules'); const reviewRules = ref([]); const reviewEdit = ref(null); const reviewAuditors = ref([]); const auditorEdit = ref(null)
@@ -107,6 +108,10 @@ const rvFilter = ref(''); const rvStatusFilter = ref(''); const rvSearch = ref('
 const reviewRecords = ref([])
 let _taskNameMap = {}
 let _reviewTrendChart = null
+// 🔴 实例必须在**卸载**时也 dispose：原先只有「自己重渲染前先 dispose 旧的」这一半，
+//    切走 tab（`SettingsView` 是 `v-if` ⇒ 整个设置屏卸载）时实例连同它的 ResizeObserver
+//    一起留在后台。同一件事的样板见 `SettingsSchedule.vue::_disposeSchedCharts` + 它那句 onUnmounted。
+onUnmounted(() => { if (_reviewTrendChart) try { _reviewTrendChart.dispose() } catch (e) {} _reviewTrendChart = null })
 
 function _delay(fn, ms) { setTimeout(fn, ms) }
 
@@ -131,8 +136,10 @@ async function saveAuditor() { const a = auditorEdit.value; if (!a.username.trim
 async function delAuditor(uname) { await app.api('/api/v1/review/auditors/' + uname, { method: 'DELETE' }); loadReview() }
 
 function renderReviewTrend() {
-  setTimeout(() => {
-    const el = document.getElementById('reviewTrendChart'); if (!el || !echarts) return
+  setTimeout(async () => {
+    let echarts; try { echarts = await loadEcharts() } catch (e) { return }  // 图表是装饰性的，拉不到就静默不出图
+    // ⚠️ 查 DOM 必须在 await **之后**：等待期间组件可能已卸载，元素随之消失。
+    const el = document.getElementById('reviewTrendChart'); if (!el) return
     if (_reviewTrendChart) try { _reviewTrendChart.dispose() } catch (e) {}
     const days = []; const reviewed = []; const approved = []; const passRate = []; const now = new Date()
     for (let i = 6; i >= 0; i--) { const d = new Date(now); d.setDate(d.getDate() - i); const ds = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); days.push(ds.slice(5)); const prefix = ds; let rv = 0, ap = 0; reviewRecords.value.forEach(r => { if ((r.completed_at || r.created_at || '').startsWith(prefix)) { rv++; if (r.status === 'approved' || r.status === 'corrected') ap++ } }); reviewed.push(rv); approved.push(ap); passRate.push(Math.min(100, rv > 0 ? Math.round(ap / rv * 100) : 0)) }
