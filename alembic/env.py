@@ -17,7 +17,7 @@ config = context.config
 
 # Logging
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # Add project root to sys.path
 project_root = Path(__file__).resolve().parent.parent

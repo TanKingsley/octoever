@@ -6,8 +6,17 @@ alembic 迁移补全测试 —— doc_folders/knowledge_bases 建表 + docs 补�
 - 存量库（已被运行期 create_all / ALTER 改过）：逐表逐列跳过，不重复建报 1050/1060。
 
 全链路无法在 SQLite 跑（链中有 MySQL 专有 ALTER COLUMN TYPE），故隔离测本迁移：
-把临时库 stamp 到 down_revision（b6c7d8e9f1a2）、预建 docs 表后 `upgrade head`，
-只应用本迁移 c5d6e7f8a9b0。
+把临时库 stamp 到 down_revision（b6c7d8e9f1a2）、预建 docs 表后 `upgrade` 到**本迁移的
+revision**（c5d6e7f8a9b0），只应用本迁移这一笔。
+
+🔴 **为什么是 `upgrade(TARGET)` 而不是 `upgrade("head")`**（2026-09-27 修）：
+这个文件原来写的是 `upgrade head` —— 当时 head 恰好就是 c5d6e7f8a9b0，所以成立。
+但**链会继续长**：每加一笔新迁移，head 就前移一格，于是这个用例会**顺手把后面所有
+迁移也跑一遍**，而那些迁移要动的表（`tenants` / `semantic_metrics` …）在这个
+「只预建了 docs 表」的最小库里根本不存在 ⇒ `NoSuchTableError` / `no such table`。
+它**不是顺序相关的偶发**，是「测试写到当时的 head 上」的定时炸弹：单独跑也红。
+⇒ 钉到**被测那一笔**，并用 `_assert_target_is_on_path_to_head` 补回原来的意图
+（「这一笔确实还挂在通向 head 的链上」），那条断言不碰数据库。
 """
 
 import tempfile
@@ -22,6 +31,10 @@ ROOT = Path(__file__).resolve().parent.parent
 ALEMBIC_DIR = ROOT / "alembic"
 
 _DOWN_REV = "b6c7d8e9f1a2"
+
+#: 本迁移自己的 revision（`_DOWN_REV` 的**子**）。升级只跑到这里为止，⛔ 不跑 head ——
+#: 见文件头那段「为什么」。链一旦继续长，跑 head 就会溢出到别的迁移、撞不存在的表。
+_TARGET_REV = "c5d6e7f8a9b0"
 
 _KB_COLS = (
     "id", "tenant_id", "name", "description", "folder_id", "strategy",
@@ -72,16 +85,31 @@ def _stamp_at(url: str, pre_create: bool = False) -> str:
     return url
 
 
+def _assert_target_is_on_path_to_head(cfg: Config) -> None:
+    """`_TARGET_REV` 必须仍在「base → head」这条链上。
+
+    钉住 revision 的代价是：万一将来有人把这一笔从链上**摘掉**（改成旁支、或换了
+    `down_revision`），升级照样能跑、断言照样全绿 —— 而这一笔已经不在 head 的路上了。
+    这条断言把那个意图补回来，且**不碰数据库**（纯读脚本目录）。
+    """
+    from alembic.script import ScriptDirectory
+
+    on_path = {r.revision for r in ScriptDirectory.from_config(cfg).walk_revisions("base", "heads")}
+    assert _TARGET_REV in on_path, (
+        f"{_TARGET_REV} 不在通向 head 的链上 —— 这一笔要么被摘掉了、要么链分叉了：{sorted(on_path)}")
+
+
 def _run_upgrade(url: str) -> None:
-    """把 settings.meta_database_url 指向临时 SQLite 后跑 alembic upgrade head。"""
+    """把 settings.meta_database_url 指向临时 SQLite 后，升到 `_TARGET_REV`（⛔ 不是 head）。"""
     from octoever.config import settings  # 本地导入：避免收集期引 settings 副作用
 
     cfg = Config(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ALEMBIC_DIR))
+    _assert_target_is_on_path_to_head(cfg)
     old = settings.meta_database_url
     settings.meta_database_url = url
     try:
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, _TARGET_REV)
     finally:
         settings.meta_database_url = old
 

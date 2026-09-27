@@ -2,12 +2,20 @@
 
 两个场景，对应两种真实部署顺序：
 
-1. **全新库**：迁移从 `f5a6b7c8d9e0` 升到 head ⇒ 表 + 三个索引齐全。
+1. **全新库**：迁移从 `f5a6b7c8d9e0` 升到 **`b7c8d9e0f1a2`** ⇒ 表 + 三个索引齐全。
 2. **「重启了新代码但没跑迁移」**（这是常态，不是异常）：`ensure_api_keys_table`
    已经在启动时建过表了，此时再跑迁移 ⇒ 必须**跳过**而不是撞 MySQL 1050。
 
 第 2 条正是 `upgrade()` 里那段自省守卫存在的理由 —— 没有它，这个迁移在**已经
 跑过新代码的库上必然失败**，而失败信息（「table already exists」）完全不指向真因。
+
+🔴 **为什么是 `upgrade(_TARGET_REV)` 而不是 `upgrade("head")`**（2026-09-27 修）：
+原来写的是 `head`，当时 head 恰好就是 `b7c8d9e0f1a2`，所以成立。但**链会继续长**：
+下一笔 `c8d9e0f1a2b3` 要给 `audit_log` 加列，而本用例的最小库里**只有 api_keys**
+（见 `_LEGACY_DDL`）⇒ `NoSuchTableError` / `no such table`，本文件 3 条红。
+它**不是顺序相关的偶发**，是「测试写到当时的 head 上」的定时炸弹：**单独跑也红**。
+⇒ 钉到被测的那一笔，并用 `_assert_target_is_on_path_to_head` 补回原意图
+（「这一笔确实还挂在通向 head 的链上」），那条断言不碰数据库。
 """
 
 from __future__ import annotations
@@ -25,6 +33,10 @@ ALEMBIC_DIR = ROOT / "alembic"
 
 #: 本迁移的 `down_revision`（① 的迁移）。
 _DOWN_REV = "f5a6b7c8d9e0"
+
+#: 本迁移自己的 revision（`_DOWN_REV` 的**子**）。升级只跑到这里，⛔ 不跑 head ——
+#: 见文件头那段「为什么」。链一旦继续长，跑 head 就会溢出到别的迁移、撞不存在的表。
+_TARGET_REV = "b7c8d9e0f1a2"
 
 _COLS = (
     "id", "tenant_id", "username", "key_hash", "key_prefix", "name", "scopes",
@@ -64,15 +76,25 @@ def _stamp_at(url: str, pre_create: bool = False) -> None:
     eng.dispose()
 
 
+def _assert_target_is_on_path_to_head(cfg: Config) -> None:
+    """`_TARGET_REV` 必须仍在「base → head」这条链上（理由同 kb 那个文件）。"""
+    from alembic.script import ScriptDirectory
+
+    on_path = {r.revision for r in ScriptDirectory.from_config(cfg).walk_revisions("base", "heads")}
+    assert _TARGET_REV in on_path, (
+        f"{_TARGET_REV} 不在通向 head 的链上 —— 这一笔要么被摘掉了、要么链分叉了：{sorted(on_path)}")
+
+
 def _run_upgrade(url: str) -> None:
     from octoever.config import settings
 
     cfg = Config(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ALEMBIC_DIR))
+    _assert_target_is_on_path_to_head(cfg)
     old = settings.meta_database_url
     settings.meta_database_url = url
     try:
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, _TARGET_REV)
     finally:
         settings.meta_database_url = old
 

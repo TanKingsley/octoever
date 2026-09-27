@@ -1,7 +1,7 @@
 """alembic 迁移 d3e4f5a6b7c8（alert_rules 加 owner_user_id）与 e4f5a6b7c8d9（规则模板表）。
 
 两条同属 v0.99，且**串在同一条链上**（e4f5a6b7c8d9 的 down_revision 是 d3e4f5a6b7c8），
-所以放在一个文件里一起验：从 c2d3e4f5a6b7 起 `upgrade head` 必须把两条都跑到。
+所以放在一个文件里一起验：从 c2d3e4f5a6b7 起升到 **e4f5a6b7c8d9** 必须把两条都跑到。
 
 两个场景（同 `test_alembic_kb_migration.py` 的口径）：
 
@@ -10,7 +10,15 @@
 - **已被运行期兜底改过的库**：列已存在 → 跳过不报 1060/duplicate column。
 
 隔离测本迁移：临时 SQLite 预建 `alert_rules` 后 stamp 到 `down_revision`（c2d3e4f5a6b7），
-再 `upgrade head` —— 全链路在 SQLite 跑不动（链中有 MySQL 专有 ALTER）。
+再升到 **e4f5a6b7c8d9** —— 全链路在 SQLite 跑不动（链中有 MySQL 专有 ALTER）。
+
+🔴 **为什么是 `upgrade(_TARGET_REV)` 而不是 `upgrade("head")`**（2026-09-27 修）：
+原来写的是 `head`，当时 head 恰好就是 e4f5a6b7c8d9，所以成立。但**链会继续长** ——
+下一笔 `f5a6b7c8d9e0` 就是「`tenants` 加 features 列」，而本用例的最小库里
+**只有 alert_rules**（见表头 `_RULES_DDL`）⇒ `NoSuchTableError: tenants`，
+整个文件 7 条全红。它**不是顺序相关的偶发**，是「测试写到当时的 head 上」的定时炸弹：
+**单独跑也红**。⇒ 钉到被测的两笔，并用 `_assert_target_is_on_path_to_head` 补回原意图
+（「这两笔确实还挂在通向 head 的链上」），那条断言不碰数据库。
 """
 
 import tempfile
@@ -26,6 +34,8 @@ ROOT = Path(__file__).resolve().parent.parent
 ALEMBIC_DIR = ROOT / "alembic"
 
 _DOWN_REV = "c2d3e4f5a6b7"
+#: 本文件两笔里**后一笔**的 revision。升级只跑到这里，⛔ 不跑 head —— 见文件头那段「为什么」。
+_TARGET_REV = "e4f5a6b7c8d9"
 _INDEX = "ix_alert_rules_tenant_owner"
 
 # 与迁移前真实 schema 同形的最小表（只列本迁移关心的部分）
@@ -58,15 +68,30 @@ def _stamp_at(url: str, *, pre_create_column: bool = False) -> str:
     return url
 
 
+def _assert_target_is_on_path_to_head(cfg: Config) -> None:
+    """`_TARGET_REV` 必须仍在「base → head」这条链上。
+
+    钉住 revision 的代价：万一将来有人把这一笔从链上**摘掉**（改成旁支、或换了
+    `down_revision`），升级照样能跑、断言照样全绿，而它已经不在 head 的路上了。
+    这条断言把那个意图补回来，且**不碰数据库**（纯读脚本目录）。
+    """
+    from alembic.script import ScriptDirectory
+
+    on_path = {r.revision for r in ScriptDirectory.from_config(cfg).walk_revisions("base", "heads")}
+    assert _TARGET_REV in on_path, (
+        f"{_TARGET_REV} 不在通向 head 的链上 —— 这一笔要么被摘掉了、要么链分叉了：{sorted(on_path)}")
+
+
 def _run_upgrade(url: str) -> None:
     from octoever.config import settings
 
     cfg = Config(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ALEMBIC_DIR))
+    _assert_target_is_on_path_to_head(cfg)
     old = settings.meta_database_url
     settings.meta_database_url = url
     try:
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, _TARGET_REV)
     finally:
         settings.meta_database_url = old
 
@@ -126,7 +151,7 @@ _TEMPLATE_COLS = {"id", "tenant_id", "name", "description", "enabled",
 
 
 def test_upgrade_creates_the_template_table_too():
-    """同一条链上的第二笔：从 down_revision 起 `upgrade head` 把两笔都跑到。"""
+    """同一条链上的第二笔：从 down_revision 起升到 `_TARGET_REV` 把两笔都跑到。"""
     with tempfile.TemporaryDirectory() as tmp:
         url = f"sqlite:///{Path(tmp) / 'meta.db'}"
         _stamp_at(url)

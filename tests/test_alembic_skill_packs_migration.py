@@ -2,13 +2,19 @@
 
 两个场景，对应两种真实部署顺序：
 
-1. **全新升级**：从 `c8d9e0f1a2b3` 升到 head ⇒ 五列齐全，且**存量行一条不丢**。
+1. **全新升级**：从 `c8d9e0f1a2b3` 升到 **`d9e0f1a2b3c4`** ⇒ 五列齐全，且**存量行一条不丢**。
 2. **「重启了新代码但没跑迁移」**（这是常态，不是异常）：运行期的 `create_all` /
    `ensure_tenant_feature_columns` / `ensure_semantic_pack_columns` 已经补过列了，
    此时再跑迁移 ⇒ 必须**跳过**而不是撞 `duplicate column name`。
    第 2 条正是 `upgrade()` 里那圈自省守卫存在的理由。
 
-🔴 **只造 `down_revision` 上的库，不重放整链。**
+🔴 **只造 `down_revision` 上的库，不重放整链**，且升级**只跑到本迁移**（`_TARGET_REV`）
+—— ⛔ **不是 `upgrade("head")`**（2026-09-27 修）。这条原先写的是 `head`，当时 head 恰好
+就是本迁移；但**链会继续长**，每长一笔都会顺手多跑一段，撞上这个最小库里没有的表
+（`tests/test_alembic_kb_migration.py` / `_api_keys_` / `_alert_rule_owner_` 三个文件
+就是这么整片红的）。本文件当时**侥幸还绿**，但形状完全一样 ⇒ 一起收掉。
+「这一笔仍挂在通向 head 的链上」这个原意图由 `_assert_target_is_on_path_to_head` 承担，
+那条断言不碰数据库。
 本仓整链在 SQLite 上跑不通（`461650d6ae07` 用了 MySQL-only 的
 `ALTER TABLE ... ALTER COLUMN ... TYPE VARCHAR(16)`），从空库重放必炸在无关的地方。
 详见 [[alembic-isolated-migration-verification]]。
@@ -28,6 +34,9 @@ ALEMBIC_DIR = ROOT / "alembic"
 
 #: 本迁移的 `down_revision`（② P1 的迁移）。
 _DOWN_REV = "c8d9e0f1a2b3"
+
+#: 本迁移自己的 revision（`_DOWN_REV` 的**子**）。升级只跑到这里，⛔ 不跑 head。
+_TARGET_REV = "d9e0f1a2b3c4"
 
 _SEMANTIC_TABLES = ("semantic_terms", "semantic_metrics", "semantic_relations")
 _PACK_COLS = {"pack_id", "pack_version"}
@@ -83,17 +92,30 @@ def _stamp_at(url: str) -> None:
     eng.dispose()
 
 
+def _assert_target_is_on_path_to_head(cfg: Config) -> None:
+    """`_TARGET_REV` 必须仍在「base → head」这条链上（理由同 kb 那个文件）。"""
+    from alembic.script import ScriptDirectory
+
+    on_path = {r.revision for r in ScriptDirectory.from_config(cfg).walk_revisions("base", "heads")}
+    assert _TARGET_REV in on_path, (
+        f"{_TARGET_REV} 不在通向 head 的链上 —— 这一笔要么被摘掉了、要么链分叉了：{sorted(on_path)}")
+
+
 def _upgrade(url: str) -> None:
     """🔴 必须改 `settings.meta_database_url` —— `env.py:26-31` 会**无条件覆盖**
-    通过 `Config.set_main_option` 传进去的 URL（只传配置的话，DDL 会打进真实 MySQL）。"""
+    通过 `Config.set_main_option` 传进去的 URL（只传配置的话，DDL 会打进真实 MySQL）。
+
+    ⚠️ 升级目标是 `_TARGET_REV`（本迁移自己），⛔ **不是 `head`**。
+    """
     from octoever.config import settings
 
     cfg = Config(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ALEMBIC_DIR))
+    _assert_target_is_on_path_to_head(cfg)
     old = settings.meta_database_url
     settings.meta_database_url = url
     try:
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, _TARGET_REV)
     finally:
         settings.meta_database_url = old
 
