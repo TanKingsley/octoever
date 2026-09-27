@@ -70,7 +70,12 @@ var AppStore = reactive({
     try { const s = localStorage.getItem('nl2sql_rightbar_open'); if (s !== null) return s === '1'; } catch(e) {}
     return false;
   })(),
-  // 'history' | 'favorites' | 'approvals'（'annotations' 已于 2026-09-27 删除：
+  // ⚠️ 这一行**必须存在**。2026-09-27 删「标注」tab 时误把它连同上面那条注释一起删成了
+  // 纯注释 ⇒ `rightTab` 变成未声明的键 ⇒ 初值 `undefined` ⇒ 面板体三个
+  // `v-if="App.rightTab==='…'"` 一个都不成立 ⇒ **右栏一展开就是空白**（点一下 tab 又能用，
+  // 因为 Vue 3 响应式允许新增键，所以只有首帧这一屏是坏的）。
+  rightTab: 'history',
+  // 取值 'history' | 'favorites' | 'approvals'（'annotations' 已于 2026-09-27 删除：
   // 那枚 tab 的按钮在、面板体三个 rightTab 分支里一个都没有 ⇒ 点开全白，
   // 后端 /annotations 全仓也只有前端零调用的一条管线）。
   tplModalOpen: false,

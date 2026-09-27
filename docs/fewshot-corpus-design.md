@@ -184,6 +184,23 @@ def has_permission(request: Request, permission: str) -> bool:
 
 - `app.js`：删掉那枚死「标注」tab（三个 `rightTab` 分支里**没有** annotations 面板体 ⇒ 点开全白；
   注释里写清为什么删）；收藏卡片 `已发布` 徽标旁补 `已收录`/`未收录`。
+  - 🔴 **后续修（2026-09-27，同日）：这一刀把 `app-store.js` 里 `rightTab: 'history',` 那行
+    一并删成了纯注释** —— 键没了、而描述它的注释留在原地（注释里还写着
+    「'history' | 'favorites' | 'approvals'」，看着键还在）⇒ `App.rightTab` 初值 `undefined`
+    ⇒ `history-panel` 面板体三个 `v-if="App.rightTab==='…'"` **一个都不成立** ⇒
+    **门户首页右栏一展开就是空白**（用户报「初始右边栏显示为空」）。已把键补回。
+    ⚠️ 它极难自行暴露：`undefined === 'history'` 不报错、不打 warn、compile 照样绿；且**点一下
+    tab 就恢复正常**（Vue 3 响应式允许新增键）⇒ 只有首帧那一屏坏，随手点两下就复现不出来。
+    ⇒ 立了**成因级**闸门 `test_模板读的_store_键都声明过`（`tests/test_portal_templates_compile.py`）：
+    模板/手写页里出现的每个 `App.x` / `Q.x` 都必须在 store 里声明过（对象字面量键 / `Q.x=` /
+    `this.x=` 三种写法都认，判定前剥块注释）。
+    再加一条**运行时**对照（`frontend-crawl/src/main-ui-smoke.test.js`，`makeHarness()` 里
+    `app-store.js` 是真跑起来的）：初值必须落在**真有面板体**的那个 tab 上 —— 判据从 `app.js`
+    里抽 `v-if="App.rightTab==='x'"` 的分支集合，断言 `App.rightTab` ∈ 该集合。
+    ⛔ 判据刻意**不是**"等于 `history`"：`favorites` 同样是合法初值（变异 ②改 `'favorites'` ⇒ 绿，
+    ③改 `'history2'` ⇒ 红）。两条闸门一静一动，静态那条防"键没声明"，运行时那条防"声明了但值不指向任何面板"。
+  - ⚠️ 用户同时问的「右栏默认折叠」**本来就成立、无需改动**：`app-store.js` 的 `rightbarOpen`
+    默认回 `false`（另有 `max-width:1024px` 窄屏守卫与 `nl2sql_rightbar_open` 的 localStorage 读取）。
 - 🆕 **（第四轮改址）语料屏不再是独立弹窗，而是「语义层配置」弹窗里的第 5 个 tab `语料`** ——
   原设计是「左栏导轨一枚钮 + 独立 `corpus-modal`」；用户看过后判定左栏位置不合适、要并进语义层弹窗
   （理由见 §10）。`corpus-modal` ⇒ 重命名 **`corpus-panel`**（去掉模态外壳与 `:open`/`@close`，

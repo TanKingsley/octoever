@@ -182,6 +182,29 @@ describe('主题（④-2a 暗色闪白）', () => {
   })
 })
 
+describe('门户右侧栏初始态（rightTab）', () => {
+  /* 🔴 2026-09-27 的真回归：删死的「标注」tab 时，`app-store.js` 里
+     `rightTab: 'history', // 'history' | ...` 被**整行删成纯注释**（键没了、注释留着）
+     ⇒ `App.rightTab` 初值 `undefined` ⇒ 右栏体三个 `v-if="App.rightTab==='…'"` 一个都不成立
+     ⇒ **右栏一展开就是空白**。
+     ⚠️ 它极难自行暴露：`undefined === 'history'` 不报错不告警、模板 compile 照样绿，而且
+     **点一下 tab 就恢复**（Vue 3 响应式允许新增键）⇒ 只有首帧那一屏坏、随手点两下就复现不出来。
+     ⛔ 判据刻意**不是**"等于 history"——`favorites` 也是合法的初值；判的是"落在真有面板体的 tab 上"。
+     变异：① 删成注释 ⇒ 红；② 改 `'favorites'` ⇒ 绿（合法）；③ 改 `'history2'` ⇒ 红。 */
+  it('初值必须落在**真有面板体**的那个 tab 上（undefined / 拼错 ⇒ 首帧空白）', () => {
+    const { App } = makeHarness()
+    const app = readFileSync(resolve(JS, 'app.js'), 'utf8')
+    // 面板体 = history-panel 模板里那几个 `v-if="App.rightTab==='x'"` 分支。
+    const bodies = new Set([...app.matchAll(/v-if="App\.rightTab==='([a-z_]+)'"/g)].map(m => m[1]))
+    expect(bodies.size, '没扫到 rightTab 的面板体分支，抽取退化了').toBeGreaterThanOrEqual(2)
+    expect(
+      bodies.has(App.rightTab),
+      `App.rightTab 初值是 ${JSON.stringify(App.rightTab)}，而面板体只有 ${[...bodies]}`
+        + ' ⇒ 三个分支全不成立，右栏一展开就是空白（点一下 tab 才恢复）',
+    ).toBe(true)
+  })
+})
+
 describe('i18n 抽象层（④-2c）', () => {
   it('zh 默认：t() 回退 fallback 原文，{var} 插值生效，缺 fallback 回退 key', () => {
     const { I18n } = makeHarness()

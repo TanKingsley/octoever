@@ -676,3 +676,114 @@ def test_every_referenced_component_is_registered():
         + "\n".join(f"  {t}" for t in sorted(dead))
         + "\n  ⇒ 要么补上挂载/引用，要么删掉注册（同时改 `_EXPECT_COUNT`）；"
           f"确有原因就登记进 `_UNREFERENCED_OK`（现有：{sorted(_UNREFERENCED_OK)}）。")
+
+
+# ── 模板读的 store 键，store 里必须声明过 ─────────────────────────────────────
+_STORES_DIR = _JS_DIR / "stores"
+
+# store 文件 → 它声明的是哪个命名空间。`index.html` 的脚本次序就是这么装配的：
+# `app-store.js` 是 `reactive({…})` 字面量；三个 `query-*.js` 依次 extend 同一个 QueryStore。
+# ⛔ 新增/删除 store 文件必须在这里登记 —— `_declared_keys` 的哨兵会拿它跟目录实际内容对账。
+_STORE_NS = {
+    "app-store.js": "App",
+    "query-store.js": "Q",
+    "query-schema.js": "Q",
+    "query-history.js": "Q",
+}
+
+
+def _strip_block_comments(text: str) -> str:
+    r"""去掉 `/* … */` 块注释。
+
+    ⚠️ **只剥块注释、不剥 `//`**：store 里有 `fetch('/api/v1/history/hot?limit=8')` 这类
+    含 `//` 的**字符串字面量**，按行剥会把它截断 ⇒（声明侧）把好键判成未声明 = 假红，
+    （引用侧）漏掉真引用 = 假绿。块注释则是纯说明文字，实测两处会伪装成引用
+    （`Q._editCorpus*` / `Q._editCorpusId`）⇒ 必须剥。
+    """
+    return re.sub(r"/\*[\s\S]*?\*/", " ", text)
+
+
+_DECL_LITERAL = re.compile(r"^\s*(?:async\s+)?(?:get\s+|set\s+)?([A-Za-z_$][\w$]*)\s*[:(]", re.MULTILINE)
+_DECL_ASSIGN_NS = re.compile(r"\b(?:App|Q)\.([A-Za-z_$][\w$]*)\s*=(?!=)")
+_DECL_ASSIGN_THIS = re.compile(r"\bthis\.([A-Za-z_$][\w$]*)\s*=(?!=)")
+_REF_NS = re.compile(r"\b(App|Q)\.([A-Za-z_$][\w$]*)")
+
+
+def _declared_keys() -> dict[str, set[str]]:
+    """`App` / `Q` 各自声明过的键 —— **三种写法都算**：对象字面量键、`App.x=`/`Q.x=`、`this.x=`。
+
+    ⚠️ 门户的 store 不是单一写法：`app-store.js` 是 `reactive({…})` 字面量，而 `query-*.js` 是
+    `(function(Q){ Q.loadHistory = async function(){…} })` 的**赋值**风格（内部状态写 `this.x=`）。
+    只认字面量键会把整个 QueryStore 判成空集 ⇒ 满屏假红。
+    """
+    files = {p.name for p in _STORES_DIR.glob("*.js")}
+    assert files == set(_STORE_NS), (
+        f"`js/stores/` 的实际文件与 `_STORE_NS` 对不上：{sorted(files ^ set(_STORE_NS))} 没登记 —— "
+        "未登记的 store 会被静默跳过（这条闸门对它失明）")
+    out: dict[str, set[str]] = {"App": set(), "Q": set()}
+    for fname, ns in _STORE_NS.items():
+        src = _strip_block_comments((_STORES_DIR / fname).read_text(encoding="utf-8"))
+        out[ns] |= set(_DECL_LITERAL.findall(src))
+        out[ns] |= set(_DECL_ASSIGN_NS.findall(src))
+        out[ns] |= set(_DECL_ASSIGN_THIS.findall(src))
+    return out
+
+
+def _referenced_store_keys() -> dict[str, dict[str, set[str]]]:
+    """`{命名空间: {键: {出处}}}` —— 模板串 + 手写页模板表达式里的 `App.x` / `Q.x`。
+
+    ⚠️ 两处都要先剥注释：JS 模板串里的 `/* … */` 说明文字会写到 `Q._editCorpus*` 这种**前缀**
+    （不是真引用），HTML 注释同理（Vue 编译时整段丢掉）。
+    """
+    out: dict[str, dict[str, set[str]]] = {"App": {}, "Q": {}}
+    sources = dict(TEMPLATES)
+    sources.update({f"HTML:{k}": v for k, v in HTML_EXPRS.items()})
+    for where, text in sources.items():
+        text = _strip_block_comments(re.sub(r"<!--[\s\S]*?-->", " ", text))
+        for ns, name in _REF_NS.findall(text):
+            out[ns].setdefault(name, set()).add(where)
+    return out
+
+
+def test_模板读的_store_键都声明过():
+    r"""🔴 **模板里读的 `App.x` / `Q.x`，store 里必须真的声明过那个键**。
+
+    真身是一次**自己引入的回归**（`29036a9` / v0.130.0）：删「标注」tab 时把
+    `rightTab: 'history', // 'history' | …` 这行**整行删成了纯注释** —— 键没了、
+    而描述它的注释留在原地（注释里还写着「'history' | 'favorites' | 'approvals'」，看着很像键还在）。
+    于是 `App.rightTab` 初值 `undefined` ⇒ `history-panel` 面板体三个
+    `v-if="App.rightTab==='…'"` 一个都不成立 ⇒ **右栏一展开就是空白**。
+
+    🔴 **它为什么几乎不可能被别的手段发现**：
+      * `undefined === 'history'` 是 false，**不报错、不打 warn**，模板 compile 照样绿；
+      * 点一下 tab 就恢复正常（Vue 3 响应式允许新增键）⇒ **只有首帧这一屏是坏的**，
+        随手点两下就再也复现不出来，用户报的是一句「初始右边栏显示为空」；
+      * 全仓**没有别的地方**声明过 `rightTab` ⇒ 它就是 `undefined`，没有任何兜底。
+
+    ⚠️ 判据**只到「键在不在」**：值对不对、类型对不对不在射程内，也做不到 ——
+    它挡不住把 `rightTab` 赋成 `'history2'` 这种值错，那一层只有真机。
+
+    变异：① 把 `app-store.js` 的 `rightTab: 'history',` 再删成注释 ⇒ 红；
+          ② 顺手在 `app.js` 的注释里写一个不存在的键（`Q.不存在的键`）⇒ **绿**
+             （反向自证剥注释那条：假引用不会触发假红）；
+          ③ 把 `_STORE_NS` 里的 `query-history.js` 删掉 ⇒ 哨兵红（未登记文件）。
+    """
+    declared = _declared_keys()
+    assert len(declared["App"]) >= 40 and len(declared["Q"]) >= 150, (
+        f"声明集太小（App {len(declared['App'])} / Q {len(declared['Q'])}）—— 抽取退化了，"
+        "别在退化状态下判红绿")
+    refs = _referenced_store_keys()
+    assert len(refs["App"]) >= 15 and len(refs["Q"]) >= 15, (
+        f"引用集太小（App {len(refs['App'])} / Q {len(refs['Q'])}）—— 抽取退化了")
+    bad = [
+        f"  {ns}.{k} ← {', '.join(sorted(where))}"
+        for ns in ("App", "Q")
+        for k, where in sorted(refs[ns].items())
+        if k not in declared[ns]
+    ]
+    assert not bad, (
+        "这些 store 键被模板读了、却从没被声明过 —— 初值是 `undefined`，"
+        '任何 `v-if="App.x===…"` 分支都不成立，界面表现为**那一块静默空白**'
+        "（点一下就恢复，所以极难复现）：\n" + "\n".join(bad)
+        + "\n  ⇒ 在对应的 store 里把这个键声明出来：数据键写进 `reactive({…})` 字面量、"
+          "方法写成 `Q.x = function(){}`。")
