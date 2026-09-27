@@ -636,6 +636,38 @@ export const useAppStore = defineStore('app', () => {
     return await r.json()
   }
 
+  /** 🆕「在场」心跳：告诉服务端**有人正看着这条任务**。
+   *
+   *  🔴 它是"该不该推完成提醒"这件事的**唯一输入**（服务端 `alerts/task_notice.py`
+   *  读 `last_viewed_at` 判在不在场）。服务端从 SSE 那侧**永远查不到**连接还在不在
+   *  （uvicorn 断连是静默丢弃、也不取消任务）⇒ 只能由客户端主动落库。
+   *  ⚠️ **调用方必须是"真的在看"的那一屏**（今天只有对话屏，见它的调用点）。
+   *  在任务列表屏也打一次，会把「在场」的定义悄悄放宽成「打开过这个页面」，
+   *  那样终局通知就再也不会发出去了。
+   *
+   *  ⚠️ 失败**一路吞掉**：它是一条**旁路事实**，丢了只会让通知更容易被推出去
+   *  （fail-open 方向），不值得弹提示、更不该让轮询跟着断。
+   *  ⚠️ 用 `_silent` 且不复用 `api()` 的抛错路径 —— 见上句；
+   *  404（任务已不在作用域）也同样是"这一跳没意义"，由 `pollTask` 去收那个尾。 */
+  async function markViewed(id) {
+    try {
+      await api(`/api/v1/agent/tasks/${encodeURIComponent(id)}/viewed`,
+                { method: 'POST', _silent: true })
+    } catch (e) { /* 旁路事实，失败不管 */ }
+  }
+
+  /** 🆕「不等了，现在就继续」—— 只对 `waiting_event` 有效。
+   *
+   *  🔴 服务端走的是**与自动唤醒同一条路**（同一把 CAS），所以它没有"另一套语义"：
+   *  成功即代表执行体已经接回去了。放行之后的采集状态记为**未知**，
+   *  调用方文案⛔ 不许说成"采集已完成"。
+   *  🔴 它**不取消**那条采集任务（采集照跑完，数据落在采集侧）。 */
+  async function skipWait(id) {
+    const r = await api(`/api/v1/agent/tasks/${encodeURIComponent(id)}/skip-wait`,
+                        { method: 'POST', _silent: true })
+    return await r.json()
+  }
+
   /** 人工确认（HITL）。返回体里的 `resumed` 才是「这一票有没有把执行体接回去」——
    *  `false` 时决定**已经生效**（重试只会拿到 409「已经决过了」），所以文案要说
    *  「已生效但没接回执行体」，⛔ 不能说「请重试」。 */
@@ -725,6 +757,6 @@ export const useAppStore = defineStore('app', () => {
            agentPrompt, promptSave, loadAgentPrompt, saveAgentPrompt, rollbackAgentPrompt,
            canConfigureExternal, pendingNewSkill, role, level, cfgSave,
            conversationId, loadConversation, newConversation,
-           listTasks, getTask, controlTask, decideTask, pollTask,
+           listTasks, getTask, controlTask, skipWait, markViewed, decideTask, pollTask,
            forceLogin, t, api, bootstrap }
 })

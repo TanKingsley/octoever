@@ -155,7 +155,7 @@ def test_configurable_includes_disabled_tools(monkeypatch):
 
     # ① 装配口径：停用的那个**不在**（build_tools 真的滤了）
     assert "schema_preview" not in _names(body)
-    assert body["count"] == len(_names(body)) == 11
+    assert body["count"] == len(_names(body)) == 12
     # ② 目录口径：它**在**，且如实标了停用
     assert "schema_preview" in _cfg_names(body)
     row = next(t for t in body["configurable"] if t["name"] == "schema_preview")
@@ -176,8 +176,8 @@ def test_configurable_count_is_independent_of_tools_count(monkeypatch):
     _set_mcp_ext(TENANT, disabled_tools=["schema_preview", "kb_list"])
 
     body = _client().get("/api/v1/agent/tools").json()
-    assert body["count"] == 10     # 12 个内置 − 停用的 2 个
-    assert len(body["configurable"]) == 12   # 目录**恒定**：平台有什么就是几个
+    assert body["count"] == 11     # 13 个内置 − 停用的 2 个
+    assert len(body["configurable"]) == 13   # 目录**恒定**：平台有什么就是几个
     assert body["count"] != len(body["configurable"])
 
 

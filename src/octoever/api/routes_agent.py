@@ -21,6 +21,8 @@
 | `GET  /agent/tasks/{id}` | 🆕 单条任务（含待决的人工确认） |
 | `POST /agent/tasks/{id}/pause` · `/stop` | 🆕 请求暂停 / 终止（**202，不等执行体**） |
 | `POST /agent/tasks/{id}/resume` | 🆕 从断点恢复（幂等：并发只有一次 202，其余 409） |
+| `POST /agent/tasks/{id}/viewed` | 🆕 挂起唤醒批：对话屏的「在场」心跳（**唯一**写 `last_viewed_at` 的地方） |
+| `POST /agent/tasks/{id}/skip-wait` | 🆕 挂起唤醒批：「不等了，现在就继续」（复用唤醒路径，结果记「未知」） |
 | `POST /agent/tasks/{id}/decisions/{did}/approve` · `/reject` | 🆕 人工确认（HITL） |
 | `GET  /agent/config` | 🆕 工作台左栏的配置读面（勾选的知识库 + 工具停用表 + 记忆轮数） |
 | `PUT  /agent/config` | 🆕 工作台左栏的配置写面（**`admin`+**，B8） |
@@ -87,6 +89,7 @@ from ..agent.registry import ToolCtx
 from ..agent.task_store import (
     CONTROL_PAUSE,
     CONTROL_STOP,
+    STATUS_WAITING_EVENT,
     AgentTaskStore,
 )
 from ..agent.tools import (
@@ -1167,11 +1170,49 @@ async def pause_task(task_id: str, request: Request):
 async def stop_task(task_id: str, request: Request):
     """请求终止。落 `failed` 且**不落断点** —— 没有可恢复的起点（与暂停的区别）。
 
-    ⚠️ 已经是 `paused` / `waiting_human` 的任务会被**当场**改成 `failed`
-    （那两个状态下没有执行体在读信号列，写信号等于一条永远没人消费的请求：
-    用户看到「点了终止，状态还是暂停」）。
+    ⚠️ 已经是 `paused` / `waiting_human` / `waiting_event` 的任务会被**当场**改成
+    `failed`（那三个状态下没有执行体在读信号列，写信号等于一条永远没人消费的请求：
+    用户看到「点了终止，状态还是暂停」/「点了终止，还在等采集」）。
     """
     return await _request_control(request, task_id, CONTROL_STOP)
+
+
+@router.post("/tasks/{task_id}/viewed", dependencies=_GATE)
+async def mark_viewed(task_id: str, request: Request):
+    """「有人正看着这条任务」的心跳（对话屏在任务非终态期间每 15s 打一次）。
+
+    🔴 **这个端点存在的唯一理由**：服务端从 SSE 那侧**永远查不到**「连接还在不在」
+    —— uvicorn 的 `send()` 遇到断连是**静默丢弃**、断连也**不取消**任务，所以生成器
+    继续往虚空里 `emit` 而毫不知情。⇒ 「用户在场」必须由**客户端主动落库**。
+    它是终局通知判据（`alerts/task_notice.py::_stale`）的**唯一**输入，
+    没有它，判据恒为「不在场」⇒ **每个任务完成都会推一条**。
+
+    ## 🔴 为什么是 POST，而不是让 `GET /tasks/{id}` 顺手写
+
+    本仓有前科并已定成纪律：`GET /progress` 曾因写副作用出过 bug、被改成纯只读
+    （见 `agent-crawl-run-design.md` 附近那条）。同一个 GET 会被轮询、被预取、
+    被缓存层重放 —— 让读顺手写时间戳，等于**用一个不可控的频率伪造在场事实**，
+    而这一列的整个价值就在于它反映的是「真人还在看」。
+
+    ## 作用域：先 `_require_task` 再写
+
+    `touch_viewed` 只按 `tenant_id` 收窄（照 `touch_heartbeat`，见它的 docstring）。
+    所以**这一步的作用域校验不能省** —— 少了它，一个已登录用户能拿着别人的
+    `task_id` 把那条任务的在场时间戳刷成「刚刚有人看」，
+    而被刷的任务**恰恰会因此收不到通知**（判据被外部输入操纵）。
+
+    ⚠️ 任务不存在 ⇒ 404（与其余任务端点同一条教义，⛔ 不要为了"心跳失败无所谓"
+    就吞掉它：前端要靠这个 404 把本地那条已经不存在的任务清掉）。
+
+    ⚠️ 写失败**仍然回 200**：这一列丢一次只会让通知更容易被推出去
+    （fail-open 方向），不值得让前端为一个纯旁路动作显示错误。
+    """
+    _require_task(request, task_id)
+    try:
+        await asyncio.to_thread(_task_store(request).touch_viewed, task_id)
+    except Exception as e:  # noqa: BLE001 —— 见 docstring：在场是旁路事实
+        logger.warning(f"[agent] 写在场心跳失败（任务 {task_id}）：{e}")
+    return {"status": "ok", "task_id": task_id}
 
 
 #: `resume_task` 的 409 文案表（`runner` 的失败返回值 → 人话）。
@@ -1233,15 +1274,94 @@ async def resume_task(task_id: str, request: Request):
     这条**必须**如此 —— 若能拿恢复端点把一条待决任务放行，
     那次被拦下的高危调用就在**没有人点过批准**的情况下被重放了。
 
-    Job 的组装与两条鉴权的分工见 `_resume_job`。
+    ## 🆕 `waiting_event` 上会得到一句**指名道姓**的 409
+
+    那条任务等的是采集跑完（`runner.begin_resume` 的 CAS 谓词写死 `status='paused'`
+    ⇒ 它必然 `'conflict'`）。**放行必须是做不到的**：采集还没跑完就继续，
+    模型会拿到一个不存在的「采集结果」—— 比现状（诚实地没等）更坏，因为那是**编**。
+    所以这里只是**把 409 说得像人话**，⛔ 不是给它开一条路；
+    真要现在继续，走下面的 `/skip-wait`（结果如实记为「状态未知」）。
     """
     row = _require_task(request, task_id)
+    if row.get("status") == STATUS_WAITING_EVENT:
+        raise HTTPException(
+            status_code=409,
+            detail="任务正在等待采集完成，采集结束后会自动继续；"
+                   "也可以点「不等了，现在就继续」立刻接着跑（采集状态会记为未知）。")
     outcome = await runner.begin_resume(
         _resume_job(request, row), task_id, lambda _e: None, lock=distributed_lock)
     if outcome == "started":
         return {"status": outcome, "task_id": task_id}
     raise HTTPException(status_code=409,
                         detail=_RESUME_DETAIL.get(outcome, "无法恢复该任务"))
+
+
+@router.post("/tasks/{task_id}/skip-wait", status_code=202, dependencies=_GATE)
+async def skip_wait(task_id: str, request: Request):
+    """「不等了，现在就继续」—— 把一条 `waiting_event` 的任务**立刻**放行。
+
+    ## 🔴 走的是**同一条唤醒路径**，不是另造一条
+
+    复用 `runner.begin_awaited`：**同一把 `claim_awaited` CAS、同一个恢复入口**，
+    与收敛器扫到终局时走的那条**逐字相同**（`agent/awaiter.py::sweep_awaited` 里
+    那个 `wake_fn` 就是它）。⇒ 「用户点的不等」与「事件真结束了」在状态机上
+    是一件事，唯一的差别是注入给模型的那段正文（`outcome`）。
+    ⛔ 另造一条放行路径 = 两套并发语义、两处要各自防重，而它们必然漂开。
+
+    ⇒ 于是并发也免费正确：用户点「不等了」的同一瞬间采集刚好跑完、收敛器也醒了它
+    —— `claim_awaited` 只有一个赢家，输的那个什么都不做（前端拿到 409，
+    而任务已经在跑了，刷新即可）。
+
+    ## 🔴 注入的正文是**「状态未知」**，⛔ 不是「已完成」
+
+    `reason="user_skip"` ⇒ `loop._note_awaited` 走 `unknown` 那档，措辞是
+    「在你等待的时限内没有结束，它现在的状态未知（用户选择了不再等待）」，
+    并且明确要求模型**既不假定它已完成、也不假定它没发生**
+    （`interrupted_unknown` 那条既有纪律：不可知的事就说不可知）。
+
+    ## ⛔ 两条明确不做
+
+    1. **不取消那条 crawl run**：它该跑完就跑完，采到的数据落在采集侧，用户去
+       「爬虫采集」照样看得见。取消它 = 因为用户不想等就把他的数据删了。
+    2. **不替模型补一次采集状态查询**：那是替模型做主张（§4.2）。
+       收敛器将来扫到那条 run 的终局也没关系 —— 那时任务已经不在
+       `waiting_event`，`claim_awaited` 的谓词天然取不到。
+
+    ## 状态码
+
+    `'not_found'` → **404**（任务不在作用域内）；
+    其余未起来的原因 → **409**（照 `_RESUME_DETAIL`：最可能是任务已经不处于
+    `waiting_event` —— 它自己醒了、或用户刚点过终止）。
+    """
+    row = _require_task(request, task_id)
+    # 这两项只为「告诉模型它在等的是哪条 run」，取自**行里**（⛔ 不许任何客户端输入）：
+    # 与 `_resume_job` 用行里的 question 是同一条纪律 —— 这不是一次新提问。
+    outcome_payload = {
+        "kind": str(row.get("await_kind") or ""),
+        "ref": str(row.get("await_ref") or ""),
+        "outcome": "unknown",
+        # 🔴 这个字面量与 `loop._note_awaited` 里那个 `reason == "user_skip"` 配对，
+        # 两处**必须同时改**（改一处 = 通知正文悄悄变成「已超过等待时限」，
+        # 而用户明明是自己点的按钮）。
+        "reason": "user_skip",
+        "detail": {},
+    }
+    try:
+        outcome = await runner.begin_awaited(
+            _resume_job(request, row), task_id, lambda _e: None,
+            outcome=outcome_payload, lock=distributed_lock)
+    # ⚠️ 这里**刻意不加 BLE001 的抑制注释**：ruff 对「handler 里 re-raise」的
+    # `except Exception` 本就不报 BLE001（与上面 `_request_control` 同一形状），
+    # 加了会变成一条 RUF100 未使用抑制。
+    # ⛔ 也**别把这句原样写成那个抑制标记**：ruff 是在整行里认标记的，
+    # 注释正文里出现它会被判成「无效抑制标记」而报警告（本行就是这么踩的）。
+    except Exception as e:
+        logger.warning(f"[agent] 「不等了」接执行体异常（任务 {task_id}）：{e}")
+        raise HTTPException(status_code=503, detail="继续失败，请稍后重试") from e
+    if outcome == "started":
+        return {"status": outcome, "task_id": task_id}
+    raise HTTPException(status_code=409,
+                        detail=_RESUME_DETAIL.get(outcome, "任务已不在等待中"))
 
 
 async def _decide(request: Request, task_id: str, decision_id: str, *, approve: bool) -> dict:

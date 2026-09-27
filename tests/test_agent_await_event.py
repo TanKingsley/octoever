@@ -1,0 +1,1232 @@
+"""挂起唤醒（C 批）：**挂起点 / 终局谓词 / 第三把 CAS / 超期 / 终止 / 409 / 并发**。
+
+被测对象是「让一条调度任务等采集跑完再继续」这条链路，与 `test_agent_task_notice.py`
+（通知那一半）**刻意分开**：两半的失效方向完全不同 —— 这一半错了是「任务永远挂着」
+或「模型拿到一个不存在的采集结果」，那一半错了是「该推的不推 / 不该推的推了」。
+合成一个文件的话，「修好了哪一半」在读测试报告时看不出来。
+
+分四层，彼此不重叠：
+
+1. **循环层**（`loop.run_agent`）：挂起点在 K3′（工具**结果拿到之后**）、ref 从
+   注册表声明的纯函数里取、`replayable=False` 的那一步**不被重放**。
+2. **收敛器层**（`awaiter.decide_outcome` / `sweep_awaited`）：终局谓词表 ——
+   四类「不能唤醒」与一条「必须唤醒」。
+3. **任务层**（`task_store.request_control` / `runner.begin_awaited`）：
+   等待期的终止当场落终态、第三把 CAS 的幂等。
+4. **端点层**：`/resume` 在 `waiting_event` 上必须 409。
+
+🔴 本仓铁律：**没红的用例是空用例** —— 每条 docstring 里写明变异。
+
+⚠️ 假 store / 假 LLM 的脚手架与 `test_agent_resume.py` **同一形状**（那两条路
+共用同一段恢复主体，脚手架漂开的话两边测的就不是同一件事了）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import asdict
+from datetime import timedelta
+
+import pytest
+from langchain_core.messages import AIMessageChunk, ToolMessage
+
+import octoever.agent.loop as L
+from octoever.agent import awaiter, control, runner
+from octoever.agent.registry import ToolCtx, ToolSpec
+from octoever.agent.task_store import (
+    AWAIT_KIND_CRAWL_RUN,
+    CONTROL_STOP,
+    DECISION_APPROVED,
+    STATUS_COMPLETED,
+    STATUS_FAILED,
+    STATUS_RUNNING,
+    STATUS_WAITING_EVENT,
+    AgentTaskStore,
+    now,
+)
+
+# 🔴 **用真解析器**（不是本文件自己写一个 `split("run_id=")`）：挂起能不能发生，
+# 全靠 `_crawl_run` 的返回文本与这个函数**共用同一个标记**（`_AWAIT_REF_TAG`）。
+# 在用例里另写一份解析 = 把这条耦合从被测范围里挪走，而它正是最容易漂的一处
+# （漂了的表现不是报错，是**任务从此不再挂起**）。
+from octoever.agent.tools import _crawl_run_ref
+
+TENANT = "default"
+_CHUNK = 30
+
+
+# ═══════════════════════════════════════════════════════════
+#  脚手架（形状照 `test_agent_resume.py`）
+# ═══════════════════════════════════════════════════════════
+
+def _ctx(**kw) -> ToolCtx:
+    return ToolCtx(**{"tenant_id": "t_await", "username": "alice", **kw})
+
+
+def _say(text: str) -> list[AIMessageChunk]:
+    return [AIMessageChunk(content=text[i:i + _CHUNK])
+            for i in range(0, len(text), _CHUNK)] or [AIMessageChunk(content="")]
+
+
+def _call(name: str, index: int = 0) -> list[AIMessageChunk]:
+    """一次工具调用的分块流（`args` 分两片，模拟真实流式）。"""
+    raw = "{}"
+    return [
+        AIMessageChunk(content="", tool_call_chunks=[
+            {"name": name, "args": raw[: len(raw) // 2],
+             "id": f"c_{name}_{index}", "index": index}]),
+        AIMessageChunk(content="", tool_call_chunks=[
+            {"name": None, "args": raw[len(raw) // 2:], "id": None, "index": index}]),
+    ]
+
+
+class _ScriptedLLM:
+    """脚本化假 LLM，**记下每次实际收到的 messages**。
+
+    🔴 `seen` 是「注入的正文对不对」唯一的判别力来源 —— 那段正文不出现在返回值里，
+    只断言 `paused` / 状态列的话，一个把「状态未知」写成「已完成」的实现
+    对它是**完全透明**的（而那正是本批最贵的失效：模型据此编一份采集结果）。
+    """
+
+    model_name = "await-model"
+
+    def __init__(self, rounds: list[list[AIMessageChunk]]):
+        self.rounds = rounds
+        self.calls = 0
+        self.seen: list[list] = []
+
+    def bind_tools(self, tools):
+        return self
+
+    async def astream(self, messages, **kw):
+        self.seen.append(list(messages))
+        idx = min(self.calls, len(self.rounds) - 1)
+        self.calls += 1
+        for chunk in self.rounds[idx]:
+            await asyncio.sleep(0)
+            yield chunk
+
+
+class _Tools:
+    """假工具集：`crawl_run` 的 handler 回一段**带 `run_id=` 标记**的文本。
+
+    🔴 文本里带**调用序号**是有意的：A2 的判据是「这一步有没有被重放」，
+    而「重放一次」除了调用计数之外，还应该在**喂给模型的那条 `ToolMessage`**
+    里看得出来。只靠 `n` 一个判据的话，`n` 的读法写错（清空时机、初始值）
+    就会静默变绿 —— 两个独立判据指向同一件事才算钉住。
+    """
+
+    def __init__(self, *, ref: str = "run_0001", with_tag: bool = True):
+        self.ref = ref
+        self.with_tag = with_tag
+        self.n: dict[str, int] = {}
+
+    def spec(self, name: str, *, needs_approval: bool = False) -> ToolSpec:
+        async def _handler(_args, _ctx):
+            self.n[name] = self.n.get(name, 0) + 1
+            if not self.with_tag:
+                # `_crawl_run` 的**三个「说不清」出口**（格式不认识 / 状态不是 started
+                # / 没给 run_id）返回的都是这种失败文案 —— 里面没有那个标记。
+                return f"{name} 的结果（第 {self.n[name]} 次）"
+            # 🔴 这段文本与 `tools._crawl_run` 的**成功返回值同形**（尤其：`run_id=`
+            # 后面紧跟的是 `。`）。`_crawl_run_ref` 的停止符集合是
+            # 「空白 + `。，；、）」』】`」—— 中间插一个中文左括号之类的字符，
+            # 解析出来的 ref 就会带上尾巴，而**用例里的假文本若比真文本宽松**，
+            # 这里就是绿的而线上是坏的。
+            return (f"已开始采集：源 `s1`，任务号 run_id={self.ref}。"
+                    f"（这是第 {self.n[name]} 次调用）抓取在**后台**进行、不等它抓完。")
+
+        return ToolSpec(name=name, description=f"测试工具 {name}",
+                        input_schema={"type": "object", "properties": {}},
+                        readonly=True, handler=_handler,
+                        # 🔴 `replayable=False` 是**前提**，不是巧合：
+                        # `crawl_run` 重放一次 = 再烧一次不可撤销的当日配额。
+                        replayable=False,
+                        # 🔴 真 `CRAWL_RUN` 就是 `needs_approval=True`
+                        # （[tools.py:1296](src/octoever/agent/tools.py#L1296)）⇒
+                        # 默认 False 只是为了让 A1/A2 那些用例直接跑主循环；
+                        # 「批准 + 挂起」这条**真实**组合由 A12 点名。
+                        needs_approval=needs_approval,
+                        awaits_event=AWAIT_KIND_CRAWL_RUN,
+                        await_ref_of=_crawl_run_ref)
+
+    def plain(self, name: str) -> ToolSpec:
+        """一个**不声明** `awaits_event` 的普通工具（对照物）。
+
+        ⚠️ 它是**带 `await_ref_of` 的**，这不是手滑：A1c 的变异正是「忘了看
+        `awaits_event`、只看了那个纯函数在不在」—— 若这条工具连纯函数都没有，
+        那个变异就打不红它，用例等于没有判别力（本仓的空用例陷阱之一）。
+        """
+        async def _handler(_args, _ctx):
+            self.n[name] = self.n.get(name, 0) + 1
+            return f"{name} 的结果 run_id=run_0001。"
+
+        return ToolSpec(name=name, description=f"普通工具 {name}",
+                        input_schema={"type": "object", "properties": {}},
+                        readonly=True, handler=_handler, replayable=True,
+                        await_ref_of=_crawl_run_ref)
+
+
+class _FakeTaskStore:
+    """循环层的最小替身（`control_of` / `save_checkpoint` / `decision_statuses`）
+    **加上本批新增的 `set_awaited`**。
+
+    ⚠️ 仍然**不实现** `create`/`finish`：任务行是 `runner` 的职责，循环层一旦去碰
+    它们，用例会 `AttributeError` 而不是**安静地**多改一行状态。
+
+    🆕 `add_decision` / `decisions` 只给 A12 用（「批准 + 挂起」那条真实组合）——
+    它必须**真经过 K1′ 闸门**才有意义：手搓一份 `awaiting` 快照能测恢复，
+    但测不到闸门当初有没有真的拦下那一次调用。
+    """
+
+    def __init__(self, control_req: str = ""):
+        self.req = control_req
+        self.checkpoints: list[dict] = []
+        self.await_rows: list[dict] = []
+        #: 手搓的决定表（`decision_id → status`），形状与
+        #: `test_agent_approval.py::_FakeStore` 逐字一致。A12 要用它造出「批准」。
+        self.decisions: dict[str, str] = {}
+        self.added: list[dict] = []
+
+    def control_of(self, task_id: str) -> str:
+        return self.req
+
+    def save_checkpoint(self, task_id: str, payload: dict) -> bool:
+        self.checkpoints.append(payload)
+        return True
+
+    def add_decision(self, task_id: str, *, tool: str, args: dict) -> dict | None:
+        did = f"dec{len(self.added) + 1:09d}"[:12]
+        rec = {"id": did, "tool": tool,
+               "args": {k: str(v) for k, v in (args or {}).items()}}
+        self.added.append(rec)
+        self.decisions[did] = "pending"
+        return rec
+
+    def decision_statuses(self, task_id: str) -> dict[str, str]:
+        return dict(self.decisions)
+
+    def set_awaited(self, task_id: str, *, kind: str, ref: str, deadline) -> bool:
+        self.await_rows.append({"task_id": task_id, "kind": kind, "ref": ref,
+                                "deadline": deadline})
+        return True
+
+    @property
+    def ckpt(self) -> dict:
+        assert self.checkpoints, "循环没有落快照 —— 这次挂起没有留下断点"
+        return self.checkpoints[-1]
+
+
+@pytest.fixture
+def env(monkeypatch):
+    """与 `test_agent_resume.py` 同一套装配：只换最内层的 `_build_llm`。"""
+    monkeypatch.setattr(L, "empty_toolset_reason", lambda tid: "无工具")
+    monkeypatch.setattr(L, "_agent_sys_prompt", lambda tid: "SYS")
+
+    class _Env:
+        def install(self, llm, specs):
+            monkeypatch.setattr(L, "build_tools", lambda tid, ctx: specs)
+            monkeypatch.setattr("octoever.llm.langchain_agent._build_llm",
+                                lambda **kw: llm)
+
+    return _Env()
+
+
+async def _run(env, llm, specs, *, store=None, question="问", resume_from=None,
+               await_outcome=None) -> dict:
+    env.install(llm, specs)
+    return await asyncio.wait_for(
+        L.run_agent(question, _ctx(), store=store or _FakeTaskStore(), task_id="t1",
+                    resume_from=resume_from, await_outcome=await_outcome),
+        timeout=5)
+
+
+def _tool_msgs(messages: list) -> list[ToolMessage]:
+    return [m for m in messages if isinstance(m, ToolMessage)]
+
+
+# ═══════════════════════════════════════════════════════════
+#  1. 循环层：挂起点在 K3′（结果拿到之后）
+# ═══════════════════════════════════════════════════════════
+
+async def test_a1_a_successful_await_tool_suspends_after_the_call(env):
+    """🔴 A1：调 `crawl_run` 成功后 ⇒ 挂起，且**端点只被调 1 次**。
+
+    这里同时钉三件事，它们在实现里是三个不同的位置：
+
+    1. **挂起真的发生了**（`pause_kind == 'await'`）—— 不是「接口存在但没人调」；
+    2. **`await_kind` / `await_ref` / `await_deadline` 三列都落了**，且 ref 是从
+       工具**返回的文本**里解析出来的（用的是真解析器 `_crawl_run_ref`）
+       —— 漏一个的后果是收敛器永远扫不到这条任务（它按 `await_ref` 去问 probe），
+       任务**永久停在等待态**，界面永远转圈；
+    3. **快照里那一步是 `done`** —— 它是 A2（不重放）成立的全部前提。
+
+    ## 变异（两条，都已实测打红）
+
+    - **把 K3′ 那个 `await _suspend_for_await(...)` 提到 `for slot` 循环之前**
+      （即 K1，调用发出前）⇒ 那一刻 `row["ok"]` 还没写、`out_final` 是空串 ⇒
+      ref 取不到 ⇒ **不挂起**、`paused` 为 False ⇒ 红（并连带打红 A2 / A2b）
+      —— 这正是本设计最反直觉的一处：直觉上「等」该发生在调用**之前**才干净，
+      但那样采集**压根没启动**，用户批准之后什么也不会发生；
+    - **把 K3 那一行的 `row["state"] = STEP_DONE` 改成 `STEP_INTERRUPTED`**
+      ⇒ 快照里那一步不再是「已跑完」⇒ 状态断言红。
+      ⚠️ 它**只**打红本条、打不红 A2（见 A2 的 docstring：重放与否由
+      `_missing_rows` 按 `ToolMessage` 在不在判，不由这一列判）。
+    """
+    t = _Tools(ref="run_0001")
+    store = _FakeTaskStore()
+    llm = _ScriptedLLM([_call("crawl_run"), _say("好的，我等你")])
+
+    out = await _run(env, llm, [t.spec("crawl_run")], store=store)
+
+    assert t.n == {"crawl_run": 1}, (
+        f"那个『调一次就产生一条后台采集』的端点被调了 {t.n} 次 —— "
+        "0 次是挂起点挪到了 K1（采集没启动），≥2 次是重放（再烧一次当日配额）")
+    assert out["paused"] is True and out["pause_kind"] == control.KIND_AWAIT
+    assert llm.calls == 1, "挂起之后**不该**再有下一轮模型调用（挂起点在轮与轮之间）"
+
+    assert store.await_rows, "没有落「在等什么」—— 收敛器永远扫不到这条任务"
+    got = store.await_rows[-1]
+    assert got["task_id"] == "t1"
+    assert got["kind"] == AWAIT_KIND_CRAWL_RUN
+    assert got["ref"] == "run_0001", (
+        f"`await_ref` 是 {got['ref']!r} —— 它不是从工具返回的文本里解析出来的，"
+        "收敛器会拿它去问一条不相干的 run")
+    assert got["deadline"] is not None, (
+        "没给截止时间 ⇒ `await_expired` 判它已超期（`NULL` 那一档）⇒ 下一轮"
+        "扫描就会把它当成「状态未知」叫醒")
+    assert got["deadline"] > now(), "截止时间必须是**将来**"
+
+    steps = store.ckpt["steps"]
+    assert [s["state"] for s in steps] == [L.STEP_DONE], (
+        f"快照里这一轮的状态是 {[s['state'] for s in steps]} —— "
+        "只有 `done` 才会在恢复时**回放结果文本**而不是重跑那一步")
+
+
+async def test_a1b_a_tool_that_cannot_produce_a_ref_does_not_suspend(env):
+    """🔴 A1b：拿不到 ref ⇒ **不挂起**，退化成今天的行为（如实告诉用户去看采集界面）。
+
+    `_crawl_run` 有三个「说不清」的出口（格式不认识 / 状态不是 started /
+    没给 run_id），它们的返回文本里都没有那个标记。这一条钉的是
+    `_await_ref_of` 最后那句「空 ref = 不等」。
+
+    变异：把空 ref 也当成可等 ⇒ 任务挂起去等一个**空 id** ⇒
+    收敛器拿 `''` 去问 probe（恒查不到）⇒ 一直挂到 deadline 才醒 ⇒ 红。
+    ⚠️ 这条不是「防御性」的：它对应的是真实端点行为 —— 采集源被停用 / 配额耗尽时
+    `_crawl_run` 走的就是这几个失败出口。
+    """
+    t = _Tools(with_tag=False)
+    store = _FakeTaskStore()
+    llm = _ScriptedLLM([_call("crawl_run"), _say("那就先不分析了")])
+
+    out = await _run(env, llm, [t.spec("crawl_run")], store=store)
+
+    assert t.n == {"crawl_run": 1}
+    assert out["paused"] is False, (
+        "端点没给出 run_id，任务却挂起了 —— 它会去等一个空 id，直到 deadline 才醒")
+    assert store.await_rows == [], "不该落「在等什么」"
+    # 正常走完 ⇒ 第二轮模型调用真的发生了（挂起那条路上它不该发生）
+    assert llm.calls == 2
+
+
+async def test_a1c_an_ordinary_tool_never_suspends(env):
+    """🔴 A1c：**判据在注册表里，不在循环里**（`spec.awaits_event` 为空 ⇒ 不等）。
+
+    ## 变异（实测打红本条**与** A1b）
+
+    ⚠️ 我原先写的是「把 `_await_ref_of` 的守卫缩掉 `not spec.awaits_event`
+    那一段」—— 实测**全绿**：`_suspend_for_await` 的 `if not kind: continue`
+    是**第二个**独立的执行点，只看纯函数在不在根本撑不到挂起。⇒ 换成一个
+    **真的绕过判据**的单点变异：把挂起循环里那三行
+    （`kind, ref = _await_ref_of(specs, row)` + `if not kind: continue`）
+    换成按结果正文现猜
+    （`kind, ref = AWAIT_KIND_CRAWL_RUN, str(row.get("out_final") or "")`），
+    此时**任何**返回非空文本的工具都会被当成「在等采集」⇒ 红。
+
+    推论（本条真正要钉的东西）：判据必须能从注册表**逐条读出来**
+    （与 `replayable` / `needs_approval` / `write_op` 同一族纪律），
+    ⛔ 不许按工具名特判、更不许看正文内容现猜 —— 纯函数在不在**不足以**当判据。
+    ⚠️ 也正因如此，下面 `t.plain("sql_query")` **刻意仍然带着 `await_ref_of`**
+    （模拟「照着 `crawl_run` 那行抄了个 spec、忘了清掉纯函数」这种真实的抄写失误）：
+    它证明的正是「有纯函数也不够、得 `awaits_event` 说了算」。
+    """
+    t = _Tools()
+    store = _FakeTaskStore()
+    llm = _ScriptedLLM([_call("sql_query"), _say("查完了")])
+
+    out = await _run(env, llm, [t.plain("sql_query")], store=store)
+
+    assert out["paused"] is False
+    assert store.await_rows == []
+    assert store.checkpoints == [], "普通工具跑完不该落快照"
+
+
+# ═══════════════════════════════════════════════════════════
+#  2. 恢复：`replayable=False` 的那一步**绝不重放**（本批最贵的误伤面）
+# ═══════════════════════════════════════════════════════════
+
+async def test_a2_waking_never_replays_the_non_replayable_call(env):
+    """🔴 A2：唤醒后**零再次调用端点**，且模型拿到的是**如实**的终局正文。
+
+    这是本批最贵的一条：`crawl_run` 重放一次 = 再消耗一次**不可撤销的当日配额**。
+    它之所以天然正确，是因为挂起发生在**结果拿到之后** ⇒ 快照里那一步是 `done`
+    ⇒ 恢复时按 `done` 回放**结果文本**（见 A1 的状态断言）。
+
+    🔴 断言有两把独立的尺子：`t.n`（端点被调了几次，**单调累计、中途不清零**）
+    与喂给模型的 `ToolMessage` 正文（里面带调用序号）。只看其中一个的话，另一处的
+    读法写错就会静默变绿 —— 而「清空计数器」正是那种写错（清空之后重放一次
+    也只会显示「第 1 次」）。
+
+    ## 变异（实测，且**只**打红第一把尺子）
+
+    `_snapshot_payload` 里把 `messages_to_dict(messages)` 改成只存非工具消息
+    （`[m for m in messages if m.type != "tool"]`）⇒ 快照里那一步的**结果文本丢了**
+    ⇒ `_missing_rows` 判它「没答过」⇒ 回放给模型的是 `工具 crawl_run 未执行`
+    ⇒ 第一把尺子红。⚠️ 此时 `t.n` **仍是 1**（没有真的二次调用）—— 见下。
+
+    🔴 **必须先说清楚「为什么单点变异做不出真的重放」**（我原本把这条写成
+    「`runner._resume` 丢 `resume_from`」，实测**全绿**：A2 直接驱动
+    `L.run_agent(..., resume_from=payload)`，压根不走 runner ⇒ 那是**空用例**，已删）：
+
+    重放需要**两道独立闸门同时失守** —— ① `_missing_rows` 按 `ToolMessage` 在不在
+    选「哪些调用要处置」（[loop.py:706](src/octoever/agent/loop.py#L706)）；
+    ② 处置时按 `steps[].state` 派发，只有 `interrupted` / `awaiting` 两档会去
+    调 `_run_one_tool`，`done` 落到 `else`（[loop.py:851-853](src/octoever/agent/loop.py#L851-L853)）。
+    两道都由本批的挂起点位置保证（结果拿到**之后**才挂 ⇒ 状态 `done` ∧ ToolMessage 已在）。
+    ⇒ **没有单点变异能造出第二次端点调用**，所以本条证的是**可观测后果**
+    （模型拿到的是快照那一份、而不是任何重新得来的文本），⛔ 不是「调用次数」这个成因；
+    成因那一半由 A1 的状态断言（第②道闸门）与 `test_agent_resume.py` 的既有重放用例覆盖。
+    """
+    t = _Tools(ref="run_0007")
+    store = _FakeTaskStore()
+    first = _ScriptedLLM([_call("crawl_run"), _say("我等着")])
+    out1 = await _run(env, first, [t.spec("crawl_run")], store=store)
+    assert out1["paused"] is True, "播种失败：第一段没有挂起，后面的断言全部无意义"
+    payload = store.ckpt
+
+    # ── 唤醒（与收敛器扫到终局时走的是同一份 outcome 形状）────────────
+    second = _ScriptedLLM([_say("数据到手了，我来分析")])
+    out2 = await _run(env, second, [t.spec("crawl_run")], store=store,
+                      resume_from=payload,
+                      await_outcome={"kind": AWAIT_KIND_CRAWL_RUN, "ref": "run_0007",
+                                     "outcome": "success", "reason": "",
+                                     "detail": {"fetched": 12, "produced": 9,
+                                                "target_table": "crawl_data_x"}})
+
+    assert t.n == {"crawl_run": 1}, (
+        f"端点一共被调了 {t.n} 次（挂起前 1 次、唤醒之后再调就 >1）—— "
+        "唤醒时的第二次是一次**不可撤销**的当日配额消耗（`replayable=False` 的全部含义）")
+    assert out2["paused"] is False, "拿到终局之后不该再挂起"
+
+    msgs = second.seen[0]
+    got = {m.tool_call_id: m.content for m in _tool_msgs(msgs)}
+    assert "第 1 次调用" in got["c_crawl_run_0"], (
+        f"回放给模型的结果文本变成了 {got['c_crawl_run_0']!r} —— "
+        "它是**重新调用**一次端点得来的，不是快照里那一份")
+    sys0 = str(msgs[0].content)
+    assert "已经跑完" in sys0 and "12" in sys0, (
+        "唤醒时没有把「它等的那件事最后怎么了」注入给模型 —— "
+        "模型会**凭空猜**，而它几乎必然猜「抓完了」")
+    assert "状态未知" not in sys0, "结果已知就不能说未知（两个方向都不许编）"
+
+
+async def test_a2b_an_expired_wait_says_unknown_and_never_done(env):
+    """🔴 A6：超期唤醒时注入的正文**含「状态未知」、不含「已完成」**。
+
+    超期是**兜底**，不是正常出口：它把任务叫醒，但**不许假装知道结果**
+    —— 同 `interrupted_unknown` 那条既有纪律（不可知的事就说不可知）。
+
+    变异：把超期那一档写成成功（`outcome="success"`）⇒ 正文变成
+    「已经跑完：抓取 0 条、产出 0 条」⇒ 模型据此宣布分析完成 ⇒ 红。
+    这个变异是最坏的一种：它不是报错，是让**整个功能的价值反过来**
+    （用户拿到一份看起来正常的分析，而数据从来没有被采过）。
+    """
+    t = _Tools(ref="run_0009")
+    store = _FakeTaskStore()
+    first = _ScriptedLLM([_call("crawl_run"), _say("我等着")])
+    await _run(env, first, [t.spec("crawl_run")], store=store)
+    payload = store.ckpt
+
+    second = _ScriptedLLM([_say("那我说清楚现在的状态")])
+    await _run(env, second, [t.spec("crawl_run")], store=store, resume_from=payload,
+               await_outcome={"kind": AWAIT_KIND_CRAWL_RUN, "ref": "run_0009",
+                              "outcome": "unknown", "reason": "deadline",
+                              "detail": {}})
+
+    sys0 = str(second.seen[0][0].content)
+    assert "状态未知" in sys0, "超期了却说不出「状态未知」—— 模型只能自己编一个"
+    assert "已经跑完" not in sys0, (
+        "超期被说成了「已完成」—— 这是本设计里最坏的一档：界面上什么都正常，"
+        "而模型正在分析一批**根本不存在**的采集数据")
+    assert "不要假定它已经完成" in sys0, (
+        "少了那句明确的反假定指令 ⇒ 模型会按「应该做完了吧」往下走")
+    assert t.n == {"crawl_run": 1}, "超期唤醒同样不许重放那一次调用"
+
+
+# ── 🆕 A13：唤醒正文里那三句「数据在哪儿」（`loop._note_awaited` 的 tail）──
+#
+# 🔴 这一组用例存在的原因是**结构性**的：那句正文在本批之前**没有任何断言**
+# （全仓 `你等的采集任务` 零命中，只有 `detail["target_table"]` 那一处，
+# 而它根本不看正文）⇒ 三句话随时可以静默消失，而**功能照样"能跑"**：
+# 模型顶多回一句"请去爬虫界面看" —— 没有红灯、没有报错、用户只是再也问不出内容。
+#
+# 判据全部落在**注入给模型的那条 SystemMessage** 上（真正生效的那份文本），
+# 而不是 `_note_awaited` 的返回值 —— 后者可以是对的而接线掉了。
+
+
+async def test_a13_an_unlanded_wake_note_points_at_the_snapshot_tool(env):
+    """🔴 本轮**没落库** ⇒ 唤醒正文要点名 `crawl_run_snapshot` 和那个 run_id。
+
+    起因（用户 2026-09-28 点头要补）：源配成 `output.mode = none|file` 时，
+    这一轮的明细**只存在于快照里**，而问答面（NL2SQL 的 schema 索引）只覆盖业务库。
+    不点名的话，模型拿到"跑完了、产出 9 条"之后**没有任何通路**能读到那 9 条，
+    它只能回一句"请去爬虫界面看"（而那个工具就在它的工具列表里）。
+
+    变异：把那一整支删掉 ⇒ 红；把 `ref` 去掉 ⇒ 红（拼不出 run_id，工具没法用）。
+    """
+    t = _Tools(ref="run_0013")
+    store = _FakeTaskStore()
+    first = _ScriptedLLM([_call("crawl_run"), _say("我等着")])
+    await _run(env, first, [t.spec("crawl_run")], store=store)
+    payload = store.ckpt
+
+    second = _ScriptedLLM([_say("我去读这一轮的明细")])
+    await _run(env, second, [t.spec("crawl_run")], store=store, resume_from=payload,
+               await_outcome={"kind": AWAIT_KIND_CRAWL_RUN, "ref": "run_0013",
+                              "outcome": "success", "reason": "",
+                              "detail": {"fetched": 12, "produced": 9, "target_table": ""}})
+
+    sys0 = str(second.seen[0][0].content)
+    assert "没有落库" in sys0, (
+        "没落库这一支没进正文 —— 模型不知道数据在哪儿，只能让用户自己去看界面")
+    assert "crawl_run_snapshot" in sys0, "正文没有点名那个工具（工具名写错等于没有）"
+    # 🔴 **必须断言 `run_id=` 这个形态**，不能只断言 `run_0013`：正文头部本来就写着
+    # `（crawl_run \`run_0013\`）`（`who` 那一段）⇒ 裸串断言**被那一行顺带满足**，
+    # 去掉 run_id 的变异照样绿（本仓第 1 条空用例形态，我自己在这里踩了一次）。
+    assert "run_id=run_0013" in sys0, "正文没有带上 run_id —— 模型拼不出调用参数"
+    assert "数据已写入" not in sys0, (
+        "没落库却说「数据已写入」—— 模型会转述一个不存在的表名")
+
+
+async def test_a13b_a_landed_wake_note_never_says_the_data_was_not_landed(env):
+    """🔴 配对：**已落库**时正文只说落库、不许同时说"没有落库"（两支必须互斥）。
+
+    同时出现两句话的正文是自相矛盾的 —— 模型无论转述哪一句都会有一半是假的。
+
+    变异：把那一支的 `elif` 改成 `if` ⇒ 两支同时命中 ⇒ 红。
+    """
+    t = _Tools(ref="run_0014")
+    store = _FakeTaskStore()
+    first = _ScriptedLLM([_call("crawl_run"), _say("我等着")])
+    await _run(env, first, [t.spec("crawl_run")], store=store)
+    payload = store.ckpt
+
+    second = _ScriptedLLM([_say("我去查那张表")])
+    await _run(env, second, [t.spec("crawl_run")], store=store, resume_from=payload,
+               await_outcome={"kind": AWAIT_KIND_CRAWL_RUN, "ref": "run_0014",
+                              "outcome": "success", "reason": "",
+                              "detail": {"fetched": 12, "produced": 9,
+                                         "target_table": "crawl_data_x"}})
+
+    sys0 = str(second.seen[0][0].content)
+    assert "数据已写入" in sys0 and "crawl_data_x" in sys0, (
+        "落库了却不告诉模型表名 ⇒ 它没法用 sql_query（本批的主分析通路）")
+    assert "crawl_run_snapshot" not in sys0, "已落库还邀请它去读快照（那条路是给未落库的）"
+    assert "没有落库" not in sys0, "两支同时命中 ⇒ 正文自相矛盾"
+
+
+async def test_a13c_a_zero_produced_wake_note_never_invites_an_empty_snapshot(env):
+    """🔴 产出 0 ⇒ **不许**邀请模型去读快照（那会白跑一次并写"没有数据"）。
+
+    `empty` 档的 `produced` 必然是 0，所以这一条同时钉住 `produced` 这个守卫 ——
+    没有它的话，模型被叫去读一份**空的**快照，然后如实汇报"没有数据"，
+    而真正该说的是"本轮源上没有新内容"。
+
+    变异：去掉 `d.get("produced")` 这个守卫 ⇒ 红。
+    """
+    t = _Tools(ref="run_0015")
+    store = _FakeTaskStore()
+    first = _ScriptedLLM([_call("crawl_run"), _say("我等着")])
+    await _run(env, first, [t.spec("crawl_run")], store=store)
+    payload = store.ckpt
+
+    second = _ScriptedLLM([_say("那就不必读了")])
+    await _run(env, second, [t.spec("crawl_run")], store=store, resume_from=payload,
+               await_outcome={"kind": AWAIT_KIND_CRAWL_RUN, "ref": "run_0015",
+                              "outcome": "empty", "reason": "",
+                              "detail": {"fetched": 1, "produced": 0, "target_table": ""}})
+
+    sys0 = str(second.seen[0][0].content)
+    assert "0 产出" in sys0, "播种失败：这条正文不是 empty 那一档，后面的断言无意义"
+    assert "crawl_run_snapshot" not in sys0, (
+        "产出 0 还邀请模型去读快照 ⇒ 它会白跑一次并在正文里写「没有数据」")
+
+
+async def test_a12_an_approved_await_tool_suspends_on_the_resume_entry(env):
+    """🔴🔴 A12：**「批准」那条路也必须挂起** —— 用户 2026-09-28 报的正是它。
+
+    ## 症状与成因（这条用例是那个 bug 的墓碑）
+
+    用户点批准之后界面立刻显示「任务已完成」，而 `crawl_run` 的返回文本明明写着
+    「抓取在**后台**进行、不等它抓完」。成因是**位置**：被批准的那次调用由
+    `_prepare_resume` 执行，而 `_prepare_resume` 跑在 `run_agent` 的主循环
+    **之外** ⇒ 主循环里那处 K3′·await 判据**盖不到它** ⇒ 没人看这一步要不要等
+    ⇒ 直接进下一轮 ⇒ 模型按工具原话回一句「已开始采集，稍后自己去看」⇒ `completed`。
+
+    🔴 **这不是边角情况，而是真实链路上唯一的到达方式**：真 `CRAWL_RUN` 是
+    `needs_approval=True`（[tools.py:1296](src/octoever/agent/tools.py#L1296)）
+    ⇒ 每一次调它都必然先进 K1′ 闸门等人点头 ⇒ 每一次都从 `_prepare_resume` 里
+    被放出来。A1（不经确认的挂起）覆盖的是**另一条路**，两条都必须在。
+
+    ## 判据
+
+    第一段（K1′）：闸门拦下、零次端点调用、快照里那一步是 `awaiting`。
+    第二段（批准后的恢复）：端点**恰好**一次、`paused=True` + `pause_kind='await'`、
+    三列落库且 ref 是工具返回文本里那一个、**`llm2.calls == 0`**。
+
+    最后一条是决定性的：`calls == 0` 说明**主循环压根没进去**（挂起发生在进循环
+    之前）。少了它，一个「先让模型跑一轮、跑完再挂起」的实现也能给
+    `paused=True`，但那一轮模型已经在没有采集数据的情况下**编了一段分析**。
+
+    ## 变异（各自实测打红）
+
+    - **把恢复入口那段 `_suspend_for_await` 删掉**（回到改动前的行为）⇒
+      `paused` 为 False、`pause_kind` 为 None、`llm2.calls == 1` ⇒ 红（**三条全红**）；
+    - **`iters = start_iter` 改回 `iters = 0`** ⇒ 重新落的快照里 `iters` 变成 0，
+      而它在中断前是 1 ⇒ 界面显示「第 0 轮被平台中断」⇒ 断言红
+      （线上形态：一条等采集的任务被叫醒一次就**丢掉**自己的轮次号，
+      与 `agent_turns` / Trace 面板上的进度对不上）；
+    - **把 `executed.append(row)` 从 `awaiting` 那一支挪到 `interrupted` 那一支**
+      ⇒ `resumed` 收不到被批准的那一行 ⇒ 不挂起 ⇒ 红（这条钉的是「回传的行
+      必须是**真跑过**的那些」，而不是「函数返回了个列表」）。
+    """
+    t = _Tools(ref="run_0012")
+    store = _FakeTaskStore()
+    specs = [t.spec("crawl_run", needs_approval=True)]
+
+    # ── 第一段：K1′ 闸门拦下（零次端点调用）──────────────────────────
+    first = _ScriptedLLM([_call("crawl_run"), _say("好的，我等你")])
+    out1 = await _run(env, first, specs, store=store)
+
+    assert out1["pause_kind"] == control.KIND_APPROVAL, (
+        "真 `CRAWL_RUN` 是 `needs_approval=True` ⇒ 第一段必须先停在人工确认上")
+    assert t.n == {}, f"批准之前就把采集发出去了：{t.n}"
+    payload = store.ckpt
+    assert payload["steps"][0]["state"] == L.STEP_AWAITING, (
+        "快照里那一步不是 `awaiting` ⇒ 恢复时读不到 `decision_id` ⇒ fail-closed")
+    iters_before = payload["iters"]
+
+    # ── 第二段：批准 ⇒ **必须挂起**，而不是"接着往下跑"────────────────
+    store.decisions[store.added[0]["id"]] = DECISION_APPROVED
+    second = _ScriptedLLM([_say("数据到手了，我来分析")])
+    out2 = await _run(env, second, specs, store=store, resume_from=payload)
+
+    assert t.n == {"crawl_run": 1}, (
+        f"批准之后端点被调了 {t.n} 次（应当恰好 1 次）—— 0 次是没执行，"
+        "≥2 次是重放（`replayable=False`：再烧一次不可撤销的当日配额）")
+    assert out2["paused"] is True, (
+        "🔴 批准之后任务**没有挂起**—— 这正是用户报的那个 bug：界面立刻显示"
+        "「任务已完成」，而采集其实才刚在后台开始跑")
+    assert out2["pause_kind"] == control.KIND_AWAIT, (
+        f"挂起的原因是 {out2['pause_kind']!r} —— 它必须是 「等采集」，"
+        "否则用户看到的按钮是「恢复」（点一下就把没跑完的采集放行了）")
+    assert second.calls == 0, (
+        "🔴 挂起之前**不该**有任何一次模型调用 —— 有的话说明那次调用跑在主循环里，"
+        "而它拿不到采集数据，只会按工具原话编一段「已开始采集，稍后自己去看」")
+    assert [s["state"] for s in store.ckpt["steps"]] == [L.STEP_DONE], (
+        "挂起时快照里那一步必须是 `done`（结果已拿到）—— 留 `awaiting`/`interrupted` "
+        "会让唤醒时**重放**那一次调用，也就是再烧一次配额")
+    assert store.ckpt["iters"] == iters_before, (
+        f"重新落的快照把轮次号从 {iters_before} 改成了 {store.ckpt['iters']} —— "
+        "恢复入口那次挂起**没有进过主循环**，它不该动轮次号")
+
+    got = store.await_rows[-1]
+    assert got["kind"] == AWAIT_KIND_CRAWL_RUN
+    assert got["ref"] == "run_0012", (
+        f"`await_ref` 是 {got['ref']!r} —— 它必须与端点返回文本里那个 run_id 一致，"
+        "否则收敛器会拿它去问一条不相干的采集")
+    assert got["deadline"] > now(), "截止时间必须是**将来**（否则下一轮扫描就超期唤醒）"
+
+
+# ═══════════════════════════════════════════════════════════
+#  3. 收敛器：终局谓词表（这一层就是本模块的判据本体）
+# ═══════════════════════════════════════════════════════════
+
+def _waiting_row(ref: str = "7", *, deadline_in: float = 600.0,
+                 kind: str = AWAIT_KIND_CRAWL_RUN) -> dict:
+    return {"id": "t_await_1", "tenant_id": TENANT, "username": "alice",
+            "await_kind": kind, "await_ref": ref,
+            "await_deadline": now() + timedelta(seconds=deadline_in)}
+
+
+def _probe(row: dict | None):
+    return lambda _tenant, _ref: row
+
+
+async def test_a3_a_terminal_run_wakes_the_task():
+    """✅ 正常出口：`success` ⇒ 唤醒，且给模型的 `detail` 带上「抓了多少、产出多少」。
+
+    变异：把 `success` 从 `_CRAWL_TERMINAL` 里去掉 ⇒ 恒不唤醒 ⇒ 红
+    （线上形态：采集真的跑完了，而任务一直挂着，直到 deadline 才醒 ——
+    用户等了 15 分钟，等来一句「状态未知」，而他明明已经采到了数据）。
+    """
+    row = _waiting_row(ref="42")
+    out = await awaiter.decide_outcome(
+        row, _probe({"id": 42, "status": "success", "fetched": 12, "produced": 9,
+                     "target_table": "crawl_data_x", "continuous": 0,
+                     "next_retry_at": ""}))
+
+    assert out is not None, "采集已经跑完了，收敛器却没醒它"
+    assert out["outcome"] == "success"
+    assert out["ref"] == "42"
+    assert out["detail"]["fetched"] == 12 and out["detail"]["produced"] == 9
+    assert out["detail"]["target_table"] == "crawl_data_x", (
+        "没带上目标表 ⇒ 模型没法在正文里说出「数据已写入哪张表」")
+
+
+async def test_a4_a_run_that_will_retry_is_not_a_terminal(env):
+    """🔴 A4：`error` **且已布防重试** ⇒ **不唤醒**（它几分钟后会自己再跑一轮）。
+
+    变异：只判 `status == 'error'` 就唤醒 ⇒ 红。
+    线上形态：模型拿到一份**马上要过期**的失败结论，据此宣布"采集失败了、
+    换条路吧" —— 而那条采集其实正在重试、下一轮就成功。
+    """
+    row = _waiting_row()
+    assert await awaiter.decide_outcome(
+        row, _probe({"id": 7, "status": "error", "error": "连接超时",
+                     "next_retry_at": "2026-09-27 10:05:00", "continuous": 0})) is None, (
+        "这条 run 已经布防了重试（`next_retry_at` 非空）—— `_apply_retry_schedule` "
+        "还会再跑一轮，现在唤醒等于让模型基于一份**马上要过期**的结果做分析")
+
+
+async def test_a4b_a_failed_run_with_an_empty_retry_cell_is_terminal():
+    """🔴 A4b：`error` 且 `next_retry_at` 是 **`''`** ⇒ **唤醒**（重试用尽就是结局）。
+
+    ## 🔴 这条用例存在的理由只有一条：`''` 与 `None` 的区别
+
+    注入进来的那份行是 `crawl/runs_store.py::_row_to_dict` 造的，它把**没布防重试**
+    的行写成 **`''`**：
+
+        "next_retry_at": str(r.next_retry_at) if r.next_retry_at else "",
+
+    ⇒ 判 `is not None` 的写法会让**每一条 `error` 都永远不唤醒**（连正常失败也醒不了），
+    表现是「任务挂着直到 deadline」，而真实探测器上的 `''` 与 `None` 长得**都像
+    「有空值」** —— 这是本模块最容易写错、又最难在别的用例里发现的一处。
+
+    变异：`if row.get("next_retry_at")` → `if row.get("next_retry_at") is not None`
+    ⇒ 本条红（A4 在同一个变异下**仍然是绿的** —— 所以两条必须都在）。
+    """
+    row = _waiting_row()
+    out = await awaiter.decide_outcome(
+        row, _probe({"id": 7, "status": "error", "error": "源站 502",
+                     "next_retry_at": "", "continuous": 0}))
+
+    assert out is not None, (
+        "重试用尽的失败是**终局** —— 不唤醒它，任务只会一直挂着直到 deadline，"
+        "用户拿不到「采集失败了」这条事实（而它正是模型最需要知道的）")
+    assert out["outcome"] == "error"
+    assert "502" in out["detail"]["error"], "失败原因必须原样带给模型"
+
+
+async def test_a5_a_paused_crawl_run_is_not_a_terminal(env):
+    """🔴 A5：爬虫那一侧的 `paused` ⇒ **继续等**（它不是终局）。
+
+    爬虫的「任务暂停」与 agent 的 `paused` **同名不同命**：那边的暂停**可以再继续**
+    （任务历史能点「继续」，`models/crawl.py` 的收尾表里没有它）⇒ 现在唤醒等于
+    在一条随时会接着跑的采集上宣布结论。
+
+    变异：把 `paused` 算进 `_CRAWL_TERMINAL` ⇒ 红。
+    兜底是 `await_deadline`：真的一直暂停着，15 分钟后照样会醒（并如实说「状态未知」）。
+    """
+    row = _waiting_row()
+    assert await awaiter.decide_outcome(
+        row, _probe({"id": 7, "status": "paused", "continuous": 0})) is None
+
+
+async def test_a6a_a_continuous_parent_row_never_wakes(env):
+    """⛔ 持续任务的父行**没有终局**（`rounds` 每轮 +1、永不收尾）⇒ 只能靠 deadline。
+
+    ⚠️ **防御性**用例：今天 `crawl_run` 工具打的是 manual 端点 ⇒ 恒 `continuous=0`。
+    但这一条不能省 —— 真遇到时它不是「等一会儿就好」，而是「等**一辈子**都不会醒」。
+    判据必须在读 `status` **之前**：一条持续父行也可能带着 `success` 之类的状态。
+
+    变异：去掉 `continuous` 那一段 ⇒ 一条 `success` 的持续父行会让任务立刻醒来、
+    并被告知「采集已完成」—— 而那条采集**还在累加**，模型分析的是一个移动靶。
+    """
+    row = _waiting_row()
+    assert await awaiter.decide_outcome(
+        row, _probe({"id": 7, "status": "success", "continuous": 1,
+                     "fetched": 3, "produced": 3})) is None
+
+
+async def test_a11_a_missing_probe_row_is_not_a_terminal(env):
+    """🔴 A11：**行查不到 ⇒ 不唤醒**（记 warning，由 deadline 兜底）。
+
+    变异：把 `probe` 回 `None` 当成「终局 / 状态未知」⇒ 红。
+    线上形态：一次库抖动/连接重置就把**所有**等待中的任务当场叫醒，
+    并给每个模型注入一句「它现在的状态未知」—— 明明那一刻采集还在正常跑，
+    下一个 15s 的回扫就能拿到真实的终局。**查不到 ≠ 结束了。**
+    """
+    row = _waiting_row()
+    assert await awaiter.decide_outcome(row, _probe(None)) is None, (
+        "探测回 `None` 只是「这一次没查到」，不是「那件事结束了」")
+
+
+async def test_a11b_an_unknown_event_kind_never_wakes(env):
+    """🔴 将来加了新的 `kind` 却忘了在收敛器里加分支 ⇒ **绝不猜**，只记一条。
+
+    变异：`else` 分支里回一个 `unknown` 结果（"不知道就当超期"）⇒ 红。
+    线上形态：新增的等待种类（比如「等提取任务」）在实现之前就已经能唤醒任务了，
+    而模型会收到一句与那个事件**毫无关系**的「你等的采集任务状态未知」
+    （`kind` 都不一样，正文却写成采集）。
+    """
+    row = _waiting_row(kind="some_future_event")
+    assert await awaiter.decide_outcome(
+        row, _probe({"id": 7, "status": "success"})) is None
+
+    # ⚠️ 但**超期仍然是出口** —— 未知种类的兜底不能是「永远挂着」
+    expired = _waiting_row(kind="some_future_event", deadline_in=-1)
+    out = await awaiter.decide_outcome(expired, _probe(None))
+    assert out is not None and out["outcome"] == "unknown", (
+        "未知种类 + 已超期 ⇒ 必须醒（否则任务在新种类上线前永久挂住）")
+
+
+async def test_a6b_an_expired_wait_wakes_with_an_explicit_unknown():
+    """✅ 超期 ⇒ `outcome="unknown"` + `reason="deadline"`（**不是** success）。
+
+    变异：超期那一档复制成 `success` ⇒ 红（A2b 断言注入的正文，这条断言判据本身）。
+    ⚠️ `await_deadline` 为 `None` 的行**也算超期**（`await_expired` 的 docstring：
+    那种行没有别的唤醒路径）—— 这一条与「给了 deadline 但已经过了」是同一档。
+    """
+    out = await awaiter.decide_outcome(_waiting_row(deadline_in=-1), _probe(None))
+    assert out == {"kind": AWAIT_KIND_CRAWL_RUN, "ref": "7", "outcome": "unknown",
+                   "reason": "deadline", "detail": {}}
+    # 没有截止时间的存量行（`NULL`）同样必须醒
+    null_row = _waiting_row()
+    null_row["await_deadline"] = None
+    assert await awaiter.decide_outcome(null_row, _probe(None)) is not None, (
+        "没有截止时间的行没有别的唤醒路径 —— 不醒就是永久挂起")
+
+
+# ═══════════════════════════════════════════════════════════
+#  4. 任务层：第三把 CAS 与等待期的终止
+# ═══════════════════════════════════════════════════════════
+
+class _Lock:
+    """假租约：默认抢得到；记下 `acquire` 次数。"""
+
+    def __init__(self, *, busy: bool = False):
+        self.busy = busy
+        self.acquired = 0
+        self.released = 0
+
+    def factory(self, name: str, timeout: float):
+        return self
+
+    async def __aenter__(self) -> bool:
+        self.acquired += 1
+        return not self.busy
+
+    async def __aexit__(self, *exc) -> None:
+        self.released += 1
+
+
+def _store(user: str = "alice") -> AgentTaskStore:
+    return AgentTaskStore(TENANT, user)
+
+
+def _owner_of(tid: str) -> str:
+    """直接读 `owner_instance` —— `_task_dict`（`get()` 的返回）刻意不带它。"""
+    from octoever.models.agent import AgentTask as TaskModel
+    from octoever.models.base import get_meta_session
+
+    session = get_meta_session()
+    try:
+        r = session.query(TaskModel.owner_instance).filter(
+            TaskModel.id == tid).first()
+        return (r[0] or "") if r else ""
+    finally:
+        session.close()
+
+
+def _waiting_task(*, user: str = "alice", ref: str = "7", owner: str = "ghost",
+                  with_checkpoint: bool = True) -> tuple[AgentTaskStore, str]:
+    """建一条 `waiting_event` 的任务行（+ 一份最小快照）。
+
+    ⚠️ 最小快照只需要 `ctx`：`ctx_from_snapshot` 唯一读的就是它，
+    而本文件把 `runner._resume` 换成了桩（循环层的行为由 A1/A2 覆盖）。
+    """
+    st = _store(user)
+    tid = st.create("c00000000001", "问题", owner=owner)
+    if with_checkpoint:
+        st.save_checkpoint(tid, {"ctx": asdict(_ctx())})
+    assert st.set_awaited(tid, kind=AWAIT_KIND_CRAWL_RUN, ref=ref,
+                          deadline=now() + timedelta(seconds=600))
+    assert st.finish(tid, status=STATUS_WAITING_EVENT, owner=owner,
+                     answer="半截答案", unfinished="任务正在等待采集完成，采集结束后会自动继续。")
+    return st, tid
+
+
+@pytest.fixture
+def _no_real_execution(monkeypatch):
+    """把 `_resume` 换成立即结束的桩（记下被起了几次）。"""
+    started: list[str] = []
+
+    async def _stub(job, task_id, emit, payload, lease, await_outcome=None):
+        started.append(task_id)
+        await lease.release()
+
+    monkeypatch.setattr(runner, "_resume", _stub)
+    return started
+
+
+async def test_a7_stopping_a_waiting_task_lands_failed_on_the_spot():
+    """🔴 A7：`waiting_event` 上的 `stop` ⇒ **当场 `failed`**（不写信号列）。
+
+    等待期**没有执行体**在读 `control_req` ⇒ 写信号就是一条永远没人消费的请求
+    （症状：「点了终止，状态还是等待中」，而用户只能等到超期）。
+
+    变异：把 `STATUS_WAITING_EVENT` 从那个 `if` 的状态元组里去掉 ⇒ 走
+    `signalled` 分支、状态一字不改 ⇒ 红。
+    """
+    st, tid = _waiting_task(ref="7")
+
+    assert st.request_control(tid, CONTROL_STOP) == "stopped"
+    row = st.get(tid)
+    assert row["status"] == STATUS_FAILED, (
+        f"点了终止之后状态是 {row['status']!r} —— 等待期没有执行体读信号列，"
+        "写进去的请求永远不会被消费")
+    assert row["await_kind"] == "" and row["await_ref"] == "", (
+        "落终态时必须同时清空 `await_*` 三列（不变式：`await_kind != ''` "
+        "⟺ `status == 'waiting_event'`）—— 不清的话界面与收敛器都会看到"
+        "「它在等 X」这个**已经不成立**的事实")
+
+
+async def test_a7b_a_stop_that_lost_the_race_is_not_reported_as_stopped():
+    """🔴 `stop` 那条路也是 CAS：状态在读到写之间变了 ⇒ 回 `'terminal'`，不硬写。
+
+    变异：把那个 CAS 换成盲写（去掉 `TaskModel.status == row.status` 的谓词）
+    ⇒ 一条**已经被唤醒、正在跑**的任务会被这次陈旧写入打死 ⇒ 红。
+    ⚠️ 这不是理论上的竞态：用户点「终止」的同一瞬间采集刚好跑完、收敛器也醒了它，
+    而两者都在 15s 的窗口里。
+    """
+    st, tid = _waiting_task(ref="7")
+    # 模拟「读到行之后、写入之前，它被别人唤醒并跑完了」
+    assert st.claim_awaited(tid, owner="other-instance")
+    assert st.finish(tid, status=STATUS_COMPLETED, owner="other-instance",
+                     answer="真答案")
+
+    assert st.request_control(tid, CONTROL_STOP) == "terminal", (
+        "状态已经不在 waiting_event 了，这次终止不该落任何状态")
+    row = st.get(tid)
+    assert row["status"] == STATUS_COMPLETED, (
+        f"一次迟到的终止把已经跑完的任务改成了 {row['status']!r} —— 用户看到的答案被抹掉")
+    assert row["answer"] == "真答案"
+
+
+async def test_a9_only_one_converger_wins_the_wake(env, _no_real_execution):
+    """🔴 A9：两个收敛器**同时**唤醒 ⇒ 只有一个起执行体（`resume_count` 只 +1）。
+
+    幂等靠 `claim_awaited` 的 `rowcount == 1`，**不靠**「只有一个副本在跑」
+    —— 本函数刻意不加分布式锁（见 `sweep_awaited` 的 docstring：加锁反而会引入
+    「锁没拿到就不唤醒」的静默漏醒）。
+
+    变异：把 `claim_awaited` 的谓词去掉（或改成「先 `get()` 判状态再写」）⇒
+    两个都赢 ⇒ `_resume` 被起两次、任务跑两遍、`resume_count` 涨到 2 ⇒ 红。
+
+    ⚠️ 这一次走的是**真 `runner.begin_awaited`**（只把 `_resume` 换成桩）：
+    CAS 那一段必须真跑，桩掉它这条用例就只是「我调了两次我自己的函数」。
+    """
+    st, tid = _waiting_task(ref="42", owner="ghost")
+    lock = _Lock()
+    outcome = {"kind": AWAIT_KIND_CRAWL_RUN, "ref": "42", "outcome": "success",
+               "reason": "", "detail": {"fetched": 1, "produced": 1}}
+    job = runner.Job(store=st, conversation_id="c00000000001", question="问题",
+                     ctx=_ctx())
+
+    first, second = await asyncio.gather(
+        runner.begin_awaited(job, tid, lambda _e: None, outcome=outcome,
+                             lock=lock.factory),
+        runner.begin_awaited(job, tid, lambda _e: None, outcome=outcome,
+                             lock=lock.factory))
+    await asyncio.sleep(0)      # 让赢家那个执行体跑完
+
+    assert sorted([first, second]) == ["conflict", "started"], (
+        f"两个并发唤醒返回了 {[first, second]} —— 必须恰好一个 `started`")
+    assert _no_real_execution == [tid], (
+        f"执行体起了 {len(_no_real_execution)} 次 —— 幂等被打穿（任务会跑两遍）")
+    row = st.get(tid)
+    assert row["status"] == STATUS_RUNNING
+    assert row["resume_count"] == 1, (
+        f"`resume_count` 是 {row['resume_count']} —— 说明有两次 CAS 都赢了")
+    assert row["await_kind"] == "" and row["await_ref"] == ""
+    assert _owner_of(tid) == runner.INSTANCE_ID, (
+        "唤醒方必须把 owner 换成自己 —— 留着上一任的名字会让 `finish` 的"
+        "CAS 指向一个已经不在的执行体（终态永远写不进去）")
+
+
+async def test_a9b_the_converger_wakes_through_the_real_entry_point(env,
+                                                                   _no_real_execution):
+    """🔴 A3：`sweep_awaited` 扫到终局 ⇒ 走**真 `begin_awaited`** 把任务推回 `running`。
+
+    与 A9 的分工：A9 钉的是「并发只有一个赢家」，这条钉的是
+    「**收敛器到执行体那一段是接上的**」—— 扫到该醒的任务之后要真的把它推走，
+    而不是只算出一个 outcome 就完事（那种形态的线上表现是「收敛器每 15s 记一条
+    『该唤醒了』的日志，而任务一直挂在界面上」）。
+
+    变异：`sweep_awaited` 里 `wake_fn(...)` 那一步不调用（只 `woken += 1`）⇒ 红。
+    """
+    st, tid = _waiting_task(ref="42", owner="ghost")
+    probe_rows = {"42": {"id": "42", "status": "success", "fetched": 5, "produced": 4,
+                         "continuous": 0, "next_retry_at": ""}}
+
+    woken = await awaiter.sweep_awaited(
+        probe=lambda _t, ref: probe_rows.get(ref),
+        role_of=lambda _t, _u: "analyst",
+        lock=_Lock().factory)
+    await asyncio.sleep(0)
+
+    assert woken >= 1, "扫到了终局却一条都没唤醒"
+    row = st.get(tid)
+    assert row["status"] == STATUS_RUNNING, (
+        f"任务还是 {row['status']!r} —— 收敛器没把它推回 running")
+    assert row["resume_count"] == 1
+    assert _no_real_execution == [tid]
+    assert row["await_ref"] == "", "唤醒后必须清空 await 三列"
+
+
+async def test_a9c_a_role_lookup_failure_still_wakes_with_the_lowest_privilege(
+        env, _no_real_execution):
+    """🔴 `role_of` 抛异常 ⇒ **照样唤醒**，只是角色降级成 `viewer`。
+
+    这一条钉的是 `awaiter._ctx` 里那个 `try` 的**方向**：角色查不到（用户库抖动 /
+    用户被删）时，任务**不能**因此永远醒不过来 —— 那是一条只在日志里留个 warning
+    的静默停摆。降权是 fail-closed 的正确方向（剩下几轮里的工具权限变小），
+    而"不唤醒"根本不是 fail-closed，是**卡死**。
+
+    变异：把 `_ctx` 里的 `except` 去掉（让异常往外冒）⇒ 这条任务永久停在
+    `waiting_event`（per-row 的 try 会吞掉它并继续下一条）⇒ 红。
+
+    ⚠️ **这与「单条坏行不拖累别人」是两件事**，所以分成两条用例：
+    这里的异常被 `_ctx` 自己收住了（局部降权），根本没有冒到收敛器那一层。
+    """
+    st, tid = _waiting_task(ref="42", user="bob")
+
+    def _role_of(_tenant, _username):
+        raise RuntimeError("用户库抖动")
+
+    woken = await awaiter.sweep_awaited(
+        probe=lambda _t, _r: {"id": "42", "status": "success", "continuous": 0,
+                              "next_retry_at": ""},
+        role_of=_role_of, lock=_Lock().factory)
+    await asyncio.sleep(0)
+
+    assert woken >= 1 and st.get(tid)["status"] == STATUS_RUNNING, (
+        "查不到角色就把任务永久挂在等待态 —— 这是**卡死**，不是 fail-closed")
+    assert _no_real_execution == [tid]
+
+
+async def test_a9d_one_bad_row_does_not_stop_the_others(env, _no_real_execution,
+                                                        monkeypatch):
+    """🔴 单条任务上的异常**只影响那一条**（记 warning 继续下一条）。
+
+    变异：把 `sweep_awaited` 里那个 per-row 的 try 去掉 ⇒ 一条坏行让排在它后面的
+    所有等待任务都永远醒不过来 ⇒ 红 —— 而且**不报错**，只留一条 traceback。
+    线上形态：某一条行的数据反常（快照被人工删过 / 租户 id 被改成一个畸形串），
+    于是从那一条开始，**全平台**排在它后面的等待任务集体停摆。
+
+    ⚠️ 让"坏"发生在 `_job_for` 上是**如实**的：那一层要做的是按 (租户, 用户)
+    重建 store 与会话 store，任何一处构造失败都在那里。
+    """
+    st_ok, tid_ok = _waiting_task(ref="42", user="alice")
+    st_bad, tid_bad = _waiting_task(ref="43", user="bob")
+
+    real_job_for = awaiter._job_for
+
+    async def _job_for(row, row_full, role_of):
+        if row["username"] == "bob":
+            raise RuntimeError("会话 store 构造失败")
+        return await real_job_for(row, row_full, role_of)
+
+    monkeypatch.setattr(awaiter, "_job_for", _job_for)
+
+    probe_rows = {"42": {"id": "42", "status": "success", "continuous": 0,
+                         "next_retry_at": ""},
+                  "43": {"id": "43", "status": "success", "continuous": 0,
+                         "next_retry_at": ""}}
+    woken = await awaiter.sweep_awaited(probe=lambda _t, ref: probe_rows.get(ref),
+                                        role_of=lambda _t, _u: "analyst",
+                                        lock=_Lock().factory)
+    await asyncio.sleep(0)
+
+    assert st_ok.get(tid_ok)["status"] == STATUS_RUNNING, (
+        "好行被坏行拖住了 —— 一条坏数据让后面所有等待任务集体停摆")
+    assert st_bad.get(tid_bad)["status"] == STATUS_WAITING_EVENT, (
+        "坏行当然醒不了，但**它不该被算成唤醒成功**（那会让日志说谎）")
+    assert woken == 1, f"唤醒计数是 {woken} —— 坏行没有被排除在外"
+
+
+async def test_a10_the_await_branch_writes_waiting_event_not_paused(monkeypatch):
+    """🔴 A10：`KIND_AWAIT` 落 `waiting_event`（**不是 `paused`**），且不落轮次行。
+
+    变异：把 `KIND_AWAIT` 那一档并进 `paused`（去掉那个 `elif`）⇒ 状态列变成
+    `paused` ⇒ 红。
+    这是本设计最不能出错的一处：并进去之后**用户点一次「恢复」就把一条采集
+    还没跑完的任务放行了**（`claim_resume` 的谓词是 `status='paused'`），
+    模型拿到一个不存在的「采集结果」—— 比现状（诚实的「没等」）更坏，因为那是**编**。
+
+    同时钉：SSE 的终止帧是 `paused` 阶段（载荷里的 `task_status` 说出**真正的**状态），
+    且**不写会话轮次行**（同 stage2 §5.5：暂停不落 `agent_turns`）。
+    """
+    from octoever.agent import runner as R
+    from octoever.agent.runner import Job
+
+    st = _store()
+    calls: list[str] = []
+
+    async def _fake_run(question, ctx, *, history=None, on_event=None,
+                        store=None, task_id="", resume_from=None,
+                        await_outcome=None):
+        # 🔴 翻信号是「挂起了」的**唯一**判据（`_emit_terminal` 读的是 `signal.hit`）
+        control.current().kind = control.KIND_AWAIT
+        control.current().hit = True
+        return {"answer": "", "agent_trace": [], "tools_available": ["crawl_run"],
+                "note": "", "unfinished": "任务正在等待采集完成，采集结束后会自动继续。",
+                "iters": 1, "elapsed_ms": 1, "max_iters": 5, "total_timeout_ms": 1,
+                "rounds": [], "paused": True, "pause_kind": control.KIND_AWAIT}
+
+    class _Conv:
+        def append_turn(self, *a, **kw):
+            calls.append("turn")
+            return True
+
+    monkeypatch.setattr(R, "run_agent", _fake_run)
+    job = Job(store=st, conversation_id="c00000000001", question="问题",
+              ctx=_ctx(), conv_store=_Conv())
+
+    events: list[dict] = []
+    tid = await R.start_task(job, events.append)
+    await asyncio.sleep(0.05)
+
+    row = st.get(tid)
+    assert row["status"] == STATUS_WAITING_EVENT, (
+        f"挂起落成了 {row['status']!r} —— 若它是 `paused`，用户点一次「恢复」就"
+        "把一条采集还没跑完的任务放行了，模型会基于一份不存在的采集结果继续编")
+    assert row["unfinished"] == "任务正在等待采集完成，采集结束后会自动继续。", (
+        "暂停文案必须与 `runner` / `loop` 两处逐字一致（它们都会出现在界面上）")
+    term = [e for e in events if e["stage"] == R.STAGE_PAUSED]
+    assert len(term) == 1 and term[0]["task_status"] == STATUS_WAITING_EVENT, (
+        "SSE 的终止帧必须只有一条、且载荷里的 task_status 说出**真正的**状态")
+    assert calls == [], "挂起那一轮不落 `agent_turns` 行（同 stage2 §5.5）"
+
+
+# ═══════════════════════════════════════════════════════════
+#  5. 端点层
+# ═══════════════════════════════════════════════════════════
+
+@pytest.fixture
+def _jwt_secret():
+    import octoever.config as _config
+    _config.settings.jwt_secret = "test-secret-for-agent-await-0123456789"
+    yield
+    _config.settings.jwt_secret = ""
+
+
+@pytest.fixture
+def _api_user(_jwt_secret):
+    from octoever.auth.user_store import UserStore
+    UserStore().create("await_user", "Await@12345", TENANT, role="analyst")
+
+
+def _api(user: str = "await_user", role: str = "analyst"):
+    from fastapi.testclient import TestClient
+
+    from octoever.auth.jwt_handler import create_token
+    from octoever.main import app
+
+    return TestClient(app, headers={
+        "Authorization": f"Bearer {create_token(user, TENANT, role)}"})
+
+
+def _open_the_gate(monkeypatch):
+    import octoever.utils.tenant_features as tf
+    monkeypatch.setattr(tf, "get_features",
+                        lambda _tid: {"agent": True, "nl2sql": True})
+
+
+def test_a8_resume_on_a_waiting_task_is_409_in_plain_words(_api_user, monkeypatch,
+                                                           _no_real_execution):
+    """🔴 A8：`/resume` 在 `waiting_event` 上 ⇒ **409 + 一句人话**。
+
+    放行必须是**做不到的**：采集还没跑完就继续，模型会拿到一个不存在的「采集结果」。
+    但光回 409 不够 —— `begin_resume` 的 CAS 谓词写死 `status='paused'`，它本来
+    就会 `'conflict'` ⇒ 409，只是 `detail` 会变成「任务当前状态不允许继续
+    （可能已经被处理过了）」：一句**没说清是什么事**的话，用户既不知道要等，
+    也不知道有「不等了」这个出口。
+
+    ## 变异（实测打红）—— ⚠️ 必须是**复合**的，这一点是我实测出来的
+
+    这个分支有**两层**，各管一件事：① `routes_agent.py` 里那个指名道姓的 `if`
+    管**文案**；② `begin_resume` 的 CAS 谓词 `status='paused'` 管**安全**。
+    所以：
+
+    - 只去掉 ①（`if row.get("status") == STATUS_WAITING_EVENT:` → `if False:`）
+      ⇒ 落到 ② 的 `'conflict'` ⇒ **仍是 409**、只有 `detail` 变了 ⇒ **只**打红文案断言；
+    - 只把 ② 的 `claim_resume` 换成 `claim_awaited` ⇒ **全绿** —— ① 先把请求拦下了，
+      ② 根本没被执行到（我原本以为这一条会红，实测是**空用例**）。
+      我也因此给这条任务补了**真快照**：没有快照时 ② 的失败原因会是
+      `no_checkpoint`，两件事混在一起就分不清哪一层在拦；
+    - **两处同时改**（去掉 ① + 换掉 ②）⇒ 采集合规地没跑完的任务**被放行**、回 **202**
+      ⇒ 打红状态码断言。⇒ 这就是驱动器里的 M17（配对变异）。
+
+    ⚠️ 因此只断言 `status_code == 409` 会是**半个空用例**：不带 ① 的变异给不出非 409，
+    不带 ② 的变异给不出 202 —— 两条断言（状态码 + 文案）合起来才把两层都钉住。
+    """
+    _open_the_gate(monkeypatch)
+    st = _store("await_user")
+    tid = st.create("c00000000001", "问题", owner="ghost")
+    st.save_checkpoint(tid, {"ctx": asdict(_ctx())})
+    assert st.set_awaited(tid, kind=AWAIT_KIND_CRAWL_RUN, ref="88",
+                          deadline=now() + timedelta(seconds=600))
+    assert st.finish(tid, status=STATUS_WAITING_EVENT, owner="ghost")
+
+    r = _api().post(f"/api/v1/agent/tasks/{tid}/resume")
+
+    assert r.status_code == 409, (
+        f"回的是 {r.status_code} —— 一条采集还没跑完的任务被放行了")
+    detail = r.json()["detail"]
+    assert "等待采集" in detail, f"409 的文案没说清是什么事：{detail!r}"
+    assert "不等了" in detail, (
+        f"没告诉用户还有「不等了，现在就继续」这个出口：{detail!r} —— "
+        "不说的话他在等待期只剩「干等」和「杀掉」两个选择")
+    assert "可能已经被处理过了" not in detail, (
+        "这句是 `_RESUME_DETAIL['conflict']` —— 说明指名道姓那个分支被跳过了")
+
+
+def test_a8b_pausing_a_waiting_task_is_a_signal_not_a_state_change(_api_user,
+                                                                  monkeypatch):
+    """⚠️ 等待期的**暂停**与终止不同：它写信号列（`signalled`），不落终态。
+
+    与 A7（终止当场 `failed`）成对读：两条都落在同一个 `request_control` 里，
+    但只有终止是**当场生效** —— 因为等待期唯一的执行体在采集那边，
+    而"暂停"这件事在等待期**本来就已经成立**了（任务没在跑）。
+    写进信号列是为了唤醒之后能在第一个 K 点停下来（`claim_awaited` 会清掉它）。
+
+    变异：把暂停也做成「当场落 `paused`」⇒ 这条与 A7 的判据同时红
+    （`waiting_event` 与 `paused` 是两个出口不同的状态，见 §2）。
+    """
+    _open_the_gate(monkeypatch)
+    st = _store("await_user")
+    tid = st.create("c00000000001", "问题", owner="ghost")
+    assert st.set_awaited(tid, kind=AWAIT_KIND_CRAWL_RUN, ref="88",
+                          deadline=now() + timedelta(seconds=600))
+    assert st.finish(tid, status=STATUS_WAITING_EVENT, owner="ghost")
+
+    r = _api().post(f"/api/v1/agent/tasks/{tid}/pause")
+
+    assert r.status_code == 202
+    assert r.json()["status"] == "signalled"
+    assert st.get(tid)["status"] == STATUS_WAITING_EVENT, (
+        "等待期点暂停不该改状态（它本来就是停着的）—— 改了就丢掉了「在等哪条采集」")
+    assert st.control_of(tid) == "pause", (
+        "信号没写进去 ⇒ 唤醒之后它不会在第一个检查点停下来")

@@ -93,10 +93,13 @@ def _fake_llm(monkeypatch, *, gate: asyncio.Event | None = None, **result) -> li
     """把 `run_agent` 换掉，返回调用计数器（列表当可变单元格用）。"""
     calls: list[int] = []
 
-    # ⚠️ 形参表必须与 `run_agent` 的**真实签名**同步（含 `resume_from`）：
-    # 签名漂了不会静默通过，会当场 `TypeError`（加 `resume_from` 时就红过一次）。
+    # ⚠️ 形参表必须与 `run_agent` 的**真实签名**同步（含 `resume_from` /
+    # `await_outcome`）：签名漂了不会静默通过，会当场 `TypeError`
+    # （加 `resume_from` 时红过一次，加 `await_outcome` 时又红了一次 ——
+    #  两次都说明「签名变了而假实现没跟上」不会被静默吞掉）。
     async def _fake(question, ctx, *, history=None, on_event=None,
-                 store=None, task_id="", resume_from=None):
+                 store=None, task_id="", resume_from=None,
+                 await_outcome=None):
         calls.append(1)
         if gate is not None:
             await gate.wait()
@@ -119,7 +122,8 @@ async def test_start_task_binds_the_pause_signal_while_it_runs(monkeypatch):
     seen: list[control.PauseSignal | None] = []
 
     async def _fake(question, ctx, *, history=None, on_event=None,
-                 store=None, task_id="", resume_from=None):
+                 store=None, task_id="", resume_from=None,
+                 await_outcome=None):
         seen.append(control.current())
         return _out()
 
@@ -149,7 +153,8 @@ async def test_the_bound_signal_is_the_very_object_the_terminal_path_reads(monke
     events: list[dict] = []
 
     async def _fake(question, ctx, *, history=None, on_event=None,
-                 store=None, task_id="", resume_from=None):
+                 store=None, task_id="", resume_from=None,
+                 await_outcome=None):
         # 模拟循环里的检查点：从 contextvar 取信号并翻标记
         control.current().hit = True
         return _out()
@@ -267,7 +272,8 @@ async def test_a_failure_inside_the_loop_lands_failed_and_propagates(monkeypatch
                         lambda *a, **kw: created.append(_real_create(*a, **kw)) or created[-1])
 
     async def _boom(question, ctx, *, history=None, on_event=None,
-                 store=None, task_id="", resume_from=None):
+                 store=None, task_id="", resume_from=None,
+                 await_outcome=None):
         raise RuntimeError("上游炸了")
 
     monkeypatch.setattr(runner, "run_agent", _boom)

@@ -561,7 +561,8 @@ def _no_real_execution(monkeypatch):
     """把 `_resume` 换成一个立即结束的桩 —— 端点/幂等用例不该真的跑循环。"""
     started: list[str] = []
 
-    async def _stub(job, task_id, emit, payload, lease):
+    async def _stub(job, task_id, emit, payload, lease,
+                       await_outcome=None):
         started.append(task_id)
         await lease.release()
 
@@ -703,7 +704,8 @@ async def test_a_second_pause_keeps_the_previous_partial_answer(monkeypatch):
     st, tid = _paused_task(answer="半截答案")
 
     async def _fake_agent(question, ctx, *, history=None, on_event=None,
-                          store=None, task_id="", resume_from=None):
+                          store=None, task_id="", resume_from=None,
+                          await_outcome=None):
         assert resume_from is not None, "这一次是恢复，必须带着快照进去"
         # 🔴 把信号翻起来才是「又挂起了一次」的**唯一**判据：`_emit_terminal` 读的是
         # `signal.hit`，不读返回值里的 `paused`。少了这一行，终态就是 `done`。
@@ -1059,7 +1061,8 @@ async def test_a_checkpoint_never_reaches_the_model_history(monkeypatch):
     assert _MARKER not in repr(conv_store.history(conv_id))
 
     async def _fake_agent(question, ctx, *, history=None, on_event=None,
-                          store=None, task_id="", resume_from=None):
+                          store=None, task_id="", resume_from=None,
+                          await_outcome=None):
         assert resume_from is not None
         return {"answer": "答完了", "agent_trace": [], "tools_available": [],
                 "note": "", "unfinished": "", "iters": 2, "elapsed_ms": 1,

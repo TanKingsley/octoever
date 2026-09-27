@@ -226,7 +226,11 @@ def test_exempt_paths_all_exist():
 #: ⚠️ 写面刻意**放在 `/agent` 而不是 `/admin`**（`docs/agent-workbench-design.md` §8.4
 #: 「别在两处各放一份写面」）⇒ 它们也算进本模块的端点面，别去 `MODULE_ROUTES` 里
 #: 给 `admin` 记账。
-MODULE_GATE_FLOOR = {"nl2sql": 5, "extraction": 5, "crawl": 5, "agent": 16}
+#: 🆕 挂起唤醒批再加两个（16 → 18）：`POST /tasks/{id}/viewed`（在场心跳）、
+#: `POST /tasks/{id}/skip-wait`（「不等了，现在就继续」）。
+#: ⚠️ 与 `pause`/`stop` 一样是**路径带 `{task_id}` 之外的子段**，不是新资源 ——
+#: 但它们各自挂闸、各自出现在归属表里，所以照实记进端点面。
+MODULE_GATE_FLOOR = {"nl2sql": 5, "extraction": 5, "crawl": 5, "agent": 18}
 
 
 def test_gate_covers_every_module_route():

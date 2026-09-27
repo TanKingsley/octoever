@@ -158,6 +158,90 @@ async def _app_lifespan(app: FastAPI):
         run_api_key_patrol,
     )
 
+    # 🆕 挂起唤醒批：把三个协作者注入 agent 侧（`agent/awaiter.py::configure`）。
+    #
+    # 🔴 **在这里注入，是因为 agent 侧不许 import crawl/auth**（`tests/test_agent_tools.py`
+    # 的白名单 AST 闸门，函数内懒导入也拦）。与上面 `reconcile_on_startup(held=...)`
+    # 是同一条纪律的第二次应用：**组装根是唯一同时认识这两边的地方**。
+    #
+    # 三样各自的形态（⛔ 都在 `awaiter` 的 docstring 里，别在这里另做一套）：
+    #   * `probe(租户, ref) -> 行 dict | None` —— `crawl_runs` 的**只读**行查询；
+    #   * `role_of(租户, 用户名) -> 角色` —— **现查**（不是快照里那份旧身份）；
+    #   * `lock` —— 唤醒执行体时要抢的那把租约（爬虫侧同一把，名字空间独立）。
+    # 通知那一半同理：`alerts/` 是**投递策略**，只从这边挂上去。
+    #
+    # ⚠️ 整段包在 try 里且**常驻循环只在注入成功后才起**：注入失败 ⇒ 循环每个周期
+    # 抛一次 RuntimeError（"租约未注入"），刷 15s 一条的垃圾日志，比不启动更坏。
+    try:
+        from octoever.agent import awaiter as _awaiter
+        from octoever.agent import notifier as _agent_notifier
+        from octoever.alerts.task_notice import deliver_task_notice
+        from octoever.auth.user_store import UserStore
+        from octoever.crawl.locks import distributed_lock
+        from octoever.crawl.runs_store import get_run
+
+        def _await_probe(tenant_id: str, ref: str) -> dict | None:
+            """`crawl_runs` 的只读行查询（`ref` 是**字符串列**里的 run_id）。
+
+            ⚠️ `ref` 到 `int` 的转换**必须在这里**：DB 列是 `String(64)`，
+            而 `get_run` 要 `int`。转不动（列被人工改过 / 空串）⇒ 回 `None`
+            （收敛器按「查不到」处理：继续等 + 记一条 warning，由 deadline 兜底）。
+            让它在这里抛也行（`decide_outcome` 会接住），但那条 warning 会说成
+            「查询失败」而不是「这行的 ref 不是个 id」，排查时看不出真因。
+            """
+            try:
+                run_id = int(ref)
+            except (TypeError, ValueError):
+                logger.warning(f"⚠️  等待中的采集 run_id 不是数字（{ref!r}，租户 {tenant_id}）")
+                return None
+            return get_run(tenant_id, run_id)
+
+        def _await_role_of(tenant_id: str, username: str) -> str:
+            """用户**当下**的角色。查不到 / 租户对不上 ⇒ `""`。
+
+            🔴 回 `""` 而不是编一个更高的：`awaiter._ctx` 把空串落到 `viewer`
+            （最小权限）。这条路径影响的是唤醒后**剩下几轮**里的工具权限，
+            fail-closed 的方向是降权，不是「不唤醒」。
+            ⚠️ 租户对不上就降权，是照中间件 `tenant.py:150` 的越界检查口径
+            （`{user.tenant_id} | set(user.tenant_ids or [])`）收窄的一版 ——
+            这里只要「这个人在不在这个空间」，`tenant_ids` 那半边用不上。
+            """
+            try:
+                user = UserStore().get(username)
+            except Exception as e:  # noqa: BLE001  查不动就降权，绝不因此不唤醒
+                logger.warning(f"⚠️  唤醒时查用户失败（{username}）: {e}")
+                return ""
+            if user is None or user.tenant_id != tenant_id:
+                return ""
+            return user.role or ""
+
+        _awaiter.configure(probe=_await_probe, role_of=_await_role_of,
+                           lock=distributed_lock)
+    except Exception as e:  # noqa: BLE001  非致命：接不上就是「等待中的任务不自动醒」
+        logger.warning(f"⚠️  智能调度等待唤醒装配失败（非致命，任务将不会被自动唤醒）: {e}")
+    else:
+        # ⚠️ `else` 而**不是** try 的最后一句：注入失败时这个循环绝不能起来
+        # （理由见上面那段注释）。
+        # ⚠️ 用上面那个 `_asyncio` 别名，⛔ 别再 `import asyncio as ...` 一次
+        # （同一个作用域里两个别名是纯噪声，且 ruff 的 import 排序会看不惯它的位置）。
+        _asyncio.create_task(_awaiter.awaiter_loop())
+        logger.info(f"   Agent: 等待唤醒已启动（每{settings.agent_awaiter_poll_s}秒扫描，"
+                    f"等待上限{settings.agent_await_deadline_s}秒，"
+                    f"在场窗口{settings.agent_presence_window_s}秒）")
+
+    # 🔴 通知器**刻意与上面那个 try 分开**（曾经和 `_awaiter.configure` 同处一个 try）。
+    # 合在一起的代价不是"接不上一个"，而是**一句话把两件事一起说没了**：
+    # 那个 `except` 的文案只讲「等待中的任务不会被自动唤醒」，而这段接缝一旦没接上，
+    # **站内收件箱与站外推送会一起静默失效** —— 前者恰恰是唯一**不需要用户配任何渠道**
+    # 的通道（后者没配个人渠道的人本来就收不到，见 `alerts/task_notice.py`）。
+    # 分成两段之后，一次装配失败只影响它自己那一半，且日志点得出是哪一半。
+    try:
+        _agent_notifier.set_notifier(deliver_task_notice)
+    except Exception as e:  # noqa: BLE001  非致命：接不上就是「任务不通知」
+        logger.warning(
+            f"⚠️  智能调度通知器装配失败（非致命，但**站内收件箱与站外推送一起失效**："
+            f"任务跑完不会写收件箱行、也不会推送）: {e}")
+
     if settings.embedding_provider == "local":
         _asyncio.create_task(run_warmup())
 
@@ -244,6 +328,15 @@ async def _app_lifespan(app: FastAPI):
         await drain_agent_tasks(30)
     except Exception as e:  # noqa: BLE001  非致命，残留行由下次启动对账兜底
         logger.warning(f"排干在跑智能调度任务失败: {e}")
+    # 🆕 排干「任务完成提醒」（最长 30s）。⚠️ 与上面两条**排干的是不同的东西**：
+    # 那两条等的是**任务本体**，这条等的是**通知**（fire-and-forget 出去的
+    # `create_task`，进程一关就没了 —— 排干让「刚好在这一刻完成的任务」也有机会
+    # 把提醒发出去）。超时**不取消**：它们是纯网络等待，取消只会让对端收到半截请求。
+    try:
+        from octoever.alerts.task_notice import drain_task_notices
+        await drain_task_notices(30)
+    except Exception as e:  # noqa: BLE001  非致命，丢的只是一条提醒
+        logger.warning(f"排干任务完成提醒失败: {e}")
     # 成本记录一次性刷盘（默认 5s 窗口内攒在内存的数据，进程退出前必须落盘）
     try:
         from octoever.cost.store import flush_all_cost_stores

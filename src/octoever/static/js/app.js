@@ -173,13 +173,22 @@ app.component('left-nav-bar', {
 
 /* StatusBar */
 app.component('status-bar', {
-  data() { return { tooltip: null, tooltipTimer: null, Icons, tenants: [], tenantMenuOpen: false }; },
+  data() { return { tooltip: null, tooltipTimer: null, Icons, tenants: [], tenantMenuOpen: false,
+    // 站内通知（铃铛）：只在**门户**这一半；agent SPA 里没有它。
+    // `notifyUnread` 与 `notifyItems` 分开存：前者每 30s 轮询，后者只在抽屉打开时取一次。
+    notifyOpen: false, notifyItems: [], notifyUnread: 0, notifyTimer: null }; },
   mounted() {
     this._loadTenantsIfAdmin();
-    document.addEventListener('click', this._onDocClick = () => { this.tenantMenuOpen = false; });
+    // 未读数按 30s 轮询（照 app.js 里 checkHealth 的节律），⛔ 不做 SSE：
+    // 既有的订阅式推送是**进程内广播**，多副本下「A 副本写的通知、B 副本上的用户
+    // 看不到」是一种静默失效。30s 延迟对「任务跑完了」够用；紧急那条腿由站外推送承担。
+    this.refreshUnread();
+    this.notifyTimer = setInterval(() => this.refreshUnread(), 30000);
+    document.addEventListener('click', this._onDocClick = () => { this.tenantMenuOpen = false; this.notifyOpen = false; });
   },
   beforeUnmount() {
     if (this._onDocClick) document.removeEventListener('click', this._onDocClick);
+    if (this.notifyTimer) clearInterval(this.notifyTimer);
   },
   methods: {
     _loadTenantsIfAdmin() {
@@ -255,6 +264,81 @@ app.component('status-bar', {
       else if (ok === 'cache') { Q.reindexSchema(); Q.toast('已提交重建索引','success'); }
       else if (ok === 'embed') { App.settingsOpen = true; }
     },
+
+    /* ===== 站内通知（铃铛 + 抽屉） ===== */
+
+    // 角标数字。**失败一律静默**（后端不可达 / 401 / 403 都不弹提示）：
+    // 这是每 30s 自己发一次的轮询，弹一条提示就会变成一个自己刷屏的东西。
+    // 用户主动做的那两件事（点行、全部已读）失败**才**弹，见 markRead/markAllRead。
+    async refreshUnread() {
+      try {
+        const r = await fetch('/api/v1/notifications/unread-count');
+        if (!r.ok) return;
+        const d = await r.json();
+        this.notifyUnread = d.count || 0;
+      } catch (e) { /* 静默：见上 */ }
+    },
+
+    // 打开抽屉时才取列表（列表比未读数重得多：20 行 × 正文）。
+    async toggleNotify() {
+      this.notifyOpen = !this.notifyOpen;
+      if (this.notifyOpen) { this.tenantMenuOpen = false; await this.loadNotify(); }
+    },
+
+    async loadNotify() {
+      try {
+        const r = await fetch('/api/v1/notifications?page=1&page_size=20');
+        if (!r.ok) { this.notifyItems = []; return; }
+        const d = await r.json();
+        this.notifyItems = d.items || [];
+      } catch (e) { this.notifyItems = []; }
+    },
+
+    // 点一行：先标已读（**等它回来**），再重取未读数。
+    // 🔴 未读数**重取**而不是本地减一：标已读是幂等的，本地增减在「同一行被点两次」
+    //    或「部分失败」时会漂，而漂了之后没有自愈点（下一次轮询会把它拨回真值，
+    //    但那中间的一屏是错的）。
+    async openNotify(n) {
+      if (!n.read_at) {
+        try {
+          const r = await fetch('/api/v1/notifications/read', { method:'POST',
+            headers:{'Content-Type':'application/json'}, body:JSON.stringify({ids:[n.id]}) });
+          if (!r.ok) { Q.toast('标记已读失败', 'error'); return; }
+          n.read_at = n.read_at || new Date().toISOString();   // 本地先亮（不等第二次取列表）
+          await this.refreshUnread();
+        } catch (e) { Q.toast('标记已读失败', 'error'); return; }
+      }
+      // ⚠️ 代价如实登记：门户与 agent SPA 是两个页面（`/agent` 不引 vue-router、
+      //    不吃 query 路由）⇒ 这里只能整页跳过去，落点是**对话屏**而不是任务屏。
+      //    ⛔ 别把它写成 /agent?task=xxx —— 那个 query 今天没有任何东西会读。
+      if (n.task_id) window.location.href = '/agent';
+    },
+
+    async markAllRead() {
+      try {
+        const r = await fetch('/api/v1/notifications/read-all', { method:'POST' });
+        if (!r.ok) { Q.toast('标记已读失败', 'error'); return; }
+        await this.refreshUnread();
+        await this.loadNotify();
+      } catch (e) { Q.toast('标记已读失败', 'error'); }
+    },
+
+    // 🔴 后端落的是**朴素 UTC**（`alerts/inbox.py::_now()` 把 tzinfo 摘掉了，
+    //    所以 `isoformat()` 不带时区后缀），而不带后缀的日期时间串会被 JS 按
+    //    **本地时间**解释 ⇒ 东八区会把「刚刚」显示成「8 小时前」。
+    //    补 'Z' 钉回 UTC。⛔ 别把这里简化成 `new Date(s)`。
+    fmtNotifyTime(s) {
+      if (!s) return '';
+      const iso = /[Zz]|[+-]\d{2}:?\d{2}$/.test(s) ? s : s + 'Z';
+      const d = (Date.now() - new Date(iso).getTime()) / 1000;
+      if (!isFinite(d)) return '';
+      if (d < 60) return '刚刚';
+      if (d < 3600) return Math.floor(d / 60) + ' 分钟前';
+      if (d < 86400) return Math.floor(d / 3600) + ' 小时前';
+      const t = new Date(iso);
+      const p = n => (n < 10 ? '0' + n : '' + n);
+      return (t.getMonth() + 1) + '月' + t.getDate() + '日 ' + p(t.getHours()) + ':' + p(t.getMinutes());
+    },
   },
   watch: {
     'App.role'(v) { if (v === 'super_admin' && !this.tenants.length) this.loadTenants(); },
@@ -282,9 +366,32 @@ app.component('status-bar', {
     <a href="/dashboard" class="sb-link" title="运维大盘">${Icons.chart}</a>
     <a href="/board" class="sb-link" title="业务看板">${Icons.trending}</a>
     <button class="sb-btn" @click="App.toggleTheme()" :title="App.theme==='light'?'暗色模式':'亮色模式'"><span v-html="App.theme==='light'?Icons.moon:Icons.sun"></span></button>
+    <!-- 站内通知铃铛。位置是**决定性的**：在主题按钮之后、租户切换器之前 ——
+         租户切换器是条件渲染的（超管或有多空间才在），铃铛放它之后会随角色左右跳动，
+         一个入口位置不稳定用户就找不到它。两者语义也不同层：租户切换器是作用域选择器
+         （自己有下拉菜单），铃铛与主题按钮是并列的图标动作。
+         门用 featureOn('agent')：今天唯一的产出方是智能调度任务，模块关掉后
+         老行仍可读，但一枚永远空着的铃铛是骗人的（缺键=开，所以首帧不会闪）。 -->
+    <span class="notify-wrap" v-if="App.featureOn('agent')">
+      <button class="notify-bell" @click.stop="toggleNotify()" :title="notifyUnread ? ('有 ' + notifyUnread + ' 条未读通知') : '通知'">${Icons.notification}<span class="notify-badge" v-if="notifyUnread > 0" v-text="notifyUnread > 99 ? '99+' : notifyUnread"></span></button>
+      <div class="notify-drawer" v-if="notifyOpen" @click.stop>
+        <div class="notify-head">
+          <span class="notify-title">通知</span>
+          <button class="notify-action" v-if="notifyUnread > 0" @click="markAllRead()">全部已读</button>
+        </div>
+        <div class="notify-list">
+          <div v-for="n in notifyItems" :key="n.id" class="notify-item" :class="{unread: !n.read_at}" @click="openNotify(n)">
+            <div class="notify-item-title" v-text="n.title"></div>
+            <div class="notify-item-body" v-text="n.body"></div>
+            <div class="notify-item-time" v-text="fmtNotifyTime(n.created_at)"></div>
+          </div>
+          <div class="notify-empty" v-if="!notifyItems.length">还没有通知</div>
+        </div>
+      </div>
+    </span>
     <template v-if="App.role==='super_admin' || (App.tenant_ids && App.tenant_ids.length > 1)">
       <span class="sb-sep"></span>
-      <div class="sb-tenant-switcher" @click.stop="tenantMenuOpen=!tenantMenuOpen">
+      <div class="sb-tenant-switcher" @click.stop="tenantMenuOpen=!tenantMenuOpen; notifyOpen=false">
         <span class="sb-tenant-label"><span style="color:var(--primary)">${Icons.building}</span> {{ tenantName(App.tenant_id) }}</span>
         <span class="sb-tenant-arrow">▾</span>
         <div class="sb-tenant-menu" v-if="tenantMenuOpen" @click.stop>

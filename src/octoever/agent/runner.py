@@ -48,12 +48,17 @@ from typing import TYPE_CHECKING
 from . import control
 from .conversation_store import AgentConversationStore
 from .loop import SnapshotCorrupt, ctx_from_snapshot, run_agent
+
+# 🆕 终局通知：**只有这个接缝**（`notifier.py` 的 docstring 写着为什么不能直接
+# `from ..alerts...` —— AST 白名单闸门会当场打红）。
+from .notifier import TaskNotice, notify_terminal
 from .registry import ToolCtx
 from .task_store import (
     STATUS_COMPLETED,
     STATUS_FAILED,
     STATUS_PAUSED,
     STATUS_RUNNING,
+    STATUS_WAITING_EVENT,
     STATUS_WAITING_HUMAN,
     AgentTaskStore,
     heartbeat_interval_seconds,
@@ -164,13 +169,18 @@ async def start_task(job: Job, emit: Callable[[dict], None]) -> str:
 
 
 async def _execute(job: Job, task_id: str, emit: Callable[[dict], None], *,
-                   resume_from: dict | None = None, prior_answer: str = "") -> None:
+                   resume_from: dict | None = None, prior_answer: str = "",
+                   await_outcome: dict | None = None) -> None:
     """建行 / 恢复之后的**公共执行体**：登记 → 装信号 → 心跳 → 跑 → 终局。
 
-    ⚠️ 两条入口（`start_task` / `_resume`）只差 `resume_from` 与 `prior_answer`
-    两个入参 —— **其余每一个字节都必须同形**。尤其是装信号那一段：它的错法
-    （`bind` 的对象不是终局判定读的那个）是**静默**的，而恢复路径上少一次 `bind`
-    会表现成「恢复之后暂停再也不会生效」，没有任何报错。
+    ⚠️ 两条入口（`start_task` / `_resume`）只差 `resume_from` / `prior_answer` /
+    `await_outcome` 三个入参 —— **其余每一个字节都必须同形**。尤其是装信号那一段：
+    它的错法（`bind` 的对象不是终局判定读的那个）是**静默**的，而恢复路径上少一次
+    `bind` 会表现成「恢复之后暂停再也不会生效」，没有任何报错。
+
+    🆕 `await_outcome`：这次恢复是**等到了那件事**之后被唤醒的 ⇒ 把它带给
+    `run_agent` 注入成一条如实的正文（见 `loop._note_awaited`）。`None` = 普通恢复
+    （用户点「恢复」/ 人工决定之后那条路），模型看到的东西与从前一字不差。
     """
     current = asyncio.current_task()
     if task_id and current is not None:
@@ -200,7 +210,7 @@ async def _execute(job: Job, task_id: str, emit: Callable[[dict], None], *,
         # （只有它手里有 messages），所以 `store`/`task_id` 必须传进去。
         out = await run_agent(job.question, job.ctx, history=job.history,
                               on_event=emit, store=job.store, task_id=task_id,
-                              resume_from=resume_from)
+                              resume_from=resume_from, await_outcome=await_outcome)
         # 🔴 恢复的那一次若**没生成任何答案**，不许把上一次留下的部分答案抹成空串：
         # 库里那一份是用户已经在第一次的流里**看见过**的内容，而 `finish` 会照写
         # `answer` —— 不管它，刷新之后那条任务就成了一条没有答案的空白行。
@@ -308,7 +318,8 @@ class _Lease:
 
 async def _claim_and_start(job: Job, task_id: str, emit: Callable[[dict], None], *,
                            lock: Callable, claim: Callable[[str, str], bool],
-                           unclaimed_dead_end: str = "") -> str:
+                           unclaimed_dead_end: str = "",
+                           await_outcome: dict | None = None) -> str:
     """`begin_resume` / `begin_after_decision` 的**公共主体**：五步顺序是契约。
 
     ## 🔴 顺序固定：读断点 → 抢租约 → CAS 认领 → 建 ctx → 注册 → `create_task`
@@ -375,7 +386,8 @@ async def _claim_and_start(job: Job, task_id: str, emit: Callable[[dict], None],
         return "corrupt"
 
     task = asyncio.create_task(_resume(replace(job, ctx=ctx, resumed=True),
-                                       task_id, emit, payload, lease))
+                                       task_id, emit, payload, lease,
+                                       await_outcome=await_outcome))
     _BACKGROUND.add(task)
     task.add_done_callback(_BACKGROUND.discard)
     return "started"
@@ -460,8 +472,53 @@ async def begin_after_decision(job: Job, task_id: str, emit: Callable[[dict], No
         unclaimed_dead_end="人工确认已完成，但断点快照不在了，无法继续本次任务。")
 
 
+async def begin_awaited(job: Job, task_id: str, emit: Callable[[dict], None], *,
+                        outcome: dict, lock: Callable) -> str:
+    """等待中的任务**到点了**（采集跑完 / 超期 / 用户点了「不等了」）⇒ 接回去跑完。
+
+    返回值同 `begin_resume`（`'started'` / `'busy'` / `'conflict'` /
+    `'no_checkpoint'` / `'corrupt'`）—— **全是返回值，不抛**。
+
+    ## 🔴 第三个入口，第三个 CAS：`claim_awaited`
+
+    三个入口的状态互不相同，各有一把写死谓词的钥匙（⛔ 谁都不许放宽成 `IN (...)`）：
+
+    | 入口 | 起始状态 | CAS 谓词 |
+    |---|---|---|
+    | `begin_resume` | `paused` | `status='paused'` |
+    | `begin_after_decision` | `running` + 无主 | `status='running' AND owner_instance=''` |
+    | **`begin_awaited`** | `waiting_event` | `status='waiting_event'`（**不带 owner 条件**，见 `claim_awaited`）|
+
+    ## 🔴 `outcome` 是**必填**，没有默认值
+
+    唤醒方**必须**说清楚「那件事最后怎么了」—— 模型在挂起前收到的最后一句是
+    「抓取在后台进行、不等它抓完」，不讲结果的唤醒等于让它**凭空猜**，
+    而它会猜「已经抓完了」（然后基于一份不存在的采集结果做分析）。
+    三档来源：`awaiter.decide_outcome`（探到的终局 / 超期）、
+    `/skip-wait` 路由（`outcome='unknown'`，用户主动不等）。
+    ⛔ 别给它加一个「不知道就留空」的默认值 —— 那正是上面那条谎的入口。
+
+    ## 🔴 「不等了」与自动唤醒**共用这一条路**
+
+    同一个 CAS、同一个 `_resume`、同一个注入点，只差 `outcome` 的取值。
+    另写一条「跳过等待」的路径 = 那三段各存一份（本仓对「唯一实现」的既有纪律）。
+
+    ## ⚠️ 与另外两条入口一样：没有断点 ⇒ **不改状态**
+
+    `waiting_event` 必然伴随快照（挂起时 `_save_checkpoint` 落过），所以
+    `'no_checkpoint'` 只可能是快照被人工删了 ⇒ 原样留在 `waiting_event` + 让调用方
+    报错，比替它猜一个状态诚实。⛔ **不用 `unclaimed_dead_end`**：那个参数是给
+    「已决定但接不回去」用的（`begin_after_decision`），这里没有「已决定」这件事。
+    """
+    return await _claim_and_start(
+        job, task_id, emit, lock=lock,
+        claim=lambda tid, owner: job.store.claim_awaited(tid, owner=owner),
+        await_outcome=outcome)
+
+
 async def _resume(job: Job, task_id: str, emit: Callable[[dict], None],
-                  payload: dict, lease: _Lease) -> None:
+                  payload: dict, lease: _Lease,
+                  await_outcome: dict | None = None) -> None:
     """恢复执行体（`begin_resume` / `begin_after_decision` 起的那个 task）。
 
     ⚠️ 它**不被 `await`**（`create_task` 出来的），所以异常在这里收住 ——
@@ -478,7 +535,8 @@ async def _resume(job: Job, task_id: str, emit: Callable[[dict], None],
         logger.warning(f"[agent] 恢复任务 {task_id} 时读旧答案失败：{e}")
 
     try:
-        await _execute(job, task_id, emit, resume_from=payload, prior_answer=prior)
+        await _execute(job, task_id, emit, resume_from=payload, prior_answer=prior,
+                       await_outcome=await_outcome)
     except asyncio.CancelledError:
         # 真取消（关机排干）—— 与 `_execute` 的处置一致：不落终态、原样穿透。
         raise
@@ -557,6 +615,59 @@ def _finish_after_answer(job: Job, task_id: str, out: dict, t0: float) -> None:
         logger.exception(f"[{job.request_id}] 落库抛出未预期异常")
 
 
+async def _notify_terminal(job: Job, task_id: str, status: str,
+                           *, ref: str = "") -> None:
+    """落库**之后**，把这条任务通知交给注入的通知器（`notifier.py`）。
+
+    ## 🔴 位置：CAS 成功之后，而且必须**重读一行**
+
+    `last_viewed_at` 的判据是**这一刻**的值，⛔ 不是循环开始时那份
+    （用户完全可能是在任务快跑完时看的它）。所以这里读的是刚写完的那一行。
+
+    ## 🔴 只在**三档**发
+
+    `completed` / `failed`（终局）+ `waiting_human`（要用户点头，**不是终局**）。
+    ⛔ `paused` / `waiting_event` 一条都不发（它们后面还会有动作，而且用户马上要
+    按按钮），在那两档上发通知 = 把「你可以去看了」发给一个**其实还没结束**的任务。
+
+    ⚠️ 这里**不判**哪一档该出站内行、哪一档该站外推送 —— 那是投递侧的判定
+    （`alerts/task_notice.py`）。本函数只负责「把信封递出去」。
+
+    ## ⚠️ 调用者必须 `await`，而慢的那一半在注入侧
+
+    真投递（`deliver_alert` 带 `timeout=15` × `retries=3` ⇒ 最坏 ~45s）由
+    `alerts/task_notice.py` **自己** `create_task` 出去并持强引用 —— 本函数只等
+    「信封递出去」那一瞬间。`notify_terminal` 自己**永不抛**（见它的 docstring），
+    所以这里不需要再包一层 try。
+
+    ⚠️ `notice_row` 读失败 ⇒ `None` ⇒ **静默跳过**：读不到行只是「这次不通知」，
+    ⛔ 绝不能因此让终局落库这件事看起来失败（它已经成功了）。
+    """
+    try:
+        row = await asyncio.to_thread(job.store.notice_row, task_id)
+    except Exception as e:  # noqa: BLE001 —— 见 docstring
+        logger.warning(f"[agent] 读通知行失败（任务 {task_id}）：{e}")
+        return
+    if not row:
+        return
+    await notify_terminal(TaskNotice(
+        task_id=task_id,
+        tenant_id=str(row.get("tenant_id") or ""),
+        username=str(row.get("username") or ""),
+        # ⚠️ 用**刚落到库里**的 status，不是传进来的那个：两者的区别只可能在
+        # 「CAS 没赢」时出现（另一个执行体已经写了终态），而那种情况下我们连
+        # 通知都不该发 —— 真发的那个是赢了 CAS 的那一边。
+        status=str(row.get("status") or status),
+        question=str(row.get("question") or ""),
+        answer=str(row.get("answer") or ""),
+        last_viewed_at=row.get("last_viewed_at"),
+        # ⚠️ 来自**控制信号**（`loop.py` K1′ 把 `decision_id` 塞进 `mark_hit` 的 ref），
+        # 不是从 `row` 里读的：`notice_row` 是**七字段窄投影**（`task_store.py`），
+        # 里面没有 decision。⛔ 别为了这个去撑开它 —— 那是另一批的事。
+        ref=ref or "",
+    ))
+
+
 async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
                          out: dict, t0: float,
                          signal: control.PauseSignal) -> None:
@@ -624,6 +735,19 @@ async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
             status, note = STATUS_FAILED, "任务已被终止。"
         elif signal.kind == control.KIND_APPROVAL:
             status, note = STATUS_WAITING_HUMAN, "任务在等待人工确认，批准后会从断点继续。"
+        elif signal.kind == control.KIND_AWAIT:
+            # 🆕 **第四档**：不是任何人按的按钮，是执行体自己在 K3′ 决定停下来等一件事。
+            # ⛔ 别并进 `paused`（出口不同：`paused` 的出口是「恢复」按钮，谓词
+            # `status='paused'`；这一档的出口是**采集终局 / 超期 / 「不等了」**，
+            # 谓词 `status='waiting_event'`）。并进去的后果不是报错，而是用户点一次
+            # 「恢复」就把一个**采集还没跑完**的任务放行 —— 模型拿到一个不存在的
+            # 「采集结果」，比现状（诚实的「没等」）更坏。
+            # ⚠️ `await_kind` / `await_ref` / `await_deadline` **不在这里写**：
+            # 它们由 `loop` 在抛 `_Paused` **之前**经 `store.set_awaited` 落好
+            # （只有循环手里有 ref，见 `control.raise_for_await` 的 docstring）。
+            # 本函数是**状态列**的唯一写入者，不是等待信息的。
+            status, note = (STATUS_WAITING_EVENT,
+                            "任务正在等待采集完成，采集结束后会自动继续。")
         else:
             status, note = STATUS_PAUSED, "任务已暂停，可以恢复继续。"
         if task_id:
@@ -633,6 +757,24 @@ async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
                 # 「刷新之后这一行什么都没有」—— 用户明明看见模型说了一半。
                 # 恢复跑完时终态那次 `finish` 会把它覆盖成最终答案。
                 answer=out["answer"], unfinished=note, iters=out["iters"])
+            # 🆕 **两档**告知发起人（第三档 `completed` 在下面那个 `if task_id` 里）：
+            #
+            # · 终止（`failed`）—— 是**终局**，只此一次；载荷在这一档是完整的
+            #   （执行体在场、`out` 刚拿到），而且「失败了」比「成功了」更值得说一句。
+            #   （见 `docs/agent-await-event-design.md` §6.4 那张表。）
+            # · 人工确认（`waiting_human`）—— **不是终局**，但它是一次「要你点头」的
+            #   邀请，正是站内收件箱存在的理由之一。⚠️ 它只出**站内行**：站外推送那
+            #   一半被 `alerts/task_notice.py::_PUSH_STATUSES` 挡着（⛔ 别只改一边）。
+            #   `ref=signal.ref` = 那条待决行主键 ⇒ 同一任务**第二次**请求确认才不会被
+            #   幂等键吃掉（见 `alerts/inbox.py::dedupe_key_of`）。
+            #
+            # ⛔ `paused` / `waiting_event` 仍然**一条都不发**（`test_agent_task_notice.py`
+            #    的 b6 钉着）：两者后面都还有动作，用户也马上要按按钮 —— 给它们发
+            #    「你可以去看了」是把人叫到一个其实还没结束的任务上。
+            if stopped:
+                await _notify_terminal(job, task_id, status)
+            elif signal.kind == control.KIND_APPROVAL:
+                await _notify_terminal(job, task_id, status, ref=signal.ref)
         emit({"stage": STAGE_PAUSED, "task_id": task_id, "task_status": status,
               "conversation_id": job.conversation_id, "text": note})
         return
@@ -641,6 +783,8 @@ async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
         await asyncio.to_thread(
             job.store.finish, task_id, status=STATUS_COMPLETED, owner=INSTANCE_ID,
             answer=out["answer"], unfinished=out["unfinished"], iters=out["iters"])
+        # 🆕 「任务已完成，可登录查看」—— 本批要的就是这一条。
+        await _notify_terminal(job, task_id, STATUS_COMPLETED)
     emit({
         "stage": STAGE_DONE,
         "conversation_id": job.conversation_id,

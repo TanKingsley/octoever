@@ -443,6 +443,12 @@ NON_MODULE_ROUTES: tuple[str, ...] = (
     "/api/v1/insight-templates",
     "/api/v1/kb",
     "/api/v1/masking",
+    # 🆕 站内通知中心（收件箱）。**平台设施**，与它的同胞 /api/v1/alerts（外发告警）
+    # 同层：一个管发出去了、一个管收到了什么。归 agent 模块的话，关掉智能调度会
+    # 顺手 403 掉一条与它无关的读路径 —— 用户已经收到的那条通知会突然看不见。
+    # ⚠️ 段边界匹配 ⇒ /unread-count、/read、/read-all 三个子端点自动覆盖，无需逐条登记。
+    # ⚠️ 代价：模块关掉后老行仍可读 ⇒ 前端在 features.agent 关掉时隐藏铃铛做到事实收敛。
+    "/api/v1/notifications",
     "/api/v1/prompts",
     "/api/v1/review",
     "/api/v1/schedule",

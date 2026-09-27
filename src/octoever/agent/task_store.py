@@ -59,17 +59,28 @@ def _now() -> datetime:
 # ── 状态机 ────────────────────────────────────────────────────
 STATUS_RUNNING = "running"
 STATUS_WAITING_HUMAN = "waiting_human"
+#: 🆕 在等一个**外部事件**（今天只有：那条采集 run 跑完）。
+#: 🔴 13 字符，落在 `String(16)` 里 ⇒ **无 DDL**（列宽是唯一约束，没有 CHECK）。
+STATUS_WAITING_EVENT = "waiting_event"
 STATUS_PAUSED = "paused"
 STATUS_COMPLETED = "completed"
 STATUS_FAILED = "failed"
 
 #: 终态：到了这里就没有执行体了，任何控制请求都只能得到 409
+#: ⚠️ `waiting_event` **不在**这里：它是非终态（有断点、可唤醒），
+#: 混进去会让 `active()` 把它从「我的活跃任务」里滤掉、让端点的 409 判定把它当成
+#: 「没有执行体了」——而它只是**暂时**没有执行体。
 TERMINAL_STATUSES = frozenset({STATUS_COMPLETED, STATUS_FAILED})
 
 # ── 控制信号 ──────────────────────────────────────────────────
 CONTROL_NONE = ""
 CONTROL_PAUSE = "pause"
 CONTROL_STOP = "stop"
+
+# ── 🆕 等待的外部事件种类（`agent_tasks.await_kind` 的取值）──────────
+#: 等一轮采集跑完。⚠️ 这是**事件种类名**，不是任务的 id（那个在 `await_ref`）。
+#: 收敛器据此决定拿什么去问 `probe`（见 `agent/awaiter.py`）。
+AWAIT_KIND_CRAWL_RUN = "crawl_run"
 
 # ── 人工决定的三种落点 ────────────────────────────────────────
 DECISION_PENDING = "pending"
@@ -142,9 +153,10 @@ class AgentTaskStore:
     def request_control(self, task_id: str, kind: str) -> str:
         """请求暂停/终止。返回 `'signalled'` / `'stopped'` / `'terminal'` / `'not_found'`。
 
-        🔴 **`paused` / `waiting_human` 上的 `stop` 直接落终态，不写信号列**：
-        那两个状态下**没有执行体在读**这一列，写进去就是一条永远没人消费的请求
-        —— 用户会看到「点了终止，状态还是暂停」。这是「无执行体也能控制」的落点。
+        🔴 **`paused` / `waiting_human` / `waiting_event` 上的 `stop` 直接落终态，
+        不写信号列**：那三个状态下**没有执行体在读**这一列，写进去就是一条永远
+        没人消费的请求 —— 用户会看到「点了终止，状态还是暂停/等待中」。
+        这是「无执行体也能控制」的落点。
 
         ⚠️ 返回 `'signalled'` **只表示信号已写进 DB**，不代表执行体已经处理完。
         端点据此立刻回 202（绝不阻塞等执行体 —— 不可重放的工具在途时最坏要等
@@ -164,8 +176,13 @@ class AgentTaskStore:
             if row.status in TERMINAL_STATUSES:
                 return "terminal"
             now = _now()
-            if kind == CONTROL_STOP and row.status in (STATUS_PAUSED, STATUS_WAITING_HUMAN):
+            if kind == CONTROL_STOP and row.status in (
+                    STATUS_PAUSED, STATUS_WAITING_HUMAN, STATUS_WAITING_EVENT):
                 # CAS：只有仍是那个状态才落终态（并发下另一个请求可能已经改过）
+                # ⚠️ `waiting_event` 也在这三档里：等待期**没有执行体**在轮询信号列，
+                # 写进去就是一条永远没人消费的请求（症状「点了终止，状态还是等待中」）
+                # ⇒ 只能当场落终态。这一条**同时**是 `await_*` 三列的清理点之一
+                # （不变式：`await_kind != ''` ⟺ `status == 'waiting_event'`）。
                 n = (
                     session.query(TaskModel)
                     .filter(TaskModel.id == task_id,
@@ -175,6 +192,9 @@ class AgentTaskStore:
                     .update({"status": STATUS_FAILED,
                              "unfinished": "任务已被终止。",
                              "control_req": CONTROL_NONE,
+                             "await_kind": "",
+                             "await_ref": "",
+                             "await_deadline": None,
                              "updated_at": now},
                             synchronize_session=False)
                 )
@@ -283,6 +303,171 @@ class AgentTaskStore:
             session.rollback()
             logger.warning(f"[agent] 认领人工确认后的任务失败（任务 {task_id}）：{e}")
             return False
+        finally:
+            session.close()
+
+    def set_awaited(self, task_id: str, *, kind: str, ref: str,
+                    deadline: datetime | None) -> bool:
+        """落「在等什么」三列。**必须在 `control.raise_for_await()` 之前调**。
+
+        🔴 顺序是契约，理由与 `add_decision` 那条一模一样：`_Paused` 一抛，
+        `run_agent` 立刻落快照并返回 —— 之后再补就来不及了。**缺这三列的后果**
+        是收敛器永远扫不到这条任务（它按 `await_ref` 去问 `probe`），而任务就
+        永久停在 `waiting_event` 上（界面永远转圈、用户除了终止什么也做不了）。
+
+        ⚠️ 状态列**不在本函数里改**：它由 `_emit_terminal` 落 `waiting_event`
+        （那边是终局/中断状态的**唯一**写入者）。本函数只写「在等什么」。
+
+        ⚠️ **不做 CAS、不检查状态**：调用点在 K3（工具结果刚拿到、还没有任何人
+        能并发地动这一行）。加判定只会多一个分支，而它拦不住任何真实的竞态。
+        """
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            session.query(TaskModel).filter(
+                TaskModel.id == task_id,
+                TaskModel.tenant_id == self._tenant_id,
+                TaskModel.username == self._username,
+            ).update({"await_kind": kind or "",
+                      "await_ref": ref or "",
+                      "await_deadline": deadline,
+                      "updated_at": _now()},
+                     synchronize_session=False)
+            session.commit()
+            return True
+        except Exception as e:  # noqa: BLE001 —— 写失败不该让执行体崩掉
+            session.rollback()
+            logger.warning(f"[agent] 落等待事件信息失败（任务 {task_id}）：{e}")
+            return False
+        finally:
+            session.close()
+
+    def claim_awaited(self, task_id: str, *, owner: str) -> bool:
+        """`waiting_event` → `running` 的 **CAS**（第三把窄谓词）。返回是否赢得唤醒。
+
+        ## 🔴 为什么必须有自己的一把，而不是复用 `claim_resume`
+
+        `claim_resume` 的谓词**写死** `status='paused'`，而且那一条被两个测试文件钉着
+        （⛔ 绝不放宽成 `IN (...)`）。这里是第三个出口：任务醒来的**原因**不是
+        「用户点了恢复」，而是「它等的那件事结束了」。三个原因、三条路、三把钥匙。
+
+        ## 🔴 谓词为什么**不带** `owner_instance`
+
+        与 `claim_after_decision` 的不同之处（那个必须带 `owner_instance = ''`）：
+        等待期间 `owner_instance` 列**仍然留着上一任执行体的名字**（挂起时不清理它
+        是有意的 —— 挂起不是「交还」，`finish` 的 CAS 还指着它）。
+        唤醒方是**任意一个副本的收敛器**，它没有理由要求自己是那一任
+        ⇒ 只 CAS 状态，抢到就把 owner 换成自己。
+
+        ⚠️ **同时清空 `await_*` 三列**（不变式：`await_kind != ''` ⟺
+        `status == 'waiting_event'`）：不清的话任务跑起来之后，界面与收敛器都还会
+        看到「它在等 X」这个**已经不成立**的事实。
+
+        ⚠️ 也清 `control_req`（同 `claim_resume`）：等待期间用户可能点过暂停
+        （那是写进信号列的），不清的话唤醒后的执行体在第一个边界立刻又停下
+        —— 表现是「任务醒了，一秒后又回到暂停」。
+        """
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            n = (
+                session.query(TaskModel)
+                .filter(TaskModel.id == task_id,
+                        TaskModel.tenant_id == self._tenant_id,
+                        TaskModel.username == self._username,
+                        TaskModel.status == STATUS_WAITING_EVENT)
+                .update({"status": STATUS_RUNNING,
+                         "control_req": CONTROL_NONE,
+                         "owner_instance": owner,
+                         "await_kind": "",
+                         "await_ref": "",
+                         "await_deadline": None,
+                         "resume_count": TaskModel.resume_count + 1,
+                         "updated_at": _now()},
+                        synchronize_session=False)
+            )
+            session.commit()
+            return n == 1
+        except Exception as e:  # noqa: BLE001
+            session.rollback()
+            logger.warning(f"[agent] 唤醒等待中的任务失败（任务 {task_id}）：{e}")
+            return False
+        finally:
+            session.close()
+
+    def touch_viewed(self, task_id: str) -> bool:
+        """记一次「有人看着这条任务」（前端对话屏的心跳，`POST /tasks/{id}/viewed`）。
+
+        🔴 **这是「用户还在不在场」这件事在全平台的唯一载体**。uvicorn 的 `send()`
+        遇到断连是**静默丢弃**、连接断了也**不取消**任务 ⇒ 服务端从 SSE 那侧
+        **永远查不到**「连接还在不在」。所以必须由客户端主动落库（见
+        `models/agent.py::AgentTask.last_viewed_at` 那段）。
+
+        ⚠️ **不 CAS、不检查状态**（照 `touch_heartbeat`）：调用方可能在任何状态下
+        打心跳，而「用户在看着一条已完成的任务」是无害的 —— 它只让这一列更新一点点。
+        加状态判定反而会在「任务刚转终态、心跳还在路上」那个窗口里丢掉最后一次在场。
+
+        ⚠️ 与 `touch_heartbeat` 一样只按 `tenant_id` 收窄（**不含 `username`**）：
+        调用方手里的 `task_id` 已经过作用域校验，这里再收一次没有增量。
+        """
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            session.query(TaskModel).filter(
+                TaskModel.id == task_id,
+                TaskModel.tenant_id == self._tenant_id,
+            ).update({"last_viewed_at": _now()}, synchronize_session=False)
+            session.commit()
+            return True
+        except Exception as e:  # noqa: BLE001 —— 心跳失败只是让这一条更容易被推通知
+            session.rollback()
+            logger.warning(f"[agent] 写在场心跳失败（任务 {task_id}）：{e}")
+            return False
+        finally:
+            session.close()
+
+    def notice_row(self, task_id: str) -> dict | None:
+        """**窄投影**：终局通知那一刻需要的七个字段（`runner._emit_terminal` 用）。
+
+        🔴 为什么要单独一个方法，而不是复用 `get()`（它回的 `_task_dict` 是前端契约）：
+
+        - `_task_dict` **没有** `tenant_id` / `username`（它们由 store 的作用域隐含），
+          而通知的收件人恰恰就是 `username`、投递要往 `tenant_id` 里找渠道。
+          想在 runner 里拿到它们，只能去戳 `store._tenant_id` 这种私有属性；
+        - `_task_dict` 把时间列压成了 **ISO 串**（`_iso`），而通知策略要拿它减
+          `now` 判「还在不在场」—— 让 `alerts/` 去认 agent 的时间串约定，
+          等于把一份内部格式变成跨包契约；
+        - 反过来把这两个字段塞进 `_task_dict`，是**为通知改前端契约**，
+          而前端今天一个都不用它。
+
+        ⇒ 收在这里：返回的 dict 只有通知要的那七项，时间列给**原样的 naive datetime**
+        （与 `_now()` 同一把尺子），⛔ 不回 `control_req` / `iters` / `await_*` 那些
+        与通知无关的东西。
+
+        ⚠️ **查询仍从 `_scoped` 出发**（⛔ 别为了"只取七列"在这里再手写一遍
+        `tenant_id == … AND username == …`）：作用域只许有一个定义处，这是本文件
+        开头就写死的纪律，而多取四五个标量列换来的收益是零。
+        """
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            r = self._scoped(session).filter(TaskModel.id == task_id).first()
+            if r is None:
+                return None
+            return {"id": r.id, "tenant_id": r.tenant_id, "username": r.username,
+                    "status": r.status or "", "question": r.question or "",
+                    "answer": r.answer or "", "last_viewed_at": r.last_viewed_at}
+        except Exception as e:  # noqa: BLE001 —— 读不到只是「不通知」，绝不该带崩终局
+            logger.warning(f"[agent] 读通知用任务行失败（任务 {task_id}）：{e}")
+            return None
         finally:
             session.close()
 
@@ -773,6 +958,66 @@ def running_tasks() -> list[dict]:
         session.close()
 
 
+def awaited_tasks() -> list[dict]:
+    """全平台**等待外部事件**的任务，供收敛器（`agent/awaiter.py`）扫描。
+
+    🔴 **投影刻意是窄的**：只回「唤醒所需的四样」（谁 / 等什么 / 等到什么时候 / 谁建的），
+    ⛔ **不回 `question` 与 `answer`**。这一条读面跨租户（见上面那段注释），
+    把用户的问题与答案捞进一个跨租户的列表里，是「为了省一次查询」而放大的暴露面。
+
+    ⚠️ 与 `running_tasks` 一样**读失败返回空列表不抛**：收敛器是后台常驻循环，
+    它抛出去只会变成一条没人看的 traceback，而下一轮（15s 后）自己会好。
+    """
+    from ..models.agent import AgentTask as TaskModel
+    from ..models.base import get_meta_session
+
+    session = get_meta_session()
+    try:
+        rows = (
+            session.query(TaskModel.id, TaskModel.tenant_id, TaskModel.username,
+                          TaskModel.await_kind, TaskModel.await_ref,
+                          TaskModel.await_deadline)
+            .filter(TaskModel.status == STATUS_WAITING_EVENT)
+            .order_by(TaskModel.created_at.asc(), TaskModel.id.asc())
+            .all()
+        )
+        return [{"id": r[0], "tenant_id": r[1], "username": r[2],
+                 "await_kind": r[3] or "", "await_ref": r[4] or "",
+                 "await_deadline": r[5]} for r in rows]
+    except Exception as e:  # noqa: BLE001 —— 见 docstring
+        logger.warning(f"[agent] 扫描等待中的任务失败：{e}")
+        return []
+    finally:
+        session.close()
+
+
+def await_expired(deadline, *, now: datetime | None = None) -> bool:
+    """等待是否已经超过兜底截止。
+
+    🔴 `None`（**没有截止**）返回 `True`：本仓的落库一定会给值
+    （见 `agent/awaiter.py`），所以 `NULL` 只可能来自**早期版本的行**或人工改过的行。
+    那种行**没有别的唤醒路径**（它等的事件可能永远不来）⇒ 当成已超期，
+    让它当场醒过来并如实说「状态未知」，比让它永久挂在界面上诚实。
+
+    ⚠️ 与 `heartbeat_is_stale` 同一条纪律：判据只能**放宽**不能收紧 ——
+    把「没超期」误判成「超期」只是提前唤醒（模型拿到「状态未知」），
+    而把「超期」误判成「还在等」会让任务永久挂起。
+    """
+    if deadline is None:
+        return True
+    return (now or _now()) >= deadline
+
+
+def now() -> datetime:
+    """`_now()` 的**公开别名** —— 给本模块之外的调用方（收敛器 / 通知策略）用。
+
+    🔴 存在的唯一理由是「同一把尺子」：时间列的比较必须用同一个时钟与同一种
+    时区口径（秒级朴素）。⛔ 别在调用方自己写 `datetime.now()` ——
+    那正是「新旧行不可比」那个坑的入口（见 `_now()` 的 docstring）。
+    """
+    return _now()
+
+
 def heartbeat_is_stale(heartbeat_at, *, now: datetime | None = None) -> bool:
     """心跳是否老到「可以认为执行体已经没了」。
 
@@ -851,6 +1096,16 @@ def _task_dict(row) -> dict:
         "unfinished": row.unfinished or "",
         "iters": int(row.iters or 0),
         "resume_count": int(row.resume_count or 0),
+        # 🆕 在等什么（只有 `waiting_event` 期间非空 —— 界面上就是「正在等采集
+        # `await_ref` 跑完」那一行）。`await_kind` 是事件种类、`await_ref` 是它的 id。
+        "await_kind": row.await_kind or "",
+        "await_ref": row.await_ref or "",
+        "await_deadline": _iso(row.await_deadline),
+        # 🆕 「在场」时间戳。**前端不用它**（界面没有这一列），但**通知策略要**：
+        # `runner` 落完终态后重读这一行、组装 `TaskNotice` 交给注入的通知器，
+        # 而「用户还在不在场」正是**站外推送**那一半的唯一判据
+        # （见 `alerts/task_notice.py`；⚠️ 站内收件箱那一半**永远写**、不看它）。
+        "last_viewed_at": _iso(row.last_viewed_at),
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
     }

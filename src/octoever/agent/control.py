@@ -47,6 +47,13 @@ logger = logging.getLogger(__name__)
 #: `raise_for_approval` 写进信号对象，永远不会出现在 DB 里。
 KIND_APPROVAL = "approval"
 
+#: `signal.kind` 的**第四档** —— 🆕 在等一个外部事件（今天只有：那条采集 run 跑完）。
+#:
+#: ⚠️ 与 `KIND_APPROVAL` 同样是**只出现在信号对象上、不是 `control_req` 列的取值**：
+#: 它不是「用户点了个按钮之后执行体去停」，而是执行体自己在 K3（工具结果已拿到）
+#: 之后决定停下来 —— 没有任何控制请求可读。⛔ 别把它写进 DB 的那一列。
+KIND_AWAIT = "await"
+
 #: 🔴 存的是**引用共享的可变对象**，不是布尔值 —— 理由见文件头。别改成 `ContextVar[bool]`。
 _SIGNAL: contextvars.ContextVar[PauseSignal | None] = contextvars.ContextVar(
     "agent_pause_signal", default=None)
@@ -60,13 +67,18 @@ class PauseSignal:
     `await_control`）看不到，正是文件头那个静默失效。
     """
 
-    __slots__ = ("hit", "kind")
+    __slots__ = ("hit", "kind", "ref")
 
     def __init__(self) -> None:
         #: 执行体是否已经决定中断。`_run_one_tool` 那条链上的**唯一**判据。
         self.hit = False
-        #: `''` / `'pause'` / `'stop'` —— 只是给调用方看原因，判定一律用 `.hit`
+        #: `''` / `'pause'` / `'stop'` / `'approval'` / `'await'` —— 只是给调用方看原因，判定一律用 `.hit`
         self.kind = ""
+        #: 🆕 中断的**领域引用**：人工确认时是 `agent_task_decisions.id`，其余档恒 `""`。
+        #: 只给站内通知算幂等键用（`alerts/inbox.py::dedupe_key_of`），**不参与任何判定**。
+        #: 与 `.kind` 同源同刻地翻（见 `mark_hit` 那条纪律），所以放在同一个对象上而不是
+        #: 另一个新机制里 —— `PauseSignal` 是引用共享的，`create_task` 出去的上下文也能看到。
+        self.ref = ""
 
 
 def new_signal() -> PauseSignal:
@@ -111,8 +123,8 @@ def pause_hit() -> bool:
     return bool(sig is not None and sig.hit)
 
 
-def mark_hit(kind: str) -> None:
-    """把当前上下文里的信号对象翻成 `hit`（并记下原因）。
+def mark_hit(kind: str, *, ref: str = "") -> None:
+    """把当前上下文里的信号对象翻成 `hit`（并记下原因与领域引用）。
 
     🔴 **契约是「`cancel()` 与这次翻标记之间不许有 `await`」**，不是「两行的先后」。
     被取消的那个 handler 在 `except BaseException` 里读 `pause_hit()` 来决定
@@ -128,13 +140,19 @@ def mark_hit(kind: str) -> None:
     谁在中间插一句 `await`（记一条日志、报一个 metric 都可能），对调过的写法
     立刻静默失效，而这个写法不会。
 
-    ⚠️ 只翻 `.hit` / `.kind`，**绝不 `_SIGNAL.set(新对象)`**（文件头那段）。
+    ⚠️ 只翻 `.hit` / `.kind` / `.ref`，**绝不 `_SIGNAL.set(新对象)`**（文件头那段）。
     没有信号（老路径）时**静默返回**：那不是错误，只是这条路径不需要它。
+
+    `ref` 是**领域引用**（今天只有 `raise_for_approval` 传，值为 `decision_id`），
+    ⛔ **不参与任何判定** —— 判定一律只用 `.hit`。没传时一律写回 `""`（不做
+    「保留上一次的值」）：四条档位里只有一档有 ref，保留只会让「那时到底是哪一条
+    待决行」变得不可推理。
     """
     sig = _SIGNAL.get()
     if sig is not None:
         sig.hit = True
         sig.kind = kind or CONTROL_PAUSE
+        sig.ref = ref or ""
 
 
 class _Paused(Exception):
@@ -187,8 +205,14 @@ def raise_if_requested(store, task_id: str) -> None:
         raise _Paused(kind)
 
 
-def raise_for_approval() -> None:
+def raise_for_approval(decision_id: str) -> None:
     """K1′ 的人工确认闸门：翻标记 + 抛 `_Paused`。**永不返回**。
+
+    `decision_id` **必传**（不是可选默认值）：它是站内通知幂等键里那一半
+    （`approval:<decision_id>`）—— 缺了它，同一任务**第二次**请求确认会被键去重掉，
+    用户永远看不到第二次要点头的事（见 `alerts/inbox.py::dedupe_key_of`）。
+    传空串不报错但退化成「按 task_id 去重」，所以调用方的 `row["decision_id"]`
+    必须真的是待决行主键（`loop.py` 的 K1′ 已按此写）。
 
     🔴 与 `raise_if_requested` **同一形状**，理由也是同一条：**先翻标记再抛**。
     终局判定读 `signal.hit`（`runner._emit_terminal`），少了它这次暂停会被当成
@@ -199,8 +223,26 @@ def raise_for_approval() -> None:
     `_Paused` 一抛，`run_agent` 立刻落快照，之后再补就来不及了
     （快照里没有 `decision_id` ⇒ 恢复时读不到决定 ⇒ fail-closed 置 `failed`）。
     """
-    mark_hit(KIND_APPROVAL)
+    mark_hit(KIND_APPROVAL, ref=decision_id)
     raise _Paused(KIND_APPROVAL)
+
+
+def raise_for_await() -> None:
+    """K3′ 的等待闸门：翻标记 + 抛 `_Paused`。**永不返回**。
+
+    🔴 与 `raise_if_requested` / `raise_for_approval` **同一形状**，理由也是同一条：
+    **先翻标记再抛**。终局判定读 `signal.hit`（`runner._emit_terminal`），
+    少了它这次中断会被当成「正常跑完」⇒ 任务落 `completed`，而它其实停在等采集
+    —— 用户看到「答完了」，而答案里**根本没有采集数据**。
+
+    🔴 调用方**必须先把 `await_kind` / `await_ref` / `await_deadline` 三列写完**再调本函数
+    （`store.set_awaited(...)`，见 `loop.py` 的 K3′）。与 `raise_for_approval` 那条
+    「先把待决行写完」是同一条纪律，理由也一样：`_Paused` 一抛，`run_agent` 立刻落快照
+    并返回 —— 之后再补就来不及了。缺这三列的后果是收敛器**永远扫不到这条任务**
+    （它按 `status='waiting_event'` + `await_ref` 找），而任务就永久停在那个状态上。
+    """
+    mark_hit(KIND_AWAIT)
+    raise _Paused(KIND_AWAIT)
 
 
 async def await_control(store, task_id: str) -> str:

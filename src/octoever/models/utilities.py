@@ -620,6 +620,30 @@ def ensure_alert_rule_templates_table(engine) -> bool:
     return True
 
 
+def ensure_user_notifications_table(engine) -> bool:
+    """缺 `user_notifications` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    同 `ensure_alert_subscriptions_table` 的理由，但**失败形态是本仓最隐蔽的一档**：
+    写侧（`alerts/task_notice.py::_write_inbox`）的兜底是「记 warning、绝不抛」
+    —— 那是**刻意的**（通知是支线，绝不能带崩终局落库），于是缺表时**写侧静默丢行**；
+    读侧端点 500。合起来的表现是「**铃铛永远不亮，而且不报错**」。
+
+    而站内收件箱恰恰是**唯一一条不需要用户配任何渠道**的通道（站外推送对没配个人
+    渠道的用户是收不到的，见 `alerts/task_notice.py` 的模块 docstring）⇒ 这条腿不能省。
+    live DB 已 `alembic upgrade` 时是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .notifications import UserNotification
+
+    inspector = sa_inspect(engine)
+    if "user_notifications" in inspector.get_table_names():
+        return False
+    UserNotification.__table__.create(engine)
+    logger.info("📋 user_notifications 表已创建（幂等兜底）")
+    return True
+
+
 def ensure_audit_log_api_key_column(engine) -> list[str]:
     """audit_log 补 `api_key_id`（② P1）。
 
@@ -749,6 +773,18 @@ _TURN_ROUNDS_DDL = ("rounds", "JSON")
 # （两条腿同构）。可空 ⇒ 不需要默认值回填，存量行留 NULL = 「从未心跳过」。
 _TASK_HEARTBEAT_DDL = ("heartbeat_at", "DATETIME NULL")
 
+# ── 🆕 `waiting_event` 那三列 + 「在场」一列 ─────────────────────────────
+# 前三条与迁移 `a8b9c0d1e2f3_add_agent_task_await_columns.py` 逐字一致（两条腿同构）。
+# ⚠️ 三个 `await_*` 里只有 `await_deadline` 可空；两个字符串列 `NOT NULL DEFAULT ''`
+# 与模型一致 —— 与非空列配套的 `DEFAULT` 是**必须**的：没有它，存量行在
+# `ALTER TABLE ADD COLUMN ... NOT NULL` 上直接失败（MySQL 严格模式下报 1364）。
+_TASK_AWAIT_KIND_DDL = ("await_kind", "VARCHAR(32) NOT NULL DEFAULT ''")
+_TASK_AWAIT_REF_DDL = ("await_ref", "VARCHAR(64) NOT NULL DEFAULT ''")
+_TASK_AWAIT_DEADLINE_DDL = ("await_deadline", "DATETIME NULL")
+# 「在场」时间戳。可空 ⇒ 无需默认值回填：`NULL` **本身就是有意义的取值**
+#（「从未有人看过这条任务」），而它读出来的判定结论是**推通知**（见 `alerts/task_notice.py`）。
+_TASK_LAST_VIEWED_DDL = ("last_viewed_at", "DATETIME NULL")
+
 
 def ensure_agent_task_tables(engine) -> list[str]:
     """缺阶段 2 的三张表时按其模型建表（幂等，跨 SQLite/MySQL）。
@@ -766,10 +802,16 @@ def ensure_agent_task_tables(engine) -> list[str]:
     `create_all` 会拓扑排序而它不会。三张表都没有 FK（见 `models/agent.py`），
     所以顺序在此只是习惯性防守 —— 但保持两条腿 schema 同构更好核对。
 
-    ⚠️ **补列也在本函数里**（`heartbeat_at`）：`__table__.create` 对**已存在**的表
+    ⚠️ **补列也在本函数里**（`heartbeat_at` + 🆕 `await_kind` / `await_ref` /
+    `await_deadline` / `last_viewed_at`）：`__table__.create` 对**已存在**的表
     一个字节都不改 ⇒ 「表是早期版本建的、还没心跳列」那个库只能靠 `_ensure_columns`。
-    与 `agent_turns` 那两列的处境同款，只是那一列属于**已存在**的表、这里是
+    与 `agent_turns` 那几列的处境同款，只是那些列属于**已存在**的表、这里是
     「表已存在但列是后加的」——从运行期兜底的角度看是**同一件事**。
+
+    🔴 **缺这四列的失败形态是「整个智能调度页 500」**，不是「少个功能」：
+    它们是 ORM 映射列，而映射列**必定**进 SELECT ⇒ 缺列 = 1054，
+    `AgentTaskStore` 的**每一次**查询都撞。所以这条兜底与
+    `ensure_cost_record_cache_columns` 同级，属于「重启即自愈」那一档。
     """
     from sqlalchemy import inspect as sa_inspect
 
@@ -787,7 +829,10 @@ def ensure_agent_task_tables(engine) -> list[str]:
         model.__table__.create(engine)  # type: ignore[attr-defined]
         created.append(model.__tablename__)
     # 表若本来就在，补它缺的列（幂等；没有缺列时返回空列表）
-    _ensure_columns(engine, AgentTask.__tablename__, [_TASK_HEARTBEAT_DDL])
+    _ensure_columns(engine, AgentTask.__tablename__,
+                    [_TASK_HEARTBEAT_DDL,
+                     _TASK_AWAIT_KIND_DDL, _TASK_AWAIT_REF_DDL, _TASK_AWAIT_DEADLINE_DDL,
+                     _TASK_LAST_VIEWED_DDL])
     if created:
         logger.info(f"🎛️ agent 任务表已创建（幂等兜底）：{', '.join(created)}")
     return created

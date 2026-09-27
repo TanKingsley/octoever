@@ -81,7 +81,8 @@ HITL（人工确认）**已接线** —— 标了 `needs_approval` 的工具真�
 
 | 表 / 列 | 作用 | 关键点 |
 |---|---|---|
-| **`agent_tasks`** | 任务父行，五态 | `status` ∈ `running/waiting_human/paused/completed/failed` · **`control_req` ∈ `''/pause/stop`（跨进程控制信道本体）** · `owner_instance` · `heartbeat_at` · `resume_count` |
+| **`agent_tasks`** | 任务父行，🆕 **六态**（第六态见下）| `status` ∈ `running/waiting_human/paused/completed/failed` · 🆕 `waiting_event` · **`control_req` ∈ `''/pause/stop`（跨进程控制信道本体）** · `owner_instance` · `heartbeat_at` · `resume_count` · 🆕 `await_kind` / `await_ref` / `await_deadline` / `last_viewed_at` |
+| 🆕 第六态与四个新列 | **不是本批**（本批只到五态）| 由 [`agent-await-event-design.md`](agent-await-event-design.md) 加：`waiting_event` = 「在等采集跑完」，出口是**第三把 CAS `claim_awaited`**（谓词 `status='waiting_event'`）。🔴 三态**同样不能合并**，理由与 §8.1 第 2 条**同源**（出口不同 = 谁按的按钮不同） |
 | **`agent_task_checkpoints`** | 断点快照，`task_id` **唯一** | `payload` = `{messages, steps, tool_names, iters, question, ctx}` |
 | **`agent_task_decisions`** | HITL 待决/已决 | `grant_id`（服务端签发，⚠️ **今天只写不读**，见 §8.1）· `status` ∈ `pending/approved/rejected` |
 | `agent_turns.task_id` | 轮次 → 任务的子链接 | ⛔ **不是外键**（任务行会被清理，轮次不该被连带删） |
@@ -405,6 +406,10 @@ OpenAI 兼容网关要求：**每个 `tool_call.id` 恰好一条 `ToolMessage`**
 2. 🔴 **`paused` 与 `waiting_human` 的两个出口不能合并**：界面上两者都是「停住了」，
    但恢复端点的 CAS 谓词写死 `status='paused'` ⇒ 拿恢复端点**取不出**待决任务。
    合并的后果是**一次没有人批准过的高危调用被放行**（把待决任务推回 `running`）。
+   🆕 **这条纪律后来被第三个状态再次验证**：`waiting_event`（等采集跑完）是
+   **第三把彼此不可合并的钥匙**，合并的后果是「放行一次**采集还没跑完**的任务、
+   模型拿到一个不存在的采集结果」—— 比现状（诚实地没等）更坏，因为那是**编**。
+   见 [`agent-await-event-design.md`](agent-await-event-design.md) §2.1。
 3. 🔴 **「决定落了」与「接着跑」必须分两段**（`decide` 一个事务 + 端点一次 CAS）：
    起执行体是另一个协程、另一条调用栈，SQL 事务里等不了它。崩溃窗口的残留形态
    （`running` + 无主 + 租约空）由 `reconcile_on_startup` 收敛，而不是卡在 `running` 骗人。

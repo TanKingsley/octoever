@@ -117,11 +117,13 @@ def test_tools_endpoint_lists_available(_user, monkeypatch):
         "sources_list", "crawl_quota",
         # 🆕 P2：`crawl_run` 归 `crawl` —— 与 `crawl_quota` **同一个模块**，
         # 所以这里它出现/消失与 `sources_list` 同步（见上面那条缺键=开）。
-        "crawl_run", "extraction_configs_list",
+        # 🆕 快照读面：`crawl_run_snapshot` 同样归 `crawl` ⇒ 紧挨 `crawl_run` 之后
+        # （`build_tools` 里那一桶的顺序，⛔ 不是字典序）。
+        "crawl_run", "crawl_run_snapshot", "extraction_configs_list",
         # 🆕 P0b：`extraction_run` 归 `extraction` —— 与 `extraction_configs_list`
         # **同一个模块**，所以它出现/消失与那个同步。
         "extraction_run"]
-    assert body["count"] == 12
+    assert body["count"] == 13
     # 写工具**如实**标出来（**三个**），其余全部只读
     assert [t["name"] for t in body["tools"] if not t["readonly"]] == [
         "schema_reindex", "crawl_run", "extraction_run"], (
@@ -215,9 +217,11 @@ def _fake_agent(monkeypatch):
     def _install(events: list[dict], result: dict | None = None):
         # ⚠️ 形参表必须与 `run_agent` 的**真实签名**同步（含 `resume_from`）：
         # 这是个假实现，签名漂了不会静默通过 —— 会当场 `TypeError`
-        # （本批加 `resume_from` 时这里就红过一次，那是好事）。
+        # （加 `resume_from` 时红过一次，加 `await_outcome` 时又红了一次 ——
+        #  那是**好事**：这两次都说明「签名变了而假实现没跟上」不会被静默吞掉）。
         async def _fake(question, ctx, *, history=None, on_event=None,
-                 store=None, task_id="", resume_from=None):
+                 store=None, task_id="", resume_from=None,
+                 await_outcome=None):
             calls.append({"question": question, "history": list(history or []),
                           "resume_from": resume_from})
             for e in events:
@@ -273,7 +277,7 @@ def test_run_streams_error_event_on_failure(_user, _fake_agent, monkeypatch):
     _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
 
     async def _boom(question, ctx, *, on_event=None, store=None, task_id="",
-                    resume_from=None):
+                    resume_from=None, await_outcome=None):
         raise RuntimeError("上游炸了")
 
     monkeypatch.setattr(_runner, "run_agent", _boom)

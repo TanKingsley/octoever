@@ -50,6 +50,20 @@
       </div>
     </div>
 
+    <!-- 🆕 挂起唤醒批：**在等哪条采集**。没有这一行，用户看到的只是「等待采集完成」
+         这一个笼统的状态，既不知道在等什么、也无从判断要等多久。
+         ⚠️ `await_ref` 是**服务端列里的值**（crawl run_id），按不可信文本插值渲染
+         （与工具结果同一个口径），⛔ 不用 `v-html`。 -->
+    <div v-if="waiting" class="tk-dim">
+      正在等采集任务 <code>#{{ task.await_ref || '?' }}</code> 跑完 ——
+      跑完之后它会自动接着分析，你不用守在这里。
+      <!-- 🔴 「会给你发提醒」必须带条件：提醒只发**发起人本人的个人渠道**，
+           而那是他在用户中心里自己配的。没配过就**只留一条发送失败的历史、
+           实际收不到**（`alerts/task_notice.py` 的 docstring 里登记了这个取舍）。
+           写成无条件的承诺 = 让一个没配渠道的用户关掉页面、白等一条永远不来的提醒。 -->
+      若你在「用户中心」配过个人告警渠道，完成时也会收到一条提醒。
+    </div>
+
     <div v-if="note" class="tk-note" :class="{ err: noteErr }">{{ note }}</div>
 
     <div class="tk-actions">
@@ -65,6 +79,15 @@
       <button v-if="can.resume" class="tk-btn primary" :disabled="!!busy" @click="control('resume')"
               title="从断点继续（会在另一条连接上跑，这里会跟着刷新）">
         <span v-html="Icons.restore"></span> 恢复
+      </button>
+      <!-- 🆕 挂起唤醒批：「不等了，现在就继续」。
+           🔴 它是**等待期唯一一个"往前推"的出口**：不给它的话，用户在等待期只剩
+           「干等（最长 15 分钟）」和「终止（白扔掉整个任务）」两个选择。
+           ⚠️ 文案必须带上代价 —— 它**不会**把采集的结果补上，
+           而是让模型在「状态未知」的前提下接着往下跑（后端注入的正文就是这么写的）。 -->
+      <button v-if="can.skip" class="tk-btn" :disabled="!!busy" @click="skipWait"
+              title="不再等采集：立刻接着跑。采集那边的状态会记为「未知」，不会取消那条采集任务">
+        <span v-html="Icons.restore"></span> 不等了，现在就继续
       </button>
       <button v-if="can.stop" class="tk-btn danger" :disabled="!!busy" @click="control('stop')"
               title="终止：任务立即结束，不留断点（与暂停不同，之后无法恢复）">
@@ -108,6 +131,11 @@ const STATES = {
   stopping:      { label: '终止中…',    key: 'stopping', spin: true, icon: '' },
   paused:        { label: '已暂停',     key: 'paused',  spin: false, icon: Icons.stop },
   waiting_human: { label: '等待你确认', key: 'hitl',    spin: false, icon: Icons.lock },
+  /* 🆕 第六态（挂起唤醒批）：任务在等**采集跑完**，之后会自己接着往下跑。
+     🔴 `spin: true` 是刻意的：它与 `running` 都属于「平台在做事、等着就行」，
+     转圈是唯一能让用户看出"它没死"的东西 —— `paused` / `waiting_human` 那两个
+     **静止**的才是"轮到你动手了"。⛔ 别因为"它其实没在算"就把它改成静止的。 */
+  waiting_event: { label: '等待采集完成', key: 'waiting', spin: true, icon: '' },
   completed:     { label: '已完成',     key: 'done',    spin: false, icon: Icons.check },
   failed:        { label: '已结束',     key: 'failed',  spin: false, icon: Icons.close },
 }
@@ -125,10 +153,25 @@ const can = computed(() => {
   return {
     // 已经请求过暂停/终止就不再重复给按钮：第二次点击只会再写一次同一个信号。
     pause: st === 'running' && !ctrl,
+    // 🔴 **恢复只给 `paused`**（服务端的 CAS 谓词写死 `status='paused'`）。
+    // ⛔ `waiting_event` 绝不能加进来 —— 见模板里那段注释与下面 `skip`。
     resume: st === 'paused',
-    stop: (st === 'running' && ctrl !== 'stop') || st === 'paused' || st === 'waiting_human',
+    /* 🆕 「不等了」**只给 `waiting_event`**。它与 `resume` 是**两个不同的出口**：
+       后者的谓词是 `status='paused'`，前者是 `status='waiting_event'`。
+       把它们合成一个按钮就会退化成「用户点一次恢复，把一条采集还没跑完的任务放行」
+       —— 那正是本批最贵的误伤面（模型会拿到一个不存在的采集结果）。 */
+    // ⚠️ 这里**不判 `busy`**：其余按钮都是「在飞时置灰」而不是「消失」
+    // （`:disabled="!!busy"`），单独让这一个消失会让卡片的高度在点击瞬间跳一下。
+    skip: st === 'waiting_event',
+    // ⚠️ 等待期**必须给终止**：那时没有执行体在读信号列，`request_control` 是
+    // **当场落终态**（服务端那一列有交代）—— 不给就等于用户只能等到超期。
+    stop: (st === 'running' && ctrl !== 'stop') || st === 'paused'
+          || st === 'waiting_human' || st === 'waiting_event',
   }
 })
+
+/** 等待采集期（模板里那段说明用它）。 */
+const waiting = computed(() => props.task.status === 'waiting_event')
 
 function argsText(d) {
   try { return JSON.stringify(d.args || {}, null, 2) } catch (e) { return String(d.args) }
@@ -193,6 +236,18 @@ function control(kind) {
     stop: '已请求终止。',
   }[kind]
   return run(kind, () => app.controlTask(props.task.id, kind), okMsg)
+}
+
+/** 🆕 「不等了，现在就继续」。**走的是与自动唤醒同一条服务端路径**
+ *  （同一把 `claim_awaited` CAS），所以并发下也只有一个赢家。
+ *
+ *  ⚠️ 这句话里**不许**出现「采集已完成」之类的暗示：它注入给模型的正文是
+ *  「状态未知」，模型接下来多半会据此说明这一点。文案说成"已完成"，
+ *  用户就会拿一个不存在的采集结果去读模型的分析。
+ *  ⚠️ 也**不是**「终止那条采集任务」：采集照跑完，数据落在采集侧照样看得见。 */
+function skipWait() {
+  return run('skip', () => app.skipWait(props.task.id),
+             '已不再等待，任务正在接着跑。采集任务本身不受影响，仍旧会跑完。')
 }
 
 function approve(d) {

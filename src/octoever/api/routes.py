@@ -22,6 +22,8 @@ from ..crawl.routes import router as crawl_router
 from ..crawl.data_source_routes import router as crawl_data_source_router
 from .routes_chains import router as chain_router
 from .routes_alerts import router as alerts_router
+# 站内通知中心 —— 平台面（与 alerts 同层：一个管发出去了、一个管收到了什么）
+from .routes_notifications import router as notifications_router
 from .routes_cost import router as cost_router
 from .routes_review import router as review_router
 from .routes_schedule import router as schedule_router
@@ -29,6 +31,7 @@ from .routes_agent import router as agent_router
 
 router.include_router(auth_router)
 router.include_router(alerts_router)
+router.include_router(notifications_router)
 router.include_router(cost_router)
 router.include_router(review_router)
 router.include_router(schedule_router)

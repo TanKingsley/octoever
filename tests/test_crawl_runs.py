@@ -1831,3 +1831,287 @@ class TestRunLeaseTakeover:
 
         run2 = asyncio.run(_main())
         assert get_run("default", run2)["status"] == "empty"  # 假引擎零产出 → empty
+
+
+# ───────────────────── 路由：某轮 run 的快照行（给 agent 读）─────────────────────
+
+class TestSnapshotRead(TestRoutes):
+    """`GET /crawl/tasks/{run_id}/snapshot` —— 让 agent 能读某一轮抓到的明细。
+
+    ## 为什么要有这条端点
+
+    采集源可以配成 `output.mode = none|file`（不落业务库），此时每轮仍留存一份**快照**
+    （meta 库 `crawl_versions`）。**人**能看（`GET /versions/{id}`），**agent 看不到**：
+    问答面的 schema 索引只覆盖业务库，而 `agent/` 又被 AST 白名单禁止 import
+    `octoever.crawl`（只能走回环）⇒ 没有"按 run_id 读行"的只读端点，这件事结构上做不到。
+
+    ## 这条端点与 `delivery` 的关系：**语义照抄，只多一层"行"
+
+    累计口径（`continuous 且未落库`）、"一条 run 可能有两行快照"、以及"为什么没有快照"
+    的三档原因，全部复用既有实现 —— 本类盯的是**新多出来的那三层**：
+    分页、逐格截断、以及"读不到"与"确实 0 行"必须**不同形**。
+
+    ## 逐条变异（没红的用例是空用例）
+
+    * 端点忽略 `offset` ⇒ `test_分页与列集稳定` 红；
+    * 去掉逐格截断 ⇒ `test_长正文被截断且如实报数` 红；
+    * `available:false` 改成 404 ⇒ `test_没有快照时给原因而不是404` 红；
+    * 不校验租户归属 ⇒ `test_跨空间不可读` 红；
+    * 只取 `latest_snapshot_for_task`（不做累计合并）⇒ `test_持续任务未落库合并各轮` 红；
+    * 行里不剥 `_crawled_at` / `id` ⇒ `test_分页与列集稳定` 红（列集里会多出来）。
+    """
+
+    def _retained(self, tmp_path, monkeypatch, items=_FAKE_ITEMS, *, continuous=0,
+                  target_table=""):
+        """建一条终局的 run + 留存快照（等价 mode=none 跑完）。返回 (rid, src, engine)。"""
+        engine = create_engine(f"sqlite:///{tmp_path}/snap.db")
+        _patch_connector(monkeypatch, engine)
+        _patch_landing(monkeypatch)
+        src = _approved_source(output={"mode": "none"})
+        rid = start_run("default", src["id"], src["name"], "manual")
+        result = asyncio.run(persist_crawl_results("default", src, items, task_id=str(rid)))
+        finish_run(rid, status="success", fetched=len(items), produced=len(items),
+                   target_table=target_table, datasource_id="")
+        if continuous:
+            # `continuous` 是父行属性（真·单行持续任务），手动补上 —— 手动端点恒 continuous=0。
+            from octoever.models.base import get_meta_session
+            from octoever.models.crawl import CrawlRun
+            s = get_meta_session()
+            s.query(CrawlRun).filter(CrawlRun.id == rid).update({"continuous": 1})
+            s.commit()
+            s.close()
+        assert result["snapshot_id"] is not None
+        return rid, src, engine
+
+    def test_分页与列集稳定(self, _jwt_secret, tmp_path, monkeypatch):
+        """整份 3 行：一页 2 行 + 第二页 1 行，**两页列集相同**，且内部键被剥掉。
+
+        🔴 列集必须按**整份**算：按当前页算的话，翻到第二页会换一套列名，
+        模型会以为"这一页换了字段"（而真实原因是那一页的行恰好少一个键）。
+        ⚠️ 变异：忽略 `offset` ⇒ 第二页返回的还是第一页 ⇒ 红。
+        ⚠️ 变异：不剥 `_crawled_at`/`id` ⇒ 列集里会冒出 `_crawled_at` ⇒ 红。
+        """
+        items = _FAKE_ITEMS + [{"ref": "crawl:https://example.gov.cn/c", "content": "内容丙",
+                                # ⚠️ 这一行的自定义字段**只有它有** —— 拿它验"列集按整份算"：
+                                # 按当前页算的话，第 2 页会多出一列，而第 1 页没有。
+                                "author": "记者丙",
+                                "_crawled_at": "2026-08-29 10:00:00",
+                                "_url": "https://example.gov.cn/c", "_title": "标题丙"}]
+        self._users()
+        rid, _src, _eng = self._retained(tmp_path, monkeypatch, items=items)
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+
+        p1 = c.get(f"/api/v1/crawl/tasks/{rid}/snapshot?offset=0&limit=2", headers=h).json()
+        assert p1["available"] is True and p1["total"] == 3
+        assert p1["returned"] == 2 and p1["truncated"] is True
+        assert p1["version_id"] and p1["snapshot_at"]
+        assert p1["landed"] is False and p1["target_table"] == ""
+        cols = p1["columns"]
+        # `author` 只出现在**第 3 行** —— 它在第 1 页的列集里就必须有（整份并集）
+        assert "author" in cols, "列集按当前页算了（第 3 行的自定义字段没进第 1 页的列集）"
+        assert "content" in cols and "url" in cols and "source_ref" in cols
+        assert not [k for k in cols if k.startswith("_")], f"内部键泄进列集: {cols}"
+        for row in p1["rows"]:
+            assert not [k for k in row if k.startswith("_") or k == "id"], row
+        assert p1["rows"][0]["content"] == "内容甲"
+
+        p2 = c.get(f"/api/v1/crawl/tasks/{rid}/snapshot?offset=2&limit=2", headers=h).json()
+        assert p2["returned"] == 1 and p2["truncated"] is False
+        assert p2["columns"] == cols, "两页列集不一致（列集按当前页算了？）"
+        assert p2["rows"][0]["content"] == "内容丙"
+
+        # offset 越界 ⇒ `rows` 空而 `total` 仍如实（调用方据此分得清"读过头"与"没有数据"）
+        p3 = c.get(f"/api/v1/crawl/tasks/{rid}/snapshot?offset=99&limit=2", headers=h).json()
+        assert p3["returned"] == 0 and p3["total"] == 3 and p3["available"] is True
+
+    def test_长正文被截断且如实报数(self, _jwt_secret, tmp_path, monkeypatch):
+        """超 `_SNAPSHOT_CELL_MAX` 的格 ⇒ 就地截断 + 标注原始字数 + 回一个计数。
+
+        ⚠️ 变异：去掉逐格截断 ⇒ 这里拿到的还是 3000 字 ⇒ 红（且线上会把几十 MB 拖过回环）。
+        """
+        from octoever.crawl.routes import _SNAPSHOT_CELL_MAX
+        long_text = "长" * (_SNAPSHOT_CELL_MAX + 500)
+        items = [{"ref": "crawl:https://example.gov.cn/long", "content": long_text,
+                  "_crawled_at": "2026-08-29 10:00:00",
+                  "_url": "https://example.gov.cn/long", "_title": "长文"}]
+        self._users()
+        rid, _src, _eng = self._retained(tmp_path, monkeypatch, items=items)
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+
+        body = c.get(f"/api/v1/crawl/tasks/{rid}/snapshot", headers=h).json()
+        cell = body["rows"][0]["content"]
+        assert body["cell_max"] == _SNAPSHOT_CELL_MAX
+        assert len(cell) <= _SNAPSHOT_CELL_MAX
+        assert "已截断" in cell and str(_SNAPSHOT_CELL_MAX + 500) in cell, (
+            "截断既没标注、也没说原始长度 —— 静默截断正是本仓反复记过的那类坏法")
+        assert body["cells_truncated"] == 1
+        assert body["cells_ciphertext"] == 0
+
+    def test_解不开的密文格如实计数(self, _jwt_secret):
+        """解不开的 `oc1:` 格（换钥 / 损坏）⇒ `cells_ciphertext` 数出来，⛔ 不静默当正文。
+
+        `content_crypt.decrypt_text` 在解不开时是「WARN + **原密文返回**」（设计如此：
+        宁可让读者看到"这是密文"，也不静默丢正文）⇒ 端点必须把这件事数出来，
+        否则模型会把那串 base64 当正文读、甚至引用它当引文。
+        这里的密文是**真的解不开的**（不是伪造的前缀检查）—— 直接写一行
+        `oc1:` + 垃圾进快照，走**真实**的 `decrypt_rows_human` 路径。
+        ⚠️ 变异：把 `cells_ciphertext` 写成恒 0 ⇒ 红。
+        """
+        import base64 as _b64
+
+        from octoever.models.base import get_meta_session
+        from octoever.models.crawl import CrawlVersion
+
+        self._users()
+        rid = start_run("default", "cs_c", "加密源", "manual")
+        finish_run(rid, status="success", fetched=1, produced=1)
+        bad = "oc1:" + _b64.urlsafe_b64encode(b"not-a-real-envelope-at-all").decode("ascii")
+        s = get_meta_session()
+        s.add(CrawlVersion(tenant_id="default", source_id="cs_c", source_name="加密源",
+                           target_table="", datasource_id="", task_id=str(rid),
+                           row_count=1, data=[{"url": "https://a/b", "content": bad}],
+                           config={}))
+        s.commit()
+        s.close()
+
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+        body = c.get(f"/api/v1/crawl/tasks/{rid}/snapshot", headers=h).json()
+        assert body["available"] is True and body["total"] == 1
+        assert body["cells_ciphertext"] == 1, "解不开的密文格没有被数出来"
+        assert body["rows"][0]["content"].startswith("oc1:"), (
+            "密文被改写了 —— 既有实现的口径是「原密文返回」，端点不许在这里另做处置")
+
+    def test_没有快照时给原因而不是404(self, _jwt_secret):
+        """**200 + available=false + reason** —— 三档原因与 `delivery` 逐字同源。
+
+        🔴 为什么不是 404：原因要按**事实**下发，调用方（agent 工具）才有话可转述。
+        404 只留给"这条 run 不存在 / 不是本空间"—— 那是**另一件事**。
+        ⚠️ 变异：改成 404 ⇒ 三条断言全红。
+        """
+        self._users()
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+
+        # ① 还在跑 → 快照本来就还没写
+        rid_run = start_run("default", "cs_s1", "在跑", "manual")
+        b0 = c.get(f"/api/v1/crawl/tasks/{rid_run}/snapshot", headers=h)
+        assert b0.status_code == 200
+        assert b0.json()["available"] is False and b0.json()["total"] == 0
+        assert b0.json()["rows"] == [] and b0.json()["columns"] == []
+        assert "运行中" in b0.json()["reason"]
+
+        # ② 产出 0
+        rid0 = start_run("default", "cs_s2", "空源", "manual")
+        finish_run(rid0, status="empty", fetched=1, produced=0)
+        b1 = c.get(f"/api/v1/crawl/tasks/{rid0}/snapshot", headers=h).json()
+        assert b1["available"] is False and "产出 0 行" in b1["reason"]
+
+        # ③ 有产出却没写成（快照写失败被降级成 WARNING，run 行看着成功）
+        rid1 = start_run("default", "cs_s3", "大源", "manual")
+        finish_run(rid1, status="success", fetched=3, produced=144)
+        b2 = c.get(f"/api/v1/crawl/tasks/{rid1}/snapshot", headers=h).json()
+        assert b2["available"] is False and b2["produced"] == 144
+        assert "留存快照未写入" in b2["reason"]
+
+        # ④ 不存在的 run ⇒ 这一条才是 404
+        assert c.get("/api/v1/crawl/tasks/999999/snapshot", headers=h).status_code == 404
+
+    def test_空data的快照行是防御性路径不是正常态(self, _jwt_secret):
+        """直接插一行 `data=[]` 的快照 ⇒ 端点**不 500**、也不谎报成"读不到"。
+
+        🔴 先说清这行**按设计造不出来**（这一条不是"另一种正常态"的用例）：
+        `versioning.record_snapshot` 对 `rows=[]` 是 `return None` 直接不写，
+        而全仓只有那一处会 `CrawlVersion(...)` ⇒ 「有快照行」⇒「那一轮有产出」。
+        本用例绕开那处守卫直接写库，模拟的**只有**"库被人工改过"这一种情形 ——
+        它要证的是防御行为：别让一行脏数据 500，也别替它编解释（`available` 仍如实为真、
+        `total` 仍如实为 0）。⚠️ 变异：把 `available` 改成按 `bool(rows)` 判 ⇒ 红。
+        """
+        from octoever.models.base import get_meta_session
+        from octoever.models.crawl import CrawlVersion
+
+        self._users()
+        rid = start_run("default", "cs_e", "空源", "manual")
+        finish_run(rid, status="empty", fetched=0, produced=0)
+        s = get_meta_session()
+        s.add(CrawlVersion(tenant_id="default", source_id="cs_e", source_name="空源",
+                           target_table="", datasource_id="", task_id=str(rid),
+                           row_count=0, data=[], config={}))
+        s.commit()
+        s.close()
+
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+        r = c.get(f"/api/v1/crawl/tasks/{rid}/snapshot", headers=h)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["available"] is True and body["total"] == 0
+        assert body["rows"] == [] and body["reason"] == ""
+
+    def test_持续任务未落库合并各轮(self, _jwt_secret, tmp_path, monkeypatch):
+        """`continuous=1` 且**未落库** ⇒ 各轮快照按 `source_ref` 合并成整份累积。
+
+        口径与 `delivery` 的 `retained` 累计分支**同一份实现**（`all_snapshots_for_task`
+        + `merge_rows_by_ref`）。⚠️ 变异：只读最新那一行 ⇒ `rounds` 与行数都不对 ⇒ 红。
+        """
+        self._users()
+        rid, src, _eng = self._retained(tmp_path, monkeypatch, continuous=1)
+        # 第二轮：同一条 run 名下再留一份快照（持续任务一轮一份），其中 b 的内容被刷新
+        asyncio.run(persist_crawl_results("default", src, [
+            {"ref": "crawl:https://example.gov.cn/b", "content": "内容乙·第二轮",
+             "_crawled_at": "2026-08-29 11:00:00",
+             "_url": "https://example.gov.cn/b", "_title": "标题乙"},
+        ], task_id=str(rid)))
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+        body = c.get(f"/api/v1/crawl/tasks/{rid}/snapshot?limit=50", headers=h).json()
+        assert body["merged"] is True and body["rounds"] == 2
+        assert body["total"] == 2, "各轮未被合并成整份累积（同一 URL 应只留一行）"
+        by_url = {r["url"]: r["content"] for r in body["rows"]}
+        assert by_url["https://example.gov.cn/b"] == "内容乙·第二轮", "同一 URL 没取最新一轮"
+        assert by_url["https://example.gov.cn/a"] == "内容甲"
+
+    def test_落库的持续任务只给最近一轮且如实标注(self, _jwt_secret, tmp_path, monkeypatch):
+        """`continuous=1` **且已落库** ⇒ 走非累计分支（只有最近一轮），但必须自报这是持续任务。
+
+        🔴 不说的话，调用方会把"最近一轮"当成"全部"报给用户 —— 累计整份其实在业务表里。
+        ⚠️ 变异：去掉响应里的 `continuous` 键 ⇒ 工具那条披露无从判断 ⇒ 工具侧用例红。
+        """
+        self._users()
+        rid, src, _eng = self._retained(tmp_path, monkeypatch, continuous=1,
+                                        target_table="crawl_landing")
+        asyncio.run(persist_crawl_results("default", src, [
+            {"ref": "crawl:https://example.gov.cn/c", "content": "内容丙",
+             "_crawled_at": "2026-08-29 11:00:00",
+             "_url": "https://example.gov.cn/c", "_title": "标题丙"},
+        ], task_id=str(rid)))
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+        body = c.get(f"/api/v1/crawl/tasks/{rid}/snapshot?limit=50", headers=h).json()
+        assert body["continuous"] is True and body["landed"] is True
+        assert body["merged"] is False and body["rounds"] == 1
+        assert body["total"] == 1, "已落库的持续任务不该走累计合并（累计整份在业务表里）"
+
+    def test_跨空间不可读(self, _jwt_secret):
+        """别的空间的 run ⇒ 404（run_id 全局自增，不校验归属就能读别人的采集内容）。
+
+        ⚠️ 变异：去掉租户归属校验（`_get_run(tenant, run_id)` 换成不筛租户）⇒ 红。
+        """
+        self._users()
+        rid_other = start_run("other_space", "cs_x", "别家源", "manual")
+        finish_run(rid_other, status="success", fetched=1, produced=1)
+        c = self._client()
+        h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
+        assert c.get(f"/api/v1/crawl/tasks/{rid_other}/snapshot", headers=h).status_code == 404
+
+    def test_角色与登录(self, _jwt_secret, tmp_path, monkeypatch):
+        """`viewer` 可读（与 `GET /versions/{id}` 同档）、`editor` 亦可、匿名 401。"""
+        self._users()
+        rid, _src, _eng = self._retained(tmp_path, monkeypatch)
+        c = self._client()
+        assert c.get(f"/api/v1/crawl/tasks/{rid}/snapshot").status_code == 401
+        for user in ("runs_vw", "runs_ed"):
+            h = {"Authorization": f"Bearer {self._token(user)}"}
+            assert c.get(f"/api/v1/crawl/tasks/{rid}/snapshot", headers=h).status_code == 200

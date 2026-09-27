@@ -84,7 +84,11 @@ MODULE_BUILTINS = {
               # 它能被装配是因为 `needs_approval=True` 且 `write_op="create"` 两条都满足
               # —— 注意 `replayable` **不是**装配条件，它只决定"被打断后能不能重放"
               # （见 `test_builtin_tools_declare_repeatability_explicitly` 的两档断言）。
-              "crawl_run"],
+              "crawl_run",
+              # 🆕 快照读面：只读（`readonly=True` / `replayable=True`）⇒ 装配闸门
+              # `space_toggleable` 对它天然放行。它存在的理由是**结构性的**：源配成
+              # 不落库时，快照是唯一能拿到采集内容的途径（问答面只查业务库）。
+              "crawl_run_snapshot"],
 
     "extraction": ["extraction_configs_list",
                    # 🆕 P0b：**第三个写工具**。阻塞项是 R5（建任务端点无幂等 ⇒ 重发

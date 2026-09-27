@@ -195,21 +195,26 @@ class AgentTurn(Base):
 class AgentTask(Base):
     """一次提问的**执行过程**（阶段 2）：状态机 + 跨进程控制信道。
 
-    五个状态（`status`）：
+    六个状态（`status`）：
 
     | 状态 | 含义 | 谁写 | 出口 |
     |---|---|---|---|
-    | `running` | 执行体持有，正在跑 | `agent/runner.py` | 终态 / `paused` / `waiting_human` |
+    | `running` | 执行体持有，正在跑 | `agent/runner.py` | 终态 / `paused` / `waiting_human` / `waiting_event` |
     | `waiting_human` | 撞上 `needs_approval` 的工具，等人点头 | 同上（K1′ 的 `control.raise_for_approval`） | 批准 / 拒绝 ⇒ `running` |
+    | 🆕 `waiting_event` | 在等一个**外部事件**（今天只有：那条采集 run 跑完） | 同上（K3 之后，工具结果已拿到） | 采集终局 / 超期 ⇒ `running`（`claim_awaited`） |
     | `paused` | 被暂停，断点已落库，可恢复 | 同上（收到 `control_req='pause'`） | `POST /resume` ⇒ `running` |
     | `completed` | 正常收尾（含触顶/超时那种「有答案但有 unfinished」的收尾） | 同上 | 终态 |
     | `failed` | 终止 / 快照损坏 / 无断点的崩溃残留 / 人工决定落了却接不回去 | 同上 + `reconcile_on_startup` | 终态 |
 
-    🔴 **`paused` 与 `waiting_human` 的出口是两条不同的路**（`claim_resume` 的谓词
-    写死 `status='paused'`，人工确认那条走 `claim_after_decision`）：
-    在界面上两者都是「停住了」，所以很容易被合并 —— 而合并的后果是
-    **一次没有人批准过的高危调用被放行**（拿恢复端点把待决任务推回 `running`）。
-    ⛔ 别为了「少一个状态」把 `waiting_human` 并进 `paused`。
+    🔴 **`paused` / `waiting_human` / `waiting_event` 是三条不同的路**（各有一把
+    **自己的** CAS 谓词：`claim_resume` 写死 `status='paused'`、`claim_after_decision`
+    写死 `running`+无主、`claim_awaited` 写死 `status='waiting_event'`）：
+    在界面上三者都是「停住了」，所以很容易被合并 —— 而合并的后果是各自放行一次
+    **根本不该继续**的东西。⛔ 别为了「少一个状态」把它们并起来。
+
+    🔴 **`waiting_event` 并进 `paused` 是最坏的一种合并**：用户点一次「恢复」就会把
+    一个**采集还没跑完**的任务放行 —— 模型随后拿到的是一份不存在的「采集结果」，
+    而它会照样分析、照样给出结论。这比「当初就没等」更坏：那个至少是诚实的。
 
     🔴 **`control_req` 是唯一的控制信道**（`''` / `'pause'` / `'stop'`）。
     端点写这一列就返回 202，**绝不阻塞等执行体**；执行体在 K0–K3 四个边界轮询。
@@ -271,6 +276,34 @@ class AgentTask(Base):
     # 完整推导见 `agent/runner.py::reconcile_on_startup` 的 docstring
     #（两个信号各自充分：探针覆盖崩溃/关机/SIGKILL，心跳覆盖半开 TCP 下探针撒谎）。
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+    # ── 🆕 「在等什么」—— 只有 `waiting_event` 期间非空 ─────────────────────
+    #
+    # 🔴 **为什么不塞进 `agent_task_checkpoints.payload`**（`decision_id` 的先例是塞快照）：
+    # 收敛器（`agent/awaiter.py`）必须**跨租户、跨用户**扫出所有等待中的任务，而
+    # `AgentTaskStore` 的每个查询都过 `_scoped()`（租户 + 用户双条件）。塞快照的话，
+    # 收敛器要么绕开 `_scoped` 去读**可能很大**的 payload，要么干脆失明。
+    # 落成列之后，收敛器只读 `agent_tasks` 一张表、一句 WHERE。
+    #
+    # ⚠️ **不做 `await_*` 这一组时零成本**：空串/NULL 是绝大多数行的取值。
+    await_kind: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    await_ref: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    # 等待的截止时间。NULL = 无截止（⚠️ 实际落库时**一定会给值**，见 `agent/awaiter.py`：
+    # 「永远不醒」是这一整套里唯一不可接受的结局，所以超期必须能自己醒过来）。
+    await_deadline: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+    # ── 🆕 「在场」—— 通知判据的**唯一载体** ────────────────────────────────
+    #
+    # 🔴 **这一列存在的理由：服务端今天查不到「连接还在不在」**。uvicorn 的 `send()`
+    # 遇到断连是**静默丢弃**（`return`，不抛），连接断了也**不取消**任务 ⇒
+    # SSE 生成器永远不知道自己已经被抛下，它会继续往虚空里 `emit`。
+    # 所以「有人在看」这件事**必须由客户端主动落库**（`POST /agent/tasks/{id}/viewed`，
+    # 对话屏在任务非终态期间定时打）。
+    #
+    # ⚠️ **别拿「任务在不在本副本的 `_TASKS` 里」代替**：那说的是**执行体在不在**，
+    # 不是**人在不在** —— 两个问题在「用户关掉标签页、任务继续跑」时答案相反。
+    last_viewed_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 

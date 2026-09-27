@@ -177,17 +177,23 @@
         </div>
       </div>
 
-      <!-- ── 未完成的任务（阶段 2）──────────────────────────────────────────
+      <!-- ── 任务区（阶段 2）────────────────────────────────────────────────
            🔴 为什么必须**钉在对话下方**而不是塞进消息流：那几条任务**在消息流里
            没有对应的一行** —— 被暂停/终止的那一轮不落 `agent_turns`
            （`runner._execute` 里刻意跳过：计划的冒烟判据是「暂停再恢复 ⇒ 只有一行」）。
            刷新之后消息流里空着，而任务还活着、还在等一个人点「批准」或者「恢复」。
            列表只装**消息流里没有**的那些（`pinnedTasks` 按 id 去重）—— 同一条任务
-           在气泡里已经有一张卡了，再钉一份就成了两个写着不同状态的按钮。 -->
+           在气泡里已经有一张卡了，再钉一份就成了两个写着不同状态的按钮。
+
+           🔴 **标题只写「任务」，⛔ 不许写成「未完成的任务」**（2026-09-28 用户报障）：
+           这个区域**装了两样东西** —— 还等你操作的卡（`pinnedTasks`）**和**
+           刚结束的那几条小结（`taskNotes`，文案里明写着「已完成」）。
+           标题写死「未完成」时，只要出现一条小结，标题就与内容自我否认。
+           闸门：`tests/test_agent_chat_task_notes.py`。 -->
       <div v-if="pinnedTasks.length || taskNotes.length" class="chat-tasks">
         <div class="chat-tasks-head">
           <span v-html="Icons.list" style="width:13px;height:13px;"></span>
-          未完成的任务
+          任务
         </div>
         <!-- 本次会话里**亲眼看着结束**的任务。服务端的列表只回非终态的行
              ⇒ 一条在这里结束的任务下一跳就会从列表里消失，不留一句小结的话，
@@ -406,6 +412,10 @@ function watchTask(id) {
     },
   })
   polls.set(id, stop)
+  // 这条任务现在被这一屏盯着了 ⇒ 让心跳把它算进「在场」。
+  // ⚠️ 顺序：**先 `polls.set` 再 `ensurePresence`** —— `ensurePresence` 会立刻
+  // 打一次，而它扫的是 `polls.keys()`；反过来写的话第一次心跳扫到的是空的。
+  ensurePresence()
 }
 
 /** 把回读到的**权威行**贴回它该在的地方（气泡里 / 钉住的列表里）。 */
@@ -447,9 +457,18 @@ function onTaskEnd(id, row, err) {
   /* 小结那一行**只在用户不会看到结果的时候**留：跑完并且就在这条线程里的话，
      下面那句重画会把最终答案摆上来 —— 再补一句「任务已完成」是纯噪音。 */
   const note = (extra) => {
+    /* 🔴 **引号里那句话的归属必须写明**（2026-09-28 用户报障：界面上出现
+       「任务「是的」已完成」，用户只回了一句「是的」⇒ 读起来像那条任务**就叫**
+       这个名字）。`row.question` 是**用户那一轮的原话**，不是任务名 ——
+       加一个「你问…的那条任务」的定语，误解当场消解。
+       ⚠️ **原话为空时不许拼出「你问「」的」**（服务端没回这一列 / 降级路径都可能
+       为空）⇒ 退回不点名的那种说法。 */
+    const q = row.question || ''
+    const who = q
+      ? `你问「${q.slice(0, 20)}${q.length > 20 ? '…' : ''}」的那条任务`
+      : '有一条任务'
     taskNotes.value.push(
-      `任务「${(row.question || '').slice(0, 20)}${(row.question || '').length > 20 ? '…' : ''}」`
-      + (row.status === 'completed' ? '已完成' : '已结束')
+      who + (row.status === 'completed' ? '已完成' : '已结束')
       + (row.unfinished ? '：' + row.unfinished : '') + (extra || ''))
     if (taskNotes.value.length > 5) taskNotes.value.shift()
   }
@@ -485,6 +504,131 @@ async function reloadFromServer() {
 function stopAllPolls() {
   for (const stop of polls.values()) stop()
   polls.clear()
+}
+
+/* ── 🆕「在场」心跳（挂起唤醒批）─────────────────────────────────────────
+   服务端靠 `agent_tasks.last_viewed_at` 判「终局那一刻用户还在不在看」，
+   不在看才推完成提醒。**服务端自己造不出这个事实**：uvicorn 的 `send()` 遇到断连
+   是静默丢弃、也**不取消**任务 ⇒ SSE 生成器永远不知道自己已被抛下
+   （`docs/agent-cockpit-stage2-design.md` §1.1）。所以只能由这里主动打。
+
+   🔴 **判据是「被 `watchTask` 盯着的任务」，不是「这一屏开着」**：
+   `polls` 里的每一条，语义恰好就是「对话屏正在看着它」。⛔ 别改成"页面一挂载就打"
+   —— 那会把在场的定义放宽成「打开过这个页面」，而它唯一的用途是决定**要不要打扰
+   一个已经离开的人**；放宽的代价是通知**静默不发**。
+
+   🔴 **间隔必须显著小于服务端的判定窗口**（这里 15s vs `agent_presence_window_s`
+   默认 60s，4 倍余量）。两个数字是一对不变式：调大这里（或调小服务端那个）
+   会让「人还在看着」被误判成「已经走了」⇒ 对着屏幕的人也被推一条。
+
+   🔴🔴 **「页还开着」≠「有人在看」**（2026-09-28 用户报障：人不在那块屏前，
+   服务端仍报「发起人还在场（last_viewed_at=01:19:34）⇒ 不推送」，**非要关掉页面
+   才判离场**）。原实现只认「组件还挂载着」，而那件事离「人在看」很远：
+     · 页在**另一块显示器**上开着、或窗口被别的窗口盖住 ⇒ 浏览器**根本不降频**
+       （它仍是 active tab，`visibilityState === 'visible'`）⇒ 心跳每 15s 照打；
+     · 连**切到后台标签**也只是把定时器降到 ~1 次/分，而 1 分**恰好压在**服务端
+       那个 60s 窗口上（`>= 60` 才算过期）⇒ 算不算在场全凭抖动。
+   ⇒ 判据补两条代理量（网页**物理上**测不到眼球，只能取代理量）：
+     ① 页在后台（`visibilityState === 'hidden'`，= 最小化 / 切走了）；
+     ② 这台机器上 `IDLE_MS` 内没有任何鼠标/键盘/滚轮/滚动输入。
+   ⚠️ **两条都朝「判你离场」偏，也就是更容易推**那条提醒 —— 与设计稿 §6.1
+   「失败方向朝推、不朝静默」同向。⛔ 别把方向反过来：把在场放宽 = 通知静默不发，
+   而那正是这一列存在的理由。🪤 **代价如实登记**：盯着长答案读、手不动，
+   也会被判离场而多推一条。
+   ⛔ **刻意不用「窗口有没有焦点」（`document.hasFocus()`）**：两块屏正常使用时
+   焦点常在另一个窗口，那会把**真正在看的人**判成离场。 */
+const PRESENCE_MS = 15 * 1000
+
+/** 多久没有任何输入就认为「人不在这台机器前」。⚠️ 与 `PRESENCE_MS` 是一对：
+    它必须**显著大于** 15s（否则正常读屏时会反复在在场/离场之间抖动），
+    又该在服务端 60s 窗口的量级上（它是"人还在"的代理量，不是另一个心跳）。 */
+const IDLE_MS = 60 * 1000
+
+/*: 算「人在动」的输入事件。⚠️ 全部以 `passive` 挂（它们只记一个时间戳，
+   ⛔ 绝不 `preventDefault`）；`scroll` 用 **capture** —— 滚的是消息流那个 div，
+   不 capture 的话窗口上收不到（气泡里的滚动同理）。 */
+const ACTIVITY_EVENTS = ['mousemove', 'mousedown', 'wheel', 'keydown', 'touchstart', 'scroll']
+
+let presenceTimer = null
+/** 最近一次「人在操作这台机器」的证据（只有 `noteActivity` 写）。 */
+let lastActiveAt = 0
+/** 上一次心跳**真的发出去了**吗。只为一件事：判「从离场回到在场」⇒ 立刻补一跳。 */
+let presenceOn = false
+
+/** 这一跳该不该发 —— 🔴 **两条代理量的唯一判据入口**（⛔ 别散到各调用点去判）。 */
+function presenceAllowed() {
+  if (disposed) return false
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false
+  return Date.now() - lastActiveAt < IDLE_MS
+}
+
+function pingPresence() {
+  /* 不该发 ⇒ **只是不发**：不抛错、不弹提示 —— 这是一条**旁路事实**，
+     「他没在看」本身不是异常（`stores/app.js::markViewed` 同口径）。 */
+  if (!presenceAllowed()) { presenceOn = false; return }
+  presenceOn = true
+  for (const id of polls.keys()) app.markViewed(id)
+}
+
+/** 有人动了（鼠标/键盘/滚轮/滚动/窗口重新获得焦点/从后台切回来）。 */
+function noteActivity() {
+  lastActiveAt = Date.now()
+  /* 🔴 从「判成离场」回到「在场」时**立刻补一跳**，不等下一个 15s：
+     否则「人刚回到屏幕、任务恰好在这 15s 里跑完」会被判成不在场而多推一条
+     —— 恰好是这套判据最不该出错的那一瞬间。
+     ⚠️ 已经 `presenceOn` 时这里**只更新时间戳、不发 POST**：`mousemove` 每秒
+     都在跑，每次都发就是一个 POST 风暴（而且那会把「在场」变回"靠鼠标刷出来的"）。 */
+  if (!presenceOn) pingPresence()
+}
+
+function onVisibilityChange() {
+  /* 切走（`hidden`）**不补时间戳** —— 那正是要判的那件事；
+     切回来走 `noteActivity()`（它会补一跳）。⚠️ `focus` 在切标签时**不一定**
+     补发，所以这条监听不能省。 */
+  if (document.visibilityState === 'hidden') return
+  noteActivity()
+}
+
+function startActivityWatch() {
+  for (const ev of ACTIVITY_EVENTS) {
+    window.addEventListener(ev, noteActivity, { passive: true, capture: true })
+  }
+  // ⚠️ **刻意不听 `blur`**：焦点去别的窗口 ≠ 人走了（两块屏是常态，
+  //    「窗口没焦点」正是上面那段里**不用**的那个判据）。
+  window.addEventListener('focus', noteActivity)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+}
+
+function stopActivityWatch() {
+  for (const ev of ACTIVITY_EVENTS) {
+    // ⚠️ 移除必须带上 `capture: true`（`passive` 不参与匹配）—— 漏了它监听**静默留着**，
+    //    这一屏卸载后每次 mousemove 还在跑一遍 `noteActivity`。
+    window.removeEventListener(ev, noteActivity, { capture: true })
+  }
+  window.removeEventListener('focus', noteActivity)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+}
+
+/** 起心跳（幂等）。⚠️ 一登记任务就**立刻**打一次，不等第一个 15s：
+    服务端把「从没看过」（`NULL`）判成**不在场**，等那一跳的话，任何一个
+    短于 15s 就跑完的任务都必然被判成「用户不在」而多推一条。
+    🔴 所以 `lastActiveAt` 必须在这里补初值（他刚发完/刚进这一屏，人在）：
+    留着 `0` 的话 `presenceAllowed()` 恒假 ⇒ 那个「立刻打一次」**静默变成不发**，
+    而现场表现与"压根没接线"一模一样。
+    （页在后台时那一跳仍会被 `presenceAllowed()` 拦下 —— 这是对的：登记也可能
+      发生在用户切走之后的后台回读里。） */
+function ensurePresence() {
+  if (disposed || presenceTimer) return
+  lastActiveAt = Date.now()
+  startActivityWatch()
+  pingPresence()
+  presenceTimer = setInterval(pingPresence, PRESENCE_MS)
+}
+
+function stopPresence() {
+  if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null }
+  stopActivityWatch()
+  presenceOn = false
 }
 
 /* 气泡里那两个按钮（只在**流还没结束**时出现）。
@@ -919,5 +1063,16 @@ onBeforeUnmount(() => {
   // 组件里的响应式对象（不报错、界面上也看不见）。
   // ⚠️ 它**只**清"已经在跑的"那几路；"卸载之后才来登记的"由 `disposed` 挡。
   stopAllPolls()
+  /* 🆕 心跳同理，而且**更安静**：漏了它不会有任何报错，只是这一屏每 15s
+     继续往服务端写一次 `last_viewed_at` —— 用户早就离开了，而服务端据此认为
+     「他还在看」⇒ **完成提醒永远不发**（那正是本批要做的那个功能）。
+     顺序上放在 `stopAllPolls()` 之后：`polls` 已经清空，即便有一次已在途的
+     `setInterval` 回调漏进来，它扫到的也是空集合。 */
+  /* ⚠️ 2026-09-28 之后它的职责多了一半：除了清定时器，还要**摘掉那 8 个输入监听**
+     （`stopActivityWatch`，见 `startActivityWatch`）。🪤 摘的时候 `capture` 必须
+     跟着带上，否则监听**静默留着** —— 表现是这一屏卸载后每次 `mousemove` 还在跑
+     一遍 `noteActivity`（不报错、界面上也看不见，只是白烧 CPU，而它还会去碰
+     一个已经卸载的组件的响应式对象）。 */
+  stopPresence()
 })
 </script>

@@ -876,6 +876,10 @@ body.col-resizing iframe{pointer-events:none}
 /* 状态色只走左边那一条：整块染色会让一屏多张卡变成"红黄绿混战"，
    而它们的**可操作性**并不相同（红/黄才需要人动手）。 */
 .tk-card.st-running{border-left-color:var(--c-accent)}
+/* 🆕 `waiting_event`（挂起唤醒批）：任务**在跑**，只是卡在等采集。刻意与 `.st-running`
+   同色（accent），因为对用户来说它的可操作性一模一样 —— 都不能"催"，也都不需要他动手；
+   真正需要人动手的只有 `hitl`（黄）与 `failed`（红），那两色留给他们。 */
+.tk-card.st-waiting{border-left-color:var(--c-accent)}
 .tk-card.st-pausing,.tk-card.st-stopping{border-left-color:var(--c-warning)}
 .tk-card.st-paused{border-left-color:var(--c-text-muted)}
 .tk-card.st-hitl{border-left-color:var(--c-warning)}
@@ -887,6 +891,9 @@ body.col-resizing iframe{pointer-events:none}
   padding:2px 8px;border-radius:var(--radius-pill);flex-shrink:0;background:var(--c-surface-alt);
   color:var(--c-text-secondary)}
 .tk-chip.running{background:var(--c-accent-light);color:var(--c-accent)}
+/* 🆕 同 `.st-waiting`：与 running 用**同一对 token**（`--c-accent` on `--c-accent-light`）
+   ⇒ 对比度已被既有的 `test_对比度_文字_token_达_AA` 覆盖，这里不引入新的色对。 */
+.tk-chip.waiting{background:var(--c-accent-light);color:var(--c-accent)}
 .tk-chip.pausing,.tk-chip.stopping{background:var(--c-warning-light);color:var(--c-warning-text)}
 .tk-chip.paused{background:var(--c-surface-alt);color:var(--c-text-secondary)}
 .tk-chip.hitl{background:var(--c-warning-light);color:var(--c-warning-text)}

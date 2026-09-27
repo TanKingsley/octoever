@@ -1832,6 +1832,170 @@ def _no_retained_reason(run: dict) -> str:
             "——可重跑本任务。")
 
 
+#: 本端点是「**给模型读的输出面**」（唯一消费方 = agent 的只读工具 `crawl_run_snapshot`）。
+#: 🔴 单格上限刻意**远小于** `export.CELL_LIMIT`(32767)：快照单格实测最大 ~382KB
+#: （见 `versioning.list_versions` 的注释），而这里要过**回环**再进**模型上下文** ⇒
+#: 必须在源头切掉，否则几十 MB 会先在 Python 侧撑爆内存与带宽、把回环内层 30s 顶穿，
+#: 而症状只是「偶发超时」（本仓记过档的那类无指向故障）。
+#: 被截断的格**就地标注**（照 `export._clamp_cell` 的同一写法）+ 另回一个计数 ⇒ ⛔ 绝不静默截断。
+_SNAPSHOT_CELL_MAX = 2000
+#: 单页行数上限（默认 20）。分页是本端点存在的一半理由：快照可以有几千行。
+_SNAPSHOT_PAGE_MAX = 50
+
+
+def _snapshot_columns_of(rows: list) -> list[str]:
+    """列集 = `versioning.snapshot_columns`（唯一实现，落库建列/导出/恢复共用）。
+
+    ⛔ **别在这里写第二份**：这里的列与落库建出来的列、导出文件里的列必须是同一套，
+    否则「模型看到的列」与「表里的列」会静默漂开（本仓有前例）。
+    """
+    from .versioning import snapshot_columns
+
+    return snapshot_columns([r for r in rows if isinstance(r, dict)])
+
+
+def _clamp_snapshot_cell(s: str) -> str:
+    """超 `_SNAPSHOT_CELL_MAX` ⇒ 截断并标注原始长度（同 `export._clamp_cell` 的写法）。"""
+    if len(s) <= _SNAPSHOT_CELL_MAX:
+        return s
+    tail = f"…[已截断，原始 {len(s)} 字]"
+    return s[: _SNAPSHOT_CELL_MAX - len(tail)] + tail
+
+
+def _snapshot_page(rows: list, offset: int, limit: int) -> tuple[list, int]:
+    """取一页并逐格截断；返回 `(页, 被截断的格数)`。
+
+    顺带剥掉 `_` 前缀内部键（`_crawled_at` 等）与 `id` —— 与 `merge_rows_by_ref` 逐字**同口径**
+    （⛔ 不自己写一套：两个路径产出的行必须长得一样，否则"用 offset 翻到第 2 页"会换一套列），
+    快照时间由响应的 `snapshot_at` 承载。
+    """
+    page: list = []
+    clamped = 0
+    for row in rows[offset:offset + limit]:
+        if not isinstance(row, dict):
+            continue
+        out: dict = {}
+        for k, v in row.items():
+            if str(k).startswith("_") or k == "id":
+                continue
+            if isinstance(v, str) and len(v) > _SNAPSHOT_CELL_MAX:
+                out[k] = _clamp_snapshot_cell(v)
+                clamped += 1
+            else:
+                out[k] = v
+        page.append(out)
+    return page, clamped
+
+
+@router.get("/tasks/{run_id}/snapshot")
+async def get_run_snapshot(run_id: int, request: Request, offset: int = 0, limit: int = 20):
+    """某轮 run 快照的**行**（分页 + 逐格截断，只读）。供 agent 的只读工具读。
+
+    与 `GET /tasks/{run_id}/delivery` 的既有语义**逐条对齐**（⛔ 不造第二份口径）：
+    - 「一条 run 可能有两行快照（收尾留存 + 跑后推送落库）」→ `latest_snapshot_for_task`；
+    - 「持续任务父行未落库 ⇒ 各轮快照合并整份」→ `all_snapshots_for_task` + `merge_rows_by_ref`；
+    - 「没有快照的**原因**」→ `_no_retained_reason` 原样复用（三档，按事实分）。
+
+    与 `delivery` 的三处**刻意不同**：
+    1. 没有快照时回 **200 + `available=false` + `reason`**（不是 404）：原因按事实下发，
+       调用方才有话可转述；404 只留给「run 不存在 / 不是本空间」。
+    2. 返回的是**带 data 的行**，因此必须分页 + 逐格截断（见 `_SNAPSHOT_CELL_MAX`）。
+       ⛔ 别把 agent 的读面接到 `GET /versions/{id}` 上：那条返回**未截断**的整份，
+       单格可到几百 KB，过回环必被顶穿。
+    3. `available` 的判据是「**有没有那条快照行**」而不是「有没有行」。
+       ⚠️ 现查：这两件事在既定写面下**恰好同义** —— `versioning.record_snapshot` 对
+       `rows=[]` 是**直接返回 None**（`if not source_id or not rows: return None`），
+       全仓也**只有那一处**会造 `CrawlVersion` 行 ⇒ 「有快照行」必然意味着「那一轮有产出」，
+       `available=true 且 total=0` **不可达**。保留这一档只是**防御**（别让一行脏数据变成
+       500），⛔ 别把它当"另一种正常态"去写文案。
+
+    正文解密：与 `GET /versions/{id}` 同为「读出口」⇒ 同一个 `decrypt_rows_human`。
+    content_crypt 是**静态存储**加密、不是出境口径（已核：提取链路走
+    `extraction/engine_sources.py` 的 `run_crawl` 拿的是内存明文 items 再喂 LLM）⇒
+    不解密的话，开了 content_crypt 的源只会拿到密文信封，这个工具就是坏的。
+    """
+    _require_role(request, "viewer")
+    tenant = get_tenant(request)
+    run = _get_run(tenant, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    from .versioning import (all_snapshots_for_task, latest_snapshot_for_task,
+                             merge_rows_by_ref)
+
+    limit = max(1, min(int(limit or 0), _SNAPSHOT_PAGE_MAX))
+    offset = max(0, int(offset or 0))
+
+    cumulative = bool(run.get("continuous")) and not bool(run.get("target_table"))
+    rows: list = []
+    version_id, snapshot_at, source_name = 0, "", run.get("source_name") or ""
+    rounds, merged = 0, False
+    if cumulative:
+        snaps = all_snapshots_for_task(tenant, str(run_id))
+        if snaps:
+            buffer: list = []
+            for _snap in snaps:
+                buffer.extend(_snap.get("data") or [])
+            rows = merge_rows_by_ref(buffer)
+            last = snaps[-1]
+            version_id, snapshot_at = last["id"], last["snapshot_at"]
+            source_name = last.get("source_name") or source_name
+            rounds, merged = len(snaps), True
+    else:
+        snap = latest_snapshot_for_task(tenant, str(run_id))
+        if snap:
+            rows = snap.get("data") or []
+            version_id, snapshot_at = snap["id"], snap["snapshot_at"]
+            source_name = snap.get("source_name") or source_name
+            rounds = 1
+
+    if rows:
+        from .content_crypt import decrypt_rows_human  # lazy：仅带行的返回才引（同 versions/{id}）
+
+        rows = decrypt_rows_human(rows)
+
+    total = len(rows)
+    page, clamped = _snapshot_page(rows, offset, limit)
+    # 解不开的格（换钥/损坏）在 `decrypt_text` 里是「WARN + 原密文返回」⇒ 这里如实数出来。
+    # ⛔ 不数的话模型会把 base64 信封当正文读并照着它下结论（最坏是引用一串乱码当引文）。
+    cipher_cells = 0
+    if page:
+        from .content_crypt import PREFIX as _CRYPT_PREFIX
+
+        cipher_cells = sum(
+            1 for r in page for v in r.values()
+            if isinstance(v, str) and v.startswith(_CRYPT_PREFIX)
+        )
+    return {
+        "run_id": run_id,
+        "status": run.get("status") or "",
+        "source_name": source_name,
+        "target_table": run.get("target_table") or "",
+        "landed": bool(run.get("target_table")),
+        # 「持续任务 + 已落库」时上面走的是**非累计**分支 ⇒ 这里只有**最近一轮**快照
+        # （累计整份在业务表里）。调用方据此才说得清"这不是全量"，⛔ 别让模型自己猜。
+        "continuous": bool(run.get("continuous")),
+        "produced": run.get("produced") or 0,
+        "version_id": version_id,
+        "snapshot_at": snapshot_at,
+        "rounds": rounds,
+        "merged": merged,
+        "available": bool(version_id),
+        "reason": "" if version_id else _no_retained_reason(run),
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "returned": len(page),
+        "truncated": offset + len(page) < total,
+        # 列集复用 `versioning.snapshot_columns`（跳过 `_` 前缀内部键与 id）—— 与落库建列、
+        # 导出**同一份实现**。按**整份**算而不是按当前页：翻页时列名必须稳定。
+        "columns": _snapshot_columns_of(rows),
+        "cell_max": _SNAPSHOT_CELL_MAX,
+        "cells_truncated": clamped,
+        "cells_ciphertext": cipher_cells,
+        "rows": page,
+    }
+
+
 @router.post("/tasks/{run_id}/deliver/db")
 async def deliver_run_to_db(run_id: int, req: dict, request: Request):
     """跑后推送落库：把未落库 run 留存的行写到指定数据源库表，回填 run 行并记具体投放快照。

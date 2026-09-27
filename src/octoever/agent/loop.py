@@ -46,6 +46,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 from langchain_core.messages import (
@@ -62,6 +63,9 @@ from ..cost.store import RECORD_TYPE_AGENT, wrap_llm
 # 所以这一行不会把 `loader`（httpx2 / crawl.security）拉进 `agent/loop.py` 的依赖链。
 from ..mcp_ext import PREFIX as _EXTERNAL_PREFIX
 from . import control
+# ⚠️ 用**模块**取 `now()` 而不是 `from .task_store import now`：那个名字太通用，
+# 在 `run_agent` 里出现一次就会被误读成某个局部变量。
+from . import task_store
 from .registry import ToolCtx, ToolSpec
 from .task_store import DECISION_APPROVED, DECISION_REJECTED
 from .tools import TOOL_REGISTRY, TOOL_TIMEOUT_SETTING, build_tools, empty_toolset_reason
@@ -751,10 +755,27 @@ def ctx_from_snapshot(payload: dict, auth: ToolCtx) -> ToolCtx:
 async def _prepare_resume(payload: dict, specs: list[ToolSpec], ctx: ToolCtx,
                           emit: Callable[[dict], None], trace: list[dict],
                           decisions: dict[str, str] | None = None,
-                          ) -> tuple[list, list[dict], int]:
+                          ) -> tuple[list, list[dict], int, list[dict]]:
     """把快照变成「可以继续跑」的状态：补齐尾部调用 + 回填 trace。
 
-    Returns: `(messages, steps, start_iter)` —— `start_iter` 是**下一个**轮次号（0 基）。
+    Returns: `(messages, steps, start_iter, executed)` —— `start_iter` 是**下一个**轮次号
+    （0 基）；`executed` 是**本次真的跑过的那些行**（`interrupted` 重放 + `awaiting`
+    批准这两支），**按执行顺序**。
+
+    ## 🔴 `executed` 为什么必须回给调用方（用户 2026-09-28 报的那个 bug）
+
+    `awaiting` 被批准的那次调用是在**这里**跑掉的，而这里在 `run_agent` 的主循环
+    **之外**。于是 `K3′·await`（挂起判据）在主循环里的那个调用点**覆盖不到它** ——
+    后果是一整条真实链路静默走错：模型调 `crawl_run`（`needs_approval=True`
+    ⇒ 必然走人工确认）⇒ 用户点批准 ⇒ 采集真的起来了 ⇒ 这里拿到结果 ⇒
+    **没人看这一步是不是「调完要等」** ⇒ 直接进下一轮 ⇒ 模型按工具返回的原话
+    回一句「已开始采集，稍后自己去看」⇒ 任务落 `completed`。
+
+    这正是本批要消灭的那个症状，而它**只在「批准」这条路上复发**：
+    不经确认的调用在主循环里、K3′ 照常判。⇒ `run_agent` 必须拿着 `executed`
+    在进主循环前**再判一次**（见那边 `K3′·await（恢复入口）` 那段）。
+    ⛔ 别改成「在这里就地挂起」：本函数没有 `store`/`task_id`（它是纯变换），
+    而落三列 + 抛 `_Paused` 需要它们。
 
     ## 补什么，为什么
 
@@ -803,6 +824,8 @@ async def _prepare_resume(payload: dict, specs: list[ToolSpec], ctx: ToolCtx,
     steps = [dict(r) for r in raw_steps if isinstance(r, dict)]
 
     missing = _missing_rows(messages, steps)
+    #: 本次**真的执行过**的行（见 docstring：调用方要拿它补判 K3′·await）。
+    executed: list[dict] = []
 
     for row in steps:
         if row.get("state") == STEP_DONE:
@@ -820,6 +843,7 @@ async def _prepare_resume(payload: dict, specs: list[ToolSpec], ctx: ToolCtx,
             row["state"], row["out_final"] = STEP_DONE, out
             row["ok"], row["elapsed_ms"] = ok, elapsed_ms
             _append_trace(trace, row)
+            executed.append(row)
         elif state == STEP_AWAITING:
             # 🆕 HITL：这一步停下来的原因是**等人点头**，所以下一步完全取决于那个决定。
             decided = (decisions or {}).get(str(row.get("decision_id") or ""), "")
@@ -831,6 +855,10 @@ async def _prepare_resume(payload: dict, specs: list[ToolSpec], ctx: ToolCtx,
                 row["state"], row["out_final"] = STEP_DONE, out
                 row["ok"], row["elapsed_ms"] = ok, elapsed_ms
                 _append_trace(trace, row)
+                # 🔴 这一行是**用户刚点头批准的那一次调用**，也是 `crawl_run`
+                # （`needs_approval=True`）在真实链路上**唯一**的到达方式 ⇒
+                # 必须回给调用方补判挂起（见 `executed` 的 docstring）。
+                executed.append(row)
             elif decided == DECISION_REJECTED:
                 out = f"工具 {name} {_MSG_REJECTED}"
                 # 🔴 落 `skipped`（=「已定：不执行」）而不是留在 `awaiting`：
@@ -849,7 +877,7 @@ async def _prepare_resume(payload: dict, specs: list[ToolSpec], ctx: ToolCtx,
             row["state"] = STEP_SKIPPED
         messages.append(ToolMessage(content=out, tool_call_id=tid, name=name))
 
-    return messages, steps, max(0, int(payload.get("iters") or 0))
+    return messages, steps, max(0, int(payload.get("iters") or 0)), executed
 
 
 def _note_gone_tools(messages: list, prior_names: list, live_names: list[str]) -> None:
@@ -876,6 +904,90 @@ def _note_gone_tools(messages: list, prior_names: list, live_names: list[str]) -
         + "、".join(f"`{n}`" for n in gone)
         + "\n本任务被暂停过，恢复时上述工具已从本空间的可用集合中移除（被停用或配置变更）。"
           "**不要再调用它们**；若此前的调用结果提到过它们，以本条为准。"))
+
+
+def _note_awaited(messages: list, outcome: dict | None) -> None:
+    """恢复时**如实告诉模型**：它挂起等的那件事最后怎么了。
+
+    ## 🔴 为什么必须说，而且必须**逐档如实**
+
+    挂起前模型收到的最后一句是 `_crawl_run` 写的「抓取在**后台**进行、不等它抓完」。
+    不讲结果就唤醒 ⇒ 模型**凭空猜**，而它几乎必然猜「抓完了」，然后基于一份
+    **不存在的采集结果**做分析 —— 那比现状（诚实地没等）坏得多：现状至少是
+    「没做」，那是「编了一个」。同 `_crawl_run` handler 里那条「绝不把失败说成成功」。
+
+    | `outcome` | 注入的要点 |
+    |---|---|
+    | `success` | 已完成：抓取 N 条、产出 M 条，数据已入库（给了目标表就说表名）|
+    | `partial` | 已完成但**不完整**（漏抓 / 有失败页）：N / M |
+    | `empty` | 已完成但**本轮 0 产出** |
+    | `error` | **失败**：`<error 原文>` |
+    | `cancelled` | 被**终止** |
+    | `unknown`（超期 / 用户点了「不等了」）| 在你等的时限内**没有结束，状态未知**；⛔ 不要假定它已完成、也不要假定它没发生 |
+
+    ## 🔴 它**不替模型做主张**
+
+    不自动分析、不自动重试采集、不自动换源 —— 只把事实交代清楚，下一轮由模型自己
+    决定（同 `pending` 行不替模型补跑那条纪律）。唯一带指令性的一句是「别重发同一轮
+    采集」，因为重发**会再烧一次不可撤销的当日配额**，而那件事模型从上下文里看不出来。
+
+    ## ⚠️ 拼进第一条 System message，不新增一条
+
+    与 `_note_gone_tools` 同一个理由（多 system message 在各家 OpenAI 兼容网关上
+    接受度不一），且同样**没有 outcome 时一个字符都不加** —— 普通恢复（点「恢复」/
+    人工决定之后）出来的请求体必须与从未暂停过的那一轮越像越好。
+    """
+    if not outcome or not messages or not isinstance(messages[0], SystemMessage):
+        return
+    kind = str(outcome.get("kind") or "")
+    ref = str(outcome.get("ref") or "")
+    state = str(outcome.get("outcome") or "")
+    reason = str(outcome.get("reason") or "")
+    detail = outcome.get("detail") if isinstance(outcome.get("detail"), dict) else {}
+    d = detail or {}
+    who = f"（{kind} `{ref}`）" if ref else f"（{kind}）"
+
+    if state == "success":
+        head = (f"✅ 你等的采集任务{who}**已经跑完**：本轮抓取 {d.get('fetched', 0)} 条、"
+                f"产出 {d.get('produced', 0)} 条。")
+    elif state == "partial":
+        head = (f"✅ 你等的采集任务{who}**已经跑完，但不完整**"
+                f"（有页面失败）：抓取 {d.get('fetched', 0)} 条、产出 {d.get('produced', 0)} 条。")
+    elif state == "empty":
+        head = (f"✅ 你等的采集任务{who}**已经跑完，但本轮 0 产出**"
+                f"（可能是源上没有新内容，或全部重复）。")
+    elif state == "error":
+        head = (f"❌ 你等的采集任务{who}**失败了**：{d.get('error') or '（没有给出原因）'}")
+    elif state == "cancelled":
+        head = f"⛔ 你等的采集任务{who}**被终止了**（没有跑完）。"
+    else:
+        # 🔴 超期 / 用户点了「不等了」。**这一档最不能说错**：它唯一的诚实表述是
+        # 「不知道」，而模型倾向于把它读成「应该做完了吧」。
+        head = (f"⚠️ 你等的采集任务{who}**在你等待的时限内没有结束，它现在的状态未知**"
+                + ("（用户选择了不再等待）" if reason == "user_skip" else "（已超过等待时限）")
+                + "。")
+
+    tail = ""
+    if state in ("success", "partial", "empty") and d.get("target_table"):
+        tail += f" 数据已写入 `{d['target_table']}`。"
+    elif state in ("success", "partial", "empty") and ref and d.get("produced"):
+        # 🆕 没落库的那一支（用户 2026-09-28 点头要）：源配成 `mode=none/file` 时，
+        # 这一轮的明细**只存在于快照里**，而问答面只查业务库 ⇒ 不点名的话模型会
+        # 顺着"已经跑完"往下编，或者干巴巴地回一句"请去爬虫界面看"
+        # （那正是 `crawl_run_snapshot` 这个工具存在的理由）。
+        # 三个守卫缺一不可：`ref` 空 ⇒ 拼不出 run_id（工具根本没法用）；
+        # `produced` 为 0（**含 `empty` 档，它必然为 0**）⇒ ⛔ 不能请模型去读一份空快照
+        # （白跑一次，还会在正文里写"没有数据"）；`elif` ⇒ 与上一支**互斥**
+        # （⛔ 绝不许出现"既说已写入表、又说没落库"这种自相矛盾的恢复正文）。
+        tail += (f" 本轮数据**没有落库**（该采集源配置为只留存快照）；"
+                 f"可用 `crawl_run_snapshot` 读这一轮的明细（run_id={ref}）。")
+    if state in ("error", "cancelled", "unknown"):
+        tail += " **不要假定它已经完成，也不要假定它没有发生。**"
+    tail += ("请基于以上事实继续完成用户的请求。⛔ 不要重新发起同一轮采集"
+             "（那会再消耗一次不可撤销的当日配额），也不要假装拿到过还没拿到的数据。")
+
+    messages[0] = SystemMessage(content=str(messages[0].content or "") + (
+        "\n\n## ⏳ 任务恢复：你等的采集任务有结果了\n" + head + tail))
 
 
 def _append_trace(trace: list[dict], row: dict) -> None:
@@ -1073,7 +1185,97 @@ async def _stop_for_approval(store, task_id: str, tc: ToolCall, row: dict) -> No
             f"无法为工具 {name} 创建人工确认请求，已按安全默认中止本次调用")
     row["decision_id"] = str(dec["id"])
     row["state"] = STEP_AWAITING
-    control.raise_for_approval()
+    # 🔴 把 `decision_id` 一并交给信号（`ref`）：站内通知的幂等键是
+    # `approval:<decision_id>`，⛔ 只按 `task_id` 去重会把**第二次**请求确认整个
+    # 吃掉（同一任务可以多次撞这道闸门，见上面 `_MSG_REJECTED` 那句）。
+    # ⚠️ 必须用**刚落库的那一行的** id（`dec["id"]`），不是 `row["decision_id"]`
+    # 之外的任何东西：这个值就是用户的批准/拒绝将要指向的那条行。
+    control.raise_for_approval(row["decision_id"])
+
+
+def _await_ref_of(specs: list[ToolSpec], row: dict) -> tuple[str, str]:
+    """这一行 `steps` 要不要挂起 ⇒ `(事件种类, ref)`；不等就回 `("", "")`。
+
+    🔴 **判据全部从注册表读出来**（`spec.awaits_event` / `spec.await_ref_of`），
+    ⛔ 这里不许出现 `if row["tool"] == "crawl_run"` —— 与 `replayable` /
+    `needs_approval` / `write_op` 同一族纪律：新工具套用同一套准入时，判据要能
+    **逐条从注册表读出来**，而不是散在循环里的特例。
+
+    ⚠️ 四个「不等」的条件，每一个都对应一种**真会发生**的情形：
+
+    | 条件 | 为什么 |
+    |---|---|
+    | 工具不在注册表里 / `awaits_event` 为空 | 这是绝大多数工具 |
+    | 这一步**没成功**（`ok` 为假） | 失败文案里没有那个标记 ⇒ ref 恒空；而「调用失败」本身就不该让任务挂起 |
+    | 取不到 ref | `crawl_run` 的三个「说不清」出口（格式不认识 / 状态不是 started / 没给 run_id）⇒ 没有可等的东西 |
+    | `await_ref_of` 自己抛了 | 工具方的纯函数写错了 ⇒ 记 warning 当「不等」，⛔ 不能让整轮问答 500 |
+
+    最后一个条件（空 ref = 不等）是**有意的**：它让「端点没回 run_id」这种情况
+    退化成今天的行为（如实告诉用户去采集界面看），而不是挂起等一个空 id
+    直到 deadline 才醒。
+    """
+    if not row.get("ok"):
+        return "", ""
+    spec = next((s for s in specs if s.name == str(row.get("tool") or "")), None)
+    if spec is None or not spec.awaits_event or spec.await_ref_of is None:
+        return "", ""
+    try:
+        ref = str(spec.await_ref_of(str(row.get("out_final") or "")) or "").strip()
+    except Exception as e:  # noqa: BLE001 —— 见 docstring：纯函数写错了也不该致命
+        logger.warning(f"[agent] 工具 {spec.name} 的 await_ref_of 抛异常，本次不挂起：{e}")
+        return "", ""
+    if not ref:
+        return "", ""
+    return spec.awaits_event, ref
+
+
+async def _suspend_for_await(store, task_id: str, specs: list[ToolSpec],
+                             round_rows: list[dict]) -> None:
+    """**K3′·await**：本轮有「调完要等」的工具成功返回 ⇒ 挂起。**没等到才是正常返回**。
+
+    ## 🔴 为什么在**结果拿到之后**（K3′），不是发出之前（K1）
+
+    直觉上「等」该发生在调用**之前**（那是最干净的边界），但那是错的：
+    这类工具（`crawl_run`）的语义是「**启动**一件后台的事并秒回一个句柄」，
+    在发出前挂起 = 任务停住、而**采集压根没开始** —— 用户批准之后什么也不会发生。
+
+    ⇒ 判据是「一次成功的调用返回之后、下一轮模型调用之前」。此时那件事已经在跑了。
+
+    ## 🔴 与 `replayable=False` 的组合是**天然正确**的（不是巧合）
+
+    `crawl_run` 是 `replayable=False`（重放 = 再烧一次当日配额）。挂起发生在结果
+    拿到之后 ⇒ 快照里那一步是 `done` ⇒ 恢复时按 `done` 回放**结果文本**，
+    **不会二次调用端点**。⛔ **别为了「让挂起更早发生」把这个点挪到 K1** ——
+    那会让重放真的发生，而它是本批最贵的误伤面（有用例钉着）。
+
+    ## 一轮里调了多个「要等」的工具时，等**第一个**
+
+    一次只能等一件事（这是 `await_kind`/`await_ref` 两列的语义）。等第一个 =
+    等的是**最早启动**的那条采集，而其余几个的 run 也已经真的在跑了
+    （调用都发出去了）—— 唤醒后模型能从上下文里看到它们的 run_id。
+    ⛔ 不做「等全部」：那需要一组 ref，是一次真实的模型扩展，本批不做（登记）。
+
+    ## 顺序是契约（与 `_stop_for_approval` 同一条）
+
+    **先落三列**（`store.set_awaited`）**再抛**（`control.raise_for_await`）：`_Paused`
+    一抛 `run_agent` 立刻落快照并返回 —— 之后再补就来不及了，而缺这三列的后果是
+    收敛器永远扫不到这条任务（它按 `await_ref` 去问 probe），任务**永久挂在那里**。
+    """
+    for row in round_rows:
+        kind, ref = _await_ref_of(specs, row)
+        if not kind:
+            continue
+        deadline = task_store.now() + timedelta(seconds=settings.agent_await_deadline_s)
+        await asyncio.to_thread(store.set_awaited, task_id,
+                                kind=kind, ref=ref, deadline=deadline)
+        # 🔴 失败也要往下走（`set_awaited` 吞异常只记日志）：挂起这件事本身仍然
+        # 是对的 —— 让模型在没等到采集的情况下继续编，比「任务挂住但没人唤醒」
+        # （deadline 到点照样会醒）更坏。
+        logger.info(f"[agent] 任务 {task_id} 挂起等 {kind}:{ref}（截止 {deadline}）")
+        # ⚠️ **永不返回**（`raise_for_await` 抛 `_Paused`）⇒ 它同时结束循环与整个函数，
+        # 所以这里没有 `break` 也没有末尾的 `return` —— ⛔ 别为了「看起来对称」补一个，
+        # 那会让「它其实会返回」变成读代码的人的一个合理假设（而那正是挂起点会漂的地方）。
+        control.raise_for_await()
 
 
 # ═══════════════════════════════════════════════════════════
@@ -1084,7 +1286,8 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                     history: list[tuple[str, str]] | None = None,
                     on_event: Callable[[dict], None] | None = None,
                     store=None, task_id: str = "",
-                    resume_from: dict | None = None) -> dict:
+                    resume_from: dict | None = None,
+                    await_outcome: dict | None = None) -> dict:
     """跑完一轮智能调度，返回最终结果 dict。
 
     Args:
@@ -1102,6 +1305,15 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         store: 任务 store（🆕 阶段 2）。**给了才是「可暂停的任务」**，没给
             ⇒ 与阶段 1 逐字同路径（下面所有控制面读取都是 no-op）。
         task_id: 任务行 id。空串 ⇒ 同上（建行失败时的降级路径就走这条）。
+        await_outcome: 🆕 这一次恢复是**等到了那件事**之后被唤醒的 ⇒ 该往模型上下文里
+            注入一条如实的正文（见 `_note_awaited` 的那张表）。`None`（默认）= 普通恢复
+            （用户点「恢复」/ 人工决定之后），模型看到的东西与从前一字不差。
+
+            🔴 **它只在 `resume_from` 也给了时才有意义**，而且**只能由
+            `runner.begin_awaited` 传进来** —— 那是 `waiting_event` 唯一的出口
+            （另外两把 CAS 的谓词都取不到那种状态），所以「被唤醒」这件事
+            **不可能**在缺 outcome 的情况下发生。⛔ 别给它一个「不知道就留空」的
+            默认语义：一条不讲结果的唤醒会让模型基于**不存在的采集结果**编下去。
         resume_from: 🆕 **断点快照的 payload**（`_snapshot_payload` 的产物）。给了就是
             **恢复一次被暂停的任务**，而不是新开一轮：
 
@@ -1133,6 +1345,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     | K1 | **每个工具调用之前** | 还没发出去的调用（零副作用） |
     | K2 | 调用**进行中**（`_race_tool_call`） | 🔴 用户要的「调用中暂停」 |
     | K3 | 工具返回**之后** | 结果已拿到才停 ⇒ 快照里这条是 `done`，恢复时不必重跑 |
+    | **K3′·await** | 🆕 **一整轮工具跑完之后**（`_suspend_for_await`） | 调了 `awaits_event` 的工具并拿到句柄 ⇒ 挂起等那件事（`waiting_event`）|
     | **K3′** | 模型返回**之后**（仅退化路径，见 `break` 前那段注释） | 🆕 模型调用期间点的暂停在这里才落地 |
     | **K1′** | 🆕 **K1 之后、调用之前**（`_stop_for_approval`） | 人工确认闸门（HITL）：`needs_approval` 的工具在这里停下来等人点头 |
 
@@ -1182,6 +1395,10 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     # （`store`/`task_id` 为空时读不了）—— 放到底下去就是一条只在恢复路径上触发的
     # `UnboundLocalError`。
     controllable = bool(task_id and store is not None)
+    #: 恢复时**在本函数主循环之外**真跑过的那些行（`_prepare_resume` 的 `interrupted`
+    #: 重放 + `awaiting` 批准两支）。非恢复路径恒为空 ⇒ 下面那道
+    #: `K3′·await（恢复入口）` 是纯 no-op。
+    resumed: list[dict] = []
     if resume_from is not None:
         # 🆕 HITL：快照里的 `awaiting` 行要靠人的决定才能处置（批准 ⇒ 执行 /
         # 拒绝 ⇒ 换条路）。⚠️ 读失败**不抛**（`decision_statuses` 返回空 dict）——
@@ -1192,9 +1409,13 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 🆕 恢复：上下文、记账、起始轮次全部来自快照。`_prepare_resume` 会在结构不合法时
         # 抛 `SnapshotCorrupt` —— 那时我们**还没有**发起任何模型请求（这个位置在
         # `_stream_round` 之前），正是 fail-closed 要保证的事情。
-        messages, steps, start_iter = await _prepare_resume(
+        messages, steps, start_iter, resumed = await _prepare_resume(
             resume_from, specs, ctx, emit, trace, decisions)
         _note_gone_tools(messages, resume_from.get("tool_names") or [], tool_names)
+        # 🆕 挂起唤醒：告诉模型它等的那件事最后怎么了（⛔ 不给就说 = 让它凭空猜，
+        # 而它必然猜「抓完了」）。两处**都是往第一条 System message 上拼**，
+        # 顺序无所谓 —— 它们是两件独立的事，谁也不依赖谁。
+        _note_awaited(messages, await_outcome)
         # 🆕 暂停前那几轮的正文**只在快照里**（暂停那一轮不落 `agent_turns` 行 ——
         # 只有恢复跑完才写一行，见 `runner.py` 的 `if not signal.hit`）⇒ 不接过来
         # 就等于「恢复过的轮次前面几轮永远没有解释」。
@@ -1243,7 +1464,12 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                 messages.append(AIMessage(content=a))
         messages.append(HumanMessage(content=question))
 
-    iters = 0
+    # 🔴 `start_iter` 而不是 `0`：恢复路径上**主循环一进去就会**把它改成 `i + 1`，
+    # 但在那之前还可能停一次（下面 `K3′·await（恢复入口）`），而 `_Paused` 处理器
+    # 落快照时带的就是这个 `iters` ⇒ 写 `0` 等于**把轮次号清零**，
+    # 界面上那条「第 0 轮被平台中断」与真实进度对不上。
+    # 非恢复路径 `start_iter == 0` ⇒ 与改动前逐字一致。
+    iters = start_iter
     answer = ""
     unfinished = ""
     max_iters = max(1, int(settings.agent_max_iters))
@@ -1257,6 +1483,17 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     # ⚠️ `controllable` 已在**恢复分支之前**定义（那里要用它决定读不读人工决定）。
 
     try:
+        # ── K3′·await（**恢复入口**）：刚刚在 `_prepare_resume` 里真跑过的那一步 ──
+        # 🔴 主循环里那一处判据**盖不到这里** —— 被批准的那次调用跑在主循环**之外**，
+        # 而它正是 `crawl_run`（`needs_approval=True` ⇒ 必然走人工确认）在真实链路上
+        # **唯一**的到达方式。漏了这一道，「用户点批准 ⇒ 采集刚起来 ⇒ 任务立刻
+        # `completed`」那条路必然复发（用户 2026-09-28 报的正是它）。
+        # 详见 `_prepare_resume` 的 docstring。
+        # ⚠️ 位置在 `async with asyncio.timeout(...)` **之前**：这不是「跑一轮」，
+        # 而是补判上一次暂停之前那一步的后果 —— 套进超时里等于把用户的批准
+        # 也计进本轮预算，且超时会把一次**已经发生**的挂起改写成降级答案。
+        if controllable:
+            await _suspend_for_await(store, task_id, specs, resumed)
         async with asyncio.timeout(total_timeout):
             for i in range(start_iter, max_iters):
                 iters = i + 1
@@ -1384,6 +1621,16 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                 # 往往是同一件事，但**面板要的是"这一轮想干什么"**，而触顶文案是
                 # 平台的话、不是模型的话。
                 _note_round(rounds, i, content)
+                # ── K3′·await：本轮若调了「调完要等」的工具并拿到了句柄 ⇒ 挂起 ──
+                # 🔴 位置在**本轮全部跑完、轮次说明也记完之后**，不是单个 slot 之后：
+                # 这样快照里本轮每一行都是 `done`（没有半截的 `pending`），恢复时
+                # 一条都不用重跑；而轮次说明也已经在 `rounds` 里了（否则这一轮的
+                # 「我想干什么」会永久缺失，而 `_Paused` 的补记只覆盖被中断的那一轮）。
+                # 🔴 它必须在 K3 的 `raise_if_requested` **之后**：用户明确要暂停时，
+                # 停成 `paused`（可点「恢复」直接继续）比停成 `waiting_event`
+                # （要先等采集跑完）更贴合他的意图。
+                if controllable:
+                    await _suspend_for_await(store, task_id, specs, round_rows)
             else:
                 unfinished = (
                     f"已达到最大工具调用轮次（{max_iters} 轮）仍未得出结论。"
@@ -1427,6 +1674,12 @@ async def run_agent(question: str, ctx: ToolCtx, *,
             unfinished = "任务已被终止。"
         elif p.kind == control.KIND_APPROVAL:
             unfinished = "任务在等待人工确认，批准后会从断点继续。"
+        elif p.kind == control.KIND_AWAIT:
+            # 🆕 四档文案**必须分开**（与上面那条注释同一个理由）：这一档用户能做
+            # 的事既不是「恢复」也不是「批准」，而是**等**（或点「不等了，现在就继续」）。
+            # ⚠️ 与 `runner._emit_terminal` 那句逐字一致 —— 两处写的是同一件事，
+            # 而它们**都会**出现在界面上（这里进 `unfinished` 列，那里进 SSE 的 `text`）。
+            unfinished = "任务正在等待采集完成，采集结束后会自动继续。"
         else:
             unfinished = "任务已暂停，可以恢复继续。"
         paused_kind = p.kind

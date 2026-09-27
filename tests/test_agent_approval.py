@@ -147,12 +147,19 @@ class _FakeStore:
         self.checkpoints: list[dict] = []
         self.added: list[dict] = []
         self.status_reads = 0
+        #: 🆕 挂起唤醒批：批准一个 `awaits_event` 工具之后要落「在等什么」三列。
+        self.await_rows: list[dict] = []
 
     def control_of(self, task_id: str) -> str:
         return self.req
 
     def save_checkpoint(self, task_id: str, payload: dict) -> bool:
         self.checkpoints.append(payload)
+        return True
+
+    def set_awaited(self, task_id: str, *, kind: str, ref: str, deadline) -> bool:
+        self.await_rows.append({"task_id": task_id, "kind": kind, "ref": ref,
+                                "deadline": deadline})
         return True
 
     def add_decision(self, task_id: str, *, tool: str, args: dict) -> dict | None:
@@ -800,7 +807,8 @@ def _body_handed_over(monkeypatch):
     """
     started: list[str] = []
 
-    async def _stub(job, task_id, emit, payload, lease):
+    async def _stub(job, task_id, emit, payload, lease,
+                       await_outcome=None):
         started.append(task_id)
         await lease.release()
 
@@ -1134,12 +1142,25 @@ async def test_crawl_run_is_not_sent_until_someone_approves(
     payload = store.ckpt
     llm2 = _ScriptedLLM([_say("好，已经在跑了。")])
 
-    await _resume(env, store, llm2, [CRAWL_RUN], payload)
+    out2 = await _resume(env, store, llm2, [CRAWL_RUN], payload)
 
     assert len(calls) == 1, f"批准之后应当恰好打一次，实得 {calls}"
     assert (calls[0]["method"], calls[0]["url"].split("/api/v1")[-1]) == (
         "POST", "/crawl/sources/src_abc/run"), calls[0]
     assert calls[0]["headers"][loopback_header()] == "crawl_run", calls[0]
+
+    # 🆕 挂起唤醒批：批准之后**必须挂起去等那轮采集**，而不是"接着往下跑"。
+    # 🔴 这一段是本文件里**唯一**用真 `CRAWL_RUN`（真闸门 + 真 handler + 真
+    # `_crawl_run_ref` 解析）跑完整条「批准 ⇒ 挂起」链路的地方，
+    # 而它正是用户报的那个 bug 的真实形态。逐条判据与变异见
+    # `test_agent_await_event.py::test_a12_an_approved_await_tool_suspends_on_the_resume_entry`。
+    assert out2["paused"] is True and out2["pause_kind"] == control.KIND_AWAIT, (
+        f"批准后落成了 {out2['pause_kind']!r} —— 采集才刚在后台开始跑，"
+        "任务却已经往下走了（界面会立刻显示「任务已完成」）")
+    assert llm2.calls == 0, "挂起发生在进主循环之前 ⇒ 不该有任何一次模型调用"
+    assert store.await_rows and store.await_rows[-1]["ref"] == "77", (
+        f"没有把「在等哪条采集」落库（{store.await_rows}）—— 收敛器扫不到这条任务，"
+        "它会一直挂在等待态直到超期")
 
 
 def loopback_header() -> str:

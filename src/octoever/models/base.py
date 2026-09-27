@@ -249,3 +249,16 @@ def init_meta_db() -> None:
             f"⚠️ cost_records 补 cached_tokens 失败（不影响启动；但缺列时**整个成本模块"
             f"读写全停**：每一笔成本都记不进去、成本页 500、**预算告警与 limit_action=block"
             f" 自动停用会静默停摆**。写侧无兜底，见 docs/cost-cache-token-design.md §7）: {e}")
+    # user_notifications 建表（站内通知收件箱）。
+    # 🔴 缺表的后果要写清楚：**写侧静默丢行**（`_write_inbox` 的兜底是 warning 不抛，
+    #    那是**刻意的** —— 通知是支线，绝不能带崩终局落库），读侧端点 500。
+    #    合起来就是「铃铛永远不亮、也不报错」—— 而站内收件箱是**唯一一条不需要用户
+    #    配任何渠道**的通道（站外推送没配渠道时实际收不到，见 alerts/task_notice.py）。
+    try:
+        from .utilities import ensure_user_notifications_table
+        ensure_user_notifications_table(engine)
+    except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
+        logger.warning(
+            f"⚠️ user_notifications 建表失败（不影响启动；但**站内通知整条通道失效**："
+            f"写侧静默丢行、读侧 500 ⇒ 铃铛永远不亮且不报错。而它是唯一不需要用户"
+            f"配渠道的通道）: {e}")

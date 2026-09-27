@@ -152,6 +152,52 @@ class ToolSpec:
             ⚠️ **改这个字段 = 改安全边界。** 往 `WRITE_OPS` 里加一个取值，或给一个
             已装配的写工具换 `write_op`，都要重新过评审
             （`docs/agent-write-tools-design.md` §8 / §12）。
+        awaits_event: 🆕 挂起唤醒批 —— **调完我之后，任务要停下等一件事**。
+
+            `""`（默认）= 不等。非空 = **事件种类名**（取值域 =
+            `task_store.AWAIT_KIND_*`，今天只有 `"crawl_run"`），收敛器
+            （`agent/awaiter.py`）据此决定拿什么去问它的 `probe`。
+
+            ## 🔴 挂起点在**结果拿到之后**（K3′），不是发出之前
+
+            直觉上「等」应该发生在调用**之前**（那是最干净的边界），但那是错的：
+            这类工具（`crawl_run`）的语义是「**启动**一件后台的事并秒回一个句柄」，
+            在发出前挂起 = 任务停住、而**采集压根没开始** —— 用户批准之后什么也不会发生。
+
+            所以判据是：**一次成功的工具调用返回之后、下一轮模型调用之前**，
+            若本字段非空且能从结果里取到 ref ⇒ 停。此时「那件事」已经在跑了。
+
+            ## 🔴 与 `replayable=False` 的组合是**天然正确**的（不是巧合）
+
+            `crawl_run` 是 `replayable=False`（重放 = 再烧一次当日配额）。挂起发生在
+            **结果拿到之后** ⇒ 快照里那一步是 `done` ⇒ 恢复时按 `done` 回放**结果文本**，
+            **不会二次调用端点**。⇒ 「不可重放」与「可挂起等待」在这里不冲突。
+            ⚠️ 但这条组合**必须有用例钉住**（`tests/test_agent_await_event.py`）：它正是
+            本批最贵的误伤面 —— 一旦挂起点被挪到 K1，重放就会真的发生。
+            ⛔ **别为了「让挂起更早发生」把它挪到 K1。**
+
+            ⚠️ **它只在「有任务行」时生效**（同 `needs_approval`）：任务行建不出来时
+            走降级路径（`task_id=""`）⇒ 没有人能唤醒它 ⇒ 标了也等于没标。
+        await_ref_of: 从**工具返回的文本**里取 ref 的**纯函数**（`str -> str`）。
+            `crawl_run` 是 `tools.py::_crawl_run_ref`（认它自己写下的那段 `run_id=`）。
+
+            ⚠️ **为什么读文本、不读端点返回的 JSON**：`ToolSpec.handler` 的契约是
+            `async (args, ctx) -> str`，**JSON 对象根本不过这条边界**（`_crawl_run`
+            在 handler 内部就把它写成了给模型看的中文）。想拿到那个 dict，要么改
+            handler 契约（波及每一个内置工具 + MCP 适配器），要么在 `loopback` 里
+            开一个隐式旁路（比文本耦合更坏）。⇒ **取文本**，代价是**工具必须把自己的
+            ref 写成可机械认出的形状**：`crawl_run` 让生产侧与消费侧共用
+            `tools.py::_AWAIT_REF_TAG` 一个常量，两处就在**同一个文件里挨着**。
+
+            🔴 **必须是声明在注册表里的性质，⛔ 不许在循环里写
+            `if spec.name == "crawl_run"`** —— 与 `replayable` / `needs_approval` /
+            `write_op` 同一族：新工具套用同一套准入时，判据要能**逐条从注册表读出来**，
+            而不是散在循环里的特例（`test_registry_write_tools_all_pass_the_approval_gate`
+            就是按这个形状写的）。
+
+            ⚠️ **取到空串 = 这一次不挂起**（端点没给 run_id / 这次调用失败了 ⇒ 没有可等
+            的东西），而不是「挂起等一个空 id」——后者会让任务干等到 deadline 才醒。
+            ⚠️ 因此**它天然对失败调用免疫**：失败文案里没有那个标记，ref 恒为空。
     """
 
     name: str
@@ -166,6 +212,13 @@ class ToolSpec:
     replayable: bool = False
     needs_approval: bool = False
     write_op: str = ""
+    # 🆕 挂起唤醒批 —— 🔴 **新字段一律追加在最后**：`ToolSpec` 有 11 个字段，
+    # 但**位置传参**并非不可能（`mcp_ext/loader.py` 也造这个对象）。插在中间会让
+    # 一个位置调用方的第 N 个实参静默落到别的字段上 —— 而 `write_op` 恰好在末尾，
+    # 被顶掉的表现是「那个工具突然不再是写工具、装配闸门第二把钥匙失效」，
+    # 一声不响。这条纪律对新字段永远适用，不是本次的偶然。
+    awaits_event: str = ""
+    await_ref_of: Callable[[str], str] | None = None
 
     def to_llm_tool(self) -> dict:
         """转成 LangChain `bind_tools(...)` 认的 OpenAI function 形态。
