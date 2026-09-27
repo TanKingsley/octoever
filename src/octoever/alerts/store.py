@@ -20,6 +20,14 @@ logger = logging.getLogger(__name__)
 _AUDIENCES = ("tenant", "user")
 _SUB_TARGET_TYPES = ("rule", "source", "cost_model")
 
+# 巡检规则行的「防改写」字段（见 `AlertStore._protect_patrol_fields`）：
+# 这 6 项合起来决定一行**会不会按任务触发**，所以对巡检行一律保留原值；渠道/启停/名字照常可改。
+_PATROL_PROTECTED_FIELDS = frozenset({
+    "trigger_type", "trigger_config",
+    "conditions", "condition_groups",
+    "scope_type", "scope_config",
+})
+
 # 个人邮件实例只能覆盖的键；其余 SMTP 字段一律取租户级实例（见设计 §4 约束 5）
 _PERSONAL_EMAIL_OVERRIDE_KEYS = ("to_addrs",)
 _PERSONAL_EMAIL_TENANT_KEYS = ("smtp_host", "smtp_port", "username", "password", "from_addr")
@@ -57,6 +65,19 @@ def _channel_id(tenant_id: str, ch_type: str, owner_user_id: str = "") -> str:
     三段拼接口径与迁移 b1c2d3e4f5a6 的回填 SQL **逐字一致**，两边算出的 id 相同。
     """
     return _hash_id(f"{tenant_id}|{ch_type}|{owner_user_id}")
+
+
+def _patrol_rule_id(tenant_id: str, kind: str) -> str:
+    """巡检规则行的 id —— **确定性**（照 `_ensure_default_templates` 的写法：拌 tenant +
+    字面 `seed` 而非时间戳）。
+
+    🔴 三个理由，缺一不可：
+    ① `alert_rules.id` 是**全库单列主键**，不拌 tenant 两个租户就撞；
+    ② 确定性 ⇒ 同一租户无论补种多少次都落到同一行（幂等，不会攒出第二、第三行）；
+    ③ 别用 `_hash_id(f"{tenant}|{kind}|{_now()}")`（照 `create_rule` 的写法）：巡检是
+       **逐租户循环**的，同一秒里多个租户都在补种，时间戳拌进去只会让幂等失效。
+    """
+    return _hash_id(f"patrol|{tenant_id}|{kind}|seed")
 
 
 def _now() -> str:
@@ -777,7 +798,10 @@ class AlertStore:
             # 🔴 owner 也要拌进 hash：不拌的话，**两个用户在同一秒建一条同名规则**会算出
             # 同一个 id，第二个人的规则会把第一个人的**顶掉**（主键相同 = UPDATE 语义）。
             # 存量 id 不回填 —— `_hash_id` 只用于新建，老规则 id 保持原样即可。
-            rule.id = _hash_id(f"{rule.owner_user_id or ''}|{rule.name}|{_now()}")
+            # 🔴 **tenant_id 同样必须拌**：`alert_rules.id` 是**全库单列主键**，不拌 tenant 的话
+            # 「两个租户在同一秒建同名规则」会撞主键 —— `_channel_id` 与
+            # `_ensure_default_templates` 一直都是这么写的，只有这一处漏了。
+            rule.id = _hash_id(f"{self._tenant_id}|{rule.owner_user_id or ''}|{rule.name}|{_now()}")
         rule.created_at = rule.created_at or _now()
         rule.updated_at = _now()
         if not rule.sort_order:
@@ -837,6 +861,9 @@ class AlertStore:
             ).first()
             if not row:
                 return None
+            # 🔴 过滤结果**同时**喂 DB 与下面的内存镜像 —— 只过滤一边会让「重启用例绿、
+            # 真机行为照旧」：镜像里那条规则仍是坏的，而 `check_and_trigger` 读的就是镜像。
+            data = self._protect_patrol_fields(row.trigger_type, data)
             for k, v in data.items():
                 if k in allowed and hasattr(row, k):
                     setattr(row, k, v)
@@ -857,6 +884,33 @@ class AlertStore:
                 rule.updated_at = _now()
                 return rule
         return None
+
+    @staticmethod
+    def _protect_patrol_fields(trigger_type: str, data: dict) -> dict:
+        """巡检规则行：**静默保留**那几项能让它变成「任务失败就发」的字段。
+
+        ### 拦的是什么
+
+        规则编辑器（`frontend-extraction/src/views/AlertsView.vue`）保存时会做两件危险的事：
+        ① `body.trigger_type = c.type || 'task_status'` —— 把类型改写成**第一条条件**的类型；
+        ② `_normConds` 给**没有条件**的规则凭空造一条 `{type:'task_status',status:'failed'}`。
+        巡检规则正是"没有条件"的那类，于是租户**点一下「编辑」再「保存」**，它就会变成一条
+        「任务失败 ⇒ 通知全租户」的活规则，且界面上看起来完全正常。
+
+        ### 为什么是静默保留而不是 400
+
+        改渠道是**合法且预期**的操作（决定 1 的「可改」），而前端是把**整份 body** 发上来的
+        —— 它没法只发改动的键。400 会让「可改」变成假的，用户看到的是「保存失败」。
+        所以这里按**字段**收口：要改渠道请便，改不动那几项。
+
+        判据取**库里那一行**的 `trigger_type`（不是 body 里的）—— 否则把
+        `trigger_type` 一起送进来就能自己把护栏拆掉。
+        """
+        from .patrol import PATROL_TRIGGER_TYPES
+
+        if trigger_type not in PATROL_TRIGGER_TYPES:
+            return data
+        return {k: v for k, v in data.items() if k not in _PATROL_PROTECTED_FIELDS}
 
     def delete_rule(self, rule_id: str) -> bool:
         from ..models.base import get_meta_session
@@ -908,6 +962,82 @@ class AlertStore:
             for i, rid in enumerate(rule_ids):
                 if rid in self._rules:
                     self._rules[rid].sort_order = i + 1
+
+    # ── 巡检规则行（惰性补种；配额/外部工具用量这两支的渠道归属）──
+
+    def ensure_patrol_rule(self, kind: str) -> AlertRule | None:
+        """取本租户的巡检规则行；**没有就补种一条**（幂等）。失败返回 `None`（调用方 fail-closed）。
+
+        `kind` 只接受 `patrol.TENANT_PATROL_KINDS`（`quota` / `mcp_quota`）—— 磁盘是平台级，
+        没有规则行，别在这里给它补一条（那会让同一块盘按租户各发一遍）。
+
+        ### 🔴 判据是「逐条存在性」，与 `_ensure_default_templates` 的「整表为空」**刻意相反**
+
+        那边说得很清楚：逐条判的话，管理员删掉的预设下次打开就会**复活**，比没有预设更困惑。
+        这里恰恰要它复活 —— 这条行不是「预设」，它是**巡检的渠道容器**：没了的直接后果不是
+        「用户少了一个可选项」，而是**该租户的配额预警静默失声**（渠道无处可取）。想关掉它请用
+        `enabled`（`_send_patrol_alert` 会尊重停用）。
+
+        ### 🔴 这行为什么按任务触发不了（两道独立闸，缺一不可）
+
+        `alerts/trigger.py::check_and_trigger` 会遍历本租户**每一条**启用的规则，给它喂
+        `ExtractionTask`。所以：
+
+        - `trigger_type` 故意取 `"patrol_quota"` / `"patrol_mcp_quota"` —— **不在**它认识的
+          `task_status/metric/quality/resource` 里 ⇒ `_match_single_cond` 落到 `return False`；
+        - `scope_type` 故意取 `"patrol"` —— **不在** `_match_scope` 认识的 `{all, config, tag}` 里
+          ⇒ 连条件都不用看。
+        - `conditions` / `condition_groups` **必须为空**：这才是真正拦住「任务失败就发」的那道闸
+          —— 上面两道只要有一道被绕开，非空条件就会让规则活过来（前端向导恰好会凭空造一条，
+          所以 `update_rule` 里还有一道 `_protect_patrol_fields` 护栏）。
+
+        ### 播种的渠道取平台现值
+
+        为的是**行为保持不变**（设计稿 §7.2 的存量口径）：改造前该租户收到的就是
+        `crawl_patrol_channels` 里那批渠道。平台串为空就播种成空 —— 那条行仍**可见**
+        （用户能自己去界面上配渠道），只是暂时不发。
+        """
+        from .patrol import (
+            PATROL_KINDS,
+            PATROL_SCOPE_TYPE,
+            TENANT_PATROL_KINDS,
+            platform_patrol_channels,
+        )
+
+        spec = PATROL_KINDS.get(kind)
+        if spec is None or not spec.tenant_level:
+            logger.error("ensure_patrol_rule 只认租户级 kind %s，收到 %r", TENANT_PATROL_KINDS, kind)
+            return None
+
+        self._ensure_loaded()
+        rid = _patrol_rule_id(self._tenant_id, kind)
+        existing = self._rules.get(rid)
+        if existing is not None:
+            return existing
+
+        try:
+            rule = self.create_rule(AlertRule(
+                id=rid, name=spec.name, owner_user_id="", enabled=True,
+                # 排除、非任务的两道闸 —— 见 docstring，别"顺手"改成 task_status / all
+                trigger_type=spec.trigger_type or "", trigger_config={},
+                conditions=[], condition_groups=[],
+                scope_type=PATROL_SCOPE_TYPE, scope_config={},
+                # 平台串是**一支**列表（它不分 kind），播种时原样抄进两条行；此后各改各的
+                channels=platform_patrol_channels(),
+                audience="tenant",          # 与 `_send_patrol_alert` 硬编码的那一支同值
+                notification_template="",   # 消息正文由巡检自己拼（带阈值/用量），不走模板
+                suppress_interval=0, max_notifications=0,     # 巡检不走抑制/静默那一套
+                escalate_threshold=0, escalate_to="",
+            ))
+        except Exception as e:
+            # 建行失败（含并发补种撞主键）**绝不冒泡**：调用方会当成"没有规则行"而跳过本次告警，
+            # 且不写去重键 ⇒ 下一轮重试。照 `_ensure_default_templates` 的吞异常口径。
+            logger.warning("⚠️ 巡检规则补种失败（本轮按无规则处理）: tenant=%s kind=%s: %s: %s",
+                           self._tenant_id, kind, type(e).__name__, e)
+            return None
+        logger.info("🛠 巡检规则补种: tenant=%s kind=%s id=%s channels=%s",
+                    self._tenant_id, kind, rule.id, rule.channels)
+        return rule
 
     # ── 规则模板 CRUD（v0.99）──
     #

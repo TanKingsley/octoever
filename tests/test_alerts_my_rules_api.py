@@ -167,8 +167,13 @@ def test_personal_rule_is_404_on_tenant_rule_endpoints(_users):
     assert an.put(f"/api/v1/alerts/rules/{mine}", json={"enabled": False}).status_code == 404
     # 删除那组的门更高（admin），用 admin 才走得到 404 —— 否则测到的只是角色门的 403
     assert admin.delete(f"/api/v1/alerts/rules/{mine}").status_code == 404
-    # 个人规则不进通用规则的列表
-    assert an.get("/api/v1/alerts/rules").json()["rules"] == []
+    # 个人规则不进通用规则的列表。
+    # ⚠️ 这里**不能**再断言 `== []`：`GET /rules` 现在会顺带为本租户**惰性补种**两条巡检规则行
+    # （配额 / 外部工具用量，见 `alerts/patrol.py`）⇒ 通用列表对任何租户都**恒非空**。
+    # 原意（个人规则不外泄）改成更强的形状：返回的每一条都得是系统巡检行，且 `mine` 不在其中。
+    rules = an.get("/api/v1/alerts/rules").json()["rules"]
+    assert mine not in {r["id"] for r in rules}, rules
+    assert len(rules) == 2 and all(r["is_system"] for r in rules), rules
     # 也没被删掉
     assert len(ed.get("/api/v1/alerts/my-rules").json()["rules"]) == 1
 

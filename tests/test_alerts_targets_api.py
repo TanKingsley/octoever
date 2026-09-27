@@ -367,19 +367,35 @@ def test_extraction_rule_last_is_task_agnostic(_users):
 # ═══════════════════════════════════════════════════════════
 
 def test_patrol_rows_are_visible_but_not_subscribable(_users, monkeypatch):
-    """平台级渠道串（**全角逗号也要认**）；受众硬编码 tenant → 永不发个人。"""
+    """渠道串（**全角逗号也要认**）；受众硬编码 tenant → 永不发个人。
+
+    2026-09-27 改造后这里加了 `mcp_quota` 一行：它一直是 `_send_patrol_alert` 的一支
+    （告警照发、历史照落），但目标屏只列了 quota/disk ⇒ 那条告警在「为什么发给我」这一屏
+    上根本不存在。
+
+    ⚠️ 顺序是 `list_alert_targets` 最后按 `(module, name, event)` 排出来的，**不是** kind 表的
+    顺序：三行同属 `patrol` 模块 ⇒ 按名字排（外 < 抓 < 磁）。加一行会挤进中间来。
+    """
     import octoever.config as _config
     monkeypatch.setattr(_config.settings, "crawl_patrol_channels", "wecom，email", raising=False)
 
     rows = _by_type(_targets(_client("tgt_ana", "analyst"), "wecom"), "patrol")
-    assert [r["event"] for r in rows] == ["quota", "disk"]
+    assert [r["event"] for r in rows] == ["mcp_quota", "quota", "disk"]
     assert all(r["subscribable"] is False for r in rows)
     assert all(r["reaches_me"] == "system" for r in rows)
     assert all(r["subscribed"] is False for r in rows)
-    assert rows[0]["channels"] == ["wecom", "email"], "全角逗号必须被切开"
+    # 两条租户级的渠道是**播种时**从平台串抄来的（所以仍是切的、仍是全角的）；磁盘那条是现读
+    assert [r["channels"] for r in rows] == [
+        ["wecom", "email"], ["wecom", "email"], ["wecom", "email"],
+    ], "全角逗号必须被切开"
 
 
 def test_patrol_absent_when_channel_not_configured(_users, monkeypatch):
+    """平台串里没有 `wecom` ⇒ 三行都不出（租户级那两条的渠道正是播种时从它抄来的）。
+
+    这条用例单跑时是绿的，与上一条同文件时**依赖 `_users` fixture 给的全新租户**：
+    租户级规则行是惰性补种 + 播种时抄平台现值，所以「换了平台串再读」看到的是**旧渠道**。
+    """
     import octoever.config as _config
     monkeypatch.setattr(_config.settings, "crawl_patrol_channels", "email", raising=False)
     assert _by_type(_targets(_client("tgt_ana", "analyst"), "wecom"), "patrol") == []

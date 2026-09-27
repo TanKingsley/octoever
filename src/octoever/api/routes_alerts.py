@@ -7,6 +7,9 @@ import logging
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..alerts.store import get_alert_store, AlertRule, AlertChannel, AlertHistory
+from ..alerts.patrol import (
+    PATROL_KINDS, PATROL_TRIGGER_TYPES, TENANT_PATROL_KINDS, platform_patrol_channels,
+)
 from ..api.routes_extraction_utils import get_tenant, _require_role, _log
 
 logger = logging.getLogger(__name__)
@@ -286,7 +289,24 @@ async def test_my_channel(channel_type: str, request: Request):
 # （与 `/channels` vs `/my-channels`、`/subscriptions` 同一口径）。
 
 def _rule_payload(r) -> dict:
+    """规则行 → 前端 payload。
+
+    🆕 两个**派生键**（不加列）——巡检规则行（`alerts/patrol.py`）在列表里得说人话：
+
+    - `is_system`：`trigger_type` 落在 `PATROL_TRIGGER_TYPES` 里。前端据此把它标成系统规则
+      并**不再渲染条件编辑器**（那两行的条件由平台维护，界面上改不动、也不该让用户以为能改）。
+    - `trigger_label`：中文名取自 `PATROL_KINDS`。**只在服务端定义一处** —— 前端
+      `typeMap` 里再抄一份就是第二个事实源，必然漂移。
+
+    ⚠️ 别把 `is_system` 当成权限判据：它只是显示提示。真正的护栏在
+    `AlertStore._protect_patrol_fields`（写侧按库里那行的 `trigger_type` 判定）。
+    """
+    from ..alerts.patrol import PATROL_KINDS, PATROL_TRIGGER_TYPES
+
+    spec = next((k for k in PATROL_KINDS.values() if k.trigger_type == r.trigger_type), None)
     return {"id": r.id, "name": r.name, "enabled": r.enabled,
+            "is_system": r.trigger_type in PATROL_TRIGGER_TYPES,
+            "trigger_label": (spec.name if spec else ""),
             "owner_user_id": r.owner_user_id or "",
             "trigger_type": r.trigger_type, "trigger_config": r.trigger_config,
             "channels": r.channels, "audience": r.audience,
@@ -323,9 +343,15 @@ async def list_rules(request: Request):
     ⚠️ 个人规则**不在这里** —— 走 `GET /my-rules`。这不是过滤得太狠：
     通用规则是「全租户都照它发」的公共资产，个人规则是私有的，
     两者在界面上就是两个屏（见 `AlertsView.vue` 的作用域切换）。
+
+    🆕 读之前**惰性补种**两条巡检规则（配额 / 外部工具用量）⇒ 租户一打开这个屏就看得见它们。
+    🔴 补种**刻意放这里**，不放 `store.list_rules`：发送侧 `alerts/trigger.py` 用
+    `list_rules()`（`None`），每次任务状态变化都会多两次存在性查询，而那个屏根本不需要它们。
     """
     _require_role(request, "analyst")
     store = get_alert_store(get_tenant(request))
+    for _kind in TENANT_PATROL_KINDS:
+        store.ensure_patrol_rule(_kind)
     return {"rules": [_rule_payload(r) for r in store.list_rules("")]}
 
 
@@ -834,6 +860,12 @@ def _rule_targets(store, ch: str, subs: set, hist: dict, me: str = "") -> list[d
 
     rows = []
     for r in store.list_rules():
+        # 🔴 **巡检规则行刻意不在这张表里**：它们的呈现（不进任务作用域 / 不可订阅 /
+        # 受众恒 tenant / 渠道逐 kind 取）由 `_patrol_targets` **唯一负责**。两边都出就会在
+        # 这一屏上出现两条同名的行 —— 而这条路径上它的 `module` 会硬写成 "extraction"、
+        # `subscribable` 是 True、条件摘要还会渲染成 `patrol_quota` 那个英文原串。
+        if r.trigger_type in PATROL_TRIGGER_TYPES:
+            continue
         owner = r.owner_user_id or ""
         # 🔴 归属过滤：只出「通用规则」+「我自己的个人规则」。
         # 这张表是 viewer+（v0.98 降的），不过滤就会把**别人私有规则的名字**列给全租户 ——
@@ -983,25 +1015,41 @@ def _cost_targets(tenant: str, ch: str, subs: set) -> list[dict]:
     return rows
 
 
-def _patrol_targets(ch: str) -> list[dict]:
-    """系统巡检（抓取配额 / 磁盘空间）。
+def _patrol_targets(store, ch: str) -> list[dict]:
+    """系统巡检（抓取配额 / 外部工具用量 / 磁盘空间）—— 三种 kind 的静态描述见 `alerts/patrol.py`。
 
-    渠道取**平台级** `settings.crawl_patrol_channels`（不分租户），受众在
-    `background.py` 里**硬编码 `"tenant"`** —— 个人渠道永远收不到，这正是闸门的落点。
-    进这张表是为了让它成为「为什么配额告警没发给我」的答案：可见、可解释、不可订阅。
+    🔴 **渠道来源逐 kind 不同**（2026-09-27 改造）：
+    - `quota` / `mcp_quota` 是**租户级**（per-tenant 的配额）⇒ 取**本租户那条巡检规则行**的
+      `channels`（`ensure_patrol_rule`，没有就现补一条）。这张表因此也跟着**逐租户**变了 ——
+      `A` 空间看到的是 `A` 自己配的渠道，而不是平台串，这正是「为什么配额告警发到这里」的答案。
+    - `disk` 是**平台级**（整机一块盘）⇒ 仍取 `settings.crawl_patrol_channels`。
+
+    🆕 `mcp_quota` **补进来了**：它一直是 `_send_patrol_alert` 的一支（告警照发、历史照落），
+    但这张表只列了 quota/disk ⇒ 那条告警在「为什么发给我」这一屏上**根本不存在**。
+
+    受众在 `background.py` 里**硬编码 `"tenant"`** —— 个人渠道永远收不到（闸门的落点）。
+    进这张表是为了让它可见、可解释、不可订阅；`target_id`/`event` 沿用既有的口语短名
+    （`"quota"`/`"disk"`，**不是** `crawl_quota_warn` 那个符号 id），别改。
     """
-    from ..config import settings
-
-    chans = [c.strip() for c in
-             (settings.crawl_patrol_channels or "").replace("，", ",").split(",") if c.strip()]
-    if not chans or not _hits(chans, ch):
-        return []
+    platform = platform_patrol_channels()
     rows = []
-    for event, label in (("quota", "抓取配额预警"), ("disk", "磁盘空间预警")):
+    for kind in ("quota", "mcp_quota", "disk"):
+        spec = PATROL_KINDS[kind]
+        if spec.tenant_level:
+            rule = store.ensure_patrol_rule(kind)
+            chans = list((rule.channels if rule else None) or [])
+            enabled = bool(rule.enabled) if rule else False
+            name = (rule.name if rule and rule.name else spec.name)
+        else:
+            chans, enabled, name = platform, True, spec.name
+        # 渠道为空的 kind **单独**隐藏（不是整组隐藏）：今天「平台串空 ⇒ 三行全没」，
+        # 而分家之后租户可能只配了配额那一条 —— 那不该把磁盘那一行也一起藏掉。
+        if not chans or not _hits(chans, ch):
+            continue
         row = _target_row(
-            target_type="patrol", target_id=event, event=event, name=label,
-            module="patrol", enabled=True, channels=chans, audience="tenant",
-            condition="平台配额 / 磁盘用量巡检",
+            target_type="patrol", target_id=kind, event=kind, name=name,
+            module="patrol", enabled=enabled, channels=chans, audience="tenant",
+            condition=spec.condition,
             note="系统级通知，代表平台而非某个用户，不会发到个人渠道",
             subscribable=False, reach="system",
         )
@@ -1050,7 +1098,7 @@ async def list_alert_targets(request: Request, channel: str = Query("")):
     rows = (_rule_targets(store, ch, subs, hist, me)
             + _source_targets(tenant, ch, subs, hist)
             + _cost_targets(tenant, ch, subs)
-            + _patrol_targets(ch))
+            + _patrol_targets(store, ch))
     rows.sort(key=lambda r: (_MODULE_ORDER.index(r["module"])
                              if r["module"] in _MODULE_ORDER else 99,
                              r["name"], r["event"]))

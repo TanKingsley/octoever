@@ -1,6 +1,9 @@
 # 通知渠道分层（租户 / 用户）— 设计报告
 
 > ✅ **状态订正（2026-09-24）：P0 + P1 + P2 均已落地，P3 只做了一半。**
+> ✅ **再次订正（2026-09-27）：P3 那半也落地了。** 配额与外部工具用量的渠道改由**本租户的
+> 巡检规则行**提供（`AlertStore.ensure_patrol_rule`，惰性补种；kind 表 `alerts/patrol.py`），
+> 磁盘仍取 `settings.crawl_patrol_channels`。下面 P3 行与 §7.2 表内的 `rule_id` 一句都已更正。
 > ⚠️ 原文写的是「设计已定稿，**未实施**」—— 那是**写作时点**的实况，已过期；
 > **而且本文件自己就自相矛盾**：§7.4 早就写着「P1 实施记录（已落地）」。
 >
@@ -9,7 +12,7 @@
 > | **P0** 主键重建 | ✅ 已落地 | `models/alerts.py:11-29`：主键改 `id` + `owner_user_id` + `UniqueConstraint(tenant_id, owner_user_id, type)` |
 > | **P1** 「我的渠道」个人作用域 | ✅ 已落地 | `api/routes_alerts.py:195/218/228` 的 `/my-channels`；提交 `9c31829`（v0.88）+ `38396c2`（v0.88.1，§7.4 末那条凭据往返修复） |
 > | **P2** 订阅表 + `audience` + 运行时解析 | ✅ 已落地 | `models/alerts.py:66`（`audience` 默认 `"user"`）· `:115` `AlertSubscription` · 迁移 `c2d3e4f5a6b7` · `alerts/store.py:613` `resolve_instances` · `alerts/senders.py:65` 调用 · `routes_alerts.py:612-674` 订阅端点 |
-> | **P3** `recipients` 退场 + 配额巡检走系统规则 | 🟠 **半数** | `recipients` **已删**（`models/alerts.py` / `alerts/` / `routes_alerts.py` 三处零命中）；但配额巡检**仍取平台级** `settings.crawl_patrol_channels`（`background.py:507/519`、`routes_alerts.py:989`）—— `background.py:500-501` 注释称这是**有意复用**、不是漏改 |
+> | **P3** `recipients` 退场 + 配额巡检走系统规则 | ✅ **已落地** | `recipients` **已删**（三处零命中）；配额 / 外部工具用量的渠道取**本租户那条巡检规则行**（`alerts/store.py::ensure_patrol_rule` 惰性补种，`background.py::_send_patrol_alert` 读取），磁盘仍取 `settings.crawl_patrol_channels`；三种 kind 的静态表在 `alerts/patrol.py`，目标屏在 `routes_alerts.py::_patrol_targets` |
 >
 > 🔴 **本稿的口径仍然是权威的**（叠加不替换 · 个人**没配=跳过绝不回落** · 订阅 `user_id` 绝不从 body 读
 > · `owner_user_id` 空串非 NULL）—— 别因为「已实施」就跳过 §一 的家底与 §七 的口径。
@@ -353,7 +356,7 @@ def resolve_instances(rule, *, tenant_id, initiator: str = "") -> list[AlertChan
 
 | 巡检 | 归属 | 理由 |
 |---|---|---|
-| **配额** | **租户级** → 改走 `alert_rules` 里一条系统规则（`rule_id='crawl_quota_warn'`，`audience='tenant'`） | 配额是 per-tenant 的（各租户自己的日额度）。改走规则表后天然有 UI、天然租户级、天然不受订阅影响 |
+| **配额** | **租户级** → 改走 `alert_rules` 里一条系统规则（`audience='tenant'`） | 配额是 per-tenant 的（各租户自己的日额度）。改走规则表后天然有 UI、天然租户级、天然不受订阅影响 |
 | **磁盘** | **保留平台级**（`settings.crawl_patrol_channels` 不动） | 磁盘是**整台机器一块盘**，`_usage_patrol_once` 本就平台级跑一次。租户级化后同一块盘满了会给 N 个租户各发一遍，而修复动作只有一个（运维清盘）→ **N 倍噪声** |
 
 > 配额改走规则表是自然收敛：`_send_patrol_alert` **早就在往 AlertHistory 写
@@ -361,6 +364,26 @@ def resolve_instances(rule, *, tenant_id, initiator: str = "") -> list[AlertChan
 >
 > 代价：`huggingbe` 的配额告警在新方案下**没配就没渠道**（今天它在收 `default` 的）。
 > 迁移时给所有活跃租户各建一条规则行（channels 取现平台值），**行为保持不变**。
+>
+> 🔴 **更正（2026-09-27，实施时发现）：上面两处把「符号 rule_id」当成了规则行的主键。**
+> `crawl_quota_warn` 是 **16 字符**，而 `alert_rules.id` 是 `String(12)`
+> （`models/alerts.py:50`）——**塞不进去**。两者是两个东西：
+>
+> - `rule_id`（`crawl_quota_warn` / `mcp_ext_quota_warn`）只写进 `alert_history.rule_id`
+>   （那列已加宽到 64），并作为目标屏的 `target_id` 口径；**存量历史与既有用例都建在它上面**；
+> - 规则行另有自己的 12 位**确定性** id：`_hash_id(f"patrol|{tenant}|{kind}|seed")`
+>   —— 拌 tenant 是必须的（`alert_rules.id` 是**全库单列主键**），用字面 `seed` 而非时间戳
+>   是为幂等（逐租户循环播种，同一秒里多个租户都在建）。
+>
+> 另外两处实施口径与原文不同，都是有意为之：
+>
+> 1. **外部工具用量（`mcp_quota`）一起改**（每租户两条规则行）；
+> 2. **迁移改成惰性补种**，不写数据迁移：首次读规则列表 / 首次巡检时现建，`channels`
+>    取当时的平台串 ⇒ 存量租户行为不变。**判据是「逐条存在性」**（与
+>    `_ensure_default_templates` 的「整表为空」**刻意相反**）：这条行不是「预设」而是
+>    **巡检的渠道容器**，没了不是「少一个可选项」而是该租户的配额预警**静默失声**。
+>    想关掉请用 `enabled`（**会被尊重**：行停用 ⇒ 跳过该租户） —— 见
+>    `tests/test_patrol_rule_seeded.py`。
 
 ### 7.3 分期
 
@@ -417,6 +440,53 @@ def resolve_instances(rule, *, tenant_id, initiator: str = "") -> list[AlertChan
 
   `/my-channels` 的读侧不摘任何键，所以那层合并**眼下是空转**，留着是为了让「读侧摘掉的键
   写侧不得当删除」成为**这条写路径的固有性质**，而不是依赖「读侧恰好没摘」这个当下事实。
+
+---
+
+### 7.5 P3 实施记录（已落地，2026-09-27）
+
+**新模块 `src/octoever/alerts/patrol.py` = kind 表的唯一事实源**（纯数据 + `platform_patrol_channels()`
+一个解析函数）。此前 kind→(符号 id, 名字) 有两份且**已经漂移**：`background.py` 有 3 支（含 `mcp_quota`），
+路由侧只有 2 支。渠道串的解析也抄了两遍。
+
+**关键设计点**（详见上方 §7.2 的更正块）：
+
+- 播种行**惰性**建（`AlertStore.ensure_patrol_rule`），判据是**逐条存在性** ⇒ 删了会被补回；
+  行停用 / 渠道被清空 ⇒ **跳过该租户**，⛔ 不回落平台串（回落正是本批要消灭的串台）。
+- 建的三列是**故意非法的**（`trigger_type="patrol_quota"`、`conditions=[]`、`scope_type="patrol"`）：
+  三重独立闸保证它**不会被 `check_and_trigger` 当成活规则**，它只是**渠道容器**。
+- **写侧护栏在 `AlertStore._protect_patrol_fields`**（按库里那行的 `trigger_type` 判定）：
+  前端向导会把整份 body 发上来（`body.trigger_type = c.type || 'task_status'` + `_normConds` 凭空造条件），
+  用户「打开→保存」一次就能把巡检行**变成一条真的「任务失败就发」规则**。护栏**静默保留**这 6 个字段，
+  其余（名称/渠道/启停/受众）照常可改 —— 用户改渠道是合法操作，400 会让「可改」变成假的。
+- `GET /rules` 开头播种两支租户级 kind ⇒ 租户一打开规则列表就看得见（**可见**）。
+  ⛔ 别把播种塞进 `store.list_rules`：发送侧 `trigger.py` 每次任务状态变化都会调它。
+- 路由侧 `_rule_targets` **排除**巡检行（`trigger_type in PATROL_TRIGGER_TYPES`），
+  巡检的呈现由 `_patrol_targets` **唯一负责**，否则同名两条。
+- 顺带修 `create_rule` 的 id 不拌 `tenant_id`（`alert_rules.id` 是**全库单列主键**，
+  两个租户同一秒建同名规则会撞主键）。只影响将来新建的 id，无迁移。
+
+**运维口径变化**：`CRAWL_PATROL_CHANNELS` 从此**只管磁盘巡检 + 只作为新租户规则行的播种初值**；
+改它**不会**改已播种行的渠道（那些要在界面上逐租户改）。
+
+**只登记、本批不做**：
+
+1. **`_normConds` 对普通规则仍会凭空造条件**（`AlertsView.vue`）。本批只堵住了系统规则那一支：
+   没有条件就**不** push 一条 `{type:'task_status',status:'failed'}`。**普通规则那条没改** —— 因为
+   那段 push 同时兼着「把 legacy 扁平 `trigger_config` 形状投影成条件数组」的活儿，
+   全局改掉会让**存量规则**打不开编辑器（超出本批范围）。⚠️ 结果是既有 bug 仍在：
+   任何**无条件的普通规则**（如纯 `resource` 规则）**打开 + 保存一次就会被改写成一条
+   「任务失败 占比 > 0%」规则**。要修得让「投影」与「补默认」分开，属单独一批。
+2. 磁盘巡检**不**租户级化（整机一块盘，N 倍噪声，见 §7.2 表述）。
+3. `CRAWL_PATROL_CHANNELS` 里若写了 5 类之外的 type（如 `dingtalk`），会**原样**进规则行：
+   `deliver_alert` 解析不到实例（今天也一样发不出去），而规则编辑器里看不见它、保存时会掉。
+   **不静默过滤**（静默丢配置比留着更坏），只登记。
+4. 历史行的 `rule_id` 仍是**符号 id**（不改成规则行的 12 位 id）：存量历史 + 既有用例 +
+   目标屏的 `target_id`（`"quota"`/`"disk"`）都建在它上面，改它要回填历史。
+5. 规则列表的**类型筛选器**不加这两个新类型 ⇒ 巡检规则在「全部/启用」下可见，但按类型筛不出来。
+6. `_send_patrol_alert` 的消息标题对 mcp 那一支仍写「【爬虫外部工具用量预警】」（既有措辞瑕疵）。
+7. 平台串**不再**是「配额渠道的唯一真相」，界面上没有任何地方配它，**不新开设置项**
+   （渠道在规则屏逐租户改）。
 
 ---
 

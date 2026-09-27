@@ -495,40 +495,70 @@ async def run_backup(stop: asyncio.Event) -> None:
 
 
 # ═══════════════════════════════════════════════════════════
-# ⑪ 配额/磁盘巡检（P1 #9）：阈值预警 + 按日去重
+# ⑪ 配额/磁盘/外部工具用量巡检（P1 #9）：阈值预警 + 按日去重
 # 🔴 P1 ⑤ 起，这条巡检**同时**承载外部工具（`mcp_ext`）的用量预警。
-# 渠道复用 `crawl_patrol_channels`（它实质上就是"平台运维告警渠道"，只是名字带 crawl_）——
-# 那是**有意**的复用，不是漏改。改名要动部署配置，另说。
+#
+# 🆕 **渠道分家**（2026-09-27，设计稿 §7.2 的 P3）：
+# 配额与外部工具用量是 **per-tenant 的配额**，而巡检是**逐租户**跑的 ⇒ 渠道必须是
+# **租户级**的（各租户自己的一条巡检规则行的 `channels`）；磁盘是**整机一块盘**、
+# 平台级跑一次 ⇒ 渠道仍是平台级 `crawl_patrol_channels`。
+# 改造前一律取平台级串，后果是「A 空间的配额告警进 B 空间管理员配的群」。
+# 三种 kind 的静态描述（符号 rule_id / 名字 / 是否租户级）见 `alerts/patrol.py`。
 # ═══════════════════════════════════════════════════════════
 
 async def _send_patrol_alert(kind: str, tenant_id: str, message: str) -> bool:
-    """发送配额/磁盘预警（rule_id=crawl_quota_warn / crawl_disk_warn）。
+    """发送配额 / 磁盘 / 外部工具用量预警（kind 表在 `alerts/patrol.py`，本函数与目标屏共用）。
 
-    渠道取平台级 `crawl_patrol_channels`（逗号分隔），空=不告警（返回 False）。链路复用
-    `deliver_alert → 盖 rule 元数据 → add_history`，整体 try/except 不冒泡
-    （告警失败不影响巡检）。返回 True=本次确实发起告警（渠道已配置），调用方据此决定
-    是否写去重键 —— 渠道为空/未配置、以及发送异常（false=未完成）都不写，下一轮重试，
-    避免告警被静默吞掉或管理员中途补渠道后被误抑制。
+    **渠道来源按 kind 分两种**（设计稿 §7.2；2026-09-27 之前一律取平台级串，那正是
+    「`huggingbe` 的配额告警发到 `default` 管理员配的那批渠道」的成因）：
+
+    - `quota` / `mcp_quota` —— **租户级**：取本租户那条巡检规则行的 `channels`
+      （`AlertStore.ensure_patrol_rule`，没有就现补一条）。行的渠道为空 ⇒ 不发，🔴 **绝不
+      回落平台串**（回落就是把刚修掉的串台又接回去）。
+    - `disk` —— **平台级**：仍取 `settings.crawl_patrol_channels`（整台机器一块盘，
+      `_usage_patrol_once` 本就平台级跑一次；租户级化只会让同一块盘按租户各发一遍）。
+
+    链路复用 `deliver_alert → 盖 rule 元数据 → add_history`，整体 try/except 不冒泡
+    （告警失败不影响巡检）。返回 True=本次确实发起告警。**False 有四种理由**
+    （kind 未知 / 渠道为空 / 规则行缺失或已停用 / 发送异常），调用方一律**不写去重键** ——
+    管理员当天补上渠道或把规则重新启用后，下一轮立刻能恢复，而不是被一枚空转的去重键
+    抑制到明天。
 
     🔴 **audience 硬编码 'tenant'**：配额/磁盘是**系统级**通知，代表平台而非某个用户，
     不能被个人渠道接走（这正是受众闸门的落点，见设计 §3.2）。别在这里暴露成可配项。
     """
+    from octoever.alerts.patrol import PATROL_KINDS, platform_patrol_channels
     from octoever.alerts.senders import deliver_alert
     from octoever.alerts.store import get_alert_store
 
-    channels = [c.strip() for c in
-                (settings.crawl_patrol_channels or "").replace("，", ",").split(",") if c.strip()]
+    spec = PATROL_KINDS.get(kind)
+    if spec is None:
+        # ⛔ 这里**刻意没有回落**：旧写法 `.get(kind, _RULES["disk"])` 会把未知 kind 静默
+        # 当成磁盘告警发出去、`rule_id` 也跟着写错（告警照发、历史分类错）。三个 kind 都是
+        # 本文件写死的调用点，走到这里就是 bug，宁可这一轮不发。
+        logger.error("未知的巡检 kind %r（应为 %s）—— 本次不发", kind, tuple(PATROL_KINDS))
+        return False
+
+    store = get_alert_store(tenant_id)
+    if spec.tenant_level:
+        rule = store.ensure_patrol_rule(kind)
+        if rule is None or not rule.enabled:
+            # 行缺失（补种也失败）或被**停用** ⇒ 跳过这个租户。停用是管理员的明确决定，
+            # 巡检不覆盖它（2026-09-27 用户拍板：「可停用」优先于「补种」）。
+            # 用 debug 而非 warning：巡检每 300 秒一轮，停用是**长期**状态，逐轮 warning
+            # 会把日志冲掉；而「这条规则现在是关着的」在规则列表里看得见（可见性的落点）。
+            logger.debug("巡检规则缺失/已停用，跳过：tenant=%s kind=%s", tenant_id, kind)
+            return False
+        channels = list(rule.channels or [])
+        # 名字允许用户改（可见·可改）⇒ 历史与目标屏都用**行上的名字**，符号 rule_id 不变。
+        # 两处必须同源：历史屏是按 `rule_name` 分组的，一边一个新一边一个旧就断成两组。
+        rule_id, rule_name = spec.rule_id, (rule.name or spec.name)
+    else:
+        channels = platform_patrol_channels()
+        rule_id, rule_name = spec.rule_id, spec.name
+
     if not channels:
         return False
-    # 🔴 三支**必须**是显式映射，别退回 `if/else` —— P1 加 mcp_quota 时那个二元表达式
-    # 会把新 kind 静默归到磁盘那一支（rule_id 写错 = 告警在历史里分类错乱）。
-    _RULES = {
-        "quota": ("crawl_quota_warn", "抓取配额预警"),
-        "disk": ("crawl_disk_warn", "磁盘空间预警"),
-        "mcp_quota": ("mcp_ext_quota_warn", "外部工具用量预警"),
-    }
-    rule_id, rule_name = _RULES.get(kind, _RULES["disk"])
-    store = get_alert_store(tenant_id)
     try:
         entries = await deliver_alert(
             store, channels, f"【爬虫{rule_name}】\n{message}",

@@ -74,7 +74,7 @@
         <tr v-for="r in filteredAlertRules" :key="r.id" class="hover-row" @click="focusRuleHistory(r)" :style="{opacity:r.enabled?'1':'.55',background:selectedRuleName===r.name?'var(--c-accent-light)':''}">
           <td><input type="checkbox" :value="r.id" v-model="selectedAlertIds" @click.stop></td>
           <td style="font-weight:500;font-size:12px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="r.name">{{r.name}}</td>
-          <td style="text-align:center;"><span v-for="t in alertTriggerTypes(r)" :key="t" style="font-size:10px;padding:2px 8px;border-radius:10px;margin:1px 2px;display:inline-block;" :style="{background:t==='metric'?'#fef3c7':t==='quality'?'#fce7f3':t==='resource'?'#f3e8ff':'#eff6ff',color:t==='metric'?'#d97706':t==='quality'?'#db2777':t==='resource'?'#7c3aed':'#2563eb'}">{{typeMap[t]||t}}</span></td>
+          <td style="text-align:center;"><span v-for="t in alertTriggerTypes(r)" :key="t" style="font-size:10px;padding:2px 8px;border-radius:10px;margin:1px 2px;display:inline-block;" :style="{background:t==='metric'?'#fef3c7':t==='quality'?'#fce7f3':t==='resource'?'#f3e8ff':'#eff6ff',color:t==='metric'?'#d97706':t==='quality'?'#db2777':t==='resource'?'#7c3aed':'#2563eb'}">{{alertTypeLabel(r,t)}}</span><span v-if="r.is_system" style="font-size:9px;padding:1px 6px;border-radius:8px;margin:1px 2px;display:inline-block;background:#eef2f7;color:#64748b;border:1px solid #dbe3ec;" title="系统规则：触发条件由平台维护，名称/渠道/启停可改">系统</span></td>
           <td style="font-size:11px;color:var(--c-text-muted);text-align:center;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="alertTriggerDetail(r)">{{alertTriggerDetail(r)}}</td>
           <td style="font-size:11px;color:var(--c-text-muted);text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="alertChanLabels(r.channels)">{{alertChanLabels(r.channels)}}</td>
           <td style="font-size:10px;color:var(--c-text-muted);text-align:center;white-space:nowrap;">{{(r.created_at||'').slice(0,16)}}</td>
@@ -170,6 +170,14 @@
       <div class="modal-body">
         <!-- Step 0: 条件组 -->
         <div v-if="alertWizStep===0">
+          <!-- 🔴 系统规则（巡检那两条）**不渲染条件编辑器**：它们的触发条件由平台维护，
+               逐项也搬不动（服务端 `_protect_patrol_fields` 静默保留原值）。
+               渲染一个改了没用的编辑器、再回填一条凭空生成的条件，只会让用户以为配错了。 -->
+          <div v-if="alertRuleEdit.is_system" style="padding:14px 16px;background:var(--c-surface-alt);border-radius:8px;font-size:12px;line-height:1.9;">
+            <div style="font-weight:600;margin-bottom:4px;">系统规则：触发条件由平台维护</div>
+            <div style="color:var(--c-text-muted);">这条规则由平台巡检按<strong>租户配额用量</strong>触发，这里只能改<strong>名称</strong>、<strong>通知渠道</strong>与<strong>启停</strong>。</div>
+          </div>
+          <template v-else>
           <div style="font-size:12px;color:var(--c-text-muted);margin-bottom:4px;">多个条件组为「或者」关系；同一组内为「并且」关系</div>
           <div v-if="alertRuleEdit.condition_groups&&totalAlertConds>0" style="padding:8px 12px;margin-bottom:10px;background:#f8f9fc;border-radius:6px;font-family:SF Mono,Fira Code,Consolas,monospace;font-size:10px;color:#6366f1;line-height:1.6;">{{alertLogicPreview}}</div>
           <div v-for="(grp,gi) in (alertRuleEdit.condition_groups||[])" :key="gi" style="padding:12px 14px;margin-bottom:10px;border:2px solid #93c5fd;border-radius:8px;background:#f8faff;">
@@ -201,6 +209,7 @@
             <button class="btn btn-xs" @click="grp.push({type:'task_status',status:'failed',operator:'>',threshold:0})" :disabled="totalAlertConds>=8" style="width:100%;margin-top:6px;border:1px dashed var(--c-border);border-radius:6px;padding:5px;font-size:10px;color:var(--c-accent);">+ 组内添加条件</button>
           </div>
           <button class="btn btn-sm" @click="addAlertGroup()" :disabled="totalAlertConds>=8" style="width:100%;border:1px dashed var(--c-border);border-radius:8px;padding:8px;font-size:11px;color:var(--c-accent);">+ 添加条件组（{{totalAlertConds}}/8）</button>
+          </template>
         </div>
         <!-- Step 1: 通知方式 -->
         <div v-if="alertWizStep===1"><div style="font-weight:600;font-size:13px;margin-bottom:12px;">配置通知方式 <span style="color:#ef4444;">*</span><span v-if="alertWizChanWarn&&!(alertRuleEdit.channels||[]).length" style="font-size:10px;color:#ef4444;font-weight:400;margin-left:8px;">⚠ 至少选择一个通知渠道</span></div>
@@ -216,7 +225,8 @@
           <div class="form-group"><label class="form-label">规则名称 <span style="color:#ef4444;">*</span></label><input class="form-input" :class="alertWizNameWarn?'input-invalid':''" v-model="alertRuleEdit.name" maxlength="50" @input="alertWizNameWarn=false" :style="{borderColor:alertWizNameWarn?'#ef4444':''}"><div v-if="alertWizNameWarn" style="font-size:11px;color:#ef4444;margin-top:4px;">⚠️ 请输入规则名称</div></div>
           <!-- 模板多一个说明字段（列表里那一列）—— 它是模板独有的，规则没有 -->
           <div class="form-group" v-if="wizIsTemplate"><label class="form-label">模板说明</label><input class="form-input" v-model="alertRuleEdit.description" maxlength="100" placeholder="这条模板适合什么场景（列表里展示）"></div>
-          <div class="form-group"><label class="form-label">生效范围</label><select class="form-select" v-model="alertRuleEdit.scope_type"><option value="all">全部任务</option><option value="config">指定配置</option></select></div>
+          <!-- 系统规则不按任务触发 ⇒ 生效范围是**平台定死的**，换成一句陈述（同下面「告警范围」那处的做法）。 -->
+          <div class="form-group"><label class="form-label">生效范围</label><select v-if="!alertRuleEdit.is_system" class="form-select" v-model="alertRuleEdit.scope_type"><option value="all">全部任务</option><option value="config">指定配置</option></select><div v-else style="font-size:12px;padding:8px 10px;background:var(--c-surface-alt);border-radius:6px;">不跟随任务 —— 只由平台巡检发出</div></div>
           <!-- 「告警范围」对个人规则**无意义**：收件人恒为所有者本人（后端 owner 分支把
                租户级基线与订阅者/发起人两段**同时跳过**），留一个改了没用的下拉只会让人
                以为自己配错了。原位换成一句陈述 —— 这正是这档规则的语义本身。
@@ -227,7 +237,7 @@
           <div class="form-group"><label class="form-label">启用状态</label><select class="form-select" v-model="alertRuleEdit.enabled"><option :value="true">● 启用</option><option :value="false">○ 停用</option></select></div>
         </div>
       </div>
-      <div class="modal-footer" style="display:flex;align-items:center;justify-content:space-between;padding:14px 24px;"><button class="btn btn-sm" v-if="alertWizStep>0" @click="alertWizStep--">← 上一步</button><div style="flex:1;"></div><button class="btn btn-sm" @click="alertRuleEdit=null">取消</button><button class="tool-btn tool-btn-primary" v-if="alertWizStep<2" @click="if(alertWizStep===1&&!(alertRuleEdit.channels||[]).length){alertWizChanWarn=true}else{alertWizChanWarn=false;alertWizStep++;alertWizMaxStep=Math.max(alertWizMaxStep,alertWizStep)}" :disabled="alertWizStep===0&&(!alertRuleEdit.condition_groups||!alertRuleEdit.condition_groups.length||!alertRuleEdit.condition_groups[0].length||!alertCondsValid)">下一步 →</button><button class="tool-btn tool-btn-primary" v-if="alertWizStep===2" @click="(alertRuleEdit.name||'').trim()?saveAlertRule():alertWizNameWarn=true">{{alertRuleEdit.id?'保存修改':(wizIsTemplate?'创建模板':(wizIsMine?'创建我的规则':'创建规则'))}}</button></div>
+      <div class="modal-footer" style="display:flex;align-items:center;justify-content:space-between;padding:14px 24px;"><button class="btn btn-sm" v-if="alertWizStep>0" @click="alertWizStep--">← 上一步</button><div style="flex:1;"></div><button class="btn btn-sm" @click="alertRuleEdit=null">取消</button><button class="tool-btn tool-btn-primary" v-if="alertWizStep<2" @click="if(alertWizStep===1&&!(alertRuleEdit.channels||[]).length){alertWizChanWarn=true}else{alertWizChanWarn=false;alertWizStep++;alertWizMaxStep=Math.max(alertWizMaxStep,alertWizStep)}" :disabled="alertWizStep===0&&!alertRuleEdit.is_system&&(!alertRuleEdit.condition_groups||!alertRuleEdit.condition_groups.length||!alertRuleEdit.condition_groups[0].length||!alertCondsValid)">下一步 →</button><button class="tool-btn tool-btn-primary" v-if="alertWizStep===2" @click="(alertRuleEdit.name||'').trim()?saveAlertRule():alertWizNameWarn=true">{{alertRuleEdit.id?'保存修改':(wizIsTemplate?'创建模板':(wizIsMine?'创建我的规则':'创建规则'))}}</button></div>
     </div></div>
   </div>
 </template>
@@ -390,6 +400,10 @@ const alertCondsValid = computed(() => { const gs = alertRuleEdit.value && alert
 function condText(c) { const m = { task_status: '任务状态', metric: '执行指标', quality: '结果质量', resource: '资源用量' }; const sm = { failed: '失败', completed: '完成', partial: '部分完成' }; const mn = { response_time: '响应时间', duration: '执行时长', total_count: '处理条目数' }; const t = m[c.type] || c.type; if (c.type === 'task_status') return (sm[c.status] || c.status) + ' ' + c.operator + ' ' + c.threshold + '%'; if (c.type === 'metric') return (mn[c.metric] || c.metric) + ' ' + c.operator + ' ' + c.threshold + (c.unit || 's'); if (c.type === 'quality') return '置信度 ' + c.operator + ' ' + c.threshold + '%'; if (c.type === 'resource') return 'Token ' + c.operator + ' ' + c.threshold; return t }
 function resetAlertCondition(cond) { cond.status = 'failed'; cond.operator = '>'; cond.threshold = 0; cond.metric = 'response_time'; cond.unit = 's' }
 function alertTriggerTypes(r) { const conds = _alertAllConds(r); if (!conds.length) return [r.trigger_type || 'task_status']; const types = []; conds.forEach(c => { const t = c.type || 'task_status'; if (types.indexOf(t) < 0) types.push(t) }); return types }
+/* 触发类型的显示名。🔴 系统规则（巡检那两条）用**服务端下发的** `trigger_label` ——
+   `typeMap` 里没有 `patrol_quota` 这种键，不接管就会以英文原串露在列表里；
+   而在这里再抄一份中文名就是第二个事实源（`alerts/patrol.py` 才是唯一那份）。 */
+function alertTypeLabel(r, t) { return (r && r.is_system && r.trigger_label) ? r.trigger_label : (typeMap[t] || t) }
 function _alertAllConds(r) { const gs = r.condition_groups || []; if (gs.length) return gs.flat(); return r.conditions || [] }
 function alertTriggerDetail(r) { const conds = _alertAllConds(r); if (!conds.length) return '—'; return conds.map(c => condText(c)).join(' ；') }
 function alertChanLabels(chs) { const m = { wecom: '企微', feishu: '飞书', email: '邮件', webhook: 'Webhook', sms: '短信' }; return (chs || []).map(c => m[c] || c).join('+') || '—' }
@@ -411,7 +425,11 @@ function batchToggleAlerts(enable) { const ids = selectedAlertIds.value; if (!id
 function batchDeleteAlerts() { const ids = selectedAlertIds.value; if (!ids.length) return; if (!press('batch')) return; ids.forEach(id => { deleteAlertRule(activeRules.value.find(x => x.id === id)) }); selectedAlertIds.value = [] }
 function confirmDeleteAlert(r) { if (!press('rule' + r.id)) return; deleteAlertRule(r) }
 /* 原名 `已复制规则配置` 容易读成「副本已保存」—— 实际只是把参数填进编辑弹窗，**还没提交**。改口径。 */
-function copyAlertRule(r) { const d = JSON.parse(JSON.stringify(r)); d.id = ''; d.name = (r.name || '规则') + '-副本'; openAlertRuleEdit(d); app.t('已填入副本参数，确认后保存', 'info') }
+/* ⚠️ 副本一律是**你自己的普通规则** ⇒ 必须清掉 `is_system`：带着它进向导的话，
+   Step 1 会显示「条件由平台维护」的说明（副本恰恰要你自己配条件），保存时也不会回写
+   `trigger_type`（于是建出一条没有触发条件的规则）。`trigger_label` 一并清掉，
+   免得副本继续顶着「抓取配额预警」的中文类型名。 */
+function copyAlertRule(r) { const d = JSON.parse(JSON.stringify(r)); d.id = ''; d.is_system = false; d.trigger_label = ''; d.name = (r.name || '规则') + '-副本'; openAlertRuleEdit(d); app.t('已填入副本参数，确认后保存', 'info') }
 function openAlertDetail(h) { alertDetail.value = h }
 /* 重发的地址按**这条历史属于谁**选：我的个人规则走 `/my-history/{id}/resend`（editor+），
    其余走租户级那条（analyst+）。判据是「这条规则在不在我的个人规则列表里」——
@@ -533,8 +551,16 @@ const _DEFAULT_TEMPLATE_TEXT = '📢 任务告警\n\n任务名称：{{taskName}}
 function _normConds(d) {
   if (d.condition_groups && d.condition_groups.length) return d
   const conds = (d.conditions || []).slice()
-  if (!conds.length) conds.push({ type: 'task_status', status: 'failed', operator: '>', threshold: 0 })
-  d.condition_groups = [conds]
+  /* 🔴 **系统规则（巡检那两条）一条条件都不许凭空造**：兜底那条硬编码的
+     `task_status/failed` 是「任务失败就发」，而保存路径按第一条条件重算 `trigger_type` ——
+     它一旦被这么存下去，就从"巡检规则"变成了"任务失败告警"。没有条件就让它空着，
+     向导对系统规则另有一段「条件由平台维护」的说明（服务端 `_protect_patrol_fields`
+     是最终护栏，这里只是**界面别撒谎**）。
+     ⚠️ 非系统规则维持原样：那条兜底同时也是对老式扁平 `trigger_config` 的**投影**
+     （`alertTriggerDetail` / `alertTriggerTypes` 都直接吃扁平形状），
+     改它属于另一批 —— 见 docs/notification-channels-plan.md 的登记项。 */
+  if (!conds.length && !d.is_system) conds.push({ type: 'task_status', status: 'failed', operator: '>', threshold: 0 })
+  d.condition_groups = conds.length ? [conds] : []
   return d
 }
 /* 向导的档：已有规则**认它自己的归属**（`owner_user_id` 是服务端下发的，前端不重算）；
@@ -571,16 +597,29 @@ async function saveAlertRule(rule) {
   const r = rule || alertRuleEdit.value; if (!(r.name || '').trim()) return
   // ⚠️ 模板维护与规则保存共用向导与同一个「保存」按钮 —— 目标表不同，先分流。
   if (wizIsTemplate.value) return saveTemplate()
-  const isNew = !r.id; const body = JSON.parse(JSON.stringify(r))
-  const gs = body.condition_groups || []; const flat = []
-  gs.forEach((grp, i) => { grp.forEach((c, j) => { const o = {}; Object.keys(c).forEach(k => o[k] = c[k]); if (i > 0 || j > 0) o.logic = j === 0 ? 'or' : 'and'; flat.push(o) }) })
-  body.conditions = flat
-  if (flat.length > 0) {
-    const c = flat[0]; body.trigger_type = c.type || 'task_status'; body.trigger_config = {}
-    if (c.type === 'task_status') { body.trigger_config.status = [c.status || 'failed']; body.trigger_config.operator = c.operator || '>'; body.trigger_config.threshold = c.threshold || 0 }
-    else if (c.type === 'metric') { body.trigger_config.metric = c.metric || 'response_time'; body.trigger_config.operator = c.operator || '>'; body.trigger_config.threshold = c.threshold || 10; body.trigger_config.unit = c.unit || 's' }
-    else if (c.type === 'quality') { body.trigger_config.operator = c.operator || '<'; body.trigger_config.threshold = c.threshold || 80 }
-    else if (c.type === 'resource') { body.trigger_config.operator = '>'; body.trigger_config.threshold = c.threshold || 1000000 }
+  const isNew = !r.id; let body = JSON.parse(JSON.stringify(r))
+  /* 🔴 **系统规则（巡检那两条）只发改得动的字段。** 触发条件那几项由平台维护，服务端
+     `AlertStore._protect_patrol_fields` 本来也会静默保留 —— 前端少送一份，请求体里就不会
+     出现「`trigger_type: 'task_status'` + 一条 fabricated 条件」这种看着像"用户真把它改成了
+     任务失败规则"的迷惑项（排查线上问题时少一个假线索）。
+     这里也顺带绕开了下面那段按第一条条件重算 `trigger_type` 的逻辑。
+     ⚠️ 服务端那道护栏**不会**因此可以被删：`tests/test_patrol_rule_seeded.py::test_p5_*`
+     守的就是"直接 PUT 整份 body"这条路径（curl / 老版本前端 / 复制粘贴）。 */
+  if (r.is_system) {
+    body = { name: body.name, enabled: body.enabled, channels: body.channels,
+             audience: body.audience, notification_template: body.notification_template,
+             sort_order: body.sort_order }
+  } else {
+    const gs = body.condition_groups || []; const flat = []
+    gs.forEach((grp, i) => { grp.forEach((c, j) => { const o = {}; Object.keys(c).forEach(k => o[k] = c[k]); if (i > 0 || j > 0) o.logic = j === 0 ? 'or' : 'and'; flat.push(o) }) })
+    body.conditions = flat
+    if (flat.length > 0) {
+      const c = flat[0]; body.trigger_type = c.type || 'task_status'; body.trigger_config = {}
+      if (c.type === 'task_status') { body.trigger_config.status = [c.status || 'failed']; body.trigger_config.operator = c.operator || '>'; body.trigger_config.threshold = c.threshold || 0 }
+      else if (c.type === 'metric') { body.trigger_config.metric = c.metric || 'response_time'; body.trigger_config.operator = c.operator || '>'; body.trigger_config.threshold = c.threshold || 10; body.trigger_config.unit = c.unit || 's' }
+      else if (c.type === 'quality') { body.trigger_config.operator = c.operator || '<'; body.trigger_config.threshold = c.threshold || 80 }
+      else if (c.type === 'resource') { body.trigger_config.operator = '>'; body.trigger_config.threshold = c.threshold || 1000000 }
+    }
   }
   const base = _ruleUrl(r)
   const url = isNew ? base : base + '/' + r.id
