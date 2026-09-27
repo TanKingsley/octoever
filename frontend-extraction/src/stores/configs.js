@@ -9,7 +9,6 @@ export const useConfigStore = defineStore('configs', () => {
   const filter = ref('')
   const page = ref(1)
   const pageSize = 10
-  const confirmingDelete = ref(null)
 
   const filtered = computed(() => {
     let list = items.value
@@ -90,5 +89,5 @@ export const useConfigStore = defineStore('configs', () => {
     const tmp = f[i]; f[i] = f[j]; f[j] = tmp
   }
 
-  return { items, editing, selectedIds, filter, page, confirmingDelete, filtered, paged, totalPages, load, save, remove, toggleEnabled, openEdit, addField, removeField, moveField }
+  return { items, editing, selectedIds, filter, page, filtered, paged, totalPages, load, save, remove, toggleEnabled, openEdit, addField, removeField, moveField }
 })

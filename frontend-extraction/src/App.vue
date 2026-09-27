@@ -260,6 +260,25 @@ onBeforeUnmount(() => { window.removeEventListener('resize', onViewportResize) }
   .toast-container { left: 12px; right: 12px; bottom: 12px; align-items: stretch; }
   .toast { max-width: none; }
 }
+/* ════ 两击删除确认（v0.38.3）：首击红实底 + 「确认删除」，二击才真删；无弹窗 / 无 toast ════
+   与采集 `frontend-crawl/src/crawl.css` 的 `.arm-on/.arm-txt` **同族同义**（门户那份在
+   `static/css/app.css`）；两页不共用样式表，所以各写一份、语义必须保持一致。
+   ⛔ 别把这段搬进 `extraction.css` —— 那份是与采集共用的红线文件。
+   `.arm-on` 加在任意删除按钮上即整钮红实底白字，内层文字用 `.arm-txt`；
+   一键武装互斥与 4s 撤防由各组件 `lib/arm.js` 的 useArmConfirm 维护。 */
+.arm-on,.arm-on:hover{background:var(--c-danger,#ef4444)!important;border-color:var(--c-danger,#ef4444)!important;
+  color:#fff!important;box-shadow:0 4px 12px -4px rgba(239,68,68,.5)}
+[data-theme="dark"] .arm-on,[data-theme="dark"] .arm-on:hover{background:#dc3a3a!important;border-color:#dc3a3a!important;
+  box-shadow:0 4px 12px -4px rgba(255,80,80,.45)}
+.arm-txt{font-size:12px;font-weight:600;letter-spacing:.2px;white-space:nowrap;line-height:1.4}
+/* 小图标钮武装后变实底小胶囊（原定宽 32 圆钮放不下文案） */
+.btn-icon.arm-on{width:auto;height:auto;min-width:64px;padding:2px 10px;border-radius:8px}
+.btn-sm.arm-on{padding:3px 10px;border-radius:7px}
+/* 🔴 `extraction.css:90` 的 `.btn-icon:hover{transform:scale(1.1)}` 与
+   `.btn-icon.hover-red:hover{color:#ef4444!important}` **特异性更高**，不压回去就会出现
+   「红底红字看不见」/「武装钮被放大」。武装态恒白字、恒不缩放。 */
+.btn-icon.arm-on:hover{transform:none}
+.arm-on.hover-red,.arm-on.hover-red:hover{color:#fff!important}
 /* Badge */
 .nav-badge { font-size: 10px; padding: 2px 6px; border-radius: 10px; font-weight: 600; line-height: 1; flex-shrink: 0; }
 /* Flyout alignment */

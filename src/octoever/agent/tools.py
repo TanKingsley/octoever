@@ -146,6 +146,10 @@ async def _sql_query(args: dict, ctx) -> str:
             username=ctx.username, tenant_id=ctx.tenant_id, role=ctx.role,
             datasource_id=ctx.datasource_id, db_name=ctx.db_name, db_names=ctx.db_names,
             record=False,
+            # few-shot 召回口径：模型自己拟的子查询**吃全量池**（含 8b 自沉淀的 auto 示例），
+            # 用户问答那条路径只吃人工策展的。🔴 与 `record=False` 是**两个独立开关**：
+            # 前者管留痕，这个管召回 —— 共用会让「用户提问但不留痕」的路径静默翻转召回口径。
+            fewshot_human_only=False,
             # 排障用：把「agent 自己拟的子问题」与「用户问的查询」在成本记录里分开。
             # 🔴 `record_type` 仍是 `nl2sql`（钱确实花在 NL2SQL 能力上，按**真实归属**记）——
             # label 与 record_type 是两个维度，别混（见计划 §5.1）。

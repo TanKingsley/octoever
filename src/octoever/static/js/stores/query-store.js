@@ -56,6 +56,9 @@ var QueryStore = reactive({
   history: [],
   favorites: [],
   favoriteGroups: [],
+  /* 语料库（few-shot 示例）列表 —— 语料弹窗读它。读面要 analyst+（60），
+     非 analyst 打开弹窗时后端返回 403、这里保持空数组并弹一条提示。 */
+  corpus: [],
   favoriteGroupFilter: '',
   favoriteSearch: '',
   _editingFav: null,
@@ -64,6 +67,32 @@ var QueryStore = reactive({
   _newGroup: '',
   _renamingGroup: null,
   _renameGroupName: '',
+  /* 两击武装（删除按钮的「首击点亮 → 二击才删」）—— 门户侧的按钮多数不在组件里，
+     而是在 `app.js` 的各组件模板上直接调 `Q.xxx()`，所以**激活状态只能挂在 store 上**，
+     否则「首击点亮」没有地方存。语义与 `frontend-crawl/src/utils/arm.js` 的 `useArmConfirm`
+     逐条对应（同组件单武装键 / 点别的键自动转移 / 4s 自动撤防 / 第二击返回 true）。
+     · 键由调用方命名（`'conv:'+id` / `'group:'+name` / `'history'` …）；**不同来源的 id 必须带前缀**。
+     · `app.mixin` 里另有一份同名实现（给组件内的逐行按钮用）—— 改一处要一起改。
+     · 4s 计时器放在 `delArmTimer`：撤防必须 `clearTimeout`，否则旧的定时器会把**后来的**武装
+       提前掐掉（先点 A 再点 B，A 的 4s 到点时会顺手把 B 撤掉）。
+     🔴 名字**故意不带下划线**（本文件上面那批 UI 状态都带）—— 模板里裸写 `_` 开头的标识符会
+     运行时 ReferenceError（`with(_ctx)` 的 `has` 挡掉 `_`/'$'… 详见 `app.js` mixin 那条注释）。 */
+  delArm: null,
+  delArmTimer: null,
+
+  /** 返回 true = 本次是第二击（确认），调用方应执行删除；false = 第一击仅武装 */
+  armDelete(key, ttl) {
+    if (this.delArm === key) { this.disarmDelete(); return true; }
+    this.disarmDelete();
+    this.delArm = key;
+    this.delArmTimer = setTimeout(() => this.disarmDelete(), ttl || 4000);
+    return false;
+  },
+
+  disarmDelete() {
+    if (this.delArmTimer) { clearTimeout(this.delArmTimer); this.delArmTimer = null; }
+    this.delArm = null;
+  },
 
   async doCreateGroup() {
     const g = (this._newGroup||'').trim();
@@ -81,7 +110,10 @@ var QueryStore = reactive({
   },
 
   async deleteGroup(name) {
-    if (name === '默认' || !confirm('删除分组「' + name + '」？收藏将移回默认。')) return;
+    /* 两击删除（原为原生 confirm）：首击武装（按钮变红 + 文字「确认删除」），二击才真删。
+       「收藏将移回默认」这句后果改由按钮的 `:title` 常驻说明（见 app.js 的分组 chip）。 */
+    if (name === '默认') return;
+    if (!this.armDelete('group:' + name)) return;
     try {
       await fetch('/api/v1/favorites/groups/' + encodeURIComponent(name), { method:'DELETE' });
     } catch(e) {}
@@ -111,7 +143,7 @@ var QueryStore = reactive({
       });
       if (this.favoriteGroupFilter === oldName) this.favoriteGroupFilter = newName;
       await this.loadFavorites();
-    } catch(e) { alert('重命名失败，名称可能已存在'); }
+    } catch(e) { this.toast('重命名失败，名称可能已存在', 'error'); }
   },
   historyLoading: false,
 
@@ -1158,7 +1190,9 @@ var QueryStore = reactive({
   },
 
   async deleteConversation(id) {
-    if (!confirm('确定删除此对话？')) return;
+    /* 两击删除（原为原生 confirm）：首击只武装（按钮变红 + 「确认删除」），二击才发 DELETE。
+       键带 `conv:` 前缀，避免与分组/历史等其它删除键撞号。 */
+    if (!this.armDelete('conv:' + id)) return;
     await fetch(`/api/v1/conversations/${id}`, { method:'DELETE' });
     if (this.currentConvId === id) { this.currentConvId = null; this.messages = []; }
     await this.loadConversations();
@@ -1470,7 +1504,7 @@ var QueryStore = reactive({
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ columns:d.columns, rows:d.rows, format:'xlsx' })
     });
-    if (!resp.ok) { alert('导出失败'); return; }
+    if (!resp.ok) { this.toast('导出失败', 'error'); return; }
     const blob = await resp.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a'); a.href = url; a.download = 'query_result.xlsx'; a.click();

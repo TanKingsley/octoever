@@ -7,6 +7,8 @@
 > 3. **爬虫采集前台**：`frontend-crawl/`（Vue 3 + Vite + Pinia，零依赖 hash 路由）→ 构建产物提交到 `src/octoever/static/crawl-dist/`，页面在 `/crawl`。**本文完全未覆盖此工程**。
 >
 > 主工作台持久化也已全部迁往 MySQL 元库（`data/*.json` 仅历史遗留），见 [onboarding.md](onboarding.md) 前端概览。下文 §1 起为旧版主工作台细节，作历史参考。
+>
+> 🆕 **交互纪律以 [crawler-code-map.md](crawler-code-map.md) 的「toast 纪律」「确认纪律」两段为唯一口径**，别照本文写第二份：全仓**零**原生 `confirm`/`alert`/`prompt`；**删除按钮 = 两击武装**（首击变红 + 文字「确认删除」，二击才删），**非删除类确认直接执行**、把原确认独有的信息就地写进界面。§7 那张表里的 `Modals.vue`「弹窗统一管理」属于**已回退**的统一迁移方案 —— `frontend/`（含 `src/components/Modals.vue`）**源码还在仓里但没接线**：无 `frontend/dist`、`src/` 里零引用、CI 也没有对应 job ⇒ ⛔ 不要照它加应用内确认框。纪律由两条闸门钉住：`frontend-extraction/src/__tests__/no-native-dialogs.test.js`（AST 扫四个根）与 `tests/test_portal_templates_compile.py`（门户 39 个模板串真编 + 全部模板／7 个手写页的表达式里**不许有裸的 `_`/`$` 开头标识符** —— 运行时编译的 `with(_ctx)` 看不见它们，2026-09-27 因此出过一次「✎ 点了打不开」，机理见 `crawler-code-map.md` 的确认纪律）。
 
 **原版本标记：** v0.24.10 | 最后更新 2026-08-30（已滞后，见上）
 

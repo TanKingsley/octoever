@@ -14,7 +14,7 @@
       <select class="form-select" v-model="chainFilter.status" @change="chainPage=1" style="width:110px;"><option value="">全部状态</option><option value="pending">待执行</option><option value="running">运行中</option><option value="completed">完成</option><option value="failed">失败</option><option value="partial">部分</option></select>
       <div style="position:relative;flex:1;max-width:200px;"><input class="form-input" v-model="chainFilter.search" @input="chainPage=1" placeholder="搜索任务名称..." style="padding-left:28px;"><span v-html="app.icons.search" style="position:absolute;left:8px;top:50%;transform:translateY(-50%);color:var(--c-text-muted);"></span></div>
       <div style="flex:1;"></div>
-      <button class="btn btn-sm" :class="chainDelConfirm?'':'hover-red'" v-if="chainSelectedIds.length" @click="batchDeleteChain" :style="chainDelConfirm?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}"><template v-if="chainDelConfirm">确认删除 {{chainSelectedIds.length}}</template><template v-else><span v-html="app.icons.trash" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>删除({{chainSelectedIds.length}})</template></button>
+      <button class="btn btn-sm" :class="armed==='batch'?'arm-on':'hover-red'" v-if="chainSelectedIds.length" @click="batchDeleteChain"><template v-if="armed==='batch'">确认删除 {{chainSelectedIds.length}}</template><template v-else><span v-html="app.icons.trash" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>删除({{chainSelectedIds.length}})</template></button>
       <button class="btn btn-sm" v-if="chainSelectedIds.length" @click="batchExportChain"><span v-html="app.icons.export" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>导出({{chainSelectedIds.length}})</button>
     </div></div>
     <div class="card fill" style="overflow:hidden;" v-if="hasChainData" :ref="(el)=>{if(el)setupDagRowObserver(el)}">
@@ -37,7 +37,7 @@
             <td><div class="btn-group">
               <button class="btn btn-xs btn-icon hover-blue" @click="openTaskDetail(t.id)" title="查看详情" v-html="app.icons.eye"></button>
               <button class="btn btn-xs btn-icon hover-purple" @click="cloneChainTask(t)" title="复制" v-html="app.icons.copy"></button>
-              <button class="btn btn-xs btn-icon hover-red" @click="deleteTask(t.id)" title="删除" v-html="app.icons.trash"></button>
+              <button class="btn btn-xs btn-icon" @click="deleteTask(t.id)" :class="armed==='row'+t.id?'arm-on':'hover-red'" :title="armed==='row'+t.id?'再点一次确认删除':'删除'"><span v-if="armed==='row'+t.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button>
             </div></td>
           </tr>
         </tbody></table></div>
@@ -200,25 +200,25 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onUnmounted, nextTick } from 'vue'; import { useAppStore } from '../stores/app.js'; import { useTaskStore } from '../stores/tasks.js'; import TaskChainOctopus from '../components/TaskChainOctopus.vue'
+import { ref, reactive, computed, onMounted, onUnmounted, nextTick } from 'vue'; import { useAppStore } from '../stores/app.js'; import { useTaskStore } from '../stores/tasks.js'; import { useArmConfirm } from '../lib/arm.js'; import TaskChainOctopus from '../components/TaskChainOctopus.vue'
 const app=useAppStore()
+const { armed, press } = useArmConfirm()
 const dagTasks=ref([]);const dagFlows=ref([]);const dagCreateOpen=ref(false);const hasChainData=ref(false)
 const chainFilter=reactive({status:'',search:''})
-const chainPage=ref(1);const chainPageSize=10;const chainTotal=ref(0);const chainJumpPage=ref('');const chainSelectedIds=ref([]);const chainDelConfirm=ref(false)
+const chainPage=ref(1);const chainPageSize=10;const chainTotal=ref(0);const chainJumpPage=ref('');const chainSelectedIds=ref([])
 function chainJumpGo(){const n=Math.min(chainTotalPages.value,Math.max(1,parseInt(chainJumpPage.value)||1));chainPage.value=n;chainJumpPage.value=''}
 const chainTotalPages=computed(()=>Math.max(1,Math.ceil(chainTotal.value/chainPageSize)))
 const filteredDagTasks=computed(()=>{let l=dagTasks.value;if(chainFilter.status)l=l.filter(t=>t.status===chainFilter.status);if(chainFilter.search){const q=chainFilter.search.toLowerCase();l=l.filter(t=>t.name.toLowerCase().includes(q))};return l.slice((chainPage.value-1)*chainPageSize,chainPage.value*chainPageSize)})
 const chainAllSelected=computed(()=>filteredDagTasks.value.length>0&&filteredDagTasks.value.every(t=>chainSelectedIds.value.includes(t.id)))
 function toggleAllChain(){if(chainAllSelected.value)chainSelectedIds.value=[];else chainSelectedIds.value=filteredDagTasks.value.map(t=>t.id)}
 /* 批量逐条成败：部分失败必须说出来。全成功不弹（列表 500ms 后自己刷新）。 */
-async function batchDeleteChain(){if(!chainDelConfirm.value){chainDelConfirm.value=true;return};let ok=0,fail=0,first='';for(const id of chainSelectedIds.value){try{await app.api('/api/v1/chains/'+id,{method:'DELETE'});ok++}catch(e){fail++;if(!first)first=e.message||'删除失败'}};chainSelectedIds.value=[];chainDelConfirm.value=false;setTimeout(async()=>{await loadAll()},500);if(fail)app.t(`删除 ${ok} 个，${fail} 个失败（${first}）`,ok?'warning':'error')}
+async function batchDeleteChain(){if(!press('batch'))return;let ok=0,fail=0,first='';for(const id of chainSelectedIds.value){try{await app.api('/api/v1/chains/'+id,{method:'DELETE'});ok++}catch(e){fail++;if(!first)first=e.message||'删除失败'}};chainSelectedIds.value=[];setTimeout(async()=>{await loadAll()},500);if(fail)app.t(`删除 ${ok} 个，${fail} 个失败（${first}）`,ok?'warning':'error')}
 function batchExportChain(){const names=chainSelectedIds.value.join(',');const a=document.createElement('a');a.href='/api/v1/chains/export?ids='+names;a.download='dag_tasks_export.json';a.click()}
 const dagCreateName=ref('');const dagCreatePolicyId=ref('');const dagCreateNameErr=ref(false);const dagCreatePolicyErr=ref(false);const dagCreateSourceErr=ref(false)
 const dagCreateSourceType=ref('file_upload')
 const dagCreateParseMode=ref('local');const dagCreateDirPath=ref('');const dagCreateTableName=ref('')
 const dagCreatePriority=ref(5);const dagCreateConcurrency=ref(3)
 const dagCreatePrevZoom=ref(0.8);const dagPrevFit=ref(null);const configs=ref([])
-const confirmingDelete=ref(null)
 // ── 任务链详情 ──
 const detailTask=ref(null);const chainDetailTab=ref('results');const chainResFilter=ref('');const chainResPage=ref(1);const chainResTotal=ref(0);const chainResults=ref([]);const chainLogs=ref([]);const chainFailPage=ref(1)
 const pagedChainFailures=computed(()=>{const f=detailTask.value?.failure_items||[];const s=(chainFailPage.value-1)*10;return f.slice(s,s+10)})
@@ -290,9 +290,13 @@ async function doDagCreate(){
   }catch(e){app.t(e.message||'创建失败','error')}   // 弹窗保持打开：参数与已上传文件都还在
 }
 
+/* 两击武装：首击只点亮，二击才真删；4s 无第二击自动撤防。
+   🔴 原来这里是**坏的**：`confirmingDelete` 在模板里**一次都没被引用**（模板那个删除按钮上既没有
+   红态也没有文案）⇒ 首击毫无提示、只有盲点第二下才会删。改走 `lib/arm.js` 后模板必须出现 `armed`
+   —— 回归闸 `src/__tests__/no-native-dialogs.test.js` 钉的就是这条（见文件内 "模板必须引用 armed"）。 */
 async function deleteTask(id){
-  if(confirmingDelete.value===id){try{await app.api('/api/v1/chains/'+id,{method:'DELETE'});confirmingDelete.value=null;await loadAll()}catch(e){app.t(e.message||'删除失败','error')}return}
-  confirmingDelete.value=id;setTimeout(()=>confirmingDelete.value=null,3000)
+  if(!press('row'+id))return
+  try{await app.api('/api/v1/chains/'+id,{method:'DELETE'});await loadAll()}catch(e){app.t(e.message||'删除失败','error')}
 }
 
 function avgConf(r){const c=r.confidence||{};const v=Object.values(c).filter(x=>typeof x==='number');return v.length?v.reduce((a,b)=>a+b,0)/v.length:0}

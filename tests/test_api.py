@@ -1722,6 +1722,32 @@ class TestExamplesEndpoint:
         resp = client.delete("/api/v1/examples/nonexistent")
         assert resp.status_code == 404
 
+    def test_delete_also_drops_vector(self, client):
+        """A1：`DELETE /examples/{id}` 必须连**向量**一起删。
+
+        原先只 `store.remove` + `save()`，索引原封不动 ⇒ 条目从语料屏上消失、却仍被
+        `retrieve()` 召回并塞进 NL2SQL 提示词（幽灵示例，影响每一次生成）。
+        两个相反断言（删前在、删后不在）—— 恒真/恒假都过不了。
+        """
+        # 取的是**路由模块自己绑定的那个 getter** ⇒ 与路由用的是同一个实例
+        # （lru 单例；测试夹具已把它接到 mock embedding + 临时 persist 目录）
+        from octoever.api import routes_crud_training as rt
+
+        resp = client.post("/api/v1/examples", json={
+            "question": "幽灵示例", "sql": "SELECT 1;",
+        })
+        assert resp.status_code == 200
+        ex_id = resp.json()["id"]
+
+        ret = rt.get_fewshot_retriever("default")
+        def in_index() -> set:
+            return set(ret._collection.get(ids=[ex_id])["ids"])
+
+        assert in_index() == {ex_id}     # 前提：确实写进了向量索引
+
+        assert client.delete(f"/api/v1/examples/{ex_id}").json()["status"] == "deleted"
+        assert in_index() == set()       # 索引里也没了
+
 
 class TestBoardShareRoute:
     """整板合集分享路由（kind='board'）：创建 → 匿名读取 → 删除。"""
@@ -1810,3 +1836,4 @@ class TestNLQueryRequestMaxRows:
         from octoever.api.schemas import NLQueryRequest
         with pytest.raises(ValidationError):
             NLQueryRequest(question="查询", max_rows=5001)
+

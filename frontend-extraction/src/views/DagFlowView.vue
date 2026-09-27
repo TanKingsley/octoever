@@ -8,7 +8,7 @@
       <div v-for="(f,i) in flows" :key="f.id" style="display:flex;flex-direction:column;gap:6px;">
         <div style="min-height:200px;display:flex;flex-direction:column;cursor:pointer;position:relative;padding:8px 18px 4px 18px;background:var(--c-surface);border:1px solid var(--c-border);border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,.04);" @click="cardClick(f)">
           <div style="position:absolute;top:8px;right:10px;display:flex;gap:6px;z-index:5;">
-            <div :class="['act-btn','del',{confirm:delId===f.id}]" @click.stop="delToggle(f)" title="删除" v-html="app.icons.trash" style="width:24px;height:24px;"></div>
+            <div :class="['act-btn','del',{'arm-on':armed==='row'+f.id}]" @click.stop="delToggle(f)" :title="armed==='row'+f.id?'再点一次确认删除':'删除'"><span v-if="armed==='row'+f.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></div>
             <div class="act-btn copy" @click.stop="copyFlow(f)" title="复制" v-html="app.icons.copy" style="width:24px;height:24px;"></div>
             <div class="act-btn export" @click.stop="exportFlow(f)" title="导出" v-html="app.icons.download" style="width:24px;height:24px;"></div>
           </div>
@@ -189,10 +189,12 @@
 <script setup>
 import { ref, reactive, toRaw, onMounted, onUnmounted, nextTick } from 'vue'
 import { useAppStore } from '../stores/app.js'
+import { useArmConfirm } from '../lib/arm.js'
 import OctoDagEmpty from '../components/OctoDagEmpty.vue'
 
 const app = useAppStore()
-const flows = ref([]); const delId = ref(null); const renameId = ref(null); const renameVal = ref(''); const importInput = ref(null)
+const { armed, press } = useArmConfirm()
+const flows = ref([]); const renameId = ref(null); const renameVal = ref(''); const importInput = ref(null)
 
 // ── 卡片列表方法 ──
 onMounted(()=>load())
@@ -209,7 +211,8 @@ async function openEditor(f){
 /* 行内改名是**乐观更新**（先改本地 `f.name` 再发请求）⇒ 失败必须说出来 + 把名字改回去，
    否则卡片上显示的是个**没存进去**的名字。 */
 async function doRename(f){if(renameVal.value.trim()){const before=f.name;f.name=renameVal.value.trim();try{await app.api('/api/v1/chains/flows/'+f.id,{method:'PUT',body:{name:f.name}})}catch(e){f.name=before;app.t(e.message||'重命名失败','error')}};renameId.value=''}
-function delToggle(f){if(delId.value===f.id){delFlow(f);delId.value=null}else delId.value=f.id}
+/* 两击武装：首击只点亮（红实底 + 「确认删除」），二击才真删；4s 无第二击自动撤防。 */
+function delToggle(f){if(!press('row'+f.id))return;delFlow(f)}
 async function delFlow(f){try{await app.api('/api/v1/chains/flows/'+f.id,{method:'DELETE'});load()}catch(e){app.t(e.message||'删除编排失败','error')}}
 async function copyFlow(f){const d=JSON.parse(JSON.stringify(f));d.id='';d.name=(f.name||'编排')+' (副本)';try{await app.api('/api/v1/chains/flows',{method:'POST',body:d});load()}catch(e){app.t(e.message||'复制编排失败','error')}}
 function exportFlow(f){const b=new Blob([JSON.stringify(f,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=(f.name||'dag')+'.json';a.click()}
@@ -404,7 +407,9 @@ onUnmounted(()=>{document.removeEventListener('keydown',onKeyDown);document.remo
 .act-btn { width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 12px; transition: all .15s; }
 .act-btn :deep(svg) { width: 12px; height: 12px; }
 .act-btn.del { background: rgba(239,68,68,.08); color: #ef4444; }
-.act-btn.del.confirm { background: #dc2626; color: #fff; }
+/* 武装态（`App.vue` 里的全局 .arm-on 负责红底白字，!important 压得住上面这条）
+   只补尺寸：24 圆钮放不下「确认删除」，长成小胶囊。 */
+.act-btn.del.arm-on { width: auto; min-width: 64px; padding: 0 8px; border-radius: 8px; }
 .act-btn.copy { background: rgba(59,130,246,.08); color: #3b82f6; }
 .act-btn.export { background: rgba(16,185,129,.08); color: #10b981; }
 .act-btn.ai { background: rgba(124,58,237,.08); color: #7c3aed; }

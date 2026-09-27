@@ -70,13 +70,18 @@ var AppStore = reactive({
     try { const s = localStorage.getItem('nl2sql_rightbar_open'); if (s !== null) return s === '1'; } catch(e) {}
     return false;
   })(),
-  rightTab: 'history', // 'history' | 'favorites' | 'annotations' | 'approvals'
+  // 'history' | 'favorites' | 'approvals'（'annotations' 已于 2026-09-27 删除：
+  // 那枚 tab 的按钮在、面板体三个 rightTab 分支里一个都没有 ⇒ 点开全白，
+  // 后端 /annotations 全仓也只有前端零调用的一条管线）。
   tplModalOpen: false,
   paramModalOpen: false,
   settingsOpen: false,
   profileOpen: false,
   insightTplOpen: false,
   semanticOpen: false,
+  // ⚠️ 这里原先有一段描述「语料库弹窗 / corpusOpen」的注释，而那个键**已经不存在了** ——
+  // 语料屏现在挂在语义层配置弹窗的第 5 个 tab 上（`tab==='corpus'`）。孤注释必须删：
+  // 它紧挨着的下一行是 `datasourceOpen`，留着会让下一个人以为它描述的是数据源弹窗。
   datasourceOpen: false,  // 数据源管理弹窗
   docsOpen: false,  // 业务文档面板
   insightFormat: localStorage.getItem('nl2sql_insight_format') || 'card', // 'text' | 'card'

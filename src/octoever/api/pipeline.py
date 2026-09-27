@@ -289,6 +289,7 @@ async def run_pipeline(
     db_names: list[str] | None = None,
     *,
     record: bool = True,
+    fewshot_human_only: bool = True,
     cost_label: str = "nl2sql",
 ) -> dict:
     """共享查询流水线：schema → fewshot → cache → LLM → 校验 → 执行。
@@ -317,6 +318,13 @@ async def run_pipeline(
             | 语义缓存写入 | 关掉 agent 流量永不暖缓存 —— 子查询的 SQL 是真跑出来的，该沉淀 |
             | few-shot 自动入库 | 同上；质量闸门（置信度/字段校验）与调用方无关 |
             | `_bm_stage_duration` / `_bm_cache` / `_bm_validation` / `_bm_repair` / `_bm_llm_tokens` | 🔴 这些记的是**真实发生过的内部活动**，不是「一次请求」。尤其 `_bm_llm_tokens` 是**真烧掉的 token** —— 屏蔽它等于让运维看板**少报模型开销**，与监控成本的目的正好相反 |
+
+        fewshot_human_only: few-shot 召回是否**只吃「非自动」示例**（默认 True）。
+            人工策展的收藏派生条目、手工 `POST /examples` 的条目、以及存量无标签条目都算「人工」；
+            8b 自沉淀的（`auto` / `auto_agent`）被挡在外面，**只留给智能调度自己**（传 False）。
+            🔴 **刻意不复用 `record`**：`record` 的语义是「落历史/审计/成本」，只是**碰巧**今天
+            两者重合（只有 agent 工具传 `False`）。让它兼职召回闸门 ⇒ 将来任何一条「用户提问但
+            不留痕」的新路径都会**静默翻转召回口径**。两个 kwarg 各自独立、各自可变异。
 
         cost_label: 这笔 SQL 生成花销记在哪个 `label` 下（**排障用**，不影响 `record_type`
             = 预算归属）。默认 `"nl2sql"` ⇒ 存量行为不变；智能调度的工具传 `"agent_tool"`
@@ -562,7 +570,9 @@ async def run_pipeline(
         fewshot_retriever = get_fewshot_retriever(tenant_id)
         if schema_retriever is not None:
             fewshot_retriever._provider = schema_retriever.provider
-        fewshot_prompt = await fewshot_retriever.retrieve_prompt(retrieval_query, top_k=req.top_k_fewshot)
+        fewshot_prompt = await fewshot_retriever.retrieve_prompt(
+            retrieval_query, top_k=req.top_k_fewshot, human_only=fewshot_human_only
+        )
     except Exception as e:
         logger.warning(f"[{request_id}] Step 2/8 — Few-shot 检索失败，降级为空: {e}")
     if fewshot_prompt:

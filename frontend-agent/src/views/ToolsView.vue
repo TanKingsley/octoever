@@ -10,13 +10,24 @@
 
     <div v-if="!app.toolsLoaded" class="empty-fill" style="padding:40px 0;">正在读取…</div>
 
+    <!-- 🔴 **没读到 ≠ 一个都没有**（三态见 `stores/app.js` 的 `toolsFailed` 那段）：
+         合成一条的话，一次请求失败会被渲染成"该空间未开通模块"这个**假结论**，
+         而它的处置方向与真因（重试）正好相反。 -->
+    <div v-else-if="app.toolsFailed" class="chat-banner warn" style="margin:0;">
+      <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
+      <div>
+        <b>工具清单没读到</b><br>
+        这不代表本空间没有可用能力 —— 这一次请求没成功。刷新页面重试。
+      </div>
+    </div>
+
     <!-- 🔴 为空时**必须给出原因**（`note` 来自服务端），不能只显示「暂无数据」：
          「没开通模块」和「模型没选工具」是两回事，排障路径完全不同。 -->
     <div v-else-if="!app.tools.length" class="chat-banner warn" style="margin:0;">
       <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
       <div>
         <b>当前空间没有可作为工具的能力</b><br>
-        {{ app.toolsNote || '该空间未开通「数据问答」模块。' }}
+        {{ app.toolsNote || '服务端没有给出原因。' }}
       </div>
     </div>
 
@@ -146,8 +157,8 @@
             </span>
             <span class="ext-title-actions">
               <button class="ext-btn" @click="editSkill(s.id, sk)"><span v-html="Icons.edit"></span> 编辑</button>
-              <button class="ext-btn danger" @click="delSkill(s.id, sk)" title="删掉这个能力包">
-                <span v-html="Icons.trash"></span>
+              <button class="ext-btn danger" :class="armed==='skill:'+s.id+':'+sk.id?'arm-on':''" @click="delSkill(s.id, sk)" :title="armed==='skill:'+s.id+':'+sk.id?'再点一次确认删除':'删掉这个能力包（保存后生效）'">
+                <span v-if="armed==='skill:'+s.id+':'+sk.id" class="arm-txt">确认删除</span><span v-else v-html="Icons.trash"></span>
               </button>
             </span>
           </div>
@@ -222,9 +233,11 @@
 import { ref, computed, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
+import { useArmConfirm } from '../lib/arm.js'
 import ExtSkillForm from '../components/ExtSkillForm.vue'
 
 const app = useAppStore()
+const { armed, press } = useArmConfirm()
 
 /* 标签（D24 + 写工具批）。**两条轴不要混**：
    ① `side_effect` = **外部工具**的自述三态；② `readonly` = **内置工具**的平台结论。
@@ -385,8 +398,11 @@ function editSkill(sid, sk) {
    改 `sk.enabled` 之所以没这个问题，是因为它改的是**被共享的那个包对象**本身。 */
 function _rawOf(sid) { return capRaw.value.find(s => s.id === sid) }
 
+/* 两击武装（`src/lib/arm.js`）：首击只点亮（红实底 + 「确认删除」），二击才从草稿里摘掉；
+   4s 无第二击自动撤防。原来是**原生 confirm** —— 在页面里比「保存后生效」的其它操作都突兀。
+   键用 `'skill:'+服务id+':'+包id`：同屏可能有多个服务下的同名包，只按包 id 会串。 */
 function delSkill(sid, sk) {
-  if (!confirm(`删掉能力包「${sk.name || sk.id}」？（保存后生效）`)) return
+  if (!press('skill:' + sid + ':' + sk.id)) return
   const s = _rawOf(sid)
   if (!s) return
   s.skills = (s.skills || []).filter(x => x.id !== sk.id)

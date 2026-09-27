@@ -9,7 +9,7 @@
     </div>
     <div class="card fill" style="overflow:hidden;">
       <div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table><thead><tr><th>用户名</th><th>昵称</th><th>角色</th><th>邮箱</th><th>最近登录</th><th>状态</th><th style="width:100px;">操作</th></tr></thead><tbody>
-        <tr v-for="u in permUsers" :key="u.username" style="height:34px;"><td style="font-weight:500;font-size:12px;">{{u.username}}</td><td style="font-size:12px;">{{u.nickname||'—'}}</td><td><span style="font-size:11px;padding:2px 8px;border-radius:10px;" :style="{background:u.role==='admin'?'#fef2f2':u.role==='analyst'?'#eff6ff':u.role==='editor'?'#f5fdf9':'#f8fafc',color:u.role==='admin'?'#dc2626':u.role==='analyst'?'#2563eb':u.role==='editor'?'#059669':'#64748b'}">{{u.role||'viewer'}}</span></td><td style="font-size:11px;color:var(--c-text-muted);">{{u.email||'—'}}</td><td style="font-size:11px;color:var(--c-text-muted);">{{(u.last_login_at||'').slice(0,16)||'—'}}</td><td><span :style="{color:u.locked_until?'#ef4444':'#10b981'}">{{u.locked_until?'🔒 锁定':'● 正常'}}</span></td><td><div class="btn-group"><button class="btn btn-xs btn-icon hover-blue" @click="openUserEdit(u)" title="编辑" v-html="app.icons.edit"></button><button class="btn btn-xs btn-icon hover-red" @click="delUser(u)" title="删除" v-html="app.icons.trash"></button></div></td></tr>
+        <tr v-for="u in permUsers" :key="u.username" style="height:34px;"><td style="font-weight:500;font-size:12px;">{{u.username}}</td><td style="font-size:12px;">{{u.nickname||'—'}}</td><td><span style="font-size:11px;padding:2px 8px;border-radius:10px;" :style="{background:u.role==='admin'?'#fef2f2':u.role==='analyst'?'#eff6ff':u.role==='editor'?'#f5fdf9':'#f8fafc',color:u.role==='admin'?'#dc2626':u.role==='analyst'?'#2563eb':u.role==='editor'?'#059669':'#64748b'}">{{u.role||'viewer'}}</span></td><td style="font-size:11px;color:var(--c-text-muted);">{{u.email||'—'}}</td><td style="font-size:11px;color:var(--c-text-muted);">{{(u.last_login_at||'').slice(0,16)||'—'}}</td><td><span :style="{color:u.locked_until?'#ef4444':'#10b981'}">{{u.locked_until?'🔒 锁定':'● 正常'}}</span></td><td><div class="btn-group"><button class="btn btn-xs btn-icon hover-blue" @click="openUserEdit(u)" title="编辑" v-html="app.icons.edit"></button><button class="btn btn-xs btn-icon" :class="armed==='user:'+u.username?'arm-on':'hover-red'" @click="delUser(u)" :title="armed==='user:'+u.username?'再点一次确认删除':'删除'"><span v-if="armed==='user:'+u.username" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button></div></td></tr>
       </tbody></table></div>
       <div v-if="permUsers.length===0" style="text-align:center;padding:40px;color:var(--c-text-muted);">暂无用户</div>
     </div>
@@ -21,8 +21,10 @@
 <script setup>
 import { ref } from 'vue'
 import { useAppStore } from '../stores/app.js'
+import { useArmConfirm } from '../lib/arm.js'
 
 const app = useAppStore()
+const { armed, press } = useArmConfirm()
 const permUsers = ref([])
 const userEdit = ref(null)
 
@@ -30,7 +32,9 @@ async function loadPerm() { try { permUsers.value = await (await app.api('/api/v
 function openUserEdit(u) { userEdit.value = u ? { ...u, _isNew: false, password: '' } : { _isNew: true, username: '', password: '', role: 'analyst', nickname: '', email: '' } }
 /* 写操作：失败弹 error，且**不关弹窗 / 不刷新**（关掉 = 丢掉刚填的表单，而失败正是还想再试的时候） */
 async function saveUser() { const u = userEdit.value; try { await app.api(u._isNew ? '/api/v1/admin/users' : `/api/v1/admin/users/${u.username}`, { method: u._isNew ? 'POST' : 'PUT', body: u }); userEdit.value = null; loadPerm() } catch (e) { app.t(e.message || '保存用户失败', 'error') } }
-async function delUser(u) { if (!confirm(`确认删除「${u.username}」？`)) return; try { await app.api(`/api/v1/admin/users/${u.username}`, { method: 'DELETE' }); loadPerm() } catch (e) { app.t(e.message || '删除用户失败', 'error') } }
+/* 两击武装：首击只点亮（红实底 + 「确认删除」），二击才真删；4s 无第二击自动撤防。
+   原来这里弹的是**原生 confirm** —— 与本页其它删除按钮的长相、语义都不一致。 */
+async function delUser(u) { if (!press('user:' + u.username)) return; try { await app.api(`/api/v1/admin/users/${u.username}`, { method: 'DELETE' }); loadPerm() } catch (e) { app.t(e.message || '删除用户失败', 'error') } }
 
 defineExpose({ loadPerm })
 </script>

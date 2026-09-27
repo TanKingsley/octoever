@@ -96,6 +96,13 @@ class Settings(BaseSettings):
     doc_retrieval_enabled: bool = True  # 管线是否整合文档检索
     cache_similarity_threshold: float = 0.08
 
+    # ---- Few-shot 语料 ----
+    # 召回相似度下限（`1 - 余弦距离`）。低于它的示例**不进 prompt**。
+    # 默认 0.5 与知识库检索的 `doc_store._DEFAULT_MIN_SCORE` 同档；`0` = 不过滤。
+    # 🔴 这是**用户问答**召回闸门的一半（另一半是「只召非自动示例」，见
+    # `FewShotRetriever.retrieve_prompt`）。被它挡空时 `retrieve()` 会留一条带数字的 warning。
+    fewshot_min_similarity: float = 0.5
+
     # ---- Schema 检索 ----
     schema_sample_rows: int = 2         # 每表样例行数（0=不带样例，schema prompt 更小）
     rerank_min_count: int = 6           # 检索候选数 ≥ 该值才启用 HTTP 精排（小候选集直接余弦排序，省延迟）

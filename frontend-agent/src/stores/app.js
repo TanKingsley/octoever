@@ -33,9 +33,19 @@ export const useAppStore = defineStore('app', () => {
   // ── 工具集（后端按已开通模块动态装配的结果）─────────────────────────────
   // 两个屏共用：对话屏用它决定要不要挂「没有可用工具」的告警条，
   // 工具屏直接渲染它。**只拉一次**（模块开关在会话期间不会变）。
+  // 🔴 **三态，和 `extCatalog` 那条纪律同源，⛔ 别把它塌成两态**：
+  //   · `!toolsLoaded`        = 还没拉到 ⇒ 三处渲染「正在读取…」
+  //   · `toolsLoaded && toolsFailed` = **请求失败** ⇒ 必须说"没读到"，**不许**说"没有"
+  //   · `toolsLoaded && !toolsFailed && tools.length === 0` = **确实为空**
+  //     ⇒ 这句才轮到服务端那句 `note`（`empty_toolset_reason`，五个出口都带话）
+  // 🆕 2026-09-27：`toolsFailed` 是补上的第三态。此前失败走的是"把 `toolsNote` 清空
+  // 然后照样置 `toolsLoaded = true`" ⇒ 界面落进第三态、读到的是硬编码兜底
+  // 「该空间未开通「数据问答」模块。」—— **一个请求失败被说成"模块没开"**，
+  // 而两处注释当时都已经写着「界面靠 `toolsLoaded` 区分」⇒ 注释承诺了、代码没做。
   const tools = ref([])
   const toolsNote = ref('')
   const toolsLoaded = ref(false)
+  const toolsFailed = ref(false)
 
   // ── 可配置目录（工作台左栏「技能」组）───────────────────────────────────
   // 🔴 **它与 `tools` 是两条口径，绝不能用其中一个代替另一个**：
@@ -185,6 +195,15 @@ export const useAppStore = defineStore('app', () => {
     setTimeout(() => toasts.value.shift(), 3000)
   }
 
+  /** 🔴 401 只有一个口径，**只有这一份实现**：清掉本地缓存 + 送回登录页。
+      抽出来是因为本模块有**一处不走 `api()`** 的请求 —— `ChatView` 的
+      `/agent/run`（`fetch` + `ReadableStream` 读 SSE，`api()` 那层读不了流）。
+      分开写两份的代价：那一处会**静默失效**（停在页面上读一句 HTTP 401，
+      而同一屏点「新对话」却会跳登录 —— 同屏两种行为）。
+      ⚠️ 清 `localStorage` 会连带清掉观测栏那个偏好（`oe_agent_trace_open`）——
+      接受（沿用门户的做法），⛔ 别为了保住一个开关把整条会话过期路径绕开。 */
+  function forceLogin() { localStorage.clear(); window.location.href = '/login' }
+
   async function api(url, opts = {}) {
     let timer = null
     if (!opts._silent) { timer = setTimeout(() => { busy.value++ }, 200) }
@@ -195,7 +214,7 @@ export const useAppStore = defineStore('app', () => {
         opts.body = JSON.stringify(opts.body)
       }
       const r = await fetch(url, { ...opts, headers: h, credentials: 'include' })
-      if (r.status === 401) { localStorage.clear(); window.location.href = '/login'; throw new Error('Unauthorized') }
+      if (r.status === 401) { forceLogin(); throw new Error('Unauthorized') }
       if (!r.ok) {
         let detail = ''
         try { const ej = await r.json(); detail = ej.detail || ej.error || ej.message || '' } catch (e) {}
@@ -239,6 +258,8 @@ export const useAppStore = defineStore('app', () => {
       // 和"平台一个包都没有"合并了，非 admin 会读到一句假话。
       // ⚠️ 老后端（没有这个键）⇒ `undefined` ⇒ 也回落 `null` = 整组不渲染。
       extCatalog.value = d.configurable_external ?? null
+      // 走到了这里 ⇒ 这次读是成功的（三态里的第三态才允许渲染"没有工具"）。
+      toolsFailed.value = false
       // 🔴 只有**读到过这份目录**才允许播种（见下面那段）。⛔ 别把它挪到 `catch` 外面
       // —— 那次请求失败时它还是 `false`，正好挡住"用空的目录把停用态抹掉"。
       extCatalogLoaded.value = true
@@ -262,9 +283,14 @@ export const useAppStore = defineStore('app', () => {
       }
     } catch (e) {
       // 工具清单拉不到**不等于**没有工具：不动 tools（保持空），也不编造原因。
-      // 界面靠 `toolsLoaded` 区分「还没拉到」与「确实为空」。
+      // 🔴 区分「还没拉到 / 没读到 / 确实为空」三态的是 `toolsLoaded` + `toolsFailed`
+      // 这一对（见上面 ref 那段）—— ⛔ 别把 `toolsFailed` 去掉后只留 `toolsLoaded`：
+      // 那样失败与"确实为空"又合流，界面就会把网络错说成"模块没开通"。
       toolsNote.value = ''
+      toolsFailed.value = true
     }
+    // ⚠️ 失败也置 `true`：它答的是"这一次读**结束了**"，不是"读成功了"
+    // —— 否则那三处 `!toolsLoaded` 的「正在读取…」会在失败后**永远转下去**。
     toolsLoaded.value = true
   }
 
@@ -693,12 +719,12 @@ export const useAppStore = defineStore('app', () => {
     return () => { stopped = true; if (timer) clearTimeout(timer) }
   }
 
-  return { activeTab, toasts, busy, moduleOn, tools, toolsNote, toolsLoaded,
+  return { activeTab, toasts, busy, moduleOn, tools, toolsNote, toolsLoaded, toolsFailed,
            builtinCatalog, extCatalog, extCatalogLoaded,
            agentCfg, kbList, kbLoaded, loadAgentConfig, loadKbs, saveAgentConfig,
            agentPrompt, promptSave, loadAgentPrompt, saveAgentPrompt, rollbackAgentPrompt,
            canConfigureExternal, pendingNewSkill, role, level, cfgSave,
            conversationId, loadConversation, newConversation,
            listTasks, getTask, controlTask, decideTask, pollTask,
-           t, api, bootstrap }
+           forceLogin, t, api, bootstrap }
 })

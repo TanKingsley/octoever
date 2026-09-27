@@ -133,6 +133,30 @@ def get_connector(tenant_id: str = "default", datasource_id: str | None = None, 
     return _tenant_connector.get_connector(tenant_id, datasource_id, db_name, db_names)
 
 
+def get_schema_whitelist(tid: str = "default") -> tuple[set[str], dict[str, set[str]]]:
+    """表名/字段校验白名单（与管线 Step 6 `pipeline.py:805-814` 同源同参）。
+
+    ⚠️ 用的是**空间级默认作用域**（不限定 datasource / db）—— 因为调用方（问题库收藏）
+    **没有「来自哪个数据源/库」字段**，还原不出它当初生成时的作用域。所以调用方
+    **只能把这个白名单的差异当警告、不能当拒收理由**（多库空间下会假阴性）。
+
+    读不到 schema 一律返回**空集合** ⇒ 调用方的表/字段校验自动跳过（`SQLValidator.validate`
+    里 `if table_names:` / `if schema_columns:` 两个分支都不进，退化成纯语法校验）——
+    与 8b 一致，**不 fail-closed**：不能因为一次连接抖动就拒收人审过的样本。
+    """
+    table_names: set[str] = set()
+    schema_columns: dict[str, set[str]] = {}
+    try:
+        for _t in get_connector(tid).get_all_tables_info():
+            table_names.add(_t.qualified_name)
+            schema_columns.setdefault(_t.qualified_name.lower(), set()).update(
+                (c.get("name") or "").lower() for c in _t.columns
+            )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"读取 schema 白名单失败，本次跳过表/字段校验: {e}")
+    return table_names, schema_columns
+
+
 def get_executor(tenant_id: str = "default", datasource_id: str | None = None, db_name: str | None = None,
                  db_names: list[str] | None = None) -> SQLExecutor:
     """获取某空间/数据源/库名的业务库 SQL 执行器（空间级单例）。"""

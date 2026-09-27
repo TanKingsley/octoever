@@ -234,6 +234,11 @@ const app = Vue.createApp({
   },
   methods: {
     toast(msg, ok) {
+      // 🔴 这条判断**是错的**（本批只登记不修，免得混进「去原生弹窗」的改动里）：本文件 7 个调用点里
+      //    有 5 处失败时传的是 'err'，那是**真值** ⇒ `ok ? …` 把它们全渲染成绿色「成功」，失败看着像成功。
+      //    另外 2 处传 'ok'（也是真值）⇒ 那两处恰好是对的。改这一行就够：`ok === true || ok === 'ok'`。
+      //    正确判据见 user.html / board.html：`ok === true || ok === 'ok'`（字符串 'ok' 也是真值，
+      //    所以这里换成 `ok === true || ok === 'ok'` 才不会把成功的 'ok' 误判成失败）。
       const el = document.createElement('div'); el.className = 'toast toast-'+(ok?'success':'error'); el.textContent = msg
       document.body.appendChild(el); setTimeout(()=>el.remove(), 2500)
     },

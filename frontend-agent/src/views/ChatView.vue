@@ -20,12 +20,26 @@
       <!-- ── 告警条（就地，**不弹 toast**）────────────────────────────────
            爬虫/提取的既定口径：判据是「用户是否需据此改变行为」—— 这两条都需要，
            所以它们常驻在对话上方，而不是 3 秒后自己消失。 -->
-      <div v-if="noTools" class="chat-banner warn">
+      <!-- 🔴 **「没读到」与「确实没有」必须分成两条**（`stores/app.js` 的 `toolsFailed`
+           那段有完整交代）：合成一条的话，一次网络抖动会被渲染成"该空间未开通模块"
+           —— 那是个**假结论**，而它的处置（去空间管理里翻开关）与真因（重试）
+           **方向正好相反**。 -->
+      <div v-if="app.toolsFailed" class="chat-banner warn">
+        <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
+        <div>
+          <b>工具清单没读到</b> —— 这不代表本空间没有可用能力。<br>
+          <span style="opacity:.85">刷新页面重试；一直读不到就检查网络或稍后再试。</span>
+        </div>
+      </div>
+      <div v-else-if="noTools" class="chat-banner warn">
         <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
         <div>
           <b>当前空间没有可作为工具的能力</b>，智能调度会退化成普通对话 ——
           它<strong>查不到你的数据</strong>，只能凭已有知识回答。<br>
-          <span style="opacity:.85">{{ app.toolsNote || '该空间未开通「数据问答」模块。' }}</span>
+          <!-- ⚠️ 这一支只在**读成功且确实为空**时才渲染，而服务端的 `note` 由
+               `agent/tools.py::empty_toolset_reason` 生成、**五个出口全带话** ⇒
+               这句兜底实际上到不了。留着只为"后端某天忘了给 note"时不出现空白。 -->
+          <span style="opacity:.85">{{ app.toolsNote || '服务端没有给出原因。' }}</span>
         </div>
       </div>
 
@@ -100,6 +114,21 @@
               <div v-if="m.answer" class="md" v-html="render(m.answer)"></div>
               <span v-else>正在思考…</span>
               <span v-if="m.streaming" class="caret"></span>
+            </div>
+
+            <!-- 🆕 「复制答案」（2026-09-27）。这一屏的产物（结论 / SQL）就是要被拿走
+                 用的，此前**唯一**的拿法是用鼠标框选。复制的是**原始 markdown**
+                 （`m.answer`），⛔ 不是渲染后的 DOM 文本 —— 后者会把代码块里的换行
+                 与缩进吃掉，而 SQL 恰恰靠这两样。
+                 ⚠️ 只在**流结束后**出现：流式期间正文还在长，那时复制到的是半截。
+                 ⚠️ 反馈用按钮自己变绿（`m.copiedAt`），**不弹 toast** —— 判据是
+                 「用户据此改变行为才弹」（`crawl-no-toast-policy` 那条既有口径），
+                 而"复制成功"不需要任何人改行为。**失败**才弹（见 `copyAnswer`）。 -->
+            <div v-if="m.answer && !m.streaming" class="tk-actions" style="margin-top:8px">
+              <button class="tk-btn" @click="copyAnswer(m)"
+                      :style="m.copiedAt ? 'color:var(--c-success);border-color:var(--c-success)' : ''">
+                <span v-if="!m.copiedAt" v-html="Icons.copy"></span>{{ m.copiedAt ? '已复制' : '复制答案' }}
+              </button>
             </div>
 
             <!-- ── 阶段 2：这一轮任务的**控制面** ────────────────────────────
@@ -230,6 +259,7 @@ import TracePanel from '../components/TracePanel.vue'
 import TaskCard from '../components/TaskCard.vue'
 import { labelOf } from '../lib/tool-labels.js'
 import { secs } from '../lib/duration.js'
+import { copyText } from '../lib/clipboard.js'
 import { useColumnResize } from '../lib/useColumnResize.js'
 
 /* 🔴 `showTrace` 由 App.vue 从**「对话」那一屏**传进来（见那里的 tab 定义 + 权限降解表），
@@ -311,6 +341,11 @@ const taEl = ref(null)
 let abortCtl = null
 /** 右栏「定位」的闪光计时器（见 `locateTurn`）—— 卸载时要清掉。 */
 let flashTimer = null
+/** 「复制答案」的回落计时器（把按钮从「已复制」变回去）—— 卸载时要清掉。 */
+let copyTimer = null
+/* 🔴 卸载后**不许再登记任何轮询**。理由见 `watchTask` 里那段：`stopAllPolls()` 是同步
+   跑的，而它之后还有异步续段会来登记 —— 只靠"卸载时清一次"挡不住。 */
+let disposed = false
 
 const noTools = computed(() => app.toolsLoaded && app.tools.length === 0 && app.moduleOn)
 
@@ -351,7 +386,18 @@ async function refreshTasks() {
 
 /** 轮询一条任务，直到它进入终态（或挂了太多次）。已经轮着的不重复起。 */
 function watchTask(id) {
-  if (!id || polls.has(id)) return
+  /* 🔴 **`disposed` 是这道登记唯一的守门人**，卸载时那记 `stopAllPolls()` 挡不住
+     「卸载之后才来的登记」：
+       `onBeforeUnmount` 先同步跑 `abortCtl.abort()` → `stopAllPolls()`（清空 polls），
+       而被这记 abort 唤醒的 `send()` 的 `finally` 是**微任务**，之后才执行
+       `if (m.taskId && !m.ended) watchTask(m.taskId)` ⇒ 停止函数被塞进一张
+       **已经没人再持有的 Map**（局部变量，组件已卸载）。
+     后果：一路轮询按 1.5s 打到终态 / 5 连败 / **20 分钟**上限，回调去写已卸载组件的
+     响应式对象（不报错、界面上看不见）；而且**切走再切回会再叠一路**（重挂后 `polls`
+     是新的空 Map，`refreshTasks()` 又给同一条任务登记一次）。
+     ⚠️ 判据必须在这里、而不是在 `finally` 里加 `if` —— `watchTask` 有三个调用点
+     （`finally` / `refreshTasks` / `onTaskChanged`），卸载后它们都只剩这一条路进来。 */
+  if (disposed || !id || polls.has(id)) return
   const stop = app.pollTask(id, {
     onTick: (row) => applyRow(row),
     onEnd: (row, err) => {
@@ -526,6 +572,23 @@ function locateTurn(mi) {
   el.classList.add('flash')
   if (flashTimer) clearTimeout(flashTimer)
   flashTimer = setTimeout(() => el.classList.remove('flash'), 1600)
+}
+
+/* 「复制答案」。复制的是 `m.answer`（**原始 markdown**，见模板里那段理由）。
+   🔴 **失败必须说话**：剪贴板权限被拒 / 非安全上下文 / 浏览器不支持，
+   三种都表现为"点了没反应"，而用户会以为"复制好了"、粘出来是空的。
+   这是判据「用户据此改变行为才弹」的正例（他得改成手动选中）⇒ 用 toast。
+   ⚠️ `copiedAt` 用 `Date.now()` 而不是 `true`：连点两次时时间戳会变，
+   按钮的 `:style` 因此重新求值（只要布尔值的话，第二次点击界面上什么都不会发生）。 */
+async function copyAnswer(m) {
+  const ok = await copyText(m.answer)
+  if (!ok) { app.t('复制失败：请手动选中答案文本。', 'error'); return }
+  /* 同时只留一个「已复制」：换一条答案再复制时，把上一条的标记清掉
+     —— 否则一串答案会**同时**亮着绿字，那时它就不再是"刚刚发生了什么"的反馈了。 */
+  messages.value.forEach(x => { x.copiedAt = null })
+  m.copiedAt = Date.now()
+  if (copyTimer) clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => { m.copiedAt = null; copyTimer = null }, 2500)
 }
 
 function autoGrow() {
@@ -752,12 +815,20 @@ async function send() {
       signal: ctl.signal,
     })
 
+    /* 🔴 这里是本模块**唯一**不走 `api()` 的请求（要读 SSE 流，`api()` 那层读不了）
+       ⇒ 401 与错误文案这两件事都得自己接上，而它们的口径**必须与 `api()` 一样**：
+       · 401 ⇒ 走 `forceLogin()`（清缓存 + 送登录页），⛔ 不是停在页面上读一句 HTTP 码。
+         漏了的症状：cookie 过期时提问只得到一句"请求失败（HTTP 401）"，而同一屏
+         点「新对话」却会跳登录 —— 同屏两种行为。
+       · 403 ⇒ **用服务端那句 `detail`**。它本来就是一句精确的中文
+         （`module_gate.py` 的「模块未开通：智能调度」），而这个端点（`/agent/run`）
+         **只挂模块门、没有角色门** ⇒ 原来那句「…或你的账号无权使用该模块」里的
+         后半截**在这条路径上没有对应的代码**，是编造出来的第二个成因。 */
+    if (resp.status === 401) { app.forceLogin(); m.err = '登录已过期，正在跳转到登录页…'; return }
     if (!resp.ok) {
       let detail = ''
       try { const ej = await resp.json(); detail = ej.detail || ej.error || '' } catch (e) {}
-      m.err = resp.status === 403
-        ? '当前空间未开通「智能调度」，或你的账号无权使用该模块。'
-        : (detail || `请求失败（HTTP ${resp.status}）`)
+      m.err = detail || `请求失败（HTTP ${resp.status}）`
       return
     }
     if (!resp.body) { m.err = '浏览器不支持流式响应。'; return }
@@ -796,7 +867,10 @@ async function send() {
        服务端那次提问**还在跑**：阶段 1 已实测「断连不取消」（`runner.py` 文件头）。
        所以要接手把它看起来 —— 否则用户既看不到它、也停不掉它，
        而它照样花着钱、落着库。这是阶段 2 之前那个「不可见的孤儿」在界面上的正面处理。
-       ⚠️ 只在拿到过 `task_id` 时成立（降级路径没有任务行，那时真的没有东西可看）。 */
+       ⚠️ 只在拿到过 `task_id` 时成立（降级路径没有任务行，那时真的没有东西可看）。
+       🔴 **这句是异步的**（`abort()` 之后才跑）⇒ 卸载时它来得**比 `stopAllPolls()` 晚**，
+       拦它的是 `watchTask` 里那道 `disposed` 守卫，⛔ 不是在这里再判一次（判在这里
+       等于只在三个调用点里堵住这一个）。 */
     if (m.taskId && !m.ended) watchTask(m.taskId)
     scrollToEnd()
     nextTick(() => taEl.value && taEl.value.focus())
@@ -831,12 +905,19 @@ onMounted(async () => {
   app.loadAgentConfig()
 })
 onBeforeUnmount(() => {
+  /* 🔴 **`disposed` 必须在最前面**：它一置位，这一记 `abort()` 唤醒的那个 `finally`
+     （微任务）里就再也登记不上新轮询了 —— 顺序反过来（先 abort 再置位）**今天也
+     是对的**（整个回调是同步的，微任务排不到中间），但那是靠"JS 不会在同步块里
+     插队"这条性质撑着，读的人得推一遍才敢确认 ⇒ 按语义排序，别按巧合排序。 */
+  disposed = true
   if (abortCtl) abortCtl.abort()
   // 闪光那个 timer 不清的话，卸载 1.6s 后回调会去碰一个已经不在 DOM 里的节点
   // （`classList.remove` 不报错，属于静默的无效操作 —— 但白留一个定时器）。
   if (flashTimer) { clearTimeout(flashTimer); flashTimer = null }
+  if (copyTimer) { clearTimeout(copyTimer); copyTimer = null }
   // 🔴 漏了这句的表现是**静默的**：轮询继续打服务端，而回调去写一个已经卸载的
   // 组件里的响应式对象（不报错、界面上也看不见）。
+  // ⚠️ 它**只**清"已经在跑的"那几路；"卸载之后才来登记的"由 `disposed` 挡。
   stopAllPolls()
 })
 </script>

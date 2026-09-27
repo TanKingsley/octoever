@@ -6,7 +6,11 @@
       （用户红线：爬虫样式只改 crawl.css）。这里重复的 design tokens 不是「该抽公共
       文件」的信号，而是「改了 tokens 要三处一起改」的已知成本。
 
-   顶部 tokens 与 extraction.css 逐字一致 —— 两个 SPA 并排看必须没有色差。
+   顶部 tokens 与 extraction.css **原有的值**逐字一致 —— 两个 SPA 并排看必须没有色差。
+   ⚠️ 2026-09-27 起本文件的 :root **多出 9 个** token（--radius-pill/-code、--space-1..5、
+   --c-success-text、--c-danger-text），原有 token 的值一个都没改 ⇒ 并排无色差仍然成立，
+   但别再声称"两侧 token 列表逐字相同"。extraction.css 是红线文件，这些新 token 不往回
+   同步 —— 提取那边要用得单独加（它就是"改了 tokens 要三处一起改"的已知成本）。
    ═══════════════════════════════════════════════════════════════════════ */
 
 /* ═══════════ Design Tokens ═══════════ */
@@ -15,11 +19,18 @@
   --c-border: #e9edf2; --c-border-light: #f1f4f8;
   --c-text: #1a1d23; --c-text-secondary: #5b6270; --c-text-muted: #9499a6;
   --c-accent: #4f6ef7; --c-accent-light: #eef1fe; --c-accent-hover: #3d5bd9;
-  --c-success: #10b981; --c-success-light: #ecfdf5;
+  --c-success: #10b981; --c-success-light: #ecfdf5; --c-success-text: #0a7a55;
   --c-warning: #f59e0b; --c-warning-light: #fffbeb; --c-warning-text: #92610a;
-  --c-danger: #ef4444; --c-danger-light: #fef2f2;
+  --c-danger: #ef4444; --c-danger-light: #fef2f2; --c-danger-text: #a02020;
   --c-info: #6366f1; --c-info-light: #eef2ff;
   --radius: 12px; --radius-sm: 8px; --radius-xs: 6px;
+  /* 2026-09-27 新增：之前同一件事有两套写法（胶囊有 999/9/10px 三种、行内 code 有 3/4px
+     两种、间距全是散值）。⚠️ 本文件新增的 9 个 token 都是**本模块独有**的
+     —— extraction.css 里没有（含上面的 --c-success-text / --c-danger-text）。
+     原有 token 的值一个没改 ⇒ "两个 SPA 并排无色差"依然成立，但"token 列表逐字一致"
+     已经不再成立，别再照旧的说法核对。 */
+  --radius-pill: 999px; --radius-code: 4px;
+  --space-1: 4px; --space-2: 6px; --space-3: 8px; --space-4: 12px; --space-5: 16px;
   --shadow-sm: 0 1px 2px rgba(0,0,0,.04); --shadow: 0 1px 3px rgba(0,0,0,.06), 0 1px 2px rgba(0,0,0,.04);
   --shadow-md: 0 4px 12px rgba(0,0,0,.06); --shadow-lg: 0 12px 40px rgba(0,0,0,.1);
   --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
@@ -28,19 +39,40 @@
 [data-theme="dark"] {
   --c-bg: #0f1117; --c-surface: #1a1d27; --c-surface-alt: #22262f;
   --c-border: #232834; --c-border-light: #1e232d;
-  --c-text: #e6e8ec; --c-text-secondary: #9499a6; --c-text-muted: #6b7080;
+  --c-text: #e6e8ec; --c-text-secondary: #9499a6; --c-text-muted: #8b90a0;
+  /* ☝️ muted 从 #6b7080 提亮：原值对 --c-surface 只有 3.45:1，而 11px 小字
+     满屏都用它。⚠️ **浅色的 --c-text-muted 没动**（#9499a6 对白底 2.85:1，同样
+     不足，但改它必须连 extraction.css 一起改，见 docs）。 */
   --c-accent-light: #1e2440;
-  /* ⚠️ 深色下 `--c-warning-light` 没被覆盖（仍是近白），所以凡是"琥珀底 + 深琥珀字"
-     的组合在深色主题里都会变成白底黑字式的刺眼。要琥珀底就配这个文字色。 */
+  /* 2026-09-27：原来只覆盖了 accent-light，四个 `*-light`（浅底）在深色下仍是近白 ⇒
+     "琥珀底 + 深琥珀字"会变成深色界面里一块近白底。用 color-mix 从主色推导，
+     不引入新的魔法色（`--c-surface` 在**使用点**解析 ⇒ 这里取的是深色值）。
+     注意是"底"要变深、不是把字压深 —— 字色由 --c-warning-text 单独管。 */
+  --c-success-light: color-mix(in srgb, var(--c-success) 14%, var(--c-surface));
+  --c-warning-light: color-mix(in srgb, var(--c-warning) 14%, var(--c-surface));
+  --c-danger-light: color-mix(in srgb, var(--c-danger) 16%, var(--c-surface));
+  /* 深色下的「浅底深字」三兄弟：底由 *-light 负责变深，字由 *-text 负责变亮。
+     这两个值就是原先散在各处的 per-rule 覆盖里用的色，现在收成 token。 */
+  --c-success-text: #6ee7b7; --c-danger-text: #f1a1a1;
+  --c-info-light: color-mix(in srgb, var(--c-info) 16%, var(--c-surface));
+  /* 单独提亮的警告文字色：深色下"琥珀底 + 深琥珀字"读不清，配这个亮琥珀才行。
+     （原文这里写的是"深色下 `--c-warning-light` 没被覆盖，仍是近白"—— 那条告警
+     在 2026-09-27 已被上面四个 `*-light` 修掉了，别再照着旧告警去找近白底。） */
   --c-warning-text: #fbbf24;
 }
 
+/* 🔴 字号阶梯（2026-09-27 收敛）：**只有这 8 档**，新增样式请从里面挑。
+   11 次要/标签 · 12 正文·小 · 13 正文 · 15 小节标题/导航 · 17 品牌 · 20 页面标题 ·
+   22 空状态大标题；外加 9px 一个例外 —— 那是 `.tp-round>summary::before` 的 ▸ 三角，
+   它**刻意比同级文字小一档**，不是文字。
+   收敛前有 15 档，其中 10/10.5、11/11.5、12/12.5、13/13.5 四对只差 0.5px —— 1x 屏上
+   分不出来，等于白分层级。行高同理，只有 {1.6, 1.75, 1.9}（+1/1.2/1.4 几个功能性值）。 */
 /* ═══════════ Reset ═══════════ */
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 body{font-family:var(--font);background:radial-gradient(ellipse at top left,rgba(74,222,128,.04),transparent 50%),radial-gradient(ellipse at bottom right,rgba(139,92,246,.04),transparent 50%),var(--c-bg);color:var(--c-text);height:100vh;display:flex;overflow:hidden;-webkit-font-smoothing:antialiased;}
 a{color:var(--c-accent);text-decoration:none}
 input,select,textarea,button{font-family:inherit}
-::-webkit-scrollbar{width:6px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:var(--c-border);border-radius:3px}
+::-webkit-scrollbar{width:6px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:var(--c-border);border-radius:var(--radius-code)}
 
 /* ═══════════ Layout ═══════════ */
 #app{display:flex;flex-direction:row;width:100%;height:100vh;overflow:hidden}
@@ -52,11 +84,11 @@ input,select,textarea,button{font-family:inherit}
 .sidebar-resize{position:absolute;right:0;top:0;bottom:0;width:4px;cursor:col-resize;z-index:11;transition:background .15s;user-select:none;-webkit-user-select:none}
 .sidebar-resize:hover,.sidebar-resize:active{background:var(--c-accent)}
 .main{flex:1;min-width:0;overflow:hidden;display:flex;flex-direction:column}
-.sidebar-brand{padding:18px 16px 14px;display:flex;align-items:center;gap:8px}
-.sidebar-brand .logo{width:28px;height:28px;background:linear-gradient(135deg,var(--c-accent),#818cf8);border-radius:7px;display:flex;align-items:center;justify-content:center;font-size:14px;color:#fff}
+.sidebar-brand{padding:18px 16px 14px;display:flex;align-items:center;gap:var(--space-3)}
+.sidebar-brand .logo{width:28px;height:28px;background:linear-gradient(135deg,var(--c-accent),#818cf8);border-radius:var(--radius-sm);display:flex;align-items:center;justify-content:center;font-size:15px;color:#fff}
 .sidebar-brand h1{font-size:17px;font-weight:700;letter-spacing:-0.3px}
 .sidebar-nav{flex:1;padding:4px 8px;display:flex;flex-direction:column;gap:1px}
-.nav-item{display:flex;align-items:center;gap:8px;padding:11px 10px;border-radius:var(--radius-sm);cursor:pointer;font-size:15px;font-weight:500;color:var(--c-text-secondary);transition:all .15s;position:relative;white-space:nowrap}
+.nav-item{display:flex;align-items:center;gap:var(--space-3);padding:11px 10px;border-radius:var(--radius-sm);cursor:pointer;font-size:15px;font-weight:500;color:var(--c-text-secondary);transition:all .15s;position:relative;white-space:nowrap}
 .nav-item:hover{background:#eff6ff;color:var(--c-accent)}
 .nav-item.active{background:var(--c-accent-light);color:var(--c-accent);font-weight:600}
 .nav-item.active::before{content:"";position:absolute;left:0;top:4px;bottom:4px;width:2px;background:linear-gradient(180deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa);border-radius:0 2px 2px 0}
@@ -74,7 +106,7 @@ input,select,textarea,button{font-family:inherit}
    内容最小宽度（= 默认 380px 的右栏 + 把手，见 `.trace-panel` 那条），中栏就没法再被压缩，
    窗口一窄就溢出、出现横向滚动条。两条各管一个轴。 */
 .chat-wrap{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column}
-.chat-head{padding:18px 24px 12px;border-bottom:1px solid var(--c-border-light);flex-shrink:0;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.chat-head{padding:18px 24px 12px;border-bottom:1px solid var(--c-border-light);flex-shrink:0;display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-4);flex-wrap:wrap}
 .chat-head h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:2px}
 .chat-head p{font-size:12px;color:var(--c-text-muted)}
 /* `.chat-head .tools-hint` 两条**已随那块 UI 一起删**（2026-09-26，用户点掉右上角
@@ -83,17 +115,15 @@ input,select,textarea,button{font-family:inherit}
 
 /* 顶部告警条：工具集为空 / 会话出错 —— **不弹 toast**（用户不需据此立刻改行为），
    就地一条说明＋原因，正是爬虫/提取的既定口径。 */
-.chat-banner{flex-shrink:0;margin:12px 24px 0;padding:10px 14px;border-radius:var(--radius-sm);font-size:12px;line-height:1.8;display:flex;gap:8px;align-items:flex-start}
-.chat-banner.warn{background:var(--c-warning-light);border:1px solid color-mix(in srgb,var(--c-warning) 30%,transparent);color:#92610a}
-.chat-banner.err{background:var(--c-danger-light);border:1px solid color-mix(in srgb,var(--c-danger) 30%,transparent);color:#a02020}
-[data-theme="dark"] .chat-banner.warn{color:#f0c674}
-[data-theme="dark"] .chat-banner.err{color:#f1a1a1}
+.chat-banner{flex-shrink:0;margin:12px 24px 0;padding:10px 14px;border-radius:var(--radius-sm);font-size:12px;line-height:1.75;display:flex;gap:var(--space-3);align-items:flex-start}
+.chat-banner.warn{background:var(--c-warning-light);border:1px solid color-mix(in srgb,var(--c-warning) 30%,transparent);color:var(--c-warning-text)}
+.chat-banner.err{background:var(--c-danger-light);border:1px solid color-mix(in srgb,var(--c-danger) 30%,transparent);color:var(--c-danger-text)}
 .chat-banner b{font-weight:600}
 
-.msg-list{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 8px;display:flex;flex-direction:column;gap:16px}
-.msg{display:flex;gap:10px;max-width:100%}
+.msg-list{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 8px;display:flex;flex-direction:column;gap:var(--space-5)}
+.msg{display:flex;gap:var(--space-3);max-width:100%}
 .msg.user{flex-direction:row-reverse}
-.msg-avatar{width:28px;height:28px;border-radius:7px;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:13px;color:#fff}
+.msg-avatar{width:28px;height:28px;border-radius:var(--radius-sm);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:13px;color:#fff}
 .msg.user .msg-avatar{background:linear-gradient(135deg,#94a3b8,#64748b)}
 .msg.assistant .msg-avatar{background:linear-gradient(135deg,var(--c-accent),#818cf8)}
 .msg-avatar svg{width:16px;height:16px}
@@ -115,7 +145,7 @@ input,select,textarea,button{font-family:inherit}
    与数据问答的 think/step 聚合是**同一套视觉语言**：一行话术 + 展开细节。
    🔴 后端 `tool_call`/`tool_result` **不推全文**（防淹没），所以这里没有正文区。 */
 .proc{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-sm);margin-bottom:10px;overflow:hidden}
-.proc-head{display:flex;align-items:center;gap:8px;padding:9px 13px;font-size:12px;color:var(--c-text-secondary);cursor:default}
+.proc-head{display:flex;align-items:center;gap:var(--space-3);padding:9px 12px;font-size:12px;color:var(--c-text-secondary);cursor:default}
 .proc-head .spin{width:12px;height:12px;border:2px solid var(--c-accent-light);border-top-color:var(--c-accent);border-radius:50%;animation:agent-spin .7s linear infinite;flex-shrink:0}
 @keyframes agent-spin{to{transform:rotate(360deg)}}
 .proc-head .tick{width:14px;height:14px;color:var(--c-success);flex-shrink:0;display:inline-flex}
@@ -124,7 +154,7 @@ input,select,textarea,button{font-family:inherit}
 .proc-head .nm{font-weight:600;color:var(--c-text)}
 .proc-head .ms{margin-left:auto;font-size:11px;color:var(--c-text-muted);font-family:var(--font-mono)}
 .proc-args{padding:0 13px 10px 35px;font-family:var(--font-mono);font-size:11px;color:var(--c-text-muted);word-break:break-all;line-height:1.6}
-.proc-sum{padding:0 13px 10px 35px;font-size:11.5px;color:var(--c-text-secondary);line-height:1.7;word-break:break-word}
+.proc-sum{padding:0 13px 10px 35px;font-size:12px;color:var(--c-text-secondary);line-height:1.75;word-break:break-word}
 .proc-sum.fail{color:var(--c-danger)}
 
 /* ── 模型思考（deepseek `reasoning_content`，2026-09-24）────────────────────
@@ -132,25 +162,25 @@ input,select,textarea,button{font-family:inherit}
    差异只在配色：思考用**中性**灰，不当成告警 —— 旧的实现把它塞进 `.chat-banner warn`
    （琥珀底 + 感叹号），那是在把"模型在想"说成"出事了"。 */
 .think-box{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-sm);margin-bottom:10px;overflow:hidden}
-.think-box>summary{display:flex;align-items:center;gap:7px;padding:9px 13px;font-size:12px;color:var(--c-text-secondary);cursor:pointer;list-style:none}
+.think-box>summary{display:flex;align-items:center;gap:var(--space-3);padding:9px 12px;font-size:12px;color:var(--c-text-secondary);cursor:pointer;list-style:none}
 .think-box>summary::-webkit-details-marker{display:none}
-.think-box>summary::before{content:'▸';font-size:10px;color:var(--c-text-muted);flex-shrink:0}
+.think-box>summary::before{content:'▸';font-size:11px;color:var(--c-text-muted);flex-shrink:0}
 .think-box[open]>summary::before{content:'▾'}
-.think-body{padding:0 13px 11px 33px;font-size:11.5px;line-height:1.75;color:var(--c-text-secondary);white-space:pre-wrap;word-break:break-word}
+.think-body{padding:0 13px 11px 33px;font-size:12px;line-height:1.75;color:var(--c-text-secondary);white-space:pre-wrap;word-break:break-word}
 .think-live{margin-left:auto;font-size:11px;color:var(--c-accent)}
 /* 「历史轮次未留存」那一行：**故意做得很轻**，它是边界说明不是提示或告警。 */
-.think-gap{margin:0 0 10px;font-size:11px;line-height:1.7;color:var(--c-text-muted)}
+.think-gap{margin:0 0 10px;font-size:11px;line-height:1.75;color:var(--c-text-muted)}
 
 /* ── 答案区（markdown）── */
-.answer{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);padding:14px 18px;font-size:13.5px;line-height:1.85;word-break:break-word}
+.answer{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);padding:14px 18px;font-size:13px;line-height:1.9;word-break:break-word}
 .answer.pending{border-style:dashed;color:var(--c-text-muted)}
 .answer .md>*+*{margin-top:10px}
-.answer .md h1,.answer .md h2,.answer .md h3{font-size:14.5px;font-weight:700;margin-top:14px}
+.answer .md h1,.answer .md h2,.answer .md h3{font-size:15px;font-weight:700;margin-top:14px}
 .answer .md ul,.answer .md ol{padding-left:22px}
 .answer .md li{margin:3px 0}
-.answer .md code{font-family:var(--font-mono);font-size:12px;background:var(--c-surface-alt);padding:1.5px 5px;border-radius:4px;border:1px solid var(--c-border-light)}
+.answer .md code{font-family:var(--font-mono);font-size:12px;background:var(--c-surface-alt);padding:1.5px 5px;border-radius:var(--radius-code);border:1px solid var(--c-border-light)}
 .answer .md pre{background:var(--c-surface-alt);border:1px solid var(--c-border-light);border-radius:var(--radius-xs);padding:10px 12px;overflow-x:auto}
-.answer .md pre code{background:none;border:none;padding:0;font-size:11.5px;line-height:1.6}
+.answer .md pre code{background:none;border:none;padding:0;font-size:12px;line-height:1.6}
 .answer .md table{border-collapse:collapse;font-size:12px;width:100%}
 .answer .md th,.answer .md td{border:1px solid var(--c-border);padding:5px 9px;text-align:left}
 .answer .md th{background:var(--c-surface-alt);font-weight:600}
@@ -159,61 +189,58 @@ input,select,textarea,button{font-family:inherit}
 @keyframes agent-blink{50%{opacity:0}}
 
 /* ── 未完成 / 答案脚注 ── */
-.answer-foot{margin-top:10px;padding-top:9px;border-top:1px dashed var(--c-border);font-size:11.5px;color:var(--c-warning);display:flex;gap:6px;align-items:flex-start}
-.answer-meta{margin-top:8px;font-size:11px;color:var(--c-text-muted);display:flex;gap:12px;flex-wrap:wrap;font-family:var(--font-mono)}
+.answer-foot{margin-top:10px;padding-top:9px;border-top:1px dashed var(--c-border);font-size:12px;color:var(--c-warning);display:flex;gap:var(--space-2);align-items:flex-start}
+.answer-meta{margin-top:8px;font-size:11px;color:var(--c-text-muted);display:flex;gap:var(--space-4);flex-wrap:wrap;font-family:var(--font-mono)}
 
 /* ═══════════ 输入区 ═══════════ */
 .composer{flex-shrink:0;padding:12px 24px 18px;border-top:1px solid var(--c-border-light);background:var(--c-surface)}
-.composer-box{display:flex;gap:10px;align-items:flex-end;background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:var(--radius);padding:8px 8px 8px 14px;transition:border-color .15s,box-shadow .15s}
+.composer-box{display:flex;gap:var(--space-3);align-items:flex-end;background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:var(--radius);padding:8px 8px 8px 14px;transition:border-color .15s,box-shadow .15s}
 .composer-box:focus-within{border-color:var(--c-accent);box-shadow:0 0 0 3px var(--c-accent-light)}
-.composer textarea{flex:1;border:none;background:none;outline:none;resize:none;font-size:13.5px;line-height:1.7;max-height:140px;min-height:26px;color:var(--c-text)}
+.composer textarea{flex:1;border:none;background:none;outline:none;resize:none;font-size:13px;line-height:1.75;max-height:140px;min-height:26px;color:var(--c-text)}
 .composer textarea::placeholder{color:var(--c-text-muted)}
 .composer-send{width:34px;height:34px;border:none;border-radius:var(--radius-xs);background:var(--c-accent);color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:background .15s,opacity .15s}
 .composer-send:hover:not(:disabled){background:var(--c-accent-hover)}
 .composer-send:disabled{opacity:.4;cursor:not-allowed}
 .composer-send svg{width:16px;height:16px}
 .composer-send.stop{background:var(--c-danger)}
-.composer-foot{margin-top:7px;font-size:11px;color:var(--c-text-muted);display:flex;justify-content:space-between;gap:12px;align-items:center}
+.composer-foot{margin-top:7px;font-size:11px;color:var(--c-text-muted);display:flex;justify-content:space-between;gap:var(--space-4);align-items:center}
 /* 右侧一组（新对话 + 数据脱敏）：外面那层是 space-between，三个孩子会让提示跑到中间去 */
-.composer-foot .foot-right{display:flex;align-items:center;gap:14px}
-.new-conv{background:none;border:none;padding:0;font:inherit;color:var(--c-text-muted);cursor:pointer;display:inline-flex;align-items:center;gap:4px;transition:color .15s}
+.composer-foot .foot-right{display:flex;align-items:center;gap:var(--space-4)}
+.new-conv{background:none;border:none;padding:0;font:inherit;color:var(--c-text-muted);cursor:pointer;display:inline-flex;align-items:center;gap:var(--space-1);transition:color .15s}
 .new-conv:hover:not(:disabled){color:var(--c-accent)}
 .new-conv:disabled{opacity:.5;cursor:not-allowed}
 
 /* ═══════════ 空态 ═══════════ */
 .empty-fill{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px;color:var(--c-text-muted);text-align:center}
-.empty-fill .eh{font-size:14px;font-weight:600;color:var(--c-text-secondary);margin-bottom:6px}
-.empty-fill .es{font-size:12px;line-height:1.8;max-width:460px}
-.samples{display:flex;flex-direction:column;gap:8px;margin-top:22px;width:100%;max-width:520px}
-.sample{text-align:left;background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:11px 14px;font-size:12.5px;color:var(--c-text-secondary);cursor:pointer;transition:all .15s;line-height:1.7}
+.empty-fill .eh{font-size:15px;font-weight:600;color:var(--c-text-secondary);margin-bottom:6px}
+.empty-fill .es{font-size:12px;line-height:1.75;max-width:460px}
+.samples{display:flex;flex-direction:column;gap:var(--space-3);margin-top:22px;width:100%;max-width:520px}
+.sample{text-align:left;background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:11px 14px;font-size:13px;color:var(--c-text-secondary);cursor:pointer;transition:all .15s;line-height:1.75}
 .sample:hover{border-color:var(--c-accent);color:var(--c-accent);box-shadow:var(--shadow-sm)}
 .sample b{font-weight:600;color:var(--c-text);display:block;margin-bottom:2px;font-size:12px}
 
 /* ═══════════ 工具清单视图 ═══════════ */
 .tools-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
 .tools-view h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
-.tools-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.8;margin-bottom:16px}
+.tools-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px}
 .tool-card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);padding:14px 18px;margin-bottom:10px}
-.tool-card .tc-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.tool-card .tc-head{display:flex;align-items:center;gap:var(--space-3);margin-bottom:6px}
 .tool-card .tc-name{font-family:var(--font-mono);font-size:13px;font-weight:600;color:var(--c-text)}
-.tool-card .tc-desc{font-size:12.5px;color:var(--c-text-secondary);line-height:1.8}
-.chip{font-size:10px;padding:2px 8px;border-radius:10px;font-weight:500;flex-shrink:0}
-.chip.ro{background:var(--c-success-light);color:#0a7a55}
-.chip.rw{background:var(--c-danger-light);color:#a02020}
+.tool-card .tc-desc{font-size:13px;color:var(--c-text-secondary);line-height:1.75}
+.chip{font-size:11px;padding:2px 8px;border-radius:var(--radius-pill);font-weight:500;flex-shrink:0}
+.chip.ro{background:var(--c-success-light);color:var(--c-success-text)}
+.chip.rw{background:var(--c-danger-light);color:var(--c-danger-text)}
 /* 🆕 「未声明只读性」**必须中性**，不能跟着 rw 一起红（D24）：
    红的含义是"对方主动说了这工具会写，留意"，而这一个的含义是"对方什么都没说"。
    都染成红 = 把唯一值得看的那个信号稀释掉 —— 满屏红等于没有红。 */
 .chip.unk{background:var(--c-surface-alt);color:var(--c-text-muted)}
 /* 副作用提醒（只在 write 时出现，后端 `_side_effect_note` 同一口径：unknown 不给句子） */
-.tool-card .tc-warn{margin-top:8px;font-size:11.5px;line-height:1.8;color:#a02020}
+.tool-card .tc-warn{margin-top:8px;font-size:12px;line-height:1.75;color:var(--c-danger-text)}
 /* 指路块：外部工具配在**平台**，这里只说明 + 跳转（不是配置面）。
    `a` 的颜色走全局那条 `a{color:var(--c-accent)}`，这里只加粗。 */
 .tools-config-hint{margin-top:20px;padding:12px 16px;border:1px dashed var(--c-border);border-radius:var(--radius);
-  font-size:11.5px;line-height:1.9;color:var(--c-text-secondary)}
+  font-size:12px;line-height:1.9;color:var(--c-text-secondary)}
 .tools-config-hint a{font-weight:600}
-[data-theme="dark"] .chip.ro{color:#6ee7b7}
-[data-theme="dark"] .chip.rw{color:#f1a1a1}
-[data-theme="dark"] .tool-card .tc-warn{color:#f1a1a1}
 
 /* ═══════════ 模块未开通（整壳空态）═══════════
    🔴 服务端拦不住这个页面壳：`/agent` 与 `/agent-dist/` 都在白名单里、**匿名可达**。
@@ -236,64 +263,63 @@ input,select,textarea,button{font-family:inherit}
 
 .ext-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
 .ext-view h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
-.ext-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.8;margin-bottom:16px}
-.ext-dim{font-size:11px;color:var(--c-text-muted);line-height:1.8}
+.ext-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px}
+.ext-dim{font-size:11px;color:var(--c-text-muted);line-height:1.75}
 
-.ext-notice{display:flex;gap:9px;align-items:flex-start;margin-bottom:16px;padding:11px 15px;border-radius:var(--radius-sm);
+.ext-notice{display:flex;gap:var(--space-3);align-items:flex-start;margin-bottom:16px;padding:11px 15px;border-radius:var(--radius-sm);
   background:var(--c-warning-light);border:1px solid color-mix(in srgb,var(--c-warning) 30%,transparent);
-  color:#92610a;font-size:11.5px;line-height:1.9}
-[data-theme="dark"] .ext-notice{color:#f0c674}
+  color:var(--c-warning-text);font-size:12px;line-height:1.9}
 .ext-notice-ico{width:15px;height:15px;flex-shrink:0;margin-top:3px;display:inline-flex}
 .ext-notice-ico svg{width:15px;height:15px}
 
 .ext-card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);padding:14px 18px;margin-bottom:10px}
-.ext-card-title{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;margin-bottom:10px}
+.ext-card-title{display:flex;align-items:center;gap:var(--space-3);font-size:13px;font-weight:600;margin-bottom:10px}
 .ext-card-title>span:first-child{display:inline-flex;color:var(--c-text-muted)}
-.ext-title-actions{margin-left:auto;display:inline-flex;gap:6px}
+.ext-title-actions{margin-left:auto;display:inline-flex;gap:var(--space-2)}
 
-.ext-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.ext-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-3)}
 .ext-span2{grid-column:span 2}
 @media (max-width:900px){.ext-grid{grid-template-columns:1fr}.ext-span2{grid-column:auto}}
-.ext-field{display:flex;flex-direction:column;gap:4px;min-width:0}
-.ext-field>label{font-size:11px;color:var(--c-text-secondary);line-height:1.7}
+.ext-field{display:flex;flex-direction:column;gap:var(--space-1);min-width:0}
+.ext-field>label{font-size:11px;color:var(--c-text-secondary);line-height:1.75}
 .ext-field input,.ext-field textarea,.ext-field select,.ext-tool input,.ext-tool select,.ext-hrow input{
   padding:6px 9px;border:1px solid var(--c-border);border-radius:var(--radius-xs);font-size:12px;
   background:var(--c-surface-alt);color:var(--c-text);outline:none;transition:border-color .15s,box-shadow .15s;min-width:0}
 .ext-field input:focus,.ext-field textarea:focus,.ext-field select:focus,.ext-tool input:focus,.ext-tool select:focus,.ext-hrow input:focus{
   border-color:var(--c-accent);box-shadow:0 0 0 3px var(--c-accent-light)}
-.ext-field textarea{resize:vertical;font-family:var(--font-mono);font-size:11.5px}
+.ext-field textarea{resize:vertical;font-family:var(--font-mono);font-size:12px}
 .ext-field input.mono,.ext-tool input.mono{font-family:var(--font-mono);font-size:11px}
 
-.ext-inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ext-inline{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap}
 
 /* 开关：本 SPA 之前没有表单，这是第一个 —— 画法与门户那份同形。 */
 .ext-toggle{position:relative;display:inline-flex;width:34px;height:19px;flex-shrink:0;cursor:pointer}
 .ext-toggle input{position:absolute;opacity:0;width:0;height:0}
-.ext-toggle span{position:absolute;inset:0;background:var(--c-border);border-radius:10px;transition:background .15s}
+.ext-toggle span{position:absolute;inset:0;background:var(--c-border);border-radius:var(--radius-pill);transition:background .15s}
 .ext-toggle span::before{content:"";position:absolute;left:2px;top:2px;width:15px;height:15px;border-radius:50%;
   background:#fff;box-shadow:var(--shadow-sm);transition:transform .15s}
 .ext-toggle input:checked+span{background:var(--c-accent)}
 .ext-toggle input:checked+span::before{transform:translateX(15px)}
 
-.ext-badge{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;padding:1px 7px;border-radius:9px;
+.ext-badge{display:inline-flex;align-items:center;gap:var(--space-1);font-size:11px;padding:1px 6px;border-radius:var(--radius-pill);
   background:var(--c-accent-light);color:var(--c-accent)}
 .ext-badge svg{width:11px;height:11px}
 /* 运行态（P1）：同一枚徽章，只换色档 —— 形状/字号/圆角全沿用上面那条，
    别新造一套（用户看这一屏时应该在**同一行**上比出「正常 / 需要留意」的差别）。
    底与字都用 color-mix / `--c-warning-text`，两个主题各自成立（见 token 处的注释）。 */
 .ext-badge.warn{background:color-mix(in srgb, var(--c-warning) 14%, transparent);color:var(--c-warning-text)}
-.ext-health{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px}
+.ext-health{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-top:6px}
 
-.ext-hrow{display:flex;gap:6px;margin-bottom:4px;align-items:center}
+.ext-hrow{display:flex;gap:var(--space-2);margin-bottom:4px;align-items:center}
 /* 待删的行：**压暗 + 划线**，且必须保留可点（那个按钮就是撤销入口）。 */
 .ext-hrow.del{opacity:.45;text-decoration:line-through}
 
-.ext-tool{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 0;border-top:1px solid var(--c-border-light)}
-.ext-reason{font-size:10px;color:var(--c-text-muted)}
-.ext-note{flex-basis:100%;font-size:10px;color:var(--c-warning);padding-left:34px;line-height:1.7}
+.ext-tool{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;padding:5px 0;border-top:1px solid var(--c-border-light)}
+.ext-reason{font-size:11px;color:var(--c-text-muted)}
+.ext-note{flex-basis:100%;font-size:11px;color:var(--c-warning);padding-left:34px;line-height:1.75}
 
-.ext-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:4px}
-.ext-btn{display:inline-flex;align-items:center;gap:5px;padding:6px 12px;border:1px solid var(--c-border);border-radius:var(--radius-xs);
+.ext-actions{display:flex;gap:var(--space-3);align-items:center;flex-wrap:wrap;margin-top:4px}
+.ext-btn{display:inline-flex;align-items:center;gap:var(--space-2);padding:6px 12px;border:1px solid var(--c-border);border-radius:var(--radius-xs);
   background:var(--c-surface);color:var(--c-text-secondary);font-size:12px;cursor:pointer;transition:all .15s}
 .ext-btn svg{width:14px;height:14px}
 .ext-btn:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-accent)}
@@ -302,7 +328,7 @@ input,select,textarea,button{font-family:inherit}
 .ext-btn.primary:hover:not(:disabled){background:var(--c-accent-hover);color:#fff}
 .ext-btn.danger:hover:not(:disabled){border-color:var(--c-danger);color:var(--c-danger)}
 
-.ext-msg{margin-top:10px;font-size:11.5px;line-height:1.8}
+.ext-msg{margin-top:10px;font-size:12px;line-height:1.75}
 .ext-msg.ok{color:var(--c-success)}
 .ext-msg.err{color:var(--c-danger)}
 .ext-spin{display:inline-block;width:12px;height:12px;border:2px solid var(--c-border);border-top-color:var(--c-accent);
@@ -311,19 +337,19 @@ input,select,textarea,button{font-family:inherit}
 /* ── ⑥ 能力包（`ExtView.vue` 的折叠区 + `ExtSkillForm.vue` 的弹窗）──────────
    只用上面已有的设计变量与既有 `.ext-*` 家族写法，不新造一套设计语言。 */
 .ext-sk{margin-top:12px;border-top:1px solid var(--c-border-light);padding-top:9px}
-.ext-sk-bar{display:flex;align-items:center;gap:7px;font-size:12px;cursor:pointer;user-select:none}
+.ext-sk-bar{display:flex;align-items:center;gap:var(--space-3);font-size:12px;cursor:pointer;user-select:none}
 .ext-sk-bar>span:first-child{display:inline-flex;color:var(--c-text-muted)}
 .ext-sk-chev{display:inline-flex;margin-left:auto;color:var(--c-text-muted);transition:transform .15s}
 .ext-sk-chev.open{transform:rotate(90deg)}
 .ext-sk-list{padding:8px 0 2px}
 /* 折叠区不吃整卡宽度之外的空间：宿主 `.ext-card` 已经有内边距 */
-.ext-sk-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 0;
+.ext-sk-row{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;padding:5px 0;
   border-top:1px solid var(--c-border-light)}
 .ext-sk-id{font-family:var(--font-mono);font-size:11px;background:var(--c-surface-alt);
-  padding:1px 6px;border-radius:4px;border:1px solid var(--c-border-light)}
-.ext-sk-name{font-size:11.5px;color:var(--c-text-secondary)}
-.ext-sk-flags{display:inline-flex;gap:5px}
-.ext-sk-hint{margin-top:7px;font-size:10.5px;line-height:1.8;color:var(--c-warning-text);
+  padding:1px 6px;border-radius:var(--radius-code);border:1px solid var(--c-border-light)}
+.ext-sk-name{font-size:12px;color:var(--c-text-secondary)}
+.ext-sk-flags{display:inline-flex;gap:var(--space-2)}
+.ext-sk-hint{margin-top:7px;font-size:11px;line-height:1.75;color:var(--c-warning-text);
   background:color-mix(in srgb, var(--c-warning) 12%, transparent);padding:6px 10px;border-radius:var(--radius-xs)}
 
 /* 弹窗：`v-if` 挂载的固定层（本仓零 modal 依赖） */
@@ -331,24 +357,24 @@ input,select,textarea,button{font-family:inherit}
   display:flex;align-items:flex-start;justify-content:center;padding:26px 16px;overflow-y:auto}
 .ext-sk-modal{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);
   width:min(880px,100%);box-shadow:var(--shadow-lg);display:flex;flex-direction:column;max-height:calc(100vh - 52px)}
-.ext-sk-head{display:flex;align-items:center;gap:8px;padding:13px 16px;font-size:13px;font-weight:600;
+.ext-sk-head{display:flex;align-items:center;gap:var(--space-3);padding:13px 16px;font-size:13px;font-weight:600;
   border-bottom:1px solid var(--c-border-light)}
 .ext-sk-head>span:first-child{display:inline-flex;color:var(--c-text-muted)}
 .ext-sk-sid{font-family:var(--font-mono);font-size:11px;color:var(--c-text-muted);font-weight:400}
 .ext-sk-body{flex:1;min-height:0;overflow-y:auto;padding:6px 16px 4px}
 .ext-sk-group{padding:11px 0;border-bottom:1px solid var(--c-border-light)}
 .ext-sk-group:last-child{border-bottom:0}
-.ext-sk-gtitle{font-size:11.5px;font-weight:600;color:var(--c-text-secondary);margin-bottom:7px}
-.ext-sk-rule{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:5px}
-.ext-sk-rule input{font-family:var(--font-mono);font-size:11px;padding:5px 8px;
+.ext-sk-gtitle{font-size:12px;font-weight:600;color:var(--c-text-secondary);margin-bottom:7px}
+.ext-sk-rule{display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap;margin-bottom:5px}
+.ext-sk-rule input{font-family:var(--font-mono);font-size:11px;padding:6px 8px;
   border:1px solid var(--c-border);border-radius:var(--radius-xs);background:var(--c-surface);color:var(--c-text)}
-.ext-sk-rulehint{flex-basis:100%;font-size:10px;color:var(--c-warning-text);padding-left:2px}
+.ext-sk-rulehint{flex-basis:100%;font-size:11px;color:var(--c-warning-text);padding-left:2px}
 /* 参数名提示（⑥）：候选清单从哪来 / 拿不到清单时也要**说出来**，免得"没提示"被读成"都对" */
-.ext-sk-paramhint{font-size:10.5px;line-height:1.75;color:var(--c-text-muted);padding:2px 0 0}
-.ext-sk-paramhint code{font-family:var(--font-mono);font-size:10px;background:var(--c-surface-alt);
-  padding:0 4px;border-radius:3px;border:1px solid var(--c-border-light)}
-.ext-sk-check{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--c-text-secondary);cursor:pointer}
-.ext-sk-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 16px;
+.ext-sk-paramhint{font-size:11px;line-height:1.75;color:var(--c-text-muted);padding:2px 0 0}
+.ext-sk-paramhint code{font-family:var(--font-mono);font-size:11px;background:var(--c-surface-alt);
+  padding:0 4px;border-radius:var(--radius-code);border:1px solid var(--c-border-light)}
+.ext-sk-check{display:inline-flex;align-items:center;gap:var(--space-1);font-size:12px;color:var(--c-text-secondary);cursor:pointer}
+.ext-sk-foot{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;padding:12px 16px;
   border-top:1px solid var(--c-border-light)}
 .ext-sk-foot .ext-dim{flex:1;min-width:200px}
 
@@ -359,22 +385,22 @@ input,select,textarea,button{font-family:inherit}
    ⚠️ 能力包**没有**自己的卡片样式：它按服务分组，卡片就是 `.ext-card`。 */
 .tools-view .cap-sec{margin-top:26px;padding-top:20px;border-top:1px solid var(--c-border)}
 .tools-view .cap-h{font-size:15px;font-weight:600;letter-spacing:-0.2px;margin-bottom:6px}
-.cap-toolname{font-family:var(--font-mono);font-size:10.5px;background:var(--c-surface-alt);
-  padding:1px 6px;border-radius:3px;border:1px solid var(--c-border-light);margin:0 3px 3px 0;
+.cap-toolname{font-family:var(--font-mono);font-size:11px;background:var(--c-surface-alt);
+  padding:1px 6px;border-radius:var(--radius-code);border:1px solid var(--c-border-light);margin:0 3px 3px 0;
   display:inline-block;color:var(--c-text-secondary)}
 /* 导入判决表：`dry_run` 的预演与真导入**共用**这一段（同一个响应形状）——
    所以在预演上也必须看起来像"一份结果"，而不是一句提示。 */
-.cap-imp-row{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;
-  padding:3px 0;border-top:1px solid var(--c-border-light);font-size:11.5px}
+.cap-imp-row{display:flex;align-items:baseline;gap:var(--space-3);flex-wrap:wrap;
+  padding:3px 0;border-top:1px solid var(--c-border-light);font-size:12px}
 .cap-imp-row code{font-family:var(--font-mono);font-size:11px;color:var(--c-text)}
 /* 试跑结果（在 `ExtSkillForm` 里）。`pre` 必须 `white-space:pre-wrap` + `word-break`：
    远端回的是**一段文本**（可能是一大坨 JSON 或一整页 HTML），
    `overflow:auto` 的横向滚动在弹窗里等于"结果只有一行可见"。 */
-.cap-run-out{margin-top:9px;padding:9px 11px;background:var(--c-surface-alt);
+.cap-run-out{margin-top:9px;padding:9px 12px;background:var(--c-surface-alt);
   border:1px solid var(--c-border-light);border-radius:var(--radius-sm)}
 .cap-run-body{margin:4px 0 0;padding:8px 9px;background:var(--c-surface);
   border:1px solid var(--c-border-light);border-radius:var(--radius-xs);
-  font-family:var(--font-mono);font-size:10.5px;line-height:1.75;color:var(--c-text-secondary);
+  font-family:var(--font-mono);font-size:11px;line-height:1.75;color:var(--c-text-secondary);
   white-space:pre-wrap;word-break:break-word;max-height:220px;overflow-y:auto}
 
 /* ══ 执行轨迹（内部调试观测面板）════════════════════════════════════════
@@ -408,13 +434,13 @@ input,select,textarea,button{font-family:inherit}
    2026-09-26：用户要求 340 → 360 → 380（同一晚连提两次）。 */
 .trace-panel{width:380px;flex-shrink:0;border-left:1px solid var(--c-border);background:var(--c-surface-alt);
   display:flex;flex-direction:column;overflow-y:auto;padding:14px 14px 24px}
-.trace-panel .tp-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
-.trace-panel .tp-head h3{font-size:14px;font-weight:700}
+.trace-panel .tp-head{display:flex;align-items:center;gap:var(--space-3);margin-bottom:8px}
+.trace-panel .tp-head h3{font-size:15px;font-weight:700}
 /* 导出按钮：**推到最后**（`margin-left:auto`）。原来这里是一个「N 轮」徽标，
    轮数已经进下面的汇总卡片了 ⇒ 徽标删掉、位置留给导出（同一个 slot 不摆两样东西）。 */
 .trace-panel .tp-export{margin-left:auto;font:inherit;font-size:11px;line-height:1;
   color:var(--c-text-secondary);background:var(--c-surface);cursor:pointer;
-  border:1px solid var(--c-border-light);border-radius:999px;padding:4px 9px;transition:all .15s}
+  border:1px solid var(--c-border-light);border-radius:var(--radius-pill);padding:4px 9px;transition:all .15s}
 .trace-panel .tp-export:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-accent)}
 .trace-panel .tp-export:disabled{opacity:.45;cursor:not-allowed}
 
@@ -423,23 +449,23 @@ input,select,textarea,button{font-family:inherit}
    `.tp-hit` 那行说明（让计数跟着筛选走，会把"失败调用 3"缩成"1"）。 */
 .trace-panel .tp-card{background:var(--c-surface);border:1px solid var(--c-border-light);
   border-radius:var(--radius-sm);padding:9px 10px;margin-bottom:10px}
-.trace-panel .tp-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.trace-panel .tp-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:var(--space-1)}
 .trace-panel .tp-stat{display:flex;flex-direction:column;align-items:center;gap:1px;
   padding:2px 0;border-radius:var(--radius-xs)}
 .trace-panel .tp-stat b{font-size:15px;font-weight:700;font-family:var(--font-mono);
   color:var(--c-text);line-height:1.2}
-.trace-panel .tp-stat span{font-size:10px;color:var(--c-text-muted);white-space:nowrap}
+.trace-panel .tp-stat span{font-size:11px;color:var(--c-text-muted);white-space:nowrap}
 /* 🔴 **只有非零才上色**：0 是个好消息，给 0 上红底会让人以为出事了。 */
 .trace-panel .tp-stat.hot b{color:var(--c-danger)}
 .trace-panel .tp-stat.hot{background:var(--c-danger-light)}
-.trace-panel .tp-filter{display:flex;align-items:center;gap:6px;margin-top:7px;
+.trace-panel .tp-filter{display:flex;align-items:center;gap:var(--space-2);margin-top:7px;
   padding-top:7px;border-top:1px dashed var(--c-border-light)}
-.trace-panel .tp-filter label{display:flex;align-items:center;gap:5px;font-size:11px;
+.trace-panel .tp-filter label{display:flex;align-items:center;gap:var(--space-2);font-size:11px;
   color:var(--c-text-muted)}
 .trace-panel .tp-filter select{font:inherit;font-size:11px;color:var(--c-text);
   background:var(--c-surface-alt);border:1px solid var(--c-border-light);
   border-radius:var(--radius-xs);padding:2px 4px;cursor:pointer;max-width:120px}
-.trace-panel .tp-hit{margin-left:auto;font-size:10.5px;color:var(--c-text-muted);
+.trace-panel .tp-hit{margin-left:auto;font-size:11px;color:var(--c-text-muted);
   font-family:var(--font-mono);flex-shrink:0}
 
 /* 「展开前 N 轮 / 只看最新一轮」：整行一条，与 `.tp-call` 同语言但更轻
@@ -449,9 +475,9 @@ input,select,textarea,button{font-family:inherit}
   border:1px dashed var(--c-border);border-radius:var(--radius-xs);padding:5px;
   margin-bottom:2px;transition:all .15s}
 .trace-panel .tp-more:hover{border-color:var(--c-accent);color:var(--c-accent)}
-.trace-panel .tp-loc{margin-left:auto;font:inherit;font-size:10px;line-height:1;
+.trace-panel .tp-loc{margin-left:auto;font:inherit;font-size:11px;line-height:1;
   color:var(--c-text-muted);background:none;cursor:pointer;flex-shrink:0;
-  border:1px solid var(--c-border-light);border-radius:999px;padding:2px 6px;transition:all .15s}
+  border:1px solid var(--c-border-light);border-radius:var(--radius-pill);padding:2px 6px;transition:all .15s}
 .trace-panel .tp-loc:hover{border-color:var(--c-accent);color:var(--c-accent)}
 
 /* 边界提示行：**收成一行 + 可展开**（2026-09-24 用户拍板）。
@@ -462,45 +488,44 @@ input,select,textarea,button{font-family:inherit}
 .trace-panel .tp-note{font-size:11px;line-height:1.75;color:var(--c-text-secondary);
   background:var(--c-warning-light);border:1px solid color-mix(in srgb,var(--c-warning) 30%,transparent);
   border-radius:var(--radius-xs);margin-bottom:12px}
-.trace-panel .tp-note>summary{display:flex;align-items:flex-start;gap:6px;
+.trace-panel .tp-note>summary{display:flex;align-items:flex-start;gap:var(--space-2);
   padding:7px 10px;cursor:pointer;list-style:none}
 .trace-panel .tp-note>summary::-webkit-details-marker{display:none}
-.trace-panel .tp-note>summary::before{content:'▸';font-size:10px;color:var(--c-text-muted);flex-shrink:0}
+.trace-panel .tp-note>summary::before{content:'▸';font-size:11px;color:var(--c-text-muted);flex-shrink:0}
 .trace-panel .tp-note[open]>summary::before{content:'▾'}
 .trace-panel .tp-note-body{padding:0 10px 8px}
 .trace-panel .tp-note strong{font-weight:600}
-.trace-panel .tp-note code{font-family:var(--font-mono);font-size:10.5px;
-  background:color-mix(in srgb,var(--c-warning) 12%,transparent);padding:0 3px;border-radius:3px}
-[data-theme="dark"] .trace-panel .tp-note{color:#f0c674}
+.trace-panel .tp-note code{font-family:var(--font-mono);font-size:11px;
+  background:color-mix(in srgb,var(--c-warning) 12%,transparent);padding:0 3px;border-radius:var(--radius-code)}
 
-.trace-panel .tp-empty{font-size:12px;color:var(--c-text-muted);line-height:1.8;padding:8px 2px}
-.trace-panel .tp-none{font-size:11.5px;color:var(--c-text-muted);padding:2px 0 4px}
+.trace-panel .tp-empty{font-size:12px;color:var(--c-text-muted);line-height:1.75;padding:8px 2px}
+.trace-panel .tp-none{font-size:12px;color:var(--c-text-muted);padding:2px 0 4px}
 
 .trace-panel .tp-turn{border-top:1px solid var(--c-border-light);padding:8px 0}
-.trace-panel .tp-turn summary{display:flex;align-items:center;gap:8px;cursor:pointer;
+.trace-panel .tp-turn summary{display:flex;align-items:center;gap:var(--space-3);cursor:pointer;
   list-style:none;font-size:12px;padding:2px 0}
 .trace-panel .tp-turn summary::-webkit-details-marker{display:none}
 /* 轮次那一层原先**没有任何折叠标记**（`list-style:none` 去掉了原生三角，又没补），
    只能靠"整行可点"自己发现。补上与迭代层同一套 `▸/▾`（2026-09-24）。
    ⚠️ 两条都必须带 `>`：`.tp-turn summary` 是**后代**选择器，会连里面每一轮的
    summary 一起选中 —— 用 `>` 钉死"只作用于外层那个 details 的自己那个 summary"。 */
-.trace-panel .tp-turn > details > summary::before{content:'▸';font-size:10px;
+.trace-panel .tp-turn > details > summary::before{content:'▸';font-size:11px;
   color:var(--c-text-muted);flex-shrink:0}
 .trace-panel .tp-turn > details[open] > summary::before{content:'▾'}
-.trace-panel .tp-status{font-size:10.5px;padding:1px 7px;border-radius:999px;flex-shrink:0;
+.trace-panel .tp-status{font-size:11px;padding:1px 6px;border-radius:var(--radius-pill);flex-shrink:0;
   border:1px solid transparent}
 .trace-panel .tp-status.ok{background:var(--c-success-light);color:#0b7a5b;border-color:color-mix(in srgb,var(--c-success) 30%,transparent)}
 .trace-panel .tp-status.warn{background:var(--c-warning-light);color:var(--c-warning-text);border-color:color-mix(in srgb,var(--c-warning) 30%,transparent)}
-.trace-panel .tp-status.err{background:var(--c-danger-light);color:#a02020;border-color:color-mix(in srgb,var(--c-danger) 30%,transparent)}
+.trace-panel .tp-status.err{background:var(--c-danger-light);color:var(--c-danger-text);border-color:color-mix(in srgb,var(--c-danger) 30%,transparent)}
 .trace-panel .tp-status.run{background:var(--c-accent-light);color:var(--c-accent);border-color:color-mix(in srgb,var(--c-accent) 30%,transparent)}
 .trace-panel .tp-sum-line{color:var(--c-text-muted);font-size:11px}
 
 /* 「未得出结论」的原文：**整句照摆**，不截断、不改写 —— 它是分桶的原始证据 */
-.trace-panel .tp-why{font-size:11.5px;line-height:1.7;color:var(--c-warning-text);
+.trace-panel .tp-why{font-size:12px;line-height:1.75;color:var(--c-warning-text);
   background:var(--c-warning-light);border-radius:var(--radius-xs);padding:6px 8px;margin:6px 0}
-.trace-panel .tp-why.err{color:#a02020;background:var(--c-danger-light)}
+.trace-panel .tp-why.err{color:var(--c-danger-text);background:var(--c-danger-light)}
 
-.trace-panel .tp-sec{font-size:10.5px;font-weight:600;letter-spacing:.4px;color:var(--c-text-muted);
+.trace-panel .tp-sec{font-size:11px;font-weight:600;letter-spacing:.4px;color:var(--c-text-muted);
   margin:10px 0 5px}
 /* 迭代分组：`<details>` 的 summary 就是原先那行「第 N 轮」文字（2026-09-24 改成可折叠）。
    🔴 这里**一律用子选择器 `>`**（下面几条也是），所以 `class="tp-round"` 必须挂在
@@ -521,7 +546,7 @@ input,select,textarea,button{font-family:inherit}
 .trace-panel .tp-round.rc2{--rc:#06b6d4}
 .trace-panel .tp-round.rc3{--rc:#ec4899}
 .trace-panel .tp-round.rc4{--rc:#64748b}
-.trace-panel .tp-round > summary{display:flex;align-items:center;gap:7px;cursor:pointer;
+.trace-panel .tp-round > summary{display:flex;align-items:center;gap:var(--space-3);cursor:pointer;
   list-style:none;font-size:11px;font-weight:600;color:var(--c-text-secondary);padding:2px 0 3px}
 .trace-panel .tp-round > summary::-webkit-details-marker{display:none}
 /* 折叠标记用**换字符**而不是 `transform: rotate()`：两个字符直接把两个状态写死，
@@ -550,7 +575,7 @@ input,select,textarea,button{font-family:inherit}
 .trace-panel .tp-round-say{font-size:12px;color:var(--c-text);line-height:1.6;
   margin:3px 0 6px;word-break:break-word;border-radius:var(--radius-xs);
   background:color-mix(in srgb,var(--rc,var(--c-border)) 8%,transparent);
-  border-left:3px solid var(--rc,var(--c-border-light));padding:5px 8px}
+  border-left:3px solid var(--rc,var(--c-border-light));padding:6px 8px}
 /* 🆕 「模型说」标签：把"这是模型自己的话"**直接写出来**，不让读者自己推。
    🔴 **刻意不叫「思路」**：这个面板**不展示** `reasoning`（思考）是当初明确划的一条线
    （见 `TracePanel.vue` 模板头那三处注释）。而「思路」在中文里就是 reasoning 的
@@ -558,7 +583,7 @@ input,select,textarea,button{font-family:inherit}
    ⛔ 别顺手改成「思路」/「思考」/「想法」。
    ⚠️ 颜色跟本轮 `--rc` 走（与那块底色同源），换轮自动换色系；
    深浅两种主题下都不用再覆盖一组 —— 与 `--rc` 那五档同一条理由。 */
-.trace-panel .tp-say-tag{font-size:10px;font-weight:600;letter-spacing:.4px;
+.trace-panel .tp-say-tag{font-size:11px;font-weight:600;letter-spacing:.4px;
   color:var(--rc,var(--c-text-secondary));margin-right:5px}
 /* 缩进阶梯（2026-09-24 用户说"看上去还是扁平的"）：
    `.tp-sec` 栏宽 0 → 左边条 0~3 → 轮标题 12（= 3 + 下面那句 padding 9）
@@ -571,17 +596,17 @@ input,select,textarea,button{font-family:inherit}
   border-left:2px solid var(--c-success);border-radius:var(--radius-xs);
   padding:6px 8px;margin-bottom:4px}
 .trace-panel .tp-call.fail{border-left-color:var(--c-danger)}
-.trace-panel .tp-call-head{display:flex;align-items:center;gap:6px;font-size:11.5px}
+.trace-panel .tp-call-head{display:flex;align-items:center;gap:var(--space-2);font-size:12px}
 .trace-panel .tp-call-head code{font-family:var(--font-mono);font-size:11px;
   color:var(--c-text);word-break:break-all}
 .trace-panel .tp-dot{width:6px;height:6px;border-radius:50%;background:var(--c-success);flex-shrink:0}
 .trace-panel .tp-call.fail .tp-dot{background:var(--c-danger)}
-.trace-panel .tp-ms{margin-left:auto;color:var(--c-text-muted);font-size:10.5px;flex-shrink:0}
-.trace-panel .tp-args{font-family:var(--font-mono);font-size:10.5px;color:var(--c-text-secondary);
+.trace-panel .tp-ms{margin-left:auto;color:var(--c-text-muted);font-size:11px;flex-shrink:0}
+.trace-panel .tp-args{font-family:var(--font-mono);font-size:11px;color:var(--c-text-secondary);
   word-break:break-all;margin-top:4px}
-.trace-panel .tp-sum{font-size:11px;color:var(--c-text-secondary);line-height:1.65;
+.trace-panel .tp-sum{font-size:11px;color:var(--c-text-secondary);line-height:1.6;
   margin-top:4px;word-break:break-word}
-.trace-panel .tp-agg{display:flex;align-items:center;gap:8px;font-size:11px;padding:2px 0}
+.trace-panel .tp-agg{display:flex;align-items:center;gap:var(--space-3);font-size:11px;padding:2px 0}
 .trace-panel .tp-agg code{font-family:var(--font-mono);font-size:11px;color:var(--c-text)}
 .trace-panel .tp-agg-n{color:var(--c-text-muted)}
 .trace-panel .tp-agg-f{color:var(--c-danger)}
@@ -601,24 +626,24 @@ input,select,textarea,button{font-family:inherit}
 /* ── Header（PRD §1）───────────────────────────────────────────────────
    B1 只留应用名 + 徽标（下拉不做：只有一个默认应用）；B5 删了保存按钮；
    B2 的版本管理 / 发布本批不做 ⇒ 最终 = 应用名 ｜ 两态灯（按需）+ 观测开关。 */
-.wb-head{flex-shrink:0;display:flex;align-items:center;gap:10px;padding:8px 14px;
+.wb-head{flex-shrink:0;display:flex;align-items:center;gap:var(--space-3);padding:8px 14px;
   border-bottom:1px solid var(--c-border);background:var(--c-surface)}
-.wb-app{display:flex;align-items:center;gap:8px;min-width:0}
+.wb-app{display:flex;align-items:center;gap:var(--space-3);min-width:0}
 .wb-app-name{font-size:13px;font-weight:600}
-.wb-app-badge{font-size:10.5px;color:var(--c-text-muted);background:var(--c-surface-alt);
-  border:1px solid var(--c-border-light);border-radius:999px;padding:1px 8px}
-.wb-head-r{display:flex;align-items:center;gap:10px;margin-left:auto}
+.wb-app-badge{font-size:11px;color:var(--c-text-muted);background:var(--c-surface-alt);
+  border:1px solid var(--c-border-light);border-radius:var(--radius-pill);padding:1px 8px}
+.wb-head-r{display:flex;align-items:center;gap:var(--space-3);margin-left:auto}
 
 /* 两态灯（B9）。`idle` 时**整个元素不渲染** ⇒ 这里只需要 saving / error 两套。
    它报的是「保存这件事的进行态」，**不是"脏"**（那句区分写在 App.vue 的模板注释里）。 */
-.wb-lamp{display:inline-flex;align-items:center;gap:5px;font-size:11px;
+.wb-lamp{display:inline-flex;align-items:center;gap:var(--space-2);font-size:11px;
   color:var(--c-text-secondary)}
 .wb-lamp-dot{width:6px;height:6px;border-radius:50%;background:var(--c-text-muted);flex-shrink:0}
 .wb-lamp.saving .wb-lamp-dot{background:var(--c-accent)}
-.wb-lamp.error{color:#a02020}
+.wb-lamp.error{color:var(--c-danger-text)}
 .wb-lamp.error .wb-lamp-dot{background:var(--c-danger)}
 
-.wb-obs{font-size:11.5px;padding:3px 12px;border-radius:999px;cursor:pointer;
+.wb-obs{font-size:12px;padding:3px 12px;border-radius:var(--radius-pill);cursor:pointer;
   border:1px solid var(--c-border);background:var(--c-surface);color:var(--c-text-secondary)}
 .wb-obs:hover{border-color:var(--c-accent);color:var(--c-accent)}
 .wb-obs.on{background:var(--c-accent-light);border-color:var(--c-accent);
@@ -627,10 +652,10 @@ input,select,textarea,button{font-family:inherit}
 /* ── 左栏 · Agent 配置 ────────────────────────────────────────────────── */
 .wb-cfg{flex-shrink:0;min-width:0;display:flex;flex-direction:column;
   background:var(--c-surface);border-right:1px solid var(--c-border)}
-.wb-cfg-head{flex-shrink:0;display:flex;align-items:center;gap:8px;padding:9px 12px;
-  border-bottom:1px solid var(--c-border-light);font-size:12.5px}
-.wb-cfg-space{font-size:10.5px;color:var(--c-text-muted);background:var(--c-surface-alt);
-  border:1px solid var(--c-border-light);border-radius:999px;padding:0 7px}
+.wb-cfg-head{flex-shrink:0;display:flex;align-items:center;gap:var(--space-3);padding:9px 12px;
+  border-bottom:1px solid var(--c-border-light);font-size:13px}
+.wb-cfg-space{font-size:11px;color:var(--c-text-muted);background:var(--c-surface-alt);
+  border:1px solid var(--c-border-light);border-radius:var(--radius-pill);padding:0 7px}
 .wb-cfg-fold{margin-left:auto;display:inline-flex;align-items:center;justify-content:center;
   width:20px;height:20px;padding:0;border:0;background:transparent;cursor:pointer;
   color:var(--c-text-muted);border-radius:var(--radius-xs)}
@@ -667,7 +692,7 @@ body.col-resizing iframe{pointer-events:none}
    用原生 `<details>`：与 `.trace-panel .tp-turn` 同一个取舍 —— 本仓零折叠库，
    而原生的 summary 语义、键盘操作、aria 展开态全都白送。 */
 .cfg-grp{border-bottom:1px solid var(--c-border-light)}
-.cfg-grp>summary{display:flex;align-items:center;gap:6px;padding:9px 12px;
+.cfg-grp>summary{display:flex;align-items:center;gap:var(--space-2);padding:9px 12px;
   font-size:12px;font-weight:600;cursor:pointer;list-style:none;color:var(--c-text)}
 .cfg-grp>summary::-webkit-details-marker{display:none}
 .cfg-grp>summary::before{content:'';flex-shrink:0;width:0;height:0;
@@ -675,21 +700,20 @@ body.col-resizing iframe{pointer-events:none}
   border-bottom:3.5px solid transparent;transition:transform .15s}
 .cfg-grp[open]>summary::before{transform:rotate(90deg)}
 .cfg-grp>summary:hover{background:var(--c-surface-alt)}
-.cfg-n{font-size:10.5px;font-weight:400;color:var(--c-text-muted)}
+.cfg-n{font-size:11px;font-weight:400;color:var(--c-text-muted)}
 .cfg-in{padding:0 12px 12px 22px}
-.cfg-in p{font-size:11.5px;line-height:1.75;color:var(--c-text-secondary);margin:0 0 6px}
-.cfg-in code{font-family:var(--font-mono);font-size:10.5px;color:var(--c-text);
-  background:var(--c-surface-alt);padding:0 3px;border-radius:3px}
+.cfg-in p{font-size:12px;line-height:1.75;color:var(--c-text-secondary);margin:0 0 6px}
+.cfg-in code{font-family:var(--font-mono);font-size:11px;color:var(--c-text);
+  background:var(--c-surface-alt);padding:0 3px;border-radius:var(--radius-code)}
 .cfg-dim{color:var(--c-text-muted)}
 /* 「还没有内容」与「还没做」**必须长得不一样**：前者是事实，后者是施工状态。
    混成同一种灰字，读的人就分不出"这里空着"和"这里待建"。 */
-.cfg-none{font-size:11.5px;line-height:1.7;color:var(--c-text-muted);padding:6px 0}
-.cfg-miss{font-size:11px;line-height:1.7;color:var(--c-warning-text);
+.cfg-none{font-size:12px;line-height:1.75;color:var(--c-text-muted);padding:6px 0}
+.cfg-miss{font-size:11px;line-height:1.75;color:var(--c-warning-text);
   background:var(--c-warning-light);border-radius:var(--radius-xs);padding:6px 8px;margin:8px 0 0}
-[data-theme="dark"] .cfg-miss{color:#f0c674}
 
-.cfg-tool{display:flex;align-items:center;gap:7px;padding:5px 0;
-  font-size:11.5px;border-top:1px solid var(--c-border-light)}
+.cfg-tool{display:flex;align-items:center;gap:var(--space-3);padding:5px 0;
+  font-size:12px;border-top:1px solid var(--c-border-light)}
 .cfg-tool:first-of-type{border-top:0}
 /* 勾选框现在是**真能点的**（步 2 接上了停用表）。
    ⚠️ 别再把 `not-allowed` 写在无条件的选择器上 —— 那会让一个能点、点了有用的框
@@ -707,9 +731,9 @@ body.col-resizing iframe{pointer-events:none}
 .cfg-note{font-size:11px;color:var(--c-text-muted)}
 .cfg-tool-nm{color:var(--c-text)}
 /* 知识库那一行的文件夹名：只是为了分辨重名的库，⛔ 不抢名字的视觉权重。 */
-.cfg-tool-fd{font-size:10.5px;color:var(--c-text-muted)}
-.cfg-tool code{font-family:var(--font-mono);font-size:10.5px;color:var(--c-text-muted)}
-.cfg-tag{margin-left:auto;flex-shrink:0;font-size:10px;padding:0 6px;border-radius:999px;
+.cfg-tool-fd{font-size:11px;color:var(--c-text-muted)}
+.cfg-tool code{font-family:var(--font-mono);font-size:11px;color:var(--c-text-muted)}
+.cfg-tag{margin-left:auto;flex-shrink:0;font-size:11px;padding:0 6px;border-radius:var(--radius-pill);
   border:1px solid var(--c-border-light);color:var(--c-text-muted);background:var(--c-surface-alt)}
 .cfg-tag.hi{color:var(--c-warning-text);background:var(--c-warning-light);border-color:color-mix(in srgb,var(--c-warning) 30%,transparent)}
 /* 知识库行上的 ⚠ 用 `inline` 取消 `.cfg-tag` 的 `margin-left:auto`。
@@ -723,7 +747,7 @@ body.col-resizing iframe{pointer-events:none}
    有一条判据就够：**这个标记指向的动作，用户做得到吗。** */
 /* 「（默认）」——库名后面的括注，**不是**标签：它修饰的是名字本身，
    所以 ⛔ 不能 `margin-left:auto`（会飘到行尾去修饰 id）。 */
-.cfg-kb-def{flex-shrink:0;font-size:10.5px;color:var(--c-text-muted)}
+.cfg-kb-def{flex-shrink:0;font-size:11px;color:var(--c-text-muted)}
 
 /* ── 提示词预览 / 编辑 / 历史（分组 1，施工步 4）───────────────────────────
    🔴 预览**全文回显、不截断**（种子只有 18 行）：加省略号会让人在"我到底改了哪一段"
@@ -731,10 +755,10 @@ body.col-resizing iframe{pointer-events:none}
    滚动兜住 —— ⛔ 别改成 `-webkit-line-clamp`：那会在**任意位置**切断（可能切掉
    一整段约束），而用户看不见被切掉的部分、也不知道有东西被切掉了。 */
 .cfg-prompt{margin:6px 0;padding:8px 10px;max-height:190px;overflow:auto;white-space:pre-wrap;
-  word-break:break-word;font-family:var(--font-mono);font-size:10.5px;line-height:1.75;
+  word-break:break-word;font-family:var(--font-mono);font-size:11px;line-height:1.75;
   color:var(--c-text);background:var(--c-surface-alt);
   border:1px solid var(--c-border-light);border-radius:var(--radius-xs)}
-.cfg-acts{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:7px 0 5px}
+.cfg-acts{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin:7px 0 5px}
 /* 弹窗里的编辑框：`.ext-sk-body` 已经有了内边距与外滚动，这里只管自己的高度与等宽。 */
 .cfg-prompt-edit{width:100%;min-height:46vh;padding:10px 12px;resize:vertical;
   font-family:var(--font-mono);font-size:11px;line-height:1.75;
@@ -745,17 +769,17 @@ body.col-resizing iframe{pointer-events:none}
    时间和摘要挤在一行时，长摘要会把这个行的时间顶出可视区）。 */
 .cfg-ver{padding:8px 0;border-top:1px solid var(--c-border-light)}
 .cfg-ver:first-of-type{border-top:0}
-.cfg-ver-hd{display:flex;align-items:center;gap:8px}
+.cfg-ver-hd{display:flex;align-items:center;gap:var(--space-3)}
 .cfg-ver-time{font-family:var(--font-mono);font-size:11px;color:var(--c-text)}
-.cfg-ver-by{font-size:10.5px;color:var(--c-text-muted)}
+.cfg-ver-by{font-size:11px;color:var(--c-text-muted)}
 /* 摘要是**单行截断**（这里可以截：它是给人认版本的线索，全文点开就有）——
    与上面 `.cfg-prompt` 的"不许截断"不矛盾，两处截的后果不一样。 */
-.cfg-ver-pv{margin-top:3px;font-size:10.5px;line-height:1.7;color:var(--c-text-muted);
+.cfg-ver-pv{margin-top:3px;font-size:11px;line-height:1.75;color:var(--c-text-muted);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* 记忆轮数（分组 4）：滑块 + 右边的数字。数字用等宽、宽度固定 ——
    从 9 拖到 10 时标签宽度变化会把滑块的右端**推着走**，手感像"越拖越长"。 */
-.cfg-slider{display:flex;align-items:center;gap:9px;margin:7px 0 4px}
+.cfg-slider{display:flex;align-items:center;gap:var(--space-3);margin:7px 0 4px}
 .cfg-slider input[type=range]{flex:1;min-width:0;accent-color:var(--c-accent);cursor:pointer}
 .cfg-slider-v{flex-shrink:0;min-width:44px;text-align:right;
   font-family:var(--font-mono);font-size:11px;color:var(--c-text)}
@@ -768,15 +792,15 @@ body.col-resizing iframe{pointer-events:none}
 /* 钉在对话下方的那一块（`.chat-col` 是纵向 flex，它排在消息流与输入框之间）。 */
 .chat-tasks{flex-shrink:0;margin:0 24px 12px;padding:10px 12px;max-height:38vh;overflow-y:auto;
   background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-sm);
-  display:flex;flex-direction:column;gap:8px}
-.chat-tasks-head{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;
+  display:flex;flex-direction:column;gap:var(--space-3)}
+.chat-tasks-head{display:flex;align-items:center;gap:var(--space-2);font-size:12px;font-weight:600;
   color:var(--c-text-secondary)}
 .chat-tasks-head>span:first-child{display:inline-flex;color:var(--c-text-muted)}
 
 .tk-card{background:var(--c-surface-alt);border:1px solid var(--c-border);
   border-left:3px solid var(--c-border);border-radius:var(--radius-sm);padding:10px 12px;
-  display:flex;flex-direction:column;gap:7px}
-.tk-card.dense{padding:9px 11px;gap:6px}
+  display:flex;flex-direction:column;gap:var(--space-3)}
+.tk-card.dense{padding:9px 12px;gap:var(--space-2)}
 /* 状态色只走左边那一条：整块染色会让一屏多张卡变成"红黄绿混战"，
    而它们的**可操作性**并不相同（红/黄才需要人动手）。 */
 .tk-card.st-running{border-left-color:var(--c-accent)}
@@ -786,16 +810,16 @@ body.col-resizing iframe{pointer-events:none}
 .tk-card.st-done{border-left-color:var(--c-success)}
 .tk-card.st-failed{border-left-color:var(--c-danger)}
 
-.tk-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.tk-chip{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:600;
-  padding:2px 8px;border-radius:9px;flex-shrink:0;background:var(--c-surface-alt);
+.tk-head{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap}
+.tk-chip{display:inline-flex;align-items:center;gap:var(--space-1);font-size:11px;font-weight:600;
+  padding:2px 8px;border-radius:var(--radius-pill);flex-shrink:0;background:var(--c-surface-alt);
   color:var(--c-text-secondary)}
 .tk-chip.running{background:var(--c-accent-light);color:var(--c-accent)}
 .tk-chip.pausing,.tk-chip.stopping{background:var(--c-warning-light);color:var(--c-warning-text)}
 .tk-chip.paused{background:var(--c-surface-alt);color:var(--c-text-secondary)}
 .tk-chip.hitl{background:var(--c-warning-light);color:var(--c-warning-text)}
-.tk-chip.done{background:var(--c-success-light);color:#0a7a55}
-.tk-chip.failed{background:var(--c-danger-light);color:#a02020}
+.tk-chip.done{background:var(--c-success-light);color:var(--c-success-text)}
+.tk-chip.failed{background:var(--c-danger-light);color:var(--c-danger-text)}
 .tk-ico,.tk-ico svg{width:12px;height:12px;display:inline-flex}
 .tk-spin{width:11px;height:11px;border:2px solid var(--c-border);border-top-color:var(--c-accent);
   border-radius:50%;animation:agent-spin .7s linear infinite;flex-shrink:0}
@@ -803,23 +827,23 @@ body.col-resizing iframe{pointer-events:none}
    悬停给 `title`（组件里已给），这里只截断。 */
 .tk-q{font-size:12px;color:var(--c-text-secondary);overflow:hidden;text-overflow:ellipsis;
   white-space:nowrap;max-width:min(420px,60%)}
-.tk-meta,.tk-dim{font-size:10.5px;color:var(--c-text-muted);line-height:1.75}
+.tk-meta,.tk-dim{font-size:11px;color:var(--c-text-muted);line-height:1.75}
 .tk-meta{margin-left:auto}
 
 .tk-hitl{background:var(--c-warning-light);border:1px solid color-mix(in srgb,var(--c-warning) 30%,transparent);
-  border-radius:var(--radius-xs);padding:9px 11px;display:flex;flex-direction:column;gap:7px}
-.tk-hitl-head{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--c-warning-text)}
+  border-radius:var(--radius-xs);padding:9px 12px;display:flex;flex-direction:column;gap:var(--space-3)}
+.tk-hitl-head{display:flex;align-items:center;gap:var(--space-2);font-size:12px;color:var(--c-warning-text)}
 .tk-hitl-head code{font-family:var(--font-mono);font-size:11px;background:var(--c-surface);
-  padding:1px 5px;border-radius:4px}
+  padding:1px 5px;border-radius:var(--radius-code)}
 /* 入参是**模型的提议**、不可信：等宽展示、允许横向滚动，绝不按标记解析。 */
-.tk-args{font-family:var(--font-mono);font-size:11px;line-height:1.65;color:var(--c-text-secondary);
+.tk-args{font-family:var(--font-mono);font-size:11px;line-height:1.6;color:var(--c-text-secondary);
   background:var(--c-surface);border:1px solid var(--c-border-light);border-radius:var(--radius-xs);
   padding:7px 9px;margin:0;max-height:150px;overflow:auto;white-space:pre-wrap;word-break:break-all}
 
-.tk-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
-.tk-btn{display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border:1px solid var(--c-border);
+.tk-actions{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap}
+.tk-btn{display:inline-flex;align-items:center;gap:var(--space-2);padding:5px 11px;border:1px solid var(--c-border);
   border-radius:var(--radius-xs);background:var(--c-surface);color:var(--c-text-secondary);
-  font-size:11.5px;cursor:pointer;transition:all .15s}
+  font-size:12px;cursor:pointer;transition:all .15s}
 .tk-btn svg{width:13px;height:13px}
 .tk-btn:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-accent)}
 .tk-btn:disabled{opacity:.5;cursor:not-allowed}
@@ -828,12 +852,24 @@ body.col-resizing iframe{pointer-events:none}
 .tk-btn.danger:hover:not(:disabled){border-color:var(--c-danger);color:var(--c-danger)}
 
 /* 就地提示（本仓口径：类失败的信息就地显示、不弹 toast）。 */
-.tk-note{font-size:11px;line-height:1.8;color:var(--c-warning-text);
+.tk-note{font-size:11px;line-height:1.75;color:var(--c-warning-text);
   background:var(--c-warning-light);border-radius:var(--radius-xs);padding:7px 10px}
-.tk-note.err{color:#a02020;background:var(--c-danger-light)}
+.tk-note.err{color:var(--c-danger-text);background:var(--c-danger-light)}
 
 /* 「任务」屏：复用 `.ext-view` 的排版节奏（同样的标题层级与留白）。 */
 .tasks-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
 .tasks-view h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
-.tasks-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.8;margin-bottom:16px}
-.tk-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.tasks-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px}
+.tk-bar{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-bottom:12px}
+
+/* ════ 两击删除确认（v0.38.3）：首击红实底 + 「确认删除」，二击才真删；无弹窗 / 无 toast ════
+   与采集 `frontend-crawl/src/crawl.css`、提取 `frontend-extraction/src/App.vue` 的
+   `.arm-on/.arm-txt` **同族同义**（本文件只被 `frontend-agent/index.html` 加载，加在这儿安全）；
+   一键武装互斥与 4s 撤防由各视图 `src/lib/arm.js` 的 useArmConfirm 维护。 */
+.arm-on,.arm-on:hover{background:var(--c-danger,#ef4444)!important;border-color:var(--c-danger,#ef4444)!important;
+  color:#fff!important;box-shadow:0 4px 12px -4px rgba(239,68,68,.5)}
+[data-theme="dark"] .arm-on,[data-theme="dark"] .arm-on:hover{background:#dc3a3a!important;border-color:#dc3a3a!important;
+  box-shadow:0 4px 12px -4px rgba(255,80,80,.45)}
+.arm-txt{font-size:12px;font-weight:600;letter-spacing:.2px;white-space:nowrap;line-height:1.4}
+/* 上面 `color` 的 `!important` 是必需的：`.ext-btn.danger:hover:not(:disabled)`（第 303 行）特异性 (0,4,0)，
+   压不住就是「红底红字」。`.ext-btn` 本身已是 inline-flex + padding ⇒ 武装后自然长宽，**不需要**宽度覆写。 */

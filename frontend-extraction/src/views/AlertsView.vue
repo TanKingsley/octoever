@@ -63,7 +63,7 @@
           <span style="font-size:11px;color:var(--c-accent);white-space:nowrap;">已选 {{selectedAlertIds.length}} 项</span>
           <button class="batch-btn" @click="batchToggleAlerts(true)"><span v-html="app.icons.play" style="width:13px;height:13px;display:inline-flex;margin-right:5px;"></span>批量启用</button>
           <button class="batch-btn" @click="batchToggleAlerts(false)"><span v-html="app.icons.pause" style="width:13px;height:13px;display:inline-flex;margin-right:5px;"></span>批量禁用</button>
-          <button class="batch-btn" :style="alertDelConfirm==='batch'?{background:'#ffe0e0',color:'#dc2626',borderColor:'#fca5a5'}:{}" @click="batchDeleteAlerts"><span v-html="app.icons.trash" style="width:12px;height:12px;display:inline-flex;margin-right:5px;"></span>{{alertDelConfirm==='batch'?'确认删除':'批量删除'}}</button>
+          <button class="batch-btn" :class="armed==='batch'?'arm-on':''" @click="batchDeleteAlerts"><span v-html="app.icons.trash" style="width:12px;height:12px;display:inline-flex;margin-right:5px;"></span>{{armed==='batch'?'确认删除':'批量删除'}}</button>
         </span>
         <select v-model="alertStatusFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:80px;"><option value="">全部</option><option value="enabled">已启用</option><option value="disabled">已禁用</option></select>
         <select v-model="alertChannelFilter" style="padding:4px 8px;font-size:11px;border:1px solid var(--c-border);border-radius:4px;width:90px;"><option value="">全部渠道</option><option v-for="ch in ruleChannelOptions" :key="ch.type" :value="ch.type">{{ch.name}}</option></select>
@@ -79,7 +79,7 @@
           <td style="font-size:11px;color:var(--c-text-muted);text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="alertChanLabels(r.channels)">{{alertChanLabels(r.channels)}}</td>
           <td style="font-size:10px;color:var(--c-text-muted);text-align:center;white-space:nowrap;">{{(r.created_at||'').slice(0,16)}}</td>
           <td style="text-align:center;"><span @click.stop="toggleAlertEnabled(r)" style="display:inline-block;width:32px;height:18px;border-radius:9px;cursor:pointer;transition:background .2s;position:relative;vertical-align:middle;" :style="{background:r.enabled?'#10b981':'#d1d5db'}"><span style="position:absolute;top:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:left .2s;box-shadow:0 1px 3px rgba(0,0,0,.15);" :style="{left:r.enabled?'16px':'2px'}"></span></span></td>
-          <td style="text-align:center;" @click.stop><div class="btn-group" style="gap:2px;justify-content:center;"><button v-if="TAB==='rules'" class="btn btn-xs btn-icon" :style="isAlertSubbed(r)?{color:'var(--c-accent)',borderColor:'var(--c-accent)'}:{}" @click="toggleAlertSub(r)" :title="isAlertSubbed(r)?'已订阅：本条规则告警会额外通知你本人（点击取消）':'订阅：本条规则告警额外通知你本人'" v-html="app.icons.star"></button><button class="btn btn-xs btn-icon hover-blue" @click="copyAlertRule(r)" title="复制" v-html="app.icons.copy"></button><button class="btn btn-xs btn-icon hover-blue" @click="openAlertRuleEdit(r)" title="编辑" v-html="app.icons.edit"></button><button class="btn btn-xs btn-icon" :style="alertDelConfirm===r.id?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}" :class="alertDelConfirm===r.id?'':'hover-red'" @click="confirmDeleteAlert(r)" title="删除" v-html="app.icons.trash"></button></div></td></tr>
+          <td style="text-align:center;" @click.stop><div class="btn-group" style="gap:2px;justify-content:center;"><button v-if="TAB==='rules'" class="btn btn-xs btn-icon" :style="isAlertSubbed(r)?{color:'var(--c-accent)',borderColor:'var(--c-accent)'}:{}" @click="toggleAlertSub(r)" :title="isAlertSubbed(r)?'已订阅：本条规则告警会额外通知你本人（点击取消）':'订阅：本条规则告警额外通知你本人'" v-html="app.icons.star"></button><button class="btn btn-xs btn-icon hover-blue" @click="copyAlertRule(r)" title="复制" v-html="app.icons.copy"></button><button class="btn btn-xs btn-icon hover-blue" @click="openAlertRuleEdit(r)" title="编辑" v-html="app.icons.edit"></button><button class="btn btn-xs btn-icon" :class="armed==='rule'+r.id?'arm-on':'hover-red'" @click="confirmDeleteAlert(r)" :title="armed==='rule'+r.id?'再点一次确认删除':'删除'"><span v-if="armed==='rule'+r.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button></div></td></tr>
       </tbody></table></div>
       <!-- 空状态**分两种，别合成一个**：
            · 真的一条规则都没有 → 八爪鱼。它那 14 句台词全在讲「0 条规则」，放这儿原意才对得上；
@@ -112,7 +112,7 @@
           <td style="text-align:center;"><div class="btn-group" style="gap:2px;justify-content:center;">
             <button class="btn btn-xs" style="border-color:var(--c-accent);color:var(--c-accent);" @click="useTemplate(t)">用这个新建</button>
             <button v-if="canAdmin" class="btn btn-xs btn-icon hover-blue" @click="openTemplateEdit(t)" title="编辑" v-html="app.icons.edit"></button>
-            <button v-if="canAdmin" class="btn btn-xs btn-icon" :style="templateDelConfirm===t.id?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}" :class="templateDelConfirm===t.id?'':'hover-red'" @click="confirmDeleteTemplate(t)" title="删除" v-html="app.icons.trash"></button>
+            <button v-if="canAdmin" class="btn btn-xs btn-icon" :class="armed==='tmpl'+t.id?'arm-on':'hover-red'" @click="confirmDeleteTemplate(t)" :title="armed==='tmpl'+t.id?'再点一次确认删除':'删除'"><span v-if="armed==='tmpl'+t.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash"></span></button>
           </div></td></tr>
       </tbody></table></div>
       <div v-else-if="templatesLoaded" class="empty-fill"><span v-html="app.icons.search" style="width:36px;height:36px;display:inline-flex;opacity:.3;margin-bottom:12px;"></span><div style="font-size:13px;font-weight:600;margin-bottom:4px;">暂无规则模板</div><div style="font-size:11px;">{{ canAdmin ? '点右上角「新建模板」加一条' : '请联系管理员添加' }}</div></div>
@@ -238,6 +238,7 @@ import { useAppStore } from '../stores/app.js'
 /* 子屏状态挂模块层（`App.vue` 用 v-if 挂载本视图，去别的 tab 再回来会卸载重建，
    放本文件里的 ref 会被重置回规则屏）—— 故它住在 `../router.js`。 */
 import { ALERT_TAB as TAB, setAlertTab } from '../router.js'
+import { useArmConfirm } from '../lib/arm.js'
 import AlertHistoryToggle from '../components/AlertHistoryToggle.vue'
 
 const app = useAppStore()
@@ -312,7 +313,7 @@ const alertChannels = ref([]); const alertRules = ref([]); const alertHistory = 
    渠道清单用）以及模板库。三者都只在有相应权限时才拉 —— 无权时后端 403，白拉一趟还会
    在控制台留下噪音。 */
 const myRules = ref([]); const myChannels = ref([]); const templates = ref([])
-const templatesLoaded = ref(false); const templateDelConfirm = ref(null)
+const templatesLoaded = ref(false)
 const alertRuleEdit = ref(null); const alertWizStep = ref(0); const alertWizMaxStep = ref(0)
 const alertWizChanWarn = ref(false); const alertWizNameWarn = ref(false)
 /* 向导的**档**：'mine'（个人规则/模板预填）| 'tenant'（通用规则）。
@@ -323,7 +324,7 @@ const wizIsMine = computed(() => wizScope.value === 'mine')
 const histSearch = ref(''); const ruleSearch = ref('')
 const ruleTypeFilter = ref('')
 const selectedAlertIds = ref([]); const alertStatusFilter = ref(''); const alertChannelFilter = ref('')
-const alertDelConfirm = ref(null); const selectedRuleName = ref('')
+const { armed, press } = useArmConfirm(); const selectedRuleName = ref('')
 const histStatusFilter = ref(''); const histChannelFilter = ref(''); const histTimeFilter = ref('30d')
 const alertDetail = ref(null)
 // 我订阅了哪些告警目标，元素形如 'rule|<id>'。订阅是纯个人行为（后端按登录用户钉死作用域），
@@ -402,8 +403,13 @@ function toggleAllAlertRules() { if (selectedAlertIds.value.length === filteredA
 function batchToggleAlerts(enable) { const ids = selectedAlertIds.value; if (!ids.length) return; let n = 0; ids.forEach(id => { const r = activeRules.value.find(x => x.id === id); if (r && r.enabled !== enable) { r.enabled = enable; n++; saveAlertRule(r) } }); selectedAlertIds.value = [];
   // saveAlertRule 自己会弹失败；这里只在**一条都没发出去**时说一句，避免和它重复
   if (n === 0) app.t('所选规则已是该状态', 'info') }
-function batchDeleteAlerts() { const ids = selectedAlertIds.value; if (!ids.length) return; if (alertDelConfirm.value === 'batch') { ids.forEach(id => { deleteAlertRule(activeRules.value.find(x => x.id === id)) }); selectedAlertIds.value = []; alertDelConfirm.value = null } else { alertDelConfirm.value = 'batch' } }
-function confirmDeleteAlert(r) { if (alertDelConfirm.value === r.id) { deleteAlertRule(r); alertDelConfirm.value = null } else { alertDelConfirm.value = r.id; app.t('再次点击删除确认', 'warning') } }
+/* 两击武装（`lib/arm.js`）：首击只点亮（红实底 + 「确认删除」），二击才真删；4s 撤防。
+   🔴 首击**不弹任何提示**了（原来发一条 `'再次点击删除确认'` warning）—— 按钮自己变成
+   「确认删除」就是提示，再弹一条是噪音，与采集同口径。
+   🔴 键必须**带命名空间**：规则 id 与模板 id 来自两张表、可能撞号 ⇒ `'rule'+id` / `'tmpl'+id`
+   / `'batch'` 三者互不串。 */
+function batchDeleteAlerts() { const ids = selectedAlertIds.value; if (!ids.length) return; if (!press('batch')) return; ids.forEach(id => { deleteAlertRule(activeRules.value.find(x => x.id === id)) }); selectedAlertIds.value = [] }
+function confirmDeleteAlert(r) { if (!press('rule' + r.id)) return; deleteAlertRule(r) }
 /* 原名 `已复制规则配置` 容易读成「副本已保存」—— 实际只是把参数填进编辑弹窗，**还没提交**。改口径。 */
 function copyAlertRule(r) { const d = JSON.parse(JSON.stringify(r)); d.id = ''; d.name = (r.name || '规则') + '-副本'; openAlertRuleEdit(d); app.t('已填入副本参数，确认后保存', 'info') }
 function openAlertDetail(h) { alertDetail.value = h }
@@ -500,7 +506,7 @@ async function saveTemplate() {
     alertRuleEdit.value = null; loadTemplates()   // 弹窗关闭 + 列表刷新即回执，成功不弹提示
   } catch (e) { app.t(e.message || '保存失败', 'error') }
 }
-function confirmDeleteTemplate(t) { if (templateDelConfirm.value === t.id) { deleteTemplate(t); templateDelConfirm.value = null } else { templateDelConfirm.value = t.id; app.t('再次点击删除确认', 'warning') } }
+function confirmDeleteTemplate(t) { if (!press('tmpl' + t.id)) return; deleteTemplate(t) }
 async function deleteTemplate(t) {
   try { await app.api('/api/v1/alerts/rule-templates/' + t.id, { method: 'DELETE' }); loadTemplates() }
   catch (e) { app.t(e.message || '删除失败', 'error') }

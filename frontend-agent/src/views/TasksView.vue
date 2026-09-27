@@ -3,7 +3,7 @@
     <h2>任务</h2>
     <p>
       你和模型之间<strong>还没走完</strong>的那几次提问 —— 暂停的、等着你确认的。
-      🔴 一条任务在你自己点了「终止」（或跑完）之前一直在这里，所以<strong>刷新页面也找得回来</strong>。
+      一条任务在你自己点了「终止」（或跑完）之前一直在这里，所以<strong>刷新页面也找得回来</strong>。
       <span class="tk-dim">已经结束的任务不在这里：复盘要去门户的驾驶舱看逐轮轨迹。</span>
     </p>
 
@@ -79,6 +79,15 @@ async function load(silent = false) {
 /* 定时器**自续**（不是 setInterval）：`load()` 慢于间隔时 setInterval 会叠请求，
    而上一次还没回来就又发一次 —— 服务端看到的是同一个用户重复拉同一份列表。 */
 function schedule() {
+  /* 🔴 `stopped` 这道守卫是**必需的，不是保险**：`clearTimeout` 只能清掉**还没触发**的
+     那个 handle，而本函数的两个调用点都在 `await` **之后** ——
+       ① 定时器回调里 `await load(true)` 之后；
+       ② `onMounted` 里 `await load()` 之后。
+     卸载恰好落在那段 await 里时（网络慢时最易中，而 `listTasks` 后面还跟着一串
+     `getTask`），清掉的是**已经触发过**的 handle ⇒ 下一句 `schedule()` 装上一个
+     再没人能清的新定时器，此后每 2.5s 无限期打 `GET /api/v1/agent/tasks`。
+     ⚠️ `document.visibilityState` 守卫**救不了这个**：SPA 切 tab 时页面一直是 visible。 */
+  if (stopped) return
   clearTimeout(timer)
   timer = setTimeout(async () => {
     // 后台标签页不拉：这一屏没有需要"立刻看到"的东西（有待决项时用户会回来）。
@@ -87,6 +96,7 @@ function schedule() {
   }, POLL_MS)
 }
 
+let stopped = false
 onMounted(async () => { await load(); schedule() })
-onBeforeUnmount(() => clearTimeout(timer))
+onBeforeUnmount(() => { stopped = true; clearTimeout(timer) })
 </script>

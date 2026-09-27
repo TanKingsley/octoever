@@ -32,7 +32,7 @@
       <div style="position:relative;flex:1;max-width:240px;"><input class="form-input" v-model="store.filter.search" @input="onSearch" placeholder="搜索任务名称..." style="padding-left:30px;"><span v-html="app.icons.search" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--c-text-muted);"></span></div>
       <div v-if="store.filter.config_id" style="display:flex;align-items:center;gap:4px;padding:4px 10px;background:var(--c-accent-light);border-radius:20px;font-size:11px;color:var(--c-accent);">📋 {{cfgName(store.filter.config_id)}}<span @click="store.filter.config_id='';store.page=1;store.load()" style="cursor:pointer;font-weight:700">&times;</span></div>
       <div style="flex:1;"></div>
-      <button class="btn btn-sm" :class="confirmingBatch?'':'hover-red'" v-if="store.selectedIds.length" @click="batchDelete" :style="confirmingBatch?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}"><template v-if="confirmingBatch">确认删除 {{store.selectedIds.length}}</template><template v-else><span v-html="app.icons.trash" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>删除({{store.selectedIds.length}})</template></button>
+      <button class="btn btn-sm" :class="armed==='batch'?'arm-on':'hover-red'" v-if="store.selectedIds.length" @click="batchDelete"><template v-if="armed==='batch'">确认删除 {{store.selectedIds.length}}</template><template v-else><span v-html="app.icons.trash" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>删除({{store.selectedIds.length}})</template></button>
       <button class="btn btn-sm" v-if="store.selectedIds.length" @click="batchExport"><span v-html="app.icons.export" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>导出({{store.selectedIds.length}})</button>
     </div></div>
     <div class="card fill" style="box-shadow:0 2px 8px rgba(0,0,0,.06);border-radius:12px;overflow:hidden;" v-if="store.hasData" :ref="(el)=>{if(el)setupRowObserver(el)}"><div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table>
@@ -58,7 +58,7 @@
             <button v-if="t.status==='running'" class="btn btn-xs btn-icon hover-blue" @click="store.pause(t.id)" title="暂停" v-html="app.icons.pause||'⏸'"></button>
             <button v-if="t.status==='paused'" class="btn btn-xs btn-icon" @click="store.resume(t.id)" title="继续" :class="t.status==='completed'?'hover-green':t.status==='failed'?'hover-red':t.status==='partial'?'hover-orange':t.status==='running'?'hover-blue':'hover-purple'" v-html="app.icons.play"></button>
             <button class="btn btn-xs btn-icon" :class="t.status==='completed'?'hover-green':t.status==='failed'?'hover-red':t.status==='partial'?'hover-orange':t.status==='running'?'hover-blue':'hover-purple'" @click="cloneTask(t)" title="克隆" v-html="app.icons.copy||'📋'"></button>
-            <button class="btn btn-xs" @click.stop="confirmDelete(t)" :class="confirmingDelete===t.id?'':'btn-icon hover-red'" :style="confirmingDelete===t.id?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}">{{confirmingDelete===t.id?'确认删除':''}}<span v-if="confirmingDelete!==t.id" v-html="app.icons.trash||'🗑'"></span></button>
+            <button class="btn btn-xs btn-icon" @click.stop="confirmDelete(t)" :class="armed==='row'+t.id?'arm-on':'hover-red'" :title="armed==='row'+t.id?'再点一次确认删除':'删除'"><span v-if="armed==='row'+t.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash||'🗑'"></span></button>
           </div></td>
         </tr>
       </tbody>
@@ -462,10 +462,12 @@ import { escHtml, syntaxHighlight, renderMarkdown } from '../lib/render.js'
 // ⛔ 别改回 `import * as echarts from 'echarts'` —— 静态 import 会把 1MB 的 echarts 钉进入口
 //    chunk（本页是默认 tab ⇒ 首屏白付），而图表只在「性能」页签里用。见 lib/echarts.js。
 import { loadEcharts } from '../lib/echarts.js'
+import { useArmConfirm } from '../lib/arm.js'
 import TaskOctopus from '../components/TaskOctopus.vue'
 
 const store=useTaskStore();const app=useAppStore()
-const confirmingDelete=ref(null);const confirmingBatch=ref(false);const jumpPage=ref('');const newTaskId=ref('')
+const { armed, press } = useArmConfirm()
+const jumpPage=ref('');const newTaskId=ref('')
 const rowHeight=ref(60);let _rowObserver=null
 function setupRowObserver(el){if(_rowObserver)_rowObserver.disconnect();_rowObserver=new ResizeObserver(()=>{const th=el.querySelector('thead');const pg=el.querySelector('.pagination');const thH=th?th.offsetHeight:32;const pgH=pg?pg.offsetHeight:0;rowHeight.value=Math.max(40,Math.min(80,Math.floor((el.clientHeight-thH-pgH)/10)))});_rowObserver.observe(el)}
 const configs=ref([]);const models=ref([]);const detailTab=ref('results');const resFilter=ref('')
@@ -630,9 +632,10 @@ async function retryAndReload(){if(!store.detail)return;try{await store.retryFai
 function startEditTaskName(){editingTaskName.value=store.detail.name;setTimeout(()=>{if(taskNameInput.value)taskNameInput.value.focus()},50)}
 /* 乐观更新（先改本地名再发请求）⇒ 失败必须**改回原名 + 说一句**，否则屏幕上是个没存进去的名字。 */
 async function saveTaskName(){const nm=(editingTaskName.value||'').trim();if(!nm||nm===store.detail.name){editingTaskName.value='';return};const before=store.detail.name;store.detail.name=nm;editingTaskName.value='';try{await app.api('/api/v1/extraction/tasks/'+store.detail.id,{method:'PUT',body:{name:nm}});store.load()}catch(e){store.detail.name=before;app.t(e.message||'重命名失败','error')}}
-function confirmDelete(t){if(confirmingDelete.value===t.id){store.remove(t.id);confirmingDelete.value=null}else confirmingDelete.value=t.id}
+/* 两击武装：首击只点亮（红底 + 「确认删除」），二击才真删；4s 无第二击自动撤防。 */
+function confirmDelete(t){if(!press('row'+t.id))return;store.remove(t.id)}
 /* 批量逐条成败：部分失败必须说出来。全成功不弹（列表已刷新）。 */
-async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=true;setTimeout(()=>confirmingBatch.value=false,3000);return};confirmingBatch.value=false;let ok=0,fail=0,first='';for(const id of store.selectedIds){try{await app.api('/api/v1/extraction/tasks/'+id,{method:'DELETE'});ok++}catch(e){fail++;if(!first)first=e.message||'删除失败'}};store.selectedIds=[];store.load();if(fail)app.t(`删除 ${ok} 个，${fail} 个失败（${first}）`,ok?'warning':'error')}
+async function batchDelete(){if(!press('batch'))return;let ok=0,fail=0,first='';for(const id of store.selectedIds){try{await app.api('/api/v1/extraction/tasks/'+id,{method:'DELETE'});ok++}catch(e){fail++;if(!first)first=e.message||'删除失败'}};store.selectedIds=[];store.load();if(fail)app.t(`删除 ${ok} 个，${fail} 个失败（${first}）`,ok?'warning':'error')}
 /* 导出失败必须弹：拿不到文件时浏览器毫无反应，静默 = 「点了没用」。逐条导出、逐条成败。 */
 async function batchExport(){let ok=0,fail=0,first='';for(const id of store.selectedIds){try{const r=await app.api('/api/v1/extraction/tasks/'+id+'/export',{method:'POST',body:{format:'xlsx'}});const b=await r.blob();downloadBlob(b,id+'.xlsx');ok++}catch(e){fail++;if(!first)first=e.message||'导出失败'}};if(fail)app.t(`导出 ${ok} 个，${fail} 个失败（${first}）`,ok?'warning':'error')}
 function cloneTask(t){

@@ -156,6 +156,18 @@ class TrainBatchRequest(BaseModel):
     tag: str | None = None
 
 
+class ExampleUpdateRequest(BaseModel):
+    """语料条目编辑（`PUT /examples/{example_id}`）。
+
+    两个字段都可选（只改一个也行），但**至少要有一个非空** —— 都空就是无意义的请求。
+    🔴 这里**不能照抄 `TrainExampleRequest` 的 `min_length=1`**：那个约束由 pydantic 抛 422，
+    而本条路径要求 400（"哪个字段错了"由路由自己说人话，见 `update_example`）。
+    """
+
+    question: str | None = Field(default=None, description="新问题；不传 = 不改")
+    sql: str | None = Field(default=None, description="新 SQL；不传 = 不改")
+
+
 class ExecuteSQLRequest(BaseModel):
     sql: str = Field(..., min_length=1, max_length=10000)
     limit: int | None = Field(default=None, ge=1, le=10000)

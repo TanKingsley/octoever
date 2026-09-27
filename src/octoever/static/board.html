@@ -266,6 +266,12 @@
 [data-theme="dark"] .gallery-tile .tile-vis.vis-role { background:rgba(217,119,6,.18); color:#fbbf24; }
 [data-theme="dark"] .gallery-tile .tile-vis.vis-private { background:rgba(147,51,234,.16); color:#c084fc; }
 [data-theme="dark"] .gallery-tile .tile-status.st-pub { background:rgba(15,23,42,.72); }
+/* Toast：app.css 里只有 `.toast-wrap` 是 fixed，`.toast` 本身没有 position ⇒ 在本页直接调 toast()
+   会把提示条塞进文档流尾部（看不见）。这三行抄自 spaces.html:51-53，是本页自带的定位。 */
+.toast { position:fixed; bottom:20px; right:20px; padding:10px 18px; border-radius:8px; font-size:12px; font-weight:500; z-index:9999; animation:slideUp .3s ease; }
+.toast-success { background:#065f46; color:#fff; }
+.toast-error { background:var(--danger); color:#fff; }
+@keyframes slideUp { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
 </style>
 </head>
 <body>
@@ -887,6 +893,18 @@ function _writeCardCache(obj) {
   try { localStorage.setItem('nl2sql_card_cache', JSON.stringify(obj)); } catch(e) {}  // 超出配额静默忽略
 }
 
+// ── toast：本页原本 8 处用的是原生 alert，已全部换成这个（原生弹窗会阻塞整个页面渲染）──
+// 🔴 判据抄 user.html 的 `ok === true || ok === 'ok'`，**别抄 spaces.html 的 `ok ? …`**：
+//    本页调用点传的哨兵是 'err'（真值）⇒ 用 `ok ? …` 会把失败渲染成绿色「成功」。
+function toast(msg, ok) {
+  var good = ok === true || ok === 'ok';
+  var el = document.createElement('div');
+  el.className = 'toast toast-' + (good ? 'success' : 'error');
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(function(){ el.remove(); }, 2500);
+}
+
 var state = reactive({
       boards: [], currentBoardId: '', board: { cards: [] },
       editingName: false, renameText: '', dragCard: null, refreshInterval: 0, _refreshTimer: null,
@@ -1239,11 +1257,11 @@ var state = reactive({
         if (!b) return;
         try {
           var r = await fetch('/api/v1/boards/'+bid, {method:'DELETE'});
-          if (!r.ok) { alert('删除失败: '+r.status); return; }
+          if (!r.ok) { toast('删除失败: '+r.status, 'err'); return; }
           state.boards = state.boards.filter(function(x){ return x.id!==bid; });
           state.showSettings = false; state.settingsBoard = null;
           if (state.currentBoardId === bid) { state.board = {cards:[]}; state.currentBoardId=''; state.backToGallery(); }
-        } catch(e) { alert('删除失败: '+e.message); }
+        } catch(e) { toast('删除失败: '+e.message, 'err'); }
       },
       // 两段式删除：第一击高亮显示「确认删除」，3 秒内再点一次才真删
       delClick(b) {
@@ -1285,14 +1303,14 @@ var state = reactive({
       async saveSettings() {
         var sb = state.settingsBoard; if (!sb) return;
         var name = (sb.name||'').trim();
-        if (!name) { alert('看板名称不能为空'); return; }
+        if (!name) { toast('看板名称不能为空', 'err'); return; }
         var payload = { name:name, description:sb.description||'', visibility:sb.visibility||'team',
                         visible_roles:sb.visible_roles||[], status:sb.status||'published' };
         try {
           if (!sb.id) {
             // 新建看板
             var r = await fetch('/api/v1/boards', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
-            if (!r.ok) { alert('创建失败: '+r.status); return; }
+            if (!r.ok) { toast('创建失败: '+r.status, 'err'); return; }
             var nb = await r.json();
             nb._loaded = false;
             state.boards.push(nb);
@@ -1301,13 +1319,13 @@ var state = reactive({
           } else {
             // 更新看板
             var r2 = await fetch('/api/v1/boards/'+sb.id, {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
-            if (!r2.ok) { alert('保存失败: '+r2.status); return; }
+            if (!r2.ok) { toast('保存失败: '+r2.status, 'err'); return; }
             var b = state.boards.find(function(x){ return x.id===sb.id; });
             if (b) { b.name=name; b.description=sb.description||''; b.visibility=sb.visibility||'team';
                      b.visible_roles=[...(sb.visible_roles||[])]; b.status=sb.status||'published'; }
             state.closeSettings();
           }
-        } catch(e) { alert('保存失败: '+e.message); }
+        } catch(e) { toast('保存失败: '+e.message, 'err'); }
       },
       async saveBoardMetaFor(b) {
         if (!b || !b.id) return;
@@ -1461,11 +1479,11 @@ var state = reactive({
         if (!card) return;
         try {
           var r = await fetch('/api/v1/boards/'+state.currentBoardId+'/cards/'+cid, {method:'DELETE'});
-          if (!r.ok) { alert('删除失败: '+r.status); return; }
+          if (!r.ok) { toast('删除失败: '+r.status, 'err'); return; }
           state.board.cards = (state.board.cards||[]).filter(function(c){ return c.id!==cid; });
           var b = state.boards.find(function(x){ return x.id===state.currentBoardId; });
           if (b) b.cards = (b.cards||[]).filter(function(c){ return c.id!==cid; });
-        } catch(e) { alert('删除失败: '+e.message); }
+        } catch(e) { toast('删除失败: '+e.message, 'err'); }
       },
       delCardClick(card) {
         if (state.delCardArmId === card.id) { state.delCardArmId = null; state.removeCard(card.id); return; }

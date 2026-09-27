@@ -139,7 +139,7 @@ def env(monkeypatch, mock_embedding_provider):
     tf._features_cache.clear()
 
     async def run(record: bool, question: str = "查询所有用户",
-                  execute: bool = False):
+                  execute: bool = False, fewshot_human_only: bool = True):
         """⚠️ `execute` 默认 **False**，与 `NLQueryRequest` 的默认一致（存量用例不变）。
 
         但 few-shot 自动入库（Step 8b）的门槛里有 `executed and row_count > 0`
@@ -149,6 +149,7 @@ def env(monkeypatch, mock_embedding_provider):
         return await P.run_pipeline(
             NLQueryRequest(question=question, execute=execute), f"rid-{record}",
             tenant_id=TENANT, username="alice", record=record,
+            fewshot_human_only=fewshot_human_only,
         )
 
     return types.SimpleNamespace(
@@ -412,4 +413,73 @@ async def test_agent_tool_query_tags_fewshot_with_auto_agent(tag_env):
     )
     assert len(tag_env.fewshot.search_by_tag("auto_agent")) == 1, (
         "auto_agent 应当**只**落在 agent 那一笔上"
+    )
+
+
+# ═══════════════════════════════════════════════════════════
+# 8. few-shot 召回口径的独立开关（`fewshot_human_only`）
+# ═══════════════════════════════════════════════════════════
+
+class _RecordingRetriever:
+    """`retrieve_prompt` 记下收到的实参，返回空串（本组只关心**传了什么**）。
+
+    `_provider` 是被流水线**赋值**的（`pipeline.py:572`），普通属性即可。
+    """
+
+    def __init__(self):
+        self.calls: list[dict] = []
+
+    async def retrieve_prompt(self, question, top_k=5, **kwargs):
+        self.calls.append({"question": question, "top_k": top_k, **kwargs})
+        return ""
+
+    async def add_example(self, *_a, **_k):
+        return None
+
+
+@pytest.mark.asyncio
+async def test_fewshot_human_only_is_its_own_switch(env, monkeypatch):
+    """🔴「用户问答只吃人工示例」这条口径必须由 `fewshot_human_only` **驱动**。
+
+    两个方向都断言（默认 True / 显式 False）⇒「恒 True」「恒 False」「漏传」三种写法
+    至少有一头变红。
+
+    🔴 **为什么刻意不复用 `record`**：`record` 的语义是「落历史/审计/成本」，今天两者
+    只是**碰巧**重合。把 `human_only=record` 写上去，将来任何一条「用户提问但不留痕」
+    的新路径都会**静默翻转召回口径** —— 那样本用例的第二段（`record=True` +
+    `fewshot_human_only=False`）就会红，这正是判别力所在。
+
+    变异：调用点写成 `human_only=True` 常量 ⇒ 第二段红；
+    写成 `human_only=record` ⇒ 第二段红（这里 `record` 仍是 True）。
+    """
+    from octoever.api import pipeline as P
+
+    # ⚠️ `env` 的那个 `_SchemaStub` **只有 `retrieve_prompt`**，而 step 2 会先做
+    # `fewshot_retriever._provider = schema_retriever.provider`（`pipeline.py:572`）
+    # ⇒ 缺 `provider` 会抛 AttributeError、被 step 2 自己的 `except` 吞掉变成
+    # 「降级为空」——**检索器压根不会被调用**，本用例就变成了空用例（第一版正是这样红的：
+    # 前置断言 `spy.calls` 为空，日志里那句 "Few-shot 检索失败，降级为空" 就是证据）。
+    class _SchemaStubWithProvider:
+        provider = None      # 只要**属性存在**；本用例不打桩 provider 本身
+
+        async def retrieve_prompt(self, *_a, **_k):
+            return ""
+
+    async def _ensure_indexed_with_provider(*_a, **_k):
+        return _SchemaStubWithProvider()
+
+    monkeypatch.setattr(P, "ensure_schema_indexed", _ensure_indexed_with_provider)
+
+    spy = _RecordingRetriever()
+    monkeypatch.setattr(P, "get_fewshot_retriever", lambda *a, **k: spy)
+
+    await env.run(record=True, question="查询所有用户")
+    assert spy.calls, "Step 2 压根没走到 —— 前置不成立，后面的断言等于没测"
+    assert spy.calls[-1].get("human_only") is True, (
+        "用户问答路径必须只吃人工策展的示例（8b 自沉淀的不该进 prompt）"
+    )
+
+    await env.run(record=True, question="查询所有用户", fewshot_human_only=False)
+    assert spy.calls[-1].get("human_only") is False, (
+        "`fewshot_human_only=False` 没透到检索器 —— agent 子查询与用户问答会吃同一个池子"
     )

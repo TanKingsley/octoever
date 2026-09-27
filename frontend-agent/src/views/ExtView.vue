@@ -79,8 +79,8 @@
             <button class="ext-btn" @click="probe(s, si)" :disabled="probing[si]">
               <span v-html="Icons.refresh"></span> {{ probing[si] ? '检测中…' : '检测' }}
             </button>
-            <button class="ext-btn danger" @click="delServer(si)" title="移除这个外部服务（保存后生效）">
-              <span v-html="Icons.trash"></span> 移除
+            <button class="ext-btn danger" :class="armed==='srv:'+si?'arm-on':''" @click="delServer(si)" :title="armed==='srv:'+si?'再点一次确认删除':'移除这个外部服务（保存后生效）'">
+              <span v-if="armed==='srv:'+si" class="arm-txt">确认删除</span><span v-else><span v-html="Icons.trash"></span> 移除</span>
             </button>
           </span>
         </div>
@@ -189,8 +189,10 @@
 import { ref, computed, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
+import { useArmConfirm } from '../lib/arm.js'
 
 const app = useAppStore()
+const { armed, press } = useArmConfirm()
 
 const state = ref('loading')          // loading | ok | error
 const msg = ref('')
@@ -329,8 +331,10 @@ function paramsOf(schema) {
 
 function addServer() { cfg.value.servers.push(newServer()) }
 
+/* 两击武装（`src/lib/arm.js`）：首击只点亮（红实底 + 「确认删除」），二击才从草稿里移除；
+   4s 无第二击自动撤防。原来是**原生 confirm**；键用行下标 —— 本列表按 `si` 增删。 */
 function delServer(i) {
-  if (!confirm('移除这个外部服务？（保存后生效）')) return
+  if (!press('srv:' + i)) return
   cfg.value.servers.splice(i, 1)
 }
 

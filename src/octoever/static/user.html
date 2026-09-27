@@ -107,6 +107,8 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .session-device { font-size:13px;font-weight:500;margin-bottom:2px }
 .session-meta { font-size:10px;color:var(--text-dim);display:flex;gap:16px }
 .session-badge { font-size:9px;background:var(--success);color:#fff;padding:2px 8px;border-radius:10px;font-weight:600;white-space:nowrap }
+/* 「退出所有设备」按钮下方的常驻说明（原来那句后果写在原生 confirm 里，confirm 已删） */
+.session-hint { font-size:10px;color:var(--text-dim);margin-top:6px;line-height:1.5 }
 /* Save button states */
 .btn-saved { background:var(--success);color:#fff;opacity:0.8 }
 /* Add user tab */
@@ -492,6 +494,9 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <span v-if="s.current" class="session-badge">当前</span>
             </div>
             <button class="btn btn-ghost btn-sm" @click="revokeAll" style="margin-top:12px;color:var(--danger);display:inline-flex;align-items:center"><span class="btn-icon" v-html="Icons.logout"></span>退出所有设备</button>
+            <!-- 原来那句后果写在原生 confirm 里（「你需要重新登录」）；confirm 删掉后改常驻说明，
+                 否则这个不可逆动作就一点提示都不剩了。 -->
+            <div class="session-hint">退出后所有设备（含当前这台）都需要重新登录</div>
           </div>
           <div v-else class="empty">暂无设备信息</div>
         </div>
@@ -2978,8 +2983,10 @@ const app = Vue.createApp({
     async loadSessions() {
       try { const r = await fetch('/api/v1/auth/sessions'); this.sessions = await r.json() } catch(e) {}
     },
+    // 「退出所有设备」原来弹原生 confirm；已删，后果改由按钮下方常驻说明承担（见模板 .session-hint）。
+    // 这一处**不做两击**：它删的不是某一条数据，而是把自己踢回登录页；用户已拍板「非删除类确认直接执行」。
+    // （接口是 DELETE /auth/sessions = 整批撤销，会话列表里也确实没有逐台撤销的入口。）
     async revokeAll() {
-      if (!confirm('确定退出所有设备？你需要重新登录。')) return
       try {
         await fetch('/api/v1/auth/sessions', { method:'DELETE' })
         localStorage.clear(); window.location.href='/login'

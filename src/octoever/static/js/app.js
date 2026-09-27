@@ -319,7 +319,10 @@ app.component('schema-panel', {
     },
     expandAll() { Q.schema.forEach((_,i) => this.expanded[i] = true); },
     collapseAll() { this.expanded = {}; },
-    async clearAllConvs() { if(!confirm('删除所有对话?'))return; await fetch('/api/v1/conversations',{method:'DELETE'}); Q.currentConvId=null; Q.messages=[]; Q.currentResult=null; await Q.loadConversations(); Q.toast('已清空','success'); },
+    /* 🔴 当前**没有入口**：全仓只有这一处定义，模板里没人调它。改成两击而不是直接删掉，是为了
+       不在仓里留一份原生 confirm 的样板（回归闸扫到就会红）；要么补一个入口（比如对话区右键菜单），
+       要么另开一单把它清掉 —— 但别再把原生 confirm 写回来。 */
+    async clearAllConvs() { if(!Q.armDelete('convs'))return; await fetch('/api/v1/conversations',{method:'DELETE'}); Q.currentConvId=null; Q.messages=[]; Q.currentResult=null; await Q.loadConversations(); Q.toast('已清空','success'); },
     startRename(c) { this.renamingId=c.id; this.renameTitle=c.title||''; this.$nextTick(()=>{const inp=this.$el.querySelector('input');if(inp){inp.focus();inp.select();}}); },
     async finishRename(id) { if(!this.renameTitle.trim()||this.renamingId!==id){this.renamingId=null;return;} try{await fetch('/api/v1/conversations/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:this.renameTitle.trim()})});await Q.loadConversations();Q.toast('已重命名','success');}catch(e){} this.renamingId=null; },
   },
@@ -343,7 +346,7 @@ app.component('schema-panel', {
     <div class="side-section conv"><div class="side-header"><span style="display:inline-flex;align-items:center;gap:5px">${Icons.chat} 对话</span><span><button class="btn-icon" @click.stop="showExport=!showExport" title="导出对话">${Icons.export}</button><div v-if="showExport" class="export-popover"><div class="export-item" @click.stop="Q.exportConv('md');showExport=false"><span class="export-fmt">MD</span> Markdown</div><div class="export-item" @click.stop="Q.exportConv('json');showExport=false"><span class="export-fmt">{ }</span> JSON</div></div><button class="btn-icon" @click="Q.newConversation()" title="新建对话">${Icons.plus}</button></span></div>
       <input class="conv-search" v-model="convSearch" placeholder="搜索对话..." autocomplete="off" name="conv-search" data-lpignore="true" @keydown.escape="convSearch=''">
       <div class="conv-list"><div v-if="!filteredConvs.length" class="empty-state">{{ Q.conversations.length?'无匹配对话':'暂无对话' }}</div>
-        <div v-for="c in filteredConvs" :key="c.id" class="conv-item" :class="{active:c.id===Q.currentConvId}" @click="Q.switchConversation(c.id)"><span class="title" v-if="renamingId!==c.id" @dblclick.stop="startRename(c)">{{ c.title||'新对话' }}</span><input v-else v-model="renameTitle" @keydown.enter.prevent="finishRename(c.id)" @keydown.escape="renamingId=null;renameTitle=''" style="flex:1;font-size:11px;padding:2px 4px;border:1px solid var(--primary);border-radius:3px;outline:none;background:var(--bg);color:var(--text)"><span class="count">{{ c.turn_count }}轮</span><span style="font-size:9px;color:var(--text-dim);margin-left:4px">{{ (c.updated_at||c.created_at||'').slice(0,10) }}</span><button class="del" @click.stop="Q.deleteConversation(c.id)">${Icons.trash}</button></div>
+        <div v-for="c in filteredConvs" :key="c.id" class="conv-item" :class="{active:c.id===Q.currentConvId}" @click="Q.switchConversation(c.id)"><span class="title" v-if="renamingId!==c.id" @dblclick.stop="startRename(c)">{{ c.title||'新对话' }}</span><input v-else v-model="renameTitle" @keydown.enter.prevent="finishRename(c.id)" @keydown.escape="renamingId=null;renameTitle=''" style="flex:1;font-size:11px;padding:2px 4px;border:1px solid var(--primary);border-radius:3px;outline:none;background:var(--bg);color:var(--text)"><span class="count">{{ c.turn_count }}轮</span><span style="font-size:9px;color:var(--text-dim);margin-left:4px">{{ (c.updated_at||c.created_at||'').slice(0,10) }}</span><button class="del" :class="{'arm-on': Q.delArm==='conv:'+c.id}" @click.stop="Q.deleteConversation(c.id)" :title="Q.delArm==='conv:'+c.id ? '再点一次确认删除' : '删除对话'"><span v-if="Q.delArm==='conv:'+c.id" class="arm-txt">确认删除</span><span v-else>${Icons.trash}</span></button></div>
       </div>
     </div>
     <div class="side-divider" @mousedown="Q.startResizeY($event)"></div>
@@ -1378,10 +1381,10 @@ app.component('result-card', {
         else { const j=await r.json(); Q.toast(j.detail||'提交失败','error'); }
       } catch(e) { Q.toast('网络错误','error'); }
     },
+    /* 原来这里弹原生 confirm，把 SQL 摘要 + 预估影响拼进弹窗。已删（用户口径：非删除类确认直接执行、
+       不加应用内弹窗）。信息没有丢：SQL 就在卡片里，预估行数点「预估影响」后渲染在按钮正上方 ——
+       按钮的 :title 保留对这点的指路，免得有人以为预估没了。 */
     async executeDmlAsAdmin(d) {
-      var msg = '确认执行此数据修改操作？\n\nSQL: '+d.sql.slice(0,200);
-      if (this.dmlPreview && this.dmlPreview.estimated_rows !== undefined) msg += '\n\n预估影响: '+this.dmlPreview.estimated_rows+' 行 ('+this.dmlPreview.type+')';
-      if (!confirm(msg)) return;
       try {
         const r = await fetch('/api/v1/dml/execute', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({question:d.question, sql:d.sql}) });
         const j = await r.json();
@@ -1442,7 +1445,7 @@ app.component('result-card', {
           <button v-if="App.role!=='admin'" class="btn btn-sm btn-primary" style="font-size:11px" @click="submitApproval(data)"><span v-html="Icons.approval"></span> 提交审批</button>
           <template v-else>
             <button class="btn btn-sm btn-ghost" style="font-size:11px" @click="previewDml(data)" :disabled="dmlLoading"><span :class="dmlLoading?'icon-spin':''" v-html="dmlLoading?Icons.loading:Icons.search"></span> 预估影响</button>
-            <button class="btn btn-sm" style="font-size:11px;background:var(--success);color:#fff;border:none;border-radius:4px" @click="executeDmlAsAdmin(data)"><span v-html="Icons.zap"></span> 确认执行</button>
+            <button class="btn btn-sm" style="font-size:11px;background:var(--success);color:#fff;border:none;border-radius:4px" title="立即执行此数据修改（想先看影响行数请点左边「预估影响」）" @click="executeDmlAsAdmin(data)"><span v-html="Icons.zap"></span> 确认执行</button>
           </template>
         </div>
       </div>
@@ -1563,9 +1566,11 @@ app.component('history-panel', {
   },
   beforeUnmount() { if (this._approvalSub) this._approvalSub.close(); },
   template: `<aside id="rightbar" :class="{closed:!App.rightbarOpen}">
-    <div class="right-tabs"><button class="right-tab" :class="{active:App.rightTab==='history'}" @click="App.rightTab='history';Q.loadHistory()"><span v-html="Icons.history"></span> 历史</button><button class="right-tab" :class="{active:App.rightTab==='favorites'}" @click="App.rightTab='favorites';Q.favoriteGroupFilter='';Q.loadFavorites()"><span v-html="Icons.star"></span> 收藏</button><button class="right-tab" :class="{active:App.rightTab==='annotations'}" @click="App.rightTab='annotations'"><span v-html="Icons.edit"></span> 标注</button><button class="right-tab" :class="{active:App.rightTab==='approvals'}" @click="App.rightTab='approvals';loadApprovals()"><span v-html="Icons.approval"></span> 审批<span v-if="pendingCount>0" class="pending-badge">{{ pendingCount }}</span></button></div>
+    <div class="right-tabs"><button class="right-tab" :class="{active:App.rightTab==='history'}" @click="App.rightTab='history';Q.loadHistory()"><span v-html="Icons.history"></span> 历史</button><button class="right-tab" :class="{active:App.rightTab==='favorites'}" @click="App.rightTab='favorites';Q.favoriteGroupFilter='';Q.loadFavorites()"><span v-html="Icons.star"></span> 收藏</button><!-- 「标注」tab 已于 2026-09-27 删除：按钮在、面板体在三个 rightTab 分支里一个都没有
+             ⇒ 点开是一块空白。后端那套 /annotations 前端零调用、export_training_data 无调用方，
+             本批不复活那条管线，但也不能留一枚骗人的死按钮。 --><button class="right-tab" :class="{active:App.rightTab==='approvals'}" @click="App.rightTab='approvals';loadApprovals()"><span v-html="Icons.approval"></span> 审批<span v-if="pendingCount>0" class="pending-badge">{{ pendingCount }}</span></button></div>
     <div class="panel-content">
-      <div v-if="App.rightTab==='history'"><div v-if="Q.history.length" style="display:flex;gap:4px;padding:4px 6px"><input v-model="Q._histSearch" placeholder="搜索历史..." style="flex:1;font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:3px;outline:none;background:var(--bg);color:var(--text)"><button @click="Q.clearHistory()" style="font-size:10px;border:none;background:none;color:var(--danger);cursor:pointer;white-space:nowrap">${Icons.trash}</button></div><div v-if="!Q.history.length" class="empty-state">暂无查询历史</div>
+      <div v-if="App.rightTab==='history'"><div v-if="Q.history.length" style="display:flex;gap:4px;padding:4px 6px"><input v-model="Q._histSearch" placeholder="搜索历史..." style="flex:1;font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:3px;outline:none;background:var(--bg);color:var(--text)"><button class="hist-clear" :class="{'arm-on': Q.delArm==='history'}" @click="Q.clearHistory()" :title="Q.delArm==='history' ? '再点一次确认删除' : '删除未收藏的历史记录（收藏的不受影响）'"><span v-if="Q.delArm==='history'" class="arm-txt">确认删除</span><span v-else>${Icons.trash}</span></button></div><div v-if="!Q.history.length" class="empty-state">暂无查询历史</div>
         <div v-for="h in Q._histFiltered" :key="h.id" class="hist-item" :class="{expanded: expandedId===h.id}" @click="toggleExpand(h.id)">
           <button class="star" :class="{on:h.favorite}" @click.stop="Q.toggleFav(h)">{{ h.favorite?'★':'☆' }}</button>
           <div class="q" @dblclick.stop="fillInput(h.question)" :title="'双击直接填入'">{{ h.question }}</div>
@@ -1599,8 +1604,8 @@ app.component('history-panel', {
             <button @click="Q.favoriteGroupFilter='';Q.loadFavorites()" :style="{padding:'2px 10px',fontSize:'10px',borderRadius:'10px',border:'1px solid var(--border)',cursor:'pointer',background:'var(--bg)',color:'var(--text-muted)',flexShrink:0,whiteSpace:'nowrap',fontWeight:!Q.favoriteGroupFilter?'600':'400',borderColor:!Q.favoriteGroupFilter?'var(--primary)':'var(--border)'}">全部</button>
             <template v-for="g in Q.favoriteGroups" :key="g">
               <span v-if="Q._renamingGroup!==g" style="display:inline-flex;align-items:center;flex-shrink:0;white-space:nowrap;border:1px solid var(--border);border-radius:10px;overflow:hidden;transition:border-color .15s" :style="{borderColor:Q.favoriteGroupFilter===g?'var(--primary)':'var(--border)'}">
-                <button @click="Q.favoriteGroupFilter=g;Q.loadFavorites(g)" @dblclick="g!=='默认'&&Q.startRenameGroup(g)" @contextmenu.prevent="g!=='默认'&&Q.deleteGroup(g)" :title="g==='默认'?'默认分组':g+' — 双击改名，右键删除'" style="padding:2px 8px;font-size:10px;border:none;cursor:pointer;background:transparent;color:var(--text-muted);outline:none">{{ g }}</button>
-                <button v-if="g!=='默认'" @click="Q.deleteGroup(g)" style="padding:0 6px;font-size:8px;border:none;border-left:1px solid var(--border);background:transparent;color:var(--text-dim);cursor:pointer" title="删除">✕</button>
+                <button @click="Q.favoriteGroupFilter=g;Q.loadFavorites(g)" @dblclick="g!=='默认'&&Q.startRenameGroup(g)" @contextmenu.prevent="g!=='默认'&&Q.deleteGroup(g)" :title="g==='默认'?'默认分组':g+' — 双击改名，右键删除（收藏将移回默认）'" style="padding:2px 8px;font-size:10px;border:none;cursor:pointer;background:transparent;color:var(--text-muted);outline:none">{{ g }}</button>
+                <button v-if="g!=='默认'" class="group-del" :class="{'arm-on': Q.delArm==='group:'+g}" @click="Q.deleteGroup(g)" :title="Q.delArm==='group:'+g ? '再点一次确认删除' : '删除分组（收藏将移回默认）'"><span v-if="Q.delArm==='group:'+g" class="arm-txt">确认删除</span><span v-else>✕</span></button>
               </span>
               <input v-else v-model="Q._renameGroupName" class="rename-group-input" @keydown.enter="Q.finishRenameGroup(g)" @keydown.escape="Q._renamingGroup=null" @blur="Q.finishRenameGroup(g)" style="width:70px;font-size:10px;padding:2px 6px;border:1px solid var(--primary);border-radius:10px;outline:none;background:var(--bg);color:var(--text);flex-shrink:0">
             </template>
@@ -1615,13 +1620,19 @@ app.component('history-panel', {
           </div>
           <div v-for="f in Q.filteredFavorites" :key="f.id" class="fav-card" :class="{expanded: expandedFavId===f.id}" @click="toggleFavExpand(f.id)" @dblclick="executeFav(f.question, f)">
             <!-- 标题行 -->
-            <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px">
+            <div class="fav-card-head">
               <div v-if="Q._editingFav!==f.id" @click.stop="Q._editingFav=f.id;Q._editFavName=f.name" style="flex:1;font-weight:600;font-size:12px;color:var(--text);cursor:text;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0" :title="'双击执行查询'">{{ f.name }}</div>
               <input v-else v-model="Q._editFavName" @keydown.enter="Q.updateFavorite(f.id,{name:Q._editFavName});Q._editingFav=null" @keydown.escape="Q._editingFav=null" @blur="Q.updateFavorite(f.id,{name:Q._editFavName});Q._editingFav=null" @click.stop style="flex:1;font-size:11px;padding:2px 4px;border:1px solid var(--primary);border-radius:4px;outline:none;background:var(--bg);color:var(--text)" autofocus>
               <span style="font-size:9px;padding:1px 6px;border-radius:8px;background:var(--primary-light);color:var(--primary);white-space:nowrap;flex-shrink:0">{{ f.group }}</span>
               <span v-if="f.published" title="已发布到问题库，业务侧可见" style="font-size:9px;padding:1px 6px;border-radius:8px;background:var(--success);color:#fff;white-space:nowrap;flex-shrink:0">已发布</span>
-              <button v-if="Q.canCurate" @click.stop="Q.publishFavorite(f.id, !f.published)" class="fav-card-pub" :class="{on:f.published}" :title="f.published?'已发布到问题库（点击下架）':'发布到问题库，业务侧即可浏览'">{{ f.published?'已发布':'发布' }}</button>
-              <button @click.stop="Q.deleteFavorite(f.id)" class="fav-card-del" title="删除">${Icons.trash}</button>
+              <!-- 收录状态。🔴 为什么发布成功还不够、必须单显这一枚：入语料只发生在**发布那一刻**，
+                   且要 analyst+（60）—— editor 发布时语料写入被跳过，而「已发布」本身是绿的。
+                   没有这枚徽标，「发布了但没被收录」在界面上就是一次静默 no-op。
+                   判据是服务端算好的 f.corpus_ingested（不在前端猜 tag）。 -->
+              <span v-if="f.published && f.corpus_ingested" title="已作为 few-shot 示例收录进语料库" style="font-size:9px;padding:1px 6px;border-radius:8px;background:var(--primary);color:#fff;white-space:nowrap;flex-shrink:0">已收录</span>
+              <span v-else-if="f.published" title="已发布到问题库，但**未**收录为 few-shot 示例（收录需要分析师及以上；可由分析师在语料库点「补收」）" style="font-size:9px;padding:1px 6px;border-radius:8px;background:var(--warning-bg,#fef3c7);color:var(--warning-text,#92400e);white-space:nowrap;flex-shrink:0">未收录</span>
+              <button v-if="Q.canCurate" @click.stop="Q.publishFavorite(f.id, !f.published)" class="fav-card-pub" :class="{on:f.published}" :title="f.published?'已发布到问题库（点击下架）':'发布到问题库，业务侧即可浏览'">{{ f.published?'下架':'发布' }}</button>
+              <button class="fav-card-del" :class="{'arm-on': Q.delArm==='fav:'+f.id}" @click.stop="Q.deleteFavorite(f.id)" :title="Q.delArm==='fav:'+f.id ? '再点一次确认删除' : '删除'"><span v-if="Q.delArm==='fav:'+f.id" class="arm-txt">确认删除</span><span v-else>${Icons.trash}</span></button>
             </div>
             <!-- 问题 -->
             <div class="fav-q" style="font-size:10px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:3px"><span v-html="Icons.chat"></span> {{ f.question }}</div>
@@ -1690,6 +1701,7 @@ app.component('history-panel', {
             </div>
           </div>
         </div>
+    </div>
     </div>
   </aside>`,
 });
@@ -1948,13 +1960,16 @@ app.component('tpl-modal', {
     select(id) { const t=this.tplList.find(x=>x.id===id); if(!t)return; this.editingId=id; this.name=t.name; this.desc=t.description; this.sys=t.system_prompt; this.usr=t.user_prompt; },
     newTpl() { this.editingId='__new__'; this.name=''; this.desc=''; this.sys=''; this.usr=''; },
     insertVar(v) { this.sys += '{'+v+'}'; },
-    async save() { if(!this.name||!this.sys)return alert('名称和System Prompt不能为空'); const body=JSON.stringify({name:this.name,description:this.desc,system_prompt:this.sys,user_prompt:this.usr}); if(this.editingId==='__new__'){const r=await fetch('/api/v1/prompts',{method:'POST',headers:{'Content-Type':'application/json'},body});const t=await r.json();this.editingId=t.id;}else{await fetch('/api/v1/prompts/'+this.editingId,{method:'PUT',headers:{'Content-Type':'application/json'},body});} await this.load(); await Q.loadTemplates(); alert('✅ 已保存'); },
+    /* 校验失败与「已保存」原来都用**原生 alert** 打断流程；改走本站既有的 toast（右下角）。
+       成功那条留着：模板列表在左栏，用户改了正文后未必看得出「刚才那次保存成了」。 */
+    async save() { if(!this.name||!this.sys)return Q.toast('名称和System Prompt不能为空','error'); const body=JSON.stringify({name:this.name,description:this.desc,system_prompt:this.sys,user_prompt:this.usr}); if(this.editingId==='__new__'){const r=await fetch('/api/v1/prompts',{method:'POST',headers:{'Content-Type':'application/json'},body});const t=await r.json();this.editingId=t.id;}else{await fetch('/api/v1/prompts/'+this.editingId,{method:'PUT',headers:{'Content-Type':'application/json'},body});} await this.load(); await Q.loadTemplates(); Q.toast('✅ 已保存','success'); },
     async setDefault() { if(!this.editingId||this.editingId==='__new__')return; await fetch('/api/v1/prompts/'+this.editingId+'/default',{method:'POST'}); await this.load(); await Q.loadTemplates(); },
-    async del() { if(!this.editingId||this.editingId==='__new__'||this.editingId.startsWith('builtin_'))return; if(!confirm('确定删除?'))return; await fetch('/api/v1/prompts/'+this.editingId,{method:'DELETE'}); this.editingId=null; await this.load(); await Q.loadTemplates(); },
+    /* 两击删除（原为原生 confirm）：首击只武装 —— 键 'tpl' 在本组件内唯一即可（弹窗一次只开一个）。 */
+    async del() { if(!this.editingId||this.editingId==='__new__'||this.editingId.startsWith('builtin_'))return; if(!this.armDelete('tpl'))return; await fetch('/api/v1/prompts/'+this.editingId,{method:'DELETE'}); this.editingId=null; await this.load(); await Q.loadTemplates(); },
   },
   computed: { isBuiltin() { return (this.editingId||'').startsWith('builtin_'); } },
   mounted() { this._initModal(); },
-  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:960px;height:80vh"><h2><span class="h2-ico" v-html="Icons.prompt"></span> Prompt 模板 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2><div style="display:flex;gap:14px;flex:1;overflow:hidden"><div style="width:200px;border-right:1px solid var(--border);overflow-y:auto"><button class="btn btn-sm btn-primary" @click="newTpl" style="width:100%;margin-bottom:6px">+ 新建</button><div v-for="t in tplList" :key="t.id" style="padding:6px 8px;cursor:pointer;border-radius:4px;font-size:11px;margin-bottom:1px" :style="{background:editingId===t.id?\'var(--primary-light)\':\'\',borderLeft:editingId===t.id?\'2px solid var(--primary)\':\'\'}" @click="select(t.id)">{{ t.name }} <span v-if="t.is_default" style="font-size:9px;color:var(--success)">默认</span><span v-if="(t.id||\'\').indexOf(\'builtin_\')===0" style="font-size:9px;color:var(--text-dim)"> 内置</span></div></div><div style="flex:1;display:flex;flex-direction:column;gap:6px;overflow-y:auto"><div style="display:flex;flex-wrap:wrap;gap:3px"><span v-for="(desc,k) in vars" :key="k" style="font-size:10px;background:var(--primary-light);color:var(--primary);padding:2px 6px;border-radius:3px;cursor:pointer;font-family:monospace" @click="insertVar(k)" :title="desc">{{ \'{\'+k+\'}\' }}</span></div><input v-model="name" placeholder="模板名称" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><input v-model="desc" placeholder="用途说明" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><label style="font-size:11px;color:var(--text-muted)">System Prompt</label><textarea v-model="sys" rows="10" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><label style="font-size:11px;color:var(--text-muted)">User Prompt</label><textarea v-model="usr" rows="3" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><div style="display:flex;gap:6px;justify-content:flex-end"><button class="btn btn-sm btn-ghost" @click="insertJSON" style="color:var(--primary)"><span v-html="Icons.copy"></span> JSON示例</button><button class="btn btn-sm btn-ghost" @click="setDefault"><span v-html="Icons.star"></span> 设为默认</button><button class="btn btn-sm btn-ghost" @click="del" style="color:var(--danger)" :disabled="isBuiltin"><span v-html="Icons.trash"></span> 删除</button><button class="btn btn-sm btn-primary" @click="save" :disabled="isBuiltin"><span v-html="Icons.save"></span> 保存</button></div></div></div></div></div>',
+  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:960px;height:80vh"><h2><span class="h2-ico" v-html="Icons.prompt"></span> Prompt 模板 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2><div style="display:flex;gap:14px;flex:1;overflow:hidden"><div style="width:200px;border-right:1px solid var(--border);overflow-y:auto"><button class="btn btn-sm btn-primary" @click="newTpl" style="width:100%;margin-bottom:6px">+ 新建</button><div v-for="t in tplList" :key="t.id" style="padding:6px 8px;cursor:pointer;border-radius:4px;font-size:11px;margin-bottom:1px" :style="{background:editingId===t.id?\'var(--primary-light)\':\'\',borderLeft:editingId===t.id?\'2px solid var(--primary)\':\'\'}" @click="select(t.id)">{{ t.name }} <span v-if="t.is_default" style="font-size:9px;color:var(--success)">默认</span><span v-if="(t.id||\'\').indexOf(\'builtin_\')===0" style="font-size:9px;color:var(--text-dim)"> 内置</span></div></div><div style="flex:1;display:flex;flex-direction:column;gap:6px;overflow-y:auto"><div style="display:flex;flex-wrap:wrap;gap:3px"><span v-for="(desc,k) in vars" :key="k" style="font-size:10px;background:var(--primary-light);color:var(--primary);padding:2px 6px;border-radius:3px;cursor:pointer;font-family:monospace" @click="insertVar(k)" :title="desc">{{ \'{\'+k+\'}\' }}</span></div><input v-model="name" placeholder="模板名称" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><input v-model="desc" placeholder="用途说明" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><label style="font-size:11px;color:var(--text-muted)">System Prompt</label><textarea v-model="sys" rows="10" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><label style="font-size:11px;color:var(--text-muted)">User Prompt</label><textarea v-model="usr" rows="3" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><div style="display:flex;gap:6px;justify-content:flex-end"><button class="btn btn-sm btn-ghost" @click="insertJSON" style="color:var(--primary)"><span v-html="Icons.copy"></span> JSON示例</button><button class="btn btn-sm btn-ghost" @click="setDefault"><span v-html="Icons.star"></span> 设为默认</button><button class="btn btn-sm btn-ghost" :class="{\'arm-on\':delArm===\'tpl\'}" @click="del" style="color:var(--danger)" :disabled="isBuiltin"><span v-if="delArm===\'tpl\'" class="arm-txt">确认删除</span><template v-else><span v-html="Icons.trash"></span> 删除</template></button><button class="btn btn-sm btn-primary" @click="save" :disabled="isBuiltin"><span v-html="Icons.save"></span> 保存</button></div></div></div></div></div>',
 });
 
 /* Insight Template Modal */
@@ -1966,14 +1981,135 @@ app.component('insight-tpl-modal', {
     async load() { try{this.tplList=await fetch('/api/v1/insight-templates').then(r=>r.json());}catch(e){} },
     select(id) { const t=this.tplList.find(x=>x.id===id); if(!t)return; this.editingId=id; this.name=t.name; this.desc=t.description; this.insightPrompt=t.insight_system_prompt; this.followupPrompt=t.followup_system_prompt; this.jsonFormat=t.json_format==null?false:!!t.json_format; this.jsonTemplate=t.json_template||''; },
     newTpl() { this.editingId='__new__'; this.name=''; this.desc=''; this.insightPrompt=''; this.followupPrompt=''; this.jsonFormat=false; this.jsonTemplate=''; },
-    async save() { if(this.isBuiltin) return; if(!this.name||!this.insightPrompt)return alert('名称和洞察 Prompt 不能为空'); this.jsonError=''; if(this.jsonFormat && this.jsonTemplate.trim()){ try{ JSON.parse(this.jsonTemplate.trim()); }catch(e){ this.jsonError='❌ JSON格式错误: '+e.message; return; } } const body=JSON.stringify({name:this.name,description:this.desc,insight_system_prompt:this.insightPrompt,followup_system_prompt:this.followupPrompt,json_format:this.jsonFormat, json_template:this.jsonTemplate}); if(this.editingId==='__new__'){const r=await fetch('/api/v1/insight-templates',{method:'POST',headers:{'Content-Type':'application/json'},body});const t=await r.json();this.editingId=t.id;}else{await fetch('/api/v1/insight-templates/'+this.editingId,{method:'PUT',headers:{'Content-Type':'application/json'},body});} await this.load(); await Q.loadInsightTemplates(); this.saved=true; setTimeout(()=>{ this.saved=false; }, 2000); },
+    async save() { if(this.isBuiltin) return; if(!this.name||!this.insightPrompt)return Q.toast('名称和洞察 Prompt 不能为空','error'); this.jsonError=''; if(this.jsonFormat && this.jsonTemplate.trim()){ try{ JSON.parse(this.jsonTemplate.trim()); }catch(e){ this.jsonError='❌ JSON格式错误: '+e.message; return; } } const body=JSON.stringify({name:this.name,description:this.desc,insight_system_prompt:this.insightPrompt,followup_system_prompt:this.followupPrompt,json_format:this.jsonFormat, json_template:this.jsonTemplate}); if(this.editingId==='__new__'){const r=await fetch('/api/v1/insight-templates',{method:'POST',headers:{'Content-Type':'application/json'},body});const t=await r.json();this.editingId=t.id;}else{await fetch('/api/v1/insight-templates/'+this.editingId,{method:'PUT',headers:{'Content-Type':'application/json'},body});} await this.load(); await Q.loadInsightTemplates(); this.saved=true; setTimeout(()=>{ this.saved=false; }, 2000); },
     async setDefault() { if(!this.editingId||this.editingId==='__new__')return; await fetch('/api/v1/insight-templates/'+this.editingId+'/default',{method:'POST'}); await this.load(); await Q.loadInsightTemplates(); },
-    async del() { if(!this.editingId||this.editingId==='__new__'||this.editingId.startsWith('builtin_'))return; if(!confirm('确定删除?'))return; await fetch('/api/v1/insight-templates/'+this.editingId,{method:'DELETE'}); this.editingId=null; await this.load(); await Q.loadInsightTemplates(); },
+    /* 两击删除（原为原生 confirm）：键 'itpl' 与上面 Prompt 模板弹窗的 'tpl' 分开 —— 两个弹窗是
+       两个组件、各自的 delArm 本来就独立，分开命名只是为了调试时一眼看出是哪张表。 */
+    async del() { if(!this.editingId||this.editingId==='__new__'||this.editingId.startsWith('builtin_'))return; if(!this.armDelete('itpl'))return; await fetch('/api/v1/insight-templates/'+this.editingId,{method:'DELETE'}); this.editingId=null; await this.load(); await Q.loadInsightTemplates(); },
     insertJSON() { this.showJsonPreview=!this.showJsonPreview; },
   },
   computed: { isBuiltin() { return (this.editingId||'').startsWith('builtin_'); } },
   mounted() { this._initModal(); },
-  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:800px;height:75vh"><h2><span class="h2-ico" v-html="Icons.brain"></span> 洞察 Prompt 模板 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2><div style="display:flex;gap:14px;flex:1;overflow:hidden"><div style="width:200px;border-right:1px solid var(--border);overflow-y:auto"><button class="btn btn-sm btn-primary" @click="newTpl" style="width:100%;margin-bottom:6px">+ 新建</button><div v-for="t in tplList" :key="t.id" style="padding:6px 8px;cursor:pointer;border-radius:4px;font-size:11px;margin-bottom:1px" :style="{background:editingId===t.id?\'var(--primary-light)\':\'\',borderLeft:editingId===t.id?\'2px solid var(--primary)\':\'\'}" @click="select(t.id)">{{ t.name }} <span v-if="t.is_default" style="font-size:9px;color:var(--success)">默认</span><span v-if="(t.id||\'\').indexOf(\'builtin_\')===0" style="font-size:9px;color:var(--text-dim)"> 内置</span></div></div><div style="flex:1;display:flex;flex-direction:column;gap:6px;overflow-y:auto"><div v-if="isBuiltin" class="hint-info" style="border-radius:6px;padding:8px 12px;font-size:11px;display:flex;align-items:center;gap:6px"><span class="icon-12" v-html="Icons.lock"></span> 内置模板不可修改，请点 <strong>+ 新建</strong> 创建副本后自定义编辑</div><div style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><label class="toggle"><input type="checkbox" v-model="jsonFormat" :disabled="isBuiltin"><span class="slider"></span></label><span style="font-size:12px;color:var(--text)">JSON 格式输出</span><span style="font-size:10px;color:var(--text-muted)">（卡片模式需要 JSON 格式）</span></div><input v-model="name" placeholder="模板名称" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px" :disabled="isBuiltin"><input v-model="desc" placeholder="用途说明" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><label style="font-size:11px;color:var(--text-muted)">洞察 System Prompt</label><textarea v-model="insightPrompt" rows="10" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><label style="font-size:11px;color:var(--text-muted)">追问 System Prompt</label><textarea v-model="followupPrompt" rows="4" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><div v-if="jsonFormat" style="margin-top:4px"><label style="font-size:11px;color:var(--text-muted)">🃏 JSON 卡片模板 (定义卡片标题和数量)</label><textarea v-model="jsonTemplate" rows="5" :disabled="isBuiltin"  style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--primary);border-radius:4px;resize:vertical;width:100%;background:var(--primary-light)" ></textarea><div v-if="jsonError" style="font-size:11px;color:var(--danger);margin-top:2px">{{ jsonError }}</div></div><div v-if="showJsonPreview" class="json-preview-card"><div class="json-preview-header"><strong><span v-html="Icons.copy"></span> JSON 输出格式预览</strong><button @click="showJsonPreview=false">✕</button></div><pre>{\n  &quot;cards&quot;: [\n    { &quot;title&quot;: &quot;标题1&quot;, &quot;body&quot;: &quot;内容1&quot; },\n    { &quot;title&quot;: &quot;标题2&quot;, &quot;body&quot;: &quot;内容2&quot; }\n  ]\n}</pre></div><div style="display:flex;gap:6px;justify-content:flex-end;align-items:center"><span v-if="saved" style="font-size:11px;color:var(--success);font-weight:500;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.check"></span> 已保存</span><button class="btn btn-sm btn-ghost" @click="insertJSON" style="color:var(--primary)"><span v-html="Icons.copy"></span> JSON格式预览</button><button class="btn btn-sm btn-ghost" @click="setDefault"><span v-html="Icons.star"></span> 设为默认</button><button class="btn btn-sm btn-ghost" @click="del" style="color:var(--danger)" :disabled="isBuiltin"><span v-html="Icons.trash"></span> 删除</button><button class="btn btn-sm btn-primary" @click="save" :disabled="isBuiltin"><span v-html="Icons.save"></span> 保存</button></div></div></div></div></div>',
+  template: '<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:800px;height:75vh"><h2><span class="h2-ico" v-html="Icons.brain"></span> 洞察 Prompt 模板 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2><div style="display:flex;gap:14px;flex:1;overflow:hidden"><div style="width:200px;border-right:1px solid var(--border);overflow-y:auto"><button class="btn btn-sm btn-primary" @click="newTpl" style="width:100%;margin-bottom:6px">+ 新建</button><div v-for="t in tplList" :key="t.id" style="padding:6px 8px;cursor:pointer;border-radius:4px;font-size:11px;margin-bottom:1px" :style="{background:editingId===t.id?\'var(--primary-light)\':\'\',borderLeft:editingId===t.id?\'2px solid var(--primary)\':\'\'}" @click="select(t.id)">{{ t.name }} <span v-if="t.is_default" style="font-size:9px;color:var(--success)">默认</span><span v-if="(t.id||\'\').indexOf(\'builtin_\')===0" style="font-size:9px;color:var(--text-dim)"> 内置</span></div></div><div style="flex:1;display:flex;flex-direction:column;gap:6px;overflow-y:auto"><div v-if="isBuiltin" class="hint-info" style="border-radius:6px;padding:8px 12px;font-size:11px;display:flex;align-items:center;gap:6px"><span class="icon-12" v-html="Icons.lock"></span> 内置模板不可修改，请点 <strong>+ 新建</strong> 创建副本后自定义编辑</div><div style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><label class="toggle"><input type="checkbox" v-model="jsonFormat" :disabled="isBuiltin"><span class="slider"></span></label><span style="font-size:12px;color:var(--text)">JSON 格式输出</span><span style="font-size:10px;color:var(--text-muted)">（卡片模式需要 JSON 格式）</span></div><input v-model="name" placeholder="模板名称" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px" :disabled="isBuiltin"><input v-model="desc" placeholder="用途说明" style="padding:6px;border:1px solid var(--border);border-radius:4px;font-size:12px"><label style="font-size:11px;color:var(--text-muted)">洞察 System Prompt</label><textarea v-model="insightPrompt" rows="10" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><label style="font-size:11px;color:var(--text-muted)">追问 System Prompt</label><textarea v-model="followupPrompt" rows="4" style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--border);border-radius:4px;resize:vertical"></textarea><div v-if="jsonFormat" style="margin-top:4px"><label style="font-size:11px;color:var(--text-muted)">🃏 JSON 卡片模板 (定义卡片标题和数量)</label><textarea v-model="jsonTemplate" rows="5" :disabled="isBuiltin"  style="font-family:var(--mono);font-size:11px;padding:8px;border:1px solid var(--primary);border-radius:4px;resize:vertical;width:100%;background:var(--primary-light)" ></textarea><div v-if="jsonError" style="font-size:11px;color:var(--danger);margin-top:2px">{{ jsonError }}</div></div><div v-if="showJsonPreview" class="json-preview-card"><div class="json-preview-header"><strong><span v-html="Icons.copy"></span> JSON 输出格式预览</strong><button @click="showJsonPreview=false">✕</button></div><pre>{\n  &quot;cards&quot;: [\n    { &quot;title&quot;: &quot;标题1&quot;, &quot;body&quot;: &quot;内容1&quot; },\n    { &quot;title&quot;: &quot;标题2&quot;, &quot;body&quot;: &quot;内容2&quot; }\n  ]\n}</pre></div><div style="display:flex;gap:6px;justify-content:flex-end;align-items:center"><span v-if="saved" style="font-size:11px;color:var(--success);font-weight:500;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.check"></span> 已保存</span><button class="btn btn-sm btn-ghost" @click="insertJSON" style="color:var(--primary)"><span v-html="Icons.copy"></span> JSON格式预览</button><button class="btn btn-sm btn-ghost" @click="setDefault"><span v-html="Icons.star"></span> 设为默认</button><button class="btn btn-sm btn-ghost" :class="{\'arm-on\':delArm===\'itpl\'}" @click="del" style="color:var(--danger)" :disabled="isBuiltin"><span v-if="delArm===\'itpl\'" class="arm-txt">确认删除</span><template v-else><span v-html="Icons.trash"></span> 删除</template></button><button class="btn btn-sm btn-primary" @click="save" :disabled="isBuiltin"><span v-html="Icons.save"></span> 保存</button></div></div></div></div></div>',
+});
+
+/* Corpus Panel —— 语料库（few-shot 示例）管理：看得到、能修剪「发布收藏」喂出来的那批示例。
+   2026-09-27 从**独立弹窗**（旧的 `corpus-modal` + 左栏那枚 `Icons.cube` 入口）搬进「语义层配置」
+   弹窗的语料 tab（用户拍板：左栏 10 枚图标里它不值一席，而这屏与术语/指标/语义包同属「让模型更准的配置」）。
+   🔴 换容器不改**语义**：它仍是那条回路唯一的可视/可修面 —— 入语料只发生在**发布那一刻**
+   （`PUT /favorites/{id}/published` 的副作用），所以必须能看见收进去了什么、能单条删、
+   能补收漏掉的、能硬重建索引。读面要 analyst+（与 `GET /examples` 同档），入口门是
+   `App.can('template')`（在 semantic-modal 的 tab 条上）；计数由服务端返回的 tags 现算，不缓存。 */
+app.component('corpus-panel', {
+  data() { return { loading: false, expandedId: '', busyId: '', savedId: '', errId: '', errMsg: '' }; },
+  computed: {
+    /* 🔴 `list` **必须**是 computed、指向 `Q.corpus`，⛔ 不能是 data 里的一份拷贝 ——
+       拷贝只在 mounted 那一次同步；删除走的是 `Q.deleteCorpusExample` → `Q.loadCorpus()`，
+       更新的是 `Q.corpus`，拷贝看不见 ⇒ 界面上「删了但那一行还在」，要关了重开才消失。
+       ⚠️ 同理**不把 `ex.` 的字段拷进本地**（编辑态存 `Q._editCorpus*` 而不是 data）—— 拷一份
+       `ex.question` 就等于又开了一张会不同步的副本，正是这条闸门要防的那类 bug。 */
+    list() { return Q.corpus || []; },
+    /* 计数口径 = **召回口径**：`badge` 判「来源」、这两个数判「会不会进用户问答的提示词」。
+       🔴 两者是同一件事的两面（`human_only` 就是按 auto 家族过滤），所以这里也用 `isHuman`，
+       ⛔ 不用老的 `isCurated`（它判标签，会把「手工加进来的、没有任何标签的」示例算进自动桶，
+       与提示词里那句「用户问答只召回策展/手工」自相矛盾）。 */
+    nCurated() { return this.list.filter(e => this.isHuman(e)).length; },
+    nAuto() { return this.list.length - this.nCurated; },
+  },
+  methods: {
+    /* 老口径（按标签分桶），只作**兜底**：服务端没下发 `ex.source` 时（旧版本）才用。 */
+    isCurated(ex) {
+      const t = (ex.tags) || [];
+      return t.indexOf('curated') >= 0 || t.some(x => typeof x === 'string' && x.indexOf('fav:') === 0);
+    },
+    /* 这条示例**会不会被用户问答召回**（= 服务端 `retrieve(human_only=True)` 的判据）。
+       判来源而不判标签，理由同上。 */
+    isHuman(ex) {
+      const k = ((ex.source) || {}).kind;
+      if (k) return k !== 'auto' && k !== 'auto_agent';
+      return this.isCurated(ex);
+    },
+    isUnverified(ex) { return ((ex.tags) || []).indexOf('unverified') >= 0; },
+    /* 🔴 徽标以**服务端下发的 `ex.source.kind`** 为准，⛔ 别再用本地那套标签猜：编辑一条自动示例
+       会给她补上 `curated` 标签（`PUT /examples/{id}` 的提升逻辑）⇒ 一条**没有任何来源收藏**的
+       条目会被猜成「策展」，用户会问「这条是从哪儿来的」。本地那套只作兜底。 */
+    badge(ex) {
+      const k = ((ex.source) || {}).kind || '';
+      if (k === 'curated') return '策展';
+      if (k === 'auto_agent') return '自动·调度';
+      if (k === 'auto') return '自动';
+      if (k === 'manual') return '手工';
+      return this.sourceOf(ex);
+    },
+    /* 兜底文案（服务端无 source 时）。⚠️ 与 `badge` 同一套词，⛔ 别再改回「人工」。 */
+    sourceOf(ex) {
+      const t = (ex.tags) || [];
+      if (this.isCurated(ex)) return '策展';
+      if (t.indexOf('auto_agent') >= 0) return '自动·调度';
+      if (t.indexOf('auto') >= 0) return '自动';
+      return '手工';
+    },
+    /* 收起时**顺手清掉编辑态**：不清的话下次展开会又跳进编辑框、里面是上一次没保存的字。 */
+    toggle(id) {
+      if (this.expandedId === id) { this.expandedId = ''; Q.cancelEditCorpus(); }
+      else this.expandedId = id;
+    },
+    /* 只负责刷 `Q.corpus`（`list` 是它的 computed 视图，不在这里赋值）。 */
+    async load() { this.loading = true; await Q.loadCorpus(); this.loading = false; },
+    edit(ex) { Q.startEditCorpus(ex); this.expandedId = ex.id; this.savedId = ''; this.errId = ''; this.errMsg = ''; },
+    cancelEdit() { Q.cancelEditCorpus(); },
+    /* 🔴 保存的键盘入口只有两个：**Ctrl/Cmd+Enter** 与 **Esc**。
+       ⛔ 不许 `@blur` 保存、也不许裸 `@keydown.enter` —— 多行 SQL 上两者都是错的：回车会被当成
+       保存（敲个换行就提交），而 `@blur` + 点「保存」会各触发一次 PUT（blur 先到）。
+       先例就在本文件的收藏改名（`app.js:1625` 同挂 enter/blur）—— 单行输入框受得住，多行 SQL 受不住。 */
+    onKey(ex, e) {
+      if (e.key === 'Escape') { e.preventDefault(); this.cancelEdit(); return; }
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); this.save(ex); }
+    },
+    async save(ex) {
+      if (this.busyId) return;
+      const q = (Q._editCorpusQuestion || '').trim();
+      const s = (Q._editCorpusSql || '').trim();
+      // 两个框**总是一起提交**，所以两个都必须非空（后端同口径地 400），先本地拦一次省个往返。
+      if (!q || !s) {
+        this.errId = ex.id;
+        this.errMsg = !q ? '问题不能为空' : 'SQL 不能为空';
+        Q.toast(this.errMsg, 'error');
+        return;
+      }
+      this.busyId = ex.id; this.errId = ''; this.errMsg = '';
+      const res = await Q.updateCorpusExample(ex.id, { question: q, sql: s });
+      this.busyId = '';
+      if (!res.ok) {
+        // 列表不变 ⇒ 不出声就是静默 no-op。行内留一份 + 右上角弹一次（403 与 400 语法错都在这里分档）。
+        this.errId = ex.id; this.errMsg = res.detail || '保存失败';
+        Q.toast('保存失败：' + this.errMsg, 'error', 6000);
+        return;
+      }
+      Q.cancelEditCorpus();
+      const r = res.resp || {};
+      if (r.indexed === false) {
+        // 「屏幕对、模型错」：DB 已是新内容、向量还是旧的，而检索是从向量反解内容的、不读 DB。
+        Q.toast(r.detail || '已保存，但向量索引写入失败 —— 模型仍在用旧内容，请在语料屏点「重建索引」', 'error', 8000);
+      } else if ((r.warnings || []).length) {
+        Q.toast('已保存（表/字段未通过校验，已标记「待核」）', 'warn', 6000);
+      } else if (r.source_state === 'unpublished') {
+        Q.toast('已保存到语料；来源收藏已下架，本次改动未回写收藏', 'warn', 6000);
+      } else if (r.source_state === 'missing') {
+        Q.toast('已保存到语料；来源收藏已被删除，本次改动只落在语料里', 'warn', 6000);
+      }
+      // 🔴 成功**必须出声**：本屏既有口径是「成功不弹」（因为删除/重建/补收成功时屏幕自己变了），
+      //    但编辑成功后屏幕**不变**（展开区里还是刚敲的那些字）⇒ 破例给一枚**行内**的「已保存」。
+      this.savedId = ex.id;
+      clearTimeout(this._savedTimer);
+      this._savedTimer = setTimeout(() => { this.savedId = ''; }, 4000);
+    },
+  },
+  /* 挂载即读一次 —— 面板由 `v-if="tab==='corpus'"` 控制，所以是**切到语料 tab 那一刻**才发请求
+     （不会因为打开语义弹窗就为所有角色拉一遍语料）。 */
+  mounted() { this.load(); },
+  unmounted() { clearTimeout(this._savedTimer); Q.cancelEditCorpus(); },
+  template: `<div class="corpus-panel"><div class="corpus-toolbar"><span class="corpus-hint">few-shot 示例 · 共 {{ list.length }} 条 · 人工 {{ nCurated }} · 自动 {{ nAuto }} —— 生成 SQL 时按语义相似度检索、注入提示词；<strong>用户问答只召回「策展/手工」的示例</strong>，自动沉淀的那些只供智能调度自己使用。发布问题库收藏会自动收录（需分析师及以上）。</span><button class="btn btn-sm btn-ghost" :class="{'arm-on':Q.delArm==='corpus-sync'}" @click="Q.syncCorpus()" title="把「已发布到问题库、但不在语料里」的收藏补收进来（重复点幂等）"><span v-if="Q.delArm==='corpus-sync'" class="arm-txt">确认补收</span><span v-else><span v-html="Icons.download"></span> 补收已发布</span></button><button class="btn btn-sm btn-ghost" :class="{'arm-on':Q.delArm==='corpus-rebuild'}" @click="Q.rebuildCorpusIndex()" title="删掉向量集合、按当前语料全量重灌 —— 清掉幽灵向量（含入库时向量写失败的那些）"><span v-if="Q.delArm==='corpus-rebuild'" class="arm-txt">确认重建</span><span v-else><span v-html="Icons.refresh"></span> 重建索引</span></button></div><div v-if="!list.length" class="empty-state">语料库是空的 —— 在问题库里发布一条带 SQL 的收藏即可收录（需分析师及以上）；已被别的角色发布过的可在上方点「补收已发布」</div><div class="corpus-list"><div v-for="ex in list" :key="ex.id" class="corpus-row"><div class="corpus-row-head" @click="toggle(ex.id)"><span class="corpus-src" :class="isHuman(ex) ? 'curated' : 'auto'">{{ badge(ex) }}</span><span class="corpus-q" :title="ex.question">{{ ex.question }}</span><span v-if="isUnverified(ex)" class="corpus-badge-unverified" title="表名/字段不在当前空间默认库的白名单里（跨库收藏会落在这里）—— 已收录，但建议核对">待核</span><span class="corpus-id">{{ ex.id }}</span><button class="corpus-del" :class="{'arm-on':Q.delArm==='corpus:'+ex.id}" @click.stop="Q.deleteCorpusExample(ex.id)" :title="Q.delArm==='corpus:'+ex.id ? '再点一次确认删除' : '从语料库删除（该示例不再被检索）'"><span v-if="Q.delArm==='corpus:'+ex.id" class="arm-txt">确认删除</span><span v-else v-html="Icons.trash"></span></button></div><div v-if="expandedId===ex.id" class="corpus-detail"><div class="corpus-src-line"><template v-if="!ex.source">来源：{{ sourceOf(ex) }}（服务端未下发来源详情）</template><template v-else-if="ex.source.kind==='curated'"><span v-if="ex.source.unknown" class="corpus-src-warn">来源收藏这次读不出来（收藏服务异常，不等于被删除）—— 改动只落在语料里</span><span v-else-if="ex.source.missing" class="corpus-src-warn">来源收藏已被删除（这条成了孤儿）—— 改动只落在语料里</span><template v-else>来自收藏「<strong>{{ ex.source.name || '未命名' }}</strong>」<span v-if="ex.source.group"> · 分组：{{ ex.source.group }}</span><span v-if="ex.source.published"> · 已发布到问题库</span><span v-else class="corpus-src-warn"> · 已下架（改动不回写收藏）</span><span v-if="ex.source.favorited_at"> · 收藏于 {{ ex.source.favorited_at.slice(0,16) }}</span></template></template><template v-else-if="ex.source.kind==='auto' || ex.source.kind==='auto_agent'">自动沉淀的示例（未经人工审核，用户问答不召回）—— 编辑一次即转为人工</template><template v-else>手工添加的示例（没有来源收藏）</template></div><template v-if="Q._editCorpusId===ex.id"><label class="corpus-edit-label">问题</label><textarea class="corpus-edit" rows="2" v-model="Q._editCorpusQuestion" @keydown="onKey(ex,$event)"></textarea><label class="corpus-edit-label">SQL</label><textarea class="corpus-edit corpus-edit-sql" rows="7" v-model="Q._editCorpusSql" @keydown="onKey(ex,$event)"></textarea><div class="corpus-edit-actions"><span v-if="errId===ex.id" class="corpus-save-err">{{ errMsg }}</span><span v-else class="corpus-edit-hint">Ctrl / ⌘ + Enter 保存 · Esc 取消 —— 改的是收藏的问答内容，收藏卡片标题（名称）不变</span><button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button><button class="btn btn-sm btn-primary" :disabled="busyId===ex.id" @click="save(ex)">{{ busyId===ex.id ? '保存中…' : '保存' }}</button></div></template><template v-else><div class="corpus-sql-head"><span v-if="savedId===ex.id" class="corpus-saved">已保存 —— 模型下次检索即用新内容</span><button class="corpus-edit-btn" @click="edit(ex)" title="改这条示例的问题与 SQL（同步写回来源收藏，并立即更新向量索引）"><span class="icon-12" v-html="Icons.edit"></span> 编辑</button></div><pre class="corpus-sql">{{ ex.sql }}</pre></template></div></div></div></div>`,
 });
 
 /* Semantic Modal */
@@ -2085,13 +2221,11 @@ app.component('semantic-modal', {
         this.packs = d.packs || [];
       } catch(e) { this.packs = []; }
     },
+    /* 安装/更新**不是**删除按钮 ⇒ 按口径「非删除类确认直接执行」。原 confirm 里那句
+       「不覆盖你改过的行」是唯一的告知点，已搬进 chip 的 :title（见模板里 installPack 那个按钮）。 */
     async installPack(p) {
       if (this.packBusy) return;
       const verb = p.installed ? '更新' : '安装';
-      const tip = p.installed
-        ? '更新「'+p.name+'」到 v'+p.version+'？\n不会覆盖你改过的行，也不会删除你手工创建的内容。'
-        : '安装「'+p.name+'」语义包？\n会新增该行业的内置术语/指标/表关联，不覆盖你已有的同名词条。';
-      if (!confirm(tip)) return;
       this.packBusy = p.pack_id;
       try {
         const r = await fetch('/api/v1/skill-packs/'+encodeURIComponent(p.pack_id)+'/install', { method:'POST' });
@@ -2109,8 +2243,10 @@ app.component('semantic-modal', {
     },
     async uninstallPack(p) {
       if (this.packBusy) return;
-      // 🔴 文案必须说清「删的是包带来的，不是你的」—— 这是卸载最容易被误解的一点。
-      if (!confirm('卸载「'+p.name+'」？\n\n会删除该包带来的术语/指标/表关联，但你手工创建的内容不受影响。')) return;
+      /* 卸载**是**删除按钮（删掉该包带来的术语/指标/表关联）⇒ 按用户主规则走两击武装，
+         不走「非删除类直接执行」。键带 `pack:` 前缀，与同屏的其它删除键不撞。
+         🔴 「删的是包带来的，不是你的」这句必须留在按钮的 :title 里 —— 这是卸载最容易被误解的一点。 */
+      if (!this.armDelete('pack:' + p.pack_id)) return;
       this.packBusy = p.pack_id;
       try {
         const r = await fetch('/api/v1/skill-packs/'+encodeURIComponent(p.pack_id), { method:'DELETE' });
@@ -2153,66 +2289,6 @@ app.component('semantic-modal', {
       const re = new RegExp('('+q+')', 'gi');
       return String(text).replace(re, '<mark class="hl">$1</mark>');
     },
-    async renderGraph() {
-      const el = document.getElementById('semantic-graph'); if (!el) return;
-      if (this._graph) this._graph.dispose();
-      const hasData = (this.sdata.terms||[]).length + (this.sdata.metrics||[]).length + (this.sdata.relations||[]).length > 0;
-      if (!hasData) {
-        el.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-muted);font-size:13px"><div style="text-align:center"><span style="display:inline-flex;opacity:.6">'+Icons.nodes+'</span><br><br>暂无术语/指标/关联数据<br><br><span style="font-size:11px">请在术语/指标 tab 配置数据后查看</span></div></div>'; return;
-      }
-      try { await ensureECharts(false); }
-      catch (e) {
-        if (document.contains(el)) el.innerHTML = window.CHART_LOAD_ERR_HTML;
-        Q.toast('图谱组件加载失败', 'error');
-        return;
-      }
-      if (!document.contains(el)) return; // 加载期间切走 graph tab，放弃渲染
-      el.style.width = '100%'; el.style.height = '100%';
-      const nodes = [], links = [], nameSet = new Set();
-        const colors = { term: '#4f46e5', metric: '#059669', table: '#d97706' };
-        // 术语节点
-        this.sdata.terms.forEach(t => {
-          if (nameSet.has(t.name)) return; nameSet.add(t.name);
-          nodes.push({ name: t.name, category: 'term', symbolSize: 28, itemStyle: { color: colors.term } });
-        });
-        // 指标节点
-        this.sdata.metrics.forEach(m => {
-          if (nameSet.has(m.name)) return; nameSet.add(m.name);
-          nodes.push({ name: m.name, category: 'metric', symbolSize: 28, itemStyle: { color: colors.metric } });
-        });
-        // 关系：术语↔指标 同分组
-        this.sdata.terms.forEach(t => {
-          this.sdata.metrics.forEach(m => {
-            if (t.category === m.category && t.category) {
-              links.push({ source: t.name, target: m.name, lineStyle: { color: '#94a3b8', width: 1, type: 'dashed' } });
-            }
-          });
-        });
-        // 关系：指标→表
-        this.sdata.metrics.forEach(m => {
-          if (m.default_table) {
-            const tbl = m.default_table.split(' ')[0];
-            if (!nameSet.has(tbl)) { nameSet.add(tbl); nodes.push({ name: tbl, category: 'table', symbolSize: 22, itemStyle: { color: colors.table } }); }
-            links.push({ source: m.name, target: tbl, lineStyle: { color: colors.table, width: 2 } });
-          }
-        });
-        // 关系：表↔表 (来自表关联)
-        (this.sdata.relations||[]).forEach(r => {
-          const fromTbl = (r.from_col||'').split('.')[0];
-          const toTbl = (r.to_col||'').split('.')[0];
-          if (fromTbl && toTbl) {
-            if (!nameSet.has(fromTbl)) { nameSet.add(fromTbl); nodes.push({ name: fromTbl, category: 'table', symbolSize: 22, itemStyle: { color: colors.table } }); }
-            if (!nameSet.has(toTbl)) { nameSet.add(toTbl); nodes.push({ name: toTbl, category: 'table', symbolSize: 22, itemStyle: { color: colors.table } }); }
-            links.push({ source: fromTbl, target: toTbl, label: { show: true, formatter: r.join_type.replace(' JOIN',''), fontSize: 9 }, lineStyle: { color: '#f59e0b', width: 2, curveness: 0.2 } });
-          }
-        });
-        this._graph = echarts.init(el);
-        this._graph.setOption({
-          tooltip: { formatter: p => p.dataType==='edge'?p.data.source+' → '+p.data.target:p.data.name },
-          legend: { data: [{name:'术语',itemStyle:{color:colors.term}},{name:'指标',itemStyle:{color:colors.metric}},{name:'表',itemStyle:{color:colors.table}}], bottom: 0 },
-          series: [{ type: 'graph', layout: 'force', roam: true, force: { repulsion: 200, edgeLength: [100, 250] }, data: nodes, links, label: { show: true, fontSize: 10, formatter: p => p.name.length>8?p.name.slice(0,8)+'...':p.name }, emphasis: { focus: 'adjacency' } }]
-        });
-    },
     async doTest() {
       const q = this.testQuery.trim(); if (!q) { this.testResult=null; return; }
       try { const r = await fetch('/api/v1/semantic/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q})}); this.testResult = await r.json(); } catch(e) { this.testResult = null; }
@@ -2254,20 +2330,31 @@ app.component('semantic-modal', {
     },
   },
   mounted() { this.load(); },
-  watch: { open(v) { if(v){this.load();this.resetForm();this.selectedFolder='';} }, tab() { this.selectedFolder=''; this.resetForm(); if (this.tab==='graph') setTimeout(()=>this.renderGraph(), 100); } },
+  watch: { open(v) { if(v){this.load();this.resetForm();this.selectedFolder='';} }, tab() { this.selectedFolder=''; this.resetForm(); } },
   template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:860px;height:80vh"><h2><span class="h2-ico" v-html="Icons.tag"></span> 语义层配置 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
     <div style="display:flex;gap:0;border-bottom:2px solid var(--border);margin-bottom:0">
       <button @click="tab='terms'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='terms'?'var(--primary)':'transparent'),color:tab==='terms'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='terms'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.tag"></span> 业务术语 <span style="font-size:10px;opacity:.6">({{ sdata.terms.length }})</span></button>
       <button @click="tab='metrics'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='metrics'?'var(--primary)':'transparent'),color:tab==='metrics'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='metrics'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.barChart"></span> 业务指标 <span style="font-size:10px;opacity:.6">({{ sdata.metrics.length }})</span></button>
       <button @click="tab='relations'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='relations'?'var(--primary)':'transparent'),color:tab==='relations'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='relations'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.link"></span> 表关联 <span style="font-size:10px;opacity:.6">({{ sdata.relations.length }})</span></button>
-      <button @click="tab='graph'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='graph'?'var(--primary)':'transparent'),color:tab==='graph'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='graph'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.nodes"></span> 图谱</button>
+      <!-- 这里原先还有一枚「图谱」tab —— 2026-09-27 删掉（用户拍板）。它是**真·全白**：
+           没有任何 v-if="tab==='graph'" 的内容块，唯一的 renderGraph() 找的 #semantic-graph
+           全仓不存在、函数第一行就是 if (!el) return。删掉的三处 = 本行按钮 + watch 里的
+           setTimeout 分支 + renderGraph() 整个方法；Icons.nodes 保留（ER 图谱还在用）。 -->
+      <!-- 语料 tab：把原来左栏那枚独立入口搬进来（2026-09-27 用户拍板）。🔴 门用 can('template')（后端 GET /examples 同档），⛔ 它**不能比弹窗自己的门（can('semantic')）更高** —— 否则这一屏对某些角色永久不可达；今天两者都是 60。⚠️ 本段是模板字符串里的 HTML 注释，**不能出现反引号**。 -->
+      <button v-if="App.can('template')" @click="tab='corpus'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='corpus'?'var(--primary)':'transparent'),color:tab==='corpus'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='corpus'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.cube"></span> 语料</button>
     </div>
-<div v-if="tab!=='relations'&&tab!=='graph'" style="display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap"><span style="font-size:10px;color:var(--text-dim)">语义包:</span><span v-for="p in packs" :key="p.pack_id" style="display:inline-flex;align-items:center;gap:2px"><button @click="installPack(p)" :disabled="packBusy===p.pack_id" :title="(p.description||'')+(p.installed?('（已装 v'+p.installed_version+(p.updatable?('，可更新到 v'+p.version):'')+'）'):('（未安装，共 '+(p.counts.terms+p.counts.metrics+p.counts.relations)+' 条）'))" :style="packChipStyle(p)" @mouseenter="$event.currentTarget.style.opacity='.8'" @mouseleave="$event.currentTarget.style.opacity='1'">{{ p.name }}<template v-if="p.installed"> ✓{{ p.installed_version }}</template><template v-if="p.updatable"> ↑{{ p.version }}</template></button><button v-if="p.installed" @click="uninstallPack(p)" :disabled="packBusy===p.pack_id" title="卸载（不会删除你手工创建的术语/指标）" style="font-size:10px;line-height:1;border:1px solid var(--border);border-radius:10px;background:none;color:var(--text-dim);cursor:pointer;padding:3px 5px;transition:all .15s" @mouseenter="$event.currentTarget.style.borderColor='var(--danger,#e5484d)';$event.currentTarget.style.color='var(--danger,#e5484d)'" @mouseleave="$event.currentTarget.style.borderColor='var(--border)';$event.currentTarget.style.color='var(--text-dim)'">✕</button></span><span v-if="!packs.length" style="font-size:10px;color:var(--text-dim)">加载中…</span><span style="flex:1"></span><button @click="exportSemantic()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.upload"></span> 导出</button><button @click="importSemanticFile()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.download"></span> Excel</button></div>
-    <div v-show="!loading" style="display:flex;gap:6px;padding:6px 0"><input v-model="search" placeholder="搜索术语/指标..." style="flex:1;font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)"><button v-if="search" @click="search=''" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer">✕ 清除</button></div>
+<div v-if="['terms','metrics'].includes(tab)" style="display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap"><span style="font-size:10px;color:var(--text-dim)">语义包:</span><span v-for="p in packs" :key="p.pack_id" style="display:inline-flex;align-items:center;gap:2px"><button @click="installPack(p)" :disabled="packBusy===p.pack_id" :title="(p.description||'')+(p.installed?('（已装 v'+p.installed_version+(p.updatable?('，可更新到 v'+p.version):'')+'）'):('（未安装，共 '+(p.counts.terms+p.counts.metrics+p.counts.relations)+' 条）'))+' · 安装/更新不覆盖你改过或手工创建的同名词条'" :style="packChipStyle(p)" @mouseenter="$event.currentTarget.style.opacity='.8'" @mouseleave="$event.currentTarget.style.opacity='1'">{{ p.name }}<template v-if="p.installed"> ✓{{ p.installed_version }}</template><template v-if="p.updatable"> ↑{{ p.version }}</template></button><button v-if="p.installed" class="pack-del" :class="{'arm-on':delArm==='pack:'+p.pack_id}" @click="uninstallPack(p)" :disabled="packBusy===p.pack_id" :title="delArm==='pack:'+p.pack_id ? '再点一次确认删除' : '卸载（只删该包带来的术语/指标/表关联，你手工创建的不受影响）'"><span v-if="delArm==='pack:'+p.pack_id" class="arm-txt">确认删除</span><span v-else>✕</span></button></span><span v-if="!packs.length" style="font-size:10px;color:var(--text-dim)">加载中…</span><span style="flex:1"></span><button @click="exportSemantic()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.upload"></span> 导出</button><button @click="importSemanticFile()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.download"></span> Excel</button></div>
+    <!-- ⚠️ 这一屏的三处 tab 判据原先都是**否定式**（「tab 不等于 relations」那种写法）：
+         **加一个 tab 就得记得再排除一次** —— 语料 tab 就是这么漏的（同屏三处里两处记得排除、
+         一处没排）；而且写错只会多一块或少一块面板，构建与模板编译都照样全绿。
+         现在一律**正向枚举**（见下方三处），并由 tests/test_portal_templates_compile.py 的
+         test_no_negated_tab_predicate_in_semantic_modal 把否定式判据整个禁掉。
+         ⚠️ 这是**有意的收紧**：搜索框那处（原本只排除 corpus）语义等价，也一并改成枚举。 -->
+    <div v-show="!loading && ['terms','metrics','relations'].includes(tab)" style="display:flex;gap:6px;padding:6px 0"><input v-model="search" placeholder="搜索术语/指标..." style="flex:1;font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)"><button v-if="search" @click="search=''" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer">✕ 清除</button></div>
     <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span> 加载中...</div>
     <div v-else style="flex:1;overflow-y:auto;margin-top:10px">
       <!-- 术语/指标：左右布局 -->
-      <div v-if="tab!=='relations'&&tab!=='graph'" style="display:flex;gap:0;height:100%">
+      <div v-if="['terms','metrics'].includes(tab)" style="display:flex;gap:0;height:100%">
         <div style="width:175px;border-right:1px solid var(--border);overflow-y:auto;flex-shrink:0;padding-right:10px;display:flex;flex-direction:column">
           <div style="font-size:9px;color:var(--text-dim);padding:0 8px 6px;letter-spacing:.5px;text-transform:uppercase">分组目录</div>
           <div v-if="!showNewFolder" style="margin-bottom:8px">
@@ -2310,7 +2397,7 @@ app.component('semantic-modal', {
             </div>
               </div>
             </div>
-          </div>
+          </template>
           <!-- 批量工具栏 -->
           <div v-if="batchMode" style="display:flex;flex-direction:column;gap:6px;padding:8px 12px;background:var(--primary-light);border-radius:8px;font-size:11px">
             <div style="display:flex;align-items:center;gap:8px">
@@ -2406,7 +2493,7 @@ app.component('semantic-modal', {
               <button @click="save" class="btn btn-sm btn-primary">${Icons.save} {{ editing?'保存':'添加' }}</button>
             </div>
           </div>
-        </template>
+        </div>
       </div>
       <!-- 关联关系 -->
       <div v-if="tab==='relations'" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px">
@@ -2450,6 +2537,7 @@ app.component('semantic-modal', {
           </div>
         </div>
       </div>
+      <corpus-panel v-if="tab==='corpus'"></corpus-panel>
     </div>
   </div></div>`,
 });
@@ -2506,8 +2594,11 @@ app.component('datasource-modal', {
         this.cancelEdit();
       } catch(e) { Q.toast('保存失败: '+e.message, 'error'); }
     },
+    /* 两击删除（原为原生 confirm）。**用的是 app.mixin 那份单武装键**（键 'ds:'+id），不是逐条目
+       自己一套武装状态：单一实现更不容易分叉，「点别的行=武装转移」也自动成立。
+       「当前连接将断开」这句后果搬进了按钮的 :title。 */
     async del(d) {
-      if (!confirm('删除数据源「'+d.name+'」？当前连接将断开。')) return;
+      if (!this.armDelete('ds:' + d.id)) return;
       try {
         await fetch('/api/v1/admin/datasources/' + d.id, { method:'DELETE' });
         Q.toast('已删除', 'success');
@@ -2551,7 +2642,7 @@ app.component('datasource-modal', {
         <button class="btn btn-sm" @click="testConn(d.id)" :disabled="testing" title="用存储的凭据测试连接">{{ testing ? '…' : '测试' }}</button>
         <button class="btn btn-sm" @click="openScope(d)" title="勾选参与问答的业务表">表范围</button>
         <button class="btn btn-sm" @click="editItem(d)">编辑</button>
-        <button class="btn btn-sm" style="color:#dc2626;border-color:#dc2626" @click="del(d)">删除</button>
+        <button class="btn btn-sm" :class="{'arm-on':delArm==='ds:'+d.id}" style="color:#dc2626;border-color:#dc2626" @click="del(d)" :title="delArm==='ds:'+d.id ? '再点一次确认删除' : '删除数据源（当前连接将断开）'"><span v-if="delArm==='ds:'+d.id" class="arm-txt">确认删除</span><template v-else>删除</template></button>
       </div>
     </div>
     <ds-scope-modal v-if="scopeDs" :open="true" :ds="scopeDs" @close="scopeDs=null" @saved="scopeDs=null;load()"></ds-scope-modal>
@@ -2674,7 +2765,9 @@ app.component('mask-config-modal', {
   methods: {
     async load() { this.loading=true; try{const r=await fetch('/api/v1/schema');this.schema=(await r.json()).tables||[];}catch(e){} try{this.config=await fetch('/api/v1/masking/config').then(r=>r.json());}catch(e){} this.loading=false; },
     async setRule(table,col,rule) { await fetch('/api/v1/masking/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({table,column:col,rule})}); if(!this.config[table])this.config[table]={}; if(rule)this.config[table][col]=rule; else delete this.config[table][col]; },
-    async batchApply() { if(!confirm('智能检测所有列并应用规则？已有手动规则的列不会被覆盖。'))return; for(const t of this.schema){for(const c of (t.columns||[])){if((this.config[t.name]||{})[c.name])continue; const r=this._guessRule(c.name,c.type); if(r){await this.setRule(t.name,c.name,r);}}} },
+    /* 原为原生 confirm；已删（非删除类确认直接执行）。那句「已有手动规则的列不会被覆盖」是确认框里
+       唯一的独有信息 ⇒ 补进按钮左边那行常驻说明（见模板）。 */
+    async batchApply() { for(const t of this.schema){for(const c of (t.columns||[])){if((this.config[t.name]||{})[c.name])continue; const r=this._guessRule(c.name,c.type); if(r){await this.setRule(t.name,c.name,r);}}} },
     _guessRule(name,type) { const n=(name||'').toLowerCase(); if(n.includes('phone')||n.includes('手机')||n.includes('电话'))return'手机号'; if(n.includes('id_card')||n.includes('身份证'))return'身份证'; if(n.includes('email')||n.includes('邮箱')||n.includes('mail'))return'邮箱'; if(n.includes('bank')||n.includes('银行卡'))return'银行卡'; if(n.includes('name')||n.includes('姓名')||n==='owner')return'姓名'; return''; },
     maskPreview(value, rule) { if(!value||!rule)return value; const sv=String(value); if(rule==='手机号')return sv.slice(0,3)+'****'+sv.slice(-4); if(rule==='身份证')return sv.slice(0,6)+'********'+sv.slice(-4); if(rule==='邮箱')return sv[0]+'****@'+sv.split('@')[1]; if(rule==='银行卡')return sv.slice(0,4)+'********'+sv.slice(-4); if(rule==='姓名')return sv.length>2?sv[0]+'*'.repeat(sv.length-2)+sv[sv.length-1]:sv[0]+'*'; return sv; },
   },
@@ -2684,7 +2777,7 @@ app.component('mask-config-modal', {
     <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span></div>
     <div v-else style="display:flex;flex-direction:column;gap:6px;flex:1;overflow:hidden">
       <input v-model="search" placeholder="搜索表名或列名..." style="font-size:12px;padding:8px 12px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text);flex-shrink:0">
-      <div style="display:flex;gap:6px;flex-shrink:0;align-items:center"><span style="font-size:10px;color:var(--text-muted);flex:1">手动规则优先；留空自动检测。支持折叠/搜索。</span><button @click="batchApply()" style="font-size:10px;border:1px solid var(--primary);border-radius:4px;background:none;color:var(--primary);cursor:pointer;padding:4px 10px;white-space:nowrap;display:inline-flex;align-items:center;gap:4px"><span class="icon-12" v-html="Icons.search"></span> 智能检测</button></div>
+      <div style="display:flex;gap:6px;flex-shrink:0;align-items:center"><span style="font-size:10px;color:var(--text-muted);flex:1">手动规则优先（已有手动规则的列不会被「智能检测」覆盖）；留空自动检测。支持折叠/搜索。</span><button @click="batchApply()" style="font-size:10px;border:1px solid var(--primary);border-radius:4px;background:none;color:var(--primary);cursor:pointer;padding:4px 10px;white-space:nowrap;display:inline-flex;align-items:center;gap:4px"><span class="icon-12" v-html="Icons.search"></span> 智能检测</button></div>
       <div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px">
         <div v-for="t in filteredSchema" :key="t.name" style="border:1px solid var(--border);border-radius:8px;overflow:hidden;flex-shrink:0">
           <div @click="expanded[t.name]=!expanded[t.name]" style="display:flex;align-items:center;padding:8px 12px;cursor:pointer;font-weight:600;font-size:12px;gap:6px;background:var(--bg)"><span class="icon-14" v-html="expanded[t.name]?Icons.folderOpen:Icons.folder"></span> {{ t.name }} <span style="font-size:10px;color:var(--text-dim);font-weight:400">{{ (t.columns||[]).length }} 列</span><span v-if="config[t.name]" style="font-size:10px;color:var(--primary);margin-left:auto">{{ Object.keys(config[t.name]).length }} 规则</span></div>
@@ -2819,7 +2912,8 @@ app.component('user-manage-modal', {
   methods: {
     async loadUsers() { try{this.users=await fetch('/api/v1/admin/users').then(r=>r.json());}catch(e){} },
     async addUser() { const u=this.newUser; if(!u.username||!u.password)return; try{await fetch('/api/v1/admin/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(u)});this.newUser={username:'',password:'',tenant_id:'default',role:'viewer'};await this.loadUsers();Q.toast('用户已创建','success');}catch(e){Q.toast('创建失败','error');} },
-    async delUser(uname) { if(!confirm('删除 '+uname+'?'))return; try{await fetch('/api/v1/admin/users/'+uname,{method:'DELETE'});await this.loadUsers();Q.toast('已删除','success');}catch(e){Q.toast('删除失败','error');} },
+    /* 两击删除（原为原生 confirm）：键 'user:'+uname，删的是账号这个「不可逆对象」⇒ 走两击。 */
+    async delUser(uname) { if(!this.armDelete('user:'+uname))return; try{await fetch('/api/v1/admin/users/'+uname,{method:'DELETE'});await this.loadUsers();Q.toast('已删除','success');}catch(e){Q.toast('删除失败','error');} },
     async changeRole(uname, newRole) { try{await fetch('/api/v1/admin/users/'+uname,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({role:newRole})});await this.loadUsers();Q.toast('角色已更新','success');}catch(e){Q.toast('更新失败','error');} },
     async changePw() { if(!this.oldPw||!this.newPw){this.pwMsg='请填写新旧密码';return;} try{const r=await fetch('/api/v1/auth/password',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({old_password:this.oldPw,new_password:this.newPw})});const d=await r.json();this.pwMsg=r.ok?'✅ 密码已更新':'❌ '+(d.detail||'失败');if(r.ok){this.oldPw='';this.newPw='';}}catch(e){this.pwMsg='❌ 网络错误';} },
   },
@@ -2853,7 +2947,7 @@ app.component('user-manage-modal', {
           <span style="flex:1;font-weight:500">{{ u.username }}</span>
           <span style="font-size:10px;color:var(--text-dim)">@{{ u.tenant_id }}</span>
           <select @change="changeRole(u.username, $event.target.value)" :value="u.role" style="font-size:10px;padding:2px 6px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);outline:none;cursor:pointer"><option value="admin">🔑 管理员</option><option value="analyst">📊 分析师</option><option value="editor">✏️ 编辑者</option><option value="viewer">👁️ 查看者</option></select>
-          <button v-if="u.username!=='admin'" @click="delUser(u.username)" style="background:none;border:none;cursor:pointer;font-size:14px;color:var(--text-dim);padding:2px 4px" title="删除">${Icons.trash}</button>
+          <button v-if="u.username!=='admin'" class="user-del" :class="{'arm-on':delArm==='user:'+u.username}" @click="delUser(u.username)" :title="delArm==='user:'+u.username ? '再点一次确认删除' : '删除用户'"><span v-if="delArm==='user:'+u.username" class="arm-txt">确认删除</span><span v-else>${Icons.trash}</span></button>
         </div>
       </div>
     </div>
@@ -2902,18 +2996,23 @@ app.component('settings-modal', {
     },
     async save() { this.loading=true;this.msg=''; try{var p=this.cfg;p.llm_models=this.poolDraft;const r=await fetch('/api/v1/admin/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});const d=await r.json();this.msg=r.ok?('✅ '+(d.note||'已保存，模型/数据库配置立即生效')):'❌ '+(d.detail||'保存失败');}catch(e){this.msg='❌ 网络错误'} this.loading=false; },
     async backupAll() { try{const r=await fetch('/api/v1/admin/backup'); if(!r.ok){ const d=await r.json().catch(()=>({})); Q.toast('备份失败：'+(d.detail||r.status),'error'); return; } const blob=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='nl2sql_backup_'+new Date().toISOString().slice(0,10)+'.zip';a.click();Q.toast('备份已下载','success');}catch(e){Q.toast('备份失败','error');} },
-    restoreAll() { const input=document.createElement('input');input.type='file';input.accept='.zip';input.onchange=async()=>{const f=input.files[0];if(!f)return;if(!confirm('恢复将覆盖当前全部配置数据，确定？'))return;const form=new FormData();form.append('file',f);try{const r=await fetch('/api/v1/admin/restore',{method:'POST',body:form});const d=await r.json();if(r.ok){Q.toast('已恢复 '+d.restored.length+' 个文件，请重启服务','success');}else{Q.toast('恢复失败：'+(d.detail||'未知错误'),'error');}}catch(e){Q.toast('恢复失败','error');}};input.click();},
+    /* 原为原生 confirm（在 input.onchange 里，选完文件才弹）；已删 ⇒ 选完文件直接恢复。
+       后果改由工具栏上的常驻警示承担（见模板 .set-restore-warn），不是就此静默。 */
+    restoreAll() { const input=document.createElement('input');input.type='file';input.accept='.zip';input.onchange=async()=>{const f=input.files[0];if(!f)return;const form=new FormData();form.append('file',f);try{const r=await fetch('/api/v1/admin/restore',{method:'POST',body:form});const d=await r.json();if(r.ok){Q.toast('已恢复 '+d.restored.length+' 个文件，请重启服务','success');}else{Q.toast('恢复失败：'+(d.detail||'未知错误'),'error');}}catch(e){Q.toast('恢复失败','error');}};input.click();},
     async testLLM() { this.testing=true;this.llmMsg='测试中...'; try{const r=await fetch('/api/v1/admin/test-llm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.cfg)});const d=await r.json();if(!r.ok){this.llmMsg='❌ '+(d.detail||'失败');return;}this.llmMsg=d.ok?'✅ 成功! 响应: '+d.response:'❌ '+ (d.error||'失败');}catch(e){this.llmMsg='❌ 网络错误'} this.testing=false; },
     async testConnection() { this.testing=true;this.testMsg='测试中...'; try{const r=await fetch('/api/v1/admin/test-db',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({db:this.cfg.db})});const d=await r.json();if(!r.ok){this.testMsg='❌ '+(d.detail||'失败');return;}const cnt=d.list_mode==='databases'?(d.databases||[]).length:(d.tables||[]).length;this.testMsg=d.ok?('✅ 连接成功! '+cnt+(d.list_mode==='databases'?' 个库':' 表')):'❌ '+(d.error||'失败')+(d.url?' ['+d.url+']':'');}catch(e){this.testMsg='❌ 网络错误'} this.testing=false; },
     isSQLite() { return (this.cfg.db||{}).db_type==='sqlite'; },
     dbPreview() { const d=this.cfg.db||{}; if(!d.db_type)return ''; if(d.db_type==='sqlite')return d.db_name?'sqlite:///'+d.db_name:''; const dr={mysql:'pymysql',postgresql:'psycopg2',oracle:'oracledb',mssql:'pyodbc'}[d.db_type]||''; const p=dr?d.db_type+'+'+dr:d.db_type; var parts=[]; if(d.db_user)parts.push(d.db_user+(d.db_pass?':***':'')+'@'); if(d.db_host)parts.push(d.db_host); if(d.db_port)parts.push(':'+d.db_port); if(d.db_name)parts.push('/'+d.db_name); return parts.length>0?p+'://'+parts.join(''):p+'://'; },
     async loadUsers() { try{this.users=await fetch('/api/v1/admin/users').then(r=>r.json());}catch(e){} },
     async addUser() { const u=this.newUser; if(!u.username||!u.password)return; try{await fetch('/api/v1/admin/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(u)});this.newUser={username:'',password:'',tenant_id:'default',role:'user'};await this.loadUsers();Q.toast('用户已创建','success');}catch(e){Q.toast('创建失败','error');} },
-    async delUser(uname) { if(!confirm('删除 '+uname+'?'))return; try{await fetch('/api/v1/admin/users/'+uname,{method:'DELETE'});await this.loadUsers();Q.toast('已删除','success');}catch(e){Q.toast('删除失败','error');} },
-    poolAdd() { this.poolDraft.push({ key:'', name:'', provider:'openai', model:'', base_url:'', api_key:'', enabled:true, as_main:true, priority:this.poolDraft.length, tags:[], agent_id:'', access_key:'', secret_key:'', sign_method:'HMAC-SHA256', callback_url:'', app_id:'', authorization:'', dify_inputs:'', last_test_ok:null, last_test_msg:'', last_test_at:'', _expanded:true, _status:'idle', _msg:'', _confirmDel:false }); },
+    /* 🔴 当前**没有入口**：用户管理早已独立成 `user-manage-modal`（有自己的一份、已改两击），
+       这个 settings-modal 里的同名方法是死代码。同上：不删、也不再留原生 confirm。 */
+    async delUser(uname) { if(!this.armDelete('user:'+uname))return; try{await fetch('/api/v1/admin/users/'+uname,{method:'DELETE'});await this.loadUsers();Q.toast('已删除','success');}catch(e){Q.toast('删除失败','error');} },
+    poolAdd() { this.poolDraft.push({ key:'', name:'', provider:'openai', model:'', base_url:'', api_key:'', enabled:true, as_main:true, priority:this.poolDraft.length, tags:[], agent_id:'', access_key:'', secret_key:'', sign_method:'HMAC-SHA256', callback_url:'', app_id:'', authorization:'', dify_inputs:'', last_test_ok:null, last_test_msg:'', last_test_at:'', _expanded:true, _status:'idle', _msg:'' }); },
     toggleLightTag(e) { const tags = Array.isArray(e.tags) ? e.tags : (e.tags = []); const idx = tags.indexOf('light'); if (idx >= 0) tags.splice(idx, 1); else tags.push('light'); },
+    /* 原为池子为空时的原生 confirm；已删（非删除类确认直接执行）。那句「只追加不覆盖，同名手动条目保留」
+       本来就在按钮的 :title 里（见模板的「从智能提取同步」）。 */
     async poolSync() {
-      if (!this.poolDraft.length && !confirm('当前池子为空，确认从智能提取同步？')) return;
       this.poolSyncBusy = true;
       try {
         const r = await fetch('/api/v1/admin/sync-extraction-models', { method:'POST' });
@@ -2924,21 +3023,21 @@ app.component('settings-modal', {
       } catch(e) { Q.toast('❌ 网络错误', 'error'); }
       this.poolSyncBusy = false;
     },
+    /* 两击删除：**统一到 app.mixin 的单武装键**。原来这里是逐条目一套 `_confirmDel` + 3s 定时器，
+       与全站其余删除钮长得不一样（能同时亮两行、撤防时间也不同）⇒ 一并收编。
+       键用下标 `'pool:'+i`：重排与删除都会让下标错位，所以那两处必须显式撤防（见下两处）。 */
     poolRemove(i) {
-      // 两段式删除：首次点击进入 armed（高亮 + 确认提示），再次点击才真正删除
-      const e = this.poolDraft[i];
-      if (!e) return;
-      if (e._confirmDel) {
-        if (e._delTimer) { clearTimeout(e._delTimer); e._delTimer = null; }
-        this.poolDraft.splice(i, 1);
-        this.poolRenumber();
-        return;
-      }
-      e._confirmDel = true;
-      if (e._delTimer) clearTimeout(e._delTimer);
-      e._delTimer = setTimeout(() => { e._confirmDel = false; e._delTimer = null; }, 3000);
+      if (!this.poolDraft[i]) return;
+      if (!this.armDelete('pool:' + i)) return;
+      this.poolDraft.splice(i, 1);
+      this.poolRenumber();
     },
-    poolDisarmDel(e) { if (!e) return; e._confirmDel = false; if (e._delTimer) { clearTimeout(e._delTimer); e._delTimer = null; } },
+    /* 保留这个包一层的入口：`poolMove` / `_poolTestEntry` 只认条目对象，不该知道武装键长什么样。 */
+    poolDisarmDel(e) {
+      if (!e) return;
+      const i = this.poolDraft.indexOf(e);
+      if (this.delArm === 'pool:' + i) this.disarmDelete();
+    },
     poolRenumber() { this.poolDraft.forEach(function(e,i){ e.priority=i; }); },
     poolMove(i, dir) {
       const j = i + dir;
@@ -3065,7 +3164,7 @@ app.component('settings-modal', {
                   <button class="btn btn-sm pool-arr" @click="poolMove(i,-1)" :disabled="i===0" title="提升优先级"><span v-html="Icons.chevUp"></span></button>
                   <button class="btn btn-sm pool-arr" @click="poolMove(i,1)" :disabled="i===poolDraft.length-1" title="降低优先级"><span v-html="Icons.chevDown"></span></button>
                   <button class="btn btn-sm pool-test" @click="poolTest(i)" :disabled="e._status==='testing'"><span v-html="e._status==='testing'?Icons.radar:Icons.test"></span> {{ e._status==='testing'?'测试中…':'测试' }}</button>
-                  <button class="btn btn-sm pool-del" :class="{armed:e._confirmDel}" @click="poolRemove(i)" :title="e._confirmDel?'再次点击确认删除':'删除模型'"><span v-html="e._confirmDel?Icons.alert:Icons.trash"></span> {{ e._confirmDel?'确认删除?':'删除' }}</button>
+                  <button class="btn btn-sm pool-del" :class="{'arm-on':delArm==='pool:'+i}" @click="poolRemove(i)" :title="delArm==='pool:'+i?'再点一次确认删除':'删除模型'"><span v-if="delArm==='pool:'+i" class="arm-txt">确认删除</span><template v-else><span v-html="Icons.trash"></span> 删除</template></button>
                 </span>
                 <span class="pool-chev" v-html="e._expanded?Icons.chevronDown:Icons.chevronRight"></span>
               </div>
@@ -3199,6 +3298,10 @@ app.component('settings-modal', {
       <span v-if="isSA" class="set-toolbar-sep"></span>
       <button v-if="isSA" class="btn btn-sm btn-ghost" @click="backupAll()"><span v-html="Icons.backup"></span> 备份</button>
       <button v-if="isSA" class="btn btn-sm btn-ghost" @click="restoreAll()"><span v-html="Icons.restore"></span> 恢复</button>
+      <!-- 原 confirm「恢复将覆盖当前全部配置数据」已删（非删除类确认直接执行）；后果改为常驻警示。
+           🔴 位置是硬约束：必须排在「恢复」**之后**。tests/test_admin_backup_ui_gate.py 钉着
+           「备份按钮的紧邻前一个元素兄弟必须是 set-toolbar-sep」⇒ 插在分隔符与备份之间会打红。 -->
+      <span v-if="isSA" class="set-restore-warn">恢复会覆盖当前全部配置数据，请先点「备份」</span>
     </div>
     <div v-if="isSA" class="set-footer">
       <div class="set-msg" :class="msg&&msg.includes('✅')?'ok':msg&&msg.includes('❌')?'err':''">{{ msg }}</div>
@@ -3435,7 +3538,36 @@ app.component('profile-modal', {
 });
 
 app.mixin({ computed: { App() { return window.AppStore; }, Q() { return window.QueryStore; }, Icons() { return Icons; } },
-  methods: { md(text) { return window.renderMarkdown(text); } } });
+  /* 两击武装（删除按钮的「首击点亮 → 二击才删」）：**门户侧的唯一实现**，全局 mixin ⇒ 每个组件
+     都有 `delArm`（当前武装键）与这两个方法，与采集/提取/调度的 `arm.js` 同语义、同 `.arm-on` 外观。
+     · `armDelete(key)` 第二击返回 true（并由调用方执行删除）；点别的键 = 武装自动转移；4s 自动撤防。
+     · 键由调用方命名（`'conv:'+id` / `'group:'+name` / `'batch'` …）；**同一个屏幕上不同来源的 id
+       必须带前缀**，否则两张表的同号 id 会互相当成「同一颗按钮的第二击」。
+     · `QueryStore` 里另有一份同名实现（它不是组件，拿不到 mixin）—— 改一处要一起改。
+     ⛔ 这里不做「点了别处就撤防」的全局监听：撤防只由 4s 超时/第二击/切走武装键触发，
+       多一个全局监听反而会在弹窗内点击时误撤。
+     🔴🔴 **名字里不许有下划线**（2026-09-27 踩过一次，用户报「✎ 点了打不开」）：门户模板是
+       **运行时编译**的，生成 `with (_ctx) { … }`，而 vue 的 `has` 处理器是
+       `"_" !== t[0] && !<全局白名单>`（实测仓库里 vue.global.prod.js v3.5.38）⇒ 叫 `_delArm`
+       的话 `with` 说「我没这个键」、全局也没有 ⇒ **渲染时 ReferenceError**。首屏不报（v-if 关着
+       那段渲染函数没走到），弹窗一挂载就抛 ⇒ 界面上就是「点了没反应」。模板里必须写裸
+       `delArm`（`QueryStore` 那份因此也去掉了下划线；`Q.delArm` 只是碰巧安全，统一名字更要紧）。
+       闸门：`tests/test_portal_templates_compile.py::test_no_bare_underscore_identifier_in_expressions`。 */
+  data() { return { delArm: null, delArmTimer: null }; },
+  methods: {
+    md(text) { return window.renderMarkdown(text); },
+    armDelete(key, ttl) {
+      if (this.delArm === key) { this.disarmDelete(); return true; }
+      this.disarmDelete();
+      this.delArm = key;
+      this.delArmTimer = setTimeout(() => this.disarmDelete(), ttl || 4000);
+      return false;
+    },
+    disarmDelete() {
+      if (this.delArmTimer) { clearTimeout(this.delArmTimer); this.delArmTimer = null; }
+      this.delArm = null;
+    },
+  } });
 
 /* ── 全局优雅确认框（替代浏览器 confirm） ── */
 window.showConfirm = function(msg, okText, cancelText) {
@@ -3486,10 +3618,23 @@ window.showConfirm3 = function(msg, primaryText, secondaryText, cancelText) {
 app.component('pin-board-modal', {
   props: ['open'],
   emits: ['close'],
+  data() { return { newBoardOpen:false, newBoardName:'' }; },
+  watch: { open(v) { if (!v) this.cancelNew(); } },
   methods: {
+    /* 原来是原生 prompt('新看板名称：') —— 已删。改成按钮首击换成一行内联输入（回车提交 / Esc 取消）。
+       ⛔ 刻意**不再套一层应用内弹窗**：这本身就在弹窗里，套娃会让 Esc 与遮罩点击的层级语义打架。 */
     createNew() {
-      const n = prompt('新看板名称：', '我的看板');
-      if (n) Q.createBoardAndPin(n);
+      this.newBoardName = '我的看板';
+      this.newBoardOpen = true;
+      this.$nextTick(() => { const el = this.$refs.newBoardInput; if (el) { el.focus(); el.select(); } });
+    },
+    cancelNew() { this.newBoardOpen = false; this.newBoardName = ''; },
+    submitNew() {
+      const n = (this.newBoardName || '').trim();
+      if (!n) return;
+      this.newBoardOpen = false;
+      this.newBoardName = '';
+      Q.createBoardAndPin(n);
     },
   },
   template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:460px;max-height:75vh"><h2><span class="h2-ico" v-html="Icons.pin"></span> 固定到看板 <button class="modal-close" @click="$emit('close')">✕</button></h2>
@@ -3504,7 +3649,12 @@ app.component('pin-board-modal', {
         <span style="color:var(--primary);font-size:12px;flex-shrink:0">固定 →</span>
       </div>
       <div v-if="!Q.pinBoards.length" style="font-size:12px;color:var(--text-dim);text-align:center;padding:18px 0">没有可固定的看板</div>
-      <button class="btn btn-sm btn-ghost" style="border:1px dashed var(--border);color:var(--primary);justify-content:center" @click="createNew" :disabled="Q.pinning"><span v-html="Icons.plus"></span> 新建看板并固定</button>
+      <div v-if="newBoardOpen" style="display:flex;gap:6px;align-items:center">
+        <input ref="newBoardInput" v-model="newBoardName" placeholder="新看板名称" @keydown.enter="submitNew" @keydown.escape="cancelNew" style="flex:1;min-width:0;padding:5px 8px;font-size:12px;font-family:inherit;border:1px solid var(--primary);border-radius:7px;outline:none;background:var(--bg);color:var(--text)">
+        <button class="btn btn-sm btn-primary" @click="submitNew" :disabled="!newBoardName.trim()">创建</button>
+        <button class="btn btn-sm btn-ghost" @click="cancelNew">取消</button>
+      </div>
+      <button v-else class="btn btn-sm btn-ghost" style="border:1px dashed var(--border);color:var(--primary);justify-content:center" @click="createNew" :disabled="Q.pinning"><span v-html="Icons.plus"></span> 新建看板并固定</button>
     </div></div></div>`,
 });
 

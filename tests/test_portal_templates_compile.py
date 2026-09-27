@@ -1,0 +1,678 @@
+"""门户 SPA（无构建）的每个组件模板都必须能被 `@vue/compiler-dom` **真编**通过。
+
+### 为什么需要这条闸门
+
+门户 SPA（`src/octoever/static/js/app.js`）没有构建步骤：模板是运行时编译的 JS 模板串。
+模板**结构**错（少一个 `</div>`、注释里塞一个反引号把模板串提前闭合）不会被 `node --check`
+拦下 —— JS 语法照样合法 —— 而是直接白屏或局部不渲染。已有的
+`test_admin_backup_ui_gate.py` 只真编了 settings-modal 一个模板；这里把**全部 39 个**都编一遍
+（`app.js` 39 个 + `docs-page.js` 1 个）。
+
+### 为什么**不**编 `static/*.html` 的 in-DOM 模板
+
+那不是 Vue 真正编译的东西。Vue 编的是挂载元素（`#app` / `#user-app` …）的 **innerHTML**，
+即「浏览器解析 + 重新序列化」之后的结果；直接拿文件原文喂 compiler-dom 会大量误报 —— 实测：
+`user.html` 报的 6 条里有 2 条（第 4、10 行）落在 `<head>` 里，根本不在挂载元素内；
+`board.html` 报的 17 条里 4 条来自 `style="…url('data:image/svg+xml;utf8,<svg…')"` 这段
+**浏览器容错、Vue 看不到**的内联属性（浏览器序列化 innerHTML 时会把属性值里的 `<` 转义掉）。
+⇒ 这类闸门只对「JS 模板串」有意义。
+
+⚠️ 但**「裸下划线标识符」那一条例外地覆盖手写页**（`test_no_bare_underscore_identifier_in_expressions`）：
+它不依赖编译产物，只需「模板表达式的文本」⇒ 剥掉 `<script>`/`<style>` 后按文本抠 `{{…}}` 与
+`:x=`/`@x=`/`v-x=` 属性就够（见 `_html_exprs`）。这条规则是**运行期**的（`with(_ctx)` 的作用域），
+in-DOM 模板走的是同一条运行时编译路径 ⇒ 同一个坑对手写页同样致命。
+
+### 已修：`semantic-modal` 的存量结构错（2026-09-27，「语料库并进语义层弹窗」那一批）
+
+模板第 56 行与第 152 行的 `</div>` / `</template>` **两个标签名写反了位**（HEAD 上一直如此，
+不是本批引入）。56 行本该是第 34 行那个 `<template v-if="selectedFolder">` 的结束标签，
+却写了 `</div>` ⇒ 解析器在 56 行把 `<template>` 隐式关掉（`Element is missing end tag.@34`），
+**并顺手把右栏容器 `div`（第 30 行）也一起关掉**；152 行那个 `</template>` 于是成了孤儿
+（`Invalid end tag.@152`）。
+
+⚠️ 登记时的结论「不是删一个 `</div>` 那么简单」是对的（全模板 `div` 开=闭，只删那一行 ⇒ 根 `div`
+反而少闭），但**修法比当时设想的简单**：把两个标签名**互换**即可，不是「挪位置」。证据（本轮实测）：
+
+* 解析错误 **2 条 → 0 条**（compiler-dom 3.5.43 真编）；
+* 两棵 parse 树**逐节点对拍**：**213 个节点**的 `(tag, 条件串)` 序列**完全一致**，只有
+  「批量工具栏 / AI 建议 / 条目表单」这三块（共 99 个节点）的**父节点**变了 ——
+  从 `div(13)`（`display:flex;gap:0;height:100%` 的**横排**容器）变成 `div(30)`（右栏那个
+  `flex:1;overflow-y:auto;display:flex;flex-direction:column` 的**滚动区**），
+  即把三块本来就该在右栏里竖排的内容「从挤在右栏旁边的第三个 flex 列挪回右栏内」。
+  **没有任何 `v-if` / `v-for` / 属性发生变化** —— 「挪进 `<template>` 会改 `v-if` 作用范围」
+  那个担心并不成立：三块在新旧两棵树里**都在 `<template>` 之外**。
+
+⚠️ 同一轮顺手发现、**本批不修**（与本批无关，登记在此防丢）：`tab='graph'`（图谱）那一屏
+**没有面板**。组件里 `renderGraph()` 找 `document.getElementById('semantic-graph')`，
+而全仓**没有这个元素**（`if (!el) return` ⇒ 静默什么都不画）⇒ 点「图谱」得到的是空白内容区。
+
+对照：同类病 `history-panel`（`div` 开 53 / 闭 52）在 2026-09-26 那一批**已修** ——
+补的那个 `</div>` 正是浏览器/Vue 本来就会隐式闭合的那一个，实测 parse 树 **168 个节点逐节点相同**、
+只有根节点的 `loc.end.line` +1 ⇒ 可证**不改变渲染结构**。
+
+本仓铁律：**没红的用例是空用例** —— 每条用例的变异写在 docstring 里。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+import pytest
+
+_REPO = Path(__file__).resolve().parents[1]
+_JS_DIR = _REPO / "src" / "octoever" / "static" / "js"
+_FILES = ("app.js", "docs-page.js")
+# 手写门户页：**只**用于「裸下划线标识符」那一条（它们的模板是 in-DOM 的，不能拿去 compile，
+# 理由见模块 docstring）—— 那 7 个加载 vue.global.prod.js 的页（`login.html` 不加载，排除）。
+_HTML_FILES = ("index.html", "board.html", "user.html", "spaces.html", "dashboard.html", "share.html", "docs.html")
+_COMPILER = _REPO / "frontend-agent" / "node_modules" / "@vue" / "compiler-dom"
+
+# 每个文件的模板字面量个数（含单引号写法，也含写在**一行里**的 `app.component('msg-error', {…})`）。
+# 钉死个数是防「抽取逻辑悄悄退化成 0 个 ⇒ 永远绿」的哨兵：改了这里说明真加了/删了模板。
+_EXPECT_COUNT = {"app.js": 39, "docs-page.js": 1}
+
+# 已登记的存量结构错（见模块 docstring）。键 = 组件名（拿不到组件名时用 `文件:行号`）。
+# 2026-09-27 起**空了**：`semantic-modal` 那条（`</div>` / `</template>` 写反位）已修。
+# ⛔ 空着不是「允许往里塞」—— 往这里加一条就是承认一个模板编不过（页面会白屏/局部不渲染）。
+_KNOWN_BAD: dict[str, str] = {}
+
+
+def _read(name: str) -> str:
+    return (_JS_DIR / name).read_text(encoding="utf-8")
+
+
+def _component_name(src: str, idx: int) -> str:
+    """模板串前面最近的那个 `app.component('X'` 的 X；拿不到就用 `文件:行号`。"""
+    j = src.rfind("app.component(", 0, idx)
+    if j != -1:
+        m = re.match(r"app\.component\(\s*['\"]([^'\"]+)['\"]", src[j:j + 200])
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _extract(name: str) -> dict[str, str]:
+    """`{组件名或 文件:行号: 模板原文}`。
+
+    ⚠️ 抽取**不能**只认行首的 `template:`：`app.js` 里有 3 个单引号写法 + 2 个写在
+    `app.component('msg-error', {…})` **同一行**里的模板（`msg-error` / `msg-chat`），
+    只认 `^\\s*template:` 会静默漏掉它们。扫到引号后要按 JS 的转义规则走（`\\`` 不算结束）。
+    """
+    src = _read(name)
+    out: dict[str, str] = {}
+    re_tpl = re.compile(r"template:\s*([`'])")
+    pos = 0
+    while True:
+        m = re_tpl.search(src, pos)
+        if not m:
+            break
+        quote = m.group(1)
+        start = m.end()
+        j = start
+        while j < len(src):
+            c = src[j]
+            if c == "\\":
+                j += 2
+                continue
+            if c == quote:
+                break
+            j += 1
+        assert j < len(src), f"{name} 第 {src[:m.start()].count(chr(10)) + 1} 行的模板串没闭合"
+        tpl = src[start:j]
+        line = src[: m.start()].count("\n") + 1
+        key = _component_name(src, m.start()) or f"{name}:{line}"
+        assert key not in out, f"{name} 有重名条目 {key}（抽取逻辑出问题了）"
+        out[key] = tpl
+        pos = j + 1
+    return out
+
+
+def _all_templates() -> dict[str, str]:
+    merged: dict[str, str] = {}
+    for f in _FILES:
+        for key, tpl in _extract(f).items():
+            merged[key] = tpl
+    return merged
+
+
+TEMPLATES = _all_templates()
+
+
+def _html_exprs() -> dict[str, str]:
+    """手写页 → 模板表达式文本。剥掉 `<script>` / `<style>` 再按文本抠 `{{…}}` 与 `:`/`@`/`v-` 属性。
+
+    ⚠️ 剥 script 是必需的：`board.html` 有 7 个 `<script>`，里面的 **JS 模板串**同样含 `${…}`，
+       不剥就会把普通 JS 当成模板表达式扫（`const _tmp = 1` 之类会误报）。
+    ⚠️ 这里抠出来的「表达式」是**文本**，不做 parse —— 所以只喂给「裸下划线标识符」那条正则
+       （它对文本就够了），⛔ **绝不能**拿去 compile（in-DOM 模板的误报理由见模块 docstring）。
+    """
+    out: dict[str, str] = {}
+    for name in _HTML_FILES:
+        raw = (_REPO / "src" / "octoever" / "static" / name).read_text(encoding="utf-8")
+        raw = re.sub(r"<script\b[\s\S]*?</script>", " ", raw, flags=re.IGNORECASE)
+        raw = re.sub(r"<style\b[\s\S]*?</style>", " ", raw, flags=re.IGNORECASE)
+        ex: list[str] = re.findall(r"\{\{([\s\S]*?)\}\}", raw)
+        ex += re.findall(r"""\s(?::|v-bind:|@|v-on:|v-if|v-else-if|v-for|v-show|v-model|v-html|v-text)"""
+                         r"""[\w:.-]*\s*=\s*"([^"]*)\"""", raw)
+        out[name] = "\n".join(ex)
+    return out
+
+
+HTML_EXPRS = _html_exprs()
+
+
+def _node() -> str:
+    node = shutil.which("node")
+    if not node or not _COMPILER.exists():
+        pytest.skip("本机没有 node 或 @vue/compiler-dom，跳过模板闸门")
+    return node
+
+
+_COMPILE_SCRIPT = """
+const { compile, parse } = require(process.argv[1]);
+const fs = require('fs');
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const files = payload.tpl, htmlFiles = payload.html;
+
+// ① 真编一遍：结构错（少闭合标签 / 注释里塞反引号）在这里就红。
+const bad = [];
+for (const [key, tpl] of Object.entries(files)) {
+  try { compile(tpl, { onError: e => { throw e; }, onWarn: () => {} }); }
+  catch (e) { bad.push([key, e.message]); }
+}
+
+// ② 扫表达式里的**裸下划线/美元标识符**。判据直接取自仓库里那份 vue.global.prod.js（v3.5.38）
+//    的运行时编译代理 handler：`has: (e,t) => "_" !== t[0] && !Z(t)`，Z = 全局白名单
+//    （Infinity/undefined/Math/Date/JSON/… 那一串，里面没有任何 `$` 名字）。门户模板是
+//    **运行时编译**的，生成 `with (_ctx) { … }`，于是：
+//      · `_foo` ⇒ has 返回 false ⇒ 既不在 with 对象里、全局也没有 ⇒ **渲染时 ReferenceError**。
+//        ⛔ 与「有没有这个 data 属性」无关：data 里真有 `_delArm` 也照样抛（这就是 2026-09-27
+//        用户报「prompt/洞察的 ✎ 点了打不开」的根因：实测首屏不报，弹窗一挂载才抛）。
+//      · `$foo` ⇒ has 返回 true，走 get：只有 `$emit`/`$refs`/… 这些**实例上真有**的才解析得出，
+//        其余**静默 undefined**（不抛，更难查）⇒ 只放行 Vue 公开实例属性 + `$event`。
+//    ⛔ 成员访问（`Q._delArm` / `this._x`）两条规则都不管：下划线只挡「裸标识符」，`.` 后面的
+//    属性名不经过 with 的 has。这正是当年 `Q._delArm` 那批没坏、`_delArm` 这批坏了的原因。
+function walk(node, fn) {
+  if (!node || typeof node !== 'object') return;
+  fn(node);
+  for (const k of Object.keys(node)) {
+    const v = node[k];
+    if (Array.isArray(v)) v.forEach(x => walk(x, fn));
+    else if (v && typeof v === 'object') walk(v, fn);
+  }
+}
+// Vue 公开实例属性（publicPropertiesMap）+ `$event`（编译期提供的形参）。其余 `$x` = 静默 undefined。
+const PUBLIC_DOLLAR = new Set(['$event', '$emit', '$el', '$data', '$props', '$attrs', '$refs', '$slots',
+  '$options', '$parent', '$root', '$appContext', '$forceUpdate', '$nextTick', '$watch']);
+// 前置字符排除 `.`（成员访问）与三种引号（字符串字面量内部）：`:title="'删_x'"` 之类不算违规。
+const BARE = /(^|[^.\\w$'"`])([$_][A-Za-z_$][\\w$]*)/g;
+const bare = [];
+let nInterp = 0, nDir = 0;
+for (const [key, tpl] of Object.entries(files)) {
+  const exprs = [];
+  // type 是**数字**：5=INTERPOLATION、7=DIRECTIVE（元素=1、文本=2、简单表达式=4、属性=6）
+  walk(parse(tpl, { onError: () => {} }), n => {
+    if (n.type === 5 && n.content && typeof n.content.content === 'string') { nInterp++; exprs.push(n.content.content); }
+    else if (n.type === 7 && n.exp && typeof n.exp.content === 'string') { nDir++; exprs.push(n.exp.content); }
+  });
+  for (const e of exprs) {
+    BARE.lastIndex = 0;
+    let m;
+    while ((m = BARE.exec(e)) !== null) {
+      const id = m[2];
+      const ok = id[0] === '$' ? PUBLIC_DOLLAR.has(id) : false;
+      if (!ok) bare.push([key, id, e.slice(0, 100)]);
+    }
+  }
+}
+// ②b 手写页：同一套裸标识符规则，但作用在**文本**上（它们的模板是 in-DOM 的，见模块 docstring）。
+let nHtmlFiles = 0, nHtmlChars = 0;
+for (const [key, text] of Object.entries(htmlFiles)) {
+  if (!text.trim()) continue;
+  nHtmlFiles++; nHtmlChars += text.length;
+  BARE.lastIndex = 0;
+  let m;
+  while ((m = BARE.exec(text)) !== null) {
+    const id = m[2];
+    const ok = id[0] === '$' ? PUBLIC_DOLLAR.has(id) : false;
+    if (!ok) bare.push([key, id, text.slice(Math.max(0, m.index - 40), m.index + 50)]);
+  }
+}
+console.log(JSON.stringify({ bad, bare, interp: nInterp, dir: nDir, htmlFiles: nHtmlFiles, htmlChars: nHtmlChars }));
+"""
+
+
+_CACHE: dict | None = None
+
+
+def _scan_all() -> dict:
+    """跑一次 node：`{"bad": {模板: 编译错误}, "bare": [(模板, 标识符, 表达式)…], "interp"/"dir": 两支各扫到几条}`。
+
+    ⚠️ 只跑一次：39 个模板 × 每个用例一次子进程 = 40 次 node 启动，太慢（每个用例判的是同一份
+    结果 —— 模板串在这次测试运行里不会变）。
+    """
+    global _CACHE
+    if _CACHE is None:
+        node = _node()
+        tmp = Path(tempfile.mkdtemp(prefix="portal-tpl-"))
+        payload = tmp / "templates.json"
+        payload.write_text(json.dumps({"tpl": TEMPLATES, "html": HTML_EXPRS}), encoding="utf-8")
+        out = subprocess.run([node, "-e", _COMPILE_SCRIPT, str(_COMPILER), str(payload)],
+                             capture_output=True, text=True, check=False)
+        assert out.returncode == 0, f"编译脚本崩了：\n{out.stderr[-800:]}"
+        data = json.loads(out.stdout)
+        _CACHE = {"bad": {k: v for k, v in data["bad"]},
+                  "bare": [tuple(x) for x in data["bare"]],
+                  "interp": data["interp"], "dir": data["dir"],
+                  "html_files": data["htmlFiles"], "html_chars": data["htmlChars"]}
+    return _CACHE
+
+
+def _compile_all() -> dict[str, str]:
+    return _scan_all()["bad"]
+
+
+def test_every_template_literal_is_sliced_out():
+    """抽取哨兵：张数对得上，且几个「必须有」的模板真的在里面（防抽取退化成 0/漏行内写法）。
+
+    变异：把 `_extract` 的正则改成只认 `^\\s*template:` ⇒ `msg-error`/`msg-chat` 与 3 个
+    单引号模板一起消失 ⇒ 这条红。
+    """
+    for f, want in _EXPECT_COUNT.items():
+        got = len(_extract(f))
+        assert got == want, f"{f} 切出 {got} 个模板，期望 {want} 个"
+    assert len(TEMPLATES) == sum(_EXPECT_COUNT.values())
+    # 行内写法（`app.component('msg-error', { … template: \`…\` })`）必须在
+    assert "msg-error" in TEMPLATES and "msg-chat" in TEMPLATES
+    # 单引号写法（tpl-modal / insight-tpl-modal / pin-board-modal）
+    assert "tpl-modal" in TEMPLATES and "insight-tpl-modal" in TEMPLATES and "pin-board-modal" in TEMPLATES
+    # 最近几批改过的那几个模板也必须在（`corpus-panel` 是 2026-09-27 的语料库屏，
+    # 同日从独立弹窗搬进 semantic-modal 的语料 tab，组件名 `corpus-modal` → `corpus-panel`）
+    for c in ("history-panel", "settings-modal", "semantic-modal", "user-manage-modal", "corpus-panel"):
+        assert c in TEMPLATES, f"{c} 没被切出来"
+    assert 'id="rightbar"' in TEMPLATES["history-panel"]
+
+
+# 🔴 登记用 `xfail(strict=True)` 而**不是**测试体里调 `pytest.xfail()`：后者不是 strict ——
+#    修好之后照样报 xfail，登记就永远烂在仓里。strict 的做法是「意外通过（XPASS）⇒ 红」。
+_PARAMS = [
+    pytest.param(k, marks=pytest.mark.xfail(strict=True, reason=_KNOWN_BAD[k]))
+    if k in _KNOWN_BAD else k
+    for k in sorted(TEMPLATES)
+]
+
+
+@pytest.mark.parametrize("key", _PARAMS, ids=sorted(TEMPLATES))
+def test_portal_template_compiles(key):
+    """每个模板都真编一遍（`onError` 直接抛 ⇒ 有任何结构错就红）。
+
+    变异：① 在 `history-panel` 的模板注释里塞一个反引号 ⇒ 模板串提前闭合 ⇒ 红
+    （写那一批时我真踩过一次）；② 删掉任一模板里的一个 `</div>` ⇒ 红；
+    ③ 把 `semantic-modal` 第 56 / 152 行那两个标签名**换回**原样（`</template>` / `</div>`
+    写反位）⇒ 红（这条认的是本轮修好的那个存量错；修之前它是 XPASS ⇒ 红的登记牙齿）。
+    """
+    bad = _compile_all()
+    assert key not in bad, f"{key} 模板编译失败（页面会白屏/局部不渲染）：{bad.get(key)}"
+
+
+def test_no_bare_underscore_identifier_in_expressions():
+    r"""模板表达式里**不许**出现裸的 `_` / `$` 开头标识符（成员访问如 `Q._x` 不受限）。
+
+    🔴 这条是 2026-09-27 用户报「工具栏里 prompt/洞察的 ✎ 点了打不开」的根因闸门。
+    门户模板是**运行时编译**的：生成代码是 `with (_ctx) { … }`，而 Vue 给这条路径用的
+    `RuntimeCompiledPublicInstanceProxyHandlers.has` 明确**排除 `_`/`$` 开头的键**
+    （防止 `with` 遮蔽编译器注入的 `_createElementVNode` 等）⇒ data 里叫 `_delArm`、
+    模板里写裸 `_delArm`，`with` 对象说「我没有这个键」、全局也没有 ⇒ 渲染时
+    `ReferenceError: _delArm is not defined`。**首屏不报**（v-if 关着，那段渲染函数没走到），
+    弹窗一挂载就抛 ⇒ 界面表现是「点了没反应」。
+
+    ⚠️ 为什么必须单独一条：`compile()` 只做**编译期**检查，这个 ReferenceError 是
+    **运行期**的 ⇒ 上面那条真编闸门对它**结构上失明**（修好前它全绿）。
+
+    变异：① 把任一模板里的 `delArm` 改回 `_delArm`（裸用）⇒ 红；② 把 `Q.delArm` 改成
+    `Q._delArm` ⇒ **绿**（成员访问本来就没事，这一对才证明规则范围划对了）；③ 把某个
+    `$emit` 改成 `$emit2` ⇒ 红（`$` 那条规则真的在判）；④ 把 `_extract` 之外那段 AST 遍历
+    改成收不到表达式（如 `n.type === 5` → `n.type === 59`）⇒ 哨兵红（否则抽取一退化，
+    这条就变成永远绿的空断言）；⑤ 在 `board.html` 的模板里插一句 `{{ _x }}` ⇒ 红
+    （手写页那半边真的在扫）；⑥ 把剥 `<script>` 的正则改成 `<script[\s\S]*`（贪婪，吃光整页）
+    ⇒ html 哨兵红。
+    """
+    scan = _scan_all()
+    # 哨兵：**两支各钉一条下限**（2026-09-27 实测 interp=367 / dir=1719 —— 逐次编辑会变，
+    # 所以钉下限不钉精确值，留一倍余量）。⚠️ 必须分开钉：只钉总数的话，砍掉其中一支（比如
+    # 插值那支）另一支还能撑住总数 ⇒ 哨兵不响（我第一版就是这么写的，M4 变异当场给它照出来了）。
+    # 要抓的是「AST 遍历退化 / compiler-dom 升级后节点 type 编号变了 ⇒ 永远绿」那一类。
+    assert scan["interp"] > 200, f"只扫到 {scan['interp']} 条插值表达式，插值那一支退化了"
+    assert scan["dir"] > 800, f"只扫到 {scan['dir']} 条指令表达式，指令那一支退化了"
+    # 哨兵：手写页那一半（实测 7 个文件 / 36548 字符的表达式文本）。防剥 `<script>` 的正则
+    # 一不小心把整页吃掉 ⇒ 手写页那半静默变空 ⇒ 永远绿。
+    assert scan["html_files"] >= 6 and scan["html_chars"] > 20000, (
+        f"手写页只抠到 {scan['html_files']} 个文件 / {scan['html_chars']} 字符，抽取退化了")
+    bare = scan["bare"]
+    assert not bare, (
+        "模板表达式里有裸的下划线/美元标识符（运行时编译的 `with(_ctx)` 看不见它们 ⇒ "
+        "渲染时 ReferenceError，界面表现为「点了没反应」）：\n"
+        + "\n".join(f"  {key}: {ident}  在 {expr!r}" for key, ident, expr in bare)
+        + "\n  ⇒ data 属性换个非下划线名，或改用成员访问（`Q._x` / `this._x`）。")
+
+
+def test_the_known_bad_registry_matches_reality():
+    """登记表与现实**必须一致**：登记了却编得过 ⇒ 红（逼着删登记）；编不过却没登记 ⇒ 红。
+
+    变异：① 把 `_KNOWN_BAD` 写回 `{"semantic-modal": …}`（该模板本轮已修好）⇒ 红；
+    ② 在任一模板里删掉一个 `</div>`（编不过）而登记表仍空 ⇒ 红。
+    """
+    bad = _compile_all()
+    assert set(bad) == set(_KNOWN_BAD), (
+        f"编译失败的模板与登记表对不上：\n  实失败={sorted(bad)}\n  登记={sorted(_KNOWN_BAD)}\n"
+        f"  （新坏的：{sorted(set(bad) - set(_KNOWN_BAD))}；已修好、该删登记的："
+        f"{sorted(set(_KNOWN_BAD) - set(bad))}）")
+    for key, why in _KNOWN_BAD.items():
+        assert "missing end tag" in bad[key], f"{key} 的错变了，登记的理由要跟着改：{bad[key]!r}"
+        assert why
+
+
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+# 「tab 不等于 X」式的判据。⛔ 刻意写成**允许空格**的形态，别只匹配 `tab!==`。
+_NEGATED_TAB = re.compile(r"\btab\s*!==?")
+
+
+def test_no_negated_tab_predicate_in_semantic_modal():
+    r"""语义层弹窗的模板里**不许**出现「否定式 tab 判据」（tab 不等于某值）。
+
+    🔴 这条闸门防的是**成因**，不是某一个实例：这一屏有三处按 tab 决定显示哪块面板，原先
+    全部写成否定式（排除 relations、排除 graph…）。那种写法的失效模式是**静默**的 ——
+    新增一个 tab 时只要漏排除一处，多出来的那块面板就会在该 tab 下一起渲染（或反过来少一块），
+    而**构建、模板编译、真编闸门全绿**，只有肉眼看界面才发现。语料 tab 就是这么漏的：
+    同屏三处里两处记得排除、第三处没排。
+
+    现在一律**正向枚举**（`['terms','metrics'].includes(tab)`）：要显示就点名，漏点名 = 不显示，
+    是**可见**的失败。⚠️ 这条规则挡不住「把判据藏进 computed」（`v-if="!noTermsPane"`），
+    它只保证**照现有写法再加一个 tab 不会再漏** —— 别把它当成完整保证。
+
+    变异：① 把任一处 `['terms','metrics'].includes(tab)` 改回否定式 ⇒ 红（**这个变异同时就是
+    那个 bug 的复发**，判别力自带）；② 把三处枚举全改成恒真的 `v-if="true"` ⇒ 哨兵红
+    （`n >= 3` 那行，证明哨兵真的在防「判据被删光 ⇒ 这条永远绿」）。
+    """
+    tpl = TEMPLATES["semantic-modal"]
+    # 注释先剥掉：注释里的文字永远不会被求值，写进判据里只会让「不许描述这个写法」变成一条
+    # 说不通的规矩。
+    live = _HTML_COMMENT.sub("", tpl)
+    hit = _NEGATED_TAB.search(live)
+    assert hit is None, (
+        "语义层弹窗里出现了否定式的 tab 判据（新增 tab 时会静默漏排除 ⇒ 多/少一块面板）："
+        f"\n  {live[max(0, hit.start() - 60):hit.end() + 60]!r}"
+        "\n  ⇒ 改成正向枚举，如 v-if=\"['terms','metrics'].includes(tab)\"。")
+    # 哨兵：正向枚举必须真的还在（实测本模板 3 处 `.includes(tab)`）。钉下限不钉精确值 ——
+    # 逐次编辑会变。⛔ 没有它，把三处判据全删掉这条会**照样绿**。
+    n = live.count(".includes(tab)")
+    assert n >= 3, f"只找到 {n} 处正向 tab 枚举（应 ≥3）⇒ 抽取退化或判据被删，这条闸门形同虚设"
+
+
+_SEM_TAB_BTN = re.compile(r"@click=\"tab='(\w+)'\"")
+_SEM_PRED = re.compile(r'v-(?:if|show|else-if)\s*=\s*"([^"]*)"')
+# 内容区的锚：loading 闸。
+_SEM_CONTENT_ANCHOR = '<div v-if="loading"'
+
+
+def test_every_semantic_tab_button_has_a_content_block():
+    r"""语义层弹窗里**每一枚 tab 按钮都必须有对应的内容判据** —— 否则那一屏是真·全白。
+
+    🔴 这条闸门是 2026-09-27 删掉那枚死「图谱」tab 时补的，防的就是它那一类：图谱 tab 的按钮
+    在、`:click` 切得动、**但没有任何 `v-if` 提到 'graph'** ⇒ 点开是一整块空白；`renderGraph()`
+    找的 `#semantic-graph` 全仓不存在、函数第一行就是 `if (!el) return`。
+    而上面三条闸门对它**全部失明**：模板编得过、没有裸下划线、组件也都注册了。
+    漏法也极其顺手 —— 复制一枚按钮改个名，忘了补内容块，构建/编译/渲染都一声不吭。
+
+    🔴 判据只在 **loading 闸之后的内容区**里找。第一版是全模板扫，结果**对 relations 是空的**：
+    搜索框那处 `['terms','metrics','relations'].includes(tab)`（它在 loading 闸**之前**，是工具条
+    不是内容块）也让 relations "看起来有内容" ⇒ 把 relations 的内容块整块删掉，闸门照样绿
+    （写这条时 N3 变异当场照出来的）。⚠️ 工具条/搜索框**本来就不该**顶替内容块：只被它们覆盖的
+    tab，切过去同样是一片空白。
+
+    ⚠️ 判据是「**某处** v-if/v-show/v-else-if 的字面量里出现了这个名字」，只保证下界：
+    把内容判据藏进 computed（`v-if="showTermsPane"`）会让这条**误报**（红得没道理），
+    那时把该 tab 加进下面的白名单并写明理由，⛔ 别把判据倒过来放宽成「找不到就跳过」。
+
+    ⚠️ 那条 `len(tabs) >= 4` 的哨兵在**合法地删掉一枚 tab** 时也会红 —— 这是**有意的**
+    （与本文件 `_EXPECT_COUNT` 同一个套路）：改下限要顺手改，比静默少抽一枚按钮好。
+
+    变异：① 删掉 `<div v-if="tab==='relations'">` 那行 ⇒ 红（**这正是图谱那个错的原样复发**）；
+    ② 删掉 relations 那枚 tab 按钮 ⇒ 哨兵红（剩下的按钮 < 4）；③ 把 `_SEM_PRED` 换成只认
+    `v-if` 又恰好没有 `v-if` 命中 ⇒ 红（证明这个正则真的在读属性值，不是恒真）。
+    """
+    live = _HTML_COMMENT.sub("", TEMPLATES["semantic-modal"])
+    tabs = sorted(set(_SEM_TAB_BTN.findall(live)))
+    # 哨兵：按钮抽取退化 ⇒ 下面的循环变成空转、永远绿。
+    assert len(tabs) >= 4, f"只找到 {len(tabs)} 枚 tab 按钮（{tabs}）⇒ 抽取退化，这条闸门形同虚设"
+    parts = live.split(_SEM_CONTENT_ANCHOR, 1)
+    assert len(parts) == 2, "找不到 loading 闸 ⇒ 定位不到内容区，抽取退化"
+    content = parts[1]
+    # 哨兵：内容区必须真是那一大块（实测 >2 万字符）；锚一变空 ⇒ 下面的判据全部落空 ⇒ 永远绿。
+    assert len(content) > 5000, f"内容区只抠到 {len(content)} 字符 ⇒ 锚错了，这条闸门形同虚设"
+    preds = _SEM_PRED.findall(content)
+    assert preds, "内容区里一个 v-if/v-show 都没抠到 ⇒ 抽取退化"
+    orphans = [t for t in tabs if not any(f"'{t}'" in p for p in preds)]
+    assert not orphans, (
+        f"这些 tab 按钮点了以后**内容区里没有任何内容块**（切过去是一整块空白）：{orphans}\n"
+        "  ⇒ 要么补内容块（并让它的 v-if 字面量里出现 tab 名），要么删掉这枚按钮。\n"
+        "  ⚠️ 判据是字面量包含 tab 名；若内容由 computed 控制，请把它加进白名单并写明理由。")
+
+
+# 两击武装的**状态住在两个不同的对象上**：组件侧 `app.mixin` 的 `data.delArm`（配组件的
+# `armDelete()` 方法），与 `QueryStore` 自己那份 `Q.delArm`（配 `Q.armDelete()`；它不是组件、
+# 拿不到 mixin ⇒ 只能有第二份）。⚠️ 两个名字都叫 `delArm` 且都**在作用域里** ⇒ 模板读错那份时
+# **编译通过、渲染也不报错**，只是那颗按钮永远不会点亮 —— 上面两条闸门都抓不到这一类。
+_BTN = re.compile(r"<button[^>]*>")
+_CLICK = re.compile(r'@click(?:\.\w+)*\s*=\s*"([^"]*)"')
+_ARM = re.compile(r"arm-on'\s*:\s*([\w$.]+)\s*===")
+
+
+def _receiver(expr: str) -> str:
+    """武装表达式的归属：`Q.delArm` → `Q`；`delArm` / `this.delArm` → 组件。"""
+    return "Q" if expr.startswith("Q.") else "组件"
+
+
+def _armed_buttons() -> list[tuple[str, str, str, str]]:
+    """`[(组件名, click 处理函数, 武装表达式, 归属)]` —— 全部门都有 `arm-on` 绑定的 `<button>`。"""
+    out: list[tuple[str, str, str, str]] = []
+    for key, tpl in TEMPLATES.items():
+        for tag in _BTN.findall(tpl):
+            m = _ARM.search(tag)
+            if not m:
+                continue
+            c = _CLICK.search(tag)
+            out.append((key, c.group(1) if c else "", m.group(1), _receiver(m.group(1))))
+    return out
+
+
+def test_armed_button_reads_the_delarm_it_actually_arms():
+    r"""🔴 **谁武装的，模板里就得读谁的 `delArm`** —— 混了就是「点了没反应、也不会二次武装」。
+
+    `corpus-panel` 那三颗按钮（删除 / 补收 / 重建）点的是 `Q.xxx()` ⇒ 武装的是 **`Q.delArm`**，
+    而模板一开始读的是裸 `delArm`（组件侧那份）⇒ 永远是 `null`，按钮永远不点亮；用户视角是
+    「点了没删、也没有二次武装的提示，只弹了个右上角的 toast」（2026-09-27 用户报的）。
+    ⛔ **这条不是风格问题**：同屏还有 `fav:` / `group:` / `conv:` / `history` 四种键共用一个
+    `delArm`，读错对象等于那颗按钮**从不进入武装态**。
+
+    变异：① 把 `corpus-panel` 删除钮的 `Q.delArm` 改回裸 `delArm` ⇒ 红；
+          ② 把 `Q.deleteFavorite`（L1641 那颗）的 `Q.delArm` 改成 `delArm` ⇒ 红；
+          ③ 把 `_ARM` 换成 `arm-on'\s*:`（不再抓 `===`）⇒ 表达式抓成半个 ⇒ 哨兵红 —— 防的是
+             「正则悄悄退化成一条都抓不到 ⇒ 永远绿」。
+    """
+    armed = _armed_buttons()
+    # 哨兵：实测 11 颗（2026-09-27）。钉下限不钉精确值，留一倍余量。
+    assert len(armed) >= 8, f"只扫到 {len(armed)} 颗武装按钮，正则退化了"
+    bad = []
+    for key, handler, arm_expr, arm_recv in armed:
+        if not handler:
+            continue
+        # 处理函数的归属：`Q.foo(...)` → Q；其余（`foo(...)` / `this.foo(...)`）→ 组件。
+        fn_recv = "Q" if handler.startswith("Q.") else "组件"
+        if fn_recv != arm_recv:
+            bad.append(f"  {key}: @click={handler!r}（武装在 {fn_recv}）却读 {arm_expr!r}（{arm_recv}）")
+    assert not bad, (
+        "武装键读错了对象 —— 按钮永远不会点亮（点了没反应，也没有二次确认）：\n"
+        + "\n".join(bad)
+        + "\n  ⇒ 处理函数是 `Q.xxx()` 就写 `Q.delArm`；是组件自己的方法就写裸 `delArm`。")
+
+
+_VFOR = re.compile(r"v-for\s*=\s*\"[^\"]*?\bin\s+([A-Za-z_$][\w$]*)")
+
+
+def _store_copies_into_local_state() -> list[str]:
+    """`[(组件, 集合名, 证据)]` —— 把 **store 状态整份拷进组件本地 data** 的 v-for 集合。
+
+    判据只有一条、刻意收得很紧：组件体里出现 `this.<名> = Q.<…>`（**从 store 赋值**），
+    且模板里 `v-for="… in <名>"`。
+    ⚠️ 我第一版写宽了 —— 判「组件里出现过任意 `Q.load*()`」+「`this.<名> = …`」，结果 6 条存量
+    组件（left-nav-bar / status-bar / chart-view ×2 / param-templates ×2）全被误报：它们各自的
+    `Q.load*()` 与那个本地列表**无关**（列表来自自己的 fetch）。⇒ 收成「赋值的右边就是 `Q.`」，
+    这才是这个 bug 的真身：**拷贝的是 store 的对象，store 之后的更新回不到拷贝上**。
+    """
+    out: list[str] = []
+    src = _read("app.js")
+    starts = [(m.start(), m.group(1)) for m in re.finditer(r"app\.component\(\s*['\"]([^'\"]+)['\"]", src)]
+    assert len(starts) >= 30, f"只扫到 {len(starts)} 个组件，抽取退化了"
+    for i, (pos, _name) in enumerate(starts):
+        end = starts[i + 1][0] if i + 1 < len(starts) else len(src)
+        body = src[pos:end]
+        copied = {m.group(1): m.group(2) for m in re.finditer(r"this\.(\w+)\s*=\s*(Q\.\w+)", body)}
+        for name in set(_VFOR.findall(body)) & set(copied):
+            out.append(f"  {_component_name(src, pos)}: this.{name} = {copied[name]}，"
+                       f"而模板 v-for=\"… in {name}\"")
+    return out
+
+
+def test_store_state_is_not_copied_into_component_local_data():
+    """🔴 **从 store 拷进本地 data 的集合，store 之后的更新回不到拷贝上**。
+
+    `corpus-panel` 原来（还叫 `corpus-modal` 时）是 `data(){list:[]}` + `load(){this.list = Q.corpus || []}`：删一条走的是
+    `Q.deleteCorpusExample` → `Q.loadCorpus()`，更新的是 **`Q.corpus`**，那份拷贝看不见 ⇒
+    界面上「删成功了但那一行还在」，得关掉弹窗重开才消失（2026-09-27 用户报的「没有实时删除」）。
+    ⇒ 修法是 `list` 变成读 `Q.corpus` 的 computed，组件里不再有任何 `this.list = …`。
+
+    变异：把 `list() { return Q.corpus || []; }` 挪回 `data()`、`load()` 里补回
+    `this.list = Q.corpus || [];` ⇒ 红（模板计数不变 ⇒ 红的确是本条）。
+
+    ⚠️ 与 `test_armed_button_reads_the_delarm_it_actually_arms` 是同一次用户报障的两条独立根因：
+    那条管「点不亮」，这条管「删了不消失」；两条各自有独立变异。
+    """
+    bad = _store_copies_into_local_state()
+    assert not bad, (
+        "有把 store 状态拷进组件本地 data 的 v-for 集合 —— store 侧的更新不会回写到拷贝，"
+        "界面表现为「数据变了但列表不动」：\n" + "\n".join(bad)
+        + "\n  ⇒ 改成读 store 的 computed（`list() { return Q.xxx || []; }`），组件里别赋值。")
+
+
+_TEXTAREA = re.compile(r"<textarea\b[^>]*>")
+
+
+def test_corpus_editor_does_not_autosave_on_blur_or_enter():
+    r"""🔴 **多行 SQL 的编辑框不许自动保存**：每个 `<textarea>` 都必须挂
+    `@keydown="onKey(…)"`（方法内部分档：Ctrl/Cmd+Enter 保存、Esc 取消），
+    ⛔ 不许 `@blur`、也不许裸 `@keydown.enter`。
+
+    这条闸门防的是**成因**，不是某一个实例 —— 本文件收藏改名那处（`app.js:1625`）同挂
+    `@keydown.enter` + `@blur`，单行输入框受得住；语料编辑框里装的是**多行 SQL**，两条都踩：
+    ① 裸 `enter` ⇒ 敲个换行就把半截 SQL 提交了；
+    ② `@blur` + 「保存」按钮 ⇒ **两次 PUT**（先 blur 后 click），第二次还带着同样的内容。
+
+    ⚠️ 范围**只到 `corpus-panel`**，不是全仓：会话里那个「编辑消息」的 `<textarea>` 是**有意**
+    用 `@keydown.enter.prevent` 确认的（一两行的短文本，回车就提交是它的语义）。
+    放宽到全仓就得给那个框开例外，反而把这条的真实判据稀释成一条白名单。
+    ⚠️ 它挡不住 `onKey` 内部被改坏（比如把 `metaKey||ctrlKey` 判成裸回车）—— 那一层由
+    `frontend-crawl/src/main-ui-smoke.test.js` 的 store 用例与真机兜，别把这条当完整保证。
+
+    变异：① 把 SQL 框的 `@keydown="onKey(ex,$event)"` 换成 `@blur="save(ex)"` ⇒ 红；
+          ② 换成 `@keydown.enter="save(ex)"` ⇒ 红；
+          ③ 只删掉问题框那处的 `@keydown="onKey(` ⇒ 红（判据是**每个** textarea，不是"至少一个"）。
+    """
+    tpl = TEMPLATES.get("corpus-panel")
+    assert tpl, "没抽到 corpus-panel 的模板串（抽取退化了）"
+    areas = _TEXTAREA.findall(tpl)
+    # 哨兵：实测 2 个（问题 / SQL）。少一个说明抽取漏了，别再往下判。
+    assert len(areas) >= 2, f"corpus-panel 里只扫到 {len(areas)} 个 <textarea>，抽取退化了"
+    bad = [t for t in areas
+           if "@blur" in t or re.search(r"@keydown\.enter\b", t) or '@keydown="onKey(' not in t]
+    assert not bad, (
+        "语料编辑框的键盘绑定不对 —— 多行 SQL 上自动保存会吃掉回车、或与保存按钮叠加成两次 PUT：\n"
+        + "\n".join(f"  {t[:120]}…" for t in bad)
+        + '\n  ⇒ 每个 <textarea> 都挂 @keydown="onKey(ex,$event)"，由 onKey 分档。')
+
+
+# 带连字符的**自定义标签**（`<corpus-panel>`）—— 原生标签（div/span/input…）都是单词，所以
+# 「含连字符」本身就是「这是个组件」的判据。⛔ 不要收成 `<([a-z]+)`：那会把 `<div>` 当组件名。
+_HYPHEN_TAG = re.compile(r"<([a-z]+-[a-z][a-z-]*)[\s>/]")
+
+
+def _registered_components() -> set[str]:
+    return set(re.findall(r"app\.component\(\s*['\"]([^'\"]+)['\"]", _read("app.js")))
+
+
+# 注册了但**全仓没有任何引用**的组件：这不是「漏挂」，是有据可查的存量（见下），所以放行。
+# ⛔ 往这里加名字 = 承认一个组件永远不渲染 —— 那是白注册（只有它的模板还占着 `_EXPECT_COUNT`）。
+_UNREFERENCED_OK = {
+    "user-manage-modal": "存量：v0.11.5 「移除旧 `user-manage-modal` 弹窗挂载」时只删了挂载、"
+                         "没删注册（见 docs/versions/archive/v0.11.5.md）⇒ 组件表里一直挂着",
+}
+
+
+def _referenced_components() -> dict[str, list[str]]:
+    """`{标签名: [出处…]}` —— `app.js` 的模板串里 + `index.html` 里出现的自定义标签。
+
+    ⚠️ 两处都要**先剥 HTML 注释**：注释里提到 `<foo-bar>`（比如解释「这一块从 `<x>` 搬来」）
+       并不是真的引用它；Vue 编译时注释本来就整段丢掉。
+    """
+    out: dict[str, list[str]] = {}
+    for key, tpl in TEMPLATES.items():
+        tpl = re.sub(r"<!--[\s\S]*?-->", " ", tpl)
+        for t in set(_HYPHEN_TAG.findall(tpl)):
+            out.setdefault(t, []).append(f"{key} 模板")
+    raw = (_REPO / "src" / "octoever" / "static" / "index.html").read_text(encoding="utf-8")
+    raw = re.sub(r"<script\b[\s\S]*?</script>", " ", raw, flags=re.IGNORECASE)
+    raw = re.sub(r"<!--[\s\S]*?-->", " ", raw)
+    for t in set(_HYPHEN_TAG.findall(raw)):
+        out.setdefault(t, []).append("index.html")
+    return out
+
+
+def test_every_referenced_component_is_registered():
+    r"""🔴 模板串 / `index.html` 里用到的**自定义标签**必须真的被 `app.component()` 注册过。
+
+    门户没有构建步骤：名字拼错、或改名只改了半边（注册改了而挂载没改，或反过来）时，
+    Vue 只在**运行期**打一句 `Failed to resolve component: foo-bar`，而 `vue.global.prod.js`
+    把这个 warn 剥掉了 ⇒ 用户看到的是**那一块整个不渲染**，控制台也不说话。
+    ⛔ 编译闸门对这一类**结构上失明**：`<foo-bar>` 是个未知标签，compile 照样绿。
+    这条闸门是 2026-09-27 搬语料屏时立的 —— 那一次同时有「注册改名」和「删 index.html 挂载」
+    两个动作，任一漏做都落进这个静默坑。
+
+    **两个方向都查**（反方向＝注册了却没人用 ⇒ 那一屏**静默不可达**，正是这次搬语料屏的风险：
+    只要忘了在 semantic-modal 里挂上 `<corpus-panel>`，注册还在、测试全绿，而语料屏永远打不开）。
+
+    变异：① 把 `app.component('corpus-panel'` 改回 `'corpus-modal'`（模板里仍是 `<corpus-panel>`）
+    ⇒ 红；② 在 `index.html` 把删掉的那行 `<corpus-modal …>` 加回来 ⇒ 红；
+    ③ 删掉 semantic-modal 里那行 `<corpus-panel v-if="tab==='corpus'">` ⇒ 红（反方向）；
+    ④ 把 `_HYPHEN_TAG` 放宽成 `re.compile(r"<([a-z]+)")` ⇒ 哨兵红（`div`/`span` 全被当成组件）。
+    """
+    reg = _registered_components()
+    assert len(reg) >= 30, f"只扫到 {len(reg)} 个注册组件，抽取退化了"
+    ref = _referenced_components()
+    assert len(ref) >= 20, f"只扫到 {len(ref)} 个被引用的自定义标签，抽取退化了"
+    missing = {t: v for t, v in ref.items() if t not in reg}
+    assert not missing, (
+        "这些自定义标签被用到、却没有任何 `app.component()` 注册 —— 运行期 Vue 只报一句 warn"
+        "（prod 构建里连 warn 都没有），界面表现为那一块**静默不渲染**：\n"
+        + "\n".join(f"  <{t}> ← {', '.join(v)}" for t, v in sorted(missing.items()))
+        + "\n  ⇒ 要么补注册，要么把引用一起改掉（改名时两处必须同批改）。")
+    dead = reg - set(ref) - set(_UNREFERENCED_OK)
+    assert not dead, (
+        "这些组件注册了却**全仓没有任何引用** —— 它们永远不会渲染（那一屏静默不可达）：\n"
+        + "\n".join(f"  {t}" for t in sorted(dead))
+        + "\n  ⇒ 要么补上挂载/引用，要么删掉注册（同时改 `_EXPECT_COUNT`）；"
+          f"确有原因就登记进 `_UNREFERENCED_OK`（现有：{sorted(_UNREFERENCED_OK)}）。")

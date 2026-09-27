@@ -136,7 +136,10 @@
   </div>
   <!-- Context menu -->
   <div v-if="ctx.show" @click.stop :style="{position:'fixed',left:ctx.x+'px',top:ctx.y+'px',zIndex:9999,background:'var(--c-surface)',border:'1px solid var(--c-border)',borderRadius:'8px',boxShadow:'0 8px 24px rgba(0,0,0,.12)',padding:'4px',minWidth:'140px'}">
-    <div v-if="ctx.isTask" @click="ctxRename" style="padding:6px 12px;font-size:12px;cursor:pointer;border-radius:4px;" @mouseenter="$event.target.style.background='var(--c-surface-alt)'" @mouseleave="$event.target.style.background=''">✏️ 重命名</div>
+    <div v-if="ctx.isTask && !ctx.renaming" @click="ctxRenameStart" style="padding:6px 12px;font-size:12px;cursor:pointer;border-radius:4px;" @mouseenter="$event.target.style.background='var(--c-surface-alt)'" @mouseleave="$event.target.style.background=''">✏️ 重命名</div>
+    <!-- 重命名就地输入（原来是原生 `prompt()`）：菜单本身就是浮层，弹第二个框没道理。
+         回车提交、Esc 关闭；⚠️ 必须 `@click.stop` —— 否则点输入框会冒泡到文档上的关闭处理器。 -->
+    <div v-if="ctx.isTask && ctx.renaming" style="padding:4px 6px;" @click.stop><input ref="ctxRenameInput" v-model="ctxRenameVal" @keydown.enter="ctxRenameSubmit" @keydown.escape="ctxClose()" placeholder="任务名称" style="width:100%;box-sizing:border-box;padding:3px 6px;font-size:12px;font-family:inherit;border:1px solid var(--c-accent);border-radius:5px;outline:none;background:var(--c-surface);color:var(--c-text);"></div>
     <div v-if="ctx.isTask" @click="ctxExport" style="padding:6px 12px;font-size:12px;cursor:pointer;border-radius:4px;" @mouseenter="$event.target.style.background='var(--c-surface-alt)'" @mouseleave="$event.target.style.background=''">📥 导出CSV</div>
     <div v-if="!ctx.isTask" @click="select(ctx.item);ctxClose()" style="padding:6px 12px;font-size:12px;cursor:pointer;border-radius:4px;" @mouseenter="$event.target.style.background='var(--c-surface-alt)'" @mouseleave="$event.target.style.background=''">📋 查看详情</div>
     <div v-if="!ctx.isTask" @click="ctxClose()" style="padding:6px 12px;font-size:12px;cursor:pointer;border-radius:4px;color:var(--c-text-muted);" @mouseenter="$event.target.style.background='var(--c-surface-alt)'" @mouseleave="$event.target.style.background=''">📄 复制文件名</div>
@@ -156,7 +159,8 @@ const page=ref(1);const pageSize=10;const expanded=reactive({});const taskNames=
 const previewResult=ref(null);const rejectShow=ref(false);const rejectReason=ref('');const batchRejectOpen=ref(false)
 const myOnly=ref(false);const selectedIds=ref([]);const transferShow=ref(false);const transferSearch=ref('');const transferIds=ref([])
 const configs=ref([]);const reviewAuditors=ref([]);const detailTask=ref(null)
-const ctx=reactive({show:false,x:0,y:0,item:null,isTask:false,taskGroup:null})
+const ctx=reactive({show:false,x:0,y:0,item:null,isTask:false,taskGroup:null,renaming:false})
+const ctxRenameVal=ref('');const ctxRenameInput=ref(null)
 
 // Preview editing
 const previewEdit=ref(false);const hoverField=ref('');const expandedKeys=ref({});const formattedJson=ref('');const sourceHighlight=ref('')
@@ -265,12 +269,17 @@ function expandAll(){tree.value.forEach(g=>expanded[g.task.id]=true)}
 function collapseAll(){tree.value.forEach(g=>expanded[g.task.id]=false)}
 
 // Context menu
-function ctxTask(e,g){ctx.show=true;ctx.x=e.clientX;ctx.y=e.clientY;ctx.isTask=true;ctx.taskGroup=g}
+function ctxTask(e,g){ctx.show=true;ctx.renaming=false;ctx.x=e.clientX;ctx.y=e.clientY;ctx.isTask=true;ctx.taskGroup=g}
 function ctxDoc(e,c){ctx.show=true;ctx.x=e.clientX;ctx.y=e.clientY;ctx.isTask=false;ctx.item=c}
-function ctxClose(){ctx.show=false}
+/* 关菜单时一并复位重命名态 —— 否则下次右键打开的就是上次残留的那个输入框。 */
+function ctxClose(){ctx.show=false;ctx.renaming=false;ctxRenameVal=''}
 /* 🔴 原来是**既不 await 也不 catch** 的放飞请求：保存失败连 unhandled rejection 都算不上（没人接），
    用户看到列表刷新后名字没变、也没有任何解释。 */
-async function ctxRename(){const g=ctx.taskGroup;const nm=prompt('重命名任务:',g.task.name);if(!(nm&&nm.trim()))return;try{await app.api('/api/v1/extraction/tasks/'+g.task.id,{method:'PUT',body:{name:nm.trim()}});ctxClose();load()}catch(e){app.t(e.message||'重命名失败','error')}}
+/* 重命名：原来用原生 `prompt()`，现在是右键菜单里的**就地输入**（两段式：
+   首击把菜单项换成 input 并聚焦，回车提交）。`ctxRenameSubmit` 保留原先的
+   `app.api` + `catch → app.t` 形状（失败必须说出来，且**不关菜单**，用户还能再试）。 */
+function ctxRenameStart(){const g=ctx.taskGroup;ctxRenameVal=(g&&g.task&&g.task.name)||'';ctx.renaming=true;nextTick(()=>{const el=ctxRenameInput.value;if(el){el.focus();el.select()}})}
+async function ctxRenameSubmit(){const g=ctx.taskGroup;const nm=(ctxRenameVal||'').trim();if(!nm)return;if(nm===g.task.name){ctxClose();return}try{await app.api('/api/v1/extraction/tasks/'+g.task.id,{method:'PUT',body:{name:nm}});ctxClose();load()}catch(e){app.t(e.message||'重命名失败','error')}}
 /* 导出失败必须弹：拿不到文件时浏览器**毫无反应**，静默 = 「点了没用」。 */
 async function ctxExport(){const g=ctx.taskGroup;try{const r=await app.api('/api/v1/extraction/tasks/'+g.task.id+'/export',{method:'POST',body:{format:'csv'}});const b=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=g.task.id+'.csv';a.click()}catch(e){app.t(e.message||'导出失败','error')}finally{ctxClose()}}
 

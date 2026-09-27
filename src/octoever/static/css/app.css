@@ -780,9 +780,23 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 .fav-card { padding:var(--sp-sm) var(--sp-md); border:1px solid var(--border); border-radius:var(--r-md); margin-bottom:var(--sp-sm); position:relative; background:var(--surface); box-shadow:var(--shadow-sm); cursor:pointer; transition:all var(--transition); }
 .fav-card:hover { border-color:var(--primary); box-shadow:var(--shadow); transform:translateY(-1px); }
 .fav-card.expanded { border-color:var(--primary); background:var(--primary-light); }
-.fav-card .fav-card-del { position:absolute; top:6px; right:8px; opacity:0; background:none; border:none; cursor:pointer; color:var(--text-muted); font-size:13px; transition:all var(--transition); }
+/* 标题行 —— 右侧 20px 是给下面那把删除钮留的**专属槽位**（槽 = 18px 图标 + 6px 呼吸）。
+   推导：删除钮 right:8px、`Icons.trash` 的 SVG 写死 18px、全局 reset 把 padding 清成 0
+   ⇒ 它的左边缘落在距卡片边框 26px 处，而内容区右边缘在 12px 处 ⇒ 不预留就重叠 14px
+   （2026-09-27 用户报「发布右边的删除键会误点」，原因就是这个，不是错觉）。
+   🔴 改 `.fav-card-del` 的 `right` 或那个图标的尺寸，必须同步改这里的 20px。 */
+.fav-card-head { display:flex; align-items:center; gap:6px; margin-bottom:4px; padding-right:20px; }
+/* 删除钮：绝对定位坐在上面那个槽位里，hover 才显形。top:8px 让它与标题行（高 19.2px、中线 17.6px）对齐。 */
+.fav-card .fav-card-del { position:absolute; top:8px; right:8px; opacity:0; background:none; border:none; cursor:pointer; color:var(--text-muted); font-size:13px; transition:all var(--transition); }
 .fav-card:hover .fav-card-del { opacity:1; }
 .fav-card .fav-card-del:hover { color:var(--danger); }
+/* 问题库策展开关：与同排「分组 chip」「已发布标签」同族的 9px 胶囊（那两处是内联样式写的，这份是类）
+   🔴 未发布 = 描边幽灵态（低调，不抢标题），已发布 = 绿实底（`.on`）。
+   🔴 `.on` 必须写在 `:hover` 之后 —— 两者特异性相等 (0,3,0)，靠源码顺序决胜；调换会被 hover 的绿字盖掉白字。 */
+.fav-card .fav-card-pub { font-family:inherit; font-size:9px; line-height:1.6; padding:1px 6px; border-radius:8px; border:1px solid var(--border); background:transparent; color:var(--text-muted); white-space:nowrap; flex-shrink:0; cursor:pointer; transition:all var(--transition); }
+.fav-card .fav-card-pub:hover { border-color:var(--success); color:var(--success); }
+.fav-card .fav-card-pub.on { background:var(--success); border-color:var(--success); color:#fff; }
+.fav-card .fav-card-pub.on:hover { opacity:.9; }
 .fav-sql.expanded { white-space:pre-wrap !important; overflow-y:auto !important; max-height:100px !important; padding:6px 8px !important; background:#fdf8f3 !important; border-radius:var(--r-sm) !important; border-left:2px solid #b45309 !important; }
 
 /* Execute (▶) button — same row as fill btn */
@@ -889,8 +903,8 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 .pool-arr:disabled { opacity:.3; cursor:not-allowed; }
 .pool-del { color:var(--text-muted); border:1px solid var(--border); background:var(--surface); }
 .pool-del:hover { color:var(--danger); border-color:var(--danger); background:rgba(239,68,68,.07); }
-.pool-del.armed { color:#fff; border-color:var(--danger); background:var(--danger); }
-.pool-del.armed:hover { filter:brightness(1.1); }
+/* 两击武装的红实底由文件末尾的 .arm-on 统一提供；这里只留池子行自有的 hover 提亮 */
+.pool-del.arm-on:hover { filter:brightness(1.1); }
 .pool-name { font-weight:600; font-size:12.5px; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:180px; }
 .pool-model { font-size:11.5px; color:var(--text-secondary); font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:200px; }
 .pool-badge { font-size:10px; padding:1px 6px; border-radius:8px; background:var(--bg); color:var(--text-muted); border:1px solid var(--border); white-space:nowrap; }
@@ -920,6 +934,8 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 
 .set-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-sm); padding:var(--sp-md) var(--sp-xl); background:var(--surface); border-top:1px solid var(--border); }
 .set-toolbar-sep { width:1px; height:18px; background:var(--border); margin:0 var(--sp-xs); flex-shrink:0; }
+/* 「恢复」按钮右边的常驻警示（原来那句后果写在原生 confirm 里，confirm 删掉后必须有个不点也看得见的地方） */
+.set-restore-warn { font-size:var(--text-sm); color:var(--danger); line-height:1.4; }
 .set-footer { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-md); padding:var(--sp-md) var(--sp-xl); background:var(--surface); border-top:1px solid var(--border); border-radius:0 0 var(--r-lg) var(--r-lg); }
 .set-footer .set-msg { margin:0; }
 @media (max-width:720px) {
@@ -1104,6 +1120,9 @@ button, a, input, select, textarea, .btn { transition:all var(--transition); }
 .toast { padding:10px 20px; background:var(--text); color:var(--bg); border-radius:var(--r-full); font-size:var(--text-sm); box-shadow:var(--shadow-lg); animation:toastIn .3s ease; display:flex; align-items:center; gap:6px; }
 .toast.success { background:#065f46; color:#d1fae5; }
 .toast.error { background:#991b1b; color:#fee2e2; }
+/* warn：动作**成功了**、但有需要人知道的下半句（「已发布，但没被收录为示例」「已收录，但表字段没通过校验」）。
+   与 error 分开是必需的 —— 那些情况不是失败，用红色会让人以为要重试，用绿色又等于把它藏起来。 */
+.toast.warn { background:#92400e; color:#fef3c7; }
 @keyframes toastIn { from{opacity:0;transform:translateY(12px)} to{opacity:1;transform:translateY(0)} }
 
 /* SQL block action buttons */
@@ -1242,3 +1261,83 @@ button, a, input, select, textarea, .btn { transition:all var(--transition); }
   .modal-box [style^="width:200px"]{ width: 34% !important; }
   .modal-box [style^="width:175px"]{ width: 30% !important; }
 }
+
+/* ===== 删除按钮两击武装（首击点亮 → 二击才删）=====
+   与采集 `frontend-crawl/src/crawl.css` 的 `.arm-on/.arm-txt`、提取侧 `frontend-extraction/src/App.vue`、
+   调度侧 `static/css/agent.css` 是同族同义的一份实现 —— 门户不引那几个文件，故各写一份；
+   改这里的配色/尺寸要三边一起改，否则同一套动作会长得不一样。
+   · 状态在 `app.mixin` 的 `delArm`（组件内逐行）或 `QueryStore.delArm`（跨组件），见 app.js:3439 起。
+   · ⛔ 名字不许带下划线：门户模板是运行时编译的（`with(_ctx)`），`_` 开头的裸标识符在模板里
+     必然 ReferenceError（2026-09-27 因此出过一次「点了打不开」）—— 机理见 app.js 的 mixin 注释。
+   · `!important` 是必需的：`.conv-item .del:hover{color:var(--danger)}`、`.pool-del:hover{…}`、
+     `.btn:hover` 这些 :hover 规则特异性都比 `.arm-on` 高，不压回去会出现「红底红字看不见」。 */
+.arm-on, .arm-on:hover {
+  background: var(--danger) !important; border-color: var(--danger) !important; color:#fff !important;
+  box-shadow: 0 4px 12px -4px rgba(239,68,68,.5);
+}
+[data-theme="dark"] .arm-on, [data-theme="dark"] .arm-on:hover {
+  background:#dc3a3a !important; border-color:#dc3a3a !important;
+  box-shadow: 0 4px 12px -4px rgba(255,80,80,.45);
+}
+.arm-txt { font-size:12px; font-weight:600; letter-spacing:.2px; white-space:nowrap; line-height:1.4; }
+/* 无底色的图标钮武装后长成小胶囊（原来是 8~14px 的裸字形，放不下「确认删除」四个字）。
+   这批类都是为武装态新造的，见下方各自的定义。 */
+.conv-item .del.arm-on, .hist-clear.arm-on, .group-del.arm-on, .pack-del.arm-on, .user-del.arm-on {
+  width:auto !important; min-width:64px; padding:3px 10px; border-radius:8px;
+  font-size:12px !important; line-height:1.4;
+}
+.btn-sm.arm-on { padding:3px 10px; border-radius:7px; }  /* 小按钮本就不缺宽度，只统一圆角与留白 */
+.conv-item .del.arm-on { visibility:visible; }           /* 默认 hover-only（app.css:150） */
+/* 三个原本把尺寸/配色写成内联 style 的图标钮 —— 搬到类里。内联的普通声明挡不住上面的 `!important`
+   （所以不是为了「压得住红态」），真正的原因是：武装后要长成胶囊，而内联的 padding/字号/width
+   会留在原地与胶囊打架；内联 `@mouseenter/@mouseleave` 改边框色的处理器同理必须一起删掉。 */
+.hist-clear { display:inline-flex; align-items:center; font-size:10px; padding:2px 4px; border:none; background:none; color:var(--danger); cursor:pointer; white-space:nowrap; border-radius:6px; }
+.group-del { font-size:8px; padding:0 6px; border:none; border-left:1px solid var(--border); background:transparent; color:inherit; cursor:pointer; }
+.pack-del { font-size:10px; line-height:1; padding:3px 5px; border:1px solid var(--border); border-radius:10px; background:none; color:var(--text-dim); cursor:pointer; transition:all .15s; }
+.pack-del:hover { border-color:var(--danger); color:var(--danger); }
+.user-del { background:none; border:none; cursor:pointer; font-size:14px; color:var(--text-dim); padding:2px 4px; border-radius:6px; }
+/* 收藏卡的删除钮独一份：它坐在右上角那个 18px 的绝对定位槽里（见上方 `.fav-card-head` 的留白推导），
+   槽放不下「确认删除」四个字 ⇒ 武装后向左展开成胶囊。因为锚在 `right`，展开**只往左长**、不会把标题行
+   推挤变形；代价是这 4 秒里它盖住发布钮那一带 —— 有意接受：用户此刻正在确认删除，且点别处/4s 即撤防。
+   高度锁 20px 让它与标题行同高（19.2px），不垂到下面那行。 */
+.fav-card .fav-card-del.arm-on { width:auto; min-width:0; height:20px; line-height:20px; padding:0 9px; border-radius:10px; font-size:11px; }
+.fav-card .fav-card-del.arm-on .arm-txt { font-size:11px; line-height:20px; }
+
+/* ===== 语料库面板（corpus-panel，2026-09-27 从独立弹窗搬进「语义层配置」的语料 tab）===== */
+/* 布局：工具栏一行 + 可滚动列表。行内不使用 `_` 前缀类名（与门户模板红线无关，仅为一致性）。
+   面板是 v-if 切出来的一整块 flex item：父容器（`.modal-box` 里的滚动区）已是 flex column，
+   这里只需 `flex:1;min-height:0` 让它吃满剩余高度并让 `.corpus-list` 自己滚（min-height:0 是
+   flex 子项能收缩到内容高度以下的前提，缺了它列表会把父容器撑高）。 */
+.corpus-panel { flex:1; min-height:0; display:flex; flex-direction:column; }
+.corpus-toolbar { display:flex; align-items:center; gap:8px; padding:0 0 8px; border-bottom:1px solid var(--border); flex-wrap:wrap; }
+.corpus-hint { flex:1; min-width:180px; font-size:11px; color:var(--text-muted); line-height:1.5; }
+.corpus-list { flex:1; overflow-y:auto; margin-top:6px; }
+.corpus-row { border-bottom:1px solid var(--border); }
+.corpus-row-head { display:flex; align-items:center; gap:8px; padding:7px 6px; cursor:pointer; border-radius:4px; }
+.corpus-row-head:hover { background:var(--hover, rgba(0,0,0,.03)); }
+.corpus-src { flex-shrink:0; font-size:9px; padding:1px 6px; border-radius:8px; white-space:nowrap; }
+.corpus-src.curated { background:var(--primary); color:#fff; }
+.corpus-src.auto { background:var(--border); color:var(--text-muted); }
+.corpus-q { flex:1; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.corpus-id { flex-shrink:0; font-family:var(--mono); font-size:10px; color:var(--text-dim); }
+.corpus-badge-unverified { flex-shrink:0; font-size:9px; padding:1px 6px; border-radius:8px; background:var(--warning-bg,#fef3c7); color:var(--warning-text,#92400e); white-space:nowrap; }
+.corpus-del { flex-shrink:0; border:none; background:none; cursor:pointer; color:var(--text-dim); display:flex; align-items:center; gap:3px; font-size:10px; padding:2px 4px; border-radius:4px; }
+.corpus-del:hover { color:var(--danger); background:var(--hover, rgba(0,0,0,.04)); }
+.corpus-del.arm-on { color:#fff; background:var(--danger); padding:2px 8px; }
+.corpus-sql { margin:0; padding:8px 10px; background:var(--code-bg, rgba(0,0,0,.04)); border-radius:6px; font-family:var(--mono); font-size:11px; white-space:pre-wrap; word-break:break-word; color:var(--text); }
+/* --- 展开区（2026-09-27 加：来源行 + 行内编辑）。缩进改由 `.corpus-detail` 统一给，
+   所以上面 `.corpus-sql` 那句 `margin-left:14px` 收掉了（不收会缩两层）。 --- */
+.corpus-detail { padding:2px 6px 10px 14px; display:flex; flex-direction:column; gap:6px; }
+.corpus-src-line { font-size:11px; line-height:1.6; color:var(--text-muted); }
+.corpus-src-line strong { color:var(--text); }
+.corpus-src-warn { color:var(--warning-text, #92400e); }
+.corpus-sql-head { display:flex; align-items:center; gap:8px; }
+.corpus-edit-btn { display:inline-flex; align-items:center; gap:4px; border:1px solid var(--border); background:none; color:var(--text-muted); font-size:11px; padding:2px 8px; border-radius:4px; cursor:pointer; }
+.corpus-edit-btn:hover { color:var(--primary); border-color:var(--primary); }
+.corpus-edit-label { font-size:10px; color:var(--text-muted); }
+.corpus-edit { width:100%; box-sizing:border-box; font-family:var(--mono); font-size:11px; padding:6px 8px; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); resize:vertical; }
+.corpus-edit:focus { outline:none; border-color:var(--primary); }
+.corpus-edit-actions { display:flex; align-items:center; gap:8px; }
+.corpus-edit-hint { flex:1; font-size:10px; color:var(--text-dim); }
+.corpus-save-err { flex:1; font-size:11px; color:var(--danger); }
+.corpus-saved { flex:1; font-size:11px; color:var(--success); }

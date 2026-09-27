@@ -14,7 +14,7 @@
     </div>
     <div style="display:flex;align-items:center;justify-content:space-between;margin:0 0 10px;"><div style="font-size:15px;font-weight:600;padding-left:10px;border-left:3px solid;border-image:linear-gradient(180deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa) 1;line-height:1.4;">我的配置</div><div v-if="cfgHighlightId" style="display:flex;align-items:center;gap:4px;padding:4px 10px;background:var(--c-accent-light);border-radius:20px;font-size:11px;color:var(--c-accent);white-space:nowrap;">📋 {{cfgName(cfgHighlightId)}}<span @click="cfgHighlightId='';store.load()" style="cursor:pointer;margin-left:2px;font-weight:700;font-size:14px;line-height:1;" title="清除筛选">&times;</span></div><div style="display:flex;gap:8px;align-items:center;">
         <button class="btn btn-sm" @click="pickImport" style="display:inline-flex;align-items:center;gap:5px;"><span v-html="app.icons.export" style="width:13px;height:13px;display:inline-flex;align-items:center;transform:rotate(180deg);"></span>导入</button><input type="file" ref="importInput" @change="doImport" accept=".json" style="display:none">
-        <button class="btn btn-sm" :class="confirmingBatch?'':'hover-red'" v-if="store.selectedIds.length" @click="batchDelete" :style="confirmingBatch?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a',display:'inline-flex',alignItems:'center',gap:'5px'}:{display:'inline-flex',alignItems:'center',gap:'5px'}"><span v-if="confirmingBatch">确认删除 {{store.selectedIds.length}}</span><span v-else style="display:inline-flex;align-items:center;gap:5px;"><span v-html="app.icons.trash" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;"></span>删除({{store.selectedIds.length}})</span></button>
+        <button class="btn btn-sm" :class="armed==='batch'?'arm-on':'hover-red'" v-if="store.selectedIds.length" @click="batchDelete" style="display:inline-flex;align-items:center;gap:5px"><span v-if="armed==='batch'">确认删除 {{store.selectedIds.length}}</span><span v-else style="display:inline-flex;align-items:center;gap:5px;"><span v-html="app.icons.trash" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;"></span>删除({{store.selectedIds.length}})</span></button>
         <button class="btn btn-sm" v-if="store.selectedIds.length" @click="batchExport" style="display:inline-flex;align-items:center;gap:5px;"><span v-html="app.icons.export" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;"></span>导出({{store.selectedIds.length}})</button>
         <select v-model="cfgFilter" @change="store.page=1" style="width:100px;padding:5px 10px;font-size:11.5px;border:1px solid var(--c-border);border-radius:8px;background:var(--c-surface);cursor:pointer;"><option value="">全部</option><option value="enabled">启用</option><option value="disabled">停用</option></select>
       </div>
@@ -35,7 +35,7 @@
           <button class="btn btn-xs btn-icon hover-blue" @click="store.openEdit(c)" title="编辑" v-html="app.icons.edit||'📋'"></button>
           <button class="btn btn-xs btn-icon hover-purple" @click="copyConfig(c.id)" title="复制" v-html="app.icons.copy||'📋'"></button>
           <button class="btn btn-xs btn-icon" @click="openCfgPopover(c)" :class="c.enabled!==false?'hover-orange':'hover-green'" :title="c.enabled!==false?'停用':'启用'" :style="c.enabled===false?'color:#10b981':''" v-html="c.enabled!==false?(app.icons.pause||'⏸'):(app.icons.play||'▶')"></button>
-          <button class="btn btn-xs" @click.stop="confirmDelete(c)" :class="confirmingDelete===c.id?'':'btn-icon hover-red'" :style="confirmingDelete===c.id?{background:'#ff8a8a',color:'#fff',borderColor:'#ff8a8a'}:{}">{{confirmingDelete===c.id?'确认删除':''}}<span v-if="confirmingDelete!==c.id" v-html="app.icons.trash||'🗑'" style="display:inline-flex;"></span></button>
+          <button class="btn btn-xs btn-icon" @click.stop="confirmDelete(c)" :class="armed==='row'+c.id?'arm-on':'hover-red'" :title="armed==='row'+c.id?'再点一次确认删除':'删除'"><span v-if="armed==='row'+c.id" class="arm-txt">确认删除</span><span v-else v-html="app.icons.trash||'🗑'" style="display:inline-flex;"></span></button>
         </div></td>
       </tr></tbody>
     </table></div>
@@ -103,8 +103,10 @@ import { useConfigStore } from '../stores/configs.js'
 import { useAppStore } from '../stores/app.js'
 import { useTaskStore } from '../stores/tasks.js'
 import ExtractConfigGuide from '../components/ExtractConfigGuide.vue'
+import { useArmConfirm } from '../lib/arm.js'
 const store=useConfigStore();const app=useAppStore()
-const confirmingDelete=ref(null);const confirmingBatch=ref(false);const activeCard=ref('total');const cfgFilter=ref('');const cfgJumpPage=ref('');const importInput=ref(null);const taskCounts=ref({})
+const { armed, press } = useArmConfirm()
+const activeCard=ref('total');const cfgFilter=ref('');const cfgJumpPage=ref('');const importInput=ref(null);const taskCounts=ref({})
 const cfgPopover=ref(null);const allTasks=ref([]);const cfgHighlightId=ref('')
 const enabledCount=computed(()=>store.items.filter(c=>c.enabled!==false).length)
 const disabledCount=computed(()=>store.items.filter(c=>c.enabled===false).length)
@@ -120,10 +122,11 @@ function fmtDt(ts){if(!ts)return'';const d=ts.slice(0,10);const t=ts.slice(11,19
 function relTime(ts){if(!ts)return'';const d=new Date(ts);if(isNaN(d.getTime()))return ts?.slice(0,10);const diff=Date.now()-d,m=Math.floor(diff/60000);if(m<60)return m<=1?'刚刚':m+'分钟前';if(m<1440)return Math.floor(m/60)+'小时前';return Math.floor(m/1440)+'天前'}
 function toggleAll(){if(allSelected.value)store.selectedIds=store.selectedIds.filter(id=>!filteredPage.value.some(c=>c.id===id));else filteredPage.value.forEach(c=>{if(!store.selectedIds.includes(c.id))store.selectedIds.push(c.id)})}
 function goCfgPage(){const n=Math.min(totalPages.value,Math.max(1,parseInt(cfgJumpPage.value)||1));store.page=n;cfgJumpPage.value=''}
-function confirmDelete(c){if(confirmingDelete.value===c.id){store.remove(c.id);confirmingDelete.value=null}else confirmingDelete.value=c.id}
+/* 两击武装：首击只点亮（红底 + 「确认删除」），二击才真删；4s 无第二击自动撤防。 */
+function confirmDelete(c){if(!press('row'+c.id))return;store.remove(c.id)}
 /* 批量：逐条请求 ⇒ 逐条成败。**部分成功必须说出来**（否则用户以为全成了），
    全失败用 error、部分失败用 warning（同一档 8s，见 stores/app.js 顶部）。全成功不弹：列表已刷新。 */
-async function batchDelete(){if(!confirmingBatch.value){confirmingBatch.value=true;setTimeout(()=>confirmingBatch.value=false,3000);return};let ok=0,fail=0,first='';for(const id of store.selectedIds){try{await app.api('/api/v1/extraction/configs/'+id,{method:'DELETE'});ok++}catch(e){fail++;if(!first)first=e.message||'删除失败'}};store.selectedIds=[];confirmingBatch.value=false;store.load();if(fail)app.t(`删除 ${ok} 个，${fail} 个失败（${first}）`,ok?'warning':'error')}
+async function batchDelete(){if(!press('batch'))return;let ok=0,fail=0,first='';for(const id of store.selectedIds){try{await app.api('/api/v1/extraction/configs/'+id,{method:'DELETE'});ok++}catch(e){fail++;if(!first)first=e.message||'删除失败'}};store.selectedIds=[];store.load();if(fail)app.t(`删除 ${ok} 个，${fail} 个失败（${first}）`,ok?'warning':'error')}
 /* 只读导出：失败必须弹 —— 用户点的是「导出」，失败时**浏览器不会有任何反应**（拿不到文件），
    静默等于「点了没用」。 */
 async function batchExport(){try{const all=[];for(const id of store.selectedIds){all.push(await(await app.api('/api/v1/extraction/configs/'+id)).json())};const b=new Blob([JSON.stringify(all,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='configs.json';a.click()}catch(e){app.t(e.message||'导出失败','error')}}

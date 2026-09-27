@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, HTTPException, Request
-from .deps import get_tenant
-from ..utils.permissions import require_permission
+from .deps import (
+    get_fewshot_retriever, get_fewshot_store, get_schema_whitelist, get_tenant, get_validator,
+)
+from ..fewshot import curation
+from ..utils.permissions import has_permission, require_permission
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -53,11 +60,60 @@ async def delete_favorite_group(name: str, request: Request):
     raise HTTPException(status_code=404, detail="分组不存在或不可删除")
 
 
+# 收藏的可更新字段白名单（照 `_BOARD_UPDATABLE` 的先例）。
+# 🔴 `published` **必须留在外面**：它只能由 `PUT /favorites/{id}/published` 一个路由写
+# —— 只有那条有 `library` 门 + 语料入/出库的副作用。放开它 = 出现第二个**无权限**的写面，
+# 「发布 ⇒ 入语料」这条不变式就被绕过了（viewer 也能把任意收藏塞进语料）。
+_FAV_UPDATABLE = ("name", "question", "sql", "group", "insight",
+                  "followup_questions", "analysis_type")
+
+
+async def _ingest_into_corpus(request: Request, tenant_id: str, fav) -> dict:
+    """发布后的语料收录。权限不够 / 空 SQL / 语法错都**只跳过**，绝不改 `published`。
+
+    问题库是业务面：不能因为收录失败（角色不足、schema 抖动、向量库不可用）就让发布本身失败。
+    """
+    if not has_permission(request, "template"):
+        return {"action": "skipped", "reason": "insufficient_permission",
+                "required_role": "analyst",
+                "detail": "已发布到问题库；收录为 few-shot 示例需要分析师及以上"}
+    table_names, schema_columns = get_schema_whitelist(tenant_id)
+    return await curation.ingest_favorite(
+        fav=fav,
+        store=get_fewshot_store(tenant_id),
+        retriever=get_fewshot_retriever(tenant_id),
+        validator=get_validator(),
+        table_names=table_names, schema_columns=schema_columns,
+    )
+
+
+async def _remove_from_corpus(tenant_id: str, fav_id: str) -> dict:
+    """把某收藏派生的语料清干净。**刻意不带权限参数**（见 `curation` 的注释）。"""
+    return await curation.remove_favorite_from_corpus(
+        fav_id=fav_id,
+        store=get_fewshot_store(tenant_id),
+        retriever=get_fewshot_retriever(tenant_id),
+    )
+
+
 @router.get("/favorites")
 async def list_favorites(request: Request, group: str = "", limit: int = 100, offset: int = 0):
     from ..utils.favorites_store import get_favorites_store
-    store = get_favorites_store(get_tenant(request))
-    items = [f.to_dict() for f in store.list_all(group=group if group != "__all__" else "")]
+    tenant_id = get_tenant(request)
+    store = get_favorites_store(tenant_id)
+    # `corpus_ingested`：这条收藏是否已在 few-shot 语料里。收藏卡片上那枚「已收录/未收录」徽标读它
+    # —— 40 级的人看不到语料内容，但必须看得到「我这次发布**没被收录**」，否则就是静默 no-op。
+    # 语料侧出问题不该连带把整个收藏面板打挂 ⇒ 兜底成空集合（徽标退化为「未收录」）。
+    try:
+        ingested = curation.curated_fav_ids(get_fewshot_store(tenant_id))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"读取语料收录状态失败，收藏列表降级为「未收录」: {e}")
+        ingested = set()
+    items = []
+    for f in store.list_all(group=group if group != "__all__" else ""):
+        d = f.to_dict()
+        d["corpus_ingested"] = f.id in ingested
+        items.append(d)
     return {"items": items[offset:offset + limit], "total": len(items), "groups": store.list_groups()}
 
 
@@ -99,9 +155,14 @@ async def create_favorite(req: dict, request: Request):
 
 @router.put("/favorites/{fav_id}")
 async def update_favorite(fav_id: str, req: dict, request: Request):
+    # 与「发布」同档（library=40）。原先这里是**无权限写面** —— viewer 也能改任意收藏的
+    # 名称/分组/问答内容，包括**已经在问题库里被业务侧看着的**那条（发布是 editor+ 的事，
+    # 但改内容没有门，等于绕过了发布这道门）。`_FAV_UPDATABLE` 只管字段白名单，不是权限。
+    require_permission(request, "library")
     from ..utils.favorites_store import get_favorites_store
     store = get_favorites_store(get_tenant(request))
-    fav = store.update(fav_id, **req)
+    updates = {k: v for k, v in req.items() if k in _FAV_UPDATABLE}
+    fav = store.update(fav_id, **updates)
     if fav:
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "收藏管理", f"更新收藏: {fav.name}",
@@ -112,28 +173,52 @@ async def update_favorite(fav_id: str, req: dict, request: Request):
 
 @router.put("/favorites/{fav_id}/published")
 async def set_favorite_published(fav_id: str, req: dict, request: Request):
-    """收藏发布/下架开关（问题库策展）：editor+ 才可操作。"""
+    """收藏发布/下架开关（问题库策展）：editor+ 才可操作。
+
+    **发布成功会顺带把这条问答对收进 NL2SQL 的 few-shot 语料**（`corpus` 字段回传结果），
+    但「收录」这一档要 analyst+（`template`）—— 所以 40 级的人发布照常成功、只是不入语料，
+    且结果**如实回传**（`corpus.reason == "insufficient_permission"`），前端据此提示，
+    **不静默 no-op**。下架则**无条件**出库（理由见 `curation.remove_favorite_from_corpus`）。
+    """
     require_permission(request, "library")
     from ..utils.favorites_store import get_favorites_store
-    store = get_favorites_store(get_tenant(request))
-    fav = store.update(fav_id, published=bool(req.get("published", False)))
-    if fav:
-        from ..utils.audit_log import audit
-        verb = "发布" if fav.published else "下架"
-        audit(request.scope.get("username", ""), "收藏管理", f"{verb}问题库收藏: {fav.name}",
-              request.client.host if request.client else "")
-        return fav.to_dict()
-    raise HTTPException(status_code=404, detail="收藏不存在")
+    tenant_id = get_tenant(request)
+    store = get_favorites_store(tenant_id)
+    fav = store.get(fav_id)
+    if not fav:
+        raise HTTPException(status_code=404, detail="收藏不存在")
+
+    if req.get("published", False):
+        # 顺序：先入库、后落 published。入库失败绝不能挡住发布（问题库是业务面），
+        # 反方向（published 先 True 而语料没进去）是**良性**的：重发一次或点「补收已发布收藏」即修复。
+        corpus = await _ingest_into_corpus(request, tenant_id, fav)
+        fav = store.update(fav_id, published=True) or fav
+        verb = "发布"
+    else:
+        # 顺序：先出库、后落 published。反过来的话，出库中途失败会留下
+        # 「已下架、但示例还在被检索」的幽灵 —— 正是本批要消灭的那类不一致。
+        corpus = await _remove_from_corpus(tenant_id, fav_id)
+        fav = store.update(fav_id, published=False) or fav
+        verb = "下架"
+
+    from ..utils.audit_log import audit
+    audit(request.scope.get("username", ""), "收藏管理", f"{verb}问题库收藏: {fav.name}",
+          request.client.host if request.client else "")
+    return {**fav.to_dict(), "corpus": corpus}
 
 
 @router.delete("/favorites/{fav_id}")
 async def delete_favorite(fav_id: str, request: Request):
     from ..utils.favorites_store import get_favorites_store
-    store = get_favorites_store(get_tenant(request))
+    tenant_id = get_tenant(request)
+    store = get_favorites_store(tenant_id)
     fav = store.get(fav_id)
     if fav and fav.published:
         # 已发布问题库收藏 = 策展内容，业务(viewer)无权删除，防止误删精选问题
         require_permission(request, "library")
+    # 派生语料一并清掉：否则收藏没了、few-shot 示例还在被向量检索（幽灵）。
+    # 与下架同理，这一步**不设 60 门槛** —— 它是删除动作的副作用，不是独立动作。
+    await _remove_from_corpus(tenant_id, fav_id)
     if store.delete(fav_id):
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "收藏管理", f"删除收藏: id={fav_id}",
@@ -144,6 +229,18 @@ async def delete_favorite(fav_id: str, request: Request):
 
 @router.delete("/favorites/by-question")
 async def delete_favorite_by_question(req: dict, request: Request):
+    """🔴 **这条路由目前是死的（一直被上面的 `/favorites/{fav_id}` 吃掉）。**
+
+    路由注册顺序是「先 `{fav_id}`、后 `by-question`」⇒ FastAPI 按注册序匹配，
+    `DELETE /favorites/by-question` 会命中路径参数路由、拿 `fav_id="by-question"` 去查库，
+    查不到 → 404。也就是说本端点**从来没有生效过**（全仓也确实零调用方：前端的取消收藏
+    走的是 `query-history.js` 自己遍历匹配再逐条 `DELETE /favorites/{id}`，是它的替代品）。
+
+    本批**刻意不修这个顺序** —— 修了就是把一个从来没跑过的写面**新启用**（还带着零权限门），
+    属于本批范围之外的净风险。若将来要让它生效：**先把它移到 `/favorites/{fav_id}` 之前**，
+    并同时补上 `library` 门 + 出库（`_remove_from_corpus`），否则它会成为一个
+    无权限的「按问题删收藏」入口，且留下幽灵语料。
+    """
     from ..utils.favorites_store import get_favorites_store
     store = get_favorites_store(get_tenant(request))
     question = req.get("question", "")

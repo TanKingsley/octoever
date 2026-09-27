@@ -192,6 +192,49 @@ runs，于是运行中任务的进度冻在进入那一刻（用户报「采集�
 才是抛出版本），故 `resumeTask`（详情页/任务页）与 `SourcesView.resume` 的 catch **不再复读一遍**
 （原先 store 弹一次、调用方再弹一次 = 同一条提示投递两次）。
 
+**确认纪律（2026-09-26 用户定：原生弹窗全清 + 删除按钮两击）**：全仓**零**原生
+`confirm` / `alert` / `prompt`（含两个手写门户页 `board.html` / `user.html`）。两条规则：
+
+1. **删除按钮 ⇒ 两击武装**，不用弹窗：首击把按钮变红 + 文字换成 **「确认删除」**（字面量，
+   不带问号、不弹任何提示 = 采集口径），二击才真删。实现全仓同族同义：采集
+   `src/utils/arm.js::useArmConfirm(timeout=4000)` → `{armed, isArmed, press, disarm}`
+   （同组件单武装键、点别的键 = **武装转移**、4s 自动撤防、`press()` 第二击返回 `true`），
+   提取 `src/lib/arm.js`、调度 `src/lib/arm.js` 各逐字一份（门户那套因按钮与数据分属不同组件，
+   状态放在 store 上：`QueryStore.delArm` / `armDelete(key)` / `disarmDelete()`；组件内逐行的那份
+   在 `app.mixin` 里，也叫 `delArm`）。
+   🔴🔴 **门户的武装状态绝不能叫 `_delArm` 这类下划线开头的名字**（2026-09-27 踩过：用户报
+   「搜索框上方工具栏里 prompt／洞察的 ✎ 点了打不开」）。机理：门户模板是运行时编译的，生成
+   `with (_ctx) { … }`，而 vue 的 `has` 处理器是 `"_" !== t[0] && !<全局白名单>`（实测仓库那份
+   `vue.global.prod.js` v3.5.38 的原文）⇒ **data 里真有这个键也没用**，`with` 会说不存在、全局
+   也没有 ⇒ 渲染时 `ReferenceError`。**首屏不报**（`v-if` 关着，那段渲染函数没走到），弹窗一挂载
+   才抛 ⇒ 界面上就是「点了没反应」。⛔ 成员访问（`Q._x` / `this._x`）不受影响，同一个 store 里
+   其余 `_editingFav` 之类照旧。闸门：`tests/test_portal_templates_compile.py::test_no_bare_underscore_identifier_in_expressions`
+   （扫 39 个模板串的表达式，裸 `_` 一律红、裸 `$` 只放行 Vue 公开实例属性与 `$event`）。
+   样式 `.arm-on` / `.arm-txt` 同名**四份**（各家引不到对方的表，只能各写一份）：`crawl.css` ·
+   `css/app.css`（门户 7 个页 `<link>`：`index/dashboard/board/user/spaces/docs/login.html`）·
+   `css/agent.css`（仅 `frontend-agent/index.html` 加载）· 以及提取的
+   `frontend-extraction/src/App.vue` 全局 `<style>`。⚠️ `css/extraction.css` 虽然提取页也在用，
+   但它是**跨模块共用红线，不碰**。
+   ⚠️ 两个坑：① 按钮上的**内联 `style` 会盖过 `.arm-on`**（吃 hover 规则同理，上 `!important`
+   压回去）；② 同一屏不要出现两套武装长相（本批把门户里各写各的几套统一成了 `.arm-on`）。
+   ⚠️ **已知未并入的一处**：`static/board.html` 自带一套 scoped `.armed`（该页 `<style>` 里 4 条
+   规则、粉底红字，模板 2 处 `:class`，状态名 `state.delArmId`/`delCardArmId`）—— HEAD 上就有、
+   **红态是生效的**（它的按钮落在 `.gallery-tile .tile-hover` / `.board-card .card-ft` 里，规则
+   都对得上），本批**没动它**，所以它整页自洽但与 `.arm-on` 的实心红不同。要不要对齐（2 处
+   `'armed'` → `'arm-on'` + 删那 4 条规则）等用户拍板。
+   ⛔ 与本条**无关**的另一件事：`board.html` 的 `<style>` 是页面自有的，不是 `css/app.css`。
+2. **非删除类确认 ⇒ 去掉确认直接执行**，不加应用内确认框；原本靠那句确认独有传达的信息
+   （如「恢复会覆盖当前全部配置，请先备份」「手动规则优先」）**就地写进界面**（常驻说明 / `:title`），
+   ⛔ 不要靠提示条补。
+
+样式与 JS 里连**字面**都不再出现：全仓 `\.(confirm|alert|prompt)\(` 唯一一处是
+`css/app.css:189` 的**注释**（z-index 口径里写 `.confirm(10000)`），不是弹窗。闸门两条：`frontend-extraction/src/__tests__/no-native-dialogs.test.js`
+（走 `@babel/parser` **AST** 扫四个根下的 `.js/.vue` **及 `.html` 的 `<script>` 块**；⚠️ 必须走 AST ——
+`frontend-crawl/src/utils/download.js:15` 那个含引号的正则字面量会让手写分词器从此失去字符串态、
+**静默漏掉后面真正的 `confirm(`**）与 `tests/test_portal_templates_compile.py`（门户无构建 ⇒ 用
+`@vue/compiler-dom` 真编 39 个模板串；模板结构错 `node --check` 拦不住、直接白屏）。
+⚠️ 后者这类 Python 模板闸门**在 CI 里恒为 skip**（`test` job 从不 `npm ci`）⇒ 只有本机跑才有判定力。
+
 **导出长正文（v0.57，`export.py`）**：用户报「content 特别长时下载下来文件内部数据格式错乱」。
 根因**不在我们的渲染**（`snapshot_row_csv` 产出的是合法 RFC4180，Python `csv` 回读逐列正确），
 而是 **Excel / WPS 单元格硬上限 32767 字**：超出的部分打开时挤到后续行 → 整表列错位；

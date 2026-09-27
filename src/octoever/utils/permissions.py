@@ -72,6 +72,23 @@ def require_permission(request: Request, permission: str) -> str:
     return username
 
 
+def has_permission(request: Request, permission: str) -> bool:
+    """非抛异常版的权限判读：够权限返回 True。
+
+    给「**同一个动作分两档**」的场景用 —— 收藏发布就是：`library`(40) 才能发布/下架，
+    但「顺带把它收进 few-shot 语料」这一档要 `template`(60)。用 `require_permission`
+    会把 40 级的人整个挡在发布之外（那是本仓既有、且被前端 `App.can('library')` 依赖的语义），
+    所以这里只**问一句**，由调用方决定怎么降级。
+
+    阈值取自 `PERMISSIONS` 而不是硬编码 60，避免与上表漂移；取不到身份一律 False。
+    """
+    try:
+        _, _, role = _get_auth_from_req(request)
+    except Exception:  # noqa: BLE001  与同文件 require_permission 同款：取不到身份 = 没权限
+        return False
+    return get_role_level(role) >= PERMISSIONS.get(permission, 100)
+
+
 def get_user_info(request: Request) -> dict:
     """获取当前用户信息（用于前端）。"""
     try:

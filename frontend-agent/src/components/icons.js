@@ -31,6 +31,9 @@ export const Icons = {
   service:  I('<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M10 12H6M18 12h-4"/><path d="M12 10V8M12 16v-2"/>'),
   save:     I('<path d="M15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8l-6-5z"/><path d="M15 3v5h5M9 21v-7h6v7"/>'),
   edit:     I('<path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M16 2.5a1.5 1.5 0 0 1 2.1 2.1L11 16l-3 .7.7-3 7.3-7.2z"/>'),
+  // 「复制答案」（2026-09-27）。从主仓 `static/js/icons.js` 的 `copy` **逐字拷来**
+  // —— 门户的 SQL 结果行用的是同一个形状、同一套「复制 → 已复制」交互（`app.js::copySql`）。
+  copy:     I('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/>'),
   // 折叠箭头（⑥ 能力包列表用）。与主仓 `static/js/icons.js` 的 `chevronRight` **逐字同形**：
   // 那是给 `v-html` 内联的裸 svg（不带 `I()` 的 18px 包装）—— 本屏要的就是小尺寸，
   // 于是按主仓原样拷过来，展开态用 CSS `transform:rotate(90deg)` 转成朝下。
