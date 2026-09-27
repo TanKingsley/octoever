@@ -9,6 +9,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/img/octopus_logo_red_32.png?v={{CACHE_VER}}">
 <script src="/js/lib/vue/vue.global.prod.js"></script>
 <link rel="stylesheet" href="/css/app.css?v={{CACHE_VER}}">
+<link rel="stylesheet" href="/css/toast.css?v={{CACHE_VER}}">
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html,body { height:100vh;overflow:visible; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; background: var(--bg); color: var(--text); }
@@ -47,11 +48,9 @@ html,body { height:100vh;overflow:visible; } body { font-family: -apple-system, 
 /* Badge */
 .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 10px; font-weight: 600; }
 .badge-count { background: var(--primary-light); color: var(--primary); }
-/* Toast */
-.toast { position: fixed; bottom: 20px; right: 20px; padding: 10px 18px; border-radius: 8px; font-size: 12px; font-weight: 500; z-index: 9999; animation: slideUp 0.3s ease; }
-.toast-success { background: #065f46; color: #fff; }
-.toast-error { background: var(--danger); color: #fff; }
-@keyframes slideUp { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
+/* Toast —— 外观已收进 /css/toast.css 的 `.toast-item` + `.corner-br`，本页不再自定义配色。
+   ⚠️ 这四行原来是**本地复制的第一份**，后面 user.html / board.html 都抄了它（board.html 的注释
+   里写着「抄自 spaces.html:51-53」）。新增页面请直接引 toast.css，别再抄一份。 */
 .msg { font-size: 11px; margin-top: 4px; }
 .msg-ok { color: var(--success); }
 .msg-err { color: var(--danger); }
@@ -239,7 +238,8 @@ const app = Vue.createApp({
       //    另外 2 处传 'ok'（也是真值）⇒ 那两处恰好是对的。改这一行就够：`ok === true || ok === 'ok'`。
       //    正确判据见 user.html / board.html：`ok === true || ok === 'ok'`（字符串 'ok' 也是真值，
       //    所以这里换成 `ok === true || ok === 'ok'` 才不会把成功的 'ok' 误判成失败）。
-      const el = document.createElement('div'); el.className = 'toast toast-'+(ok?'success':'error'); el.textContent = msg
+      // 类名走 /css/toast.css：`toast-item` 管外观、`corner-br` 管右下角定位。
+      const el = document.createElement('div'); el.className = 'toast-item corner-br '+(ok?'success':'error'); el.textContent = msg
       document.body.appendChild(el); setTimeout(()=>el.remove(), 2500)
     },
     fmtTime(t) { return t ? (t||'').replace('T',' ') : '' },

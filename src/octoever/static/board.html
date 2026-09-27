@@ -8,6 +8,7 @@
 <link rel="icon" type="image/png" sizes="16x16" href="/img/octopus_logo_red_16.png?v={{CACHE_VER}}">
 <link rel="icon" type="image/png" sizes="32x32" href="/img/octopus_logo_red_32.png?v={{CACHE_VER}}">
 <link rel="stylesheet" href="/css/app.css?v={{CACHE_VER}}">
+<link rel="stylesheet" href="/css/toast.css?v={{CACHE_VER}}">
 <style>
 :root { --card-radius:12px; }
 .board-page { width:100%; padding:20px 32px; height:100vh; display:flex; flex-direction:column; }
@@ -266,12 +267,10 @@
 [data-theme="dark"] .gallery-tile .tile-vis.vis-role { background:rgba(217,119,6,.18); color:#fbbf24; }
 [data-theme="dark"] .gallery-tile .tile-vis.vis-private { background:rgba(147,51,234,.16); color:#c084fc; }
 [data-theme="dark"] .gallery-tile .tile-status.st-pub { background:rgba(15,23,42,.72); }
-/* Toast：app.css 里只有 `.toast-wrap` 是 fixed，`.toast` 本身没有 position ⇒ 在本页直接调 toast()
-   会把提示条塞进文档流尾部（看不见）。这三行抄自 spaces.html:51-53，是本页自带的定位。 */
-.toast { position:fixed; bottom:20px; right:20px; padding:10px 18px; border-radius:8px; font-size:12px; font-weight:500; z-index:9999; animation:slideUp .3s ease; }
-.toast-success { background:#065f46; color:#fff; }
-.toast-error { background:var(--danger); color:#fff; }
-@keyframes slideUp { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
+/* Toast —— 外观已收进 /css/toast.css 的 `.toast-item` + `.corner-br`，本页不再自定义。
+   ⚠️ 这四行原来是**本地复制的第三份**（注释里自己写着「抄自 spaces.html:51-53」）。
+   当时抄的理由（app.css 的 `.toast` 没有 position、提示条会被塞进文档流尾部看不见）
+   **现在不成立了** —— toast.css 里 `.corner-br` 自带 `position:fixed`。新增页面直接引它。 */
 </style>
 </head>
 <body>
@@ -899,7 +898,8 @@ function _writeCardCache(obj) {
 function toast(msg, ok) {
   var good = ok === true || ok === 'ok';
   var el = document.createElement('div');
-  el.className = 'toast toast-' + (good ? 'success' : 'error');
+  // 类名走 /css/toast.css：`toast-item` 管外观、`corner-br` 管右下角定位。
+  el.className = 'toast-item corner-br ' + (good ? 'success' : 'error');
   el.textContent = msg;
   document.body.appendChild(el);
   setTimeout(function(){ el.remove(); }, 2500);

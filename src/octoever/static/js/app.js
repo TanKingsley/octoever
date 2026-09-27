@@ -1932,9 +1932,13 @@ app.component('er-modal', {
   template: `<div class="modal-overlay" :class="{open:ER.open}" id="er-modal"><div class="modal-box" style="max-width:850px;height:75vh"><h2><span class="h2-ico" v-html="Icons.nodes"></span> 表关系图谱 <button class="modal-close" @click="close">✕</button></h2><div id="er-chart" style="flex:1"></div></div></div>`,
 });
 
-/* Toast */
+/* Toast —— 外观全在 css/toast.css（`.toast-host` 管定位、`.toast-item` 管样子）。
+   🔴 这里**刻意不留任何内联样式**：原来整块是内联的，正是它让提示条看着像浏览器原生弹窗，
+   而且硬编码的 `#065f46`/`#fff`/`var(--primary)` 全不跟深色主题走。改回内联 = 这个 bug 复发。
+   ⚠️ `:class="t.type"` 直接吃 `Q.toast(text, type)` 的 type（success/error/warn/info），
+   所以 toast.css 里必须为**每一个** type 留一档配色 —— 见 tests/test_portal_toast_css.py。 */
 app.component('toast-container', {
-  template: `<div style="position:fixed;top:40px;right:16px;z-index:200;display:flex;flex-direction:column;gap:6px"><div v-for="t in Q.toasts" :key="t.id" :style="{background:t.type==='success'?'#065f46':t.type==='error'?'#991b1b':'var(--primary)',color:'#fff',padding:'8px 16px',borderRadius:'8px',fontSize:'13px',boxShadow:'0 4px 12px rgba(0,0,0,.15)',maxWidth:'360px'}">{{ t.text }}</div></div>`,
+  template: `<div class="toast-host"><div v-for="t in Q.toasts" :key="t.id" class="toast-item" :class="t.type">{{ t.text }}</div></div>`,
 });
 
 /* Param Templates Modal */
@@ -2995,7 +2999,13 @@ app.component('settings-modal', {
       if (rule) this.maskConfig[table][col] = rule; else delete this.maskConfig[table][col];
     },
     async save() { this.loading=true;this.msg=''; try{var p=this.cfg;p.llm_models=this.poolDraft;const r=await fetch('/api/v1/admin/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});const d=await r.json();this.msg=r.ok?('✅ '+(d.note||'已保存，模型/数据库配置立即生效')):'❌ '+(d.detail||'保存失败');}catch(e){this.msg='❌ 网络错误'} this.loading=false; },
-    async backupAll() { try{const r=await fetch('/api/v1/admin/backup'); if(!r.ok){ const d=await r.json().catch(()=>({})); Q.toast('备份失败：'+(d.detail||r.status),'error'); return; } const blob=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='nl2sql_backup_'+new Date().toISOString().slice(0,10)+'.zip';a.click();Q.toast('备份已下载','success');}catch(e){Q.toast('备份失败','error');} },
+    // 成功**刻意不弹提示**（2026-09-27 用户拍板去掉）：浏览器自己的下载条/气泡会出来，
+    // 而「下载真的落地了」只有它知道 —— JS 能确认的只到 a.click() 被触发为止，
+    // 说「已下载」是一句我们没资格下的断言。失败则**必须留**：非 2xx 时压根不触发下载，
+    // 浏览器一个弹窗都不会有，那句 toast 是唯一信号（见 tests/test_admin_backup_ui_gate.py）。
+    // ⚠️ revokeObjectURL 走 setTimeout(…,0) 而不是紧跟在 a.click() 后面 —— 立刻回收在某些
+    // 浏览器里会把还没接手的下载掐掉；推到下一个任务就足够安全，而 blob 只有 ~100K。
+    async backupAll() { try{const r=await fetch('/api/v1/admin/backup'); if(!r.ok){ const d=await r.json().catch(()=>({})); Q.toast('备份失败：'+(d.detail||r.status),'error'); return; } const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='nl2sql_backup_'+new Date().toISOString().slice(0,10)+'.zip';a.click();setTimeout(()=>URL.revokeObjectURL(url),0);}catch(e){Q.toast('备份失败','error');} },
     /* 原为原生 confirm（在 input.onchange 里，选完文件才弹）；已删 ⇒ 选完文件直接恢复。
        后果改由工具栏上的常驻警示承担（见模板 .set-restore-warn），不是就此静默。 */
     restoreAll() { const input=document.createElement('input');input.type='file';input.accept='.zip';input.onchange=async()=>{const f=input.files[0];if(!f)return;const form=new FormData();form.append('file',f);try{const r=await fetch('/api/v1/admin/restore',{method:'POST',body:form});const d=await r.json();if(r.ok){Q.toast('已恢复 '+d.restored.length+' 个文件，请重启服务','success');}else{Q.toast('恢复失败：'+(d.detail||'未知错误'),'error');}}catch(e){Q.toast('恢复失败','error');}};input.click();},

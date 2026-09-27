@@ -919,7 +919,9 @@ def test_tenant_admin_cannot_download_backup(client, tmp_project_root):
     """租户 admin 下载 default 空间的备份 ⇒ 403，且响应体**不是一个 ZIP**。
 
     ⚠️ 光断 403 不够：`backupAll` 收门前是「拿 `r.blob()` 直接下载」—— 403 的错误 JSON
-    会被存成 `nl2sql_backup_*.zip` 并报「备份已下载」。所以这里同时钉住"没吐出 zip"。
+    会被存成 `nl2sql_backup_*.zip`。所以这里同时钉住"没吐出 zip"。
+    （2026-09-27 起前端那句「备份已下载」已去掉 ⇒ 真下了个坏包是**完全静默**的，
+    前端侧靠 `tests/test_admin_backup_ui_gate.py` 的早返回断言兜着。）
 
     变异：把 `backup_data` 的 `_require_super_admin` 改回 `_require_admin` ⇒ 200 + zip ⇒ 红。
     """

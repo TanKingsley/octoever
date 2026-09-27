@@ -9,6 +9,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/img/octopus_logo_red_32.png?v={{CACHE_VER}}">
 <script src="/js/lib/vue/vue.global.prod.js"></script>
 <link rel="stylesheet" href="/css/app.css?v={{CACHE_VER}}">
+<link rel="stylesheet" href="/css/toast.css?v={{CACHE_VER}}">
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; background: var(--bg); color: var(--text);  }
@@ -80,11 +81,10 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 /* TOTP */
 .qr-box { background: #fff; padding: 12px; border: 1px solid var(--border); border-radius: 8px; display: inline-block; }
 .qr-box canvas { display: block; }
-/* Toast */
-.toast { position: fixed; bottom: 20px; right: 20px; padding: 10px 18px; border-radius: 8px; font-size: 12px; font-weight: 500; z-index: 9999; animation: slideUp 0.3s ease; }
-.toast-success { background: #065f46; color: #fff; }
-.toast-error { background: var(--danger); color: #fff; }
-@keyframes slideUp { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
+/* Toast —— 外观已收进 /css/toast.css 的 `.toast-item` + `.corner-br`，本页不再自定义配色。
+   ⚠️ 这四行原来是**本地复制的第二份**（另见 spaces.html、board.html 的注释「抄自 spaces.html」）。
+   四份复制各自硬编码 `#065f46` / `var(--danger)`，正是这套提示条长成「一副原生面孔」、
+   且深色主题下底色不达 AA 的原因。新增页面请直接引 toast.css，别再抄一份。 */
 .msg { font-size: 11px; margin-top: 4px; }
 .msg-ok { color: var(--success); }
 .msg-err { color: var(--danger); }
@@ -2913,7 +2913,8 @@ const app = Vue.createApp({
     },
     toast(msg, ok) {
       const good = ok === true || ok === 'ok'
-      const el = document.createElement('div'); el.className = 'toast toast-'+(good?'success':'error'); el.textContent = msg
+      // 类名走 /css/toast.css：`toast-item` 管外观、`corner-br` 管右下角定位（两处都可复用）。
+      const el = document.createElement('div'); el.className = 'toast-item corner-br '+(good?'success':'error'); el.textContent = msg
       document.body.appendChild(el); setTimeout(()=>el.remove(), 2500)
     },
 

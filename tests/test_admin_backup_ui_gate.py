@@ -21,6 +21,7 @@ button 节点上**。
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -171,21 +172,69 @@ def test_toolbar_separator_before_backup_is_gated_too(tmp_path):
     assert backup["prevVIf"] == "isSA", f"分隔符没门：{backup}"
 
 
-def test_backup_all_never_downloads_an_error_body():
-    """非 2xx 时**不许**把响应体当 zip 下载（这是收门后的**必经**路径）。
+def _backup_all_body() -> str:
+    """`backupAll` 的方法体（单行方法 ⇒ 切到行尾）。
 
-    `backupAll` 此前是 `const blob = await r.blob()` 一路到底 ⇒ 403 的错误 JSON 会被存成
-    `nl2sql_backup_*.zip` 并报「备份已下载」。门一收，这条路就成了 admin 的常态。
-
-    ⚠️ 源级断言**收在 `backupAll` 的方法体内**：全文件里有别的合法 `.blob()`/`fetch`
-    （C 批刚踩过全文件级断言被合法拼接假红的坑）。
-
-    变异：删掉 `r.ok` 那段 ⇒ 这里红。
+    ⚠️ 源级断言**收在方法体内**：全文件里有别的合法 `.blob()`/`fetch`
+    （C 批刚踩过全文件级断言被合法拼接假红的坑）。切完自证没切空。
     """
     html = _APP_JS.read_text(encoding="utf-8")
     i = html.index("async backupAll() {")
     body = html[i:html.index("\n", i)]
+    assert ".blob()" in body and "createObjectURL" in body, f"切歪了或方法被重写：{body[:120]!r}"
+    return body
+
+
+def test_backup_all_never_downloads_an_error_body():
+    """非 2xx 时**不许**把响应体当 zip 下载（这是收门后的**必经**路径）。
+
+    `backupAll` 此前是 `const blob = await r.blob()` 一路到底 ⇒ 403 的错误 JSON 会被存成
+    `nl2sql_backup_*.zip`。门一收，这条路就成了 admin 的常态。
+
+    🔴 成功提示于 2026-09-27 去掉（见下一条用例）之后，这条断言**比以往更要紧**：
+    以前假成功至少还会弹一句「备份已下载」，现在下载一个坏 zip 是**完全静默**的。
+
+    变异：删掉 `r.ok` 那段 ⇒ 这里红。
+    """
+    body = _backup_all_body()
 
     assert "r.ok" in body, "backupAll 没判 r.ok"
     assert body.index("r.ok") < body.index(".blob()"), "判完 r.ok 之前就已经在下载了"
     assert "return" in body, "非 2xx 分支必须早返回，别继续下载"
+
+
+def test_backup_success_shows_no_toast():
+    """成功路径**不许**再弹提示（2026-09-27 用户拍板去掉）。
+
+    🔴 这条钉的是「别顺手加回来」。`Q.toast('备份已下载','success')` 看着贴心，实际
+    断言了一件 JS 不知道的事 —— 代码能确认的只到 `a.click()` 被触发为止，「下载真的
+    落地了」只有浏览器知道，而**它自己的下载条/气泡就在那儿**。旁边的 `restoreAll`
+    那条提示留着，是因为它带了「N 个文件」+「请重启服务」，用户要**据此改变行为**；
+    单纯"成功了"不改变任何行为。一个留一个去，差别不在成功/失败，在这一点。
+
+    ⚠️ 计数断言是有意钉死的：**两条失败提示一条都不许少**（非 2xx 那条 + `catch` 那条）。
+    真把它们重构成一个 helper 时这里会红，那是提醒你顺手把这条用例改对，不是叫你放宽它。
+
+    变异：① 加回 `Q.toast('备份已下载','success')` ⇒ 红；② 删掉任一条失败提示 ⇒ 红。
+    """
+    body = _backup_all_body()
+
+    assert "'success'" not in body, f"成功路径又弹出提示了：{body}"
+    assert body.count("Q.toast(") == 2, f"失败提示应恰好两条（非 2xx + catch）：{body}"
+    assert body.count("'error'") == 2, f"两条失败提示都必须是 error 档：{body}"
+
+
+def test_backup_blob_url_is_revoked_lazily():
+    """`createObjectURL` 建的 blob URL 必须回收，且必须是**延迟**回收。
+
+    不回收 ⇒ 每点一次 `备份` 就在文档里攒一份 blob，直到刷新页面才释放。
+    🔴 但绝不能紧跟 `a.click()` 同步 revoke —— 某些浏览器会把还没接手的下载掐掉；
+    推到下一个任务（`setTimeout(…, 0)`）就足够安全，而包里只有 ~100K。
+
+    变异：① 删掉 `revokeObjectURL` ⇒ 红；② 去掉 `setTimeout` 包裹改同步 ⇒ 红。
+    """
+    body = _backup_all_body()
+
+    assert "revokeObjectURL" in body, "blob URL 没回收"
+    assert re.search(r"setTimeout\(\s*\(\s*\)\s*=>\s*URL\.revokeObjectURL\(\s*url\s*\)", body), (
+        f"必须是延迟回收 —— 同步 revoke 可能掐掉正在进行的下载：{body}")
