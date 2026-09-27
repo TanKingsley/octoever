@@ -3,8 +3,12 @@
 :root {
   --c-bg: #f6f8fb; --c-surface: #fff; --c-surface-alt: #f8fafc;
   --c-border: #e9edf2; --c-border-light: #f1f4f8;
-  --c-text: #1a1d23; --c-text-secondary: #5b6270; --c-text-muted: #9499a6;
-  --c-accent: #4f6ef7; --c-accent-light: #eef1fe; --c-accent-hover: #3d5bd9;
+  --c-text: #1a1d23; --c-text-secondary: #5b6270; --c-text-muted: #6b7080;
+  --c-accent: #4560dd; --c-accent-light: #eef1fe; --c-accent-hover: #3d5bd9;
+  /* 🔴 2026-09-27：与 agent.css **同步**新增/改动的 token —— 两个 SPA 的 token 值
+     必须逐字一致，否则并排看有色差。理由、数字、以及"为什么深色要提亮主色"的
+     完整推导在 agent.css 顶部；本文件只是跟着改值。 */
+  --c-on-accent: #fff;
   --c-success: #10b981; --c-success-light: #ecfdf5;
   --c-warning: #f59e0b; --c-warning-light: #fffbeb;
   --c-danger: #ef4444; --c-danger-light: #fef2f2;
@@ -18,8 +22,17 @@
 [data-theme="dark"] {
   --c-bg: #0f1117; --c-surface: #1a1d27; --c-surface-alt: #22262f;
   --c-border: #232834; --c-border-light: #1e232d;
-  --c-text: #e6e8ec; --c-text-secondary: #9499a6; --c-text-muted: #6b7080;
+  --c-text: #e6e8ec; --c-text-secondary: #9499a6; --c-text-muted: #8b90a0;
   --c-accent-light: #1e2440;
+  /* ☝️ 这几行是 2026-09-27 跟着 agent.css 来的：深 muted 从 #6b7080 提亮到 #8b90a0
+     （原值对 --c-surface 只有 3.41:1，11px 小字满屏都用它）；深 accent 提亮成
+     #93a5fb —— 它当文字对 --c-surface 从 3.93:1 到 7.22:1，而当底配 --c-on-accent
+     的深字是 8.10:1（原先配白字只有 2.98:1，提亮后白字**必须**换成深字）。
+     ⚠️ 深 accent **不能取 #818cf8** —— 那是上面 logo 那条内联渐变的第二段
+     （`linear-gradient(135deg,var(--c-accent),#818cf8)`），同值会让深色下的 logo 塌成纯色。
+     配套：本文件 4 条主色底的规则（.nav-item .badge / .btn-primary /
+     .tool-btn-primary / .seg-btn.active）字色改走 var(--c-on-accent)。 */
+  --c-accent: #93a5fb; --c-accent-hover: #a5b4fc; --c-on-accent: #0f1117;
 }
 
 /* ═══════════ Reset ═══════════ */
@@ -50,7 +63,7 @@ input,select,textarea,button{font-family:inherit}
 .nav-item{display:flex;align-items:center;gap:8px;padding:11px 10px;border-radius:var(--radius-sm);cursor:pointer;font-size:15px;font-weight:500;color:var(--c-text-secondary);transition:all .15s;position:relative;white-space:nowrap}
 .nav-item:hover{background:#eff6ff;color:var(--c-accent)}
 .nav-item.active{background:var(--c-accent-light);color:var(--c-accent);font-weight:600}.nav-item.active::before{content:"";position:absolute;left:0;top:4px;bottom:4px;width:2px;background:linear-gradient(180deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa);border-radius:0 2px 2px 0}
-.nav-item .badge{font-size:10px;background:var(--c-accent);color:#fff;padding:1px 6px;border-radius:10px;margin-left:auto}
+.nav-item .badge{font-size:10px;background:var(--c-accent);color:var(--c-on-accent);padding:1px 6px;border-radius:10px;margin-left:auto}
 .sidebar-fold-btn{display:flex;align-items:center;justify-content:flex-end;padding-right:10px;height:35px;margin-top:auto;cursor:pointer;color:var(--c-text-muted);border-top:1px solid color-mix(in srgb,var(--c-text-muted) 18%,transparent);transition:all .15s}
 .sidebar-fold-btn:hover{color:var(--c-accent);background:var(--c-accent-light)}
 .sidebar-fold-icon{width:24px;height:24px;display:block;transition:transform .2s}
@@ -81,7 +94,7 @@ input,select,textarea,button{font-family:inherit}
 .btn{display:inline-flex;align-items:center;gap:7px;padding:7px 14px;border:1px solid var(--c-border);border-radius:8px;background:var(--c-surface);color:var(--c-text);font-size:12.5px;font-weight:500;cursor:pointer;transition:all .15s;white-space:nowrap;line-height:1.4}
 .btn:hover{background:var(--c-surface-alt);border-color:var(--c-text-muted)}
 .btn:disabled{opacity:.5;cursor:not-allowed;pointer-events:none}
-.btn-primary{background:var(--c-accent);color:#fff;border-color:var(--c-accent)}
+.btn-primary{background:var(--c-accent);color:var(--c-on-accent);border-color:var(--c-accent)}
 .btn-primary:hover{background:var(--c-accent-hover)}
 .btn-success{background:var(--c-success);color:#fff;border-color:var(--c-success)}
 .btn-danger{background:var(--c-danger-light);color:var(--c-danger);border-color:var(--c-danger-light)}
@@ -184,7 +197,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .tool-btn span{display:inline-flex;flex-shrink:0;align-items:center;line-height:0;margin-right:7px}
 .tool-btn:hover{background:#f3f4f6;border-color:#d1d5db}
 .tool-btn-active{background:var(--c-accent-light);border-color:var(--c-accent);color:var(--c-accent)}
-.tool-btn-primary{background:var(--c-accent);border-color:var(--c-accent);color:#fff}
+.tool-btn-primary{background:var(--c-accent);border-color:var(--c-accent);color:var(--c-on-accent)}
 .tool-btn-primary:hover{background:var(--c-accent-hover);border-color:var(--c-accent-hover)}
 .batch-btn{display:inline-flex;align-items:center;height:28px;padding:0 10px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;font-size:11px;font-weight:500;color:#2563eb;cursor:pointer;transition:all .15s;white-space:nowrap;line-height:1}
 .batch-btn:hover{background:#dbeafe;border-color:#93c5fd}
@@ -1023,7 +1036,7 @@ tbody tr:nth-child(even){background:#fafafa}tbody tr:hover{background:#f0f7ff!im
 .seg-control{display:inline-flex;background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:8px;overflow:hidden;gap:0}
 .seg-btn{padding:5px 14px;font-size:11.5px;font-weight:500;border:none;background:transparent;color:var(--c-text-secondary);cursor:pointer;transition:all .15s;border-right:1px solid var(--c-border)}
 .seg-btn:last-child{border-right:none}
-.seg-btn.active{background:var(--c-accent);color:#fff}
+.seg-btn.active{background:var(--c-accent);color:var(--c-on-accent)}
 .seg-btn:hover:not(.active){background:var(--c-border-light)}
 
 /* ── 结果预览布局 ── */
