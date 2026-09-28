@@ -240,7 +240,7 @@ async def sweep_awaited(*, probe: Callable[[str, str], dict | None],
                             f"（{outcome['kind']}:{outcome['ref']} ⇒ {outcome['outcome']}）")
             else:
                 # 抢不到 CAS 是**正常**的（另一个副本先醒了它，或者用户在这中间
-                # 点了「不等了」/「终止」）。记 debug 就够，⛔ 别记 warning。
+                # 点了「跳过等待，继续」/「终止」）。记 debug 就够，⛔ 别记 warning。
                 logger.debug(f"[agent] 任务 {task_id} 未能唤醒：{res}")
         except Exception as e:  # noqa: BLE001 —— 见 docstring：只影响这一条
             logger.warning(f"[agent] 唤醒任务 {task_id} 时出错：{e}")

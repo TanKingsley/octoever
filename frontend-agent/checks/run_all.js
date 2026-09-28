@@ -4,11 +4,11 @@
  * ## 为什么需要它
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
- * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这六个脚本是这半个前端
- * **唯一**的真检查（合计 179 条断言）。聚合器让 CI 只需一行 `node checks/run_all.js`。
+ * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这七个脚本是这半个前端
+ * **唯一**的真检查（合计 232 条断言）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
- * 🔴 这个「合计」是**手抄**的（逐个数：51 + 33 + 26 + 32 + 23 + 14）。⚠️ 加检查时
- *    必须回到这里改「六个」与总数 —— 它不推导（推导得跑一遍每个子进程，而这里
+ * 🔴 这个「合计」是**手抄**的（逐个数：51 + 33 + 26 + 32 + 23 + 51 + 16）。⚠️ 加检查时
+ *    必须回到这里改「七个」与总数 —— 它不推导（推导得跑一遍每个子进程，而这里
  *    只想知道"规模大概多少"）。
  *
  * ## 为什么每个检查是**独立进程**
@@ -33,10 +33,14 @@ const CHECKS = [
   'task_trace_struct_check.js',
   // 2026-09-28 从 `/tmp` 搬进仓库（原先它**不在** CI 里，只在人肉跑变异时才被调到）。
   'taskcard_replayable_check.js',
-  // 2026-09-28 用户报障带出来的两句话：「不等了」的代价必须常显、终局小结不许只看
+  // 2026-09-28 用户报障带出来的两句话：「跳过等待，继续」的代价必须常显、终局小结不许只看
   // `status`（`completed` 只说"模型把话说完了"）。服务端那半在
   // `tests/test_agent_task_notice.py`（同一判据，那边由 pytest 守）。
   'task_end_truthfulness_check.js',
+  // 🆕 2026-09-28：等待采集的**百分比进度条**——守「三档不同形」（缺键 / 零分母 / 真百分比）。
+  // 服务端那半在 `tests/test_crawl_engine.py`（分母的口径）与 `tests/test_agent_await_event.py`
+  // （A24~A28，读面怎么附上去）。
+  'taskcard_await_progress_check.js',
 ]
 
 let failed = 0

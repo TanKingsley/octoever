@@ -1042,7 +1042,7 @@ async def test_b8_no_agent_module_imports_alerts():
 
 
 # ═══════════════════════════════════════════════════════════
-#  4. 端点层：在场心跳（GET 只读）+「不等了」
+#  4. 端点层：在场心跳（GET 只读）+「跳过等待，继续」
 # ═══════════════════════════════════════════════════════════
 
 def test_b7_get_never_writes_presence(_api_user, monkeypatch):
@@ -1076,7 +1076,7 @@ def test_b7_get_never_writes_presence(_api_user, monkeypatch):
 
 def test_b9_skip_wait_wakes_the_task_for_real(_api_user, monkeypatch,
                                              _no_real_execution):
-    """🔴 B9：「不等了，现在就继续」⇒ 任务**真的**离开 `waiting_event`。
+    """🔴 B9：「跳过等待，继续」⇒ 任务**真的**离开 `waiting_event`。
 
     这条走的是**全真的那一段**（路由 → 真 `begin_awaited` → 真 `claim_awaited`），
     只把「起执行体」换成了桩（`_no_real_execution`）。理由：用户按下去最关心的是
@@ -1085,7 +1085,7 @@ def test_b9_skip_wait_wakes_the_task_for_real(_api_user, monkeypatch,
 
     变异：路由里把 `begin_awaited` 换成 `begin_resume`（= 走 `claim_resume`）
     ⇒ CAS 谓词取不到 `waiting_event` ⇒ 409、状态一字不改 ⇒ 红。
-    线上形态：用户点了「不等了」，界面提示「任务当前状态不允许继续」，
+    线上形态：用户点了「跳过等待，继续」，界面提示「任务当前状态不允许继续」，
     而任务还停在「等待采集完成」——**两个出口互相推诿**。
 
     ⚠️ 与 `test_agent_await_event.py::test_a9b` 的分工：那条的调用方是**收敛器**
@@ -1098,10 +1098,10 @@ def test_b9_skip_wait_wakes_the_task_for_real(_api_user, monkeypatch,
 
     r = _api().post(f"/api/v1/agent/tasks/{tid}/skip-wait")
 
-    assert r.status_code == 202, f"「不等了」回的是 {r.status_code}：{r.text}"
+    assert r.status_code == 202, f"「跳过等待，继续」回的是 {r.status_code}：{r.text}"
     row = st.get(tid)
     assert row["status"] == STATUS_RUNNING, (
-        f"任务还停在 {row['status']!r} —— 用户点了「不等了」但它没动")
+        f"任务还停在 {row['status']!r} —— 用户点了「跳过等待，继续」但它没动")
     assert row["resume_count"] == 1, "唤醒次数没记 —— 用户看不出发生过一次恢复"
     assert row["await_ref"] == "", "唤醒后必须清空 await 三列"
     assert _no_real_execution == [tid], "执行体没有被接回去"
@@ -1178,13 +1178,13 @@ async def test_b9c_the_skip_outcome_reads_as_unknown_not_done(env):
 
     sys0 = str(second.seen[0][0].content)
     assert "状态未知" in sys0, (
-        "「不等了」注入的正文没有说状态未知 —— 模型会当成采集已完成")
+        "「跳过等待，继续」注入的正文没有说状态未知 —— 模型会当成采集已完成")
     assert "用户选择了不再等待" in sys0, (
         f"正文说的是「{sys0[-200:]!r}」—— 用户明明是自己点的按钮，"
         "却被说成等到超时（两档的沟通过程不一样）")
     assert "已经跑完" not in sys0, "不许把「不知道」说成「已完成」"
     assert t.n == {"crawl_run": 1}, (
-        f"端点被调了 {t.n} 次 —— 「不等了」把那条不可撤销的采集又发了一遍")
+        f"端点被调了 {t.n} 次 —— 「跳过等待，继续」把那条不可撤销的采集又发了一遍")
 
 
 def test_b10_the_two_new_routes_are_sub_resource_paths(_api_user, monkeypatch):

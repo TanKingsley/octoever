@@ -609,8 +609,26 @@ input,select,textarea,button{font-family:inherit}
    「这一段属于第几轮」靠颜色分辨，不必再回去读轮号。
    ⚠️ 颜色只表示**"这一轮里的第几段"**（按出现顺序取模），⛔ 不是语义字段 ——
    `第 N 轮` 那个数字才是。老数据（`iter` 为 null）也照样按顺序取色。
-   ⚠️ 五个色都是**中间调**：白底上不发飘、深色底上不发暗，所以**不需要**
-   `[data-theme="dark"]` 再覆盖一组 —— ⛔ 别为此加。 */
+   🔴 **档数与 `agent_max_iters` 耦合**（2026-09-29 由 5 扩到 8）：段号每段 +1
+   ⇒ **相邻两段必不同色**（这才是它真正的性质），只有相隔"档数"段的两段才撞色；
+   而一条任务能出现的段数上限**就是轮次上限**（`iter` 是**跨恢复累计**的，见
+   `config.py` 那段）⇒ `档数 >= agent_max_iters` 才保证一条任务内没有两段同色。
+   ⚠️ **抬 `agent_max_iters` 时必须同看这里与 `TracePanel.vue` 的取模数**。
+   ⚠️ 也⛔ 别指望"已经有人管"：`checks/trace_struct_check.js` 钉的是
+   「取模数 == 这里的档数」（两边一起改就全绿），钉不住「档数 >= 轮次上限」——
+   那两个数分属前后端，能同时看到它们的只有
+   `tests/test_agent_css_scale.py::test_轮次颜色档数_不少于轮次上限`。
+   ⚠️ 八个色都是**中间调**：白底上不发飘、深色底上不发暗，所以**不需要**
+   `[data-theme="dark"]` 再覆盖一组 —— ⛔ 别为此加。
+   ⚠️ 后三档（5/6/7）是补的：原五档里没有橙/绿这两族，而**色相要拉开**
+   （现有是 189 青 / 215 灰 / 228 蓝 / 258 紫 / 330 粉，补 38 橙 / 83 黄绿 / 160 翠绿）。
+   🔴 补的三档取的是 **600 档**，⛔ 不是 500 档 —— 这是量出来的，不是口味：
+   500 档在**浅底**只有 1.86~2.38:1（比现役最弱的青 2.28 还低，等于新来的三条最不显眼），
+   而**深底**又冲到 7.4~9.6:1（比最亮的青 7.77 还高，一屏里它仨最抢眼）—— 两头都出界。
+   600 档把两侧都收回现役区间：浅 2.90/2.90/3.54、深 5.92/6.11/5.01
+   （现役是浅 2.28~4.47、深 3.97~7.77）。
+   ⚠️ 这三对数是**算出来**的（WCAG 相对亮度），不是眼看的；⚠️ 这条是**装饰条**不是文字，
+   AA 的 4.5:1 不适用于它，这里要的是"八个同族、两个主题下都不失衡"。 */
 .trace-panel .tp-round{margin-bottom:6px;border-left:3px solid var(--rc,var(--c-border));
   padding-left:9px}
 .trace-panel .tp-round.rc0{--rc:#4f6ef7}
@@ -618,6 +636,9 @@ input,select,textarea,button{font-family:inherit}
 .trace-panel .tp-round.rc2{--rc:#06b6d4}
 .trace-panel .tp-round.rc3{--rc:#ec4899}
 .trace-panel .tp-round.rc4{--rc:#64748b}
+.trace-panel .tp-round.rc5{--rc:#d97706}
+.trace-panel .tp-round.rc6{--rc:#65a30d}
+.trace-panel .tp-round.rc7{--rc:#059669}
 .trace-panel .tp-round > summary{display:flex;align-items:center;gap:var(--space-3);cursor:pointer;
   list-style:none;font-size:11px;font-weight:600;color:var(--c-text-secondary);padding:2px 0 3px}
 .trace-panel .tp-round > summary::-webkit-details-marker{display:none}
@@ -873,16 +894,36 @@ body.col-resizing iframe{pointer-events:none}
   border-left:3px solid var(--c-border);border-radius:var(--radius-sm);padding:10px 12px;
   display:flex;flex-direction:column;gap:var(--space-3)}
 .tk-card.dense{padding:9px 12px;gap:var(--space-2)}
-/* 状态色只走左边那一条：整块染色会让一屏多张卡变成"红黄绿混战"，
-   而它们的**可操作性**并不相同（红/黄才需要人动手）。 */
-.tk-card.st-running{border-left-color:var(--c-accent)}
+/* 状态色**只上三处**：左边那一条色条、整圈描边、状态胶囊。且**只给"在飞 / 等你动手"
+   的档** —— 一屏多张卡会变成"红黄绿混战"，而它们的**可操作性**并不相同
+   （红/黄才需要人动手）。`done` / `failed` / `paused` 一律保持中性描边。
+
+   🔴 **"整块染底色"这条路 2026-09-28 现算否掉了**，别再想：卡里满是 11px 的
+   `--c-text-muted`（`.tk-dim` / `.tk-meta`），它压 `--c-surface-alt` 只有 4.72:1，
+   而背景只混 **4%** 的 `--c-accent` 就掉到 **4.48:1**（`--c-accent-light` 当底更低，
+   4.38:1）—— 两个都破 AA，且**闸门抓不到**（`test_对比度_文字_token_达_AA` 只看
+   token 对 `--c-bg`/`--c-surface`，不解析 `color-mix` 出来的底）。
+   ⇒ 强调只能落在**不载文字**的地方：描边 / 色条 / 胶囊。 */
 /* 🆕 `waiting_event`（挂起唤醒批）：任务**在跑**，只是卡在等采集。刻意与 `.st-running`
    同色（accent），因为对用户来说它的可操作性一模一样 —— 都不能"催"，也都不需要他动手；
-   真正需要人动手的只有 `hitl`（黄）与 `failed`（红），那两色留给他们。 */
-.tk-card.st-waiting{border-left-color:var(--c-accent)}
+   真正需要人动手的只有 `hitl`（黄）与 `failed`（红），那两色留给他们。
+   ⚠️ 这两档 2026-09-28 之前是**两条规则**，现在合成了一条 —— 上面那段理由跟着搬过来，
+   ⛔ 别让它留在原地：那会变成"解释 `pausing/stopping` 为什么是蓝的"，正好说反。 */
+.tk-card.st-running,.tk-card.st-waiting{
+  border-left-width:4px;
+  /* ⚠️ 顺序是硬的：`border-color` 是**四边简写**，会把左边那条也刷掉 ——
+     所以 `border-left-color` 必须写在它**后面**才立得住。 */
+  border-color:color-mix(in srgb,var(--c-accent) 30%,var(--c-border));
+  border-left-color:var(--c-accent)}
 .tk-card.st-pausing,.tk-card.st-stopping{border-left-color:var(--c-warning)}
 .tk-card.st-paused{border-left-color:var(--c-text-muted)}
-.tk-card.st-hitl{border-left-color:var(--c-warning)}
+/* 🆕 2026-09-28（用户：「等待审批或者运行过程中的提示卡片…目前只有左边栏有个色块，
+   能不能显目一些，但是又不突兀」）：审批档也跟着描一圈琥珀 + 色条加粗。
+   它与"在飞"两档的区别**留在色相上**（琥珀 = 轮到你动手），⛔ 别为了"统一"把它也改蓝。 */
+.tk-card.st-hitl{
+  border-left-width:4px;
+  border-color:color-mix(in srgb,var(--c-warning) 34%,var(--c-border));
+  border-left-color:var(--c-warning)}
 .tk-card.st-done{border-left-color:var(--c-success)}
 .tk-card.st-failed{border-left-color:var(--c-danger)}
 
@@ -890,10 +931,19 @@ body.col-resizing iframe{pointer-events:none}
 .tk-chip{display:inline-flex;align-items:center;gap:var(--space-1);font-size:11px;font-weight:600;
   padding:2px 8px;border-radius:var(--radius-pill);flex-shrink:0;background:var(--c-surface-alt);
   color:var(--c-text-secondary)}
-.tk-chip.running{background:var(--c-accent-light);color:var(--c-accent)}
-/* 🆕 同 `.st-waiting`：与 running 用**同一对 token**（`--c-accent` on `--c-accent-light`）
-   ⇒ 对比度已被既有的 `test_对比度_文字_token_达_AA` 覆盖，这里不引入新的色对。 */
-.tk-chip.waiting{background:var(--c-accent-light);color:var(--c-accent)}
+/* 🆕 2026-09-28：这两档从"浅底彩字"改成**实心主色 + 反白字**（与 `.tk-btn.primary`
+   同一对 token），因为它们在卡上是最需要被一眼找到的两档。
+   色对是 `--c-on-accent` on `--c-accent` —— **已在** `test_对比度_文字_token_达_AA`
+   的九对里 ⇒ 两个主题都被闸门管着，这里不引入新的色对。
+   ⛔ 审批档（`.tk-chip.hitl`）**没有**跟着实心化：它用的是琥珀，而全仓**没有**一对
+   已验证的"琥珀底 + 亮字"token（`--c-warning` 当底配 `--c-on-accent` 只有 2.65:1）
+   —— 硬做就是拿可读性换显眼，它靠卡片那圈琥珀描边顶上。 */
+.tk-chip.running,.tk-chip.waiting{background:var(--c-accent);color:var(--c-on-accent)}
+/* 🔴 实心底上的转圈必须换色：`.tk-spin` 的 `border-top-color` 就是 `--c-accent`
+   —— 压在实心主色上**看不见**（只剩一个静止的空圆环，看起来像卡住了）。 */
+.tk-chip.running .tk-spin,.tk-chip.waiting .tk-spin{
+  border-color:color-mix(in srgb,var(--c-on-accent) 30%,transparent);
+  border-top-color:var(--c-on-accent)}
 .tk-chip.pausing,.tk-chip.stopping{background:var(--c-warning-light);color:var(--c-warning-text)}
 .tk-chip.paused{background:var(--c-surface-alt);color:var(--c-text-secondary)}
 .tk-chip.hitl{background:var(--c-warning-light);color:var(--c-warning-text)}
@@ -908,6 +958,36 @@ body.col-resizing iframe{pointer-events:none}
   white-space:nowrap;max-width:min(420px,60%)}
 .tk-meta,.tk-dim{font-size:11px;color:var(--c-text-muted);line-height:1.75}
 .tk-meta{margin-left:auto}
+
+/* 🆕 等待采集的进度条（2026-09-28 用户：「可以，但是不要数字，显示百分比是不是更好呢」）。
+   起因：采集可能要跑几分钟到十几分钟，卡片上原先只有一个转圈 + 一句「在等 #N 跑完」——
+   用户完全无从判断是「快好了」还是「卡住了」。
+
+   🔴 **两个档位是两种东西，⛔ 别用一个 0% 的条冒充不定档**：
+     · 有分母（`detail_total > 0`）⇒ 真百分比，条按比例填；
+     · **没有分母**（枚举/准备阶段，或拿不到实况）⇒ `.indet` 来回流动，含义是
+       「在动，但不知道还剩多少」。填到 0% 停住会被读成「卡住了」，正好说反。
+   ⚠️ 文案里的数字**前端只放百分比**（用户拍板不要条数），且判据在 `TaskCard.vue` 的
+   `progress` computed 里，⛔ 这里不重做口径。
+   🔴 `.tk-prog-t` 用的是 `--c-text-muted` 压 `--c-surface-alt`（= 既有 `.tk-dim` 的同一对，
+   4.72:1，过 AA）。⛔ **别把这个数字挪到填充条上**——那里会落在 `--c-accent` 上，
+   而全仓**没有**一对已验证的「accent 底 + 小字」token（这正是 2026-09-28 卡片描边批
+   否掉"整块染底"的同一条理由）。 */
+.tk-prog{display:flex;align-items:center;gap:var(--space-3)}
+/* ⚠️ 圆角只能走 token（`test_border_radius_必须走_token` 是闭集闸）：4px 高的条用
+   `--radius-pill`，实际渲染就是两端全圆（999px 被高度夹住）。 */
+.tk-prog-bar{flex:1;min-width:80px;height:4px;border-radius:var(--radius-pill);
+  overflow:hidden;background:var(--c-border)}
+.tk-prog-fill{height:100%;border-radius:var(--radius-pill);background:var(--c-accent);
+  transition:width .4s ease-out}
+/* 不定档：条宽固定，靠 `transform` 平移（⛔ 不用 `margin-left`——那是每帧一次布局）。 */
+.tk-prog-fill.indet{width:35%;animation:tk-indet 1.4s ease-in-out infinite}
+@keyframes tk-indet{
+  0%{transform:translateX(-100%)}
+  100%{transform:translateX(286%)}
+}
+.tk-prog-t{flex-shrink:0;font-size:11px;font-variant-numeric:tabular-nums;
+  color:var(--c-text-muted)}
 
 .tk-hitl{background:var(--c-warning-light);border:1px solid color-mix(in srgb,var(--c-warning) 30%,transparent);
   border-radius:var(--radius-xs);padding:9px 12px;display:flex;flex-direction:column;gap:var(--space-3)}
@@ -928,7 +1008,42 @@ body.col-resizing iframe{pointer-events:none}
 .tk-btn:disabled{opacity:.5;cursor:not-allowed}
 .tk-btn.primary{background:var(--c-accent);border-color:var(--c-accent);color:var(--c-on-accent)}
 .tk-btn.primary:hover:not(:disabled){background:var(--c-accent-hover);color:var(--c-on-accent)}
-.tk-btn.danger:hover:not(:disabled){border-color:var(--c-danger);color:var(--c-danger)}
+/* 🆕 等待采集那三颗键的 **hover 填充**（2026-09-28 用户：「三个按钮 hover 时能不能加点
+   不一样的颜色填充呢」）。原先只有描边+字变色、**没有填充**，三颗键 hovering 起来长得一样。
+
+   🔴 色相按**语义**分档（同一批报障的那三件事）：
+        · 往前走（跳过等待，继续）→ 主色蓝
+        · 停掉那条采集（终止采集）→ 危险红（本卡上**唯一不可撤销**的那一件）
+        · 结束对话            → 琥珀（同一族的轻一档：对话结束，但采集照跑完）
+   🔴 每一对都是**既有的**「浅底 + 深字」token（⛔ 不引入新色对、更⛔ 不写 hex）：
+        accent on accent-light / danger-text on danger-light / warning-text on warning-light
+      —— 三对 × 两个主题的对比度**已现算**（`tests/test_agent_css_scale.py::
+      test_三颗键的_hover_填充各自达_AA`，浅/深分别是 4.70 / 6.53、7.05 / 7.05、5.14 / 7.84）。
+      ⚠️ danger 那一档的字色从 `--c-danger` 换成 `--c-danger-text`：加了底之后
+      `#ef4444` 压 `#fef2f2` 只有 3.44:1（**过不了**），这正是"有底"才暴露出来的。
+   ⚠️ 深色下 `--c-danger-light` / `--c-warning-light` 是 `color-mix(…16%, --c-surface)`
+      ⇒ 上面那三对在深色下的值**由那条断言自己解**，⛔ 别把这里的常数抄到别处当契约。 */
+.tk-btn.go:hover:not(:disabled){background:var(--c-accent-light);border-color:var(--c-accent);color:var(--c-accent)}
+.tk-btn.danger:hover:not(:disabled){background:var(--c-danger-light);border-color:var(--c-danger);color:var(--c-danger-text)}
+/* ⚠️ `leave` 与 `danger` 是**互斥**的两档（同一颗按钮的 `:class` 二选一，
+   `TaskCard.vue` 里写着 `waiting ? 'leave' : 'danger'`），所以这里**没有源序问题**。
+   ⛔ 哪天给同一颗键同时挂上两个档，胜负就只由源序决定了 —— 那是个静默的坑。 */
+.tk-btn.leave:hover:not(:disabled){background:var(--c-warning-light);border-color:var(--c-warning);color:var(--c-warning-text)}
+
+/* 等待期那两档「哪颗键干什么」的说明块（2026-09-28 用户：「这三行能不能用个比较浅的
+   虚线框框住」+「键名换成加粗+主题蓝」）。
+   🔴 **框里不许加底色**：加底 = 把 11px 的 `--c-text-muted` 从 `--c-surface-alt`
+     挪到一个新底色上，而全仓只有九对已验证的色对 —— 那种改动是静默破 AA
+     的形状（本仓第 22 条陷阱）。虚线框只加**边框**，底色仍是卡片自己的。
+   🔴 边框色必须**现算过**（`tests/test_agent_css_scale.py::test_虚线框在两个主题下都看得见`
+   现算 1.8:1 / 2.0:1）：⛔ 别用 `--c-border` 当这个框的颜色 —— 它对卡片底只有
+   **1.12:1（浅）/ 1.03:1（深）**，画出来等于没有（深色下几乎完全看不见）。
+   ⚠️ 键名从 `<em>`（斜体）换成 `<b>` + 主题色：中文没有真斜体，浏览器只是把字
+   **强行倾斜**，看起来发虚而不像强调（用户原话：「目前是斜体吗」—— 认不出来就是没起到作用）。
+   字色 `--c-accent` 压在 `--c-surface-alt` 上是 5.06:1（浅）/ 6.50:1（深），同一条断言现算。 */
+.tk-legend{border:1px dashed color-mix(in srgb,var(--c-text-muted) 45%,transparent);
+  border-radius:var(--radius-xs);padding:7px 10px}
+.tk-legend b{color:var(--c-accent);font-weight:600}
 
 /* 就地提示（本仓口径：类失败的信息就地显示、不弹 toast）。 */
 .tk-note{font-size:11px;line-height:1.75;color:var(--c-warning-text);

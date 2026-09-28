@@ -1466,6 +1466,68 @@ class TestDrainInflight:
         assert _cancelled_outcome(3) == ("cancelled", "服务关闭（优雅停机）")
 
 
+class TestRunProgress:
+    """🆕 2026-09-28：进程内实时进度（`_push_run_progress` 写 ↔ `get_run_progress` 读）。
+
+    智能调度那条「等待采集完成」的百分比进度条就架在这对函数上，而这条链**此前没有任何
+    用例**（`on_progress` 从被加进来那天起就只被 `runner` 接着、从没被断言过）。
+    这不是"顺手补个测试"：本次要加的两个键一旦在**写点**漏掉，界面会静默退回不定条 ——
+    那看起来和「采集还在枚举」一模一样，谁也不会发现。
+    """
+
+    @pytest.fixture(autouse=True)
+    def _clean(self):
+        from octoever.crawl.runner import _run_state
+        _run_state.clear()
+        yield
+        _run_state.clear()
+
+    def test_the_writer_and_the_reader_agree_on_the_keys(self):
+        """🔴 **写点与读点的键名必须成对**（AGENTS 那条「值接上了 ≠ 这一屏会去取它」）。
+
+        ⚠️ 这里**用真的写函数和真的读函数**，⛔ 不是往 `_run_state` 里塞一个手写的 dict ——
+        手写 dict 的用例对"写点漏了一个键"是**完全透明**的，而那正是本条要守的坏法。
+        """
+        from octoever.crawl.runner import _push_run_progress, _run_state, get_run_progress
+
+        _run_state["cs_rp"] = {"run_id": 55, "running": True}
+        asyncio.run(_push_run_progress("cs_rp", {
+            "fetched": 9, "produced": 2, "detail_total": 74, "detail_started": 33}))
+
+        assert get_run_progress(55) == {"fetched": 9, "produced": 2,
+                                        "detail_total": 74, "detail_started": 33}, (
+            "写进 `_run_state` 的键与 `get_run_progress` 读出的键对不上 —— "
+            "界面上那条百分比会静默退回不定条（与「还在枚举」同形，看不出来）")
+
+    def test_an_entry_from_before_this_batch_reports_zero_not_missing(self):
+        """🔴 存量条目（没有那两个键）⇒ 读出 **0**，且**两个键都在**。
+
+        `_run_state` 是**进程内**的：一个跑着旧代码时启动的 run、或任何先于本次改动
+        写进去的条目，字段就是缺的。⛔ 不能让它 `KeyError`，也⛔ 不能让它「缺键」——
+        下游 `_with_await_progress` 是靠**"键在不在"**区分「还没有分母」与「拿不到实况」的。
+        """
+        from octoever.crawl.runner import _run_state, get_run_progress
+
+        _run_state["cs_old"] = {"run_id": 56, "running": True, "fetched": 1, "produced": 0}
+        p = get_run_progress(56)
+
+        assert p is not None and p["detail_total"] == 0 and p["detail_started"] == 0, (
+            f"存量条目读出 {p!r} —— 缺键会让界面把「还没有分母」误判成「拿不到实况」")
+
+    def test_a_run_that_is_not_running_here_is_none(self):
+        """采集已收尾 / 这条 run 由**另一个副本**在跑 ⇒ `None`（⛔ 不是 0%）。
+
+        `None` 在下游是「**本地不知道**」，界面如实退回不定条。回落成 `0/0` 会让
+        `_with_await_progress` 把它算成「有分母且是 0」—— 那是另一档文案。
+        """
+        from octoever.crawl.runner import _run_state, get_run_progress
+
+        _run_state["cs_done"] = {"run_id": 57, "running": False,
+                                 "detail_total": 74, "detail_started": 74}
+        assert get_run_progress(57) is None
+        assert get_run_progress(9999) is None
+
+
 # ───────────────────────── 投放可选化：mode 门控 + 文件产物 + 跑后推送 ─────────────────────────
 
 class TestPersistOutputMode:
@@ -2335,4 +2397,25 @@ MUTATIONS = [
      "    if run_id in _shutdown_intent:\n        return \"cancelled\", \"服务关闭（优雅停机）\"\n",
      "",
      "tests/test_crawl_runs.py::TestDrainInflight::test_cancelled_outcome_separates_the_three_intents"),
+
+    # 🆕 P*：2026-09-28 等待期的采集进度（智能调度那条百分比进度条）。
+    # 🔴 三条都**不是**「少个字段」那种会当场报错的坏法，而是**给出一个错误的数**：
+    #    分母用错 / 分母不冻结 / 分子不镜像 —— 三种在界面上都只表现为「百分比不对」。
+    ("P1 拿抓取预算当分母（配额用量冒充完成度）", "src/octoever/crawl/engine.py",
+     '                    "detail_total": d_total,',
+     '                    "detail_total": d_total or 1000,',
+     "tests/test_crawl_engine.py::TestEngine::test_on_progress_carries_the_detail_denominator"),
+    ("P2 分母不在详情阶段冻结（永远没有分母）", "src/octoever/crawl/engine.py",
+     '        _detail_prog["total"] = len(detail_urls)',
+     '        _detail_prog["total"] = 0',
+     "tests/test_crawl_engine.py::TestEngine::test_on_progress_carries_the_detail_denominator"),
+    ("P3 分子不镜像（详情阶段永远 0 已投递）", "src/octoever/crawl/engine.py",
+     '                _detail_prog["started"] = _detail_idx',
+     '                _detail_prog["started"] = 0',
+     "tests/test_crawl_engine.py::TestEngine::test_on_progress_carries_the_detail_denominator"),
+    ("P4 写点漏掉两个 detail_* 键（读点仍在读）", "src/octoever/crawl/runner.py",
+     ('        cur["detail_total"] = int(p.get("detail_total") or 0)\n'
+      '        cur["detail_started"] = int(p.get("detail_started") or 0)\n'),
+     "",
+     "tests/test_crawl_runs.py::TestRunProgress::test_the_writer_and_the_reader_agree_on_the_keys"),
 ]

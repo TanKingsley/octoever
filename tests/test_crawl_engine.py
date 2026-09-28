@@ -321,6 +321,51 @@ class TestEngine:
         assert "crawl:https://example.com/c" in refs
         assert "crawl:https://example.com/a" in refs
 
+    def test_on_progress_carries_the_detail_denominator(self, tmp_path):
+        """🆕 2026-09-28：`on_progress` 的载荷里带上**详情阶段的分母**，界面那条百分比才有得算。
+
+        ⚠️ 这是 `on_progress` 的**第一个**用例 —— 在此之前它只在 `runner` 里被接、从没被断言过，
+        「载荷里到底有什么」一直是没被钉住的（本次要往里加两个键才踩到这一点）。
+
+        三条判据各守一件事：
+        1. 🔴 **列表页那一次报告的 `detail_total` 必须是 0**（枚举还没完 ⇒ 还没有分母）。
+           这是「枚举期不许报百分比」唯一的机械判据：少了它，「枚举期就拿 `len(detail_urls)`
+           当分母」的实现会全绿 —— 而它在真实站点上会让百分比**倒退**（分母边跑边长）。
+        2. 🔴 **最后一次必须是 `started == total == 2`**。分母是**详情链接数**，⛔ 不是
+           `stats["detail_total"]` —— 那个键**同名不同物**（= 详情解析命中的条数，
+           `miss_detail = detail_total - content_hit`，`engine.py:2642`）。拿它当分母的实现在这里红。
+        3. `started` 任何时刻都不许 **> `total`**（界面上就是一条超过 100% 的进度条）。
+        """
+        f = StubFetcher({
+            "https://example.com/robots.txt": (404, ""),
+            "https://example.com/list": (200, LIST_HTML),
+            "https://example.com/a": (200, DETAIL_HTML),
+            "https://example.com/b": (200, ('<html><head><title>乙</title></head>'
+                                            '<body><div class="detail">正文乙</div></body></html>')),
+        })
+        src = _approved_source(type="list_page",
+                               seeds=["https://example.com/list"],
+                               parse={"selector": "li.item a", "content_selector": ".detail",
+                                      "pagination": ""})
+        seen: list[dict] = []
+
+        async def _on_progress(p):
+            seen.append(dict(p))
+
+        # `progress_interval=0.0` 关掉节流：本条要的是**每一次**回调，不是抽样。
+        self._run(src, f, tmp_path, on_progress=_on_progress, progress_interval=0.0)
+
+        assert seen, "on_progress 一次都没被调用 —— 这条判据会因此变成空用例"
+        assert all("detail_total" in p and "detail_started" in p for p in seen), (
+            f"载荷缺键（界面拿不到分母）：{seen[0]!r}")
+        assert all(p["detail_started"] <= p["detail_total"] for p in seen), (
+            f"报出过 >100% 的进度：{seen}")
+        assert seen[0]["detail_total"] == 0, (
+            f"第一次（列表页）就报出了分母：{seen[0]!r} —— 枚举阶段分母还在长，"
+            "那一刻的百分比会倒退")
+        assert (seen[-1]["detail_total"], seen[-1]["detail_started"]) == (2, 2), (
+            f"终值不是 2/2：{seen[-1]!r} —— 分母必须是详情链接数（⛔ 不是 stats['detail_total']）")
+
     def test_list_page_json_html_field_extracts_details(self, tmp_path):
         """JSON 壳裹 HTML（html_under_json）：data_path 落点是 HTML 字符串 → 条目选择器二次抽详情链。"""
         html1 = ('<style>.cf{}</style><div class="page-content"><ul>'

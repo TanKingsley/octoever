@@ -1029,9 +1029,19 @@ async def run_crawl(
       `seen_out`（runner 收尾持久化）—— 正文选择器 0 命中（产出 0 条）的页不入基线，下轮重抓
       （2026-09-10；否则选择器写坏会让这批 URL 被永久跳过且永不自愈）。两参缺省时行为与旧版
       完全一致；试抓（preview）不套基线。
-    - `on_progress`：可选**进度回传**钩子 `async ({fetched, produced}) -> None`——每成功抓到一页
-      节流（`progress_interval` 秒）调一次，供任务页/驾驶舱展示实时进度；缺省 None 零开销。
-      回传内抛异常会被吞掉（进度显示是尽力而为，绝不中断采集主流程）。
+    - `on_progress`：可选**进度回传**钩子，每成功抓到一页节流（`progress_interval` 秒）调一次，
+      供任务页/驾驶舱/智能调度展示实时进度；缺省 None 零开销。
+      回传内抛异常会被吞掉（进度显示是尽力而为，绝不中断采集主流程）。载荷四个键：
+
+      | 键 | 口径 |
+      |---|---|
+      | `fetched` | 抓到**页数**（含列表页与详情页，任何 HTTP 状态都算一页） |
+      | `produced` | 产出条数（`items` 的长度，单调增） |
+      | `detail_total` | 详情阶段的**分母** = `len(detail_urls)`；**0 = 还没有分母** |
+      | `detail_started` | 详情阶段**已投递发起**的页数（见 `_detail_prog` 的口径注释） |
+
+      ⚠️ 前两个是**累加值**、给不出百分比：`fetched` 混着列表页、`produced` 是产出不是进度。
+      `detail_*` 这一对是 2026-09-28 为「等待采集完成」那条百分比进度条加的 —— 它才带分母。
     """
     emit_log = emit_log or _default_emit_log
     if stats is not None:
@@ -1549,8 +1559,23 @@ async def run_crawl(
             metrics.item_produced(source_id, tenant_id)
 
         _progress_last = [0.0]
+        # 🆕 详情阶段进度（2026-09-28）：`{total, started}`——`total` = `len(detail_urls)`（详情阶段
+        # 开始时一次定死），`started` = **已投递发起**的详情页数。有了这一对，界面上那条「等待采集
+        # 完成」才给得出百分比；在此之前回调里只有两个累加值（fetched 含列表页、produced 是产出），
+        # **没有分母**，界面只能转圈。
+        #
+        # 🔴 **必须是可变容器，⛔ 不能是两个普通局部名**：`_report_progress` 定义在这里，而详情阶段
+        # 的计数器要到下面（`:2400` 一带）才绑 —— 列表阶段就会调到本函数，那一刻普通名还没绑 =
+        # `NameError`（抓取主流程当场挂掉）。`_progress_last = [0.0]` 就是这个形状的先例。
+        #
+        # ⚠️ 分子**刻意用「已投递」而不是「已消费」**：`_detail_consume` 只覆盖真正进了在飞窗口的页
+        # ——被去重跳过、被 robots 前门挡下的页**根本不经过它**，拿它当分子会在有这类页时永远到不了
+        # 100%（和引擎自己那行 `详情 n/m` 是同一个毛病）。投递数最多**领先**在飞窗口那几页
+        # （默认串行 = 1 页），方向是「宁可先到 100% 也不卡在 96%」。
+        _detail_prog = {"total": 0, "started": 0}
         async def _report_progress() -> None:
-            """每成功抓取一页后调用：节流把实时进度喂给 on_progress（fetched 页数 / produced 产出条数）。
+            """每成功抓取一页后调用：节流把实时进度喂给 on_progress。
+            载荷 `{fetched, produced, detail_total, detail_started}`（见函数上方的口径注释）。
             内层异常静默吞掉——进度是尽力而为的观测，绝不中断抓取主流程。"""
             if on_progress is None:
                 return
@@ -1558,10 +1583,15 @@ async def run_crawl(
             if now - _progress_last[0] < progress_interval:
                 return
             _progress_last[0] = now
+            # ✅ 详情阶段的分母。`total == 0` ⟺ **还没有分母**（枚举/准备阶段，或本源详情链接为空）
+            # —— 界面据此显示不定条，⛔ 别把它当成 0/0 的 100%。
+            d_total = int(_detail_prog["total"])
             try:
                 await on_progress({
                     "fetched": int(stats.get("fetched") or 0) if stats is not None else 0,
                     "produced": len(items),
+                    "detail_total": d_total,
+                    "detail_started": int(_detail_prog["started"]) if d_total else 0,
                 })
             except Exception:
                 pass
@@ -2396,6 +2426,11 @@ async def run_crawl(
             while _detail_idx < len(detail_urls):
                 u = detail_urls[_detail_idx]
                 _detail_idx += 1
+                # 🆕 进度镜像（2026-09-28）：`_detail_idx` 是详情阶段的**唯一**投递计数，
+                # 而 `_report_progress` 在**它被绑之前**就定义好了（见 `_detail_prog` 的注释）
+                # ⇒ 每自增一次就同步进那个可变容器。⚠️ 全仓只有这一处 `_detail_idx += 1`，
+                # 所以镜像点也只有一个，不会漂。
+                _detail_prog["started"] = _detail_idx
                 if u in seen_urls:
                     metrics.dedup_skip(source_id, tenant_id, "url")
                     continue
@@ -2728,6 +2763,12 @@ async def run_crawl(
             emit_log("INFO", f"详情 {processed}/{len(detail_urls)}: {u} content={len(text)}")
             return True
 
+        # 🆕 进度分母（2026-09-28）：**详情阶段开始的这一刻**才定得下来 —— 在此之前
+        # `detail_urls` 还在被枚举追加（列表页翻页 / sitemap / 整站递归的 `while queue`），
+        # 那一刻给出的「百分比」会因为分母增长而**倒退**。定在这里之后它不再变：
+        # 详情阶段自己不会往 `detail_urls` 里追加（全仓 `detail_urls.append` 只出现在上面
+        # 那几个枚举分支里）。⚠️ 若为空列表 → `total` 保持 0 → 界面显示不定条（如实）。
+        _detail_prog["total"] = len(detail_urls)
         # 详情阶段：「仅列表页渲染」时强制静态 + 拿回并发窗口（见 _window_for）。
         # 默认（render_scope="all"）两者恒等于实例口径 → 行为与历史逐字节一致。
         await _fetch_window("详情页", _detail_feed, _detail_consume, _detail_can_launch,

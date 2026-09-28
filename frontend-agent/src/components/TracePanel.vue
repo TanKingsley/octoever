@@ -146,10 +146,21 @@
             <!-- ⚠️ `class="tp-round"` 挂在 **`<details>` 自己身上**，⛔ 不是外面再套一个 div：
                  套了 div 的话 `.tp-round > summary` 全都匹配不到（summary 是 details 的孩子），
                  而那是一种**不报错的失效** —— 界面还是能用，只是折叠标记和排版静悄悄没了。 -->
-            <!-- 🔴 `rc0`~`rc4` 是**左边条的颜色档**（只给颜色，语义在 CSS 里）。
-                 取的是 `idx % 5`（**出现顺序**）而不是 `iter`：老数据 `iter` 是 null，
-                 而按顺序取色对它们一样成立。`max_iters` 默认 4 ⇒ 正常情况根本轮不到重复。 -->
-            <details v-for="g in t.groups" :key="g.key" class="tp-round" :class="'rc' + (g.idx % 5)" open>
+            <!-- 🔴 `rc0`~`rc7` 是**左边条的颜色档**（只给颜色，语义在 CSS 里）。
+                 取的是 `idx % 8`（**出现顺序**）而不是 `iter`：老数据 `iter` 是 null，
+                 而按顺序取色对它们一样成立。
+                 🔴 **这个 8 与 `agent_max_iters` 是耦合的**：`idx` 每段 +1 ⇒ **相邻两段
+                 必不同色**（真正的性质），只有相隔 8 段才撞色；而一条任务最多就这么几段
+                 （`iter` 跨恢复累计，上限就是 `agent_max_iters`）⇒ 抬那个预算时
+                 **必须同看这里与 CSS 的档数**。⚠️ `checks/trace_struct_check.js` 只钉
+                 「取模数 == CSS 档数」，钉不住「档数 >= 轮次上限」（前后端两个数）；
+                 后者在 `tests/test_agent_css_scale.py::test_轮次颜色档数_不少于轮次上限`。
+                 ⚠️ 2026-09-29 用户发现的旧洞：档数原为 5，而 `agent_max_iters` 已在
+                 v0.137.0（`6b5b3af`）由 5 抬到 8 ⇒ 跑满 8 轮时第 6/7/8 段会退回
+                 rc0/rc1/rc2 与前几段同色。当时那句注释写的是「`max_iters` 默认 4
+                 ⇒ 正常情况根本轮不到重复」—— 它在写下时是对的，抬档的人不会想到
+                 要去看前端一个 CSS 类的个数。 -->
+            <details v-for="g in t.groups" :key="g.key" class="tp-round" :class="'rc' + (g.idx % 8)" open>
               <!-- 默认 **open**：这一屏就是拿来逐条读 args 的，
                    默认收起等于每次进来都要先点开 N 下（"折叠"在这里是**给控制**，
                    不是"默认替你藏起来"）。 -->

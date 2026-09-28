@@ -676,7 +676,7 @@ export const useAppStore = defineStore('app', () => {
     } catch (e) { /* 旁路事实，失败不管 */ }
   }
 
-  /** 🆕「不等了，现在就继续」—— 只对 `waiting_event` 有效。
+  /** 🆕「跳过等待，继续」—— 只对 `waiting_event` 有效。
    *
    *  🔴 服务端走的是**与自动唤醒同一条路**（同一把 CAS），所以它没有"另一套语义"：
    *  成功即代表执行体已经接回去了。放行之后的采集状态记为**未知**，
@@ -684,6 +684,20 @@ export const useAppStore = defineStore('app', () => {
    *  🔴 它**不取消**那条采集任务（采集照跑完，数据落在采集侧）。 */
   async function skipWait(id) {
     const r = await api(`/api/v1/agent/tasks/${encodeURIComponent(id)}/skip-wait`,
+                        { method: 'POST', _silent: true })
+    return await r.json()
+  }
+
+  /** 🆕「终止采集」—— 停掉这条任务正在等的那条 crawl run（2026-09-28）。
+   *
+   *  🔴 它走的是**采集屏那个终止按钮的同一个函数**（`crawl.runner.request_signal`），
+   *  所以采集侧的收尾一样：已抓部分 `_persist_partial` 落库，终局 = `cancelled`。
+   *  ⚠️ 与「跳过等待，继续」方向相反：那个是**放弃等待**（采集照跑），这个是**停掉采集**
+   *  （对话立刻被唤醒，模型拿到的 outcome 是「已被终止」）。
+   *  🔴 服务端返回的是 `"stopping"`（已受理，引擎在下一个页边界才收手）——
+   *  调用方文案⛔ 不许说成"已终止"，状态由轮询回读。 */
+  async function stopAwaitedRun(id) {
+    const r = await api(`/api/v1/agent/tasks/${encodeURIComponent(id)}/await-stop`,
                         { method: 'POST', _silent: true })
     return await r.json()
   }
@@ -777,6 +791,7 @@ export const useAppStore = defineStore('app', () => {
            agentPrompt, promptSave, loadAgentPrompt, saveAgentPrompt, rollbackAgentPrompt,
            canConfigureExternal, pendingNewSkill, role, level, cfgSave,
            conversationId, loadConversation, newConversation,
-           listTasks, getTask, getTaskTrace, controlTask, skipWait, markViewed, decideTask, pollTask,
+           listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
+           decideTask, pollTask,
            forceLogin, t, api, bootstrap }
 })

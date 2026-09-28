@@ -22,7 +22,7 @@
 | `POST /agent/tasks/{id}/pause` · `/stop` | 🆕 请求暂停 / 终止（**202，不等执行体**） |
 | `POST /agent/tasks/{id}/resume` | 🆕 从断点恢复（幂等：并发只有一次 202，其余 409） |
 | `POST /agent/tasks/{id}/viewed` | 🆕 挂起唤醒批：对话屏的「在场」心跳（**唯一**写 `last_viewed_at` 的地方） |
-| `POST /agent/tasks/{id}/skip-wait` | 🆕 挂起唤醒批：「不等了，现在就继续」（复用唤醒路径，结果记「未知」） |
+| `POST /agent/tasks/{id}/skip-wait` | 🆕 挂起唤醒批：「跳过等待，继续」（复用唤醒路径，结果记「未知」） |
 | `POST /agent/tasks/{id}/decisions/{did}/approve` · `/reject` | 🆕 人工确认（HITL） |
 | `GET  /agent/config` | 🆕 工作台左栏的配置读面（勾选的知识库 + 工具停用表 + 记忆轮数） |
 | `PUT  /agent/config` | 🆕 工作台左栏的配置写面（**`admin`+**，B8） |
@@ -87,6 +87,7 @@ from ..agent import runner
 from ..agent.conversation_store import AgentConversationStore
 from ..agent.registry import ToolCtx
 from ..agent.task_store import (
+    AWAIT_KIND_CRAWL_RUN,
     CONTROL_PAUSE,
     CONTROL_STOP,
     STATUS_WAITING_EVENT,
@@ -109,9 +110,26 @@ from ..agent.tools import (
 # ⇒ 不会把爬虫的整条装配链拖进来（也不会踩 `api/__init__` 那个
 # partially-initialized 的坑）。
 from ..crawl.locks import distributed_lock
+
+# 🆕 实时采集进度 + 终止采集（2026-09-28）：「等待采集完成」的任务卡上那条百分比
+# 进度条，以及它旁边那个「终止采集」按钮。
+# ⚠️ 这一条比上面的 `distributed_lock` **重**（`crawl/runner.py` 会拖进 `.engine`）。
+# 仍然放在模块级，理由同样是「不会成环」——现查：`crawl.runner` 的传递闭包里
+# `octoever.api.*` 一个都没有（`api/routes_crawl.py` 早就把这条链拉起来了，
+# 本文件再 import 一次不新增任何加载成本）。
+from ..crawl.runner import get_run_progress, request_signal
+
+# 🔴 按租户取那条 run（⛔ 别绕过它直接按 id 调 `request_signal`）：`run_id` 是
+# **全局自增**的，不校验归属则本空间一个低权限用户就能停掉别的空间正在跑的采集
+# —— 这正是 `crawl/routes.py::stop_crawl_task` 那句 docstring 立下的纪律。
+from ..crawl.runs_store import get_run as _get_crawl_run
 from ..utils.module_gate import require_module
 from ..utils.tracing import trace_context
 from .deps import get_tenant
+
+# 🔴 与采集屏同一个角色门（`editor`）：这是**同一件事**（停掉一条 crawl run），
+# 两处门不一样 = 同一动作有两个口径，而其中一个必然先漂。
+from .routes_extraction_utils import _require_role
 from .schemas import (
     AgentConfigRequest,
     AgentPromptRequest,
@@ -399,6 +417,7 @@ async def get_agent_config(request: Request):
     from ..config import settings
     from ..utils.agent_config_store import MAX_CONTEXT_TURNS, MAX_KB_IDS, MIN_CONTEXT_TURNS
     from ..utils.doc_store import owned_kb_ids
+
     # 🔴 直接调 `mcp_ext_disabled_skills` 就**已经是"同一次读"** ——
     # 它正是 `loader.external_specs` 自己调的那个函数（同一个 45s TTL 缓存），
     # ⇒ 不需要像 `disabled_builtins` 那样再包一层别名（那个别名存在是因为
@@ -1075,6 +1094,44 @@ def _require_task(request: Request, task_id: str) -> dict:
     return row
 
 
+def _with_await_progress(row: dict) -> dict:
+    """给「在等采集」的任务行附上那条 run 的**实时**进度（2026-09-28）。
+
+    🔴 **读时现算、不入库**，与 `replayable`（`:1109` 那段）同一纪律：这一位只决定卡片上
+    那条进度条，`agent_tasks` 没有对应的列，为它加一列 + 一次迁移不值得；更要紧的是它是
+    **本进程**的实况（`crawl/runner._run_state`），落库只会造出一个会过期的假事实。
+
+    ⚠️ **只有「在等采集」这一档会拿到这个键** —— 其余行是**没有这个键**（不是 `None`），
+    前端据此区分「这张卡压根不该画进度条」。
+
+    🔴 三个落点分得很开，前端三档文案，⛔ 别合并：
+      · **没有这个键** —— 不是等待期 / 不在等采集 / 拿不到实况；
+      · `{"total": 0, "started": 0}` —— run 确实在跑，但**还没进详情阶段**（枚举/准备）：
+        如实说「还没有分母」⇒ 不定条。⛔ 别算成 0/0 = 100%，也别算成 0%；
+      · `total > 0` —— 真百分比。
+
+    ⛔ 拿不到实况时（采集已收尾 / 这条 run 由**另一个副本**执行 ⇒ `get_run_progress` 回
+    `None`）**什么都不加**：宁可退回不定条，也不要凭空造一个 0%（那会在界面上写出一句
+    「刚开始抓」的假话，而事实是「本地根本不知道」）。
+    """
+    if str(row.get("status") or "") != STATUS_WAITING_EVENT:
+        return row
+    if str(row.get("await_kind") or "") != AWAIT_KIND_CRAWL_RUN:
+        return row
+    ref = str(row.get("await_ref") or "")
+    # `await_ref` 是 crawl run_id 的十进制串。存量行/被写坏的行认不出来就什么都不加 ——
+    # fail-quiet：进度条不是这张卡的必需内容，为它抛 500 才是真的伤。
+    if not ref.isdigit():
+        return row
+    p = get_run_progress(int(ref))
+    if not p:
+        return row
+    total = int(p.get("detail_total") or 0)
+    row["await_progress"] = {"total": total,
+                             "started": int(p.get("detail_started") or 0) if total > 0 else 0}
+    return row
+
+
 @router.get("/tasks", dependencies=_GATE)
 async def list_tasks(request: Request):
     """**非终态**的任务，最近在前 —— 前端刷新后据此找回「还在跑的那个」。
@@ -1087,7 +1144,7 @@ async def list_tasks(request: Request):
     在这个量级上「翻页」是没有用户的功能；真到了需要翻页的规模，
     正确的做法是把筛选条件下推到 SQL，而不是加一个 `offset`。
     """
-    rows = _task_store(request).active()
+    rows = [_with_await_progress(r) for r in _task_store(request).active()]
     return {"tasks": rows, "count": len(rows)}
 
 
@@ -1124,7 +1181,9 @@ async def get_task(task_id: str, request: Request):
          "replayable": tool_replayable(str(d.get("tool") or ""))}
         for d in decisions
     ]
-    return row
+    # 🆕 等待期的实时采集进度（见 `_with_await_progress`）。与 `replayable` 同属
+    # 「读时现算的派生位」，故摆在同一个收尾位置。
+    return _with_await_progress(row)
 
 
 @router.get("/tasks/{task_id}/trace", dependencies=_GATE)
@@ -1335,7 +1394,7 @@ async def resume_task(task_id: str, request: Request):
         raise HTTPException(
             status_code=409,
             detail="任务正在等待采集完成，采集结束后会自动继续；"
-                   "也可以点「不等了，现在就继续」立刻接着跑（采集状态会记为未知）。")
+                   "也可以点「跳过等待，继续」立刻接着跑（采集状态会记为未知）。")
     outcome = await runner.begin_resume(
         _resume_job(request, row), task_id, lambda _e: None, lock=distributed_lock)
     if outcome == "started":
@@ -1346,7 +1405,7 @@ async def resume_task(task_id: str, request: Request):
 
 @router.post("/tasks/{task_id}/skip-wait", status_code=202, dependencies=_GATE)
 async def skip_wait(task_id: str, request: Request):
-    """「不等了，现在就继续」—— 把一条 `waiting_event` 的任务**立刻**放行。
+    """「跳过等待，继续」—— 把一条 `waiting_event` 的任务**立刻**放行。
 
     ## 🔴 走的是**同一条唤醒路径**，不是另造一条
 
@@ -1356,7 +1415,7 @@ async def skip_wait(task_id: str, request: Request):
     是一件事，唯一的差别是注入给模型的那段正文（`outcome`）。
     ⛔ 另造一条放行路径 = 两套并发语义、两处要各自防重，而它们必然漂开。
 
-    ⇒ 于是并发也免费正确：用户点「不等了」的同一瞬间采集刚好跑完、收敛器也醒了它
+    ⇒ 于是并发也免费正确：用户点「跳过等待，继续」的同一瞬间采集刚好跑完、收敛器也醒了它
     —— `claim_awaited` 只有一个赢家，输的那个什么都不做（前端拿到 409，
     而任务已经在跑了，刷新即可）。
 
@@ -1404,12 +1463,79 @@ async def skip_wait(task_id: str, request: Request):
     # ⛔ 也**别把这句原样写成那个抑制标记**：ruff 是在整行里认标记的，
     # 注释正文里出现它会被判成「无效抑制标记」而报警告（本行就是这么踩的）。
     except Exception as e:
-        logger.warning(f"[agent] 「不等了」接执行体异常（任务 {task_id}）：{e}")
+        logger.warning(f"[agent] 「跳过等待，继续」接执行体异常（任务 {task_id}）：{e}")
         raise HTTPException(status_code=503, detail="继续失败，请稍后重试") from e
     if outcome == "started":
         return {"status": outcome, "task_id": task_id}
     raise HTTPException(status_code=409,
                         detail=_RESUME_DETAIL.get(outcome, "任务已不在等待中"))
+
+
+@router.post("/tasks/{task_id}/await-stop", status_code=202, dependencies=_GATE)
+async def await_stop(task_id: str, request: Request):
+    """「终止采集」—— 把这张卡正在等的那条 crawl run 收手（2026-09-28 用户报障）。
+
+    ## 为什么会有这个端点（上一批刻意没做，这版改了主意）
+
+    「跳过等待，继续」与「终止」都**只动这条对话**：前者让它带着「状态未知」继续，后者直接
+    结束它。两者都不碰采集 —— 于是界面上唯一的停采集入口在**采集屏**，而卡片上那句
+    「要停它请到『爬虫采集』→ 任务历史…」长得让用户读不下去（用户原话：
+    「挤压在一坨不够直观」）。上一批不做的理由是「`agent/` 够不着 crawl」（AST 闸门），
+    **那条理由只对 `agent/` 成立**：闸门管的是 `src/octoever/agent/*.py`，而本文件
+    （路由层）早就在 import crawl 了。所以真身只是**没接线**，不是接不上。
+
+    ## 🔴 为什么只有「终止」、没有「暂停」
+
+    采集侧的 `paused` **刻意不是终局**（`agent/awaiter.py::_CRAWL_TERMINAL` 逐字写着
+    「爬虫的『任务暂停』可再继续 ⇒ 不是终局，由 deadline 兜底」）。⇒ 若在这张卡上给
+    一个「暂停采集」，用户点完会看到采集停了、对话**还在「等待采集完成」**，一直耗到
+    15 分钟超期（`agent_await_deadline_s`）。那比不给按钮更坏。
+    `cancelled` 是终局 ⇒ 收手的同时对话立刻被唤醒，拿到的 outcome 是「已被终止」，
+    模型据此如实往下说。**两件事在同一个动作里收口，这才是这张卡该给的键。**
+
+    ## 用的是采集侧**同一套机制**，⛔ 不是另造一条
+
+    `request_signal(run_id, "stop")` = 采集屏那个终止按钮调的函数（协作式收手 →
+    页边界 `CrawlCancelled` → `_persist_partial` 保住已抓部分 → 终局 `cancelled`）。
+    没有第二条路径，也就没有第二套并发语义。
+
+    ## 状态码
+
+    404 —— 任务不在作用域内 / 那条 run 不在本空间；
+    409 —— 任务已不在等采集（自己醒了、或用户刚点过「跳过等待，继续」）/ 那条 run 不在本进程
+    （多副本或崩溃残留行，文案逐字沿用采集侧那句）。
+    """
+    _require_role(request, "editor")
+    row = _require_task(request, task_id)
+    # ⚠️ 两个条件都要判：`await_kind` 可以不是 `crawl_run`（将来会有别的等待对象，
+    # 那时「终止采集」就是个假按钮）。`await_ref` 同样只许取自**行里**。
+    if (str(row.get("status") or "") != STATUS_WAITING_EVENT
+            or str(row.get("await_kind") or "") != AWAIT_KIND_CRAWL_RUN):
+        raise HTTPException(status_code=409, detail="任务当前不在等采集")
+    ref = str(row.get("await_ref") or "")
+    if not ref.isdigit():
+        # 存量行 / 被写坏的行。**不猜**：猜错就是停掉别人一条无关的采集。
+        raise HTTPException(status_code=409, detail="这条任务没记下它在等哪个采集任务")
+    run_id = int(ref)
+
+    run = _get_crawl_run(get_tenant(request), run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="那条采集任务不在本空间或已不存在")
+
+    if not await request_signal(run_id, "stop"):
+        # 逐字沿用采集侧 `_request_signal_or_409` 的两档判据：行是 running 但本进程
+        # 没信号 = 由**其它实例**在跑（跨进程收手暂不支持）；否则就是它其实没在跑。
+        if (run.get("status") or "") == "running":
+            raise HTTPException(
+                status_code=409,
+                detail="该采集任务正由其它服务实例执行，当前实例无法终止"
+                       "（多副本部署暂不支持跨进程收手）；请到任务所在实例操作，或等本轮跑完")
+        raise HTTPException(status_code=409, detail="那条采集任务已不在运行中")
+
+    logger.info(f"[agent] 用户终止了任务 {task_id} 正在等的采集 run_id={run_id}")
+    # 返回 "stopping"（⛔ 不是 "stopped"）：与采集侧同口径 —— 信号已受理，引擎在
+    # 下一个页边界才收手。任务卡的状态由外层轮询回读，⛔ 前端不许本地推断成已终止。
+    return {"status": "stopping", "run_id": run_id, "task_id": task_id}
 
 
 async def _decide(request: Request, task_id: str, decision_id: str, *, approve: bool) -> dict:

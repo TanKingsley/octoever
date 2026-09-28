@@ -97,16 +97,41 @@ def get_run_state(source_id: str) -> dict:
 
 
 def get_run_progress(run_id: int) -> dict | None:
-    """运行中任务行的实时进度（fetched / produced）。
+    """运行中任务行的实时进度（fetched / produced / detail_total / detail_started）。
 
     引擎 on_progress 每抓一页节流同步进 _run_state（runner 进程内），DB 的 fetched/produced
     只在收尾 finish_run 回写 —— 路由对 running 行用它做 live 覆盖。非 running / 未知 → None。
+
+    🆕 `detail_total` / `detail_started`（2026-09-28）：详情阶段的分母与已投递数，**只有**
+    详情阶段有值（`detail_total == 0` ⟺ 还在枚举/准备，还没有分母）。智能调度那条「等待采集
+    完成」的百分比进度条就吃这一对 —— 它读的是**本进程**的实况，所以：① 非 running / 采集
+    已收尾 / 这条 run 由**另一个副本**执行 ⇒ `None`，界面如实退回不定条（⛔ 别回落成 0%）。
     """
     for st in _run_state.values():
         if st.get("run_id") == run_id and st.get("running"):
             return {"fetched": int(st.get("fetched") or 0),
-                    "produced": int(st.get("produced") or 0)}
+                    "produced": int(st.get("produced") or 0),
+                    "detail_total": int(st.get("detail_total") or 0),
+                    "detail_started": int(st.get("detail_started") or 0)}
     return None
+
+
+async def _push_run_progress(source_id: str, p: dict) -> None:
+    """引擎 `on_progress` 的落点：把实况写进进程内 `_run_state`。
+
+    🔴 **与 `get_run_progress` 是一对，摆在紧邻处**（键名必须成对 —— 2026-09-28 加
+    `detail_*` 时这条链上本来没有任何用例，「写点漏了一个键」当时是全绿的）。
+    ⚠️ 同一 task 内单线程执行，无需额外加锁。
+    ⚠️ **两个 `detail_*` 键原样透传 `0`**：`0` 在这里是**有意义的值**（= 还没进详情阶段
+    ⇒ 还没有分母），⛔ 别写成 `or None`、也别改成「非零才写这一键」—— 那会让「枚举期」
+    与「拿不到实况」在界面上同形，而它们该说的话不同（详见 `get_run_progress` 的 docstring）。
+    """
+    cur = _run_state.get(source_id)
+    if cur and cur.get("running"):
+        cur["fetched"] = int(p.get("fetched") or 0)
+        cur["produced"] = int(p.get("produced") or 0)
+        cur["detail_total"] = int(p.get("detail_total") or 0)
+        cur["detail_started"] = int(p.get("detail_started") or 0)
 
 
 def is_running(source_id: str) -> bool:
@@ -495,20 +520,17 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             # B 轮唯一 merge 点：已归属源 → 站点 access 覆盖传输字段 + UA（会话凭据留源级）。
             # 只喂 run_crawl；record_run/persist/quality/alerts 仍用原存储 source（快照不烘焙站点档）。
             run_source = effective_source(source, tenant_id)
-            # 实时进度回传：引擎每抓一页节流同步进进程内运行态（fetched/produced）。
-            # 同一 task 内单线程执行，无需额外加锁；路由侧 get_run_progress 读取后对 running
-            # 任务行做 live 覆盖 → 任务页 / 驾驶舱 3s 轮询即见实况（DB 行只在收尾回写）。
-            async def _push_progress(p: dict) -> None:
-                cur = _run_state.get(sid)
-                if cur and cur.get("running"):
-                    cur["fetched"] = int(p.get("fetched") or 0)
-                    cur["produced"] = int(p.get("produced") or 0)
+            # 实时进度回传：引擎每抓一页节流同步进进程内运行态（fetched/produced/detail_*）。
+            # 落点抽成了模块级 `_push_run_progress`（与读者 `get_run_progress` 并排），
+            # 这样「写入的键」与「读出的键」能在一个用例里对着断言 —— 这条链此前没有用例。
+            # 路由侧读取后对 running 任务行做 live 覆盖 → 任务页 / 驾驶舱 3s 轮询即见实况
+            # （DB 行只在收尾回写）。
             items = await run_crawl(run_source, emit_log=emit, tenant_id=tenant_id,
                                     fetch_limit=fetch_limit, stats=stats,
                                     cancel_event=cancel_event, fetch_budget=fetch_budget,
                                     seen_baseline=seen_baseline if incremental else None,
                                     seen_out=newly_seen if incremental else None,
-                                    on_progress=_push_progress)
+                                    on_progress=lambda p: _push_run_progress(sid, p))
             failed_urls = stats.get("failed_urls", [])
             try:
                 await record_run(source, stats, emit_log=emit, tenant_id=tenant_id)

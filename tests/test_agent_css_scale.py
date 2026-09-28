@@ -173,6 +173,191 @@ def test_装饰只留品牌渐变():
         assert "var(--grad-brand)" in m.group(1), f"{sel} 没走 --grad-brand（又散出第二份渐变）"
 
 
+def test_强调只给在飞与审批的三档():
+    """任务卡的"显眼程度"是一条**设计决定**，不是随手加的色 —— 所以它要有断言。
+
+    2026-09-28（用户：「等待审批或者运行过程中的提示卡片…目前只有左边栏有个色块，
+    能不能显目一些，但是又不突兀」）把强调从"只有左色条"扩到三处：**色条加粗 +
+    整圈描边 + 状态胶囊实心**。这条钉的就是"扩到了哪几档、扩在哪几处"。
+
+    ⛔ **判据不是"有没有颜色"**（色条一直都在，那种断言永远绿），而是三个**边界**：
+      · `done` / `failed` / `paused` 必须保持**中性描边** —— 一屏多张卡里它们不需要人
+        动手，给它们也上色就是把这批改动刻意避开的"红黄绿混战"请回来；
+      · `hitl`（审批）跟着走，但**只走描边**：琥珀色**没有**一对已验证的反白字
+        （全 css 目录里 `--c-on-warning/-success/-danger/-info` 一个都不存在），
+        所以它的胶囊不许实心化；
+      · `running` / `waiting` 的胶囊走 `--c-on-accent` on `--c-accent` —— 这一对是
+        `test_对比度_文字_token_达_AA` 九对里的第三行，实心化不许换成别的色对。
+
+    🔴 还有一条**静默**的：实心胶囊里的 `.tk-spin` 若不同步换色，转圈就**看不见**了
+    （它的 `border-top-color` 就是 `--c-accent`，压在实心主色上只剩一个静止的空圆环，
+    看起来像卡住）—— 这类"改了一处、另一处悄悄失效"正是本仓要拦的形状。
+
+    变异：① 删掉"在飞"那条里的 `border-color:`（只剩色条）⇒ 红；
+          ② 把两处 `border-left-color` 挪到 `border-color` **之前**（简写会把它刷掉）⇒ 红；
+          ③ `.tk-chip.running,.tk-chip.waiting` 改回 `--c-accent-light` ⇒ 红；
+          ④ 删掉 `.tk-chip.running .tk-spin…` 那条 ⇒ 红；
+          ⑤ 把 `.tk-card.st-done` 也加进整圈描边那条 ⇒ 红（中性档被染色）；
+          ⑥ 把 `.tk-chip.hitl` 并进实心化那条 ⇒ 红。
+    """
+    css = _css()
+
+    def body(sel: str) -> str:
+        m = re.search(rf"{re.escape(sel)}\{{([^}}]*)\}}", css)
+        assert m, f"{sel} 这条规则没了（花括号被打断会让这条静默跳过）"
+        return m.group(1)
+
+    for sel, hue in ((".tk-card.st-running,.tk-card.st-waiting", "--c-accent"),
+                     (".tk-card.st-hitl", "--c-warning")):
+        b = body(sel)
+        assert "border-left-width:4px" in b, f"{sel} 的色条没加粗：{b}"
+        assert f"color-mix(in srgb,var({hue}) " in b, f"{sel} 没有整圈描边：{b}"
+        assert f"border-left-color:var({hue})" in b, f"{sel} 的色条不再走 {hue}：{b}"
+        # 🔴 顺序是硬的：`border-color` 是**四边简写**，写在后面会把左边那条刷掉。
+        assert b.index("border-color:") < b.index("border-left-color:"), (
+            f"{sel} 里 `border-color` 简写在 `border-left-color` 之后 ⇒ 色条被刷成混色（静默变淡）")
+
+    # 中性档：一个都不许有整圈描边
+    for sel in (".tk-card.st-done", ".tk-card.st-failed",
+                ".tk-card.st-paused", ".tk-card.st-pausing,.tk-card.st-stopping"):
+        b = body(sel)
+        assert "border-color" not in b.replace("border-left-color", ""), \
+            f"{sel} 是被刻意留成中性的档，别给它上描边：{b}"
+
+    chip = body(".tk-chip.running,.tk-chip.waiting")
+    assert "background:var(--c-accent)" in chip and "color:var(--c-on-accent)" in chip, \
+        f"「在飞」两档的胶囊不是实心主色：{chip}"
+    assert "--c-accent-light" not in chip, "实心胶囊又退回浅底了（强调等于没做）"
+    # ⚠️ `--c-warning-light`/`--c-warning-text` 是审批档的，不许它跟着实心化
+    hitl_chip = body(".tk-chip.hitl")
+    assert "background:var(--c-accent)" not in hitl_chip, \
+        f"审批档被并进实心化 ⇒ 琥珀底配反白字（对比度会掉到 2.65:1）：{hitl_chip}"
+    spin = body(".tk-chip.running .tk-spin,.tk-chip.waiting .tk-spin")
+    assert "border-top-color:var(--c-on-accent)" in spin, \
+        f"实心胶囊里的转圈没换色 ⇒ 它压在实心主色上**看不见**了：{spin}"
+
+    # ⛔ CSS 写对了**不等于挂得上**：`.st-*` 与胶囊的类名都是 `state.key` 拼出来的
+    #    （`TaskCard.vue` 的 `:class`）。把某个 `key:` 改名 ⇒ 上面全部照绿，而卡上一滴
+    #    颜色都没有 —— 「选择器静默不匹配而构建全绿」正是本仓写进 `checks/` 的形状。
+    src = (_REPO / "frontend-agent" / "src" / "components" / "TaskCard.vue").read_text(encoding="utf-8")
+    assert 'class="tk-card" :class="[`st-${state.key}`' in src, \
+        "任务卡的类名不再是 `st-${state.key}` ⇒ 上面那些 `.st-*` 规则全部挂不上"
+    for k in ("running", "waiting", "hitl"):
+        assert f"key: '{k}'" in src, \
+            f"`TaskCard.vue` 的状态表里没有 `key: '{k}'` ⇒ `.st-{k}` / `.tk-chip.{k}` 挂不上"
+
+
+def test_采集进度条的两个档位不共用一个形状():
+    """「等待采集完成」那条进度条（2026-09-28）—— 钉的是**两个档位长得不一样**。
+
+    用户原话：「目前爬虫的进度能同步到调度这边吗？…**不要数字，显示百分比**是不是更好呢」。
+    文案与判据归 `TaskCard.vue`（`frontend-agent/checks/taskcard_await_progress_check.js`
+    守三档语义），这条只管**画出来的形状**：
+
+      · 有分母 ⇒ 条按比例填（宽度由内联绑定给，见下）；
+      · **没有分母** ⇒ `.indet` 来回流动。
+
+    🔴 三条**静默**的坏法，各自都会被一条断言拦住：
+      1. **填充条自己在 CSS 里定宽**（`width:`）⇒ 内联绑定的百分比被盖掉，条**永远不动**，
+         而"有宽度、有颜色"看起来完全正常；
+      2. **不定档忘了 animation** ⇒ 它就是一个静止的短块，比转圈更像"卡住了"
+         （正是加这条进度条要解决的问题）；
+      3. **百分比数字画到填充条上** ⇒ 那是 11px 的 `--c-text-muted` 压在 `--c-accent` 上，
+         而全仓**没有**一对已验证的「accent 底 + 小字」token —— 这正是同一天卡片描边那批
+         否掉"整块染底"的同一条理由（闸门 `test_对比度_文字_token_达_AA` 只看 token 对，
+         **看不见**这类"把字摆到某个 token 底上"的算式）。
+
+    ⚠️ 与 `test_强调只给在飞与审批的三档` 一样，最后要回 `TaskCard.vue` 核类名 ——
+    CSS 写对了不等于挂得上（`indet` 是个**绑定出来的**类名，改个字母就静默不匹配）。
+
+    变异：**逐条在文件末尾的 `MUTATIONS` 里**（B1~B8，都由 `scripts/mutate.py` 跑）——
+          填充条自带宽度 / 删不定档 / 删 keyframes / 填充条加字色 / 不定档改 margin /
+          轨道不裁切 / 百分比改 secondary / `TaskCard.vue` 里把 `indet` 改名，八条全红。
+    """
+    css = _css()
+
+    def body(sel: str) -> str:
+        m = re.search(rf"{re.escape(sel)}\{{([^}}]*)\}}", css)
+        assert m, f"{sel} 这条规则没了（花括号被打断会让这条静默跳过）"
+        return m.group(1)
+
+    bar = body(".tk-prog-bar")
+    assert "background:var(--c-border)" in bar, f"轨道不是走的 token：{bar}"
+    assert "overflow:hidden" in bar, f"轨道没裁切 ⇒ 流动的条会跑到条外面：{bar}"
+
+    fill = body(".tk-prog-fill")
+    # 🔴 宽度只能来自行内绑定（`progress.pct + '%'`）。CSS 里再写一条就把它盖住了。
+    assert "width:" not in fill, (
+        f"填充条在 CSS 里自带了宽度 ⇒ 行内绑定的百分比被盖掉，条永远不动：{fill}")
+    assert "background:var(--c-accent)" in fill, f"填充条不走主色 token：{fill}"
+    assert "color:" not in fill, (
+        f"填充条上摆了文字色 ⇒ 迟早有人把百分比数字画上去，而 accent 底 + 小字无验证色对：{fill}")
+
+    indet = body(".tk-prog-fill.indet")
+    assert "animation:tk-indet" in indet, (
+        f"不定档没有动画 ⇒ 它是个静止的短块，读起来就是「卡住了」：{indet}")
+    # 用 transform 平移，⛔ 不是 margin-left（那是每帧一次布局）
+    assert "margin-left" not in indet, f"流动用 margin 做 ⇒ 每帧一次布局：{indet}"
+    assert re.search(r"@keyframes\s+tk-indet\s*\{", css), "`@keyframes tk-indet` 没了 ⇒ 动画不成立"
+
+    # 数字（百分比）只活在 `.tk-prog-t` 里，且必须走 token
+    t = body(".tk-prog-t")
+    assert "color:var(--c-text-muted)" in t, f"百分比文案没走 token：{t}"
+
+    # ⛔ 类名是**绑定出来**的（`:class="{ indet: … }"` 与 `class="tk-prog-fill"`），
+    #    改名 ⇒ 上面全绿而屏幕上什么都没有。
+    src = (_REPO / "frontend-agent" / "src" / "components" / "TaskCard.vue").read_text(encoding="utf-8")
+    assert 'class="tk-prog"' in src and 'class="tk-prog-bar"' in src, \
+        "`.tk-prog` / `.tk-prog-bar` 两个类名与 CSS 对不上 ⇒ 规则挂不上"
+    assert 'class="tk-prog-fill"' in src and "indet: progress.pct === null" in src, \
+        "`.tk-prog-fill` 的 `indet` 类不再由 `progress.pct === null` 绑出 ⇒ 不定档永远不生效"
+
+
+def test_轮次颜色档数_不少于轮次上限():
+    """Trace 面板「第 N 轮」那条彩色左边条的**档数**必须 ≥ `agent_max_iters`。
+
+    ### 为什么要有这条（2026-09-29 用户发现）
+
+    `TracePanel.vue` 里写的是 `:class="'rc' + (g.idx % N)"` —— 颜色按**出现顺序**
+    取模，`idx` 每段 +1，所以**相邻两段必不同色**；只有**相隔 N 段**的两段才撞色。
+    而一条任务能出现多少段，上限**就是轮次上限**（`iter` 是**跨恢复累计**的，
+    `config.py` 那段写了）⇒ `N >= agent_max_iters` 才保证一条任务内没有两段同色
+    （8 档时 5 色也不够：第 6/7/8 段会退回 rc0/rc1/rc2）。
+
+    🔴 这条耦合**真的断过一次**：注释里原本写着「`max_iters` 默认 4 ⇒ 正常情况根本
+    轮不到重复」（写于 `3e9ad3c`，当时默认值确实是 4），而 v0.137.0（`6b5b3af`）把
+    `agent_max_iters` 由 5 抬到 8 —— 抬档的人**不会**想到要去看前端一个 CSS 类的个数。
+    5 档时"重复"在数学上不可能（最多 5 段），8 档之后第一次成为可能。
+
+    ⚠️ 已有闸门**盖不住它**：`frontend-agent/checks/trace_struct_check.js` 钉的是
+    「取模数 == CSS 里的档数」（两边一起改就全绿），钉不住「档数 >= 轮次上限」——
+    那两个数一个在前端模板、一个在后端配置，只有这条能同时看到它们。
+
+    变异（文件末尾 `MUTATIONS`，**成对**，各打一条断言）：
+      · **B17** 前后端**一起**退回 5 档 ⇒ 一致那条仍过，红的只能是「档数 >= 上限」；
+      · **B18** 只删 CSS 那三档、模板仍取模 8 ⇒ 红的是一致那条。
+    """
+    from octoever.config import settings
+
+    src = (_REPO / "frontend-agent" / "src" / "components" / "TracePanel.vue").read_text(
+        encoding="utf-8")
+    # 与 js 侧那条检查同一条判据（`['"]rc['"] + … % N`）：⛔ 别按 `idx % ` 找 ——
+    # 那样会把注释里举的例子一起匹配上，于是"源码改回 5"反而可能被注释里的 8 蒙混过关。
+    m = re.search(r"""['"]rc['"]\s*\+[^%]*%\s*(\d+)""", src)
+    assert m, "TracePanel.vue 里找不到颜色档的取模表达式 `'rc' + (… % N)`"
+    n = int(m.group(1))
+
+    defined = len(re.findall(r"\.trace-panel \.tp-round\.rc\d+\{", _css()))
+    assert n == defined, (
+        f"取模数 {n} != CSS 里的档数 {defined} ⇒ 要么有档永远取不到，要么有色值取不到"
+        "（两边必须一起改；js 侧 `trace_struct_check.js` 也钉这一条）")
+
+    cap = settings.agent_max_iters
+    assert n >= cap, (
+        f"颜色档只有 {n} 档，而轮次上限是 {cap} ⇒ 一条任务跑满时第 {n + 1} 段会退回 rc0，"
+        f"与第 1 段同色。抬 `agent_max_iters` 时请同看 `TracePanel.vue` 与 `agent.css`")
+
+
 def test_文字色只准走_token_或白():
     """`color:` 的字面量**只准是 `#fff`**（白字配主色底，两个主题下都对）。
 
@@ -283,6 +468,172 @@ _AA_对 = (
 )
 
 
+def _hex3(h: str) -> tuple[int, int, int]:
+    h = h.lstrip("#")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def _resolve(token: str, *blocks: str) -> str | None:
+    """按 `blocks` 的**顺序**找这个 token 的**实际颜色**，解成 `#rrggbb`；解不出返回 None。
+
+    🔴 为什么非解不可：深色块的 `--c-danger-light` / `--c-warning-light` 是
+    `color-mix(in srgb, … 16%, --c-surface)`，而 `_blocks()` **只收纯 hex** ⇒
+    "拿不到值就跳过"会让断言在最该管的那一半主题上**静默失效**。
+    `color-mix(in srgb, A p%, B)` 按 CSS 定义 = 在 sRGB（即编码后的）分量上线性插值。
+
+    🔴 **`blocks` 是个列表、不是一个块**，这正是本函数存在的第二个理由：深色块只覆盖
+    一部分 token（`--c-danger` 本身就没被覆盖）⇒ 被混进去的那个 token 要**回落到 `:root`**。
+    传单块的话 `--c-danger-light` 会解不出来，而那种失败长得像"这个 token 不存在"。
+
+    ⚠️ **两种写法必须"逐块"试完，⛔ 不能"按写法分两轮"**：先全表找 hex、再全表找
+    `color-mix` 的话，深色的 `--c-warning-light` 会在**深色块被跳过**的情况下命中 `:root`
+    里那个浅色的 `#fffbeb` —— 于是"深色主题"那一轮其实拿浅色值在算，
+    两种写法都"有值"、断言看着是绿的，**而深色那一半从来没被测过**。
+    （2026-09-28 正是变异 B12「只动深色块」把这条打出来的。）
+    """
+    for raw in blocks:
+        m = re.search(rf"{token}:\s*(#[0-9a-fA-F]{{6}})\s*;", raw)
+        if m:
+            return m.group(1).lower()
+        # ⚠️ 被混的 token 在深色块里是**包着 `var()` 的**（`color-mix(in srgb, var(--c-danger)
+        #    16%, var(--c-surface))`）⇒ 正则必须容下那层壳，⛔ 别只写裸 token 名。
+        m = re.search(
+            rf"{token}:\s*color-mix\(in srgb,\s*(?:var\()?(--[\w-]+)\)?\s+"
+            r"(\d+)%,\s*(?:var\()?(--[\w-]+)\)?\s*\)", raw)
+        if not m:
+            continue
+        a, b = _resolve(m.group(1), *blocks), _resolve(m.group(3), *blocks)
+        if not a or not b:
+            return None
+        p, ca, cb = int(m.group(2)), _hex3(a), _hex3(b)
+        r, g, bl = (round(ca[i] * p / 100 + cb[i] * (1 - p / 100)) for i in range(3))
+        return f"#{r:02x}{g:02x}{bl:02x}"
+    return None
+
+
+# 等待采集那三颗键的 hover 填充（2026-09-28 用户：「三个按钮 hover 时能不能加点不一样的
+# 颜色填充呢」）。三档色相按**语义**分：往前走（蓝）/ 停掉采集（红）/ 离开对话（琥珀）。
+_三档hover = (
+    (".tk-btn.go:hover:not(:disabled)", "go", "--c-accent", "--c-accent-light", "往前走"),
+    (".tk-btn.danger:hover:not(:disabled)", "danger", "--c-danger-text", "--c-danger-light", "停掉采集"),
+    (".tk-btn.leave:hover:not(:disabled)", "leave", "--c-warning-text", "--c-warning-light", "离开对话"),
+)
+
+
+def test_三颗键的_hover_填充各自达_AA():
+    """三档 hover 填充：**规则在、色对是那一对、三档互不相同、且在两个主题下都 ≥4.5:1**。
+
+    🔴 为什么这条非有不可（本仓 2026-09-28 记下的第 22 条陷阱）：`test_对比度_文字_token_达_AA`
+    只看那**九对固定 token**，**看不到"某个底色 + 某个字色被摆到一起"这件事** ——
+    于是给按钮加填充是个闸门看不见的动作，配错色（例如沿用 `--c-danger` 当字色）会静默破 AA。
+    这里补的正是那一刀：**底色 × 字色是现配现算的**。
+
+    ⚠️ 深色那两个浅底 token 是 `color-mix` ⇒ 由 `_resolve` 现解（`_blocks()` 看不见它们）。
+    ⛔ 三档"互不相同"那条不是洁癖：只改底色不改字色的那种撞法**对比度依然达标**
+    （实测 `#fbbf24` 压 `--c-danger-light` 有 8.56:1），只有这条抓得到。
+
+    变异：① `.tk-btn.leave:hover` 的底改成 `--c-danger-light`（琥珀档没了）⇒ 红；
+          ② `.tk-btn.danger:hover` 的字色改回 `--c-danger`（浅色 3.44:1）⇒ 红；
+          ③ 删掉 `.tk-btn.go:hover` 那条（三颗键里少一档色）⇒ 红；
+          ④ 深色块 `--c-warning-light` 的 16% 改成 60%（深色下琥珀底变亮，2.79:1）⇒ 红。
+    """
+    css = _css()
+    raw_blocks = [re.search(r":root\s*\{(.*?)\}", css, re.DOTALL).group(1),
+                  re.search(r'\[data-theme="dark"\]\s*\{(.*?)\}', css, re.DOTALL).group(1)]
+
+    seen_bg: dict[str, str] = {}
+    for sel, tier, fg_tok, bg_tok, what in _三档hover:
+        m = re.search(rf"{re.escape(sel)}\{{([^}}]*)\}}", css)
+        assert m, f"{sel} 这条规则没了（{tier} 档 = {what}）—— 花括号被打断也会让这条静默跳过"
+        body = m.group(1)
+        assert f"background:var({bg_tok})" in body, f"{tier} 档的底色必须是 {bg_tok}：{body}"
+        assert f"color:var({fg_tok})" in body, (
+            f"{tier} 档的字色必须是 {fg_tok}（⛔ 加底之后 `--c-danger`/`--c-warning` "
+            f"这类**纯色**当字压浅底只有 3.44:1）—— 实得：{body}")
+
+        #  ⚠️ 深色那一轮是 **(深色块, :root)** —— 顺序不能反：反了就会先在 `:root` 命中浅色值，
+        #     于是"深色"这一轮其实拿浅色在算（**看着绿、深色从没被测**）。
+        #     `:root` 必须在后面兜底，因为深色块只覆盖一部分 token（见 `_resolve`）。
+        for theme, blocks in zip(("浅色", "深色"),
+                                 ((raw_blocks[0],), (raw_blocks[1], raw_blocks[0]))):
+            fg, bg = _resolve(fg_tok, *blocks), _resolve(bg_tok, *blocks)
+            assert fg and bg, (
+                f"{theme}块解不出 {fg_tok} / {bg_tok}（{fg!r} / {bg!r}）—— "
+                "⛔ 别让它静默跳过：解不出来就把 _resolve 教明白")
+            ratio = _contrast(fg, bg)
+            assert ratio >= 4.5, (
+                f"{theme}：{tier} 档的 {fg_tok}({fg}) 压在 {bg_tok}({bg}) 上只有 {ratio:.2f}:1")
+            if theme == "浅色":
+                assert bg not in seen_bg, (
+                    f"{tier} 档的底色 {bg} 与「{seen_bg[bg]}」档**撞成同一个** —— "
+                    "用户要的是「不一样的颜色填充」")
+                seen_bg[bg] = what
+
+
+def _over(fg: str, bg: str, pct: int) -> str:
+    """把 `fg` 以 `pct%` 压在 `bg` 上（= `color-mix(in srgb, fg pct%, transparent)` 的渲染结果）。
+
+    ⚠️ `transparent` 在 sRGB 混合里是 `rgb(0 0 0 / 0)`，按 CSS 的预乘规则，
+    "与 transparent 混"就是**只调 alpha** ⇒ 实际看到的颜色 = 它与底下那个底色的合成。
+    这不是近似，是定义。
+    """
+    a, b = _hex3(fg), _hex3(bg)
+    r, g, bl = (round(a[i] * pct / 100 + b[i] * (1 - pct / 100)) for i in range(3))
+    return f"#{r:02x}{g:02x}{bl:02x}"
+
+
+def test_虚线框在两个主题下都看得见():
+    """等待期说明块的虚线框（2026-09-28 用户：「这三行能不能用个比较浅的虚线框框住」）。
+
+    🔴 这条要拦的是**"画上去但看不见"**：`--c-border` 是这张卡自己那条边的颜色，
+    它对卡片底只有 **1.12:1（浅）/ 1.03:1（深）** —— 拿它去描虚线框，浅色下勉强、
+    **深色下等于没画**（`#232834` 压 `#22262f`）。所以框线必须是**现算过的**混色。
+
+    🔴 第二件要拦的事是**给框加底色**：说明块里是 11px 的 `--c-text-muted`，
+    底色从 `--c-surface-alt` 换成一个新色就是"静默破 AA"的形状（本仓第 22 条陷阱：
+    对比度闸门只看九对固定 token，看不见"某个底 + 某个字被摆到一起"）。
+
+    ⚠️ 键名那半同样现算：中文没有真斜体（`<em>` 只是被强行倾斜，用户认不出来 ⇒
+    "目前是斜体吗"），所以键名换成 `<b>` + `--c-accent` —— 这里钉住那个色对达标。
+
+    变异：① 框线色改回 `var(--c-border)`（深色下看不见）⇒ 红；
+          ② 给 `.tk-legend` 加 `background:var(--c-surface)`（把字挪到新底色上）⇒ 红；
+          ③ 删掉 `.tk-legend b` 那条（键名退回继承的灰字）⇒ 红；
+          ④ `--c-text-muted` 的 45% 调成 10%（框线细到看不见）⇒ 红。
+    """
+    css = _css()
+    m = re.search(r"\.tk-legend\{([^}]*)\}", css)
+    assert m, ".tk-legend 没了（说明块没有框了）—— 花括号被打断也会让这条静默跳过"
+    body = m.group(1)
+    assert "dashed" in body, f"框必须是**虚线**：{body}"
+    assert "border:" in body, f"框线要写在 border 简写里：{body}"
+    # 🔴 「不许加底」是刻意的：见 docstring 第 2 段。
+    assert "background" not in body, (
+        f"⛔ 说明块的框里不许加底色 —— 加底会把 11px 的 muted 字挪到一个没验过的底色上：{body}")
+    mix = re.search(r"color-mix\(in srgb,\s*var\((--[\w-]+)\)\s+(\d+)%,\s*transparent\)", body)
+    assert mix, f"框线色必须写成「某个字色 token 的半透明混色」：{body}"
+
+    b_rule = re.search(r"\.tk-legend b\{([^}]*)\}", css)
+    assert b_rule, ".tk-legend b 没了 —— 键名会退回继承来的灰字"
+    b_body = b_rule.group(1)
+    assert "font-weight:600" in b_body, f"键名要加粗（这正是换掉斜体的原因）：{b_body}"
+    assert "color:var(--c-accent)" in b_body, f"键名要走主题色：{b_body}"
+
+    root = re.search(r":root\s*\{(.*?)\}", css, re.DOTALL).group(1)
+    dark = re.search(r'\[data-theme="dark"\]\s*\{(.*?)\}', css, re.DOTALL).group(1)
+    for theme, blocks in (("浅色", (root,)), ("深色", (dark, root))):
+        card = _resolve("--c-surface-alt", *blocks)
+        line = _over(_resolve(mix.group(1), *blocks), card, int(mix.group(2)))
+        key = _resolve("--c-accent", *blocks)
+        # 非文字元素按 WCAG 1.4.11 要 3:1，但这是一圈**装饰性**分组框（真正的边界是卡片自己的
+        # 描边），用户要的也是"比较浅" ⇒ 取 1.5 当作"看得见"的下限，⛔ 别拿 `--c-border`
+        # （1.12/1.03）来满足它。
+        assert _contrast(line, card) >= 1.5, (
+            f"{theme}：虚线框({line}) 压在卡片底({card}) 上只有 {_contrast(line, card):.2f}:1 —— 画了看不见")
+        assert _contrast(key, card) >= 4.5, (
+            f"{theme}：键名 {key} 压在卡片底 {card} 上只有 {_contrast(key, card):.2f}:1")
+
+
 def test_对比度_文字_token_达_AA():
     """两个 SPA × 两个主题 × 九对字/底，全部 ≥ 4.5:1。
 
@@ -390,3 +741,153 @@ def test_主题脚本在源与产物里都存在且与门户逐字相同():
         lines.append(hits[0])
     assert lines[0] == lines[2], "智能调度那份与门户那份不再逐字相同（两处同源，要一起改）"
     assert lines[0] == lines[1], "源与产物不一致 —— 改了 index.html 但没重建 agent-dist"
+
+
+
+# ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
+# 🔴 本文件长年**没有** MUTATIONS（当时的变异跑在 `/tmp` 的一次性脚本里）—— 收进仓库的
+#    理由与 `checks/` 那批一样：`/tmp` 换会话就没了，而「这条断言红过没有」是**凭据**，
+#    不是一次性的动作（本仓已经因为 `/tmp` 真的丢过东西，见 `scripts/mutate.py` 的 docstring）。
+# ⚠️ 全部写 **5 元组**（`名字, 目标, 原文, 改成, red`）：4 元组在这种形状里会被按
+#    「`(名字, 目标, 原文, 改成)`」解析 ⇒ 那个 red 串会被当成**替换文本**写进 CSS，
+#    于是变异「成功」而 red 悄悄丢了（本器只判"红没红"，不判"红得对不对"时看不出来）。
+# 🔴 每条都点名 `red`：本文件十几个用例，只判"红没红"会把「别处红了」读成本条有效。
+MUTATION_TARGET = "src/octoever/static/css/agent.css"
+
+MUTATIONS = [
+    ("B1 填充条在 CSS 里自带宽度（行内百分比被盖掉）",
+     "src/octoever/static/css/agent.css",
+     ".tk-prog-fill{height:100%;border-radius:var(--radius-pill);background:var(--c-accent);",
+     ".tk-prog-fill{height:100%;width:60%;border-radius:var(--radius-pill);background:var(--c-accent);",
+     "tests/test_agent_css_scale.py::test_采集进度条的两个档位不共用一个形状"),
+
+    ("B2 删掉不定档那条规则（没有分母时什么也不画）",
+     "src/octoever/static/css/agent.css",
+     ".tk-prog-fill.indet{width:35%;animation:tk-indet 1.4s ease-in-out infinite}\n",
+     "",
+     "tests/test_agent_css_scale.py::test_采集进度条的两个档位不共用一个形状"),
+
+    ("B3 删掉 keyframes（不定档退回一个静止的短块）",
+     "src/octoever/static/css/agent.css",
+     ("@keyframes tk-indet{\n  0%{transform:translateX(-100%)}\n"
+      "  100%{transform:translateX(286%)}\n}\n"),
+     "",
+     "tests/test_agent_css_scale.py::test_采集进度条的两个档位不共用一个形状"),
+
+    ("B4 填充条上摆文字色（迟早把百分比数字画上去）",
+     "src/octoever/static/css/agent.css",
+     ".tk-prog-fill{height:100%;border-radius:var(--radius-pill);background:var(--c-accent);",
+     (".tk-prog-fill{height:100%;border-radius:var(--radius-pill);background:var(--c-accent);"
+      "color:var(--c-text-muted);"),
+     "tests/test_agent_css_scale.py::test_采集进度条的两个档位不共用一个形状"),
+
+    ("B5 不定档改用 margin 平移（每帧一次布局）",
+     "src/octoever/static/css/agent.css",
+     ".tk-prog-fill.indet{width:35%;animation:tk-indet 1.4s ease-in-out infinite}",
+     ".tk-prog-fill.indet{margin-left:35%;animation:tk-indet 1.4s ease-in-out infinite}",
+     "tests/test_agent_css_scale.py::test_采集进度条的两个档位不共用一个形状"),
+
+    ("B6 轨道不裁切（流动的条跑到轨道外面）",
+     "src/octoever/static/css/agent.css",
+     (".tk-prog-bar{flex:1;min-width:80px;height:4px;border-radius:var(--radius-pill);\n"
+      "  overflow:hidden;background:var(--c-border)}"),
+     (".tk-prog-bar{flex:1;min-width:80px;height:4px;border-radius:var(--radius-pill);\n"
+      "  background:var(--c-border)}"),
+     "tests/test_agent_css_scale.py::test_采集进度条的两个档位不共用一个形状"),
+
+    ("B7 百分比数字改走 secondary（脱离与 .tk-dim 同一对已验色）",
+     "src/octoever/static/css/agent.css",
+     (".tk-prog-t{flex-shrink:0;font-size:11px;font-variant-numeric:tabular-nums;\n"
+      "  color:var(--c-text-muted)}"),
+     (".tk-prog-t{flex-shrink:0;font-size:11px;font-variant-numeric:tabular-nums;\n"
+      "  color:var(--c-text-secondary)}"),
+     "tests/test_agent_css_scale.py::test_采集进度条的两个档位不共用一个形状"),
+
+    ("B8 TaskCard 里把 indet 改名（CSS 挂在空气上）",
+     "frontend-agent/src/components/TaskCard.vue",
+     "indet: progress.pct === null",
+     "indetX: progress.pct === null",
+     "tests/test_agent_css_scale.py::test_采集进度条的两个档位不共用一个形状"),
+
+    # ── 🆕 三颗键的 hover 填充（2026-09-28 用户：「三个按钮 hover 时能不能加点不一样的
+    #    颜色填充呢」）。四条各打一个不同的洞，⛔ 别合成一条 —— 那样只能证明"有一处坏了"。
+    ("B9 `leave` 档的底改成 danger（琥珀档没了，与「终止采集」同色）",
+     "src/octoever/static/css/agent.css",
+     (".tk-btn.leave:hover:not(:disabled){background:var(--c-warning-light);"
+      "border-color:var(--c-warning);color:var(--c-warning-text)}"),
+     (".tk-btn.leave:hover:not(:disabled){background:var(--c-danger-light);"
+      "border-color:var(--c-warning);color:var(--c-warning-text)}"),
+     "tests/test_agent_css_scale.py::test_三颗键的_hover_填充各自达_AA"),
+
+    ("B10 danger 档的字色退回纯色（加底之后只剩 3.44:1）",
+     "src/octoever/static/css/agent.css",
+     (".tk-btn.danger:hover:not(:disabled){background:var(--c-danger-light);"
+      "border-color:var(--c-danger);color:var(--c-danger-text)}"),
+     (".tk-btn.danger:hover:not(:disabled){background:var(--c-danger-light);"
+      "border-color:var(--c-danger);color:var(--c-danger)}"),
+     "tests/test_agent_css_scale.py::test_三颗键的_hover_填充各自达_AA"),
+
+    ("B11 删掉 `go` 档那条（三颗键里少一档色）",
+     "src/octoever/static/css/agent.css",
+     (".tk-btn.go:hover:not(:disabled){background:var(--c-accent-light);"
+      "border-color:var(--c-accent);color:var(--c-accent)}\n"),
+     "",
+     "tests/test_agent_css_scale.py::test_三颗键的_hover_填充各自达_AA"),
+
+    # ⚠️ 这一条**只动深色块**：证明判据真的在解 `color-mix`，而不是悄悄落回浅色值
+    #    （那种失败长得像"这条通过了"）。
+    ("B12 深色块琥珀浅底从 14% 调浓到 60%（深色下亮字压上去只剩 2.79:1）",
+     "src/octoever/static/css/agent.css",
+     "--c-warning-light: color-mix(in srgb, var(--c-warning) 14%, var(--c-surface));",
+     "--c-warning-light: color-mix(in srgb, var(--c-warning) 60%, var(--c-surface));",
+     "tests/test_agent_css_scale.py::test_三颗键的_hover_填充各自达_AA"),
+
+    # ── 🆕 说明块的虚线框 + 加粗键名（2026-09-28 用户：「这三行能不能用个比较浅的虚线框
+    #    框住」「键名换成加粗+主题蓝」）。
+    ("B13 框线改回 `--c-border`（深色下 1.03:1 —— 画上去看不见）",
+     "src/octoever/static/css/agent.css",
+     "border:1px dashed color-mix(in srgb,var(--c-text-muted) 45%,transparent);",
+     "border:1px dashed var(--c-border);",
+     "tests/test_agent_css_scale.py::test_虚线框在两个主题下都看得见"),
+
+    ("B14 给框加底色（把 11px 的 muted 字挪到一个没验过的底上）",
+     "src/octoever/static/css/agent.css",
+     ".tk-legend{border:1px dashed color-mix(in srgb,var(--c-text-muted) 45%,transparent);",
+     ".tk-legend{background:var(--c-surface);border:1px dashed color-mix(in srgb,var(--c-text-muted) 45%,transparent);",
+     "tests/test_agent_css_scale.py::test_虚线框在两个主题下都看得见"),
+
+    ("B15 删掉键名那条规则（退回继承的灰字 = 又认不出哪是键名）",
+     "src/octoever/static/css/agent.css",
+     ".tk-legend b{color:var(--c-accent);font-weight:600}\n",
+     "",
+     "tests/test_agent_css_scale.py::test_虚线框在两个主题下都看得见"),
+
+    ("B16 框线淡到 10%（浅色下 1.13:1，等于没画）",
+     "src/octoever/static/css/agent.css",
+     "color-mix(in srgb,var(--c-text-muted) 45%,transparent);",
+     "color-mix(in srgb,var(--c-text-muted) 10%,transparent);",
+     "tests/test_agent_css_scale.py::test_虚线框在两个主题下都看得见"),
+
+    # 🔴 B17/B18 是**成对**的：B17 把前后端**一起**退回 5 档 ⇒ `n == defined` 仍成立，
+    # 于是唯一能红的就是「档数 >= 轮次上限」那条（**孤立**证明它）。
+    # 否则"改了 CSS 忘了改模板"会先把一致那条打红，cap 那条断言就永远没被证明过 = 空断言。
+    ("B17 前后端一起退回 5 档（两边仍一致，只有轮次上限那条能抓到）",
+     [
+         ("frontend-agent/src/components/TracePanel.vue",
+          [("(g.idx % 8)", "(g.idx % 5)")]),
+         ("src/octoever/static/css/agent.css",
+          [((".trace-panel .tp-round.rc5{--rc:#d97706}\n"
+             ".trace-panel .tp-round.rc6{--rc:#65a30d}\n"
+             ".trace-panel .tp-round.rc7{--rc:#059669}\n"),
+            "")]),
+     ],
+     "tests/test_agent_css_scale.py::test_轮次颜色档数_不少于轮次上限"),
+
+    ("B18 只删 CSS 那三档、模板仍取模 8（前后端不一致）",
+     "src/octoever/static/css/agent.css",
+     (".trace-panel .tp-round.rc5{--rc:#d97706}\n"
+      ".trace-panel .tp-round.rc6{--rc:#65a30d}\n"
+      ".trace-panel .tp-round.rc7{--rc:#059669}\n"),
+     "",
+     "tests/test_agent_css_scale.py::test_轮次颜色档数_不少于轮次上限"),
+]

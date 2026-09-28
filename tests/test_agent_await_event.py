@@ -509,10 +509,10 @@ async def test_a14_a_wait_without_a_result_lands_in_unfinished(env):
         f"「等了个没结果的等待」没有落库（拿到 {empty['unfinished']!r}）—— "
         "这一轮在库里又与「正常答完」同形了，于是三个读面只能各自编一个「已完成」出来")
 
-    # 「不等了」与「超期」是**两种**未知（跟用户解释时说法不一样）⇒ 两档都得分开落，
+    # 「跳过等待，继续」与「超期」是**两种**未知（跟用户解释时说法不一样）⇒ 两档都得分开落，
     # 合并成一句的后果是他明明自己点的按钮、却被说成等到超时。
     assert "不等" in empty["unfinished"], (
-        f"「不等了」那一档的文案丢了（拿到 {empty['unfinished']!r}）—— "
+        f"「跳过等待，继续」那一档的文案丢了（拿到 {empty['unfinished']!r}）—— "
         "两档未知被合并成一句，用户读到的是「已超过等待时限」")
     deadline = await _resume("unknown", "deadline")
     assert "等待时限" in deadline["unfinished"], (
@@ -622,6 +622,67 @@ async def test_a13c_a_zero_produced_wake_note_never_invites_an_empty_snapshot(en
     assert "0 产出" in sys0, "播种失败：这条正文不是 empty 那一档，后面的断言无意义"
     assert "crawl_run_snapshot" not in sys0, (
         "产出 0 还邀请模型去读快照 ⇒ 它会白跑一次并在正文里写「没有数据」")
+
+
+async def test_a15_a_terminated_wait_says_it_is_over_and_where_the_data_is(env):
+    """🔴 A15：**被终止**那一档要说清两件事 —— 它到此为止了、已经抓到的部分在哪儿。
+
+    起因是 2026-09-28 的用户报障（`data/logs/octoever.log` 里 `run_id=244` 那一轮）：
+    他点了「终止采集」、后台确实停了（`已手动终止 … fetched=76`），而模型的回答是
+    「已经对X发起了采集，任务号 run_id=244，**后台执行中**……等它跑完，我按老规矩
+    把前几条明细整理给你」。两处成因**都在注入的正文里**：
+
+    ① 原文把 `cancelled` 并进 `error`/`unknown` 那句「不要假定它已经完成，**也不要假定
+       它没有发生**」—— 上一句刚说"被终止了"、下一句又说"不要假定它没有发生"；
+       而模型上下文里最后一条 `ToolMessage` 恰好是「抓取在**后台**进行、不等它抓完」
+       ⇒ 两句话一凑，读出来的就是"它还在跑"。
+    ② 这一档**不在**「数据在哪儿」那两支里 ⇒ 已经抓到的部分（本轮 76 抓 / 37 产、
+       快照已记录）对模型**不存在**，它只剩"等它跑完"这一句可说 —— 而那是个
+       **永远不会兑现**的承诺（用户既等不到东西、也不知道自己等不到）。
+
+    ⚠️ 判据全部落在**注入给模型的那条 System message** 上（真正生效的那份文本）：
+    只断言 `_note_awaited` 的返回值的话，写得对而接线掉了照样绿（同 A13 那组）。
+
+    变异（四条各打一处）：**M34** 删掉终止告白那一句 ⇒ 红；**M35** 把 `cancelled`
+    从「没落库」那一支去掉 ⇒ 红（模型读不到 run_id）；**M36** 把 `cancelled` 从
+    「已落库」那一支去掉 ⇒ 已落库的反而落进下一支、正文说成「没有落库」（假话）⇒ 红；
+    **M37** 去掉头部的条数 ⇒ 红。
+    """
+    t = _Tools(ref="run_244")
+    store = _FakeTaskStore()
+    first = _ScriptedLLM([_call("crawl_run"), _say("我等着")])
+    await _run(env, first, [t.spec("crawl_run")], store=store)
+    payload = store.ckpt
+
+    async def _wake(**detail) -> str:
+        # ⚠️ 每次一份**新** payload（同 A14 的理由：恢复会就地整理 `steps`，
+        # 复用同一份等于让后一次跑在前一次的整理结果上 —— 那不是生产里的形状）。
+        second = _ScriptedLLM([_say("那我说清楚现在的状态")])
+        await _run(env, second, [t.spec("crawl_run")], store=store,
+                   resume_from=copy.deepcopy(payload),
+                   await_outcome={"kind": AWAIT_KIND_CRAWL_RUN, "ref": "run_244",
+                                  "outcome": "cancelled", "reason": "", "detail": detail})
+        return str(second.seen[0][0].content)
+
+    unlanded = await _wake(fetched=76, produced=37, target_table="")
+    assert "被终止了" in unlanded, f"播种失败：这条正文不是 cancelled 那一档（{unlanded!r}）"
+    assert "不会有任何后续结果" in unlanded, (
+        "终止那一档没有明说「它不会再有后续」—— 模型会顺着上下文里那句"
+        "「抓取在**后台**进行」续一句**永远不会兑现**的承诺（用户原话就是这句）")
+    assert "也不要假定它没有发生" not in unlanded, (
+        "「被终止了」与「不要假定它没有发生」同时出现在一条正文里 = 自相矛盾，"
+        "而模型从这句读到的恰恰是「它可能还在跑」")
+    assert "76" in unlanded and "37" in unlanded, (
+        "已经抓到的 / 产出的条数没进正文 ⇒ 模型说不出「已经拿到的东西还在」")
+    assert "crawl_run_snapshot" in unlanded and "run_id=run_244" in unlanded, (
+        "被终止的这一轮同样要把「数据在哪儿」说清（它就是 `partial` 的形状）—— "
+        "不说就只能承诺'等它跑完'，而那件事不会有")
+
+    landed = await _wake(fetched=76, produced=37, target_table="crawl_data_x")
+    assert "数据已写入" in landed and "crawl_data_x" in landed, (
+        "被终止但已落库 ⇒ 必须点名那张表，否则已经拿到的数据模型读不到")
+    assert "没有落库" not in landed, (
+        "已落库却落进了「没落库」那一支 —— 正文在说假话（两支必须互斥）")
 
 
 async def test_a12_an_approved_await_tool_suspends_on_the_resume_entry(env):
@@ -1224,7 +1285,7 @@ def test_a8_resume_on_a_waiting_task_is_409_in_plain_words(_api_user, monkeypatc
     但光回 409 不够 —— `begin_resume` 的 CAS 谓词写死 `status='paused'`，它本来
     就会 `'conflict'` ⇒ 409，只是 `detail` 会变成「任务当前状态不允许继续
     （可能已经被处理过了）」：一句**没说清是什么事**的话，用户既不知道要等，
-    也不知道有「不等了」这个出口。
+    也不知道有「跳过等待，继续」这个出口。
 
     ## 变异（实测打红）—— ⚠️ 必须是**复合**的，这一点是我实测出来的
 
@@ -1258,8 +1319,8 @@ def test_a8_resume_on_a_waiting_task_is_409_in_plain_words(_api_user, monkeypatc
         f"回的是 {r.status_code} —— 一条采集还没跑完的任务被放行了")
     detail = r.json()["detail"]
     assert "等待采集" in detail, f"409 的文案没说清是什么事：{detail!r}"
-    assert "不等了" in detail, (
-        f"没告诉用户还有「不等了，现在就继续」这个出口：{detail!r} —— "
+    assert "跳过等待，继续" in detail, (
+        f"没告诉用户还有「跳过等待，继续」这个出口：{detail!r} —— "
         "不说的话他在等待期只剩「干等」和「杀掉」两个选择")
     assert "可能已经被处理过了" not in detail, (
         "这句是 `_RESUME_DETAIL['conflict']` —— 说明指名道姓那个分支被跳过了")
@@ -1294,23 +1355,314 @@ def test_a8b_pausing_a_waiting_task_is_a_signal_not_a_state_change(_api_user,
         "信号没写进去 ⇒ 唤醒之后它不会在第一个检查点停下来")
 
 
+# ═══════════════════════════════════════════════════════════
+#  6. 🆕 等待期的采集进度（2026-09-28）
+# ═══════════════════════════════════════════════════════════
+#
+# 起因：用户「目前爬虫的进度能同步到调度这边吗？…不要数字，显示百分比是不是更好呢」。
+# 分母是引擎**已经在算**的那个（`len(detail_urls)`，同一对数字它本来就打进日志：
+# `详情 37/74: <url>`），本次只是把它从日志挪进 `on_progress` 的载荷，再在**读时**
+# 附到任务行上（`routes_agent._with_await_progress`）。
+#
+# 🔴 **本节守的是「三档不同形」**，不是「字段有没有传过去」。三档在界面上的差别很大：
+#   · **没有 `await_progress` 键** ⇒ 不定条 +「采集进行中…」；
+#   · `{"total": 0, …}`          ⇒ 不定条 +「正在准备抓取…」；
+#   · `total > 0`                ⇒ **真百分比**。
+# 合并任意两档都不会报错、也不会少个字段 —— 只会让界面**多说一句它不知道的话**
+# （最坏的一档：把「本地拿不到实况」渲染成 0%，那是在替一条根本没读到的采集作证）。
+
+@pytest.fixture
+def _live_run():
+    """往 `crawl.runner._run_state`（**进程内**运行态）塞一条"正在跑"的 run。
+
+    ⚠️ 只清理**本夹具塞进去的**那几个键，⛔ 不 `_run_state.clear()` —— 那是模块级共享
+    状态，一把清空会顺手抹掉别的用例（以及别的夹具）正摆着的东西。
+    """
+    from octoever.crawl.runner import _run_state
+    added: list[str] = []
+
+    def _put(run_id: int, **kw):
+        key = f"cs_await_{run_id}"
+        _run_state[key] = {"run_id": run_id, "running": True, **kw}
+        added.append(key)
+        return key
+
+    yield _put
+    for k in added:
+        _run_state.pop(k, None)
+
+
+def test_a24_the_waiting_card_gets_the_live_detail_percentage(_api_user, monkeypatch,
+                                                              _live_run):
+    """🔴 A24：等待期的任务卡拿到那条 run 的**实时**分母与已投递数。
+
+    ⚠️ 断言的是**服务端列里的** `await_ref`（= 88）能被解析成 run_id 并查到实况 ——
+    这条读面上游还有一层 `_crawl_run_ref`（`loop.py` 记进 `await_ref` 的那个值），
+    它的形状由 A1 那一族守着，这里不重复。
+    """
+    _open_the_gate(monkeypatch)
+    _live_run(88, detail_total=74, detail_started=33)
+    _, tid = _waiting_task(user="await_user", ref="88")
+
+    row = _api().get(f"/api/v1/agent/tasks/{tid}").json()
+
+    assert row["await_progress"] == {"total": 74, "started": 33}, (
+        f"读到的进度是 {row.get('await_progress')!r} —— 界面那条百分比会退回不定条")
+
+
+def test_a25_without_a_live_run_the_key_is_absent_and_never_zero(_api_user, monkeypatch):
+    """🔴 A25：**拿不到实况 ⇒ 没有这个键**，⛔ 不是 `{"total": 0, …}`、更不是 0%。
+
+    两种拿不到的情形**在这条读面上同形**（都不加键）：采集已收尾、以及这条 run 由
+    **另一个副本**在跑（`_run_state` 是进程内的）。两种都只是「**本地不知道**」——
+    渲染成 0% 会在界面上写出一句「刚开始抓」的假话，而事实是"不知道"。
+    """
+    _open_the_gate(monkeypatch)
+    _, tid = _waiting_task(user="await_user", ref="88")   # 刻意不摆 `_live_run`
+
+    row = _api().get(f"/api/v1/agent/tasks/{tid}").json()
+
+    assert "await_progress" not in row, (
+        f"拿不到实况却给了 {row['await_progress']!r} —— 那一档在界面上是**不定条**，"
+        "给它一个 0/0 会被读成「还没有进度」，而不是「不知道」")
+
+
+def test_a26_a_run_still_enumerating_reports_a_zero_denominator(_api_user, monkeypatch,
+                                                                _live_run):
+    """🔴 A26：run 确实在跑、但**还没进详情阶段** ⇒ `{"total": 0, "started": 0}`。
+
+    这一档与 A25 **必须不同形**：它答得出「平台上确实有一条采集在跑，只是还没有分母」
+    （界面照实说「正在准备抓取…」），而 A25 答不出任何事。
+
+    ⚠️ 分母在详情阶段开始时**一次定死**（`engine.py` 里 `_detail_prog["total"] = …`）：
+    枚举阶段的分母还在长（列表页翻页 / sitemap / 整站递归），那一刻算出来的百分比
+    会**倒退** —— 所以那一档报的是「没有分母」，不是「0%」。
+    """
+    _open_the_gate(monkeypatch)
+    _live_run(88, detail_total=0, detail_started=0)
+    _, tid = _waiting_task(user="await_user", ref="88")
+
+    row = _api().get(f"/api/v1/agent/tasks/{tid}").json()
+
+    assert row["await_progress"] == {"total": 0, "started": 0}, (
+        f"读到的进度是 {row.get('await_progress')!r} —— 枚举期该说的是「还没有分母」，"
+        "⛔ 既不是 0%（进度为零），也不是 100%（0/0）")
+
+
+def test_a27_a_task_that_is_not_waiting_never_gets_the_key(_api_user, monkeypatch,
+                                                           _live_run):
+    """🔴 A27：**没在等采集**的任务行一个键都不加（哪怕它的 `await_ref` 里有 run_id）。
+
+    ⚠️ 这一档专门构造得"像"：任务行 `status=running`、`await_ref="88"` 都摆好了，只有
+    状态不对。少了状态那道闸，任何一条**有 ref 的**任务行都会挂上进度条 ——「在等采集」
+    这个语义就退化成「有个 ref」了（而 ref 在 `set_awaited` 之后、落终态之前一直存在）。
+    """
+    _open_the_gate(monkeypatch)
+    _live_run(88, detail_total=74, detail_started=33)
+    st = _store("await_user")
+    tid = st.create("c00000000001", "问题", owner="ghost")
+    assert st.set_awaited(tid, kind=AWAIT_KIND_CRAWL_RUN, ref="88",
+                          deadline=now() + timedelta(seconds=600))
+
+    row = _api().get(f"/api/v1/agent/tasks/{tid}").json()
+
+    assert row["status"] == STATUS_RUNNING      # 前提：这条真的没在等
+    assert "await_progress" not in row, (
+        f"一条 status={row['status']!r} 的任务拿到了 {row['await_progress']!r} —— "
+        "进度条画在了没在等采集的卡上")
+
+
+def test_a28_the_task_list_carries_the_same_field(_api_user, monkeypatch, _live_run):
+    """🔴 A28：`GET /agent/tasks`（**列表**）那一条路径也要带上。
+
+    对话屏「还活着的任务」那一块、以及「任务」屏（`TasksView` 2.5s 轮询）走的是
+    列表端点；逐条详情端点只服务于 `waiting_human` 补详情与逐卡轮询。
+    **两个端点各写一遍**正是本仓反复吃过的亏（第二次改必然只改一处），故两处都钉。
+    """
+    _open_the_gate(monkeypatch)
+    _live_run(88, detail_total=74, detail_started=33)
+    _, tid = _waiting_task(user="await_user", ref="88")
+
+    body = _api().get("/api/v1/agent/tasks").json()
+    row = next((t for t in body["tasks"] if t["id"] == tid), None)
+
+    assert row is not None, "列表里找不到这条等待中的任务"
+    assert row["await_progress"] == {"total": 74, "started": 33}, (
+        f"列表端点漏了这个字段：{row.get('await_progress')!r}")
+
+
+# ═══════════════════════════════════════════════════════════
+#  8. 🆕 「终止采集」—— 停掉这张卡正在等的那条 crawl run（2026-09-28）
+# ═══════════════════════════════════════════════════════════
+#
+# 起因（用户原话）：「目前调度页面，采集任务启动之后，无法实现手动暂停的吗，我看这
+# 两个按键应该都不是暂停的意思对吧」—— **对**，那两个键（「跳过等待，继续」/「终止」）只动
+# 这条对话。本批让卡片能直接停采集。
+#
+# 🔴 **本节判据的核心是「谁被改了」**：这个端点**只动采集**，一个字都不改 agent 任务行
+#    —— 唤醒是收敛器扫到 `cancelled` 终局之后的事，两条路各走各的（A29 后半段钉它）。
+# 🔴 另一条同样重要：**没真发出信号时绝不许回 202**（A32）。回 202 就是替一次
+#    **没有发生**的收手作证，而用户会据此以为采停下了。
+#
+# ⛔ 这里**刻意不测「暂停采集」**：它不存在，也**不应该**存在 —— 采集的 `paused`
+#    不是终局（`awaiter._CRAWL_TERMINAL`），点下去对话会干等到超期。
+
+def _local_signal(run_id: int) -> asyncio.Event:
+    """在**本进程**给一条 run 摆上收手信号（形状照 `test_crawl_runs.py` 那三条）。"""
+    from octoever.crawl import runner
+    evt = asyncio.Event()
+    runner._cancel_by_run_id[run_id] = evt
+    return evt
+
+
+def _drop_signal(run_id: int) -> None:
+    from octoever.crawl import runner
+    runner._cancel_by_run_id.pop(run_id, None)
+
+
+def test_a29_await_stop_hands_the_run_to_the_same_stop_path(_api_user, monkeypatch):
+    """🔴 A29：「终止采集」= 采集屏那颗终止按钮的**同一个函数**，且不碰 agent 任务行。
+
+    两半合起来才是这条用例的判据：
+      · **采集侧**真的收到收手信号（`_cancel_by_run_id` 那条 event 置位）——
+        这就是采集屏终止做的事（`runner.request_signal` 是那两个集合的唯一写者）；
+      · **agent 侧一个字没改**：任务行还是 `waiting_event`。唤醒由收敛器在扫到
+        `cancelled` 终局时做（`await_outcome` 那套），端点抢着改状态就等于**两条路
+        同时写同一行**，而它们必然漂开。
+    """
+    _open_the_gate(monkeypatch)
+    from octoever.crawl.runs_store import start_run
+    rid = start_run(TENANT, "cs_await", "源A", "manual")
+    evt = _local_signal(rid)
+    try:
+        st, tid = _waiting_task(user="await_user", ref=str(rid))
+
+        r = _api().post(f"/api/v1/agent/tasks/{tid}/await-stop")
+
+        assert r.status_code == 202, (
+            f"回的是 {r.status_code} —— 采集没收到终止请求：{r.text[:160]}")
+        assert r.json()["status"] == "stopping", (
+            f"回的不是 'stopping'：{r.json()!r} —— 信号已受理但引擎要到下一个页边界"
+            "才收手，⛔ 说成 'stopped' 是替一个还没发生的终局作证")
+        assert r.json()["run_id"] == rid
+        assert evt.is_set(), "收手信号没置位 —— 采集会照跑到底（用户以为停了）"
+        assert st.get(tid)["status"] == STATUS_WAITING_EVENT, (
+            "端点顺手把任务行改了 —— 唤醒只能由收敛器扫到终局之后做，"
+            "这里改就是两条路同时写同一行")
+    finally:
+        _drop_signal(rid)
+
+
+def test_a30_another_tenants_run_cannot_be_stopped(_api_user, monkeypatch):
+    """🔴 A30：跨空间按 id 终止必须被拒，**且绝不置位对方的信号**。
+
+    `run_id` 全局自增、`_cancel_by_run_id` 是**按 id 建键、不含租户**的进程内字典
+    ⇒ 归属只能靠 DB 那一行判。少了这道闸，本空间一个 editor 用一个数字就能停掉
+    别人正在跑的采集（`crawl/routes.py::stop_crawl_task` 的 docstring 立的就是这条）。
+    """
+    _open_the_gate(monkeypatch)
+    from octoever.crawl.runs_store import start_run
+    rid = start_run("other_space", "cs_x", "源X", "manual")
+    evt = _local_signal(rid)
+    try:
+        _, tid = _waiting_task(user="await_user", ref=str(rid))
+
+        r = _api().post(f"/api/v1/agent/tasks/{tid}/await-stop")
+
+        assert r.status_code == 404, f"越权没被拦住：{r.status_code} {r.text[:120]}"
+        assert not evt.is_set(), "越权请求把别人的采集停了"
+    finally:
+        _drop_signal(rid)
+
+
+def test_a31_a_task_that_is_not_waiting_cannot_stop_anything(_api_user, monkeypatch):
+    """🔴 A31：任务不在 `waiting_event` ⇒ 409，⛔ 不是"照 ref 去停"。
+
+    ⚠️ 构造得"像"：行里 `await_ref` 有值，只是状态不对。少了状态那道闸，任何**有 ref
+    残留**的任务行（`set_awaited` 之后到落终态之前它一直在）都能去停一条无关的采集。
+    """
+    _open_the_gate(monkeypatch)
+    from octoever.crawl.runs_store import start_run
+    rid = start_run(TENANT, "cs_await", "源A", "manual")
+    evt = _local_signal(rid)
+    try:
+        st = _store("await_user")
+        tid = st.create("c00000000001", "问题", owner="ghost")
+        assert st.set_awaited(tid, kind=AWAIT_KIND_CRAWL_RUN, ref=str(rid),
+                              deadline=now() + timedelta(seconds=600))
+
+        r = _api().post(f"/api/v1/agent/tasks/{tid}/await-stop")
+
+        assert st.get(tid)["status"] == STATUS_RUNNING      # 前提：真的没在等
+        assert r.status_code == 409, f"没在等采集却放行了：{r.status_code}"
+        assert not evt.is_set(), "不在等待期的任务把采集停了"
+    finally:
+        _drop_signal(rid)
+
+
+def test_a32_a_running_row_with_no_local_signal_is_a_409_not_a_promise(
+        _api_user, monkeypatch):
+    """🔴 A32：行是 `running` 但**本进程没信号** ⇒ 409，⛔ 绝不回 202。
+
+    这一档 = 那条 run 由**另一个实例**在跑（`_cancel_by_run_id` 是进程内的），或是一行
+    崩溃残留。回 202 的代价最贵：用户以为采停下了、关掉页面，而它其实在别人那儿照跑
+    —— 端点在替一次**没有发生**的收手作证。文案逐字沿用采集侧那句（`其它服务实例`）。
+    """
+    _open_the_gate(monkeypatch)
+    from octoever.crawl.runs_store import start_run
+    rid = start_run(TENANT, "cs_await", "源A", "manual")   # 刻意**不**摆 `_local_signal`
+    _, tid = _waiting_task(user="await_user", ref=str(rid))
+
+    r = _api().post(f"/api/v1/agent/tasks/{tid}/await-stop")
+
+    assert r.status_code == 409, (
+        f"没发出信号却回了 {r.status_code} —— 用户会以为采集停了")
+    assert "其它服务实例" in r.json()["detail"], (
+        f"409 的文案没指向跨实例：{r.json()['detail']!r}")
+
+
+def test_a33_stopping_the_crawl_needs_editor(_api_user, monkeypatch):
+    """🔴 A33：角色门与**采集屏那颗终止按钮**逐字相同（`editor`）。
+
+    ⚠️ 角色表是 `viewer(20) < editor(40) < analyst(60) < admin(100)` —— 别按"读/写"
+    直觉排（`analyst` 比 `editor` **高**）。前端那颗按钮按同一个数字（`level >= 40`）
+    决定渲染，两处不同源就会出现「看得见但点下去 403」。
+    """
+    _open_the_gate(monkeypatch)
+    from octoever.crawl.runs_store import start_run
+    rid = start_run(TENANT, "cs_await", "源A", "manual")
+    evt = _local_signal(rid)
+    try:
+        _, tid = _waiting_task(user="await_user", ref=str(rid))
+
+        r = _api(role="viewer").post(f"/api/v1/agent/tasks/{tid}/await-stop")
+
+        assert r.status_code == 403, f"viewer 能停采集：{r.status_code}"
+        assert not evt.is_set(), "被拒的请求仍然把采集停了"
+    finally:
+        _drop_signal(rid)
+
+
 # ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
 # 快照读面那批的 A*（改的是 `agent/loop.py` 的**唤醒正文**）—— 判据在本文件故收在这里。
 # 🔴 A1 / A2 / A3 三条**打的是同一行**，语义各不相同（整支删掉 / 去掉 produced 守卫 /
 #    elif 改 if 让两支同时命中）⇒ 三条都必须各自留红，⛔ 别因为「锚点一样」就合并成一条：
 #    合并之后就只剩一条判据在守三类不同的坏法。
 MUTATIONS = [
+    # ⚠️ A1/A2/A3 的锚在 2026-09-28（A15 那批）跟着改过一次：那一支的 `state in (...)`
+    #    里加了 `"cancelled"`。**锚是逐字校验的** ⇒ 改被判据的源码形状就必须回来改锚，
+    #    而「锚找不到」与「没红」在报告上长得一样（本仓记过的坑）。
     ("A1 整支删掉（没落库那支）", "src/octoever/agent/loop.py",
-     '    elif state in ("success", "partial", "empty") and ref and d.get("produced"):',
+     '    elif state in ("success", "partial", "empty", "cancelled") and ref and d.get("produced"):',
      "    elif False:",
      "tests/test_agent_await_event.py::test_a13_an_unlanded_wake_note_points_at_the_snapshot_tool"),
     ("A2 去掉 produced 守卫", "src/octoever/agent/loop.py",
-     '    elif state in ("success", "partial", "empty") and ref and d.get("produced"):',
-     '    elif state in ("success", "partial", "empty") and ref:',
+     '    elif state in ("success", "partial", "empty", "cancelled") and ref and d.get("produced"):',
+     '    elif state in ("success", "partial", "empty", "cancelled") and ref:',
      "tests/test_agent_await_event.py::test_a13c_a_zero_produced_wake_note_never_invites_an_empty_snapshot"),
     ("A3 elif 改成 if（两支同时命中）", "src/octoever/agent/loop.py",
-     '    elif state in ("success", "partial", "empty") and ref and d.get("produced"):',
-     '    if state in ("success", "partial", "empty") and ref and d.get("produced"):',
+     '    elif state in ("success", "partial", "empty", "cancelled") and ref and d.get("produced"):',
+     '    if state in ("success", "partial", "empty", "cancelled") and ref and d.get("produced"):',
      "tests/test_agent_await_event.py::test_a13b_a_landed_wake_note_never_says_the_data_was_not_landed"),
     ("A4 不带 run_id（拼不出调用参数）", "src/octoever/agent/loop.py",
      '                 f"可用 `crawl_run_snapshot` 读这一轮的明细（run_id={ref}）。")',
@@ -1432,4 +1784,102 @@ MUTATIONS = [
         ('    if str(await_outcome.get("outcome") or "") != "unknown":\n        return ""\n',
          '    if str(await_outcome.get("outcome") or "") == "unknown":\n        return ""\n'),
      ], 'tests/test_agent_await_event.py::test_a14_a_wait_without_a_result_lands_in_unfinished'),
+
+    # ── 🆕 2026-09-28（等待期的采集进度）：「三档不同形」那三条各守一档 ──
+    # 🔴 这四条**都不是**「字段传丢了」那类显然的坏法，而是**把两档并成一档**：
+    #    并了不会报错、不会少键，只会让界面多说一句它不知道的话（最难发现的那一类）。
+    ('M24 进度不判任务状态（任何有 ref 的行都挂上）', 'src/octoever/api/routes_agent.py', [
+        ('    if str(row.get("status") or "") != STATUS_WAITING_EVENT:\n        return row\n',
+         '    if False:\n        return row\n'),
+     ], 'tests/test_agent_await_event.py::test_a27_a_task_that_is_not_waiting_never_gets_the_key'),
+    ('M25 拿不到实况时造一个 0%（把「不知道」并进「还没有分母」）',
+     'src/octoever/api/routes_agent.py', [
+        ('    if not p:\n        return row\n',
+         '    p = p or {"detail_total": 0, "detail_started": 0}\n'),
+     ], 'tests/test_agent_await_event.py::test_a25_without_a_live_run_the_key_is_absent_and_never_zero'),
+    ('M26 零分母那一档不加键（把它并回「拿不到实况」）', 'src/octoever/api/routes_agent.py', [
+        ('    total = int(p.get("detail_total") or 0)\n    row["await_progress"] = {',
+         ('    total = int(p.get("detail_total") or 0)\n    if total <= 0:\n        return row\n'
+          '    row["await_progress"] = {')),
+     ], 'tests/test_agent_await_event.py::test_a26_a_run_still_enumerating_reports_a_zero_denominator'),
+    ('M27 列表端点不加这个字段（只改一处写面）', 'src/octoever/api/routes_agent.py', [
+        ('    rows = [_with_await_progress(r) for r in _task_store(request).active()]',
+         '    rows = _task_store(request).active()'),
+     ], 'tests/test_agent_await_event.py::test_a28_the_task_list_carries_the_same_field'),
+
+    # ── 🆕 2026-09-28（「终止采集」）：每一条都对应一次**会真出事**的省略 ────────
+    # 🔴 M30 是这一批里最贵的一条：它不改变任何"看得见的"东西 —— 端点照样 202、
+    #    页面照样显示「已请求终止」，只有那条 event 没置位（采集照跑到底）。
+    #    ⇒ 判据必须落在 **event 本身**，不能落在响应体上（响应体是端点自己写的）。
+    ('M28 终止采集不判任务状态（任何有 ref 残留的行都能停别人的采集）',
+     'src/octoever/api/routes_agent.py', [
+        (('    if (str(row.get("status") or "") != STATUS_WAITING_EVENT\n'
+         '            or str(row.get("await_kind") or "") != AWAIT_KIND_CRAWL_RUN):\n'
+         '        raise HTTPException(status_code=409, detail="任务当前不在等采集")\n'),
+         ''),
+     ], 'tests/test_agent_await_event.py::test_a31_a_task_that_is_not_waiting_cannot_stop_anything'),
+    # ⚠️ M29 的**第一版是空变异**（实测没红）：我原本把它写成
+    #    `_get_crawl_run(get_tenant(request), run_id)` → `_get_crawl_run("default", run_id)`，
+    #    看着像"去掉租户"，但这个用例里的租户**本来就是 `default`** ⇒ 两句话查的是同一行、
+    #    跨空间那条照样 404 ⇒ 全绿。⇒ 真正的坏法是**取不到也往下走**（不判 `None`）。
+    #    这正是 `false-green-test-traps` 那类「变异改到了等价写法」——判据没错，是变异错了。
+    ('M29 取不到那条 run 也往下走（跨空间越权终止）',
+     'src/octoever/api/routes_agent.py', [
+        (('    run = _get_crawl_run(get_tenant(request), run_id)\n'
+         '    if run is None:\n'
+         '        raise HTTPException(status_code=404, detail="那条采集任务不在本空间或已不存在")\n'),
+         '    run = _get_crawl_run(get_tenant(request), run_id) or {"status": "running"}\n'),
+     ], 'tests/test_agent_await_event.py::test_a30_another_tenants_run_cannot_be_stopped'),
+    ('M30 不判信号有没有真发出去（没发出去也回 202）',
+     'src/octoever/api/routes_agent.py', [
+        ('    if not await request_signal(run_id, "stop"):',
+         '    if False:'),
+     ], 'tests/test_agent_await_event.py::test_a32_a_running_row_with_no_local_signal_is_a_409_not_a_promise'),
+    ('M31 终止采集不收角色门（viewer 也能停采集）',
+     'src/octoever/api/routes_agent.py', [
+        (('    _require_role(request, "editor")\n'
+         '    row = _require_task(request, task_id)\n'),
+         '    row = _require_task(request, task_id)\n'),
+     ], 'tests/test_agent_await_event.py::test_a33_stopping_the_crawl_needs_editor'),
+    ('M32 顺手把 agent 任务行也落终态（两条路同时写同一行）',
+     'src/octoever/api/routes_agent.py', [
+        ('    logger.info(f"[agent] 用户终止了任务 {task_id} 正在等的采集 run_id={run_id}")',
+         ('    _task_store(request).request_control(task_id, CONTROL_STOP)\n'
+         '    logger.info(f"[agent] 用户终止了任务 {task_id} 正在等的采集 run_id={run_id}")')),
+     ], 'tests/test_agent_await_event.py::test_a29_await_stop_hands_the_run_to_the_same_stop_path'),
+    ('M33 回 "stopped"（替一个还没发生的终局作证）',
+     'src/octoever/api/routes_agent.py', [
+        ('    return {"status": "stopping", "run_id": run_id, "task_id": task_id}',
+         '    return {"status": "stopped", "run_id": run_id, "task_id": task_id}'),
+     ], 'tests/test_agent_await_event.py::test_a29_await_stop_hands_the_run_to_the_same_stop_path'),
+
+    # ── 🆕 2026-09-28（用户报障：终止之后模型说「后台执行中」）：终止那一档的正文 ──
+    # 🔴 M34 是**把缺陷原样装回去**（那一句本来不存在，cancelled 借的是 error/unknown
+    #    那句「不要假定它没有发生」）—— 它不是"构造一个坏法"，而是这条判据的墓碑。
+    ('M34 终止那一档退回「不要假定」那句（自相矛盾的老样子）', 'src/octoever/agent/loop.py', [
+        # ⚠️ 锚必须**两行一起**：`elif state == "cancelled":` 这个串在本文件里出现两次
+        # （头部一档、尾部一档）⇒ 只用一行的话本器会报「原文校验不过」，
+        # 而那句报错与「没红」在输出里长得一样（本仓记过的坑）。
+        # ⚠️ 括号不是排版：不加的话 ruff 的 ISC004（集合里的隐式拼接）会红。
+        (('    elif state == "cancelled":\n'
+          '        # 🔴 用户报障要堵的就是最后这半句：**终止之后不会再有后续**。'),
+         ('    elif False:\n'
+          '        # 🔴 用户报障要堵的就是最后这半句：**终止之后不会再有后续**。')),
+     ], 'tests/test_agent_await_event.py::test_a15_a_terminated_wait_says_it_is_over_and_where_the_data_is'),
+    # ⚠️ M35/M36 打的是**同一支的两个档位**（未落库 / 已落库）。⛔ 别把任一条当成
+    #    另一条的重复：M35 少的是「读不到 run_id ⇒ 工具没法用」，M36 少的是
+    #    「已落库的反而被说成没落库」——后者是**假话**，而它只在已落库那一支才现形。
+    ('M35 终止的那一轮不说数据在哪儿（没落库那一支）', 'src/octoever/agent/loop.py', [
+        ('    elif state in ("success", "partial", "empty", "cancelled") and ref and d.get("produced"):',
+         '    elif state in ("success", "partial", "empty") and ref and d.get("produced"):'),
+     ], 'tests/test_agent_await_event.py::test_a15_a_terminated_wait_says_it_is_over_and_where_the_data_is'),
+    ('M36 终止的那一轮不说数据在哪儿（已落库那一支 ⇒ 落进下一支说假话）',
+     'src/octoever/agent/loop.py', [
+        ('    if state in ("success", "partial", "empty", "cancelled") and d.get("target_table"):',
+         '    if state in ("success", "partial", "empty") and d.get("target_table"):'),
+     ], 'tests/test_agent_await_event.py::test_a15_a_terminated_wait_says_it_is_over_and_where_the_data_is'),
+    ('M37 终止那一档不报已抓到的条数', 'src/octoever/agent/loop.py', [
+        ('        if d.get("fetched") or d.get("produced"):',
+         '        if False:'),
+     ], 'tests/test_agent_await_event.py::test_a15_a_terminated_wait_says_it_is_over_and_where_the_data_is'),
 ]

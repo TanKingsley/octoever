@@ -474,7 +474,7 @@ async def begin_after_decision(job: Job, task_id: str, emit: Callable[[dict], No
 
 async def begin_awaited(job: Job, task_id: str, emit: Callable[[dict], None], *,
                         outcome: dict, lock: Callable) -> str:
-    """等待中的任务**到点了**（采集跑完 / 超期 / 用户点了「不等了」）⇒ 接回去跑完。
+    """等待中的任务**到点了**（采集跑完 / 超期 / 用户点了「跳过等待，继续」）⇒ 接回去跑完。
 
     返回值同 `begin_resume`（`'started'` / `'busy'` / `'conflict'` /
     `'no_checkpoint'` / `'corrupt'`）—— **全是返回值，不抛**。
@@ -498,7 +498,7 @@ async def begin_awaited(job: Job, task_id: str, emit: Callable[[dict], None], *,
     `/skip-wait` 路由（`outcome='unknown'`，用户主动不等）。
     ⛔ 别给它加一个「不知道就留空」的默认值 —— 那正是上面那条谎的入口。
 
-    ## 🔴 「不等了」与自动唤醒**共用这一条路**
+    ## 🔴 「跳过等待，继续」与自动唤醒**共用这一条路**
 
     同一个 CAS、同一个 `_resume`、同一个注入点，只差 `outcome` 的取值。
     另写一条「跳过等待」的路径 = 那三段各存一份（本仓对「唯一实现」的既有纪律）。
@@ -785,7 +785,7 @@ async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
         elif signal.kind == control.KIND_AWAIT:
             # 🆕 **第四档**：不是任何人按的按钮，是执行体自己在 K3′ 决定停下来等一件事。
             # ⛔ 别并进 `paused`（出口不同：`paused` 的出口是「恢复」按钮，谓词
-            # `status='paused'`；这一档的出口是**采集终局 / 超期 / 「不等了」**，
+            # `status='paused'`；这一档的出口是**采集终局 / 超期 / 「跳过等待，继续」**，
             # 谓词 `status='waiting_event'`）。并进去的后果不是报错，而是用户点一次
             # 「恢复」就把一个**采集还没跑完**的任务放行 —— 模型拿到一个不存在的
             # 「采集结果」，比现状（诚实的「没等」）更坏。

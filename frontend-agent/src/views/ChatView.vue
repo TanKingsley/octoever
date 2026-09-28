@@ -139,9 +139,11 @@
                  （`stage: "task"`）；没有它就只有「按问题原文去列表里猜是哪一条」
                  那种会认错行的写法，而认错行的代价是暂停掉别人的任务。 -->
             <div v-if="m.streaming && m.taskId && !m.controlPending" class="tk-actions" style="margin-top:10px">
+              <!-- 🔴 与 `TaskCard.vue` **同一口径**：暂停 = `pause`（⏸），终止 = 方块/X。
+                   两边各写一份，改一处必须跟着改另一处。 -->
               <button class="tk-btn" @click="pauseRun(m)"
                       title="请求暂停：执行体走到下一个检查点才停（工具在途时要等它返回）">
-                <span v-html="Icons.stop"></span> 暂停
+                <span v-html="Icons.pause"></span> 暂停
               </button>
               <button class="tk-btn danger" @click="stopRun(m)"
                       title="终止：立刻结束这一轮，不保留断点（与暂停不同，之后无法恢复）">

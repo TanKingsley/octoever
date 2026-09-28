@@ -16,6 +16,20 @@
       <span v-if="task.resume_count" class="tk-meta">已恢复 {{ task.resume_count }} 次</span>
     </div>
 
+    <!-- 🆕 采集进度（2026-09-28 用户：「不要数字，显示百分比」）。
+         采集可能跑几分钟到十几分钟，原先只有一个转圈 —— 用户无从判断是快好了还是卡住了。
+
+         🔴 **三档语义全在 `progress` 这个 computed 里，⛔ 别在这里另写一套 if**：
+         `null`（这张卡不该画条）/ 不定档 / 百分比。模板只负责把 `pct === null` 翻译成
+         「不设宽度」——那个 class 才是"没有分母"的**唯一**表达。 -->
+    <div v-if="progress" class="tk-prog">
+      <div class="tk-prog-bar">
+        <div class="tk-prog-fill" :class="{ indet: progress.pct === null }"
+             :style="progress.pct === null ? null : { width: progress.pct + '%' }"></div>
+      </div>
+      <span class="tk-prog-t">{{ progress.text }}</span>
+    </div>
+
     <!-- 待决的人工确认（HITL）。**只有**它能让那条被拦下的高危调用真的发出去。 -->
     <div v-for="d in pendings" :key="d.id" class="tk-hitl">
       <div class="tk-hitl-head">
@@ -53,33 +67,60 @@
     <!-- 🆕 挂起唤醒批：**在等哪条采集**。没有这一行，用户看到的只是「等待采集完成」
          这一个笼统的状态，既不知道在等什么、也无从判断要等多久。
          ⚠️ `await_ref` 是**服务端列里的值**（crawl run_id），按不可信文本插值渲染
-         （与工具结果同一个口径），⛔ 不用 `v-html`。 -->
+         （与工具结果同一个口径），⛔ 不用 `v-html`。
+
+         🔴 **三行，每行一件事**（2026-09-28 用户：「挤压在一坨不够直观，最好简洁明了」）：
+         ① 在等什么 + 会自动继续；② **每个键各干什么**（一颗键一行）；③ 提醒的**前提条件**。
+         原先是一整段四件事连写，最长那句是「要停它请到『爬虫采集』→ 任务历史…」——
+         **加了「终止采集」按钮之后那句就不需要了**，这也是它当时存在的唯一理由。
+         🆕 **一颗键一行 + 键名加粗**（同一天用户：「结束对话为啥没有提示信息…最好简洁明了、
+         换行」）：三颗键挤成一段散文时，读的人只会读到**第一句**（报障那一句就是这么被漏掉的）。
+         ⇒ 行与行之间是 `<br>`，**三颗键在可见文本里一个都不许少**（由 `checks/` 那边钉着）。
+         🔴 **键名是 `<b>` + `--c-accent`，⛔ 不是 `<em>`**（2026-09-28 用户看过之后的二次拍板：
+         「目前是斜体吗」—— 中文没有真斜体，浏览器只是把字强行倾斜，他压根没认出来 ⇒ 那就是
+         没起到强调作用）。色对与那圈**虚线框**（`tk-legend`）都在 `agent.css`，对比度由
+         `tests/test_agent_css_scale.py::test_虚线框在两个主题下都看得见` 现算。 -->
     <div v-if="waiting" class="tk-dim">
-      正在等采集任务 <code>#{{ task.await_ref || '?' }}</code> 跑完 ——
-      跑完之后它会自动接着分析，你不用守在这里。
-      <!-- 🔴 **「不等了」不是暂停采集**（2026-09-28 用户报障：「我暂停，为啥后台还在跑」）。
-           两件事在界面上长得很像，实际差得远：
-             · 「不等了」/「终止」只结束**这条对话任务**，采集**照跑完**；
-             · 想停采集，唯一的入口在**采集屏**（`agent/` 被 AST 闸门禁止 import `crawl.*`，
-               这一侧结构上够不着那条 run）。
-           光把这句话塞进按钮的 `title`（悬停才看得见）不够 —— 用户报障时那句 `title`
-           里**已经写着**「不会取消那条采集任务」，他还是没看见。所以它必须是**常显**的，
-           且必须给出**去哪儿点**（只说"停不了"= 把人堵死）。 -->
-      ⚠️ 「不等了」只是让你这条对话不必再等，<strong>采集会在后台继续跑完</strong>
-      —— 要停它请到「爬虫采集」→ 任务历史，对 <code>#{{ task.await_ref || '?' }}</code> 点「暂停」或「终止」。
-      <!-- 🔴 「会给你发提醒」必须带条件：提醒只发**发起人本人的个人渠道**，
-           而那是他在用户中心里自己配的。没配过就**只留一条发送失败的历史、
-           实际收不到**（`alerts/task_notice.py` 的 docstring 里登记了这个取舍）。
-           写成无条件的承诺 = 让一个没配渠道的用户关掉页面、白等一条永远不来的提醒。 -->
-      若你在「用户中心」配过个人告警渠道，完成时也会收到一条提醒。
+      正在等采集任务 <code>#{{ task.await_ref || '?' }}</code> 跑完，
+      完成后会自动接着分析，你不用守在这里。
+    </div>
+
+    <!-- 🔴 「跳过等待，继续」与「终止采集」是**两个方向**，这句话必须常显（2026-09-28 报障
+         「我暂停，为啥后台还在跑」时那句只在 `title` 里，用户没看见 ⇒ 从此改成常显）。
+         ⚠️ 有按钮时才这么写；⚠️ **没按钮的那一档必须留着"去哪儿点"**（见下）：
+         只说"停不了"等于把人堵死。 -->
+    <div v-if="waiting && can.stopCrawl" class="tk-dim tk-legend">
+      <b>跳过等待，继续</b> —— 只让这条对话不再等，<strong>采集照跑完</strong>；<br>
+      <b>终止采集</b> —— 真停掉那条采集（已抓到的部分保留，停完不能再续）；<br>
+      <b>结束对话</b> —— 结束这条对话、不留断点（采集继续跑完）。
+    </div>
+    <!-- ⛔ 别把这一档删掉当成"按钮的兜底"：这不是兜底，是**另一群用户**（角色不够，
+         后端那个端点对他们 403）唯一能拿到的指路。 -->
+    <div v-else-if="waiting" class="tk-dim tk-legend">
+      ⚠️ <b>跳过等待，继续</b> —— 只是让你这条对话不必再等，
+      <strong>采集会在后台继续跑完</strong>：要停它请到「爬虫采集」→ 任务历史，
+      对 <code>#{{ task.await_ref || '?' }}</code> 点「暂停」或「终止」；<br>
+      <b>结束对话</b> —— 结束这条对话、不留断点（采集继续跑完）。
+    </div>
+
+    <!-- 🔴 「会给你发提醒」必须带条件：提醒只发**发起人本人的个人渠道**，
+         而那是他在用户中心里自己配的。没配过就**只留一条发送失败的历史、
+         实际收不到**（`alerts/task_notice.py` 的 docstring 里登记了这个取舍）。
+         写成无条件的承诺 = 让一个没配渠道的用户关掉页面、白等一条永远不来的提醒。 -->
+    <div v-if="waiting" class="tk-dim">
+      完成时会发一条提醒 —— 前提是你在「用户中心」配过个人告警渠道。
     </div>
 
     <div v-if="note" class="tk-note" :class="{ err: noteErr }">{{ note }}</div>
 
     <div class="tk-actions">
+      <!-- 🔴 「暂停」用 `pause`（⏸ 圆圈+两竖），**不是** `Icons.stop`（■ 方块，2026-09-28）：
+           方块在这张卡上已经是「终止 / 终止采集」= `request_signal`，**不可恢复**；
+           而暂停只是踩刹车，之后还能「恢复」。同一形状两颗键，用户只能靠读字分辨
+           —— 这正是同一批报障（第 2 条）里被读错的那一步。 -->
       <button v-if="can.pause" class="tk-btn" :disabled="!!busy" @click="control('pause')"
               title="请求暂停：执行体走到下一个检查点才停（工具在途时要等它返回）">
-        <span v-html="Icons.stop"></span> 暂停
+        <span v-html="Icons.pause"></span> 暂停
       </button>
       <!-- 🔴 **恢复只给 `paused`**。`waiting_human` 的出口是上面的「批准/拒绝」
            —— 服务端两个 CAS 谓词是分开写死的（`status='paused'` vs
@@ -90,21 +131,46 @@
               title="从断点继续（会在另一条连接上跑，这里会跟着刷新）">
         <span v-html="Icons.restore"></span> 恢复
       </button>
-      <!-- 🆕 挂起唤醒批：「不等了，现在就继续」。
+      <!-- 🆕 挂起唤醒批：「跳过等待，继续」。
            🔴 它是**等待期唯一一个"往前推"的出口**：不给它的话，用户在等待期只剩
            「干等（最长 15 分钟）」和「终止（白扔掉整个任务）」两个选择。
            ⚠️ 文案必须带上代价 —— 它**不会**把采集的结果补上，
            而是让模型在「状态未知」的前提下接着往下跑（后端注入的正文就是这么写的）。
            🔴 而且它**不是**「暂停采集」：采集照跑完（`docs/agent-await-event-design.md`
            §「不取消那条 crawl run」）。**开头就把这两件事切开**，别把「不会取消」
-           埋在句子末尾 —— 用户 2026-09-28 报障时那句 title 里已经有了，仍然读成了「暂停」。 -->
-      <button v-if="can.skip" class="tk-btn" :disabled="!!busy" @click="skipWait"
-              title="让这条对话不再等采集（采集本身会继续跑完，不取消）。采集的状态会记为「未知」。要停那条采集请到「爬虫采集」→ 任务历史点「暂停」或「终止」">
-        <span v-html="Icons.restore"></span> 不等了，现在就继续
+           埋在句子末尾 —— 用户 2026-09-28 报障时那句 title 里已经有了，仍然读成了「暂停」。
+           🔴 图标是 `play`（▶ = 往前走），**⛔ 不是 `restore`**：那个是「上传」形状，
+           而在这张卡上它已经是「恢复」的意思（用户 2026-09-28：「这不是一个上传的图标吗」）。
+           🔴 它是三颗键里唯一 `go` 档（蓝）—— hover 填充见 `agent.css` 那一段。 -->
+      <button v-if="can.skip" class="tk-btn go" :disabled="!!busy" @click="skipWait"
+              title="让这条对话不再等采集（采集本身会继续跑完，不取消）。采集的状态会记为「未知」">
+        <span v-html="Icons.play"></span> 跳过等待，继续
       </button>
-      <button v-if="can.stop" class="tk-btn danger" :disabled="!!busy" @click="control('stop')"
-              title="终止：任务立即结束，不留断点（与暂停不同，之后无法恢复）">
-        <span v-html="Icons.stop"></span> 终止
+      <!-- 🆕 「终止采集」（2026-09-28）—— 停的是**那条 crawl run**，走采集屏同一个
+           函数（`request_signal`），不是另造一条路。
+           🔴 它排在这里、「结束对话」之前：一排按钮里**越靠右越接近"结束这条对话"**，
+           而这一颗是唯一会动到**采集侧**的（也是唯一不可撤销的采集操作）。
+           ⚠️ 标签里带 run 号（`#240`）—— 卡片上可能同时有好几张在等，不写号就分不清
+           按下去停的是哪一条。 -->
+      <button v-if="can.stopCrawl" class="tk-btn danger" :disabled="!!busy" @click="stopCrawl"
+              :title="`终止采集 #${task.await_ref}：与「爬虫采集」→ 任务历史里那颗「终止」是同一件事。已抓到的部分会保留落库，但这条采集不能再续（要再抓只能重新发起）；这条对话会立刻拿到「采集已被终止」并接着往下走`">
+        <span v-html="Icons.stop"></span> 终止采集 #{{ task.await_ref }}
+      </button>
+      <!-- 🔴 **等待期这一颗改叫「结束对话」**（2026-09-28）：它从来只结束这条对话，
+           而等待期旁边正好多了「终止采集」⇒ 两颗都叫"终止"必然被读成同一件事
+           （用户上一轮就是这么读的：「我看这两个按键应该都不是暂停的意思对吧」）。
+           ⛔ 别只改文案不改语义 —— 服务端那颗一直是 `request_control('stop')`。
+           🔴 **图标与「终止采集」同形**（用户 2026-09-28 拍板：「结束对话要不还是和
+           「终止采集」一样，都用同一个 svg 吧」）⇒ 两颗键都是 `stop` 方块，⛔ 别再分档、
+           也别再给这一颗单独找图标。区分它们的责任**落在文案与 hover 色相上**：
+           「结束对话」是 `leave` 档（琥珀，采集照跑完），「终止采集」是 `danger` 档（红）。
+           ⚠️ 顺带：`icons.js` 里为这次分档加过的 `logout` **已删**（本模块零引用）。 -->
+      <button v-if="can.stop" class="tk-btn" :class="waiting ? 'leave' : 'danger'"
+              :disabled="!!busy" @click="control('stop')"
+              :title="waiting
+                ? '结束这条对话：任务立即结束、不留断点（采集不受影响，它会继续跑完）'
+                : '终止：任务立即结束，不留断点（与暂停不同，之后无法恢复）'">
+        <span v-html="Icons.stop"></span> {{ waiting ? '结束对话' : '终止' }}
       </button>
       <span v-if="task.iters" class="tk-dim" style="margin-left:auto">{{ task.iters }} 轮</span>
     </div>
@@ -232,7 +298,7 @@ const STATES = {
   running:       { label: '进行中',     key: 'running', spin: true,  icon: '' },
   pausing:       { label: '暂停中…',    key: 'pausing', spin: true,  icon: '' },
   stopping:      { label: '终止中…',    key: 'stopping', spin: true, icon: '' },
-  paused:        { label: '已暂停',     key: 'paused',  spin: false, icon: Icons.stop },
+  paused:        { label: '已暂停',     key: 'paused',  spin: false, icon: Icons.pause },
   waiting_human: { label: '等待你确认', key: 'hitl',    spin: false, icon: Icons.lock },
   /* 🆕 第六态（挂起唤醒批）：任务在等**采集跑完**，之后会自己接着往下跑。
      🔴 `spin: true` 是刻意的：它与 `running` 都属于「平台在做事、等着就行」，
@@ -259,7 +325,7 @@ const can = computed(() => {
     // 🔴 **恢复只给 `paused`**（服务端的 CAS 谓词写死 `status='paused'`）。
     // ⛔ `waiting_event` 绝不能加进来 —— 见模板里那段注释与下面 `skip`。
     resume: st === 'paused',
-    /* 🆕 「不等了」**只给 `waiting_event`**。它与 `resume` 是**两个不同的出口**：
+    /* 🆕 「跳过等待，继续」**只给 `waiting_event`**。它与 `resume` 是**两个不同的出口**：
        后者的谓词是 `status='paused'`，前者是 `status='waiting_event'`。
        把它们合成一个按钮就会退化成「用户点一次恢复，把一条采集还没跑完的任务放行」
        —— 那正是本批最贵的误伤面（模型会拿到一个不存在的采集结果）。 */
@@ -270,11 +336,45 @@ const can = computed(() => {
     // **当场落终态**（服务端那一列有交代）—— 不给就等于用户只能等到超期。
     stop: (st === 'running' && ctrl !== 'stop') || st === 'paused'
           || st === 'waiting_human' || st === 'waiting_event',
+    /* 🆕 「终止采集」（2026-09-28）—— **停的是那条 crawl run，不是这条对话**。
+       三个条件缺一不可：
+         · `await_kind === 'crawl_run'`：将来会有别的等待对象（那张卡上这个键是假的）；
+         · `await_ref` 非空：没有 run_id 就没有可停的东西；
+         · 🔴 **角色够**（`level >= 40` = `editor`）—— 后端那个端点与采集屏同一个门，
+           角色不够会拿 403。⛔ 不按角色名判、写**数字**：与后端 `_require_role` 的
+           `levels` 表同源（`app.js` 里「Agent 配置」那道门立下的同一条纪律，
+           否则将来加一个中间档位会静默错判）。 */
+    stopCrawl: st === 'waiting_event' && props.task.await_kind === 'crawl_run'
+               && !!props.task.await_ref && app.level >= 40,
   }
 })
 
 /** 等待采集期（模板里那段说明用它）。 */
 const waiting = computed(() => props.task.status === 'waiting_event')
+
+/** 采集进度（2026-09-28）。`null` = **这张卡不该画进度条**（不是等待期）。
+ *
+ *  🔴 判据是服务端给的 `task.await_progress`（`api/routes_agent.py::_with_await_progress`，
+ *  读时现算），⛔ 前端**不按 `await_ref` 自己去拉**采集接口：那会多一个请求、多一份口径，
+ *  而且 `agent` 这一侧本来就够不着 crawl 的读面。
+ *
+ *  ⚠️ **`await_progress` 缺席 ≠ 0%**：它缺席可能是「那条 run 已经收尾」或者「这条 run 由
+ *  另一个副本在跑」—— 两种都只是**本地不知道**。渲染成 0% 会在界面上写出一句
+ *  「刚开始抓」的假话，所以这里回落到不定档（`pct: null`）。
+ *  ⚠️ 同理 `total === 0`（还没进详情阶段，**没有分母**）也是不定档，**不是** 100%（0/0）。 */
+const progress = computed(() => {
+  if (props.task.status !== 'waiting_event') return null
+  const p = props.task.await_progress
+  if (!p) return { pct: null, text: '采集进行中…' }
+  const total = Number(p.total) || 0
+  if (total <= 0) return { pct: null, text: '正在准备抓取…' }
+  const started = Math.max(0, Math.min(total, Number(p.started) || 0))
+  // 🔴 **向下取整**，⛔ 不是 `Math.round`：73/74 是 98.6%，round 成「99%」尚可，
+  // 但 199/200 是 99.5% → round 出「100%」，条走到头而任务还在跑 —— 那正是一句假话。
+  // floor 让 100% **只在真到齐时**出现。
+  const pct = Math.floor(started / total * 100)
+  return { pct, text: pct + '%' }
+})
 
 /* ── 🆕 轨迹回放（只在 `showTrace` 时渲染）────────────────────────────── */
 
@@ -392,7 +492,7 @@ function control(kind) {
   return run(kind, () => app.controlTask(props.task.id, kind), okMsg)
 }
 
-/** 🆕 「不等了，现在就继续」。**走的是与自动唤醒同一条服务端路径**
+/** 🆕 「跳过等待，继续」。**走的是与自动唤醒同一条服务端路径**
  *  （同一把 `claim_awaited` CAS），所以并发下也只有一个赢家。
  *
  *  ⚠️ 这句话里**不许**出现「采集已完成」之类的暗示：它注入给模型的正文是
@@ -402,6 +502,17 @@ function control(kind) {
 function skipWait() {
   return run('skip', () => app.skipWait(props.task.id),
              '已不再等待，任务正在接着跑。采集任务本身不受影响，仍旧会跑完。')
+}
+
+/** 🆕 「终止采集」（2026-09-28）—— 停掉这条任务正在等的那条 crawl run。
+ *
+ *  🔴 文案只说**「已请求终止」**：服务端返回的是 `"stopping"`，引擎在下一个页边界
+ *  才收手（已抓的部分要先落库）。说成"已终止"就是替一个还没发生的终局作证。
+ *  ⚠️ 也不说"对话会立刻继续"：对话确实会被唤醒，但那是**服务端收敛器的下一跳**，
+ *  这一句提示里不该预告它。 */
+function stopCrawl() {
+  return run('stopCrawl', () => app.stopAwaitedRun(props.task.id),
+             '已请求终止那条采集 —— 它会在下一个页边界收手，已抓到的部分保留。')
 }
 
 function approve(d) {
