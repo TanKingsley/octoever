@@ -433,7 +433,7 @@ class AgentTaskStore:
             session.close()
 
     def notice_row(self, task_id: str) -> dict | None:
-        """**窄投影**：终局通知那一刻需要的七个字段（`runner._emit_terminal` 用）。
+        """**窄投影**：终局通知那一刻需要的**八个**字段（`runner._emit_terminal` 用）。
 
         🔴 为什么要单独一个方法，而不是复用 `get()`（它回的 `_task_dict` 是前端契约）：
 
@@ -446,11 +446,18 @@ class AgentTaskStore:
         - 反过来把这两个字段塞进 `_task_dict`，是**为通知改前端契约**，
           而前端今天一个都不用它。
 
-        ⇒ 收在这里：返回的 dict 只有通知要的那七项，时间列给**原样的 naive datetime**
+        ⇒ 收在这里：返回的 dict 只有通知要的那八项，时间列给**原样的 naive datetime**
         （与 `_now()` 同一把尺子），⛔ 不回 `control_req` / `iters` / `await_*` 那些
         与通知无关的东西。
 
-        ⚠️ **查询仍从 `_scoped` 出发**（⛔ 别为了"只取七列"在这里再手写一遍
+        🆕 **`unfinished` 为什么在"通知要的"里面**（2026-09-28 加的第八项）：投递侧
+        原先只看 `status`，而 `status='completed'` 的唯一含义是「模型把话说完了」——
+        模型如实回答「我没等到那件事，状态未知」时它**照样为真**，于是站内/站外
+        都被渲染成「✅ 任务已完成」，与**同一个信封的正文**自相矛盾（用户报障）。
+        `unfinished` 正是能反驳 `status` 的那一列 ⇒ 它现在是通知文案的**必要输入**，
+        ⛔ 别按"与通知无关"把它删掉。
+
+        ⚠️ **查询仍从 `_scoped` 出发**（⛔ 别为了"只取八列"在这里再手写一遍
         `tenant_id == … AND username == …`）：作用域只许有一个定义处，这是本文件
         开头就写死的纪律，而多取四五个标量列换来的收益是零。
         """
@@ -464,7 +471,10 @@ class AgentTaskStore:
                 return None
             return {"id": r.id, "tenant_id": r.tenant_id, "username": r.username,
                     "status": r.status or "", "question": r.question or "",
-                    "answer": r.answer or "", "last_viewed_at": r.last_viewed_at}
+                    "answer": r.answer or "", "last_viewed_at": r.last_viewed_at,
+                    # 🆕 见 docstring：`status='completed'` 只说"模型把话说完了"，
+                    # 这一列才是「这一轮是不是残缺的」。老旧行是 NULL ⇒ 归空串。
+                    "unfinished": r.unfinished or ""}
         except Exception as e:  # noqa: BLE001 —— 读不到只是「不通知」，绝不该带崩终局
             logger.warning(f"[agent] 读通知用任务行失败（任务 {task_id}）：{e}")
             return None
@@ -1182,8 +1192,9 @@ def _task_dict(row) -> dict:
         "await_deadline": _iso(row.await_deadline),
         # 🆕 「在场」时间戳。**前端不用它**（界面没有这一列），但**通知策略要**：
         # `runner` 落完终态后重读这一行、组装 `TaskNotice` 交给注入的通知器，
-        # 而「用户还在不在场」正是**站外推送**那一半的唯一判据
-        # （见 `alerts/task_notice.py`；⚠️ 站内收件箱那一半**永远写**、不看它）。
+        # 而「用户还在不在场」是**站内行与站外推送共用**的唯一判据
+        # （见 `alerts/task_notice.py::_stale`；2026-09-28 起两个通道同源，
+        # ⚠️ 那一半原先是「站内永远写、不看它」）。
         "last_viewed_at": _iso(row.last_viewed_at),
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),

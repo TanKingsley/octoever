@@ -1326,15 +1326,27 @@ class TestDrainInflight:
 
     @pytest.fixture(autouse=True)
     def _clear_inflight(self):
-        """_INFLIGHT 是模块级状态，测试前后清理防串扰。"""
-        from octoever.crawl.runner import _INFLIGHT
-        for t in list(_INFLIGHT):
-            t.cancel()
-        _INFLIGHT.clear()
+        """`_INFLIGHT` 与三个进程内意图结构都是模块级状态，测试前后清理防串扰。"""
+        from octoever.crawl.runner import (
+            _INFLIGHT,
+            _cancel_by_run_id,
+            _pause_intent,
+            _run_state,
+            _shutdown_intent,
+        )
+
+        def _cleanup():
+            for t in list(_INFLIGHT):
+                t.cancel()
+            _INFLIGHT.clear()
+            _cancel_by_run_id.clear()
+            _pause_intent.clear()
+            _shutdown_intent.clear()
+            _run_state.clear()
+
+        _cleanup()
         yield
-        for t in list(_INFLIGHT):
-            t.cancel()
-        _INFLIGHT.clear()
+        _cleanup()
 
     def _spawn_and_drain(self, task_fn, timeout):
         from octoever.crawl.runner import _INFLIGHT, drain_inflight_runs
@@ -1366,6 +1378,92 @@ class TestDrainInflight:
         from octoever.crawl.runner import _INFLIGHT, drain_inflight_runs
         _INFLIGHT.clear()
         assert asyncio.run(drain_inflight_runs(timeout=0.1)) == 0
+
+    # ── 🆕 2026-09-28：排干改「先协作式终止信号，超时才硬取消」────────────────
+
+    def test_drain_signals_a_cooperative_stop_before_hard_cancelling(self):
+        """🔴 排干前必须先发**协作式终止**信号 —— 在跑的采集据此走 `CrawlCancelled`
+        （已抓部分落库 + 记快照），而不是被 `cancel()` 硬取消（那条路**唯一**
+        不保留任何东西）。
+
+        **实测代价**（本条的由来）：2026-09-28 一次重启让一轮 74 页的采集无痕消失
+        —— 任务行只剩「服务关闭（优雅停机排干超时）」、`crawled_versions` 零行。
+
+        变异：去掉 `drain_inflight_runs` 里那次 `_signal_shutdown_stops()` ⇒ 红。
+
+        ⚠️ 假任务**只在收到信号之后才结束**（`evt.wait()`）⇒ 「它跑完了」这件事
+        本身就证明信号到了。若写成「反正它自己会结束」，本条就看不见信号有没有发
+        —— 那是空用例（收编自 `false-green-test-traps` 那条：值接上了 ≠ 这一屏会取它）。
+        """
+        from octoever.crawl.runner import (
+            _INFLIGHT,
+            _cancel_by_run_id,
+            _run_state,
+            drain_inflight_runs,
+        )
+
+        async def _main():
+            evt = asyncio.Event()
+            _cancel_by_run_id[4242] = evt
+            _run_state["cs_drain_coop"] = {"running": True, "run_id": 4242}
+
+            async def _run():
+                await asyncio.wait_for(evt.wait(), timeout=3)
+                return "cooperative"
+
+            task = asyncio.ensure_future(_run())
+            _INFLIGHT.add(task)
+            task.add_done_callback(_INFLIGHT.discard)
+            left = await drain_inflight_runs(timeout=10)
+            return task, left, evt
+
+        task, left, evt = asyncio.run(_main())
+        assert evt.is_set(), "排干必须先发协作式终止信号，⛔ 不是直接硬取消"
+        assert left == 0
+        assert not task.cancelled(), "收到信号的 run 必须**自己收手**，不是被取消"
+        assert task.result() == "cooperative"
+
+    def test_shutdown_signal_skips_runs_without_a_live_cancel_event(self):
+        """`_run_state` 里登记了、但本进程没有它的信号 ⇒ **不许登记关机意图**。
+
+        `launch_run` 在 `create_task` 之前就写 `_run_state`，而 `_cancel_by_run_id`
+        是随后写的 —— 中间有一瞬窗口。不判 `request_signal` 的返回值的话，收手分支
+        会替一条**根本没收到信号**的 run 写「服务关闭（优雅停机）」：那是替别人作证，
+        而且恰好把「用户点的终止」冤枉成「重启杀的」。
+
+        变异：`_signal_shutdown_stops` 去掉 `if not await request_signal(...)` 那两行 ⇒ 红。
+        """
+        from octoever.crawl.runner import (
+            _INFLIGHT,
+            _run_state,
+            _shutdown_intent,
+            drain_inflight_runs,
+        )
+
+        async def _main():
+            _run_state["cs_drain_nosig"] = {"running": True, "run_id": 777}
+            task = asyncio.ensure_future(asyncio.sleep(0.05))
+            _INFLIGHT.add(task)
+            task.add_done_callback(_INFLIGHT.discard)
+            return await drain_inflight_runs(timeout=5)
+
+        assert asyncio.run(_main()) == 0
+        assert 777 not in _shutdown_intent, "没发出去的信号不许登记（否则会给它写关机文案）"
+
+    def test_cancelled_outcome_separates_the_three_intents(self):
+        """🔴 收手三档的终局必须分开 —— `error` 那一列是用户查「这轮为什么没了」的
+        **唯一线索**（2026-09-28 那次就是靠它反推出「是被重启杀的、不是被暂停点停的」）。
+
+        变异：`_cancelled_outcome` 去掉 `_shutdown_intent` 那一支 ⇒ 重启杀掉的那轮
+        采集被写成「已手动终止」⇒ 红。
+        """
+        from octoever.crawl.runner import _cancelled_outcome, _pause_intent, _shutdown_intent
+
+        assert _cancelled_outcome(1) == ("cancelled", "已手动终止")
+        _pause_intent.add(2)
+        assert _cancelled_outcome(2) == ("paused", "已暂停，可继续")
+        _shutdown_intent.add(3)
+        assert _cancelled_outcome(3) == ("cancelled", "服务关闭（优雅停机）")
 
 
 # ───────────────────────── 投放可选化：mode 门控 + 文件产物 + 跑后推送 ─────────────────────────
@@ -2223,4 +2321,18 @@ MUTATIONS = [
      "，也可能已过保留期被清理（默认保留 7 天，删得无痕、不留 WARNING）。",
      "。",
      "tests/test_crawl_runs.py::TestDelivery::test_retained_missing_reason_is_not_a_guess"),
+    # 🆕 D*：2026-09-28 排干改「先发协作式终止信号」。三条各钉一处分岔：
+    # 不发信号 / 不判返回值 / 把关机文案并进「已手动终止」。
+    ("D1 排干不发协作式终止信号（直接硬取消）", "src/octoever/crawl/runner.py",
+     "    pending = list(_INFLIGHT)\n    await _signal_shutdown_stops()\n",
+     "    pending = list(_INFLIGHT)\n",
+     "tests/test_crawl_runs.py::TestDrainInflight::test_drain_signals_a_cooperative_stop_before_hard_cancelling"),
+    ("D2 不判 request_signal 返回值（没发出去也登记关机意图）", "src/octoever/crawl/runner.py",
+     "        if not await request_signal(run_id, \"stop\"):\n            continue\n",
+     "        await request_signal(run_id, \"stop\")\n",
+     "tests/test_crawl_runs.py::TestDrainInflight::test_shutdown_signal_skips_runs_without_a_live_cancel_event"),
+    ("D3 关机文案并进「已手动终止」（替没按过按钮的人作证）", "src/octoever/crawl/runner.py",
+     "    if run_id in _shutdown_intent:\n        return \"cancelled\", \"服务关闭（优雅停机）\"\n",
+     "",
+     "tests/test_crawl_runs.py::TestDrainInflight::test_cancelled_outcome_separates_the_three_intents"),
 ]

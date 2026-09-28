@@ -38,6 +38,10 @@ _INTERNAL_URL = "http://127.0.0.1:1/mcp"
 #: —— 这正是"改工具目录必然要逐处过一遍"的验收清单本身，不是可以绕开的噪音。
 _BUILTIN = ["sql_query", "kb_search", "kb_list",
             "schema_describe", "schema_preview", "describe_capabilities",
+            # 🆕 平台资产读面（三个都归 nl2sql，只读）：外部工具坏掉时它们照常装配
+            # —— 「外部 MCP 挂了 ⇒ 连指标口径都查不到了」同样是会被当成
+            # 平台整体故障报上来的症状，而它与外部工具毫无关系。
+            "metrics_dictionary", "questions_library", "corpus_examples_list",
             # 🆕 写工具批：**唯一一个非只读**的内置工具，归 nl2sql。
             # 放在这里不是顺手：它**同样**必须与外部工具的生死无关 ——
             # 「外部 MCP 挂了 ⇒ 连重建索引都不能用了」是一条会被当成
@@ -49,9 +53,16 @@ _BUILTIN = ["sql_query", "kb_search", "kb_list",
             # "外部 MCP 是不是挂了"是**两件无关的事** —— 外部工具全灭时
             # 这一条**照样**要被装配出来（有没有人点头是闸门 A 与 HITL 的事）。
             "crawl_run",
+            # 🆕 快照读面：与外部工具无关，同上。位置照 `build_tools` 的装配序
+            # （⛔ 不是字典序）—— 它紧跟 `crawl_run`，因为读的是同一个采集任务的行。
+            "crawl_run_snapshot",
             # 🆕 P0b 写工具：同上 —— 「外部 MCP 挂了 ⇒ 连提取都不能建了」同样是
             # 一条会被当成平台整体故障报上来的症状，而它与外部工具毫无关系。
-            "extraction_configs_list", "extraction_run"]
+            "extraction_configs_list", "extraction_run",
+            # 🆕 站内通知：第 4 桶（`agent`）。⚠️ 这一条**没有外部工具故障的豁免理由**
+            # 上的特殊性，它只是因为本文件断言的是「**全部**内置工具一个不少」
+            # —— 少一条就红，而那正是本文件存在的意义。
+            "notifications_list"]
 
 
 def _ctx() -> ToolCtx:

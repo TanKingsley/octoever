@@ -41,11 +41,21 @@ _run_state_lock = asyncio.Lock()
 _cancel_by_run_id: dict[int, asyncio.Event] = {}
 # 任务暂停意图（与 cancelled 区分）；**只由 request_signal 在 _cancel_lock 内写入**
 _pause_intent: set[int] = set()
+# 🆕 关机意图；**只由 _signal_shutdown_stops 在 _cancel_lock 内写入**。
+#
+# 🔴 为什么需要它：停机排干现在**也走 `request_signal(…, "stop")`**（那条已验的协作式
+# 收手），于是收手分支再也分不出「用户点的终止」和「关机」—— 两者 status 都是
+# `cancelled`，但 error 文案不同，而「谁停的」是要如实写进任务行的事实
+# （写成「已手动终止」＝替一个没按过按钮的人作证）。形状与 `_pause_intent` 相同，
+# 清理点也相同（`_execute_run` 的 finally，同一个临界区）。
+_shutdown_intent: set[int] = set()
 _cancel_lock = asyncio.Lock()
 
 # 优雅停机：当前在跑任务集合（launch_run create_task 后入集，done_callback 出集）。
-# shutdown 时 drain_inflight_runs 排干等待，超时取消 → _execute_run 的
-# asyncio.CancelledError 分支尽力按 status=cancelled 回写，回写失败由 stale 清扫兜底。
+# shutdown 时 drain_inflight_runs **先发协作式终止信号**（保住已抓部分），超时仍未
+# 收手的才硬取消；硬取消落到 _execute_run 的 asyncio.CancelledError 分支 —— 那是
+# **唯一一条不保留已抓部分的**（`run_crawl` 把 items 挂在异常上，而 CancelledError
+# 是 BaseException ⇒ 两个 except 都捕不到），回写失败由 stale 清扫兜底。
 _INFLIGHT: set[asyncio.Task] = set()
 
 
@@ -268,15 +278,61 @@ async def launch_run(source: dict, tenant_id: str, *, trigger: str, fetch_limit:
     return {"run_id": run_id, "trigger": trigger, "fetch_limit": limit}
 
 
+async def _signal_shutdown_stops() -> int:
+    """给本进程在跑的每个采集发一次**协作式终止**信号，返回真的发出去了几个。
+
+    ## 🔴 为什么不能直接 `cancel()`（2026-09-28 改）
+
+    `cancel()` 落到的 `except asyncio.CancelledError` 分支是**唯一一条不保留已抓部分**
+    的（原因见 `_INFLIGHT` 上方那段）。**实测代价**：2026-09-28 一次重启让一轮
+    74 页的采集无痕消失 —— 任务行只剩一句「服务关闭（优雅停机排干超时）」、
+    `crawled_versions` 零行，于是「看看已抓到的部分」这件事**物理上做不到**
+    （不是找不到，是当时就没存）。
+
+    `request_signal(…, "stop")` 正是「终止」按钮走的那条**已验的**路：引擎在页边界
+    收手 → `CrawlCancelled` → `_persist_partial` + 快照。⛔ **不复用 `"pause"`**：
+    那会把终局状态从 `cancelled` 改成 `paused`，而 `paused` **不在**
+    `agent/awaiter.py::_CRAWL_TERMINAL` 里 ⇒ 一条正等着这个 run 的智能调度任务
+    会在重启后继续干等（默认 15 分钟）才醒。**关机不是「可继续」，是「被打断了」。**
+
+    ⚠️ 只登记**真的发出去**的那些：`request_signal` 返回 False = 本进程没有这个 run
+    的信号（`_run_state` 与 `_cancel_by_run_id` 之间有一瞬的窗口，见 `launch_run`）。
+    不判返回值的话，收手分支会替一条**根本没收到信号**的 run 写关机文案 ——
+    那正是本函数要避免的「替别人作证」。
+    """
+    sent = 0
+    for run_id in get_running_run_ids():
+        if not await request_signal(run_id, "stop"):
+            continue
+        async with _cancel_lock:
+            _shutdown_intent.add(run_id)
+        sent += 1
+    if sent:
+        logger.info("[爬取运行] 优雅停机：已向 %d 个在跑任务发出协作式终止信号"
+                    "（已抓部分会落库 ＋ 记快照；超时仍未收手的才硬取消）", sent)
+    return sent
+
+
 async def drain_inflight_runs(timeout: float = 30) -> int:
     """优雅停机排干在跑抓取任务：等待 _INFLIGHT 全部完成，最长 timeout 秒。
 
-    超时未完成的 → 取消（CancelledError 分支尽力按 status=cancelled 回写；
-    回写失败由既有 stale 清扫兜底）。返回超时剩余任务数（0 = 全部排干）。
+    ## 🆕 先发协作式终止信号，超时才硬取消（2026-09-28）
+
+    顺序**不能反**：先 `_signal_shutdown_stops()` 再等那 30 秒。旧实现只有
+    「等 30s → `cancel()`」，而那 30 秒是**白等**的（任务在跑，不会因为有人在等
+    就结束），到头来还走了唯一一条丢数据的路。现在这 30 秒用来让每个 run 在
+    下一个页边界自己收手（落已抓部分 + 记快照）。
+
+    ⚠️ 硬取消**保留为兜底**，不是备胎：信号落在引擎最后一个边界检查之后、
+    或单页耗时超过 timeout 时，它仍是唯一的收手手段（那时**确实**保不住
+    —— 这不是本次能修的，如实留着）。
+
+    返回超时剩余任务数（0 = 全部排干）。
     """
     if not _INFLIGHT:
         return 0
     pending = list(_INFLIGHT)
+    await _signal_shutdown_stops()
     logger.info("[爬取运行] 优雅停机：等待 %d 个在跑任务排干（最长 %ss）…", len(pending), timeout)
     done, not_done = await asyncio.wait(pending, timeout=timeout)
     if not_done:
@@ -288,6 +344,30 @@ async def drain_inflight_runs(timeout: float = 30) -> int:
     else:
         logger.info("[爬取运行] 优雅停机：%d 个在跑任务全部排干", len(pending))
     return len(not_done)
+
+
+def _cancelled_outcome(run_id: int) -> tuple[str, str]:
+    """协作式收手（`CrawlCancelled`）的终局 `(status, error)` —— **唯一判定点**。
+
+    | 谁发的收手 | status | error |
+    |---|---|---|
+    | `POST /tasks/{id}/pause` | `paused` | 已暂停，可继续 |
+    | `POST /tasks/{id}/stop` | `cancelled` | 已手动终止 |
+    | 🆕 关机排干（`_signal_shutdown_stops`）| `cancelled` | 服务关闭（优雅停机）|
+
+    🔴 **三个输入必须分开**：这一列是用户查「这轮为什么没了」的**唯一线索**。
+    2026-09-28 那次就是靠「服务关闭（优雅停机排干超时）」反推出「是被重启杀的、
+    不是被暂停点停的」；改成协作式收手之后，要是关机和终止共用一句文案，
+    下一个人只会看到「已手动终止」，而**真相再也查不出来**。
+
+    ⚠️ 关机那句**不带「排干超时」**：走到这里是协作式收手（30s 内收住了），
+    硬取消那条才是超时兜底 —— 两句说的事实不同，别为了少一个字符串合并。
+    """
+    if run_id in _pause_intent:
+        return "paused", "已暂停，可继续"
+    if run_id in _shutdown_intent:
+        return "cancelled", "服务关闭（优雅停机）"
+    return "cancelled", "已手动终止"
 
 
 def _finalize_quality(stats: dict, items: list, source: dict, incremental: bool) -> dict:
@@ -391,7 +471,9 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
     async def _persist_partial(items_part: list) -> None:
         """v0.50 中途终结保留已抓部分（手动终止/中途报错）：把 run_crawl 异常上挂的 items 落库，
         任务行 produced/落库表按已抓部分回填 → 任务页可见「已成功的部分」。
-        非空才落（空产出保底不建表）；失败只告警、不改写终止/报错原状态；反爬暂停/服务排干分支不调用。"""
+        非空才落（空产出保底不建表）；失败只告警、不改写终止/报错原状态。
+        ⚠️ 反爬暂停分支不调用；**服务排干会调用**（2026-09-28 起走协作式收手，
+        唯一不保留已抓部分的是「排干超时被硬取消」那条兜底路，见 `_signal_shutdown_stops`）。"""
         nonlocal produced, persist
         if not items_part:
             return
@@ -453,11 +535,13 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             logger.info("[爬取运行][%s] 完成: 产出 %d 条, 落库 %d/%d",
                         sid, produced, persist.get("saved", 0), produced)
         except CrawlCancelled as e:
-            # 收手意图判别（stop 端点 vs pause 端点）：收手机制完全相同，只差终局状态。
+            # 收手意图判别（pause 端点 / stop 端点 / 🆕关机排干）：收手机制完全相同
+            # （页边界收手 + `_persist_partial`），只差终局状态与那句 error ——
+            # 判定收在 `_cancelled_outcome` **一处**，因为它现在有**三个**输入了，
+            # 散在这里必然漂。
             # paused 同样是终局态 → 不发失败告警（谓词只认 error）、不布防重试（同上）、受 TTL 清理。
-            paused = run_id in _pause_intent
-            status = "paused" if paused else "cancelled"
-            error = "已暂停，可继续" if paused else "已手动终止"
+            status, error = _cancelled_outcome(run_id)
+            paused = status == "paused"
             # run_crawl 抛异常 → 上方「fetched = stats[...]」未执行；收手时补抓已抓取部分
             fetched = int(stats.get("fetched") or 0)
             failed_urls = stats.get("failed_urls", [])
@@ -570,6 +654,9 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
             async with _cancel_lock:
                 _cancel_by_run_id.pop(run_id, None)
                 _pause_intent.discard(run_id)
+                # 🆕 与上一条同一临界区、同一理由（run_id 不复用，留着也只会
+                # 让一条未来的 run 撞上一个陈旧的关机意图）
+                _shutdown_intent.discard(run_id)
             _run_state[sid].update({
                 "running": False,
                 "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),

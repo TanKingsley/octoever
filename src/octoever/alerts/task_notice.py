@@ -1,22 +1,41 @@
 """智能调度任务到了要告诉用户的时刻 → 告知**发起人本人**。
 
-## 🔴 本函数有**两份产出**，判据完全不同（本模块最该先读的一段）
+## 🔴 两个通道**同源**：同一道闸、同一个在场判据（本模块最该先读的一段）
 
 | # | 产出 | 判据 | 失败方向 |
 |---|---|---|---|
-| ① | **站内收件箱行**（`alerts/inbox.py`） | **永远写** —— 不判在场、不看渠道配置 | 吞掉 + warning |
-| ② | **站外推送**（企微/飞书/邮件/Webhook/短信） | `_stale(last_viewed_at)` ⇒ **不在场**才推 | 吞掉 + warning |
+| ① | **站内收件箱行**（`alerts/inbox.py`） | 与 ② **逐字相同** | 吞掉 + warning |
+| ② | **站外推送**（企微/飞书/邮件/Webhook/短信） | 与 ① **逐字相同** | 吞掉 + warning |
 
-⚠️ ①② 的**顺序是一条硬不变式**：① 必须在 `deliver_task_notice` 的**第一句**、
-在**任何** `return` **之前**。谁把 ① 挪到 `_stale` 判定后面，就得到
-「用户正看着屏幕时任务完成 ⇒ 铃铛里没有那条」—— 一个静默的、只在特定时机出现的缺口。
-（用例 `test_completed_writes_an_inbox_row_even_when_present` 钉着。）
+⇒ 两条通道**要么都出、要么都不出**，今天**不存在**「只出站内行」的档。
+唯一的判据是两道：`_worth_telling(notice)`（值不值得说）⇒ `_stale(last_viewed_at)`
+（他是不是已经走开了）。
 
-⚠️ **② 的覆盖面**：三档（`completed` / `failed` / `waiting_human`）**都推**，
-判据只有 `_stale` 一条。🔴 `waiting_human` 是 2026-09-28 用户拍板加进来的
+🔴 **2026-09-28 用户拍板**（原话，本模块的中心决定）：
+「其实一般的消息没有必要站点提醒吧，我就发送个你好，也提醒一下你觉得合适吗？
+站内提醒的前提是**缺失有任务在跑**，然后用户**不在当前页面**的时候，
+其实说实话和**站外提醒的逻辑应该是一样的啊**」
+⇒ 本模块此前那条中心不变式「**站内行永远写、绝不判在场**」**已被本批推翻**：
+用户就坐在屏幕前看着任务跑完 ⇒ 铃铛里**一行都不写**（他刚亲眼看见，那行是噪声）。
+⛔ 别再把它改回去 —— 代价已登记（`_worth_telling` 的 docstring + 设计稿 §9.12 的 ④）。
+
+⚠️ **顺序是一条硬不变式**：`_worth_telling` → `_stale` → `_write_inbox` → 投递。
+在场判定**只在写行之前那一处**（两个通道必须用同一个判据 —— 各判各的会漂成
+「一个说在场、一个说不在场」那种没人能复现的缺口）。🔴 全模块 `_stale` **只有一次调用**
+（结构用例 `test_the_two_channels_share_one_presence_call` 钉着）。
+
+⚠️ **覆盖面（两个通道共用）**：三档（`completed` / `failed` / `waiting_human`）
+**都出**，其余档一律不出。🔴 `waiting_human` 是 2026-09-28 用户拍板加进推送集合的
 （此前只出站内行），理由与代价见 `_PUSH_STATUSES` 上方那段。
 
-⚠️ 代价如实登记：本函数**一个名字干两件事**。缓解是上面那张表 + 函数体两段一眼可分。
+🔴🆕 **2026-09-28 报障后的第二道闸（两个通道共用）**：`completed` **且** 这一轮
+`awaited=False`（没等过任何东西、当场答完）⇒ **什么都不出**（不推、也不写站内行）。
+起因是用户收到「✅ 智能调度任务已完成：爬一批新浪新闻」而**采集一次都没起** ——
+模型在正文里说它起了，而平台的推送替它背了书。判据与代价见 `_worth_telling`。
+⚠️ 它**只**卡这一档：`failed` / `waiting_human` / 残缺的 `completed`
+**照出**（用户需要知道没办成）。
+
+⚠️ 代价如实登记：本函数**一个名字干两件事**。缓解是上面那张表 + 函数体三段一眼可分。
 
 ## 🔴 为什么这一半住在 `alerts/` 而不是 `agent/`
 
@@ -48,8 +67,15 @@
 
 ⇒ **诊断入口（别处不用再猜）**：用户说「配了渠道却没收到」时，只有三种可能，
 按这个顺序看（`[通知]` 前缀的日志在 :8000 那条进程的 stdout）：
-1. **`…发起人还在场，不推送`** —— 他当时正开着那条任务的对话屏（心跳 15s / 窗口 60s）
-   ⇒ **设计如此**。让他在另一个页面等，或直接关掉标签页再看。
+1. **`…发起人还在场…不推送、也不写站内行`** —— 他当时正开着那条任务的对话屏
+   （心跳 15s / 窗口 60s）⇒ **设计如此**，而且**两个通道都不出**（2026-09-28 起，
+   铃铛里同样没有那一行）。让他在另一个页面等，或直接关掉标签页再看。
+1b. 🆕 **`…不值得打扰…站内与站外都不出`** —— 两种形状共用这一条日志：
+   ① 任务**没等任何后台作业、几秒就答完了**（`completed` 且 `awaited=False`，
+   `_worth_telling` 的第二道判据）；② 信封带了一个不在 `_PUSH_STATUSES` 里的档
+   （前者的判据见 `_worth_telling` 的 docstring，后者见 `_PUSH_STATUSES` 上方那段）。
+   ⇒ 都**设计如此**。⚠️ ① 是**故意不看在场时间戳**的：`completed` 且完整时
+   **一律**不出，与心跳无关。
 2. **什么都**没有** —— 任务没进终局（还在 `waiting_event`），或进程没重启到这份代码。
 3. **`…投递失败`／历史屏里那条红行** —— 走到了投递，卡在渠道上。钉子有三颗：
    ① 用户在用户中心**启用了哪些**个人渠道（`_targets` 只送这些，一档都没启用时
@@ -83,7 +109,8 @@ _NOTE_RULE_ID = "agent_task_done"
 #: 它**不是**投递清单 —— 投递清单是 `_targets()` 算出来的子集。
 _CHANNELS = ["wecom", "feishu", "email", "webhook", "sms"]
 
-#: 会**站外推送**的档 —— **三档全推**。
+#: 会**告诉用户**的档 —— **三档**（2026-09-28 起，它管的是**两个通道**：
+#: 站内行与站外推送同源，见模块 docstring。此前注释写的是「会站外推送的档」）。
 #:
 #: 🔴 `waiting_human` 是 **2026-09-28 用户拍板**加进来的（原设计只出站内行，理由是
 #: 「要你点头」在手机推送里说不清也点不了）。改动之后那条理由并没有被推翻，而是被
@@ -96,7 +123,15 @@ _CHANNELS = ["wecom", "feishu", "email", "webhook", "sms"]
 #: —— 两处不同步的后果是静默的（`_message` 会把新档渲染成「任务失败」，
 #: 而那正是本模块第一版的 bug 形状）。`_message` 现在有第二道网：认不出的档返回 `""`
 #: ⇒ **不投递**，所以两处不同步的表现是「推不出去 + 一条 warning」，不是「推一条假的」。
+#: ⚠️ 与它成对的是 `_worth_telling` 的**第一道判据**（`status not in _PUSH_STATUSES`
+#: ⇒ 两个通道都不出）：那道闸管的是**站内行**，这一道只管站外正文 —— 两道都需要，
+#: 判据不同（前者的形状是「凭空写一行『任务失败』」，后者的形状是「推一条假的」）。
 _PUSH_STATUSES = frozenset({"completed", "failed", "waiting_human"})
+
+#: 站外正文里**逐个点名**的工具数上限，超出写「…（共 N 次）」（截断自报）。
+#: ⚠️ 与 `agent/loop._ROUND_TEXT_MAX` 同款约定的另一处；取 6 是因为一行推送里
+#: 再多的名字也读不完，而**第二行（写操作结论）才是用户真正要看的**。
+_TOOLS_MAX = 6
 
 
 def _targets(store, owner_user_id: str) -> list[str]:
@@ -154,6 +189,114 @@ def _stale(last_viewed_at) -> bool:
         return True
 
 
+def _is_done(notice) -> bool:
+    """「这一轮**真的答完了**吗」。🔴 三处渲染面（本模块两份 + 对话屏 `ChatView.note()`）
+    共用这一个判据，⛔ 不许各写各的。
+
+    `status='completed'` 的唯一含义是「模型把话说完了」—— 模型如实回答「我没等到那件事，
+    状态未知」时它**照样为真**（见 `notifier.TaskNotice.unfinished`）。
+    ⇒ 必须再看 `unfinished`。2026-09-28 用户报障的第一半（界面上出现「你问「x」的
+    那条任务已完成」）就是只看 `status` 的产物。
+    """
+    return notice.status == "completed" and not notice.unfinished
+
+
+def _worth_telling(notice) -> bool:
+    """🔴 **两个通道共用的唯一一道「值不值得说」闸**（2026-09-28 用户拍板，见模块 docstring）。
+
+    两道判据，缺一不可：
+
+    ① **档**：只有 `_PUSH_STATUSES` 那三档。⛔ 别删这一条 —— `paused` / `waiting_event`
+       其实到不了这儿（`runner._emit_terminal` 就不通知它们），但信封一旦带着一个
+       没见过的档进来，`_inbox_text` 会把它落进 `failed` 那一支 ⇒ 用户收到一行
+       「❌ 任务失败：…」，而那条任务其实还停在那里等他按按钮。
+       ⚠️ 这与 `_message` 的「认不出的档返回 `""`」是**两道网**：一道管站内行、
+       一道管站外正文，判据不同、都要有。
+
+    ② **这一轮是不是被某个等待的终局唤醒的**（`notice.awaited`）：`completed` 且
+       **没等过任何东西**（模型跑几个只读工具当场答完）⇒ **不值得说**。
+       推送与提醒存在的理由都是「用户走开 ⇒ 结果好了叫他回来」，而「走开」只可能在
+       **他等某件事**的时候发生；当场答完的那一轮他就在屏幕前。
+       起因见 `_message` 的 docstring（「✅ 任务已完成：爬一批新浪新闻」，采集一次没起）。
+
+    ## 🔴 它**连站内行一起吞掉**（2026-09-28 用户第二句报障）
+
+    用户原话：「其实一般的消息没有必要站点提醒吧，我就发送个你好，也提醒一下你觉得合适吗？
+    站内提醒的前提是**有任务在跑**，然后用户**不在当前页面**的时候」。
+    一句「你好」当场答完，却在门户顶栏留一行「✅ 任务已完成」—— 站内是**提醒**不是**日志**。
+    ⇒ 本批把闸门从「只管站外推送」扩到「两个通道」，模块 docstring 那条
+    「站内行永远写」的不变式**已被推翻**。
+
+    ⚠️ **代价如实登记**：他在屏幕前把任务跑完 ⇒ 事后想回头翻「刚才那条跑完了没有」
+    会**翻不到**（记录也没留）。这是用户显式选的方向（少打扰 > 留台账）。
+    ⛔ 别加「但 `completed` 还是写一行吧」那种折中 —— 那正是用户要去掉的噪声。
+
+    ## 落法（两条是**合取**，顺序不影响结果）
+
+    ⚠️ 顺序**刻意**是「② 在前、① 收尾」，⛔ 别顺手倒过来：倒过来写成
+    `if status not in …: return False` + `return True` 那种形状，会被
+    `ruff SIM103` 记一条**新** lint —— 而 CI 的 lint 闸是**增量对比**
+    （`scripts/lint-diff.sh`：改动的文件不许比 base 多出 finding）。
+    收尾那个 `return notice.status in _PUSH_STATUSES` 就是①本身，不是冗余写法。
+    """
+    # ② 这一轮是不是被某个等待的终局唤醒的（当下唯一会被 `awaited` 影响的地方）。
+    if _is_done(notice) and not notice.awaited:
+        return False
+    # ① 档
+    return notice.status in _PUSH_STATUSES
+
+
+def _write_verdict(notice) -> tuple[str, tuple[str, ...]]:
+    """本次任务的**写操作事实** → `(档, 写工具名)`，档只有三档：
+    `"none"`（一个写操作都没调）/ `"ok"`（调了且全成）/ `"failed"`（调了但有没成的）。
+
+    🔴 **判据只在这一处**：站外正文与站内行两种措辞都从它派生（`_message` / `_inbox_text`）。
+    两处各判一次的话，「写操作未成功」与「已执行写操作」这对**方向相反**的话迟早会在某一
+    面上写反 —— 而这一行存在的全部意义就是**不能替模型的话背书**，写反等于回到报障前。
+
+    ⚠️ `is_write` 对**外部 MCP 工具**是「未知」而非「否」（平台的 `write_op` 只覆盖内置
+    工具，见 `notifier.ToolCallFact`）⇒ 文案只能说「未调用任何**写**操作」（平台口径），
+    ⛔ 不许说成「只读」。这是如实，不是保守。
+    """
+    writes = tuple(c for c in (getattr(notice, "tool_calls", ()) or ()) if c.is_write)
+    if not writes:
+        return ("none", ())
+    return ("failed" if any(not c.ok for c in writes) else "ok",
+            tuple(c.name for c in writes))
+
+
+def _tool_lines(notice) -> list[str]:
+    """**站外**正文的工具轨迹（两行；没有调用过工具时只有一行）。见 §9.12。
+
+    逐字：`本次任务调用：a（成功）、b（失败）` / `未调用任何写操作`。
+    第二行是**给用户看的判据行**（第一行的工具名他多半不认识，这一行他看得懂），
+    所以它恒出现、且三档措辞的第一句就点明结论。
+
+    ⚠️ 是「本次**任务**」不是「本轮」：`out["agent_trace"]` 是**整个任务**的
+    （恢复路径会把暂停前的调用回填进去，`loop._append_trace`）⇒ 写「本轮」是假话。
+
+    ⚠️ 截断**自报**（本仓既有纪律）：超过 `_TOOLS_MAX` 个时写「…（共 N 次）」。
+
+    ⛔ 别把这个函数接到 `waiting_human` 那一档（设计稿 §7.5：那一档的正文不许提
+    工具名与入参，要看到底拦下了什么得去任务屏的待决卡片）。
+    """
+    calls = tuple(getattr(notice, "tool_calls", ()) or ())
+    if not calls:
+        return ["本次任务没有调用任何工具"]
+    parts = [f"{c.name}（{'成功' if c.ok else '失败'}）" for c in calls[:_TOOLS_MAX]]
+    if len(calls) > _TOOLS_MAX:
+        parts.append(f"…（共 {len(calls)} 次）")
+    lines = ["本次任务调用：" + "、".join(parts)]
+    verdict, names = _write_verdict(notice)
+    if verdict == "none":
+        lines.append("未调用任何写操作")
+    elif verdict == "ok":
+        lines.append("已执行写操作：" + "、".join(names))
+    else:
+        lines.append("写操作未成功：" + "、".join(names))
+    return lines
+
+
 def _message(notice) -> str:
     """**站外推送**的正文（企微卡片/邮件体）。**只陈述事实**，与 `loop._note_awaited`
     给模型的那段无关（那是给模型看的，这是给人看的）。
@@ -173,11 +316,43 @@ def _message(notice) -> str:
 
     ⚠️ `waiting_human` 的 `answer` 是**半截的**（任务还没跑完，`agent_tasks.answer`
     里没有结果）⇒ 这一档**不引用 `answer`**，改成告诉他去哪儿点。
+
+    ## 🔴 `completed` 还要再看一眼 `notice.unfinished`（2026-09-28 用户报障）
+
+    `status='completed'` 的唯一含义是「模型把话说完了」—— 模型如实回答
+    「我没等到那件事，状态未知」时它**照样为真**。只看 `status` 就会给他推一句
+    「✅ 智能调度任务已完成」，而**同一封信的正文**写着"结果未知"：
+    标题与正文自相矛盾，而且**站外这一路发出去就收不回来了**。
+
+    ⇒ 判据改成 `completed and not unfinished` 才算答完；有 `unfinished` 的那一档
+    **不许出现「已完成」三个字**（`_inbox_text` 与对话屏同款，三处必须一起改）。
+    ⚠️ 判据**必然是通用的**（`unfinished` 有五条来源：模型失败/触顶/超时/空正文/
+    等的采集没结果）—— 那四条同样不该被说成「已完成」，这里不用逐条枚举。
+
+    ## 🆕 正文里**主动**给出工具轨迹（2026-09-28 报障的第二半，见 §9.12）
+
+    上一条只堵住了「模型**如实**说它不知道」；堵不住「模型**声称**它做了、实际没做」——
+    那一档 `status='completed'`、`unfinished=''`，判据上**完全合法**，而用户收到的是
+    「✅ 任务已完成：爬一批新浪新闻」+ 正文「已经帮你起好了采集」，采集**一次都没起**。
+
+    平台手里其实有硬事实（它自己调过哪些工具、成没成），此前只是**没有管道**递过来
+    （`runner._notify_terminal` 当时手里没有 `out`）⇒ 现在随信封带来，由 `_tool_lines`
+    渲染。⚠️ 它**不能**判出「谎报」（机器判不了意图），它的作用是**让用户自己一眼看出**
+    矛盾：一行「未调用任何写操作」比正文里那句「已经起采集了」硬。
     """
     status = notice.status
+    # 🔴 「这一轮真的答完了吗」——⛔ 别退回 `status == "completed"` 单判。
+    done = _is_done(notice)
     if status == "completed":
-        head = "✅ 智能调度任务已完成"
-        tail = ""
+        if done:
+            head = "✅ 智能调度任务已完成"
+        else:
+            # ⚠️ 措辞只说**这次答得不完整**，不说「失败」（`failed` 那一档才有失败可言）,
+            # 也不写「等待的采集」之类的具体原因 —— 原因有五条，逐条往标题里塞
+            # 就会有一半时候是错的；真正的原文放在下面那行 `未完成原因`。
+            head = "⚠️ 智能调度任务已结束，但结果不完整"
+        tail = "" if done else ("这一轮没有把问题答完（原因见下），"
+                               "进「智能调度」能看见完整过程与它卡在哪一步。")
     elif status == "waiting_human":
         head = "⏳ 智能调度任务需要你确认"
         tail = ("有一个高危操作停在闸门上等你点头，批准后会从断点继续。"
@@ -192,8 +367,19 @@ def _message(notice) -> str:
         return ""
 
     lines = [f"{head}：{notice.question[:80]}"]
-    if status == "completed" and (notice.answer or "").strip():
+    # 🆕 **系统看到的事实放在模型说的话**之前（2026-09-28 报障，见 §9.12）：
+    # 先读的人会拿它去校准后面那句「结果摘要」。顺序反过来的话，用户先信了
+    # 「已经帮你起好了采集」，再看一行工具名也未必反应得过来。
+    # ⛔ `waiting_human` 那一档**不给**（§7.5：不许提工具名与入参）。
+    if status in ("completed", "failed"):
+        lines.extend(_tool_lines(notice))
+    if done and (notice.answer or "").strip():
         lines.append(f"结果摘要：{notice.answer.strip()[:200]}")
+    if status == "completed" and not done:
+        # 🔴 有正文也不叫「结果摘要」（它按前提是"我不知道"）。这里给的是**事实**：
+        # 为什么这一轮不完整 —— 也就是 `agent_tasks.unfinished` 的原文。
+        # ⚠️ 空 `unfinished` 时上面那个 `done` 必为真 ⇒ 这一行不会印出空话。
+        lines.append(f"未完成原因：{notice.unfinished.strip()[:200]}")
     if tail:
         lines.append(tail)
     lines.append(f"（发起人：{notice.username}）")
@@ -210,28 +396,89 @@ def _inbox_text(notice) -> tuple[str, str]:
     ⚠️ `waiting_human` 的正文**不提工具名与入参**：那是「一个高危操作在等你确认」，
     要看到底是什么操作得去任务屏（那里有待决卡片）。理由见设计稿 §7.5 ——
     把入参塞进信封就得往控制信号里加展示文本，那是错的载体。
+
+    🔴 **`completed` 也要再看 `unfinished`**（理由与后果逐字同 `_message`，2026-09-28
+    用户报障）：只看 `status` 会把「模型说它不知道」渲染成「✅ 任务已完成」。
+    三处判据（本函数 / `_message` / 对话屏 `ChatView.note()`）**必须一起改**。
+
+    ## 🆕 标题也分档：**没等过任何东西**的那一轮不许写「任务已完成」
+
+    2026-09-28 报障要求站内跟着诚实（用户拍板「跟着改」）：企微里不再推了，铃铛里那句
+    「✅ 任务已完成：爬一批新浪新闻」也**站不住** —— 采集一次没起。
+    ⇒ `awaited=False` 的那一档标题降级成「✅ **本轮回答已生成**」：它陈述的是
+    **平台确知**的那件事（模型答完了、结果出来了），而不是替模型背书。
+    ⚠️ `awaited=True`（真的等过某个后台作业、被它的终局叫回来的）**照旧**写「任务已完成」。
+
+    🔴 **这一支今天走不到了**：`deliver_task_notice` 的第一道闸（`_worth_telling`）
+    已经把 `completed && _is_done && !awaited` 整个拦在外面 ⇒ 那一档**一行都不写**
+    （2026-09-28 用户第二句拍板，见 `_worth_telling`）。
+    ⛔ **别把这一支删掉** —— 它是**渲染层的守卫**：万一哪天有人把闸门放宽、
+    或者给 `_write_inbox` 添了第二个调用点，标题也不许替模型的话背书。
+    判据 = `tests/test_agent_inbox_notice.py::test_the_bell_copy_stays_honest_if_it_is_ever_written`
+    （直接调本函数，⛔ 不走 `deliver_task_notice` —— 走它就再也到不了这一行了）。
+
+    ## 🔴 站内的工具行**刻意比站外短**（⛔ 别去"统一"两者）
+
+    正文的载体是 `.notify-item-body`（`static/css/notify.css`），它只有
+    `-webkit-line-clamp: 2`、**没有** `white-space: pre-line` ⇒ 两个后果：
+    ① `\\n` 会被折成**空格**（不会换行）；② 只有**两行**可见。
+    所以这里用**一句**话（`本次任务调用 N 次工具，未调用任何写操作。`），
+    并把结论放在**摘要之前** —— 那句摘要正是可能说谎的那一句，它若把工具结论挤没，
+    这一行就白加了。⛔ 别直接复用 `_tool_lines` 的 `\\n` 版：在铃铛里它会变成
+    一长串被截断的句子。
     """
     q = (notice.question or "").strip()[:60]
+    # ⛔ `waiting_human` **在算 `fact` 之前**返回：设计稿 §7.5 不许那一档提工具名
+    # （要看到底拦下了什么，去任务屏的待决卡片）。
     if notice.status == "waiting_human":
         return (f"⏳ 需要你确认：{q}",
                 "有一个高危操作停在闸门上等你点头，批准后会从断点继续。")
+    verdict, names = _write_verdict(notice)
+    calls = len(tuple(getattr(notice, "tool_calls", ()) or ()))
+    if verdict == "none":
+        fact = (f"本次任务调用 {calls} 次工具，未调用任何写操作。"
+                if calls else "本次任务没有调用任何工具。")
+    elif verdict == "ok":
+        fact = "本次任务已执行写操作：" + "、".join(names) + "。"
+    else:
+        fact = "本次任务的写操作未成功：" + "、".join(names) + "。"
     if notice.status == "completed":
-        summary = (notice.answer or "").strip()[:200]
-        return (f"✅ 任务已完成：{q}", summary or "这次没有生成正文，点开看详情。")
-    return (f"❌ 任务失败：{q}", "任务没有跑完，可以进「智能调度」看详情或重新提问。")
+        if not _is_done(notice):
+            reason = (notice.unfinished.strip()[:200]
+                      or "这一轮没有把问题答完，点开看详情。")
+            return (f"⚠️ 任务已结束，结果不完整：{q}", f"{fact} {reason}")
+        # 🔴 `awaited` 分档见上面那节：没等过任何东西的一轮，标题只说「回答已生成」。
+        title = (f"✅ 任务已完成：{q}" if notice.awaited
+                 else f"✅ 本轮回答已生成：{q}")
+        summary = (notice.answer or "").strip()[:200] or "这次没有生成正文，点开看详情。"
+        return (title, f"{fact} {summary}")
+    # `failed`：⚠️ 同一句话在**终止**那一档尤其值钱 —— 「我按了终止，采集到底起没起？」
+    return (f"❌ 任务失败：{q}",
+            f"{fact} 任务没有跑完，可以进「智能调度」看详情或重新提问。")
 
 
 async def _write_inbox(notice) -> None:
-    """**产出 ①**：往站内收件箱写一行。**永远写、绝不判在场、永不抛**。
+    """**产出 ①**：往站内收件箱写一行。**自己不判在场、永不抛**。
 
-    🔴 它只收 `notice` 一个参数，而 `InboxItem` 结构上**没有**在场字段
+    🔴 它只收 `notice` 一个形参，而 `InboxItem` 结构上**没有**在场字段
     （见 `alerts/inbox.py`）⇒ 在这个函数里判在场**在类型上做不到**，
-    而不是「靠一句注释劝阻」。这是本批中心不变式的落法。
+    而不是「靠一句注释劝阻」。⚠️ 2026-09-28 起语义变了一层：站内行**不再「永远写」**
+    （它和站外共用 `_worth_telling` + `_stale` 两道闸），但「判在场只有调用点那一处」
+    这条**结构**性质不变，而且正是「两个通道同源」的落法 ——
+    调用点唯一（`deliver_task_notice` 第 ③ 段）、`_stale` 全模块也只调用一次
+    （用例 `test_the_two_channels_share_one_presence_call` 钉着）。
 
     ⚠️ 写入走 `asyncio.to_thread` 但**同步等它完成**（不是 `create_task`）：
     换来「终局一落，铃铛立刻能看见」这条可写进用例的保证。用 fire-and-forget 的话，
     进程在那一瞬间被关就丢行 —— 而丢的是**唯一不依赖用户配置**的通道。
     慢的那一半（网络投递）才在 `_send` 里脱离调用栈。
+
+    🔴 **那个 `try/except` 保的**不是**主线**（实测：把它收窄成 `ZeroDivisionError`，
+    主线那两条断言照样绿 —— 因为 `notifier.notify_terminal` 自己还有一道网）：
+    它保的是**同一条路上的另一半** —— 异常一旦从 `deliver_task_notice` 里穿出去，
+    **站外推送也会一起没有**（`_message` 与 `_send` 都在它后面）⇒ 用户两个通道都没收到，
+    而他正是那个走开了的人。判据 = `test_a_broken_inbox_does_not_swallow_the_push`
+    （变异 N31）。⛔ 别把「支线绝不带崩主线」当成它的全部理由。
     """
     try:
         title, body = _inbox_text(notice)
@@ -254,43 +501,46 @@ async def _write_inbox(notice) -> None:
 async def deliver_task_notice(notice: TaskNotice) -> None:
     """`agent.notifier.set_notifier` 挂上来的那一个实现。**由 notifier 逐个 await**。
 
-    ## 🔴 两段产出 + 一段只有第二段才在调用栈上
+    ## 🔴 三段，**两个通道共用前两段**（2026-09-28 起，见模块 docstring）
 
-    1. **站内行**（`_write_inbox`）—— 永远写、当场 `await` 完。**必须是第一句。**
-    2. **站外判定**（在场窗口）—— 很快，当场做完：不在场才往下走。
-    3. **真投递** —— `deliver_alert` 自带 `timeout=15` × `retries=3`
-       ⇒ **最坏 ~45 秒**。⛔ 绝不能让这 45 秒挂在终局那条路上（用户的答案与
-       `finish` 都已经落了，但 SSE 的 `done` 帧还压在这里 ⇒ 界面要多转 45 秒）。
+    1. **值得说吗**（`_worth_telling`，纯本地）—— 不值得 ⇒ 直接返回，
+       **一件产出都不留**（既不写站内行、也不推）。
+    2. **他在不在场**（`_stale`，纯本地）—— 还在场 ⇒ 也直接返回，**同样什么都不出**：
+       他刚亲眼看着它跑完。🔴 全模块**唯一一次** `_stale` 调用就在这一行。
+    3. **不在场** ⇒ ① 站内行当场 `await` 写完（他走开时那条行是唯一不依赖他配过渠道的
+       通道）；② 站外推送 `create_task` 出去。
 
-    ⇒ 第三段 `create_task` 出去并**持强引用**（见 `_INFLIGHT`）。
+    ## 第 3 段的②为什么必须脱离调用栈
+
+    `deliver_alert` 自带 `timeout=15` × `retries=3` ⇒ **最坏 ~45 秒**。⛔ 绝不能让这
+    45 秒挂在终局那条路上（用户的答案与 `finish` 都已经落了，但 SSE 的 `done` 帧还压
+    在这里 ⇒ 界面要多转 45 秒）。⇒ `create_task` 出去并**持强引用**（见 `_INFLIGHT`）。
     ⚠️ 于是「推送发出去了吗」与「任务终局」在时序上解耦 —— 这是有意的，
     代价是进程若在那一瞬间被关掉，这条推送会丢（历史行也不会有）。
     可接受：告警是旁路，本仓对它的既有立场就是「炸了不能影响主流程」。
     ⚠️ 但**站内行没有这个代价**（它当场 await 完）—— 别把两段的时序保证混为一谈。
     """
-    # ① 站内：**第一句，任何 return 之前**（见模块 docstring 那条硬不变式）。
-    await _write_inbox(notice)
-
-    # ②③ 站外：只给 `_PUSH_STATUSES` 那几档（今天 = 三档全推）。
-    if notice.status not in _PUSH_STATUSES:
-        # 走到这里的是 `paused` / `waiting_event` 这类**本来就不该发**的档
-        # （它们其实到不了这儿，见 `runner._emit_terminal`）⇒ 只有站内行。
-        # 🔴 留一条 info：否则「收件箱有、手机没有」会被读成投递出故障。
-        logger.info(f"[通知] 任务 {notice.task_id} 的 {notice.status} 档只出站内行（不推送）")
+    # ① 值得说吗 —— 两个通道共用的一道闸（判据与代价见 `_worth_telling`）。
+    if not _worth_telling(notice):
+        logger.info(f"[通知] 任务 {notice.task_id} 的 {notice.status} 档不值得打扰"
+                    "（当场答完没等过任何后台作业 / 不在推送档里）⇒ 站内与站外都不出")
         return
 
+    # ② 在场 —— 🔴 **全模块唯一一次 `_stale` 调用**。两个通道必须用同一个判据：
+    # 各判各的，迟早会漂成「站内说在场、站外说不在场」那种没人能复现的缺口。
     if not _stale(notice.last_viewed_at):
-        # 🆕 用户还在看 ⇒ **不推**。这一条是本设计「不打扰」那一半的全部实现。
-        # ⚠️⚠️ **它只管站外的②③** —— 站内行在上面的 `_write_inbox` 里已经写完了。
-        # 把它挪到函数最上面 = 站内行也被在场判据吃掉（见模块 docstring）。
+        # 🆕 用户还在看 ⇒ **两个通道都不出**（2026-09-28 用户拍板；此前站内行照写）。
         #
         # 🔴 这里是 **info 不是 debug**（第一版写成了 debug，代价当场就付了）：
         # 「配了渠道却没收到」的第一大原因是**这条判定为真**，而 debug 级在默认配置下
-        # 一个字都不打 ⇒ 「不推」与「压根没接线」在日志上**长得一模一样**，
+        # 一个字都不打 ⇒ 「不出」与「压根没接线」在日志上**长得一模一样**，
         # 现场只剩猜。本地没有 `--reload`、日志只有一条 stdout，看得见比安静值钱。
         logger.info(f"[通知] 任务 {notice.task_id} 的发起人还在场（"
-                    f"last_viewed_at={notice.last_viewed_at}），不推送")
+                    f"last_viewed_at={notice.last_viewed_at}），不推送、也不写站内行")
         return
+
+    # ③ 不在场 ⇒ 站内行（**当场 await 完**）+ 站外（脱离调用栈）。
+    await _write_inbox(notice)
 
     # 🔴 文案在**主调用栈上**算：算不出来（第四档状态）就不投递。
     # ⛔ 别挪进 `_send` —— 那是个脱离调用栈的 task，判出来也没人听，

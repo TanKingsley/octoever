@@ -122,9 +122,13 @@ def build_client(server: dict) -> httpx2.AsyncClient:
     """自建出站 client：凭据头 + 四元超时 + 字节上限 + **不跟随重定向**。
 
     🔴 超时**四个都要显式给** —— SDK 的默认读超时是 `MCP_DEFAULT_SSE_READ_TIMEOUT = 300s`，
-    **大于** `agent_total_timeout = 240s`：不自建的话，一个挂死的第三方会把整轮预算吃光，
-    用户等四分钟最后拿到一个"什么都没查到"的答案。
-    ⚠️ 读超时的语义是「**每次读**」，不是总耗时。
+    **不小于** `agent_total_timeout`（2026-09-28 起两者都是 300 ⇒ 相等；在那之前 SDK 那侧
+    更大）：不自建的话，一个挂死的第三方**一次读**就能把整轮预算吃光，
+    用户等到点最后拿到一个"什么都没查到"的答案。
+    ⚠️ 读超时的语义是「**每次读**」，不是总耗时 —— 所以"相等"并不比"更大"好多少，
+    这条提醒照旧成立。
+    ⚠️ 本函数自己给的是 `mcp_ext_read_timeout`（默认 60s），不是 `agent_tool_mcp_timeout`
+    （那个是平台工具那一层的档），两者**刻意分开**。
     """
     return httpx2.AsyncClient(
         headers=dict(server.get("headers") or {}),

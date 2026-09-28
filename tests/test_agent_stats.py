@@ -30,12 +30,16 @@ LOOP_SRC = Path(__file__).resolve().parent.parent / "src" / "octoever" / "agent"
 
 TENANT = "default"
 
-#: `loop.py` 四处 `unfinished` 的**真实文案**（与源码逐字一致的形态）。
+#: `loop.py` **五处** `unfinished` 的**真实文案**（与源码逐字一致的形态）。
 TEXT_LLM_ERROR = "模型调用失败：ConnectionError('boom')"
 TEXT_ITERS = ("已达到最大工具调用轮次（4 轮）仍未得出结论。"
               "以下是已取得的证据，请提问更聚焦一些。")
 TEXT_TIMEOUT = "处理超时（超过 240 秒）。以下是已完成部分的回答，可以追问以继续。"
 TEXT_EMPTY = "模型没有返回任何内容，请重试或换一种问法。"
+#: 🆕 第五条（2026-09-28）：被一个**没结果**的等待唤醒 ⇒ 这一轮的答案天生残缺。
+#: ⚠️ 这一档与上面四条**来源不同**：那四条是"本轮自己出了故障"，这条是
+#: "本轮诚实地回答了它不知道" —— 而它在库里长得和正常答完一模一样，正是用户报障的成因。
+TEXT_AWAIT = "等待的采集没有结果（你选择了不等）。以下是基于未知情况给出的回答。"
 
 
 def _seed(*, unfinished: str = "", iters: int = 1, elapsed_ms: int = 1000,
@@ -114,13 +118,24 @@ def test_reason_prefixes_still_exist_in_loop():
 
 
 def test_classify_unfinished_basics():
-    """四桶各归各位；空串 ⇒ `None`（正常结束，不是失败）。"""
+    """五桶各归各位；空串 ⇒ `None`（正常结束，不是失败）。
+
+    🆕 第五桶（`await_unknown`）的**两档都在同一个桶里**：`user_skip` 与 `deadline`
+    前缀相同、只在括号里分岔 —— 分不分得开取决于统计要不要那个粒度，
+    现在不要（要的是「有几轮是在不知道的情况下答的」）。
+    变异：把 `_REASON_BUCKETS` 里那条 `("等待的采集没有结果", "await_unknown")` 删掉
+    ⇒ 落到 `other` ⇒ 变红（同时 `test_reason_prefixes_still_exist_in_loop` 不再扫它）。
+    """
     assert stats.classify_unfinished("") is None
     assert stats.classify_unfinished("   ") is None
     assert stats.classify_unfinished(TEXT_LLM_ERROR) == "llm_error"
     assert stats.classify_unfinished(TEXT_ITERS) == "iters_exhausted"
     assert stats.classify_unfinished(TEXT_TIMEOUT) == "timeout"
     assert stats.classify_unfinished(TEXT_EMPTY) == "empty_answer"
+    assert stats.classify_unfinished(TEXT_AWAIT) == "await_unknown"
+    assert stats.classify_unfinished(
+        "等待的采集没有结果（已超过等待时限）。以下是基于未知情况给出的回答。"
+    ) == "await_unknown", "超期那一档掉出了本桶（两档只差括号里的半句，前缀是同一个）"
     assert stats.classify_unfinished("以后新加的某种失败") == stats.OTHER_BUCKET
 
 
@@ -251,7 +266,9 @@ def test_recorded_total_timeout_wins_over_current_settings(monkeypatch):
     _seed(unfinished=TEXT_TIMEOUT, elapsed_ms=250_000, total_timeout_ms=200_000)
     _seed(unfinished=TEXT_TIMEOUT, elapsed_ms=250_000, total_timeout_ms=400_000)
 
-    for current in (60, 200, 240, 400, 999):
+    # 🆕 300 是**当前默认值**，特意放进来：与两行的落库预算（200/400）都不同，
+    # 正好覆盖「配置值等于默认」这种最容易退化成空用例的形状。
+    for current in (60, 200, 240, 300, 400, 999):
         monkeypatch.setattr(settings, "agent_total_timeout", current)
         # 🔴 先证明变异**真的生效** —— 否则 monkeypatch 静默没打上，这条用例就成了
         # 「实现怎么写都绿」的空用例（本仓的假绿陷阱之一，见 `false-green-test-traps`）。
@@ -570,3 +587,27 @@ def test_stats_tenant_drilldown_via_query():
 
     none = c.get(STATS_URL, params={"tenant_id": "nope"}).json()
     assert none["totals"]["turns"] == 0
+
+
+# ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
+# 🆕 2026-09-28（用户报障「已完成」那句）补的第五桶。
+# 🔴 S2 的动作是**改文案**而不是删桶：本文件那条硬耦合闸门（扫 `loop.py` 源码）
+#    正是为「有人改了措辞、桶表没跟上」准备的 ⇒ 它的变异也必须长那个形状。
+MUTATIONS = [
+    ("S1 删掉 await_unknown 那一桶（落回 other）", "src/octoever/agent/stats.py",
+     '    ("等待的采集没有结果", "await_unknown"),\n', '',
+     "tests/test_agent_stats.py::test_classify_unfinished_basics"),
+    # 🔴 S2 **拆错了两次才对**，两次都值得记：① 第一版只改了那**两档 dict 条目**，
+    #    结果**没红** —— 因为第三档（`_AWAIT_UNFINISHED_UNKNOWN`）里也写着同一个前缀，
+    #    扫描照样命中。② 这说明「改文案」必须改的是**前缀本身**（整族一起改名），
+    #    而不是某一档的措辞 —— 前者正是这条闸门要拦的漂移，后者本来就该由桶表容忍。
+    #    ⛔ 别把它简化回只改两档：那会连着两次得到「没红」，而看起来像闸门坏了。
+    ("S2 `loop.py` 里那族文案整体改名（桶表没跟上）", "src/octoever/agent/loop.py", [
+        ('_AWAIT_UNFINISHED_UNKNOWN = "等待的采集没有结果（原因未知）。以下是基于未知情况给出的回答。"',
+         '_AWAIT_UNFINISHED_UNKNOWN = "等的那件事没有回音（原因未知）。以下是基于未知情况给出的回答。"'),
+        ('    "user_skip": "等待的采集没有结果（你选择了不等）。以下是基于未知情况给出的回答。",',
+         '    "user_skip": "等的那件事没有回音（你选择了不等）。以下是基于未知情况给出的回答。",'),
+        ('    "deadline": "等待的采集没有结果（已超过等待时限）。以下是基于未知情况给出的回答。",',
+         '    "deadline": "等的那件事没有回音（已超过等待时限）。以下是基于未知情况给出的回答。",'),
+     ], "tests/test_agent_stats.py::test_reason_prefixes_still_exist_in_loop"),
+]

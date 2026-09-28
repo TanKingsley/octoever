@@ -79,9 +79,11 @@ def _out(**kw) -> dict:
     base = {"answer": "答", "agent_trace": [], "tools_available": ["sql_query"],
             "note": "", "unfinished": "", "iters": 1, "elapsed_ms": 3, "max_iters": 5,
             # 🔴 `total_timeout_ms` 刻意取一个**与 `settings.agent_total_timeout`
-            # (240s) 不同**的值：相同的话，"读侧回落 settings"与"读侧用落库值"
+            # (300s) 不同**的值：相同的话，"读侧回落 settings"与"读侧用落库值"
             # 会得出同一个数 ⇒ 那条用例是空用例（假绿陷阱）。
-            "total_timeout_ms": 300_000,
+            # ⚠️ 这个值被迫改过一次：原本是 300_000，正好等于 2026-09-28 抬上去的
+            # 新默认 ⇒ 又变成空用例。以后调那个默认值时，**先回来看一眼这里**。
+            "total_timeout_ms": 270_000,
             # 🆕 每轮模型正文。这里给一条**非空**的：`done` 帧与 `append_turn`
             # 都读它，空列表的话"读到了"与"读了个空"长得一样。
             "rounds": [{"iter": 0, "text": "先查知识库"}]}
@@ -434,7 +436,7 @@ async def test_the_turn_row_carries_the_task_link_and_the_iters_cap(monkeypatch)
         assert row.task_id == tid, "轮次行没有指向任务行（复盘时无法从轮次找回任务）"
         assert row.max_iters == 5, (
             "轮次行没记下本轮实际用的轮次上限 —— 「触顶」分桶会退回读时配置")
-        assert row.total_timeout_ms == 300_000, (
+        assert row.total_timeout_ms == 270_000, (
             "轮次行没记下本轮实际用的总预算（毫秒）—— 「超时」判据会退回读时配置")
         assert row.rounds == [{"iter": 0, "text": "先查知识库"}], (
             "轮次行没记下每轮模型正文 —— 刷新后 Trace 面板每轮的说明全没了"

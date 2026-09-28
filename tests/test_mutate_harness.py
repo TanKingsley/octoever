@@ -34,6 +34,12 @@
 `H1`~`H7` 依次钉：唯一性检查 · 每条的立即还原 · 「绿=空变异」这个判据本身 ·
 多编辑的原子性 · 跨文件复合的原子性 · red 未命中要报第三种结局 · red 命中的那条快路。
 
+🆕 `H8`~`H13`（2026-09-28）钉的是 `--only`：筛子真的生效 · 一个都没匹配上必须**报错**
+（⛔ 不是跑 0 条然后全绿）· 「筛掉几条」必须自报 · 序号从 1 起 · 子串形式能选中 ·
+**编号精确优先**（`--only N1` ⛔ 不许把 `N10` 捎上）。
+⚠️ 这一族**故意靠退出码分辨**（见 `_FAKE_TWO_JUDGE`：一条真变异 + 一条恒绿变异）——
+只断言「跑了什么」的话，「筛了」与「没筛」在输出上分不开。
+
 🔴 **`H1`/`H2`/`H3` 的锚会随装置自身重构而漂**（2026-09-28 加形状超集时就漂过一次，
 当时三条里两条锚「一次都没出现」）。这不是缺陷：锚漂了装置会**当场拒跑**，
 ⛔ 不会静默降级成「跳过」—— 正是它该有的行为。改完装置记得重跑本文件的 `MUTATIONS`。
@@ -85,6 +91,28 @@ MUTATIONS = [
       "        return \"ok\", f\"如期红了：{'、'.join(red)}\"\n"),
      ("    if red and not green and all(any(n in ln for ln in failed) for n in red):\n"
       "        return \"wrong\", f\"如期红了：{'、'.join(red)}\"\n")),
+    # ── 🆕 `--only`（2026-09-28 加：反复全量跑把用户耗掉四十分钟）──────────────
+    ("H8 `--only` 筛了但不生效（选中的没被筛，等于没有这个参数）",
+     "            mutations = _select(mutations, args.only)\n",
+     "            mutations = mutations\n"),
+    ("H9 `--only` 一个都没匹配上时静默跑 0 条（「跑 0 条」看着像「全绿」）",
+     ("        if not hit:\n"
+      "            raise MutationSpecError(\n"
+      "                f\"--only {tok!r} 没匹配到任何一条变异（名字/编号看 `--list`）\")\n"),
+     "        if not hit:\n            continue\n"),
+    ("H10 不说「筛掉了几条」（一趟筛过的运行看起来与全量一样）",
+     '    return f" · ⚠️ --only 筛掉 {skipped} 条（这趟**没验**它们）" if skipped else ""\n',
+     '    return ""\n'),
+    ("H11 序号差一位（`--only 1` 选中的是第二条）",
+     "            i = int(tok) - 1\n",
+     "            i = int(tok)\n"),
+    ("H12 `--only` 丢掉子串匹配（只剩编号精确匹配）",
+     "    return [m for m in mutations if low in m[0].lower()]\n",
+     "    return []\n"),
+    ("H13 `--only` 丢掉「编号精确优先」（`N1` 把 `N10` 一起捎上）",
+     ("    exact = [m for m in mutations if _head_of(m[0]) == low]\n"
+      "    if exact:\n        return exact\n"),
+     "    pass\n"),
 ]
 
 # ── 临时仓的两个文件 ──────────────────────────────────────────────
@@ -153,6 +181,32 @@ _FAKE_COMPOUND_JUDGE = textwrap.dedent("""\
     def test_pair():
         assert not (fake_a.f() == 1 and fake_b.g() == 2)
     """)
+
+
+#: `--only` 那几条用例的判据：**三条**变异 —— 第一条真把判据打红，第二、三条**恒绿**。
+#: 🔴 判别力**全靠**这个搭配：加上筛子 ⇒ 只跑第一条 ⇒ 退 0；筛子没生效（或选多了）⇒
+#: 恒绿那条也被跑 ⇒ 整趟退 1。「有没有真的筛、筛了几条」于是落在**退出码**上，不必猜输出。
+#:
+#: ⚠️ 第三条的**名字里含 `N1`**（编号 `N10`）是**故意的机关**：只按子串匹配会把它一起
+#: 捎上 ⇒ 用它钉「编号精确优先」那条（参见 `_match_by_name` 的 docstring）。
+#: ⚠️ 它的名字里**不许出现** `恒绿` 两个字 —— 子串那条用例（`--only 恒绿`）要能**只**命中
+#: 一条，否则「选中的是不是它」就分不出来了。
+_FAKE_TWO_JUDGE = textwrap.dedent("""\
+    import fake
+
+    MUTATIONS = [("N1 真变异（该红）", "src/fake.py", "    return 1", "    return 2"),
+                 ("N2 恒绿变异", "src/fake.py", "    return 1", "    return 1  # note"),
+                 ("N10 干扰项（名字里含 N1 这个编号，本条也不改行为）",
+                  "src/fake.py", "    return 1", "    return 1  # 干扰")]
+
+
+    def test_f():
+        assert fake.f() == 1
+    """)
+
+#: 上面那两条变异的**编号**（`--only` 的三种 token 形式都拿这两个当靶子）。
+_ONLY_ID = "N1"
+_ONLY_SUBSTR = "恒绿"          # 只出现在 N2 的名字里 ⇒ 子串形式必须能选中它
 
 
 def _red_judge(node: str) -> str:
@@ -291,6 +345,64 @@ def test_list_does_not_run_anything(tmp_path):
     assert "把 f 的返回值改掉" in proc.stdout
     assert "红了" not in proc.stdout
     assert (tmp / "src" / "fake.py").read_text(encoding="utf-8") == _FAKE_SRC
+
+
+def test_only_runs_just_the_named_one(tmp_path):
+    """`--only N1` ⇒ 只跑 N1（真变异）⇒ 退 0，**且明写「筛掉 2 条」**。
+
+    🔴 判别力三处：① 筛子不生效 ⇒ 两条恒绿的也跑 ⇒ 退 1；② 按子串选（含 `N1` 的
+    `N10` 也被捎上）⇒ 同样退 1；③ 那句自报不打 ⇒ 一趟筛过的运行**看起来与全量一样**。
+
+    变异：本文件 `MUTATIONS` 的 **H8**（筛了不生效）· **H10**（不自报筛掉几条）·
+    **H13**（丢掉「编号精确优先」）⇒ 本条红。
+    """
+    tmp = _build(tmp_path, judge=_FAKE_TWO_JUDGE)
+    proc = _run(tmp, "--only", _ONLY_ID)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "筛掉 2 条" in proc.stdout
+    assert (tmp / "src" / "fake.py").read_text(encoding="utf-8") == _FAKE_SRC
+
+
+def test_only_accepts_a_one_based_index(tmp_path):
+    """`--only 1` ⇒ 选中的是**第一条**（真变异）⇒ 退 0。
+
+    变异：本文件 `MUTATIONS` 的 **H11**（`int(tok) - 1` → `int(tok)`，差一位）⇒
+    选中的变成恒绿那条 ⇒ 退 1 ⇒ 本条红。
+    """
+    tmp = _build(tmp_path, judge=_FAKE_TWO_JUDGE)
+    proc = _run(tmp, "--only", "1")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "筛掉 2 条" in proc.stdout
+
+
+def test_only_accepts_a_substring_and_picks_the_right_one(tmp_path):
+    """`--only 恒绿` ⇒ 选中**子串**命中的那一条（N2，恒绿）⇒ 退 1 且是「没红」。
+
+    ⚠️ 必须同时断言**不是**「没匹配到」：子串形式失效时两者都退 1，
+    ⛔ 只断言退出码的话这条用例在两边的行为下都绿 —— 那才是空用例。
+
+    变异：本文件 `MUTATIONS` 的 **H12**（`_match_by_name` 丢掉子串那一支）⇒ 变成
+    「没匹配到」⇒ 本条红。
+    """
+    tmp = _build(tmp_path, judge=_FAKE_TWO_JUDGE)
+    proc = _run(tmp, "--only", _ONLY_SUBSTR)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "没红" in proc.stdout
+    assert "没匹配到" not in proc.stdout
+
+
+def test_only_with_no_match_is_a_hard_error(tmp_path):
+    """🔴 一个 token 都没匹配上 ⇒ **退 1 并明说**，⛔ 不是「跑 0 条然后全绿」。
+
+    静默筛成空集会让输出变成「0 条失败 + 逐字节还原 + 复跑绿」—— 与全量全红**长得一样**。
+
+    变异：本文件 `MUTATIONS` 的 **H9**（把 `raise` 换成 `continue`）⇒ 跑 0 条 ⇒ 退 0 ⇒ 本条红。
+    """
+    tmp = _build(tmp_path, judge=_FAKE_TWO_JUDGE)
+    proc = _run(tmp, "--only", "N99-不存在")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "没匹配到" in proc.stdout
+    assert "没有红" not in proc.stdout and "红了" not in proc.stdout
 
 
 def test_multi_edit_mutation_is_atomic(tmp_path):

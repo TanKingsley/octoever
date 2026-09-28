@@ -32,6 +32,12 @@
     python scripts/mutate.py tests/test_mcp_ext_catalog.py
     python scripts/mutate.py tests/test_agent_config_api.py
     python scripts/mutate.py --list tests/test_mcp_ext_catalog.py
+    python scripts/mutate.py --only N19,N26 tests/test_agent_task_notice.py   # 只跑这几条
+
+⚠️ `--only` 是**省时**用的（一次全量几分钟）：token 可以是名字开头的编号（`N19`）、
+名字里的任意子串、或 1 起的序号。🔴 **一条都没匹配上 ⇒ 直接报错退出**，⛔ 不是「跑 0 条
+然后全绿」——那种绿什么都没证明。⚠️ 被筛掉的那些**这趟没有验证**，输出里会明写，
+别把 `--only` 的一趟当成全量结论。
 
 变异清单住在**判据测试文件自己**的模块级 `MUTATIONS` 里（数据挨着判据 ⇒ 不会漂）。
 认的形状（**按元素类型分派**，旧的两种一字不改）：
@@ -226,6 +232,65 @@ def load_spec(test_file: pathlib.Path) -> list[Mutation]:
     return out
 
 
+def _head_of(name: str) -> str:
+    """变异名字里那个**编号**（第一个词），小写。"""
+    parts = name.split()
+    return parts[0].lower() if parts else ""
+
+
+def _match_by_name(mutations: list[Mutation], low: str) -> list[Mutation]:
+    """按名字选：**编号精确优先**，一条都没精确命中才退回子串。
+
+    🔴 这个优先级不是顺手加的：编号是 `N1` 这种短串，而 `N10`/`N11`…`N29` 的**名字里
+    就含 `N1`** ⇒ 只按子串匹配的话 `--only N1` 会一口气捎上十几条，而它只在抬头上说
+    「筛掉了几条」—— 你要**点着数**才能发现跑多了。精确优先让「N1 就只是 N1」，
+    子串仍然留给「记不住编号、只记得名字里有个词」的场合。
+    """
+    exact = [m for m in mutations if _head_of(m[0]) == low]
+    if exact:
+        return exact
+    return [m for m in mutations if low in m[0].lower()]
+
+
+def _select(mutations: list[Mutation], spec: str) -> list[Mutation]:
+    """`--only` 的筛选：token 可以是编号（`N19`，取名字的第一个词）、子串、或 1 起的序号。
+
+    🔴 **一个 token 都没匹配上 ⇒ 抛 `MutationSpecError`**。这条不是洁癖：静默筛成空集
+    会让本器跑 0 条然后打「✅ 0 条失败」，与「全都红了」在输出上几乎一样 ——
+    那正是本仓最怕的那种绿。名字写错（`N91`）必须当场炸，不许当成通过。
+    ⚠️ 匹配是**大小写不敏感**的（编号谁记得住是大写小写）。
+    """
+    toks = [t.strip() for t in spec.split(",") if t.strip()]
+    if not toks:
+        raise MutationSpecError("--only 给的是空串（要么别给，要么给编号/子串）")
+    picked: list[Mutation] = []
+    for tok in toks:
+        low = tok.lower()
+        if tok.isdigit():
+            i = int(tok) - 1
+            if not 0 <= i < len(mutations):
+                raise MutationSpecError(f"--only {tok} 越界（共 {len(mutations)} 条）")
+            hit = [mutations[i]]
+        else:
+            hit = _match_by_name(mutations, low)
+        if not hit:
+            raise MutationSpecError(
+                f"--only {tok!r} 没匹配到任何一条变异（名字/编号看 `--list`）")
+        for m in hit:
+            if m not in picked:
+                picked.append(m)
+    return picked
+
+
+def _skip_note(skipped: int) -> str:
+    """`--only` 筛掉了几条 —— **必须打在抬头与结尾**。
+
+    理由就是本仓那条纪律的镜像：一趟筛过的运行**看着像全绿**，而它其实没验那些条目。
+    ⛔ 别让这种「局部绿」有机会被读成「全量绿」。
+    """
+    return f" · ⚠️ --only 筛掉 {skipped} 条（这趟**没验**它们）" if skipped else ""
+
+
 def _disp(path: pathlib.Path, repo: pathlib.Path) -> str:
     """仓内显相对路径，仓外显绝对路径（`--repo` 指到别处时 `relative_to` 会抛）。"""
     try:
@@ -335,6 +400,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-v", "--verbose", action="store_true", help="跑 pytest 时带 -rf")
     ap.add_argument("--repo", default=str(_REPO),
                     help="仓根（默认本文件的上上级）。本器**自测**与跑 worktree 时用得上")
+    ap.add_argument("--only", default="",
+                    help="只跑这几条（逗号分隔：编号 N19 / 名字子串 / 1 起的序号）。"
+                         "省时用；一轮全量要几分钟，单条是秒级")
     args = ap.parse_args(argv)
 
     repo = pathlib.Path(args.repo).resolve()
@@ -345,15 +413,19 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     try:
         mutations = load_spec(test_file)
+        all_mutations = list(mutations)      # ⛔ 筛之前那一份：收尾的还原/复跑要覆盖**全部**判据
+        if args.only:
+            mutations = _select(mutations, args.only)
     except MutationSpecError as e:
         print(f"❌ {e}")
         return 1
+    skipped = len(all_mutations) - len(mutations)
 
     if args.list:
         total_edits = sum(len(edits) for _n, edits, _r in mutations)
         n_red = sum(1 for _n, _e, red in mutations if red)
         print(f"══ {_disp(test_file, repo)} 的 {len(mutations)} 条变异"
-              f"（{total_edits} 处编辑 · {n_red} 条带 red）══")
+              f"（{total_edits} 处编辑 · {n_red} 条带 red）{_skip_note(skipped)}══")
         for name, edits, red in mutations:
             tgt = " + ".join(t for t, _o, _w in edits)
             print(f"  · {name}   →  {tgt}")
@@ -375,13 +447,13 @@ def main(argv: list[str] | None = None) -> int:
     # 未必是命令行给的那一份（同一个批次的目标可能跨好几份判据）。
     judge_files: list[str] = [args.test_file if not pathlib.Path(args.test_file).is_absolute()
                               else str(test_file)]
-    for _name, _edits, red in mutations:
+    for _name, _edits, red in all_mutations:
         for node in red:
             jf = _judge_file_of(node)
             if jf not in judge_files:
                 judge_files.append(jf)
 
-    print(f"══ 变异跑法：{_disp(test_file, repo)} · {len(mutations)} 条 ══")
+    print(f"══ 变异跑法：{_disp(test_file, repo)} · {len(mutations)} 条{_skip_note(skipped)} ══")
     bad: list[str] = []
     for name, edits, red in mutations:
         # 🔴 唯一性检查是本器存在的**主要理由**（见模块 docstring）。逐处编辑分别做。

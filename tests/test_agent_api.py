@@ -57,6 +57,17 @@ def _stub_features(monkeypatch, feats: dict):
     monkeypatch.setattr(tf, "get_features", lambda _tid: dict(feats))
 
 
+def _stub_tools_off(monkeypatch, off=()):
+    """把「空间停用表」钉成确定值。
+
+    🔴 **不钉的话会去读真租户库**，而 `_tools_off` 是 **fail-open** 的
+    ⇒ 读不到就返回空集、用例照样绿，但它走的路与真实环境不是同一条。
+    （与 `tests/test_agent_tools.py::_stub_tools_off` 同款，本仓既定做法是各文件照抄。）
+    """
+    import octoever.utils.tenant_mcp_ext as tme
+    monkeypatch.setattr(tme, "builtin_tools_off", lambda _tid: frozenset(off))
+
+
 # ═══════════════════════════════════════════════════════════
 # 1. 🔴 闸门（用例 #1）
 # ═══════════════════════════════════════════════════════════
@@ -110,6 +121,9 @@ def test_tools_endpoint_lists_available(_user, monkeypatch):
     assert [t["name"] for t in body["tools"]] == [
         "sql_query", "kb_search", "kb_list",
         "schema_describe", "schema_preview", "describe_capabilities",
+        # 🆕 平台资产读面：三个只读工具，归 nl2sql（业务口径 / 已策展问答对 /
+        # 人工核过的 SQL 都是"让问数更准"的资产）。内部序 = 角色/敏感度递增。
+        "metrics_dictionary", "questions_library", "corpus_examples_list",
         # 🆕 写工具批：**第一个写工具**，归 nl2sql（它重建的是问数用的表召回索引）
         "schema_reindex",
         # 🆕 回环档：工具**按能力归属模块**，这里只开了 `nl2sql`；
@@ -122,8 +136,11 @@ def test_tools_endpoint_lists_available(_user, monkeypatch):
         "crawl_run", "crawl_run_snapshot", "extraction_configs_list",
         # 🆕 P0b：`extraction_run` 归 `extraction` —— 与 `extraction_configs_list`
         # **同一个模块**，所以它出现/消失与那个同步。
-        "extraction_run"]
-    assert body["count"] == 13
+        "extraction_run",
+        # 🆕 站内通知：**第 4 桶** `agent`，所以它在**最后**（`build_tools` 里新加的
+        # 那一桶就放在三个老桶之后 ⇒ 老前缀一字未动）。它同样靠**缺键=开**进来。
+        "notifications_list"]
+    assert body["count"] == 17
     # 写工具**如实**标出来（**三个**），其余全部只读
     assert [t["name"] for t in body["tools"] if not t["readonly"]] == [
         "schema_reindex", "crawl_run", "extraction_run"], (
@@ -137,13 +154,21 @@ def test_tools_endpoint_says_why_when_empty(_user, monkeypatch):
     变异：`"note": "" if specs else ...` 改成 `""` ⇒ 变红。
     用户必须能区分「没开通模块」和「模型没选工具」—— 排障路径完全不同。
 
-    ⚠️ **本用例在加回环档时被改写过**：原先只关 `nl2sql` 就能把工具集清空，
-    那条路**已经不存在**了（工具现在按能力归属各自的模块，关掉一个模块
-    不再动别的模块的工具）。⇒ 要构造空工具集，必须**三个模块全关**。
-    这是语义变了，不是数字变了。
+    🔴 **本用例第二次被改写（站内通知进 `agent` 桶）**，含义与前两次都不同：
+
+    - 第一次（加回环档）：原先只关 `nl2sql` 就能清空 ⇒ 那条路没了，
+      改成**三个模块全关**。
+    - 这一次：`notifications_list` 进了 `agent` 桶 ⇒ **在 `{"agent": True}` 之下
+      工具集不再可能为空**（这个空间开着 agent 就一定有这条）。
+      ⇒ 空集现在只能靠**停用表**构造。
+    ⚠️ **注意这不是把断言改松**：`note` 那条保证仍然被本用例守着，只是它的
+    构造路径从"关模块"换成了"停用工具"—— 而**源码一行没动**
+    （`loop.py` / `routes_agent.py` 里那两句 `"" if specs else empty_toolset_reason(...)`
+    原样可达）。语义变了，不是数字变了。
     """
     _stub_features(monkeypatch, {"agent": True, "nl2sql": False,
                                  "crawl": False, "extraction": False})
+    _stub_tools_off(monkeypatch, off=["notifications_list"])
     body = _client().get("/api/v1/agent/tools").json()
     assert body["tools"] == [] and body["count"] == 0
     assert body["note"] and "数据问答" in body["note"]

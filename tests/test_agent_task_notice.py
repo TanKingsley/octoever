@@ -6,8 +6,8 @@
 
 分四层：
 
-1. **判定层**（`alerts/task_notice.py`）：在场窗口 —— 在场不推、`NULL` 推、
-   窗口过期推。判据只有一个输入：`last_viewed_at`。
+1. **判定层**（`alerts/task_notice.py`）：两道闸 —— `_worth_telling`（值不值得说）
+   + 在场窗口（在场不说、`NULL` 说、窗口过期说，判据的唯一输入是 `last_viewed_at`）。
 2. **投递层**：收件人**只有发起人本人**（`owner_user_id`）、渠道、历史行落库。
 3. **接线层**（`agent/runner._emit_terminal`）：**三档**发 —— `completed` /
    `failed`（终局）+ `waiting_human`（要用户点头）；`paused` / `waiting_event`
@@ -15,10 +15,11 @@
 4. **端点层**：`GET` **不写**在场（本仓明令 GET 纯只读）、`POST /viewed` 才写；
    `POST /skip-wait` 走同一条唤醒路径、注入正文如实说「状态未知」。
 
-⚠️ **本文件只覆盖站外推送那一半的判定**：站内收件箱是**永远写、绝不判在场**的
-另一份产出（`_write_inbox`），它在 `tests/test_agent_inbox_notice.py` 里单测。
-本文件之所以也要打桩 `NotificationInbox`，只是为了**隔离**（不让每条用例往真
-meta 库里写行）。
+⚠️ **本文件覆盖站外推送那一半**（判在场、选渠道、正文措辞）；站内收件箱那一半在
+`tests/test_agent_inbox_notice.py`。🔴 **2026-09-28 用户拍板之后两者同源**
+（同一道 `_worth_telling` + 同一个 `_stale`）⇒ 一条「不出」的判据往往**两个文件各有一条**，
+别以为重复：一边断言「假 `deliver_alert` 没被调到」，另一边断言「真库里没有那一行」。
+本文件之所以也要打桩 `NotificationInbox`，是为了**隔离**（不让每条用例往真 meta 库里写行）。
 
 🔴 本仓铁律：**没红的用例是空用例** —— 每条 docstring 里写明变异。
 
@@ -44,8 +45,10 @@ import pytest
 import octoever.agent.control as control
 import octoever.agent.runner as runner
 from octoever.agent import notifier
+from octoever.agent.conversation_store import AgentConversationStore
+from octoever.agent.task_store import AgentTaskStore
 from octoever.api import routes_agent
-from octoever.agent.notifier import TaskNotice
+from octoever.agent.notifier import TaskNotice, ToolCallFact
 from octoever.alerts import task_notice
 from octoever.agent.task_store import (
     STATUS_COMPLETED,
@@ -203,6 +206,15 @@ def alerts(monkeypatch):
 
 
 def _notice(**kw) -> TaskNotice:
+    """信封工厂。⚠️ 这里的默认值与 `TaskNotice` 的默认值**逐字一致**（`awaited=False`）
+    —— ⛔ 别为了少写几个字把 `awaited=True` 塞进 `base`。
+
+    🔴 **凡是要断言「推出去了」的用例都必须显式给 `awaited=True`**（2026-09-28 起）：
+    `completed` 且没等过任何后台作业的那一档**什么都不出**（见 `_worth_telling`）。
+    用默认值写「推出去了」的用例会拿到一条**假绿** —— 它断言的那条路根本没被走到；
+    更坏的是 `b1`（在场⇒不出）那种**反向**断言：那道闸在 `_stale` 之前返回，
+    于是把 `_stale` 整个变异掉它也照样绿。**变异装置 N1 打的就是这条**。
+    """
     base = {"task_id": "t_notice", "tenant_id": TENANT, "username": "alice",
             "status": STATUS_COMPLETED, "question": "拿到 X 源的采集数据再分析",
             "answer": "分析完了", "last_viewed_at": None, "ref": ""}
@@ -261,9 +273,17 @@ class _EmitJob:
 
 
 def _out_payload(**kw) -> dict:
+    """`run_agent` 那个 `out` 的**逐字同形**替身（缺键 ⇒ `.get()` 静默兜默认值 ⇒ 假绿）。
+
+    ⚠️ 加键时**必须**同步加在这里：本文件好几条用例是拿它走 `_emit_terminal` 的，
+    少了哪个键，那条路读到的就是默认值 —— 用例绿，而生产里那个键是有的
+    （反过来的缺口也同理，见 `_append_trace` 的 docstring：同一纪律）。
+    🆕 `awaited` / `tool_calls` = 2026-09-28 报障批加的两个事实（见 §9.12）。
+    """
     base = {"answer": "分析完了", "unfinished": "", "iters": 2,
             "agent_trace": [], "tools_available": ["crawl_run"],
-            "note": "", "rounds": [{"iter": 1, "text": "先看看"}]}
+            "note": "", "rounds": [{"iter": 1, "text": "先看看"}],
+            "awaited": False, "tool_calls": ()}
     base.update(kw)
     return base
 
@@ -312,8 +332,11 @@ async def test_b1_a_present_user_is_not_pushed(alerts):
     ⇒ 红。线上形态：用户盯着屏幕等答案，任务一完成**又**收到一条邮件 ——
     而这条通知的全部价值就是「你不在的时候替你盯着」。
     """
+    # ⚠️ `awaited=True` **必须显式给**：这条用例断言的是**没推**，而新闸门
+    # （`_is_done and not awaited`）也会让它没推 ⇒ 不给的话本条在 N1 变异下照样绿
+    # （见 `_notice` 的 docstring）。给了之后，唯一能拦住推送的就只剩 `_stale`。
     await task_notice.deliver_task_notice(
-        _notice(last_viewed_at=now() - timedelta(seconds=3)))
+        _notice(last_viewed_at=now() - timedelta(seconds=3), awaited=True))
     await _flush()
 
     assert alerts.calls == [], (
@@ -331,7 +354,8 @@ async def test_b2_a_never_viewed_task_is_pushed(alerts):
     变异：`if last_viewed_at is None: return False`（把"没有记录"当成"刚看过"）
     ⇒ 红。
     """
-    await task_notice.deliver_task_notice(_notice(last_viewed_at=None))
+    # `awaited=True` = 这一轮是**被某个后台作业的终局唤醒**的（推送存在的理由，见 `_notice`）。
+    await task_notice.deliver_task_notice(_notice(last_viewed_at=None, awaited=True))
     await _flush()
 
     assert len(alerts.calls) == 1, (
@@ -349,7 +373,7 @@ async def test_b3_a_stale_timestamp_is_pushed(alerts):
     本条的变异（只判非空）打不红 B1 —— 两条都要有。
     """
     await task_notice.deliver_task_notice(
-        _notice(last_viewed_at=now() - timedelta(seconds=90)))
+        _notice(last_viewed_at=now() - timedelta(seconds=90), awaited=True))
     await _flush()
 
     assert len(alerts.calls) == 1, "90 秒前那次在场早过期了（窗口 60s），却当成还在场"
@@ -374,7 +398,7 @@ async def test_b4_the_recipient_is_the_initiator_himself(alerts):
     作用域用户、或取 `alerts` 的某个默认值），用同一个名字的用例**看不出来**。
     """
     await task_notice.deliver_task_notice(
-        _notice(username="bob", last_viewed_at=None))
+        _notice(username="bob", last_viewed_at=None, awaited=True))
     await _flush()
 
     assert len(alerts.calls) == 1
@@ -408,7 +432,7 @@ async def test_b4c_only_the_channels_the_user_enabled_are_used(alerts):
     「期望值从被测那条路取」会让这条用例变成恒绿的空用例（本仓已有前科）。
     """
     alerts.store.enabled = {"feishu"}          # 他只启用了飞书
-    await task_notice.deliver_task_notice(_notice(last_viewed_at=None))
+    await task_notice.deliver_task_notice(_notice(last_viewed_at=None, awaited=True))
     await _flush()
 
     assert len(alerts.calls) == 1
@@ -433,7 +457,7 @@ async def test_b4d_no_enabled_channel_still_leaves_exactly_one_record(alerts):
     ⇒ 这里只钉「我们交给它的是**哪一档**」。
     """
     alerts.store.enabled = set()                # 一个都没启用
-    await task_notice.deliver_task_notice(_notice(last_viewed_at=None))
+    await task_notice.deliver_task_notice(_notice(last_viewed_at=None, awaited=True))
     await _flush()
 
     assert len(alerts.calls) == 1
@@ -450,7 +474,7 @@ async def test_b4b_history_rows_are_stamped_and_persisted(alerts):
     变异：去掉那一段 `for entry in entries: … add_history(entry)` ⇒ 红。
     （`deliver_alert` 的返回值没人读 = 发出去的每一条**都没有流水**。）
     """
-    await task_notice.deliver_task_notice(_notice(last_viewed_at=None))
+    await task_notice.deliver_task_notice(_notice(last_viewed_at=None, awaited=True))
     await _flush()
 
     hist = alerts.store.history
@@ -601,6 +625,72 @@ def test_b11_the_push_text_is_written_per_status():
     assert "失败" in bad
 
 
+#: 「等了个没结果的等待」那一轮的 `unfinished` 原文（`loop._AWAIT_UNFINISHED` 逐字）。
+AWAIT_TEXT = "等待的采集没有结果（你选择了不等）。以下是基于未知情况给出的回答。"
+
+
+def test_b11b_a_completed_round_with_an_unfinished_note_is_never_called_done():
+    """🔴 B11b：`completed` 上面**还要**盖一层 `unfinished` —— 三处同一条判据。
+
+    起因是 2026-09-28 用户报障的原句：「你问「cs_3c92b6b5fc5d」的那条任务已完成」。
+    `status='completed'` 的唯一含义是「**模型把话说完了**」—— 模型如实回答
+    「我等的采集在时限内没有结束，状态未知」时**照样为真** ⇒ 只看 `status`
+    就会在**同一封信里**写出「✅ 已完成」的抬头和「状态未知」的正文，
+    而站外那一路发出去**收不回来**（用户已经看见了）。
+
+    🔴 判据落在「『已完成』三个字**不出现**」上，而不是落在「出现了别的新词」上：
+    那三个字就是那句错话本身，任何新措辞都不许把它带回来
+    （⛔ 也**别**用同义词替换 —— 用户读到的、以及被截图引用的是这三个字）。
+
+    ⚠️ 两个**反向**断言（`unfinished=""` 时三处照旧说「已完成」）是必须的：
+    没有它们，「把 `✅` 那一支整个删掉」也能让上面全绿 —— 那会把**正常答完**的任务
+    也说成「结果不完整」。正反两面合起来才叫这条判据。
+
+    变异（每条各自红）：
+    - `_message` 的 `done = status == "completed" and not notice.unfinished`
+      退回 `status == "completed"`（用户的报障原样复现）；
+    - `_inbox_text` 的 `if notice.unfinished:` 那一支删掉；
+    - `_message` 里 `结果摘要` 那行的守卫从 `if done and …` 退回 `if …` ⇒ 红
+      （半截答案被当成结论推出去）；
+    - 反向：两处把 `completed` 一律渲染成「结果不完整」（`done` 恒 False）⇒ 反面断言红。
+    """
+    def _n(**kw) -> TaskNotice:
+        base = {"task_id": "t1", "tenant_id": TENANT, "username": "alice",
+                "status": STATUS_COMPLETED, "question": "抓五条再摘要",
+                "answer": "我等的采集在时限内没有结束，状态未知。",
+                "last_viewed_at": None, "ref": "", "unfinished": AWAIT_TEXT}
+        base.update(kw)
+        return TaskNotice(**base)
+
+    bad = _n()
+    push, (title, body) = task_notice._message(bad), task_notice._inbox_text(bad)
+
+    assert "已完成" not in push, (
+        f"站外推送把这个残缺轮次说成了「已完成」：{push!r} —— 用户报障的就是这句，"
+        "而推送发出去收不回来")
+    assert "结果不完整" in push and "未完成原因" in push, (
+        f"推送既没说它不完整、也没给原因（原因就是那一列的原文）：{push!r}")
+    # 🔴 这一条钉的是**刻意不印**：残缺轮次的 `answer` 是半截的（或干脆是
+    # 「我不知道」），把它标成「结果摘要」等于换一句错话 —— 收信人会把那半截当结论读。
+    # 用户点开 App 就能看见原文，推送里那一行说清楚"为什么没答完"更有用。
+    assert "结果摘要" not in push, (
+        f"把自己的残缺答案当「结果摘要」推了出去：{push!r}")
+
+    assert "已完成" not in title, f"站内标题把这个残缺轮次说成了「已完成」：{title!r}"
+    assert "结果不完整" in title and AWAIT_TEXT[:20] in body, (
+        f"站内行要么没说清不完整、要么没给出原因：{title!r} / {body!r}")
+
+    # ── 反向：没有 `unfinished` 的那一轮**照旧**是「已完成」──
+    # ⚠️ `awaited=True` 是**另一条判据**的输入，这里显式给上，好让本条只谈
+    # `unfinished` 这一维：没等过任何东西的那一轮标题是「本轮回答已生成」（`b13b` 管那条）。
+    good = _n(unfinished="", answer="分析完了", awaited=True)
+    ok_push, (ok_title, _) = task_notice._message(good), task_notice._inbox_text(good)
+    assert "已完成" in ok_push and "已完成" in ok_title, (
+        "正常答完的一轮被说成了「结果不完整」—— 修这一档不该把另一档弄坏"
+        f"：{ok_push!r} / {ok_title!r}")
+    assert "结果不完整" not in ok_push
+
+
 async def test_b12_a_status_with_no_copy_is_never_pushed_as_a_failure(alerts, monkeypatch):
     """🔴 B12：认不出的档 ⇒ **不投递**，⛔ 不是回落成一句「任务失败」。
 
@@ -624,6 +714,222 @@ async def test_b12_a_status_with_no_copy_is_never_pushed_as_a_failure(alerts, mo
 
     assert alerts.calls == [], (
         "认不出的档投递出去了 —— 它的正文只可能是「失败」（说错性质）或空字符串")
+
+
+# ═══════════════════════════════════════════════════════════
+#  2b. 2026-09-28 报障批：触发收窄（A）+ 附工具轨迹（C）
+#      「为啥我说爬一批数据，也能收到提醒，还没开始跑呢」
+#      权威稿：`docs/agent-await-event-design.md` §9.12
+# ═══════════════════════════════════════════════════════════
+
+async def test_b13_a_quick_round_that_waited_for_nothing_notifies_nothing(alerts):
+    """🔴 B13（用户的 A 方案 ＋ 第二句拍板）：**当场答完、没等过任何东西 ⇒ 两个通道都不出**。
+
+    报障现场（`data/logs/octoever.log` 17:26）：
+
+        17:26:59  [agent] 完成 iters=3 tools=2 elapsed=5359ms unfinished=False
+        17:27:08  企微：「✅ 智能调度任务已完成：爬一批新浪新闻」
+
+    而采集**一次都没起**（三个写工具全带 `needs_approval=True`，真调过就会停在
+    `waiting_human`、日志里不会有那行「完成」）—— 模型在正文里说它起了，推送替它背了书。
+
+    🔴 判据为什么是 `awaited`：提醒存在的理由是「用户走开 ⇒ 结果好了叫他回来」，
+    而**只有真的等过某件事**才会发生「他走开了」。当场答完的那一轮他就在屏幕前。
+
+    ⚠️ **本用例的第二半是 2026-09-28 用户第二句报障的产物**：起初这一档只收窄**站外**
+    （站内行照写），用户随即说「我就发送个你好，也提醒一下你觉得合适吗？站内提醒的前提是
+    ……用户不在当前页面的时候」⇒ 站内行**一起**被这道闸吃掉。
+    ⛔ 于是**那个「站内行还在」的断言被换成了它的反面**（不是删掉）：本条的站位是
+    「这一档一件产出都不留」，与 `test_agent_inbox_notice.py::test_a_quick_round_writes_nothing_at_all`
+    是两个通道各一条。
+
+    变异：N19（第二道判据整个删掉）⇒ 两个断言一起红。
+    """
+    await task_notice.deliver_task_notice(
+        _notice(last_viewed_at=None, awaited=False, tool_calls=(
+            ToolCallFact("sources_list", True, False),
+            ToolCallFact("crawl_quota", True, False))))
+    await _flush()
+
+    assert alerts.calls == [], (
+        "没等过任何后台作业的一轮也推了 —— 用户收到的会是"
+        "「✅ 任务已完成：爬一批新浪新闻」，而采集一次都没起")
+    assert not task_notice._INFLIGHT, "闸门拦下的那些不该留下任何在途任务"
+    # 🔴 站内行**也不该有**：两个通道同源（2026-09-28 用户拍板，见模块 docstring）。
+    assert alerts.inbox.rows == [], (
+        "触发收窄只管站外、站内还留着一行「✅ 本轮回答已生成」—— 而用户就坐在屏幕前，"
+        "他刚亲眼看见那句回答（这正是用户第二句报障要去的噪声）")
+
+
+async def test_b13b_a_round_woken_by_a_wait_is_pushed(alerts):
+    """🔴 B13b（B13 的反面）：**被某个后台作业的终局唤醒**的那一轮 ⇒ 照推，
+    标题也照旧是「任务已完成」。
+
+    没有这一条，「把 `completed` 一律不推」也能让 B13 全绿 —— 那等于把
+    「等了 3 分钟的采集跑完了」这条**最该推**的通知静默掉，本功能就废了。
+
+    变异：把闸门写成 `if _is_done(notice): return`（丢掉 `not notice.awaited`）
+    ⇒ `alerts.calls` 为空 ⇒ 红（N21b 打的就是它）。
+    """
+    await task_notice.deliver_task_notice(
+        _notice(last_viewed_at=None, awaited=True))
+    await _flush()
+
+    assert len(alerts.calls) == 1, (
+        "被等待事件的终局唤醒的那一轮**必须**推 —— 用户就是等它才走开的")
+    assert "已完成" in alerts.calls[0]["message"]
+    assert "任务已完成" in alerts.inbox.rows[0]["item"].title, (
+        "站内那一条的档位串了：`awaited=True` 的一轮标题**照旧**是「任务已完成」"
+        "（降级的只有没等过任何东西的那一档，见 `b13`）")
+
+
+async def test_b13c_an_unfinished_round_is_pushed_even_without_an_await(alerts):
+    """🔴 B13c：**残缺**的 `completed`（`unfinished` 非空）即使没等过东西 ⇒ **照推**。
+
+    收窄触发的边界**必须**停在这三档之外。它们都是坏消息：
+    · 残缺 ⇒ 「模型没答完」（正是本批上一半在修的「已完成」自相矛盾）；
+    · 失败 ⇒ 见 B13d；
+    · 待确认 ⇒ 时效性最强（用户不在场时不推 = 任务卡死而他永远不知道）。
+    把它们一起吞掉 = 把**静默失声**换了回来，而那是本模块 docstring 里点名最坏的形态。
+
+    变异：闸门写成 `if not notice.awaited: return`（丢掉 `_is_done` 守卫）⇒ 红。
+    """
+    await task_notice.deliver_task_notice(
+        _notice(last_viewed_at=None, awaited=False, unfinished=AWAIT_TEXT))
+    await _flush()
+
+    assert len(alerts.calls) == 1, (
+        "残缺的一轮被闸门吞了 —— 用户以为一切正常，而模型其实没答完")
+    assert "结果不完整" in alerts.calls[0]["message"]
+
+
+async def test_b13d_a_failed_round_is_pushed_even_without_an_await(alerts):
+    """🔴 B13d：`failed` 即使没等过东西 ⇒ **照推**。
+
+    ⚠️ 与 B13c 是**两条**不同的用例：闸门若写成 `if not notice.awaited: return`
+    （漏掉 `_is_done`）两条会一起红，但闸门若写成
+    `if status == "completed" and not notice.awaited: return`——等等，
+    那种写法**恰好**是对的；这两种变异各自只能被其中一条抓到，
+    ⇒ 两条都要留（同 `b2`/`b3` 那对「两个方向」的理由）。
+    """
+    await task_notice.deliver_task_notice(
+        _notice(last_viewed_at=None, awaited=False, status=STATUS_FAILED))
+    await _flush()
+
+    assert len(alerts.calls) == 1, (
+        "失败的一轮被闸门吞了 —— 「任务没跑完」正是最该告诉他的那一类")
+
+
+def test_b14_the_push_names_the_tools_and_the_write_fact():
+    """🔴 B14（用户的 C 方案）：站外正文里给出**平台自己观测到的**工具事实。
+
+    它**不能**判出「谎报」（机器判不了意图），作用是**让用户自己一眼看出矛盾**：
+    正文里那句「已经帮你起好了采集」旁边写着「未调用任何写操作」。
+
+    ⚠️ 第二行（写操作结论）才是用户看得懂的那一行 —— 工具名他多半不认识。
+    所以它**恒出现**，且三档措辞的第一句就点明结论。
+    """
+    def _m(**kw) -> str:
+        return task_notice._message(_notice(last_viewed_at=None, awaited=True, **kw))
+
+    # ① 一个写操作都没调（**报障现场的形状**：跑的全是只读工具）
+    msg = _m(tool_calls=(ToolCallFact("sources_list", True, False),
+                         ToolCallFact("crawl_quota", True, False)))
+    assert "本次任务调用：sources_list（成功）、crawl_quota（成功）" in msg, msg
+    assert "未调用任何写操作" in msg, (
+        f"报了工具名却没报「有没有动手」—— 这一行才是揭穿谎报的那一行：{msg!r}")
+
+    # ② 写操作成功
+    msg = _m(tool_calls=(ToolCallFact("crawl_run", True, True),))
+    assert "已执行写操作：crawl_run" in msg, msg
+    assert "未调用任何写操作" not in msg
+
+    # ③ 写操作**没成功** —— 与 ② 是**方向相反**的两句话，⛔ 不许合并成一档
+    msg = _m(tool_calls=(ToolCallFact("crawl_run", False, True),))
+    assert "写操作未成功：crawl_run" in msg, (
+        f"写操作失败了却还说「已执行」—— 那比不写更坏（他会以为采集在跑）：{msg!r}")
+
+    # ④ 一个工具都没调（纯问答）
+    assert "本次任务没有调用任何工具" in _m()
+
+    # ⑤ 截断**自报**
+    many = tuple(ToolCallFact(f"t{i}", True, False) for i in range(8))
+    msg = _m(tool_calls=many)
+    assert "…（共 8 次）" in msg, f"截断了却没自报条数：{msg!r}"
+
+    # ⑥ `failed` **也要**给（终止那一档尤其值钱：「我按了终止，采集到底起没起？」）
+    msg = _m(status=STATUS_FAILED, tool_calls=(ToolCallFact("crawl_run", True, True),))
+    assert "已执行写操作：crawl_run" in msg, (
+        f"失败/终止那一档没给工具事实 —— 而「终止前那次写到底落没落」只能从这里看出来：{msg!r}")
+
+    # ⑦ ⛔ `waiting_human` 那一档**一个字都不给**（设计稿 §7.5：不许提工具名与入参）
+    msg = _m(status=STATUS_WAITING_HUMAN, tool_calls=(ToolCallFact("crawl_run", True, True),))
+    assert "crawl_run" not in msg and "写操作" not in msg, (
+        f"待确认那一档把工具名/入参一类的东西带出去了（§7.5 明禁）：{msg!r}")
+
+
+def test_b14b_the_inbox_line_is_shorter_than_the_push():
+    """🔴 B14b：**站内**那一份刻意比站外短，且结论排在被引用的摘要**之前**。
+
+    载体是 `.notify-item-body`（`static/css/notify.css`）：只有
+    `-webkit-line-clamp: 2`、**没有** `white-space: pre-line` ⇒
+    ① `\\n` 会被折成**空格**（不会换行）② 只有两行可见。
+    ⇒ 站内用**一句**话；且若把结论排在可能说谎的那句摘要**后面**，
+    `-webkit-line-clamp` 会先把结论截掉 —— 这一行就白加了。
+
+    ⚠️ 判据是**位置**（结论在摘要之前）+ **长度**（不出现 `\\n`），
+    ⛔ 不是逐字比对措辞（措辞会改，结构不能改）。
+    """
+    _, body = task_notice._inbox_text(
+        _notice(last_viewed_at=None, awaited=False,
+                tool_calls=(ToolCallFact("crawl_run", True, True),)))
+    assert "\n" not in body, (
+        f"站内正文里有换行 —— 它在铃铛里会被折成空格、并被两行夹子截断：{body!r}")
+    assert body.index("写操作") < body.index("分析完了"), (
+        f"结论行排在了摘要后面 —— 两行夹子会先把它截掉：{body!r}")
+    assert "已执行写操作：crawl_run。" in body, body
+    # ⛔ 待确认那一档同样不给（与站外同口径）
+    _, wbody = task_notice._inbox_text(
+        _notice(status=STATUS_WAITING_HUMAN,
+                tool_calls=(ToolCallFact("crawl_run", True, True),)))
+    assert "crawl_run" not in wbody, wbody
+
+
+async def test_b15_the_awaited_and_tool_facts_reach_the_envelope():
+    """🔴 B15：两个新事实要**从 `out` 走到信封里** —— 走真 store / 真 `_emit_terminal`。
+
+    与 `b5c` 同一个理由：这条守的是**两处名字对齐**
+    （`loop._tool_call_facts` 的裸元组位置 ↔ `runner._tool_facts` 的 `ToolCallFact(...)`），
+    而位置**调换了也不报错**（`bool(t[1])` 与 `bool(t[2])` 都是 bool）⇒
+    静态检查一个字都不会说，用户那边只是**那一行反过来**。
+    ⇒ 必须端到端走一遍，⛔ 不用假替身（假替身的字典是手搓的，永远对得上）。
+
+    变异：`runner` 里把 `awaited=bool(...)` 删掉（N25）⇒ `awaited` 那个断言红；
+    把 `_tool_facts` 的三元组位置换一下 ⇒ `is_write` 那个断言红。
+    """
+    seen: list[TaskNotice] = []
+
+    async def _record(notice):
+        seen.append(notice)
+
+    notifier.set_notifier(_record)
+
+    store = AgentTaskStore(TENANT, "alice")
+    # ⚠️ `owner` 必须是 `runner.INSTANCE_ID`（理由逐字同 `b5c`：CAS 输了只记 warning）
+    cid = AgentConversationStore(TENANT, "alice").create()
+    tid = store.create(cid, "爬一批新浪新闻", owner=runner.INSTANCE_ID)
+
+    await _emit(store, signal=_done_signal(), task_id=tid,
+                out=_out_payload(awaited=True, tool_calls=(
+                    ("sources_list", True, False), ("crawl_run", False, True))))
+
+    assert len(seen) == 1, "终局没有递出信封"
+    assert seen[0].awaited is True, (
+        "`awaited` 没走到信封 ⇒ 投递侧恒判「没等过」⇒ 等过的那一轮也收不到推送")
+    assert [(c.name, c.ok, c.is_write) for c in seen[0].tool_calls] == [
+        ("sources_list", True, False), ("crawl_run", False, True)], (
+        f"工具事实在传的过程中串了/丢了：{seen[0].tool_calls!r} —— "
+        "三元组位置调换**不会报错**，只会让正文那两行反过来")
 
 
 async def test_b5b_the_row_is_reread_after_the_terminal_write(monkeypatch):
@@ -661,6 +967,46 @@ async def test_b5b_the_row_is_reread_after_the_terminal_write(monkeypatch):
     assert seen[0].last_viewed_at is not None, (
         "信封里带的是「循环开始时那份」（None），不是终局时候那份 —— "
         "于是刚看完答案的用户又会收到一条邮件")
+
+
+async def test_b5c_the_unfinished_mark_reaches_the_envelope():
+    """🔴 B5c：残缺标记要**从库里**走到信封里 —— 走真 store，⛔ 不用假替身。
+
+    这条守的是**两处名字对齐**：`task_store.notice_row` 回的键
+    与 `runner._notify_terminal` 里 `row.get(…)` 取的键。
+    两边错一个字的表现**不是报错**，而是 `.get()` 静默给 `None` ⇒ 兜成 `""`
+    ⇒ 残缺那一档又被说成「✅ 已完成」——**用户报障的原样复现**。
+    ⇒ 所以必须走真 store：假 store 的 `notice_row` 是手搓的字典，它永远对得上，
+    而"永远对得上"正是这条用例要排除的那种绿。
+
+    ⚠️ `owner` 必须是 `runner.INSTANCE_ID`：`finish` 的 CAS 是
+    `owner_instance == owner`，对不上时它**只记 warning 并返回 False**（不抛）
+    ⇒ 列不会被写、信封拿到空串，而现场看起来像"投影漏了字段"（会查错方向）。
+
+    变异：把 `runner` 里 `unfinished=str(row.get("unfinished") or "")` 那一行删掉，
+    或把 `notice_row` 返回里的 `"unfinished": r.unfinished or ""` 删掉 ⇒ 红。
+    """
+    seen: list[TaskNotice] = []
+
+    async def _record(notice):
+        seen.append(notice)
+
+    notifier.set_notifier(_record)
+
+    store = AgentTaskStore(TENANT, "alice")
+    cid = AgentConversationStore(TENANT, "alice").create()
+    tid = store.create(cid, "抓五条再摘要", owner=runner.INSTANCE_ID)
+
+    await _emit(store, signal=_done_signal(), task_id=tid,
+                out=_out_payload(answer="我不知道", unfinished=AWAIT_TEXT))
+
+    assert store.notice_row(tid)["unfinished"] == AWAIT_TEXT, (
+        "`notice_row` 的窄投影没带上 `unfinished`（或 `finish` 那一列没写进去）—— "
+        "投递侧于是只能看 `status`")
+    assert len(seen) == 1, "终局没有递出信封"
+    assert seen[0].unfinished == AWAIT_TEXT, (
+        "信封里没有这一轮的残缺标记 ⇒ 三处渲染都会把它说成「已完成」；"
+        "而这一列的**唯一**作用就是让它们能不说错")
 
 
 async def test_b8_no_agent_module_imports_alerts():
@@ -893,10 +1239,14 @@ def test_b10_the_two_new_routes_are_sub_resource_paths(_api_user, monkeypatch):
 #    的实测全名展平。⚠️ 这正是「展平对不对由判据自己验」的意思：展错会落进
 #    「红了，但红的不是这条」，不会静默绿。
 MUTATIONS = [
-    ("N1 忽略在场判定（一律推）", "src/octoever/alerts/task_notice.py", [
+    # ⚠️ red 里两条都要红（2026-09-28 两个通道同源之后）：一个是站外「没推」，
+    #    另一个是站内「库里没有那一行」—— 判据落在两个不同的载体上
+    #    （假 `deliver_alert` / 真 `NotificationInbox`），各会独立出错。
+    ("N1 忽略在场判定（一律说）", "src/octoever/alerts/task_notice.py", [
         ("    if not _stale(notice.last_viewed_at):",
          "    if False:"),
-    ], "tests/test_agent_task_notice.py::test_b1_a_present_user_is_not_pushed"),
+    ], ["tests/test_agent_task_notice.py::test_b1_a_present_user_is_not_pushed",
+        "tests/test_agent_inbox_notice.py::test_a_present_user_gets_neither_a_row_nor_a_push"]),
 
     ("N2 把 NULL 当成「刚看过」", "src/octoever/alerts/task_notice.py", [
         ("        # 这一档最容易被写反成「刚看过」—— 那正是「静默失声」那一档。\n"
@@ -939,13 +1289,26 @@ MUTATIONS = [
          "            if False:\n                # 🔴 **终止 ⇒ 清掉循环层刚落的那份快照。**"),
     ], "tests/test_agent_task_notice.py::test_b6b_a_stopped_task_does_notify"),
 
+    # ⚠️ 2026-09-28 第二批在这处调用点上加了两个实参（`awaited` / `tool_calls`）
+    #    ⇒ 旧锚点里那句 `_notify_terminal(job, task_id, STATUS_COMPLETED)` 不再逐字存在。
+    #    **重锚**：把**整条三行调用**搬进变异串，顺序对调才真的是「先通知再落终态」。
+    #    ⛔ 别只搬第一行 —— 那样后半截实参留在原地，整份文件是**语法错误**，
+    #    表现是「红了」，但那红是收集失败、与这条判据**无关**（本仓第 21 条陷阱的变体）。
     ("N8 先通知再落终态（读到的是终局之前那份行）", "src/octoever/agent/runner.py", [
         ("        await asyncio.to_thread(\n"
          "            job.store.finish, task_id, status=STATUS_COMPLETED, owner=INSTANCE_ID,\n"
          '            answer=out["answer"], unfinished=out["unfinished"], iters=out["iters"])\n'
          "        # 🆕 「任务已完成，可登录查看」—— 本批要的就是这一条。\n"
-         "        await _notify_terminal(job, task_id, STATUS_COMPLETED)\n",
-         "        await _notify_terminal(job, task_id, STATUS_COMPLETED)\n"
+         "        # 🔴 两个事实都**必须**带（2026-09-28 用户报障）：\n"
+         "        # `awaited` 决定这一档还推不推 —— 没等过任何东西的当场答完**只出站内行**\n"
+         "        # （判据在 `alerts/task_notice.py`，这里只递事实）；`tool_calls` 让推送能\n"
+         "        # 说出「本次任务调用：… / 未调用任何写操作」，也就是**不替模型的话背书**。\n"
+         "        await _notify_terminal(job, task_id, STATUS_COMPLETED,\n"
+         '                               awaited=bool(out.get("awaited")),\n'
+         "                               tool_calls=_tool_facts(out))\n",
+         "        await _notify_terminal(job, task_id, STATUS_COMPLETED,\n"
+         '                               awaited=bool(out.get("awaited")),\n'
+         "                               tool_calls=_tool_facts(out))\n"
          "        await asyncio.to_thread(\n"
          "            job.store.finish, task_id, status=STATUS_COMPLETED, owner=INSTANCE_ID,\n"
          '            answer=out["answer"], unfinished=out["unfinished"], iters=out["iters"])\n'),
@@ -987,4 +1350,164 @@ MUTATIONS = [
         ('@router.post("/tasks/{task_id}/viewed", dependencies=_GATE)',
          '@router.post("/tasks/viewed", dependencies=_GATE)'),
     ], "tests/test_agent_task_notice.py::test_b10_the_two_new_routes_are_sub_resource_paths"),
+
+    # ── 🆕 2026-09-28（用户报障「已完成」）：`unfinished` 这一列的**三个**环节 ─────
+    # 一条链路三处会断，各自一条变异：**落库**（M22 在 await 那个文件里）/ **投影** /
+    # **投递**（渲染）。⛔ 别只留渲染那两条 —— 渲染改对了、投影漏了字段，
+    # 表现与没修一模一样（`.get()` 静默兜成空串），而用例会全绿。
+    ("N15 窄投影漏掉 unfinished（信封里永远空串）", "src/octoever/agent/task_store.py", [
+        ('                    "unfinished": r.unfinished or ""}',
+         '                    }'),
+    ], "tests/test_agent_task_notice.py::test_b5c_the_unfinished_mark_reaches_the_envelope"),
+
+    ("N16 投递侧不把 unfinished 递给信封（只递 status）", "src/octoever/agent/runner.py", [
+        ('        unfinished=str(row.get("unfinished") or ""),\n', ''),
+    ], "tests/test_agent_task_notice.py::test_b5c_the_unfinished_mark_reaches_the_envelope"),
+
+    # 🔴 2026-09-28 第二批把这条判据**抽成了 `_is_done`**（三处渲染面共用一份），
+    #    锚点因此从 `_message` 里那行 `done = …` 挪到了判据函数自己身上 ——
+    #    ⚠️ 抽函数时**没**跟着改锚点的后果是「装置报『找不到』」，而那条信息读起来
+    #    像是变异本身有问题。同族先例：N6/N7 的重锚注释。
+    ("N17 判据退回只看 status（用户报障的原样复现，三处渲染面同时中招）",
+     "src/octoever/alerts/task_notice.py", [
+        ('    return notice.status == "completed" and not notice.unfinished',
+         '    return notice.status == "completed"'),
+    ], "tests/test_agent_task_notice.py::test_b11b_a_completed_round_with_an_unfinished_note_is_never_called_done"),
+
+    ("N17b 站外：把残缺的半截答案当「结果摘要」推出去", "src/octoever/alerts/task_notice.py", [
+        ('    if done and (notice.answer or "").strip():',
+         '    if (notice.answer or "").strip():'),
+    ], "tests/test_agent_task_notice.py::test_b11b_a_completed_round_with_an_unfinished_note_is_never_called_done"),
+
+    # ⚠️ 这两个跨行字符串**各自加了括号**：不加会被 ISC004 记一条新错，
+    #    而 CI 的 lint 闸是**增量对比**（见 `scripts/lint-diff.sh`）⇒ 本文件原有的
+    #    那十条 ISC004 是历史债、可以不动，新加的这两条不行。
+    ("N18 站内：起手第一句就把 incomplete 那一支整个跳过", "src/octoever/alerts/task_notice.py", [
+        ("        if not _is_done(notice):\n",
+         "        if False:\n"),
+    ], "tests/test_agent_task_notice.py::test_b11b_a_completed_round_with_an_unfinished_note_is_never_called_done"),
+
+    # ── 🆕 2026-09-28 报障批（推了一批数据却收到「已完成」）：触发收窄（A）──────────
+    # ⚠️ 第二条判据今天住在 `_worth_telling` 里，但**锚点一字未变**（搬函数时把那一行
+    #    原样搬了过去）⇒ 三条闸门变异（N19/N21/N21b）都不必重锚。
+    ("N19 收窄触发整个删掉（退回「一律说」）", "src/octoever/alerts/task_notice.py", [
+        ("    if _is_done(notice) and not notice.awaited:\n",
+         "    if False:\n"),
+    ], "tests/test_agent_task_notice.py::test_b13_a_quick_round_that_waited_for_nothing_notifies_nothing"),
+
+    # 🔴 这条表达的是**模块 docstring 里那条新硬不变式**被违反：站内行跑到了在场判定**之前**。
+    #    ⚠️ 它是 2026-09-28 拍板翻转**之后**的版本：此前那条同编号的变异表达的是
+    #    「站内行被闸门吃掉」（那时站内行是「永远写」的）—— 那个方向今天已经**不是缺陷**，
+    #    所以这条改成了相反的方向：**在场的用户也会收到铃铛行**。
+    ("N20 站内行挪到在场判定之前（在场的用户也收到铃铛行）",
+     "src/octoever/alerts/task_notice.py", [
+        ("    if not _stale(notice.last_viewed_at):\n        # 🆕 用户还在看",
+         ("    await _write_inbox(notice)\n"
+          "    if not _stale(notice.last_viewed_at):\n        # 🆕 用户还在看")),
+    ], "tests/test_agent_inbox_notice.py::test_a_present_user_gets_neither_a_row_nor_a_push"),
+
+    # 🔴 反方向：**不在场时干脆不写站内行** —— 那是本模块最坏的失效形态（静默失声）：
+    #    用户走开了、结果出来了，回来什么也没有（站内行是唯一不依赖他配过渠道的通道）。
+    ("N20b 不在场时干脆不写站内行（铃铛静默失声）",
+     "src/octoever/alerts/task_notice.py", [
+        ("    await _write_inbox(notice)\n", "    pass\n"),
+    ], "tests/test_agent_inbox_notice.py::test_a_failed_task_writes_an_inbox_row_too"),
+
+    ("N21 闸门扩到全部档（残缺/失败也不再说）", "src/octoever/alerts/task_notice.py", [
+        ("    if _is_done(notice) and not notice.awaited:\n",
+         "    if not notice.awaited:\n"),
+    ], "tests/test_agent_task_notice.py::test_b13c_an_unfinished_round_is_pushed_even_without_an_await"),
+
+    ("N21b 闸门丢掉 awaited（等过的那一轮也不说了）", "src/octoever/alerts/task_notice.py", [
+        ("    if _is_done(notice) and not notice.awaited:\n",
+         "    if _is_done(notice):\n"),
+    ], "tests/test_agent_task_notice.py::test_b13b_a_round_woken_by_a_wait_is_pushed"),
+
+    ("N22 `runner` 不把 awaited 递进信封（恒判「没等过」）", "src/octoever/agent/runner.py", [
+        ('                               awaited=bool(out.get("awaited")),\n', ""),
+    ], "tests/test_agent_task_notice.py::test_b15_the_awaited_and_tool_facts_reach_the_envelope"),
+
+    # ── 🆕 同批：附工具轨迹（C）──────────────────────────────────────────────────
+    ("N23 站外正文不带工具轨迹（退回报障前的形状）", "src/octoever/alerts/task_notice.py", [
+        ('    if status in ("completed", "failed"):\n        lines.extend(_tool_lines(notice))\n',
+         '    if False:\n        lines.extend(_tool_lines(notice))\n'),
+    ], "tests/test_agent_task_notice.py::test_b14_the_push_names_the_tools_and_the_write_fact"),
+
+    # 🔴 这条是**方向写反**：写操作明明没成功，却说「已执行」——
+    #    比不写更坏（用户会以为采集正在跑）。b14 的第 ③ 段钉的就是它。
+    ("N24 写操作成败判反（失败说成「已执行」）", "src/octoever/alerts/task_notice.py", [
+        ('    return ("failed" if any(not c.ok for c in writes) else "ok",',
+         '    return ("ok" if any(not c.ok for c in writes) else "failed",'),
+    ], "tests/test_agent_task_notice.py::test_b14_the_push_names_the_tools_and_the_write_fact"),
+
+    # 🔴 三元组位置调换：`ok` 与 `is_write` 都是 bool ⇒ **静态检查一个字都不会说**，
+    #    只有端到端那条能抓到（这也是 b15 存在的全部理由）。
+    ("N25 三元组位置调换（ok / is_write 互换）", "src/octoever/agent/runner.py", [
+        ("ToolCallFact(str(t[0]), bool(t[1]), bool(t[2]))",
+         "ToolCallFact(str(t[0]), bool(t[2]), bool(t[1]))"),
+    ], "tests/test_agent_task_notice.py::test_b15_the_awaited_and_tool_facts_reach_the_envelope"),
+
+    # ⚠️ red 只剩**渲染层**那一条（2026-09-28 拍板翻转后）：`b13` 与「快答轮」那两条
+    #    今天**再也写不出那一行**了（`_worth_telling` 在最前面就拦下），所以它们红不了 ——
+    #    留着它们当 red 会让装置报「红了，但红的不是这条」。
+    #    ⛔ 这一支**不是**死代码：它是渲染层的守卫（万一闸门被放宽、或多一个调用点），
+    #    判据只能是**直接调** `_inbox_text` 的那条（走 `deliver_task_notice` 到不了）。
+    ("N26 站内标题退回「任务已完成」（继续替模型的话背书）",
+     "src/octoever/alerts/task_notice.py", [
+        ('                 else f"✅ 本轮回答已生成：{q}")',
+         '                 else f"✅ 任务已完成：{q}")'),
+    ], "tests/test_agent_inbox_notice.py::test_the_bell_copy_stays_honest_if_it_is_ever_written"),
+
+    # 🔴 站内把结论排到摘要**后面**：`-webkit-line-clamp: 2` 会先把结论截掉 ——
+    #    这一行就白加了（而且看不出来：正文照样有内容）。
+    ("N27 站内把结论排在摘要之后（会被两行夹子截掉）",
+     "src/octoever/alerts/task_notice.py", [
+        ('        return (title, f"{fact} {summary}")',
+         '        return (title, f"{summary} {fact}")'),
+    ], ["tests/test_agent_task_notice.py::test_b14b_the_inbox_line_is_shorter_than_the_push",
+        "tests/test_agent_inbox_notice.py::test_the_bell_copy_stays_honest_if_it_is_ever_written"]),
+
+    # ⚠️ 这条表达的是「下一个人图省事把 `_tool_lines`（`\n` 版）搬到站内」——
+    #    `.notify-item-body` **没有** `white-space: pre-line` ⇒ `\n` 折成空格。
+    ("N28 站内改用站外那份（带换行）的措辞",
+     "src/octoever/alerts/task_notice.py", [
+        ('        return (title, f"{fact} {summary}")',
+         '        return (title, "\\n".join(_tool_lines(notice)))'),
+    ], ["tests/test_agent_task_notice.py::test_b14b_the_inbox_line_is_shorter_than_the_push",
+        "tests/test_agent_inbox_notice.py::test_the_bell_copy_stays_honest_if_it_is_ever_written"]),
+
+    ("N29 失败/终止那一档不给工具轨迹", "src/octoever/alerts/task_notice.py", [
+        ('    if status in ("completed", "failed"):\n',
+         '    if status == "completed":\n'),
+    ], "tests/test_agent_task_notice.py::test_b14_the_push_names_the_tools_and_the_write_fact"),
+
+    # ── 🆕 同批第二句拍板（两个通道同源）：`_worth_telling` 的两道判据各一条 ─────────
+    # 🔴 这一道管的是**站内行**：非 `_PUSH_STATUSES` 的档（`paused` / `waiting_event`）
+    #    在 `_inbox_text` 里会落进 `failed` 那一支 ⇒ 凭空写一行「❌ 任务失败：…」，
+    #    而那条任务其实还停在那里等他按按钮。
+    # ⚠️ 这条判据今天住在 `_worth_telling` 的**收尾那行**（`return notice.status in …`，
+    #    见那个函数的 docstring 末尾：顺序是为了绕开 SIM103）⇒ 把它改成 `return True`
+    #    就等价于「档判据整个删掉」。
+    ("N30 档判据删掉（非终局档也写一行「任务失败」）",
+     "src/octoever/alerts/task_notice.py", [
+        ("    return notice.status in _PUSH_STATUSES\n",
+         "    return True\n"),
+    ], "tests/test_agent_inbox_notice.py::test_a_non_terminal_status_gets_nothing_at_all"),
+
+    # 🔴 站内那一半的 `try/except` 保的**不是主线**（实测：这条变异下
+    #    `test_a_broken_inbox_does_not_break_the_terminal` 照样绿 —— 主线另有
+    #    `notifier.notify_terminal` 那道网）⇒ 它保的是**同一条路上的另一半**：
+    #    异常穿出去的话 `_message` / `_send` 都在它后面，站外那条**也一起没了**。
+    #    收窄成 `ZeroDivisionError` 等价于「让它穿出去」（那个异常不可能发生）。
+    #    ⚠️ 收尾那句 warning 必须一起搬（这条锚点靠它才是唯一）。
+    ("N31 `_write_inbox` 的 try/except 收窄（站内炸了把站外那半也带走）",
+     "src/octoever/alerts/task_notice.py", [
+        # ⚠️ 两条各加一层括号：跨行字符串不加会被 ISC004 记新错，
+        #    而 CI 的 lint 闸是**增量对比**（`scripts/lint-diff.sh`），本文件原有的
+        #    那些 ISC004 是历史债、可以不动，新加的这两条不行。
+        (('    except Exception as e:  # noqa: BLE001 —— 支线绝不带崩主线（见模块 docstring）\n'
+          '        logger.warning(f"[通知] 写站内收件箱失败（任务 {notice.task_id}）：{e}")\n'),
+         ('    except ZeroDivisionError as e:\n'
+          '        logger.warning(f"[通知] 写站内收件箱失败（任务 {notice.task_id}）：{e}")\n')),
+    ], "tests/test_agent_inbox_notice.py::test_a_broken_inbox_does_not_swallow_the_push"),
 ]

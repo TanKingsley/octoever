@@ -306,11 +306,14 @@ const budgetSec = computed(() => {
 /* 客户端中止 = 预算 + 60s 缓冲，方向是**让服务端先到点**：
    先到的那一方如果是客户端，用户看到的是「已取消」，而后端其实还在算 —— 那是白花钱。
    宁可让服务端先超时并给出「未完成」的体面降级（它有自己的 asyncio.timeout）。
-   ⚠️ 预算未知时回落 `FALLBACK_ABORT_MS`（= 这条腿**修之前那个值**）——
+   ⚠️ 预算未知时回落 `FALLBACK_ABORT_MS`（= 这条腿**修之前那个值**，后来跟着服务端的
+   预算一起抬过：240+60 → 300+60）——
    这个兜底**从不显示给用户**，所以它偏宽是安全的（唯一后果是"该由服务端降级的那一轮
-   多等一会儿"）；偏窄才是错的，那会把一轮正在正常跑的对话切掉。 */
+   多等一会儿"）；偏窄才是错的，那会把一轮正在正常跑的对话切掉。
+   ⚠️ 它**不跟着 `budgetSec` 走**（读不到配置时才用它），所以服务端调预算时
+   这一行要**手改**，否则它会变成"比真实预算更紧"的那一侧 —— 那正是上面说的错的偏法。 */
 const ABORT_SLACK_MS = 60_000
-const FALLBACK_ABORT_MS = 300_000
+const FALLBACK_ABORT_MS = 360_000
 const abortMs = computed(() => (budgetSec.value
   ? budgetSec.value * 1000 + ABORT_SLACK_MS
   : FALLBACK_ABORT_MS))
@@ -324,7 +327,8 @@ const abortMs = computed(() => (budgetSec.value
 const durHint = computed(() => {
   const s = budgetSec.value
   if (!s) return ''
-  // 整分钟就说分钟（240 ⇒ 「4 分钟」），否则说秒（90 ⇒ 「90 秒」）——
+  // 整分钟就说分钟（300 ⇒ 「5 分钟」；2026-09-28 之前是 240 ⇒ 「4 分钟」），
+  // 否则说秒（90 ⇒ 「90 秒」）——
   // 后者是运维把预算调成 90s 这种值时的诚实说法，⛔ 别四舍五入成「2 分钟」。
   return s % 60 === 0 ? ` · 单轮最长 ${s / 60} 分钟` : ` · 单轮最长 ${Math.round(s)} 秒`
 })
@@ -462,13 +466,23 @@ function onTaskEnd(id, row, err) {
        这个名字）。`row.question` 是**用户那一轮的原话**，不是任务名 ——
        加一个「你问…的那条任务」的定语，误解当场消解。
        ⚠️ **原话为空时不许拼出「你问「」的」**（服务端没回这一列 / 降级路径都可能
-       为空）⇒ 退回不点名的那种说法。 */
+       为空）⇒ 退回不点名的那种说法。
+
+       🔴 **`completed` 不许单独作数**（2026-09-28 用户报障的原句就是这里拼出来的：
+       「你问「cs_3c92b6b5fc5d」的那条任务已完成」）。`status === 'completed'` 的
+       唯一含义是**模型把话说完了** —— 它如实回答「我没等到那件事，状态未知」时
+       照样为真 ⇒ 只看 `status` 会把那种轮次说成「已完成」，而**紧跟着拼上去的
+       `row.unfinished` 原文正说着"没有结果"**，一句话自相矛盾。
+       ⇒ 判据 = `completed` **且** 没有 `unfinished`；有 `unfinished` 时降级成
+       「已结束」+ 原因（服务端 `alerts/task_notice.py` 的站内/站外两份同款，
+       **三处必须一起改**）。 */
     const q = row.question || ''
     const who = q
       ? `你问「${q.slice(0, 20)}${q.length > 20 ? '…' : ''}」的那条任务`
       : '有一条任务'
+    const done = row.status === 'completed' && !row.unfinished
     taskNotes.value.push(
-      who + (row.status === 'completed' ? '已完成' : '已结束')
+      who + (done ? '已完成' : '已结束')
       + (row.unfinished ? '：' + row.unfinished : '') + (extra || ''))
     if (taskNotes.value.length > 5) taskNotes.value.shift()
   }
@@ -487,7 +501,10 @@ function onTaskEnd(id, row, err) {
     return
   }
   m.task = null
-  m.unfinished = row.status === 'completed'
+  /* 🔴 `completed` 同样不许单独作数（理由逐字同上 `note()`）—— 这一支只在
+     「别的会话线程跑完的」时候走到，而那一轮完全可能是**残缺**的
+     （模型答了，但答的是"我没等到，状态未知"）⇒ 只有真的答完才说「已完成」。 */
+  m.unfinished = (row.status === 'completed' && !row.unfinished)
     ? '任务已完成，但它属于另一条会话线程 —— 切回那条线程就能看到结果。'
     : (row.unfinished || '任务已结束。')
 }
@@ -1007,7 +1024,7 @@ async function send() {
     // 「已经请求了暂停」那句提示是**流内**的临时状态：流一断就交给轮询的回读
     // （卡上的状态色来自服务端那一列），留着它会让界面永远停在一句过期的承诺上。
     m.controlPending = ''
-    /* 🔴 流断了但**没有终止帧**（用户点了停止 / 客户端 300s 超时 / 网络断）⇒
+    /* 🔴 流断了但**没有终止帧**（用户点了停止 / 客户端预算+60s 超时 / 网络断）⇒
        服务端那次提问**还在跑**：阶段 1 已实测「断连不取消」（`runner.py` 文件头）。
        所以要接手把它看起来 —— 否则用户既看不到它、也停不掉它，
        而它照样花着钱、落着库。这是阶段 2 之前那个「不可见的孤儿」在界面上的正面处理。

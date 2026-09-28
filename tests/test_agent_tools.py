@@ -68,13 +68,22 @@ def _hermetic_stop_table(monkeypatch):
     _stub_tools_off(monkeypatch)
 
 
-#: 工具**按能力归属各自的模块**（`build_tools` 的装配表）。加工具时**只改这里**。
-#: ⚠️ 它同时是「加工具时会被打破的那 15 处」之一 —— 见 `docs/agent-tools-design.md` §9.4。
+#: 工具**按能力归属各自的模块**（`build_tools` 的装配表）。**加工具时只改这里。**
+#: ⚠️ 它是三份手抄镜像里**唯一被称为"推导源"**的那一份（另外两份是
+#: `test_agent_api.py` 的逐字名单与 `test_mcp_ext_degrade.py::_BUILTIN`，见 §9.4 勘误表）。
+#: 🔴 **本批实测**：真正"手抄了完整内置名单"的地方**只有这 3 处**，其余都是**计数断言**
+#: 或**遍历注册表**（自动跟上）—— ⛔ 别去批量"收尾"。清单见 `docs/agent-tools-design.md` §9.4。
+#: ⚠️ `build_tools` 的 docstring 里还有**第 4 份**（那张按模块列工具的 markdown 表）：
+#: 它是**镜像的镜像**、且**已经漂过一次**（漏了四个写/快照工具）⇒ 加工具时也别忘了它。
 MODULE_BUILTINS = {
     # ⚠️ 顺序 = `build_tools` 里 `specs += [...]` 的顺序，不是字典序
     # （几条用例拿 `ALL_BUILTINS` 与装配结果**逐字**比）。
     "nl2sql": ["sql_query", "kb_search", "kb_list",
                "schema_describe", "schema_preview", "describe_capabilities",
+               # 🆕 平台资产读面：三条都是**只读 + 可重放**，`space_toggleable` 天然放行。
+               # 内部序 = 角色/敏感度递增：指标字典与问题库人人可读（路由层
+               # 确实没有 require_permission），语料要 `template`=60（分析师以上）。
+               "metrics_dictionary", "questions_library", "corpus_examples_list",
                # 🆕 写工具批：**第一个非只读**的内置工具，归 nl2sql
                # （重建的是问数用的表召回索引）。它能被装配是因为
                # `needs_approval=True` 且 `write_op="update"` 两条都满足。
@@ -95,6 +104,12 @@ MODULE_BUILTINS = {
                    # 翻倍 token），已于 v0.121.0 修好才发的。同样：`needs_approval=True`
                    # 且 `write_op="create"` 两条都满足才装配得上。
                    "extraction_run"],
+
+    # 🆕 **第 4 桶**：智能调度。放最后 ⇒ 上面三桶的逐字名单**一字未动**，
+    # 改动永远是"尾部追加"，评审可机械核对。⚠️ 加桶这件事本身会打破
+    # `test_tools_follow_enabled_modules` 那条「关掉一个模块 ⇒ 那个模块的工具全不在」
+    # 的循环 —— 它对每一桶都成立，不需要改，只是现在多跑一轮。
+    "agent": ["notifications_list"],
 }
 
 #: `nl2sql` 开、空间没有停用任何工具时装配出来的那一档（历史用例按它写）。
@@ -796,22 +811,30 @@ async def test_kb_search_uses_ctx_kb_id_ignoring_model(monkeypatch):
 # 4. 检索结果的两个「不报错的坑」+ 不可信块（用例 #26 / #27）
 # ═══════════════════════════════════════════════════════════
 
-def _fake_store_returning(monkeypatch, hits):
+def _fake_store_returning(monkeypatch, hits, seen: dict | None = None):
     import octoever.utils.doc_store as ds
 
     class _FakeStore:
         async def test_retrieve(self, question, **kw):
+            if seen is not None:
+                seen.update(kw)
             return hits
 
     monkeypatch.setattr(ds, "get_doc_store", lambda _tid: _FakeStore())
 
 
 @pytest.mark.asyncio
-async def test_kb_search_drops_info_row(monkeypatch):
-    """🔴 `source == "info"` 那行不是文档，必须滤掉。
+async def test_kb_search_info_row_is_platform_voice_not_document(monkeypatch):
+    """🔴 `source == "info"` 那行不是文档，但**也不许丢** —— 它是**平台自述**
+    （检索模式 / 召回块数 / **精排到底有没有生效**），只能出现在
+    `<untrusted_document>` 块**之外**。
 
-    变异：直接透传 `test_retrieve` 的返回值 ⇒ 变红。
-    透传的后果：模型把「检索模式: vector | 召回 50 块 | 精排: bge-reranker」当成正文证据。
+    🔴 这条用例的含义在加 `force_rerank` 时**变了**（原来是「info 行必须不出现」）：
+    精排失败是**静默**的（原因只写在 `rerank_reason`、也就是这一行里），滤掉就等于
+    「模型请求了强制精排、精排挂了、模型以为成功，且无人知晓」。
+
+    变异 1：`docs = [...]` 之后不再把 info 行拼回去 ⇒ 变红（第 ① 句）。
+    变异 2：把 info 行也塞进 `<untrusted_document>` ⇒ 变红（第 ② 句）。
     """
     _fake_store_returning(monkeypatch, [
         {"text": "检索模式: vector | 召回 50 块 | 精排: bge-reranker", "score": 1.0, "source": "info"},
@@ -819,8 +842,92 @@ async def test_kb_search_drops_info_row(monkeypatch):
          "doc_name": "风控手册", "chunk_index": 7},
     ])
     out = await _kb_search({"query": "处置流程"}, _ctx())
-    assert "检索模式" not in out, "info 说明行被当成文档喂给了模型"
-    assert "第七条 处置流程如下" in out
+    # ① 内容必须还在 —— 否则「精排没生效」这件事无人知晓
+    assert "检索模式" in out, "info 说明行被整条丢掉了 —— 精排失败会变成静默失败"
+    # ② 但它绝不能以**文档形态**出现
+    assert "<untrusted_document" in out
+    assert "检索模式" in out.split("<untrusted_document", 1)[0], \
+        "info 说明行被放进了不可信块里（平台自述被当成外部文档喂给了模型）"
+    # ③ 真文档照旧包在块内
+    assert "第七条 处置流程如下" in out.split("<untrusted_document", 1)[1]
+    # ④ 它不许被算成片段（「检索到 2 个片段」= 平台自述混进了证据）
+    assert "检索到 1 个片段" in out, f"info 行被当成片段计数了：{out[:120]!r}"
+
+
+@pytest.mark.asyncio
+async def test_kb_search_forwards_search_method_and_force_rerank(monkeypatch):
+    """新增的两个入参必须真的**传进 `test_retrieve`**（否则是装饰品）。
+
+    变异：`test_retrieve(...)` 调用里去掉 `rerank=` / `search_method=` ⇒ 变红。
+    """
+    seen: dict = {}
+    _fake_store_returning(monkeypatch, [
+        {"text": "正文", "score": 0.9, "source": "vector",
+         "doc_name": "手册", "chunk_index": 0},
+    ], seen=seen)
+    await _kb_search(
+        {"query": "x", "search_method": "HYBRID", "force_rerank": True}, _ctx())
+    assert seen.get("search_method") == "hybrid", "search_method 没传进去（或没归一化）"
+    assert seen.get("rerank") is True, "force_rerank 没传进去"
+
+
+@pytest.mark.asyncio
+async def test_kb_search_default_leaves_method_to_kb_config(monkeypatch):
+    """不传时必须是 `None` / `False` —— 交给知识库自身的检索配置。
+
+    变异：把默认写成 `search_method="vector"` 或 `rerank=True` ⇒ 变红
+    （那会**覆盖**用户在界面上配好的检索方式 / 悄悄打开精排）。
+    """
+    seen: dict = {}
+    _fake_store_returning(monkeypatch, [
+        {"text": "正文", "score": 0.9, "source": "vector",
+         "doc_name": "手册", "chunk_index": 0},
+    ], seen=seen)
+    await _kb_search({"query": "x"}, _ctx())
+    assert seen.get("search_method") is None
+    assert seen.get("rerank") is False
+
+
+@pytest.mark.asyncio
+async def test_kb_search_rejects_unknown_search_method(monkeypatch):
+    """🔴 枚举非法值 ⇒ **报错，不回退**（`top_k` 是量、能夹紧；枚举是意图，夹不了）。
+
+    静默跑成 vector 会让模型报告「我用了混合检索」而实际没有 —— **假报告**比报错坏。
+
+    变异：把 allowlist 判断改成 `if method not in _KB_METHODS: method = "vector"` ⇒ 变红。
+    """
+    calls: list = []
+    import octoever.utils.doc_store as ds
+
+    class _Spy:
+        async def test_retrieve(self, *a, **kw):
+            calls.append(kw)
+            return []
+
+    monkeypatch.setattr(ds, "get_doc_store", lambda _tid: _Spy())
+    out = await _kb_search({"query": "x", "search_method": "关键词"}, _ctx())
+    assert "错误" in out and "search_method" in out, f"非法枚举没被拒绝：{out!r}"
+    assert not calls, "非法枚举仍然去检索了（静默回退）"
+
+
+@pytest.mark.asyncio
+async def test_kb_search_forced_rerank_that_did_not_run_says_so(monkeypatch):
+    """🔴 请求了强制精排但精排没跑起来 ⇒ 必须**明说**，别让模型把召回结果当精排结果汇报。
+
+    变异：删掉那句「别把它当成精排结果来汇报」的分支 ⇒ 变红。
+    """
+    _fake_store_returning(monkeypatch, [
+        {"text": "检索模式: vector | 召回 3 块 | 返回 2 条 | 候选不足（1 条），跳过重排",
+         "score": 1.0, "source": "info"},
+        {"text": "正文", "score": 0.9, "source": "vector",
+         "doc_name": "手册", "chunk_index": 0},
+    ])
+    out = await _kb_search({"query": "x", "force_rerank": True}, _ctx())
+    assert "候选不足" in out, "精排没跑的原因被吞了（只剩静默失败）"
+    assert "别把它当成精排结果来汇报" in out
+    # 没请求精排时不许出现这句（否则是噪音，还会让模型以为自己开过精排）
+    out2 = await _kb_search({"query": "x"}, _ctx())
+    assert "别把它当成精排结果来汇报" not in out2
 
 
 @pytest.mark.asyncio

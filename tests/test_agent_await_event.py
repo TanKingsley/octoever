@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from dataclasses import asdict
 from datetime import timedelta
 
@@ -461,6 +462,67 @@ async def test_a2b_an_expired_wait_says_unknown_and_never_done(env):
     assert "不要假定它已经完成" in sys0, (
         "少了那句明确的反假定指令 ⇒ 模型会按「应该做完了吧」往下走")
     assert t.n == {"crawl_run": 1}, "超期唤醒同样不许重放那一次调用"
+
+
+async def test_a14_a_wait_without_a_result_lands_in_unfinished(env):
+    """🔴 A14：被一个**没结果**的等待唤醒 ⇒ 这一轮必须**落库**成「残缺」。
+
+    起因是 2026-09-28 的用户报障：界面上出现「你问「x」的那条任务已完成」。
+    `await_outcome` 的 `outcome="unknown"` 在本批之前**只注入模型上下文**、
+    **一个字节都不落库** ⇒ 这一轮在库里与「正常答完」逐字同形，
+    三个读面（对话屏小结 / 站内通知标题 / 站外推送标题）都只能拿 `status` 猜 ——
+    而 `status='completed'` 的唯一含义是「**模型把话说完了**」，
+    它诚实地回答「我没等到，状态未知」时**照样为真**。
+
+    ## 变异（两条，各自都会红）
+
+    - **删掉 `unfinished = _await_unfinished(await_outcome)` 那一行**
+      ⇒ 第一条断言红 —— 那正是改动前的原状，也就是这条守的东西；
+    - **把 `_await_unfinished` 的 `!= "unknown"` 改成 `== "unknown"`**
+      ⇒ 第二条断言红（有结果的一轮被标成残缺，方向相反的同一个错）。
+
+    ⚠️ 第二条**不是凑数**：`success` / `error` / `cancelled` 给的**都是已知事实**
+    （「跑完了，N 条」「失败了，因为…」），模型据此能给出**完整**回答。
+    把它们也标成残缺，`conversation_store.history()` 就会把**完整的好轮次**
+    挡在上下文之外 —— 那是个**静默的记忆缺失**（用户只会觉得「它怎么忘了」）。
+    """
+    t = _Tools(ref="run_0014")
+    store = _FakeTaskStore()
+    first = _ScriptedLLM([_call("crawl_run"), _say("我等着")])
+    await _run(env, first, [t.spec("crawl_run")], store=store)
+    payload = store.ckpt
+
+    def _wake(outcome: str, reason: str = "") -> dict:
+        return {"kind": AWAIT_KIND_CRAWL_RUN, "ref": "run_0014",
+                "outcome": outcome, "reason": reason, "detail": {}}
+
+    async def _resume(outcome: str, reason: str = "") -> dict:
+        # ⚠️ 每跑一次都拿一份**新** payload：恢复会就地整理 `steps`（`_missing_rows`），
+        # 复用同一份等于让后一次跑在前一次的整理结果上 —— 那不是生产里的形状。
+        return await _run(env, _ScriptedLLM([_say("那我说清楚现在的状态")]),
+                          [t.spec("crawl_run")], store=store,
+                          resume_from=copy.deepcopy(payload),
+                          await_outcome=_wake(outcome, reason))
+
+    empty = await _resume("unknown", "user_skip")
+    assert empty["unfinished"].startswith("等待的采集没有结果"), (
+        f"「等了个没结果的等待」没有落库（拿到 {empty['unfinished']!r}）—— "
+        "这一轮在库里又与「正常答完」同形了，于是三个读面只能各自编一个「已完成」出来")
+
+    # 「不等了」与「超期」是**两种**未知（跟用户解释时说法不一样）⇒ 两档都得分开落，
+    # 合并成一句的后果是他明明自己点的按钮、却被说成等到超时。
+    assert "不等" in empty["unfinished"], (
+        f"「不等了」那一档的文案丢了（拿到 {empty['unfinished']!r}）—— "
+        "两档未知被合并成一句，用户读到的是「已超过等待时限」")
+    deadline = await _resume("unknown", "deadline")
+    assert "等待时限" in deadline["unfinished"], (
+        f"超期那一档的文案丢了（拿到 {deadline['unfinished']!r}）—— "
+        "模型与用户都分不清这次是等的超时了还是自己点了不等")
+
+    known = await _resume("success")
+    assert known["unfinished"] == "", (
+        f"有结果的一轮被标成了残缺（拿到 {known['unfinished']!r}）—— "
+        "完整的回答会被 `history()` 挡在上下文之外，表现是「它怎么忘了刚问过的事」")
 
 
 # ── 🆕 A13：唤醒正文里那三句「数据在哪儿」（`loop._note_awaited` 的 tail）──
@@ -1358,4 +1420,16 @@ MUTATIONS = [
         ('    if state == "success":',
          '    if state in ("success", "unknown"):'),
      ], 'tests/test_agent_await_event.py::test_a2b_an_expired_wait_says_unknown_and_never_done'),
+
+    # ── 🆕 2026-09-28（用户报障「已完成」那句）：把「等了个没结果」落进 `unfinished` ──
+    # ⚠️ M22 替换成 `unfinished = ""` 就是**改动前的原状**（那一行本来不存在），
+    #    所以它不是「构造一个坏法」，而是「把这条判据要守的缺陷原样装回去」。
+    ('M22 「等了个没结果」不落库（退回原状：完与不完整同形）', 'src/octoever/agent/loop.py', [
+        ('    unfinished = _await_unfinished(await_outcome)',
+         '    unfinished = ""'),
+     ], 'tests/test_agent_await_event.py::test_a14_a_wait_without_a_result_lands_in_unfinished'),
+    ('M23 只有 unknown 才算残缺 —— 判反（有结果的反而落残缺）', 'src/octoever/agent/loop.py', [
+        ('    if str(await_outcome.get("outcome") or "") != "unknown":\n        return ""\n',
+         '    if str(await_outcome.get("outcome") or "") == "unknown":\n        return ""\n'),
+     ], 'tests/test_agent_await_event.py::test_a14_a_wait_without_a_result_lands_in_unfinished'),
 ]

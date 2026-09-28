@@ -147,7 +147,8 @@
 
 **问题不是"工具变多了"，是外部工具的说明完全没有上限，且每个字付两次。**
 同一段说明同时进 `bind_tools` 的 schema 与运行时目录（D8），而 **每一轮都重发**
-（`agent_max_iters=4`）。实测（`cl100k` 代理）：
+（写这节时 `agent_max_iters=4`；🆕 **2026-09-28 起默认 8** ⇒ 下面这张表整列
+**要乘 2**，但结论方向不变：上限照旧要做）。实测（`cl100k` 代理）：
 
 | 场景 | 每轮 token | ×4 轮 |
 |---|---|---|
@@ -192,6 +193,37 @@ tools = 9 个内置 schema）：
 
 ✓ **顺带确认了一条设计性质**：稳定内容在**前缀的最前面**（种子 444 tok 在最前、目录在其后）
 ⇒ 目录变动只作废它之后的那一段，最稳的部分缓存最长。这是 D8「只尾追、不重写种子」的**附带收益**。
+
+#### 🆕 补记 2（2026-09-28）— 内置 9 → 17：**绝对数已过期，比值仍成立**
+
+Tier 0 + Tier 1 扩容（13 → 17 个内置）时按**与上表同口径**重测：cl100k · 线上形态
+（`ToolSpec.to_llm_tool()` 的 `{"type":"function","function":{…}}`）· system = `_AGENT_SYS` + `_tool_catalog()`。
+
+| 场景 | schema | 目录 | 种子 | **合计 tok/轮** |
+|---|---|---|---|---|
+| 13 个内置（扩容前） | 4,344 | 2,372 | 444 | **7,160** |
+| **17 个内置（扩容后）** | 5,038 | 2,898 | 444 | **8,380** |
+
+⇒ 本批 4 个工具的**边际成本 = +1,220 tok/轮**（**+305 tok/工具/轮**）。
+
+🔴 **两条必须一起说，否则会得出相反的结论：**
+
+1. **D11 表里那个 `2,599 tok/轮`（9 个内置）已经不能再用。** 它当时的隐含单价是
+   ~156 tok/工具（schema）+ 83 tok/条目（目录）；今天是 **296** + **207**。
+   两处都涨了：**工具数 9 → 17**，且**单个工具的重了**（`crawl_run` 那档 534–636 字的
+   描述、本批四个回环工具各自的截断/自报说明）。⇒ **绝对值过期，比值（每工具数百 tok）成立。**
+2. 🔴 **触发线「> 25 个（≈6.5k/轮）」的绝对值今天就已经越过**（17 个 = 8,380 tok/轮）。
+   那条线写下时的隐含单价与今天不符 ⇒ **⛔ 别再用「还差 8 个才到线」自我安慰**。
+   **但要分清它管的是什么**：25 这个数当初是为「目录改分组」定的，而分组省的是**可读性**
+   不是钱（D8）。**动作不变**：⛔ 不做目录分组、⛔ 更不做「按相关性问题挑子集」（挑漏 =
+   工具静默不可用且零红灯）——**线要重画，不等于线一过就得行动**。
+
+⇒ 本批因此**照常做完**，理由是**缓存**而非「还便宜」：上面这张表的 8,380 **只在首轮全额付一次**，
+D11 补记已实测**第 2–4 轮命中 93%**（≈144 tok）⇒ 一次四轮提问的增量在 **~1.2k tok** 量级，
+相对「一次 `sql_query` 返回的一页表格几千 token」不构成决策依据。
+
+⚠️ **留给下一个加工具的人**：这条线的**计数**（25）与**含义**（6.5k tok/轮）现在互相矛盾，
+本稿**没有**替它们重新标定 —— 下次动内置工具时**先按上表同口径重测一次**再引用 D11。
 
 ⚠️ **同一批还量出一件与本稿无关、但更该管的事**：真实前缀是 **2064 tok**（DeepSeek 分词器），
 而不是我用 `cl100k` 代理估的 2599 —— 代理值偏高约 25%，本文表里的绝对数按这个换算。
@@ -616,6 +648,21 @@ _ cataloged = [s for s in specs if s.name.startswith(_EXTERNAL_PREFIX) or s.name
 | 5 | 🔴 `loop.py:227-238 _tool_timeout` | **不加就静默落进 KB 超时档（30s）** —— D9 要把名单搬来 `tools.py` 并加「漏一个就红」的用例 |
 | 6 | 🔴 `loop.py:69-87 _AGENT_SYS` | ⛔ **不改文本**，但 `_tool_catalog` 的 filter 要放宽（§8.1） |
 
+⚠️ **勘误（2026-09-28）**：上表的**行号**是 v0.117 当时的，此后 `tools.py` 长了两千余行
+⇒ 照抄会指到无关代码上。**按符号找，别按行号找**（本条与 §9.2 同在）：
+
+| 表里的旧行号 | 现在 |
+|---|---|
+| `tools.py:331-333`（`TOOL_REGISTRY`） | `tools.py:2221` |
+| `tools.py:357-360`（装配列表） | `tools.py:2510`（`build_tools`） |
+| `loop.py:227-238`（`_tool_timeout`） | `loop.py:330` |
+| `loop.py:69-87`（`_AGENT_SYS`） | `loop.py:79` |
+| §9.2 `tools.py:386-459`（`empty_toolset_reason`） | `tools.py:2657` |
+
+✅ 本批（13 → 17）**又核了一遍这四处**：`TOOL_REGISTRY` / `build_tools` / `TOOL_TIMEOUT_SETTING` /
+`_AGENT_SYS` 都**照旧是必改点**（`_AGENT_SYS` 仍然一字未动），§9.1 这份清单本身没过期，
+**只是行号会漂**。
+
 ### 9.2 其他生产代码
 
 - `agent/tools.py:386-459 empty_toolset_reason`：新增分支（🔴 **出口顺序是契约**，`tools.py:405-408`）。
@@ -655,7 +702,14 @@ _ cataloged = [s for s in specs if s.name.startswith(_EXTERNAL_PREFIX) or s.name
 - 🔴 **查看态的内置工具停用数也无条件渲染**（不挂在 `spExtOn` 上）：理由同上 ——
   挂上去会让"被裁过工具"这件事在绝大多数行上整片消失。
 
-### 9.4 会被打破的用例（**15 处**硬编码「三个内置工具」）
+### 9.4 会被打破的用例（**15 处**硬编码「三个内置工具」——v0.117 建的那份清单）
+
+> ⚠️ **15 是 v0.117 的清单，本批没有重数成别的数字。**
+> 现查（2026-09-28）：真正**手抄了完整内置名单**的地方只有 **3 处** ——
+> `tests/test_agent_tools.py:73`（推导源）· `tests/test_agent_api.py:121`（纯镜像）·
+> `tests/test_mcp_ext_degrade.py:39`（不变式的右边）。其余是**计数断言**或**遍历注册表**
+> （自动跟上）。⇒ **别把 15 当成"待清零的债"**，它是一次性验收清单；本批实际红的逐处见补记 2。
+> ⛔ **别再往这个标题里塞新数字**（补记 1 已经因为"把两处写成一个名字"出过一次勘误）。
 
 `test_agent_tools.py:56/196/198-199/224` · `test_agent_api.py:99/100/101/130` ·
 `test_agent_control.py:484-487` · `test_mcp_ext_degrade.py:65/75/154` ·
@@ -697,6 +751,31 @@ _ cataloged = [s for s in specs if s.name.startswith(_EXTERNAL_PREFIX) or s.name
 ⚠️ 顺带别误改同名噪音：`tests/test_api.py:701`（pipeline 的 folder→kb，与工具无关）、
 `src/octoever/api/routes_kb.py:145`（HTTP 端点函数名）、
 `tests/test_mcp_*.py` 里的 `octoever_kb_*`（**MCP 服务端的另一套工具**）。
+
+#### 🆕 补记 2（2026-09-28）— 13 → 17 这一次**实际红在哪**，以及一条**存量红**
+
+🔴 **先修了一处与本批无关、但今天就在红的**：`tests/test_mcp_ext_degrade.py` 的 `_BUILTIN`
+（手抄名单）**少了 `crawl_run_snapshot`** —— v0.135.0（`75e7329`）加的，那次没同步，
+而该文件三条 `assert names == _BUILTIN` 是**严格相等** ⇒ **现查确证 3 failed / 9 passed**。
+补进 `crawl_run` 之后（**按 `build_tools` 的顺序，⛔ 不是字典序**）转 12 passed。
+与批 ① 的 §0 同一形状：**上一批留下的、没人发现的静默红**。
+
+| 判定 | 处 | 结果 |
+|---|---|---|
+| **数量变了** | `test_mcp_ext_degrade.py::_BUILTIN`（3 条严格相等共用）· `test_agent_api.py` 逐字名单 + `count` · `test_agent_config_api.py` 的 `12/11/13 → 16/15/17` · `test_agent_tools.py::MODULE_BUILTINS` | 逐条扩名 |
+| 🔴 **语义变了** | `test_agent_api.py::test_tools_endpoint_says_why_when_empty` | 见下 |
+| ✅ **形式本就自动** | `test_agent_loopback.py` 的源码扫描那半 · `test_agent_mcp_catalog.py` · `test_mcp_ext_admin_api.py` · `test_mcp_ext_timeout.py` | 无需改（**下界手抄集合补了 4 个**，理由见下） |
+
+**语义变了的那一条**：`notifications_list` 归**新的第 4 桶 `agent`**（≡ `build_tools` 的
+`if feats.get("agent", True)`）⇒ 在 `{"agent": True, …}` 的默认装配下**工具集不再可能为空**，
+那条「空工具集 ⇒ `note` 必须说明原因」的用例**静默空转**。
+⇒ 改用**停用工具**（`disabled_tools=["notifications_list"]`）构造空集，**源码一字未动**
+（`loop.py` 的 `empty_toolset_reason` / `routes_agent.py` 都没碰）。
+
+⚠️ **`test_mcp_ext_degrade.py::_BUILTIN` 与 `test_agent_api.py` 的逐字名单这次都照旧手抄**，
+**不是"该改成推导却忘了"** —— 性质不同，见下方勘误表（一个是不变式的右边、一个是纯镜像）。
+本批**新增**的手抄点是 `test_agent_loopback.py` 那条**下界**集合（它是 `>=`，**本不会红**，
+但文件自己的 docstring 就是「新回环工具要补进来」⇒ 照办）。
 
 #### 🔴 勘误（2026-09-24 复核，本节此前两处不实）
 
@@ -888,3 +967,74 @@ _ cataloged = [s for s in specs if s.name.startswith(_EXTERNAL_PREFIX) or s.name
 - `docs/mcp-client-design.md` / `docs/mcp-skill-design.md` —— ③ 面（外部工具）**不动**；
   本稿的「停用表」语义**照抄** ⑥（`19f5ffd`）而不重新发明。
 - `docs/agent-cockpit-stage2-design.md` —— 本稿 P1/P2 依赖它的 `needs_approval` 与 `replayable`。
+
+---
+
+## §15 后续扩容批次：Tier 0 + Tier 1（v0.137，2026-09-28）— 13 → 17 个内置
+
+> ⚠️ **本节是本文件的后续批次记录，不改动上面任何历史结论**（D11 的绝对值已在
+> 「D11 补记 2」里更正，§9.4 的清单见「补记 2」）。本批的**成本**结论在 D11 补记 2，
+> **用例**结论在 §9.4 补记 2，本节只记**加了什么、为什么**。
+
+### 15.1 加了四条，动机是「平台最贵的人工资产，模型一点都看不到」
+
+`schema_describe` 只给字段名与类型，**给不出口径**；`sql_query` 不知道「立案数」怎么算。
+三块人工资产（指标字典 / 问题库 / 语料）此前**一个工具都没覆盖**。
+
+| 新工具 | 回环端点 | 桶 | 角色门 |
+|---|---|---|---|
+| `metrics_dictionary` | `GET /api/v1/semantic/dictionary` | `nl2sql` | 无门 |
+| `questions_library` | `GET /api/v1/favorites/library` | `nl2sql` | 无门 |
+| `corpus_examples_list` | `GET /api/v1/examples` | `nl2sql` | **60（analyst+）** |
+| `notifications_list` | `GET /api/v1/notifications` | **`agent`（新建的第 4 桶）** | viewer+ |
+
+＋ `kb_search` 补两个参数：`search_method`（`enum`，**非法值报错不回退**）与
+`force_rerank`（🔴 **名字必须是 `force_rerank`** —— 真语义 `rerank or cfg.rerank_enabled`
+**只能开不能关**，叫 `rerank` 就是假描述）。
+
+🔴 **`build_tools` 的 `agent` 桶放最后** ⇒ 所有逐字名单的改动都变成
+「**老前缀一字不动 + 尾部追加**」，评审可机械核对。
+
+### 15.2 四条非显然的规矩（都写进了代码注释，这里给索引）
+
+1. **截断教条**：**投影**（只砍字段、不丢行）**不自报**；**截断**（丢内容）**必须自报**。
+   条数上限与字节上限**都要有且都要真咬合** —— 否则真上限是 `loop.py` 那个**静默尾截 12000**，
+   模型看到的是一堆突然断掉的文档、**完全无法察觉**。
+   ⛔ 自报的「下一步」**指向页面，绝不编 offset**（这三个接口都没有分页参数）。
+2. **「读失败 ≠ 无数据」逐端点结论不同**，四个里两个要特判：
+   `favorites/library` 与 `examples` 的零值**可信**；`semantic/dictionary` **模糊**
+   （0 分不清「没发布」与「角色看不见」）；🔴 `notifications` **不可信**
+   （`alerts/inbox.py` 的 `except Exception` ⇒ `{"items": [], "total": 0}` ⇒ **DB 故障与
+   「没有通知」在 HTTP 200 上同形**）。
+3. 🔴 **注入面**：`questions_library` / `corpus_examples_list` 的**行载荷**包
+   `<untrusted_document>`（头/尾自报在块**外**）⇒ 故 `untrusted_output=False`（工具自己包了）。
+   判据是「**名 vs 文**」：`sources_list` / `extraction_configs_list` / `kb_list` 回的是配置
+   **标签**，这两个回的是**成篇散文**。
+   ⚠️ 包的理由是「**用户写的**」，⛔ **不是**「任何 viewer 都能投毒」—— 计划稿里那句
+   （`POST /favorites` 无权限门 ⇒ viewer 能喂散文）**过度**：它写的是**未发布**收藏，
+   不在 `GET /favorites/library`（只回 `published=True`）的集合里。
+4. **403 只在 `corpus_examples_list` 覆盖**：`loopback._explain` **不动**
+   （差异本就该在工具那一层），其余三条都在 `NON_MODULE_ROUTES` ⇒ 那句「该空间未开通对应模块」
+   对它们**全是假话**。覆盖句末半句给**替代路径**（改用「问题库」）—— 四个里唯一
+   「还能做点什么」的失败。
+
+### 15.3 验收
+
+| 检查 | 结果 |
+|---|---|
+| 存量红（本批无关，先修） | `test_mcp_ext_degrade.py` 3 failed → 12 passed（§9.4 补记 2） |
+| 新用例 | `tests/test_agent_asset_tools.py` 25 条 |
+| 受影响判据 | 5 份 210 passed |
+| 变异 | **13/13 全部命中各自点名的 red**，逐条还原 + 收尾逐字节复校 |
+| 装配冒烟 | 17 个工具，序完全如设计 |
+| 全量 pytest | —— |
+| 端到端冒烟 | —— **唯一能证明"准确度没降"的检查，见 §10 第 4 条** |
+
+⚠️ **本批含 `.py`** ⇒ 部署时**需重启 :8000**（无 `--reload`）。
+⚠️ **债（未做）**：`tool-labels.js` 中文标签（会连带 dist 重建）· `loopback.py::_explain` ·
+`mcp/server.py`（各含一处与 HTTP 路由的默认值不对称）· `_AGENT_SYS`（红线，⛔ 永不动）·
+Tier 2（`kb_doc_list` / `schema_profile` / `crawl_run_detail` / `datasource_list`）·
+Tier 3 写面 · 成本 / 告警 / 调度三个读面。
+🔴 **`§10` 第 4 条（工具变多之后模型选不准，无自动化判据）是本批唯一的开放式风险** ——
+本批加了 4 个语义相邻的只读工具（三个「列表」类），**端到端冒烟没做** ⇒ 这条风险
+**本批没有降低，可能略有上升**。

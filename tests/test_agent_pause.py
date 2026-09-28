@@ -714,6 +714,11 @@ async def test_a_pause_keeps_the_partial_answer_and_the_same_return_shape(env, s
         "answer", "agent_trace", "tools_available", "note", "unfinished",
         "iters", "elapsed_ms", "max_iters", "total_timeout_ms",
         "paused", "pause_kind", "rounds",
+        # 🆕 2026-09-28 报障批：给通知层的两个**只读事实**（⛔ 不落库、不回灌模型）。
+        # ⚠️ 暂停这一条路也**必须**带它们：`runner` 拿 `out` 的地方不止正常返回那一处
+        # （`waiting_human` 那一档也要发通知），两边形状不一致的后果正是这条用例
+        # 说的那句「落库方会 KeyError」。
+        "awaited", "tool_calls",
     }, "暂停的返回形状与正常返回不一致 —— 落库方会 KeyError"
     assert out["rounds"] == [{"iter": 0, "text": "前半"}], (
         "被暂停的那一轮没有留下「它想干什么」—— 而它恰是用户正盯着的那一轮")
@@ -722,4 +727,13 @@ async def test_a_pause_keeps_the_partial_answer_and_the_same_return_shape(env, s
     assert len(out["agent_trace"]) == 1
     assert "暂停" in out["unfinished"], (
         "暂停了却不说「未完成」—— 用户会以为这就是完整答案"
+    )
+
+    # 🔴 **另一侧也要钉**：上面那个字面量只锁住了暂停那一支，⛔ 锁不住「有人只给
+    # 正常返回加了个键」—— 而两个 dict 的**形状**才是本条用例的主题。
+    # ⚠️ 同一次 `env`/`store` 里再跑一轮不暂停的（模型直接答完），判据是**同一份**键集。
+    store2 = FakeStore()
+    done = await _run(env, store2, [_say("答完了")], [])
+    assert set(done) == set(out), (
+        f"正常返回比暂停返回多了/少了键：{set(done) ^ set(out)} —— 落库方读的是同一个形状"
     )

@@ -51,7 +51,7 @@ from .loop import SnapshotCorrupt, ctx_from_snapshot, run_agent
 
 # 🆕 终局通知：**只有这个接缝**（`notifier.py` 的 docstring 写着为什么不能直接
 # `from ..alerts...` —— AST 白名单闸门会当场打红）。
-from .notifier import TaskNotice, notify_terminal
+from .notifier import TaskNotice, ToolCallFact, notify_terminal
 from .registry import ToolCtx
 from .task_store import (
     STATUS_COMPLETED,
@@ -615,8 +615,29 @@ def _finish_after_answer(job: Job, task_id: str, out: dict, t0: float) -> None:
         logger.exception(f"[{job.request_id}] 落库抛出未预期异常")
 
 
+def _tool_facts(out: dict) -> tuple[ToolCallFact, ...]:
+    """`out["tool_calls"]`（`loop._tool_call_facts` 的裸三元组）→ 信封的 `ToolCallFact`。
+
+    🔴 **转换点就在这里、只有这一个**：循环层出于 AST 白名单的理由（`agent/loop.py`
+    不 import `notifier`，见 `notifier.py` 的模块 docstring）只传裸元组，信封的形状由
+    本函数兑现。⇒ 两处字段顺序若对不上，**没有任何一条静态检查会发现** ——
+    用例 `test_b15` 用真 store 走一遍端到端来钉这一点。
+
+    ⚠️ 读不出来（缺键 / 形状不对）⇒ 返回空元组并记一条 warning，**不是**抛异常：
+    通知是支线，而这里离终局落库只隔一次 `await`（见 `_notify_terminal` 的 docstring）。
+    """
+    try:
+        return tuple(ToolCallFact(str(t[0]), bool(t[1]), bool(t[2]))
+                     for t in (out.get("tool_calls") or ()))
+    except Exception as e:  # noqa: BLE001 —— 支线，见 docstring
+        logger.warning(f"[agent] 读工具轨迹失败（本次通知不带它）：{e}")
+        return ()
+
+
 async def _notify_terminal(job: Job, task_id: str, status: str,
-                           *, ref: str = "") -> None:
+                           *, ref: str = "",
+                           awaited: bool = False,
+                           tool_calls: tuple[ToolCallFact, ...] = ()) -> None:
     """落库**之后**，把这条任务通知交给注入的通知器（`notifier.py`）。
 
     ## 🔴 位置：CAS 成功之后，而且必须**重读一行**
@@ -632,6 +653,17 @@ async def _notify_terminal(job: Job, task_id: str, status: str,
 
     ⚠️ 这里**不判**哪一档该出站内行、哪一档该站外推送 —— 那是投递侧的判定
     （`alerts/task_notice.py`）。本函数只负责「把信封递出去」。
+
+    ## 🆕 两个只能从 `out` 来的事实（2026-09-28 用户报障批）
+
+    `awaited` / `tool_calls` **都不落库、也不在任何一张表里**（理由见各自的注释与
+    `notifier.ToolCallFact`）⇒ 只能由调用方从 `out` 里取出来**当场**递。⛔ 别想着
+    「先存进 `agent_tasks` 再加一列」：`await_kind` 的教训就在那儿（那列的不变式是
+    `!= '' ⟺ waiting_event`，恢复即清空 ⇒ 「曾等过」在终局那一刻读不出来）。
+
+    ⚠️ 两个参数都有默认值 ⇒ **手工构造的调用点（用例）行为与改动前一致**；
+    也就是说「忘了传」不会被任何开关拦下，只会在用例里露出来 —— 这正是
+    `test_b15`（真 store 端到端）存在的理由。
 
     ## ⚠️ 调用者必须 `await`，而慢的那一半在注入侧
 
@@ -661,10 +693,21 @@ async def _notify_terminal(job: Job, task_id: str, status: str,
         question=str(row.get("question") or ""),
         answer=str(row.get("answer") or ""),
         last_viewed_at=row.get("last_viewed_at"),
+        # 🆕 这一轮的残缺标记。🔴 **必须递给投递侧**：`status` 只说明"模型把话说完了"，
+        # 而「挂起等的采集没等到」恰恰是在 `completed` 下的**残缺**轮次
+        # （判据见 `loop._await_unfinished`）—— 只看 `status` 就会对用户说
+        # 「✅ 任务已完成」，而正文里写着"状态未知"。
+        unfinished=str(row.get("unfinished") or ""),
         # ⚠️ 来自**控制信号**（`loop.py` K1′ 把 `decision_id` 塞进 `mark_hit` 的 ref），
-        # 不是从 `row` 里读的：`notice_row` 是**七字段窄投影**（`task_store.py`），
+        # 不是从 `row` 里读的：`notice_row` 是**八字段窄投影**（`task_store.py`），
         # 里面没有 decision。⛔ 别为了这个去撑开它 —— 那是另一批的事。
         ref=ref or "",
+        # 🆕 两个**只能从 `out` 拿**的事实（它们都不落库，见各自的注释）：
+        # `awaited` 是站外推送的闸门，`tool_calls` 是「模型说它做了」的唯一反证。
+        # ⚠️ 默认值让**手工构造的信封**（用例、老调用点）行为与改动前逐字一致：
+        # `awaited=False` ⇒ 若 `completed` 且完整，则**不推**（见 `task_notice`）。
+        awaited=bool(awaited),
+        tool_calls=tool_calls,
     ))
 
 
@@ -795,8 +838,13 @@ async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
                 # 在对账时误判成残留。
                 # ⚠️ `clear_checkpoint` 自己 fail-quiet（删不掉只记 warning）⇒ 这里不必再包。
                 await asyncio.to_thread(job.store.clear_checkpoint, task_id)
-                await _notify_terminal(job, task_id, status)
+                # 🆕 终止也带工具轨迹：这一档恰恰最需要它（「它到底动没动手」）。
+                # ⛔ 不带 `awaited` —— 那只是 `completed` 档的闸门（`failed` 恒推）。
+                await _notify_terminal(job, task_id, status, tool_calls=_tool_facts(out))
             elif signal.kind == control.KIND_APPROVAL:
+                # ⛔ **刻意不传 `tool_calls`**：`waiting_human` 的正文不许提工具名与入参，
+                # 这是设计稿 §7.5 的明文，也是本档与另外两档的唯一区别
+                # （`test_b14` 钉着）。要看到底是什么操作，去任务屏的待决卡片。
                 await _notify_terminal(job, task_id, status, ref=signal.ref)
         emit({"stage": STAGE_PAUSED, "task_id": task_id, "task_status": status,
               "conversation_id": job.conversation_id, "text": note})
@@ -807,7 +855,13 @@ async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
             job.store.finish, task_id, status=STATUS_COMPLETED, owner=INSTANCE_ID,
             answer=out["answer"], unfinished=out["unfinished"], iters=out["iters"])
         # 🆕 「任务已完成，可登录查看」—— 本批要的就是这一条。
-        await _notify_terminal(job, task_id, STATUS_COMPLETED)
+        # 🔴 两个事实都**必须**带（2026-09-28 用户报障）：
+        # `awaited` 决定这一档还推不推 —— 没等过任何东西的当场答完**只出站内行**
+        # （判据在 `alerts/task_notice.py`，这里只递事实）；`tool_calls` 让推送能
+        # 说出「本次任务调用：… / 未调用任何写操作」，也就是**不替模型的话背书**。
+        await _notify_terminal(job, task_id, STATUS_COMPLETED,
+                               awaited=bool(out.get("awaited")),
+                               tool_calls=_tool_facts(out))
     emit({
         "stage": STAGE_DONE,
         "conversation_id": job.conversation_id,

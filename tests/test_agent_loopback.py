@@ -694,6 +694,11 @@ def test_the_loopback_derivation_is_not_silently_narrow():
         "schema_reindex",
         # 🆕 快照读面：又一个走回环的只读工具（`agent/` 不许 import `crawl`）。
         "crawl_run_snapshot",
+        # 🆕 平台资产读面四条：全部走回环 —— 三个 nl2sql 资产（指标口径 / 问题库 /
+        # 语料）加站内通知。它们**不是**因为"闸门厚"才回环（三条路径压根没有模块门），
+        # 而是因为 `agent/` 不 import 业务模块（同 `crawl_run_snapshot` 那条）。
+        "metrics_dictionary", "questions_library", "corpus_examples_list",
+        "notifications_list",
     }
 
 

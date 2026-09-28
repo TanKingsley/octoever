@@ -68,7 +68,8 @@ from . import control
 from . import task_store
 from .registry import ToolCtx, ToolSpec
 from .task_store import DECISION_APPROVED, DECISION_REJECTED
-from .tools import TOOL_REGISTRY, TOOL_TIMEOUT_SETTING, build_tools, empty_toolset_reason
+from .tools import (TOOL_REGISTRY, TOOL_TIMEOUT_SETTING, WRITE_OPS, build_tools,
+                    empty_toolset_reason)
 
 logger = logging.getLogger(__name__)
 
@@ -990,6 +991,58 @@ def _note_awaited(messages: list, outcome: dict | None) -> None:
         "\n\n## ⏳ 任务恢复：你等的采集任务有结果了\n" + head + tail))
 
 
+#: 🔴 等待**没有结果**时落进 `unfinished` 的文案，按 `reason` 两档，**两档共用同一个前缀**。
+#: ⚠️ 那个前缀是**契约的一部分**：`stats._REASON_BUCKETS` 按**前缀**分桶，
+#: 而 `tests/test_agent_stats.py::test_reason_prefixes_still_exist_in_loop` 会扫本文件
+#: 钉住「前缀还在这里」—— 改文案必须**两处同时改**。
+_AWAIT_UNFINISHED: dict[str, str] = {
+    "user_skip": "等待的采集没有结果（你选择了不等）。以下是基于未知情况给出的回答。",
+    "deadline": "等待的采集没有结果（已超过等待时限）。以下是基于未知情况给出的回答。",
+}
+
+#: 认不出的 `reason`（将来新增一档却忘了在这里登记）—— **照实说「原因未知」**，
+#: ⛔ 不猜是哪一档。与 `alerts/task_notice.py::_message` 那条纪律同向：
+#: 判不出来的档宁可少说，也不说错。
+_AWAIT_UNFINISHED_UNKNOWN = "等待的采集没有结果（原因未知）。以下是基于未知情况给出的回答。"
+
+
+def _await_unfinished(await_outcome: dict | None) -> str:
+    """这一次恢复若是被一个**没有结果**的等待唤醒的 ⇒ 给本轮一句 `unfinished`；否则 `""`。
+
+    ## 🔴 为什么必须有这一档（2026-09-28 用户报障）
+
+    `await_outcome` 的 `outcome` 此前**只走一条路**：注入模型上下文（`_note_awaited`）。
+    它**从来没落进任务行**。于是「这一轮其实什么都没等到」这个事实在库里不存在，
+    下游只能拿 `status` 猜 —— 而 `status='completed'` 的唯一含义是「**模型把话说完了**」，
+    它在「模型诚实地说『我不知道』」时照样为真。后果是同一封信/同一行字里
+    标题说「✅ 任务已完成」、正文说「在你等待的时限内没有结束，状态未知」：
+    用户报的那句「你问「x」的那条任务已完成」就是这么拼出来的。
+    而这**不是文案 bug** —— 是那个事实**根本没落库**，前端只能编。
+
+    `unfinished` 才是它的既有载体：本仓已有**四条**失败分支在写它
+    （触顶 / 整体超时 / 模型调用失败 / 空答案），`conversation_store.history()`
+    靠它把残缺轮次挡在上下文之外，`stats.classify_unfinished` 靠它分桶。
+    这一档与它们**同形**：都是「这一轮的答案不完整，别当完整答案用」。
+
+    ## ⛔ 只有 `unknown` 这一档 —— **不是**「凡采集没成功就算」
+
+    `error` / `cancelled` 给的是**已知的事实**（「采集失败了，原因是…」「采集被终止了」）
+    —— 模型据此能给出**完整**的回答，那一轮不该被踢出上下文历史，也不该被标成残缺。
+    而 `unknown` 是**真的没有答案**：模型手上什么都没有，它只能如实说不知道。
+
+    ## ⚠️ 与四条既有分支的优先级：调用点把它当**基线**
+
+    后面每一档都覆盖它。这一轮若又超时了，落的是「处理超时」—— 那是**本轮自己**的事实，
+    比「等的时候没结果」更具体、更贴近「用户为什么没拿到答案」。
+    """
+    if not isinstance(await_outcome, dict):
+        return ""
+    if str(await_outcome.get("outcome") or "") != "unknown":
+        return ""
+    why = str(await_outcome.get("reason") or "")
+    return _AWAIT_UNFINISHED.get(why, _AWAIT_UNFINISHED_UNKNOWN)
+
+
 def _append_trace(trace: list[dict], row: dict) -> None:
     """按 `steps` 的一行补一条 `trace`。**字段与循环里那次 `trace.append` 逐字同形**
     （`conversation_store` 的两处注释都写着 trace 的字段表，`iter`/`args` 是库里独有的）。
@@ -1004,6 +1057,28 @@ def _append_trace(trace: list[dict], row: dict) -> None:
         "elapsed_ms": int(row.get("elapsed_ms") or 0),
         "summary": _brief_text(row.get("out_final") or ""),
     })
+
+
+def _tool_call_facts(trace: list[dict], specs: list[ToolSpec]) -> tuple[tuple[str, bool, bool], ...]:
+    """`trace` → `(name, ok, is_write)` 三元组，交给通知层当**硬事实**用。
+
+    🔴 为什么在这里算而不是在通知层：**`write_op` 全仓没有任何持久化点**
+    （`registry.ToolSpec.write_op` 只活在装配出来的 `specs` 里）⇒ 想知道「这次调用是不是
+    写操作」就**必须**站在有 `specs` 的地方 = 这里。`trace` 行只有 `tool` 名字。
+    ⚠️ 于是 `notifier` 那侧才要额外说明 `is_write=False` 对**外部 MCP 工具**是「未知」而非
+    「只读」（外部工具 `write_op == ""`，进不了下面的集合）。
+
+    ⛔ 判据是 `write_op in WRITE_OPS` 而**不是** `space_toggleable(spec)`：后者多带了
+    `needs_approval`，回答的是「能不能在空间里启停」，与本事实（「会不会改东西」）无关 ——
+    将来若出现一个不需要确认的写工具，用后者会把它**静默**算成只读。
+
+    ⚠️ 返回**裸三元组**而不是 `notifier.ToolCallFact`：`agent/loop.py` 与
+    `agent/notifier.py` 之间**没有**这条 import（信封的形状只在 notifier 一处定义，
+    由 `runner` 那侧转换）。⛔ 别为了类型好看把 notifier 拉进来。
+    """
+    write_names = {s.name for s in specs if s.write_op in WRITE_OPS}
+    return tuple((t.get("tool") or "", bool(t.get("ok")), (t.get("tool") or "") in write_names)
+                 for t in trace)
 
 
 async def _race_tool_call(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
@@ -1471,7 +1546,24 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     # 非恢复路径 `start_iter == 0` ⇒ 与改动前逐字一致。
     iters = start_iter
     answer = ""
-    unfinished = ""
+    # 基线「未完成」：这一次恢复若是被一个**没有结果**的等待唤醒的，本轮答案天生残缺
+    # （见 `_await_unfinished` 的 docstring：这个事实此前一个字节都没落库）。
+    # 🔴 **必须放在这里，不能挪到 `_note_awaited` 旁边** —— 那一处在上面（`if resume_from:`
+    # 块里）、**早于本行**，在那边设的值会被这一行当场冲掉（实测过的那种"改了没用"）。
+    # 下面每一档失败分支都**覆盖**它（更具体的事实优先）。
+    unfinished = _await_unfinished(await_outcome)
+    # ⚠️ 另存一份基线原文：末尾那条「一个字都没生成」的兜底要能认出**当前值还是
+    # 基线的原样**（理由见那处注释）。⛔ 别拿前缀去比对 —— 将来再加一条同开头的
+    # 文案时，前缀比对会**静默**把那一档也认成基线。
+    await_baseline = unfinished
+    # 🆕「这一轮是不是被一个等待的终局唤醒的」—— 站外「完成提醒」的闸门（2026-09-28
+    # 用户报障，权威稿 `docs/agent-await-event-design.md` §9.12）。两个 return 都带它。
+    # 🔴 判据用 `isinstance` 与 `_await_unfinished` **同源**，⛔ 别图省事写成 `bool(...)`：
+    # 空 dict 的语义是「唤醒载荷异常」（见 `_await_unfinished`），那一轮同样**不是**
+    # 用户等来的结果 ⇒ 把它算成「等过」会让最该闭嘴的那一轮反而推出去。
+    # ⚠️ 这个事实**查不到历史**：`agent_tasks.await_kind` 恢复即清空（`task_store.py:364`）
+    # ⇒ 终局那一刻库里读不出来，只能由这里当场传（见 `notifier.TaskNotice.awaited`）。
+    awaited = isinstance(await_outcome, dict)
     max_iters = max(1, int(settings.agent_max_iters))
     total_timeout = float(settings.agent_total_timeout)
     # `full` = 本轮全文（超时交出用）；`tbuf`/`rbuf` = 尚未发射的正文/思考增量
@@ -1706,12 +1798,25 @@ async def run_agent(question: str, ctx: ToolCtx, *,
             "rounds": rounds,
             "paused": True,
             "pause_kind": paused_kind,
+            # 🆕 站外提醒的两个新事实（见 `_tool_call_facts` 与上面的 `awaited`）。
+            # ⚠️ `await_outcome` 在这一刻可能**还在**（比如刚恢复又立刻撞上第二个等待），
+            # 所以这两个键都如实带出去，由通知层按 `status` 决定用不用。
+            "awaited": awaited,
+            "tool_calls": _tool_call_facts(trace, specs),
         }
 
     answer = (answer or "").strip()
     if not answer and not unfinished:
         answer = state["full"].strip()
-    if not answer and not unfinished:
+    # 🔴 `or unfinished == await_baseline` 那一半是**必须的**：基线那句写的是
+    # 「以下是基于未知情况给出的回答」——它**承诺了一个回答存在**，而模型完全可能
+    # 一个字都没生成（空正文本就是既有失败档之一）⇒ 留着基线 = 承诺一个不存在的东西，
+    # 正是本次要消灭的那类自相矛盾。这一档陈述的是**更具体**的事实。
+    # ⚠️ 只覆盖**基线**，⛔ 不许图省事写成 `if not answer:` —— 那会把
+    # `模型调用失败`（`break` 出来，`answer` 可能正是空）与 `已达到最大工具调用轮次`
+    # 的**原因**一起冲掉，而那个原因是 `stats._REASON_BUCKETS` 与 `history()` 的判据
+    # （`tests/test_agent_stats.py` 正扫着这几条前缀）。
+    if not answer and (not unfinished or unfinished == await_baseline):
         unfinished = "模型没有返回任何内容，请重试或换一种问法。"
 
     elapsed_ms = int((time.perf_counter() - t_start) * 1000)
@@ -1750,4 +1855,10 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 🔴 它是**纯展示**数据：**绝不回灌**给模型（`history()` 只读 question/answer），
         # 当成 assistant 消息喂回去等于给 `_HISTORY_FRAME` 堵上的那个注入口子洗白。
         "rounds": rounds,
+        # 🆕 站外提醒的两个新事实（2026-09-28 用户报障批）：
+        # `awaited` = 这一轮是不是被一个等待的终局唤醒的（站外「完成提醒」的闸门），
+        # `tool_calls` = 本次任务调用过哪些工具、成没成、是不是写操作（唯一能揭穿
+        # 「模型说它做了」的东西）。两者都只给通知层用，⛔ 不回灌模型、不落库。
+        "awaited": awaited,
+        "tool_calls": _tool_call_facts(trace, specs),
     }

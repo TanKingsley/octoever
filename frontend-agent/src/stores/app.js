@@ -91,8 +91,9 @@ export const useAppStore = defineStore('app', () => {
   // 🆕 `totalTimeoutS`（整轮总预算，秒）初值**必须是 `0`**，而 `0` 是**三态里的第三态**：
   // 「还没读到」，⛔ 不是"0 秒预算"。判据是 `> 0` 才认（见 ChatView 的 `budgetSec`）——
   // 于是配置没读到时**页脚那句整段不出现**（宁可不说，不说错），而中止定时器另走兜底。
-  // ⛔ 别把服务端的 240 抄到这里当默认值：那就又变成"前端自己存了一份数字"，
-  // 而这一条要修的正是「界面上的数字与真正执行它的配置对不上」。
+  // ⛔ 别把服务端那个数（当时是 240，2026-09-28 起是 300）抄到这里当默认值：
+  // 那就又变成"前端自己存了一份数字"，而这一条要修的正是
+  // 「界面上的数字与真正执行它的配置对不上」。
   const agentCfg = ref({ kbIds: [], kbMax: 5, disabledTools: [], disabledSkills: [],
                          contextTurns: 0, contextTurnsDefault: true,
                          contextTurnsMin: 0, contextTurnsMax: 30,
