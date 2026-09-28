@@ -1124,6 +1124,51 @@ async def get_task(task_id: str, request: Request):
     return row
 
 
+@router.get("/tasks/{task_id}/trace", dependencies=_GATE)
+async def get_task_trace(task_id: str, request: Request):
+    """按**任务**维度回放轨迹 —— 两段**互补**的数据，分别标注。
+
+    ```
+    {"task_id": "…",
+     "turns": [ {seq, question, answer, trace, rounds, unfinished, iters,
+                 elapsed_ms, created_at}, … ],       # 按时间正序
+     "interrupted_snapshot": null | {steps, iters, created_at}}
+    ```
+
+    ## 🔴 为什么是两段、而不是拼成一条「完整轨迹」
+
+    两处落库各有一段**互补**的覆盖（`docs/agent-task-trace-replay-design.md` §0.4）：
+
+    - `agent_turns.trace` = **成功返回的工具调用**，按轮记 —— 但 `runner.py` 的
+      `if not signal.hit` 让**被中断的那一轮不落轮次**（设计稿 §4-1 已登记）
+      ⇒ 已终止 / 触顶 / 模型失败的任务，`turns` 可能是空的。
+    - `agent_task_checkpoints.payload.steps` = **中断那一刻**的步级状态（含未完成的调用）
+      —— 但它**只有最新一份**（唯一索引 + 覆盖写），且**中断任务才有**。
+
+    ⇒ 合成一个数组的代价是前端会把它画成一条时间线，而一个「暂停过 → 恢复 → 跑完」的
+    任务，库里那行快照是**恢复前的旧 payload** ⇒ 那段旧状态会被画在**新轮次之后**。
+    所以键名刻意长（`interrupted_snapshot`，⛔ 不叫 `snapshot` / `steps`），
+    前端也必须**另起一段**渲染。
+
+    ## 另两条不显然的
+
+    - **作用域**：`_require_task` 先钉任务归属（404 口径与既有端点逐字一致），
+      而 `turns_by_task` 内部**再**按 `JOIN agent_conversations + username` 收一次
+      —— 两道判据不保证同源，且代价只是一次 JOIN。
+    - **⛔ 不回 `messages` / `ctx` / `tool_names`**（快照里最重的三块，且是恢复用的内部形状）：
+      窄投影在 `AgentTaskStore.checkpoint_for_trace`，那里也解释了为什么不复用
+      `load_checkpoint`。
+    - **不分页**：一个任务的轮次量级是个位数（一个会话里被 `if not signal.hit`
+      挡过的那几轮），上限沿用 `MAX_RESTORE_TURNS`，⛔ 不新造一个数。
+    """
+    _require_task(request, task_id)
+    return {
+        "task_id": task_id,
+        "turns": _store(request).turns_by_task(task_id),
+        "interrupted_snapshot": _task_store(request).checkpoint_for_trace(task_id),
+    }
+
+
 async def _request_control(request: Request, task_id: str, kind: str) -> dict:
     """暂停 / 终止的公共实现。
 

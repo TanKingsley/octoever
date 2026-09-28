@@ -630,8 +630,9 @@ def test_current_user_rejects_a_blank_username():
     所有无用户名的调用者**共用一条线程**（A 的问答被 B 看到）。
     照抄 `routes_alerts._current_user` 的同一条判例。
     """
-    import octoever.api.routes_agent as RA
     from fastapi import HTTPException
+
+    import octoever.api.routes_agent as RA
 
     for scope in ({}, {"username": ""}, {"username": "   "}, {"username": None}):
         class _Req:
@@ -643,10 +644,13 @@ def test_current_user_rejects_a_blank_username():
         assert ei.value.status_code == 400, scope
 
     # 正常的用户名照常放行（不是「一律拒绝」）
+    # ⚠️ `scope` 走**实例属性**而不是类属性：类属性写成可变字面量会被 RUF012 判为
+    #    共享可变默认值（同 `_Req` 的形状，也省一次 `ClassVar` 导入）。
     class _Ok:
-        scope = {"username": " agent_user "}
+        def __init__(self, s):
+            self.scope = s
 
-    assert RA._current_user(_Ok()) == "agent_user"
+    assert RA._current_user(_Ok({"username": " agent_user "})) == "agent_user"
 
 
 def test_store_is_built_from_the_authenticated_user(_user, _fake_agent, monkeypatch):
@@ -657,7 +661,6 @@ def test_store_is_built_from_the_authenticated_user(_user, _fake_agent, monkeypa
     它守的是另一件事：归属维度确实来自 scope。
     """
     import octoever.api.routes_agent as RA
-    from octoever.agent.conversation_store import AgentConversationStore
 
     _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
     _fake_agent([])

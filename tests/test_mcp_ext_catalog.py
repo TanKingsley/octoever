@@ -22,6 +22,77 @@ import pytest
 
 from octoever.mcp_ext import loader
 
+
+#: 变异的目标文件（下面全是三元组，共用这一个）。
+MUTATION_TARGET = "src/octoever/mcp_ext/loader.py"
+
+# 变异清单（本批 = 左栏「外部能力包」目录 + 装配判据）：tests/test_mcp_ext_catalog.py
+# 跑法：`.venv/bin/python scripts/mutate.py tests/test_mcp_ext_catalog.py`
+# 🔴 原文必须在目标文件里**恰好出现一次**（`count(old) == 1`）—— 装置会拒掉不唯一的锚。
+#    这正是 `false-green-test-traps` 第 21 条：改到别处的同一段文本，红了却被读成本条有效。
+MUTATIONS = [
+    ('B1 tenant_off 支去掉',
+     '    if not tenant_on:\n        out.append("tenant_off")\n',
+     ''),
+    ('B2 platform_off 支去掉',
+     '    if not cfg_on:\n        out.append("platform_off")\n',
+     ''),
+    ('B3 server_off 支去掉',
+     '    if not server.get("enabled"):\n        out.append("server_off")\n',
+     ''),
+    ('B4 skill_off 支去掉',
+     '    if not skill.get("enabled"):\n        out.append("skill_off")\n',
+     ''),
+    ('B5 space_disabled 支去掉',
+     '    if skill_key(server["id"], skill["id"]) in space_disabled:\n        out.append("space_disabled")\n',
+     ''),
+    ('B6 tool_off 支去掉（在 _tool_blockers 里）',
+     '    if tcfg.get("enabled") is not True:\n        out.append("tool_off")\n',
+     ''),
+    ('B7 egress_unset 支去掉',
+     '    if tcfg.get("data_egress") not in DATA_EGRESS:\n        out.append("egress_unset")\n',
+     ''),
+    ('B8 orphan 去掉三态守卫（冷缓存也报 orphan）',
+     '    if remote_ready and skill["tool"] not in (by_remote or {}):',
+     '    if skill["tool"] not in (by_remote or {}):'),
+    ('B9 orphan_unknown 支去掉（冷缓存静默判成可装）',
+     '    if not remote_ready:\n        out.append("orphan_unknown")\n',
+     ''),
+    ('B10 前两段对调（tenant_off / platform_off 互换）',
+     '    if not tenant_on:\n        out.append("tenant_off")\n    if not cfg_on:\n        out.append("platform_off")\n',
+     '    if not cfg_on:\n        out.append("platform_off")\n    if not tenant_on:\n        out.append("tenant_off")\n'),
+    ('B11 装配侧不再看 space_disabled（装配与目录就此分家）',
+     '                        by_remote=by_remote, space_disabled=space_disabled,\n                        remote_ready=True,',
+     '                        by_remote=by_remote, space_disabled=(),\n                        remote_ready=True,'),
+    ('B12 目录把 blocked_by 恒清空',
+     '                    "blocked_by": blocked,',
+     '                    "blocked_by": [],'),
+    ('B13 目录的 space_disabled 恒假',
+     '                    "space_disabled": key in space_disabled,',
+     '                    "space_disabled": False,'),
+    ('B14 目录不再画平台侧停用的包（照 build_tools 的 specs 取名单的老毛病）',
+     '                blocked = _pack_blockers(',
+     '                if sk.get("enabled") is False:\n                    continue\n                blocked = _pack_blockers('),
+    ('B15 陈旧停用键那一段整个去掉（管理员再无清除入口）',
+     '        for key in sorted(space_disabled - platform_keys):',
+     '        for key in sorted(()):'),
+    ('B16 fail-quiet 守卫**套在整个循环外面**（行消失 —— 我第一版写错的样子）',
+     '        trust_gone = bool(cfg["servers"])\n        for key in sorted(space_disabled - platform_keys):',
+     '        trust_gone = bool(cfg["servers"])\n        for key in (sorted(space_disabled - platform_keys)\n                    if cfg["servers"] else []):'),
+    ('B17 去掉 fail-quiet（平台零服务也断言 pack_gone）',
+     '"blocked_by": ["pack_gone" if trust_gone else "pack_gone_unknown"],',
+     '"blocked_by": ["pack_gone"],'),
+    ('B18 读面改成解密（load_config() 默认解密）',
+     '    try:\n        cfg = config_store.load_config(decrypt=False)\n        # 🔴 全局两层**照实读**（不早退）',
+     '    try:\n        cfg = config_store.load_config()\n        # 🔴 全局两层**照实读**（不早退）'),
+    ('B19 目录行里带上 url（泄露地址）',
+     '                    "space_disabled": key in space_disabled,',
+     '                    "space_disabled": key in space_disabled,\n                    "url": s.get("url"),'),
+    ('B20 目录不再吞异常（左栏读炸就拖垮对话屏）',
+     'logger.warning(f"[mcp_ext] 投影外部能力包目录失败: {e}")\n        return []',
+     'logger.warning(f"[mcp_ext] 投影外部能力包目录失败: {e}")\n        raise'),
+]
+
 #: 工具级的"显式同意"（准入层）。**别 inline 写字面量**：它与
 #: `test_mcp_ext_skill_adapter._OK` 是同一份口径，改了要一起改。
 _OK = {"enabled": True, "data_egress": "none"}

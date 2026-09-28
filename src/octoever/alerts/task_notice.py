@@ -12,6 +12,10 @@
 「用户正看着屏幕时任务完成 ⇒ 铃铛里没有那条」—— 一个静默的、只在特定时机出现的缺口。
 （用例 `test_completed_writes_an_inbox_row_even_when_present` 钉着。）
 
+⚠️ **② 的覆盖面**：三档（`completed` / `failed` / `waiting_human`）**都推**，
+判据只有 `_stale` 一条。🔴 `waiting_human` 是 2026-09-28 用户拍板加进来的
+（此前只出站内行），理由与代价见 `_PUSH_STATUSES` 上方那段。
+
 ⚠️ 代价如实登记：本函数**一个名字干两件事**。缓解是上面那张表 + 函数体两段一眼可分。
 
 ## 🔴 为什么这一半住在 `alerts/` 而不是 `agent/`
@@ -79,11 +83,20 @@ _NOTE_RULE_ID = "agent_task_done"
 #: 它**不是**投递清单 —— 投递清单是 `_targets()` 算出来的子集。
 _CHANNELS = ["wecom", "feishu", "email", "webhook", "sms"]
 
-#: 会**站外推送**的档。🔴 `waiting_human` **不在**里面 —— 它只出站内行
-#: （「要你点头」这件事在手机推送里既说不清也点不了，点进来还得切屏）。
-#: ⛔ 要加它 = 一次**用户可见的行为变更**，必须显式拍板（改这一行就够了），
-#: 而且**必须同时**改 `_message`（见它 docstring 里那个 `done` 陷阱）。
-_PUSH_STATUSES = frozenset({"completed", "failed"})
+#: 会**站外推送**的档 —— **三档全推**。
+#:
+#: 🔴 `waiting_human` 是 **2026-09-28 用户拍板**加进来的（原设计只出站内行，理由是
+#: 「要你点头」在手机推送里说不清也点不了）。改动之后那条理由并没有被推翻，而是被
+#: **定价过了**：「等你点头」是**时效性最强**的一档 —— 任务停在闸门上一动不动，
+#: 用户在场时由站内行覆盖，不在场时不推就等于**整条任务卡死且他永远不知道**。
+#: 说不清的那部分由 `_message` 的文案承担（它明写了「进任务屏点批准/拒绝」）。
+#: ⇒ **同一批被一并改掉的还有 `_message` 的二元 `done` 判断**（见它的 docstring）。
+#:
+#: ⛔ **再加档 = 一次用户可见的行为变更**，必须显式拍板；且**必须同时**改 `_message`
+#: —— 两处不同步的后果是静默的（`_message` 会把新档渲染成「任务失败」，
+#: 而那正是本模块第一版的 bug 形状）。`_message` 现在有第二道网：认不出的档返回 `""`
+#: ⇒ **不投递**，所以两处不同步的表现是「推不出去 + 一条 warning」，不是「推一条假的」。
+_PUSH_STATUSES = frozenset({"completed", "failed", "waiting_human"})
 
 
 def _targets(store, owner_user_id: str) -> list[str]:
@@ -145,18 +158,44 @@ def _message(notice) -> str:
     """**站外推送**的正文（企微卡片/邮件体）。**只陈述事实**，与 `loop._note_awaited`
     给模型的那段无关（那是给模型看的，这是给人看的）。
 
-    🔴 **陷阱**：下面那句 `done = notice.status == "completed"` 是二元的 ——
-    一封 `waiting_human` 信封若走到这里，正文会渲染成「❌ 智能调度任务失败」
-    （既不是「需要确认」，也不是真的失败）。今天由 `_PUSH_STATUSES` 的早返回挡着，
-    ⛔ **将来谁往里加 `waiting_human`，必须同时把这个二元判断改掉**。
+    ## 🔴 三档各说各的；**认不出的档返回 `""` ⇒ 调用侧不投递**
+
+    第一版是二元的 `done = notice.status == "completed"` ⇒ 一封 `waiting_human`
+    信封走到这里会渲染成「❌ 智能调度任务失败」（既不是「需要确认」，也不是真的失败）。
+    当时靠 `_PUSH_STATUSES` 的早返回挡着；**2026-09-28 那一档被放进推送**
+    （见 `_PUSH_STATUSES` 上方），于是这个二元判断必须当场拆成三档。
+
+    ⛔ **不许再写成 `else: 失败`**：那样下一个人加第四档状态时，用户会**静默**收到
+    一封「任务失败」。判不出来的档一律返回 `""`，由 `deliver_task_notice` 判掉不投递
+    —— **失败方向朝「不说」而不是「说错」**。⚠️ 这与本模块其它判定**刻意相反**
+    （那些判不了都朝「推」，因为「静默失声」更坏）；这里反过来，因为「说错一件事的
+    性质」比「少说一句」坏得多，而且是不可撤回的。
+
+    ⚠️ `waiting_human` 的 `answer` 是**半截的**（任务还没跑完，`agent_tasks.answer`
+    里没有结果）⇒ 这一档**不引用 `answer`**，改成告诉他去哪儿点。
     """
-    done = notice.status == "completed"
-    head = "✅ 智能调度任务已完成" if done else "❌ 智能调度任务失败"
+    status = notice.status
+    if status == "completed":
+        head = "✅ 智能调度任务已完成"
+        tail = ""
+    elif status == "waiting_human":
+        head = "⏳ 智能调度任务需要你确认"
+        tail = ("有一个高危操作停在闸门上等你点头，批准后会从断点继续。"
+                "进「智能调度」→ 任务屏，点「批准」或「拒绝」。")
+    elif status == "failed":
+        head = "❌ 智能调度任务失败"
+        tail = "任务没有跑完，可以进「智能调度」看详情或重新提问。"
+    else:
+        logger.warning(
+            f"[通知] 任务 {notice.task_id} 的状态 {status!r} 没有对应文案"
+            "（`_PUSH_STATUSES` 与 `_message` 三档不同步）⇒ 本次不投递")
+        return ""
+
     lines = [f"{head}：{notice.question[:80]}"]
-    if done and (notice.answer or "").strip():
+    if status == "completed" and (notice.answer or "").strip():
         lines.append(f"结果摘要：{notice.answer.strip()[:200]}")
-    if not done:
-        lines.append("任务没有跑完，可以进「智能调度」看详情或重新提问。")
+    if tail:
+        lines.append(tail)
     lines.append(f"（发起人：{notice.username}）")
     return "\n".join(lines)
 
@@ -232,9 +271,10 @@ async def deliver_task_notice(notice: TaskNotice) -> None:
     # ① 站内：**第一句，任何 return 之前**（见模块 docstring 那条硬不变式）。
     await _write_inbox(notice)
 
-    # ②③ 站外：只给 `_PUSH_STATUSES` 那几档。
+    # ②③ 站外：只给 `_PUSH_STATUSES` 那几档（今天 = 三档全推）。
     if notice.status not in _PUSH_STATUSES:
-        # `waiting_human` 走到这里 ⇒ 只有站内行，这是**设计如此**。
+        # 走到这里的是 `paused` / `waiting_event` 这类**本来就不该发**的档
+        # （它们其实到不了这儿，见 `runner._emit_terminal`）⇒ 只有站内行。
         # 🔴 留一条 info：否则「收件箱有、手机没有」会被读成投递出故障。
         logger.info(f"[通知] 任务 {notice.task_id} 的 {notice.status} 档只出站内行（不推送）")
         return
@@ -252,17 +292,28 @@ async def deliver_task_notice(notice: TaskNotice) -> None:
                     f"last_viewed_at={notice.last_viewed_at}），不推送")
         return
 
-    task = asyncio.create_task(_send(notice))
+    # 🔴 文案在**主调用栈上**算：算不出来（第四档状态）就不投递。
+    # ⛔ 别挪进 `_send` —— 那是个脱离调用栈的 task，判出来也没人听，
+    # 而失败的形态会是「静默投递了一条空正文」或「回落成一句假的」。
+    # ⚠️ 纯字符串拼接，没有 I/O ⇒ 挂在终局这条路上不影响上面的 ~45s 论证。
+    message = _message(notice)
+    if not message:
+        return  # `_message` 里已经打过 warning，这里只负责不发
+
+    task = asyncio.create_task(_send(notice, message))
     _INFLIGHT.add(task)
     task.add_done_callback(_INFLIGHT.discard)
 
 
-async def _send(notice: TaskNotice) -> None:
-    """真投递（慢半）。**内部吞掉一切异常** —— 见 `deliver_task_notice`。"""
+async def _send(notice: TaskNotice, message: str) -> None:
+    """真投递（慢半）。**内部吞掉一切异常** —— 见 `deliver_task_notice`。
+
+    ⚠️ `message` 由调用方**算好传进来**（⛔ 不在这里现算）：理由见上面那段注释。
+    """
     try:
         store = get_alert_store(notice.tenant_id)
         entries = await deliver_alert(
-            store, _targets(store, notice.username), _message(notice),
+            store, _targets(store, notice.username), message,
             # 🔴 `owner_user_id` 非空 ⇒ **个人规则**分支：只发他本人的个人渠道。
             # ⛔ 别传 `audience` / `initiator` 来"补一份"（那两个参数在个人分支里
             # 会被整体忽略，传了只会让人以为这里有第二条路）。见模块 docstring。

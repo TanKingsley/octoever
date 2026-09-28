@@ -400,3 +400,111 @@ def test_a_failed_poll_never_toasts():
     # 「只要不弹就算对」—— 那会鼓励把失败提示一并删掉。
     assert "toast" in _method_body("openNotify"), "点行失败时没有提示"
     assert "toast" in _method_body("markAllRead"), "全部已读失败时没有提示"
+
+
+# ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
+# 原先散在 `/tmp/mut_portal_notify.py`。收编时**一字未改**（19 条锚点现查全部仍唯一）。
+#
+# 🔴 门面页（`static/` 那三份）**没有测试运行器**、也没有构建步骤 ⇒ 本仓对它们的唯一真检查
+#    就是「结构 AST + 变异」。所以这 19 条不是"锦上添花"：删掉它们，`notify.css` / 铃铛
+#    那段 JS 就只剩「文件在不在」这一层了。
+# ⚠️ **m18 会短暂写 `static/css/app.css`（用户点明的红线文件）**：它塞一条 `.notify-` 规则、
+#    跑完**立即还原**，装置收尾还要逐字节复校。这不是"编辑 app.css"，恰恰相反 ——
+#    `test_no_notify_rules_leak_into_the_red_line_stylesheets` 那条判据要能被证明**会红**，
+#    只能靠真的往红线文件里放一次再拿掉。⛔ 别因此把它删掉（红线就没人守了）。
+MUTATIONS = [
+    ("m1 注释掉 <link>", "src/octoever/static/index.html",
+     '<link rel="stylesheet" href="/css/notify.css?v={{CACHE_VER}}">',
+     '<!-- <link rel="stylesheet" href="/css/notify.css?v={{CACHE_VER}}"> -->',
+     ["tests/test_portal_notify.py::test_the_stylesheet_is_linked_and_the_link_is_not_commented_out"]),
+
+    ("m2 去掉 CACHE_VER 占位符", "src/octoever/static/index.html",
+     'href="/css/notify.css?v={{CACHE_VER}}"', 'href="/css/notify.css?v=1"',
+     ["tests/test_portal_notify.py::test_the_stylesheet_is_linked_and_the_link_is_not_commented_out"]),
+
+    ("m3 link 排到 app.css 之前", "src/octoever/static/index.html",
+     '<link rel="stylesheet" href="/css/app.css?v={{CACHE_VER}}">\n<link rel="stylesheet" href="/css/toast.css?v={{CACHE_VER}}">\n<link rel="stylesheet" href="/css/notify.css?v={{CACHE_VER}}">',
+     '<link rel="stylesheet" href="/css/notify.css?v={{CACHE_VER}}">\n<link rel="stylesheet" href="/css/app.css?v={{CACHE_VER}}">\n<link rel="stylesheet" href="/css/toast.css?v={{CACHE_VER}}">',
+     ["tests/test_portal_notify.py::test_the_stylesheet_is_linked_and_the_link_is_not_commented_out"]),
+
+    ("m4 模板类名打错一个字", "src/octoever/static/js/app.js",
+     'class="notify-item-body"', 'class="notify-item-text"',
+     ["tests/test_portal_notify.py::test_every_class_the_template_uses_exists_in_the_stylesheet",
+      "tests/test_portal_notify.py::test_every_rule_in_the_stylesheet_is_actually_used"]),
+
+    ("m5 css 里加一条没人用的规则", "src/octoever/static/css/notify.css",
+     '.notify-empty { padding: 24px 0;',
+     '.notify-footer { display: none; }\n.notify-empty { padding: 24px 0;',
+     ["tests/test_portal_notify.py::test_every_rule_in_the_stylesheet_is_actually_used"]),
+
+    ("m6 去掉 unread 绑定", "src/octoever/static/js/app.js",
+     ':class="{unread: !n.read_at}"', '',
+     ["tests/test_portal_notify.py::test_the_unread_modifier_is_wired_both_ways"]),
+
+    # 🔴 `--text-dim` 全仓**未定义**（本仓记过的坑）⇒ 这条变异打的正是「变量存在性」那条判据
+    ("m7 变量写错（--text-dim 不存在）", "src/octoever/static/css/notify.css",
+     '.notify-item-time { margin-top: 3px; font-size: 9px; color: var(--text-muted); }',
+     '.notify-item-time { margin-top: 3px; font-size: 9px; color: var(--text-dim); }',
+     ["tests/test_portal_notify.py::test_every_css_variable_it_uses_is_defined_in_app_css"]),
+
+    ("m8 角标底色改成硬编码", "src/octoever/static/css/notify.css",
+     'min-width: 14px; background: var(--danger); color: #fff; border-radius: 10px;',
+     'min-width: 14px; background: #ef4444; color: #fff; border-radius: 10px;',
+     ["tests/test_portal_notify.py::test_the_bell_copies_values_not_the_red_line_selector"]),
+
+    # 🔴 m9 与 m9b 是**两条不同的变异**，别合并也别只留一条：
+    #    m9 拆的是**门**（位置没动）⇒ 只有「门控」那条判据会红；
+    #    m9b 拆的是**位置**（门还在）⇒ 只有「顺序」那条判据会红。
+    #    原先 m9 叫「铃铛挪到租户切换器之后」却改的是 `v-if` ⇒ 它两条 red 里有一条
+    #    **永远红不了**（顺序判据看的是下标，跟门无关）。这正是本装置要报的
+    #    「红了，但红的不是这条」——`/tmp` 那份旧驱动用 `any(...)` 判，看不见。
+    ("m9 铃铛的模块门被拆掉（v-if=false）", "src/octoever/static/js/app.js",
+     '<span class="notify-wrap" v-if="App.featureOn(\'agent\')">',
+     '<span class="notify-wrap" v-if="false">',
+     ["tests/test_portal_notify.py::test_the_bell_is_gated_on_the_agent_feature"]),
+
+    # 🔴 m9b = 真·挪位置（m9 只拆门）。整段（含它上面那段「为什么位置是决定性的」
+    #    注释）搬到租户切换器 `</template>` 之后 —— 注释里的理由正好被自己的位置打脸。
+    ("m9b 铃铛整段挪到租户切换器之后（真挪位置）", "src/octoever/static/js/app.js",
+     '    <!-- 站内通知铃铛。位置是**决定性的**：在主题按钮之后、租户切换器之前 ——\n         租户切换器是条件渲染的（超管或有多空间才在），铃铛放它之后会随角色左右跳动，\n         一个入口位置不稳定用户就找不到它。两者语义也不同层：租户切换器是作用域选择器\n         （自己有下拉菜单），铃铛与主题按钮是并列的图标动作。\n         门用 featureOn(\'agent\')：今天唯一的产出方是智能调度任务，模块关掉后\n         老行仍可读，但一枚永远空着的铃铛是骗人的（缺键=开，所以首帧不会闪）。 -->\n    <span class="notify-wrap" v-if="App.featureOn(\'agent\')">\n      <button class="notify-bell" @click.stop="toggleNotify()" :title="notifyUnread ? (\'有 \' + notifyUnread + \' 条未读通知\') : \'通知\'">${Icons.notification}<span class="notify-badge" v-if="notifyUnread > 0" v-text="notifyUnread > 99 ? \'99+\' : notifyUnread"></span></button>\n      <div class="notify-drawer" v-if="notifyOpen" @click.stop>\n        <div class="notify-head">\n          <span class="notify-title">通知</span>\n          <button class="notify-action" v-if="notifyUnread > 0" @click="markAllRead()">全部已读</button>\n        </div>\n        <div class="notify-list">\n          <div v-for="n in notifyItems" :key="n.id" class="notify-item" :class="{unread: !n.read_at}" @click="openNotify(n)">\n            <div class="notify-item-title" v-text="n.title"></div>\n            <div class="notify-item-body" v-text="n.body"></div>\n            <div class="notify-item-time" v-text="fmtNotifyTime(n.created_at)"></div>\n          </div>\n          <div class="notify-empty" v-if="!notifyItems.length">还没有通知</div>\n        </div>\n      </div>\n    </span>\n    <template v-if="App.role===\'super_admin\' || (App.tenant_ids && App.tenant_ids.length > 1)">\n      <span class="sb-sep"></span>\n      <div class="sb-tenant-switcher" @click.stop="tenantMenuOpen=!tenantMenuOpen; notifyOpen=false">\n        <span class="sb-tenant-label"><span style="color:var(--primary)">${Icons.building}</span> {{ tenantName(App.tenant_id) }}</span>\n        <span class="sb-tenant-arrow">▾</span>\n        <div class="sb-tenant-menu" v-if="tenantMenuOpen" @click.stop>\n          <div v-for="t in tenants" :key="t.id" class="sb-tenant-item" :class="{active:t.id===App.tenant_id}" @click.stop="switchTenant(t.id)">\n            <span>{{ t.name }}</span>\n            <span v-if="App.role===\'super_admin\'" style="font-size:9px;color:var(--text-dim)">{{ t.user_count }} 用户</span>\n          </div>\n          <div class="sb-tenant-menu-footer" v-if="App.role===\'super_admin\'">\n            <a href="/user?tab=spaces" style="display:flex;align-items:center;gap:4px;">${Icons.cube}管理空间</a>\n          </div>\n        </div>\n      </div>\n    </template>',
+     '    <template v-if="App.role===\'super_admin\' || (App.tenant_ids && App.tenant_ids.length > 1)">\n      <span class="sb-sep"></span>\n      <div class="sb-tenant-switcher" @click.stop="tenantMenuOpen=!tenantMenuOpen; notifyOpen=false">\n        <span class="sb-tenant-label"><span style="color:var(--primary)">${Icons.building}</span> {{ tenantName(App.tenant_id) }}</span>\n        <span class="sb-tenant-arrow">▾</span>\n        <div class="sb-tenant-menu" v-if="tenantMenuOpen" @click.stop>\n          <div v-for="t in tenants" :key="t.id" class="sb-tenant-item" :class="{active:t.id===App.tenant_id}" @click.stop="switchTenant(t.id)">\n            <span>{{ t.name }}</span>\n            <span v-if="App.role===\'super_admin\'" style="font-size:9px;color:var(--text-dim)">{{ t.user_count }} 用户</span>\n          </div>\n          <div class="sb-tenant-menu-footer" v-if="App.role===\'super_admin\'">\n            <a href="/user?tab=spaces" style="display:flex;align-items:center;gap:4px;">${Icons.cube}管理空间</a>\n          </div>\n        </div>\n      </div>\n    </template>\n    <!-- 站内通知铃铛。位置是**决定性的**：在主题按钮之后、租户切换器之前 ——\n         租户切换器是条件渲染的（超管或有多空间才在），铃铛放它之后会随角色左右跳动，\n         一个入口位置不稳定用户就找不到它。两者语义也不同层：租户切换器是作用域选择器\n         （自己有下拉菜单），铃铛与主题按钮是并列的图标动作。\n         门用 featureOn(\'agent\')：今天唯一的产出方是智能调度任务，模块关掉后\n         老行仍可读，但一枚永远空着的铃铛是骗人的（缺键=开，所以首帧不会闪）。 -->\n    <span class="notify-wrap" v-if="App.featureOn(\'agent\')">\n      <button class="notify-bell" @click.stop="toggleNotify()" :title="notifyUnread ? (\'有 \' + notifyUnread + \' 条未读通知\') : \'通知\'">${Icons.notification}<span class="notify-badge" v-if="notifyUnread > 0" v-text="notifyUnread > 99 ? \'99+\' : notifyUnread"></span></button>\n      <div class="notify-drawer" v-if="notifyOpen" @click.stop>\n        <div class="notify-head">\n          <span class="notify-title">通知</span>\n          <button class="notify-action" v-if="notifyUnread > 0" @click="markAllRead()">全部已读</button>\n        </div>\n        <div class="notify-list">\n          <div v-for="n in notifyItems" :key="n.id" class="notify-item" :class="{unread: !n.read_at}" @click="openNotify(n)">\n            <div class="notify-item-title" v-text="n.title"></div>\n            <div class="notify-item-body" v-text="n.body"></div>\n            <div class="notify-item-time" v-text="fmtNotifyTime(n.created_at)"></div>\n          </div>\n          <div class="notify-empty" v-if="!notifyItems.length">还没有通知</div>\n        </div>\n      </div>\n    </span>',
+     ["tests/test_portal_notify.py::test_the_bell_sits_between_the_theme_button_and_the_tenant_switcher"]),
+
+    ("m10 打开租户菜单不关抽屉", "src/octoever/static/js/app.js",
+     'tenantMenuOpen=!tenantMenuOpen; notifyOpen=false', 'tenantMenuOpen=!tenantMenuOpen',
+     ["tests/test_portal_notify.py::test_opening_one_menu_closes_the_other"]),
+
+    ("m11 打开抽屉不关租户菜单", "src/octoever/static/js/app.js",
+     'if (this.notifyOpen) { this.tenantMenuOpen = false; await this.loadNotify(); }',
+     'if (this.notifyOpen) { await this.loadNotify(); }',
+     ["tests/test_portal_notify.py::test_opening_one_menu_closes_the_other"]),
+
+    ("m12 不清定时器", "src/octoever/static/js/app.js",
+     '    if (this.notifyTimer) clearInterval(this.notifyTimer);\n', '',
+     ["tests/test_portal_notify.py::test_the_unread_count_polls_and_the_timer_is_cleared"]),
+
+    ("m13 不轮询", "src/octoever/static/js/app.js",
+     'this.notifyTimer = setInterval(() => this.refreshUnread(), 30000);', '',
+     ["tests/test_portal_notify.py::test_the_unread_count_polls_and_the_timer_is_cleared"]),
+
+    ("m14 路径写错", "src/octoever/static/js/app.js",
+     "fetch('/api/v1/notifications/unread-count')", "fetch('/api/v1/notifications/unread')",
+     ["tests/test_portal_notify.py::test_every_url_the_bell_calls_is_a_real_registered_route"]),
+
+    ("m15 时间不补 UTC 后缀", "src/octoever/static/js/app.js",
+     "const iso = /[Zz]|[+-]\\d{2}:?\\d{2}$/.test(s) ? s : s + 'Z';", "const iso = s;",
+     ["tests/test_portal_notify.py::test_timestamps_are_read_back_as_utc"]),
+
+    ("m16 轮询失败也弹提示", "src/octoever/static/js/app.js",
+     "      } catch (e) { /* 静默：见上 */ }\n    },", "      } catch (e) { Q.toast('取未读数失败', 'error'); }\n    },",
+     ["tests/test_portal_notify.py::test_a_failed_poll_never_toasts"]),
+
+    ("m17 删掉首帧前的主题脚本", "src/octoever/static/index.html",
+     "<script>document.documentElement.setAttribute('data-theme', localStorage.getItem('nl2sql-theme')||'light')</script>", "",
+     ["tests/test_portal_notify.py::test_the_portal_still_reads_the_theme_before_first_paint"]),
+
+    ("m18 往 app.css 塞一条 .notify- 规则（红线）", "src/octoever/static/css/app.css",
+     ".right-tabs { display:flex;",
+     ".notify-bell { color: red; }\n.right-tabs { display:flex;",
+     ["tests/test_portal_notify.py::test_no_notify_rules_leak_into_the_red_line_stylesheets"]),
+]

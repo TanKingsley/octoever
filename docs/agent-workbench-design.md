@@ -1295,14 +1295,19 @@ AST 检查里那把尺子**写死期望值**（⛔ 不从被测源码推）。
 | 后端（目录） | `tests/test_mcp_ext_catalog.py` **13 条** | ✅ 全绿 |
 | 后端（写路径/读面） | `tests/test_agent_config_api.py` **31 条**（本批 +12） | ✅ 全绿 |
 | 定向回归 | 12 个 agent / mcp_ext 测试文件 | ✅ **311 passed** |
-| 后端变异（目录） | `/tmp/catalog_mutate.py` **20 条** | ✅ **20/20 红**，`loader.py` 逐字节还原 |
-| 后端变异（写路径） | `/tmp/config_write_mutate.py` **11 条** | ✅ **11/11 红**，`routes_agent.py` 逐字节还原 |
-| 前端结构 | `/tmp/step2b_struct_check.js` **51 条**（AST） | ✅ 全绿 |
+| 后端变异（目录） | ~~`/tmp/catalog_mutate.py`~~ → `tests/test_mcp_ext_catalog.py` 的 `MUTATIONS` **20 条** | ✅ **20/20 红**，`loader.py` 逐字节还原 |
+| 后端变异（写路径） | ~~`/tmp/config_write_mutate.py`~~ → `tests/test_agent_config_api.py` 的 `MUTATIONS` **11 条** | ✅ **11/11 红**，`routes_agent.py` 逐字节还原 |
+| 前端结构 | ~~`/tmp/step2b_struct_check.js`~~ → `frontend-agent/checks/step2b_struct_check.js` **51 条**（AST） | ✅ 全绿 |
 | 前端变异 | `/tmp/step2b_mutate.sh` **20 条** | ✅ **20/20 红**，三文件 `cmp` 逐字节还原 |
 | 构建产物 | `npm run build` 一次 + 点名提交 | ✅ `agent-dist/js/index.BufXK0Ia.js` |
 
-⚠️ 这四个脚本仍在 `/tmp`（与前几批的 `*_struct_check.js` 一样）——
-**登记为待办**：它们才是这批"能变异打红"的证据，值得找一次机会收进仓库。
+✅ **2026-09-28 收编**（`docs/verification-harness-design.md`）：四个脚本里的**三个已进仓** ——
+两个 py 变异跑法的**数据**内联成各自判据文件里的模块级 `MUTATIONS` 常量（跑法是通用器
+`scripts/mutate.py`，它机械地要求 `count(old) == 1`，堵住了旧装置
+`assert old in orig` 那个「改到别处的同一段文本」的假绿），结构检查搬进
+`frontend-agent/checks/`（并去硬化 + 挂进 CI 的 `frontend-agent` job）。
+⚠️ **唯独 `step2b_mutate.sh` 本身仍未进仓** —— 变异串已逐条记进 `checks/README.md`，
+登记为债（§8 待办 6）。
 
 #### 7. 本批**不做**（⛔ 别当成漏了）
 
@@ -1324,7 +1329,7 @@ AST 检查里那把尺子**写死期望值**（⛔ 不从被测源码推）。
 | 3 | 前端门（`level >= 100`）与后端门（角色名）是**两套判据** | 今天同源所以一致；若 `ROLES` 出现 level≥100 但角色名不在 `{admin, super_admin}` 的行 ⇒ "框能点、保存报错并回滚" |
 | 4 | 目录**没有**标注配额 / 熔断 / 发现缓存这四层**瞬态**闸门 | 有意（它们自愈，标出来会让那一栏闪烁）；但"可装配"与"现在就能用"的差别只在 `assemblable` 的字段名里说了一次 |
 | 5 | `pack_gone` / `pack_gone_unknown` 两条**空间管理员改不动** | 按着色纪律用 `.cfg-note`（灰、不染色），文案里指名去哪一屏；⛔ 不许用 `.cfg-miss` |
-| 6 | 四个验证脚本仍在 `/tmp` | 见 §6 末 |
+| 6 | ~~四个验证脚本仍在 `/tmp`~~ ✅ **三个已收编**（2026-09-28，见 §6 末） | 剩 `step2b_mutate.sh` / `step5_mutate.sh` / `taskcard_mutate.js` 三个 **js 变异驱动**未进仓；变异串记在 `frontend-agent/checks/README.md`。⚠️ 将来碰这三个检查时顺手内联 |
 
 ⛔ **本批零迁移**（`mcp_ext` 是无类型 JSON 列，无表结构改动）；
 ⛔ 不碰 `crawl/*`、`extraction/*`、`admin/mcp_ext_routes.py`、门户 `user.html`。

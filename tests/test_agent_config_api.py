@@ -33,6 +33,55 @@ from fastapi.testclient import TestClient
 
 from octoever.main import app
 
+
+#: 变异的目标文件（下面全是三元组，共用这一个）。
+MUTATION_TARGET = "src/octoever/api/routes_agent.py"
+
+# 变异清单（本批 = 写路径 / 读面的目录键）：tests/test_agent_config_api.py
+# 跑法：`.venv/bin/python scripts/mutate.py tests/test_agent_config_api.py`
+# 🔴 原文必须在目标文件里**恰好出现一次**（`count(old) == 1`）—— 装置会拒掉不唯一的锚。
+#    这正是 `false-green-test-traps` 第 21 条：改到别处的同一段文本，红了却被读成本条有效。
+MUTATIONS = [
+    ('C1 落库后不清缓存（改完要等 45s 才生效）',
+     '        invalidate_mcp_ext(tenant_id)',
+     '        pass'),
+    ('C2 「一次写全」：把另一张表也补齐成**我读到的值**（静默回滚别人）',
+     '        patch: dict = {}\n        if names is not None:\n            patch["disabled_tools"] = names\n',
+     '        patch: dict = {}\n        if names is not None:\n            patch["disabled_tools"] = names\n            patch["disabled_skills"] = sorted(mcp_ext_disabled_skills(tenant_id))\n'),
+    ('C3 只带内置工具那组时把能力包表清空',
+     '        patch: dict = {}\n        if names is not None:\n            patch["disabled_tools"] = names\n',
+     '        patch: dict = {}\n        patch["disabled_skills"] = []\n        if names is not None:\n            patch["disabled_tools"] = names\n'),
+    # ⚠️ 2026-09-28：锚已更新 —— 守卫后来多了一个 `context_turns`（四元组），
+    #    原来三元组的锚在源码里**一次都不出现**了。变异**意图未变**（把
+    #    `disabled_skills` 从守卫里摘掉 ⇒ 只带它的请求落到 400），只跟住源码。
+    #    这正是锚会烂的实证：旧的 9 份装置是 `assert old in orig` ⇒ 会**当场断言崩溃**，
+    #    后面的变异一条都不跑；本装置把它报成「这条没红」并继续。
+    ('C4 空请求守卫漏掉 disabled_skills（只带它就 400）',
+     '           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns")):',
+     '           for f in ("disabled_tools", "kb_ids", "context_turns")):'),
+    ('C5 不校验键形状（废键静默入库）',
+     '        skill_keys = _parse_disabled_skills(req.disabled_skills)',
+     '        skill_keys = sorted(set(req.disabled_skills))'),
+    ('C6 落库做完了但不回显（前端回滚看不到自己刚写的那份）',
+     '        if skill_keys is not None:\n            out["disabled_skills"] = skill_keys',
+     '        pass'),
+    ('C7 读面不回 disabled_skills（前端回滚会拿到 undefined）',
+     '        "disabled_skills": sorted(mcp_ext_disabled_skills(tenant_id)),',
+     '        "disabled_skills_tmp": sorted(mcp_ext_disabled_skills(tenant_id)),'),
+    ('C8 目录键不做角色门（非 admin 也拿到平台侧目录）',
+     '    try:\n        _require_admin(request)\n        return True\n    except HTTPException:\n        return False',
+     '    return True'),
+    ('C9 目录键对非 admin 回 []（把「看不到」与「平台没有」合并）',
+     'if _is_admin(request) else None)',
+     'if _is_admin(request) else [])'),
+    ('C10 审计把两张表合成一句',
+     '        bits.append(f"停用外部能力包 {len(out[\'disabled_skills\'])} 个")',
+     '        bits.append(f"停用工具 {len(out[\'disabled_skills\'])} 个")'),
+    ('C11 三组原子性破坏：能力包那组挪回自己的校验分支（各自落库）',
+     '        skill_keys = _parse_disabled_skills(req.disabled_skills)',
+     '        skill_keys = _parse_disabled_skills(req.disabled_skills)\n        from ..utils.tenant_store import get_tenant_store as _gs\n        _gs().update(tenant_id, mcp_ext={"disabled_skills": skill_keys})'),
+]
+
 JWT_SECRET = "test-secret-for-agent-config-tests-0123456789"
 TENANT = "default"
 

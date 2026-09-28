@@ -1230,3 +1230,132 @@ def test_a8b_pausing_a_waiting_task_is_a_signal_not_a_state_change(_api_user,
         "等待期点暂停不该改状态（它本来就是停着的）—— 改了就丢掉了「在等哪条采集」")
     assert st.control_of(tid) == "pause", (
         "信号没写进去 ⇒ 唤醒之后它不会在第一个检查点停下来")
+
+
+# ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
+# 快照读面那批的 A*（改的是 `agent/loop.py` 的**唤醒正文**）—— 判据在本文件故收在这里。
+# 🔴 A1 / A2 / A3 三条**打的是同一行**，语义各不相同（整支删掉 / 去掉 produced 守卫 /
+#    elif 改 if 让两支同时命中）⇒ 三条都必须各自留红，⛔ 别因为「锚点一样」就合并成一条：
+#    合并之后就只剩一条判据在守三类不同的坏法。
+MUTATIONS = [
+    ("A1 整支删掉（没落库那支）", "src/octoever/agent/loop.py",
+     '    elif state in ("success", "partial", "empty") and ref and d.get("produced"):',
+     "    elif False:",
+     "tests/test_agent_await_event.py::test_a13_an_unlanded_wake_note_points_at_the_snapshot_tool"),
+    ("A2 去掉 produced 守卫", "src/octoever/agent/loop.py",
+     '    elif state in ("success", "partial", "empty") and ref and d.get("produced"):',
+     '    elif state in ("success", "partial", "empty") and ref:',
+     "tests/test_agent_await_event.py::test_a13c_a_zero_produced_wake_note_never_invites_an_empty_snapshot"),
+    ("A3 elif 改成 if（两支同时命中）", "src/octoever/agent/loop.py",
+     '    elif state in ("success", "partial", "empty") and ref and d.get("produced"):',
+     '    if state in ("success", "partial", "empty") and ref and d.get("produced"):',
+     "tests/test_agent_await_event.py::test_a13b_a_landed_wake_note_never_says_the_data_was_not_landed"),
+    ("A4 不带 run_id（拼不出调用参数）", "src/octoever/agent/loop.py",
+     '                 f"可用 `crawl_run_snapshot` 读这一轮的明细（run_id={ref}）。")',
+     '                 "可用 `crawl_run_snapshot` 读这一轮的明细。")',
+     "tests/test_agent_await_event.py::test_a13_an_unlanded_wake_note_points_at_the_snapshot_tool"),
+
+    # ── 挂起唤醒那批（原 `/tmp/mut_await.py`，21 条）────────────────────────
+    # 收编时三处**必须**变，其余一字未改（见 `scripts/mutate.py` 的两条硬约束）：
+    #   ① 路径由 `L`/`A`/`R`/`T`/`RT` 这些模块级名字**展平**成裸仓内相对路径
+    #      （⛔ 本器按 AST 抠字面量，不 import 判据文件）；
+    #   ② red 原先是**截断的前缀**（旧驱动用 `in` 匹配，`test_a1_a_successful_await_tool`
+    #      其实全名是 `…_suspends_after_the_call`）⇒ 逐条展开成**完整 node**
+    #      （已用 `--collect-only` 核过：19 个前缀各自**唯一**命中一条）；
+    #   ③ M17 原是 `(名字, 复合, None, red)`—— 那个 `None` 是旧驱动的 `expect` 占位符，
+    #      本器认的是 `(名字, 复合, red)` ⇒ 去掉占位符。
+    # 🔴 M16/M17 是**成对的**：只动路由那层「指名道姓的拒绝」到不了放行（CAS 谓词还拦着）
+    #    ⇒ M17 必须两处同改，判据也只认 M17。⛔ 别把 M16 删了当成 M17 的重复。
+    ('M1 K3′挂起挪到 K1（调用发出前）', 'src/octoever/agent/loop.py', [
+        ('                if controllable:\n                    await _suspend_for_await(store, task_id, specs, round_rows)\n            else:\n',
+         '            else:\n'),
+        ('                    round_rows.append(row)\n                    steps.append(row)\n                for slot, tc in enumerate(acc.tool_calls):\n                    # ── K1：还没发出去的调用（零副作用，最该拦的其实是这里）──\n',
+         '                    round_rows.append(row)\n                    steps.append(row)\n                if controllable:\n                    await _suspend_for_await(store, task_id, specs, round_rows)\n                for slot, tc in enumerate(acc.tool_calls):\n                    # ── K1：还没发出去的调用（零副作用，最该拦的其实是这里）──\n'),
+     ], 'tests/test_agent_await_event.py::test_a1_a_successful_await_tool_suspends_after_the_call'),
+    ('M2 K3 那一步落成 interrupted（挂起点挪到结果拿到之前）', 'src/octoever/agent/loop.py', [
+        ('                    row["state"] = STEP_DONE\n                    row["out_final"] = out\n',
+         '                    row["state"] = STEP_INTERRUPTED\n                    row["out_final"] = out\n'),
+     ], 'tests/test_agent_await_event.py::test_a1_a_successful_await_tool_suspends_after_the_call'),
+    ('M3 快照里不存工具消息（那一步的结果文本丢了）', 'src/octoever/agent/loop.py', [
+        ('        "messages": messages_to_dict(messages),',
+         '        "messages": messages_to_dict([m for m in messages if m.type != "tool"]),'),
+     ], 'tests/test_agent_await_event.py::test_a2_waking_never_replays_the_non_replayable_call'),
+    ("M4 next_retry_at 判 is not None（'' 被当成有重试）", 'src/octoever/agent/awaiter.py', [
+        ('    if row.get("next_retry_at"):',
+         '    if row.get("next_retry_at") is not None:'),
+     ], 'tests/test_agent_await_event.py::test_a4b_a_failed_run_with_an_empty_retry_cell_is_terminal'),
+    ('M5 去掉 next_retry_at 守卫（error 一律算终局）', 'src/octoever/agent/awaiter.py', [
+        ('    if row.get("next_retry_at"):',
+         '    if False:'),
+     ], 'tests/test_agent_await_event.py::test_a4_a_run_that_will_retry_is_not_a_terminal'),
+    ('M6 把 paused 算进采集终局', 'src/octoever/agent/awaiter.py', [
+        ('_CRAWL_TERMINAL = frozenset({"success", "partial", "empty", "cancelled"})',
+         '_CRAWL_TERMINAL = frozenset({"success", "partial", "empty", "cancelled", "paused"})'),
+     ], 'tests/test_agent_await_event.py::test_a5_a_paused_crawl_run_is_not_a_terminal'),
+    ('M7 去掉 continuous 守卫', 'src/octoever/agent/awaiter.py', [
+        ('    if int(row.get("continuous") or 0):',
+         '    if False:'),
+     ], 'tests/test_agent_await_event.py::test_a6a_a_continuous_parent_row_never_wakes'),
+    ('M8 未知事件种类也当超期唤醒', 'src/octoever/agent/awaiter.py', [
+        ('        logger.warning(f"[agent] 未知的等待事件种类 {kind!r}（任务 {row.get(\'id\')}）")',
+         '        logger.warning(f"[agent] 未知的等待事件种类 {kind!r}（任务 {row.get(\'id\')}）")\n        return {"kind": kind, "ref": ref, "outcome": "unknown",\n                "reason": "", "detail": {}}'),
+     ], 'tests/test_agent_await_event.py::test_a11b_an_unknown_event_kind_never_wakes'),
+    ('M9 probe 回 None 当成终局/状态未知', 'src/octoever/agent/awaiter.py', [
+        ('    if row is None:\n        return None\n',
+         '    if row is None:\n        return {"kind": AWAIT_KIND_CRAWL_RUN, "ref": "", "outcome": "unknown",\n                "reason": "", "detail": {}}\n'),
+     ], 'tests/test_agent_await_event.py::test_a11_a_missing_probe_row_is_not_a_terminal'),
+    ('M10 超期那一档说成 success', 'src/octoever/agent/awaiter.py', [
+        ('        return {"kind": kind, "ref": ref, "outcome": "unknown",\n                "reason": "deadline", "detail": {}}',
+         '        return {"kind": kind, "ref": ref, "outcome": "success",\n                "reason": "deadline", "detail": {}}'),
+     ], 'tests/test_agent_await_event.py::test_a6b_an_expired_wait_wakes_with_an_explicit_unknown'),
+    ('M11 去掉收敛器的 per-row try', 'src/octoever/agent/awaiter.py', [
+        ('        except Exception as e:  # noqa: BLE001 —— 见 docstring：只影响这一条\n            logger.warning(f"[agent] 唤醒任务 {task_id} 时出错：{e}")\n',
+         '        except RuntimeError:\n            raise\n'),
+     ], 'tests/test_agent_await_event.py::test_a9d_one_bad_row_does_not_stop_the_others'),
+    ('M12 去掉 _ctx 里查角色失败的那层兜底', 'src/octoever/agent/awaiter.py', [
+        ('    try:\n        # ⚠️ **`to_thread` 不是洁癖**：`role_of` 由组装根注入，实现是**同步的库读**\n        # （`auth/user_store.py::UserStore.get`）。直接在协程里调 = 在事件循环上做\n        # 阻塞 I/O，而这条扫描**每条等待中的任务都要查一次**；探测那一路\n        # （`decide_outcome`）已经这么做了，两边保持同一个口径。\n        role = str(await asyncio.to_thread(role_of, tenant_id, username) or "")\n    except Exception as e:  # noqa: BLE001 —— 查不到角色不该让任务永远醒不过来\n        logger.warning(f"[agent] 唤醒时查角色失败（{tenant_id}/{username}）：{e}")\n        role = ""\n',
+         '    role = str(await asyncio.to_thread(role_of, tenant_id, username) or "")\n'),
+     ], 'tests/test_agent_await_event.py::test_a9c_a_role_lookup_failure_still_wakes_with_the_lowest_privilege'),
+    ('M13 收敛器只算 outcome、不真的起执行体', 'src/octoever/agent/awaiter.py', [
+        ('            res = await wake_fn(job, task_id, lambda _e: None,\n                                outcome=outcome, lock=lock_fn)\n',
+         '            res = "started"\n'),
+     ], 'tests/test_agent_await_event.py::test_a9b_the_converger_wakes_through_the_real_entry_point'),
+    ('M14 等待期的 stop 不算「当场落终态」那一档', 'src/octoever/agent/task_store.py', [
+        ('                    STATUS_PAUSED, STATUS_WAITING_HUMAN, STATUS_WAITING_EVENT):',
+         '                    STATUS_PAUSED, STATUS_WAITING_HUMAN):'),
+     ], 'tests/test_agent_await_event.py::test_a7_stopping_a_waiting_task_lands_failed_on_the_spot'),
+    ('M15 claim_awaited 去掉状态谓词', 'src/octoever/agent/task_store.py', [
+        ('                        TaskModel.status == STATUS_WAITING_EVENT)',
+         '                        TaskModel.id.isnot(None))'),
+     ], 'tests/test_agent_await_event.py::test_a9_only_one_converger_wins_the_wake'),
+    ('M16 /resume 在 waiting_event 上不做指名道姓的拒绝（只打红文案）', 'src/octoever/api/routes_agent.py', [
+        ('    if row.get("status") == STATUS_WAITING_EVENT:',
+         '    if False:'),
+     ], 'tests/test_agent_await_event.py::test_a8_resume_on_a_waiting_task_is_409_in_plain_words'),
+    ('M17 /resume 在 waiting_event 上**放行**（去掉 ① + 换掉 ②）', [
+        ('src/octoever/api/routes_agent.py', [
+            ('    if row.get("status") == STATUS_WAITING_EVENT:',
+             '    if False:'),
+        ]),
+        ('src/octoever/agent/runner.py', [
+            ('        claim=lambda tid, owner: job.store.claim_resume(tid, owner=owner))',
+             '        claim=lambda tid, owner: job.store.claim_awaited(tid, owner=owner))'),
+        ]),
+     ], 'tests/test_agent_await_event.py::test_a8_resume_on_a_waiting_task_is_409_in_plain_words'),
+    ('M18 把 waiting_event 那一档并进 paused', 'src/octoever/agent/runner.py', [
+        ('            status, note = (STATUS_WAITING_EVENT,',
+         '            status, note = (STATUS_PAUSED,'),
+     ], 'tests/test_agent_await_event.py::test_a10_the_await_branch_writes_waiting_event_not_paused'),
+    ('M19 空 ref 也挂起', 'src/octoever/agent/loop.py', [
+        ('    if not ref:\n        return "", ""\n    return spec.awaits_event, ref\n',
+         '    return spec.awaits_event, ref\n'),
+     ], 'tests/test_agent_await_event.py::test_a1b_a_tool_that_cannot_produce_a_ref_does_not_suspend'),
+    ('M20 挂起判据绕过注册表、按正文现猜', 'src/octoever/agent/loop.py', [
+        ('    for row in round_rows:\n        kind, ref = _await_ref_of(specs, row)\n        if not kind:\n            continue\n',
+         '    for row in round_rows:\n        kind, ref = AWAIT_KIND_CRAWL_RUN, str(row.get("out_final") or "")\n        if not ref:\n            continue\n'),
+     ], 'tests/test_agent_await_event.py::test_a1c_an_ordinary_tool_never_suspends'),
+    ('M21 超期那一档说成「已完成」注入正文', 'src/octoever/agent/loop.py', [
+        ('    if state == "success":',
+         '    if state in ("success", "unknown"):'),
+     ], 'tests/test_agent_await_event.py::test_a2b_an_expired_wait_says_unknown_and_never_done'),
+]

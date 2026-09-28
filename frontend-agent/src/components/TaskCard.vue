@@ -95,6 +95,88 @@
       </button>
       <span v-if="task.iters" class="tk-dim" style="margin-left:auto">{{ task.iters }} 轮</span>
     </div>
+
+    <!-- 🆕 按**任务**维度回放轨迹（`docs/agent-task-trace-replay-design.md` §3）。
+         🔴 **只在「任务」屏渲染**（`showTrace`，默认关）：轨迹是**任务**的属性，
+         而对话屏右栏已经有一份 `TracePanel` —— 同一个屏上摆两份同源数据，
+         第二次改必然只改一处（本仓既有教训）。
+
+         ⚠️ **展开时才取数**（`@toggle`）：任务屏最多列 100 张卡（服务端
+         `MAX_LIST_TASKS`），一屏预取 = 打开这一屏就打 100 个请求，而其中绝大多数
+         没人看。收起态因此**什么数字都不显示** —— 显示「N 轮」就必须先取数，
+         那一取就是 100 个请求。
+
+         ⚠️ 它排在 `.tk-actions` **之后**：上面那排按钮是这一屏的行动点，
+         不能让一块复盘用的折叠区把按钮推下去。 -->
+    <details v-if="showTrace" class="tk-trace" @toggle="onTraceToggle">
+      <summary>
+        <span class="tk-tr-t">轨迹</span>
+        <!-- 收起态（`trace === null`）**什么数字都不显示** —— 理由见上面那段：
+             要显示「N 轮」就得先取数，而一屏 100 张卡就是 100 个请求。
+             ⚠️ 「读取失败」是**唯一**在收起态就能看见的坏消息（否则用户不会去展开它）。 -->
+        <span v-if="traceErr" class="tk-tr-bad">读取失败</span>
+        <span v-else-if="trace" class="tk-tr-n">{{ trace.turns.length }} 轮</span>
+      </summary>
+
+      <div v-if="traceErr" class="tk-note err">{{ traceErr }}</div>
+      <div v-else-if="!trace" class="tk-dim">正在读取…</div>
+      <template v-else>
+        <!-- 空态：⛔ 不留白。`turns` 与快照**都**空是 §4-1 登记过的一条**已知**路径
+             （被终止 / 触顶 / 模型故障的任务不落轮次行），不是异常。 -->
+        <div v-if="!trace.turns.length && !snapshot" class="tk-dim">
+          这个任务没有留下轨迹。
+        </div>
+
+        <div v-for="(t, i) in trace.turns" :key="t.id || i" class="tk-tr-turn">
+          <div class="tk-tr-q">
+            <span class="tk-tr-no">第 {{ i + 1 }} 轮</span>
+            {{ brief(t.question, 60) || '（没有问句）' }}
+          </div>
+          <!-- 🔴 「未得出结论」必须显形（触顶 / 超时 / 模型故障 / 空答案四档，服务端
+               `agent/stats.py` 是分桶的权威处，这里**原文照摆**、不重做口径）。
+               漏了它，一个撞到轮次上限的任务在这块里看起来与正常跑完的一模一样 ——
+               而"没得出答案"恰是复盘时第一个要看的事。 -->
+          <div v-if="t.unfinished" class="tk-tr-why">{{ t.unfinished }}</div>
+          <div v-if="t.answer" class="tk-tr-a">{{ brief(t.answer, 140) }}</div>
+          <div v-if="!t.trace.length" class="tk-dim">这一轮没有调用工具。</div>
+          <!-- 逐条调用：**与 `TracePanel` 同一份口径** —— 同一个 `secs()`
+               （`lib/duration.js`，⛔ 别在这里就地写 `toFixed`）、同一条判失败的方式
+               （只有**显式** `ok === false` 才算失败）。视觉另起一份 `.tk-tr-*`：
+               那套 `.tp-*` 规则全挂在 `.trace-panel`（380px 定宽 + 左边框 + 自滚动）
+               下面，搬进来会把一张卡撑成一个面板。 -->
+          <div v-for="(r, j) in t.trace" :key="j" class="tk-tr-call" :class="{ fail: r.ok === false }">
+            <span class="tk-tr-dot"></span>
+            <code>{{ r.tool }}</code>
+            <span class="tk-tr-ms">{{ secs(r.elapsed_ms) }}</span>
+            <div v-if="r.summary" class="tk-tr-sum">{{ r.summary }}</div>
+          </div>
+        </div>
+
+        <!-- 🔴 快照**另起一段**，⛔ 不许并进上面的轮次里当成一条时间线：
+             它是「中断那一刻」的样子，而一个「暂停过 → 恢复 → 跑完」的任务，
+             库里留的仍是**恢复前**那一份（只有 `stop` 那条路会清掉它）
+             ⇒ 混排会让它看起来像"最后那几步"，而它其实是中间的旧状态。 -->
+        <div v-if="snapshot" class="tk-tr-snap">
+          <div class="tk-tr-snap-h">中断时的快照</div>
+          <div class="tk-dim">
+            这是<strong>中断那一刻</strong>的步级状态，<strong>不是</strong>任务的最终轨迹：
+            它说得出一件事<strong>没做完</strong>（下面是没跑完的那几步），
+            而上面的轮次只记成功返回的调用。
+            <template v-if="snapshot.created_at">中断时间：{{ snapshot.created_at }}。</template>
+          </div>
+          <div v-if="!snapshot.steps.length" class="tk-dim">快照里没有步级记录。</div>
+          <div v-for="(s, i) in snapshot.steps" :key="i" class="tk-tr-call"
+               :class="{ fail: s.ok === false }">
+            <span class="tk-tr-dot"></span>
+            <code>{{ s.tool || '(未知工具)' }}</code>
+            <!-- 六档 `state` 的原文照摆（⛔ 不在前端翻译成中文再映射 —
+                 服务端 `loop.py` 就是这套词，多一份映射就多一处会漂的东西）。 -->
+            <span class="tk-tr-state">{{ s.state }}</span>
+            <span class="tk-tr-ms">{{ secs(s.elapsed_ms) }}</span>
+          </div>
+        </div>
+      </template>
+    </details>
   </div>
 </template>
 
@@ -102,6 +184,7 @@
 import { ref, computed } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
+import { secs } from '../lib/duration.js'
 
 const props = defineProps({
   //: `GET /agent/tasks[/{id}]` 回的那一行（+ 可选的 `pending_decisions`）。
@@ -109,6 +192,13 @@ const props = defineProps({
   //: 对话气泡里用的紧凑版（去掉问题原文与轮次脚注）。
   dense: { type: Boolean, default: false },
   showQuestion: { type: Boolean, default: true },
+  /*: 🆕 要不要渲染「轨迹」折叠区。**默认关**，只有任务屏（`TasksView`）打它。
+   *
+   *  ⛔ 别把它改成默认开：这条按任务串起逐轮轨迹的读面是**任务**的属性
+   *  （`docs/agent-task-trace-replay-design.md` §3 的第一个字就是「落点是任务屏」），
+   *  而对话屏右栏的 `TracePanel` 已经把**本线程**的同一批数据摆在那里了 ——
+   *  同一个屏上两份同源数据是两份口径，第二次改必然只改一处。 */
+  showTrace: { type: Boolean, default: false },
 })
 const emit = defineEmits(['changed'])
 const app = useAppStore()
@@ -172,6 +262,57 @@ const can = computed(() => {
 
 /** 等待采集期（模板里那段说明用它）。 */
 const waiting = computed(() => props.task.status === 'waiting_event')
+
+/* ── 🆕 轨迹回放（只在 `showTrace` 时渲染）────────────────────────────── */
+
+/*: `GET /agent/tasks/{id}/trace` 的响应体；`null` = **还没取过**。
+    ⚠️ 三态必须分开：`null`（没取）/ 取到了 / `traceErr` 非空。
+    把"还没取"渲染成空态，用户展开后看到的是「这个任务没有留下轨迹」——
+    而那是一句**假话**（他还没取呢），且他无从分辨。 */
+const trace = ref(null)
+const traceErr = ref('')
+
+/** 快照（`null` 时整段不渲染）。模板里三处用它，抽出来免得三处各写一遍 `trace &&`。 */
+const snapshot = computed(() => (trace.value && trace.value.interrupted_snapshot) || null)
+
+/* 🔴 **`@toggle` 是懒取的唯一钩子，且必须带 `opened` 判断**：
+   `<details>` 的 `toggle` 事件**收起时也会触发**（它报的是"状态变了"，
+   `e.target.open` 才是新状态）。不判它 ⇒ 收起一次就再取一次接口，
+   而这块的值一次就够（轨迹是**已发生事实**的回放，不会变）。 */
+function onTraceToggle(e) {
+  if (!e || !e.target || !e.target.open) return
+  // 🔴 只挡「**取成功过**」这一档（⛔ 不是 `|| traceErr`）：失败后再展开一次就是
+  //   用户发起的重试，而这条读面没有别的重试入口。挡上它 = 一次网络抖动之后
+  //   这一块到刷新页面为止**永远是「读取失败」**。
+  if (trace.value) return
+  loadTrace()
+}
+
+/** ⚠️ 失败就地把话说清楚（复用 `failMsg` —— 它给的 404 那句话正是这一档要说的：
+    任务已不在你的范围内），⛔ 不弹 toast（本仓口径：失败类提示就地，见 §3.1）。 */
+async function loadTrace() {
+  trace.value = null
+  traceErr.value = ''
+  try {
+    trace.value = await app.getTaskTrace(props.task.id)
+  } catch (err) {
+    traceErr.value = failMsg(err)
+  }
+}
+
+/** 问答原文的**摘要**（截断 + 一个省略号）。
+ *
+ *  🔴 折行在这里不可行：一张任务卡里塞两段完整问答，卡片会长到把「批准」按钮
+ *  挤出视野。摘要是**有损**的，所以必须留下"这里还有下文"的痕迹 ——
+ *  ⛔ 别省掉那个 `…`：截得干干净净的句子读起来像**说完了**。
+ *
+ *  ⚠️ 按**字符**截（⛔ 不是 `slice` 前的字节数）：JS 的字符串下标就是 UTF-16 码元，
+ *  中文一个字一个下标，这里够用。真要用 `Intl.Segmenter` 处理组合字/emoji 是
+ *  over-kill —— 摘要本来就不求精确。 */
+function brief(s, n) {
+  const t = String(s || '').replace(/\s+/g, ' ').trim()
+  return t.length > n ? t.slice(0, n) + '…' : t
+}
 
 function argsText(d) {
   try { return JSON.stringify(d.args || {}, null, 2) } catch (e) { return String(d.args) }

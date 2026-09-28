@@ -1220,3 +1220,19 @@ def test_boundary_test_can_actually_fail(tmp_path):
     bad = tmp_path / "bad.py"
     bad.write_text("from ..crawl.runner import launch_run\n", encoding="utf-8")
     assert _violations(bad), "越界 import 没被检测出来 —— 边界测试是空的"
+
+
+# ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
+# 快照读面那批里**判据在本文件**的两条（其余 T* 在 `test_agent_loopback.py`）：
+# 装置按「判据文件」分批跑，所以放哪儿由 red 决定，不由被测文件决定。
+# 两条都改 `agent/tools.py`：一条漏登记超时旋钮，一条漏进 `build_tools` 的 crawl 桶 ——
+# 后者正是「新工具加了、却永远装配不上」那类静默故障的判据。
+MUTATIONS = [
+    ("T14 忘了登记 TOOL_TIMEOUT_SETTING", "src/octoever/agent/tools.py",
+     '    "crawl_run_snapshot": "agent_tool_loopback_outer_timeout",\n', "",
+     "tests/test_agent_tools.py::test_timeout_table_covers_every_registered_builtin"),
+    ("T15 忘了加进 build_tools 的 crawl 桶", "src/octoever/agent/tools.py",
+     "        specs += [SOURCES_LIST, CRAWL_QUOTA, CRAWL_RUN, CRAWL_RUN_SNAPSHOT]",
+     "        specs += [SOURCES_LIST, CRAWL_QUOTA, CRAWL_RUN]",
+     "tests/test_agent_tools.py::test_tools_follow_enabled_modules"),
+]

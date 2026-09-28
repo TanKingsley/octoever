@@ -719,7 +719,11 @@ async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
     if signal.hit:
         # 🔴 **三档，不是两档**（挂起的第三种来源见 `control.KIND_APPROVAL`）：
         #
-        # · `stop`  —— `failed`，**没有断点可恢复**（`stop` 不落快照）。
+        # · `stop`  —— `failed`，**没有断点可恢复**。⚠️ 注意「没有断点可恢复」的**实现方式**：
+        #   循环层**照样落**快照（`loop.py` 的 `except control._Paused` 不按 `p.kind` 分叉），
+        #   是**任务层**在这一支里把它清掉的（见下面 `clear_checkpoint`）。
+        #   ⛔ 旧注释写的是「`stop` 不落快照」—— 那是**假的**，实测见
+        #   `test_a_real_stop_leaves_no_checkpoint_end_to_end`。
         # · 人工确认 —— `waiting_human`，断点在，等一个决定。
         # · 其余（`pause`）—— `paused`，断点在，等用户点恢复。
         #
@@ -763,8 +767,9 @@ async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
             #   （执行体在场、`out` 刚拿到），而且「失败了」比「成功了」更值得说一句。
             #   （见 `docs/agent-await-event-design.md` §6.4 那张表。）
             # · 人工确认（`waiting_human`）—— **不是终局**，但它是一次「要你点头」的
-            #   邀请，正是站内收件箱存在的理由之一。⚠️ 它只出**站内行**：站外推送那
-            #   一半被 `alerts/task_notice.py::_PUSH_STATUSES` 挡着（⛔ 别只改一边）。
+            #   邀请，正是站内收件箱存在的理由之一。⚠️ 它**两半都出**（站内行 + 站外推送，
+            #   后者 2026-09-28 拍板加上）：这一档时效性最强，用户不在场时不推就等于
+            #   任务卡死而他永远不知道。判据仍在 `alerts/task_notice.py::_stale`。
             #   `ref=signal.ref` = 那条待决行主键 ⇒ 同一任务**第二次**请求确认才不会被
             #   幂等键吃掉（见 `alerts/inbox.py::dedupe_key_of`）。
             #
@@ -772,6 +777,24 @@ async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
             #    的 b6 钉着）：两者后面都还有动作，用户也马上要按按钮 —— 给它们发
             #    「你可以去看了」是把人叫到一个其实还没结束的任务上。
             if stopped:
+                # 🔴 **终止 ⇒ 清掉循环层刚落的那份快照。**
+                #
+                # 循环层**有意不与任务层分叉**：它不知道「留不留」的策略
+                # （`loop._save_checkpoint` 的三种中断一视同仁），策略在任务层 ——
+                # 于是「`stop` 没有断点可恢复」这句话必须**由这里兑现**。
+                # 少了这一步的后果**不是报错、也不是界面异常**，而是：
+                # ① `resume` 端点会看到一个有断点的 `failed` 任务；
+                # ② 🆕 「按任务维度回放」（`GET /tasks/{id}/trace`）会给一个**已终止**
+                #    的任务回吐一份 `interrupted_snapshot` —— 端点在替一个矛盾作证
+                #    （`runner` 明说终止没有断点可恢复）。这一条是**实测**的：
+                #    `test_a_real_stop_leaves_no_checkpoint_end_to_end`。
+                #
+                # ⚠️ **只在这一支清**，⛔ 别顺手提到 `_emit_terminal` 顶部：
+                # `has_checkpoint` 还被 `reconcile_on_startup` 与 `mark_stranded`
+                # 用来判 `paused` / `failed` ⇒ 提前清会把**真的可恢复**的任务
+                # 在对账时误判成残留。
+                # ⚠️ `clear_checkpoint` 自己 fail-quiet（删不掉只记 warning）⇒ 这里不必再包。
+                await asyncio.to_thread(job.store.clear_checkpoint, task_id)
                 await _notify_terminal(job, task_id, status)
             elif signal.kind == control.KIND_APPROVAL:
                 await _notify_terminal(job, task_id, status, ref=signal.ref)

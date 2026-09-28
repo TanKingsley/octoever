@@ -90,10 +90,13 @@ jobs:
             exit 1
           }
 
-  # 智能调度 SPA：与前一个 job 同形（构建 + 产物一致性）。
-  # ⚠️ 本工程**没有** eslint / vitest（crawl 那两个脚本 frontend-agent 里没有），
-  # 所以这里不写 `npm run lint` / `npm run test` —— 写了就是 `command not found` 直接红。
-  # 要加，先把脚本和配置做出来；**别用 `|| true` 糊过去**，那是把闸门变成装饰。
+  # 智能调度 SPA：与前一个 job 同形（结构检查 + 构建 + 产物一致性）。
+  # ⚠️ 本工程**没有** eslint / vitest，所以这里不写 `npm run lint` —— 写了就是
+  # `command not found` 直接红。要加，先把脚本和配置做出来；**别用 `|| true` 糊过去**，
+  # 那是把闸门变成装饰。
+  # ✅ `npm run test` = `node checks/run_all.js`（110 条结构断言），**不是**单元测试 ——
+  # 这个工程至今仍没有测试运行器。它断的是「这一段在不在、选择器对不对、产物里带没带」，
+  # 依据是 `checks/README.md`。
   frontend-agent:
     runs-on: ubuntu-latest
     defaults:
@@ -109,6 +112,10 @@ jobs:
           cache-dependency-path: frontend-agent/package-lock.json
       - name: Install dependencies
         run: npm ci
+      # 🔴 必须在 Build **之前**：它断的是**源码**结构，与产物无关；放前面失败得更快。
+      # 只读仓库文件，不写任何东西 ⇒ 不会污染下面那条 dist 一致性闸门。
+      - name: Structural checks (checks/)
+        run: npm run test
       - name: Build
         run: npm run build
       - name: Verify committed dist is up-to-date

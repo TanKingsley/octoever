@@ -1554,6 +1554,11 @@ class TestDelivery(TestRoutes):
         原先前端写死一句「（可能产出为空）」—— 产出 144 行而快照写失败时那句猜的正好是反的
         （run 210：正文 148MB 撞穿 MySQL max_allowed_packet，`record_snapshot` 把异常降级成
         WARNING 不冒泡，于是 run 行看着成功、界面只说「可能产出为空」）。
+
+        🔴 第三档改过一次（本批）：原先只提「正文过大」一条原因 + 无条件说「日志里有 WARNING」
+        + 一律建议「可重跑本任务」。三处在老 run 上都会指错：TTL 清理那条路**没有 WARNING**、
+        已落库时重跑只是白花配额 ⇒ 见 ③a/③b/③c 三条。（该函数由 `delivery` 与快照端点
+        **共用**，所以两处的断言也都要跟上：见 `test_快照端点...`。）
         """
         self._users()
         c = self._client()
@@ -1570,14 +1575,40 @@ class TestDelivery(TestRoutes):
         assert r0["retained"] is None
         assert "产出 0 行" in r0["retained_missing"]
 
-        # ③ 有产出却查不到快照 → 点破是**快照没写进去**，并把行数报出来（不是「可能产出为空」）
+        # ③ 有产出却查不到快照 → 点破是**快照没留下来**，并把行数报出来（不是「可能产出为空」）
         rid1 = start_run("default", "cs_y", "大源", "manual")
         finish_run(rid1, status="success", fetched=3, produced=144)
         r1 = c.get(f"/api/v1/crawl/tasks/{rid1}/delivery", headers=hv).json()
         assert r1["retained"] is None and r1["produced"] == 144
         assert "144" in r1["retained_missing"]
-        assert "留存快照未写入" in r1["retained_missing"]
+        assert "留存快照查不到" in r1["retained_missing"]
         assert "产出为空" not in r1["retained_missing"]
+
+        # ③a 第三档**两个候选原因都要给**，⛔ 不许只留「正文过大」一条：
+        #     快照 TTL 默认 7 天、`cleanup_expired_versions` 删得**无痕**（只在 INFO 留一行），
+        #     老 run 上真实原因常是这一条 ⇒ 只说写失败 = 把人指向一个**不存在的 WARNING**。
+        assert "max_allowed_packet" in r1["retained_missing"], r1["retained_missing"]
+        assert "保留期" in r1["retained_missing"] and "7 天" in r1["retained_missing"], \
+            r1["retained_missing"]
+        assert "删得无痕、不留 WARNING" in r1["retained_missing"], \
+            "过期那条路没有 WARNING —— 这半句就是用来挡住「日志里有 WARNING」被当成无条件成立的"
+
+        # ③b 未落库 ⇒ 可以重跑（那是拿到数据的唯一路子）
+        assert "可以重跑本任务" in r1["retained_missing"], r1["retained_missing"]
+        assert "sql_query" not in r1["retained_missing"], "未落库时不该指向查表"
+
+        # ③c 🔴 已落库 ⇒ ⛔ 不许再提「重跑」，要指向 `sql_query`：
+        #     重跑只是再花一次**不可撤销**的配额，而内容本来就在表里。
+        rid1b = start_run("default", "cs_y2", "大源已落库", "manual")
+        finish_run(rid1b, status="success", fetched=3, produced=144,
+                   target_table="crawl_news")
+        r1b = c.get(f"/api/v1/crawl/tasks/{rid1b}/delivery", headers=hv).json()
+        assert r1b["retained"] is None and r1b["landed"] is True
+        assert "已落库" in r1b["retained_missing"] and "crawl_news" in r1b["retained_missing"], \
+            r1b["retained_missing"]
+        assert "sql_query" in r1b["retained_missing"], r1b["retained_missing"]
+        assert "⛔ 不要为此重跑本任务" in r1b["retained_missing"], \
+            f"已落库却仍建议重跑：{r1b['retained_missing']}"
 
         # ④ 还在跑 → 快照本来就还没写，不能说成失败
         rid2 = start_run("default", "cs_w", "在跑源", "manual")   # 保持 running
@@ -1989,7 +2020,10 @@ class TestSnapshotRead(TestRoutes):
 
         🔴 为什么不是 404：原因要按**事实**下发，调用方（agent 工具）才有话可转述。
         404 只留给"这条 run 不存在 / 不是本空间"—— 那是**另一件事**。
-        ⚠️ 变异：改成 404 ⇒ 三条断言全红。
+        ⚠️ 变异：① 改成 404 ⇒ 前几条断言全红；② `_no_retained_reason` 第三档里
+        `if run.get("target_table"):` 改成 `if False:`（已落库也邀请重跑）⇒ ③b 红；
+        ③ 删掉 `head` 里「保留期…删得无痕、不留 WARNING」那半句 ⇒ ③ 红；
+        ④ 让快照端点自己写一句 reason（不再共用 `_no_retained_reason`）⇒ ③ 的逐字同源红。
         """
         self._users()
         c = self._client()
@@ -2009,12 +2043,27 @@ class TestSnapshotRead(TestRoutes):
         b1 = c.get(f"/api/v1/crawl/tasks/{rid0}/snapshot", headers=h).json()
         assert b1["available"] is False and "产出 0 行" in b1["reason"]
 
-        # ③ 有产出却没写成（快照写失败被降级成 WARNING，run 行看着成功）
+        # ③ 有产出却查不到快照。🔴 这一档**列两个候选原因**（写失败 / 已过保留期被清理），
+        #    因为本端点没有「这轮曾经存在过快照」这个事实，靠 finished_at 反推也不成立。
         rid1 = start_run("default", "cs_s3", "大源", "manual")
         finish_run(rid1, status="success", fetched=3, produced=144)
         b2 = c.get(f"/api/v1/crawl/tasks/{rid1}/snapshot", headers=h).json()
         assert b2["available"] is False and b2["produced"] == 144
-        assert "留存快照未写入" in b2["reason"]
+        assert "留存快照查不到" in b2["reason"]
+        assert "max_allowed_packet" in b2["reason"] and "保留期" in b2["reason"], \
+            f"两个候选原因缺一（只提写失败会把老 run 指向一个不存在的 WARNING）：{b2['reason']}"
+        # 「逐字同源」不是修辞 —— 这条钉住**两个端点共用同一个 `_no_retained_reason`**
+        # （任一侧被改写成自己的一句话 ⇒ 红）。
+        d2 = c.get(f"/api/v1/crawl/tasks/{rid1}/delivery", headers=h).json()
+        assert b2["reason"] == d2["retained_missing"], (b2["reason"], d2["retained_missing"])
+
+        # ③b 🔴 已落库 ⇒ ⛔ 不许邀请重跑（重跑只白花一次不可撤销的配额），要指向查表
+        ridL = start_run("default", "cs_s4", "已落库源", "manual")
+        finish_run(ridL, status="success", fetched=3, produced=144, target_table="crawl_news")
+        b3 = c.get(f"/api/v1/crawl/tasks/{ridL}/snapshot", headers=h).json()
+        assert b3["available"] is False and b3["target_table"] == "crawl_news"
+        assert "已落库" in b3["reason"] and "sql_query" in b3["reason"], b3["reason"]
+        assert "可以重跑本任务" not in b3["reason"], f"已落库却邀请重跑：{b3['reason']}"
 
         # ④ 不存在的 run ⇒ 这一条才是 404
         assert c.get("/api/v1/crawl/tasks/999999/snapshot", headers=h).status_code == 404
@@ -2115,3 +2164,63 @@ class TestSnapshotRead(TestRoutes):
         for user in ("runs_vw", "runs_ed"):
             h = {"Authorization": f"Bearer {self._token(user)}"}
             assert c.get(f"/api/v1/crawl/tasks/{rid}/snapshot", headers=h).status_code == 200
+
+
+# ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
+# 快照读面那批（原先散在 `/tmp/mut_snapshot.py`）。E* 改的是**端点**（`crawl/routes.py`），
+# 判据却是本文件里的两个类 —— 装置按「判据文件」分批跑，所以 E* 放这里、T* 在
+# `test_agent_loopback.py` / `test_agent_tools.py`、A* 在 `test_agent_await_event.py`。
+#
+# 🔴 **red 展平成完整 node 串**（原稿是 `f"{E}::test_…"`，E 带类名 ⇒ 展平时**别丢类名**；
+# 丢了会跑不起来、或落到「红了但不是这条」）。
+# 🔴 **E11 / E12 是收编时新加的**，钉的是本批刚改的 `_no_retained_reason` 第三档
+# （见 `TestDelivery::test_retained_missing_reason_is_not_a_guess` 的 ③a 与
+# `TestSnapshotRead::test_没有快照时给原因而不是404` 的 ③b）。
+MUTATIONS = [
+    ("E1 忽略 offset（永远回第一页）", "src/octoever/crawl/routes.py",
+     "    for row in rows[offset:offset + limit]:", "    for row in rows[:limit]:",
+     "tests/test_crawl_runs.py::TestSnapshotRead::test_分页与列集稳定"),
+    ("E2 不做逐格截断", "src/octoever/crawl/routes.py",
+     "            if isinstance(v, str) and len(v) > _SNAPSHOT_CELL_MAX:",
+     "            if False:",
+     "tests/test_crawl_runs.py::TestSnapshotRead::test_长正文被截断且如实报数"),
+    ("E3 没有快照时改成 404", "src/octoever/crawl/routes.py",
+     "    total = len(rows)\n",
+     "    if not version_id:\n        raise HTTPException(status_code=404, detail='无快照')\n    total = len(rows)\n",
+     "tests/test_crawl_runs.py::TestSnapshotRead::test_没有快照时给原因而不是404"),
+    ("E4 不按租户取 run（固定取别家）", "src/octoever/crawl/routes.py",
+     "    run = _get_run(tenant, run_id)\n    if run is None:\n        raise HTTPException(status_code=404, detail=\"任务不存在\")\n    from .versioning import (all_snapshots_for_task, latest_snapshot_for_task,\n                             merge_rows_by_ref)",
+     "    run = _get_run('other_space', run_id) or _get_run(tenant, run_id)\n    if run is None:\n        raise HTTPException(status_code=404, detail=\"任务不存在\")\n    from .versioning import (all_snapshots_for_task, latest_snapshot_for_task,\n                             merge_rows_by_ref)",
+     "tests/test_crawl_runs.py::TestSnapshotRead::test_跨空间不可读"),
+    ("E5 不做持续任务累计合并", "src/octoever/crawl/routes.py",
+     "    limit = max(1, min(int(limit or 0), _SNAPSHOT_PAGE_MAX))\n    offset = max(0, int(offset or 0))\n\n    cumulative = bool(run.get(\"continuous\")) and not bool(run.get(\"target_table\"))",
+     "    limit = max(1, min(int(limit or 0), _SNAPSHOT_PAGE_MAX))\n    offset = max(0, int(offset or 0))\n\n    cumulative = False",
+     "tests/test_crawl_runs.py::TestSnapshotRead::test_持续任务未落库合并各轮"),
+    ("E6 不剥内部键 `_crawled_at` / id", "src/octoever/crawl/routes.py",
+     '            if str(k).startswith("_") or k == "id":',
+     "            if False:",
+     "tests/test_crawl_runs.py::TestSnapshotRead::test_分页与列集稳定"),
+    ("E7 列集按当前页算（不是整份）", "src/octoever/crawl/routes.py",
+     '        "columns": _snapshot_columns_of(rows),',
+     '        "columns": _snapshot_columns_of(rows[offset:offset + limit]),',
+     "tests/test_crawl_runs.py::TestSnapshotRead::test_分页与列集稳定"),
+    ("E8 密文格恒数 0", "src/octoever/crawl/routes.py",
+     "        cipher_cells = sum(", "        cipher_cells = 0 * sum(",
+     "tests/test_crawl_runs.py::TestSnapshotRead::test_解不开的密文格如实计数"),
+    ("E9 available 按有没有行判（脏数据被说成读不到）", "src/octoever/crawl/routes.py",
+     '        "available": bool(version_id),', '        "available": bool(rows),',
+     "tests/test_crawl_runs.py::TestSnapshotRead::test_空data的快照行是防御性路径不是正常态"),
+    ("E10 持续任务已落库时不报 continuous", "src/octoever/crawl/routes.py",
+     '        "continuous": bool(run.get("continuous")),', '        "continuous": False,',
+     "tests/test_crawl_runs.py::TestSnapshotRead::test_落库的持续任务只给最近一轮且如实标注"),
+    # 🆕 E11：第三档的**已落库分叉**被拆掉 ⇒ 已落库也邀请重跑（白花一次不可撤销的配额）
+    ("E11 已落库那支被拆掉（仍邀请重跑）", "src/octoever/crawl/routes.py",
+     '    if run.get("target_table"):\n        return (f"{head}本轮数据**已落库**到',
+     '    if False:\n        return (f"{head}本轮数据**已落库**到',
+     "tests/test_crawl_runs.py::TestSnapshotRead::test_没有快照时给原因而不是404"),
+    # 🆕 E12：只留「写失败 / 正文过大」一条候选 ⇒ 老 run 被指向一个**不存在的 WARNING**
+    ("E12 第三档只留「写失败」一个候选原因", "src/octoever/crawl/routes.py",
+     "，也可能已过保留期被清理（默认保留 7 天，删得无痕、不留 WARNING）。",
+     "。",
+     "tests/test_crawl_runs.py::TestDelivery::test_retained_missing_reason_is_not_a_guess"),
+]

@@ -224,11 +224,17 @@ async def _flush() -> int:
 # ── 第 3 层用的假 Job / 假 store（`_emit_terminal` 的最小前提）──────
 
 class _TerminalStore:
-    """`_emit_terminal` 只碰这两件事：落终态、读通知行。"""
+    """`_emit_terminal` 会碰的三件事：落终态、读通知行、**`stop` 那一支清断点**。
+
+    ⚠️ `clear_checkpoint` 是后加的（`stop` 的孤儿快照，设计稿 §5）——
+    它**只在 `stop` 那一支**被调到（`runner.py:797`）。⛔ 别因为「大多数用例不走那一支」
+    就不实现它：`AttributeError` 会以「用例红」的形式出现，而**读起来像是通知的问题**。
+    """
 
     def __init__(self, row: dict | None = None):
         self.row = row
         self.finished: list[dict] = []
+        self.cleared: list[str] = []
 
     def finish(self, task_id: str, **kw) -> bool:
         self.finished.append({"task_id": task_id, **kw})
@@ -236,6 +242,10 @@ class _TerminalStore:
 
     def notice_row(self, task_id: str) -> dict | None:
         return dict(self.row) if self.row else None
+
+    def clear_checkpoint(self, task_id: str) -> bool:
+        self.cleared.append(task_id)
+        return True
 
 
 class _EmitJob:
@@ -495,8 +505,8 @@ async def test_b6_waiting_states_never_notify(monkeypatch):
     不是发终局推送，而是「要你点头」这条邀请（见 `test_agent_inbox_notice.py`
     的 `test_approval_emits_with_the_decision_id`）。留在本用例里会让它断言的
     变成一个**新的事实**，而 docstring 里的变异清单会随之漂掉（本仓记过这笔账）。
-    ⛔ 但也**不是**「三档都发」：站外推送那一半仍然只给 `completed` / `failed`
-    （`_PUSH_STATUSES`）。
+    ⛔ 但也**不是**「凡落库的档都发」：档是否发由 `runner._emit_terminal` 决定，
+    本用例钉的是**它只发三档**，`paused` / `waiting_event` 不在其中。
 
     变异：把 `_emit_terminal` 里那个 `if stopped:` 改成无条件（或在 paused 分支里
     也加一次）⇒ 红。
@@ -531,7 +541,8 @@ async def test_b6b_a_stopped_task_does_notify(monkeypatch):
     更值得说一句。⛔ 排除「只在 completed 发」那种写法 ——
     用户按了终止就走开，任务失败了他**永远不会知道**。
 
-    变异：去掉 `if stopped: await _notify_terminal(...)` ⇒ 红。
+    变异：去掉 `if stopped: await _notify_terminal(...)` ⇒ 红；同一支里还挂着
+    `clear_checkpoint`（`stop` 的孤儿快照），去掉它 ⇒ 本条末尾那句红。
 
     ⚠️ 用户**亲手**按的按钮那一条（`task_store.request_control` 的 stop 分支，
     等待期没有执行体 ⇒ 只能当场落终态）**刻意不发** —— 他就在界面上看着。
@@ -552,6 +563,67 @@ async def test_b6b_a_stopped_task_does_notify(monkeypatch):
     assert store.finished[0]["status"] == STATUS_FAILED
     assert [n.status for n in sent] == [STATUS_FAILED], (
         "任务被终止（终局）却没告诉发起人")
+    # 🔴 与「发通知」同一支里还有一件事：清掉循环层刚落的那份快照。
+    #    ⛔ 别把这条读成重复覆盖 —— 端到端那条（`test_a_real_stop_leaves_no_checkpoint_…`）
+    #    验的是**真的没断点**，这条验的是**它在这一支里被调到**（顺序与分支归属）。
+    assert store.cleared == ["t_notice"], (
+        "`stop` 那一支没有清断点 ⇒ 已终止的任务仍留着可恢复的断点，回放面会给它回吐一份快照")
+
+
+def test_b11_the_push_text_is_written_per_status():
+    """🔴 B11：`_message` 是**三档文案**（本批把二元的 `done` 拆开的那一处）。
+
+    前身是 `done = notice.status == "completed"` ⇒ **不在那一档的一律渲染成**
+    「❌ 智能调度任务失败」。当时靠 `_PUSH_STATUSES` 的早返回挡着；本批
+    （2026-09-28 拍板）把 `waiting_human` 放进了推送集合，那个写法就会给用户
+    发一封**说错性质**的通知 —— 而同一时刻收件箱里那条写的是「需要你确认」。
+
+    🔴 判据落在**性质词**上而不是「有没有文案」：`waiting_human` 的正文里
+    ⛔ 不许出现「失败」（它既没失败、也不是终局），且**必须**告诉他在哪里点
+    （说不清「要你点头」正是原来不做这一档的理由，做了就得把它担下来）。
+
+    变异：删掉 `waiting_human` 那一支（回落成 `else: 失败`）⇒ 第二条断言红。
+    """
+    def _n(status: str) -> TaskNotice:
+        return TaskNotice(task_id="t1", tenant_id=TENANT, username="alice",
+                          status=status, question="抓五条再摘要", answer="",
+                          last_viewed_at=None, ref="")
+
+    done, wait, bad = (task_notice._message(_n(s)) for s in
+                       (STATUS_COMPLETED, STATUS_WAITING_HUMAN, STATUS_FAILED))
+
+    assert "已完成" in done and "失败" not in done
+    assert "需要你确认" in wait, f"`waiting_human` 的抬头错了：{wait!r}"
+    assert "失败" not in wait, (
+        f"`waiting_human` 被渲染成了失败 —— 这是二元 `done` 那个 bug 的形状：{wait!r}")
+    assert "批准" in wait, (
+        "既然告诉他不确认就停着，必须同时告诉他在哪儿点（这正是原来不做这一档的理由）")
+    assert "失败" in bad
+
+
+async def test_b12_a_status_with_no_copy_is_never_pushed_as_a_failure(alerts, monkeypatch):
+    """🔴 B12：认不出的档 ⇒ **不投递**，⛔ 不是回落成一句「任务失败」。
+
+    这是 `_message` 返回 `""` + `deliver_task_notice` 里「空正文不发」那两行的判据。
+    它守的是**下一个人给 `_PUSH_STATUSES` 加档却忘了加文案**的那一刻 —— 没有它，
+    表现是「用户收到一封说他任务失败的通知」，而正确表现是「不推 + 一条 warning」。
+
+    ⚠️ 造法：`monkeypatch` 把那个集合**撑大**一个不存在的档。这是唯一能碰到
+    那两条分支的路径 —— 在真词表下它们不可达（三档都有文案），所以只能这么验。
+    ⛔ 别因为「不可达」就把它删了：不可达正是它存在的意义（同族：`_has_table`
+    守卫）。那条 `warning` 是现场唯一的线索，所以本用例**不**断言日志、只断言没投递。
+
+    变异：`_message` 的 `else` 支改成返回失败文案（或 `deliver_task_notice` 里
+    去掉 `if not message: return`）⇒ `alerts.calls` 非空 ⇒ 红。
+    """
+    monkeypatch.setattr(task_notice, "_PUSH_STATUSES",
+                        frozenset({"completed", "failed", "waiting_human", "future_state"}))
+    await task_notice.deliver_task_notice(
+        _notice(status="future_state", last_viewed_at=None))
+    await _flush()
+
+    assert alerts.calls == [], (
+        "认不出的档投递出去了 —— 它的正文只可能是「失败」（说错性质）或空字符串")
 
 
 async def test_b5b_the_row_is_reread_after_the_terminal_write(monkeypatch):
@@ -804,3 +876,115 @@ def test_b10_the_two_new_routes_are_sub_resource_paths(_api_user, monkeypatch):
     # 少了 `{task_id}` 的形状必须是「没有这条路由」，而不是悄悄落到别的路由上
     assert c.post("/api/v1/agent/tasks/viewed").status_code in (404, 405), (
         "`POST /tasks/viewed` 居然被受理了 —— 说明它落到了 `POST /tasks` 上")
+
+
+# ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
+# 原先散在 `/tmp/mut_notice.py`，形状 = `(标签, rel, [(原,改), …], 期望变红的用例子串)`。
+# 收编时三处**必须动**，都记在这里：
+#
+# ① **red 展平成完整 node 串**。原稿写的是裸用例名（`test_b1_…`），而装置拿 red 当
+#    **pytest 目标**跑（`_judge` 先只跑点名的那几条）⇒ 裸名字既跑不起来、也判不了
+#    「红的是不是这条」。⛔ 别为了省字在这里写 f-string：`ast.literal_eval` 只认字面量。
+# ② **N6 / N7 重锚**。原锚点 `if stopped:\n    await _notify_terminal(job, task_id, status)`
+#    在后来那批里被拆成了 `if stopped:` / `elif signal.kind == control.KIND_APPROVAL:`
+#    （两档告知，中间还插了 `clear_checkpoint`）⇒ 旧串一处都不匹配。**语义一个字没改**：
+#    N6 = 非终局也发（`if True`），N7 = stop 那档不发（`if False`）。两条判据（b6 / b6b）原样。
+# ③ 三条期望名与真实 node 名**不完全相同**（N4b / N5 / N13 少了尾巴）⇒ 按 `--collect-only`
+#    的实测全名展平。⚠️ 这正是「展平对不对由判据自己验」的意思：展错会落进
+#    「红了，但红的不是这条」，不会静默绿。
+MUTATIONS = [
+    ("N1 忽略在场判定（一律推）", "src/octoever/alerts/task_notice.py", [
+        ("    if not _stale(notice.last_viewed_at):",
+         "    if False:"),
+    ], "tests/test_agent_task_notice.py::test_b1_a_present_user_is_not_pushed"),
+
+    ("N2 把 NULL 当成「刚看过」", "src/octoever/alerts/task_notice.py", [
+        ("        # 这一档最容易被写反成「刚看过」—— 那正是「静默失声」那一档。\n"
+         "        return True",
+         "        # 这一档最容易被写反成「刚看过」—— 那正是「静默失声」那一档。\n"
+         "        return False"),
+    ], "tests/test_agent_task_notice.py::test_b2_a_never_viewed_task_is_pushed"),
+
+    ("N3 只判「非空」、不判窗口", "src/octoever/alerts/task_notice.py", [
+        ("        return (task_store.now() - last_viewed_at).total_seconds() >= window",
+         "        return False"),
+    ], "tests/test_agent_task_notice.py::test_b3_a_stale_timestamp_is_pushed"),
+
+    ("N4 收件人去掉 owner_user_id（会发进租户群）", "src/octoever/alerts/task_notice.py", [
+        ("            owner_user_id=notice.username,\n", ""),
+    ], "tests/test_agent_task_notice.py::test_b4_the_recipient_is_the_initiator_himself"),
+
+    ("N4b deliver_alert 的返回值没人落库", "src/octoever/alerts/task_notice.py", [
+        ("    for entry in entries:\n        try:",
+         "    for entry in []:\n        try:"),
+    ], "tests/test_agent_task_notice.py::test_b4b_history_rows_are_stamped_and_persisted"),
+
+    ("N5 去掉 notify_terminal 的 try/except（支线带崩主线）", "src/octoever/agent/notifier.py", [
+        ("    try:\n"
+         "        await fn(notice)\n"
+         "    except Exception as e:  # noqa: BLE001 —— 见模块 docstring：支线绝不带崩主线\n"
+         '        logger.warning(f"[agent] 终局通知投递失败（任务 {notice.task_id}）：{e}")\n',
+         "    await fn(notice)\n"),
+    ], "tests/test_agent_task_notice.py::test_b5_a_broken_notifier_never_breaks_the_terminal_write"),
+
+    # ⚠️ 下面两条的锚点**带上了一行注释**（`clear_checkpoint` 那句）：只用 `if stopped:`
+    #    虽然当前也唯一，但这一带后来插过代码 ⇒ 带上邻行更耐改。语义与重锚前后的旧稿一字不差。
+    ("N6 落终态之后一律发（含三档非终局）", "src/octoever/agent/runner.py", [
+        ("            if stopped:\n                # 🔴 **终止 ⇒ 清掉循环层刚落的那份快照。**",
+         "            if True:\n                # 🔴 **终止 ⇒ 清掉循环层刚落的那份快照。**"),
+    ], "tests/test_agent_task_notice.py::test_b6_waiting_states_never_notify"),
+
+    ("N7 stop 那一档不发（用户永远不知道任务失败了）", "src/octoever/agent/runner.py", [
+        ("            if stopped:\n                # 🔴 **终止 ⇒ 清掉循环层刚落的那份快照。**",
+         "            if False:\n                # 🔴 **终止 ⇒ 清掉循环层刚落的那份快照。**"),
+    ], "tests/test_agent_task_notice.py::test_b6b_a_stopped_task_does_notify"),
+
+    ("N8 先通知再落终态（读到的是终局之前那份行）", "src/octoever/agent/runner.py", [
+        ("        await asyncio.to_thread(\n"
+         "            job.store.finish, task_id, status=STATUS_COMPLETED, owner=INSTANCE_ID,\n"
+         '            answer=out["answer"], unfinished=out["unfinished"], iters=out["iters"])\n'
+         "        # 🆕 「任务已完成，可登录查看」—— 本批要的就是这一条。\n"
+         "        await _notify_terminal(job, task_id, STATUS_COMPLETED)\n",
+         "        await _notify_terminal(job, task_id, STATUS_COMPLETED)\n"
+         "        await asyncio.to_thread(\n"
+         "            job.store.finish, task_id, status=STATUS_COMPLETED, owner=INSTANCE_ID,\n"
+         '            answer=out["answer"], unfinished=out["unfinished"], iters=out["iters"])\n'),
+    ], "tests/test_agent_task_notice.py::test_b5b_the_row_is_reread_after_the_terminal_write"),
+
+    ("N9 agent/ 里直接 import alerts", "src/octoever/agent/runner.py", [
+        ("from .conversation_store import AgentConversationStore\n",
+         "from .conversation_store import AgentConversationStore\n"
+         "from ..alerts.senders import deliver_alert  # 变异：撞 AST 红线\n"),
+    ], "tests/test_agent_task_notice.py::test_b8_no_agent_module_imports_alerts"),
+
+    ("N10 让 GET 顺手写在场（纯读接口被轮询也写）", "src/octoever/api/routes_agent.py", [
+        ('    row = _require_task(request, task_id)\n'
+         "    decisions = _task_store(request).pending_decisions(task_id)",
+         '    row = _require_task(request, task_id)\n'
+         "    _task_store(request).touch_viewed(task_id)  # 变异：GET 写副作用\n"
+         "    decisions = _task_store(request).pending_decisions(task_id)"),
+    ], "tests/test_agent_task_notice.py::test_b7_get_never_writes_presence"),
+
+    ("N11 /skip-wait 走 begin_resume（两个出口互相推诿）", "src/octoever/api/routes_agent.py", [
+        ("        outcome = await runner.begin_awaited(\n"
+         "            _resume_job(request, row), task_id, lambda _e: None,\n"
+         "            outcome=outcome_payload, lock=distributed_lock)",
+         "        outcome = await runner.begin_resume(\n"
+         "            _resume_job(request, row), task_id, lambda _e: None,\n"
+         "            lock=distributed_lock)"),
+    ], "tests/test_agent_task_notice.py::test_b9_skip_wait_wakes_the_task_for_real"),
+
+    ("N12 reason 写成 deadline（用户自己点的按钮被说成超时）", "src/octoever/api/routes_agent.py", [
+        ('        "reason": "user_skip",', '        "reason": "deadline",'),
+    ], "tests/test_agent_task_notice.py::test_b9b_the_skip_payload_is_unknown_user_skip"),
+
+    ("N13 两档未知合成一句（丢掉「用户选择了不再等待」）", "src/octoever/agent/loop.py", [
+        ('                + ("（用户选择了不再等待）" if reason == "user_skip" else "（已超过等待时限）")\n',
+         '                + "（已超过等待时限）"\n'),
+    ], "tests/test_agent_task_notice.py::test_b9c_the_skip_outcome_reads_as_unknown_not_done"),
+
+    ("N14 心跳端点丢掉 {task_id}（落到别的路由上）", "src/octoever/api/routes_agent.py", [
+        ('@router.post("/tasks/{task_id}/viewed", dependencies=_GATE)',
+         '@router.post("/tasks/viewed", dependencies=_GATE)'),
+    ], "tests/test_agent_task_notice.py::test_b10_the_two_new_routes_are_sub_resource_paths"),
+]

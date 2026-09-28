@@ -627,3 +627,65 @@ def test_a_cancelled_waiter_does_not_get_credited_a_slot(monkeypatch):
         await holder
 
     asyncio.run(main())
+
+
+# ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
+# 这批原先散在 `/tmp/bh_mutate.py`，靠 `/tmp/bh_bak` 里的一份**磁盘副本**还原。
+# 收进仓的理由见 `scripts/mutate.py` 的模块 docstring：**还原责任归装置**（那条 `finally`
+# 立即还原 + 收尾逐字节复校）。`/tmp` 那套一次还原失败就把变异**永久留在工作区**，
+# 而且长得像「有人改过这一行」—— 本仓真的发生过，就是 M7 那次（详见下面那条注释）。
+#
+# 🔴 **M4 / M10 的锚点刻意带上了邻行**：`loader.py` 里 `bulkhead.acquire(tenant_id)` 在
+# 生产路径（8 空格缩进，:1062）与试跑路径（12 空格，:1422）各出现一次，而 **8 空格那串是
+# 12 空格那行的子串** ⇒ 只写一行会命中两处。装置对 `count != 1` 是**拒绝**（不是"改第一个
+# 撞上的"）⇒ 歧义的锚点必须自己扩到唯一，⛔ 别把装置的唯一性检查放宽。
+#
+# 🔴 **M7 的锚点一度"失效"，根因不在锚点**：工作区里那一行**就是**变异后的文本
+# （`if hit is None:` —— 泄漏，从未还原）。HEAD 是对的，所以这条变异当时报的是
+# 「锚点没匹配上」，读起来像「这条变异无效」。**见到"锚点失效"先怀疑文件已被改过。**
+MUTATIONS = [
+    ("M1  _sem 一律返回 None（上限整体失效）", "src/octoever/mcp_ext/bulkhead.py", [
+        ("    if cap <= 0:\n        return None", "    if True:\n        return None")]),
+    ("M2  release 改成 no-op（名额漏还）", "src/octoever/mcp_ext/bulkhead.py", [
+        ('    """归还 `acquire` 拿到的名额。🔴 绝不抛（调用点是 `_handler` 的 `finally` **第一句**）。"""\n    _give_back(slot.sems)',
+         '    """MUT"""\n    pass')]),
+    ("M3  只用全局那一把（不建空间信号量）", "src/octoever/mcp_ext/bulkhead.py", [
+        ('        for key, cap, scope in ((tenant_id, tenant_cap, "tenant"),\n                                (_GLOBAL, global_cap, "global")):',
+         '        for key, cap, scope in ((_GLOBAL, global_cap, "global"),):')]),
+    ("M4  loader 里空间键带上 server（按租户+server）", "src/octoever/mcp_ext/loader.py", [
+        ('        slot = await bulkhead.acquire(tenant_id)\n\n        sid = server["id"]',
+         '        slot = await bulkhead.acquire(f"{tenant_id}:{server[\'id\']}")\n\n        sid = server["id"]')]),
+    ("M5  空间键写死成常量（所有空间共用一把）", "src/octoever/mcp_ext/bulkhead.py", [
+        ('        for key, cap, scope in ((tenant_id, tenant_cap, "tenant"),',
+         '        for key, cap, scope in (("ALL", tenant_cap, "tenant"),')]),
+    ("M6  把 0 当字面上限（Semaphore(0) 而非不限）", "src/octoever/mcp_ext/bulkhead.py", [
+        ("    if cap <= 0:\n        return None", "    if cap < 0:\n        return None")]),
+    ("M7  信号量永久缓存（改配置要重启）", "src/octoever/mcp_ext/bulkhead.py", [
+        ("    if hit is None or hit[1] != cap:", "    if hit is None:")]),
+    ("M8  reset 空实现", "src/octoever/mcp_ext/bulkhead.py", [
+        ('    """清空全部信号量。**给测试用**（进程内单例，用例之间必须隔离，同 `breaker.reset()`）。"""\n    _sems.clear()',
+         '    """MUT"""\n    pass')]),
+    ("M9  BulkheadFull 继承 TimeoutError", "src/octoever/mcp_ext/bulkhead.py", [
+        ("class BulkheadFull(Exception):", "class BulkheadFull(TimeoutError):")]),
+    ("M10 loader 把取名额挪进记账 try", "src/octoever/mcp_ext/loader.py", [
+        ('        slot = await bulkhead.acquire(tenant_id)\n\n        sid = server["id"]',
+         '        sid = server["id"]'),
+        ("        try:\n            try:\n                async with build_client(server) as client:",
+         "        try:\n            slot2 = await bulkhead.acquire(tenant_id)\n            try:\n                async with build_client(server) as client:"),
+        ('            # ⛔ 仍然绝不加 `return`（见下面对 `paused` 的明文禁令）。\n            bulkhead.release(slot)',
+         '            # ⛔ 仍然绝不加 `return`（见下面对 `paused` 的明文禁令）。\n            bulkhead.release(locals().get("slot2", bulkhead.Slot(())))')]),
+    ("M11 release 从 finally 第一句挪进 paused 那条分支里", "src/octoever/mcp_ext/loader.py", [
+        ('            bulkhead.release(slot)\n            # 🔴 成功失败都记',
+         '            # 🔴 成功失败都记'),
+        ('            if outcome != "paused":\n                elapsed',
+         '            if outcome != "paused":\n                bulkhead.release(slot)\n                elapsed')]),
+    ("M12 held.append 挪到 _take 之前（先记账后拿）", "src/octoever/mcp_ext/bulkhead.py", [
+        ("            await _take(sem, wait, scope, cap)\n            held.append(sem)",
+         "            held.append(sem)\n            await _take(sem, wait, scope, cap)")]),
+    ("M13 回滚收窄成 except BulkheadFull（取消不回滚）", "src/octoever/mcp_ext/bulkhead.py", [
+        ("    except BaseException as e:  # noqa: BLE001 —— 🔴 BaseException：`CancelledError` 也要回滚",
+         "    except BulkheadFull as e:  # noqa: BLE001 —— MUT")]),
+    ("M14 asyncio.timeout 换回 asyncio.wait_for（吞外部取消）", "src/octoever/mcp_ext/bulkhead.py", [
+        ("        async with asyncio.timeout(wait):\n            await sem.acquire()",
+         "        await asyncio.wait_for(sem.acquire(), wait)")]),
+]

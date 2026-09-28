@@ -904,6 +904,54 @@ class AgentTaskStore:
     def has_checkpoint(self, task_id: str) -> bool:
         return self.load_checkpoint(task_id) is not None
 
+    def checkpoint_for_trace(self, task_id: str) -> dict | None:
+        """断点快照的**窄投影**，供「按任务维度回放轨迹」的端点。
+
+        🔴 **⛔ 不复用 `load_checkpoint`**：那个方法回吐的是**完整** payload，而它里面
+        最重的三块 —— `messages`（整段 langchain 上下文）· `ctx`（服务端口径）·
+        `tool_names` —— 是**恢复用**的内部形状，不该进一个面向界面的读面。
+        ⛔ 也别去改 `load_checkpoint` 的形状：它是恢复路径（`loop._prepare_resume`）
+        正在消费的契约，而 `_snapshot_payload` 的 docstring 明写「快照格式的唯一定义处」
+        ⇒ 往里塞一个行级时间戳，等于让那个格式有了两处定义。
+
+        🔴 **`created_at` 只在这里拿得到**（它是**行**的列，不在 payload 里）
+        —— 这正是需要单独一个方法、而不是在端点里从 payload 里挑字段的原因。
+
+        🔴 **`steps` 也要逐行收窄**（`_step_for_trace`），⛔ 不是 `list(payload["steps"])`：
+        上面那条「不回 `messages`」的教义若只做到**顶层**，就会被步级的两列从下面绕开 ——
+        `steps[].args` 是**模型的原始入参 dict**（未截断、未脱敏，`loop.py` 登记过
+        「args 从不脱敏」），`steps[].out_final` 是**完整结果**。两者对**这个读面**都不是载荷：
+        界面上只画 `tool` / `state` / `ok` / 耗时，回放不需要入参与结果原文
+        （要原文有 `turns[].trace`，那条路是按 160/120 截过的）。
+        ⚠️ 代价如实登记：将来若要在此处直接看完整入参，得改**这一段**，
+        ⛔ 不是去改端点或前端 —— 那正是把它收在这里的理由。
+
+        取不到 / payload 不是 dict ⇒ `None`（沿用 `load_checkpoint` 的 fail-quiet：
+        读面少一段比整个端点 500 好）。
+        """
+        from ..models.agent import AgentTaskCheckpoint as CkptModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            row = (
+                session.query(CkptModel)
+                .filter(CkptModel.task_id == task_id,
+                        CkptModel.tenant_id == self._tenant_id)
+                .first()
+            )
+            if row is None or not isinstance(row.payload, dict):
+                return None
+            payload = row.payload
+            return {
+                "steps": [_step_for_trace(s) for s in (payload.get("steps") or [])
+                          if isinstance(s, dict)],
+                "iters": int(payload.get("iters") or 0),
+                "created_at": _iso(row.created_at),
+            }
+        finally:
+            session.close()
+
 
 # ══ 节律配置（心跳间隔 / 判残留阈值）—— 在 `AgentTaskStore` 之外 ══
 #
@@ -1078,6 +1126,37 @@ def poll_interval_seconds() -> float:
 
 def _iso(dt) -> str:
     return dt.isoformat() if dt is not None else ""
+
+
+def _step_for_trace(row: dict) -> dict:
+    """快照里的一「步」（一个工具调用）→ 回放读面要的那几个键。
+
+    🔴 **必须放在模块级、⛔ 不能塞进 `AgentTaskStore` 的类体**：插进类体中间会把
+    其后的方法整个吞成它的局部函数（本文件 `:946-953` 那段注释记着这个形状）。
+
+    留下的六个键，逐个都有界面上的用途（⛔ 不是"顺手留着"）：
+    · `iter` / `slot` —— 定位「第 N 轮的第 M 个调用」（与 `turns[].trace` 的 `iter` 同源）；
+    · `tool` —— 调了什么；
+    · `state` —— **六档**（`loop.py:589-612`），这正是「快照与 `turns` 互补」的全部理由：
+      它说得出一件事**没做完**（`pending` / `awaiting` / `interrupted` / `interrupted_unknown`
+      / `skipped`），而 `turns[].trace` **只记成功返回的**；
+    · `ok` —— 判成败。⚠️ **缺席 ≠ 失败**：`pending` / `interrupted*` 那些行**根本没有这个键**
+      （`loop.py:1557-1568` 建行时只有 `state` 与 `out_final`），只有 `done` 才写上它
+      ⇒ 这里如实回 `None`，由前端按 `ok === false` 判失败。⛔ 别在这里 `bool(...)` 兜底：
+      那会把"还没跑完"渲染成红色失败，而红色在界面上是"需要你处理"的意思。
+    · `elapsed_ms` —— 同上，缺席时回 `None`（`secs()` 对 `None` 给 `—`）。
+
+    ⛔ **丢掉 `args` 与 `out_final`**（理由见 `checkpoint_for_trace` 的 docstring）。
+    `id` 也丢掉：它只在 `messages` 里回填 `ToolMessage` 时用得上，回放不认它。
+    """
+    return {
+        "iter": row.get("iter"),
+        "slot": row.get("slot"),
+        "tool": row.get("tool") or "",
+        "state": row.get("state") or "",
+        "ok": row.get("ok") if isinstance(row.get("ok"), bool) else None,
+        "elapsed_ms": row.get("elapsed_ms") if isinstance(row.get("elapsed_ms"), int) else None,
+    }
 
 
 def _task_dict(row) -> dict:

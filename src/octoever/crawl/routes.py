@@ -1815,21 +1815,49 @@ async def get_run_delivery(run_id: int, request: Request):
 
 
 def _no_retained_reason(run: dict) -> str:
-    """没有留存快照时给 UI 的一句话（见 get_run_delivery 的 `retained_missing`）。
+    """没有留存快照时的一句话。**两个消费方共用同一份实现**：
+
+    - `get_run_delivery` 的 `retained_missing`（给投放弹窗看）；
+    - 快照端点的 `reason`（给 `agent/tools.py::_crawl_run_snapshot` **原话转述**给模型）。
 
     三档，按「本端点知道的事实」分，不猜：
     - 还在跑 → 快照在收尾时才写；
     - 产出 0 → 确实没有可留存的行（回填 `target_table` 但空产出的 db 模式也走这一档）；
-    - 有产出却查不到快照 → 写快照那一步失败了。`record_snapshot` 按设计把异常降级成
-      一条 WARNING 不冒泡（不阻断抓取），所以 run 行看着是成功的、只有这里是可查的出口。
+    - 有产出却查不到快照 → 写快照那一步**没写进去**，**或者**快照已过保留期被清理。
+
+    ## 🔴 第三档为什么列两个候选、而不是判出「到底是哪一种」
+
+    本端点**没有**「这一轮曾经存在过快照」这个事实（要它就得新增存储），而拿
+    `finished_at` 反推也不成立：8 天前跑的那轮**同样可能当天就写失败** ⇒ 反推出的仍是猜。
+    所以两个候选**并列**给出，并把各自的证据分开写：
+
+    | 候选 | 证据在哪 |
+    |---|---|
+    | 写快照时失败 | `record_snapshot` 按设计把异常降级成一条 **WARNING** 不冒泡（不阻断抓取），run 行看着是成功的 ⇒ 那条 WARNING 是唯一出口 |
+    | 已过保留期被清理 | 快照 TTL `crawl_snapshot_ttl_days`（默认 7 天，`cleanup_expired_versions` 每日删）⇒ **删得无痕**，只在 INFO 留一行，**没有 WARNING** |
+
+    🔴 ⛔ 别把「服务端日志有对应 WARNING」写成**无条件**成立 —— 过期那条路上没有 WARNING，
+    原样写出来等于**把人指向一个不存在的日志行**（本档改动前的写法就是这个毛病）。
+
+    ## 🔴 建议那句按 `target_table` 分叉
+
+    **没落库**才提「重跑」（那是拿到数据的唯一路子）；**已落库**时重跑只是再花一次
+    **不可撤销的配额**，而内容本来就能查（`sql_query` 直接读表）⇒ 那一支指向查表。
+
+    ⚠️ 这两支由本函数产出、经 `_crawl_run_snapshot` 原话转述 ⇒ ⛔ **别在工具侧再纠正一遍**
+    （两份文案会漂；本档改动前工具侧那句「上面那句『可重跑本任务』本次不适用」就是因此删掉的）。
     """
     if (run.get("status") or "") == "running":
         return "任务仍在运行中，快照在收尾时写入。"
     if not (run.get("produced") or 0):
         return "本轮产出 0 行，没有可留存的数据。"
-    return (f"本轮产出 {run['produced']} 行，但留存快照未写入"
-            "（服务端日志有对应 WARNING，常见原因是正文过大超出 MySQL max_allowed_packet）"
-            "——可重跑本任务。")
+    head = (f"本轮产出 {run['produced']} 行，但留存快照查不到："
+            "可能写快照时失败了（服务端日志有对应 WARNING，常见原因是正文过大超出 MySQL "
+            "max_allowed_packet），也可能已过保留期被清理（默认保留 7 天，删得无痕、不留 WARNING）。")
+    if run.get("target_table"):
+        return (f"{head}本轮数据**已落库**到 {run['target_table']} ⇒ 要读它请直接查表"
+                "（`sql_query`），⛔ 不要为此重跑本任务。")
+    return f"{head}需要这份数据的话，可以重跑本任务。"
 
 
 #: 本端点是「**给模型读的输出面**」（唯一消费方 = agent 的只读工具 `crawl_run_snapshot`）。

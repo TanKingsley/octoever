@@ -935,6 +935,63 @@ body.col-resizing iframe{pointer-events:none}
   background:var(--c-warning-light);border-radius:var(--radius-xs);padding:7px 10px}
 .tk-note.err{color:var(--c-danger-text);background:var(--c-danger-light)}
 
+/* ── 任务卡里的「轨迹」折叠区（`docs/agent-task-trace-replay-design.md` §3）─────
+   🔴 **与 Trace 面板共用口径、不共用选择器**（刻意的）：那套 `.tp-*` 规则全部挂在
+   `.trace-panel` 下面，而 `.trace-panel` 自带 `width:380px` + 左边框 + 独立滚动
+   —— 套进一张卡里会把卡撑成一个面板。所以这里**另起一份 `.tk-tr-*`**，
+   但值逐条对着那边抄（同一档字号、同一组左侧色条、同一个 `--font-mono`）。
+   ⚠️ 真正的"同一套口径"落在 JS 那一侧：耗时走同一个 `secs()`（`lib/duration.js`）、
+   判失败走同一条 `ok === false`。⛔ 别在模板里就地写 `toFixed(2)`。 */
+.tk-trace{margin-top:2px}
+.tk-trace>summary{display:flex;align-items:center;gap:var(--space-2);cursor:pointer;
+  font-size:11px;font-weight:600;color:var(--c-text-secondary);line-height:1.4}
+/* 收起标记自绘（与 `.tp-round>summary` 同一手法）：原生那个 ▸ 在 11px 下太大，
+   会把整行撑高，而这是折叠态**唯一**看得见的东西。 */
+.tk-trace>summary::-webkit-details-marker{display:none}
+.tk-trace>summary::before{content:'▸';font-size:9px;flex-shrink:0;color:var(--c-text-muted)}
+.tk-trace[open]>summary::before{content:'▾'}
+.tk-trace[open]>summary{margin-bottom:6px}
+.tk-tr-t{flex-shrink:0}
+.tk-tr-n{font-weight:400;color:var(--c-text-muted)}
+/* 「读取失败」用 danger 的**文字 token**（⛔ 不写 hex：「浅底深字」在深色下会变深底深字）。 */
+.tk-tr-bad{font-weight:400;color:var(--c-danger-text)}
+
+.tk-tr-turn{margin-bottom:6px}
+.tk-tr-q{font-size:12px;color:var(--c-text);line-height:1.6;word-break:break-word}
+.tk-tr-no{display:inline-block;margin-right:6px;padding:0 5px;font-size:11px;font-weight:600;
+  color:var(--c-text-secondary);background:var(--c-surface-alt);border-radius:var(--radius-code)}
+.tk-tr-a{font-size:11px;color:var(--c-text-secondary);line-height:1.6;
+  margin-top:2px;word-break:break-word}
+/* 「未得出结论」的原文（触顶/超时/模型故障/空答案）—— 加左条让它与"模型的回答"分开：
+   两者都是正文样式的文字，只靠颜色深浅分不出来，而它们说的是完全相反的两件事。 */
+.tk-tr-why{font-size:11px;line-height:1.6;color:var(--c-warning-text);background:var(--c-warning-light);
+  border-radius:var(--radius-xs);padding:4px 8px;margin-top:4px;word-break:break-word}
+
+/* 单次调用。左条 = 成败（与 `.tp-call` 同一条教义：**只有**左边 2px 变色，
+   整块染色会让一屏多张卡变成红绿混战）。
+   🔴 用 **flex 换行**排「点 · 工具名 · state · 耗时」那一行，⛔ 不用 `float:right`
+   （`.tp-ms` 也是 flex）：浮动元素会被后面的块级 `.tk-tr-sum` 的正文**绕开**，
+   摘要一长就在耗时左边凹进去一块，而那是**看不见的排版错**（构建照样绿）。 */
+.tk-tr-call{background:var(--c-surface);border:1px solid var(--c-border-light);
+  border-left:2px solid var(--c-success);border-radius:var(--radius-xs);
+  padding:5px 8px;margin:4px 0 0 8px;font-size:11px;line-height:1.6;
+  display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
+.tk-tr-call.fail{border-left-color:var(--c-danger)}
+.tk-tr-call code{font-family:var(--font-mono);font-size:11px;color:var(--c-text);word-break:break-all}
+.tk-tr-dot{width:6px;height:6px;border-radius:50%;background:var(--c-success);flex-shrink:0}
+.tk-tr-call.fail .tk-tr-dot{background:var(--c-danger)}
+/* `margin-left:auto` 把耗时推到行尾（与 `.tp-ms` 同一个手法）。 */
+.tk-tr-ms{margin-left:auto;color:var(--c-text-muted);font-size:11px;flex-shrink:0}
+/* 六档 `state` 的原文（`pending`/`done`/`interrupted`/… 照摆，前端不翻译）。 */
+.tk-tr-state{color:var(--c-text-muted);font-family:var(--font-mono);font-size:11px;flex-shrink:0}
+/* `flex-basis:100%` = 摘要**独占一行**，不被上面那一行挤在右边。 */
+.tk-tr-sum{flex-basis:100%;color:var(--c-text-secondary);word-break:break-word;font-size:11px}
+
+/* 中断时的快照：**独立一段**（虚线左条 + 上下留白），与上面那串轮次在视觉上分开
+   —— 它们是两份不同口径的数据，混排会让"恢复前的旧状态"读成"最后那几步"。 */
+.tk-tr-snap{margin-top:10px;padding-top:8px;border-top:1px dashed var(--c-border)}
+.tk-tr-snap-h{font-size:11px;font-weight:600;color:var(--c-warning-text);margin-bottom:4px}
+
 /* 「任务」屏：复用 `.ext-view` 的排版节奏（同样的标题层级与留白）。 */
 .tasks-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
 .tasks-view h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}

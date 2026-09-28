@@ -624,6 +624,25 @@ export const useAppStore = defineStore('app', () => {
     return await r.json()
   }
 
+  /** 🆕 按**任务**维度回放轨迹（`GET /agent/tasks/{id}/trace`）。
+   *
+   *  🔴 它是**两条互补的数据、不是一条**，调用方⛔ 不许把它们并成一条时间线：
+   *   · `turns` —— **轮次级**，来自 `agent_turns`，而它**只记成功返回的工具调用**
+   *     （中断的任务连轮次行都没有 ⇒ 这里会是 `[]`，这是**已知**的一条路径）；
+   *   · `interrupted_snapshot` —— **中断那一刻**的步级状态（六档 `state`，说得出
+   *     「这一步没跑完」），**或 `null`**。
+   *   服务端把这两条分别标注好了（键名刻意长），前端照它的分层渲染即可。
+   *   ⚠️ 库里对每个任务只留**最新一份**快照（unique 索引 + upsert 覆盖）⇒ 第二次中断
+   *   会抹掉第一次；这条缺口是登记过的，不是本屏能补的。
+   *
+   *  ⚠️ 用 `_silent`：它是**展开折叠区时才取**的旁路数据（用户可能压根不展开），
+   *  为它亮一次全局忙碌条是在为一个没发生的动作付代价。失败由调用点就地显示。
+   */
+  async function getTaskTrace(id) {
+    const r = await api(`/api/v1/agent/tasks/${encodeURIComponent(id)}/trace`, { _silent: true })
+    return await r.json()
+  }
+
   /** 暂停 / 终止 / 恢复。
    *
    * ⚠️ `resume` **只对 `paused` 有效**：`waiting_human` 的出口是「批准/拒绝」
@@ -757,6 +776,6 @@ export const useAppStore = defineStore('app', () => {
            agentPrompt, promptSave, loadAgentPrompt, saveAgentPrompt, rollbackAgentPrompt,
            canConfigureExternal, pendingNewSkill, role, level, cfgSave,
            conversationId, loadConversation, newConversation,
-           listTasks, getTask, controlTask, skipWait, markViewed, decideTask, pollTask,
+           listTasks, getTask, getTaskTrace, controlTask, skipWait, markViewed, decideTask, pollTask,
            forceLogin, t, api, bootstrap }
 })

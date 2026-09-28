@@ -256,6 +256,52 @@ class AgentConversationStore:
         finally:
             session.close()
 
+    def turns_by_task(self, task_id: str, limit: int = MAX_RESTORE_TURNS) -> list[dict]:
+        """某个**任务**产生的轮次，按时间正序 —— 供「按任务维度回放轨迹」。
+
+        🔴 **与 `turns()` 同一条所有权纪律**：`JOIN agent_conversations` 且
+        `ConvModel.username == self._username`。⛔ 只按 `task_id + tenant_id` 过滤是不够的
+        —— 同租户的另一个用户拿同一个 `task_id` 就能读到（`turns()` 的 docstring 记着
+        这条是被 `test_another_user_cannot_read_turns` 抓出来的真漏洞）。
+        调用方那层还有 `_require_task` 钉任务归属，但**这里仍要加**：两道判据同源时是冗余，
+        不同源时是唯一的护栏，而代价只是一次本来就在同一事务里的 JOIN。
+
+        🔴 **`task_id` 为空串的行必须排除**（`models/agent.py` 的 `TaskId` 列注释：
+        阶段 1 的存量行与不产生 task 的老路径都留空）。少了 `!= ""` 那一句，
+        一次 `turns_by_task("")` 会把**所有历史无任务轮次**都捞回来 ——
+        与上面那条越权是同一个形状。⇒ 所以**没有**「开头 `if not task_id: return []`」的早返回：
+        那道判断写在 SQL 里才是唯一载荷，写在 Python 里会让这个过滤条件变成永不生效的装饰。
+
+        🔴 **`ORDER BY created_at, seq`（双键）而不是只按 `seq`**：`seq` 是**线程内**自增
+        （`models/agent.py` 的 `Seq` 注释），跨会话不单调。一个任务的轮次**理论上**只落在一个
+        会话里（`runner.py` 传的 `task_id` 唯一对应一次建行），但这一点不值得用排序去赌
+        —— 双键的代价为零。⛔ 别把它简化成单键。
+
+        返回形状与 `turns()` **逐字相同**（共用 `_turn_dict`）：前端拿它按轮渲染，
+        两种来源的字段若不同，就会出现「刷新恢复的样子」和「回放的样子」不一样。
+        """
+        from ..models.base import get_meta_session
+        from ..models.agent import AgentConversation as ConvModel
+        from ..models.agent import AgentTurn as TurnModel
+
+        session = get_meta_session()
+        try:
+            rows = (
+                session.query(TurnModel)
+                .join(ConvModel, ConvModel.id == TurnModel.conversation_id)
+                .filter(TurnModel.task_id == task_id,
+                        TurnModel.task_id != "",
+                        TurnModel.tenant_id == self._tenant_id,
+                        ConvModel.tenant_id == self._tenant_id,
+                        ConvModel.username == self._username)
+                .order_by(TurnModel.created_at.asc(), TurnModel.seq.asc())
+                .limit(limit)
+                .all()
+            )
+            return [self._turn_dict(r) for r in rows]
+        finally:
+            session.close()
+
     def owns(self, conv_id: str) -> bool:
         """这个 id 在**当前作用域**内存在吗 —— 端点层据此把越权翻译成 404。"""
         from ..models.base import get_meta_session

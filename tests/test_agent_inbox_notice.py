@@ -166,23 +166,51 @@ async def test_a_failed_task_writes_an_inbox_row_too(wiring):
     assert [r["kind"] for r in _rows()] == ["failed"]
 
 
-async def test_a_present_but_waiting_task_still_writes_inbox_and_never_pushes(wiring):
-    """🔴 `waiting_human`：**站内行写、站外推送一条都不发**（哪怕用户不在场）。
+async def test_a_waiting_task_writes_inbox_and_now_also_pushes(wiring):
+    """🔴 `waiting_human`：**站内行写、站外推送也发**（2026-09-28 拍板翻转的那一条）。
 
-    两件事同时钉：
-    ① `_PUSH_STATUSES` 挡住了它（`last_viewed_at=None` ⇒ 「不在场」，若照常推就推出去了）；
-    ② 站内行不受 `_PUSH_STATUSES` 影响 —— 它是**另一个**产出，⛔ 不是同一个闸门的两半。
+    ⚠️ **本用例的前身断言的正好是相反的事实**（「一条都不推」，那时 `_PUSH_STATUSES`
+    不含这一档）。翻转不是删掉一条断言，而是**换成一个新事实**；与它成对的还有
+    `test_agent_task_notice.py::test_b11`（三档文案）—— 两件事必须一起读：
+    只加 `_PUSH_STATUSES` 而不改 `_message` 的话，用户收到的是一封说他任务**失败**的
+    推送，而库里那条站内行写着「需要你确认」。两份文案对不上本身就是缺陷。
 
-    变异：`deliver_task_notice` 里把 `_write_inbox` 挪到 `_PUSH_STATUSES` 判断之后
-    ⇒ waiting_human 在收件箱里彻底消失（而这是唯一能看见它的地方之一）⇒ 本条红。
+    `last_viewed_at=None` = **从没看过** = 不在场 ⇒ 该推。
+    ⚠️ 这条判据的来历见 `_stale` 的 docstring：「`NULL` 这一档最容易被写反成刚看过」。
+
+    变异：把 `waiting_human` 从 `_PUSH_STATUSES` 里拿掉 ⇒ `wiring.calls == []` ⇒ 红。
     """
     await task_notice.deliver_task_notice(
-        _notice(status=STATUS_WAITING_HUMAN, ref="dec1", last_viewed_at=None))
+        _notice(status=STATUS_WAITING_HUMAN, ref="dec1", answer="",
+                last_viewed_at=None))
     await _flush()
 
     assert [r["kind"] for r in _rows()] == [STATUS_WAITING_HUMAN]
-    assert wiring.calls == [], (
-        "`waiting_human` 不在 `_PUSH_STATUSES` 里 ⇒ 不该有任何站外推送")
+    assert len(wiring.calls) == 1, (
+        "`waiting_human` 在 `_PUSH_STATUSES` 里 ⇒ 用户不在场时必须推出去 —— "
+        "任务停在闸门上一动不动，不推就等于卡死而他永远不知道")
+    msg = wiring.calls[0]["message"]
+    assert "需要你确认" in msg and "失败" not in msg, (
+        f"站外正文把它说成了别的东西：{msg!r}")
+
+
+async def test_a_waiting_task_seen_on_screen_writes_inbox_but_never_pushes(wiring):
+    """🔴 `waiting_human` + **用户在场** ⇒ 站内行照写、站外**一条不推**。
+
+    本批之后这一档是**唯一**能同时验「档在推送集合里」与「判在场那道闸门仍然管它」
+    的成对判据。它证明加档**没有**顺手把 `_stale` 短路掉 —— 短路的话「不打扰」
+    那一半会对这一档静默失效，而另外两档还是对的，**极难发现**。
+
+    变异：`deliver_task_notice` 里删掉 `if not _stale(...): return` 那一段 ⇒ 红。
+    """
+    await task_notice.deliver_task_notice(
+        _notice(status=STATUS_WAITING_HUMAN, ref="dec1", answer="",
+                last_viewed_at=now()))  # ← 在场
+    await _flush()
+
+    assert [r["kind"] for r in _rows()] == [STATUS_WAITING_HUMAN], (
+        "站内行与在不在场无关 —— 它是记录，不是打扰")
+    assert wiring.calls == [], "用户正看着屏幕 ⇒ 站外不该推"
 
 
 # ═══════════════════════════════════════════════════════════
@@ -213,7 +241,11 @@ async def test_approval_emits_with_the_decision_id(wiring):
     assert [r["kind"] for r in rows] == [STATUS_WAITING_HUMAN]
     assert rows[0]["ref_id"] == "decABC"
     assert rows[0]["task_id"] == "t_apr"
-    assert wiring.calls == []
+    # ⚠️ 本条只管 `ref` 的来路，站外那半只做**顺带**的上限断言；权威成对判据是
+    # `test_a_waiting_task_writes_inbox_and_now_also_pushes` / `…_seen_on_screen_…`
+    # 那两条（一条验推、一条验不推）。这里写死 `== 1` 而不是 `== []`：
+    # 后者是 2026-09-28 拍板之前的事实，留着它会变成一条**反向**保证。
+    assert len(wiring.calls) == 1
 
 
 async def test_a_paused_task_writes_no_inbox_row(wiring):

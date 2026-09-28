@@ -1540,9 +1540,10 @@ def test_snapshot_relays_the_reason_and_never_calls_it_no_data(monkeypatch):
 
     from octoever.agent.tools import _crawl_run_snapshot
 
-    reason = ("本轮产出 144 行，但留存快照未写入"
-              "（服务端日志有对应 WARNING，常见原因是正文过大超出 MySQL max_allowed_packet）"
-              "——可重跑本任务。")
+    reason = ("本轮产出 144 行，但留存快照查不到："
+              "可能写快照时失败了（服务端日志有对应 WARNING，常见原因是正文过大超出 MySQL "
+              "max_allowed_packet），也可能已过保留期被清理（默认保留 7 天，删得无痕、不留 WARNING）。"
+              "需要这份数据的话，可以重跑本任务。")
     _fake_fetch(monkeypatch, _snap_payload(available=False, total=0, rows=[],
                                            columns=[], version_id=0, reason=reason,
                                            produced=144, status="success"))
@@ -1552,26 +1553,30 @@ def test_snapshot_relays_the_reason_and_never_calls_it_no_data(monkeypatch):
     assert "重跑一次采集" in out, out  # 未落库 ⇒ 给的是这条建议
 
 
-def test_snapshot_sends_a_landed_run_to_sql_query_instead_of_a_rerun(monkeypatch):
-    """没快照**但数据已落库** ⇒ ⛔ 不许建议重跑，要指向 `sql_query`。
+def test_snapshot_never_invites_a_rerun_for_a_landed_run(monkeypatch):
+    """没快照**但数据已落库** ⇒ 工具⛔ 不再另加「重跑一次采集」那句建议。
 
-    🔴 `_no_retained_reason` 第三档结尾自带「可重跑本任务」，那是给**没落库的源**写的
-    —— 已落库时重跑只是白花一次不可撤销的配额，而数据其实已经在表里。
-    端点的文案本批**不动**（两处共用的既有实现），工具这边必须把这句纠正过来。
-    ⚠️ 变异：去掉那个 `if data.get("target_table")` 分支 ⇒ 红。
+    🔴 本用例的**前身**是「工具侧如实纠正端点那句『可重跑本任务』」—— 那个纠正**已经收进
+    端点**：`_no_retained_reason` 第三档按 `target_table` 分成两支，已落库那支直接说
+    「请直接查表（`sql_query`），⛔ 不要为此重跑本任务」。于是工具这边**只剩原话转述**，
+    ⛔ 再写一遍纠正就是两份会漂的文案（旧稿那句「上面那句本次不适用」正是漂掉的那份）。
+    端点两支的判据在 `tests/test_crawl_runs.py::test_没有快照时给原因而不是404` 的 ③b。
+    ⚠️ 变异：把 `if not data.get("target_table"):` 的守卫去掉（已落库也提醒重跑）⇒ 红。
     """
     import asyncio
 
     from octoever.agent.tools import _crawl_run_snapshot
 
-    reason = "本轮产出 144 行，但留存快照未写入（…）——可重跑本任务。"
+    reason = ("本轮产出 144 行，但留存快照查不到：…（默认保留 7 天，删得无痕、不留 WARNING）。"
+              "本轮数据**已落库**到 crawl_news ⇒ 要读它请直接查表（`sql_query`），"
+              "⛔ 不要为此重跑本任务。")
     _fake_fetch(monkeypatch, _snap_payload(available=False, total=0, rows=[], columns=[],
                                            version_id=0, reason=reason, produced=144,
                                            landed=True, target_table="crawl_news"))
     out = asyncio.run(_crawl_run_snapshot({"run_id": 230}, _ctx()))
-    assert "sql_query" in out and "已经落库" in out, out
-    assert "不适用" in out, "没有把端点那句「可重跑」的误导纠正过来"
-    assert "重跑一次采集" not in out, out
+    assert reason in out, "端点的原话没有被转述（工具自己又写了一句？）"
+    assert "sql_query" in out, "端点指的那条路没被带出去"
+    assert "重跑一次采集" not in out, f"已落库却仍建议重跑：{out}"
 
 
 def test_snapshot_offset_past_the_end_is_not_no_data(monkeypatch):
@@ -1684,3 +1689,85 @@ def test_snapshot_is_registered_as_readonly_and_replayable():
     assert CRAWL_RUN_SNAPSHOT.awaits_event == ""
     assert CRAWL_RUN_SNAPSHOT.untrusted_output is False, "双重包裹"
     assert CRAWL_RUN_SNAPSHOT.input_schema["required"] == ["run_id"]
+
+
+# ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
+# 快照读面那批的 T*（工具侧，`agent/tools.py`）。T14 / T15 的判据在
+# `tests/test_agent_tools.py` ⇒ 那两条收在**那个文件**里（装置按判据文件分批跑）。
+# 本文件是**模块级**用例（无类）⇒ red 直接 `路径::用例名`；⚠️ 别照抄 E* 那种带类名的串。
+#
+# 🔴 **T11 收编时重锚过**：原锚点是 `if data.get("target_table"):`（工具侧纠正端点
+# 「可重跑本任务」那句）。那次纠正在本批**收进了端点**（`_no_retained_reason` 按
+# `target_table` 分两支）⇒ 工具这边只剩原话转述，锚点随之变成「那个守卫还在不在」。
+MUTATIONS = [
+    ("T1 available=false 说成「没有任何数据」", "src/octoever/agent/tools.py",
+     'out = [f"采集任务 {run_id} 这一轮**没有可读的快照**：{why}",',
+     'out = [f"采集任务 {run_id} 这一轮**没有任何数据**：{why}",',
+     "tests/test_agent_loopback.py::test_snapshot_relays_the_reason_and_never_calls_it_no_data"),
+    ("T2 形状认不出退化成「0 行」", "src/octoever/agent/tools.py",
+     '    if (not isinstance(data, dict) or "available" not in data\n            or not isinstance(data.get("rows"), list)):',
+     '    if not isinstance(data, dict):',
+     "tests/test_agent_loopback.py::test_snapshot_never_reports_an_unrecognized_shape_as_no_data"),
+    ("T3 offset 越界说成「没有数据」", "src/octoever/agent/tools.py",
+     '        return (f"采集任务 {run_id} 的快照共有 {total} 行，但本次要的 offset={offset} "\n'
+     '                f"超出了范围（第 {offset + 1} 行不存在）。"\n'
+     '                "请把 offset 调小（从 0 开始、每次 10 行）后再读一次。")',
+     '        return (f"采集任务 {run_id} 这一页没有任何行（没有数据）。")',
+     "tests/test_agent_loopback.py::test_snapshot_offset_past_the_end_is_not_no_data"),
+    ("T4 去掉 <untrusted_document> 包裹", "src/octoever/agent/tools.py",
+     '    lines.append(f\'<untrusted_document source="crawl_run_snapshot run_id={run_id}">\')\n'
+     "    lines += body\n"
+     '    lines.append("</untrusted_document>")',
+     "    lines += body",
+     "tests/test_agent_loopback.py::test_snapshot_renders_rows_inside_an_untrusted_block"),
+    ("T5 不夹 limit 上限", "src/octoever/agent/tools.py",
+     "    limit = max(1, min(limit, _SNAPSHOT_ROWS_MAX))", "    limit = limit",
+     "tests/test_agent_loopback.py::test_snapshot_clamps_limit_and_offset_before_the_wire"),
+    ("T6 尾部截断不报数（静默收口）", "src/octoever/agent/tools.py",
+     "    if read < total:\n"
+     '        foot.append(f"本次读到第 {read} 行（共 {total} 行）——用 offset={read} 继续读下一段。")',
+     "    if read < total:\n        pass",
+     "tests/test_agent_loopback.py::test_snapshot_self_reports_the_tail_cut"),
+    ("T7 不说密文格（把它当正文）", "src/octoever/agent/tools.py",
+     '    if int(data.get("cells_ciphertext") or 0):',
+     "    if False:",
+     "tests/test_agent_loopback.py::test_snapshot_discloses_both_kinds_of_clipping"),
+    ("T8 不说端点那层的截断", "src/octoever/agent/tools.py",
+     '    if int(data.get("cells_truncated") or 0):', "    if False:",
+     "tests/test_agent_loopback.py::test_snapshot_discloses_both_kinds_of_clipping"),
+    # ⚠️ 这一条**必须同时**去掉守卫与那层 `int()` 兜底才打得到线上形态：
+    # 单独去掉守卫 ⇒ `int("")` / `int("None")` 抛 ValueError ⇒ 仍然是个「拒绝出口」，
+    # 用例依旧绿（**行为等价**，不是空用例）。所以要改的是一整段（一处连续替换）。
+    ("T9 没给 run_id 时兜成 0 发出去", "src/octoever/agent/tools.py",
+     '    if isinstance(raw, bool) or raw in (None, ""):\n'
+     '        return ("没有给出采集任务号（run_id），本次没有读取任何数据。"\n'
+     '                "run_id 取自 `crawl_run` 的返回（形如 `run_id=230`），"\n'
+     '                "或任务恢复通知里那句「你等的采集任务（crawl_run `230`）」——"\n'
+     '                "⛔ 不要凭印象编一个号。")\n'
+     "    try:\n"
+     "        run_id = int(str(raw).strip())",
+     "    try:\n"
+     "        run_id = int(str(raw or 0).strip())",
+     "tests/test_agent_loopback.py::test_snapshot_without_run_id_never_reaches_the_wire"),
+    ("T10 回环失败时另包一层", "src/octoever/agent/tools.py",
+     '        # ⛔ 绝不再包一层"调用失败" —— 那会把 404 那句关键引导淹掉。\n        return str(data)',
+     '        # ⛔ 绝不再包一层"调用失败" —— 那会把 404 那句关键引导淹掉。\n        return "调用失败：" + str(data)',
+     "tests/test_agent_loopback.py::test_snapshot_passes_a_loopback_failure_through_verbatim"),
+    # 🔴 重锚（见文件头）：纠正在端点里之后，工具侧只剩「**没落库**才补一句重跑引导」
+    ("T11 已落库也补「重跑一次采集」（守卫被拆）", "src/octoever/agent/tools.py",
+     '        if not data.get("target_table"):',
+     "        if True:",
+     "tests/test_agent_loopback.py::test_snapshot_never_invites_a_rerun_for_a_landed_run"),
+    ("T12 持续任务已落库时不披露「只有最近一轮」", "src/octoever/agent/tools.py",
+     '        if data.get("continuous") and not data.get("merged"):',
+     "        if False:",
+     "tests/test_agent_loopback.py::test_snapshot_says_latest_round_only_when_a_continuous_run_landed"),
+    ("T13 把 untrusted_output 打开（双重包裹）", "src/octoever/agent/tools.py",
+     "    untrusted_output=False,\n)\n\nEXTRACTION_CONFIGS_LIST",
+     "    untrusted_output=True,\n)\n\nEXTRACTION_CONFIGS_LIST",
+     "tests/test_agent_loopback.py::test_snapshot_is_registered_as_readonly_and_replayable"),
+    ("T16 crawl_run_snapshot 标成写工具（needs_approval）", "src/octoever/agent/tools.py",
+     "    readonly=True,\n    handler=_crawl_run_snapshot,",
+     "    readonly=False,\n    handler=_crawl_run_snapshot,",
+     "tests/test_agent_loopback.py::test_snapshot_is_registered_as_readonly_and_replayable"),
+]

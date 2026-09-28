@@ -32,7 +32,9 @@
       <div class="es">去「对话」里提问吧 —— 需要你确认、或者被你暂停的任务会出现在这里。</div>
     </div>
 
-    <TaskCard v-else v-for="t in rows" :key="t.id" :task="t" @changed="load(true)" />
+    <!-- 🆕 `show-trace` 只有这一屏传：轨迹是**任务**的属性，而这是唯一的任务屏
+         （`docs/agent-task-trace-replay-design.md` §3）。⛔ 别给对话屏也传上。 -->
+    <TaskCard v-else v-for="t in rows" :key="t.id" :task="t" show-trace @changed="load(true)" />
   </div>
 </template>
 

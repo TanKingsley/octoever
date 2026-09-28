@@ -22,7 +22,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from octoever.agent import control, runner
-from octoever.agent.registry import ToolCtx
+from octoever.agent.registry import ToolCtx, ToolSpec
 from octoever.agent.runner import (
     INSTANCE_ID,
     Job,
@@ -87,6 +87,26 @@ def _out(**kw) -> dict:
             "rounds": [{"iter": 0, "text": "先查知识库"}]}
     base.update(kw)
     return base
+
+
+#: 给「真跑一次执行体」的用例用的最小工具集 —— 存在的唯一理由是
+#: **别让循环因为「一个工具都没有」而提前返回**（那样它就永远走不到 K0，
+#: 那条用例会因为"什么都没发生"而假绿）。
+_DUMMY_SPEC = ToolSpec(name="noop", description="", input_schema={}, readonly=True,
+                       handler=lambda *a, **kw: "")
+
+
+class _DummyLLM:
+    """够 `run_agent` 装配用即可 —— K0 在**第一次模型调用之前**就抛了，它不会被调到。"""
+
+    model_name = "dummy"
+
+    def bind_tools(self, tools):
+        return self
+
+    async def astream(self, messages, **kw):   # pragma: no cover —— 见 docstring
+        if False:
+            yield None
 
 
 def _fake_llm(monkeypatch, *, gate: asyncio.Event | None = None, **result) -> list[int]:
@@ -332,6 +352,51 @@ async def test_a_stop_lands_failed_without_a_checkpoint():
     assert row["status"] == STATUS_FAILED
     assert "终止" in row["unfinished"]
     assert st.has_checkpoint(tid) is False, "终止不该留断点"
+
+
+async def test_a_real_stop_leaves_no_checkpoint_end_to_end(monkeypatch):
+    """🔴 **实测**：真跑一次执行体 + 真终止 ⇒ 终止后 `has_checkpoint()` 为假。
+
+    为什么这条与上面那条**不重复**：上面那条**直接构造 `signal`** 调 `_emit_terminal`，
+    它证明的是「任务层读到 STOP 之后怎么做」—— 而「快照是谁落的」它一个字都没说。
+    落快照的是**循环层**（`loop.py` 的 `except control._Paused`，**不按 `p.kind` 分叉**）
+    ⇒ 「终止会留下一条没人要的孤儿快照」这件事此前只是**静态推断**（方案稿
+    `agent-task-trace-replay-design.md` §5.2 明写「未实测」）。本用例把它实测掉。
+
+    ## 为什么这条以前不可能被发现（本例的方法学要点）
+
+    上面那条用例的**假 `run_agent`** 从不落快照 ⇒ 无论 `runner` 清不清，「没断点」都会通过。
+    ⇒ 本用例**不替换 `run_agent`**（真循环真落快照），只把**控制信号那一列**拨到 STOP
+    ——`store.control_of` 正是 `request_control` 写进去、K0 读出来的那一列，
+    所以「用户按了终止」这件事走的是**与线上同一个输入面**。
+
+    变异：去掉 `runner._emit_terminal` 里 `CONTROL_STOP` 分支的 `clear_checkpoint`
+    ⇒ 本条变红（而上面那条仍然全绿 —— 那正是两条用例分工的证据）。
+    """
+    import octoever.agent.loop as L
+
+    st = _store()
+    # 只把最内层的 LLM 换掉（照 `test_agent_pause.py` 的 env 夹具）；循环本身是真的。
+    monkeypatch.setattr(L, "_agent_sys_prompt", lambda tid: "SYS")
+    monkeypatch.setattr(L, "empty_toolset_reason", lambda tid: "")
+    monkeypatch.setattr(L, "build_tools", lambda tid, ctx: [_DUMMY_SPEC])
+    monkeypatch.setattr("octoever.llm.langchain_agent._build_llm", lambda **kw: _DummyLLM())
+    # 轮询要快：默认 500ms 会让这条用例白等
+    monkeypatch.setattr("octoever.config.settings.agent_task_poll_ms", 20)
+    # 🆕 控制信号的输入面：与真实「用户点了终止」写进同一列。
+    monkeypatch.setattr(st, "control_of", lambda task_id: CONTROL_STOP)
+
+    events: list[dict] = []
+    tid = await start_task(_job(store=st), events.append)
+
+    row = st.get(tid)
+    assert row["status"] == STATUS_FAILED, (
+        f"任务落成了 {row['status']!r} —— 这一条是**防空转**的守卫：若循环压根没跑到 K0"
+        "（比如没有工具就提前返回），下面那条「没有断点」会因为**什么都没发生**而通过")
+    assert st.has_checkpoint(tid) is False, (
+        "🔴 真终止之后留下了孤儿快照 —— 这张表就是「按任务维度回放」要读的那张"
+        "（`GET /tasks/{id}/trace`）⇒ 它会让一个**已终止**的任务回吐一份"
+        "`interrupted_snapshot`，而 `runner` 明说终止没有断点可恢复：端点在替一个矛盾作证")
 
 
 async def test_the_turn_row_carries_the_task_link_and_the_iters_cap(monkeypatch):

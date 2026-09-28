@@ -434,3 +434,95 @@ def test_this_migration_descends_from_the_await_batch():
 
     rev = ScriptDirectory.from_config(_cfg()).get_revision(_TARGET_REV)
     assert rev.down_revision == _DOWN_REV
+
+
+# ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
+# 原先散在 `/tmp/mut_notify_mig.py`。收编时**一字未改**（锚点全部现查仍然唯一、13 条全红）。
+#
+# 🔴 这批的形状是「**一条变异钉两条腿里的一条**」，所以多条只打一边也能红 —— 那正是本批
+#    的主题：`user_notifications` 有**两条建表腿**（alembic 迁移 + 模型元数据兜底），
+#    只改一条 ⇒ 两条腿 schema 漂开。m10/m11/m12 打**模型**、m4~m9 打**迁移**，
+#    判据里专门有一条 `test_the_two_legs_build_the_same_shape` 就是为此立的。
+# 🔴 red 是**列表**（多条判据同时该红）⇒ 装置会**先只跑点名的那几条**，全红即判过。
+MUTATIONS = [
+    ("m1 去掉 upgrade 的表守卫",
+     "alembic/versions/b9c0d1e2f3a4_add_user_notifications_table.py",
+     "    if _has_table():\n        return\n\n    op.create_table(",
+     "    op.create_table(",
+     ["tests/test_alembic_user_notifications_migration.py::test_upgrade_skips_when_the_runtime_guard_already_created_the_table"]),
+
+    ("m2 去掉 downgrade 的表守卫",
+     "alembic/versions/b9c0d1e2f3a4_add_user_notifications_table.py",
+     "    if not _has_table():\n        return\n    op.drop_table(_TABLE)",
+     "    op.drop_table(_TABLE)",
+     ["tests/test_alembic_user_notifications_migration.py::test_downgrade_really_drops_the_table_and_is_guarded_on_a_bare_db"]),
+
+    ("m3 downgrade 不真的丢表",
+     "alembic/versions/b9c0d1e2f3a4_add_user_notifications_table.py",
+     "    op.drop_table(_TABLE)",
+     "    pass",
+     ["tests/test_alembic_user_notifications_migration.py::test_downgrade_really_drops_the_table_and_is_guarded_on_a_bare_db"]),
+
+    ("m4 漏建复合索引",
+     "alembic/versions/b9c0d1e2f3a4_add_user_notifications_table.py",
+     '    op.create_index(_INDEX_NAME, _TABLE,\n                    ["tenant_id", "owner_user_id", "created_at"])\n',
+     "",
+     ["tests/test_alembic_user_notifications_migration.py::test_upgrade_creates_the_table_with_columns_and_indexes",
+      "tests/test_alembic_user_notifications_migration.py::test_the_two_legs_build_the_same_shape"]),
+
+    ("m5 漏建 dedupe_key 列",
+     "alembic/versions/b9c0d1e2f3a4_add_user_notifications_table.py",
+     '        sa.Column("dedupe_key", sa.String(64), nullable=False),\n',
+     "",
+     ["tests/test_alembic_user_notifications_migration.py::test_upgrade_creates_the_table_with_columns_and_indexes"]),
+
+    ("m6 dedupe_key 写成可空",
+     "alembic/versions/b9c0d1e2f3a4_add_user_notifications_table.py",
+     '        sa.Column("dedupe_key", sa.String(64), nullable=False),',
+     '        sa.Column("dedupe_key", sa.String(64), nullable=True),',
+     ["tests/test_alembic_user_notifications_migration.py::test_the_fresh_table_is_empty_and_has_the_right_nullability"]),
+
+    ("m7 read_at 写成 NOT NULL",
+     "alembic/versions/b9c0d1e2f3a4_add_user_notifications_table.py",
+     '        sa.Column("read_at", sa.DateTime(), nullable=True),',
+     '        sa.Column("read_at", sa.DateTime(), nullable=False, server_default="1970-01-01 00:00:00"),',
+     ["tests/test_alembic_user_notifications_migration.py::test_the_fresh_table_is_empty_and_has_the_right_nullability"]),
+
+    ("m8 迁移里去掉了唯一约束",
+     "alembic/versions/b9c0d1e2f3a4_add_user_notifications_table.py",
+     '        sa.UniqueConstraint("tenant_id", "owner_user_id", "dedupe_key",\n                            name=_UNIQUE_NAME),\n',
+     "",
+     ["tests/test_alembic_user_notifications_migration.py::test_the_unique_constraint_really_bites",
+      "tests/test_alembic_user_notifications_migration.py::test_upgrade_creates_the_table_with_columns_and_indexes"]),
+
+    ("m9 迁移里索引名写错",
+     "alembic/versions/b9c0d1e2f3a4_add_user_notifications_table.py",
+     '_INDEX_NAME = "ix_user_notifications_owner_created"',
+     '_INDEX_NAME = "ix_user_notifications_owner_time"',
+     ["tests/test_alembic_user_notifications_migration.py::test_the_migration_constants_match_the_model",
+      "tests/test_alembic_user_notifications_migration.py::test_upgrade_creates_the_table_with_columns_and_indexes"]),
+
+    ("m10 模型 body 改成可空（两条腿漂开）",
+     "src/octoever/models/notifications.py",
+     '    body: Mapped[str] = mapped_column(Text, default="")',
+     '    body: Mapped[str | None] = mapped_column(Text, default=None)',
+     ["tests/test_alembic_user_notifications_migration.py::test_the_two_legs_build_the_same_shape"]),
+
+    ("m11 模型里删掉复合索引（两条腿漂开）",
+     "src/octoever/models/notifications.py",
+     '        Index("ix_user_notifications_owner_created",\n              "tenant_id", "owner_user_id", "created_at"),\n',
+     "",
+     ["tests/test_alembic_user_notifications_migration.py::test_the_two_legs_build_the_same_shape"]),
+
+    ("m12 模型里唯一约束改名（常量对不上）",
+     "src/octoever/models/notifications.py",
+     'name="uq_user_notifications_dedupe"),',
+     'name="uq_user_notifications_dupe"),',
+     ["tests/test_alembic_user_notifications_migration.py::test_the_migration_constants_match_the_model"]),
+
+    ("m13 down_revision 接错位置",
+     "alembic/versions/b9c0d1e2f3a4_add_user_notifications_table.py",
+     "down_revision: Union[str, Sequence[str], None] = 'a8b9c0d1e2f3'",
+     "down_revision: Union[str, Sequence[str], None] = 'f1a2b3c4d5e6'",
+     ["tests/test_alembic_user_notifications_migration.py::test_this_migration_descends_from_the_await_batch"]),
+]

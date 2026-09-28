@@ -385,3 +385,51 @@ def test_downgrade_drops_the_four_columns():
         _downgrade(url, _DOWN_REV)
 
         assert not (set(_NEW_COLS) & _cols(url))
+
+# ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
+# 原先住在 `/tmp/mut_alembic.py`（跑一次整份判据 ~数秒，8 条）。
+#
+# 🔴 本组钉的是**「两条腿」那条不变式**（设计稿 ③）：迁移 `a8b9c0d1e2f3` 与运行期兜底腿
+#    `models/utilities.py::ensure_*` 必须产出**同一形状**的列 —— R1/R2 打 DDL 字面量、
+#    R5/R6 打「两条腿/模型」那半，四条各从一个方向逼近同一件事。
+#    ⚠️ R5 与 R6 **必须分别留着**：R5 动的是运行期那条腿（漏列），R6 动的是 ORM 模型
+#    （把可空列写成 NOT NULL）—— 只留一条的话，另一条腿上同一个 bug 就没人守了
+#    （本仓真踩过：**两条腿 schema 漂移**）。
+# 🔴 R8 改的是 `down_revision` ⇒ 新迁移接成**旁支**。这条只有在 alembic 真去算图时才会红，
+#    ⛔ 别因为「改一个字符串而已」把它删掉。
+# 收编时一字未改（锚点现查 8/8 唯一，red 8/8 唯一命中）：`MIG`/`UTIL`/`MODEL` 三个名字
+# 本来就是裸相对路径串，只是原样搬进来。
+MUTATIONS = [
+    ('R1 `last_viewed_at` 编一个像事实的默认值（通知会静默失声）', 'alembic/versions/a8b9c0d1e2f3_add_agent_task_await_columns.py', [
+        ('_LAST_VIEWED_DDL = ("last_viewed_at", "DATETIME NULL")',
+         '_LAST_VIEWED_DDL = ("last_viewed_at", "DATETIME NOT NULL DEFAULT \'1970-01-01 00:00:00\'")'),
+     ], 'tests/test_alembic_agent_task_await_migration.py::test_existing_rows_read_as_empty_string_and_null_which_are_meaningful'),
+    ('R2 `await_kind` 改成可空（存量行变 NULL，与模型不一致）', 'alembic/versions/a8b9c0d1e2f3_add_agent_task_await_columns.py', [
+        ('_AWAIT_KIND_DDL = ("await_kind", "VARCHAR(32) NOT NULL DEFAULT \'\'")',
+         '_AWAIT_KIND_DDL = ("await_kind", "VARCHAR(32) NULL")'),
+     ], 'tests/test_alembic_agent_task_await_migration.py::test_existing_rows_read_as_empty_string_and_null_which_are_meaningful'),
+    ('R3 去掉缺表守卫（裸库上 upgrade 直接抛）', 'alembic/versions/a8b9c0d1e2f3_add_agent_task_await_columns.py', [
+        ('    if not _has_table(_TASK):\n        return\n    existing = _columns(_TASK)\n    for col, ddl in (_AWAIT_KIND_DDL, _AWAIT_REF_DDL, _AWAIT_DEADLINE_DDL,\n                     _LAST_VIEWED_DDL):',
+         '    existing = _columns(_TASK)\n    for col, ddl in (_AWAIT_KIND_DDL, _AWAIT_REF_DDL, _AWAIT_DEADLINE_DDL,\n                     _LAST_VIEWED_DDL):'),
+     ], 'tests/test_alembic_agent_task_await_migration.py::test_upgrade_and_downgrade_are_noops_without_the_table'),
+    ('R4 迁移不做存在性守卫（撞 duplicate column）', 'alembic/versions/a8b9c0d1e2f3_add_agent_task_await_columns.py', [
+        ('        if col not in existing:\n            op.execute(f"ALTER TABLE {_TASK} ADD COLUMN {col} {ddl}")',
+         '        op.execute(f"ALTER TABLE {_TASK} ADD COLUMN {col} {ddl}")'),
+     ], 'tests/test_alembic_agent_task_await_migration.py::test_upgrade_skips_when_ensure_already_added_them'),
+    ('R5 运行期那条腿漏掉 `last_viewed_at`（两条腿 schema 分叉）', 'src/octoever/models/utilities.py', [
+        ('                     _TASK_AWAIT_KIND_DDL, _TASK_AWAIT_REF_DDL, _TASK_AWAIT_DEADLINE_DDL,\n                     _TASK_LAST_VIEWED_DDL])',
+         '                     _TASK_AWAIT_KIND_DDL, _TASK_AWAIT_REF_DDL, _TASK_AWAIT_DEADLINE_DDL])'),
+     ], 'tests/test_alembic_agent_task_await_migration.py::test_both_legs_produce_the_same_column_set_and_nullability'),
+    ('R6 模型把 `last_viewed_at` 写成 NOT NULL', 'src/octoever/models/agent.py', [
+        ('    last_viewed_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)',
+         '    last_viewed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=None)'),
+     ], 'tests/test_alembic_agent_task_await_migration.py::test_both_legs_produce_the_same_column_set_and_nullability'),
+    ('R7 downgrade 不删（回退链断掉）', 'alembic/versions/a8b9c0d1e2f3_add_agent_task_await_columns.py', [
+        ('        if col in existing:\n            op.execute(f"ALTER TABLE {_TASK} DROP COLUMN {col}")',
+         '        if False:\n            op.execute(f"ALTER TABLE {_TASK} DROP COLUMN {col}")'),
+     ], 'tests/test_alembic_agent_task_await_migration.py::test_downgrade_drops_the_four_columns'),
+    ('R8 `down_revision` 接错位置（旁支、不是父版本的子节点）', 'alembic/versions/a8b9c0d1e2f3_add_agent_task_await_columns.py', [
+        ("down_revision: Union[str, Sequence[str], None] = 'f1a2b3c4d5e6'",
+         "down_revision: Union[str, Sequence[str], None] = 'f1d2e3f4a5b6'"),
+     ], 'tests/test_alembic_agent_task_await_migration.py::test_new_migration_descends_from_the_previous_head'),
+]
