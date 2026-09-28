@@ -337,7 +337,7 @@ PRD 要的是**独立第三栏**（可收起）⇒ 这是**布局改动**，不�
 ⚠️ 所以收起之后**没有「一行总览」**（5 次调用 = 5 行，不是 1 行）；省掉的是每张卡的
 `args` + `summary`（那才是体积大头）。想再省 ⇒ 另案。
 
-🔴 三条不变式（每条都有断言 + 变异打它，见 `frontend-agent/checks/chatview_fold_check.js`）：
+🔴 四条不变式（每条都有断言 + 变异打它，见 `frontend-agent/checks/chatview_fold_check.js`）：
 
 1. **三态判据必须是宽松的 `!= null`**：`p.open` 只在用户点过之后才被创建（`send()` /
    `restore()` 都不写这个键）⇒ 写成 `!== null` 会把 `undefined` 读成「用户明确选了关」
@@ -348,6 +348,19 @@ PRD 要的是**独立第三栏**（可收起）⇒ 这是**布局改动**，不�
    （click 的默认动作在派发**之后**才切换 `open` ⇒ 监听器里读 DOM 会读到反的）。
 3. **`@click` 挂 `<summary>`、⛔ 不挂 `<details>`**：挂 details 会连**正文区**冒泡上来的点击
    一起收 —— 用户在展开的卡里点 `args` 选文字，卡就自己收起来了。
+4. 🔴🔴 **`busy()` 里那一项必须是带 `status` 闸的
+   `m.task && m.task.status !== 'completed'`**，⛔ 不是「有没有卡」。2026-09-29
+   **上线当天就踩了**（用户报障「**跑完还是展开状态**」）：`m.task` 一旦被写就**不会自己
+   消失** —— `paused` 那一帧写一张 stub、轮询的 `applyRow` 再把权威行贴上去，而清掉它的
+   只有 `onTaskEnd` 的两条支路，其中 `reloadFromServer()` **失败时 `catch` 是静默的** ⇒
+   **任何走过一次暂停（批准 / 等待采集）的轮次都永远展开**，看起来就像"折叠没生效"。
+   实测那一轮日志：`第 3 轮被平台中断（approval）` → `（await）` → `完成 iters=6 …
+   unfinished=False` ⇒ 四项里 `streaming` / `err` / `unfinished` **全为假**，唯一为真的
+   就是那张残留的任务卡。
+   ⚠️ 判据是 `!== 'completed'`，⛔ **不是** store 的 `isTerminal()`（那个集合是
+   `['completed','failed']` ⇒ 用它会把**失败的任务算成全绿**并收起来，正好说反）。
+   只有「真的跑完了」才算全绿；`failed` / `paused` / `waiting_human` / `cancelled` /
+   空串一律保持展开 —— **拿不准时展开是安全的那一侧**。
 
 **已知会丢状态的路径（登记，不修）**：`onTaskEnd` → `reloadFromServer()` 会执行
 `messages.value = restore(turns)`（**整个数组被换掉**）⇒ 折叠状态归零。触发条件是

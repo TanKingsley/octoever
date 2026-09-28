@@ -165,8 +165,11 @@ if (thinkBody) {
 if (busyBody) {
   const f = flat(busyBody)
   assert(/m\.streaming/.test(f), '① busy 里带 m.streaming（正在跑必须展开）')
-  assert(/m\.task/.test(f),
-    '① busy 里带 **m.task**（paused 那一帧 `m.streaming` 已 false 却**不设** `m.unfinished` ⇒ 少了它会把「正在等你批准」的那一轮当全绿收起来）')
+  assert(/m\.task && m\.task\.status !== 'completed'/.test(f),
+    '① busy 里的任务那一项是**带 status 闸的** `m.task && m.task.status !== \'completed\'`：'
+    + '光判「有没有卡」不行 —— `m.task` 一旦被写就不会自己消失，清掉它的两条支路都可能不落地'
+    + '（`reloadFromServer()` 失败时 catch 是静默的）⇒ **任何走过一次暂停的轮次都会永远展开**，'
+    + '看起来就像「折叠没生效」（2026-09-29 用户报障的实况）')
   assert(/m\.err/.test(f), '① busy 里带 m.err（报错的那一轮保持展开）')
   assert(/m\.unfinished/.test(f), '① busy 里带 m.unfinished（未得出结论的那一轮保持展开）')
 }
@@ -305,25 +308,33 @@ const MUTATIONS = [
    [["if (p.status !== 'ok') return true\n", '']],
    'procOpen：非 ok'],
 
-  ['F3 busy 里删掉 m.task（paused 那一帧被当全绿收起）', 'src/views/ChatView.vue',
-   [['return m.streaming || m.task || m.err || m.unfinished',
+  // ⚠️ F3~F6 + F21 的锚都是 busy 那一行的**完整原文**（它是一行长表达式，改任何一项都得
+  //    从整行里摘 ⇒ 逐字照抄整行最不容易漂；⛔ 别图省事只写 `m.task`，那在文件里出现多次）。
+  ['F3 busy 里删掉任务那一项（paused 那一帧被当全绿收起）', 'src/views/ChatView.vue',
+   [["return m.streaming || m.err || m.unfinished || (m.task && m.task.status !== 'completed')",
      'return m.streaming || m.err || m.unfinished']],
-   'busy 里带 **m.task**'],
+   'busy 里的任务那一项是**带 status 闸的**'],
 
   ['F4 busy 里删掉 m.streaming（在飞也收起）', 'src/views/ChatView.vue',
-   [['return m.streaming || m.task || m.err || m.unfinished',
-     'return m.task || m.err || m.unfinished']],
+   [["return m.streaming || m.err || m.unfinished || (m.task && m.task.status !== 'completed')",
+     "return m.err || m.unfinished || (m.task && m.task.status !== 'completed')"]],
    'busy 里带 m.streaming'],
 
   ['F5 busy 里删掉 m.unfinished（没结论的那轮被收起）', 'src/views/ChatView.vue',
-   [['return m.streaming || m.task || m.err || m.unfinished',
-     'return m.streaming || m.task || m.err']],
+   [["return m.streaming || m.err || m.unfinished || (m.task && m.task.status !== 'completed')",
+     "return m.streaming || m.err || (m.task && m.task.status !== 'completed')"]],
    'busy 里带 m.unfinished'],
 
   ['F6 busy 里删掉 m.err（报错的那轮被收起）', 'src/views/ChatView.vue',
-   [['return m.streaming || m.task || m.err || m.unfinished',
-     'return m.streaming || m.task || m.unfinished']],
+   [["return m.streaming || m.err || m.unfinished || (m.task && m.task.status !== 'completed')",
+     "return m.streaming || m.unfinished || (m.task && m.task.status !== 'completed')"]],
    'busy 里带 m.err'],
+
+  // 🔴 这一条是 2026-09-29 用户报障（「跑完还是展开状态」）的**原样复现**：只去掉 status 闸、
+  //    留下"有没有卡"的判据 ⇒ 任何走过一次暂停的轮次都永远展开。
+  ['F21 busy 里的任务那一项去掉 status 闸（走过一次暂停就永远展开）', 'src/views/ChatView.vue',
+   [["(m.task && m.task.status !== 'completed')", 'm.task']],
+   'busy 里的任务那一项是**带 status 闸的**'],
 
   ['F7 thinkOpen 也收窄成 `!== null`', 'src/views/ChatView.vue',
    [['if (m.thinkOpen != null) return m.thinkOpen', 'if (m.thinkOpen !== null) return m.thinkOpen']],

@@ -159,9 +159,9 @@ node checks/mutate.js checks/step2b_struct_check.js   # 跑该文件自带的 MU
 
 ## 登记为债务（⛔ 别当「已经做完了」）
 
-- ✅ **2026-09-28 收编完成**：js 侧 `MUTATIONS` 共 **89 条**已内联
+- ✅ **2026-09-28 收编完成**：js 侧 `MUTATIONS` 共 **90 条**已内联
   （`step2b` 20 · `step5` 9 · `task_trace` 9 · `taskcard_replayable` 6 ·
-  `task_end_truthfulness` 20 · `taskcard_await_progress` 5 · `chatview_fold` 20），
+  `task_end_truthfulness` 20 · `taskcard_await_progress` 5 · `chatview_fold` 21），
   由 `mutate.js` 跑，**每条都命中自己点名的 red**。py 侧那 9 个历史驱动
   （含 `bh_mutate` / `mut_snapshot` / `mut_await` / `mut_notice` / 两个 alembic）
   也一并内联进各自判据文件了（共 122 条）⇒ 见 `docs/verification-harness-design.md` §9。

@@ -756,8 +756,22 @@ function busy(m) {
   /* 这一轮「还没结束 / 出过事」吗 —— 过程卡与模型思考共用。
      🔴 `m.task` **不能省**：`paused` 那一帧把 `m.streaming` 置 false，却**不设**
      `m.unfinished`（那句话进了 `m.task.unfinished`）⇒ 少了它就会把「正在等你批准 /
-     恢复」的那一轮当成全绿收起来 —— 而那恰恰是最该看见的一轮。 */
-  return m.streaming || m.task || m.err || m.unfinished
+     恢复」的那一轮当成全绿收起来 —— 而那恰恰是最该看见的一轮。
+
+     🔴🔴 但它必须**带 `status` 闸**，⛔ 不能只判「有没有卡」：`m.task` 一旦被写就
+     **不会自己消失**（`paused` 那一帧写一张 stub，轮询的 `applyRow` 又把权威行贴上去），
+     而清掉它的只有 `onTaskEnd` 那两条支路之一 —— `reloadFromServer()` **失败时
+     `catch` 是静默的**，那两条都可能不落地。⇒ 只判存在的话，**任何走过一次暂停的轮次
+     都会永远展开**，看起来就像"折叠没生效"。
+     实测（2026-09-29 用户报障「跑完还是展开状态」）：那一轮日志是
+     `第 3 轮被平台中断（approval）` → `（await）` → `完成 iters=6 … unfinished=False`
+     ⇒ 四项里 `streaming` / `err` / `unfinished` 全为假，唯一为真的就是那张残留的任务卡。
+
+     ⚠️ 判据用 `!== 'completed'`，⛔ **不是** store 的 `isTerminal()`：那个集合是
+     `['completed','failed']` ⇒ 用它会**把失败的任务算成全绿**并收起来，正好说反。
+     只有「真的跑完了」才算全绿（`failed` / `paused` / `waiting_human` /
+     `cancelled` / 空串一律保持展开 —— 拿不准时展开是安全的那一侧）。 */
+  return m.streaming || m.err || m.unfinished || (m.task && m.task.status !== 'completed')
 }
 
 /** 单张过程卡：`p.open` 缺键 / `null` = 没碰过 ⇒ 跟随默认。 */
