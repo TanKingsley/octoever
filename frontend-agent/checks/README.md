@@ -5,14 +5,18 @@
 ## 为什么需要它
 
 `frontend-agent` **没有** eslint / vitest（`ci.yml` 的注释明写：写了就是
-`command not found` 直接红）。⇒ 这**五个**脚本合计 **165 条断言**，是这个工程仅有的
+`command not found` 直接红）。⇒ 这**八个**脚本合计 **275 条断言**，是这个工程仅有的
 结构性证据。
+
+> ⚠️ 这个总数**以 `run_all.js` 为准**（只有它逐项自洽：51+33+26+32+23+51+16+43）。
+> 本文件此前手抄的「五个 / 165 条」与 `ci.yml` 的「110 条」互不相同 —— 2026-09-29 一并对齐。
+> **加检查时三处都要改**（`run_all.js`、本文件、`ci.yml:97`）。
 
 ⚠️ **它们不是渲染测试**：断的是「这一段在不在、选择器对不对、线上那份产物里是不是
 真的带了这段」。「构建通过」**证明不了**选择器能匹配 —— 一个 `class` 挂错一层，
 子选择器 `>` 就**静默不匹配**，界面照常能用，只是折叠标记/缩进悄悄没了，而 build 全绿。
 
-## 五个检查各钉什么
+## 八个检查各钉什么
 
 | 文件 | 钉的是 | 条数 |
 |---|---|---|
@@ -21,6 +25,9 @@
 | `trace_struct_check.js` | 右栏 **Trace 的 DOM 层次**：`.tp-round > summary` 能匹配（`summary` 必须是 `.tp-round` 的**直接子元素**，否则浏览器不认它是折叠标题）、`open` 与 `:class` 在、**产物里颜色绑定的取模数与源码一致** | 26 |
 | `task_trace_struct_check.js` | 任务卡的**轨迹折叠区**（`GET /agent/tasks/{id}/trace`）：快照段是轮次循环的**兄弟**（⛔ 不许混排成一条时间线）、`ok === false` 才判失败（⛔ `!r.ok` 会把「缺席」算成失败）、耗时走 `secs()`（⛔ 别就地 `toFixed`）、`showTrace` 默认 `false`、`toggle` 判 `e.target.open`、数据源是 `/trace` 不是 `/conversation`、产物侧复核 | 32 |
 | `taskcard_replayable_check.js` | `TaskCard.vue` 的**两档文案读面**：`canReplay` 严格 `=== true`（fail-closed，⛔ 不是 truthy）、`approveTitle()` 是唯一实现（⛔ 写死那句已删）、说明段**必须分两支**且「不可撤销」只活在非幂等那一支（🔴 写无条件 = 假描述） | 23 |
+| `task_end_truthfulness_check.js` | 任务到头时界面对用户说的那几句**必须与事实一致**：「跳过等待，继续」的代价必须**常显**（原先只在 `title` 里 = 悬停才看得见）、`status === 'completed'` **不许单独作数**（它只说明"模型把话说完了"，模型如实答「我没等到」时照样为真）。服务端同判据在 `tests/test_agent_task_notice.py` | 51 |
+| `taskcard_await_progress_check.js` | 等待采集的进度条**三档不同形**：缺键 / `total:0` / 真百分比。🔴 合并任意两档不报错、只让界面**多说一句它不知道的话**（最贵的是把「本地拿不到实况」渲染成 0%）；百分比必须 `Math.floor` | 16 |
+| `chatview_fold_check.js` | 中栏「过程卡 / 模型思考」的**三态折叠**（跑完且全绿 ⇒ 收起）。三条最值钱的不变式：宽松的 `!= null`（写成 `!== null` ⇒ 每张卡永远收起而界面看着正常）、⛔ 不用 `@toggle`（挂载时的程序性写入也派发 toggle ⇒ 三态被钉死）、`@click` 挂 `<summary>` ⛔ 不挂 `<details>`（否则点正文选文字就把卡收起来） | 43 |
 
 ⚠️ `trace_*` 与 `task_trace_*` 是「按**会话**看逐轮」与「按**任务**看逐轮」，⛔ 别合并成一个文件 ——
 它们钉的是两个不同的读面，共用一份断言会让「哪一半红了」读不出来。
@@ -29,7 +36,7 @@
 
 ```bash
 cd frontend-agent
-node checks/run_all.js          # 五个依次跑（各自独立进程），任一红即退 1
+node checks/run_all.js          # 八个依次跑（各自独立进程），任一红即退 1
 node checks/step2b_struct_check.js   # 单个跑
 node checks/mutate.js checks/step2b_struct_check.js   # 跑该文件自带的 MUTATIONS（人工装置）
 ```
@@ -42,7 +49,7 @@ node checks/mutate.js checks/step2b_struct_check.js   # 跑该文件自带的 MU
 
 依赖 `@vue/compiler-sfc`（真编 SFC 模板）与 `@babel/parser`（读 `<script>` 的 AST），
 两者已提为 `devDependencies`（此前是**骑传递依赖**：`vue` → `@vue/compiler-sfc` →
-`@babel/parser`；一次提升就可能让 165 条断言**静默失效** —— `require` 抛错，
+`@babel/parser`；一次提升就可能让 275 条断言**静默失效** —— `require` 抛错，
 而不是断言红）。
 
 ⚠️ 改 `package.json` 的依赖后必须 `npm install` 一次并**同批提交 `package-lock.json`**
@@ -83,7 +90,8 @@ node checks/mutate.js checks/step2b_struct_check.js   # 跑该文件自带的 MU
 
 ## 变异：怎么证明这些断言不是空的
 
-本仓铁律：**没红的用例是空用例**。**2026-09-28 起五份变异全部进了仓**：各检查文件顶部
+本仓铁律：**没红的用例是空用例**。**2026-09-28 起七份变异全部进了仓**（`trace_struct_check.js`
+是**唯一没有**的那份）：各检查文件顶部
 自带一份 `const MUTATIONS = [...]`，由本目录的 **`mutate.js`**（对照 `scripts/mutate.py` 写）
 跑 —— `node checks/mutate.js checks/<检查>.js`。
 
@@ -95,8 +103,9 @@ node checks/mutate.js checks/step2b_struct_check.js   # 跑该文件自带的 MU
 
 1. **数据用 `@babel/parser` 抠字面量切片，⛔ 不 `require`** —— 检查是顶层脚本，
    `require` 会把断言跑一遍并 `process.exit`（对齐 py 侧「不 import 判据文件」的纪律）。
-2. **三种标记都认**：`step2b`/`step5` 打 `❌`，`trace_*`/`task_trace_*` 打 `🔴`，
-   `taskcard_replayable` 打 `✗`。⛔ 只认前两个 = 把后两个的「红了」记成「空用例」。
+2. **三种标记都认**（`❌` / `🔴` / `✗`）。⚠️ 三种**都**要留着：2026-09-28 之前的检查
+   打过 `❌` 与 `✗`，2026-09-29 起新写的一律 `🔴`。⛔ 只认其中几个 = 把其余几个的
+   「红了」记成「空用例」——而**空用例与真缺陷在这份报告里长得一样**。
 3. **两道防空操作闸**：① 编辑必须**真落地**（改后 ≠ 改前）；② 退出码非 0 **且**输出里
    至少一条不符行 —— 否则记「检查自己崩了」，⛔ **不是**「红了」（见下一节）。
 4. **`red` 字段真判**（照 py 侧）：红了之后要求**点名的**那句在输出里；否则报
@@ -150,8 +159,9 @@ node checks/mutate.js checks/step2b_struct_check.js   # 跑该文件自带的 MU
 
 ## 登记为债务（⛔ 别当「已经做完了」）
 
-- ✅ **2026-09-28 收编完成**：`MUTATIONS` 共 **44 条**已内联
-  （`step2b` 20 · `step5` 9 · `task_trace` 9 · `taskcard_replayable` 6），
+- ✅ **2026-09-28 收编完成**：js 侧 `MUTATIONS` 共 **89 条**已内联
+  （`step2b` 20 · `step5` 9 · `task_trace` 9 · `taskcard_replayable` 6 ·
+  `task_end_truthfulness` 20 · `taskcard_await_progress` 5 · `chatview_fold` 20），
   由 `mutate.js` 跑，**每条都命中自己点名的 red**。py 侧那 9 个历史驱动
   （含 `bh_mutate` / `mut_snapshot` / `mut_await` / `mut_notice` / 两个 alembic）
   也一并内联进各自判据文件了（共 122 条）⇒ 见 `docs/verification-harness-design.md` §9。

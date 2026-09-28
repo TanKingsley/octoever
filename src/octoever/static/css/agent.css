@@ -205,9 +205,25 @@ input,select,textarea,button{font-family:inherit}
 
 /* ── 过程卡（工具调用轨迹）────────────────────────────────────────────
    与数据问答的 think/step 聚合是**同一套视觉语言**：一行话术 + 展开细节。
-   🔴 后端 `tool_call`/`tool_result` **不推全文**（防淹没），所以这里没有正文区。 */
+   🔴 后端 `tool_call`/`tool_result` **不推全文**（防淹没），所以这里没有正文区。
+
+   🆕 2026-09-29：**每张卡自己是一个 `<details>`**（原来是无折叠的 `div`）。折叠的
+   标题行**就是** `.proc-head`（沿用既有 flex 配方，零重复样式）⇒ 收起态 = 一行一个
+   工具、按时序平铺。默认开合走 `ChatView.vue::procOpen()`（三态）。
+   ⚠️ 内边距**只挂在 `>summary` 与正文上，容器不带 padding** —— 与 `.tp-note` 那条
+   逐字同因（容器带 padding 会让展开态与收起态缩进对不齐）。`.proc` 本来就没有
+   padding，所以这里不需要搬任何东西。 */
 .proc{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-sm);margin-bottom:10px;overflow:hidden}
-.proc-head{display:flex;align-items:center;gap:var(--space-3);padding:9px 12px;font-size:12px;color:var(--c-text-secondary);cursor:default}
+/* 🔴 这个 `cursor` 原本是 `default`，2026-09-29 改成 `pointer` —— 因为 `.proc-head`
+   现在挂在 `<summary>` 上、**它真的可点了**。⛔ 别改回去：那会让一个能点开的行看起来
+   不可点。⚠️ 下面那三条 `>summary` 规则都是**子选择器**，`class="proc"` 必须挂在
+   `<details>` **自己**身上 —— 中间套一层 wrapper 就静默不匹配。 */
+.proc-head{display:flex;align-items:center;gap:var(--space-3);padding:9px 12px;font-size:12px;color:var(--c-text-secondary);cursor:pointer}
+.proc>summary{list-style:none}
+.proc>summary::-webkit-details-marker{display:none}
+/* 三角走**换字符**（`▸`/`▾`）、⛔ 不是 `transform:rotate` —— 照抄 `.think-box` 那一套。 */
+.proc>summary::before{content:'▸';font-size:11px;color:var(--c-text-muted);flex-shrink:0}
+.proc[open]>summary::before{content:'▾'}
 .proc-head .spin{width:12px;height:12px;border:2px solid var(--c-accent-light);border-top-color:var(--c-accent);border-radius:50%;animation:agent-spin .7s linear infinite;flex-shrink:0}
 @keyframes agent-spin{to{transform:rotate(360deg)}}
 .proc-head .tick{width:14px;height:14px;color:var(--c-success);flex-shrink:0;display:inline-flex}
@@ -230,6 +246,9 @@ input,select,textarea,button{font-family:inherit}
 .think-box[open]>summary::before{content:'▾'}
 .think-body{padding:0 13px 11px 33px;font-size:12px;line-height:1.75;color:var(--c-text-secondary);white-space:pre-wrap;word-break:break-word}
 .think-live{margin-left:auto;font-size:11px;color:var(--c-accent)}
+/* 🆕 收起态的体量信号（2026-09-29）。⚠️ **不带 `margin-left:auto`** —— 那个位置是
+   `.think-live` 的（两个 `auto` 会平分行尾空白）。`color` 走 token ⇒ 对比度闸门过。 */
+.think-n{font-size:11px;color:var(--c-text-muted)}
 /* 「历史轮次未留存」那一行：**故意做得很轻**，它是边界说明不是提示或告警。 */
 .think-gap{margin:0 0 10px;font-size:11px;line-height:1.75;color:var(--c-text-muted)}
 

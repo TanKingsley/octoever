@@ -77,11 +77,19 @@
             </div>
 
             <!-- 模型思考 = deepseek 的 `reasoning_content`，经 `llm_delta.reasoning` 实时推来。
-                 默认展开：思考的价值就在于**边跑边看**（它先于答案到达），折叠着等于没做。 -->
-            <details v-if="m.thinking" class="think-box" open>
-              <summary>
+                 🆕 2026-09-29 起是**三态**（与下面过程卡共用 `busy()`，见 `thinkOpen`）：
+                 正在跑 ⇒ 展开（「边跑边看」那条理由**只对跑的时候成立**，所以这不是翻案）；
+                 跑完且全绿 ⇒ 收起成一行、信号是**字数**；有失败 / 未得出结论 / 报错 ⇒
+                 保持展开；**用户手动点过之后永久听他的**。 -->
+            <details v-if="m.thinking" class="think-box" :open="thinkOpen(m)">
+              <summary @click="m.thinkOpen = !thinkOpen(m)">
                 <span v-html="Icons.brain" style="width:13px;height:13px;"></span>
                 模型思考
+                <!-- ⚠️ 这个字数**只在收起态**出现：它的用途就是补上「折叠着 = 没人展开」
+                     时缺的那个量。生成中常显会跟着涨字，那是噪音。
+                     ⚠️ 它**不**带 `margin-left:auto` —— 那个位置留给下面 `.think-live`
+                     的「生成中…」（两个 `auto` 会平分空白）。 -->
+                <span v-if="!thinkOpen(m)" class="think-n">约 {{ m.thinking.length }} 字</span>
                 <span v-if="m.streaming" class="think-live">生成中…</span>
               </summary>
               <div class="think-body">{{ m.thinking }}</div>
@@ -96,19 +104,35 @@
             </div>
 
             <!-- 过程卡：工具调用轨迹。`tool_call` 只有入参摘要、`tool_result` 只有一句结论
-                 —— 后端**不推全文**（防淹没），所以这里也没有正文区。 -->
-            <div v-for="p in m.procs" :key="p.idx" class="proc">
-              <div class="proc-head">
+                 —— 后端**不推全文**（防淹没），所以这里也没有正文区。
+
+                 🆕 2026-09-29：**每张卡自己是一个 `<details>`**（用户从两版预览里选定的形状）。
+                 折叠的标题行**就是**原来那行 head ⇒ 收起后仍是**一行一个工具、按时序平铺**，
+                 「这一轮用了哪几个工具」不丢；省掉的是每条调用的 `args` + `summary`（那才是
+                 体积大头）。空 `procs` 时 `v-for` 零次迭代 ⇒ 什么也不渲染，不需要额外 `v-if`。
+                 ⛔ **别把 N 张卡合进一个 `<details>` 收成「过程 · N 次调用 · 3.2s」一行**：那是
+                 用户明确否掉的另一版（点开前看不见用了哪几个工具）。也别按轮分组 ——
+                 `docs/prototype/agent-cockpit.html` 有一条「过程卡按时序平铺」的红线。
+
+                 ⚠️ `class="proc"` 必须挂在这个 `<details>` **自己**身上：`.proc>summary` 是
+                 **子**选择器，中间套一层 wrapper 会让它**静默不匹配**（行尾三角与缩进一起
+                 消失）而构建全绿。
+                 🔴 `@click` 挂 `<summary>`、⛔ **不挂 `<details>`**：挂 details 会连**正文区**
+                 冒泡上来的点击一起收（用户在展开的卡里点 `args` 选文字 ⇒ 卡自己收起来）。
+                 浏览器的开合激活行为本来只在 summary 上，监听器必须与它同层。
+                 处理函数**取反、⛔ 不读 DOM** —— 理由见 `procOpen` 上方那段。 -->
+            <details v-for="p in m.procs" :key="p.idx" class="proc" :open="procOpen(m, p)">
+              <summary class="proc-head" @click="p.open = !procOpen(m, p)">
                 <span v-if="p.status === 'running'" class="spin"></span>
                 <span v-else-if="p.status === 'ok'" class="tick" v-html="Icons.check"></span>
                 <span v-else class="cross" v-html="Icons.close"></span>
                 <span class="nm">{{ labelOf(p.tool) }}</span>
                 <span>{{ p.status === 'running' ? '调用中…' : p.status === 'ok' ? '已完成' : '失败' }}</span>
                 <span class="ms" v-if="p.ms">{{ secs(p.ms) }}</span>
-              </div>
+              </summary>
               <div v-if="p.args" class="proc-args">{{ p.args }}</div>
               <div v-if="p.summary" class="proc-sum" :class="{ fail: p.status === 'fail' }">{{ p.summary }}</div>
-            </div>
+            </details>
 
             <div v-if="m.answer || m.streaming" class="answer" :class="{ pending: !m.answer }">
               <div v-if="m.answer" class="md" v-html="render(m.answer)"></div>
@@ -713,6 +737,46 @@ function scrollToEnd() {
     const el = listEl.value
     if (el) el.scrollTop = el.scrollHeight
   })
+}
+
+/* ── 中栏两块过程信息的折叠（2026-09-29 用户拍板）────────────────────────────
+   规则：**正在跑 ⇒ 展开；跑完且全绿 ⇒ 收起；有失败 / 未得出结论 / 报错 ⇒ 保持
+   展开**；**用户手动点过之后永久听他的** —— 三态 `null`（未表态）/ `true` / `false`。
+
+   ⛔ **别改回 `@toggle` 记用户意图**：`toggle` 在**程序性**改 `open` 时一样派发
+      （HTML 规范：设置 `open` 会 queue 一个 details toggle event task），而**挂载**时
+      Vue 会对每个 prop 无条件写一次（`shouldSetAsProp` 的 `key in el` ⇒ `patchDOMProp`
+      的 `el.open = …`）⇒ 那记合成 toggle 一进来就把三态钉成「用户开过」⇒
+      **跑完永不收起**，而界面上看着完全正常。用 `@click`：它只在**人**那一侧派发
+      （鼠标点 / `<summary>` 聚焦后 Enter·Space 的合成 click）。
+   ⛔ **取反的是「当前绑定的那个值」，⛔ 不是 `details.open`**：click 的默认动作
+      （真正切换 `open`）在事件派发**之后**才跑 ⇒ 监听器里 DOM 还是**旧**值。取反现值
+      与那个时序无关；读 DOM 只在猜对时序时才对。 */
+function busy(m) {
+  /* 这一轮「还没结束 / 出过事」吗 —— 过程卡与模型思考共用。
+     🔴 `m.task` **不能省**：`paused` 那一帧把 `m.streaming` 置 false，却**不设**
+     `m.unfinished`（那句话进了 `m.task.unfinished`）⇒ 少了它就会把「正在等你批准 /
+     恢复」的那一轮当成全绿收起来 —— 而那恰恰是最该看见的一轮。 */
+  return m.streaming || m.task || m.err || m.unfinished
+}
+
+/** 单张过程卡：`p.open` 缺键 / `null` = 没碰过 ⇒ 跟随默认。 */
+function procOpen(m, p) {
+  /* 🔴 必须是**宽松的** `!= null`：`p.open` 只在用户点过之后才被创建（`send()` 与
+     `restore()` 的 map 都**不**写这个键）⇒ 写成 `!== null` 会把 `undefined` 读成
+     「用户明确选了关」⇒ **每一张卡永远收起**，而界面看起来只是「没展开」、不报错、
+     像是默认值生效。
+     `status !== 'ok'` 那条同时盖住「调用中」与「失败」，也盖住**永远停在 `running`**
+     的那一种（SSE 流被掐断而没有终帧时）：那一次调用**从没回来**，不该被算成全绿。 */
+  if (p.open != null) return p.open
+  if (p.status !== 'ok') return true
+  return busy(m)
+}
+
+/** 模型思考：跑完就收 —— 它原来的立论「思考的价值就在于边跑边看」只对跑的时候成立。 */
+function thinkOpen(m) {
+  if (m.thinkOpen != null) return m.thinkOpen
+  return busy(m)
 }
 
 /** 右栏 Trace 面板点「定位」时把那一轮滚出来并闪一下。
