@@ -5,10 +5,10 @@
 ## 为什么需要它
 
 `frontend-agent` **没有** eslint / vitest（`ci.yml` 的注释明写：写了就是
-`command not found` 直接红）。⇒ 这**十个**脚本合计 **538 条断言**，是这个工程仅有的
+`command not found` 直接红）。⇒ 这**十个**脚本合计 **561 条断言**，是这个工程仅有的
 结构性证据。
 
-> ⚠️ 这个总数**以 `run_all.js` 为准**（只有它逐项自洽：51+76+26+32+23+51+16+44+215+4）。
+> ⚠️ 这个总数**以 `run_all.js` 为准**（只有它逐项自洽：51+99+26+32+23+51+16+44+215+4）。
 > 本文件此前手抄的「五个 / 165 条」与 `ci.yml` 的「110 条」互不相同 —— 2026-09-29 一并对齐。
 > **加检查时三处都要改**（`run_all.js`、本文件、`ci.yml:97`）。
 
@@ -21,7 +21,7 @@
 | 文件 | 钉的是 | 条数 |
 |---|---|---|
 | `step2b_struct_check.js` | 左栏**分组 2b「外部能力包」**：组的数量与次序、整组的门是 `app.extCatalog`（`null`/`[]`/非空三态）、勾选态读 `disabledSkills` 而不是目录快照、失败码表 10 条、`skill_key` 没有第二个实现、store 的播种/累积合并/`\|\| []` 陷阱 | 51 |
-| `step5_struct_check.js` | **能力包编辑面在本屏**（🔴 **判据翻过一次案**：2026-09-24 搬到「可用能力」屏、2026-09-29 用户拍板搬回「外部工具」屏 —— 文件头写着两边的理由）。守：ExtView **遍历 `s.skills`** 且**挂载并 import 了** `ExtSkillForm`、装配名 `sk.tool_name` 渲染在行上（⛔ 前端绝不自己拼 `mcp__…`）、孤儿信号 `d.orphans → isOrphan()`、`.cap-sec` 是 `.ext-view` 的后代且自己的门是 `canConfigureExternal`、🔴🔴 **`skills` 只出现在一个"读到了才带上"的条件展开里**（`...(Array.isArray(s.skills) ? { skills: s.skills } : {})` —— 无条件属性或 `skills: []` = 静默删光全部能力包且 200 **绿**）、🔴 **读不到就不发**（`fromApi` 里 `Array.isArray(s.skills) ? s.skills : null`，把"没读到"当"没有"会在老后端上删库）、导入的「预演 → 确认」两步、store 里 `pendingNewSkill` **彻底消失**。🆕🔴 2026-09-30 第二批（用户：「新建能力包时，还是没有默认填充对应能力包 id 呢……这样导致我完全用不了啊」）⇒ ⑥ 加守**新建档的三个默认值**，最值钱的一条是 🔴🔴 **`isNew` 必须由"这个包还没有 id"派生**（新建时父组件传的正是一份**空草稿** ⇒ 拿"传没传对象"当判据就把"新建"判成"编辑"：ID 框 `:disabled` 当场禁用、ID 填不进去、「确定」永远灰 —— 用户那句"完全用不了"的原文现场）；另两条：**新建档 ID 默认 = 远端工具名**（与 `draftPacks` / 后端 `_skills_from_tools` 同一条命名）且**新建档默认 `enabled: true`**（旧写法 `props.skill ? … : false` 在新建时也走"原样带回"那一支、恒为 false ⇒ 每个新包都停用 = 第三道隐形闸门）。🔴 三条**互相耦合**：草稿的 `id` 一预填，`isNew` 就翻成"编辑档" ⇒ M24 专守这条（把"默认填充"改在 `ExtSkillForm._init()` 里做，**一处**）。⚠️ M23 第一次是**假绿**（断言只匹配 `form.value.id = n` 在不在、把条件改成恒假它照样绿）⇒ 判据已收紧成"**连那个 `!form.value.id.trim()` 守卫一起钉**"。 | 76 |
+| `step5_struct_check.js` | **能力包编辑面在本屏**（🔴 **判据翻过一次案**：2026-09-24 搬到「可用能力」屏、2026-09-29 用户拍板搬回「外部工具」屏 —— 文件头写着两边的理由）。守：ExtView **遍历 `s.skills`** 且**挂载并 import 了** `ExtSkillForm`、装配名 `sk.tool_name` 渲染在行上（⛔ 前端绝不自己拼 `mcp__…`）、孤儿信号 `d.orphans → isOrphan()`、`.cap-sec` 是 `.ext-view` 的后代且自己的门是 `canConfigureExternal`、🔴🔴 **`skills` 只出现在一个"读到了才带上"的条件展开里**（`...(Array.isArray(s.skills) ? { skills: s.skills } : {})` —— 无条件属性或 `skills: []` = 静默删光全部能力包且 200 **绿**）、🔴 **读不到就不发**（`fromApi` 里 `Array.isArray(s.skills) ? s.skills : null`，把"没读到"当"没有"会在老后端上删库）、导入的「预演 → 确认」两步、store 里 `pendingNewSkill` **彻底消失**。🆕🔴 2026-09-30 第二批（用户：「新建能力包时，还是没有默认填充对应能力包 id 呢……这样导致我完全用不了啊」）⇒ ⑥ 加守**新建档的三个默认值**，最值钱的一条是 🔴🔴 **`isNew` 必须由"这个包还没有 id"派生**（新建时父组件传的正是一份**空草稿** ⇒ 拿"传没传对象"当判据就把"新建"判成"编辑"：ID 框 `:disabled` 当场禁用、ID 填不进去、「确定」永远灰 —— 用户那句"完全用不了"的原文现场）；另两条：**新建档 ID 默认 = 远端工具名**（与 `draftPacks` / 后端 `_skills_from_tools` 同一条命名）且**新建档默认 `enabled: true`**（旧写法 `props.skill ? … : false` 在新建时也走"原样带回"那一支、恒为 false ⇒ 每个新包都停用 = 第三道隐形闸门）。🔴 三条**互相耦合**：草稿的 `id` 一预填，`isNew` 就翻成"编辑档" ⇒ M24 专守这条（把"默认填充"改在 `ExtSkillForm._init()` 里做，**一处**）。⚠️ M23 第一次是**假绿**（断言只匹配 `form.value.id = n` 在不在、把条件改成恒假它照样绿）⇒ 判据已收紧成"**连那个 `!form.value.id.trim()` 守卫一起钉**"。🆕🔴 2026-09-30 第一批（PRD「纯收纳」，**只做显隐**）⇒ ⑦ 加守**折叠子面板**：三段 `details.ext-fold`（白名单 / 运行态 / STDIO 高级配置）**都不带 `open`**＝默认收起（本批**不引任何 JS 折叠状态**，签名与断言都在那节里）；最值钱的一条是 🔴 **折叠标记必须挂在 `<details>` 本身上** —— `class` 挂错一层（或中间套 wrapper）⇒ `.ext-fold>summary` 这条**子选择器静默不匹配**，折叠三角与缩进全没、而 build 与其余断言**全绿**（M27 专守）；另两条：**顶部 notice 只留一行**，被搬走的原文（「各空间还要在空间管理里单独开通」等）**必须在弹窗里逐字还在**（M28/M29 = 收进折叠却悄悄丢内容）；**白名单条数小字与 `save()` 同口径**（`split('\n')`+`filter(Boolean)`，M33 = 用 `.length` 把空行也数进去 ⇒ 收起态替管理员说假话）。 | 99 |
 | `trace_struct_check.js` | 右栏 **Trace 的 DOM 层次**：`.tp-round > summary` 能匹配（`summary` 必须是 `.tp-round` 的**直接子元素**，否则浏览器不认它是折叠标题）、`open` 与 `:class` 在、**产物里颜色绑定的取模数与源码一致** | 26 |
 | `task_trace_struct_check.js` | 任务卡的**轨迹折叠区**（`GET /agent/tasks/{id}/trace`）：快照段是轮次循环的**兄弟**（⛔ 不许混排成一条时间线）、`ok === false` 才判失败（⛔ `!r.ok` 会把「缺席」算成失败）、耗时走 `secs()`（⛔ 别就地 `toFixed`）、`showTrace` 默认 `false`、`toggle` 判 `e.target.open`、数据源是 `/trace` 不是 `/conversation`、产物侧复核 | 32 |
 | `taskcard_replayable_check.js` | `TaskCard.vue` 的**两档文案读面**：`canReplay` 严格 `=== true`（fail-closed，⛔ 不是 truthy）、`approveTitle()` 是唯一实现（⛔ 写死那句已删）、说明段**必须分两支**且「不可撤销」只活在非幂等那一支（🔴 写无条件 = 假描述） | 23 |
@@ -53,7 +53,7 @@ node checks/toolsview_layout_probe.js                 # 🆕 「可用能力」�
 ⚠️ **变异不跑在 `run_all.js` 里**（每条变异 = 一次完整检查进程 + 改真文件），CI 也不跑。
 它是**人工**装置，与 py 侧 `scripts/mutate.py` 同口径。
 
-### 🆕 2026-09-30：两个**人工装置**（⛔ 不进 `run_all.js`，也就不进那 538/219 两个数）
+### 🆕 2026-09-30：两个**人工装置**（⛔ 不进 `run_all.js`，也就不进那 561/227 两个数）
 
 | 装置 | 干什么 | 为什么非有不可 |
 |---|---|---|
@@ -70,7 +70,7 @@ node checks/toolsview_layout_probe.js                 # 🆕 「可用能力」�
 
 依赖 `@vue/compiler-sfc`（真编 SFC 模板）与 `@babel/parser`（读 `<script>` 的 AST），
 两者已提为 `devDependencies`（此前是**骑传递依赖**：`vue` → `@vue/compiler-sfc` →
-`@babel/parser`；一次提升就可能让 538 条断言**静默失效** —— `require` 抛错，
+`@babel/parser`；一次提升就可能让 561 条断言**静默失效** —— `require` 抛错，
 而不是断言红）。
 
 ⚠️ 改 `package.json` 的依赖后必须 `npm install` 一次并**同批提交 `package-lock.json`**
@@ -233,6 +233,21 @@ node checks/toolsview_layout_probe.js                 # 🆕 「可用能力」�
   （现查：`51 + 76 + 26 + 32 + 23 + 51 + 16 + 44 + 215 + 4`）。
   ⚠️ F23 第一次报「红的不是这条」：声明里的 red 子串漏了加粗星号
   （`是从 …` vs 实际的 `是**从 …`）⇒ ⛔ 声明红节点时要**逐字复制那句断言**，别凭印象写。
+  🆕 2026-09-30 第二十批（**「外部工具」屏 UI 改造 PRD 第 1 批 · 纯收纳**）：`step5` 变异
+  **26 → 34**（M26 白名单 `<details>` 补回 `open`＝默认展开 · M27 把它换成 `<div>`＝
+  `class` 不再挂在 `<details>` 上 · M28 删掉弹窗里「各空间…」那组 · M29 把「只读性不是
+  装配条件」抄回常显那一行＝内容被搬散 · M30 删掉 Esc 的 `addEventListener` ·
+  M31 删掉收起态标题上的跳闸徽标 · M32 精简黄警丢掉「本平台服务器上」 ·
+  M33 白名单条数改 `.length`），断言 **76 → 99**（新开 ⑦ 一节 23 条：三段 `details.ext-fold`
+  的存在 / 不带 `open` / 折叠标记挂在 `<details>` 本身、`v-model` 仍在这三段**内部**、
+  弹窗原文逐字、`allowCount` 与 `save()` 同口径、STDIO 高级配置**只对 stdio 渲染**）。
+  ⇒ 合计断言 **561**、变异 **227**（现查：`51 + 99 + 26 + 32 + 23 + 51 + 16 + 44 + 215 + 4`）。
+  ⚠️ 本批**只做显隐**（PRD §5.7）：面板里的 `v-model` 一处没动 ⇒ 存量配置天然兼容；
+  `save()` 的 payload 形状、`skills: []` 字面量（仍只 1 处）、`skSpread` 条件展开（仍只 1 处）
+  全部未动 —— 那三条禁令的断言在 ⑦ 之后**照旧全绿**，是本批"没拆到承重墙"的证据。
+  ⚠️ 本批有两处**有意偏离 PRD 线框**（都写在代码注释里、也记进 PRD §6）：跳闸徽标**留在
+  收起态的标题行上**（藏起来＝把后端那条「熔断静默失效」搬到界面上）、【高级配置】**只对
+  STDIO 渲染**（HTTP 那格该装的东西按 PRD §3 留在基础区，空折叠比不折更差）。
   2026-09-29 那次：`step5` 从 9 涨到 **12**（M1/M1b 拆成两条 + M10/M11 新增），
   `toolsview_list_detail` 仍是 28（同批删掉与新增的条数恰好相等）。
   2026-09-29 深夜那次：`toolsview_list_detail` 从 28 涨到 **35**（介绍改版 T29~T33 +

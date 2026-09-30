@@ -759,6 +759,25 @@ input,select,textarea,button{font-family:inherit}
 .ext-badge.warn{background:color-mix(in srgb, var(--c-warning) 14%, transparent);color:var(--c-warning-text)}
 .ext-health{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-top:6px}
 
+/* ── 折叠子面板（🆕 2026-09-30 收纳批 / PRD 第 1 批）────────────────────────
+   原生 `<details>`，与 `.cfg-grp` / `.proc` 同一个取舍 —— 本仓零折叠库，而原生的
+   summary 语义、键盘操作、aria 展开态全白送。
+   🔴 **"默认收起"就是"不写 `open`"** ⇒ ⛔ 这里不引入任何 JS 状态。一旦折叠态进了
+   `ref`，就会长出"保存 / 刷新后它记不记得"这类新问题（中栏那套三态折叠的代价是
+   三条不变式，这里不该有）—— 本批是**纯收纳**，收的只是显隐。
+   ⚠️ 三条都是**子选择器**：`class="ext-fold"` 必须挂在 `<details>` **自己**身上，
+   中间套一层 wrapper 就静默不匹配（`.proc` 那条注释踩过同款，且 build 全绿）。 */
+.ext-fold{margin-top:8px;border-top:1px solid var(--c-border-light)}
+.ext-fold>summary{display:flex;align-items:center;gap:var(--space-2);padding:8px 0;
+  font-size:12px;font-weight:600;color:var(--c-text-secondary);cursor:pointer;list-style:none}
+.ext-fold>summary::-webkit-details-marker{display:none}
+.ext-fold>summary::before{content:'';flex-shrink:0;width:0;height:0;
+  border-left:4px solid var(--c-text-muted);border-top:3.5px solid transparent;
+  border-bottom:3.5px solid transparent;transition:transform .15s}
+.ext-fold[open]>summary::before{transform:rotate(90deg)}
+.ext-fold>summary:hover{color:var(--c-accent)}
+.ext-fold-in{padding:2px 0 4px}
+
 .ext-hrow{display:flex;gap:var(--space-2);margin-bottom:4px;align-items:center}
 /* 待删的行：**压暗 + 划线**，且必须保留可点（那个按钮就是撤销入口）。 */
 .ext-hrow.del{opacity:.45;text-decoration:line-through}

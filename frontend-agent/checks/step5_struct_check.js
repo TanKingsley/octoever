@@ -405,7 +405,10 @@ function walkJs(n, fn) {
     for (const s of ['/api/v1/admin/mcp-ext/skills/export',
                      '/api/v1/admin/mcp-ext/skills/import',
                      '/api/v1/admin/mcp-ext/skills/test',
-                     'ext-sk-hd']) {
+                     'ext-sk-hd',
+                     // 🆕 2026-09-30 收纳批：三块折叠面板的类名。源码改了没 `npm run build`
+                     //    时，这一条是唯一会红的地方（屏上仍是旧的常显长文案，而结构断言全绿）。
+                     'ext-fold']) {
       assert(js.includes(s), `④ 产物里含 ${s}`)
     }
     assert(!js.includes('pendingNewSkill'),
@@ -586,6 +589,182 @@ function walkJs(n, fn) {
     + '`FileNotFoundError` 的两个来源（命令不在 PATH / 工作目录不存在）只能靠它区分')
 }
 
+// ══ ⑦ 「外部工具」屏的**纯收纳**批（2026-09-30，PRD 第 1 批）══════════════════════
+// 这一批**只改显隐**：`skills` 载荷形状没动、后端没动、`v-model` 一个字没动
+// ⇒ 判据几乎全部落在"哪一段文字 / 哪一个控件住在哪一层"上。三条最值钱的不变式：
+//   ① **折叠面板必须是真 `<details>` 且不带 `open`**：CSS 那三条是子选择器
+//      （`.ext-fold>summary`），class 挂错一层就**静默不匹配而 build 全绿**（同
+//      `.proc` / `.cfg-grp` 踩过的坑）；"默认收起"= 不写 `open`，⛔ 不引入 JS 状态。
+//   ② **收的是"依据"、不是"结论"**：顶部那一行仍要能独立决定"这个开关按不按"；
+//      跳闸徽章留在标题行上（故障态不许跟着面板一起藏）；STDIO 那句"会在**本平台
+//      服务器上**跑第三方代码"留在常显行里，进折叠的是 `ps` / 别写进参数这类细节。
+//   ③ **浮层复用** `.ext-sk-mask` / `.ext-sk-modal`（PRD §1⑨：⛔ 本屏不许有第二套遮罩）。
+{
+  const { descriptor } = loadSfc('src/views/ExtView.vue')
+  const ast = descriptor.template.ast
+  const pm = parentMap(ast)
+  const sf = sfc.compileScript(descriptor, { id: 'z' }).content
+  const jsAst = parser.parse(sf, { sourceType: 'module', plugins: ['jsx'], attachComment: false })
+  const code = blankComments(sf, jsAst.comments)
+  const declSrc = (name) => {
+    let out = ''
+    walkJs(jsAst, n => {
+      if (n.type === 'VariableDeclarator' && n.id && n.id.name === name) out = code.slice(n.start, n.end)
+    })
+    return out
+  }
+  const fnSrc = (name) => {
+    let out = ''
+    walkJs(jsAst, n => {
+      if (n.type === 'FunctionDeclaration' && n.id && n.id.name === name) out = code.slice(n.start, n.end)
+    })
+    return out
+  }
+  /* 一个元素的**可见文本**（静态文本 + `{{ }}`）。折叠"收了什么"只能这样判 ——
+     ⛔ 别去全文 `test(src)`：同一句话在本文件里另有出处（注释、别的节），全文匹配
+     把某处删掉**照样绿**（「锚要落在被测的那一行上」）。 */
+  const textOf = (n) => {
+    const out = []
+    walk(n, c => {
+      if (c.type === TEXT || c.type === 5) out.push(c.content || '')
+      else if (c.type === EXPR) out.push(String((c.content && c.content.content) || ''))
+    })
+    return out.join('')
+  }
+  const hasFoldAncestor = (n) => {
+    let cur = n
+    while (pm.has(cur)) {
+      cur = pm.get(cur)
+      if (cur.type === ELEM && hasClass(cur, 'ext-fold')) return true
+    }
+    return false
+  }
+
+  /* (a) 三块折叠面板：数量 + 是 `<details>` + 不带 `open`。 */
+  const folds = []
+  walk(ast, n => { if (n.type === ELEM && hasClass(n, 'ext-fold')) folds.push(n) })
+  assert(folds.length === 3,
+    `⑦ 三块折叠面板都在（白名单 / 运行态 / STDIO 高级配置，实得 ${folds.length}）—— `
+    + '数量同时是这一节的阳性对照：一块都取不到时下面几条会**假绿**')
+  const notDetails = folds.filter(f => f.tag !== 'details')
+  assert(notDetails.length === 0,
+    `⑦ 🔴 每个 .ext-fold 的 class 都挂在 <details> **自己**身上（坏 ${notDetails.length} 个：`
+    + `${notDetails.map(f => f.tag).join(',') || '无'}）—— CSS 那三条都是**子选择器**，`
+    + '中间套一层 wrapper 就静默不匹配，而 build 全绿（症状是"面板点不开也不收起"）')
+  const opened = folds.filter(f => (f.props || []).some(p => p.type === 6 && p.name === 'open'))
+  assert(opened.length === 0,
+    `⑦ 🔴 没有一块折叠面板带 open 属性（实得 ${opened.length} 块默认展开）—— `
+    + '"默认收起"就是"不写 open"；⛔ 也别给它加 JS 状态：那会长出"保存 / 刷新后记不记得"'
+    + '这类新问题（中栏那套三态折叠的代价是三条不变式，本批是纯收纳，不该有）')
+
+  /* (b) 折叠改的只是**显隐**：两个 `v-model` 各自还在、且都在某个 `.ext-fold` 的子树里
+     （存量 HTTP / STDIO 配置展开即可见 —— 这是本批敢说"零兼容风险"的全部依据）。 */
+  const modelEls = (model) => {
+    const out = []
+    walk(ast, n => {
+      if (n.type !== ELEM) return
+      for (const p of (n.props || [])) {
+        if (p.type === 7 && p.name === 'model' && p.loc && p.loc.source === model) out.push(n)
+      }
+    })
+    return out
+  }
+  for (const m of ['v-model="cfg.allowText"', 'v-model="s.cwd"']) {
+    const hit = modelEls(m)
+    assert(hit.length === 1 && hasFoldAncestor(hit[0]),
+      `⑦ 🔴 ${m} 恰好一处、且落在折叠面板的**子树**里（实得 ${hit.length} 处）—— `
+      + '折叠只改显隐：绑定被搬到面板外（或改了名）就是"读得到但存不回"，而界面上两者一模一样')
+  }
+
+  /* (c) 顶部那条安全提示：**屏上留结论**。 */
+  let notice = null
+  walk(ast, n => { if (n.type === ELEM && hasClass(n, 'ext-notice')) notice = notice || n })
+  assert(!!notice, '⑦ 找到顶部那条安全提示（提取器取到了它）')
+  const ntxt = notice ? textOf(notice) : ''
+  assert(ntxt.includes('业务数据') && ntxt.includes('数据出境口径'),
+    '⑦ 🔴 顶部那一行仍能独立决策（含「业务数据」与「数据出境口径」）—— 收纳的是**依据**，'
+    + '⛔ 不是"会不会把数据发出去"这个结论（管理员不看浮层也得能决定按不按这个开关）')
+  assert(!ntxt.includes('只读性'),
+    '⑦ 🔴 「只读性不是装配条件」这类**依据**已经搬进浮层（顶部实测文本里'
+    + `${ntxt.includes('只读性') ? '仍含' : '不含'}）—— 屏上留结论、浮层放依据；`
+    + '两边各写一份就会出现"屏上说的"与"浮层里说的"不一致，而管理员只可能照着其中一处行动')
+  const noticeBtns = []
+  if (notice) walk(notice, n => { if (n.type === ELEM && n.tag === 'button') noticeBtns.push(n) })
+  assert(noticeBtns.length === 1 && /noticeOpen\s*=\s*true/.test(dirSource(noticeBtns[0], 'on') || ''),
+    '⑦ 🔴 提示行上那颗按钮真的开浮层（`@click="noticeOpen = true"`）—— 只有文案没有入口，'
+    + '完整原文从此没人看得到（PRD §1⑧.1 点名的头号"顺手删掉"）')
+
+  /* (d) 浮层：复用既有遮罩 + 那句被点名的原文 + 三条关法（点遮罩 / Esc / ✕）。 */
+  const masks = []
+  walk(ast, n => { if (n.type === ELEM && hasClass(n, 'ext-sk-mask')) masks.push(n) })
+  const noticeMask = masks.filter(m => /noticeOpen/.test(dirSource(m, 'if') || ''))
+  assert(noticeMask.length === 1,
+    `⑦ 🔴 安全说明浮层就是既有那套遮罩（\`.ext-sk-mask\` + v-if，实得 ${noticeMask.length}）—— `
+    + '⛔ 本屏不许有第二套：复用是 PRD §1⑨ 的硬约束（换个类名 = 又多一份要各自维护的遮罩）')
+  const m0 = noticeMask[0]
+  assert(!!m0 && /click\.self/.test(dirSource(m0, 'on') || ''),
+    '⑦ 🔴 点遮罩关闭用的是 `@click.self` —— 少了 `.self`，浮层内部的任何点击都会冒泡上来'
+    + '直接把它关掉（用户点正文选字就没了）')
+  const mtxt = m0 ? textOf(m0) : ''
+  assert(mtxt.includes('各空间还要在空间管理里单独开通'),
+    '⑦ 🔴 浮层里逐字保留了「各空间还要在空间管理里单独开通」——它是"配了却用不上"的'
+    + '头号原因，也是 PRD §1⑧.1 点名"不写进需求就会被顺手删掉"的第一条')
+  const mBtns = []
+  if (m0) walk(m0, n => { if (n.type === ELEM && n.tag === 'button') mBtns.push(n) })
+  assert(mBtns.some(b => /noticeOpen\s*=\s*false/.test(dirSource(b, 'on') || '')),
+    '⑦ 浮层头部那颗 ✕ 真的能关（三种关法少了这一个，用户只能去点遮罩）')
+  const esc = fnSrc('_noticeEsc')
+  assert(!!esc && /key === 'Escape'/.test(esc) && /noticeOpen\.value/.test(esc),
+    '⑦ 🔴 Esc 关浮层，且**带 `noticeOpen.value` 守卫** —— 少了守卫，本屏任何输入框里'
+    + '按 Esc（用户想清空 / 取消输入）都会把这个浮层翻出来')
+  assert(/onMounted\(\(\) => window\.addEventListener\('keydown', _noticeEsc\)\)/.test(code)
+    && /onBeforeUnmount\(\(\) => window\.removeEventListener\('keydown', _noticeEsc\)\)/.test(code),
+    '⑦ 🔴 监听器的挂与摘**成对**（`onMounted` / `onBeforeUnmount`）—— 只挂不摘 = 每次'
+    + '进出这一屏都多一个监听器（`ToolsView` 那颗 `?` 是同款写法，别只抄一半）')
+
+  /* (e) 运行态：整块收进面板，但**故障态留在标题行上**。 */
+  const healthFolds = folds.filter(f => {
+    let hit = false
+    walk(f, c => { if (c.type === ELEM && hasClass(c, 'ext-health')) hit = true })
+    return hit
+  })
+  assert(healthFolds.length === 1, `⑦ 运行态那一块折进面板（实得 ${healthFolds.length}）`)
+  const sum = healthFolds.length
+    ? (healthFolds[0].children || []).find(c => c.type === ELEM && c.tag === 'summary') : null
+  let badgeOnSummary = false
+  if (sum) {
+    walk(sum, c => {
+      if (c.type === ELEM && hasClass(c, 'ext-badge') && hasClass(c, 'warn')) badgeOnSummary = true
+    })
+  }
+  assert(badgeOnSummary,
+    '⑦ 🔴 跳闸徽章留在**标题行**上（`summary` 子树里有一枚 `.ext-badge.warn`，'
+    + `实得 ${badgeOnSummary}）—— 折叠收的是"平时不用看"，⛔ 不是故障态：`
+    + '跳闸跟着面板一起藏起来，就等于把"熔断真的跳了"从后端一路静默到界面上')
+
+  /* (f) STDIO 黄警：降级是**换行**，不是**删除**。 */
+  const notes = []
+  walk(ast, n => { if (n.type === ELEM && hasClass(n, 'ext-note')) notes.push(n) })
+  const baseStdio = notes.filter(n => !hasFoldAncestor(n) && textOf(n).includes('本平台服务器上'))
+  assert(baseStdio.length === 1,
+    `⑦ 🔴 STDIO 那条黄警在折叠**外面**仍有一行（实得 ${baseStdio.length} 行含`
+    + '「本平台服务器上」且不在折叠里）—— PRD §1⑥ 定的降级是"基础区一行 + 折叠内完整原文"，'
+    + '⛔ 不是"整条收起来"（那就退回"起子进程看起来和填个网址没区别"）')
+  assert(baseStdio.length === 1 && !textOf(baseStdio[0]).includes('ps'),
+    '⑦ 🔴 常显那一行只留**结论**，`ps` / 别写进参数这类操作细节在折叠里 —— '
+    + '两处都写 = 降级没发生；两处都不写 = 承重那句被删了')
+  const stdioFull = folds.filter(f => textOf(f).includes('ps'))
+  assert(stdioFull.length === 1,
+    `⑦ 🔴 折叠面板里放着**完整原文**（含 \`ps\`，实得 ${stdioFull.length} 块）—— `
+    + '只留那一行而把细节**删掉**，管理员就再也查不到"为什么别把凭据写进参数"')
+
+  /* (g) 收起态必须能自证"白名单是空的"：标题行上的条数与 `save()` **同一条口径**。 */
+  const ac = declSrc('allowCount')
+  assert(/split\('\\n'\)/.test(ac) && /filter\(Boolean\)/.test(ac),
+    '⑦ 🔴 标题行上的白名单条数与 `save()` **同一条口径**（`split(\'\\n\')` + `filter(Boolean)`）—— '
+    + `标题说 3 条、实际发出去 2 条，就是收起态在替管理员说假话（取到 allowCount：${ac.length > 0}）`)
+}
+
 console.log(ok.map(s => '  ✅ ' + s).join('\n'))
 if (fail.length) {
   console.log('\n' + fail.map(s => '  ❌ ' + s).join('\n'))
@@ -744,5 +923,55 @@ const MUTATIONS = [
    "src/views/ExtView.vue", [
     ["  if ((s.skills || []).some(x => x.tool === name)) {", "  if (false) {"],
   ], ["会撞上已有包"]],
+
+  /* ── ⑦ 纯收纳批（2026-09-30）─────────────────────────────────────────────── */
+
+  ["M26 白名单面板默认展开（`open` 写死 ⇒ 收纳回到起点：一进屏就是那块 textarea）",
+   "src/views/ExtView.vue", [
+    ["        <details class=\"ext-fold\">\n          <summary>\n            内网地址白名单",
+     "        <details class=\"ext-fold\" open>\n          <summary>\n            内网地址白名单"],
+  ], ["没有一块折叠面板带 open 属性"]],
+
+  ["M27 折叠面板的 class 挂到 `<div>` 上（`.ext-fold>summary` 子选择器静默不匹配，build 全绿）",
+   "src/views/ExtView.vue", [
+    ["        <details class=\"ext-fold\">\n          <summary>\n            内网地址白名单",
+     "        <div class=\"ext-fold\">\n          <summary>\n            内网地址白名单"],
+    ["          </div>\n        </details>\n\n        <!-- 🔴 P1 运行态",
+     "          </div>\n        </div>\n\n        <!-- 🔴 P1 运行态"],
+  ], ["都挂在 <details> **自己**身上"]],
+
+  ["M28 浮层里那句「各空间还要在空间管理里单独开通」被删掉（PRD 点名的头号「顺手删掉」）",
+   "src/views/ExtView.vue", [
+    ["          <div class=\"ext-sk-group ext-dim\">\n            各空间还要在空间管理里单独开通，才可能用上。\n          </div>\n",
+     ""],
+  ], ["各空间还要在空间管理里单独开通"]],
+
+  ["M29 「只读性不是装配条件」又被搬回顶部那一行（屏上留结论 → 屏上留全文）",
+   "src/views/ExtView.vue", [
+    ["，内网地址默认全部拒绝。", "，内网地址默认全部拒绝。只读性不是装配条件。"],
+  ], ["这类**依据**已经搬进浮层"]],
+
+  ["M30 浮层丢掉 Esc（只剩两条关法，而输入框里按 Esc 从此什么都不发生）",
+   "src/views/ExtView.vue", [
+    ["onMounted(() => window.addEventListener('keydown', _noticeEsc))\n", ""],
+  ], ["监听器的挂与摘**成对**"]],
+
+  ["M31 跳闸徽章挪进面板里（故障态跟着折叠一起藏：熔断从后端一路静默到界面）",
+   "src/views/ExtView.vue", [
+    ["            <span v-if=\"breakerOpen.length\" class=\"ext-badge warn\" style=\"margin-left:8px\">\n              <span v-html=\"Icons.alert\"></span> 已跳闸 {{ breakerOpen.length }} 个\n            </span>\n",
+     ""],
+  ], ["跳闸徽章留在**标题行**上"]],
+
+  ["M32 STDIO 常显行删掉承重那句（降级变成了**删除**：起子进程看着和填个网址没区别）",
+   "src/views/ExtView.vue", [
+    ["⚠️ STDIO = 在<strong>本平台服务器上</strong>启动一个本地子进程，以",
+     "⚠️ STDIO = 启动一个本地子进程，以"],
+  ], ["STDIO 那条黄警在折叠**外面**仍有一行"]],
+
+  ["M33 收起态的条数换成另一套口径（标题替管理员说假话：说 3 条、发出去 2 条）",
+   "src/views/ExtView.vue", [
+    ["const allowCount = computed(() => (cfg.value.allowText || '')\n  .split('\\n').map(x => x.trim()).filter(Boolean).length)",
+     "const allowCount = computed(() => (cfg.value.allowText || '').length)"],
+  ], ["白名单条数与 `save()` **同一条口径**"]],
 
 ]

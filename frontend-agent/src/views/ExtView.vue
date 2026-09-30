@@ -6,15 +6,18 @@
       这里是<strong>平台级</strong>配置 —— 与「本空间有没有开通智能调度」无关，所以它不在上面那组业务屏里。
     </p>
 
+    <!-- 🔴 2026-09-30 收纳批（PRD §4.1）：这里过去是**四行常驻黄字**（装配缺哪一条不装、
+         只读性、白名单口径、各空间单独开通）。现在只留**一行**，完整原文进
+         「查看完整安全说明」浮层。
+         ⚠️ 留下的这一行是**挑过的**：它必须让管理员不点浮层也能决定"这个开关我按不按"。
+         进浮层的是**依据**（远端怎么标、白名单怎么匹配），⛔ 不是"会不会发数据出去"这个结论。 -->
     <div class="ext-notice">
       <span v-html="Icons.shield" class="ext-notice-ico"></span>
-      <div>
-        🔴 开通后模型可能把<strong>业务数据</strong>当入参发给对方 —— 所以每个工具都要在此
-        <strong>先勾选启用、再声明数据出境口径</strong>，缺一条本平台就不装配它。
-        只读性<strong>不是装配条件</strong>（远端怎么标只影响这里的提示）；
-        内网 / 环回地址默认全部拒绝，只有写进白名单的主机才放行。<br>
-        <span class="ext-dim">各空间还要在空间管理里单独开通，才可能用上。</span>
+      <div style="flex:1;min-width:0">
+        🔴 开通后模型可能把<strong>业务数据</strong>当入参发给第三方：每个工具都要
+        <strong>先勾选启用、再声明数据出境口径</strong>，内网地址默认全部拒绝。
       </div>
+      <button class="ext-btn" style="flex:none" @click="noticeOpen = true">查看完整安全说明</button>
     </div>
 
     <!-- 🔴 三态，别让「还没读到」渲染成「没有」（`extCfg` 的初值长得就像一个
@@ -41,35 +44,68 @@
               <span class="ext-dim">{{ cfg.enabled ? '已启用（各空间仍需单独开通）' : '已停用（任何空间都不挂外部工具）' }}</span>
             </div>
           </div>
-          <div class="ext-field ext-span2">
-            <label>内网地址白名单（每行一个主机名或域后缀，如 corp.local / 127.0.0.1 —— 端口与路径不参与匹配，贴整条地址也可以）</label>
-            <textarea v-model="cfg.allowText" rows="2" placeholder="corp.local&#10;mcp.internal"></textarea>
-          </div>
         </div>
         <div class="ext-dim" style="margin-top:6px">
           已配置 {{ status.servers_configured || 0 }} 个服务 · 已连通 {{ status.servers_ready || 0 }} 个 ·
           已发现 {{ status.discovered || 0 }} 个工具<span v-if="status.last_error"> · 最近一次失败：{{ status.last_error }}</span>
         </div>
 
+        <!-- 🆕 2026-09-30 收纳批（PRD §4.2.2）：白名单折进子面板、**默认收起**。
+             🔴 折叠的只是**显隐** —— `v-model="cfg.allowText"` 一个字没动，存量配置
+             展开即可见（这正是本批敢说"零兼容风险"的全部理由）。
+             ⚠️ 标题行上那枚小字**不是装饰**：收起之后"白名单是空的"这件事就看不见了，
+             而它恰恰是"内网服务连不上"的头号原因 —— 收起态必须能自证这一条。 -->
+        <details class="ext-fold">
+          <summary>
+            内网地址白名单（未列出的主机一律拒绝）
+            <span class="ext-dim" style="margin-left:auto">
+              {{ allowCount ? '已配置 ' + allowCount + ' 条' : '为空 = 内网全部拒绝' }}
+            </span>
+          </summary>
+          <div class="ext-fold-in">
+            <div class="ext-field">
+              <label>每行一个主机名或域后缀，如 corp.local / 127.0.0.1 —— 端口与路径不参与匹配，贴整条地址也可以</label>
+              <textarea v-model="cfg.allowText" rows="3" placeholder="corp.local&#10;mcp.internal"></textarea>
+            </div>
+          </div>
+        </details>
+
         <!-- 🔴 P1 运行态：跳闸 / 今日调用量。两者在**装配层**与「服务都不可用」完全同形
              （都是不挂工具、都是空列表），所以必须在这一屏分开说 —— 否则管理员唯一的
              动作方向是「重新检测」，而真相可能是「在冷却期」或「今天调太多了」。
              数据源 = `GET /api/v1/admin/mcp-ext` 的 `status`（后端 `loader.status()`，
-             键契约有用例钉住：`tests/test_mcp_ext_status_keys.py`）。 -->
-        <div v-if="breakerOpen.length || callsToday > 0" class="ext-health">
-          <span v-if="breakerOpen.length" class="ext-badge warn">
-            <span v-html="Icons.alert"></span>
-            {{ breakerOpen.join('、') }} 连续多次连接失败，已<strong>暂时暂停</strong>（约 1 分钟后自动重试）
-          </span>
-          <span v-if="callsToday > 0" class="ext-badge">
-            今日外部调用 {{ callsToday }} 次<template v-if="quotaLimit > 0"> · 每空间每日上限 {{ quotaLimit }} 次</template>
-          </span>
-          <span class="ext-dim">
-            跳闸是<strong>本进程</strong>的内存态（多副本部署时各进程各说各话）；
-            调用量是<strong>平台级合计</strong>，不是某个空间的用量 ——
-            某个空间超额时，用户那边会看到「已达上限」的说明。
-          </span>
-        </div>
+             键契约有用例钉住：`tests/test_mcp_ext_status_keys.py`）。
+
+             🆕 2026-09-30 收纳批（PRD §4.2.3）：整块折进子面板、默认收起 ——
+             它是"平时不用看、出问题时才看"的信息。
+             🔴 **但跳闸是故障态，不许跟着面板一起藏起来** ⇒ 收起时它仍以一枚徽章出现在
+             **标题行**上（下面那个 `v-if="breakerOpen.length"`）。这是本节唯一"条件徽章常显"
+             的判据，别顺手把它也收进 `-in`：那样"熔断静默失效"就会从后端一路静默到界面上
+             （[[external-tools-three-gates]] 里那条同族的 bug）。 -->
+        <details v-if="breakerOpen.length || callsToday > 0" class="ext-fold">
+          <summary>
+            运行态（跳闸 / 今日调用量）
+            <span v-if="breakerOpen.length" class="ext-badge warn" style="margin-left:8px">
+              <span v-html="Icons.alert"></span> 已跳闸 {{ breakerOpen.length }} 个
+            </span>
+          </summary>
+          <div class="ext-fold-in">
+            <div class="ext-health" style="margin-top:0">
+              <span v-if="breakerOpen.length" class="ext-badge warn">
+                <span v-html="Icons.alert"></span>
+                {{ breakerOpen.join('、') }} 连续多次连接失败，已<strong>暂时暂停</strong>（约 1 分钟后自动重试）
+              </span>
+              <span v-if="callsToday > 0" class="ext-badge">
+                今日外部调用 {{ callsToday }} 次<template v-if="quotaLimit > 0"> · 每空间每日上限 {{ quotaLimit }} 次</template>
+              </span>
+              <span class="ext-dim">
+                跳闸是<strong>本进程</strong>的内存态（多副本部署时各进程各说各话）；
+                调用量是<strong>平台级合计</strong>，不是某个空间的用量 ——
+                某个空间超额时，用户那边会看到「已达上限」的说明。
+              </span>
+            </div>
+          </div>
+        </details>
       </div>
 
       <div v-for="(s, si) in cfg.servers" :key="si" class="ext-card">
@@ -112,10 +148,6 @@
               <label>启动命令（解释器名或绝对路径）</label>
               <input v-model="s.command" placeholder="npx">
             </div>
-            <div class="ext-field">
-              <label>工作目录（可选，留空 = 平台默认）</label>
-              <input v-model="s.cwd" placeholder="/app/data/my-mcp">
-            </div>
             <div class="ext-field ext-span2">
               <label>参数（<strong>每行一个</strong>，不经 shell，一个参数一行）</label>
               <textarea v-model="s.args" rows="3" class="mono"
@@ -123,15 +155,43 @@
             </div>
           </div>
           <!-- 🔴 这条警告**必须留在界面上**：本能力让平台在服务器上跑第三方代码，
-               而"起子进程"这件事在表单上看起来和填一个网址没区别。 -->
-          <div class="ext-note" style="margin:4px 0 8px">
-            ⚠️ STDIO = 在<strong>本平台服务器上</strong>启动一个本地子进程。以 npx / uvx / python
-            启动的第三方包会以 <code>octoever</code> 用户身份在容器内运行<strong>任意代码</strong>；
-            平台只保证子进程<strong>看不到平台凭据</strong>（环境变量已按白名单裁剪）。
-            请只接入你信任的包；凭据放<strong>环境变量</strong>里，<strong>不要写在参数里</strong>
-            —— 参数在宿主机的 <code>ps</code> 里对任何用户都可见。
+               而"起子进程"这件事在表单上看起来和填一个网址没区别。
+
+               🆕 2026-09-30 收纳批**就地降级**（用户拍板「可以的」，PRD §8.1）：
+               钉在这里的**理由一个字没变**，变的是**哪一行是承重的** ——
+               「会在**本平台服务器上**跑第三方代码」这一句常显（它就是上面那条理由本身），
+               而操作细节（`ps` 可见、别把凭据写进参数）与 `cwd` 一起折进【高级配置】。
+               ⇒ 留下来的这一行**只许是结论**：⛔ 别把"请只接入你信任的包"也搬走，
+               它是管理员在按「检测」之前唯一需要做的判断。 -->
+          <div class="ext-note" style="margin:4px 0 8px;padding-left:0">
+            ⚠️ STDIO = 在<strong>本平台服务器上</strong>启动一个本地子进程，以
+            <code>octoever</code> 用户身份在容器内运行<strong>任意代码</strong>。
+            请只接入<strong>你信任的包</strong>。
           </div>
         </template>
+
+        <!-- 🆕 2026-09-30 收纳批（PRD §4.3.5）：【高级配置】默认收起。
+             🔴 **只有 STDIO 渲染它** —— HTTP 侧该收的两样按 PRD §3 的定稿**留在基础区**
+             （凭据行是功能必需：折起来会出现"保存成功却连不上、且看不出为什么"），
+             于是 HTTP 那一档会是一个**空面板**；一个点开什么都没有的折叠比不折更糟。
+             ⚠️ PRD §3 线框里那句 "HTTP：请求头说明…" 是初稿遗留，第 1 批按定稿实施
+             （已在 `docs/ext-view-ui-refactor-prd.md` §6 记一笔）。 -->
+        <details v-if="isStdio(s)" class="ext-fold">
+          <summary>高级配置（工作目录 · 子进程权限说明）</summary>
+          <div class="ext-fold-in">
+            <div class="ext-field">
+              <label>工作目录（可选，留空 = 平台默认）</label>
+              <input v-model="s.cwd" placeholder="/app/data/my-mcp">
+            </div>
+            <div class="ext-note" style="margin-top:6px;padding-left:0">
+              以 npx / uvx / python 启动的第三方包会以 <code>octoever</code> 用户身份
+              在容器内运行<strong>任意代码</strong>；平台只保证子进程<strong>看不到平台凭据</strong>
+              （环境变量已按白名单裁剪）。凭据放<strong>环境变量</strong>里，
+              <strong>不要写在参数里</strong> ——
+              参数在宿主机的 <code>ps</code> 里对任何用户都可见。
+            </div>
+          </div>
+        </details>
 
         <div class="ext-inline" style="margin:6px 0">
           <label class="ext-toggle"><input type="checkbox" v-model="s.enabled"><span></span></label>
@@ -390,6 +450,39 @@
       </section>
     </template>
 
+    <!-- 「查看完整安全说明」浮层（🆕 2026-09-30 收纳批，PRD §4.1.2）。
+         🔴 **复用 `.ext-sk-mask` / `.ext-sk-modal`**（与下面 ExtSkillForm、以及
+         `ToolsView` 那颗 `?` 是同一套）—— ⛔ 别为本屏再写第二套遮罩：
+         `agent.css` 那条注释钉着"浮层本体不新增任何规则"。
+         三条关法：点遮罩（`.self`，少了它浮层内部的点击会冒泡上来直接关掉）· Esc · ✕。
+         ⚠️ 挂在这一层（与 ExtSkillForm 并列）而不是 `.ext-view` 的滚动内容里 ——
+         `position:fixed` 本来就不吃滚动，但两个浮层挨着放才看得出它们是同一种东西。 -->
+    <div v-if="noticeOpen" class="ext-sk-mask" @click.self="noticeOpen = false">
+      <div class="ext-sk-modal" style="width:min(620px,100%)">
+        <div class="ext-sk-head">
+          <span v-html="Icons.shield"></span>
+          <span>外部工具 · 安全说明</span>
+          <button class="ext-btn" style="margin-left:auto" @click="noticeOpen = false" title="关闭">
+            <span v-html="Icons.close"></span>
+          </button>
+        </div>
+        <!-- 🔴 这里放的是顶部那行摘要**删掉的那些字**（逐字搬来的，⛔ 不是重写）：
+             摘要只留结论，依据全在这一屏 —— 两边都改写一遍就会出现"屏上说的"与
+             "浮层里说的"不一致，而管理员只可能照着其中一处行动。 -->
+        <div class="ext-sk-body" style="font-size:12px;line-height:1.9">
+          <div class="ext-sk-group">
+            开通后模型可能把<strong>业务数据</strong>当入参发给对方 —— 所以每个工具都要在此
+            <strong>先勾选启用、再声明数据出境口径</strong>，缺一条本平台就不装配它。
+            只读性<strong>不是装配条件</strong>（远端怎么标只影响这里的提示）；
+            内网 / 环回地址默认全部拒绝，只有写进白名单的主机才放行。
+          </div>
+          <div class="ext-sk-group ext-dim">
+            各空间还要在空间管理里单独开通，才可能用上。
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- 能力包编辑弹窗（🆕 2026-09-29 随管理面一起搬回本屏）。
          `v-if` 挂在**这里**（不是弹窗内部）：`ExtSkillForm` 是"父组件传草稿进来、
          改完在 `save` 事件里交回"的形状 ⇒ 必须让父组件控制生命周期，
@@ -405,7 +498,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 import { useArmConfirm } from '../lib/arm.js'
@@ -431,6 +524,21 @@ const cfg = ref({ enabled: false, allowText: '', servers: [] })
 const breakerOpen = computed(() => status.value.breaker_open_servers || [])
 const callsToday = computed(() => Number(status.value.calls_today || 0))
 const quotaLimit = computed(() => Number(status.value.quota_limit || 0))
+
+/* 🆕 2026-09-30 收纳批：白名单**折起来之后**，"它是空的"就看不见了 ——
+   而"为空 = 内网全部拒绝"正是"内网服务连不上"的头号原因 ⇒ 把条数提到折叠面板的
+   标题行上自证（`allowCount` 与 `save()` 的 `split('\n').map(trim).filter(Boolean)`
+   是**同一条口径**：标题说 3 条、实际发出去 2 条就是界面在说假话）。 */
+const allowCount = computed(() => (cfg.value.allowText || '')
+  .split('\n').map(x => x.trim()).filter(Boolean).length)
+
+/* 「查看完整安全说明」浮层开关。🔴 初值 `false`（默认不去看，要看自己点）。
+   三条关法里的 Esc：`noticeOpen.value` 那一层守卫不能省 —— 少了它，本屏任何一个
+   输入框里按 Esc（用户想清空 / 取消输入）都会把这个浮层翻出来。 */
+const noticeOpen = ref(false)
+function _noticeEsc(e) { if (e.key === 'Escape' && noticeOpen.value) noticeOpen.value = false }
+onMounted(() => window.addEventListener('keydown', _noticeEsc))
+onBeforeUnmount(() => window.removeEventListener('keydown', _noticeEsc))
 
 /* ── 与后端契约对齐的三条（改这里之前先看 `mcp_ext/config_store.py`）────────
    ① **`headers` 的三种意图**（`merge_headers`）：键不存在 = 整体不动；
