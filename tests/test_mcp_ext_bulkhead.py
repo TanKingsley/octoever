@@ -650,11 +650,15 @@ MUTATIONS = [
         ('    """归还 `acquire` 拿到的名额。🔴 绝不抛（调用点是 `_handler` 的 `finally` **第一句**）。"""\n    _give_back(slot.sems)',
          '    """MUT"""\n    pass')]),
     ("M3  只用全局那一把（不建空间信号量）", "src/octoever/mcp_ext/bulkhead.py", [
-        ('        for key, cap, scope in ((tenant_id, tenant_cap, "tenant"),\n                                (_GLOBAL, global_cap, "global")):',
+        # ⚠️ 锚点是**三行**：2026-09-30 stdio 批加了第三把（`_STDIO`）⇒ 锚点跟着长。
+        # 只锚前两行的话留下 stdio 那一档，红不红就看运气了。
+        (('        for key, cap, scope in ((tenant_id, tenant_cap, "tenant"),\n'
+         '                                (_GLOBAL, global_cap, "global"),\n'
+         '                                (_STDIO, stdio_cap, "stdio")):'),
          '        for key, cap, scope in ((_GLOBAL, global_cap, "global"),):')]),
     ("M4  loader 里空间键带上 server（按租户+server）", "src/octoever/mcp_ext/loader.py", [
-        ('        slot = await bulkhead.acquire(tenant_id)\n\n        sid = server["id"]',
-         '        slot = await bulkhead.acquire(f"{tenant_id}:{server[\'id\']}")\n\n        sid = server["id"]')]),
+        ('        slot = await bulkhead.acquire(tenant_id, stdio=stdio)\n\n        sid = server["id"]',
+         '        slot = await bulkhead.acquire(f"{tenant_id}:{server[\'id\']}", stdio=stdio)\n\n        sid = server["id"]')]),
     ("M5  空间键写死成常量（所有空间共用一把）", "src/octoever/mcp_ext/bulkhead.py", [
         ('        for key, cap, scope in ((tenant_id, tenant_cap, "tenant"),',
          '        for key, cap, scope in (("ALL", tenant_cap, "tenant"),')]),
@@ -668,10 +672,12 @@ MUTATIONS = [
     ("M9  BulkheadFull 继承 TimeoutError", "src/octoever/mcp_ext/bulkhead.py", [
         ("class BulkheadFull(Exception):", "class BulkheadFull(TimeoutError):")]),
     ("M10 loader 把取名额挪进记账 try", "src/octoever/mcp_ext/loader.py", [
-        ('        slot = await bulkhead.acquire(tenant_id)\n\n        sid = server["id"]',
+        ('        slot = await bulkhead.acquire(tenant_id, stdio=stdio)\n\n        sid = server["id"]',
          '        sid = server["id"]'),
-        ("        try:\n            try:\n                async with build_client(server) as client:",
-         "        try:\n            slot2 = await bulkhead.acquire(tenant_id)\n            try:\n                async with build_client(server) as client:"),
+        # ⚠️ 第二处锚点 2026-09-30 随传输接缝改过：`async with build_client(server) as client:`
+        # 那一行塌成了 `async with _transport(server) as (read, write):`（唯一的装配点）。
+        ("        try:\n            try:\n                async with _transport(server) as (read, write):",
+         "        try:\n            slot2 = await bulkhead.acquire(tenant_id, stdio=stdio)\n            try:\n                async with _transport(server) as (read, write):"),
         ('            # ⛔ 仍然绝不加 `return`（见下面对 `paused` 的明文禁令）。\n            bulkhead.release(slot)',
          '            # ⛔ 仍然绝不加 `return`（见下面对 `paused` 的明文禁令）。\n            bulkhead.release(locals().get("slot2", bulkhead.Slot(())))')]),
     ("M11 release 从 finally 第一句挪进 paused 那条分支里", "src/octoever/mcp_ext/loader.py", [

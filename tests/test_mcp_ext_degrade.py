@@ -231,7 +231,7 @@ def test_probe_reports_why_not_eligible(monkeypatch):
     """
     import octoever.mcp_ext.config_store as cs
 
-    async def _fake_discover(server):
+    async def _fake_discover(server, **kw):
         return ([{"name": "ro", "description": "d", "schema": {"type": "object"},
                   "readonly": True}, {"name": "rw", "description": "d",
                   "schema": {"type": "object"}, "readonly": False}],
@@ -265,7 +265,7 @@ def test_probe_separates_the_refusal_reason_from_the_side_effect_note(monkeypatc
     """
     import octoever.mcp_ext.config_store as cs
 
-    async def _fake_discover(server):
+    async def _fake_discover(server, **kw):
         return ([{"name": "w", "description": "d", "schema": {"type": "object"},
                   "readonly": False, "side_effect": "write"},
                  {"name": "u", "description": "d", "schema": {"type": "object"},

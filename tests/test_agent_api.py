@@ -191,6 +191,70 @@ def test_tools_endpoint_exposes_the_side_effect_label(_user, monkeypatch):
         "内置工具不是外部工具 ⇒ 三态字段留空，不是 'read'")
 
 
+def test_tools_endpoint_exposes_input_schema(_user, monkeypatch):
+    """🆕 每条工具都要带 `input_schema`（「可用能力」右栏的「入参」段读它）。
+
+    为什么必须有这个字段：schema 一直**存在于** `ToolSpec.input_schema`，只是本端点
+    原先不发 ⇒ 右栏"只有一段话"（用户 2026-09-29 的原话：「为啥只有一段话，没有说
+    对应出入参的说明吗」）。同族先例是 `/admin/mcp-ext/probe`
+    （`mcp_ext/loader.py` 的 `t.get("schema") or {}`），理由同样是"不给就只能靠猜"。
+
+    ⚠️ **只发业务入参**：`ToolCtx` 那 11 个字段绝不在此（`agent/registry.py` 头部
+    那条红线）。界面对它只做**提示、不做闸门**。
+
+    变异：
+    · 删掉 `"input_schema": s.input_schema` ⇒ 前端三条分支退化成"拿不到"那一支，
+      界面只是少一段、**不报错也不红** ⇒ 所以下面"有参 / 无参两支都存在"必须一起判。
+    · 把 `ToolCtx` 的任一字段塞进某个工具的 `properties` ⇒ 红线那条变红。
+    """
+    import dataclasses
+
+    from octoever.agent.registry import ToolCtx
+
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    body = _client().get("/api/v1/agent/tools").json()
+
+    assert all(isinstance(t.get("input_schema"), dict) for t in body["tools"]), (
+        "每条工具都必须带一个 dict 形状的 input_schema（前端按 dict 判「有没有拿到」）")
+
+    # 🔴 **两支都要有**，否则前端那两条渲染路径里总有一条是死的、没人守：
+    # 有参 ⇒ 参数表；无参 ⇒ "这个工具没有入参" / "外部服务没有声明…"。
+    with_props = [t["name"] for t in body["tools"]
+                  if (t["input_schema"].get("properties") or {})]
+    without = [t["name"] for t in body["tools"]
+               if not (t["input_schema"].get("properties") or {})]
+    assert with_props, "没有任何工具带入参 ⇒ 右栏的参数表那条路是死的"
+    assert without, "所有工具都有入参 ⇒ 右栏那两句空态文案是死的"
+    # 逐字钉住"无参"那一支的规模（加内置工具时要来补 —— 与上面那份清单同一个约定）
+    assert len(without) == 9, (
+        f"无入参的内置工具数变了（{len(without)}）：{without}")
+
+    # 🔴 红线可执行化（`agent/registry.py::ToolCtx` 头部那条）：**授权类**字段
+    # 一个都不许进任何工具的入参 —— 模型若能填，它就能自己决定以谁的身份、
+    # 在哪个空间、按不按脱敏、最多取多少行去查，而 agent 恰恰是提示词注入的
+    # 兑现目标（KB 文档 analyst 就能上传，内容会进模型上下文）。
+    AUTHORITY = {"tenant_id", "username", "role", "enable_masking", "max_rows"}
+    assert AUTHORITY <= {f.name for f in dataclasses.fields(ToolCtx)}, (
+        "`ToolCtx` 的字段改名了 ⇒ 下面这条红线的名单过期了，先对齐再谈别的")
+    leaked = sorted({k for t in body["tools"]
+                     for k in (t["input_schema"].get("properties") or {})} & AUTHORITY)
+    assert not leaked, (
+        f"🔴 授权类字段漏进了工具入参：{leaked} —— 这几个键由**外层 HTTP 请求**派生，"
+        "⛔ 永远不该让模型填")
+
+    # ⚠️ **范围选择类**（`datasource_id` / `db_name` / `db_names`）**不是**上面那条红线里的：
+    # `_schema_reindex` 刻意让模型填（docstring：「模型只有在用户**明确**提到某个数据源/
+    # 某个库时才该填这三个参数」），handler 从 `args` 读，后端再在**本空间内**解析
+    # ⇒ 越不了权。但**今天只有它一个** —— 下面把例外钉成名单，别让第二个工具
+    # 悄悄开始收这几个键（那才是"模型自己挑一个空间外的数据源"的入口）。
+    SELECTORS = {"datasource_id", "db_name", "db_names"}
+    accepting = sorted({t["name"] for t in body["tools"]
+                        if SELECTORS & set(t["input_schema"].get("properties") or {})})
+    assert accepting == ["schema_reindex"], (
+        f"收范围选择类入参的工具变了：{accepting}（设计上只有 `schema_reindex` 该收；"
+        "多一个就得先论证它凭什么让模型挑数据源）")
+
+
 def test_external_config_flag_comes_from_the_platform_endpoint(_user, monkeypatch):
     """🔴 「能不能去配外部工具」是**平台级**旗标 ⇒ 必须由**平台级端点**答。
 

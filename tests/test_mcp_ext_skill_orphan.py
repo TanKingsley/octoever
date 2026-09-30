@@ -175,7 +175,7 @@ def test_orphan_signal_never_raises(wired, monkeypatch):
 # ═══════════════════════════════════════════════════════════
 
 def _probe(server, found):
-    async def _fake(_s):
+    async def _fake(_s, **kw):
         return found, 300.0
     return _fake
 
@@ -237,7 +237,7 @@ def test_probe_connection_error_also_carries_orphans(wired, monkeypatch):
     srv = _server(skills=_packs("a"))
     wired([srv])
 
-    async def _boom(_s):
+    async def _boom(_s, **kw):
         raise RuntimeError("连不上")
 
     monkeypatch.setattr(loader, "_discover_once", _boom)

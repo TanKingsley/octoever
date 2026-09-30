@@ -115,7 +115,15 @@ def test_url_without_host_rejected():
 
 
 def test_scheme_and_host_checked():
-    """非 http(s)（stdio 之类）与解析不出 host 的地址都要拒。"""
+    """非 http(s) 的 scheme 与解析不出 host 的地址都要拒。
+
+    🆕 2026-09-30（stdio 批）：这条断言**一个字都没改** —— 支持新传输**没有放宽闸门**。
+    ⚠️ 但措辞要纠正一处旧误导：这里以前写着"（stdio 之类）"，而 stdio 走的是
+    `loader._url_gate` **跳过调用**这条路（它的 `url` 恒为空串，压根没有"我们的拨号地址"
+    这个概念）⇒ 它**从不经过** `check_url`。这两件事的差别很要紧：
+    跳过的是**调用**，不是**闸门**（`_ALLOWED_SCHEMES` 与 `config_store._URL_SCHEMES`
+    两个常量都没动，见 `config_store.py` 那处 2026-09-30 反转记录）。
+    """
     assert guard.check_url("ftp://example.com/x", [])
     assert guard.check_url("file:///etc/passwd", [])
     assert guard.check_url("", [])

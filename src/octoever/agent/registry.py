@@ -23,9 +23,16 @@ from dataclasses import dataclass
 class ToolCtx:
     """工具运行的服务端上下文（**不是**模型能碰的东西）。
 
-    🔴 **这里每一个字段都绝不进 `input_schema`。** 模型的入参只暴露 `question` /
-    检索关键词这类业务输入；`tenant_id` / `username` / `enable_masking` / `max_rows` /
-    `datasource_id` 一律由**外层 HTTP 请求**派生。
+    🔴 **授权类字段一律不进 `input_schema`**：`tenant_id` / `username` / `role` /
+    `enable_masking` / `max_rows` 只能由**外层 HTTP 请求**派生。模型的入参只暴露
+    `question` / 检索关键词这类业务输入。
+
+    ⚠️ **范围选择类不在这条红线里**（原先那句把它们和授权类并列，比代码严）：`schema_reindex`
+    的 `datasource_id` / `db_name` / `db_names` 是**刻意**让模型填的（它自己的 docstring：
+    「模型只有在用户**明确**提到某个数据源/某个库时才该填这三个参数」），handler 从
+    `args` 读、后端再在**本空间内**解析 ⇒ 越不了权。本类字段的名单（今天只有那一个工具）
+    由 `tests/test_agent_api.py::test_tools_endpoint_exposes_input_schema` 钉着 ——
+    多一个工具开始收它们，那条用例会红。
 
     理由不是洁癖：这几个键只要模型能填，它就能自己决定**以谁的身份、在哪个空间、
     按不按脱敏、最多取多少行**去查 —— 而 agent 恰恰是提示词注入的兑现目标

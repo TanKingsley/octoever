@@ -147,16 +147,14 @@ export const useAppStore = defineStore('app', () => {
   // 把"决定界面显不显示的开关"留在了比界面更先生效的闸门后面。
   const canConfigureExternal = ref(false)
 
-  /* ── 能力包搬家（A2 步 5）的一次性跳转意图 ────────────────────────────────
-     外部工具屏的裸工具行上那句「新建能力包」要把目的地（服务 + 裸工具）交给
-     「可用能力」屏，而那是一次**跨屏**动作 ⇒ 必须借道 store（两屏是 `v-if` 挂载，
-     谁也读不到对方的局部状态）。
-     ⚠️ 它是**一次性**的：消费方读完**立刻清空**（`ToolsView` 挂载时取走并置 null）。
-     留着的话，之后每次进「可用能力」都会**再弹一次**新建弹窗 —— 那种"关不掉的弹窗"
-     正是本仓反复吃亏的形状（`App.vue` 里那句"教用户去点一个必然失败的东西"同族）。
-     ⚠️ 也**不做深链**（`?new_skill=...`）：D25 修订后本 SPA 已无 hash/query 路由，
-     为一个跨屏跳转把整套路由加回来，是拿一个大件换一个小件。 */
-  const pendingNewSkill = ref(null)
+  /* 🗑️ `pendingNewSkill` **已删**（2026-09-29 能力包管理面搬回「外部工具」屏）。
+     它曾是 A2 那次搬家的跨屏通道：外部工具屏的裸工具行把「服务 + 裸工具」交给
+     「可用能力」屏去开新建弹窗（两屏是 `v-if` 挂载，谁也读不到对方的局部状态，
+     所以必须借道 store）。
+     🔴 现在**本屏自己就是目的地**（表单就在当前屏打开）⇒ 这条通道一天都不用存在了。
+     ⛔ 别把它当成"以后可以再跨屏跳"的钩子加回来：留着它，下一个人会以为它是接线好的
+     —— 而判据（`checks/step5_struct_check.js` ⑤ 与 ①）现在是**反向**的：
+     这一屏与 ExtView 都必须**不出现**这个键。 */
 
   // ── 当前用户身份（`role` + `level`）────────────────────────────────────
   // 用途只有一个：工作台左栏「Agent 配置」这道门要按**设计稿 B8**（`admin`+，level ≥ 100）
@@ -246,6 +244,24 @@ export const useAppStore = defineStore('app', () => {
       }
     } catch (e) { /* 保持 true / false */ }
 
+    await loadTools()
+  }
+
+  /** 读一次工具清单（`GET /agent/tools`）。**可重复调** —— 所以它必须有名字、有出口。
+   *
+   *  🔴 为什么不能继续内联在 `bootstrap` 里（2026-09-29 用户报障「外部工具**依旧**没有
+   *  显示在可用能力的列表当中」）：后端的发现缓存是**进程内存 + TTL**，
+   *  冷缓存的第一次读返回的是「一个外部工具都没有」—— 同一刻它才在后台排一次刷新
+   *  （`mcp_ext/loader.py::_kick_refresh`，实测 ~4s 才落地，**第二问**才有）。
+   *  这是后端**刻意的取舍**（那边头部写着：不做出站预热，好让启动永不外呼）。
+   *  而"每次开页面只读一次"意味着**那一次冷的结果会被一直摆到用户手动刷新整页**。
+   *  ⇒ 「可用能力」屏每次进入时重读一次（`ToolsView.vue` 的 `onMounted`；那一屏就是
+   *  这份清单的宿主，它的数据只属于它）。
+   *
+   *  ⚠️ 幂等：判失败的 `toolsFailed` / 「读完了」的 `toolsLoaded` 都在本函数里归一
+   *  （三态由这两个 ref 一起说，见上面那段），重读不会是第二套口径。
+   */
+  async function loadTools() {
     if (!moduleOn.value) return
 
     try {
@@ -789,9 +805,9 @@ export const useAppStore = defineStore('app', () => {
            builtinCatalog, extCatalog, extCatalogLoaded,
            agentCfg, kbList, kbLoaded, loadAgentConfig, loadKbs, saveAgentConfig,
            agentPrompt, promptSave, loadAgentPrompt, saveAgentPrompt, rollbackAgentPrompt,
-           canConfigureExternal, pendingNewSkill, role, level, cfgSave,
+           canConfigureExternal, role, level, cfgSave,
            conversationId, loadConversation, newConversation,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            decideTask, pollTask,
-           forceLogin, t, api, bootstrap }
+           forceLogin, t, api, bootstrap, loadTools }
 })

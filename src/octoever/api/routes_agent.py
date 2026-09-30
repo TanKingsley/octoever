@@ -286,7 +286,19 @@ async def list_tools(request: Request):
     return {
         "tools": [
             {"name": s.name, "description": s.description,
-             "readonly": s.readonly, "side_effect": s.side_effect}
+             "readonly": s.readonly, "side_effect": s.side_effect,
+             # 🆕 **入参**（2026-09-29，「可用能力」右栏的「入参」段用）。
+             # 🔴 只发**业务入参**：`ToolCtx` 那 11 个字段（tenant_id / username /
+             # role / datasource_id / db_name / db_names / kb_id / folder_id /
+             # enable_masking / max_rows / as_of）**永远不在** `input_schema` 里
+             # —— 那是 `agent/registry.py::ToolCtx` 头部写死的一条红线（模型若能填
+             # 这几个键，它就能自己决定以谁的身份、在哪个空间、按不按脱敏去查）。
+             # 界面拿它做**提示**、不做闸门 —— 与 `/admin/mcp-ext/probe`
+             # （`mcp_ext/loader.py`）同一口径，那边也是 `t.get("schema") or {}`。
+             # ⚠️ 畸形/过大的 schema 在本端点**无从出现**：外部工具在装载期就被
+             #    `_normalize_tool` 卡过（必须是带 type 的 dict、≤64KB、$ref 只许内部
+             #    `#/`，不合规的整个工具被跳过），内置那些是平台自己的字面量。
+             "input_schema": s.input_schema}
             for s in specs
         ],
         "count": len(specs),

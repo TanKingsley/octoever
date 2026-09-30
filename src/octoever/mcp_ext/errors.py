@@ -34,13 +34,43 @@ def _kind_of(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+def root_cause(exc: BaseException) -> BaseException:
+    """把 `BaseExceptionGroup` 剥到最里面那个**叶异常**；非组 ⇒ 原样返回。
+
+    🔴 **为什么非有这一步**：`mcp.client.streamable_http` 用
+    `anyio.create_task_group()` 包着 `post_writer`（SDK 源码里那一句），于是**任何**
+    从 `_transport` 里冒出来的叶异常都会被裹成
+    `BaseExceptionGroup("unhandled errors in a TaskGroup", [叶])`。而本文件的两条判据
+    都只看**类型名/类型**（`_kind_of` 就是 `type(exc).__name__`）：
+      · `_describe` 落到兜底 ⇒ 模型和日志只看到 "unhandled errors in a TaskGroup
+        (1 sub-exception)"（**真正的死因被埋掉**，管理员无从查起）；
+      · `is_transient` 落到 `return False` ⇒ 🔴 **连不上的 HTTP 服务永远不跳闸** ——
+        熔断是六道闸门之一，这是**正确性**问题，不是文案问题。
+    ⇒ 判据一个字节不改，只换**被判的对象**。
+
+    ⚠️ 上界 8 层是**有界保护**：组可以套组，恶意/异常构造还能做出自引用。
+    ⚠️ 取 `exceptions[0]`：组里第二项起是"同一个 TaskGroup 里别的任务也炸了"，
+    与本函数要回答的"这次失败的死因"无关。
+
+    ⛔ **刻意不把 `CancelledError` 滤出去**：`loader._handler` 的暂停旁路判的是
+    传进来那个**原始**异常（`isinstance(e, asyncio.CancelledError)`），取消若被裹进组里，
+    那条旁路本来就已经失效 —— 那是另一件事（已登记），不在这里顺手改。
+    """
+    cur: BaseException = exc
+    for _ in range(8):
+        if not isinstance(cur, BaseExceptionGroup) or not cur.exceptions:
+            break
+        cur = cur.exceptions[0]
+    return cur
+
+
 def describe_exception(exc: BaseException, tool_name: str) -> str:
     """把一次连接 / 调用失败翻成一句给模型看的话。
 
     🔴 **永不抛**（`_run_one_tool` 的契约）—— 这里自己先吞掉一切。
     """
     try:
-        return _describe(exc, tool_name)
+        return _describe(root_cause(exc), tool_name)
     except Exception:  # noqa: BLE001 —— 连翻错误都失败，还有一句兜底
         return f"调用外部工具 {tool_name} 失败（无法识别的错误）。"
 
@@ -99,6 +129,11 @@ def is_transient(exc: BaseException) -> bool:
 
     from mcp import MCPError
     from mcp_types.jsonrpc import UNSUPPORTED_PROTOCOL_VERSION
+
+    # 🔴 先剥到叶：SDK 的 `post_writer` 跑在 `anyio` 的 TaskGroup 里 ⇒ "连不上" 这一类
+    # 到达这里时是 `BaseExceptionGroup`，而下面所有判据都按**类型**看 ⇒ 不剥就一律落到
+    # 末尾的兜底 `False`，**死站永远不跳闸**。见 `root_cause` 的 docstring。
+    exc = root_cause(exc)
 
     # 🔴 见 docstring：`wait_for` 的时间预算用尽时，我们收到的是这个
     if isinstance(exc, asyncio.CancelledError):

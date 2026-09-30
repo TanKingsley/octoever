@@ -1,6 +1,43 @@
-/* 步 5（A2 搬家 + 导入导出 + 试跑）结构检查。
+/* 「外部工具」屏的能力包编辑面 + 导出/导入 + `skills` 键回环 —— 结构检查。
  * frontend-agent 无测试运行器 ⇒ 唯一真检查 = 模板/脚本 AST 结构核对 + 变异。
  * 每条断言都必须能被打红（本仓铁律：没红的断言是空断言）。
+ *
+ * ## 这条判据守的东西**翻过一次案**（读之前先看这一段）
+ *
+ * · **2026-09-24（A2 / 步 5）**：用户拍板把能力包编辑面从**本屏**搬到「可用能力」屏。
+ *   理由三条（见 `docs/agent-workbench-design.md` §11）：本屏回答"连不连得上"、
+ *   能力包回答"模型看得见什么"；读者与排障路径不同；一份配置两个编辑入口 ⇒ 谁最后
+ *   保存谁赢，而输的那边**不报错**。⇒ 那批的判据是"ExtView 已无 skills 的 v-for /
+ *   已不引用 ExtSkillForm / 载荷**不许**有 `skills` 键"。
+ * · **2026-09-29 深夜**：用户「……开关也不该是这里开启啊……何况我们还有单独的外部能力
+ *   tab页，这里可以进行是否启用的选择，然后当前的可用能力只用于呈现展示而已啊」
+ *   ⇒ **搬回本屏**。于是本文件里**几乎每一条**都反了过来：现在要求"有 skills 的 v-for"、
+ *   "引用并 import 了 ExtSkillForm"、"载荷**必须**带回 `skills`"。
+ *   ⚠️ 这不是把旧判据删掉，而是**逐条反转 + 留下为什么**：看不到"曾经相反"的人
+ *   会在下一次读到时把它再翻回去（§11 那三条理由本身没错，它们只是被"可用能力要
+ *   名副其实"这条更重的理由压过去了）。
+ *
+ * ## 反转之后**没有**变的那两条（别顺手一起翻）
+ *
+ * 1. 🔴 **`skills` 键仍然不许写成 `skills: []` / 无常回环**：`config_store.save_config`
+ *    按**键在不在**分岔（`config_store.py:734-759`）—— 带键=整体替换、缺键=原样保留。
+ *    载荷带一个空数组 = 把平台**全部能力包删掉**，而保存返回 200、提示是**绿的**。
+ *    反转的是"**要不要**带这个键"，不是"能不能瞎写它的值"。
+ * 2. 🆕 🔴 **读不到就不发**（本批新增的不变式）：`GET` 没下发 `skills`（老后端 / 老行程）
+ *    时，`fromApi` 记 `null` ⇒ 载荷**缺键** ⇒ 后端"原样保留"。若在那种形状下补一个
+ *    `skills: []`，同一份代码会在**新后端上正常、老后端上删库** —— 那种错最难查，
+ *    因为它与"后端版本"耦合，而界面上两边的样子**一模一样**。
+ *
+ * ## 本文件里最贵的三条断言（都不是"代码风格"）
+ *
+ * 1. ② 那一族：载荷里 `skills` **只能**出现在一个"读到了才带上"的条件展开里。
+ *    无条件的 `skills: s.skills || []` 在老配置上就是删库（见上）。
+ * 2. ③ 的 `.ext-toggle` 相邻兄弟：CSS 写的是 `.ext-toggle input:checked+span`
+ *    —— **相邻**兄弟选择器。span 挪到 input 前面 ⇒ **一条都不匹配**，而 build 全绿；
+ *    用户看到的是"开关点了没反应"。
+ * 3. ③ 的 `.cap-sec` 门：这一节**直接写平台配置**，它自己的 `v-if` 必须是
+ *    `canConfigureExternal`。靠"这个 tab 恰好只给超管看"来保证，等于把闸门
+ *    留在比界面更先生效的地方（D25 那个错误的同一形状）。
  */
 const fs = require('fs')
 const path = require('path')
@@ -77,10 +114,36 @@ function loadSfc(rel) {
   return { src, descriptor }
 }
 
-// ══ ① ExtView：技能编辑面必须已经搬走 ════════════════════════════════════════
+/** 把注释**等长填空**（换行保留）⇒ 偏移不变，同一份 AST 的 `start`/`end` 仍可切片。
+ *  🔴 判据前必须剥注释：本仓注释里到处引用被判的字符串（`skills: []` / `pendingNewSkill`
+ *     / `canConfigureExternal`），不剥就是满分自欺。 */
+function blankComments(text, comments) {
+  let out = text
+  for (const r of [...(comments || [])].sort((a, b) => b.start - a.start)) {
+    out = out.slice(0, r.start) + text.slice(r.start, r.end).replace(/[^\n]/g, ' ') + out.slice(r.end)
+  }
+  return out
+}
+/** 剥模板里的 HTML 注释（模板那侧没有 babel 的 comments 表）。 */
+function stripHtmlComments(s) { return s.replace(/<!--[\s\S]*?-->/g, '') }
+
+/** 递归遍历一个 babel AST（⛔ 不碰 loc/start/end，那几个键会把遍历放大成 O(3N)）。 */
+function walkJs(n, fn) {
+  if (!n || typeof n !== 'object') return
+  if (Array.isArray(n)) return n.forEach(x => walkJs(x, fn))
+  fn(n)
+  for (const k of Object.keys(n)) {
+    if (k === 'loc' || k === 'start' || k === 'end') continue
+    walkJs(n[k], fn)
+  }
+}
+
+// ══ ① ExtView：能力包编辑面必须**在本屏**（2026-09-29 反转 A2）═══════════════
 {
   const { src, descriptor } = loadSfc('src/views/ExtView.vue')
   const ast = descriptor.template.ast
+  const tpl = stripHtmlComments(descriptor.template.content || '')
+
   let allFor = 0, skillFor = []
   walk(ast, n => {
     const s = dirSource(n, 'for')
@@ -88,47 +151,75 @@ function loadSfc(rel) {
     allFor++
     if (/\bskills\b/.test(s)) skillFor.push(s)
   })
-  // 🔴 **阳性对照**：这一屏本来就有别的 `v-for`（工具行等）。一条都取不到 = 提取器坏了，
-  //    那时下面那条"0 条遍历 skills"是**恒绿**的假断言。
+  // 🔴 **阳性对照**：这一屏本来就有别的 `v-for`（服务 / 请求头 / 工具行）。一条都取不到
+  //    = 提取器坏了，那时下面那条"有遍历 skills 的 v-for"是**恒红**的假断言
+  //    （红得毫无信息 —— 与恒绿一样难查）。
   assert(allFor >= 2, `① 提取器真的取到了 v-for（本屏共 ${allFor} 条）`)
-  assert(skillFor.length === 0,
-    `① ExtView 模板里已无遍历 skills 的 v-for（现存 ${skillFor.length} 条）`)
-  assert(!/<ExtSkillForm/.test(src) && !/import ExtSkillForm/.test(src),
-    '① ExtView 已不引用 ExtSkillForm（模板 + import 都没有）')
-  // 反向：能力包的出站口必须还在（改没了就是"搬走了但没有入口"）
-  // 🔴 判据必须是**赋值语句**，不是"文件里出现过这个词" —— 上面那段注释里也有
-  //    `pendingNewSkill`，拿 `test(src)` 去断言的话把赋值删掉**照样绿**（变异 M3 实测）。
-  assert(/app\.pendingNewSkill\s*=\s*\{/.test(src),
-    '① ExtView 真的**赋值**了 pendingNewSkill（不是只在注释里提到）')
-  assert(/app\.activeTab\s*=\s*'tools'/.test(src),
-    "① ExtView 的出口真的切到了 'tools' 那一屏")
-  assert(/function newSkillFor\s*\(/.test(src),
-    '① ExtView 有 newSkillFor 函数（模板 @click 指向它）')
+  assert(skillFor.length >= 1,
+    `① 🔴 ExtView 模板里有遍历 skills 的 v-for（找到 ${skillFor.length} 条：${skillFor.join(' / ') || '无'}）`)
+  // 反转之二：弹窗必须真的挂在本屏（只 import 不挂 = 点了没反应）
+  assert(/<ExtSkillForm/.test(tpl) && /import ExtSkillForm from/.test(src),
+    '① 🔴 ExtView **挂载并 import 了** ExtSkillForm（能力包编辑弹窗的家在这里）')
+
+  /* 🔴 跨屏通道**必须拆干净**。判据用 **AST 赋值**，⛔ 不是 `src.includes('pendingNewSkill')`
+     —— 本文件里还留着一段说明"这条通道已拆"的注释，拿全文匹配去判会**恒红**。 */
+  const sf = sfc.compileScript(descriptor, { id: 'x' }).content
+  const jsAst = parser.parse(sf, { sourceType: 'module', plugins: ['jsx'], attachComment: false })
+  const assigns = []
+  walkJs(jsAst, n => {
+    if (n.type !== 'AssignmentExpression') return
+    const L = n.left
+    if (L && L.type === 'MemberExpression' && L.property
+      && (L.property.name === 'pendingNewSkill' || L.property.name === 'activeTab')) {
+      assigns.push(L.property.name)
+    }
+  })
+  assert(!assigns.includes('pendingNewSkill'),
+    '① 🔴 ExtView 不再写 `app.pendingNewSkill`（跨屏跳转通道已随搬家一起拆掉）')
+  assert(!assigns.includes('activeTab'),
+    '① 🔴 ExtView 也不再切别人的屏（`app.activeTab = …`）—— 目的地就是本屏')
+  assert(!/function newSkillFor\s*\(/.test(blankComments(sf, jsAst.comments)),
+    '① `newSkillFor` 那个跨屏出口函数已删（留着就是一个没人调的死函数）')
+
+  // 两个开表单的入口都要在：每行裸工具一个（预填工具名）+ 服务块抬头一个（不预填）
+  assert(/@click="newSkill\(s\.id, t\.name\)"/.test(tpl),
+    '① 每行裸工具的「新建能力包」开着**本屏**的表单（并预填那个远端工具名）')
+  assert(/@click="newSkill\(s\.id, ''\)"/.test(tpl),
+    '① 服务块抬头也有一个「新建能力包」（不预填工具名 —— 一个服务可以有多个工具）')
+
+  /* 🆕 管理面该回答的那几个问题，行上都要看得见（都是"搬到本屏"之后才有的）：
+     · 装配名 `tool_name` = "模型叫不出来这个名字"的答案（后端下发，唯一实现 `tool_name`）；
+     · 孤儿标 = "我的能力包怎么不见了"；
+     · 四个控件 = 启用 / 编辑 / 删除（两击）/ 导出勾选 —— 一个不许少。 */
+  assert(/\{\{\s*sk\.tool_name/.test(tpl),
+    '① 🔴 行上渲染了**装配名** `sk.tool_name`（后端 `config_for_api` 下发）—— '
+    + '⛔ 前端绝不自己拼 `mcp__${sid}__${skid}`：名字不可反解，拼错了没有任何红灯')
+  assert(/\bisOrphan\(/.test(tpl) && /function isOrphan\s*\(/.test(sf) && /orphans\.value = d\.orphans/.test(sf),
+    '① 🔴 孤儿信号接上了（`d.orphans` → `isOrphan()` → 行上的标）—— '
+    + '「我的能力包怎么不见了」只有这一屏能自助查到')
+  assert(/function hasRules\s*\(/.test(sf) && /function hasPost\s*\(/.test(sf) && /function dupHint\s*\(/.test(sf),
+    '① 旗标判据（规矩 / 收尾 / 同工具多包提示）都在本屏脚本里')
 }
 
-// ══ ② ExtView 的 save() 载荷**不含 `skills` 键**（本批最贵的一条）══════════════
+// ══ ② `skills` 键：**读得到才回环**（本批最贵的一条）════════════════════════
 {
-  const { src, descriptor } = loadSfc('src/views/ExtView.vue')
+  const { descriptor } = loadSfc('src/views/ExtView.vue')
   const sf = sfc.compileScript(descriptor, { id: 'x' }).content
-  const ast = parser.parse(sf, { sourceType: 'module', plugins: ['jsx'] })
+  const jsAst = parser.parse(sf, { sourceType: 'module', plugins: ['jsx'], attachComment: false })
+  const code = blankComments(sf, jsAst.comments)
   /* 🔴 先**定位 PUT 的那一份载荷**，别拿"文件里第一处 `body`"当它：
      `probe()` 也有一个 `body: {id,url,headers,tools}`，它排在 `save()` 前面。
      判据用 `internal_host_allowlist` —— 只有平台级 PUT 载荷有这个键。 */
   const putBodies = []        // 含 internal_host_allowlist 的对象字面量
   const servers = []          // 所有 `servers:` 的属性节点
-  ;(function walkJs(n) {
-    if (!n || typeof n !== 'object') return
-    if (Array.isArray(n)) return n.forEach(walkJs)
+  let payloadObj = null       // 🔴 载荷里那个 map 回调返回的对象字面量 —— ② 后半段要它的**源码切片**
+  walkJs(jsAst, n => {
     if (n.type === 'ObjectExpression') {
       const names = n.properties.filter(p => p.type === 'ObjectProperty').map(p => p.key.name)
       if (names.includes('internal_host_allowlist')) putBodies.push(n)
     }
     if (n.type === 'ObjectProperty' && n.key && n.key.name === 'servers') servers.push(n)
-    for (const k of Object.keys(n)) {
-      if (k === 'loc' || k === 'start' || k === 'end') continue
-      walkJs(n[k])
-    }
-  })(ast)
+  })
 
   assert(putBodies.length === 1, `② 找到唯一一处平台级 PUT 载荷（找到 ${putBodies.length}）`)
   // 🔴 `servers` 这个键在本文件里有 3 处（`cfg` 初始化 / `fromApi` 的返回 / PUT 载荷），
@@ -140,80 +231,134 @@ function loadSfc(rel) {
   if (putServers.length === 1) {
     // `servers: cfg.value.servers.map(s => ({...}))` ⇒ 取那个**箭头函数返回的对象字面量**
     let obj = null
-    ;(function findArrow(n) {
-      if (!n || typeof n !== 'object') return
-      if (Array.isArray(n)) return n.forEach(findArrow)
+    walkJs(putServers[0].value, n => {
       if (n.type === 'ArrowFunctionExpression' && n.body && n.body.type === 'ObjectExpression') obj = n.body
       if (n.type === 'ArrowFunctionExpression' && n.body && n.body.type === 'ParenthesizedExpression') {
         obj = n.body.expression
       }
-      for (const k of Object.keys(n)) {
-        if (k === 'loc' || k === 'start' || k === 'end') continue
-        findArrow(n[k])
-      }
-    })(putServers[0].value)
+    })
     assert(!!obj, '② servers 载荷里有一个返回对象字面量的 map 回调')
+    payloadObj = obj
     if (obj) {
       const keys = obj.properties.filter(p => p.type === 'ObjectProperty').map(p => p.key.name)
+      assert(keys.includes('tools') && keys.includes('transport'),
+        `② 🔴 save() 的服务条目**仍带** tools 与 transport（缺 tools = 静默清空工具勾选；`
+        + `缺 transport = 后端按 http 读一条 stdio 服务）`
+        + `（实际键：${keys.join(',')}）`)
+      /* 🆕 2026-09-30（stdio 批）：凭据那一格改成**按传输条件展开** ——
+         http 发 `headers`、stdio 发 `env`（交叉字段会被后端 `validate` 400 挡下**整份**配置）。
+         🔴 判据跟着改成"**两个分支都得在**，且各带自己那一侧的键"，⛔ 不是"有 headers 就行"：
+         只剩一个分支的形态是**另一种传输的凭据被静默清空**（保存返回 200、提示是绿的）。 */
+      const spreads = obj.properties.filter(p => {
+        if (p.type !== 'SpreadElement' || !p.argument) return false
+        const a = p.argument
+        return a.type === 'ConditionalExpression'
+          && a.consequent && a.consequent.type === 'ObjectExpression'
+          && a.alternate && a.alternate.type === 'ObjectExpression'
+      }).map(p => [
+        p.argument.consequent.properties.map(q => q.key && q.key.name),
+        p.argument.alternate.properties.map(q => q.key && q.key.name),
+      ])
+      const credBranch = spreads.filter(([c, a]) =>
+        (c.includes('headers') && a.includes('env')) || (c.includes('env') && a.includes('headers')))
+      // ⚠️ 下面这几条文案里**不许出现反引号**：它们本身就在模板串里，一个反引号
+      //    会把模板**提前闭合**（与 `crawl.css` 注释 `*/` 那次同一个教训）。
+      assert(credBranch.length === 1,
+        '② 🔴 凭据那一格走同一个"按传输条件展开"（http 一侧 headers / stdio 一侧 env），两个分支都在'
+        + `（实得 ${JSON.stringify(spreads)}）`)
+      if (credBranch.length === 1) {
+        const stdioKeys = (credBranch[0][0].includes('env') ? credBranch[0][0] : credBranch[0][1])
+        const httpKeys = (stdioKeys === credBranch[0][0]) ? credBranch[0][1] : credBranch[0][0]
+        assert(stdioKeys.includes('command') && !stdioKeys.includes('url')
+               && httpKeys.includes('url') && !httpKeys.includes('command'),
+          '② 🔴 两条分支**各发各的连接字段**（stdio: command/args/cwd/env · http: url/headers）'
+          + ' —— 交叉字段一个都不能发：后端 validate 会因此 400 掉**整份**配置'
+          + `（实得 stdio=${stdioKeys.join(',')} / http=${httpKeys.join(',')}）`)
+      }
+      /* 🔴 无条件的 `skills` 属性**就是删库那条路**（`skills: s.skills || []` 在老后端上
+         必然发出一个空数组）。所以这一格只认条件展开。 */
       assert(!keys.includes('skills'),
-        `② 🔴 save() 的服务条目**不含 skills 键**（实际键：${keys.join(',')}）`)
-      assert(keys.includes('tools') && keys.includes('headers'),
-        `② save() 的服务条目**仍带** tools 与 headers（这两个键缺了是静默清空）`)
+        `② 🔴 save() 的服务条目里**没有**无条件的 skills 属性（实际键：${keys.join(',')}）`)
+      const skSpread = obj.properties.filter(p => {
+        if (p.type !== 'SpreadElement' || !p.argument) return false
+        const a = p.argument
+        return a.type === 'ConditionalExpression'
+          && /Array\.isArray\(s\.skills\)/.test(sf.slice(a.test.start, a.test.end))
+          && a.consequent && a.consequent.type === 'ObjectExpression'
+          && a.consequent.properties.some(q => q.type === 'ObjectProperty' && q.key.name === 'skills')
+          && a.alternate && a.alternate.type === 'ObjectExpression'
+          && a.alternate.properties.length === 0
+      })
+      assert(skSpread.length === 1,
+        `② 🔴 \`skills\` 只出现在一个"**读到了才带上**"的条件展开里：`
+        + `\`...(Array.isArray(s.skills) ? { skills: s.skills } : {})\`（实得 ${skSpread.length} 处）`
+        + ' —— 缺键=后端原样保留（`config_store.py:734-759` 按**键在不在**分岔）')
     }
   }
   if (putBodies.length) {
     const keys = putBodies[0].properties.filter(p => p.type === 'ObjectProperty').map(p => p.key.name)
-    assert(!keys.includes('skills'), `② PUT 载荷顶层也不含 skills（实际：${keys.join(',')}）`)
+    assert(!keys.includes('skills'), `② PUT 载荷顶层不含 skills（实际：${keys.join(',')}）`)
     assert(keys.includes('servers'), `② PUT 载荷顶层带 servers（实际：${keys.join(',')}）`)
   }
-  // ③ 反面：ExtView 的 `skills` 只应出现在注释里，不应出现在任何**属性键**上
-  const propKeys = []
-  ;(function collect(n) {
-    if (!n || typeof n !== 'object') return
-    if (Array.isArray(n)) return n.forEach(collect)
-    if (n.type === 'ObjectProperty' && n.key && n.key.name === 'skills') propKeys.push(n.key.name)
-    for (const k of Object.keys(n)) {
-      if (k === 'loc' || k === 'start' || k === 'end') continue
-      collect(n[k])
-    }
-  })(ast)
-  assert(propKeys.length === 0, `② ExtView 脚本里 skills 一次都没当属性键用过（${propKeys.length} 处）`)
+  /* 🔴 读侧的三态：`Array.isArray(...) ? ... : null`。写成 `s.skills || []` 就是把
+     "后端这次没下发"渲染成"这个服务没有能力包"，而那一次保存会**把它们删光**。 */
+  assert(/skills: Array\.isArray\(s\.skills\) \? s\.skills : null,/.test(code),
+    '② 🔴 `fromApi` 里 skills 是**三态**（`Array.isArray(s.skills) ? s.skills : null`）'
+    + ' —— ⛔ 不许写 `s.skills || []`：那会把"没读到"变成"没有"，保存时静默删光')
+  /* 🔴 `skills: []` **不许出现在 PUT 载荷里** —— 那是"把平台全部能力包删掉"的载荷，
+     而保存返回 200、提示是**绿的**。
+     ⚠️ 但全文里**允许恰好一处**：`newServer()` 的默认值。它描述的是"这个服务还没保存过、
+     当然一个包都没有"，那是**事实**（`null` 才是"没读到"）。
+     ⛔ 别把那一处也一并禁掉：新加的服务若默认 `null`，本屏会落进降级态、
+     「新建能力包」按钮被禁用 —— 管理员得先保存一次才能给新服务建包。
+     🔴 判据落在**载荷那段源码切片**上（⛔ 不是全文）：全文匹配会被 `newServer` 那一处
+     判红，而它恰恰是正确的 —— 这就是"锚要落在被测的那一行上"。 */
+  const inPayload = !!payloadObj && code.slice(payloadObj.start, payloadObj.end).includes('skills: []')
+  const empties = (code.match(/skills:\s*\[\s*\]/g) || []).length
+  assert(!inPayload && empties <= 1,
+    `② 🔴 PUT 载荷里**没有** \`skills: []\`（载荷里${inPayload ? '有' : '没有'}；`
+    + `全文 ${empties} 处，只允许 \`newServer()\` 那个默认值）—— `
+    + '它是"把平台全部能力包删掉"的载荷，而保存返回 200、提示是绿的')
+  assert(!/skills:\s*s\.skills\s*\}\s*\|\|/.test(code),
+    '② 🔴 脚本里也没有 `skills: s.skills || …` 这种"缺了就当空"的写法（同上：老后端上删库）')
 }
 
-// ══ ③ ToolsView：能力包节的 class 挂在预期的层级 + 开关的 span 是 input 的紧邻后继 ══
+// ══ ③ ExtView：能力包节的 class 挂在预期的层级 + 开关的 span 是 input 的紧邻后继 ══
 {
-  const { src, descriptor } = loadSfc('src/views/ToolsView.vue')
+  const { src, descriptor } = loadSfc('src/views/ExtView.vue')
   const ast = descriptor.template.ast
+  const tpl = stripHtmlComments(descriptor.template.content || '')
   const pm = parentMap(ast)
 
   let root = null, capSec = null
   walk(ast, n => {
-    if (n.type === ELEM && hasClass(n, 'tools-view')) root = root || n
+    if (n.type === ELEM && hasClass(n, 'ext-view')) root = root || n
     if (n.type === ELEM && hasClass(n, 'cap-sec')) capSec = n
   })
-  assert(!!root, '③ ToolsView 根元素带 .tools-view')
-  assert(!!capSec, '③ 找到 .cap-sec 节')
-  // 🔴 CSS 写的是 `.tools-view .cap-sec`（**后代**）⇒ 挂错层（比如挂到模板里的
-  //    某个中间 wrapper 外层）就不匹配。这里逐级向上确认它在 .tools-view 之内。
+  assert(!!root, '③ ExtView 根元素带 .ext-view')
+  assert(!!capSec, '③ 找到 .cap-sec 节（导出 / 导入）')
+  // 🔴 CSS 写的是 `.ext-view .cap-sec`（**后代**）⇒ 挂错层（比如挂到某个 `v-else`
+  //    的结构节点外面、或挂进某张 `.ext-card` 之外的 wrapper）就不匹配。逐级向上确认。
   let anc = capSec, underRoot = false
   while (anc && pm.has(anc)) {
     anc = pm.get(anc)
     if (anc === root) { underRoot = true; break }
   }
-  assert(underRoot, '③ .cap-sec 是 .tools-view 的后代（CSS 用的是后代选择器）')
+  assert(underRoot, '③ .cap-sec 是 .ext-view 的后代（CSS 用的是后代选择器 `.ext-view .cap-sec`）')
 
   // 门：能力包节**自己那一行**必须挂在 canConfigureExternal 上（超管专属）。
   // 🔴 判据取 `.cap-sec` 那个元素的 `v-if` **原文**，⛔ 不是 `test(src)` ——
-  //    `canConfigureExternal` 在本文件里另有出处（上面那块 `.tools-config-hint` 的
-  //    v-if、以及注释），拿全文匹配去断言的话把这一节的门改成 `moduleOn` **照样绿**
-  //    （变异 M5 实测）。这正是「锚要落在被测的那一行上」。
+  //    `canConfigureExternal` 在本文件里另有出处（注释、别的节），拿全文匹配去断言的话
+  //    把这一节的门改成 `moduleOn` **照样绿**（这正是「锚要落在被测的那一行上」）。
   const capIf = capSec ? dirSource(capSec, 'if') : null
   assert(capIf !== null, '③ .cap-sec 上有 v-if（提取器取到了它）')
   assert(!!capIf && /canConfigureExternal/.test(capIf),
-    `③ 🔴 .cap-sec 自己的门是 canConfigureExternal（实际：${capIf || '(无)'}）`)
+    `③ 🔴 .cap-sec 自己的门是 canConfigureExternal（实际：${capIf || '(无)'}）—— `
+    + '这一节直接写平台配置，它的门不该由"这个 tab 恰好只给超管看"来保证')
 
   // 🔴 `.ext-toggle input:checked+span` 是**相邻兄弟**选择器 —— span 必须是 input 的
-  //    紧邻后继元素。写反了**一条都不匹配**，而 build 全绿（本仓踩过同款）。
+  //    紧邻后继元素。写反了**一条都不匹配**，而 build 全绿（本仓踩过同款）；
+  //    症状是"开关点了没反应"。
   let toggles = 0, bad = []
   walk(ast, n => {
     if (n.type !== ELEM || n.tag !== 'label' || !hasClass(n, 'ext-toggle')) return
@@ -224,14 +369,21 @@ function loadSfc(rel) {
       bad.push(els.map(c => c.tag).join('>'))
     }
   })
-  assert(toggles >= 1, `③ ToolsView 里有 .ext-toggle（找到 ${toggles}）`)
+  // 平台总开关 / 每服务一个 / 每工具一个 / 每能力包一个 ⇒ 本屏 4 类都在。
+  assert(toggles >= 4, `③ ExtView 里有 .ext-toggle（找到 ${toggles}，含能力包行里那一个）`)
   assert(bad.length === 0, `③ 🔴 每个 .ext-toggle 的 span 都紧跟在 input 之后（坏 ${bad.length} 个：${bad.join(' / ')}）`)
 
-  // 导入判决表两段（预演 / 真导入）都在
-  assert(/cap-imp-row/.test(src) && /doImport\(true\)/.test(src) && /doImport\(false\)/.test(src),
-    '③ 导入有「预演 → 确认」两步')
-  assert(/skills\/export/.test(src) && /skills\/import/.test(src) && /skills\/test/.test(src) === false,
-    '③ ToolsView 接了导出/导入端点（试跑在表单里，不在这一屏）')
+  // 导入判决表两段（预演 / 真导入）都在，且导出/导入端点真的接了
+  assert(/cap-imp-row/.test(tpl) && /doImport\(true\)/.test(src) && /doImport\(false\)/.test(src),
+    '③ 导入有「预演 → 确认」两步（发错文件是不可逆的，这几行买的就是那一次后悔药）')
+  assert(/skills\/export/.test(src) && /skills\/import/.test(src),
+    '③ ExtView 接了导出/导入端点')
+  // 四个控件一个不少（原来住在「可用能力」屏的行尾，随管理面一起搬过来）
+  assert(/v-model="sk\.enabled"/.test(tpl) && /editSkill\(s\.id, sk\)/.test(tpl)
+    && /delSkill\(s\.id, sk\)/.test(tpl) && /togglePick\(s\.id, sk\.id\)/.test(tpl),
+    '③ 能力包行上四个控件齐全：启用开关 / 编辑 / 删除（两击）/ 导出勾选')
+  assert(/armed === 'skill:' \+ s\.id \+ ':' \+ sk\.id/.test(tpl),
+    '③ 删除的两击武装键是 `skill:<服务id>:<包id>`（同屏多服务常有同名包，只按包 id 会串）')
 }
 
 // ══ ④ 构建产物：新端点真的进了包 + index.html 指向的文件真的在 ══════════════
@@ -246,81 +398,248 @@ function loadSfc(rel) {
     // 🔴 先判存在再读：直接读不存在的文件会**抛栈**，于是"红了"但一条 ❌ 都没有
     //    （变异 M8 实测：看着像失败，其实只是崩了，下一句断言永远不跑）。
     const js = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : ''
+    /* ⚠️ 指纹必须挑**构建后逐字保留**的静态 class 字面量：函数名会被压缩改名。
+       🆕 2026-09-29 反转批：`pendingNewSkill` 那个跨屏标记**已经不存在了**（通道拆了），
+       换成 `ext-sk-hd` —— 它是本批新加的能力包块抬头，⛔ 忘了 `npm run build` 时
+       旧产物里没有它，这一条当场红。 */
     for (const s of ['/api/v1/admin/mcp-ext/skills/export',
                      '/api/v1/admin/mcp-ext/skills/import',
                      '/api/v1/admin/mcp-ext/skills/test',
-                     'pendingNewSkill']) {
+                     'ext-sk-hd']) {
       assert(js.includes(s), `④ 产物里含 ${s}`)
     }
+    assert(!js.includes('pendingNewSkill'),
+      '④ 🔴 产物里**没有** `pendingNewSkill` ⇒ 跨屏通道真的从源码里删掉并重建过'
+      + '（忘了 build 的话旧产物里那个字符串还在）')
   }
 }
 
-// ══ ⑤ store：`pendingNewSkill` 必须真的**被 return 出去** ═════════════════════
+// ══ ⑤ store：`pendingNewSkill` 必须**彻底消失**（反转：它曾经必须被 return）═════
 // pinia 的 setup store 是"不 return = 不存在"——`ref` 建了、组件里也能读，
-// 但读到的永远是 `undefined`，而**不报错**（写入侧还会静默丢失）。
+// 但读到的永远是 `undefined`，而**不报错**。**这条今天反过来用**：通道拆掉之后，
+// 留着那个 `ref` 与那句 return 就是留着一个"以后可以再跨屏跳"的钩子，
+// 而下一个人会以为它是接线好的。
 {
   const src = fs.readFileSync(path.join(ROOT, 'src/stores/app.js'), 'utf8')
   const ast = parser.parse(src, { sourceType: 'module' })
   const returned = []
-  ;(function walkJs(n) {
-    if (!n || typeof n !== 'object') return
-    if (Array.isArray(n)) return n.forEach(walkJs)
+  walkJs(ast, n => {
     if (n.type === 'ReturnStatement' && n.argument && n.argument.type === 'ObjectExpression') {
       returned.push(...n.argument.properties.filter(p => p.type === 'ObjectProperty').map(p => p.key.name))
     }
-    for (const k of Object.keys(n)) {
-      if (k === 'loc' || k === 'start' || k === 'end') continue
-      walkJs(n[k])
+  })
+  // 🔴 阳性对照：store 的 return 里当然有别的键。一条都取不到 = 提取器坏了，
+  //    那时"没有 pendingNewSkill"是**恒绿**的假断言。
+  assert(returned.includes('tools') && returned.includes('activeTab'),
+    `⑤ 提取器真的取到了 store 的返回表（${returned.length} 个键）`)
+  assert(!returned.includes('pendingNewSkill'),
+    '⑤ 🔴 store 不再 return `pendingNewSkill`（跨屏通道已拆 —— 留着它就是留一个没人调的钩子）')
+  assert(!/const pendingNewSkill\s*=/.test(blankComments(src, ast.comments)),
+    '⑤ 🔴 store 里连那个 `ref` 声明都没有了（只删 return 不删声明 = 一个死变量）')
+}
+
+// ══ ⑥ 「两道闸门」的自述 + 批量建包 + 灰按钮说原因 + 探针失败回显 argv ════════
+// 起因（用户原话）：「为啥我添加了 cnstock 这个外部工具，无法实时在可用工具里面进行
+// 使用呢？」—— 装配其实要**三件事**（勾启用 + 表态口径 + **有一个启用中的能力包**），
+// 而本屏过去只讲了前两件 ⇒ 管理员把两道都做全，模型那边却**什么都没有**，且不报错。
+// 同批还修了三处"界面不说实话"：口径下拉没有可见标签、灰按钮不说差哪一格、
+// 探针失败时不回显实际起的 argv。
+{
+  const { descriptor } = loadSfc('src/views/ExtView.vue')
+  const ast = descriptor.template.ast
+  const tpl = stripHtmlComments(descriptor.template.content || '')
+  const sf = sfc.compileScript(descriptor, { id: 'x' }).content
+  const jsAst = parser.parse(sf, { sourceType: 'module', plugins: ['jsx'], attachComment: false })
+  const code = blankComments(sf, jsAst.comments)
+  const fnSrc = (name) => {
+    let out = ''
+    walkJs(jsAst, n => {
+      if (n.type === 'FunctionDeclaration' && n.id && n.id.name === name) out = code.slice(n.start, n.end)
+    })
+    return out
+  }
+
+  /* (a) 🔴 「数据出境口径」这七个字必须在**屏上看得见**，且紧挨着那个下拉。
+     它过去是一个裸的「（未表态，不装配）」下拉 —— 管理员在屏上根本找不到"数据出境口径"
+     （用户原话：「没看懂，哪里有什么"数据出境口径啊"」）。 */
+  const prevEl = new Map()
+  walk(ast, n => {
+    const kids = (n.children || []).filter(c => c.type === ELEM)
+    kids.forEach((c, i) => { if (i > 0) prevEl.set(c, kids[i - 1]) })
+  })
+  let egressSelects = 0, egressLabeled = 0
+  walk(ast, n => {
+    if (n.type !== ELEM || n.tag !== 'select') return
+    const vm = (n.props || []).find(p => p.type === 7 && p.name === 'model')
+    if (!vm || !vm.loc || !/t\.data_egress/.test(vm.loc.source)) return
+    egressSelects++
+    const prev = prevEl.get(n)
+    const txt = prev ? (prev.children || []).filter(c => c.type === TEXT).map(c => c.content).join('') : ''
+    if (txt.includes('数据出境口径')) egressLabeled++
+  })
+  assert(egressSelects === 1, `⑥ 提取器取到了口径那一格的下拉（${egressSelects} 处）`)
+  assert(egressLabeled === 1,
+    '⑥ 🔴 「数据出境口径」有**可见标签**、且是那个下拉的紧邻前驱元素'
+    + `（带标签的 ${egressLabeled}/${egressSelects}）—— 裸下拉 = 管理员找不到这几个字`)
+
+  /* (b) 两条判据各一个函数，且横幅的 `v-if` 同时引用 —— ⛔ 判据不许写进模板。 */
+  assert(/function missingEgress\s*\(/.test(code) && /function packGap\s*\(/.test(code),
+    '⑥ 两条诊断判据（勾了启用却没口径 / 有工具却一个包都没有）收在函数里')
+  assert(/Array\.isArray\(s\.skills\)/.test(fnSrc('packGap')),
+    '⑥ 🔴 `packGap` 有**三态守卫**（`null` = 这次没读到 ⇒ 什么都不说）—— '
+    + '在"没读到"的服务上报警就是对管理员说假话，正是本批要消灭的那类 bug')
+  let bannerIf = ''
+  walk(ast, n => {
+    if (n.type === ELEM && hasClass(n, 'chat-banner') && hasClass(n, 'warn')) {
+      const s = dirSource(n, 'if') || ''
+      if (/missingEgress|packGap/.test(s)) bannerIf = s
     }
-  })(ast)
-  assert(returned.includes('pendingNewSkill'),
-    '⑤ 🔴 store 把 pendingNewSkill 返回出去了（没返回 = 组件里恒 undefined 且不报错）')
+  })
+  assert(!!bannerIf, '⑥ 找到那条红字横幅（提取器取到了它的 v-if）')
+  assert(/missingEgress/.test(bannerIf) && /packGap/.test(bannerIf),
+    `⑥ 🔴 横幅的 v-if 同时引用两条判据（实际：${bannerIf || '(无)'}）—— `
+    + '少一条就会出现"只做完第一道、屏上却什么都不说"')
+
+  /* (c) 批量建包：只是**草稿**（写库仍走 `save()`），但有四条性质必须钉住。 */
+  const dp = fnSrc('draftPacks')
+  assert(!!dp, '⑥ 找到 `draftPacks`（批量建包的唯一实现）')
+  assert(/Array\.isArray\(s\.skills\)/.test(dp), '⑥ 🔴 批量建包同样有**三态守卫**（"没读到"时不动手）')
+  assert(/id:\s*t\.name/.test(dp),
+    '⑥ 🔴 草稿包的 `id` 逐字等于远端工具名 —— 后端合成包（`_skills_from_tools`）用的就是这个命名，'
+    + '装配名 `mcp__服务__包` 由它拼出（Trace / 成本 / 审计里的名字才不会两样）')
+  assert(/enabled:\s*true/.test(dp),
+    '⑥ 🔴 批量建出来的包默认**启用** —— 生成一个停用中的包等于把第三道闸门原地装回去：'
+    + '管理员点完按钮，模型那边还是空的')
+  assert(/x\.tool === t\.name/.test(fnSrc('draftableTools')),
+    '⑥ 🔴 批量建包跳过**已经有包**的工具（不去重 = 同一个 tool 挂两个包，装配名撞车）')
+  assert(/draftPacks\(s\)/.test(tpl) && /draftableTools\(s\)\.length/.test(tpl),
+    '⑥ 横幅里的批量按钮真的接上了（并显示这次能建几个）')
+
+  /* (d) 🔴 灰按钮自己说差哪一格。判据与 `canSubmit` **同源**（`_missing`）——
+     两处各写一份的形态是"界面说 A 没填、判据其实卡在 B"，而用户只能问"是什么没填写"。 */
+  const formSfc = loadSfc('src/components/ExtSkillForm.vue')
+  const fsf = sfc.compileScript(formSfc.descriptor, { id: 'y' }).content
+  const fAst = parser.parse(fsf, { sourceType: 'module', plugins: ['jsx'], attachComment: false })
+  const fcode = blankComments(fsf, fAst.comments)
+  assert(/const form = ref\(/.test(fcode), '⑥ ExtSkillForm 的脚本真的被读进来了（阳性对照）')
+  assert(/const _missing = computed\(/.test(fcode)
+    && /const canSubmit = computed\(\(\) => _missing\.value === ''\)/.test(fcode),
+    '⑥ 🔴 灰不灰由 `_missing` **一个判据**派生（⛔ 不是谓词在 `canSubmit`、文案在别处各写一份）')
+  const hi = fcode.indexOf('const submitHint')
+  const pairs = [...(hi < 0 ? '' : fcode.slice(hi, hi + 700))
+    .matchAll(/\b(id|toolFree|tool):\s*'([^']*)'/g)].map(m => [m[1], m[2]])
+  assert(pairs.map(p => p[0]).sort().join(',') === 'id,tool,toolFree',
+    `⑥ 🔴 灰按钮的"还差哪一格"三档都在（实际 ${pairs.map(p => p[0]).join(',') || '无'}）`)
+  assert(pairs.length === 3 && pairs.every(p => p[1].length > 0),
+    '⑥ 🔴 三档文案都不为空 —— 空白档 = 按钮点不动而屏上什么都不说，等于没修')
+  assert(/v-if="submitHint"/.test(stripHtmlComments(formSfc.descriptor.template.content || '')),
+    '⑥ 🔴 那句话真的渲染在页脚上（只算不算 = 一个没人看的字符串）')
+
+  /* (d2) 🔴🔴 新建档的三个默认值（2026-09-30 用户报障「为啥我选择了数据出境口径，但是
+     新建能力包时，还是没有默认填充对应能力包 id 呢……这样导致我完全用不了啊」）。
+     三条各自都是"多一步才用得上"的隐形门槛，而且**互相耦合**：草稿的 `id` 一预填，
+     `isNew` 的判据就翻成"编辑档" ⇒ ID 框当场 `:disabled`（那一档连打都打不进去）。 */
+  assert(!/\bid:\s*tool\b/.test(fnSrc('newSkill')),
+    '⑥ 🔴 `ExtView.newSkill()` 的草稿**不许**预填 `id` —— 那边的 `id` 是 `ExtSkillForm.isNew` '
+    + '的判据（非空 = 已存在的包），一预填就被判成"编辑档"、ID 框被禁用；'
+    + '"默认填充"由 `ExtSkillForm._init()` 现填')
+  assert(/const isNew = computed\(\(\) => !props\.skill \|\| !props\.skill\.id\)/.test(fcode),
+    '⑥ 🔴🔴 `isNew` 由"**这个包还没有 id**"派生 —— 新建时父组件传的正是一份**空草稿**，'
+    + '拿"传没传对象"当判据 ⇒ 从工具行点「新建能力包」会被判成"编辑"、ID 框禁用、'
+    + '「确定」永远灰（用户那句"完全用不了"的原文现场）')
+  assert(/id: s\.id \|\| \(isNew\.value \? \(s\.tool \|\| ''\) : ''\)/.test(fcode),
+    '⑥ 🔴 新建档的 ID 默认 = **远端工具名**（与 `draftPacks`、后端 `_skills_from_tools` '
+    + '同一条命名）—— 不预填就是让管理员先自己编一个名字才能点动「确定」，而它建完就改不了')
+  /* ⚠️ 判据必须把**那个"只在框还空着"的守卫**一起钉住：只匹配 `form.value.id = n`
+     的话，把条件改成恒假（改写不可达）或改成无条件覆盖，断言照样绿 —— 本批 M23
+     第一次就是"没红"这么来的（`false-green-test-traps` 里"断言只认赋值在不在、
+     不认它什么时候发生"那一类）。 */
+  assert(/watch\(\(\) => form\.value\.tool,[\s\S]{0,260}?!form\.value\.id\.trim\(\)\) form\.value\.id = n/.test(fcode),
+    '⑥ 🔴 服务块抬头那颗「新建能力包」在选中工具时补 ID，且**只在框还空着**时补'
+    + '（不覆盖用户已经打进去的字 —— ID 建完就改不了）')
+  assert(/enabled: isNew\.value \? true/.test(fcode),
+    '⑥ 🔴🔴 新建档的能力包默认**启用** —— 原来的 `props.skill ? … : false` 在新建时走的也是'
+    + '"原样带回"那一支、恒为 `false` ⇒ 每个新建的包都是停用的，保存后模型那边照样看不到它'
+    + '（`loader` 的 `skill_off`，第三道隐形闸门）')
+  const nph = fnSrc('newPackHint')
+  assert(/:title="newPackHint\(s, t\.name\)"/.test(tpl)
+    && /skills === null\) return/.test(nph) && /some\(x => x\.tool === name\)/.test(nph),
+    '⑥ 🔴 工具行那颗按钮的 title 由**一个判据**派生，且含"新包默认 ID 会撞上已有包"那一档 —— '
+    + '新包 ID 默认 = 工具名，而 `onSkillSave` 是**按 id 替换**（`findIndex` + `splice`）'
+    + '⇒ 不警告就会把那个已有包整份换成空白值，而保存提示是绿的')
+
+  /* (e) 🔴 探针**失败**分支也要回显这次实际起的 argv。
+     ⛔ 判据落在**失败分支的源码切片**上，不是整个文件：成功分支本来就有它，
+     整文件匹配是**假绿**（`false-green-test-traps` 第 11/25 条同一形状）。 */
+  assert(/function stdioLine\s*\(/.test(code), '⑥ 找到 `stdioLine`（失败/成功两个分支共用的那一份）')
+  let failBranch = ''
+  walkJs(jsAst, n => {
+    if (n.type !== 'IfStatement' || !n.test) return
+    if (!/!\s*d\.ok/.test(code.slice(n.test.start, n.test.end))) return
+    if (n.consequent && n.consequent.type === 'BlockStatement') {
+      failBranch = code.slice(n.consequent.start, n.consequent.end)
+    }
+  })
+  assert(!!failBranch, '⑥ 找到探针的失败分支（提取器取到了它）')
+  assert(/stdioLine\(d\)/.test(failBranch),
+    '⑥ 🔴 探针**失败**时也回显这次实际起的 argv —— '
+    + '`FileNotFoundError` 的两个来源（命令不在 PATH / 工作目录不存在）只能靠它区分')
 }
 
 console.log(ok.map(s => '  ✅ ' + s).join('\n'))
 if (fail.length) {
   console.log('\n' + fail.map(s => '  ❌ ' + s).join('\n'))
   console.log(`\n${fail.length} 条不过`)
-  process.exit(1)
+  /* 🔴 **不许用 `process.exit(1)`**：stdout 是**管道**时（`checks/mutate.js` 就是这么调的）
+     写入是异步的，`process.exit` 会把还没落地的尾部输出**直接丢掉** —— 于是本文件
+     "退出码 1 但一条 ❌ 都没有"，在变异装置眼里就是「检查自己崩了」＝判它"没红"
+     （`false-green-test-traps` 第 24 条）。⇒ 交 `exitCode`，让事件循环自己收尾。 */
+  process.exitCode = 1
+} else {
+  console.log(`\n全部通过（${ok.length} 条）`)
 }
-console.log(`\n全部通过（${ok.length} 条）`)
 
 // ── 变异数据：`checks/mutate.js` 读它（AST 抠字面量，⛔ 不 require 本文件）───────
-// 原先住在 `/tmp/step5_mutate.sh`（9 条）。收编时只动了一处：M8 的锚点
-// 由「写死当前内容哈希」改成「往文件名里插一段」—— 见那条上面的注释。
-// ⚠️ 九条**全部**打在真文件上（组 5 的旧驱动靠 argv 副本，本器不用那套）。
+// ⚠️ 每条锚点必须**逐字唯一**（`mutate.js` 会挡「一次都没出现 / 出现 N 次」）。
+// 🆕 2026-09-29 反转批：M1—M7 的宿主从 `ToolsView.vue` 换成了 `ExtView.vue`，
+//    且 M1/M2/M3/M9 的**语义整个反过来**（原来禁的现在是必须的，反之亦然）。
 const MUTATIONS = [
-  ["M1 ExtView save() 补回 skills 键（静默删光能力包的那条路）", "src/views/ExtView.vue", [
-    ["headers: headersOf(s, false), tools: toolsOf(s),",
-     "headers: headersOf(s, false), tools: toolsOf(s),\n          skills: [],"],
-  ], ["不含 skills 键"]],
+  ["M1 载荷补回无条件的 skills 键（老配置上就是删库）", "src/views/ExtView.vue", [
+    ["...(Array.isArray(s.skills) ? { skills: s.skills } : {}),",
+     "skills: s.skills || [],"],
+  ], ["没有**无条件的 skills 属性", "只出现在一个"]],
 
-  ["M2 ExtView 模板重新遍历 skills", "src/views/ExtView.vue", [
-    ["<button v-if=\"app.moduleOn && t.name\"",
-     "<div v-for=\"sk in (s.skills || [])\" :key=\"sk.id\" class=\"ext-dim\">{{ sk.id }}</div>\n            <button v-if=\"app.moduleOn && t.name\""],
-  ], ["已无遍历 skills 的 v-for"]],
+  ["M1b 读侧三态塌成两态（没读到被当成没有，保存时删光）", "src/views/ExtView.vue", [
+    ["skills: Array.isArray(s.skills) ? s.skills : null,",
+     "skills: s.skills || [],"],
+  ], ["里 skills 是**三态**"]],
 
-  ["M3 ExtView 删掉跨屏出口（赋值没了，只在注释里留了名字）", "src/views/ExtView.vue", [
-    ["app.pendingNewSkill = { server_id: sid, tool }",
-     "void 0"],
-  ], ["真的**赋值**了 pendingNewSkill"]],
+  ["M2 ExtView 不再遍历 skills（清单没了）", "src/views/ExtView.vue", [
+    ["<div v-for=\"sk in s.skills\" :key=\"sk.id\" class=\"ext-sk-row\">",
+     "<div v-for=\"sk in []\" :key=\"sk.id\" class=\"ext-sk-row\">"],
+  ], ["有遍历 skills 的 v-for"]],
 
-  ["M4 开关的 span 挪到 input 前面（相邻兄弟选择器失效，build 仍全绿）", "src/views/ToolsView.vue", [
-    ["<input type=\"checkbox\" v-model=\"sk.enabled\" @change=\"commit()\"><span></span>",
-     "<span></span><input type=\"checkbox\" v-model=\"sk.enabled\" @change=\"commit()\">"],
+  ["M3 跨屏出口又长回来（跳走却不带目的地）", "src/views/ExtView.vue", [
+    ["function newSkill(sid, tool) {",
+     "function newSkill(sid, tool) {\n  app.pendingNewSkill = { server_id: sid, tool }"],
+  ], ["不再写 `app.pendingNewSkill`"]],
+
+  ["M4 开关的 span 挪到 input 前面（相邻兄弟选择器失效，build 仍全绿）", "src/views/ExtView.vue", [
+    ["<input type=\"checkbox\" v-model=\"sk.enabled\"><span></span>",
+     "<span></span><input type=\"checkbox\" v-model=\"sk.enabled\">"],
   ], ["紧跟在 input 之后"]],
 
-  ["M5 能力包节的门从超管专属换成模块开关", "src/views/ToolsView.vue", [
+  ["M5 能力包节的门从超管专属换成模块开关", "src/views/ExtView.vue", [
     ["<section v-if=\"app.canConfigureExternal\" class=\"cap-sec\">",
      "<section v-if=\"app.moduleOn\" class=\"cap-sec\">"],
   ], [".cap-sec 自己的门是 canConfigureExternal"]],
 
-  ["M6 去掉导入预演（直接写库）", "src/views/ToolsView.vue", [
+  ["M6 去掉导入预演（直接写库）", "src/views/ExtView.vue", [
     ["doImport(true)",
      "doImport(false)"],
   ], ["导入有「预演 → 确认」两步"]],
 
-  ["M7 去掉导出端点调用", "src/views/ToolsView.vue", [
+  ["M7 去掉导出端点调用", "src/views/ExtView.vue", [
     ["'/api/v1/admin/mcp-ext/skills/export'",
      "'/api/v1/admin/mcp-ext/NOPE'"],
   ], ["接了导出/导入端点"]],
@@ -330,9 +649,100 @@ const MUTATIONS = [
      "/agent-dist/js/index.NOPE-"],
   ], ["真的存在"]],
 
-  ["M9 store 不再 return pendingNewSkill", "src/stores/app.js", [
-    ["pendingNewSkill, ",
-     ""],
-  ], ["store 把 pendingNewSkill 返回出去"]],
+  ["M9 store 又把 pendingNewSkill 返回出去（钩子回来了）", "src/stores/app.js", [
+    ["canConfigureExternal, role, level, cfgSave,",
+     "canConfigureExternal, pendingNewSkill, role, level, cfgSave,"],
+  ], ["不再 return `pendingNewSkill`"]],
+
+  ["M10 行上不再渲染装配名（模型叫不出名字时无从查起）", "src/views/ExtView.vue", [
+    ["{{ sk.tool_name || '（后端没下发装配名）' }}",
+     "{{ sk.id }}"],
+  ], ["渲染了**装配名**"]],
+
+  ["M11 孤儿信号断线（改了键名，界面只是少一个标）", "src/views/ExtView.vue", [
+    ["orphans.value = d.orphans || {}",
+     "orphans.value = d.orphan_servers || {}"],
+  ], ["孤儿信号接上了"]],
+
+  // ── 🆕 2026-09-30：「三道闸门」的自述与批量建包 ─────────────────────────
+  ["M12 口径那一格又变回没有可见标签的下拉（管理员找不到「数据出境口径」这几个字）",
+   "src/views/ExtView.vue", [
+    ['<span class="ext-dim">数据出境口径</span>', '<span class="ext-dim"></span>'],
+  ], ["有**可见标签**"]],
+
+  ["M13 有工具却没有包时不再警告（回到静默：三道闸门只讲两道）",
+   "src/views/ExtView.vue", [
+    ['v-if="missingEgress(s).length || packGap(s)"', 'v-if="false"'],
+  ], ["横幅的 v-if 同时引用两条判据"]],
+
+  // ⚠️ 锚点带函数头：`dupHint` 里有一模一样的那一行（判的就是"别处也守它"）
+  ["M14 空 skills 也报警（把「这次没读到」说成「这个服务没有包」）",
+   "src/views/ExtView.vue", [
+    ["function packGap(s) {\n  if (!Array.isArray(s.skills)) return ''",
+     "function packGap(s) {\n  if (false) return ''"],
+  ], ["`packGap` 有**三态守卫**"]],
+
+  ["M15 批量建包不再跳过已有包（同一个工具挂两个包，装配名撞车）",
+   "src/views/ExtView.vue", [
+    ["                                 && !s.skills.some(x => x.tool === t.name))",
+     "                                 )"],
+  ], ["批量建包跳过**已经有包**的工具"]],
+
+  ["M16 批量建出来的包默认停用（第三道隐形闸门原地装回来）",
+   "src/views/ExtView.vue", [
+    ["    s.skills.push({ id: t.name, tool: t.name, enabled: true, name: '', icon: '',",
+     "    s.skills.push({ id: t.name, tool: t.name, enabled: false, name: '', icon: '',"],
+  ], ["默认**启用**"]],
+
+  ["M17 确定按钮按灰却不说是缺什么（用户只能问「是什么没有填写」）",
+   "src/components/ExtSkillForm.vue", [
+    ['<div v-if="submitHint" class="ext-msg err"', '<div v-if="false" class="ext-msg err"'],
+  ], ["那句话真的渲染在页脚上"]],
+
+  ["M18 缺哪一条的原因塌成一档空白（按钮点不动，屏上什么都不说）",
+   "src/components/ExtSkillForm.vue", [
+    ["  toolFree: '还不能确定：选了「手填工具名」，但那一格还空着',", "  toolFree: '',"],
+  ], ["三档文案都不为空"]],
+
+  ["M19 探针失败又藏起实际启动的 argv（FileNotFoundError 只能靠猜）",
+   "src/views/ExtView.vue", [
+    ["        + stdioLine(d)\n", "\n"],
+  ], ["探针**失败**时也回显这次实际起的 argv"]],
+
+  /* 🆕 2026-09-30 第二批（用户：「新建能力包时还是没有默认填充对应能力包 id……
+     这样导致我完全用不了啊」）：M20—M24 守新建档那三个默认值。 */
+  ["M20 `isNew` 退回「看父组件传没传对象」（从工具行点「新建」被当成「编辑」）",
+   "src/components/ExtSkillForm.vue", [
+    ["const isNew = computed(() => !props.skill || !props.skill.id)",
+     "const isNew = computed(() => !props.skill)"],
+  ], ["`isNew` 由"]],
+
+  ["M21 新建档不再预填能力包 ID（管理员得先自己编个名字才点得动「确定」）",
+   "src/components/ExtSkillForm.vue", [
+    ["    id: s.id || (isNew.value ? (s.tool || '') : ''),", "    id: s.id || '',"],
+  ], ["新建档的 ID 默认"]],
+
+  ["M22 新建档的能力包默认停用（第三道隐形闸门原地装回来）",
+   "src/components/ExtSkillForm.vue", [
+    ["    enabled: isNew.value ? true : props.skill.enabled === true,",
+     "    enabled: isNew.value ? false : props.skill.enabled === true,"],
+  ], ["新建档的能力包默认**启用**"]],
+
+  ["M23 选中工具时**无条件**补 ID（把用户已经打进去的名字覆盖掉）",
+   "src/components/ExtSkillForm.vue", [
+    ["  if (isNew.value && n && n !== FREE && !form.value.id.trim()) form.value.id = n",
+     "  if (isNew.value && n && n !== FREE) form.value.id = n"],
+  ], ["在选中工具时补 ID"]],
+
+  ["M24 草稿又预填 `id`（把 `isNew` 的判据踩回去：新建变「编辑」、ID 框禁用）",
+   "src/views/ExtView.vue", [
+    ["    skill: tool ? { id: '', tool, enabled: false, name: '', icon: '', description: '',",
+     "    skill: tool ? { id: tool, tool, enabled: false, name: '', icon: '', description: '',"],
+  ], ["的草稿**不许**预填 `id`"]],
+
+  ["M25 行按钮的 title 不再警告「新包 ID 会撞上已有包」（静默换掉那个包的整份配置）",
+   "src/views/ExtView.vue", [
+    ["  if ((s.skills || []).some(x => x.tool === name)) {", "  if (false) {"],
+  ], ["会撞上已有包"]],
 
 ]

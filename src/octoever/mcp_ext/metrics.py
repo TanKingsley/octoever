@@ -75,7 +75,7 @@ MCP_QUOTA_DENIED = _metric(
 )
 MCP_BULKHEAD_FULL = _metric(
     "mcp_ext_bulkhead_full_total",
-    "因并发已满而未发出的外部工具调用次数（scope: tenant / global）",
+    "因并发已满而未发出的外部工具调用次数（scope: tenant / global / stdio）",
     ("tenant_id", "scope"),
     Counter,
 )

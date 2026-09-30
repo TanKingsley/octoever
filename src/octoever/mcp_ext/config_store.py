@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 
 from ..crawl.security import _host_key
@@ -58,7 +59,15 @@ KEY = "mcp_ext"
 _ID_RE = re.compile(r"^[a-z0-9_]{1,24}$")
 #: 远端工具名的字符集（我们还要加前缀，所以放得比 server_id 宽松些）。
 _TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
-#: 允许的 URL scheme。⛔ 没有别的：MCP 的传输只有 Streamable HTTP（stdio 是红线，永不实现）。
+#: 允许的 URL scheme。⛔ 没有别的 —— **URL 这一格只服务 HTTP 传输**。
+#:
+#: 🔴 2026-09-30 反转记录（原文保留在上，**没有删**）：这里原本写着
+#: 「MCP 的传输只有 Streamable HTTP（stdio 是红线，永不实现）」。现在 stdio
+#: 作为**受门控的独立能力**实现了，但**这条 URL 白名单一个字都没放宽**：
+#: stdio 条目根本不该填 `url`（填了 `validate` 直接 400，见 `_validate_stdio`），
+#: 它的地址来自 `command`，且那条路径**不经过** `guard.check_url`。
+#: ⚠️ 运行期那道闸门是**另一个常量**（`guard._ALLOWED_SCHEMES`）—— 别把 "stdio"
+#: 之类的字样加进这两个元组里，那会同时改掉 URL 校验与 SSRF 闸门的语义。
 _URL_SCHEMES = ("http://", "https://")
 #: 头名的合法字符（RFC 7230 token）。值另判：拒 CR/LF（防头注入）。
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+\-.^_`|~]{1,64}$")
@@ -67,7 +76,58 @@ _HEADER_VALUE_MAX = 4096
 DATA_EGRESS = ("none", "business")
 _MASK = "********"
 
+# ── STDIO 传输（2026-09-30 起）────────────────────────────────────────────
+#: 传输类型。**缺键 ⇒ "http"**（`_norm_server` 里落地）—— ⛔ 绝不 "缺键 ⇒ stdio"：
+#: 存量配置全都没有这个键，反过来的默认值等于让升级本身变成"静默开始起子进程"。
+TRANSPORTS = ("http", "stdio")
+
+#: 允许启动的解释器（按 `os.path.basename(command)` 匹配）。
+#:
+#: 🔴 **这不是安全边界，别把它当边界写进文档**：`npx <任意包>` 会从公网拉一段
+#: 任意代码并执行，`python` 意味着 `python -c '<任意代码>'` 以 `octoever` 用户跑。
+#: 它拦的是**手滑**（把 `/bin/sh`、`curl` 填进来）与**明显的越权意图**，给出一个
+#: 可审计的理由。真正的边界是三条：① 只有超管能改 `/admin/mcp-ext`（+ 审计行）、
+#: ② 子进程的环境变量按白名单裁剪（**看不到平台的 DATABASE_URL / JWT_SECRET**）、
+#: ③ 非 root 容器。⚠️ 运维可用 `MCP_EXT_STDIO_COMMANDS` **整体替换**本表（钉绝对路径）。
+_STDIO_COMMANDS = ("npx", "npm", "bun", "bunx", "uvx", "uv", "node",
+                   "python", "python3", "python3.11")
+#: `command` 串长上限（绝对路径可能很长，比解释器名宽松）。
+_STDIO_COMMAND_MAX = 256
+#: 参数条数 / 单条长度上限。⚠️ 与 `_HEADER_VALUE_MAX` 同阶，理由同：不做尺寸约束
+#: 就等着有人把整个文件塞进 argv。
+_STDIO_ARGS_MAX = 64
+_STDIO_ARG_MAX = 2048
+#: 环境变量**名**的字符集（POSIX 可移植字符集）。值另判：与 header 值同一套规则。
+_STDIO_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+#: `cwd` 串长上限。
+_STDIO_CWD_MAX = 512
+#: 控制字符（C0 + DEL）。stdio 那三格（command/args/cwd）整串拒 —— 它们会被拼进
+#: **人看的文本**（审计行、probe 回显、报错），而 `\n` 能让一行日志变两行、
+#: `\x00` 能让 C 层提前截断（`open_process` 那一侧直接吃 NUL 的行为不保证）。
+#: ⚠️ 连 `\t` 一起拒：它没有任何正当用途，而"允许列白的例外"是最容易被忘记维护的东西。
+#: 环境变量**值**走的是与 header 值同一档（只拒 CR/LF/NUL，见 `_validate_stdio`）。
+_CTL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
 _EMPTY: dict = {"enabled": False, "internal_host_allowlist": [], "servers": []}
+
+
+def _stdio_commands() -> tuple[str, ...]:
+    """当前生效的解释器白名单。`MCP_EXT_STDIO_COMMANDS` 非空 ⇒ **整体替换**内置表。"""
+    from ..config import settings
+
+    raw = str(getattr(settings, "mcp_ext_stdio_commands", "") or "")
+    items = tuple(x.strip() for x in raw.split(",") if x.strip())
+    return items or _STDIO_COMMANDS
+
+
+def stdio_enabled() -> bool:
+    """能力总闸。⚠️ 取不到设置时**按关处理**（fail-closed：宁可不装配，不外呼）。"""
+    from ..config import settings
+
+    try:
+        return bool(settings.mcp_ext_stdio_enabled)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 class ConfigError(ValueError):
@@ -305,11 +365,15 @@ def skills_of(server) -> list[dict]:
     return _skills_from_tools(server.get("tools"))
 
 
-def _decrypt_headers(raw: dict | None) -> tuple[dict[str, str], bool]:
-    """解密 headers，返回 `(明文头, 是否解密失败)`。
+def _decrypt_secret_map(raw: dict | None) -> tuple[dict[str, str], bool]:
+    """解密一张「名字 → `oc1:密文`」的表，返回 `(明文表, 是否解密失败)`。
+
+    同一套逻辑服务**两个**字段：HTTP 的 `headers` 与 STDIO 的 `env`
+    —— 两者都是"管理员声明的、不能明文落库的键值对"，没有任何理由分叉成两份实现
+    （分叉必然演变成"一边 fail-closed、一边静默当空值"，而这种差别没人会发现）。
 
     🔴 失败**不抛**、也不静默当空值继续：返回标志位，由装配侧**整个 server 不挂**
-    （fail-closed —— 拿半个头去连第三方 = 用错误的身份去调，比不调更糟）。
+    （fail-closed —— 拿半个头/半份环境去连第三方 = 用错误的身份去调，比不调更糟）。
     """
     from ..crawl.content_crypt import decrypt_text
 
@@ -330,21 +394,64 @@ def _decrypt_headers(raw: dict | None) -> tuple[dict[str, str], bool]:
     return out, failed
 
 
+#: 旧名（`headers` 专用时代的叫法）。保留成别名：两处内部调用点与若干条测试的
+#: docstring 都在用它，改名**不该**连带改调用方 —— 那是纯噪音 diff。
+_decrypt_headers = _decrypt_secret_map
+
+
 def _norm_server(raw, *, decrypt: bool) -> dict | None:
-    """归一一个 server 条目。结构不可辨认 ⇒ `None`（整个条目丢掉，不猜）。"""
+    """归一一个 server 条目。结构不可辨认 ⇒ `None`（整个条目丢掉，不猜）。
+
+    🔴 **先看 `transport`**（2026-09-30 起加入 stdio）。丢条目的规则在这里比在 `validate`
+    里更要紧，因为 `load_config` **从不重跑 `validate`**：手工改过的库、回写过的旧版本、
+    被关掉总闸之后再打开——这些值都只能靠**读**的时候判，而模块的第一条不变式就是
+    「读不出来 = 关」。⛔ 三个绝不能：不能"未知 transport ⇒ 当 http 试试"（那会把一条
+    stdio 配置读成 `url` 为空的 http 条目，装配期去拨一个空地址）；不能"缺键 ⇒ stdio"
+    （存量配置全都没有这个键 ⇒ 升级本身变成静默起子进程）；不能"总闸关了还留着条目"
+    （关了就该不装配，留个念想只会在界面上给出错误的暗示）。
+    """
     if not isinstance(raw, dict):
         return None
     sid = raw.get("id")
-    url = raw.get("url")
-    if not isinstance(sid, str) or not isinstance(url, str):
+    if not isinstance(sid, str):
         return None
+    if "transport" not in raw:
+        transport = "http"          # 缺键 ⇒ http：存量配置与老客户端全是这个形状
+    else:
+        t = raw.get("transport")
+        if not isinstance(t, str) or t not in TRANSPORTS:
+            return None             # 填了不认识的值 ⇒ **丢整条**（fail-closed，不猜）
+        transport = t
+    if transport == "stdio":
+        cmd = raw.get("command")
+        if not isinstance(cmd, str) or not cmd.strip():
+            return None             # 没命令 = 起不来 ⇒ 丢整条
+        if not stdio_enabled():
+            return None             # 能力总闸关 ⇒ 库里就算有也不装配
+    elif not isinstance(raw.get("url"), str):
+        return None
+
     server: dict = {
         "id": sid,
-        "url": url,
+        "transport": transport,
         "enabled": raw.get("enabled") is True,
         "tools": {},
         "crypt_failed": False,
     }
+    # 🔴 两套字段**都补齐**（另一套固定为空），让下游读键恒定、不必到处 `.get`。
+    # 空的那一套**不是"默认值"**，是"这条传输没有这个概念"——`_url_gate` 与
+    # `_stdio_params` 各只看自己那一套。
+    if transport == "stdio":
+        server["url"] = ""
+        server["command"] = raw["command"].strip()
+        server["args"] = [a for a in (raw.get("args") or []) if isinstance(a, str)]
+        cwd = raw.get("cwd")
+        server["cwd"] = cwd.strip() if isinstance(cwd, str) else ""
+    else:
+        server["url"] = raw["url"]
+        server["command"] = ""
+        server["args"] = []
+        server["cwd"] = ""
     tools_raw = raw.get("tools")
     if isinstance(tools_raw, dict):
         for name, tcfg in tools_raw.items():
@@ -353,14 +460,22 @@ def _norm_server(raw, *, decrypt: bool) -> dict | None:
     # ⑥：能力包。用 `skills_of`（点用即调）保证**这里和装配侧取到的是同一份**；
     # 键存在（哪怕 `[]`）⇒ 以它为准；不存在 ⇒ 从上面的 `tools` 合成（老配置）。
     server["skills"] = skills_of(raw)
+    # 凭据那一格：http 用 `headers`、stdio 用 `env`（同一套 `oc1:` 加密与 fail-closed）。
+    # ⚠️ 仍然**两个键都落地**（另一个为空表）：装配侧读 `headers`、`_stdio_params` 读 `env`，
+    # 谁都不用先判 transport。`crypt_failed` 覆盖的是**本条传输**这张表 —— 现有三处
+    # `server.get("crypt_failed")`（refresh / probe / skill）因此对 stdio 自动生效。
+    sec_key = "env" if transport == "stdio" else "headers"
     if decrypt:
-        headers, failed = _decrypt_headers(raw.get("headers"))
-        server["headers"] = headers
+        secrets, failed = _decrypt_secret_map(raw.get(sec_key))
+        server["headers"] = {} if transport == "stdio" else secrets
+        server["env"] = secrets if transport == "stdio" else {}
         server["crypt_failed"] = failed
     else:
         # 读路径不当解密：调用方（装配）要的是明文；`config_for_api` 用不到明文。
-        server["headers"] = {}
-        server["headers_stored"] = raw.get("headers") if isinstance(raw.get("headers"), dict) else {}
+        # 两个 `*_stored` 键同样**都落地**（另一个为空表）⇒ 脱敏那一层读键恒定。
+        stored = raw.get(sec_key) if isinstance(raw.get(sec_key), dict) else {}
+        server["headers_stored"] = stored if sec_key == "headers" else {}
+        server["env_stored"] = stored if sec_key == "env" else {}
     return server
 
 
@@ -566,6 +681,85 @@ def _validate_skills(sid: str, skills) -> None:
                 raise ConfigError(f"{where}的 post.max_chars 必须是正整数")
 
 
+def _validate_stdio(sid: str, s: dict) -> None:
+    """STDIO 条目的专项校验（`validate` 在 id/重名之后调它）。
+
+    🔴 `[command, *args]` 是**列表**交给 `anyio.open_process`，**没有 shell**
+    ⇒ `;`、`|`、`$(...)`、glob、重定向全都是惰性的普通字符（这正是我们要的）。
+    下面这些检查是**防手滑**（把 `/bin/sh`、`curl`、多行串、整个文件塞进 argv 的人）
+    与**留一条可审计的理由**，⛔ **不是沙箱**：`npx <任意包>`、`python -c '<任意代码>'`
+    本来就等于任意代码执行 —— 见 `_STDIO_COMMANDS` 那段注释，真正的边界是超管独占 +
+    环境变量裁剪 + 非 root 容器。
+    """
+    if not stdio_enabled():
+        raise ConfigError(f"平台未开启 STDIO 接入（MCP_EXT_STDIO_ENABLED=false），"
+                          f"不能保存外部服务 {sid}")
+    command = s.get("command")
+    if not isinstance(command, str) or not command.strip():
+        raise ConfigError(f"外部服务 {sid} 缺少启动命令")
+    command = command.strip()
+    if len(command) > _STDIO_COMMAND_MAX:
+        raise ConfigError(f"外部服务 {sid} 的启动命令过长（上限 {_STDIO_COMMAND_MAX} 字符）")
+    if _CTL_RE.search(command):
+        raise ConfigError(f"外部服务 {sid} 的启动命令含控制字符")
+    # 🔴 白名单**两种写法都认**：内置表是裸名（`npx`），而运维可以用
+    # `MCP_EXT_STDIO_COMMANDS` 钉**绝对路径**（`/opt/node/bin/npx`，内网 registry 那种场景）
+    # ⇒ 原始串与 basename **各比一次**，任一命中即放行。
+    # 只比 basename 的话"钉绝对路径"这个用途直接失效（填的就是那个绝对路径，
+    # 而 basename 是 `npx`，不在只有绝对路径的表里）；只比原始串的话内置表就废了。
+    # `..` 一律拒 —— 不靠白名单自己防目录穿越，多一道便宜的闸。
+    base = os.path.basename(command)
+    allowed = _stdio_commands()
+    if ".." in command or (command not in allowed and base not in allowed):
+        raise ConfigError(
+            f"外部服务 {sid} 的启动命令 {base!r} 不在允许的解释器白名单里"
+            f"（当前：{' / '.join(allowed)}；"
+            f"运维可用 MCP_EXT_STDIO_COMMANDS 整体替换）")
+    args = s.get("args")
+    if args is not None:
+        if not isinstance(args, list):
+            raise ConfigError(f"外部服务 {sid} 的启动参数必须是数组")
+        if len(args) > _STDIO_ARGS_MAX:
+            raise ConfigError(f"外部服务 {sid} 的启动参数最多 {_STDIO_ARGS_MAX} 条")
+        for a in args:
+            if not isinstance(a, str):
+                raise ConfigError(f"外部服务 {sid} 的启动参数必须是字符串")
+            if len(a) > _STDIO_ARG_MAX:
+                raise ConfigError(f"外部服务 {sid} 的某条启动参数过长"
+                                  f"（单条上限 {_STDIO_ARG_MAX} 字符）")
+            if _CTL_RE.search(a):
+                raise ConfigError(f"外部服务 {sid} 的启动参数含控制字符")
+    env = s.get("env")
+    if env is not None:
+        if not isinstance(env, dict):
+            raise ConfigError(f"外部服务 {sid} 的环境变量必须是对象")
+        for k, v in env.items():
+            if not isinstance(k, str) or not _STDIO_ENV_NAME_RE.match(k):
+                raise ConfigError(f"外部服务 {sid} 的环境变量名不合法：{k!r}")
+            if v is None:
+                continue            # 与 `headers` 同语义：null = 删掉该键
+            if not isinstance(v, str):
+                raise ConfigError(f"外部服务 {sid} 的环境变量 {k} 必须是字符串")
+            if "\r" in v or "\n" in v or "\x00" in v:
+                raise ConfigError(f"外部服务 {sid} 的环境变量 {k} 含换行或 NUL（拒绝）")
+            if len(v) > _HEADER_VALUE_MAX:
+                raise ConfigError(f"外部服务 {sid} 的环境变量 {k} 过长")
+    cwd = s.get("cwd")
+    if cwd is not None:
+        if not isinstance(cwd, str):
+            raise ConfigError(f"外部服务 {sid} 的工作目录必须是字符串")
+        if len(cwd) > _STDIO_CWD_MAX:
+            raise ConfigError(f"外部服务 {sid} 的工作目录过长（上限 {_STDIO_CWD_MAX} 字符）")
+        if cwd and _CTL_RE.search(cwd):
+            raise ConfigError(f"外部服务 {sid} 的工作目录含控制字符")
+    # 🔴 反方向（两条传输的字段集**互斥**）：STDIO 条目填了地址或请求头 ⇒ 400。
+    # 为什么不是"忽略掉"：填了说明这个人脑子里的模型是 HTTP —— 那份配置多半也
+    # 缺 command 之类，静默丢弃只会让他对着一个"保存成功但不工作"的条目排查半天。
+    if (isinstance(s.get("url"), str) and s["url"].strip()) or s.get("headers"):
+        raise ConfigError(f"外部服务 {sid} 是 STDIO 类型，不应填地址或请求头"
+                          "（地址请填在启动命令里，凭据请填环境变量）")
+
+
 def validate(cfg: dict) -> None:
     """结构校验。不合法 ⇒ `ConfigError`（消息直接给人看，所以要说人话）。"""
     if not isinstance(cfg, dict):
@@ -584,25 +778,44 @@ def validate(cfg: dict) -> None:
         if sid in seen:
             raise ConfigError(f"id 重复：{sid}")
         seen.add(sid)
-        url = s.get("url")
-        if not isinstance(url, str) or not url.strip():
-            raise ConfigError(f"外部服务 {sid} 缺少地址")
-        if not url.strip().lower().startswith(_URL_SCHEMES):
-            raise ConfigError(f"外部服务 {sid} 的地址必须以 http:// 或 https:// 开头")
-        headers = s.get("headers")
-        if headers is not None and not isinstance(headers, dict):
-            raise ConfigError(f"外部服务 {sid} 的请求头必须是对象")
-        for k, v in (headers or {}).items():
-            if not isinstance(k, str) or not _HEADER_NAME_RE.match(k):
-                raise ConfigError(f"外部服务 {sid} 的请求头名不合法：{k!r}")
-            if v is None:
-                continue
-            if not isinstance(v, str):
-                raise ConfigError(f"外部服务 {sid} 的请求头 {k} 必须是字符串")
-            if "\r" in v or "\n" in v:
-                raise ConfigError(f"外部服务 {sid} 的请求头 {k} 含换行（拒绝，防头注入）")
-            if len(v) > _HEADER_VALUE_MAX:
-                raise ConfigError(f"外部服务 {sid} 的请求头 {k} 过长")
+        # 🔴 传输分支。**缺键 ⇒ http**：与 `_norm_server` 同一口径，但两处都要判
+        # （这条路管的是"写进来的时候合不合法"，那条路管的是"读出来的能不能用"）。
+        transport = s.get("transport")
+        if transport is None:
+            transport = "http"
+        if not isinstance(transport, str) or transport not in TRANSPORTS:
+            raise ConfigError(f"外部服务 {sid} 的传输方式只能是 http 或 stdio")
+        if transport == "stdio":
+            _validate_stdio(sid, s)
+        else:
+            url = s.get("url")
+            if not isinstance(url, str) or not url.strip():
+                raise ConfigError(f"外部服务 {sid} 缺少地址")
+            if not url.strip().lower().startswith(_URL_SCHEMES):
+                raise ConfigError(f"外部服务 {sid} 的地址必须以 http:// 或 https:// 开头")
+            headers = s.get("headers")
+            if headers is not None and not isinstance(headers, dict):
+                raise ConfigError(f"外部服务 {sid} 的请求头必须是对象")
+            for k, v in (headers or {}).items():
+                if not isinstance(k, str) or not _HEADER_NAME_RE.match(k):
+                    raise ConfigError(f"外部服务 {sid} 的请求头名不合法：{k!r}")
+                if v is None:
+                    continue
+                if not isinstance(v, str):
+                    raise ConfigError(f"外部服务 {sid} 的请求头 {k} 必须是字符串")
+                if "\r" in v or "\n" in v:
+                    raise ConfigError(f"外部服务 {sid} 的请求头 {k} 含换行（拒绝，防头注入）")
+                if len(v) > _HEADER_VALUE_MAX:
+                    raise ConfigError(f"外部服务 {sid} 的请求头 {k} 过长")
+            # 🔴 反方向：HTTP 条目不许带 stdio 的字段（与 `_validate_stdio` 末尾那条对称）。
+            # ⚠️ 空值放行（`""` / `[]` / `{}` / 缺键）：SPA 会把两套字段**都**建出来，
+            # 只是按 transport 决定填哪一套 —— 拿"键存在"当判据会把正常保存打成 400。
+            for k in ("command", "args", "env", "cwd"):
+                v = s.get(k)
+                if v is not None and v != "" and v != [] and v != {}:
+                    raise ConfigError(
+                        f"外部服务 {sid} 是 HTTP 类型，不应填启动命令/参数/环境变量/工作目录"
+                        f"（出问题的字段：{k}）")
         tools = s.get("tools")
         if tools is not None:
             if not isinstance(tools, dict):
@@ -677,7 +890,9 @@ def merge_headers(prev: dict | None, incoming) -> dict[str, str] | None:
     return out
 
 
-def _encrypt_headers(headers: dict[str, str]) -> dict[str, str]:
+def _encrypt_headers(headers: dict[str, str], *, what: str = "请求头") -> dict[str, str]:
+    """把一张明文表加密成 `oc1:` 密文表。`what` 只影响**报错文案**（同名同码两用：
+    HTTP 的 `headers` 与 STDIO 的 `env`），默认值让既有调用与报错**逐字不变**。"""
     from ..crawl.content_crypt import encrypt_text
 
     out: dict[str, str] = {}
@@ -685,7 +900,7 @@ def _encrypt_headers(headers: dict[str, str]) -> dict[str, str]:
         enc = encrypt_text(v)
         if not isinstance(enc, str) or not enc.startswith("oc1:"):
             # encrypt_text 对非 str/空值原样返回；空值我们本来就不存。
-            raise ConfigError(f"请求头 {k} 加密失败，已中止写入（绝不静默存明文）")
+            raise ConfigError(f"{what} {k} 加密失败，已中止写入（绝不静默存明文）")
         out[k] = enc
     return out
 
@@ -709,28 +924,49 @@ def save_config(cfg: dict, *, prev: dict | None = None) -> dict:
 
     servers_out = []
     for s in cfg.get("servers") or []:
+        # 传输类型（`validate` 刚跑过，走到这里只可能是缺键 ⇒ http）。
+        transport = s.get("transport")
+        if transport not in TRANSPORTS:
+            transport = "http"
+        # 🔴 凭据那一格按传输**换键**，但换的只是键名：`headers` 与 `env` 走**同一套**
+        # 加密 / 合并 / fail-closed 机器（`_decrypt_secret_map` + `merge_headers` +
+        # `_encrypt_headers`）。那份"两套键、一套逻辑"是刻意的：分叉成两份实现，
+        # 迟早演化成"一边 fail-closed、一边静默当空值"，而那种差别没人会发现。
+        sec_key = "env" if transport == "stdio" else "headers"
+        sec_label = "环境变量" if transport == "stdio" else "请求头"
         # 🔴 库里的是**密文**，而 `merge_headers` 的契约是**明文**进、明文出
         # （它的返回值会被 `_encrypt_headers` 再加密一次）。
         # 直接把密文喂进去 = **二次加密** —— 读出来还是内层密文，
         # 表现是「管理员只改了个地址、凭据就"失效"了」，而日志里一切正常。
-        prev_plain, prev_failed = _decrypt_headers(
-            (prev_by_id.get(s["id"]) or {}).get("headers"))
+        prev_plain, prev_failed = _decrypt_secret_map(
+            (prev_by_id.get(s["id"]) or {}).get(sec_key))
         if prev_failed:
             # 解不开的旧凭据**不带进新一轮**：留着它只会被再加密一层变成永久垃圾，
             # 而且看起来像一份"配置好了的"凭据。管理员要么重新填，要么这次就不填。
             logger.warning(f"[mcp_ext] 服务 {s['id']} 的旧凭据无法解密，本次保存不带入"
                            "（请在管理面重新填写）")
-        merged = merge_headers(prev_plain, s.get("headers"))
+        merged = merge_headers(prev_plain, s.get(sec_key))
         item = {
             "id": s["id"],
-            "url": str(s["url"]).strip(),
+            # 🔴 显式落 `transport`（哪怕就是 "http"）：让库里的形状**只有一种**，
+            # 读侧那条"缺键 ⇒ http"于是只服务真正的存量数据，不服务我们自己写的东西。
+            "transport": transport,
             "enabled": s.get("enabled") is True,
-            "headers": _encrypt_headers(merged or {}),
             "tools": {
                 name: _norm_tool(tcfg)
                 for name, tcfg in (s.get("tools") or {}).items()
             },
         }
+        if transport == "stdio":
+            # ⛔ **不写** `url`/`headers`：两条传输的字段集互斥，写空值进去等于给
+            # 后来者一个"这里可以填"的暗示，而且 `validate` 的反方向检查会把它当填了。
+            item["command"] = str(s.get("command") or "").strip()
+            item["args"] = [str(a) for a in (s.get("args") or [])]
+            item["cwd"] = str(s.get("cwd") or "").strip()
+            item["env"] = _encrypt_headers(merged or {}, what=sec_label)
+        else:
+            item["url"] = str(s["url"]).strip()
+            item["headers"] = _encrypt_headers(merged or {}, what=sec_label)
         # 🔴 **当且仅当 payload 里带了 `skills` 才写它**。
         #
         # 绝不能无条件写 `s.get("skills") or []`：老配置（只有 `tools`）第一次 PUT 之后
@@ -780,9 +1016,14 @@ def save_config(cfg: dict, *, prev: dict | None = None) -> dict:
 def config_for_api() -> dict:
     """给管理面 `GET` 的**脱敏**副本（照 `crawl/redact.py::redact_source_for_api` 的口径）。
 
-    - 请求头**只回名字与掩码**，值一律 `********`；
-    - 另给 `credentials_set: bool`，让前端知道"这里配过东西"；
+    - 请求头 / 环境变量**只回名字与掩码**，值一律 `********`；
+    - 另给 `credentials_set: bool`，让前端知道"这里配过东西"（两种传输合起来判）；
     - 其余字段原样（`url_fields` / `data_egress` 不是凭据，要回显给管理员编辑）。
+
+    ⚠️ `command` / `args` / `cwd` **必须回显**（尽管 `args` 里可能有 token）：
+    不回的话 SPA 的 `fromApi` 拿不到，下一次保存发回去的就是空串/空数组，
+    等于"管理员只改了启用开关，启动参数就被清空了" —— 与 `skills` 那条同源的陷阱。
+    ⛔ 只有环境变量的**值**是永远不回显的（`env` 与 `headers` 同形：名字 + 掩码）。
     """
     cfg = load_config(decrypt=False)
     out = {
@@ -792,12 +1033,18 @@ def config_for_api() -> dict:
     }
     for s in cfg["servers"]:
         stored = s.get("headers_stored") or {}
+        env_stored = s.get("env_stored") or {}
         out["servers"].append({
             "id": s["id"],
+            "transport": s.get("transport") or "http",
             "url": s["url"],
+            "command": s.get("command") or "",
+            "args": list(s.get("args") or []),
+            "cwd": s.get("cwd") or "",
             "enabled": s["enabled"],
             "headers": {k: _MASK for k in stored},
-            "credentials_set": bool(stored),
+            "env": {k: _MASK for k in env_stored},
+            "credentials_set": bool(stored) or bool(env_stored),
             "tools": {
                 name: dict(tcfg) for name, tcfg in s["tools"].items()
             },
@@ -814,7 +1061,17 @@ def config_for_api() -> dict:
             # `frontend-agent` 那条路早就是这么做的（`loader.configurable_external` 逐行带 `key`）
             # ⇒ 本行是把门户也收进同一条纪律。⚠️ 加了这个键**不破坏 GET→PUT 回环**：
             # `_norm_skill` 是显式构造返回 dict（未知键直接丢），`save_config` 见不到它。
-            "skills": [{**sk, "key": skill_key(s["id"], sk["id"])}
+            #
+            # 🆕 `tool_name` = **装配名** = 装配之后模型看到的那个工具名
+            # （`mcp__<服务id>__<能力包id>`，唯一实现 `tool_name`）。理由与 `key` 逐字相同，
+            # 但这条更危险：`GET /agent/tools` 只给最终名字，界面要把「已装配的能力包」与
+            # 「列表里那一条工具」对上，**只能**靠这个名字。⚠️ 别与同级的 `tool` 混 ——
+            # 那个是**远端**工具名，不是模型的工具名。前端一旦自己拼 `mcp__${sid}__${skid}`，
+            # 就是第三个实现；而名字**不可反解**（`mcp__a__b__c` 的边界有歧义）
+            # ⇒ 拼错了**没有任何红灯**，症状是「能力包与工具行对不上，
+            # 于是同一个包在屏上出现两遍 / 一次都不出现」。回环安全性同上（显式构造）。
+            "skills": [{**sk, "key": skill_key(s["id"], sk["id"]),
+                        "tool_name": tool_name(s["id"], sk["id"])}
                        for sk in s.get("skills") or []],
         })
     return out

@@ -57,11 +57,58 @@
      ⛔ 别把主色底上的字再写死成 `#fff`：`test_文字色只准走_token_或白` 放行 `#fff`，
      所以写死它能过闸门，只有这条注释和 `test_对比度_AA` 会拦。 */
   --c-on-accent: #fff;
-  /* 🔴 全文件**唯一**的装饰渐变：`.sidebar-brand .logo` 与 `.msg.assistant .msg-avatar`
+  /* 🔴 用户侧头像那一对色（2026-09-29 第二版）：**刻意两个主题同值** —— 底下是浅紫、
+     字是深紫，两个主题都不翻，所以这对 token 只在**这里**定义一次，深色块**故意不覆盖**
+     （⛔ 别顺手给它补一份深色值：底不翻而字翻了 ⇒ 深紫字压在深紫底上，读不见）。
+     为什么必须是固定值：底与字只要有一个跟主题走、另一个不走，那一对就配不上。
+     ⚠️ "用户头像的底与主题无关"是本文件的**既有口径**（上一版的灰渐变也是固定值）。
+     ✅ 深紫字压浅紫底 = **5.93:1**（AA 判据 4.5），两个主题同一个数。
+     ⛔ 这一档**不可能**再用白字：白字压 `#c4b5fd` 只有 1.39:1 —— 字色必须翻成深色，
+     这是 4.5:1 那条硬线推出来的，**不是审美取舍**（白字能过的最低一档紫是 `#7c3aed`
+     5.70:1，再浅一档 `#8b5cf6` 就掉到 4.23:1）。 */
+  --c-avatar-user-bg: #c4b5fd; --c-avatar-user-fg: #4c1d95;
+  /* 🔴 **品牌**那一份装饰渐变：`.sidebar-brand .logo` 与 `.msg.assistant .msg-avatar`
      （品牌标记 + 助手头像，同一件事）都走 var()。2026-09-27 收装饰时定的口径 ——
      装饰只留"品牌"这一处，"当前位置"那种位置语义改用主色实色。
-     ⛔ 别再加第二个装饰渐变（`tests/test_agent_css_scale.py::test_装饰只留品牌渐变` 钉着）。 */
+     ⛔ 别再加**第三个**装饰渐变（`tests/test_agent_css_scale.py::test_装饰只留品牌渐变` 钉着
+     禁色；新增的那一个另有一道封条，见下面 `--grad-page`）。
+     🆕 2026-09-29：用户头像那条**灰渐变**也收成实色了（`.msg.user .msg-avatar`，当天
+     晚些又由深紫 `#7c3aed` 改成**浅紫底 + 深紫字**，见 `--c-avatar-user-*` 那段）。
+     🆕 2026-09-30：`--grad-page`（换页栏页码药丸）是本文件的**第二处** `linear-gradient(`
+     —— 本条里"只剩这里一处"那句从此刻起**不再成立**，别再照旧的说法核对。 */
   --grad-brand: linear-gradient(135deg, var(--c-accent), #818cf8);
+  /* 🆕 2026-09-30：换页栏页码药丸的彩虹底 —— 本文件**第二处** `linear-gradient(`，
+     上面那句"只剩一处"从此刻起不再成立（口径没变：装饰仍然只给品牌与这一枚药丸，
+     ⛔ 别再加第三个）。缘起是用户那句「目前换页控件能不能弄成爬虫采集当中那个任务
+     历史的那个控件」—— 爬虫那边用的就是这五道色相（Tailwind-400 档）。
+
+     🔴🔴 **2026-09-30 当天第二版 —— 第一版方向反了，用户当场看了出来**：
+     第一版照搬那五道色相、但把色标**压到 -700 档**（为了迁就白字：白字压 400 档的
+     黄段 `#facc15` 只有 1.53:1、橙段 `#fb923c` 只有 2.26:1）。用户原话：
+     「**这个第几页的颜色咋不太对啊，为啥这么暗**」。
+     真身是：-700 的黄会变成 `#a16207`（**土黄/棕**），而它正落在渐变**中段**、
+     在这么小一枚药丸上占比最大 ⇒ 整枚发暗发脏，「第 1 页」几个字几乎读不清。
+     ⇒ 正确解法是**把底调亮、把字压深**，而不是反过来压底色去迁就白字。
+
+     🔴 现在的形状：底 = **本文件自己的**四道语义 token 各混 `var(--c-surface)`；
+     字 = `var(--c-text)`（**跟着主题翻**）：
+     · 浅色下 `--c-surface` 是 `#fff` ⇒ 浅彩虹 + 深字；
+     · 深色下 `--c-surface` 是 `#1a1d27` ⇒ 深彩虹 + 亮字。
+     **两条腿一起翻**，所以两个主题下都读得清 —— 这正是 `--c-avatar-user-*` 那段注释
+     说的"底与字只要有一个跟主题走、另一个不走，那一对就配不上"。
+
+     🔴 **零硬编码色值**：整个 token 里只有 `var()` 与 `color-mix()`。既不用爬虫那五个
+     原值（`tests/test_agent_css_scale.py::test_装饰只留品牌渐变` 明令禁止：颜色一旦既当
+     信号又当装饰就不再是信号），也不写死任何 -700 档。
+     ✅ 白字被**彻底放弃**：浅彩虹上白字最差只有 1.53:1，而深字最差 **6.89:1**
+     （第一版 -700 + 白字是 4.92:1 —— 所以这一版**又亮又更清楚**，不是审美取舍）。
+     ⚠️ 形状由 `frontend-agent/checks/toolsview_list_detail_check.js` 的 ㉔ 钉着
+     —— 那条 py 闸门只看得见"被禁的值有没有出现"，看不见"字压在哪儿读不清"。 */
+  --grad-page: linear-gradient(135deg,
+    color-mix(in srgb, var(--c-success) 45%, var(--c-surface)),
+    color-mix(in srgb, var(--c-warning) 45%, var(--c-surface)),
+    color-mix(in srgb, var(--c-danger) 45%, var(--c-surface)),
+    color-mix(in srgb, var(--c-info) 45%, var(--c-surface)));
   --c-success: #10b981; --c-success-light: #ecfdf5; --c-success-text: #0a7a55;
   --c-warning: #f59e0b; --c-warning-light: #fffbeb; --c-warning-text: #92610a;
   --c-danger: #ef4444; --c-danger-light: #fef2f2; --c-danger-text: #a02020;
@@ -185,8 +232,25 @@ input,select,textarea,button{font-family:inherit}
 .msg-list{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 8px;display:flex;flex-direction:column;gap:var(--space-5)}
 .msg{display:flex;gap:var(--space-3);max-width:100%}
 .msg.user{flex-direction:row-reverse}
-.msg-avatar{width:28px;height:28px;border-radius:var(--radius-sm);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:13px;color:#fff}
-.msg.user .msg-avatar{background:linear-gradient(135deg,#94a3b8,#64748b)}
+.msg-avatar{width:28px;height:28px;border-radius:var(--radius-sm);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:13px}
+/* 两侧头像**各自带字色**，基类刻意不给 `color`（2026-09-29）：
+   原先基类写的是 `color:#fff`，理由是"用户头像压在**与主题无关**的实色上"⇒ 白字两个主题
+   都对。用户侧改成**浅底深字**之后那条理由就不成立了（白字压浅紫只有 1.39:1），
+   两侧又都自带 `color` ⇒ 基类那份 `#fff` 会变成一条**没有消费者**的声明，删掉。
+   ⚠️ 别再加回来：`color:` 只准 `var()`/`color-mix()`/`#fff`（`test_文字色只准走_token_或白`），
+   所以任何"深字"都必须先收成 token。 */
+.msg-avatar svg{width:16px;height:16px}
+/* 🔴 2026-09-29 用户：「填充色目前是灰色的，能换个颜色吗？」→ 先改成深紫实心 `#7c3aed`，
+   随即「换个浅色调的」⇒ 定稿为**浅紫底 + 深紫字**（`--c-avatar-user-*`，5.93:1）。
+   顺手把原来的**灰渐变收成实色**：本文件的口径是「装饰只留品牌那一处，位置语义改用主色
+   实色」（见上面 `--grad-brand` 那段）—— 收掉之后那一整天里它是**字面事实**
+   （2026-09-30 换页栏的 `--grad-page` 落地后，全文件的 `linear-gradient(` 变成**两处**，
+   口径没变、事实变了：装饰只给品牌与那一枚页码药丸）。
+   🔴 这一对必须**与主题无关**（底和字都不翻，见 token 那段）。换之前那条灰渐变的**亮端**
+   `#94a3b8` 对白字只有 **2.56:1**，本来就不达 AA —— 而九对 token 的对比度闸门看不见
+   混色底（第 22 条陷阱），这条欠账一直没有任何闸门抓得到。
+   ⛔ 别拿 `#a78bfa`（violet-400）当替代：它在 `_装饰语义近亲` 名单里。 */
+.msg.user .msg-avatar{background:var(--c-avatar-user-bg);color:var(--c-avatar-user-fg)}
 .msg.assistant .msg-avatar{background:var(--grad-brand);color:var(--c-on-accent)}
 .msg-avatar svg{width:16px;height:16px}
 .msg-body{min-width:0;max-width:min(760px,86%)}
@@ -300,14 +364,299 @@ input,select,textarea,button{font-family:inherit}
 .sample:hover{border-color:var(--c-accent);color:var(--c-accent);box-shadow:var(--shadow-sm)}
 .sample b{font-weight:600;color:var(--c-text);display:block;margin-bottom:2px;font-size:12px}
 
-/* ═══════════ 工具清单视图 ═══════════ */
-.tools-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
-.tools-view h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
-.tools-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px}
-.tool-card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);padding:14px 18px;margin-bottom:10px}
-.tool-card .tc-head{display:flex;align-items:center;gap:var(--space-3);margin-bottom:6px}
-.tool-card .tc-name{font-family:var(--font-mono);font-size:13px;font-weight:600;color:var(--c-text)}
-.tool-card .tc-desc{font-size:13px;color:var(--c-text-secondary);line-height:1.75}
+/* ═══════════ 工具清单视图 ═══════════
+   两栏：左 = 清单（尾部挂着超管的能力包），右 = 常驻详情。**两栏各自滚动**
+   （各带自己的 `overflow-y:auto`），与右栏 Trace 同一套成语（`.chat-col` +
+   `.trace-panel`，见下面聊天气泡那一段）—— 全仓零 `position:sticky`，
+   主从两栏从来就是这么做的。
+   🔴 `.tools-detail` 必须是 `.tools-main` 的**兄弟**：嵌套的话两栏共用一个滚动条，
+   "右栏常驻"就没了。窄屏回落见本段末尾那个 `@media`。 */
+.tools-view{flex:1;min-height:0;display:flex;flex-direction:row;align-items:stretch}
+/* 🆕 竖排 flex 容器（2026-09-29 用户：「目前是整个页面可以下拉，我不希望页面动。
+   数据多的话，我觉得列表内部有下划控件即可」）：标题 / intro / 卡各占**自然高度**，
+   余下的全给卡 ⇒ 卡里那三节再自己分配（筛选栏 + 表头钉住，只有行区滚）。
+   🔴 `overflow-y:auto` **留着当兜底**（⛔ 别删）：三态横幅时卡还没渲染（没有行区可滚），
+   矮屏装不下标题 + intro 时还得靠它整栏滚。清单自己的滚动见 `.tv-body`。
+   🔴 末档 `padding-bottom:12px`：这是**卡底到窗口底那段留白唯一的来源**
+   （`body`/`#app`/`.main`/`.tools-view` 四个都是 0 内边距 —— 已逐条对过），
+   所以它同时也是「换页栏离窗口底多远」的**唯一旋钮**。2026-09-30 用户：
+   「距离页面底部目前太高了，近一点」⇒ 32px → 12px。⚠️ 改它会连带动到
+   `measurePageSize` 量出来的每页条数（换页栏跟着往下走、行区矮一点点）——
+   那是**同一份量出来的数**在变，不是第二份事实源。 */
+.tools-main{flex:1;min-width:0;display:flex;flex-direction:column;overflow-y:auto;padding:20px 24px 12px}
+/* ⚠️ 这条必须配 `.tools-main`：`>` 是**子**选择器，intro 一搬进 `.tools-main` 就
+   静默失配（段落掉成浏览器默认样式）而构建全绿。判据是「选择器能不能匹配」。
+   🆕 `flex:none`：卡是**唯一**可伸缩的那一节（见 `.tv-body`）—— 这一节跟着缩，
+   矮屏下它会与相邻元素**叠在一起**，而构建全绿。 */
+.tools-main>p{font-size:12px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px;flex:none}
+/* ⚠️ 这一条**故意不改**：它是**后代**选择器，h2 搬进 `.tools-main` 后照样匹配。
+   🆕 `.cap-sec` / `.cap-h` 的**祖先换过一次**（2026-09-29：能力包节从「可用能力」屏
+   搬回「外部工具」屏 ⇒ `.tools-view` → `.ext-view`）。换的只是前缀，规则体一字未动；
+   后代选择器仍然是"这一节挂在哪一层"的唯一判据（`checks/step5_struct_check.js` ③ 守它）。 */
+/* 🆕 2026-09-30：h2 改成**一行 flex**（用户：「这个问号能不能和"可用能力"在同一水平线上」）
+   —— 原先 `?` 是行内元素，靠 `vertical-align:middle` 对基线，20px 的字压 17px 的圆
+   对不齐（**观感问题，CSS 里没有判据**）。改成 flex 容器后 `align-items:center` 由
+   布局保证同行同中轴，与字号无关。🔴 `flex:none` 一个字不能动（㉑：h2 是 `.tools-main`
+   里"不跟着清单伸缩"的三节之一，`display:flex` 与它互不冲突）。 */
+.tools-view h2{display:flex;align-items:center;gap:var(--space-2);font-size:20px;font-weight:700;
+  letter-spacing:-0.5px;margin-bottom:4px;flex:none}
+/* 右栏：`~1/3` + 上下夹。抄 `.trace-panel`（定宽 / flex-shrink:0 / border-left /
+   凹底 / 自己 overflow-y:auto）。 */
+.tools-detail{flex:0 0 33%;min-width:260px;max-width:420px;border-left:1px solid var(--c-border);
+  background:var(--c-surface-alt);overflow-y:auto;padding:16px 18px 24px}
+
+/* ── 清单：四列（名称 │ 介绍 │ 类型 │ 读写）─────────────────────────────── */
+/* 🆕 2026-09-29：卡从"一整块"变成**竖排的三节** —— 筛选栏 / 表头 / 行区（`.tv-body`）。
+   `min-height:0` 是这道题里最贵的一个词，与 `.tv-desc` 的 `min-width:0` 同源：
+   flex item 的默认 `min-height:auto` 会把它**顶到内容高度** ⇒ 卡片不小于内容 ⇒
+   行区反过来把容器撑破、`.tools-main` 重新出现滚动条 ⇒ **两个滚动条并存**，
+   而宽屏 / 构建 / CI **全绿**（唯一现象是"页面又能滚了"）。
+   `display:flex` + `flex-direction:column`：把"余下的高度给行区"这件事交给 flex 表达。
+   ⛔ 不是定高（要么写死像素、要么拿 `vh` 猜标题占了几行），⛔ 不是 `position:sticky`
+   （本仓那个词 0 处，两栏主从一直是"各带自己的 `overflow-y:auto`"这一套）。
+
+   🔴🔴 2026-09-30 `flex:1` 是**一个字的血债**（用户报障：「我咋只能看到一条呢？」）：
+   上面那句「余下的全给卡」**在只有 `flex:0 1 auto` 时是不成立的** —— 卡只有在**内容
+   撑破** `.tools-main` 时才会被 flex-shrink 压到"刚好铺满"，一旦这一页的行少（或者
+   条数被算小了一次），卡就退回**按内容定高**。而 `measurePageSize` 量的是行区自己的
+   `clientHeight` ⇒ **自指**：行数 → 卡高 → 量出来的行数。
+   📌 实测（headless Chrome，1440×900，真 CSS + 真标记）：只有 1 行时
+   `body.clientHeight = 37` ⇒ `floor(37/38) = 0 ⇒ max(1, 0) = 1` ⇒ **锁死在 1 行**，
+   而且是个**稳定不动点**（1 行 → 卡高 153 → 再量还是 1）—— 页面看着完全正常，只是
+   永远只列一条。补上 `flex:1` 之后同一个页面量到 `clientHeight = 555` ⇒ 15 行，
+   **从 1 行的状态进来也会自愈**。
+   ⚠️ 窄屏（≤1080px）那一档实测**不受影响**（那一档 `.tools-main{flex:none}`、卡按内容
+   定高，两种写法量出的数逐字相同）—— 但这条仍然要靠 `measurePageSize` 里那道
+   `overflowY !== 'auto'` 让条数退回固定档。 */
+.tv-list{flex:1;min-height:0;display:flex;flex-direction:column;border:1px solid var(--c-border);border-radius:var(--radius);overflow:hidden;background:var(--c-surface)}
+/* 🆕 行区：三节里的**唯一滚面**。⚠️ `min-height:0` 在这儿同样不能省 —— 不写它，
+   flex item 的 `min-height:auto` 会把这个盒子顶到内容高度，`overflow-y:auto`
+   **永远不生效**（行区不滚、整栏照旧一起滚，而看起来只像"没生效"）。
+   窄屏（≤1080px）那一份把它翻回 `visible`，见文件末尾那个 `@media`。 */
+.tv-body{flex:1;min-height:0;overflow-y:auto}
+/* 🆕 2026-09-30：换页栏 —— 卡里的**第四节**（2026-09-30 用户：「下方的列表，还是需要
+   换页控件，每页展示条数需动态调整」）。它在 `.tv-body` **之外**、与筛选栏/表头同属
+   钉住的那一类，所以三条不变式与它们逐字相同：
+   · `flex:none`：⛔ 不许被压扁（少了它矮屏下两个按钮叠在一起，而构建全绿）；
+   · 凹底 + `border-top`：与行区的分隔线同一套 token（抄 `.tv-flt` 那条）；
+   · 居中而不是 `margin-left:auto`（筛选栏那行小字已经在右边了，这里再来一个右对齐的
+     东西会看着像它的下一行）。
+   ⚠️ 高度是**被 JS 预留**的：`measurePageSize` 用"卡高 − 前两节 − 换页栏"算行区可用高，
+   所以这条规则一旦改高（padding / 字号），一页的条数跟着变 —— 那是**对的**
+   （不是第二份事实源，是同一份量出来的）。
+
+   🆕 **2026-09-30 第十五批：换成爬虫「任务历史」那套**（用户：「目前换页控件能不能弄成
+   爬虫采集当中那个任务历史的那个控件，另外就是距离页面底部目前太高了，近一点。
+   再就是控件是永远不动的」）⇒ 件从三个变成八个（共 N 条 / 上一页 / 第 X 页药丸 /
+   / 共 Y 页 / 下一页 / 跳至 / 输入框 / 页），形状逐字照搬
+   `frontend-crawl/src/crawl.css` 的 `.rv-tasks .pagination` + `.tp-*`。
+   ⚠️ 类名走 `tv-pg-*` **不能**直接搬 `.tp-*`：那三个字母在本文件里已经被 TracePanel
+   占了（`.trace-panel .tp-round` / `.tp-status`）。
+   三处**刻意不照抄**爬虫（各有理由，⛔ 别"顺手对齐"）：
+   · 药丸的底走 `var(--grad-page)` + **`box-shadow:var(--shadow-sm)`** —— 爬虫那枚是
+     `0 2px 10px -3px rgba(139,92,246,.5)`（紫罗兰投影、`#a78bfa` 的色相），
+     而本文件零硬编码色、零第二份装饰色相；
+     🔴 **字色 `var(--c-text)`，⛔ 不是白字**：底是浅彩虹（见 `--grad-page` 那段），
+     白字压上去最差只有 1.53:1 —— 第一版就是因为非要用白字才把底色压到 -700 档，
+     结果发暗发脏被用户当场看出来。底与字现在**一起跟主题翻**。
+   · 两颗按钮的底是 `var(--c-surface)` —— 爬虫那颗是 `--c-surface-alt`，因为它的
+     `.pagination` 底是白的；**我们的换页栏底就是 `--c-surface-alt`** ⇒ 照抄会消失；
+   · 间距/圆角落 `var(--space-2)` / `var(--radius-sm)`：爬虫的 `11.5px` 与 `7px`
+     都在 `tests/test_agent_css_scale.py` 的闭集之外。
+   🔴 `flex-wrap:wrap` 是**新增的**：八件在窄屏必须能折行，⛔ 不折行的话最右边那个「页」
+   会被 `.tv-list` 的 `overflow:hidden` 裁掉。折行只让换页栏变高 —— 而它正是上面说的
+   "被实测预留"的那一节，不构成第二份事实源。
+   🔴 它**不靠定位**：用户要的「永远不动」是 `.tv-body{flex:1}` 吃满 + 这条 `flex:none`
+   贴卡底的**结果**（翻页 / 末页 / 只 1 行都不该挪），⛔ 不是 `position:sticky` ——
+   本仓那个词 0 处，且与窄屏那一档「整屏一个滚动条」正面冲突。
+   实测凭据（真 Chrome + 真 CSS）：`checks/toolsview_layout_probe.js` ⑤ 量"40 行"与
+   "只 1 行"两个现场下换页栏到窗口底的距离**逐字相同**。 */
+.tv-pager{flex:none;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;
+  gap:var(--space-2);padding:7px 10px;border-top:1px solid var(--c-border);background:var(--c-surface-alt)}
+.tv-pg-total{margin-right:var(--space-2);font-size:11px;line-height:1.75;color:var(--c-text-muted)}
+.tv-pg-b{padding:4px 13px;font-size:12px;line-height:1;border:1px solid var(--c-border);
+  border-radius:var(--radius-sm);background:var(--c-surface);color:var(--c-text-secondary);cursor:pointer}
+.tv-pg-b:hover:not(:disabled){color:var(--c-accent);border-color:var(--c-accent)}
+.tv-pg-b:disabled{opacity:.4;cursor:default}
+.tv-pg-pill{display:inline-flex;align-items:center;padding:5px 13px;border-radius:var(--radius-sm);
+  font-size:12px;font-weight:600;line-height:1;color:var(--c-text);white-space:nowrap;
+  background:var(--grad-page);box-shadow:var(--shadow-sm)}
+.tv-pg-gap{font-size:11px;line-height:1.75;color:var(--c-text-muted);white-space:nowrap}
+.tv-pg-goto{margin-left:var(--space-2);font-size:11px;line-height:1.75;color:var(--c-text-muted)}
+.tv-pg-in{width:42px;padding:3px 5px;text-align:center;font-size:12px;color:var(--c-text);
+  background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-sm);outline:none}
+.tv-pg-in:focus{border-color:var(--c-accent)}
+/* ── 筛选栏 + 汇总数（2026-09-29 用户：「列表需要添加筛选栏，以及汇总数展示」）──────
+   它是 `.tv-list` 的**第一个子元素**（在表头之上），所以这儿是"卡里的一节"：
+   凹底 + 一条分隔线，与表头/行的边框同一套 token。
+   🔴 **走 flex、⛔ 不碰 `.tv-head,.tv-row` 那份栅格**：那份 `grid-template-columns`
+   在文件里**恰好两份**（外层 + `@media` 里），多一份就多一处"改一处漏一处"。
+   🔴 `flex-wrap:wrap` 是**必需的**：窄屏下这一行装不下四件东西，不折行的话
+   最右边那行汇总小字会被挤出可视区（而它正是用户要的那句）。
+   🆕 2026-09-30（用户：「上方的筛选，能不能改为下拉筛选项」）：两组**原来**是分段按钮，
+   现在换成**原生 `<select>`**。
+   🔴 **旧的禁令是错的**（这里原先写「⛔ 不能有浮层/下拉：`.tv-list` 是 `overflow:hidden`，
+   会被裁掉」）：那条对**自绘**浮层成立（所以 `?` 的浮层挂在根节点上），对**原生**
+   `<select>` 不成立 —— 原生弹层是浏览器/系统在**页面绘制树之外**画的，祖先 overflow
+   裁不到它。⚠️ 这是**规格推理**、本仓没有任何装置能验（无头 Chrome 不画原生弹层）
+   ⇒ 真机那一眼记在 `pending-browser-verification.md`。
+   🔴 **唯一能让那条旧禁令变成真的**是给控件加 `size` / `multiple`（→ 页内列表框）。
+   ⚠️ 取值必须落在 `tests/test_agent_css_scale.py` 的闭集里（font-size / line-height /
+   gap / border-radius / color 五样都是白名单）—— 所以这套**不能**逐字抄
+   `extraction.css` 的 `.seg-control` / `.search-input`（那边是 8px / 11.5px 那半档）。 */
+.tv-flt{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;padding:7px 10px;
+  border-bottom:1px solid var(--c-border);background:var(--c-surface-alt)}
+.tv-flt-in{flex:0 1 200px;min-width:0;font-size:12px;padding:2px 8px;border:1px solid var(--c-border);
+  border-radius:var(--radius-sm);background:var(--c-surface);color:var(--c-text)}
+/* 组名 + 它那个下拉：包在一起 ⇒ `flex-wrap` 换行时它们**一起**换（⛔ 不让组名与
+   控件分到两行去）。组名与表头逐字同词（类型 / 读写）。 */
+.tv-flt-g{display:inline-flex;align-items:center;gap:var(--space-2)}
+.tv-flt-lb{font-size:11px;color:var(--c-text-muted);line-height:1.75;white-space:nowrap}
+/* 下拉（两组筛选）：取值刻意与紧邻的 `.tv-flt-in`（搜索框）**同族** —— 同一栏里两个控件
+   长成两套样子是最容易发生也最难被发现的一种不一致。
+   🔴 `flex:none`：它是控件、不是流式文本；窄屏靠 `.tv-flt` 那条 `flex-wrap` 折行
+   （⛔ 别学 `.tv-flt-in` 的 `flex:0 1 200px`）。
+   🔴 `color-scheme:dark`：**本文件唯一一处**。原生下拉右侧那颗箭头是 **UA 按
+   `color-scheme` 画的**，不是按我们的 `color:` token —— 深色主题下底色已经变暗，
+   少了这一行箭头可能仍是深色 ⇒ **看不见**。⚠️ 那条"文字色只准走 token"的 py 闸门
+   只看 CSS 的 `color:` 声明，**永远看不见这件事**（既有那三个 `<select>` 可能同病，
+   已登记为债，⛔ 本批不顺手改）。
+   ⚠️ 焦点只补一个边框变色、**不加 `outline:none`**：紧邻的 `.tv-flt-in` 就没加，
+   保留 UA 焦点环对"这一栏唯一能按的东西"是更合适的可供性。
+   ⛔ 不用 `appearance:none`：那会连 UA 箭头一起拿掉，而手绘箭头不是本批的事。 */
+.tv-flt-sel{flex:none;font-size:12px;line-height:1.75;padding:2px 6px;cursor:pointer;
+  border:1px solid var(--c-border);border-radius:var(--radius-sm);
+  background:var(--c-surface);color:var(--c-text)}
+.tv-flt-sel:focus{border-color:var(--c-accent)}
+[data-theme="dark"] .tv-flt-sel{color-scheme:dark}
+/* 「清除」：无边框文字按钮（取值与它原来的 `.tv-flt-b` 逐字相同 ⇒ 观感零变化）。
+   🔴 类名是**独占**的（原来与分段按钮共用 `.tv-flt-b`）：共用名一旦只剩一个消费者，
+   谁 grep 到都可能"顺手清理"掉这条规则 ⇒ 界面静默退回 UA 默认灰按钮（深色下尤其难看），
+   而全仓没有第二条断言看得见它。⑲ 与 T105 一起守着这条。 */
+.tv-flt-clear{padding:2px 8px;font-size:11px;line-height:1.75;border:0;background:transparent;
+  color:var(--c-text-secondary);cursor:pointer;white-space:nowrap}
+/* 汇总小字靠右（用户要的是"筛选栏右侧一行小字"）—— `margin-left:auto` 把它推到行尾 */
+.tv-flt-n{margin-left:auto;font-size:11px;color:var(--c-text-muted);line-height:1.75;white-space:nowrap}
+/* 「筛没了」那一句（两种"空"里的第二种，见 ToolsView 模板里那段注释）：它自己是一行
+   说明，不是列表里的一行 ⇒ 只要一点内边距，⛔ 别继承 `.tv-row` 的边框 */
+.tv-flt-none{padding:14px 10px}
+/* 🔴 表头与行共用同一套栅格。所有行都留一条**透明**的 3px 左边框 —— "会写"的行
+   只是把它染红（`.tv-row.w`），所以**零位移**。（用 border 而不是 `box-shadow:inset`：
+   本文件 0 处 inset 阴影，border 是本仓既有形态。）
+   🆕 2026-09-29：**五轨 → 四轨**（用户拍板「全平铺，抬头删掉」+ 能力包管理面搬走）
+   ⇒ 原第五轨 164px（那把勾选 / 开关 / 编辑 / 删除的控件）与 `.tv-op` 规则一起删掉。
+   ⚠️ 名称列的宽度：第五列搬走时它一度只剩 130px（那是**为第五列腾的**），
+   🆕 2026-09-29 用户「列表的名称列宽一点」⇒ 130→**180**（窄屏那份 200→**240**）。
+   ⛔ 别为了多给「介绍」宽度把它收回去：`mcp__<服务>__<包>` 这类名字在 13px 等宽下
+   20 个字符就要 ~160px，130px 那一档**几乎每个外部工具名都被截断**。
+   两个名字都被 `nowrap+ellipsis` + `:title` 兜着，但截断本身是**看不全**，不是"更长"。
+   🔴 **本规则体在文件里出现两次**（这里 + `@media` 里那份）—— 改轨道数必须一起改，
+   少改一份的表现是**只在窄屏**掉进隐式新行，而宽屏/构建/CI 全绿。 */
+.tv-head,.tv-row{display:grid;grid-template-columns:minmax(0,180px) minmax(0,1fr) 56px 56px;
+  gap:var(--space-3);align-items:center;border-left:3px solid transparent}
+.tv-head{font-size:11px;color:var(--c-text-muted);line-height:1.75;padding:7px 10px 6px;
+  border-bottom:1px solid var(--c-border)}
+.tv-row{padding:7px 10px;border-bottom:1px solid var(--c-border-light);cursor:pointer;transition:background .15s}
+.tv-row:last-child{border-bottom:0}
+.tv-row:hover{background:var(--c-surface-alt)}
+/* 「这一行会改数据」（= 对方自述可写 / 平台的写工具，判据见 ToolsView 的 `writes()`） */
+.tv-row.w{border-left-color:var(--c-danger-text)}
+/* 选中**只用底色**，⛔ 不抢那条红边 —— 两者要能同时看见 */
+.tv-row.on{background:var(--c-accent-light)}
+/* 🔴 单行截断（抄 `.cfg-ver-pv` / `.tk-q`）。⛔ 不用 `-webkit-line-clamp`（本文件上面
+   那段注释明确否决过）。`min-width:0` 是 grid item 的自动最小尺寸闸 —— 少了它
+   ellipsis 不生效、文字直接顶破列宽，而构建依旧全绿。 */
+.tv-name,.tv-desc{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tv-name{font-family:var(--font-mono);font-size:13px;font-weight:600;color:var(--c-text)}
+/* 🔴 名字里的**平台前缀**那一截（外部行才有；`mcp__`，见 `ToolsView.vue::nameOf`）。
+   变轻 = 灰色 + 常规字重：⛔ `font-weight:400` 不能省 —— `.tv-name` 是 600 粗体，
+   只换颜色的话那截还是"名字的主体"，与工具自己叫的那部分分不开。 */
+.tv-name-p{color:var(--c-text-muted);font-weight:400}
+.tv-desc{font-size:13px;color:var(--c-text-secondary);line-height:1.75}
+/* 第三列：内置 / 外部。判据 = 名字前缀 `mcp__`（后端 `mcp_ext.PREFIX` 同一实现）。
+   两档**刻意长得不一样**：内置是常态 ⇒ 中性浅底；外部是"跨服务来的" ⇒ 实心主色，
+   一眼可见。⚠️ 实心底上的字走 `--c-on-accent`，⛔ 别写死 `#fff`（深色主题下主色被
+   提亮，白字只剩 2.98:1 —— 见本文件 token 段那条注释）。 */
+.tv-kind{justify-self:start;font-size:11px;line-height:1.75;padding:1px 6px;
+  border-radius:var(--radius-pill);white-space:nowrap}
+.tv-kind.in{background:var(--c-surface-alt);color:var(--c-text-secondary)}   /* 中性：内置是常态 */
+.tv-kind.ext{background:var(--c-accent);color:var(--c-on-accent)}
+/* 第四列：读写四态 —— 直接复用右栏那颗 `.chip` 的既有配色（`ro/rw/unk`），
+   ⛔ 不为这一格另造一套颜色：同一件事在同一屏里有两种色就是两套语义。
+   ⚠️ `justify-self:start` 不能省：grid item 默认 `stretch`，少了它这块底色会横满 56px。 */
+.tv-row>.chip{justify-self:start}
+/* 🗑️ 第五轨道「操作」已删（2026-09-29）。它曾住着能力包那把控件
+   （勾选 / 启用开关 / 编辑 / 删除）—— 那五条 `.tv-op*` 规则与 `.tv-row.unassembled`
+   （未装配的包行不可选中）随管理面一起搬走：
+   · 本屏**回归只读** ⇒ 清单里再没有任何控件，`.tv-op` 是死规则；
+   · 未装配的包**不进清单**（用户拍板）⇒ 也不再有那一类行。
+   ⛔ 别把 `.tv-op` 加回来"以备用"：它是"这一屏有写面"的**唯一可见信号**，
+   而那句信号现在是相反的（写面在「外部工具」屏）。
+   ⚠️ `.tv-row.w`（红边）与 `.tools-detail`（右栏）**不受影响**，一个字没动。 */
+
+/* ── 右栏详情 ──────────────────────────────────────────────────────────── */
+.tv-d-head{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-bottom:8px}
+.tv-d-name{min-width:0;font-family:var(--font-mono);font-size:13px;font-weight:600;
+  color:var(--c-text);overflow-wrap:anywhere}
+/* 🆕 介绍那两行：**列里短、右栏详**（2026-09-29）。这一行是**来源**（外部工具才有：
+   `服务 / 远端工具 ·「包名」`，由前端从后端拼的机器头里拆出来），⛔ 不是内容 ⇒
+   比正文小一档、走灰、等宽（里面全是标识符），并且要能断长名字（没有空格可断）。 */
+.tv-d-prov{font-family:var(--font-mono);font-size:11px;color:var(--c-text-muted);
+  line-height:1.6;margin-bottom:4px;overflow-wrap:anywhere}
+.tv-d-desc{font-size:13px;color:var(--c-text-secondary);line-height:1.75;
+  white-space:pre-wrap;overflow-wrap:anywhere}
+/* 副作用提醒（只在 write / 平台写工具时出现，后端 `_side_effect_note` 同一口径：
+   unknown 不给句子）。取值与原 `.tool-card .tc-warn` 逐字相同。 */
+.tv-d-warn{margin-top:10px;font-size:12px;line-height:1.75;color:var(--c-danger-text)}
+/* ── 右栏「入参」段（2026-09-29）───────────────────────────────────────────
+   位置在两句披露**之后**：披露是危险信息、要紧贴说明；入参是参考资料。 */
+.tv-d-sec{margin-top:14px;padding-top:12px;border-top:1px solid var(--c-border-light)}
+.tv-d-sec-h{font-size:11px;font-weight:600;color:var(--c-text-muted);line-height:1.75;margin-bottom:6px}
+/* 空态 / 拿不到 / 出参说明：三处共用一句灰字（"没有"是事实，⛔ 不用红的） */
+.tv-d-none{font-size:12px;color:var(--c-text-muted);line-height:1.75}
+.tv-params{display:flex;flex-direction:column;gap:var(--space-3)}
+/* 一条参数一行 + 左边一道浅竖线（比缩进更抗长参数名换行） */
+.tv-p{border-left:2px solid var(--c-border);padding-left:8px}
+.tv-p-h{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+.tv-p-name{font-family:var(--font-mono);font-size:12px;font-weight:600;color:var(--c-text);overflow-wrap:anywhere}
+.tv-p-type{font-family:var(--font-mono);font-size:11px;color:var(--c-text-muted)}
+.tv-p-tag{font-size:11px;line-height:1.4;padding:0 6px;border-radius:var(--radius-pill);
+  background:var(--c-surface-alt);color:var(--c-text-muted);white-space:nowrap}
+/* 必填**唯一**用强调色：一屏里绝大多数参数是可选，红了就不显眼了 —— 反过来标更省读者的眼 */
+.tv-p-tag.req{background:var(--c-accent-light);color:var(--c-accent)}
+.tv-p-desc{margin-top:2px;font-size:12px;color:var(--c-text-secondary);line-height:1.75;overflow-wrap:anywhere}
+
+/* 🗑️ 服务分组那套（`.tv-svc` / `.tv-svc-h` / `.tv-svc-hint` + 两条 `.tools-view .tv-svc …`
+   覆盖）已删（2026-09-29）。用户原话：「外部能力包无法实现扁平吗，就和上方的内部能力
+   一致」⇒ 抬头整条删掉，外部行与内置行**完全同形**。
+   ⚠️ 删掉的那两条覆盖规则（`padding:5px 10px` / 左右 10px）**没有替代品**：
+   它们原本是为"把 `.ext-sk-row` 从 `.ext-card` 的内边距里摘出来"校准的，
+   而那些行现在住在 `ExtView` 的卡里、用的是 `.ext-sk-row` 的原生 `padding:5px 0`
+   —— 那正是它当初的设计位置（见 `.ext-sk-row` 那条规则的注释）。
+   ⛔ 别为本屏加回任何 `.tv-svc*`：它是"这一屏还有分组"的唯一可见信号。
+   ⚠️ 导入判决表那条口径不变：`.ext-card.cap-imp` **刻意保留卡壳**（它是一次性的判决结果、
+   不是列表里的一行，而 `.cap-imp` 自己没有样式规则，摘掉 `.ext-card` 就成了无样式的一坨）。 */
+
+/* 窄屏：回落成单列，回到"整屏一个滚动条"。
+   🔴 断点是 **1080px**（⛔ 不是本文件别处那个 900px）：901~1080px 这段窗口里
+   "四列 + 常驻右栏"同时要地方，量出来的结果是"介绍"列只剩 ~55px（视口 901 − 侧栏 188
+   − 右栏 260 − padding 48 = 405，再被四轨道吃掉 308）—— 与其端出一个 55px 宽的介绍列，
+   不如在这一段就堆叠：堆叠后列表拿整宽 ≥ 800px，四列宽松。代价是 901~1080px 要往下滚
+   才看到详情（**真机观感待验**）。
+   ⚠️ 这里那份 `.tv-head,.tv-row` 是**第二份轨道定义**，与外层那份必须同轨数（检查 ⑫）。 */
+@media (max-width:1080px){
+  .tools-view{flex-direction:column;overflow-y:auto}
+  .tools-main{flex:none;overflow-y:visible}
+  /* 🆕 堆叠档：右栏在列表**下面**，"整屏一个滚动条"就是这一档的设计（见上面那段
+     注释：这一段窗口里四列 + 常驻右栏同时要地方）。⇒ 行区在这儿**翻回不滚**，
+     ⛔ 否则就是两个嵌套滚动条（外面一个看详情、里面一个看行，滚哪个得先想一下）。
+     ⚠️ 这一份与上面那条 `.tv-body` 是**一对**，漏改这儿的现象只在窄屏出现。 */
+  .tv-body{overflow-y:visible}
+  .tools-detail{flex:none;width:auto;min-width:0;max-width:none;overflow-y:visible;
+    border-left:0;border-top:1px solid var(--c-border)}
+  /* 堆叠后列表拿整宽 ⇒ 名称列 240px（外层那份 180） */
+  .tv-head,.tv-row{grid-template-columns:minmax(0,240px) minmax(0,1fr) 60px 60px}
+}
 .chip{font-size:11px;padding:2px 8px;border-radius:var(--radius-pill);font-weight:500;flex-shrink:0}
 .chip.ro{background:var(--c-success-light);color:var(--c-success-text)}
 .chip.rw{background:var(--c-danger-light);color:var(--c-danger-text)}
@@ -315,13 +664,32 @@ input,select,textarea,button{font-family:inherit}
    红的含义是"对方主动说了这工具会写，留意"，而这一个的含义是"对方什么都没说"。
    都染成红 = 把唯一值得看的那个信号稀释掉 —— 满屏红等于没有红。 */
 .chip.unk{background:var(--c-surface-alt);color:var(--c-text-muted)}
-/* 副作用提醒（只在 write 时出现，后端 `_side_effect_note` 同一口径：unknown 不给句子） */
-.tool-card .tc-warn{margin-top:8px;font-size:12px;line-height:1.75;color:var(--c-danger-text)}
-/* 指路块：外部工具配在**平台**，这里只说明 + 跳转（不是配置面）。
-   `a` 的颜色走全局那条 `a{color:var(--c-accent)}`，这里只加粗。 */
-.tools-config-hint{margin-top:20px;padding:12px 16px;border:1px dashed var(--c-border);border-radius:var(--radius);
-  font-size:12px;line-height:1.9;color:var(--c-text-secondary)}
-.tools-config-hint a{font-weight:600}
+/* 🗑️ `.tools-config-hint`（那块常驻说明）两条规则**已随说明收进浮层一起删**
+   （2026-09-30，用户：「弄成一个浮窗…我需要默认不去看」）—— 现在这块 UI 不存在了，
+   ⛔ 别留着"以防万一"。产物侧有负向指纹钉着（④：dist 里不许再有这个类名）。
+   ⚠️ 浮层本体**不新增任何规则**：`.ext-sk-mask` / `.ext-sk-modal` / `.ext-sk-head` /
+   `.ext-sk-body` / `.ext-btn` 全是既有的（红线：⛔ 别为它再写一套遮罩，见
+   `components/AgentConfigPanel.vue` 那两个弹窗的注释）。 */
+
+/* 🆕 标题旁那颗 `?`（住在 `<h2>` **里面** —— 🔴 这一栏的直接子元素一个都不许为它增加）。
+   ⛔ 不给 `icons.js` 加问号图标（那个文件的规矩是"从主仓逐字拷"）⇒ 一个字符 + 实心圆。
+   🔴 2026-09-30 用户：「外边线框和问号至少填充蓝色吧，不然我都察觉不到」——
+   原先只有 1px 灰描边 + 灰字（悬停才变蓝），在一屏蓝白里等于隐形。现在**默认就是**
+   实心 `--c-accent` + 反白 `?`，与 `.tv-kind.ext`（外部药丸）同一对色 —— 本屏
+   "蓝 = 平台侧"的语言是既有的，这里沿用而不是新发明一个。
+   尺寸 17px / 字号 12px（⛔ 别写小数：`test_agent_css_scale.py` 的闭集里没有）。
+   ⚠️ 与 h2 的间距走**上面那条 h2 的 `gap`**，⛔ 这里别再写 `margin-left`（会叠加成双倍）。 */
+.tools-hint-btn{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;
+  font-size:12px;line-height:1;border:1px solid var(--c-accent);border-radius:50%;
+  background:var(--c-accent);color:var(--c-on-accent);cursor:pointer;flex:none}
+.tools-hint-btn:hover{opacity:.85}
+/* 🆕 空态那一行（一个外部行都没有时才渲染，有外部能力时**一行都不占**）——
+   它是说明的**最后一点常驻**：⑰ 钉着"为空必须给原因"，而用户**不会去点那个 `?`**。
+   `a` 的颜色走全局那条 `a{color:var(--c-accent)}`，这里只加粗。
+   🔴 `flex:none` 一个字不能动（㉑：卡是这一栏**唯一**可伸缩的那一节 —— 少了它，
+   矮屏里 flex 会按比例把这一行压扁，文字叠在一起）。 */
+.tools-hint-warn{flex:none;margin:0 0 12px;font-size:12px;line-height:1.6;color:var(--c-text-secondary)}
+.tools-hint-warn a{font-weight:600}
 
 /* ═══════════ 模块未开通（整壳空态）═══════════
    🔴 服务端拦不住这个页面壳：`/agent` 与 `/agent-dist/` 都在白名单里、**匿名可达**。
@@ -464,11 +832,19 @@ input,select,textarea,button{font-family:inherit}
    其余全部复用上面的 `.ext-*`（同一个仓库、同一个视觉语言；另起一套 `.cap-row`
    只会让"这两处长得一样却不是同一个组件"变成永久事实）。
    ⚠️ 能力包**没有**自己的卡片样式：它按服务分组，卡片就是 `.ext-card`。 */
-.tools-view .cap-sec{margin-top:26px;padding-top:20px;border-top:1px solid var(--c-border)}
-.tools-view .cap-h{font-size:15px;font-weight:600;letter-spacing:-0.2px;margin-bottom:6px}
-.cap-toolname{font-family:var(--font-mono);font-size:11px;background:var(--c-surface-alt);
-  padding:1px 6px;border-radius:var(--radius-code);border:1px solid var(--c-border-light);margin:0 3px 3px 0;
-  display:inline-block;color:var(--c-text-secondary)}
+/* 🆕 祖先从 `.tools-view` 换成 `.ext-view`（2026-09-29 能力包节搬回「外部工具」屏）。
+   规则体一字未动 —— 换的只是前缀，⛔ 别顺手"统一"成无前缀的 `.cap-sec`：
+   那个类名在本仓只此一处，但带上祖先才断得开"它挂在哪一层"（检查 ③ 用**后代**选择器判它）。 */
+.ext-view .cap-sec{margin-top:26px;padding-top:20px;border-top:1px solid var(--c-border)}
+.ext-view .cap-h{font-size:15px;font-weight:600;letter-spacing:-0.2px;margin-bottom:6px}
+/* 🗑️ `.cap-toolname`（裸工具名的小代码块）已删：它唯一的用户是「可用能力」屏那条
+   服务抬头提示（"可用的裸工具：…"），随抬头行一起消失。裸工具名现在在「外部工具」
+   屏的工具行里（输入框内），不需要这个样式。 */
+/* 🆕 能力包块的抬头（2026-09-29 搬回本屏时新增）：一句话说明 + 靠右的「新建能力包」。
+   ⚠️ 尺寸/颜色走既有 token，⛔ 不新造字号 —— 本文件受 `tests/test_agent_css_scale.py`
+   的字号闭集约束（那条用例会拒掉闭集外的 `font-size`）。 */
+.ext-sk-hd{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;
+  font-size:12px;color:var(--c-text-secondary);line-height:1.75;margin-bottom:4px}
 /* 导入判决表：`dry_run` 的预演与真导入**共用**这一段（同一个响应形状）——
    所以在预演上也必须看起来像"一份结果"，而不是一句提示。 */
 .cap-imp-row{display:flex;align-items:baseline;gap:var(--space-3);flex-wrap:wrap;
@@ -817,7 +1193,9 @@ body.col-resizing iframe{pointer-events:none}
 .cfg-in p{font-size:12px;line-height:1.75;color:var(--c-text-secondary);margin:0 0 6px}
 .cfg-in code{font-family:var(--font-mono);font-size:11px;color:var(--c-text);
   background:var(--c-surface-alt);padding:0 3px;border-radius:var(--radius-code)}
-.cfg-dim{color:var(--c-text-muted)}
+/* ⚠️ 这里曾有一条 `.cfg-dim{color:var(--c-text-muted)}` —— 2026-09-29 随「持久记忆…本批
+   不做」那句一起删掉（它是 `.cfg-note` 去掉 font-size 的弱化版，而那一句是它**唯一**的
+   消费者）。⛔ 别因为"以后可能要用"加回来：一个没有消费者的类就是一处会腐烂的描述。 */
 /* 「还没有内容」与「还没做」**必须长得不一样**：前者是事实，后者是施工状态。
    混成同一种灰字，读的人就分不出"这里空着"和"这里待建"。 */
 .cfg-none{font-size:12px;line-height:1.75;color:var(--c-text-muted);padding:6px 0}

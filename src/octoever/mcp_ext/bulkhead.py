@@ -51,11 +51,25 @@ logger = logging.getLogger(__name__)
 #: 两者共用一张 `_sems`，而租户 id 来自 DB 主键（不可能含 NUL）。
 _GLOBAL = "\x00__global__"
 
+#: 🆕 STDIO 专属那把（2026-09-30）。同 `_GLOBAL` 的理由用 NUL 前缀。
+#:
+#: 🔴 为什么 stdio 要单独一把：全局那把 `mcp_ext_bulkhead_global=32` 是照
+#: 「轻量 HTTP 调用」定的，而一次 stdio 调用 = **一整个解释器进程**（node 基线
+#: ~100MB 常驻）。32 个并发 node ≈ 3GB，而 compose 给容器 1.5G ⇒ 不是"变慢"，
+#: 是**整个应用被 OOM 杀掉**（连问答/采集/提取一起陪葬）。
+#: 容量走 `mcp_ext_stdio_concurrency`（默认 4），**不**复用上面的 `_limits()` ——
+#: 那是外部工具的三个旋钮，混进来会让"HTTP 排队超时"这类语义串味。
+_STDIO = "\x00__stdio__"
+
 #: 排队最多能分到的外层预算比例。见 `_limits()` 里那段"夹取"的注释。
 _WAIT_BUDGET_RATIO = 0.8
 
 #: `_limits()` 读配置失败时的回落（fail-open）。与 `config.py` 的默认值同值。
 _DEFAULTS: tuple[int, int, float] = (32, 8, 5.0)
+
+#: `_stdio_cap()` 读配置失败时的回落。⚠️ 这个方向与上面的 fail-open **相反**：
+#: 这条上限存在的唯一理由是**别把容器撑爆**，读不到配置时"不限"等于把那条理由关掉。
+_STDIO_DEFAULT_CAP = 4
 
 
 class BulkheadFull(Exception):
@@ -77,8 +91,12 @@ class BulkheadFull(Exception):
         self.scope = scope
         self.cap = cap
         where = "本空间" if scope == "tenant" else "全平台"
+        # 措辞按 scope 换一个"主体"：stdio 那一把卡的**不是对方服务**，是**本机的
+        # 子进程数** —— 说"外部工具并发已满"会把人引去查第三方（方向完全错）。
+        # ⚠️ 两个非 stdio 分支拼出来的句子与从前**逐字相同**（有用例钉 `并发已满`）。
+        kind = "本地子进程" if scope == "stdio" else "外部工具"
         super().__init__(
-            f"外部工具并发已满（{where}同时在途上限 {cap} 条），本次请求**未发出**。"
+            f"{kind}并发已满（{where}同时在途上限 {cap} 条），本次请求**未发出**。"
             "对方服务侧没有任何变化，不是对方故障；稍等片刻重试同一个工具通常就能成功，"
             "也可以先基于已有信息作答。"
         )
@@ -127,6 +145,18 @@ def _limits() -> tuple[int, int, float]:
     if budget > 0:
         w = min(w, budget * _WAIT_BUDGET_RATIO)
     return g, pt, w
+
+
+def _stdio_cap() -> int:
+    """stdio 专属那把的上限（每次现读，同 `_limits()`）。
+
+    🔴 **读配置失败 ⇒ 回落 4，不是"不限"**：这条上限存在的唯一理由是别把容器撑爆，
+    读不到配置就把它关掉，等于把唯一的保护交给一次配置抖动。
+    """
+    try:
+        return max(0, int(settings.mcp_ext_stdio_concurrency))
+    except Exception:  # noqa: BLE001
+        return _STDIO_DEFAULT_CAP
 
 
 def _sem(key: str, cap: int) -> asyncio.Semaphore | None:
@@ -190,8 +220,13 @@ async def _take(sem: asyncio.Semaphore, wait: float, scope: str, cap: int) -> No
         raise BulkheadFull(scope, cap) from e
 
 
-async def acquire(tenant_id: str) -> Slot:
+async def acquire(tenant_id: str, *, stdio: bool = False) -> Slot:
     """占名额。🔴 拿不到就抛 `BulkheadFull`（**不是** `TimeoutError`）。
+
+    `stdio=True` ⇒ **再**取第三把（`_STDIO`，容量 `mcp_ext_stdio_concurrency`）。
+    容量为 0 时 `_sem` 返回 `None` ⇒ 跳过，所以"不限"照样能表达。
+    ⚠️ 排序是 空间 → 全局 → stdio：**最紧的那把最后取、最先还**（`_give_back` 反向释放），
+    于是"本机进程数"这个最稀缺的资源占得最短。
 
     🔴 **顺序 = 先空间、后全局**（反直觉，但反过来会坏）：全局优先的话，
     一个空间的 100 个排队者会**先霸占完全部全局名额**、再堵在自己的空间闸门上，
@@ -206,10 +241,15 @@ async def acquire(tenant_id: str) -> Slot:
     **永久少一个**，直到进程重启，且日志里一个字都没有。
     """
     global_cap, tenant_cap, wait = _limits()
+    # 不是 stdio 就是 0 ⇒ `_sem` 返回 None ⇒ 那一轮 `continue`。
+    # ⚠️ 刻意**不**在循环里写条件：这个 for 的元组形状是几条变异锚定的对象，
+    # 保持"纯字面量"最不容易在下一次改动时被顺手改坏。
+    stdio_cap = _stdio_cap() if stdio else 0
     held: list[asyncio.Semaphore] = []
     try:
         for key, cap, scope in ((tenant_id, tenant_cap, "tenant"),
-                                (_GLOBAL, global_cap, "global")):
+                                (_GLOBAL, global_cap, "global"),
+                                (_STDIO, stdio_cap, "stdio")):
             sem = _sem(key, cap)
             if sem is None:      # 该档 0 = 不限
                 continue

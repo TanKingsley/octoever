@@ -39,6 +39,11 @@ _KEYS = {
     "calls_today",
     "quota_limit",
     "quota_used",
+    # ---- 🆕 STDIO 能力总闸现状（2026-09-30）----
+    # 为什么值得一个键：总闸关掉时 stdio 条目会被 `_norm_server` **整条丢掉**
+    # ⇒ 界面上"我配的服务不见了"，而 `servers_configured` 只会小一个数，
+    # 没有任何东西能解释它为什么小。这一位就是那句解释。
+    "stdio_enabled",
 }
 
 

@@ -50,7 +50,8 @@
             </div>
           </div>
           <div v-if="isNew" class="ext-dim" style="margin-top:5px">
-            新建后能力包默认是<strong>停用</strong>的 —— 在列表里打开它的开关，各空间勾选之后才会装配。
+            新建的能力包默认是<strong>启用</strong>的 —— 保存后若不想让它被模型调用，
+            到下面的清单里关掉它那一行的开关（停用的包<strong>不会</strong>被装配）。
           </div>
         </div>
 
@@ -266,6 +267,9 @@
       </div>
 
       <div class="ext-sk-foot">
+        <!-- 🔴 灰按钮**必须自己说差哪一格**（判据与 `canSubmit` 同源：`_missing`）——
+             一个点不动的按钮 + 屏上不提任何要求 = 用户只能问"是什么没有填写"。 -->
+        <div v-if="submitHint" class="ext-msg err" style="flex-basis:100%;margin:0 0 4px">{{ submitHint }}</div>
         <span class="ext-dim">🔴 数据出境口径（`data_egress`）在<strong>工具行</strong>上，不在这里 —— 它是准入条件，一个远端工具声明一次。</span>
         <button class="ext-btn" @click="cancel">取消</button>
         <button class="ext-btn primary" @click="submit" :disabled="canSubmit === false">
@@ -313,7 +317,17 @@ const emit = defineEmits(['save', 'cancel'])
 
 /*: `<select>` 里"手填"那一项的值。用一个不可能撞上真实工具名的哨兵串。 */
 const FREE = '\u0000free'
-const isNew = computed(() => !props.skill)
+/* 🔴🔴 **"新建"的判据是"这个包还没有 id"，⛔ 不是"父组件传没传对象"**。
+   `ExtView.newSkill()` 在**新建**时传进来的正是一份**空草稿**（`{id: '', tool, …}`，
+   父组件靠它预填工具名与那个 id）—— 拿 `!props.skill` 当判据的话，**从工具行点
+   「新建能力包」进来会被当成"编辑"**：标题写「编辑能力包」、ID 框 `:disabled="!isNew"`
+   **被禁用且是空的** ⇒ ID 填不进去、「确定」永远点不动。2026-09-30 用户报障的原文
+   就是这一条：「选择数据出境口径后，新建能力包时还是没有默认填充对应能力包 id……
+   这样导致我完全用不了」。
+   ⚠️ 反过来也成立且更安全：**已存在的包**一定带一个非空 id（`_SKILL_ID_RE` 是准入
+   条件，`_norm_skill` 缺 id 直接丢包）⇒ `!id` 是"没建出来"的**充分判据**，
+   ⛔ 别改成"看父组件有没有传"或"看是不是从某个按钮进来的"。 */
+const isNew = computed(() => !props.skill || !props.skill.id)
 const err = ref('')
 
 function _csv(v) {
@@ -342,7 +356,15 @@ function _init() {
   post.strip_html = p.strip_html === true
   post.max_chars = p.max_chars == null ? '' : String(p.max_chars)
   return {
-    id: s.id || '',
+    /* 🔴 **新建档把 ID 默认填成远端工具名**（框里可以再改）= 用户要的"默认填充对应
+       能力包 id"。命名与 `ExtView.draftPacks`（批量建包）+ 后端 `_skills_from_tools`
+       （老配置合成包）**逐字一致** —— `_TOOL_NAME_RE` 与 `_SKILL_ID_RE` 是同一条正则
+       ⇒ 工具名一定是个合法 id；这也让"手工建的包"与"自动合成的包"名字同一套。
+       ⛔ 由**本组件**填、⛔ 不是让父组件把 `id` 放进草稿里：草稿的 `id` 是 `isNew`
+       的判据（见上面那条注释），一预填就会被判成"编辑档"，ID 框当场被禁用。
+       编辑档（`s.id` 非空）**一律原样** —— 那是已存在的包，⛔ 不许改写。
+       ⚠️ 工具还没选（服务块抬头那颗进来时）就是空串，由下面那条 `watch` 在选中时补。 */
+    id: s.id || (isNew.value ? (s.tool || '') : ''),
     tool: s.tool || '',
     toolFree: '',
     name: s.name || '',
@@ -363,14 +385,35 @@ function _init() {
 
 const form = ref(_init())
 
+/* 🔴 **新建档**：选中远端工具那一刻，把还是空的 ID 补成**那个工具名**（与 `_init()` 里
+   那条同一条命名）。这是给**服务块抬头**那颗「新建能力包」补的 —— 它进来时还不知道
+   要选哪个工具（工具行那颗进来就已带着工具名，`_init()` 直接填好，不经过这里）。
+   ⛔ 只在**框还是空的**时候补：用户自己打进去的字一个字都不许动 ——
+   ID 建完就改不了（它是装配名 `mcp__服务__包` 的一截），静默改写比留空坏得多。 */
+watch(() => form.value.tool, (n) => {
+  if (isNew.value && n && n !== FREE && !form.value.id.trim()) form.value.id = n
+})
+
 /* 下拉候选 = 服务已发现的工具 ∪ 当前值（编辑一个**孤儿**时它的 tool 不在候选里，
    不补进去的话下拉会显示成空白，一保存就把 `tool` 改没了 —— 那是静默的数据改动）。 */
-/* 手填模式下"还没填完"也要把按钮按灰，不然点下去只会得到一句 err（见 `submit`）。 */
-const canSubmit = computed(() => {
-  if (!form.value.id.trim()) return false
-  if (form.value.tool === FREE) return !!form.value.toolFree.trim()
-  return !!form.value.tool
+/* 🔴 缺哪一格**只有一个判据**：`_missing` 同时决定"按钮灰不灰"与"灰着时那句话"。
+   两处各写一份的形态是「界面说 A 没填、判据其实卡在 B」—— 用户点着灰按钮，
+   屏上却没有任何一句话告诉他差什么（原话：「我试着点击新建能力包，都无法确认保存啊，
+   是什么没有填写的缘故吗」）。⛔ 别把这三个 `if` 再抄到模板里。 */
+const _missing = computed(() => {
+  if (!form.value.id.trim()) return 'id'
+  if (form.value.tool === FREE) return form.value.toolFree.trim() ? '' : 'toolFree'
+  return form.value.tool ? '' : 'tool'
 })
+const canSubmit = computed(() => _missing.value === '')
+
+/* 灰按钮旁边的"还差哪一格"。⚠️ 与 `submit()` 里那两句 err **不重复**：那两句在
+   按钮点得动之后才可能触发（失败路径），这里说的是"按钮现在为什么点不动"。 */
+const submitHint = computed(() => ({
+  id: '还不能确定：能力包 ID 是空的（它会被拼进装配名 mcp__服务__包，新建后改不了）',
+  tool: '还不能确定：还没选这个包封装的是哪个远端工具',
+  toolFree: '还不能确定：选了「手填工具名」，但那一格还空着',
+}[_missing.value] || ''))
 
 const toolOptions = computed(() => {
   const out = [...(props.remoteTools || [])]
@@ -457,7 +500,14 @@ function buildSkill() {
   return {
     id,
     tool,
-    enabled: props.skill ? props.skill.enabled === true : false,   // 见模板里那条提示
+    /* 🔴 新建档一律 `true`（编辑档原样带回去）。原来的写法是
+       `props.skill ? props.skill.enabled === true : false` —— 而新建时 `props.skill`
+       是**非空**的草稿 ⇒ 走的是"原样带回"那一支、草稿里是 `false` ⇒
+       **每一个新建的能力包都是停用的**，保存后模型那边照样什么都看不到
+       （2026-09-30 用户"完全用不了"的后半截：前一半见上面 `isNew` 那条注释）。
+       与 `ExtView.draftPacks` 已落地的结论同源：生成一个停用中的包 = 把第三道
+       隐形闸门（`loader` 的 `skill_off`）原地装回来。 */
+    enabled: isNew.value ? true : props.skill.enabled === true,
     name: form.value.name.trim(),
     icon: form.value.icon.trim(),
     description: form.value.description.trim(),

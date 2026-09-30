@@ -342,6 +342,47 @@ class Settings(BaseSettings):
     mcp_ext_metrics_enabled: bool = True
     # 🔴 **凭据绝不进这里**（`mcp_ext` 的 headers 存在 platform_settings 且加密落库）——
     # 留一个 env 写死凭据的口子，等于绕过 `/admin/mcp-ext` 的脱敏与审计。
+    #
+    # ---- STDIO 传输（2026-09-30 起；此前是写死的红线，见 config_store 那处注释）----
+    # 能力总闸。**默认开**（与「开箱即用」一致：镜像里已内置 node/uv）。
+    # 关掉 ⇒ `config_store.validate` 对 stdio 条目返 400、`_norm_server` 在**读**的时候丢弃它。
+    # ⚠️ 真正的门不是它，而是「只有超管能改 `/admin/mcp-ext`」+ 子进程环境变量裁剪 + 非 root 容器。
+    mcp_ext_stdio_enabled: bool = True
+    # 允许启动的解释器白名单（逗号分隔，匹配 `os.path.basename(command)`）。
+    # 留空 = 用内置表（`config_store._STDIO_COMMANDS`）；非空 = **整体替换**（运维可钉绝对路径）。
+    # 🔴 **这不是安全边界**：`npx`/`python` 本身就是任意代码启动器，它只防手滑。
+    mcp_ext_stdio_commands: str = ""
+    # 平台**强加**给每个 stdio 子进程的环境变量（先于管理员在 `/admin/mcp-ext` 里声明的 env，
+    # 后者可覆盖它）。用途只有一个：镜像/网络相关基线，例如
+    #   MCP_EXT_STDIO_ENV={"HOME":"/app/data/mcp-home","NPM_CONFIG_REGISTRY":"https://registry.npmmirror.com"}
+    # ⚠️ `HOME` 若不给，平台会回落到 `<临时目录>/octoever-mcp-home` 并自动建目录 ——
+    #    镜像里 `useradd octoever` **没有 `-m`**，不注入 HOME 的话 `npx`/`uvx` 建不了缓存，
+    #    报错长得像网络故障。
+    # 🔴 **本项只放非凭据变量**（同上：凭据走 `/admin/mcp-ext` 的加密 env，不进这里）。
+    mcp_ext_stdio_env: dict[str, str] = {}
+    # STDIO 专属的**全局在途上限**。🔴 为什么不复用 `mcp_ext_bulkhead_global`(32)：
+    #    那个数是按「轻量 HTTP 连接」定的，而一次 stdio 调用 = **一整个解释器进程**
+    #    （node 常驻 50–100MB）。32 个并发 node ≈3GB，而 compose 给容器 1.5G
+    #    ⇒ 会把**整个应用** OOM 掉。`0` = 不限（与 bulkhead 三条同惯例）。
+    # ⚠️ 它叠在 bulkhead 之上（先拿空间/全局名额，再拿这一把），不是替代关系。
+    mcp_ext_stdio_concurrency: int = 4
+
+    @field_validator("mcp_ext_stdio_env", mode="before")
+    @classmethod
+    def _stdio_env_empty_means_unset(cls, v):
+        """`MCP_EXT_STDIO_ENV=`（留空）必须当成"没配"，⛔ 不能让它走 JSON 解析。
+
+        dict 字段的空串会被 pydantic-settings 当作**待解析的 JSON** ⇒ 抛
+        `SettingsError: error parsing value for field "mcp_ext_stdio_env"` ⇒
+        **整个平台拒绝启动**（⛔ 不是"这一项留空、其余照常"）。
+        🔴 这不是假想：`.env.example` 在 2026-09-30 之前逐字发的是 `MCP_EXT_STDIO_ENV=` 空行，
+        而客户流程就是 `cp .env.example .env` —— 那行 = 一启动就崩。
+        ⚠️ 与 `tenants`（同样发空行）的差别在**类型**：那个字段声明成 `str`，空串天然合法，
+        所以「留空没事」这条经验**不能**跨字段套用。
+        """
+        if isinstance(v, str) and v.strip() == "":
+            return {}
+        return v
 
     @property
     def agent_effective_model(self) -> str:

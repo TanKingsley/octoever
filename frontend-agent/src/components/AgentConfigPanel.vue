@@ -57,11 +57,77 @@
                    而"他从没改过"这句话是**推不出来**的（所以措辞只说"当前与内置一致"）。 -->
               <span v-if="prompt.isSeedPrompt" class="cfg-tag">与内置一致</span>
             </div>
+            <!-- 🆕 2026-09-29 用户「左侧配置的提示内容太多太长了」⇒ 从三行压成一行。
+                 ⛔ **整条没删**，因为上面那段注释里那个失效形态真的会发生：用户看不见
+                 工具清单 ⇒ 以为"提示词缺东西" ⇒ **手写一份清单进去存下来** ⇒ 冻进模板、
+                 从此与每轮现拼的那份**不一致**（而它看起来是对的）。
+                 压掉的只是"技能/外部能力包**两组**开关"这半句 —— 那是本栏自己的分组名，
+                 用户找得到；"不必重存"这半句必须留，它省掉一次**没必要的版本存盘**。 -->
             <p class="cfg-note">
-              ⚠️ 这段文本<strong>不含</strong>工具清单 —— 清单是每轮按「技能 / 外部能力包」
-              两组开关现拼的，所以改那边的开关<strong>不必</strong>重存提示词。
+              ⚠️ <strong>不含</strong>工具清单（每轮现拼，改「技能」开关<strong>不必</strong>重存）。
             </p>
           </template>
+        </div>
+      </details>
+
+      <!-- ══ 分组 2b · 外部能力包 ═════════════════════════════════════════
+           🔴 **不是**「技能」组的一部分（B3：技能 = 内置工具）—— 所以另起一组，
+           ⛔ 别往下一组（「技能」）里塞。
+           🆕 **2026-09-29 位置变了，编号没变**：用户拍板「在对话中是否启用」该在这里选，
+           于是本组从第 3 位**上提到第 2 位**（提示词之后、技能之前）。编号仍叫 2b ——
+           它是设计稿的历史编号，⛔ 别为对齐位置去改它（改了会撞下面那句"不对应 PRD 编号"）。
+           它也不是「可用能力 / 外部工具」那两屏的副本：那两屏是**平台侧**的建/编面（超管），
+           本组只做**本空间粒度的停用/恢复**（减法）。
+           🔴 **「可用能力」屏已回归只读**（2026-09-29 同一批）：那屏的开关已全部撤掉，
+           ⇒ **本组是空间级启停的唯一界面**，⛔ 别再把开关搬回那边。
+
+           🔴 **数据源是 `app.extCatalog`，⛔ 不是 `app.tools`，也不是 `app.builtinCatalog`。**
+           它与 `builtinCatalog` 同性质（恒定源、**含已停用与平台侧装不上的**）：
+           拿 `tools` 画的失效形态是「停用一个 ⇒ 那行消失 ⇒ **再也没有勾回来的入口**」。
+           ⇒ 后端的完整交代见 `mcp_ext/loader.py::configurable_external`。
+
+           🔴 **`null` / `[]` / 非空 三态**：`null` = 读不到（非 admin 或后端未下发）
+           ⇒ **整组不渲染**（连标题都不给，否则非 admin 会读到"平台一个包都没有"这句假话）。 -->
+      <details v-if="app.extCatalog" class="cfg-grp" open>
+        <summary>
+          外部能力包<span class="cfg-n">{{ extOnCount }}/{{ extTotal }}</span>
+        </summary>
+        <div class="cfg-in">
+          <p class="cfg-lead">
+            平台接入的<strong>第三方能力包</strong>。取消勾选 = <strong>本空间停用</strong>它
+            （只影响本空间，改完自动保存）；恢复就在同一行再勾回来。
+            —— **对话里让不让模型调它们，就是在这里决定的**（这里是唯一入口，
+            「可用能力」屏只呈现不开关）。
+          </p>
+
+          <!-- 「还没拉到」与「确实一个都没有」**必须分开说** —— 同上一组的纪律。 -->
+          <div v-if="!app.extCatalogLoaded" class="cfg-none">正在读取外部能力包清单…</div>
+          <div v-else-if="!app.extCatalog.length" class="cfg-none">
+            平台还没有接入任何外部能力包。
+          </div>
+
+          <!-- 🔴 勾选态读 **`agentCfg.disabledSkills`（本地乐观值）**，
+               ⛔ 不是 `r.space_disabled`（目录快照）—— 用后者点一下会**弹回原状**。
+               目录只负责"有哪些、平台侧各自挡在哪一层"，状态归 `agentCfg`。
+               🔴 判据「给不给勾选框」= 除 `space_disabled` 之外没有别的阻断，
+               **或者**这行现在就停用着（`isExtOff`）—— 后半句是必需的：
+               本空间停用一个平台侧也装不上的包时，**取消停用是唯一能清掉它的动作**，
+               不给框就等于那个键永远清不掉。 -->
+          <label v-for="r in app.extCatalog" :key="r.key" class="cfg-tool"
+                 :class="{ off: isExtOff(r.key) }" :title="r.key">
+            <input v-if="canToggleExt(r)" type="checkbox" :checked="!isExtOff(r.key)"
+                   @change="toggleExtSkill(r)">
+            <span class="cfg-tool-nm">{{ r.name || r.skill_id }}</span>
+            <!-- 🔴 装不上时**照实说挡在哪一层**，⛔ 不画一个"点了没有任何作用的框"
+                 （`agent/tools.py::space_toggleable` 点名要避免的那一族）。
+                 着色：照 `agent.css` 那条判据「这个标记指向的动作，用户做得到吗」
+                 —— 这几层**全是超管专属** ⇒ 一律 `.cfg-note`（灰、**不染色**），
+                 ⛔ 别用 `.cfg-miss`：那会让人去"处理"一件他处理不了的事。 -->
+            <span v-if="extBlockedOther(r).length" class="cfg-note">
+              装不上：{{ extBlockedText(r) }}
+            </span>
+            <code>{{ r.key }}</code>
+          </label>
         </div>
       </details>
 
@@ -128,59 +194,6 @@
         </div>
       </details>
 
-      <!-- ══ 分组 2b · 外部能力包 ═════════════════════════════════════════
-           🔴 **不是**「技能」组的一部分（B3：技能 = 内置工具）—— 所以另起一组，
-           ⛔ 别往上一组里塞。它也不是「可用能力 / 外部工具」那两屏的副本：
-           那两屏是**平台侧**的建/编面（超管），本组只做**本空间粒度的停用/恢复**（减法）。
-
-           🔴 **数据源是 `app.extCatalog`，⛔ 不是 `app.tools`，也不是 `app.builtinCatalog`。**
-           它与 `builtinCatalog` 同性质（恒定源、**含已停用与平台侧装不上的**）：
-           拿 `tools` 画的失效形态是「停用一个 ⇒ 那行消失 ⇒ **再也没有勾回来的入口**」。
-           ⇒ 后端的完整交代见 `mcp_ext/loader.py::configurable_external`。
-
-           🔴 **`null` / `[]` / 非空 三态**：`null` = 读不到（非 admin 或后端未下发）
-           ⇒ **整组不渲染**（连标题都不给，否则非 admin 会读到"平台一个包都没有"这句假话）。 -->
-      <details v-if="app.extCatalog" class="cfg-grp" open>
-        <summary>
-          外部能力包<span class="cfg-n">{{ extOnCount }}/{{ extTotal }}</span>
-        </summary>
-        <div class="cfg-in">
-          <p class="cfg-lead">
-            平台接入的<strong>第三方能力包</strong>。取消勾选 = <strong>本空间停用</strong>它
-            （只影响本空间，改完自动保存）；恢复就在同一行再勾回来。
-          </p>
-
-          <!-- 「还没拉到」与「确实一个都没有」**必须分开说** —— 同上一组的纪律。 -->
-          <div v-if="!app.extCatalogLoaded" class="cfg-none">正在读取外部能力包清单…</div>
-          <div v-else-if="!app.extCatalog.length" class="cfg-none">
-            平台还没有接入任何外部能力包。
-          </div>
-
-          <!-- 🔴 勾选态读 **`agentCfg.disabledSkills`（本地乐观值）**，
-               ⛔ 不是 `r.space_disabled`（目录快照）—— 用后者点一下会**弹回原状**。
-               目录只负责"有哪些、平台侧各自挡在哪一层"，状态归 `agentCfg`。
-               🔴 判据「给不给勾选框」= 除 `space_disabled` 之外没有别的阻断，
-               **或者**这行现在就停用着（`isExtOff`）—— 后半句是必需的：
-               本空间停用一个平台侧也装不上的包时，**取消停用是唯一能清掉它的动作**，
-               不给框就等于那个键永远清不掉。 -->
-          <label v-for="r in app.extCatalog" :key="r.key" class="cfg-tool"
-                 :class="{ off: isExtOff(r.key) }" :title="r.key">
-            <input v-if="canToggleExt(r)" type="checkbox" :checked="!isExtOff(r.key)"
-                   @change="toggleExtSkill(r)">
-            <span class="cfg-tool-nm">{{ r.name || r.skill_id }}</span>
-            <!-- 🔴 装不上时**照实说挡在哪一层**，⛔ 不画一个"点了没有任何作用的框"
-                 （`agent/tools.py::space_toggleable` 点名要避免的那一族）。
-                 着色：照 `agent.css` 那条判据「这个标记指向的动作，用户做得到吗」
-                 —— 这几层**全是超管专属** ⇒ 一律 `.cfg-note`（灰、**不染色**），
-                 ⛔ 别用 `.cfg-miss`：那会让人去"处理"一件他处理不了的事。 -->
-            <span v-if="extBlockedOther(r).length" class="cfg-note">
-              装不上：{{ extBlockedText(r) }}
-            </span>
-            <code>{{ r.key }}</code>
-          </label>
-        </div>
-      </details>
-
       <!-- ══ 分组 3 · 知识库 ══════════════════════════════════════════════
            PRD 分组 3。**多选**已拍（B4，上限 5）。 -->
       <details class="cfg-grp" open>
@@ -243,7 +256,10 @@
       </details>
 
       <!-- ══ 分组 4 · 记忆设置 ════════════════════════════════════════════
-           🔴 「轮数」与「持久记忆」**是两个独立维度**（B6），别画成互相依赖。 -->
+           🔴 「轮数」与「持久记忆」**是两个独立维度**（B6），别画成互相依赖。
+           ⚠️ 2026-09-29：界面上那句「持久记忆…本批不做」被用户要求删掉了（提示太长的
+           B 批）⇒ **本组现在只有「轮数」这一个维度**。B6 那条在这里已无处可违反，
+           但真做持久记忆时它仍然成立（别把两者画成滑块的两端）。 -->
       <details class="cfg-grp" open>
         <summary>
           记忆设置<span class="cfg-n">{{ app.agentCfg.contextTurns }} 轮</span>
@@ -274,31 +290,31 @@
                  后端 `context_turns=None`（没表态）与 `=N`（表态了）是两条路，
                  而本批**刻意不做**"恢复跟随默认"的写入口（`None` 的语义是"不动它"）
                  ⇒ 拖过一次之后，平台调默认值就不会再影响本空间。
-                 把这句话省掉 = 用户以为自己只是"试试"，实际是**永久脱离**平台默认。 -->
+                 把这句话省掉 = 用户以为自己只是"试试"，实际是**永久脱离**平台默认。
+                 🆕 2026-09-29 压短（用户「提示内容太多太长」），⛔ **单向门那半句没删** ——
+                 省掉的只是"要跟平台一致就手动拖到那个数"：那是对**动作**的解释，
+                 而"没有改回入口"这半句已经足够让他不去白找按钮。
+                 🔴 同批删掉的两条见下面 `turnsDraft === 0` 那条注释的末尾（别再加回来）。 -->
             <p class="cfg-note">
               <template v-if="app.agentCfg.contextTurnsDefault">
                 本空间<strong>没有单独设置过</strong> ⇒ 现在跟随平台默认（{{ app.agentCfg.contextTurns }} 轮）。
                 一旦拖动，就变成<strong>本空间自己的值</strong>，以后平台改默认不会再跟过来。
               </template>
               <template v-else>
-                这是<strong>本空间自己的值</strong>，不再跟随平台默认
-                （⛔ 目前没有"改回跟随"的入口，要跟平台一致就手动拖到那个数）。
+                本空间自己的值，<strong>不再跟随平台默认</strong>（无"改回跟随"入口）。
               </template>
             </p>
             <!-- `0` 是个**合法且有意义的**值（服务端与前端都刻意不用真值判它），
-                 所以它值得一句自己的话 —— 否则拖到 0 的用户会以为滑块坏了。 -->
-            <p v-if="turnsDraft === 0" class="cfg-note">
-              0 轮 = <strong>不带任何历史</strong>：每次提问模型只看这一问
-              （多轮追问里的"它/那个"就没法指代了）。
-            </p>
-            <p class="cfg-note">
-              轮数越多，每次提问重发的历史越长 ⇒ <strong>输入 token 也越多</strong>。
-              上限 {{ app.agentCfg.contextTurnsMax }} 轮。
-            </p>
-            <p class="cfg-dim">
-              持久记忆（跨会话的抽取 / 召回）是一个<strong>子系统，不是开关</strong>，
-              本批不做，已登记为待办。
-            </p>
+                 所以它值得一句自己的话 —— 否则拖到 0 的用户会以为滑块坏了。
+
+                 🆕 2026-09-29 同批删掉的两条（用户「提示内容太多太长」，⛔ 别再加回来）：
+                 · 「轮数越多…输入 token 也越多。上限 N 轮。」—— 上限滑块自己就到头，
+                   而"轮数多 = 上下文长"是读者已知的常识，不构成一条**会改变动作**的信息
+                   （判据同 `docs/agent-workbench-design.md` 那次"7 行 ⇒ 1 行"的瘦身）。
+                 · 「持久记忆…子系统，不是开关，本批不做，已登记为待办。」—— 界面在解释一个
+                   **不存在**的功能，而"本批不做 / 已登记为待办"是**我们自己的排期语言**，
+                   用户读到只会去问"那什么时候做"。它没有对应的控件、也没有第二个维度
+                   要跟「轮数」区分开（原注释 B6 那句"别画成互相依赖"随之失效）。 -->
           </template>
         </div>
       </details>
@@ -403,8 +419,11 @@ import { labelOf } from '../lib/tool-labels.js'
  *
  * ⚠️ 施工状态：**步 1 骨架 + 步 2 技能启停 + 步 3 知识库多选 + 步 4 提示词与记忆轮数
  * + 步 5 外部能力包**都已落地。
- * 🆕 「外部能力包」编为**分组 2b**（排在「技能」之后）：它**不对应 PRD 的任何编号**，
+ * 🆕 「外部能力包」编为**分组 2b**：它**不对应 PRD 的任何编号**，
  * 编号取 2b 是为了不动既有那几处「分组 N」注释。
+ * 🆕 **2026-09-29 位置变过一次**：用户拍板「对话中是否启用」在这里选 ⇒ 本组从第 3 位
+ * 上提到第 2 位（提示词之后、技能之前）。⇒ **编号与位置从此不一致**，这是有意的：
+ * 判据是模板里 `cfg-grp` 的**出现顺序**，⛔ 别按编号数位次、也别为对齐去改编号。
  *
  * 🔴 步 4 的两组各有一条**「读不到」与「确实是空/默认」必须分开说**的纪律：
  * 提示词读不到时**不许画输入框**（那等于告诉用户"你的提示词是空的"——假结论，

@@ -61,7 +61,7 @@ def _harness(monkeypatch):
 
     h = _Harness()
 
-    async def _fake_discover(server):
+    async def _fake_discover(server, **kw):
         h.discovered.append(server["id"])
         if server["id"] == "broken":
             raise RuntimeError("simulated connect failure")

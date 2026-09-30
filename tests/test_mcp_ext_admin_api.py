@@ -47,7 +47,7 @@ def _fake_discovery(monkeypatch):
     """
     calls: list[str] = []
 
-    async def _fake(server):
+    async def _fake(server, **kw):
         calls.append(server["id"])
         if server["id"] == "broken":
             raise RuntimeError("simulated connect failure")
@@ -250,7 +250,7 @@ def test_warm_is_bounded_and_never_hangs_the_save(sa_client, monkeypatch):
     """
     import asyncio as _a
 
-    async def _hang(server):
+    async def _hang(server, **kw):
         await _a.sleep(3)
         return ([], 1.0)
 
@@ -292,6 +292,46 @@ def test_probe_returns_the_input_schema(sa_client):
         "type": "object", "properties": {"text": {"type": "string"}}}
     # 形状统一：**每一个**工具都带这个键（前端不必判键存在）
     assert all("input_schema" in t for t in body["tools"])
+
+
+def _probe_with_tools(sa_client, tools: dict) -> dict:
+    r = sa_client.post("/api/v1/admin/mcp-ext/probe",
+                       json={"id": "legal", "url": "https://mcp.example.com/mcp",
+                             "tools": tools})
+    assert r.status_code == 200, r.text
+    return next(t for t in r.json()["tools"] if t["name"] == "echo")
+
+
+def test_probe_reason_names_the_gate_that_is_actually_missing(sa_client):
+    """🔴 工具级准入是**两条独立**的闸门，探针的 `reason` 必须各说各的。
+
+    旧文案把两条合成一句「本平台未启用该工具（需勾选启用并声明数据出境口径）」：
+    管理员**已经勾上启用**、只是没选口径，读到的仍是"需勾选启用" ⇒ 反复去点那个
+    本来就勾好的框，查不出来。`_tool_blockers` 的 docstring 逐字写着「拆成两条而不是
+    一句话……修法完全不同」，探针是**唯一**把这个区分丢掉的地方（`crawl` 侧 v0.74
+    同一条教训：一次报全 + 给证据）。
+
+    变异：把 `loader.probe` 里那句 `_TOOL_BLOCK_TEXT.get(b, b)` 换回原来那串硬编码 ⇒ 变红。
+    """
+    # ① 勾了启用、没表态口径 ⇒ 只许说口径那一档
+    only_egress = _probe_with_tools(sa_client, {"echo": {"enabled": True}})
+    assert only_egress["eligible"] is False
+    assert "数据出境口径" in only_egress["reason"], only_egress["reason"]
+    assert "未启用该工具" not in only_egress["reason"], \
+        f"已经勾了启用，却说「未启用该工具」：{only_egress['reason']}"
+
+    # ② 反过来：表态了口径、没勾启用 ⇒ 只许说启用那一档（同一条判据的另一半）
+    only_toggle = _probe_with_tools(sa_client, {"echo": {"enabled": False,
+                                                         "data_egress": "none"}})
+    assert only_toggle["eligible"] is False
+    assert "未启用该工具" in only_toggle["reason"], only_toggle["reason"]
+    assert "数据出境口径" not in only_toggle["reason"], \
+        f"已经表态了口径，却说缺口径：{only_toggle['reason']}"
+
+    # ③ 两条都齐 ⇒ 没有任何理由（`eligible` 与 `reason` 必须同进同退）
+    ok = _probe_with_tools(sa_client, {"echo": {"enabled": True, "data_egress": "none"}})
+    assert ok["eligible"] is True
+    assert ok["reason"] is None, ok["reason"]
 
 
 # ═══════════════════════════════════════════════════════════
@@ -413,3 +453,155 @@ def test_probe_is_audited_too(sa_client):
                    json={"id": "legal", "url": "http://10.0.0.5/mcp", "tools": {}})
     entries = list_audit_logs(limit=200, action="检测外部工具服务")
     assert entries and "legal" in entries[0]["detail"]
+
+
+# ═══════════════════════════════════════════════════════════
+# 5. 🆕 STDIO 传输（2026-09-30）：两个管理入口按传输分岔
+# ═══════════════════════════════════════════════════════════
+
+def _stdio_payload(**over):
+    srv = {"id": "loc", "transport": "stdio", "command": "npx",
+           "args": ["-y", "@modelcontextprotocol/server-everything"], "cwd": "",
+           "env": {"OCTOEVER_TOKEN": "t0k3n"}, "enabled": True, "tools": {}}
+    srv.update(over)
+    return _payload(servers=[srv])
+
+
+def _capture_discovery(monkeypatch) -> dict:
+    """抓住**拨号那一刻**的 server 字典（`_fake_discovery` 只记 id，不够用）。"""
+    seen: dict = {}
+
+    async def _cap(server, **kw):
+        seen.clear()
+        seen.update(server)
+        return ([{"name": "echo", "description": "回声", "readonly": True,
+                  "schema": {"type": "object"}}], float(loader._DEFAULT_TTL))
+
+    monkeypatch.setattr(loader, "_discover_once", _cap)
+    return seen
+
+
+def test_probe_reports_transport_and_args_but_never_env_values(sa_client, monkeypatch):
+    """🔴 **探针不能成为绕开 `GET` 脱敏的那条路**：stdio 只回环境变量的**名字**。
+
+    `command` / `args` 要照原样回（它们不落库，且这是排查"我配的 argv 到底是什么"
+    的唯一手段）—— 但 `env` 的值一个字符都不许出现在响应里。
+    变异：把 `_probe_transport_info` 的 `env_names` 改成回 `env` ⇒ 红。
+    """
+    cs.save_config(_stdio_payload())
+    _capture_discovery(monkeypatch)
+
+    r = sa_client.post("/api/v1/admin/mcp-ext/probe", json={
+        "id": "loc", "transport": "stdio", "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-everything"], "cwd": "", "tools": {}})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is True, body
+    assert body["transport"] == "stdio"
+    assert body["stdio"] == {
+        "command": "npx", "cwd": "",
+        "args": ["-y", "@modelcontextprotocol/server-everything"],
+        "env_names": ["OCTOEVER_TOKEN"],
+    }
+    assert "t0k3n" not in r.text, "探针把环境变量的**值**回显出来了"
+
+
+def test_probe_stdio_falls_back_to_the_stored_env(sa_client, monkeypatch):
+    """草稿没带凭据 ⇒ 用库里那份解密后的（**值真的走到了拨号那一步**）。
+
+    只断言"响应里有名字"是不够的：一个**什么都不回落**的实现照样能让名字出现
+    （名字是从草稿算的）。判据是拨号那一刻 `server` 里带的 env。
+    症状（若丢了这条）：stdio 工具在管理面看着齐全，一到问答就报 401。
+    """
+    cs.save_config(_stdio_payload())
+    seen = _capture_discovery(monkeypatch)
+
+    sa_client.post("/api/v1/admin/mcp-ext/probe", json={
+        "id": "loc", "transport": "stdio", "command": "npx", "args": [], "tools": {}})
+    assert seen.get("env") == {"OCTOEVER_TOKEN": "t0k3n"}, seen.get("env")
+
+
+def test_probe_masked_env_is_treated_as_not_given(sa_client, monkeypatch):
+    """🔴 前端把 `GET` 的掩码原样回传时，**掩码不是凭据**。
+
+    不认这一条的话，「检测」会拿着 `********` 去拨号 —— 远端回 401，
+    管理员看到"认证失败"而配置其实是对的（查不出来的那种错）。
+    （http 的 `headers` 走的是同一条判据，历史行为一并被这条钉住。）
+    """
+    cs.save_config(_stdio_payload())
+    seen = _capture_discovery(monkeypatch)
+
+    sa_client.post("/api/v1/admin/mcp-ext/probe", json={
+        "id": "loc", "transport": "stdio", "command": "npx", "args": [], "tools": {},
+        "env": {"OCTOEVER_TOKEN": cs._MASK}})
+    assert seen.get("env") == {"OCTOEVER_TOKEN": "t0k3n"}, seen.get("env")
+
+
+def test_probe_without_transport_falls_back_to_the_stored_one(sa_client, monkeypatch):
+    """🔴 草稿没带 `transport` ⇒ 回落库里的，**不许**判成 http。
+
+    判成 http 的后果不是"报一句错"那么轻：stdio 服务的 `url` 按定义是空串 ⇒
+    报「缺少外部服务地址」，而那一格在界面上**根本不存在** —— 管理员无处可改。
+    """
+    cs.save_config(_stdio_payload())
+    seen = _capture_discovery(monkeypatch)
+
+    r = sa_client.post("/api/v1/admin/mcp-ext/probe",
+                       json={"id": "loc", "url": "", "command": "npx", "tools": {}})
+    assert r.status_code == 200, r.text
+    assert r.json()["transport"] == "stdio"
+    assert seen.get("transport") == "stdio"
+
+
+def test_probe_stdio_without_command_is_a_400(sa_client):
+    """stdio 缺启动命令 ⇒ 400 人话（与 http 缺地址那条对称）。"""
+    r = sa_client.post("/api/v1/admin/mcp-ext/probe",
+                       json={"id": "loc", "transport": "stdio", "url": "", "tools": {}})
+    assert r.status_code == 400
+    assert "启动命令" in r.json()["detail"]
+
+
+def test_probe_failure_exits_carry_the_same_shape(sa_client):
+    """🔴 **四个出口形状统一**：连形状都没走到的那三个出口也要带 `transport`/`stdio`。
+
+    前端按 `d.transport === 'stdio'` 渲染那一块 ⇒ 缺键的出口会让界面在**失败时**
+    表现成另一副样子（而失败正是它最该说清楚的时候）。
+    """
+    # 失败出口之一：凭据解密失败（`crypt_failed`）—— 形状必须在**它**身上也齐。
+    # ⚠️ 刻意不用"地址不合法"来造这个失败：stdio 的 `_url_gate` 本来就**跳过**地址判定
+    # （它没有"我们要拨的地址"这一说），拿它当失败源会写出一条假用例。
+    r = sa_client.post("/api/v1/admin/mcp-ext/probe",
+                       json={"id": "loc", "transport": "stdio", "command": "npx",
+                             "crypt_failed": True, "tools": {}})
+    body = r.json()
+    assert body["ok"] is False, body
+    assert body["transport"] == "stdio" and body["stdio"]["command"] == "npx"
+
+    r2 = sa_client.post("/api/v1/admin/mcp-ext/probe",
+                        json={"id": "legal", "url": "https://mcp.example.com/mcp"})
+    assert r2.json()["transport"] == "http" and r2.json()["stdio"] is None
+
+
+def test_skill_test_stdio_without_command_is_a_400(sa_client):
+    """试跑与探针**共用**那一份连接字段判据（各写一遍的漂移形态是
+    "探针连得上、试跑连不上"，而两屏是同一个流程里点的）。"""
+    r = sa_client.post("/api/v1/admin/mcp-ext/skills/test", json={
+        "server": {"id": "loc", "transport": "stdio", "url": ""},
+        "skill": {"id": "s1", "tool": "echo"}})
+    assert r.status_code == 400
+    assert "启动命令" in r.json()["detail"]
+
+
+def test_audit_records_the_transport_per_server(sa_client):
+    """🔴 审计要记**传输类型**：它决定"这次改的是不是一个会在本机起子进程的口子"。
+    ⛔ 但 `command` / `args` **一个字都不许进审计**（`args` 里可能有 token）。"""
+    from octoever.utils.audit_log import list_audit_logs
+
+    sa_client.put("/api/v1/admin/mcp-ext", json=_payload(servers=[
+        {"id": "legal", "url": "https://mcp.example.com/mcp", "enabled": True, "tools": {}},
+        {"id": "loc", "transport": "stdio", "command": "npx",
+         "args": ["-y", "--token=secr3t-argv"], "enabled": True, "tools": {}},
+    ]))
+    e = list_audit_logs(limit=200, action="修改外部工具配置")[0]
+    assert "loc(stdio)" in e["detail"] and "legal(http)" in e["detail"], e["detail"]
+    assert "secr3t-argv" not in e["detail"], "审计里带了命令行参数"

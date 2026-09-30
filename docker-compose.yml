@@ -7,6 +7,14 @@ services:
         #   ENABLE_PLAYWRIGHT=1 docker compose build octoever && docker compose up -d
         # 生效（首次构建下载 chromium ~150MB + 系统库）。之后日常代码改动仍 git pull + restart。
         ENABLE_PLAYWRIGHT: ${ENABLE_PLAYWRIGHT:-0}
+        # STDIO MCP 的运行时（node 20 + npm/npx，从该镜像多阶段 COPY 进来）
+        # 🔴 理由同上一行：两个 service 同镜像名，**必须传同一个值**，
+        #    否则后构建的那个把同名镜像覆盖掉（内容不一致，且没有任何报错）。
+        NODE_IMAGE: ${NODE_IMAGE:-node:20-bookworm-slim}
+        # 同上，bun/bunx 也从一个官方镜像 COPY 进来（白名单里有它俩）。🔴 同样两个 service
+        # 必须同值（否则同名镜像互相覆盖）。⚠️ 只 COPY 一个二进制 ⇒ 来源基底的新旧不影响
+        # 运行（glibc 下限 2.26 ≪ bookworm 的 2.36），详见 Dockerfile 那段注释。
+        BUN_IMAGE: ${BUN_IMAGE:-oven/bun:1-debian}
     image: octoever:latest
     container_name: octoever
     ports:
@@ -21,6 +29,10 @@ services:
       # HuggingFace 国内镜像 + 模型缓存持久化
       - HF_ENDPOINT=https://hf-mirror.com
       - HF_HOME=/app/data/huggingface
+      # ⚠️ stdio 外部工具的子进程**看不到本块任何一行**：SDK 把它的环境裁剪成
+      #    HOME/PATH/USER 等固定的 6 个（`mcp_ext/loader._stdio_params`）。要给 npx/uvx/bunx
+      #    钉镜像源或持久 HOME，唯一通道是 `.env` 的 `MCP_EXT_STDIO_ENV`（出厂值见 .env.example）。
+      #    也因此**别把镜像源写成 Dockerfile 的 ENV** —— 同样到不了子进程。
       - RERANKER_SERVICE_URL=http://reranker:8002
       # Redis 仅容器内部访问（compose 内置 redis 服务）；本地非 Docker 跑留 .env 默认 127.0.0.1 地址
       - REDIS_URL=redis://redis:6379/0
@@ -77,9 +89,12 @@ services:
     build:
       context: .
       args:
-        # 与 octoever 同镜像名同 Dockerfile —— 传同一 arg 保证两服务镜像内容一致（chromium 对
-        # reranker 无用但不可分镜像，仅占磁盘；不要在此给不同值，否则同名镜像互相覆盖）。
+        # 与 octoever 同镜像名同 Dockerfile —— 传同一 arg 保证两服务镜像内容一致（chromium 与
+        # node/npm/bun 对 reranker 无用但**不可分镜像**，仅占磁盘；不要在此给不同值，
+        # 否则同名镜像互相覆盖）。
         ENABLE_PLAYWRIGHT: ${ENABLE_PLAYWRIGHT:-0}
+        NODE_IMAGE: ${NODE_IMAGE:-node:20-bookworm-slim}
+        BUN_IMAGE: ${BUN_IMAGE:-oven/bun:1-debian}
     image: octoever:latest
     container_name: octoever-reranker
     ports:

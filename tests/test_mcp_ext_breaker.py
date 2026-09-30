@@ -118,6 +118,101 @@ def test_business_error_is_not_an_exception_at_all():
     assert errors.is_transient(RuntimeError("远端返回了业务错误")) is False
 
 
+# ══ A2. `BaseExceptionGroup` 必须剥到叶 ════════════════════════════════
+# 🔴 **为什么这一节是非有不可的**：`mcp.client.streamable_http` 用
+# `anyio.create_task_group()` 包着 `post_writer` ⇒ **任何**叶异常到达这里时都被裹成
+# `BaseExceptionGroup("unhandled errors in a TaskGroup", [叶])`。而 `is_transient` /
+# `_describe` 的判据全是**按类型**的 ⇒ 不解包的话：连不上的 HTTP 服务**永远不跳闸**
+# （熔断静默失效，正确性问题），日志与 `status.last_error` 只留一句 TaskGroup（排查无门）。
+# ⚠️ 这一节的每一条都对应一个真实现场：日志里 `server=fake 发现失败:
+# unhandled errors in a TaskGroup (1 sub-exception)` 就是它没解包时的样子。
+
+
+def _group(*inner: BaseException) -> BaseExceptionGroup:
+    """SDK 那个形状的组：消息逐字照抄 `anyio` 的。"""
+    return BaseExceptionGroup("unhandled errors in a TaskGroup", list(inner))
+
+
+def test_exception_group_unwraps_to_the_leaf():
+    """`describe_exception` 说的是**叶**的死因，不是 "TaskGroup"。"""
+
+    class ConnectError(Exception):
+        pass
+
+    msg = errors.describe_exception(_group(ConnectError("connection refused")), "t")
+    assert "连不上" in msg, msg
+    assert "TaskGroup" not in msg, f"组没被剥开，死因被埋了：{msg}"
+
+
+def test_connect_error_inside_a_group_is_transient():
+    """🔴 **熔断计数那条**：组里裹着 ConnectError ⇒ 仍然算暂时性故障。
+
+    变异：把 `is_transient` 里的 `exc = root_cause(exc)` 删掉 ⇒ 本用例变红
+    （`type(exc).__name__ == "BaseExceptionGroup"` ⇒ 落到末尾兜底 `False`），
+    真实后果是**HTTP 死站永远不跳闸**：用户每次问答都白等满 30s 超时。
+    """
+
+    class ConnectError(Exception):
+        pass
+
+    assert errors.is_transient(_group(ConnectError("connection refused"))) is True
+
+
+def test_http_5xx_inside_a_group_is_transient():
+    class _Resp:
+        status_code = 503
+
+    class _Err(Exception):
+        response = _Resp()
+
+    assert errors.is_transient(_group(_Err())) is True
+
+
+def test_auth_reject_inside_a_group_is_not_transient():
+    """🔴 解包**不许软化"确定性"那一半**：401/403 裹进组里也照样不计熔断。
+
+    （凭据过期的配置错误若被计进熔断，会把管理员的排查方向从自己的凭据
+    指向第三方的日志 —— 那正是 `_describe` 里"不归因"注释要避免的事。）
+    """
+
+    class _Resp:
+        status_code = 403
+
+    class _Err(Exception):
+        response = _Resp()
+
+    assert errors.is_transient(_group(_Err())) is False
+
+
+def test_response_too_large_inside_a_group_is_not_transient():
+    """自有闸门（我们自己的上限）裹进组里也不许变成"暂时性"。"""
+    assert errors.is_transient(_group(errors.ResponseTooLarge(1024))) is False
+
+
+def test_nested_groups_unwrap():
+    """组可以套组（`anyio` 的 TaskGroup 里再起 TaskGroup）⇒ 要一直剥到叶。"""
+
+    class ConnectError(Exception):
+        pass
+
+    deep = _group(_group(_group(ConnectError("connection refused"))))
+    assert errors.is_transient(deep) is True
+    assert "连不上" in errors.describe_exception(deep, "t")
+
+
+def test_root_cause_is_identity_for_a_plain_exception():
+    """正对照：非组是**恒等** —— 上面那几条绿的证据是"组被剥开了"，不是"全都变了"。
+
+    ⚠️ 空组**构造不出来**（`BaseExceptionGroup(msg, [])` 直接 `ValueError`），
+    所以 `root_cause` 里那半句 `not cur.exceptions` 是防御性的、不可达 —— 留着是
+    因为它同时挡住"某个子类自称是组却没有 `exceptions`"。
+    """
+    err = ValueError("坏配置")
+    assert errors.root_cause(err) is err
+    t = TimeoutError("read timed out")
+    assert errors.root_cause(t) is t
+
+
 # ══ B. 阈值 / 半开 / 复位 ═════════════════════════════════════════════
 
 def test_trips_after_consecutive_failures(monkeypatch):

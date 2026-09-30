@@ -40,8 +40,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import os
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -143,6 +148,157 @@ def build_client(server: dict) -> httpx2.AsyncClient:
     )
 
 
+def _transport_of(server: dict) -> str:
+    """这条服务用哪种传输。**缺键 ⇒ `"http"`**（⛔ 绝不"缺键 ⇒ stdio"）。
+
+    ⚠️ 这是**第二个**判这个键的地方（第一处是 `config_store._norm_server`）：那边管
+    "库里的值能不能用"（不认识就丢整条），这边管"运行时按哪条路装配"（不认识当 http）。
+    两处都判是**故意**的 —— 少了这边，一个直调 `external_specs`（不经 `_norm_server`）
+    的调用方喂进来的裸 dict 会让每条服务都走 stdio 分支。
+    """
+    t = server.get("transport")
+    return t if t in config_store.TRANSPORTS else "http"
+
+
+def _url_gate(server: dict, allowlist) -> str | None:
+    """面 1（SSRF 闸门）的**唯一**收口。返回拒绝理由；通过 ⇒ `None`。
+
+    🔴 **stdio 一律跳过**（直接返回 `None`）。这不是"放宽闸门"，是**这道闸门回答的
+    问题对 stdio 不成立**：`check_url` 判的是「**我们**能不能拨这个地址」，而 stdio
+    条目的 `url` 恒为空串 ⇒ `check_url("")` 会返回「地址为空」，于是**每一次调用都被拦**，
+    而且是"安全策略拒绝"这种吓人的说法。
+
+    子进程**自己**的出站因此**没有闸门**（它看不见 `is_internal_host` 的白名单）
+    —— 这是本批**有意接受、并已记账**的缺口（见设计稿缺口清单第 1 条），
+    缓解手段是部署侧网络策略。
+    ⚠️ 但**入参**那道 `url_fields` pre_check **照旧生效**（它在 `external_specs`
+    装配期编译进 `ToolSpec`，与 `server["url"]` 无关）：一个 stdio server 完全可能
+    代打内网 HTTP，那正是"模型给的参数指向哪里"该管的事。
+    """
+    if _transport_of(server) == "stdio":
+        return None
+    return guard.check_url(server.get("url") or "", allowlist)
+
+
+def _stdio_params(server: dict):
+    """把一条 stdio 服务翻成 SDK 的 `StdioServerParameters`。
+
+    ## 🔴 环境变量裁剪（本批最重要的一条控制）
+
+    SDK 内部做的是 `get_default_environment() | (server.env or {})`：POSIX 上那份
+    默认表**只有** `HOME / LOGNAME / PATH / SHELL / TERM / USER`，`os.environ`
+    **一个字都不进**。这条必须维持 —— 平台自己的 `.env` 里有 `DATABASE_URL`、
+    `JWT_SECRET`、`OPENAI_API_KEY`、`SMTP_PASSWORD`，而本仓今天**所有**其它运行期
+    子进程（爬虫的 playwright 等）都是继承整份 `os.environ` 的。
+    子进程最终能看到的 = SDK 那 6 个 ∪ 平台默认（`mcp_ext_stdio_env`）
+    ∪ 管理员在界面上声明的那些。
+    ⛔ **永远不要**把 `os.environ` 合并进来"顺手补个 PATH"：PATH SDK 已经给了。
+
+    ## 🔴 HOME 必须由我们注入（踩过形状的坑）
+
+    镜像里 `useradd octoever` **没有 `-m`**（见 Dockerfile）⇒ `USER octoever` 之后
+    `HOME` 指向一个不存在/不可写的路径，`npx`/`uvx` 连缓存都建不了，报错长得
+    **像网络故障**（`npm ERR! code EACCES` / `ENOENT`，而管理员会去查镜像源）。
+    SDK 的默认 HOME 是从 `os.environ` 抄的 ⇒ 容器里多半就是那个坏值。这里覆盖成
+    `mcp_ext_stdio_env` 里若给了就用它、否则 `<tempdir>/octoever-mcp-home`，并顺手建出来。
+    ⛔ **不在 Dockerfile 里设全局 `ENV HOME`**：那会连带把 HF / sentence-transformers
+    的模型缓存目录一起搬走（embedding 模型会重新下载 2GB）。
+    """
+    from mcp import StdioServerParameters
+
+    env: dict[str, str] = {}
+    for k, v in (getattr(settings, "mcp_ext_stdio_env", None) or {}).items():
+        if isinstance(k, str) and isinstance(v, str):
+            env[k] = v
+    home = env.get("HOME") or os.path.join(tempfile.gettempdir(), "octoever-mcp-home")
+    if not os.path.isdir(home):
+        try:
+            os.makedirs(home, exist_ok=True)
+        # ⛔ 这里**故意不加** noqa 抑制：BLE001 只管裸 `except Exception`，
+        # 挂到 `except OSError` 上就是一条 unused noqa（RUF100 会拦 CI）。
+        except OSError as e:  # 建不出来让子进程自己报错（信息更准）
+            logger.warning(f"[mcp_ext] 建 stdio 子进程的 HOME 失败（{home}）: {e}")
+    env["HOME"] = home
+    # 管理员声明的那些**最后**合并 ⇒ 它们能覆盖平台默认（含 HOME）。
+    env.update({k: v for k, v in (server.get("env") or {}).items()
+                if isinstance(k, str) and isinstance(v, str)})
+    cwd = str(server.get("cwd") or "").strip() or None
+    return StdioServerParameters(
+        command=server["command"],
+        args=list(server.get("args") or []),
+        env=env,
+        cwd=cwd,
+    )
+
+
+@contextlib.asynccontextmanager
+async def _transport(server: dict, *, errlog=subprocess.DEVNULL):
+    """两种传输的**唯一装配点**。yield `(read, write)`，drop-in 给 `ClientSession`。
+
+    ## 🔴 三个 `from mcp... import` 必须留在**函数体内**
+
+    现有测试靠 `monkeypatch.setattr` 打桩**源模块的属性**
+    （`mcp.client.stdio.stdio_client`、`mcp.client.streamable_http.streamable_http_client`）
+    来伪造传输 —— 因为这里晚绑定，打桩才生效。提到模块顶层 = 打桩**静默失效**
+    ⇒ 上百条用例真的去拨号 / 真去起子进程，而失败看起来像环境问题
+    （"全绿但全假"的经典形态，见 `tests/test_mcp_ext_bulkhead.py` 的 `_install`）。
+
+    ⚠️ `errlog` 默认丢进 `DEVNULL`：子进程 stderr 是**不可信文本**（会灌日志、
+    能伪造平台格式的日志行、也可能吐出它自己那份 env）。生产路径丢弃是唯一可行的缓解；
+    管理面那两条路（`probe` / `run_skill_once`）**特意**改成 `sys.stderr`，
+    因为 stdio 的失败十有八九就写在子进程 stderr 里（`npm ERR!`、`MODULE_NOT_FOUND`）。
+    ⛔ **绝不要把 stderr 收进 probe 的响应体** —— 那等于把不可信文本送进 SPA、再被粘进对话。
+    """
+    if _transport_of(server) == "stdio":
+        from mcp.client.stdio import stdio_client
+
+        async with stdio_client(_stdio_params(server), errlog=errlog) as (read, write):
+            yield read, write
+        return
+    from mcp.client.streamable_http import streamable_http_client
+
+    # ⚠️ 自己传了 http_client ⇒ **SDK 不管它的生命周期**，所以必须在同一个 `with`
+    # 里带着它（写成两个嵌套 `async with` 语义相同，只是会多一条 SIM117）。
+    async with build_client(server) as client, \
+            streamable_http_client(server["url"], http_client=client) as (read, write):
+        yield read, write
+
+
+def _cap_stdio_result(res) -> None:
+    """stdio 侧的出站体积闸门：超上限 ⇒ `errors.ResponseTooLarge`。
+
+    🔴 **与 HTTP 那条 `_CappedTransport` 有语义差，必须说清**：HTTP 那条是在
+    **读的过程中**断的（500 MB 的 body 永远不会落地）；这里只能在 SDK **已经解析完
+    整行之后**才判 ⇒ 一个恶意/坏掉的服务端仍然能把内存顶到 SDK 缓冲那么大。
+    它保护的是**模型上下文与成本**，不是进程内存。真正"在途"的上限要插进 SDK 的读流
+    （本批不做，见设计稿缺口清单第 2 条）。
+
+    ⚠️ 判据与 `_format_result` **取同一批字段**（text 块 + `structured_content`），
+    否则会出现"算进上限的东西不给模型、给模型的东西不算进上限"。
+
+    🔴 调用点必须在内层 `try` 里、**紧跟 `call_tool`**：放进 `_format_result` 是不行的
+    —— 那在 `except BaseException` 之外、`breaker.mark_success` **之后** ⇒ 一次被拒的
+    调用会被记成成功、模型还会看到裸异常而不是人话。
+    """
+    cap = max(1024, int(settings.mcp_ext_output_max_bytes))
+    n = 0
+    structured = getattr(res, "structured_content", None)
+    if structured is not None:
+        try:
+            n += len(json.dumps(structured, ensure_ascii=False).encode("utf-8"))
+        except (TypeError, ValueError):
+            pass
+    for block in (getattr(res, "content", None) or []):
+        if getattr(block, "type", None) == "text":
+            text = getattr(block, "text", None)
+            if isinstance(text, str):
+                n += len(text.encode("utf-8"))
+    # 循环里不做提前退出：字节**已经在内存里了**，早退省不下任何东西
+    # （这正是上面那条语义差的具体样子，别把这里改成像 HTTP 那样的"边读边断"）。
+    if n > cap:
+        raise errors.ResponseTooLarge(cap)
+
+
 async def _negotiate(session) -> None:
     """版本协商：优先用 SDK 的自动探测，**拿不到就回落到 `initialize()`**。
 
@@ -161,25 +317,28 @@ async def _negotiate(session) -> None:
     await negotiate_auto(session)
 
 
-async def _discover_once(server: dict) -> tuple[list[dict], float]:
-    """连一次、列一次工具。返回 `(适配后的工具表, TTL 秒)`。**异常原样上抛**。"""
-    from mcp.client.session import ClientSession
-    from mcp.client.streamable_http import streamable_http_client
+async def _discover_once(server: dict, *, errlog=subprocess.DEVNULL) -> tuple[list[dict], float]:
+    """连一次、列一次工具。返回 `(适配后的工具表, TTL 秒)`。**异常原样上抛**。
 
-    url = server["url"]
-    async with build_client(server) as client:
-        # ⚠️ 自己传了 http_client ⇒ **SDK 不管它的生命周期**，这里必须自己 with 进来。
-        async with streamable_http_client(url, http_client=client) as (read, write):
-            async with ClientSession(
-                read, write,
-                read_timeout_seconds=float(settings.mcp_ext_read_timeout),
-                # 🔴 能力一律不声明：`session.py` 是「不传回调 ⇒ 不声明 capability」。
-                # 于是第三方**无法**让我们的模型去执行它的提示词（sampling 关掉）、
-                # 也**无法**弹窗问我们的用户（elicitation 关掉）。
-                # ⇒ "回调凭证"这套东西根本不需要设计（设计稿 D8）。
-            ) as session:
-                await _negotiate(session)
-                result = await session.list_tools()
+    `errlog` 只对 stdio 有意义（HTTP 那个子进程根本不存在）：默认丢 DEVNULL
+    （生产路径），管理面探针传 `sys.stderr`。
+    ⚠️ 测试里那 8 处假 `_discover_once` 的形参**必须是 `(server, **kw)`** ——
+    只写 `(server)` 的话探针路径会 TypeError，而它被 `probe` 的 `except Exception`
+    吞成"探针失败"，看起来像第三方服务的问题。
+    """
+    from mcp.client.session import ClientSession
+
+    async with _transport(server, errlog=errlog) as (read, write):
+        async with ClientSession(
+            read, write,
+            read_timeout_seconds=float(settings.mcp_ext_read_timeout),
+            # 🔴 能力一律不声明：`session.py` 是「不传回调 ⇒ 不声明 capability」。
+            # 于是第三方**无法**让我们的模型去执行它的提示词（sampling 关掉）、
+            # 也**无法**弹窗问我们的用户（elicitation 关掉）。
+            # ⇒ "回调凭证"这套东西根本不需要设计（设计稿 D8）。
+        ) as session:
+            await _negotiate(session)
+            result = await session.list_tools()
 
     tools = []
     for t in (getattr(result, "tools", None) or []):
@@ -402,6 +561,11 @@ def status(tenant_id: str | None = None) -> dict:
         "servers_ready": ready,
         "discovered": sum(len(e.tools) for e in entries.values()),
         "last_error": next((e.error for e in entries.values() if e.error), ""),
+        # 🆕 STDIO 能力总闸的**现状**（只读，不触发任何 I/O）。
+        # 为什么值得一个键：总闸关掉时，库里那些 stdio 条目会被 `_norm_server` **整条丢掉**
+        # ⇒ 界面上"我配的服务不见了"，而 `servers_configured` 只会小一个数
+        # （没有任何东西能解释它为什么小）。这一位就是那句解释。
+        "stdio_enabled": config_store.stdio_enabled(),
     }
     # ---- P1：跳闸与用量现状（装配层与 `empty_toolset_reason` 共用这几个键）----
     # ⚠️ 全部包在 try 里：这是"解释现状"用的，它自己失败不该让 status() 抛
@@ -455,9 +619,12 @@ async def refresh(server_ids: list[str] | None = None) -> dict[str, str]:
             if s.get("crypt_failed"):
                 # 🔴 fail-closed：凭据解不开 ⇒ 不装配（不是当空头继续）。
                 raise RuntimeError("凭据解密失败（换过 jwt_secret？），已拒绝连接")
-            reason = guard.check_url(s["url"], cfg["internal_host_allowlist"])
+            # 🆕 stdio 走 `_url_gate` 直接放行（没有我们拨号的地址）。
+            reason = _url_gate(s, cfg["internal_host_allowlist"])
             if reason:
                 raise RuntimeError(reason)
+            # ⚠️ stdio 的发现**会真的起一次子进程**（每次调用现起现停）。
+            # 这条路径由管理面 PUT 触发（有界 await 一次），不在问答热路径上。
             tools, ttl = await _discover_once(s)
             with _lock:
                 _CACHE[s["id"]] = _Entry(tools=tools, expire_at=time.monotonic() + ttl)
@@ -465,7 +632,10 @@ async def refresh(server_ids: list[str] | None = None) -> dict[str, str]:
             continue
         except Exception as e:  # noqa: BLE001 —— 发现失败只是"这个 server 不可用"
             err = errors.describe_exception(e, f"（连接 {s['id']}）")
-            logger.warning(f"[mcp_ext] server={s['id']} 发现失败: {e}")
+            # 🔴 日志打**叶异常**，不是 `{e}`：HTTP 走 SDK 的 TaskGroup ⇒ `{e}` 只有
+            # "unhandled errors in a TaskGroup (1 sub-exception)"，真正的死因（ConnectError /
+            # 401 / 证书）被埋掉，管理员在这一行上什么都看不到。见 `errors.root_cause`。
+            logger.warning(f"[mcp_ext] server={s['id']} 发现失败: {errors.root_cause(e)}")
         # 🔴 失败 ⇒ **不用陈旧缓存**（工具名/schema 变了之后照旧装配，调用必然失败，
         # 而且失败原因看起来像"工具出错"）。清掉，让它这一轮干脆不挂。
         with _lock:
@@ -520,6 +690,17 @@ def _tool_eligible(tcfg: dict) -> bool:
     要的就是一个是非）。判据本身**只有一份**，别在这里另写一遍 `if`。
     """
     return not _tool_blockers(tcfg)
+
+
+#: `_tool_blockers` 那两个码的**人话**（探针的 `reason` 用）。
+#: 🔴 两条**必须各说各的**：勾了启用的管理员被回一句"需勾选启用"就再也查不下去了 ——
+#: 那正是 `_tool_blockers` 的 docstring 要防的事（`crawl` 侧 v0.74 同一条教训）。
+#: ⚠️ 与前端 `AgentConfigPanel.vue::EXT_BLOCK_TEXT` 不是同一张表：那是**逐能力包**的
+#: 阻断码（含 `orphan`/`space_disabled`…），这里是**裸工具**的准入。别合并。
+_TOOL_BLOCK_TEXT = {
+    "tool_off": "本平台未启用该工具（在本行左侧勾选「启用」）",
+    "egress_unset": "本平台未声明它的数据出境口径（不表态 = 不允许；在本行右侧选一档）",
+}
 
 
 #: 逐能力包的**配置性**阻断码 —— 装配（`external_specs`）与目录（`configurable_external`）
@@ -1045,11 +1226,11 @@ def _make_handler(server: dict, remote_name: str, allowlist, tenant_id: str):
     """
     async def _handler(args: dict, ctx) -> str:
         from mcp.client.session import ClientSession
-        from mcp.client.streamable_http import streamable_http_client
 
         # 🔴 连接前**再查一次**面 1：配置可能在写入之后被绕过 API 直接改库，
         # DNS 也可能已经变了。装配时查过不等于现在安全。
-        reason = guard.check_url(server["url"], allowlist)
+        # 🆕 stdio 走 `_url_gate` 会直接放行（它没有我们拨号的地址，见那个函数的注释）。
+        reason = _url_gate(server, allowlist)
         if reason:
             logger.warning(f"[mcp_ext] 连接前拦截 server={server['id']}: {reason}")
             # 🔴 这一支**在记账区之外**：压根没拨号出去 ⇒ 不计熔断、不计配额。
@@ -1063,7 +1244,10 @@ def _make_handler(server: dict, remote_name: str, allowlist, tenant_id: str):
         #    攒够阈值就把一个完全健康的 server 熔断掉（而熔断波及整个空间）。
         # ⚠️ 它也是**唯一**可能在 `t0` 之前抛的一行，所以 `slot` 一旦绑定，
         #    下面那个 `finally` 必然已经可达（不存在"没拿到名额却要还"的路径）。
-        slot = await bulkhead.acquire(tenant_id)
+        # 🆕 stdio=True ⇒ 再占**第三把**（本机子进程数）—— 32 个并发 node 会把 1.5G
+        #    的容器 OOM 掉，见 `bulkhead._STDIO` 那段。
+        stdio = _transport_of(server) == "stdio"
+        slot = await bulkhead.acquire(tenant_id, stdio=stdio)
 
         sid = server["id"]
         t0 = time.monotonic()
@@ -1073,17 +1257,21 @@ def _make_handler(server: dict, remote_name: str, allowlist, tenant_id: str):
         outcome = "transport_error"
         try:
             try:
-                async with build_client(server) as client:
-                    async with streamable_http_client(server["url"], http_client=client) as (read, write):
-                        async with ClientSession(
-                            read, write,
+                async with _transport(server) as (read, write):
+                    async with ClientSession(
+                        read, write,
+                        read_timeout_seconds=float(settings.mcp_ext_read_timeout),
+                    ) as session:
+                        await _negotiate(session)
+                        res = await session.call_tool(
+                            remote_name, args or {},
                             read_timeout_seconds=float(settings.mcp_ext_read_timeout),
-                        ) as session:
-                            await _negotiate(session)
-                            res = await session.call_tool(
-                                remote_name, args or {},
-                                read_timeout_seconds=float(settings.mcp_ext_read_timeout),
-                            )
+                        )
+                        # 🆕 stdio 分支没有 `_CappedTransport`（那是 httpx 专用的）
+                        # ⇒ 体积闸门要在这里补。🔴 必须在**内层 try 里**、紧跟 call_tool：
+                        # 放到 `_format_result` 那边就跑到记账区外面去了（见函数注释）。
+                        if stdio:
+                            _cap_stdio_result(res)
             except BaseException as e:  # noqa: BLE001 —— 🔴 BaseException：见 docstring 第 1 条
                 # 🆕 阶段 2 暂停旁路：**平台主动中断不是外部服务的故障**。
                 # 🔴 必须排在下面 `is_transient` 之前 —— 那一条认 `CancelledError`
@@ -1222,6 +1410,28 @@ def _format_result(res) -> tuple[str, bool]:
 #  管理面：探针（配完就能看到"到底有哪些工具、为什么不能用"）
 # ═══════════════════════════════════════════════════════════
 
+def _probe_transport_info(server: dict) -> dict:
+    """`probe` 响应里"这次连的是什么"那两格（**四个出口都带**，形状统一）。
+
+    🔴 stdio 只回环境变量的**名字**，绝不回值 —— `GET` 本来就把 `env` 打成掩码，
+    探针不能成为一条绕开它的洗白路径（只给名字足够回答"我声明的那几个到底有没有存上"）。
+    ⚠️ `command` / `args` 照原样回显：它们不落库，且这是排查"我配的 argv 到底是什么"
+    的唯一手段（`admin/mcp_ext_routes.py` 的审计**绝不**记它们 —— `args` 里可能有 token）。
+    """
+    if _transport_of(server) != "stdio":
+        # http 侧刻意不重复回显 url：它本来就在请求体里，且 `GET` 已经给过。
+        return {"transport": "http", "stdio": None}
+    env, cmd, args, cwd = (server.get("env"), server.get("command"),
+                           server.get("args"), server.get("cwd"))
+    return {"transport": "stdio", "stdio": {
+        "command": cmd if isinstance(cmd, str) else "",
+        "args": list(args) if isinstance(args, list) else [],
+        "cwd": cwd if isinstance(cwd, str) else "",
+        "env_names": (sorted(k for k in env if isinstance(k, str))
+                      if isinstance(env, dict) else []),
+    }}
+
+
 async def probe(server: dict) -> dict:
     """连一次并给出**逐个工具的可用性判决**（不回显任何凭据）。
 
@@ -1234,28 +1444,36 @@ async def probe(server: dict) -> dict:
     拿缓存算会让刚修好的孤儿继续显示为孤儿（"我明明刚检测过"）。
     ⚠️ **四个出口都带这个键**（三个失败出口给 `[]`）：形状统一，前端不必判键存在。
     `tools` 数组**一个字不动**（既有探针用例与那一屏的渲染都靠它）。
+    🆕 `transport` / `stdio` 两格同理**四个出口都带**（见 `_probe_transport_info`）。
     """
-    url_reason = guard.check_url(server.get("url") or "", _probe_allowlist(server))
+    shape = _probe_transport_info(server)
+    # 🆕 stdio 走 `_url_gate` 直接放行（没有我们拨号的地址）。
+    url_reason = _url_gate(server, _probe_allowlist(server))
     if url_reason:
-        return {"ok": False, "error": url_reason, "tools": [], "orphans": []}
+        return {"ok": False, "error": url_reason, "tools": [], "orphans": [], **shape}
     if server.get("crypt_failed"):
         return {"ok": False, "error": "凭据解密失败（换过 jwt_secret？）",
-                "tools": [], "orphans": []}
+                "tools": [], "orphans": [], **shape}
     try:
-        tools, ttl = await _discover_once(server)
+        # ⚠️ stdio 这里**特意**把子进程 stderr 放行到 `sys.stderr`：stdio 的失败
+        # 十有八九就写在里面（`npm ERR!` / `MODULE_NOT_FOUND` / `exec format error`），
+        # 而这是超管**主动点**的低频入口。（⛔ 但不进响应体 —— 那会把不可信文本
+        # 送进 SPA、再被粘进对话。见 `_transport` 的注释。）
+        tools, ttl = await _discover_once(server, errlog=sys.stderr)
     except Exception as e:  # noqa: BLE001 —— 探针的失败也要给人看，不是 500
         return {"ok": False, "error": errors.describe_exception(e, server.get("id") or ""),
-                "tools": [], "orphans": []}
+                "tools": [], "orphans": [], **shape}
 
     cfg_tools = server.get("tools") or {}
     out = []
     for t in tools:
         tcfg = cfg_tools.get(t["name"]) or {}
         # ⚠️ 只读**不再是装配条件**（D24）⇒ 它从这里的原因里挪到了 `note`：
-        # 装不装只看 `_tool_eligible`，只读只是给管理员看的提醒。
-        reason = None
-        if not _tool_eligible(tcfg):
-            reason = "本平台未启用该工具（需勾选启用并声明数据出境口径）"
+        # 装不装只看 `_tool_blockers`，只读只是给管理员看的提醒。
+        # 🔴 缺哪条就说哪条（旧文案把两条合成一句"需勾选启用并声明数据出境口径"，
+        # 于是**勾了启用**的管理员照旧读到"需勾选启用"，无从查起）。
+        blockers = _tool_blockers(tcfg)
+        reason = " · ".join(_TOOL_BLOCK_TEXT.get(b, b) for b in blockers) or None
         out.append({
             "name": t["name"],
             "description": t["description"],
@@ -1281,7 +1499,7 @@ async def probe(server: dict) -> dict:
     orphans = [{"skill_id": sk["id"], "remote_tool": sk["tool"]}
                for sk in config_store.skills_of(server) if sk["tool"] not in known]
     return {"ok": True, "error": "", "tools": out, "orphans": orphans,
-            "ttl_seconds": int(ttl)}
+            "ttl_seconds": int(ttl), **shape}
 
 
 # ═══════════════════════════════════════════════════════════
@@ -1330,7 +1548,7 @@ async def run_skill_once(server: dict, skill: dict, args: dict | None = None,
 
     | 段 | 生产 `_handler` | 试跑 | 为什么 |
     |---|---|---|---|
-    | SSRF 闸门 `guard.check_url` | ✅ | ✅ **真跑** | 是"这个配置对不对"的一部分 |
+    | SSRF 闸门（`_url_gate`） | ✅ | ✅ **真跑** | 是"这个配置对不对"的一部分（⚠️ stdio 两边都**跳过** —— 没有我们拨号的地址） |
     | 入参规矩 `guard.make_pre_check` | ✅ | ✅ **真跑** | 同上（按**参数名**写的规矩猜错了从不报错） |
     | 出口脱敏 `postproc.make_post_process` | ✅ | ✅ **真跑** | 同上（DLP 没生效在界面上是看不出来的） |
     | 并发名额 `bulkhead` | ✅ | ✅ 占 | 真出网，就该保护对方服务 |
@@ -1365,7 +1583,8 @@ async def run_skill_once(server: dict, skill: dict, args: dict | None = None,
     allowlist = _probe_allowlist(server)
 
     # ── 面 1：连接前的 SSRF 闸门。与 `_handler` 里那一句同一条，**真跑** ──
-    url_reason = guard.check_url(server.get("url") or "", allowlist)
+    # 🆕 stdio 走 `_url_gate` 直接放行（没有我们拨号的地址，见那个函数的注释）。
+    url_reason = _url_gate(server, allowlist)
     if url_reason:
         return _run_out(error=f"外部服务地址被安全策略拒绝：{url_reason}")
     if server.get("crypt_failed"):
@@ -1375,7 +1594,7 @@ async def run_skill_once(server: dict, skill: dict, args: dict | None = None,
     # 与 `probe` 同一条理由：管理员点"试跑"的**全部意义**就是"以现在这一刻为准"，
     # 拿缓存算会让刚在远端改掉的东西继续按旧样子判。
     try:
-        tools, _ttl = await _discover_once(server)
+        tools, _ttl = await _discover_once(server, errlog=sys.stderr)
     except Exception as e:  # noqa: BLE001 —— 试跑的失败也要给人看，不是 500
         return _run_out(error=errors.describe_exception(e, sid))
     by_remote = {t.get("name"): t for t in tools}
@@ -1423,7 +1642,10 @@ async def run_skill_once(server: dict, skill: dict, args: dict | None = None,
     t0 = time.monotonic()
     try:
         try:
-            slot = await bulkhead.acquire(tenant_id)
+            # 🆕 stdio 同样要占第三把（本机子进程数）—— "真出网就该保护"这条理由
+            # 对"真起一个进程"只会更成立。
+            slot = await bulkhead.acquire(tenant_id,
+                                          stdio=_transport_of(server) == "stdio")
         except bulkhead.BulkheadFull:
             # 🔴 只用它自己的类型判定 —— 文案里**不含"超时"二字**（`BulkheadFull`
             #    docstring 那条：措辞本身是给排障者的信号，别在这里重新描一遍）。
@@ -1434,19 +1656,22 @@ async def run_skill_once(server: dict, skill: dict, args: dict | None = None,
                             remote_tool=remote, args_hints=hints, notes=notes)
         try:
             from mcp.client.session import ClientSession
-            from mcp.client.streamable_http import streamable_http_client
 
-            async with build_client(server) as client:
-                async with streamable_http_client(server["url"], http_client=client) as (read, write):
-                    async with ClientSession(
-                        read, write,
+            # ⚠️ 这里**特意**把子进程 stderr 放行到 `sys.stderr`（同 `probe`）：
+            # stdio 的失败十有八九就写在里面，而这是超管主动点的一次试跑。
+            async with _transport(server, errlog=sys.stderr) as (read, write):
+                async with ClientSession(
+                    read, write,
+                    read_timeout_seconds=float(settings.mcp_ext_read_timeout),
+                ) as session:
+                    await _negotiate(session)
+                    res = await session.call_tool(
+                        remote, args,
                         read_timeout_seconds=float(settings.mcp_ext_read_timeout),
-                    ) as session:
-                        await _negotiate(session)
-                        res = await session.call_tool(
-                            remote, args,
-                            read_timeout_seconds=float(settings.mcp_ext_read_timeout),
-                        )
+                    )
+                    # 🆕 与 `_handler` 同一条：stdio 没有 `_CappedTransport` ⇒ 在这里补。
+                    if _transport_of(server) == "stdio":
+                        _cap_stdio_result(res)
         except Exception as e:  # noqa: BLE001 —— 见 docstring：失败也给人看
             return _run_out(error=errors.describe_exception(e, remote),
                             remote_tool=remote, args_hints=hints, notes=notes,

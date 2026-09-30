@@ -59,8 +59,11 @@
         <!-- `data-mi` = 这一条在 `messages` 里的下标，**只给右栏的「定位」用**
              （见 `locateTurn`）。用它而不是轮次 id：实时那一轮没有 id。 -->
         <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role" :data-mi="i">
-          <div class="msg-avatar" v-if="m.role === 'user'"><span v-html="Icons.doc"></span></div>
-          <div class="msg-avatar" v-else><span v-html="Icons.brain"></span></div>
+          <!-- 两侧头像：**人是人、机器是机器**。⚠️ 用户侧这里曾用过 `Icons.doc` ——
+               `doc` 在本产品里是「知识库」的意思（门户顶栏 `/docs` 那个入口），
+               2026-09-29 换成 `user`。原因与取舍写在 `components/icons.js` 那两颗键上。 -->
+          <div class="msg-avatar" v-if="m.role === 'user'"><span v-html="Icons.user"></span></div>
+          <div class="msg-avatar" v-else><span v-html="Icons.robot"></span></div>
 
           <div class="msg-body" v-if="m.role === 'user'">{{ m.text }}</div>
 
@@ -83,7 +86,7 @@
                  保持展开；**用户手动点过之后永久听他的**。 -->
             <details v-if="m.thinking" class="think-box" :open="thinkOpen(m)">
               <summary @click="m.thinkOpen = !thinkOpen(m)">
-                <span v-html="Icons.brain" style="width:13px;height:13px;"></span>
+                <span v-html="Icons.robot" style="width:13px;height:13px;"></span>
                 模型思考
                 <!-- ⚠️ 这个字数**只在收起态**出现：它的用途就是补上「折叠着 = 没人展开」
                      时缺的那个量。生成中常显会跟着涨字，那是噪音。

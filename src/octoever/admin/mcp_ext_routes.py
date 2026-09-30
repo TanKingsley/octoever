@@ -116,10 +116,14 @@ async def put_mcp_ext(payload: dict, request: Request):
         logger.error(f"[mcp_ext] 保存配置失败: {e}")
         raise HTTPException(status_code=500, detail="保存外部工具配置失败，请查看服务端日志") from e
 
-    # 审计里只说"哪些 server、开没开"，**绝不带 headers**（那是凭据）。
+    # 审计里只说"哪些 server、什么传输、开没开"，**绝不带 headers / env**（那是凭据），
+    # 🆕 也**绝不带 `command` / `args` / `cwd`**：`args` 里可能有 token，
+    # 而审计是给人翻的、会被导出（凭据只该待在 `env` 里，见界面那条警告）。
+    # 传输类型要记：它决定"这次改的是不是一个会在本机起子进程的口子"。
+    who = "、".join(f"{s.get('id')}({s.get('transport') or 'http'})"
+                    for s in cfg.get("servers") or []) or "(无)"
     _audit(request, username, "修改外部工具配置",
-           f"平台总开关={'开' if cfg.get('enabled') else '关'} "
-           f"服务={','.join(s['id'] for s in cfg.get('servers') or []) or '(无)'} "
+           f"平台总开关={'开' if cfg.get('enabled') else '关'} 服务={who} "
            f"内网白名单={len(cfg.get('internal_host_allowlist') or [])} 条")
 
     # 🔴 保存后当场填一次发现缓存（有界）。
@@ -148,36 +152,96 @@ async def put_mcp_ext(payload: dict, request: Request):
     return {"status": "ok", "status_detail": detail}
 
 
+def _fresh_secrets(m) -> bool:
+    """这张凭据表里有没有「管理员**这次真敲进去**的」值。
+
+    🔴 全是掩码（`********`）或空串 ⇒ 等于没给。前端把 `GET` 拿到的掩码原样回传，
+    不认这一条的话「检测」会把掩码串当凭据发出去 —— 远端回 401，
+    管理员看到「认证失败」，而配置其实是对的（**查不出来**的那种错）。
+    """
+    if not isinstance(m, dict) or not m:
+        return False
+    return any(v not in ("", None, config_store._MASK) for v in m.values())
+
+
+def _hydrate_draft(server: dict, sid: str) -> None:
+    """就地补齐草稿里**没说的**那部分：传输方式 + 凭据（来源 = 库里那份解密后的）。
+
+    🔴 唯一的纪律：**草稿说了就以草稿为准，草稿没说才回落库里**。
+    两处 `server: <服务草稿>` 的入口（`/probe` 与 `/skills/test`）共用这一份 ——
+    各写一遍的漂移形态是"探针连得上、试跑连不上"（或反过来）。
+
+    · **凭据**（http 的 `headers` / stdio 的 `env`）：两者是**同一个东西**
+      （平台代第三方保管的那份），只是名字不同 ⇒ 必须**一起**判、一起回落。
+      只覆盖 `headers` 的话，stdio 服务在「检测」时会带着一包**空**环境变量去拨号，
+      表现为工具报 401（看起来像对方的问题）。
+    · **传输方式**：草稿没带 `transport` 时回落库里的。⛔ 不这么做的话，
+      一个已保存的 stdio 服务（它的 `url` 按定义是空串）收到只带 `{id}` 的调用时
+      会被判成 http，报一句错的话（"缺少外部服务地址"）—— 而它根本没有地址这一说。
+    ⛔ **连哪儿**（http 的 `url` / stdio 的 `command`）**不回落**：那正是管理员此刻
+    在改的东西，静默拿旧值去测比报错坏得多。
+    """
+    need_transport = "transport" not in server
+    fresh_h = _fresh_secrets(server.get("headers"))
+    fresh_e = _fresh_secrets(server.get("env"))
+    if not need_transport and fresh_h and fresh_e:
+        return
+    stored = config_store.get_server(sid)       # decrypt=True
+    if stored is None:
+        return
+    if need_transport and isinstance(stored.get("transport"), str):
+        server["transport"] = stored["transport"]
+    if not fresh_h:
+        server["headers"] = stored.get("headers") or {}
+    if not fresh_e:
+        server["env"] = stored.get("env") or {}
+    server["crypt_failed"] = stored.get("crypt_failed", False)
+
+
+def _require_connection_fields(server: dict, sid: str) -> None:
+    """按传输判"这份草稿的形状够不够格连一次"（不够就 400，一律人话）。
+
+    🔴 缺 `transport` 键 ⇒ http（与 `loader._transport_of` 同一条口径）。
+    ⛔ 别在这里"看有没有 command"来猜传输 —— 一个正在填的 stdio 草稿会有一半时间
+    两边都空，猜出来的东西只会把错误指向错的那一格。
+    """
+    if loader._transport_of(server) == "stdio":
+        if not isinstance(server.get("command"), str) or not server["command"].strip():
+            raise HTTPException(status_code=400,
+                                detail=f"外部服务 {sid} 是 STDIO 类型，缺少启动命令")
+        return
+    if not isinstance(server.get("url"), str) or not server["url"].strip():
+        raise HTTPException(status_code=400, detail="缺少外部服务地址")
+
+
 @router.post("/probe")
 async def probe_mcp_ext(payload: dict, request: Request):
     """连一次这个 server，逐工具回「能不能被本平台装配 + 不能的原因」。
 
-    请求体 = 一个 server 条目（**与 PUT 里的一模一样**，带明文 headers 也可以 ——
+    请求体 = 一个 server 条目（**与 PUT 里的一模一样**，带明文 headers / env 也可以 ——
     它不落库）。这是"配了却什么都没发生"时唯一能自助排障的入口：
     只读注解缺失 / 工具没勾启用 / 没声明数据出境口径，全都表现为"装配不上"，
     而没有这个端点就只能翻日志（设计稿 §7.5）。
+
+    🆕 stdio 的草稿同样走这里；响应里多两格 `transport` / `stdio`
+    （`{command, args, cwd, env_names}` —— **只有名字，绝没有值**）。
     """
     username = _require_super_admin(request)[0]
     sid = payload.get("id")
-    url = payload.get("url")
     if not isinstance(sid, str) or not sid.strip():
         raise HTTPException(status_code=400, detail="缺少外部服务 id")
-    if not isinstance(url, str) or not url.strip():
-        raise HTTPException(status_code=400, detail="缺少外部服务地址")
 
-    # 🔴 探针的凭据：优先用**这次传上来的**（管理员正在改、还没保存的那份）；
+    # 🔴 凭据与传输方式：优先用**这次传上来的**（管理员正在改、还没保存的那份）；
     # 没传就**从库里取解密后的**（已保存的配置也有"检测一下"的需求）。
     # 两种来源都不回显 —— 出去的只有工具清单与判决。
     server = dict(payload)
-    if not isinstance(server.get("headers"), dict) or not server["headers"]:
-        stored = config_store.get_server(sid)   # decrypt=True
-        if stored is not None:
-            server["headers"] = stored.get("headers") or {}
-            server["crypt_failed"] = stored.get("crypt_failed", False)
+    _hydrate_draft(server, sid)
+    _require_connection_fields(server, sid)
 
     result = await loader.probe(server)
     _audit(request, username, "检测外部工具服务",
-           f"服务={sid} 结果={'成功' if result.get('ok') else '失败'}")
+           f"服务={sid}({result.get('transport') or 'http'}) "
+           f"结果={'成功' if result.get('ok') else '失败'}")
     return result
 
 
@@ -199,9 +263,9 @@ async def test_skill(payload: dict, request: Request):
     """试跑一个**还没保存**的能力包草稿：真拨号一次，把结果与判决回给管理面。
 
     请求体 = `{server: <与 /probe 完全同形的服务草稿>, skill: <能力包草稿>, args?: {...}}`：
-    服务草稿带**明文 headers 也可以**（它不落库），没带就回落库里解密后的那份
-    （照 `/probe:166-171`）。⇒ 前端可以把"发给探针的那一份"原样再发一次，
-    两条路径的载荷口径同源。
+    服务草稿带**明文 headers / env 也可以**（它不落库），没带就回落库里解密后的那份
+    （`_hydrate_draft`，与 `/probe` **共用同一份**）。⇒ 前端可以把"发给探针的那一份"
+    原样再发一次，两条路径的载荷口径同源。
 
     分段与"什么真跑、什么绝不碰"见 `loader.run_skill_once` 的 docstring（那张表是契约）。
     🔴 这里**只做形状校验**（400 一律人话）；配置对不对由返回体里的判决说话，
@@ -217,21 +281,18 @@ async def test_skill(payload: dict, request: Request):
     sid = server.get("id")
     if not isinstance(sid, str) or not sid.strip():
         raise HTTPException(status_code=400, detail="缺少外部服务 id")
-    if not isinstance(server.get("url"), str) or not server["url"].strip():
-        raise HTTPException(status_code=400, detail="缺少外部服务地址")
     if not isinstance(skill, dict):
         raise HTTPException(status_code=400, detail="缺少要试跑的能力包（skill）")
     if args is not None and not isinstance(args, dict):
         raise HTTPException(status_code=400, detail="测试入参（args）必须是一个对象")
 
-    # 🔴 凭据优先用**这次传上来的**（管理员正在改、还没保存的那份），没传再从库里取
-    # 解密后的。两种来源都**不回显**：出去的只有远端工具名、入参与对方返回的文本。
+    # 🔴 凭据（与传输方式）优先用**这次传上来的**（管理员正在改、还没保存的那份），
+    # 没传再从库里取解密后的。两种来源都**不回显**：出去的只有远端工具名、入参与对方返回的文本。
+    # ⚠️ 与 `/probe` **共用同一份**（`_hydrate_draft`）—— 各写一遍的漂移形态是
+    # "探针连得上、试跑连不上"（或反过来），而两屏是同一个管理员在同一个流程里点的。
     server = dict(server)
-    if not isinstance(server.get("headers"), dict) or not server["headers"]:
-        stored = config_store.get_server(sid)          # decrypt=True
-        if stored is not None:
-            server["headers"] = stored.get("headers") or {}
-            server["crypt_failed"] = stored.get("crypt_failed", False)
+    _hydrate_draft(server, sid)
+    _require_connection_fields(server, sid)
 
     # `tenant_id` = 发起这次试跑的那个空间：并发名额按空间算，试跑真出网就该占一格。
     result = await loader.run_skill_once(server, skill, args, tenant_id=tenant_id)
