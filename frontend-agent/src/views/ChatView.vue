@@ -288,7 +288,7 @@
 import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import { useAppStore } from '../stores/app.js'
+import { useAppStore, isTerminal } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 import TracePanel from '../components/TracePanel.vue'
 import TaskCard from '../components/TaskCard.vue'
@@ -742,9 +742,21 @@ function scrollToEnd() {
   })
 }
 
-/* ── 中栏两块过程信息的折叠（2026-09-29 用户拍板）────────────────────────────
-   规则：**正在跑 ⇒ 展开；跑完且全绿 ⇒ 收起；有失败 / 未得出结论 / 报错 ⇒ 保持
-   展开**；**用户手动点过之后永久听他的** —— 三态 `null`（未表态）/ `true` / `false`。
+/* ── 中栏两块过程信息的折叠（2026-09-29 立，2026-09-30 **规则翻转**）──────────
+   🔴 **现在的规则 = 「这一轮还需要你动作吗」**：**还需要**（正在跑 / 暂停 / 等人工确认 /
+   等采集）⇒ 展开；**已经终结**（成功 / 失败 / 被终止 / 超时 / 触顶）⇒ **收起**；
+   **用户手动点过之后永久听他的** —— 三态 `null`（未表态）/ `true` / `false`。
+
+   🔴🔴 **2026-09-30 翻案记录（⛔ 别按旧口径改回去）**：9-29 那版是「跑完且**全绿**才收；
+   有失败 / 未得出结论 ⇒ 保持展开」，于是**超时与触顶**（`loop.py` 的 `unfinished` 那两档）
+   一律展开。用户当天报障「我看到处理超时，并没有折叠思考过程」并明确：**终局即收（含失败）**。
+   ⇒ 判据从 `status !== 'completed'` 换成 `!isTerminal(status)`，而 store 的
+   `TASK_TERMINAL = ['completed','failed']` **正是**「不需要你再做任何事」那两个。
+   ⚠️ 这条**翻转**了当初那句注释（"用 isTerminal 会把失败算成全绿、正好说反"）——
+   那句话在旧规则下是对的，新规则下它的**前提**没了：现在就是要让 failed 也收。
+   为什么敢收：**原因不在折叠块里** —— 超时/触顶/终止的说明落在 `.answer-foot`
+   （模板里 `m.unfinished` 那一行，在 `<details>` **外面**），失败另有 `m.err` 横幅，
+   任务卡与收件箱也都还说了一遍 ⇒ 收起的是**证据**，不是**结论**。
 
    ⛔ **别改回 `@toggle` 记用户意图**：`toggle` 在**程序性**改 `open` 时一样派发
       （HTML 规范：设置 `open` 会 queue 一个 details toggle event task），而**挂载**时
@@ -756,25 +768,31 @@ function scrollToEnd() {
       （真正切换 `open`）在事件派发**之后**才跑 ⇒ 监听器里 DOM 还是**旧**值。取反现值
       与那个时序无关；读 DOM 只在猜对时序时才对。 */
 function busy(m) {
-  /* 这一轮「还没结束 / 出过事」吗 —— 过程卡与模型思考共用。
+  /* 这一轮「还需要你动作 / 还没结束」吗 —— 过程卡与模型思考共用。
      🔴 `m.task` **不能省**：`paused` 那一帧把 `m.streaming` 置 false，却**不设**
      `m.unfinished`（那句话进了 `m.task.unfinished`）⇒ 少了它就会把「正在等你批准 /
-     恢复」的那一轮当成全绿收起来 —— 而那恰恰是最该看见的一轮。
+     恢复」的那一轮当成终局收起来 —— 而那恰恰是最该看见的一轮
+     （那张卡上带着「批准 / 恢复」按钮，收起的是按钮的上下文）。
 
-     🔴🔴 但它必须**带 `status` 闸**，⛔ 不能只判「有没有卡」：`m.task` 一旦被写就
-     **不会自己消失**（`paused` 那一帧写一张 stub，轮询的 `applyRow` 又把权威行贴上去），
-     而清掉它的只有 `onTaskEnd` 那两条支路之一 —— `reloadFromServer()` **失败时
-     `catch` 是静默的**，那两条都可能不落地。⇒ 只判存在的话，**任何走过一次暂停的轮次
-     都会永远展开**，看起来就像"折叠没生效"。
+     🔴🔴 有卡的时候看的是**卡的终态**（`!isTerminal`），⛔ 不是「有没有卡」：`m.task`
+     一旦被写就**不会自己消失**（`paused` 那一帧写一张 stub，轮询的 `applyRow` 又把
+     权威行贴上去），而清掉它的只有 `onTaskEnd` 那两条支路之一 —— `reloadFromServer()`
+     **失败时 `catch` 是静默的**，那两条都可能不落地。⇒ 只判存在的话，**任何走过一次
+     暂停的轮次都会永远展开**，看起来就像"折叠没生效"。
      实测（2026-09-29 用户报障「跑完还是展开状态」）：那一轮日志是
      `第 3 轮被平台中断（approval）` → `（await）` → `完成 iters=6 … unfinished=False`
      ⇒ 四项里 `streaming` / `err` / `unfinished` 全为假，唯一为真的就是那张残留的任务卡。
 
-     ⚠️ 判据用 `!== 'completed'`，⛔ **不是** store 的 `isTerminal()`：那个集合是
-     `['completed','failed']` ⇒ 用它会**把失败的任务算成全绿**并收起来，正好说反。
-     只有「真的跑完了」才算全绿（`failed` / `paused` / `waiting_human` /
-     `cancelled` / 空串一律保持展开 —— 拿不准时展开是安全的那一侧）。 */
-  return m.streaming || m.err || m.unfinished || (m.task && m.task.status !== 'completed')
+     🔴 `m.unfinished` 只在**没有卡**的那一支上生效，⛔ 不再无条件拦折叠（2026-09-30 翻转）：
+     有卡时它已经被"卡是不是终局"这个更准的事实覆盖，而它恰恰是**超时 / 触顶**两档
+     唯一的佐证（那两档的服务端状态是 `completed`）⇒ 无条件拦就等于"超时永不折叠"，
+     也就是用户当天报的那个现场。没卡时它仍然要拦：那一支（`onTaskEnd` 的降级路径）
+     除了这句话**没有任何别的信号**，而它既可能是「任务已暂停」（要动作）、也可能是
+     「这条任务不见了」⇒ 拿不准时展开是安全的那一侧。
+
+     ⚠️ 现状是**终局即收（含失败）** —— 翻转的理由与代价写在上面那段注释里，⛔ 别改回去。 */
+  return m.streaming || m.err
+    || (m.task ? !isTerminal(m.task.status) : !!m.unfinished)
 }
 
 /** 单张过程卡：`p.open` 缺键 / `null` = 没碰过 ⇒ 跟随默认。 */

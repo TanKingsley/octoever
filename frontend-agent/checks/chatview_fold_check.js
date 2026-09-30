@@ -6,9 +6,18 @@
  * ## 这条判据要守的东西
  *
  * 用户：「目前中间的内容其实占据了蛮大板块，我在想是否可以输出回答后可以折叠或怎样」。
- * 拍板两条：① 规则 = **正在跑 ⇒ 展开；跑完且全绿 ⇒ 收起；有失败 / 未得出结论 /
- * 报错 ⇒ 保持展开；用户手动点过之后永久听他的**（三态）。② 形状 = **每张过程卡自己
- * 是一个 `<details>`**，折叠的标题行就是原来那行 head（收起后仍是一行一个工具）。
+ * 拍板两条：① 规则 = **「这一轮还需要你动作吗」**（2026-09-30 **翻转**，见下）——
+ * 还需要（正在跑 / 暂停 / 等人工确认 / 等采集）⇒ 展开；**已经终结**（成功 / 失败 /
+ * 被终止 / 超时 / 触顶）⇒ 收起；用户手动点过之后永久听他的（三态）。
+ * ② 形状 = **每张过程卡自己是一个 `<details>`**，折叠的标题行就是原来那行 head
+ * （收起后仍是一行一个工具）。
+ *
+ * 🔴🔴 **翻转记录（⛔ 别按旧口径改回去）**：9-29 那版判据是「跑完且**全绿**才收；
+ * 有失败 / 未得出结论 / 报错 ⇒ 保持展开」= `m.task.status !== 'completed'`。用户当天
+ * 报障「我看到处理超时，并没有折叠思考过程」—— 超时 / 触顶两档的服务端状态**正是**
+ * `completed`（`unfinished` 只是文案）⇒ 旧判据下它们**永不折叠**。现在判据是
+ * `!isTerminal(m.task.status)`（`TASK_TERMINAL = ['completed','failed']`，
+ * 前端唯一事实源在 `src/stores/app.js`）。
  *
  * ## 这里最值钱的三条（都不是"样式好不好看"）
  *
@@ -165,13 +174,22 @@ if (thinkBody) {
 if (busyBody) {
   const f = flat(busyBody)
   assert(/m\.streaming/.test(f), '① busy 里带 m.streaming（正在跑必须展开）')
-  assert(/m\.task && m\.task\.status !== 'completed'/.test(f),
-    '① busy 里的任务那一项是**带 status 闸的** `m.task && m.task.status !== \'completed\'`：'
-    + '光判「有没有卡」不行 —— `m.task` 一旦被写就不会自己消失，清掉它的两条支路都可能不落地'
-    + '（`reloadFromServer()` 失败时 catch 是静默的）⇒ **任何走过一次暂停的轮次都会永远展开**，'
-    + '看起来就像「折叠没生效」（2026-09-29 用户报障的实况）')
+  assert(/m\.task \? !isTerminal\(m\.task\.status\) : !!m\.unfinished/.test(f),
+    '① busy 里的任务那一项是**卡的终态** `m.task ? !isTerminal(m.task.status) : !!m.unfinished`：'
+    + '⛔ 不是「有没有卡」—— `m.task` 一旦被写就不会自己消失，清掉它的两条支路都可能不落地'
+    + '（`reloadFromServer()` 失败时 catch 是静默的）⇒ **任何走过一次暂停的轮次都会永远展开**'
+    + '（2026-09-29 用户报障的实况）；'
+    + '⛔ 也不是 `status !== \'completed\'` —— 超时 / 触顶两档的服务端状态**正是** `completed`，'
+    + '那样判它们永不折叠（2026-09-30 用户报障的实况）')
   assert(/m\.err/.test(f), '① busy 里带 m.err（报错的那一轮保持展开）')
-  assert(/m\.unfinished/.test(f), '① busy 里带 m.unfinished（未得出结论的那一轮保持展开）')
+  assert(/:\s*!!m\.unfinished/.test(f),
+    '① `m.unfinished` **只留在没有卡的那一支**（有卡时以卡的状态为准 —— 它是超时 / 触顶的'
+    + '佐证、不是独立信号，无条件拦 = 「超时永不折叠」；那一支没有别的信号，可能是「已暂停」'
+    + '也可能是「任务不见了」，拿不准时展开是安全的那一侧）')
+  assert(/import \{[^}]*\bisTerminal\b[^}]*\} from '\.\.\/stores\/app\.js'/.test(chatSrc),
+    '① busy 用的 `isTerminal` 是**从 `stores/app.js` 引入的**（`TASK_TERMINAL = '
+    + '[\'completed\', \'failed\']` 是唯一事实源；在前端就地再抄一串状态名 = 第二份事实源，'
+    + '后端多一个终态就漏一处，而症状是那一档永不折叠）')
 }
 
 // ══ ② 模板侧 ═══════════════════════════════════════════════════════════════
@@ -308,33 +326,48 @@ const MUTATIONS = [
    [["if (p.status !== 'ok') return true\n", '']],
    'procOpen：非 ok'],
 
-  // ⚠️ F3~F6 + F21 的锚都是 busy 那一行的**完整原文**（它是一行长表达式，改任何一项都得
-  //    从整行里摘 ⇒ 逐字照抄整行最不容易漂；⛔ 别图省事只写 `m.task`，那在文件里出现多次）。
-  ['F3 busy 里删掉任务那一项（paused 那一帧被当全绿收起）', 'src/views/ChatView.vue',
-   [["return m.streaming || m.err || m.unfinished || (m.task && m.task.status !== 'completed')",
-     'return m.streaming || m.err || m.unfinished']],
-   'busy 里的任务那一项是**带 status 闸的**'],
+  // ⚠️ F3~F6 + F21~F23 的锚都是 busy 那个 return 的**完整原文**（它是一行折成两行的长表达式，
+  //    改任何一项都得从整行里摘 ⇒ 逐字照抄最不容易漂；⛔ 别图省事只写 `m.task`，那在文件里
+  //    出现多次）。⚠️ **换行与缩进都是锚的一部分**（第二行 `\n    || (`）—— 2026-09-30 判据
+  //    变长后折成两行，重排格式会让这一批**集体静默 no-op**（`--preflight` 就是为此存在的）。
+  ['F3 busy 里删掉任务那一项（paused 那一帧被当终局收起）', 'src/views/ChatView.vue',
+   [["return m.streaming || m.err\n    || (m.task ? !isTerminal(m.task.status) : !!m.unfinished)",
+     'return m.streaming || m.err\n    || !!m.unfinished']],
+   'busy 里的任务那一项是**卡的终态**'],
 
   ['F4 busy 里删掉 m.streaming（在飞也收起）', 'src/views/ChatView.vue',
-   [["return m.streaming || m.err || m.unfinished || (m.task && m.task.status !== 'completed')",
-     "return m.err || m.unfinished || (m.task && m.task.status !== 'completed')"]],
+   [["return m.streaming || m.err\n    || (m.task ? !isTerminal(m.task.status) : !!m.unfinished)",
+     "return m.err\n    || (m.task ? !isTerminal(m.task.status) : !!m.unfinished)"]],
    'busy 里带 m.streaming'],
 
-  ['F5 busy 里删掉 m.unfinished（没结论的那轮被收起）', 'src/views/ChatView.vue',
-   [["return m.streaming || m.err || m.unfinished || (m.task && m.task.status !== 'completed')",
-     "return m.streaming || m.err || (m.task && m.task.status !== 'completed')"]],
-   'busy 里带 m.unfinished'],
+  ['F5 busy 里删掉 m.unfinished 那一支（没卡又没结论的那轮被收起）', 'src/views/ChatView.vue',
+   [["return m.streaming || m.err\n    || (m.task ? !isTerminal(m.task.status) : !!m.unfinished)",
+     "return m.streaming || m.err\n    || (m.task ? !isTerminal(m.task.status) : false)"]],
+   '`m.unfinished` **只留在没有卡的那一支**'],
 
   ['F6 busy 里删掉 m.err（报错的那轮被收起）', 'src/views/ChatView.vue',
-   [["return m.streaming || m.err || m.unfinished || (m.task && m.task.status !== 'completed')",
-     "return m.streaming || m.unfinished || (m.task && m.task.status !== 'completed')"]],
+   [["return m.streaming || m.err\n    || (m.task ? !isTerminal(m.task.status) : !!m.unfinished)",
+     "return m.streaming\n    || (m.task ? !isTerminal(m.task.status) : !!m.unfinished)"]],
    'busy 里带 m.err'],
 
-  // 🔴 这一条是 2026-09-29 用户报障（「跑完还是展开状态」）的**原样复现**：只去掉 status 闸、
+  // 🔴 这一条是 2026-09-29 用户报障（「跑完还是展开状态」）的**原样复现**：只去掉终局闸、
   //    留下"有没有卡"的判据 ⇒ 任何走过一次暂停的轮次都永远展开。
-  ['F21 busy 里的任务那一项去掉 status 闸（走过一次暂停就永远展开）', 'src/views/ChatView.vue',
-   [["(m.task && m.task.status !== 'completed')", 'm.task']],
-   'busy 里的任务那一项是**带 status 闸的**'],
+  ['F21 busy 里的任务那一项去掉终局闸（走过一次暂停就永远展开）', 'src/views/ChatView.vue',
+   [['(m.task ? !isTerminal(m.task.status) : !!m.unfinished)', 'm.task']],
+   'busy 里的任务那一项是**卡的终态**'],
+
+  // 🔴 这一条是 2026-09-30 用户报障（「处理超时，并没有折叠思考过程」）的**原样复现**：
+  //    终局判据翻回「只有 completed 算完」⇒ 超时 / 触顶（服务端状态正是 completed）与
+  //    failed 又永远展开。
+  ['F22 终局判据翻回 `status !== \'completed\'`（超时 / 触顶 / 失败又永不折叠）',
+   'src/views/ChatView.vue',
+   [["!isTerminal(m.task.status)", "m.task.status !== 'completed'"]],
+   'busy 里的任务那一项是**卡的终态**'],
+
+  ['F23 不引 isTerminal（就地再抄一份状态名单的开端）', 'src/views/ChatView.vue',
+   [["import { useAppStore, isTerminal } from '../stores/app.js'",
+     "import { useAppStore } from '../stores/app.js'"]],
+   '是**从 `stores/app.js` 引入的**'],
 
   ['F7 thinkOpen 也收窄成 `!== null`', 'src/views/ChatView.vue',
    [['if (m.thinkOpen != null) return m.thinkOpen', 'if (m.thinkOpen !== null) return m.thinkOpen']],
