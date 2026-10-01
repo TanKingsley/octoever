@@ -126,7 +126,7 @@ function fnByName(ast, name) {
 const srcOf = n => n && n.start != null && n.end != null ? SFC_SRC.slice(n.start, n.end) : ''
 let SFC_SRC = ''
 
-// ══ ① 新组必须存在、且排在「技能」与「知识库」之间 ═══════════════════════════
+// ══ ① 新组必须存在、且排在「内部能力包」与「知识库」之间 ═══════════════════════════
 {
   const { descriptor } = loadSfc('src/components/AgentConfigPanel.vue')
   const ast = descriptor.template.ast
@@ -138,23 +138,23 @@ let SFC_SRC = ''
     }
   })
   // 🔴 阳性对照：既有 4 组必须在。一条都取不到 = 提取器坏了，
-  //    那时下面那条"外部能力包在技能之后"是**恒绿**的假断言。
+  //    那时下面那条"外部能力包在内部能力包之上"是**恒绿**的假断言。
   // ⚠️ 2026-09-28：6 → **5**。「环境变量」组已整格删除（`docs/agent-workbench-design.md` §4.5，
   //    2026-09-26），组数 6→5 是**合法权益变更**，不是回归。
   //    🔴 改这个数**必须重跑本文件的变异 M2/M3**（两者都直接钉这条断言）。
   assert(grps.length === 5, `① cfg-grp 组数 = 5（实际 ${grps.length}：${grps.join(' / ')}）`)
   const iExt = grps.findIndex(g => g.includes('外部能力包'))
-  const iSkill = grps.findIndex(g => g.startsWith('技能'))
+  const iSkill = grps.findIndex(g => g.startsWith('内部能力包'))
   assert(iExt >= 0, `① 有「外部能力包」组（实际：${grps.join(' / ')}）`)
   /* 🔴 **顺序断言 2026-09-29 反了过来**：用户「开关也不该是这里开启啊，默认是在对话中
-     进行是否启用吧……何况我们还有单独的外部能力tab页」⇒ 把这一组**提到「技能」之上**
-     （更显眼处），而不是像原来那样排在「技能」之后。
+     进行是否启用吧……何况我们还有单独的外部能力tab页」⇒ 把这一组**提到「内部能力包」之上**
+     （更显眼处），而不是像原来那样排在「内部能力包」之后。
      ⚠️ 两组**都**在（组数仍 5）—— 这条只判**先后**，⛔ 别把它并进上面那条组数断言：
      并了之后"两组都在、顺序错了"会被渲染成"少了一组"，排查方向完全不同。
      🔴 判据是**渲染顺序**（`grps` 由 DOM 顺序收集），⛔ 不是注释里那句「分组 2b」
      ——「2b」是设计稿的历史编号，位置变了编号没变（脚本里那段分组说明已同步改口）。 */
   assert(iSkill >= 0 && iSkill === iExt + 1,
-    `① 🔴 它排在「技能」**之上**（外部 #${iExt}、技能 #${iSkill}；实际：${grps.join(' / ')}）`)
+    `① 🔴 它排在「内部能力包」**之上**（外部 #${iExt}、内部能力包 #${iSkill}；实际：${grps.join(' / ')}）`)
 
   // ══ ② 新组的 v-for 遍历 extCatalog，⛔ 不是 builtinCatalog ═══════════════════
   const det = detailsBySummary(ast, '外部能力包')
@@ -179,15 +179,88 @@ let SFC_SRC = ''
       '② 组内有 extCatalogLoaded 分岔（「还没拉到」与「确实没有」分开说）')
   }
 
-  // ══ ③ 既有「技能」组**没被改坏**：仍遍历 builtinCatalog ═════════════════════
-  const detS = detailsBySummary(ast, '技能')
-  assert(!!detS, '③ 提取器取到了「技能」那个 details')
+  // ══ ③ 既有「内部能力包」组**没被改坏**：仍遍历 builtinCatalog ═════════════════════
+  // 🔄 **2026-10-01 改名 + 默认收起**：用户「把左侧的技能能不能改为内部能力包，然后默认折叠，
+  //    这一块单独不要展开」。①「技能」→「内部能力包」（与上面那组「外部能力包」成对读；
+  //    语义没变，装的仍是内置工具）；②**默认收起** —— 全栏只有这一组不加 `open`，其余四组都加。
+  //    ⚠️ 提取器按**新名字**找。⛔ 别把 `!!detS` 那条删成"这组可有可无" ——
+  //    它红着的意思就是"名字被改回去了 / 整组被删了"，那正是要拦住的两件事。
+  const detS = detailsBySummary(ast, '内部能力包')
+  assert(!!detS, '③ 提取器取到了「内部能力包」那个 details')
   if (detS) {
     const srcs = forSources([detS])
-    assert(srcs.length === 1, `③ 技能组内恰好 1 条 v-for（实际 ${srcs.length}）`)
+    assert(srcs.length === 1, `③ 内部能力包组内恰好 1 条 v-for（实际 ${srcs.length}）`)
     assert(srcs.some(s => /app\.builtinCatalog/.test(s)),
-      `③ 🔴 技能组的 v-for 仍遍历 builtinCatalog（实际：${srcs.join(' | ') || '(无)'}）`)
+      `③ 🔴 内部能力包组的 v-for 仍遍历 builtinCatalog（实际：${srcs.join(' | ') || '(无)'}）`)
+
   }
+
+  // 🔴 **默认收起**（2026-10-01）：`open` 是**静态属性**（prop type 6）⇒ 判的是
+  // 「这个属性在不在」，⛔ 不是它的值 —— `open="false"` 在 HTML 里**照样展开**，
+  // 而那种写法在这条断言下会绿（"看着像关掉了、其实没有"，正是本仓最贵的一类假绿）。
+  // 🆕 用户同批又补了两组（「还有提示词和记忆设置都默认折叠吧」）⇒ 五组里**只剩**
+  //    「外部能力包 / 知识库」两组默认摊开：那两组是"进来就要动手选"的，
+  //    另外三组是"看一眼参数、偶尔改一次"，摊开会把要动的两组挤出视口。
+  // ⚠️ 判据写成**一张表 + 报出"实际还开着的那几组"**，⛔ 不拆成三条并列断言：
+  //    并列写的话每条都要配自己的变异，而它们打的是同一段代码。
+  //    下面 M2c / M2d **各钉不同的一组**（内部能力包 / 提示词），证明这条判据
+  //    不是只在某一组上有效（⚠️「记忆设置」没有专属变异，由同一条判据覆盖）。
+  // ⚠️ 组名缺失（改名 / 整组被删）也计入"还开着"—— 取不到 = 这条判据对它失效，
+  //    而那正是要拦住的状态，⛔ 别把 `!d` 当成"跳过"。
+  const FOLDED = ['提示词', '内部能力包', '记忆设置']
+  const stillOpen = FOLDED.filter(nm => {
+    const d = detailsBySummary(ast, nm)
+    return !d || (d.props || []).some(p => p.type === 6 && p.name === 'open')
+  })
+  assert(stillOpen.length === 0,
+    `③ 🔴 这三组默认**收起**（${FOLDED.join(' / ')}）—— 实际还开着：${stillOpen.join(' / ') || '(无)'}`)
+
+  // ══ ③b 标题行的说明图标（2026-10-01）════════════════════════════════════════
+  // 用户：「有部分里面有提示信息，如**提示词与知识库下方**，这种就放在**对应标题列的右侧**，
+  //       只展示图标，换个 svg。光标悬浮时，显示对应信息即可」
+  // ⇒ 那两段散文从**组内正文**搬成**标题行的 tooltip**。这里守的是「**搬了，没丢**」：
+  //   🔴 每个组的标题行里**恰好一个带非空 `title` 的 `.cfg-hint`** ——
+  //   ⛔ 空 `title` 是最像成功的一种失败：图标在、位置对、悬浮**什么都不弹**，
+  //   与"这句说明根本不存在"在界面上**完全一样**（而 build 与其余 54 条全绿）。
+  //   ⚠️ 判据按**组名**逐个取，⛔ 不写成"全屏有几个 .cfg-hint" —— 那种计数对
+  //   "两个图标都长在提示词组里"照样绿（另一个组的说明**静默丢了**）。
+  for (const nm of ['提示词', '知识库']) {
+    const d = detailsBySummary(ast, nm)
+    const hints = []
+    if (d) walk(d, n => { if (n.type === ELEM && hasClass(n, 'cfg-hint')) hints.push(n) })
+    // 🔄 **2026-10-01 当天翻案**：这里原来看的是 `title`。而 `title` 在 DOM 里、
+    //    `cursor:help` 也生效，用户**悬浮就是看不到内容**（原话：「显示一个问号。但是
+    //    没有看到…内容」）⇒ 说明改成**自绘气泡**：文本存 `data-tip`，由 `agent.css`
+    //    的 `.cfg-hint::after` 画（那条规则归 ③c 守）。⛔ 别把这一格改回 `title`。
+    const tipped = hints.filter(h => (h.props || []).some(
+      p => p.type === 6 && p.name === 'data-tip' && p.value && (p.value.content || '').trim()))
+    // 🔴 图标**得画得出来**：`v-html` 是 svg 字符串唯一的落点（`Icons.info` 是个字符串）。
+    // 少了它，span 里**空无一物** —— 屏上那个位置什么都没有，而 `title` 其实还在
+    // （浏览器只对**有内容**的元素画悬浮提示，一个空的 span 悬不到）⇒ 那句说明对用户
+    // **彻底消失**，`build` 与其余 55 条全绿。⛔ 这一支**不能**靠"span 在不在"覆盖：
+    // span 一直都在，`v-html` 没了它照样在。
+    // ⚠️ 取法用现成的 `dirSource`（回的是整条属性原文 `v-html="Icons.info"`）：
+    // 直接读 `p.value.content` 是**恒假**的 —— 指令节点的 `value` 是 DirectiveNode，
+    // 表达式在它的 **`exp`** 上（`p.value.content` 是 `undefined`，regex 永远不命中
+    // ⇒ 两个组一起判红，而"红"看着还挺像回事）。
+    const drawn = hints.filter(h => /\bIcons\s*\.\s*info\b/.test(dirSource(h, 'html') || ''))
+    assert(hints.length === 1 && tipped.length === 1 && drawn.length === 1,
+      `③b 🔴 「${nm}」组标题里恰好一个**带非空 data-tip、且 v-html 画着 Icons.info** 的 .cfg-hint`
+      + `（实际：图标 ${hints.length} 个 / 带 data-tip ${tipped.length} 个 / 画着 info ${drawn.length} 个）`)
+  }
+
+  // ══ ③c 那个气泡**真的画得出来**（`data-tip` 只是段文本，得有 CSS 读它）══════════════
+  // 🔴 用户 2026-10-01 那次报障的真身就在这一层：属性在 DOM 里、光标也变了问号，
+  //    可**悬浮什么也不弹**。⇒ 判据不能停在"属性在不在"，要问"**画它的那条规则在不在**"。
+  //    ⛔ 只留属性不留规则 = 悬浮**什么都没有**，而 ③b 与其余 56 条**全绿**（M2g 专守）。
+  // 三件套缺一不可（第三条是**定位锚**：没有它，气泡按更远的祖先定位、会被
+  // `.wb-cfg-body` 的 `overflow:auto` 裁掉，而前两条照样绿）。
+  const css = fs.readFileSync(path.join(ROOT, '../src/octoever/static/css/agent.css'), 'utf8')
+  assert(/\.cfg-hint::after\s*\{[^}]*content:attr\(data-tip\)/.test(css)
+      && /\.cfg-hint:hover::after\s*\{[^}]*opacity:1/.test(css)
+      && /\.cfg-grp>summary\s*\{[^}]*position:relative/.test(css),
+    '③c 🔴 `agent.css` 里真有画那个气泡的三件套（`.cfg-hint::after{content:attr(data-tip)}`'
+    + ' + `:hover::after{opacity:1}` + `.cfg-grp>summary{position:relative}` 当定位锚）')
 }
 
 // ══ ④ 脚本：勾选态/发键/计数 的三条判据 ═══════════════════════════════════════
@@ -240,15 +313,40 @@ let SFC_SRC = ''
   assert(/EXT_BLOCK_TEXT/.test(txt), '④ extBlockedText 走码表')
   assert(/\|\|\s*c\b/.test(txt), `④ 🔴 缺码回落成码本身（⛔ 不是空串）（实际：${txt}）`)
   const WANT = ['tenant_off', 'platform_off', 'server_off', 'orphan_unknown',
-                'skill_off', 'tool_off', 'egress_unset', 'orphan', 'pack_gone',
+                'skill_off', 'tool_off', 'orphan', 'pack_gone',
                 // 🆕 `pack_gone_unknown`：平台配置**读不到**时的那一态，与 `pack_gone`
                 // 不是一件事（那条是"平台确实没这个包了"）⇒ **两条都必须在**。
                 // ⚠️ 正则 `pack_gone['"]?\s*:` **不会**误中 `pack_gone_unknown:`（`_` 挡住了）
                 // ⇒ 少哪一条就报哪一条，不会互相顶替。
                 'pack_gone_unknown']
+  // 🪦 2026-10-01 口径反转：`egress_unset` 从前面的 `WANT` 里**删掉了**（原为 10 项）。
+  // 后端 `loader._tool_blockers` 不再产出这个码（见那边的墓志）⇒ 码表里也不该有它。
+  // ⛔ 别只删这一项就完事 —— 下面那条**负断言**才是本批真正要守的东西。
   const missing = WANT.filter(c => !new RegExp(`['"]?${c}['"]?\\s*:`).test(sf))
   assert(missing.length === 0,
          `④ 码表覆盖后端全部 ${WANT.length} 个码（缺：${missing.join(',') || '无'}）`)
+  // ④b 🔴 **反面**：`egress_unset` 这一格**必须不在**码表里。
+  // 上面那条"覆盖全部 WANT"只证明了"该有的都有"，证明不了"不该有的没有" ——
+  // 而这一批的失误恰恰是"退役了闸门、却把码表那一格留着"：留着不报错、不影响渲染，
+  // 只是那句「码表与后端 BLOCKERS 一一对应」悄悄变成假话（多一格永远命不中的键）。
+  //
+  // 🔴 走 **AST 的对象键**，⛔ 不是 `!/egress_unset\s*:/.test(sf)`：`sf` 是
+  // `compileScript` 的产物、**注释原样在里面**，而这一格的墓志注释里必然要提到那个码名
+  // ⇒ 文本正则会把**注释**判成码表（我第一版就是这么写的，它当场把这条判红了）。
+  // 只数 `EXT_BLOCK_TEXT` 那个对象字面量自己的键，注释就够不着它。
+  // 变异：M2b（把 `egress_unset: '…'` 那一格加回 `AgentConfigPanel.vue`）⇒ 红。
+  const KEYS = []
+  walkJs(ast, n => {
+    if (n.type === 'VariableDeclarator' && n.id && n.id.name === 'EXT_BLOCK_TEXT'
+        && n.init && n.init.type === 'ObjectExpression') {
+      KEYS.push(...n.init.properties.filter(p => p.type === 'ObjectProperty')
+        .map(p => p.key.name || p.key.value))
+    }
+  })
+  assert(KEYS.length > 0, '④b 没找到 `EXT_BLOCK_TEXT` 对象字面量（装置锚点失效）')
+  assert(!KEYS.includes('egress_unset'),
+    '④b 🔴 码表里**不该再有** `egress_unset` —— 后端已不再产出它'
+    + '（口径不再是准入条件），这一格今天永远不会被命中，只会让"与 BLOCKERS 一一对应"变成假话')
 }
 
 // ══ ⑤ store：三个新名字必须真的**被 return 出去** + 两处对象字面量带 disabledSkills ══
@@ -358,21 +456,68 @@ const MUTATIONS = [
   ], ["遍历 app.extCatalog"]],
 
   ["M2 把新组整块删掉（组数变 4）", "src/components/AgentConfigPanel.vue", [
-    ["      <!-- ══ 分组 2b · 外部能力包 ═════════════════════════════════════════\n           🔴 **不是**「技能」组的一部分（B3：技能 = 内置工具）—— 所以另起一组，\n           ⛔ 别往下一组（「技能」）里塞。\n           🆕 **2026-09-29 位置变了，编号没变**：用户拍板「在对话中是否启用」该在这里选，\n           于是本组从第 3 位**上提到第 2 位**（提示词之后、技能之前）。编号仍叫 2b ——\n           它是设计稿的历史编号，⛔ 别为对齐位置去改它（改了会撞下面那句\"不对应 PRD 编号\"）。\n           它也不是「可用能力 / 外部工具」那两屏的副本：那两屏是**平台侧**的建/编面（超管），\n           本组只做**本空间粒度的停用/恢复**（减法）。\n           🔴 **「可用能力」屏已回归只读**（2026-09-29 同一批）：那屏的开关已全部撤掉，\n           ⇒ **本组是空间级启停的唯一界面**，⛔ 别再把开关搬回那边。\n\n           🔴 **数据源是 `app.extCatalog`，⛔ 不是 `app.tools`，也不是 `app.builtinCatalog`。**\n           它与 `builtinCatalog` 同性质（恒定源、**含已停用与平台侧装不上的**）：\n           拿 `tools` 画的失效形态是「停用一个 ⇒ 那行消失 ⇒ **再也没有勾回来的入口**」。\n           ⇒ 后端的完整交代见 `mcp_ext/loader.py::configurable_external`。\n\n           🔴 **`null` / `[]` / 非空 三态**：`null` = 读不到（非 admin 或后端未下发）\n           ⇒ **整组不渲染**（连标题都不给，否则非 admin 会读到\"平台一个包都没有\"这句假话）。 -->\n      <details v-if=\"app.extCatalog\" class=\"cfg-grp\" open>\n        <summary>\n          外部能力包<span class=\"cfg-n\">{{ extOnCount }}/{{ extTotal }}</span>\n        </summary>\n        <div class=\"cfg-in\">\n          <p class=\"cfg-lead\">\n            平台接入的<strong>第三方能力包</strong>。取消勾选 = <strong>本空间停用</strong>它\n            （只影响本空间，改完自动保存）；恢复就在同一行再勾回来。\n            —— **对话里让不让模型调它们，就是在这里决定的**（这里是唯一入口，\n            「可用能力」屏只呈现不开关）。\n          </p>\n\n          <!-- 「还没拉到」与「确实一个都没有」**必须分开说** —— 同上一组的纪律。 -->\n          <div v-if=\"!app.extCatalogLoaded\" class=\"cfg-none\">正在读取外部能力包清单…</div>\n          <div v-else-if=\"!app.extCatalog.length\" class=\"cfg-none\">\n            平台还没有接入任何外部能力包。\n          </div>\n\n          <!-- 🔴 勾选态读 **`agentCfg.disabledSkills`（本地乐观值）**，\n               ⛔ 不是 `r.space_disabled`（目录快照）—— 用后者点一下会**弹回原状**。\n               目录只负责\"有哪些、平台侧各自挡在哪一层\"，状态归 `agentCfg`。\n               🔴 判据「给不给勾选框」= 除 `space_disabled` 之外没有别的阻断，\n               **或者**这行现在就停用着（`isExtOff`）—— 后半句是必需的：\n               本空间停用一个平台侧也装不上的包时，**取消停用是唯一能清掉它的动作**，\n               不给框就等于那个键永远清不掉。 -->\n          <label v-for=\"r in app.extCatalog\" :key=\"r.key\" class=\"cfg-tool\"\n                 :class=\"{ off: isExtOff(r.key) }\" :title=\"r.key\">\n            <input v-if=\"canToggleExt(r)\" type=\"checkbox\" :checked=\"!isExtOff(r.key)\"\n                   @change=\"toggleExtSkill(r)\">\n            <span class=\"cfg-tool-nm\">{{ r.name || r.skill_id }}</span>\n            <!-- 🔴 装不上时**照实说挡在哪一层**，⛔ 不画一个\"点了没有任何作用的框\"\n                 （`agent/tools.py::space_toggleable` 点名要避免的那一族）。\n                 着色：照 `agent.css` 那条判据「这个标记指向的动作，用户做得到吗」\n                 —— 这几层**全是超管专属** ⇒ 一律 `.cfg-note`（灰、**不染色**），\n                 ⛔ 别用 `.cfg-miss`：那会让人去\"处理\"一件他处理不了的事。 -->\n            <span v-if=\"extBlockedOther(r).length\" class=\"cfg-note\">\n              装不上：{{ extBlockedText(r) }}\n            </span>\n            <code>{{ r.key }}</code>\n          </label>\n        </div>\n      </details>\n\n", ""],
+    ["      <!-- ══ 分组 2b · 外部能力包 ═════════════════════════════════════════\n           🔴 **不是**「内部能力包」组的一部分（B3：内置工具）—— 所以另起一组，\n           ⛔ 别往下一组（「内部能力包」）里塞。\n           🆕 **2026-09-29 位置变了，编号没变**：用户拍板「在对话中是否启用」该在这里选，\n           于是本组从第 3 位**上提到第 2 位**（提示词之后、内部能力包之前）。编号仍叫 2b ——\n           它是设计稿的历史编号，⛔ 别为对齐位置去改它（改了会撞下面那句\"不对应 PRD 编号\"）。\n           它也不是「可用能力 / 外部工具」那两屏的副本：那两屏是**平台侧**的建/编面（超管），\n           本组只做**本空间粒度的停用/恢复**（减法）。\n           🔴 **「可用能力」屏已回归只读**（2026-09-29 同一批）：那屏的开关已全部撤掉，\n           ⇒ **本组是空间级启停的唯一界面**，⛔ 别再把开关搬回那边。\n\n           🔴 **数据源是 `app.extCatalog`，⛔ 不是 `app.tools`，也不是 `app.builtinCatalog`。**\n           它与 `builtinCatalog` 同性质（恒定源、**含已停用与平台侧装不上的**）：\n           拿 `tools` 画的失效形态是「停用一个 ⇒ 那行消失 ⇒ **再也没有勾回来的入口**」。\n           ⇒ 后端的完整交代见 `mcp_ext/loader.py::configurable_external`。\n\n           🔴 **`null` / `[]` / 非空 三态**：`null` = 读不到（非 admin 或后端未下发）\n           ⇒ **整组不渲染**（连标题都不给，否则非 admin 会读到\"平台一个包都没有\"这句假话）。 -->\n      <details v-if=\"app.extCatalog\" class=\"cfg-grp\" open>\n        <summary>\n          外部能力包<span class=\"cfg-n\">{{ extOnCount }}/{{ extTotal }}</span>\n        </summary>\n        <div class=\"cfg-in\">\n          <!-- 「还没拉到」与「确实一个都没有」**必须分开说** —— 同上一组的纪律。 -->\n          <div v-if=\"!app.extCatalogLoaded\" class=\"cfg-none\">正在读取外部能力包清单…</div>\n          <div v-else-if=\"!app.extCatalog.length\" class=\"cfg-none\">\n            平台还没有接入任何外部能力包。\n          </div>\n\n          <!-- 🔴 勾选态读 **`agentCfg.disabledSkills`（本地乐观值）**，\n               ⛔ 不是 `r.space_disabled`（目录快照）—— 用后者点一下会**弹回原状**。\n               目录只负责\"有哪些、平台侧各自挡在哪一层\"，状态归 `agentCfg`。\n               🔴 判据「给不给勾选框」= 除 `space_disabled` 之外没有别的阻断，\n               **或者**这行现在就停用着（`isExtOff`）—— 后半句是必需的：\n               本空间停用一个平台侧也装不上的包时，**取消停用是唯一能清掉它的动作**，\n               不给框就等于那个键永远清不掉。 -->\n          <label v-for=\"r in app.extCatalog\" :key=\"r.key\" class=\"cfg-tool\"\n                 :class=\"{ off: isExtOff(r.key) }\" :title=\"r.key\">\n            <input v-if=\"canToggleExt(r)\" type=\"checkbox\" :checked=\"!isExtOff(r.key)\"\n                   @change=\"toggleExtSkill(r)\">\n            <span class=\"cfg-tool-nm\">{{ r.name || r.skill_id }}</span>\n            <!-- 🔴 装不上时**照实说挡在哪一层**，⛔ 不画一个\"点了没有任何作用的框\"\n                 （`agent/tools.py::space_toggleable` 点名要避免的那一族）。\n                 着色：照 `agent.css` 那条判据「这个标记指向的动作，用户做得到吗」\n                 —— 这几层**全是超管专属** ⇒ 一律 `.cfg-note`（灰、**不染色**），\n                 ⛔ 别用 `.cfg-miss`：那会让人去\"处理\"一件他处理不了的事。 -->\n            <span v-if=\"extBlockedOther(r).length\" class=\"cfg-note\">\n              装不上：{{ extBlockedText(r) }}\n            </span>\n            <code>{{ r.key }}</code>\n          </label>\n        </div>\n      </details>\n\n", ""],
   ], ["cfg-grp 组数 = 5"]],
 
-  /* 🔴 **2026-09-29 反转**：这条原来是「把 2b 组从「技能」之后挪到之前」—— 而
+  /* 🆕 2026-10-01：「内部能力包」组**默认收起**（用户：「然后默认折叠，这一块单独不要展开」）。
+     ⚠️ 这条打的**不是**"组在不在"，是"那个 `open` 有没有长回来" —— 长回来了这一组就
+     与其它四组一样默认摊开，用户的诉求整个失效，而**其余 806 条断言全绿**。 */
+  ["M2c 给「内部能力包」组把 `open` 加回来（默认折叠没了）", "src/components/AgentConfigPanel.vue", [
+    ["      <details class=\"cfg-grp\">\n        <summary>\n          内部能力包",
+     "      <details class=\"cfg-grp\" open>\n        <summary>\n          内部能力包"],
+  ], ["③ 🔴 这三组默认**收起**"]],
+
+  /* 🆕 2026-10-01 同批第二组：用户「**还有提示词和记忆设置都默认折叠吧**」。
+     ⚠️ 与 M2c 打的是**同一条断言**，但**钉的是不同的一组** —— 留着它是因为
+     "三组写成一张表"那种判据最容易写坏的形态是"表里只生效了第一组"
+     （例如把 filter 写成 find、或循环里 `return` 掉了），那时 M2c 照样红、
+     而另外两组**静默不设防**。 */
+  ["M2d 给「提示词」组把 `open` 加回来（默认折叠没了，第二组）", "src/components/AgentConfigPanel.vue", [
+    ["      <details class=\"cfg-grp\">\n        <summary>\n          提示词",
+     "      <details class=\"cfg-grp\" open>\n        <summary>\n          提示词"],
+  ], ["③ 🔴 这三组默认**收起**"]],
+
+  /* 🆕 2026-10-01：守 ③b —— 标题右侧那个图标**得真的带说明**。
+     ⚠️ 把 `title` 换个名字（改成 `data-tip`）是**最像成功的一种失败**：图标在、
+     位置对、`:hover` 样式也生效，但**悬浮什么都不弹** —— 界面上与"这句说明根本不存在"
+     完全一样，而 build 与其余 55 条全绿。⛔ 不要把它写成"删掉整个 span"：那只证明
+     "图标没了看得见"，⛔ 不证明"空 title 能被抓住"。 */
+  ["M2e 提示词那个图标丢了说明文本（图标还在，悬浮什么也不弹）", "src/components/AgentConfigPanel.vue", [
+    ["class=\"cfg-hint\" data-tip=\"不含工具清单",
+     "class=\"cfg-hint\" data-x=\"不含工具清单"],
+  ], ["③b 🔴 「提示词」组"]],
+
+  /* 🆕 2026-10-01 同批：③b 的**另一半**（图标得画得出来）。
+     ⚠️ 与 M2e 打**同一条断言**，但破的是**不同的东西**：M2e 破"说明还在不在"
+     （`title` 改名 ⇒ 悬浮什么都不弹），这条破"**看不看得见有东西可悬浮**"
+     （`v-html` 清空 ⇒ 那格空无一物，`title` **悬都悬不到** —— 浏览器只对有内容的
+     元素画悬浮提示）⇒ 那句说明对用户彻底消失。缺哪一条，另一个方向就没人守。 */
+  ["M2f 提示词那个图标不再画 svg（span 空着，说明对用户彻底消失）", "src/components/AgentConfigPanel.vue", [
+    ["v-html=\"Icons.info\"></span>\n        </summary>\n        <div class=\"cfg-in\">\n          <!-- 🔴 三态必须分开说",
+     "v-html=\"''\"></span>\n        </summary>\n        <div class=\"cfg-in\">\n          <!-- 🔴 三态必须分开说"],
+  ], ["③b 🔴 「提示词」组"]],
+
+  /* 🆕 2026-10-01 同批：**自绘气泡那条 CSS**（③c）。⚠️ 与 M2e/M2f 打的是不同层：
+     那两条守 `.vue` 里那份文本，这条守 `agent.css` 里**画它**的规则。
+     🔴 用户报障的正是"前面全绿、最后一步没画出来"这一形态，⛔ 缺了它，
+     ③c 就是一条**没有凭据**的断言（而它守的恰恰是本批唯一的真故障）。 */
+  ["M2g 画气泡那条 CSS 的选择器打错一个字（属性还在，悬浮什么都没有）", "../src/octoever/static/css/agent.css", [
+    [".cfg-hint::after{content:attr(data-tip);",
+     ".cfg-hintx::after{content:attr(data-tip);"],
+  ], ["③c 🔴"]],
+
+  /* 🔴 **2026-09-29 反转**：这条原来是「把 2b 组从「内部能力包」之后挪到之前」—— 而
      那次调整**已经落地**（成了文件的实际内容）⇒ 再原样跑一遍会被 `mutate.js` 判
      「原文一次都没出现」＝**编辑没落地**（⛔ 不是红）。现在改成**反向**：把它挪回
-     「技能」之后 ⇒ 只破顺序、不破组数。
-     手法：先整块删掉、再重新插到「技能」那组的注释之前 —— 两处编辑**按序累加**
+     「内部能力包」之后 ⇒ 只破顺序、不破组数。
+     手法：先整块删掉、再重新插到「内部能力包」那组的注释之前 —— 两处编辑**按序累加**
      （`mutate.js:160` 明写「第二处得看见第一处的结果」），所以那块巨型字面量只出现
      一次，⛔ 不必把两个组都抄成字面量。 */
-  ["M3 把「外部能力包」组挪回「技能」之后（只破顺序，不破组数）", "src/components/AgentConfigPanel.vue", [
-    ["      <!-- ══ 分组 2b · 外部能力包 ═════════════════════════════════════════\n           🔴 **不是**「技能」组的一部分（B3：技能 = 内置工具）—— 所以另起一组，\n           ⛔ 别往下一组（「技能」）里塞。\n           🆕 **2026-09-29 位置变了，编号没变**：用户拍板「在对话中是否启用」该在这里选，\n           于是本组从第 3 位**上提到第 2 位**（提示词之后、技能之前）。编号仍叫 2b ——\n           它是设计稿的历史编号，⛔ 别为对齐位置去改它（改了会撞下面那句\"不对应 PRD 编号\"）。\n           它也不是「可用能力 / 外部工具」那两屏的副本：那两屏是**平台侧**的建/编面（超管），\n           本组只做**本空间粒度的停用/恢复**（减法）。\n           🔴 **「可用能力」屏已回归只读**（2026-09-29 同一批）：那屏的开关已全部撤掉，\n           ⇒ **本组是空间级启停的唯一界面**，⛔ 别再把开关搬回那边。\n\n           🔴 **数据源是 `app.extCatalog`，⛔ 不是 `app.tools`，也不是 `app.builtinCatalog`。**\n           它与 `builtinCatalog` 同性质（恒定源、**含已停用与平台侧装不上的**）：\n           拿 `tools` 画的失效形态是「停用一个 ⇒ 那行消失 ⇒ **再也没有勾回来的入口**」。\n           ⇒ 后端的完整交代见 `mcp_ext/loader.py::configurable_external`。\n\n           🔴 **`null` / `[]` / 非空 三态**：`null` = 读不到（非 admin 或后端未下发）\n           ⇒ **整组不渲染**（连标题都不给，否则非 admin 会读到\"平台一个包都没有\"这句假话）。 -->\n      <details v-if=\"app.extCatalog\" class=\"cfg-grp\" open>\n        <summary>\n          外部能力包<span class=\"cfg-n\">{{ extOnCount }}/{{ extTotal }}</span>\n        </summary>\n        <div class=\"cfg-in\">\n          <p class=\"cfg-lead\">\n            平台接入的<strong>第三方能力包</strong>。取消勾选 = <strong>本空间停用</strong>它\n            （只影响本空间，改完自动保存）；恢复就在同一行再勾回来。\n            —— **对话里让不让模型调它们，就是在这里决定的**（这里是唯一入口，\n            「可用能力」屏只呈现不开关）。\n          </p>\n\n          <!-- 「还没拉到」与「确实一个都没有」**必须分开说** —— 同上一组的纪律。 -->\n          <div v-if=\"!app.extCatalogLoaded\" class=\"cfg-none\">正在读取外部能力包清单…</div>\n          <div v-else-if=\"!app.extCatalog.length\" class=\"cfg-none\">\n            平台还没有接入任何外部能力包。\n          </div>\n\n          <!-- 🔴 勾选态读 **`agentCfg.disabledSkills`（本地乐观值）**，\n               ⛔ 不是 `r.space_disabled`（目录快照）—— 用后者点一下会**弹回原状**。\n               目录只负责\"有哪些、平台侧各自挡在哪一层\"，状态归 `agentCfg`。\n               🔴 判据「给不给勾选框」= 除 `space_disabled` 之外没有别的阻断，\n               **或者**这行现在就停用着（`isExtOff`）—— 后半句是必需的：\n               本空间停用一个平台侧也装不上的包时，**取消停用是唯一能清掉它的动作**，\n               不给框就等于那个键永远清不掉。 -->\n          <label v-for=\"r in app.extCatalog\" :key=\"r.key\" class=\"cfg-tool\"\n                 :class=\"{ off: isExtOff(r.key) }\" :title=\"r.key\">\n            <input v-if=\"canToggleExt(r)\" type=\"checkbox\" :checked=\"!isExtOff(r.key)\"\n                   @change=\"toggleExtSkill(r)\">\n            <span class=\"cfg-tool-nm\">{{ r.name || r.skill_id }}</span>\n            <!-- 🔴 装不上时**照实说挡在哪一层**，⛔ 不画一个\"点了没有任何作用的框\"\n                 （`agent/tools.py::space_toggleable` 点名要避免的那一族）。\n                 着色：照 `agent.css` 那条判据「这个标记指向的动作，用户做得到吗」\n                 —— 这几层**全是超管专属** ⇒ 一律 `.cfg-note`（灰、**不染色**），\n                 ⛔ 别用 `.cfg-miss`：那会让人去\"处理\"一件他处理不了的事。 -->\n            <span v-if=\"extBlockedOther(r).length\" class=\"cfg-note\">\n              装不上：{{ extBlockedText(r) }}\n            </span>\n            <code>{{ r.key }}</code>\n          </label>\n        </div>\n      </details>\n\n", ""],
+  ["M3 把「外部能力包」组挪回「内部能力包」之后（只破顺序，不破组数）", "src/components/AgentConfigPanel.vue", [
+    ["      <!-- ══ 分组 2b · 外部能力包 ═════════════════════════════════════════\n           🔴 **不是**「内部能力包」组的一部分（B3：内置工具）—— 所以另起一组，\n           ⛔ 别往下一组（「内部能力包」）里塞。\n           🆕 **2026-09-29 位置变了，编号没变**：用户拍板「在对话中是否启用」该在这里选，\n           于是本组从第 3 位**上提到第 2 位**（提示词之后、内部能力包之前）。编号仍叫 2b ——\n           它是设计稿的历史编号，⛔ 别为对齐位置去改它（改了会撞下面那句\"不对应 PRD 编号\"）。\n           它也不是「可用能力 / 外部工具」那两屏的副本：那两屏是**平台侧**的建/编面（超管），\n           本组只做**本空间粒度的停用/恢复**（减法）。\n           🔴 **「可用能力」屏已回归只读**（2026-09-29 同一批）：那屏的开关已全部撤掉，\n           ⇒ **本组是空间级启停的唯一界面**，⛔ 别再把开关搬回那边。\n\n           🔴 **数据源是 `app.extCatalog`，⛔ 不是 `app.tools`，也不是 `app.builtinCatalog`。**\n           它与 `builtinCatalog` 同性质（恒定源、**含已停用与平台侧装不上的**）：\n           拿 `tools` 画的失效形态是「停用一个 ⇒ 那行消失 ⇒ **再也没有勾回来的入口**」。\n           ⇒ 后端的完整交代见 `mcp_ext/loader.py::configurable_external`。\n\n           🔴 **`null` / `[]` / 非空 三态**：`null` = 读不到（非 admin 或后端未下发）\n           ⇒ **整组不渲染**（连标题都不给，否则非 admin 会读到\"平台一个包都没有\"这句假话）。 -->\n      <details v-if=\"app.extCatalog\" class=\"cfg-grp\" open>\n        <summary>\n          外部能力包<span class=\"cfg-n\">{{ extOnCount }}/{{ extTotal }}</span>\n        </summary>\n        <div class=\"cfg-in\">\n          <!-- 「还没拉到」与「确实一个都没有」**必须分开说** —— 同上一组的纪律。 -->\n          <div v-if=\"!app.extCatalogLoaded\" class=\"cfg-none\">正在读取外部能力包清单…</div>\n          <div v-else-if=\"!app.extCatalog.length\" class=\"cfg-none\">\n            平台还没有接入任何外部能力包。\n          </div>\n\n          <!-- 🔴 勾选态读 **`agentCfg.disabledSkills`（本地乐观值）**，\n               ⛔ 不是 `r.space_disabled`（目录快照）—— 用后者点一下会**弹回原状**。\n               目录只负责\"有哪些、平台侧各自挡在哪一层\"，状态归 `agentCfg`。\n               🔴 判据「给不给勾选框」= 除 `space_disabled` 之外没有别的阻断，\n               **或者**这行现在就停用着（`isExtOff`）—— 后半句是必需的：\n               本空间停用一个平台侧也装不上的包时，**取消停用是唯一能清掉它的动作**，\n               不给框就等于那个键永远清不掉。 -->\n          <label v-for=\"r in app.extCatalog\" :key=\"r.key\" class=\"cfg-tool\"\n                 :class=\"{ off: isExtOff(r.key) }\" :title=\"r.key\">\n            <input v-if=\"canToggleExt(r)\" type=\"checkbox\" :checked=\"!isExtOff(r.key)\"\n                   @change=\"toggleExtSkill(r)\">\n            <span class=\"cfg-tool-nm\">{{ r.name || r.skill_id }}</span>\n            <!-- 🔴 装不上时**照实说挡在哪一层**，⛔ 不画一个\"点了没有任何作用的框\"\n                 （`agent/tools.py::space_toggleable` 点名要避免的那一族）。\n                 着色：照 `agent.css` 那条判据「这个标记指向的动作，用户做得到吗」\n                 —— 这几层**全是超管专属** ⇒ 一律 `.cfg-note`（灰、**不染色**），\n                 ⛔ 别用 `.cfg-miss`：那会让人去\"处理\"一件他处理不了的事。 -->\n            <span v-if=\"extBlockedOther(r).length\" class=\"cfg-note\">\n              装不上：{{ extBlockedText(r) }}\n            </span>\n            <code>{{ r.key }}</code>\n          </label>\n        </div>\n      </details>\n\n", ""],
     ["      </details>\n\n      <!-- ══ 分组 3 · 知识库 ══════════════════════════════════════════════",
-     "      <!-- ══ 分组 2b · 外部能力包 ═════════════════════════════════════════\n           🔴 **不是**「技能」组的一部分（B3：技能 = 内置工具）—— 所以另起一组，\n           ⛔ 别往下一组（「技能」）里塞。\n           🆕 **2026-09-29 位置变了，编号没变**：用户拍板「在对话中是否启用」该在这里选，\n           于是本组从第 3 位**上提到第 2 位**（提示词之后、技能之前）。编号仍叫 2b ——\n           它是设计稿的历史编号，⛔ 别为对齐位置去改它（改了会撞下面那句\"不对应 PRD 编号\"）。\n           它也不是「可用能力 / 外部工具」那两屏的副本：那两屏是**平台侧**的建/编面（超管），\n           本组只做**本空间粒度的停用/恢复**（减法）。\n           🔴 **「可用能力」屏已回归只读**（2026-09-29 同一批）：那屏的开关已全部撤掉，\n           ⇒ **本组是空间级启停的唯一界面**，⛔ 别再把开关搬回那边。\n\n           🔴 **数据源是 `app.extCatalog`，⛔ 不是 `app.tools`，也不是 `app.builtinCatalog`。**\n           它与 `builtinCatalog` 同性质（恒定源、**含已停用与平台侧装不上的**）：\n           拿 `tools` 画的失效形态是「停用一个 ⇒ 那行消失 ⇒ **再也没有勾回来的入口**」。\n           ⇒ 后端的完整交代见 `mcp_ext/loader.py::configurable_external`。\n\n           🔴 **`null` / `[]` / 非空 三态**：`null` = 读不到（非 admin 或后端未下发）\n           ⇒ **整组不渲染**（连标题都不给，否则非 admin 会读到\"平台一个包都没有\"这句假话）。 -->\n      <details v-if=\"app.extCatalog\" class=\"cfg-grp\" open>\n        <summary>\n          外部能力包<span class=\"cfg-n\">{{ extOnCount }}/{{ extTotal }}</span>\n        </summary>\n        <div class=\"cfg-in\">\n          <p class=\"cfg-lead\">\n            平台接入的<strong>第三方能力包</strong>。取消勾选 = <strong>本空间停用</strong>它\n            （只影响本空间，改完自动保存）；恢复就在同一行再勾回来。\n            —— **对话里让不让模型调它们，就是在这里决定的**（这里是唯一入口，\n            「可用能力」屏只呈现不开关）。\n          </p>\n\n          <!-- 「还没拉到」与「确实一个都没有」**必须分开说** —— 同上一组的纪律。 -->\n          <div v-if=\"!app.extCatalogLoaded\" class=\"cfg-none\">正在读取外部能力包清单…</div>\n          <div v-else-if=\"!app.extCatalog.length\" class=\"cfg-none\">\n            平台还没有接入任何外部能力包。\n          </div>\n\n          <!-- 🔴 勾选态读 **`agentCfg.disabledSkills`（本地乐观值）**，\n               ⛔ 不是 `r.space_disabled`（目录快照）—— 用后者点一下会**弹回原状**。\n               目录只负责\"有哪些、平台侧各自挡在哪一层\"，状态归 `agentCfg`。\n               🔴 判据「给不给勾选框」= 除 `space_disabled` 之外没有别的阻断，\n               **或者**这行现在就停用着（`isExtOff`）—— 后半句是必需的：\n               本空间停用一个平台侧也装不上的包时，**取消停用是唯一能清掉它的动作**，\n               不给框就等于那个键永远清不掉。 -->\n          <label v-for=\"r in app.extCatalog\" :key=\"r.key\" class=\"cfg-tool\"\n                 :class=\"{ off: isExtOff(r.key) }\" :title=\"r.key\">\n            <input v-if=\"canToggleExt(r)\" type=\"checkbox\" :checked=\"!isExtOff(r.key)\"\n                   @change=\"toggleExtSkill(r)\">\n            <span class=\"cfg-tool-nm\">{{ r.name || r.skill_id }}</span>\n            <!-- 🔴 装不上时**照实说挡在哪一层**，⛔ 不画一个\"点了没有任何作用的框\"\n                 （`agent/tools.py::space_toggleable` 点名要避免的那一族）。\n                 着色：照 `agent.css` 那条判据「这个标记指向的动作，用户做得到吗」\n                 —— 这几层**全是超管专属** ⇒ 一律 `.cfg-note`（灰、**不染色**），\n                 ⛔ 别用 `.cfg-miss`：那会让人去\"处理\"一件他处理不了的事。 -->\n            <span v-if=\"extBlockedOther(r).length\" class=\"cfg-note\">\n              装不上：{{ extBlockedText(r) }}\n            </span>\n            <code>{{ r.key }}</code>\n          </label>\n        </div>\n      </details>\n\n" + "      </details>\n\n      <!-- ══ 分组 3 · 知识库 ══════════════════════════════════════════════"],
-  ], ["它排在「技能」**之上**"]],
+     "      <!-- ══ 分组 2b · 外部能力包 ═════════════════════════════════════════\n           🔴 **不是**「内部能力包」组的一部分（B3：内置工具）—— 所以另起一组，\n           ⛔ 别往下一组（「内部能力包」）里塞。\n           🆕 **2026-09-29 位置变了，编号没变**：用户拍板「在对话中是否启用」该在这里选，\n           于是本组从第 3 位**上提到第 2 位**（提示词之后、内部能力包之前）。编号仍叫 2b ——\n           它是设计稿的历史编号，⛔ 别为对齐位置去改它（改了会撞下面那句\"不对应 PRD 编号\"）。\n           它也不是「可用能力 / 外部工具」那两屏的副本：那两屏是**平台侧**的建/编面（超管），\n           本组只做**本空间粒度的停用/恢复**（减法）。\n           🔴 **「可用能力」屏已回归只读**（2026-09-29 同一批）：那屏的开关已全部撤掉，\n           ⇒ **本组是空间级启停的唯一界面**，⛔ 别再把开关搬回那边。\n\n           🔴 **数据源是 `app.extCatalog`，⛔ 不是 `app.tools`，也不是 `app.builtinCatalog`。**\n           它与 `builtinCatalog` 同性质（恒定源、**含已停用与平台侧装不上的**）：\n           拿 `tools` 画的失效形态是「停用一个 ⇒ 那行消失 ⇒ **再也没有勾回来的入口**」。\n           ⇒ 后端的完整交代见 `mcp_ext/loader.py::configurable_external`。\n\n           🔴 **`null` / `[]` / 非空 三态**：`null` = 读不到（非 admin 或后端未下发）\n           ⇒ **整组不渲染**（连标题都不给，否则非 admin 会读到\"平台一个包都没有\"这句假话）。 -->\n      <details v-if=\"app.extCatalog\" class=\"cfg-grp\" open>\n        <summary>\n          外部能力包<span class=\"cfg-n\">{{ extOnCount }}/{{ extTotal }}</span>\n        </summary>\n        <div class=\"cfg-in\">\n          <!-- 「还没拉到」与「确实一个都没有」**必须分开说** —— 同上一组的纪律。 -->\n          <div v-if=\"!app.extCatalogLoaded\" class=\"cfg-none\">正在读取外部能力包清单…</div>\n          <div v-else-if=\"!app.extCatalog.length\" class=\"cfg-none\">\n            平台还没有接入任何外部能力包。\n          </div>\n\n          <!-- 🔴 勾选态读 **`agentCfg.disabledSkills`（本地乐观值）**，\n               ⛔ 不是 `r.space_disabled`（目录快照）—— 用后者点一下会**弹回原状**。\n               目录只负责\"有哪些、平台侧各自挡在哪一层\"，状态归 `agentCfg`。\n               🔴 判据「给不给勾选框」= 除 `space_disabled` 之外没有别的阻断，\n               **或者**这行现在就停用着（`isExtOff`）—— 后半句是必需的：\n               本空间停用一个平台侧也装不上的包时，**取消停用是唯一能清掉它的动作**，\n               不给框就等于那个键永远清不掉。 -->\n          <label v-for=\"r in app.extCatalog\" :key=\"r.key\" class=\"cfg-tool\"\n                 :class=\"{ off: isExtOff(r.key) }\" :title=\"r.key\">\n            <input v-if=\"canToggleExt(r)\" type=\"checkbox\" :checked=\"!isExtOff(r.key)\"\n                   @change=\"toggleExtSkill(r)\">\n            <span class=\"cfg-tool-nm\">{{ r.name || r.skill_id }}</span>\n            <!-- 🔴 装不上时**照实说挡在哪一层**，⛔ 不画一个\"点了没有任何作用的框\"\n                 （`agent/tools.py::space_toggleable` 点名要避免的那一族）。\n                 着色：照 `agent.css` 那条判据「这个标记指向的动作，用户做得到吗」\n                 —— 这几层**全是超管专属** ⇒ 一律 `.cfg-note`（灰、**不染色**），\n                 ⛔ 别用 `.cfg-miss`：那会让人去\"处理\"一件他处理不了的事。 -->\n            <span v-if=\"extBlockedOther(r).length\" class=\"cfg-note\">\n              装不上：{{ extBlockedText(r) }}\n            </span>\n            <code>{{ r.key }}</code>\n          </label>\n        </div>\n      </details>\n\n" + "      </details>\n\n      <!-- ══ 分组 3 · 知识库 ══════════════════════════════════════════════"],
+  ], ["它排在「内部能力包」**之上**"]],
 
   ["M4 整组的门从目录空判断换成模块开关（非 admin 会读到假话）", "src/components/AgentConfigPanel.vue", [
     ["<details v-if=\"app.extCatalog\" class=\"cfg-grp\" open>",
@@ -409,15 +554,28 @@ const MUTATIONS = [
      "app.saveAgentConfig({ disabled_skills: [...off, r.server_id + \"/\" + r.skill_id].sort() })"],
   ], ["没有自己拼"]],
 
+  // ⚠️ M11 / M11c 的 `red` 里那个数字是**实测的**：`WANT.length` 打印在断言消息里。
+  // 🔄 2026-10-01：`egress_unset` 出 WANT（10 → 9）⇒ 这两条的期望串跟着改，
+  // ⛔ 不改的话它们会被判成「没红」（消息对不上），而**判据其实是红的** ——
+  // 那正是本器那条「红要红在预期的理由上」要拦的东西。
   ["M11 码表缺 pack_gone", "src/components/AgentConfigPanel.vue", [
     ["  pack_gone: '平台配置里已经没有这个能力包了',\n",
      ""],
-  ], ["10 个码"]],
+  ], ["9 个码"]],
 
   ["M11c 码表缺 pack_gone_unknown", "src/components/AgentConfigPanel.vue", [
     ["  pack_gone_unknown: '读不到平台配置，无法判断它还在不在（取消停用即可清掉这条）',\n",
      ""],
-  ], ["10 个码"]],
+  ], ["9 个码"]],
+
+  /* 🆕 2026-10-01：守 ④b 那条**负断言**（码表里⛔ 不该再有 `egress_unset`）。
+     ⚠️ 它是本文件**唯一**一条"把退役的码**加回去**"的变异 —— M11/M11c 走的是反方向
+     （删掉一个该在的码）。两个方向都要有人守：只守"缺"的话，一个把旧码留着不删的实现
+     全绿，而那句「码表与后端 BLOCKERS 一一对应」已经悄悄变成假话。 */
+  ["M2b 码表把 `egress_unset` 加回来（那道闸门已退役）", "src/components/AgentConfigPanel.vue", [
+    ["  orphan: '远端已经没有这个工具了',",
+     "  egress_unset: '没声明数据出境口径',\n  orphan: '远端已经没有这个工具了',"],
+  ], ["不该再有", "egress_unset"]],
 
   ["M11b 缺码回落成空串", "src/components/AgentConfigPanel.vue", [
     ["EXT_BLOCK_TEXT[c] || c",

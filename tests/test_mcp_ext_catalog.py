@@ -49,9 +49,21 @@ MUTATIONS = [
     ('B6 tool_off 支去掉（在 _tool_blockers 里）',
      '    if tcfg.get("enabled") is not True:\n        out.append("tool_off")\n',
      ''),
-    ('B7 egress_unset 支去掉',
-     '    if tcfg.get("data_egress") not in DATA_EGRESS:\n        out.append("egress_unset")\n',
-     ''),
+    # 🪦 B7 退役（2026-10-01）：原文是
+    #    ('B7 egress_unset 支去掉',
+    #     '    if tcfg.get("data_egress") not in DATA_EGRESS:\n        out.append("egress_unset")\n', '')
+    #    口径反转后 `_tool_blockers` 里**再也没有那一支**，锚点会 `anchorError`（不是"没红"）。
+    #    ⛔ 别照旧抄回来。**它守的性质没有跟着退役**，只是反过来了：今天要守的是
+    #    「⛔ 别把闸门加回来」⇒ 由下面这条 B7⁺ 承担（同槽位、同目标文件，总数不变）。
+    # ⚠️ 装置只会报**第一条**红的用例。本条实测先红的是 `test_catalog_matches_assembler`
+    #    （它排得靠前），`test_egress_key_is_not_a_gate` 也会红 —— 两条都在守同一件事。
+    ('B7⁺ egress 重新变回闸门（catalog 里两条断言都会红）',
+     '    out: list[str] = []\n    if tcfg.get("enabled") is not True:\n        out.append("tool_off")\n    return out\n',
+     '    out: list[str] = []\n    if tcfg.get("enabled") is not True:\n        out.append("tool_off")\n'
+     # ⚠️ 字面量元组而**不是** `DATA_EGRESS`：那个名字已随闸门一起从 loader.py 删掉，
+     #    写它只会让变异体抛 `NameError` ⇒ 变成"装置崩了"而不是"判据红了"。
+     '    if tcfg.get("data_egress") not in ("none", "business"):\n        out.append("egress_unset")\n'
+     '    return out\n'),
     ('B8 orphan 去掉三态守卫（冷缓存也报 orphan）',
      '    if remote_ready and skill["tool"] not in (by_remote or {}):',
      '    if skill["tool"] not in (by_remote or {}):'),
@@ -91,6 +103,12 @@ MUTATIONS = [
     ('B20 目录不再吞异常（左栏读炸就拖垮对话屏）',
      'logger.warning(f"[mcp_ext] 投影外部能力包目录失败: {e}")\n        return []',
      'logger.warning(f"[mcp_ext] 投影外部能力包目录失败: {e}")\n        raise'),
+    # 🔄 2026-10-01（陈旧缓存批）：目录侧"远端清单可用"退回 `fresh()`
+    # ⇒ 与装配侧分家 ⇒ 屏上「左栏说这个包装不上、右栏它就在清单里」。
+    # 判据是本文件的三态用例 ②（过期但成功过的条目必须 `blocked_by == []` 且照挂）。
+    ('B21 目录的 remote_ready 退回 `fresh()`（与装配侧分家）',
+     '            remote_ready = entry is not None and entry.usable()',
+     '            remote_ready = entry is not None and entry.fresh()'),
 ]
 
 #: 工具级的"显式同意"（准入层）。**别 inline 写字面量**：它与
@@ -167,15 +185,21 @@ def test_catalog_matches_assembler(wired):
 
     🔴 **变异：改 `_pack_blockers` 里任意一条判据 ⇒ 当场红。**
     ⚠️ 但只有在场上有**每一种阻断各一例**时才成立：全是"能装"的话，
-    两个集合都是全量、恒等。⇒ 下面这份夹具刻意摆齐六种形态
-    （可装 / 服务停 / 包停 / 工具没勾 / 没表态出境 / 远端没这个工具 / 本空间停用）。
+    两个集合都是全量、恒等。⇒ 下面这份夹具刻意摆齐五种阻断形态
+    （服务停 / 包停 / 工具没勾 / 远端没这个工具 / 本空间停用）。
+
+    🔄 **2026-10-01**：原来这里还有第六例「没表态出境」（包 id 就叫 `egress_unset`）。
+    口径反转后它**不再是阻断例**，但**没有删** —— 它翻到装配侧当了**正面对照**
+    （包 id 改叫 `missing_egress`），下面那条 `in assembled` 正是钉它的。
+    ⇒ 这一格从"守闸门存在"改成"守闸门**不许回来**"，两次都在这份夹具里。
     """
     wired(
         [_server("on", tools={"q": _OK, "off_tool": {"enabled": False, "data_egress": "none"},
                               "no_egress": {"enabled": True}},
                  skills=[_pack("ok", tool="q"),
                          _pack("tool_off", tool="off_tool"),
-                         _pack("egress_unset", tool="no_egress"),
+                         # 🔴 缺 `data_egress` 的**正面对照**：它必须进得了装配
+                         _pack("missing_egress", tool="no_egress"),
                          _pack("orphan", tool="gone"),
                          _pack("skill_off", tool="q", enabled=False),
                          _pack("space_off", tool="q")]),
@@ -197,6 +221,12 @@ def test_catalog_matches_assembler(wired):
     # 实现会让下面那两个集合都变成全量、仍然相等 ⇒ 那种实现只能靠这个下限打红。
     blocked = [r for r in rows if r["blocked_by"] or r["space_disabled"]]
     assert len(blocked) >= 4, f"夹具没判别力：只有 {len(blocked)} 条被阻断"
+    # 🔴 **缺 `data_egress` 不再是阻断** —— 这句是本次口径反转的正身。
+    # ⚠️ 它**不进**上面那条"两侧集合相等"的判据：那条只比较集合，一个把
+    # `missing_egress` 重新判成阻断的实现会让两侧**同时**少掉它，仍然相等。
+    # ⇒ 必须有一条**指名道姓**的断言（变异 B7⁺ ⇒ 红）。
+    assert "mcp__on__missing_egress" in assembled, \
+        "缺 data_egress 的工具被挡在装配之外了 —— 闸门又回来了？"
     assert {f"{r['server_id']}/{r['skill_id']}" for r in rows if not r["blocked_by"]
             and not r["space_disabled"]} == set(catalog)
 
@@ -285,29 +315,44 @@ def test_catalog_keeps_platform_disabled_rows(wired):
 # 3. 逐条原因：**拆分**、顺序、三态
 # ═══════════════════════════════════════════════════════════
 
-def test_tool_off_and_egress_unset_are_reported_separately(wired):
-    """🔴 `tool_off` 与 `egress_unset` **分开报**，⛔ 不是一句"未准入"。
+def test_egress_key_is_not_a_gate(wired):
+    """🔴 **`data_egress` 不是准入条件** —— 缺键照样装配（2026-10-01 口径反转）。
 
-    两者的修法完全不同（一个去勾启用、一个去声明出境口径），合成一个码
-    会让管理员在一屏里反复试。教训同 crawl 侧「自动合规检查改『一次报全 + 给证据』」。
+    ## 这条用例的前身与它为什么翻转
 
-    变异：`_pack_blockers` 里改回调 `_tool_eligible` 出一码 ⇒ 红。
+    前身是 `test_tool_off_and_egress_unset_are_reported_separately`：那时 `_tool_blockers`
+    有第二支，`data_egress` 缺键 ⇒ `egress_unset` ⇒ 不装配。**退役的理由**（见 `_tool_blockers`
+    的墓志）：那一支只判成员资格，而 `none` 与 `business` **都放行** ⇒ 它拦不住任何东西，
+    唯一的效力是逼管理员逐工具点一下下拉。
+
+    ⚠️ 所以这条用例**不是**被删掉、是**反过来**：同一个夹具，今天钉的是
+    「缺键 ⇒ `blocked_by` 空 ⇒ 进得了装配」。
+
+    🔴 **夹具三条工具刻意摆成"只有 `enabled` 能改变结论"**：t1 表了态但没勾启用、
+    t2 缺键但勾了启用、t3 缺键且没勾启用。⇒ 谁把闸门加回来，t2 当场红；
+    谁把 `enabled` 那支去掉，t1/t3 当场红。
+
+    变异：B7⁺（把 `egress_unset` 那一支加回 `_tool_blockers`）⇒ 红。
     """
     wired([_server(tools={"t1": {"enabled": False, "data_egress": "none"},
-                          "t2": {"enabled": True},
-                          "t3": {"enabled": False}},
+                          "t2": {"enabled": True},                      # 🔴 缺 `data_egress`
+                          "t3": {"enabled": False}},                    # 🔴 缺键 + 没勾
                  skills=[_pack("p1", tool="t1"), _pack("p2", tool="t2"), _pack("p3", tool="t3")])])
     _seed("srv", [_tool("t1"), _tool("t2"), _tool("t3")])
 
     rows = _by_key(_rows())
     assert rows["srv/p1"]["blocked_by"] == ["tool_off"]
-    assert rows["srv/p2"]["blocked_by"] == ["egress_unset"]
-    # 🔴 两个都不满足 ⇒ **两条都报**（不是只报第一个）
-    assert rows["srv/p3"]["blocked_by"] == ["tool_off", "egress_unset"]
+    # 🔴 **这一行是本次变更的正身**：缺 `data_egress` 不再产生任何码。
+    assert rows["srv/p2"]["blocked_by"] == []
+    assert rows["srv/p2"]["assemblable"] is True
+    # 缺键**不会**额外加一个码 —— 阻断原因仍然只有"没勾启用"这一条。
+    assert rows["srv/p3"]["blocked_by"] == ["tool_off"]
+    # 反漂移顺带成立：p2 真的进得了装配（不只是目录说它能装）
+    assert "mcp__srv__p2" in sorted(s.name for s in loader.external_specs("t", None))
 
 
 def test_block_order_follows_assembly(wired):
-    """原因按装配闸门的顺序排（从最外层往里）—— 顺序是契约，两条行钉满十一个码。
+    """原因按装配闸门的顺序排（从最外层往里）—— 顺序是契约，两条行钉满十个码。
 
     🔴 **这一条是补写过的，记一下为什么**：第一版只有一条行（租户关 + 缓存冷），
     它的 `blocked_by` 里**从来没有同时出现过 `tenant_off` 与 `platform_off`**
@@ -323,6 +368,11 @@ def test_block_order_follows_assembly(wired):
     ⚠️ `orphan` 与 `orphan_unknown` **不可能同行**（前者要 `remote_ready`、后者要反过来）
     ⇒ 只能拆两行，合并成一行会写成恒假。
 
+    🔄 **2026-10-01 起两条行各少一个码**（原为十一 / 十二个）：`egress_unset` 随口径反转
+    退役（见 `_tool_blockers` 的墓志）。⚠️ 夹具里那两条工具**本来就缺 `data_egress`**，
+    所以这次改动**只删期望值、没动夹具** —— 工具级今天在 `tool_off` 之后**再没有别的码**
+    ⇒ 末尾那个位置钉的仍是"工具级排在包级之后"。
+
     变异：调换 `_pack_blockers` 里任意两段的先后 ⇒ 红（B10 就是这样抓出来的）。
     """
     wired([_server(tools={}, skills=[_pack("a", tool="q", enabled=False)],
@@ -331,7 +381,7 @@ def test_block_order_follows_assembly(wired):
     rows = _by_key(_rows())
     assert rows["srv/a"]["blocked_by"] == [
         "tenant_off", "platform_off", "server_off", "orphan_unknown",
-        "skill_off", "space_disabled", "tool_off", "egress_unset"]
+        "skill_off", "space_disabled", "tool_off"]
     # ⚠️ 上面末尾**没有** `orphan`：缓存冷 ⇒ `remote_ready` 为假，`orphan` 是**三态**
     #    判据（见 `test_orphan_is_three_state_not_guessed`），此时**绝不猜**。
 
@@ -340,26 +390,33 @@ def test_block_order_follows_assembly(wired):
           off={"s2/b"})
     _seed("s2", [_tool("other")])
     assert _by_key(_rows())["s2/b"]["blocked_by"] == [
-        "skill_off", "space_disabled", "tool_off", "egress_unset", "orphan"]
+        "skill_off", "space_disabled", "tool_off", "orphan"]
 
 
 def test_orphan_is_three_state_not_guessed(wired):
-    """🔴 发现缓存**冷 / 过期** ⇒ 只报 `orphan_unknown`，**绝不猜成 `orphan`**。
+    """🔴 发现缓存**冷** ⇒ 只报 `orphan_unknown`，**绝不猜成 `orphan`**。
 
     猜成"不是孤儿"（= 可装配）会让界面显示一个装不上的包；猜成"是孤儿"会让管理员
     去删一个**本来就对**的配置。⚠️ 与 `orphans_by_server` 的判据**刻意不同**
     （那边 `entry.error` 为空即报）—— 见 `_pack_blockers` 的 docstring。
 
     变异：缺缓存时回 `assemblable: true` / 或报成 `orphan` ⇒ 红。
+
+    🔄 2026-10-01：**"过期"从②里搬走了** —— 判据由 `fresh()` 改成 `usable()`，
+    于是「上次发现**成功过**、只是 TTL 到点」不再算"不知道"（那一份远端清单就在
+    手里，与新鲜条目是同一个依据）。⚠️ 这不是把三态压成两态：**冷**（从没成功过，
+    含上次发现失败）照样是 `orphan_unknown`，① 那一半一条没松。
+    ② 改成断言"过期但成功 ⇒ 能装配"—— 它与装配侧**必须**同判据，
+    否则屏上是「左栏说这个包装不上、右栏它就在清单里」（见 `_Entry.usable()`）。
     """
     wired([_server(tools={"q": _OK}, skills=[_pack("a", tool="q")])])
-    # ① 冷缓存
+    # ① 冷缓存 ⇒ 不知道 ⇒ 只报 orphan_unknown，且**不装配**
     assert _by_key(_rows())["srv/a"]["blocked_by"] == ["orphan_unknown"]
     assert loader.external_specs("t", None) == []
-    # ② 过期但**成功**的条目（`orphans_by_server` 会照报孤儿，这里不许）
+    # ② 🔄 过期但**成功过** ⇒ 清单就在手里 ⇒ 不报 orphan，且**照挂**
     _seed("srv", [_tool("q")], expire_at=time.monotonic() - 1)
-    assert _by_key(_rows())["srv/a"]["blocked_by"] == ["orphan_unknown"]
-    assert loader.external_specs("t", None) == []
+    assert _by_key(_rows())["srv/a"]["blocked_by"] == []
+    assert [s.name for s in loader.external_specs("t", None)] == ["mcp__srv__a"]
     # ③ 新鲜且远端**没有**这个工具 ⇒ 才是真的 orphan
     _seed("srv", [_tool("other")])
     assert _by_key(_rows())["srv/a"]["blocked_by"] == ["orphan"]

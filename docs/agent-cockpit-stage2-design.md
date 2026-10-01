@@ -218,6 +218,8 @@ runner.drain_agent_tasks()       # 优雅停机排干
 平台侧配置落在**已有的工具级适配 dict**（`mcp_ext/config_store.py` 那批
 `enabled`/`data_egress`/`url_fields`/`allow_args`/`deny_args` 同处），**缺键 = False**（fail-closed）。
 
+> 🔴⚠️ **2026-10-01 澄清（别按「缺键 = False」一刀切读）**：上面那句「缺键 = False」**不适用于同一个 dict 里的 `data_egress`** —— 它已退出准入层，**缺键 ⇒ 视为 `business`（含业务数据）**，且**照常装配**。⛔ 别把它读进「fail-closed」那一类；`enabled` / `allow_args` / `deny_args` 那几件缺键仍然是 `False`。见 `docs/ext-view-ia-refactor-prd.md` §9。
+
 ---
 
 ## 5. 恢复

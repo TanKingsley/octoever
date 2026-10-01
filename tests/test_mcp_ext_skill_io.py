@@ -1,15 +1,19 @@
-"""能力包的**试跑 / 导出 / 导入**（工作台步 5）—— `/api/v1/admin/mcp-ext/skills/*`。
+"""能力包的**试跑**（工作台步 5）—— `POST /api/v1/admin/mcp-ext/skills/test`。
 
-三组用例，各钉一条"写错就是事故"的方向：
+🔄 **2026-10-01（第三十七批）：这个文件的「导出 / 导入」那半整条撤下了。**
+同族的 `/skills/export` 与 `/skills/import` 两条路由已删 —— 理由：服务级导出
+（`/servers/export`）**已经带着每个服务的 `skills`** ⇒「搬一台设备」被完全覆盖，
+而屏幕上留着两节长得几乎一样的「导出 / 导入」只会让人以为要导两次。
+⚠️ 文件名里的 `io` 从此是**历史**（⛔ 不改名：三处交叉引用 + git 历史不值当）。
+🔴 撤下时**放弃了一格能力**（拍板认了）：能力包导入能往**已存在**的服务里追加包，
+而服务级导入是「撞 id 只跳过、绝不覆盖」⇒ 那一格现在没有通道
+（要搬就删掉那个服务重导，或在卡里手工建包）。
 
-1. **试跑**：它是 `agent/loop.py::_run_one_tool` 的**管理面副本**。少跑一段闸门
-   （SSRF / 入参规矩 / 出口脱敏）⇒ 它证明不了"生产会通过"（那是本端点唯一的价值）；
-   多碰一段运营状态（配额 / 熔断 / 指标）⇒ **改配置顺手改了生产可用性**，而界面上看不出来。
-   ⇒ 两张表都要有用例：**哪些必须真跑**（脱敏、拦下、拨号前的顺序）与**哪些绝不许碰**。
-2. **导出**：只出不进的文件。指不到的选择符**必须 400**（静默少导一个 = 用户以为备份全了）。
-3. **导入**：写平台级配置。撞库内同 id **只跳过绝不覆盖**、不自动建服务、
-   逐条判决（一条坏数据不许把整批拒掉）、`dry_run` 不落库，
-   以及 🔴 **导入不许顺手动连接配置与凭据**（它是"读-改-写"，不是整块替换）。
+下面这一组钉的是"写错就是事故"的那个方向：试跑是 `agent/loop.py::_run_one_tool` 的
+**管理面副本**。少跑一段闸门（SSRF / 入参规矩 / 出口脱敏）⇒ 它证明不了"生产会通过"
+（那是本端点唯一的价值）；多碰一段运营状态（配额 / 熔断 / 指标）⇒ **改配置顺手改了
+生产可用性**，而界面上看不出来。⇒ 两张表都要有用例：**哪些必须真跑**
+（脱敏、拦下、拨号前的顺序）与**哪些绝不许碰**。
 
 ⚠️ **本文件一句外呼都不许有**：发现与 `call_tool` 都换成假的（见 `_harness`）。
    `_discover_once` 的假表里是两个工具（`echo` / `sum`），于是"孤儿"能被造出来。
@@ -191,32 +195,31 @@ def _bags(client, sid: str) -> list[dict]:
 
 
 # ═══════════════════════════════════════════════════════════
-# 0. 权限：三个新端点与既有端点同门（超管专属）
+# 0. 权限：试跑端点与既有端点同门（超管专属）
 # ═══════════════════════════════════════════════════════════
 
 def test_non_super_admin_cannot_touch_the_skill_endpoints(admin_client):
     """`admin` 连试跑都拿不到 —— 它真出网、真花对方资源，看到的是平台级配置。
 
-    变异：任一新端点漏挂 `_require_super_admin` ⇒ 那一条不再是 403 ⇒ 红。
+    变异：本端点漏挂 `_require_super_admin` ⇒ 这条不再是 403 ⇒ 红。
+    🔄 2026-10-01：同族的「导出 / 导入」两个端点已整条撤下 ⇒ 这里只剩试跑一条。
     """
     assert admin_client.post("/api/v1/admin/mcp-ext/skills/test",
                              json={"server": _server(), "skill": _skill()}).status_code == 403
-    assert admin_client.get("/api/v1/admin/mcp-ext/skills/export").status_code == 403
-    assert admin_client.post("/api/v1/admin/mcp-ext/skills/import",
-                             json={"payload": {"kind": "octoever.mcp_ext.skills",
-                                               "version": 1, "skills": [{}]}}).status_code == 403
 
 
 def test_skill_actions_have_an_audit_category():
-    """🔴 漏进 `CATEGORY_MAP` **不报错**，会静默落「其他」⇒ 这三笔按板块筛不到。
+    """🔴 漏进 `CATEGORY_MAP` **不报错**，会静默落「其他」⇒ 这一笔按板块筛不到。
 
-    变异：从 `CATEGORY_MAP` 删掉任一条 ⇒ 红。
+    变异：从 `CATEGORY_MAP` 删掉这一条 ⇒ 红。
+    🔄 2026-10-01：「导出外部能力包」/「导入外部能力包」两个**分类项也随功能删掉了**
+    （`src/octoever/utils/audit_log.py`）—— 历史库里那两笔仍查得到（落「其他」，
+    不会 KeyError；见 `category_for_action`）。
     """
     from octoever.utils.audit_log import CATEGORY_ORDER, category_for_action
 
-    for action in ("试跑外部能力包", "导出外部能力包", "导入外部能力包"):
-        assert category_for_action(action) in CATEGORY_ORDER
-        assert category_for_action(action) != "其他", action
+    assert category_for_action("试跑外部能力包") in CATEGORY_ORDER
+    assert category_for_action("试跑外部能力包") != "其他"
 
 
 # ═══════════════════════════════════════════════════════════
@@ -355,273 +358,6 @@ def test_test_never_touches_the_breaker(sa_client, _harness):
     _harness.raise_with = TimeoutError("simulated timeout")
     assert _post(sa_client, args={"text": "hi"})["ok"] is False
     assert breaker.is_open("legal") is False
-
-
-# ═══════════════════════════════════════════════════════════
-# 3. 导出
-# ═══════════════════════════════════════════════════════════
-
-def _seed_two(client):
-    _seed(client,
-          _server("legal", tools={"echo": {"enabled": True, "data_egress": "none"}}),
-          _server("other", tools={}),
-          skills={"legal": [_skill("kb_q"), _skill("kb_w")],
-                  "other": [_skill("kb_q"), _skill("kb_e")]})
-
-
-def test_export_all_and_subset(sa_client):
-    """变异：忽略 `items` ⇒ 子集那一段会回 4 个 ⇒ 红。"""
-    _seed_two(sa_client)
-    r = sa_client.get("/api/v1/admin/mcp-ext/skills/export")
-    assert r.status_code == 200, r.text
-    assert "attachment" in r.headers["content-disposition"]
-    assert ".json" in r.headers["content-disposition"]
-    doc = r.json()
-    assert doc["kind"] == "octoever.mcp_ext.skills" and doc["version"] == 1
-    assert sorted((i["server_id"], i["skill"]["id"]) for i in doc["skills"]) == [
-        ("legal", "kb_q"), ("legal", "kb_w"), ("other", "kb_e"), ("other", "kb_q")]
-
-    r2 = sa_client.get("/api/v1/admin/mcp-ext/skills/export?items=legal:kb_q,other:kb_e")
-    assert r2.status_code == 200, r2.text
-    assert [(i["server_id"], i["skill"]["id"]) for i in r2.json()["skills"]] == [
-        ("legal", "kb_q"), ("other", "kb_e")]        # 顺序跟着选择符
-
-
-def test_export_never_carries_credentials(sa_client):
-    """导出的是能力包 ⇒ 文件里不该出现任何请求头（那是连接配置）。"""
-    _seed(sa_client, _server("legal", headers={"Authorization": "Bearer sk-live-LEAK"}),
-          skills={"legal": [_skill()]})
-    r = sa_client.get("/api/v1/admin/mcp-ext/skills/export")
-    assert r.status_code == 200
-    assert r.json()["skills"], "种子没写进去，这条用例什么都没验"
-    for bad in ("Authorization", "sk-live-LEAK", "headers", "credentials"):
-        assert bad not in r.text, bad
-
-
-def test_export_unknown_selector_is_400_and_names_it(sa_client):
-    """🔴 指不到的选择符**必须报错**：静默少导一个 = 用户以为备份全了。
-
-    变异：`missing` 只记不抛 ⇒ 200 且只导出一个 ⇒ 红。
-    """
-    _seed_two(sa_client)
-    r = sa_client.get("/api/v1/admin/mcp-ext/skills/export?items=legal:kb_q,legal:nope")
-    assert r.status_code == 400
-    assert "legal:nope" in r.json()["detail"]
-
-
-# ═══════════════════════════════════════════════════════════
-# 4. 导入
-# ═══════════════════════════════════════════════════════════
-
-def _doc(*items, **over) -> dict:
-    d = {"kind": "octoever.mcp_ext.skills", "version": 1, "skills": list(items)}
-    d.update(over)
-    return d
-
-
-def _item(sid: str = "legal", skill: dict | None = None) -> dict:
-    return {"server_id": sid, "server_url": URL, "skill": skill or _skill()}
-
-
-def _imp(client, doc, dry: bool = False):
-    return client.post("/api/v1/admin/mcp-ext/skills/import",
-                       json={"payload": doc, "dry_run": dry})
-
-
-def test_import_adds_and_tells_whether_it_will_assemble(sa_client):
-    _seed(sa_client, _server("legal", tools={
-        "echo": {"enabled": True, "data_egress": "none"}}), skills={"legal": []})
-    r = _imp(sa_client, _doc(_item()))
-    assert r.status_code == 200, r.text
-    out = r.json()
-    assert out["saved"] is True
-    assert [a["item"] for a in out["added"]] == ["legal:kb_q"]
-    assert out["added"][0]["eligible"] is True
-    assert out["skipped"] == []
-    assert [sk["id"] for sk in _bags(sa_client, "legal")] == ["kb_q"]
-
-
-def test_import_not_eligible_names_every_missing_key(sa_client):
-    """🔴 导入的包在这台服务上"装不上"是**静默**的（列表里有它、问答时没有它）
-    ⇒ 结果必须指名是哪个键、去哪改。
-
-    变异：只回 `eligible: false` 不给理由 ⇒ 红（管理员无从下手）。
-    """
-    _seed(sa_client, _server("legal", tools={"echo": {}}))
-    out = _imp(sa_client, _doc(_item())).json()
-    assert out["added"][0]["eligible"] is False
-    why = out["added"][0]["eligible_reason"]
-    assert "未勾选启用" in why and "未声明数据出境口径" in why
-    assert "外部工具" in why
-
-
-def test_import_same_id_is_skipped_and_never_updated(sa_client):
-    """🔴 撞库里同 id ⇒ **只跳过**，库里那份**逐字段不动**。
-
-    变异：改成 UPDATE ⇒ 描述被改写 ⇒ 红。
-    """
-    _seed(sa_client, _server("legal"),
-          skills={"legal": [_skill("kb_q", description="库里原有的说明")]})
-    out = _imp(sa_client, _doc(_item(skill=_skill("kb_q", description="文件里的说明")))).json()
-    assert out["added"] == []
-    assert "已经有同 id" in out["skipped"][0]["reason"]
-    assert out["saved"] is False
-    assert _bags(sa_client, "legal")[0]["description"] == "库里原有的说明"
-
-
-def test_import_unknown_server_is_skipped_not_created(sa_client):
-    """本批的导出**不含连接配置** ⇒ 目标服务不存在时**不自动建**（建服务要地址与凭据）。
-
-    变异：服务不存在就塞一条只有 id 的空服务 ⇒ 变红（且那条服务连 url 都没有）。
-    """
-    _seed(sa_client, _server("legal"))
-    out = _imp(sa_client, _doc(_item("ghost"))).json()
-    assert out["added"] == []
-    assert "不自动建服务" in out["skipped"][0]["reason"]
-    assert [s["id"] for s in _view(sa_client)["servers"]] == ["legal"]
-
-
-def test_import_duplicate_ids_inside_the_file_is_400(sa_client):
-    """同一份文件里撞 id ⇒ **400**（不是跳过）：跳过会让"留下哪个"取决于遍历顺序。"""
-    _seed(sa_client, _server("legal"))
-    r = _imp(sa_client, _doc(_item(), _item()))
-    assert r.status_code == 400
-    assert "重复" in r.json()["detail"]
-
-
-def test_import_duplicate_check_is_file_level_not_write_level(sa_client):
-    """🔴 撞 id 是**文件级**的性质：那两条会不会被跳过（服务不存在 / 库里已有）与它无关。
-
-    ⚠️ 这条是被**变异**逼出来的：只有上面那条用例时，把"文件内撞 id 报错"整段删掉
-    仍然会绿 —— 因为那两条会双双进 `pending`，写库时的整体校验又兜了一道 400。
-    判别的关键是**注定被跳过的那两条**：它们永远到不了写库，
-    于是文件里的重复**再没有任何人会看见**（用户拿到一份"干净导入完成"的假象）。
-    """
-    _seed(sa_client, _server("legal"))
-    r = _imp(sa_client, _doc(_item("ghost"), _item("ghost")))
-    assert r.status_code == 400
-    assert "重复" in r.json()["detail"]
-
-
-@pytest.mark.parametrize("doc,keyword", [
-    ({"kind": "other.kind", "version": 1, "skills": [{"skill": {}}]}, "kind"),
-    ({"kind": "octoever.mcp_ext.skills", "version": 99, "skills": [{"skill": {}}]}, "版本"),
-    ({"kind": "octoever.mcp_ext.skills", "version": 1, "skills": []}, "一个能力包都没有"),
-    ("not-a-dict", "对象"),
-])
-def test_import_bad_file_is_400_with_human_message(sa_client, doc, keyword):
-    """变异：`_skill_doc_error` 恒返回空串 ⇒ 这四条全部不再 400 ⇒ 红。"""
-    r = _imp(sa_client, doc)
-    assert r.status_code == 400
-    assert keyword in r.json()["detail"]
-
-
-def test_import_one_bad_item_does_not_kill_the_batch(sa_client):
-    """坏条不中断（照 `data_source_routes.py::batch_import` 的 `added/skipped` 口径）。
-
-    变异：把逐条校验换成"直接交给 `save_config` 整体校验" ⇒ 一条坏数据整批 400 ⇒ 红。
-    """
-    _seed(sa_client, _server("legal", tools={
-        "echo": {"enabled": True, "data_egress": "none"}}), skills={"legal": []})
-    bad = {"server_id": "legal", "skill": {"id": "kb_bad", "tool": "带 空格 的名字"}}
-    r = _imp(sa_client, _doc(bad, _item()))
-    assert r.status_code == 200, r.text
-    out = r.json()
-    assert [a["item"] for a in out["added"]] == ["legal:kb_q"]
-    assert len(out["skipped"]) == 1 and out["skipped"][0]["item"] == "legal:kb_bad"
-    assert [sk["id"] for sk in _bags(sa_client, "legal")] == ["kb_q"]
-
-
-def test_import_dry_run_changes_nothing(sa_client):
-    """`dry_run` ⇒ 同一套判决，**库里零变化**（发错文件的后悔药）。
-
-    变异：忽略 `dry_run` ⇒ 包真的进去了 / `saved` 变 true ⇒ 红。
-    """
-    _seed(sa_client, _server("legal"), skills={"legal": []})
-    out = _imp(sa_client, _doc(_item()), dry=True).json()
-    assert out["dry_run"] is True and out["saved"] is False
-    assert [a["item"] for a in out["added"]] == ["legal:kb_q"]
-    assert [sk for s in _view(sa_client)["servers"] for sk in s["skills"]] == []
-
-
-def test_import_notes_how_many_will_be_live(sa_client):
-    """🔴 导入的包按文件原值（很可能是启用）⇒ 立即可被模型调用，必须说出来。
-
-    变异：`note` 恒空串 ⇒ 红。
-    """
-    _seed(sa_client, _server("legal"))
-    out = _imp(sa_client, _doc(_item(skill=_skill(enabled=True)),
-                              _item(skill=_skill("kb_off", enabled=False)))).json()
-    assert "1 个是启用的" in out["note"]
-    assert "模型调用" in out["note"]
-
-
-def test_import_preserves_credentials_and_tool_config(sa_client):
-    """🔴 **导入不许顺手改连接配置**：它是"读-改-写"，不是 `PUT` 的整块替换。
-
-    变异：写库载荷省掉 `headers` 键 / 换成"前端回传的整份配置"⇒ 凭据或工具配置被清 ⇒ 红。
-    """
-    _seed(sa_client, _server("legal",
-                             url="https://mcp.example.com/other",
-                             headers={"Authorization": "Bearer sk-live-KEEP"},
-                             tools={"echo": {"enabled": True, "data_egress": "business",
-                                             "url_fields": ["text"]}}))
-    assert _imp(sa_client, _doc(_item())).json()["saved"] is True
-
-    srv = [s for s in _view(sa_client)["servers"] if s["id"] == "legal"][0]
-    assert srv["credentials_set"] is True
-    assert list(srv["headers"]) == ["Authorization"]            # 头还在（值仍是掩码）
-    assert srv["tools"]["echo"] == {"enabled": True, "data_egress": "business",
-                                    "url_fields": ["text"]}
-    assert srv["url"] == "https://mcp.example.com/other"        # 地址也没被动
-    # 而库里那份**仍然解得开**（没被二次加密成永久垃圾）
-    stored = cs.get_server("legal")                             # decrypt=True
-    assert stored["headers"]["Authorization"] == "Bearer sk-live-KEEP"
-    assert stored["crypt_failed"] is False
-
-
-def test_export_then_import_into_another_server(sa_client):
-    """整条链路：导出 `legal` 的包 ⇒ 改 `server_id` 为 `other` ⇒ 导进去。
-
-    变异：导入时忽略文件里的 `server_id`、一律按 `server_url` 反查服务 ⇒ 红。
-    """
-    _seed(sa_client,
-          _server("legal", tools={"echo": {"enabled": True, "data_egress": "none"}}),
-          _server("other", tools={"echo": {"enabled": True, "data_egress": "none"}}),
-          skills={"legal": [_skill("kb_q", description="带着走")], "other": []})
-
-    r = sa_client.get("/api/v1/admin/mcp-ext/skills/export?items=legal:kb_q")
-    assert r.status_code == 200, r.text
-    doc = r.json()
-    doc["skills"][0]["server_id"] = "other"
-
-    out = _imp(sa_client, doc).json()
-    assert [a["item"] for a in out["added"]] == ["other:kb_q"]
-    assert out["added"][0]["eligible"] is True
-    assert [sk["id"] for sk in _bags(sa_client, "legal")] == ["kb_q"]     # 原件没被搬走
-    assert _bags(sa_client, "other")[0]["description"] == "带着走"
-
-
-def test_import_and_export_are_audited_without_content(sa_client):
-    """两个面都要留痕，且**审计里不含能力包内容与凭据**（那是客户数据）。
-
-    变异：两个端点不调 `_audit` ⇒ 红。
-    """
-    from octoever.utils.audit_log import list_audit_logs
-
-    _seed(sa_client, _server("legal", headers={"Authorization": "Bearer sk-live-AUDIT"}),
-          skills={"legal": [_skill(description="客户的内部口径")]})
-    assert sa_client.get("/api/v1/admin/mcp-ext/skills/export").status_code == 200
-
-    entries = list_audit_logs(limit=200, action="导出外部能力包")
-    assert entries, "导出能力包没落审计"
-    blob = str(entries[0])
-    assert "sk-live-AUDIT" not in blob and "客户的内部口径" not in blob
-
-    assert _imp(sa_client, _doc(_item("other"))).status_code == 200
-    entries = list_audit_logs(limit=200, action="导入外部能力包")
-    assert entries, "导入能力包没落审计"
-    assert "sk-live-AUDIT" not in str(entries[0])
 
 
 def test_test_is_audited_too(sa_client, _harness):

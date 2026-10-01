@@ -390,9 +390,15 @@ input,select,textarea,button{font-family:inherit}
    矮屏下它会与相邻元素**叠在一起**，而构建全绿。 */
 .tools-main>p{font-size:12px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px;flex:none}
 /* ⚠️ 这一条**故意不改**：它是**后代**选择器，h2 搬进 `.tools-main` 后照样匹配。
-   🆕 `.cap-sec` / `.cap-h` 的**祖先换过一次**（2026-09-29：能力包节从「可用能力」屏
+   🆕 `.cap-h` / `.srv-sec` 的**祖先换过一次**（2026-09-29：能力包节从「可用能力」屏
    搬回「外部工具」屏 ⇒ `.tools-view` → `.ext-view`）。换的只是前缀，规则体一字未动；
-   后代选择器仍然是"这一节挂在哪一层"的唯一判据（`checks/step5_struct_check.js` ③ 守它）。 */
+   后代选择器仍然是"这一节挂在哪一层"的唯一判据（`checks/step5_struct_check.js` ③ 守它）。
+   🔄 2026-10-01（第三十七批）：同族的 `.ext-view .cap-sec` 已随那节导出 / 导入整条删掉；
+   这里的判据当时由 `.srv-sec`（服务级那节）承担。
+   🔄 🆕 2026-10-01（第四十批）：`.srv-sec` 也撤下了（动作搬进虚线框右上角）⇒ **这一族
+   到此为止：`.cap-sec` / `.srv-sec` / `.cap-h` 三条规则全部删净，零消费者。**
+   ⚠️ 段首那句"这一条**故意不改**"说的是它下面那条 `.tools-view h2`（后代选择器，
+   h2 搬到哪一层都匹配）—— 那一句与这一族无关，⛔ 别一起删掉。 */
 /* 🆕 2026-09-30：h2 改成**一行 flex**（用户：「这个问号能不能和"可用能力"在同一水平线上」）
    —— 原先 `?` 是行内元素，靠 `vertical-align:middle` 对基线，20px 的字压 17px 的圆
    对不齐（**观感问题，CSS 里没有判据**）。改成 flex 容器后 `align-items:center` 由
@@ -669,7 +675,11 @@ input,select,textarea,button{font-family:inherit}
    ⛔ 别留着"以防万一"。产物侧有负向指纹钉着（④：dist 里不许再有这个类名）。
    ⚠️ 浮层本体**不新增任何规则**：`.ext-sk-mask` / `.ext-sk-modal` / `.ext-sk-head` /
    `.ext-sk-body` / `.ext-btn` 全是既有的（红线：⛔ 别为它再写一套遮罩，见
-   `components/AgentConfigPanel.vue` 那两个弹窗的注释）。 */
+   `components/AgentConfigPanel.vue` 那两个弹窗的注释）。
+   🔄 🆕 2026-10-01 第五十一批：这条**照旧成立**，但别误读成"这一类没有新规则"——
+   那一批把两处的说明从浮层改成**就地展开**，新增的是 `.ext-sk-note`（见 `.ext-sk-*` 那一节），
+   而 `.ext-sk-mask` 家族**仍然被用着**（编辑弹窗自己 + `ExtView` 三处 +
+   `AgentConfigPanel` 两处）⇒ ⛔ 别当成死代码清掉。 */
 
 /* 🆕 标题旁那颗 `?`（住在 `<h2>` **里面** —— 🔴 这一栏的直接子元素一个都不许为它增加）。
    ⛔ 不给 `icons.js` 加问号图标（那个文件的规矩是"从主仓逐字拷"）⇒ 一个字符 + 实心圆。
@@ -678,7 +688,12 @@ input,select,textarea,button{font-family:inherit}
    实心 `--c-accent` + 反白 `?`，与 `.tv-kind.ext`（外部药丸）同一对色 —— 本屏
    "蓝 = 平台侧"的语言是既有的，这里沿用而不是新发明一个。
    尺寸 17px / 字号 12px（⛔ 别写小数：`test_agent_css_scale.py` 的闭集里没有）。
-   ⚠️ 与 h2 的间距走**上面那条 h2 的 `gap`**，⛔ 这里别再写 `margin-left`（会叠加成双倍）。 */
+   ⚠️ 与 h2 的间距走**上面那条 h2 的 `gap`**，⛔ 这里别再写 `margin-left`（会叠加成双倍）。
+   🔄 🆕 2026-10-01 第四十五批：它现在是**两处共用**的（`ToolsView` 的 `<h2>`；
+   `ExtSkillForm` 里六颗 —— ②③④×2⑤⑥ 各一枚）。⚠️ 类名里的 `tools` 于是成了历史
+   （第四十三批 `.ext-sum-act` 那条同形）：⛔ **别重命名** —— 会作废 `ToolsView` 侧
+   钉着这个类名的断言与变异锚点，而收益只是好看。这两处的语境里它都是"**不点也能
+   知道这是什么**的那条退路"，语义没有分叉。 */
 .tools-hint-btn{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;
   font-size:12px;line-height:1;border:1px solid var(--c-accent);border-radius:50%;
   background:var(--c-accent);color:var(--c-on-accent);cursor:pointer;flex:none}
@@ -710,34 +725,261 @@ input,select,textarea,button{font-family:inherit}
 .nav-sep{height:1px;margin:8px 6px;background:color-mix(in srgb,var(--c-text-muted) 22%,transparent)}
 .sidebar.collapsed .nav-sep{margin:8px 4px}
 
-.ext-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
-.ext-view h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
-.ext-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px}
-.ext-dim{font-size:11px;color:var(--c-text-muted);line-height:1.75}
+/* 🆕 2026-10-01 第十批：本屏从一个滚动容器变成**两段** —— 上面 `h2` 钉住，余下全交给
+   `.ext-body` 自己滚。
+   起因（用户原话）：「我觉得是不是不要放在右上角，这个保存……应该放在服务编辑页里面」。
+   真身不是位置，是**它够不着**：`.ext-view` 过去是**唯一**的滚动容器，`overflow-y:auto`
+   一开，`h2`（连同那颗保存按钮）跟着内容一起滚出屏幕，服务一多就得往回滚才找得到。
+   ⛔ **别把它搬进服务卡**：`save()` 是**整份 PUT**（所有服务 + 能力包 + 平台开关一次写回），
+   塞进某一张卡里会造出一个新的错误信念 ——「这颗只存这张卡」。现在的毛病是"找不到它"，
+   那样会变成"我以为我没动别的"。
+   ⛔ **别上 `position:sticky`**：全仓零 sticky（见本文件 `:370` / `:415` / `:470` 三处）。
+   本仓钉住某一条的成语就是这里的**两段式 flex + 下一段自己滚**（`.tools-main` 那套）。
+   🔴 **承重的是两条**：（一）`.ext-view` 变竖排 flex、自己**不再**滚；
+   （二）`.ext-body` 上的 `overflow-y:auto`（滚动搬到它身上）。
+   量尺 `frontend-agent/checks/extview_layout_probe.js` 对这两条各有一条变异，都会红。
+   ⚠️🔴 `.ext-body` 上那句 `flex:1;min-height:0` **在这里不是承重的** —— 2026-10-01 实测：
+   把这俩分别删掉各跑一遍量尺，**七条一条都不红**。原因：`.ext-body` 有 `overflow-y:auto`
+   ⇒ 按 Flexbox 规范，flex item 的 `min-height:auto` **只在 `overflow:visible` 时才取内容
+   高度**，这里本来就解析成 0；而 `flex:1`（basis 0）与 `flex:0 1 auto`（basis auto）在
+   "它是唯一可压缩项"这一步落回同一个高度。
+   ⇒ 留着它是为了与 `.tv-body` / `.tools-detail` **同形**（本仓"某一段自己滚"的成语）。
+   ⛔ **别再给它编一个"缺了就白屏 / 只列一条"的因果** —— 那是假的（`.tv-list` 那次
+   的确是 `flex:1` 的锅，但那个盒子的上下文与这里不同：它没有 `overflow-y:auto`）。
+   ⚠️ `.ext-view` 上的 `overflow-y:auto` **留着当兜底**（与 `.tools-main` 同一条纪律）：
+   上一条真犯了的话，退化的结果是"回到今天这个能用的样子"，而不是内容被裁掉。 */
+.ext-view{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto;padding:20px 24px 32px}
+/* ⚠️ `flex:none` 是**保险**，⛔ 不是承重的 —— 实测：删掉它量尺也不红。
+   原因：余量与压缩都被 `.ext-body` 吃掉了，正常窗口下 `h2` 根本不会被挤。
+   留着只为一件事：窗口被压到极矮时不至于先挤扁标题行那一排按钮。
+   🆕 第八批（FR-P0-02）：`h2` 是**一行 flex** —— 主操作（添加外部服务 / 保存更改）
+   从"服务列表末尾"搬到它右侧。🔴 与 `.tools-view h2` 同一套成语：容器 `display:flex`
+   + `align-items:center`，右对齐交给既有槽位 `.ext-title-actions` 的 `margin-left:auto`
+   （⛔ 别在这里另写一条右对齐规则）。
+   ⚠️ 不写 `flex-wrap`：窄屏下两颗按钮最多把这一行撑高一点；折行会让「添加外部服务」
+   掉到 `<p>` 下面去，而"标题 → 说明 → 摘要"这个顺序是 §3.2 线框定死的。 */
+.ext-view h2{flex:none;display:flex;align-items:center;gap:var(--space-3);font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
+/* 🔴 第十批新增：**余下的那一段**（`<p>` 说明 → 摘要 → 三态 → 全部内容）。
+   ⚠️ 它是 `.ext-body` 的**直接子元素**关系：`.ext-view>p` 那条规则随这次搬动
+   改成了 `.ext-body>p` —— ⛔ 别改回 `.ext-view>p`（`<p>` 已经不是 `.ext-view`
+   的直接子元素了，写错的表现是**静默不生效**、说明那行字变得又大又黑，
+   而 build / 结构断言全绿）。 */
+.ext-body{flex:1;min-height:0;overflow-y:auto}
+/* 🆕 第八批（FR-P0-01）：**首屏摘要**（"进页面 3 秒能判断什么"）。
+   🔄 🆕 第三十九批：它从「标题下」搬到了 **`.ext-srv-box` 内的顶部**（用户：「这个提示需要
+   放在这个虚线框内部上方」）—— 讲的是"这一组服务的现状"，挨着卡列更贴题。
+   ⚠️ 于是 `margin-bottom:14px` 现在的实际作用变了：它是**摘要与第一张卡之间**的间距
+   （框内不再有别的元素隔开），仍然成立，⛔ 别顺手删。
+   🔴 取值全部走既有档位（`--c-text-secondary` / `--space-2`），⛔ 不引入新字号：
+   `tests/test_agent_css_scale.py` 是闭集闸门（字号/行高/gap/圆角各一份白名单）。
+   🔴 `flex-wrap:wrap` 是**必需**的：四个数 + 一句"最近一次失败"在窄屏会超宽，
+   不折行的话最右边那段被裁掉 —— 而它（「N 项需处理」）正是这一行存在的全部理由。
+   ⚠️ `14px` 的下边距不是新档位：`.ext-card` 用的就是它。
+   🔄 🆕 第四十批：这一行**还装上过**服务导出 / 删除 / 导入那几颗按钮（`.ext-sum-act`）——
+   用户：「服务导入导出底部的可以删掉了，让在虚线框内部右上方」。
+   🔄 🆕 第四十三批：那组按钮**又上移了一层**，进了新立的标题行（`.ext-srv-title`）
+   ⇒ 这一行回到**纯现状**：左边讲数字，右边不再有动作。
+   ⛔ 别把按钮搬回来 —— 那会让标题行右端空着，而按钮反而挂在一行 13px 的小字上。 */
+.ext-sum{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);
+  font-size:13px;line-height:1.75;color:var(--c-text-secondary);margin-bottom:14px}
+/* 🆕 第四十批：那组动作。**同时挂着 `.ext-actions`**（复用既有的 flex 行成语，
+   ⛔ 不另起一套）—— 于是 `checks/step5_struct_check.js` ⑨(f) 那条「`.ext-actions` 里不许
+   混进主操作（保存 / 添加）」会**顺带盯住这一组**。
+   ⚠️ 只覆盖两件事：`margin-top:0`（`.ext-actions` 那个 `4px` 在这一行里会把整行顶高、
+   与左边的文字对不齐）和 `margin-left:auto`（把它推到右端）。
+   🔄 🆕 第四十三批：它住的地方**从 `.ext-sum` 的右端换成了标题行右端**（用户拍板）。
+   🔴 `margin-left:auto` 在新家里**照样成立** —— 那两个父级都是 flex 行，所以本批
+   **CSS 一个字没改**。
+   🔴 窄屏一定会折行（两个父级都是 `flex-wrap:wrap`）：折行后 `margin-left:auto`
+   照样把按钮组顶到**它自己那一行**的右端，左边那截不被裁。
+   🔴 `gap` 走 token：本文件受 `tests/test_agent_css_scale.py` 的 gap 闭集约束。
+   ⚠️ **类名里的 `sum` 是历史**：它第四十批生在 `.ext-sum` 里、第四十三批搬到了标题行。
+   ⛔ **别为了"名副其实"重命名** —— 会作废 ④ 的产物指纹 `ext-sum-act` 与 M82 / M125
+   两条变异的锚点，而收益只是好看。 */
+.ext-sum-act{margin-top:0;margin-left:auto;gap:var(--space-2)}
+/* 「N 项需处理」用**警示色**、「没有待处理项」用成功色 —— 两者互斥（`v-if`/`v-else-if`），
+   ⛔ 别把"没有待处理项"也染成警示色（满屏黄 = 没有黄）。 */
+.ext-sum-todo{font-weight:600;color:var(--c-warning-text)}
+.ext-sum-ok{color:var(--c-success-text)}
+.ext-body>p{font-size:13px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px}
+.ext-dim{font-size:12px;color:var(--c-text-muted);line-height:1.75}
 
-.ext-notice{display:flex;gap:var(--space-3);align-items:flex-start;margin-bottom:16px;padding:11px 15px;border-radius:var(--radius-sm);
-  background:var(--c-warning-light);border:1px solid color-mix(in srgb,var(--c-warning) 30%,transparent);
-  color:var(--c-warning-text);font-size:12px;line-height:1.9}
-.ext-notice-ico{width:15px;height:15px;flex-shrink:0;margin-top:3px;display:inline-flex}
-.ext-notice-ico svg{width:15px;height:15px}
+/* 🆕 第四十一批：那段安全提示从"标题下面一整块黄底横幅"搬进**卡头那一行的右端**
+   （用户：「这句提示能放在对应标题右侧吗？」）。
+   🗑️ `ext-notice` 与 `ext-notice-ico` 两条规则**随之删净**（各只有一个消费者，
+   搬家后就是零消费者）—— 沿第三十九批 `.srv-sec` / `.cap-h` 的先例。
+   🔴 **黄底 / 边框 / 内边距三样都去掉**（用户拍板「去掉黄底，只留警示色文字」）：
+   它现在是**卡头那一行的一部分**，不是卡内独立的一块横幅。
+   🔴 字号 / 字重 / 颜色三样必须**自己声明**：父级 `.ext-card-title` 是 15px/600，
+   ⛔ 别指望"搬过去就继承了"（那会让警示语长得跟标题一模一样）。
+   ⚠️ `margin-left:auto` 走**既有**成语，与 `.ext-title-actions` 同形（⛔ 不新造一套）。
+   🔴 **对比度**：警示色文字现在坐在 `--c-surface`（卡底）上，而
+   `tests/test_agent_css_scale.py` 的 `_AA_对` **没有**这一对 ⇒ 本批手算过：
+   浅色 `#92610a` on `#fff` = 5.34:1、on `#f6f8fb` = 5.01:1；深色 `#fbbf24` on
+   `#1a1d27` = 10.07:1。三处都过 AA(4.5:1)。
+   ⚠️ 那个闸门**看不到**这一对 ⇒ 以后改 `--c-warning-text` 时它不会替你拦。 */
+.ext-title-note{margin-left:auto;display:inline-flex;align-items:center;gap:var(--space-2);
+  font-size:13px;font-weight:400;line-height:1.75;color:var(--c-warning-text)}
+/* ⛔ **不抄**原来那枚图标规则的 `margin-top:3px`：那是给"多行块对齐首行"用的，
+   而卡头这一行是 `align-items:center` ⇒ 留着它图标会往下沉 3px。 */
+.ext-title-note-ico{width:17px;height:17px;flex-shrink:0;display:inline-flex}
+.ext-title-note-ico svg{width:17px;height:17px}
+/* 窄屏：**只留那颗「查看完整安全说明」按钮**（用户拍板）—— 文字与图标整块隐藏。
+   🔴 断点取 **1080px**：这是本文件那条"窄屏"主线（见上面 `.tools-view` 那段论证）；
+   ⛔ **不是** `.ext-grid` 那个 900px（那一条管的是"三列表单挤成两列"，另一回事）
+   —— 别为了"统一"把两条并成一个：901~1080px 正是这一行装不下的那一段。
+   ⚠️ 代价要说清：窄屏用户不点浮层就看不到这条红线警示。 */
+@media (max-width:1080px){.ext-title-note-ico,.ext-title-note-txt{display:none}}
 
-.ext-card{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);padding:14px 18px;margin-bottom:10px}
-.ext-card-title{display:flex;align-items:center;gap:var(--space-3);font-size:13px;font-weight:600;margin-bottom:10px}
+/* 🆕 第三十八批：**服务清单的区域外框**（用户：「我想所有的服务都放在一个大卡片里面……
+   比如一个虚线框……**突出服务这块属于页面的核心内容**」）。
+   🔴 **底色刻意不变**（仍随 `--c-bg`）—— 这个盒子的全部作用是**画一圈边界**：
+   加了底色就等于把框里的字挪到一个没验过的底色上（本仓第 22 条陷阱：对比度闸门只看
+   九对固定 token，看不见"某个底 + 某个字被摆到一起"）。「虚线 + `border:` 简写 +
+   不许有 `background` + 框线必须是文字色的半透明混色」这四条由
+   `tests/test_agent_css_scale.py::test_虚线框在两个主题下都看得见` 逐条钉住。
+   ⚠️ 框线**逐字抄** `.tk-legend`（本文件已有的虚线框成语），⛔ 别换成 `var(--c-border)`
+   —— 那是 B13 的失败形态（深色下 1.03:1，等于没画）。背景取**最差的那个**（`--c-bg`
+   比 `--c-surface` 暗），实测浅色 **1.81:1** / 深色 **2.14:1**，都过 1.5 的门槛。
+   ⚠️ 圆角只能从 `--radius` / `--radius-sm` / `--radius-xs` 里挑 —— 圆角与字号 / 行高 /
+   gap 一样是**闭集**（同一条闸门），写 `14px` 会当场红。
+   ⛔ 别给它加 `box-shadow` / `backdrop-filter`：它读起来要是"区域边界"，不是"又一个盒子"
+   （盒子是下面那条 `.ext-card`）。 */
+.ext-srv-box{padding:var(--space-4);margin-bottom:10px;border-radius:var(--radius);
+  border:1px dashed color-mix(in srgb,var(--c-text-muted) 45%,transparent)}
+/* 最后一张卡的下边距收掉：否则那 10px 叠在框的 padding 上，"框底比框顶厚"。
+   ⚠️ 用**后代**选择器、⛔ 不是 `>` —— `.ext-card` 在框里只有一层，但本仓有
+   「class 挂错一层 ⇒ 子选择器**静默不匹配**而 build 全绿」的先例，能不用 `>` 就不用。 */
+.ext-srv-box .ext-card:last-child{margin-bottom:0}
+/* 🆕 2026-10-01 第四十三批：虚线框那个区域名**升到独立标题行**（用户：「是的，还是需要
+   升到独立标题行」）—— 第四十二批那个"并进行首"的克制版被否了（那条 `.ext-sum-h` 规则
+   随本批删掉）。在这之前它是全屏**唯一没有名字的区域**，而它恰恰是第三十八批点名
+   「属于页面的核心内容」的那一块。
+   🔴 那个 div **同时挂着 `.ext-card-title`**（见模板）：15px / 600 / `gap` / 对齐 /
+   `margin-bottom` **全部继承**那一条，本条**一个字都不重抄** —— 抄一遍就是第二份能漂的
+   事实源（改卡头字号那天这一行会静默不同档；与 `.ext-card-id` 同一条纪律，
+   装置 `step5_struct_check` ⑦(i)-9/-10 钉着这一点，含"不许自己写 font-size/weight/color"）。
+   🔴 本条**只声明一件事**：`flex-wrap:wrap`。理由与 `.ext-sum` 那条**逐字相同** ——
+   窄屏装不下「图标 + 名字 + 三颗按钮」时，不折行就会把**最右边那颗**（导入 JSON）裁掉，
+   而它正是这一行右端唯一的出口。⚠️ 折行后 `.ext-sum-act` 的 `margin-left:auto`
+   照样把按钮组顶到**它自己那一行**的右端。
+   ⚠️ 图标不需要任何声明：`icons.js` 的 `I(…)` 自带 `width:18px;height:18px`，颜色由
+   `.ext-card-title>span:first-child` 那条既有规则给 ⇒ 与平台卡头那枚 `nodes` 逐条同形。
+   ⚠️ `flex-wrap` **不在** `tests/test_agent_css_scale.py` 的闭集里（闭集只管
+   font-size / line-height / gap / radius）⇒ 本批一个新档位都没加，闸门照旧全绿。
+   ⚠️ `.ext-srv-title-txt`（名字那个 span）**没有任何规则**：它是装置取名字用的抓手
+   （名字逐字是「服务清单」），样式全部继承。⛔ 别为了"对称"给它补一条空规则。 */
+.ext-srv-title{flex-wrap:wrap}
+
+/* 🔴 边线**不是** `--c-border`（第四十四批紧跟项第二步）。因为原来那条太淡了 ——
+   实测（用 `tests/test_agent_css_scale.py` 自己的 `_resolve` 解出的真值）：
+   浅 `--c-border`(#e9edf2) 压在**白卡**上只有 **1.18:1**、深 `#232834` 压在 `#1a1d27` 上
+   **1.14:1** —— 约等于没有边线；卡与页面的分界全靠"卡面 vs `--c-bg`"那一点差
+   （浅 **1.06:1** / 深 **1.12:1**）⇒ 服务一多就"糊成一片"。
+   🔴 现在的取法：把 `--c-text-muted` 掺进 `--c-border`（**同族色相** ⇒ 不会引入"第二种灰"）。
+   `color-mix(… 70%, --c-text-muted)` ⇒ 浅 **#c3c8d0 = 1.68:1**、深 **#424754 = 1.81:1**。
+   ⚠️ 上面四个数是**现算的**，⛔ 不是目测调的 —— 改这个百分比请照同一条算式重算
+   （`_blocks` + `_resolve` 按 CSS 定义在 sRGB 分量上线性插值，正好能直接算 `color-mix`）。
+   ⚠️ 闸门管不着这一条：`border-color` **不在** `tests/test_agent_css_scale.py` 的闭集里
+   （闭集只有字号 / 行高 / gap / 圆角），而 `_AA_对` 那九对**全是文字对** ——
+   边框不是文字，AA 管不着它。（WCAG 1.4.11 那条"非文字 3:1"只在边框是**唯一**的
+   状态指示时才适用；本屏的状态指示是卡头那颗胶囊，⛔ 不是这条边。）
+   ⚠️ 它作用在**所有** `.ext-card` 上（顶上「平台开关与现状」那张、能力包导入回执）
+   —— 这是**有意**的：只给服务卡加深就得走后代选择器，那是第二份能漂的事实源
+   （与本文件反复记的那条纪律相反）。 */
+.ext-card{background:var(--c-surface);border:1px solid color-mix(in srgb,var(--c-border) 70%,var(--c-text-muted));border-radius:var(--radius);padding:14px 18px;margin-bottom:10px;
+  transition:border-color .15s}
+/* 🆕 2026-10-01（第四十四批的紧跟项）：**卡片的 hover 反馈**。
+   起因是用户问「服务卡片要不要换个不同颜色的边线，方便辨识」—— 我的答复是**不加彩色边线**
+   （本屏颜色只讲状态：卡头那颗四态胶囊 + 那行黄字=配置缺失；再开一个颜色通道，会让
+   "连不上 + 也没配口径"时两颗色打架），**但"不好辨识"这件事是真的** ⇒ 便宜的修法先上这条。
+   🔴 它治的是「我指着哪张」：`.ext-card` 在此之前**一条 `:hover` 都没有**
+   （只有 `.is-dragging` / `.is-dragover` 两个拖拽态）—— 服务一多，
+   鼠标划过哪张卡在屏上**零回应**，只能靠猜。收起态尤其明显：整张卡就是一行 summary。
+   ⚠️ 颜色用 `--c-accent`，与 `.ext-btn:hover` 同一条成语（浅 `#4560dd` / 深 `#93a5fb`）。
+   ⚠️ `transition` 只写 `border-color`，⛔ **不是 `all`** —— 拖拽那两条改的是 `opacity` /
+   `outline`，`all` 会让松手时那圈提示环慢慢淡出（本仓拖拽是"瞬时落位"的手感）。
+   ⚠️ 这是**纯 affordance，不带语义**：所以它**刻意没有断言**（与 `.ext-btn:hover`、
+   `.is-dragover` 等同例）—— 丢了只是少一点手感，不会有任何行为坏掉。
+   ⛔ 别顺手给它加底色 / 阴影：那会让"悬停"与"选中"「拖拽落点」三种态长得像，
+   而真正表示状态的仍然是卡头那颗胶囊。 */
+.ext-card:hover{border-color:var(--c-accent)}
+.ext-card-title{display:flex;align-items:center;gap:var(--space-3);font-size:15px;font-weight:600;margin-bottom:10px}
 .ext-card-title>span:first-child{display:inline-flex;color:var(--c-text-muted)}
+/* 🆕 2026-10-01 第十一批：卡头那个**服务名**（`s.id`）。
+   🔴 它原来与旁边的说明同住**一枚** `.ext-dim`（12px 灰、中间拿 `·` 粘着 transport），
+   而它才是这张卡的**身份**（同一个 id 还当工具名前缀用：`mcp__<id>__<tool>`）
+   ⇒ 用户 2026-10-01：「服务名称字体目前也太小了」。
+   现在它**不进 `.ext-dim`**、直接继承卡头那一档（`.ext-fold-card>summary` 的
+   15px / 600 / `--c-text`），这里只声明一件事：**走等宽体** ——
+   id 是被逐字复制的机器标识，等宽体让 `_` 与字母数得清，也把它与旁边的中文说明分开。
+   ⚠️ 这里**刻意不写** `font-size` / `font-weight` / `color`：那三样就是"继承卡头"这件事
+   本身，抄一遍等于多出一个能漂的第二份事实源（改卡头字号时两处只改一处 ⇒ 静默不同档）。
+   🔴 装置 `step5_struct_check` ⑦(i)-8 钉着它：`s.id` 的插值**不许**住在 `.ext-dim` 里。 */
+.ext-card-id{font-family:var(--font-mono)}
 .ext-title-actions{margin-left:auto;display:inline-flex;gap:var(--space-2)}
+
+/* 🆕 2026-10-01 第九批：**服务卡拖拽排序**（替代上一批的自动风险排序）。
+   手柄是卡头那截「服务 N」文字；落点是整张 `.ext-card`。
+   ⚠️ 这里只有 `cursor` / `opacity` / `outline` / `user-select` / `color` / `display` /
+   `align-items` / `gap` 这几类取值，**一个新档位都没有**（`color` 是 token、`gap` 是既有
+   的 `--space-1`）—— 字号 / 行高 / gap / 圆角的闭集闸门（`tests/test_agent_css_scale.py`）
+   照旧全绿。
+   落点环的形状照抄爬虫那边（`outline` 而不是 `border`：加边框会让卡片**抖一下**，
+   outline 不占布局）。 */
+/* `display:inline-flex` 不是为了排版好看：**Safari 对行内元素的 `draggable` 不可靠**
+   （要盒子才当拖拽源），顺带把 ⠿ 与文字对齐。`gap` 走既有 token（⛔ 不是新档位）。 */
+.ext-grip{display:inline-flex;align-items:center;gap:var(--space-1);cursor:grab;user-select:none}
+/* 🆕 2026-10-01 第十一批：**「服务 N」降一档**（15px/600 → 12px 灰）。
+   用户拍的口径是「序号退后、名字当主角」—— 它只是个**位置号**（拖一下就会变），
+   而这张卡的**身份**是下面那个 `s.id`（它同时是工具名前缀 `mcp__<id>__…`）。
+   ⚠️ 降档**不减可拖信号**：⠿ 字形、`cursor:grab`、悬停变色三样都还在。
+   ⚠️ 选择器带 `.ext-card-title>` 前缀**留着当保险**（⛔ 不是它现在承重）：上面第 744 行
+   那条 `.ext-card-title>span:first-child`（(0,2,1)）本来伺候卡头最左那枚图标
+   （第四批撤掉了），撤掉之后它落到手柄头上；🔄 第三十六批勾选框挪到最左之后，
+   卡头的首个子元素是一枚 `<label>` ⇒ 那条规则**一个元素都匹配不上**（彻底空转）。
+   两种情形下裸 `.ext-grip` 的行为都一样（`color` 本来就自带）⇒ 前缀继续写：
+   要么它匹配手柄、要么谁都不匹配，**没有一种会让这两句失效**。
+   ⛔ 别写 `color:inherit`：`test_文字色只准走_token_或白` 只放行 token 与 `#fff`。 */
+.ext-card-title>span.ext-grip{color:var(--c-text-muted);font-size:12px;font-weight:400}
+.ext-grip:active{cursor:grabbing}
+.ext-card.is-dragging{opacity:.45}
+/* 🆕 2026-10-01：手柄要**看得出来**。用户报障「我没看到可以支持拖拽」—— 只有 `cursor:grab`
+   时，纯文字「服务 1」与旁边的副标题长得一模一样，屏上没有任何"这个能拖"的信号。
+   加一枚 ⠿ 字形（`U+283F`，通用拖拽手柄字形；⛔ 不新增 `icons.js` 图标）+ 悬停变色。
+   取值仍只有 `color` 一种，且走 token（`test_文字色只准走_token_或白` 绿）。 */
+.ext-dots{color:var(--c-text-muted)}
+.ext-grip:hover .ext-dots{color:var(--c-accent)}
+.ext-card.is-dragover{outline:2px solid var(--c-accent);outline-offset:2px}
 
 .ext-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-3)}
 .ext-span2{grid-column:span 2}
 @media (max-width:900px){.ext-grid{grid-template-columns:1fr}.ext-span2{grid-column:auto}}
 .ext-field{display:flex;flex-direction:column;gap:var(--space-1);min-width:0}
-.ext-field>label{font-size:11px;color:var(--c-text-secondary);line-height:1.75}
+.ext-field>label{font-size:12px;color:var(--c-text-secondary);line-height:1.75}
+/* 🆕 2026-10-01 第五十批：④ 那两个**开关行的名字**（「每次调用都要人先点头」/「被打断之后
+   可以重放」）。🔴 这是一条**回归修复**，⛔ 不是新设计：
+   · 上面那条 `.ext-field>label` 用的是**子选择器**；第四十五批为了把 `?` 挪到 `<label>`
+     **外面**（`<button>` 落在 `<label>` 里时，点它是想读说明、结果先把开关切了）
+     在中间加了一层 `.ext-inline` ⇒ 那个 `label` 不再是 `.ext-field` 的**直系**子节点
+     ⇒ **静默掉出 12px 那一档**、回落到弹窗基线的 `body` 档。
+   · 真机实测（无头 Chrome + 本文件，`checks/skillsform_layout_probe.js`）：
+     同屏字段标签 12px、组标题 13px，而这两行 **16px / 700** —— 用户原话
+     「人工确认与重放的几个字段的文字提示字体是不是有点太大了啊」。
+   · 结构断言 / build / SSR **三家都看不见 CSS 层叠** ⇒ 全绿，只有真浏览器量得出来。
+   ⚠️ 落到 **13px**（与同屏 `.ext-sk-check` 那排复选行同档）是**用户拍板**的，⛔ 不是 12px。
+   ⚠️ 这条也命中 `.ext-field>.ext-inline` 里那些 `.ext-toggle` 的 `<label>`
+     （如「去掉 HTML 标签」那一格）—— **无害**：那个 label 里没有文字，而开关的
+     底色/滑块写死了 `var(--c-border)` / `#fff`，⛔ 不吃 `currentColor`。
+   ⚠️ `13px` 已在 `tests/test_agent_css_scale.py` 的 `_FONT_SIZES` 里 ⇒ 一个新档位都没加。 */
+.ext-field>.ext-inline>label{font-size:13px;color:var(--c-text-secondary)}
 .ext-field input,.ext-field textarea,.ext-field select,.ext-tool input,.ext-tool select,.ext-hrow input{
-  padding:6px 9px;border:1px solid var(--c-border);border-radius:var(--radius-xs);font-size:12px;
+  padding:6px 9px;border:1px solid var(--c-border);border-radius:var(--radius-xs);font-size:13px;
   background:var(--c-surface-alt);color:var(--c-text);outline:none;transition:border-color .15s,box-shadow .15s;min-width:0}
 .ext-field input:focus,.ext-field textarea:focus,.ext-field select:focus,.ext-tool input:focus,.ext-tool select:focus,.ext-hrow input:focus{
   border-color:var(--c-accent);box-shadow:0 0 0 3px var(--c-accent-light)}
-.ext-field textarea{resize:vertical;font-family:var(--font-mono);font-size:12px}
-.ext-field input.mono,.ext-tool input.mono{font-family:var(--font-mono);font-size:11px}
+.ext-field textarea{resize:vertical;font-family:var(--font-mono);font-size:13px}
+.ext-field input.mono,.ext-tool input.mono{font-family:var(--font-mono);font-size:12px}
 
 .ext-inline{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap}
 
@@ -750,9 +992,9 @@ input,select,textarea,button{font-family:inherit}
 .ext-toggle input:checked+span{background:var(--c-accent)}
 .ext-toggle input:checked+span::before{transform:translateX(15px)}
 
-.ext-badge{display:inline-flex;align-items:center;gap:var(--space-1);font-size:11px;padding:1px 6px;border-radius:var(--radius-pill);
+.ext-badge{display:inline-flex;align-items:center;gap:var(--space-1);font-size:12px;padding:1px 6px;border-radius:var(--radius-pill);
   background:var(--c-accent-light);color:var(--c-accent)}
-.ext-badge svg{width:11px;height:11px}
+.ext-badge svg{width:12px;height:12px}
 /* 运行态（P1）：同一枚徽章，只换色档 —— 形状/字号/圆角全沿用上面那条，
    别新造一套（用户看这一屏时应该在**同一行**上比出「正常 / 需要留意」的差别）。
    底与字都用 color-mix / `--c-warning-text`，两个主题各自成立（见 token 处的注释）。 */
@@ -772,13 +1014,34 @@ input,select,textarea,button{font-family:inherit}
 .ext-badge.ok{background:var(--c-success-light);color:var(--c-success-text)}
 .ext-badge.err{background:var(--c-danger-light);color:var(--c-danger-text)}
 .ext-badge.unk{background:var(--c-surface-alt);color:var(--c-text-muted)}
+/* 🆕 2026-10-01 第十一批：**传输方式药丸**（http / stdio）。用户：「http 或 stdio 使用
+   药丸之类的，能让人一眼看出差异也明了」。与上面三档**同一个形状家族**（字号 / 圆角 /
+   内边距全沿用 `.ext-badge` 那条，⛔ 别新造一套），只换色对。
+   🔴 两档的差别放在**底色**上，两处字色都只是"底色上的字"：
+     · http  —— 中性（`--c-surface-alt` + `--c-text-muted`，与 `.unk` 同一对 token）：
+                 它是常态，不该抢眼；
+     · stdio —— 淡靛底（`--c-info-light` + `--c-text-secondary`）：平台会在**你自己的
+                 服务器上起一个子进程**，是这屏里更"重"的那一种连接。
+   🔴 **字色⛔ 不许用 `--c-info` 本身**：实测 `--c-info`(#6366f1) 压在 `--c-info-light` 上
+   只有 **3.99:1**（深色 **3.15:1**）—— 12px 小字要 4.5，那一对**不达标**。
+   现取值实测四个数：浅色 **4.72:1**（http）/ **5.48:1**（stdio）、
+   深色 **4.76:1** / **4.94:1** —— 全部过 AA。
+   ⚠️ 它**不是**状态档：`.ok`/`.err`/`.unk` 说"通不通"，这一枚说"怎么连"
+   ⇒ ⛔ 不许借 success / danger 的色相（满屏红黄绿会把真故障稀释成背景噪音）。 */
+.ext-badge.http{background:var(--c-surface-alt);color:var(--c-text-muted)}
+.ext-badge.stdio{background:var(--c-info-light);color:var(--c-text-secondary)}
 /* 🆕 2026-10-01 第五批：卡头那颗**状态胶囊从"看的"变成"点的"**（检测原文改由它点开看，
    见 `ExtView.vue` 的 `openMsg` / 「检测原文」浮层）。
    🔴 这三句是**必需**的：`<button>` 的 UA 默认带 2px outset 边框与**按钮自己的字体**，
    而上面那条 `.ext-badge` 只设了 background / color / font-size —— 不重置的话，
    同一枚胶囊换标签之后**胖一圈、字号/字体也不是屏上那套**（`cursor` 则是唯一的"可点"提示）。
    ⛔ 别把这三句并进通用 `.ext-badge`：同屏还有**不可点**的 `.warn`（跳闸徽章）。 */
-.ext-pbtn{border:0;font:inherit;cursor:pointer}
+/* 🆕 2026-10-01（第 12 批补记）：用户「**连接正常这个字体小一点点**」⇒ 这颗可点胶囊
+   单独降到 **11px**（`.ext-badge` 那条仍是 12px，⛔ 不许并上去 —— 同屏的
+   `.ext-badge.warn`（跳闸徽章）是**只读**的，它跟不跟着缩是**另一件事**，没拍）。
+   ⚠️ 必须写在 `font:inherit` **之后**：同一条规则里后写的长属性覆盖简写，
+   写在前面会被它整个盖掉（而屏上看着"也小了一点"、其实一点没变）。 */
+.ext-pbtn{border:0;font:inherit;cursor:pointer;font-size:11px}
 .ext-health{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-top:6px}
 
 /* ── 折叠子面板（🆕 2026-09-30 收纳批 / PRD 第 1 批）────────────────────────
@@ -791,7 +1054,7 @@ input,select,textarea,button{font-family:inherit}
    中间套一层 wrapper 就静默不匹配（`.proc` 那条注释踩过同款，且 build 全绿）。 */
 .ext-fold{margin-top:8px;border-top:1px solid var(--c-border-light)}
 .ext-fold>summary{display:flex;align-items:center;gap:var(--space-2);padding:8px 0;
-  font-size:12px;font-weight:600;color:var(--c-text-secondary);cursor:pointer;list-style:none}
+  font-size:13px;font-weight:600;color:var(--c-text-secondary);cursor:pointer;list-style:none}
 .ext-fold>summary::-webkit-details-marker{display:none}
 .ext-fold>summary::before{content:'';flex-shrink:0;width:0;height:0;
   border-left:4px solid var(--c-text-muted);border-top:3.5px solid transparent;
@@ -807,34 +1070,123 @@ input,select,textarea,button{font-family:inherit}
    同特异度下后写者赢（全文件 `.ext-fold*` 只在上面的家族里，之后无重复声明）。
    ⚠️ `.ext-card-title{margin-bottom:10px}` **刻意留着** —— 它就是卡头与正文之间那 10px。
    ⚠️ `flex-wrap:wrap` 是给最后那行"不会装配"用的（`flex-basis:100%` 独占一行）；
-   收起态/窄屏下若把两颗按钮挤下去，是这个 wrap 的正常行为，不是坏掉。 */
+   收起态/窄屏下若把两颗按钮挤下去，是这个 wrap 的正常行为，不是坏掉。
+   🆕 2026-10-01 第十一批：`gap` 从 `--space-3`(8px) 抬到 `--space-4`(12px)
+   （用户：「之间是不是要有一些间距」）。⚠️ 抬 gap 会让这一行**更早换行** ——
+   那是 `flex-wrap` 的正常行为（见上一句），⛔ 不是坏掉；宽屏下这一行离满还差得远。 */
 .ext-fold-card{margin-top:0;border-top:none}
-.ext-fold-card>summary{gap:var(--space-3);flex-wrap:wrap;padding:0;font-size:13px;color:var(--c-text)}
+.ext-fold-card>summary{gap:var(--space-4);flex-wrap:wrap;padding:0;font-size:15px;color:var(--c-text)}
 .ext-fold-card>.ext-fold-in{padding:0}
-/* 卡头那行"不会装配"：整行独占一行、抢回字重（`summary` 是 600）。
+/* 卡头那行"配置缺失"：整行独占一行、抢回字重（`summary` 是 600）。
    🔴 用**子选择器**是承重的：装置里那条"它是 `summary` 的**直接**子元素"只有在 CSS 也用
-   `>` 时才是真守卫（中间包一层 wrapper 就真的会坏掉），否则那条断言只是自娱自乐。 */
-.ext-fold-card>summary>.ext-card-warn{flex-basis:100%;font-size:12px;font-weight:400;color:var(--c-warning-text)}
+   `>` 时才是真守卫（中间包一层 wrapper 就真的会坏掉），否则那条断言只是自娱自乐。
+   🆕 2026-10-01 第十一批：`cursor:help` —— 这一行带 `:title`（`warnTip`，讲的是**后果**），
+   ⛔ 没有鼠标形状的话"悬停有解释"这件事**没有任何提示**（用户拍的第 3 条就落在这里）。
+   ⚠️ 颜色/字号一个字没动：黄色 = "用户少配了一项"，与红色那颗 ❌ 胶囊**不是一类事**。 */
+.ext-fold-card>summary>.ext-card-warn{flex-basis:100%;font-size:13px;font-weight:400;color:var(--c-warning-text);cursor:help}
 
 .ext-hrow{display:flex;gap:var(--space-2);margin-bottom:4px;align-items:center}
-/* 待删的行：**压暗 + 划线**，且必须保留可点（那个按钮就是撤销入口）。 */
-.ext-hrow.del{opacity:.45;text-decoration:line-through}
+/* 一行正在被删掉（那一发写请求还没回来）：**压暗 + 两个框禁用**。
+   🔄 2026-10-01：原来是 `opacity:.45` + `text-decoration:line-through` —— 用户
+   「为啥删除只是里面加一点删除线，而不是直接删掉呢」。删除线的问题不是"不够明显"，
+   而是它**说错了事**：划一道线读起来是"这行字被划掉了"，而这一行此刻**还在库里**，
+   真正消失要等那发 PUT 回来。所以现在这一段的语义是**进行中**（按钮上也写着「删除中…」），
+   不是"已删除" —— 划掉的字与正在写库的行是两件事，别再合回去。
+   ⚠️ `input:disabled` 的样式是**必须**的：少了它，一行已经在删的路上还能继续打字，
+   而那两个字既不会进这次载荷、也不会进下一次（行已经没了）。 */
+.ext-hrow.del{opacity:.55}
+.ext-hrow.del input{background:var(--c-surface-alt);cursor:not-allowed}
 
 .ext-tool{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;padding:5px 0;border-top:1px solid var(--c-border-light)}
-.ext-reason{font-size:11px;color:var(--c-text-muted)}
-.ext-note{flex-basis:100%;font-size:11px;color:var(--c-warning);padding-left:34px;line-height:1.75}
+.ext-reason{font-size:12px;color:var(--c-text-muted)}
+.ext-note{flex-basis:100%;font-size:12px;color:var(--c-warning);padding-left:34px;line-height:1.75}
 
 .ext-actions{display:flex;gap:var(--space-3);align-items:center;flex-wrap:wrap;margin-top:4px}
+/* 🆕 第四十四批（用户：「三个按钮优化下」）：`.ext-btn` **自己声明 `font-weight:400`**。
+   🔴 这是第四十三批那次搬家留下的真毛病：标题行 `.ext-card-title` 是 **15px/600**，
+   而 `.ext-btn` 从来没写过字重 ⇒ 搬进去的三颗按钮**继承了 600**，比本模块任何一处
+   按钮都重（`.ext-title-actions` 那组在 `h2`(700) 里也一样）。按钮的标签**永远不该**
+   继承标题的字重 —— 所以修在**源头上**，⛔ 不是给 `.ext-srv-title` 开特例
+   （那就成了第二份能漂的事实源，与本文件反复记的那条纪律相反）。
+   ⚠️ `font-weight` **不在** `tests/test_agent_css_scale.py` 的闭集里（只管
+   font-size / line-height / gap / radius）⇒ 本批一个新档位都没加。
+   ⚠️ 顺带核到一处**既有的死规则**：下面那条 `.ext-btn svg{width:15px;height:15px}`
+   **从来没生效过** —— `icons.js` 的 `I(d)` 给每个 svg 都写了行内
+   `style="width:18px;height:18px"`，行内样式压过类选择器。所以本模块所有 `.ext-btn`
+   里的图标实际都是 18px。🔴 **本批刻意不动它**：改它要动 `icons.js`（本模块图标契约的
+   唯一出处），而三颗按钮**彼此**是齐的 —— 用户说的是"统一"，不是"变小"。 */
 .ext-btn{display:inline-flex;align-items:center;gap:var(--space-2);padding:6px 12px;border:1px solid var(--c-border);border-radius:var(--radius-xs);
-  background:var(--c-surface);color:var(--c-text-secondary);font-size:12px;cursor:pointer;transition:all .15s}
-.ext-btn svg{width:14px;height:14px}
+  background:var(--c-surface);color:var(--c-text-secondary);font-size:13px;font-weight:400;cursor:pointer;transition:all .15s}
+.ext-btn svg{width:15px;height:15px}
 .ext-btn:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-accent)}
 .ext-btn:disabled{opacity:.5;cursor:not-allowed}
-.ext-btn.primary{background:var(--c-accent);border-color:var(--c-accent);color:var(--c-on-accent)}
+/* 🆕 第六十批（2026-10-01）。用户原话：「刚才那个颜色切换，为啥**一闪而过**，不能是
+   **按键实时触发**吗，这种动作人眼都能看出请求，你不觉得有问题吗」（点名的是标题行那对
+   「添加外部服务」/「保存全部更改」）。
+   🔴 真身在**上面 `.ext-btn` 那条 `transition:all .15s`** —— 它把 `background` 也算了进去
+   ⇒ `primary` 加减那一刻，底色不是**切换**，是**在 150ms 里渐变**过去（字色 / 边色同时
+   稀释成中间色）。🔴 **一个"有过程"的状态变化，与"在等什么"在观感上是一回事** ——
+   用户读到的就是"按下去之后它还在动，像在等一个请求"，而这一颗**根本不发请求**
+   （`ExtView.addServer()` 里 0 处 `api(`，它只 `push` 一张卡 + 滚进视野）。
+   ⇒ `primary` 这一档的状态变化**必须瞬切**：主色实心是**状态指示器**（有没有未保存的
+   改动），⛔ 不是装饰（空心那档的 hover 渐变是装饰，保留）。
+   ⚠️ 副作用只有一处、且是想要的：`:hover` 从"渐变变深"变成"直接变深" ——
+   `--c-accent-hover`(#3d5bd9) 与 `--c-accent`(#4560dd) 的差极小（深色主题同理，
+   #a5b4fc / #93a5fb），瞬切看不出来；`:disabled` 的 `opacity:.5` 同理。
+   🔴 **别改成只摘 `background`**（`transition:border-color .15s,color .15s`）：底色瞬切、
+   字色渐变 ⇒ 中间那几帧是"蓝底灰字"，比现在更难懂。
+   ⛔ 也别动 `.ext-btn` 那条 —— 全屏三十来颗空心按钮的 hover 渐变是它们唯一的反馈。 */
+.ext-btn.primary{background:var(--c-accent);border-color:var(--c-accent);color:var(--c-on-accent);transition:none}
 .ext-btn.primary:hover:not(:disabled){background:var(--c-accent-hover);color:var(--c-on-accent)}
-.ext-btn.danger:hover:not(:disabled){border-color:var(--c-danger);color:var(--c-danger)}
+/* 🆕 第四十四批 → 🔄 第五十六批（**翻案**）。用户原话（第五十六批）：「删除按钮**初始状态
+   不要有颜色**，hover 时再显示红色」。
+   ⇒ 第四十四批那条**静止态规则已整条删除**：`.danger` 平时就是 `.ext-btn` 那副灰空心，
+   **与旁边那颗普通按钮长得一模一样**；红**只在悬停那一刻**出现。
+   ⚠️ 这是对「危险色常显」的**直接翻案**，理由（静止时看不出是危险动作）今天仍然成立，
+   只是被"一屏里 N 颗删除键常驻发红 → 红变成背景色、真该注意的红反而没人看"压过去了。
+   🔴 **本屏现在的成语：红 = 你正在/即将删** —— 悬停填浅红底（正指着它）、
+   `.arm-on` 红实心（已武装、再点就删）。⛔ 别再给它加静止色：加了之后"首击武装"
+   那一下在视觉上就退化成"只是一行字变了"。
+   🔴 悬停这三条与「调度」那颗 `.tk-btn.danger`（`:1839`）**逐字同款** —— 那正是用户
+   点名的先例（第五十五批原话：「**调度里面所有的删除按钮都是**」）。
+   🔴 字色用 `--c-danger-text`（AA 专用文字变体），⛔ **不是** `--c-danger` —— 加了底之后
+   `#ef4444` 压 `--c-danger-light` 只有 3.44:1，**过不了**；`--c-danger-text` 是 7.05:1
+   （浅深两套主题都 7.05 —— 这对已由 `tests/test_agent_css_scale.py`
+   「三颗键的 hover 填充各自达 AA」现算把守，⛔ 不再依赖手算）。
+   ⚠️ 旧注释里那批"停在透明底上的手算对比度"随静止态一起作废（没有静止色，就没有那对）。
+   ⚠️ 武装态不受影响：`.arm-on` 那三条 `!important` 照样压过这里。 */
+.ext-btn.danger:hover:not(:disabled){background:var(--c-danger-light);border-color:var(--c-danger);color:var(--c-danger-text)}
+/* 🆕 2026-10-01（用户：「有些按键最好要填充蓝色的，不然根本看不出来有对应按钮」）：
+   **实心**一档 —— 本屏的图标按钮（凭据行尾那颗、能力包行那两颗）静止时是
+   `.ext-btn` 那副空心模样：一圈浅灰边 + 灰图标，放在一排输入框旁边**看不出是个按钮**。
+   🔵 普通动作复用既有的 `.ext-btn.primary`（主色实心，⛔ 本批**没有**为蓝色新加规则）；
+   这一条只管**危险动作**那档 —— 蓝色在别处是"主操作"，把删除也涂蓝等于把危险动作
+   说成推荐动作。
+   🔴 底用 `--c-danger-text`（**不是** `--c-danger`）：实心底上的字是**真的文字**
+   （图标按钮在删除中会变成 `arm-txt` 的「删除中…」）⇒ 必须过 AA 4.5:1，而
+   `#ef4444` 配白字只有 3.76:1（浅色主题**不达**）。实测这一对：
+   浅 `#a02020` 配 `--c-on-accent`(#fff) = **7.71:1**；深 `#f1a1a1` 配 `--c-on-accent`(#0f1117)
+   = **9.30:1** —— 两套主题都过，且与深色主题"亮底深字"那套既有约定一致
+   （`--c-accent` 在深色下同样是亮底配 `--c-on-accent`）。
+   ⚠️ `_AA_对` **不收这一对**（它只收九对，且那个文件没有 `MUTATIONS`）⇒ 上面这两个数是
+   **手算**的，照第四十一批/第四十四批那段黄字的先例；⛔ 别因为闸门是绿的就不看它们。
+   🔴 下面那条 `:hover` 的 `:not(:disabled)` **不是装饰**：`.ext-btn:hover:not(:disabled)`
+   的特性度是 (0,3,0)，而它把 `color` 改成 `--c-accent` —— 少了这一条，鼠标压上去
+   当场变成"红底蓝字"（与 `.danger` 那条同款的坑，见上面那段）。
+   ⚠️🔄 2026-10-01（第五十五批）：这一档**当前 0 消费者** —— 最后用它的凭据行尾那颗
+   已统一成 `.danger`（用户：「删除按键的 hover 颜色至少是红色吧，**调度里面所有的
+   删除按钮都是**」）⇒ 本屏四颗删除键现在一律走 `.danger`，而红实心只剩
+   `.arm-on`（**已武装**）一个意思 —— 常驻实心时"首击"那一下只有字变了，看不出武装了。
+   🔄 2026-10-01（第五十六批）：`.danger` 的**静止态也去掉了**（用户：「删除按钮
+   **初始状态不要有颜色**，hover 时再显示红色」）⇒ 现在连静止的红字红边都没有了，
+   四颗删除键**平时与旁边那颗普通按钮一模一样** —— 这一档离"可用"更远了。
+   留档：上面那两个 AA 数是**算过**的，将来真要一个实心危险档可以直接用；
+   ⛔ 但别拿它当"删除键该长什么样"的样板 —— 那正是这一颗被换掉的原因。 */
+.ext-btn.danger-solid{background:var(--c-danger-text);border-color:var(--c-danger-text);color:var(--c-on-accent)}
+.ext-btn.danger-solid:hover:not(:disabled){background:color-mix(in srgb,var(--c-danger-text) 86%,var(--c-text));
+  border-color:var(--c-danger-text);color:var(--c-on-accent)}
 
-.ext-msg{margin-top:10px;font-size:12px;line-height:1.75}
+.ext-msg{margin-top:10px;font-size:13px;line-height:1.75}
 .ext-msg.ok{color:var(--c-success)}
 .ext-msg.err{color:var(--c-danger)}
 .ext-spin{display:inline-block;width:12px;height:12px;border:2px solid var(--c-border);border-top-color:var(--c-accent);
@@ -843,7 +1195,7 @@ input,select,textarea,button{font-family:inherit}
 /* ── ⑥ 能力包（`ExtView.vue` 的折叠区 + `ExtSkillForm.vue` 的弹窗）──────────
    只用上面已有的设计变量与既有 `.ext-*` 家族写法，不新造一套设计语言。 */
 .ext-sk{margin-top:12px;border-top:1px solid var(--c-border-light);padding-top:9px}
-.ext-sk-bar{display:flex;align-items:center;gap:var(--space-3);font-size:12px;cursor:pointer;user-select:none}
+.ext-sk-bar{display:flex;align-items:center;gap:var(--space-3);font-size:13px;cursor:pointer;user-select:none}
 .ext-sk-bar>span:first-child{display:inline-flex;color:var(--c-text-muted)}
 .ext-sk-chev{display:inline-flex;margin-left:auto;color:var(--c-text-muted);transition:transform .15s}
 .ext-sk-chev.open{transform:rotate(90deg)}
@@ -851,11 +1203,21 @@ input,select,textarea,button{font-family:inherit}
 /* 折叠区不吃整卡宽度之外的空间：宿主 `.ext-card` 已经有内边距 */
 .ext-sk-row{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;padding:5px 0;
   border-top:1px solid var(--c-border-light)}
-.ext-sk-id{font-family:var(--font-mono);font-size:11px;background:var(--c-surface-alt);
+/* 🆕 第五十七批（2026-10-01）：**两颗动作键钉在行尾**。
+   用户原话：「我觉得工具清单里面的编辑、删除按钮放在所在行的最右侧会不会更好，
+   只有开关按钮放在左侧」（指的是 `.ext-sk-row`，也就是能力包那一行）。
+   🔴 为什么不能只把 DOM 顺序调一调就完事：这一行是 `flex-wrap:wrap`，内容在窄屏**一定**
+   折行（实测 1440 不折、1200 就折）—— 折行之后那两颗键连同前一项一起落到**下一行行首**，
+   右边空出几百 px，那正是用户抱怨的形状。`margin-left:auto` 吸掉的是**它所在那一行**的
+   剩余空间 ⇒ 折成几行都在**最后一行**的右边缘。
+   ⚠️ 只认**第一颗** `.ext-btn`（行首的开关、中间的名字 / 装配名 / 徽标都不吃这个 auto）。
+   ⚠️ 与 `.ext-title-note` 那条同一个手法（`checks/step5_struct_check.js` 两处都钉着）。 */
+.ext-sk-row > .ext-btn:first-of-type{margin-left:auto}
+.ext-sk-id{font-family:var(--font-mono);font-size:12px;background:var(--c-surface-alt);
   padding:1px 6px;border-radius:var(--radius-code);border:1px solid var(--c-border-light)}
-.ext-sk-name{font-size:12px;color:var(--c-text-secondary)}
+.ext-sk-name{font-size:13px;color:var(--c-text-secondary)}
 .ext-sk-flags{display:inline-flex;gap:var(--space-2)}
-.ext-sk-hint{margin-top:7px;font-size:11px;line-height:1.75;color:var(--c-warning-text);
+.ext-sk-hint{margin-top:7px;font-size:12px;line-height:1.75;color:var(--c-warning-text);
   background:color-mix(in srgb, var(--c-warning) 12%, transparent);padding:6px 10px;border-radius:var(--radius-xs)}
 
 /* 弹窗：`v-if` 挂载的固定层（本仓零 modal 依赖） */
@@ -863,23 +1225,37 @@ input,select,textarea,button{font-family:inherit}
   display:flex;align-items:flex-start;justify-content:center;padding:26px 16px;overflow-y:auto}
 .ext-sk-modal{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);
   width:min(880px,100%);box-shadow:var(--shadow-lg);display:flex;flex-direction:column;max-height:calc(100vh - 52px)}
-.ext-sk-head{display:flex;align-items:center;gap:var(--space-3);padding:13px 16px;font-size:13px;font-weight:600;
+.ext-sk-head{display:flex;align-items:center;gap:var(--space-3);padding:13px 16px;font-size:15px;font-weight:600;
   border-bottom:1px solid var(--c-border-light)}
 .ext-sk-head>span:first-child{display:inline-flex;color:var(--c-text-muted)}
-.ext-sk-sid{font-family:var(--font-mono);font-size:11px;color:var(--c-text-muted);font-weight:400}
+.ext-sk-sid{font-family:var(--font-mono);font-size:12px;color:var(--c-text-muted);font-weight:400}
 .ext-sk-body{flex:1;min-height:0;overflow-y:auto;padding:6px 16px 4px}
 .ext-sk-group{padding:11px 0;border-bottom:1px solid var(--c-border-light)}
 .ext-sk-group:last-child{border-bottom:0}
-.ext-sk-gtitle{font-size:12px;font-weight:600;color:var(--c-text-secondary);margin-bottom:7px}
+.ext-sk-gtitle{font-size:13px;font-weight:600;color:var(--c-text-secondary);margin-bottom:7px}
 .ext-sk-rule{display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap;margin-bottom:5px}
-.ext-sk-rule input{font-family:var(--font-mono);font-size:11px;padding:6px 8px;
+.ext-sk-rule input{font-family:var(--font-mono);font-size:12px;padding:6px 8px;
   border:1px solid var(--c-border);border-radius:var(--radius-xs);background:var(--c-surface);color:var(--c-text)}
-.ext-sk-rulehint{flex-basis:100%;font-size:11px;color:var(--c-warning-text);padding-left:2px}
+.ext-sk-rulehint{flex-basis:100%;font-size:12px;color:var(--c-warning-text);padding-left:2px}
 /* 参数名提示（⑥）：候选清单从哪来 / 拿不到清单时也要**说出来**，免得"没提示"被读成"都对" */
-.ext-sk-paramhint{font-size:11px;line-height:1.75;color:var(--c-text-muted);padding:2px 0 0}
-.ext-sk-paramhint code{font-family:var(--font-mono);font-size:11px;background:var(--c-surface-alt);
+.ext-sk-paramhint{font-size:12px;line-height:1.75;color:var(--c-text-muted);padding:2px 0 0}
+.ext-sk-paramhint code{font-family:var(--font-mono);font-size:12px;background:var(--c-surface-alt);
   padding:0 4px;border-radius:var(--radius-code);border:1px solid var(--c-border-light)}
-.ext-sk-check{display:inline-flex;align-items:center;gap:var(--space-1);font-size:12px;color:var(--c-text-secondary);cursor:pointer}
+/* 🆕 第五十一批：**就地说明块** —— 点 `?` 在那一行旁边长出来的一段依据（⛔ 不再开遮罩弹窗）。
+   两种宿主共用这一条：
+     · 「编辑能力包」弹窗的六块（`.ext-sk-group` 里，普通流）；
+     · 「可用能力」屏那一块（`.tools-main` 的**直接子元素**，那是个 flex 列容器）。
+   🔴 `flex:none` **刻意留在这一条里**：在弹窗那边它是 flex **item**（`.ext-sk-modal` 是
+   `display:flex`）⇒ 惰性的另一半；在 `.tools-main` 那边它是**载荷** —— 卡
+   （`.tv-list{flex:1;min-height:0}`）是那一栏**唯一**可伸缩的一节，这一节一被压就"文字叠在
+   一起"，而宽屏与构建**全绿**（`toolsview_list_detail_check.js` ㉑ 的 `stiff` 登记着它）。
+   ⛔ 别为了"干净"拆成两条：拆开只会让"该有 `flex:none`"这件事多一处能漏。
+   ⚠️ ⛔ 别复用 `.ext-note` —— 那个类名已经被「外部工具」屏的 `warning` 色说明占用
+   （`padding-left:34px`，语义不同）。
+   ⚠️ 取值全在 `tests/test_agent_css_scale.py` 的闭集里（12px / 1.75 / `--radius-xs`、无 `gap`）。 */
+.ext-sk-note{margin:6px 0 8px;font-size:12px;line-height:1.75;color:var(--c-text-secondary);
+  background:var(--c-surface-alt);padding:7px 10px;border-radius:var(--radius-xs);flex:none}
+.ext-sk-check{display:inline-flex;align-items:center;gap:var(--space-1);font-size:13px;color:var(--c-text-secondary);cursor:pointer}
 .ext-sk-foot{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;padding:12px 16px;
   border-top:1px solid var(--c-border-light)}
 .ext-sk-foot .ext-dim{flex:1;min-width:200px}
@@ -889,20 +1265,28 @@ input,select,textarea,button{font-family:inherit}
    其余全部复用上面的 `.ext-*`（同一个仓库、同一个视觉语言；另起一套 `.cap-row`
    只会让"这两处长得一样却不是同一个组件"变成永久事实）。
    ⚠️ 能力包**没有**自己的卡片样式：它按服务分组，卡片就是 `.ext-card`。 */
-/* 🆕 祖先从 `.tools-view` 换成 `.ext-view`（2026-09-29 能力包节搬回「外部工具」屏）。
-   规则体一字未动 —— 换的只是前缀，⛔ 别顺手"统一"成无前缀的 `.cap-sec`：
-   那个类名在本仓只此一处，但带上祖先才断得开"它挂在哪一层"（检查 ③ 用**后代**选择器判它）。 */
-.ext-view .cap-sec{margin-top:26px;padding-top:20px;border-top:1px solid var(--c-border)}
-/* 🆕 第七批：**服务级**导出 / 导入（设备迁移通道）。与 `.cap-sec` 同尺寸同色 ——
-   它们本来就是同一种东西的两层（搬服务 / 搬服务里的包），另起一套只会让
-   "这两节长得一样却不是同一件东西"变成永久事实。
-   ⛔ 不新造字号：本文件受 `tests/test_agent_css_scale.py` 的字号闭集约束。 */
-.ext-view .srv-sec{margin-top:26px;padding-top:20px;border-top:1px solid var(--c-border)}
-/* 🆕 服务卡头的导出勾选框。🔴 它长在 `<summary>` 里 ⇒ 模板那边必须 `@click.prevent.stop`，
-   少了就是把卡片抖开（与 `.ext-pbtn` 同一个坑）。
-   取值全在闸门闭集之外（不碰字号 / 行高 / gap / 圆角 / 文字色）⇒ 那条用例不受影响。 */
+/* 🔄 **2026-10-01（第三十七批）：`.ext-view .cap-sec` 这条规则已删** —— 它唯一的
+   用户是屏底那节「能力包 · 导出 / 导入」，那一节整条撤下（理由见 `ExtView.vue` 里
+   `srv-sec` 顶上那段）。⛔ 别再按"两节长得一样"的形状加回来。
+   🔄 🆕 **第四十批：`.ext-view .srv-sec` 与 `.ext-view .cap-h` 也一并删了。**
+   ⚠️ `.cap-h` 那句旧注释写的「服务级那节和屏里其它小标题**共用它**」**早就不是真的**
+   （能力包那节第三十七批撤掉之后，全仓只剩 `ExtView.vue` 里那一颗 `<h3>`）——
+   本批把那颗 `<h3>` 连同整节撤下，两条规则就成了**零消费者**的死规则，
+   留着只会让下一个读的人以为"别处还在用"。
+   🔴 那两个动作（导出 / 删除 / 导入）现在住在 `.ext-sum` 里的 `.ext-sum-act`（见上）。
+   ⛔ 别按"屏底另起一节"的旧形状把它们加回来。 */
+/* 🆕 服务卡头的导出勾选框。🔄 2026-10-01 第三十六批：**挪到卡头最左**（用户：「我觉得勾选框
+   放在最左侧更合适」）—— 原来住在 `.ext-title-actions` 里（检测 / 移除的左边）。
+   🔴🔴 ⛔ **不许给它加 `@click.prevent`**（本行注释过去写着"必须"，那是个**把人挡住的 bug**）：
+   `preventDefault()` 打在 checkbox 上取消的**正是它自己的默认动作**（切换 `checked`），
+   连带 `change` **也不触发** ⇒ 永远勾不上、全屏零报错。实测也证明**不需要**它：
+   `<summary>` 里的裸 checkbox / `<button>` 点下去 `details.open` 始终 `false`。
+   模板侧只留 `@change`（与同文件的能力包勾选框同一套）。
+   取值全在闸门闭集之外（不碰字号 / 行高 / gap / 圆角 / 文字色）⇒ 那条用例不受影响。
+   🆕 第四十批：模板那边给 input 加了 `:disabled="!s.id"`（没 id 的新卡共用一个空串键，
+   勾一张 = 全部显示已勾）⇒ 这一行补个 `:disabled` 的指针态，让"点不动"看得出来。 */
 .ext-pick{cursor:pointer;display:inline-flex;align-items:center}
-.ext-view .cap-h{font-size:15px;font-weight:600;letter-spacing:-0.2px;margin-bottom:6px}
+.ext-pick:has(input:disabled){cursor:not-allowed;opacity:.5}
 /* 🗑️ `.cap-toolname`（裸工具名的小代码块）已删：它唯一的用户是「可用能力」屏那条
    服务抬头提示（"可用的裸工具：…"），随抬头行一起消失。裸工具名现在在「外部工具」
    屏的工具行里（输入框内），不需要这个样式。 */
@@ -1246,7 +1630,7 @@ body.col-resizing iframe{pointer-events:none}
    用原生 `<details>`：与 `.trace-panel .tp-turn` 同一个取舍 —— 本仓零折叠库，
    而原生的 summary 语义、键盘操作、aria 展开态全都白送。 */
 .cfg-grp{border-bottom:1px solid var(--c-border-light)}
-.cfg-grp>summary{display:flex;align-items:center;gap:var(--space-2);padding:9px 12px;
+.cfg-grp>summary{position:relative;display:flex;align-items:center;gap:var(--space-2);padding:9px 12px;
   font-size:12px;font-weight:600;cursor:pointer;list-style:none;color:var(--c-text)}
 .cfg-grp>summary::-webkit-details-marker{display:none}
 .cfg-grp>summary::before{content:'';flex-shrink:0;width:0;height:0;
@@ -1255,6 +1639,26 @@ body.col-resizing iframe{pointer-events:none}
 .cfg-grp[open]>summary::before{transform:rotate(90deg)}
 .cfg-grp>summary:hover{background:var(--c-surface-alt)}
 .cfg-n{font-size:11px;font-weight:400;color:var(--c-text-muted)}
+/* 🆕 2026-10-01 分组**标题右侧**的说明图标（用户：「放在对应标题列的右侧，只展示
+   图标，换个 svg。光标悬浮时，显示对应信息即可」）。`margin-left:auto` 把它推到标题行
+   最右，与组名后那个计数徽章（`.cfg-n`）分开 —— 那一个是"组名的一部分"，这个是"离组名最远"。
+   ⚠️ `cursor:help` 是这个图标**唯一**的可交互暗示，⛔ 别把它改成 pointer：它不是按钮。
+   🔴🔴 **气泡是自绘的，不是原生 `title`**：第一版用 `title`，用户当天报「光标悬停显示一个
+   问号，但看不到内容」—— 属性在 DOM 里、光标也变了，**就是不弹**。⇒ 文本改存 `data-tip`，
+   由下面这条 `::after` 画。⛔ **别把 `title` 加回来**：两条 tooltip 会**一起弹**。
+   ⚠️ 定位锚在 `.cfg-grp>summary`（**不是** `.cfg-hint` 自己）：这样 `right` 与 `max-width`
+   量的都是**整行**（≈ 栏宽），气泡既不会从左沿被裁掉、也不会撑出右沿 —— 父链上
+   `.wb-cfg-body` 是 `overflow-y:auto`（两轴都会裁，`position:absolute` 逃不掉）。
+   ⚠️ 气泡画在**行下方**：本栏第一个分组（提示词）的行上方就是容器顶边，朝上必被裁。 */
+.cfg-hint{margin-left:auto;display:inline-flex;align-items:center;color:var(--c-text-muted);cursor:help}
+.cfg-hint:hover{color:var(--c-text)}
+.cfg-hint::after{content:attr(data-tip);position:absolute;right:8px;top:calc(100% + 6px);z-index:31;
+  width:max-content;max-width:calc(100% - 16px);padding:6px 9px;border-radius:var(--radius-xs);
+  border:1px solid var(--c-border);background:var(--c-surface);color:var(--c-text-secondary);
+  box-shadow:0 6px 18px rgba(0,0,0,.16);font-size:12px;font-weight:400;line-height:1.6;
+  text-align:left;white-space:normal;opacity:0;visibility:hidden;pointer-events:none;
+  transition:opacity .12s,visibility .12s}
+.cfg-hint:hover::after{opacity:1;visibility:visible}
 .cfg-in{padding:0 12px 12px 22px}
 .cfg-in p{font-size:12px;line-height:1.75;color:var(--c-text-secondary);margin:0 0 6px}
 .cfg-in code{font-family:var(--font-mono);font-size:11px;color:var(--c-text);

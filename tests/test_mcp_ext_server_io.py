@@ -340,8 +340,10 @@ def test_import_same_id_is_skipped_and_never_updated(sa_client):
 def test_import_preserves_credentials_and_tool_config(sa_client):
     """🔴 导入不许顺手改**已有的**服务（整份替换语义下的固有风险）。
 
-    这条与能力包那条同源（`test_mcp_ext_skill_io.py::test_import_preserves_...`）：
     载荷走 `config_for_api()` 的脱敏形状，掩码被 `merge_headers` 当「保留原值」。
+    🔄 2026-10-01：文件头那句"照抄 `test_mcp_ext_skill_io.py` 的装置"仍然成立（`_harness`
+    还在），但**同源的那条能力包导入用例已随功能删掉** —— 现在这条是本仓唯一守
+    「读-改-写不许碰已有凭据」的用例（`_harness` 与它的关系只剩下"都不许外呼"这一条）。
     变异：改用 `load_config(decrypt=True)` 或把 `headers` 键省掉 ⇒ 凭据被清/被二次加密 ⇒ 红。
     """
     _seed(sa_client, _server("legal",
@@ -442,7 +444,9 @@ def test_import_is_idempotent(sa_client):
 
 
 @pytest.mark.parametrize("doc,frag", [
-    ({"kind": "octoever.mcp_ext.skills", "version": 1, "skills": [{}]}, "能力包"),
+    # 🔄 2026-10-01：原来这里还有一条 `octoever.mcp_ext.skills`（老能力包导出文件）
+    #  ⇒ 断言「要点名该去哪一节」。**那一节已整条撤下**，指针没了，那条用例随分支一起删。
+    #  ⚠️ 老文件仍然会被 `kind` 那句逐字回显挡下 —— 见下面的 `kind` 那条。
     ({"kind": "nope", "version": 1, "servers": [{}]}, "kind"),
     ({"kind": "octoever.mcp_ext.servers", "version": 99, "servers": [{}]}, "版本"),
     ({"kind": "octoever.mcp_ext.servers", "version": 1, "servers": []}, "一个服务都没有"),
@@ -453,7 +457,9 @@ def test_import_is_idempotent(sa_client):
 def test_import_bad_file_is_400_with_human_message(sa_client, doc, frag):
     """文件级毛病一律 400 + 人话。
 
-    🔴 第一条（能力包文件）要点名**该去哪一节** —— 两节长得像，拿错是必然会发生的失误。
+    🔴 判据是**逐字回显 kind**（不是只说一句"kind 不对"）—— 拿错文件时人得看得见
+    自己拿的是哪一份。🔄 2026-10-01 起平台只剩这一种导出文件，但老的能力包文件
+    还在人手里，所以这条回显照旧。
     """
     r = _post(sa_client, doc)
     assert r.status_code == 400, r.text

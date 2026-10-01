@@ -47,7 +47,7 @@ export const useAppStore = defineStore('app', () => {
   const toolsLoaded = ref(false)
   const toolsFailed = ref(false)
 
-  // ── 可配置目录（工作台左栏「技能」组）───────────────────────────────────
+  // ── 可配置目录（工作台左栏「内部能力包」组）───────────────────────────────────
   // 🔴 **它与 `tools` 是两条口径，绝不能用其中一个代替另一个**：
   //   · `tools`        = 模型**这次能调什么**（后端装配时已滤掉停用的）
   //   · `builtinCatalog` = 平台**有什么、各自停没停**（**含已停用的**）
@@ -463,7 +463,7 @@ export const useAppStore = defineStore('app', () => {
       // 失败回滚时 `loadAgentConfig()` 会把它照服务端真值盖回来。
       agentCfg.value.contextTurnsDefault = false
     }
-    // ⚠️ `_pending` 的**累积合并**是必须的：800ms 内先点技能再点外部包，
+    // ⚠️ `_pending` 的**累积合并**是必须的：800ms 内先点内部能力包再点外部能力包，
     // 两次调用带的是**不同的键** —— 只留最后一次的话，前一个键的修改**静默丢失**。
     _pending = { ...(_pending || {}), ...patch }
     cfgSave.value = 'saving'

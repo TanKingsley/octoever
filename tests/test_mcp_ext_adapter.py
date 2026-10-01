@@ -2,7 +2,7 @@
 
 本文件守的是「什么情况下**不**装配」——这是安全属性，不是功能：
 · 远端没说只读（或注解缺失/畸形）⇒ 不挂（fail-closed）；
-· 管理员没勾启用 / 没声明数据出境口径 ⇒ 不挂（**没有默认值**：不表态就不挂）；
+· 管理员没勾启用 ⇒ 不挂（工具级只有**这一条**；🔄 2026-10-01 起 `data_egress` 只是声明）；
 · 名字 / schema 畸形 ⇒ 单条跳过（不是让 `bind_tools` 炸）。
 
 ## 🔴 本文件最重要的一条：只读判定必须用**真的 SDK 对象**验
@@ -138,7 +138,10 @@ def test_non_readonly_tool_IS_assembled_because_readonly_is_not_a_gate(wired):
     - `readOnlyHint` 是**对方自己填的**，声明 `true` 零信息量（想被调用的服务都会写）
       ⇒ 拿它当准入挡不住任何恶意方，只挡住"忘了写注解"的正经服务。实测 Arcade 官方
       demo 的 `annotations` 整个是 `None` ⇒ 一个工具都装不上，功能等于不存在。
-    - 真正的风险面是**数据出境**，由 `_tool_eligible`（勾了启用 + 表态口径）独立管住。
+    - 真正的风险面是**数据出境**，由「管理员逐工具勾启用」管住 —— 🔄 2026-10-01 起
+      口径（`data_egress`）**退出了准入层**，它今天是一句声明，不是闸门
+      （见 `loader._tool_blockers` 的墓志）；上面这条翻转与那条翻转**是同一族论证**：
+      "对方自己填的标签"不构成准入，能构成准入的是**管理员显式点头**。
 
     ⚠️ 这条**必须是端到端的**（走 `external_specs` 而不是只看 `_adapt_tool`）：
     只读闸门有**两处**——适配器里那处、以及 `agent/tools.py::build_tools` 末尾
@@ -281,20 +284,32 @@ def test_external_ref_schema_skipped():
 # 装配条件（逐条 fail-closed）
 # ═══════════════════════════════════════════════════════════
 
-def test_tool_needs_explicit_consent(wired):
-    """🔴 工具级「显式同意」：**勾了启用 + 声明了数据出境口径**，两条缺一不可。
+def test_tool_gate_is_enabled_only(wired):
+    """🔴 工具级「显式同意」= **勾了启用**，仅此一条（2026-10-01 口径反转）。
 
-    `data_egress` **没有默认值** —— 运行时无法判定模型会往参数里塞什么，
-    "这个工具会收到业务数据"只能由管理员逐工具声明（设计稿 §5.5）。
-    变异：给 `_tool_eligible` 里的 `data_egress` 加一个默认值 ⇒ 变红。
+    ## 前身与它为什么翻转
+
+    前身叫 `test_tool_needs_explicit_consent`，判据是"勾了启用 **+** 声明了数据出境口径"。
+    **退役理由**见 `loader._tool_blockers` 的墓志：那一支只判成员资格，而 `none` 与
+    `business` **都放行** ⇒ 拦不住任何东西，只是逼管理员逐工具点一下下拉。
+
+    🔴 **别把这条读成"数据出境不用管了"**：`data_egress` 仍在（下拉、导出、探针指纹都在），
+    只是**降级成一句声明** —— 缺键按 `business` 记（`config_store._norm_tool`）。
+    设计稿 §5.5 那条顾虑（运行时判不出模型往参数里塞什么）**没有被推翻**，
+    被推翻的是"用一道空闸门来表达它"这个做法。
+
+    🔴 **夹具三项刻意摆成只有 `enabled` 能改变结论**：a 表了态且勾了、b 缺键但勾了、
+    c 表了态但没勾。⇒ 谁把闸门加回来，b 当场红；谁把 `enabled` 那支去掉，c 当场红。
+
+    变异：`tests/test_mcp_ext_catalog.py` 的 **B7⁺**（把 `egress_unset` 加回 `_tool_blockers`）⇒ 红。
     """
     _seed_cache("srv", [_tool(name="a"), _tool(name="b"), _tool(name="c")])
     wired([_server(tools={
         "a": {"enabled": True, "data_egress": "business"},   # ✅ 勾了 + 表了态
-        "b": {"enabled": True},                              # ✗ 没表数据出境口径
-        "c": {"enabled": False, "data_egress": "business"},   # ✗ 没勾启用
+        "b": {"enabled": True},                              # ✅ 勾了，**缺 `data_egress`** ⇒ 也装
+        "c": {"enabled": False, "data_egress": "business"},   # ✗ 没勾启用 ⇒ 唯一被拦的
     })])
-    assert [s.name for s in loader.external_specs("t", None)] == ["mcp__srv__a"]
+    assert [s.name for s in loader.external_specs("t", None)] == ["mcp__srv__a", "mcp__srv__b"]
 
 
 def test_server_and_platform_switches(wired):

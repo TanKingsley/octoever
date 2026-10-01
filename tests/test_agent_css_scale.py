@@ -596,40 +596,63 @@ def test_虚线框在两个主题下都看得见():
     ⚠️ 键名那半同样现算：中文没有真斜体（`<em>` 只是被强行倾斜，用户认不出来 ⇒
     "目前是斜体吗"），所以键名换成 `<b>` + `--c-accent` —— 这里钉住那个色对达标。
 
+    🆕 第三十八批：本闸门从「**一个**框」扩成「**一张表**」——「外部工具」屏新加的
+    **服务清单区域外框**（`.ext-srv-box`，用户：「所有的服务都放在一个大卡片里面……
+    突出服务这块属于页面的核心内容」）用的是**同一套虚线框成语**（框线色逐字相同），
+    只是它坐在 `--c-bg` 上（说明块坐在 `--c-surface-alt` 上）。
+    🔴 底一律取**最差的那个**：`--c-bg` 比 `--c-surface` / `--c-surface-alt` 都暗，
+    同一个框线压上去比率**更低** —— 拿亮底算就是把自己问题说轻了（2026-09-27 那次教训）。
+
     变异：① 框线色改回 `var(--c-border)`（深色下看不见）⇒ 红；
           ② 给 `.tk-legend` 加 `background:var(--c-surface)`（把字挪到新底色上）⇒ 红；
           ③ 删掉 `.tk-legend b` 那条（键名退回继承的灰字）⇒ 红；
-          ④ `--c-text-muted` 的 45% 调成 10%（框线细到看不见）⇒ 红。
+          ④ `--c-text-muted` 的 45% 调成 10%（框线细到看不见）⇒ 红；
+          ⑤（🆕 B19）给 `.ext-srv-box` 加底色 ⇒ 红。
+    ⚠️ ① ④ 的锚点 2026-10-01 起**带上了 `.tk-legend{` 前缀**：新那条规则把同一个色串
+       逐字抄了过去 ⇒ 光写色串就是**两处**，而 `scripts/mutate.py` 机械要求锚点唯一。
+       加前缀**只是为了唯一**，判据与替换语义一字未变。
     """
     css = _css()
-    m = re.search(r"\.tk-legend\{([^}]*)\}", css)
-    assert m, ".tk-legend 没了（说明块没有框了）—— 花括号被打断也会让这条静默跳过"
-    body = m.group(1)
-    assert "dashed" in body, f"框必须是**虚线**：{body}"
-    assert "border:" in body, f"框线要写在 border 简写里：{body}"
-    # 🔴 「不许加底」是刻意的：见 docstring 第 2 段。
-    assert "background" not in body, (
-        f"⛔ 说明块的框里不许加底色 —— 加底会把 11px 的 muted 字挪到一个没验过的底色上：{body}")
-    mix = re.search(r"color-mix\(in srgb,\s*var\((--[\w-]+)\)\s+(\d+)%,\s*transparent\)", body)
-    assert mix, f"框线色必须写成「某个字色 token 的半透明混色」：{body}"
+    root = re.search(r":root\s*\{(.*?)\}", css, re.DOTALL).group(1)
+    dark = re.search(r'\[data-theme="dark"\]\s*\{(.*?)\}', css, re.DOTALL).group(1)
 
+    # (选择器, 它坐的那个底, 人话)
+    BOXES = (
+        (".tk-legend", "--c-surface-alt", "说明块"),
+        (".ext-srv-box", "--c-bg", "服务清单的区域外框"),
+    )
+    for sel, bg_tok, what in BOXES:
+        m = re.search(re.escape(sel) + r"\{([^}]*)\}", css)
+        assert m, f"{sel} 没了（{what}没有框了）—— 花括号被打断也会让这条静默跳过"
+        body = m.group(1)
+        assert "dashed" in body, f"{sel} 框必须是**虚线**：{body}"
+        assert "border:" in body, f"{sel} 框线要写在 border 简写里：{body}"
+        # 🔴 「不许加底」是刻意的：见 docstring 第 2 段。
+        assert "background" not in body, (
+            f"⛔ {sel} 的框里不许加底色 —— 加底会把框里的字挪到一个没验过的底色上：{body}")
+        mix = re.search(r"color-mix\(in srgb,\s*var\((--[\w-]+)\)\s+(\d+)%,\s*transparent\)", body)
+        assert mix, f"{sel} 框线色必须写成「某个字色 token 的半透明混色」：{body}"
+
+        for theme, blocks in (("浅色", (root,)), ("深色", (dark, root))):
+            card = _resolve(bg_tok, *blocks)
+            line = _over(_resolve(mix.group(1), *blocks), card, int(mix.group(2)))
+            # 非文字元素按 WCAG 1.4.11 要 3:1，但这是一圈**装饰性**分组框（真正的边界是卡片自己的
+            # 描边），用户要的也是"比较浅" ⇒ 取 1.5 当作"看得见"的下限，⛔ 别拿 `--c-border`
+            # （1.12/1.03）来满足它。
+            assert _contrast(line, card) >= 1.5, (
+                f"{theme}：{sel} 的虚线框({line}) 压在 {bg_tok}({card}) 上只有 "
+                f"{_contrast(line, card):.2f}:1 —— 画了看不见")
+
+    # 键名那半只属于说明块（外框里没有键名这一说）。
     b_rule = re.search(r"\.tk-legend b\{([^}]*)\}", css)
     assert b_rule, ".tk-legend b 没了 —— 键名会退回继承来的灰字"
     b_body = b_rule.group(1)
     assert "font-weight:600" in b_body, f"键名要加粗（这正是换掉斜体的原因）：{b_body}"
     assert "color:var(--c-accent)" in b_body, f"键名要走主题色：{b_body}"
 
-    root = re.search(r":root\s*\{(.*?)\}", css, re.DOTALL).group(1)
-    dark = re.search(r'\[data-theme="dark"\]\s*\{(.*?)\}', css, re.DOTALL).group(1)
     for theme, blocks in (("浅色", (root,)), ("深色", (dark, root))):
         card = _resolve("--c-surface-alt", *blocks)
-        line = _over(_resolve(mix.group(1), *blocks), card, int(mix.group(2)))
         key = _resolve("--c-accent", *blocks)
-        # 非文字元素按 WCAG 1.4.11 要 3:1，但这是一圈**装饰性**分组框（真正的边界是卡片自己的
-        # 描边），用户要的也是"比较浅" ⇒ 取 1.5 当作"看得见"的下限，⛔ 别拿 `--c-border`
-        # （1.12/1.03）来满足它。
-        assert _contrast(line, card) >= 1.5, (
-            f"{theme}：虚线框({line}) 压在卡片底({card}) 上只有 {_contrast(line, card):.2f}:1 —— 画了看不见")
         assert _contrast(key, card) >= 4.5, (
             f"{theme}：键名 {key} 压在卡片底 {card} 上只有 {_contrast(key, card):.2f}:1")
 
@@ -844,10 +867,14 @@ MUTATIONS = [
 
     # ── 🆕 说明块的虚线框 + 加粗键名（2026-09-28 用户：「这三行能不能用个比较浅的虚线框
     #    框住」「键名换成加粗+主题蓝」）。
+    # ⚠️ B13/B16 的锚点 2026-10-01（第三十八批）**加上了 `.tk-legend{` 前缀**：
+    #    `.ext-srv-box` 把同一个色串逐字抄了过去 ⇒ 光写色串在文件里是**两处**，
+    #    而 `scripts/mutate.py` 机械要求 `count(old) == 1`，会整条拒绝。
+    #    加前缀**只为唯一**，判据与替换语义一字未变（B14 本来就带前缀，不受影响）。
     ("B13 框线改回 `--c-border`（深色下 1.03:1 —— 画上去看不见）",
      "src/octoever/static/css/agent.css",
-     "border:1px dashed color-mix(in srgb,var(--c-text-muted) 45%,transparent);",
-     "border:1px dashed var(--c-border);",
+     ".tk-legend{border:1px dashed color-mix(in srgb,var(--c-text-muted) 45%,transparent);",
+     ".tk-legend{border:1px dashed var(--c-border);",
      "tests/test_agent_css_scale.py::test_虚线框在两个主题下都看得见"),
 
     ("B14 给框加底色（把 11px 的 muted 字挪到一个没验过的底上）",
@@ -864,8 +891,17 @@ MUTATIONS = [
 
     ("B16 框线淡到 10%（浅色下 1.13:1，等于没画）",
      "src/octoever/static/css/agent.css",
-     "color-mix(in srgb,var(--c-text-muted) 45%,transparent);",
-     "color-mix(in srgb,var(--c-text-muted) 10%,transparent);",
+     ".tk-legend{border:1px dashed color-mix(in srgb,var(--c-text-muted) 45%,transparent);",
+     ".tk-legend{border:1px dashed color-mix(in srgb,var(--c-text-muted) 10%,transparent);",
+     "tests/test_agent_css_scale.py::test_虚线框在两个主题下都看得见"),
+
+    # 🆕 2026-10-01（第三十八批）：新那条外框也要有自己的"不许加底"凭据 ——
+    #    它坐在 `--c-bg` 上（B14 那条打的是 `--c-surface-alt` 上的说明块）。两条**分开**
+    #    才证明得了本闸门真的按**每一行各自的底**在算，而不是拿一个底套所有框。
+    ("B19 给服务清单外框加底色（外框坐上了一个没验过的底）",
+     "src/octoever/static/css/agent.css",
+     ".ext-srv-box{padding:var(--space-4);",
+     ".ext-srv-box{background:var(--c-bg);padding:var(--space-4);",
      "tests/test_agent_css_scale.py::test_虚线框在两个主题下都看得见"),
 
     # 🔴 B17/B18 是**成对**的：B17 把前后端**一起**退回 5 档 ⇒ `n == defined` 仍成立，

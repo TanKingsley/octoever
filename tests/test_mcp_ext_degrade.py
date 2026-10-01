@@ -14,6 +14,15 @@
 **并且**：失败时**绝不用陈旧缓存**装配（工具名/schema 变了之后照旧装配，
 调用必然失败，而失败原因看起来像"工具出错"—— 比不挂更糟）。
 
+🔄 2026-10-01：**"发现失败"和"缓存过期"是两件事，别再混着读这条纪律。**
+- **失败**（`refresh` 抛异常）⇒ `refresh` 把条目 pop 掉、重写成 `tools` 为空的
+  `_Entry(error=err)` ⇒ 那一轮**不挂**（上面那句话说的就是它）。
+- **过期**（TTL 到点、上一次发现是**成功**的）⇒ 条目里的工具**一个都没少**，
+  只是"该再去发现一次"了 ⇒ **照挂**，末尾补一次后台刷新（stale-while-revalidate）。
+  原先两种都走 `fresh()` 一个闸门 ⇒ 每 300s 一次的**第一次读**把成功过的数据也丢了，
+  屏上表现为「可用能力」列表条数跳变、要刷新整页才好。见 `loader._Entry.usable()`。
+⚠️ 这两句必须成对读：只改其中一边，另一边就会以"降级更保守了"的样子悄悄退化。
+
 ⚠️ 本文件里"没能挂上外部工具"与"问答仍然成功"必须**成对**断言：
 只断言前者的话，一个"抛异常导致 500"的实现也能过（因为断言里没有"成功"这一半）。
 """
@@ -31,6 +40,25 @@ from octoever.mcp_ext import loader
 
 #: 内网地址 ⇒ 面 1 在**拨号之前**就拦下（本文件绝不产生真实外呼）。
 _INTERNAL_URL = "http://127.0.0.1:1/mcp"
+
+# 变异清单（本批 = 陈旧缓存的装配语义）：tests/test_mcp_ext_degrade.py
+# 跑法：`.venv/bin/python scripts/mutate.py tests/test_mcp_ext_degrade.py`
+# 🔴 原文必须在目标文件里**恰好出现一次**（装置机械校验 `count(old) == 1`）——
+#    这正是 `false-green-test-traps` 第 21 条：改到别处的同一段文本，红了却被读成本条有效。
+# ⚠️ 这里**不设** `MUTATION_TARGET`：设了就只能写三元组、没法点名判据用例
+#    （`mutate.py` 的元组分派里，带默认目标时 4 元组会被当成形状错误拒掉）。
+# ⚠️ 目标路径**必须写字面量**：装置走 `ast.literal_eval` 抠清单，模块级常量会当场报
+#    `malformed node or string`（已踩）。
+MUTATIONS = [
+    ('G1 装配闸门退回 `fresh()`（过期即当没有 —— 本批修掉的那个 bug，外部工具会整段消失）',
+     "src/octoever/mcp_ext/loader.py",
+     '            if entry is None or not entry.usable():\n',
+     '            if entry is None or not entry.fresh():\n'),
+    ('G2 `status()` 的"就绪"退回 `fresh()`（连通数与工具数当场打架：连通 0 · 工具 1）',
+     "src/octoever/mcp_ext/loader.py",
+     '        if s["enabled"] and (entries.get(s["id"]) or _Entry()).usable():\n',
+     '        if s["enabled"] and (entries.get(s["id"]) or _Entry()).fresh():\n'),
+]
 
 #: `nl2sql` 开着、未开通外部工具时的**内置**工具清单。
 #: 🔴 本文件里它是一条**不变式**的右边：不管外部工具怎么坏，左边必须恒等于它。
@@ -138,7 +166,7 @@ def test_tenant_switch_short_circuits_before_reading_config(monkeypatch):
 
 
 # ═══════════════════════════════════════════════════════════
-# 3. 发现失败 / 缓存过期 ⇒ **不用陈旧缓存**
+# 3. 发现失败 ⇒ **不用陈旧缓存**；缓存过期 ⇒ **照用**（🔄 2026-10-01 拆开，见 docstring）
 # ═══════════════════════════════════════════════════════════
 
 def _server(sid="srv", *, url=_INTERNAL_URL, tools=None):
@@ -188,12 +216,25 @@ def test_failed_discovery_clears_stale_cache_and_still_runs(monkeypatch):
     assert [s.name for s in build_tools("t_deg", _ctx())] == _BUILTIN
 
 
-def test_expired_cache_does_not_assemble_and_schedules_refresh(monkeypatch):
-    """过期的缓存 ⇒ 本轮不挂 + **后台**刷一次（这一次问答不等它）。"""
+def test_expired_cache_still_assembles_and_schedules_refresh(monkeypatch):
+    """🔄 过期的缓存 ⇒ **照样挂**（用的是上次成功发现的那一份）+ **后台**刷一次。
+
+    2026-10-01 翻案。这条**原先断言的是 `specs == []`**（"过期 = 当没有"）——
+    它与"发现**失败**不挂"共用一个 `fresh()` 闸门，于是每 300s TTL 到点后的
+    **第一次读**把**成功过**的远端清单也丢了：前端「可用能力」列表条数跳变
+    （外部行整段消失）、而且**要刷新整页才好**（刷新时后台那轮早跑完了），
+    可 `_CACHE` 里的 `tools` 一个都没少 —— 丢的从来不是坏数据。
+
+    🔴 这条与上面 `test_failed_discovery_clears_stale_cache_and_still_runs`
+    **必须成对**：那条守"失败不挂"，这条守"过期照挂"。少一条的话，把闸门改回
+    `fresh()`、或者干脆改成恒真，都各有一种坏法是**绿的**。
+
+    变异：装配闸门 `entry.usable()` → `entry.fresh()` ⇒ 本用例红（`specs` 变空）。
+    """
     _wire(monkeypatch, [_server()])
     loader._CACHE["srv"] = loader._Entry(
         tools=[{"name": "q", "description": "", "schema": {"type": "object"}, "readonly": True}],
-        expire_at=time.monotonic() - 1)          # 已过期
+        expire_at=time.monotonic() - 1)          # 已过期，但上次发现是**成功**的
 
     async def _scenario():
         specs = loader.external_specs("t_deg", _ctx())
@@ -203,8 +244,9 @@ def test_expired_cache_does_not_assemble_and_schedules_refresh(monkeypatch):
         return specs, task
 
     specs, task = asyncio.run(_scenario())
-    assert specs == [], "过期缓存被拿去装配了"
-    assert task is not None, "过期后没有安排后台刷新 ⇒ 永远停在「没有可用工具」"
+    assert [s.name for s in specs] == ["mcp__srv__q"], \
+        "过期缓存没被拿去装配 —— 成功过的数据被当成失败了"
+    assert task is not None, "过期后没有安排后台刷新 ⇒ 这一份陈旧值会一直用下去"
 
 
 def test_status_surfaces_last_error(monkeypatch):
@@ -218,6 +260,26 @@ def test_status_surfaces_last_error(monkeypatch):
     assert st["last_error"], "失败原因没被记下来 ⇒ 管理员只能翻日志"
 
 
+def test_status_ready_and_discovered_agree_on_stale(monkeypatch):
+    """🔴 同一个 `status()` 里 `servers_ready` 与 `discovered` **不许打架**（🔄 2026-10-01）。
+
+    过期但**成功过**的条目：装配侧照挂（`_Entry.usable()`）⇒ 它当然算"就绪"。
+    原先 `servers_ready` 用的是 `fresh()`、而 `discovered` 数的是 `e.tools`
+    （**不看新鲜度**）⇒ 过期那一窗口里，同一屏上摆着「连通 0 · 工具 12」。
+    两个数都是从 `_CACHE` 同一份快照上算的，说不一致就不一致。
+
+    变异：`status()` 里的 `.usable()` → `.fresh()` ⇒ 本用例红（ready 变 0、discovered 仍是 1）。
+    """
+    _wire(monkeypatch, [_server()])
+    loader._CACHE["srv"] = loader._Entry(
+        tools=[{"name": "q", "description": "", "schema": {"type": "object"}, "readonly": True}],
+        expire_at=time.monotonic() - 1)          # 已过期，但上次发现是**成功**的
+    st = loader.status()
+    assert st["discovered"] == 1, "工具数是 0 —— 那条过期条目里的工具被当成不存在了"
+    assert st["servers_ready"] == 1, \
+        "过期但**挂得上**的服务没被算成就绪 ⇒ 屏上是「连通 0 · 工具 1」这种自相矛盾"
+
+
 # ═══════════════════════════════════════════════════════════
 # 4. 探针：配了但用不了时的唯一自助排障入口
 # ═══════════════════════════════════════════════════════════
@@ -225,9 +287,13 @@ def test_status_surfaces_last_error(monkeypatch):
 def test_probe_reports_why_not_eligible(monkeypatch):
     """探针要**逐个工具**给出「为什么不能用」 —— 否则管理员只能翻日志。
 
-    ⚠️ 这里刻意用**两个都没被勾选启用**的工具：D24 之后"只读"不再是装配条件，
-    所以「rw 装不上」的原因必须是**没勾启用 / 没表态数据出境**，
-    而且要落在 `reason` 里（`note` 是提醒，不是拒绝理由）。
+    ⚠️ 这里刻意用一个**配都没配**的工具（`rw` 在 `tools` 里根本没有它那一行）：
+    D24 之后"只读"不再是装配条件，🔄 2026-10-01 之后"数据出境口径"也不再是
+    ⇒ 「rw 装不上」的原因只剩**没勾启用**这一条，而且要落在 `reason` 里
+    （`note` 是提醒，不是拒绝理由）。
+
+    🔴 **`rw` 是"缺键"的极端形态**（连 `tools` 那一行都没有）：它必须报 `tool_off`，
+    ⛔ **不许**报出"没声明数据出境口径"那种已经退役的理由。
     """
     import octoever.mcp_ext.config_store as cs
 
@@ -249,7 +315,9 @@ def test_probe_reports_why_not_eligible(monkeypatch):
     by = {t["name"]: t for t in res["tools"]}
     assert by["ro"]["eligible"] is True
     assert by["rw"]["eligible"] is False
-    assert "启用" in by["rw"]["reason"] and "出境" in by["rw"]["reason"]
+    assert "启用" in by["rw"]["reason"]
+    assert "出境" not in by["rw"]["reason"], (
+        "报了「数据出境口径」—— 那道闸门 2026-10-01 已退役，它不该再出现在**拒绝理由**里")
     assert "只读" not in by["rw"]["reason"], (
         "只读已经降级成标签（D24）—— 它不该再出现在**拒绝理由**里")
 

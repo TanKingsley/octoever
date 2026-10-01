@@ -1,24 +1,87 @@
 <template>
   <div ref="root" class="ext-view">
-    <h2>外部工具</h2>
+    <h2>
+      外部工具
+      <!-- 🆕 第八批（FR-P0-02）：主操作从**列表之下**搬到标题行右侧。
+           它原来长在服务列表**末尾**的 `.ext-actions` 里（要滚到底才看得见），
+           与行内的检测/移除混在一起 —— 用户初稿点名的"位置不明确"。
+           🔴 `.ext-title-actions` 是**既有**的右对齐槽（`margin-left:auto`），
+           ⛔ 不新造一套、⛔ 不给 h2 单开 CSS 类。
+           ⚠️ 两颗按钮的**顺序不能反**：「添加外部服务」是常态动作，「保存更改」只在
+           dirty 时冒出来 —— 反过来的话，最常点的那颗按钮的位置会随状态左右跳。 -->
+      <span class="ext-title-actions">
+        <!-- 🆕 第五十八批（2026-10-01）。用户原话（第一次）：「把调度里面外部工具tab页面，
+             右上角的添加外部服务按钮添加蓝色，内部svg、文字用白色」；
+             （第二次，**本行现在的形状**）：「如果点击了添加外部服务，能不能**先去掉填充色**，
+             因为我想**突出保存全部更改**这个按钮」。
+             🔵 机制是**复用既有的 `.ext-btn.primary`** —— 本批**没有为蓝色新增任何 CSS
+             规则**（`agent.css` 那条 `:1123` 本来就写着 `background:var(--c-accent)`）。
+             图标自动跟着白：`Icons.plus` 出自 `icons.js:5` 的 `I(...)`，那个 `<svg>` 是
+             `stroke="currentColor"`、**没有自己的颜色** ⇒ 字色即图标色，`.ext-btn.primary`
+             的 `color` 一句话就把两者一起管了（⛔ 不用给 svg 补一条规则）。
+             ⚠️ **不是硬编码 `#fff`**：深色主题的 `--c-on-accent` 是 `#0f1117`
+             （`agent.css:146`）—— 那一档的 accent 是**浅蓝**（`#93a5fb`），白字压上去
+             只有约 2:1，反而读不了。语义 token 才是"实心底上该用什么颜色"的唯一事实源。
+             🔴🔴 **填色是"让位"的意义上存在的**：`primary` 当且仅当**保存按钮不在场**。
+             保存那颗的门是 `dirty || saving`，所以条件**逐字就是它取反** ——
+             ⛔ 别改写成看着等价的 `!dirty && !saving`：那样两处各有一份条件，
+             下一次改保存的门（比如加第三个词）就**静默漏掉这一颗**，
+             而屏上只是"两颗又一样重了"。判定这条不变式的是 `checks/step5_struct_check.js`
+             ⑩（它把**这两处表达式**逐字对一遍，⚠️ 不是只看有没有 `primary` 四个字母）。
+             ⚠️ 用户那句话里的"点击了添加之后"与这里的条件是**同一件事**：`addServer`
+             会往 `cfg.servers` 里加一张卡 ⇒ 签名变 ⇒ `dirty` 变真 ⇒ 保存按钮出现。
+             但**反过来也算**（改任何一格导致 dirty 时一样让位）—— 那正是他给的理由
+             「我想突出保存全部更改」的全文，⛔ 不是只在"点过添加"这一个动作上生效。
+             ⚠️ 大小不变：`.ext-btn.primary` 只改底色/字色，⛔ 不碰 padding 与字号
+             ⇒ 这一颗在两态之间**不跳**（量尺量的是同一个盒子）。
+
+             🆕 第六十批（2026-10-01）用户追问：「刚才那个颜色切换，为啥**一闪而过**，
+             不能是**按键实时触发**吗，这种动作人眼都能看出请求」。核过两件事：
+             · 这一颗**不发任何请求**（`addServer()` 里 0 处 `api(`）—— 那一下"闪"
+               是 CSS：`agent.css` 的 `.ext-btn` 带了 `transition:all .15s`，填色因此
+               在 150ms 里**渐变**过去。已修在 `.ext-btn.primary{transition:none}`。
+             · 他真正"隔着屏幕看见请求"的地方是**保存那颗的消失**：它落在 `save()` 的
+               `await load(true)` **之后**（那时 `dirty` 才翻假）。🔴 **这一条刻意不改** ——
+               与本屏「移除即保存」同一条纪律（见 `delServer` 那段）：**成功了才从画面上
+               拿掉**。若按键就清 `dirty`，一次**失败**的保存会与成功的长得一模一样
+               （按钮消失、只剩一行红字），而那正是最容易漏看的东西。⛔ 别改成乐观清基线。 -->
+        <button class="ext-btn" :class="{ primary: !(dirty || saving) }" @click="addServer"><span v-html="Icons.plus"></span> 添加外部服务</button>
+        <!-- 🔴 条件里必须带 `saving`：保存**进行中**时它得还在 —— 否则「保存中…」跟着
+             按钮一起消失，用户看到的是"点了一下，按钮没了"，而不是"正在保存"。
+             ⚠️ 「无改动不出现保存按钮」是 FR-P0-03；dirty 的判据在脚本里
+             （`docSig()` / `_baseline`），⛔ 别在这里另写条件。
+             🆕 2026-10-01 第十批：文案从「保存更改」改成「**保存全部更改**」。
+             起因是用户问「这个保存只是作用于新建的服务，应该放在服务编辑页里面」——
+             前提是错的（`save()` 是**整份 PUT**：所有服务 + 能力包 + 平台开关一次写回，
+             改一个**已有**服务的地址不按它照样丢），但那个误解正是「更改」两个字不够重
+             造成的 ⇒ 把"整份"写进按钮里，而不是把按钮搬进某张卡。 -->
+        <button v-if="dirty || saving" class="ext-btn primary" @click="save()" :disabled="saving">
+          <span v-html="Icons.save"></span> {{ saving ? '保存中…' : '保存全部更改' }}
+        </button>
+      </span>
+    </h2>
+
+    <!-- 🆕 2026-10-01 第十批：**钉住的那一段到此为止** —— 从这个 div 开始，全部交给
+         `.ext-body` 自己滚（`h2` 钉在顶上，那颗保存按钮因此在**任何**滚动位置都在屏幕
+         顶上）。起因是用户「不要放在右上角……应该放在服务编辑页里面」—— 真身不是位置，
+         是它过去会跟着内容一起滚出屏幕，服务一多就得往回滚才找得到。
+         🔴 **别把浮层搬进来**：下面那两个（`noticeOpen` 遮罩 / `ExtSkillForm`）留在
+         `.ext-body` **之外**，它们是 `position:fixed`、本来就不吃滚动，且本屏的注释
+         一直写着"浮层不挂进滚动内容里"。
+         ⚠️ 里面那些行的缩进**刻意不动**（少改 700 行、diff 里只看得到这两行）——
+         ⛔ 别为了对齐重排整个模板。 -->
+    <div class="ext-body">
     <p>
       让「智能调度」能调用<strong>本平台之外</strong>的服务（第三方 MCP 工具）。
-      这里是<strong>平台级</strong>配置 —— 与「本空间有没有开通智能调度」无关，所以它不在上面那组业务屏里。
     </p>
 
-    <!-- 🔴 2026-09-30 收纳批（PRD §4.1）：这里过去是**四行常驻黄字**（装配缺哪一条不装、
-         只读性、白名单口径、各空间单独开通）。现在只留**一行**，完整原文进
-         「查看完整安全说明」浮层。
-         ⚠️ 留下的这一行是**挑过的**：它必须让管理员不点浮层也能决定"这个开关我按不按"。
-         进浮层的是**依据**（远端怎么标、白名单怎么匹配），⛔ 不是"会不会发数据出去"这个结论。 -->
-    <div class="ext-notice">
-      <span v-html="Icons.shield" class="ext-notice-ico"></span>
-      <div style="flex:1;min-width:0">
-        🔴 开通后模型可能把<strong>业务数据</strong>当入参发给第三方：每个工具都要
-        <strong>先勾选启用、再声明数据出境口径</strong>，内网地址默认全部拒绝。
-      </div>
-      <button class="ext-btn" style="flex:none" @click="noticeOpen = true">查看完整安全说明</button>
-    </div>
+    <!-- 🆕 第三十九批：**第八批那行「首屏摘要」已搬进下面的 `.ext-srv-box`**（见框内那段注释）。
+         起因是用户：「我觉得这个提示需要放在这个虚线框内部上方」。它讲的是"这一组服务的现状"，
+         挨着卡列本来就比悬在标题下更贴题。
+         ⚠️ **代价要说清**：它因此落到了「平台开关与现状」那张卡**下面**，
+         ⛔ 不再是"标题正下方第一眼"。用户已就此拍板（"就放框内顶部"）。
+         ⚠️ 第八批那条判据「`h2` 与第一张卡之间只有它」随之作废 —— 判据现在问的是
+         **父元素是不是那个框**（`checks/step5_struct_check.js` ⑨），⛔ 别再按旧位置写。 -->
 
     <!-- 🔴 三态，别让「还没读到」渲染成「没有」（`extCfg` 的初值长得就像一个
          已停用、零服务的平台）。加载失败与加载中都不许落进表单。 -->
@@ -33,7 +96,34 @@
 
     <template v-else>
       <div class="ext-card">
-        <div class="ext-card-title"><span v-html="Icons.nodes"></span> 平台开关与现状</div>
+        <div class="ext-card-title">
+          <span v-html="Icons.nodes"></span> 平台开关与现状
+
+          <!-- 🔴 2026-09-30 收纳批（PRD §4.1）：这里过去是**四行常驻黄字**（装配缺哪一条不装、
+               只读性、白名单口径、各空间单独开通）。现在只留**一行**，完整原文进
+               「查看完整安全说明」浮层。
+               ⚠️ 留下的这一行是**挑过的**：它必须让管理员不点浮层也能决定"这个开关我按不按"。
+               进浮层的是**依据**（远端怎么标、白名单怎么匹配），⛔ 不是"会不会发数据出去"这个结论。
+               🆕 2026-10-01 第八批（FR-P0-01）：**整块从屏顶搬进这张卡**，文字一字未动。
+               理由：它讲的就是上面这个总开关的后果，本就是这张卡的一部分；而留在屏顶，
+               它在"标题 → 服务列表"之间**多占一整块横幅**的注意力。
+               ⚠️ 老老实实说清本批**没有**做到的事：它搬进来之后，**这一屏的总高度没有变**
+               （横幅从卡外挪到卡内）⇒ 用户初稿那句"服务列表顶部明显上移"**要等第 9 批**把这张
+               平台卡整个挪进右栏才会兑现。⛔ 别在文档里写成"已上移"。
+               🔄 🆕 2026-10-01 第四十一批：**再搬一次 —— 进标题那一行的右端**（用户：
+               「这句提示能放在对应标题右侧吗？」）。文字逐字未动，改的只有落点与外观。
+               🔴 三件必须**自己**声明的事：`font-size:13px` / `font-weight:400` /
+               `color:var(--c-warning-text)` —— 父级 `.ext-card-title` 是 15px/600，
+               ⛔ 别指望"搬过去就继承了"（那会让警示语长得跟标题一模一样）。
+               🔴 窄屏（≤1080px）**只留那颗按钮**，文字与图标整块隐藏（用户拍板）。
+               代价要说清：窄屏用户不点浮层就看不到这条红线警示。 -->
+          <span class="ext-title-note">
+            <span v-html="Icons.shield" class="ext-title-note-ico"></span>
+            <span class="ext-title-note-txt">🔴 开通后模型可能把<strong>业务数据</strong>当入参发给第三方：每个工具都要<strong>先勾选启用、再给它一个启用中的能力包</strong>，内网地址默认全部拒绝。</span>
+            <button class="ext-btn" @click="noticeOpen = true">查看完整安全说明</button>
+          </span>
+        </div>
+
         <div class="ext-grid">
           <div class="ext-field">
             <label>外部工具总开关</label>
@@ -45,10 +135,11 @@
             </div>
           </div>
         </div>
-        <div class="ext-dim" style="margin-top:6px">
-          已配置 {{ status.servers_configured || 0 }} 个服务 · 已连通 {{ status.servers_ready || 0 }} 个 ·
-          已发现 {{ status.discovered || 0 }} 个工具<span v-if="status.last_error"> · 最近一次失败：{{ status.last_error }}</span>
-        </div>
+        <!-- 🆕 第八批：这一行（「已配置 N 个服务 · 已连通 M 个 · 已发现 K 个工具 · 最近一次失败」）
+             **整行上移到标题下的 `.ext-sum`**（首屏摘要）。⛔ 别在这里再写一份 ——
+             同一屏两处数字，迟早会出现"上面说 3、下面说 2"。
+             🔴 唯一改动的那一格：`status.servers_configured` → `cfg.servers.length`，
+             理由是摘要要与**屏上的卡数**、与「N 项需处理」同源（见 `.ext-sum` 那段注释）。 -->
 
         <!-- 🆕 2026-09-30 收纳批（PRD §4.2.2）：白名单折进子面板、**默认收起**。
              🔴 折叠的只是**显隐** —— `v-model="cfg.allowText"` 一个字没动，存量配置
@@ -108,7 +199,173 @@
         </details>
       </div>
 
-      <div v-for="(s, si) in cfg.servers" :key="si" class="ext-card">
+      <!-- 🆕 2026-10-01 第九批：**顺序 = 数组顺序**，由人拖出来。
+           🔴🔴 上一批的「按风险自动排序」（需处理 > 失败 > 未检测 > 正常）**已撤** ——
+           用户原话：「这个不需要，支持拖拽排序…顺序永远是顺序排列，别乱序」。
+           自动排序与拖拽是**互斥**的：一个是系统每次重算顺序，一个是人定的顺序。
+           所以现在 `si` **就是** `cfg.servers` 的下标（拖完就换人），不再有"原始下标"这层间接。
+           本屏按下标认人的四处（`probing[si]` / `armed==='srv:'+si` / `delServer(si)` /
+           `addServer` 的那次命令式查询）照旧 —— 代价是**拖动落位时得把它们清掉**
+           （见 `onDrop`：`disarm()` + `probing = {}`，否则症状是"删掉的是隔壁那张"、
+           "在转的是别人的卡"，而四个闸门全绿）。
+           ⚠️ `:key="si"` **刻意不改**：它是下标键 ⇒ Vue 就地打补丁、不搬 DOM 节点 ⇒
+           **`<details>` 的展开态跟着格子走，不跟着卡走**（展开着 A 把 B 拖到 A 前面，
+           展开的是 B）。这是**刻意的取舍**：换成 `:key="s"`（对象身份）能让展开态跟着卡，
+           但 `save()` 末尾那次 `load(true)` 会把**所有** `s` 换成新对象 ⇒ **每存一次档，
+           全屏卡片一起弹回收起**（这一屏最常发生的事）。两害相权，取"展开态跟格子"。
+           ⛔ 也别改成 `:key="s.id"`：`newServer()` 播的 id 是**空串** ⇒ 两张新卡 key 撞车；
+           且 id 框一打字 key 就变 ⇒ 卡片**打完第一个字就弹回收起**。
+           ✅ **用户 2026-10-01 看过这段取舍后拍板「可以留着」⇒ 别再翻这条。**
+           🔴 拖拽的手柄 = 卡头那截文字（见下面 `.ext-grip`），⛔ 卡片根**不是** `draggable`
+           —— 这张卡里全是 input（id / 地址 / 启动命令 / 凭据行 / 工具行），整卡可拖会让
+           "按住选一段文字"变成"把整张卡拖走"（爬虫那边的行是可拖的，因为它只有名字）。
+           落点 = **卡片根**（`@dragover` / `@drop` 挂在这一层，⛔ 不是 `summary` 上：
+           `summary` 收起时只剩卡头一条，落点会小得对不准）。 -->
+
+      <!-- 🆕 第三十八批：**服务清单的区域外框**（用户：「我想所有的服务都放在一个大卡片
+           里面……比如一个虚线框……突出服务这块属于页面的核心内容」）。
+           🔴 它读起来是"区域边界"、⛔ 不是"又一个盒子" —— 所以**只有虚线描边，没有底色、
+           没有阴影**：加了底就等于把框里的字挪到一个没验过的底色上（本仓第 22 条陷阱），
+           而 `tests/test_agent_css_scale.py::test_虚线框在两个主题下都看得见` 会把这条钉住。
+           取值理由全写在 `agent.css` 那条规则上。
+           ⛔ **下面那行 `.ext-msg`（整份保存的回执）与 `srv-sec`（导出 / 导入）刻意留在
+           框外**：前者不分哪张卡，后者根本不是"服务" —— 圈进"服务区"是错的语义。
+           🔄 🆕 第三十九批：**那个 `v-if="cfg.servers.length"` 撤了** —— 摘要搬进框内之后，
+           框里就不再"只有卡"了（一个服务都没有时它装着「0 个服务 · 连通 0 · 工具 0」，
+           那正是要看见的一句话）。⚠️ 留着的代价也说清：0 个服务时屏上会有一个**只有一行字
+           的虚线框**，用户若觉得像坏了再回来商量，⛔ 别自己把 `v-if` 加回去
+           （那会让"0 个服务"彻底看不见）。
+           🔴 判据在 `checks/step5_struct_check.js` ③：`ext-srv-box` 恰好一处，**且**服务
+           卡（`v-for` 含 `cfg.servers` 的那张 `ext-card`）的**直接父元素就是它** ——
+           所以 ⛔ 别让别的元素也挂这个类名。
+           ⚠️ 里面那些行的缩进**刻意不动**（少改 460 行、diff 里只看得到这两行）——
+           ⛔ 别为了对齐重排整个模板块。 -->
+      <div class="ext-srv-box">
+      <!-- 🆕 第三十九批：**首屏摘要搬到框内顶部**（用户：「这个提示需要放在这个虚线框内部上方」）。
+           🔴 四个数**全部取自这一屏自己算得出来的东西**，⛔ 一个都不另立数据源：
+             · 服务数 = `cfg.servers.length`（**屏上的卡数**，⛔ 不是 `status.servers_configured`
+                        —— 那一格与卡数会不一致，症状是"摘要说 3 个、我数到 4 张卡"）；
+             · 需处理 = `needsWork()`（与卡头那行警示**同一个函数**）；
+             · 连通 / 工具 = 后端 `status`（平台自己的口径，本屏算不出来）。
+           ⚠️ 「连通」是**平台侧**合计，与卡头那颗胶囊（**检测回执**）是两件事 —— 所以给它
+              留着那条 `title`，⛔ 别把两者当成同一份事实。
+           🔴 「最近一次失败」只取失败原因的**第一句**（走 `lastFail`）：
+              `status.last_error` 是 `mcp_ext/errors.py::describe_exception()` 产出的、
+              **写给模型看**的整句（第二句「你可以基于已有信息作答，或换个不需要该工具的路径」
+              是对模型的建议）—— 原样摆到管理员首屏就是替模型说话，还把一行摘要撑成一段。
+              ⛔ **别挪到后端去截**：同一串在 `agent/tools.py::empty_toolset_reason` 里要整句用。
+           🔄 🆕 第四十三批：**这一行上面多了一行标题**（`.ext-srv-title`「服务清单」），
+           而原来挂在它右端的那组按钮**上移进了那行标题** ⇒ 它回到**纯现状**：
+           左边讲数字、右边不再有动作。⛔ 别把按钮搬回来（那会让标题行右端空着，
+           而按钮反而挂在一行 13px 的小字上）。 -->
+      <!-- 🆕 2026-10-01 第四十三批：**这块区域升到独立标题行**（用户：「是的，还是需要升到
+           独立标题行」）—— 第四十二批那个"并进行首"的克制版被否了。翻案的理由写在
+           `agent.css` 那条 `.ext-srv-title` 上，⛔ 别只改代码不读那条。
+           🔴 它**同时挂着 `.ext-card-title`**：15px / 600 / gap / 对齐 / 下边距全部**继承**
+           那一条，⛔ 这里一个字都不重抄 —— 抄一遍就是第二份能漂的事实源
+           （同 `.ext-card-id`、第四十二批 `.ext-sum-h` 那条注释的理由）。
+           🔄 第四十二批走的是"并进行首、零新增高度"，代价是那个名字只有 13px、只靠字重与
+           颜色撑场面 —— 用户硬刷新看过之后说「还是需要升到独立标题行」。这次敢花那 ≈30px，
+           是因为这一行**同时承接了原来挂在摘要行右端的那组按钮**：本屏另两处标题行
+           （`h2` 那行、平台卡头那行）本来就是「左名字 + 右动作」，现在三行终于一个形状，
+           而摘要行回到**纯现状**（左边讲数字，右边不再有动作）。
+           ⛔ **不许复用 `.ext-title-actions`**：装置 ⑨ 钉着那个类名全屏只有一处、且必须是
+           `h2` 的直接子元素（见 `checks/step5_struct_check.js` ⑨ 那一组）。
+           🔴 **图标必须是第一个元素子节点**：`.ext-card-title>span:first-child` 那条规则
+           （`display:inline-flex` + 灰）只有落在第一个 span 上才生效。挑 `Icons.service`
+           是因为它是本模块**唯一一枚零引用**的现成字形 —— `nodes` 已被上面那张
+           「平台开关与现状」占了、`shield` 已被第四十一批那段安全提示占了
+           （本文件的既定规矩：同一个字形在同一模块里只能有一个意思）。
+           ⚠️ `.ext-srv-title-txt` **没有任何 CSS 规则**：它是装置取名字用的抓手
+           （名字逐字是「服务清单」），⛔ 别为了"对称"给它补一条空规则。
+           🔴 判据在 `checks/step5_struct_check.js` ⑨：它必须是**外框的第一个元素子节点**、
+           且同时挂 `.ext-card-title` —— 只判"屏上某处有 `ext-srv-title`"是**恒真**的
+           （挪到框尾、挪进卡头、挪出框，三种坏形状全都照样绿）。 -->
+      <div class="ext-card-title ext-srv-title">
+        <span v-html="Icons.service"></span>
+        <span class="ext-srv-title-txt">服务清单</span>
+        <!-- 🆕 第四十批：**服务级导出 / 导入的三个动作搬进框内右上角**
+             （用户：「服务导入导出底部的可以删掉了，让在虚线框内部右上方。通过勾选可以
+             导出选中，可以删除选中，可以导入即可，其他的不需要了」）。
+             它原来在屏底单独一节 `.srv-sec` 里 —— 与它操作的对象（这些卡）隔着一整屏，
+             要先把卡滚上去勾选、再滚到底按导出。现在虚线框 = 完整的"服务区"
+             （标题 + 摘要 + 清单 + 动作）。
+             🔄 🆕 第四十三批：**整组从 `.ext-sum` 的右端又上移了一层**，住进上面那行
+             标题的右端（用户拍板）。⚠️ 槽还是 `.ext-sum-act`（它只声明 `margin-left:auto`
+             那几件），**类名一个字没改** —— ⛔ 别为了"名副其实"重命名：会作废 ④ 的产物
+             指纹与 M82 / M125 两条变异的锚点，而收益只是好看。
+             🔴 **门必须自己带**：本屏**没有**外层 `canConfigureExternal` 闸门
+             （全文件只有这一处用这个词）—— 少了它就是"靠这个 tab 恰好只给超管看兜底"，
+             正是 `checks/step5_struct_check.js` 头部「最贵的三条断言」第 3 条点名的 D25 形状。
+             ⚠️ 搬家时那条判据**跟着搬**，⛔ 不是删掉 —— 只是它现在判的父元素从 `.ext-sum`
+             换成了那行标题（屏上看不出差别，但"这几个动作属于**服务区**"落点换了）。
+             🔴 **没有「导出全部」**：那颗按钮已撤（用户只说三个动作）。⇒ 全模板**不许**
+             再出现 `srvPicked.size > 0` 这个互补禁用 —— `exportServers()` 里"没勾 = 导出全部"
+             那半截也一并删了（留着它，标签说"导出选中"、真跑起来导出全部）。
+             ⚠️ 用 `.ext-actions`（既有 flex 行成语）而不是另起类名 ⇒ ⑨(f) 那条
+             `strayActs` 断言会**顺带盯住这一组**（⛔ 别在这里放保存 / 添加这类主操作）。
+             🔴 勾选框那边补了 `:disabled="!s.id"`（见卡头那颗 `.ext-pick` 的注释）——
+             没有它，"删除选中"能删掉的比它显示的多。
+             ───────────────────────────────────────────────────────────────
+             🔄 🆕 第四十四批（用户：「'导入 / 导出说明'删掉，不需要；然后导出选中与
+             删除选中这两个按钮默认隐藏，等勾选时才出现。再就是，三个按钮优化下」）：
+             🔴 ① 那颗「导入 / 导出说明」按钮**连同它背后的浮层一起删了**。
+             ⚠️ 删掉的不是"一段多余的说明"：那几句是点导出**之前**唯一的告知
+             （文件里不带凭据 / 导入先预演 / STDIO 一律默认停用）。所以它们**不是消失，
+             是换了个携带者** —— 落进下面两颗按钮的 `title` 里（「不含凭据」在导出那颗、
+             「默认停用」在导入那颗）。装置 ③b 那条断言**跟着换锚**（⛔ 不是删掉）：
+             它现在判的就是这两个 title 里那两句，理由与它原来判浮层正文时**逐字相同**。
+             ⛔ 别因为"浮层没了"就把那两句也从 title 里删掉 —— 那才是真把告知弄丢。
+             🔴 ② **「导出选中」「删除选中」改成 `v-if="srvPicked.size"`**：没勾选时
+             屏上只剩一颗「导入 JSON」。⚠️ 是**藏**不是**灰** —— 原来那两颗一直占着位、
+             挂着"先勾选"的 title，属于"看得见但按不动"。
+             🔴🔴 **必须配一条撤防**：`删除选中` 是两击武装的。若用户武装之后把勾全取消，
+             那颗按钮会**消失**而 `armed` 还亮着 ⇒ 再勾回来时它一出现就是「确认删除」态，
+             一下就是 N 个服务没了（而本屏「保存」是整份 PUT、撤不回来）。
+             见脚本里 `watch(() => srvPicked.value.size, …)` 那句 `disarm()`。
+             ⛔ 别删它 —— 那条 watch 有自己的红。
+             🔴 ③ 三颗按钮的**静止态**（`agent.css` 的 `.ext-btn` / `.ext-btn.danger`）：
+             三颗统一不吃标题行的 600 字重。
+             🔄 2026-10-01（第五十六批）：「删除选中」**又回到"只在 hover 才变红"**了 ——
+             用户：「删除按钮**初始状态不要有颜色**，hover 时再显示红色」⇒
+             `.ext-btn.danger` 那条静止态规则**整条删掉**（第四十四批「危险色常显」翻案）。
+             ⚠️ 与原文不同的是：那时只有它一颗是 `.danger`，现在**本屏四颗删除键都是** ——
+             红只出现在**悬停**与**已武装**两处，平时它们与旁边那颗普通按钮长得一模一样。 -->
+        <div v-if="app.canConfigureExternal" class="ext-actions ext-sum-act">
+          <button v-if="srvPicked.size" class="ext-btn" @click="exportServers"
+                  :title="'把勾选的 ' + srvPicked.size + ' 个服务导出成一个 JSON 文件'
+                    + '（不含凭据 —— 落地后按结果里那份清单手工补）'">
+            <span v-html="Icons.doc"></span> 导出选中（{{ srvPicked.size }}）
+          </button>
+          <!-- 🔴 两击武装（`armed === 'srv:batch'`）：一次误点就是**N 个服务**没了，
+               而本屏「保存」是整份 PUT、撤不回来。键刻意不与 `'srv:' + 下标` 撞
+               （那个下标是数字，永远拼不出 `'batch'`）。 -->
+          <button v-if="srvPicked.size" class="ext-btn danger"
+                  :class="armed === 'srv:batch' ? 'arm-on' : ''"
+                  @click="delPicked" :disabled="saving"
+                  :title="armed === 'srv:batch' ? '再点一次确认删除' : '把勾选的服务从配置里移除（保存后生效）'">
+            <span v-html="Icons.trash"></span>
+            <span v-if="armed === 'srv:batch'" class="arm-txt">确认删除</span>
+            <span v-else>删除选中（{{ srvPicked.size }}）</span>
+          </button>
+          <button class="ext-btn" @click="pickSrvFile" :disabled="saving"
+                  title="选一个之前导出的 JSON —— 会先预演一遍、确认后才真导入；导入的服务里 STDIO 那一类一律默认停用（它要跑的命令会逐字列出来）">
+            <span v-html="Icons.restore"></span> 导入 JSON
+          </button>
+          <input ref="srvFileEl" type="file" accept=".json,application/json" style="display:none" @change="onSrvFile">
+        </div>
+      </div>
+      <div class="ext-sum">
+        {{ nServers }} 个服务 · <span :title="'平台侧统计（服务配置齐全、能装配），'
+          + '与卡头那颗胶囊的检测回执不是同一件事'">连通 {{ status.servers_ready || 0 }}</span> ·
+        工具 {{ status.discovered || 0 }}<span v-if="lastFail"> · 最近一次失败：{{ lastFail }}</span>
+        <b v-if="nTodo" class="ext-sum-todo">· ⚠️ {{ nTodo }} 项需处理</b>
+        <span v-else-if="nServers" class="ext-sum-ok">· ✅ 没有待处理项</span>
+      </div>
+      <div v-for="(s, si) in cfg.servers" :key="si" class="ext-card" :data-si="si"
+           :class="{ 'is-dragging': dragSi === si, 'is-dragover': dragOverSi === si }"
+           @dragover="onDragOver($event, si)" @dragleave="onDragLeave($event, si)"
+           @drop="onDrop($event, si)">
         <details class="ext-fold ext-fold-card">
           <!-- 🆕 2026-10-01 第四批：**服务卡整卡折叠**（用户：「服务能不能也做到折叠呢」）。
                每张卡都很长（`.ext-grid` + STDIO 高级配置 + 凭据行 + 工具清单 + 能力包区），
@@ -120,8 +377,92 @@
                用户往 ID 框打第一个字时**卡片会当场弹回关闭**（本轮已实测这条推理）。
                ⛔ 也别在卡头放 input / select（点击会连带开合卡片，见下面两颗按钮的 `.prevent`）。 -->
           <summary class="ext-card-title">
-            <span v-html="Icons.service"></span> 服务 {{ si + 1 }}
-            <span class="ext-dim">{{ s.id || '（未命名）' }} · {{ isStdio(s) ? 'stdio' : 'http' }}</span>
+            <!-- 🆕 2026-10-01 第三十六批：**挪到卡头最左**（用户：「**我觉得勾选框放在最左侧更合适**」）。
+                 它原来是 `.ext-title-actions` 里的第一颗（检测 / 移除的左边）——
+                 而它是**这一行的选择框**（「导出选中 / 导出全部」按它算），
+                 要落在扫视的起点，⛔ 不是挤在右边那组动作按钮里。
+                 ⚠️ 它前面只剩 `<summary>` 自己，⛔ 别在它前面再插任何元素
+                 （那样 `.ext-card-title>span:first-child` 那条保险就指向别人了；
+                 装置 ③b 按"是不是卡头第一个元素"判，见 step5）。 -->
+            <!-- 🆕 第七批：服务级导出勾选框。
+                 🔴🔴 2026-10-01 **本行是 bug 修复 —— 别照着旧注释把 `.prevent` 加回来**。
+                 这里原来写的是 `@click.prevent.stop`，理由是"`.ext-pick` 长在 `<summary>` 里，
+                 而 `<summary>` 的默认动作**不看 target**，少了 `.prevent` 点一下勾选就把整张卡
+                 抖开/收起"。**这半句经实测不成立，而 `.prevent` 本身把勾选框弄死了**：
+                   · `preventDefault()` 取消的**正是** checkbox 的默认动作（切换 `checked`），
+                     连带 `change` **也不触发** ⇒ `toggleSrvPick` 永远不跑、`:checked` 绑的
+                     `srvPicked` 永远为空 ⇒ 用户报「**无法勾选**」，而全屏**一句报错都没有**
+                     （勾选框看着还在、点下去毫无反应 —— 与"这一屏本来就是只读"长得一样）。
+                   · 实测（Chrome 154 无头）：`<summary>` 里一个**裸** checkbox、一个 `<button>`，
+                     点击后 `details.open` 始终 `false` —— **点 summary 里的控件不会抖开卡片**。
+                     ⇒ `.prevent` 从一开始就是多余的，代价却是一颗点不动的勾选框。
+                 ⇒ 与**同文件既有**的能力包勾选框对齐（`:574`，**只有 `@change`、不挂 `@click`**）：
+                   那条路在真机上已经跑通，是这一屏的**先例**（⛔ 别为这颗另发明一套）。
+                 ⚠️ 勾选键是**服务 id**（⛔ 不是下面能力包那种 `服务:能力包`）。 -->
+            <!-- 🔴 🆕 第四十批：`:disabled="!s.id"` —— **这不是顺手加的**。
+                 勾选键是 `s.id`，而 `newServer()` 播的 id 是**空串**。没有这道禁用：
+                 勾中一张还没填 id 的新卡 ⇒ `srvPicked` 变成 `{''}` ⇒
+                 **所有**没 id 的卡**同时显示成已勾**（它们共用一个键），
+                 而「导出选中（1）」会带着空串去请求（旧实现里那等于"导出全部"）、
+                 「删除选中（1）」会删光**每一张**新卡。屏幕上全是对勾，看不出是它。
+                 ⛔ 别改成"点的时候判空串"：那要 `toggleSrvPick` / `exportServers` /
+                 `delPicked` 三处同步，迟早漏一处；禁用这颗勾是**一处**的修法。 -->
+            <label class="ext-pick" :title="s.id ? '选中它以「导出选中」/「删除选中」'
+              : '这张卡还没有 id —— 先填一个并保存，才能被勾选'">
+              <input type="checkbox" :checked="srvPicked.has(s.id)" :disabled="!s.id"
+                     @change="toggleSrvPick(s.id)">
+            </label>
+            <!-- 🆕 2026-10-01 用户拍板：**撤掉卡头最左那枚服务图标**（「不需要最左侧图标」）。
+                 手柄自带 ⠿ 之后，两个字形挨着反而更花。⚠️ `icons.js` 里那个 `service`
+                 ⛔ 别删 —— 它与主仓 `static/js/icons.js` 有"逐字同形"契约。
+                 ⚠️ 撤掉后 `.ext-card-title>span:first-child` 这条规则**会落到手柄头上**
+                 （把「服务 N」染灰）⇒ 见 `agent.css` 里那条平手靠后取胜的覆盖。
+                 🔄 2026-10-01 第三十六批勾选框挪到最左之后，卡头首位是一枚 `<label>`
+                 ⇒ 那条规则**一个元素都不匹配**了（两种情形下 `.ext-grip` 表现相同）。 -->
+            <!-- 🆕 第九批：**拖拽手柄** —— 全屏唯一能发起拖动的地方。
+                 🔴 它必须是个**独立的元素**（⛔ 不是让整张 `.ext-card` 可拖）：卡里全是
+                 input，整卡可拖的话"按住选一段 URL"会变成"把整张卡拖走"。
+                 🔴 `draggable="true"` 写死（⛔ 不做成 `:draggable`）：这一屏没有"某些卡
+                 不许拖"的情形，而多一个响应式绑定就是多一处能漂的地方。
+                 ⚠️ 手柄**不挂 `@click.prevent`**：点一下它是"开合这张卡"（`<summary>` 的
+                 本分），拖走它才轮到排序 —— 拖动收尾浏览器不发 click，两件事不会互相误触。
+                 ⚠️ `:title` 里那句「松手即写入」是本屏的承诺，与卡头那颗「移除」同一口径。
+                 🆕 2026-10-01 第十一批：这截文字**降了一档**（15px/600 → 12px 灰，见
+                 `agent.css` 的 `.ext-card-title>span.ext-grip`）—— 它是**位置号**，
+                 拖一下就会变，不该占着卡头最重的那一档字。⚠️ 降档**不减可拖信号**：
+                 ⠿ 字形、`cursor:grab`、悬停变色三样都还在（用户 2026-10-01 报过
+                 「我没看到可以支持拖拽」，那一条就是靠这三样解决的）。 -->
+            <span class="ext-grip" draggable="true"
+                  title="按住拖动可以调整服务顺序（松手即写入，不用再点保存）"
+                  @dragstart="onDragStart($event, si)" @dragend="onDragEnd">
+              <!-- 🔴 手柄**必须看得出来**（用户 2026-10-01：「怎么支持拖拽啊，我没看到可以支持拖拽啊」）。
+                   只有 `cursor:grab` 是不够的 —— 纯文字「服务 1」与副标题长得一样，没有任何可拖的样子。
+                   ⠿ 是通用拖拽手柄字形（U+283F），⛔ 不走 `icons.js`（那里的图标有"逐字同形"契约，
+                   加一个拖拽图标要动四处色值，为这一处不值得）。
+                   ⚠️ 字形**单独一个元素**、类名 ⛔ **不许**含 `ext-grip` 子串（所以叫 `ext-dots`
+                   而不是 `ext-grip-i`）：装置是 `els('ext-grip').length === 1`，`hasClass` 走
+                   `split(/\s+/).includes` 精确比 token、眼下不会误伤，但一个子串类名会让下一个人
+                   以为这里有两处手柄。 -->
+              <span class="ext-dots" aria-hidden="true">⠿</span>服务 {{ si + 1 }}
+            </span>
+            <!-- 🆕 2026-10-01 第十一批：**服务名与传输方式拆成两件**（用户：「服务表头能不能
+                 设计一下……http 或 stdio 使用药丸……服务名称字体目前也太小了」）。
+                 🔴 **拆的是"一件"不是"两件"**：原来是**一枚** `.ext-dim` 里
+                 `{{ s.id }} · {{ isStdio(s) ? … }}` —— 12px 灰、中间一个 `·` 粘着。
+                 后果有两层，都不是"不好看"：
+                   ① 名字（`s.id`）是**这张卡的身份**（它同时是工具名前缀 `mcp__<id>__…`），
+                      却与旁边的说明同字号同色 ⇒ 扫视时先看到的是「服务 N」这个**会变的序号**；
+                   ② 传输方式只是半句话，不是一枚能扫的标记。
+                 ⇒ 名字升成卡头那一档（15px/600/`--c-text`，等宽体，见 `.ext-card-id`）、
+                   传输方式独立成一枚药丸（`.ext-badge.http` / `.ext-badge.stdio`）。
+                 ⚠️ `{{ isStdio(s) ? 'stdio' : 'http' }}` 这个**字面插值必须留在 summary 里**：
+                 ⑦(i)-4 是拿 `summary` 子树的插值节点判"卡头逐字交代四件事"的
+                 （`s.id` / `isStdio(s)` / `s.enabled` / `s.tools.length`），
+                 把它挪进一个 helper 函数 ⇒ 那条断言当场红。
+                 ⛔ 也别把药丸塞进 `.ext-dim`：⑧ 那类判据是按"按钮的父元素"读那一行的。 -->
+            <span class="ext-card-id">{{ s.id || '（未命名）' }}</span>
+            <span class="ext-badge" :class="isStdio(s) ? 'stdio' : 'http'"
+                  :title="tpTitle(s)">{{ isStdio(s) ? 'stdio' : 'http' }}</span>
             <!-- 🆕 2026-09-30 第二批（状态胶囊，PRD §4.3.2）。四态**全部由回执派生**
                  （`probeMsg` / `probeOk` / `probeStale` / `probeAt`），派生逻辑只在
                  `probeChip` 一处（⛔ 别在模板里写条件）。
@@ -141,14 +482,6 @@
                     @click.prevent.stop="openMsg(s)">{{ probeChip(s).text }}</button>
             <span class="ext-dim">{{ s.enabled ? '● 启用中' : '○ 未启用' }} · {{ s.tools.length }} 个工具</span>
             <span class="ext-title-actions">
-              <!-- 🆕 第七批：服务级导出勾选框。🔴 `@click.prevent.stop` 是**承重**的 ——
-                   `<summary>` 的默认动作**不看 target**，少了它点一下勾选就把整张卡抖开/收起
-                   （与旁边那两颗按钮、卡头那颗胶囊是同一个坑）。
-                   ⚠️ 勾选键是**服务 id**（⛔ 不是下面能力包那种 `服务:能力包`）。 -->
-              <label class="ext-pick" title="选中它以「导出选中」">
-                <input type="checkbox" :checked="srvPicked.has(s.id)"
-                       @click.prevent.stop @change="toggleSrvPick(s.id)">
-              </label>
               <!-- 🔴 这两颗在 `summary` 里 ⇒ 必须 `.prevent`：`<summary>` 的默认动作不看 target，
                    漏了就是「点一下检测，卡片被弹开/收起」。`.stop` 是防御性的（别再往上传）。 -->
               <button class="ext-btn" @click.prevent.stop="probe(s, si)" :disabled="probing[si]">
@@ -162,16 +495,30 @@
                 <span v-if="armed==='srv:'+si" class="arm-txt">确认删除</span><span v-else><span v-html="Icons.trash"></span> 移除</span>
               </button>
             </span>
-            <!-- 🔴🔴 **本批的命门**：卡一收起，卡内那条「不会装配」横幅就看不见了 ⇒
+            <!-- 🔴🔴 **本批的命门**：卡一收起，卡内那条「配置缺失」横幅就看不见了 ⇒
                  这一行是**收起状态下唯一的**信号。少了它，就是「装配 0 个工具、而全屏
                  一句报错都没有」原地复活（正是本屏 2026-09-30 之前的状态）。
-                 ① 出现的条件与卡内横幅**逐字相同**（同一个 v-if 源串），⛔ 别在这里另写条件；
-                 ② 文案只由 `cardWarn(s)` 一处派生，且 ⛔ 不许把 `cardWarn` 放进 v-if
+                 ① 出现的条件 = 卡内横幅那份条件（🔄 2026-10-01 起**只剩** `packGap(s)`）
+                    **原样** + 一层红色守卫，⛔ 别在这里另写一份条件；
+                 ② 🔴🔴 **红色档优先**（用户 2026-10-01 拍的第 2 条）：连接失败时卡头
+                    **只留那颗 ❌ 胶囊**，⛔ 不再同时挂这条黄线 —— 两件事同时成立时
+                    （连不上 + 口径也没配），管理员的下一步只有"先把它连上"。
+                    ⚠️ 卡内那条横幅**照旧显示**：那是"展开细看"的地方，信息要给全；
+                    卡头这一行才是"一眼扫"的落点，一次只说一件事。
+                 ③ 文案只由 `cardWarn(s)` 一处派生，且 ⛔ 不许把 `cardWarn` 放进 v-if
                     （可见性不能由文案函数决定 —— 文案一改，收起态就静默）；
-                 ③ ⛔ 别用 `chat-banner`：它既是块级横幅（塞进 flex 行是灾难），
-                    又会被 ⑦(h) 当成"卡内那条横幅"取到（当场变 2 条）。 -->
-            <span v-if="missingEgress(s).length || packGap(s)" class="ext-card-warn">
-              ⚠️ 不会装配：{{ cardWarn(s) }} —— 展开这一行看怎么修
+                 ④ `:title` 由 `warnTip(s)` 给**后果**（缺包 = 模型那边是空的、且不报错），
+                    ⛔ 不复述"点哪儿展开"（卡片左边本来就有 ▸ 三角）；
+                 ⑤ ⛔ 别用 `chat-banner`：它既是块级横幅（塞进 flex 行是灾难），
+                    又会被 ⑦(h) 当成"卡内那条横幅"取到（当场变 2 条）。
+                 🪦 **退役（2026-10-01）**：这里的条件原来还有"口径没声明"那一半
+                 （`missingEgress(s).length || packGap(s)`）。口径不再是准入条件之后，
+                 `missingEgress` 永远回空表 ⇒ 那一半是**结构上不可达**的死码，已删。
+                 ⛔ 别加回来：它今天只会让这一行**永远不出现**（`[] .length || packGap(s)`
+                 里左半边恒假、右半边才是真判据 —— 留着只会让下一个读代码的人算错）。 -->
+            <span v-if="packGap(s) && !srvFailed(s)"
+                  class="ext-card-warn" :title="warnTip(s)">
+              ⚠️ 配置缺失：{{ cardWarn(s) }}
             </span>
           </summary>
           <div class="ext-fold-in">
@@ -258,14 +605,49 @@
                  两者在后端是同一份实现（`_decrypt_secret_map` + `merge_headers`），
                  所以界面也不该长出两套长得不一样的编辑器。 -->
             <div class="ext-field">
-              <label>{{ credName(s) }}（凭据）：已保存的值回显为 ****，<strong>留空 = 保留原值</strong>；要<strong>删除</strong>请点行尾按钮（保存后生效）</label>
+              <!-- 🔴 2026-10-01（用户：「为啥删除只是里面加一点删除线，而不是直接删掉呢」）：
+                   点行尾那颗**当场写库**，⛔ 不再等底部的「保存全部更改」。
+                   为什么原来只能划一道删除线 —— 本屏只有**一条写路径**（整份 PUT，`save()`），
+                   而后端 `merge_headers` 的合并表是「**键缺席 / 空串 / 掩码 ⇒ 保留原值**，
+                   只有显式 `null` 才删」⇒ 光把这一行从数组里摘掉，协议上等于"没提这个键"
+                   = **保留**（屏上看着删了，保存后它原样回来）。所以删除必须真的发一发写请求。
+                   🔴 而在那一发回来**之前**，行还得占着位（`delServer` 那条纪律：**成功才从画面上
+                   拿掉**，⛔ 别反过来先摘掉 —— 那就退回"屏幕上没了、库里还在"，正是用户报过的那个
+                   现象）。⇒ 这段窗口里它显示成**红色的「删除中…」**，落地后自己消失。
+                   🔴🔴 2026-10-01 翻案（用户：「不能单击删除啊，**所有的删除按钮都需要武装**，
+                   也就是二次点击才能删」）：这一颗原来是**单击即删**，本屏唯一一颗不武装的删除键。
+                   现在走 `useArmConfirm`（与卡上「移除」、能力包那颗删除同一个 `src/lib/arm.js`）
+                   ⇒ 首击只点亮、二击才发那一发 PUT。⛔ 别退回单击：本屏的删除**全都是**
+                   现金操作（整份 PUT 一落库就撤不回来），"少点一次"换不来任何东西。
+                   🔄 2026-10-01（第五十五批，用户：「删除按键的 hover 颜色至少是红色吧，
+                   **调度里面所有的删除按钮都是**」）：这颗从 `danger-solid`（常驻红实心）
+                   改回 `.ext-btn.danger`，与「调度」那几颗 `.tk-btn.danger` 以及本屏另三颗
+                   删除键**同款**。
+                   🔴 好处是**红实心从此只有一种意思：已武装**（`.arm-on`）——
+                   常驻实心的时候，"首击"那一下只有字变了，看不出来武装了。
+                   🔄 2026-10-01（第五十六批，用户：「删除按钮**初始状态不要有颜色**，
+                   hover 时再显示红色」）：`.ext-btn.danger` 的**静止态也去掉了** ⇒
+                   这颗平时与旁边那颗普通按钮**长得一模一样**（灰空心），红只在**悬停**
+                   那一下出现，加上武装后的红实心。
+                   ⚠️ 于是这一颗的"看得见"就只剩两条线索：**悬停变红** + **首击变字**，
+                   两样都在（脚本里 (i)-7d 与 (g) 各钉一半）；⛔ 别只留其一。 -->
+              <label>{{ credName(s) }}（凭据）：已保存的值回显为 ****，<strong>留空 = 保留原值</strong>；点行尾按钮<strong>两击删除</strong>（第二击即刻写库，不等保存）</label>
               <div v-for="(h, hi) in credRows(s)" :key="hi" class="ext-hrow" :class="{ del: h.del }">
-                <input v-model="h.k" :placeholder="isStdio(s) ? 'API_KEY' : 'Authorization'" style="width:190px">
-                <input v-model="h.v" :placeholder="isStdio(s) ? 'sk-...（留空保留原值）' : 'Bearer ...（留空保留原值）'"
+                <input v-model="h.k" :disabled="h.del" :placeholder="isStdio(s) ? 'API_KEY' : 'Authorization'" style="width:190px">
+                <input v-model="h.v" :disabled="h.del" :placeholder="isStdio(s) ? 'sk-...（留空保留原值）' : 'Bearer ...（留空保留原值）'"
                        style="flex:1;min-width:120px">
-                <button class="ext-btn" @click="h.del = !h.del"
-                        :title="h.del ? '撤销删除' : '删除这一项（保存后生效）'">
-                  <span v-html="h.del ? Icons.restore : Icons.trash"></span>
+                <!-- 🔴 三个态**按优先级**排：删除中（`h.del`，那一发还没回来）> 武装态（`armed`）
+                     > 静止态。⛔ 别把「删除中…」并进武装那支 —— 那时 `press()` 已经撤防了
+                     （二击返回 true 时 `arm.js` 自己清 `armed`），并进去的话行在删的路上会
+                     先闪回垃圾桶图标，看着像"我刚才那一下没生效"。 -->
+                <button class="ext-btn danger" :class="armed === credKey(si, hi) ? 'arm-on' : ''"
+                        @click="delCred(s, hi, si)" :disabled="saving"
+                        :title="h.del ? '正在删除这一项…'
+                              : (armed === credKey(si, hi) ? '再点一次确认删除'
+                                 : '删掉这一项（点两次；第二击会立刻写进库里，⛔ 不等底部的保存按钮）')">
+                  <span v-if="h.del" class="arm-txt">删除中…</span>
+                  <span v-else-if="armed === credKey(si, hi)" class="arm-txt">确认删除</span>
+                  <span v-else v-html="Icons.trash"></span>
                 </button>
               </div>
               <button class="ext-btn" @click="addCred(s)" style="margin-top:2px">
@@ -276,21 +658,21 @@
             <div v-if="s.tools.length" style="margin-top:10px">
               <!-- 🔴 **缺哪一条就说哪一条**（这个横幅存在的全部理由：装配其实有**两道**闸门，
                    而本屏过去只讲了第一道 ⇒ 管理员把①②做全了、模型那边却是空的，且**不报错**）。
-                   两个判据互相独立，都只用本屏已有的数据（⛔ 不动 API）。
-                   ⚠️ 判据收在 `missingEgress` / `packGap` 里 —— 模板里不另写一遍条件。
+                   判据只用本屏已有的数据（⛔ 不动 API）。
+                   ⚠️ 判据收在 `packGap` 里 —— 模板里不另写一遍条件。
+                   🪦 **退役（2026-10-01 口径反转）**：这一段原来有**两行** —— 上面那行点名
+                   "哪几个工具勾了启用却没声明数据出境口径"。口径不再是准入条件之后，
+                   `missingEgress(s)` **永远回空表** ⇒ 那一行与包着它的 `v-if` 都是不可达的死码，
+                   已删；外层条件也从 `missingEgress(s).length || packGap(s)` 收成 `packGap(s)`。
+                   ⛔ **别把它加回来**（理由见 `missingEgress` 的墓志）：加回来 = 屏上开始报告
+                   一件**不影响装配**的事，管理员照着修完发现毫无变化。
                    🔴🔴 **⛔ 不许挪进下面的折叠面板**（2026-09-30 第三批的命门）：把它折起来
                    = 退回本批之前的状态 —— 装配 0 个工具、而全屏一句报错都没有。 -->
-              <div v-if="missingEgress(s).length || packGap(s)" class="chat-banner warn" style="margin:0 0 6px">
-                <div v-if="missingEgress(s).length">
-                  ⚠️ <strong>{{ missingEgress(s).join('、') }}</strong> 勾了<strong>启用</strong>，
-                  却还没声明<strong>数据出境口径</strong> —— 这一条不表态就不装配（不表态 = 不允许）。
-                </div>
-                <div v-if="packGap(s)">{{ packGap(s) }}</div>
+              <div v-if="packGap(s)" class="chat-banner warn" style="margin:0 0 6px">
+                <div>{{ packGap(s) }}</div>
                 <div v-if="draftableTools(s).length" style="margin-top:6px">
                   <button class="ext-btn" @click="draftPacks(s)"
-                          :title="draftableTools(s).length
-                            ? '按工具名各建一个同名的能力包（装配名与后端合成时一致）。草稿默认【启用】，说明与入参规矩留空 —— 请到下面的能力包列表里补充，或把不想要的停用。保存后才生效'
-                            : '先给上面的工具选好数据出境口径：没表态的工具不该生成包'">
+                          :title="'按工具名各建一个同名的能力包（装配名与后端合成时一致）。草稿默认【启用】，说明与入参规矩留空 —— 请到下面的能力包列表里补充，或把不想要的停用。保存后才生效'">
                     <span v-html="Icons.plus"></span> 为这 {{ draftableTools(s).length }} 个可用工具各建一个能力包
                   </button>
                 </div>
@@ -312,7 +694,7 @@
                      （三角消失、点不开，而 build 与其它断言全绿）。 -->
                 <summary>
                   工具清单（{{ s.tools.length }} 个）
-                  <span class="ext-dim" style="flex:1;min-width:0">需同时满足：① 勾选启用 ② 数据出境口径 ③ 有一个启用中的能力包</span>
+                  <span class="ext-dim" style="flex:1;min-width:0">需同时满足：① 勾选启用 ② 有一个启用中的能力包 · 数据出境口径默认「含业务数据」，可按工具改</span>
                   <!-- 🔴 `.prevent` 是**承重**的：`<summary>` 里的按钮，不 `preventDefault`
                        就等于点「查看规则」时把面板一起开合（浮层照开，但行区被抖开）。
                        ⚠️ `.prevent` **不会**挡住 `rulesOpen = true`（那是我们自己的处理函数）；
@@ -320,13 +702,17 @@
                   <button class="ext-btn" style="flex:none" @click.prevent.stop="rulesOpen = true">ⓘ 查看装配完整规则</button>
                 </summary>
                 <div class="ext-fold-in">
-                  <!-- 🔴 原文逐字（含三个 `<strong>`）：短版在 `<summary>` 上，**这里一个字节没删**。
-                       ⚠️ 所以本句的第三件事与标题行上那句**逐字不同**（这里多「这个工具」「有」
+                  <!-- 🔴 原文逐字（🔄 2026-10-01 起含**两个** `<strong>`，原为三个）：
+                       短版在 `<summary>` 上，**这里一个字节没删**。
+                       ⚠️ 所以本句的第二件事与标题行上那句**逐字不同**（这里多「这个工具」「有」
                        两个词）—— `M37` 与 `M51` 两条变异各锚一份，⛔ 别把两句抄成一模一样
-                       （那样两条锚点会都变成 2 次命中，`mutate.js` 直接拒收）。 -->
+                       （那样两条锚点会都变成 2 次命中，`mutate.js` 直接拒收）。
+                       🔴 **句末那句中性说明是刻意留的**：它把「数据出境口径」四个字**留在了
+                       这一行里**，于是 `step5` 的 ⑦ 那条"首行必须含四个词"的锚**不用改**
+                       （口径已不是闸门，但它是本行的一个字段，说明里得提到它 —— ⛔ 别删）。 -->
                   <div class="ext-dim" style="margin-bottom:4px">
-                    🔴 需要同时满足：① 本行<strong>勾选启用</strong>、② 本行声明<strong>数据出境口径</strong>、
-                    ③ 这个工具有<strong>一个启用中的能力包</strong> —— 平台才会把它装配给模型。
+                    🔴 需要同时满足：① 本行<strong>勾选启用</strong>、② 这个工具有<strong>一个启用中的能力包</strong>
+                    —— 平台才会把它装配给模型。数据出境口径默认「含业务数据」，可按本行改。
                   </div>
                   <div v-for="(t, ti) in s.tools" :key="ti" class="ext-tool">
                     <label class="ext-toggle" :title="'启用工具 ' + t.name">
@@ -336,13 +722,21 @@
                     <!-- 🔴 这一格**必须有可见标签**：它过去是一个裸「（未表态，不装配）」的下拉，
                          管理员在屏上找不到"数据出境口径"这七个字，于是根本不知道要表态。
                          ⚠️ 标签是 `.ext-dim` 的 span、不是 `<label>`：`.ext-tool` 是 gap 布局的
-                         flex 行，多一个 inline 项不影响别的格子（⛔ 不改 CSS 文件）。 -->
+                         flex 行，多一个 inline 项不影响别的格子（⛔ 不改 CSS 文件）。
+                         🔄 **2026-10-01**：`<option value="">（未表态，不装配）</option>` 撤了
+                         —— 它代表的那道闸门已退役（见 `loader._tool_blockers` 的墓志），
+                         留着就是一个**选不得的空档**（选了它反而把已填的这一格清空）。
+                         ⛔ 别加回来，也⛔ 别加任何 `value=""` 的档。
+                         🔴 `business` **必须排在最前**：它同时是 `DEFAULT_EGRESS`，原生
+                         `<select>` 在 `value` 对不上任何 `<option>` 时会**渲染成空白**
+                         （不是渲染成第一项）—— 排第一保证"开箱即含业务数据"看得见。
+                         ⚠️ 但那**不是**兜底手段（空串照样渲染空白）⇒ 兜底在 `fromApi` /
+                         `docSig`，见那两处的注释。 -->
                     <span class="ext-dim">数据出境口径</span>
                     <select v-model="t.data_egress" style="width:190px"
-                            title="这个工具的入参会不会被发到平台之外。选一档 = 本平台同意装配它（不表态 = 不允许）">
-                      <option value="">（未表态，不装配）</option>
-                      <option value="none">不含业务数据</option>
+                            title="这个工具的入参会不会被发到平台之外。这是**声明**（默认「含业务数据」），不影响装配">
                       <option value="business">含业务数据</option>
+                      <option value="none">不含业务数据</option>
                     </select>
                     <input v-model="t.url_fields" placeholder="URL 类入参字段名（逗号分隔）" style="flex:1;min-width:150px">
                     <!-- 🆕 2026-09-29 搬家反转：能力包的定义面搬回**本屏**（表单就在下面弹），
@@ -358,11 +752,34 @@
                       <span v-html="Icons.plus"></span> 新建能力包
                     </button>
                     <span v-if="s.toolReasons[t.name]" class="ext-reason">{{ s.toolReasons[t.name] }}</span>
+                    <!-- 🆕 2026-10-01（第五十九批）：工具行的删除键。用户报
+                         「我看添加请求头一切都很正常……可以正常删除。但是为啥工具清单，我点击手工添加，
+                          新增行为啥没有删除按钮」—— 这一行**从 v0.115.0 起就没有删除键**
+                         （`cae25849` 加「+ 手工添加工具」时没配"删"，全文件 `s.tools` **零处 `splice`**）。
+                         唯一一条暗路是「把工具名清空再保存」（`toolsOf()` 丢弃空名行），
+                         而屏幕上**没有任何一处**说过这件事。
+                         🔴 它长得像凭据行那颗，**语义却不同**，所以生效方式也不同 ——
+                         见 `delTool()` 的头注释（凭据的"空值"= 保留原值 ⇒ 那行只能即改即存；
+                         工具没有这层保留 ⇒ 这一颗走本地草稿，与同行的启用/口径/`url_fields`
+                         **同一个时机**，随「保存全部更改」生效）。
+                         ⚠️ 落点在 `.ext-reason` **之后**（行尾，与第 57 批「删改钉行尾」同一条纪律）、
+                         `.ext-note` 之前 —— 后者是 `flex-basis:100%` 的整行提示，必须留在最后一行。
+                         ⛔ 别给它加 `margin-left:auto`：那会与「新建能力包」那颗**平分**剩余空间，
+                         把它从行尾推到行中间。 -->
+                    <button class="ext-btn danger" :class="armed === toolKey(si, ti) ? 'arm-on' : ''"
+                            :title="toolDelHint(s, t)"
+                            @click="delTool(s, ti, si)">
+                      <span v-if="armed === toolKey(si, ti)" class="arm-txt">确认删除</span>
+                      <span v-else v-html="Icons.trash"></span>
+                    </button>
                     <div v-if="s.toolNotes[t.name]" class="ext-note">{{ s.toolNotes[t.name] }}</div>
                   </div>
                   <!-- 🔴 添加入口也在折叠里：它属于"行区"（PRD §4.4.1），⛔ 别留在面板外
                        —— 留一个孤零零的按钮在收起的面板下面，看着像另一个东西。 -->
-                  <button class="ext-btn" @click="s.tools.push({ name: '', enabled: false, data_egress: '', url_fields: '' })"
+                  <!-- ⚠️ 新行的 `data_egress` 播种 `DEFAULT_EGRESS`（⛔ 不是 `''`）：空串在
+                       下拉里渲染成**空白**（原生 `<select>` 的 `value` 对不上任何 `<option>`
+                       就是空白），而新行本来就该是"含业务数据"那一档。 -->
+                  <button class="ext-btn" @click="s.tools.push({ name: '', enabled: false, data_egress: DEFAULT_EGRESS, url_fields: '' })"
                           style="margin-top:6px">+ 手工添加工具</button>
                 </div>
               </details>
@@ -383,7 +800,7 @@
                  "「可用能力」要名副其实"这条更重的理由压过去了。
                  ⛔ 所以下一次读到「本屏不许有包面」这类注释时：那是**已作废**的旧判据。
 
-                 🔴 **整屏只有一个保存按钮**（下面那颗「保存外部工具配置」），能力包行上的
+                 🔴 **整屏只有一个保存按钮**（🆕 第八批起在**标题行右侧**，只在 dirty 时出现），能力包行上的
                  开关 / 删除都只改**本地草稿**，不各自发请求 ⇒
                  从根上不存在"两个入口谁最后写谁赢"。
                  🆕 2026-10-01 一个例外：**服务卡**上的「移除」是**当场写回**的
@@ -429,10 +846,31 @@
                 <div v-else>
                   <div v-if="dupHint(s)" class="ext-dim" style="margin-bottom:4px">{{ dupHint(s) }}</div>
                   <div v-for="sk in s.skills" :key="sk.id" class="ext-sk-row">
-                    <!-- 导出勾选（与「导出选中」那颗按钮配套） -->
-                    <input type="checkbox" :checked="capPicked.has(s.id + ':' + sk.id)"
-                           title="选中它以「导出选中」"
-                           @change="togglePick(s.id, sk.id)">
+                    <!-- 🆕 第五十七批（2026-10-01）：**开关独占行首**，两颗动作键钉在行尾。
+                         用户原话：「我觉得工具清单里面的编辑、删除按钮放在所在行的最右侧会不会
+                         更好，只有开关按钮放在左侧」（经确认，指的就是**这一行**）。
+                         🔴 真身是**折行**，不是"顺序不好看"：这一行是 `flex-wrap:wrap`，内容在
+                         窄屏一定会折（实测 1440 不折、1200 就折）—— 折行之后那两颗键连同前一项
+                         落到**下一行行首**，右边空出几百 px。用户读到的就是"按钮不在最右边"。
+                         ⇒ 只调 DOM 顺序不够，`agent.css` 里
+                         `.ext-sk-row > .ext-btn:first-of-type{margin-left:auto}` 那句才是钉住它的
+                         东西（为什么是这么写的，看那条规则的注释）。
+                         ⚠️ 开关留在行首还有一层：它是这一行**唯一**的"状态"控件，
+                         四行扫下来眼睛有落点。
+                         🔴 `.ext-toggle input:checked+span` 是**相邻**兄弟选择器 ⇒ span 必须紧跟
+                         input（写反了一条都不匹配，而 build 全绿、症状是"开关点了没反应"）。
+                         只改草稿，不发请求 —— 写库由标题行右侧那颗「保存更改」一次性完成。 -->
+                    <label class="ext-toggle" :title="sk.enabled ? '停用这个能力包' : '启用这个能力包'">
+                      <input type="checkbox" v-model="sk.enabled"><span></span>
+                    </label>
+                    <!-- 🔄 2026-10-01（第三十七批）：这一格原来是一颗**导出勾选**方框
+                         （配套「能力包 · 导出 / 导入」那节的「导出选中」）。
+                         那一节整条撤下 ⇒ 勾选框的**唯一消费者没了** —— 留着就是一颗
+                         点了没反应、也说不清干嘛的死控件 ⇒ 一起删。
+                         ⛔ 别再加回来：没有任何按钮读它，而
+                         `checks/step5_struct_check.js` 有一条负断言按"这一行的**首个**
+                         元素是不是它"判 —— 第五十七批之后那个位置是开关，所以插在哪儿都
+                         过不去（这一格现在是**名字紧随开关之后**，`span.ext-sk-id`）。 -->
                     <span class="ext-sk-id mono">{{ sk.id }}</span>
                     <span class="ext-sk-name">{{ sk.name || '（没写显示名）' }}</span>
                     <span class="ext-sk-hint">
@@ -451,12 +889,34 @@
                       <!-- 「我的能力包怎么不见了」——远端把这个工具下架了，只有这一屏能自助查到。 -->
                       <span v-if="isOrphan(s.id, sk.id)" class="ext-badge warn" title="远端已没有这个工具了">孤儿</span>
                     </span>
-                    <!-- 🔴 `.ext-toggle input:checked+span` 是**相邻**兄弟选择器 ⇒ span 必须紧跟
-                         input（写反了一条都不匹配，而 build 全绿、症状是"开关点了没反应"）。
-                         只改草稿，不发请求 —— 写库由下面那颗「保存外部工具配置」一次性完成。 -->
-                    <label class="ext-toggle" :title="sk.enabled ? '停用这个能力包' : '启用这个能力包'">
-                      <input type="checkbox" v-model="sk.enabled"><span></span>
-                    </label>
+                    <!-- 🔄 2026-10-01（第五十四批，**范围订正**）：这一行两颗图标按钮**回到空心**。
+                         用户原话：「不对，对应能力的编辑与删除按钮不需要填充颜色」。
+                         🔴⛔ **这不是推翻"要填色"本身** —— 第五十二批那句「不然根本看不出来有
+                         对应按钮」说的是**凭据行尾**那颗：它孤零零坐在一排输入框右边，空心时
+                         确实看不出是个按钮（那颗**仍然**填红，见 `delCred` 那颗）。而这两颗两旁
+                         就是徽标 / 开关 / 文字，本来就在 ⇒ 填色只是把这一行弄花。
+                         🔴 **更要紧的一条：红实心在本屏只有一个意思 —— 已武装**（`.arm-on`）。
+                         删除那颗首击才变红实心 + 「确认删除」；常驻填色之后，这个唯一的
+                         状态变化就读不出来了（第五十三批刚把武装补齐）。
+                         ⚠️ 若哪天真要给这一行加色，先想清楚武装态拿什么区分。
+                         🔄 2026-10-01（第五十五批）：「**删除**」那颗补上 `danger`。
+                         用户原话：「删除按键的 hover 颜色至少是红色吧，**调度里面所有的
+                         删除按钮都是**」（`.tk-btn.danger`）。⛔ 少了这个类，它悬停会跟
+                         普通按钮一样变**主色蓝** —— 一颗删除键悬停泛蓝，是本屏最不该有的样子。
+                         「编辑」那颗**不加**（它不是危险动作）。
+                         ⚠️ 这正是 `agent.css` 第四十四批那段注释里写的「本模块另两颗危险按钮
+                         （卡上「移除」、**能力包删除**）用的是同一个类 ⇒ 一起受益」——
+                         第五十二批把它换掉了，这一批补回来。
+                         🔄 2026-10-01（第五十六批）：`.danger` 的**静止色整条撤掉**（用户：
+                         「删除按钮**初始状态不要有颜色**，hover 时再显示红色」）⇒ 这一行
+                         现在**三颗字母/图标控件在静止时都是同一副灰空心**，唯一的红是
+                         **悬停**（这颗与「编辑」就此分了家：指到删除上变红、指到编辑上变蓝）。
+                         ⚠️ 与上面第五十四批那句"红实心只有一个意思"合起来读：本屏的红现在
+                         **只剩两个来源 —— 悬停、已武装**；⛔ 别再加第三处。
+                         🔄 2026-10-01（第五十七批）：这两颗**搬到行尾**（这一行现在是
+                         开关在**最前**、这两颗在**最后**，中间依次是名字 / 装配名 / 徽标）。
+                         ⚠️ 位置本身不写在这里，钉它的是 `agent.css` 那条
+                         `.ext-sk-row > .ext-btn:first-of-type{margin-left:auto}`。 -->
                     <button class="ext-btn" @click="editSkill(s.id, sk)" title="编辑这个能力包">
                       <span v-html="Icons.edit"></span>
                     </button>
@@ -484,151 +944,81 @@
 
         <div v-if="s.probeMsg && s.flash" class="ext-msg" :class="s.probeOk ? 'ok' : 'err'">{{ s.probeMsg }}</div>
       </div>
+      </div><!-- /.ext-srv-box -->
 
-      <div class="ext-actions">
-        <button class="ext-btn" @click="addServer"><span v-html="Icons.plus"></span> 添加外部服务</button>
-        <!-- 🔴 必须写 `save()` —— `@click="save"` 会把 MouseEvent 当真值实参传进去 -->
-        <button class="ext-btn primary" @click="save()" :disabled="saving">
-          <span v-html="Icons.save"></span> {{ saving ? '保存中…' : '保存外部工具配置' }}
-        </button>
-      </div>
+      <!-- 🆕 第八批：这一格 `.ext-actions`（「添加外部服务」+「保存外部工具配置」）**整个上移到
+           `h2` 右侧**（FR-P0-02：主操作要在任何滚动位置都能按页面结构预期找到）。
+           🔴 这里**不再补一颗同样的按钮** —— 两颗保存按钮＝本屏又长出第二个入口，
+           而"一份草稿只有一个保存口"是这一屏自 2026-09-29 起的承重纪律（见能力包那段注释）。
+           ⚠️ `save()` 的**语义没变**（整份 PUT），变的只是它在屏上的位置。 -->
       <div v-if="msg" class="ext-msg" :class="msgOk ? 'ok' : 'err'">{{ msg }}</div>
 
-      <!-- ── 🆕 第七批：**服务级**导出 / 导入（设备迁移通道）──────────────────
-           🔴 放在能力包那节**之上**：用户问的原话就是「服务是不是直接导入导出，
-           这样方便迁移」—— 搬设备时先要的是**服务**，能力包只是挂在服务里的一层。
-           🔴 门同样是 `canConfigureExternal`（超管专属）：这一节会**凭空建服务**，
-           其中 STDIO 那批的 `command`/`args` 会在本机起进程。
-           ⚠️ 与下面那节的差别只有一句：这一节搬服务**本身**，下面那节搬服务**里**的包。
-           两份都**不含凭据** —— 服务级多回一份"这个服务有哪几个凭据要补"的清单。 -->
-      <section v-if="app.canConfigureExternal" class="srv-sec">
-        <h3 class="cap-h">服务 · 导出 / 导入</h3>
-        <p class="ext-dim">
-          导出的是<strong>服务本身</strong>（地址 / 启动命令 / 工具开关 / 数据出境口径 / 能力包），
-          <strong>不含凭据</strong> —— 落地后按结果里那份清单手工补。
-          导入<strong>先预演、再确认</strong>；STDIO 服务导进来一律<strong>默认停用</strong>，
-          它要跑的命令会逐字列出来。
-        </p>
-        <div class="ext-actions">
-          <button class="ext-btn" @click="exportServers" :disabled="srvPicked.size === 0">
-            <span v-html="Icons.doc"></span> 导出选中（{{ srvPicked.size }}）
-          </button>
-          <button class="ext-btn" @click="exportServers" :disabled="srvPicked.size > 0"
-                  title="不勾选任何服务 = 导出全部">
-            <span v-html="Icons.doc"></span> 导出全部
-          </button>
-          <button class="ext-btn" @click="pickSrvFile"><span v-html="Icons.plus"></span> 导入 JSON</button>
-          <input ref="srvFileEl" type="file" accept=".json,application/json" style="display:none" @change="onSrvFile">
-          <span v-if="saving" class="ext-dim">正在处理…</span>
+      <!-- ── 🆕 第七批：**服务级**导出 / 导入（设备迁移通道）—— 判决结果 ──────────
+           🔴 起于用户原话「服务是不是直接导入导出，这样方便迁移」—— 搬设备时先要的是
+           **服务**（地址 / 启动命令 / 工具开关 / 数据出境口径 / 能力包）。
+           ⚠️ **不含凭据** —— 文件里只带一份"这个服务有哪几个凭据要补"的清单。
+           🔄 **2026-10-01（第三十七批）**：原先它下面还有一节「能力包 · 导出 / 导入」，
+           两节长得几乎一样 ⇒ 已整条撤下（界面 + 后端 + 审计分类）。理由：这一节导出的
+           文件**本来就带着每个服务的 `skills`** ⇒ 迁移用途被完全覆盖。⛔ 别加回来。
+           🔄 🆕 **第四十批**：它的**动作**（导出 / 删除 / 导入）搬进了服务区外框的
+           右上角（`.ext-sum` 里的 `.ext-sum-act`），`.srv-sec` 那一节的壳
+           （标题 `.cap-h` + 说明段 + 动作行）整个撤下。用户原话：「服务导入导出底部的
+           可以删掉了，让在虚线框内部右上方……其他的不需要了」。
+           ⚠️ **搬走的是动作，不是这段正文**：第四十批把说明搬进了「导入 / 导出说明」浮层，
+           🔄 🆕 **第四十四批那颗按钮与浮层一起撤下**（用户：「删掉，不需要」）——
+           那两句告知**没丢**，现在住在标题行两颗按钮的 `title` 里。⛔ 别当成"顺带删掉的东西"。
+           🔴 **留着这一段的位置**：下面那张判决卡与 `srvMsg` 仍**在框外** ——
+           判决结果不是"某个服务"，圈进服务区是错的语义。
+           ⚠️ 门（`canConfigureExternal`）跟着动作搬走了 ⇒ 这一段自己**不需要**门：
+           没有写面就只剩一段只读文字。 -->
+
+      <div v-if="srvImpReport" class="ext-card cap-imp">
+        <div class="ext-card-title">
+          <span v-html="Icons.alert"></span>
+          导入{{ srvImpReport.dry_run ? '预演' : '' }}结果 ·
+          新增 {{ srvImpReport.created.length }} · 跳过 {{ srvImpReport.skipped.length }}
         </div>
-
-        <div v-if="srvImpReport" class="ext-card cap-imp">
-          <div class="ext-card-title">
-            <span v-html="Icons.alert"></span>
-            导入{{ srvImpReport.dry_run ? '预演' : '' }}结果 ·
-            新增 {{ srvImpReport.created.length }} · 跳过 {{ srvImpReport.skipped.length }}
-          </div>
-          <div v-if="srvImpReport.note" class="ext-msg err" style="margin:0 0 6px">⚠️ {{ srvImpReport.note }}</div>
-          <div v-for="(a, i) in srvImpReport.created" :key="'c' + i" class="cap-imp-row">
-            <span class="ext-badge">新增</span>
-            <code>{{ a.item }}</code>
-            <span class="ext-dim">{{ a.transport }} · {{ a.enabled ? '启用' : '未启用' }}</span>
-            <!-- 🔴 迁移里**唯一可执行**的线索：这个服务该补哪几个凭据 -->
-            <span v-if="a.secrets_to_fill.length" class="ext-msg err" style="margin:0">
-              ⚠️ 有 {{ a.secrets_to_fill.length }} 个凭据要补：{{ a.secrets_to_fill.join('、') }}
-            </span>
-            <span v-if="!a.tools_ready.length" class="ext-dim">
-              这个服务里没有口径齐全的远端工具 ⇒ 装配后模型看不到它
-            </span>
-            <span v-if="a.ssrf_warning" class="ext-dim">⚠️ {{ a.ssrf_warning }}</span>
-          </div>
-          <div v-for="(k, i) in srvImpReport.skipped" :key="'s' + i" class="cap-imp-row">
-            <span class="ext-badge warn">跳过</span>
-            <code>{{ k.item }}</code>
-            <span class="ext-dim">{{ k.reason }}</span>
-          </div>
-          <!-- 🔴 STDIO：要跑的命令**逐字**列出来（`{{ }}` 插值渲染，⛔ 不是 `v-html`）——
-               这是"确认无误后再手动启用"的唯一依据。 -->
-          <div v-for="(d, i) in srvImpReport.disabled_for_safety" :key="'d' + i" class="cap-imp-row">
-            <span class="ext-badge warn">已停用</span>
-            <code>{{ d.item }}</code>
-            <span class="ext-dim">
-              导入后<strong>不会运行</strong>。它将在本机执行：<code>{{ stdioCmdLine(d) }}</code>
-              —— 确认无误后再手动启用。
-            </span>
-          </div>
-          <div v-if="srvImpReport.dry_run && srvImpReport.created.length" class="ext-actions">
-            <button class="ext-btn primary" @click="doSrvImport(false)" :disabled="saving">
-              <span v-html="Icons.check"></span> 确认导入（写入 {{ srvImpReport.created.length }} 个）
-            </button>
-            <span class="ext-dim">预演没有写任何东西 —— 上表是"如果导入会发生什么"。</span>
-          </div>
+        <div v-if="srvImpReport.note" class="ext-msg err" style="margin:0 0 6px">⚠️ {{ srvImpReport.note }}</div>
+        <div v-for="(a, i) in srvImpReport.created" :key="'c' + i" class="cap-imp-row">
+          <span class="ext-badge">新增</span>
+          <code>{{ a.item }}</code>
+          <span class="ext-dim">{{ a.transport }} · {{ a.enabled ? '启用' : '未启用' }}</span>
+          <!-- 🔴 迁移里**唯一可执行**的线索：这个服务该补哪几个凭据 -->
+          <span v-if="a.secrets_to_fill.length" class="ext-msg err" style="margin:0">
+            ⚠️ 有 {{ a.secrets_to_fill.length }} 个凭据要补：{{ a.secrets_to_fill.join('、') }}
+          </span>
+          <span v-if="!a.tools_ready.length" class="ext-dim">
+            这个服务里没有口径齐全的远端工具 ⇒ 装配后模型看不到它
+          </span>
+          <span v-if="a.ssrf_warning" class="ext-dim">⚠️ {{ a.ssrf_warning }}</span>
         </div>
-
-        <div v-if="srvMsg" class="ext-msg" :class="srvOk ? 'ok' : 'err'">{{ srvMsg }}</div>
-      </section>
-
-      <!-- ── 能力包的导出 / 导入（🆕 2026-09-29 从「可用能力」屏搬来）──────────
-           🔴 **门 = `canConfigureExternal`（超管专属），⛔ 不是"这个 tab 恰好只给超管看"。**
-           这一节直接写平台配置（导入会建包），靠"外层恰好挡住了"来保证安全，
-           等于把闸门留在比界面更先生效的地方（D25 那个错误的同一形状）。
-           ⚠️ 类名 `.cap-sec` **逐字保留**（只换了祖先：CSS 从 `.tools-view .cap-sec`
-           改成了 `.ext-view .cap-sec`），迁移时刻意不动它 —— 动一个类名会让
-           "这一节还在不在"这件事变得没法用选择器断言。 -->
-      <section v-if="app.canConfigureExternal" class="cap-sec">
-        <h3 class="cap-h">能力包 · 导出 / 导入</h3>
-        <p class="ext-dim">
-          这一节只搬<strong>能力包</strong>，落到平台上<strong>已有</strong>的服务里 ——
-          要搬<strong>服务本身</strong>（地址 / 启动命令 / 工具开关 / 数据出境口径 / 能力包）
-          请用上面那一节。两节的文件都<strong>不含凭据</strong>。
-          导出的是一个服务的能力包 JSON（可按需勾选）；导入<strong>先预演、再确认</strong> ——
-          发错文件是不可逆的，所以第一次只给判决、不写库。
-        </p>
-        <div class="ext-actions">
-          <button class="ext-btn" @click="exportPicked" :disabled="capPicked.size === 0">
-            <span v-html="Icons.doc"></span> 导出选中（{{ capPicked.size }}）
+        <div v-for="(k, i) in srvImpReport.skipped" :key="'s' + i" class="cap-imp-row">
+          <span class="ext-badge warn">跳过</span>
+          <code>{{ k.item }}</code>
+          <span class="ext-dim">{{ k.reason }}</span>
+        </div>
+        <!-- 🔴 STDIO：要跑的命令**逐字**列出来（`{{ }}` 插值渲染，⛔ 不是 `v-html`）——
+             这是"确认无误后再手动启用"的唯一依据。 -->
+        <div v-for="(d, i) in srvImpReport.disabled_for_safety" :key="'d' + i" class="cap-imp-row">
+          <span class="ext-badge warn">已停用</span>
+          <code>{{ d.item }}</code>
+          <span class="ext-dim">
+            导入后<strong>不会运行</strong>。它将在本机执行：<code>{{ stdioCmdLine(d) }}</code>
+            —— 确认无误后再手动启用。
+          </span>
+        </div>
+        <div v-if="srvImpReport.dry_run && srvImpReport.created.length" class="ext-actions">
+          <button class="ext-btn primary" @click="doSrvImport(false)" :disabled="saving">
+            <span v-html="Icons.check"></span> 确认导入（写入 {{ srvImpReport.created.length }} 个）
           </button>
-          <button class="ext-btn" @click="exportPicked" :disabled="capPicked.size > 0"
-                  title="不勾选任何包 = 导出全部">
-            <span v-html="Icons.doc"></span> 导出全部
-          </button>
-          <button class="ext-btn" @click="pickFile"><span v-html="Icons.plus"></span> 导入 JSON</button>
-          <input ref="fileEl" type="file" accept=".json,application/json" style="display:none" @change="onFile">
-          <span v-if="capSaving" class="ext-dim">正在处理…</span>
+          <span class="ext-dim">预演没有写任何东西 —— 上表是"如果导入会发生什么"。</span>
         </div>
+      </div>
 
-        <div v-if="impReport" class="ext-card cap-imp">
-          <div class="ext-card-title">
-            <span v-html="Icons.alert"></span>
-            导入{{ impReport.dry_run ? '预演' : '' }}结果 ·
-            新增 {{ impReport.added.length }} · 跳过 {{ impReport.skipped.length }}
-          </div>
-          <div v-if="impReport.note" class="ext-msg err" style="margin:0 0 6px">⚠️ {{ impReport.note }}</div>
-          <div v-for="(a, i) in impReport.added" :key="'a' + i" class="cap-imp-row">
-            <span class="ext-badge">新增</span>
-            <code>{{ a.item }}</code>
-            <span v-if="a.eligible === false" class="ext-msg err" style="margin:0">
-              ⚠️ {{ a.eligible_reason }}
-            </span>
-            <span v-else-if="a.eligible === true" class="ext-msg ok" style="margin:0">✅ 导入后可被模型调用</span>
-            <span v-if="a.note" class="ext-dim">{{ a.note }}</span>
-          </div>
-          <div v-for="(k, i) in impReport.skipped" :key="'s' + i" class="cap-imp-row">
-            <span class="ext-badge warn">跳过</span>
-            <code>{{ k.item }}</code>
-            <span class="ext-dim">{{ k.reason }}</span>
-          </div>
-          <div v-if="impReport.dry_run && impReport.added.length" class="ext-actions">
-            <button class="ext-btn primary" @click="doImport(false)" :disabled="capSaving">
-              <span v-html="Icons.check"></span> 确认导入（写入 {{ impReport.added.length }} 个）
-            </button>
-            <span class="ext-dim">预演没有写任何东西 —— 上表是"如果导入会发生什么"。</span>
-          </div>
-        </div>
+      <div v-if="srvMsg" class="ext-msg" :class="srvOk ? 'ok' : 'err'">{{ srvMsg }}</div>
 
-        <div v-if="sklMsg" class="ext-msg" :class="sklOk ? 'ok' : 'err'">{{ sklMsg }}</div>
-      </section>
     </template>
+    </div><!-- /.ext-body（第十批：钉住 `h2` 之后，余下的全部在这里滚） -->
 
     <!-- 「查看完整安全说明」浮层（🆕 2026-09-30 收纳批，PRD §4.1.2）。
          🔴 **复用 `.ext-sk-mask` / `.ext-sk-modal`**（与下面 ExtSkillForm、以及
@@ -652,7 +1042,7 @@
         <div class="ext-sk-body" style="font-size:12px;line-height:1.9">
           <div class="ext-sk-group">
             开通后模型可能把<strong>业务数据</strong>当入参发给对方 —— 所以每个工具都要在此
-            <strong>先勾选启用、再声明数据出境口径</strong>，缺一条本平台就不装配它。
+            <strong>先勾选启用、再给它一个启用中的能力包</strong>，缺一条本平台就不装配它。
             只读性<strong>不是装配条件</strong>（远端怎么标只影响这里的提示）；
             内网 / 环回地址默认全部拒绝，只有写进白名单的主机才放行。
           </div>
@@ -666,8 +1056,10 @@
     <!-- 「查看装配完整规则」浮层（🆕 2026-09-30 第二批，PRD §4.4.3）。
          与上面那个安全说明浮层**同形同源**（同一套 `.ext-sk-mask` / `.ext-sk-modal`），
          ⛔ 两个浮层不再各造一套遮罩。
-         🔴 正文是**从屏上逐字搬来的**（⛔ 不是重写）：屏上留三条件（结论），
-         浮层留"①② 管准不准发出去 / ③ 管模型看不看得见"与"只读性不是装配条件"（依据）。
+         🔴 正文是**从屏上逐字搬来的**（⛔ 不是重写）：屏上留两条件（结论），
+         浮层留"① 管准不准发出去 / ② 管模型看不看得见"与"只读性不是装配条件"（依据）。
+         🔄 原来是**三**条件（中间那条是"本行声明数据出境口径"）—— 2026-10-01 口径反转后
+         那一条退出准入层（见 `loader._tool_blockers` 的墓志），屏上与这里同步收成两条。
          两边各改写一遍就会出现"屏上说的"与"浮层里说的"不一致，而管理员只可能照其中一处行动。 -->
     <div v-if="rulesOpen" class="ext-sk-mask" @click.self="rulesOpen = false">
       <div class="ext-sk-modal" style="width:min(620px,100%)">
@@ -680,21 +1072,29 @@
         </div>
         <div class="ext-sk-body" style="font-size:12px;line-height:1.9">
           <div class="ext-sk-group">
-            一个远端工具要被装配给模型，要<strong>三件事同时成立</strong>：① 本行<strong>勾选启用</strong>；
-            ② 本行声明<strong>数据出境口径</strong>（不表态 = 不允许）；
-            ③ 这个工具<strong>有一个启用中的能力包</strong>（行尾的「新建能力包」，或上面那条提示里的批量按钮）。
+            一个远端工具要被装配给模型，要<strong>两件事同时成立</strong>：① 本行<strong>勾选启用</strong>（这就是
+            本平台"准不准用它"的显式同意）；② 这个工具<strong>有一个启用中的能力包</strong>
+            （行尾的「新建能力包」，或上面那条提示里的批量按钮）。
           </div>
           <div class="ext-sk-group">
-            ①② 管的是<strong>准不准把数据发出去</strong>；③ 才是<strong>模型看不看得见它</strong> ——
-            只有①② 的话，模型那边是<strong>空的</strong>，而且<strong>不会报错</strong>。
+            ① 管的是<strong>准不准把数据发出去</strong>；② 才是<strong>模型看不看得见它</strong> ——
+            只有① 的话，模型那边是<strong>空的</strong>，而且<strong>不会报错</strong>。
+            ⚠️ 本行的<strong>数据出境口径</strong>是一句**声明**（默认「含业务数据」），不是装配条件。
           </div>
           <div class="ext-sk-group">
             只读性<strong>不是装配条件</strong>：远端怎么标只影响这里的提示（「对方标为可写」才是值得留意的
-            —— 那是对方逆着自己利益说的唯一一句话），装不装只看上面那三条。
+            —— 那是对方逆着自己利益说的唯一一句话），装不装只看上面那两条。
           </div>
         </div>
       </div>
     </div>
+
+    <!-- 🔄 🆕 第四十四批：「导入 / 导出说明」浮层**整块撤下**（用户：「删掉，不需要」）。
+         ⚠️ 它原来钉着的那条理由（"那几句是点导出之前唯一的告知，⛔ 别当成顺带删掉的东西"）
+         **依然成立** —— 所以本批不是把告知删了，是**换了个携带者**：那两句搬进了标题行
+         两颗按钮的 `title` 里（「不含凭据」→ `导出选中`，「默认停用」→ `导入 JSON`）。
+         装置 ③b 那条断言跟着换锚（判的还是这两句），见 `checks/step5_struct_check.js`。
+         ⛔ 别因为这里空了就把 title 里那两句也删掉。 -->
 
     <!-- 「检测原文」浮层（🆕 2026-10-01 第五批，PRD §6.6）。
          🔴 **它就是失败原文的新落点** —— 卡片下方那行 `.ext-msg` 现在只活 10 秒
@@ -741,14 +1141,14 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 import { useArmConfirm } from '../lib/arm.js'
 import ExtSkillForm from '../components/ExtSkillForm.vue'
 
 const app = useAppStore()
-const { armed, press } = useArmConfirm()
+const { armed, press, disarm } = useArmConfirm()
 
 const root = ref(null)                // 只为「新建的卡自动展开」那一处命令式查询（见 addServer）
 const state = ref('loading')          // loading | ok | error
@@ -818,21 +1218,28 @@ function openMsg(s) {
   if (s.probeMsg) msgOpen.value = s
 }
 
-/* 三个浮层的开关（「安全说明」/「装配完整规则」/「检测原文」，🆕 第二批加了第二个、
-   🆕 第五批加了第三个）。
-   🔴 前两个初值都是 `false`（默认不去看，要看自己点）；第三个存的是**服务对象**
-   （`null` = 没开），因为它要渲染的是那一条回执的原文。 */
+/* 三个浮层的开关（「安全说明」/「装配完整规则」/「检测原文」，
+   🆕 第二批加了第二个、🆕 第五批加了第三个）。
+   🔴 前两个初值都是 `false`（默认不去看，要看自己点）；
+   第三个存的是**服务对象**（`null` = 没开），因为它要渲染的是那一条回执的原文。
+   🔄 🆕 第四十四批：**第四个（`srvHelpOpen`）随那颗按钮整块撤下** —— 用户
+   「'导入 / 导出说明'删掉，不需要」。⚠️ 那两句告知没丢，搬进了标题行两颗按钮的
+   `title`（见模板里那段注释）。 */
 const noticeOpen = ref(false)
 const rulesOpen = ref(false)
 const msgOpen = ref(null)             // 服务对象 | null（🆕 第五批：点胶囊看检测原文）
 
 /* 🔴 **三个浮层共用一个 Esc 监听**（⛔ 别各挂一个）：两对 `onMounted`/`onBeforeUnmount`
-   并存时，再加第三个浮层就会漏摘一个 —— 而"漏摘"的症状是**每次进出本屏多一个监听器**
+   并存时，再加一个浮层就会漏摘一个 —— 而"漏摘"的症状是**每次进出本屏多一个监听器**
    （不会有任何报错，只在下一次按 Esc 时同时关掉两个不该同时关的东西）。
    守卫（三个开关任一）不能省：本屏输入框很多，在输入框里按 Esc 是
    "清空 / 取消输入"，浮层没开时那一下必须**什么都不做**。
    ⚠️ 按 Esc 时不止一个开着是可能的（将来从浮层里再开浮层？—— 目前不会，但守卫
-   按"任一个开着才动"写，多一个浮层只改这两行）。 */
+   按"任一个开着才动"写）。
+   ✅ 下面那句「多一个浮层只改这两行」在 🆕 第四十批**兑现过一次**、第四十四批
+   **反向兑现过一次**（撤掉 `srvHelpOpen`：守卫少一个 `&&`、清理少一句赋值）。
+   ⚠️ 装置里那条钉着"Esc 必须真的关掉第 N 个浮层"的断言**随本批一起撤下** ——
+   第 N 个浮层已经不存在了，留一句没法生效的清理式才是真的坏形状。 */
 function _extOverlayEsc(e) {
   if (e.key !== 'Escape') return
   if (!noticeOpen.value && !rulesOpen.value && !msgOpen.value) return
@@ -851,13 +1258,35 @@ onBeforeUnmount(() => {
   _msgTimers.clear()
 })
 
+/** `data_egress` 的默认档 —— **唯一**归属，⛔ 别在别处再写一遍字面量。
+ *
+ *  🔄 **2026-10-01 口径反转（用户拍板）**：这个字段**不再是准入条件**，降级成一句
+ *  **声明**。缺键（或后端读到不认得的档）⇒ 按 `business` 记，**照常装配**
+ *  （落地在 `config_store._norm_tool`；闸门那一侧的墓志在 `loader._tool_blockers`）。
+ *
+ *  🔴 **为什么兜 `business` 而不是 `none`**：旧口径那条理由（「前端 ⛔ 不许兜
+ *  `|| 'none'` —— 那等于**替管理员做了"不含业务数据"的声明**」）**仍然成立**，
+ *  只是结论反过来了：既然必须兜一个，就兜**更保守**的那一档。
+ *  ⛔ 别改成 `'none'`，也⛔ 别把它删掉退回"空串"（空串是**第四档**，见下）。
+ *
+ *  🔴🔴 **这个常量不是"显示兜底"**：原生 `<select>` 在 `v-model` 的值对不上任何
+ *  `<option>` 时**渲染成空白**（⛔ 不是渲染成第一项）—— 存量配置里那些
+ *  `data_egress` 为空串的工具，靠的正是 `fromApi` / `docSig` 里这一句兜回来。
+ *  ⇒ 三处必须**同口径**：`fromApi`（进屏）、`docSig`（脏判定）、播种点（新建）。
+ *  漏掉 `docSig` 那一处 = 一进屏 `dirty` 就是真、保存键常亮（见 `docSig` 的注释）。 */
+const DEFAULT_EGRESS = 'business'
+
 /* ── 与后端契约对齐的三条（改这里之前先看 `mcp_ext/config_store.py`）────────
    ① **`headers` 的三种意图**（`merge_headers`）：键不存在 = 整体不动；
       值为 `null` = **删掉**；值为 `""`/掩码 = **保留原值**。
       ⇒ 删除必须显式发 `null`。光把输入框清空是"保留"，把行删掉是"这次不动它"
       （保存后会回来）—— 这就是 `del` 标记存在的唯一理由。
-   ② **`data_egress` 没有默认值**：未表态（空串）就**不发这个键**，后端据此判「不装配」。
-      写成 `t.data_egress || 'none'` = 替管理员做了"不含业务数据"的声明。
+   ② 🔄 **`data_egress` 有默认值了**（2026-10-01 翻转）。原文逐字留档：
+      「**`data_egress` 没有默认值**：未表态（空串）就**不发这个键**，后端据此判「不装配」。
+        写成 `t.data_egress || 'none'` = 替管理员做了"不含业务数据"的声明。」
+      ⇒ 两条都变了：**要发这个键**（`toolsOf` 总是发），且兜的是 `DEFAULT_EGRESS`
+      （`'business'`，⛔ 不是 `'none'` —— 上面那个常量的注释里解释了为什么两条理由
+      并不矛盾）。**没变的是同一个顾虑**：⛔ 不许替管理员声明"不含业务数据"。
    ③ 工具名 / 服务 id 的格式**由后端校验**（400），不在这里预判。 */
 
 function newServer(over) {
@@ -928,7 +1357,12 @@ function fromApi(d) {
         env: Object.keys(s.env || {}).map(k => ({ k, v: s.env[k], del: false })),
         tools: Object.keys(s.tools || {}).map(n => {
           const t = s.tools[n] || {}
-          return { name: n, enabled: t.enabled === true, data_egress: t.data_egress || '',
+          /* 🔴 `|| DEFAULT_EGRESS` 而**不是** `|| ''`（2026-10-01）：存量配置里的
+             空串/缺键必须在**进屏这一刻**就归一成 `'business'`，否则那一格在下拉里
+             渲染成**空白**（原生 `<select>` 的 `value` 对不上任何 `<option>` 就是空白，
+             ⛔ 不是回落到第一项）—— 而空白看起来像"这一格坏了"，不像"没设置"。 */
+          return { name: n, enabled: t.enabled === true,
+                   data_egress: t.data_egress || DEFAULT_EGRESS,
                    url_fields: (t.url_fields || []).join(', ') }
         }),
         /* 🆕 2026-09-29 搬回：能力包的清单**要认真读**（本屏现在就是它的编辑面）。
@@ -971,6 +1405,63 @@ function credRows(s) { return isStdio(s) ? (s.env || []) : (s.headers || []) }
 function addCred(s) { (isStdio(s) ? s.env : s.headers).push({ k: '', v: '', del: false }) }
 function credName(s) { return isStdio(s) ? '环境变量' : '请求头' }
 
+/** 🆕 2026-10-01（翻案批）：凭据行那颗删除键的**武装键**。
+ *  🔴 必须带**服务下标**：只按 `hi` 拼的话，A 卡第 0 行武装着、去点 B 卡第 0 行
+ *  ⇒ `press()` 见键相同 ⇒ **当场就删**（正是"单击即删"那个 bug 换个地方回来）。
+ *  本屏没有别的地方能拼出这个形状；与 `'srv:' + si` 同族（都是下标认人，
+ *  见文件头那段「本屏按下标认人的四处」—— 拖拽落位时 `onDrop` 的 `disarm()` 一起管）。 */
+function credKey(si, hi) { return 'cred:' + si + ':' + hi }
+
+/** 🆕 2026-10-01：**删掉这一行**（用户：「为啥删除只是里面加一点删除线，而不是直接删掉呢」）。
+ *
+ *  🔴 为什么不能"把这一行从数组里摘掉"就完事：本屏只有**一条写路径** —— 整份 PUT
+ *  （`save()`），而后端 `merge_headers` 的合并表是「**键缺席 / 空串 / 掩码 ⇒ 保留原值**，
+ *  只有显式 `null` 才删」（`config_store.py` 那份表）。**摘掉一行 = 协议上"没提这个键" = 保留**
+ *  ⇒ 屏上看着删了、刷新回来它还在。所以删除**必须真的发一发写请求**（`del = true`
+ *  让 `secretRowsOf(..., false)` 发 `null`）。
+ *  🔴 走的是 `save()` 而不是新开一条写路径 —— 与卡上那颗「移除」**同一条路**
+ *  （`delServer`：即改即存）。⚠️ 由此带来一个**本屏既有的**性质：整份 PUT 会把这屏上
+ *  其它还没保存的草稿改动**一起落库**（`delServer` 的注释里也写着这一条）。
+ *
+ *  🔴 **成功才让它从画面上消失**（⛔ 不是先 `splice` 再等请求回来）：`save()` 末尾那次
+ *  `load(true)` 让 `cfg` 整份换新，这一行自己就没了。失败（含整份 PUT 被后端 400）
+ *  ⇒ 把 `del` 撤回来 ⇒ **行回到屏上** —— 画面与库里永远一致。
+ *  先摘掉的形态是"屏幕上没了、库里还在"，而用户 2026-10-01 正是为这个报过一次障
+ *  （「为啥我点击移除了服务，再次刷新又出现了啊」，见 `delServer` 那段头注释）。
+ *
+ *  🔴🔴 **两击武装**（同日翻案，用户：「不能单击删除啊，所有的删除按钮都需要武装」）：
+ *  本函数原来**单击即删**。现在第一击只点亮（`arm.js` 给 `.arm-on`）、返回；
+ *  第二击才走到下面的写请求。⛔ 别把 `press()` 挪到 `save()` 之后 —— 那就成了
+ *  "点一次就发请求、只是晚一点亮红"，等于没武装。
+ *  ⚠️ 真删仍然**只有这一条路**：下面的 `row.del = true` 让 `secretRowsOf(..., false)`
+ *  在整份 PUT 里带 `null`，`save()` 末尾那次 `load(true)` 才让这行从屏上消失。
+ */
+async function delCred(s, hi, si) {
+  if (saving.value) return                 // 整份写入进行中：不收第二次结构性改动
+  if (!press(credKey(si, hi))) return      // 🔴 首击只武装；二击才往下走
+  const rows = credRows(s)
+  const row = rows[hi]
+  if (!row || row.del) return              // 已经在删的路上了（按钮那时本来也 `:disabled`）
+  /* key 空 ⇒ 后端**定位不到这一项**（`secretRowsOf` 本来就把无 key 的行整条跳过）
+     ⇒ 发请求也删不掉任何东西，只会白写一次整份配置。只从草稿里拿掉。 */
+  if (!(row.k || '').trim()) { rows.splice(hi, 1); return }
+  row.del = true
+  const ok = await save(null, '✅ 已删除这一项并保存，下一次问答即生效')
+  if (!ok) row.del = false                 // 写失败 ⇒ 行**回到屏上**（画面与库里永远一致）
+}
+
+/* 🆕 2026-10-01 第十一批：卡头那枚传输药丸的悬停解释。
+   🔴 是**两句话**而不是一个词：用户要的是"一眼看出差异也明了"，而这个差异
+   **不是"两个单词不同"**，是"连接方式不同"—— http 是平台去连一个远程地址，
+   stdio 是平台**在你自己的服务器上起一个子进程**（命令来自下面那张卡的启动配置）。
+   ⚠️ 文案里 ⛔ 不许出现 markdown 星号：它走 `:title` 属性、是**纯文本**，
+   星号会**逐字显示**（本屏第六批在提示文案上踩过同款，见 `srvWritable` 那条注释）。 */
+function tpTitle(s) {
+  return isStdio(s)
+    ? 'stdio：平台在你自己的服务器上起一个子进程（命令与参数见下面那张卡的「启动命令」）'
+    : 'http：平台去连一个远程地址（URL 见下面那张卡的「地址」）'
+}
+
 /* 每行一个 ⇒ 数组（空行丢弃）。stdio 的 `args` 用它。 */
 function splitLines(v) { return (v || '').split('\n').map(x => x.trim()).filter(Boolean) }
 
@@ -980,11 +1471,69 @@ function toolsOf(s) {
     const n = (t.name || '').trim()
     if (!n) return
     const e = { enabled: t.enabled === true }
-    if (t.data_egress) e.data_egress = t.data_egress      // 见头注释 ②
+    /* 🔄 **总是发**（2026-10-01）。原来这里是 `if (t.data_egress)` —— 未表态就**不发这个键**，
+       后端据此判"不装配"。闸门退役后那个省略**只剩坏处**：键缺席时后端要自己兜一次默认，
+       而前端屏上显示的与实际落库的**可能不是同一个档**。见头注释 ②。 */
+    e.data_egress = t.data_egress || DEFAULT_EGRESS
     e.url_fields = (t.url_fields || '').split(',').map(x => x.trim()).filter(Boolean)
     out[n] = e
   })
   return out
+}
+
+/** 🆕 2026-10-01（第五十九批）：工具行那颗删除键的**武装键**。
+ *  🔴 与 `credKey` 同一条理由 —— 必须带**服务下标**：只按行下标 `ti` 拼的话，
+ *  A 卡第 2 行武装着、去点 B 卡第 2 行 ⇒ `press()` 见键相同 ⇒ **当场就删**
+ *  （"单击即删"换个地方回来，而这一屏上两张卡同时开着是常态）。 */
+function toolKey(si, ti) { return 'tool:' + si + ':' + ti }
+
+/** 🆕 2026-10-01（第五十九批）：**把这个工具从清单里拿掉**。
+ *
+ *  起因：用户报「我点击手工添加，新增行为啥没有删除按钮」—— 工具行**从 v0.115.0
+ *  （`cae25849` 带来「+ 手工添加工具」）起就没有删除键**，全文件 `s.tools` 零处 `splice`。
+ *  当时唯一的暗路是**把工具名清空再保存**（`toolsOf()` 丢弃空名行 ⇒ 整份 `tools`
+ *  映射少一项），而屏幕上没有任何一处说过它。
+ *
+ *  🔴 为什么它**不像凭据那行**那样当场写库（`delCred`）：那两行的"空"意思不同。
+ *  凭据的空 **值** 是「保留原值」（掩码合并，`merge_headers`）⇒ 清空 ≠ 删除，
+ *  删除**必须**发一个显式 `null`，所以那颗键只能即改即存。工具没有这层"保留"
+ *  —— 名字没了这个工具就没了 ⇒ 摘掉一行本来就够（`toolsOf` 下次也不会再给它发键）。
+ *  ⇒ 这一颗走 **本地草稿 + 随「保存全部更改」生效**，与同行的启用勾选 / 口径下拉 /
+ *  `url_fields` **同一个时机**。⛔ 别改成"顺手发一发 PUT"：一行里两种生效时机
+ *  才是最坏的那种"看不出哪一下生效了"，而且整份 PUT 会把这屏上别的草稿一起落库。
+ *  ⚠️ 由此 `_baseline` 变脏 ⇒ 标题行那颗「保存全部更改」自己出现，删掉的东西
+ *  不会在用户没点头的情况下落地（这也是它**可以**本地化的前提）。
+ *
+ *  🔴 **两击武装**（第 53 批的定论，用户：「所有的删除按钮都需要武装」）——
+ *  这颗是本屏第 5 颗删除键，`step5` 的 (h4) 扫描按 `@click` 提名到它。
+ *  ⚠️ `press()` 在第二击返回 `true` 时**已经撤防**，所以下面 `splice` 把下标整体前移，
+ *  不会留下一个张冠李戴的武装态（`armed` 是单值，且这里空名/非空名走同一支）。
+ *  ⚠️ 与 `delCred` 一样带 `saving` 守卫：整份写入进行中不收第二次结构性改动
+ *  （否则两次点击并发两发整份 PUT，后到的那发覆盖先到的）。 */
+function delTool(s, ti, si) {
+  if (saving.value) return
+  if (!press(toolKey(si, ti))) return      // 🔴 首击只武装；二击才往下走
+  if (!Array.isArray(s.tools)) return
+  s.tools.splice(ti, 1)
+}
+
+/** 🆕 2026-10-01（第五十九批）：工具行那颗删除键的 `:title`。
+ *  ⚠️ 纯文本属性，⛔ 不许出现 markdown 星号（星号会**逐字显示**，本屏第六批踩过）。
+ *
+ *  🔴 「检测」列出来的行要**如实说明它删不干净**：`probe()` 对"对方提供了、清单里
+ *  没有"的工具一律 `push` 回来（`if (!s.tools.some(x => x.name === t.name))`）
+ *  ⇒ 删掉它、保存之后，下次点「检测」它**会重新出现**（带着默认的"未启用、
+ *  未表态口径"）。不说的话，用户只会把它当成"删不掉的 bug"。
+ *  真想让它不被装配，正确的动作本来就是**取消左边的启用勾选**（`_tool_eligible`
+ *  第一道门），而不是把行删掉 —— 那句话必须出现在这里，因为那是用户点这颗键的时刻。
+ *  🔴 判据用 `toolReasons`：**只有 `probe()` 会给它写值** ⇒ 手工加的行不会被误报。 */
+function toolDelHint(s, t) {
+  const base = '把这个工具从清单里移除（点「保存全部更改」后生效）'
+  if (t.name && s.toolReasons[t.name]) {
+    return base + '。⚠️ 对方仍在提供它 ⇒ 下次点「检测」会重新列出；'
+      + '不想装配它，取消左边的启用勾选即可'
+  }
+  return base
 }
 
 /* `refresh` = 保存之后的重读（`PUT` 只回 `status_detail`，不回整份配置，
@@ -998,6 +1547,19 @@ async function load(refresh = false) {
     const r = await app.api('/api/v1/admin/mcp-ext', { _silent: true })
     const d = await r.json()
     cfg.value = fromApi(d)
+    /* 🔴 🆕 第四十批：**勾选集要跟着新清单收窄**。
+       `cfg` 是整份换新的，而被删掉的服务 id 还留在 `srvPicked` 里 ⇒ 症状是
+       「删除选中（2）」按下去、卡也没了、**计数还是 2**；「导出选中（2）」还会带着
+       两个已经不存在的 id 发请求。一处修，`delServer` / `delPicked` / 导入三条路都沾光
+       （它们最终都走 `load()`）。
+       ⚠️ 别挪到 `save()` 里：`load()` 是**唯一**把服务端那份写进 `cfg` 的地方，
+       放在写点旁边才是"读到了什么就按什么收窄"。 */
+    const alive = new Set(cfg.value.servers.map(s => s.id))
+    srvPicked.value = new Set([...srvPicked.value].filter(id => alive.has(id)))
+    /* 🆕 第八批：**基线只在这里打**（`save()` 末尾也走 `load(true)` ⇒ 保存完自动回位）。
+       ⛔ 别在别处再打一次：那样"用户改了 A、某处顺手重读一次"就会把 A 的改动洗掉、
+       保存按钮无声消失 —— 而库里其实没存。 */
+    _baseline.value = docSig()
     status.value = d.status || {}
     // 🔴 顶层 `orphans`：`{服务id: [{skill_id, remote_tool}]}`（`loader.orphans_by_server()`）。
     //   非空项才会出现 ⇒ 缺键是常态，回落 `{}` 是对的（**这里**的"没有"就是没有孤儿）。
@@ -1017,7 +1579,7 @@ async function load(refresh = false) {
 /* ══ 能力包（🆕 2026-09-29 从「可用能力」屏搬回本屏）═════════════════════════
    数据源 = 本屏**已有的**那份 `GET /api/v1/admin/mcp-ext`（它的 `servers[].skills`
    就是 `config_for_api` 归一后的包清单）—— 没有新端点、没有第二条读路径。
-   🔴 写回也只有一条：`save()`（整份 PUT）—— 下面那颗「保存外部工具配置」和服务卡上的
+   🔴 写回也只有一条：`save()`（整份 PUT）—— 标题行右侧那颗「保存更改」和服务卡上的
    「移除」**共用一个函数**。能力包行上的开关 / 删除 / 表单保存都**只改本地草稿** ⇒
    不存在"两个入口谁最后写谁赢"（🆕 2026-10-01 服务卡的「移除」改成当场写回了，
    但它走的是**同一个** `save()`、同一份载荷形状 ⇒ 这里说的"一条"指的是**路径**，不是按钮数）。
@@ -1027,24 +1589,28 @@ async function load(refresh = false) {
    那条通道连同 store 里那个 `ref` 一起拆掉了（判据与变异见 `checks/step5_struct_check.js`）。 */
 
 const orphans = ref({})            // `{服务id: [{skill_id, remote_tool}]}`（顶层 `orphans`）
-const capPicked = ref(new Set())   // `"服务id:能力包id"`（导出勾选用）
-const capSaving = ref(false)
-const sklMsg = ref('')             // 导出/导入那条通道的回执（⛔ 与整份保存的 `msg` 分开）
-const sklOk = ref(false)
 const skEdit = ref(null)           // `{sid, url, tools, hints, skill}`（`skill === null` = 新建）
-const impDoc = ref(null)           // 最近一次读进内存的导入文件
-const impReport = ref(null)        // 后端回的 `added/skipped/note`
-const fileEl = ref(null)
 
-/* 🆕 第七批：**服务级**导出 / 导入（设备迁移通道）。与上面那组**平行、不合并** ——
-   ⛔ 别把两组 state 合成一份：两个节的文件 kind 不同（`skills` / `servers`），
-   合成一份的形态是"导完服务，能力包那节的面板跟着变"，而两节隔着半屏。 */
+/* 🆕 第七批：**服务级**导出 / 导入（设备迁移通道）。本屏**只剩这一组** ——
+   🔄 2026-10-01（第三十七批）：原先它上面还有一组**能力包级**的同款 state
+   （`capPicked` / `capSaving` / `sklMsg` / `sklOk` / `impDoc` / `impReport` / `fileEl`），
+   随那一节整条撤下。⛔ 别再按"两组"的旧形状加回来：服务级导出**本来就带 `skills`**。 */
 const srvPicked = ref(new Set())   // 服务 id（⛔ 不是 `服务:能力包`）
 const srvMsg = ref('')
 const srvOk = ref(false)
 const srvImpDoc = ref(null)
 const srvImpReport = ref(null)
 const srvFileEl = ref(null)
+
+/* 🔴🆕 第四十四批：**勾选集清空 ⇒ 立刻撤防**（两击删除点着的那把火）。
+   「删除选中」现在是 `v-if="srvPicked.size"`：武装之后把勾全取消，那颗按钮会**消失**，
+   而 `armed` 还亮着 —— 再勾回来时它一出现就是「确认删除」态，**一下点掉 N 个服务**
+   （本屏「保存」是整份 PUT、撤不回来）。按钮消失只是"视觉上忘了它"，`armed` 不会自己忘。
+   ⚠️ 判据是 `.size === 0`（判**清空**），⛔ 不是"集合变过" —— 勾一个再取消另一个时
+   size 没变，那种时候**不该**撤防（用户还在挑；撤防会让他刚点的第一下白点）。
+   ⚠️ `disarm()` 同时清掉那个 4s 定时器（见 `lib/arm.js`），所以这里不用担心"按钮没了
+   定时器还在跑"。 */
+watch(() => srvPicked.value.size, n => { if (!n) disarm() })
 
 function _srv(sid) { return cfg.value.servers.find(s => s.id === sid) }
 
@@ -1074,13 +1640,74 @@ function dupHint(s) {
 
 /* ── 「两道闸门」的诊断与批量建包（2026-09-30 修「加了工具却用不上」）──────────
    🔴 起因（用户原话）：「为啥我添加了 cnstock 这个外部工具，无法实时在可用工具里面
-   进行使用呢？」—— 因为装配要**三件事**（勾启用 + 表态口径 + **有一个启用中的包**），
-   而本屏过去只讲了前两件。于是服务建好了、检测也绿了，模型那边却是空的，**不报错**。
-   两个判据各自独立，也各自被同一个名字的函数同时用于"要不要报警"与"报什么"。 */
+   进行使用呢？」—— 因为装配要**两件事**（勾启用 + **有一个启用中的包**），
+   而本屏过去只讲了前一件。于是服务建好了、检测也绿了，模型那边却是空的，**不报错**。
+   🔄 **2026-10-01**：原来这里是"三件事"（中间那件是"表态数据出境口径"）—— 那一道
+   已退役（见 `loader._tool_blockers` 的墓志）⇒ 下面那个判据函数**整个删掉了**。
 
-/** 勾了启用、却没表态口径的工具名 —— ① 这一条不表态就不装配（不表态 = 不允许）。 */
-function missingEgress(s) {
-  return (s.tools || []).filter(t => t.name && t.enabled && !t.data_egress).map(t => t.name)
+   🪦 **本章退役的两个函数（原文保留在上，⛔ 别加回来）**：
+   ⚠️ 下面这份原文里**不能出现 `星号+斜杠`**（那串字符会把这个块注释**提前闭合**，
+   整个 `<script>` 当场语法错 ⇒ 白屏；本仓有先例）⇒ 两个函数各自的 JSDoc 收尾行
+   已写成 `星号 斜杠`：
+
+   ```js
+   // 🆕 第十一批：这张卡上**勾了「启用」**的工具（空名的不算）。
+   // 它存在的唯一理由：让「**全部**工具都缺口径」与「只有**部分**缺」能被分开说。
+   function activeTools(s) {
+     return (s.tools || []).filter(t => t.name && t.enabled)
+   }
+
+   // 勾了启用、却没表态口径的工具名 —— ① 这一条不表态就不装配（不表态 = 不允许）。
+   function missingEgress(s) {
+     return activeTools(s).filter(t => !t.data_egress).map(t => t.name)
+   }
+   ```
+   **为什么它们永远不会再返回非空**：`data_egress` 今天**只可能**是 `business` / `none`
+   两个非空串之一 —— `fromApi` / `docSig` 把存量里的空串与缺键都兜成 `DEFAULT_EGRESS`
+   了（那两处的注释写着为什么必须兜）。⇒ `t => !t.data_egress` 恒为 `false`
+   ⇒ `missingEgress` 恒回 `[]`，`activeTools` 也随之没有消费者。
+   ⛔ **别只删 `data_egress` 那个 `filter` 把它留成"启用工具清单"**：那会留下一个
+   **没有消费者**的函数，下一个读代码的人会以为它还是判据的一部分。
+   🔴 这一串连带退役的落点（都随本批删净，各自有注释）：卡头 `.ext-card-warn` 的条件、
+   卡内横幅的第一行、`cardWarn` 的「全部 / 部分」两支、`warnTip` 的第一段、`needsWork`。 */
+
+/** 🆕 第四批：卡头那行**精简**警示的文案（只此一处）。
+ *  🔄 🆕 第十一批就地改口径（用户 2026-10-01）：
+ *
+ *  ① **去掉开发口语**。原话是「不会装配：2 个工具缺数据出境口径 —— 展开这一行看怎么修」，
+ *    用户点名要去掉「不会装配、看怎么修」这半句 —— 它把**用户少配了一项**说成了
+ *    **系统坏了**（「装配」还是平台内部的黑话）。⇒ 前缀改「**配置缺失**」（在模板里，
+ *     不在本函数里），句子改成"**谁**没设置**什么**"。
+ *  ③ **不再复述点击动作**（用户拍的第 4 条）：卡片左边本来就有 ▸ 三角，
+ *     ⛔ 别在这里写"展开卡片…"（模板里也不写）。
+ *  🪦 **退役（2026-10-01）**：原来这里还有 ②（**区分「全部 / 部分」**：全部启用中的工具
+ *  都缺口径时说「**全部** N 个」）以及它前面那个 `miss` 分支。判据 `missingEgress` 已删
+ *  ⇒ 那一支恒不执行，整块随本批删净。⛔ 别加回来（它今天只会让这个函数恒回空串，
+ *  而模板那层的 `v-if` 已经不看它了）。
+ *
+ *  🔴 **"要不要报"不在这里**：模板上它的 `v-if` 就是 `packGap(s)`（+ 一层"这张卡现在
+ *  不是红色档"，见模板注释）。
+ *  ⛔ 别把 `cardWarn` 放进任何 `v-if` —— 那样"文案函数一改，收起态的可见性跟着变"，
+ *  一个纯展示的函数就悄悄变成了判据（装置里有专门一条断言钉这件事）。
+ *  ⚠️ 措辞与 `packGap` 的整句**刻意不同**：这里是卡头的一行，⛔ 不要把整句塞进来。 */
+function cardWarn(s) {
+  return packGap(s) ? '一个能力包都没有' : ''
+}
+
+/** 🆕 第十一批：卡头那行黄色警示的 **tooltip**（用户拍的第 3 条：「hover 告警增加 tooltip
+ *  说明缺口径的影响」）。🔄 同批晚些时候口径反转 ⇒ 它今天只解释**能力包**那一件。
+ *
+ *  🔴 它补的是**后果**，而那一行本身只说了**事实**：一个【启用】的能力包都没有 ⇒
+ *  这些工具**一个都不会装配给模型**，而模型那边**不会报任何错**（这正是本屏 2026-09-30
+ *  那次报障的真身：「加了工具却用不上」）。⚠️ 只解释影响，⛔ 不复述"点哪儿展开"。
+ *  ⚠️ `:title` 是**纯文本**：⛔ 别写 markdown（星号会原样显示出来，本仓有先例）。
+ *  🪦 **退役（2026-10-01）**：原来这里还有第一段（口径没表态 ⇒ 平台当作不允许 …）。
+ *  判据已删 ⇒ 那一段恒不执行；⛔ 别加回来（它指的是一条不存在的闸门）。 */
+function warnTip(s) {
+  return packGap(s)
+    ? '这个服务还没有任何一个【启用】的能力包 —— 装好了工具，模型那边仍然是空的。'
+      + '展开这张卡，在「能力包」一节为它建一个'
+    : ''
 }
 
 /** 有工具却**一个能力包都没有** —— ② 只做完 ① 时模型那边是空的。
@@ -1094,29 +1721,178 @@ function packGap(s) {
   return `这个服务有 ${s.tools.length} 个工具，却没有一个能力包 —— 一个都不会被装配给模型。`
 }
 
-/** 🆕 第四批：卡头那行**精简**警示的文案（只此一处）。
- *
- *  它存在的唯一理由：整卡收起之后，卡内那条「不会装配」横幅（`.chat-banner.warn`）看不见了，
- *  于是「装配 0 个工具、全屏一句话都没有」会原地复活 —— 那正是本屏 2026-09-30 之前的状态。
- *
- *  🔴 **"要不要报"不在这里**：模板上它的 `v-if` 与卡内横幅**逐字相同**（同一个源串）。
- *  ⛔ 别把 `cardWarn` 放进任何 `v-if` —— 那样"文案函数一改，收起态的可见性跟着变"，
- *  一个纯展示的函数就悄悄变成了判据（装置里有专门一条断言钉这件事）。
- *  ⚠️ 措辞与 `packGap` 的整句**刻意不同**：这里是卡头的一行，⛔ 不要把整句塞进来。 */
-function cardWarn(s) {
-  const parts = []
-  const miss = missingEgress(s)
-  if (miss.length) parts.push(`${miss.length} 个工具缺数据出境口径`)
-  if (packGap(s)) parts.push('一个能力包都没有')
-  return parts.join('；')
-}
-
-/** 够格建包、且**还没有**包的裸工具：勾了启用 + 表态了口径 + 没有指向它的包。 */
+/** 够格建包、且**还没有**包的裸工具：勾了启用 + 没有指向它的包。
+ *  🔄 **2026-10-01**：判据里原来还有 `&& t.data_egress`（未表态不给建包）。
+ *  口径不再是准入条件之后那一项**恒为真**（空串在进屏时就被兜成 `DEFAULT_EGRESS`），
+ *  留着它只会让下一个读代码的人以为"还有个口径条件要过"。
+ *  ⚠️ 三态守卫（`Array.isArray`）**承重**：`skills === null` 是"这次没读到"，
+ *  不是"这个服务没有包" —— 在那上面给按钮 = 让管理员对着一个可能已经存在的包再建一个。 */
 function draftableTools(s) {
-  if (!Array.isArray(s.skills)) return []       // 同 packedGap 的三态守卫（"没读到"不许动手）
-  return (s.tools || []).filter(t => t.name && t.enabled && t.data_egress
+  if (!Array.isArray(s.skills)) return []
+  return (s.tools || []).filter(t => t.name && t.enabled
                                  && !s.skills.some(x => x.tool === t.name))
 }
+
+/* ══ 🆕 2026-10-01 第八批：首屏摘要 + 风险排序 + dirty ══════════════════════════
+   三件事共用**同一份判据**，所以放在一起 —— 这是本批唯一的承重设计：
+
+   🔴🔴 `needsWork()` 是本屏**第三处**写出「配置缺失」那个条件的地方（另两处是卡头那行
+   `.ext-card-warn` 和卡内那条 `.chat-banner.warn` 的 `v-if`）。⚠️🆕 第十一批之后这三处
+   **不再逐字相同**：卡头那处多挂了一层 `&& !srvFailed(s)`（红色档优先，见模板注释）。
+   同源关系现在是「**卡头 = 横幅那份条件原样 + 一层红色守卫**」—— `step5` (i)-3 按这个形状判。
+   ⛔ **别把这三处合成一个也要小心** —— 前两处是**模板字面量**，装置按它们取锚点；
+   这一处是**函数**，给摘要计数与排序用。
+   🔴 **摘要计数用 `needsWork`（口径本身），⛔ 不用卡头那个"红色优先"的显示条件**：
+   一个连不上的服务**仍然**是"需处理"的一项，把它从计数里抹掉就是让摘要替管理员
+   瞒掉一条真实存在的配置缺口（而卡头不显示它只是"一次只说一件事"的排序，不是"它不存在"）。
+   ⚠️ 代价是"同一条判据写了三遍"：所以 `step5` 的 ⑨ 组加了一条断言，
+   数全文件这个源串**恰好出现 6 次**（模板 3 + 脚本 3，减掉 `function packGap(s)` 那一行；
+   🔄 2026-10-01 口径反转后从"那份 `… || packGap(s)` 条件"改数 `packGap(` 的**调用点**）。
+   改这里必须连那条断言一起看。
+   🪦 **退役（2026-10-01）**：原来这里写的是 `missingEgress(s).length || packGap(s)`。
+   左半边恒为假（见那对函数的墓志）⇒ 收成 `!!packGap(s)`。⛔ 别加回来。 */
+function needsWork(s) { return !!packGap(s) }
+
+/* 🔴 服务数取**屏上的卡数**（`cfg.servers.length`），⛔ 不是 `status.servers_configured`：
+   摘要就在卡列的上方，两个数不一致的症状是"摘要说 3 个、我数到 4 张卡"。
+   它与下面 `nTodo` 也才是同源的（"4 个服务里 2 项需处理"读得通）。 */
+const nServers = computed(() => (cfg.value.servers || []).length)
+const nTodo = computed(() => (cfg.value.servers || []).filter(needsWork).length)
+
+/* 🆕 第三十九批：摘要里那截「最近一次失败」**只取第一句**。
+   🔴 为什么必须截：`status.last_error` 是 `mcp_ext/errors.py::describe_exception()` 拼出来的
+   **给模型看**的话，形如「外部工具 X 所在的服务暂时连不上（ConnectError）。**你可以基于已有
+   信息作答，或换个不需要该工具的路径。**」—— 后半句是对**模型**的建议，摆到管理员首屏上
+   既像平台在替他做决定，又把一行摘要撑成一段。
+   ⚠️ 判据是**按句号切**（`indexOf('。')` 找不到 / 在开头就整串返回）：那串里除了句号没有别的
+   可靠分隔符，⛔ 别改成按字数截（中英文与异常类名长度差太多，截出来的东西时好时坏）。
+   ⛔ **别把这件事挪到后端去截** —— 同一串在 `agent/tools.py::empty_toolset_reason` 里
+   要**整句**用（它拼的是给模型的 tool 不可用说明）。这一层是**显示口径**，只属于本屏。 */
+const lastFail = computed(() => {
+  const s = String(status.value.last_error || '').trim()
+  const i = s.indexOf('。')
+  return i > 0 ? s.slice(0, i) : s
+})
+
+/* ── 🆕 第九批：**拖拽定顺序**（替代上一批的 `sortedServers` / `riskTier`）──────────
+   用户原话：「风险排序…**这个不需要**，支持拖拽排序…**顺序永远是顺序排列，别乱序**」。
+   ⇒ 列表**永远**按 `cfg.servers` 的顺序渲染，系统不再自己重排 —— 上一批那套
+   「需处理 > 失败 > 未检测 > 正常」连同 `riskTier` 一起删掉了（自动排序与"人定的顺序"
+   是互斥的，留着它就会每次重算、把人拖的结果冲掉）。
+
+   🔴🔴 **三个状态量的"没在拖"一律是 `null`，⛔ 不是 `''` 也⛔ 不是 `0`**：
+   `0` 是**合法下标**（第一张卡），拿它当哨兵 ⇒ 症状是**第一张卡永远拖不动、其余全好**；
+   用 `''` 则在 `0` 上做 `=== ''` 判空时看着对、一换成索引算术就露馅。比较一律写 `=== null`。
+   （本仓栽过同款：`x or 60` 吞掉合法的 0。）
+
+   ⚠️ 拖的是**下标**、落点也是下标。从 `dragstart` 到 `drop` 之间数组不会变
+   （写回路径被 `saving` 挡住），所以下标在这一小段里是稳定的身份。 */
+const dragSi = ref(null)          // 正被拖的卡（null = 没在拖）
+const dragOverSi = ref(null)      // 当前悬停的落点，只为画那一圈提示环
+
+function onDragStart(e, si) {
+  dragSi.value = si
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    /* 🔴 Firefox 不调 `setData` 就**根本不会启动拖拽**（值用不上，但这一步不能省）。 */
+    e.dataTransfer.setData('text/plain', String(si))
+  }
+}
+function onDragOver(e, si) {
+  if (dragSi.value === null || dragSi.value === si) return
+  e.preventDefault()                        // 不 preventDefault ⇒ 不会触发 drop
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+  dragOverSi.value = si
+}
+/** 🔴 `dragleave` 会从**子元素**冒泡上来：指针只是从卡面移到卡里某行小字上，
+ *  不判 `relatedTarget` 这层的话，落点环会一直闪（爬虫那边同一个坑、同一句判断）。 */
+function onDragLeave(e, si) {
+  if (dragOverSi.value !== si) return
+  const to = e.relatedTarget
+  if (to && e.currentTarget.contains(to)) return
+  dragOverSi.value = null
+}
+async function onDrop(e, si) {
+  e.preventDefault()
+  const from = dragSi.value
+  dragSi.value = null; dragOverSi.value = null
+  if (from === null || from === si) return
+  if (saving.value) return                  // 整份写入进行中：不收第二次结构性改动
+  await moveServer(from, si)
+}
+function onDragEnd() {
+  dragSi.value = null; dragOverSi.value = null
+}
+
+/** 把第 `from` 张卡搬到第 `to` 格（**插入**，⛔ 不是交换 —— 与爬虫那边的落位口径一致），
+ *  然后**当场写回**（与卡头那颗「移除」同一条承诺：松手即入库，不用再点保存）。
+ *
+ *  🔴🔴 有**两个按「下标」记人的状态必须跟着清**，漏掉任何一个的症状都是"动的是隔壁那张"、
+ *  而四个闸门全绿：
+ *   ① `disarm()` —— 武装键是 `'srv:' + 下标`。拖完下标换了人，用户之前点亮的那颗红按钮
+ *      **已经把"确认删除"交给别人了** ⇒ 他再点一下，删掉的是**另一张卡**；
+ *   ② `probing.value = {}` —— 同理，"检测中…"也按下标记；不清的话正在转的那张换了位置，
+ *      转圈留在原地（几秒后自愈，但那几秒在骗人）。
+ *
+ *  ⚠️ 失败**退回原顺序**：`save()` 失败时 `cfg` 一个字没动，所以把本地那次 `splice`
+ *  摆回去就行 —— 与 `delServer` 同一条纪律（画面与库里永远一致），红字由 `save()` 给。 */
+async function moveServer(from, to) {
+  const arr = cfg.value.servers
+  const before = arr.slice()
+  const [moved] = arr.splice(from, 1)
+  if (!moved) return
+  arr.splice(to, 0, moved)
+  disarm()
+  probing.value = {}
+  /* 🔴🔴 **拖拽成功后一个字都不说**（空串 = 静默；用户 2026-10-01：「**这种拖拽之后的提示
+     信息不需要，删掉吧**」—— 原话面是那条 `✅ 已把服务调到第 N 位（只影响清单次序…）`）。
+     为什么这条提示本来就是多余的：卡片在**松手那一刻已经在新位置**了（上面那次 `splice`
+     是同步的），而这屏"存进去了"的常规回执落在**标题行那颗按钮**上。
+     ⚠️ 空串 ≠ "失败也不说话"：`save()` 的 `catch` 那支照旧写红字（下面 `!ok` 还会把顺序
+     摆回去）—— 静默的只有**成功**。
+     ⚠️ 别顺手把它改成"只在失败时说"以外的任何形态：这一屏在拖拽这条路上的反馈契约就是
+     「**画面即回执**」，补一句"已保存"等于把一次不需要确认的动作变成需要确认。
+     📌 留档（将来若要重新加回提示，先读这段）：装配确实按 `cfg["servers"]` 的**顺序**逐个挂
+     工具（`external_specs()` 顺序遍历 ⇒ 工具在模型那份清单里的排列次序跟着变），但**模型不是
+     按位置挑工具的**，对回答的实质影响≈0 —— 所以那句提示当年刻意**没有**照抄"下一次问答
+     即生效"（用户当场质疑过「这个顺序和回答关系应该不大吧」）。 */
+  const ok = await save(arr, '')
+  if (!ok) cfg.value.servers = before
+}
+
+/* ── dirty：只在**真的改过**时才显示「保存更改」（FR-P0-03）───────────────
+   🔴⛔ **不是**"把整份 `cfg` 序列化后比较"：`cfg` 里混着**会话字段**
+   （`probeMsg`/`probeOk`/`probeAt`/`probeStale`/`flash`/`credentials_set`/`paramHints`/
+   `toolReasons`）—— 检测一次、或者十秒后 `flash` 自己翻回 false，都会让整份 JSON 变化 ⇒
+   按钮凭空冒出来。所以只挑**会进 `save()` 载荷的那些字段**（与 `save()` 的映射逐项对齐）。
+   🔴 与 `save()` 一样的坑：`skills` 的三态（`null` = 这次没读到）**原样**进签名 ——
+   读不到的一趟不该被当成"改过"。
+   ⚠️ 它只影响**按钮显不显示**，⛔ 不参与任何写判断（写不写只由 `save()` 自己决定）。 */
+function docSig() {
+  const c = cfg.value || {}
+  return JSON.stringify({
+    e: c.enabled === true,
+    a: (c.allowText || '').split('\n').map(x => x.trim()).filter(Boolean),
+    s: (c.servers || []).map(s => ({
+      id: s.id || '', tr: isStdio(s) ? 'stdio' : 'http', en: s.enabled === true,
+      url: s.url || '', cmd: s.command || '', args: s.args || '', cwd: s.cwd || '',
+      /* 凭据行**原样**（含 `del` 与空行）：空行不进 `save()` 的载荷，所以"点了一下
+         + 建出一行空的"不算改动 —— 但"把一个键删掉"算。 */
+      cr: credRows(s).map(h => [h.k || '', h.v || '', h.del === true]),
+      /* 🔴 第三格用 `|| DEFAULT_EGRESS`，与 `fromApi` **同口径**（2026-10-01）：
+         两边不一致的症状是「一进屏保存键就是亮的」—— 而它按 `dirty` 判，用户会以为
+         "什么都没改凭什么让我保存"。⚠️ 别改成 `|| ''`：那正是不一致的那一半。 */
+      tl: (s.tools || []).map(t => [t.name || '', t.enabled === true,
+                                   t.data_egress || DEFAULT_EGRESS, t.url_fields || '']),
+      sk: Array.isArray(s.skills) ? s.skills : null,
+    })),
+  })
+}
+/* 基线 = **最近一次与服务端一致的那份草稿**（`load()` 成功之后打一次，`save()` 内部
+   也走 `load(true)` ⇒ 保存完自动回位）。⚠️ 初值是空串 ⇒ 首屏还没读到之前 `dirty`
+   恒为 false（否则加载中就会闪一颗保存按钮出来）。 */
+const _baseline = ref('')
+const dirty = computed(() => _baseline.value !== '' && docSig() !== _baseline.value)
 
 /** 工具行上那颗「新建能力包」的 `title` —— **一个判据派生**（与 `ExtSkillForm.submitHint`
  *  同一条纪律：按钮为什么这样，旁边就该有一句话）。
@@ -1168,8 +1944,20 @@ function draftPacks(s) {
 function newSkill(sid, tool) {
   const sv = _srv(sid)
   if (!sv || !Array.isArray(sv.skills)) return
+  /* 🔴🔴 `sv.tools` 是**归一化之后的数组**（`[{name,enabled,data_egress,url_fields}]`，
+     由 `fromApi` 造出来 —— 本文件其余每一处都按数组用它：`.length` / `.some` / `v-for`）。
+     这里**曾经**写的是 `Object.keys(sv.tools || {})`，而 `Object.keys(数组)` 给的是
+     `["0","1","2",…]` **下标字符串** ⇒「封装的远端工具」下拉里是一串**数字**。
+     2026-10-01 用户报障「为啥封装的远端工具会有数字，不应该直接关联对应的能力名称就好了吗」
+     就是这个。⚠️ 它不只是难看：选中「3」⇒ `form.tool = "3"`，而 `"3"` 恰好过得了后端
+     `_TOOL_NAME_RE`（`^[A-Za-z0-9_.\-]{1,64}$`）⇒ 保存返回 200、提示是**绿的**，
+     然后在 `loader.py` 撞上 `skill["tool"] not in by_remote` ⇒ 这个包**永远装配不上**，
+     界面上挂着「孤儿」徽章 —— 一路没有任何一处报错。
+     ⚠️ `.filter(Boolean)`：工具行可以加空行（`s.tools.push({name:''})`），
+     空名字进下拉就是一个**选中了也不知道是什么**的空选项。 */
+  const toolNames = (sv.tools || []).map(t => t.name).filter(Boolean)
   skEdit.value = {
-    sid, url: sv.url, tools: Object.keys(sv.tools || {}),
+    sid, url: sv.url, tools: toolNames,
     hints: sv.paramHints || {},      // 检测过就是对方这一刻的入参清单；没检测过 = 空（回落自由填写）
     skill: tool ? { id: '', tool, enabled: false, name: '', icon: '', description: '',
                     allow_args: [], deny_args: [], needs_approval: false, replayable: false,
@@ -1182,7 +1970,9 @@ function editSkill(sid, sk) {
   if (!sv) return
   /* 🔴 深拷一份再进表单：表单是"编辑 → 逐字段重建 → 交回"，直接传引用的话，
      取消（`@cancel`）时用户改的东西**已经写在列表对象上了**（`v-model` 是双向的）。 */
-  skEdit.value = { sid, url: sv.url, tools: Object.keys(sv.tools || {}),
+  /* 🔴 同 `newSkill()`：**必须是 `sv.tools` 那个数组的 `name`**，⛔ 不是它的下标
+     （`Object.keys(数组)` = `["0","1",…]`，见上面那段）。两个入口共用一个坑，改一处没用。 */
+  skEdit.value = { sid, url: sv.url, tools: (sv.tools || []).map(t => t.name).filter(Boolean),
                    hints: sv.paramHints || {}, skill: JSON.parse(JSON.stringify(sk)) }
 }
 
@@ -1194,7 +1984,6 @@ function delSkill(sid, sk) {
   const s = _srv(sid)
   if (!s || !Array.isArray(s.skills)) return
   s.skills = s.skills.filter(x => x.id !== sk.id)
-  capPicked.value.delete(sid + ':' + sk.id)
   skEdit.value = null
 }
 
@@ -1207,76 +1996,6 @@ function onSkillSave(sk) {
   if (i >= 0) s.skills.splice(i, 1, sk); else s.skills.push(sk)
 }
 
-/* ── 导出 / 导入 ─────────────────────────────────────────────────────────── */
-
-function togglePick(sid, skid) {
-  const k = sid + ':' + skid
-  const s = new Set(capPicked.value)
-  if (s.has(k)) s.delete(k); else s.add(k)
-  capPicked.value = s
-}
-
-/* 走 `api()` + Blob，**不是**一个 `<a href>` 直链：直链在 400 时会把浏览器导航到
-   一页 JSON 错误上（用户看到的是"下载变成一个白屏"）；走 `api()` 则与全站同一条错误通道。 */
-async function exportPicked() {
-  sklMsg.value = ''
-  const items = [...capPicked.value].join(',')
-  try {
-    const r = await app.api('/api/v1/admin/mcp-ext/skills/export'
-      + (items ? '?items=' + encodeURIComponent(items) : ''), { _silent: true })
-    const blob = await r.blob()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'skills_' + new Date().toISOString().slice(0, 10) + '.json'
-    document.body.appendChild(a); a.click(); a.remove()
-    URL.revokeObjectURL(url)
-    sklOk.value = true
-    sklMsg.value = items ? `✅ 已导出勾选的 ${capPicked.value.size} 个能力包` : '✅ 已导出全部能力包'
-  } catch (e) {
-    sklOk.value = false
-    sklMsg.value = '❌ ' + (e.message || '导出失败')
-  }
-}
-
-function pickFile() { impReport.value = null; if (fileEl.value) fileEl.value.click() }
-
-async function onFile(ev) {
-  const f = (ev.target.files || [])[0]
-  ev.target.value = ''                       // 同一个文件连选两次也要触发 change
-  if (!f) return
-  sklMsg.value = ''
-  try {
-    impDoc.value = JSON.parse(await f.text())
-  } catch (e) {
-    impDoc.value = null; impReport.value = null
-    sklOk.value = false; sklMsg.value = '❌ 这个文件不是合法的 JSON'
-    return
-  }
-  doImport(true)                             // 🔴 先预演：不写库、只给判决
-}
-
-async function doImport(dry) {
-  if (!impDoc.value) return
-  capSaving.value = true; sklMsg.value = ''
-  try {
-    const r = await app.api('/api/v1/admin/mcp-ext/skills/import', {
-      body: { payload: impDoc.value, dry_run: dry },
-    })
-    impReport.value = await r.json()
-    if (!dry) {
-      sklOk.value = true
-      sklMsg.value = '✅ 已导入，下一次问答即生效'
-      impDoc.value = null
-      await load(true)                       // 重读：导入建的包要立刻出现在服务卡里
-    }
-  } catch (e) {
-    sklOk.value = false
-    sklMsg.value = '❌ ' + (e.message || '导入失败')
-  }
-  capSaving.value = false
-}
-
 /* ── 🆕 第七批：服务级导出 / 导入 ──────────────────────────────────────────── */
 
 function toggleSrvPick(sid) {
@@ -1285,15 +2004,21 @@ function toggleSrvPick(sid) {
   srvPicked.value = s
 }
 
-/* 同样走 `api()` + Blob（理由与上面 `exportPicked` 逐字相同：直链在 400 时会把浏览器
-   导航到一页 JSON 错误上）。文件里**不含凭据** —— 所以回执里把这句话说出来，
-   否则用户会以为这份文件就是全部家当。 */
+/* 走 `api()` + Blob（⛔ 不是一个 `<a href>` 直链：直链在 400 时会把浏览器
+   导航到一页 JSON 错误上，用户看到的是「下载变成一个白屏」）。
+   文件里**不含凭据** —— 所以回执里把这句话说出来，
+   否则用户会以为这份文件就是全部家当。
+   🔄 🆕 第四十批：原先还有一条「**不勾选任何服务 = 导出全部**」的旁路（那颗
+   「导出全部」按钮就是靠它实现的）。那颗按钮按用户要求撤下 ⇒ 这里也一并删掉：
+   留着的形态是"标签写着导出选中、真跑起来导出全部"，而屏上**看不出来**。
+   ⇒ 没勾选就**什么都不做**（按钮那边也灰着，这是第二道）。 */
 async function exportServers() {
+  if (!srvPicked.value.size) return
   srvMsg.value = ''
   const items = [...srvPicked.value].join(',')
   try {
     const r = await app.api('/api/v1/admin/mcp-ext/servers/export'
-      + (items ? '?items=' + encodeURIComponent(items) : ''), { _silent: true })
+      + '?items=' + encodeURIComponent(items), { _silent: true })
     const blob = await r.blob()
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -1302,9 +2027,7 @@ async function exportServers() {
     document.body.appendChild(a); a.click(); a.remove()
     URL.revokeObjectURL(url)
     srvOk.value = true
-    srvMsg.value = items
-      ? `✅ 已导出勾选的 ${srvPicked.value.size} 个服务（不含凭据）`
-      : '✅ 已导出全部服务（不含凭据）'
+    srvMsg.value = `✅ 已导出勾选的 ${srvPicked.value.size} 个服务（不含凭据）`
   } catch (e) {
     srvOk.value = false
     srvMsg.value = '❌ ' + (e.message || '导出失败')
@@ -1377,10 +2100,16 @@ function paramsOf(schema) {
    ⚠️ 取最后一张 = 新卡在列表末尾（`push`）；`scrollIntoView` 顺带把它带进视野。 */
 async function addServer() {
   cfg.value.servers.push(newServer())
+  /* 🔴 **按 `data-si` 点名**（⛔ 不用 `querySelectorAll(...)` 取末尾那个）：
+     🆕 第九批撤掉自动排序后，渲染顺序 = 数组顺序 ⇒ 新卡（`push` 进去的）**确实**是最后一张 ——
+     但"它一定在最后"是个**要跟着渲染规则一起维护**的假设（上一批它就不是了：空的卡落在
+     「未检测」那一档的**中间**，那次的老写法会去展开**别人的卡**，症状是"点了添加、
+     展开的是上面那张"，而四个闸门全绿）。按下标点名则只要 `v-for` 还带下标就永远指得住。
+     ⚠️ `data-si` 挂在卡根上，与 `:key="si"` 是同一个数（就是它在 `cfg.servers` 里的下标）。 */
+  const si = cfg.value.servers.length - 1
   await nextTick()
-  const els = root.value ? root.value.querySelectorAll('.ext-fold-card') : []
-  const last = els[els.length - 1]
-  if (last) { last.open = true; last.scrollIntoView({ block: 'nearest' }) }
+  const el = root.value ? root.value.querySelector('.ext-fold-card[data-si="' + si + '"]') : null
+  if (el) { el.open = true; el.scrollIntoView({ block: 'nearest' }) }
 }
 
 /** 这张卡**够不够格写回去**（⛔ 这不是第二份校验，是一道**粗筛闸门**）。
@@ -1426,13 +2155,52 @@ async function delServer(i) {
     /* ⚠️ 这句走 `{{ msg }}` **插值**（⛔ 不是 `v-html`）⇒ 别在这里写 markdown 星号，
        它会**字面显示**出来。同屏其它提示也都是纯文本。 */
     msg.value = '⚠️ 已从草稿里移除，但【没有写入】：这张屏上还有没填完的服务'
-      + '（缺 id / 地址 / 启动命令）。补齐后按底部「保存外部工具配置」才会真正落库。'
+      + '（缺 id / 地址 / 启动命令）。补齐后按标题行右侧的「保存更改」才会真正落库。'
     msgOk.value = false
     return
   }
   /* 成功 ⇒ `save()` 末尾那次重读已经让 `cfg` 整份换新、这张卡**自己就没了**
      （⛔ 这里不许再 `splice`：下标已经换了人）。失败 ⇒ `cfg` 原样，卡片留着。 */
   await save(rest, '✅ 已移除服务 ' + s.id + '，下一次问答即生效')
+}
+
+/** 🆕 第四十批：**删除选中** —— 把勾中的服务整批从配置里拿掉。
+ *
+ *  🔴 与 `delServer` **同一条纪律**，逐条照搬（⛔ 别以为"批量"就能省掉哪一条）：
+ *    · **两击武装**，键 `'srv:batch'` —— 一次误点就是 **N 个服务**没了，而 `save()`
+ *      是整份 PUT、撤不回来。⚠️ 键刻意不与 `'srv:' + 下标` 撞（下标是数字，
+ *      永远拼不出 `'batch'`）⇒ 卡上那颗「移除」与本按钮**各自武装、互不串**。
+ *    · `saving` 守卫：整份写入进行中不收第二次结构性改动。
+ *    · 🔴 **走 `save()` 写回**（⛔ 不是本地 `splice` 了事）—— 那正是用户
+ *      2026-10-01 报的「点击移除了服务，再次刷新又出现了」：屏上没了、库里还在，
+ *      而**屏幕上看不出这个区别**。
+ *    · 成功才从画面上消失（`save()` 末尾那次 `load(true)` 让 `cfg` 整份换新，
+ *      被删的卡自己就没了；失败则 `cfg` 原样、卡留着）—— 画面与库里**永远一致**。
+ *    · 「这一屏上还有没填完的卡 ⇒ 整份 PUT 必被 400」那道粗筛照旧，
+ *      并明说"这次没落库"（退回草稿模型）。
+ *
+ *  ⚠️ 勾选集里只可能是在库里**有 id** 的服务 —— 卡头那颗 `.ext-pick` 对
+ *  `!s.id`（`newServer()` 播的空串）是 `:disabled` 的。少了那道禁用，
+ *  这里会连带删掉所有还没保存过的新卡，而用户勾的只是其中一张。
+ */
+async function delPicked() {
+  if (!press('srv:batch')) return
+  if (saving.value) return
+  const ids = new Set(srvPicked.value)
+  if (!ids.size) return
+  const rest = cfg.value.servers.filter(s => !ids.has(s.id))
+  if (!rest.every(srvWritable)) {
+    /* 同 `delServer`：整份 PUT 必被后端 400 ⇒ 退回**草稿模型**，并把"没落库"说出来。
+       ⚠️ 走 `{{ msg }}` **插值**（⛔ 不是 `v-html`）⇒ 别在这里写 markdown 星号。 */
+    cfg.value.servers = rest
+    const n = cfg.value.servers.length
+    msg.value = `⚠️ 已从草稿里移除这 ${ids.size} 个服务（现有 ${n} 个），但【没有写入】：`
+      + '这张屏上还有没填完的服务（缺 id / 地址 / 启动命令）。'
+      + '补齐后按标题行右侧的「保存全部更改」才会真正落库。'
+    msgOk.value = false
+    return
+  }
+  await save(rest, `✅ 已移除 ${ids.size} 个服务，下一次问答即生效`)
 }
 
 /** 那次检测发生在多久以前（后端给的 unix 秒 → 人话）。
@@ -1489,7 +2257,13 @@ function probeChip(s) {
                   + '也可能刚坏）—— 点「检测」按现在的配置重来一次' }
   }
   if (s.probeOk) {
-    return { cls: 'ok', text: '✅ 连接正常 · ' + ago,
+    /* 🆕 2026-10-01（第 12 批补记）：用户「**svg 从对勾换成圆吧**」⇒ `✅` → `●`。
+       🔴 理由是**同一枚胶囊里两套字形**：旁边 `.ext-dim` 那句「`● 启用中` / `○ 未启用`」
+       本来就是**印刷体圆点**，而 ✅ 是系统**彩色 emoji**（大小/基线/色相都不由本页 CSS 管）
+       ⇒ 一行里两种"点"、emoji 那枚还比正文胖一圈。换成 `●` 之后三档共用同一套字形：
+       `●` 正常 / `❌` 失败 / `⏱` 过期。⚠️ ⛔ 只换**这一颗**（用户点的是它）——
+       `❌` / `⏱` 那两档是**另一个取舍**，没拍之前别顺手一起动。 */
+    return { cls: 'ok', text: '● 连接正常 · ' + ago,
              title: '检测结果：连通（' + ago + '）。点这颗胶囊看这次检测的原文'
                   + '（对方提供了几个工具、STDIO 实际起的命令 —— 可选中复制）。'
                   + '结果由平台记着，刷新页面 / 换个管理员进来都还在；'
@@ -1500,6 +2274,18 @@ function probeChip(s) {
                 + '结果由平台记着，刷新页面 / 换个管理员进来都还在；'
                 + '改动连接配置并保存后会重新变成「未检测」' }
 }
+
+/** 🆕 第十一批：这张卡现在是不是**红色档**（连接失败）。
+ *
+ *  🔴 用户 2026-10-01 拍的第 2 条：「红色 = 服务连接失败（**整体不可用**）；
+ *  黄色 = 缺口径（连通正常、工具无法给 Agent 使用）—— **两类问题分开展示，不要混淆**」。
+ *  于是卡头那行黄色警示多了一层守卫：**红色档优先，一次只报一件事**。
+ *
+ *  🔴🔴 **它刻意是 `probeChip` 的一层壳，而不是自己再判一次**：四态（未检测 / 过期 /
+ *  正常 / 失败）的派生只准有**一处**，第二处就是漂移的起点 —— 那种漂移的症状是
+ *  「胶囊显示红的、黄线照样在」或反过来，而屏上**两边看着都"有道理"**。
+ *  ⛔ 别把它展开写成 `!s.probeStale && !s.probeOk …`。 */
+function srvFailed(s) { return probeChip(s).cls === 'err' }
 
 /** 探针响应 → **回执**。🔴 形状与后端 `probe_state.record` 存下的那条**逐键相同** ——
  *  那是本功能的契约（`probeMsgOf` 只认这一种输入，见它的注释）。
@@ -1596,7 +2382,8 @@ async function probe(s, si) {
         if (t.note) notes[t.name] = t.note
         hints[t.name] = paramsOf(t.input_schema)
         if (!s.tools.some(x => x.name === t.name)) {
-          s.tools.push({ name: t.name, enabled: false, data_egress: '', url_fields: '' })
+          /* 检测新发现的工具：同样播 `DEFAULT_EGRESS`（同上面「手工添加」那条注释）。 */
+          s.tools.push({ name: t.name, enabled: false, data_egress: DEFAULT_EGRESS, url_fields: '' })
         }
       })
       s.toolReasons = reasons; s.toolNotes = notes; s.paramHints = hints
@@ -1618,7 +2405,9 @@ async function probe(s, si) {
  *
  *  @param servers 要写回去的服务清单；不给 = 当前草稿。**只有 `delServer` 会传**
  *                 （传的是"去掉刚删那一条"之后的清单）。
- *  @param okText  成功提示。
+ *  @param okText  成功提示。**空串 = 成功后一声不吭**（`msg` 被写成 `''`，而模板那行是
+ *                 `v-if="msg"` ⇒ 什么都不渲染）—— 目前只有拖拽用这一档，理由见 `moveServer`。
+ *                 ⚠️ 它**只管成功那一支**：`catch` 里那条红字与它无关。
  *  @returns 是否写成功（`delServer` 靠它决定那张卡留不留）。
  *
  *  ⚠️ **模板里必须写 `@click="save()"`，⛔ 不能写 `@click="save"`** —— 后者会把
@@ -1631,6 +2420,24 @@ async function save(servers = null, okText = '✅ 已保存，下一次问答即
   const list = Array.isArray(servers) ? servers : cfg.value.servers
   try {
     const r = await app.api('/api/v1/admin/mcp-ext', {
+      /* 🆕 2026-10-01（用户：「为啥拖拽我看屏幕上方还有运行进度一样的，看上去像是卡顿……
+         不能静默吗，让用户察觉不到」）。
+         🔴 那条线**不是本屏画的** —— 它是 `App.vue` 里那条全局 2px 指示条
+         （`v-if="app.busy > 0"`，`position:fixed;top:0`，全宽、accent 色），
+         由 `stores/app.js` 的 `busy` 计数驱动，且 **200ms 之后才亮**（短请求根本看不见）。
+         本屏唯一能让它亮的就是这一发 PUT（`load()` / 两条导出端点早就是 `_silent` 了）。
+         🔴 为什么本屏**不需要**它：每一个 `save()` 的调用点**都已经有本地反馈** ——
+            · 标题行那颗按钮变「保存中…」并 `:disabled`（它钉在 `h2` 里，滚到哪儿都看得见）；
+            · 导入那节写着「正在处理…」。
+          ⚠️ 拖拽尤其：`moveServer` 是**先 `splice` 本地、再 `await save()`** ——
+            卡片在松手那一刻**已经到位了**，屏幕上**没有任何东西在等这一发请求**，
+            那条线是纯噪音，读起来就是"卡了一下"。
+         ⚠️ `_silent` **只管那条线**，⛔ 不是"不报错"：401 跳登录、非 2xx 抛错
+            （`app.js` 的 `api()` 里那两条）都在 `_silent` 之外，照旧生效。
+         ⚠️ **它不缩短等待**：这一发 PUT 在服务端会**有界地预热一次发现缓存**
+            （`loader.refresh()` 逐个真连启用中的服务，stdio 还会现起子进程，
+            `_WARM_TIMEOUT=20s`）⇒ 该等还是等，只是不再挂一条"有人还在等"的暗示。 */
+      _silent: true,
       method: 'PUT',
       body: {
         enabled: cfg.value.enabled === true,

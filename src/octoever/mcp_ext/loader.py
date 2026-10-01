@@ -71,7 +71,9 @@ from . import (
     tool_name,
     usage,
 )
-from .config_store import DATA_EGRESS
+# ⚠️ 这里**不再** import `DATA_EGRESS`（2026-10-01）：全文件唯一的消费者是 `_tool_blockers`
+# 里那一支 `egress_unset` 判定，已退役。⛔ 别为了"以后可能用得上"留着 —— 一个没人用的
+# 常量 import 会让下一个人以为准入口径还在这里判。
 
 logger = logging.getLogger(__name__)
 
@@ -462,8 +464,9 @@ def _side_effect_of(t) -> str:
       = 白接入）。所以这一半仍然如实回显给管理员 —— 只是它值得的是一句**提醒**，
       不值得拿它当硬闸门。
 
-    真正的风险面是「**把业务数据发给平台外**」，那个由**逐工具的 `data_egress` 显式表态**
-    独立管住（没有默认值，不表态就不装配）。`readOnlyHint` 管的是另一件事 ——
+    真正的风险面是「**把业务数据发给平台外**」，那个由**逐工具的 `enabled` 勾选**管住
+    （管理员显式决定"准不准用这个工具"）；`data_egress` 只是同处的一句**声明**
+    （🔄 2026-10-01 起：缺键 ⇒ `business`，不参与装配判定）。`readOnlyHint` 管的是另一件事 ——
     **对方那边会不会被改** —— 那不在我们的数据边界内，而且我们本来也无法核实。
     """
     ann = getattr(t, "annotations", None)
@@ -504,8 +507,31 @@ class _Entry:
     expire_at: float = 0.0
     error: str = ""
 
+    def usable(self) -> bool:
+        """手里这份**能不能拿去装配 / 判孤儿** —— ⛔ 与 `fresh()` 是**两个问题**。
+
+        🔴 `fresh()` 问的是「**要不要再去发现一次**」（有货 **且** 没过期）；
+        `usable()` 问的是「**这一轮挂不挂**」（上次**成功**发现的那份还在手里）。
+        曾经两者是同一个（拿 `fresh()` 当装配闸门）⇒ TTL（默认 300s）一到，
+        那一条在**第一次读**上就被判成"没有"：外部工具**整段消失**，前端表现为
+        「可用能力」列表条数跳变、而且**要刷新整页才好**（刷新时后台那轮早跑完了）。
+        而条目其实一直躺在 `_CACHE` 里、`tools` 一个都没少 —— 丢弃**成功过**的数据
+        从来不是那条纪律要防的事。拆开之后 = 标准的 stale-while-revalidate：
+        **先用陈旧的这一份兜住，同时后台再发现一次**。
+
+        ⚠️ **发现失败**不是"陈旧"：`refresh()` 失败时会把条目 pop 掉重写成
+        `_Entry(error=err)`（`tools` 默认空）⇒ 那条照样 `usable()` 为假 ⇒
+        「失败**绝不**用陈旧缓存装配」一个字都没松（`tests/test_mcp_ext_degrade.py`）。
+
+        🔴 **三个读点必须同判据**（`external_specs` / `configurable_external` /
+        `status`）：各判各的话，屏上会出现「左栏说这个包装不上、右栏它就在清单里」
+        这种自相矛盾（`_pack_blockers` 的 docstring 钉着这条）。
+        """
+        return bool(self.tools)
+
     def fresh(self) -> bool:
-        return bool(self.tools) and time.monotonic() < self.expire_at
+        """有货 **且** 没过期 ⇒ 这一轮**不必**再去发现。⛔ 不是装配闸门，见 `usable()`。"""
+        return self.usable() and time.monotonic() < self.expire_at
 
 
 _CACHE: dict[str, _Entry] = {}
@@ -553,7 +579,11 @@ def status(tenant_id: str | None = None) -> dict:
     entries = _entries()
     ready = 0
     for s in cfg["servers"]:
-        if s["enabled"] and (entries.get(s["id"]) or _Entry()).fresh():
+        # 🔴 `usable()`，与装配侧同判据：过期但**成功过**的条目照样算"就绪" ——
+        # 它这一轮确实挂得上（装配读的就是这份缓存）。⚠️ 原先这里是 `fresh()`，
+        # 于是过期窗口里它和下面那行 `discovered`（数的是 `e.tools`，**不看新鲜度**）
+        # 会当场打架，屏上是「连通 0 · 工具 12」这种自相矛盾。
+        if s["enabled"] and (entries.get(s["id"]) or _Entry()).usable():
             ready += 1
     out = {
         "platform_enabled": cfg["enabled"],
@@ -669,22 +699,36 @@ def _kick_refresh() -> None:
 # ═══════════════════════════════════════════════════════════
 
 def _tool_blockers(tcfg: dict) -> list[str]:
-    """工具级准入（D9）装不上，是**因为哪一条**。空表 = 通过了。
+    """工具级准入装不上，是**因为哪一条**。空表 = 通过了。
 
-    🔴 **拆成两条而不是一句话**：`tool_off`（没勾启用）与 `egress_unset`（没表态
-    数据出境口径）的**修法完全不同**，合成一个"未准入"会让管理员在一屏里反复试。
-    教训同 `crawl` 侧「自动合规检查改『一次报全 + 给证据』v0.74」。
+    🪦 **退役墓志（2026-10-01，用户拍板）**：本函数原来还有**第二支** ——
+    `data_egress` 不在 `DATA_EGRESS` 里就追加 `egress_unset`，把"没表态数据出境口径"
+    当成一道准入闸门（D9）。现已整体退役：
+
+    - 口径改为 **缺键 ⇒ 视为 `business`（含业务数据），照常装配**（`config_store._norm_tool` 落地）。
+    - 连带删净：`egress_unset` 这个码（`BLOCKERS` / `_TOOL_BLOCK_TEXT` / 前端
+      `AgentConfigPanel.vue::EXT_BLOCK_TEXT` / `step2b` 的 `WANT`）、以及设计稿
+      `mcp-client-design.md` §5.5 与 §12 红线 #10、`mcp-skill-design.md` D9 里那半条。
+    - **为什么退**：落地的形状里 `none` 与 `business` **都放行**（这里本来就只判成员资格），
+      所以那道闸门拦不住任何东西，唯一的效力是逼管理员逐工具点一下下拉。
+    - ⛔ **别把它加回来**：加回来 = 存量里所有"勾了启用、从没表态过"的裸工具**一夜之间
+      全部不装配**（而它们此前正是被它挡着的），屏上只会多一行"未声明数据出境口径"，
+      管理员得挨个点一遍才恢复。
+
+    ⚠️ 本函数仍是**唯一真身**（`_tool_eligible` 只是它的布尔门面，⛔ 别在门面里另写 `if`）。
+    ⚠️ 它可能吃到**未经 `_norm_server` 的原始 dict**（见 `config_store.skills_of` 的 docstring：
+    测试夹具与手改过的库值都可能缺键）⇒ 必须按"缺键即通过"读，**⛔ 不许改成 `tcfg["…"]` 直取**。
     """
     out: list[str] = []
     if tcfg.get("enabled") is not True:
         out.append("tool_off")
-    if tcfg.get("data_egress") not in DATA_EGRESS:
-        out.append("egress_unset")
     return out
 
 
 def _tool_eligible(tcfg: dict) -> bool:
-    """工具级的"显式同意"：**要勾上启用，还要表态数据出境口径**（不表态不装配）。
+    """工具级的"显式同意"：**勾上启用即可**（`data_egress` 是声明，不参与判定）。
+
+    🔄 2026-10-01：原来这里要求"还要表态数据出境口径"，已随 `_tool_blockers` 那一支退役。
 
     ⚠️ 这只是 `_tool_blockers` 的**布尔门面**（`admin/mcp_ext_routes.py` 与试跑那两处
     要的就是一个是非）。判据本身**只有一份**，别在这里另写一遍 `if`。
@@ -692,14 +736,16 @@ def _tool_eligible(tcfg: dict) -> bool:
     return not _tool_blockers(tcfg)
 
 
-#: `_tool_blockers` 那两个码的**人话**（探针的 `reason` 用）。
-#: 🔴 两条**必须各说各的**：勾了启用的管理员被回一句"需勾选启用"就再也查不下去了 ——
-#: 那正是 `_tool_blockers` 的 docstring 要防的事（`crawl` 侧 v0.74 同一条教训）。
+#: `_tool_blockers` 那个码的**人话**（探针的 `reason` 用）。
+#: 🔴 它必须说**现在真的缺的那一条**：回一句"需勾选启用"给一个已经勾了启用的人，
+#: 他就再也查不下去了（`crawl` 侧 v0.74 同一条教训）。
 #: ⚠️ 与前端 `AgentConfigPanel.vue::EXT_BLOCK_TEXT` 不是同一张表：那是**逐能力包**的
 #: 阻断码（含 `orphan`/`space_disabled`…），这里是**裸工具**的准入。别合并。
 _TOOL_BLOCK_TEXT = {
     "tool_off": "本平台未启用该工具（在本行左侧勾选「启用」）",
-    "egress_unset": "本平台未声明它的数据出境口径（不表态 = 不允许；在本行右侧选一档）",
+    # 🪦 2026-10-01 退役：这里原有 `"egress_unset": "本平台未声明它的数据出境口径
+    #    （不表态 = 不允许；在本行右侧选一档）"`。码已不再产生（见 `_tool_blockers` 的墓志），
+    #    留一格文案只会让后人以为还有这道闸门。
 }
 
 
@@ -718,7 +764,9 @@ BLOCKERS: tuple[str, ...] = (
     "skill_off",        # 平台侧这个能力包自己没启用
     "space_disabled",   # 本空间停用了它 ← **本屏唯一能处置的一条**
     "tool_off",         # 裸工具未勾选启用
-    "egress_unset",     # 裸工具未声明数据出境口径
+    # 🪦 2026-10-01 退役：`egress_unset`（裸工具未声明数据出境口径）—— 口径不再是准入
+    #    条件，见 `_tool_blockers` 的墓志。⚠️ 前端 `AgentConfigPanel.vue::EXT_BLOCK_TEXT`
+    #    与 `checks/step2b_struct_check.js` 的 `WANT` **必须同步删**，否则码表两边不一致。
     "orphan",           # 远端没有这个工具
     # ⚠️ 下面两个**不由本函数产出**（由 `configurable_external` 直接写）：
     # 它们说的是"平台配置里已经没有这个能力包了"，而上面是"平台有这个包、远端下架了工具"。
@@ -756,12 +804,17 @@ def _pack_blockers(*, tenant_on: bool, cfg_on: bool, server: dict, skill: dict,
 
     ## 🔴 `remote_ready=False` 时只报 `orphan_unknown`，**绝不报 `orphan`**
 
-    这是**三态**，照孤儿信号在管理面那条既有口径：缓存冷 / 过期时我们**不知道**
-    远端有没有这个工具。猜成"不是孤儿"（= 可装配）会让界面显示一个装不上的包，
-    猜成"是孤儿"会让管理员去删一个**本来就对**的配置。
+    这是**三态**，照孤儿信号在管理面那条既有口径：**从来没成功发现过**（缓存冷 /
+    上一次发现失败）时我们**不知道**远端有没有这个工具。猜成"不是孤儿"（= 可装配）
+    会让界面显示一个装不上的包，猜成"是孤儿"会让管理员去删一个**本来就对**的配置。
+    🔄 2026-10-01：**"过期"不再算"不知道"** —— 判据由 `fresh()` 改成 `usable()`。
+    过期但**成功过**的条目手里就是"最近一次成功的远端清单"，拿它判孤儿与新鲜条目
+    是同一个依据（两者都可能在下一秒被对方的改动证伪，而 TTL 内本来就是这样）。
+    原先把它归进"不知道"还有第二个代价：装配侧同期也改成了 `usable()`，
+    若这里不跟，屏上会出现「左栏说这个包装不上、右栏它就在清单里」的自相矛盾。
     ⚠️ 与 `orphans_by_server` 的判据**刻意不同**（那边是 `entry.error` 为空即报）：
     那边是**给人看的信号**（宁可漏报不可误报），这里是**装配判决**，
-    必须与 `external_specs` 的 `entry.fresh()` 逐字一致，否则上方那条"唯一判据"就是假的。
+    必须与 `external_specs` 的 `entry.usable()` 逐字一致，否则上方那条"唯一判据"就是假的。
     """
     out: list[str] = []
     if not tenant_on:
@@ -776,7 +829,8 @@ def _pack_blockers(*, tenant_on: bool, cfg_on: bool, server: dict, skill: dict,
         out.append("skill_off")
     if skill_key(server["id"], skill["id"]) in space_disabled:
         out.append("space_disabled")
-    # 工具级两条（`_tool_blockers` = 准入层 D9 的唯一实现，`_tool_eligible` 的门面背后）
+    # 工具级（`_tool_blockers` = 准入层 D9 的唯一实现，`_tool_eligible` 的门面背后）——
+    # 🔄 2026-10-01 起只剩 `tool_off` 一条（口径退役，见那里的墓志）
     tcfg = (server.get("tools") or {}).get(skill["tool"]) or {}
     out.extend(_tool_blockers(tcfg))
     # 只有清单可用时才敢说"远端没这个工具"（见 docstring）。
@@ -831,9 +885,19 @@ def external_specs(tenant_id: str, ctx=None) -> list:
             if not usage.server_within(tenant_id, s["id"]):
                 continue
             entry = entries.get(s["id"])
-            if entry is None or not entry.fresh():
+            # 🔴 装配闸门是 `usable()`（**手里有货就能用**），⛔ **不是** `fresh()`。
+            # `fresh()` 是"要不要再去发现一次"，`usable()` 是"这一轮挂不挂" ——
+            # 拿 `fresh()` 当闸门 ⇒ TTL（默认 300s）一到，**第一次读**就判成"没有"：
+            # 外部工具整段消失（前端：列表条数跳变、要刷新整页才好），
+            # 而条目一直躺在 `_CACHE` 里、`tools` 一个都没少。见 `_Entry.usable()`。
+            # ⚠️ 发现**失败**走不到这条路：那条会把条目换成 `tools` 为空的 ⇒ `usable()` 假。
+            if entry is None or not entry.usable():
                 stale = True
                 continue
+            if not entry.fresh():
+                # 陈旧但可用：先用这一份兜住这一轮，末尾再补一次后台刷新
+                # （`stale` ⇒ `_kick_refresh`）—— 标准 stale-while-revalidate。
+                stale = True
             # 远端发现结果**降为查找表**：装配的驱动是能力包，不是远端工具表。
             # 这不只是"换个顺序"——远端**新增**一个工具不再自动变成可调工具
             # （否则第三方可以自己决定给我们加工具面），而"一个远端工具封装 N 个包"
@@ -862,7 +926,9 @@ def external_specs(tenant_id: str, ctx=None) -> list:
                     t = by_remote[sk["tool"]]
                     # 🔴 这里**不再**有只读判定（D24）。准入就是上面那几行：
                     # 平台开 + 服务开 + 空间开 + 空间**没停用**这个包 + 工具勾了启用
-                    # + 表态了数据出境口径 —— 全是管理员的显式决定。
+                    # —— 全是管理员的显式决定。
+                    # 🔄 2026-10-01：原来这里还列着「+ 表态了数据出境口径」，已退役
+                    # （见 `_tool_blockers` 的墓志）。
                     # `readonly` / `side_effect` 只作为标签往下传。
                     specs.append(ToolSpec(
                         name=tool_name(s["id"], sk["id"]),
@@ -1080,7 +1146,8 @@ def configurable_external(tenant_id: str) -> list[dict]:
             entry = entries.get(s["id"])
             # 🔴 与装配侧"远端清单可用"**逐字同判据**（见 `_pack_blockers` docstring）：
             # 不一致的话，目录会与装配给出**不同的** `orphan` 判决。
-            remote_ready = entry is not None and entry.fresh()
+            # 🔄 2026-10-01：`fresh()` → `usable()`（两侧同时改）—— 见 `_Entry.usable()`。
+            remote_ready = entry is not None and entry.usable()
             by_remote = {t["name"]: t for t in entry.tools} if remote_ready else None
             for sk in config_store.skills_of(s):
                 key = skill_key(s["id"], sk["id"])
@@ -1472,6 +1539,7 @@ async def probe(server: dict) -> dict:
         # 装不装只看 `_tool_blockers`，只读只是给管理员看的提醒。
         # 🔴 缺哪条就说哪条（旧文案把两条合成一句"需勾选启用并声明数据出境口径"，
         # 于是**勾了启用**的管理员照旧读到"需勾选启用"，无从查起）。
+        # 🔄 2026-10-01：口径那一条退役 ⇒ 今天这里只剩 `tool_off` 一条码。
         blockers = _tool_blockers(tcfg)
         reason = " · ".join(_TOOL_BLOCK_TEXT.get(b, b) for b in blockers) or None
         out.append({
@@ -1565,7 +1633,7 @@ async def run_skill_once(server: dict, skill: dict, args: dict | None = None,
 
     ## 三个可能让人误读的地方，都写进 `notes`
 
-    - 目标远端工具**未 `_tool_eligible`**（没勾启用 / 没声明数据出境口径）⇒ 试跑照跑
+    - 目标远端工具**未 `_tool_eligible`**（没勾启用）⇒ 试跑照跑
       （管理员可能正是在配它），但明说"生产路径下这个包不会被装配"；
     - 能力包指向的远端工具**这次发现里没有** ⇒ 孤儿，直接 `error`，不拨号；
     - 对方把这次调用判成错误 ⇒ `ok=False`，但照常过滤脱敏，并说明**这是对方的报错**。
@@ -1614,7 +1682,7 @@ async def run_skill_once(server: dict, skill: dict, args: dict | None = None,
     notes: list[str] = []
     if not _tool_eligible(tcfg):
         # 🔴 照跑，但必须说清 —— 否则一次成功的试跑会被读成"这个包在生产上能用"。
-        notes.append("⚠️ 这个远端工具在本平台**未启用**（要勾选启用，并声明数据出境口径）"
+        notes.append("⚠️ 这个远端工具在本平台**未启用**（要在工具行勾选「启用」）"
                      "⇒ 生产路径下这个能力包**不会被装配**。本次试跑只验证连通与入参规矩。")
 
     if args is None:

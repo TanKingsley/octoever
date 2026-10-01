@@ -40,6 +40,15 @@ export const Icons = {
   check:    I('<polyline points="20 6 9 17 4 12"/>'),
   close:    I('<path d="M18 6L6 18M6 6l12 12"/>'),
   alert:    I('<circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="13"/><circle cx="12" cy="16" r=".5" fill="currentColor" stroke="none"/>'),
+
+  // 🆕 2026-10-01：左栏分组**标题右侧**那个"悬浮看说明"的图标（`.cfg-hint`，见
+  //    `AgentConfigPanel.vue` 的提示词 / 知识库两组）。⚠️ 它**只悬浮**、不可点 ——
+  //    ⛔ 别拿 ExtView 那个 `?` 来顶：那个是**可点**的 toggle，同一个字形在本模块里
+  //    只能有一个交互含义。⚠️ 与上面的 `alert`（圈 + 叹号）在 18px 下形状相近，但
+  //    **点/线位置相反**（alert 点在下、info 点在上）—— 已按本文件既有规矩**渲 50px
+  //    并排看过再定**，且两者不在同一列出现（alert 用在中栏横幅）。
+  // 从主仓 `static/js/icons.js:178` 的 `info` **逐字拷来**（本文件既定规矩，别自己画）。
+  info:     I('<circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/><circle cx="12" cy="7.5" r=".8" fill="currentColor" stroke="none"/>'),
   lock:     I('<rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'),
   database: I('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>'),
   doc:      I('<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/>'),

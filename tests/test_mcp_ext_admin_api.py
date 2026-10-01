@@ -303,32 +303,36 @@ def _probe_with_tools(sa_client, tools: dict) -> dict:
 
 
 def test_probe_reason_names_the_gate_that_is_actually_missing(sa_client):
-    """🔴 工具级准入是**两条独立**的闸门，探针的 `reason` 必须各说各的。
+    """🔴 探针的 `reason` 必须说**现在真的缺的那一条**，⛔ 不许提已经不作数的那一条。
 
-    旧文案把两条合成一句「本平台未启用该工具（需勾选启用并声明数据出境口径）」：
-    管理员**已经勾上启用**、只是没选口径，读到的仍是"需勾选启用" ⇒ 反复去点那个
-    本来就勾好的框，查不出来。`_tool_blockers` 的 docstring 逐字写着「拆成两条而不是
-    一句话……修法完全不同」，探针是**唯一**把这个区分丢掉的地方（`crawl` 侧 v0.74
-    同一条教训：一次报全 + 给证据）。
+    ## 这条用例的两次翻转，都记一下
 
-    变异：把 `loader.probe` 里那句 `_TOOL_BLOCK_TEXT.get(b, b)` 换回原来那串硬编码 ⇒ 变红。
+    ① 最早文案把两条合成一句「本平台未启用该工具（需勾选启用并声明数据出境口径）」：
+       管理员**已经勾上启用**、只是没选口径，读到的仍是"需勾选启用" ⇒ 反复去点那个
+       本来就勾好的框，查不出来（`crawl` 侧 v0.74 同一条教训：一次报全 + 给证据）。
+    ② 🔄 **2026-10-01**：`data_egress` 那道闸门整体退役（见 `_tool_blockers` 的墓志）
+       ⇒ 缺键的工具**本来就该 `eligible`**。所以今天的判据是**反面**的：
+       reason **一个字都不许再提"数据出境口径"** —— 提了就是在指一条不存在的闸门。
+
+    🔴 第 ① 条断言（缺键 ⇒ 装得上）与第 ② 条（没勾启用 ⇒ 只报启用）**必须成对**：
+    只留 ② 的话，一个"仍然按缺键拦住、只是换个说辞"的实现照样绿。
+
+    变异：把 `egress_unset` 那支加回 `_tool_blockers` ⇒ ① 红（catalog 的 B7⁺ 就是这条）。
     """
-    # ① 勾了启用、没表态口径 ⇒ 只许说口径那一档
-    only_egress = _probe_with_tools(sa_client, {"echo": {"enabled": True}})
-    assert only_egress["eligible"] is False
-    assert "数据出境口径" in only_egress["reason"], only_egress["reason"]
-    assert "未启用该工具" not in only_egress["reason"], \
-        f"已经勾了启用，却说「未启用该工具」：{only_egress['reason']}"
+    # ① 勾了启用、**缺 `data_egress`** ⇒ 装得上，且没有任何理由
+    no_egress = _probe_with_tools(sa_client, {"echo": {"enabled": True}})
+    assert no_egress["eligible"] is True, no_egress["reason"]
+    assert no_egress["reason"] is None, no_egress["reason"]
 
-    # ② 反过来：表态了口径、没勾启用 ⇒ 只许说启用那一档（同一条判据的另一半）
+    # ② 表态了口径、没勾启用 ⇒ 只许说启用那一档，⛔ 且不许再提"数据出境口径"
     only_toggle = _probe_with_tools(sa_client, {"echo": {"enabled": False,
                                                          "data_egress": "none"}})
     assert only_toggle["eligible"] is False
     assert "未启用该工具" in only_toggle["reason"], only_toggle["reason"]
     assert "数据出境口径" not in only_toggle["reason"], \
-        f"已经表态了口径，却说缺口径：{only_toggle['reason']}"
+        f"报了「数据出境口径」—— 那道闸门已经退役了：{only_toggle['reason']}"
 
-    # ③ 两条都齐 ⇒ 没有任何理由（`eligible` 与 `reason` 必须同进同退）
+    # ③ 两条都齐 ⇒ 与 ① 同结论（`eligible` 与 `reason` 必须同进同退）
     ok = _probe_with_tools(sa_client, {"echo": {"enabled": True, "data_egress": "none"}})
     assert ok["eligible"] is True
     assert ok["reason"] is None, ok["reason"]

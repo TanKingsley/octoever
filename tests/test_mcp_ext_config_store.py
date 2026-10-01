@@ -19,6 +19,33 @@ from octoever.mcp_ext import config_store as cs
 from octoever.utils.settings_store import get_override
 
 
+#: 变异的目标文件（下面全是三元组，共用这一个）。
+MUTATION_TARGET = "src/octoever/mcp_ext/config_store.py"
+
+# 变异清单（2026-10-01「数据出境口径不再是准入条件」那一批）：tests/test_mcp_ext_config_store.py
+# 跑法：`.venv/bin/python scripts/mutate.py tests/test_mcp_ext_config_store.py`
+# 🔴 这两条守的是**形状产地**那半边：口径退出准入层之后，`_norm_tool` 仍必须
+#    把缺键归一到 `business` —— 否则「界面显示的」「库里存的」「导出文件里的」三个形状
+#    各不相同，而**装配层完全看不见这个漂移**（它今天只读 `enabled`）。
+#    ⚠️ 闸门那半边（`loader._tool_blockers`）由 `test_mcp_ext_catalog.py` 的 B7⁺ 守。
+MUTATIONS = [
+    # ① 兜底整个丢掉 ⇒ `data_egress` 这个键会**从归一结果里消失**。
+    #    这守的是"缺键也必须**有**一个口径"，不是"兜哪一档"。
+    ('C1 缺 data_egress 时不再兜底（键直接消失）',
+     '        out["data_egress"] = egress.strip().lower()\n'
+     '    else:\n'
+     '        out["data_egress"] = "business"      # 🔄 缺键 / 不认得 ⇒ 含业务数据\n',
+     '        out["data_egress"] = egress.strip().lower()\n'),
+    # ② 兜错档 ⇒ 缺键的工具被记成"不含业务数据"。
+    #    🔴 这是**更危险**的那一种：形状齐全、键也在，只是悄悄把管理员的沉默
+    #    解释成了**对他最不利**的那一档（"没声明"被读成"没数据"，而设计稿 §5.5
+    #    要的恰恰是相反的保守方向）。
+    ('C2 兜底兜成 "none"（替管理员声明"不含业务数据"）',
+     '        out["data_egress"] = "business"      # 🔄 缺键 / 不认得 ⇒ 含业务数据\n',
+     '        out["data_egress"] = "none"\n'),
+]
+
+
 def _cfg(*, enabled=True, servers=None, allow=None):
     return {"enabled": enabled,
             "internal_host_allowlist": list(allow or []),
@@ -292,7 +319,17 @@ def test_save_invalidates_discovery_cache():
 
 
 def test_save_roundtrip_preserves_tool_flags():
-    """工具级的两个开关（enabled / data_egress / url_fields）原样往返。"""
+    """工具级的三个字段（enabled / data_egress / url_fields）原样往返。
+
+    🔄 **2026-10-01 翻转**：`del` 这一格原来断言的是
+    `"data_egress" not in tools["del"]`（"没表态的工具**不该**被塞上默认口径"）。
+    口径反转后 `_norm_tool` **必须**给缺键的工具兜一个 `business` ⇒ 断言反过来。
+    ⛔ 别把它改回去：那个键今天**是**形状的一部分（读 / 存 / 导出三个面同时看它）。
+
+    🔴 **兜哪一档是有方向的**：必须是 `business`（含业务数据），⛔ 不是 `none` ——
+    详见 `_norm_tool` 的 docstring（"宁可多声明一层，也不少声明一层"）。
+    两条变异各守一半：**C1**（键消失）· **C2**（兜成 `none`）。
+    """
     cs.save_config(_cfg(servers=[_srv(tools={
         "fetch": {"enabled": True, "data_egress": "business", "url_fields": ["url", "next"]},
         "del": {"enabled": False},
@@ -302,4 +339,6 @@ def test_save_roundtrip_preserves_tool_flags():
     assert tools["fetch"]["data_egress"] == "business"
     assert tools["fetch"]["url_fields"] == ["url", "next"]
     assert tools["del"]["enabled"] is False
-    assert "data_egress" not in tools["del"], "没表态的工具不该被塞上默认口径"
+    # 🔴 缺键 ⇒ 兜 `business`（不是"没有这个键"，更不是 `none`）
+    assert tools["del"]["data_egress"] == "business", \
+        "没表态的工具必须被兜成「含业务数据」—— 那是更保守的那一档"

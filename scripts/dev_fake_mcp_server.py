@@ -31,8 +31,9 @@ PYTHONPATH=src .venv/bin/python scripts/dev_fake_mcp_server.py --port 8765
 
 1. `PUT /api/v1/admin/mcp-ext` 里 `internal_host_allowlist` **必须含 `127.0.0.1`**
    —— 外面那圈 SSRF 闸门默认拦环回，不加就是「地址指向内网/环回地址，已被拒绝」；
-2. 同一个 PUT 里 `tools.danger_write_note.data_egress` 要表态（`none` / `business`），
-   不表态**不装配**（准入层 D9）；
+2. 同一个 PUT 里 `tools.danger_write_note.enabled` 要是 `true` —— **这才是**装配条件
+   （准入层今天只剩这一条）。`data_egress`（`none` / `business`）只是同处的一句**声明**，
+   🔄 2026-10-01 起缺键按 `business` 记，**不影响装不装**；
 3. 能力包里 `needs_approval: true`（🔴 传字符串 `"true"` 会 400，必须真布尔）。
 
 ## 它**不是**什么
@@ -74,7 +75,7 @@ _READ_ONLY = ToolAnnotations(
 
 #: `danger_write_note` 的注解：**显式说自己是写操作**（诚实标注）。
 #: ⚠️ 它**不影响**装配 —— 平台侧 D24 之后 `readonly` 只当标签用，
-#: 准入是「勾了启用 + 表态了数据出境」。别指望这个注解能拦下任何东西，
+#: 准入只看「勾了启用」（🔄 2026-10-01：口径已退出准入层）。别指望这个注解能拦下任何东西，
 #: 拦下它的是 `needs_approval`。
 _WRITE = ToolAnnotations(
     read_only_hint=False,

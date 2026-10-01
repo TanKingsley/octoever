@@ -592,6 +592,9 @@ assert(!/useArmConfirm|armed/.test(code),
   + '本屏已无写动作')
 /* 模板侧：能力包那一整套宿主（节 / 抬头行 / 第五格）一个都不许回来。 */
 for (const [cls, why] of [
+  // 🔄 2026-10-01（第三十七批）：那一节**已经从 `ExtView` 整条撤下**（服务级导出本来就
+  //    带 `skills`）⇒ 本屏更不该有。⚠️ **本条保留**：它守的是"本屏不再是写面"，
+  //    而 T23 正是靠它红的（把 `<section class="cap-sec">` 插回本屏）—— 删了就是删一条活断言。
   ['cap-sec', '能力包那一节（导出 / 导入 / 判决表）'],
   ['tv-svc', '服务抬头行（分组已经不需要 —— 没有补行就没有"组"）'],
   ['tv-op', '第五格「操作」（本屏只读，行尾没有控件）'],
@@ -839,9 +842,9 @@ assert(loaderSrc.includes('head = f"【外部工具：{server_id} / {remote}】"
 
    🔴 **2026-09-30（第十一批）那块说明搬进了浮层，而这条不变式⛔ 没有跟着进去**：
    「为空必须给原因」是**用户两次报障**换来的 —— 收进浮层就等于又变回"一行 `mcp__` 都没有、
-   也没有任何解释"，而他**不会去点那个 `?`**（两次报障证明的正是这一点）。
-   ⇒ 现在的形状：**空态在标题下方留一行**（`.tools-hint-warn`，它自己可点开浮层），
-     有外部能力时**一行都不渲染**；「怎么修」的下一跳仍住在浮层里。
+    也没有任何解释"，而他**不会去点那个 `?`**（两次报障证明的正是这一点）。
+   ⇒ 现在的形状：**空态在标题下方留一行**（`.tools-hint-warn`，点了照样展开标题下那块），
+     有外部能力时**一行都不渲染**；「怎么修」的下一跳住在**标题下面那块就地说明**里。
    ⇒ 判据跟着**换根**：那句"没有任何外部能力"从"浮层里的 `<b v-if>`"变成"**这一行自己的门**"
      （⛔ 别写成"两处都有"—— 同一句话两处维护，改一次必然漏一处）。 */
 const hasExtSrc = flat(varSource('hasExternal'))
@@ -849,15 +852,19 @@ assert(/app\.tools\.some\(/.test(hasExtSrc) && /isExternal\(/.test(hasExtSrc),
   '⑰ 🔴 `hasExternal` 由**清单本身**扫出来（`app.tools.some(… isExternal …)`）—— '
   + '⛔ 别另造一个数据源（本屏没有第二个读面），⛔ 别重写一遍前缀判据'
   + `（实得 ${hasExtSrc}）`)
-const popEl = exactClass(tpl, 'tools-hint-pop')[0]
+/* 🆕 2026-10-01 第五十一批：说明从**遮罩弹窗**改回**就地展开**（用户：「为啥又开了一个
+   弹窗，能不能在原位置加一块文字信息」）⇒ 它的根是 `.ext-sk-note`（本屏只有一个）。
+   ⛔ 类名 `tools-hint-pop` 已从源码整条删掉 —— 它本来就只是个**检查用的标记**
+   （没有任何 CSS 规则），留着就是死代码。 */
+const noteEl = exactClass(tpl, 'ext-sk-note')[0]
 const warnEl = exactClass(tpl, 'tools-hint-warn')[0]
 /** 某块说明里**自己那句文本**含某句话的元素（用来判"这句话有没有门"）。
  *  🔴 判据必须只看**直接的文本子节点**（type 2），⛔ 不能拿 `JSON.stringify(children)`：
  *  后者会把**子元素**序列化进来 ⇒ 外层容器自己也"含"这句话，
  *  于是取到两个节点、而第一个是那道 `canConfigureExternal` 门（本批真踩过：
  *  报出来的 condSource 是 `v-if="app.toolsLoaded && app.canConfigureExternal"`）。
- *  ⚠️ 第十一批起**两个根**：空态那句在 `.tools-hint-warn`（这一栏里），
- *  「怎么修」那句在 `.tools-hint-pop`（根节点上的浮层里）—— 各自判各自的门。 */
+ *  ⚠️ 🆕 第五十一批起**两个根**：空态那句在 `.tools-hint-warn`（那一行自己），
+ *  「怎么修」那句在 `.ext-sk-note`（标题下面那块就地说明里）—— 各自判各自的门。 */
 const hintHits = (re, root) => {
   const hits = []
   if (root) walk(root, n => {
@@ -881,7 +888,7 @@ assert(/!hasExternal/.test(warnGate) && /canHint/.test(warnGate),
   + '明明有外部能力时也照样说"没有任何外部能力"（门写反了更坏）；'
   + '少了 `canHint`，请求失败时它会在"没读到"那条横幅旁边说同一件相反的事'
   + `（实得 ${JSON.stringify(warnGate)}）`)
-const emptyNext = hintHits(/勾回来/, popEl)
+const emptyNext = hintHits(/勾回来/, noteEl)
 assert(emptyNext.length === 1 && /^v-if="!hasExternal"$/.test(condSource(emptyNext[0]) || ''),
   '⑰ 「为空」时给的那条下一跳（**左栏「外部能力包」里能看见原因并勾回来**）带同一道门 —— '
   + '它对应的正是"包被停用"那一种，而那一种**只在左栏能处置**'
@@ -934,14 +941,40 @@ assert(!!viewMount && /await app\.loadTools\(\)/.test(viewMount),
   '⑱ 🔴 本屏 `onMounted` 里**重读**工具清单（`await app.loadTools()`）—— ⛔ 别退回'
   + '"开页面时读一次就定终身"：冷缓存那一次的答案是空的，而它会被一直摆在屏幕上'
   + `（实得 ${viewMount ? JSON.stringify(flat(viewMount).slice(0, 90)) : 'null'}）`)
-const retryMs = Number((/setTimeout\([^,]*,\s*([0-9]+)\s*\)/.exec(viewMount || '') || [])[1] || 0)
-assert(retryMs >= 3000 && /hasExternal/.test(viewMount || ''),
-  '⑱ 🔴 一个外部行都没有时**再给一次机会**：排**一次**延迟重读（≥3s —— 实测后台刷新 ~4s '
-  + '才落地），且**只在这种情况下**才排（判据 `hasExternal`）。⛔ 不是轮询：'
-  + `不设条件或排成循环的话，这一屏会一直向服务端要（实得 ${retryMs}ms）`)
+/* 🔄 2026-10-01（用户第三次报「条数时不时变化 · 刷新又正常」）：延迟重读由**一枪 6 秒**
+   改成**退避阶梯**。判据跟着换锚 —— ⛔ 不是删掉：
+   · "≥3s"那条**留着**，只是从"某一次 `setTimeout(x, 6000)` 的实参"改成**阶梯的首枪**；
+   · **新增**"至少两枪 + 逐枪拉开"（一枪不够：6s 是按 HTTP 的 ~4s 留的余量，
+     而 stdio 发现要**现起子进程**，`npx` 冷缓存十几秒很正常 ⇒ 一枪必落空）；
+   · **新增**"读到外部行就停" —— 它在 `reaskLater` **函数体里**，⛔ 不在 `onMounted` 里，
+     所以下面 `reaskFn` 另取一份切片（只扫 `viewMount` 会漏掉这条判据）。
+   ⚠️ 原来那个 `/setTimeout\([^,]*,\s*([0-9]+)\)/` 现在**取不到数**了（第二实参是变量
+   `REASK_DELAYS[reaskIdx++]`）⇒ 判 0 ⇒ 旧断言会**假红**，这正是"锚跟着实现换"的原因。 */
+const retryDelays = ((/const REASK_DELAYS = \[([0-9,\s]+)\]/.exec(code) || [])[1] || '')
+  .split(',').map(s => Number(s.trim())).filter(n => n > 0)
+assert(retryDelays.length >= 2 && retryDelays[0] >= 3000
+  && retryDelays.every((d, i) => i === 0 || d > retryDelays[i - 1])
+  && /if \(!hasExternal\.value\) reaskLater\(\)/.test(viewMount || ''),
+  '⑱ 🔴 一个外部行都没有时**退避重试**：阶梯至少**两枪**、首枪 ≥3s、逐枪**拉开**'
+  + '（实测后台刷新 ~4s 才落地；而 stdio 要现起子进程、十几秒起步 ⇒ 一枪必落空），'
+  + '且**只在没有外部行时**才起（判据 `hasExternal`）。⛔ 不是轮询：'
+  + `不设条件、或排成固定间隔的循环，这一屏就会一直向服务端要（实得 ${retryDelays.join('/') || '没排'}）`)
+const reaskFn = sliceOf(code, jsAst, isFn('reaskLater'))
+assert(!!reaskFn && /if \(!hasExternal\.value\) reaskLater\(\)/.test(reaskFn)
+  && /reaskIdx >= REASK_DELAYS\.length/.test(reaskFn),
+  '⑱ 🔴 那把阶梯**有顶、且拿到就收工**：重排那一句必须挂 `!hasExternal` 的判据、'
+  + '而且总量受 `REASK_DELAYS.length` 夹住 —— 少了任何一条，这一屏在**真的没有外部能力**的'
+  + '空间上（左栏关掉了 / 平台没配）会一直向服务端要，而屏上看起来一切正常'
+  + `（实得 ${reaskFn ? JSON.stringify(flat(reaskFn).slice(0, 90)) : 'null'}）`)
 assert(/clearTimeout/.test(String(viewUnmount || '')),
-  '⑱ 那个一次性定时器在 `onUnmounted` 里**清掉**（离开这一屏还留着的话，它会对着'
+  '⑱ 那把定时器在 `onUnmounted` 里**清掉**（离开这一屏还留着的话，它会对着'
   + `一个已经拆掉的组件再发一次请求；实得 ${viewUnmount ? JSON.stringify(flat(viewUnmount).slice(0, 60)) : 'null'}）`)
+/* ⚠️ 与上一条**成对**：定时器回调里有 `await`，而"离开这一屏"可能正落在那次 await 中间
+   ⇒ 那次 `clearTimeout` 拦不住**已经在跑**的回调，它醒来会再排一枪。判据是 `alive` 闩。 */
+assert(!!reaskFn && /if \(!alive/.test(reaskFn) && /alive = false/.test(String(viewUnmount || '')),
+  '⑱ 🔴 卸载后**正在跑**的那次回调不许再排一枪（`alive` 闩 + `onUnmounted` 里落下它）—— '
+  + '只清定时器不够：回调里有 `await`，`clearTimeout` 管不到已经在执行的那一次'
+  + `（实得 ${reaskFn ? JSON.stringify(flat(reaskFn).slice(0, 70)) : 'null'}）`)
 
 // ── ⑲ 🆕 筛选栏 + 汇总数（2026-09-29 用户：「列表需要添加筛选栏，以及汇总数展示」）──
 /* 用户原话见文件头。这一屏的行数会随平台配置长（内置 17 + 外部**每包一行**），而这张表
@@ -1401,11 +1434,26 @@ const stiff = [['.tools-view h2', ruleBody(css, '.tools-view h2')],
   ['.tools-main>p', ruleBody(css, '.tools-main>p')],
   ['.tools-hint-warn', ruleBody(css, '.tools-hint-warn')],
   // 🆕 第十二批：换页栏同样"不跟着清单伸缩"（它是钉住的第四节）
-  ['.tv-pager', ruleBody(css, '.tv-pager')]]
+  ['.tv-pager', ruleBody(css, '.tv-pager')],
+  // 🆕 第五十一批：就地展开的那块说明是**第四节**（紧跟 `<h2>`）。它不登记的话，
+  //    这一栏里就有一节是**没人钉住的** —— 下一个删掉 `flex:none` 的人拿到的是全绿构建，
+  //    而矮屏下这一节被 flex 压扁、文字叠在一起（卡是唯一可伸缩的那一节）。
+  ['.ext-sk-note', ruleBody(css, '.ext-sk-note')]]
 const squishy = stiff.filter(([, b]) => !b || !/flex:none/.test(b)).map(([s]) => s)
 assert(squishy.length === 0,
   `㉑ 🔴 标题 / intro 段落 / 指路块都带 \`flex:none\`（卡是**唯一**可伸缩的那一节）—— `
   + `少了它，矮屏下 flex 会按比例压扁它们（文字叠在一起），而构建全绿（实得还差 ${JSON.stringify(squishy)}）`)
+/* 🔴 🆕 第五十一批：就地说明块 ⛔ **不许带 `position`**。
+   当初选遮罩弹窗的②号理由就是这条：`.tools-main` **自己就是滚动容器**（`overflow-y:auto`），
+   绝对定位的东西会被裁掉 / 跟着列表滚走。普通流里的块没这个病 —— 但前提是它**真的**
+   在普通流里：谁给 `.ext-sk-note` 补一个 `position:absolute`，它当场变成"锚不住的浮层"，
+   而屏上只是"看着有点怪"（也正是当初那条理由描述的症状）。 */
+const noteBody = ruleBody(css, '.ext-sk-note')
+assert(!!noteBody && !/position/.test(noteBody),
+  '㉓ 🔴 `.ext-sk-note` 的规则里**没有 `position`**（实得 '
+  + `${JSON.stringify(noteBody)}）—— 加了它这块就变回"会被滚动容器裁掉"的浮层，`
+  + '而屏上只是「看着有点怪」')
+
 /* 窄屏那份**必须**把行区翻回去（见上面第 4 条）。 */
 const bodyBodies = ruleBodies(css, '.tv-body')
 assert(bodyBodies.length === 2 && /overflow-y:visible/.test(bodyBodies[1]),
@@ -1437,12 +1485,21 @@ assert(cardPos > -1 && cardPos === mainKids.length - 1,
   + '卡后面多一个元素，这一栏就重新超出视口、兜底滚动条醒来（卡被挤扁 / 整栏又能滚），'
   + `而宽屏与构建全绿（实得卡在第 ${cardPos} 个 / 共 ${mainKids.length} 个：`
   + `${JSON.stringify(mainKids.map(k => staticClass(k) || k.tag || '?'))}）`)
-/* 🔴 **说明整块离开了这一栏**（第十一批）：`.tools-hint-pop` 住在**根节点**上（见 ㉓），
-   ⛔ 不再进 `.tools-main` 的直接子元素 —— 进了就说明它又变回"常驻的一块"。
-   唯一还在这一栏里的是**空态那一行**（`.tools-hint-warn`），且必须在卡**之前**。 */
-assert(!!popEl && mainKids.indexOf(popEl) === -1,
-  '㉒ 🔴 浮层（`.tools-hint-pop`）**不是** `.tools-main` 的直接子元素 —— 说明已经整块'
-  + `收进浮层，这一栏里只许留一个 \`?\`（实得 ${mainKids.indexOf(popEl)}）`)
+/* 🔄 🆕 第五十一批（就地展开）：这条**反过来**了 —— 第十一批守的是"说明整块离开这一栏、
+   只许留一个 `?`"；现在说明**就是**这一栏里的一节（紧跟 `<h2>`），守的东西换成了
+   「**至多一块**、紧跟标题、且在卡之**前**」。
+   ⛔ 不是删掉这条：它挡的是"长回常驻一块"与"长出第二块"，两个方向都得有人管。
+   🔴 位置本身就是判据 —— 说明块一旦跑到卡**下面**，卡就不再是最后一个子元素，
+   这一栏重新超出视口、兜底滚动条醒来（用户原话「整个页面可以下拉」）。 */
+const tplNoteCount = exactClass(tpl, 'ext-sk-note').length
+const notePos = mainKids.indexOf(noteEl)
+assert(!!noteEl && notePos === 1 && notePos < cardPos,
+  '㉒ 🔴 说明块**是** `.tools-main` 的直接子元素，**紧跟在 `<h2>` 之后**、且在卡**之前**'
+  + `（实得第 ${notePos} 个 / 卡在第 ${cardPos} 个 / 共 ${mainKids.length} 个）—— `
+  + '紧贴标题是因为那颗 `?` 就长在标题里；跑到卡下面这一栏就重新超出视口')
+assert(tplNoteCount === 1,
+  `㉒ 🔴 这一栏里**只有一块**说明（实得 ${tplNoteCount} 块）—— `
+  + '两块就是两份要各自维护的文案，改一次必然漏一处（同 T78 那条的形状）')
 const warnPos = mainKids.indexOf(warnEl)
 assert(!!warnEl && warnPos > -1 && warnPos < cardPos,
   '㉒ 空态那一行提醒（`.tools-hint-warn`）在卡**之前** —— 它是清单的说明，'
@@ -1481,29 +1538,61 @@ assert(!!hintBtn && hasStatic(hintBtn, 'type', 'button')
   && (condSource(hintBtn) || '') === 'v-if="canHint"',
   '㉓ `?` 是 `<button type="button" v-if="canHint">`（`type="button"` 防它在表单里当提交键）'
   + `（实得 ${JSON.stringify([hasStatic(hintBtn, 'type', 'button'), condSource(hintBtn)])}）`)
-const popRule = (n, cls) => ((n && n.props) || []).some(p => p.type === 6 && p.name === 'class'
-  && new RegExp('(^|\\s)' + cls + '(\\s|$)').test((p.value && p.value.content) || ''))
-assert(!!popEl && popRule(popEl, 'ext-sk-mask') && parentMap.get(popEl) === rootEl,
-  '㉓ 🔴 浮层是**根节点上的 `.ext-sk-mask`**（⛔ 不自绘遮罩、⛔ 不住在滚动容器里）—— '
-  + '本仓既有红线：全仓三个浮窗都用它，且 `fixed` 一旦被某个祖先的 `transform` 裁进滚动区，'
-  + `症状（浮层只露一半）跟"样式写错了"长得一样，排查方向全错（实得 `
-  + `${JSON.stringify([popRule(popEl, 'ext-sk-mask'), parentMap.get(popEl) === rootEl])}）`)
-assert(!!popEl && exactClass(popEl, 'ext-sk-modal').length === 1,
-  '㉓ 浮层内层是**既有的** `.ext-sk-modal`（⛔ 不自绘一个弹窗 —— 同一个形状两处维护，'
-  + '第二次改必然漏一处）')
-assert(!!popEl && (condSource(popEl) || '') === 'v-if="hintOpen"',
-  '㉓ 🔴 浮层根的门是 `v-if="hintOpen"` —— 少了它，说明就**默认铺在屏幕上**（又变回常驻一块）'
-  + `（实得 ${JSON.stringify(condSource(popEl))}）`)
+/* 🔄 🆕 第五十一批：这一条**换意**了 —— 第十一批守的是"遮罩弹窗那套机制本身"
+   （`.ext-sk-mask` 是根节点上的既有遮罩 / 内层复用 `.ext-sk-modal` / `@click.self` /
+   ✕ / 点遮罩关闭）。就地展开之后那套机制**整个不在了** ⇒ 守的东西反过来：
+   **本屏一处浮层都不许有**。
+   🔴 这个方向必须有人管：把遮罩弹窗加回来时，屏上**照样正常**（说明照旧看得见），
+   唯一能判的痕迹就是"又长出一层遮罩"。 */
+const nMasks = exactClass(tpl, 'ext-sk-mask').length
+const nModals = exactClass(tpl, 'ext-sk-modal').length
+assert(nMasks === 0 && nModals === 0,
+  `㉓ 🔴 本屏**再没有任何浮层**（实得 \`.ext-sk-mask\` ${nMasks} 处、\`.ext-sk-modal\` ${nModals} 处）`
+  + ' —— 说明已经改成就地展开，⛔ 别把遮罩弹窗加回来')
+assert(!!noteEl && (condSource(noteEl) || '') === 'v-if="hintOpen"',
+  '㉓ 🔴 说明块的门是 `v-if="hintOpen"` —— 少了它，说明就**默认铺在屏幕上**（又变回常驻一块）'
+  + `（实得 ${JSON.stringify(condSource(noteEl))}）`)
 assert(flat(varSource('hintOpen')) === 'ref(false)',
   '㉓ 🔴 `hintOpen` 的初值必须是 **`false`**（用户：「我需要默认不去看，要去看的时候自己'
-  + `展开即可」）—— 写成 \`true\` 就是"一进屏先弹一层浮窗把整屏压暗"（实得 ${flat(varSource('hintOpen'))}）`)
-assert(!!popEl && (propSource(popEl, 'on', 'click') || '') === '@click.self="hintOpen = false"',
-  '㉓ 点遮罩关闭（`@click.self`）—— `.self` 是必须的：少了它，浮层**内部**任何一次点击'
-  + `都会冒泡上来把它关掉（实得 ${JSON.stringify(propSource(popEl, 'on', 'click'))}）`)
-const popClose = popEl ? exactClass(popEl, 'ext-btn')[0] : null
-assert(!!popClose && /hintOpen = false/.test(propSource(popClose, 'on', 'click') || ''),
-  '㉓ 头部那颗 ✕（复用既有 `.ext-btn`）也关浮层 —— 只留"点遮罩"一条路的话，'
-  + `不知道能点遮罩的人就只剩 Esc（实得 ${JSON.stringify(popClose && propSource(popClose, 'on', 'click'))}）`)
+  + `展开即可」）—— 写成 \`true\` 就是"一进屏先铺一块说明"（实得 ${flat(varSource('hintOpen'))}）`)
+/* 🆕 2026-10-01：这段文案原先**只有负断言**（T72 判"它有没有被搬走"）而**没有阳性断言**
+   —— 也就是说，把句子里的准入条件改错（或漏掉一件）**没有任何一条判据会红**。
+   🔴 症状正是本批要消灭的那一类：管理员照着这一行把"启用"点了，模型那边照样是空的。
+   ⚠️ 判的是**两个准入条件**：本屏（ToolsView）只读不写，它管的是"为什么这里没有"，
+   所以它必须说全 —— 与 `ExtView` 那一行的三个词是**同一件事的两种叫法**（那边还多
+   「数据出境口径」，那是本屏没有的字段）。 */
+const noteTxt = (function () {
+  const out = []
+  if (noteEl) walk(noteEl, n => { if (n.type === 2) out.push(n.content || '') })
+  return out.join('')
+})()
+const noteMiss = ['勾选启用', '一个启用中的能力包'].filter(w => !noteTxt.includes(w))
+assert(!!noteEl && noteMiss.length === 0,
+  `㉓ 🔴 说明块把**两件事**都说全了（实得缺：${noteMiss.join('、') || '无'}）—— `
+  + '它是"这一栏为什么没有东西"的唯一解释，少写一条 = 管理员照着做完、模型那边照样是空的'
+  + '（🔄 2026-10-01：原来这里数的是「数据出境口径」，那一条已退出准入层）')
+/* 🔴 那颗 `?` **必须是 toggle**：说明改成就地展开之后，屏上既没有遮罩可点、也没有 ✕
+   ⇒ 只置位的话，用户点第二下**没有任何反应**，而唯一的关法只剩 Esc
+   （`ExtSkillForm` 那边再按一次更贵：那是 `cancel()`，丢掉还没保存的配置）。 */
+assert(!!hintBtn && (propSource(hintBtn, 'on', 'click') || '') === '@click="hintOpen = !hintOpen"',
+  '㉓ 🔴 那颗 `?` 是 **toggle**（`@click="hintOpen = !hintOpen"`）—— 只置位的话用户点第二下'
+  + `没有任何反应（实得 ${JSON.stringify(propSource(hintBtn, 'on', 'click'))}）`)
+/* 🔴 空态那一行里那句「为什么？」**只开不关**（`= true`，⛔ 不是 toggle）：它是从
+   "一个外部能力都没有"那行点进来的，想要的是**看到说明**；再点一次把它关掉是反直觉的。
+   这一对差别（`?` 是 toggle / 「为什么？」只开）是**有意**的，所以两边都要钉。 */
+const whyLink = (function () {
+  let hit = null
+  walk(tpl, n => {
+    if (hit || n.type !== ELEM || n.tag !== 'a') return
+    const own = (n.children || []).filter(c => c.type === 2).map(c => c.content || '').join('')
+    if (/为什么/.test(own)) hit = n
+  })
+  return hit
+})()
+assert(!!whyLink && (propSource(whyLink, 'on', 'click') || '') === "@click.prevent=\"hintOpen = true\"",
+  '㉓ 🔴 空态那句「为什么？」**只开不关**（`@click.prevent="hintOpen = true"`，⛔ 不是 toggle）'
+  + ' —— 从"一个外部能力都没有"点进来的人要的是看到说明；再点一次把它关掉是反直觉的'
+  + `（实得 ${JSON.stringify(whyLink && propSource(whyLink, 'on', 'click'))}）`)
 /* 🔴 Esc 与**成对清理**（本仓既有形状：`ExtSkillForm.vue` 注册 Esc、`App.vue` 成对移除；
    ⚠️ 监听挂在 `window` 上、清理挂在 `onBeforeUnmount` 里 —— 少了清理，切走这一屏之后
    Esc 还在被一个已经卸掉的组件监听）。 */
@@ -1836,6 +1925,18 @@ assert(bundle !== '' && bundle.includes('tools-hint-btn') && bundle.includes('to
 assert(bundle !== '' && !bundle.includes('tools-config-hint'),
   '④ 🔴 产物里**没有** `tools-config-hint`（那块常驻说明）⇒ 它真的从源码里删掉并重建过'
   + '（忘了 build 的话旧产物里这个类名还在）')
+/* 🆕 第五十一批（说明改回就地展开）的产物指纹：**正向一个 + 反面一个**。
+   已实测：HEAD 的 `index.g3URp_AG.js` 与开工时那份 `index.DOUl7QoM.js` 里
+   `ext-sk-note` **各 0 次**（本批新加的静态 class），而 `tools-hint-pop` **各 1 次**
+   （那个类名随本批从源码整条删掉，它没有任何 CSS 规则、纯粹是检查用的标记）。
+   ⚠️ 判据是**子串**匹配 ⇒ 挑的都是静态 class 名（构建后逐字保留），⛔ 不是 `HELP_TITLE`
+   这类脚本常量（会被压缩改名 ⇒ 忘了 build 照样绿）。 */
+assert(bundle !== '' && bundle.includes('ext-sk-note'),
+  '④ 🔴 产物里有 `ext-sk-note`（就地说明块）⇒ 本批真的重建进了线上那份'
+  + '（⛔ 源码改了没 `npm run build` 时，点那颗 `?` 出来的是一个没有样式的裸块）')
+assert(bundle !== '' && !bundle.includes('tools-hint-pop'),
+  '④ 🔴 产物里**没有** `tools-hint-pop` ⇒ 那个类名真的从源码里删掉并重建过'
+  + '（忘了 build 的话旧产物里这个字符串还在）')
 
 // ── 收尾 ────────────────────────────────────────────────────────────────────
 /* 🔴 **不许用 `process.exit(1)`**：stdout 是**管道**时（`checks/mutate.js` 的 `spawnSync`
@@ -2030,8 +2131,12 @@ const MUTATIONS = [
    '由**清单本身**扫出来'],
 
   // ── ⑱ 冷缓存自愈（2026-09-29 深夜，用户「依旧没有显示」第二次报障）────────────
+  /* ⚠️ 锚点必须带上 `onMounted(async () => {` 那一行：🔄 2026-10-01 起
+     `await app.loadTools()` 在文件里有**两处**（进屏那一读 + 退避阶梯回调里那一读），
+     只写这一句 ⇒ 装置当场拒（"出现了 2 次"）。**换锚不是删掉。** */
   ['T36 本屏进屏不再重读（退回"开页面时读一次就定终身"）', 'src/views/ToolsView.vue',
-   [['await app.loadTools()', 'await Promise.resolve()']],
+   [['onMounted(async () => {\n  await app.loadTools()',
+     'onMounted(async () => {\n  await Promise.resolve()']],
    '`onMounted` 里**重读**'],
 
   ['T37 bootstrap 不再委托 loadTools（读面分裂成两份）', 'src/stores/app.js',
@@ -2043,9 +2148,35 @@ const MUTATIONS = [
    '**导出**了'],
 
   ['T39 去掉那次延迟重读（冷缓存那一次的结果就再也自愈不了）', 'src/views/ToolsView.vue',
-   [['if (!hasExternal.value) reask = setTimeout(() => { app.loadTools() }, 6000)',
-     'if (false) reask = null']],
-   '再给一次机会'],
+   [['  if (!hasExternal.value) reaskLater()\n})', '  if (false) reaskLater()\n})']],
+   '退避重试'],
+
+  ['T108 退避阶梯只有一枪（stdio 现起子进程十几秒 ⇒ 这一枪必落空，用户只能刷新整页）',
+   'src/views/ToolsView.vue',
+   [['const REASK_DELAYS = [6000, 15000, 30000]', 'const REASK_DELAYS = [6000]']],
+   '退避重试'],
+
+  ['T109 阶梯不拉开（每枪 6s 连放三次 —— 形态上还是"轮询"，只是次数少）',
+   'src/views/ToolsView.vue',
+   [['const REASK_DELAYS = [6000, 15000, 30000]', 'const REASK_DELAYS = [6000, 6000, 6000]']],
+   '拉开'],
+
+  ['T110 拿到外部行也不收工（变成真轮询：真的没有外部能力的空间会一直被要）',
+   'src/views/ToolsView.vue',
+   [['    if (!hasExternal.value) reaskLater()\n  }, REASK_DELAYS[reaskIdx++])',
+     '  }, REASK_DELAYS[reaskIdx++])']],
+   '收工'],
+
+  ['T111 去掉卸载闩（回调里那次 await 醒来后，对着已拆的组件再排一枪）',
+   'src/views/ToolsView.vue',
+   [['  if (!alive || reaskIdx >= REASK_DELAYS.length) return',
+     '  if (reaskIdx >= REASK_DELAYS.length) return']],
+   '不许再排一枪'],
+
+  ['T112 卸载时只清定时器、不落闩（同上，闩那一半形同虚设）',
+   'src/views/ToolsView.vue',
+   [['alive = false; if (reask !== null)', 'if (reask !== null)']],
+   '不许再排一枪'],
 
   ['T40 离开这一屏不清定时器（对着拆掉的组件再发一次请求）', 'src/views/ToolsView.vue',
    [['clearTimeout(reask)', 'void reask']],
@@ -2182,45 +2313,66 @@ const MUTATIONS = [
      'app.toolsLoaded && app.canConfigureExternal']],
    '两处入口共用'],
 
-  // ── ㉓ 说明收进浮层（2026-09-30，用户：「我需要默认不去看」）───────────────────
-  // ⚠️ 锚点全是逐字唯一的短串：`v-if="hintOpen"` / `class="ext-sk-mask tools-hint-pop"` /
-  //    `class="tools-hint-warn"` 在本文件里各**只出现一次**（加条件后必须重跑**全部**变异
-  //    —— 宽松锚点被新增的邻居喂饱过一次，见 checks/README 与 T11 那次的教训）。
-  ['T66 浮层根丢掉 `v-if="hintOpen"`（一进屏就铺在屏幕上 ⇒ 又变回常驻一块）',
+  // ── ㉓ 说明就地展开（2026-09-30 收进浮层 → 🆕 2026-10-01 第五十一批改回就地）───────
+  // ⚠️ 锚点全是逐字唯一的短串：`<div v-if="hintOpen" class="ext-sk-note">` /
+  //    `class="tools-hint-warn"` / `@click.prevent="hintOpen = true"` 在本文件里各
+  //    **只出现一次**（加条件后必须重跑**全部**变异 —— 宽松锚点被新增的邻居喂饱过一次，
+  //    见 checks/README 与 T11 那次的教训）。
+  // 🔄 第五十一批**换意 4 条**（T68 / T70 / T72 / T74 与 T77）：浮层那套机制整个不在了，
+  //    它们守的东西换成了"就地展开"这一侧（⛔ 不是删掉 —— 回退方向照样得有人管）。
+  ['T66 说明块丢掉 `v-if="hintOpen"`（一进屏就铺在屏幕上 ⇒ 又变回常驻一块）',
    'src/views/ToolsView.vue',
-   [['<div v-if="hintOpen" class="ext-sk-mask tools-hint-pop"',
-     '<div class="ext-sk-mask tools-hint-pop"']],
-   '浮层根的门是'],
+   [['<div v-if="hintOpen" class="ext-sk-note">', '<div class="ext-sk-note">']],
+   '说明块的门是'],
 
   ['T67 `hintOpen` 初值写成 `true`（默认展开 —— 用户明确不要的那一种）',
    'src/views/ToolsView.vue',
    [['const hintOpen = ref(false)', 'const hintOpen = ref(true)']],
    '初值必须是'],
 
-  ['T68 遮罩上删掉 `@click.self`（浮层**内部**任何一次点击都冒泡上来把它关掉）',
+  ['T68 说明块外面**又套回一层 `.ext-sk-mask`**（把遮罩加回来 —— 屏上照样正常，'
+   + '说明照旧看得见，唯一能判的痕迹就是这一栏里又多了一层遮罩）',
    'src/views/ToolsView.vue',
-   [['@click.self="hintOpen = false"', '@click="hintOpen = false"']],
-   '点遮罩关闭'],
+   [['<div v-if="hintOpen" class="ext-sk-note">',
+     '<div v-if="hintOpen" class="ext-sk-note ext-sk-mask">']],
+   '再没有任何浮层'],
 
   ['T69 删掉 Esc 的成对清理（切走这一屏之后 Esc 还在被一个已经卸掉的组件监听）',
    'src/views/ToolsView.vue',
    [["onBeforeUnmount(() => window.removeEventListener('keydown', _hintEsc))", '']],
    '注册与清理成对'],
 
-  ['T70 遮罩换成自绘的 `tools-hint-shade`（红线：⛔ 别为浮层再写一套遮罩）',
+  ['T70 说明块改用 `v-show` **隐藏**（`v-if` ⇒ `v-show`）—— 屏上「只有点开才看得见」，'
+   + '但那几百字**永远留在 DOM 里**：Ctrl+F 搜得到、读屏软件读得到，等于没收起',
    'src/views/ToolsView.vue',
-   [['class="ext-sk-mask tools-hint-pop"', 'class="tools-hint-shade tools-hint-pop"']],
-   '浮层是**根节点上的'],
+   [['<div v-if="hintOpen" class="ext-sk-note">', '<div v-show="hintOpen" class="ext-sk-note">']],
+   '门是 `v-if="hintOpen"`'],
 
   ['T71 空态那一行的门去掉 `!hasExternal`（明明有外部能力也照样说"没有任何外部能力"）',
    'src/views/ToolsView.vue',
    [['v-if="canHint && !hasExternal"', 'v-if="canHint"']],
    '那一行的门是'],
 
-  ['T72 `tools-hint-pop` 这个类名落到这一栏里的元素上（浮层不再是根节点上的那块）',
+  ['T72 说明块**被搬到卡后面**去了（这一栏重新超出视口 —— 卡不再吃满，'
+   + '兜底滚动条醒来，症状正是用户上次报的"整个页面可以下拉"）',
    'src/views/ToolsView.vue',
-   [['class="tools-hint-warn"', 'class="tools-hint-warn tools-hint-pop"']],
-   '浮层（`.tools-hint-pop`）**不是**'],
+   [['      <div v-if="hintOpen" class="ext-sk-note">\n'
+     + '        外部服务由平台统一配置：先<strong>勾选启用</strong>、再给它<strong>一个启用中的能力包</strong>，缺一条这里就不会出现。\n'
+     + '        <span v-if="!hasExternal">也可能是本空间把它停用了（左栏「外部能力包」里能看见原因并勾回来），\n'
+     + '          或平台刚重启过 —— 这一屏每次进来都会重新读一次。</span>\n'
+     + '        <a href="#" @click.prevent="app.activeTab = \'ext\'">前往左侧「外部工具」</a>\n'
+     + '        <span style="color:var(--c-text-muted)">（各空间还要在空间管理里单独开通）</span>\n'
+     + '      </div>\n', ''],
+    ['      </div>\n\n    </div>\n\n    <!-- ── 右栏：常驻详情',
+     '      </div>\n'
+     + '      <div v-if="hintOpen" class="ext-sk-note">\n'
+     + '        外部服务由平台统一配置：先<strong>勾选启用</strong>、再给它<strong>一个启用中的能力包</strong>，缺一条这里就不会出现。\n'
+     + '        <span v-if="!hasExternal">也可能是本空间把它停用了（左栏「外部能力包」里能看见原因并勾回来），\n'
+     + '          或平台刚重启过 —— 这一屏每次进来都会重新读一次。</span>\n'
+     + '        <a href="#" @click.prevent="app.activeTab = \'ext\'">前往左侧「外部工具」</a>\n'
+     + '        <span style="color:var(--c-text-muted)">（各空间还要在空间管理里单独开通）</span>\n'
+     + '      </div>\n\n    </div>\n\n    <!-- ── 右栏：常驻详情']],
+   '紧跟在 `<h2>` 之后'],
 
   ['T73 `?` 从 `<h2>` 里搬出来（这一栏就又多一个子元素 —— 上一批刚修掉的那种）',
    'src/views/ToolsView.vue',
@@ -2228,10 +2380,11 @@ const MUTATIONS = [
     ['?</button></h2>', '?</button>']],
    '就长在 `<h2>` **里面**'],
 
-  ['T74 头部那颗 ✕ 不再关浮层（只留"点遮罩"一条路 —— 不知道能点遮罩的人就只剩 Esc）',
+  ['T74 空态那句「为什么？」**也改成 toggle**（`= true` ⇒ `= !hintOpen`）—— 从"一个外部'
+   + '能力都没有"点进来的人要的是看到说明，再点一次把它关掉是反直觉的',
    'src/views/ToolsView.vue',
-   [['@click="hintOpen = false" title="关闭"', 'title="关闭"']],
-   '头部那颗'],
+   [['@click.prevent="hintOpen = true"', '@click.prevent="hintOpen = !hintOpen"']],
+   '**只开不关**'],
 
   ['T75 `?` 的门换成 `app.canConfigureExternal`（不再走那份具名的 `canHint`）',
    'src/views/ToolsView.vue',
@@ -2245,21 +2398,36 @@ const MUTATIONS = [
      '<button v-if="canHint" class="tools-hint-btn"']],
    '`?` 是 `<button type="button" v-if="canHint">`'],
 
-  ['T77 浮层内层自绘一个 `.tools-hint-modal`（同一个形状两处维护）',
-   'src/views/ToolsView.vue',
-   [['<div class="ext-sk-modal" style="width:min(620px,100%)">',
-     '<div class="tools-hint-modal" style="width:min(620px,100%)">']],
-   '浮层内层是**既有的**'],
+  ['T77 给 `.ext-sk-note` 补一个 `position:absolute`（它就变回"会被 `.tools-main` 这个'
+   + '滚动容器裁掉 / 跟着列表滚走"的浮层 —— 当初选遮罩弹窗的②号理由就是这个）',
+   '../src/octoever/static/css/agent.css',
+   [['.ext-sk-note{margin:6px 0 8px;', '.ext-sk-note{position:absolute;margin:6px 0 8px;']],
+   '没有 `position`'],
 
   ['T78 那句「没有任何外部能力」又被抄回浮层正文（同一句话两处维护，改一次必漏一处）',
    'src/views/ToolsView.vue',
    [['外部服务由平台统一配置：', '这一屏现在没有任何外部能力。外部服务由平台统一配置：']],
    '这句**只出现一次**'],
 
-  ['T79 浮层里那条下一跳丢掉 `v-if="!hasExternal"`（有外部能力时也说"包被停用了"）',
+  ['T79 说明块里那条下一跳丢掉 `v-if="!hasExternal"`（有外部能力时也说"包被停用了"）',
    'src/views/ToolsView.vue',
    [['<span v-if="!hasExternal">也可能是本空间把它停用了', '<span>也可能是本空间把它停用了']],
    '带同一道门'],
+
+  ['T113 删掉 `.ext-sk-note` 的 `flex:none`（矮屏下这一节被 flex 压扁、文字叠在一起，'
+   + '而宽屏与构建全绿 —— 卡是这一栏唯一可伸缩的那一节）',
+   '../src/octoever/static/css/agent.css',
+   [['border-radius:var(--radius-xs);flex:none}', 'border-radius:var(--radius-xs)}']],
+   '都带 `flex:none`'],
+
+  /* 🆕 2026-10-01：给 ㉓ 那条**新加的阳性断言**配对 —— 这一屏的说明文案此前只有
+     T72（判"有没有被搬走"）这类**负断言**，句子里的准入条件改了**没有任何判据会红**。 */
+  ['T114 🔴 说明块里那件准入条件被**说少了一件**（`一个启用中的能力包` ⇒ `一个能力包`）'
+   + '—— 管理员照这一行把「启用」点完，模型那边照样是空的，而屏上一切看着都对',
+   'src/views/ToolsView.vue',
+   [['、再给它<strong>一个启用中的能力包</strong>，缺一条这里就不会出现。',
+     '、再给它<strong>一个能力包</strong>，缺一条这里就不会出现。']],
+   '说明块把**两件事**都说全了'],
 
   // ── ㉔ 换页（2026-09-30）─────────────────────────────────────────────────────
   // ⚠️ T80~T89 十条对第十二批那十条断言，一条一坑。锚点全是**逐字唯一**的短串

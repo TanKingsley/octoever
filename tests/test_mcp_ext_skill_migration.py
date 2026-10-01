@@ -107,7 +107,9 @@ def test_only_enabled_tools_are_synthesized(store):
     （工具行写着未启用，能力包行写着启用）。
     """
     store[0](_old({"q": _OK, "r": {"enabled": False, "data_egress": "none"},
-                   "s": {"enabled": True}}))          # s 没表态数据出境口径
+                   # 🔴 `s` **缺 `data_egress`** 而照样进名单 —— 2026-10-01 起口径
+                   # 不再是准入条件（合成只看 `enabled`），这半句是那条口径的正身。
+                   "s": {"enabled": True}}))
     assert [sk["id"] for sk in _server()["skills"]] == ["q", "s"]
 
 

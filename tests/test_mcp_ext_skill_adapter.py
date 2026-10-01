@@ -11,8 +11,10 @@
 
 本文件守的是**装配条件**（"什么情况下不挂"），安全属性优先：
 
-· **六道闸门**：平台 `enabled` + 服务 `enabled` + 空间总开关 + 空间逐包**停用表**
-  + 工具 `enabled` + `data_egress` 已表态 —— 本文件补的是**第四道**（空间逐包）；
+· **五道闸门**：平台 `enabled` + 服务 `enabled` + 空间总开关 + 空间逐包**停用表**
+  + 工具 `enabled` —— 本文件补的是**第四道**（空间逐包）。
+  🔄 2026-10-01：原来还有第六道 `data_egress` 已表态，已随口径反转退役
+  （见 `loader._tool_blockers` 的墓志）；
 · **孤儿**（包指向的远端工具没了）⇒ 不挂，且**不影响同一台服务上的其它包**；
 · **一个包配坏了只少这一个工具** —— 不是让整个空间的全部外部工具下线。
 
@@ -225,17 +227,25 @@ def test_pack_own_switch(wired):
 # ═══════════════════════════════════════════════════════════
 
 def test_skill_does_not_bypass_tool_level_consent(wired):
-    """🔴 封了包 ≠ 可以装配：工具级的「勾了启用 + 表了数据出境口径」仍然逐条要过。
+    """🔴 封了包 ≠ 可以装配：工具级的**勾了启用**仍然逐条要过。
 
     为什么值得一条用例：能力包看起来是"更高层、更具体"的配置，很自然会被当成
     **替代**工具行那一堆开关（设计稿 §3.1 初稿就是这么想的 —— 见 M1 的教训：
     "更高层"的配置一旦能让底层那道安全声明消失，它就是一条 fail-open 通道）。
-    变异：把 `tcfg.get("data_egress") in DATA_EGRESS` 从 `_tool_eligible` 摘掉 ⇒ 红。
+
+    🔄 **2026-10-01 口径反转后本条的夹具翻了个面**：前身用的是"勾了启用但没表态出境"
+    （靠 `data_egress` 那道闸门打红）—— 那一支已退役，用它就恒绿了。
+    ⇒ 现在改用 `enabled: False` 来证**同一个性质**：包封上了，工具级不点头**照样装不上**。
+    ⛔ 别因为"出境那条没了"就把这条用例删掉 —— 它守的是"**包不是后门**"，
+    这道性质与是哪一条工具级判据无关。
+
+    变异：把 `_tool_blockers` 里 `if tcfg.get("enabled") is not True` 那一支摘掉 ⇒ 红
+    （`tests/test_mcp_ext_catalog.py` 的 B6 就是这条）。
     """
-    wired([_server(tools={"q": {"enabled": True}},            # 没表数据出境口径
+    wired([_server(tools={"q": {"enabled": False}},           # 工具级没点头
                    skills=[_pack("a", tool="q")])])
     _seed("srv", [_tool("q")])
-    assert _names() == [], "工具级没表态数据出境口径，封了包却装上了"
+    assert _names() == [], "工具级没勾启用，封了包却装上了"
 
 
 def test_skill_on_a_tool_with_no_platform_entry_is_dropped(wired):

@@ -31,10 +31,19 @@
 3. **写侧空值保留。** 前端 `GET` 拿到的是掩码，若它把掩码或空串原样 `PUT` 回来，
    必须**保留原值**，而不是把凭据冲成 `********`。见 `merge_headers`。
 
-另：**工具级的“显式同意”是 fail-closed 的** —— 装配一个工具要求
-`tools[名].enabled is True` **且** `data_egress` 已显式写成 `none`/`business`
-（**没有默认值**：不表态就不装配）。理由见设计稿 §5.5：我们在运行时**无法判定**
-模型会往参数里塞什么，"这个工具会收到业务数据"只能由管理员逐工具声明。
+另：**工具级的“显式同意”只剩一条** —— 装配一个工具要求 `tools[名].enabled is True`。
+
+🔄 **2026-10-01 口径反转（用户拍板）**：`data_egress` **退出准入层**，降级成一句**声明**。
+缺键（或写了个不认得的档）⇒ 记为 `business`（含业务数据），**照常装配**。
+- 原文（保留，供对照）：「装配一个工具要求 `enabled is True` **且** `data_egress` 已显式
+  写成 `none`/`business`（**没有默认值**：不表态就不装配）」。
+- 反转的理由：落地的形状里 `none` 与 `business` **都放行**（`_tool_blockers` 只判成员资格），
+  所以那道闸门**拦不住任何东西**，唯一的效力是逼管理员逐工具点一下下拉。
+  ⇒ 一份只强制"点一下"的摩擦，不值得为它留一档"未表态"。
+- ⛔ **别再把它加回准入层**：加回来 = 存量里所有"勾了启用、从没表态过"的裸工具
+  一夜之间全部不装配，而屏上只会多一行"未声明数据出境口径"。
+- 原设计稿 §5.5 的关切（运行时无法判定模型会往参数里塞什么）**依然成立**，只是结论变了：
+  与其要求逐个表态（而两个值都放行 ⇒ 表态不影响结果），不如把默认值定在**更保守**的那一档。
 """
 
 from __future__ import annotations
@@ -72,7 +81,9 @@ _URL_SCHEMES = ("http://", "https://")
 #: 头名的合法字符（RFC 7230 token）。值另判：拒 CR/LF（防头注入）。
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+\-.^_`|~]{1,64}$")
 _HEADER_VALUE_MAX = 4096
-#: 管理员可以声明的工具数据出境口径。**没有默认值** —— 不表态就不装配（见模块 docstring）。
+#: 管理员可以声明的工具数据出境口径（**一句声明**）。
+#: 🔄 2026-10-01：**缺键 ⇒ `business`**（`_norm_tool` 落地），**不再影响装配**（见模块 docstring）。
+#: ⚠️ 本元组今天只剩两个用途：`_norm_tool` 判"这个档认不认得"、`validate` 挡**写侧**非法值。
 DATA_EGRESS = ("none", "business")
 _MASK = "********"
 
@@ -145,13 +156,31 @@ def _as_str_list(raw) -> list[str]:
 
 
 def _norm_tool(raw) -> dict:
-    """归一一个工具条目。**缺 `data_egress` 就保持缺失**（装配侧据此判「未表态」）。"""
+    """归一一个工具条目。
+
+    🔄 **2026-10-01 口径反转（用户拍板）**：`data_egress` **不再是准入条件** —— 缺键
+    （或写了个不认得的档）⇒ **记为 `business`（含业务数据）**，照常装配。原口径见
+    `loader._tool_blockers` 的墓志。
+
+    🔴 **为什么默认取 `business` 而不是 `none`**：旧口径那条理由（「前端 ⛔ 不许兜
+    `|| 'none'`，那等于**替管理员做了"不含业务数据"的声明**」）**仍然成立** ——
+    只是结论反过来了：既然必须兜一个，就兜**更保守**的那一档（宁可多声明一层，
+    也不少声明一层）。⛔ 别改成 `|| "none"`。
+
+    ⚠️ 这一处是**形状产地**（`_norm_server:459` 读、`save_config:956` 写、`config_for_api`
+    回显、导出文档全走它）⇒ GET 看到的、库里存的、导出文件里的必须**同一个形状**，
+    否则「界面显示未表态、导出文件里没这个键、下次导入各自再猜一遍」。
+    ⛔ 但它**不是闸门**：`external_specs` 可能吃到**未经本函数的原始 dict**
+    （见 `skills_of` 的 docstring）⇒ 装配判定仍必须由 `loader._tool_blockers` 自己扛。
+    """
     if not isinstance(raw, dict):
         raw = {}
     out: dict = {"enabled": raw.get("enabled") is True}
     egress = raw.get("data_egress")
     if isinstance(egress, str) and egress.strip().lower() in DATA_EGRESS:
         out["data_egress"] = egress.strip().lower()
+    else:
+        out["data_egress"] = "business"      # 🔄 缺键 / 不认得 ⇒ 含业务数据
     out["url_fields"] = _as_str_list(raw.get("url_fields"))
     return out
 
@@ -294,8 +323,8 @@ def _skills_from_tools(tools) -> list[dict]:
 
     只合成 `enabled is True` 的项：⑤ 里没勾启用的工具本来就不装配，
     在这里也**不该**冒出一个"启用的"能力包来（界面会骗人）。
-    ⚠️ 不在这里判 `data_egress` —— 那是**准入层**的活（装配时 `_tool_eligible`），
-    在这里判会让同一个判据出现两份。
+    ⚠️ 不在这里判 `data_egress` —— 🔄 2026-10-01 起它**不是准入条件**（只是一句声明），
+    合成只看 `enabled`；即便它还是闸门，也不该在这里判（会让同一份判据出现两处）。
 
     🔴 `rules` **产出空的** —— URL 声明留在工具级 `url_fields`（M1）。
     因此这里**不存在**"空的 `hosts` 该算什么"这个问题（D6 无条件成立）。
