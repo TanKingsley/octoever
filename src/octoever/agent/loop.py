@@ -1394,6 +1394,37 @@ async def _suspend_for_await(store, task_id: str, specs: list[ToolSpec],
 #  主循环
 # ═══════════════════════════════════════════════════════════
 
+def _effective_budget(tenant_id: str) -> tuple[int, float]:
+    """这一轮真正要用的 **(轮次上限, 整轮总预算秒)**：空间配置优先 → 回落平台设置。
+
+    🔴 以前这里直接是 `max(1, int(settings.agent_max_iters))` /
+    `float(settings.agent_total_timeout)` 两行 —— 改预算只能改 `.env` 再重启
+    （平台化路线图 §1.3 那格「不可治理」）。现在租户值由 `PUT /agent/config`
+    写进 `Tenant.config["agent_config"]`，**当场生效**，不必重启。
+
+    ⚠️ **fail-open**：读配置的任何异常（库抖动 / 列缺失）都回落平台设置。
+    读不到预算**不该**让整轮问答起不来 —— 与 `context_turns` 的读面同一条纪律。
+
+    ⚠️ 取回的值已经在 `agent_config_store` 里归一化过（越界 / 畸形 ⇒ `None`，
+    于是落进这里的回落分支），⛔ **别在这里再夹一次**：夹取会把库里躺着的 `500`
+    变成一个看着正常的 `8`，用户以为设了 500、实际跑 8，两边数字都对不上还没有痕迹。
+
+    ⚠️ 这是**一次库查询**，只在本函数开头调一次（⛔ 别放进每轮的循环里）。
+    """
+    try:
+        from ..utils.agent_config_store import get_agent_config_store
+
+        iters, budget = get_agent_config_store().budgets(tenant_id)
+    except Exception:
+        # 读不到就当没配过（下面回落平台设置）—— 这是**降级**不是失败，别往上抛。
+        logger.warning("读取空间预算失败，回落平台设置", exc_info=True)
+        iters, budget = None, None
+    max_iters = int(iters) if iters is not None else max(1, int(settings.agent_max_iters))
+    total_timeout = (float(budget) if budget is not None
+                     else float(settings.agent_total_timeout))
+    return max_iters, total_timeout
+
+
 async def run_agent(question: str, ctx: ToolCtx, *,
                     history: list[tuple[str, str]] | None = None,
                     on_event: Callable[[dict], None] | None = None,
@@ -1601,8 +1632,9 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     # ⚠️ 这个事实**查不到历史**：`agent_tasks.await_kind` 恢复即清空（`task_store.py:364`）
     # ⇒ 终局那一刻库里读不出来，只能由这里当场传（见 `notifier.TaskNotice.awaited`）。
     awaited = isinstance(await_outcome, dict)
-    max_iters = max(1, int(settings.agent_max_iters))
-    total_timeout = float(settings.agent_total_timeout)
+    # 🔴 两个预算**空间配置优先 → 回落平台设置**（2026-10-02 起可配，改完不用重启）。
+    # 见 `_effective_budget`：范围与耦合在写面就拦过了，这里拿到的一定是自洽的一对。
+    max_iters, total_timeout = _effective_budget(ctx.tenant_id)
     # `full` = 本轮全文（超时交出用）；`tbuf`/`rbuf` = 尚未发射的正文/思考增量
     # （各自攒够 `_DELTA_FLUSH` 就一起发，见 `_mk_delta_cb`）；
     # `cur` = **这个缓冲区属于哪一轮**（每轮开头写，见那处的注释）。

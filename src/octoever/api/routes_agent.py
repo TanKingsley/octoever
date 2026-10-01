@@ -401,7 +401,16 @@ async def get_agent_config(request: Request):
       `context_turns_is_default` 布尔。理由见下面那段（两份默认值会漂移）。
       `context_turns_min` / `context_turns_max` 同理下发 —— 前端的滑块上下界
       **不从后端取就会写死**，而后端改范围时前端会继续夹在旧范围上。
-    - 🆕 `total_timeout_s` = **一轮对话的服务端总预算**（秒，`settings.agent_total_timeout`）。
+    - 🆕 `total_timeout_s` = **一轮对话的服务端总预算**（秒）。
+      🔴 2026-10-02 起它**不再是平台设置本身**，而是**本空间生效的那个值**
+      （本空间配过就用它，没配过回落 `settings.agent_total_timeout`）—— 因为服务端
+      真正执行的就是这个值（`agent/loop.py::_effective_budget` 按租户取）。
+      ⛔ 回吐平台值会让页脚那句承诺与实际执行对不上，而那正是这一条要修的毛病。
+      🆕 同批补上两个预算的**可配**读面：`max_iters` / `max_iters_is_default` /
+      `max_iters_min` / `max_iters_max`，以及 `total_timeout_s_is_default` /
+      `total_timeout_s_min` / `total_timeout_s_max`（口径与 `context_turns` 那四件套
+      **逐字相同**：没配过的空间回**平台默认值**而不是 `null`，另给一个布尔说明
+      这是不是默认 —— 前端滑块只能表示一个数，回 `null` 它就得自己决定显示什么）。
       还是同一条理由，但这一处是**已经踩过**的那个：工作台页脚曾经写死
       「最多 5 分钟」，而服务端当时是 240s ⇒ 那个数字**从来就不是真的**，
       用户看着它以为"整个流程有五分钟"，实际 4 分钟就降级了，而且他无从判断该信哪个。
@@ -427,7 +436,10 @@ async def get_agent_config(request: Request):
     """
     tenant_id = get_tenant(request)
     from ..config import settings
-    from ..utils.agent_config_store import MAX_CONTEXT_TURNS, MAX_KB_IDS, MIN_CONTEXT_TURNS
+    from ..utils.agent_config_store import (
+        MAX_AGENT_ITERS, MAX_CONTEXT_TURNS, MAX_KB_IDS, MAX_TOTAL_TIMEOUT_S,
+        MIN_AGENT_ITERS, MIN_CONTEXT_TURNS, MIN_TOTAL_TIMEOUT_S,
+    )
     from ..utils.doc_store import owned_kb_ids
 
     # 🔴 直接调 `mcp_ext_disabled_skills` 就**已经是"同一次读"** ——
@@ -442,6 +454,9 @@ async def get_agent_config(request: Request):
     # 记忆轮数：`None` = 本空间没配过 ⇒ 回吐**平台默认值**（而不是 `null`），
     # 并另给一个布尔说明这是不是默认。
     turns = _agent_cfg_store().context_turns(tenant_id)
+    # 🆕 两个预算：同款口径（`None` = 没配过 ⇒ 回吐平台默认值 + `_is_default` 布尔）。
+    # ⚠️ **一次读出来**（`budgets` 一次库查询给两个值）—— 它们是一笔账，见 store 那处。
+    iters, budget = _agent_cfg_store().budgets(tenant_id)
     return {
         "kb_ids": owned_kb_ids(tenant_id, raw),
         "kb_max": MAX_KB_IDS,
@@ -459,13 +474,24 @@ async def get_agent_config(request: Request):
         # 但这一处那个写死的值（「最多 5 分钟」）已经骗过用户一次，见 docstring 那条。
         # ⚠️ 取的是 `settings` 的**实时值**（不缓存）：运维改完重启界面跟着变，
         # 这正是下发它的全部意义 —— 缓存的话只是把"写死"从前端搬到了这里。
-        "total_timeout_s": float(settings.agent_total_timeout),
+        # 🔴 2026-10-02：回吐的是**本空间生效值**（配过就用租户的）——
+        # 服务端真正执行的就是这个值（见 docstring 那条）。
+        "total_timeout_s": budget if budget is not None else float(settings.agent_total_timeout),
+        "total_timeout_s_is_default": budget is None,
+        "total_timeout_s_min": MIN_TOTAL_TIMEOUT_S,
+        "total_timeout_s_max": MAX_TOTAL_TIMEOUT_S,
+        # 🆕 轮次上限。**以前连读面都没有**（前端只能显示"不知道"）——
+        # 现在它可配了，读面必须一起给，否则"改完界面不跟着变"。
+        "max_iters": iters if iters is not None else int(settings.agent_max_iters),
+        "max_iters_is_default": iters is None,
+        "max_iters_min": MIN_AGENT_ITERS,
+        "max_iters_max": MAX_AGENT_ITERS,
     }
 
 
 @router.put("/config", dependencies=_GATE)
 async def put_agent_config(req: AgentConfigRequest, request: Request):
-    """工作台左栏的**写面**（B8：`admin`+）。一个面板一次保存**三组**，**只在带了才写**。
+    """工作台左栏的**写面**（B8：`admin`+）。一个面板一次保存**各组**，**只在带了才写**。
 
     ## 🔴 与 `/admin/tenants/{id}` 是两个面改同一列 —— 有意为之，别合并
 
@@ -474,7 +500,7 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
     | `PUT /admin/tenants/{id}` | **超管** | 跨空间，`mcp_ext` **全量**（`enabled` + **两张**停用表） |
     | `PUT /agent/config`（本端点） | **空间管理员** | 只在自己空间里，**两张停用表 + 知识库**，⛔ 碰不到 `enabled` |
 
-    三组写的是**同一列**（`tenants.mcp_ext` / `tenants.config.agent_config`），
+    各组写的是**同一列**（`tenants.mcp_ext` / `tenants.config.agent_config`），
     与超管那个面互为镜像 —— 用户在设计稿里已认可（§10.3）。方向上也安全：
     停用表是**运营裁剪**，空间管理员只能在自己的空间上做减法，**构不成越权**
     （他改不动 `enabled`，那是"数据能不能出平台"，只有超管能碰）。
@@ -518,10 +544,10 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
     由 `utils/tenant_store.py::update` 的合并语义兜住 ——
     ⛔ 别为了"一次写全"把两个数组合并成一个（那里有明文告诫）。
 
-    ## 三组**要么都写、要么都不写**（校验全部前置）
+    ## 各分组**要么都写、要么都不写**（校验全部前置）
 
-    前端把三组合在**一个** PUT 里（左栏一次保存）。所以这里先把三组都验完，
-    再依次落库 —— 一组非法 ⇒ 另两组也**不写**，整体 400。
+    前端把各组拼在**一个** PUT 里（左栏一次保存）。所以这里先把各组都验完，
+    再依次落库 —— 一组非法 ⇒ 其余组也**不写**，整体 400。
 
     🔴 刻意**不做**"一组非法、另一组照写"：那会留下半成功状态（工具那半边真生效了，
     而前端收到 400 去回读服务端 ⇒ 界面显示"自动保存失败"、改动却生效了一半），
@@ -535,18 +561,20 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
     tenant_id = get_tenant(request)
 
     if all(getattr(req, f) is None
-           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns")):
+           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns",
+                     "max_iters", "total_timeout_s")):
         # 🔴 空请求**报错而不是"什么也不做"**：`PUT` 一个什么都没带的 body 意味着
         # 调用方以为自己在保存，而实际上什么都没发生 —— 静默 200 会让这类
         # 前端 bug（漏传字段）表现得像"保存成功但没生效"。
-        # ⚠️ 判据写成**遍历四个字段名**而不是 `a is None and b is None and c is None`：
+        # ⚠️ 判据写成**遍历字段名**而不是 `a is None and b is None and ...`：
         # 形状不用随字段数变，但**新字段名必须加进这个元组** —— 漏加的症状是
         # **整个新组不可用**（只带它 ⇒ 400），而既有用例全绿。
         raise HTTPException(
             status_code=400,
-            detail="至少要带 disabled_tools、disabled_skills、kb_ids 或 context_turns 之一")
+            detail="至少要带 disabled_tools、disabled_skills、kb_ids、context_turns、"
+                   "max_iters 或 total_timeout_s 之一")
 
-    # ══ ① 先把**三组都验完**，再动库 ══════════════════════════════════════
+    # ══ ① 先把**各组都验完**，再动库 ══════════════════════════════════════
     # 🔴 顺序是**有意的**，别把校验挪回各分支里：那样工具停用表会先落库，
     # 之后知识库那组 400 ⇒ 留下一个**半成功**状态 —— 前端收到失败、去回读服务端，
     # 于是界面显示"自动保存失败"但工具那半边**确实生效了**。用户无法解释。
@@ -554,6 +582,8 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
     skill_keys: list[str] | None = None
     to_save: list[str] | None = None
     turns: int | None = None
+    iters: int | None = None
+    budget: float | None = None
 
     if req.disabled_tools is not None:
         # 形状校验**复用超管那个写面的实现**（裸名、显式拒 `/`、去重 + 排序）。
@@ -614,11 +644,50 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
                 detail=f"记忆轮数必须在 {MIN_CONTEXT_TURNS}~{MAX_CONTEXT_TURNS} 之间")
         turns = int(req.context_turns)
 
+    if req.max_iters is not None or req.total_timeout_s is not None:
+        # pydantic 的 `ge/le` 已经在协议层拦过一次；这里是**第二道**，
+        # 防的是绕过协议层的调用方（内部直调 / 将来某个不走 pydantic 的入口）。
+        # ⚠️ 与 `kb_ids` / `context_turns` 那两条**逐字同源**（范围常量取自 store）——
+        # 三处（协议层 / 这里 / 前端滑块）同一条口径，改一处要一起改。
+        from ..config import settings
+        from ..utils.agent_config_store import (
+            MAX_AGENT_ITERS, MAX_TOTAL_TIMEOUT_S, MIN_AGENT_ITERS,
+            MIN_TOTAL_TIMEOUT_S, budget_mismatch,
+        )
+
+        if req.max_iters is not None and not (
+                MIN_AGENT_ITERS <= req.max_iters <= MAX_AGENT_ITERS):
+            raise HTTPException(
+                status_code=400,
+                detail=f"轮次上限必须在 {MIN_AGENT_ITERS}~{MAX_AGENT_ITERS} 之间")
+        if req.total_timeout_s is not None and not (
+                MIN_TOTAL_TIMEOUT_S <= req.total_timeout_s <= MAX_TOTAL_TIMEOUT_S):
+            raise HTTPException(
+                status_code=400,
+                detail=f"整轮预算必须在 {MIN_TOTAL_TIMEOUT_S:g}~{MAX_TOTAL_TIMEOUT_S:g} 秒之间")
+        iters = int(req.max_iters) if req.max_iters is not None else None
+        budget = float(req.total_timeout_s) if req.total_timeout_s is not None else None
+
+        # 🔴 **耦合校验看的是「生效的那一对」，不是请求里出现的那半对。**
+        # 只改其中一半时，另一半在库里（或平台默认值上）—— 只拿请求体里那两个值
+        # 去算，会在"只把预算调小"时**看不见**库里那个大轮次，于是这次改动被放行，
+        # 而跑起来的终局从「轮次用尽」变成「整轮超时」。
+        cur_iters, cur_budget = _agent_cfg_store().budgets(tenant_id)
+        eff_iters = (iters if iters is not None
+                     else (cur_iters if cur_iters is not None
+                           else int(settings.agent_max_iters)))
+        eff_budget = (budget if budget is not None
+                      else (cur_budget if cur_budget is not None
+                            else float(settings.agent_total_timeout)))
+        mismatch = budget_mismatch(eff_iters, eff_budget)
+        if mismatch:
+            raise HTTPException(status_code=400, detail=mismatch)
+
     # ── 内容 CAS：这两张停用表在编辑期间被别人改过 ⇒ 409，不静默覆盖 ──
     # 🔴 这是本端点 docstring 里那句「谁最后保存谁赢」的收敛：面板挂载时回读一份草稿，
     # 用户在面板上点勾选的每一发都是**整表替换** ⇒ 期间别处（超管门户 / 另一个标签页）
     # 的改动会被无声盖掉。基线只覆盖**本次真会写**的那两张表。
-    # ⚠️ 判定放在**三组都验完之后**（同 400 的顺序理由：可自己改的先说）。
+    # ⚠️ 判定放在**各组都验完之后**（同 400 的顺序理由：可自己改的先说）。
     if req.disabled_tools is not None or req.disabled_skills is not None:
         from ..utils.tenant_mcp_ext import stop_table_conflict
 
@@ -626,7 +695,7 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
         if reason:
             raise HTTPException(status_code=409, detail=reason)
 
-    # ══ ② 三组都合法，这才开始写 ══════════════════════════════════════════
+    # ══ ② 各组都合法，这才开始写 ══════════════════════════════════════════
     out: dict = {}
 
     if names is not None or skill_keys is not None:
@@ -669,6 +738,23 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
             raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
         out["context_turns"] = saved_turns
 
+    if iters is not None or budget is not None:
+        # 🔴 **两个键一次写**（`set_budgets` 一次读-改-写）—— 拆成两次 setter 的话，
+        # 后写的那次会拿它读到的旧块覆盖刚写的那半，表现为"同时改两个只生效一个"。
+        # 理由在 `AgentConfigStore::set_budgets` 的 docstring 里。
+        pair = _agent_cfg_store().set_budgets(
+            tenant_id, max_iters=iters, total_timeout_s=budget)
+        if pair is None:
+            raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
+        # ⚠️ 回吐**这次写进去的值**，不是 `pair` 里读回来的那两个 —— 与 `kb_ids`
+        # 那条"回吐落库后的值"**不矛盾**：`kb_ids` 要回吐是因为落盘会去重 / 保序
+        # （写进去的 ≠ 存下来的），而这两个是**标量**，`int()` / `float()` 之后
+        # 原样往返。`pair` 那半是给"只写了一个"时要看另一半的人准备的，这里不用。
+        if iters is not None:
+            out["max_iters"] = iters
+        if budget is not None:
+            out["total_timeout_s"] = budget
+
     from ..utils.audit_log import audit
 
     # 🔴 审计里数的是**停用表长度**，与超管那条同口径（`admin/tenant_routes.py`）。
@@ -688,6 +774,11 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
         # 判的是键在不在，不是值真不真）—— 若写成 `if out.get("context_turns")`，
         # "把记忆关掉"这个**最该留痕**的操作会不进审计。
         bits.append(f"记忆轮数={out['context_turns']}")
+    if "max_iters" in out:
+        bits.append(f"轮次上限={out['max_iters']}")
+    if "total_timeout_s" in out:
+        # ⚠️ `:g` 去掉 `300.0` 那个没意义的小数尾巴（审计是给人读的）。
+        bits.append(f"整轮预算={out['total_timeout_s']:g}s")
     audit(username, "修改智能调度配置",
           f"空间={tenant_id} {'、'.join(bits) or '无变化'}",
           request.client.host if request.client else "")

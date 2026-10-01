@@ -141,8 +141,10 @@ let SFC_SRC = ''
   //    那时下面那条"外部能力包在内部能力包之上"是**恒绿**的假断言。
   // ⚠️ 2026-09-28：6 → **5**。「环境变量」组已整格删除（`docs/agent-workbench-design.md` §4.5，
   //    2026-09-26），组数 6→5 是**合法权益变更**，不是回归。
+  // ⚠️ 2026-10-02：5 → **6**。新增「预算」组（平台化路线图 阶段 1 · 批 1：两个预算
+  //    `agent_max_iters` / `agent_total_timeout` 上前端可配）。同样是**合法权益变更**。
   //    🔴 改这个数**必须重跑本文件的变异 M2/M3**（两者都直接钉这条断言）。
-  assert(grps.length === 5, `① cfg-grp 组数 = 5（实际 ${grps.length}：${grps.join(' / ')}）`)
+  assert(grps.length === 6, `① cfg-grp 组数 = 6（实际 ${grps.length}：${grps.join(' / ')}）`)
   const iExt = grps.findIndex(g => g.includes('外部能力包'))
   const iSkill = grps.findIndex(g => g.startsWith('内部能力包'))
   assert(iExt >= 0, `① 有「外部能力包」组（实际：${grps.join(' / ')}）`)
@@ -198,22 +200,22 @@ let SFC_SRC = ''
   // 🔴 **默认收起**（2026-10-01）：`open` 是**静态属性**（prop type 6）⇒ 判的是
   // 「这个属性在不在」，⛔ 不是它的值 —— `open="false"` 在 HTML 里**照样展开**，
   // 而那种写法在这条断言下会绿（"看着像关掉了、其实没有"，正是本仓最贵的一类假绿）。
-  // 🆕 用户同批又补了两组（「还有提示词和记忆设置都默认折叠吧」）⇒ 五组里**只剩**
+  // 🆕 用户同批又补了两组（「还有提示词和记忆设置都默认折叠吧」）⇒ 六组里**只剩**
   //    「外部能力包 / 知识库」两组默认摊开：那两组是"进来就要动手选"的，
-  //    另外三组是"看一眼参数、偶尔改一次"，摊开会把要动的两组挤出视口。
+  //    另外四组是"看一眼参数、偶尔改一次"，摊开会把要动的两组挤出视口。
   // ⚠️ 判据写成**一张表 + 报出"实际还开着的那几组"**，⛔ 不拆成三条并列断言：
   //    并列写的话每条都要配自己的变异，而它们打的是同一段代码。
-  //    下面 M2c / M2d **各钉不同的一组**（内部能力包 / 提示词），证明这条判据
-  //    不是只在某一组上有效（⚠️「记忆设置」没有专属变异，由同一条判据覆盖）。
+  //    下面 M2c / M2d / M2e **各钉不同的一组**（内部能力包 / 提示词 / 预算），
+  //    证明这条判据不是只在某一组上有效（⚠️「记忆设置」没有专属变异，由同一条判据覆盖）。
   // ⚠️ 组名缺失（改名 / 整组被删）也计入"还开着"—— 取不到 = 这条判据对它失效，
   //    而那正是要拦住的状态，⛔ 别把 `!d` 当成"跳过"。
-  const FOLDED = ['提示词', '内部能力包', '记忆设置']
+  const FOLDED = ['提示词', '内部能力包', '记忆设置', '预算']
   const stillOpen = FOLDED.filter(nm => {
     const d = detailsBySummary(ast, nm)
     return !d || (d.props || []).some(p => p.type === 6 && p.name === 'open')
   })
   assert(stillOpen.length === 0,
-    `③ 🔴 这三组默认**收起**（${FOLDED.join(' / ')}）—— 实际还开着：${stillOpen.join(' / ') || '(无)'}`)
+    `③ 🔴 这几组默认**收起**（${FOLDED.join(' / ')}）—— 实际还开着：${stillOpen.join(' / ') || '(无)'}`)
 
   // ══ ③b 标题行的说明图标（2026-10-01）════════════════════════════════════════
   // 用户：「有部分里面有提示信息，如**提示词与知识库下方**，这种就放在**对应标题列的右侧**，
@@ -457,7 +459,7 @@ const MUTATIONS = [
 
   ["M2 把新组整块删掉（组数变 4）", "src/components/AgentConfigPanel.vue", [
     ["      <!-- ══ 分组 2b · 外部能力包 ═════════════════════════════════════════\n           🔴 **不是**「内部能力包」组的一部分（B3：内置工具）—— 所以另起一组，\n           ⛔ 别往下一组（「内部能力包」）里塞。\n           🆕 **2026-09-29 位置变了，编号没变**：用户拍板「在对话中是否启用」该在这里选，\n           于是本组从第 3 位**上提到第 2 位**（提示词之后、内部能力包之前）。编号仍叫 2b ——\n           它是设计稿的历史编号，⛔ 别为对齐位置去改它（改了会撞下面那句\"不对应 PRD 编号\"）。\n           它也不是「可用能力 / 外部工具」那两屏的副本：那两屏是**平台侧**的建/编面（超管），\n           本组只做**本空间粒度的停用/恢复**（减法）。\n           🔴 **「可用能力」屏已回归只读**（2026-09-29 同一批）：那屏的开关已全部撤掉，\n           ⇒ **本组是空间级启停的唯一界面**，⛔ 别再把开关搬回那边。\n\n           🔴 **数据源是 `app.extCatalog`，⛔ 不是 `app.tools`，也不是 `app.builtinCatalog`。**\n           它与 `builtinCatalog` 同性质（恒定源、**含已停用与平台侧装不上的**）：\n           拿 `tools` 画的失效形态是「停用一个 ⇒ 那行消失 ⇒ **再也没有勾回来的入口**」。\n           ⇒ 后端的完整交代见 `mcp_ext/loader.py::configurable_external`。\n\n           🔴 **`null` / `[]` / 非空 三态**：`null` = 读不到（非 admin 或后端未下发）\n           ⇒ **整组不渲染**（连标题都不给，否则非 admin 会读到\"平台一个包都没有\"这句假话）。 -->\n      <details v-if=\"app.extCatalog\" class=\"cfg-grp\" open>\n        <summary>\n          外部能力包<span class=\"cfg-n\">{{ extOnCount }}/{{ extTotal }}</span>\n        </summary>\n        <div class=\"cfg-in\">\n          <!-- 「还没拉到」与「确实一个都没有」**必须分开说** —— 同上一组的纪律。 -->\n          <div v-if=\"!app.extCatalogLoaded\" class=\"cfg-none\">正在读取外部能力包清单…</div>\n          <div v-else-if=\"!app.extCatalog.length\" class=\"cfg-none\">\n            平台还没有接入任何外部能力包。\n          </div>\n\n          <!-- 🔴 勾选态读 **`agentCfg.disabledSkills`（本地乐观值）**，\n               ⛔ 不是 `r.space_disabled`（目录快照）—— 用后者点一下会**弹回原状**。\n               目录只负责\"有哪些、平台侧各自挡在哪一层\"，状态归 `agentCfg`。\n               🔴 判据「给不给勾选框」= 除 `space_disabled` 之外没有别的阻断，\n               **或者**这行现在就停用着（`isExtOff`）—— 后半句是必需的：\n               本空间停用一个平台侧也装不上的包时，**取消停用是唯一能清掉它的动作**，\n               不给框就等于那个键永远清不掉。 -->\n          <label v-for=\"r in app.extCatalog\" :key=\"r.key\" class=\"cfg-tool\"\n                 :class=\"{ off: isExtOff(r.key) }\" :title=\"r.key\">\n            <input v-if=\"canToggleExt(r)\" type=\"checkbox\" :checked=\"!isExtOff(r.key)\"\n                   @change=\"toggleExtSkill(r)\">\n            <span class=\"cfg-tool-nm\">{{ r.name || r.skill_id }}</span>\n            <!-- 🔴 装不上时**照实说挡在哪一层**，⛔ 不画一个\"点了没有任何作用的框\"\n                 （`agent/tools.py::space_toggleable` 点名要避免的那一族）。\n                 着色：照 `agent.css` 那条判据「这个标记指向的动作，用户做得到吗」\n                 —— 这几层**全是超管专属** ⇒ 一律 `.cfg-note`（灰、**不染色**），\n                 ⛔ 别用 `.cfg-miss`：那会让人去\"处理\"一件他处理不了的事。 -->\n            <span v-if=\"extBlockedOther(r).length\" class=\"cfg-note\">\n              装不上：{{ extBlockedText(r) }}\n            </span>\n            <code>{{ r.key }}</code>\n          </label>\n        </div>\n      </details>\n\n", ""],
-  ], ["cfg-grp 组数 = 5"]],
+  ], ["cfg-grp 组数 = 6"]],
 
   /* 🆕 2026-10-01：「内部能力包」组**默认收起**（用户：「然后默认折叠，这一块单独不要展开」）。
      ⚠️ 这条打的**不是**"组在不在"，是"那个 `open` 有没有长回来" —— 长回来了这一组就
@@ -465,7 +467,7 @@ const MUTATIONS = [
   ["M2c 给「内部能力包」组把 `open` 加回来（默认折叠没了）", "src/components/AgentConfigPanel.vue", [
     ["      <details class=\"cfg-grp\">\n        <summary>\n          内部能力包",
      "      <details class=\"cfg-grp\" open>\n        <summary>\n          内部能力包"],
-  ], ["③ 🔴 这三组默认**收起**"]],
+  ], ["③ 🔴 这几组默认**收起**"]],
 
   /* 🆕 2026-10-01 同批第二组：用户「**还有提示词和记忆设置都默认折叠吧**」。
      ⚠️ 与 M2c 打的是**同一条断言**，但**钉的是不同的一组** —— 留着它是因为
@@ -475,7 +477,19 @@ const MUTATIONS = [
   ["M2d 给「提示词」组把 `open` 加回来（默认折叠没了，第二组）", "src/components/AgentConfigPanel.vue", [
     ["      <details class=\"cfg-grp\">\n        <summary>\n          提示词",
      "      <details class=\"cfg-grp\" open>\n        <summary>\n          提示词"],
-  ], ["③ 🔴 这三组默认**收起**"]],
+  ], ["③ 🔴 这几组默认**收起**"]],
+
+  /* 🆕 2026-10-02（阶段 1 · 批 1）：新加的「预算」组也默认收起，且**要有自己的变异**。
+     ⚠️ 与 M2c/M2d 打同一条断言、钉**第三组** —— 理由与 M2d 那段逐字相同：
+     "四组写成一张表"最容易写坏的形态是"表里只生效了前几组"（filter 写成 find、
+     循环里 `return` 掉、或新组名拼错一个字 ⇒ `detailsBySummary` 取不到、
+     `!d` 把它算成"还开着"）。那时 M2c/M2d 照样红，而**新那一组静默不设防**。
+     ⚠️ 组名写错是**最像成功的一种失败**（判据按名字取，取不到走 `!d` 分支），
+     所以这条同时钉"表里那个名字与模板里的 `summary` 对得上"。 */
+  ["M2h 给「预算」组把 `open` 加回来（默认折叠没了，第三组）", "src/components/AgentConfigPanel.vue", [
+    ["      <details class=\"cfg-grp\">\n        <summary>\n          预算<span class=\"cfg-n\">",
+     "      <details class=\"cfg-grp\" open>\n        <summary>\n          预算<span class=\"cfg-n\">"],
+  ], ["③ 🔴 这几组默认**收起**"]],
 
   /* 🆕 2026-10-01：守 ③b —— 标题右侧那个图标**得真的带说明**。
      ⚠️ 把 `title` 换个名字（改成 `data-tip`）是**最像成功的一种失败**：图标在、

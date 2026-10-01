@@ -185,6 +185,8 @@ async def test_the_return_carries_the_total_budget_in_milliseconds(env, monkeypa
     这类错**不会**被集成用例逮到：`test_agent_runner` 那条用的是假 `_out()`。
 
     变异：`int(total_timeout * 1000)` 写成 `int(total_timeout)` ⇒ 变红。
+    ⚠️ 2026-10-02 起 `total_timeout` 由 `_effective_budget` 给（空间配置优先 → 回落
+    `settings`）；本用例的空间没配过 ⇒ 拿到的仍是 `settings` 那个 123.0。
     """
     e, _ = env
     # ⚠️ 取一个**与默认 240 不同**的值，并自检变体生效（否则 mutation 未生效 = 空用例）
@@ -381,8 +383,13 @@ async def test_reasoning_survives_the_real_llm_stack(monkeypatch):
 async def test_iteration_cap_bounds_a_tool_looping_model(env, monkeypatch):
     """🔴 模型**永远**返回 tool_calls ⇒ 恰好 `agent_max_iters` 次后停下并明说「未完成」。
 
-    变异：`max_iters = max(1, int(settings.agent_max_iters))` 改成 `10` ⇒ 变红。
+    变异：把 `_effective_budget` 的回落支路 `max(1, int(settings.agent_max_iters))`
+    改成 `10` ⇒ 变红。
     没有上限就是**成本 DoS**：一次提问可以无限轮全价调用。
+
+    ⚠️ 2026-10-02（路线图批 1）：那个字面量**从消费点搬进了 `_effective_budget`**
+    —— 现在读的是「**空间配置优先 → 回落 settings**」。本用例的空间**没有**配过预算
+    ⇒ 走回落支路，结果与搬之前逐字相同（这正是它今天仍然绿的理由，⛔ 不是巧合）。
     """
     e, _ = env
     monkeypatch.setattr(settings, "agent_max_iters", 4)

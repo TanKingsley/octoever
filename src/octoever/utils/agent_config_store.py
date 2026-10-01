@@ -1,6 +1,7 @@
 """工作台左栏落在 `Tenant.config["agent_config"]` 上的那点配置。
 
-🔴 **只有 `kb_ids` 一个键，而且它刻意住在这里而不是 `mcp_ext`。**
+🔴 **`kb_ids` 刻意住在这里而不是 `mcp_ext`**（块里另有 `context_turns` 与
+`max_iters` / `total_timeout_s` 两组，都是"这个空间怎么跑"的运行参数）。
 `mcp_ext` 那三张表（`enabled` / `disabled_skills` / `disabled_tools`）全是**授权与裁剪**
 （见 `utils/tenant_mcp_ext.py` 的模块 docstring）；「本空间默认检索哪几个库」既不是授权、
 也不改变任一工具装不装配，它是**检索口径的默认值**。挤进 `mcp_ext` 只会让
@@ -122,6 +123,39 @@ MAX_CONTEXT_TURNS = 30
 
 #: 记忆轮数的内层键名。
 _CONTEXT_TURNS_SUBKEY = "context_turns"
+
+#: **两个预算**（轮次上限 / 整轮总预算秒）的取值范围（含端点）。
+#: **三处同源**：这里、`api/schemas.py::AgentConfigRequest` 的 `ge/le`、
+#: 以及 `api/routes_agent.py::put_agent_config` 的第二道校验。改一处要一起改。
+#:
+#: 🔴 `MAX_AGENT_ITERS = 8` **不是**随手取的：它 = `agent.css` 里
+#: `.trace-panel .tp-round.rc0~rc7` 的**档数**。TracePanel 的左边条颜色是
+#: `'rc' + (g.idx % N)` —— 按出现顺序取模，**相邻两段必不同色**，只有相隔 N 段
+#: 的两段才撞色；而一条任务能出现的段数上限**就是轮次上限** ⇒ 只有
+#: 「档数 >= 租户能设的最大轮次」才保证一条任务内没有两段同色。
+#: ⛔ 抬这个数**必须同时**：① 加 `agent.css` 的色档 ② 改 `TracePanel.vue` 的取模数。
+#: 两条判据分别钉在 `frontend-agent/checks/trace_struct_check.js`（取模数 == 档数）
+#: 与 `tests/test_agent_css_scale.py::test_轮次颜色档数_不少于轮次上限`（档数 >= 上限）。
+#:
+#: ⚠️ 下界是 **1**（不是 0）：0 轮 = 一次模型调用都不发，那是"关掉这个功能"，
+#: 归模块开关管，⛔ 别让它变成一个会 200 的空转配置。
+MIN_AGENT_ITERS = 1
+MAX_AGENT_ITERS = 8
+
+#: 整轮预算（秒）。下界 30 是"一轮模型调用都跑不完"以下没有意义（实测 ~25s/轮）；
+#: 上界 1800（30 分钟）= 平台默认的 6 倍，够深任务用，又给"一个后台任务占住一个
+#: worker 多久"留了硬顶。⚠️ 它**不是** SSE / 租约的约束（心跳照跳），纯粹是产品闸。
+MIN_TOTAL_TIMEOUT_S = 30.0
+MAX_TOTAL_TIMEOUT_S = 1800.0
+
+#: 耦合下限：**每多跑一轮，最坏耗时至少多这么多秒**。
+#: 来源是 `config.py:143-148` 那次实测（"5 轮 × 那次实测的 ~25s/轮 ≈ 125s"）,
+#: 那段注释一直只写在纸上、没有任何函数执行它 —— 这个常量是它第一次可执行。
+MIN_SECONDS_PER_ITER = 25.0
+
+#: 两个预算的内层键名。
+_MAX_ITERS_SUBKEY = "max_iters"
+_TOTAL_TIMEOUT_SUBKEY = "total_timeout_s"
 
 
 def _merge_block(cfg: dict, patch: dict) -> None:
@@ -254,6 +288,74 @@ class AgentConfigStore(TenantConfigStoreMixin):
         finally:
             session.close()
 
+    # ── 两个预算（工作台「预算」分组） ────────────────────────
+    def budgets(self, tenant_id: str) -> tuple[int | None, float | None]:
+        """本空间配置的 **(轮次上限, 整轮总预算秒)**；**没配过 / 值畸形 ⇒ `None`**。
+
+        🔴 **两个值一次读出来**，⛔ 别拆成两个方法：它们是一笔账（`budget_mismatch`），
+        拆开读既会多付一次库查询，也会让调用方以为"可以只配一个"。
+
+        ⚠️ `None` 与具体值是两件事（同 `context_turns`）：`None` = 这个空间没表态
+        ⇒ 消费点回落 `settings`。⛔ 别在调用方用 `or` 合并 —— `0` 不在合法域内，
+        但同样的写法在 `context_turns` 那里吞过 0（见那处的注释）。
+
+        ⚠️ **读面 fail-open**：任何异常（缺列 / 库抖动）都当"没配过"⇒ 回落平台默认。
+        预算读不到**不该**让整轮问答起不来。
+        """
+        session = get_meta_session()
+        try:
+            cfg = self._get_config(session, tenant_id) or {}
+        finally:
+            session.close()
+        raw = cfg.get(_CONFIG_KEY)
+        return max_iters_of(raw), total_timeout_of(raw)
+
+    @_config_locked
+    def set_budgets(self, tenant_id: str, *, max_iters: int | None = None,
+                    total_timeout_s: float | None = None,
+                    ) -> tuple[int | None, float | None] | None:
+        """写两个预算（**子键级合并**，见 `_merge_block`）；租户不存在 ⇒ `None`。
+
+        🔴 **两个键必须在这一个方法里、这一把锁下写** —— 它们是**一对**：
+        耦合校验（`budget_mismatch`）看的是**生效的那一对**，而生效值取决于库里
+        已有的一半。拆成两个 setter 的话，两次 `_merge_block` 读-改-写各读各的旧块，
+        后写的那次会**用旧的一半覆盖刚写的那一半**（`_merge_block` 是读-改-写，
+        不是原子的 merge）⇒ 表现为"同时改轮次和预算，只有一个生效"。
+
+        ⚠️ `None` 的语义是**这一次不动它**（与 `PUT /agent/config` 全端点一致），
+        ⛔ 不是"删掉它" —— 本批没有"改回跟随平台默认"的入口（同 `context_turns`）。
+        ⚠️ 范围 / 耦合校验**不在这里**（调用方 `PUT /agent/config` 必须做，
+        且必须在拿到真实 `tenant_id` 的地方做）—— 与 `set_kb_ids` 同一条分工。
+        🔴 但**类型**要归一：`bool` 是 `int` 的子类，落库会变成 `true`，
+        而读侧只认 int ⇒ 表现为"设了但没生效"。这里显式拒 `bool`。
+        """
+        patch: dict[str, int | float] = {}
+        if max_iters is not None:
+            if isinstance(max_iters, bool):
+                raise TypeError("max_iters 不接受 bool（True/False 是 int 的子类）")
+            patch[_MAX_ITERS_SUBKEY] = int(max_iters)
+        if total_timeout_s is not None:
+            if isinstance(total_timeout_s, bool):
+                raise TypeError("total_timeout_s 不接受 bool")
+            patch[_TOTAL_TIMEOUT_SUBKEY] = float(total_timeout_s)
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            _merge_block(cfg, patch)
+            self._save_config(session, row, cfg)
+            block = cfg.get(_CONFIG_KEY)
+            return max_iters_of(block), total_timeout_of(block)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
 
 def context_turns_of(raw) -> int | None:
     """把库里读到的原始值归一成 `int | None`。**畸形 ⇒ `None`**（= 跟随平台默认）。
@@ -276,6 +378,73 @@ def context_turns_of(raw) -> int | None:
     if value < MIN_CONTEXT_TURNS or value > MAX_CONTEXT_TURNS:
         return None
     return value
+
+
+def max_iters_of(raw) -> int | None:
+    """把库里读到的原始值归一成轮次上限。**畸形 / 越界 ⇒ `None`**（= 跟随平台默认）。
+
+    ⚠️ 与 `context_turns_of` 逐字同一条纪律（`bool` 显式排掉、越界不夹取）。
+    🔴 越界**不在读侧夹取**这一条在这里更要紧：夹取会把库里躺着的 `500`
+    变成一个看着正常的 `8`，而**成本已经按 8 轮花掉了** —— 用户以为设了 500、
+    实际跑 8，两边的数字都对不上，还没有任何痕迹。
+    ⚠️ 上限是 `MAX_AGENT_ITERS`（= 前端色档数），**不是** `settings.agent_max_iters`：
+    平台那个值是"没配过的空间用多少"的**默认值**，与"最多能设多少"是两件事
+    （与 `context_turns` 同款：平台默认 3，租户可设到 30）。
+    """
+    if not isinstance(raw, dict):
+        return None
+    value = raw.get(_MAX_ITERS_SUBKEY)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value < MIN_AGENT_ITERS or value > MAX_AGENT_ITERS:
+        return None
+    return value
+
+
+def total_timeout_of(raw) -> float | None:
+    """把库里读到的原始值归一成整轮预算（秒）。**畸形 / 越界 ⇒ `None`**。
+
+    ⚠️ `int` 与 `float` **都收**（JSON 往返会把 `300.0` 变成 `300`，那是同一个值）；
+    `bool` 与字符串拒掉（同 `context_turns_of`：一个 `"abc"` 不该被 `float()` 硬塞）。
+    """
+    if not isinstance(raw, dict):
+        return None
+    value = raw.get(_TOTAL_TIMEOUT_SUBKEY)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    if value < MIN_TOTAL_TIMEOUT_S or value > MAX_TOTAL_TIMEOUT_S:
+        return None
+    return value
+
+
+def budget_mismatch(max_iters: int, total_timeout_s: float) -> str | None:
+    """两个预算**是否自洽**：不自洽 ⇒ 一句人话；自洽 ⇒ `None`。
+
+    ## 为什么必须有一个函数（而不是一句注释）
+
+    `config.py:143-176` 一直写着"加轮次 = 加最坏耗时"和一句逐字算例
+    （"5 轮 × 那次实测的 ~25s/轮 ≈ 125s，仍在 240s 内"）—— 但**它只是一段注释**，
+    没有任何东西执行它。把两个预算交给界面可配，就等于把这个不等式交给用户去心算，
+    而它的失效形态**很隐蔽**：轮次设到 20、预算留在 300s，跑起来每一次都在
+    `agent_total_timeout` 那一条上结束 ⇒ 所有任务的终局从「触顶」变成「处理超时」，
+    两种终局的**后续处理与文案完全不同**（`agent/stats.py` 的分桶按落库的
+    `max_iters`/`total_timeout_ms` 判），而用户在界面上看到的是两个都"设置成功"。
+
+    ⚠️ 它校验的是**生效的那一对**（新值 ∪ 库里已有的 ∪ 平台默认），⛔ 不是请求体里
+    出现的那半对 —— 只改预算时，轮次那一半在库里（或平台默认值上）。
+
+    ⚠️ `MIN_SECONDS_PER_ITER` 是个**下界**（实测均值），所以这条判据是"明显撑不下
+    才拦"，不是精确预算；比它更严会开始拦掉用户真实的用法（本来就有轮次很轻的任务）。
+    """
+    need = max_iters * MIN_SECONDS_PER_ITER
+    if total_timeout_s >= need:
+        return None
+    return (f"整轮预算 {total_timeout_s:g}s 撑不下 {max_iters} 轮：每轮最坏至少约 "
+            f"{MIN_SECONDS_PER_ITER:g}s ⇒ 至少要 {need:g}s。"
+            f"要么把轮次降到 {int(total_timeout_s // MIN_SECONDS_PER_ITER)}，"
+            f"要么把预算抬到 {need:g}s 以上。"
+            f"（不自洽时跑起来的终局会从「轮次用尽」变成「整轮超时」，两者后续不同）")
 
 
 _store: AgentConfigStore | None = None

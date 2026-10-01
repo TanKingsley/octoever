@@ -94,10 +94,25 @@ export const useAppStore = defineStore('app', () => {
   // ⛔ 别把服务端那个数（当时是 240，2026-09-28 起是 300）抄到这里当默认值：
   // 那就又变成"前端自己存了一份数字"，而这一条要修的正是
   // 「界面上的数字与真正执行它的配置对不上」。
+  // 🆕 两个预算（分组 6 ·「预算」）。**七个键都要有初值，理由同一个 `disabledSkills`**：
+  // `loadAgentConfig` 是整体替换 ⇒ 漏键就是 `undefined` ⇒ 滑块 `:max="undefined"`
+  // 退化成浏览器默认的 100，而用户拖出来的轮次随便就超了后端 1~8 的上限（400）。
+  // ⚠️ `maxItersMin` 与 `totalTimeoutSMin/Max` **一律由后端下发**（与 `kbMax` /
+  // `contextTurnsMin/Max` 同一条理由：写死的话后端改范围时滑块会继续夹在旧范围上，
+  // 表现是"我明明能拖到 8，第 5 格就拖不动了"）。
+  // ⚠️ 两个 `*Default` 是**声明**（不是占位）：它说"这个空间没配过这一项"，
+  // 与"配过且恰好等于平台默认值"是两件事（后端用 `*_is_default` 区分）。
+  // 🔴 **前端不复制"预算撑不下轮次"那条算式**（后端 `budget_mismatch` 是唯一权威）：
+  // 复制一份就是第二份真值，而两份漂移的形态恰恰是"界面说能存、服务端 400"。
+  // 不自洽时服务端会回一句带算式的人话，由 `_flushAgentConfig` 的失败分支弹出来。
   const agentCfg = ref({ kbIds: [], kbMax: 5, disabledTools: [], disabledSkills: [],
                          contextTurns: 0, contextTurnsDefault: true,
                          contextTurnsMin: 0, contextTurnsMax: 30,
-                         totalTimeoutS: 0, loaded: false })
+                         totalTimeoutS: 0, totalTimeoutSDefault: true,
+                         totalTimeoutSMin: 30, totalTimeoutSMax: 1800,
+                         maxIters: 0, maxItersDefault: true,
+                         maxItersMin: 1, maxItersMax: 8,
+                         loaded: false })
   const kbList = ref([])
   const kbLoaded = ref(false)
 
@@ -355,6 +370,15 @@ export const useAppStore = defineStore('app', () => {
         // ⚠️ 回落 `agentCfg.value.totalTimeoutS`（= 上一次读到的值，或初值 `0`）——
         // 与 `kbMax` 同款；⛔ 不回落一个字面量（那就等于前端的第二份默认值）。
         totalTimeoutS: typeof d.total_timeout_s === 'number' ? d.total_timeout_s : agentCfg.value.totalTimeoutS,
+        // 🆕 两个预算（分组 6）。同款读数纪律：**只搬不改**，上下界由后端下发。
+        // ⚠️ 回落的是 `agentCfg.value.*`（上一次读到的值 / 初值），⛔ 不回落字面量。
+        totalTimeoutSDefault: d.total_timeout_s_is_default !== false,
+        totalTimeoutSMin: typeof d.total_timeout_s_min === 'number' ? d.total_timeout_s_min : agentCfg.value.totalTimeoutSMin,
+        totalTimeoutSMax: typeof d.total_timeout_s_max === 'number' ? d.total_timeout_s_max : agentCfg.value.totalTimeoutSMax,
+        maxIters: typeof d.max_iters === 'number' ? d.max_iters : agentCfg.value.maxIters,
+        maxItersDefault: d.max_iters_is_default !== false,
+        maxItersMin: typeof d.max_iters_min === 'number' ? d.max_iters_min : agentCfg.value.maxItersMin,
+        maxItersMax: typeof d.max_iters_max === 'number' ? d.max_iters_max : agentCfg.value.maxItersMax,
         loaded: true,
       }
     } catch (e) {
@@ -462,6 +486,18 @@ export const useAppStore = defineStore('app', () => {
       // 用户拖完 800ms 内看到的仍是"跟随平台默认（8）"却说不出到底跟不跟。
       // 失败回滚时 `loadAgentConfig()` 会把它照服务端真值盖回来。
       agentCfg.value.contextTurnsDefault = false
+    }
+    // 🆕 两个预算（分组 6）。判 `!== undefined`（同上面那条），乐观写本地 + 翻掉
+    // 「跟随平台默认」标记 —— 不翻的话，用户拖完 800ms 内看到的仍是"跟随平台默认"。
+    // ⚠️ 两个键**要么都不在、要么都在**（面板总是成对提交，见 `commitBudget`）：
+    // 它们是一条耦合约束的两半，分开提交会在后端撞 400。
+    if (patch.max_iters !== undefined) {
+      agentCfg.value.maxIters = patch.max_iters
+      agentCfg.value.maxItersDefault = false
+    }
+    if (patch.total_timeout_s !== undefined) {
+      agentCfg.value.totalTimeoutS = patch.total_timeout_s
+      agentCfg.value.totalTimeoutSDefault = false
     }
     // ⚠️ `_pending` 的**累积合并**是必须的：800ms 内先点内部能力包再点外部能力包，
     // 两次调用带的是**不同的键** —— 只留最后一次的话，前一个键的修改**静默丢失**。

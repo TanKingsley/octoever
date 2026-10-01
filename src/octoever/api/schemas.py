@@ -104,6 +104,23 @@ class AgentConfigRequest(BaseModel):
         description="回答时回灌多少轮历史（0~30）。`0` = 不带上历史；"
                     "不传 = 这次不动它（**不是**清空）。"
                     "因为 `0` 与「不传」是两件事：前者是明确要求，后者只是这次没提到它。")
+    max_iters: int | None = Field(
+        default=None, ge=1, le=8,
+        # 🔴 范围是**与 store 同源的第二道**（权威在
+        # `utils/agent_config_store.py::MIN/MAX_AGENT_ITERS`，前端滑块也照它）。
+        # 🔴 上限 8 = `agent.css` 的轮次色档数（`.tp-round.rc0~rc7`），
+        # ⛔ 抬它必须同时加 CSS 色档与 `TracePanel.vue` 的取模数（那两处一起才成立）。
+        # ⛔ 下界不是 0：0 轮 = 一次模型调用都不发，那是"关掉这个功能"，归模块开关管。
+        description="一条任务最多跑多少轮（1~8）。不传 = 这次不动它（**不是**恢复默认）。")
+    total_timeout_s: float | None = Field(
+        default=None, ge=30.0, le=1800.0,
+        # 🔴 同上：权威在 `utils/agent_config_store.py::MIN/MAX_TOTAL_TIMEOUT_S`。
+        # ⚠️ 单位是**秒**（与 `GET /agent/config` 回吐的 `total_timeout_s` 同单位），
+        # ⛔ 别在这里收毫秒 —— 换算错误在"跑得久"与"跑一半被切"之间看不出区别。
+        # 🔴 它与 `max_iters` 是**一对**：路由层会拿**生效的那一对**过
+        # `agent_config_store.budget_mismatch`，不自洽 ⇒ 400。
+        description="一轮对话的服务端总预算（秒，30~1800）。不传 = 这次不动它。"
+                    "必须撑得下 `max_iters` 轮（每轮最坏约 25s），否则整个请求 400。")
     mcp_ext_baseline: dict | None = Field(
         default=None,
         description="**内容 CAS**：本面板上次读到的两张停用表（照 `GET /agent/config` 的 "

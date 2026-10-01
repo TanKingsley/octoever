@@ -23,9 +23,9 @@
            （`test_agent_prompt_api.py::test_get_never_echoes_the_runtime_tool_catalog`）
            ⇒ 前端**只管别自己拼**，不需要再做一次防御。 -->
       <!-- 🔴 **默认收起**（2026-10-01 用户：「还有提示词和记忆设置都默认折叠吧」）。
-           本栏五组里**只有**「外部能力包」与「知识库」两组默认摊开 —— 那两组是
-           "进来就要动手选"的；这三组（提示词 / 内部能力包 / 记忆设置）是**看一眼参数、
-           偶尔改一次**，摊开会把真正要动的两组挤到屏幕外。
+           本栏六组里**只有**「外部能力包」与「知识库」两组默认摊开 —— 那两组是
+           "进来就要动手选"的；这四组（提示词 / 内部能力包 / 记忆设置 / 预算）是
+           **看一眼参数、偶尔改一次**，摊开会把真正要动的两组挤到屏幕外。
            ⛔ 别加 `open`：判据在 `checks/step2b_struct_check.js` ③，配了变异 M2c/M2d。 -->
       <details class="cfg-grp">
         <summary>
@@ -327,6 +327,68 @@
           </template>
         </div>
       </details>
+
+      <!-- ══ 分组 6 · 预算 ════════════════════════════════════════════════
+           🆕 2026-10-02（平台化路线图 阶段 1 · 批 1）。这两个数以前**只能改 `.env` 再重启**
+           （`config.py` 的 `agent_max_iters` / `agent_total_timeout`）—— 界面上连
+           "这个空间到底跑几轮"都看不到（`GET /agent/config` 当时根本没下发轮次）。
+           现在它们落在 `Tenant.config["agent_config"]`，改完**当场生效**
+           （`agent/loop.py::_effective_budget` 每个任务开头读一次，⛔ 不是每轮）。
+
+           🔴 **两个滑块一起提交**（`commitBudget` 发的是一**对**）—— 它们是一条约束的
+           两半：轮次 × 每轮最坏 ≲ 整轮预算。逐滑块提交的失效形态是"先松手的那一个"
+           撞 400（用户想 8 轮 / 120s，可当前是 2 轮 / 120s ⇒ 先把轮次拖到 8 就超了），
+           而成对提交让他**两个都摆好再松手**，一次落库。
+           ⚠️ 那条算式**不在前端**：权威是服务端 `agent_config_store.budget_mismatch`，
+           前端复制一份就是第二份真值（漂移形态 = "界面说能存、服务端 400"）。
+           不自洽时服务端回一句**带算式**的人话，由 `_flushAgentConfig` 的失败分支
+           弹出并把界面回滚到服务端真值。
+           ⚠️ 上下界（`maxItersMin/Max`、`totalTimeoutSMin/Max`）**全部由后端下发**，
+           ⛔ 前端不写死 8 / 300 —— 与 `kbMax`、`contextTurnsMin/Max` 同一条理由。
+           🔴 秒滑块用 `step="1"` **不是 30**：`step` 会把不在栅格上的值**吸附**到最近一格
+           （`<input type=range min=30 step=30 value=137>` 读出来是 150）⇒ 平台默认若被
+           改成一个非 30 倍数的值，界面会显示一个**谁也不认得的数字**，而它正是
+           "界面上的数字与真正执行的那个对不上"这条要修的老毛病。 -->
+      <!-- 🔴 **默认收起**（同上面三组）：预算是"一次设定、长期不动"的参数。
+           ⛔ 别加 `open` —— 判据在 `checks/step2b_struct_check.js` ③ 的 `FOLDED` 表里。 -->
+      <details class="cfg-grp">
+        <summary>
+          预算<span class="cfg-n">{{ budgetSummary }}</span>
+        </summary>
+        <div class="cfg-in">
+          <!-- ⚠️ 「读不到」与"确实是这个值"**必须分开说** —— 同上面几组的纪律：
+               画一个可拖的滑块会让用户以为配置好了，而那两个数可能根本没读到。 -->
+          <div v-if="!app.agentCfg.loaded" class="cfg-none">
+            正在读取预算…（读不到就会一直停在这句，刷新重试）
+          </div>
+          <template v-else>
+            <div class="cfg-slider">
+              <input type="range" :min="app.agentCfg.maxItersMin"
+                     :max="app.agentCfg.maxItersMax" step="1"
+                     :value="itersDraft" @input="onItersInput" @change="commitBudget">
+              <span class="cfg-slider-v">最多 {{ itersDraft }} 轮</span>
+            </div>
+            <div class="cfg-slider">
+              <input type="range" :min="app.agentCfg.totalTimeoutSMin"
+                     :max="app.agentCfg.totalTimeoutSMax" step="1"
+                     :value="timeoutDraft" @input="onTimeoutInput" @change="commitBudget">
+              <span class="cfg-slider-v">单轮 {{ timeoutDraftLabel }}</span>
+            </div>
+            <p class="cfg-note">
+              <strong>轮次</strong>跨恢复累计（人工审批 / 挂起唤醒之后接着算），
+              而<strong>单轮预算</strong>每次恢复重开 —— 两者要自洽：
+              轮次 × 每轮最坏 ≲ 预算，否则任务会全部以「整轮超时」结束。
+            </p>
+            <!-- 🔴 「跟随平台默认」这件事**必须说出来**：后端 `None`（没表态）与 `=N`
+                 （表态了）是两条路，而本批**刻意不做**"恢复跟随默认"的写入口 ⇒
+                 拖过一次之后，平台改默认就不会再影响本空间（同「记忆设置」那条单向门）。 -->
+            <p v-if="budgetsAreDefault" class="cfg-note">
+              本空间<strong>没有单独设置过</strong> ⇒ 现在跟随平台默认。
+              一旦拖动，就变成<strong>本空间自己的值</strong>，以后平台改默认不会再跟过来。
+            </p>
+          </template>
+        </div>
+      </details>
     </div>
 
     <!-- ══ 提示词的两个弹窗 ══════════════════════════════════════════════
@@ -557,6 +619,48 @@ function commitTurns() {
   // 误触一下就静默改了语义。
   if (turnsDraft.value === app.agentCfg.contextTurns) return
   app.saveAgentConfig({ context_turns: turnsDraft.value })
+}
+
+// ── 两个预算（分组 6）─────────────────────────────────────────────────────
+// 🔴 草稿与真值**分开放**（同 `turnsDraft`）：滑块绑草稿（跟手指走），落库只在松手时。
+// ⚠️ 用 `watch` 而不是 `onMounted` 里赋一次：`loadAgentConfig` 是**异步**的，
+// 挂载那一刻它还没回来 ⇒ 只赋一次会把草稿钉在初值上，而滑块看上去是"设成那个值了"。
+const itersDraft = ref(1)
+const timeoutDraft = ref(0)
+watch(() => app.agentCfg.maxIters, v => { itersDraft.value = v }, { immediate: true })
+watch(() => app.agentCfg.totalTimeoutS, v => { timeoutDraft.value = v }, { immediate: true })
+
+// `<input type=range>` 的 `value` 是**字符串** ⇒ 必须 `Number()`（同 `onTurnsInput`）。
+function onItersInput(e) { itersDraft.value = Number(e.target.value) }
+function onTimeoutInput(e) { timeoutDraft.value = Number(e.target.value) }
+
+/** 秒 → 人话。⛔ 未知（`0` = 还没读到）不显示成「0 秒」—— 未知 ≠ 零。 */
+function fmtTimeout(s) {
+  if (!s) return '—'
+  return s % 60 === 0 ? `${s / 60} 分钟` : `${s} 秒`
+}
+// 摘要行走的是**真值**，滑块旁边那个走**草稿** —— 两者在拖动过程中本来就不同。
+const budgetSummary = computed(() => (app.agentCfg.loaded
+  ? `${app.agentCfg.maxIters} 轮 · ${fmtTimeout(app.agentCfg.totalTimeoutS)}`
+  : '—'))
+const timeoutDraftLabel = computed(() => fmtTimeout(timeoutDraft.value))
+/** 两项**都**是平台默认才说那句话（拖动会同时冻结两项，见 `commitBudget`）。 */
+const budgetsAreDefault = computed(
+  () => app.agentCfg.maxItersDefault && app.agentCfg.totalTimeoutSDefault)
+
+/** 两个预算**成对提交** —— 它们是一条耦合约束的两半，见模板那段注释。
+ *  ⚠️ 「数字没变就一个字节都不发」的判据是**这一对**有没有变，⛔ 不是被拖的那一个：
+ *  只拖轮次、预算没动时也把预算带上 —— 带的是用户**此刻在屏幕上看到的那两个数**，
+ *  而服务端的耦合校验用的正是"生效的那一对"。只发一个的话，另一半在服务端取的是
+ *  库里（或平台默认）的值，那可能与用户眼前显示的不是同一个数（例如平台默认被改过、
+ *  而本空间还没冻结）⇒ 校验结论会**违背他看到的东西**。
+ *  ⚠️ 副作用如实说：拖动**任一项**都会让两项一起从"跟随平台默认"变成"本空间自己的值"
+ *  （界面那句单向门提示就是为它写的）。 */
+function commitBudget() {
+  const iters = itersDraft.value
+  const budget = timeoutDraft.value
+  if (iters === app.agentCfg.maxIters && budget === app.agentCfg.totalTimeoutS) return
+  app.saveAgentConfig({ max_iters: iters, total_timeout_s: budget })
 }
 
 /** 目录里那份停用态**只用于兜底播种**（`bootstrap` 里），界面一律读本地乐观值。 */

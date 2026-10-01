@@ -56,9 +56,15 @@ MUTATIONS = [
     #    `disabled_skills` 从守卫里摘掉 ⇒ 只带它的请求落到 400），只跟住源码。
     #    这正是锚会烂的实证：旧的 9 份装置是 `assert old in orig` ⇒ 会**当场断言崩溃**，
     #    后面的变异一条都不跑；本装置把它报成「这条没红」并继续。
+    # ⚠️ 2026-10-02：锚又跟了一次源码 —— 守卫的元组后来多了两个预算字段名
+    #    （六元组），四元组那版在源码里**一次都不出现了**。变异**意图未变**
+    #    （把 `disabled_skills` 从守卫里摘掉 ⇒ 只带它的请求落到 400），只跟住源码。
+    #    这正是"锚会烂"的第二次实证（上一次见 C3 那条注）。
     ('C4 空请求守卫漏掉 disabled_skills（只带它就 400）',
-     '           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns")):',
-     '           for f in ("disabled_tools", "kb_ids", "context_turns")):'),
+     '           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns",\n'
+     '                     "max_iters", "total_timeout_s")):',
+     '           for f in ("disabled_tools", "kb_ids", "context_turns",\n'
+     '                     "max_iters", "total_timeout_s")):'),
     ('C5 不校验键形状（废键静默入库）',
      '        skill_keys = _parse_disabled_skills(req.disabled_skills)',
      '        skill_keys = sorted(set(req.disabled_skills))'),
@@ -80,6 +86,44 @@ MUTATIONS = [
     ('C11 三组原子性破坏：能力包那组挪回自己的校验分支（各自落库）',
      '        skill_keys = _parse_disabled_skills(req.disabled_skills)',
      '        skill_keys = _parse_disabled_skills(req.disabled_skills)\n        from ..utils.tenant_store import get_tenant_store as _gs\n        _gs().update(tenant_id, mcp_ext={"disabled_skills": skill_keys})'),
+
+    # ── 🆕 2026-10-02 批：两个预算可配 ──────────────────────────────
+    ('B1 读面的 `max_iters` 忽略租户值（改完界面数字不跟着变）',
+     '        "max_iters": iters if iters is not None else int(settings.agent_max_iters),',
+     '        "max_iters": int(settings.agent_max_iters),'),
+    ('B2 读面的 `total_timeout_s` 忽略租户值（同一处，另一半）',
+     '        "total_timeout_s": budget if budget is not None else float(settings.agent_total_timeout),',
+     '        "total_timeout_s": float(settings.agent_total_timeout),'),
+    ('B3 「生效的那一对」退化成只看请求体（缺的那半回落平台默认）',
+     '        eff_iters = (iters if iters is not None\n'
+     '                     else (cur_iters if cur_iters is not None\n'
+     '                           else int(settings.agent_max_iters)))\n'
+     '        eff_budget = (budget if budget is not None\n'
+     '                      else (cur_budget if cur_budget is not None\n'
+     '                            else float(settings.agent_total_timeout)))',
+     '        eff_iters = iters if iters is not None else int(settings.agent_max_iters)\n'
+     '        eff_budget = (budget if budget is not None\n'
+     '                      else float(settings.agent_total_timeout))'),
+    ('B4 耦合校验整个不执行（写面从此不拦不自洽的一对）',
+     '        mismatch = budget_mismatch(eff_iters, eff_budget)\n'
+     '        if mismatch:\n'
+     '            raise HTTPException(status_code=400, detail=mismatch)',
+     '        mismatch = budget_mismatch(eff_iters, eff_budget)\n'
+     '        if False:\n'
+     '            raise HTTPException(status_code=400, detail=mismatch)'),
+    ('B5 空请求守卫漏掉两个新字段名（只带它 ⇒ 400，整个新组不可用）',
+     '           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns",\n'
+     '                     "max_iters", "total_timeout_s")):',
+     '           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns")):'),
+    ('B6 两个预算根本没落库（回吐看起来一切正常）',
+     '        pair = _agent_cfg_store().set_budgets(\n'
+     '            tenant_id, max_iters=iters, total_timeout_s=budget)',
+     '        pair = _agent_cfg_store().budgets(tenant_id)'),
+    # ⚠️ 这里**刻意没有**"拆成两次写"的变异：试过一版（连调两次
+    #    `set_budgets`），它走的是同一个子键级合并 ⇒ **不会红**，是一条假变异。
+    #    "两个键一次写"这条不变式的真守卫在 `set_budgets` 的**方法内**
+    #    （一把锁 + 一次读-改-写），而不在路由这一行 —— 要变异它得改 store，
+    #    那是**另一个** `MUTATION_TARGET` 的事。本文件的 8 条只钉路由。
 ]
 
 JWT_SECRET = "test-secret-for-agent-config-tests-0123456789"
@@ -925,3 +969,239 @@ def test_put_tools_only_does_not_roll_back_a_newer_skills_change(monkeypatch):
     assert raw.get("disabled_skills") == ["legal/newer"], \
         "这一次保存把另一处的改动静默回滚了（库里现在是我读到的那份旧值）"
     assert raw.get("disabled_tools") == ["kb_list"]
+
+
+# ═══════════════════════════════════════════════════════════
+# 6. 🆕 两个预算可配（2026-10-02）：轮次上限 / 整轮总预算
+# ═══════════════════════════════════════════════════════════
+#
+# ## 这一组守的三条不变式
+#
+# 1. 🔴 **生效值优先于平台默认** —— 配过就下发配过的，`*_is_default` 如实说。
+#    这条不成立的话症状是"管理员改完、界面数字不跟着变"（他会以为没保存成功，
+#    于是反复点 —— 而每一次都真的写进去了）。
+# 2. 🔴 **只带半个对子时，另一半取自「生效的那一对」** —— 不是请求体、
+#    也不只是平台默认。这是本批唯一一处**必须新写**的判据（`config.py:143-176`
+#    那条耦合以前只是一段注释，没有任何东西执行它）。
+# 3. 🔴 **两个键一次写** —— 拆成两个 setter 会"同时改两个只生效一个"。
+
+def _put_cfg(payload: dict):
+    return _client().put("/api/v1/agent/config", json=payload)
+
+
+def _get_cfg() -> dict:
+    return _client().get("/api/v1/agent/config").json()
+
+
+def _platform(monkeypatch, iters: int, timeout: float) -> None:
+    """把**平台默认**设成别处不可能出现的怪值 —— 判据是"下发的是租户那份"，
+    不是"下发的是某个具体数"。写成具体数的话，实现里写死一个巧合的常量也绿。"""
+    from octoever.config import settings
+
+    monkeypatch.setattr(settings, "agent_max_iters", iters)
+    monkeypatch.setattr(settings, "agent_total_timeout", timeout)
+
+
+def test_预算_写后回吐并且读面优先于平台默认(monkeypatch):
+    """配过 ⇒ GET 下发**本空间生效值**，`*_is_default` 为假。
+
+    变异：GET 那两行忽略租户值（`"max_iters": int(settings.agent_max_iters)` /
+    `"total_timeout_s": float(settings.agent_total_timeout)`）⇒ 变红。
+
+    ⚠️ 平台默认刻意设成 `7 / 137.0`（不与 6 / 300 撞），否则"忽略租户值"这个
+    实现也可能碰巧答对 —— 那种绿是**巧合**，不是判据。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    _platform(monkeypatch, 7, 137.0)
+
+    ok = _put_cfg({"max_iters": 6, "total_timeout_s": 300.0})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["max_iters"] == 6
+    assert ok.json()["total_timeout_s"] == 300.0
+
+    body = _get_cfg()
+    assert body["max_iters"] == 6, f"下发的是 {body['max_iters']}（平台默认？租户值没生效）"
+    assert body["total_timeout_s"] == 300.0
+    assert body["max_iters_is_default"] is False
+    assert body["total_timeout_s_is_default"] is False
+    # 🔴 秒 + **浮点**：前端 `budgetSec * 1000` 才是中止定时器（`ChatView.vue:322-360`）。
+    assert isinstance(body["total_timeout_s"], float)
+    # 四件套齐（前端滑块靠这两个数画量程；缺一个 ⇒ 滑块量程写死）。
+    assert (body["max_iters_min"], body["max_iters_max"]) == (1, 8)
+    assert (body["total_timeout_s_min"], body["total_timeout_s_max"]) == (30.0, 1800.0)
+
+
+def test_预算_没配过时读面如实报平台默认(monkeypatch):
+    """没配过 ⇒ 下发平台默认，且 `*_is_default` 为**真**（界面据此说"跟随平台默认"）。
+
+    变异：`"max_iters_is_default": iters is None` 改成 `False`（把"默认"与"设置过"
+    合并）⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    _platform(monkeypatch, 7, 137.0)
+
+    body = _get_cfg()
+    assert body["max_iters"] == 7
+    assert body["total_timeout_s"] == 137.0
+    assert body["max_iters_is_default"] is True
+    assert body["total_timeout_s_is_default"] is True
+
+
+def test_预算_只带半个对子时按生效的那一对校验(monkeypatch):
+    """🔴 本批最要紧的一条：**耦合校验看的是生效的那一对**。
+
+    场景（真会发生的那个）：空间里已经设了 8 轮 / 300s（自洽）。管理员**只**
+    把预算滑块拖到 100s —— 请求体里**没有** `max_iters`。若实现只看请求体里
+    出现的那半对（缺的那个回落平台默认 1800s），这次改动会被放行，而服务端
+    跑起来时：8 轮 × 25s = 200s > 100s ⇒ 终局从「轮次用尽」变成「整轮超时」，
+    界面上那句"预算撑不下轮次"的提示**永远不会出现**。
+
+    变异：`eff_iters` / `eff_budget` 改成只看请求体（缺 ⇒ 回落平台默认）⇒ 变红。
+    变异：`mismatch = budget_mismatch(eff_iters, eff_budget)` 改成不校验 ⇒ 变红。
+    ⚠️ 平台默认在这条用例里刻意设成 **宽松**的（1 轮 / 1800s）：这样"回落平台默认"
+    的错实现一定会放行（不宽松的话它可能因为平台自己也紧而**碰巧**拦住 ⇒ 假绿）。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    _platform(monkeypatch, 1, 1800.0)
+
+    assert _put_cfg({"max_iters": 8, "total_timeout_s": 300.0}).status_code == 200
+
+    # ① 只把预算调小到撑不下库里那 8 轮 ⇒ 必须 400，且是一句人话
+    bad = _put_cfg({"total_timeout_s": 100.0})
+    assert bad.status_code == 400, \
+        f"只改预算这一半时放行了：{bad.status_code} {bad.text[:200]}"
+    detail = bad.json()["detail"]
+    assert "8" in detail and "100" in detail, detail
+    assert "200" in detail, f"没算出需要多少秒：{detail}"
+
+    # ② 校验在动库**之前** ⇒ 库里那一对原封不动（不是"半个成功"）
+    body = _get_cfg()
+    assert body["max_iters"] == 8 and body["total_timeout_s"] == 300.0, \
+        "被拒的那次请求把库里的值改了（半成功）"
+
+    # ③ 反过来：库里预算是 100s 时，只把轮次调到 8 也要拦
+    assert _put_cfg({"max_iters": 1, "total_timeout_s": 100.0}).status_code == 200
+    bad2 = _put_cfg({"max_iters": 8})
+    assert bad2.status_code == 400, \
+        f"只改轮次这一半时放行了：{bad2.status_code} {bad2.text[:200]}"
+    body2 = _get_cfg()
+    assert body2["max_iters"] == 1, "被拒的那次请求把库里的轮次改了（半成功）"
+
+    # ④ 自洽的一对（8 轮 × 25 = 200 ≤ 250）必须放行 —— 否则上面的红可能只是"全都拒"
+    assert _put_cfg({"max_iters": 8, "total_timeout_s": 250.0}).status_code == 200
+
+
+def test_预算_空请求仍报错且新字段名在守卫里(monkeypatch):
+    """🆕 两个新字段名必须在**空请求守卫**的元组里。
+
+    🔴 漏加的症状是**整个新组不可用**（只带它 ⇒ 400），而**既有用例全绿** ——
+    所以这条用例存在的唯一理由就是钉住那个元组。
+
+    变异：元组里去掉 `"max_iters", "total_timeout_s"` ⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+
+    empty = _put_cfg({})
+    assert empty.status_code == 400, "空请求应当报错（静默 200 会装成「保存成功」）"
+
+    one = _put_cfg({"max_iters": 3})
+    assert one.status_code == 200, f"只带 max_iters 被拒了：{one.text[:200]}"
+    assert one.json()["max_iters"] == 3
+    assert "total_timeout_s" not in one.json(), "没带的键不该出现在回吐里"
+
+    two = _put_cfg({"total_timeout_s": 120.0})
+    assert two.status_code == 200, f"只带 total_timeout_s 被拒了：{two.text[:200]}"
+    assert two.json()["total_timeout_s"] == 120.0
+
+
+def test_预算_两个键一次写住同一个块里(monkeypatch):
+    """一次请求改两个 ⇒ 两个都生效（拆成两个 setter 会各读各的旧块互相覆盖）。
+
+    ⚠️ 这条钉的是"别把这个块的**邻居子键**抹了"（`_merge_block` 是读-改-写）：
+    `kb_ids` 与两个预算同住 `Tenant.config["agent_config"]` ⇒ 整块替换会静默删掉它。
+    🔴 它**没有**对应的红变异 —— "拆成两次写"那版实测不会红（见 MUTATIONS 末尾那条注），
+    这条用例是**性质断言**：把 `set_budgets` 换成整块替换才会红，而那要改 store。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    _kbs(TENANT, ["kb_b1", "kb_b2"])
+    assert _put_cfg({"kb_ids": ["kb_b1"]}).status_code == 200
+
+    r = _put_cfg({"max_iters": 5, "total_timeout_s": 600.0})
+    assert r.status_code == 200, r.text
+    body = _get_cfg()
+    assert body["max_iters"] == 5 and body["total_timeout_s"] == 600.0
+    assert body["kb_ids"] == ["kb_b1"], "写预算把那组知识库抹掉了（整块替换）"
+
+
+# ── 下面两条是**纯函数级**的：范围/畸形拒绝的权威在 store 里 ──
+# ⚠️ 为什么不走 HTTP：`schemas.py` 的 `ge/le` 在协议层先拦（回头是 **422**），
+#    路由里那道范围检查**根本走不到**。拿 HTTP 去测它等于测 pydantic —— 而真正
+#    的判据（`max_iters_of` / `total_timeout_of`）在**读侧**，那才是"库里躺着一个
+#    越界值时怎么办"的唯一答案。
+
+def test_预算助手_畸形与越界一律当没配过():
+    """`max_iters_of` / `total_timeout_of`：**畸形 / 越界 ⇒ `None`（不夹取）**。
+
+    🔴 越界**刻意不在读侧夹取**：把库里躺着的 `500` 夹成 `8`，界面会显示一个
+    看着正常的 8，而**成本已经按真实轮次花掉了**；`None` 至少让界面回到"跟随平台
+    默认"并露出 `*_is_default`。变异：任一分支的 `return None` 改成 `return value`
+    或 `return MAX_*` ⇒ 变红。
+    """
+    from octoever.utils.agent_config_store import max_iters_of, total_timeout_of
+
+    assert max_iters_of({"max_iters": 3}) == 3
+    for bad in (None, [], "x", 3, {}, {"max_iters": None}, {"max_iters": True},
+                {"max_iters": 3.0}, {"max_iters": "3"},
+                {"max_iters": 0}, {"max_iters": 9}, {"max_iters": -1}):
+        assert max_iters_of(bad) is None, f"max_iters_of({bad!r}) 应当是 None"
+
+    # ⚠️ `int` 与 `float` **都收**：JSON 往返会把 `300.0` 变成 `300`。
+    assert total_timeout_of({"total_timeout_s": 300}) == 300.0
+    assert total_timeout_of({"total_timeout_s": 30}) == 30.0
+    assert total_timeout_of({"total_timeout_s": 1800.0}) == 1800.0
+    for bad in (None, [], "300", {}, {"total_timeout_s": None},
+                {"total_timeout_s": True}, {"total_timeout_s": 29.9},
+                {"total_timeout_s": 1800.1}, {"total_timeout_s": 0}):
+        assert total_timeout_of(bad) is None, f"total_timeout_of({bad!r}) 应当是 None"
+
+
+def test_预算助手_耦合判据的边界():
+    """`budget_mismatch` 是那句"撑不下 N 轮"人话**唯一**的生产者（前端不复制算式）。
+
+    🔴 边界取**闭区间**：`8 轮 × 25s = 200s`，`200s` 本身必须放行 —— 差一个
+    `>` / `>=` 会让刚好算对的那一对被拒，而用户按提示"抬到 200s 以上"照做后**还是**
+    被拒（他会以为界面坏了）。变异：`>=` 改成 `>` ⇒ 变红。
+    """
+    from octoever.utils.agent_config_store import MIN_SECONDS_PER_ITER, budget_mismatch
+
+    assert MIN_SECONDS_PER_ITER == 25.0
+    assert budget_mismatch(8, 200.0) is None, "刚好撑得住的一对被拒了"
+    assert budget_mismatch(1, 30.0) is None
+
+    msg = budget_mismatch(8, 199.0)
+    assert msg, "撑不下的一对没被拦"
+    for token in ("199", "8", "200"):
+        assert token in msg, f"人话里没有 {token}：{msg}"
+
+
+def test_预算_消费点读的是租户配置(monkeypatch):
+    """🔴 `loop.py::_effective_budget` 真的去读了库 —— 否则这一整批只是"写进去了"。
+
+    判据是**先拿平台默认、再写租户值、同一个函数两次调用结果不同**。
+    变异：`get_agent_config_store().budgets(tenant_id)` 那行改成 `None, None`
+    （永远回落平台）⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _tenant()
+    _platform(monkeypatch, 7, 137.0)
+
+    from octoever.agent.loop import _effective_budget
+
+    assert _effective_budget(TENANT) == (7, 137.0)
+    assert _put_cfg({"max_iters": 6, "total_timeout_s": 300.0}).status_code == 200
+    assert _effective_budget(TENANT) == (6, 300.0), "消费点没读租户配置（改完还是要重启）"
