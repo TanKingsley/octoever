@@ -6,7 +6,7 @@
 
 | 旋钮 | 值 | 为什么是这个值 |
 |---|---|---|
-| SDK 默认读超时 `MCP_DEFAULT_SSE_READ_TIMEOUT` | **300s** | 🔴 **大于** `agent_total_timeout = 240s` |
+| SDK 默认读超时 `MCP_DEFAULT_SSE_READ_TIMEOUT` | **300s** | 🔴 **小于** `agent_total_timeout = 750s`（10-02 抬档后；240 时代它更大、300 时代相等，**每一次翻面结论都不变**） |
 | `agent_tool_mcp_timeout` | 30s | 单工具上限（与 KB 同阶，但**必须是独立旋钮**） |
 | `mcp_ext_read_timeout` | 60s | 自建 client 的读超时（读超时的语义是「每次读」，不是总耗时） |
 

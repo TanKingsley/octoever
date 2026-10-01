@@ -96,7 +96,7 @@ export const useAppStore = defineStore('app', () => {
   // 「界面上的数字与真正执行它的配置对不上」。
   // 🆕 两个预算（分组 6 ·「预算」）。**七个键都要有初值，理由同一个 `disabledSkills`**：
   // `loadAgentConfig` 是整体替换 ⇒ 漏键就是 `undefined` ⇒ 滑块 `:max="undefined"`
-  // 退化成浏览器默认的 100，而用户拖出来的轮次随便就超了后端 1~8 的上限（400）。
+  // 退化成浏览器默认的 100，而用户拖出来的轮次随便就超了后端 1~30 的上限（400）。
   // ⚠️ `maxItersMin` 与 `totalTimeoutSMin/Max` **一律由后端下发**（与 `kbMax` /
   // `contextTurnsMin/Max` 同一条理由：写死的话后端改范围时滑块会继续夹在旧范围上，
   // 表现是"我明明能拖到 8，第 5 格就拖不动了"）。
@@ -111,7 +111,7 @@ export const useAppStore = defineStore('app', () => {
                          totalTimeoutS: 0, totalTimeoutSDefault: true,
                          totalTimeoutSMin: 30, totalTimeoutSMax: 1800,
                          maxIters: 0, maxItersDefault: true,
-                         maxItersMin: 1, maxItersMax: 8,
+                         maxItersMin: 1, maxItersMax: 30,
                          loaded: false })
   const kbList = ref([])
   const kbLoaded = ref(false)

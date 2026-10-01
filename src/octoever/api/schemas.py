@@ -105,13 +105,15 @@ class AgentConfigRequest(BaseModel):
                     "不传 = 这次不动它（**不是**清空）。"
                     "因为 `0` 与「不传」是两件事：前者是明确要求，后者只是这次没提到它。")
     max_iters: int | None = Field(
-        default=None, ge=1, le=8,
+        default=None, ge=1, le=30,
         # 🔴 范围是**与 store 同源的第二道**（权威在
         # `utils/agent_config_store.py::MIN/MAX_AGENT_ITERS`，前端滑块也照它）。
-        # 🔴 上限 8 = `agent.css` 的轮次色档数（`.tp-round.rc0~rc7`），
-        # ⛔ 抬它必须同时加 CSS 色档与 `TracePanel.vue` 的取模数（那两处一起才成立）。
+        # 🔄 上限 8 → 30（2026-10-02）：**它与 CSS 色档数不再相等**，刻意接受
+        # "第 9 轮起颜色重复"（相邻两段仍必不同色，因为档数 8 ≥ 2）。
+        # ⛔ 唯一还成立的耦合是「色档数 == `TracePanel.vue` 的取模数」，与这里无关。
         # ⛔ 下界不是 0：0 轮 = 一次模型调用都不发，那是"关掉这个功能"，归模块开关管。
-        description="一条任务最多跑多少轮（1~8）。不传 = 这次不动它（**不是**恢复默认）。")
+        # ⚠️ 抬这个数要顺带复核 `MAX_TOTAL_TIMEOUT_S >= 上限 × 25`（现在 1800 ≥ 750）。
+        description="一条任务最多跑多少轮（1~30）。不传 = 这次不动它（**不是**恢复默认）。")
     total_timeout_s: float | None = Field(
         default=None, ge=30.0, le=1800.0,
         # 🔴 同上：权威在 `utils/agent_config_store.py::MIN/MAX_TOTAL_TIMEOUT_S`。

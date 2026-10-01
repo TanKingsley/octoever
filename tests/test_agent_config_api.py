@@ -124,6 +124,17 @@ MUTATIONS = [
     #    "两个键一次写"这条不变式的真守卫在 `set_budgets` 的**方法内**
     #    （一把锁 + 一次读-改-写），而不在路由这一行 —— 要变异它得改 store，
     #    那是**另一个** `MUTATION_TARGET` 的事。本文件的 8 条只钉路由。
+    #
+    # 🔴 B7 是**唯一**一条打到 store 常量上的变异（2026-10-02 抬档时补）：
+    #    另 7 条全部钉路由，于是「上限到底是几」这件事**没有任何变异盖着** ——
+    #    而它恰好是这次抬档真正改的东西。靶子是 `max_iters_of` 的**上端点**：
+    #    常量退回 8 ⇒ 合法的 30 被判成畸形（读面回落平台默认，界面显示 15 而库
+    #    里是 30，且没有任何痕迹）。同时也会打红读面那条 `(1, 30)`。
+    ('B7 轮次上限常量退回抬档前的 8（合法的 30 被判成畸形 ⇒ 静默回落默认）',
+     'src/octoever/utils/agent_config_store.py',
+     'MAX_AGENT_ITERS = 30',
+     'MAX_AGENT_ITERS = 8',
+     'tests/test_agent_config_api.py::test_预算助手_畸形与越界一律当没配过'),
 ]
 
 JWT_SECRET = "test-secret-for-agent-config-tests-0123456789"
@@ -1028,7 +1039,7 @@ def test_预算_写后回吐并且读面优先于平台默认(monkeypatch):
     # 🔴 秒 + **浮点**：前端 `budgetSec * 1000` 才是中止定时器（`ChatView.vue:322-360`）。
     assert isinstance(body["total_timeout_s"], float)
     # 四件套齐（前端滑块靠这两个数画量程；缺一个 ⇒ 滑块量程写死）。
-    assert (body["max_iters_min"], body["max_iters_max"]) == (1, 8)
+    assert (body["max_iters_min"], body["max_iters_max"]) == (1, 30)
     assert (body["total_timeout_s_min"], body["total_timeout_s_max"]) == (30.0, 1800.0)
 
 
@@ -1147,17 +1158,21 @@ def test_预算_两个键一次写住同一个块里(monkeypatch):
 def test_预算助手_畸形与越界一律当没配过():
     """`max_iters_of` / `total_timeout_of`：**畸形 / 越界 ⇒ `None`（不夹取）**。
 
-    🔴 越界**刻意不在读侧夹取**：把库里躺着的 `500` 夹成 `8`，界面会显示一个
-    看着正常的 8，而**成本已经按真实轮次花掉了**；`None` 至少让界面回到"跟随平台
+    🔴 越界**刻意不在读侧夹取**：把库里躺着的 `500` 夹成 `30`，界面会显示一个
+    看着正常的 30，而**成本已经按真实轮次花掉了**；`None` 至少让界面回到"跟随平台
     默认"并露出 `*_is_default`。变异：任一分支的 `return None` 改成 `return value`
     或 `return MAX_*` ⇒ 变红。
     """
     from octoever.utils.agent_config_store import max_iters_of, total_timeout_of
 
     assert max_iters_of({"max_iters": 3}) == 3
+    # 🔴 两端点**都要能过**（10-02：上限 8 → 30）。上端点尤其要紧：把 MAX 改回 8
+    # 而不改别处，这条会红；而下面 `31` 那条反过来钉住"边界不是敞开的"。
+    assert max_iters_of({"max_iters": 1}) == 1
+    assert max_iters_of({"max_iters": 30}) == 30
     for bad in (None, [], "x", 3, {}, {"max_iters": None}, {"max_iters": True},
                 {"max_iters": 3.0}, {"max_iters": "3"},
-                {"max_iters": 0}, {"max_iters": 9}, {"max_iters": -1}):
+                {"max_iters": 0}, {"max_iters": 31}, {"max_iters": -1}):
         assert max_iters_of(bad) is None, f"max_iters_of({bad!r}) 应当是 None"
 
     # ⚠️ `int` 与 `float` **都收**：JSON 往返会把 `300.0` 变成 `300`。
