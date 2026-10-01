@@ -757,6 +757,28 @@ input,select,textarea,button{font-family:inherit}
    别新造一套（用户看这一屏时应该在**同一行**上比出「正常 / 需要留意」的差别）。
    底与字都用 color-mix / `--c-warning-text`，两个主题各自成立（见 token 处的注释）。 */
 .ext-badge.warn{background:color-mix(in srgb, var(--c-warning) 14%, transparent);color:var(--c-warning-text)}
+/* 🆕 2026-09-30 第二批（每卡状态胶囊）：同一枚徽章再加三档色 —— 形状 / 字号 / 圆角
+   全沿用上面那条，⛔ 别新造一套（三档要能在同一行上比出「通 / 不通 / 还没查」的差别，
+   这跟 `.ext-badge.warn` 那条注释讲的是同一件事）。
+   🔴 三对色是**逐字沿用既有 `.chip.ro` / `.chip.rw` / `.chip.unk` 那三对 token** 的，
+   ⛔ 别自造色值：
+     · `ok`  → 绿：`.chip.ro` 那对（`--c-success-light` / `--c-success-text`）；
+     · `err` → 红：`.chip.rw` 那对（`--c-danger-light` / `--c-danger-text`）——
+       PRD §4.6.2 把「状态标签」与条件告警并列为允许用红的两处；
+     · `unk` → 中性：`.chip.unk` 那对（`--c-surface-alt` / `--c-text-muted`）。
+   ⚠️ `unk` 必须**中性**，理由与 `.chip.unk` 那条注释逐字相同：「未检测」是"不知道"，
+   不是"不通"。染红会把真故障稀释成背景噪音 —— 满屏红等于没有红。
+   ⚠️ 深色下这三对都由 `--c-*-text` 的深色块负责（`test_浅底深字只准出现在_token_定义行`）。 */
+.ext-badge.ok{background:var(--c-success-light);color:var(--c-success-text)}
+.ext-badge.err{background:var(--c-danger-light);color:var(--c-danger-text)}
+.ext-badge.unk{background:var(--c-surface-alt);color:var(--c-text-muted)}
+/* 🆕 2026-10-01 第五批：卡头那颗**状态胶囊从"看的"变成"点的"**（检测原文改由它点开看，
+   见 `ExtView.vue` 的 `openMsg` / 「检测原文」浮层）。
+   🔴 这三句是**必需**的：`<button>` 的 UA 默认带 2px outset 边框与**按钮自己的字体**，
+   而上面那条 `.ext-badge` 只设了 background / color / font-size —— 不重置的话，
+   同一枚胶囊换标签之后**胖一圈、字号/字体也不是屏上那套**（`cursor` 则是唯一的"可点"提示）。
+   ⛔ 别把这三句并进通用 `.ext-badge`：同屏还有**不可点**的 `.warn`（跳闸徽章）。 */
+.ext-pbtn{border:0;font:inherit;cursor:pointer}
 .ext-health{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-top:6px}
 
 /* ── 折叠子面板（🆕 2026-09-30 收纳批 / PRD 第 1 批）────────────────────────
@@ -777,6 +799,22 @@ input,select,textarea,button{font-family:inherit}
 .ext-fold[open]>summary::before{transform:rotate(90deg)}
 .ext-fold>summary:hover{color:var(--c-accent)}
 .ext-fold-in{padding:2px 0 4px}
+
+/* 🆕 2026-10-01 第四批：**服务卡整卡折叠**（默认收起）。复用上面那套三角 / 隐藏 marker /
+   `[open]` 旋转，只把"卡头"的样式找回来。
+   🔴 这几句**是必需的、不是可选**：`.ext-card-title` 是 (0,1,0)，而 `.ext-fold>summary`
+   是 (0,1,1) ⇒ 卡头**整条被盖掉**（字号 13→12、gap 3→2、字色→次级、还多出 8px 上下内边距）。
+   同特异度下后写者赢（全文件 `.ext-fold*` 只在上面的家族里，之后无重复声明）。
+   ⚠️ `.ext-card-title{margin-bottom:10px}` **刻意留着** —— 它就是卡头与正文之间那 10px。
+   ⚠️ `flex-wrap:wrap` 是给最后那行"不会装配"用的（`flex-basis:100%` 独占一行）；
+   收起态/窄屏下若把两颗按钮挤下去，是这个 wrap 的正常行为，不是坏掉。 */
+.ext-fold-card{margin-top:0;border-top:none}
+.ext-fold-card>summary{gap:var(--space-3);flex-wrap:wrap;padding:0;font-size:13px;color:var(--c-text)}
+.ext-fold-card>.ext-fold-in{padding:0}
+/* 卡头那行"不会装配"：整行独占一行、抢回字重（`summary` 是 600）。
+   🔴 用**子选择器**是承重的：装置里那条"它是 `summary` 的**直接**子元素"只有在 CSS 也用
+   `>` 时才是真守卫（中间包一层 wrapper 就真的会坏掉），否则那条断言只是自娱自乐。 */
+.ext-fold-card>summary>.ext-card-warn{flex-basis:100%;font-size:12px;font-weight:400;color:var(--c-warning-text)}
 
 .ext-hrow{display:flex;gap:var(--space-2);margin-bottom:4px;align-items:center}
 /* 待删的行：**压暗 + 划线**，且必须保留可点（那个按钮就是撤销入口）。 */
@@ -855,6 +893,15 @@ input,select,textarea,button{font-family:inherit}
    规则体一字未动 —— 换的只是前缀，⛔ 别顺手"统一"成无前缀的 `.cap-sec`：
    那个类名在本仓只此一处，但带上祖先才断得开"它挂在哪一层"（检查 ③ 用**后代**选择器判它）。 */
 .ext-view .cap-sec{margin-top:26px;padding-top:20px;border-top:1px solid var(--c-border)}
+/* 🆕 第七批：**服务级**导出 / 导入（设备迁移通道）。与 `.cap-sec` 同尺寸同色 ——
+   它们本来就是同一种东西的两层（搬服务 / 搬服务里的包），另起一套只会让
+   "这两节长得一样却不是同一件东西"变成永久事实。
+   ⛔ 不新造字号：本文件受 `tests/test_agent_css_scale.py` 的字号闭集约束。 */
+.ext-view .srv-sec{margin-top:26px;padding-top:20px;border-top:1px solid var(--c-border)}
+/* 🆕 服务卡头的导出勾选框。🔴 它长在 `<summary>` 里 ⇒ 模板那边必须 `@click.prevent.stop`，
+   少了就是把卡片抖开（与 `.ext-pbtn` 同一个坑）。
+   取值全在闸门闭集之外（不碰字号 / 行高 / gap / 圆角 / 文字色）⇒ 那条用例不受影响。 */
+.ext-pick{cursor:pointer;display:inline-flex;align-items:center}
 .ext-view .cap-h{font-size:15px;font-weight:600;letter-spacing:-0.2px;margin-bottom:6px}
 /* 🗑️ `.cap-toolname`（裸工具名的小代码块）已删：它唯一的用户是「可用能力」屏那条
    服务抬头提示（"可用的裸工具：…"），随抬头行一起消失。裸工具名现在在「外部工具」

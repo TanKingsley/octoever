@@ -10,12 +10,15 @@
 | `POST /api/v1/admin/mcp-ext/skills/test` | 🆕 试跑**未保存的**能力包草稿 + 入参（真拨号一次，不碰配额/熔断/指标） |
 | `GET /api/v1/admin/mcp-ext/skills/export` | 🆕 导出能力包为 JSON 文件（**不含连接配置与凭据**） |
 | `POST /api/v1/admin/mcp-ext/skills/import` | 🆕 导入那份 JSON（逐条判决、撞名只跳过、支持 `dry_run`） |
+| `GET /api/v1/admin/mcp-ext/servers/export` | 🆕 导出**服务**为 JSON 文件（地址/命令/工具开关/数据出境口径/能力包，**凭据只导名字**） |
+| `POST /api/v1/admin/mcp-ext/servers/import` | 🆕 导入那份 JSON（**会建服务**；逐条判决、撞 id 只跳过、stdio 强制停用、支持 `dry_run`） |
 
 🆕 **这个端点实际已是「平台级工具面的配置读口」**（名字不精确是已知代价）。
-`GET` 除了外部工具配置，还回三个**只读附加键**：`status`（发现现状）、
+`GET` 除了外部工具配置，还回四个**只读附加键**：`status`（发现现状）、
 `orphans`（⑥ 孤儿能力包）、`builtin_tools`（🆕 平台内置工具清单，给门户的
-「内置工具·点一下=停用」那组 chip 用 —— 判据 `agent/tools.py::builtin_tool_catalog`）。
-三者都**只出不进**（`save_config` 只写自己的白名单）⇒ GET→PUT 回环安全。
+「内置工具·点一下=停用」那组 chip 用 —— 判据 `agent/tools.py::builtin_tool_catalog`）、
+`probe_state`（🆕 状态胶囊的**检测回执**，进程内记忆、带时间戳，见 `mcp_ext/probe_state.py`）。
+四者都**只出不进**（`save_config` 只写自己的白名单）⇒ GET→PUT 回环安全。
 
 ## 🔴 三条本文件必须守住的线
 
@@ -46,7 +49,7 @@ from datetime import date, datetime
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from ..agent.tools import builtin_tool_catalog
-from ..mcp_ext import config_store, loader
+from ..mcp_ext import config_store, guard, loader, probe_state
 
 from .routes import _require_super_admin
 
@@ -94,6 +97,19 @@ async def get_mcp_ext(request: Request):
     # ⚠️ 与 `status` / `orphans` 一样是**只读附加键**：`PUT` 那边不认它
     # （`config_store.save_config` 只写自己的白名单），GET→PUT 回环因此是安全的。
     cfg["builtin_tools"] = builtin_tool_catalog()
+    # 🆕 **检测回执**（2026-09-30 翻案：状态胶囊要活过刷新）。
+    # 🔴 传进去的必须是 `load_config(decrypt=True)`：指纹两侧都得吃**真实**凭据
+    # （`/probe` 那份草稿经 `_hydrate_draft` 已经是真值）。拿上面这份 `config_for_api()`
+    # 的**掩码**去算哈希是另一把尺子 —— 结果是**每一条都对不上**，而症状只是
+    # "胶囊刷新后没了"，与"根本没记"长得一模一样。
+    # ⚠️ 代价是多一次解密读；这是超管低频入口，换的是"两边同一把尺子"。
+    # ⚠️ 读不出来（库里 JSON 坏了）⇒ 空表：回执下发不了是**降级**，绝不能让 GET 500。
+    try:
+        stored_servers = config_store.load_config(decrypt=True).get("servers") or []
+    except Exception as e:  # noqa: BLE001 —— 见上
+        logger.warning(f"[mcp_ext] 读真实配置用于比对检测回执失败: {e}")
+        stored_servers = []
+    cfg["probe_state"] = probe_state.for_api(stored_servers)
     return cfg
 
 
@@ -115,6 +131,12 @@ async def put_mcp_ext(payload: dict, request: Request):
     except Exception as e:  # noqa: BLE001 —— 写库失败必须让人看到
         logger.error(f"[mcp_ext] 保存配置失败: {e}")
         raise HTTPException(status_code=500, detail="保存外部工具配置失败，请查看服务端日志") from e
+
+    # 🆕 回收**被删掉的服务**的检测回执（只清不在本次配置里的 id）。
+    # 🔴 ⛔ 别写成"保存了就清空这个服务的回执"：那会把「改完 → 检测 → 保存」这条
+    # **最常见**的路上的回执在保存的瞬间抹掉 —— 而这正是本功能存在的意义。
+    # 回执与「库里那份」的比对由指纹负责（`probe_state.for_api`），与本行无关。
+    probe_state.retain([s.get("id") for s in (cfg.get("servers") or [])])
 
     # 审计里只说"哪些 server、什么传输、开没开"，**绝不带 headers / env**（那是凭据），
     # 🆕 也**绝不带 `command` / `args` / `cwd`**：`args` 里可能有 token，
@@ -239,6 +261,11 @@ async def probe_mcp_ext(payload: dict, request: Request):
     _require_connection_fields(server, sid)
 
     result = await loader.probe(server)
+    # 🆕 记下这条回执（进程内 + 时间戳，见 `mcp_ext/probe_state.py`）——
+    # 状态胶囊从此活过刷新。**记的是这次实际用的那份草稿的指纹**（不是库里那份）：
+    # 「改完 → 检测 → 保存」这条最常见的路上，保存之后库里那份正好就是它 ⇒ 胶囊还在；
+    # 而"检测了没保存" ⇒ 库里的没被测过 ⇒ 刷新后回「未检测」（诚实，不是丢数据）。
+    probe_state.record(server, result)
     _audit(request, username, "检测外部工具服务",
            f"服务={sid}({result.get('transport') or 'http'}) "
            f"结果={'成功' if result.get('ok') else '失败'}")
@@ -295,6 +322,10 @@ async def test_skill(payload: dict, request: Request):
     _require_connection_fields(server, sid)
 
     # `tenant_id` = 发起这次试跑的那个空间：并发名额按空间算，试跑真出网就该占一格。
+    # 🔴 **这里刻意不 `probe_state.record`**：它测的是**一个能力包 + 一组入参**，
+    # 回答的是"这个包跑不跑得通"，而胶囊回答的是"**这个服务**连不连得上"
+    # （`/probe` 会连一次并枚举对方的工具）。两者共用一条回执 ⇒ 一个能力包跑失败
+    # 会把服务标成「连接失败」，而它其实好好的（反之亦然）。
     result = await loader.run_skill_once(server, skill, args, tenant_id=tenant_id)
     verdict = ("未执行" if result.get("ok") is None
                else ("成功" if result.get("ok") else "失败"))
@@ -378,6 +409,11 @@ def _skill_doc_error(doc) -> str:
     if not isinstance(doc, dict):
         return "文件内容必须是一个对象（这是「导出选中」下载的那个 JSON 吗？）"
     if doc.get("kind") != _SKILLS_KIND:
+        # 🔴 反向指针：两节长得像，拿错文件是**一定会发生**的失误。
+        # ⚠️ 先判"是不是服务那份"，再落到通用文案 —— 顺序反了就永远说不出下半句。
+        if doc.get("kind") == _SERVERS_KIND:   # noqa: F821 —— 定义在本文件下方，调用时已存在
+            return ("这是一份**服务**导出文件，不是能力包导出文件 —— "
+                    "请用上面「服务 · 导出 / 导入」那一节的「导入文件」")
         return (f"这不是能力包导出文件（kind={doc.get('kind')!r}，"
                 f"期望 {_SKILLS_KIND!r}）")
     v = doc.get("version")
@@ -542,5 +578,323 @@ async def import_skills(payload: dict, request: Request):
         # 静默把一个新工具挂到模型手边是这个端点最该防的意外。
         "note": (f"其中 {n_on} 个是启用的 ⇒ 导入后立即可被模型调用"
                  if n_on else ""),
+        "saved": bool(pending) and not dry,
+    }
+
+
+# ═══════════════════════════════════════════════════════════
+#  服务：导出 / 导入（第七批 —— 设备迁移通道）
+# ═══════════════════════════════════════════════════════════
+
+#: 导出文件的 `kind`。与 `_SKILLS_KIND` **并列而不是同一个**：两份文件长得像
+#: （都是 JSON、都有 `version`），拿错文件是最常见的操作失误。
+_SERVERS_KIND = "octoever.mcp_ext.servers"
+
+#: 文件格式版本。与能力包那份同口径：导入**只接受 ≤**。更高版本意味着那份文件
+#: 来自更新的平台，里面可能有本平台不认识的字段 —— 静默丢字段比拒绝导入坏得多。
+_SERVERS_VERSION = 1
+
+
+def _server_doc_entry(s: dict) -> dict:
+    """把 `config_for_api()` 的一条服务转成**导出文件里的一条**。
+
+    🔴 **凭据只导名字，值一律不带出**（哪怕是掩码）。`secret_keys` 是本格式的承重设计：
+    新平台上的人靠它知道"这个服务有 1 个凭据要补，它叫 `Authorization`"。
+    少了它，导入后服务卡只会显示"未配置凭据"，而**没人知道该填什么名字** —— 迁移变成猜谜。
+
+    ⛔ 文件里**不出现** `headers` / `env` 这两个键（连空对象都不写）：空对象在
+    `merge_headers` 的语义里是「清空全部」，写进文件会误导手改文件的人。
+    """
+    transport = s.get("transport") or "http"
+    sec_key = "env" if transport == "stdio" else "headers"
+    return {
+        "id": s["id"],
+        "transport": transport,
+        "enabled": s.get("enabled") is True,
+        # 四个连接字段**都写**（另一套留空）：`validate` 对空值放行，而一份自描述的
+        # 文件让人一眼看明白"这个服务连哪儿/起什么"。
+        "url": s.get("url") or "",
+        "command": s.get("command") or "",
+        "args": list(s.get("args") or []),
+        "cwd": s.get("cwd") or "",
+        "tools": {name: dict(tcfg) for name, tcfg in (s.get("tools") or {}).items()},
+        # ⚠️ `key` / `tool_name` 是 `config_for_api()` 为界面注入的两个键（后端算好的装配名）。
+        # 导出文件里**不带**：它们是本平台算出来的，导入时本平台自己会再算一遍；
+        # 带出去只会让"文件里有个字段"看起来像是有用的。
+        "skills": [{k: v for k, v in sk.items() if k not in ("key", "tool_name")}
+                   for sk in (s.get("skills") or [])],
+        "secret_keys": sorted((s.get(sec_key) or {}).keys()),
+    }
+
+
+@router.get("/servers/export")
+async def export_servers(request: Request, items: str = ""):
+    """把**服务**导成一个 JSON 文件（地址 / 启动命令 / 工具开关 / 数据出境口径 / 能力包）。
+
+    `items` = 逗号分隔的**服务 id**（服务 id 的字符集 `^[a-z0-9_]{1,24}$` 里没有逗号
+    ⇒ 分隔符安全）。缺省 = 全平台所有服务。
+    ⚠️ 与 `/skills/export` 的选择符**不同**：那边是 `服务id:能力包id`，这边只有服务 id。
+
+    🔴 **凭据不含** —— 这是本端点的头号红线，也是它与 `PUT` 回环形状的**唯一区别**。
+    文件里只有 `secret_keys`（名字），值一个字都不出。用例 `test_export_never_carries_credentials`
+    逐字钉着这一条。
+
+    🔴 **任一选择符指不到东西 ⇒ 400 并一次列全**（照采集合规检查那条「一次报全 + 给证据」）。
+    静默少导一个是最坏的结果：用户以为备份全了，而缺的那一个直到要用时才发现。
+    """
+    username, _tid = _require_super_admin(request)
+    cfg = config_store.config_for_api()
+    index = {s["id"]: s for s in (cfg.get("servers") or [])}
+
+    sel = [x.strip() for x in (items or "").split(",") if x.strip()]
+    missing: list[str] = []
+    if sel:
+        picked, seen = [], set()
+        for one in sel:
+            if one in seen:
+                continue
+            seen.add(one)
+            hit = index.get(one)
+            if hit is None:
+                missing.append(one)
+            else:
+                picked.append(hit)
+        if missing:
+            raise HTTPException(
+                status_code=400,
+                detail="这些服务没找到（检查服务 id）：" + "、".join(missing))
+    else:
+        picked = [index[k] for k in sorted(index)]
+
+    doc = {
+        "kind": _SERVERS_KIND,
+        "version": _SERVERS_VERSION,
+        "exported_at": datetime.now().isoformat(timespec="seconds"),
+        "servers": [_server_doc_entry(s) for s in picked],
+    }
+    # 审计记的是**规模**，不是内容：服务名、地址、启动命令都是客户数据。
+    _audit(request, username, "导出外部服务",
+           f"共 {len(picked)} 个" + ("（勾选子集）" if sel else "（全量）"))
+    return Response(
+        content=json.dumps(doc, ensure_ascii=False, indent=2),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition":
+                 f'attachment; filename="mcp_servers_{date.today().isoformat()}.json"'},
+    )
+
+
+def _server_doc_error(doc) -> str:
+    """导出文件的**文件级**校验。返回空串 = 通过（逐条内容的校验见下面那张表）。"""
+    if not isinstance(doc, dict):
+        return "文件内容必须是一个对象（这是「导出选中」下载的那个 JSON 吗？）"
+    if doc.get("kind") != _SERVERS_KIND:
+        # 🔴 两节长得像，拿错文件是**一定会发生**的操作失误 ⇒ 直接告诉他该去哪个按钮，
+        # 而不是只回一句"kind 不对"。
+        if doc.get("kind") == _SKILLS_KIND:
+            return ("这是一份**能力包**导出文件，不是服务导出文件 —— "
+                    "请用下面「能力包 · 导出 / 导入」那一节的「导入文件」")
+        return (f"这不是服务导出文件（kind={doc.get('kind')!r}，"
+                f"期望 {_SERVERS_KIND!r}）")
+    v = doc.get("version")
+    if not isinstance(v, int) or isinstance(v, bool) or v < 1:
+        return "文件缺少合法的 version"
+    if v > _SERVERS_VERSION:
+        return f"文件版本 {v} 比本平台支持的 {_SERVERS_VERSION} 新，请先升级平台再导入"
+    if not isinstance(doc.get("servers"), list) or not doc["servers"]:
+        return "文件里一个服务都没有"
+    return ""
+
+
+@router.post("/servers/import")
+async def import_servers(payload: dict, request: Request):
+    """把「导出选中」下载的那份 JSON 导回来。**逐条判决、坏条不中断。**
+
+    请求体 = `{"payload": <文件对象>, "dry_run": false}`。
+
+    | 情形 | 处置 | 依据 |
+    |---|---|---|
+    | `kind` / `version` / 文件结构不对 | **400**（人话） | `_server_doc_error` |
+    | 同一份文件里两条撞 id | **400** | 跨批次撞名跳过 = 不动已有数据；同一份载荷内部撞 id = 打字错误，跳过会让"留下哪个"取决于遍历顺序 |
+    | 平台上已有同 id 的服务 | **只跳过，绝不 UPDATE** | 覆盖线上服务的地址与凭据**不可逆**；要改请直接在列表里编辑 |
+    | 🔴 **`stdio` 服务** | **一律落成 `enabled: false`** | 别人的 `command`/`args` = **在你的服务器上起进程**。用户拍的口径：允许导入，但默认停用，结果里把那串命令**逐字**列出来让人确认后再手动启用 |
+    | `stdio` 而本平台能力总闸关着 | 逐条校验自然抛 ⇒ **跳过 + 原话** | `config_store._validate_stdio` 里那条闸，零额外代码 |
+    | 地址指向内网且不在白名单 | **仍然导入**，只在结果里给一句 `ssrf_warning` | 见下 |
+    | 其余 | 追加 → 建服务 | — |
+
+    ## 🔴 出站闸门：**不另开，也不关**
+
+    `PUT` 今天**不**在写入路径跑 `guard.check_url`（地址的 host 闸门在连接路径上，
+    见 `loader._url_gate`）。导入**不比 `PUT` 严**：拦下来的话，一个合法内网服务
+    就会"能建、不能导"，行为分叉。所以这里只把 `check_url` 的**原话**放进
+    `ssrf_warning` 给人看，执法者仍是运行期那道闸门 —— 它照旧管这个服务。
+
+    ⚠️ `check_url` 可能做域名解析（源地址会变），这里**兜住异常**：判不了就说判不了，
+    ⛔ 不让一条服务的地址解析失败拖垮整批导入。
+
+    ## 🔴 写库走**服务端读-改-写**，前端**不需要**回传整份配置
+
+    与 `/skills/import` **同一形态、同一个理由**（`save_config` 是整份替换，少一个服务 = 删一个服务）。
+    区别只在最后一步：这里把自己造好的新服务**追加**到从库里读出来的那份后面。
+
+    载荷用 `config_for_api()` 的脱敏形状（凭据是掩码）—— `merge_headers` 把掩码当
+    「保留原值」，于是**已有服务的凭据在整份回写里安然无恙**。
+    ⛔ 别改用 `load_config(decrypt=True)`（明文凭据进内存）。
+
+    ## 🔴🔴 掩码**不会**变成真凭据
+
+    新服务的 `prev` 是空表 ⇒ 就算有人手改文件填了 `"Authorization": "********"`，
+    `merge_headers` 也把它当「保留原值」⇒ 落库是**空表**，不是字面八个星号。
+    （症状本来会极难查：探测 401，而管理员以为自己配了。）用例 ⑦ 钉着它。
+    反过来，文件里**真的**填了凭据就照收 —— 断网迁移时管理员可以自己把值写进文件，
+    成本是 0（复用既有那套机器）。
+    """
+    username, _tid = _require_super_admin(request)
+    body = payload if isinstance(payload, dict) else {}
+    doc = body.get("payload")
+    dry = body.get("dry_run") is True
+    bad = _server_doc_error(doc)
+    if bad:
+        raise HTTPException(status_code=400, detail=bad)
+
+    cfg = config_store.config_for_api()
+    by_sid = {s["id"]: s for s in (cfg.get("servers") or [])}
+    allowlist = list(cfg.get("internal_host_allowlist") or [])
+
+    created: list[dict] = []
+    skipped: list[dict] = []
+    disabled_for_safety: list[dict] = []
+    seen: set[str] = set()
+    pending: list[dict] = []
+
+    for i, item in enumerate(doc["servers"], 1):
+        where = f"第 {i} 条"
+        if not isinstance(item, dict):
+            skipped.append({"item": where, "reason": "不是一个对象"})
+            continue
+        raw_id = item.get("id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            skipped.append({"item": where, "reason": "缺少 id"})
+            continue
+        sid = raw_id.strip()
+        where = sid
+        if sid in seen:
+            raise HTTPException(status_code=400, detail=(
+                f"文件里有重复的服务 id：{where} —— 跳过会让「留下哪个」取决于遍历顺序，"
+                "请先改掉文件里的重复项再导入"))
+        seen.add(sid)
+
+        if sid in by_sid:
+            skipped.append({"item": where, "reason": (
+                "这个服务平台上已经有了（**只跳过、不覆盖**）。"
+                "要更新它请在列表里直接编辑")})
+            continue
+
+        transport = item.get("transport")
+        if not isinstance(transport, str):
+            transport = "http"
+        sec_key = "env" if transport == "stdio" else "headers"
+        raw_sec = item.get(sec_key)
+        secrets = ({str(k): str(v) for k, v in raw_sec.items()
+                    if isinstance(k, str) and isinstance(v, str)}
+                   if isinstance(raw_sec, dict) else {})
+
+        one: dict = {
+            "id": sid,
+            "transport": transport,
+            # 🔴 stdio **永远**落成停用，与文件里写什么无关。
+            "enabled": (item.get("enabled") is True) and transport != "stdio",
+            "url": item.get("url") if isinstance(item.get("url"), str) else "",
+            "command": item.get("command") if isinstance(item.get("command"), str) else "",
+            "args": [a for a in (item.get("args") or []) if isinstance(a, str)]
+                    if isinstance(item.get("args"), list) else [],
+            "cwd": item.get("cwd") if isinstance(item.get("cwd"), str) else "",
+            "tools": {k: dict(v) for k, v in (item.get("tools") or {}).items()
+                      if isinstance(k, str) and isinstance(v, dict)}
+                      if isinstance(item.get("tools"), dict) else {},
+            # 🔴 **显式空表**而不是省掉这个键：省掉要靠
+            # `s.get(sec_key)` → None → `merge_headers` 回 None → `merged or {}` 才落地，
+            # 多一层推理；显式空表是"新服务没有旧值"的**字面表达**，且校验对空值放行。
+            sec_key: secrets,
+        }
+        # `skills` 的**键在不在 = 写不写**（`save_config` 那条三态语义）。
+        # 文件里没有 ⇒ 不写 ⇒ 新服务从 `tools` 合成（老形状的兼容路径）。
+        if isinstance(item.get("skills"), list):
+            one["skills"] = [dict(x) for x in item["skills"] if isinstance(x, dict)]
+
+        # 🔴 逐条跑**写入侧**校验、只挑出合法的：`save_config` 是整体校验，
+        # 一条坏数据会让整批 400 —— 那与"坏条不中断"正好相反。
+        try:
+            config_store.validate({"servers": [one], "internal_host_allowlist": allowlist})
+        except config_store.ConfigError as e:
+            skipped.append({"item": where, "reason": str(e)})
+            continue
+
+        ssrf = ""
+        if transport != "stdio":
+            try:
+                ssrf = guard.check_url(str(one.get("url") or ""), allowlist) or ""
+            except Exception as e:  # noqa: BLE001 —— 判不了就说判不了，⛔ 别拖垮整批
+                logger.warning(f"[mcp_ext] 导入时地址安全判定失败：{e.__class__.__name__}")
+                ssrf = "无法判定这个地址的安全性（解析失败），请自行确认。"
+        tools_ready = [n for n, t in one["tools"].items() if loader._tool_eligible(t)]
+
+        pending.append(one)
+        if transport == "stdio":
+            # 🔴 回 `command`/`args` 是**给人在启用前逐字看一眼**的。审计里⛔绝不记它们
+            # （`args` 里可能有 token —— 本文件四处逐字写着这条红线）。
+            disabled_for_safety.append({
+                "item": where, "command": one["command"], "args": one["args"],
+                "was_enabled": item.get("enabled") is True,
+            })
+        declared = item.get("secret_keys")
+        declared = ([k for k in declared if isinstance(k, str)]
+                    if isinstance(declared, list) else [])
+        filled = {k for k, v in secrets.items() if v and v != config_store._MASK}
+        created.append({
+            "item": where, "transport": transport, "enabled": one["enabled"],
+            "secrets_to_fill": sorted((set(declared) | set(secrets)) - filled),
+            "tools_ready": tools_ready,
+            "ssrf_warning": ssrf,
+        })
+
+    if pending and not dry:
+        try:
+            config_store.save_config({
+                "enabled": cfg.get("enabled") is True,
+                "internal_host_allowlist": allowlist,
+                # 已有的原样带回（顺序不变）+ 这次新造的追加在后面。
+                "servers": [by_sid[s["id"]] for s in (cfg.get("servers") or [])] + pending,
+            })
+        except config_store.ConfigError as e:
+            # 走到这里说明上面的逐条校验漏了一类（本文件自己的 bug，不是用户的输入）
+            logger.error(f"[mcp_ext] 导入服务时整体校验失败: {e}")
+            raise HTTPException(status_code=400, detail=f"导入失败：{e}") from e
+        except Exception as e:  # noqa: BLE001 —— 写库失败必须让人看到，不能"导入成功"是个假象
+            logger.error(f"[mcp_ext] 导入服务写库失败: {e}")
+            raise HTTPException(status_code=500,
+                                detail="写入配置失败，请查看服务端日志") from e
+
+    n_on = sum(1 for c in created if c["enabled"])
+    n_blind = sum(1 for c in created if not c["tools_ready"])
+    parts = []
+    if n_on:
+        parts.append(f"其中 {n_on} 个服务是启用的")
+    if n_blind:
+        # 服务在列表里、问答时却没有它 —— 「加了却用不上」那三条闸门里最静的一条。
+        parts.append(f"有 {n_blind} 个服务里没有任何远端工具的口径是齐的"
+                     "（工具级启用 + 数据出境口径）⇒ 装配后模型看不到它")
+    if disabled_for_safety:
+        parts.append(f"{len(disabled_for_safety)} 个 STDIO 服务已**默认停用**，"
+                     "确认过它要跑的命令再手动启用")
+    _audit(request, username, "导入外部服务",
+           f"新增 {len(created)} 个（其中启用 {n_on} 个、安全停用 "
+           f"{len(disabled_for_safety)} 个）跳过 {len(skipped)} 个"
+           + ("【预演，未落库】" if dry else ""))
+    return {
+        "dry_run": dry,
+        "created": created,
+        "skipped": skipped,
+        "disabled_for_safety": disabled_for_safety,
+        "note": "；".join(parts),
         "saved": bool(pending) and not dry,
     }
