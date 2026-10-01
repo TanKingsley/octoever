@@ -109,7 +109,7 @@ export const useAppStore = defineStore('app', () => {
                          contextTurns: 0, contextTurnsDefault: true,
                          contextTurnsMin: 0, contextTurnsMax: 30,
                          totalTimeoutS: 0, totalTimeoutSDefault: true,
-                         totalTimeoutSMin: 30, totalTimeoutSMax: 900,
+                         totalTimeoutSMin: 30, totalTimeoutSMax: 1200,
                          maxIters: 0, maxItersDefault: true,
                          maxItersMin: 1, maxItersMax: 30,
                          loaded: false })

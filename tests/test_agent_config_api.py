@@ -135,13 +135,15 @@ MUTATIONS = [
      'MAX_AGENT_ITERS = 30',
      'MAX_AGENT_ITERS = 8',
      'tests/test_agent_config_api.py::test_预算助手_畸形与越界一律当没配过'),
-    # 🔴 B8 是同一个洞的另一半（同日收上界时补）：预算上界退回 1800 ⇒ 900.1 这种
-    #    越界值**会被当合法收下**，读面于是回吐一个后端根本不会执行的时长。
-    #    锚选 `= 900.0` 全串，⛔ 不选 `900` —— 后者在文件里出现在别处（下界的注释）。
-    ('B8 预算上界常量退回收窄前的 1800（900.1 这种越界值被当合法收下）',
+    # 🔴 B8 是同一个洞的另一半（同日四次调档里始终保留）：预算上界退回上一版 900
+    #    ⇒ 1200.0 这种**合法值反而被判成畸形**（读面回落平台默认，界面显示 750
+    #    而库里是 1200，且没有任何痕迹）。⛔ 别改成"退回 1800"那个方向 —— 那是
+    #    "越界被收下"，与这条用例钉的方向相反，打不红。
+    #    锚选 `= 1200.0` 全串，⛔ 不选 `1200` —— 后者在文件里出现在别处（下界的注释）。
+    ('B8 预算上界常量退回上一版 900（合法的 1200.0 被判成畸形 ⇒ 静默回落默认）',
      'src/octoever/utils/agent_config_store.py',
+     'MAX_TOTAL_TIMEOUT_S = 1200.0',
      'MAX_TOTAL_TIMEOUT_S = 900.0',
-     'MAX_TOTAL_TIMEOUT_S = 1800.0',
      'tests/test_agent_config_api.py::test_预算助手_畸形与越界一律当没配过'),
 ]
 
@@ -1048,7 +1050,7 @@ def test_预算_写后回吐并且读面优先于平台默认(monkeypatch):
     assert isinstance(body["total_timeout_s"], float)
     # 四件套齐（前端滑块靠这两个数画量程；缺一个 ⇒ 滑块量程写死）。
     assert (body["max_iters_min"], body["max_iters_max"]) == (1, 30)
-    assert (body["total_timeout_s_min"], body["total_timeout_s_max"]) == (30.0, 900.0)
+    assert (body["total_timeout_s_min"], body["total_timeout_s_max"]) == (30.0, 1200.0)
 
 
 def test_预算_没配过时读面如实报平台默认(monkeypatch):
@@ -1073,19 +1075,19 @@ def test_预算_只带半个对子时按生效的那一对校验(monkeypatch):
 
     场景（真会发生的那个）：空间里已经设了 8 轮 / 300s（自洽）。管理员**只**
     把预算滑块拖到 100s —— 请求体里**没有** `max_iters`。若实现只看请求体里
-    出现的那半对（缺的那个回落平台默认 900s），这次改动会被放行，而服务端
+    出现的那半对（缺的那个回落平台默认 1200s），这次改动会被放行，而服务端
     跑起来时：8 轮 × 25s = 200s > 100s ⇒ 终局从「轮次用尽」变成「整轮超时」，
     界面上那句"预算撑不下轮次"的提示**永远不会出现**。
 
     变异：`eff_iters` / `eff_budget` 改成只看请求体（缺 ⇒ 回落平台默认）⇒ 变红。
     变异：`mismatch = budget_mismatch(eff_iters, eff_budget)` 改成不校验 ⇒ 变红。
-    ⚠️ 平台默认在这条用例里刻意设成 **宽松**的（1 轮 / 900s，= 上界本身）：这样
+    ⚠️ 平台默认在这条用例里刻意设成 **宽松**的（1 轮 / 1200s，= 上界本身）：这样
     "回落平台默认"的错实现一定会放行（不宽松的话它可能因为平台自己也紧而
-    **碰巧**拦住 ⇒ 假绿）。🔄 10-02 上界由 1800 收到 900 ⇒ 这里跟着收到上界。
+    **碰巧**拦住 ⇒ 假绿）。🔄 10-02 上界经 1800 → 900 → 1200 ⇒ 这里始终跟着上界。
     """
     _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
     _tenant()
-    _platform(monkeypatch, 1, 900.0)
+    _platform(monkeypatch, 1, 1200.0)
 
     assert _put_cfg({"max_iters": 8, "total_timeout_s": 300.0}).status_code == 200
 
@@ -1187,10 +1189,10 @@ def test_预算助手_畸形与越界一律当没配过():
     # ⚠️ `int` 与 `float` **都收**：JSON 往返会把 `300.0` 变成 `300`。
     assert total_timeout_of({"total_timeout_s": 300}) == 300.0
     assert total_timeout_of({"total_timeout_s": 30}) == 30.0
-    assert total_timeout_of({"total_timeout_s": 900.0}) == 900.0
+    assert total_timeout_of({"total_timeout_s": 1200.0}) == 1200.0
     for bad in (None, [], "300", {}, {"total_timeout_s": None},
                 {"total_timeout_s": True}, {"total_timeout_s": 29.9},
-                {"total_timeout_s": 900.1}, {"total_timeout_s": 0}):
+                {"total_timeout_s": 1200.1}, {"total_timeout_s": 0}):
         assert total_timeout_of(bad) is None, f"total_timeout_of({bad!r}) 应当是 None"
 
 

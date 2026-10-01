@@ -112,16 +112,16 @@ class AgentConfigRequest(BaseModel):
         # "第 9 轮起颜色重复"（相邻两段仍必不同色，因为档数 8 ≥ 2）。
         # ⛔ 唯一还成立的耦合是「色档数 == `TracePanel.vue` 的取模数」，与这里无关。
         # ⛔ 下界不是 0：0 轮 = 一次模型调用都不发，那是"关掉这个功能"，归模块开关管。
-        # ⚠️ 抬这个数要顺带复核 `MAX_TOTAL_TIMEOUT_S >= 上限 × 25`（现在 900 ≥ 750）。
+        # ⚠️ 抬这个数要顺带复核 `MAX_TOTAL_TIMEOUT_S >= 上限 × 25`（现在 1200 ≥ 750）。
         description="一条任务最多跑多少轮（1~30）。不传 = 这次不动它（**不是**恢复默认）。")
     total_timeout_s: float | None = Field(
-        default=None, ge=30.0, le=900.0,
+        default=None, ge=30.0, le=1200.0,
         # 🔴 同上：权威在 `utils/agent_config_store.py::MIN/MAX_TOTAL_TIMEOUT_S`。
         # ⚠️ 单位是**秒**（与 `GET /agent/config` 回吐的 `total_timeout_s` 同单位），
         # ⛔ 别在这里收毫秒 —— 换算错误在"跑得久"与"跑一半被切"之间看不出区别。
         # 🔴 它与 `max_iters` 是**一对**：路由层会拿**生效的那一对**过
         # `agent_config_store.budget_mismatch`，不自洽 ⇒ 400。
-        description="一轮对话的服务端总预算（秒，30~900）。不传 = 这次不动它。"
+        description="一轮对话的服务端总预算（秒，30~1200）。不传 = 这次不动它。"
                     "必须撑得下 `max_iters` 轮（每轮最坏约 25s），否则整个请求 400。")
     mcp_ext_baseline: dict | None = Field(
         default=None,
