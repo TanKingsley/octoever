@@ -233,6 +233,51 @@ async def test_llm_delta_shape_matches_pipeline(env):
 
 
 # ═══════════════════════════════════════════════════════════
+#  1c. 轮级事件与计时（阶段 2 批 2，2026-10-02）
+# ═══════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_轮级起止事件_成对且收在工具之前(env):
+    """🔴 每一轮模型调用发一对 `round_start` / `round_end`，**计时只包模型调用**。
+
+    三条判据各对应一种真实错法：
+      · **顺序**：`round_end` 必须在**同一轮的 `tool_call` 之前**。把它挪到工具循环
+        之后（"这一轮全干完再收尾"那种直觉写法）会当场改变事件序列 —— 而计时一旦
+        横跨工具执行，「第 3 轮：**模型** 12s」就变成「模型+工具 12s」，批次 3 的
+        完成判据问的正是那句话。⚠️ 这条**不能**只靠 `elapsed_ms` 断言：耗时是墙钟量、
+        会飘，而顺序是确定的。
+      · **成对**：起止的 `iter` 一一对上 —— 少发收尾，前端那一轮永远停在「进行中」。
+      · **`iter` 是 0 基**：与落库的 `row["iter"]` 是同一个数（批 3 靠它 join trace）；
+        `iters` 是给人看的 1 基，两个都给是有意的。
+
+    变异：删掉 `_emit_round_start(emit, i, iters)` 那次调用 ⇒ 逐字序列那条变红。
+    """
+    e, events = env
+
+    async def _noop(_a, _c):
+        return "结果"
+
+    e.install(_ScriptedLLM([_call("t1", {}), _say("答")]), specs=[_spec("t1", _noop)])
+
+    await L.run_agent("先查再答", _ctx(), on_event=events.append)
+
+    assert [x["stage"] for x in events] == [
+        "round_start", "round_end",                   # 第 0 轮：只要工具，无正文
+        "tool_call", "tool_result",
+        "round_start", "llm_delta", "round_end",      # 第 1 轮：正文落在起止**之间**
+    ], [x["stage"] for x in events]
+
+    starts = [x for x in events if x["stage"] == "round_start"]
+    ends = [x for x in events if x["stage"] == "round_end"]
+    assert [x["iter"] for x in starts] == [0, 1]
+    assert [x["iter"] for x in ends] == [0, 1], "有轮次没收尾（起止对不上）"
+    assert [x["iters"] for x in starts] == [1, 2], "`iters` 应当是 1 基的人话编号"
+    for x in ends:
+        assert x["ok"] is True
+        assert isinstance(x["elapsed_ms"], int) and x["elapsed_ms"] >= 0, x
+
+
+# ═══════════════════════════════════════════════════════════
 #  1b. 思考（reasoning_content）—— 2026-09-24 新增
 # ═══════════════════════════════════════════════════════════
 
@@ -739,7 +784,7 @@ async def test_model_failure_degrades_not_raises(env):
 
     变异：去掉 `except Exception` ⇒ 变红。
     """
-    e, _ = env
+    e, events = env
 
     class _Boom:
         calls = 0
@@ -749,10 +794,18 @@ async def test_model_failure_degrades_not_raises(env):
             yield  # pragma: no cover
 
     e.install(_Boom())
-    out = await L.run_agent("q", _ctx())
+    out = await L.run_agent("q", _ctx(), on_event=events.append)
 
     assert "失败" in out["unfinished"]
     assert out["answer"] == "" or out["unfinished"]
+    # 🆕 阶段 2 批 2：**失败的那一轮也要收尾**（`ok: False`）。少了它，前端那一轮
+    # 永远停在「进行中」，而这一轮的终局其实已经发出去了。
+    # 变异：删掉 `except` 支路里那次 `_emit_round_end(...)` ⇒ 本条变红。
+    # ⚠️ 只挑 `round_*`：`env` 默认装的是**空工具集**，所以序列头上还有一条 `think`
+    #（工具集为空的原因），它不是本轮要守的东西。
+    rounds = [x for x in events if x["stage"].startswith("round_")]
+    assert [x["stage"] for x in rounds] == ["round_start", "round_end"], rounds
+    assert rounds[-1]["ok"] is False
 
 
 @pytest.mark.asyncio
@@ -883,3 +936,28 @@ async def test_historical_question_is_not_wrapped_as_untrusted(env):
     q = llm.seen[0][2]
     assert q.content == "把华东区换成华南区", f"历史问句被改写了：{q.content!r}"
     assert "untrusted" not in q.content.lower()
+
+
+# ═══════════════════════════════════════════════════════════
+#  变异清单（本文件此前**没有** MUTATIONS —— docstring 里的「变异：」那批
+#  从来没被机器执行过，见 `false-green-test-traps`。这里先收本批新增的两条；
+#  把历史那批补进来是**另一件事**，⛔ 别顺手做。）
+# ═══════════════════════════════════════════════════════════
+
+MUTATIONS = [
+    # 🔴 起点事件不再发：逐字序列那条当场变红（同时也会打红模型失败那条 ——
+    #    它的 `rounds` 只挑 `round_*`，少一条起点就对不上）。
+    ('R1 轮级起点事件不再发（`round_start` 消失）',
+     'src/octoever/agent/loop.py',
+     '                _emit_round_start(emit, i, iters)\n',
+     '                pass\n',
+     'tests/test_agent_loop.py::test_轮级起止事件_成对且收在工具之前'),
+    # 🔴 失败那一轮不再收尾：只有**模型抛异常**这条支路能打到它 ⇒ 单独一条。
+    #    ⛔ 别把它并进 R1 —— 两条支路各自要一条变异（`false-green-test-traps` 的
+    #    「一个方法里两处分支各要一条」那条）。
+    ('R2 模型失败那一轮不再收尾（`round_end` 少发）',
+     'src/octoever/agent/loop.py',
+     '                    _emit_round_end(emit, i, iters, t_round, ok=False)\n',
+     '                    pass\n',
+     'tests/test_agent_loop.py::test_model_failure_degrades_not_raises'),
+]

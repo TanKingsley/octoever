@@ -269,6 +269,36 @@ def _flush_delta(state: dict, emit: Callable[[dict], None], step: int) -> None:
     state["tbuf"] = ""
 
 
+def _emit_round_start(emit: Callable[[dict], None], iter_idx: int, iters: int) -> None:
+    """一轮模型调用**开始**（🆕 阶段 2 批 2：轮级事件与计时）。
+
+    🔴 `iter_idx` 是 **0 基**，与落库的 `row["iter"]` 和 `_note_round(rounds, i, ...)`
+    是**同一个数** —— 那正是批 3「把每轮耗时/用量与 trace 对上」要用的关联键。
+    `iters` 是**1 基**（= `iter_idx + 1`），与日志里那句「第 N 轮模型调用失败」同源，
+    也是给人看的那个。⚠️ 两个都给是有意的：本仓已经有三处名字指同一个轮次号
+    （`llm_delta.step` 是 0 基字符串、`tool_call.idx` 是 `"轮.slot"`、trace 的 `iter`），
+    ⛔ 别在这里再造第四个，也别去掉其中一个让下游自己加减 —— 批 5 收口时才统一。
+    """
+    emit({"stage": "round_start", "iter": iter_idx, "iters": iters})
+
+
+def _emit_round_end(emit: Callable[[dict], None], iter_idx: int, iters: int,
+                    t0: float, ok: bool) -> None:
+    """一轮模型调用**结束**，带这一轮的**模型耗时**（🆕 阶段 2 批 2）。
+
+    🔴 计时**只包模型调用**（`_stream_round` + 尾部 delta 冲刷），⛔ **不含**工具执行：
+    `tool_result` 事件里已经有它自己那次调用的 `elapsed_ms`，两边都算等于把同一段时间
+    记两遍。批 3 要拿本值回答「第 3 轮：**模型** 12s」，重复计入就会答错。
+
+    🔴 起止**必定成对**：这两次 emit 都在任何一个 K 点（K1 / K1′ / K2 / K3）**之前**。
+    这不是巧合 —— 模型调用不可中途取消，所以「在模型调用期间点暂停」只能等它返回
+    之后在 K3′ 生效（见那处注释）。⇒ 暂停 / 超时 / 异常都不会留下「有开始没结束」的轮。
+    ⛔ 别把本函数挪到工具循环之后：那会把它推进 K 点的射程里，暂停时少发一条。
+    """
+    emit({"stage": "round_end", "iter": iter_idx, "iters": iters,
+          "elapsed_ms": int((time.perf_counter() - t0) * 1000), "ok": ok})
+
+
 async def _stream_round(llm, messages: list, on_delta) -> AIMessage:
     """流式跑一轮，把增量喂给 `on_delta`，返回**累积后**的消息。
 
@@ -1671,12 +1701,20 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                 # **之后**、这三行**之前** ⇒ 若在那里写，K0 暂停会把**上一轮**的正文
                 # 记到这一轮名下（重复 + 错轮），而那一轮的文字与被中断的那一轮无关。
                 state["cur"] = i
+                # 🆕 轮级起止 + 模型耗时（阶段 2 批 2）。🔴 K0 在上面、K1 及之后都在
+                # 工具循环里 ⇒ 这两条 emit 落在**无 K 点**的那一段，起止必定成对。
+                t_round = time.perf_counter()
+                _emit_round_start(emit, i, iters)
                 try:
                     acc = await _stream_round(llm, messages, _mk_delta_cb(i, emit, state))
                     _flush_delta(state, emit, i)
+                    _emit_round_end(emit, i, iters, t_round, ok=True)
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"[agent] 第 {iters} 轮模型调用失败: {e}")
                     unfinished = f"模型调用失败：{e}"
+                    # 🔴 失败也要收尾：少了它，前端那一轮会永远停在「进行中」，
+                    # 而这一轮的终局（`done` + `unfinished` 文案）其实已经发出去了。
+                    _emit_round_end(emit, i, iters, t_round, ok=False)
                     break
 
                 # 记账**不在这里做**：`llm` 是 `wrap_llm(...)` 的产物，
