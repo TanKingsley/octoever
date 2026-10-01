@@ -271,12 +271,18 @@
            🔴 「轮数」与「持久记忆」**是两个独立维度**（B6），别画成互相依赖。
            ⚠️ 2026-09-29：界面上那句「持久记忆…本批不做」被用户要求删掉了（提示太长的
            B 批）⇒ **本组现在只有「轮数」这一个维度**。B6 那条在这里已无处可违反，
-           但真做持久记忆时它仍然成立（别把两者画成滑块的两端）。 -->
+           但真做持久记忆时它仍然成立（别把两者画成滑块的两端）。
+           🔴 2026-10-02 本组与「预算」组的措辞**一起改**（用户：「记忆设置里面…现在预算
+           里面也有，不是重复了吗」）：两边原本都写「N 轮」，指的却是完全不同的两件事 ——
+           本组 `context_turns` = **带几轮历史对话**进上下文，预算组 `max_iters` =
+           **一条任务最多调几次模型**。两者正交（可以「带 10 轮历史 + 最多调 15 次」）。
+           ⇒ 本组一律说「**带 N 轮历史**」，预算组说「**最多 N 次模型调用**」。
+           ⛔ 别把任一侧改回光秃秃的「N 轮」—— 那正是这两个组看起来重复的原因。 -->
       <!-- 🔴 **默认收起**（2026-10-01，同上一组）：轮数是"一次设定、长期不动"的参数。
            ⛔ 别加 `open` —— 判据在 `checks/step2b_struct_check.js` ③。 -->
       <details class="cfg-grp">
         <summary>
-          记忆设置<span class="cfg-n">{{ app.agentCfg.contextTurns }} 轮</span>
+          记忆设置<span class="cfg-n">带 {{ app.agentCfg.contextTurns }} 轮历史</span>
         </summary>
         <div class="cfg-in">
           <!-- ⚠️ 「读不到」在这里读起来像一句无害的提示，但它与"配置确实是这个值"
@@ -293,7 +299,7 @@
               <input type="range" :min="app.agentCfg.contextTurnsMin"
                      :max="app.agentCfg.contextTurnsMax" step="1"
                      :value="turnsDraft" @input="onTurnsInput" @change="commitTurns">
-              <span class="cfg-slider-v">{{ turnsDraft }} 轮</span>
+              <span class="cfg-slider-v">带 {{ turnsDraft }} 轮历史</span>
             </div>
             <!-- 🔴 「跟随平台默认」这件事**必须说出来**，因为它是一个**单向门**：
                  后端 `context_turns=None`（没表态）与 `=N`（表态了）是两条路，
@@ -343,8 +349,12 @@
            前端复制一份就是第二份真值（漂移形态 = "界面说能存、服务端 400"）。
            不自洽时服务端回一句**带算式**的人话，由 `_flushAgentConfig` 的失败分支
            弹出并把界面回滚到服务端真值。
+           🔴 2026-10-02 措辞与「记忆设置」组**一起改**（详见那一组的注释）：本组说
+           「**最多 N 次模型调用**」而不是「N 轮」，因为「轮」字在两个组里指的是两件事。
+           ⚠️ 第二个滑块**故意保持「单轮最长」**（与工作台页脚同一口径）：那个「单轮」
+           指的是一次提问到一次作答，是这个仓里既有且正确的用法，⛔ 别跟着一起改掉。
            ⚠️ 上下界（`maxItersMin/Max`、`totalTimeoutSMin/Max`）**全部由后端下发**，
-           ⛔ 前端不写死 8 / 300 —— 与 `kbMax`、`contextTurnsMin/Max` 同一条理由。
+           ⛔ 前端不写死 30 / 900 —— 与 `kbMax`、`contextTurnsMin/Max` 同一条理由。
            🔴 秒滑块用 `step="1"` **不是 30**：`step` 会把不在栅格上的值**吸附**到最近一格
            （`<input type=range min=30 step=30 value=137>` 读出来是 150）⇒ 平台默认若被
            改成一个非 30 倍数的值，界面会显示一个**谁也不认得的数字**，而它正是
@@ -366,18 +376,18 @@
               <input type="range" :min="app.agentCfg.maxItersMin"
                      :max="app.agentCfg.maxItersMax" step="1"
                      :value="itersDraft" @input="onItersInput" @change="commitBudget">
-              <span class="cfg-slider-v">最多 {{ itersDraft }} 轮</span>
+              <span class="cfg-slider-v">最多 {{ itersDraft }} 次模型调用</span>
             </div>
             <div class="cfg-slider">
               <input type="range" :min="app.agentCfg.totalTimeoutSMin"
                      :max="app.agentCfg.totalTimeoutSMax" step="1"
                      :value="timeoutDraft" @input="onTimeoutInput" @change="commitBudget">
-              <span class="cfg-slider-v">单轮 {{ timeoutDraftLabel }}</span>
+              <span class="cfg-slider-v">单轮最长 {{ timeoutDraftLabel }}</span>
             </div>
             <p class="cfg-note">
-              <strong>轮次</strong>跨恢复累计（人工审批 / 挂起唤醒之后接着算），
+              <strong>调用次数</strong>跨恢复累计（人工审批 / 挂起唤醒之后接着算），
               而<strong>单轮预算</strong>每次恢复重开 —— 两者要自洽：
-              轮次 × 每轮最坏 ≲ 预算，否则任务会全部以「整轮超时」结束。
+              次数 × 每次最坏 ≲ 预算，否则任务会全部以「整轮超时」结束。
             </p>
             <!-- 🔴 「跟随平台默认」这件事**必须说出来**：后端 `None`（没表态）与 `=N`
                  （表态了）是两条路，而本批**刻意不做**"恢复跟随默认"的写入口 ⇒
@@ -641,7 +651,7 @@ function fmtTimeout(s) {
 }
 // 摘要行走的是**真值**，滑块旁边那个走**草稿** —— 两者在拖动过程中本来就不同。
 const budgetSummary = computed(() => (app.agentCfg.loaded
-  ? `${app.agentCfg.maxIters} 轮 · ${fmtTimeout(app.agentCfg.totalTimeoutS)}`
+  ? `${app.agentCfg.maxIters} 次调用 · ${fmtTimeout(app.agentCfg.totalTimeoutS)}`
   : '—'))
 const timeoutDraftLabel = computed(() => fmtTimeout(timeoutDraft.value))
 /** 两项**都**是平台默认才说那句话（拖动会同时冻结两项，见 `commitBudget`）。 */
