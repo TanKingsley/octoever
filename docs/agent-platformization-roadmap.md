@@ -554,24 +554,45 @@
 
 #### 3.2.3 批 4 · 统计入口接到界面　`1.5–3 人日`　前置：无　✅ **已落地（2026-10-02）**
 
-- [ ] 后端**零改动**（`admin/agent_routes.py:42`；⚠️ **同步 def，⛔ 不得改 async**）
-- [ ] 落点二选一：`TasksView.vue`（104 行）内嵌摘要块 / 新视图 + `App.vue:26-42` 新 tab
-- [ ] 权限门用 `App.vue` 的角色门（`level >= 100`）
-- [ ] 口径纪律：**不新造口径**，服务端 `agent/stats.py` 是权威（`TracePanel.vue:280/366` 已有这条注释）
-- [ ] ✅ **受众已拍板 = 先只给超管**（§8 ②）⇒ 本批**不碰授权口径**
-- [ ] ⚠️ 但要在界面上**写明这是全平台视角** —— 该端点 docstring 明确不取调用者自己的租户
-      （`admin/agent_routes.py:48-50`：*"取自己的租户会让这个数字静默变成'我一个人的用量'"*）
+- [x] 后端**零改动**（`admin/agent_routes.py:42`；⚠️ **同步 def，⛔ 不得改 async**）
+      —— 实核：仍是 `def agent_stats(request: Request,`；`git show --stat 0ece94dd` 里
+      `src/octoever/` 只有 `static/agent-dist/**` 与 `css/agent.css`，**没有 `.py`**
+- [x] 落点选**后者**：新视图 `AgentStatsView.vue`（254 行）+ `App.vue` 新 tab
+      （渲染 `App.vue:59`、挂 tab `:211`）
+- [x] 权限门 = 超管门 —— ⚠️ **但不是 `level >= 100` 字面判断**：用的是后端下发的
+      `can_configure_external_tools`（`utils/permissions.py:114`，`role == "super_admin"`）⇒
+      同一道门的另一种取法；`App.vue:203-210` 的注释写明了这个取舍（"不是新造一道门"）
+- [x] 口径纪律：**不新造口径**，服务端 `agent/stats.py` 是权威（`TracePanel.vue:280/366` 已有这条注释）
+      —— 实核 `AgentStatsView.vue:217-234` 只读服务端字段（`coverage/totals/tools/cross_check/
+      buckets/unfinished_reasons/per_tenant/window`），⛔ 不自己重算比例；仅有的两处算术是
+      显示层减法（`traceGap`/`iterGap`）与"按固定顺序摆桶"
+- [x] ✅ **受众已拍板 = 先只给超管**（§8 ②）⇒ 本批**不碰授权口径**
+- [x] ⚠️ 但要在界面上**写明这是全平台视角** —— `AgentStatsView.vue:14-20` 那一块
+      （"**这是全平台口径** —— 跨所有空间的汇总，**不是**你当前所在空间的用量"）；
+      端点 docstring 的理由（`admin/agent_routes.py:48-50`）也照抄在那段注释里
 
 **完成判据**：打开界面就能看到失败分桶与覆盖率，不必再走接口；且看得出这是**全平台**数字。
 
 #### 3.2.4 批 5 · 事件契约收口　`3–4 人日`　前置：批 2 / 3　✅ **已落地（2026-10-02）**
 
-- [ ] 后端：7 个 stage 收成**常量表** + 载荷集中定义 + **版本字段**
-- [ ] 终止集合继续从**单一真值**派生（`runner.py:100` → `routes_agent.py:160`）
-- [ ] 前端：`ChatView.handleEvent`（`:941-1027`）的 if/else 链 → 表驱动 + 集中定义
-- [ ] 未知 stage：从「静默忽略」改成「开发态可见」
-- [ ] 契约用例（范式 `tests/test_agent_api.py:351` + `_sse_events` 辅助 `:45-52`）
-- [ ] ⚠️ **批 2 与批 5 之间不插其他批** —— 否则出现「后端发了、前端看不见」
+- [x] 后端：7 个 stage 收成**常量表** + 载荷集中定义 + **版本字段**
+      —— `agent/events.py`：`CONTRACT_VERSION = 1`、7 个 `STAGE_*`、`ALL_STAGES`、
+      `PAYLOAD_KEYS`（"只进不出"）、`stamp()`
+- [x] 终止集合继续从**单一真值**派生（`runner.py:100` → `routes_agent.py:160`）
+      —— 实核：真值仍在 `runner.py:102`（`TERMINAL_STAGES = (STAGE_DONE, STAGE_PAUSED)`），
+      `api/routes_agent.py:161` 是 `return (*runner.TERMINAL_STAGES, "error")`，
+      而 `events.py:24` 明写**不碰终止语义**（左右都到位）
+- [x] 前端：`ChatView.handleEvent`（`:941-1027`）的 if/else 链 → 表驱动 + 集中定义
+      —— `HANDLERS` 表 + `lib/agent-events.js`（`frameIssue :84` / `reportFrameIssue :101`）
+- [x] 未知 stage：从「静默忽略」改成「开发态可见」
+      —— `ChatView.vue:1050-1057`：认识的、不认识的**都先问一句「这一帧我认得吗」**
+- [x] 契约用例（范式 `tests/test_agent_api.py:351` + `_sse_events` 辅助 `:45-52`）
+      —— `tests/test_agent_events.py`（284 行）
+- [ ] ⚠️ **批 2 与批 5 之间不插其他批** —— **这条是排期约束、不是交付物，核不实 ⇒ 刻意不勾**：
+      实现时批次**重新编过号**（本节 1a/1b/2/3/4/5 ↔ 实际提交的批 1~6），这条约束对不上
+      任何一个实际区间。**但它防的风险已复核**：轮级事件（批 2）发出后，前端到批 5 才接表驱动 ——
+      而那两个 stage **本来就不打算上界面**（刻意如此），故 R5「后端发了、前端看不见」
+      本次**没有以有害形式发生**
 
 **完成判据**：加一个新 stage 只需改一处常量表 + 一处渲染，漏改会被用例逮住。
 
