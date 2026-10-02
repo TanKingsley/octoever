@@ -5,8 +5,9 @@
 > **路线图条目**：`docs/agent-platformization-roadmap.md` §3.6 —— 原文已写死一条红线：
 > 「先要一个保留口径（留多久 / 谁能看全文 / 快照要不要留多份）—— **⛔ 别先写代码再倒推口径**」。
 > **本文的职责就是先把那三问答掉**，⛔ 不是先给实现。
-> ✅ **那一问已答**（D1~D5 见 §6）：**时间 TTL · 30 天默认开 · 快照全文维持现状 ·
-> 快照只留一份 · 在途超 7 天转 `failed`**。
+> ✅ **那一问已答**（D1~D6 见 §6）：**时间 TTL · 30 天默认开 · 快照全文维持现状 ·
+> 快照只留一份 · 在途超 7 天转 `failed` · 转 `failed` 走一条批量 CAS**。
+> ✅ **§7 的未决项已清零**（D6，2026-10-03）⇒ 本文现在**没有待拍的点**，可直接开工。
 >
 > **依据**：本文所有代码判断均来自 2026-10-02 的只读核查，逐条带 `文件:行号`。
 > ⚠️ 凡是**我没验的**，行内明确标「未验」，⛔ 不写成已验。
@@ -274,6 +275,8 @@ Index("ix_agent_task_checkpoints_task", "task_id", unique=True),
   **永不 TTL 清理**（它们是在途任务）；其余按 TTL。
   🔴 **但要给在途任务一个上限**，否则一个永远不回来的用户会把快照永久留在库里 ——
   那就把 ① 的问题从"快照"挪到了"任务行"。**这一半是产品决定，⛔ 我不替它拍。**
+  ✅ **已拍 = ②**（D5）· 收拢的**扫描范围**实测收窄成 **`paused` / `waiting_human` 两档**
+  （`waiting_event` 自带 900 秒过期、永远躺不满 7 天 ⇒ 写进去是死代码）—— 见 §5.4.1。
 
 > **我的建议：②+一个上限**，且那个上限**不是删除**而是**转终局**：
 > 超过 `agent_paused_max_days` 的 `paused` 任务，由同一个调度扫成 `failed` +
@@ -330,18 +333,94 @@ Index("ix_agent_task_checkpoints_task", "task_id", unique=True),
 ### 5.4 清理动作（顺序不可换）
 
 ```
-① 超期在途任务扫成 failed：paused / waiting_human / waiting_event 且
+① 超期在途任务扫成 failed：🔴 只扫 paused / waiting_human（见下）且
    age > agent_paused_max_days(7) ⇒ failed + unfinished 说明
+   └ 同事务内把该任务仍 pending 的 agent_task_decisions 一并以 rejected 落定
 ② 按 agent_retention_days(30) 清「已终局任务」的 agent_task_checkpoints
 ③ 按同一 TTL 清 agent_turns + agent_conversations（🔴 必须同批，见下）
 ```
 
 - 🔴 **①必须在②之前**（同一次 tick 内），否则②会看到"仍在途但快照已超期"的行，
   而那时要么误删、要么沉默跳过 —— **两条都不响**。
+- 🔴 **年龄一律取 `updated_at`，⛔ 不是 `heartbeat_at`**：`paused` / `waiting_human`
+  下**没有执行体**，那一列根本不会动（这也正是 `running_tasks()` 的判据在这里用不了的原因，§5.4.2）。
+  `updated_at` 落在**最后一次状态写入**上，才是"从这个时刻起就在等用户"的准确起点。
 - 🔴 **③ 里 `agent_conversations` 必须与 `agent_turns` 同一条 TTL、同一次清理**
   （§8.4 那条）：`current()` 挑"当前会话"只看 `updated_at`、**与有没有轮次无关**
   ⇒ 只删 turns 会得到**「左栏还有一个会话，点进去是空的」**，静默且像"平台弄丢了记录"。
   顺序：先删 turns，再删 conversation，**同一事务**。
+
+#### 5.4.1 🔴 ① 的扫描范围只有 **`paused` + `waiting_human`** —— ⛔ 不是三档
+
+初稿写的是三档（`paused / waiting_human / waiting_event`）。**已核，去掉 `waiting_event`**：
+
+| 在途态 | 有没有期限 | 扫不扫 | 锚点 |
+|---|---|---|---|
+| **`paused`** | 🔴 **没有任何期限** —— 用户手动暂停，躺到哪天算哪天 | ✅ 扫 | `models/agent.py:249` · 全仓无 `pause` 超时 |
+| **`waiting_human`** | 🔴 **同样没有任何期限** —— 全仓无 deadline / expire / timeout | ✅ 扫（**三档里最该扫的**） | `runner.py:660` 明写「**不是终局**」 |
+| `waiting_event` | ✅ **自带过期**：`agent_await_deadline_s` 默认 **900 秒**，`await_expired()` 到点以 `outcome:"unknown"` 放行 | ⛔ **不扫** | `awaiter.py:108-131` · `config.py:296` |
+
+⇒ **`waiting_event` 十几分钟就自己醒了，永远躺不满 7 天** ——
+把它写进清理谓词是**死代码**，而更糟的是：`request_control` 的停表分支里
+那三列 `await_kind/await_ref/await_deadline` 与 `status == 'waiting_event'`
+是**互为充要**的不变式（`task_store.py:184-185` 明写）⇒
+一旦将来有人"顺手"把 `waiting_event` 加进谓词而没同时清那三列，
+**不变式会被静默破坏**。范围收窄就是这条护栏。
+
+⚠️ **`waiting_human` 被扫掉时的连带面**（这是 ① 里唯一"不只是改状态"的部分）：
+它名下可能挂着一条 `agent_task_decisions.status == 'pending'` 的行。
+今天它**只被一个只读端点读**（`routes_agent.py:1398-1399`，没有执行体、没有消费者在等它），
+但**留着它，和 `runner.py:773-779` 明确要避免的那种形态是同一个东西 —— 让 trace 替一个矛盾作证**
+（一个 `failed` 的任务下面挂着一条"待你批准"）。
+⇒ **同事务把它落成 `rejected`**，`decided_by` 填 `"system"`（⛔ **不填空串** ——
+空串正是"还没人决"的形状，见 `models/agent.py:482` 的列默认值，填空串等于把已决项伪装成未决）。
+✅ **收益是一句真话**：用户第 8 天点「批准」拿到的是 **409「该待决项已经决过了」**；
+不落定的话他会拿到 `resumed:false` —— 决定**确实生效了**、执行体**确实没接回去**
+（`routes_agent.py:1788-1795` 记录了那一档），比 409 难懂得多。
+⚠️ 不新增第四种决定状态：`rejected` 是已有三值之一，且它的两个消费者
+（`loop.py:1183/1195`）在终局任务上不会被触发。
+
+#### 5.4.2 ① 的写入形状：**一条批量 CAS**（已定，见 §6 D6）
+
+```python
+# agent/retention.py（模块级函数，自己开 session —— ⛔ 不是 AgentTaskStore 的方法，见下）
+n = (session.query(TaskModel)
+     .filter(TaskModel.tenant_id == tid,
+             TaskModel.status.in_((STATUS_PAUSED, STATUS_WAITING_HUMAN)),  # 🔴 状态在谓词里
+             TaskModel.updated_at < cutoff)                                # 🔴 年龄也在谓词里
+     .update({"status": STATUS_FAILED, "unfinished": _EXPIRED_MSG,
+              "control_req": CONTROL_NONE, "updated_at": now},
+             synchronize_session=False))
+```
+
+🔴 **判据必须全在 `WHERE` 里**，⛔ 不许"先 `select()` 出来再逐条判再写" ——
+那是 `claim_resume` 的 docstring（`task_store.py:219-222`）点名**不许抄**的形状。
+
+**双向都安全**，而且两个失效方向**都是响的**：
+
+| 谁先动 | 结果 |
+|---|---|
+| 清理赢 | 用户点「恢复」⇒ `claim_resume` 匹配 **0 行** ⇒ 拿到明确的"不在可恢复状态"（`task_store.py:216`） |
+| 用户赢 | 清理匹配 **0 行** ⇒ **一个字节都不改**，下一个 tick 再看 |
+
+✅ **单条 UPDATE 就是一次覆盖整批的 CAS**（SQL 语句本身原子）：一行要么"仍是那个状态、仍超期"⇒ 被翻；
+要么已变 ⇒ 原样不动。`rowcount` 就是"这次真的收拢了几个"的直接来源（§5.6 的 audit 用它）。
+⚠️ 代价：整批共用**同一句** `unfinished` 文案（写不进各自的天数）。
+这是刻意的 —— 清理**不该**为每一行定制文案，那会把一条 UPDATE 变成 N 条。
+
+🔴 **落点不在 `AgentTaskStore` 上**（这一点推翻了 §7 初稿）：
+`AgentTaskStore.__init__(tenant_id, username)`，`_scoped()` 的作用域**恒含 `username`**，
+且它的 docstring 写着「**所有**任务查询都从这里出发 —— 作用域只在这一处定义」。
+清理是**租户级、无用户**的，塞进去只能靠"传个假 username"或"新方法绕开 `_scoped`"——
+**两条都在那个不变式上凿洞**（`routes_agent.py:1166/1300`、`runner.py:973`、`awaiter.py:173/224`
+五处现有构造点**全部**是真实用户）。⇒ 它是 `agent/retention.py` 里的**模块级函数**，
+自持 session、自持租户级查询 —— 与 `extraction/retention.py::run_daily` 同形（§7）。
+
+✅ **同族的既有先例有两处，务必照抄它们的纪律**（⛔ 别自己发明）：
+`abandon_unclaimed`（`task_store.py:484-528`，`running`+无主 ⇒ `failed`+`unfinished`，
+docstring 明写那个谓词是**安全条件**，否则「就是把一个正在跑的任务抢先打死」）；
+`request_control` 的停表分支（`task_store.py:179-202`，**"无执行体也能收拢在途态"的现成原型** ——
+同样是"状态入谓词 + 单条 UPDATE + 看 `rowcount` + 清 `control_req` + 写 `unfinished`"）。
 
 ### 5.5 两条默认开带来的护栏（**必做**）
 
@@ -354,11 +433,19 @@ D2 拍的是 30 默认开、D5 拍的是 7 默认开 ⇒ **升级后第一次 ti
 2. **转 `failed` 与删数据分成两条独立日志**：它们一个是改状态、一个是删数据，
    混在一条里出事时说不清是哪一步。
 
-### 5.6 两条实现纪律
+### 5.6 实现纪律（四条）
 
 - **排序键**：一律 `(created_at, id)`，⛔ **别照抄 `audit_log.py:296`**（它只有 `created_at`，见 §2 范式 A 那条坑）。
 - **可观测**：每次清理**记一行 audit**（删了几条、哪张表、哪个租户）。
   ⇒ 否则"上周还有的记录今天没了"没有任何查证途径。
+  ⚠️ **① 的条数取 `UPDATE` 的 `rowcount`，⛔ 不是"选出来几行"** ——
+  这两者在 CAS 下**必须不同**（有行在语句执行前一刻被用户改掉了），
+  记成后者会让 audit 比事实多，而那正是排障时唯一的对照物。
+- **`paused` 上不写 `control_req` 以外的控制列**：`control_req` 归零是必须的
+  （`request_control:194` 同款），但 `await_kind/await_ref/await_deadline`
+  **不要顺手清** —— 见 §5.4.1，那三列与 `waiting_event` 互为充要，
+  在 `paused`/`waiting_human` 上它们**本来就该是空**；去清它等于假装覆盖了那一档，
+  反而掩盖了"范围为什么不含 `waiting_event`"这条设计。
 
 ---
 
@@ -371,6 +458,19 @@ D2 拍的是 30 默认开、D5 拍的是 7 默认开 ⇒ **升级后第一次 ti
 | **D3** | 快照全文可见 | ✅ **维持现状**（仅任务归属者，不收紧） |
 | **D4** | 快照份数 | ✅ **一份**（维持今天的唯一索引） |
 | **D5** | 在途任务 | ✅ **② 分级 + 超期转 `failed`**，`agent_paused_max_days` = 🔴 **7 天** |
+| **D6** | 转 `failed` 走不走 CAS | ✅ **走 —— 一条批量 CAS**（状态 + 年龄**全在 `WHERE` 里**）· 范围**只有 `paused` / `waiting_human`** · 落点在 `agent/retention.py` 的模块级函数 · 连带把 pending 决定落成 `rejected`。见 §5.4.1 / §5.4.2 |
+
+⚠️ **D6 的性质要写清**：它不是一次"新建"，是**选了一个已有的形状去照抄**。
+两个可抄的先例都在同一份文件里（`request_control` 的停表分支 `task_store.py:179-202`、
+`abandon_unclaimed:484-528`），而且**两条都在 docstring 里写明了"为什么谓词是那个样子"**。
+⇒ 否决的方案与理由登记如下，⛔ 免得日后有人"简化"回去：
+
+| 被否的方案 | 为什么否 |
+|---|---|
+| 逐条"先查再判再写" | `claim_resume` 的 docstring **点名不许抄**（`task_store.py:219-222`）；并发下清理与恢复会**两边都通过** |
+| 加一个"已过期"标记列（第七态） | 前端状态映射 / `active()` / stats 分桶 / 恢复路径**四处都要认识它** ⇒ 又造出第二处判据 |
+| 不做 ①，只清终局任务（退回 D5①） | 今天等价（在途 0 个），但**暂停后不回来的任务永远留着** —— 那正是 D5 要解的问题 |
+| 复用既有的启动对账（`running_tasks()`） | ❌ **核过了，不行**：`task_store.py:996-1017` **只扫 `running`**，`paused` 没有执行体、压根不该有心跳 ⇒ 判据在这里不适用 |
 
 ⚠️ **如实记录一条**：`agent_paused_max_days = 7` 是我给过的最激进的一档，
 拍的时候我提示过"用户隔周才回来会普遍遇到误伤"。
@@ -382,19 +482,18 @@ D2 拍的是 30 默认开、D5 拍的是 7 默认开 ⇒ **升级后第一次 ti
 
 - `config.py`：两个新键（`agent_retention_days=30` · `agent_paused_max_days=7`，
   注释里写死「0 = 关，⛔ 不得 `or` 兜底」）
-- 新文件 `agent/retention.py`（形态照 `extraction/retention.py::run_daily`）
+- 新文件 `agent/retention.py`（形态照 `extraction/retention.py::run_daily`）——
+  🔴 **① 的批量 CAS 也在这里**，⛔ 不是 `AgentTaskStore` 的方法（理由见 §5.4.2）
 - `background.py`：新增 `run_agent_retention(stop)` 并挂进 `main.py` 的 lifespan
-- `agent/task_store.py`：一个「把超期在途任务转 failed」的方法
-  （⚠️ 走 CAS 还是直写要单独定 —— 见下）
+- `agent/task_store.py`：**零改动**（初稿打算在这里加方法 —— 已按 §5.4.2 移走）
 - `tests/test_agent_retention.py`：**每条闸门配一条变异** ——
   至少覆盖：①/② 的顺序、`0` 不被 `or` 吞、`paused` 不被 TTL 直接清、
-  `agent_conversations` 与 `agent_turns` 同批、排序键含 `id`
+  `agent_conversations` 与 `agent_turns` 同批、排序键含 `id`、
+  🔴 **`waiting_event` 不在 ① 的谓词里**、🔴 **① 的谓词含 `status` 与 `updated_at` 两个条件**
+  （去掉任一个 ⇒ 变异必须红）、🔴 **`waiting_human` 被收拢时它那条 pending 决定同批落定**
 - 文档：本文件转 ✅ + 路线图 §3.6 与 §5.1 那格划掉
 
-⚠️ **`§7` 里那条未决**：「转 `failed`」要不要走 `task_store` 的 CAS 谓词？
-它的状态机有**三把 CAS**（`task_store.py:216/260/347`），而清理扫的是一个**批**、
-不是一个具体请求 —— 直写会绕过那些谓词。**这一条要在开工时先定**，
-⛔ 不该等到写完才发现"清理把一个正在被恢复的任务判死了"。
+✅ **§7 初稿那条未决已清**（D6，见 §6）：走 CAS、单条批量、范围两档、落点移到 `retention.py`。
 
 ---
 
@@ -409,8 +508,12 @@ D2 拍的是 30 默认开、D5 拍的是 7 默认开 ⇒ **升级后第一次 ti
    ⚠️ **数据只攒了 10 天** ⇒ **"默认 30 天"今天删 0 条**，
    与我初稿写的"默认开 = 上线即删存量"**不是一回事**。详见 §A 与 D2。
 3. **没有给出归档/冷存方案**。本文把 D4 的多份需求推给了"另表/冷存"，那个设计**不在本文**。
-4. **没有动 `agent_tasks` / `agent_task_decisions` 的清理细节** —— §5.4 只给了顺序。
-   🔴 **而且"三张表是否分开可配"不是可选项，是必须一起处理的**（2026-10-03 补）：
+4. ~~**没有动 `agent_tasks` / `agent_task_decisions` 的清理细节**~~ ⇒
+   ✅ **已定（2026-10-03）**：`agent_tasks` 的收拢谓词与 `agent_task_decisions`
+   的连带落定见 **§5.4.1 / §5.4.2**。⚠️ 但**仍没有**给出"三张表是否分开可配"的最终表格 ——
+   §5.1 的两个键是**统一**的（`agent_retention_days` 同时管 turns / conversations / checkpoints），
+   若将来要拆成三个键，那是**新的一次口径拍板**，⛔ 别当成实现细节顺手拆。
+   🔴 **而"要不要一起处理"不是可选项，是必须一起处理的**（2026-10-03 补）：
    `conversation_store.current()` 挑"当前会话"的判据是 **`updated_at` 最新**，
    **与它还有没有轮次无关**（`conversation_store.py:217-226`）⇒
    若 TTL 只删 `agent_turns` 不删 `agent_conversations`，
