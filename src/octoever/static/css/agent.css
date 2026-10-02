@@ -2011,7 +2011,7 @@ body.col-resizing iframe{pointer-events:none}
   border:1px solid var(--c-border);background:var(--c-surface);color:var(--c-text)}
 /* 四格 KPI。窄屏折成两列**只靠 `auto-fit`**，⛔ 不写 `grid-template-columns` 的单列覆盖
    （本仓吃过"窄屏那份漏改 ⇒ 只在 ≤1080px 掉进隐式新行"的亏）。 */
-.stv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:20px}
+.stv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:var(--space-3);margin-bottom:20px}
 .stv-card{padding:12px 14px;border-radius:var(--radius-sm);border:1px solid var(--c-border);background:var(--c-surface-alt)}
 .stv-k{font-size:11px;color:var(--c-text-muted);margin-bottom:6px}
 .stv-v{font-size:22px;font-weight:700;letter-spacing:-.5px;font-variant-numeric:tabular-nums;color:var(--c-text)}
