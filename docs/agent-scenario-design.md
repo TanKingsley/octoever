@@ -90,18 +90,23 @@
 
 ## §3 注入点
 
-**唯一一处**：`loop.py:1731-1733`，在**同一条** System message 里，位置固定在 `_tool_catalog` 与 `_ROUND_NARRATION` **之间**：
+**唯一一处**：`loop.py:1791-1794`，在**同一条** System message 里，位置固定在 `_tool_catalog` 与 `_ROUND_NARRATION` **之间**：
 
 ```
 messages = [SystemMessage(content= _AGENT_SYS(客户资产)
                                     + _tool_catalog(specs)
-                                    + _scenario_block(tenant_id, tool_names)   ← 本层
+                                    + scenario_text              ← 本层（`_scenario_mount` 的第一个返回值）
                                     + _ROUND_NARRATION)]
 ```
 
 - ⛔ **不新增第二条 system message**（多 system message 在各家 OpenAI 兼容网关上的接受度不一，同 `_tool_catalog` 的取舍）。
 - `_ROUND_NARRATION` **恒在最后**（它是全篇的行为约束，压在最后最像"总则"）。
-- `_scenario_block`（`loop.py:516`）内部有 try/except：**读失败 ⇒ 回落空串**，⛔ 不让"平台配置读不出来"变成"用户问不了问题"。
+- `_scenario_mount`（`loop.py:516`）内部有 try/except：**读失败 ⇒ 回落空串**，⛔ 不让"平台配置读不出来"变成"用户问不了问题"。
+- 🆕 **它返回 `(段落, 挂上的方案 id 列表)` 两件**：第二个值是**归因键**，记这一轮模型**实际看见**了哪几条
+  （⛔ 不是管理员勾了哪几条）—— 存入 `agent_turns.scenario_ids`，三态 `NULL`/`[]`/`["id", …]`。
+  它与段落**同源同一次取得**（`scenarios.mounted_ids` 与 `mount_block` 共用同一个 `_resolve`），
+  所以"段落里写了 A、记下来的是 B"这种分歧在实现上就不可能发生。
+  🔴 这**不是**调试字段：没有它，批 12（阶段 5「可评估」）的「这条方案好不好用」**答不出来**（分组键不存在）。
 
 🔴 **恢复路径不经过注入点**。恢复的任务 `messages` **整份来自快照** ⇒ **改开关不影响在途任务**：暂停中的任务恢复时用的还是它暂停那一刻的 system。
 这是**有意**的（在途任务不该因为管理员刚点了勾就换一套规矩）。
