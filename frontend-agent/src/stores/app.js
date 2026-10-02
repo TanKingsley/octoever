@@ -112,25 +112,18 @@ export const useAppStore = defineStore('app', () => {
                          totalTimeoutSMin: 30, totalTimeoutSMax: 1200,
                          maxIters: 0, maxItersDefault: true,
                          maxItersMin: 1, maxItersMax: 30,
-                         // 🆕 批 6「方案」（分组 7）。**目录整体**来自后端，前端只搬。
+                         // 🆕 S3′ **统一技能目录**（分组 7；原先是 `scenarios` + `flow` 两块）。
+                         // **目录整体**来自后端，前端只搬。
                          // 🔴 初值必须是**空目录而不是 `null`**：面板那一组的门是
                          // `app.agentCfg.loaded`（与其余六组同一道），不是"目录在不在" ——
-                         // 用 `null` 会让"还没读到"与"读到了但一条方案都没有"长得一样，
+                         // 用 `null` 会让"还没读到"与"读到了但一条技能都没有"长得一样，
                          // 而那正是本仓反复记的那条（「为空必须给原因」）。
-                         // `scenarioIds` = 本空间**存着**的（白名单过滤后）；
-                         // `items` = 注册表里**每一条**（含没启用的）+ 为什么用不了。
-                         scenarios: { scenarioIds: [], unknownIds: [], maxIds: 3, items: [] },
-                         // 🆕 批 8b「流程」。🔴 **并进「方案」组**（⛔ 不新开第八组 ——
-                         // 组数被 `step2b_struct_check.js` ① 与渲染烟测 ④ 钉着）。
-                         // 🔴 与 `scenarios` **三处刻意不同**：流程是**互斥单选**（存单个串，
-                         // ⛔ 不是列表：两条流程会抢同一轮，且**没有任何红灯**）·
-                         // `unknownId` 是**单值**（方案那边是一张表）· 缺键 = 没启用（**同**）。
-                         // ⚠️ 初值同样是**空目录对象**而不是 `null`（同 `scenarios` 那条理由：
-                         // 面板那一组的门是 `agentCfg.loaded`，`null` 会让"还没读到"与
-                         // "平台一条流程都没有"画成同一个空组）。
-                         // `flowId` = 本空间**存着**的那个 id（`''` = 明确没启用，**不是**"没读到"）；
-                         // `items` = 注册表里**每一条** + 为什么用不了。
-                         flow: { flowId: '', unknownId: null, enabledSpecBlockedBy: [], items: [] },
+                         // `skillIds` = 本空间**存着**的（白名单过滤后；方案那批 + 流程那条）；
+                         // `items` = 注册表里**每一条**（含没启用的）+ `drive_mode` + 为什么用不了。
+                         // 🔴 合并**只到"一块列表"为止**：两种模式在界面上的**控件仍然不同**
+                         // （方案=复选框 / 流程=单选），理由见 `AgentConfigPanel.vue` 本组头注释。
+                         skills: { skillIds: [], unknownIds: [], maxIds: 3,
+                                   maxUploadedIds: 3, items: [] },
                          loaded: false })
   const kbList = ref([])
   const kbLoaded = ref(false)
@@ -398,54 +391,49 @@ export const useAppStore = defineStore('app', () => {
         maxItersDefault: d.max_iters_is_default !== false,
         maxItersMin: typeof d.max_iters_min === 'number' ? d.max_iters_min : agentCfg.value.maxItersMin,
         maxItersMax: typeof d.max_iters_max === 'number' ? d.max_iters_max : agentCfg.value.maxItersMax,
-        // 🆕 方案目录（分组 7）。🔴 **整体替换**，与上面 `disabledSkills` 同一条纪律：
-        // `agentCfg.value` 是整体替换 ⇒ 漏这一行的话，保存失败回滚会把 `scenarios`
-        // 写成上一份的旧目录（或初值空目录），表现是"回滚之后勾选全部消失"。
-        // ⚠️ 后端**只在读失败时不回这个键** ⇒ 这里必须回落 `agentCfg.value.scenarios`
+        // 🆕 S3′ **统一技能目录**（原来是 `scenarios` + `flow` 两块）。
+        // 🔴 **整体替换**，与上面 `disabledSkills` 同一条纪律：`agentCfg.value` 是整体替换
+        // ⇒ 漏这一行的话，保存失败回滚会把 `skills` 写成上一份的旧目录（或初值空目录），
+        // 表现是"回滚之后勾选全部消失"。
+        // ⚠️ 后端**只在读失败时不回这个键** ⇒ 这里必须回落 `agentCfg.value.skills`
         // （上一次读到的值），⛔ 不回落字面量。
         //
-        // 🔴🔴 **四个顶层键必须在这里翻译成驼峰，⛔ 不能把 `d.scenarios` 整个透传。**
-        // 后端 `agent/scenarios.py::catalog` 给的是**蛇形**（`scenario_ids` /
-        // `unknown_ids` / `max_ids`），而组件读的是**驼峰**（与 `kb_ids` → `kbIds`
-        // 同一条口径）—— 透传的后果不是"某一格显示不对"，是**整块左栏一个字都不渲染**：
-        // `scenOnCount` 这个 computed 里 `.scenarioIds.length` 撞 undefined 抛出去，
+        // 🔴🔴 **顶层键必须在这里翻译成驼峰，⛔ 不能把 `d.skills` 整个透传。**
+        // 后端 `agent/skills/catalog.py::catalog` 给的是**蛇形**（`skill_ids` /
+        // `unknown_ids` / `max_ids` / `max_steps`），而组件读的是**驼峰**（与 `kb_ids` →
+        // `kbIds` 同一条口径）—— 透传的后果不是"某一格显示不对"，是**整块左栏一个字都不渲染**：
+        // `skillOnCount` 这个 computed 里 `.skillIds.length` 撞 undefined 抛出去，
         // Vue 把**整个 `AgentConfigPanel` 的渲染**判失败 ⇒ 用户看到的是**左栏空白**，
-        // 而 build / 12 份结构检查 / 全部变异**一条都不会红**（它们不执行渲染）。
+        // 而 build / 结构检查 / 全部变异**一条都不会红**（它们不执行渲染）。
         // 📌 这不是推理出来的，是 2026-10-02 线上真发生的一次（我用真实载荷跑 SSR 复现，
         //    报错逐字：`TypeError: Cannot read properties of undefined (reading 'length')`）。
+        //    🔄 S3′ 把两个键并成一个，**那一次的形态原样适用**（并表不改这条风险）。
         // ⚠️ 与 `extCatalog` 那条"逐字透传、外层不翻译"**刻意不同**：那个目录是**整块**塞给
         // 组件的（行内字段本来就是蛇形、组件自己按蛇形读），这个的**顶层键**是组件直接点的。
         // 🔴 加字段时**两边一起加**：`catalog()` 的返回、这里、以及组件里读的那个名字。
-        scenarios: (d.scenarios && typeof d.scenarios === 'object')
+        skills: (d.skills && typeof d.skills === 'object')
           ? {
-            scenarioIds: d.scenarios.scenario_ids || [],
-            unknownIds: d.scenarios.unknown_ids || [],
-            // ⚠️ 上限**由后端下发**（同 `kbMax`）：写死的话后端改上限时界面会继续夹在旧值上。
-            maxIds: typeof d.scenarios.max_ids === 'number'
-              ? d.scenarios.max_ids : agentCfg.value.scenarios.maxIds,
-            // `items` 整块透传：里面 `blocked_by` / `tools[].available` 这些**行内**字段
-            // 本来就是蛇形，组件按蛇形读（与 `extCatalog` 的行同款）。
-            items: d.scenarios.items || [],
+            skillIds: d.skills.skill_ids || [],
+            unknownIds: d.skills.unknown_ids || [],
+            // ⚠️ 两个上限**由后端下发**（同 `kbMax`）：写死的话后端改上限时
+            // 界面会继续夹在旧值上。⚠️ 它们是**两条互斥的口径**（方案限条数、
+            // 流程限步数），⛔ 别合成一个 `max`。
+            maxIds: typeof d.skills.max_ids === 'number'
+              ? d.skills.max_ids : agentCfg.value.skills.maxIds,
+            // 🆕 S5′b：**上传那批的独立配额**（`max_ids` 只管内置那两条来源）。
+            // 🔴 与 `maxIds` 是**两个数**，⛔ 别合并：合成一个的话，"3 条方案 + 3 条上传"
+            // 会被同一个 3 夹住 ⇒ 勾满方案就再也勾不上传（反之亦然），而服务端两份配额
+            // **各自算**（`catalog.MAX_UPLOADED_IDS` / `MAX_SCENARIO_IDS`）⇒ 界面比服务端
+            // **更严**，表现是"点了没反应"（不是报错，用户无从查）。
+            maxUploadedIds: typeof d.skills.max_uploaded_ids === 'number'
+              ? d.skills.max_uploaded_ids : agentCfg.value.skills.maxUploadedIds,
+            // ⛔ 不映射 `max_steps`：它是**声明期**的上限（平台写流程时自己受着），
+            // 不是管理员能调的额度 ⇒ 界面上确实没有一处读它。映进来就是"没人读的状态"。
+            // `items` 整块透传：里面 `blocked_by` / `drive_mode` / `tools[].available`
+            // 这些**行内**字段本来就是蛇形，组件按蛇形读（与 `extCatalog` 的行同款）。
+            items: d.skills.items || [],
           }
-          : agentCfg.value.scenarios,
-        // 🆕 批 8b「流程」。与上面 `scenarios` 是**同一条纪律、同款写法**：
-        // 整体替换 ⇒ 漏这一行的话，保存失败回滚会把流程目录（以及 `flowId`）写回上一份。
-        // 🔴🔴 **顶层键必须逐个翻译成驼峰**，⛔ 不能把 `d.flow` 整块透传：后端给的是蛇形
-        // （`flow_id` / `unknown_id` / `enabled_spec_blocked_by`），组件读驼峰 ⇒ 透传的后果
-        // 不是"某一格显示不对"，是**整块左栏一个字都不渲染**（2026-10-02 真发生过一次，
-        // 见上面 `scenarios` 那段；而 build / 全部结构检查 / 全部变异**一条都不会红**）。
-        // ⚠️ `flowId` 回落 `''`（⛔ 不是 `null`）：三态里"知道没启用"就是**空串**
-        //（后端 `catalog` 回的就是 `''`），与 `unknown_id` 的 `null` = "没有" 是两件事。
-        flow: (d.flow && typeof d.flow === 'object')
-          ? {
-            flowId: d.flow.flow_id || '',
-            unknownId: d.flow.unknown_id || null,
-            enabledSpecBlockedBy: d.flow.enabled_spec_blocked_by || [],
-            // `items` 整块透传：行内字段（`blocked_by` / `steps[].tools[].available`）
-            // 本来就是蛇形，组件按蛇形读（同 `scenarios.items` / `extCatalog` 的行）。
-            items: d.flow.items || [],
-          }
-          : agentCfg.value.flow,
+          : agentCfg.value.skills,
         loaded: true,
       }
     } catch (e) {
@@ -566,37 +554,22 @@ export const useAppStore = defineStore('app', () => {
       agentCfg.value.totalTimeoutS = patch.total_timeout_s
       agentCfg.value.totalTimeoutSDefault = false
     }
-    // 🆕 启用的方案 id（分组 7）。判 `!== undefined`（同上面那几条），乐观写本地。
-    // 🔴🔴 **这一行不能省，而且方向是致命的**：服务端把 `scenario_ids`
-    // **不在 body 里** 读作"这次不动它"，但**在 body 里** 就是**整表替换**。
-    // ⇒ 误发 `[]`（例如某个调用点忘了带守卫）会**静默关掉本空间全部方案**
+    // 🆕 启用的技能 id（分组 7；S3′ 把方案与流程合成这**一条线**）。
+    // 判 `!== undefined`（同上面那几条），乐观写本地。
+    // 🔴🔴 **这一行不能省，而且方向是致命的**：服务端把 `skill_ids`
+    // **不在 body 里** 读作"这次不动它"，但**在 body 里** 就是**整表替换**
+    // （那一条线上于是同时决定了方案与流程 —— 少写一个 id 就是**把它关掉**）。
+    // ⇒ 误发 `[]`（例如某个调用点忘了带守卫）会**静默关掉本空间全部技能**
     // —— 保存 200、灯是绿的、界面上勾一个个消失，而**没有任何红灯**。
     // 这与 `disabled_skills` 那条是同一个坑的两个方向（那边误发 `[]` = 全部恢复）。
-    // ⚠️ **整对象换新**（`{ ...old, scenarioIds }`）而不是改嵌套字段：`agentCfg.value`
+    // ⚠️ **整对象换新**（`{ ...old, skillIds }`）而不是改嵌套字段：`agentCfg.value`
     // 是整体替换的语义，就地改嵌套字段会让"这份目录是回滚基线吗"变得没法一眼看出来。
-    // ⚠️ 这里**只改 `scenarioIds`**，⛔ 不动 `items` 里那个 `enabled`
+    // ⚠️ 这里**只改 `skillIds`**，⛔ 不动 `items` 里那个 `enabled`
     // （它是后端快照；面板渲染勾选读的是**这里**的乐观值 —— 同外部能力包那组的纪律）。
-    if (patch.scenario_ids !== undefined) {
-      agentCfg.value.scenarios = {
-        ...(agentCfg.value.scenarios || {}),
-        scenarioIds: patch.scenario_ids,
-      }
-    }
-    // 🆕 批 8b「流程」（**并进「方案」组**，单选）。判 `!== undefined`（同上面那几条），乐观写本地。
-    // 🔴🔴 **这里的 `''` 是合法且关键的值，⛔ 不能写成真值判 `if (patch.flow_id)`**：
-    // `''` 是"把流程关掉"的**唯一**表达 —— 服务端只在 `flow_id` **出现在 body 里**时才动它
-    // （`routes_agent.py` 的 `if req.flow_id is not None`）。用了真值判的话，
-    // 选「不启用流程」时**一个字节都不发** ⇒ 服务端保持原值 ⇒ 用户点了关闭、刷新又回来了，
-    // 而**保存 200、灯是绿的**（同 `context_turns` 那条 `0` 的坑，这里更险：
-    // 那条吞掉的是"关掉记忆"，这条吞掉的是"关掉流程"）。
-    // ⚠️ 与 `scenario_ids` 那条的错法**方向相反**：那个误发 `[]` = 全部**关掉**，
-    // 这个漏发 `''` = 想关却**关不掉**。两条守卫形状相同、坑不同，别互相照抄结论。
-    // ⚠️ **整对象换新**（同 `scenarios` 那条）：`agentCfg.value` 是整体替换语义，
-    // 就地改嵌套字段会让"这份目录是不是回滚基线"没法一眼看出来。
-    if (patch.flow_id !== undefined) {
-      agentCfg.value.flow = {
-        ...(agentCfg.value.flow || {}),
-        flowId: patch.flow_id,
+    if (patch.skill_ids !== undefined) {
+      agentCfg.value.skills = {
+        ...(agentCfg.value.skills || {}),
+        skillIds: patch.skill_ids,
       }
     }
     // ⚠️ `_pending` 的**累积合并**是必须的：800ms 内先点内部能力包再点外部能力包，

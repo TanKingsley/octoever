@@ -5,7 +5,7 @@
  * `toolsview_render_smoke_check.js` 直接把 `src/views/ToolsView.vue` 当入口就够了 ——
  * 它渲染的是**空态**（`onMounted` 在 SSR 下不跑，store 是初值）。
  * 本屏不能这么办：2026-10-02 那次线上白屏，**空态渲染是好的**，炸的是
- * **真实载荷落地之后**那一版（后端给蛇形 `scenario_ids`、组件读驼峰 `scenarioIds`
+ * **真实载荷落地之后**那一版（后端给蛇形 `skill_ids`、组件读驼峰 `skillIds`
  * ⇒ `.length` 撞 `undefined` ⇒ 整个 `AgentConfigPanel` 渲染失败 ⇒ 左栏整块空白）。
  * ⇒ 烟测必须**自己把载荷灌进 store**，于是它同时需要**组件**与**store**两样东西。
  *

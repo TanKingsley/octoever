@@ -5,7 +5,7 @@
  * ## 为什么需要它（不是"再加一道保险"，是补一个已知的洞）
  *
  * 2026-10-02「方案」批上线**当天**，用户报障「看不到左边的提示词等信息了」——
- * 真身：`stores/app.js::loadAgentConfig` 把后端那份 `d.scenarios` **整块透传**
+ * 真身：`stores/app.js::loadAgentConfig` 把后端那份目录**整块透传**
  * （后端给蛇形 `scenario_ids` / `unknown_ids` / `max_ids`，组件读**驼峰** `scenarioIds`）
  * ⇒ `scenOnCount` 这个 `computed` 里 `.scenarioIds.length` 撞 `undefined` 抛
  * `TypeError: Cannot read properties of undefined (reading 'length')`
@@ -59,10 +59,15 @@ process.on('uncaughtException', e => {
 /* ── 灌给 store 的载荷：`GET /api/v1/agent/config` 的**真实形状** ──────────────────
  * 🔴 每个键都照后端实际回的样子写（键名、类型、`*_is_default` 的极性），⛔ 别图省事只写
  * 两个键：这份载荷就是本检查的"现场"，写少了等于把事故现场摆成了一个不会出事的场景。
- * 🔴🔴 **`scenarios` 必须是蛇形顶层键**（`scenario_ids` / `unknown_ids` / `max_ids`）——
+ * 🔴🔴 **顶层键必须是蛇形**（`skill_ids` / `unknown_ids` / `max_ids`）——
  * 这正是那次事故的输入端；改成驼峰的话，本检查对"透传 vs 翻译"**再也分辨不出来**
  * （两种写法都能过），就退化成一条永远绿的摆设。
- * `items` 里放两条，覆盖两种引用形态：一条工具齐全、一条有个**没装配**的外部工具。 */
+ * 🔄 S3′：目录从 `scenarios` + `flow` 两块并成一个 `skills`；**这一段的形状没变**
+ * （顶层键照样得是蛇形），只是那个键名跟着改了。
+ * `items` 里放**三条**，覆盖两种引用形态 + 两种驱动模式：工具齐全的方案、
+ * 有个**没装配**的外部工具的方案、以及一条**流程**（`drive_mode: 'staged'`）。
+ * 🔴 第三条是 S3′ 必须加的：没有它，单选那半边（`stagedSkills` 那一支）在渲染里
+ * **一次都不会走**，而它恰恰是并表之后新接上的那一支。 */
 const PAYLOAD = {
   kb_ids: ['kb_demo'],
   kb_max: 5,
@@ -80,19 +85,42 @@ const PAYLOAD = {
   max_iters_is_default: true,
   max_iters_min: 1,
   max_iters_max: 30,
-  scenarios: {
-    scenario_ids: ['data_qa'],
+  // 🔄 S3′：方案与流程并成**一块**（`skills`），线上仍是**一个列表**。
+  skills: {
+    skill_ids: ['data_qa', 'flow_daily_brief', 'contract_review'],
     unknown_ids: ['retired_one'],
     max_ids: 3,
+    // 🆕 S5′b：上传那批的**独立配额** —— 本检查要能分辨"接住了"与"漏了"，
+    // 漏了的话 store 里是 `undefined`，而组件拿它算 `atUploadedCap` ⇒ 恒 `false`
+    // ⇒ 上限**永远不生效**（点第 4 条也发得出去、服务端 400 打回整单）。
+    max_uploaded_ids: 3,
     items: [
       { id: 'data_qa', name: '数据问答与解读', description: '取数前先看表结构。', version: '1.0.0',
         enabled: true, usable: true, blocked_by: [], requires_modules: ['nl2sql'], params: '',
+        drive_mode: 'prompt', source: 'platform',
         tools: [{ name: 'schema_describe', available: true, blocked_by: null },
                 { name: 'sql_query', available: true, blocked_by: null }] },
       { id: 'site_briefing', name: '站点公告简报', description: '按站点汇总最新公告。', version: '1.0.0',
         enabled: false, usable: false, blocked_by: ['tool_gone'], requires_modules: ['crawl'], params: '',
+        drive_mode: 'prompt', source: 'platform',
         tools: [{ name: 'sources_list', available: true, blocked_by: null },
                 { name: 'mcp__crawl__article_parse', available: false, blocked_by: 'tool_not_mounted' }] },
+      // 🆕 S5′b：**第四条** —— 来源是 `uploaded`、而 `drive_mode` **也是 `prompt`**。
+      //    🔴 这一条是"两批必须分开渲染"的唯一现场：少了它，`uploadedSkills` 那一支
+      //    在整个检查里**一次都不会被执行**，"上传那条被画成了内置方案"这件事
+      //    在这里分辨不出来（而那正是本批最贵的一个静默）。
+      { id: 'contract_review', name: '合同审查', description: '逐条核对合同要点。', version: '2.1.0',
+        enabled: true, usable: true, blocked_by: [], requires_modules: [],
+        drive_mode: 'prompt', source: 'uploaded', params: '', tools: [] },
+      // 🔴 这一条是 S3′ 必须加的（见上面那段）：`drive_mode: 'staged'` ⇒ 它走
+      //    **单选**那一支（`stagedSkills`），界面上是 radio 而不是复选框。
+      //    ⛔ 别因为"渲染冒烟只要不抛就行"就把它删了 —— 删了之后并表新接的那一支
+      //    在整个检查里**一次都不会被执行**。
+      { id: 'flow_daily_brief', name: '每日简报流程', description: '按站点逐条汇总。', version: '1.0.0',
+        enabled: true, usable: true, blocked_by: [], requires_modules: ['crawl'],
+        drive_mode: 'staged', source: 'platform',
+        steps: [{ id: 's1', summary: '拉站点列表', on_fail: 'abort', next_if: [],
+                  tools: [{ name: 'sources_list', available: true, blocked_by: null }] }] },
     ],
   },
 }
@@ -157,20 +185,24 @@ async function main() {
   const store = mod.useAppStore(pinia)
   let loadErr = null
   try { await store.loadAgentConfig() } catch (e) { loadErr = e }
-  const sc = (store.agentCfg && store.agentCfg.scenarios) || {}
+  const sc = (store.agentCfg && store.agentCfg.skills) || {}
   assert(loadErr === null
     && store.agentCfg.loaded === true
-    && Array.isArray(sc.scenarioIds) && sc.scenarioIds.length === 1
-    && sc.scenarioIds[0] === 'data_qa'
+    && Array.isArray(sc.skillIds) && sc.skillIds.length === 3
+    && sc.skillIds[0] === 'data_qa' && sc.skillIds[1] === 'flow_daily_brief'
+    && sc.skillIds[2] === 'contract_review'
     && Array.isArray(sc.unknownIds) && sc.unknownIds[0] === 'retired_one'
-    && sc.maxIds === 3
-    && Array.isArray(sc.items) && sc.items.length === 2,
+    && sc.maxIds === 3 && sc.maxUploadedIds === 3
+    && Array.isArray(sc.items) && sc.items.length === 4,
     '② 🔴 载荷经 `loadAgentConfig` 落进 store 后**顶层键是驼峰**'
-    + '（`scenarioIds` / `unknownIds` / `maxIds` / `items`）—— '
+    + '（`skillIds` / `unknownIds` / `maxIds` / `maxUploadedIds` / `items`）—— '
     + '**透传蛇形**的话这里四个全是 `undefined`，而组件下一句就读它们（= 那次左栏整块空白）'
+    + '⚠️ `skillIds` 判的是**两条都在、且顺序与载荷一致**：并表之后线上是**一个列表**，'
+    + '把流程那条丢了（或只回吐方案那批）正是这次改动最容易出的错，而它**不抛异常**'
     + `（实得 loaded=${store.agentCfg && store.agentCfg.loaded}，`
-    + `scenarioIds=${JSON.stringify(sc.scenarioIds)}，unknownIds=${JSON.stringify(sc.unknownIds)}，`
-    + `maxIds=${JSON.stringify(sc.maxIds)}，items=${Array.isArray(sc.items) ? sc.items.length : sc.items}`
+    + `skillIds=${JSON.stringify(sc.skillIds)}，unknownIds=${JSON.stringify(sc.unknownIds)}，`
+    + `maxIds=${JSON.stringify(sc.maxIds)}，maxUploadedIds=${JSON.stringify(sc.maxUploadedIds)}，`
+    + `items=${Array.isArray(sc.items) ? sc.items.length : sc.items}`
     + `${loadErr ? '，loadAgentConfig 抛了：' + loadErr.message : ''}）`)
 
   let html = ''
@@ -184,12 +216,33 @@ async function main() {
   /* ④ 阳性对照：⛔ 别把"渲染出空串/占位"当成"渲染成功"。
      🔴 三条内容必须来自**载荷**（那两条方案的名字 + 被撤下那条 id），而不是模板里的死字：
      只断"有没有 cfg-grp"的话，`loaded` 那一支整段没渲染也照样绿。 */
-  const need = ['cfg-grp', '数据问答与解读', '站点公告简报', 'retired_one']
+  const need = ['cfg-grp', '数据问答与解读', '站点公告简报', 'retired_one',
+                '每日简报流程',
+                /* 🆕 S5′c：**上传那一段自己的容器 + 它那一条的名字**。
+                   只断"名字在不在"是不够的 —— `uploadedSkills` 那一支不渲染时，
+                   `合同审查` 会**落进方案那批**照旧出现（它的 `drive_mode` 也是 prompt）
+                   ⇒ 名字在、错也在。容器类是"那一段真的被单独画出来了"的凭据。 */
+                'cfg-skillsec', '合同审查']
   const missing = need.filter(s => !html.includes(s))
-  assert(html.length >= 500 && missing.length === 0,
-    '④ 🔴 渲染出来的 HTML 里真有这一屏的内容（七个 `cfg-grp` 分组 + **载荷里那两条方案的名字**'
-    + ' + 被撤下那条的 id）—— 少了这条，"渲染成功"可能就是**一个空字符串**（阳性对照）'
-    + `（实得 ${html.length} 字符，缺 ${JSON.stringify(missing)}）`)
+  /* 🔄 S3′：流程那半边必须被画成**单选**（`name="agent-skills-flow"`）。
+     ⚠️ 判据是**数出现次数 ≥ 2**，⛔ 不是"HTML 里有没有这个串"：那两个 radio 里
+     只要**还剩一个**带 `name`，`includes` 就照样绿 —— 而剩下一个 radio 是
+     **不成组**的，用户能同时点亮两条（后端按 `drive_mode` 数出两条 staged ⇒ 整单 400，
+     而屏幕上看起来根本不可能违反它 —— 最贵的一种报错）。⇒ 变异 M5 打的就是这条。 */
+  const radioGroups = (html.match(/name="agent-skills-flow"/g) || []).length
+  /* 🆕 S5′c：「上传」这个标记**只能出现在上传那一条行上**（数出现次数 == 1）。
+     ⚠️ 判据是**次数**，⛔ 不是"有没有这个串"：给每一条方案也挂上它（或者干脆撤掉
+     上传那一段、让它落回方案批里）时，`includes` 照样绿 —— 而那时这个标记
+     **一个字的信息量都没有了**（它存在的全部意义就是"这一条与旁边那些不一样"：
+     内置的正文整段注入，上传的**只挂名片**，模型要自己去取）。 */
+  const srcBadges = (html.match(/cfg-src/g) || []).length
+  assert(html.length >= 500 && missing.length === 0 && radioGroups >= 2 && srcBadges === 1,
+    '④ 🔴 渲染出来的 HTML 里真有这一屏的内容（七个 `cfg-grp` 分组 + **载荷里那四条技能的名字**'
+    + ' + 被撤下那条的 id + 流程那半边**两个** radio 都带分组名'
+    + ' + 上传那一段的容器 `cfg-skillsec` 与它那条的名字 + 「上传」标记**只出现一次**）'
+    + '—— 少了这条，"渲染成功"可能就是**一个空字符串**（阳性对照）'
+    + `（实得 ${html.length} 字符，缺 ${JSON.stringify(missing)}，`
+    + `单选分组名出现 ${radioGroups} 次，上传标记出现 ${srcBadges} 次）`)
 }
 
 main()
@@ -209,27 +262,59 @@ main()
   })
 
 /* ── 变异（`node checks/mutate.js checks/agentconfig_render_smoke_check.js`）──────
- * 四条变异对上面四条断言，一条一坑。⚠️ 它们都**不是"改坏功能"**，是**改出白屏/空屏**：
+ * 六条变异对上面四条断言，一条一坑。⚠️ 它们都**不是"改坏功能"**，是**改出白屏/空屏**：
  * M1 复刻 2026-10-02 那次线上事故（蛇形没翻译 ⇒ 渲染抛 ⇒ 左栏空白）；
+ * M1b 并表之后**只认方案那半边**（流程那条 id 静默消失，而**不抛**）；
  * M2 把模板写坏（构建就该拦住它）；M3 让 setup 里那句 computed 撞 undefined；
- * M4 本检查自己取错导出（⛔ 不能静默当成"组件拿到了"）。
+ * M4 本检查自己取错导出（⛔ 不能静默当成"组件拿到了"）；
+ * M5 流程那半边少一个 radio 带 `name`（两个 radio 不成组 ⇒ 能同时点亮两条）。
  */
 const MUTATIONS = [
-  ['M1 🔴 复刻线上事故：`unknownIds` 不翻译蛇形（读 `d.scenarios.unknownIds` ⇒ undefined ⇒ 模板里 `.length` 抛 ⇒ 左栏整块空白）',
+  ['M1 🔴 复刻线上事故：`unknownIds` 不翻译蛇形（读 `d.skills.unknownIds` ⇒ undefined）',
    'src/stores/app.js',
-   [['unknownIds: d.scenarios.unknown_ids || [],', 'unknownIds: d.scenarios.unknownIds,']],
+   [['unknownIds: d.skills.unknown_ids || [],', 'unknownIds: d.skills.unknownIds,']],
+   '载荷经 `loadAgentConfig` 落进 store 后'],
+
+  /* 🔄 S3′ 新补的一条：`skill_ids` 这条**并表之后的回吐**。
+     ⚠️ 与 M1 打**同一条断言**，但破的是**另一件事**：M1 破"顶层键没翻译"，
+     这条破"并表之后只认了方案那半边" —— 流程那一条 id 静默从列表里消失，
+     界面上表现为"流程没选上"，而**不抛异常**（`.includes` 对 undefined 不炸）。 */
+  ['M1b 🔴 并表只认方案那半边（`skillIds` 只取 `scenario_ids` ⇒ 流程那条 id 静默消失）',
+   'src/stores/app.js',
+   [['skillIds: d.skills.skill_ids || [],', 'skillIds: (d.skills.scenario_ids || []),']],
    '载荷经 `loadAgentConfig` 落进 store 后'],
 
   ['M2 模板写坏（未闭合的属性引号 ⇒ 构建就该拦住，⛔ 不是等用户打开页面白屏）',
    'src/components/AgentConfigPanel.vue',
-   [['方案<span class="cfg-n">', '方案<span class="cfg-n>']],
+   [['技能<span class="cfg-n">', '技能<span class="cfg-n>']],
    '能把左栏面板（组件 + store）打成一个 Node 可 import 的 ESM'],
 
-  ['M3 setup 里那句 computed 撞 undefined（`scenOnCount` 读一个不存在的键 ⇒ 整个组件渲染失败）',
+  ['M3 setup 里那句 computed 撞 undefined（`skillOnCount` 读一个不存在的键 ⇒ 整个组件渲染失败）',
    'src/components/AgentConfigPanel.vue',
-   [['app.agentCfg.scenarios.scenarioIds.length)\n',
-     'app.agentCfg.scenarios.nopeIds.length)\n']],
+   [['app.agentCfg.skills.skillIds.length)\n',
+     'app.agentCfg.skills.nopeIds.length)\n']],
    '面板的 `setup()` 与模板渲染**跑得起来**'],
+
+  /* 🔄 S3′ 新补：**流程那半边在界面上必须是单选**（同 `step2b` ④d 守的那条形态，
+     这里守的是"**渲染出来的**是单选"—— 静态断言只看源码，看不到实际画出了什么）。
+     ⚠️ 变异把它改成复选框的形态（丢掉 `name`）⇒ 阳性对照里那格找不到 ⇒ 红。
+     ⛔ 后果不是"不好看"：用户点第二条流程时后端按 `drive_mode` 数出两条 staged ⇒ **整单 400**，
+     而屏幕上看起来根本不可能违反它（最贵的一种报错）。 */
+  /* 🆕 S5′c：上传那一段**整段没渲染** ⇒ 那些行落回方案那批（`drive_mode` 也是 prompt）
+     ⇒ 名字照旧在、只是**没有任何一处说得出它们与内置的不一样**。这正是本批要防的
+     那个静默：上传的正文要模型自己去取，画成内置的就等于告诉管理员"模型已经读过它了"。 */
+  ['M6 🔴 上传那一段整段没渲染（`uploadedSkills` 恒空 ⇒ 它落回方案批里）',
+   'src/components/AgentConfigPanel.vue',
+   [['  () => app.agentCfg.skills.items.filter(s => s.source === \'uploaded\'))',
+     '  () => [])']],
+   '渲染出来的 HTML 里真有这一屏的内容'],
+
+  ['M5 🔴 流程那条丢了单选分组名（少一个 radio 带 `name` ⇒ 两个 radio 不成组，'
+   + '能同时点亮两条，而只存得下一条）',
+   'src/components/AgentConfigPanel.vue',
+   [['<input type="radio" name="agent-skills-flow" :checked="stagedOnId === f.id"',
+     '<input type="radio" :checked="stagedOnId === f.id"']],
+   '渲染出来的 HTML 里真有这一屏的内容'],
 
   ['M4 本检查自己取错导出（`mod.Comp` 取成不存在的键 ⇒ ⛔ 不能静默当成"组件拿到了"）',
    'checks/agentconfig_render_smoke_check.js',

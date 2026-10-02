@@ -1689,6 +1689,16 @@ body.col-resizing iframe{pointer-events:none}
    就是实线），画成实线会让它看起来像第八组。
    ⛔ 也别再造一套行样式：行仍复用 `.cfg-tool`，单选与多选只差一个 input 类型。 */
 .cfg-flowsec{margin-top:12px;padding-top:10px;border-top:1px dashed var(--c-border)}
+/* 🆕 S5′b：上传技能那一档。与 `.cfg-flowsec` **逐字同款**（都是"同一个分组里的
+   另一段"）—— 单独起一个类名而不是复用，是因为语义不同（那是"流程"、这是"上传"），
+   复用的表现是下一手改流程那段的分隔线时**顺手改了上传这一段**。
+   ⚠️ 两处若哪天长得不一样了，是**有意**的，别当成漏改去"对齐"。 */
+.cfg-skillsec{margin-top:12px;padding-top:10px;border-top:1px dashed var(--c-border)}
+/* 上传技能行的来源标记。🔴 它是**信息**不是装饰：区分"正文整段注入"与
+   "只挂名片、正文按需展开"两种对模型行为不同的东西。
+   ⚠️ 词表只有一个词（「上传」）：内置那批**不加**这个标记 —— 两边都加等于没加。 */
+.cfg-src{flex-shrink:0;font-size:11px;line-height:1;padding:2px 6px;border-radius:6px;
+  border:1px solid var(--c-border);color:var(--c-text-secondary);white-space:nowrap}
 /* 单选圈：与上面复选框同一条口径（能点就 `cursor:pointer`，⛔ 不无条件写 not-allowed）。
    ⚠️ 本行**故意不写 `:disabled`**：流程这一组里**没有禁用态**（用不了只是旁边说一句，
    选项本身永远可选 —— 同方案那条"勾选仍然合法"的理由）。 */

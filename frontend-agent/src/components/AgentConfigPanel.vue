@@ -400,57 +400,64 @@
         </div>
       </details>
 
-      <!-- ══ 分组 7 · 方案（`scenario`）═════════════════════════════════════
-           🆕 2026-10-02（路线图批 6）。一条「方案」= 平台写好的一段**指令**（进系统提示词）
-           + 它引用到的**已有工具**的名单。本组只做**本空间粒度的启用/停用**（加法）。
+      <!-- ══ 分组 7 · 技能（`skill`：方案 + 流程，**一张目录、一条线**）═══════════
+           🆕 2026-10-02（路线图批 6 起，S3′ 合并）。一条「技能」= 平台写好的一段**指令**
+           （进系统提示词）+ 它引用到的**已有工具**的名单 + （流程那档）固定几步。
+           本组只做**本空间粒度的启用/停用**（加法）。
 
-           🔴 **显示名是「方案」，⛔ 不叫「技能」「能力包」「语义包」**：那三个名字全仓
-           已经被占了（分别是撤下的提示词片段、外部工具的策略外壳、知识库内容包）。
-           代码标识符走 `scenario`。理由写在 `agent/scenarios.py` 头注释里。
+           🔴 **显示名是「技能」**：⛔ 不叫「能力包」「语义包」——那两个名字全仓已被占
+           （外部工具的策略外壳 / 知识库内容包）。代码标识符走 `skill`。
 
            🔴 **本组的键是「启用表」（白名单），⛔ 不是「停用表」** ——
            与上一组（内部能力包 `disabled_tools`）**方向正好相反**：
            内部能力包是"默认全开、列进去=关掉"，本组是"缺键=一条都没有、勾上=加进去"。
            写反的表现：界面上勾一个，别的**全消失**。
-           ⇒ 后端为此单独开了一个键（`scenario_ids`），⛔ 别想着与 `disabled_tools` 合并。
+           ⇒ 后端为此单独开了一个键（`skill_ids`），⛔ 别想着与 `disabled_tools` 合并。
 
            🔴 **它只做提示层**：勾上一条**不会**让别的工具消失（工具集不收窄），
-           也**不保证**模型一定照做。⛔ 界面上别写"启用后模型将按此流程执行"这类话 ——
-           流程编排要等运行期钩子（二期），今天表达不了「若 A 则 B」。
+           也**不保证**模型一定照做。⛔ 界面上别写"启用后模型将按此执行"这类话。
 
            🔴 **门是 `app.agentCfg.loaded`**（与其余六组同一道），⛔ 不是"目录在不在"：
            本端点的读面**没有角色门**（详见 `api/routes_agent.py` 那个 docstring），
-           目录恒定下发 ⇒ 用"在不在"当门的话，"还没读到"与"平台一条方案都没有"
+           目录恒定下发 ⇒ 用"在不在"当门的话，"还没读到"与"平台一条技能都没有"
            会画成同一个空组。
            ⚠️ 与「外部能力包」组（门是 `app.extCatalog`）**刻意不同**：那边是平台侧目录、
            只有 admin+ 拿得到，拿不到时**整组不渲染**是对的；这边没有那层门。
 
-           🔴 **默认收起**（同上面四组）：方案是"一次挑定、长期不动"的东西。
-           ⛔ 别加 `open` —— 判据在 `checks/step2b_struct_check.js` ③ 的 `FOLDED` 表里。 -->
+           🔴 **默认收起**（同上面四组）：技能是"一次挑定、长期不动"的东西。
+           ⛔ 别加 `open` —— 判据在 `checks/step2b_struct_check.js` ③ 的 `FOLDED` 表里。
+
+           🔴🔴 **"一块" ≠ "一个扁平的复选框列表"**（S3′ 最要紧的一条）：
+           两种驱动模式在界面上**必须保持两种控件** ——
+             · `drive_mode === 'prompt'`（方案）= **多选**（复选框）
+             · `drive_mode === 'staged'`（流程）= **互斥单选**（单选框，`name="agent-skills-flow"`）
+           把流程也画成复选框的后果**不是**"多选了看着不整齐"：后端按 `drive_mode` 数出
+           两条 staged 会**整单 400**，于是用户点一下第二个流程 ⇒ 整个保存失败 ——
+           而他做的是一个界面上**看起来完全合法**的动作。⚠️ 那条 400 是**对的**
+           （互斥性是硬约束，见 `agent/skills/catalog.py`），要改的是这里。 -->
       <details class="cfg-grp">
         <summary>
-          方案<span class="cfg-n">{{ scenOnCount }}/{{ app.agentCfg.scenarios.items.length }}<template
-            v-if="flowOn"> · 流程 {{ flowOn.name }}</template></span>
+          技能<span class="cfg-n">{{ skillOnCount }}/{{ app.agentCfg.skills.items.length }}</span>
         </summary>
         <div class="cfg-in">
           <div v-if="!app.agentCfg.loaded" class="cfg-none">
-            正在读取方案清单…（读不到就会一直停在这句，刷新重试）
+            正在读取技能清单…（读不到就会一直停在这句，刷新重试）
           </div>
           <template v-else>
-            <div v-if="!app.agentCfg.scenarios.items.length" class="cfg-none">
-              平台还没有声明任何方案。
+            <div v-if="!app.agentCfg.skills.items.length" class="cfg-none">
+              平台还没有声明任何技能。
             </div>
 
-            <!-- 🔴 勾选态读 **`agentCfg.scenarios.scenarioIds`（本地乐观值）**，
+            <!-- 🔴 勾选态读 **`agentCfg.skills.skillIds`（本地乐观值）**，
                  ⛔ 不是 `s.enabled`（目录快照）—— 用后者点一下会**弹回原状**。
                  目录只负责"平台声明了哪些、各自卡在哪一层"，状态归 `agentCfg`。
                  （同「外部能力包」组那条纪律，见那边的注释。） -->
-            <label v-for="s in app.agentCfg.scenarios.items" :key="s.id" class="cfg-tool"
-                   :class="{ off: !isScenOn(s.id) && atScenCap }" :title="s.description">
-              <input type="checkbox" :checked="isScenOn(s.id)"
-                     :disabled="!isScenOn(s.id) && atScenCap" @change="toggleScen(s.id)">
+            <label v-for="s in promptSkills" :key="s.id" class="cfg-tool"
+                   :class="{ off: !isOn(s.id) && atCap }" :title="s.description">
+              <input type="checkbox" :checked="isOn(s.id)"
+                     :disabled="!isOn(s.id) && capFor(s.id)" @change="toggleSkill(s.id)">
               <span class="cfg-tool-nm">{{ s.name }}</span>
-              <!-- 版本紧跟名字（同知识库那行的「（默认）」）：它**修饰这条方案**，
+              <!-- 版本紧跟名字（同知识库那行的「（默认）」）：它**修饰这条技能**，
                    飘到行尾会看起来在修饰右边的 id。 -->
               <span class="cfg-tool-fd">v{{ s.version }}</span>
               <!-- 🔴 用不了时**照实说挡在哪一层**，⛔ 不画一个"点了没有任何作用的框"。
@@ -458,65 +465,47 @@
                    勾选仍然合法、仍然会存下来（模块改天开通了它就自动生效）——
                    所以这里**不禁用勾选框**，只是旁边说一句。 -->
               <span v-if="s.blocked_by.length" class="cfg-note">
-                {{ scenBlockedText(s) }}
+                {{ blockedText(s) }}
               </span>
               <!-- 🔴 本次个别工具没装配好（名单里那几项）—— 对管理员要**点名**：
                    模型那边只会看到"这几项不可用"，而管理员需要知道是哪几项、
                    才能去查为什么（模块关着 / 能力包没装 / 空间里停用了）。
-                   ⛔ 别合并进上面那句"挡在哪一层"：那是**整条方案**的判定，这是**逐工具**的。 -->
-              <span v-else-if="scenGoneTools(s).length" class="cfg-note">
-                其中 {{ scenGoneTools(s).join('、') }} 本次没装配
+                   ⛔ 别合并进上面那句"挡在哪一层"：那是**整条技能**的判定，这是**逐工具**的。 -->
+              <span v-else-if="goneTools(s).length" class="cfg-note">
+                其中 {{ goneTools(s).join('、') }} 本次没装配
               </span>
               <code>{{ s.id }}</code>
             </label>
 
-            <!-- 🔴 存着、但注册表里已经没有的方案**必须单独说**：不说的话界面显示
-                 "勾了 3 条、列表里只有 2 条"，而用户没有任何办法知道第 3 条去哪了。
-                 后半句（"下次改动会清掉"）是**如实交代**：`scenario_ids` 是整表替换，
-                 而写回来的表从这个列表重建 ⇒ 那些 id 会被自然丢掉。
-                 ⛔ 别把它写成"点这里清理"的按钮：本组没有那种"顺手删一下"的动作，
-                 而且真正该动的是平台侧（把方案加回来才是用户的目的）。 -->
-            <p v-if="app.agentCfg.scenarios.unknownIds.length" class="cfg-note">
-              本空间还存着 {{ app.agentCfg.scenarios.unknownIds.length }} 条平台已撤下的方案
-              （<code>{{ app.agentCfg.scenarios.unknownIds.join('、') }}</code>）——
-              它们不会生效，也不在上面的列表里；在这里改动任何一项时会被一并清掉。
-            </p>
-
-            <p class="cfg-note">
-              方案给的是<strong>怎么干活的提示</strong>：勾上它
-              <strong>不会</strong>让别的工具消失，也<strong>不保证</strong>模型一定照做。
-              最多同时启用 {{ app.agentCfg.scenarios.maxIds }} 条。
-            </p>
-
-            <!-- ══ 🆕 批 8b ·「流程」（**并进本组**，⛔ 不新开一组）════════════════════
-                 🔴 与上面的方案**正交、且形态刻意不同**：
-                   · 方案 = 一段提示，**可多选**（"怎么答"）
-                   · 流程 = 平台写死的**分步做法**，**互斥单选**（"分几步做"）
-                 两条流程会**抢同一轮**（都要往 system 里夹自己的步进指令），
-                 而后端 `flow_id` 是**单个串** ⇒ 多选在界面上看着合法、存下来只生效一条，
-                 且**没有任何红灯**。⇒ `name="agent-flow"` 是这一屏最要紧的一个属性。 -->
-            <div class="cfg-flowsec">
+            <!-- ══ 「流程」那一档（同一个分组里的**另一段**，⛔ 不是另一块面板）════════
+                 🔴 形态刻意不同：流程会让平台**持有进度**（走完一步才给下一步），
+                 而进度是**单个**的 ⇒ `agent_config["flow_id"]` 是单个串
+                 （⛔ 不是列表：单值让"两条流程抢同一轮"**结构上不可能**）。
+                 ⇒ `name="agent-skills-flow"` 是这一屏最要紧的一个属性。 -->
+            <div v-if="stagedSkills.length" class="cfg-flowsec">
               <p class="cfg-note">
                 <strong>流程</strong>：让平台把这件事拆成<strong>固定几步</strong>，
                 每步只给模型那一步的指示（⛔ 不改工具集，它<strong>不会</strong>让别的工具消失）。
                 与上面的方案可以同时用，但流程<strong>只能选一条</strong>。
               </p>
 
-              <!-- 🔴 「不启用」是**一个真的选项**，不是"没选"：它的值就是空串 `''`，
-                   而服务端只在 `flow_id` **出现在请求里**时才动它 ⇒ 点这一项必须**真的发一个空串**
-                   （见 store 里 `saveAgentConfig` 那段注释）。 -->
-              <label class="cfg-tool" :class="{ off: !!flowOn }">
-                <input type="radio" name="agent-flow" :checked="!flowOn" @change="pickFlow('')">
+              <!-- 🔴 「不启用」是**一个真的选项**，不是"没选"：点它 = 把那条 staged id
+                   从 `skill_ids` 里拿掉。⚠️ 但**不能因此不发这个请求** ——
+                   只发"少了一条"的列表与"这次没提到技能"是两件事，
+                   后者服务端一个字都不动（见 store 里 `saveAgentConfig` 那段注释）。 -->
+              <label class="cfg-tool" :class="{ off: !!stagedOn }">
+                <input type="radio" name="agent-skills-flow" :checked="!stagedOn"
+                       @change="pickStaged('')">
                 <span class="cfg-tool-nm">不启用流程</span>
                 <span class="cfg-tool-fd">每轮由模型自己判断怎么做</span>
               </label>
 
-              <label v-for="f in app.agentCfg.flow.items" :key="f.id" class="cfg-tool"
+              <label v-for="f in stagedSkills" :key="f.id" class="cfg-tool"
                      :class="{ off: !f.usable }" :title="f.description">
-                <!-- 🔴 勾选态读**本地乐观值**（`flowOnId`），⛔ 不是目录快照 `f.enabled` ——
-                     与上面 `isScenOn` 逐字同一条纪律（读快照 ⇒ 点一下弹回原状）。 -->
-                <input type="radio" name="agent-flow" :checked="flowOnId === f.id"
-                       @change="pickFlow(f.id)">
+                <!-- 🔴 勾选态读**本地乐观值**（`stagedOnId`），⛔ 不是目录快照 `f.enabled` ——
+                     与上面 `isOn` 逐字同一条纪律（读快照 ⇒ 点一下弹回原状）。 -->
+                <input type="radio" name="agent-skills-flow" :checked="stagedOnId === f.id"
+                       @change="pickStaged(f.id)">
                 <span class="cfg-tool-nm">{{ f.name }}</span>
                 <!-- 步数紧跟名字（同「外部能力包」那行的 `v{{version}}`）：它**修饰这条流程**。 -->
                 <span class="cfg-tool-fd">{{ f.steps.length }} 步</span>
@@ -524,28 +513,77 @@
                      ⛔ 不禁用单选框 —— 选项本身是合法的、存下来也合法（模块改天开通就自动生效），
                      这里只是说一句"它这次不会生效"。 -->
                 <span v-if="f.blocked_by.length" class="cfg-note">
-                  {{ flowBlockedText(f.blocked_by) }}
+                  {{ blockedText(f) }}
                 </span>
                 <code>{{ f.id }}</code>
               </label>
 
-              <!-- 🔴 存着、但注册表里已经没有的那条**必须单独说**（同方案那条）：
-                   不说的话界面显示"一条都没选"，而库里明明存着一个 id —— 用户没有任何办法知道它去哪了。 -->
-              <p v-if="app.agentCfg.flow.unknownId" class="cfg-note">
-                本空间还存着一条平台已撤下的流程
-                （<code>{{ app.agentCfg.flow.unknownId }}</code>）——
-                它不会生效，也不在上面的列表里；在这里改动任何一项时会被一并清掉。
-              </p>
-
-              <!-- 🔴🔴 这一句是本组**唯一**能解释"我明明选了流程、模型却没按步骤走"的地方：
+              <!-- 🔴🔴 这一句是本屏**唯一**能解释"我明明选了流程、模型却没按步骤走"的地方：
                    选中了、也存住了，但**本次装配没挂上**（模块没开通）⇒ 运行期等于没启用。
-                   不说的话，管理员只会去怀疑模型。 -->
-              <p v-if="app.agentCfg.flow.enabledSpecBlockedBy.length" class="cfg-note">
+                   不说的话，管理员只会去怀疑模型。
+                   ⚠️ S3′：读的是**选中那条 item 自己的 `blocked_by`**（⛔ 不再是后端另给的
+                   `enabled_spec_blocked_by` —— 那与 item 的是同一个函数的同一个结果，
+                   一个数据两个键迟早只更新一个）。 -->
+              <p v-if="stagedOn && stagedOn.blocked_by.length" class="cfg-note">
                 ⚠️ 已选中的流程<strong>本次没有生效</strong>（{{
-                  flowBlockedText(app.agentCfg.flow.enabledSpecBlockedBy) }}）——
-                这一轮模型是**没有流程在跑**的。
+                  blockedText(stagedOn) }}）——这一轮模型是**没有流程在跑**的。
               </p>
             </div>
+
+            <!-- ══ 「上传」那一档（同一个分组里的**第三段**）════════════════════
+                 🔴 **与上面的方案形态刻意不同**：上传技能的正文**不进** system ——
+                 常驻的只有名片（名字 + 一句话 + id），模型要正文时自己调
+                 `load_skill("<id>")` 取。理由：上传**没有发版那道摩擦**
+                 （`agent/skills/uploaded.py` 抬头那段），让一次上传把一大段任意文本
+                 塞进每一轮上下文，等于把"谁能上传"变成"谁能改模型每轮的上下文"。
+
+                 🔴 **配额是独立的一份**（`maxUploadedIds`），与方案**不互相占名额**：
+                 共用方案那个上限的表现是勾满 3 条方案之后，上传这条**点了没反应**
+                 （不是报错 —— 用户无从查）。
+
+                 ⚠️ 判据是 `source`（见脚本里 `uploadedSkills`）：⛔ 别按 `drive_mode` 归批，
+                 它只说"正文怎么注入"，说不了"谁产出的"。 -->
+            <div v-if="uploadedSkills.length" class="cfg-skillsec">
+              <p class="cfg-note">
+                <strong>上传的技能</strong>：由管理员上传，常驻的只有**名字与一句话**——
+                模型需要正文时会自己去取（所以这里只列名片）。与上面的方案
+                <strong>分开计数</strong>，各自最多 {{ app.agentCfg.skills.maxUploadedIds }} 条。
+              </p>
+              <label v-for="s in uploadedSkills" :key="s.id" class="cfg-tool"
+                     :class="{ off: !isOn(s.id) && atUploadedCap }" :title="s.description">
+                <input type="checkbox" :checked="isOn(s.id)"
+                       :disabled="!isOn(s.id) && atUploadedCap" @change="toggleSkill(s.id)">
+                <span class="cfg-tool-nm">{{ s.name }}</span>
+                <!-- 版本紧跟名字（同方案那行）：它**修饰这条技能**。 -->
+                <span class="cfg-tool-fd">v{{ s.version }}</span>
+                <!-- 🔴 来源标记，⛔ 不是装饰：它区分"正文整段注入"与"只挂名片"
+                     两种**对模型行为不同**的东西 —— 管理员据此判断该不该指望模型
+                     已经读过正文。 -->
+                <span class="cfg-src">上传</span>
+                <span v-if="s.blocked_by.length" class="cfg-note">
+                  {{ blockedText(s) }}
+                </span>
+                <code>{{ s.id }}</code>
+              </label>
+            </div>
+
+            <!-- 🔴 存着、但注册表里已经没有的**必须单独说**：不说的话界面显示
+                 "勾了 3 条、列表里只有 2 条"，而用户没有任何办法知道第 3 条去哪了。
+                 后半句（"下次改动会清掉"）是**如实交代**：`skill_ids` 是整表替换，
+                 而写回来的表从这个列表重建 ⇒ 那些 id 会被自然丢掉。
+                 ⛔ 别把它写成"点这里清理"的按钮：本组没有那种"顺手删一下"的动作，
+                 而且真正该动的是平台侧（把它加回来才是用户的目的）。 -->
+            <p v-if="app.agentCfg.skills.unknownIds.length" class="cfg-note">
+              本空间还存着 {{ app.agentCfg.skills.unknownIds.length }} 条平台已撤下的技能
+              （<code>{{ app.agentCfg.skills.unknownIds.join('、') }}</code>）——
+              它们不会生效，也不在上面的列表里；在这里改动任何一项时会被一并清掉。
+            </p>
+
+            <p class="cfg-note">
+              这些给的是<strong>怎么干活的提示</strong>：勾上它
+              <strong>不会</strong>让别的工具消失，也<strong>不保证</strong>模型一定照做。
+              方案最多同时启用 {{ app.agentCfg.skills.maxIds }} 条。
+            </p>
           </template>
         </div>
       </details>
@@ -918,67 +956,112 @@ function toggleKb(id) {
   app.saveAgentConfig({ kb_ids: next })
 }
 
-/* ── 方案（分组 7）────────────────────────────────────────────────────────
-   🔴 阻断码 → 人话。码表与后端 `agent/scenarios.py::BLOCKED_*` 一一对应
-   （那边是唯一权威，加新码时这里跟着加）。
+/* ── 技能（分组 7：方案 + 流程，一张目录一条线）─────────────────────────────
+   🔴 阻断码 → 人话。两张码表**分开**（码本身就不一样：`tool_gone` 只有方案有，
+   `unknown_id` 的措辞两边不同）。
    ⚠️ **缺码回落成码本身**（`|| code`）而不是空串 —— 同 `EXT_BLOCK_TEXT` 那条：
    空串会表现成「用不了：」后面什么都没有，看上去像渲染 bug、不指向答案。 */
 const SCEN_BLOCK_TEXT = {
   module_off: '本空间没开通它要用的模块',
   tool_gone: '它引用的工具一条都没装配上',
-  unknown_id: '平台已经没有这条方案了',
+  unknown_id: '平台已经没有这条技能了',
 }
-const scenOnCount = computed(() => app.agentCfg.scenarios.scenarioIds.length)
-const atScenCap = computed(
-  () => app.agentCfg.scenarios.scenarioIds.length >= app.agentCfg.scenarios.max_ids)
+const FLOW_BLOCK_TEXT = {
+  module_off: '本空间没开通它要用的模块',
+  unknown_id: '平台已经没有这条技能了',
+}
 
-function isScenOn(id) { return app.agentCfg.scenarios.scenarioIds.includes(id) }
-function scenBlockedText(s) {
-  return '用不了：' + s.blocked_by.map(c => SCEN_BLOCK_TEXT[c] || c).join('、')
+/* 🔴🔴 **两批都是 `prompt` 模式，但必须分开渲染、分开计数**（S5′b）。
+   `drive_mode` 只说"正文怎么注入"，**说不了"谁产出的"** —— 而这两件事在这里正相反：
+   · 内置方案：正文**整段**进 system，配额是 `max_ids`；
+   · 上传技能：system 里**只挂名片**（正文由模型调 `load_skill` 按需展开），
+     配额是 `max_uploaded_ids`。
+   按 `drive_mode` 归成一批的后果有两个，**都静默**：① 上传的那条看着与内置一模一样
+   （管理员不知道它的正文要模型自己去取）；② 两边**共用一个上限**
+   （勾满 3 条方案 ⇒ 上传那条的框点了没反应，而服务端两份配额各自算）。
+   ⚠️ 判据用 `source`（来源），⛔ 不是 `id` 前缀之类的猜测。 */
+/** 目录里的**内置方案那批**（`drive_mode === 'prompt'` 且**不是**上传的，可多选）。 */
+const promptSkills = computed(
+  () => app.agentCfg.skills.items.filter(
+    s => s.drive_mode !== 'staged' && s.source !== 'uploaded'))
+/** 🆕 S5′b：**上传**那批（`source === 'uploaded'`，`drive_mode` 也是 `prompt`）。 */
+const uploadedSkills = computed(
+  () => app.agentCfg.skills.items.filter(s => s.source === 'uploaded'))
+/** 目录里的**流程那批**（`drive_mode === 'staged'`，互斥单选）。 */
+const stagedSkills = computed(
+  () => app.agentCfg.skills.items.filter(s => s.drive_mode === 'staged'))
+
+/** 选中的**那条流程的 id**（`''` = 明确没启用）。判"这一条选没选中"读它，⛔ 不读 `f.enabled`。 */
+const stagedOnId = computed(() => {
+  const ids = app.agentCfg.skills.skillIds
+  const hit = stagedSkills.value.find(f => ids.includes(f.id))
+  return hit ? hit.id : ''
+})
+/** 选中的那条流程（目录里找不到 = 已撤下 / 没选 ⇒ `null`）。 */
+const stagedOn = computed(
+  () => stagedSkills.value.find(f => f.id === stagedOnId.value) || null)
+
+/** 本空间的总启用条数（summary 上的 `n/m`）。 */
+const skillOnCount = computed(() => app.agentCfg.skills.skillIds.length)
+/** 🔴 **上限只数方案那批**（`max_ids` 是方案的上限，⛔ 不是"总数"）：
+    把它当成总数的话，选了一条流程之后方案就**少一个名额**，而界面上看起来
+    像"没勾满却不让勾了"（那句提示写的是"方案最多启用 3 条"）。 */
+const atCap = computed(
+  () => app.agentCfg.skills.skillIds
+    .filter(id => promptSkills.value.some(s => s.id === id)).length
+    >= app.agentCfg.skills.maxIds)
+
+/** 🆕 S5′b：**上传那批自己的上限**。🔴 与 `atCap` 是两个数，⛔ 别求"或"：
+    求或的话勾满上传会连方案一起锁死（而服务端两份配额各自算）。 */
+const atUploadedCap = computed(
+  () => app.agentCfg.skills.skillIds
+    .filter(id => uploadedSkills.value.some(s => s.id === id)).length
+    >= app.agentCfg.skills.maxUploadedIds)
+
+/** 这一条 id 该按哪一份配额判（`:disabled` 与 `toggleSkill` 的守卫**共用它**）。
+    ⚠️ 两处各写一份的失效形态：键盘触发（Enter/空格）能绕过 `:disabled` 写进一条
+    超出配额的记录，而界面上那个框**看起来是灰的**（同 `toggleKb` 那条注释）。 */
+function capFor(id) {
+  return uploadedSkills.value.some(s => s.id === id) ? atUploadedCap.value : atCap.value
 }
-/** 这条方案引用、但**本次没装配上**的工具名。空数组 = 全都装上了。 */
-function scenGoneTools(s) {
+
+function isOn(id) { return app.agentCfg.skills.skillIds.includes(id) }
+/** 原因码 → 人话。⛔ 传的是**一条 item**，不是码数组：码表按 `drive_mode` 选（见上）。 */
+function blockedText(s) {
+  const table = s.drive_mode === 'staged' ? FLOW_BLOCK_TEXT : SCEN_BLOCK_TEXT
+  return '用不了：' + s.blocked_by.map(c => table[c] || c).join('、')
+}
+/** 这条技能引用、但**本次没装配上**的工具名。空数组 = 全都装上了（流程那批没有 `tools` ⇒ `[]`）。 */
+function goneTools(s) {
   return (s.tools || []).filter(t => !t.available).map(t => t.name)
 }
 
-/* 🔴 `scenario_ids` 是**启用表**（勾选的 id；缺键 = 一条都没启用），
+/* 🔴 `skill_ids` 是**启用表**（勾选的 id；缺键 = 一条都没启用），
    ⛔ 不是停用表 —— 与上面 `toggleTool` 的方向**正好相反**，别照抄那一份。
    发送的是**整个表**（后端整表替换），因此这里必须基于当前值算出全量。
    ⚠️ 与 `toggleKb` 同款：发的是**勾选顺序**（后端去重保序，不是 sorted），
    顺序对用户有意义（它决定那段提示词里方案的先后）。
    ⚠️ 上限判据与 `:disabled` 同源，防住键盘触发（同 `toggleKb` 那条）。
-   ⛔ **不在这里做"清掉 unknown_ids"**：本表是从 `scenarioIds` 重建的，
+   ⛔ **不在这里做"清掉 unknown_ids"**：本表是从 `skillIds` 重建的，
    而那些 id 本来就不在里面 —— 顺手清理是**副作用**，别把它写成一个有意的动作。 */
-function toggleScen(id) {
-  if (!isScenOn(id) && atScenCap.value) return
-  const cur = app.agentCfg.scenarios.scenarioIds
-  const next = isScenOn(id) ? cur.filter(x => x !== id) : [...cur, id]
-  app.saveAgentConfig({ scenario_ids: next })
+function toggleSkill(id) {
+  if (!isOn(id) && capFor(id)) return
+  const cur = app.agentCfg.skills.skillIds
+  const next = isOn(id) ? cur.filter(x => x !== id) : [...cur, id]
+  app.saveAgentConfig({ skill_ids: next })
 }
 
-/* ── 🆕 批 8b · 流程（**并进「方案」组**，互斥单选）────────────────────────────
-   🔴 与上面方案那套**三处刻意不同**：单选（⛔ 不是一张表）· 存**单个串** ·
-   "没启用"是**空串**（不是"没表态"—— 那是 PUT 里不带这个键）。
-   ⚠️ 码表与后端 `agent/flows.py::BLOCKED_*` 一一对应（那边是唯一权威，加新码时这里跟着加）。
-   ⚠️ **缺码回落成码本身**（同 `SCEN_BLOCK_TEXT` / `EXT_BLOCK_TEXT` 那条）：
-   空串会表现成"用不了："后面什么都没有，看上去像渲染 bug、不指向答案。 */
-const FLOW_BLOCK_TEXT = {
-  module_off: '本空间没开通它要用的模块',
-  unknown_id: '平台已经没有这条流程了',
+/* 🔴🔴 选一条流程 = **先把原来的那条拿掉，再把新的放进去** ——「互斥」在这里落地。
+   少了前半句的后果不是"存了两条"（后端会 400，那是**响的**），
+   而是**用户点一下就被整单打回**：他只做了一个界面上完全合法的动作
+   （单选框，name 也对了），却拿到一个"流程只能启用一条"的错，
+   而屏幕上看起来根本不可能违反它 —— 那是**最贵的一种报错**（用户无从修）。
+   ⚠️ 新选的那条**追加在末尾**（后端落库时 `flow_id` 是单值键，顺序对它无意义；
+   但线上 `skill_ids` 的顺序要与 `catalog()` 回吐的**同序**，末尾正是它的位置）。 */
+function pickStaged(id) {
+  const cur = app.agentCfg.skills.skillIds
+  const stagedIds = stagedSkills.value.map(f => f.id)
+  const rest = cur.filter(x => !stagedIds.includes(x))
+  app.saveAgentConfig({ skill_ids: id ? [...rest, id] : rest })
 }
-/** 本空间**选中**的那条流程（目录里找不到 = 已撤下 / 没选 ⇒ `null`）。 */
-const flowOn = computed(
-  () => app.agentCfg.flow.items.find(f => f.id === app.agentCfg.flow.flowId) || null)
-/** 选中的**那个 id**（`''` = 明确没启用）。判"这一条选没选中"读它，⛔ 不读 `f.enabled`。 */
-const flowOnId = computed(() => app.agentCfg.flow.flowId)
-/** 原因码 → 人话。传的是**码数组**（catalog 里 `blocked_by` 与顶层 `enabled_spec_blocked_by` 同款）。 */
-function flowBlockedText(codes) {
-  return '用不了：' + codes.map(c => FLOW_BLOCK_TEXT[c] || c).join('、')
-}
-
-/* 🔴🔴 **空串必须照样发出去**（`pickFlow('')`）：它是"把流程关掉"的唯一表达。
-   服务端读的是"`flow_id` 在不在 body 里"（`!= None` 才动）⇒ 在这里加一句
-   `if (!id) return` 或改成真值判，就会**静默关不掉**（保存 200、灯是绿的、
-   刷新之后那一条又亮着）—— 同 store 里 `context_turns` 的 `0` 那条坑。 */
-function pickFlow(id) { app.saveAgentConfig({ flow_id: id }) }
 </script>

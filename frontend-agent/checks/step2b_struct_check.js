@@ -213,11 +213,15 @@ let SFC_SRC = ''
   //    证明这条判据不是只在某一组上有效（⚠️「记忆设置」没有专属变异，由同一条判据覆盖）。
   // ⚠️ 组名缺失（改名 / 整组被删）也计入"还开着"—— 取不到 = 这条判据对它失效，
   //    而那正是要拦住的状态，⛔ 别把 `!d` 当成"跳过"。
-  // 🆕 2026-10-02（批 6）：`'方案'` 进表 —— 它也是"挑一次、长期不动"的那一类。
+  // 🆕 2026-10-02（批 6）：那一组进表 —— 它也是"挑一次、长期不动"的那一类。
+  // 🔄 S3′：组名从「方案」改成「技能」（方案与流程并成一块），**表里那一格跟着改名**。
+  //    ⚠️ 改名这件事本身就是这条判据最容易静默失效的地方：旧名取不到 `detailsBySummary`
+  //    ⇒ `!d` ⇒ 计入"还开着" ⇒ 会红（这是**对的**，但它红得像是"组被展开了"，
+  //    而真实原因是"表里那个名字已经不是屏幕上的名字了"）—— 报错里印的是组名表，看得出。
   // 🔴 新组进 `FOLDED` 的**必要条件**是同时给它配一条专属变异（下面 M2i），
   //    理由与 M2d/M2h 那两段逐字相同：「写成一张表」最容易坏的形态是
   //    "表里只生效了前几组"，那时既有变异照样红，而**新那一组静默不设防**。
-  const FOLDED = ['提示词', '内部能力包', '记忆设置', '预算', '方案']
+  const FOLDED = ['提示词', '内部能力包', '记忆设置', '预算', '技能']
   const stillOpen = FOLDED.filter(nm => {
     const d = detailsBySummary(ast, nm)
     return !d || (d.props || []).some(p => p.type === 6 && p.name === 'open')
@@ -358,73 +362,168 @@ let SFC_SRC = ''
     '④b 🔴 码表里**不该再有** `egress_unset` —— 后端已不再产出它'
     + '（口径不再是准入条件），这一格今天永远不会被命中，只会让"与 BLOCKERS 一一对应"变成假话')
 
-  // ══ ④c 「方案」组（2026-10-02 · 批 6）════════════════════════════════════════
-  // 🔴🔴 本组钉的是**一个方向**：`scenario_ids` 是**启用表**（勾上才进去），
+  // ══ ④c 「技能」组（2026-10-02 · 批 6；S3′ 与「流程」合成一条线）═══════════════
+  // 🔴🔴 本组钉的是**一个方向**：`skill_ids` 是**启用表**（勾上才进去），
   //    ⛔ 不是「内部能力包」那种**停用表**（列进去=关掉）。两者在同一个面板里挨着，
   //    照抄上一组的写法就会写反，而**写反的表现是"勾一个，别的全消失"** ——
-  //    界面上没有任何报错，保存还是 200（发出去的 `scenario_ids` 只有一项、
-  //    后端照单全收），刷新之后**本空间其他方案全部静默关闭**。
+  //    界面上没有任何报错，保存还是 200（发出去的 `skill_ids` 只有一项、
+  //    后端照单全收），刷新之后**本空间其他技能全部静默关闭**。
   //    ⇒ 这条断言的价值全在"反面"，所以下面三条里有一条是**负**断言。
-  const isScen = fnByName(ast, 'isScenOn')
-  assert(!!isScen, '④c 有 isScenOn 函数')
-  if (isScen) {
-    const b = srcOf(isScen)
+  const isOn = fnByName(ast, 'isOn')
+  assert(!!isOn, '④c 有 isOn 函数')
+  if (isOn) {
+    const b = srcOf(isOn)
     // 读**本地乐观值**（勾了立刻变），⛔ 不是目录快照 `s.enabled`（读了会"点一下弹回原状"）
-    assert(/scenarioIds/.test(b),
-      `④c 🔴 isScenOn 读 agentCfg.scenarios.scenarioIds（实际：${b}）`)
+    assert(/skillIds/.test(b),
+      `④c 🔴 isOn 读 agentCfg.skills.skillIds（实际：${b}）`)
     assert(!/\.enabled\b/.test(b),
-      '④c 🔴 isScenOn **不**读目录快照 s.enabled（读了会"点了弹回原状"）')
+      '④c 🔴 isOn **不**读目录快照 s.enabled（读了会"点了弹回原状"）')
   }
-  const tgS = fnByName(ast, 'toggleScen')
-  assert(!!tgS, '④c 有 toggleScen 函数')
+  const tgS = fnByName(ast, 'toggleSkill')
+  assert(!!tgS, '④c 有 toggleSkill 函数')
   if (tgS) {
     const b = srcOf(tgS)
-    assert(/scenario_ids/.test(b), `④c toggleScen 发的是 scenario_ids（实际：${b}）`)
+    assert(/skill_ids/.test(b), `④c toggleSkill 发的是 skill_ids（实际：${b}）`)
     // 🔴 **反面**：⛔ 不许发 `disabled_scenarios` / `disabled_skills` 之类的停用表键 ——
     //    方向反了就是"勾一个、其余全没了"（见上面那段）。
     assert(!/disabled_scen/.test(b),
-      '④c 🔴 toggleScen 发的**不是**停用表（⛔ 别照抄 toggleTool）')
+      '④c 🔴 toggleSkill 发的**不是**停用表（⛔ 别照抄 toggleTool）')
     // 发的是**整表**（基于当前值算出全量），⛔ 不是增量
     assert(/\.\.\.cur|cur\.filter/.test(b),
-      `④c 🔴 发全量（基于当前 scenarioIds 算），不是增量（实际：${b}）`)
+      `④c 🔴 发全量（基于当前 skillIds 算），不是增量（实际：${b}）`)
   }
 }
 
-// ══ ④d 「流程」（2026-10-02 · 批 8b）════════════════════════════════════════════
+// ══ ④d 「流程」那一档（2026-10-02 · 批 8b；S3′ 后仍在这一个分组里）══════════════
 // 🔴🔴 本组钉的是**形态**：流程**互斥单选**（⛔ 不是像上面方案那样的多选表）。
 //    后端 `flow_id` 是**单个串**（两条流程会抢同一轮：都要往 system 里夹步进指令）
 //    ⇒ 前端若写成多选，界面上能同时点亮两条、存下来只生效一条，**没有任何红灯**。
-//    ⇒ 三条判据分别打它的**分组**（`name`）、**发键**（含空串能不能发出去）、
+//    ⇒ 三条判据分别打它的**分组**（`name`）、**发键**（把别的那条拿掉）、
 //      以及**勾选态来源**（读本地乐观值，⛔ 不读目录快照）。
+//    🔄 S3′：发键从 `flow_id: id` 换成了 `skill_ids: [...rest, id]` ——
+//    "互斥"这件事**从键的形状搬到了这一行代码里**（以前是单值键兜住，
+//    现在是一条列表，必须**先摘掉旧的那条**）。判据跟着搬，⛔ 别只改名字。
 {
   const src = fs.readFileSync(path.join(ROOT, 'src/components/AgentConfigPanel.vue'), 'utf8')
-  /* 🔴 **判据只扫单选框那一行本身**（`<input … name="agent-flow" …>`），⛔ 不扫整个文件：
+  /* 🔴 **判据只扫单选框那一行本身**（`<input … name="agent-skills-flow" …>`），⛔ 不扫整个文件：
      整文件扫的话，**注释里写一句 `⛔ 不是 f.enabled`** 就会被自己的说明文字打红 ——
      而那条注释恰恰是下一手最需要看到的东西（"为什么不能读快照"）。
      ⚠️ 同理，"有几处 `name`"也从**元素**里数，⛔ 不从全文数（注释里也会提到它）。 */
-  const radioInputs = src.match(/<input[^>]*name="agent-flow"[^>]*>/g) || []
-  // ⚠️ 这句**不能用模板串**：里面那个 `name="agent-flow"` 的反引号会**提前闭合**模板
-  //（同本仓记过的那次「JS 模板串注释里写反引号」），症状是整份检查 `SyntaxError` 崩掉
+  const radioInputs = src.match(/<input[^>]*name="agent-skills-flow"[^>]*>/g) || []
+  // ⚠️ 这句**不能用模板串**：里面那个反引号会**提前闭合**模板（同本仓记过的那次
+  //「JS 模板串注释里写反引号」），症状是整份检查 `SyntaxError` 崩掉
   // ⇒ **一条 ✗ 都不打印** ⇒ 变异机读成"没红"（第 24 条陷阱）。本批真踩过一次。
   assert(radioInputs.length >= 2,
-    '④d 🔴 流程的单选框带 `name="agent-flow"`（实际 ' + radioInputs.length + ' 个 input）—— '
+    '④d 🔴 流程的单选框带 `name="agent-skills-flow"`（实际 ' + radioInputs.length + ' 个 input）—— '
     + '丢了它每个 radio 各成一组，界面上能同时选中两条，而服务端只存得下一条（另一条仍然亮着 = 谎报）')
-  // 勾选态读**本地乐观值**（同 `isScenOn` 那条），⛔ 不是目录快照 `f.enabled`。
+  // 勾选态读**本地乐观值**（同 `isOn` 那条），⛔ 不是目录快照 `f.enabled`。
   assert(!radioInputs.some(t => /\.enabled\b/.test(t)),
     '④d 🔴 流程的勾选态**不**读目录快照 `f.enabled`（读了会"点一下弹回原状"）')
-  assert(radioInputs.some(t => /flowOnId\s*===\s*f\.id/.test(t)),
-    '④d 🔴 流程的勾选态读 `flowOnId`（`agentCfg.flow.flowId`，本地乐观值）')
-  // 「不启用流程」是一个**真的选项**：它的值就是空串。
-  assert(/@change="pickFlow\(''\)"/.test(src),
-    "④d 🔴 「不启用流程」那一档调的是 `pickFlow('')`（空串 = 关掉流程的唯一表达）")
-  // 🔴 `pickFlow` 本体：发 `flow_id`，且**没有真值短路**。
-  //    加一句 `if (!id) return` 的后果是"关不掉流程"—— 保存 200、灯是绿的，
-  //    刷新之后那条又亮着（同 store 里 `context_turns` 的 `0` 那条坑）。
-  const pfLine = (src.match(/function pickFlow[^\n]*/) || [''])[0]
-  assert(/flow_id\s*:\s*id/.test(pfLine),
-    `④d 🔴 pickFlow 发的是 flow_id（实际：${pfLine || '(没找到这个函数)'}）`)
-  assert(!/\bif\b/.test(pfLine),
-    '④d 🔴 pickFlow 里**不许**有真值短路（`if (!id) return` ⇒ 空串发不出去 ⇒ 关不掉流程）')
+  assert(radioInputs.some(t => /stagedOnId\s*===\s*f\.id/.test(t)),
+    '④d 🔴 流程的勾选态读 `stagedOnId`（`agentCfg.skills.skillIds` 里那一条，本地乐观值）')
+  // 「不启用流程」是一个**真的选项**：它把那条 staged id 从列表里摘掉。
+  assert(/@change="pickStaged\(''\)"/.test(src),
+    "④d 🔴 「不启用流程」那一档调的是 `pickStaged('')`（把 staged 那条从 skill_ids 里摘掉）")
+  // 🔴🔴 `pickStaged` 本体：必须**先摘掉旧的那条**（`rest`）。
+  //    少了这一步的后果**不是**"存了两条"（后端会 400，那是响的），而是
+  //    **用户点一下就被整单打回**：他只做了一个界面上完全合法的动作（单选、name 也对），
+  //    却拿到"流程只能启用一条"——而屏幕上看起来根本不可能违反它（最贵的一种报错）。
+  // ⚠️ `rest` 同时**保住了方案那批**：写成 `skill_ids: [id]` 会把方案全清掉。
+  const psFn = (src.match(/function pickStaged\(id\)\s*\{[\s\S]*?\n\}/) || [''])[0]
+  const psLine = (src.match(/function pickStaged[^\n]*/) || [''])[0]
+  assert(/skill_ids/.test(psFn),
+    `④d 🔴 pickStaged 发的是 skill_ids（实际：${psLine || '(没找到这个函数)'}）`)
+  assert(/stagedIds\.includes|stagedSkills\.value\.map/.test(psFn),
+    '④d 🔴 pickStaged **先从当前列表里摘掉 staged 那几条**（少了它 ⇒ 点第二条流程时整单 400，'
+    + '而用户做的是一个界面上完全合法的动作）')
+  assert(/\.\.\.rest/.test(psFn),
+    '④d 🔴 pickStaged 把**方案那批（rest）带回去**（写成 `[id]` 会把本空间的方案全清掉）')
+  /* 🔴🔄 S3′ 新补的一条（旧版是钉 `pickFlow` 的真值判，发键改名时被漏掉了）：
+     `pickStaged` 里⛔ **不许**有真值短路 —— 「不启用」发出去的是**空的那一支**，
+     而空值恰恰是假值：`if (!id) return` 会让"关掉流程"这个动作**一个字节都发不出去**
+     （服务端只在 `skill_ids` 出现在 body 里时才动它）⇒ 用户点了「不启用流程」、
+     刷新又回来了，界面还**忠实地**显示着服务端的旧值 —— 没有任何红灯。
+     ⚠️ 与 ④c 那条 `toggleSkill` 的守卫是**同一个守卫**，但坑的朝向相反：
+     那边误发 `[]` = 全部关掉（朝"少给"错），这边漏发 = **关不掉**。 */
+  assert(!/if\s*\(\s*!id\s*\)\s*return/.test(psFn),
+    '④d 🔴 pickStaged 里**不许**有真值短路（`if (!id) return` ⇒ 点「不启用流程」关不掉，'
+    + '刷新又回来了，而且没有任何红灯）')
+  assert(/:\s*rest\b/.test(psFn),
+    '④d 🔴 空 id 那一支发的是 `rest`（关掉流程 = 把它从列表里摘掉，⛔ 不是 `return`）')
+}
+
+// ══ ④e 「上传技能」那一档（2026-10-02 · S5′c）══════════════════════════════════
+// 🔴🔴 本组钉的是**两批不是一批**：内置方案（正文整段注入 system）与上传技能
+//    （只挂 L1 名片，正文要模型自己 `load_skill` 去取）在界面上**共用一套勾选逻辑**，
+//    但它们的**配额是服务端分开算的两个数**（`max_ids` / `max_uploaded_ids`）。
+//    把它俩合成一个 —— 无论是"共用一批"还是"共用一个上限" —— 症状都是**静默**的：
+//    · 共用一批 ⇒ 上传那批落回方案那批里渲染 ⇒ 界面上没有任何一处说得出"它是上传的"，
+//      管理员会理所当然地以为模型已经读过它的正文（实际没有）；
+//    · 共用一个上限 ⇒ 勾满 3 条内置方案之后，上传那条的框**点了没反应**，
+//      而服务端两份配额各自算、本来完全放得下（用户报障会是"界面卡了"）。
+// ⚠️ 判据一律用 `source`（来源），⛔ 不是 `drive_mode`：上传那批的 `drive_mode` 也是 `prompt`。
+{
+  const src = fs.readFileSync(path.join(ROOT, 'src/components/AgentConfigPanel.vue'), 'utf8')
+  /* ⚠️ `fnByName` 只认 `FunctionDeclaration` / 箭头函数的 `VariableDeclarator`，
+     而这三个都是 `const X = computed(...)` ⇒ 它取不到，得从 `SFC_SRC` 上摘。
+     🔴 摘不到**当场断言**，⛔ 不能让下面那几条"没找到 ⇒ 不检查"静默通过。 */
+  /* ⚠️ `ast` 是 ②~④c 那个块的**局部**变量，我这块拿不到 ⇒ 自己编一份（同一份
+     `SFC_SRC`，⛔ 不是另读一次文件：两个真相源会漂）。 */
+  const ast2 = parser.parse(SFC_SRC, { sourceType: 'module', plugins: ['jsx'] })
+  const computedBody = name => {
+    const m = new RegExp('const ' + name + ' = computed\\(([\\s\\S]*?)\\)\\n').exec(SFC_SRC)
+    return m ? m[1] : ''
+  }
+  const upB = computedBody('uploadedSkills')
+  const pmB = computedBody('promptSkills')
+  assert(upB !== '' && pmB !== '',
+    '④e 取到 uploadedSkills / promptSkills 两个 computed 的函数体（装置锚点失效）')
+  assert(/source\s*===\s*'uploaded'/.test(upB),
+    `④e 🔴 uploadedSkills 按 \`source === 'uploaded'\` 取（实际：${upB}）`)
+  // 🔴 **反面**：内置那批必须**排掉**上传的。少了这一句 ⇒ 同一条行渲染两次
+  //    （一次带「上传」角标、一次不带），而**两次读的是同一个 id、同一份乐观值**
+  //    ⇒ 点哪一边另一边跟着动，看起来像"界面抽了"，没有任何红灯。
+  assert(/source\s*!==\s*'uploaded'/.test(pmB),
+    `④e 🔴 promptSkills **排掉**上传那批（少了它同一条会渲染两次）（实际：${pmB}）`)
+  // ⛔ 不许按 `drive_mode` 归批：上传那批的 `drive_mode` 恒为 `prompt`（同内置方案）。
+  assert(!/drive_mode\s*===\s*'uploaded'/.test(upB + pmB),
+    '④e 🔴 归批判据是 `source`，⛔ 不是 `drive_mode`（上传那批也是 prompt）')
+
+  const aucB = computedBody('atUploadedCap')
+  assert(aucB !== '', '④e 取到 atUploadedCap 的函数体（装置锚点失效）')
+  assert(/uploadedSkills\.value\.some/.test(aucB),
+    `④e 🔴 atUploadedCap 数的**只有上传那批**（实际：${aucB}）`)
+  assert(/maxUploadedIds/.test(aucB),
+    `④e 🔴🔴 atUploadedCap 读的是 \`maxUploadedIds\`（上传那批自己的配额）（实际：${aucB}）`)
+  // 🔴 **反面**：混用内置那个上限 ⇒ 两个 3 静默变成一个 3（往"少给"错，
+  //    而且用户看到的是"点了没反应"，查不出是配额串了）。
+  assert(!/maxIds\b/.test(aucB),
+    '④e 🔴 atUploadedCap ⛔ **不读** `maxIds`（那是内置方案的上限，混用 ⇒ 两批抢一个名额）')
+
+  const cf = fnByName(ast2, 'capFor')
+  assert(!!cf, '④e 有 capFor 分派函数')
+  if (cf) {
+    const b = srcOf(cf)
+    assert(/atUploadedCap/.test(b) && /atCap\b/.test(b),
+      `④e 🔴 capFor 按来源**分派**到两个上限（实际：${b}）`)
+  }
+  const tg = fnByName(ast2, 'toggleSkill')
+  if (tg) {
+    assert(/capFor\(/.test(srcOf(tg)),
+      '④e 🔴 toggleSkill 的额度守卫走 `capFor(id)`（⛔ 直接用 `atCap` ⇒ 上传那条永远点不动）')
+  }
+  // 模板：上传那一段必须**真的画出来**（`v-if` + 自己的容器 + 每行一个来源角标）。
+  assert(/class="cfg-skillsec"/.test(src) && /v-if="uploadedSkills\.length"/.test(src),
+    '④e 🔴 模板里有独立的 `.cfg-skillsec` 段落（`v-if="uploadedSkills.length"`）')
+  assert((src.match(/class="cfg-src"/g) || []).length >= 1,
+    '④e 🔴 上传那几条的行里有来源角标 `cfg-src`（没有它管理员看不出正文要模型自己去取）')
+  // 上传那几行的禁用/置灰量的是**它自己的**上限，⛔ 不是内置那个。
+  const upRows = src.match(/<label[^>]*v-for="s in uploadedSkills"[\s\S]*?<\/label>/g) || []
+  assert(upRows.length === 1, `④e 取到上传那一段的行（实际 ${upRows.length} 条）`)
+  assert(!upRows.some(t => /\batCap\b/.test(t)),
+    '④e 🔴 上传那几行⛔ **不碰** `atCap`（用了它 = 两批抢同一个名额，点了没反应）')
+  assert(upRows.every(t => /atUploadedCap|capFor\(s\.id\)/.test(t)),
+    '④e 🔴 上传那几行量的是上传自己的配额（`atUploadedCap` / `capFor`）')
 }
 
 // ══ ⑤ store：三个新名字必须真的**被 return 出去** + 两处对象字面量带 disabledSkills ══
@@ -450,13 +549,16 @@ let SFC_SRC = ''
   if (init) {
     assert(/disabledSkills\s*:/.test(init[1]),
       `⑤ 🔴 agentCfg 初值里有 disabledSkills（漏了 ⇒ 回滚时 new Set(undefined) 当场抛）`)
-    // 🆕 批 6：初值必须是**空目录对象**，⛔ 不是 `null` —— 面板那一组的门是
-    // `agentCfg.loaded`，`null` 会让"还没读到"与"平台一条方案都没有"画成同一个空组。
-    assert(/scenarios\s*:\s*\{/.test(init[1]),
-      `⑤ 🔴 agentCfg 初值里有 scenarios（而且是**对象**不是 null/undefined）`)
-    // 🆕 批 8b「流程」。同款，理由逐字相同（门是 `agentCfg.loaded`）。
-    assert(/flow\s*:\s*\{/.test(init[1]),
-      `⑤ 🔴 agentCfg 初值里有 flow（**对象**不是 null/undefined）`)
+    // 🆕 批 6（S3′ 后并成一块）：初值必须是**空目录对象**，⛔ 不是 `null` ——
+    // 面板那一组的门是 `agentCfg.loaded`，`null` 会让"还没读到"与
+    // "平台一条技能都没有"画成同一个空组。
+    assert(/skills\s*:\s*\{/.test(init[1]),
+      `⑤ 🔴 agentCfg 初值里有 skills（而且是**对象**不是 null/undefined）`)
+    // 🆕 S5′c：初值里也得有**上传那批的配额**（缺了 ⇒ 读到配置之前它是 undefined，
+    // `atUploadedCap` 那句 `>= undefined` 恒 false ⇒ 上传那批**永远勾得动**、
+    // 到了服务端才 400 —— 比"点了没反应"更糟：用户以为已经勾上了）。
+    assert(/maxUploadedIds\s*:/.test(init[1]),
+      '⑤ 🔴 agentCfg 初值里有 maxUploadedIds（缺了 ⇒ 读到配置前上传那批不受额度约束）')
   }
   // `loadAgentConfig` 里那次**整体替换**
   const body = fnByName(ast, 'loadAgentConfig')
@@ -468,35 +570,42 @@ let SFC_SRC = ''
     // 🆕 批 6：同款 —— 整体替换漏了这个键，保存失败回滚会把目录写回上一份。
     // 🔴 必须**取自 `d.scenarios`**（服务端真值），⛔ 不是原地保留现值：
     // 那样"回滚"就变成了"什么都不做"，界面会继续显示一个服务端并不存在的配置。
-    assert(/scenarios\s*:\s*\(?\s*d\.scenarios/.test(b),
-      `⑤ 🔴 loadAgentConfig 里 scenarios 取自 d.scenarios（回滚的唯一来源）`)
-    /* 🔴🔴 **四个顶层键必须逐个翻译成驼峰** —— 2026-10-02 就是这么炸的：
+    assert(/skills\s*:\s*\(?\s*d\.skills/.test(b),
+      `⑤ 🔴 loadAgentConfig 里 skills 取自 d.skills（回滚的唯一来源）`)
+    /* 🔴🔴 **顶层键必须逐个翻译成驼峰** —— 2026-10-02 就是这么炸的：
        上一版写的是 `scenarios: d.scenarios`（整块透传），而后端给的是蛇形
        （`scenario_ids` / `unknown_ids` / `max_ids`），组件读的却是驼峰 ⇒
        `scenOnCount` 里 `.scenarioIds.length` 撞 undefined 抛出去 ⇒
        **整个 `AgentConfigPanel` 渲染失败 ⇒ 左栏整块空白**。
        而当时 build、12 份结构检查、463 条变异**一条都没红**（它们都不执行渲染）。
-       ⇒ 这条断言的价值全在"透传也能过前一条"：`/scenarios\s*:\s*\(?\s*d\.scenarios/`
+       ⇒ 这条断言的价值全在"透传也能过前一条"：`/skills\s*:\s*\(?\s*d\.skills/`
        对**透传**与**正确翻译**是**同一个结果**，光有它挡不住这个 bug。
-       ⚠️ 与 `extCatalog` 那条"逐字透传、外层不翻译"**刻意不同**（见 `stores/app.js` 那段）。 */
-    const MAP = ['scenarioIds: d.scenarios.scenario_ids',
-                 'unknownIds: d.scenarios.unknown_ids']
+       ⚠️ 与 `extCatalog` 那条"逐字透传、外层不翻译"**刻意不同**（见 `stores/app.js` 那段）。
+       🔄 S3′：两个键并成一个 `skills`，**这条判据一个字都不用改形状**（并表不改这条风险）。 */
+    const MAP = ['skillIds: d.skills.skill_ids',
+                 'unknownIds: d.skills.unknown_ids']
+    /* 🆕 S5′c：**上传那批自己的配额**也必须翻译过来。
+       🔴 少了它 ⇒ 组件里 `maxUploadedIds` 恒为初值 3（今天恰好也是 3 ⇒ **看起来全对**），
+       服务端一改这个数，界面**照样按 3 拦** —— 用户点了没反应，而没有任何红灯。
+       ⚠️ 判据必须认得出它是**另一个服务端键**（`max_uploaded_ids`），
+       ⛔ 不能只断"有个 maxUploadedIds"：写成 `maxUploadedIds: d.skills.max_ids`
+       （两批共用一个数）正是这一格要挡的那个错。 */
+    /* 🔴🔴 判据必须是**声明它的那一行** —— 2026-10-02 实测踩过：
+       写成 `/maxUploadedIds\s*:\s*[^,]*max_uploaded_ids/` 时，`[^,]*` **能跨行**
+       （`maxUploadedIds:` 与那个回落值之间没有逗号）⇒ 它一路吃到**下一行**的
+       `? d.skills.max_uploaded_ids : …` 上 ⇒ 把主读改成 `max_ids` 的变异**照样绿**
+       （第 25 条陷阱：断言匹配到了同一个切片里的**邻居**）。
+       ⇒ 只认那一行。⚠️ 顺手跳过注释行：上面那段解释性注释里就写着 `max_ids`。 */
+    const muLine = b.split('\n').find(l => /maxUploadedIds\s*:/.test(l) && !/^\s*\/\//.test(l)) || ''
+    assert(/max_uploaded_ids/.test(muLine),
+      `⑤ 🔴🔴 \`maxUploadedIds\` 取自服务端的 \`d.skills.max_uploaded_ids\``
+      + `（⛔ 不是 \`max_ids\` —— 那是内置方案的上限，两批共用一个数 ⇒ 上传那条点了没反应）`
+      + `（实得：${muLine.trim() || '(没找到这一行)'}）`)
     const missingMap = MAP.filter(x => !b.includes(x))
-    assert(missingMap.length === 0 && /maxIds\s*:/.test(b) && /items\s*:\s*d\.scenarios\.items/.test(b),
-      `⑤ 🔴 🔴 scenarios 的顶层键在 loadAgentConfig 里**逐个翻译成驼峰**`
+    assert(missingMap.length === 0 && /maxIds\s*:/.test(b) && /items\s*:\s*d\.skills\.items/.test(b),
+      `⑤ 🔴 🔴 skills 的顶层键在 loadAgentConfig 里**逐个翻译成驼峰**`
       + `（整块透传 ⇒ 组件读到的全是 undefined ⇒ 左栏整块空白，而其它检查全绿）`
       + `（缺：${missingMap.join(' / ') || '无'}）`)
-    // 🆕 批 8b「流程」。**同一条纪律**（整体替换 + 顶层键逐个翻译成驼峰），
-    // 因为它是同一个函数里、同一类错法：整块透传 ⇒ 组件读到 `undefined` ⇒
-    // 整个面板渲染失败 ⇒ 左栏空白，而 build 与其它检查全绿。
-    assert(/flow\s*:\s*\(?\s*d\.flow/.test(b),
-      `⑤ 🔴 loadAgentConfig 里 flow 取自 d.flow（回滚的唯一来源）`)
-    const FMAP = ['flowId: d.flow.flow_id', 'unknownId: d.flow.unknown_id']
-    const fMissing = FMAP.filter(x => !b.includes(x))
-    assert(fMissing.length === 0 && /items\s*:\s*d\.flow\.items/.test(b),
-      `⑤ 🔴 🔴 flow 的顶层键在 loadAgentConfig 里**逐个翻译成驼峰**`
-      + `（整块透传 ⇒ 组件读到的全是 undefined ⇒ 左栏整块空白，而其它检查全绿）`
-      + `（缺：${fMissing.join(' / ') || '无'}）`)
   }
   // `saveAgentConfig`：那一行必须**在 `!== undefined` 分支内**
   const sv = fnByName(ast, 'saveAgentConfig')
@@ -517,38 +626,36 @@ let SFC_SRC = ''
     assert(/\{\s*\.\.\.\(_pending \|\| \{\}\)\s*,\s*\.\.\.patch\s*\}/.test(svTxt),
       '⑤ 🔴 `_pending` 仍是**累积合并**（改成 `= patch` 会让先点的那个键静默丢失）')
 
-    // 🆕 批 6「方案」。🔴 与 `disabled_skills` 那条**同款但更狠**：
-    //    那一条误发 `[]` = 全部**恢复**（至少是往"多给"的方向错）；
-    //    这一条误发 `[]` = 全部**关掉**，而且是用户自己刚勾的那一个之外的**所有**方案
-    //    —— 方向朝"少给"，且**静默**（200、灯绿）。⇒ 守卫与负断言都得在。
-    let sGuarded = null, sBare = null
-    walkJs(sv, n => {
-      if (n.type !== 'IfStatement') return
-      const t = src.slice(n.start, n.end)
-      if (!/scenario_ids/.test(t)) return
-      if (/!==\s*undefined/.test(src.slice(n.test.start, n.test.end))) sGuarded = n
-      else sBare = n
-    })
-    assert(!!sGuarded,
-      '⑤ 🔴 🔴 scenario_ids 的写入在 `!== undefined` 守卫内（丢了 = 无条件发键 = 静默关掉全部方案）')
-    assert(!sBare, '⑤ 🔴 没有"无条件写 scenario_ids"的裸赋值')
+    /* 🆕 批 6 / 🔄 S3′「技能」（方案 + 流程并成一条线）。
+       🔴 与 `disabled_skills` 那条**同款但更狠**：那一条误发 `[]` = 全部**恢复**
+       （至少是往"多给"的方向错）；这一条误发 `[]` = 全部**关掉**，而且是用户自己
+       刚勾的那一个之外的**所有**技能 —— 方向朝"少给"，且**静默**（200、灯绿）。
+       ⇒ 守卫与负断言都得在。
 
-    /* 🆕 批 8b「流程」。**同一条守卫、但坑的朝向相反**：
-       方案那条误发 `[]` = 全部**关掉**；这条漏发 `''` = **关不掉**（服务端只在
-       `flow_id` 出现在 body 里时才动它）⇒ 用户点「不启用流程」、刷新又回来了。
-       两条守卫形状相同、结论不同 —— ⛔ 别把上面那条的注释照抄过来当结论。 */
-    let fGuarded = null, fBare = null
+       🔴🔴 S3′ 之后这条守卫**同时**管两件事，而两件事的坑**朝向相反**：
+       发 `[]` = 关掉全部（方案那半边）；但**漏发**空串 = **关不掉流程**
+       （服务端只在 `skill_ids` 出现在 body 里时才动它）⇒ 用户点「不启用流程」、
+       刷新又回来了。⇒ `if (patch.skill_ids !== undefined)` 这一行必须**同时**
+       允许 `[]` 与「空表 + 那条流程被摘掉」两种形状通过 —— 判据只认那一个守卫，
+       ⛔ 别在别处补第二个真值判（那会把空表挡在门外，等于关不掉）。 */
+    let skGuarded = null, skBare = null
     walkJs(sv, n => {
       if (n.type !== 'IfStatement') return
       const t = src.slice(n.start, n.end)
-      if (!/flow_id/.test(t)) return
-      if (/!==\s*undefined/.test(src.slice(n.test.start, n.test.end))) fGuarded = n
-      else fBare = n
+      if (!/skill_ids/.test(t)) return
+      if (/!==\s*undefined/.test(src.slice(n.test.start, n.test.end))) skGuarded = n
+      else skBare = n
     })
-    assert(!!fGuarded,
-      '⑤ 🔴 🔴 flow_id 的写入在 `!== undefined` 守卫内（丢了 = 无条件发键；'
-      + "而写成真值判 `if (patch.flow_id)` ⇒ 空串发不出去 ⇒ 关不掉流程）")
-    assert(!fBare, '⑤ 🔴 没有"无条件写 flow_id"的裸赋值')
+    assert(!!skGuarded,
+      '⑤ 🔴 🔴 skill_ids 的写入在 `!== undefined` 守卫内（丢了 = 无条件发键 = '
+      + '静默关掉全部方案；而写成真值判 ⇒ 空表发不出去 ⇒ 关不掉流程）')
+    assert(!skBare, '⑤ 🔴 没有"无条件写 skill_ids"的裸赋值')
+    const skTxt = skGuarded ? src.slice(skGuarded.start, skGuarded.end) : ''
+    // 🔴 乐观写必须**只动 skillIds 这一个子键**（`{...旧, skillIds: 新}`）：
+    //    写成 `= patch.skill_ids`（整个目录替换成裸数组）⇒ 组件读 `.items` 撞
+    //    undefined ⇒ 渲染失败 ⇒ 左栏空白，而 build 与其它检查全绿。
+    assert(/\.\.\.\s*\(?\s*agentCfg\.value\.skills/.test(skTxt) && /skillIds\s*:/.test(skTxt),
+      '⑤ 🔴 乐观写是"展开旧目录 + 只换 skillIds"（整体替换成裸数组 ⇒ 左栏空白）')
   }
   // bootstrap 里的兜底播种必须**同时**受 `!loaded` 与目录非空的守卫
   const bs = /if \(!agentCfg\.value\.loaded && extCatalog\.value\)/.test(src)
@@ -571,15 +678,25 @@ let SFC_SRC = ''
     const js = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : ''
     for (const s of ['configurable_external', 'disabled_skills',
                      'space_disabled', 'pack_gone', 'pack_gone_unknown',
-                     // 🆕 批 6「方案」：`scenario_ids` = 新写面的实发键名
-                     // （⛔ 不是 `scenarios` —— 那是读面的键，两者都在，但只有前者
-                     // 能证明"新那一组真的进了产物"没被 tree-shake 掉）。
-                     'scenario_ids', 'scenarios',
-                     // 🆕 批 8b「流程」：`flow_id` = 实发键名（写面），`agent-flow` = 单选分组名
-                     //（⛔ 别只钉 `flow` —— 那是读面的键；只有实发键能证明"新那一半真的进了产物"）。
-                     'flow_id', 'agent-flow',
+                     // 🆕 批 6 / 🔄 S3′「技能」：`skill_ids` = 实发键名（写面），
+                     // `skills` = 读面的键（⛔ 只有实发键能证明"真的进了产物"
+                     // 没被 tree-shake 掉，所以两个都钉）。
+                     // 🔄 S3′ 撤掉的是 `scenario_ids` / `flow_id` 两个实发键 ——
+                     // 它们**一个字都不该再出现在产物里**（负断言在下面）。
+                     'skill_ids', 'skills',
+                     // 🆕 批 8b / 🔄 S3′：`agent-skills-flow` = 流程那半边的单选分组名
+                     //（⛔ 别只钉 `skills` —— 那是读面的键）。
+                     'agent-skills-flow',
                      '外部能力包', '方案']) {
       assert(js.includes(s), `⑥ 产物里含 ${s}`)
+    }
+    /* 🔴🔄 S3′ 的**负断言**：两个旧实发键一个字都不该再出现在产物里。
+       ⛔ 只加正断言挡不住"改了一半"—— 旧键的写入若还在，服务端会**静默忽略**
+       它（`skill_ids` 才是那条线），表现是"点了没反应、也没有红灯"。
+       ⚠️ 判据是**带下划线的完整串**，⛔ 不是 `scenario`/`flow` 这类词根
+       （注释与文案里还有它们，词根级的判据会误红）。 */
+    for (const s of ['scenario_ids', 'flow_id']) {
+      assert(!js.includes(s), `⑥ 🔴 产物里**没有**旧实发键 ${s}（改了一半 ⇒ 静默失效）`)
     }
     // dist 里**不该有**第二个 js 产物（内容哈希换名 ⇒ 旧的那份必须已被清掉）
     const files = fs.existsSync(path.join(dist, 'js')) ? fs.readdirSync(path.join(dist, 'js')) : []
@@ -662,90 +779,103 @@ const MUTATIONS = [
      ⚠️ 这里钉的锚是 `方案<span class="cfg-n">` **连着一整行**：它必须与模板逐字对得上，
      组名写错一个字（例如把「方案」写成「方案 」）⇒ `detailsBySummary` 取不到 ⇒
      `!d` 分支把它算成"还开着" ⇒ 这条判**红**，而那条断言的报错里会印出还开着的是哪几组。 */
-  ["M2i 给「方案」组把 `open` 加回来（默认折叠没了，第四组）", "src/components/AgentConfigPanel.vue", [
-    ["      <details class=\"cfg-grp\">\n        <summary>\n          方案<span class=\"cfg-n\">",
-     "      <details class=\"cfg-grp\" open>\n        <summary>\n          方案<span class=\"cfg-n\">"],
+  ["M2i 给「技能」组把 `open` 加回来（默认折叠没了，第七组）", "src/components/AgentConfigPanel.vue", [
+    ["      <details class=\"cfg-grp\">\n        <summary>\n          技能<span class=\"cfg-n\">",
+     "      <details class=\"cfg-grp\" open>\n        <summary>\n          技能<span class=\"cfg-n\">"],
   ], ["③ 🔴 这几组默认**收起**"]],
 
-  /* 🆕 2026-10-02（批 6）·「方案」组的两条**方向**变异 + 一条 store 变异。
-     🔴 三条守的是同一个东西的三个面：**`scenario_ids` 是启用表**（勾上才进去）。
+  /* 🆕 2026-10-02（批 6 · 🔄 S3′ 并成一条线）·「技能」组的三条**方向**变异 + 一条 store 变异。
+     🔴 四条守的是同一个东西的四个面：**`skill_ids` 是启用表**（勾上才进去）。
      写反的表现是"勾一个 ⟹ 其余全部静默关闭"（详见 ④c 那段注释），
-     而这三条分别打它的**发键名**、**勾选态来源**、**守卫**。 */
-  ["M2j 「方案」的 toggleScen 照抄 toggleTool 发了停用表键（方向写反）", "src/components/AgentConfigPanel.vue", [
-    ["  const cur = app.agentCfg.scenarios.scenarioIds\n"
-     + "  const next = isScenOn(id) ? cur.filter(x => x !== id) : [...cur, id]\n"
-     + "  app.saveAgentConfig({ scenario_ids: next })",
-     "  const off = new Set(app.agentCfg.scenarios.scenarioIds)\n"
-     + "  if (isScenOn(id)) off.delete(id)\n"
+     而这四条分别打它的**发键名**、**勾选态来源**、**守卫**、**乐观写的形状**。 */
+  ["M2j 「技能」的 toggleSkill 照抄 toggleTool 发了停用表键（方向写反）", "src/components/AgentConfigPanel.vue", [
+    ["  const cur = app.agentCfg.skills.skillIds\n"
+     + "  const next = isOn(id) ? cur.filter(x => x !== id) : [...cur, id]\n"
+     + "  app.saveAgentConfig({ skill_ids: next })",
+     "  const off = new Set(app.agentCfg.skills.skillIds)\n"
+     + "  if (isOn(id)) off.delete(id)\n"
      + "  else off.add(id)\n"
      + "  app.saveAgentConfig({ disabled_scenarios: [...off].sort() })"],
-  ], ["toggleScen 发的是 scenario_ids"]],
+  ], ["toggleSkill 发的是 skill_ids"]],
 
-  ["M2k 「方案」的勾选态改读目录快照 s.enabled（点了弹回原状）", "src/components/AgentConfigPanel.vue", [
-    ["function isScenOn(id) { return app.agentCfg.scenarios.scenarioIds.includes(id) }",
-     "function isScenOn(id) { return (app.agentCfg.scenarios.items.find(x => x.id === id) || {}).enabled === true }"],
-  ], ["isScenOn 读 agentCfg.scenarios.scenarioIds"]],
+  ["M2k 「技能」的勾选态改读目录快照 s.enabled（点了弹回原状）", "src/components/AgentConfigPanel.vue", [
+    ["function isOn(id) { return app.agentCfg.skills.skillIds.includes(id) }",
+     "function isOn(id) { return (app.agentCfg.skills.items.find(x => x.id === id) || {}).enabled === true }"],
+  ], ["isOn 读 agentCfg.skills.skillIds"]],
 
   /* 🔴 这条打的是 **store**（不是 `.vue`）：把 `!== undefined` 守卫整个拆掉。
      后果比 `disabled_skills` 那条更狠 —— 那个误发 `[]` 是"全部恢复"，
-     这个是"全部关掉"（朝"少给"的方向错），而且**保存还是 200、灯还是绿的**。 */
-  ["M2l 拆掉 scenario_ids 的 `!== undefined` 守卫（无条件发键 = 静默关掉全部方案）", "src/stores/app.js", [
-    ["    if (patch.scenario_ids !== undefined) {\n"
-     + "      agentCfg.value.scenarios = {",
-     "    if (true) {\n"
-     + "      agentCfg.value.scenarios = {"],
-  ], ["scenario_ids 的写入在 `!== undefined` 守卫内"]],
+     这个是"全部关掉"（朝"少给"的方向错），而且**保存还是 200、灯还是绿的**。
+     🔄 S3′ 后它**同时**管两件事（方案那批 + 流程那条），坑的朝向也相反：
+     误发 `[]` = 全关；漏发 = 流程**关不掉**。 */
+  ["M2l 拆掉 skill_ids 的 `!== undefined` 守卫（无条件发键 = 静默关掉全部方案）", "src/stores/app.js", [
+    ["    if (patch.skill_ids !== undefined) {",
+     "    if (true) {"],
+  ], ["skill_ids 的写入在 `!== undefined` 守卫内"]],
 
   /* 🔴🔴 这条**复刻线上真发生过的那次白屏**（2026-10-02）：`loadAgentConfig` 把后端那份
-     整块透传（键名蛇形），组件读驼峰 ⇒ `scenOnCount` 撞 undefined 抛出去 ⇒
+     整块透传（键名蛇形），组件读驼峰 ⇒ `skillOnCount` 撞 undefined 抛出去 ⇒
      **整个左栏一个元素都不渲染**，而当时 build / 12 份结构检查 / 463 条变异**全绿**。
      这里写成"把蛇形读成驼峰"是同一件事的等价形态（组件读到的照样是 undefined）。
      ⛔ 别把它改成"删掉 `|| []`"那种温和写法 —— 那不会红，等于把这条变异变成装饰。 */
-  ["M2m scenarios 的顶层键不翻译（整块透传的等价形态 ⟹ 左栏整块空白）", "src/stores/app.js", [
-    ["            scenarioIds: d.scenarios.scenario_ids || [],\n"
-     + "            unknownIds: d.scenarios.unknown_ids || [],",
-     "            scenarioIds: d.scenarios.scenarioIds || [],\n"
-     + "            unknownIds: d.scenarios.unknownIds || [],"],
-  ], ["scenarios 的顶层键在 loadAgentConfig 里**逐个翻译成驼峰"]],
+  ["M2m skills 的顶层键不翻译（整块透传的等价形态 ⟹ 左栏整块空白）", "src/stores/app.js", [
+    ["            skillIds: d.skills.skill_ids || [],\n"
+     + "            unknownIds: d.skills.unknown_ids || [],",
+     "            skillIds: d.skills.skillIds || [],\n"
+     + "            unknownIds: d.skills.unknownIds || [],"],
+  ], ["skills 的顶层键在 loadAgentConfig 里**逐个翻译成驼峰"]],
 
-  /* 🆕 2026-10-02（批 8b）·「流程」的五条变异（M2n ~ M2r）。
-     🔴 这五条守的是**同一个形态的另一面**：流程是**互斥单选 + 单个串**，
-     而上面方案那三条守的是"启用表"。两个坑的形状不同、后果也不同：
+  /* 🔴🔄 S3′ 新补（替换掉原来打 `flow` MAP 的那条，那个键已经不存在了）：
+     **乐观写的形状**。`skill_ids` 这一行是"整个目录对象换新、只换 `skillIds` 一个子键"，
+     写成 `agentCfg.value.skills = patch.skill_ids`（直接塞裸数组）的后果**不是**
+     "勾选显示不对"，是**整块左栏空白** —— 组件读 `.items.length`（组标题那个
+     `0/N`）撞 undefined 抛出去，Vue 把整个 `AgentConfigPanel` 的渲染判失败。
+     ⚠️ 与 M2m 打**同一条渲染后果**，但破的是**另一个地方**：M2m 破"读进来时翻译"，
+     这条破"写出去时的形状"—— 缺哪一条，另一个方向就没人守。 */
+  ["M2r 乐观写把整个目录替换成裸数组（组件读 .items 撞 undefined ⟹ 左栏空白）",
+    "src/stores/app.js", [
+      ["      agentCfg.value.skills = {\n"
+       + "        ...(agentCfg.value.skills || {}),\n"
+       + "        skillIds: patch.skill_ids,\n"
+       + "      }",
+       "      agentCfg.value.skills = patch.skill_ids"],
+    ], ['乐观写是']],
+
+  /* 🆕 2026-10-02（批 8b · 🔄 S3′ 改成"先从列表里摘掉"）·「流程」的三条变异（M2n ~ M2q）。
+     🔴 它们守的是**同一个形态的另一面**：流程是**互斥单选**，而上面那批守的是"启用表"。
+     两个坑的形状不同、后果也不同：
        · 方案写反 ⇒ 勾一个、别的全部**静默关掉**（朝"少给"错）
        · 流程写成多选 ⇒ 能同时点亮两条，**只存得下一条**（另一条亮着 = 谎报）
-       · 流程漏发空串 ⇒ **关不掉**（点「不启用」刷新又回来了）
-     ⇒ 五条分别打它的 分组(`name`) / 发键(`pickFlow`) / 守卫 / 勾选态来源 / 顶层键翻译。
+       · 流程漏发空的那支 ⇒ **关不掉**（点「不启用」刷新又回来了）
+     ⇒ 分别打它的 分组(`name`) / 发键与摘旧(`pickStaged`) / 勾选态来源。
      ⚠️ 每条钉的锚都必须**唯一**（`mutate.js --preflight` 会当场挡下重复锚）——
-     `name="agent-flow"` 有**两处**，所以 M2n 钉的是**整行**而不是那个属性。 */
+     `name="agent-skills-flow"` 有**两处**，所以 M2n 钉的是**整行**而不是那个属性。 */
   ["M2n 流程的单选框丢了 `name`（两个 radio 各成一组 ⇒ 能同时选中两条，而只存得下一条）",
     "src/components/AgentConfigPanel.vue", [
-      ["<input type=\"radio\" name=\"agent-flow\" :checked=\"!flowOn\" @change=\"pickFlow('')\">",
-       "<input type=\"radio\" :checked=\"!flowOn\" @change=\"pickFlow('')\">"],
+      ["<input type=\"radio\" name=\"agent-skills-flow\" :checked=\"!stagedOn\"",
+       "<input type=\"radio\" :checked=\"!stagedOn\""],
     ], ['流程的单选框带']],
 
-  ["M2o pickFlow 加了真值短路（空串发不出去 ⇒ 点「不启用流程」刷新又回来了）",
+  ["M2o pickStaged 加了真值短路（空的那支发不出去 ⇒ 点「不启用流程」刷新又回来了）",
     "src/components/AgentConfigPanel.vue", [
-      ["function pickFlow(id) { app.saveAgentConfig({ flow_id: id }) }",
-       "function pickFlow(id) { if (!id) return; app.saveAgentConfig({ flow_id: id }) }"],
-    ], ['pickFlow 里**不许**有真值短路']],
-
-  ["M2p 拆掉 flow_id 的 `!== undefined` 守卫（无条件发键 = 每次保存都在动流程）",
-    "src/stores/app.js", [
-      ["    if (patch.flow_id !== undefined) {\n      agentCfg.value.flow = {",
-       "    if (true) {\n      agentCfg.value.flow = {"],
-    ], ['flow_id 的写入在 `!== undefined` 守卫内']],
+      ["function pickStaged(id) {\n  const cur = app.agentCfg.skills.skillIds",
+       "function pickStaged(id) {\n  if (!id) return\n  const cur = app.agentCfg.skills.skillIds"],
+    ], ['不许**有真值短路']],
 
   ["M2q 流程的勾选态改读目录快照 f.enabled（点了弹回原状）",
     "src/components/AgentConfigPanel.vue", [
-      ["<input type=\"radio\" name=\"agent-flow\" :checked=\"flowOnId === f.id\"",
-       "<input type=\"radio\" name=\"agent-flow\" :checked=\"f.enabled === true\""],
-    ], ['流程的勾选态**不**读目录快照']],
+      ["<input type=\"radio\" name=\"agent-skills-flow\" :checked=\"stagedOnId === f.id\"",
+       "<input type=\"radio\" name=\"agent-skills-flow\" :checked=\"f.enabled === true\""],
+    ], ['勾选态读']],
 
-  ["M2r flow 的顶层键不翻译（整块透传的等价形态 ⟹ 左栏整块空白）",
-    "src/stores/app.js", [
-      ["            flowId: d.flow.flow_id || '',\n            unknownId: d.flow.unknown_id || null,",
-       "            flowId: d.flow.flowId || '',\n            unknownId: d.flow.unknownId || null,"],
-    ], ['flow 的顶层键在 loadAgentConfig 里**逐个翻译成驼峰']],
+  /* 🔴 这条打 ④d 里那条 `: rest`：关掉流程时把**方案那批一起清掉**。
+     后果是"用户只想关掉流程，结果本空间的方案全没了"—— 与 M2j 的朝向相反
+     （那个是勾一个关掉其余），但**同样静默**（200、灯绿、刷新才看得出来）。 */
+  ["M2s 关掉流程时把方案那批一起清掉（空的那支发 `[]` 而不是 `rest`）",
+    "src/components/AgentConfigPanel.vue", [
+      ["app.saveAgentConfig({ skill_ids: id ? [...rest, id] : rest })",
+       "app.saveAgentConfig({ skill_ids: id ? [...rest, id] : [] })"],
+    ], ['空 id 那一支发的是']],
 
   /* 🆕 2026-10-01：守 ③b —— 标题右侧那个图标**得真的带说明**。
      ⚠️ 把 `title` 换个名字（改成 `data-tip`）是**最像成功的一种失败**：图标在、
@@ -886,5 +1016,31 @@ const MUTATIONS = [
     ["d.configurable_external ?? null",
      "d.configurable_external || []"],
   ], ["目录取的是 `?? null`"]],
+
+  /* 🆕 S5′c：上传技能那一档。⚠️ 四条分别打**归批**、**配额**、**分派**、**接线** ——
+     它们各自都能单独把这一档弄坏，且**全是静默的**（见 ④e 抬头那段）。 */
+  ["M19 🔴 promptSkills 不再排掉上传那批（同一条渲染两次）",
+   "src/components/AgentConfigPanel.vue", [
+    ["s => s.drive_mode !== 'staged' && s.source !== 'uploaded'",
+     "s => s.drive_mode !== 'staged'"],
+  ], ["promptSkills **排掉**上传那批"]],
+
+  ["M20 🔴 上传那批改读内置的上限（两个 3 静默变成一个 3）",
+   "src/components/AgentConfigPanel.vue", [
+    ["    .filter(id => uploadedSkills.value.some(s => s.id === id)).length\n    >= app.agentCfg.skills.maxUploadedIds)",
+     "    .filter(id => uploadedSkills.value.some(s => s.id === id)).length\n    >= app.agentCfg.skills.maxIds)"],
+  ], ["atUploadedCap 读的是 `maxUploadedIds`"]],
+
+  ["M21 🔴 capFor 不分派（上传那条永远按内置的额度拦）",
+   "src/components/AgentConfigPanel.vue", [
+    ["return uploadedSkills.value.some(s => s.id === id) ? atUploadedCap.value : atCap.value",
+     "return atCap.value"],
+  ], ["capFor 按来源**分派**到两个上限"]],
+
+  ["M22 🔴 store 把上传配额也接到 `max_ids` 上（两个数变成一个）",
+   "src/stores/app.js", [
+    ["maxUploadedIds: typeof d.skills.max_uploaded_ids === 'number'",
+     "maxUploadedIds: typeof d.skills.max_ids === 'number'"],
+  ], ["`maxUploadedIds` 取自服务端的 `d.skills.max_uploaded_ids`"]],
 
 ]
