@@ -64,12 +64,16 @@ from ..cost.store import (RECORD_TYPE_AGENT, model_name_of_message, price_of_cal
 # 所以这一行不会把 `loader`（httpx2 / crawl.security）拉进 `agent/loop.py` 的依赖链。
 from ..mcp_ext import PREFIX as _EXTERNAL_PREFIX
 from . import control
-from .events import (CONTRACT_VERSION, STAGE_LLM_DELTA, STAGE_ROUND_END,
+from .events import (STAGE_LLM_DELTA, STAGE_ROUND_END,
                      STAGE_ROUND_START, STAGE_THINK, STAGE_TOOL_CALL, STAGE_TOOL_RESULT)
-# 🆕 批 7：运行期钩子。🔴 **只 import 这一个入口函数**（`run_hooks`）——
-# ⛔ 循环不认识任何具体钩子，这是"加一条策略不改 `loop.py`"的字面兑现。
-from .hooks import (POINT_AFTER_LLM, POINT_AFTER_TOOL, POINT_BEFORE_LLM,
-                    POINT_BEFORE_TOOL, run_hooks)
+# 🆕 批 8：流程（`docs/agent-flows-design.md`）。🔴 **只 import 纯函数** ——
+# ⛔ 循环不认识任何具体流程，这是"加一条流程不改 `loop.py`"的字面兑现。
+# ⚠️ 本层与**已撤下**的批 7 运行期钩子**不是**同一件东西：它**不拦截、不改写**任何调用，
+# 只在轮与轮之间往 `messages[0]` **追加一句话**（与 `_note_gone_tools` 逐字同构）。
+from .flows import advance as _flow_advance
+from .flows import mount_block as _flow_mount_block
+from .flows import mounted as _flow_mounted
+from .flows import step_block as _flow_step_block
 # ⚠️ 用**模块**取 `now()` 而不是 `from .task_store import now`：那个名字太通用，
 # 在 `run_agent` 里出现一次就会被误读成某个局部变量。
 from . import task_store
@@ -573,6 +577,102 @@ def _scenario_mount(tenant_id: str, tool_names: list[str]) -> tuple[str, list[st
         return "", None
 
 
+def _flow_mount(tenant_id: str, tool_names: list[str]):
+    """拼「本空间启用的流程」的**首步**那一段 + 交出**本次真正挂上了哪一份**。
+
+    返回值 `(要追加进 system 的文本, 挂上的 `FlowSpec` | None)`。两件事**必须同源**：
+    文本由 `flows.mount_block` 生成、spec 由 `flows.mounted` 取出，而两者**共用同一个
+    `flows._resolve`** ⇒ "段落里写了 A、运行态却以为挂了 B / 没挂"在结构上不可能发生。
+
+    🔴 这里**刻意回 spec 而不是回 id**：`enabled_flow()`（库里写了什么）与
+    `mount_block()`（这次渲染了没有）在「`requires_modules` 里有模块没开通」这条上
+    **不一致** —— 前者给 id、后者给空串。回 id 的话，运行态会以 `injected=[0]` 起手，
+    而 system 里根本没有第 0 步 ⇒ 驱动点**从第 1 步开始追加**，整条流程静默少一步。
+    详见 `flows.mounted` 的 docstring（那个函数就是为堵这个洞存在的）。
+
+    ⚠️ **只有首步在这里拼**。后续步骤由**轮间驱动点**（`_drive_flow`）追加 ⇒
+    恢复路径上的"第一步"也来自快照，与方案是同一条副作用，如实记着。
+
+    ⚠️ **fail-open 方向与 `_scenario_mount` 逐字相同**：读配置的任何异常都当"没启用"。
+    注入的是**指令文本**，猜错方向 = 给模型一套没人批准的规矩（同 `flows` 第 3 条不变式）。
+    """
+    try:
+        from ..utils.agent_config_store import get_agent_config_store
+        from ..utils.tenant_features import get_features
+
+        block = get_agent_config_store().flow_block(tenant_id)
+        feats = get_features(tenant_id)
+        mods = [k for k, on in feats.items() if on]
+        # 🔴 下面两句读的是**同一份** `block` / `mods`（理由同 `_scenario_mount`）
+        return _flow_mount_block(block, tool_names, mods), _flow_mounted(block, tool_names, mods)
+    except Exception:
+        logger.warning("拼「流程」段落失败，按一条都没启用处理", exc_info=True)
+        return "", None
+
+
+def _flow_spec_on_resume(flow_id, tenant_id: str, tool_names: list[str]):
+    """**恢复路径**上按 id 现查那一份流程（`None` = 不驱动，照旧是保守方向）。
+
+    🔴 与装配路径**共用同一个判据**（`flows.mounted`），只换了一样输入：
+    装配路径问的是"库里现在配的是哪一条"，这里问的是"**暂停那一刻**挂的是哪一条"
+    （id 来自快照，⛔ 绝不重读 `agent_config` —— 那就是设计稿禁的"重算"）。
+
+    ⚠️ 所以这里**要做模块闸门**（`requires_modules`）：暂停期间模块被关掉 ⇒ 流程不再推进。
+    不做的话，指令会继续往 system 里追加，而参考工具已经不在本次工具集里 —— 模型会照着
+    「写出 SQL」这句话去调一个挂不上的名字。做了则停在原处：`messages` 里已注入的那几步
+    是快照的一部分，照旧留在那儿，不丢内容、也不多编。
+
+    ⚠️ fail-open 方向**与 `_flow_mount` 相反的那一面**：读不到模块开关 ⇒ 返回 `None`
+    （不驱动）。理由是同一个 —— 注入的是指令文本，猜错方向就是给模型一套没人批准的规矩。
+    """
+    if not isinstance(flow_id, str):
+        return None
+    try:
+        from ..utils.tenant_features import get_features
+
+        mods = [k for k, on in get_features(tenant_id).items() if on]
+        return _flow_mounted({"flow_id": flow_id}, tool_names, mods)
+    except Exception:
+        logger.warning("恢复时解析流程失败，按不驱动处理", exc_info=True)
+        return None
+
+
+def _drive_flow(flow: dict, messages: list, steps: list[dict],
+                tool_names: list[str]) -> None:
+    """🆕 批 8 **轮间驱动点**：把「下一步该干什么」追加进 `messages[0]`。
+
+    在**轮体末尾**（本轮工具全部跑完之后、下一轮模型调用之前）就地调用，
+    直接改 `flow["step"]` / `flow["injected"]` 与 `messages[0]`，⛔ 无返回值契约。
+
+    🔴 **为什么是"追加进 `messages[0]`"而不是往 `messages` 里插消息**：`messages`
+    的后半段有结构约束（每个 `tool_call.id` 恰好一条 `ToolMessage`），插进去就是打穿它；
+    而 `messages[0]` 是**纯文本**，追加是安全的。先例：`_note_gone_tools`（本文件）。
+
+    🔴 **必须可重入**：`_Paused` 之后恢复会把同一轮重放一遍 ⇒ 少了 `injected`
+    这道闸就会**把同一步的指令追加两次**，而那是本层唯一一处"看起来能跑、
+    实际在重复"的坑（system 里有两份"第 1 步"，模型会更卖力地做同一件事）。
+
+    ⚠️ **没挂流程时是零开销**：`flow["spec"] is None` ⇒ 直接返回，`messages` 一个字节不动
+    （这就是"空配置逐字节等价"那条判据的兑现处）。
+    """
+    spec = flow.get("spec")
+    if spec is None:
+        return
+    attempted = {s.get("tool") for s in steps}
+    old = int(flow.get("step") or 0)
+    new = _flow_advance(spec, old, attempted)
+    # 注入**所有还没注入过的步**。正常情况只有一步（`advance` 一次只走一格）；
+    # 写成一个区间是为了让恢复重放时能补齐任何缺口，而不必再判一次"是不是刚推进"。
+    for k in range(old, new + 1):
+        if k >= len(spec.steps) or k in flow["injected"]:
+            continue
+        text = _flow_step_block(spec, k, tool_names)
+        if text and messages and isinstance(messages[0], SystemMessage):
+            messages[0] = SystemMessage(content=str(messages[0].content or "") + text)
+        flow["injected"].append(k)
+    flow["step"] = new
+
+
 async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
                         round_idx: int, slot: int,
                         emit: Callable[[dict], None],
@@ -602,19 +702,7 @@ async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
         # （外部工具的面 2 SSRF 闸门靠这个位置生效 —— 被拦下时远端连一次都不会被拨号，
         # 这正是那条用例唯一有判别力的断言），`post_process` 排在拿到结果之后、
         # 截断之前（否则截断可能切掉后处理要读的结构）。
-        # 🆕 批 7：运行期钩子 ⛔ **必须排在 `pre_check` 之前** —— 上面那条"位置就是判别力"
-        # 的理由，对钩子同样成立，而且**是为 v2 预埋的**：等钩子有了改写 args 的能力，
-        # 写在闸门之后就等于**绕过闸门**。v1 先把顺序定死，v2 就不用改位置。
-        # ⚠️ 返回值语义与 `pre_check` **逐字相同**（`str` = 拒绝，按正常工具结果回喂），
-        # 所以两者共用同一个 `deny` 变量 —— 但**短路规则不同**：钩子内部短路在
-        # 第一条返回者，`pre_check` 则是有钩子无钩子都会被执行到（除非钩子先拒了）。
-        deny = run_hooks(POINT_BEFORE_TOOL, {
-            "v": CONTRACT_VERSION, "task_id": task_id, "tenant": ctx.tenant_id,
-            "iter": round_idx, "round": round_idx, "slot": slot,
-            "tool": name, "args": args,
-        })
-        if deny is None:
-            deny = _run_pre_check(spec, args)
+        deny = _run_pre_check(spec, args)
         if deny is not None:
             ok = False
             out = deny
@@ -642,18 +730,6 @@ async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
         out = _wrap_untrusted(name, out)
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
-    # 🆕 批 7 `after_tool`：位置在 `out` **最终成形之后**（截断 ✅ / 不可信块包裹 ✅ / 计时 ✅）。
-    # 🔴 **口径**：钩子看到的 `out` 就是**模型将看到的那一段**（逐字节）—— 这是这个点唯一
-    # 有判别力的口径；拿"原始返回值"当口径的话，"我们截断/包裹了什么"就没人能回答。
-    # ⚠️ 放在 `elapsed_ms` 之后而不是"算它的那一步之前"：那个数在这里已经算完了，
-    # 换个写法要把它提前算一遍（多一次 `perf_counter`），语义反而更糊。
-    # 🔴 **四条结局全覆盖**：正常 / 被拒 / 超时 / 抛异常 都在上面汇流到同一个 `out`
-    # ⇒ 写在汇流点之后天然四条都跑到；⛔ 别挪进上面任何一个 `try` 里（那样拒绝路径就漏了）。
-    run_hooks(POINT_AFTER_TOOL, {
-        "v": CONTRACT_VERSION, "task_id": task_id, "tenant": ctx.tenant_id,
-        "iter": round_idx, "round": round_idx, "slot": slot,
-        "tool": name, "args": args, "ok": ok, "out": out, "elapsed_ms": elapsed_ms,
-    })
     emit({"stage": STAGE_TOOL_RESULT, "tool": name, "ok": ok,
           "summary": _brief_text(out), "elapsed_ms": elapsed_ms,
           "idx": f"{round_idx}.{slot}"})
@@ -1369,7 +1445,8 @@ async def _race_tool_call(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
 def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
                       iters: int, question: str, ctx: ToolCtx,
                       rounds: list[dict] | None = None,
-                      scenario_ids: list[str] | None = None) -> dict:
+                      scenario_ids: list[str] | None = None,
+                      flow: dict | None = None) -> dict:
     """攒断点快照的 payload。**这是快照格式的唯一定义处**（`models/agent.py` 里那份
     是给人读的副本，改这里要同步那边）。
 
@@ -1433,13 +1510,21 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
         # ⚠️ `None` 原样存（= 未知），⛔ 别写成 `or []` —— 那会把"不知道"压成
         # "知道、且一条都没挂"，正是这一列的三态要分开的东西。
         "scenario_ids": None if scenario_ids is None else list(scenario_ids),
+        # 🆕 批 8：**流程走到哪一步了**。`None` = 未知（本键之前的旧快照 / 读配置炸了）；
+        # 非 None 时形状 = `{"flow_id": str|None, "step": int, "injected": [int, ...]}`。
+        # 🔴 为什么必须存：驱动点**每轮都跑**（不像 system 只拼一次），恢复后若不接回
+        # 进度，它会**从头再推一遍** —— 而 `injected` 正是防"同一步的指令追加两次"
+        # 的那道闸（少了它，恢复过的任务 system 里会有两份第 1 步）。
+        # ⛔ 别写成 `or {}`：那会把"不知道"压成"知道、且没挂流程"（同 `scenario_ids`）。
+        "flow": flow,
     }
 
 
 def _save_checkpoint(store, task_id: str, messages: list, steps: list[dict],
                      tool_names: list[str], iters: int, question: str,
                      ctx: ToolCtx, rounds: list[dict] | None = None,
-                     scenario_ids: list[str] | None = None) -> None:
+                     scenario_ids: list[str] | None = None,
+                     flow: dict | None = None) -> None:
     """落快照。**存不下也要让暂停照常完成**（记 warning 就够）。
 
     ⚠️ 反过来说：存不下 ⇒ 这次暂停**恢复不了**（恢复端点会因为没有断点返回 409，
@@ -1447,7 +1532,7 @@ def _save_checkpoint(store, task_id: str, messages: list, steps: list[dict],
     """
     try:
         store.save_checkpoint(task_id, _snapshot_payload(
-            messages, steps, tool_names, iters, question, ctx, rounds, scenario_ids))
+            messages, steps, tool_names, iters, question, ctx, rounds, scenario_ids, flow))
     except Exception as e:  # noqa: BLE001 —— 见 docstring
         logger.warning(f"[agent] 断点快照落库失败（任务 {task_id}，将无法恢复）：{e}")
 
@@ -1743,6 +1828,14 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     #: 归因时必须让前者**退出分组**，而不是混进"没装方案"那一桶
     #: （与 `max_iters = 0` / `rounds = NULL` 同一条「未知 ≠ 零」的纪律）。
     scenario_ids: list[str] | None = None
+    #: 🆕 批 8 **流程运行态**（`docs/agent-flows-design.md` §5.3）。
+    #: 形状 `{"spec": FlowSpec|None, "flow_id": str|None, "step": int, "injected": [int]}`。
+    #: 🔴 `spec` **不进快照** —— 它是平台常量，恢复时按 `flow_id` 现查即可；
+    #: 快照里只放"这次运行的事实"那三个键。
+    #: ⚠️ `spec is None` 同时表示「没挂流程」与「不知道（旧快照 / 读配置炸了）」——
+    #: 两者的**行为**都是"不驱动"（保守方向），差别只在归因口径，而 v1 **没有**归因列
+    #: （那要等批 12）。⇒ 这里可以合并，⛔ 但别据此以为两态在快照里也能合并。
+    flow: dict = {"spec": None, "flow_id": None, "step": 0, "injected": []}
     # 🆕 阶段 2：控制面只在「有任务行」时启用。空 ⇒ 下面每一处 K 点都是常量跳过的
     # no-op，老路径（建行失败的降级 / 阶段 1 的调用方）行为逐字不变。
     # 🔴 **必须在恢复分支之前**：那个分支要用它决定**要不要去读人工决定**
@@ -1804,6 +1897,28 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         raw_scen = resume_from.get("scenario_ids")
         scenario_ids = ([v for v in raw_scen if isinstance(v, str)]
                         if isinstance(raw_scen, list) else None)
+        # 🆕 批 8：流程进度**逐字接过快照里那一份，⛔ 不重算**。
+        # 🔴 为什么不能重算：`advance` 看的是"本步的工具被尝试过没有"，而那是
+        # **当时**的事实 —— 重算要用当时的 `steps`，可 `steps` 在恢复起点是空的
+        # ⇒ 重算必然得 0（= 从头再来一遍），而 `messages` 里的指令**回不去**，
+        # 结果是"system 里写着第 2 步、状态说在第 1 步"这种自相矛盾的恢复。
+        # ⚠️ `spec` 按 id **现查**（平台常量，不存快照）：平台在暂停期间删了这条流程
+        # ⇒ `spec` 为 None ⇒ **不驱动**（system 里那几步是快照的一部分，照旧留在那儿）。
+        raw_flow = resume_from.get("flow")
+        if isinstance(raw_flow, dict):
+            _fid = raw_flow.get("flow_id")
+            _step = raw_flow.get("step")
+            _inj = raw_flow.get("injected")
+            flow = {
+                "spec": _flow_spec_on_resume(_fid, ctx.tenant_id, tool_names),
+                "flow_id": _fid if isinstance(_fid, str) else None,
+                "step": _step if isinstance(_step, int) and not isinstance(_step, bool) else 0,
+                "injected": [k for k in (_inj if isinstance(_inj, list) else [])
+                             if isinstance(k, int) and not isinstance(k, bool)],
+            }
+        # 🔴 形状不对 / 缺键（本键之前落的快照）⇒ 保持上面那个"什么都不驱动"的初值。
+        # ⛔ 别在这里 `or {}` / `or []`：那会把"不知道"压成"知道、没挂流程"，
+        # 两者在快照里是**不同的两态**（见 `_snapshot_payload` 的 `flow` 键注释）。
     else:
         # 🔴 工具目录与那句行为指示都拼在**同一条** system content 之后
         # （理由分别见 `_tool_catalog` / `_ROUND_NARRATION` 的 docstring）。
@@ -1820,10 +1935,27 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # `_ROUND_NARRATION` 恒在最后（它是全篇的行为约束，压在最后最像"总则"）。
         # 🆕 段落与「挂上了哪几条」**一次取出**（同源，见 `_scenario_mount`）。
         scenario_text, scenario_ids = _scenario_mount(ctx.tenant_id, tool_names)
+        # 🆕 批 8：流程段落也拼在**同一条** system content 里，位置在方案**之后**、
+        # 行为指示**之前**（`_ROUND_NARRATION` 是全篇总则，压在最后）。
+        # 🔴 与「方案」不同：流程是**互斥单选**（`agent_config["flow_id"]` 是单个字符串），
+        # 而且它**会随轮次往前走** —— 见下面 `flow` 运行态的初始化与 `_drive_flow`。
+        flow_text, flow_spec = _flow_mount(ctx.tenant_id, tool_names)
         messages = [SystemMessage(content=(_agent_sys_prompt(ctx.tenant_id)
                                            + _tool_catalog(specs)
                                            + scenario_text
+                                           + flow_text
                                            + _ROUND_NARRATION))]
+        # 🆕 流程运行态：`mount_block` **已经注入了第 0 步**（它就在 `flow_text` 里）
+        # ⇒ `injected` 的初值是 `[0]` 而不是 `[]`，否则第一次 `_drive_flow` 会把
+        # 第 0 步**再追加一遍**（system 里出现两条同样的话）。
+        # 🔴 判据取自 `_flow_mount` 的第二个返回值（`flows.mounted`，即**这次真渲染了没有**），
+        # ⛔ **不是** `flows.enabled_flow`（库里写了什么）—— 两者在"模块没开通"这条上不同，
+        # 用后者会得到「`injected=[0]` 但其实一个字都没注入」⇒ 流程静默从第 1 步开始。
+        # ⚠️ `flow_spec` 为 None（没启用 / 挂不上 / 读配置炸了）⇒ 不驱动，system 逐字节不变。
+        flow = {"spec": flow_spec,
+                "flow_id": flow_spec.id if flow_spec is not None else None,
+                "step": 0,
+                "injected": [0] if flow_spec is not None else []}
         start_iter = 0
     # 多轮上下文：`Human(问句) / AI(最终答案)` 交替，前有 `_HISTORY_FRAME` 定调。
     # 🔴 顺序是 System → [Frame → Human/AI…] → Human(本轮)。历史里**没有**工具轮次。
@@ -1903,38 +2035,15 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                 state["cur"] = i
                 # 🆕 轮级起止 + 模型耗时（阶段 2 批 2）。🔴 K0 在上面、K1 及之后都在
                 # 工具循环里 ⇒ 这两条 emit 落在**无 K 点**的那一段，起止必定成对。
-                # 🆕 批 7 `before_llm`：**K0 之后、计时与 `round_start` 之前**。
-                # 🔴 必须在 K0 **之后**：K0 是"用户请求暂停"的检查 —— 已经请求暂停的轮次
-                # 不该再跑钩子（与 K1′ 那条"已请求暂停的任务不该再产生一条待决行"同一条理由）。
-                # 🔴 返回值**被忽略**（v1 纯观察）：给它"终止本轮"的语义 = **新增一条终止分支**，
-                # 而终止分支现在是 9 条、每一条都有人肉写下的语义 ⇒ 那是独立拍板，⛔ 不在 v1。
-                run_hooks(POINT_BEFORE_LLM, {
-                    "v": CONTRACT_VERSION, "task_id": task_id, "tenant": ctx.tenant_id,
-                    "iter": i, "iters": iters, "messages": messages,
-                    "tool_names": tool_names,
-                })
                 t_round = time.perf_counter()
                 _emit_round_start(emit, i, iters)
                 try:
                     acc = await _stream_round(llm, messages, _mk_delta_cb(i, emit, state))
                     _flush_delta(state, emit, i)
                     _emit_round_end(emit, i, iters, t_round, ok=True)
-                    # 🆕 批 7 `after_llm`（**成功**那一支）。🔴 与 `_emit_round_end` **同生共死**：
-                    # 上面那两条 emit 落在**无 K 点**的那一段、起止必定成对，钩子照抄这条纪律
-                    # —— ⛔ 不许"有事才跑"。少跑下面失败那一次，症状是"崩掉的那一轮没有观测"，
-                    # 而那正是最需要观测的一轮。
-                    # ⚠️ 计时**先算出来再喂钩子**：钩子自己的耗时不该进这个数（它是"模型花了多久"）。
-                    # 顺带把批 3 那条 `_note_round_usage` 的内联计时换成同一个局部量 ——
-                    # 两个数各测一次会差出几毫秒，而它们说的是同一件事（原注释已写）。
+                    # ⚠️ 计时**先算出来**再给下面用：`_note_round_usage` 与
+                    # `_emit_round_end` 两个数各测一次会差出几毫秒，而它们说的是同一件事。
                     _llm_ms = int((time.perf_counter() - t_round) * 1000)
-                    run_hooks(POINT_AFTER_LLM, {
-                        "v": CONTRACT_VERSION, "task_id": task_id, "tenant": ctx.tenant_id,
-                        "iter": i, "iters": iters, "messages": messages,
-                        "tool_names": tool_names, "ok": True, "error": None,
-                        "text": _text_of(acc),
-                        "tool_calls": list(getattr(acc, "tool_calls", None) or []),
-                        "elapsed_ms": _llm_ms,
-                    })
                     # 🆕 批 3：这一轮的耗时/用量也**落库**（形状 A：并进 `rounds`）。
                     # 🔴 上面那条 emit 是给**实时流**的，这里才是给**刷新之后**的 ——
                     # 只做前者就是「实时有、刷新没有」，与 ChatView 那条红线同一个陷阱。
@@ -1955,17 +2064,6 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                     # 🔴 失败也要收尾：少了它，前端那一轮会永远停在「进行中」，
                     # 而这一轮的终局（`done` + `unfinished` 文案）其实已经发出去了。
                     _emit_round_end(emit, i, iters, t_round, ok=False)
-                    # 🆕 批 7 `after_llm`（**失败**那一支）—— 与上面那条 emit 配对。
-                    # 🔴 位置在 `break` **之前**：退出本轮之前最后一次观测机会。
-                    # ⚠️ 退化路径（无工具 ⇒ 出答案 ⇒ `break`）**也在这两支之内**（它同属
-                    # 这一次模型调用）⇒ ⛔ 别在那边再加一处。
-                    run_hooks(POINT_AFTER_LLM, {
-                        "v": CONTRACT_VERSION, "task_id": task_id, "tenant": ctx.tenant_id,
-                        "iter": i, "iters": iters, "messages": messages,
-                        "tool_names": tool_names, "ok": False, "error": str(e),
-                        "text": state.get("full") or "", "tool_calls": [],
-                        "elapsed_ms": int((time.perf_counter() - t_round) * 1000),
-                    })
                     break
 
                 # 记账**不在这里做**：`llm` 是 `wrap_llm(...)` 的产物，
@@ -2071,6 +2169,13 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                 # 往往是同一件事，但**面板要的是"这一轮想干什么"**，而触顶文案是
                 # 平台的话、不是模型的话。
                 _note_round(rounds, i, content)
+                # 🆕 批 8：**轮间驱动点**。位置就在"本轮全部跑完"之后、下一轮 `for` 之前 ——
+                # 🔴 与 `_note_gone_tools`（同函数内两处）**逐字同构**：只往 `messages[0]`
+                # **追加一句话**，⛔ 不碰 `messages` 其余部分（后半段有"每个 `tool_call.id`
+                # 恰好一条 `ToolMessage`"的结构约束，插一条就散架），也 ⛔ 不拦截/不改写
+                # 任何调用（那正是被撤下的批 7 钩子层走过的三条静默失效面）。
+                # ⚠️ 它**不抛**：`advance` 与 `step_block` 都是纯函数，越界一律原样返回。
+                _drive_flow(flow, messages, steps, tool_names)
                 # ── K3′·await：本轮若调了「调完要等」的工具并拿到了句柄 ⇒ 挂起 ──
                 # 🔴 位置在**本轮全部跑完、轮次说明也记完之后**，不是单个 slot 之后：
                 # 这样快照里本轮每一行都是 `done`（没有半截的 `pending`），恢复时
@@ -2113,7 +2218,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         if state.get("cur") == iters - 1:
             _note_round(rounds, state["cur"], state["full"])
         _save_checkpoint(store, task_id, messages, steps, tool_names, iters, question, ctx,
-                         rounds, scenario_ids)
+                         rounds, scenario_ids, flow)
         logger.info(f"[agent] 第 {iters} 轮被平台中断（{p.kind}），已落断点："
                     f"steps={len(steps)} done={sum(1 for s in steps if s['state'] == STEP_DONE)}")
         answer = state["full"]

@@ -132,6 +132,17 @@ class AgentConfigRequest(BaseModel):
         description="要启用的「方案」id（最多 3 条）。不传 = 这次不动它（**不是**清空）；"
                     "传空表 = **把全部方案关掉**。"
                     "因为 `[]` 与「不传」是两件事：前者是明确要求，后者只是这次没提到它。")
+    flow_id: str | None = Field(
+        default=None, max_length=48,
+        # 🔴 上限与 `agent/flows.py::_ID_RE` **同源**（那边是权威）—— 48 是 id 的
+        # **形状上限**，不是"条数上限"：流程**互斥单选**，⛔ 没有 `MAX_FLOW_IDS` 这种常量。
+        # ⚠️ 形状对不上（大写 / 短横 / 超长）在这里**先放过去**，由路由层对着注册表判 ——
+        # 协议层只挡"明显不可能"的（超长），因为合法 id 的名单在 `agent/flows.py`，
+        # 在 schema 里复制一份就是第二个真值。
+        description="要启用的「流程」id（**单个**，与「方案」的多选不同）。"
+                    "不传 = 这次不动它（**不是**清空）；传空串 = **把流程关掉**。"
+                    "传平台没有的 id ⇒ 400（⛔ 不静默丢掉：写侧悄悄丢 ⇒ "
+                    "「我点了保存，勾没勾上，也不报错」）。")
     mcp_ext_baseline: dict | None = Field(
         default=None,
         description="**内容 CAS**：本面板上次读到的两张停用表（照 `GET /agent/config` 的 "

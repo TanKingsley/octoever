@@ -176,6 +176,14 @@ _TOTAL_TIMEOUT_SUBKEY = "total_timeout_s"
 #: `agent/scenarios.py` 开头的第 3 条不变式里。
 _SCENARIO_IDS_SUBKEY = "scenario_ids"
 
+#: 🆕 批 8 流程：内层块里存**当前启用的那一条**流程的 id。
+#: 🔴 与 `_SCENARIO_IDS_SUBKEY` 的差别只有一处，但那一处是**形态级**的：
+#: 那边是**列表**（并列多选），这边是**单个字符串**（互斥单选）。
+#: ⛔ 别"顺手统一"成列表 —— 两条流程会在同一轮里各说各的，而且**没有任何红灯**
+#: （理由写在 `agent/flows.py` 开头）。
+#: ⚠️ 三态同 `scenario_ids`：键不在 = 没启用；空串 = 明确关掉；有值 = 启用这一条。
+_FLOW_ID_SUBKEY = "flow_id"
+
 
 def _merge_block(cfg: dict, patch: dict) -> None:
     """把 `patch` 合并进内层 `agent_config` 块 —— **其余子键原封不动**。
@@ -334,6 +342,32 @@ class AgentConfigStore(TenantConfigStoreMixin):
             logger.warning("读取空间「方案」配置失败，按「一条都没启用」处理", exc_info=True)
             return {}
 
+    # ── 「流程」（工作台「流程」分组，批 8） ──────────────────
+    def flow_block(self, tenant_id: str) -> dict:
+        """取本空间 `agent_config` 的**内层块**（原始 dict），给 `agent/flows.py` 的纯函数用。
+
+        🔴 与 `scenarios_block` **逐字同款**（含 fail-open 的方向），差别只有一处：
+        那边回的是"启用了**哪些**"（列表），这边回的是"启用了**哪一条**"（单选）。
+        ⚠️ 回整块而不是回一个字符串，理由与那边相同：管理面还要知道
+        "库里存着一个**注册表里已经没有的** id"（`catalog` 的 `unknown_id`）——
+        回一个已过滤的值等于把后者**永久丢掉**，界面上表现为"勾了却清不掉"。
+
+        ⚠️ **读面 fail-open**：任何异常（缺列 / 库抖动 / 租户不存在）都回 `{}`
+        ⇒ `enabled_flow({})` = `None` ⇒ **一条都不挂载**。方向与 `scenarios_block`
+        逐字相同（读不到的最坏后果是"少注一段指令"，不是"给模型一套没人批准的规矩"）。
+        """
+        try:
+            session = get_meta_session()
+            try:
+                cfg = self._get_config(session, tenant_id) or {}
+            finally:
+                session.close()
+            block = cfg.get(_CONFIG_KEY)
+            return block if isinstance(block, dict) else {}
+        except Exception:
+            logger.warning("读取空间「流程」配置失败，按「一条都没启用」处理", exc_info=True)
+            return {}
+
     @_config_locked
     def set_scenario_ids(self, tenant_id: str, ids: list[str]) -> list[str] | None:
         """写已启用的方案 id（子键级合并，见 `_merge_block`）；租户不存在 ⇒ `None`。
@@ -361,6 +395,41 @@ class AgentConfigStore(TenantConfigStoreMixin):
                 return None
             cfg = self._get_config(session, tenant_id)
             _merge_block(cfg, {_SCENARIO_IDS_SUBKEY: value})
+            self._save_config(session, row, cfg)
+            return value
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    @_config_locked
+    def set_flow_id(self, tenant_id: str, flow_id: str) -> str | None:
+        """写启用的流程 id（子键级合并，见 `_merge_block`）；租户不存在 ⇒ `None`。
+
+        🔴 **空串 = 明确要求关掉**（⛔ 不是"没传就不动"）：调用方只在
+        `req.flow_id is not None` 时进来，所以这里收到的 `""` 一定是**明确要求** ——
+        同 `set_scenario_ids` 里 `[]` 那条（两处的三态规则一致：
+        **不传 / 空 / 有值**是三件不同的事）。
+
+        ⚠️ 范围/存在性校验**不在这里**（`PUT /agent/config` 必须做）——
+        与 `set_scenario_ids` / `set_kb_ids` 同一条分工，理由逐字相同：
+        注册表在 `agent/flows.py`，从 `utils` 反向 import `agent` 会把
+        「配置存储」和「运行时」搅在一起。本函数**只落盘**，归一也只归**形状**。
+        """
+        # ⚠️ 判型**必须在 `.strip()` 之前**（`bool` 要先于 `str` 挡：`True` 不是 str，
+        # 但写反了会先炸 `AttributeError` —— 形状归一不该让整个请求 500）。
+        value = "" if isinstance(flow_id, bool) or not isinstance(flow_id, str) \
+            else flow_id.strip()
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            _merge_block(cfg, {_FLOW_ID_SUBKEY: value})
             self._save_config(session, row, cfg)
             return value
         except Exception:

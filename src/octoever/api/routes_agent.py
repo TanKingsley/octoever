@@ -465,17 +465,22 @@ async def get_agent_config(request: Request):
     # （同 `mcp_ext/loader.py::BLOCKERS` 头注释记的那条，那边已经为此吃过一次亏）。
     # ⚠️ 代价 = 这一次 GET 会做一遍工具装配（模块开关与外部清单各走 45s 进程内缓存）。
     # 面板挂载时只调这一次，可接受；⛔ 别把它挪进每轮循环。
+    from ..agent.flows import catalog as flow_catalog
     from ..agent.registry import ToolCtx
     from ..agent.scenarios import catalog as scenario_catalog
     from ..agent.tools import build_tools
     from ..utils.tenant_features import get_features
 
     feats = get_features(tenant_id)
+    # ⚠️ 装配一次、两个目录共用：`build_tools` 是**真装配**（不是查缓存），
+    # 各写一遍就是白跑一遍装配（而且两遍之间外部清单可能变，两个目录会自相矛盾）。
+    tool_names = [s.name for s in build_tools(tenant_id, ToolCtx(tenant_id=tenant_id))]
+    mods = [k for k, on in feats.items() if on]
     scen = scenario_catalog(
-        _agent_cfg_store().scenarios_block(tenant_id),
-        [s.name for s in build_tools(tenant_id, ToolCtx(tenant_id=tenant_id))],
-        [k for k, on in feats.items() if on],
-    )
+        _agent_cfg_store().scenarios_block(tenant_id), tool_names, mods)
+    # 🆕 批 8「流程」目录。🔴 **单个对象**（`{"flow_id", "unknown_id", "items"}`），
+    # ⛔ 与上面 `scenarios` 不是同一形状 —— 那边是多选列表，这边是互斥单选。
+    flow_cat = flow_catalog(_agent_cfg_store().flow_block(tenant_id), tool_names, mods)
     return {
         "kb_ids": owned_kb_ids(tenant_id, raw),
         "kb_max": MAX_KB_IDS,
@@ -513,6 +518,12 @@ async def get_agent_config(request: Request):
         # `agent/scenarios.py` 开头的第 3 条不变式里）。
         # ⛔ 别在这里另给一个扁平的 `scenario_ids`：一个数据两个键，就会有人只更新一个。
         "scenarios": scen,
+        # 🆕 批 8「流程」。形状 = `{"flow_id", "unknown_id", "items"}`。
+        # 🔴 两个键不合并进 `scenarios`（虽然都是"平台声明的一段指令"）：
+        # 形态不同（单选 vs 多选、有进度 vs 无进度），合在一起会让前端
+        # 用同一套状态去渲染两件东西 —— 单选被多选的循环覆盖，形态是
+        # "界面看着像勾上了、实际存的是另一个"。
+        "flow": flow_cat,
     }
 
 
@@ -589,7 +600,7 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
 
     if all(getattr(req, f) is None
            for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns",
-                     "max_iters", "total_timeout_s", "scenario_ids")):
+                     "max_iters", "total_timeout_s", "scenario_ids", "flow_id")):
         # 🔴 空请求**报错而不是"什么也不做"**：`PUT` 一个什么都没带的 body 意味着
         # 调用方以为自己在保存，而实际上什么都没发生 —— 静默 200 会让这类
         # 前端 bug（漏传字段）表现得像"保存成功但没生效"。
@@ -599,7 +610,7 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
         raise HTTPException(
             status_code=400,
             detail="至少要带 disabled_tools、disabled_skills、kb_ids、context_turns、"
-                   "max_iters、total_timeout_s 或 scenario_ids 之一")
+                   "max_iters、total_timeout_s、scenario_ids 或 flow_id 之一")
 
     # ══ ① 先把**各组都验完**，再动库 ══════════════════════════════════════
     # 🔴 顺序是**有意的**，别把校验挪回各分支里：那样工具停用表会先落库，
@@ -612,7 +623,7 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
     iters: int | None = None
     budget: float | None = None
     scenario_ids: list[str] | None = None
-
+    flow_id: str | None = None
     if req.disabled_tools is not None:
         # 形状校验**复用超管那个写面的实现**（裸名、显式拒 `/`、去重 + 排序）。
         # ⚠️ 跨包引用一个私有函数是**有意的**：这族校验（`_parse_disabled_skills` /
@@ -696,6 +707,24 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
                 status_code=400,
                 detail=f"平台没有这些「方案」：{'、'.join(unknown)}")
         scenario_ids = wanted
+
+    if req.flow_id is not None:
+        from ..agent.flows import FLOWS
+
+        # 🔴 **单个字符串**，⛔ 不收列表 —— 「方案」那边是多选，这边是**互斥单选**。
+        # 收列表等于悄悄支持"多条流程"，而两条流程会在同一轮里各说各的，
+        # **没有任何红灯**（理由写在 `agent/flows.py` 开头）。
+        wanted_flow = req.flow_id.strip()
+        # 🔴 **400 而不是静默过滤**：写侧与读侧（挂载）的失效形态**必须不同**，
+        # 与 `scenario_ids` 那条逐字同源 —— 悄悄丢掉一个 ⇒ 用户以为勾上了，
+        # 而界面上那个勾**不会**出现（因为它不在目录里）⇒ "保存了但没生效，也不报错"。
+        # ⚠️ 空串**不进这个判断**（`"" not in FLOWS` 恒真）—— 空串是"关掉"，是合法要求。
+        if wanted_flow and wanted_flow not in FLOWS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"平台没有这条「流程」：{wanted_flow}")
+        # ⚠️ 空串**照落**（= 把流程关掉）：它是明确要求，与"这次没提到它"是两件事。
+        flow_id = wanted_flow
 
     if req.max_iters is not None or req.total_timeout_s is not None:
         # pydantic 的 `ge/le` 已经在协议层拦过一次；这里是**第二道**，
@@ -800,6 +829,15 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
         # 写成 `if saved_scen:` 的话"把方案全关掉"在界面上**什么都不会发生**。
         out["scenario_ids"] = saved_scen
 
+    if flow_id is not None:
+        saved_flow = _agent_cfg_store().set_flow_id(tenant_id, flow_id)
+        if saved_flow is None:
+            raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
+        # ⚠️ 回吐**落库后的那个串**（去过空白），与 `scenario_ids` 同理。
+        # 🔴 **空串要照吐**（`out["flow_id"] = ""`）—— 前端据此把单选清空；
+        # 写成 `if saved_flow:` 的话"把流程关掉"在界面上**什么都不会发生**。
+        out["flow_id"] = saved_flow
+
     if iters is not None or budget is not None:
         # 🔴 **两个键一次写**（`set_budgets` 一次读-改-写）—— 拆成两次 setter 的话，
         # 后写的那次会拿它读到的旧块覆盖刚写的那半，表现为"同时改两个只生效一个"。
@@ -849,6 +887,11 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
         # 与上面 `context_turns` 那条是同一个坑，⛔ 别"顺手简化"。
         which = "、".join(out["scenario_ids"]) or "无"
         bits.append(f"启用方案 {len(out['scenario_ids'])} 条（{which}）")
+    if "flow_id" in out:
+        # 🔴 空串**会走到这里**（判的是键在不在，不是值真不真）：**"把流程关掉"
+        # 是最该留痕的那个操作**，用 `if out.get(...)` 会把它漏掉 ——
+        # 与上面 `context_turns` / `scenario_ids` 是同一个坑，⛔ 别"顺手简化"。
+        bits.append(f"启用流程={out['flow_id'] or '无'}")
     audit(username, "修改智能调度配置",
           f"空间={tenant_id} {'、'.join(bits) or '无变化'}",
           request.client.host if request.client else "")
