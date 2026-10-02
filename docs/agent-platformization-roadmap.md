@@ -671,10 +671,15 @@
 
 **顺序不能换**（每一项都是后一项的前置）：
 
-- [ ] **批 7 · 运行期钩子**（`before_llm` / `after_llm` / `before_tool` / `after_tool`）
+- [x] **批 7 · 运行期钩子**（`before_llm` / `after_llm` / `before_tool` / `after_tool`）
       —— **形态分界线**；现有接缝是装配期钉死的每工具两字段，**增强做不出来**
-      📐 **设计稿已出（2026-10-02）** ⇒ [`docs/agent-runtime-hooks-design.md`](agent-runtime-hooks-design.md)
-      （四个插入点 · 只读+否决 · 空表逐字节等价 · **v1 只交付骨架，证据在批 8**；⛔ 未动代码）
+      📐 **设计稿** ⇒ [`docs/agent-runtime-hooks-design.md`](agent-runtime-hooks-design.md)
+      （四个插入点 · 只读+否决 · 空表逐字节等价 · **v1 只交付骨架，证据在批 8**）
+      ✅ **已落地（2026-10-02）**：`agent/hooks.py`（`HookSpec` / `HOOK_REGISTRY` / `run_hooks`，
+      **空表是默认态**）+ `loop.py` 四个插入点（`before_tool` 排在 `pre_check` **之前**；`after_llm`
+      成功/失败**两处**）+ 装置 `tests/test_agent_hooks.py`（12 用例 / 6 变异**全红**）。
+      🔴 **v1 唯一有能动性的点是 `before_tool`**（返回 `str` = 拒绝）；另三点返回值一律忽略；
+      ⛔ 钩子**不许 async**（会往循环里插新 K 点）
 - [ ] **批 8 · 流程编排**（步骤 / 条件分支 / 失败策略 / HITL）
       —— ⚠️ **必须先有钩子**，否则表达不了「若 A 则 B」；它同时是批 7 骨架的**唯一实证场景**
 - [ ] **批 9 · 上下文预算**（单次 run 内 messages 的窗口 / token 上限）
