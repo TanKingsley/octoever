@@ -399,6 +399,96 @@
           </template>
         </div>
       </details>
+
+      <!-- ══ 分组 7 · 方案（`scenario`）═════════════════════════════════════
+           🆕 2026-10-02（路线图批 6）。一条「方案」= 平台写好的一段**指令**（进系统提示词）
+           + 它引用到的**已有工具**的名单。本组只做**本空间粒度的启用/停用**（加法）。
+
+           🔴 **显示名是「方案」，⛔ 不叫「技能」「能力包」「语义包」**：那三个名字全仓
+           已经被占了（分别是撤下的提示词片段、外部工具的策略外壳、知识库内容包）。
+           代码标识符走 `scenario`。理由写在 `agent/scenarios.py` 头注释里。
+
+           🔴 **本组的键是「启用表」（白名单），⛔ 不是「停用表」** ——
+           与上一组（内部能力包 `disabled_tools`）**方向正好相反**：
+           内部能力包是"默认全开、列进去=关掉"，本组是"缺键=一条都没有、勾上=加进去"。
+           写反的表现：界面上勾一个，别的**全消失**。
+           ⇒ 后端为此单独开了一个键（`scenario_ids`），⛔ 别想着与 `disabled_tools` 合并。
+
+           🔴 **它只做提示层**：勾上一条**不会**让别的工具消失（工具集不收窄），
+           也**不保证**模型一定照做。⛔ 界面上别写"启用后模型将按此流程执行"这类话 ——
+           流程编排要等运行期钩子（二期），今天表达不了「若 A 则 B」。
+
+           🔴 **门是 `app.agentCfg.loaded`**（与其余六组同一道），⛔ 不是"目录在不在"：
+           本端点的读面**没有角色门**（详见 `api/routes_agent.py` 那个 docstring），
+           目录恒定下发 ⇒ 用"在不在"当门的话，"还没读到"与"平台一条方案都没有"
+           会画成同一个空组。
+           ⚠️ 与「外部能力包」组（门是 `app.extCatalog`）**刻意不同**：那边是平台侧目录、
+           只有 admin+ 拿得到，拿不到时**整组不渲染**是对的；这边没有那层门。
+
+           🔴 **默认收起**（同上面四组）：方案是"一次挑定、长期不动"的东西。
+           ⛔ 别加 `open` —— 判据在 `checks/step2b_struct_check.js` ③ 的 `FOLDED` 表里。 -->
+      <details class="cfg-grp">
+        <summary>
+          方案<span class="cfg-n">{{ scenOnCount }}/{{ app.agentCfg.scenarios.items.length }}</span>
+        </summary>
+        <div class="cfg-in">
+          <div v-if="!app.agentCfg.loaded" class="cfg-none">
+            正在读取方案清单…（读不到就会一直停在这句，刷新重试）
+          </div>
+          <template v-else>
+            <div v-if="!app.agentCfg.scenarios.items.length" class="cfg-none">
+              平台还没有声明任何方案。
+            </div>
+
+            <!-- 🔴 勾选态读 **`agentCfg.scenarios.scenarioIds`（本地乐观值）**，
+                 ⛔ 不是 `s.enabled`（目录快照）—— 用后者点一下会**弹回原状**。
+                 目录只负责"平台声明了哪些、各自卡在哪一层"，状态归 `agentCfg`。
+                 （同「外部能力包」组那条纪律，见那边的注释。） -->
+            <label v-for="s in app.agentCfg.scenarios.items" :key="s.id" class="cfg-tool"
+                   :class="{ off: !isScenOn(s.id) && atScenCap }" :title="s.description">
+              <input type="checkbox" :checked="isScenOn(s.id)"
+                     :disabled="!isScenOn(s.id) && atScenCap" @change="toggleScen(s.id)">
+              <span class="cfg-tool-nm">{{ s.name }}</span>
+              <!-- 版本紧跟名字（同知识库那行的「（默认）」）：它**修饰这条方案**，
+                   飘到行尾会看起来在修饰右边的 id。 -->
+              <span class="cfg-tool-fd">v{{ s.version }}</span>
+              <!-- 🔴 用不了时**照实说挡在哪一层**，⛔ 不画一个"点了没有任何作用的框"。
+                   注意这里的"用不了"**只是它不会进系统提示词**，不是"整个功能坏了"：
+                   勾选仍然合法、仍然会存下来（模块改天开通了它就自动生效）——
+                   所以这里**不禁用勾选框**，只是旁边说一句。 -->
+              <span v-if="s.blocked_by.length" class="cfg-note">
+                {{ scenBlockedText(s) }}
+              </span>
+              <!-- 🔴 本次个别工具没装配好（名单里那几项）—— 对管理员要**点名**：
+                   模型那边只会看到"这几项不可用"，而管理员需要知道是哪几项、
+                   才能去查为什么（模块关着 / 能力包没装 / 空间里停用了）。
+                   ⛔ 别合并进上面那句"挡在哪一层"：那是**整条方案**的判定，这是**逐工具**的。 -->
+              <span v-else-if="scenGoneTools(s).length" class="cfg-note">
+                其中 {{ scenGoneTools(s).join('、') }} 本次没装配
+              </span>
+              <code>{{ s.id }}</code>
+            </label>
+
+            <!-- 🔴 存着、但注册表里已经没有的方案**必须单独说**：不说的话界面显示
+                 "勾了 3 条、列表里只有 2 条"，而用户没有任何办法知道第 3 条去哪了。
+                 后半句（"下次改动会清掉"）是**如实交代**：`scenario_ids` 是整表替换，
+                 而写回来的表从这个列表重建 ⇒ 那些 id 会被自然丢掉。
+                 ⛔ 别把它写成"点这里清理"的按钮：本组没有那种"顺手删一下"的动作，
+                 而且真正该动的是平台侧（把方案加回来才是用户的目的）。 -->
+            <p v-if="app.agentCfg.scenarios.unknownIds.length" class="cfg-note">
+              本空间还存着 {{ app.agentCfg.scenarios.unknownIds.length }} 条平台已撤下的方案
+              （<code>{{ app.agentCfg.scenarios.unknownIds.join('、') }}</code>）——
+              它们不会生效，也不在上面的列表里；在这里改动任何一项时会被一并清掉。
+            </p>
+
+            <p class="cfg-note">
+              方案给的是<strong>怎么干活的提示</strong>，不是流程：勾上它
+              <strong>不会</strong>让别的工具消失，也<strong>不保证</strong>模型一定照做。
+              最多同时启用 {{ app.agentCfg.scenarios.maxIds }} 条。
+            </p>
+          </template>
+        </div>
+      </details>
     </div>
 
     <!-- ══ 提示词的两个弹窗 ══════════════════════════════════════════════
@@ -766,5 +856,43 @@ function toggleKb(id) {
   // ⚠️ 发送的是**勾选顺序**：后端 `_ordered_unique` 去重保序（不是 sorted），
   // 顺序对用户有意义。归属校验与上限都在服务端再判一次。
   app.saveAgentConfig({ kb_ids: next })
+}
+
+/* ── 方案（分组 7）────────────────────────────────────────────────────────
+   🔴 阻断码 → 人话。码表与后端 `agent/scenarios.py::BLOCKED_*` 一一对应
+   （那边是唯一权威，加新码时这里跟着加）。
+   ⚠️ **缺码回落成码本身**（`|| code`）而不是空串 —— 同 `EXT_BLOCK_TEXT` 那条：
+   空串会表现成「用不了：」后面什么都没有，看上去像渲染 bug、不指向答案。 */
+const SCEN_BLOCK_TEXT = {
+  module_off: '本空间没开通它要用的模块',
+  tool_gone: '它引用的工具一条都没装配上',
+  unknown_id: '平台已经没有这条方案了',
+}
+const scenOnCount = computed(() => app.agentCfg.scenarios.scenarioIds.length)
+const atScenCap = computed(
+  () => app.agentCfg.scenarios.scenarioIds.length >= app.agentCfg.scenarios.max_ids)
+
+function isScenOn(id) { return app.agentCfg.scenarios.scenarioIds.includes(id) }
+function scenBlockedText(s) {
+  return '用不了：' + s.blocked_by.map(c => SCEN_BLOCK_TEXT[c] || c).join('、')
+}
+/** 这条方案引用、但**本次没装配上**的工具名。空数组 = 全都装上了。 */
+function scenGoneTools(s) {
+  return (s.tools || []).filter(t => !t.available).map(t => t.name)
+}
+
+/* 🔴 `scenario_ids` 是**启用表**（勾选的 id；缺键 = 一条都没启用），
+   ⛔ 不是停用表 —— 与上面 `toggleTool` 的方向**正好相反**，别照抄那一份。
+   发送的是**整个表**（后端整表替换），因此这里必须基于当前值算出全量。
+   ⚠️ 与 `toggleKb` 同款：发的是**勾选顺序**（后端去重保序，不是 sorted），
+   顺序对用户有意义（它决定那段提示词里方案的先后）。
+   ⚠️ 上限判据与 `:disabled` 同源，防住键盘触发（同 `toggleKb` 那条）。
+   ⛔ **不在这里做"清掉 unknown_ids"**：本表是从 `scenarioIds` 重建的，
+   而那些 id 本来就不在里面 —— 顺手清理是**副作用**，别把它写成一个有意的动作。 */
+function toggleScen(id) {
+  if (!isScenOn(id) && atScenCap.value) return
+  const cur = app.agentCfg.scenarios.scenarioIds
+  const next = isScenOn(id) ? cur.filter(x => x !== id) : [...cur, id]
+  app.saveAgentConfig({ scenario_ids: next })
 }
 </script>

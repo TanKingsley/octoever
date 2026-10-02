@@ -458,6 +458,24 @@ async def get_agent_config(request: Request):
     # 🆕 两个预算：同款口径（`None` = 没配过 ⇒ 回吐平台默认值 + `_is_default` 布尔）。
     # ⚠️ **一次读出来**（`budgets` 一次库查询给两个值）—— 它们是一笔账，见 store 那处。
     iters, budget = _agent_cfg_store().budgets(tenant_id)
+    # 🆕 批 6「方案」：装配口径**与运行时共用一份** —— `build_tools` 正是
+    # `loop.py` 每轮调的那个（模块闸门 ∧ 空间停用表 ∧ 外部能力包装配）。
+    # 🔴 为什么不在这里自己拼一份"这个工具装没装"：那会造出**第二份判据**，
+    # 而它的失效形态是「界面说有、这一轮没挂」且**两边都没有红灯**
+    # （同 `mcp_ext/loader.py::BLOCKERS` 头注释记的那条，那边已经为此吃过一次亏）。
+    # ⚠️ 代价 = 这一次 GET 会做一遍工具装配（模块开关与外部清单各走 45s 进程内缓存）。
+    # 面板挂载时只调这一次，可接受；⛔ 别把它挪进每轮循环。
+    from ..agent.registry import ToolCtx
+    from ..agent.scenarios import catalog as scenario_catalog
+    from ..agent.tools import build_tools
+    from ..utils.tenant_features import get_features
+
+    feats = get_features(tenant_id)
+    scen = scenario_catalog(
+        _agent_cfg_store().scenarios_block(tenant_id),
+        [s.name for s in build_tools(tenant_id, ToolCtx(tenant_id=tenant_id))],
+        [k for k, on in feats.items() if on],
+    )
     return {
         "kb_ids": owned_kb_ids(tenant_id, raw),
         "kb_max": MAX_KB_IDS,
@@ -487,6 +505,14 @@ async def get_agent_config(request: Request):
         "max_iters_is_default": iters is None,
         "max_iters_min": MIN_AGENT_ITERS,
         "max_iters_max": MAX_AGENT_ITERS,
+        # 🆕 批 6「方案」目录。一次库读，两种呈现：
+        # `scenarios.scenario_ids` = 本空间**存着**的（白名单过滤后），
+        # `scenarios.items` = 注册表里**每一条**（含没启用的）+ 为什么用不了。
+        # 🔴 **缺键 = 一条都不启用**，⛔ 不回落任何平台默认 —— 这一处与上面那几个
+        # `_is_default` 的方向**正好相反**，不是笔误（理由逐字写在
+        # `agent/scenarios.py` 开头的第 3 条不变式里）。
+        # ⛔ 别在这里另给一个扁平的 `scenario_ids`：一个数据两个键，就会有人只更新一个。
+        "scenarios": scen,
     }
 
 
@@ -563,7 +589,7 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
 
     if all(getattr(req, f) is None
            for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns",
-                     "max_iters", "total_timeout_s")):
+                     "max_iters", "total_timeout_s", "scenario_ids")):
         # 🔴 空请求**报错而不是"什么也不做"**：`PUT` 一个什么都没带的 body 意味着
         # 调用方以为自己在保存，而实际上什么都没发生 —— 静默 200 会让这类
         # 前端 bug（漏传字段）表现得像"保存成功但没生效"。
@@ -573,7 +599,7 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
         raise HTTPException(
             status_code=400,
             detail="至少要带 disabled_tools、disabled_skills、kb_ids、context_turns、"
-                   "max_iters 或 total_timeout_s 之一")
+                   "max_iters、total_timeout_s 或 scenario_ids 之一")
 
     # ══ ① 先把**各组都验完**，再动库 ══════════════════════════════════════
     # 🔴 顺序是**有意的**，别把校验挪回各分支里：那样工具停用表会先落库，
@@ -585,6 +611,7 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
     turns: int | None = None
     iters: int | None = None
     budget: float | None = None
+    scenario_ids: list[str] | None = None
 
     if req.disabled_tools is not None:
         # 形状校验**复用超管那个写面的实现**（裸名、显式拒 `/`、去重 + 排序）。
@@ -644,6 +671,31 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
                 status_code=400,
                 detail=f"记忆轮数必须在 {MIN_CONTEXT_TURNS}~{MAX_CONTEXT_TURNS} 之间")
         turns = int(req.context_turns)
+
+    if req.scenario_ids is not None:
+        from ..agent.scenarios import MAX_SCENARIO_IDS, SCENARIOS
+
+        # pydantic 的 `max_length` 已经在协议层拦过一次；这里是**第二道**，
+        # 防的是绕过协议层的调用方（内部直调 / 将来某个不走 pydantic 的入口）。
+        # ⚠️ 与 `kb_ids` / `context_turns` 那两条**逐字同源**（上限常量取自
+        # `agent/scenarios.py`）—— 三处（协议层 / 这里 / 前端勾选）同一条口径。
+        wanted = list(dict.fromkeys(
+            v.strip() for v in req.scenario_ids if isinstance(v, str) and v.strip()))
+        if len(wanted) > MAX_SCENARIO_IDS:
+            raise HTTPException(
+                status_code=400, detail=f"最多只能启用 {MAX_SCENARIO_IDS} 条「方案」")
+        # 🔴 **400 而不是静默过滤**：写侧与读侧的失效形态**必须不同**。
+        # 读侧（挂载）把注册表里没有的 id 丢掉是因为那份配置是**上一次**写的、
+        # 用户此刻没做错事；而写侧是他**现在**提交的 —— 悄悄丢掉一个，
+        # 他会以为勾上了，而界面上那个勾**不会**出现（因为它不在目录里），
+        # 于是现象是"我点了保存，勾没勾上，也不报错"。
+        # ⚠️ 与 `kb_ids` 的"不属于本空间"那条是同一族处置，措辞也照它。
+        unknown = [v for v in wanted if v not in SCENARIOS]
+        if unknown:
+            raise HTTPException(
+                status_code=400,
+                detail=f"平台没有这些「方案」：{'、'.join(unknown)}")
+        scenario_ids = wanted
 
     if req.max_iters is not None or req.total_timeout_s is not None:
         # pydantic 的 `ge/le` 已经在协议层拦过一次；这里是**第二道**，
@@ -739,6 +791,15 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
             raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
         out["context_turns"] = saved_turns
 
+    if scenario_ids is not None:
+        saved_scen = _agent_cfg_store().set_scenario_ids(tenant_id, scenario_ids)
+        if saved_scen is None:
+            raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
+        # ⚠️ 回吐**落库后的那份**（去过空白 / 去过重），与 `kb_ids` 同理。
+        # 🔴 **空表要照吐**（`out["scenario_ids"] = []`）—— 前端据此把勾全部清掉；
+        # 写成 `if saved_scen:` 的话"把方案全关掉"在界面上**什么都不会发生**。
+        out["scenario_ids"] = saved_scen
+
     if iters is not None or budget is not None:
         # 🔴 **两个键一次写**（`set_budgets` 一次读-改-写）—— 拆成两次 setter 的话，
         # 后写的那次会拿它读到的旧块覆盖刚写的那半，表现为"同时改两个只生效一个"。
@@ -780,6 +841,14 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
     if "total_timeout_s" in out:
         # ⚠️ `:g` 去掉 `300.0` 那个没意义的小数尾巴（审计是给人读的）。
         bits.append(f"整轮预算={out['total_timeout_s']:g}s")
+    if "scenario_ids" in out:
+        # 🔴 数的是**条数**，但**把 id 也写进去** —— 只记"启用方案 2 条"的话，
+        # 事后回看根本不知道是哪两条，而"平台发版删掉一条方案"这类事只能靠审计对出来。
+        # ⚠️ `0` 会走到这里（判的是键在不在，不是值真不真）：**"把方案全关掉"
+        # 是最该留痕的那个操作**，用 `if out.get(...)` 会把它漏掉 ——
+        # 与上面 `context_turns` 那条是同一个坑，⛔ 别"顺手简化"。
+        which = "、".join(out["scenario_ids"]) or "无"
+        bits.append(f"启用方案 {len(out['scenario_ids'])} 条（{which}）")
     audit(username, "修改智能调度配置",
           f"空间={tenant_id} {'、'.join(bits) or '无变化'}",
           request.client.host if request.client else "")

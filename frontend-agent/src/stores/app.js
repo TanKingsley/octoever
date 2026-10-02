@@ -112,6 +112,14 @@ export const useAppStore = defineStore('app', () => {
                          totalTimeoutSMin: 30, totalTimeoutSMax: 1200,
                          maxIters: 0, maxItersDefault: true,
                          maxItersMin: 1, maxItersMax: 30,
+                         // 🆕 批 6「方案」（分组 7）。**目录整体**来自后端，前端只搬。
+                         // 🔴 初值必须是**空目录而不是 `null`**：面板那一组的门是
+                         // `app.agentCfg.loaded`（与其余六组同一道），不是"目录在不在" ——
+                         // 用 `null` 会让"还没读到"与"读到了但一条方案都没有"长得一样，
+                         // 而那正是本仓反复记的那条（「为空必须给原因」）。
+                         // `scenarioIds` = 本空间**存着**的（白名单过滤后）；
+                         // `items` = 注册表里**每一条**（含没启用的）+ 为什么用不了。
+                         scenarios: { scenarioIds: [], unknownIds: [], maxIds: 3, items: [] },
                          loaded: false })
   const kbList = ref([])
   const kbLoaded = ref(false)
@@ -379,6 +387,36 @@ export const useAppStore = defineStore('app', () => {
         maxItersDefault: d.max_iters_is_default !== false,
         maxItersMin: typeof d.max_iters_min === 'number' ? d.max_iters_min : agentCfg.value.maxItersMin,
         maxItersMax: typeof d.max_iters_max === 'number' ? d.max_iters_max : agentCfg.value.maxItersMax,
+        // 🆕 方案目录（分组 7）。🔴 **整体替换**，与上面 `disabledSkills` 同一条纪律：
+        // `agentCfg.value` 是整体替换 ⇒ 漏这一行的话，保存失败回滚会把 `scenarios`
+        // 写成上一份的旧目录（或初值空目录），表现是"回滚之后勾选全部消失"。
+        // ⚠️ 后端**只在读失败时不回这个键** ⇒ 这里必须回落 `agentCfg.value.scenarios`
+        // （上一次读到的值），⛔ 不回落字面量。
+        //
+        // 🔴🔴 **四个顶层键必须在这里翻译成驼峰，⛔ 不能把 `d.scenarios` 整个透传。**
+        // 后端 `agent/scenarios.py::catalog` 给的是**蛇形**（`scenario_ids` /
+        // `unknown_ids` / `max_ids`），而组件读的是**驼峰**（与 `kb_ids` → `kbIds`
+        // 同一条口径）—— 透传的后果不是"某一格显示不对"，是**整块左栏一个字都不渲染**：
+        // `scenOnCount` 这个 computed 里 `.scenarioIds.length` 撞 undefined 抛出去，
+        // Vue 把**整个 `AgentConfigPanel` 的渲染**判失败 ⇒ 用户看到的是**左栏空白**，
+        // 而 build / 12 份结构检查 / 全部变异**一条都不会红**（它们不执行渲染）。
+        // 📌 这不是推理出来的，是 2026-10-02 线上真发生的一次（我用真实载荷跑 SSR 复现，
+        //    报错逐字：`TypeError: Cannot read properties of undefined (reading 'length')`）。
+        // ⚠️ 与 `extCatalog` 那条"逐字透传、外层不翻译"**刻意不同**：那个目录是**整块**塞给
+        // 组件的（行内字段本来就是蛇形、组件自己按蛇形读），这个的**顶层键**是组件直接点的。
+        // 🔴 加字段时**两边一起加**：`catalog()` 的返回、这里、以及组件里读的那个名字。
+        scenarios: (d.scenarios && typeof d.scenarios === 'object')
+          ? {
+            scenarioIds: d.scenarios.scenario_ids || [],
+            unknownIds: d.scenarios.unknown_ids || [],
+            // ⚠️ 上限**由后端下发**（同 `kbMax`）：写死的话后端改上限时界面会继续夹在旧值上。
+            maxIds: typeof d.scenarios.max_ids === 'number'
+              ? d.scenarios.max_ids : agentCfg.value.scenarios.maxIds,
+            // `items` 整块透传：里面 `blocked_by` / `tools[].available` 这些**行内**字段
+            // 本来就是蛇形，组件按蛇形读（与 `extCatalog` 的行同款）。
+            items: d.scenarios.items || [],
+          }
+          : agentCfg.value.scenarios,
         loaded: true,
       }
     } catch (e) {
@@ -498,6 +536,22 @@ export const useAppStore = defineStore('app', () => {
     if (patch.total_timeout_s !== undefined) {
       agentCfg.value.totalTimeoutS = patch.total_timeout_s
       agentCfg.value.totalTimeoutSDefault = false
+    }
+    // 🆕 启用的方案 id（分组 7）。判 `!== undefined`（同上面那几条），乐观写本地。
+    // 🔴🔴 **这一行不能省，而且方向是致命的**：服务端把 `scenario_ids`
+    // **不在 body 里** 读作"这次不动它"，但**在 body 里** 就是**整表替换**。
+    // ⇒ 误发 `[]`（例如某个调用点忘了带守卫）会**静默关掉本空间全部方案**
+    // —— 保存 200、灯是绿的、界面上勾一个个消失，而**没有任何红灯**。
+    // 这与 `disabled_skills` 那条是同一个坑的两个方向（那边误发 `[]` = 全部恢复）。
+    // ⚠️ **整对象换新**（`{ ...old, scenarioIds }`）而不是改嵌套字段：`agentCfg.value`
+    // 是整体替换的语义，就地改嵌套字段会让"这份目录是回滚基线吗"变得没法一眼看出来。
+    // ⚠️ 这里**只改 `scenarioIds`**，⛔ 不动 `items` 里那个 `enabled`
+    // （它是后端快照；面板渲染勾选读的是**这里**的乐观值 —— 同外部能力包那组的纪律）。
+    if (patch.scenario_ids !== undefined) {
+      agentCfg.value.scenarios = {
+        ...(agentCfg.value.scenarios || {}),
+        scenarioIds: patch.scenario_ids,
+      }
     }
     // ⚠️ `_pending` 的**累积合并**是必须的：800ms 内先点内部能力包再点外部能力包，
     // 两次调用带的是**不同的键** —— 只留最后一次的话，前一个键的修改**静默丢失**。

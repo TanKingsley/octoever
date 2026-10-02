@@ -123,6 +123,15 @@ class AgentConfigRequest(BaseModel):
         # `agent_config_store.budget_mismatch`，不自洽 ⇒ 400。
         description="一轮对话的服务端总预算（秒，30~1200）。不传 = 这次不动它。"
                     "必须撑得下 `max_iters` 轮（每轮最坏约 25s），否则整个请求 400。")
+    scenario_ids: list[str] | None = Field(
+        default=None, max_length=3,
+        # 🔴 上限是**与 store / `agent/scenarios.py` 同源的第二道**（权威在
+        # `agent/scenarios.py::MAX_SCENARIO_IDS`）。它是**成本闸 + 指令互撞闸**：
+        # 每条方案的指令每轮模型调用都要带一次，而两条方案对同一件事给出不同规矩时，
+        # 模型按 system 里靠后的那条办 —— 用户看到的是"它一会儿这样一会儿那样"。
+        description="要启用的「方案」id（最多 3 条）。不传 = 这次不动它（**不是**清空）；"
+                    "传空表 = **把全部方案关掉**。"
+                    "因为 `[]` 与「不传」是两件事：前者是明确要求，后者只是这次没提到它。")
     mcp_ext_baseline: dict | None = Field(
         default=None,
         description="**内容 CAS**：本面板上次读到的两张停用表（照 `GET /agent/config` 的 "

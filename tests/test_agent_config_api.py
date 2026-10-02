@@ -60,11 +60,16 @@ MUTATIONS = [
     #    （六元组），四元组那版在源码里**一次都不出现了**。变异**意图未变**
     #    （把 `disabled_skills` 从守卫里摘掉 ⇒ 只带它的请求落到 400），只跟住源码。
     #    这正是"锚会烂"的第二次实证（上一次见 C3 那条注）。
+    # ⚠️ 2026-10-02（批 6「方案」）：锚**第三次**跟住源码 —— 守卫的元组又多了一个
+    #    字段名（七元组）。变异**意图未变**（把 `disabled_skills` 从守卫里摘掉
+    #    ⇒ 只带它的请求落到 400），只跟住源码。三次都是同一件事：**这条锚钉的是
+    #    "元组里有没有这个名字"，而元组每加一个字段就得跟一次**。
+    #    ⛔ 别改成"匹配元组的一部分"来省事 —— 那会让它再也测不出"名字被摘掉"。
     ('C4 空请求守卫漏掉 disabled_skills（只带它就 400）',
      '           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns",\n'
-     '                     "max_iters", "total_timeout_s")):',
+     '                     "max_iters", "total_timeout_s", "scenario_ids")):',
      '           for f in ("disabled_tools", "kb_ids", "context_turns",\n'
-     '                     "max_iters", "total_timeout_s")):'),
+     '                     "max_iters", "total_timeout_s", "scenario_ids")):'),
     ('C5 不校验键形状（废键静默入库）',
      '        skill_keys = _parse_disabled_skills(req.disabled_skills)',
      '        skill_keys = sorted(set(req.disabled_skills))'),
@@ -113,7 +118,7 @@ MUTATIONS = [
      '            raise HTTPException(status_code=400, detail=mismatch)'),
     ('B5 空请求守卫漏掉两个新字段名（只带它 ⇒ 400，整个新组不可用）',
      '           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns",\n'
-     '                     "max_iters", "total_timeout_s")):',
+     '                     "max_iters", "total_timeout_s", "scenario_ids")):',
      '           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns")):'),
     ('B6 两个预算根本没落库（回吐看起来一切正常）',
      '        pair = _agent_cfg_store().set_budgets(\n'

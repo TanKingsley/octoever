@@ -70,6 +70,7 @@ from .events import (STAGE_LLM_DELTA, STAGE_ROUND_END, STAGE_ROUND_START,
 # 在 `run_agent` 里出现一次就会被误读成某个局部变量。
 from . import task_store
 from .registry import ToolCtx, ToolSpec
+from .scenarios import mount_block
 from .task_store import DECISION_APPROVED, DECISION_REJECTED
 from .tools import (TOOL_REGISTRY, TOOL_TIMEOUT_SETTING, WRITE_OPS, build_tools,
                     empty_toolset_reason)
@@ -510,6 +511,36 @@ def _tool_catalog(specs: list[ToolSpec]) -> str:
             "说成本平台数据的结论。"
         )
     return "\n".join(lines)
+
+
+def _scenario_block(tenant_id: str, tool_names: list[str]) -> str:
+    """拼「本空间启用的方案」那一段；**一条都没启用时返回空串**。
+
+    🔴 返回空串是**契约**：没启用方案的空间，system content 必须与加这个功能之前
+    **逐字节一致**（否则等于给全平台每个空间悄悄改了提示词）。钉它的是
+    `tests/test_agent_scenarios.py` 那条"空配置 ⇒ 空串"。
+
+    ⚠️ **恢复路径不经过这里** —— 挂载点只在 `run_agent` 的 `else:`（非恢复）分支里，
+    恢复时 `messages` **整份来自快照**（见那段注释）。⇒ 改开关**不影响在途任务**。
+    副作用：关掉一条方案之后，在途任务恢复出来的那几轮里它**还在**。
+    这是**有意**的（在途任务不该因为管理员刚点了勾就换一套规矩），⛔ 别当 bug 去"修"。
+
+    ⚠️ **fail-open**：读配置 / 读模块开关的任何异常都当"没启用"⇒ 空串。
+    读不到方案**不该**让整轮问答起不来 —— 与 `_effective_budget` 同一条纪律。
+    🔴 但方向与它**相反**：那边读不到是**回落平台默认**（照跑），
+    这边读不到是**不注入**（退回今天的样子）。理由：注入的是**指令文本**，
+    猜错方向 = 给模型一套没人批准的规矩。见 `agent/scenarios.py` 第 3 条不变式。
+    """
+    try:
+        from ..utils.agent_config_store import get_agent_config_store
+        from ..utils.tenant_features import get_features
+
+        block = get_agent_config_store().scenarios_block(tenant_id)
+        feats = get_features(tenant_id)
+        return mount_block(block, tool_names, [k for k, on in feats.items() if on])
+    except Exception:
+        logger.warning("拼「方案」段落失败，按一条都没启用处理", exc_info=True)
+        return ""
 
 
 async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
@@ -1690,8 +1721,15 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 别再照抄（它此前为真，是因为当时只有 `_tool_catalog` 这一个追加项）。
         # ⚠️ **恢复路径不经过这里**（`messages` 来自快照）：加这句话之前落的快照里
         # 没有它 ⇒ 那些轮仍可能没有正文。改不了，如实记着即可。
+        # ⚠️ 同一句话对 🆕「方案」段落**也成立**，而且它还有一层后果：
+        # 改方案的开关**不影响在途任务**（恢复时用的还是暂停那一刻的 system）。
+        # 这是有意的 —— 理由与副作用写在 `_scenario_block` 的 docstring 里。
+        # 🔴 顺序：目录 → 方案 → 行为指示。方案排在目录**之后**：它引用的是
+        # 目录里那批工具，先给出"有什么"再给"这一类活儿怎么做"才读得通；
+        # `_ROUND_NARRATION` 恒在最后（它是全篇的行为约束，压在最后最像"总则"）。
         messages = [SystemMessage(content=(_agent_sys_prompt(ctx.tenant_id)
                                            + _tool_catalog(specs)
+                                           + _scenario_block(ctx.tenant_id, tool_names)
                                            + _ROUND_NARRATION))]
         start_iter = 0
     # 多轮上下文：`Human(问句) / AI(最终答案)` 交替，前有 `_HISTORY_FRAME` 定调。

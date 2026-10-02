@@ -168,6 +168,14 @@ MIN_SECONDS_PER_ITER = 25.0
 _MAX_ITERS_SUBKEY = "max_iters"
 _TOTAL_TIMEOUT_SUBKEY = "total_timeout_s"
 
+#: 已启用「方案」的内层键名。
+#:
+#: 🔴 它是**白名单**：键不在 / 值是空表 = **一条都不启用**。
+#: ⛔ 别改成停用表（"默认全开、逐个关"）—— 方案注入的是**指令文本**，
+#: 那等于"平台一发版就静默改变所有空间的模型行为"。理由逐字写在
+#: `agent/scenarios.py` 开头的第 3 条不变式里。
+_SCENARIO_IDS_SUBKEY = "scenario_ids"
+
 
 def _merge_block(cfg: dict, patch: dict) -> None:
     """把 `patch` 合并进内层 `agent_config` 块 —— **其余子键原封不动**。
@@ -291,6 +299,68 @@ class AgentConfigStore(TenantConfigStoreMixin):
                 return None
             cfg = self._get_config(session, tenant_id)
             _merge_block(cfg, {_CONTEXT_TURNS_SUBKEY: value})
+            self._save_config(session, row, cfg)
+            return value
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    # ── 「方案」（工作台「方案」分组） ────────────────────────
+    def scenarios_block(self, tenant_id: str) -> dict:
+        """取本空间 `agent_config` 的**内层块**（原始 dict），给「方案」的三个纯函数用。
+
+        🔴 为什么**回整块**而不是回一个 `list[str]`：读面有两个消费者，而它们需要
+        的东西不一样 —— 装配路径只要"启用了哪些"（`scenarios.enabled_ids` 会做白名单），
+        管理面还要知道"库里存着哪些**注册表里已经没有**的 id"（`catalog` 的
+        `unknown_ids`，不回吐的话界面会出现"勾了 3 条只显示 2 条且清不掉"）。
+        回一个已经过滤过的列表等于把后者**永久丢掉**。
+
+        ⚠️ **读面 fail-open**：任何异常（缺列 / 库抖动 / 租户不存在）都回 `{}`
+        ⇒ `enabled_ids({})` = `[]` ⇒ **一条都不挂载**。
+        ⚠️ 这条与"缺键=开"的那些**方向相反**，不是笔误：这里读不到的最坏后果是
+        "少注一段指令"（功能退回到今天的样子），而不是"给模型一套没人批准的规矩"。
+        """
+        try:
+            session = get_meta_session()
+            try:
+                cfg = self._get_config(session, tenant_id) or {}
+            finally:
+                session.close()
+            block = cfg.get(_CONFIG_KEY)
+            return block if isinstance(block, dict) else {}
+        except Exception:
+            logger.warning("读取空间「方案」配置失败，按「一条都没启用」处理", exc_info=True)
+            return {}
+
+    @_config_locked
+    def set_scenario_ids(self, tenant_id: str, ids: list[str]) -> list[str] | None:
+        """写已启用的方案 id（子键级合并，见 `_merge_block`）；租户不存在 ⇒ `None`。
+
+        ⚠️ 范围/存在性校验**不在这里**（调用方 `PUT /agent/config` 必须做）——
+        与 `set_kb_ids` / `set_context_turns` 同一条分工。本函数**只落盘**，
+        归一也只归**形状**（去空白 / 去重 / 丢非字符串），⛔ 不查注册表：
+        注册表在 `agent/scenarios.py`，从 `utils` 反向 import `agent` 会把
+        「配置存储」和「运行时」搅在一起（且那个 import 只能是惰性的，更难看）。
+
+        🔴 **空表要真的写进去**（⛔ 不是"没传就不动"）：`[]` 的意思是
+        **"把全部方案关掉"**，与"这次没提到它"是两件事 ——
+        同 `context_turns` 里 `0` 与"不传"那条注释。调用方只在
+        `req.scenario_ids is not None` 时进来，所以这里收到的 `[]` 一定是**明确要求**。
+        """
+        value = list(dict.fromkeys(
+            v.strip() for v in ids
+            if not isinstance(v, bool) and isinstance(v, str) and v.strip()))
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            _merge_block(cfg, {_SCENARIO_IDS_SUBKEY: value})
             self._save_config(session, row, cfg)
             return value
         except Exception:

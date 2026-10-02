@@ -143,8 +143,12 @@ let SFC_SRC = ''
   //    2026-09-26），组数 6→5 是**合法权益变更**，不是回归。
   // ⚠️ 2026-10-02：5 → **6**。新增「预算」组（平台化路线图 阶段 1 · 批 1：两个预算
   //    `agent_max_iters` / `agent_total_timeout` 上前端可配）。同样是**合法权益变更**。
-  //    🔴 改这个数**必须重跑本文件的变异 M2/M3**（两者都直接钉这条断言）。
-  assert(grps.length === 6, `① cfg-grp 组数 = 6（实际 ${grps.length}：${grps.join(' / ')}）`)
+  // ⚠️ 2026-10-02（同日 · 批 6）：6 → **7**。新增「方案」组（平台化路线图 §3「批 5」，
+  //    显示名「方案」/ 代码 `scenario`）。🔴 **改这个数必须同时改三处**：
+  //    本行、下面 `FOLDED` 表、以及变异 M2 的**期望串**（`["cfg-grp 组数 = 7"]`）——
+  //    只改前两处的话 M2 会**继续绿**（它按期望串判"有没有红"），而那正是本仓记过的
+  //    「锚会烂」：源码一动、锚失效，装置眼里的"没红"与"这条用例是空的"长得一样。
+  assert(grps.length === 7, `① cfg-grp 组数 = 7（实际 ${grps.length}：${grps.join(' / ')}）`)
   const iExt = grps.findIndex(g => g.includes('外部能力包'))
   const iSkill = grps.findIndex(g => g.startsWith('内部能力包'))
   assert(iExt >= 0, `① 有「外部能力包」组（实际：${grps.join(' / ')}）`)
@@ -209,7 +213,11 @@ let SFC_SRC = ''
   //    证明这条判据不是只在某一组上有效（⚠️「记忆设置」没有专属变异，由同一条判据覆盖）。
   // ⚠️ 组名缺失（改名 / 整组被删）也计入"还开着"—— 取不到 = 这条判据对它失效，
   //    而那正是要拦住的状态，⛔ 别把 `!d` 当成"跳过"。
-  const FOLDED = ['提示词', '内部能力包', '记忆设置', '预算']
+  // 🆕 2026-10-02（批 6）：`'方案'` 进表 —— 它也是"挑一次、长期不动"的那一类。
+  // 🔴 新组进 `FOLDED` 的**必要条件**是同时给它配一条专属变异（下面 M2i），
+  //    理由与 M2d/M2h 那两段逐字相同：「写成一张表」最容易坏的形态是
+  //    "表里只生效了前几组"，那时既有变异照样红，而**新那一组静默不设防**。
+  const FOLDED = ['提示词', '内部能力包', '记忆设置', '预算', '方案']
   const stillOpen = FOLDED.filter(nm => {
     const d = detailsBySummary(ast, nm)
     return !d || (d.props || []).some(p => p.type === 6 && p.name === 'open')
@@ -349,6 +357,37 @@ let SFC_SRC = ''
   assert(!KEYS.includes('egress_unset'),
     '④b 🔴 码表里**不该再有** `egress_unset` —— 后端已不再产出它'
     + '（口径不再是准入条件），这一格今天永远不会被命中，只会让"与 BLOCKERS 一一对应"变成假话')
+
+  // ══ ④c 「方案」组（2026-10-02 · 批 6）════════════════════════════════════════
+  // 🔴🔴 本组钉的是**一个方向**：`scenario_ids` 是**启用表**（勾上才进去），
+  //    ⛔ 不是「内部能力包」那种**停用表**（列进去=关掉）。两者在同一个面板里挨着，
+  //    照抄上一组的写法就会写反，而**写反的表现是"勾一个，别的全消失"** ——
+  //    界面上没有任何报错，保存还是 200（发出去的 `scenario_ids` 只有一项、
+  //    后端照单全收），刷新之后**本空间其他方案全部静默关闭**。
+  //    ⇒ 这条断言的价值全在"反面"，所以下面三条里有一条是**负**断言。
+  const isScen = fnByName(ast, 'isScenOn')
+  assert(!!isScen, '④c 有 isScenOn 函数')
+  if (isScen) {
+    const b = srcOf(isScen)
+    // 读**本地乐观值**（勾了立刻变），⛔ 不是目录快照 `s.enabled`（读了会"点一下弹回原状"）
+    assert(/scenarioIds/.test(b),
+      `④c 🔴 isScenOn 读 agentCfg.scenarios.scenarioIds（实际：${b}）`)
+    assert(!/\.enabled\b/.test(b),
+      '④c 🔴 isScenOn **不**读目录快照 s.enabled（读了会"点了弹回原状"）')
+  }
+  const tgS = fnByName(ast, 'toggleScen')
+  assert(!!tgS, '④c 有 toggleScen 函数')
+  if (tgS) {
+    const b = srcOf(tgS)
+    assert(/scenario_ids/.test(b), `④c toggleScen 发的是 scenario_ids（实际：${b}）`)
+    // 🔴 **反面**：⛔ 不许发 `disabled_scenarios` / `disabled_skills` 之类的停用表键 ——
+    //    方向反了就是"勾一个、其余全没了"（见上面那段）。
+    assert(!/disabled_scen/.test(b),
+      '④c 🔴 toggleScen 发的**不是**停用表（⛔ 别照抄 toggleTool）')
+    // 发的是**整表**（基于当前值算出全量），⛔ 不是增量
+    assert(/\.\.\.cur|cur\.filter/.test(b),
+      `④c 🔴 发全量（基于当前 scenarioIds 算），不是增量（实际：${b}）`)
+  }
 }
 
 // ══ ⑤ store：三个新名字必须真的**被 return 出去** + 两处对象字面量带 disabledSkills ══
@@ -374,6 +413,10 @@ let SFC_SRC = ''
   if (init) {
     assert(/disabledSkills\s*:/.test(init[1]),
       `⑤ 🔴 agentCfg 初值里有 disabledSkills（漏了 ⇒ 回滚时 new Set(undefined) 当场抛）`)
+    // 🆕 批 6：初值必须是**空目录对象**，⛔ 不是 `null` —— 面板那一组的门是
+    // `agentCfg.loaded`，`null` 会让"还没读到"与"平台一条方案都没有"画成同一个空组。
+    assert(/scenarios\s*:\s*\{/.test(init[1]),
+      `⑤ 🔴 agentCfg 初值里有 scenarios（而且是**对象**不是 null/undefined）`)
   }
   // `loadAgentConfig` 里那次**整体替换**
   const body = fnByName(ast, 'loadAgentConfig')
@@ -382,6 +425,27 @@ let SFC_SRC = ''
     const b = src.slice(body.start, body.end)
     assert(/disabledSkills\s*:\s*d\.disabled_skills/.test(b),
       `⑤ 🔴 loadAgentConfig 里 disabledSkills 取自 d.disabled_skills（回滚的唯一来源）`)
+    // 🆕 批 6：同款 —— 整体替换漏了这个键，保存失败回滚会把目录写回上一份。
+    // 🔴 必须**取自 `d.scenarios`**（服务端真值），⛔ 不是原地保留现值：
+    // 那样"回滚"就变成了"什么都不做"，界面会继续显示一个服务端并不存在的配置。
+    assert(/scenarios\s*:\s*\(?\s*d\.scenarios/.test(b),
+      `⑤ 🔴 loadAgentConfig 里 scenarios 取自 d.scenarios（回滚的唯一来源）`)
+    /* 🔴🔴 **四个顶层键必须逐个翻译成驼峰** —— 2026-10-02 就是这么炸的：
+       上一版写的是 `scenarios: d.scenarios`（整块透传），而后端给的是蛇形
+       （`scenario_ids` / `unknown_ids` / `max_ids`），组件读的却是驼峰 ⇒
+       `scenOnCount` 里 `.scenarioIds.length` 撞 undefined 抛出去 ⇒
+       **整个 `AgentConfigPanel` 渲染失败 ⇒ 左栏整块空白**。
+       而当时 build、12 份结构检查、463 条变异**一条都没红**（它们都不执行渲染）。
+       ⇒ 这条断言的价值全在"透传也能过前一条"：`/scenarios\s*:\s*\(?\s*d\.scenarios/`
+       对**透传**与**正确翻译**是**同一个结果**，光有它挡不住这个 bug。
+       ⚠️ 与 `extCatalog` 那条"逐字透传、外层不翻译"**刻意不同**（见 `stores/app.js` 那段）。 */
+    const MAP = ['scenarioIds: d.scenarios.scenario_ids',
+                 'unknownIds: d.scenarios.unknown_ids']
+    const missingMap = MAP.filter(x => !b.includes(x))
+    assert(missingMap.length === 0 && /maxIds\s*:/.test(b) && /items\s*:\s*d\.scenarios\.items/.test(b),
+      `⑤ 🔴 🔴 scenarios 的顶层键在 loadAgentConfig 里**逐个翻译成驼峰**`
+      + `（整块透传 ⇒ 组件读到的全是 undefined ⇒ 左栏整块空白，而其它检查全绿）`
+      + `（缺：${missingMap.join(' / ') || '无'}）`)
   }
   // `saveAgentConfig`：那一行必须**在 `!== undefined` 分支内**
   const sv = fnByName(ast, 'saveAgentConfig')
@@ -401,6 +465,22 @@ let SFC_SRC = ''
     const svTxt = src.slice(sv.start, sv.end)
     assert(/\{\s*\.\.\.\(_pending \|\| \{\}\)\s*,\s*\.\.\.patch\s*\}/.test(svTxt),
       '⑤ 🔴 `_pending` 仍是**累积合并**（改成 `= patch` 会让先点的那个键静默丢失）')
+
+    // 🆕 批 6「方案」。🔴 与 `disabled_skills` 那条**同款但更狠**：
+    //    那一条误发 `[]` = 全部**恢复**（至少是往"多给"的方向错）；
+    //    这一条误发 `[]` = 全部**关掉**，而且是用户自己刚勾的那一个之外的**所有**方案
+    //    —— 方向朝"少给"，且**静默**（200、灯绿）。⇒ 守卫与负断言都得在。
+    let sGuarded = null, sBare = null
+    walkJs(sv, n => {
+      if (n.type !== 'IfStatement') return
+      const t = src.slice(n.start, n.end)
+      if (!/scenario_ids/.test(t)) return
+      if (/!==\s*undefined/.test(src.slice(n.test.start, n.test.end))) sGuarded = n
+      else sBare = n
+    })
+    assert(!!sGuarded,
+      '⑤ 🔴 🔴 scenario_ids 的写入在 `!== undefined` 守卫内（丢了 = 无条件发键 = 静默关掉全部方案）')
+    assert(!sBare, '⑤ 🔴 没有"无条件写 scenario_ids"的裸赋值')
   }
   // bootstrap 里的兜底播种必须**同时**受 `!loaded` 与目录非空的守卫
   const bs = /if \(!agentCfg\.value\.loaded && extCatalog\.value\)/.test(src)
@@ -423,7 +503,11 @@ let SFC_SRC = ''
     const js = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : ''
     for (const s of ['configurable_external', 'disabled_skills',
                      'space_disabled', 'pack_gone', 'pack_gone_unknown',
-                     '外部能力包']) {
+                     // 🆕 批 6「方案」：`scenario_ids` = 新写面的实发键名
+                     // （⛔ 不是 `scenarios` —— 那是读面的键，两者都在，但只有前者
+                     // 能证明"新那一组真的进了产物"没被 tree-shake 掉）。
+                     'scenario_ids', 'scenarios',
+                     '外部能力包', '方案']) {
       assert(js.includes(s), `⑥ 产物里含 ${s}`)
     }
     // dist 里**不该有**第二个 js 产物（内容哈希换名 ⇒ 旧的那份必须已被清掉）
@@ -457,9 +541,13 @@ const MUTATIONS = [
      "v-for=\"r in app.builtinCatalog\""],
   ], ["遍历 app.extCatalog"]],
 
-  ["M2 把新组整块删掉（组数变 4）", "src/components/AgentConfigPanel.vue", [
+  // ⚠️ 描述里那个数**跟着①一起漂**（5→4、6→5、7→**6**）：它只是给人看的说明，
+  //    真正判"红没红"的是下面那条期望串。🔴 两者**都得改** ——
+  //    只改期望串的话，描述会开始说谎（"组数变 4"而实际变 6），
+  //    而只改描述的话装置会判 M2 **没红**（期望串还是 `= 6`，现在压根不出现这句）。
+  ["M2 把新组整块删掉（组数变 6）", "src/components/AgentConfigPanel.vue", [
     ["      <!-- ══ 分组 2b · 外部能力包 ═════════════════════════════════════════\n           🔴 **不是**「内部能力包」组的一部分（B3：内置工具）—— 所以另起一组，\n           ⛔ 别往下一组（「内部能力包」）里塞。\n           🆕 **2026-09-29 位置变了，编号没变**：用户拍板「在对话中是否启用」该在这里选，\n           于是本组从第 3 位**上提到第 2 位**（提示词之后、内部能力包之前）。编号仍叫 2b ——\n           它是设计稿的历史编号，⛔ 别为对齐位置去改它（改了会撞下面那句\"不对应 PRD 编号\"）。\n           它也不是「可用能力 / 外部工具」那两屏的副本：那两屏是**平台侧**的建/编面（超管），\n           本组只做**本空间粒度的停用/恢复**（减法）。\n           🔴 **「可用能力」屏已回归只读**（2026-09-29 同一批）：那屏的开关已全部撤掉，\n           ⇒ **本组是空间级启停的唯一界面**，⛔ 别再把开关搬回那边。\n\n           🔴 **数据源是 `app.extCatalog`，⛔ 不是 `app.tools`，也不是 `app.builtinCatalog`。**\n           它与 `builtinCatalog` 同性质（恒定源、**含已停用与平台侧装不上的**）：\n           拿 `tools` 画的失效形态是「停用一个 ⇒ 那行消失 ⇒ **再也没有勾回来的入口**」。\n           ⇒ 后端的完整交代见 `mcp_ext/loader.py::configurable_external`。\n\n           🔴 **`null` / `[]` / 非空 三态**：`null` = 读不到（非 admin 或后端未下发）\n           ⇒ **整组不渲染**（连标题都不给，否则非 admin 会读到\"平台一个包都没有\"这句假话）。 -->\n      <details v-if=\"app.extCatalog\" class=\"cfg-grp\" open>\n        <summary>\n          外部能力包<span class=\"cfg-n\">{{ extOnCount }}/{{ extTotal }}</span>\n        </summary>\n        <div class=\"cfg-in\">\n          <!-- 「还没拉到」与「确实一个都没有」**必须分开说** —— 同上一组的纪律。 -->\n          <div v-if=\"!app.extCatalogLoaded\" class=\"cfg-none\">正在读取外部能力包清单…</div>\n          <div v-else-if=\"!app.extCatalog.length\" class=\"cfg-none\">\n            平台还没有接入任何外部能力包。\n          </div>\n\n          <!-- 🔴 勾选态读 **`agentCfg.disabledSkills`（本地乐观值）**，\n               ⛔ 不是 `r.space_disabled`（目录快照）—— 用后者点一下会**弹回原状**。\n               目录只负责\"有哪些、平台侧各自挡在哪一层\"，状态归 `agentCfg`。\n               🔴 判据「给不给勾选框」= 除 `space_disabled` 之外没有别的阻断，\n               **或者**这行现在就停用着（`isExtOff`）—— 后半句是必需的：\n               本空间停用一个平台侧也装不上的包时，**取消停用是唯一能清掉它的动作**，\n               不给框就等于那个键永远清不掉。 -->\n          <label v-for=\"r in app.extCatalog\" :key=\"r.key\" class=\"cfg-tool\"\n                 :class=\"{ off: isExtOff(r.key) }\" :title=\"r.key\">\n            <input v-if=\"canToggleExt(r)\" type=\"checkbox\" :checked=\"!isExtOff(r.key)\"\n                   @change=\"toggleExtSkill(r)\">\n            <span class=\"cfg-tool-nm\">{{ r.name || r.skill_id }}</span>\n            <!-- 🔴 装不上时**照实说挡在哪一层**，⛔ 不画一个\"点了没有任何作用的框\"\n                 （`agent/tools.py::space_toggleable` 点名要避免的那一族）。\n                 着色：照 `agent.css` 那条判据「这个标记指向的动作，用户做得到吗」\n                 —— 这几层**全是超管专属** ⇒ 一律 `.cfg-note`（灰、**不染色**），\n                 ⛔ 别用 `.cfg-miss`：那会让人去\"处理\"一件他处理不了的事。 -->\n            <span v-if=\"extBlockedOther(r).length\" class=\"cfg-note\">\n              装不上：{{ extBlockedText(r) }}\n            </span>\n            <code>{{ r.key }}</code>\n          </label>\n        </div>\n      </details>\n\n", ""],
-  ], ["cfg-grp 组数 = 6"]],
+  ], ["cfg-grp 组数 = 7"]],
 
   /* 🆕 2026-10-01：「内部能力包」组**默认收起**（用户：「然后默认折叠，这一块单独不要展开」）。
      ⚠️ 这条打的**不是**"组在不在"，是"那个 `open` 有没有长回来" —— 长回来了这一组就
@@ -490,6 +578,57 @@ const MUTATIONS = [
     ["      <details class=\"cfg-grp\">\n        <summary>\n          预算<span class=\"cfg-n\">",
      "      <details class=\"cfg-grp\" open>\n        <summary>\n          预算<span class=\"cfg-n\">"],
   ], ["③ 🔴 这几组默认**收起**"]],
+
+  /* 🆕 2026-10-02（批 6）：「方案」组也默认收起，且**要有自己的变异**——理由与 M2h 逐字相同
+     （第四组；表里已有五组，"只生效了前几组"是最像成功的那种坏法）。
+     ⚠️ 这里钉的锚是 `方案<span class="cfg-n">` **连着一整行**：它必须与模板逐字对得上，
+     组名写错一个字（例如把「方案」写成「方案 」）⇒ `detailsBySummary` 取不到 ⇒
+     `!d` 分支把它算成"还开着" ⇒ 这条判**红**，而那条断言的报错里会印出还开着的是哪几组。 */
+  ["M2i 给「方案」组把 `open` 加回来（默认折叠没了，第四组）", "src/components/AgentConfigPanel.vue", [
+    ["      <details class=\"cfg-grp\">\n        <summary>\n          方案<span class=\"cfg-n\">",
+     "      <details class=\"cfg-grp\" open>\n        <summary>\n          方案<span class=\"cfg-n\">"],
+  ], ["③ 🔴 这几组默认**收起**"]],
+
+  /* 🆕 2026-10-02（批 6）·「方案」组的两条**方向**变异 + 一条 store 变异。
+     🔴 三条守的是同一个东西的三个面：**`scenario_ids` 是启用表**（勾上才进去）。
+     写反的表现是"勾一个 ⟹ 其余全部静默关闭"（详见 ④c 那段注释），
+     而这三条分别打它的**发键名**、**勾选态来源**、**守卫**。 */
+  ["M2j 「方案」的 toggleScen 照抄 toggleTool 发了停用表键（方向写反）", "src/components/AgentConfigPanel.vue", [
+    ["  const cur = app.agentCfg.scenarios.scenarioIds\n"
+     + "  const next = isScenOn(id) ? cur.filter(x => x !== id) : [...cur, id]\n"
+     + "  app.saveAgentConfig({ scenario_ids: next })",
+     "  const off = new Set(app.agentCfg.scenarios.scenarioIds)\n"
+     + "  if (isScenOn(id)) off.delete(id)\n"
+     + "  else off.add(id)\n"
+     + "  app.saveAgentConfig({ disabled_scenarios: [...off].sort() })"],
+  ], ["toggleScen 发的是 scenario_ids"]],
+
+  ["M2k 「方案」的勾选态改读目录快照 s.enabled（点了弹回原状）", "src/components/AgentConfigPanel.vue", [
+    ["function isScenOn(id) { return app.agentCfg.scenarios.scenarioIds.includes(id) }",
+     "function isScenOn(id) { return (app.agentCfg.scenarios.items.find(x => x.id === id) || {}).enabled === true }"],
+  ], ["isScenOn 读 agentCfg.scenarios.scenarioIds"]],
+
+  /* 🔴 这条打的是 **store**（不是 `.vue`）：把 `!== undefined` 守卫整个拆掉。
+     后果比 `disabled_skills` 那条更狠 —— 那个误发 `[]` 是"全部恢复"，
+     这个是"全部关掉"（朝"少给"的方向错），而且**保存还是 200、灯还是绿的**。 */
+  ["M2l 拆掉 scenario_ids 的 `!== undefined` 守卫（无条件发键 = 静默关掉全部方案）", "src/stores/app.js", [
+    ["    if (patch.scenario_ids !== undefined) {\n"
+     + "      agentCfg.value.scenarios = {",
+     "    if (true) {\n"
+     + "      agentCfg.value.scenarios = {"],
+  ], ["scenario_ids 的写入在 `!== undefined` 守卫内"]],
+
+  /* 🔴🔴 这条**复刻线上真发生过的那次白屏**（2026-10-02）：`loadAgentConfig` 把后端那份
+     整块透传（键名蛇形），组件读驼峰 ⇒ `scenOnCount` 撞 undefined 抛出去 ⇒
+     **整个左栏一个元素都不渲染**，而当时 build / 12 份结构检查 / 463 条变异**全绿**。
+     这里写成"把蛇形读成驼峰"是同一件事的等价形态（组件读到的照样是 undefined）。
+     ⛔ 别把它改成"删掉 `|| []`"那种温和写法 —— 那不会红，等于把这条变异变成装饰。 */
+  ["M2m scenarios 的顶层键不翻译（整块透传的等价形态 ⟹ 左栏整块空白）", "src/stores/app.js", [
+    ["            scenarioIds: d.scenarios.scenario_ids || [],\n"
+     + "            unknownIds: d.scenarios.unknown_ids || [],",
+     "            scenarioIds: d.scenarios.scenarioIds || [],\n"
+     + "            unknownIds: d.scenarios.unknownIds || [],"],
+  ], ["scenarios 的顶层键在 loadAgentConfig 里**逐个翻译成驼峰"]],
 
   /* 🆕 2026-10-01：守 ③b —— 标题右侧那个图标**得真的带说明**。
      ⚠️ 把 `title` 换个名字（改成 `data-tip`）是**最像成功的一种失败**：图标在、
