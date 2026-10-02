@@ -278,6 +278,105 @@ async def test_轮级起止事件_成对且收在工具之前(env):
 
 
 # ═══════════════════════════════════════════════════════════
+#  1c. 每轮用量落库（批 3）—— `rounds` 行的另一半
+# ═══════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_每轮用量落库_与正文合并不互相抹掉(env, agent_cost_env):
+    """🔴 同一个 `iter` 上，**正文与用量必须在同一行里共存**。
+
+    两条写路各写一次：用量在**模型一返回**时写、正文在本轮**工具全部跑完**之后写。
+    用整行替换（`rounds[:] = [...]; append(...)`）的形态是「谁后写谁把对方抹掉」——
+    用户看到「有正文没耗时」或「有耗时没正文」，**两条都是正常路径，不会报错**。
+
+    `_ScriptedLLM.model_name` 与 `agent_cost_env` 里那个模型的 `identifier` 必须一致
+    （`price_of_call` 靠它挑出唯一一条；不一致 ⇒ 一条都算不出 ⇒ `cost` 键消失）。
+
+    变异：`_note_round` 改回整行替换 ⇒ `ms`/`cost` 被抹掉 ⇒ 红。
+    """
+    e, _ = env
+
+    async def _noop(_a, _c):
+        return "结果"
+
+    e.install(_ScriptedLLM([_say("先说一句再动手。") + _call("t1", {}, usage=_USAGE),
+                            _say("答", usage=_USAGE)]),
+              specs=[_spec("t1", _noop)])
+
+    out = await L.run_agent("先查再答", _ctx())
+
+    assert [r["iter"] for r in out["rounds"]] == [0], (
+        "只该有「要了工具的轮」那一条 —— 零工具的最终答案轮在 `trace` 里没有行，"
+        f"记了就是一行为并不进任何分组的孤儿：{out['rounds']}")
+    row = out["rounds"][0]
+    assert row["text"] == "先说一句再动手。", "正文那一半被用量那次写入抹掉了"
+    assert row["ms"] == 0 or isinstance(row["ms"], int), row
+    assert row["in"] == 1000 and row["out"] == 100, row
+    assert row["cost"] == pytest.approx(0.0011), "金额没算出来（或单价口径变了）"
+    assert row["cur"] == "CNY"
+    assert set(row) == {"iter", "text", "ms", "in", "out", "cost", "cur"}, (
+        f"`rounds` 行的键集合变了 —— 前端按它渲染，改形状要同改 restore() 与 done 两处：{row}")
+
+
+@pytest.mark.asyncio
+async def test_算不出金额时不给cost键(env):
+    """🔴 **算不出钱 ⇒ 不给 `cost` 键**，⛔ 不是 `cost: 0`。
+
+    未启用成本模型 / 包月计价 / 匹配不到唯一模型 —— 这些都是「不知道」。
+    渲染成「¥0.00」会把复盘时的第一个问题（"是免费还是压根没记账？"）堵死，
+    与 TracePanel「未知 ≠ 零」（`total_elapsed_ms <= 0`）是同一条口径。
+
+    变异：`if priced is not None:` 改成「`None` 就兜成 `(0.0, "")`」⇒ 本用例变红。
+    """
+    e, _ = env
+
+    async def _noop(_a, _c):
+        return "结果"
+
+    # ⚠️ 刻意**不**装 `agent_cost_env` —— 本租户一个启用的成本模型都没有。
+    e.install(_ScriptedLLM([_call("t1", {}, usage=_USAGE), _say("答")]),
+              specs=[_spec("t1", _noop)])
+
+    out = await L.run_agent("先查再答", _ctx())
+
+    row = out["rounds"][0]
+    assert "cost" not in row and "cur" not in row, (
+        f"算不出金额却给了键 —— 「不知道」被画成了「免费」：{row}")
+    assert row["in"] == 1000 and row["out"] == 100, "token 与金额是两件事，金额算不出不该连 token 一起丢"
+
+
+@pytest.mark.asyncio
+async def test_计价抛异常不拖垮这一轮(env, monkeypatch):
+    """🔴 `_round_usage` **绝不抛** —— 它跑在 `_stream_round` 那个 `try` 里。
+
+    抛出去的后果不是"少一个数"：那个 `except Exception` 会把它当成
+    **「模型调用失败」**（`unfinished` 被改写成失败文案），而模型**已经成功返回、
+    答案也已经推给用户了**。⇒ 一条关于成功调用的谎报，且这一轮的正文会被判成
+    `unfinished`。计价是旁路，旁路的故障不许改写主路的事实。
+
+    变异：`except Exception` 收窄成 `except ZeroDivisionError` ⇒ 本用例变红
+    （RuntimeError 冒到外面，`unfinished` 变成「模型调用失败：boom」）。
+    """
+    e, _ = env
+
+    async def _noop(_a, _c):
+        return "结果"
+
+    def _boom(*_a, **_kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(L, "price_of_call", _boom)
+    e.install(_ScriptedLLM([_call("t1", {}, usage=_USAGE), _say("答")]),
+              specs=[_spec("t1", _noop)])
+
+    out = await L.run_agent("先查再答", _ctx())
+
+    assert out["answer"] == "答", f"计价异常把这一轮的答案改写了：{out['answer']!r}"
+    assert out["unfinished"] == "", f"成功的调用被报成了失败：{out['unfinished']!r}"
+    assert out["rounds"][0]["ms"] >= 0, "计时是主路数据，不该被计价异常一起丢掉"
+
+
+# ═══════════════════════════════════════════════════════════
 #  1b. 思考（reasoning_content）—— 2026-09-24 新增
 # ═══════════════════════════════════════════════════════════
 
@@ -960,4 +1059,40 @@ MUTATIONS = [
      '                    _emit_round_end(emit, i, iters, t_round, ok=False)\n',
      '                    pass\n',
      'tests/test_agent_loop.py::test_model_failure_degrades_not_raises'),
+    # ── 批 3（每轮用量落库）────────────────────────────────────
+    # 🔴 三条各打**一条独立支路**：不记 / 记了被抹 / 记录把主路带崩。
+    #    ⛔ 别合成一条 ——「少一个数」「数被抹掉」「成功的调用被报成失败」
+    #    是三种不同的故障，最后一种最贵（用户看到的是一条假失败）。
+    ('U1 用量不再落库（`_note_round_usage` 那次调用消失）',
+     'src/octoever/agent/loop.py',
+     '                    if getattr(acc, "tool_calls", None):\n'
+     '                        _note_round_usage(rounds, i, _round_usage(\n'
+     '                            acc, ctx.tenant_id, int((time.perf_counter() - t_round) * 1000)))\n',
+     '                    pass\n',
+     'tests/test_agent_loop.py::test_每轮用量落库_与正文合并不互相抹掉'),
+    ('U2 正文写回整行替换（把同一行的用量抹掉）',
+     'src/octoever/agent/loop.py',
+     '    row = next((r for r in rounds if r.get("iter") == iter_no), None)\n'
+     '    if row is None:\n'
+     '        rounds.append({"iter": iter_no, "text": text})\n'
+     '    else:\n'
+     '        row["text"] = text\n',
+     '    rounds[:] = [r for r in rounds if r.get("iter") != iter_no]\n'
+     '    rounds.append({"iter": iter_no, "text": text})\n',
+     'tests/test_agent_loop.py::test_每轮用量落库_与正文合并不互相抹掉'),
+    ('U3 算不出金额时兜成 `0.0`（把「不知道」画成「免费」）',
+     'src/octoever/agent/loop.py',
+     '        if priced is not None:\n'
+     '            entry["cost"], entry["cur"] = round(priced[0], 6), priced[1]\n',
+     '        if priced is None:\n'
+     '            priced = (0.0, "")\n'
+     '        entry["cost"], entry["cur"] = round(priced[0], 6), priced[1]\n',
+     'tests/test_agent_loop.py::test_算不出金额时不给cost键'),
+    ('U4 计价异常不再被兜住（成功的轮被报成「模型调用失败」）',
+     'src/octoever/agent/loop.py',
+     '    except Exception as e:  # noqa: BLE001\n'
+     '        logger.warning(f"[agent] 本轮用量/计价采集失败（不影响本轮）: {e}")\n',
+     '    except ZeroDivisionError as e:  # noqa: BLE001\n'
+     '        logger.warning(f"[agent] 本轮用量/计价采集失败（不影响本轮）: {e}")\n',
+     'tests/test_agent_loop.py::test_计价抛异常不拖垮这一轮'),
 ]

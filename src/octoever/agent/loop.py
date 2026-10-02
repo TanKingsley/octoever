@@ -58,7 +58,8 @@ from langchain_core.messages import (
 )
 
 from ..config import settings
-from ..cost.store import RECORD_TYPE_AGENT, wrap_llm
+from ..cost.store import (RECORD_TYPE_AGENT, model_name_of_message, price_of_call,
+                          usage_of_message, wrap_llm)
 # 🔴 只引**包常量**：`mcp_ext/__init__.py` 不 import 任何子模块，
 # 所以这一行不会把 `loader`（httpx2 / crawl.security）拉进 `agent/loop.py` 的依赖链。
 from ..mcp_ext import PREFIX as _EXTERNAL_PREFIX
@@ -609,8 +610,67 @@ def _note_round(rounds: list[dict], iter_no: int, text: str) -> None:
     text = _brief_text(text, _ROUND_TEXT_MAX)
     if not text:
         return
-    rounds[:] = [r for r in rounds if r.get("iter") != iter_no]
-    rounds.append({"iter": iter_no, "text": text})
+    # 🔴 **合并、不整行替换**（批 3 起）：同一轮还会被 `_note_round_usage` 写一次
+    # （在模型一返回时、本函数在工具跑完之后）。替换的形态是「谁后写谁把对方抹掉」，
+    # 用户看到的是「有正文没耗时」或「有耗时没正文」—— 两条都是**正常路径**，
+    # 没有一个会报错。写侧红线：本列的**每一个写点**都只能按键合并。
+    row = next((r for r in rounds if r.get("iter") == iter_no), None)
+    if row is None:
+        rounds.append({"iter": iter_no, "text": text})
+    else:
+        row["text"] = text
+
+
+def _round_usage(acc, tenant_id: str, elapsed_ms: int) -> dict:
+    """把一轮模型调用的**耗时 + 用量 + 金额**收成一个能直接并进 `rounds` 行的 dict。
+
+    🔴 金额走 `cost.store.price_of_call` —— 与成本记账**同一份** `pricing_mode` 分支。
+    ⛔ 别在这里照抄一遍「token × 单价」：那会造出第二个计价实现，漂移形态是
+    「trace 里一个数、成本页另一个数」，**两边都不报错**，只有人对着两个屏幕看才露馅。
+
+    ⚠️ 算不出金额（未启用模型 / 包月模式 / 匹配不到唯一模型）⇒ **不给 `cost` 键**，
+    面板显示「—」。给 `0.0` 是撒谎：它把"不知道"画成了"免费"。
+
+    🔴 **绝不抛**：调用点在 `_stream_round` 的 `try` 里，抛出去会被当成
+    「模型调用失败」——而模型**已经成功返回、答案也已经推给用户了**。
+    那是一条关于成功调用的谎报，还会把这一轮的正文顺带判成 `unfinished`。
+    ⚠️ `cached` 判 `is not None` 而不是真假：`0` 是"一次没命中"、`None` 是"没这个数"，
+    与成本层那一列的 `int | None` 是同一条口径（三态，`NULL ≠ 0`）。
+    """
+    entry: dict = {"ms": int(elapsed_ms)}
+    try:
+        in_t, out_t, cached_t = usage_of_message(acc)
+        if in_t or out_t:
+            entry["in"], entry["out"] = in_t, out_t
+            if cached_t is not None:
+                entry["cached"] = cached_t
+        priced = price_of_call(tenant_id, model_name_of_message(acc), in_t, out_t,
+                               float(elapsed_ms))
+        if priced is not None:
+            entry["cost"], entry["cur"] = round(priced[0], 6), priced[1]
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[agent] 本轮用量/计价采集失败（不影响本轮）: {e}")
+    return entry
+
+
+def _note_round_usage(rounds: list[dict], iter_no: int, entry: dict) -> None:
+    """给第 `iter_no` 轮补上**模型耗时与用量**（🆕 阶段 2 批 3）。
+
+    🔴 与 `_note_round` 是**两条独立的写路**，别合并成一个：那个的调用点在
+    **本轮工具全部跑完之后**，而本函数在**模型一返回**——中间隔着整段工具执行。
+    更要紧的是 `_note_round` **空正文不记**（一轮只要了工具、一句话没说是很常见的
+    形状），而本函数**每一个要了工具的轮都必须记**：那些没说话的轮恰恰最需要看
+    「这一轮花了多少」。
+    ⚠️ 零工具的轮（最终答案轮）**两条路都不记** —— 它在 `trace` 里没有行，
+    面板按 `iter` 分组时无处安放（调用点那段注释里有完整理由）。
+
+    ⇒ 同一轮会经两条路各写一次，所以两处都只能**按键合并**（见 `_note_round` 那条红线）。
+    """
+    row = next((r for r in rounds if r.get("iter") == iter_no), None)
+    if row is None:
+        rounds.append({"iter": iter_no, **entry})
+    else:
+        row.update(entry)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -1226,7 +1286,8 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
      "iters":     N,       # 断点发生在第几轮（= 里面那个 `i + 1`）
      "question":  "...",   # 让 payload 自解释，排障时不依赖任务行还在不在
      "ctx":       {...},   # 🆕 当初那次提问的服务端口径（数据源 / 脱敏 / 行数上限 / as_of）
-     "rounds":    [...]}   # 🆕 每轮模型正文 `[{iter, text}]`（暂停前那几轮的说明）
+     "rounds":    [...]}   # 🆕 每轮 `[{iter, text, ms, in, out, cached, cost, cur}]`
+                           #    （暂停前那几轮：模型说的话 + 耗时 / 用量 / 金额）
     ```
 
     🔴 **存的是「最终字节」**：`steps[].out_final` 里放的是**已经 `_truncate` 且
@@ -1501,10 +1562,13 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         `{answer, agent_trace, tools_available, note, unfinished, iters, elapsed_ms,
         max_iters, total_timeout_ms, rounds, paused, pause_kind}`
 
-        🆕 `rounds` = 每个「要了工具的轮」里**模型自己说的话** `[{iter, text}]`，与
-        `agent_trace` 每行的 `iter` 同源 ⇒ 面板把两者按 `iter` 并成一栏，回答
-        「**为什么又开了一轮**」。🔴 落的是正文（`content`）**不是思考**
-        （`reasoning_content` 照旧不落库、照旧不做视图），且**绝不回灌**给模型（见返回处注释）。
+        🆕 `rounds` = 每一轮一行 `[{iter, text, ms, in, out, cached, cost, cur}]`，
+        与 `agent_trace` 每行的 `iter` 同源 ⇒ 面板把两者按 `iter` 并成一栏，回答
+        「**为什么又开了一轮**」与「**这一轮模型花了多久 / 多少 token / 多少钱**」。
+        🔴 落的是正文（`content`）**不是思考**（`reasoning_content` 照旧不落库、
+        照旧不做视图），且**绝不回灌**给模型（见返回处注释）。
+        ⚠️ 除 `iter` 外**每个键都可能缺席**（那一轮没说话 / 采集失败 / 算不出钱），
+        读侧按未知处理，⛔ 别拿 0 兜底（`models/agent.py` 的列注释列了逐键含义）。
 
     🔴 **本函数不写审计**（审计由端点写，因为要带上 API Key id / IP）——
     但它保证「一次 run_agent = 一次审计」是可做到的：`record=False` 让工具内部
@@ -1709,6 +1773,20 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                     acc = await _stream_round(llm, messages, _mk_delta_cb(i, emit, state))
                     _flush_delta(state, emit, i)
                     _emit_round_end(emit, i, iters, t_round, ok=True)
+                    # 🆕 批 3：这一轮的耗时/用量也**落库**（形状 A：并进 `rounds`）。
+                    # 🔴 上面那条 emit 是给**实时流**的，这里才是给**刷新之后**的 ——
+                    # 只做前者就是「实时有、刷新没有」，与 ChatView 那条红线同一个陷阱。
+                    # ⚠️ 计时取的是与 `_emit_round_end` **同一段**（只包模型调用）：
+                    # 两个数各测一次会差出几毫秒，而它们说的是同一件事。
+                    # 🔴 `if tool_calls` 是**口径**不是优化：零工具的轮（最终答案轮）
+                    # 在 `rounds` 里没有行 —— 面板是按 `trace` 的 `iter` 分组的，
+                    # 而那个轮一行 `trace` 都没有 ⇒ 记了就是一行为**并不进任何分组**的
+                    # 孤儿。⚠️ 代价：`sum(rounds[].cost)` **小于**任务总花销（差的正是
+                    # 答案那一轮，而它往往最贵）⇒ 要"这个任务花了多少"请看成本页，
+                    # ⛔ 别拿这里求和。
+                    if getattr(acc, "tool_calls", None):
+                        _note_round_usage(rounds, i, _round_usage(
+                            acc, ctx.tenant_id, int((time.perf_counter() - t_round) * 1000)))
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"[agent] 第 {iters} 轮模型调用失败: {e}")
                     unfinished = f"模型调用失败：{e}"

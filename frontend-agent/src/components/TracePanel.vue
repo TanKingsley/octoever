@@ -114,9 +114,13 @@
               <span class="tp-status" :class="t.cls">{{ t.statusText }}</span>
               <!-- 🔴 这里数的是**模型循环的迭代次数**，而卡片的「轮」和筛选的「轮次」
                    数的是**问答轮次**。同一个字两个意思、而且就挨在下面那排「第 N 轮」上方，
-                   读起来会像是重复了一遍。⇒ 改成「迭代 N 次」，把「轮」留给底下那层。 -->
+                   读起来会像是重复了一遍。⇒ 改成「迭代 N 次」，把「轮」留给底下那层。
+                   🔴 进行中的这一轮 `m.meta` 还是 `null`（`done` 帧才带它）⇒ 那时
+                   「迭代 **0** 次 · 0.00 s」是**编造**的：循环可能已经跑了 3 轮，
+                   只是这一屏还没收到汇总帧。未知 ≠ 零（`lib/duration.js` 同一条口径）
+                   ⇒ 整段显示 `—`，⛔ 不显示 0。 -->
               <span class="tp-sum-line">
-                迭代 {{ t.iters }} 次 · {{ secs(t.ms) }} · 工具 {{ t.rows.length }} 次
+                迭代 {{ t.hasMeta ? t.iters : '—' }} 次 · {{ t.hasMeta ? secs(t.ms) : '—' }} · 工具 {{ t.rows.length }} 次
               </span>
               <!-- 「定位」到中栏那条消息。🔴 传的是 `messages` 的**下标**（见 ChatView
                    的 `locateTurn`）：轮次 id 只有回放出来的轮次才有（`done` 帧不带它），
@@ -172,6 +176,23 @@
                 <span class="tp-status" :class="g.fails ? 'warn' : 'ok'">
                   {{ g.fails ? ('失败 ' + g.fails) : '成功' }}
                 </span>
+                <!-- 🆕 这一轮**模型自己**花的：耗时 · token · 金额（批 3，随 `rounds` 行落库）。
+                     🔴 三个数**各自可能缺席**（老数据没有这些键 / 采集失败 / 算不出钱），
+                     `build()` 已统一折成 `null`，由 `lib/usage.js` 显示 `—`；⛔ 别在这
+                     一层写 `|| 0` —— 那正是这次要修掉的那类谎报。
+                     🔴 **不含工具执行的时间**：工具耗时在下面每张卡自己的 `secs(r.ms)` 上，
+                     两者相加才是这一轮的墙钟。别把这段读成"这轮一共花了多久"。
+                     ⛔ 也别并进 `.tp-round-c`：那句数的是**调用次数**，单位不同。 -->
+                <span v-if="g.usage" class="tp-round-u">
+                  <span class="tp-round-u-t">模型 {{ secs(g.usage.ms) }}</span>
+                  <span class="tp-round-u-k">{{ toks(g.usage.in) }} → {{ toks(g.usage.out) }} tok</span>
+                  <!-- 🔴 判 `!== null` 不是判真值：`0` 是**合法金额**（本地模型真的免费），
+                       而 `null` 才是"算不出钱"（没启用成本模型 / 定价为 0 / 包月）。
+                       后者整个不渲染 —— 显示 `¥0.00` 会把"不知道"说成"不花钱"。 -->
+                  <span v-if="g.usage.cost !== null" class="tp-round-u-c">
+                    {{ money(g.usage.cost, g.usage.cur) }}
+                  </span>
+                </span>
               </summary>
               <!-- 🆕 这一轮模型**自己说的话**（落库的 `content`，截 200 字）——
                    它回答的是「为什么又开了一轮」，而下面每张卡只答得出"干了什么"。
@@ -226,6 +247,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { secs } from '../lib/duration.js'
+import { money, toks } from '../lib/usage.js'
 import { useAppStore } from '../stores/app.js'
 
 const props = defineProps({
@@ -324,7 +346,10 @@ function build(m, mi) {
     // `idx` = **这一轮里的第几段**（出现顺序，0 基）—— 只用来选左边条的颜色。
     // `text` = 🆕 这一轮模型自己说的话（下面按 `iter` 从 `meta.rounds` 里并进来）；
     // 先给空串，模板才能一律写 `v-if="g.text"`。
-    if (!g) { g = { key, iter: r.iter, items: [], fails: 0, idx: groups.length, text: '' }; groups.push(g) }
+    // `usage` = 🆕 这一轮**模型**的耗时/用量/金额（下面按 `iter` 从 `meta.rounds` 并进来）。
+    // 先给 `null`，模板才能一律写 `v-if="g.usage"`（⛔ 不给 `{}` 空壳：那会让模板
+    // 渲染出一排 `—`，看起来像"测了但没有"，而真相是"这一轮根本没这些数"）。
+    if (!g) { g = { key, iter: r.iter, items: [], fails: 0, idx: groups.length, text: '', usage: null }; groups.push(g) }
     g.items.push(r)
     // 失败数**数在分组上**（折叠面板收起时，summary 上那个"失败 N"是**唯一**
     // 还看得见的信号）。⛔ 别在模板里现算 `g.items.filter(...)` ——
@@ -348,7 +373,23 @@ function build(m, mi) {
   for (const e of ((m.meta && m.meta.rounds) || [])) {
     if (!e || typeof e !== 'object' || typeof e.iter !== 'number') continue
     const g = groups.find(x => x.key === String(e.iter))
-    if (g) g.text = e.text || ''
+    if (!g) continue
+    // 逐键合并（⛔ 不用 `Object.assign` 整行铺上去）：`text` 与用量是**两个可能各自
+    // 缺席**的部分 —— 老数据只有 `text`，采集失败的行只有 `text` 没有 token。
+    // 整行替换会把缺席的键写成 `undefined`，而 `undefined` 在模板里和"没这个键"
+    // 长得一样 ⇒ 看起来没事，实际把"这一轮有正文"也一并抹了。
+    if (typeof e.text === 'string') g.text = e.text
+    g.usage = {
+      // `ms` 缺 ⇒ `null`（`secs(null)` → `—`）；有则原样（`0` 是"测到 0"，照实说）
+      ms: (typeof e.ms === 'number') ? e.ms : null,
+      in: (typeof e.in === 'number') ? e.in : null,
+      out: (typeof e.out === 'number') ? e.out : null,
+      cached: (typeof e.cached === 'number') ? e.cached : null,
+      // 🔴 `cost` **缺键** = 算不出钱（后端刻意不落该键）⇒ `null`；
+      // `cost: 0` 是**真的免费** ⇒ 留 `0`。⛔ 别写 `e.cost || null`（会把 0 吞成 null）。
+      cost: (typeof e.cost === 'number') ? e.cost : null,
+      cur: (typeof e.cur === 'string') ? e.cur : '',
+    }
   }
 
   const byTool = new Map()
@@ -375,6 +416,10 @@ function build(m, mi) {
   return {
     // `messages` 里的下标 —— 「定位」靠它（见上面 `emit('locate')` 那段）。
     mi,
+    // 🔴 `done` 帧到达前 `m.meta` 是 `null`（进行中的轮次只有 `procs`）⇒ 下面两个
+    // 数**不是 0 而是未知**。模板靠 `hasMeta` 决定显示数字还是 `—`
+    // （`iters` / `ms` 本身仍是数字：导出要的是"当时有没有"，`hasMeta` 已经答了）。
+    hasMeta: !!(m.meta),
     iters: (m.meta && m.meta.iters) || 0,
     ms: (m.meta && m.meta.total_elapsed_ms) || 0,
     // 回放出来的轮次带服务端的行 id / 落库时间（`ChatView.restore` 保留了它们）

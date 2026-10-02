@@ -720,7 +720,10 @@ async def test_a_pause_keeps_the_partial_answer_and_the_same_return_shape(env, s
         # 说的那句「落库方会 KeyError」。
         "awaited", "tool_calls",
     }, "暂停的返回形状与正常返回不一致 —— 落库方会 KeyError"
-    assert out["rounds"] == [{"iter": 0, "text": "前半"}], (
+    # 🔴 批 3 起同一行还带 `ms/in/out/cached/cost`（用量那一半另有守门人）
+    # ⇒ 这里**投影**到正文那一半，只钉暂停路径有没有留下"它想干什么"。
+    assert [{k: r[k] for k in ("iter", "text")} for r in out["rounds"] if "text" in r] == [
+        {"iter": 0, "text": "前半"}], (
         "被暂停的那一轮没有留下「它想干什么」—— 而它恰是用户正盯着的那一轮")
     assert out["answer"] == "前半", "已经生成的部分答案被丢掉了"
     assert out["iters"] == 1, "暂停之后又多跑了一轮 —— 部分答案会被轮首清空"

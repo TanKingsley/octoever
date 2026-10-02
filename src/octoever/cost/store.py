@@ -1484,6 +1484,102 @@ def invalidate_models_cache(tenant_id: str | None = None):
             _models_cache.pop(tenant_id, None)
 
 
+# ═══════════════════════════════════════════════════════════
+#  计价核心 —— 「一次调用值多少钱」的唯一实现
+# ═══════════════════════════════════════════════════════════
+
+def _priced_hits(tenant_id: str, resp_model: str, input_tokens: int, output_tokens: int,
+                 duration_ms: float) -> list[tuple]:
+    """把一次调用按该租户**启用中的模型定价表**折算成若干条
+    `(模型标识, 模型对象, 金额, 币种)`；算不出的调用**不产出条目**。
+
+    🔴 产出是「若干条」不是一条：`resp_model` 为空（响应里没带回模型名）时，
+    既有语义是向**所有**启用模型各记一笔 —— ⛔ 别顺手改成"只记第一条"，
+    那是静默少记账（每条记录都真的落库了）。
+
+    🔴 单一真值：`_do_record` 与 `price_of_call` 都走这里。⛔ 别在别处再写一份
+    `pricing_mode` 分支 —— 漂移的形态是「成本页一个数、trace 里另一个数」，
+    **两边都不报错**，只在有人对着两个屏幕看的时候才暴露。
+
+    ⚠️ `record_extraction_cost` **刻意不走这里**：它的 `else` 分支把未知计价模式
+    当**按 token** 算，而这里 = 拒收 + `_warn_once`（`_do_record` 的口径）。
+    这条差异是既有的，本函数只把 `_do_record` 那份抽出来，**不顺手统一提取侧**
+    —— 统一它等于改动提取的计费行为。
+    """
+    out: list[tuple] = []
+    for identifier, model in _get_models_cached(tenant_id).items():
+        if not model.enabled:
+            continue
+        if resp_model and identifier != resp_model:
+            continue  # 只记录实际使用的模型，不向其他模型多记账
+        if model.pricing_mode == "token":
+            cost_val = (input_tokens / 1_000_000) * model.input_price + (output_tokens / 1_000_000) * model.output_price
+        elif model.pricing_mode == "token_media":
+            # ⚠️ 这里**不等价于 token** —— 图片计价（`image_count`/`image_price`）
+            # 目前全仓从不参与计算。补之前必须先定口径：OpenAI 系的图片 token
+            # **已含在 `prompt_tokens`** 里，再乘图片单价会**双算**。
+            cost_val = (input_tokens / 1_000_000) * model.input_price + (output_tokens / 1_000_000) * model.output_price
+        elif model.pricing_mode == "request":
+            cost_val = model.request_price
+        elif model.pricing_mode == "duration":
+            cost_val = (duration_ms / 1000) * model.duration_price
+        else:
+            # 未实现的计价模式（`periodic` 包月等）—— 以前是**静默** `continue`，
+            # 表现为「这个模型的调用一分钱都不产生记录」而无人察觉。改成每进程每模式
+            # 一条 WARN（不改计价行为，只是让缺口可见）。
+            _warn_once(
+                f"pricing:{model.pricing_mode}",
+                f"[成本] 计价模式 {model.pricing_mode!r} 未实现 ⇒ 模型 {identifier} 的"
+                f"调用**不会产生任何记录**（periodic 包月模式尚未定义如何摊到每次调用）",
+            )
+            continue
+        if cost_val <= 0:
+            continue
+        out.append((identifier, model, cost_val, model.currency))
+    return out
+
+
+def price_of_call(tenant_id: str, resp_model: str, input_tokens: int, output_tokens: int,
+                  duration_ms: float) -> tuple[float, str] | None:
+    """一次调用值多少钱 —— **展示用**（trace 每轮一行）。取不到 ⇒ `None`。
+
+    🔴 `None` 与 `0.0` 是**两件事**：未启用模型 / 计价模式未实现 / 定价为 0 /
+    匹配到多个模型（= 根本不知道用的是哪个）都返回 `None`，调用方渲染成「—」。
+    把"不知道"画成「¥0.00」会让复盘时的第一个问题（"是免费还是压根没记账？"）
+    变得无法回答 —— 与 TracePanel「未知 ≠ 零」是同一条口径。
+
+    ⚠️ 只认**恰好一条**：`_priced_hits` 在 `resp_model` 为空时会产出多条，
+    那是记账要的行为、不是展示能用的答案。
+    """
+    hits = _priced_hits(tenant_id, resp_model, input_tokens, output_tokens, duration_ms)
+    if len(hits) != 1:
+        return None
+    return hits[0][2], hits[0][3]
+
+
+def usage_of_message(msg) -> tuple[int, int, int | None]:
+    """从一条 **LangChain 消息**（或 `_Recordable`）取 `(输入, 输出, 缓存命中)`。
+
+    🔴 源的选择与 `_do_record` **逐字一致**：先看 `response_metadata["token_usage"]`
+    （OpenAI 兼容的原始响应），只有两键都为 0 才回落到顶层 `usage_metadata`
+    （`AIMessageChunk` 的流式形状）。⚠️ **回落时必须连缓存值一起换源** ——
+    `cached <= input` 这条子集关系只在**同一个** usage 对象上成立（见 `_cached_of`）。
+
+    给循环侧用：它要能回答「第 3 轮 8000 token」，而这条路径以前只喂记账。
+    """
+    meta = getattr(msg, "response_metadata", {}) or {}
+    in_t, out_t, cached_t = _usage_pair(meta.get("token_usage", {}) or {})
+    if in_t + out_t <= 0:
+        in_t, out_t, cached_t = _usage_pair(getattr(msg, "usage_metadata", None) or {})
+    return in_t, out_t, cached_t
+
+
+def model_name_of_message(msg) -> str:
+    """从响应里取模型标识（小写）。取不到 ⇒ `""`（= 计价时向所有启用模型记账）。"""
+    meta = getattr(msg, "response_metadata", {}) or {}
+    return (meta.get("model_name", "") or "").strip().lower()
+
+
 async def record_extraction_cost(response, label: str = "extraction", username: str = "",
                                  tenant_id: str = "default",
                                  record_type: str = RECORD_TYPE_EXTRACTION):
@@ -1563,72 +1659,35 @@ async def _do_record(response, label: str, username: str = "", tenant_id: str = 
         t0 = getattr(response, "_cost_t0", None) or time.time()
         duration_ms = (time.time() - t0) * 1000
 
-        meta = getattr(response, "response_metadata", {}) or {}
-        usage = meta.get("token_usage", {}) or {}
-        input_t = usage.get("input_tokens") or usage.get("prompt_tokens", 0)
-        output_t = usage.get("output_tokens") or usage.get("completion_tokens", 0)
-        # 缓存命中数**与 input_t 同源取**（见 `_cached_of`）—— 非同源可能产出 cached > input
-        cached_t = _cached_of(usage)
-        # v0.112 兼容读取：LangChain 的 `AIMessage` / `AIMessageChunk` 把用量放在**顶层**
-        # `usage_metadata`，而 OpenAI 兼容的原始响应放在 `response_metadata["token_usage"]`。
-        # 智能调度的**流式**轮只有前者可用（见 record_llm_usage 的调用方 agent/loop.py）。
-        # 🔴 仅在上面两个键都为 0 时才回落 ⇒ **既有路径的结果一字不变**。
+        # 🔴 取用量与模型名的两处口径已收进 `usage_of_message` / `model_name_of_message`
+        # —— 循环侧（`agent/loop.py` 批 3）要读同一对值，⛔ 别在这里再展开一份。
+        input_t, output_t, cached_t = usage_of_message(response)
         if input_t + output_t <= 0:
-            _um = getattr(response, "usage_metadata", None) or {}
-            input_t = int(_um.get("input_tokens", 0) or 0)
-            output_t = int(_um.get("output_tokens", 0) or 0)
-            # 🔴 换了源就必须**跟着换**缓存值（同上：同源是 `cached <= input` 的全部依据）
-            cached_t = _cached_of(_um)
-
-        if input_t + output_t <= 0:
-            logger.debug(f"[成本] {label}: token 为 0 (keys={list(usage.keys())})，跳过")
+            logger.debug(f"[成本] {label}: token 为 0，跳过")
             return
 
         rec_store = _get_record_store(record_type, tenant_id)
         # 优先匹配 response 中的 model_name，避免向所有模型重复记账
-        resp_model = (meta.get("model_name", "") or "").strip().lower()
+        resp_model = model_name_of_message(response)
         recorded = 0
-        for identifier, model in enabled_models.items():
-            if resp_model and identifier != resp_model:
-                continue  # 只记录实际使用的模型，不向其他模型多记账
-            if model.pricing_mode == "token":
-                cost_val = (input_t / 1_000_000) * model.input_price + (output_t / 1_000_000) * model.output_price
-            elif model.pricing_mode == "token_media":
-                # ⚠️ 这里**不等价于 token** —— 图片计价（`image_count`/`image_price`）
-                # 目前全仓从不参与计算。补之前必须先定口径：OpenAI 系的图片 token
-                # **已含在 `prompt_tokens`** 里，再乘图片单价会**双算**。
-                cost_val = (input_t / 1_000_000) * model.input_price + (output_t / 1_000_000) * model.output_price
-            elif model.pricing_mode == "request":
-                cost_val = model.request_price
-            elif model.pricing_mode == "duration":
-                cost_val = (duration_ms / 1000) * model.duration_price
-            else:
-                # 未实现的计价模式（`periodic` 包月等）—— 以前是**静默** `continue`，
-                # 表现为「这个模型的调用一分钱都不产生记录」而无人察觉。改成每进程每模式
-                # 一条 WARN（不改计价行为，只是让缺口可见）。
-                _warn_once(
-                    f"pricing:{model.pricing_mode}",
-                    f"[成本] 计价模式 {model.pricing_mode!r} 未实现 ⇒ 模型 {identifier} 的"
-                    f"调用**不会产生任何记录**（periodic 包月模式尚未定义如何摊到每次调用）",
-                )
-                continue
-            if cost_val <= 0:
-                continue
+        # 🔴 计价分支在 `_priced_hits` 里（唯一实现），本循环只负责落库与日志。
+        for identifier, model, cost_val, currency in _priced_hits(
+                tenant_id, resp_model, input_t, output_t, duration_ms):
             record = CostRecord(
                 model_id=identifier, model_name=model.name,
                 task_id=label, task_name=label, username=username,
                 input_tokens=input_t, output_tokens=output_t,
-                # ⛔ 展示字段，**不参与** 上面那些 `cost_val` 分支
+                # ⛔ 展示字段，**不参与** `_priced_hits` 里的 `cost_val` 分支
                 cached_tokens=cached_t,
                 duration_ms=round(duration_ms, 1),
                 cost=round(cost_val, 6),
-                currency=model.currency, status="success",
+                currency=currency, status="success",
             )
             rec_store.add(record)
             recorded += 1
             logger.info(
                 f"[成本] {label} user={username} model={identifier} input={input_t} output={output_t}"
-                f" duration={duration_ms:.0f}ms cost={round(cost_val,6)} {model.currency}")
+                f" duration={duration_ms:.0f}ms cost={round(cost_val,6)} {currency}")
         if recorded == 0:
             logger.debug(f"[成本] {label}: input={input_t} output={output_t} 但无可匹配定价模型")
     except Exception as e:

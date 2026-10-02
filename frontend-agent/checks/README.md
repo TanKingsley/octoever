@@ -5,10 +5,10 @@
 ## 为什么需要它
 
 `frontend-agent` **没有** eslint / vitest（`ci.yml` 的注释明写：写了就是
-`command not found` 直接红）。⇒ 这**十个**脚本合计 **811 条断言**，是这个工程仅有的
+`command not found` 直接红）。⇒ 这**十个**脚本合计 **832 条断言**，是这个工程仅有的
 结构性证据。
 
-> ⚠️ 这个总数**以 `run_all.js` 为准**（只有它逐项自洽：57+337+26+32+23+51+16+44+221+4）。
+> ⚠️ 这个总数**以 `run_all.js` 为准**（只有它逐项自洽：57+337+47+32+23+51+16+44+221+4）。
 > 本文件此前手抄的「五个 / 165 条」与 `ci.yml` 的「110 条」互不相同 —— 2026-09-29 一并对齐。
 > **加检查时三处都要改**（`run_all.js`、本文件、`ci.yml:97`）。
 
@@ -145,8 +145,10 @@ M3 是**对着量尺自己**的（把"长内容"那个现场换成 1 张卡 ⇒ 
 
 ## 变异：怎么证明这些断言不是空的
 
-本仓铁律：**没红的用例是空用例**。**2026-09-28 起八份变异全部进了仓**（`trace_struct_check.js`
-是**唯一没有**的那份）：各检查文件顶部
+本仓铁律：**没红的用例是空用例**。**2026-09-28 起八份变异全部进了仓** ——
+🆕 **2026-10-02 第九份补上**：`trace_struct_check.js` 此前是**唯一没有** `MUTATIONS` 的那份
+（那一批的 U1~U7 只覆盖批 3 新增的判据，**存量那几条的变异仍缺**，⛔ 别读成"全配齐了"）。
+各检查文件顶部
 自带一份 `const MUTATIONS = [...]`，由本目录的 **`mutate.js`**（对照 `scripts/mutate.py` 写）
 跑 —— `node checks/mutate.js checks/<检查>.js`。
 
@@ -346,6 +348,44 @@ M3 是**对着量尺自己**的（把"长内容"那个现场换成 1 张卡 ⇒ 
 ⇒ M2c / M2d / M2h 三条的 `red` 串**一起改**（锚点是判词，改一处必须改三处）。
 ✅ `node checks/mutate.js checks/step2b_struct_check.js` 实测 **27/27 全红**、还原后复跑全绿。
 
+### 🆕 2026-10-02（平台化路线图 阶段 1 · 批 3 前端：Trace 每轮耗时/用量/金额）
+
+**断言 811 → 832**（trace 26 → **47**，其余九份没动）· **变异 416 → 423**（+U1~U7）。
+合计 **832 / 423**。
+
+#### 判据（trace 26 → 47）
+
+| 判据 | 守的是什么 |
+|---|---|
+| `.tp-round > summary` 里有 `.tp-round-u`（+ `.tp-round-u-t/-k/-c`） | 每轮**模型**的耗时 / token / 金额，且必须在 `summary` 里（折起来时那是唯一还看得见的一行） |
+| 三个数分别走 `secs` / `toks` / `money` | 「未知 ⇒ `—`」这条口径**只有一份实现**（`lib/duration.js` · `lib/usage.js`），⛔ 不在模板里现算 |
+| 金额段的 `v-if` 判 **`!== null`** | 🔴 后端**不给 `cost` 键** = "算不出钱"（没启用的成本模型 / 定价 0 / 包月），`cost: 0` = **真的免费**。判真值会把这两件事压成同一个"不显示" |
+| `.tp-turn summary` 用 `t.hasMeta` 分流，未知分支是 `—` | 🔴 顺手修掉的**既有谎报**：`done` 帧到达前 `m.meta` 是 `null`，旧写法显示「迭代 **0** 次 · 0.00 s」—— 循环可能已经跑了 3 轮 |
+| `agent.css` 里有 `.trace-panel .tp-round-u{…}` | 类名拼错**不报错、build 也过**，只是那段变成挤在状态胶囊旁边的裸文本 |
+| `lib/usage.js` 的 8 条行为断言 | `toks`/`money` 的**未知 vs 零**（`null`/`undefined`/空串 三种缺席分别钉）+ 紧凑口径 + 币种 |
+
+#### 变异 U1~U7
+
+U1 hasMeta 换回裸 `t.iters` · U2 金额段判真值 · U3 用量段 class 拼错 ·
+U4 token 在模板里现算 · U5 CSS 选择器拼错 · U6 `toks` 的 `!n` 吃掉合法的 0 ·
+U7 `money` 的 `!cost` 把免费画成「算不出」。
+
+🔴 **本批踩到的两个坑（都已写进文件注释，⛔ 别再踩）**：
+
+1. **`compileTemplate` 之后 `v-if` 不是 prop 了** —— 它被收成 type 9 的 IF 节点
+   （条件在 `branch.condition`），元素自己只剩静态 class。按
+   `props.find(p => p.name === 'if')` 找**永远是空**，而那个空与"模板里真没写 v-if"
+   长得一模一样（本批 U2 第一版就是这么空跑的）。⇒ 新增 `findCondChild()`。
+2. 🔴 **断言消息里 `JSON.stringify` 整棵子树 ⇒ 40KB 一行 ⇒ 装置判「检查自己崩了」**：
+   stdout 是**管道**时 `process.exit()` 会把还没刷出去的尾部**丢掉**，于是
+   "检查报了红"与"检查没报红"在 `mutate.js` 眼里一样（本批 U2~U7 全被判 `broken`）。
+   两处一起改：新增 `textSummary()`（只取文本 + 插值原文，截 140 字）、收尾改
+   `process.exitCode`（让 stdout 自然刷完）。这是 `false-green-test-traps` 第 24 条
+   那个坑的**另一个入口**。
+
+⚠️ 本批**没有 `.py` 改动以外的服务端改动需要重启**——`agent.css` 与 dist 产物刷新即生效；
+但批 3 的**后端**（`loop.py` / `cost/store.py` / `models/agent.py`）需要重启 :8000。
+
 ## 登记为债务（⛔ 别当「已经做完了」）
 
 - ✅ **2026-09-28 收编完成**：js 侧 `MUTATIONS` 共 **211 条**已内联（**现查 268 条**，
@@ -353,8 +393,10 @@ M3 是**对着量尺自己**的（把"长内容"那个现场换成 1 张卡 ⇒ 
   `step2b` 20 · `step5` 20 · `task_trace` 9 · `taskcard_replayable` 6 ·
   `task_end_truthfulness` 20 · `taskcard_await_progress` 5 · `chatview_fold` 23 ·
   `toolsview_render_smoke` 4 · `toolsview_list_detail` 99；
-  `trace_struct_check.js` **不带** `MUTATIONS`——它那份由另一套驱动，
-  ⛔ 别照 `--list` 的报错去给它现造一份），
+  🔄 **`trace_struct_check.js` 已于 2026-10-02 补上 U1~U7**（批 3；它此前那句
+  「不带 `MUTATIONS`——那份由另一套驱动」**已作废** —— 那套所谓"别的驱动"就是
+  `/tmp` 里早没了的 shell 脚本）。⇒ 至此 `run_all.js` 里的**十份检查全部**
+  自带变异清单），
   ⚠️ 上面这些数**现查**得来（`node checks/mutate.js <文件> --list | head -1`），⛔ 不推导。
   ⚠️ 表外还有两个**人工装置**的自带变异（`toolsview_layout_probe` **4** 条 +
   🆕 `extview_layout_probe` **3** 条），

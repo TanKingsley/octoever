@@ -25,6 +25,46 @@ function assert(cond, msg) {
   if (!cond) { bad++; console.log('  🔴 ' + msg) } else { console.log('  ✅ ' + msg) }
 }
 
+/* 变异清单（`node checks/mutate.js <本文件>` 读它）—— 格式见 `checks/mutate.js` 顶部：
+   `(名字, 目标文件, [(原文, 改成), …], red?)`，`red` 是本条**该**报出的那条不符行的子串。
+
+   🔴 **本清单是 2026-10-02 补的**（批 3）：这份检查此前**一条变异都没有**，
+   而它里面守着的那几条（子选择器形态、取模数、dist 与源码一致）全都是有真有假的判据
+   —— 按本仓铁律「没红的用例是空用例」，一份从没被变异验过的检查等于一份没验过的检查。
+   本次先把批 3 新增的六条判据配上变异（U1~U7）；**存量那几条的变异留给后续批次**
+   （⛔ 别在这里虚报"全都配齐了"）。
+
+   ⚠️ `mutate.js` 是**改真文件再立刻还原文**（无 `/tmp` 副本）；跑之前先 `--preflight`。 */
+const MUTATIONS = [
+  ['U1 turn-summary 谎报回潮（hasMeta 换回裸 t.iters）', 'src/components/TracePanel.vue',
+    [["迭代 {{ t.hasMeta ? t.iters : '—' }} 次 · {{ t.hasMeta ? secs(t.ms) : '—' }} · 工具",
+      '迭代 {{ t.iters }} 次 · {{ secs(t.ms) }} · 工具']],
+    'hasMeta'],
+  ['U2 金额段判真值（把「真的花了 0」和「算不出钱」压成一件事）', 'src/components/TracePanel.vue',
+    [['<span v-if="g.usage.cost !== null" class="tp-round-u-c">',
+      '<span v-if="g.usage.cost" class="tp-round-u-c">']],
+    '判的是'],
+  ['U3 用量段 class 拼错（样式静默降级成裸文本）', 'src/components/TracePanel.vue',
+    [['class="tp-round-u"', 'class="tp-round-uu"']],
+    '每轮模型的耗时'],
+  ['U4 token 在模板里现算（绕过 toks 的「未知 ⇒ —」）', 'src/components/TracePanel.vue',
+    [['{{ toks(g.usage.in) }} → {{ toks(g.usage.out) }} tok',
+      '{{ g.usage.in || 0 }} → {{ g.usage.out || 0 }} tok']],
+    'lib/usage.js::toks'],
+  // ⚠️ CSS 在**仓根**（不在 `frontend-agent/` 里）⇒ 目标路径带 `../`，
+  // `mutate.js` 按 `path.resolve(ROOT, target)` 解析（同 `chatview_fold_check.js` 的 F15~F19）。
+  ['U5 CSS 里用量段的选择器拼错（模板对了、样式对不上）',
+    '../src/octoever/static/css/agent.css',
+    [['.trace-panel .tp-round-u{display:flex', '.trace-panel .tp-round-uu{display:flex']],
+    '用量段的样式'],
+  ['U6 toks 把 0 当成未知（`!n` 吃掉合法的 0）', 'src/lib/usage.js',
+    [["if (n == null || n === '') return DASH", 'if (!n) return DASH']],
+    'toks(0) 是'],
+  ['U7 money 把 0 当成未知（免费被画成「算不出」）', 'src/lib/usage.js',
+    [["if (cost == null || cost === '') return DASH", 'if (!cost) return DASH']],
+    'money(0) 是'],
+]
+
 // 可选 argv[2] / argv[3]：指向**副本**做变异验证用（默认读仓库里的那两个文件）
 const OVERRIDE = process.argv.slice(2)
 let ovIdx = 0
@@ -86,6 +126,41 @@ function elementsOf(node) {
 }
 function tagList(node) { return elementsOf(node).map(k => '<' + k.tag + '>').join(' ') }
 
+/** 一段 DOM 里**人看得见**的字（文本节点 + 插值表达式的原文）的摘要，截 140 字。
+ *  🔴 用在断言消息里，⛔ **别用 `JSON.stringify(整棵子树)`** —— 那一条消息就有 40KB
+ *  （AST 节点带 loc/ast/children），而 stdout 是**管道**时 `process.exit()` 会把还没
+ *  刷出去的尾部**直接丢掉** ⇒ 表现是「检查确实报了红，可装置的管道里一条 🔴 都没有」
+ *  ⇒ 被记成「检查自己崩了」。本仓 `false-green-test-traps` 第 24 条那个坑的另一个入口，
+ *  我本轮真踩了（U2~U7 全被判成 broken）。 */
+function textSummary(node) {
+  const parts = []
+  for (const n of walk(node)) {
+    if (n.type === T.TEXT) parts.push(n.content || '')
+    else if (n.type === 5) parts.push('{{' + exprOf(n.content) + '}}')   // 5 = INTERPOLATION
+  }
+  return parts.join('·').replace(/\s+/g, ' ').trim().slice(0, 140)
+}
+
+/** 找 `class` 含 `cls` 的**直接子元素**，并把它身上那个 `v-if` 的**模板原文**带回来。
+ *  🔴 本文件开头记的「v-if 不是 prop」那个坑的**另一半**：`compileTemplate` 跑完
+ *  转换管线之后，`v-if` 已经被收成 type 9 的 IF 节点（条件挂在 branch 的 `condition`
+ *  上），元素自己只剩静态的 class ⇒ 按 `props.find(p => p.name === 'if')` 找**永远
+ *  是空**，而那个空和"模板里真没写 v-if"长得一模一样（我本轮就是这么空跑了一轮）。 */
+function findCondChild(parent, cls) {
+  for (const n of walk(parent)) {
+    if (n.type !== T.IF && n.type !== T.IF_BRANCH) continue
+    const branches = n.type === T.IF ? (n.branches || []) : [n]
+    for (const b of branches) {
+      for (const k of (b.children || [])) {
+        if (k.type === T.ELEMENT && hasClass(k, cls)) {
+          return { node: k, cond: b.condition ? exprOf(b.condition) : '' }
+        }
+      }
+    }
+  }
+  return null
+}
+
 console.log('── TracePanel.vue ──')
 {
   const ast = compile(path.join(ROOT, 'src/components/TracePanel.vue'))
@@ -104,8 +179,19 @@ console.log('── TracePanel.vue ──')
   const tsum = inner && elementsOf(inner).find(k => k.tag === 'summary')
   assert(!!tsum, '那个 <details> 的**直接子元素**是 <summary>（否则浏览器不认它是折叠标题）')
   if (tsum) {
-    assert(/迭代/.test(JSON.stringify(tsum.children)),
+    const ttxt = JSON.stringify(tsum.children)
+    assert(/迭代/.test(ttxt),
       '.tp-turn summary 里写着「迭代 N 次」（不是又一处「N 轮」）')
+    /* 🆕 批 3 · 两处**谎报**的守卫：`done` 帧到达前 `m.meta` 是 `null`，
+       那时循环可能已经跑了 3 轮，而模板原本写的是 `t.iters` / `secs(t.ms)`
+       ⇒ 显示「迭代 **0** 次 · 0.00 s」，一句**编造**（0.00 s 在 `secs` 的口径里
+       恰恰是"测到了，是 0"）。⇒ 必须由 `hasMeta` 分流到 `—`。
+       ⛔ 这条不是排版偏好：读的人会据此判断"这一轮很快就答完了 / 根本没跑"。 */
+    assert(/hasMeta/.test(ttxt),
+      '.tp-turn summary 用 `t.hasMeta` 分流「有汇总帧 / 还没有」（实际那段是 '
+      + textSummary(tsum) + '）—— 裸写 `t.iters` 会在进行中显示「迭代 0 次」')
+    assert(/'—'/.test(ttxt) || /"—"/.test(ttxt),
+      '.tp-turn summary 的未知分支是 `—`（不是 0：0 是**测到了**，两者不能混）')
   }
 
   const round = find(ast, 'tp-round')
@@ -150,6 +236,11 @@ console.log('── TracePanel.vue ──')
     'CSS 里收起的三角是 `.tp-turn > details > summary::before`（子选择器，形态要对上）')
   assert(/\.tp-turn > details\[open\] > summary::before\{/.test(css),
     'CSS 里有 `[open]` 态的另一个三角（少了它则展开后仍显示"▸"）')
+  /* 🆕 批 3 · 用量段的选择器必须是 **`.tp-round-u`**（模板里的 class）。
+     写错一个字不报错、构建也过 —— 只是那段变成**没样式的裸文本**，
+     挤在 summary 右侧和状态胶囊贴在一起（和 `.tp-round-c` 拼错是同一种静默降级）。 */
+  assert(/\.trace-panel \.tp-round-u\{/.test(css),
+    'CSS 里有 `.trace-panel .tp-round-u{…}`（用量段的样式；没有则那段是裸文本）')
 
   // 产物侧复核：线上跑的是 dist 里那份，不是源码。这条能抓住"改了源码忘了重建"
   // （我本轮真犯过一次：源码已是 <details>，dist 里还是老的）。
@@ -170,6 +261,35 @@ console.log('── TracePanel.vue ──')
     assert(cs.some(c => c.includes('tp-round-n')), 'summary 里有 .tp-round-n（第 N 轮）')
     assert(cs.some(c => c.includes('tp-round-c')), 'summary 里有 .tp-round-c（M 次调用）')
     assert(cs.some(c => c.includes('tp-status')), 'summary 里有 .tp-status（成功/失败胶囊）')
+
+    /* 🆕 批 3 · 每轮**模型**的耗时 / 用量 / 金额（`rounds[].ms/in/out/cost/cur`）。
+       🔴 位置是硬约束：必须在 `summary` 里 —— 这一屏逐轮折叠往下读时，
+       summary 是**唯一**在收起状态下还看得见的那一行（与 `.tp-round-c` 同一条理由）。 */
+    const u = elementsOf(rsum).find(k => hasClass(k, 'tp-round-u'))
+    assert(!!u, '.tp-round > summary 里有 .tp-round-u（每轮模型的耗时/用量/金额）')
+    if (u) {
+      const uc = elementsOf(u).map(k => ({ cls: classes(k), node: k }))
+      assert(uc.some(x => x.cls.includes('tp-round-u-t')), '用量段里有 .tp-round-u-t（模型耗时）')
+      assert(uc.some(x => x.cls.includes('tp-round-u-k')), '用量段里有 .tp-round-u-k（token）')
+      const costSpan = uc.find(x => x.cls.includes('tp-round-u-c'))
+      assert(!!costSpan, '用量段里有 .tp-round-u-c（金额）')
+      // 🔴 三个数各走**各自那一个**呈现函数 —— 在这层现算等于把「未知 ≠ 零」
+      // 这条口径复制成三份，改一处漏两处（这正是 `lib/duration.js` 存在的理由）。
+      const utxt = JSON.stringify(u.children)
+      assert(/secs\(/.test(utxt), '耗时走 `lib/duration.js::secs`（未知 ⇒ `—`），⛔ 不在这里现算')
+      assert(/toks\(/.test(utxt), 'token 走 `lib/usage.js::toks`（未知 ⇒ `—`）')
+      assert(/money\(/.test(utxt), '金额走 `lib/usage.js::money`（未知 ⇒ `—`）')
+      /* 🔴🔴 金额那段的 `v-if` 必须判 **`!== null`**，⛔ 不能判真值。
+         后端刻意**不给** `cost` 键表示"算不出钱"（没启用的成本模型 / 定价 0 / 包月），
+         而 `cost: 0` 是**真的免费**（本地模型）。判真值会把这两件事混成一件：
+         免费的轮次金额整段消失 —— 读者只能理解成"没测到"。 */
+      const cv = findCondChild(u, 'tp-round-u-c')
+      const cexpr = cv ? cv.cond : ''
+      assert(!!cv, '金额那段有 `v-if`（没有条件 ⇒ 算不出钱时也会渲染成 `—`）')
+      assert(/!==\s*null/.test(cexpr),
+        '金额那段的 `v-if` 判的是 `!== null`（实际 ' + JSON.stringify(cexpr) + '）'
+        + '—— 判真值会把「真的花了 0」和「算不出钱」压成同一个`不显示`')
+    }
   }
 
   // 嵌套：.tp-round 得在外层那个 details 的**内容区**里，不能落进它的 summary
@@ -203,5 +323,44 @@ console.log('── AgentConfigPanel.vue（步 3c 的两个行上标记）──
     'id 的 <code> 排在行内最末（实际：' + tags.join(' > ') + '）')
 }
 
+console.log('── lib/usage.js（每轮用量的呈现口径）──')
+{
+  /* ⚠️ 那个文件是 **ESM**（`export function`），本脚本是 CJS ⇒ `require` 直接抛
+     `Unexpected token 'export'`。这里剥掉 `export ` 关键字后求值，只取两个纯函数
+     （⛔ 不 import 别的：那个文件本来就只依赖入参）。 */
+  let U = null
+  const usrc = fs.readFileSync(path.join(ROOT, 'src/lib/usage.js'), 'utf8')
+  try {
+    U = new Function(usrc.replace(/\bexport\s+/g, '') + '\nreturn { toks: toks, money: money }')()
+  } catch (e) {
+    console.log('  🔴 lib/usage.js 求值失败：' + e.message)
+  }
+  assert(!!U, 'lib/usage.js 能求值出 { toks, money }')
+  if (U) {
+    /* 🔴 这一屏唯一会**骗人**的地方就是"未知被画成零"。三条分别钉三种缺席
+       （`null` / `undefined` / 空串），⛔ 少钉一种就会漏掉一条真会走到的路径。 */
+    assert(U.toks(null) === '—' && U.toks(undefined) === '—' && U.toks('') === '—',
+      'toks 的未知（null / undefined / 空串）一律 `—`')
+    assert(U.toks(0) === '0',
+      'toks(0) 是 `0` 不是 `—`：0 个 token 是**测到的**结果，不是"没测到"')
+    assert(U.toks(999) === '999' && U.toks(1200) === '1.2k' && U.toks(3000) === '3k',
+      'toks 的紧凑口径：<1000 原样 · 整千不留尾巴（3000 ⇒ `3k` 不是 `3.0k`）· 否则一位小数')
+    assert(U.money(null, 'CNY') === '—' && U.money(undefined, 'CNY') === '—',
+      'money 的未知一律 `—`（"算不出钱" ⛔ 不能画成 ¥0.00）')
+    assert(U.money(0, 'CNY') === '¥0.00',
+      'money(0) 是 `¥0.00` 不是 `—`：真的免费是**测到的**结果')
+    assert(U.money(0.0005, 'CNY') === '¥0.0005',
+      '小额（0 < x < 0.01）给四位小数 —— 否则四舍五入成 `¥0.00`，读起来像免费')
+    assert(U.money(1.5, 'CNY') === '¥1.50' && U.money(1.5, 'USD') === '$1.50',
+      'CNY / USD 各给符号')
+    assert(U.money(1.5, 'EUR') === '1.50 EUR',
+      '认不出的币种**后缀代码**（⛔ 不丢币种、也不猜成 ¥）')
+  }
+}
+
 console.log(bad ? '\n🔴 ' + bad + ' 条不符' : '\n✅ 结构核对全部通过')
-process.exit(bad ? 1 : 0)
+/* 🔴 收尾用 `process.exitCode` 而**不是** `process.exit()`：stdout 是**管道**时
+   （`mutate.js` 就是这么调它的）`process.exit()` 会把还没刷出去的尾部丢掉 ——
+   于是"检查报了红"与"检查没报红"在装置眼里长得一样，被记成「检查自己崩了」。
+   交给进程自然退出，stdout 会先刷干净。（退出码语义不变，`spawnSync` 照样看得见。） */
+process.exitCode = bad ? 1 : 0

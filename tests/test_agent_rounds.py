@@ -57,6 +57,20 @@ signal = _signal_fixture
 _CHUNK = 30
 
 
+def _texts(rounds: list[dict]) -> list[dict]:
+    """把 `rounds` 投影成**正文那一半** `[{iter, text}]`。
+
+    🔴 批 3 起同一行还带 `ms/in/out/cached/cost`（那是 `test_agent_round_usage.py`
+    的事，两半各有各的守门人）。这里用**投影**而不是逐条补键：本文件钉的是正文口径
+    （哪几轮记、截断、空正文、三个补记点），⛔ 别让用量那一半改形状时本文件跟着红
+    —— 那种红会诱使人顺手改断言，而改的其实是**另一件事**的守门人。
+
+    ⚠️ 只挑带 `text` 的行：**没有正文的用量行**（这一轮只要了工具、一句话没说）
+    不属于本文件的口径，在这里被有意滤掉。
+    """
+    return [{"iter": r["iter"], "text": r["text"]} for r in rounds if "text" in r]
+
+
 class _ResumeStore(FakeStore):
     """恢复路径要读人工决定（`decision_statuses`）—— 循环层只碰这一个方法。
 
@@ -100,12 +114,12 @@ async def test_each_tool_round_contributes_exactly_one_note(env):
 
     out = await _run(env, store, rounds, [t.spec("a"), t.spec("b")])
 
-    assert out["rounds"] == [
+    assert _texts(out["rounds"]) == [
         {"iter": 0, "text": "知识库里没有，我改查业务库。"},
         {"iter": 1, "text": "业务库只回了条数，我再拉一次明细。"},
     ], "有工具轮没留下说明，或者末轮（正文即答案）被当成了「为什么又一轮」"
     assert out["answer"] == "答案是 42。"
-    assert out["rounds"][-1]["text"] != out["answer"], (
+    assert _texts(out["rounds"])[-1]["text"] != out["answer"], (
         "末轮的正文进了 `rounds` —— 它是答案，不是「为什么又开了一轮」的理由")
 
 
@@ -130,7 +144,7 @@ async def test_a_round_that_says_nothing_leaves_no_note(env):
 
     out = await _run(env, store, rounds, [t.spec("a"), t.spec("b")])
 
-    assert out["rounds"] == [{"iter": 1, "text": "还是没查到，换一个库。"}], (
+    assert _texts(out["rounds"]) == [{"iter": 1, "text": "还是没查到，换一个库。"}], (
         "空正文被记了、或者轮次号被按数组下标编了（面板会归错组）")
 
 
@@ -183,7 +197,7 @@ async def test_the_note_is_the_content_never_the_reasoning(env):
 
     out = await _run(env, store, rounds, [t.spec("a")])
 
-    assert out["rounds"] == [{"iter": 0, "text": "查一下知识库。"}], (
+    assert _texts(out["rounds"]) == [{"iter": 0, "text": "查一下知识库。"}], (
         "这一轮的说明里混进了思考（`reasoning_content`）")
 
 
@@ -209,11 +223,11 @@ async def test_a_pause_mid_round_still_gets_its_note(env, signal):
     out = await _run(env, store, rounds, [t.spec("a")])
 
     assert out["paused"] is True
-    assert out["rounds"] == [{"iter": 0, "text": "前半句解释"}], (
+    assert _texts(out["rounds"]) == [{"iter": 0, "text": "前半句解释"}], (
         "被暂停的那一轮没有留下说明 —— 而它正是用户点下按钮时看着的那一轮")
     # 🆕 同一份也要在**快照**里：暂停不写 `agent_turns` 行，暂停前那几轮的说明
     # 只有快照这一条路能带到恢复之后。
-    assert store.ckpt["rounds"] == [{"iter": 0, "text": "前半句解释"}], (
+    assert _texts(store.ckpt["rounds"]) == [{"iter": 0, "text": "前半句解释"}], (
         "快照里没有带 `rounds` —— 恢复后前几轮的说明会永久缺失")
 
 
@@ -231,7 +245,7 @@ async def test_a_timeout_notes_the_round_it_cut_off(env, monkeypatch):
     out = await _run(env, store, rounds, [t.spec("a")])
 
     assert "超时" in out["unfinished"]
-    assert out["rounds"] == [{"iter": 0, "text": "先查一下明细"}], (
+    assert _texts(out["rounds"]) == [{"iter": 0, "text": "先查一下明细"}], (
         "被超时掐断的那一轮没有留下说明")
 
 
@@ -299,7 +313,7 @@ async def test_a_resumed_run_keeps_the_earlier_notes_and_continues_the_iter(env,
 
     assert out2["paused"] is False
     assert out2["answer"] == "答案是 7。"
-    assert out2["rounds"] == [
+    assert _texts(out2["rounds"]) == [
         {"iter": 0, "text": "先看知识库"},
         {"iter": 1, "text": "知识库没有，改查业务库。"},
     ], "恢复后暂停前那几轮的说明丢了（或者新轮次的轮次号接错了）"

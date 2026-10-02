@@ -1494,6 +1494,17 @@ input,select,textarea,button{font-family:inherit}
 .trace-panel .tp-round[open] > summary::before{content:'▾'}
 .trace-panel .tp-round-n{flex-shrink:0}
 .trace-panel .tp-round-c{font-weight:400;color:var(--c-text-muted);flex-shrink:0}
+/* 🆕 这一轮**模型**花的：耗时 · token · 金额（`rounds[].ms/in/out/cost/cur`，批 3）。
+   摆在轮号/调用数/状态之后 —— 左边那两个答"干了什么"，这块答"为什么慢、贵不贵"。
+   🔴 **不含工具执行时间**：工具的耗时在下面每张卡自己的 `secs(r.ms)` 上，
+   两者相加才是这一轮的墙钟（模板里那段注释是同一句）。
+   ⚠️ 数字**等宽**：这一列逐轮往下读时，位数不同会让小数点对不齐。 */
+.trace-panel .tp-round-u{display:flex;align-items:center;gap:var(--space-2);flex-shrink:0;
+  font-weight:400;color:var(--c-text-muted);font-variant-numeric:tabular-nums}
+/* 金额比前两个数**亮一档**（`--c-text-secondary` 而不是 muted）：耗时/token 是过程，
+   金额是结果，扫一列时它该先被看见。⛔ 但**不加粗** —— summary 整行已是粗体，
+   这里再重会把它抬成比轮号更重的一级。 */
+.trace-panel .tp-round-u-c{color:var(--c-text-secondary)}
 /* summary 是粗体，那块状态胶囊**不跟着粗**（同一颗胶囊在外层是非粗的，
    粗起来会显得比外层的"已完成"更重，而它是下一级的信号）。 */
 .trace-panel .tp-round > summary .tp-status{font-weight:400}
