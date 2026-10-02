@@ -64,8 +64,12 @@ from ..cost.store import (RECORD_TYPE_AGENT, model_name_of_message, price_of_cal
 # 所以这一行不会把 `loader`（httpx2 / crawl.security）拉进 `agent/loop.py` 的依赖链。
 from ..mcp_ext import PREFIX as _EXTERNAL_PREFIX
 from . import control
-from .events import (STAGE_LLM_DELTA, STAGE_ROUND_END, STAGE_ROUND_START,
-                     STAGE_THINK, STAGE_TOOL_CALL, STAGE_TOOL_RESULT)
+from .events import (CONTRACT_VERSION, STAGE_LLM_DELTA, STAGE_ROUND_END,
+                     STAGE_ROUND_START, STAGE_THINK, STAGE_TOOL_CALL, STAGE_TOOL_RESULT)
+# 🆕 批 7：运行期钩子。🔴 **只 import 这一个入口函数**（`run_hooks`）——
+# ⛔ 循环不认识任何具体钩子，这是"加一条策略不改 `loop.py`"的字面兑现。
+from .hooks import (POINT_AFTER_LLM, POINT_AFTER_TOOL, POINT_BEFORE_LLM,
+                    POINT_BEFORE_TOOL, run_hooks)
 # ⚠️ 用**模块**取 `now()` 而不是 `from .task_store import now`：那个名字太通用，
 # 在 `run_agent` 里出现一次就会被误读成某个局部变量。
 from . import task_store
@@ -571,7 +575,8 @@ def _scenario_mount(tenant_id: str, tool_names: list[str]) -> tuple[str, list[st
 
 async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
                         round_idx: int, slot: int,
-                        emit: Callable[[dict], None]) -> tuple[str, bool, int]:
+                        emit: Callable[[dict], None],
+                        task_id: str = "") -> tuple[str, bool, int]:
     """跑一个工具调用，返回 `(给模型看的文本, 是否成功, 耗时ms)`。
 
     🔴 **永不抛**。单工具超时/报错**不致命** —— 错误回喂给模型，其余工具照跑。
@@ -597,7 +602,19 @@ async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
         # （外部工具的面 2 SSRF 闸门靠这个位置生效 —— 被拦下时远端连一次都不会被拨号，
         # 这正是那条用例唯一有判别力的断言），`post_process` 排在拿到结果之后、
         # 截断之前（否则截断可能切掉后处理要读的结构）。
-        deny = _run_pre_check(spec, args)
+        # 🆕 批 7：运行期钩子 ⛔ **必须排在 `pre_check` 之前** —— 上面那条"位置就是判别力"
+        # 的理由，对钩子同样成立，而且**是为 v2 预埋的**：等钩子有了改写 args 的能力，
+        # 写在闸门之后就等于**绕过闸门**。v1 先把顺序定死，v2 就不用改位置。
+        # ⚠️ 返回值语义与 `pre_check` **逐字相同**（`str` = 拒绝，按正常工具结果回喂），
+        # 所以两者共用同一个 `deny` 变量 —— 但**短路规则不同**：钩子内部短路在
+        # 第一条返回者，`pre_check` 则是有钩子无钩子都会被执行到（除非钩子先拒了）。
+        deny = run_hooks(POINT_BEFORE_TOOL, {
+            "v": CONTRACT_VERSION, "task_id": task_id, "tenant": ctx.tenant_id,
+            "iter": round_idx, "round": round_idx, "slot": slot,
+            "tool": name, "args": args,
+        })
+        if deny is None:
+            deny = _run_pre_check(spec, args)
         if deny is not None:
             ok = False
             out = deny
@@ -625,6 +642,18 @@ async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
         out = _wrap_untrusted(name, out)
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    # 🆕 批 7 `after_tool`：位置在 `out` **最终成形之后**（截断 ✅ / 不可信块包裹 ✅ / 计时 ✅）。
+    # 🔴 **口径**：钩子看到的 `out` 就是**模型将看到的那一段**（逐字节）—— 这是这个点唯一
+    # 有判别力的口径；拿"原始返回值"当口径的话，"我们截断/包裹了什么"就没人能回答。
+    # ⚠️ 放在 `elapsed_ms` 之后而不是"算它的那一步之前"：那个数在这里已经算完了，
+    # 换个写法要把它提前算一遍（多一次 `perf_counter`），语义反而更糊。
+    # 🔴 **四条结局全覆盖**：正常 / 被拒 / 超时 / 抛异常 都在上面汇流到同一个 `out`
+    # ⇒ 写在汇流点之后天然四条都跑到；⛔ 别挪进上面任何一个 `try` 里（那样拒绝路径就漏了）。
+    run_hooks(POINT_AFTER_TOOL, {
+        "v": CONTRACT_VERSION, "task_id": task_id, "tenant": ctx.tenant_id,
+        "iter": round_idx, "round": round_idx, "slot": slot,
+        "tool": name, "args": args, "ok": ok, "out": out, "elapsed_ms": elapsed_ms,
+    })
     emit({"stage": STAGE_TOOL_RESULT, "tool": name, "ok": ok,
           "summary": _brief_text(out), "elapsed_ms": elapsed_ms,
           "idx": f"{round_idx}.{slot}"})
@@ -908,6 +937,7 @@ def ctx_from_snapshot(payload: dict, auth: ToolCtx) -> ToolCtx:
 async def _prepare_resume(payload: dict, specs: list[ToolSpec], ctx: ToolCtx,
                           emit: Callable[[dict], None], trace: list[dict],
                           decisions: dict[str, str] | None = None,
+                          task_id: str = "",
                           ) -> tuple[list, list[dict], int, list[dict]]:
     """把快照变成「可以继续跑」的状态：补齐尾部调用 + 回填 trace。
 
@@ -992,7 +1022,8 @@ async def _prepare_resume(payload: dict, specs: list[ToolSpec], ctx: ToolCtx,
             # 🔴 重放的**唯一实现**：还是 `_run_one_tool`（三层超时 / 入参闸门 /
             # 截断 / 不可信块包装 / 记账全在它里面）。另写一条路径 = 这些口径各存一份。
             out, ok, elapsed_ms = await _run_one_tool(
-                tc, specs, ctx, int(row.get("iter") or 0), int(row.get("slot") or 0), emit)
+                tc, specs, ctx, int(row.get("iter") or 0), int(row.get("slot") or 0), emit,
+                task_id)
             row["state"], row["out_final"] = STEP_DONE, out
             row["ok"], row["elapsed_ms"] = ok, elapsed_ms
             _append_trace(trace, row)
@@ -1004,7 +1035,7 @@ async def _prepare_resume(payload: dict, specs: list[ToolSpec], ctx: ToolCtx,
                 # 与 `interrupted` 逐字同路：批准 = 「现在可以发出去」。
                 out, ok, elapsed_ms = await _run_one_tool(
                     tc, specs, ctx, int(row.get("iter") or 0),
-                    int(row.get("slot") or 0), emit)
+                    int(row.get("slot") or 0), emit, task_id)
                 row["state"], row["out_final"] = STEP_DONE, out
                 row["ok"], row["elapsed_ms"] = ok, elapsed_ms
                 _append_trace(trace, row)
@@ -1296,7 +1327,7 @@ async def _race_tool_call(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
     ⚠️ 工具名在注册表里找不到时（模型编的名字）按不可重放处理 —— fail-closed。
     """
     tool_task = asyncio.ensure_future(
-        _run_one_tool(tc, specs, ctx, round_idx, slot, emit))
+        _run_one_tool(tc, specs, ctx, round_idx, slot, emit, task_id))
     ctl_task = asyncio.ensure_future(control.await_control(store, task_id))
     try:
         done, _ = await asyncio.wait({tool_task, ctl_task},
@@ -1733,7 +1764,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 抛 `SnapshotCorrupt` —— 那时我们**还没有**发起任何模型请求（这个位置在
         # `_stream_round` 之前），正是 fail-closed 要保证的事情。
         messages, steps, start_iter, resumed = await _prepare_resume(
-            resume_from, specs, ctx, emit, trace, decisions)
+            resume_from, specs, ctx, emit, trace, decisions, task_id)
         _note_gone_tools(messages, resume_from.get("tool_names") or [], tool_names)
         # 🆕 挂起唤醒：告诉模型它等的那件事最后怎么了（⛔ 不给就说 = 让它凭空猜，
         # 而它必然猜「抓完了」）。两处**都是往第一条 System message 上拼**，
@@ -1872,12 +1903,38 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                 state["cur"] = i
                 # 🆕 轮级起止 + 模型耗时（阶段 2 批 2）。🔴 K0 在上面、K1 及之后都在
                 # 工具循环里 ⇒ 这两条 emit 落在**无 K 点**的那一段，起止必定成对。
+                # 🆕 批 7 `before_llm`：**K0 之后、计时与 `round_start` 之前**。
+                # 🔴 必须在 K0 **之后**：K0 是"用户请求暂停"的检查 —— 已经请求暂停的轮次
+                # 不该再跑钩子（与 K1′ 那条"已请求暂停的任务不该再产生一条待决行"同一条理由）。
+                # 🔴 返回值**被忽略**（v1 纯观察）：给它"终止本轮"的语义 = **新增一条终止分支**，
+                # 而终止分支现在是 9 条、每一条都有人肉写下的语义 ⇒ 那是独立拍板，⛔ 不在 v1。
+                run_hooks(POINT_BEFORE_LLM, {
+                    "v": CONTRACT_VERSION, "task_id": task_id, "tenant": ctx.tenant_id,
+                    "iter": i, "iters": iters, "messages": messages,
+                    "tool_names": tool_names,
+                })
                 t_round = time.perf_counter()
                 _emit_round_start(emit, i, iters)
                 try:
                     acc = await _stream_round(llm, messages, _mk_delta_cb(i, emit, state))
                     _flush_delta(state, emit, i)
                     _emit_round_end(emit, i, iters, t_round, ok=True)
+                    # 🆕 批 7 `after_llm`（**成功**那一支）。🔴 与 `_emit_round_end` **同生共死**：
+                    # 上面那两条 emit 落在**无 K 点**的那一段、起止必定成对，钩子照抄这条纪律
+                    # —— ⛔ 不许"有事才跑"。少跑下面失败那一次，症状是"崩掉的那一轮没有观测"，
+                    # 而那正是最需要观测的一轮。
+                    # ⚠️ 计时**先算出来再喂钩子**：钩子自己的耗时不该进这个数（它是"模型花了多久"）。
+                    # 顺带把批 3 那条 `_note_round_usage` 的内联计时换成同一个局部量 ——
+                    # 两个数各测一次会差出几毫秒，而它们说的是同一件事（原注释已写）。
+                    _llm_ms = int((time.perf_counter() - t_round) * 1000)
+                    run_hooks(POINT_AFTER_LLM, {
+                        "v": CONTRACT_VERSION, "task_id": task_id, "tenant": ctx.tenant_id,
+                        "iter": i, "iters": iters, "messages": messages,
+                        "tool_names": tool_names, "ok": True, "error": None,
+                        "text": _text_of(acc),
+                        "tool_calls": list(getattr(acc, "tool_calls", None) or []),
+                        "elapsed_ms": _llm_ms,
+                    })
                     # 🆕 批 3：这一轮的耗时/用量也**落库**（形状 A：并进 `rounds`）。
                     # 🔴 上面那条 emit 是给**实时流**的，这里才是给**刷新之后**的 ——
                     # 只做前者就是「实时有、刷新没有」，与 ChatView 那条红线同一个陷阱。
@@ -1891,13 +1948,24 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                     # ⛔ 别拿这里求和。
                     if getattr(acc, "tool_calls", None):
                         _note_round_usage(rounds, i, _round_usage(
-                            acc, ctx.tenant_id, int((time.perf_counter() - t_round) * 1000)))
+                            acc, ctx.tenant_id, _llm_ms))
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"[agent] 第 {iters} 轮模型调用失败: {e}")
                     unfinished = f"模型调用失败：{e}"
                     # 🔴 失败也要收尾：少了它，前端那一轮会永远停在「进行中」，
                     # 而这一轮的终局（`done` + `unfinished` 文案）其实已经发出去了。
                     _emit_round_end(emit, i, iters, t_round, ok=False)
+                    # 🆕 批 7 `after_llm`（**失败**那一支）—— 与上面那条 emit 配对。
+                    # 🔴 位置在 `break` **之前**：退出本轮之前最后一次观测机会。
+                    # ⚠️ 退化路径（无工具 ⇒ 出答案 ⇒ `break`）**也在这两支之内**（它同属
+                    # 这一次模型调用）⇒ ⛔ 别在那边再加一处。
+                    run_hooks(POINT_AFTER_LLM, {
+                        "v": CONTRACT_VERSION, "task_id": task_id, "tenant": ctx.tenant_id,
+                        "iter": i, "iters": iters, "messages": messages,
+                        "tool_names": tool_names, "ok": False, "error": str(e),
+                        "text": state.get("full") or "", "tool_calls": [],
+                        "elapsed_ms": int((time.perf_counter() - t_round) * 1000),
+                    })
                     break
 
                 # 记账**不在这里做**：`llm` 是 `wrap_llm(...)` 的产物，
@@ -1964,7 +2032,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                             tc, specs, ctx, i, slot, emit, store, task_id, row)
                     else:
                         out, ok, elapsed_ms = await _run_one_tool(
-                            tc, specs, ctx, i, slot, emit)
+                            tc, specs, ctx, i, slot, emit, task_id)
                     # ⚠️ `done` 且 `out_final` 是**最终字节**（截断 + 不可信块包裹之后的），
                     # 恢复时不许再后处理一遍（见 `_snapshot_payload`）。
                     row["state"] = STEP_DONE
