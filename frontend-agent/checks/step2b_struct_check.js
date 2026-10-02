@@ -390,6 +390,43 @@ let SFC_SRC = ''
   }
 }
 
+// ══ ④d 「流程」（2026-10-02 · 批 8b）════════════════════════════════════════════
+// 🔴🔴 本组钉的是**形态**：流程**互斥单选**（⛔ 不是像上面方案那样的多选表）。
+//    后端 `flow_id` 是**单个串**（两条流程会抢同一轮：都要往 system 里夹步进指令）
+//    ⇒ 前端若写成多选，界面上能同时点亮两条、存下来只生效一条，**没有任何红灯**。
+//    ⇒ 三条判据分别打它的**分组**（`name`）、**发键**（含空串能不能发出去）、
+//      以及**勾选态来源**（读本地乐观值，⛔ 不读目录快照）。
+{
+  const src = fs.readFileSync(path.join(ROOT, 'src/components/AgentConfigPanel.vue'), 'utf8')
+  /* 🔴 **判据只扫单选框那一行本身**（`<input … name="agent-flow" …>`），⛔ 不扫整个文件：
+     整文件扫的话，**注释里写一句 `⛔ 不是 f.enabled`** 就会被自己的说明文字打红 ——
+     而那条注释恰恰是下一手最需要看到的东西（"为什么不能读快照"）。
+     ⚠️ 同理，"有几处 `name`"也从**元素**里数，⛔ 不从全文数（注释里也会提到它）。 */
+  const radioInputs = src.match(/<input[^>]*name="agent-flow"[^>]*>/g) || []
+  // ⚠️ 这句**不能用模板串**：里面那个 `name="agent-flow"` 的反引号会**提前闭合**模板
+  //（同本仓记过的那次「JS 模板串注释里写反引号」），症状是整份检查 `SyntaxError` 崩掉
+  // ⇒ **一条 ✗ 都不打印** ⇒ 变异机读成"没红"（第 24 条陷阱）。本批真踩过一次。
+  assert(radioInputs.length >= 2,
+    '④d 🔴 流程的单选框带 `name="agent-flow"`（实际 ' + radioInputs.length + ' 个 input）—— '
+    + '丢了它每个 radio 各成一组，界面上能同时选中两条，而服务端只存得下一条（另一条仍然亮着 = 谎报）')
+  // 勾选态读**本地乐观值**（同 `isScenOn` 那条），⛔ 不是目录快照 `f.enabled`。
+  assert(!radioInputs.some(t => /\.enabled\b/.test(t)),
+    '④d 🔴 流程的勾选态**不**读目录快照 `f.enabled`（读了会"点一下弹回原状"）')
+  assert(radioInputs.some(t => /flowOnId\s*===\s*f\.id/.test(t)),
+    '④d 🔴 流程的勾选态读 `flowOnId`（`agentCfg.flow.flowId`，本地乐观值）')
+  // 「不启用流程」是一个**真的选项**：它的值就是空串。
+  assert(/@change="pickFlow\(''\)"/.test(src),
+    "④d 🔴 「不启用流程」那一档调的是 `pickFlow('')`（空串 = 关掉流程的唯一表达）")
+  // 🔴 `pickFlow` 本体：发 `flow_id`，且**没有真值短路**。
+  //    加一句 `if (!id) return` 的后果是"关不掉流程"—— 保存 200、灯是绿的，
+  //    刷新之后那条又亮着（同 store 里 `context_turns` 的 `0` 那条坑）。
+  const pfLine = (src.match(/function pickFlow[^\n]*/) || [''])[0]
+  assert(/flow_id\s*:\s*id/.test(pfLine),
+    `④d 🔴 pickFlow 发的是 flow_id（实际：${pfLine || '(没找到这个函数)'}）`)
+  assert(!/\bif\b/.test(pfLine),
+    '④d 🔴 pickFlow 里**不许**有真值短路（`if (!id) return` ⇒ 空串发不出去 ⇒ 关不掉流程）')
+}
+
 // ══ ⑤ store：三个新名字必须真的**被 return 出去** + 两处对象字面量带 disabledSkills ══
 // pinia 的 setup store 是"不 return = 不存在"——`ref` 建了、组件里也能读，
 // 但读到的永远是 `undefined`，而**不报错**。
@@ -417,6 +454,9 @@ let SFC_SRC = ''
     // `agentCfg.loaded`，`null` 会让"还没读到"与"平台一条方案都没有"画成同一个空组。
     assert(/scenarios\s*:\s*\{/.test(init[1]),
       `⑤ 🔴 agentCfg 初值里有 scenarios（而且是**对象**不是 null/undefined）`)
+    // 🆕 批 8b「流程」。同款，理由逐字相同（门是 `agentCfg.loaded`）。
+    assert(/flow\s*:\s*\{/.test(init[1]),
+      `⑤ 🔴 agentCfg 初值里有 flow（**对象**不是 null/undefined）`)
   }
   // `loadAgentConfig` 里那次**整体替换**
   const body = fnByName(ast, 'loadAgentConfig')
@@ -446,6 +486,17 @@ let SFC_SRC = ''
       `⑤ 🔴 🔴 scenarios 的顶层键在 loadAgentConfig 里**逐个翻译成驼峰**`
       + `（整块透传 ⇒ 组件读到的全是 undefined ⇒ 左栏整块空白，而其它检查全绿）`
       + `（缺：${missingMap.join(' / ') || '无'}）`)
+    // 🆕 批 8b「流程」。**同一条纪律**（整体替换 + 顶层键逐个翻译成驼峰），
+    // 因为它是同一个函数里、同一类错法：整块透传 ⇒ 组件读到 `undefined` ⇒
+    // 整个面板渲染失败 ⇒ 左栏空白，而 build 与其它检查全绿。
+    assert(/flow\s*:\s*\(?\s*d\.flow/.test(b),
+      `⑤ 🔴 loadAgentConfig 里 flow 取自 d.flow（回滚的唯一来源）`)
+    const FMAP = ['flowId: d.flow.flow_id', 'unknownId: d.flow.unknown_id']
+    const fMissing = FMAP.filter(x => !b.includes(x))
+    assert(fMissing.length === 0 && /items\s*:\s*d\.flow\.items/.test(b),
+      `⑤ 🔴 🔴 flow 的顶层键在 loadAgentConfig 里**逐个翻译成驼峰**`
+      + `（整块透传 ⇒ 组件读到的全是 undefined ⇒ 左栏整块空白，而其它检查全绿）`
+      + `（缺：${fMissing.join(' / ') || '无'}）`)
   }
   // `saveAgentConfig`：那一行必须**在 `!== undefined` 分支内**
   const sv = fnByName(ast, 'saveAgentConfig')
@@ -481,6 +532,23 @@ let SFC_SRC = ''
     assert(!!sGuarded,
       '⑤ 🔴 🔴 scenario_ids 的写入在 `!== undefined` 守卫内（丢了 = 无条件发键 = 静默关掉全部方案）')
     assert(!sBare, '⑤ 🔴 没有"无条件写 scenario_ids"的裸赋值')
+
+    /* 🆕 批 8b「流程」。**同一条守卫、但坑的朝向相反**：
+       方案那条误发 `[]` = 全部**关掉**；这条漏发 `''` = **关不掉**（服务端只在
+       `flow_id` 出现在 body 里时才动它）⇒ 用户点「不启用流程」、刷新又回来了。
+       两条守卫形状相同、结论不同 —— ⛔ 别把上面那条的注释照抄过来当结论。 */
+    let fGuarded = null, fBare = null
+    walkJs(sv, n => {
+      if (n.type !== 'IfStatement') return
+      const t = src.slice(n.start, n.end)
+      if (!/flow_id/.test(t)) return
+      if (/!==\s*undefined/.test(src.slice(n.test.start, n.test.end))) fGuarded = n
+      else fBare = n
+    })
+    assert(!!fGuarded,
+      '⑤ 🔴 🔴 flow_id 的写入在 `!== undefined` 守卫内（丢了 = 无条件发键；'
+      + "而写成真值判 `if (patch.flow_id)` ⇒ 空串发不出去 ⇒ 关不掉流程）")
+    assert(!fBare, '⑤ 🔴 没有"无条件写 flow_id"的裸赋值')
   }
   // bootstrap 里的兜底播种必须**同时**受 `!loaded` 与目录非空的守卫
   const bs = /if \(!agentCfg\.value\.loaded && extCatalog\.value\)/.test(src)
@@ -507,6 +575,9 @@ let SFC_SRC = ''
                      // （⛔ 不是 `scenarios` —— 那是读面的键，两者都在，但只有前者
                      // 能证明"新那一组真的进了产物"没被 tree-shake 掉）。
                      'scenario_ids', 'scenarios',
+                     // 🆕 批 8b「流程」：`flow_id` = 实发键名（写面），`agent-flow` = 单选分组名
+                     //（⛔ 别只钉 `flow` —— 那是读面的键；只有实发键能证明"新那一半真的进了产物"）。
+                     'flow_id', 'agent-flow',
                      '外部能力包', '方案']) {
       assert(js.includes(s), `⑥ 产物里含 ${s}`)
     }
@@ -629,6 +700,45 @@ const MUTATIONS = [
      "            scenarioIds: d.scenarios.scenarioIds || [],\n"
      + "            unknownIds: d.scenarios.unknownIds || [],"],
   ], ["scenarios 的顶层键在 loadAgentConfig 里**逐个翻译成驼峰"]],
+
+  /* 🆕 2026-10-02（批 8b）·「流程」的五条变异（M2n ~ M2r）。
+     🔴 这五条守的是**同一个形态的另一面**：流程是**互斥单选 + 单个串**，
+     而上面方案那三条守的是"启用表"。两个坑的形状不同、后果也不同：
+       · 方案写反 ⇒ 勾一个、别的全部**静默关掉**（朝"少给"错）
+       · 流程写成多选 ⇒ 能同时点亮两条，**只存得下一条**（另一条亮着 = 谎报）
+       · 流程漏发空串 ⇒ **关不掉**（点「不启用」刷新又回来了）
+     ⇒ 五条分别打它的 分组(`name`) / 发键(`pickFlow`) / 守卫 / 勾选态来源 / 顶层键翻译。
+     ⚠️ 每条钉的锚都必须**唯一**（`mutate.js --preflight` 会当场挡下重复锚）——
+     `name="agent-flow"` 有**两处**，所以 M2n 钉的是**整行**而不是那个属性。 */
+  ["M2n 流程的单选框丢了 `name`（两个 radio 各成一组 ⇒ 能同时选中两条，而只存得下一条）",
+    "src/components/AgentConfigPanel.vue", [
+      ["<input type=\"radio\" name=\"agent-flow\" :checked=\"!flowOn\" @change=\"pickFlow('')\">",
+       "<input type=\"radio\" :checked=\"!flowOn\" @change=\"pickFlow('')\">"],
+    ], ['流程的单选框带']],
+
+  ["M2o pickFlow 加了真值短路（空串发不出去 ⇒ 点「不启用流程」刷新又回来了）",
+    "src/components/AgentConfigPanel.vue", [
+      ["function pickFlow(id) { app.saveAgentConfig({ flow_id: id }) }",
+       "function pickFlow(id) { if (!id) return; app.saveAgentConfig({ flow_id: id }) }"],
+    ], ['pickFlow 里**不许**有真值短路']],
+
+  ["M2p 拆掉 flow_id 的 `!== undefined` 守卫（无条件发键 = 每次保存都在动流程）",
+    "src/stores/app.js", [
+      ["    if (patch.flow_id !== undefined) {\n      agentCfg.value.flow = {",
+       "    if (true) {\n      agentCfg.value.flow = {"],
+    ], ['flow_id 的写入在 `!== undefined` 守卫内']],
+
+  ["M2q 流程的勾选态改读目录快照 f.enabled（点了弹回原状）",
+    "src/components/AgentConfigPanel.vue", [
+      ["<input type=\"radio\" name=\"agent-flow\" :checked=\"flowOnId === f.id\"",
+       "<input type=\"radio\" name=\"agent-flow\" :checked=\"f.enabled === true\""],
+    ], ['流程的勾选态**不**读目录快照']],
+
+  ["M2r flow 的顶层键不翻译（整块透传的等价形态 ⟹ 左栏整块空白）",
+    "src/stores/app.js", [
+      ["            flowId: d.flow.flow_id || '',\n            unknownId: d.flow.unknown_id || null,",
+       "            flowId: d.flow.flowId || '',\n            unknownId: d.flow.unknownId || null,"],
+    ], ['flow 的顶层键在 loadAgentConfig 里**逐个翻译成驼峰']],
 
   /* 🆕 2026-10-01：守 ③b —— 标题右侧那个图标**得真的带说明**。
      ⚠️ 把 `title` 换个名字（改成 `data-tip`）是**最像成功的一种失败**：图标在、

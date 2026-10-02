@@ -1683,6 +1683,16 @@ body.col-resizing iframe{pointer-events:none}
 .cfg-miss{font-size:11px;line-height:1.75;color:var(--c-warning-text);
   background:var(--c-warning-light);border-radius:var(--radius-xs);padding:6px 8px;margin:8px 0 0}
 
+/* 🆕 批 8b「流程」——它**并进「方案」组**（⛔ 不新开一组），所以必须一眼看出
+   "这是同一组里的一件事、但与上面那件不是一回事"：一条**虚线分隔** + 一段小字说明。
+   ⚠️ 用**虚线**而不是实线：实线在本仓的语汇里是"组的边界"（`.cfg-tool` 的行高线
+   就是实线），画成实线会让它看起来像第八组。
+   ⛔ 也别再造一套行样式：行仍复用 `.cfg-tool`，单选与多选只差一个 input 类型。 */
+.cfg-flowsec{margin-top:12px;padding-top:10px;border-top:1px dashed var(--c-border)}
+/* 单选圈：与上面复选框同一条口径（能点就 `cursor:pointer`，⛔ 不无条件写 not-allowed）。
+   ⚠️ 本行**故意不写 `:disabled`**：流程这一组里**没有禁用态**（用不了只是旁边说一句，
+   选项本身永远可选 —— 同方案那条"勾选仍然合法"的理由）。 */
+.cfg-tool input[type=radio]{flex-shrink:0;cursor:pointer}
 .cfg-tool{display:flex;align-items:center;gap:var(--space-3);padding:5px 0;
   font-size:12px;border-top:1px solid var(--c-border-light)}
 .cfg-tool:first-of-type{border-top:0}

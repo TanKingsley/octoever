@@ -120,6 +120,17 @@ export const useAppStore = defineStore('app', () => {
                          // `scenarioIds` = 本空间**存着**的（白名单过滤后）；
                          // `items` = 注册表里**每一条**（含没启用的）+ 为什么用不了。
                          scenarios: { scenarioIds: [], unknownIds: [], maxIds: 3, items: [] },
+                         // 🆕 批 8b「流程」。🔴 **并进「方案」组**（⛔ 不新开第八组 ——
+                         // 组数被 `step2b_struct_check.js` ① 与渲染烟测 ④ 钉着）。
+                         // 🔴 与 `scenarios` **三处刻意不同**：流程是**互斥单选**（存单个串，
+                         // ⛔ 不是列表：两条流程会抢同一轮，且**没有任何红灯**）·
+                         // `unknownId` 是**单值**（方案那边是一张表）· 缺键 = 没启用（**同**）。
+                         // ⚠️ 初值同样是**空目录对象**而不是 `null`（同 `scenarios` 那条理由：
+                         // 面板那一组的门是 `agentCfg.loaded`，`null` 会让"还没读到"与
+                         // "平台一条流程都没有"画成同一个空组）。
+                         // `flowId` = 本空间**存着**的那个 id（`''` = 明确没启用，**不是**"没读到"）；
+                         // `items` = 注册表里**每一条** + 为什么用不了。
+                         flow: { flowId: '', unknownId: null, enabledSpecBlockedBy: [], items: [] },
                          loaded: false })
   const kbList = ref([])
   const kbLoaded = ref(false)
@@ -417,6 +428,24 @@ export const useAppStore = defineStore('app', () => {
             items: d.scenarios.items || [],
           }
           : agentCfg.value.scenarios,
+        // 🆕 批 8b「流程」。与上面 `scenarios` 是**同一条纪律、同款写法**：
+        // 整体替换 ⇒ 漏这一行的话，保存失败回滚会把流程目录（以及 `flowId`）写回上一份。
+        // 🔴🔴 **顶层键必须逐个翻译成驼峰**，⛔ 不能把 `d.flow` 整块透传：后端给的是蛇形
+        // （`flow_id` / `unknown_id` / `enabled_spec_blocked_by`），组件读驼峰 ⇒ 透传的后果
+        // 不是"某一格显示不对"，是**整块左栏一个字都不渲染**（2026-10-02 真发生过一次，
+        // 见上面 `scenarios` 那段；而 build / 全部结构检查 / 全部变异**一条都不会红**）。
+        // ⚠️ `flowId` 回落 `''`（⛔ 不是 `null`）：三态里"知道没启用"就是**空串**
+        //（后端 `catalog` 回的就是 `''`），与 `unknown_id` 的 `null` = "没有" 是两件事。
+        flow: (d.flow && typeof d.flow === 'object')
+          ? {
+            flowId: d.flow.flow_id || '',
+            unknownId: d.flow.unknown_id || null,
+            enabledSpecBlockedBy: d.flow.enabled_spec_blocked_by || [],
+            // `items` 整块透传：行内字段（`blocked_by` / `steps[].tools[].available`）
+            // 本来就是蛇形，组件按蛇形读（同 `scenarios.items` / `extCatalog` 的行）。
+            items: d.flow.items || [],
+          }
+          : agentCfg.value.flow,
         loaded: true,
       }
     } catch (e) {
@@ -551,6 +580,23 @@ export const useAppStore = defineStore('app', () => {
       agentCfg.value.scenarios = {
         ...(agentCfg.value.scenarios || {}),
         scenarioIds: patch.scenario_ids,
+      }
+    }
+    // 🆕 批 8b「流程」（**并进「方案」组**，单选）。判 `!== undefined`（同上面那几条），乐观写本地。
+    // 🔴🔴 **这里的 `''` 是合法且关键的值，⛔ 不能写成真值判 `if (patch.flow_id)`**：
+    // `''` 是"把流程关掉"的**唯一**表达 —— 服务端只在 `flow_id` **出现在 body 里**时才动它
+    // （`routes_agent.py` 的 `if req.flow_id is not None`）。用了真值判的话，
+    // 选「不启用流程」时**一个字节都不发** ⇒ 服务端保持原值 ⇒ 用户点了关闭、刷新又回来了，
+    // 而**保存 200、灯是绿的**（同 `context_turns` 那条 `0` 的坑，这里更险：
+    // 那条吞掉的是"关掉记忆"，这条吞掉的是"关掉流程"）。
+    // ⚠️ 与 `scenario_ids` 那条的错法**方向相反**：那个误发 `[]` = 全部**关掉**，
+    // 这个漏发 `''` = 想关却**关不掉**。两条守卫形状相同、坑不同，别互相照抄结论。
+    // ⚠️ **整对象换新**（同 `scenarios` 那条）：`agentCfg.value` 是整体替换语义，
+    // 就地改嵌套字段会让"这份目录是不是回滚基线"没法一眼看出来。
+    if (patch.flow_id !== undefined) {
+      agentCfg.value.flow = {
+        ...(agentCfg.value.flow || {}),
+        flowId: patch.flow_id,
       }
     }
     // ⚠️ `_pending` 的**累积合并**是必须的：800ms 内先点内部能力包再点外部能力包，

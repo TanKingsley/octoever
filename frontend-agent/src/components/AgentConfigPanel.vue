@@ -429,7 +429,8 @@
            ⛔ 别加 `open` —— 判据在 `checks/step2b_struct_check.js` ③ 的 `FOLDED` 表里。 -->
       <details class="cfg-grp">
         <summary>
-          方案<span class="cfg-n">{{ scenOnCount }}/{{ app.agentCfg.scenarios.items.length }}</span>
+          方案<span class="cfg-n">{{ scenOnCount }}/{{ app.agentCfg.scenarios.items.length }}<template
+            v-if="flowOn"> · 流程 {{ flowOn.name }}</template></span>
         </summary>
         <div class="cfg-in">
           <div v-if="!app.agentCfg.loaded" class="cfg-none">
@@ -482,10 +483,69 @@
             </p>
 
             <p class="cfg-note">
-              方案给的是<strong>怎么干活的提示</strong>，不是流程：勾上它
+              方案给的是<strong>怎么干活的提示</strong>：勾上它
               <strong>不会</strong>让别的工具消失，也<strong>不保证</strong>模型一定照做。
               最多同时启用 {{ app.agentCfg.scenarios.maxIds }} 条。
             </p>
+
+            <!-- ══ 🆕 批 8b ·「流程」（**并进本组**，⛔ 不新开一组）════════════════════
+                 🔴 与上面的方案**正交、且形态刻意不同**：
+                   · 方案 = 一段提示，**可多选**（"怎么答"）
+                   · 流程 = 平台写死的**分步做法**，**互斥单选**（"分几步做"）
+                 两条流程会**抢同一轮**（都要往 system 里夹自己的步进指令），
+                 而后端 `flow_id` 是**单个串** ⇒ 多选在界面上看着合法、存下来只生效一条，
+                 且**没有任何红灯**。⇒ `name="agent-flow"` 是这一屏最要紧的一个属性。 -->
+            <div class="cfg-flowsec">
+              <p class="cfg-note">
+                <strong>流程</strong>：让平台把这件事拆成<strong>固定几步</strong>，
+                每步只给模型那一步的指示（⛔ 不改工具集，它<strong>不会</strong>让别的工具消失）。
+                与上面的方案可以同时用，但流程<strong>只能选一条</strong>。
+              </p>
+
+              <!-- 🔴 「不启用」是**一个真的选项**，不是"没选"：它的值就是空串 `''`，
+                   而服务端只在 `flow_id` **出现在请求里**时才动它 ⇒ 点这一项必须**真的发一个空串**
+                   （见 store 里 `saveAgentConfig` 那段注释）。 -->
+              <label class="cfg-tool" :class="{ off: !!flowOn }">
+                <input type="radio" name="agent-flow" :checked="!flowOn" @change="pickFlow('')">
+                <span class="cfg-tool-nm">不启用流程</span>
+                <span class="cfg-tool-fd">每轮由模型自己判断怎么做</span>
+              </label>
+
+              <label v-for="f in app.agentCfg.flow.items" :key="f.id" class="cfg-tool"
+                     :class="{ off: !f.usable }" :title="f.description">
+                <!-- 🔴 勾选态读**本地乐观值**（`flowOnId`），⛔ 不是目录快照 `f.enabled` ——
+                     与上面 `isScenOn` 逐字同一条纪律（读快照 ⇒ 点一下弹回原状）。 -->
+                <input type="radio" name="agent-flow" :checked="flowOnId === f.id"
+                       @change="pickFlow(f.id)">
+                <span class="cfg-tool-nm">{{ f.name }}</span>
+                <!-- 步数紧跟名字（同「外部能力包」那行的 `v{{version}}`）：它**修饰这条流程**。 -->
+                <span class="cfg-tool-fd">{{ f.steps.length }} 步</span>
+                <!-- 🔴 用不了时**照实说挡在哪一层**（同方案那行）：
+                     ⛔ 不禁用单选框 —— 选项本身是合法的、存下来也合法（模块改天开通就自动生效），
+                     这里只是说一句"它这次不会生效"。 -->
+                <span v-if="f.blocked_by.length" class="cfg-note">
+                  {{ flowBlockedText(f.blocked_by) }}
+                </span>
+                <code>{{ f.id }}</code>
+              </label>
+
+              <!-- 🔴 存着、但注册表里已经没有的那条**必须单独说**（同方案那条）：
+                   不说的话界面显示"一条都没选"，而库里明明存着一个 id —— 用户没有任何办法知道它去哪了。 -->
+              <p v-if="app.agentCfg.flow.unknownId" class="cfg-note">
+                本空间还存着一条平台已撤下的流程
+                （<code>{{ app.agentCfg.flow.unknownId }}</code>）——
+                它不会生效，也不在上面的列表里；在这里改动任何一项时会被一并清掉。
+              </p>
+
+              <!-- 🔴🔴 这一句是本组**唯一**能解释"我明明选了流程、模型却没按步骤走"的地方：
+                   选中了、也存住了，但**本次装配没挂上**（模块没开通）⇒ 运行期等于没启用。
+                   不说的话，管理员只会去怀疑模型。 -->
+              <p v-if="app.agentCfg.flow.enabledSpecBlockedBy.length" class="cfg-note">
+                ⚠️ 已选中的流程<strong>本次没有生效</strong>（{{
+                  flowBlockedText(app.agentCfg.flow.enabledSpecBlockedBy) }}）——
+                这一轮模型是**没有流程在跑**的。
+              </p>
+            </div>
           </template>
         </div>
       </details>
@@ -895,4 +955,30 @@ function toggleScen(id) {
   const next = isScenOn(id) ? cur.filter(x => x !== id) : [...cur, id]
   app.saveAgentConfig({ scenario_ids: next })
 }
+
+/* ── 🆕 批 8b · 流程（**并进「方案」组**，互斥单选）────────────────────────────
+   🔴 与上面方案那套**三处刻意不同**：单选（⛔ 不是一张表）· 存**单个串** ·
+   "没启用"是**空串**（不是"没表态"—— 那是 PUT 里不带这个键）。
+   ⚠️ 码表与后端 `agent/flows.py::BLOCKED_*` 一一对应（那边是唯一权威，加新码时这里跟着加）。
+   ⚠️ **缺码回落成码本身**（同 `SCEN_BLOCK_TEXT` / `EXT_BLOCK_TEXT` 那条）：
+   空串会表现成"用不了："后面什么都没有，看上去像渲染 bug、不指向答案。 */
+const FLOW_BLOCK_TEXT = {
+  module_off: '本空间没开通它要用的模块',
+  unknown_id: '平台已经没有这条流程了',
+}
+/** 本空间**选中**的那条流程（目录里找不到 = 已撤下 / 没选 ⇒ `null`）。 */
+const flowOn = computed(
+  () => app.agentCfg.flow.items.find(f => f.id === app.agentCfg.flow.flowId) || null)
+/** 选中的**那个 id**（`''` = 明确没启用）。判"这一条选没选中"读它，⛔ 不读 `f.enabled`。 */
+const flowOnId = computed(() => app.agentCfg.flow.flowId)
+/** 原因码 → 人话。传的是**码数组**（catalog 里 `blocked_by` 与顶层 `enabled_spec_blocked_by` 同款）。 */
+function flowBlockedText(codes) {
+  return '用不了：' + codes.map(c => FLOW_BLOCK_TEXT[c] || c).join('、')
+}
+
+/* 🔴🔴 **空串必须照样发出去**（`pickFlow('')`）：它是"把流程关掉"的唯一表达。
+   服务端读的是"`flow_id` 在不在 body 里"（`!= None` 才动）⇒ 在这里加一句
+   `if (!id) return` 或改成真值判，就会**静默关不掉**（保存 200、灯是绿的、
+   刷新之后那一条又亮着）—— 同 store 里 `context_turns` 的 `0` 那条坑。 */
+function pickFlow(id) { app.saveAgentConfig({ flow_id: id }) }
 </script>
