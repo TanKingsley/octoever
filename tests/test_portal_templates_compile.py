@@ -16,6 +16,8 @@
 `board.html` 报的 17 条里 4 条来自 `style="…url('data:image/svg+xml;utf8,<svg…')"` 这段
 **浏览器容错、Vue 看不到**的内联属性（浏览器序列化 innerHTML 时会把属性值里的 `<` 转义掉）。
 ⇒ 这类闸门只对「JS 模板串」有意义。
+🆕 **S5′c2 起手写页也编**，但**按"屏"切片**编（`test_手写页的每一屏都编得过`）：
+上面两类误报源（`<head>`、属性值内部的 `<`）**都不在片里** ⇒ 全编会红、切开来是绿的。
 
 ⚠️ 但**「裸下划线标识符」那一条例外地覆盖手写页**（`test_no_bare_underscore_identifier_in_expressions`）：
 它不依赖编译产物，只需「模板表达式的文本」⇒ 剥掉 `<script>`/`<style>` 后按文本抠 `{{…}}` 与
@@ -60,6 +62,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -275,6 +278,103 @@ def _scan_all() -> dict:
 
 def _compile_all() -> dict[str, str]:
     return _scan_all()["bad"]
+
+
+# ══ in-DOM 手写页的**整屏**（2026-10-02 · S5′c2）══════════════════════════════════
+#
+# 上面那条「裸标识符」规则只扫**表达式文本**，一句判据都不看结构 ⇒ 手写页里少一个
+# `</div>`、或往注释里塞一个反引号，它**一个字都不会说**，而页面是白屏 / 局部不渲染。
+# 本仓已经吃过一次同族的教训（`agentconfig_render_smoke_check` 那条抬头写的
+# 「917 条没有一条在执行渲染」）。
+#
+# 🔴 **为什么编的是"切片"而不是整个文件**：模块 docstring 那段拒绝的理由（`<head>` 里的
+# 误报、`style="…url('data:image/svg+xml,<svg…')"` 这种浏览器容错而 Vue 看不到的属性）
+# 全都来自**挂载元素之外或属性值内部**。按"每一屏"切片之后这两类都不在片里 ⇒ 剩下的
+# 就是 Vue 真会编的那一段。⚠️ 它**不是等价物**：浏览器序列化 innerHTML 时会把属性值里的
+# `<` 转义掉，而这里喂的是原文 —— 差别只在属性值内部，⛔ 别拿它当"渲染测试"。
+_PANEL_START = re.compile(r"<div v-if=\"tab==='([\w-]+)'\">")
+#: 挂载元素里最后一个面板的收尾（`user.html` 的 `#user-app` 内层容器闭合）。
+_PANEL_TAIL = "\n      </template>\n    </div>"
+# ⚠️ 必须写成"**一条**注释、且注释体里不能出现 `-->`"。
+# 曾写成 `(?:<!--[\s\S]*?-->\s*)+$`：惰性 + `+` + `$` 会让引擎**从更早的那条注释起**匹配，
+# 一路吃到下一块的 `-->` 以满足 `$` ⇒ 把 20000 多字的真实内容整段删掉，`endswith` 才假红。
+# 现在的形状保证：匹配只能终结于**起点之后第一条** `-->`，退无可退 ⇒ 只可能删对尾部那一条。
+_TRAILING_COMMENT = re.compile(r"<!--(?:(?!-->)[\s\S])*-->\s*$")
+_USER_HTML = _REPO / "src" / "octoever" / "static" / "user.html"
+
+#: 少一个就说明抽取退化了（⛔ 别改成 `>= 0` 让它在"一片都没切出来"时静默变绿）。
+_MUST_HAVE_PANELS = {"overview", "cost", "members", "audit", "spaces", "api-keys", "agent-skills"}
+
+
+def _user_html_panels() -> dict[str, str]:
+    """`{tab 名: 那一屏的 HTML 原文}` —— 按**相邻两屏的起点**切，⛔ 不做标签配对。
+
+    ⚠️ 带别的属性的面板（`user.html` 的 channels 是 `<div v-if="tab==='channels'" style=…>`）
+    不在起点表里，于是它**落在上一屏的切片内**。这不是漏 —— 下面自证的那条断言钉住
+    「它确实在片里」，于是它照样被编到。
+    """
+    raw = _USER_HTML.read_text(encoding="utf-8")
+    marks = [(m.start(), m.group(1)) for m in _PANEL_START.finditer(raw)]
+    assert len(marks) >= len(_MUST_HAVE_PANELS), f"只切出 {len(marks)} 个面板起点 —— 抽取退化了"
+    marks.append((raw.index(_PANEL_TAIL, marks[-1][0]), "_tail"))
+    out = {name: raw[a:b].rstrip() for (a, name), (b, _) in pairwise(marks)}
+    assert _MUST_HAVE_PANELS <= set(out), f"缺面板：{sorted(_MUST_HAVE_PANELS - set(out))}"
+    # 自证：每一片都**整个元素**收尾（切短了会停在中间某个 `</div>` 上，看着照样像收尾）。
+    # ⚠️ 先剥掉**尾部的 HTML 注释**：下一屏抬头那段说明文字按"起点"切时落在**上一片**里
+    # （`channels` 那一屏前面就有一段），而它照样是合法的片尾。
+    for name, frag in out.items():
+        assert _TRAILING_COMMENT.sub("", frag).rstrip().endswith("</div>"), \
+            f"{name} 那片没切全：…{frag[-60:]!r}"
+    assert "tab==='channels'" in out["overview"], "channels 屏不在 overview 的片里 —— 切片规则变了"
+    return out
+
+
+# ⚠️ 必须是 **raw** 串：下面 `split('\n')` 里的反斜杠是给 JS 的，普通三元串会被 Python
+# **先吃掉一层**（`'\n'` 变真换行）⇒ node 在 `-e` 解析阶段就 `SyntaxError`，看起来像"面板编不过"。
+_PANEL_COMPILE_SCRIPT = r"""
+const { compile } = require(process.argv[1]);
+const fs = require('fs');
+const panels = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const bad = [];
+for (const [k, tpl] of Object.entries(panels)) {
+  try { compile(tpl, { onError: e => { throw e; }, onWarn: () => {} }); }
+  catch (e) { bad.push([k, String((e && e.message) || e).split('\n')[0]]); }
+}
+console.log(JSON.stringify(bad));
+"""
+
+
+def test_手写页的每一屏都编得过():
+    r"""🔴 `user.html` 每一屏都真编一遍（结构错在这里就红，⛔ 不是等白屏）。
+
+    真身：S5′c2 新加「上传技能」那一屏是**手写**的 88 行模板，而本文件此前对 `static/*.html`
+    **只扫表达式、不编结构** ⇒ 少一个 `</div>` 没有任何闸门会说一句话
+    （`node --check` 只看 `<script>` 里的 JS，模板对它是不可见的文本）。
+
+    🔴 **它管的是"编得过"，不是"编对了"** —— 逐条实测过的变异（2026-10-02，`_MUST_HAVE_PANELS`
+    与 `_PANEL_TAIL` 那两条是改这两个常量本身）：
+      ⛔ **红**：① 片内删掉任一个 `</div>`；② 把 `<span>` 改成 `<div>` 造成不配对；
+              ③ 属性引号吃掉闭合尖括号（`<div class="card"`）；④ `_PANEL_TAIL` 改成不存在的串
+              ⇒ `raw.index` 抛 `ValueError`（自证那条）。
+      ✅ **绿**（实测如此，⛔ 别照着"看着像错"的直觉往上加断言）：
+              ⑤ 从 `_MUST_HAVE_PANELS` 里拿掉 `agent-skills` —— 它是**哨兵**，判据是"编得过"；
+              ⑥ HTML 注释里加反引号 —— in-DOM 模板走的是浏览器 HTML 解析，**反引号无害**
+                （`@vue/compiler-sfc` 那条坑只对 `.vue` 的 `<script>` 成立）；
+              ⑦ `v-if` 打成 `v-iff`（未知指令只是普通属性）；⑧ 插值写成 `{{ skMax` 不闭合。
+    """
+    node = _node()
+    panels = _user_html_panels()
+    tmp = Path(tempfile.mkdtemp(prefix="portal-panel-"))
+    payload = tmp / "panels.json"
+    payload.write_text(json.dumps(panels, ensure_ascii=False), encoding="utf-8")
+    out = subprocess.run([node, "-e", _PANEL_COMPILE_SCRIPT, str(_COMPILER), str(payload)],
+                         capture_output=True, text=True, check=False)
+    assert out.returncode == 0, f"面板编译脚本崩了：\n{out.stderr[-800:]}"
+    bad = json.loads(out.stdout)
+    assert not bad, (
+        "这些屏的模板**编不过** —— 浏览器/Vue 是运行时编它们的，编不过就是**那一屏空白**，"
+        "而 `node --check` 与上面那条裸标识符规则**都看不见**：\n"
+        + "\n".join(f"  {k}: {m}" for k, m in bad))
 
 
 def test_every_template_literal_is_sliced_out():

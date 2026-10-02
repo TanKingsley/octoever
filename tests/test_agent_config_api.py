@@ -65,11 +65,13 @@ MUTATIONS = [
     #    ⇒ 只带它的请求落到 400），只跟住源码。三次都是同一件事：**这条锚钉的是
     #    "元组里有没有这个名字"，而元组每加一个字段就得跟一次**。
     #    ⛔ 别改成"匹配元组的一部分"来省事 —— 那会让它再也测不出"名字被摘掉"。
+    # ⚠️ 2026-10-02（S3′）：锚**第四次**跟住源码 —— `scenario_ids` + `flow_id`
+    #    合并成了 `skill_ids`（8 → 7 个名字）。变异**意图逐字未变**。
     ('C4 空请求守卫漏掉 disabled_skills（只带它就 400）',
      '           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns",\n'
-     '                     "max_iters", "total_timeout_s", "scenario_ids")):',
+     '                     "max_iters", "total_timeout_s", "skill_ids")):',
      '           for f in ("disabled_tools", "kb_ids", "context_turns",\n'
-     '                     "max_iters", "total_timeout_s", "scenario_ids")):'),
+     '                     "max_iters", "total_timeout_s", "skill_ids")):'),
     ('C5 不校验键形状（废键静默入库）',
      '        skill_keys = _parse_disabled_skills(req.disabled_skills)',
      '        skill_keys = sorted(set(req.disabled_skills))'),
@@ -118,7 +120,7 @@ MUTATIONS = [
      '            raise HTTPException(status_code=400, detail=mismatch)'),
     ('B5 空请求守卫漏掉两个新字段名（只带它 ⇒ 400，整个新组不可用）',
      '           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns",\n'
-     '                     "max_iters", "total_timeout_s", "scenario_ids")):',
+     '                     "max_iters", "total_timeout_s", "skill_ids")):',
      '           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns")):'),
     ('B6 两个预算根本没落库（回吐看起来一切正常）',
      '        pair = _agent_cfg_store().set_budgets(\n'
@@ -150,6 +152,19 @@ MUTATIONS = [
      'MAX_TOTAL_TIMEOUT_S = 1200.0',
      'MAX_TOTAL_TIMEOUT_S = 900.0',
      'tests/test_agent_config_api.py::test_预算助手_畸形与越界一律当没配过'),
+
+    # ── 🆕 2026-10-02 批：S7′ 协议面收口 ─────────────────────────────
+    # 🔴 同 B7/B8，这是**第二条**打到协议/常量定义上的变异（其余都钉路由）。
+    #    靶子是**请求模型的字段集合**：旧名字一旦被重新声明成字段，读面就会回吐它。
+    #    锚选 `context_turns` 那一行的 `Field(` 开头（在文件里恰好一次），
+    #    新文本在它**前面**插一个旧名字 —— ⛔ 别改成"改描述文字"，那打不红。
+    ('C12 请求面把已退役的 `scenario_ids` 重新声明成字段（旧线长回来）',
+     'src/octoever/api/schemas.py',
+     # ⚠️ 这两个串**必须带括号**：本文件存量有 9 条同类 ISC004（相邻字面量隐式拼接），
+     #    lint 闸是**按改动文件的增量**拦的（`ci.yml:44`）⇒ 新写的每一处都得自己干净。
+     ('    context_turns: int | None = Field(\n        default=None, ge=0, le=30,'),
+     ('    scenario_ids: list[str] | None = None\n'
+      '    context_turns: int | None = Field(\n        default=None, ge=0, le=30,')),
 ]
 
 JWT_SECRET = "test-secret-for-agent-config-tests-0123456789"
@@ -274,7 +289,7 @@ def test_configurable_includes_disabled_tools(monkeypatch):
 
     # ① 装配口径：停用的那个**不在**（build_tools 真的滤了）
     assert "schema_preview" not in _names(body)
-    assert body["count"] == len(_names(body)) == 16
+    assert body["count"] == len(_names(body)) == 18   # 19 个内置 − 停用的 1 个（🆕 S5′b load_skill / S6′ read_skill_file）
     # ② 目录口径：它**在**，且如实标了停用
     assert "schema_preview" in _cfg_names(body)
     row = next(t for t in body["configurable"] if t["name"] == "schema_preview")
@@ -295,8 +310,8 @@ def test_configurable_count_is_independent_of_tools_count(monkeypatch):
     _set_mcp_ext(TENANT, disabled_tools=["schema_preview", "kb_list"])
 
     body = _client().get("/api/v1/agent/tools").json()
-    assert body["count"] == 15     # 17 个内置 − 停用的 2 个
-    assert len(body["configurable"]) == 17   # 目录**恒定**：平台有什么就是几个
+    assert body["count"] == 17     # 19 个内置 − 停用的 2 个（🆕 S5′b load_skill / S6′ read_skill_file）
+    assert len(body["configurable"]) == 19   # 目录**恒定**：平台有什么就是几个（🆕 S5′b ⇒ 18、S6′ ⇒ 19）
     assert body["count"] != len(body["configurable"])
 
 
@@ -1236,3 +1251,41 @@ def test_预算_消费点读的是租户配置(monkeypatch):
     assert _effective_budget(TENANT) == (7, 137.0)
     assert _put_cfg({"max_iters": 6, "total_timeout_s": 300.0}).status_code == 200
     assert _effective_budget(TENANT) == (6, 300.0), "消费点没读租户配置（改完还是要重启）"
+
+
+def test_请求面只有一条技能线():
+    """🔴 S7′ 的判据：**协议层只有 `skill_ids` 一条技能线**。
+
+    旧的两个键（`scenario_ids` 多选 / `flow_id` 互斥单选）在 S3′ 被 `skill_ids`
+    合成一条，而**那两个名字仍然活在另外两处，这是有意的、不是漏改**：
+      - **落库**：`agent_config` 里仍是两个子键（单值键让"两条 staged 抢同一轮"
+        在**结构上**不可能）；
+      - **运行期**：`routes_agent.py` 里那两个名字是 `validate_and_split` 的
+        **局部返回值**，不是请求字段。
+    ⇒ 本用例钉的是「**只有协议层这一处**不能长出旧名字来」。
+
+    🔴 **为什么必须钉**：`AgentConfigRequest` 没有 `model_config`（= pydantic 默认
+    `extra="ignore"`），所以旧客户端发 `{"scenario_ids": [...]}` 今天**既不报错也不生效**
+    —— 全链路一片安静。所以危险的形态不是"多发了一个键"，而是**有人把旧名字重新
+    声明成字段**：接住它的那一刻，读面就会回吐它、前端就会长出一根能依赖的旧线，
+    而落库仍是另一套键 ⇒「我保存了，重启后它按另一种方式生效」。这一步没有任何
+    别的用例会红。
+
+    ⚠️ 反过来：加**新**字段（比如第四个配额）会让本用例红，那是**故意的** ——
+    读一眼下面的集合再决定，别顺手把它改成子集断言（子集断言对"旧名字长回来"
+    完全免疫，正是本条要挡的那件事）。
+
+    变异：给 `AgentConfigRequest` 加回 `scenario_ids: list[str] | None = None` ⇒ 变红。
+    """
+    from octoever.api.schemas import AgentConfigRequest
+
+    # 走 `model_json_schema()` 而不是 `model_fields`：前者就是**协议面上真正存在的
+    # 键**（pydantic 2.11 起在类上读 `model_fields` 会发 deprecation 警告）。
+    assert set(AgentConfigRequest.model_json_schema()["properties"]) == {
+        "disabled_tools", "disabled_skills", "kb_ids", "context_turns",
+        "max_iters", "total_timeout_s", "skill_ids", "mcp_ext_baseline",
+    }, (
+        "请求面的字段集合变了。若加回来的正是 `scenario_ids` / `flow_id`"
+        "（或 `uploaded_skill_ids`），那是把 S3′ 合成的那条线又劈开 —— "
+        "界面上会多出一根可以依赖的旧线，而落库仍是另一套键。"
+    )

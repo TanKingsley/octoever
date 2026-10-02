@@ -29,7 +29,7 @@ from fastapi.testclient import TestClient
 from octoever.main import app
 
 #: 变异的目标文件（下面全是三元组，共用这一个）。
-MUTATION_TARGET = "src/octoever/agent/scenarios.py"
+MUTATION_TARGET = "src/octoever/agent/skills/prompt.py"
 
 MUTATIONS = [
     ('S1 空配置也拼一段（全平台每个空间的提示词被悄悄改了）',
@@ -54,6 +54,11 @@ MUTATIONS = [
     ('S8 声明期自检不再拦未知模块（打错一个字母 ⇒ 这道门永远不生效）',
      '        if unknown:\n            raise ValueError(',
      '        if False:\n            raise ValueError('),
+    # 🔴 4 元组：这条变异打在 `spec.py` 上（MUTATION_TARGET 是 prompt.py）。
+    ('S9 没声明 drive_mode 的类型被静默当成 prompt（错的那条每轮都被整段注入）',
+     'src/octoever/agent/skills/spec.py',
+     '    mode = getattr(spec, "drive_mode", "")',
+     '    mode = getattr(spec, "drive_mode", DRIVE_PROMPT)'),
 ]
 
 JWT_SECRET = "test-secret-for-agent-scenario-tests-0123456789"
@@ -116,10 +121,11 @@ def _put(client, **kw):
 #: 三个模块都开着的空间（`data_qa` 要 `nl2sql`、`site_briefing` 要 `crawl`）。
 _ALL_ON = {"nl2sql": True, "crawl": True, "extraction": True, "agent": True}
 
-from octoever.agent.scenarios import (  # noqa: E402
+from octoever.agent.skills.prompt import (  # noqa: E402
     BLOCKED_MODULE_OFF, MAX_SCENARIO_IDS, SCENARIOS,
     TOOL_NOT_MOUNTED, catalog, enabled_ids, mount_block,
 )
+from octoever.agent.skills.registry import all_skills  # noqa: E402
 
 
 # ═══════════════════════════════════════════════════════════
@@ -169,7 +175,7 @@ def test_启用条数超过上限时截断而不是全丢(monkeypatch):
     """
     from dataclasses import replace
 
-    from octoever.agent import scenarios as S
+    from octoever.agent.skills import prompt as S
 
     base = S.SCENARIOS["data_qa"]
     for i in ("x1", "x2"):
@@ -222,7 +228,7 @@ def test_没声明工具的方案恒可挂载(monkeypatch):
     """
     from dataclasses import replace
 
-    from octoever.agent import scenarios as S
+    from octoever.agent.skills import prompt as S
 
     # ⚠️ `requires_modules` 也要清空 —— 留着 `("nl2sql",)` 的话这条用例会**因为
     # 另一个理由**挂载失败（模块没开），于是它看着红了、红的却不是工具那件事。
@@ -242,7 +248,7 @@ def test_声明期自检拦下这三种写错(monkeypatch):
     """
     from dataclasses import replace
 
-    from octoever.agent import scenarios as S
+    from octoever.agent.skills import prompt as S
 
     good = S.SCENARIOS["data_qa"]
     # ⚠️ 每条**各用一个自己的键**：`_validate_registry` 是按**键**（`sid`）查 id 形状、
@@ -303,10 +309,12 @@ def test_读面缺键时回一个空目录而不是报错(monkeypatch):
     _tenant()
     _stub_features(monkeypatch, _ALL_ON)
     body = _client().get("/api/v1/agent/config").json()
-    scen = body["scenarios"]
-    assert scen["scenario_ids"] == [] and scen["unknown_ids"] == []
-    assert all(i["enabled"] is False for i in scen["items"]), "一条都不该是启用态"
-    assert len(scen["items"]) == len(SCENARIOS), "但目录里要能看到平台有哪些方案"
+    skills = body["skills"]
+    assert skills["skill_ids"] == [] and skills["unknown_ids"] == []
+    assert all(i["enabled"] is False for i in skills["items"]), "一条都不该是启用态"
+    # 🔄 S3′：一张目录 = 注册表里**每一条**（方案 + 流程），⛔ 不是只有方案。
+    assert len(skills["items"]) == len(all_skills()), "目录里要能看到平台有哪些技能"
+    assert {i["id"] for i in skills["items"]} == set(all_skills())
 
 
 def test_写完一条之后提示词里就有它的指令(monkeypatch):
@@ -318,38 +326,38 @@ def test_写完一条之后提示词里就有它的指令(monkeypatch):
     """
     _tenant()
     _stub_features(monkeypatch, _ALL_ON)
-    r = _put(_client(), scenario_ids=["data_qa"])
-    assert r.status_code == 200 and r.json()["scenario_ids"] == ["data_qa"]
+    r = _put(_client(), skill_ids=["data_qa"])
+    assert r.status_code == 200 and r.json()["skill_ids"] == ["data_qa"]
 
-    from octoever.agent.scenarios import mount_block
+    from octoever.agent.skills.prompt import mount_block
     from octoever.utils.agent_config_store import get_agent_config_store
     block = get_agent_config_store().scenarios_block(TENANT)
     assert SCENARIOS["data_qa"].instruction in mount_block(
         block, ["sql_query", "schema_describe", "schema_preview"], ["nl2sql"])
 
     # 关掉它 ⇒ 段落回到空串（"行为回到装之前的样子"的后端那一半）
-    assert _put(_client(), scenario_ids=[]).json()["scenario_ids"] == []
+    assert _put(_client(), skill_ids=[]).json()["skill_ids"] == []
     assert mount_block(get_agent_config_store().scenarios_block(TENANT), [], []) == ""
 
 
 def test_空表是把方案全关掉而不是没传(monkeypatch):
     """🔴 `[]` 与「不传」是两件事（同 `context_turns` 的 `0` 与「不传」）。
 
-    ⚠️ 判据必须是 `out["scenario_ids"] == []`（键**在**、值是空表）。
-    写成 `if saved:` 的话"把方案全关掉"在界面上**什么都不会发生**，
+    ⚠️ 判据必须是 `out["skill_ids"] == []`（键**在**、值是空表）。
+    写成 `if saved:` 的话"把技能全关掉"在界面上**什么都不会发生**，
     而请求返回 200 —— 用户会以为保存成功了。
     """
     _tenant()
     _stub_features(monkeypatch, _ALL_ON)
-    _put(_client(), scenario_ids=["data_qa", "site_briefing"])
-    r = _put(_client(), scenario_ids=[])
+    _put(_client(), skill_ids=["data_qa", "site_briefing"])
+    r = _put(_client(), skill_ids=[])
     assert r.status_code == 200
-    assert r.json()["scenario_ids"] == [], "空表要照吐（前端据此把勾全部清掉）"
-    assert _client().get("/api/v1/agent/config").json()["scenarios"]["scenario_ids"] == []
+    assert r.json()["skill_ids"] == [], "空表要照吐（前端据此把勾全部清掉）"
+    assert _client().get("/api/v1/agent/config").json()["skills"]["skill_ids"] == []
     # 而"不传"不该动它
-    _put(_client(), scenario_ids=["data_qa"])
-    assert _put(_client(), context_turns=4).json().get("scenario_ids") is None
-    assert _client().get("/api/v1/agent/config").json()["scenarios"]["scenario_ids"] == ["data_qa"]
+    _put(_client(), skill_ids=["data_qa"])
+    assert _put(_client(), context_turns=4).json().get("skill_ids") is None
+    assert _client().get("/api/v1/agent/config").json()["skills"]["skill_ids"] == ["data_qa"]
 
 
 def test_写面拒绝平台没有的id而不是静默丢掉(monkeypatch):
@@ -360,42 +368,125 @@ def test_写面拒绝平台没有的id而不是静默丢掉(monkeypatch):
     """
     _tenant()
     _stub_features(monkeypatch, _ALL_ON)
-    r = _put(_client(), scenario_ids=["data_qa", "外星方案"])
+    r = _put(_client(), skill_ids=["data_qa", "外星方案"])
     assert r.status_code == 400 and "外星方案" in r.json()["detail"]
-    assert _client().get("/api/v1/agent/config").json()["scenarios"]["scenario_ids"] == [], \
+    assert _client().get("/api/v1/agent/config").json()["skills"]["skill_ids"] == [], \
         "校验失败 ⇒ 一个字都不该落库（各分组要么都写、要么都不写）"
 
 
 def test_超过上限的请求在协议层就被打回(monkeypatch):
     """⚠️ 走 HTTP 时**够不到路由层那道 400** —— pydantic 的 `max_length` 先拦成 422。
 
-    🔴 如实记着：路由层那道（`MAX_SCENARIO_IDS` 的 400）**是给绕过协议层的调用方
-    准备的**（内部直调 / 将来某个不走 pydantic 的入口），与 `kb_ids` 的
+    🔴 如实记着：路由层那道（`catalog.validate_and_split` 里的 400）**是给绕过协议层的
+    调用方准备的**（内部直调 / 将来某个不走 pydantic 的入口），与 `kb_ids` 的
     `MAX_KB_IDS`、`context_turns` 的范围校验**同一处境** —— 它们都没法用 HTTP 测。
     ⇒ 这里断的是**协议层**；⛔ 别把它读成"路由层那道有人守着"。
+
+    🔄 S3′：协议层上限 = `MAX_SCENARIO_IDS`(3) + `MAX_STAGED`(1) = 4。
+    🔄 S5′b：再加 `MAX_UPLOADED_IDS`(3) ⇒ **7**，所以要塞到 **9** 条才撞得响
+    （塞 7 条 `data_qa` 会被路由去重成 1 条，走不到这里）。
+    ⚠️ 这个数**不是"总上限"**：真正的上限按类分判（两份 3 + 一份 1），
+    协议层只挡"一次提交明显过量"。所以这里引的三个常量**都要**跟着改。
     """
+    from octoever.agent.skills.card import MAX_UPLOADED_IDS
+    from octoever.agent.skills.catalog import MAX_STAGED
+
     _tenant()
     _stub_features(monkeypatch, _ALL_ON)
-    r = _put(_client(), scenario_ids=["data_qa"] * (MAX_SCENARIO_IDS + 1))
+    r = _put(_client(),
+             skill_ids=["data_qa"] * (MAX_SCENARIO_IDS + MAX_STAGED + MAX_UPLOADED_IDS + 2))
     assert r.status_code == 422, "协议层的 max_length 是第一道"
-    assert _client().get("/api/v1/agent/config").json()["scenarios"]["scenario_ids"] == []
+    assert _client().get("/api/v1/agent/config").json()["skills"]["skill_ids"] == []
 
 
-def test_只带scenario_ids的请求不会被空请求守卫打回(monkeypatch):
+def test_只带skill_ids的请求不会被空请求守卫打回(monkeypatch):
     """🔴 路由层那个**字段名元组**的守卫（`put_agent_config` 里那句注释：
 
     「新字段名必须加进这个元组 —— 漏加的症状是**整个新组不可用**（只带它 ⇒ 400），
-    而既有用例全绿」）。本批加的正是第七个字段名，这条就是它的守卫。
+    而既有用例全绿」）。🔄 S3′ 把原来那两个字段名（`scenario_ids` / `flow_id`）
+    换成了这**一个** `skill_ids` —— 这条守卫跟着换，⛔ 别只改一半。
     """
     _tenant()
     _stub_features(monkeypatch, _ALL_ON)
-    r = _put(_client(), scenario_ids=["data_qa"])
-    assert r.status_code == 200, f"只带 scenario_ids 应当是合法请求，实际 {r.status_code}"
+    r = _put(_client(), skill_ids=["data_qa"])
+    assert r.status_code == 200, f"只带 skill_ids 应当是合法请求，实际 {r.status_code}"
 
 
 def test_非管理员写不了也读不到目录(monkeypatch):
-    """⚠️ 与左栏其余各组同门（`admin`+）—— 方案改的是**全空间的模型行为**。"""
+    """⚠️ 与左栏其余各组同门（`admin`+）—— 技能改的是**全空间的模型行为**。"""
     _tenant()
     _stub_features(monkeypatch, _ALL_ON)
     assert _client("viewer").put(
-        "/api/v1/agent/config", json={"scenario_ids": ["data_qa"]}).status_code in (401, 403)
+        "/api/v1/agent/config", json={"skill_ids": ["data_qa"]}).status_code in (401, 403)
+
+
+# ═══════════════════════════════════════════════════════════
+# S2 · 技能层公共面（`skills/spec.py`）
+# ═══════════════════════════════════════════════════════════
+
+def test_方案的驱动模式是prompt且来源是内置():
+    """🔴 `drive_mode` 必须**显式**声明在类体里，⛔ 不能靠 `getattr` 的兜底值。
+
+    兜底的失效形态是**静默**的：没声明 ⇒ 按 `prompt` 处理 ⇒ 这条技能
+    **每轮都被整段注入**，也就是它**永远按需展开不了**（S3 的 L2 按这个字段分流）。
+    """
+    from octoever.agent.skills import spec
+
+    for s in SCENARIOS.values():
+        assert s.drive_mode == spec.DRIVE_PROMPT, f"{s.id} 没声明 drive_mode"
+        assert s.source == spec.SOURCE_PLATFORM, f"{s.id} 的 source 不是内置来源"
+        assert spec.drive_mode_of(s) == spec.DRIVE_PROMPT
+
+
+def test_驱动模式是类属性而不是dataclass字段():
+    """🔴 无注解 ⇒ 不进 `dataclasses.fields()`、**不动字段顺序**。
+
+    补上注解（`drive_mode: str = ...`）就会插进字段表，位置传参的调用方
+    静默错位 —— 那是"某个字段收到了另一个字段的值"，没有任何红灯。
+    """
+    import dataclasses
+
+    names = {f.name for f in dataclasses.fields(SCENARIOS["data_qa"])}
+    assert "drive_mode" not in names
+    assert "source" not in names
+
+
+def test_没声明合法驱动模式的类型当场炸而不是静默按prompt处理():
+    from octoever.agent.skills import spec
+
+    class _NoMode:
+        pass
+
+    with pytest.raises(ValueError, match="drive_mode"):
+        spec.drive_mode_of(_NoMode())
+
+    class _BadMode:
+        drive_mode = "whatever"
+
+    with pytest.raises(ValueError, match="whatever"):
+        spec.drive_mode_of(_BadMode())
+
+
+def test_id与版本号正则只在spec里定义一份():
+    """🔴 收进 `spec.py` 的理由就是这条：⛔ 别在各自模块里再写一遍。
+
+    ⚠️🔴 **判据只能落在源码上，⛔ 不能用 `is`**：`re.compile` 自带缓存，
+    同一个 pattern 在**任何**模块里再编译一次都拿到**同一个对象**
+    ⇒ `prompt._ID_RE is spec._ID_RE` **恒真**，连"有人又写了一遍"都测不出来。
+    （本用例第一版就是那么写的，当场假绿 —— 见 `_STEP_ID_RE` 那条。）
+    """
+    import inspect
+
+    from octoever.agent.skills import prompt as P
+    from octoever.agent.skills import staged as F
+
+    for mod in (P, F):
+        # ⚠️ 按**行首**判，⛔ 不用子串：`_STEP_ID_RE = re.compile(...)` 里就**含**
+        #    子串 `_ID_RE = re.compile`（判据匹配到"邻居" ⇒ 恒红/恒绿，两种都错）。
+        for line in inspect.getsource(mod).splitlines():
+            assert not line.startswith(("_ID_RE = re.compile", "_VERSION_RE = re.compile")), \
+                f"{mod.__name__} 里又写了一遍：{line.strip()}"
+
+    # ⚠️ 步骤 id 是**另一条规则**（今天与 `_ID_RE` 同形，也刻意不合并）：
+    #    它必须仍然**长在 staged 里**，⛔ 不能顺手换成 `spec._ID_RE`。
+    assert "_STEP_ID_RE" in vars(F)

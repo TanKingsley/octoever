@@ -47,12 +47,12 @@ from langchain_core.messages import SystemMessage
 
 from fastapi.testclient import TestClient
 
-from octoever.agent import flows as F
+from octoever.agent.skills import staged as F
 from octoever.agent import loop as L
 from octoever.agent.registry import ToolCtx
 from octoever.main import app
 
-MUTATION_TARGET = "src/octoever/agent/flows.py"
+MUTATION_TARGET = "src/octoever/agent/skills/staged.py"
 
 MUTATIONS = [
     ('F1 空配置也拼一段（全平台每个空间的提示词被悄悄改了）',
@@ -101,26 +101,31 @@ MUTATIONS = [
      'src/octoever/agent/loop.py',
      '        return _flow_mounted({"flow_id": flow_id}, tool_names, mods)',
      '        return _flow_mounted({"flow_id": flow_id}, tool_names, [])'),
-    ('F13 空请求守卫漏掉 flow_id（只带它 ⇒ 400，整个新组不可用）',
+    ('F13 空请求守卫漏掉 skill_ids（只带它 ⇒ 400，整个新组不可用）',
      'src/octoever/api/routes_agent.py',
-     '"max_iters", "total_timeout_s", "scenario_ids", "flow_id")):',
-     '"max_iters", "total_timeout_s", "scenario_ids")):'),
+     '"max_iters", "total_timeout_s", "skill_ids")):',
+     '"max_iters", "total_timeout_s")):'),
     ('F14 写侧未知 id 静默丢掉（我点了保存、勾没勾上、也不报错）',
+     'src/octoever/agent/skills/catalog.py',
+     '        raise ValueError(f"平台没有这些「技能」：{\'、\'.join(unknown)}")',
+     '        pass'),
+    ('F15 互斥单选不再拦（两条流程抢同一轮，各说各的且无红灯）',
+     'src/octoever/agent/skills/catalog.py',
+     '    if len(staged_ids) > MAX_STAGED:', '    if False:'),
+    ('F16 读面不回吐技能（改完界面不跟着变）',
      'src/octoever/api/routes_agent.py',
-     '        if wanted_flow and wanted_flow not in FLOWS:\n'
-     '            raise HTTPException(\n'
-     '                status_code=400,\n'
-     '                detail=f"平台没有这条「流程」：{wanted_flow}")',
-     '        if False:\n'
-     '            raise HTTPException(\n'
-     '                status_code=400,\n'
-     '                detail=f"平台没有这条「流程」：{wanted_flow}")'),
-    ('F15 空串被当成"没传"（把流程关掉在界面上什么都不会发生）',
+     '        "skills": skills_cat,', '        "skills": None,'),
+    ('F25 回吐漏掉流程那条（前端保存后勾自己跳掉，而库里是好的）',
      'src/octoever/api/routes_agent.py',
-     '        flow_id = wanted_flow', '        flow_id = wanted_flow or None'),
-    ('F16 读面不回吐流程（改完界面不跟着变）',
-     'src/octoever/api/routes_agent.py',
-     '        "flow": flow_cat,', '        "flow": None,'),
+     '        out["skill_ids"] = list(saved_scen) + ([saved_flow] if saved_flow else [])',
+     '        out["skill_ids"] = list(saved_scen)'),
+    ('F26 目录并表时不带 drive_mode（前端分不出哪条是流程 ⇒ 回退成"两块"）',
+     'src/octoever/agent/skills/catalog.py',
+     '        items.append({**it, "drive_mode": drive_mode_of(spec), "source": spec.source})',
+     '        items.append({**it})'),
+    ('F27 两张表的 id 撞车不再当场炸（后一张表静默赢，另一条从平台消失）',
+     'src/octoever/agent/skills/registry.py',
+     '    if clash:', '    if False:'),
     # ── 8b：分支 + 失败策略 ──────────────────────────────────────────────
     ('F17 按区间补注入（被分支跳过的那一步也下发，分支等于没生效）',
      'src/octoever/agent/loop.py',
@@ -137,7 +142,7 @@ MUTATIONS = [
      '            messages[0] = SystemMessage(content=str(messages[0].content or "") + text)\n'
      '        flow["injected"].append(k)'),
     ('F18 先判成败再看谓词（作者写的失败分支永远不可达）',
-     'src/octoever/agent/flows.py',
+     'src/octoever/agent/skills/staged.py',
      '    for p in st.next_if:\n'
      '        if not _pred_hit(p, outcomes):\n'
      '            continue\n'
@@ -476,69 +481,186 @@ def test_恢复时按id现查且模块关掉就不驱动(monkeypatch):
 # ═══════════════════════════════════════════════════════════
 
 def test_写面能开一条流程读完能看见(monkeypatch):
-    """🔴 写→读闭环：`GET` 回吐的 `flow.flow_id` 就是**服务端真正会执行**的那一条。"""
+    """🔴 写→读闭环：`GET` 回吐的 `skills.skill_ids` 里那条流程就是**服务端真正会执行**的。"""
     _stub_features(monkeypatch, _ALL_ON)
     _tenant()
     c = _client("admin")
-    r = _put(c, flow_id=FLOW_ID)
+    r = _put(c, skill_ids=[FLOW_ID])
     assert r.status_code == 200, r.text
-    assert r.json()["flow_id"] == FLOW_ID
+    assert r.json()["skill_ids"] == [FLOW_ID]
 
-    got = c.get("/api/v1/agent/config").json()["flow"]
-    assert got["flow_id"] == FLOW_ID
+    got = c.get("/api/v1/agent/config").json()["skills"]
+    assert got["skill_ids"] == [FLOW_ID]
     assert [i["id"] for i in got["items"] if i["enabled"]] == [FLOW_ID]
-    assert got["unknown_id"] is None
+    assert got["unknown_ids"] == []
     # 目录里那条**这次真能挂**（模块开着、工具在）
     item = next(i for i in got["items"] if i["id"] == FLOW_ID)
     assert item["usable"] is True and item["blocked_by"] == []
+    assert item["drive_mode"] == "staged" and item["source"] == "platform"
 
 
-def test_只带flow_id的请求不会被空请求守卫打回(monkeypatch):
+def test_只带skill_ids的请求不会被空请求守卫打回(monkeypatch):
     """🔴 新字段名漏加进那个元组的症状 = **整个新组不可用**，而既有用例全绿。"""
     _stub_features(monkeypatch, _ALL_ON)
     _tenant()
-    assert _put(_client("admin"), flow_id=FLOW_ID).status_code == 200
+    assert _put(_client("admin"), skill_ids=[FLOW_ID]).status_code == 200
 
 
 def test_写面拒绝平台没有的流程而不是静默丢掉(monkeypatch):
     _stub_features(monkeypatch, _ALL_ON)
     _tenant()
-    r = _put(_client("admin"), flow_id="no_such_flow")
+    r = _put(_client("admin"), skill_ids=["no_such_flow"])
     assert r.status_code == 400, r.text
-    assert "平台没有这条「流程」" in r.json()["detail"]
+    assert "平台没有这些「技能」" in r.json()["detail"]
 
 
-def test_空串是把流程关掉而不是没传(monkeypatch):
-    """🔴 三态：不传 / 空串 / 有值 —— 空串是**明确要求**，写面必须落库并如实回吐。
+def test_空表是把流程关掉而不是没传(monkeypatch):
+    """🔴 三态：不传 / 空表 / 有值 —— 空表是**明确要求**，写面必须落库并如实回吐。
 
-    ⚠️ **读面（`GET`）会把空串压成 `None`，这是有意的、与「方案」那边同款**：
-    `catalog` 报的是"**这次会挂哪一条**"，而空串与缺键在这件事上是同一个答案
-    （一条都不挂）。⛔ 别为了"保住三态"去改读面 —— 要先改就两边一起改，
-    否则前端会拿到一个 `""` 而永远等不到 `None`（单选件的初值就错了）。
+    ⚠️ **读面（`GET`）会把"没挂流程"压成不在 `skill_ids` 里**，这是有意的：
+    `catalog` 报的是"**这次会挂哪几条**"，而"空串/缺键"在这件事上是同一个答案
+    （一条流程都不挂）。⛔ 别为了"保住三态"去改读面 —— 要先改就两边一起改。
+
+    🔄 S3′：写面的键从 `flow_id`（字符串）换成 `skill_ids`（列表），
+    但**落库仍是 `flow_id` 单值**：`set_flow_id` 那条三态规则一个字没改。
     """
     _stub_features(monkeypatch, _ALL_ON)
     _tenant()
     c = _client("admin")
-    assert _put(c, flow_id=FLOW_ID).status_code == 200
-    r = _put(c, flow_id="")
+    assert _put(c, skill_ids=[FLOW_ID]).status_code == 200
+    r = _put(c, skill_ids=[])
     assert r.status_code == 200, r.text
-    assert r.json()["flow_id"] == ""          # ⛔ 不是 None、也不是"这次没提到它"
-    assert c.get("/api/v1/agent/config").json()["flow"]["flow_id"] is None
+    assert r.json()["skill_ids"] == []        # ⛔ 不是 None、也不是"这次没提到它"
+    assert c.get("/api/v1/agent/config").json()["skills"]["skill_ids"] == []
+    # 🔴 落库那半边：真的是**空串**（明确关掉），⛔ 不是整块没写
+    from octoever.utils.agent_config_store import get_agent_config_store
+    assert get_agent_config_store().flow_block(TENANT).get("flow_id") == ""
 
 
-def test_流程写面不认列表(monkeypatch):
-    """🔴 互斥单选：⛔ 收列表 = 悄悄支持"多条流程"（两条会抢同一轮且无红灯）。"""
+def test_两条流程在同一条线上当场被拒(monkeypatch):
+    """🔴 互斥单选的**守卫换了位置**：以前 `flow_id` 收列表 ⇒ 协议层 422。
+
+    现在线是一条列表，**形状检查再也拦不住"两条流程"了**（两条 staged 的 id
+    塞进同一个列表是合法形状）—— 改由 `validate_and_split` 按 `drive_mode`
+    数出来。⇒ 这条测的必须是**路由层那道 400**：⛔ 写成 422 就是在测一个
+    已经不存在的守卫（假绿：装置换了、断言还指着旧地方）。
+    """
     _stub_features(monkeypatch, _ALL_ON)
     _tenant()
-    assert _put(_client("admin"), flow_id=[FLOW_ID]).status_code == 422
+    # 先造第二条流程 —— 注册表里今天只有一条，现场加一条临时的（用例自己清理）。
+    second = F.FlowSpec(id="t_second", name="第二条", description="互斥用例临时流程",
+                        steps=F.FLOWS[FLOW_ID].steps, requires_modules=("nl2sql",))
+    F.FLOWS["t_second"] = second
+    try:
+        r = _put(_client("admin"), skill_ids=[FLOW_ID, "t_second"])
+        assert r.status_code == 400, r.text
+        assert "互斥单选" in r.json()["detail"]
+    finally:
+        F.FLOWS.pop("t_second", None)
+    # 形状不对（不是列表）仍在协议层被打回 422
+    assert _put(_client("admin"), skill_ids=FLOW_ID).status_code == 422
+
+
+def test_方案与流程在同一条线上_两种模式一起存(monkeypatch):
+    """🔴 **S3′ 的核心判据**：一条线装着两种模式，落库仍**按模式拆回两个键**。
+
+    失效形态（这条用例存在的理由）：只把线换成列表、落库却按"第一个键"塞全部，
+    表现为**流程那条存进了 `scenario_ids`** —— 运行期 `enabled_flow` 读不到它，
+    于是"界面上勾着、跑起来没生效"，且没有任何红灯。
+    """
+    _stub_features(monkeypatch, _ALL_ON)
+    _tenant()
+    c = _client("admin")
+    r = _put(c, skill_ids=["data_qa", FLOW_ID])
+    assert r.status_code == 200, r.text
+    # ⚠️ 顺序 = 目录顺序（方案那批在前），与 `catalog()` 回吐的**同序**
+    assert r.json()["skill_ids"] == ["data_qa", FLOW_ID]
+
+    from octoever.utils.agent_config_store import get_agent_config_store
+    store = get_agent_config_store()
+    assert store.scenarios_block(TENANT).get("scenario_ids") == ["data_qa"], \
+        "方案没落在 scenario_ids 上"
+    assert store.flow_block(TENANT).get("flow_id") == FLOW_ID, \
+        "流程没落在 flow_id 上（落错了键 ⇒ 运行期读不到它，且无红灯）"
+
+    got = c.get("/api/v1/agent/config").json()["skills"]
+    assert got["skill_ids"] == ["data_qa", FLOW_ID]
+    assert {i["id"] for i in got["items"] if i["enabled"]} == {"data_qa", FLOW_ID}
+
+
+# ═══════════════════════════════════════════════════════════
+#  S3′ · 合并注册表与统一目录（`skills/registry.py` / `skills/catalog.py`）
+# ═══════════════════════════════════════════════════════════
+
+def test_id撞车在import时当场炸():
+    """🔴 `{**SCENARIOS, **FLOWS}` 会让**后写的那张表静默赢**。
+
+    失效形态：给一条流程起一个已经存在的方案 id ⇒ **那条方案从平台上消失**
+    （挂载路径按 id 查 `SCENARIOS` 还在、但目录里它已经被流程顶掉），
+    而发版、起服务、收用例**全都不报错**。
+
+    ⚠️ 这条**只能直接调** `_assert_disjoint()`：真品两张表是静态的、不撞车，
+    所以"import 时炸"这件事在真品上**永远不会发生** ⇒ 不直接调的话，
+    这个守卫是一段没有任何用例看着的代码（删掉它全绿）。
+    """
+    from octoever.agent.skills import registry as R
+
+    R._assert_disjoint()          # 真品：不炸
+    R.FLOWS["data_qa"] = R.FLOWS[FLOW_ID]     # 现场造一次撞车
+    try:
+        with pytest.raises(ValueError, match="撞车"):
+            R._assert_disjoint()
+    finally:
+        R.FLOWS.pop("data_qa", None)
+    R._assert_disjoint()          # 收尾：恢复后仍然不炸
+
+
+def test_统一目录里两个模式的item带同样的八个字段():
+    """🔴 前端要**一张表**渲染两种模式 ⇒ item 的公共字段必须逐字同名。
+
+    失效形态（这条用例存在的理由）：某一侧悄悄改了个字段名（比如 `usable` →
+    `available`），前端按同一个名字读两条 ⇒ 那种模式的行**整列显示成空**，
+    而两侧的单测各自全绿（谁都没写"两边要对齐"）。
+    """
+    from octoever.agent.skills.catalog import catalog
+
+    items = catalog({"scenario_ids": ["data_qa"]}, {"flow_id": FLOW_ID}, {},
+                    TOOLS, ALL_ON)["items"]
+    by_id = {i["id"]: i for i in items}
+    common = {"id", "name", "description", "version", "enabled", "usable",
+              "blocked_by", "requires_modules"}
+    assert common <= set(by_id["data_qa"]), "方案那条缺公共字段"
+    assert common <= set(by_id[FLOW_ID]), "流程那条缺公共字段"
+    assert by_id["data_qa"]["drive_mode"] == "prompt"
+    assert by_id[FLOW_ID]["drive_mode"] == "staged"
+    # ⚠️ 各自的专有字段**不许混**：并成一张表不等于把两套形状也并了
+    assert "tools" in by_id["data_qa"] and "steps" not in by_id["data_qa"]
+    assert "steps" in by_id[FLOW_ID] and "tools" not in by_id[FLOW_ID]
+
+
+def test_统一目录的unknown_ids是两张表合起来的一条列表():
+    """🔄 S3′：原来是 `flow` 那边的单值 `unknown_id` —— 装不下两条以上。
+
+    失效形态：线上勾的一批里有两个都不认识 ⇒ 列表只回一个 ⇒ 界面上少一行，
+    而用户没有任何办法知道另一个去哪了（它根本不在列表里，没有可取消的勾）。
+    """
+    from octoever.agent.skills.catalog import catalog
+
+    # 🔄 S5′b：第三个 block 是上传那批（键 `uploaded_skill_ids`）——
+    # 它同样必须进 `unknown_ids`，否则卸载一条技能之后界面上那个勾就**没有解释了**
+    # （一行都不出现，也清不掉）。
+    body = catalog({"scenario_ids": ["平台删了的方案"]}, {"flow_id": "平台删了的流程"},
+                   {"uploaded_skill_ids": ["卸掉的上传技能"]}, TOOLS, ALL_ON)
+    assert body["unknown_ids"] == ["平台删了的方案", "平台删了的流程", "卸掉的上传技能"]
+    assert body["skill_ids"] == [], "不存在的那些一条都不该进启用列表"
 
 
 def test_模块没开通时目录如实说不能挂(monkeypatch):
     _stub_features(monkeypatch, {"nl2sql": False})
     _tenant()
     c = _client("admin")
-    assert _put(c, flow_id=FLOW_ID).status_code == 200
-    item = next(i for i in c.get("/api/v1/agent/config").json()["flow"]["items"]
+    assert _put(c, skill_ids=[FLOW_ID]).status_code == 200
+    item = next(i for i in c.get("/api/v1/agent/config").json()["skills"]["items"]
                 if i["id"] == FLOW_ID)
     assert item["usable"] is False
     assert F.BLOCKED_MODULE_OFF in item["blocked_by"]
@@ -738,3 +860,28 @@ def test_声明期自检拦下新加的四类写错(monkeypatch):
             F._validate_registry()
         monkeypatch.delitem(F.FLOWS, fid)
     F._validate_registry()   # 收尾：真品那张表仍然过得去
+
+
+# ═══════════════════════════════════════════════════════════
+# S2 · 技能层公共面（`skills/spec.py`）
+# ═══════════════════════════════════════════════════════════
+
+def test_流程的驱动模式是staged且来源是内置():
+    """🔴 两条 staged 会**抢同一轮**（互斥单选），prompt 可叠加 ——
+    这个字段是两种模式的**唯一**分叉点，S3 的 L2 按它分流。
+    """
+    from octoever.agent.skills import spec
+
+    for f in F.FLOWS.values():
+        assert f.drive_mode == spec.DRIVE_STAGED, f"{f.id} 没声明 drive_mode"
+        assert f.source == spec.SOURCE_PLATFORM, f"{f.id} 的 source 不是内置来源"
+        assert spec.drive_mode_of(f) == spec.DRIVE_STAGED
+
+
+def test_流程的驱动模式是类属性而不是dataclass字段():
+    """🔴 `Predicate` 是全仓**唯一**按位置构造的类型（`Predicate(kind, to=…, tool=…)`）——
+    字段顺序一动就是静默错位。`FlowSpec` 同理：⛔ 别给这两个类属性补注解。
+    """
+    names = {f.name for f in dataclasses.fields(F.FlowSpec)}
+    assert "drive_mode" not in names
+    assert "source" not in names

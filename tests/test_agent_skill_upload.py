@@ -1,0 +1,745 @@
+"""上传技能（S5′a）—— **解压安全面**与登记/装卸。
+
+设计稿 ⇒ `docs/agent-skill-unification-design.md` §4 R-2 / §8 拍板 1、3、5、6、7。
+
+本文件守的**不是功能**，是"上传面一经开放就是攻击面"这条：
+· 🔴 **每一个被拒的包都必须"盘上什么都没变"**（两遍法的那条契约）；
+· 🔴 拒绝的理由必须是**人话**（400 而不是 500）—— 包不对是**调用方**的事；
+· 🔴 盘上有目录却没成为一条技能时，**必须看得见**（`problems`）。
+
+🔴 本仓铁律：**没红的用例是空用例**。下面 `MUTATIONS` 就是本文件的变异清单
+（跑法：`.venv/bin/python scripts/mutate.py tests/test_agent_skill_upload.py`）。
+
+⚠️ **这里曾经只写了上面那句话、却一条变异都没注册** —— 装置从不跑它，
+于是那个"都做过变异验证"的断言**无法被证伪**（2026-10-02 补上的就是这个洞）。
+⇒ 下面的清单是**逐条对着 `zipguard` 抬头那张「每一项闸门在挡什么」的表**列的：
+**一条闸门一个变异**。
+
+📌 **覆盖边界如实写在这里**（⛔ 别把它读成"本文件每一条断言都配了变异"）：
+· ✅ 已覆盖：`zipguard` 的全部闸门（路径 / 符号链接 / 嵌套 zip / 重名 / 后缀白名单 /
+  macOS 噪音 / 上传总量 / 单文件 / 解压比 / 解压总量 / 非 zip / 缺 `SKILL.md`）
+  + 上传面的安全判据（卸载的路径穿越、撞内置 id、两遍法、超管门、
+  400 而不是 500、删除 404、`problems` 必须可见）+ 登记面的形状/成本闸门；
+· ⛔ **刻意不覆盖**：`test_nul_in_a_name_is_neutralised_by_the_stdlib` ——
+  它钉的是 **CPython `zipfile`** 的行为（`_check_name` 里那道 `\x00` 判据
+  **今天根本够不到**，理由见该用例自己的 docstring）。给它配变异只会造出一条
+  **假红**（闸门删了它也不红），而那正是本仓最忌的形状。
+
+⚠️ 与 `admin/routes.py::restore_data` 的关系：那边是**同一条路**的第一个实现
+（`_MAX_RESTORE_SIZE` / `_MAX_DECOMPRESSION_RATIO` / 祖先冲突预排）。本文件**不**去
+测它，但两边的判据要**逐条对得上** —— 少一条就是少一扇门。
+"""
+
+from __future__ import annotations
+
+import io
+import stat
+import zipfile
+
+import pytest
+from fastapi.testclient import TestClient
+
+from octoever.agent.skills import frontmatter, uploaded, zipguard
+
+# 变异清单（S5′a 上传面）：tests/test_agent_skill_upload.py
+# 🔴 原文必须在目标文件里**恰好出现一次**（`count(old) == 1`）—— 装置会拒掉不唯一的锚。
+#    这正是 `false-green-test-traps` 第 21 条：改到别处的同一段文本，红了却被读成本条有效。
+# ⚠️ **全部写成五元组 `(名字, 目标文件, 原文, 新文, 钉的用例)`**：本文件一条变异要打三个
+#    目标文件（`zipguard` / `uploaded` / `agent_skill_routes`），而**`red` 字段只在五元组
+#    里存在** —— 四元组会被读成 `(名字, 目标, 原文, 新文)`，于是"目标文件"变成一行源码，
+#    报的是「变异目标文件不存在」（我第一版就是这么写的，装置当场指出来了）。
+# `red` 是按**子串**匹配 FAILED 行的 ⇒ 打参数化用例时写函数名就够。
+MUTATIONS = [
+    # ══ zipguard：R-2 的每一条闸门（抬头那张表逐行对应）══
+    ('G1 路径闸门丢掉「规范化后必须等于自己 + 含 `..` 就拒」',
+     'src/octoever/agent/skills/zipguard.py',
+     '    if str(p) != name or p.is_absolute() or ".." in p.parts or not p.parts:',
+     '    if str(p) != name or p.is_absolute():',
+     'tests/test_agent_skill_upload.py::test_bad_paths_are_rejected'),
+    ('G2 符号链接闸门失效（⇒ S6′ 的读附件变成任意文件读）',
+     'src/octoever/agent/skills/zipguard.py',
+     '    return stat.S_ISLNK((info.external_attr >> 16) & 0xFFFF)',
+     '    return False',
+     'tests/test_agent_skill_upload.py::test_symlink_is_rejected'),
+    ('G3 嵌套 zip 的魔数闸门关掉（改个后缀就绕开全部闸门）',
+     'src/octoever/agent/skills/zipguard.py',
+     '            if any(data.startswith(m) for m in _ZIP_MAGIC):',
+     '            if False:',
+     'tests/test_agent_skill_upload.py::test_nested_zip_is_rejected'),
+    ('G4 重名条目放行（后写静默覆盖先写）',
+     'src/octoever/agent/skills/zipguard.py',
+     '            if name in seen:',
+     '            if False:',
+     'tests/test_agent_skill_upload.py::test_duplicate_entries_are_rejected'),
+    ('G5 后缀白名单里混进一个可执行体后缀',
+     'src/octoever/agent/skills/zipguard.py',
+     '    ".md", ".txt", ".json", ".csv", ".yaml", ".yml",',
+     '    ".md", ".txt", ".json", ".csv", ".yaml", ".yml", ".exe",',
+     'tests/test_agent_skill_upload.py::test_suffix_whitelist'),
+    ('G6 macOS 噪音从「跳过」改成「拒绝」（每个 Mac 用户第一次上传都失败）',
+     'src/octoever/agent/skills/zipguard.py',
+     '_SKIP_BASENAMES = frozenset({".DS_Store", "Thumbs.db"})',
+     '_SKIP_BASENAMES = frozenset({"Thumbs.db"})',
+     'tests/test_agent_skill_upload.py::test_macos_junk_is_skipped_not_rejected'),
+    ('G7 上传包总量上限关掉（内存先炸）',
+     'src/octoever/agent/skills/zipguard.py',
+     '    if len(content) > MAX_UPLOAD_BYTES:',
+     '    if False:',
+     'tests/test_agent_skill_upload.py::test_upload_size_cap'),
+    ('G8 单条目上限放宽到形同没有',
+     'src/octoever/agent/skills/zipguard.py',
+     '            if len(data) > MAX_ENTRY_BYTES:',
+     '            if len(data) > MAX_ENTRY_BYTES * 1000:',
+     'tests/test_agent_skill_upload.py::test_single_entry_too_large'),
+    ('G9 解压比闸门关掉（ZIP 炸弹）',
+     'src/octoever/agent/skills/zipguard.py',
+     ('            if (len(content) > 1024\n'
+     '                    and len(data) > len(content) * MAX_DECOMPRESSION_RATIO):'),
+     ('            if (False\n'
+     '                    and len(data) > len(content) * MAX_DECOMPRESSION_RATIO):'),
+     'tests/test_agent_skill_upload.py::test_decompression_ratio_blocks_a_zip_bomb'),
+    ('G10 解压总量闸门关掉',
+     'src/octoever/agent/skills/zipguard.py',
+     '            if len(data) > remaining:',
+     '            if False:',
+     'tests/test_agent_skill_upload.py::test_total_uncompressed_budget'),
+    ('G11 非 zip 让 `BadZipFile` 冒泡（500 而不是 400 人话）',
+     'src/octoever/agent/skills/zipguard.py',
+     '        raise SkillPackError("上传的不是一个有效的 ZIP 文件") from e',
+     '        raise',
+     'tests/test_agent_skill_upload.py::test_not_a_zip_is_a_human_error'),
+    ('G12 不查包里有没有 SKILL.md',
+     'src/octoever/agent/skills/zipguard.py',
+     '    if not any(e.name == SKILL_FILE for e in entries):',
+     '    if False:',
+     'tests/test_agent_skill_upload.py::test_missing_skill_md'),
+
+    # ══ uploaded：登记面的形状/成本闸门（每条各有一个用例）══
+    ('U1 卸载的 id 闸门失效（`a/../a` 会删到别处去）',
+     'src/octoever/agent/skills/uploaded.py',
+     '    if not _ID_RE.match(skill_id):',
+     '    if False:',
+     'tests/test_agent_skill_upload.py::test_uninstall_refuses_a_path_traversal'),
+    ('U2 不与内置注册表查重（合并时后写的表静默赢）',
+     'src/octoever/agent/skills/uploaded.py',
+     '    if sid in _platform_ids():',
+     '    if False:',
+     'tests/test_agent_skill_upload.py::test_colliding_with_a_builtin_id_is_refused'),
+    ('U3 重传改成「原地覆盖」而不是整体替换（上一版的附件留在盘上）',
+     'src/octoever/agent/skills/uploaded.py',
+     ('        zipguard.extract(entries, tmp)\n'
+     '        if dest.exists():\n'
+     '            dest.rename(old)'),
+     ('        zipguard.extract(entries, dest)\n'
+     '        if False:\n'
+     '            dest.rename(old)'),
+     'tests/test_agent_skill_upload.py::test_reinstall_with_overwrite'),
+    ('U4 两遍法的第二遍先建出目标目录（失败时盘上留下半装态）',
+     'src/octoever/agent/skills/uploaded.py',
+     ('    root.mkdir(parents=True, exist_ok=True)\n'
+     '    tmp = root / f"{_TMP_PREFIX}installing-{sid}"'),
+     ('    root.mkdir(parents=True, exist_ok=True)\n'
+     '    dest.mkdir(parents=True, exist_ok=True)\n'
+     '    tmp = root / f"{_TMP_PREFIX}installing-{sid}"'),
+     'tests/test_agent_skill_upload.py::test_install_failure_leaves_nothing_on_disk'),
+    ('U5 条数配额关掉',
+     'src/octoever/agent/skills/uploaded.py',
+     '        if len(existing) >= MAX_SKILLS:',
+     '        if False:',
+     'tests/test_agent_skill_upload.py::test_max_skills_quota'),
+    ('U6 上传的包允许 `staged`（拍板 6 作废）',
+     'src/octoever/agent/skills/uploaded.py',
+     '    if mode != DRIVE_PROMPT:',
+     '    if False:',
+     'tests/test_agent_skill_upload.py::test_uploaded_staged_is_refused_in_v1'),
+    ('U7 frontmatter 未知键从「报错」改成「静默忽略」',
+     'src/octoever/agent/skills/uploaded.py',
+     '    unknown = sorted(set(fields) - ALLOWED_KEYS)\n    if unknown:',
+     '    unknown = sorted(set(fields) - ALLOWED_KEYS)\n    if False:',
+     'tests/test_agent_skill_upload.py::test_unknown_frontmatter_key_is_refused'),
+    ('U8 缺键不报（后面拿不到键会炸成另一种错）',
+     'src/octoever/agent/skills/uploaded.py',
+     '    missing = [k for k in REQUIRED_KEYS if k not in fields]\n    if missing:',
+     '    missing = [k for k in REQUIRED_KEYS if k not in fields]\n    if False:',
+     'tests/test_agent_skill_upload.py::test_missing_required_key_is_refused'),
+    ('U9 名片长度上限（常驻 system 的成本闸门）关掉',
+     'src/octoever/agent/skills/uploaded.py',
+     '    if len(desc) > MAX_DESCRIPTION_CHARS:',
+     '    if False:',
+     'tests/test_agent_skill_upload.py::test_description_over_cap_is_refused'),
+    ('U10 正文长度上限关掉',
+     'src/octoever/agent/skills/uploaded.py',
+     '    if len(body) > MAX_BODY_CHARS:',
+     '    if False:',
+     'tests/test_agent_skill_upload.py::test_body_over_cap_is_refused'),
+    ('U11 requires_modules 取值域不校验',
+     'src/octoever/agent/skills/uploaded.py',
+     '        if unknown_mods:',
+     '        if False:',
+     'tests/test_agent_skill_upload.py::test_unknown_requires_module_is_refused'),
+    ('U12 目录名与 frontmatter 的 id 不一致时不再当场响',
+     'src/octoever/agent/skills/uploaded.py',
+     '    if fields["id"] != d.name:',
+     '    if False:',
+     'tests/test_agent_skill_upload.py::test_dir_name_must_match_the_frontmatter_id'),
+    ('U13 坏目录静默跳过（`problems` 从此恒空）',
+     'src/octoever/agent/skills/uploaded.py',
+     '            problems.append({"dir": d.name, "reason": str(e)})',
+     '            pass',
+     'tests/test_agent_skill_upload.py::test_broken_dir_becomes_a_problem'),
+
+    # ══ 管理端点：权限门与人话错误 ══
+    ('U14 读取面不查超管（回的是上传者写进系统提示词的原文）',
+     'src/octoever/admin/agent_skill_routes.py',
+     '    _require_super_admin(request)\n    res = uploaded.scan()',
+     '    res = uploaded.scan()',
+     'tests/test_agent_skill_upload.py::test_endpoints_require_super_admin'),
+    ('U15 包不对回 500（把「你传错了」变成「服务端坏了」）',
+     'src/octoever/admin/agent_skill_routes.py',
+     '        raise HTTPException(status_code=400, detail=str(e)) from e',
+     '        raise HTTPException(status_code=500, detail=str(e)) from e',
+     'tests/test_agent_skill_upload.py::test_bad_zip_is_400_not_500'),
+    ('U16 `problems` 不下发（盘上有目录却没有任何地方看得见）',
+     'src/octoever/admin/agent_skill_routes.py',
+     '        "problems": list(res.problems),',
+     '        "problems": [],',
+     'tests/test_agent_skill_upload.py::test_list_exposes_problems'),
+    ('U17 删一条不存在的技能静默 200（界面说删了、盘上没删）',
+     'src/octoever/admin/agent_skill_routes.py',
+     ('        raise HTTPException(status_code=404,\n'
+     '                            detail=f"没有名为 {skill_id!r} 的上传技能")'),
+     '        return {"status": "ok", "removed": skill_id}',
+     'tests/test_agent_skill_upload.py::test_delete_missing_is_404_not_silent_ok'),
+]
+
+# ═══════════════════════════════════════════════════════════
+#  装置
+# ═══════════════════════════════════════════════════════════
+
+MD_OK = """---
+id: site_brief
+name: 站点简报
+description: 按站点汇总最近公告的写法
+version: 1.0.0
+---
+
+先列站点，再按站点归并。"""
+
+
+@pytest.fixture(autouse=True)
+def _isolated_root(monkeypatch, tmp_path):
+    """把 `project_root` 重定向到临时目录。
+
+    🔴 **不重定向的话这些用例会往真实的 `data/default/skills/` 里写**
+    （`uploaded.skills_root()` 是运行期解析的）—— 而那是**线上数据目录**，
+    且它落在 `/admin/backup` 的作用域里。同 `tests/test_email_scheduler.py:27`
+    的做法。
+    """
+    import octoever.config as _cfg
+    monkeypatch.setattr(_cfg.Settings, "project_root", property(lambda self: tmp_path))
+    return tmp_path
+
+
+def _zip(items) -> bytes:
+    """造一个 zip。`items` 每项是 `(名字, 内容)` 或 `(名字, 内容, 是否符号链接)`。
+
+    🔴 走 `ZipInfo` 而不是 `writestr(name, data)`：只有前者能设 `external_attr`，
+    而那正是**符号链接**在 zip 里的表达（Unix mode 的高 16 位）。
+    """
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for it in items:
+            name, data = it[0], it[1]
+            is_link = len(it) > 2 and it[2]
+            if isinstance(data, str):
+                data = data.encode("utf-8")
+            info = zipfile.ZipInfo(name)
+            # 🔴 **必须显式设 `compress_type`**：`ZipInfo()` 的默认是 `ZIP_STORED`，
+            # 而 `writestr` 用给的 ZipInfo 时**照它的值走**（不是 ZipFile 的默认）
+            # ⇒ 少了这一行，全文件的包都是"存"的、**解压比恒为 1** ——
+            # 那条炸弹用例会变成一条"因为别的原因没炸"的**空用例**（我真踩过：它
+            # 报的是 DID NOT RAISE，而看起来像闸门坏了）。
+            info.compress_type = zipfile.ZIP_DEFLATED
+            if is_link:
+                info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(info, data)
+    return buf.getvalue()
+
+
+def _assert_nothing_written() -> None:
+    """🔴 两遍法的核心断言：**被拒的包一个字节都不该落盘**。
+
+    ⚠️ 判据是"根目录**根本不存在**"而不是"里面没有那个名字"：`install()` 的
+    第一遍**在 `mkdir` 之前**就该抛（`uploaded.install` 的顺序），所以连
+    技能根目录本身都不该被建出来。放宽成"某几个名字不在"会漏掉
+    「目录建了、文件写了一半」那种半装态。
+    """
+    root = uploaded.skills_root()
+    assert not root.exists(), f"被拒的包居然动了盘：{list(root.iterdir()) if root.exists() else ''}"
+
+
+# ═══════════════════════════════════════════════════════════
+#  1. zip 形状与解压安全（zipguard）—— R-2 逐个条目
+# ═══════════════════════════════════════════════════════════
+
+def test_happy_path_passes():
+    """正例先立：下面每一条拒绝才有判别力（否则"全拒"也能全绿）。"""
+    entries = zipguard.read_pack(_zip([("SKILL.md", MD_OK), ("references/x.md", "参考")]))
+    assert [e.name for e in entries] == ["SKILL.md", "references/x.md"]
+
+
+@pytest.mark.parametrize("bad", [
+    "../evil.md",              # zip-slip（父目录）
+    "a/../../evil.md",         # 藏在中间的那次穿越
+    "/etc/evil.md",            # 绝对路径
+    "a//evil.md",              # 未规范化：验的名字 ≠ 写盘的名字
+    "./evil.md",               # 同上
+    "a\\evil.md",              # Windows 造包
+])
+def test_bad_paths_are_rejected(bad):
+    """🔴 路径闸门。**按层级判**，⛔ 不是字符串前缀 ——
+    restore 2026-09-26 那条真事就是前缀判定放过了 `data/default_evil`。
+    `a//evil.md` 那条守的是"验的串与写的串必须是同一个"。
+    """
+    with pytest.raises(zipguard.SkillPackError):
+        zipguard.read_pack(_zip([("SKILL.md", MD_OK), (bad, "x")]))
+
+
+def test_nul_in_a_name_is_neutralised_by_the_stdlib():
+    """🔴 NUL 截断（`evil.md\\x00.sh` ⇒ 有人以为能骗过后缀白名单）。
+
+    ⚠️ **`zipguard._check_name` 里那道 `\\x00` 判据今天够不到** —— 本用例先把这个
+    事实钉住：CPython 的 `zipfile` 会在 NUL 处截断，于是名字退化成 `evil.md`
+    （一个白名单内的、无害的名字）。⇒ 那道判据是**纵深防御**，不是活闸门；
+    ⛔ 别因为"它从来不红"就把它当成已验过的安全门，**也别**因为够不到就删掉：
+    上传面吃的是**任意字节**，换一个 zip 读实现它就可能到得了。
+    """
+    entries = zipguard.read_pack(_zip([("SKILL.md", MD_OK), ("evil.md\x00.sh", "x")]))
+    assert [e.name for e in entries] == ["SKILL.md", "evil.md"]
+
+
+def test_symlink_is_rejected():
+    """🔴 符号链接。放进去等于给 S6′ 的读附件开一条**任意文件读**
+    （解出来一个指向 `/etc/passwd` 的条目，然后被当"附件"读进模型上下文）。"""
+    with pytest.raises(zipguard.SkillPackError, match="符号链接"):
+        zipguard.read_pack(_zip([("SKILL.md", MD_OK), ("refs.md", "../../etc/passwd", True)]))
+
+
+def test_nested_zip_is_rejected_even_with_a_whitelisted_suffix():
+    """🔴 嵌套 zip。后缀是 `.md`（**白名单内的**）—— 所以这条只能靠**魔数**挡住，
+    按后缀判的闸门对它完全没作用。放进去 = 绕开上面**全部**闸门。"""
+    inner = _zip([("SKILL.md", MD_OK)])
+    with pytest.raises(zipguard.SkillPackError, match="嵌套 zip"):
+        zipguard.read_pack(_zip([("SKILL.md", MD_OK), ("bundle.md", inner)]))
+
+
+@pytest.mark.parametrize("name", ["evil.exe", "evil.so", "evil", "evil.md.exe"])
+def test_suffix_whitelist(name):
+    """🔴 类型白名单是**白名单**：黑名单挡不住改后缀，而这是"字节要不要进
+    模型上下文"的入口。不带后缀的名字一律拒（最容易藏东西的形状）。"""
+    with pytest.raises(zipguard.SkillPackError):
+        zipguard.read_pack(_zip([("SKILL.md", MD_OK), (name, "x")]))
+
+
+def test_duplicate_entries_are_rejected():
+    """🔴 重名条目：zip 允许同名，`extract` 会**后写覆盖先写**，而没人知道。
+    放行的表现是"包里那份内容不见了"，且**没有任何红灯**。"""
+    with pytest.raises(zipguard.SkillPackError, match="重名"):
+        zipguard.read_pack(_zip([("SKILL.md", MD_OK), ("references/a.md", "1"),
+                                 ("references/a.md", "2")]))
+
+
+def test_too_many_entries():
+    items = [("SKILL.md", MD_OK)]
+    items += [(f"references/{i}.md", "x") for i in range(zipguard.MAX_ENTRIES + 5)]
+    with pytest.raises(zipguard.SkillPackError, match="条目过多"):
+        zipguard.read_pack(_zip(items))
+
+
+def test_single_entry_too_large():
+    """单文件上限。⚠️ 它在**解压比**之前判 —— 所以这条用例**确实**打的是单文件那条闸门
+    （见下面 `test_total_uncompressed_budget` 的注释：那条闸门没这么好够到）。"""
+    big = "x" * (zipguard.MAX_ENTRY_BYTES + 100)
+    with pytest.raises(zipguard.SkillPackError, match="单个文件过大"):
+        zipguard.read_pack(_zip([("SKILL.md", MD_OK), ("references/big.md", big)]))
+
+
+def test_upload_size_cap():
+    with pytest.raises(zipguard.SkillPackError, match="过大"):
+        zipguard.read_pack(b"x" * (zipguard.MAX_UPLOAD_BYTES + 1))
+
+
+def test_decompression_ratio_blocks_a_zip_bomb():
+    """🔴 ZIP 炸弹。20 万字节的正文压成几百字节 ⇒ 比值远超闸门。
+
+    ⚠️ 那条 `len(content) > 1024` 的前置条件**必须**被满足才走得到这个分支
+    （见 `zipguard` 里它的理由：小包上判比值是**误伤**）。所以这里特意塞了一个
+    **不可压缩**的 3KB 条目把上传包撑过 1024 字节 —— 少了它，本用例会变成
+    一条"因为另一个原因通过"的空用例（我先写错过一次）。
+    """
+    import os
+    bomb = "a" * 200_000
+    with pytest.raises(zipguard.SkillPackError, match="解压比异常"):
+        zipguard.read_pack(_zip([("SKILL.md", MD_OK),
+                                 ("references/pad.md", os.urandom(3000)),
+                                 ("references/big.md", bomb)]))
+
+
+def test_total_uncompressed_budget(monkeypatch):
+    """🔴 **解压总量**闸门。
+
+    ⚠️ 这条必须**改小常量**才够得到，而那不是偷懒 —— 是常数之间的一条真实关系：
+    比值闸门（`entry > upload × 20`）对高度可压缩的包**先于**总量闸门触发，
+    所以"天然构造"的包几乎总在比值那关就被拦下。总量闸门真正覆盖的是
+    **比值落在 4~20 之间**的那一段（技能包是 markdown，正好在这一段）。
+    三个常量（2MB / 8MB / ×20）里，8MB 这个数只有在这条用例的形状下才生效 ⇒
+    ⛔ 别把这条用例删掉当成"重复覆盖"。
+    """
+    monkeypatch.setattr(zipguard, "MAX_TOTAL_UNCOMPRESSED", 1000)
+    monkeypatch.setattr(zipguard, "MAX_ENTRY_BYTES", 10 ** 9)
+    monkeypatch.setattr(zipguard, "MAX_UPLOAD_BYTES", 10 ** 9)
+    monkeypatch.setattr(zipguard, "MAX_DECOMPRESSION_RATIO", 10 ** 9)
+    monkeypatch.setattr(zipguard, "MAX_ENTRIES", 10 ** 9)
+    items = [("SKILL.md", MD_OK)] + [(f"references/{i}.md", "y" * 400) for i in range(4)]
+    with pytest.raises(zipguard.SkillPackError, match="总量过大"):
+        zipguard.read_pack(_zip(items))
+
+
+def test_not_a_zip_is_a_human_error():
+    """🔴 乱码 / 改后缀的 .docx ⇒ **人话**，⛔ 不是 `BadZipFile` 冒泡成 500。
+    先例逐字同构：`admin/routes.py:569-573`。"""
+    with pytest.raises(zipguard.SkillPackError, match="有效的 ZIP"):
+        zipguard.read_pack(b"not a zip at all, just text")
+
+
+def test_empty_upload():
+    with pytest.raises(zipguard.SkillPackError, match="空的"):
+        zipguard.read_pack(b"")
+
+
+def test_missing_skill_md():
+    with pytest.raises(zipguard.SkillPackError, match="SKILL.md"):
+        zipguard.read_pack(_zip([("references/a.md", "x")]))
+
+
+def test_macos_junk_is_skipped_not_rejected():
+    """🔴 macOS 的 `zip -r` **必然**带 `__MACOSX/._SKILL.md` 与 `.DS_Store`，
+    而 `.DS_Store` **没有后缀** ⇒ 按白名单会被拒。
+
+    这条用例挡的是"安全加固把正常路径也堵死"：**每一个 Mac 用户第一次上传都失败**，
+    而理由看起来像"你的包里有非法文件"。⇒ 必须是**跳过**，不是拒绝。
+    """
+    entries = zipguard.read_pack(_zip([
+        ("SKILL.md", MD_OK), ("__MACOSX/._SKILL.md", "junk"),
+        (".DS_Store", "\x00\x01"), ("Thumbs.db", "x"),
+    ]))
+    assert [e.name for e in entries] == ["SKILL.md"]
+
+
+# ═══════════════════════════════════════════════════════════
+#  2. frontmatter 窄解析器
+# ═══════════════════════════════════════════════════════════
+
+def test_frontmatter_scalars_and_lists():
+    fields, body = frontmatter.split(
+        "---\nid: a\nrequires_modules: [nl2sql, crawl]\n---\n正文\n")
+    assert fields["id"] == "a"
+    assert frontmatter.as_list(fields["requires_modules"]) == ["nl2sql", "crawl"]
+    assert frontmatter.as_list("nl2sql") == ["nl2sql"]
+    assert body == "正文\n"
+
+
+def test_frontmatter_strips_quotes_but_does_not_infer_types():
+    """🔴 ⛔ **不做类型推导**：`true` / `1.0` 全是字符串。推导出来的布尔与
+    字符串在下一层比 `==` 时"看着一样、行为不同"，那是最难查的一类错。"""
+    fields, _ = frontmatter.split('---\nid: "a"\nversion: 1.0.0\n---\n')
+    # ⚠️ `split()` 回的是**原始串**（带引号），剥引号是 `as_scalar` 的事 ——
+    # 本模块不认识哪个键该是什么形状，那是调用方的判断。
+    assert fields["id"] == '"a"'
+    assert frontmatter.as_scalar(fields["id"]) == "a"
+    assert frontmatter.as_scalar(fields["version"]) == "1.0.0"
+    assert isinstance(frontmatter.as_scalar(fields["version"]), str)
+
+
+@pytest.mark.parametrize("text,reason", [
+    ("id: a\n---\n", "没有开头定界"),
+    ("---\nid: a\n", "没有闭合"),
+    ("---\nid: a\n- b\n---\n", "YAML 的列表项语法"),
+    ("---\nid: a\n  nested: b\n---\n", "嵌套"),
+    ("---\nid: a\nid: b\n---\n", "重复键"),
+    ("---\nid:\n---\n", "空值（多行取值）"),
+    ("---\n\n---\n", "空 frontmatter"),
+])
+def test_frontmatter_rejects_anything_beyond_the_narrow_grammar(text, reason):
+    """🔴 这不是"格式挑剔"：上面每一条都是 **YAML 的合法写法**，而本解析器
+    **不实现**它们。静默当成字符串的表现是"包里写了、但没生效"，
+    而用户看到的是"装成功了"（`skill_packs/manifest.py` 同一条纪律）。"""
+    with pytest.raises(frontmatter.FrontmatterError):
+        frontmatter.split(text)
+
+
+# ═══════════════════════════════════════════════════════════
+#  3. install / scan / uninstall
+# ═══════════════════════════════════════════════════════════
+
+def test_install_then_scan_and_uninstall():
+    skill = uploaded.install(_zip([("SKILL.md", MD_OK), ("references/x.md", "参考")]))
+    assert skill.id == "site_brief"
+    assert skill.drive_mode == "prompt"
+    assert skill.files == ("references/x.md",)
+    assert "先列站点" in skill.body
+
+    got = uploaded.get("site_brief")
+    assert got is not None and got.version == "1.0.0"
+
+    assert uploaded.uninstall("site_brief") is True
+    assert uploaded.get("site_brief") is None
+    assert uploaded.uninstall("site_brief") is False
+
+
+def test_drive_mode_defaults_to_prompt_when_absent():
+    """拍板 5：**缺键 = `prompt`**。⛔ 不是靠 body 里有没有某个标题推断 ——
+    那不可判定，且同一份 md 换个标题就换模式而没有任何红灯。"""
+    md = MD_OK.replace("drive_mode", "")  # MD_OK 本来就没写
+    assert "drive_mode" not in md
+    assert uploaded.install(_zip([("SKILL.md", md)])).drive_mode == "prompt"
+
+
+def test_uploaded_staged_is_refused_in_v1():
+    """拍板 6：上传的包**第一版只支持 `prompt`**。
+    `staged` 要结构化 steps + 窄取值域谓词，塞进 markdown 等于再设计一套语法。"""
+    md = MD_OK.replace("version:", "drive_mode: staged\nversion:")
+    with pytest.raises(uploaded.SkillInstallError, match="只支持"):
+        uploaded.install(_zip([("SKILL.md", md)]))
+
+
+def test_unknown_frontmatter_key_is_refused():
+    md = MD_OK.replace("version:", "on_install: import os\nversion:")
+    with pytest.raises(uploaded.SkillInstallError, match="不认识的键"):
+        uploaded.install(_zip([("SKILL.md", md)]))
+
+
+def test_missing_required_key_is_refused():
+    md = """---
+id: site_brief
+name: 站点简报
+---
+
+正文"""
+    with pytest.raises(uploaded.SkillInstallError, match="缺键"):
+        uploaded.install(_zip([("SKILL.md", md)]))
+
+
+def test_bad_id_shape_is_refused():
+    md = MD_OK.replace("id: site_brief", "id: Site-Brief")
+    with pytest.raises(uploaded.SkillInstallError, match="id 形状"):
+        uploaded.install(_zip([("SKILL.md", md)]))
+
+
+def test_description_over_cap_is_refused():
+    """🔴 这条是**成本闸门**而不是格式检查：名片是**常驻** system 的那一行
+    （先例 `mcp_ext_description_max = 600`）。"""
+    md = MD_OK.replace("description: 按站点汇总最近公告的写法",
+                       "description: " + "很" * (uploaded.MAX_DESCRIPTION_CHARS + 1))
+    with pytest.raises(uploaded.SkillInstallError, match="description 超过"):
+        uploaded.install(_zip([("SKILL.md", md)]))
+
+
+def test_body_over_cap_is_refused():
+    """正文比名片长得多是对的（名片常驻、正文按需），但"按需"**不等于没有界**。"""
+    md = MD_OK + "\n" + "字" * (uploaded.MAX_BODY_CHARS + 1)
+    with pytest.raises(uploaded.SkillInstallError, match="正文超过"):
+        uploaded.install(_zip([("SKILL.md", md)]))
+
+
+def test_unknown_requires_module_is_refused():
+    md = MD_OK.replace("version:", "requires_modules: [nosuchmodule]\nversion:")
+    with pytest.raises(uploaded.SkillInstallError, match="未知模块"):
+        uploaded.install(_zip([("SKILL.md", md)]))
+
+
+def test_colliding_with_a_builtin_id_is_refused():
+    """🔴 **与 `platform` 注册表撞 id 必须在写面挡住。**
+
+    合并之后 `{**platform, **uploaded}` 会让**后写的那张表静默赢**，而
+    `registry._assert_disjoint()` 只查「方案∩流程」那一对、**看不见这一对**。
+    ⇒ 闸门只能放在这里（写面），⛔ 不能留给"合并时靠顺序决定谁赢"。
+    """
+    from octoever.agent.skills.prompt import SCENARIOS
+    builtin_id = next(iter(SCENARIOS))
+    md = MD_OK.replace("id: site_brief", f"id: {builtin_id}")
+    with pytest.raises(uploaded.SkillInstallError, match="与平台内置的技能重名"):
+        uploaded.install(_zip([("SKILL.md", md)]))
+    _assert_nothing_written()
+
+
+def test_reinstall_without_overwrite_is_refused():
+    uploaded.install(_zip([("SKILL.md", MD_OK)]))
+    with pytest.raises(uploaded.SkillInstallError, match="已经装过"):
+        uploaded.install(_zip([("SKILL.md", MD_OK)]))
+    # ⚠️ 这一条**不能**断言"什么都没写"—— 上一行的包是**合法**的，
+    # 它被拒只是因为已经装过。断言要落在"原来那份还在"。
+    assert uploaded.get("site_brief") is not None
+
+
+def test_reinstall_with_overwrite_does_not_leave_stale_attachments():
+    """🔴 **重传 = 整体替换，⛔ 不是原地覆盖。**
+
+    原地覆盖会让上一版里**已被删掉的附件留在盘上** —— 而 S6′ 的读附件是
+    **按目录扫**的 ⇒ 模型还能读到那个"已经删了"的文件。一条静默的、跨一次上传的残留。
+    """
+    uploaded.install(_zip([("SKILL.md", MD_OK), ("references/old.md", "旧的")]))
+    assert (uploaded.skills_root() / "site_brief" / "references" / "old.md").exists()
+
+    uploaded.install(_zip([("SKILL.md", MD_OK), ("references/new.md", "新的")]),
+                     overwrite=True)
+    skill = uploaded.get("site_brief")
+    assert skill is not None and skill.files == ("references/new.md",)
+    assert not (uploaded.skills_root() / "site_brief" / "references" / "old.md").exists()
+
+
+def test_install_failure_leaves_nothing_on_disk(monkeypatch):
+    """🔴 两遍法的契约：**报错了应该什么都没变**（先例 `restore_data` 抬头）。
+    这里让**第二遍**（写盘）中途炸 —— 那正是"先校验后写"要防的形状。"""
+    def _boom(entries, dest):
+        raise OSError("磁盘满了")
+    monkeypatch.setattr(zipguard, "extract", _boom)
+    with pytest.raises(OSError):
+        uploaded.install(_zip([("SKILL.md", MD_OK)]))
+    root = uploaded.skills_root()
+    assert not (root / "site_brief").exists()
+    assert [p.name for p in root.iterdir()] == [], "临时目录没被清掉"
+
+
+def test_uninstall_refuses_a_path_traversal_id():
+    """🔴 `uninstall` 的名字里的 `/` 会让 `root / skill_id` 跑到根目录**外面**去
+    —— 而这是一个"删目录"的入口。`_ID_RE` 是那条路上**唯一**的闸门。"""
+    uploaded.install(_zip([("SKILL.md", MD_OK)]))
+    assert uploaded.uninstall("../site_brief") is False
+    assert uploaded.uninstall("site_brief/../site_brief") is False
+    assert uploaded.get("site_brief") is not None
+
+
+def test_max_skills_quota(monkeypatch):
+    monkeypatch.setattr(uploaded, "MAX_SKILLS", 1)
+    uploaded.install(_zip([("SKILL.md", MD_OK)]))
+    md = MD_OK.replace("id: site_brief", "id: other_one")
+    with pytest.raises(uploaded.SkillInstallError, match="上限"):
+        uploaded.install(_zip([("SKILL.md", md)]))
+
+
+def test_broken_dir_becomes_a_problem_not_an_exception():
+    """🔴 单个坏目录**只跳过 + 记问题**，⛔ 不整体抛 —— 一个手工塞进去的坏目录
+    不该让整个 agent 起不来。但**必须看得见**：静默跳过 = "传过了但列表里没有"
+    没有任何解释（同 `catalog()` 里 `unknown_ids` 的理由）。"""
+    root = uploaded.skills_root()
+    root.mkdir(parents=True)
+    (root / "broken").mkdir()
+    (root / "broken" / "SKILL.md").write_text("这不是 frontmatter", encoding="utf-8")
+
+    res = uploaded.scan()
+    assert res.skills == {}
+    assert len(res.problems) == 1 and res.problems[0]["dir"] == "broken"
+    assert "frontmatter" in res.problems[0]["reason"]
+
+
+def test_dir_name_must_match_the_frontmatter_id():
+    """🔴 目录名与 `SKILL.md` 里的 id 不一致 ⇒ **当场响**，⛔ 不能"以某一个为准"
+    —— 那会让 `get(sid)` 与界面上列出的 id 指向不同的东西。"""
+    d = uploaded.skills_root() / "wrong_name"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(MD_OK, encoding="utf-8")
+    res = uploaded.scan()
+    assert res.skills == {}
+    assert "不一致" in res.problems[0]["reason"]
+
+
+def test_scan_without_a_root_is_empty_not_an_error():
+    """没装过任何技能是**正常态**。"""
+    res = uploaded.scan()
+    assert res.skills == {} and res.problems == ()
+
+
+# ═══════════════════════════════════════════════════════════
+#  4. 管理端点（超管门 + 400 而不是 500）
+# ═══════════════════════════════════════════════════════════
+
+@pytest.fixture
+def _jwt_secret():
+    import octoever.config as _config
+    _config.settings.jwt_secret = "test-secret-for-skill-upload-0123456789"
+    yield
+    _config.settings.jwt_secret = ""
+
+
+def _client(role: str = "super_admin", user: str = "skill_root") -> TestClient:
+    """造一个已鉴权的客户端。
+
+    🔴 **必须先在 `UserStore` 里建出这行用户**：管理面的鉴权不只验签，
+    还要看用户存不存在/是否停用 —— 只签一个 token 会拿到 **401**，
+    而 401 会让下面每条端点用例都变成"因为别的原因通过"的空用例
+    （同 `tests/test_agent_stats.py:536-539` 的做法）。
+    """
+    from octoever.auth.jwt_handler import create_token
+    from octoever.auth.user_store import UserStore
+    from octoever.main import app
+    UserStore().create(user, "Skill@12345", "default", role=role)
+    return TestClient(app, headers={
+        "Authorization": f"Bearer {create_token(user, 'default', role)}"})
+
+
+BASE = "/api/v1/admin/agent/skills"
+
+
+def test_endpoints_require_super_admin(_jwt_secret):
+    """🔴 "谁能上传 = 谁能改模型行为"（设计稿 §8 拍板 3）。
+
+    ⚠️ **判别力两侧都要有**：analyst 假、super_admin 真。只断言假的那半边的话，
+    一个把端点整段写错的实现（比如路径打错）也能全绿。
+    ⚠️ 两个角色的**用户名必须不同**：`UserStore().create` 撞名会抛
+    `UNIQUE constraint failed`，而那个异常看起来像"鉴权坏了"。
+    """
+    analyst = _client(role="analyst", user="skill_viewer")
+    assert analyst.get(BASE).status_code == 403
+    assert analyst.post(
+        f"{BASE}/upload", files={"file": ("a.zip", _zip([("SKILL.md", MD_OK)]))}
+    ).status_code == 403
+    assert analyst.delete(f"{BASE}/site_brief").status_code == 403
+    assert _client().get(BASE).status_code == 200
+
+
+def test_upload_list_delete_roundtrip(_jwt_secret):
+    c = _client()
+    r = c.post(f"{BASE}/upload", files={"file": ("a.zip", _zip([("SKILL.md", MD_OK)]))})
+    assert r.status_code == 200, r.text
+    assert r.json()["skill"]["id"] == "site_brief"
+
+    listed = c.get(BASE).json()
+    assert [s["id"] for s in listed["skills"]] == ["site_brief"]
+    assert listed["max_skills"] == uploaded.MAX_SKILLS
+
+    assert c.delete(f"{BASE}/site_brief").status_code == 200
+    assert c.get(BASE).json()["skills"] == []
+
+
+def test_bad_zip_is_400_not_500(_jwt_secret):
+    """🔴 包不对是**调用方**的事 ⇒ 400 + 人话。500 会把"你传错了"变成"服务端坏了"。
+    先例 `admin/routes.py:569-573`。"""
+    r = _client().post(f"{BASE}/upload", files={"file": ("a.zip", b"not a zip")})
+    assert r.status_code == 400
+    assert "ZIP" in r.json()["detail"]
+
+
+def test_delete_missing_is_404_not_silent_ok(_jwt_secret):
+    """界面上的"删了"与盘上的"没删"必须一致 ⇒ ⛔ 不能静默 200。"""
+    assert _client().delete(f"{BASE}/nosuchskill").status_code == 404
+
+
+def test_list_exposes_problems(_jwt_secret):
+    """🔴 盘上有目录却没成为一条技能时，**没有它就没有任何地方看得见**。"""
+    root = uploaded.skills_root()
+    (root / "broken").mkdir(parents=True)
+    (root / "broken" / "SKILL.md").write_text("坏", encoding="utf-8")
+    body = _client().get(BASE).json()
+    assert body["skills"] == []
+    assert body["problems"][0]["dir"] == "broken"

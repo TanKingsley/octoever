@@ -10,7 +10,7 @@
 把这条写在这里，是因为"方案"这个名字容易让人以为按下去就一定照做。
 ⚠️ 原文这里写着「没有流程编排 …… 要等运行期钩子」：**那句已作废**。
 批 7 的钩子层**已整层删掉**（它没有能动性、表达不了「若 A 则 B」），流程编排改由
-`agent/flows.py` 的声明表 + 轮间驱动点承担 ⇒ 见 `docs/agent-flows-design.md`。
+`agent/skills/staged.py` 的声明表 + 轮间驱动点承担 ⇒ 见 `docs/agent-flows-design.md`。
 🔴 **两者的分界线**：方案是**并列多选**、只给一段指令，**不随轮次推进**；
 流程是**互斥单选**、**有进度**（每一步走完才给下一步）。⇒ 别把流程塞进 `scenario_ids`。
 
@@ -76,10 +76,10 @@
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass
 
-from ..cost.store import RECORD_TYPES
+from ...cost.store import RECORD_TYPES
+from .spec import _ID_RE, _VERSION_RE, DRIVE_PROMPT, SOURCE_PLATFORM
 
 logger = logging.getLogger(__name__)
 
@@ -103,13 +103,9 @@ MAX_INSTRUCTION_CHARS = 1200
 #: 它是"填参时要注意什么"，不是第二段指令。
 MAX_PARAMS_CHARS = 300
 
-#: 方案 id 的字符集。⛔ 刻意窄：它要进 `agent_config["scenario_ids"]`、
-#: 要出现在 `blocked_by` 串里、将来还要进 URL。带 `/` 或空格会让上面每一处
-#: 各写一遍转义，而漏掉一处就是"存进去了但匹配不上"。
-_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
-
-#: 版本号形状（`1.0.0`）。与语义包 `SkillPack.version` 同形，便于将来一起搬。
-_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+# 🔴 `_ID_RE` / `_VERSION_RE` 已搬到 `skills/spec.py`（两种驱动模式**共用一份**，
+#    从上面 `from .spec import ...` 进来）。⛔ 别在这里再写一遍 —— 写两遍的
+#    失效形态是"改了一处、另一处**静默**不生效"，而两处看起来一模一样。
 
 
 @dataclass(frozen=True)
@@ -140,6 +136,14 @@ class ScenarioSpec:
     #: ⚠️ 取值域由 `_validate_registry` 当场校验 —— 打错一个字母的后果是
     #: "这个门永远不生效"，而那**没有任何红灯**。
     requires_modules: tuple[str, ...] = ()
+
+    # ── 技能层公共面（`skills/spec.py`，S2 引入） ──────────────
+    #: 🔴 **无注解 ⇒ 不是 dataclass 字段**：不进构造器、不动上面那张字段表
+    #: （顺序一动，位置传参就**静默错位** —— 本类 docstring 那条纪律）。
+    #: 读取口只有 `spec.drive_mode_of()`，⛔ 别直接摸这个属性。
+    drive_mode = DRIVE_PROMPT
+    #: 谁写的这条技能。本模块 = 代码里声明的内置来源。
+    source = SOURCE_PLATFORM
 
 
 # ═══════════════════════════════════════════════════════════

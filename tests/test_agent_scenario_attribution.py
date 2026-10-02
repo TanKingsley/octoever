@@ -67,6 +67,17 @@ class _Store:
         self.calls += 1
         return {"scenario_ids": list(self.ids)}
 
+    def uploaded_block(self, _tenant_id: str) -> dict:
+        """🆕 S5′b：归因列现在**两段合并**（方案 + 上传名片）⇒ 循环层也会读这一块。
+
+        ⚠️ 本文件不测上传那批（那是 `test_agent_skill_card.py` 的事），
+        这里回"一条都没勾"就够 —— 但**必须回这个方法**：缺了它
+        `_skill_card_mount` 撞 `AttributeError` ⇒ 整列变 `None`（未知），
+        而那会让本文件**每一条**用例都以"归因变未知"的方式红 ——
+        看起来像归因坏了，实际是替身不全（一次假红）。
+        """
+        return {}
+
 
 def _patch_config(monkeypatch, ids: list[str], modules: dict | None = None) -> _Store:
     """把「配置面」换掉；返回那个替身（恢复用例要靠 `calls` 证明**没被读**）。"""
@@ -312,7 +323,7 @@ MUTATIONS = [
      '        return (mount_block(block, tool_names, mods), [])'),
 
     # ② 记账改用**意图**（勾了就记，不管挂没挂上）
-    ("A2 归因改用 enabled_ids（把'没生效'记成'生效了'）", "src/octoever/agent/scenarios.py",
+    ("A2 归因改用 enabled_ids（把'没生效'记成'生效了'）", "src/octoever/agent/skills/prompt.py",
      ('    mounted, _ = _resolve(ids, set(available_tools), set(modules_on))\n'
      '    return [spec.id for spec, _here, _gone in mounted]'),
      '    return list(ids)'),

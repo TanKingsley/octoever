@@ -109,7 +109,15 @@ MODULE_BUILTINS = {
     # 改动永远是"尾部追加"，评审可机械核对。⚠️ 加桶这件事本身会打破
     # `test_tools_follow_enabled_modules` 那条「关掉一个模块 ⇒ 那个模块的工具全不在」
     # 的循环 —— 它对每一桶都成立，不需要改，只是现在多跑一轮。
-    "agent": ["notifications_list"],
+    "agent": ["notifications_list",
+              # 🆕 S5′b：只读 + 可重放（读盘上的 SKILL.md）⇒ `space_toggleable`
+              # 天然放行。归 `agent` 而不是 nl2sql：它服务的是**技能层**
+              # （名片/展开），与问数无关。
+              "load_skill",
+              # 🆕 S6′：L3 读附件。同样只读 + 可重放（读盘上的一个文件）⇒
+              # `space_toggleable` 天然放行。它与 `load_skill` **同门**：
+              # 准入用的是同一个 `card.mounted_ids`，两处不会错位。
+              "read_skill_file"],
 }
 
 #: `nl2sql` 开、空间没有停用任何工具时装配出来的那一档（历史用例按它写）。

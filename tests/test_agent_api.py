@@ -139,8 +139,12 @@ def test_tools_endpoint_lists_available(_user, monkeypatch):
         "extraction_run",
         # 🆕 站内通知：**第 4 桶** `agent`，所以它在**最后**（`build_tools` 里新加的
         # 那一桶就放在三个老桶之后 ⇒ 老前缀一字未动）。它同样靠**缺键=开**进来。
-        "notifications_list"]
-    assert body["count"] == 17
+        # 🆕 S5′b / S6′：技能层的两个（展开正文 L2 / 读附件 L3）也在这一桶，
+        # 顺序取自 `build_tools` 里 `specs += [...]` 的先后，⛔ 不是字典序。
+        # ⚠️ **它漏过一次**：S5′b 加 `load_skill` 时这份清单没跟上（本用例当时是红的），
+        # 因为它是**逐字名单**而不是"引用某个符号"—— 机械扫符号引用扫不到它。
+        "notifications_list", "load_skill", "read_skill_file"]
+    assert body["count"] == 19
     # 写工具**如实**标出来（**三个**），其余全部只读
     assert [t["name"] for t in body["tools"] if not t["readonly"]] == [
         "schema_reindex", "crawl_run", "extraction_run"], (
@@ -158,9 +162,11 @@ def test_tools_endpoint_says_why_when_empty(_user, monkeypatch):
 
     - 第一次（加回环档）：原先只关 `nl2sql` 就能清空 ⇒ 那条路没了，
       改成**三个模块全关**。
-    - 这一次：`notifications_list` 进了 `agent` 桶 ⇒ **在 `{"agent": True}` 之下
+    - 第二次：`notifications_list` 进了 `agent` 桶 ⇒ **在 `{"agent": True}` 之下
       工具集不再可能为空**（这个空间开着 agent 就一定有这条）。
       ⇒ 空集现在只能靠**停用表**构造。
+    - 第三次（S6′）：`agent` 桶变成三条 ⇒ 停用表要**停全**，否则空集构造不出来
+      （而症状是"这条用例还在绿，只是它测的不再是空集"）。
     ⚠️ **注意这不是把断言改松**：`note` 那条保证仍然被本用例守着，只是它的
     构造路径从"关模块"换成了"停用工具"—— 而**源码一行没动**
     （`loop.py` / `routes_agent.py` 里那两句 `"" if specs else empty_toolset_reason(...)`
@@ -168,7 +174,11 @@ def test_tools_endpoint_says_why_when_empty(_user, monkeypatch):
     """
     _stub_features(monkeypatch, {"agent": True, "nl2sql": False,
                                  "crawl": False, "extraction": False})
-    _stub_tools_off(monkeypatch, off=["notifications_list"])
+    # 🆕 **第三次改写（S6′）**：`agent` 桶里现在有**三条**（`notifications_list` /
+    # `load_skill` / `read_skill_file`）⇒ 要构造空集就得三条都停。
+    # ⚠️ 漏停一条的表现不是"这条用例红"，而是**它悄悄不再测空集**（`note` 那半句
+    # 变成恒真）⇒ 停用表列全这件事本身也是判据的一部分。
+    _stub_tools_off(monkeypatch, off=["notifications_list", "load_skill", "read_skill_file"])
     body = _client().get("/api/v1/agent/tools").json()
     assert body["tools"] == [] and body["count"] == 0
     assert body["note"] and "数据问答" in body["note"]

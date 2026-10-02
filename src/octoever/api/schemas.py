@@ -123,24 +123,22 @@ class AgentConfigRequest(BaseModel):
         # `agent_config_store.budget_mismatch`，不自洽 ⇒ 400。
         description="一轮对话的服务端总预算（秒，30~1200）。不传 = 这次不动它。"
                     "必须撑得下 `max_iters` 轮（每轮最坏约 25s），否则整个请求 400。")
-    scenario_ids: list[str] | None = Field(
-        default=None, max_length=3,
-        # 🔴 上限是**与 store / `agent/scenarios.py` 同源的第二道**（权威在
-        # `agent/scenarios.py::MAX_SCENARIO_IDS`）。它是**成本闸 + 指令互撞闸**：
-        # 每条方案的指令每轮模型调用都要带一次，而两条方案对同一件事给出不同规矩时，
-        # 模型按 system 里靠后的那条办 —— 用户看到的是"它一会儿这样一会儿那样"。
-        description="要启用的「方案」id（最多 3 条）。不传 = 这次不动它（**不是**清空）；"
-                    "传空表 = **把全部方案关掉**。"
-                    "因为 `[]` 与「不传」是两件事：前者是明确要求，后者只是这次没提到它。")
-    flow_id: str | None = Field(
-        default=None, max_length=48,
-        # 🔴 上限与 `agent/flows.py::_ID_RE` **同源**（那边是权威）—— 48 是 id 的
-        # **形状上限**，不是"条数上限"：流程**互斥单选**，⛔ 没有 `MAX_FLOW_IDS` 这种常量。
-        # ⚠️ 形状对不上（大写 / 短横 / 超长）在这里**先放过去**，由路由层对着注册表判 ——
-        # 协议层只挡"明显不可能"的（超长），因为合法 id 的名单在 `agent/flows.py`，
-        # 在 schema 里复制一份就是第二个真值。
-        description="要启用的「流程」id（**单个**，与「方案」的多选不同）。"
-                    "不传 = 这次不动它（**不是**清空）；传空串 = **把流程关掉**。"
+    skill_ids: list[str] | None = Field(
+        default=None, max_length=7,
+        # 🔄 S3′：`scenario_ids`（多选）+ `flow_id`（互斥单选）**合成一条线**。
+        # 🔄 S5′b：+ `uploaded_skill_ids`（多选，**第三份配额**）。
+        # 🔴 上限 7 = `MAX_SCENARIO_IDS`(3) + `MAX_STAGED`(1) + `MAX_UPLOADED_IDS`(3)，
+        # 权威分别在 `agent/skills/prompt.py` / `catalog.py` / `card.py`
+        # （⛔ 别在这里重算，也别把它当成"总上限"—— 真正的上限是按类分判的，
+        # 这个数只挡"一次提交明显过量"）。
+        # ⛔ **不是**"想启用几条就几条"：真正按模式分别卡的是**路由层**
+        # （`skills.catalog.validate_and_split` —— 拆分依据 `drive_mode` 与校验依据
+        # 是同一个，两处各写一遍必然漂移）。协议层只挡"明显不可能"的。
+        # ⚠️ 传**不在注册表里**的 id / 超过 3 条「方案」/ 超过 1 条「流程」⇒ 400，
+        # 由那一个函数统一报（⛔ 别在这里复制一份判定 —— 那是第二个真值）。
+        description="要启用的技能 id（「方案」最多 3 条 +「流程」最多 1 条，合计 ≤4）。"
+                    "不传 = 这次不动它（**不是**清空）；传空表 = **把全部技能关掉**。"
+                    "因为 `[]` 与「不传」是两件事：前者是明确要求，后者只是这次没提到它。"
                     "传平台没有的 id ⇒ 400（⛔ 不静默丢掉：写侧悄悄丢 ⇒ "
                     "「我点了保存，勾没勾上，也不报错」）。")
     mcp_ext_baseline: dict | None = Field(

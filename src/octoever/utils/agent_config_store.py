@@ -173,16 +173,32 @@ _TOTAL_TIMEOUT_SUBKEY = "total_timeout_s"
 #: 🔴 它是**白名单**：键不在 / 值是空表 = **一条都不启用**。
 #: ⛔ 别改成停用表（"默认全开、逐个关"）—— 方案注入的是**指令文本**，
 #: 那等于"平台一发版就静默改变所有空间的模型行为"。理由逐字写在
-#: `agent/scenarios.py` 开头的第 3 条不变式里。
+#: `agent/skills/prompt.py` 开头的第 3 条不变式里。
 _SCENARIO_IDS_SUBKEY = "scenario_ids"
 
 #: 🆕 批 8 流程：内层块里存**当前启用的那一条**流程的 id。
 #: 🔴 与 `_SCENARIO_IDS_SUBKEY` 的差别只有一处，但那一处是**形态级**的：
 #: 那边是**列表**（并列多选），这边是**单个字符串**（互斥单选）。
 #: ⛔ 别"顺手统一"成列表 —— 两条流程会在同一轮里各说各的，而且**没有任何红灯**
-#: （理由写在 `agent/flows.py` 开头）。
+#: （理由写在 `agent/skills/staged.py` 开头）。
 #: ⚠️ 三态同 `scenario_ids`：键不在 = 没启用；空串 = 明确关掉；有值 = 启用这一条。
 _FLOW_ID_SUBKEY = "flow_id"
+
+#: 🆕 S5′b：内层块里存**本空间勾选的上传技能** id（列表）。
+#:
+#: 🔴 **它为什么不并进 `scenario_ids`**（这是本批唯一一处存储形状决策）：
+#: 上传的 `drive_mode` 也是 `prompt`，看上去"并进去正好"。但两份 id 的**白名单
+#: 来源不同**（平台注册表 vs 磁盘名册），而**常驻配额**（`MAX_SCENARIO_IDS` /
+#: `MAX_UPLOADED_IDS`）是各自注册表的一部分 ⇒ 并成一个列表之后，"这条算不算数、
+#: 由谁截断"必须由**两个模块共同**回答，而它们各自的截断都发生在自己那次
+#: 白名单过滤**之后**：`prompt.enabled_ids` 会把不认识的 id 丢掉再数，上传那批
+#: 于是既没被它数到、也没被它截到 —— 结果是**两个 3 相加等于 6**，而没有任何一处
+#: 报错。这正是本仓反复记账的「一个事实两处回答」。
+#: ⇒ 各存各的键，**每份配额在自己的模块里被唯一地执行一次**。
+#: ⚠️ 线仍是一条（`skill_ids`），拆分在 `agent/skills/catalog.py::validate_and_split`。
+#:
+#: ⚠️ 三态同 `scenario_ids`：键不在 = 没勾；空表 = **明确全部取消**；有值 = 勾了这几条。
+_UPLOADED_SKILL_IDS_SUBKEY = "uploaded_skill_ids"
 
 
 def _merge_block(cfg: dict, patch: dict) -> None:
@@ -344,7 +360,7 @@ class AgentConfigStore(TenantConfigStoreMixin):
 
     # ── 「流程」（工作台「流程」分组，批 8） ──────────────────
     def flow_block(self, tenant_id: str) -> dict:
-        """取本空间 `agent_config` 的**内层块**（原始 dict），给 `agent/flows.py` 的纯函数用。
+        """取本空间 `agent_config` 的**内层块**（原始 dict），给 `agent/skills/staged.py` 的纯函数用。
 
         🔴 与 `scenarios_block` **逐字同款**（含 fail-open 的方向），差别只有一处：
         那边回的是"启用了**哪些**"（列表），这边回的是"启用了**哪一条**"（单选）。
@@ -368,6 +384,62 @@ class AgentConfigStore(TenantConfigStoreMixin):
             logger.warning("读取空间「流程」配置失败，按「一条都没启用」处理", exc_info=True)
             return {}
 
+    # ── 「上传技能」（工作台「技能」分组，S5′b） ──────────────
+    def uploaded_block(self, tenant_id: str) -> dict:
+        """取本空间 `agent_config` 的**内层块**，给 `agent/skills/card.py` 的纯函数用。
+
+        🔴 与 `scenarios_block` / `flow_block` **逐字同款**（含 fail-open 的方向）。
+        三个方法内容相同而**刻意不合并成一个**：它们是三个模块各自的读面，
+        合起来之后"谁在读这一块"就没有答案了（同 `agent/skills/` 那三条注入路径
+        各守一份判据的理由）。
+
+        ⚠️ **读面 fail-open**：任何异常都回 `{}` ⇒ 一条上传技能都不挂名片。
+        方向与那两处逐字相同：读不到的最坏后果是"少注一段指令"。
+        """
+        try:
+            session = get_meta_session()
+            try:
+                cfg = self._get_config(session, tenant_id) or {}
+            finally:
+                session.close()
+            block = cfg.get(_CONFIG_KEY)
+            return block if isinstance(block, dict) else {}
+        except Exception:
+            logger.warning("读取空间「上传技能」配置失败，按「一条都没启用」处理",
+                           exc_info=True)
+            return {}
+
+    @_config_locked
+    def set_uploaded_skill_ids(self, tenant_id: str, ids: list[str]) -> list[str] | None:
+        """写本空间勾选的上传技能 id（子键级合并，见 `_merge_block`）。
+
+        🔴 **空表要真的写进去**（= "把全部上传技能都摘掉"），同 `set_scenario_ids`
+        里 `[]` 那条：不传 / 空 / 有值是三件不同的事。
+
+        ⚠️ 范围/存在性校验**不在这里**（`PUT /agent/config` 必须做）——
+        与 `set_scenario_ids` 同一条分工：名册在 `agent/skills/uploaded.py`（而且是
+        **磁盘**），从 `utils` 反向 import 会把「配置存储」与「运行时」搅在一起。
+        """
+        value = list(dict.fromkeys(
+            v.strip() for v in ids
+            if not isinstance(v, bool) and isinstance(v, str) and v.strip()))
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            _merge_block(cfg, {_UPLOADED_SKILL_IDS_SUBKEY: value})
+            self._save_config(session, row, cfg)
+            return value
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
     @_config_locked
     def set_scenario_ids(self, tenant_id: str, ids: list[str]) -> list[str] | None:
         """写已启用的方案 id（子键级合并，见 `_merge_block`）；租户不存在 ⇒ `None`。
@@ -375,7 +447,7 @@ class AgentConfigStore(TenantConfigStoreMixin):
         ⚠️ 范围/存在性校验**不在这里**（调用方 `PUT /agent/config` 必须做）——
         与 `set_kb_ids` / `set_context_turns` 同一条分工。本函数**只落盘**，
         归一也只归**形状**（去空白 / 去重 / 丢非字符串），⛔ 不查注册表：
-        注册表在 `agent/scenarios.py`，从 `utils` 反向 import `agent` 会把
+        注册表在 `agent/skills/prompt.py`，从 `utils` 反向 import `agent` 会把
         「配置存储」和「运行时」搅在一起（且那个 import 只能是惰性的，更难看）。
 
         🔴 **空表要真的写进去**（⛔ 不是"没传就不动"）：`[]` 的意思是
@@ -414,7 +486,7 @@ class AgentConfigStore(TenantConfigStoreMixin):
 
         ⚠️ 范围/存在性校验**不在这里**（`PUT /agent/config` 必须做）——
         与 `set_scenario_ids` / `set_kb_ids` 同一条分工，理由逐字相同：
-        注册表在 `agent/flows.py`，从 `utils` 反向 import `agent` 会把
+        注册表在 `agent/skills/staged.py`，从 `utils` 反向 import `agent` 会把
         「配置存储」和「运行时」搅在一起。本函数**只落盘**，归一也只归**形状**。
         """
         # ⚠️ 判型**必须在 `.strip()` 之前**（`bool` 要先于 `str` 挡：`True` 不是 str，

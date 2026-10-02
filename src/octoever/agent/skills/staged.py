@@ -43,7 +43,7 @@ v1 钩子四点里**只有 `before_tool` 有能动性**（返回 `str` = 拒绝�
 
 ⚠️ **缺键=未启用**这一条与方案相同、与「按租户能力门控三大模块」**相反**，不是笔误：
 注入的是**指令文本**，自动发版注入 = **静默改变模型行为**（用户会看到"我什么都没改，
-它突然按另一套规矩干活"）。详见 `scenarios.py` 第 3 条不变式。
+它突然按另一套规矩干活"）。详见 `prompt.py` 第 3 条不变式。
 
 ## 🔴 三条不变式（改这个文件之前先读）
 
@@ -70,7 +70,8 @@ import logging
 import re
 from dataclasses import dataclass
 
-from ..cost.store import RECORD_TYPES
+from ...cost.store import RECORD_TYPES
+from .spec import _ID_RE, _VERSION_RE, DRIVE_STAGED, SOURCE_PLATFORM
 
 logger = logging.getLogger(__name__)
 
@@ -90,17 +91,17 @@ MAX_FLOW_STEPS = 5
 
 #: 单步 `instruction` 的字符上限。超了**直接报错**，⛔ 不截断 ——
 #: 截断掉的一半可能是"必须先确认口径"这种前置条件，截断后剩下的仍通顺，
-#: 而模型会**照残缺的那半执行**（同 `scenarios.MAX_INSTRUCTION_CHARS`）。
+#: 而模型会**照残缺的那半执行**（同 `prompt.MAX_INSTRUCTION_CHARS`）。
 MAX_STEP_CHARS = 400
 
 #: 全流程指令总量闸（各步 `instruction` 之和）。
 MAX_FLOW_CHARS = 2000
 
-#: 流程 id 的字符集。⛔ 刻意窄：它要进 `agent_config["flow_id"]`、要出现在
-#: `blocked_by` 串里、将来还要进 URL（同 `scenarios._ID_RE` 的理由）。
-_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
-
-_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+# 🔴 `_ID_RE` / `_VERSION_RE` 已搬到 `skills/spec.py`（两种驱动模式**共用一份**，
+#    从上面 `from .spec import ...` 进来）。⛔ 别在这里再写一遍 —— 写两遍的
+#    失效形态是"改了一处、另一处**静默**不生效"，而两处看起来一模一样。
+#    ⚠️ 下面这个 `_STEP_ID_RE` **是本模块特有的**（步骤 id，另一种实体）：
+#    它与 `_ID_RE` 今天同形，但它们是**两条不同的规则**，别顺手合并。
 
 #: 步骤 id 的形状（与流程 id 同形：窄字符集）。
 _STEP_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
@@ -144,7 +145,7 @@ class Predicate:
 class StepSpec:
     """一步。**冻结**：注册表是常量，运行期不改。
 
-    ⚠️ 新字段一律追加在**最后**（照 `registry.ToolSpec` / `scenarios.ScenarioSpec`
+    ⚠️ 新字段一律追加在**最后**（照 `registry.ToolSpec` / `prompt.ScenarioSpec`
     同一条纪律：位置传参并非不可能，插在中间会让某个调用方静默错位）。
     """
 
@@ -175,8 +176,15 @@ class FlowSpec:
     steps: tuple[StepSpec, ...]
     version: str = "1.0.0"
     #: 这条流程依赖的**业务模块**（取值域 = `cost.store.RECORD_TYPES`）。
-    #: 模块关着 ⇒ 整条不挂载（同 `scenarios.ScenarioSpec.requires_modules`）。
+    #: 模块关着 ⇒ 整条不挂载（同 `prompt.ScenarioSpec.requires_modules`）。
     requires_modules: tuple[str, ...] = ()
+
+    # ── 技能层公共面（`skills/spec.py`，S2 引入） ──────────────
+    #: 🔴 **无注解 ⇒ 不是 dataclass 字段**：不进构造器、不动上面那张字段表。
+    #: 读取口只有 `spec.drive_mode_of()`，⛔ 别直接摸这个属性。
+    drive_mode = DRIVE_STAGED
+    #: 谁写的这条技能。本模块 = 代码里声明的内置来源。
+    source = SOURCE_PLATFORM
 
 
 # ═══════════════════════════════════════════════════════════
@@ -352,7 +360,7 @@ def enabled_flow(block: dict | None) -> str | None:
     fail-closed 在这里是对的：猜"用第一条"就是替用户选了一个他没选的规矩。
     """
     raw = (block or {}).get("flow_id")
-    # ⚠️ `bool` 要显式拒：`True` 是 `int` 的子类（同 `scenarios.enabled_ids` 那句）。
+    # ⚠️ `bool` 要显式拒：`True` 是 `int` 的子类（同 `prompt.enabled_ids` 那句）。
     if isinstance(raw, bool) or not isinstance(raw, str):
         return None
     v = raw.strip()
@@ -364,7 +372,7 @@ def _resolve(flow_id: str | None, available_tools, modules_on):
 
     ⚠️ 私有：`step_block`（要文本）与 `catalog`（要结构）**共用这一份判据** ——
     各写一次的话，"界面说能装、装配说不能"就会出现，而**两边都没有红灯**
-    （同 `scenarios._resolve` 头注释记的那条纪律）。
+    （同 `prompt._resolve` 头注释记的那条纪律）。
     """
     if flow_id is None:
         return None, []
@@ -430,7 +438,7 @@ def mount_block(block: dict | None, available_tools, modules_on) -> str:
     """拼首步要追加进那条 System message 的段落；**没启用 / 挂不上时返回空串**。
 
     🔴 返回空串是**契约**：一个没启用流程的空间，拼出来的 system content 必须与
-    加这个功能之前**逐字节一致**（同 `scenarios.mount_block` 那条，理由逐字相同）。
+    加这个功能之前**逐字节一致**（同 `prompt.mount_block` 那条，理由逐字相同）。
     """
     spec = mounted(block, available_tools, modules_on)
     if spec is None:

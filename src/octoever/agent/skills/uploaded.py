@@ -1,0 +1,553 @@
+"""`source=uploaded` 的技能 —— **登记、读取、装卸**（S5′a）。
+
+设计稿 ⇒ `docs/agent-skill-unification-design.md` §3.1 / §3.3 / §8 拍板 3、5、6、7。
+
+## 🔴 它打破了本层最核心的那条不变式，代价必须记在这里
+
+`platform` 那两条注册表（`prompt.SCENARIOS` / `staged.FLOWS`）的头注释逐字写着：
+「⛔ 不从库里读、不从远端拉、**不执行任何字符串**」「加一条技能 = 一次发版；
+这是**故意**的摩擦」。上传把这条摩擦拿掉了 —— 而它的载体恰是那句
+「**谁能上传 = 谁能改模型行为**」。
+
+⇒ 拍板 3 定的口径是**只给超管**（`admin/agent_skill_routes.py` 那道 `_require_super_admin`）。
+⚠️ **那不是永久口径**：要放开给空间管理员时，**必须同时**给出审计口径
+（谁传的、什么时候生效、生效范围）—— 设计稿 §8 那句"⚠️ 拍板 3 不是永久的"就是这个意思。
+
+## 🔴 磁盘是**唯一真值**，⛔ 没有索引文件
+
+元数据（id / name / description / version / drive_mode）**每个 `SKILL.md` 自带**，
+这里**现读**。刻意不维护一份 `index.json`：
+
+一份索引 + 一份文件 = **两个真值**，而它们的漂移是**静默**的 ——
+手工删掉一个目录、或某次写盘失败，索引里那条还在，于是
+「平台上有这条技能」与「它的正文读不出来」同时成立，没有任何地方报错。
+这是本仓反复吃过的那类账（`catalog.py` 头注释、`routes_agent.py` 那条
+"一个数据两个键"警告是同一族）。
+
+## ✅ `scan()` 已带**内容指纹缓存**（S5′b 补的，是并进热路径的前置条件）
+
+`S5′a` 里只有管理端点调它（低频）。`S5′b` 起它进了 `registry.all_skills()`
+（**每条请求**都跑）⇒ 缓存从"想做"变成"必须做"。
+⚠️ 判据是**指纹**而不是 TTL（TTL 的失效形态是"刚传的那条几秒内看不见"，
+而指纹那版没有这个窗口）—— 完整理由写在 `scan()` 的 docstring 里，⛔ 改之前先读。
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ...cost.store import RECORD_TYPES
+from . import frontmatter, zipguard
+from .spec import _ID_RE, _VERSION_RE, DRIVE_PROMPT, SOURCE_UPLOADED
+
+logger = logging.getLogger(__name__)
+
+#: 上传技能落盘的根。🔴 **必须在 `data/default/` 里面**：
+#: `/admin/backup` 与 `/admin/restore` 的作用域**恰好**是 `data/default`
+#: （`admin/routes.py:558`）⇒ 放进去了就自动进备份。落隔壁（如 `data/skills/`）
+#: 的表现是"备份-恢复一轮之后，上传的技能**静默全没了**"。
+_ROOT_PARTS = ("data", "default", "skills")
+
+#: frontmatter **允许出现**的键。🔴 未知键**报错而不是忽略**
+#: （`skill_packs/manifest.py::SECTION_FIELDS` 的同一条纪律）：
+#: 静默忽略的表现是"包里写了、但没生效"，而用户看到的是"装成功了"。
+ALLOWED_KEYS = frozenset({
+    "id", "name", "description", "version", "drive_mode", "requires_modules",
+})
+
+#: 必须出现的键。
+REQUIRED_KEYS = ("id", "name", "description", "version")
+
+#: 名片的字符上限。先例 `mcp_ext_description_max = 600`
+#: （`config.py:370`，原话"不夹住等于把每轮成本交给一个输入框"）。
+MAX_DESCRIPTION_CHARS = 600
+
+#: 显示名上限（纯防呆，名片是 `name` + `description` 两行）。
+MAX_NAME_CHARS = 60
+
+#: 🔴 **正文**上限。它比名片长得多是对的（名片常驻、正文按需），
+#: 但"按需"不等于"没有界"：正文最终要被喂进**模型上下文**。
+MAX_BODY_CHARS = 20000
+
+#: 平台上最多能装多少条上传技能。防的是"传了一千条，每条都进名片目录"。
+MAX_SKILLS = 50
+
+#: 目录名的前缀（安装中转态）。`scan()` 一律跳过点号开头的目录。
+_TMP_PREFIX = "."
+
+
+class SkillInstallError(ValueError):
+    """上传的技能装不上（形状 / 冲突 / 配额）。**落盘之前**抛，由路由翻成 400。"""
+
+
+@dataclass(frozen=True)
+class UploadedSkill:
+    """一条上传技能。**只读视图** —— 盘上的文件才是真值（同 `uploaded` 模块抬头）。"""
+    #: 🔴 **无注解 ⇒ 不是 dataclass 字段**（不进构造器、不动字段顺序），
+    #: 与 `ScenarioSpec.source` / `FlowSpec.source` 逐字同款 —— 目录合并时
+    #: `catalog.py` 按 `spec.source` 打标签，这个属性就是它的来源。
+    #: ⚠️ `drive_mode` 在**本类**是**真字段**（上面那一行），因为它是从
+    #: `SKILL.md` 读出来的**数据**，而 `source` 只由"它住在哪个盘目录下"决定。
+    source = SOURCE_UPLOADED
+
+    id: str
+    name: str
+    description: str
+    version: str
+    drive_mode: str
+    body: str
+    #: 附件相对路径（**不含** `SKILL.md`）。S6′ 的 L3 读面按它白名单。
+    files: tuple[str, ...] = ()
+    requires_modules: tuple[str, ...] = ()
+    #: 落盘目录 —— `read_skill_file` 的白名单根（S6′）。
+    root: Path = field(default=Path())
+
+
+@dataclass(frozen=True)
+class ScanResult:
+    """一次扫描的结果。
+
+    🔴 `problems` **不是**可有可无的：没有它，"盘上有个目录但平台上没有这条技能"
+    就**没有任何地方**看得见 —— 用户会以为"我传过了"，而实际上是某个字节让它没读出来。
+    （同 `catalog()` 里 `unknown_ids` 存在的理由：看不见的东西，用户也清不掉。）
+    """
+    skills: dict[str, UploadedSkill]
+    problems: tuple[dict, ...]
+
+
+def skills_root() -> Path:
+    """上传技能的根目录。**延迟解析**（`settings.project_root` 是运行期属性）。"""
+    from ...config import settings
+    return settings.project_root.joinpath(*_ROOT_PARTS)
+
+
+# ═══════════════════════════════════════════════════════════
+#  读取
+# ═══════════════════════════════════════════════════════════
+
+def _parse_skill_md(text: str, where: str) -> tuple[dict, str]:
+    """`SKILL.md` 文本 → 校验过的字段 + body。抛 `SkillInstallError`。"""
+    try:
+        fields, body = frontmatter.split(text)
+    except frontmatter.FrontmatterError as e:
+        raise SkillInstallError(f"{where} 的 frontmatter 读不出来：{e}") from e
+
+    unknown = sorted(set(fields) - ALLOWED_KEYS)
+    if unknown:
+        raise SkillInstallError(
+            f"{where} 的 frontmatter 里有不认识的键：{'、'.join(unknown)}；"
+            f"允许的只有 {'、'.join(sorted(ALLOWED_KEYS))}")
+    missing = [k for k in REQUIRED_KEYS if k not in fields]
+    if missing:
+        raise SkillInstallError(f"{where} 的 frontmatter 缺键：{'、'.join(missing)}")
+
+    sid = frontmatter.as_scalar(fields["id"])
+    if not _ID_RE.match(sid):
+        raise SkillInstallError(
+            f"{where} 的 id 形状不合法：{sid!r}（要求 {_ID_RE.pattern}）")
+    version = frontmatter.as_scalar(fields["version"])
+    if not _VERSION_RE.match(version):
+        raise SkillInstallError(
+            f"{where} 的 version 形状不合法：{version!r}（要求 {_VERSION_RE.pattern}）")
+
+    name = frontmatter.as_scalar(fields["name"])
+    desc = frontmatter.as_scalar(fields["description"])
+    if not name:
+        raise SkillInstallError(f"{where} 的 name 是空的")
+    if len(name) > MAX_NAME_CHARS:
+        raise SkillInstallError(f"{where} 的 name 超过 {MAX_NAME_CHARS} 字符")
+    if len(desc) > MAX_DESCRIPTION_CHARS:
+        # 🔴 这条是**成本闸门**，不只是格式检查：名片是**常驻** system 的那一行。
+        raise SkillInstallError(
+            f"{where} 的 description 超过 {MAX_DESCRIPTION_CHARS} 字符"
+            f"（它是常驻系统提示词的名片，不是正文）")
+    if len(body) > MAX_BODY_CHARS:
+        raise SkillInstallError(
+            f"{where} 的正文超过 {MAX_BODY_CHARS} 字符"
+            f"（正文会按需喂进模型上下文，⛔ 不是没有界）")
+
+    # 🔴 **`drive_mode` 缺键 = `prompt`**（设计稿 §8.1 拍板 5），
+    # ⛔ 不是"靠 body 里有没有某个标题推断"—— 那不可判定，且同一份 md 换个标题
+    # 就换模式，而没有任何红灯。
+    mode = frontmatter.as_scalar(fields["drive_mode"]) if "drive_mode" in fields else DRIVE_PROMPT
+    if mode != DRIVE_PROMPT:
+        # 拍板 6：第一版只支持 prompt。`staged` 要结构化 steps + 窄取值域谓词，
+        # 塞进 markdown 等于给 frontmatter 设计一套结构化语法 —— 那是**另一个设计稿**。
+        raise SkillInstallError(
+            f"{where} 的 drive_mode 是 {mode!r}；上传的技能第一版**只支持** "
+            f"{DRIVE_PROMPT!r}（⛔ 不是「暂时不支持」，是本轮明确不做）")
+
+    mods: tuple[str, ...] = ()
+    if "requires_modules" in fields:
+        mods = tuple(frontmatter.as_list(fields["requires_modules"]))
+        unknown_mods = [m for m in mods if m not in RECORD_TYPES]
+        if unknown_mods:
+            # 取值域与 `prompt._validate_registry` / `staged._validate_registry`
+            # **同一份**（`cost.store.RECORD_TYPES`）。⛔ 别在这里另立一份名单。
+            raise SkillInstallError(
+                f"{where} 的 requires_modules 含未知模块 {unknown_mods}；"
+                f"合法取值：{sorted(RECORD_TYPES)}")
+
+    return {
+        "id": sid, "name": name, "description": desc, "version": version,
+        "drive_mode": mode, "requires_modules": tuple(mods),
+    }, body
+
+
+def _read_dir(d: Path) -> UploadedSkill:
+    """读一个**已经落在盘上**的技能目录。抛 `SkillInstallError`。"""
+    md = d / zipguard.SKILL_FILE
+    if not md.is_file():
+        raise SkillInstallError(f"{d.name}/ 里没有 {zipguard.SKILL_FILE}")
+    text = md.read_text(encoding="utf-8", errors="strict")
+    fields, body = _parse_skill_md(text, f"技能 {d.name!r}")
+
+    # 🔴 frontmatter 的 id 与**目录名**必须一致。不一致的来源只有两种：
+    # 手工改盘、或某次安装写坏了。两种都该**当场响**，⛔ 不能"以某一个为准"——
+    # 那会让 `get(sid)` 与界面上列出的 id 指向不同的东西。
+    if fields["id"] != d.name:
+        raise SkillInstallError(
+            f"目录名 {d.name!r} 与 SKILL.md 里的 id {fields['id']!r} 不一致")
+
+    files = tuple(sorted(
+        str(p.relative_to(d)).replace("\\", "/")
+        for p in d.rglob("*")
+        if p.is_file() and p.name != zipguard.SKILL_FILE
+    ))
+    return UploadedSkill(
+        id=fields["id"], name=fields["name"], description=fields["description"],
+        version=fields["version"], drive_mode=fields["drive_mode"],
+        body=body, files=files, requires_modules=fields["requires_modules"], root=d,
+    )
+
+
+#: 上次扫描的「指纹 → 结果」。见 `scan()` 的 docstring（为什么必须有它）。
+_scan_cache: tuple[tuple, ScanResult] | None = None
+
+
+def _fingerprint(root: Path) -> tuple:
+    """根下**每个条目**的 `(相对路径, mtime_ns)`。
+
+    🔴 **为什么是"递归取名字 + 时间"，⛔ 不是"只看根目录 / 一级子目录的 mtime"**：
+    改一个**已经存在**的 `SKILL.md`（手工编辑、或 restore 覆盖回来）**不会**动
+    它所在目录的 mtime ⇒ 只看目录时间的缓存会**永远读到旧正文**，而它的表现
+    与"缓存生效"长得一模一样（本仓对 mtime 那类坑的记账：**判据错了不会报错，
+    只会给一个稳定的错答案**）。
+
+    ⚠️ 这一趟"递归 stat"比它缓存的那次扫描**便宜得多**（那次要逐个 `open` +
+    解析 frontmatter + `rglob` 收附件）⇒ 这是净赚，⛔ 不是拿正确性换速度。
+    规模有界：`MAX_SKILLS` × `MAX_ENTRIES` 是它最坏情况的天花板。
+    """
+    out: list[tuple[str, int]] = []
+    try:
+        paths = sorted(root.rglob("*"))
+    except OSError:
+        return ()
+    for p in paths:
+        try:
+            out.append((str(p.relative_to(root)), p.stat().st_mtime_ns))
+        except OSError:
+            continue
+    return tuple(out)
+
+
+def scan() -> ScanResult:
+    """扫盘（**带指纹缓存**）。**根目录不存在 ⇒ 空结果**（⛔ 不是错误：没装过技能是正常态）。
+
+    ⚠️ 单个目录坏掉**只跳过它、记进 `problems`**，⛔ 不整体抛 ——
+    一个手工塞进去的坏目录不该让整个 agent 起不来（同 `_tools_off` 的 fail-open
+    口径）。但**必须让它可见**：静默跳过 = 「传过了但列表里没有」没有任何解释。
+
+    ## 🔴 缓存是本批（S5′b）的**前置条件**，不是优化
+
+    `registry.all_skills()` 起（本批）就在**每条请求**上跑，而 `scan()` 原本是
+    真 IO（`rglob` + 逐文件 `open`）⇒ 上了热路径就是"每问一次话把技能目录读一遍"。
+
+    ⚠️ **判据是内容指纹，不是 TTL**：TTL 的失效形态是"刚上传的那条在几秒内
+    看不见"（用户以为没传上，再传一次），而指纹那版**没有这个窗口** ——
+    install / uninstall / 手工改盘都会让指纹当场变。
+    ⛔ **别顺手加"写的时候清一下缓存"**：那会造出第二条失效路径（写面在
+    `install` / `uninstall` 里，而盘**还可以被 restore 从外面换掉**），
+    而指纹已经把三种来源全盖住了。
+    """
+    global _scan_cache
+    root = skills_root()
+    if not root.is_dir():
+        # ⚠️ 顺手把缓存清掉：根被删了（restore 清空 / 手工删）之后还留着旧结果的话，
+        # 下一次建根之前那段窗口会读到一份**盘上已经不存在**的名册。
+        _scan_cache = None
+        return ScanResult(skills={}, problems=())
+    fp = _fingerprint(root)
+    if _scan_cache is not None and _scan_cache[0] == fp:
+        return _scan_cache[1]
+    res = _scan_uncached(root)
+    _scan_cache = (fp, res)
+    return res
+
+
+def _platform_ids() -> frozenset[str]:
+    """内置两张表（「方案」「流程」）的 id。
+
+    ⚠️ **惰性 import**：`registry.py` 装配时会反过来调本模块。
+    """
+    from .prompt import SCENARIOS
+    from .staged import FLOWS
+    return frozenset(SCENARIOS) | frozenset(FLOWS)
+
+
+def _scan_uncached(root: Path) -> ScanResult:
+    """真正扫一遍。⛔ 只有 `scan()` 调它（外面那层负责缓存与失效）。"""
+    skills: dict[str, UploadedSkill] = {}
+    problems: list[dict] = []
+    platform = _platform_ids()
+    for d in sorted(root.iterdir()):
+        if d.name.startswith(_TMP_PREFIX) or not d.is_dir():
+            continue
+        try:
+            skill = _read_dir(d)
+        except (SkillInstallError, UnicodeDecodeError, OSError) as e:
+            logger.warning("上传技能目录 %s 读不出来：%s", d.name, e)
+            problems.append({"dir": d.name, "reason": str(e)})
+            continue
+        if skill.id in skills:
+            problems.append({
+                "dir": d.name,
+                "reason": f"与 {skills[skill.id].root.name!r} 的 id 重复（{skill.id}）",
+            })
+            continue
+        # 🔴 **与内置技能撞名 ⇒ 内置赢，这条记进 `problems`**（S5′b）。
+        # ⛔ **不是**让它进名册（`{**SCENARIOS, **ups}` 里后者赢 ⇒ 一条内置技能
+        # 会从平台上**静默消失**），也⛔ **不是**整体抛异常（那会让这一屏 500、
+        # 左栏整块空白 —— 而为了一条**手工丢进来的**目录把整个工作台打死，
+        # 与后果不成比例）。⇒ 选"内置赢 + 如实记账"：用户看得见，功能不残。
+        # ⚠️ 正常路径上到不了这里：`install()` 在**写面**就 400 挡住了。
+        # 走到这里的只有绕过写面的那些（手工建目录 / restore 覆盖回来）。
+        if skill.id in platform:
+            logger.warning("上传技能目录 %s 与内置技能 %s 撞名，已忽略该目录", d.name, skill.id)
+            problems.append({
+                "dir": d.name,
+                "reason": f"与**内置技能** {skill.id!r} 撞名 —— 已忽略这条目录，"
+                          "内置那份生效（上传⛔ 不许覆盖内置）。换一个 id 再传。",
+            })
+            continue
+        skills[skill.id] = skill
+    return ScanResult(skills=skills, problems=tuple(problems))
+
+
+def get(skill_id: str) -> UploadedSkill | None:
+    """按 id 取一条。找不到回 `None`（与 `registry.get_skill` 同一套口径）。"""
+    if not isinstance(skill_id, str) or not skill_id:
+        return None
+    return scan().skills.get(skill_id)
+
+
+# ═══════════════════════════════════════════════════════════
+#  L3：读附件（S6′）
+# ═══════════════════════════════════════════════════════════
+
+#: 🔴 单个附件**喂进模型上下文**的上限（字符）。与 `MAX_BODY_CHARS` 同量级，
+#: 理由也同一条：它读出来是给模型看的。⚠️ 单文件**字节**上限另有其人
+#: （`zipguard.MAX_ENTRY_BYTES`，在安装时就卡住了）—— 两个都要，别合并：
+#: 一个是"盘上允许多大"，一个是"上下文里允许多长"。
+MAX_FILE_CHARS = 20000
+
+
+class SkillFileError(ValueError):
+    """读附件失败。
+
+    🔴 `kind` 是给调用方**分档**用的，⛔ 别去正则匹配 `message`：改一个字
+    就会让某个档**静默换档**，而调用方那边是"把故障说成没有"这类后果。
+    取值：`"no_skill"`（盘上没有这条 / 它没有落盘目录）· `"bad_path"`（参数形状不对，
+    含绝对路径与 `..`）· `"not_listed"`（白名单里没有这个文件）· `"escape"`
+    （解析之后落在技能目录之外）· `"missing"`（白名单里有、盘上却没了）·
+    `"not_text"`（不是 UTF-8 文本）· `"too_big"`（超过单文件字节上限）。
+    """
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+@dataclass(frozen=True)
+class Attachment:
+    """一次附件读取的结果。
+
+    `truncated` 必须**显式**回给调用方：静默截断与"这个文件本来就只到这里"
+    在模型看来一模一样，而它接下来要说的话完全不同（一个该说"我只看到前半段"）。
+    """
+    rel_path: str
+    text: str
+    truncated: bool
+    total_chars: int
+
+
+def _check_rel_path(rel_path: object) -> str:
+    """附件的相对路径形状检查。⛔ 这一步**不碰盘**，纯粹按字符串判。"""
+    if not isinstance(rel_path, str) or not rel_path.strip():
+        raise SkillFileError("bad_path", "没有给出文件路径（path）")
+    p = rel_path.strip()
+    if "\x00" in p or "\\" in p:
+        raise SkillFileError("bad_path", f"文件路径里有非法字符：{p!r}")
+    parts = p.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        # 🔴 **这一条同时管住绝对路径**：`"/etc/passwd".split("/")` 的第一段是空串
+        # ⇒ 它在这里就被拒了。⛔ 别再写一条 `p.startswith("/")`：那条**永远走不到**
+        # （实测：把它改成 `if False:` 一条用例都不红），而"看着像防线、其实是死代码"
+        # 正是本仓最忌的形状 —— 它会让后来的人以为这里有第二道闸。
+        # ⚠️ 真正必须守住的是**不依赖拼接语义**：`pathlib` 里 `root / "/etc/passwd"`
+        # 会**丢掉整个 root** ⇒ 任何"先拼上再 resolve 看看去哪"的写法都不可靠。
+        raise SkillFileError(
+            "bad_path", f"文件路径必须是**包内相对路径**（⛔ 不能是绝对路径、不能有 `..`）：{p!r}")
+    return p
+
+
+def read_attachment(skill_id: str, rel_path: object) -> Attachment:
+    """按**白名单**读一条已落盘技能的附件（L3）。抛 `SkillFileError`。
+
+    🔴 **白名单 = `spec.files`**（`_read_dir` 用 `rglob` 扫出来的真实相对路径）。
+    先查名册再碰盘 ⇒ `../../etc/passwd` 连"拼路径"那一步都走不到 ——
+    这是 zip-slip（设计稿 §4 R-2）的正解：**不是**把危险形状滤掉，
+    而是"只有清单上有的名字才存在"。
+
+    🔴 **但清单本身不可全信，所以还有第二道**：`rglob` + `is_file()` **跟着符号链接走**，
+    于是"盘上被人手工放了一个指向 `/etc/passwd` 的软链"会让那个名字**合法地**
+    出现在 `files` 里（zip 安装侧挡得住软链条目，挡不住事后动盘）。⇒ `resolve()`
+    之后必须仍在技能目录内。两道判据**形状不同**（一个查名字、一个查落点），
+    ⛔ 别因为"第一道已经够了"删掉第二道。
+    """
+    spec = get(skill_id)
+    if spec is None or not spec.root:
+        raise SkillFileError("no_skill", f"平台上没有 id 为 {skill_id!r} 的上传技能")
+    rel = _check_rel_path(rel_path)
+    if rel not in spec.files:
+        raise SkillFileError("not_listed", f"{skill_id} 的包里没有 {rel}")
+
+    root = spec.root.resolve()
+    target = (spec.root / rel).resolve()
+    if not target.is_relative_to(root):
+        raise SkillFileError(
+            "escape", f"{rel} 解析之后落在技能目录之外（拒绝读取）")
+    if not target.is_file():
+        # 白名单里有、盘上没了：`scan()` 的缓存过期，或有人手工删了文件。
+        raise SkillFileError("missing", f"{rel} 此刻不在盘上")
+
+    size = target.stat().st_size
+    if size > zipguard.MAX_ENTRY_BYTES:
+        raise SkillFileError(
+            "too_big", f"{rel} 有 {size} 字节，超过单文件上限 {zipguard.MAX_ENTRY_BYTES}")
+    data = target.read_bytes()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        # ⚠️ 不是"读失败"而是"它不是文本"。混成一档的表现是模型以为文件不存在。
+        raise SkillFileError("not_text", f"{rel} 不是 UTF-8 文本（{e.reason}）") from e
+
+    total = len(text)
+    if total > MAX_FILE_CHARS:
+        text = text[:MAX_FILE_CHARS]
+    return Attachment(rel_path=rel, text=text, truncated=total > MAX_FILE_CHARS,
+                      total_chars=total)
+
+
+# ═══════════════════════════════════════════════════════════
+#  装卸
+# ═══════════════════════════════════════════════════════════
+
+def install(content: bytes, *, overwrite: bool = False) -> UploadedSkill:
+    """把一个 zip 装成技能。**全验完才落盘**（两遍法，见 `zipguard` 抬头）。
+
+    🔴 **重传 = 整体替换**，⛔ 不是原地覆盖。原地覆盖会让上一个版本里
+    **已被删掉的附件留在盘上** —— 而 S6′ 的读附件是**按目录扫**的 ⇒
+    模型还能读到那个"已经删了"的文件。那是一条静默的、跨越一次上传残留。
+    """
+    # ── 第一遍：包形状 + 内容形状，一个字节都不写 ──
+    try:
+        entries = zipguard.read_pack(content)
+    except zipguard.SkillPackError as e:
+        raise SkillInstallError(str(e)) from e
+    skill_md = next(e for e in entries if e.name == zipguard.SKILL_FILE)
+    try:
+        text = skill_md.data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise SkillInstallError(f"{zipguard.SKILL_FILE} 不是 UTF-8 文本") from e
+    # body 这里**故意不接**：落盘之后由 `_read_dir` 从盘上读回来 —— 盘是唯一真值，
+    # 这里再留一份内存副本只会多一个可能与盘不一致的东西。
+    fields, _ = _parse_skill_md(text, zipguard.SKILL_FILE)
+    sid = fields["id"]
+
+    # 🔴 **与 `platform` 注册表撞 id 必须在这里挡住。**
+    # 撞 id 一旦发生，合并后 `{**platform, **uploaded}` 会让**后写的那张表静默赢**
+    # —— 而 `registry._assert_disjoint()` 只查「方案∩流程」那一对，看不见这一对。
+    # ⇒ 闸门放在**写面**（这里），而不是等合并时靠顺序决定谁赢。
+    #
+    # 🔴🔴 **判据必须是"内置那两张表"，⛔ 不是 `registry.get_skill()`**：S5′b 起
+    # 后者也查上传那批（合并名册）⇒ 拿它当判据时，**重传一条已装的技能**会撞上
+    # 这一句、报成"与平台内置的技能重名"，而下面那句真正的「已经装过（要替换请
+    # 勾覆盖）」**永远到不了** —— 用户看到的是"换个 id"，方向完全错。
+    # （实测：`tests/test_agent_skill_upload.py` 的两条重传用例当场变红。）
+    # ⚠️ 复用 `_platform_ids()` 而不是再 `import SCENARIOS/FLOWS` 一次：
+    # 扫盘那边的撞名裁决用的是**同一个函数** ⇒ 写面与读面的口径不可能漂。
+    if sid in _platform_ids():
+        raise SkillInstallError(
+            f"id {sid!r} 与平台内置的技能重名 —— ⛔ 不许覆盖内置技能。"
+            "换一个 id（上传与内置是**两个来源**，撞名会让其中一个静默消失）")
+
+    root = skills_root()
+    dest = root / sid
+    if dest.exists() and not overwrite:
+        raise SkillInstallError(
+            f"技能 {sid!r} 已经装过（v{_read_dir(dest).version}）；"
+            "要替换请显式勾选「覆盖」")
+    if not dest.exists():
+        existing = scan().skills
+        if len(existing) >= MAX_SKILLS:
+            raise SkillInstallError(
+                f"平台上的上传技能已达上限 {MAX_SKILLS} 条，先卸掉几条再传")
+
+    # ── 第二遍：写到**临时目录**、再原子改名 ──
+    root.mkdir(parents=True, exist_ok=True)
+    tmp = root / f"{_TMP_PREFIX}installing-{sid}"
+    old = root / f"{_TMP_PREFIX}replacing-{sid}"
+    for p in (tmp, old):
+        if p.exists():
+            shutil.rmtree(p)
+    try:
+        zipguard.extract(entries, tmp)
+        if dest.exists():
+            dest.rename(old)      # 先挪走：改名是原子的，中间没有"什么都没有"的窗口
+        tmp.rename(dest)
+    except Exception:
+        # 🔴 失败要么留下**原样**、要么什么都不留 —— 用户拿到的错误必须与盘上一致
+        # （同 `admin/routes.py::restore_data` 那条"报错了应该什么都没变"）。
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+        if old.exists() and not dest.exists():
+            old.rename(dest)
+        raise
+    if old.exists():
+        shutil.rmtree(old, ignore_errors=True)
+    return _read_dir(dest)
+
+
+def uninstall(skill_id: str) -> bool:
+    """卸掉一条。回"本来在不在"。
+
+    ⚠️ **不检查引用面**：一个空间勾了它、而它被卸掉 ⇒ 那个 id 变成
+    `unknown_ids`（`catalog.py` 为这件事专门存在）—— 界面会如实列出
+    "勾了但平台没有这条"，用户能清掉它。⛔ 别在这里加"有人勾着就不让删"：
+    那会让"删不掉一条错的技能"成为常态。
+    """
+    if not isinstance(skill_id, str) or not skill_id:
+        return False
+    # 🔴 名字里的 `/` 会让 `root / skill_id` 跑到根目录**外面**去（删别人）。
+    # 这条不是格式洁癖，是删文件那条路径上的**唯一**闸门。
+    if not _ID_RE.match(skill_id):
+        return False
+    dest = skills_root() / skill_id
+    if not dest.is_dir():
+        return False
+    shutil.rmtree(dest)
+    return True

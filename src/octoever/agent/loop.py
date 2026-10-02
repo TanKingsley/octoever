@@ -70,16 +70,16 @@ from .events import (STAGE_LLM_DELTA, STAGE_ROUND_END,
 # ⛔ 循环不认识任何具体流程，这是"加一条流程不改 `loop.py`"的字面兑现。
 # ⚠️ 本层与**已撤下**的批 7 运行期钩子**不是**同一件东西：它**不拦截、不改写**任何调用，
 # 只在轮与轮之间往 `messages[0]` **追加一句话**（与 `_note_gone_tools` 逐字同构）。
-from .flows import advance as _flow_advance
-from .flows import mount_block as _flow_mount_block
-from .flows import mounted as _flow_mounted
-from .flows import notice_block as _flow_notice_block
-from .flows import step_block as _flow_step_block
+from .skills.staged import advance as _flow_advance
+from .skills.staged import mount_block as _flow_mount_block
+from .skills.staged import mounted as _flow_mounted
+from .skills.staged import notice_block as _flow_notice_block
+from .skills.staged import step_block as _flow_step_block
 # ⚠️ 用**模块**取 `now()` 而不是 `from .task_store import now`：那个名字太通用，
 # 在 `run_agent` 里出现一次就会被误读成某个局部变量。
 from . import task_store
 from .registry import ToolCtx, ToolSpec
-from .scenarios import mounted_ids, mount_block
+from .skills.prompt import mounted_ids, mount_block
 from .task_store import DECISION_APPROVED, DECISION_REJECTED
 from .tools import (TOOL_REGISTRY, TOOL_TIMEOUT_SETTING, WRITE_OPS, build_tools,
                     empty_toolset_reason)
@@ -556,7 +556,7 @@ def _scenario_mount(tenant_id: str, tool_names: list[str]) -> tuple[str, list[st
     读不到方案**不该**让整轮问答起不来 —— 与 `_effective_budget` 同一条纪律。
     🔴 但方向与它**相反**：那边读不到是**回落平台默认**（照跑），
     这边读不到是**不注入**（退回今天的样子）。理由：注入的是**指令文本**，
-    猜错方向 = 给模型一套没人批准的规矩。见 `agent/scenarios.py` 第 3 条不变式。
+    猜错方向 = 给模型一套没人批准的规矩。见 `agent/skills/prompt.py` 第 3 条不变式。
     """
     try:
         from ..utils.agent_config_store import get_agent_config_store
@@ -608,6 +608,46 @@ def _flow_mount(tenant_id: str, tool_names: list[str]):
         return _flow_mount_block(block, tool_names, mods), _flow_mounted(block, tool_names, mods)
     except Exception:
         logger.warning("拼「流程」段落失败，按一条都没启用处理", exc_info=True)
+        return "", None
+
+
+def _skill_card_mount(tenant_id: str) -> tuple[str, list[str] | None]:
+    """拼「本空间启用的技能」**名片**那一段 + 交出**本次真正挂上了哪几条**（S5′b）。
+
+    返回值 `(要追加进 system 的文本, 挂上的 id 列表 | None)`，**与 `_scenario_mount`
+    逐字同款**（含三态、含 fail-open 方向、含"同源"那一条）：
+    文本由 `card.mount_block` 生成、id 由 `card.mounted_ids` 取出，两者**共用同一个
+    `card._resolve`** ⇒ "名片里写了 A 却没记 A"在结构上不可能发生。
+
+    🔴 **这里挂的是名片，⛔ 不是正文**：上传技能的正文由模型调 `load_skill(id)`
+    按需取（`agent/tools.py`）。理由写在 `card.py` 抬头 —— 一句话是
+    "上传没有发版那道摩擦，整段注入等于让一次上传改变每轮上下文"。
+
+    ⚠️ **与 `_scenario_mount` 是两个函数、不是参数化的一个**：两条路的注册表
+    根本不同（代码常量 vs 磁盘），键也不同（`scenario_ids` vs `uploaded_skill_ids`）。
+    合成一个"按 source 分支"的函数，会让"上传那条走错分支"变成一次静默的
+    **整段正文注入**（正是本批要挡的那件事）—— 而两条路各自独立时，
+    错分支在结构上不存在。
+
+    ⚠️ **恢复路径不经过这里**：挂载点只在 `run_agent` 的非恢复分支里，
+    恢复时 `messages` 整份来自快照，归因列也逐字接过快照那一份（见那两处注释）。
+    """
+    try:
+        from ..utils.agent_config_store import get_agent_config_store
+        from ..utils.tenant_features import get_features
+        from .skills import card
+        from .skills.uploaded import scan
+
+        block = get_agent_config_store().uploaded_block(tenant_id)
+        skills = scan().skills
+        mods = [k for k, on in get_features(tenant_id).items() if on]
+        # 🔴 下面两句读的是**同一份** `block` / `skills` / `mods`（理由同 `_scenario_mount`）
+        return (card.mount_block(block, skills, mods),
+                card.mounted_ids(block, skills, mods))
+    except Exception:
+        # ⚠️ 与 `_scenario_mount` 逐字同一条 fail-open：读不到 ⇒ **不注入**，
+        # 但第二个返回值是 `None`（**未知**，⛔ 不是 `[]`）。
+        logger.warning("拼「技能」名片段落失败，按一条都没启用处理", exc_info=True)
         return "", None
 
 
@@ -1965,10 +2005,24 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 🔴 与「方案」不同：流程是**互斥单选**（`agent_config["flow_id"]` 是单个字符串），
         # 而且它**会随轮次往前走** —— 见下面 `flow` 运行态的初始化与 `_drive_flow`。
         flow_text, flow_spec = _flow_mount(ctx.tenant_id, tool_names)
+        # 🆕 S5′b：上传技能的 **L1 名片**（只有 name + description + id，⛔ 不注入正文）。
+        # 🔴 位置在流程**之后**、行为指示**之前**：它与「方案」是同一类东西
+        # （"这个空间让我照着做点什么"），所以紧挨着方案那批读起来才顺；
+        # 而它比方案**更弱**（正文要自己按需取）⇒ 排在方案之后。
+        skill_card_text, skill_card_ids = _skill_card_mount(ctx.tenant_id)
+        # 🔴 归因列**合并两段**（方案 + 上传名片），三态取"与"：
+        # 任一边是 `None`（那次读配置炸了）⇒ 整列 `None`（未知）。
+        # ⛔ 别把"不知道"与"知道、另一批是空的"压成一档 —— 那正是下面这段
+        # 三态的**全部**意义（一次读配置失败会被记成"这一轮没装技能"）。
+        if scenario_ids is None or skill_card_ids is None:
+            scenario_ids = None
+        else:
+            scenario_ids = list(dict.fromkeys(scenario_ids + skill_card_ids))
         messages = [SystemMessage(content=(_agent_sys_prompt(ctx.tenant_id)
                                            + _tool_catalog(specs)
                                            + scenario_text
                                            + flow_text
+                                           + skill_card_text
                                            + _ROUND_NARRATION))]
         # 🆕 流程运行态：`mount_block` **已经注入了第 0 步**（它就在 `flow_text` 里）
         # ⇒ `injected` 的初值是 `[0]` 而不是 `[]`，否则第一次 `_drive_flow` 会把
