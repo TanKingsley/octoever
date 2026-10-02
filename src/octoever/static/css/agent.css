@@ -1991,6 +1991,58 @@ body.col-resizing iframe{pointer-events:none}
 .tasks-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px}
 .tk-bar{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-bottom:12px}
 
+/* ════ 「统计」屏（2026-10-02 · 平台化路线图批 4）════
+   形状照 `.tasks-view`：**整屏自己滚**（`flex:1;min-height:0;overflow-y:auto`）
+   —— 与「任务」屏同一条：页面壳不滚，🚫 别改成外层滚。 */
+.stats-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
+.stats-view h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
+.stats-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.75;margin-bottom:14px}
+.stv-dim{color:var(--c-text-muted)}
+/* 🔴 「全平台口径」那条：**醒目**是功能，不是装饰 —— 它防的是把这屏的数字
+   当成"我这个空间的用量"（端点刻意不取调用者自己的租户）。 */
+.stv-scope{display:flex;gap:var(--space-2);align-items:flex-start;font-size:12px;line-height:1.75;
+  padding:10px 14px;margin-bottom:14px;border-radius:var(--radius-sm);
+  background:var(--c-accent-light);border:1px solid color-mix(in srgb,var(--c-accent) 28%,transparent);
+  color:var(--c-text-secondary)}
+.stv-scope .stv-scope-ico{width:15px;height:15px;flex-shrink:0;margin-top:2px;color:var(--c-accent)}
+.stv-bar{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-bottom:14px}
+.stv-lab{font-size:12px;color:var(--c-text-muted)}
+.stv-sel{font-size:12px;padding:5px 8px;border-radius:var(--radius-sm);
+  border:1px solid var(--c-border);background:var(--c-surface);color:var(--c-text)}
+/* 四格 KPI。窄屏折成两列**只靠 `auto-fit`**，⛔ 不写 `grid-template-columns` 的单列覆盖
+   （本仓吃过"窄屏那份漏改 ⇒ 只在 ≤1080px 掉进隐式新行"的亏）。 */
+.stv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:20px}
+.stv-card{padding:12px 14px;border-radius:var(--radius-sm);border:1px solid var(--c-border);background:var(--c-surface-alt)}
+.stv-k{font-size:11px;color:var(--c-text-muted);margin-bottom:6px}
+.stv-v{font-size:22px;font-weight:700;letter-spacing:-.5px;font-variant-numeric:tabular-nums;color:var(--c-text)}
+.stv-v.warn{color:var(--c-danger-text)}
+.stv-u{font-size:13px;font-weight:500;color:var(--c-text-muted)}
+.stv-sub{font-size:11px;color:var(--c-text-muted);margin-top:4px}
+.stv-h{font-size:13px;font-weight:600;color:var(--c-text-secondary);margin:18px 0 4px}
+.stv-note{font-size:11px;line-height:1.75;color:var(--c-text-muted);margin-bottom:8px}
+/* 计数行：三列（名 / 主值 / 副值）。`min-width:0` 让长空间名截断而不是撑破列。 */
+.stv-rows{border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow:hidden;background:var(--c-surface)}
+.stv-row{display:grid;grid-template-columns:1fr 90px 90px;gap:var(--space-3);align-items:baseline;
+  padding:7px 12px;font-size:12px;border-top:1px solid var(--c-border)}
+.stv-row:first-child{border-top:none}
+.stv-row-head{background:var(--c-surface-alt);color:var(--c-text-muted);font-weight:600}
+.stv-row-k{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--c-text-secondary)}
+.stv-row-v,.stv-row-m{font-variant-numeric:tabular-nums;text-align:right;color:var(--c-text)}
+.stv-row-m{color:var(--c-text-secondary)}
+.stv-row.warn .stv-row-k,.stv-row.warn .stv-row-m,.stv-row.warn .stv-row-v{color:var(--c-danger-text);font-weight:600}
+/* 🔴 零行**压暗而不是隐藏**：分桶表的行数必须恒定（少一行 = 桶被删了，
+   而那正是"分桶表没跟上"的第一个信号），所以用颜色表达"这桶是空的"。 */
+.stv-row.zero .stv-row-v{color:var(--c-text-muted);font-weight:400}
+.stv-gap{font-size:11px;font-weight:400;color:var(--c-text-muted);margin-left:6px}
+.stv-raw{margin-top:10px;border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow:hidden;background:var(--c-surface)}
+.stv-raw-t{padding:7px 12px;font-size:11px;font-weight:600;color:var(--c-text-muted);background:var(--c-surface-alt)}
+.stv-raw-row{display:flex;gap:var(--space-3);padding:7px 12px;font-size:12px;border-top:1px solid var(--c-border)}
+.stv-raw-c{flex-shrink:0;min-width:36px;text-align:right;font-weight:600;font-variant-numeric:tabular-nums;color:var(--c-danger-text)}
+.stv-raw-x{min-width:0;color:var(--c-text-secondary);word-break:break-word}
+.stv-more{margin-top:18px;font-size:12px;color:var(--c-text-muted)}
+.stv-more summary{cursor:pointer;font-size:12px;color:var(--c-text-secondary);margin-bottom:8px}
+.stv-more p{font-size:11px;line-height:1.75;margin-bottom:8px}
+
 /* ════ 两击删除确认（v0.38.3）：首击红实底 + 「确认删除」，二击才真删；无弹窗 / 无 toast ════
    与采集 `frontend-crawl/src/crawl.css`、提取 `frontend-extraction/src/App.vue` 的
    `.arm-on/.arm-txt` **同族同义**（本文件只被 `frontend-agent/index.html` 加载，加在这儿安全）；

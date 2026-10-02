@@ -671,6 +671,21 @@ export const useAppStore = defineStore('app', () => {
     return d.tasks || []
   }
 
+  /** 🆕 平台级执行统计（`GET /api/v1/admin/agent/stats`，**仅超管**）。
+   *
+   *  🔴 **不传 `tenant_id`**：留空 = 全平台。这是**有意**的 —— 端点的 docstring 写明
+   *  它"不取调用者自己的租户"，因为超管看的是"全平台到底有多严重"；一旦这里顺手
+   *  填上当前空间，那个数字会**静默**变成"我一个人的用量"，而界面上没有任何痕迹。
+   *  ⚠️ 回看窗口也不在这里定：`days` 由调用方给（本屏有下拉框，界面显示哪个就该传哪个）。
+   *
+   *  🔴 **不过 `_silent`**：这个端点是同步 `def` 在服务端做 Python 侧聚合，
+   *  数据一多就是几百毫秒到数秒的**阻塞**（见 `admin/agent_routes.py` 抬头）。
+   *  顶栏那条进度条正是"它在算，别急着点第二次"的唯一反馈。 */
+  async function agentStats(d) {
+    const r = await api('/api/v1/admin/agent/stats' + (d ? '?days=' + encodeURIComponent(d) : ''))
+    return await r.json()
+  }
+
   /** 单条任务（含待决的人工确认）。`grant_id` 已由服务端剥掉 —— 前端永远不需要它。 */
   async function getTask(id) {
     const r = await api('/api/v1/agent/tasks/' + encodeURIComponent(id), { _silent: true })
@@ -844,6 +859,7 @@ export const useAppStore = defineStore('app', () => {
            canConfigureExternal, role, level, cfgSave,
            conversationId, loadConversation, newConversation,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
+           agentStats,
            decideTask, pollTask,
            forceLogin, t, api, bootstrap, loadTools }
 })

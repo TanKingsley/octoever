@@ -56,6 +56,7 @@
       <TasksView v-if="app.activeTab === 'tasks'" />
       <ToolsView v-if="app.activeTab === 'tools'" />
       <ExtView v-if="app.activeTab === 'ext'" />
+      <AgentStatsView v-if="app.activeTab === 'stats'" />
 
       <!-- 「对话」屏 = Header + 三栏（Agent 配置 │ 对话调试 │ Trace 观测）。
            见 `docs/agent-workbench-design.md` §3（三栏骨架）、§5（Header）。
@@ -143,6 +144,7 @@ import ChatView from './views/ChatView.vue'
 import TasksView from './views/TasksView.vue'
 import ToolsView from './views/ToolsView.vue'
 import ExtView from './views/ExtView.vue'
+import AgentStatsView from './views/AgentStatsView.vue'
 import AgentConfigPanel from './components/AgentConfigPanel.vue'
 import { useColumnResize } from './lib/useColumnResize.js'
 
@@ -198,6 +200,15 @@ const tabs = computed(() => {
   }
   if (app.canConfigureExternal) {
     out.push({ key: 'ext', label: '外部工具', icon: Icons.nodes, sep: out.length > 0 })
+    /* 🆕 平台化路线图批 4：「统计」= 全平台执行统计（`GET /admin/agent/stats`）。
+       🔴 它挂 `canConfigureExternal`（= 超管）**不是**新造一道门：那个端点自己就是
+       `_require_super_admin`，且它算的是**跨所有空间**的数字。挂上模块开关更错 ——
+       它读的是全平台数据，不是"这个空间的运行时数据"（与「任务」那一屏方向相反）。
+       ⚠️ **不叫「驾驶舱」**：那个名字已被门户 `/admin` 的爬虫总览占用
+       （`manual.md`；`TasksView.vue` 里那句"复盘要去门户的驾驶舱"指的就是它），
+       而 `TracePanel.vue` 抬头写明**业务版驾驶舱**是阶段 3 的另一件事。
+       同名的三类东西混在一起，grep 会失去判别力。 */
+    out.push({ key: 'stats', label: '统计', icon: Icons.activity })
   }
   return out
 })
@@ -213,7 +224,7 @@ watch(tabs, (list) => {
 /* 🔴 侧栏**默认就是图标态**（50px），不是 188px（2026-09-24 改，用户提出）。
    它是**唯一**的换屏入口（这个 SPA 没有 vue-router），所以**不能撤**；
    但 50px 的图标态与 188px 的功能完全相同 —— 省下的 138px 正是工作台左栏要的宽度。
-   四个图标形状互不相似（脑 / 清单 / 扳手 / 节点图）+ 各带 `title` 悬停，
+   五个图标形状互不相似（脑 / 清单 / 扳手 / 节点图 / 折线）+ 各带 `title` 悬停，
    撑得住无文字；底部那个折叠按钮随时能把文字展开。
    ⚠️ 代价是**首次进入少一层可发现性**（五个未标注的图标）。
    如果这一点在真实使用中碍事，就把这个初值改回 `false` —— **只需要改这一行**。 */
