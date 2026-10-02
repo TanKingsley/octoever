@@ -50,6 +50,15 @@ _MIGRATION_FILE = ALEMBIC_DIR / "versions" / "f1a2b3c4d5e6_add_agent_turn_rounds
 
 _COL = "rounds"
 
+#: **跨迁移累加器**：本迁移之后，`agent_turns` 上还会被补上的列（按 ensure 列表的顺序）。
+#: 🔴 `ensure_agent_turn_task_columns` 是**一个**函数、一次补齐**所有**还没落地的列 ——
+#: 所以每落一笔新迁移，本文件里那两处"这条腿补了哪些列"的期望都要在这里补一项，
+#: 否则它会红在一个**与本迁移无关**的原因上（`test_alembic_agent_turn_timeout_migration.py`
+#: 里早就写着这条规矩，本文件这次才补上）。
+#: ⚠️ 与「⛔ 别写 `upgrade head`」是同一族纪律的**另一面**：head 会让腿 B 多跑几笔，
+#: 这里是腿 A 永远补到**代码当下**的形状 —— 两边都得把"之后的变化"显式写出来。
+_LATER_COLS: tuple[str, ...] = ("scenario_ids",)
+
 
 def _stamp_at_parent(url: str) -> None:
     """造一个**真的停在 `b8c9d0e1f2a3`** 的库（存量库 = 有前三列、没有 `rounds`）。
@@ -204,9 +213,11 @@ def test_upgrade_skips_when_ensure_already_added_it():
 
         eng = create_engine(url)
         try:
-            # ⚠️ 父版本形状的表上，这条腿**只补得着这一列**（另三列已在）
-            assert ensure_agent_turn_task_columns(eng) == [_COL], (
-                "父版本形状的表上，这条腿应该只补这一列")
+            # ⚠️ 断言的是**列表**（顺序 = `models/utilities.py` 里那条 ensure 列表的顺序）：
+            # 父版本形状的表上，**本迁移这一列**与**它之后的列**都还没落 —— 后者在
+            # `_LATER_COLS` 里显式列着（见那个常量的注释）。
+            assert ensure_agent_turn_task_columns(eng) == [_COL, *_LATER_COLS], (
+                "父版本形状的表上，这条腿应该只补本迁移这一列及其后的列")
             assert ensure_agent_turn_task_columns(eng) == [], "二次调用应返回空（已存在）"
         finally:
             eng.dispose()
@@ -253,8 +264,12 @@ def test_both_legs_produce_the_same_column_set_and_nullability():
         _stamp_at_parent(url_b)
         _upgrade(url_b)
 
-        assert _cols(url_a) == _cols(url_b), (
-            f"两条腿的列不一致：仅 ensure_* 有 {_cols(url_a) - _cols(url_b)}，"
+        # 腿 A 是运行时那条（永远补到**代码当下**），腿 B 钉在本迁移 ⇒ A 必然多出
+        # `_LATER_COLS` 那几列。**整表比**照旧（比只比 `_COL` 强：`agent_turns` 上
+        # 任何**其它**列的 DDL 漂移仍然会在这里红），只是把"之后的变化"减掉。
+        assert _cols(url_a) == _cols(url_b) | set(_LATER_COLS), (
+            f"两条腿的列不一致（差的应当只有 {_LATER_COLS}）："
+            f"仅 ensure_* 有 {_cols(url_a) - _cols(url_b) - set(_LATER_COLS)}，"
             f"仅迁移有 {_cols(url_b) - _cols(url_a)}")
         assert _nullable(url_a) == _nullable(url_b), "两条腿的可空性不一致"
 
