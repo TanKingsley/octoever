@@ -79,9 +79,13 @@ logger = logging.getLogger(__name__)
 #: 🔴 这是**提示词闸**：每一步的指令都追加进 `messages[0]` 且**永不回收** ⇒
 #: 轮数与步数相乘就是"这次请求最终有多长"。与 `MAX_SCENARIO_IDS` 同一条纪律。
 #:
-#: ⚠️ **它与 `agent_max_iters`（默认 8）耦合**：步数**超过**轮数预算 ⇒ 流程永远走不完，
-#: 而它表现为"任务做了一半就没了"，**没有任何红灯**。这里取的是一个**保守值**，
-#: 保证在**任何**允许的 `max_iters` 下都走得完（`_validate_registry` 会再核一遍）。
+#: ⚠️ **它与租户的 `agent_max_iters` 耦合**：步数**超过**轮数预算 ⇒ 流程走不到最后一步，
+#: 表现为"任务做了一半就没了"。
+#: 🔴 这里取 5 是**相对默认预算（15）**留的余量 —— ⛔ **不是**"任何允许的 `max_iters`
+#: 下都走得完"：下限 `MIN_AGENT_ITERS = 1`，租户把预算调到比步数还小是他自己的选择
+#: （那条路上每一步仍照常渲染，只是推不到最后一步）。**别把这句话当成对租户配置的保证。**
+#: 📌 想挡住它，得在装配时拿**租户的** `agent_max_iters` 与 `len(spec.steps)` 比一次 ——
+#: 今天没做（`_resolve` 拿不到租户预算），见设计稿 §11 待办。
 MAX_FLOW_STEPS = 5
 
 #: 单步 `instruction` 的字符上限。超了**直接报错**，⛔ 不截断 ——
@@ -101,6 +105,40 @@ _VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 #: 步骤 id 的形状（与流程 id 同形：窄字符集）。
 _STEP_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 
+#: `on_fail` 的取值域 —— v1 只有两档（`docs/agent-flows-design.md` §6.2）。
+#:
+#: 🔴 **⛔ 没有 `retry`**：重试的**全部难点**在"什么时候该放弃"（熔断），
+#: 那是批 10（工具级重试 + 循环级熔断）的事。在这里先实现一遍 = 批 10 落地时
+#: **两处重试语义打架**，而它们对同一个失败会给出不同的结论。
+ON_FAIL_STOP = "stop"   # 停在这一步，如实告诉用户"这一步没做成"，就此不再往下推
+ON_FAIL_SKIP = "skip"   # 跳过这一步，直接进下一步
+ON_FAIL_VALUES = (ON_FAIL_STOP, ON_FAIL_SKIP)
+
+#: 谓词的取值域 —— **窄到可判定**（设计稿 §6.1）。
+#:
+#: 🔴 **⛔ 不许自然语言条件**（"如果结果看起来不对"）：那是**不可判定**的，
+#: 而它的失效形态是**静默**的 —— 模型自己判断"算不算不对"，于是同一条流程
+#: 在不同任务里走**不同的路**，复盘时看不出是流程设计的问题还是模型的问题。
+PRED_TOOL_OK = "tool_ok"           # 该工具**最近一次**调用成功
+PRED_TOOL_FAILED = "tool_failed"   # 该工具**尝试过**，且最近一次没成功
+PRED_TOOL_CALLED = "tool_called"   # 该工具**尝试过**（不论成败）
+PRED_ALWAYS = "always"             # 恒真（= 无条件跳转）
+PRED_KINDS = (PRED_TOOL_OK, PRED_TOOL_FAILED, PRED_TOOL_CALLED, PRED_ALWAYS)
+
+
+@dataclass(frozen=True)
+class Predicate:
+    """一条分支条件：**命中就跳到 `to` 那一步**。冻结。
+
+    ⚠️ `to` 是**步 id**（不是下标）—— 声明里写下标的话，中间插一步就会
+    把**所有**分支静默指错地方，而那是"流程按另一条路走"，**没有红灯**。
+
+    ⚠️ `kind == always` 时 `tool` 必须为空（声明期校验），表示"跳步"这件事本身。
+    """
+    kind: str
+    to: str
+    tool: str = ""
+
 
 @dataclass(frozen=True)
 class StepSpec:
@@ -118,6 +156,13 @@ class StepSpec:
     tools: tuple[str, ...] = ()
     #: 给**管理员**看的一句话（界面用）。⛔ 不进 system。
     summary: str = ""
+    #: 🆕 8b：本步**做成了**之后去哪儿。有序，**第一条命中者胜**；
+    #: 都不中 ⇒ 顺序下一步（= `step + 1`，也就是 8a 的行为）。
+    next_if: tuple[Predicate, ...] = ()
+    #: 🆕 8b：本步**没做成**之后怎么办（`ON_FAIL_*` 两档）。
+    #: ⚠️ 默认 `stop`（**不是** skip）：失败后"接着往下走"等于把缺了数据的一步
+    #: 当成功继续，而下游步骤会拿着不存在的输入硬做 —— 静默。
+    on_fail: str = ON_FAIL_STOP
 
 
 @dataclass(frozen=True)
@@ -155,11 +200,15 @@ FLOWS: dict[str, FlowSpec] = {
                     id="inspect",
                     summary="先确认表结构，⛔ 不凭列名猜业务含义",
                     tools=("schema_describe",),
+                    # 🔴 这是出厂注册表里**唯一**在走的 `next_if`：拿不到表结构就**别去取数**
+                    # （第 2 步写的 SQL 必然是按列名猜的），直接跳到末步如实作答。
+                    # ⚠️ 目标**只能是已存在的步 id**（没有"结束流程"哨兵）⇒ 跳到末步就等价于收尾。
+                    # ⛔ 别删它留个"只有用例走得到"的分支 —— 那等于发了一版没人走的路。
+                    next_if=(Predicate(PRED_TOOL_FAILED, to="review", tool="schema_describe"),),
                     instruction=(
-                        "【第 1 步 / 共 3 步：看结构】\n"
-                        "这一步**只做一件事**：用 `schema_describe` 确认相关表的列名与含义。"
+                        "看结构：这一步**只做一件事**，用 `schema_describe` 确认相关表的列名与含义。"
                         "⛔ 不要在这一步就写 SQL、也不要用 `sql_query`。"
-                        "表结构确认清楚之后再进入下一步。"
+                        "表结构确认清楚之后，平台会给你下一步的指示。"
                     ),
                 ),
                 StepSpec(
@@ -167,8 +216,7 @@ FLOWS: dict[str, FlowSpec] = {
                     summary="按已确认的列名取数",
                     tools=("sql_query",),
                     instruction=(
-                        "【第 2 步 / 共 3 步：取数】\n"
-                        "上一步已经确认过表结构。现在用 `sql_query` 取数：只写**单条 SELECT**。"
+                        "取数：上一步已经确认过表结构。现在用 `sql_query` 取数：只写**单条 SELECT**。"
                         "列名一律用上一步**实际看到**的那些，⛔ 不要凭印象拼。"
                         "取不到就如实说取不到（表不存在 / 权限不足 / 结果为空）。"
                     ),
@@ -178,12 +226,16 @@ FLOWS: dict[str, FlowSpec] = {
                     summary="把口径写进结论、数字用表格给",
                     tools=(),
                     instruction=(
-                        "【第 3 步 / 共 3 步：复核口径并作答】\n"
-                        "**不要再调用任何工具**。把结论写出来，并且必须带上三件事：\n"
+                        "复核口径并作答：**不要再调用任何工具**。把结论写出来，"
+                        "并且必须带上三件事：\n"
                         "1. 这个数字覆盖的**时间范围**与**过滤条件**；\n"
                         "2. **分母**是什么；\n"
                         "3. 数字用**表格**给，⛔ 不要只写一句话结论。\n"
-                        "如果问题里没给时间范围，明确写出你用了哪个范围，并问用户要不要换。"
+                        "如果问题里没给时间范围，明确写出你用了哪个范围，并问用户要不要换。\n"
+                        "⚠️ 如果你是被**直接送到这一步**的（上一步没做成，取数没跑），"
+                        "那就如实说明是哪一步没做成、因此这次给不出可信的取数结果，"
+                        "并说明可以怎么排查（例如换一个数据源，或补上库名/表名）。"
+                        "⛔ 不要凭列名猜业务含义硬写 SQL，也**不要编一个看起来合理的数字**。"
                     ),
                 ),
             ),
@@ -214,12 +266,42 @@ def _validate_registry() -> None:
                 "（步数超过轮数预算 ⇒ 流程永远走不完，而它表现为「任务做了一半就没了」，"
                 "⛔ 没有任何红灯。别调这个上限来让它过，改短流程）")
         seen: set[str] = set()
-        for st in spec.steps:
+        step_ids = [s.id for s in spec.steps]
+        for i, st in enumerate(spec.steps):
             if not _STEP_ID_RE.match(st.id):
                 raise ValueError(f"流程 {fid} 的步骤 id 不合形状：{st.id!r}")
             if st.id in seen:
                 raise ValueError(f"流程 {fid} 的步骤 id 重复：{st.id!r}")
             seen.add(st.id)
+            # 🆕 8b：失败策略与分支谓词 —— 全是**静态**错，⛔ 别留给运行期
+            # （越界的 `to` 在运行期的表现是"流程卡住不动"，没有任何红灯）。
+            if st.on_fail not in ON_FAIL_VALUES:
+                raise ValueError(
+                    f"流程 {fid} 的步骤 {st.id} 的 on_fail={st.on_fail!r} 不认识，"
+                    f"合法取值只有 {list(ON_FAIL_VALUES)}")
+            for p in st.next_if:
+                if p.kind not in PRED_KINDS:
+                    raise ValueError(
+                        f"流程 {fid} 的步骤 {st.id} 的谓词 kind={p.kind!r} 不认识，"
+                        f"合法取值只有 {list(PRED_KINDS)}（⛔ 自然语言条件不可判定）")
+                if p.kind == PRED_ALWAYS:
+                    if p.tool:
+                        raise ValueError(
+                            f"流程 {fid} 的步骤 {st.id} 的 always 谓词带了工具名 "
+                            f"{p.tool!r}（always 表示无条件跳转，不该引用任何工具）")
+                elif not p.tool.strip():
+                    raise ValueError(
+                        f"流程 {fid} 的步骤 {st.id} 的 {p.kind} 谓词没有工具名")
+                if p.to not in step_ids:
+                    raise ValueError(
+                        f"流程 {fid} 的步骤 {st.id} 的分支指向不存在的步骤 {p.to!r}；"
+                        f"本流程只有 {step_ids}")
+                if step_ids.index(p.to) <= i:
+                    # 🔴 **只能向前**：回跳 = 同一段指令反复注入，而 system **不回滚**
+                    # ⇒ 提示词无界增长 + 流程绕圈，而表现只是"这次答得慢"。
+                    raise ValueError(
+                        f"流程 {fid} 的步骤 {st.id} 的分支回跳到 {p.to!r}；"
+                        "⛔ 只允许向前跳（回跳 = 指令反复注入且 system 不回滚）")
             if not st.instruction.strip():
                 raise ValueError(f"流程 {fid} 的步骤 {st.id} 没有 instruction（空步骤是噪音）")
             if len(st.instruction) > MAX_STEP_CHARS:
@@ -300,9 +382,13 @@ def _step_lines(spec: FlowSpec, idx: int, available: set[str]) -> list[str]:
     🔴 缺工具要**逐条点名**，而不是"少列一个"。少列的话，指令里那句"用 X"仍然在，
     而模型会去调一个**没有绑进本次请求**的名字 —— 它拿到的是一次工具报错，
     然后**换一条路把答案编出来**。先例：`_note_gone_tools`。
+
+    🔴 **步骤编号只由这里给出**，⛔ 别写回 `instruction` 里（那里曾经写着
+    "【第 1 步 / 共 3 步：…】"）：编号一进正文就得**手抄**，加一步 / 改顺序 / 插分支
+    忘了同步，模型看到的就是**自相矛盾的编号**，而**没有任何红灯**。
     """
     st = spec.steps[idx]
-    lines = [st.instruction]
+    lines = [f"【第 {idx + 1} 步 / 共 {len(spec.steps)} 步】", st.instruction]
     if st.tools:
         here = [t for t in st.tools if t in available]
         gone = [t for t in st.tools if t not in available]
@@ -349,35 +435,123 @@ def mount_block(block: dict | None, available_tools, modules_on) -> str:
     spec = mounted(block, available_tools, modules_on)
     if spec is None:
         return ""
-    lines = ["", f"## 本空间启用的流程：{spec.name}（v{spec.version}）",
-             "下面是一条**有序**流程。按步骤走，⛔ 不要跳步；"
-             "平台会在你走完一步之后把下一步的指示给你。", ""]
+    # 🔴 "不一定是紧邻的下一号"这句是**必须的**（8b 起）：流程有分支，
+    # 平台可能在第 1 步之后直接给你第 3 步。⛔ 别写回"⛔ 不要跳步" ——
+    # 那句话和分支**直接矛盾**，模型会以为第 2 步的指示丢了而**自己去补做它**。
+    lines = [
+        "",
+        f"## 本空间启用的流程：{spec.name}（v{spec.version}）",
+        (
+            "下面是一条**有序**流程。平台会在你走完一步之后把下一步的指示给你；"
+            "因为流程里可能有分支，**给你的下一步不一定是紧邻的下一号**，"
+            "以平台给出那一步的编号为准。"
+        ),
+        "",
+    ]
     lines.extend(_step_lines(spec, 0, set(available_tools)))
     lines.append("")
     return "\n".join(lines)
 
 
-def advance(spec: FlowSpec, step: int, attempted_tools) -> int:
-    """**v1 的推进一步规则**：本步声明的工具**被尝试过** ⇒ 前进；否则原地等下一轮。
+def verdict(spec: FlowSpec, step: int, outcomes: dict) -> str:
+    """本步**现在**算什么：`"ok"` / `"failed"` / `"pending"`（还轮不到下结论）。
 
-    🔴 **为什么用"尝试过"而不是"成功了"**：判断"成功"需要一套失败语义
-    （重试 / 熔断 / 什么算失败），那是**批 10** 的事 —— 在这里先实现一遍
-    = 批 10 落地时**两处重试语义打架**，而对同一个失败它们会给出不同结论。
-    v1 的职责只有"把剧本按顺序报给模型"，模型做没做成由它自己在下文里说。
+    🔴 **"失败"的判据是"声明的工具全都试过了、一个都没成"** —— ⛔ 不是"试过一次失败"。
+    后者会在模型**正要改一次 SQL 再试**的时候抢先放弃（同一轮里它只试了第一次），
+    而现象是"流程有时走到第三步、有时走到第二步"，看不出原因。
 
-    ⚠️ **纯指令步**（`tools` 为空）**一轮即过** —— 它没有"等模型动手"这回事。
-    ⚠️ `attempted_tools` 是**本次运行累积**的（不只这一轮）：模型可能跨轮才把
-    某一步的工具调出来，而流程只在它真动过手之后才往下走。
-    ⚠️ 返回值**可能等于 `step`**（原地）—— 调用方必须容忍，并且靠 `max_iters` 兜底。
+    ⚠️ `outcomes` 的键是工具名、值是**最近一次**是否成功（由调用方从 `steps` 里
+    按 `state == done` 过滤后归一 —— 本模块不认 `steps` 的行形状，保持纯函数）。
+    ⚠️ **纯指令步**（`tools` 为空）恒 `"ok"` —— 它没有"等模型动手"这回事。
     """
     if step < 0 or step >= len(spec.steps):
-        return step
+        return "pending"
     st = spec.steps[step]
     if not st.tools:
-        return step + 1
-    if any(t in set(attempted_tools) for t in st.tools):
-        return step + 1
-    return step
+        return "ok"
+    if any(outcomes.get(t) for t in st.tools):
+        return "ok"
+    if all(t in outcomes for t in st.tools):
+        return "failed"
+    return "pending"
+
+
+def _pred_hit(p: Predicate, outcomes: dict) -> bool:
+    """这条谓词命中了吗。取值域**窄到可判定**（见 `PRED_*` 那组常量）。"""
+    if p.kind == PRED_ALWAYS:
+        return True
+    if p.kind == PRED_TOOL_CALLED:
+        return p.tool in outcomes
+    if p.kind == PRED_TOOL_OK:
+        return outcomes.get(p.tool) is True
+    if p.kind == PRED_TOOL_FAILED:
+        return p.tool in outcomes and not outcomes[p.tool]
+    return False   # 不认识的 kind 在声明期就该炸（`_validate_registry`）
+
+
+def advance(spec: FlowSpec, step: int, outcomes: dict) -> tuple[int, str]:
+    """推进一步，返回 `(下一个步骤下标, 终止原因)`。终止原因 ∈ `""` / `"stopped"` / `"skipped"`。
+
+    🔴 **顺序是「先谓词、后成败」**：`next_if` 里**第一条命中**的 `to` 直接胜出，
+    一条都不中才看 `verdict`。⛔ 别倒过来（先判 `verdict`）——那样对"声明了本步工具"
+    的步骤，失败分支（`tool_failed`）**永远不可达**：失败会先被 `on_fail` 吃掉，
+    而声明者看到的现象是"我明明写了失败分支却按 on_fail 停了"，会以为自己写错了目标 id。
+
+    | 本步状态 | 去哪儿 |
+    |---|---|
+    | `next_if` 有命中 | 那条谓词的 `to`（**⛔ 不看成败**，作者写了就生效） |
+    | `pending` | **原地**（`step` 不变）—— 调用方必须容忍，靠 `max_iters` 兜底 |
+    | `ok` | 顺序下一步 |
+    | `failed` | `on_fail`：`stop` ⇒ **`len(spec.steps)`（流程就此结束）**；`skip` ⇒ 下一步 |
+
+    🔴 **返回值里那个"原因"不是装饰**：`stop` 与"正常走完"落到同一个下标（都表示
+    不再往下推），但前者**必须给模型一句话**（"这一步没做成，如实告诉用户"），
+    否则模型不知道自己被放弃了 —— 它会一直重试到 `max_iters`，而用户拿到的
+    是半截答案且**没有任何解释**。⇒ 调用方按它决定要不要注入 `notice_block`。
+
+    ⚠️ 这里**不看"成功了"以外的成败细节**（错误码 / 错误类型）：那需要失败语义，
+    是批 10 的事（同 `ON_FAIL_*` 里没有 `retry` 的理由）。
+    """
+    if step < 0 or step >= len(spec.steps):
+        return step, ""
+    st = spec.steps[step]
+    for p in st.next_if:
+        if not _pred_hit(p, outcomes):
+            continue
+        # ⚠️ 目标不存在 / 越界在声明期就炸过；这里仍按"找不到就顺序下一步"兜底，
+        # ⛔ 不抛 —— 驱动点在每轮必经之路上，抛异常 = 整轮任务 500。
+        for i, s in enumerate(spec.steps):
+            if s.id == p.to:
+                return i, ""
+        break   # 谓词命中了但目标不在注册表里 ⇒ 落到下面的顺序逻辑，不静默停在原地
+    v = verdict(spec, step, outcomes)
+    if v == "pending":
+        return step, ""
+    if v == "failed":
+        if st.on_fail == ON_FAIL_STOP:
+            return len(spec.steps), "stopped"
+        return step + 1, "skipped"
+    return step + 1, ""
+
+
+def notice_block(spec: FlowSpec, step: int, reason: str) -> str:
+    """`stopped` / `skipped` 时要追加的那一句话（带换行；其它情况回空串）。
+
+    🔴 与 `step_block` 是**同一族**（都只追加进 `messages[0]`），所以这里的措辞
+    只对**模型**负责：它要能据此**停止硬做**并在答案里如实说明缺了什么。
+    """
+    if reason not in ("stopped", "skipped") or not 0 <= step < len(spec.steps):
+        return ""
+    st = spec.steps[step]
+    what = f"「{st.summary}」" if st.summary else f"第 {step + 1} 步"
+    if reason == "stopped":
+        return (
+            f"\n⚠️ 流程到此为止：{what}这一步**没有做成**（它用到的工具都试过了，都没成功）。"
+            "⛔ 不要再用别的方式拼凑这一步的结果；请**如实告诉用户**哪一步没做成、"
+            "以及现在能给出的是哪一部分。\n")
+    return (
+        f"\n⚠️ {what}这一步**没有做成**，按流程设定**跳过**它继续。"
+        "⛔ 不要在答案里把它说成已完成 —— 后续结论要说明缺了这一步的数据。\n")
 
 
 def catalog(block: dict | None, available_tools, modules_on) -> dict:
@@ -408,6 +582,12 @@ def catalog(block: dict | None, available_tools, modules_on) -> dict:
                 {
                     "id": st.id,
                     "summary": st.summary,
+                    # 🆕 8b：分支与失败策略（界面要能把"不是一步接一步"这件事画出来）。
+                    # ⚠️ 给的是**步 id**（`to`）而不是下标 —— 与声明一致，
+                    # 前端拿它去 `steps[].id` 上找，中间插一步也不会指错。
+                    "on_fail": st.on_fail,
+                    "next_if": [{"kind": p.kind, "tool": p.tool, "to": p.to}
+                                for p in st.next_if],
                     "tools": [{"name": t,
                                "available": t in have,
                                "blocked_by": None if t in have else TOOL_NOT_MOUNTED}

@@ -73,6 +73,7 @@ from .events import (STAGE_LLM_DELTA, STAGE_ROUND_END,
 from .flows import advance as _flow_advance
 from .flows import mount_block as _flow_mount_block
 from .flows import mounted as _flow_mounted
+from .flows import notice_block as _flow_notice_block
 from .flows import step_block as _flow_step_block
 # ⚠️ 用**模块**取 `now()` 而不是 `from .task_store import now`：那个名字太通用，
 # 在 `run_agent` 里出现一次就会被误读成某个局部变量。
@@ -654,22 +655,43 @@ def _drive_flow(flow: dict, messages: list, steps: list[dict],
 
     ⚠️ **没挂流程时是零开销**：`flow["spec"] is None` ⇒ 直接返回，`messages` 一个字节不动
     （这就是"空配置逐字节等价"那条判据的兑现处）。
+
+    🔴 **`outcomes` 只认已经拿到结果的行**（`state == STEP_DONE`）：本轮刚登记、**还没发出去**
+    的 `pending` 行不算"试过" —— 算进去的话，模型刚开口要调 `sql_query`（一次都还没跑）
+    就会被判成"失败"，流程当场跳到收尾步。同一个工具被调多次时**后来者覆盖**
+    （按 `steps` 的时间顺序遍历），所以值是"最近一次"。
     """
     spec = flow.get("spec")
     if spec is None:
         return
-    attempted = {s.get("tool") for s in steps}
+    outcomes: dict[str, bool] = {}
+    for s in steps:
+        if s.get("state") == STEP_DONE:
+            outcomes[s.get("tool") or ""] = bool(s.get("ok"))
     old = int(flow.get("step") or 0)
-    new = _flow_advance(spec, old, attempted)
-    # 注入**所有还没注入过的步**。正常情况只有一步（`advance` 一次只走一格）；
-    # 写成一个区间是为了让恢复重放时能补齐任何缺口，而不必再判一次"是不是刚推进"。
-    for k in range(old, new + 1):
-        if k >= len(spec.steps) or k in flow["injected"]:
-            continue
-        text = _flow_step_block(spec, k, tool_names)
+    new, reason = _flow_advance(spec, old, outcomes)
+    # 🔴 `stopped` / `skipped` 时**必须**给模型一句话（理由见 `advance` 的 docstring）：
+    # 它不知道自己被放弃了，会一直重试到 `max_iters`，用户拿到的是半截答案且没有解释。
+    # ⚠️ 位置在**新步之前**：先解释"上一步为什么没做/被跳过"，再给下一步的指示。
+    # ⚠️ **不需要** `injected` 那样的闸：`flow["step"]` 是**驱动之后**才落快照的
+    # （`_save_checkpoint` 只在 `_Paused` 那条路上调用），而 `advance` 在
+    # `step >= len(spec.steps)` 时是恒等元（`stopped` 恰好把 `step` 置成 `len`）
+    # ⇒ 重放同一轮**算不出** `reason`，不会重复追加。
+    # ⚠️ `skipped` 那一支靠的是"`step` 已经前进 ⇒ 起点不再是那一步"，同样算不出旧 reason。
+    if reason:
+        text = _flow_notice_block(spec, old, reason)
         if text and messages and isinstance(messages[0], SystemMessage):
             messages[0] = SystemMessage(content=str(messages[0].content or "") + text)
-        flow["injected"].append(k)
+    # 🔴 **只注入 `new` 这一步，⛔ 不按区间补**（8b 起）：`advance` 一次仍只走一格，
+    # 但那一格**可能跳号**（`next_if` 谓词命中 ⇒ 0 → 2）。按 `range(old, new+1)` 补的话，
+    # 被跳过的那一步的指令**照样会进 system** —— 模型于是先做第 2 步再做第 3 步，
+    # 分支等于没生效，而**没有任何红灯**（`step` 是对的、`injected` 也是对的）。
+    # ⚠️ 缺口不再需要"补"：`injected` 记的正是**system 里真有哪些步**。
+    if new < len(spec.steps) and new not in flow["injected"]:
+        text = _flow_step_block(spec, new, tool_names)
+        if text and messages and isinstance(messages[0], SystemMessage):
+            messages[0] = SystemMessage(content=str(messages[0].content or "") + text)
+        flow["injected"].append(new)
     flow["step"] = new
 
 
@@ -1898,10 +1920,13 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         scenario_ids = ([v for v in raw_scen if isinstance(v, str)]
                         if isinstance(raw_scen, list) else None)
         # 🆕 批 8：流程进度**逐字接过快照里那一份，⛔ 不重算**。
-        # 🔴 为什么不能重算：`advance` 看的是"本步的工具被尝试过没有"，而那是
-        # **当时**的事实 —— 重算要用当时的 `steps`，可 `steps` 在恢复起点是空的
-        # ⇒ 重算必然得 0（= 从头再来一遍），而 `messages` 里的指令**回不去**，
-        # 结果是"system 里写着第 2 步、状态说在第 1 步"这种自相矛盾的恢复。
+        # 🔴 为什么不重算（⚠️ **不是**"恢复起点没有 `steps`" —— 那句是错的：
+        # `_prepare_resume` 会把 `steps` 从快照读回来）：`advance` 是**增量**的 ——
+        # 每轮拿"到目前为止"的全量 `outcomes`，只判**当前这一步**往哪走。
+        # 而"重算"只能是从第 0 步、用同一份全量 `outcomes` 从头走一遍，
+        # 于是**第 2 步才发生的成功会被拿去判第 0 步的转移** ⇒ 走出一条当初没走过的路。
+        # 更硬的一条：`messages[0]` 里已经注入的步是**只追加、回不去**的，
+        # 算出一个不同的步号 = system 里两套互相矛盾的指示（而两边都没红灯）。
         # ⚠️ `spec` 按 id **现查**（平台常量，不存快照）：平台在暂停期间删了这条流程
         # ⇒ `spec` 为 None ⇒ **不驱动**（system 里那几步是快照的一部分，照旧留在那儿）。
         raw_flow = resume_from.get("flow")

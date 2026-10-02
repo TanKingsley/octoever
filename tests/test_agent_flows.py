@@ -12,10 +12,23 @@
 3. 🔴 **驱动点可重入**：`_Paused` 恢复会把同一轮重放一遍 ⇒ `flow["injected"]` 是防
    "同一步的指令追加两次"的唯一闸门。少了它，system 里会有两份"第 1 步"，
    而模型会更卖力地做同一件事 —— 看起来完全正常。
-4. 🔴 **推进一步看的是"尝试过"，不是"成功了"**：判断成功要一套失败语义（重试/熔断），
-   那是批 10 的事。在这里先实现一遍 = 批 10 落地时两处重试语义打架。
+4. 🔴 **推进一步看的是"成没成"，不是"试没试过"**（⚠️ **8b 起改了**：8a 写的是"尝试过"，
+   那句**已被这里推翻**，别再照它写代码）。成败只读工具层**已有的** `ok` 一档，
+   ⛔ 不引入重试/熔断（那是批 10 且是另一件东西），所以这里只有"成 / 没成 / 还没轮到"三态。
+   ⚠️ **"没成"判得刻意保守**：声明的工具**全都试过、一个都没成**才算失败 ——
+   见 `flows.verdict` 的 docstring（判早了会在模型正要改 SQL 重试时把它打断，
+   而现象是"有时走第三步、有时走第二步"，看不出原因）。
 5. 🔴 **快照三态不许合并**：`None`（未知）/ 挂着但没走 / 挂着且在第 N 步——
    读出来必须**互不相同**，否则"恢复不重算第几步"那条纪律就没有载体。
+6. 🔴 **谓词优先于失败策略**：`next_if` 命中就按它走，**⛔ 不看成败**。倒过来先判
+   `verdict` 的话，作者显式写的失败分支（`tool_failed`）**永远不可达** ——
+   失败会先被 `on_fail` 吃掉，而现象是"我写了失败分支却按 `on_fail` 停了"。
+7. 🔴 **被分支跳过的步不进 system**：推进时**只注入目标那一步**，⛔ 不按 `range` 补 ——
+   补的话被跳过那步的指令照样下发，模型会先做第 2 步再做第 3 步，**分支等于没生效**，
+   而 `step` 与 `injected` 两处都是对的（**没有任何红灯**）。
+8. 🔴 **被放弃时必须给模型一句话**（`notice_block`）：`stopped` / `skipped` 与"走完"
+   落在同一个下标上，不给话的话模型不知道自己被放弃了，会一直重试到 `max_iters`，
+   用户拿到半截答案且**没有任何解释**。
 
 ## 变异
 
@@ -59,9 +72,11 @@ MUTATIONS = [
      '    return FLOWS.get(enabled_flow(block) or "")'),
     ('F5 丢掉的工具不点名（模型拿着一个调不动的名字瞎撞）',
      '        if gone:\n', '        if False:\n'),
-    ('F6 不看"尝试过"就推进（模型一步没做，流程自己往前跑）',
-     '    if any(t in set(attempted_tools) for t in st.tools):',
-     '    if False:'),
+    ('F6 失败判早了（模型正要改 SQL 重试，流程把它打断）',
+     '    if any(outcomes.get(t) for t in st.tools):\n        return "ok"\n'
+     '    if all(t in outcomes for t in st.tools):\n        return "failed"',
+     '    if any(outcomes.get(t) for t in st.tools):\n        return "ok"\n'
+     '    if any(t in outcomes for t in st.tools):\n        return "failed"'),
     ('F7 步数上限悄悄放大（流程永远走不完，表现为"做了一半就没了"）',
      'MAX_FLOW_STEPS = 5', 'MAX_FLOW_STEPS = 50'),
     ('F8 声明期自检不再拦未知模块（打错一个字母 ⇒ 这道门永远不生效）',
@@ -69,8 +84,10 @@ MUTATIONS = [
      '        if False:\n            raise ValueError('),
     ('F9 驱动点不挡重复注入（恢复重放后 system 里有两份"第 1 步"）',
      'src/octoever/agent/loop.py',
-     '        if k >= len(spec.steps) or k in flow["injected"]:',
-     '        if k >= len(spec.steps):'),
+     '    if new < len(spec.steps) and new not in flow["injected"]:\n'
+     '        text = _flow_step_block(spec, new, tool_names)',
+     '    if new < len(spec.steps):\n'
+     '        text = _flow_step_block(spec, new, tool_names)'),
     ('F10 没挂流程也追加（空配置不再逐字节等价）',
      'src/octoever/agent/loop.py',
      '    spec = flow.get("spec")\n    if spec is None:\n        return',
@@ -104,6 +121,59 @@ MUTATIONS = [
     ('F16 读面不回吐流程（改完界面不跟着变）',
      'src/octoever/api/routes_agent.py',
      '        "flow": flow_cat,', '        "flow": None,'),
+    # ── 8b：分支 + 失败策略 ──────────────────────────────────────────────
+    ('F17 按区间补注入（被分支跳过的那一步也下发，分支等于没生效）',
+     'src/octoever/agent/loop.py',
+     '    if new < len(spec.steps) and new not in flow["injected"]:\n'
+     '        text = _flow_step_block(spec, new, tool_names)\n'
+     '        if text and messages and isinstance(messages[0], SystemMessage):\n'
+     '            messages[0] = SystemMessage(content=str(messages[0].content or "") + text)\n'
+     '        flow["injected"].append(new)',
+     '    for k in range(old, new + 1):\n'
+     '        if k >= len(spec.steps) or k in flow["injected"]:\n'
+     '            continue\n'
+     '        text = _flow_step_block(spec, k, tool_names)\n'
+     '        if text and messages and isinstance(messages[0], SystemMessage):\n'
+     '            messages[0] = SystemMessage(content=str(messages[0].content or "") + text)\n'
+     '        flow["injected"].append(k)'),
+    ('F18 先判成败再看谓词（作者写的失败分支永远不可达）',
+     'src/octoever/agent/flows.py',
+     '    for p in st.next_if:\n'
+     '        if not _pred_hit(p, outcomes):\n'
+     '            continue\n'
+     '        # ⚠️ 目标不存在 / 越界在声明期就炸过；这里仍按"找不到就顺序下一步"兜底，\n'
+     '        # ⛔ 不抛 —— 驱动点在每轮必经之路上，抛异常 = 整轮任务 500。\n'
+     '        for i, s in enumerate(spec.steps):\n'
+     '            if s.id == p.to:\n'
+     '                return i, ""\n'
+     '        break   # 谓词命中了但目标不在注册表里 ⇒ 落到下面的顺序逻辑，不静默停在原地\n'
+     '    v = verdict(spec, step, outcomes)\n',
+     '    v = verdict(spec, step, outcomes)\n'),
+    ('F19 没试过的工具也算"失败"（谓词提前命中，流程跳到收尾步）',
+     '    if p.kind == PRED_TOOL_FAILED:\n'
+     '        return p.tool in outcomes and not outcomes[p.tool]',
+     '    if p.kind == PRED_TOOL_FAILED:\n'
+     '        return not outcomes.get(p.tool)'),
+    ('F20 失败策略两档对调（该停的跳了、该跳的停了）',
+     '        if st.on_fail == ON_FAIL_STOP:\n'
+     '            return len(spec.steps), "stopped"\n'
+     '        return step + 1, "skipped"',
+     '        if st.on_fail == ON_FAIL_STOP:\n'
+     '            return step + 1, "skipped"\n'
+     '        return len(spec.steps), "stopped"'),
+    ('F21 被放弃时不告诉模型（它会一直重试到 max_iters，用户拿到半截答案）',
+     'src/octoever/agent/loop.py',
+     '    if reason:\n        text = _flow_notice_block(spec, old, reason)',
+     '    if False:\n        text = _flow_notice_block(spec, old, reason)'),
+    ('F22 声明期不校验 on_fail（打错一个字母 ⇒ "跳过"那一档静默失效）',
+     '            if st.on_fail not in ON_FAIL_VALUES:',
+     '            if False and st.on_fail not in ON_FAIL_VALUES:'),
+    ('F23 声明期不校验分支目标存在（`to` 写错 ⇒ 流程静默按顺序走）',
+     '                if p.to not in step_ids:',
+     '                if False and p.to not in step_ids:'),
+    ('F24 声明期允许回跳（指令反复注入且 system 不回滚）',
+     '                if step_ids.index(p.to) <= i:',
+     '                if False and step_ids.index(p.to) <= i:'),
 ]
 
 ALL_ON = ["qa", "nl2sql", "extraction", "crawl", "schedule"]
@@ -180,6 +250,16 @@ def _flow(*, step: int = 0, injected=(0,), spec=None, spec_unset=False):
             "injected": list(injected)}
 
 
+def _done(tool: str, ok: bool = True) -> dict:
+    """一行**已经跑完**的调用记录。
+
+    🔴 驱动点只认 `state == done` 的行（`loop.STEP_DONE`）：本轮刚登记、还没发出去的
+    `pending` 行不算"试过" —— 算进去的话，模型刚开口要调 `sql_query`（一次都还没跑）
+    就会被判成"没成"，流程当场跳到收尾步。⚠️ 所以这里的 `state` 不是装饰。
+    """
+    return {"tool": tool, "state": L.STEP_DONE, "ok": ok}
+
+
 # ═══════════════════════════════════════════════════════════
 #  挂载：没启用 / 挂不上 ⇒ 空串（不变式 1）
 # ═══════════════════════════════════════════════════════════
@@ -229,7 +309,7 @@ def test_步骤里的工具都可用时不出现不可用那句():
 def test_驱动点按步推进下一轮的指令进messages0():
     msgs, flow = _msgs(), _flow()
     before = len(msgs[0].content)
-    L._drive_flow(flow, msgs, [{"tool": "schema_describe"}], TOOLS)
+    L._drive_flow(flow, msgs, [_done("schema_describe")], TOOLS)
     assert flow["step"] == 1
     assert flow["injected"] == [0, 1]
     assert len(msgs[0].content) > before
@@ -237,21 +317,37 @@ def test_驱动点按步推进下一轮的指令进messages0():
     assert msgs[0].content.startswith("SYS")   # 🔴 是**追加**，不是替换
 
 
-def test_本步的工具没被尝试过就不推进():
-    """🔴 不变式 4：看的是"尝试过"，不是"成功了"。"""
+def test_本步没做成之前不推进():
+    """🔴 不变式 4（8b 版）：三态 —— 没轮到 / 没成 / 成了 ⇒ 只往前挪一格。
+
+    ⚠️ 这条用例**必须**同时钉住"没轮到"那一格：只看"没成也会推进"的话，
+    把 `verdict` 写成"有 `outcomes` 就算失败"（即 `p.tool in outcomes` 那个退化版）
+    照样绿 —— 而那个退化版会在**模型第一轮还没动手**时就把流程推到收尾步。
+    """
+    # ① 还没轮到：模型这轮调的是别的工具 ⇒ 原地不动，一个字都不追加
     msgs, flow = _msgs(), _flow()
-    L._drive_flow(flow, msgs, [{"tool": "something_else"}], TOOLS)
+    L._drive_flow(flow, msgs, [{"tool": "something_else", "state": L.STEP_DONE, "ok": True}],
+                  TOOLS)
     assert flow["step"] == 0
     assert flow["injected"] == [0]
     assert msgs[0].content == "SYS"
+    # ② 登记了但**还没发出去**（pending）⇒ 同样不算试过
+    msgs, flow = _msgs(), _flow()
+    L._drive_flow(flow, msgs, [{"tool": "schema_describe", "state": L.STEP_PENDING}], TOOLS)
+    assert flow["step"] == 0
+    assert msgs[0].content == "SYS"
+    # ③ 成了 ⇒ 正常推进一格（这一支由上面那条用例覆盖，这里只钉"与①②不同"）
+    msgs, flow = _msgs(), _flow()
+    L._drive_flow(flow, msgs, [_done("schema_describe")], TOOLS)
+    assert flow["step"] == 1
 
 
 def test_驱动点可重入同一步只追加一次():
     """🔴 不变式 3：恢复重放会把同一轮再走一遍。"""
     msgs, flow = _msgs(), _flow()
-    L._drive_flow(flow, msgs, [{"tool": "schema_describe"}], TOOLS)
+    L._drive_flow(flow, msgs, [_done("schema_describe")], TOOLS)
     first = msgs[0].content
-    L._drive_flow(flow, msgs, [{"tool": "schema_describe"}], TOOLS)
+    L._drive_flow(flow, msgs, [_done("schema_describe")], TOOLS)
     assert msgs[0].content == first
     assert flow["injected"] == [0, 1]
 
@@ -446,3 +542,199 @@ def test_模块没开通时目录如实说不能挂(monkeypatch):
                 if i["id"] == FLOW_ID)
     assert item["usable"] is False
     assert F.BLOCKED_MODULE_OFF in item["blocked_by"]
+
+
+# ═══════════════════════════════════════════════════════════
+#  8b：分支谓词 + 失败策略（不变式 6 / 7 / 8）
+# ═══════════════════════════════════════════════════════════
+
+def _spec(*steps):
+    """拼一条**临时流程**（用例自己声明"哪一步带哪个工具、谓词指向谁"）。
+
+    ⚠️ id 走 `t_*` 且**不注册进 `FLOWS`** —— 本文件其它用例用的是真品那张表，
+    这里要的是"随便造形状"，所以只走纯函数（`advance` / `notice_block`）。
+    """
+    return F.FlowSpec(id="t_x", name="临时", description="用例临时流程",
+                      steps=tuple(steps))
+
+
+def _step(sid, tools=(), *, on_fail=F.ON_FAIL_STOP, next_if=(), instruction="做这件事"):
+    return F.StepSpec(id=sid, summary=f"第 {sid} 步", tools=tuple(tools),
+                      instruction=instruction, next_if=tuple(next_if),
+                      on_fail=on_fail)
+
+
+def test_没做成的判据是全都试过且一个都没成():
+    """🔴 `verdict` 三态 —— **判早了会在模型正要改 SQL 重试时把它打断**。
+
+    同一轮里模型只试了第一次失败、正准备改一次再试 ⇒ 那时**不能**算"没成"。
+    """
+    s = _spec(_step("a", ("t1", "t2")))
+    assert F.verdict(s, 0, {}) == "pending"                    # 一个都没试
+    assert F.verdict(s, 0, {"t1": False}) == "pending"         # 试了一个、还有一个没试
+    assert F.verdict(s, 0, {"t1": False, "t2": False}) == "failed"   # 全试过、全没成
+    assert F.verdict(s, 0, {"t1": False, "t2": True}) == "ok"       # 有一个成了就算成
+    assert F.verdict(s, 0, {"t1": True}) == "ok"
+    # 纯指令步没有"等模型动手"这回事 ⇒ 恒 ok（否则末步永远 pending、流程走不完）
+    assert F.verdict(_spec(_step("z")), 0, {}) == "ok"
+
+
+def test_失败策略两档一个停一个跳():
+    """`on_fail` 只有两档：`stop` ⇒ 流程就此结束；`skip` ⇒ 直接进下一步。"""
+    out = {"t1": False, "t2": False}
+    stop = _spec(_step("a", ("t1",)), _step("b"), _step("c"))
+    assert F.advance(stop, 0, out) == (3, "stopped")
+    skip = _spec(_step("a", ("t1",), on_fail=F.ON_FAIL_SKIP), _step("b"), _step("c"))
+    assert F.advance(skip, 0, out) == (1, "skipped")
+    # 都没成但还没到"全试过" ⇒ 原地（靠 max_iters 兜底，⛔ 不在这里加终止）
+    assert F.advance(stop, 0, {}) == (0, "")
+
+
+def test_被放弃时要给模型一句话():
+    """🔴 不变式 8：不给话，模型会一直重试到 `max_iters`，用户拿到半截答案且没有解释。
+
+    ⚠️ `stopped` 与"走完"落**同一个下标**（`len(spec.steps)`）⇒ 那个原因串是**唯一**
+    能区分两者的东西，所以它必须一路传到注入点。
+    """
+    s = _spec(_step("a", ("t1",)), _step("b"))
+    assert F.notice_block(s, 0, "stopped")
+    assert "没有做成" in F.notice_block(s, 0, "stopped")
+    assert "如实" in F.notice_block(s, 0, "stopped")
+    assert F.notice_block(s, 0, "skipped")
+    # 正常走完 / 原地不动 ⇒ 一个字都不追加（否则每轮都在 system 里堆废话）
+    assert F.notice_block(s, 0, "") == ""
+    assert F.notice_block(s, 0, "pending") == ""
+
+
+def test_谓词优先于失败策略(monkeypatch):
+    """🔴 不变式 6：作者显式写了失败分支就该生效，⛔ 别让 `on_fail` 把它吃掉。
+
+    ⚠️ 这条用例**必须**用同一个 `outcomes` 同时喂两种实现才判得出来：先判 `verdict`
+    的实现会走到 `on_fail`（`stopped`），谓词优先的实现走到分支目标（`c`）。
+    """
+    s = _spec(_step("a", ("t1",),
+                    next_if=(F.Predicate(F.PRED_TOOL_FAILED, to="c", tool="t1"),)),
+              _step("b"), _step("c"))
+    assert F.advance(s, 0, {"t1": False}) == (2, "")     # 走分支，⛔ 不是 (3, "stopped")
+    # 谓词没命中 ⇒ 才轮到失败策略
+    assert F.advance(s, 0, {"t1": True}) == (1, "")
+
+
+def test_谓词第一条命中者胜():
+    """有序：第一条命中的决定去向，**⛔ 不是"最后一条"**（写出后者多半是手滑）。"""
+    s = _spec(_step("a", ("t1",), next_if=(
+        F.Predicate(F.PRED_TOOL_FAILED, to="c", tool="t1"),
+        F.Predicate(F.PRED_TOOL_CALLED, to="b", tool="t1"),
+        F.Predicate(F.PRED_ALWAYS, to="c"),
+    )), _step("b"), _step("c"))
+    assert F.advance(s, 0, {"t1": False}) == (2, "")   # 第一条命中 ⇒ c
+    assert F.advance(s, 0, {"t1": True}) == (1, "")    # 第二条命中 ⇒ b（⛔ 不是 always 那条）
+    assert F.advance(s, 0, {}) == (2, "")              # 前两条都不中 ⇒ 落到 always
+
+    # `tool_called` 看的是"调过没有"（有 key），⛔ 不是"成了没有"
+    called = _spec(_step("a", ("t1",), next_if=(
+        F.Predicate(F.PRED_TOOL_CALLED, to="b", tool="t1"),)), _step("b"), _step("c"))
+    assert F.advance(called, 0, {}) == (0, "")                 # 没调过 ⇒ 不命中
+    assert F.advance(called, 0, {"t1": False}) == (1, "")      # 调过但没成 ⇒ 命中
+    ok_only = _spec(_step("a", ("t1",), next_if=(
+        F.Predicate(F.PRED_TOOL_OK, to="b", tool="t1"),)), _step("b"), _step("c"))
+    # `tool_ok` 要真的成：没成 ⇒ 谓词不中 ⇒ 才轮到失败策略（`on_fail` 默认 stop）
+    assert F.advance(ok_only, 0, {"t1": False}) == (3, "stopped")
+    assert F.advance(ok_only, 0, {"t1": True}) == (1, "")
+
+    # `always` 单用 = 无条件跳转（声明期允许，但要真生效）
+    only = _spec(_step("a", next_if=(F.Predicate(F.PRED_ALWAYS, to="b"),)),
+                 _step("b"))
+    assert F.advance(only, 0, {}) == (1, "")
+
+
+def test_分支跳过的步不进system():
+    """🔴 不变式 7：只注入**目标**那一步 —— 按区间补 = 被跳过的指令照样下发。
+
+    真品流程：第 1 步的工具没成 ⇒ 直接去第 3 步（跳过第 2 步）。
+    按区间补的话 `messages[0]` 里会出现第 2 步的指令，模型于是先做第 2 步再做第 3 步：
+    分支等于没生效，而 `step` 与 `injected` **两处都是对的**（没有任何红灯）。
+    """
+    msgs, flow = _msgs(), _flow()
+    L._drive_flow(flow, msgs, [_done("schema_describe", ok=False)], TOOLS)
+    assert flow["step"] == 2                    # 0 = inspect → 2 = review
+    assert flow["injected"] == [0, 2]           # ⛔ 不是 [0, 1, 2]
+    assert "第 3 步" in msgs[0].content
+    assert "第 2 步" not in msgs[0].content     # 🔴 被跳过那步一个字都不许进 system
+    assert "sql_query" not in msgs[0].content
+
+
+def test_失败停住时注入一句话且只注入一次():
+    """真品流程：第 2 步（取数）没成 ⇒ 停住 + 给模型一句话。"""
+    msgs, flow = _msgs(), _flow(step=1, injected=(0, 1))
+    L._drive_flow(flow, msgs, [_done("sql_query", ok=False)], TOOLS)
+    assert flow["step"] == 3                    # = len(spec.steps)，流程到此为止
+    assert "流程到此为止" in msgs[0].content
+    # 重放同一轮（`_Paused` 恢复）⇒ 起点已经是"注定"的下标 ⇒ 算不出原因 ⇒ 不重复追加
+    first = msgs[0].content
+    L._drive_flow(flow, msgs, [_done("sql_query", ok=False)], TOOLS)
+    assert msgs[0].content == first
+    assert flow["injected"] == [0, 1]
+
+
+def test_目录把分支与失败策略如实交出去(monkeypatch):
+    """读面少给一个字段 ⇒ 前端界面上那条流程看起来是"直线"（而它是分支的）。"""
+    cat = F.catalog({"flow_id": FLOW_ID}, TOOLS, ALL_ON)
+    step0 = cat["items"][0]["steps"][0]
+    assert step0["on_fail"] == F.ON_FAIL_STOP
+    assert step0["next_if"] == [{"kind": F.PRED_TOOL_FAILED, "tool": "schema_describe",
+                                 "to": "review"}]
+    # 没有谓词的步如实给空表（⛔ 不是缺键 —— 前端会 `Object.keys` 一个 undefined）
+    assert cat["items"][0]["steps"][1]["next_if"] == []
+
+
+def _patch_step(base, idx: int, **kw):
+    """只改**第 idx 步**的字段，其余步骤原样保留。
+
+    🔴 **必须保留其余步骤**（这条踩过一次）：早先写成 `steps=(改过的那一步,)`，
+    于是 `inspect` 的 `next_if` 指向的 `review` **不存在** ⇒ 每一条都先撞上
+    「分支目标不存在」而抛出 ⇒ 想测的那条判据（`on_fail` 取值域、谓词 kind、回跳…）
+    **一次都没被走到**，装置只报"变异后仍然全绿"。遮住它的正是**隔壁那条**判据。
+    """
+    steps = list(base.steps)
+    steps[idx] = dataclasses.replace(steps[idx], **kw)
+    return dataclasses.replace(base, steps=tuple(steps))
+
+
+def test_声明期自检拦下新加的四类写错(monkeypatch):
+    """`on_fail` 取值域 / 谓词 kind / `to` 不存在 / 回跳 —— **全是静态错，别留给运行期**。
+
+    🔴 最贵的是「`to` 写错一个字母」：运行期 `advance` 找不到目标 ⇒ 兜底按顺序下一步，
+    而作者以为自己写了分支 —— 走的路是错的，`step` 与 `injected` 却都是对的。
+
+    🔴 **每条都按消息断言，⛔ 不是光 `pytest.raises(ValueError)`**：不指定消息的话，
+    隔壁那条判据会替它抛（"`to` 不存在"那条拆掉后，`step_ids.index()` 自己抛 `ValueError`，
+    消息是 `'no_such_step' is not in list`）⇒ 用例照样绿，而**要测的那条一次都没走到**
+    —— 装置会报"变异后仍然全绿"，看着像用例不够，其实是**判据互相遮罩**。
+    """
+    base = F.FLOWS[FLOW_ID]
+    bad_ones = {
+        # on_fail 打错一个字母 ⇒ 永远等于 stop（"跳过"这一档静默失效）
+        "bad_onfail": (_patch_step(base, 0, on_fail="continue"), "on_fail"),
+        # 谓词 kind 不认识 ⇒ `_pred_hit` 恒 False ⇒ 那条分支静默失效
+        "bad_kind": (_patch_step(
+            base, 0, next_if=(F.Predicate("if_result_looks_odd", to="review"),)), "kind"),
+        # `to` 指到不存在的步 ⇒ 静默回落到顺序下一步
+        "bad_to": (_patch_step(
+            base, 0, next_if=(F.Predicate(F.PRED_ALWAYS, to="no_such_step"),)), "不存在的步骤"),
+        # 回跳 ⇒ 同一段指令反复注入，而 system 不回滚（提示词无界增长 + 绕圈）
+        "back": (_patch_step(base, 1, next_if=(F.Predicate(F.PRED_ALWAYS, to="inspect"),)),
+                 "回跳"),
+        # always 带工具名 / 非 always 不带工具名 —— 两种都是写错了意图
+        "always_tool": (_patch_step(
+            base, 0, next_if=(F.Predicate(F.PRED_ALWAYS, to="review",
+                                          tool="schema_describe"),)), "always"),
+        "no_tool": (_patch_step(
+            base, 0, next_if=(F.Predicate(F.PRED_TOOL_FAILED, to="review"),)), "没有工具名"),
+    }
+    for fid, (spec, msg) in bad_ones.items():
+        monkeypatch.setitem(F.FLOWS, fid, dataclasses.replace(spec, id=fid))
+        with pytest.raises(ValueError, match=msg):
+            F._validate_registry()
+        monkeypatch.delitem(F.FLOWS, fid)
+    F._validate_registry()   # 收尾：真品那张表仍然过得去
