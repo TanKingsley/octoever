@@ -458,6 +458,16 @@ async def get_agent_config(request: Request):
     # 🆕 两个预算：同款口径（`None` = 没配过 ⇒ 回吐平台默认值 + `_is_default` 布尔）。
     # ⚠️ **一次读出来**（`budgets` 一次库查询给两个值）—— 它们是一笔账，见 store 那处。
     iters, budget = _agent_cfg_store().budgets(tenant_id)
+    # 🆕 2026-10-02：本空间**生效的**轮次上限（配过就用租户的，否则平台默认）。
+    # 🔴 先落成局部变量是因为它有**两个**消费者，而它们必须是**同一个数**：
+    # ① 下面回吐给前端的 `max_iters`；② `skills.catalog` 的流程闸门
+    # （`staged._resolve` 的「步数 > 轮数预算 ⇒ 整条不挂载」）。
+    # 写成两句一样的表达式 ⇒ 界面显示 "15 轮" 而那一条流程按别的数判"用不了"，
+    # 管理员看到的是一句**自相矛盾**的说明，且两边都不报错。
+    # ⚠️ 口径与运行时**逐字一致**：`agent/loop.py::_effective_budget` 的
+    # `int(iters) if iters is not None else max(1, int(settings.agent_max_iters))`
+    # （只差那个 `max(1, …)` —— 平台默认值不可能 < 1，见 `config.py` 的注释）。
+    eff_iters = iters if iters is not None else int(settings.agent_max_iters)
     # 🆕 批 6「方案」：装配口径**与运行时共用一份** —— `build_tools` 正是
     # `loop.py` 每轮调的那个（模块闸门 ∧ 空间停用表 ∧ 外部能力包装配）。
     # 🔴 为什么不在这里自己拼一份"这个工具装没装"：那会造出**第二份判据**，
@@ -483,7 +493,7 @@ async def get_agent_config(request: Request):
     skills_cat = skills_catalog(
         _agent_cfg_store().scenarios_block(tenant_id),
         _agent_cfg_store().flow_block(tenant_id),
-        _agent_cfg_store().uploaded_block(tenant_id), tool_names, mods)
+        _agent_cfg_store().uploaded_block(tenant_id), tool_names, mods, eff_iters)
     return {
         "kb_ids": owned_kb_ids(tenant_id, raw),
         "kb_max": MAX_KB_IDS,
@@ -509,7 +519,7 @@ async def get_agent_config(request: Request):
         "total_timeout_s_max": MAX_TOTAL_TIMEOUT_S,
         # 🆕 轮次上限。**以前连读面都没有**（前端只能显示"不知道"）——
         # 现在它可配了，读面必须一起给，否则"改完界面不跟着变"。
-        "max_iters": iters if iters is not None else int(settings.agent_max_iters),
+        "max_iters": eff_iters,
         "max_iters_is_default": iters is None,
         "max_iters_min": MIN_AGENT_ITERS,
         "max_iters_max": MAX_AGENT_ITERS,

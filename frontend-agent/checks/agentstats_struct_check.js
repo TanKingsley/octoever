@@ -266,8 +266,13 @@ assert(statsLine && !/驾驶舱/.test(statsLine),
 assert(/<AgentStatsView v-if="app\.activeTab === 'stats'" \/>/.test(appv.src),
   '主区挂了这一屏（`tabs` 与主区必须逐一同步：漏一个的症状是"点了没反应"，不是报错）')
 assert(/import AgentStatsView from '\.\/views\/AgentStatsView\.vue'/.test(appv.src), 'App.vue 导入了它')
-assert(/五个图标形状互不相似/.test(appv.src),
+assert(/六个图标形状互不相似/.test(appv.src),
   '侧栏那段注释里的图标数跟着改了（加一项而不改那句 ⇒ 注释从"说明"变成"误导"）')
+/* ⚠️ 上面那条判据**逐字匹配数字**，所以加一项侧栏屏时它必红 —— 那是**对的**
+   （它要的就是"加了屏就得改那句话"），⛔ 别为了让它变绿把数字换成 `\d+`：
+   那样它就退化成了"注释里有一句关于图标的说明"。
+   🔴 「上传技能」那一屏自己的判据在 `skillsupload_struct_check.js`（每屏一份，
+   ⛔ 别往这里堆 —— 两份断言同一条侧栏行，迟早各自漂）。 */
 
 // ── ⑨ 产物侧：线上跑的是 dist 里那份 ──────────────────────────────
 const distJs = path.join(DIST, 'js')

@@ -202,8 +202,11 @@ SkillSpec:
 | `MAX_FLOW_CHARS` | 2000 | flows.py:97 |
 | `mcp_ext_description_max` | 600 | config.py:370 |
 
-⚠️ `MAX_FLOW_STEPS` 与租户 `agent_max_iters` 的**耦合没有闸门**（flows.py:82-88 已记）——
-合并时**别把它一起丢掉**，它仍是一条待办（§9）。
+✅ `MAX_FLOW_STEPS` 与租户 `agent_max_iters` 的**耦合闸门已落地**（2026-10-02）：
+装配期 `staged._resolve` 拿租户本次的 `max_iters` 与 `len(spec.steps)` 比一次，
+**步数 > 预算 ⇒ 整条不挂载** + 管理员侧 `blocked_by: budget_too_small`。
+⚠️ 上面那三行的锚 `flows.py:*` **已随 S1 搬家**到 `agent/skills/staged.py`，
+⛔ 别照旧行号去找（详见 §9 那条的订正）。
 
 ---
 
@@ -425,10 +428,13 @@ S7′ 原文写的是「旧键 `scenario_ids` / `flow_id` 下线」。**这句�
 （判据见 §7 那张表，逐批都有用例与变异）。⛔ 别再把本文件读成"还没开工"。
 
 - ✅ 已落地：S1 · S2 · S3′ · S4′ · S5′a · S5′b · S5′c1 · S5′c2 · S6′ · S7′。
-- 📌 **`MAX_FLOW_STEPS` 与租户 `agent_max_iters` 的装配期闸门仍未做** ——
+- ✅ **`MAX_FLOW_STEPS` 与租户 `agent_max_iters` 的装配期闸门已做**（2026-10-02，
+  ⛔ 这条**不再是待办** —— 它此前在本文里挂了三批，落地时回头把它划掉）——
   ⚠️ 原锚 `flows.py:82-88` 已随 S1 搬家 ⇒ 现在是
-  `src/octoever/agent/skills/staged.py`（装配期只比常量 5，不看租户配的轮数）。
-  ⛔ 这条**继承下来别丢**。
+  `src/octoever/agent/skills/staged.py::_resolve` 的第 4 个入参 `max_iters`
+  （= `loop._effective_budget` 的第一个返回值，与主循环 `range(...)` 同一个数）。
+  ⛔ 别在这里写成"装配期只比常量 5" —— 那句话现在**是错的**。
+  设计依据与三条边角见 `docs/agent-flows-design.md` §7。
 - 📌 `on_fail=skip` 在出厂注册表**没有消费者**（只用例走），⛔ 别当成生产上验过。
 - 📌 成本归属：skill 里 `scripts/` 一旦执行，**成本/审计归属走哪条路是空的** ——
   R-1 挡掉执行后此问题消失；若将来放开，必须同时设计归属。

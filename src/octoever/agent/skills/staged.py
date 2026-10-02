@@ -83,10 +83,14 @@ logger = logging.getLogger(__name__)
 #: ⚠️ **它与租户的 `agent_max_iters` 耦合**：步数**超过**轮数预算 ⇒ 流程走不到最后一步，
 #: 表现为"任务做了一半就没了"。
 #: 🔴 这里取 5 是**相对默认预算（15）**留的余量 —— ⛔ **不是**"任何允许的 `max_iters`
-#: 下都走得完"：下限 `MIN_AGENT_ITERS = 1`，租户把预算调到比步数还小是他自己的选择
-#: （那条路上每一步仍照常渲染，只是推不到最后一步）。**别把这句话当成对租户配置的保证。**
-#: 📌 想挡住它，得在装配时拿**租户的** `agent_max_iters` 与 `len(spec.steps)` 比一次 ——
-#: 今天没做（`_resolve` 拿不到租户预算），见设计稿 §11 待办。
+#: 下都走得完"：下限 `MIN_AGENT_ITERS = 1`，租户完全可以把预算调到比步数还小。
+#: **别把这句话当成对租户配置的保证。** 保证它的**不是这个数**，是下面那道闸。
+#:
+#: ✅ **装配期闸门已落地**（2026-10-02）：`_resolve` 拿**租户本次真正的** `max_iters`
+#: 与 `len(spec.steps)` 比一次，不够就**整条不挂载** + 给管理员一个
+#: `budget_too_small`（照 `requires_modules` 那条的做法）。详见 `_resolve`。
+#: ⛔ 别因为"反正有闸门了"就把这个数调大 —— 它管的是**提示词长度**（每步一段指令
+#: 进 `messages[0]` 且不回收），与轮数预算是**两件事**。
 MAX_FLOW_STEPS = 5
 
 #: 单步 `instruction` 的字符上限。超了**直接报错**，⛔ 不截断 ——
@@ -345,6 +349,11 @@ _validate_registry()
 BLOCKED_MODULE_OFF = "module_off"   # `requires_modules` 里有模块没开通
 BLOCKED_UNKNOWN_ID = "unknown_id"   # 库里存着一个注册表里没有的 id（流程被删了）
 TOOL_NOT_MOUNTED = "tool_not_mounted"  # 单条工具本次没装配（流程照挂，那条不渲染）
+#: 🆕 2026-10-02：本空间**轮次预算**比这条流程的步数还少 ⇒ 整条不挂载。
+#: 🔴 为什么不是"照挂、走到哪算哪"：步数 > 预算时**流程在结构上就走不完**，
+#: 而它的表现是「任务做了一半就没了」—— 用户以为模型偷懒，管理员以为流程没生效，
+#: **两边都没有红灯**。挂上一段注定走不完的指令 = 用一个看不见的失败换一次看着正常的问答。
+BLOCKED_BUDGET_TOO_SMALL = "budget_too_small"
 
 
 def enabled_flow(block: dict | None) -> str | None:
@@ -367,12 +376,29 @@ def enabled_flow(block: dict | None) -> str | None:
     return v if v and v in FLOWS else None
 
 
-def _resolve(flow_id: str | None, available_tools, modules_on):
+def _resolve(flow_id: str | None, available_tools, modules_on, max_iters):
     """把 id + 现场情况解析成 `(可挂载的 spec | None, 原因码列表)`。
 
     ⚠️ 私有：`step_block`（要文本）与 `catalog`（要结构）**共用这一份判据** ——
     各写一次的话，"界面说能装、装配说不能"就会出现，而**两边都没有红灯**
     （同 `prompt._resolve` 头注释记的那条纪律）。
+
+    🔴 `max_iters` = **本租户本次真正会用的轮次上限**（`loop._effective_budget` 的
+    第一个返回值 —— 与 `for i in range(start_iter, max_iters)` 用的是**同一个数**）。
+    ⛔ 别在这里自己去读配置：那会造出第二份判据，而"界面按 A 判、循环按 B 跑"的
+    失效形态是**流程少挂/多挂一条而两边都不报错**。
+
+    🔴 **判据是"步数 > 轮数预算 ⇒ 整条不挂载"**，不是"走到哪算哪"：
+    挂上一段在结构上走不完的指令，等于把「这次做不完」藏进一次**看起来正常**的问答里
+    （用户以为模型偷懒，管理员以为流程没生效）。与 `requires_modules` 同一档 ——
+    挡在**挂载**这一层，理由是那句"用它也没用"。
+
+    ⚠️ `max_iters=None`（**未知**）⇒ **不挡**（fail-open，照今天的样子挂）。
+    方向与下面模块那条**刻意相反**，理由与 `mount_block` / `_scenario_mount` 完全一致：
+    挡掉 = **不给模型**那段指令，猜错方向就是让一个配了流程的空间**悄悄退回没有流程**。
+    宁可挂上去走不完（用户看得见"做到一半"），也不要静默地少一套规矩。
+    ⚠️ 实践中 `None` 几乎到不了：`_effective_budget` 读不到租户配置时回落平台默认，
+    它自己就 fail-open（见那个函数的 docstring）⇒ 调用方拿到的一律是 int。
     """
     if flow_id is None:
         return None, []
@@ -381,6 +407,10 @@ def _resolve(flow_id: str | None, available_tools, modules_on):
         return None, [BLOCKED_UNKNOWN_ID]
     if [m for m in spec.requires_modules if m not in set(modules_on)]:
         return None, [BLOCKED_MODULE_OFF]
+    # 🔴 顺序在模块那条**之后**：两条同时命中时，"模块没开通"更根本、也更可操作
+    # （开通模块 ⇒ 它就自动可用了；预算那条还得管理员自己权衡流程长短）。
+    if max_iters is not None and len(spec.steps) > max_iters:
+        return None, [BLOCKED_BUDGET_TOO_SMALL]
     return spec, []
 
 
@@ -420,7 +450,8 @@ def step_block(spec: FlowSpec, idx: int, available_tools) -> str:
     return "\n" + "\n".join(_step_lines(spec, idx, set(available_tools))) + "\n"
 
 
-def mounted(block: dict | None, available_tools, modules_on) -> FlowSpec | None:
+def mounted(block: dict | None, available_tools, modules_on,
+            max_iters) -> FlowSpec | None:
     """**这次真的挂上了哪一份流程**（没挂 / 挂不上 ⇒ `None`）。
 
     🔴 存在的唯一理由：`enabled_flow()`（**库里写了什么**）与 `mount_block()`（**这次实际
@@ -429,18 +460,21 @@ def mounted(block: dict | None, available_tools, modules_on) -> FlowSpec | None:
     「`injected=[0]` 说第 0 步注过了、system 里其实一个字都没有」，随后驱动点**直接从
     第 1 步开始追加** —— 整个流程少了第一步，而且**没有任何地方报错**。
     ⇒ **判据只此一处**：文本（`mount_block`）与运行态（本函数）必须共用它。
+
+    ⚠️ `max_iters` 是 `_resolve` 的第 4 个入参（租户本次的轮次上限），
+    形状与坑写在那个函数的 docstring 里；本函数只**透传**，⛔ 不在此处另判一次。
     """
-    spec, _reasons = _resolve(enabled_flow(block), available_tools, modules_on)
+    spec, _reasons = _resolve(enabled_flow(block), available_tools, modules_on, max_iters)
     return spec
 
 
-def mount_block(block: dict | None, available_tools, modules_on) -> str:
+def mount_block(block: dict | None, available_tools, modules_on, max_iters) -> str:
     """拼首步要追加进那条 System message 的段落；**没启用 / 挂不上时返回空串**。
 
     🔴 返回空串是**契约**：一个没启用流程的空间，拼出来的 system content 必须与
     加这个功能之前**逐字节一致**（同 `prompt.mount_block` 那条，理由逐字相同）。
     """
-    spec = mounted(block, available_tools, modules_on)
+    spec = mounted(block, available_tools, modules_on, max_iters)
     if spec is None:
         return ""
     # 🔴 "不一定是紧邻的下一号"这句是**必须的**（8b 起）：流程有分支，
@@ -562,7 +596,7 @@ def notice_block(spec: FlowSpec, step: int, reason: str) -> str:
         "⛔ 不要在答案里把它说成已完成 —— 后续结论要说明缺了这一步的数据。\n")
 
 
-def catalog(block: dict | None, available_tools, modules_on) -> dict:
+def catalog(block: dict | None, available_tools, modules_on, max_iters) -> dict:
     """给**管理员**看的目录。返回 `{"flow_id", "unknown_id", "items"}`。
 
     与 `mount_block` 的**唯一**差别是"给谁看"：同一个 `_resolve`，
@@ -576,7 +610,7 @@ def catalog(block: dict | None, available_tools, modules_on) -> dict:
 
     items: list[dict] = []
     for fid, spec in FLOWS.items():
-        _ok, reasons = _resolve(fid, available_tools, modules_on)
+        _ok, reasons = _resolve(fid, available_tools, modules_on, max_iters)
         items.append({
             "id": fid,
             "name": spec.name,
@@ -604,11 +638,18 @@ def catalog(block: dict | None, available_tools, modules_on) -> dict:
                 for st in spec.steps
             ],
         })
-    _spec, own_reasons = _resolve(chosen, available_tools, modules_on)
+    _spec, own_reasons = _resolve(chosen, available_tools, modules_on, max_iters)
     return {
         "flow_id": chosen,
         "unknown_id": unknown,
         "max_steps": MAX_FLOW_STEPS,
+        # ⛔ **不回吐 `max_iters`**（先前想过，撤了）：界面要显示的那个数**它已经有了**
+        # —— 顶层 `/agent/config` 就带 `max_iters`，store 里是 `agentCfg.maxIters`。
+        # 在这里再回一个同名数 = 同一个量两个来源，而失效形态是"两个数不一样、
+        # 用户不知道该信哪个"（同 `stores/app.js` 里 `max_steps` 那条注释：
+        # 没人读的键映进去就是"没人读的状态"）。
+        # ⚠️ 但**判据本身要收在这儿**：界面**不**用 `maxIters` 去重判
+        # 「步数 > 预算」—— 那是 `_resolve` 的活，界面只显示后端给的 `blocked_by`。
         "enabled_spec_blocked_by": own_reasons,
         "items": items,
     }

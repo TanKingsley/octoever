@@ -288,15 +288,26 @@ next_if: tuple[Predicate, ...]   # 有序，第一条命中者胜；都不中 �
 | `MAX_FLOW_STEPS` | 5 | 每步一段指令都进 `messages[0]` 且**不回收** ⇒ 提示词单调增长 |
 | `MAX_STEP_CHARS` | 400 | 照 `MAX_PARAMS_CHARS` 同款：超了**直接报错**，⛔ 不截断（截断掉的一半可能是"必须先确认口径"这种前置条件，而剩下的仍然通顺） |
 | `MAX_FLOW_CHARS` | 2000 | 全流程指令总量闸 |
-| 🔴 步数 vs 轮数 | ⚠️ **今天没有闸门**（见下） | 步数超过租户的 `agent_max_iters` ⇒ **流程走不到最后一步**，而它表现为"任务做了一半就没了" |
+| 🔴 步数 vs 轮数 | ✅ **装配期闸门（2026-10-02 已落地）**：`staged._resolve` 拿租户本次的 `max_iters` 与 `len(spec.steps)` 比一次，**步数 > 预算 ⇒ 整条不挂载** + 给管理员一个 `budget_too_small` | 步数超过租户的 `agent_max_iters` ⇒ **流程走不到最后一步**，而它表现为"任务做了一半就没了" |
 
 🔴 **上面那格原本写的"声明期校验"是假的，别照它做**：`_validate_registry` 是**静态**的，
 它看不见**租户**的预算（预算在 `Tenant.config` 里，装配时才知道）。而
 `MAX_FLOW_STEPS=5` 只是**相对默认预算**（`agent_max_iters` 默认 15）留的余量 ——
 下限是 `MIN_AGENT_ITERS = 1`，租户完全可以把预算调到比步数小。
-📌 **真要挡住它**：装配时拿租户的 `max_iters` 与 `len(spec.steps)` 比一次，
-不满足就**整条不挂载**（照 `requires_modules` 那条的做法，并给管理员一个 `blocked_by`）。
-今天**没做** ⇒ 记在 §11 待办，⛔ 别在文档里写成"已经有了"。
+✅ **已按上面那句做掉了**（2026-10-02，不要再当待办）。落点与三条边角：
+
+- `staged._resolve(flow_id, available_tools, modules_on, max_iters)` 第 4 个入参
+  = **租户本次真正的轮次上限**（`loop._effective_budget` 的第一个返回值，
+  与 `for i in range(start_iter, max_iters)` **同一个数**）。判据只此一处，
+  `mounted` / `mount_block` / `catalog` 全是透传。
+- 顺序：`unknown_id` → `module_off` → `budget_too_small`（模块那条更根本、更可操作）。
+- 🔴 `max_iters=None`（未知）⇒ **不挡**（fail-open），方向与模块那条**相反**：
+  挡掉 = 不给模型那段指令 ⇒ 一个配了流程的空间**悄悄退回没有流程**。
+- ⚠️ **恢复路径也重判一次**（`loop._flow_spec_on_resume` 收 `max_iters`），用的是
+  **当前**的租户预算 ⇒ 暂停期间预算被调小，恢复出来的任务也会停下不推。
+  已注入的几步不回收（它们在快照里），所以现象是"停在原处"。
+- 装置：`tests/test_agent_flows.py` 六个用例 + 变异 `F28`（闸门失效）/ `F29`（写成 `>=`，
+  3 步配 3 轮被误挡）。
 
 **挂载闸门**（照抄 `scenarios.py` 的 fail 策略）：
 

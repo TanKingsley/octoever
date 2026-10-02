@@ -578,7 +578,7 @@ def _scenario_mount(tenant_id: str, tool_names: list[str]) -> tuple[str, list[st
         return "", None
 
 
-def _flow_mount(tenant_id: str, tool_names: list[str]):
+def _flow_mount(tenant_id: str, tool_names: list[str], max_iters: int | None):
     """拼「本空间启用的流程」的**首步**那一段 + 交出**本次真正挂上了哪一份**。
 
     返回值 `(要追加进 system 的文本, 挂上的 `FlowSpec` | None)`。两件事**必须同源**：
@@ -605,7 +605,11 @@ def _flow_mount(tenant_id: str, tool_names: list[str]):
         feats = get_features(tenant_id)
         mods = [k for k, on in feats.items() if on]
         # 🔴 下面两句读的是**同一份** `block` / `mods`（理由同 `_scenario_mount`）
-        return _flow_mount_block(block, tool_names, mods), _flow_mounted(block, tool_names, mods)
+        # 🆕 2026-10-02：`max_iters` 是**租户本次真正的轮次上限**（`_effective_budget`
+        # 的第一个返回值，与主循环 `for i in range(start_iter, max_iters)` 同一个数）
+        # ⇒ 步数超过它时整条不挂载（`staged._resolve`）。⛔ 别在这里再读一次配置。
+        return (_flow_mount_block(block, tool_names, mods, max_iters),
+                _flow_mounted(block, tool_names, mods, max_iters))
     except Exception:
         logger.warning("拼「流程」段落失败，按一条都没启用处理", exc_info=True)
         return "", None
@@ -651,7 +655,8 @@ def _skill_card_mount(tenant_id: str) -> tuple[str, list[str] | None]:
         return "", None
 
 
-def _flow_spec_on_resume(flow_id, tenant_id: str, tool_names: list[str]):
+def _flow_spec_on_resume(flow_id, tenant_id: str, tool_names: list[str],
+                         max_iters: int | None):
     """**恢复路径**上按 id 现查那一份流程（`None` = 不驱动，照旧是保守方向）。
 
     🔴 与装配路径**共用同一个判据**（`flows.mounted`），只换了一样输入：
@@ -672,7 +677,13 @@ def _flow_spec_on_resume(flow_id, tenant_id: str, tool_names: list[str]):
         from ..utils.tenant_features import get_features
 
         mods = [k for k, on in get_features(tenant_id).items() if on]
-        return _flow_mounted({"flow_id": flow_id}, tool_names, mods)
+        # ⚠️ `max_iters` 取的是**当前**的租户预算（与装配路径同一个来源），⛔ 不是
+        # "暂停那一刻"那个数。⇒ 暂停期间管理员把预算调小到小于步数时，恢复出来的
+        # 任务**也会停下不推**。这是**有意**的，与上面 `requires_modules` 同一条：
+        # 两道门都在恢复路径上重判一次，"暂停期间配置变了的空间按新配置跑"。
+        # ⚠️ 副作用与模块那条逐字相同：`messages[0]` 里**已注入**的那几步不回收
+        # （它们是快照的一部分），所以现象是"停在原处"，不是"少了几段指令"。
+        return _flow_mounted({"flow_id": flow_id}, tool_names, mods, max_iters)
     except Exception:
         logger.warning("恢复时解析流程失败，按不驱动处理", exc_info=True)
         return None
@@ -1908,6 +1919,15 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     #: 重放 + `awaiting` 批准两支）。非恢复路径恒为空 ⇒ 下面那道
     #: `K3′·await（恢复入口）` 是纯 no-op。
     resumed: list[dict] = []
+    # 🔴 两个预算**空间配置优先 → 回落平台设置**（2026-10-02 起可配，改完不用重启）。
+    # 见 `_effective_budget`：范围与耦合在写面就拦过了，这里拿到的一定是自洽的一对。
+    # ⚠️ **必须放在这个 `if` 之前**（2026-10-02 从下面挪上来的）：`max_iters` 现在
+    # 不只喂主循环，还喂**两条挂载路径**上的流程闸门（`_flow_spec_on_resume` /
+    # `_flow_mount` ⇒ `staged._resolve` 的「步数 > 轮数预算 ⇒ 整条不挂载」）。
+    # 留在下面的话，恢复分支那次挂载会拿到一个**还没赋值的名**（`UnboundLocalError`
+    # 只在"恢复 + 配了流程"这条路上炸），而装配分支那次的判据会晚于使用。
+    # ⚠️ 挪上来**不改任何语义**：它是纯读（租户配置 + 平台设置），两次读之间没有任何写。
+    max_iters, total_timeout = _effective_budget(ctx.tenant_id)
     if resume_from is not None:
         # 🆕 HITL：快照里的 `awaiting` 行要靠人的决定才能处置（批准 ⇒ 执行 /
         # 拒绝 ⇒ 换条路）。⚠️ 读失败**不抛**（`decision_statuses` 返回空 dict）——
@@ -1975,7 +1995,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
             _step = raw_flow.get("step")
             _inj = raw_flow.get("injected")
             flow = {
-                "spec": _flow_spec_on_resume(_fid, ctx.tenant_id, tool_names),
+                "spec": _flow_spec_on_resume(_fid, ctx.tenant_id, tool_names, max_iters),
                 "flow_id": _fid if isinstance(_fid, str) else None,
                 "step": _step if isinstance(_step, int) and not isinstance(_step, bool) else 0,
                 "injected": [k for k in (_inj if isinstance(_inj, list) else [])
@@ -2004,7 +2024,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 行为指示**之前**（`_ROUND_NARRATION` 是全篇总则，压在最后）。
         # 🔴 与「方案」不同：流程是**互斥单选**（`agent_config["flow_id"]` 是单个字符串），
         # 而且它**会随轮次往前走** —— 见下面 `flow` 运行态的初始化与 `_drive_flow`。
-        flow_text, flow_spec = _flow_mount(ctx.tenant_id, tool_names)
+        flow_text, flow_spec = _flow_mount(ctx.tenant_id, tool_names, max_iters)
         # 🆕 S5′b：上传技能的 **L1 名片**（只有 name + description + id，⛔ 不注入正文）。
         # 🔴 位置在流程**之后**、行为指示**之前**：它与「方案」是同一类东西
         # （"这个空间让我照着做点什么"），所以紧挨着方案那批读起来才顺；
@@ -2073,9 +2093,8 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     # ⚠️ 这个事实**查不到历史**：`agent_tasks.await_kind` 恢复即清空（`task_store.py:364`）
     # ⇒ 终局那一刻库里读不出来，只能由这里当场传（见 `notifier.TaskNotice.awaited`）。
     awaited = isinstance(await_outcome, dict)
-    # 🔴 两个预算**空间配置优先 → 回落平台设置**（2026-10-02 起可配，改完不用重启）。
-    # 见 `_effective_budget`：范围与耦合在写面就拦过了，这里拿到的一定是自洽的一对。
-    max_iters, total_timeout = _effective_budget(ctx.tenant_id)
+    # 🔴 两个预算在**上面**（`if resume_from` 之前）就取好了 —— 那里有完整的理由。
+    # ⛔ 别把 `_effective_budget` 挪回这里：恢复分支上的流程挂载也要用它。
     # `full` = 本轮全文（超时交出用）；`tbuf`/`rbuf` = 尚未发射的正文/思考增量
     # （各自攒够 `_DELTA_FLUSH` 就一起发，见 `_mk_delta_cb`）；
     # `cur` = **这个缓冲区属于哪一轮**（每轮开头写，见那处的注释）。

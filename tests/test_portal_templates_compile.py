@@ -303,7 +303,10 @@ _TRAILING_COMMENT = re.compile(r"<!--(?:(?!-->)[\s\S])*-->\s*$")
 _USER_HTML = _REPO / "src" / "octoever" / "static" / "user.html"
 
 #: 少一个就说明抽取退化了（⛔ 别改成 `>= 0` 让它在"一片都没切出来"时静默变绿）。
-_MUST_HAVE_PANELS = {"overview", "cost", "members", "audit", "spaces", "api-keys", "agent-skills"}
+#: 🔄 2026-10-02：`agent-skills` **已从这个集合里拿掉** —— 那一屏搬去了智能调度页
+#: （`frontend-agent/src/views/SkillUploadView.vue`，见 `user.html` 侧栏那条注释），
+#: 门户这边**不再有**这个面板，留着它这条断言会永远红（而且是"缺面板"这种看不懂的红）。
+_MUST_HAVE_PANELS = {"overview", "cost", "members", "audit", "spaces", "api-keys"}
 
 
 def _user_html_panels() -> dict[str, str]:
@@ -347,9 +350,12 @@ console.log(JSON.stringify(bad));
 def test_手写页的每一屏都编得过():
     r"""🔴 `user.html` 每一屏都真编一遍（结构错在这里就红，⛔ 不是等白屏）。
 
-    真身：S5′c2 新加「上传技能」那一屏是**手写**的 88 行模板，而本文件此前对 `static/*.html`
-    **只扫表达式、不编结构** ⇒ 少一个 `</div>` 没有任何闸门会说一句话
+    真身：S5′c2 加「上传技能」那一屏时写了一份**手写**的 88 行模板，而本文件此前对
+    `static/*.html` **只扫表达式、不编结构** ⇒ 少一个 `</div>` 没有任何闸门会说一句话
     （`node --check` 只看 `<script>` 里的 JS，模板对它是不可见的文本）。
+    ⚠️ 那一屏本身 2026-10-02 已搬去智能调度页（`SkillUploadView.vue`，那边有它自己的
+    结构判据 `frontend-agent/checks/skillsupload_struct_check.js`）；**本测试照旧留着** ——
+    它守的是**门户这一整页**，与某一屏在不在无关。
 
     🔴 **它管的是"编得过"，不是"编对了"** —— 逐条实测过的变异（2026-10-02，`_MUST_HAVE_PANELS`
     与 `_PANEL_TAIL` 那两条是改这两个常量本身）：
@@ -357,10 +363,10 @@ def test_手写页的每一屏都编得过():
               ③ 属性引号吃掉闭合尖括号（`<div class="card"`）；④ `_PANEL_TAIL` 改成不存在的串
               ⇒ `raw.index` 抛 `ValueError`（自证那条）。
       ✅ **绿**（实测如此，⛔ 别照着"看着像错"的直觉往上加断言）：
-              ⑤ 从 `_MUST_HAVE_PANELS` 里拿掉 `agent-skills` —— 它是**哨兵**，判据是"编得过"；
+              ⑤ 从 `_MUST_HAVE_PANELS` 里拿掉 `api-keys` —— 它是**哨兵**，判据是"编得过"；
               ⑥ HTML 注释里加反引号 —— in-DOM 模板走的是浏览器 HTML 解析，**反引号无害**
                 （`@vue/compiler-sfc` 那条坑只对 `.vue` 的 `<script>` 成立）；
-              ⑦ `v-if` 打成 `v-iff`（未知指令只是普通属性）；⑧ 插值写成 `{{ skMax` 不闭合。
+              ⑦ `v-if` 打成 `v-iff`（未知指令只是普通属性）；⑧ 插值写成 `{{ akList` 不闭合。
     """
     node = _node()
     panels = _user_html_panels()

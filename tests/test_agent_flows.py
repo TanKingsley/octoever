@@ -56,8 +56,8 @@ MUTATION_TARGET = "src/octoever/agent/skills/staged.py"
 
 MUTATIONS = [
     ('F1 空配置也拼一段（全平台每个空间的提示词被悄悄改了）',
-     '    spec = mounted(block, available_tools, modules_on)\n    if spec is None:\n        return ""',
-     '    spec = mounted(block, available_tools, modules_on)\n'
+     '    spec = mounted(block, available_tools, modules_on, max_iters)\n    if spec is None:\n        return ""',
+     '    spec = mounted(block, available_tools, modules_on, max_iters)\n'
      '    if spec is None:\n        return "\\n## 本空间启用的流程\\n"'),
     ('F2 白名单失效（注册表里没有的 id 也照挂）',
      '    return v if v and v in FLOWS else None',
@@ -67,7 +67,7 @@ MUTATIONS = [
      '        return None, [BLOCKED_MODULE_OFF]',
      '    if False:\n        return None, [BLOCKED_MODULE_OFF]'),
     ('F4 挂载判据绕过模块闸门（段落里没第 0 步、运行态却以为注过了）',
-     '    spec, _reasons = _resolve(enabled_flow(block), available_tools, modules_on)\n'
+     '    spec, _reasons = _resolve(enabled_flow(block), available_tools, modules_on, max_iters)\n'
      '    return spec',
      '    return FLOWS.get(enabled_flow(block) or "")'),
     ('F5 丢掉的工具不点名（模型拿着一个调不动的名字瞎撞）',
@@ -93,14 +93,14 @@ MUTATIONS = [
      '    spec = flow.get("spec")\n    if spec is None:\n        return',
      '    spec = flow.get("spec")\n'
      '    if spec is None:\n'
-     '        spec = _flow_mounted({"flow_id": "data_qa_steps"}, [], ["nl2sql"])'),
+     '        spec = _flow_mounted({"flow_id": "data_qa_steps"}, [], ["nl2sql"], 99)'),
     ('F11 快照不存流程（恢复必然从头再推一遍）',
      'src/octoever/agent/loop.py',
      '        "flow": flow,', '        "flow": None,'),
     ('F12 恢复路径绕过模块闸门（暂停期间模块被关掉，指令照旧往下发）',
      'src/octoever/agent/loop.py',
-     '        return _flow_mounted({"flow_id": flow_id}, tool_names, mods)',
-     '        return _flow_mounted({"flow_id": flow_id}, tool_names, [])'),
+     '        return _flow_mounted({"flow_id": flow_id}, tool_names, mods, max_iters)',
+     '        return _flow_mounted({"flow_id": flow_id}, tool_names, [], max_iters)'),
     ('F13 空请求守卫漏掉 skill_ids（只带它 ⇒ 400，整个新组不可用）',
      'src/octoever/api/routes_agent.py',
      '"max_iters", "total_timeout_s", "skill_ids")):',
@@ -179,11 +179,28 @@ MUTATIONS = [
     ('F24 声明期允许回跳（指令反复注入且 system 不回滚）',
      '                if step_ids.index(p.to) <= i:',
      '                if False and step_ids.index(p.to) <= i:'),
+    ('F28 预算闸门失效（步数超过租户轮数预算也照挂 ⇒ 结构上走不完且无红灯）',
+     'src/octoever/agent/skills/staged.py',
+     '    if max_iters is not None and len(spec.steps) > max_iters:\n'
+     '        return None, [BLOCKED_BUDGET_TOO_SMALL]',
+     '    if False:\n'
+     '        return None, [BLOCKED_BUDGET_TOO_SMALL]'),
+    ('F29 预算判据写成 `>=`（3 步的流程配 3 轮被误挡，而界面上它整个不见了）',
+     'src/octoever/agent/skills/staged.py',
+     '    if max_iters is not None and len(spec.steps) > max_iters:',
+     '    if max_iters is not None and len(spec.steps) >= max_iters:'),
 ]
 
 ALL_ON = ["qa", "nl2sql", "extraction", "crawl", "schedule"]
 FLOW_ID = "data_qa_steps"
 TOOLS = ["schema_describe", "sql_query"]
+#: 🔴 绝大多数用例**故意**给一个宽裕的预算（> 任何一条流程的步数）：本文件要守的是
+#: 挂载/驱动那几条不变式，⛔ 不是预算闸门 —— 让预算在这里顺手挡掉流程，那些用例
+#: 会**静默变成空用例**（挂载恒为空串，断言恰好都还成立）。预算那条闸门自己的
+#: 用例在文件末尾，用的是**故意小**的数。
+BUDGET = 99
+#: 故意**小**的预算（小于 `data_qa_steps` 的 3 步）—— 预算那条闸门自己的用例用它。
+TIGHT = 2
 
 # ── HTTP 面（写面 / 读面）：与 `test_agent_scenarios.py` 同款脚手架 ──────────
 JWT_SECRET = "test-secret-for-agent-flow-tests-0123456789"
@@ -270,20 +287,20 @@ def _done(tool: str, ok: bool = True) -> dict:
 # ═══════════════════════════════════════════════════════════
 
 def test_没启用流程时挂载段落是空串():
-    assert F.mount_block({}, TOOLS, ALL_ON) == ""
-    assert F.mount_block(None, TOOLS, ALL_ON) == ""
+    assert F.mount_block({}, TOOLS, ALL_ON, BUDGET) == ""
+    assert F.mount_block(None, TOOLS, ALL_ON, BUDGET) == ""
     # 库里存着一个注册表里没有的 id ⇒ 静默丢掉（对管理员可见的那一半在 `catalog`）
-    assert F.mount_block({"flow_id": "no_such_flow"}, TOOLS, ALL_ON) == ""
+    assert F.mount_block({"flow_id": "no_such_flow"}, TOOLS, ALL_ON, BUDGET) == ""
 
 
 def test_启用一条流程首步就进段落且mounted给出同一份():
-    text = F.mount_block({"flow_id": FLOW_ID}, TOOLS, ALL_ON)
+    text = F.mount_block({"flow_id": FLOW_ID}, TOOLS, ALL_ON, BUDGET)
     assert text
     assert "schema_describe" in text
     assert "第 1 步" in text
     # 🔴 **只有首步**：后续步骤由轮间驱动点追加，不在挂载时就全塞进去
     assert "第 2 步" not in text
-    assert F.mounted({"flow_id": FLOW_ID}, TOOLS, ALL_ON) is F.FLOWS[FLOW_ID]
+    assert F.mounted({"flow_id": FLOW_ID}, TOOLS, ALL_ON, BUDGET) is F.FLOWS[FLOW_ID]
 
 
 def test_模块没开通时整条不挂载且mounted也不给():
@@ -292,19 +309,89 @@ def test_模块没开通时整条不挂载且mounted也不给():
     两处若不一致（文本空串、运行态非 None），驱动点会以 `injected=[0]` 起手，
     而 system 里根本没有第 0 步 ⇒ **整条流程少一步**，且**没有任何红灯**。
     """
-    assert F.mount_block({"flow_id": FLOW_ID}, TOOLS, []) == ""
-    assert F.mounted({"flow_id": FLOW_ID}, TOOLS, []) is None
+    assert F.mount_block({"flow_id": FLOW_ID}, TOOLS, [], BUDGET) == ""
+    assert F.mounted({"flow_id": FLOW_ID}, TOOLS, [], BUDGET) is None
+
+
+def test_预算比步数少时整条不挂载():
+    """🆕 2026-10-02：租户的轮次预算 **小于** 流程步数 ⇒ 整条不挂载。
+
+    🔴 为什么不是"照挂、走到哪算哪"：`max_iters` 是 `for i in range(...)` 的上界，
+    步数超过它时流程**在结构上就走不完**，而现象是「任务做了一半就没了」——
+    用户以为模型偷懒、管理员以为流程没生效，**两边都没有红灯**。
+
+    ⚠️ 与模块那条一样，**文本与运行态必须同时**给出"没挂"（不变式 2）：只挡一边的话，
+    驱动点会拿着一个非 None 的 spec 往下推，而 system 里一个字都没注入。
+    """
+    assert F.mount_block({"flow_id": FLOW_ID}, TOOLS, ALL_ON, TIGHT) == ""
+    assert F.mounted({"flow_id": FLOW_ID}, TOOLS, ALL_ON, TIGHT) is None
+
+
+def test_预算刚好等于步数时照挂():
+    """🔴 **边界**：判据是"步数 **>** 预算"，⛔ 不是 `>=`。
+
+    3 步的流程配 3 轮预算是**走得完的**（每轮推进一步，第 3 轮收尾）——
+    写成 `>=` 会把它误挡，而现象是"管理员把预算调到 3、流程反而整个不见了"，
+    且没有任何地方说为什么。这条用例就是为 `>=` 那个变异存在。
+    """
+    steps = len(F.FLOWS[FLOW_ID].steps)
+    assert steps == 3, "这条用例把 3 当已知数写死了；流程改了步数这里要跟着改"
+    assert F.mount_block({"flow_id": FLOW_ID}, TOOLS, ALL_ON, steps)
+    assert F.mounted({"flow_id": FLOW_ID}, TOOLS, ALL_ON, steps) is F.FLOWS[FLOW_ID]
+
+
+def test_预算未知时不挡failopen():
+    """🔴 `None` = **未知** ⇒ 照挂（fail-open），方向与模块那条**刻意相反**。
+
+    挡掉 = **不给模型**那段指令 ⇒ 一个配了流程的空间**悄悄退回没有流程**。
+    宁可挂上去走不完（用户看得见"做到一半"），也不要静默地少一套规矩。
+    （同 `mount_block` / `_scenario_mount` 那条：注入的是指令文本，猜错方向就是
+    给模型一套没人批准的规矩 —— 这里"没人批准"的那一套恰好是"没有流程"。）
+    """
+    assert F.mount_block({"flow_id": FLOW_ID}, TOOLS, ALL_ON, None)
+    assert F.mounted({"flow_id": FLOW_ID}, TOOLS, ALL_ON, None) is F.FLOWS[FLOW_ID]
+
+
+def test_模块没开通优先于预算太小():
+    """两条同时命中 ⇒ 报 `module_off`（更根本、也更可操作：开通模块它就自动可用了）。"""
+    _spec, reasons = F._resolve(FLOW_ID, TOOLS, [], TIGHT)
+    assert reasons == [F.BLOCKED_MODULE_OFF]
+
+
+def test_目录把预算这条原因如实交出去():
+    """管理面要**说出来**（与装配面的 fail-quiet 分工，同 `requires_modules` 那条）。"""
+    cat = F.catalog({"flow_id": FLOW_ID}, TOOLS, ALL_ON, TIGHT)
+    item = cat["items"][0]
+    assert item["blocked_by"] == [F.BLOCKED_BUDGET_TOO_SMALL]
+    assert item["usable"] is False
+    # ⛔ 别顺手回吐 `max_iters`：界面要显示的那个数顶层 `/agent/config` 已经给了
+    # （`agentCfg.maxIters`），两个来源迟早对不上。
+    assert "max_iters" not in cat
+
+
+def test_恢复路径也按预算挡(monkeypatch):
+    """🔴 恢复路径共用同一个判据（`_flow_spec_on_resume` ⇒ `mounted`），只换输入来源。
+
+    ⚠️ 用的是**当前**的租户预算（⛔ 不是"暂停那一刻"那个数）：两道门都在恢复路径上
+    重判一次，"暂停期间配置变了的空间按新配置跑"。副作用是**已注入**的那几步不回收
+    （它们在快照里），所以现象是"停在原处"，不是"少了几段指令"。
+    """
+    from octoever.utils import tenant_features as tf
+
+    monkeypatch.setattr(tf, "get_features", lambda _t: {"nl2sql": True})
+    assert L._flow_spec_on_resume(FLOW_ID, "t_flow", TOOLS, BUDGET) is F.FLOWS[FLOW_ID]
+    assert L._flow_spec_on_resume(FLOW_ID, "t_flow", TOOLS, TIGHT) is None
 
 
 def test_缺工具在段落里被逐条点名():
-    text = F.mount_block({"flow_id": FLOW_ID}, [], ALL_ON)
+    text = F.mount_block({"flow_id": FLOW_ID}, [], ALL_ON, BUDGET)
     assert "schema_describe" in text          # 指令里那句"用 X"仍在
     assert "不可用" in text                    # 但**逐条点名**它这次没有
     assert "不要用别的方式拼凑" in text        # 且不许拿别的路数糊一个答案
 
 
 def test_步骤里的工具都可用时不出现不可用那句():
-    assert "不可用" not in F.mount_block({"flow_id": FLOW_ID}, TOOLS, ALL_ON)
+    assert "不可用" not in F.mount_block({"flow_id": FLOW_ID}, TOOLS, ALL_ON, BUDGET)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -465,15 +552,15 @@ def test_恢复时按id现查且模块关掉就不驱动(monkeypatch):
     from octoever.utils import tenant_features as tf
 
     monkeypatch.setattr(tf, "get_features", lambda _t: {"nl2sql": True})
-    assert L._flow_spec_on_resume(FLOW_ID, "t_flow", TOOLS) is F.FLOWS[FLOW_ID]
+    assert L._flow_spec_on_resume(FLOW_ID, "t_flow", TOOLS, BUDGET) is F.FLOWS[FLOW_ID]
 
     monkeypatch.setattr(tf, "get_features", lambda _t: {})
-    assert L._flow_spec_on_resume(FLOW_ID, "t_flow", TOOLS) is None
+    assert L._flow_spec_on_resume(FLOW_ID, "t_flow", TOOLS, BUDGET) is None
 
     # 平台在暂停期间删了这条流程 ⇒ 不驱动（system 里那几步是快照的一部分，照旧留着）
     monkeypatch.setattr(tf, "get_features", lambda _t: {"nl2sql": True})
-    assert L._flow_spec_on_resume("no_such_flow", "t_flow", TOOLS) is None
-    assert L._flow_spec_on_resume(None, "t_flow", TOOLS) is None
+    assert L._flow_spec_on_resume("no_such_flow", "t_flow", TOOLS, BUDGET) is None
+    assert L._flow_spec_on_resume(None, "t_flow", TOOLS, BUDGET) is None
 
 
 # ═══════════════════════════════════════════════════════════
@@ -625,7 +712,7 @@ def test_统一目录里两个模式的item带同样的八个字段():
     from octoever.agent.skills.catalog import catalog
 
     items = catalog({"scenario_ids": ["data_qa"]}, {"flow_id": FLOW_ID}, {},
-                    TOOLS, ALL_ON)["items"]
+                    TOOLS, ALL_ON, BUDGET)["items"]
     by_id = {i["id"]: i for i in items}
     common = {"id", "name", "description", "version", "enabled", "usable",
               "blocked_by", "requires_modules"}
@@ -650,7 +737,7 @@ def test_统一目录的unknown_ids是两张表合起来的一条列表():
     # 它同样必须进 `unknown_ids`，否则卸载一条技能之后界面上那个勾就**没有解释了**
     # （一行都不出现，也清不掉）。
     body = catalog({"scenario_ids": ["平台删了的方案"]}, {"flow_id": "平台删了的流程"},
-                   {"uploaded_skill_ids": ["卸掉的上传技能"]}, TOOLS, ALL_ON)
+                   {"uploaded_skill_ids": ["卸掉的上传技能"]}, TOOLS, ALL_ON, BUDGET)
     assert body["unknown_ids"] == ["平台删了的方案", "平台删了的流程", "卸掉的上传技能"]
     assert body["skill_ids"] == [], "不存在的那些一条都不该进启用列表"
 
@@ -801,7 +888,7 @@ def test_失败停住时注入一句话且只注入一次():
 
 def test_目录把分支与失败策略如实交出去(monkeypatch):
     """读面少给一个字段 ⇒ 前端界面上那条流程看起来是"直线"（而它是分支的）。"""
-    cat = F.catalog({"flow_id": FLOW_ID}, TOOLS, ALL_ON)
+    cat = F.catalog({"flow_id": FLOW_ID}, TOOLS, ALL_ON, BUDGET)
     step0 = cat["items"][0]["steps"][0]
     assert step0["on_fail"] == F.ON_FAIL_STOP
     assert step0["next_if"] == [{"kind": F.PRED_TOOL_FAILED, "tool": "schema_describe",

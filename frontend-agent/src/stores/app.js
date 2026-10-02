@@ -759,6 +759,46 @@ export const useAppStore = defineStore('app', () => {
     return await r.json()
   }
 
+  /** 🆕 已装技能清单（`GET /api/v1/admin/agent/skills`，**仅超管**）。
+   *
+   *  🔴 回的是**三个东西**，⛔ 不是一个数组：`skills` / `problems` / 三个上限
+   *  （`max_skills` / `max_description_chars` / `max_body_chars`）。上限**必须从服务端拿**，
+   *  在界面里写死一份 = 第二个事实源，后端一改那边就开始说谎。
+   *  ⚠️ `problems` 是「盘上有目录、却没能成为一条技能」的原因 —— 没有它，
+   *  用户会以为"我传过了"，而实际是某个字节让它没读出来（同 `catalog.unknown_ids`）。
+   *
+   *  ⚠️ 用 `_silent`：它是一次快速的目录扫描，而这一屏自己有 loading 三态
+   *  —— 再顶一条全局进度条是在为同一件事亮两次灯。 */
+  async function listUploadedSkills() {
+    const r = await api('/api/v1/admin/agent/skills', { _silent: true })
+    return await r.json()
+  }
+
+  /** 上传一个技能包（`POST .../skills/upload?overwrite=`）。
+   *
+   *  🔴 **不过 `_silent`**：这是本模块最重的一次请求（几十 MB 的 zip、服务端还要
+   *  两遍法校验 + 落盘），顶栏那条进度条是"它在动，别急着点第二次"的一个反馈。
+   *  ⚠️ `overwrite` 走**查询串**（后端是 `bool` 查询参），⛔ 别塞进 FormData。
+   *  ⚠️ 不设 `Content-Type`：`api()` 对 `FormData` **刻意跳过**那一步 —— 手写一个
+   *  `multipart/form-data` 会丢掉 `boundary`，服务端直接解不出文件。 */
+  async function uploadSkillZip(file, overwrite) {
+    const form = new FormData()
+    form.append('file', file)
+    const r = await api(
+      '/api/v1/admin/agent/skills/upload?overwrite=' + (overwrite ? 'true' : 'false'),
+      { method: 'POST', body: form })
+    return await r.json()
+  }
+
+  /** 卸载一条已装技能（`DELETE .../skills/{id}`，**真删盘上的目录**）。
+   *  ⚠️ 它**不检查引用面** —— 正勾着它的空间会变成「勾了但平台没有这条」，
+   *  这是 `uploaded.uninstall` 的拍板，界面上有一句话交代（`SkillUploadView.vue` 底部）。
+   *  ⚠️ `_silent`：删目录是瞬时的，行内的二次确认就是它的全部反馈。 */
+  async function uninstallSkill(id) {
+    await api('/api/v1/admin/agent/skills/' + encodeURIComponent(id),
+              { method: 'DELETE', _silent: true })
+  }
+
   /** 单条任务（含待决的人工确认）。`grant_id` 已由服务端剥掉 —— 前端永远不需要它。 */
   async function getTask(id) {
     const r = await api('/api/v1/agent/tasks/' + encodeURIComponent(id), { _silent: true })
@@ -933,6 +973,7 @@ export const useAppStore = defineStore('app', () => {
            conversationId, loadConversation, newConversation,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            agentStats,
+           listUploadedSkills, uploadSkillZip, uninstallSkill,
            decideTask, pollTask,
            forceLogin, t, api, bootstrap, loadTools }
 })

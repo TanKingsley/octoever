@@ -97,7 +97,8 @@ def validate_and_split(ids: list[str]) -> tuple[list[str], str, list[str]]:
 
 
 def catalog(scen_block: dict | None, flow_block: dict | None,
-            uploaded_block: dict | None, available_tools, modules_on) -> dict:
+            uploaded_block: dict | None, available_tools, modules_on,
+            max_iters) -> dict:
     """给**管理员**看的**统一**目录。返回：
 
     ```
@@ -127,12 +128,18 @@ def catalog(scen_block: dict | None, flow_block: dict | None,
     是**同一个函数的同一个结果**（`staged.catalog` 里两处都调 `_resolve`）——
     一个数据两个键，就会有人只更新一个。前端改读 `items` 里那一条。
 
+    🔴 `max_iters` = **本租户本次的轮次上限**，只喂给 `staged` 那一支（
+    `staged._resolve` 的「步数 > 轮数预算 ⇒ 整条不挂载」）。
+    ⚠️ 调用方给 `None` = 未知 ⇒ 那条闸**不挡**（fail-open，同 `staged._resolve` 的 docstring）。
+    ⛔ 别在这一层自己读配置算一遍 —— 这里只透传，判据只有 `staged._resolve` 一处
+    （同下面那句"不重新判定能不能用"）。
+
     ⚠️ 两个子 `catalog()` 各扫一遍自己的表，**它们的结果一字不改地用**：
     这一层只负责**加标签与并表**，⛔ 不重新判定"能不能用"（那会造出第二份判据，
     而它的失效形态是"界面说有、这一轮没挂"，两边都没红灯）。
     """
     scen = _prompt_catalog(scen_block, available_tools, modules_on)
-    flow = _staged_catalog(flow_block, available_tools, modules_on)
+    flow = _staged_catalog(flow_block, available_tools, modules_on, max_iters)
     ups = _scan_uploaded().skills
 
     items: list[dict] = []

@@ -392,14 +392,19 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
       <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='api-keys'}" @click="tab='api-keys'">
         <span v-html="Icons.key"></span>API 密钥<span class="tab-dot"></span>
       </div>
-      <!-- 🆕 S5′c2：上传技能（**仅超管**）。门取 `isSuperAdmin`，与后端
-           `agent_skill_routes._require_super_admin` 同档 —— 理由不是等级观念，是
-           「**谁能上传 = 谁能改模型行为**」：上传进来的正文进的是**系统提示词**。
-           ⚠️ **读取面也在同一道门里**（清单回的是上传者写的原文），⛔ 别以为只有写要收门。
-           ⛔ 也别把这一屏挪去工作台当空间配置 —— 它的主语是**平台**，不是某个空间。 -->
-      <div class="sidebar-tab" v-if="isSuperAdmin" :class="{active:tab==='agent-skills'}" @click="tab='agent-skills'">
-        <span v-html="Icons.upload"></span>上传技能<span class="tab-dot"></span>
-      </div>
+      <!-- 🔄 2026-10-02：「上传技能」**搬去了智能调度页**。用户原话：「这个上传技能的
+           放在智能调度页面，放在外部工具下方」⇒ 现在的落点是
+             · 侧栏那一项 / 那一屏的挂载 —— `frontend-agent/src/App.vue`
+               （`canConfigureExternal` 组里，紧跟「外部工具」之下，`key: 'upload'`）；
+             · 屏本体 —— `frontend-agent/src/views/SkillUploadView.vue`；
+             · 结构判据 —— `frontend-agent/checks/skillsupload_struct_check.js`。
+           ⛔ **别在这里加回来**：留两份的代价是两条真值 —— 上限口径（`max_skills` /
+           `max_description_chars` / `max_body_chars` 都从服务端拿）、删除语义（真删目录、
+           不检查引用面）、以及"装上来只是**平台有了这条**，还要在工作台勾上"那句话；
+           任何一处改了另一处会**静默说谎**。（同一条纪律的先例：能力包管理面从
+           「可用能力」搬回「外部工具」屏。）
+           ⚠️ **门一个字没变**，仍是超管 —— 理由照旧：「谁能上传 = 谁能改模型行为」
+           （上传进来的正文进的是系统提示词），所以**读取面也收在同一道门里**。 -->
       <div class="sidebar-footer">
         <div class="footer-logout" @click="doLogout">
           <span v-html="Icons.logout"></span>退出登录
@@ -1876,97 +1881,6 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
         </div>
       </div>
 
-      <!-- 🆕 S5′c2：上传技能（`GET|POST|DELETE /api/v1/admin/agent/skills*`，仅超管）。
-           🔴 这一屏画的是**平台级**的东西：装进来的技能对**全部空间**可见（各空间再各自勾选），
-           所以它不属于任何一个空间的配置面。 -->
-      <div v-if="tab==='agent-skills'">
-        <div class="page-title">上传技能</div>
-
-        <div class="card">
-          <h3 style="display:flex;align-items:center;gap:6px;margin:0 0 12px;font-size:14px">
-            <span v-html="Icons.upload"></span>上传技能包
-          </h3>
-          <div class="form-row">
-            <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
-              <input type="checkbox" v-model="skOverwrite">覆盖同 id 的已装技能
-            </label>
-            <button class="btn btn-primary" @click="pickSkillZip" :disabled="skUploading">
-              <span v-if="skUploading" class="spinner" style="width:11px;height:11px;border-width:2px;vertical-align:-1px;margin-right:4px"></span>{{ skUploading ? '上传中...' : '选择 zip 并上传' }}
-            </button>
-          </div>
-          <div v-if="skMsg" class="msg" :class="skMsgCls">{{ skMsg }}</div>
-          <!-- ⚠️ 这一屏的**上限口径来自服务端**（`max_skills` / `max_description_chars` /
-               `max_body_chars` 就在 GET 的响应里）：写死一份 = 第二个事实源，后端一改这里就说谎。
-               ⛔ 也**不**在这里写 zip 的字节上限 —— 它没随响应下发，而 400 的提示里已经写清了
-               （宁可不写，也不编一个数）。 -->
-          <div style="font-size:11px;color:var(--text-muted);margin-top:10px;line-height:1.7">
-            包内必须有一个 <code>SKILL.md</code>（开头一段 YAML：<code>id</code> / <code>name</code> /
-            <code>description</code> / <code>version</code>）。同类 zip 会被当场校验（防目录穿越、
-            防符号链接、防解压炸弹），不合规一律拒收。
-            <strong>装上来只是"平台有了这条"</strong> —— 还要在工作台的「技能」组里勾上，
-            它才会进那个空间的系统提示词。
-            <template v-if="skMax">上限：最多 <strong>{{ skMax }}</strong> 条 ·
-              说明 ≤ <strong>{{ skLimits.max_description_chars || '—' }}</strong> 字 ·
-              正文 ≤ <strong>{{ skLimits.max_body_chars || '—' }}</strong> 字。</template>
-          </div>
-        </div>
-
-        <!-- 🔴 「盘上有目录、却读不出来」必须有一处看得见（同 `catalog.unknown_ids` 的理由）：
-             没有它，用户会以为"我传过了"，而实际是某个字节让它没成为一条技能。 -->
-        <div v-if="skProblems.length" class="card" style="border:1px solid var(--danger)">
-          <h3 style="display:flex;align-items:center;gap:6px;margin:0 0 12px;font-size:14px;color:var(--danger)">
-            <span v-html="Icons.warning"></span>读不出来的目录 ({{ skProblems.length }})
-          </h3>
-          <ul style="font-size:11px;color:var(--text-muted);line-height:1.9;margin:0;padding-left:18px">
-            <li v-for="p in skProblems" :key="p">{{ p }}</li>
-          </ul>
-        </div>
-
-        <div class="card">
-          <h3 style="margin:0 0 12px;font-size:14px;display:flex;align-items:center;gap:6px">
-            <span v-html="Icons.upload"></span>已装技能 ({{ skList.length }})
-          </h3>
-          <div v-if="skLoading && !skList.length" style="text-align:center;padding:20px"><span class="spinner"></span></div>
-          <table v-else-if="skList.length" class="data-table">
-            <thead><tr>
-              <th style="width:150px">名称</th>
-              <th style="width:150px">id</th>
-              <th style="width:70px">版本</th>
-              <th>说明</th>
-              <th style="width:130px">包内文件</th>
-              <th style="width:80px">正文字数</th>
-              <th style="width:100px">操作</th>
-            </tr></thead>
-            <tbody>
-              <tr v-for="s in skList" :key="s.id">
-                <td><span style="font-weight:600;font-size:12px">{{ s.name || s.id }}</span></td>
-                <td><code style="font-size:11px;color:var(--text-muted)">{{ s.id }}</code></td>
-                <td style="font-size:11px;color:var(--text-muted)">{{ s.version || '—' }}</td>
-                <td style="font-size:11px;color:var(--text-muted);line-height:1.6">{{ s.description || '—' }}</td>
-                <td style="font-size:11px;color:var(--text-muted)">{{ (s.files || []).join('、') || '—' }}</td>
-                <td style="font-size:11px;color:var(--text-muted)">{{ s.body_chars }}</td>
-                <td style="white-space:nowrap">
-                  <template v-if="skDeletingId === s.id">
-                    <span class="confirm-row">确定卸载？
-                      <button class="btn btn-danger btn-sm" style="font-size:10px;padding:2px 6px" @click="uninstallAgentSkill(s.id)">确认</button>
-                      <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px" @click="skDeletingId=null">取消</button>
-                    </span>
-                  </template>
-                  <button v-else class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;color:var(--danger);border-color:var(--danger)" @click="skDeletingId=s.id"><span v-html="Icons.trash"></span> 卸载</button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <div v-else class="empty">平台还没有上传过技能</div>
-          <!-- ⚠️ 卸载是**真删目录**、且**不检查引用面**（`uploaded.uninstall` 的拍板）：
-               某个空间正勾着它也照删 —— 那边会如实列出「勾了但平台没有这条」，用户能自己清掉。
-               这句话必须写在这里，否则"删完那个空间悄悄少了一段指令"没有任何地方交代。 -->
-          <div style="font-size:11px;color:var(--text-muted);margin-top:10px;line-height:1.7">
-            卸载是<strong>直接删掉这个目录</strong>，且不检查谁在用：已经勾选了它的空间会变成
-            「勾了但平台没有这条技能」，需要在那边自己取消勾选。
-          </div>
-        </div>
-      </div>
       </template>
     </div>
   </div>
@@ -2199,18 +2113,6 @@ const app = Vue.createApp({
       akCreated: null,        // { key, name, username, tenant_id }
       akRevokingId: null,     // 内联「确认吊销」的 id
       akShowRevoked: false,   // 默认隐藏已吊销的（列表接口支持 include_revoked）
-      // ---- 上传技能（S5′c2，`/api/v1/admin/agent/skills*`，**仅超管**）----
-      // 🔴 `skList` / `skProblems` **分开存**：前者是"装好的技能"，后者是"盘上有目录但读不出来"。
-      // 合并成一个列表的话，坏目录会混进技能表里看着像一条能用的技能。
-      skList: [],
-      skProblems: [],
-      skLoading: false,
-      skUploading: false,
-      skOverwrite: false,     // 覆盖同 id 的已装技能（对应 `?overwrite=true`）
-      skDeletingId: null,     // 内联「确定卸载」的 id
-      skMax: 0,               // 服务端下发的条数上限（0 = 还没读到，界面就不显示这一行）
-      skLimits: {},           // { max_description_chars, max_body_chars }
-      skMsg: '', skMsgCls: '',
       // ---- 个人告警渠道（v0.94，见文件上方 CHAN_* 注释）----
       chanList: [],          // 接口返回的 5 类实例（未配置的类型也返回）
       chanLoading: false,
@@ -2433,8 +2335,8 @@ const app = Vue.createApp({
     // channels / cost 无权限门：角色不够由接口兜底、屏内如实说明（前端不镜像后端判据）。
     // ⚠️ v0.98：这两屏的后端接口现在是真的不设角色门了（channels 那族原先是 analyst+，
     // 编辑者进来整屏 403）。**改这里之前先去 routes_alerts.py 确认后端仍是 viewer+。**
-    if (qtab && ['overview','channels','cost','cost-models','members','audit','spaces','api-keys','agent-skills'].includes(qtab)) {
-      const ok = (qtab==='spaces'||qtab==='agent-skills') ? this.isSuperAdmin
+    if (qtab && ['overview','channels','cost','cost-models','members','audit','spaces','api-keys'].includes(qtab)) {
+      const ok = (qtab==='spaces') ? this.isSuperAdmin
         : (qtab==='members'||qtab==='audit'||qtab==='api-keys') ? this.isAdmin
         : qtab==='cost-models' ? this.canSeeCost    // 🔴 本屏后端有门（analyst+），前端必须同门
         : true
@@ -2450,7 +2352,6 @@ const app = Vue.createApp({
     else if (this.tab==='audit') { this.loadActionTypes(); this.loadAudit() }
     else if (this.tab==='spaces') { this.loadSpaces() }
     else if (this.tab==='api-keys') { this.loadApiKeys() }
-    else if (this.tab==='agent-skills') { this.loadAgentSkills() }
     this.pageLoading = false
   },
   beforeUnmount() {
@@ -3687,77 +3588,6 @@ const app = Vue.createApp({
         }
       } catch(e) { this.toast('网络错误', 'err') }
     },
-    // ---- 上传技能（S5′c2）----
-    async loadAgentSkills() {
-      this.skLoading = true
-      try {
-        const r = await fetch('/api/v1/admin/agent/skills')
-        if (!r.ok) {
-          // 🔴 失败时**必须把旧清单清掉**，⛔ 不能留着上一次的：403 之后留在屏幕上的那份
-          // 看起来与成功一模一样（用户会以为平台真有这些技能）。
-          this.skList = []; this.skProblems = []
-          this.skMsgCls = 'msg-err'
-          this.skMsg = r.status === 403 ? '无权查看（本屏仅超级管理员）'
-            : '清单读取失败（HTTP ' + r.status + '）'
-          return
-        }
-        const d = await r.json()
-        // ⚠️ 两个数组都按 `Array.isArray` 收：形状坏掉时显示空表，也好过在渲染里炸掉整屏。
-        this.skList = Array.isArray(d.skills) ? d.skills : []
-        this.skProblems = Array.isArray(d.problems) ? d.problems : []
-        this.skMax = typeof d.max_skills === 'number' ? d.max_skills : 0
-        this.skLimits = {
-          max_description_chars: d.max_description_chars,
-          max_body_chars: d.max_body_chars,
-        }
-        this.skMsg = ''; this.skMsgCls = ''
-      } catch(e) {
-        this.skList = []; this.skProblems = []
-        this.skMsgCls = 'msg-err'; this.skMsg = '网络错误'
-      }
-      this.skLoading = false
-    },
-    pickSkillZip() {
-      const input = document.createElement('input'); input.type = 'file'; input.accept = '.zip'
-      input.onchange = () => { const f = input.files[0]; if (f) this.uploadSkillZip(f) }
-      input.click()
-    },
-    async uploadSkillZip(file) {
-      this.skUploading = true; this.skMsg = ''; this.skMsgCls = ''
-      const form = new FormData(); form.append('file', file)
-      try {
-        const r = await fetch('/api/v1/admin/agent/skills/upload?overwrite=' + (this.skOverwrite ? 'true' : 'false'),
-                              { method: 'POST', body: form })
-        const d = await r.json().catch(() => ({}))
-        if (r.ok) {
-          // 🔴 成功提示里带上**装成了哪一条**：重名覆盖时"已上传"与"新装了一条"看起来一样，
-          // 而这两件事对管理员的意义完全不同（覆盖会换掉全平台那条的正文）。
-          const nm = (d.skill && d.skill.name) || (d.skill && d.skill.id) || ''
-          this.skMsgCls = 'msg-ok'
-          this.skMsg = '✅ 已装：' + nm + (this.skOverwrite ? '（覆盖）' : '')
-          await this.loadAgentSkills()
-        } else {
-          // ⚠️ `detail` 是后端写的**人话**（"包过大：上限 20MB" / "SKILL.md 缺 id" 之类），
-          // 原样显示；⛔ 别在这里再包一层"上传失败：上传失败"。
-          this.skMsgCls = 'msg-err'
-          this.skMsg = '❌ ' + (d.detail || ('上传失败（HTTP ' + r.status + '）'))
-        }
-      } catch(e) { this.skMsgCls = 'msg-err'; this.skMsg = '网络错误' }
-      this.skUploading = false
-    },
-    async uninstallAgentSkill(id) {
-      this.skDeletingId = null
-      try {
-        const r = await fetch('/api/v1/admin/agent/skills/' + encodeURIComponent(id), { method: 'DELETE' })
-        if (r.ok) {
-          this.toast('已卸载：' + id, 'ok')
-          await this.loadAgentSkills()
-        } else {
-          const d = await r.json().catch(() => ({}))
-          this.toast(d.detail || '卸载失败', 'err')
-        }
-      } catch(e) { this.toast('网络错误', 'err') }
-    },
   },
   watch: {
     tab(v) {
@@ -3767,7 +3597,6 @@ const app = Vue.createApp({
       if (v==='audit') { this.loadActionTypes(); this.loadAudit(); }
       if (v==='spaces') { this.loadSpaces() }
       if (v==='api-keys') { this.loadApiKeys() }
-      if (v==='agent-skills') { this.loadAgentSkills() }
       if (v==='cost-models') {
         if (!this.cmLoaded) this.loadCostManagement()
         // 🔴 **切走再切回必须重绘**：`data()` 活在根组件上、全程不销毁，所以切回来时

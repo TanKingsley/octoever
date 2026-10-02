@@ -56,6 +56,7 @@
       <TasksView v-if="app.activeTab === 'tasks'" />
       <ToolsView v-if="app.activeTab === 'tools'" />
       <ExtView v-if="app.activeTab === 'ext'" />
+      <SkillUploadView v-if="app.activeTab === 'upload'" />
       <AgentStatsView v-if="app.activeTab === 'stats'" />
 
       <!-- 「对话」屏 = Header + 三栏（Agent 配置 │ 对话调试 │ Trace 观测）。
@@ -144,6 +145,7 @@ import ChatView from './views/ChatView.vue'
 import TasksView from './views/TasksView.vue'
 import ToolsView from './views/ToolsView.vue'
 import ExtView from './views/ExtView.vue'
+import SkillUploadView from './views/SkillUploadView.vue'
 import AgentStatsView from './views/AgentStatsView.vue'
 import AgentConfigPanel from './components/AgentConfigPanel.vue'
 import { useColumnResize } from './lib/useColumnResize.js'
@@ -200,6 +202,19 @@ const tabs = computed(() => {
   }
   if (app.canConfigureExternal) {
     out.push({ key: 'ext', label: '外部工具', icon: Icons.nodes, sep: out.length > 0 })
+    /* 🆕 2026-10-02（用户拍板）：「上传技能」从**门户的用户中心**搬到这里，
+       位置是「外部工具」**正下方**。原话：「这个上传技能的放在智能调度页面，放在外部工具下方」。
+       🔴 是**搬不是抄** —— 门户 `user.html` 那条 `agent-skills` tab（连同它的
+       模板 / 数据 / 三个方法）同批删掉了。留两份的代价是两条真值：
+       上限口径、删除语义、"装上来只是平台有了这条"那句话，任何一处改了另一处会静默说谎。
+       （同一条纪律的先例：能力包管理面从「可用能力」搬回「外部工具」屏。）
+       🔴 **门取 `canConfigureExternal`（超管）而不是 `moduleOn`**：它与「外部工具」是
+       同一类东西 —— **平台级配置**，装上的技能对全部空间可见；模块关掉时恰恰最需要它。
+       后端 `admin/agent_skill_routes._require_super_admin` 是同一道门（连读面也收在里面：
+       回的是上传者写进系统提示词的原文）。⚠️ 方向与「对话」「任务」**相反**，⛔ 别统一。
+       🔴 **`key` 叫 `upload` 而不是 `skills`**：`skills` 在本模块已是**空间级启用表**
+       （`app.agentCfg.skills`，左栏第七组）的意思。两个"技能"共用一个词，grep 会失去判别力。 */
+    out.push({ key: 'upload', label: '上传技能', icon: Icons.upload })
     /* 🆕 平台化路线图批 4：「统计」= 全平台执行统计（`GET /admin/agent/stats`）。
        🔴 它挂 `canConfigureExternal`（= 超管）**不是**新造一道门：那个端点自己就是
        `_require_super_admin`，且它算的是**跨所有空间**的数字。挂上模块开关更错 ——
@@ -224,9 +239,12 @@ watch(tabs, (list) => {
 /* 🔴 侧栏**默认就是图标态**（50px），不是 188px（2026-09-24 改，用户提出）。
    它是**唯一**的换屏入口（这个 SPA 没有 vue-router），所以**不能撤**；
    但 50px 的图标态与 188px 的功能完全相同 —— 省下的 138px 正是工作台左栏要的宽度。
-   五个图标形状互不相似（脑 / 清单 / 扳手 / 节点图 / 折线）+ 各带 `title` 悬停，
-   撑得住无文字；底部那个折叠按钮随时能把文字展开。
-   ⚠️ 代价是**首次进入少一层可发现性**（五个未标注的图标）。
+   🆕 2026-10-02 加了「上传技能」⇒ 六个图标形状互不相似（机器头 / 敞口框 / 扳手 /
+   节点图 / 折线 / 上传箭头）+ 各带 `title` 悬停，撑得住无文字；底部那个折叠按钮随时能把
+   文字展开。⚠️ 最后那一枚（`upload`，托盘 + 上箭头）与 `restore` 几乎同形 —— 但 `restore`
+   的三处引用（左栏回滚 / 任务卡重放 / 外部工具导入）里只有最后一处是"把一个包弄进来"，
+   与新这一枚**同义**，所以撞形可接受（理由写在 `icons.js` 那条注释里）。
+   ⚠️ 代价是**首次进入少一层可发现性**（六个未标注的图标）。
    如果这一点在真实使用中碍事，就把这个初值改回 `false` —— **只需要改这一行**。 */
 const sidebarCollapsed = ref(true)
 
