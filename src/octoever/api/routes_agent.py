@@ -84,6 +84,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from ..agent import runner
+from ..agent.events import STAGE_ERROR, stamp as _stamp_event
 from ..agent.conversation_store import AgentConversationStore
 from ..agent.registry import ToolCtx
 from ..agent.task_store import (
@@ -1105,7 +1106,7 @@ async def agent_run(req: AgentRunRequest, request: Request):
                 # 「记了堆栈的裸 except」本就放行；加了反而会被 RUF100 报成无用指令。
                 logger.exception(f"[{request_id}] 智能调度失败")
                 await queue.put({
-                    "stage": "error",
+                    "stage": STAGE_ERROR,
                     "error": "智能调度处理失败，请检查服务日志",
                     "code": "agent_failed",
                 })
@@ -1119,7 +1120,11 @@ async def agent_run(req: AgentRunRequest, request: Request):
 
         while True:
             ev = await queue.get()
-            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+            # 🔴 这是**所有**帧的必经之路（含 `error` 那一帧 —— 它是直接 `queue.put`
+            # 的，不走 `emit`）⇒ 契约版本在这里盖，而不是在每个 emit 点各写一遍：
+            # 十来个调用点漏一个，症状是"某一类帧没有版本"，而前端只会把它当成
+            # 旧服务端**静默**走兼容分支。见 `agent/events.py::stamp`。
+            yield f"data: {json.dumps(_stamp_event(ev), ensure_ascii=False)}\n\n"
             if ev.get("stage") in _terminal_stages():
                 break
 

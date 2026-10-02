@@ -64,6 +64,8 @@ from ..cost.store import (RECORD_TYPE_AGENT, model_name_of_message, price_of_cal
 # 所以这一行不会把 `loader`（httpx2 / crawl.security）拉进 `agent/loop.py` 的依赖链。
 from ..mcp_ext import PREFIX as _EXTERNAL_PREFIX
 from . import control
+from .events import (STAGE_LLM_DELTA, STAGE_ROUND_END, STAGE_ROUND_START,
+                     STAGE_THINK, STAGE_TOOL_CALL, STAGE_TOOL_RESULT)
 # ⚠️ 用**模块**取 `now()` 而不是 `from .task_store import now`：那个名字太通用，
 # 在 `run_agent` 里出现一次就会被误读成某个局部变量。
 from . import task_store
@@ -247,7 +249,7 @@ def _mk_delta_cb(step: int, emit: Callable[[dict], None],
             state["full"] += text
             state["tbuf"] += text
         if len(state["rbuf"]) >= _DELTA_FLUSH or len(state["tbuf"]) >= _DELTA_FLUSH:
-            emit({"stage": "llm_delta", "phase": "agent", "step": str(step), "cand": 0,
+            emit({"stage": STAGE_LLM_DELTA, "phase": "agent", "step": str(step), "cand": 0,
                   "reasoning": state["rbuf"], "text": state["tbuf"]})
             state["rbuf"], state["tbuf"] = "", ""
     return _cb
@@ -264,7 +266,7 @@ def _flush_delta(state: dict, emit: Callable[[dict], None], step: int) -> None:
     """
     if not state.get("tbuf") and not state.get("rbuf"):
         return
-    emit({"stage": "llm_delta", "phase": "agent", "step": str(step), "cand": 0,
+    emit({"stage": STAGE_LLM_DELTA, "phase": "agent", "step": str(step), "cand": 0,
           "reasoning": state["rbuf"], "text": state["tbuf"]})
     state["rbuf"] = ""
     state["tbuf"] = ""
@@ -278,9 +280,12 @@ def _emit_round_start(emit: Callable[[dict], None], iter_idx: int, iters: int) -
     `iters` 是**1 基**（= `iter_idx + 1`），与日志里那句「第 N 轮模型调用失败」同源，
     也是给人看的那个。⚠️ 两个都给是有意的：本仓已经有三处名字指同一个轮次号
     （`llm_delta.step` 是 0 基字符串、`tool_call.idx` 是 `"轮.slot"`、trace 的 `iter`），
-    ⛔ 别在这里再造第四个，也别去掉其中一个让下游自己加减 —— 批 5 收口时才统一。
+    ⛔ 别在这里再造第四个，也别去掉其中一个让下游自己加减。
+    ⚠️ **批 5 没有统一它们**：那批只收了 stage 常量与契约版本，编号形式**仍是三处**
+    （要统一得同时动 loop / runner / 前端三方对这几个数的取值口径，属单独拍板的事
+    ⇒ ⛔ 别把这条读成"批 5 漏做"）。
     """
-    emit({"stage": "round_start", "iter": iter_idx, "iters": iters})
+    emit({"stage": STAGE_ROUND_START, "iter": iter_idx, "iters": iters})
 
 
 def _emit_round_end(emit: Callable[[dict], None], iter_idx: int, iters: int,
@@ -296,7 +301,7 @@ def _emit_round_end(emit: Callable[[dict], None], iter_idx: int, iters: int,
     之后在 K3′ 生效（见那处注释）。⇒ 暂停 / 超时 / 异常都不会留下「有开始没结束」的轮。
     ⛔ 别把本函数挪到工具循环之后：那会把它推进 K 点的射程里，暂停时少发一条。
     """
-    emit({"stage": "round_end", "iter": iter_idx, "iters": iters,
+    emit({"stage": STAGE_ROUND_END, "iter": iter_idx, "iters": iters,
           "elapsed_ms": int((time.perf_counter() - t0) * 1000), "ok": ok})
 
 
@@ -519,7 +524,7 @@ async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
     args = tc.get("args") or {}
     if not isinstance(args, dict):
         args = {}
-    emit({"stage": "tool_call", "tool": name, "args": _brief_args(args),
+    emit({"stage": STAGE_TOOL_CALL, "tool": name, "args": _brief_args(args),
           "idx": f"{round_idx}.{slot}"})
 
     spec = next((s for s in specs if s.name == name), None)
@@ -563,7 +568,7 @@ async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
         out = _wrap_untrusted(name, out)
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
-    emit({"stage": "tool_result", "tool": name, "ok": ok,
+    emit({"stage": STAGE_TOOL_RESULT, "tool": name, "ok": ok,
           "summary": _brief_text(out), "elapsed_ms": elapsed_ms,
           "idx": f"{round_idx}.{slot}"})
     return out, ok, elapsed_ms
@@ -1610,7 +1615,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 🔴 不静默退化：工具集为空也要把**原因**推给前端，
         # 否则用户只看到 agent「答非所问」，而「没开通模块」和「模型没选工具」
         # 的排障路径完全不同。
-        emit({"stage": "think", "text": note, "step": "0"})
+        emit({"stage": STAGE_THINK, "text": note, "step": "0"})
 
     llm = _build_agent_llm(ctx, specs)
     #: 快照的骨架：每个工具调用一条，**含还没轮到的**（`pending`）。

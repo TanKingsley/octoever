@@ -1,0 +1,102 @@
+"""SSE 事件的**契约**：stage 常量表 + 载荷声明 + 契约版本。
+
+## 为什么要有这个文件
+
+判据不是"有没有这张表"，而是**「加一个 stage 要改几处」**。本批之前，stage 是一串
+散在 `loop.py` / `runner.py` / `routes_agent.py` 里的字符串字面量：想加一个就得在
+四个文件里各搜一遍，**漏一处不报错** —— 前端 `handleEvent` 是一条 if/else 链，
+多出来的帧被**静默忽略**（界面照常转，只是少了一块内容，没有人会收到任何信号）。
+轮级事件（批 2/3）正是撞在这上面：后端发了，前端那半没接，而两边都全绿。
+
+⇒ 把"有哪些 stage、每一帧带哪些键"收成**一份可被机器读的声明**，
+`tests/test_agent_events.py` 拿它当判据。
+
+## 三条不变式
+
+1. **每个 stage 都在 `STAGES` 里**，且发帧的地方**只准用常量**（⛔ 不再写字面量）。
+2. **每一帧都带 `v = CONTRACT_VERSION`**。载荷形状一改就抬版本 —— 前端按 `v` 决定
+   怎么解，而不是靠"能不能读到某个键"猜。
+3. **载荷键不超出 `PAYLOAD_KEYS` 的声明**（**只进不出**：声明里有的键可以不发，
+   发出去的键必须在声明里）。多出来的键说明有人随手塞了字段而没更新契约。
+
+## ⛔ 本文件**不做**什么
+
+- **不碰终止语义**。`TERMINAL_STAGES` 仍然是 `runner.py` 里的**单一真值**
+  （漏发终止帧 = 界面永远转圈），这里只是**引用**那些常量，绝不另立一份。
+- **不引入 pydantic / dataclass 载荷**：`llm_delta` 是**每 40 字一批**的热路径，
+  构造开销要贴着 0。帧仍然是普通 dict。
+- **不改订阅方式**：仍然是"一个 dict 丢进队列 → 序列化 → `data:` 行"。
+"""
+
+from __future__ import annotations
+
+#: 契约版本。**载荷形状改了必须 +1**（加键也算 —— 那是"只进不出"里"进"的那一半）。
+#: 前端按它决定怎么解帧；不认识的高版本应当**如实说出来**（见 `ChatView.handleEvent`）。
+CONTRACT_VERSION = 1
+
+# ── stage 常量表 ────────────────────────────────────────────────────────────
+#: 流的第一帧：把 `task_id` 交给前端 —— 没有它，模型跑着的时候**没有暂停按钮可点**
+#: （暂停端点要的就是这个 id，而它此前只出现在终止帧里，那时任务已经停了）。
+STAGE_TASK = "task"
+#: 模型增量。`text` 是**对外说的话**（进答案），`reasoning` 是**模型思考**
+#: （进思考卡）—— 两者是两种东西，⛔ 别合并。
+STAGE_LLM_DELTA = "llm_delta"
+#: **平台**的话（工具集为空的原因 / 任务状态），与模型的思考不同一条通道。
+STAGE_THINK = "think"
+STAGE_ROUND_START = "round_start"
+STAGE_ROUND_END = "round_end"
+STAGE_TOOL_CALL = "tool_call"
+STAGE_TOOL_RESULT = "tool_result"
+#: ⚠️ 下面三个**同时是终止帧**（见 `runner.TERMINAL_STAGES`，那里才是判据）。
+STAGE_DONE = "done"
+STAGE_PAUSED = "paused"
+#: 流已经开始之后才出的错 —— 状态码改不了，只能降级成流内的一帧。
+STAGE_ERROR = "error"
+
+#: **全部** stage。`tests/test_agent_events.py` 用它钉住"源码里不再有裸字面量"。
+STAGES: tuple[str, ...] = (
+    STAGE_TASK,
+    STAGE_LLM_DELTA,
+    STAGE_THINK,
+    STAGE_ROUND_START,
+    STAGE_ROUND_END,
+    STAGE_TOOL_CALL,
+    STAGE_TOOL_RESULT,
+    STAGE_DONE,
+    STAGE_PAUSED,
+    STAGE_ERROR,
+)
+
+#: 每一帧**允许**出现的业务键（不含 `stage` 与 `v` —— 那两个由契约统一保证）。
+#: ⚠️ 这是**全集不是必填集**：声明里有的键可以不发，发出去的键必须在声明里。
+#: 判据在 `tests/test_agent_events.py`（端到端跑一次流，逐帧比）。
+PAYLOAD_KEYS: dict[str, frozenset[str]] = {
+    STAGE_TASK: frozenset({"task_id", "task_status", "conversation_id"}),
+    STAGE_LLM_DELTA: frozenset({"phase", "step", "cand", "reasoning", "text"}),
+    STAGE_THINK: frozenset({"text", "step"}),
+    STAGE_ROUND_START: frozenset({"iter", "iters"}),
+    STAGE_ROUND_END: frozenset({"iter", "iters", "elapsed_ms", "ok"}),
+    STAGE_TOOL_CALL: frozenset({"tool", "args", "idx"}),
+    STAGE_TOOL_RESULT: frozenset({"tool", "ok", "summary", "elapsed_ms", "idx"}),
+    STAGE_PAUSED: frozenset({"task_id", "task_status", "conversation_id", "text"}),
+    STAGE_DONE: frozenset({
+        "task_id", "conversation_id", "answer", "agent_trace", "tools_available",
+        "note", "unfinished", "iters", "total_elapsed_ms", "rounds",
+        # 降级路径（没建成任务行）这里是**空串**而不是编一个没有对应行的状态
+        # —— 「未知 ≠ 某个值」，与 `task_id` 是同一个口径。
+        "task_status",
+    }),
+    STAGE_ERROR: frozenset({"error", "code"}),
+}
+
+
+def stamp(frame: dict) -> dict:
+    """给一帧盖上契约版本，**就地**返回同一个 dict。
+
+    🔴 唯一的调用点是 `api/routes_agent.py` 的 SSE 序列化那一行 —— 那是**所有**帧
+    （含 `error` 那一帧，它不是经 `emit` 走的）的必经之路。放在那里而不是每个 emit
+    点各写一遍：11 个调用点里漏一个，症状是"某一类帧没有版本"，而前端只会把它
+    当成旧服务端，**静默**走兼容分支。
+    """
+    frame["v"] = CONTRACT_VERSION
+    return frame

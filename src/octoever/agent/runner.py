@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING
 
 from . import control
 from .conversation_store import AgentConversationStore
+from .events import STAGE_DONE, STAGE_PAUSED, STAGE_TASK
 from .loop import SnapshotCorrupt, ctx_from_snapshot, run_agent
 
 # 🆕 终局通知：**只有这个接缝**（`notifier.py` 的 docstring 写着为什么不能直接
@@ -81,8 +82,10 @@ _TASKS: dict[str, asyncio.Task] = {}
 
 #: 本模块自己发出的两个流终止阶段（发的地方是 `_emit_terminal`，用的是这两个常量 ——
 #: 所以元组与实发值**不可能漂移**）。
-STAGE_DONE = "done"
-STAGE_PAUSED = "paused"
+#: 🆕 批 5：**三个常量的定义搬去了 `agent/events.py`**（那里是契约的唯一声明处），
+#: 本模块只重导入。⛔ 读取点不必改 —— `runner.STAGE_*` 照旧，`tests/` 里那些引用也照旧。
+#: ⚠️ 但下面那个 `TERMINAL_STAGES` **留在这里**：终止语义的单一真值就该长在发帧的
+#: 这个模块里（`events.py` 只登记"有这些 stage"，**不碰"哪些是终止"**）。
 #: 🆕 流**开头**那一帧：把任务 id 交给前端（发的地方是 `start_task`）。
 #:
 #: 🔴 为什么必须有它：「调用中暂停」要的是 `POST /tasks/{id}/pause`，而 `task_id`
@@ -93,7 +96,6 @@ STAGE_PAUSED = "paused"
 #: ⚠️ 它**不是**终止阶段，**绝不能**加进 `TERMINAL_STAGES`：
 #: 加了排干循环会读完第一帧就 `break` ⇒ 客户端拿到一个立刻结束的空流。
 #: （不认识这一帧的老前端在 if/else 链里静默忽略，与阶段 1 行为逐字一致。）
-STAGE_TASK = "task"
 #: ⚠️ 路由的排干循环据此决定何时 `break`（`api/routes_agent.py::_TERMINAL_STAGES`
 #: 由它派生）。这里加了阶段而那边没加，客户端会挂在一条永不结束的 SSE 上
 #: （界面**永远转圈**，而日志里一切正常）。

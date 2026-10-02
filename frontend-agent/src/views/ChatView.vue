@@ -296,6 +296,7 @@ import { labelOf } from '../lib/tool-labels.js'
 import { secs } from '../lib/duration.js'
 import { copyText } from '../lib/clipboard.js'
 import { useColumnResize } from '../lib/useColumnResize.js'
+import { frameIssue, reportFrameIssue } from '../lib/agent-events.js'
 
 /* 🔴 `showTrace` 由 App.vue 从**「对话」那一屏**传进来（见那里的 tab 定义 + 权限降解表），
    绑的是 Header 上那个「观测」开关，**默认关**。
@@ -943,17 +944,21 @@ function cancel() {
   if (abortCtl) abortCtl.abort()
 }
 
-function handleEvent(evt, m) {
-  const stage = evt.stage
-  /* 🆕 阶段 2：**流的第一帧**，把任务 id 交给前端。
+/* ── 流内每一帧的处理体（**表驱动**，路线图批 5 后半）─────────────────────────
+   🔴 这个对象的**键集**必须与 `lib/agent-events.js::HANDLED` 逐字相同 —— 那条相等由
+   `checks/agentevent_struct_check.js` 钉着（前端这一半没有 eslint / vitest，检查脚本
+   是唯一真检查）。
+   起因：这里原本是一条 if/else 链，服务端加一帧而链上没跟，就是**静默丢掉**：
+   界面照常转、只是少一块内容，构建全绿、控制台一声不响（轮级事件批 2/3 撞的正是它）。
+   ⛔ 别退回 if/else 链：链式写法里「没写这个 stage」与「有意不管」长得一模一样，
+   而这两种情况的正确处置完全相反 —— 前者要报出来，后者必须安静。 */
+const HANDLERS = {
+  /** 🆕 阶段 2：**流的第一帧**，把任务 id 交给前端。
      🔴 它是「调用中暂停」唯一可能的入口：在此之前 `task_id` 只出现在终止帧里，
-     而那时任务已经停了 —— 没有这一帧，跑着的时候就没有按钮可点。
-     ⚠️ 不认识它的前端会静默忽略（本函数就是 if/else 链），所以这一帧是纯追加。 */
-  if (stage === 'task') {
-    m.taskId = evt.task_id || ''
-    return
-  }
-  if (stage === 'paused') {
+     而那时任务已经停了 —— 没有这一帧，跑着的时候就没有按钮可点。 */
+  task(evt, m) { m.taskId = evt.task_id || '' },
+
+  paused(evt, m) {
     /* 🆕 任务停下来了（暂停 / 等你确认 / 被终止），**不是 `done`**：
        没有答案，任务还在，可以恢复或被批准。`task_status` 是这三者的判别依据
        （`paused` / `waiting_human` / `failed`），别只看"停没停"。 */
@@ -974,20 +979,26 @@ function handleEvent(evt, m) {
     // 任务行建不出来时（降级路径）`task_id` 是空的 ⇒ 只能当成一句说明来显示。
     if (!m.taskId) { m.task = null; m.unfinished = evt.text || '任务已暂停。' }
     else watchTask(m.taskId)
-    return
-  }
-  if (stage === 'llm_delta') {
+  },
+
+  llm_delta(evt, m) {
     if (evt.text) m.answer += evt.text
     // 🔴 `reasoning` 是**模型思考**（deepseek 的 `reasoning_content`）。
     // 它走的是「两块缓冲各自攒够 40 字就一起发」的攒批（见 `agent/loop.py::_mk_delta_cb`）
     // ⇒ 每次事件里 text 或 reasoning **可能有一个是空的**，两条累加都必须是"有才加"。
     if (evt.reasoning) m.thinking += evt.reasoning
-  } else if (stage === 'think') {
+  },
+
+  think(evt, m) {
     // `think` 是**平台**的话（工具集为空的原因 / 任务状态），进 `notes` 而不是 `thinking`。
     m.notes += (m.notes ? '\n' : '') + (evt.text || '')
-  } else if (stage === 'tool_call') {
+  },
+
+  tool_call(evt, m) {
     m.procs.push({ idx: String(evt.idx ?? m.procs.length), tool: evt.tool, args: evt.args || '', status: 'running', summary: '', ms: 0 })
-  } else if (stage === 'tool_result') {
+  },
+
+  tool_result(evt, m) {
     const idx = String(evt.idx ?? '')
     const p = m.procs.find(x => x.idx === idx) || m.procs[m.procs.length - 1]
     if (p) {
@@ -995,7 +1006,9 @@ function handleEvent(evt, m) {
       p.summary = evt.summary || ''
       p.ms = evt.elapsed_ms || 0
     }
-  } else if (stage === 'done') {
+  },
+
+  done(evt, m) {
     m.ended = true
     m.controlPending = ''
     m.taskId = evt.task_id || m.taskId
@@ -1025,11 +1038,22 @@ function handleEvent(evt, m) {
     // `done.note` 与 `think` 同类（平台的话）⇒ 同进 `notes`。
     // ⚠️ 判空键也必须是 `notes`：写成 `!m.thinking` 会让模型思考把平台这句挤掉。
     if (evt.note && !m.notes) m.notes = evt.note
-  } else if (stage === 'error') {
+  },
+
+  error(evt, m) {
     m.ended = true
     m.controlPending = ''
     m.err = evt.error || '处理失败'
-  }
+  },
+}
+
+function handleEvent(evt, m) {
+  const h = HANDLERS[evt.stage]
+  /* 🔴 认识的、不认识的，**都先问一句「这一帧我认得吗」** —— 这一句不在 `if (h)` 里面：
+     `if (h)` 只管**有没有处理体**，而版本对不上是另一回事（认识的 stage 也可能带着
+     本屏不认识的契约版本）⇒ 挪进分支里就等于"只要解得出来就永不报版本"。 */
+  reportFrameIssue(frameIssue(evt))
+  if (h) h(evt, m)
 }
 
 /* ── 回车发送：**组词中那一下回车是选字，不是发送** ──────────────────────────
