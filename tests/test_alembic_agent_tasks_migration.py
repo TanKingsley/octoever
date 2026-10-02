@@ -58,10 +58,11 @@ _TURN_NEW_INDEX = "ix_agent_turns_task_id"
 #: （`bb22cc33dd44`）的判据（用在「这条迁移补了哪些列」那几处断言上），
 #: 而这个常量只用于断言**该函数的返回值**（它是个跨迁移的累计动作）。
 #: 🆕 `total_timeout_ms` 由 `e5f6a7b8c9d0` 补上、`rounds` 由 `f1a2b3c4d5e6`
-#: 补上 —— 后两者的两条腿同构由各自的迁移用例单独钉着。
+#: 补上、`scenario_ids` 由 `c1d2e3f4a5b6` 补上 —— 后三者的三条腿同构
+#: 由各自的迁移用例单独钉着。
 #: ⚠️ **以后每加一条补列迁移，这里都要补一项**：本文件的断言是**精确相等**
 #: （`== _ENSURE_TURN_COLS`），漏补的表现是这条老用例红在一个与它无关的迁移上。
-_ENSURE_TURN_COLS = _TURN_NEW_COLS | {"total_timeout_ms", "rounds"}
+_ENSURE_TURN_COLS = _TURN_NEW_COLS | {"total_timeout_ms", "rounds", "scenario_ids"}
 
 #: `aa11bb22cc33` 建出来的 `agent_conversations` / `agent_turns`（**加两列之前**的形状）。
 #: 必须逐字模拟，否则测的不是「存量表」—— 而**新代码的建表会自带那两列**

@@ -606,6 +606,14 @@ def _finish_after_answer(job: Job, task_id: str, out: dict, t0: float) -> None:
             # ⚠️ 与 `max_iters`/`total_timeout_ms` 的 `0` 一样，**缺键 = 没有这个信息**，
             # 别在这里"用当前配置编一个"。
             rounds=out.get("rounds") or [],
+            # 🆕 归因列：本轮**模型实际看见**的方案 id。
+            # 🔴 `.get("scenario_ids")` **不带默认值** —— 缺键要落 `NULL`（未知），
+            # ⛔ 不是 `[]`（"知道、且一条都没挂"）。这与上面 `max_iters`/`total_timeout_ms`
+            # 用 `0` 当未知是同一件事的两种写法：那两列是**非空**列，只能拿哨兵值表示未知。
+            # ⚠️ 注意它与紧邻的 `rounds` **写法不同**（那个是 `or []`）：`rounds` 的三态
+            # 在 REST 侧已经被收敛成两态（`_turn_dict` 的 `or []`），而复用它的写法会
+            # 把这一列的"未知"第一道口子上就抹掉。⛔ 别为了"看起来一致"改成 `or []`。
+            scenario_ids=out.get("scenario_ids"),
         )
         if not ok:
             logger.warning(f"[{job.request_id}] 会话 {job.conversation_id} 轮次未落库")

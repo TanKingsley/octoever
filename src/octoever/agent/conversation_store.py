@@ -111,6 +111,7 @@ class AgentConversationStore:
         max_iters: int = 0,
         total_timeout_ms: int = 0,
         rounds: list | None = None,
+        scenario_ids: list | None = None,
     ) -> bool:
         """落一轮问答，并推进线程的 `title`（首轮）与 `updated_at`。
 
@@ -140,6 +141,14 @@ class AgentConversationStore:
           ⚠️ 但 REST 载荷把两者都收敛成 `[]`（`_turn_dict` 的 `or []`）：
           前端只需要一个数组，多给一个"未知"三态就会多一条没人处理的 `null` 分支。
           这是**有意的不对称**，不是漏了。
+        - 🆕 `scenario_ids` —— 本轮**模型实际看见**的方案 id（归因列，见
+          `models/agent.py::AgentTurn.scenario_ids`）。
+          🔴 与 `rounds` **同一套三态语义**：不传 ⇒ 存 `NULL` = **未知**
+          （加这一列之前的存量行；以及 `run_agent` 读配置失败、或从**旧快照**恢复的那些轮），
+          `[]` = 知道、且这一轮一条方案都没挂上。⛔ 别把前者压成后者。
+          ⚠️ 与 `rounds` 的另一处不同：**它暂时不上 REST**（`_turn_dict` 里没有它）——
+          这一批只做**采集**，读面（按方案分组的评估）是批 8 的事，
+          而"没有生产消费者就不付前端契约成本"是本仓的明确纪律。
         """
         from sqlalchemy import func as sa_func
 
@@ -180,6 +189,8 @@ class AgentConversationStore:
                 # 给了列表才落 JSON。**别写成 `list(rounds or [])`** —— 那会把
                 # 「不知道」写成「知道，且空」，见形参说明里那条分界。
                 rounds=None if rounds is None else list(rounds),
+                # 🆕 `None` 保持 `None`（= 未知，见形参说明）。⛔ 别写成 `list(... or [])`。
+                scenario_ids=None if scenario_ids is None else list(scenario_ids),
                 created_at=now,
             ))
             # 首轮问句当前 40 字当标题（口径同 `ConversationStore.create` 的「新对话」）

@@ -354,6 +354,35 @@ def mount_block(block: dict | None, available_tools, modules_on) -> str:
     return "\n".join(lines)
 
 
+def mounted_ids(block: dict | None, available_tools, modules_on) -> list[str]:
+    """本次**真正进了 system 的那几条**方案 id —— 与 `mount_block` **逐字同源**。
+
+    🔴 它与 `enabled_ids` 的差别，就是 `agent_turns.scenario_ids` 这一列存在的全部理由：
+    `enabled_ids` = 管理员**勾了**哪几条（**意图**），本函数 = 模型**看见了**哪几条（**事实**）。
+
+    一条方案完全可能"勾了但没挂上"：它的 `requires_modules` 关着，或者它引用的工具
+    本次**一个都没装配** ⇒ `_resolve` 把整条挡掉、连指令都不进（见模块 docstring 的 fail 策略）。
+    拿意图去归因，会把"它**根本没生效**"记成"它生效了但没起作用"——
+    对「这条方案好不好用」是**方向相反**的两个结论（一个该去查装配，一个该去改指令）。
+
+    ⚠️ 与 `mount_block` **共用同一个 `_resolve`**（⛔ 不是把判据重写一遍）：
+    各写一份的话，"装配说挂了、归因说没挂"就会出现，而**两边都没有红灯**
+    （同 `_resolve` 头注释记的那条纪律）。⇒ 要改判据就改 `_resolve`，这里不加过滤条件。
+
+    ⚠️ 顺序 = `enabled_ids` 的去重保序 = `mount_block` 生成段落时的顺序（同一份 list）。
+    两边若要比对，不必再排一次序。
+
+    ⚠️ 一条都挂不上 ⇒ `[]`（**不是** `None`）：本函数只知道"这次挂了哪些"，
+    "这个空间到底有没有配方案"是调用方的事 —— 归因列的三态由 `loop.py` 决定
+    （`None` = 未知，见 `AgentTurn.scenario_ids`）。
+    """
+    ids = enabled_ids(block)
+    if not ids:
+        return []
+    mounted, _ = _resolve(ids, set(available_tools), set(modules_on))
+    return [spec.id for spec, _here, _gone in mounted]
+
+
 def catalog(block: dict | None, available_tools, modules_on) -> dict:
     """给**管理员**看的目录。返回 `{"scenario_ids", "unknown_ids", "items"}`。
 

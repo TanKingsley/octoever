@@ -70,7 +70,7 @@ from .events import (STAGE_LLM_DELTA, STAGE_ROUND_END, STAGE_ROUND_START,
 # 在 `run_agent` 里出现一次就会被误读成某个局部变量。
 from . import task_store
 from .registry import ToolCtx, ToolSpec
-from .scenarios import mount_block
+from .scenarios import mounted_ids, mount_block
 from .task_store import DECISION_APPROVED, DECISION_REJECTED
 from .tools import (TOOL_REGISTRY, TOOL_TIMEOUT_SETTING, WRITE_OPS, build_tools,
                     empty_toolset_reason)
@@ -513,8 +513,26 @@ def _tool_catalog(specs: list[ToolSpec]) -> str:
     return "\n".join(lines)
 
 
-def _scenario_block(tenant_id: str, tool_names: list[str]) -> str:
-    """拼「本空间启用的方案」那一段；**一条都没启用时返回空串**。
+def _scenario_mount(tenant_id: str, tool_names: list[str]) -> tuple[str, list[str] | None]:
+    """拼「本空间启用的方案」那一段 + 交出**本次真正挂上了哪几条**。
+
+    返回值是 `(要追加进 system 的文本, 挂上的 id 列表 | None)`。两件事**必须同源**：
+    文本由 `mount_block` 生成、id 由 `mounted_ids` 取出，而它们**共用同一个
+    `scenarios._resolve`** ⇒ "段落里写了 A 却没记 A" 这种分歧在结构上不可能发生。
+
+    🔴 第二个返回值是 `agent_turns.scenario_ids`（归因列）的来源，三态：
+    - `["a"]` = 挂上了这几条（模型确实看见了它们的指令）；
+    - `[]` = 读到了配置、但这次一条都没挂上；
+    - `None` = **未知**（本函数 try 里炸了）。⛔ 别把这一档退化成 `[]` ——
+      「不知道」与「知道、且一条都没挂」在归因上是两件事：前者必须**退出**分组，
+      混进去就等于把一次读配置失败**记成**"这一轮没装方案"（同 `max_iters = 0` 那条纪律）。
+
+    ⚠️ 已知的一处粗粒度（**既有行为，本批不动**）：store 的读面自己 fail-open
+    （`agent_config_store.scenarios_block` 任何异常都回 `{}`，见它的 docstring）
+    ⇒ 那一档会走进 `[]` 而不是 `None`。要分得更细得改 store 的返回协议，
+    那是另一个模块的事，⛔ 不在归因列这一批里顺手动。
+
+    拼「本空间启用的方案」那一段；**一条都没启用时返回空串**。
 
     🔴 返回空串是**契约**：没启用方案的空间，system content 必须与加这个功能之前
     **逐字节一致**（否则等于给全平台每个空间悄悄改了提示词）。钉它的是
@@ -537,10 +555,18 @@ def _scenario_block(tenant_id: str, tool_names: list[str]) -> str:
 
         block = get_agent_config_store().scenarios_block(tenant_id)
         feats = get_features(tenant_id)
-        return mount_block(block, tool_names, [k for k, on in feats.items() if on])
+        mods = [k for k, on in feats.items() if on]
+        # 🔴 下面两句读的是**同一份** `block` / `mods`：分两次调用、各自去取的话，
+        # 两次之间配置被改掉（或两次的异常点不同）就会让"段落里写的那几条"与
+        # "记下来的那几条"**对不上**，而那是归因列最不能有的错。
+        return (mount_block(block, tool_names, mods),
+                mounted_ids(block, tool_names, mods))
     except Exception:
+        # 🔴 这一档回 `None` 而**不是** `[]`（第一个返回值照旧是空串，
+        # 「读不到 ⇒ 不注入」这条 fail-open 方向没变）：注入的结果是空的，
+        # 但我们**并不知道**这个空间配没配方案 —— 那正是"未知"。
         logger.warning("拼「方案」段落失败，按一条都没启用处理", exc_info=True)
-        return ""
+        return "", None
 
 
 async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
@@ -1311,7 +1337,8 @@ async def _race_tool_call(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
 
 def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
                       iters: int, question: str, ctx: ToolCtx,
-                      rounds: list[dict] | None = None) -> dict:
+                      rounds: list[dict] | None = None,
+                      scenario_ids: list[str] | None = None) -> dict:
     """攒断点快照的 payload。**这是快照格式的唯一定义处**（`models/agent.py` 里那份
     是给人读的副本，改这里要同步那边）。
 
@@ -1322,8 +1349,9 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
      "iters":     N,       # 断点发生在第几轮（= 里面那个 `i + 1`）
      "question":  "...",   # 让 payload 自解释，排障时不依赖任务行还在不在
      "ctx":       {...},   # 🆕 当初那次提问的服务端口径（数据源 / 脱敏 / 行数上限 / as_of）
-     "rounds":    [...]}   # 🆕 每轮 `[{iter, text, ms, in, out, cached, cost, cur}]`
+     "rounds":    [...],  # 🆕 每轮 `[{iter, text, ms, in, out, cached, cost, cur}]`
                            #    （暂停前那几轮：模型说的话 + 耗时 / 用量 / 金额）
+     "scenario_ids": [...]|null}  # 🆕 暂停那一刻**模型看见的方案**（`null` = 未知）
     ```
 
     🔴 **存的是「最终字节」**：`steps[].out_final` 里放的是**已经 `_truncate` 且
@@ -1347,6 +1375,14 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
     ⇒ 不存的话，恢复过的轮次在面板上前面几轮永远没有解释，而没暂停过的有。
     ⚠️ 它是**唯一**一个「形状不对也不 fail-closed」的键：读侧判型失败只记 warning 当空
     （理由见 `run_agent` 恢复分支那段注释）—— 别按 `messages`/`steps` 的尺子把它也弄成 `SnapshotCorrupt`。
+
+    🆕 `scenario_ids` 也存：它是 `agent_turns.scenario_ids`（**归因列**）在恢复路径上的
+    唯一来源。恢复**不重读**空间配置（`messages` 整份来自快照），所以这一列必须跟着快照走 ——
+    否则管理员在暂停期间改了勾选，恢复出来的那几轮会被记到**新**配置上，
+    而那是**编造**一个事实（同 `ctx` 那条：「当初那次提问的一部分」）。
+    ⚠️ 它与 `rounds` 同罪同罚：**形状不对也不 fail-closed**（判型失败只记 warning 当未知）。
+    ⚠️ 本键之前落的快照里没有它 ⇒ 读侧 `.get()` 得 `None` = **未知**，
+    ⛔ 别在那儿 `or []`（把"不知道"写成"知道、且一条都没挂"）。
     """
     from dataclasses import asdict
 
@@ -1360,12 +1396,19 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
         "question": question,
         "ctx": asdict(ctx),
         "rounds": list(rounds or []),
+        # 🆕 暂停那一刻**模型看见的方案**。恢复时 system 整份来自快照 ⇒ 这一列
+        # 必须跟着快照走，**不能**在恢复时重读配置：管理员在暂停期间改了勾选，
+        # 重读会把「当时挂的是 A」记成「现在启用了 B」，而那是**编造**一个事实。
+        # ⚠️ `None` 原样存（= 未知），⛔ 别写成 `or []` —— 那会把"不知道"压成
+        # "知道、且一条都没挂"，正是这一列的三态要分开的东西。
+        "scenario_ids": None if scenario_ids is None else list(scenario_ids),
     }
 
 
 def _save_checkpoint(store, task_id: str, messages: list, steps: list[dict],
                      tool_names: list[str], iters: int, question: str,
-                     ctx: ToolCtx, rounds: list[dict] | None = None) -> None:
+                     ctx: ToolCtx, rounds: list[dict] | None = None,
+                     scenario_ids: list[str] | None = None) -> None:
     """落快照。**存不下也要让暂停照常完成**（记 warning 就够）。
 
     ⚠️ 反过来说：存不下 ⇒ 这次暂停**恢复不了**（恢复端点会因为没有断点返回 409，
@@ -1373,7 +1416,7 @@ def _save_checkpoint(store, task_id: str, messages: list, steps: list[dict],
     """
     try:
         store.save_checkpoint(task_id, _snapshot_payload(
-            messages, steps, tool_names, iters, question, ctx, rounds))
+            messages, steps, tool_names, iters, question, ctx, rounds, scenario_ids))
     except Exception as e:  # noqa: BLE001 —— 见 docstring
         logger.warning(f"[agent] 断点快照落库失败（任务 {task_id}，将无法恢复）：{e}")
 
@@ -1662,6 +1705,13 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     #: 🔴 `iter` 与 `trace` 行长**同源同值**（都取自循环那个 `i`），面板按 `iter` 归组。
     #: ⚠️ 下面恢复分支会把它换成快照里的那份（**不是追加**），见那里。
     rounds: list[dict] = []
+    #: 🆕 **本轮模型实际看见的方案**（`agent_turns.scenario_ids` 的唯一来源）。
+    #: 🔴 三态，`None` = **未知**：非恢复路径上 = `_scenario_mount` 那一步炸了；
+    #: 恢复路径上 = 快照里没有这个键（这一列之前落的快照）。
+    #: ⛔ 别把 `None` 压成 `[]` —— 「不知道」与「知道、且一条都没挂上」是两件事，
+    #: 归因时必须让前者**退出分组**，而不是混进"没装方案"那一桶
+    #: （与 `max_iters = 0` / `rounds = NULL` 同一条「未知 ≠ 零」的纪律）。
+    scenario_ids: list[str] | None = None
     # 🆕 阶段 2：控制面只在「有任务行」时启用。空 ⇒ 下面每一处 K 点都是常量跳过的
     # no-op，老路径（建行失败的降级 / 阶段 1 的调用方）行为逐字不变。
     # 🔴 **必须在恢复分支之前**：那个分支要用它决定**要不要去读人工决定**
@@ -1713,6 +1763,16 @@ async def run_agent(question: str, ctx: ToolCtx, *,
             logger.warning(f"[agent] 快照里的 rounds 形状非法（{type(raw_rounds).__name__}），"
                            "按空处理（只影响 Trace 面板每轮的说明，不影响作答）")
             rounds = []
+        # 🆕 归因列：**逐字接过快照里那一份，⛔ 不重读配置**。
+        # 恢复时 system 整份来自快照（见上面那段），而此刻空间配置**可能已经被改过**
+        # ⇒ 重读会把「当时挂的是 A」记成「现在启用了 B」，而且**没有任何红灯**。
+        # 缺键（本列之前落的快照）= `None` = 未知，⛔ 不许退化成 `[]`
+        #（那等于**编造**一个"这次没装方案"的事实）。
+        # ⚠️ 判型从简、不抛 `SnapshotCorrupt`：与 `rounds` 同一把尺子 —— 这一列错了
+        # 最坏只是归因少一行，不值得让一个本来能恢复的任务 `failed`（见上）。
+        raw_scen = resume_from.get("scenario_ids")
+        scenario_ids = ([v for v in raw_scen if isinstance(v, str)]
+                        if isinstance(raw_scen, list) else None)
     else:
         # 🔴 工具目录与那句行为指示都拼在**同一条** system content 之后
         # （理由分别见 `_tool_catalog` / `_ROUND_NARRATION` 的 docstring）。
@@ -1723,13 +1783,15 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 没有它 ⇒ 那些轮仍可能没有正文。改不了，如实记着即可。
         # ⚠️ 同一句话对 🆕「方案」段落**也成立**，而且它还有一层后果：
         # 改方案的开关**不影响在途任务**（恢复时用的还是暂停那一刻的 system）。
-        # 这是有意的 —— 理由与副作用写在 `_scenario_block` 的 docstring 里。
+        # 这是有意的 —— 理由与副作用写在 `_scenario_mount` 的 docstring 里。
         # 🔴 顺序：目录 → 方案 → 行为指示。方案排在目录**之后**：它引用的是
         # 目录里那批工具，先给出"有什么"再给"这一类活儿怎么做"才读得通；
         # `_ROUND_NARRATION` 恒在最后（它是全篇的行为约束，压在最后最像"总则"）。
+        # 🆕 段落与「挂上了哪几条」**一次取出**（同源，见 `_scenario_mount`）。
+        scenario_text, scenario_ids = _scenario_mount(ctx.tenant_id, tool_names)
         messages = [SystemMessage(content=(_agent_sys_prompt(ctx.tenant_id)
                                            + _tool_catalog(specs)
-                                           + _scenario_block(ctx.tenant_id, tool_names)
+                                           + scenario_text
                                            + _ROUND_NARRATION))]
         start_iter = 0
     # 多轮上下文：`Human(问句) / AI(最终答案)` 交替，前有 `_HISTORY_FRAME` 定调。
@@ -1983,7 +2045,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         if state.get("cur") == iters - 1:
             _note_round(rounds, state["cur"], state["full"])
         _save_checkpoint(store, task_id, messages, steps, tool_names, iters, question, ctx,
-                         rounds)
+                         rounds, scenario_ids)
         logger.info(f"[agent] 第 {iters} 轮被平台中断（{p.kind}），已落断点："
                     f"steps={len(steps)} done={sum(1 for s in steps if s['state'] == STEP_DONE)}")
         answer = state["full"]
@@ -2024,6 +2086,10 @@ async def run_agent(question: str, ctx: ToolCtx, *,
             # ⚠️ 暂停这条路上它是**残缺**的：暂停那一轮的正文要等恢复跑完、写
             # `agent_turns` 行时才补齐（暂停不写轮次行），前端那份靠快照接力。
             "rounds": rounds,
+            # 🆕 归因列（`agent_turns.scenario_ids`）：本轮**模型实际看见**的方案 id。
+            # ⚠️ 暂停这条路上它就是最终值 —— 恢复时会从快照里接回同一份（见 `_snapshot_payload`）。
+            # `None` = 未知，⛔ 不许在这里 `or []`。
+            "scenario_ids": scenario_ids,
             "paused": True,
             "pause_kind": paused_kind,
             # 🆕 站外提醒的两个新事实（见 `_tool_call_facts` 与上面的 `awaited`）。
@@ -2083,6 +2149,12 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 🔴 它是**纯展示**数据：**绝不回灌**给模型（`history()` 只读 question/answer），
         # 当成 assistant 消息喂回去等于给 `_HISTORY_FRAME` 堵上的那个注入口子洗白。
         "rounds": rounds,
+        # 🆕 归因列（`agent_turns.scenario_ids`）：本轮**模型实际看见**的方案 id
+        # （`["a"]` / `[]` / `None`=未知，三态见 `AgentTurn.scenario_ids`）。
+        # 🔴 取的是**挂上了哪几条**（`mounted_ids`），⛔ 不是"管理员勾了哪几条"：
+        # 一条被模块开关或"工具一个都没装配"挡掉的方案**一个字都没进提示词**，
+        # 拿它去归因会把"根本没生效"记成"生效了但没用"—— 两者的处置方向**相反**。
+        "scenario_ids": scenario_ids,
         # 🆕 站外提醒的两个新事实（2026-09-28 用户报障批）：
         # `awaited` = 这一轮是不是被一个等待的终局唤醒的（站外「完成提醒」的闸门），
         # `tool_calls` = 本次任务调用过哪些工具、成没成、是不是写操作（唯一能揭穿

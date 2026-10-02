@@ -768,6 +768,12 @@ _TURN_TOTAL_TIMEOUT_DDL = ("total_timeout_ms", "INT NOT NULL DEFAULT 0")
 # DEFAULT，而存量行「当时模型说了什么」本来就不可知 —— 编一个 `'[]'` 会让复盘读到
 # 「这一轮模型什么都没说」这个**看起来是事实**的错结论。
 _TURN_ROUNDS_DDL = ("rounds", "JSON")
+# 🆕 归因列（本轮模型实际看见的方案 id）。与迁移
+# `c1d2e3f4a5b6_add_agent_turn_scenario_ids.py` **逐字一致**（两条腿同构）。
+# 🔴 与 `_TURN_ROUNDS_DDL` **同一条理由**：可空、无 DEFAULT（JSON 列加不上跨库一致的
+# DEFAULT），且存量行「当时挂了哪几条方案」本来就不存在 —— 编一个 `'[]'` 会把
+# 「不知道」写成「知道、且一条都没挂」，而这两者在归因上要**分开**（见列注释的三态）。
+_TURN_SCENARIO_IDS_DDL = ("scenario_ids", "JSON")
 
 # 与 `alembic/versions/bb22cc33dd44_add_agent_tasks.py::_TASK_HEARTBEAT_DDL` **逐字一致**
 # （两条腿同构）。可空 ⇒ 不需要默认值回填，存量行留 NULL = 「从未心跳过」。
@@ -839,7 +845,8 @@ def ensure_agent_task_tables(engine) -> list[str]:
 
 
 def ensure_agent_turn_task_columns(engine) -> list[str]:
-    """给已有的 `agent_turns` 补 `task_id` / `max_iters` / `total_timeout_ms` 三列（幂等）。
+    """给已有的 `agent_turns` 补任务与观测那几列（`task_id` / `max_iters` /
+    `total_timeout_ms` / `rounds` / 🆕 `scenario_ids`，幂等）。
 
     🔴 **这条兜底不是可选的，理由与建表那条不同**：`create_all` / `__table__.create`
     **只建缺失的表，从不给已有表加列**。`agent_turns` 是阶段 1 就存在的表
@@ -850,7 +857,7 @@ def ensure_agent_turn_task_columns(engine) -> list[str]:
     （⚠️ 与模型里的 ORM 映射同款理由：映射列**必定**进 SELECT，写侧想降级也做不到）。
     `rounds` 缺 ⇒ 同样是 1054（本轮新加的映射列），只是它只影响的是 Trace 面板那行说明。
 
-    🔴 **函数名里的 `task` 是历史包袱**（它现在补四列，其中三列与 task 无关）——
+    🔴 **函数名里的 `task` 是历史包袱**（它现在补五列，其中四列与 task 无关）——
     ⛔ 别因为名字而把新列加到别处：`base.py::init_meta_db` 调的就是这一个。
     改名要连带 `base.py` 与 `tests/test_meta_schema_self_heal.py`（若存在）。
 
@@ -862,7 +869,8 @@ def ensure_agent_turn_task_columns(engine) -> list[str]:
     """
     added = _ensure_columns(engine, "agent_turns",
                             [_TURN_TASK_ID_DDL, _TURN_MAX_ITERS_DDL,
-                             _TURN_TOTAL_TIMEOUT_DDL, _TURN_ROUNDS_DDL])
+                             _TURN_TOTAL_TIMEOUT_DDL, _TURN_ROUNDS_DDL,
+                             _TURN_SCENARIO_IDS_DDL])
     # 索引单独补：`_ensure_columns` 只管列（照 `ensure_board_columns` 的分工）
     if added:
         try:

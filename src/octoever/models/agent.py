@@ -207,6 +207,33 @@ class AgentTurn(Base):
     # `ALTER TABLE` 两条腿**不同构**。今天的迁移用例只比**列名**，这种分歧会静默出货。
     # ⇒ 读侧必须 `list(row.rounds or [])` 兜 NULL。
     rounds: Mapped[list | None] = mapped_column(JSON, default=list)
+    # 🆕 **归因列**：这一轮**模型实际看见**的方案 id（`["data_qa"]`）。
+    #
+    # 🔴 它存在的唯一理由：没有它，「这条方案到底好不好用」**答不出来** —— 统计能给出
+    # 窗口内的完成率 / 轮次 / 耗时，但**分不出**哪些轮次装了方案 A。那不是口径没写，
+    # 是**分组的键不存在**（`scenario_ids` 在此之前只活在租户配置里，而配置是**读时解析**的：
+    # 改一次勾选，所有历史任务都会被按新配置解释 —— 即**编造**归因）。
+    #
+    # 🔴 **记的是「挂上了哪几条」，不是「管理员勾了哪几条」**（`scenarios.mounted_ids`
+    # 而不是 `enabled_ids`）：一条方案可能被模块开关、或"引用的工具一个都没装配"整条挡掉
+    # ⇒ 它的指令**一个字都没进提示词**。拿意图归因会把"根本没生效"记成"生效了但没用"，
+    # 而这两者的处置方向**相反**（一个去查装配，一个去改指令）。
+    #
+    # ⚠️ **三态，`NULL` = 未知**（先例 `rounds`：可空、无 DEFAULT）：
+    #  · `NULL` = 没有这个信息 —— 加这一列之前的存量行；`run_agent` 读配置那一步炸了；
+    #    以及**从旧快照恢复**的轮次（快照里没这个键，恢复又**不重读**配置）。
+    #  · `[]` = 有这个信息、且这一轮一条方案都没挂上。
+    # ⇒ 读侧必须把 `NULL` **排除**在分组之外，⛔ 不许当 `[]` 参与"没装方案"那一桶
+    # （同 `max_iters = 0` 那条「未知 ≠ 零」的纪律；把读配置失败记成"没装方案"
+    # 正是这一列要消灭的那类错结论）。
+    #
+    # ⚠️ `| None` 不是可选的（理由逐字同 `rounds`）：`Mapped[list]` 会被推导成 `NOT NULL`，
+    # 而 ensure 腿 / 迁移腿只能给已有表加出**可空**列 ⇒ 两条腿不同构，且会静默出货。
+    #
+    # 📌 **本列暂不进 REST**（`conversation_store.py::_turn_dict` 里没有它）：
+    # 这一批只做**采集**，读面（按方案分组的评估）是批 8 的事 —— 没有生产消费者
+    # 就不付前端契约成本。⛔ 别顺手加进 `_turn_dict`（三态会在那儿被 `or []` 抹掉）。
+    scenario_ids: Mapped[list | None] = mapped_column(JSON, default=list)
     # 仅展示用，**不参与排序**
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
@@ -341,6 +368,9 @@ class AgentTaskCheckpoint(Base):
      "question":  "...",   # 让 payload 自解释，排障时不依赖任务行还在不在
      "ctx":       {...},   # 当初那次提问的**服务端口径**（数据源/脱敏/行数上限/as_of）
      "rounds":    [...]}   # 🆕 每轮模型正文 `[{iter, text}]`，见下
+     # 🆕 还有 "scenario_ids": [...]|null —— 暂停那一刻**模型看见的方案**
+     #（`null` = 未知）。恢复时**不重读**空间配置，靠它接回原值，
+     # ⛔ 见 `AgentTurn.scenario_ids` 的三态。
     ```
 
     `steps` 每项 = `{id, iter, slot, tool, args, state, out_final, ok, elapsed_ms}`
