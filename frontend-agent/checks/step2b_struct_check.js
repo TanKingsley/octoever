@@ -587,13 +587,20 @@ let SFC_SRC = ''
   }
 }
 
-console.log(ok.map(s => '  ✅ ' + s).join('\n'))
-if (fail.length) {
-  console.log('\n' + fail.map(s => '  ❌ ' + s).join('\n'))
-  console.log(`\n${fail.length} 条不过`)
-  process.exit(1)
+/* 🔴🔴 收尾这**一次**写必须走 `process.stdout.write(..., cb)`，⛔ 不能 `console.log` + `process.exit()`：
+   本文件的输出约 9 KB，而 `mutate.js` 用的是 `spawnSync`（子进程 stdout = **管道**）——
+   管道下 Node 的输出是**异步**的，`process.exit()` 会在它写完之前掐掉进程
+   ⇒ 变异机收到一段**截断的 stdout**：`✅` 打了一半、`❌` 一个字都没有
+   ⇒ 按第 24 条陷阱判成「检查自己崩了」⇒ **本文件全部变异静默失效**（看着像"变异无效"）。
+   📌 2026-10-02 批 8b 真踩到：新增 11 条断言把输出推过那个坎，`M2i`（老变异）也跟着全红。
+   ⚠️ 别改回 `console.log(…); process.exit(1)` —— 那样单跑 `node checks/…` 看着完全正常。 */
+const head = ok.map(s => '  ✅ ' + s).join('\n') + '\n'
+if (!fail.length) {
+  process.stdout.write(head + `\n全部通过（${ok.length} 条）\n`)
+} else {
+  process.stdout.write(head + '\n' + fail.map(s => '  ❌ ' + s).join('\n')
+    + `\n\n${fail.length} 条不过\n`, () => process.exit(1))
 }
-console.log(`\n全部通过（${ok.length} 条）`)
 
 // ── 变异数据：`checks/mutate.js` 读它（AST 抠字面量，⛔ 不 require 本文件）───────
 // 原先住在 `/tmp/step2b_mutate.sh`（20 条）。收编时的**两处**判断（不是机械搬运）：
