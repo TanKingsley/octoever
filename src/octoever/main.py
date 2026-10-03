@@ -155,7 +155,7 @@ async def _app_lifespan(app: FastAPI):
         run_warmup, run_email_scheduler, run_file_cleanup,
         run_cost_patrol, run_cost_flush, run_text_chars_backfill,
         run_backup, run_usage_patrol, run_chroma_orphan_sweep,
-        run_api_key_patrol,
+        run_api_key_patrol, run_agent_retention,
     )
 
     # 🆕 挂起唤醒批：把三个协作者注入 agent 侧（`agent/awaiter.py::configure`）。
@@ -291,6 +291,15 @@ async def _app_lifespan(app: FastAPI):
     logger.info(f"   ApiKey: 空置巡检已启动（enabled={settings.api_key_patrol_enabled}，"
                 f"阈值{settings.api_key_idle_days}天，渠道={'已配' if settings.api_key_patrol_channels else '未配(静默)'}）")
 
+    # 🆕 批 16：agent 落库保留。🔴 **两个键都默认开**（30 天 / 7 天）⇒ 升级后第一次 tick
+    # 就会真的动手，`agent/retention.py` 因此配了两条"首次动手记 WARNING"的护栏。
+    # 🔴 它是**进程级**循环、自己遍历活跃租户 —— ⛔ 不挂 crawl/extraction 调度器
+    # （理由见 `agent/retention.py` 的模块 docstring：那两个是逐租户拉起的）。
+    _stop_agent_retention = _asyncio.Event()
+    _asyncio.create_task(run_agent_retention(_stop_agent_retention))
+    logger.info(f"   AgentRT: 智能调度落库保留已启动（enabled={settings.agent_retention_enabled}，"
+                f"TTL={settings.agent_retention_days}天，在途阈值={settings.agent_paused_max_days}天）")
+
     yield  # <-- 应用运行期间
 
     # === Shutdown ===
@@ -301,6 +310,7 @@ async def _app_lifespan(app: FastAPI):
     _stop_usage.set()
     _stop_chroma.set()
     _stop_api_key.set()
+    _stop_agent_retention.set()
     # 停止智能提取调度器、任务引擎与爬虫调度器（per-tenant）——先停调度器防停机期间新起任务
     try:
         from octoever.tenant import get_tenant_registry

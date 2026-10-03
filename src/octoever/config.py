@@ -256,6 +256,26 @@ class Settings(BaseSettings):
     # 每条历史答案的字符上限，超出截断并标注「…（答案过长已截断）」。
     # 🔴 不设上限的话，一次长答案（工具产出被合成后常有几千字）会连着后续每一轮复利。
     agent_context_answer_max: int = 1000
+    # 🆕 批 16：**已终局**任务的落库保留天数（`agent_turns` / `agent_conversations` /
+    # `agent_task_checkpoints` / `agent_tasks` / `agent_task_decisions` 同一个 TTL）。
+    # 🔴 **`0` = 关闭清理，是合法值，⛔ 不得写 `or 30` 吞掉**（教训见 `crawl_attach_ttl_days`
+    #    上面那段）：用 `or` 兜底会让"我明明关了清理"与"它在删我的数据"之间**没有红灯**。
+    # ⚠️ **默认<u>开</u>**（30 天，2026-10-03 拍板）—— 与爬虫侧"台账类默认关"的规律**相反**，
+    #    依据是设计稿 §6 D2：本批口径由管理员显式选择「时间 TTL」，不再按计数上限那一族。
+    #    ⇒ 因此**必配**两条护栏（见 `agent/retention.py`）：首次真的动手记 WARNING、
+    #      转 `failed` 与删数据**分两条日志**。
+    agent_retention_days: int = 30
+    # 🆕 批 16：**在途任务**（`paused` / `waiting_human`）超过多少天未恢复 ⇒ 扫成 `failed`。
+    # 🔴 它**不是**"清理"：这一步只改状态、不删数据，删快照仍然**只发生在已终局的任务上**。
+    # ⚠️ 两个数合起来的语义：**可恢复窗口 = 7 天，可查窗口 = 30 天**（7 < 30）⇒
+    #    第 8 天回来的用户会看到任务已 `failed` 但记录还在 ⇒ 转 `failed` 时**必须在
+    #    `unfinished` 里写人话**（那是这一档唯一的用户可见改动，设计稿 §5.2）。
+    # 🔴 `0` 同样是「关闭」，⛔ 不得 `or 7`。
+    agent_paused_max_days: int = 7
+    # 🆕 批 16：清理循环的日闸间隔（秒）。下限 1 小时（这是个「天」级的事）。
+    agent_retention_interval_seconds: int = 86400
+    # 🆕 批 16：进程级清理总开关（默认开）。关掉时**连循环都不进**（仿 `api_key_patrol_enabled`）。
+    agent_retention_enabled: bool = True
     # 🆕 阶段 2：执行体查 `agent_tasks.control_req` 的间隔（毫秒）。
     # 🔴 **这是「多副本可用」的代价本体** —— 控制信号走 DB 列，没有推送通道，只能轮询。
     #    500ms 是「用户感知不到延迟」与「每任务每秒 2 次 SELECT」之间的折中；

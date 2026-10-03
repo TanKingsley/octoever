@@ -825,6 +825,68 @@ async def run_api_key_patrol(stop: asyncio.Event) -> None:
             elapsed += chunk
 
 
+async def _agent_retention_once() -> None:
+    """单轮：逐租户跑 agent 落库保留（**批 16**）。供 `run_agent_retention` 调用，测试直调。
+
+    🔴 **逐租户遍历写在背景循环里，而不是挂到租户调度器上**（设计稿 §5.3）：
+    `crawl/scheduler.py` / `extraction/scheduler.py` 是**逐租户**由 `tenant.ensure_active`
+    拉起的 ⇒ 挂上去之后「没开采集的租户永远不会清理 agent 数据」，
+    而表现是「保留策略有时生效有时不生效」，**没有任何红灯**。
+
+    ⚠️ 单租户失败**不阻断**其余租户（`cleanup_tenant` 内部整块提交，
+    失败时抛给这里吞掉并记一条 warning）—— 一个租户的坏数据不该让全平台的保留策略停摆。
+    """
+    from octoever.agent.retention import cleanup_tenant
+    from octoever.tenant import get_tenant_registry
+
+    retention_days = int(settings.agent_retention_days or 0)
+    paused_max_days = int(settings.agent_paused_max_days or 0)
+    for tenant_id in get_tenant_registry().iter_active() or ["default"]:
+        try:
+            cleanup_tenant(tenant_id, retention_days=retention_days,
+                           paused_max_days=paused_max_days)
+        except Exception as e:  # noqa: BLE001 单租户失败不阻断其余租户
+            logger.warning("[agent-retention] 租户清理失败（跳过该租户）：tenant=%s err=%s",
+                           tenant_id, e)
+
+
+async def run_agent_retention(stop: asyncio.Event) -> None:
+    """智能调度落库保留（**批 16**）：默认每天一轮，逐租户清超期数据 + 收拢超期在途任务。
+
+    - 总开关 `agent_retention_enabled`（默认开）；关掉时**直接返回**，连循环都不进。
+    - 🔴 **两个阈值**：`agent_retention_days`（默认 30）· `agent_paused_max_days`（默认 7）。
+      它们在 `agent/retention.py` 里**各自独立地判 `> 0`** ⇒ `0` 是"关"，⛔ 不经这里兜底。
+    - 多实例用 `distributed_lock("agent:retention", timeout=0)` 收敛（非阻塞，拿不到即跳过）。
+
+    形态照 `run_api_key_patrol`（进程级 + 自己遍历活跃租户 + 分布式锁），
+    ⛔ **不是** `crawl/scheduler.py` 那种逐租户日闸 —— 理由见上。
+    """
+    from octoever.crawl.locks import distributed_lock
+
+    if not settings.agent_retention_enabled:
+        logger.info("🧹 智能调度落库保留未启用（AGENT_RETENTION_ENABLED=false）")
+        return
+
+    # 下限 1 小时：这是个"天"级的事，配成秒级只会白烧 CPU。
+    interval = max(3600, int(settings.agent_retention_interval_seconds or 86400))
+    await asyncio.sleep(60)  # 启动延迟（仿其它巡检）
+    logger.info("🧹 智能调度落库保留已启动（每 %ss 一轮，TTL %s 天 / 在途阈值 %s 天）",
+                interval, settings.agent_retention_days, settings.agent_paused_max_days)
+    while not stop.is_set():
+        try:
+            async with distributed_lock("agent:retention", timeout=0) as acquired:
+                if not acquired:
+                    continue  # 另一实例正在清理，本轮跳过
+                await _agent_retention_once()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("智能调度落库保留异常: %s", e)
+        elapsed = 0
+        while elapsed < interval and not stop.is_set():
+            chunk = min(5, interval - elapsed)
+            await asyncio.sleep(chunk)
+            elapsed += chunk
+
+
 async def run_chroma_orphan_sweep(stop: asyncio.Event) -> None:
     """chroma 孤儿集合日扫（B5-A②）：每天一次，删除已删数据源残留的缓存集合。
 
