@@ -409,9 +409,12 @@ def _adapt_tool(t, server_id: str = "") -> dict | None:
     if not isinstance(name, str) or not config_store._TOOL_NAME_RE.match(name):
         logger.warning(f"[mcp_ext] 跳过名字不合法的远端工具：{name!r}")
         return None
-    # 长度按**最终名字**算（含 server_id）—— 只算远端名的话，
-    # 一个长 id + 长工具名会拼出超长名，而那要到 `bind_tools` 那一步才炸。
-    if len(tool_name(server_id, name)) > _NAME_MAX:
+    # 长度按**最终名字**算。🔴 批 15 起最终名是 `mcp__<sid>__<包id>__<工具名>`，
+    # 而**本函数看不到包 id** —— `_adapt_tool` 处理的是"远端发现了什么"（服务层），
+    # 包是它上面一层的概念。⇒ 这里用**最短可能的包 id**（1 字符）算一个**下界**：
+    # 连下界都超长的，任何包 id 下都超长 ⇒ 先挡掉，且日志指向**服务 id**。
+    # ⛔ 权威判定在装配那一层（那里三段齐全）；这里**不许**因为"算不准"就删掉。
+    if len(tool_name(server_id, "x", name)) > _NAME_MAX:
         logger.warning(f"[mcp_ext] 跳过过长的远端工具名：{server_id}/{name!r}")
         return None
 
@@ -777,7 +780,68 @@ BLOCKERS: tuple[str, ...] = (
     # 🔴 与上面那条**必须分开**：`load_config` 的**读失败与"平台零服务"返回值同形**
     #    ⇒ 一次库抖动会让**每一条**停用记录都变成 `pack_gone`。这条是那句"不敢断言"。
     "pack_gone_unknown",  # 平台配置读不到 ⇒ 判不了它还在不在（行照画，可清掉）
+    # 🔴 **批 15 / D4 新增两条**：包里的工具**一部分**坏了、另一部分还好。
+    # 为什么不能复用上面那两条（`tool_off` / `orphan`）说这件事：1:1 时代它们的
+    # 意思是"**这个包**装不上"，而这里的意思是"这个包**照装**，只是少几个工具" ——
+    # 同一个字两个意思，正是 `pack_gone` / `orphan` 那两条刻意分开的理由。
+    # ⛔ **码字面量不许带参数**（`tools_partial_orphan:article_parse` 这种）：
+    # 前端 `EXT_BLOCK_TEXT` 是**逐字面量**映射，一带参数就掉进"找不到码就原样显示码"
+    # 的兜底分支 ⇒ 界面上显示的是码本身。「到底是哪几个」由目录行的 `tools` 数组回答。
+    "tools_partial_off",     # 包选的工具里**有若干个**没勾启用
+    "tools_partial_orphan",  # 包选的工具里**有若干个**远端已下架
 )
+
+#: `BLOCKERS` 里**不致命**的那两条（批 15 / D4）—— 包里有它们**照样装配**，
+#: 只是少装掉坏的那些工具。**唯一真身**，`assemblable` 与目录/界面都从这里派生。
+#:
+#: 🔴 为什么值得一个常量：`blocked_by` 从 1:1 起就有一句全仓在用的口径
+#: 「**空表 = 可装配**」（`configurable_external` 的 docstring、前端
+#: `AgentConfigPanel.vue` 的两处计数、`test_catalog_matches_assembler` 的反漂移判据）。
+#: 加了这两条之后那句口径必须改成「**没有致命码** = 可装配」，而"哪些是致命的"
+#: 一旦在两处各写一遍，症状是"装配说这个包挂着、目录说它装不上"，**两边都不报错**。
+#: ⚠️ 前端 `AgentConfigPanel.vue` 是**手写镜像**（它 import 不了 Python）⇒ 改动时两边一起改。
+PARTIAL_BLOCKERS: tuple[str, ...] = ("tools_partial_off", "tools_partial_orphan")
+
+
+def _fatal(codes: list[str]) -> list[str]:
+    """`BLOCKERS` 里**真会让这个包装不上**的那些（= 去掉 `PARTIAL_BLOCKERS`）。
+
+    🔴 **判据只有一份**：装配闸门（`external_specs`）与目录的 `assemblable` 都调它。
+    少调一处、或在这里另写一份"哪些算致命"的后果，是同一条：**部分坏掉的包被判成整包
+    装不上** —— 界面显示"装不上"（而它其实挂着几个工具），装配把它整个跳过
+    （而它本该挂上好的那些）。两边都不报错，用户会去查一个不存在的故障。
+    """
+    return [c for c in codes if c not in PARTIAL_BLOCKERS]
+
+
+def _per_tool_blockers(server: dict, skill: dict, *,
+                       by_remote: dict | None, remote_ready: bool) -> list[dict]:
+    """包内**逐个工具**的可用性与原因。空表 = 这个包一个工具都没选。
+
+    形状照抄场景的 `catalog`（`agent/skills/prompt.py:420-424`）：
+    逐项 `name` / `available` / `blocked_by`（能用时 `blocked_by` 为 `None`）。
+    ⛔ **别新造形状**：前端已经有一条读同一形状的现成代码
+    （`AgentConfigPanel.vue::goneTools` 的 `filter(t => !t.available).map(t => t.name)`）。
+
+    🔴 **本函数是"到底是哪几个"的唯一真身**：`_pack_blockers` 拿它算包级码、
+    目录行拿它填 `tools` 数组。两边各算一次的失效形态正是本模块反复点名的那一族
+    「装配与界面说法不一致，而**两边都没有红灯**」——
+    这次的具体样子是：码说"部分工具不可用"、数组却把坏的那个标成可用。
+
+    ⚠️ 与 `_pack_blockers` 的**包级**码刻意不同：这里逐工具**不带包级闸门**
+    （`tenant_off` / `server_off` / `space_disabled` … 都是"整包装不上"，
+    不是"这个工具有问题"）。包级闸门关着时本函数照样照实报工具自身的毛病 ——
+    管理员修完包级那层，剩下的正是这张表。
+    """
+    out: list[dict] = []
+    for t in skill.get("tools") or []:
+        tcfg = (server.get("tools") or {}).get(t) or {}
+        codes = list(_tool_blockers(tcfg))
+        # 只有清单可用时才敢说"远端没这个工具"（三态，见 `_pack_blockers` docstring）。
+        if remote_ready and t not in (by_remote or {}):
+            codes.append("orphan")
+        out.append({"name": t, "available": not codes, "blocked_by": codes or None})
+    return out
 
 
 def _pack_blockers(*, tenant_on: bool, cfg_on: bool, server: dict, skill: dict,
@@ -831,12 +895,40 @@ def _pack_blockers(*, tenant_on: bool, cfg_on: bool, server: dict, skill: dict,
     if skill_key(server["id"], skill["id"]) in space_disabled:
         out.append("space_disabled")
     # 工具级（`_tool_blockers` = 准入层 D9 的唯一实现，`_tool_eligible` 的门面背后）——
-    # 🔄 2026-10-01 起只剩 `tool_off` 一条（口径退役，见那里的墓志）
-    tcfg = (server.get("tools") or {}).get(skill["tool"]) or {}
-    out.extend(_tool_blockers(tcfg))
-    # 只有清单可用时才敢说"远端没这个工具"（见 docstring）。
-    if remote_ready and skill["tool"] not in (by_remote or {}):
-        out.append("orphan")
+    # 🔄 2026-10-01 起只剩 `tool_off` 一条（口径退役，见那里的墓志）。
+    #
+    # 🔴 **批 15：逐工具判，分「全坏 / 部分坏 / 全好」三态**（设计稿 D4）。
+    # 1:N 之后 `tool_off` / `orphan` 的语义从"整包"退化成"包里的**一部分**工具"，
+    # 于是同一个包可以同时有能用的和不能用的工具。三态各自的处置**必须不同**：
+    #
+    # | 工具情况 | 报什么 | 装配怎么做 |
+    # |---|---|---|
+    # | 一个都没选（`tools` 空） | 不报 | 装不上（但什么码都不发，见下方 ⚠️） |
+    # | **全部**坏 | 逐个码**原样上报**（`tool_off` / `orphan`） | 整包跳过（与 1:1 时代逐字同义） |
+    # | **部分**坏 | 追加 `tools_partial_off` / `tools_partial_orphan` | **照装**，坏的那个逐工具跳过 |
+    # | 全好 | 不报 | 全装 |
+    #
+    # 🔴 **为什么"部分"不复用 `tool_off` / `orphan`**：那两条 1:1 时代的意思是
+    # 「**这个包**装不上」，而这里的意思是「这个包装得上、只是少几个工具」。
+    # 同一个字两个意思 ⇒ 界面会说"装不上"（而它明明挂着工具），
+    # 而 `assemblable` 也会跟着判错。这正是 `pack_gone` 与 `orphan` 刻意分开的同一条理由。
+    # 🔴 **两条"部分"码不致命**（见 `PARTIAL_BLOCKERS`）：装配闸门与目录的 `assemblable`
+    # 都必须走 `_fatal()` 过滤，⛔ 不许直接判"`blocked_by` 空不空"。
+    tools = skill.get("tools") or []
+    per_tool_codes = [t["blocked_by"] or [] for t in
+                      _per_tool_blockers(server, skill, by_remote=by_remote,
+                                         remote_ready=remote_ready)]
+    if tools and all(per_tool_codes):
+        for codes in per_tool_codes:
+            for c in codes:
+                if c not in out:
+                    out.append(c)
+    elif any(per_tool_codes):
+        # 部分坏：说清**是哪一类**坏（不带名字 —— 名字由目录行的 `tools` 数组回答）。
+        if any("tool_off" in c for c in per_tool_codes):
+            out.append("tools_partial_off")
+        if any("orphan" in c for c in per_tool_codes):
+            out.append("tools_partial_orphan")
     return out
 
 
@@ -907,51 +999,79 @@ def external_specs(tenant_id: str, ctx=None) -> list:
             # 🔴 点用即合成（`skills_of`，不是 `s["skills"]`）：测试夹具与
             # 手改过的库值都可能没有这个键，见 `config_store.skills_of` 的 docstring。
             for sk in config_store.skills_of(s):
-                # 🔴 逐能力包 try：一个包配坏了**只少这一个工具**。
+                # 🔴 逐能力包 try：一个包配坏了**只少这一个包的工具**。
                 # 没有这层的话，`t["schema"]` 这类异常会被最外层 `except` 吞掉 ⇒
                 # **一个坏包让这个空间的全部外部工具下线**，而且没有任何线索指向它。
                 try:
-                    tcfg = (s.get("tools") or {}).get(sk["tool"]) or {}
                     # 🔴 逐包闸门**只有一份实现**（`_pack_blockers`），左栏目录**共用它**
-                    # 来标"这个包装不上是因为哪一层"。任何阻断都跳过 —— 语义与它诞生前
-                    # 那串 `continue` **逐条同序同义**（`tenant_on` / `cfg_on` 恒 True：
+                    # 来标"这个包装不上是因为哪一层"。任何**致命**阻断都跳过 —— 语义与它
+                    # 诞生前那串 `continue` **逐条同序同义**（`tenant_on` / `cfg_on` 恒 True：
                     # 上面已经 `return []` 过；`remote_ready` 恒 True：上一行已 `continue`）。
                     # ⛔ 别把**运营性**的闸门（配额 / 熔断 / 发现缓存）搬进去 ——
                     # 它们会自愈，放进目录会让那一栏随跳闸闪烁。
-                    if _pack_blockers(
+                    # 🔴 **批 15：过 `_fatal()`** —— `_pack_blockers` 现在还会返回
+                    # 「部分工具坏了」那两条**不致命**的码，直接拿它当布尔会把
+                    # **部分坏掉的包整个跳过**（好的那些工具一起没了），而那正是 1:N 要买的东西。
+                    if _fatal(_pack_blockers(
                         tenant_on=True, cfg_on=True, server=s, skill=sk,
                         by_remote=by_remote, space_disabled=space_disabled,
                         remote_ready=True,
-                    ):
+                    )):
                         continue
-                    t = by_remote[sk["tool"]]
-                    # 🔴 这里**不再**有只读判定（D24）。准入就是上面那几行：
-                    # 平台开 + 服务开 + 空间开 + 空间**没停用**这个包 + 工具勾了启用
-                    # —— 全是管理员的显式决定。
-                    # 🔄 2026-10-01：原来这里还列着「+ 表态了数据出境口径」，已退役
-                    # （见 `_tool_blockers` 的墓志）。
-                    # `readonly` / `side_effect` 只作为标签往下传。
-                    specs.append(ToolSpec(
-                        name=tool_name(s["id"], sk["id"]),
-                        description=_describe(s["id"], t, sk),
-                        input_schema=t["schema"],
-                        # 如实回显，**不是**装配条件
-                        readonly=bool(t.get("readonly")),
-                        side_effect=_side_effect(t),
-                        handler=_make_handler(s, sk["tool"], allowlist, tenant_id),
-                        # 🔴 地板（工具级 url_fields）+ 天花板（本包的 hosts 收窄）
-                        pre_check=guard.make_pre_check(
-                            s["id"], tcfg.get("url_fields"), allowlist, skill=sk),
-                        post_process=postproc.make_post_process(sk),
-                        untrusted_output=True,   # 🔴 远端返回不可控 ⇒ 交给循环层统一包不可信块
-                        # 🆕 阶段 2：两个旗标从**能力包顶层**取（不是工具级）。
-                        # ⚠️ 用 `.get` 且 `is True` 双保险：能力包 dict 的**两个生产者**
-                        # （`_norm_skill` / `_skills_from_tools`）都显式写了这两个键，
-                        # 但 `tests/test_mcp_ext_adapter.py` 那类夹具会喂**未经归一**的原始
-                        # dict 进来 ⇒ 缺键是常态。缺键 = False = fail-closed，与旗标语义一致。
-                        replayable=(sk.get("replayable") is True),
-                        needs_approval=(sk.get("needs_approval") is True),
-                    ))
+                    # 🔴 **批 15：包里逐个工具装配**（原先恰好一个）。
+                    # ⚠️ 逐工具**跳过**而不是整包跳过 —— 一个工具没勾启用，
+                    # ⛔ 不该让同包的另外几个也挂不上（那正是 1:N 要买到的东西）。
+                    # `_pack_blockers` 已经把"包级闸门"与"**全部**工具都不合格"
+                    # 两种情形挡在上面了 ⇒ 走到这里的包**至少有一个**可用工具。
+                    for t_name in sk["tools"]:
+                        tcfg = (s.get("tools") or {}).get(t_name) or {}
+                        # 逐工具的两道闸：没勾启用（`tool_off`）/ 远端清单里没有（`orphan`）。
+                        # ⚠️ 口径必须与 `_pack_blockers` 里那份**一致**（那里是"全坏才报码"，
+                        # 这里是"逐个跳过"）。漏掉任何一道的症状是查出 `None` 之后
+                        # KeyError，被下面的 `except` 吞成"这个包一个工具都没挂"，
+                        # 而**没有线索指向是哪个工具**。
+                        if _tool_blockers(tcfg) or t_name not in by_remote:
+                            continue
+                        t = by_remote[t_name]
+                        final_name = tool_name(s["id"], sk["id"], t_name)
+                        # 🔴 **权威**长度判定（`_adapt_tool` 那处只是"最短包 id"的
+                        # **下界**预筛，看不到包 id）。超长 ⇒ **只跳过这一个工具**：
+                        # `bind_tools` 拿到超长名会炸，而炸的后果是**整轮问答 500**。
+                        if len(final_name) > _NAME_MAX:
+                            logger.warning(
+                                f"[mcp_ext] 跳过过长的工具名：{s['id']}/{sk['id']}/{t_name}")
+                            continue
+                        # 🔴 这里**不再**有只读判定（D24）。准入就是上面那几行：
+                        # 平台开 + 服务开 + 空间开 + 空间**没停用**这个包 + 工具勾了启用
+                        # —— 全是管理员的显式决定。
+                        # 🔄 2026-10-01：原来这里还列着「+ 表态了数据出境口径」，已退役
+                        # （见 `_tool_blockers` 的墓志）。
+                        # `readonly` / `side_effect` 只作为标签往下传。
+                        specs.append(ToolSpec(
+                            name=final_name,
+                            description=_describe(s["id"], t, sk),
+                            input_schema=t["schema"],
+                            # 如实回显，**不是**装配条件
+                            readonly=bool(t.get("readonly")),
+                            side_effect=_side_effect(t),
+                            handler=_make_handler(s, t_name, allowlist, tenant_id),
+                            # 🔴 地板（工具级 url_fields）+ 天花板（本包的 hosts 收窄）。
+                            # ⚠️ `url_fields` 刻意留在**工具级**，⛔ 不许搬进包：
+                            # 一个工具挂两个包时按包算会让 SSRF 闸门**静默消失**（D5）。
+                            pre_check=guard.make_pre_check(
+                                s["id"], tcfg.get("url_fields"), allowlist, skill=sk),
+                            post_process=postproc.make_post_process(sk),
+                            untrusted_output=True,   # 🔴 远端返回不可控 ⇒ 交给循环层统一包不可信块
+                            # 🆕 阶段 2：两个旗标从**能力包顶层**取（不是工具级）。
+                            # ⚠️ 用 `.get` 且 `is True` 双保险：能力包 dict 的**两个生产者**
+                            # （`_norm_skill` / `_skills_from_tools`）都显式写了这两个键，
+                            # 但 `tests/test_mcp_ext_adapter.py` 那类夹具会喂**未经归一**的原始
+                            # dict 进来 ⇒ 缺键是常态。缺键 = False = fail-closed，与旗标语义一致。
+                            # 🔴 批 15：包级旗标**一次管住 N 个工具**（设计稿 D5）——
+                            # 一个包标了"需审批"，它的 N 个工具**全部**需审批。
+                            replayable=(sk.get("replayable") is True),
+                            needs_approval=(sk.get("needs_approval") is True),
+                        ))
                 except Exception as e:  # noqa: BLE001 —— 只跳过这一个能力包
                     logger.warning(f"[mcp_ext] 跳过能力包 {s['id']}/{sk.get('id')}: {e}")
         if stale:
@@ -991,12 +1111,18 @@ def external_replayable(name: str) -> bool | None:
         # 内置工具名走 `TOOL_REGISTRY`，不进这一层（少一次配置读）
         return None
     try:
-        from .config_store import load_config
+        from .config_store import _norm_skill_tools, load_config
 
         for s in load_config(decrypt=False)["servers"]:
             for sk in s.get("skills") or []:
-                if tool_name(s["id"], sk["id"]) == name:
-                    return sk.get("replayable") is True
+                # 🔴 批 15：包里**逐个工具**比（名字现在是三段）。⚠️ 用
+                # `_norm_skill_tools` 而不是 `sk.get("tools") or []` —— 这里读的是
+                # `load_config` 的**原始** dict（它没经过 `_norm_skill`，那个在
+                # `skills_of` 里），手改库值 / 老形状都要认，否则确认卡的文案会说错话
+                # （幂等工具被当成不可重放）。
+                for _t in _norm_skill_tools(sk) or []:
+                    if tool_name(s["id"], sk["id"], _t) == name:
+                        return sk.get("replayable") is True
     except Exception as e:  # noqa: BLE001 —— 文案分档失败不该让任务详情 500
         logger.warning(f"[mcp_ext] 解析外部工具的 replayable 失败（按不可重放处理）: {e}")
         return None
@@ -1048,8 +1174,11 @@ def orphans_by_server() -> dict[str, list[dict]]:
             if entry is None or entry.error:
                 continue
             known = {t.get("name") for t in entry.tools}
-            lost = [{"skill_id": sk["id"], "remote_tool": sk["tool"]}
-                    for sk in config_store.skills_of(s) if sk["tool"] not in known]
+            # 🔴 批 15：一个包装 N 个工具 ⇒ **逐个工具**出一行（原先一个包一行）。
+            # ⛔ 别合并成"这个包有孤儿"一条：界面要指出**是哪个**工具没了。
+            lost = [{"skill_id": sk["id"], "remote_tool": t}
+                    for sk in config_store.skills_of(s)
+                    for t in sk["tools"] if t not in known]
             if lost:
                 out[s["id"]] = lost
     except Exception as e:  # noqa: BLE001 —— 这是"锦上添花"的信号，绝不致命
@@ -1097,8 +1226,10 @@ def configurable_external(tenant_id: str) -> list[dict]:
     """左栏「外部能力包」组的**可配置目录**。同步、只读缓存、**绝不抛**。
 
     返回值：**行列表**（每行的字段**恰好**是
-    `key` / `server_id` / `skill_id` / `name` / `tool` / `enabled` /
+    `key` / `server_id` / `skill_id` / `name` / `tools` / `enabled` /
     `assemblable` / `blocked_by` / `space_disabled` 九个）。
+    🔴 `tools` 是**数组**（批 15）：逐项 `name` / `available` / `blocked_by`
+    （可选工具清单与各自的毛病，见 `_per_tool_blockers`）。
     ⛔ 服务名 / `url` / `headers` / 凭据 **绝不出现**：`_norm_server` 根本没有
     服务名字段，而 `url` 是平台合作伙伴信息（`_describe` 已把 `server_id` 给了
     所有空间用户，那不是新增泄露；但"**一次给全**"与"逐条撞见"是不同的可见度）。
@@ -1120,6 +1251,10 @@ def configurable_external(tenant_id: str) -> list[dict]:
     🔴 **阻断判据只有一份**：逐行调 `_pack_blockers` —— 与装配侧**同一个函数**。
     两边各解释一次的症状正是 `space_toggleable` docstring 点名的那一族
     「界面说能装、装配说不能，而**两边都没有红灯**」。
+    🔴 **批 15：`assemblable` 由 `_fatal(blocked)` 派生，⛔ 不是「`blocked_by` 空不空」**
+    —— `blocked_by` 里可以带着那两条**不致命**的"部分工具坏了"，此时包装得上却
+    `blocked_by` 不为空（判"空不空"会把它标成装不上，而它明明挂着工具）。
+    同一句口径也在装配侧（`external_specs` 的 `_fatal(...)` 闸门）⇒ 两处同源。
     ⛔ **运营性**闸门（配额 / 熔断 / 发现缓存不新鲜）**有意不进目录** ——
     它们会自愈，进来就会让这一栏随跳闸闪烁。
 
@@ -1164,13 +1299,24 @@ def configurable_external(tenant_id: str) -> list[dict]:
                     "skill_id": sk["id"],
                     # 展示名（`_norm_skill` 已带上限）；没写名字就回落成 id
                     "name": sk.get("name") or sk["id"],
-                    "tool": sk["tool"],
+                    # 🔴 批 15（15b）：一个包**一组**工具，逐项 `name` / `available` /
+                    # `blocked_by`（形状照抄场景的 `catalog`，见 `_per_tool_blockers`）。
+                    # ⚠️ 这个键的形状**被用例写死**（本函数的 docstring 明写：定形状的
+                    # 用例把九个键写死，⛔ 不许 import 常量当期望值）⇒ 改形状
+                    # **必须同改那条用例**，且不能靠"从被测对象取期望值"绕过。
+                    # 🔴 它是"到底是哪几个工具有问题"的**唯一答案**：包级码只肯说
+                    # 「有若干个坏了」，名字在这里（码里塞名字会掉进前端的原样显示兜底分支）。
+                    "tools": _per_tool_blockers(s, sk, by_remote=by_remote,
+                                                remote_ready=remote_ready),
                     # 平台侧这个包自己开没开（= `skill_off` 的可读版）
                     "enabled": bool(sk.get("enabled")),
                     # 🔴 名字**故意不叫 `available`**：它只表示「**配置层**装得上」，
                     # **不含**配额 / 熔断 / 发现缓存那三层**瞬态**闸门。
                     # ⇒ 前端文案只能说「可装配」，⛔ 不能说「现在就能用」。
-                    "assemblable": not blocked,
+                    # 🔴 批 15：过 `_fatal()` —— `blocked_by` 里那两条"部分工具坏了"
+                    # 的码**不致命**（包照样装配、只少几个工具）⇒ 直接判 `not blocked`
+                    # 会把这个包标成装不上，而它明明挂着工具。
+                    "assemblable": not _fatal(blocked),
                     "blocked_by": blocked,
                     "space_disabled": key in space_disabled,
                 })
@@ -1195,7 +1341,10 @@ def configurable_external(tenant_id: str) -> list[dict]:
                 "server_id": sid,
                 "skill_id": kid,
                 "name": None,           # 平台侧已经没有它的名字了
-                "tool": None,
+                # ⚠️ 键名与上面那支**必须同形**：这一支是同一份行结构的第二个产地，
+                # 两边键名漂移的症状是前端 `r.tools` 读出 `undefined`（而这一支
+                # 恰恰是"能不能清掉那个陈旧键"的唯一出口）。
+                "tools": None,
                 "enabled": None,
                 # ⚠️ `False` 在两种情况（真的没了 / 读不到）**都对装配成立**：
                 # 配置读失败时 `external_specs` 走的也是同一份 `_EMPTY` ⇒ 它同样不挂。
@@ -1565,8 +1714,10 @@ async def probe(server: dict) -> dict:
     # 所以老形状的服务（只有 `tools` 没有 `skills`）在这一屏同样能算出孤儿 ——
     # 而老形状的合成包**不可能**是孤儿（id 就是远端工具名，合成源就是远端工具表）。
     known = {t.get("name") for t in tools}
-    orphans = [{"skill_id": sk["id"], "remote_tool": sk["tool"]}
-               for sk in config_store.skills_of(server) if sk["tool"] not in known]
+    # 🔴 批 15：逐个工具出一行（同管理面那份，两处**刻意同形状**）。
+    orphans = [{"skill_id": sk["id"], "remote_tool": t}
+               for sk in config_store.skills_of(server)
+               for t in sk["tools"] if t not in known]
     return {"ok": True, "error": "", "tools": out, "orphans": orphans,
             "ttl_seconds": int(ttl), **shape}
 
@@ -1607,7 +1758,7 @@ def _run_out(**kw) -> dict:
 
 
 async def run_skill_once(server: dict, skill: dict, args: dict | None = None,
-                         tenant_id: str = "") -> dict:
+                         tenant_id: str = "", remote: str = "") -> dict:
     """试跑一个**还没保存**的能力包草稿：真拨号一次，把结果与判决回给管理面。
 
     "配置时先试再存"——与 `POST /crawl/preview` 同一个思路；载荷口径与 `probe` 同源
@@ -1640,12 +1791,36 @@ async def run_skill_once(server: dict, skill: dict, args: dict | None = None,
     - 对方把这次调用判成错误 ⇒ `ok=False`，但照常过滤脱敏，并说明**这是对方的报错**。
 
     🔴 **绝不回显任何凭据**：出去的只有远端工具名、入参与对方返回的文本（照 `probe`）。
+
+    ## 🆕 批 15：包草稿可以装 N 个工具，而**试跑只调一个**
+
+    形状改成 `tools: [str, ...]` 之后，"这个包封装的是哪个工具"不再只有一个答案，
+    而试跑按定义只拨一次号 ⇒ 由**调用方显式点名**要调哪一个（形参 `remote`，
+    对应载荷里那个 `tool` 键）。没点名时的规则刻意保守：
+
+    - 包里**恰好一个**工具 ⇒ 就是它（老前端的载荷不带 `tool` 时照旧能用）；
+    - 包里**多个**工具而没点名 ⇒ 返回 `error`，⛔ **不猜**（猜错的形态是"试跑绿了、
+      保存后按另一个工具跑的结果"，两边都看着对 —— 与本仓那条
+      「两条路径必须发同一份配置」是同一族纪律）。
+
+    ⚠️ 点名的那一个**不要求**在包里：它只决定拨号打谁，而"这个包配得对不对"
+    由包草稿本身（入参规矩 / 出口脱敏）回答。⛔ 别在这里加"必须在名单里"的校验 ——
+    那会让"先试一个还没勾进来的工具"这条正当路径变成一句报错。
     """
     sid = str(server.get("id") or "")
-    remote = str((skill or {}).get("tool") or "") if isinstance(skill, dict) else ""
-    if not remote:
+    # 读侧归一，与 `config_store._norm_skill_tools` **同口径**（`tools` 在 ⇒ 以它为准，
+    # 否则老形状 `tool: str` 归一成单项列表）。函数级导入 —— 与 `:1114` 那条同一个理由
+    # （`config_store` 不能 import 本模块，方向相反会成环）。
+    from .config_store import _norm_skill_tools
+    named = _norm_skill_tools(skill) if isinstance(skill, dict) else None
+    if not named:
         return _run_out(error="试跑需要一份能力包草稿，且它必须指定封装的是哪个远端工具"
-                              "（「封装哪个远端工具」那一栏）")
+                              "（「封装的远端工具」那一栏）")
+    remote = str(remote or "").strip() or (named[0] if len(named) == 1 else "")
+    if not remote:
+        return _run_out(error=f"试跑一次只能调一个远端工具 —— 这个包里现在有 "
+                              f"{len(named)} 个（{'、'.join(named)}）。"
+                              "请先选定要试哪一个。")
     if args is not None and not isinstance(args, dict):
         return _run_out(error="测试入参必须是一个对象（形如 {\"关键字\": \"值\"}）")
 

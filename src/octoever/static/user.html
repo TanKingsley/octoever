@@ -3294,8 +3294,15 @@ const app = Vue.createApp({
             // ⛔ 门户**不许**自己拼 `s.id + '/' + sk.id` —— 那是 `mcp_ext.skill_key` 的
             // 第二个实现，两边分隔符一旦漂移，症状是「能力包永远勾不上/停用不掉，且不报错」
             // （`frontend-agent` 那条路早就是只搬运 `key` 的）。
+            // 🔴 批 15 起后端下发的是 `tools`（**数组**：一个能力包装 N 个工具），
+            // ⛔ 不再是单项的 `tool`。读错键的症状是**静默的** —— `sk.tool` 恒
+            // `undefined` ⇒ `|| ''` 兜住 ⇒ chip 照画、勾选照存，只是 title 里那段
+            // 「→ <远端工具名>」**凭空消失**（排障时"这个包到底封的是哪个工具"没处看）。
+            // ⚠️ 这里只做**展示**：⛔ 门户不许自己拼装配名 `mcp__…`（那是 `tool_name`
+            // 的第二份实现，见 `test_mcp_ext_skill_key_supply.py`）。
             out.push({ key: sk.key,
-                       label: sk.name || sk.id, tool: sk.tool || '',
+                       label: sk.name || sk.id,
+                       tool: (sk.tools || []).join('、'),
                        enabled: sk.enabled !== false })
           }
         }

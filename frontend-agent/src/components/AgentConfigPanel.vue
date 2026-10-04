@@ -130,6 +130,15 @@
             <span v-if="extBlockedOther(r).length" class="cfg-note">
               装不上：{{ extBlockedText(r) }}
             </span>
+            <!-- 🔴 **批 15（D4）：包照装，但里面几个工具用不了。**
+                 ⛔ 别把它并进上面那支说"装不上"：这个包**正在挂着一部分工具**，
+                 说"装不上"会让管理员去查一个不存在的故障（也正是后端刻意新开两条码、
+                 而不是复用 `tool_off`/`orphan` 的原因）。
+                 ⚠️ `v-else-if`：整包都装不上时，"部分"已经是无关信息。
+                 名字来自后端 `tools` 数组（码里不带名字）。 -->
+            <span v-else-if="extPartialOther(r).length" class="cfg-note">
+              部分工具用不了：{{ extPartialText(r) }} —— {{ extDeadTools(r).join('、') }}
+            </span>
             <code>{{ r.key }}</code>
           </label>
         </div>
@@ -891,20 +900,54 @@ const EXT_BLOCK_TEXT = {
   // 🔴 与上一行**不是同一件事**：这条是"读不到平台配置，判不了"（可能还在）。
   // 归一成 `pack_gone` 会让一次库抖动把每条停用记录都显示成"平台已无此包"。
   pack_gone_unknown: '读不到平台配置，无法判断它还在不在（取消停用即可清掉这条）',
+  // 🔴🔴 **批 15（D4）新增两条**：包里的工具**一部分**坏了。
+  // ⛔ 它们与上面九条**不是一类** —— 上面每一条都是"**整个包**装不上"，
+  // 这两条是"包装得上、只是少几个工具" ⇒ 判"能不能装"必须把它们排除在外
+  // （见 `EXT_PARTIAL_CODES`）。留在这里是因为它们**确实会出现在 `blocked_by` 里**，
+  // 而码表与后端 `loader.BLOCKERS` 必须一一对应（缺一格就掉进"原样显示码"的兜底）。
+  tools_partial_off: '包里有工具没勾选启用（其余照常可用）',
+  tools_partial_orphan: '包里有工具远端已下架（其余照常可用）',
 }
+
+/** 🔴 上面那两条**不致命**的码（后端 `loader.PARTIAL_BLOCKERS` 的手写镜像）。
+    ⚠️ Python 那边加了新码而这里不跟的症状：界面把它当致命 ⇒ 一个**正常挂着工具**的包
+    被显示成"装不上"、连勾选框都不给；反之把致命的漏进来 ⇒ 装不上的包看着能用。 */
+const EXT_PARTIAL_CODES = ['tools_partial_off', 'tools_partial_orphan']
 
 /** 本空间停用了没（**本地乐观值**，⛔ 不是目录里的 `space_disabled`）。 */
 function isExtOff(key) { return app.agentCfg.disabledSkills.includes(key) }
 
-/** 除「本空间停用」之外的阻断码。⛔ **必须排掉 `space_disabled`** ——
-    那个码说的是"这行是你自己关的"（可处置、且是下面那个框要管的事），
-    留着它会让**每一行停用中的包**都多出一句"装不上"，把真正装不上的那些淹掉。 */
+/** 除「本空间停用」与「部分工具坏了」之外的阻断码 —— 即**真会让整包装不上**的那些。
+    ⛔ **必须排掉 `space_disabled`** —— 那个码说的是"这行是你自己关的"（可处置、
+    且是下面那个框要管的事），留着它会让**每一行停用中的包**都多出一句"装不上"，
+    把真正装不上的那些淹掉。
+    🔴 **也必须排掉那两条"部分"码**（批 15）：它们不是"装不上"的理由
+    ⇒ 留着会让 `extTotal`/`extOnCount`/`canToggleExt` 三个判据**一起判错**。
+    ⚠️ ⛔ **不许改成"`blocked_by` 空不空"**：`blocked_by` 里带着部分码时**非空**，
+    而那个包是装配得上的。 */
 function extBlockedOther(r) {
-  return (r.blocked_by || []).filter(c => c !== 'space_disabled')
+  return (r.blocked_by || []).filter(
+    c => c !== 'space_disabled' && !EXT_PARTIAL_CODES.includes(c))
 }
 
 function extBlockedText(r) {
   return extBlockedOther(r).map(c => EXT_BLOCK_TEXT[c] || c).join('、')
+}
+
+/** 「部分工具坏了」那两条码（包**照样装配**，只是少了下面列出来的那几个工具）。 */
+function extPartialOther(r) {
+  return (r.blocked_by || []).filter(c => EXT_PARTIAL_CODES.includes(c))
+}
+
+function extPartialText(r) {
+  return extPartialOther(r).map(c => EXT_BLOCK_TEXT[c] || c).join('、')
+}
+
+/** 这个包里**用不了的**那几个工具名（后端 `tools` 数组里 `available` 为假的那几个）。
+    🔴 名字**只从这个数组来** —— ⛔ 别从码里猜：码里刻意不带工具名
+    （带参数会掉进上面那句"缺码回落成码本身"的兜底分支，界面上显示的是码）。 */
+function extDeadTools(r) {
+  return (r.tools || []).filter(t => t && !t.available).map(t => t.name)
 }
 
 /** 给不给勾选框：平台侧没有别的阻断 ⇒ 给；**或者**这行现在就停用着 ⇒ 也给
@@ -913,15 +956,17 @@ function canToggleExt(r) {
   return extBlockedOther(r).length === 0 || isExtOff(r.key)
 }
 
-/* 计数**只数"可装配的那部分"**（`blocked_by` 为空的）：
+/* 计数**只数"可装配的那部分"**（平台侧没有致命阻断的）：
    把平台侧装不上的行算进分母，比例会永远到不了 M/M，看上去像坏了。
    ⚠️ 断言的基准是**目录里那份** `blocked_by`（平台事实，不随本地点击变），
-   ⛔ 不是本地停用表 —— 拿本地那份数，用户刚点一下分母就跟着动。 */
+   ⛔ 不是本地停用表 —— 拿本地那份数，用户刚点一下分母就跟着动。
+   🔴 **批 15：判据是 `extBlockedOther`（排掉部分码），⛔ 不是"`blocked_by` 空不空"**
+   —— 一个包可以有"部分工具坏了"而**照样装配**，判空会让它从分子分母里一起消失。 */
 const extTotal = computed(
-  () => (app.extCatalog || []).filter(r => (r.blocked_by || []).length === 0).length)
+  () => (app.extCatalog || []).filter(r => extBlockedOther(r).length === 0).length)
 const extOnCount = computed(
   () => (app.extCatalog || []).filter(
-    r => (r.blocked_by || []).length === 0 && !isExtOff(r.key)).length)
+    r => extBlockedOther(r).length === 0 && !isExtOff(r.key)).length)
 
 /* 🔴 发的是**整表**（后端对每张停用表是**整块替换**，不是增量）——
    增量发的失效形态是"停用一个把别的全恢复了"。用后端下发的 `r.key`，

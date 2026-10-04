@@ -295,6 +295,43 @@ def test_test_says_orphan_when_remote_tool_is_gone(sa_client, _harness):
     assert _harness.dial_count() == 0
 
 
+def test_test_refuses_a_multi_tool_pack_when_no_target_is_named(sa_client, _harness):
+    """🔴 批 15：包草稿可以装 **N 个**工具，而试跑按定义只拨一次号 ⇒ 没点名时**拒收**。
+
+    规则刻意保守：一个工具就直接用它（老前端的载荷不带 `tool` 照旧能用），
+    多个而不点名就报错 —— ⛔ **不猜**。猜错的形态是"试跑绿了、保存后按另一个工具跑"，
+    两边都看着对（与本仓「两条路径必须发同一份配置」同一族纪律）。
+
+    变异：去掉那个 `len(named) == 1` 判断、恒取第一个 ⇒ 这次真去拨 `echo` ⇒ `dialed` 非空 ⇒ 红。
+    """
+    out = _post(sa_client, skill=_skill(tools=["echo", "sum"]), args={"text": "x"})
+    assert out["ok"] is False
+    assert "只能调一个" in out["error"]
+    assert "echo" in out["error"] and "sum" in out["error"]     # 说清是哪几个，管理员才知道选谁
+    assert _harness.dial_count() == 0
+
+
+def test_test_dials_the_named_tool_of_a_multi_tool_pack(sa_client, _harness):
+    """点名了 ⇒ 就拨**那一个**（⛔ 不是名单里的第一个）。
+
+    变异：`run_skill_once` 忽略形参 `remote`、恒取 `named[0]` ⇒ 拨的是 `echo` ⇒ 红。
+    """
+    out = _post(sa_client, skill=_skill(tools=["echo", "sum"]), args={"a": 1}, tool="sum")
+    assert out["ok"] is True
+    assert _harness.dialed == [("sum", {"a": 1})]
+    assert out["remote_tool"] == "sum"
+
+
+def test_test_still_dials_a_single_tool_pack_without_naming_it(sa_client, _harness):
+    """兼容面：老载荷（不带 `tool` 键）+ 包里**恰好一个**工具 ⇒ 照旧能跑。
+
+    变异：把"没点名就报错"写成无条件 ⇒ 这条红（而前两条照样绿 ⇒ 只跑那两条是**假绿**）。
+    """
+    out = _post(sa_client, skill=_skill(), args={"text": "x"})     # 老形状：`tool: "echo"`
+    assert out["ok"] is True
+    assert _harness.dialed == [("echo", {"text": "x"})]
+
+
 def test_test_warns_when_the_tool_is_not_eligible(sa_client, _harness):
     """🔴 工具级闸门不满足时**照跑**（管理员可能正是在配它），但必须说清"生产装不上"。
 
@@ -369,3 +406,33 @@ def test_test_is_audited_too(sa_client, _harness):
     assert entries, "试跑没落审计"
     assert "legal" in entries[0]["detail"] and "echo" in entries[0]["detail"]
     assert "客户的机密关键词" not in str(entries[0])
+
+
+# ── 变异清单（`scripts/mutate.py tests/test_mcp_ext_skill_io.py --only M1`）──────────
+#
+# 🆕 批 15：本文件此前**没有** `MUTATIONS`（判据都写了"变异：…"却没人跑）——
+# 下面这三条是随「包草稿 1:N、试跑只拨一个」一起补的。⛔ 别只加用例不加清单：
+# 没有清单的用例是**空用例**（本仓铁律），而它绿着，看起来比没写还好。
+MUTATIONS = [
+    (("M1  多工具的草稿**不点名也照跑**（恒取第一个 ⇒ 界面盯着第 2 个工具的参数，"
+      "跑的却是第 1 个 —— 结果看着是绿的）"),
+     "src/octoever/mcp_ext/loader.py", [
+        ('    remote = str(remote or "").strip() or (named[0] if len(named) == 1 else "")',
+         '    remote = str(remote or "").strip() or named[0]')]),
+
+    ("M2  试跑**忽略点名的那个**（永远拨名单里的第一个）",
+     "src/octoever/mcp_ext/loader.py", [
+        ('    remote = str(remote or "").strip() or (named[0] if len(named) == 1 else "")',
+         '    remote = named[0]')]),
+
+    ("M3  路由**不把点名的 `tool` 传下去**（管理员点了第 2 个，跑的还是第 1 个）",
+     "src/octoever/admin/mcp_ext_routes.py", [
+        (('    result = await loader.run_skill_once(server, skill, args, tenant_id=tenant_id,\n'
+          '                                         remote=tool or "")'),
+         '    result = await loader.run_skill_once(server, skill, args, tenant_id=tenant_id)')]),
+
+    ("M4  读侧只认新形状 `tools`（老配置的 `tool: str` 一律当「没有工具」⇒ 老包全废）",
+     "src/octoever/mcp_ext/config_store.py", [
+        ('        one = raw.get("tool")\n        if not isinstance(one, str):\n            return None\n        src = [one]',
+         '        return None')]),
+]

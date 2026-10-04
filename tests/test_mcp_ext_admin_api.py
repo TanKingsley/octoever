@@ -362,7 +362,7 @@ def test_skills_round_trip_through_the_admin_api(sa_client):
     assert r.status_code == 200, r.text
 
     sk = sa_client.get("/api/v1/admin/mcp-ext").json()["servers"][0]["skills"][0]
-    assert sk["id"] == "law_search" and sk["tool"] == "echo" and sk["enabled"] is True
+    assert sk["id"] == "law_search" and sk["tools"] == ["echo"] and sk["enabled"] is True
     assert sk["name"] == "法规检索" and sk["description"] == "查法规原文"
     assert sk["rules"] == {"url": {"hosts": ["gov.cn"]}}
     assert sk["post"] == {"phone": True, "max_chars": 2000}

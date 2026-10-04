@@ -289,7 +289,9 @@ async def probe_mcp_ext(payload: dict, request: Request):
 async def test_skill(payload: dict, request: Request):
     """试跑一个**还没保存**的能力包草稿：真拨号一次，把结果与判决回给管理面。
 
-    请求体 = `{server: <与 /probe 完全同形的服务草稿>, skill: <能力包草稿>, args?: {...}}`：
+    请求体 = `{server: <与 /probe 完全同形的服务草稿>, skill: <能力包草稿>, args?: {...},
+    tool?: "<要调的那一个远端工具名>"}`（🆕 `tool` 为批 15 新增，可选 —— 包草稿装 N 个
+    工具时用它点名试哪一个，见 `run_skill_once` 的 docstring）：
     服务草稿带**明文 headers / env 也可以**（它不落库），没带就回落库里解密后的那份
     （`_hydrate_draft`，与 `/probe` **共用同一份**）。⇒ 前端可以把"发给探针的那一份"
     原样再发一次，两条路径的载荷口径同源。
@@ -303,6 +305,11 @@ async def test_skill(payload: dict, request: Request):
     server = body.get("server")
     skill = body.get("skill")
     args = body.get("args")
+    # 🆕 批 15：包草稿可以装 N 个工具，而试跑只拨一次号 ⇒ 由这里**点名**调哪一个。
+    # 缺省（不带这个键）= 老前端 ⇒ `run_skill_once` 走"包里恰好一个就调它"那条。
+    # ⚠️ 刻意**只做形状校验**（与 `args` 同一个口径）：它是否在包里、远端有没有这个工具，
+    # 都由返回体里的判决说话 —— 试跑自己抛 500 就没人能自助排障了。
+    tool = body.get("tool")
     if not isinstance(server, dict):
         raise HTTPException(status_code=400, detail="缺少外部服务（server）")
     sid = server.get("id")
@@ -312,6 +319,8 @@ async def test_skill(payload: dict, request: Request):
         raise HTTPException(status_code=400, detail="缺少要试跑的能力包（skill）")
     if args is not None and not isinstance(args, dict):
         raise HTTPException(status_code=400, detail="测试入参（args）必须是一个对象")
+    if tool is not None and not isinstance(tool, str):
+        raise HTTPException(status_code=400, detail="要试跑的远端工具（tool）必须是字符串")
 
     # 🔴 凭据（与传输方式）优先用**这次传上来的**（管理员正在改、还没保存的那份），
     # 没传再从库里取解密后的。两种来源都**不回显**：出去的只有远端工具名、入参与对方返回的文本。
@@ -326,7 +335,8 @@ async def test_skill(payload: dict, request: Request):
     # 回答的是"这个包跑不跑得通"，而胶囊回答的是"**这个服务**连不连得上"
     # （`/probe` 会连一次并枚举对方的工具）。两者共用一条回执 ⇒ 一个能力包跑失败
     # 会把服务标成「连接失败」，而它其实好好的（反之亦然）。
-    result = await loader.run_skill_once(server, skill, args, tenant_id=tenant_id)
+    result = await loader.run_skill_once(server, skill, args, tenant_id=tenant_id,
+                                         remote=tool or "")
     verdict = ("未执行" if result.get("ok") is None
                else ("成功" if result.get("ok") else "失败"))
     # 审计里只说哪个服务、哪个远端工具、成不成 —— 入参与返回内容都是客户数据，不进审计。

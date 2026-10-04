@@ -125,13 +125,14 @@ def test_one_remote_tool_wrapped_into_two_skills(wired):
     _seed("srv", [_tool("q")])
 
     specs = {s.name: s for s in loader.external_specs("t", None)}
-    assert set(specs) == {"mcp__srv__law_search", "mcp__srv__case_search"}
+    assert set(specs) == {"mcp__srv__law_search__q", "mcp__srv__case_search__q"}
     # 两个包各自的说明**不串味**：模型就是靠这个决定用哪个
     # （描述是外部工具**唯一**的发现面，见 registry.py）。
-    assert "中国法律法规" in specs["mcp__srv__law_search"].description
-    assert "司法判例" in specs["mcp__srv__case_search"].description
-    # 🔴 两个包的 `tool` 都是 `q` ⇒ 排障时唯一的线索是描述里回显的远端名。
-    assert "q" in specs["mcp__srv__law_search"].description
+    assert "中国法律法规" in specs["mcp__srv__law_search__q"].description
+    assert "司法判例" in specs["mcp__srv__case_search__q"].description
+    # 🔴 两个包封的是**同一个**远端工具 `q` ⇒ 名字的第 3 段一模一样，
+    # 区分它们的只剩**第 2 段（包 id）**与描述。这正是"第 2 段必须是包 id"的理由。
+    assert "q" in specs["mcp__srv__law_search__q"].description
 
 
 def test_two_skills_on_two_servers_do_not_collide(wired):
@@ -140,7 +141,7 @@ def test_two_skills_on_two_servers_do_not_collide(wired):
            _server(sid="b", tools={"q": _OK}, skills=[_pack("x", tool="q")])])
     _seed("a", [_tool("q")])
     _seed("b", [_tool("q")])
-    assert _names() == ["mcp__a__x", "mcp__b__x"]
+    assert _names() == ["mcp__a__x__q", "mcp__b__x__q"]
 
 
 # ═══════════════════════════════════════════════════════════
@@ -150,8 +151,8 @@ def test_two_skills_on_two_servers_do_not_collide(wired):
 def test_space_gate_is_per_skill_not_all_or_nothing(wired):
     """🔴 空间只停用了其中一个包 ⇒ **只有那个不挂，其余照挂**。
 
-    （⑥ 翻转前这条断言的是反过来的 `["mcp__srv__a"]`；翻转后同一个场景的正确结果
-    是 `["mcp__srv__b"]` —— 这正是"停用表 vs 白名单"可执行的那一处差别。）
+    （⑥ 翻转前这条断言的是反过来的 `["mcp__srv__a__q"]`；翻转后同一个场景的正确结果
+    是 `["mcp__srv__b__r"]` —— 这正是"停用表 vs 白名单"可执行的那一处差别。）
 
     变异：把 `skill_key(...) in space_disabled` 那行摘掉 ⇒ 断言红；
     写成 `not in`（把停用表读回成白名单）⇒ 断言红；
@@ -161,7 +162,7 @@ def test_space_gate_is_per_skill_not_all_or_nothing(wired):
                    skills=[_pack("a", tool="q"), _pack("b", tool="r")])],
           off={"srv/a"})
     _seed("srv", [_tool("q"), _tool("r")])
-    assert _names() == ["mcp__srv__b"], "停用的那个没停掉，或一停就全灭"
+    assert _names() == ["mcp__srv__b__r"], "停用的那个没停掉，或一停就全灭"
 
 
 def test_space_disabled_everything_means_nothing(wired):
@@ -194,7 +195,7 @@ def test_space_disabling_nothing_is_not_disabling_everything(wired):
     wired([_server(tools={"q": _OK, "r": _OK},
                    skills=[_pack("a", tool="q"), _pack("b", tool="r")])])
     _seed("srv", [_tool("q"), _tool("r")])
-    assert _names() == ["mcp__srv__a", "mcp__srv__b"]
+    assert _names() == ["mcp__srv__a__q", "mcp__srv__b__r"]
 
 
 def test_space_key_is_server_scoped(wired):
@@ -210,7 +211,7 @@ def test_space_key_is_server_scoped(wired):
           off={"a/q"})
     _seed("a", [_tool("q")])
     _seed("b", [_tool("q")])
-    assert _names() == ["mcp__b__q"]
+    assert _names() == ["mcp__b__q__q"]
 
 
 def test_pack_own_switch(wired):
@@ -219,7 +220,7 @@ def test_pack_own_switch(wired):
                    skills=[_pack("a", tool="q"),
                            _pack("b", tool="r", enabled=False)])])
     _seed("srv", [_tool("q"), _tool("r")])
-    assert _names() == ["mcp__srv__a"]
+    assert _names() == ["mcp__srv__a__q"]
 
 
 # ═══════════════════════════════════════════════════════════
@@ -284,7 +285,7 @@ def test_orphan_skill_is_not_assembled(wired):
     wired([_server(tools={"q": _OK, "gone": _OK},
                    skills=[_pack("a", tool="q"), _pack("b", tool="gone")])])
     _seed("srv", [_tool("q")])                       # 远端只有 q 了
-    assert _names() == ["mcp__srv__a"], "孤儿包被装配了，或它把同服务的其它包一起带走了"
+    assert _names() == ["mcp__srv__a__q"], "孤儿包被装配了，或它把同服务的其它包一起带走了"
 
 
 def test_orphan_does_not_look_like_a_model_facing_error(wired):
@@ -326,7 +327,7 @@ def test_a_broken_skill_only_drops_that_skill(wired, monkeypatch):
     wired([_server(tools={"q": _OK, "r": _OK},
                    skills=[_pack("bad", tool="q"), _pack("good", tool="r")])])
     _seed("srv", [_tool("q"), _tool("r")])
-    assert _names() == ["mcp__srv__good"]
+    assert _names() == ["mcp__srv__good__r"]
 
 
 # ═══════════════════════════════════════════════════════════
@@ -345,10 +346,11 @@ def test_description_prefers_skill_and_falls_back_to_remote(wired):
                            _pack("b", tool="r")])])       # 完全没写文案
     _seed("srv", [_tool("q", description="远端说明"), _tool("r", description="远端说明")])
     by = {s.name: s for s in loader.external_specs("t", None)}
-    assert "包写的说明" in by["mcp__srv__a"].description
-    assert "远端说明" in by["mcp__srv__b"].description
-    # 头部**恒**回显远端工具名：名字里已经不含它了（否则排障时对不上远端那一屏）
-    assert "srv" in by["mcp__srv__b"].description and "r" in by["mcp__srv__b"].description
+    assert "包写的说明" in by["mcp__srv__a__q"].description
+    assert "远端说明" in by["mcp__srv__b__r"].description
+    # 头部**恒**回显服务 id 与远端工具名 —— 批 15 之后名字里**已经都有**了，
+    # 但描述是模型**唯一**能读到的长文本（`registry.py`），所以两边都要给。
+    assert "srv" in by["mcp__srv__b__r"].description and "r" in by["mcp__srv__b__r"].description
 
 
 def test_both_empty_falls_back_to_a_sentence_not_none(wired):
@@ -356,7 +358,7 @@ def test_both_empty_falls_back_to_a_sentence_not_none(wired):
     wired([_server(tools={"q": _OK}, skills=[_pack("a", tool="q")])])
     _seed("srv", [_tool("q", description="")])
     desc = loader.external_specs("t", None)[0].description
-    assert desc.strip() and desc != "mcp__srv__a"
+    assert desc.strip() and desc != "mcp__srv__a__q"
 
 
 def test_output_is_marked_untrusted(wired):

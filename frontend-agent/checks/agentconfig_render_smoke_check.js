@@ -104,7 +104,8 @@ const PAYLOAD = {
         enabled: false, usable: false, blocked_by: ['tool_gone'], requires_modules: ['crawl'], params: '',
         drive_mode: 'prompt', source: 'platform',
         tools: [{ name: 'sources_list', available: true, blocked_by: null },
-                { name: 'mcp__crawl__article_parse', available: false, blocked_by: 'tool_not_mounted' }] },
+                { name: 'mcp__crawl__article_parse__extract', available: false,
+                  blocked_by: 'tool_not_mounted' }] },
       // 🆕 S5′b：**第四条** —— 来源是 `uploaded`、而 `drive_mode` **也是 `prompt`**。
       //    🔴 这一条是"两批必须分开渲染"的唯一现场：少了它，`uploadedSkills` 那一支
       //    在整个检查里**一次都不会被执行**，"上传那条被画成了内置方案"这件事

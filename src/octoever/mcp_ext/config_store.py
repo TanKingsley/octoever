@@ -279,6 +279,49 @@ def _norm_post(raw) -> dict:
     return out
 
 
+#: 一个能力包**最多**能装几个工具（批 15 · 设计稿 §4.1）。
+#: ⚠️ 没有上限就会有"一个包挂 40 个工具"的提示词膨胀（同族风险见
+#: `docs/agent-scenario-design.md` 的 `MAX_SCENARIO_IDS`）。超了在**写侧** 400
+#: —— 界面上看得见，而不是装配时静默丢几个。
+MAX_TOOLS_PER_PACK = 12
+
+
+def _norm_skill_tools(raw: dict) -> list[str] | None:
+    """取一个能力包的**工具名单**。取不出（形状不认识 / 一个可用项都没有）⇒ `None`。
+
+    🔴 **`tools` 与 `tool` 并存时以 `tools` 为准** —— 这条**唯一真值刻意钉在本函数一处**
+    （批 15 · 设计稿 D2）。⛔ 不钉的话，将来谁在写侧顺手保留 `tool`，就会出现
+    「两份真值、界面按一份画、装配按另一份走」的经典形态，而且**两边都不报错**。
+
+    - **新形状**：`tools: [str, ...]`（批 15 起，一个包装 N 个工具）。
+    - **老形状**：`tool: str`（批 15 之前，恰好 1 个）⇒ 归一成 `tools=[<它>]`。
+      ⚠️ 这是**读侧**归一，⛔ **写侧不静默改写**（`save_config` 原样保留 `tool`，见 D2）
+      —— 与 `skills_of` 那条「`skills` 键在不在 = 删不删」是同一族纪律。
+
+    🔴 **按工具名去重（留第一个）**：包内重复同一个工具名 ⇒ 装配出**两个同名
+    `ToolSpec`** ⇒ `_run_one_tool` 的查找恒取第一个 ⇒ 第二个永远调不到、
+    界面上却两个都在。与 `skills_of` 按**包 id** 去重是**同一族**、同一种风格。
+    """
+    raw_tools = raw.get("tools")
+    if isinstance(raw_tools, list):
+        src: list = raw_tools
+    else:
+        one = raw.get("tool")
+        if not isinstance(one, str):
+            return None
+        src = [one]
+    out: list[str] = []
+    seen: set[str] = set()
+    for t in src:
+        # 逐项校验：坏的那一项**只丢它自己**（不再像 1:1 时代那样把整包判死）
+        if not isinstance(t, str) or not _TOOL_NAME_RE.match(t) or t in seen:
+            continue
+        seen.add(t)
+        out.append(t)
+    # 归一后一个工具都不剩 ⇒ 这个包**没有意义**（装配不出任何东西，界面上是个空壳）
+    return out or None
+
+
 def _norm_skill(raw) -> dict | None:
     """归一一个能力包。结构不可辨认 ⇒ `None`（**丢掉那一条**，同 `_norm_tool` 的风格）。
 
@@ -288,14 +331,14 @@ def _norm_skill(raw) -> dict | None:
     if not isinstance(raw, dict):
         return None
     skill_id = raw.get("id")
-    tool = raw.get("tool")
     if not isinstance(skill_id, str) or not _SKILL_ID_RE.match(skill_id):
         return None
-    if not isinstance(tool, str) or not _TOOL_NAME_RE.match(tool):
+    tools = _norm_skill_tools(raw)
+    if tools is None:
         return None
     return {
         "id": skill_id,
-        "tool": tool,
+        "tools": tools,
         "enabled": raw.get("enabled") is True,
         "name": _norm_str(raw.get("name"), _SKILL_STR_MAX["name"]),
         "description": _norm_str(raw.get("description"), _SKILL_STR_MAX["description"]),
@@ -339,7 +382,12 @@ def _skills_from_tools(tools) -> list[dict]:
             continue
         out.append({
             "id": name,
-            "tool": name,
+            # 🔴 批 15：形状从 `tool: str` 变成 `tools: [str]`。合成的包**天然是 1:1**
+            # （一个包一个工具），所以这里恒是单项列表 —— 它是**兼容的形状来源**。
+            # ⚠️ 但这意味着本函数与 `_norm_skill` 是**两个生产者** ⇒ 凡改包形状，
+            # **两个必须同时改**，否则"老配置看起来一切正常"而新配置走另一条路
+            # （这个坑同模块的注释已经点名过一次，见 `skills_of` 那段）。
+            "tools": [name],
             "enabled": True,
             "name": "",
             "description": "",
@@ -619,17 +667,44 @@ def _validate_skills(sid: str, skills) -> None:
             # ⇒ 第二个永远调不到，界面上却两个都在。400 是唯一在界面上看得见的选择。
             raise ConfigError(f"外部服务 {sid} 的能力包 id 重复：{skill_id}")
         seen.add(skill_id)
-        tool = sk.get("tool")
-        if not isinstance(tool, str) or not _TOOL_NAME_RE.match(tool):
+        # 🔴 **写侧逐项校验、⛔ 不静默过滤**（批 15）。读侧 `_norm_skill_tools` 是
+        # "坏的那一项只丢它自己"，而这里是**写入路径** —— 管理员刚敲进去的东西
+        # 被悄悄丢掉一个、且留下哪个取决于遍历顺序，比 400 坏得多。
+        raw_tools = sk.get("tools")
+        if raw_tools is None:
+            # 老形状（`tool: str`）仍然**合法**：兼容读 D2 保证老配置能用，
+            # ⛔ 但这里**不改写**它（不把 `tool` 升级成 `tools` 写回去）。
+            one = sk.get("tool")
+            tools: list = [one] if isinstance(one, str) else []
+        elif isinstance(raw_tools, list):
+            tools = raw_tools
+        else:
+            raise ConfigError(f"{where}的 tools 必须是数组")
+        if not tools:
             raise ConfigError(f"{where}没有指定它封装的是哪个远端工具")
-        # 🔴 长度按**最终工具名**算（`loader._NAME_MAX` 同一条口径）。不校验的话，
-        # 一个长 server_id + 长 skill_id 会拼出超长名，而那要到 `bind_tools` 那一步才炸
-        # （整轮问答 500，而本批绝不允许）。用 `NAME_MAX` 常量而不是字面 64 ——
-        # `config_store` 不能 import `loader`（方向相反），常量共用是唯一的同源办法。
-        if len(tool_name(sid, skill_id)) > NAME_MAX:
+        if len(tools) > MAX_TOOLS_PER_PACK:
             raise ConfigError(
-                f"{where}的 id 过长（与外部服务 id 拼起来超过 {NAME_MAX} 字符）")
-        # ⚠️ **不校验 `tool` 在远端是否真的存在** —— 那要连一次第三方，
+                f"{where}最多只能装 {MAX_TOOLS_PER_PACK} 个工具（现在有 {len(tools)} 个）")
+        for t in tools:
+            if not isinstance(t, str) or not _TOOL_NAME_RE.match(t):
+                raise ConfigError(f"{where}里的远端工具名不合法：{t!r}")
+        if len(set(tools)) != len(tools):
+            # 同一个工具在包里出现两次 ⇒ 装配出两个**同名** ToolSpec ⇒
+            # `_run_one_tool` 恒取第一个，第二个永远调不到而界面上两个都在
+            # （与上面"能力包 id 重复"是同一族，处置也相同：拒绝，不跳过）。
+            raise ConfigError(f"{where}里同一个远端工具出现了两次")
+        # 🔴 长度按**最终工具名**算，且**逐工具算、取最长者**（`loader._NAME_MAX`
+        # 同一条口径）。批 15 起最终名是 `mcp__<sid>__<包id>__<工具名>` ——
+        # ⚠️ 少算**任何一段**都会让"一处放宽了、另一处没放宽"，而溢出要到
+        # `bind_tools` 那一步才炸（整轮问答 500，而本批绝不允许）。
+        # 用 `NAME_MAX` 常量而不是字面 64 —— `config_store` 不能 import `loader`
+        # （方向相反），常量共用是唯一的同源办法。
+        for t in tools:
+            if len(tool_name(sid, skill_id, t)) > NAME_MAX:
+                raise ConfigError(
+                    f"{where}里工具 {t} 的名字过长"
+                    f"（与服务 id、能力包 id 拼起来超过 {NAME_MAX} 字符）")
+        # ⚠️ **不校验工具在远端是否真的存在** —— 那要连一次第三方，
         # 而写入路径必须离线可判。这件事交给孤儿信号（管理面 `orphans` / 探针）。
         for key, limit in _SKILL_STR_MAX.items():
             v = sk.get(key)
@@ -1091,16 +1166,20 @@ def config_for_api() -> dict:
             # ⇒ 本行是把门户也收进同一条纪律。⚠️ 加了这个键**不破坏 GET→PUT 回环**：
             # `_norm_skill` 是显式构造返回 dict（未知键直接丢），`save_config` 见不到它。
             #
-            # 🆕 `tool_name` = **装配名** = 装配之后模型看到的那个工具名
-            # （`mcp__<服务id>__<能力包id>`，唯一实现 `tool_name`）。理由与 `key` 逐字相同，
-            # 但这条更危险：`GET /agent/tools` 只给最终名字，界面要把「已装配的能力包」与
-            # 「列表里那一条工具」对上，**只能**靠这个名字。⚠️ 别与同级的 `tool` 混 ——
-            # 那个是**远端**工具名，不是模型的工具名。前端一旦自己拼 `mcp__${sid}__${skid}`，
+            # 🆕 `tool_names` = **装配名** = 装配之后模型看到的那些工具名
+            # （`mcp__<服务id>__<能力包id>__<远端工具名>`，唯一实现 `tool_name`）。
+            # 理由与 `key` 逐字相同，但这条更危险：`GET /agent/tools` 只给最终名字，
+            # 界面要把「已装配的能力包」与「列表里那一条工具」对上，**只能**靠这个名字。
+            # ⚠️ 别与同级的 `tools`（能力包的工具名单，**远端**名）混 —— 两者差一个
+            # 前缀与两段 id。前端一旦自己拼 `mcp__${sid}__${skid}__${tool}`，
             # 就是第三个实现；而名字**不可反解**（`mcp__a__b__c` 的边界有歧义）
             # ⇒ 拼错了**没有任何红灯**，症状是「能力包与工具行对不上，
             # 于是同一个包在屏上出现两遍 / 一次都不出现」。回环安全性同上（显式构造）。
+            # 🔴 **批 15 起是数组**（一个包一个工具 → 一个包 N 个工具）。
+            # ⚠️ 这是**读面契约**：`ExtView.vue` 消费它，改名单要同批改前端。
             "skills": [{**sk, "key": skill_key(s["id"], sk["id"]),
-                        "tool_name": tool_name(s["id"], sk["id"])}
+                        "tool_names": [tool_name(s["id"], sk["id"], t)
+                                       for t in _norm_skill_tools(sk) or []]}
                        for sk in s.get("skills") or []],
         })
     return out

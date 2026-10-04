@@ -90,7 +90,13 @@ _BUILTIN = ["sql_query", "kb_search", "kb_list",
             # 🆕 站内通知：第 4 桶（`agent`）。⚠️ 这一条**没有外部工具故障的豁免理由**
             # 上的特殊性，它只是因为本文件断言的是「**全部**内置工具一个不少」
             # —— 少一条就红，而那正是本文件存在的意义。
-            "notifications_list"]
+            "notifications_list",
+            # 🆕 技能收敛 L2（`load_skill` / `read_skill_file`）：同上 —— 它们是
+            # **平台自己的**技能名片与文件读面，与外部 MCP 的生死毫无关系。
+            # ⚠️ 补在这里是**补一笔旧账**（不是批 15 的产物）：这两个工具加进来时
+            # 本清单没跟着补 ⇒ 本文件那三条 `== _BUILTIN` 的断言**一直是红的**，
+            # 而它与外部工具装配无关。留着会让"15a 的影响面全绿"这句话说不出口。
+            "load_skill", "read_skill_file"]
 
 
 def _ctx() -> ToolCtx:
@@ -206,7 +212,7 @@ def test_failed_discovery_clears_stale_cache_and_still_runs(monkeypatch):
     loader._CACHE["srv"] = loader._Entry(
         tools=[{"name": "q", "description": "", "schema": {"type": "object"}, "readonly": True}],
         expire_at=time.monotonic() + 60)
-    assert [s.name for s in loader.external_specs("t_deg", _ctx())] == ["mcp__srv__q"]
+    assert [s.name for s in loader.external_specs("t_deg", _ctx())] == ["mcp__srv__q__q"]
 
     errors = asyncio.run(loader.refresh())
 
@@ -244,7 +250,7 @@ def test_expired_cache_still_assembles_and_schedules_refresh(monkeypatch):
         return specs, task
 
     specs, task = asyncio.run(_scenario())
-    assert [s.name for s in specs] == ["mcp__srv__q"], \
+    assert [s.name for s in specs] == ["mcp__srv__q__q"], \
         "过期缓存没被拿去装配 —— 成功过的数据被当成失败了"
     assert task is not None, "过期后没有安排后台刷新 ⇒ 这一份陈旧值会一直用下去"
 
@@ -430,4 +436,4 @@ def test_wired_space_gate_is_live(monkeypatch):
                {"name": "r", "description": "", "schema": {"type": "object"}, "readonly": True}],
         expire_at=time.monotonic() + 60)
     # 🔴 断言「**只**少这一个」：写成 `== []` 的话"一个元素就全灭"也能过。
-    assert [s.name for s in loader.external_specs("t_deg", _ctx())] == ["mcp__srv__r"]
+    assert [s.name for s in loader.external_specs("t_deg", _ctx())] == ["mcp__srv__r__r"]

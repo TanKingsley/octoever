@@ -259,4 +259,4 @@ def test_wired_space_gate_is_live(wired):
           off={"srv/a"})
     _seed("srv", ["q", "r"])
     # 🔴 断言「**只**少这一个」：写成 `== []` 的话"一个元素就全灭"也能过。
-    assert [s.name for s in loader.external_specs("t_orph", None)] == ["mcp__srv__b"]
+    assert [s.name for s in loader.external_specs("t_orph", None)] == ["mcp__srv__b__r"]

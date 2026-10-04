@@ -12,10 +12,10 @@
 
 ## 🔴 本文件守的两条不变式
 
-① **工具名逐字不变**：合成包的 `id` 等于远端工具名 ⇒ 最终名字仍是
-   `mcp__<sid>__<远端名>`。缓存键 / 审计文本 / 成本 `label` / 超时判据**四处共用**它
-   （见 `loader.tool_name` 的 docstring）—— 名字一变，存量配置的这四处**同时**对不上，
-   而且不报错。
+① **合成包的 `id` 等于远端工具名**（🔴 批 15 起承重面变了，见那条用例的 docstring）：
+   ⑤/⑥ 年代它保证"最终名字仍是 `mcp__<sid>__<远端名>`"（缓存键 / 审计文本 / 成本
+   `label` / 超时判据四处共用那个串）；批 15 起名字统一变三段，**逐字相同这条不再成立**，
+   留下的是它更底层的用法 —— D9 兼容映射**只**在"第 2 段 == 第 3 段"时可解。
 ② **合成必须在"点用即调"的纯函数里**，不能只在 `_norm_server` 里落键。
    `tests/test_mcp_ext_adapter.py` / `test_mcp_ext_degrade.py` 直接把**原始 dict**
    喂进 `external_specs`（不走 `_norm_server`）—— 实测过：只在归一里合成的实现，
@@ -81,22 +81,36 @@ def test_old_shape_synthesizes_packs(store):
     store[0](_old())
     sks = _server()["skills"]
     assert [sk["id"] for sk in sks] == ["q"]
-    assert sks[0]["tool"] == "q"
+    assert sks[0]["tools"] == ["q"]      # 🔴 批 15：合成的包**天然是 1:1**，恒单项
     assert sks[0]["enabled"] is True
 
 
-def test_synthesized_name_is_byte_identical_to_v5(store):
-    """🔴 合成包的 id = 远端工具名 ⇒ 最终工具名与 ⑤ **逐字相同**。
+def test_synthesized_pack_id_is_the_remote_tool_name(store):
+    """🔴 合成包的 id = 远端工具名 —— 这条承重墙**改承重面了**，理由要读全。
 
-    这条是整批迁移的承重墙：名字同时是缓存键、审计文本、成本 `label`、
-    超时判据（`loader.tool_name` 的 docstring 列了这四处）。
-    变异：合成的 `id` 换成别的（加前缀 / 用 `name` 字段 / 用序号）⇒ 本断言红。
+    ⑤ 年代它守的是「最终工具名与 ⑤ 逐字相同」（名字是缓存键 / 审计文本 / 成本 `label` /
+    超时判据四处共用的串）。🔴 **批 15 主动放弃了那条** —— 所有外部工具名一次性
+    从 `mcp__<sid>__<包>` 变成 `mcp__<sid>__<包>__<工具>`（D1），
+    没有一个合成包还能与 ⑤ 逐字相同。
+
+    但"合成包的 id = 远端工具名"这**一条性质**必须留下，因为 D9 的兼容映射
+    （`rename_prior_tools`）**只**在"旧名 + `__` 恰好匹配到一个本次装配名"时可解：
+    旧名 `mcp__srv__fetch_page` ⇒ 新名 `mcp__srv__fetch_page__fetch_page`
+    之所以能对上，正是因为**第 2 段（包 id）逐字等于第 3 段（远端工具名）**。
+
+    ⛔ 把 `id` 换成别的（加前缀 / 用 `name` 字段 / 用序号）⇒ 合成包前缀对不上别的名字
+    ⇒ 映射落空 ⇒ 系统对**跨越这次升级的在途暂停任务**断言"这些工具已不可用"，
+    而它们一个都没少（只是换了名），并且主动让模型放弃一个其实能调的工具。
+    变异：合成的 `id` 换成别的 ⇒ 本断言红（映射结果等于原样返回）。
     """
-    from octoever.mcp_ext import tool_name
+    from octoever.mcp_ext import rename_prior_tools, tool_name
 
     store[0](_old({"fetch_page": _OK}))
     sk = _server()["skills"][0]
-    assert tool_name("srv", sk["id"]) == "mcp__srv__fetch_page"
+    assert sk["id"] == "fetch_page"
+    live = [tool_name("srv", sk["id"], sk["tools"][0])]
+    assert live == ["mcp__srv__fetch_page__fetch_page"]      # 钉住新名字的形状
+    assert rename_prior_tools(["mcp__srv__fetch_page"], live) == live
 
 
 def test_only_enabled_tools_are_synthesized(store):

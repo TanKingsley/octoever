@@ -153,7 +153,7 @@ def test_non_readonly_tool_IS_assembled_because_readonly_is_not_a_gate(wired):
     wired([_server(tools={"danger": {"enabled": True, "data_egress": "business"}})])
     _seed_cache("srv", [_tool(name="danger", readonly=False)])
     specs = loader.external_specs("t", None)
-    assert [s.name for s in specs] == ["mcp__srv__danger"]
+    assert [s.name for s in specs] == ["mcp__srv__danger__danger"]
     assert specs[0].readonly is False, "如实回显（对方没说只读）—— 但不再是装配条件"
 
 
@@ -169,8 +169,8 @@ def test_side_effect_survives_into_the_tool_spec(wired):
     _seed_cache("srv", [_tool(name="a", readonly=False),
                         {**_tool(name="b", readonly=False), "side_effect": "write"}])
     by = {s.name: s for s in loader.external_specs("t", None)}
-    assert by["mcp__srv__a"].side_effect == "unknown", "没表态就是 unknown，别替它说 write"
-    assert by["mcp__srv__b"].side_effect == "write"
+    assert by["mcp__srv__a__a"].side_effect == "unknown", "没表态就是 unknown，别替它说 write"
+    assert by["mcp__srv__b__b"].side_effect == "write"
 
 
 def test_side_effect_fallback_never_invents_a_write():
@@ -234,7 +234,7 @@ def test_tool_name_is_namespaced(wired):
     wired([_server(sid="legal", tools={"q": {"enabled": True, "data_egress": "none"}})])
     _seed_cache("legal", [_tool(name="q")])
     specs = loader.external_specs("t", None)
-    assert [s.name for s in specs] == ["mcp__legal__q"]
+    assert [s.name for s in specs] == ["mcp__legal__q__q"]
     assert specs[0].readonly is True
     assert specs[0].untrusted_output is True, "外部返回值必须交给循环层包不可信块"
     assert specs[0].pre_check is not None, "外部工具必须带面 2 的入参闸门"
@@ -247,7 +247,7 @@ def test_two_servers_same_remote_name_do_not_collide(wired):
     _seed_cache("a", [_tool(name="q")])
     _seed_cache("b", [_tool(name="q")])
     names = sorted(s.name for s in loader.external_specs("t", None))
-    assert names == ["mcp__a__q", "mcp__b__q"]
+    assert names == ["mcp__a__q__q", "mcp__b__q__q"]
 
 
 @pytest.mark.parametrize("bad", ["has space", "有中文", "a" * 80, "", "semi;colon"])
@@ -309,7 +309,7 @@ def test_tool_gate_is_enabled_only(wired):
         "b": {"enabled": True},                              # ✅ 勾了，**缺 `data_egress`** ⇒ 也装
         "c": {"enabled": False, "data_egress": "business"},   # ✗ 没勾启用 ⇒ 唯一被拦的
     })])
-    assert [s.name for s in loader.external_specs("t", None)] == ["mcp__srv__a", "mcp__srv__b"]
+    assert [s.name for s in loader.external_specs("t", None)] == ["mcp__srv__a__a", "mcp__srv__b__b"]
 
 
 def test_server_and_platform_switches(wired):
@@ -327,7 +327,7 @@ def test_server_and_platform_switches(wired):
     assert loader.external_specs("t", None) == []
 
     wired([_server(tools=tools)])                         # 三道全开
-    assert [s.name for s in loader.external_specs("t", None)] == ["mcp__srv__q"]
+    assert [s.name for s in loader.external_specs("t", None)] == ["mcp__srv__q__q"]
 
 
 def test_wired_space_gate_is_live(wired):
@@ -346,7 +346,7 @@ def test_wired_space_gate_is_live(wired):
           off={"srv/q"})
     # 🔴 断言的是「**只**少这一个」：写成 `== []` 的话，"一个元素就全灭"
     # （把停用表读成白名单）也能过。
-    assert [s.name for s in loader.external_specs("t", None)] == ["mcp__srv__r"]
+    assert [s.name for s in loader.external_specs("t", None)] == ["mcp__srv__r__r"]
 
 
 def test_crypt_failed_server_not_assembled(wired):
@@ -365,7 +365,7 @@ def test_crypt_failed_server_not_assembled(wired):
     srv = _server(tools=tools)
     wired([srv])
     _seed_cache("srv", [_tool(name="q")])
-    assert [s.name for s in loader.external_specs("t", None)] == ["mcp__srv__q"]
+    assert [s.name for s in loader.external_specs("t", None)] == ["mcp__srv__q__q"]
 
     srv["crypt_failed"] = True
     errors = asyncio.run(loader.refresh())

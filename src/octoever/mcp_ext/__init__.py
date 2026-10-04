@@ -16,11 +16,13 @@ SSRF 判定 ⇒ 只能放在 `mcp/` **之外**（设计稿 D15）。
 设计稿：`docs/mcp-client-design.md`（P0 + P0b）· `docs/mcp-skill-design.md`（⑥ 能力包）。
 """
 
-#: 外部工具名前缀：`mcp__<server_id>__<tool>`。
+#: 外部工具名前缀：`mcp__<server_id>__<pack_id>__<tool>`。
 #: 🔴 **两处**靠它判定，且必须同源：`agent/loop.py::_tool_timeout`（外部工具走独立超时旋钮）
 #: 与 `_tool_catalog`（把外部工具列进本轮目录）。定义放在 `__init__.py` 是有意的 ——
 #: 这个模块**不 import 任何子模块**，所以 `agent/loop.py` 引它不会拉起 `loader` 那条
 #: 依赖链（httpx2 / crawl.security）。改这个串 = 同时改命名与判定，别只改一边。
+#: ⚠️ 前缀判定**只看 `mcp__`、不看分段数** —— 批 15 把分段数从 2 加到 3 时，
+#: 那两处一行都不用改（用例里钉着这一条，防的是有人"顺手"把判定改成按段数）。
 PREFIX = "mcp__"
 
 #: 工具名里隔开 server_id 与远端名/能力包 id 的分隔符。
@@ -29,14 +31,66 @@ PREFIX = "mcp__"
 SEP = "__"
 
 
-def tool_name(server_id: str, skill_id: str) -> str:
-    """拼最终工具名：`mcp__<server_id>__<skill_id>`。**唯一实现**（别在别处再拼一次）。
+def tool_name(server_id: str, skill_id: str, tool: str) -> str:
+    """拼最终工具名：`mcp__<server_id>__<skill_id>__<tool>`。**唯一实现**（别在别处再拼一次）。
 
-    ⑥ 起第二个参数是**能力包 id**（不再是远端工具名）—— 同一个远端工具可以封装成 N 个包，
-    名字必须互不撞。远端工具名改为在 `description` 里回显（排障要看得到）。
+    🔴 **三个分量缺一不可**（批 15 · `docs/agent-toolset-container-design.md` D1）：
+
+    - 第 2 个 = **能力包 id**：⑥ 起就是这个（不再是远端工具名）—— 同一个远端工具可以
+      封装成 N 个包，名字必须互不撞。
+    - 第 3 个 = **远端工具名**：批 15 起一个包可以装 N 个工具（原先恰好 1 个）。
+      ⛔ **不能省** —— 省掉的话一个包装 3 个工具会装配出 **3 个同名 `ToolSpec`**，
+      而 `_run_one_tool` 的查找**恒取第一个** ⇒ 后两个**永远调不到**，界面上却三个都在、
+      **且不报错**。这正是 §1.2 的核心矛盾。
+
+    ⚠️ 参数**刻意是必填位置参**（没有默认值）：改名波及四个调用方，
+    漏改一个就该当场 `TypeError`，而不是**安静地退回两段名**（那种"兼容"会
+    把改名做成一半、症状是查表查不到且不报错）。
     `loader.tool_name` 是本函数的别名（历史调用点）。
     """
-    return f"{PREFIX}{server_id}{SEP}{skill_id}"
+    return f"{PREFIX}{server_id}{SEP}{skill_id}{SEP}{tool}"
+
+
+def rename_prior_tools(prior_names: list[str], live_names: list[str]) -> list[str]:
+    """把**旧命名法**的工具名映射成**本次装配**的名字。纯函数、绝不抛、**幂等**。
+
+    🔴 为什么需要它（批 15 · D9）：`agent/loop.py::_note_gone_tools` 在**恢复**时拿
+    快照里的 `tool_names`（改名**之前**装配的）与本次装配名做差集，把差出来的写进
+    system 断言「**以下工具已不可用 … 不要再调用它们**」。批 15 一次性改了所有外部工具名
+    ⇒ **任何跨越这次升级的在途暂停任务**全部命中差集 ⇒ 系统会对模型说一句**假话**，
+    并且**主动让它放弃一个其实能用的工具**（工具有没有少，只是换了名）。
+
+    ## 规则
+
+    旧名 `mcp__<sid>__<pack>` ⇒ 在 `live_names` 里找**以 `旧名 + SEP` 开头**的名字：
+
+    | 候选数 | 处置 | 为什么 |
+    |---|---|---|
+    | 恰好 1 | 映射成它 | 该包现在**恰好只剩一个工具**，唯一解 |
+    | 0 | **原样返回** | 包被删了 / 全部工具都没装配出来 ⇒ 它是**真的没了**，照旧报"不可用" |
+    | ≥2 | **原样返回** | ⛔ **不许猜**：旧名**根本没带"是哪个工具"**的信息（旧命名法的先天缺陷） |
+
+    ⚠️ **判据用的是 `live_names`（本次**装配**出来的名字），不是"该包声明了几个工具"** ——
+    一个包声明了 2 个但只装配出 1 个（另一个没勾启用 / 远端已下架）时，模型**真的**
+    只能调到那 1 个，映射到它是对的；而"按声明数算"会把这种情况判成"不可映射"，
+    症状是模型被告知一个**明明能调**的工具没了。
+
+    ✅ **恒等**：已经在 `live_names` 里的名字（含已三段名、内置裸名）**原样返回**；
+    没有 `mcp__` 前缀的名字走不到"有候选"那一支 ⇒ 对**没改过名的部署逐字节无影响**。
+
+    ⚠️ 与 `tool_name` / `skill_key` 同处一个模块：它是**命名**的一部分，
+    放别处就会出现第二份拼装（而症状是"改名只改了一半"）。
+    """
+    live = set(live_names)
+    out: list[str] = []
+    for n in prior_names:
+        if n in live:
+            out.append(n)
+            continue
+        prefix = n + SEP
+        hit = [x for x in live_names if x.startswith(prefix)]
+        out.append(hit[0] if len(hit) == 1 else n)
+    return out
 
 
 #: 工具名的总长度上限。`loader._NAME_MAX` 指的就是它，**两个模块共用一份**。

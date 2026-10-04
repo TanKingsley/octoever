@@ -121,12 +121,29 @@ function fieldNo1(ruleInLabel) {
       </div>`
 }
 function scene(ruleInLabel, note2) {
+  /* 🔴 2026-10-04（批 15 收尾）：这一格原先摆的是 `<select><option>`（1:1 时代的形状）——
+     那个形状**在批 15 之后已经不存在了**，于是这把尺子在量一个屏上没有的东西：
+     真实的 label 拆成了多长、控件推没推下去，它一概量不到。
+     ⇒ 现在逐字照 `ExtSkillForm.vue` 的真实结构摆：多选复选框列表 + 孤儿标记 + 手填那一格。
+     ⚠️ **刻意只摆三格**（真组件在"包里 ≥2 个工具"时还会多出一格"聚焦哪一个"的下拉）：
+     这把尺子量的是"三格齐不齐"，四格会改变列宽、与 ②③ 记下的 276.7px 那个基线不可比。
+     ⚠️ 本段住在模板串里 —— ⛔ 别在这段注释里写字面反引号（一写就提前闭合）。 */
   return `<div class="ext-sk-modal">
     <div class="ext-sk-body"><div class="ext-sk-group">
       <div class="ext-grid">
 ${fieldNo1(ruleInLabel)}
         <div class="ext-field"><label>封装的远端工具</label>
-          <select><option>law_search</option></select></div>
+          <div class="ext-inline">
+            <label class="ext-sk-check"><input type="checkbox" checked><span>law_search</span></label>
+            <label class="ext-sk-check"><input type="checkbox"><span>law_detail</span>
+              <em class="ext-dim">（本次检测的清单里没有 ⇒ 孤儿）</em></label>
+          </div>
+          <div class="ext-dim" style="margin-top:4px">
+            可多选 —— 这个包封装勾选的<strong>全部</strong>工具（手填的也算一个）。
+          </div>
+          <input class="mono" style="margin-top:4px"
+                 placeholder="再手填一个远端工具名（照检测结果里的名字填；没有就留空）">
+        </div>
         <div class="ext-field"><label>界面上的名称（留空 = 用 ID 显示）</label>
           <input placeholder="如 法规检索">${note2}</div>
       </div>
@@ -197,14 +214,28 @@ function page(cssHref) {
 <div id="s-flagbad">${flagRow('ext-inline-x', false)}</div>
 </div>
 <script>
-/* 每个现场量三件事：每格 label 的高度、每格控件的 top、列的宽度。
+/* 控件区起点 = label 之后的**第一个元素**，⛔ 不是"第一个 input/select"。
+   🔴 2026-10-04（批 15 收尾）改的口径：那一格的第一颗控件是**复选框**（住在
+   .ext-inline 里），复选行的盒顶与裸 input 天然差 1.5px（不同的控件、不同的行盒）
+   ⇒ 拿"第一个 input/select"量，会把「**换了一种控件**」误报成「低一行」，
+   而这把尺子要判的恰恰是**整行**的位移（21px 那一档）。
+   ⚠️ 本段住在 page() 的模板串里 —— ⛔ 不许出现反引号（与上面那条既定注释同一条债，
+   本文件刚才就是在这里踩的：一个反引号直接把模板闭合掉、整个脚本起不来）。 */
+function ctrlStart(f) {
+  const kids = [...f.children]
+  const i = kids.findIndex(el => el.tagName === 'LABEL')
+  const n = i >= 0 ? kids[i + 1] : null
+  return n ? +n.getBoundingClientRect().top.toFixed(1) : NaN
+}
+
+/* 每个现场量三件事：每格 label 的高度、每格控件区的 top、列的宽度。
    判据是"三格一不一样"，⛔ 不是某个绝对值（换字号/换宽度都不该红）。 */
 function measure(root) {
   const fields = [...root.querySelectorAll('.ext-grid .ext-field')]
   return {
     cols: fields.length,
     labelH: fields.map(f => +f.querySelector('label').getBoundingClientRect().height.toFixed(1)),
-    ctrlTop: fields.map(f => +f.querySelector('input,select').getBoundingClientRect().top.toFixed(1)),
+    ctrlTop: fields.map(ctrlStart),
     colW: fields.length ? +fields[0].getBoundingClientRect().width.toFixed(1) : 0,
     modalW: +root.getBoundingClientRect().width.toFixed(1),
   }
@@ -273,7 +304,7 @@ if (!chrome) {
     + '而屏上看着只是"标签长了一点"')
 
   assert(!!N && uniq(N.ctrlTop) === 1,
-    `③ 🔴🔴 **新建档**三个输入框 **top 逐格相同**（实得 ${N ? uniq(N.ctrlTop) : '?'} 个不同的值）—— `
+    `③ 🔴🔴 **新建档**三格的**控件区起点** top 逐格相同（实得 ${N ? uniq(N.ctrlTop) : '?'} 个不同的值）—— `
     + `${desc(N)}。差一个 label 行高（这儿是 21px）就是"能力包 ID 那格比旁边低一行"，`
     + '而这个 bug 的三家绿灯**全亮着**：build 绿、结构断言全绿、变异全红')
 

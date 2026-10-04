@@ -209,9 +209,10 @@ def test_只丢了一条工具时照样挂载并逐条点名():
     text = mount_block({"scenario_ids": ["site_briefing"]},
                        ["sources_list", "crawl_run"], ["crawl"])
     assert SCENARIOS["site_briefing"].instruction in text, "还有工具在 ⇒ 照样挂载"
-    assert "mcp__crawl__article_parse" in text and "不可用" in text, "缺的那条要点名说不可用"
+    assert "mcp__crawl__article_parse__extract" in text and "不可用" in text, \
+        "缺的那条要点名说不可用"
     assert "主要用到：sources_list、crawl_run" in text
-    assert "主要用到：sources_list、crawl_run、mcp__crawl__article_parse" not in text, \
+    assert "主要用到：sources_list、crawl_run、mcp__crawl__article_parse__extract" not in text, \
         "⛔ 缺的那条绝不能混进「可用」那行（模型会照着它去调）"
 
 

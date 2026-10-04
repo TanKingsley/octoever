@@ -15,9 +15,11 @@
 
 ### 每条用例的变异说明写在 docstring 里 —— 本仓铁律：**没红的用例是空用例**
 
-🆕 2026-09-29 追加：**装配名 `tool_name`** 是同一件事的第二根线（消费者换成了
-`frontend-agent` 那条路）。`key` 解决"空间侧授权勾不上"，`tool_name` 解决
+🆕 2026-09-29 追加：**装配名**是同一件事的第二根线（消费者换成了
+`frontend-agent` 那条路）。`key` 解决"空间侧授权勾不上"，装配名解决
 "工具行认不回它的包" —— 两者都是「后端算好下发、前端只搬运」，也就都住在本文件。
+🔴 批 15 起它的键名是 `tool_names`（**数组**：一个包一个工具 → 一个包 N 个工具），
+⛔ 前端从此更不能自己拼 —— 一个包要认回 N 条工具行。
 """
 
 from __future__ import annotations
@@ -97,12 +99,12 @@ def test_shipped_key_survives_the_get_put_round_trip():
 
 
 # ═══════════════════════════════════════════════════════════
-#  🆕 装配名 `tool_name`：同一件事的**第二根线**（`frontend-agent` 那条路）
+#  🆕 装配名 `tool_names`：同一件事的**第二根线**（`frontend-agent` 那条路）
 # ═══════════════════════════════════════════════════════════
 
-def test_config_for_api_ships_the_computed_tool_name():
-    """每个能力包都带 `tool_name`（= **装配之后模型看到的那个工具名**），
-    且**逐字**等于 `tool_name(...)`。
+def test_config_for_api_ships_the_computed_tool_names():
+    """每个能力包都带 `tool_names`（= **装配之后模型看到的那些工具名**，🔴 批 15 起是数组），
+    且**逐个逐字**等于 `tool_name(...)`。
 
     为什么必须由后端下发：`GET /agent/tools` 只给最终名字，而「可用能力」屏要把列表里
     那条 `mcp__…` 工具行认回**它的能力包**（同一个包只许出现一次 = 去重）。
@@ -110,35 +112,36 @@ def test_config_for_api_ships_the_computed_tool_name():
     ⇒ 前端自己拼就是**第二个实现**，而拼错了**没有任何红灯**：症状是同一个包在屏上
     出现两遍（对不上 ⇒ 被当成"没装配"补一行），或一次都不出现。
 
-    变异：删掉 `config_for_api` 里那个 `"tool_name": tool_name(...)` ⇒ `KeyError` ⇒ 红。
+    变异：删掉 `config_for_api` 里那个 `"tool_names": [...]` ⇒ `KeyError` ⇒ 红。
     """
     cs.save_config(_payload(servers=_servers_with_skills()))
     skills = cs.config_for_api()["servers"][0]["skills"]
 
-    assert [s["tool_name"] for s in skills] == ["mcp__legal__law_search",
-                                                "mcp__legal__case_lookup"], skills
+    assert [s["tool_names"] for s in skills] == [["mcp__legal__law_search__echo"],
+                                                ["mcp__legal__case_lookup__echo"]], skills
     # ⛔ 不是"看起来像"：与唯一实现逐字一致（换前缀 / 换分隔符都会在这里红）
-    assert all(s["tool_name"] == tool_name("legal", s["id"]) for s in skills), skills
-    # 🔴 别与同级的 `tool` 混：那个是**远端**工具名 —— 两个包可以指向同一个远端工具
-    # （本 fixture 就是），而装配名必须互不相同。
-    assert all(s["tool_name"] != s["tool"] for s in skills), skills
-    assert len({s["tool_name"] for s in skills}) == 2, skills
+    assert all(s["tool_names"] == [tool_name("legal", s["id"], t) for t in s["tools"]]
+               for s in skills), skills
+    # 🔴 别与同级的 `tools` 混：那是**远端**工具名 —— 两个包可以指向同一个远端工具
+    # （本 fixture 就是），而装配名必须互不相同（第 3 段相同、靠第 2 段分开）。
+    assert all(n != t for s in skills for n in s["tool_names"] for t in s["tools"]), skills
+    assert len({n for s in skills for n in s["tool_names"]}) == 2, skills
 
 
-def test_shipped_tool_name_survives_the_get_put_round_trip():
-    """🔴 多出来的 `tool_name` 同样**不进库**（`_norm_skill` 显式构造 ⇒ 未知键直接丢）。
+def test_shipped_tool_names_survive_the_get_put_round_trip():
+    """🔴 多出来的 `tool_names` 同样**不进库**（`_norm_skill` 显式构造 ⇒ 未知键直接丢）。
 
     这条与 `key` 那条守的是同一件事：加了字段会不会破坏 GET→PUT 回环。
     变异：让 `_norm_skill` 原样透传未知键 ⇒ 本用例红。
     """
     cs.save_config(_payload(servers=_servers_with_skills()))
     view = cs.config_for_api()
-    assert "tool_name" in view["servers"][0]["skills"][0]    # ← 下发里有
+    assert "tool_names" in view["servers"][0]["skills"][0]   # ← 下发里有
 
     cs.save_config(view)                                     # ← 原样 PUT 回去
     stored = cs.get_server("legal")["skills"]
     assert [s["id"] for s in stored] == ["law_search", "case_lookup"], stored
-    assert all("tool_name" not in s for s in stored), f"`tool_name` 被写进库了：{stored}"
+    assert all("tool_names" not in s for s in stored), f"`tool_names` 被写进库了：{stored}"
 
 
 # ═══════════════════════════════════════════════════════════
@@ -153,7 +156,8 @@ def _backend_flat_skills() -> tuple[list[dict], list[dict]]:
     servers = cs.config_for_api()["servers"]
     assert servers[0]["skills"][0]["key"] == "legal/law_search"      # 后端真的发了
     flat = [{"key": sk["key"], "label": sk.get("name") or sk["id"],
-             "tool": sk.get("tool") or "", "enabled": sk.get("enabled") is not False}
+             "tool": "、".join(sk.get("tools") or []),
+             "enabled": sk.get("enabled") is not False}
             for s in servers for sk in (s.get("skills") or [])]
     return flat, servers[0]["skills"]
 

@@ -63,6 +63,9 @@ from ..cost.store import (RECORD_TYPE_AGENT, model_name_of_message, price_of_cal
 # 🔴 只引**包常量**：`mcp_ext/__init__.py` 不 import 任何子模块，
 # 所以这一行不会把 `loader`（httpx2 / crawl.security）拉进 `agent/loop.py` 的依赖链。
 from ..mcp_ext import PREFIX as _EXTERNAL_PREFIX
+# 🆕 批 15（D9）：改名兼容映射。⚠️ 与上面同一行同一个模块 —— 它**也是纯函数、
+# 不碰任何子模块**，所以依赖链一个字都不变（⛔ 别为了"更近"把它挪到 `mcp_ext.xxx`）。
+from ..mcp_ext import rename_prior_tools as _rename_prior_tools
 from . import control
 from .events import (STAGE_LLM_DELTA, STAGE_ROUND_END,
                      STAGE_ROUND_START, STAGE_THINK, STAGE_TOOL_CALL, STAGE_TOOL_RESULT)
@@ -1940,7 +1943,29 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # `_stream_round` 之前），正是 fail-closed 要保证的事情。
         messages, steps, start_iter, resumed = await _prepare_resume(
             resume_from, specs, ctx, emit, trace, decisions, task_id)
-        _note_gone_tools(messages, resume_from.get("tool_names") or [], tool_names)
+        # 🔴 **批 15（D9）· 映射应用点 ①**：快照里的 `tool_names` 是**改名之前**
+        # 装配出来的（旧命名法 `mcp__<sid>__<包>`），与本次装配名（三段）天然对不上。
+        # 不映射的话，下面的 `_note_gone_tools` 会对模型断言
+        # 「**以下工具已不可用 … 不要再调用它们**」—— 而它们**一个都没少，只是换了名**。
+        # 那不只是少个优化：① 说了一句假话 ② 主动让模型放弃一个其实能用的工具。
+        # ⚠️ 判据是"该包**现在**恰好还剩一个工具"⇒ 多工具时**不许猜**（旧名没带这个信息）。
+        _note_gone_tools(
+            messages,
+            _rename_prior_tools(resume_from.get("tool_names") or [], tool_names),
+            tool_names)
+        # 🔴 **映射应用点 ②**：恢复回来的 `steps[].tool`。`skills/staged.py::_verdict`
+        # 拿 `steps[].tool` 当 `outcomes` 的**键** ⇒ 落在旧名上，流程会认为
+        # 「那一步没试过」而**重发一次**（用户看到的是同一步做了两遍）。
+        # ⚠️ 逐行改的是**快照**（活的工作状态）⇒ 改完随快照一起重存，**自愈**；
+        # ⛔ 与"不重写历史"不冲突 —— `messages` / `agent_turns` / `agent_task_decisions`
+        # 一个字都不动，那些是**发生过的事**。
+        _seen: dict[str, str] = {}
+        for _r in steps:
+            _t = _r.get("tool")
+            if isinstance(_t, str):
+                if _t not in _seen:
+                    _seen[_t] = _rename_prior_tools([_t], tool_names)[0]
+                _r["tool"] = _seen[_t]
         # 🆕 挂起唤醒：告诉模型它等的那件事最后怎么了（⛔ 不给就说 = 让它凭空猜，
         # 而它必然猜「抓完了」）。两处**都是往第一条 System message 上拼**，
         # 顺序无所谓 —— 它们是两件独立的事，谁也不依赖谁。

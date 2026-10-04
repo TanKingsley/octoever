@@ -59,18 +59,49 @@
                 改它等于换了一个工具，不是"重命名"。
               </div>
             </div>
+            <!-- 🆕 批 15（设计稿 D6）：单个 `<select>` → **复选框列表**（一个包封装 N 个工具）。
+                 🔴🔴 **勾选态本身就是「已在包里」**——⛔ 别再加一句文字把同一件事说第二遍。
+                 🔴 **候选里缺了包里的那一项 ⇒ 复选框根本渲不出来 ⇒ 保存时静默丢掉它**，
+                 而多选之后"数组里少一项"在屏上**没有任何症状**（1:1 时代那个单选至少会
+                 显示成空白）⇒ `toolOptions` 必须把 `form.tools` 里每个名字都并进候选，
+                 见那边那条注释（原注释说的"一保存就把 tool 改没了"就是这个失效形态）。 -->
             <div class="ext-field">
               <label>封装的远端工具</label>
-              <select v-model="form.tool">
-                <option value="">（请选择）</option>
-                <option v-for="n in toolOptions" :key="n" :value="n">{{ n }}</option>
-                <!-- 🔴 必须有手填这条路：候选来自"检测过的工具清单"，
-                     而一个**还没点过检测**的服务候选是空的 —— 没有这一条，
-                     管理员在这个屏上对着空白下拉框**无法新建任何包**。 -->
-                <option :value="FREE">（手填工具名…）</option>
+              <div class="ext-inline">
+                <label v-for="n in toolOptions" :key="n" class="ext-sk-check">
+                  <input type="checkbox" :value="n" v-model="form.tools"><span>{{ n }}</span>
+                  <em v-if="!remoteSet.has(n)" class="ext-dim">（本次检测的清单里没有 ⇒ 孤儿）</em>
+                </label>
+              </div>
+              <!-- 🔴 批 15 收尾：那句「可多选」原先写在 `label` 里 ⇒ 这一格的 label 在
+                   276.7px 的列宽里**折成两行**，控件比旁边两格低**整整一行**
+                   （量尺实测 label 高 [21,42,21] / 控件 top [43,65.5,43]；新建档与
+                   编辑档**同时**中招，而 build / 结构断言 / SSR 三家全绿）。
+                   第四十七/四十八批在 ①「能力包 ID」那格已经定过形状：
+                   **短标签 + 说明放控件侧**（`docs/ext-view-ui-refactor-prd.md:1917`
+                   把这条性质写成了"① 的标签与下面第二格的行高是否还齐"）。
+                   ⚠️ ⛔ 不许把这句搬回 `label` —— `checks/skillsform_layout_probe.js`
+                   量的就是"三格齐不齐"，它现在照真实结构摆了复选行。 -->
+              <div class="ext-dim" style="margin-top:4px">
+                可多选 —— 这个包封装勾选的<strong>全部</strong>工具（手填的也算一个）。
+              </div>
+              <!-- 🔴 必须有手填这条路：候选来自"检测过的工具清单"，
+                   而一个**还没点过检测**的服务候选是空的 —— 没有这一条，
+                   管理员在这个屏上对着空白清单**无法新建任何包**。 -->
+              <input v-model="form.toolFree" class="mono" style="margin-top:4px"
+                     placeholder="再手填一个远端工具名（照检测结果里的名字填；没有就留空）">
+            </div>
+            <!-- 🔴 「当前聚焦的那个工具」：入参候选与**试跑**都只能针对**一个**远端工具
+                 （试跑一次真拨号一个，后端 `run_skill_once` 明确拒收多工具草稿）。
+                 ⛔ 别图省事拿 `form.tools[0]` 当默认 —— 管理员勾了 3 个、想看第 2 个的入参时，
+                 屏上会拿第 1 个的清单**骗他**（而两边都不报错，与本仓那条
+                 「被测值由谁生产」是同一族）。只有一个工具时这一格**不显示**：焦点是显然的，
+                 多一个只有一个选项的下拉纯是密度。 -->
+            <div v-if="allTools.length > 1" class="ext-field">
+              <label>下面「入参规矩」与「试跑」针对哪一个工具</label>
+              <select v-model="focused">
+                <option v-for="n in allTools" :key="n" :value="n">{{ n }}</option>
               </select>
-              <input v-if="form.tool === FREE" v-model="form.toolFree" class="mono"
-                     placeholder="远端工具名（照检测结果里的名字填）" style="margin-top:4px">
             </div>
             <div class="ext-field">
               <label>界面上的名称（留空 = 用 ID 显示）</label>
@@ -235,7 +266,7 @@
                    别让管理员以为"没提示 = 参数名都对"。 -->
               <div class="ext-sk-paramhint">
                 <template v-if="knownParams">
-                  参数名候选来自<strong>本次检测</strong>拿到的入参清单（<code>{{ form.tool }}</code>
+                  参数名候选来自<strong>本次检测</strong>拿到的入参清单（<code>{{ focused }}</code>
                   共 {{ knownParams.length }} 个：{{ knownParams.map(p => p.name + (p.required ? '*' : '')).join(', ') }}，
                   <code>*</code> = 必填）。
                 </template>
@@ -384,6 +415,13 @@
           <div class="ext-dim" style="margin-bottom:6px">
             🔴 点下去会<strong>真的出网</strong>调一次，用的是上面这份<strong>还没保存</strong>的配置；
             但它<strong>不影响</strong>生产可用性（每日额度 / 熔断 / 调用量都不动）。
+            <!-- 🆕 批 15：一个包装 N 个工具，试跑只调**一个** ⇒ 必须明说调的是哪个。
+                 ⛔ 不能只靠上面那个焦点下拉 —— 它在这一屏的**很远处**（工具那一栏），
+                 而这里才是"我这就按下去"的地方。 -->
+            <template v-if="allTools.length > 1">
+              这次调的是<strong><code>{{ focused }}</code></strong>
+              （这个包封装了 {{ allTools.length }} 个工具，改上面那一栏可以换一个再跑）。
+            </template>
           </div>
 
           <div class="ext-inline">
@@ -470,8 +508,8 @@ const props = defineProps({
   //: 编辑中的能力包（`null` = 新建）。**父组件传的是它自己的草稿对象**，
   //: 本组件只读它、把用户改的结果在 `submit` 里发回去。
   skill: { type: Object, default: null },
-  //: 这个服务已发现的远端工具名（下拉候选；也允许填表里没有的名字 —— 那只会在
-  //: 保存后变成**孤儿**，由列表上的 ⚠️ 标出来）。
+  //: 这个服务已发现的远端工具名（复选框候选；也允许填候选里没有的名字 —— 那只会在
+  //: 保存后变成**孤儿**，由列表上的 ⚠️ 标出来）。🆕 批 15：一个包可以勾多个。
   remoteTools: { type: Array, default: () => [] },
   //: `{工具名: [{name, required}]}` —— **本次检测**拿到的入参清单，只用来做候选与提醒。
   //: 空对象 = 这个会话没检测过 ⇒ 全部回落成自由填写（**不是**"这个工具没有参数"）。
@@ -486,10 +524,13 @@ const props = defineProps({
 })
 const emit = defineEmits(['save', 'cancel'])
 
-/*: `<select>` 里"手填"那一项的值。用一个不可能撞上真实工具名的哨兵串。 */
-const FREE = '\u0000free'
+/* 🔴 批 15（D6）：原来那个 `<select>` 里"手填"那一项用的哨兵串（`FREE`）**整条撤下**。
+   多选之后"手填"不再是一种**选项**，而是与勾选**并列**的另一条来源（`form.toolFree`），
+   `buildSkill()` 把两者并成一个去重数组。⛔ 别把哨兵留着 —— 它一旦进了 `form.tools`
+   就会变成一个**看起来像工具名的成员**，而它其实是"另一个输入框有内容"的意思。 */
+
 /* 🔴🔴 **"新建"的判据是"这个包还没有 id"，⛔ 不是"父组件传没传对象"**。
-   `ExtView.newSkill()` 在**新建**时传进来的正是一份**空草稿**（`{id: '', tool, …}`，
+   `ExtView.newSkill()` 在**新建**时传进来的正是一份**空草稿**（`{id: '', tools, …}`，
    父组件靠它预填工具名与那个 id）—— 拿 `!props.skill` 当判据的话，**从工具行点
    「新建能力包」进来会被当成"编辑"**：标题写「编辑能力包」、ID 框 `:disabled="!isNew"`
    **被禁用且是空的** ⇒ ID 填不进去、「确定」永远点不动。2026-09-30 用户报障的原文
@@ -545,6 +586,13 @@ const _blankRule = () => ({ _uid: _uid(), arg: '', hosts: '', max_len: '', one_o
 
 function _init() {
   const s = props.skill || {}
+  /* 🔴 包里的工具名单（批 15：N 个）。**两种形状都收**，见下面 `tools` 那一格的长注释。 */
+  const _src = Array.isArray(s.tools) ? s.tools : (s.tool ? [s.tool] : [])
+  const tools = []
+  for (const t of _src) {
+    const n = typeof t === 'string' ? t.trim() : ''
+    if (n && !tools.includes(n)) tools.push(n)
+  }
   const rules = Object.entries(s.rules || {}).map(([arg, spec]) => ({
     _uid: _uid(),
     arg,
@@ -566,9 +614,17 @@ function _init() {
        ⛔ 由**本组件**填、⛔ 不是让父组件把 `id` 放进草稿里：草稿的 `id` 是 `isNew`
        的判据（见上面那条注释），一预填就会被判成"编辑档"，ID 框当场被禁用。
        编辑档（`s.id` 非空）**一律原样** —— 那是已存在的包，⛔ 不许改写。
+       🔄 批 15：多选之后取的是**第一个**工具（顺序 = 界面上的勾选顺序，
+       `ExtView` 传草稿时是「工具行那一颗」，所以仍然逐字等于那个工具名）。
        ⚠️ 工具还没选（服务块抬头那颗进来时）就是空串，由下面那条 `watch` 在选中时补。 */
-    id: s.id || (isNew.value ? (s.tool || '') : ''),
-    tool: s.tool || '',
+    id: s.id || (isNew.value ? (tools[0] || '') : ''),
+    /* 🔴 批 15：从 `tool: str` 变成 `tools: [str]`。**读侧两种形状都收**
+       （与后端 `config_store._norm_skill_tools` **同口径**：`tools` 在 ⇒ 以它为准，
+       否则把 `tool` 归一成单项列表）—— 全仓有**两个生产者**（本函数面对的草稿来自
+       `ExtView.newSkill/draftPacks/editSkill`，旧的那条也可能带 `tool`），
+       只认一种的失效形态是"编辑老包时工具一栏是空的 ⇒ 保存一次就把它掏空"。
+       ⚠️ 逐项 `String` 化并去重，判据与后端那条一致（重复名 ⇒ 装配出同名 ToolSpec）。 */
+    tools,
     toolFree: '',
     name: s.name || '',
     /* 🔴🆕 第四十五批：**屏上那个「图标」输入框撤下了，但这个键必须留着** ——
@@ -593,34 +649,39 @@ function _init() {
 
 const form = ref(_init())
 
-/* 🔴 **新建档**：选中远端工具那一刻，把还是空的 ID 补成**那个工具名**（与 `_init()` 里
-   那条同一条命名）。这是给**服务块抬头**那颗「新建能力包」补的 —— 它进来时还不知道
-   要选哪个工具（工具行那颗进来就已带着工具名，`_init()` 直接填好，不经过这里）。
+/* 🔴 **新建档**：勾中第一个远端工具那一刻，把还是空的 ID 补成**那个工具名**
+   （与 `_init()` 里那条同一条命名）。这是给**服务块抬头**那颗「新建能力包」补的 ——
+   它进来时还不知道要选哪个工具（工具行那颗进来就已带着工具名，`_init()` 直接填好，
+   不经过这里）。
    ⛔ 只在**框还是空的**时候补：用户自己打进去的字一个字都不许动 ——
-   ID 建完就改不了（它是装配名 `mcp__服务__包` 的一截），静默改写比留空坏得多。 */
-watch(() => form.value.tool, (n) => {
-  if (isNew.value && n && n !== FREE && !form.value.id.trim()) form.value.id = n
+   ID 建完就改不了（它是装配名 `mcp__服务__包` 的一截），静默改写比留空坏得多。
+   🔄 批 15：监听的是**数组**（`join` 出来的串当 key —— 数组字面量每次求值都是新引用，
+   `watch` 逐引用比会**每次都触发**；本仓那条"watch 用 `ids` 拼接当 key"就是这一条）。
+   ⚠️ 只看**第一个**：后面的勾选/取消**不动**已经填好的 ID（换工具 = 换装配名，
+   那正是本组件最不该静默做的事）。 */
+watch(() => form.value.tools.join('\u0000'), () => {
+  const first = form.value.tools[0]
+  if (isNew.value && first && !form.value.id.trim()) form.value.id = first
 })
 
-/* 下拉候选 = 服务已发现的工具 ∪ 当前值（编辑一个**孤儿**时它的 tool 不在候选里，
-   不补进去的话下拉会显示成空白，一保存就把 `tool` 改没了 —— 那是静默的数据改动）。 */
 /* 🔴 缺哪一格**只有一个判据**：`_missing` 同时决定"按钮灰不灰"与"灰着时那句话"。
    两处各写一份的形态是「界面说 A 没填、判据其实卡在 B」—— 用户点着灰按钮，
    屏上却没有任何一句话告诉他差什么（原话：「我试着点击新建能力包，都无法确认保存啊，
-   是什么没有填写的缘故吗」）。⛔ 别把这三个 `if` 再抄到模板里。 */
+   是什么没有填写的缘故吗」）。⛔ 别把这两个 `if` 再抄到模板里。
+   🔄 批 15（D6）：`tool` / `toolFree` 两格合成**一格** —— 判据是「**至少一个**工具」
+   （勾一个、手填一个、两个都来，都算）。⛔ 别改回"手填那条必须非空"：
+   勾选与手填是**并列的两条来源**，不是"选择了手填模式"（哨兵 `FREE` 已撤下）。 */
 const _missing = computed(() => {
   if (!form.value.id.trim()) return 'id'
-  if (form.value.tool === FREE) return form.value.toolFree.trim() ? '' : 'toolFree'
-  return form.value.tool ? '' : 'tool'
+  return allTools.value.length ? '' : 'tools'
 })
 const canSubmit = computed(() => _missing.value === '')
 
-/* 灰按钮旁边的"还差哪一格"。⚠️ 与 `submit()` 里那两句 err **不重复**：那两句在
+/* 灰按钮旁边的"还差哪一格"。⚠️ 与 `submit()` 里那句 err **不重复**：那一句在
    按钮点得动之后才可能触发（失败路径），这里说的是"按钮现在为什么点不动"。 */
 const submitHint = computed(() => ({
   id: '还不能确定：能力包 ID 是空的（它会被拼进装配名 mcp__服务__包，新建后改不了）',
-  tool: '还不能确定：还没选这个包封装的是哪个远端工具',
-  toolFree: '还不能确定：选了「手填工具名」，但那一格还空着',
+  tools: '还不能确定：这个包还没封装任何远端工具（勾一个，或手填一个）',
 }[_missing.value] || ''))
 
 /* 🆕 第四十六批：③「入参规矩」折起来之后，**`<summary>` 自己交代里面是什么状态**。
@@ -639,10 +700,49 @@ const ruleState = computed(() => {
   return out.join(' · ')
 })
 
+/* 复选框候选 = 服务已发现的工具 ∪ **包里现有的每一个名字**。
+   🔴🔴 后半截是承重的（批 15 之前这里只补"当前那一个值"，多选之后要补**每一项**）：
+   编辑一个**孤儿**包时它的工具名不在候选里，而复选框**渲不出来的项等于不存在** ——
+   管理员点一次保存就把那一项**静默删掉**（`buildSkill()` 是逐字段重建的）。
+   多选让这个失效形态**更隐蔽**：数组里少一项在屏上没有任何症状，而 1:1 时代那个
+   单选至少会显示成空白。 */
 const toolOptions = computed(() => {
   const out = [...(props.remoteTools || [])]
-  if (form.value.tool && !out.includes(form.value.tool)) out.unshift(form.value.tool)
+  for (const t of form.value.tools) if (t && !out.includes(t)) out.push(t)
   return out
+})
+
+/*: 本次检测拿到的工具名集合。用来把**孤儿**（包里那个名字这次没发现）在候选里标出来 ——
+    勾选态 ⛔ 说明不了这件事：一个孤儿与一个正常工具勾上之后长得一模一样。 */
+const remoteSet = computed(() => new Set(props.remoteTools || []))
+
+/*: 这个包**实际会保存下来的**工具名单：勾选的 + 手填的，按出现顺序去重。
+    🔴 与 `buildSkill()` 里那段**必须逐字同源** —— 各拼一份的失效形态是
+    「屏上显示 3 个、保存下去 2 个」（或反过来），两边都"看着对"。
+    ⚠️ 后端 `_norm_skill_tools` 也会去重，但**这里也要去**：界面上的数字
+    （`allTools.length`）得是**保存之后真会有的那个数**。 */
+const allTools = computed(() => {
+  const out = []
+  const push = (v) => {
+    const n = typeof v === 'string' ? v.trim() : ''
+    if (n && !out.includes(n)) out.push(n)
+  }
+  for (const t of form.value.tools) push(t)
+  push(form.value.toolFree)
+  return out
+})
+
+/*: **当前聚焦的那个工具** —— 入参候选（`knownParams`）与试跑都只能针对一个。
+    🔄 批 15 新增（D6 表最后一格：「需要"当前工具"的 UI 概念」）。
+    `focusTool` 存的是**用户显式选过的那个**；它可能已经不在名单里（取消勾选）
+    ⇒ 回落成第一个。可写计算属性 ⇒ 模板里直接 `v-model="focused"`。
+    ⚠️ ⛔ 别用 `form.value.tools[0]` 了事：勾了 3 个时，第 2 个工具的入参规矩会
+    拿着第 1 个的清单做"这个名字不存在"的提示 —— 一句**很像真的假话**。 */
+const focusTool = ref('')
+const focused = computed({
+  get: () => (focusTool.value && allTools.value.includes(focusTool.value))
+    ? focusTool.value : (allTools.value[0] || ''),
+  set: (v) => { focusTool.value = v },
 })
 
 /* `input` 的 `list` 属性要一个 **文档内唯一** 的 id。本组件一屏只有一个实例，
@@ -659,7 +759,8 @@ const knownParams = computed(() => {
      ⛔ 别把它挪到这里来"按顺序读"时改成普通 `const` 求值。 */
   const live = runHints.value
   if (live && live.length) return live
-  const list = (props.paramHints || {})[form.value.tool]
+  /* 🔄 批 15：按**当前聚焦的那个工具**取（⛔ 不是 `tools[0]`，见 `focused` 那条注释）。 */
+  const list = (props.paramHints || {})[focused.value]
   return (list && list.length) ? list : null
 })
 const knownSet = computed(() => new Set((knownParams.value || []).map(p => p.name)))
@@ -701,8 +802,12 @@ function buildSkill() {
   err.value = ''
   const id = form.value.id.trim()
   if (!id) { err.value = '能力包 ID 不能为空'; return null }
-  const tool = form.value.tool === FREE ? form.value.toolFree.trim() : form.value.tool.trim()
-  if (!tool) { err.value = '请选择或填写它封装的是哪个远端工具'; return null }
+  /* 🔄 批 15：`tool: str` → `tools: [str]`。**去重**在这里做（后端也会，但界面上的数字
+     得是保存后真会有的那个数，见 `allTools` 那条注释）。⛔ 别发 `[]`：后端
+     `_norm_skill_tools` 对"归一后一个工具都不剩"返回 `None` ⇒ **整条包被丢掉**，
+     而保存接口是绿的。 */
+  const tools = allTools.value
+  if (!tools.length) { err.value = '请勾选或填写它封装的是哪个远端工具（至少一个）'; return null }
   const rules = {}
   for (const r of form.value.rules) {
     const arg = r.arg.trim()
@@ -723,7 +828,7 @@ function buildSkill() {
   if (mc) post.max_chars = Number(mc)
   return {
     id,
-    tool,
+    tools,
     /* 🔴 新建档一律 `true`（编辑档原样带回去）。原来的写法是
        `props.skill ? props.skill.enabled === true : false` —— 而新建时 `props.skill`
        是**非空**的草稿 ⇒ 走的是"原样带回"那一支、草稿里是 `false` ⇒
@@ -764,12 +869,16 @@ const runErr = ref('')
 const running = ref(false)
 
 const canRun = computed(() =>
-  !!props.serverId && !!props.serverUrl && !!form.value.id.trim() &&
-  (form.value.tool !== FREE ? !!form.value.tool.trim() : !!form.value.toolFree.trim()))
+  !!props.serverId && !!props.serverUrl && !!form.value.id.trim() && !!focused.value)
 
 /* 🔴 换了远端工具 ⇒ 清单与上一次的结果**全部作废**：它们说的是**上一个**工具的入参与返回，
-   留着会让人以为"改完名字试跑还是绿的"（实际是旧结果）。 */
-watch(() => form.value.tool, () => {
+   留着会让人以为"改完名字试跑还是绿的"（实际是旧结果）。
+   🔄 批 15：两件事都算"换了工具" —— ①名单本身变了（`join` 当 key，同上面那条 watch）；
+   ②**焦点换了**（多选之后试跑打的就是焦点那个，换了焦点等于换了将拨号的对象）。
+   ⚠️ 监听的是 `focusTool` 这个 **ref**，⛔ 不是 `focused` 那个计算属性：后者还依赖
+   `form.toolFree`，手填框每敲一个字都会重建它 ⇒ 每敲一下就把上一次的试跑结果清掉
+   （而手填的那一格**根本不影响**这次拨号打的是谁）。 */
+watch([() => form.value.tools.join('\u0000'), focusTool], () => {
   runHints.value = null; runArgs.value = {}; runRaw.value = ''; runOut.value = null; runErr.value = ''
 })
 
@@ -778,7 +887,13 @@ async function _test(args) {
   if (!sk) return null
   const r = await app.api('/api/v1/admin/mcp-ext/skills/test', {
     // 载荷口径与 `/probe` **同源**（服务草稿 + 包草稿）：凭据不带 ⇒ 后端回落库里解密后的那份。
-    body: { server: { id: props.serverId, url: props.serverUrl }, skill: sk, args },
+    /* 🔴 `tool` = **这次真拨号的那一个**（批 15 新增的载荷键）：包草稿可以装 N 个工具，
+       而"试跑"按定义只调**一个**（后端 `run_skill_once` 拒收多工具草稿）。
+       ⛔ 别改成交"只含焦点那一个工具的草稿" —— 那样试跑跑的就不是**这份还没保存的包**了，
+       而"试跑绿了、保存后不生效"正是本函数存在的理由（见 `buildSkill()` 那条注释）。
+       ⚠️ `focused` 为空（一个工具都没有）时 `canRun` 已经挡住，这里不会发出空串。 */
+    body: { server: { id: props.serverId, url: props.serverUrl }, skill: sk, args,
+            tool: focused.value || undefined },
   })
   return await r.json()
 }

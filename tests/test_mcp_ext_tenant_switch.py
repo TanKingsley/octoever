@@ -313,14 +313,14 @@ def test_loader_gates_on_tenant_switch_end_to_end():
     store.update(tid, mcp_ext={"enabled": True})
     tme.invalidate_mcp_ext(tid)          # 写侧必须主动失效，否则要等满 TTL
     assert sorted(s.name for s in loader.external_specs(tid, _ctx(tid))) == \
-        ["mcp__legal__q", "mcp__legal__r"], \
+        ["mcp__legal__q__q", "mcp__legal__r__r"], \
         "开了外部工具、也没停用任何包，却一个都没挂上（这就是升级悬崖）"
 
     # 只停用 q ⇒ **q 消失、r 还在**。这一条同时排除"一个元素就全灭"（白名单读法）
     # 与"停用表被忽略"（闸门被摘）两种错法。
     store.update(tid, mcp_ext={"enabled": True, "disabled_skills": ["legal/q"]})
     tme.invalidate_mcp_ext(tid)
-    assert [s.name for s in loader.external_specs(tid, _ctx(tid))] == ["mcp__legal__r"], \
+    assert [s.name for s in loader.external_specs(tid, _ctx(tid))] == ["mcp__legal__r__r"], \
         "停用表没被当成逐个停用（要么没生效，要么一停就全灭）"
 
     # 全部停用 ⇒ 一个都不挂（这才是 `empty_toolset_reason` 第三支唯一能触发的方式）。

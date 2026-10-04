@@ -64,9 +64,13 @@ MUTATIONS = [
      #    写它只会让变异体抛 `NameError` ⇒ 变成"装置崩了"而不是"判据红了"。
      '    if tcfg.get("data_egress") not in ("none", "business"):\n        out.append("egress_unset")\n'
      '    return out\n'),
+    # ⚠️ 替换串用 `t`（**不**用 `skill["tool"]`）：批 15 起这个守卫住在
+    #    `_per_tool_blockers` 的逐工具循环里，而 1:N 的包**没有** `tool` 这个键
+    #    ⇒ 写 `skill["tool"]` 会 KeyError，被目录那层 `except` 吞成"平台一个包都没有"
+    #    ⇒ 变异体变成"装置崩了"而不是"判据红了"（本仓最爱犯的那类假红）。
     ('B8 orphan 去掉三态守卫（冷缓存也报 orphan）',
-     '    if remote_ready and skill["tool"] not in (by_remote or {}):',
-     '    if skill["tool"] not in (by_remote or {}):'),
+     '        if remote_ready and t not in (by_remote or {}):',
+     '        if t not in (by_remote or {}):'),
     ('B9 orphan_unknown 支去掉（冷缓存静默判成可装）',
      '    if not remote_ready:\n        out.append("orphan_unknown")\n',
      ''),
@@ -109,6 +113,22 @@ MUTATIONS = [
     ('B21 目录的 remote_ready 退回 `fresh()`（与装配侧分家）',
      '            remote_ready = entry is not None and entry.usable()',
      '            remote_ready = entry is not None and entry.fresh()'),
+
+    # ═══ 🆕 批 15（15b）：部分工具坏了 —— 三面各守一条 ══════════════════════════
+    # 这三条刻意**各打一个面**（装配面 / 目录的 assemblable / 上报面）：
+    # 只守其中一两个的话，另外那面怎么改都是绿的，而症状在界面上（"装不上" /
+    # "少了几个没说明"）—— 那正是本仓最贵的一类失效。
+    ('B22 部分坏不再上报（界面看不见少了哪几个）',
+     '    elif any(per_tool_codes):\n',
+     '    elif False:\n'),
+    # ⚠️ 换成 `if (_pack_blockers(`（而不是 `if _pack_blockers(`）：
+    #    括号要配平，否则变异体是语法错 ⇒ 判成"装置崩了"。
+    ('B23 装配闸门不过 `_fatal()`（部分坏 ⇒ 整包跳过，好的工具一起没了）',
+     '                    if _fatal(_pack_blockers(',
+     '                    if (_pack_blockers('),
+    ('B24 `assemblable` 判 `blocked_by` 空不空（装得上的包显示成装不上）',
+     '                    "assemblable": not _fatal(blocked),',
+     '                    "assemblable": not blocked,'),
 ]
 
 #: 工具级的"显式同意"（准入层）。**别 inline 写字面量**：它与
@@ -149,7 +169,14 @@ def _server(sid="srv", *, url="https://mcp.example.com/mcp", tools=None,
 
 
 def _pack(skill_id="a", tool="q", *, enabled=True, name="", **kw):
+    """**旧形状**（单项 `tool`）—— 本文件刻意继续用它：1:1 的存量配置走的正是兼容读
+    那条路（`_norm_skill_tools`），整份旧用例因此顺带当了兼容读的回归网。"""
     return {"id": skill_id, "tool": tool, "enabled": enabled, "name": name, **kw}
+
+
+def _pack_multi(skill_id, *tools, enabled=True, name=""):
+    """🆕 批 15：**新形状**（`tools` 数组，一个包 N 个工具）。"""
+    return {"id": skill_id, "tools": list(tools), "enabled": enabled, "name": name}
 
 
 def _tool(name="q", **kw):
@@ -193,16 +220,28 @@ def test_catalog_matches_assembler(wired):
     （包 id 改叫 `missing_egress`），下面那条 `in assembled` 正是钉它的。
     ⇒ 这一格从"守闸门存在"改成"守闸门**不许回来**"，两次都在这份夹具里。
     """
+    # 这一列刻意**具名**（而不是内联进 `wired`）：下面要拿它逐条推出期望的工具名 ——
+    # 名字的第 3 段就是这里声明的远端工具名，而它**不可反解**
+    # （`server_id` 自己就允许 `_`，`mcp__a__b__c` 分不清边界）。
+    on_packs = [_pack("ok", tool="q"),
+                _pack("tool_off", tool="off_tool"),
+                # 🔴 缺 `data_egress` 的**正面对照**：它必须进得了装配
+                _pack("missing_egress", tool="no_egress"),
+                _pack("orphan", tool="gone"),
+                _pack("skill_off", tool="q", enabled=False),
+                _pack("space_off", tool="q"),
+                # 🆕 批 15：两个**部分坏**的包（好工具 + 坏工具）—— 它们是这一版
+                # 判别力的来源：不摆它们，"包级 fatal 过滤"与"判 blocked_by 空不空"
+                # 两种实现全都给出同样的集合（差异只在有部分码时才显形）。
+                _pack_multi("multi_off", "q", "off_tool"),
+                _pack_multi("multi_orphan", "q", "gone")]
     wired(
+        # ⚠️ `gone` **要登记**（勾了启用、只是远端没有）：不登记的话它会**同时**撞上
+        # `tool_off`（`_tool_blockers` 读的是"这个工具在不在启用表里"）⇒
+        # `multi_orphan` 会报成两条部分码，下面那条逐条断言就说不清是哪一条在起作用。
         [_server("on", tools={"q": _OK, "off_tool": {"enabled": False, "data_egress": "none"},
-                              "no_egress": {"enabled": True}},
-                 skills=[_pack("ok", tool="q"),
-                         _pack("tool_off", tool="off_tool"),
-                         # 🔴 缺 `data_egress` 的**正面对照**：它必须进得了装配
-                         _pack("missing_egress", tool="no_egress"),
-                         _pack("orphan", tool="gone"),
-                         _pack("skill_off", tool="q", enabled=False),
-                         _pack("space_off", tool="q")]),
+                              "no_egress": {"enabled": True}, "gone": _OK},
+                 skills=on_packs),
          _server("srvoff", tools={"q": _OK}, skills=[_pack("a", tool="q")], enabled=False)],
         off={"on/space_off"},
     )
@@ -211,28 +250,51 @@ def test_catalog_matches_assembler(wired):
 
     assembled = sorted(s.name for s in loader.external_specs("t", None))
     rows = _rows()
-    catalog = sorted(r["key"] for r in rows
-                     if not r["blocked_by"] and not r["space_disabled"])
+    # 🔴 **批 15：反漂移的"单位"从包变成工具。**
+    # 1:N 之后「这个包装得上」**不再等于**「它的每个工具都挂上了」：部分坏掉的包
+    # 照装、只是少几个工具。⇒ 判据逐字对齐后端那两句 —— 包级过**致命码**过滤、
+    # 工具级看目录行 `tools[]` 里那一条的 `available`。
+    # ⛔ **别写 `not r["blocked_by"]`**：部分码让一个**装得上**的包 `blocked_by` 非空，
+    # 那种实现会把 `multi_off` / `multi_orphan` 从两侧**同时**去掉 ⇒ 仍然相等、
+    # 仍然绿 —— 这正是本次升级要堵的那个口子（旧写法在这份夹具下也是绿的）。
+    # ⚠️ 两个码名**写字面量**（⛔ 不 import `loader.PARTIAL_BLOCKERS`：期望值取自
+    # 被测对象 = 恒真的假绿断言，逐字同 `configurable_external` docstring 那条纪律）。
+    PARTIAL = ("tools_partial_off", "tools_partial_orphan")
+    want = sorted(
+        f"mcp__{r['server_id']}__{r['skill_id']}__{t['name']}"
+        for r in rows if not r["space_disabled"]
+        and not [c for c in r["blocked_by"] if c not in PARTIAL]
+        for t in (r["tools"] or []) if t["available"])
     # 两侧都非空：否则"两个空集合相等"也是一条恒真的假绿。
     assert assembled, "夹具没判别力：装配侧一个都没有"
-    # 🔴 判别力**不在装配侧的条数上** —— 这份夹具刻意只让一个包过全闸门
+    # 🔴 判别力**不在装配侧的条数上** —— 这份夹具刻意只让少数几个包过全闸门
     # （其余每条各撞一种阻断），"装配侧 ≥2"是**写错了的门槛**（我第一版就是）。
     # 真正的判别力来自"目录里同时有多条被阻断的行"：一个把 `blocked_by` 恒清空的
     # 实现会让下面那两个集合都变成全量、仍然相等 ⇒ 那种实现只能靠这个下限打红。
-    blocked = [r for r in rows if r["blocked_by"] or r["space_disabled"]]
+    blocked = [r for r in rows if [c for c in r["blocked_by"] if c not in PARTIAL]
+               or r["space_disabled"]]
     assert len(blocked) >= 4, f"夹具没判别力：只有 {len(blocked)} 条被阻断"
-    # 🔴 **缺 `data_egress` 不再是阻断** —— 这句是本次口径反转的正身。
-    # ⚠️ 它**不进**上面那条"两侧集合相等"的判据：那条只比较集合，一个把
+    # 🔴 **缺 `data_egress` 不再是阻断** —— 这句是那一次口径反转的正身。
+    # ⚠️ 它**不进**下面那条"两侧集合相等"的判据：那条只比较集合，一个把
     # `missing_egress` 重新判成阻断的实现会让两侧**同时**少掉它，仍然相等。
     # ⇒ 必须有一条**指名道姓**的断言（变异 B7⁺ ⇒ 红）。
-    assert "mcp__on__missing_egress" in assembled, \
+    assert "mcp__on__missing_egress__no_egress" in assembled, \
         "缺 data_egress 的工具被挡在装配之外了 —— 闸门又回来了？"
-    assert {f"{r['server_id']}/{r['skill_id']}" for r in rows if not r["blocked_by"]
-            and not r["space_disabled"]} == set(catalog)
 
-    # 工具名与键的对应也必须一致（`tool_name` 的第二段是**能力包 id**，不是远端名）
-    assert assembled == sorted(
-        f"mcp__{sid}__{kid}" for sid, kid in (k.split("/", 1) for k in catalog))
+    # 工具名与键的对应也必须一致（`tool_name` 的第 2 段是**能力包 id**、第 3 段是
+    # **远端工具名** —— 批 15 起三段齐全；⛔ 少一段就会装配出同名 spec 而**不报错**）
+    assert assembled == want
+
+    # 🔴 逐条盯住那两个**部分坏**的包：好工具**必须挂上**、坏的必须**只少它自己**。
+    # 少了这段的话，一个"部分坏 ⇒ 整包跳过"的实现只是让 `assembled` 少两个名字，
+    # 而上面那条集合相等会**跟着一起少**（期望值也是从同一份目录推的）⇒ 仍然绿。
+    assert "mcp__on__multi_off__q" in assembled, "部分坏掉的包被整包跳过了（好的工具一起没了）"
+    assert "mcp__on__multi_orphan__q" in assembled, "同上（孤儿那一支）"
+    assert "mcp__on__multi_off__off_tool" not in assembled
+    assert "mcp__on__multi_orphan__gone" not in assembled
+    # …而它们**必须报出**那两条码（⛔ 不报的话界面看不见"少了几个"）
+    assert _by_key(rows)["on/multi_off"]["blocked_by"] == ["tools_partial_off"]
+    assert _by_key(rows)["on/multi_orphan"]["blocked_by"] == ["tools_partial_orphan"]
 
 
 def test_catalog_matches_assembler_when_all_blocked(wired):
@@ -287,7 +349,7 @@ def test_catalog_keeps_disabled_rows(wired):
           off={"srv/b"})
     _seed("srv", [_tool("q")])
 
-    assert sorted(s.name for s in loader.external_specs("t", None)) == ["mcp__srv__a"]
+    assert sorted(s.name for s in loader.external_specs("t", None)) == ["mcp__srv__a__q"]
     rows = _by_key(_rows())
     assert set(rows) == {"srv/a", "srv/b"}, "停用的那一行必须仍在目录里"
     assert rows["srv/b"]["space_disabled"] is True
@@ -348,7 +410,7 @@ def test_egress_key_is_not_a_gate(wired):
     # 缺键**不会**额外加一个码 —— 阻断原因仍然只有"没勾启用"这一条。
     assert rows["srv/p3"]["blocked_by"] == ["tool_off"]
     # 反漂移顺带成立：p2 真的进得了装配（不只是目录说它能装）
-    assert "mcp__srv__p2" in sorted(s.name for s in loader.external_specs("t", None))
+    assert "mcp__srv__p2__t2" in sorted(s.name for s in loader.external_specs("t", None))
 
 
 def test_block_order_follows_assembly(wired):
@@ -416,10 +478,79 @@ def test_orphan_is_three_state_not_guessed(wired):
     # ② 🔄 过期但**成功过** ⇒ 清单就在手里 ⇒ 不报 orphan，且**照挂**
     _seed("srv", [_tool("q")], expire_at=time.monotonic() - 1)
     assert _by_key(_rows())["srv/a"]["blocked_by"] == []
-    assert [s.name for s in loader.external_specs("t", None)] == ["mcp__srv__a"]
+    assert [s.name for s in loader.external_specs("t", None)] == ["mcp__srv__a__q"]
     # ③ 新鲜且远端**没有**这个工具 ⇒ 才是真的 orphan
     _seed("srv", [_tool("other")])
     assert _by_key(_rows())["srv/a"]["blocked_by"] == ["orphan"]
+
+
+# ═══════════════════════════════════════════════════════════
+# 3d. 🆕 批 15：部分工具坏了（不致命）—— 码、数组、装配三面必须同说一件事
+# ═══════════════════════════════════════════════════════════
+
+def test_partial_tools_are_reported_but_not_fatal(wired):
+    """🔴 包里的工具**一部分**坏了 ⇒ 包**照装**（好的那些挂上、坏的只少它自己），
+    同时报**不致命**的码 + 逐工具数组说清"是哪几个"。
+
+    ## 为什么不复用 `tool_off` / `orphan`
+
+    那两条 1:1 时代的意思**整包**装不上。1:N 之后同一条码要表达"只是少几个"，
+    ⇒ 界面会说"装不上"（而它正挂着工具）、`assemblable` 也会跟着判错。
+    这与 `pack_gone` / `orphan` 刻意分开是同一条理由：**同一个字两个意思**。
+
+    ## 变异（三面各一条，缺的那面会假绿）
+
+    ① 让"部分坏"复用 `tool_off` / `orphan`（即去掉 `_pack_blockers` 里那两条新码）
+       ⇒ `external_specs` 的 `_fatal(...)` 闸门拦下整包 ⇒ 好工具也不挂 ⇒ 红；
+    ② 让 `assemblable` 判「`blocked_by` 空不空」⇒ 两条都 `False`（而装配明明挂了）
+       ⇒ 界面显示"装不上"、连勾选框都不给 ⇒ 红；
+    ③ 让目录行的 `tools` 退回**字符串数组**（15a 的临时形状）⇒ 下面按 `t["name"]`
+       取值当场 `TypeError` ⇒ 红。
+    """
+    wired([_server(tools={"q": _OK,
+                          "off": {"enabled": False, "data_egress": "none"},
+                          "gone": _OK},
+                 skills=[_pack_multi("p_off", "q", "off"),
+                         _pack_multi("p_orphan", "q", "gone")])])
+    # 远端只有 q：`off` 在、但没勾启用；`gone` 已下架 ⇒ 一个包各撞一种"部分坏"。
+    _seed("srv", [_tool("q"), _tool("off")])
+
+    rows = _by_key(_rows())
+    # ── 码：两条新码，**不带工具名**（前端码表是逐字面量映射，带参数掉进兜底分支）──
+    assert rows["srv/p_off"]["blocked_by"] == ["tools_partial_off"]
+    assert rows["srv/p_orphan"]["blocked_by"] == ["tools_partial_orphan"]
+    # ── 不致命：`assemblable` 必须为真（否则界面不给勾选框、又说它装不上）──
+    assert rows["srv/p_off"]["assemblable"] is True
+    assert rows["srv/p_orphan"]["assemblable"] is True
+    # ── 数组：形状逐项 `name` / `available` / `blocked_by`，能用时 `blocked_by` 为 None
+    #    （照抄场景的 catalog）──
+    assert rows["srv/p_off"]["tools"] == [
+        {"name": "q", "available": True, "blocked_by": None},
+        {"name": "off", "available": False, "blocked_by": ["tool_off"]}]
+    assert rows["srv/p_orphan"]["tools"] == [
+        {"name": "q", "available": True, "blocked_by": None},
+        {"name": "gone", "available": False, "blocked_by": ["orphan"]}]
+    # ── 装配：好的挂上、坏的**只少它自己**（⛔ 不是整包跳过）──
+    assert sorted(s.name for s in loader.external_specs("t", None)) == [
+        "mcp__srv__p_off__q", "mcp__srv__p_orphan__q"]
+
+
+def test_all_tools_bad_still_reports_the_fatal_codes(wired):
+    """反面对照：**全部**工具都坏 ⇒ 仍然是那两条**致命**码（与 1:1 时代逐字同义）。
+
+    🔴 少了这条，一个"只要 `tools` 非空就一律报部分码"的实现全绿 ——
+    而它的表现是**装不上的包看着能用**（界面给勾选框、`assemblable` 为真）。
+    """
+    wired([_server(tools={"off": {"enabled": False, "data_egress": "none"},
+                          "q": _OK},
+                 skills=[_pack_multi("p_all_off", "off", "gone")])])
+    _seed("srv", [_tool("q"), _tool("off")])     # `gone` 远端没有 ⇒ 两坏俱在
+
+    row = _by_key(_rows())["srv/p_all_off"]
+    # 顺序照装配闸门的顺序（工具级内部：`tool_off` 在前、`orphan` 在后）
+    assert row["blocked_by"] == ["tool_off", "orphan"]
+    assert row["assemblable"] is False
+    assert loader.external_specs("t", None) == []
 
 
 # ═══════════════════════════════════════════════════════════
@@ -440,7 +571,7 @@ def test_stale_keys_are_listed_and_marked(wired):
     gone = rows["srv/gone"]
     assert gone["blocked_by"] == ["pack_gone"]
     assert gone["space_disabled"] is True, "必须是「停用中」⇒ 前端才画得出可用的勾选框"
-    assert gone["name"] is None and gone["tool"] is None and gone["enabled"] is None
+    assert gone["name"] is None and gone["tools"] is None and gone["enabled"] is None
 
 
 def test_stale_marking_is_fail_quiet_on_empty_platform(wired):
@@ -480,7 +611,7 @@ def test_row_shape_is_exact_and_leaks_nothing(wired):
     _seed("srv", [_tool("q")])
     row = _rows()[0]
 
-    assert set(row) == {"key", "server_id", "skill_id", "name", "tool",
+    assert set(row) == {"key", "server_id", "skill_id", "name", "tools",
                         "enabled", "assemblable", "blocked_by", "space_disabled"}
     assert row["key"] == "srv/a"          # `skill_key` 的唯一实现拼的
     assert row["name"] == "查法条"

@@ -874,12 +874,16 @@
                     <span class="ext-sk-id mono">{{ sk.id }}</span>
                     <span class="ext-sk-name">{{ sk.name || '（没写显示名）' }}</span>
                     <span class="ext-sk-hint">
-                      → {{ sk.tool }} ·
-                      <!-- 🔴 **装配名由后端下发**（`config_for_api` 的 `tool_name`），⛔ 前端绝不
-                           自己拼 `mcp__<服务id>__<包id>`：这名字**不可反解**，拼错了没有任何红灯，
-                           症状是"模型叫不出这个名字"而屏上看着一切正常。
+                      <!-- 🔴 批 15：后端下发的这两个键都是**数组**（一个能力包一个工具 → N 个）。
+                           ⛔ 写成 `sk.tool` / `sk.tool_name` 的症状是**静默的** ——
+                           取到 `undefined`、被 `|| []` / `|| '（…）'` 兜住 ⇒ 这一格
+                           看起来只是"没填"，而它恰恰是这一屏的**排障入口**。 -->
+                      → {{ (sk.tools || []).join('、') }} ·
+                      <!-- 🔴 **装配名由后端下发**（`config_for_api` 的 `tool_names`），⛔ 前端绝不
+                           自己拼 `mcp__<服务id>__<包id>__<工具>`：这名字**不可反解**，拼错了
+                           没有任何红灯，症状是"模型叫不出这个名字"而屏上看着一切正常。
                            ⇒ 这一格正是管理面该回答的那个问题：「它装上去之后叫什么」。 -->
-                      装配名 <code>{{ sk.tool_name || '（后端没下发装配名）' }}</code>
+                      装配名 <code>{{ (sk.tool_names || []).join('、') || '（后端没下发装配名）' }}</code>
                     </span>
                     <span class="ext-sk-flags">
                       <span v-if="sk.needs_approval" class="ext-badge warn">需确认</span>
@@ -1631,8 +1635,12 @@ function hasPost(sk) { return Object.keys(sk.post || {}).length > 0 }
 function dupHint(s) {
   if (!Array.isArray(s.skills)) return ''
   const byTool = {}
+  /* 🔄 批 15：一个包可能封装**多个**工具（`sk.tools` 是数组）⇒ 它对**每一个**都算挂了一个。
+     ⛔ 别写成 `byTool[sk.tool]`：那是 1:1 时代的形状，取到 `undefined` 之后
+     这行会造出一个 `"undefined"` 的键 —— 计数照跑、提示照出，只是**数的是个假工具**。 */
   for (const sk of s.skills) {
-    if (sk.enabled === true) byTool[sk.tool] = (byTool[sk.tool] || 0) + 1
+    if (sk.enabled !== true) continue
+    for (const t of (sk.tools || [])) byTool[t] = (byTool[t] || 0) + 1
   }
   const n = Object.values(byTool).filter(c => c >= 2).length
   return n ? `有 ${n} 个远端工具挂了多个启用中的能力包` : ''
@@ -1729,8 +1737,12 @@ function packGap(s) {
  *  不是"这个服务没有包" —— 在那上面给按钮 = 让管理员对着一个可能已经存在的包再建一个。 */
 function draftableTools(s) {
   if (!Array.isArray(s.skills)) return []
+  /* 🔄 批 15：判据从"有没有一个包指向这个工具"变成"**这个工具在不在某个包的名单里**"
+     —— 1:N 之后一个包能覆盖多个工具，`x.tool === t.name` 是个**恒为假**的判据
+     （`x.tool` 现在是 `undefined`）⇒ 每个工具都算"还没有包"，「一键建包」会把这些
+     已经被某个包封装着的工具**再各建一个新包**（D14 允许，但这里给出的理由是假的）。 */
   return (s.tools || []).filter(t => t.name && t.enabled
-                                 && !s.skills.some(x => x.tool === t.name))
+    && !s.skills.some(x => (x.tools || []).includes(t.name)))
 }
 
 /* ══ 🆕 2026-10-01 第八批：首屏摘要 + 风险排序 + dirty ══════════════════════════
@@ -1905,7 +1917,7 @@ const dirty = computed(() => _baseline.value !== '' && docSig() !== _baseline.va
  *  禁用等于把它禁掉，而该说的是"ID 要改掉"、⛔ 不是"不许建"。 */
 function newPackHint(s, name) {
   if (s.skills === null) return '没读到这个服务的能力包清单，现在建包会误删它们'
-  if ((s.skills || []).some(x => x.tool === name)) {
+  if ((s.skills || []).some(x => (x.tools || []).includes(name))) {
     return '这个工具已经有能力包了。这里建的是新包，而 ID 默认填的是工具名 ——'
          + ' ID 与已有包重名时「确定」会把那个包整份替换掉，请先把 ID 改掉'
   }
@@ -1925,7 +1937,11 @@ function newPackHint(s, name) {
 function draftPacks(s) {
   if (!Array.isArray(s.skills)) return
   for (const t of draftableTools(s)) {
-    s.skills.push({ id: t.name, tool: t.name, enabled: true, name: '', icon: '',
+    /* 🔄 批 15：草稿的形状跟着后端走 —— `tools: [<工具名>]`（⛔ 不是 `tool: str`）。
+       一个是 1:1 时代的老形状，发上去后端 `_norm_skill_tools` 虽然还认（读侧兼容），
+       但**本屏自己的读面**（`dupHint` / `draftableTools` / 那一行提示）读的是数组
+       ⇒ 混着写就是"刚建的包在本屏看起来没生效"。 */
+    s.skills.push({ id: t.name, tools: [t.name], enabled: true, name: '', icon: '',
                     description: '', allow_args: [], deny_args: [], needs_approval: false,
                     replayable: false, rules: {}, post: {} })
   }
@@ -1936,7 +1952,7 @@ function draftPacks(s) {
    在一个"没读到"的位置上从零拼一个数组 = 把看不见的包全部删掉。
 
    🔴🔴 草稿的 `id` **必须留空**（`''`），能力包 ID 由 `ExtSkillForm._init()` 从工具名
-   现填 —— ⛔ 别"顺手"在这里把它预填成 `tool`：草稿的 `id` 正是那边 `isNew` 的判据
+   现填 —— ⛔ 别"顺手"在这里把它预填成 `tools[0]`：草稿的 `id` 正是那边 `isNew` 的判据
    （非空 = 已存在的包），一预填就被判成**编辑档** ⇒ 标题变成「编辑能力包」、ID 框
    `:disabled` 当场禁用 ⇒ ID 填不进去、「确定」永远灰。2026-09-30 用户报障
    「选择数据出境口径后，新建能力包时还是没有默认填充对应能力包 id……完全用不了」
@@ -1949,7 +1965,7 @@ function newSkill(sid, tool) {
      这里**曾经**写的是 `Object.keys(sv.tools || {})`，而 `Object.keys(数组)` 给的是
      `["0","1","2",…]` **下标字符串** ⇒「封装的远端工具」下拉里是一串**数字**。
      2026-10-01 用户报障「为啥封装的远端工具会有数字，不应该直接关联对应的能力名称就好了吗」
-     就是这个。⚠️ 它不只是难看：选中「3」⇒ `form.tool = "3"`，而 `"3"` 恰好过得了后端
+     就是这个。⚠️ 它不只是难看：选中「3」⇒ `form.tools = ["3"]`，而 `"3"` 恰好过得了后端
      `_TOOL_NAME_RE`（`^[A-Za-z0-9_.\-]{1,64}$`）⇒ 保存返回 200、提示是**绿的**，
      然后在 `loader.py` 撞上 `skill["tool"] not in by_remote` ⇒ 这个包**永远装配不上**，
      界面上挂着「孤儿」徽章 —— 一路没有任何一处报错。
@@ -1959,7 +1975,8 @@ function newSkill(sid, tool) {
   skEdit.value = {
     sid, url: sv.url, tools: toolNames,
     hints: sv.paramHints || {},      // 检测过就是对方这一刻的入参清单；没检测过 = 空（回落自由填写）
-    skill: tool ? { id: '', tool, enabled: false, name: '', icon: '', description: '',
+    /* 🔄 批 15：预填的那一个工具包成**单项数组**（形状见 `draftPacks` 那条注释）。 */
+    skill: tool ? { id: '', tools: [tool], enabled: false, name: '', icon: '', description: '',
                     allow_args: [], deny_args: [], needs_approval: false, replayable: false,
                     rules: {}, post: {} } : null,
   }

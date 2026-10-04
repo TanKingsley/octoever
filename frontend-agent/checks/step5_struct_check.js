@@ -190,12 +190,23 @@ function walkJs(n, fn) {
     '① 服务块抬头也有一个「新建能力包」（不预填工具名 —— 一个服务可以有多个工具）')
 
   /* 🆕 管理面该回答的那几个问题，行上都要看得见（都是"搬到本屏"之后才有的）：
-     · 装配名 `tool_name` = "模型叫不出来这个名字"的答案（后端下发，唯一实现 `tool_name`）；
+     · 装配名 `tool_names` = "模型叫不出来这个名字"的答案（后端下发，唯一实现 `tool_name`；
+       🔴 批 15 起**数组**，一个能力包可以装 N 个工具）；
      · 孤儿标 = "我的能力包怎么不见了"；
      · 四个控件 = 启用 / 编辑 / 删除（两击）/ 导出勾选 —— 一个不许少。 */
-  assert(/\{\{\s*sk\.tool_name/.test(tpl),
-    '① 🔴 行上渲染了**装配名** `sk.tool_name`（后端 `config_for_api` 下发）—— '
-    + '⛔ 前端绝不自己拼 `mcp__${sid}__${skid}`：名字不可反解，拼错了没有任何红灯')
+  /* 🔴 批 15 起后端下发的这两个键都**从单项变成了数组**（一个能力包一个工具 → N 个）：
+     `sk.tools`（远端工具名）与 `sk.tool_names`（装配名）。两个都要在行上 ——
+     ⚠️ 取成旧的单项名（`sk.tool` / `sk.tool_name`）拿到的是 `undefined`、
+     被 `|| []` / `|| '（后端没下发装配名）'` **静默兜住** ⇒ 屏上只是"少了两段字"，
+     一行报错都没有，而这一格正是「它装上去到底叫什么」的唯一入口（M10 守这条）。 */
+  assert(/\{\{\s*\(sk\.tools[^}]*\.join/.test(tpl),
+    '① 🔴 行上渲染了**远端工具名** `sk.tools`（后端 `config_for_api` 下发，批 15 起是数组）'
+    + '—— 这一格是"我这个包封的是哪个远端工具"的唯一入口')
+  assert(/\{\{\s*\(sk\.tool_names/.test(tpl),
+    '① 🔴 行上渲染了**装配名** `sk.tool_names`（后端 `config_for_api` 下发）—— '
+    + '⛔ 前端绝不自己拼 `mcp__${sid}__${skid}__${tool}`：名字不可反解，拼错了没有任何红灯。'
+    + '⚠️ 批 15 起它是**数组**（一个包 N 个工具），读成单项的 `sk.tool_name` 会被'
+    + "`|| '（后端没下发装配名）'` 静默兜住")
   assert(/\bisOrphan\(/.test(tpl) && /function isOrphan\s*\(/.test(sf) && /orphans\.value = d\.orphans/.test(sf),
     '① 🔴 孤儿信号接上了（`d.orphans` → `isOrphan()` → 行上的标）—— '
     + '「我的能力包怎么不见了」只有这一屏能自助查到')
@@ -989,7 +1000,9 @@ function walkJs(n, fn) {
   assert(/enabled:\s*true/.test(dp),
     '⑥ 🔴 批量建出来的包默认**启用** —— 生成一个停用中的包等于把第三道闸门原地装回去：'
     + '管理员点完按钮，模型那边还是空的')
-  assert(/x\.tool === t\.name/.test(fnSrc('draftableTools')),
+  /* 🔄 批 15：判据从"有没有一个包指向它"（`x.tool === t.name`，1:1 时代的形状，
+     现在 `x.tool` 恒 `undefined` ⇒ **恒为假**）改成"它在不在某个包的**名单**里"。 */
+  assert(/\(x\.tools \|\| \[\]\)\.includes\(t\.name\)/.test(fnSrc('draftableTools')),
     '⑥ 🔴 批量建包跳过**已经有包**的工具（不去重 = 同一个 tool 挂两个包，装配名撞车）')
   assert(/draftPacks\(s\)/.test(tpl) && /draftableTools\(s\)\.length/.test(tpl),
     '⑥ 横幅里的批量按钮真的接上了（并显示这次能建几个）')
@@ -1000,17 +1013,40 @@ function walkJs(n, fn) {
   const fsf = sfc.compileScript(formSfc.descriptor, { id: 'y' }).content
   const fAst = parser.parse(fsf, { sourceType: 'module', plugins: ['jsx'], attachComment: false })
   const fcode = blankComments(fsf, fAst.comments)
+  /* 🔴 上面那个 `fnSrc` 读的是 **ExtView.vue** 的 AST（`code` 的来处）—— `fcode` 是
+     ExtSkillForm 的，两者**不通用**。本批那几条判据针对的是 `ExtSkillForm` 里的函数，
+     所以另有一份（`ffnSrc`）。⚠️ 忘了这一条的症状是：`fnSrc('buildSkill')` 返回**空串**，
+     于是 `assert(/…/.test(''))` 恒假 ⇒ 判据**恒红**（可见，还好）；而写成负断言
+     （`assert(!/…/.test(''))`）就是**恒绿** —— 本仓 `false-green-test-traps` 第 24 条同族。 */
+  const ffnSrc = (name) => {
+    let out = ''
+    walkJs(fAst, n => {
+      if (n.type === 'FunctionDeclaration' && n.id && n.id.name === name) out = fcode.slice(n.start, n.end)
+    })
+    return out
+  }
+  /* `allTools` / `toolOptions` 这些是 `const x = computed(() => …)`，**不是**函数声明
+     ⇒ `ffnSrc` 对它们返回空串。按 `VariableDeclarator` 取（切片含 `const x = …` 整段）。 */
+  const fvarSrc = (name) => {
+    let out = ''
+    walkJs(fAst, n => {
+      if (n.type === 'VariableDeclarator' && n.id && n.id.name === name) out = fcode.slice(n.start, n.end)
+    })
+    return out
+  }
   assert(/const form = ref\(/.test(fcode), '⑥ ExtSkillForm 的脚本真的被读进来了（阳性对照）')
   assert(/const _missing = computed\(/.test(fcode)
     && /const canSubmit = computed\(\(\) => _missing\.value === ''\)/.test(fcode),
     '⑥ 🔴 灰不灰由 `_missing` **一个判据**派生（⛔ 不是谓词在 `canSubmit`、文案在别处各写一份）')
   const hi = fcode.indexOf('const submitHint')
+  /* 🔄 批 15（D6）：`tool` / `toolFree` 两档合成**一档** `tools` —— 勾选与手填是
+     **并列的两条来源**，不是"选择了手填模式"（哨兵 `FREE` 已撤下）。 */
   const pairs = [...(hi < 0 ? '' : fcode.slice(hi, hi + 700))
-    .matchAll(/\b(id|toolFree|tool):\s*'([^']*)'/g)].map(m => [m[1], m[2]])
-  assert(pairs.map(p => p[0]).sort().join(',') === 'id,tool,toolFree',
-    `⑥ 🔴 灰按钮的"还差哪一格"三档都在（实际 ${pairs.map(p => p[0]).join(',') || '无'}）`)
-  assert(pairs.length === 3 && pairs.every(p => p[1].length > 0),
-    '⑥ 🔴 三档文案都不为空 —— 空白档 = 按钮点不动而屏上什么都不说，等于没修')
+    .matchAll(/\b(id|tools):\s*'([^']*)'/g)].map(m => [m[1], m[2]])
+  assert(pairs.map(p => p[0]).sort().join(',') === 'id,tools',
+    `⑥ 🔴 灰按钮的"还差哪一格"两档都在（实际 ${pairs.map(p => p[0]).join(',') || '无'}）`)
+  assert(pairs.length === 2 && pairs.every(p => p[1].length > 0),
+    '⑥ 🔴 两档文案都不为空 —— 空白档 = 按钮点不动而屏上什么都不说，等于没修')
   assert(/v-if="submitHint"/.test(stripHtmlComments(formSfc.descriptor.template.content || '')),
     '⑥ 🔴 那句话真的渲染在页脚上（只算不算 = 一个没人看的字符串）')
 
@@ -1026,15 +1062,19 @@ function walkJs(n, fn) {
     '⑥ 🔴🔴 `isNew` 由"**这个包还没有 id**"派生 —— 新建时父组件传的正是一份**空草稿**，'
     + '拿"传没传对象"当判据 ⇒ 从工具行点「新建能力包」会被判成"编辑"、ID 框禁用、'
     + '「确定」永远灰（用户那句"完全用不了"的原文现场）')
-  assert(/id: s\.id \|\| \(isNew\.value \? \(s\.tool \|\| ''\) : ''\)/.test(fcode),
+  /* 🔄 批 15：`form.tool` → `tools` 数组，取的是**第一个**（顺序 = 界面上的勾选顺序，
+     `ExtView` 传草稿时是「工具行那一颗」⇒ 仍然逐字等于那个工具名）。 */
+  assert(/id: s\.id \|\| \(isNew\.value \? \(tools\[0\] \|\| ''\) : ''\)/.test(fcode),
     '⑥ 🔴 新建档的 ID 默认 = **远端工具名**（与 `draftPacks`、后端 `_skills_from_tools` '
     + '同一条命名）—— 不预填就是让管理员先自己编一个名字才能点动「确定」，而它建完就改不了')
   /* ⚠️ 判据必须把**那个"只在框还空着"的守卫**一起钉住：只匹配 `form.value.id = n`
      的话，把条件改成恒假（改写不可达）或改成无条件覆盖，断言照样绿 —— 本批 M23
      第一次就是"没红"这么来的（`false-green-test-traps` 里"断言只认赋值在不在、
      不认它什么时候发生"那一类）。 */
-  assert(/watch\(\(\) => form\.value\.tool,[\s\S]{0,260}?!form\.value\.id\.trim\(\)\) form\.value\.id = n/.test(fcode),
-    '⑥ 🔴 服务块抬头那颗「新建能力包」在选中工具时补 ID，且**只在框还空着**时补'
+  /* 🔄 批 15：监听的是**数组**（`join` 当 key —— 数组字面量每次求值都是新引用，
+     逐引用比会**每次都触发**），补进去的是**第一个**工具名。 */
+  assert(/watch\(\(\) => form\.value\.tools\.join\('\\u0000'\),[\s\S]{0,300}?if \(isNew\.value && first && !form\.value\.id\.trim\(\)\) form\.value\.id = first/.test(fcode),
+    '⑥ 🔴 服务块抬头那颗「新建能力包」在勾中第一个工具时补 ID，且**只在框还空着**时补'
     + '（不覆盖用户已经打进去的字 —— ID 建完就改不了）')
   assert(/enabled: isNew\.value \? true/.test(fcode),
     '⑥ 🔴🔴 新建档的能力包默认**启用** —— 原来的 `props.skill ? … : false` 在新建时走的也是'
@@ -1042,10 +1082,44 @@ function walkJs(n, fn) {
     + '（`loader` 的 `skill_off`，第三道隐形闸门）')
   const nph = fnSrc('newPackHint')
   assert(/:title="newPackHint\(s, t\.name\)"/.test(tpl)
-    && /skills === null\) return/.test(nph) && /some\(x => x\.tool === name\)/.test(nph),
+    && /skills === null\) return/.test(nph)
+    && /some\(x => \(x\.tools \|\| \[\]\)\.includes\(name\)\)/.test(nph),
     '⑥ 🔴 工具行那颗按钮的 title 由**一个判据**派生，且含"新包默认 ID 会撞上已有包"那一档 —— '
     + '新包 ID 默认 = 工具名，而 `onSkillSave` 是**按 id 替换**（`findIndex` + `splice`）'
     + '⇒ 不警告就会把那个已有包整份换成空白值，而保存提示是绿的')
+
+  /* (d3) 🆕 批 15（设计稿 D6）：一个能力包封装 **N 个**远端工具。这一组是本批**新增**
+     的四条性质 —— 每一条都配了自己的红色变异（M214~M217），⛔ 别只写断言不写装置。 */
+  const bs = ffnSrc('buildSkill')
+  assert(/const tools = allTools\.value/.test(bs) && /\n    tools,/.test(bs)
+    && !/\n    tool,/.test(bs),
+    '⑥ 🔴🔴 `buildSkill()` 发的是 `tools` **数组**（⛔ 不是老形状的 `tool: str`）—— '
+    + '写成 `tool` 的话后端 `_norm_skill_tools` 仍会把它归一成单项列表（读侧兼容），'
+    + '症状是"界面上勾了 3 个、存下去只有 1 个"，而保存提示是**绿的**')
+  /* 🔴 去重**必须有**：后端也会去，但屏幕上的数字（`allTools.length`，试跑那一段还拿它
+     说"这个包封装了 N 个工具"）得是**保存之后真会有的那个数** —— 不去的症状是
+     "屏上说 3 个、库里 2 个"。 */
+  const at = fvarSrc('allTools')
+  assert(/for \(const t of form\.value\.tools\) push\(t\)/.test(at)
+    && /push\(form\.value\.toolFree\)/.test(at) && /if \(n && !out\.includes\(n\)\) out\.push\(n\)/.test(at),
+    '⑥ 🔴 包的工具名单 = 勾选的 ∪ 手填的，**按出现顺序去重**（两条来源并列，'
+    + '⛔ 不是"选择了手填模式"—— 哨兵 `FREE` 已撤下）')
+  /* 🔴🔴 **本组最承重的一条**（设计稿 D6 点名要保住的那条不变量）：候选里缺了包里的
+     某一项 ⇒ 复选框**渲不出来** ⇒ `buildSkill()` 逐字段重建时把它静默删掉。
+     多选让这个失效形态**比 1:1 时代更隐蔽**：1:1 时那个单选至少会显示成空白，
+     现在数组里少一项在屏上**没有任何症状**。 */
+  assert(/for \(const t of form\.value\.tools\) if \(t && !out\.includes\(t\)\) out\.push\(t\)/.test(
+    fvarSrc('toolOptions')),
+    '⑥ 🔴🔴 候选 = 已发现的工具 ∪ **包里现有的每一个名字**（编辑一个孤儿包时，'
+    + '被补进来的那一项复选框才画得出来；只补"当前那一个值"是 1:1 时代的写法）')
+  /* 🔴 试跑按定义只拨一次号，而包草稿可以装 N 个工具 ⇒ 必须**点名**调哪一个。
+     不点名时后端的规则是"恰好一个就调它、多个就报错"（⛔ 不猜）。 */
+  assert(/tool: focused\.value \|\| undefined/.test(fcode)
+    && /const focusTool = ref\(''\)/.test(fcode)
+    && /allTools\.value\.includes\(focusTool\.value\)/.test(fcode),
+    '⑥ 🔴 试跑载荷点名 `tool`（= **当前聚焦的那个**工具），且焦点由 `focusTool` 决定、'
+    + '失效时回落第一个 —— ⛔ 别写成 `form.tools[0]`：勾了 3 个时第 2 个工具的入参提示'
+    + '会拿第 1 个的清单说话，而两边都不报错')
 
   /* (e) 🔴 探针**失败**分支也要回显这次实际起的 argv。
      ⛔ 判据落在**失败分支的源码切片**上，不是整个文件：成功分支本来就有它，
@@ -3670,10 +3744,14 @@ const MUTATIONS = [
      "canConfigureExternal, pendingNewSkill, role, level, cfgSave,"],
   ], ["不再 return `pendingNewSkill`"]],
 
-  ["M10 行上不再渲染装配名（模型叫不出名字时无从查起）", "src/views/ExtView.vue", [
-    ["{{ sk.tool_name || '（后端没下发装配名）' }}",
+
+
+  ["M10 行上不再渲染远端名与装配名（模型叫不出名字、排障时也无从查起）",
+   "src/views/ExtView.vue", [
+    ["→ {{ (sk.tools || []).join('、') }} ·", "→ ·"],
+    ["{{ (sk.tool_names || []).join('、') || '（后端没下发装配名）' }}",
      "{{ sk.id }}"],
-  ], ["渲染了**装配名**"]],
+  ], ["渲染了**远端工具名**", "渲染了**装配名**"]],
 
   ["M11 孤儿信号断线（改了键名，界面只是少一个标）", "src/views/ExtView.vue", [
     ["orphans.value = d.orphans || {}",
@@ -3706,14 +3784,14 @@ const MUTATIONS = [
 
   ["M15 批量建包不再跳过已有包（同一个工具挂两个包，装配名撞车）",
    "src/views/ExtView.vue", [
-    ["                                 && !s.skills.some(x => x.tool === t.name))",
-     "                                 )"],
+    ["    && !s.skills.some(x => (x.tools || []).includes(t.name)))",
+     "    )"],
   ], ["批量建包跳过**已经有包**的工具"]],
 
   ["M16 批量建出来的包默认停用（第三道隐形闸门原地装回来）",
    "src/views/ExtView.vue", [
-    ["    s.skills.push({ id: t.name, tool: t.name, enabled: true, name: '', icon: '',",
-     "    s.skills.push({ id: t.name, tool: t.name, enabled: false, name: '', icon: '',"],
+    ["    s.skills.push({ id: t.name, tools: [t.name], enabled: true, name: '', icon: '',",
+     "    s.skills.push({ id: t.name, tools: [t.name], enabled: false, name: '', icon: '',"],
   ], ["默认**启用**"]],
 
   ["M17 确定按钮按灰却不说是缺什么（用户只能问「是什么没有填写」）",
@@ -3723,8 +3801,9 @@ const MUTATIONS = [
 
   ["M18 缺哪一条的原因塌成一档空白（按钮点不动，屏上什么都不说）",
    "src/components/ExtSkillForm.vue", [
-    ["  toolFree: '还不能确定：选了「手填工具名」，但那一格还空着',", "  toolFree: '',"],
-  ], ["三档文案都不为空"]],
+    ["  tools: '还不能确定：这个包还没封装任何远端工具（勾一个，或手填一个）',",
+     "  tools: '',"],
+  ], ["两档文案都不为空"]],
 
   /* ⚠️ 翻案批（2026-09-30）重锚：那句话改由 `probeMsgOf` 一处拼之后，
      本条的宿主从"失败分支里那句 `+ stdioLine(d)`"换成了"**失败分支是不是还走 `probeMsgOf`**"。
@@ -3746,7 +3825,7 @@ const MUTATIONS = [
 
   ["M21 新建档不再预填能力包 ID（管理员得先自己编个名字才点得动「确定」）",
    "src/components/ExtSkillForm.vue", [
-    ["    id: s.id || (isNew.value ? (s.tool || '') : ''),", "    id: s.id || '',"],
+    ["    id: s.id || (isNew.value ? (tools[0] || '') : ''),", "    id: s.id || '',"],
   ], ["新建档的 ID 默认"]],
 
   ["M22 新建档的能力包默认停用（第三道隐形闸门原地装回来）",
@@ -3757,19 +3836,19 @@ const MUTATIONS = [
 
   ["M23 选中工具时**无条件**补 ID（把用户已经打进去的名字覆盖掉）",
    "src/components/ExtSkillForm.vue", [
-    ["  if (isNew.value && n && n !== FREE && !form.value.id.trim()) form.value.id = n",
-     "  if (isNew.value && n && n !== FREE) form.value.id = n"],
-  ], ["在选中工具时补 ID"]],
+    ["  if (isNew.value && first && !form.value.id.trim()) form.value.id = first",
+     "  if (isNew.value && first) form.value.id = first"],
+  ], ["在勾中第一个工具时补 ID"]],
 
   ["M24 草稿又预填 `id`（把 `isNew` 的判据踩回去：新建变「编辑」、ID 框禁用）",
    "src/views/ExtView.vue", [
-    ["    skill: tool ? { id: '', tool, enabled: false, name: '', icon: '', description: '',",
-     "    skill: tool ? { id: tool, tool, enabled: false, name: '', icon: '', description: '',"],
+    ["    skill: tool ? { id: '', tools: [tool], enabled: false, name: '', icon: '', description: '',",
+     "    skill: tool ? { id: tool, tools: [tool], enabled: false, name: '', icon: '', description: '',"],
   ], ["的草稿**不许**预填 `id`"]],
 
   ["M25 行按钮的 title 不再警告「新包 ID 会撞上已有包」（静默换掉那个包的整份配置）",
    "src/views/ExtView.vue", [
-    ["  if ((s.skills || []).some(x => x.tool === name)) {", "  if (false) {"],
+    ["  if ((s.skills || []).some(x => (x.tools || []).includes(name))) {", "  if (false) {"],
   ], ["会撞上已有包"]],
 
   /* ── ⑦ 纯收纳批（2026-09-30）─────────────────────────────────────────────── */
@@ -5564,4 +5643,31 @@ const MUTATIONS = [
     ["t.data_egress || DEFAULT_EGRESS, t.url_fields || '']",
      "t.data_egress || '', t.url_fields || '']"],
   ], ["必须**同口径**地兜"]],
+
+  /* ── 批 15（设计稿 D6）：工具集容器 1:N ⇒ `ExtSkillForm` 多选 ─────────────────
+     四条各守一条上面 (d3) 组的判据。🔴 这一组里最值钱的是 M215 —— 它守的是
+     「编辑一个孤儿包时，包里那个名字必须还在候选里」，而它的失效形态**完全静默**。 */
+  ["M214 🔴 `buildSkill()` 退回老形状 `tool: <第一个>`（界面上勾了 3 个、只存下去 1 个，"
+   + "而保存提示是绿的 —— 后端读侧兼容 `tool`，所以**不会报错**）",
+   "src/components/ExtSkillForm.vue", [
+    ["\n    id,\n    tools,\n", "\n    id,\n    tool: tools[0],\n"],
+  ], ["发的是 `tools` **数组**"]],
+
+  ["M215 🔴🔴 `toolOptions` 只补「当前那一个值」（1:1 时代的写法）⇒ 编辑一个**孤儿**包时，"
+   + "包里那些名字画不出复选框 ⇒ 点一次保存就**静默删掉**它们（数组里少一项，屏上没有任何症状）",
+   "src/components/ExtSkillForm.vue", [
+    ["  for (const t of form.value.tools) if (t && !out.includes(t)) out.push(t)",
+     "  const t = form.value.tools[0]; if (t && !out.includes(t)) out.push(t)"],
+  ], ["包里现有的每一个名字"]],
+
+  ["M216 🔴 `allTools` 不去重（屏上说 3 个工具、库里只有 2 个）",
+   "src/components/ExtSkillForm.vue", [
+    ["    if (n && !out.includes(n)) out.push(n)", "    if (n) out.push(n)"],
+  ], ["按出现顺序去重"]],
+
+  ["M217 🔴 试跑不再点名要调哪个工具（多工具的包 ⇒ 后端只能拒收；写成取第一个的话，"
+   + "管理员盯着第 2 个工具的参数，跑的却是第 1 个 —— 结果看着是绿的）",
+   "src/components/ExtSkillForm.vue", [
+    ["            tool: focused.value || undefined },", "            },"],
+  ], ["试跑载荷点名"]],
 ]
