@@ -42,15 +42,22 @@ const MUTATIONS = [
      ⛔ 别只在"改前端版本号"时想起它 —— 它跟着的是**两边任一侧**的版本（后端 `events.py`
      抬版本而前端不动，这条同样会失效，只是那时失的是"变不出不一致"）。 */
   ['T2 契约版本两边不一致（前端按旧口径解新帧）', 'src/lib/agent-events.js',
-    [['export const CONTRACT_VERSION = 3', 'export const CONTRACT_VERSION = 2']],
+    [['export const CONTRACT_VERSION = 4', 'export const CONTRACT_VERSION = 3']],
     'CONTRACT_VERSION'],
   ['T3 某个 stage 既没处理体也没登记不消费（真正的"忘了写"）', 'src/lib/agent-events.js',
     [["  'think',\n  'tool_call',", "  'tool_call',"]],
     '每个 stage 都有去处'],
-  ['T4 「有意不消费」不写理由（下次加 stage 的人无从知道该不该跟）', 'src/lib/agent-events.js',
-    [["  round_end: '轮级终点：本屏同样不消费；轮级的数字走 `done.rounds`，不从这一对帧里攒',",
-      "  round_end: '',"]],
-    '理由'],
+  /* 🆕 批 ⑦ **替换**了原来的 T4（它改的是 `IGNORED.round_end` 那条理由串 ——
+     而 `IGNORED` 自本批起是空的，那条变异会变成"原文找不到"的**空操作**，
+     `mutate.js` 会当场报「原文校验不过」）。新形态守的是**同一件事的现在时**：
+     轮级两帧**不许**被登记成"有意不消费"，否则后端发的 `step` 前端一个字都不读，
+     而界面上的表现只是那一小段不出现（静默，与"这段没做"长得一样）。
+     ⚠️ 判据也换了：不再是"理由写没写"，而是"**这不许被登记**"（见下面那条同名断言）。 */
+  ['T4 轮级两帧被退回「有意不消费」（后端发了 `step`，前端一个字都不读 ⇒ 实时步号静默消失）',
+    'src/lib/agent-events.js',
+    [['export const IGNORED = {}',
+      "export const IGNORED = { round_start: 'x', round_end: 'y' }"]],
+    '不会既处理又登记不消费'],
   ['T5 表里有、处理体里没有（帧照旧被丢，且 frameIssue 一声不响）', 'src/views/ChatView.vue',
     [['  think(evt, m) {', '  think_x(evt, m) {']],
     'HANDLERS'],
@@ -64,10 +71,16 @@ const MUTATIONS = [
   ['T8 不再读版本字段（v 白盖，契约降级成常量表）', 'src/lib/agent-events.js',
     [['  if (v !== CONTRACT_VERSION) {', '  if (false) {']],
     '版本'],
-  ['T9 「不消费」的帧也开始报版本（每轮都刷一条无意义的警告 ⇒ 警告没人再看）',
-    'src/lib/agent-events.js',
-    [["  if (IGNORED[stage]) return null\n  const v = evt.v", "  const v = evt.v"]],
-    'round_start'],
+  /* 🆕 批 ⑦ **替换**了原来的 T9（它删的是 `frameIssue` 里那条 `IGNORED` 早退 ——
+     而 `IGNORED` 自本批起是空的，删掉它是**空操作**，装置会判"这条变异无效"）。
+     ⚠️ 那条早退**仍留在源码里**（理由写在它旁边），只是今天没有 stage 会命中它 ⇒
+     它守的行为在本批**没有可观测入口**，变异也就无从下手。
+     新形态守本批真正新增的那段：**实时那一遍真的把步号记下来了没有**。 */
+  ['T9 实时那一帧不再记步号（`round_start` 处理体改成空壳 —— 后端发了、前端不接）',
+    'src/views/ChatView.vue',
+    [['  round_start(evt, m) { noteRoundStep(evt, m) },',
+      '  round_start(evt, m) { },']],
+    '`round_start` 处理体'],
   ['T10 同一条提示逐帧重复刷（控制台刷满 ⇒ 没人再看）', 'src/lib/agent-events.js',
     [['  _said[msg] = true', '  _said[msg] = false']],
     '只报一次'],
@@ -89,6 +102,18 @@ const MUTATIONS = [
     'src/views/ChatView.vue',
     [['v-if="p.attempts > 1"', 'v-if="p.attempts"']],
     '进度卡的判据'],
+  // 🆕 批 ⑦：`step` / `steps`（轮级流程步号）。三条守三个不同的坏法：帧没人接、
+  // 接了一半、把"没挂流程"兜成 0。
+  ['T15 `round_end` 那一帧没人接（收尾那一帧的步号丢掉 —— 只接了开头那一帧）',
+    'src/views/ChatView.vue',
+    [['  round_end(evt, m) { noteRoundStep(evt, m) },',
+      '  round_end(evt, m) { },']],
+    '`round_end` 处理体'],
+  ['T16 🔴 缺键兜成 0（`step` 是 0 基、`0` 是**合法的第一步** ⇒ "没挂流程"显示成「第 1 步」）',
+    'src/views/ChatView.vue',
+    [["  if (typeof evt.step !== 'number' || typeof evt.steps !== 'number') return",
+      "  if (typeof evt.iter !== 'number') return"]],
+    '不许把"没挂流程"兜成 0'],
 ]
 
 // ── 求值 `lib/agent-events.js` ───────────────────────────────────────────────
@@ -144,9 +169,21 @@ assert(noHome.length === 0,
 assert([...HANDLED].every(s => ignored.has(s) === false), '同一个 stage 不会既处理又登记不消费')
 assert([...handled, ...ignored].every(s => known.has(s)),
   'HANDLED / IGNORED 里没有词表外的名字（拼错的 stage 名会静默地什么都不做）')
-assert(Object.keys(IGNORED).length > 0
-  && Object.values(IGNORED).every(r => typeof r === 'string' && r.trim().length >= 10),
-  '每个「有意不消费」都写明了理由（很短或空的理由等于没写 —— 下次加 stage 的人要靠它判断自己要不要跟）')
+/* 🔴 这一条**改过判据**（批 ⑦），不是被删掉：原文是
+   `Object.keys(IGNORED).length > 0 && 每个值都是 ≥10 字的理由`。
+   `round_start` / `round_end` 搬进 `HANDLED` 之后 `IGNORED` 空了，
+   `length > 0` 那一半就成了**恒假** ⇒ 整条断言恒红。⇒ 去掉"非空"那一半，
+   留下"写了就得是理由"那一半（机制还在、下次有人登记一帧时它照样管用），
+   并用下面两条**补回**本批真正的把握：轮级两帧必须在 `HANDLED` 里、且 `ChatView`
+   真的在读它们。⛔ 别把这条读成"因为红了所以删". */
+assert(Object.values(IGNORED).every(r => typeof r === 'string' && r.trim().length >= 10),
+  '每个「有意不消费」都写明了理由（很短或空的理由等于没写 —— 下次加 stage 的人要靠它判断自己要不要跟）'
+  + '（实得 ' + Object.keys(IGNORED).length + ' 个登记项）')
+/* 🆕 批 ⑦ */
+assert(handled.has('round_start') && handled.has('round_end'),
+  '轮级两帧（`round_start` / `round_end`）**有人处理** —— 它们的 `step`/`steps` 是本屏'
+  + '实时步号的**唯一**来源（`done.rounds` 要等流结束才到）；把它们退回 `IGNORED`'
+  + '会让"跑着的时候看第几步"静默消失：`frameIssue` 一声不响，界面上只是那一小段不出现')
 
 // ── ③ 表与 `ChatView` 的实现接线 ────────────────────────────────────────────
 const vue = fs.readFileSync(path.join(ROOT, 'src/views/ChatView.vue'), 'utf8')
@@ -189,7 +226,8 @@ assert(!/evt\.stage\s*===/.test(script),
 // ── ④ 行为：真的问 frameIssue ──────────────────────────────────────────────
 const okFrame = s => ({ stage: s, v: CONTRACT_VERSION })
 assert(STAGES.length > 0 && STAGES.every(s => frameIssue(okFrame(s)) === null),
-  '正确版本下，词表里**每一个** stage 都答「没问题」（含登记不消费的那两个 —— 静默是设计，不是漏报）')
+  '正确版本下，词表里**每一个** stage 都答「没问题」（含轮级那两帧 —— 它们自批 ⑦ 起'
+  + '有人处理了，正确版本下照样安静）')
 const unknown = frameIssue({ stage: 'brand_new', v: CONTRACT_VERSION })
 assert(typeof unknown === 'string' && unknown.indexOf('不认识') >= 0,
   '不认识的 stage 会给出一句话（而不是 null）—— 这正是本批要消灭的"静默忽略"')
@@ -200,15 +238,23 @@ assert(typeof badV === 'string' && badV.indexOf('版本') >= 0,
   '认识的 stage 但契约版本更新 ⇒ 报出来（"解得出来但与服务端不同"是最难查的那类错）')
 const noV = frameIssue({ stage: 'done' })
 assert(typeof noV === 'string', '认识的 stage 但**没有**版本字段（旧服务端）⇒ 也报出来，而不是当默认值')
-assert(frameIssue(okFrame('round_start')) === null && frameIssue({ stage: 'round_start', v: 99 }) === null,
-  '登记不消费的帧**即使版本对不上也不报**（我们不消费它 ⇒ 版本不匹配毫无意义；'
-  + '流水线里它每轮都来，报了只会把控制台刷满）')
-assert(IgnoredIsSilent(frameIssue, IGNORED) ,
-  '（同上，覆盖 IGNORED 里的**每一个** stage，不是只测 round_start）')
-
-function IgnoredIsSilent(fi, ign) {
-  return Object.keys(ign).every(s => fi({ stage: s, v: 999 }) === null)
-}
+/* 🔴 这一段**换过判据**（批 ⑦），不是被删掉：原文是
+   「登记不消费的帧即使版本对不上也不报」（正例 `round_start` + 遍历 `IGNORED`）。
+   `round_start` 搬进 `HANDLED` 之后，它**必须**按普通帧处理 ⇒ 版本对不上时**要报**
+   （旧断言会当场变红），而 `IGNORED` 空掉让那条遍历恒真（**假绿**）。
+   ⇒ 现在判的是这两件事的**反面**：轮级两帧与其余 stage **同一条口径**（不再豁免），
+   并且把"豁免"本身保留成一个**有条件的**判据 —— 哪天真有人登记一帧，它照样被检查。 */
+assert(frameIssue(okFrame('round_start')) === null
+  && frameIssue(okFrame('round_end')) === null,
+  '轮级两帧在**正确版本**下不报警（它们是正常帧了，不是"登记不消费"那一类）')
+assert(typeof frameIssue({ stage: 'round_start', v: 99 }) === 'string',
+  '轮级两帧**版本对不上时要报**（与其余 stage 同一条口径）—— 旧口径把它们豁免掉了，'
+  + '那是"不消费 ⇒ 版本毫无意义"的推论；现在它们被消费了，这个豁免也就没有了')
+assert(Object.keys(IGNORED).every(s => frameIssue({ stage: s, v: 999 }) === null),
+  '（将来若真有"有意不消费"的帧，它**即使版本对不上也不报** —— 我们不消费它，'
+  + '版本不匹配毫无意义；流水线里它每轮都来，报了只会把控制台刷满）'
+  + '（今天 ' + Object.keys(IGNORED).length + ' 个登记项 ⇒ 本条恒真，这是**有意**的：'
+  + '机制留着，等下一个不消费的 stage 来用它）')
 
 // 「只报一次」：同一条提示重复来（服务端每轮都发同一帧）时不该逐帧刷屏。
 let calls = 0
@@ -240,6 +286,25 @@ assert(script.indexOf('attempts: p.attempts,') >= 0,
 assert(vue.indexOf('v-if="p.attempts > 1"') >= 0,
   '进度卡的判据是 `v-if="p.attempts > 1"`（⛔ 不是"有值就显示"）。'
   + '实际：' + (vue.indexOf('v-if="p.attempts"') >= 0 ? '找到了 `v-if="p.attempts"`' : '没有找到'))
+
+/* ── ⑦ 🆕 批 ⑦：轮级**流程步号**（`step` / `steps`）被真接了没有 ─────────────
+   三处**必须同时**成立，缺一处这一段就是静默失效：① 帧有人认（上面已判）；
+   ② 两个处理体**都在**（只接一个 ⇒ 收尾那一帧丢，而它和开头那一帧带的是同一对数）；
+   ③ 缺键**不许兜 0**（`step` 是 0 基、`0` 是**合法的第一步** ⇒ 兜 0 会把"没挂流程"
+   显示成「第 1 步 / 共 M 步」，而那是**编造**）。
+   ⚠️ 判的是**逐字的调用形态**而不是"文件里出现过 `noteRoundStep`"：后者在
+   `round_end` 被改成空壳、而 `round_start` 还在时照样绿（假绿陷阱 25：判据取到了邻居）。 */
+assert(/round_start\(evt, m\)\s*\{\s*noteRoundStep\(evt, m\)\s*\}/.test(script),
+  '`round_start` 处理体**逐字**调 `noteRoundStep`（不是"文件里见过这个名字"）')
+assert(/round_end\(evt, m\)\s*\{\s*noteRoundStep\(evt, m\)\s*\}/.test(script),
+  '`round_end` 处理体**逐字**调 `noteRoundStep`（两帧带的是同一对数，⛔ 别只接开头那一帧）')
+assert(script.indexOf("if (typeof evt.step !== 'number' || typeof evt.steps !== 'number') return") >= 0,
+  '`noteRoundStep` 里**缺键就整个不记** —— 不许把"没挂流程"兜成 0：`step` 是 **0 基**，'
+  + '`0` 是**合法的第一步**，兜了它就会显示成「第 1 步 / 共 M 步」')
+assert(script.indexOf('m.roundSteps[evt.iter] = { step: evt.step, steps: evt.steps }') >= 0,
+  '记的是**原值**（⛔ 不 `+1`、⛔ 不 `|| 0`）：0 基存、界面 `+1` 显示是**两处**的事，'
+  + '在这一层加减会让"存了什么"与"显示什么"再也对不上')
+
 
 // ── ⑥ 产物 ─────────────────────────────────────────────────────────────────
 const distJs = path.join(DIST, 'js')

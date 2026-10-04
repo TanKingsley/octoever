@@ -172,6 +172,19 @@
                    不是"默认替你藏起来"）。 -->
               <summary>
                 <span class="tp-round-n">{{ g.iter === null ? '轮次未知' : ('第 ' + (g.iter + 1) + ' 轮') }}</span>
+                <!-- 🆕 批 ⑦：这一轮挂在流程的哪一步（**流程**步，⛔ 不是轮次）。
+                     🔴 位置紧挨轮号是**有意**的：两者都是"这是哪一段"，分开摆会让人
+                     以为其中一个是另一处的合计。⛔ 不新增一行 —— 收起时那一行看不见。
+                     🔴 判 `!== null` 不是判真值：`step` 是 **0 基**，`0` 是**合法的
+                     第一步**（下面 `+ 1` 才是给人看的 1 基）。⛔ `v-if="g.step"` 会让
+                     第 1 步整个消失，而其余步一个不少。
+                     ⚠️ 没挂流程的轮 `g.step` 是 `null` ⇒ 这一段**整个不渲染**
+                     （绝大多数任务没有流程，别让所有人天天看一个空位）。
+                     措辞与注入给模型的那句**逐字同源**（`skills/staged.py`）——
+                     复盘时人工对得上。 -->
+                <span v-if="g.step !== null" class="tp-round-s">
+                  {{ '第 ' + (g.step + 1) + ' 步 / 共 ' + g.steps + ' 步' }}
+                </span>
                 <span class="tp-round-c">{{ g.items.length }} 次调用</span>
                 <span class="tp-status" :class="g.fails ? 'warn' : 'ok'">
                   {{ g.fails ? ('失败 ' + g.fails) : '成功' }}
@@ -355,7 +368,10 @@ function build(m, mi) {
     // `usage` = 🆕 这一轮**模型**的耗时/用量/金额（下面按 `iter` 从 `meta.rounds` 并进来）。
     // 先给 `null`，模板才能一律写 `v-if="g.usage"`（⛔ 不给 `{}` 空壳：那会让模板
     // 渲染出一排 `—`，看起来像"测了但没有"，而真相是"这一轮根本没这些数"）。
-    if (!g) { g = { key, iter: r.iter, items: [], fails: 0, idx: groups.length, text: '', usage: null }; groups.push(g) }
+    // `step` / `steps` = 🆕 批 ⑦ 这一轮挂在流程的哪一步（0 基存、1 基显示）；
+    // 先给 `null`，模板才能一律写 `v-if="g.step !== null"`（⛔ 不给 `0` ——
+    // `0` 是**合法的第一步**，给了它就等于说"这一轮在第 1 步"，而真相是"没挂流程"）。
+    if (!g) { g = { key, iter: r.iter, items: [], fails: 0, idx: groups.length, text: '', usage: null, step: null, steps: null }; groups.push(g) }
     g.items.push(r)
     // 失败数**数在分组上**（折叠面板收起时，summary 上那个"失败 N"是**唯一**
     // 还看得见的信号）。⛔ 别在模板里现算 `g.items.filter(...)` ——
@@ -376,6 +392,20 @@ function build(m, mi) {
      **部分答案**显示在中栏了 ⇒ 这里丢掉不损失信息，反倒是凭空造一个
      「第 N 轮 · 0 次调用 · 成功」的分组在说一句没发生过的话。
      ⚠️ `m.meta` 判空是必须的：`done` 之前它是 `null`（进行中的轮次只有 `procs`）。 */
+  /* 🆕 批 ⑦：**临时**那一份步号（`ChatView` 从实时流的轮级帧里抄下来的）。
+     🔴 **顺序是判据**：先并它、再并下面的 `meta.rounds` —— 后者是**服务端的权威值**
+     （`done` 帧 / 刷新后的 REST 是同一份），同键覆盖前者。反过来的话，跑着的时候
+     看见的是权威值、`done` 一到反而被临时值顶掉，而那不会有任何红灯。
+     ⚠️ 两份说的是同一件事（同一个服务端、同一次运行）⇒ 不需要"谁更可信"的裁决，
+     只需要一个确定的先后。⛔ 别把这条读成"两份并存"：`restore()` 那一份的
+     `roundSteps` 恒为 `{}`（见 `ChatView.restore` 里那段），回放只认 `meta.rounds`。 */
+  for (const k of Object.keys(m.roundSteps || {})) {
+    const e = m.roundSteps[k]
+    if (!e || typeof e.step !== 'number' || typeof e.steps !== 'number') continue
+    const g = groups.find(x => x.key === String(k))
+    if (g) { g.step = e.step; g.steps = e.steps }
+  }
+
   for (const e of ((m.meta && m.meta.rounds) || [])) {
     if (!e || typeof e !== 'object' || typeof e.iter !== 'number') continue
     const g = groups.find(x => x.key === String(e.iter))
@@ -395,6 +425,15 @@ function build(m, mi) {
       // `cost: 0` 是**真的免费** ⇒ 留 `0`。⛔ 别写 `e.cost || null`（会把 0 吞成 null）。
       cost: (typeof e.cost === 'number') ? e.cost : null,
       cur: (typeof e.cur === 'string') ? e.cur : '',
+    }
+    /* 🆕 批 ⑦：这一轮挂在流程的哪一步。🔴 上面那两句**只在真是数字时覆盖**，
+     ⛔ 不做「缺键就清成 null」：`meta.rounds` 与临时那一份来自同一次运行，
+     同键必同值；写成"以这里的缺席为准"会在旧服务端（不发这对键）上，
+     把实时已经正确显示出来的步号在 `done` 一到就抹掉 —— 那是**倒退**。
+     ⚠️ 一个数字都不判真值：`step` 可以是 `0`（合法的第一步）。 */
+    if (typeof e.step === 'number' && typeof e.steps === 'number') {
+      g.step = e.step
+      g.steps = e.steps
     }
   }
 

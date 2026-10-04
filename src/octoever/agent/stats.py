@@ -51,6 +51,7 @@ import logging
 from datetime import datetime, timedelta
 
 from ..config import settings
+from . import control
 
 logger = logging.getLogger(__name__)
 
@@ -69,10 +70,25 @@ _REASON_BUCKETS: tuple[tuple[str, str], ...] = (
     # ⚠️ 它**天生被低估**：报障之前那些历史行同样没有这一列（与 `cross_check` 里
     # 「存量行多 ⇒ 桶偏小」是同一件必须说出来的事）。
     ("等待的采集没有结果", "await_unknown"),
+    # 🆕 批 11：📌 **非失败**结局 —— 平台政策判定这次调用不该继续，任务被终止。
+    # 🔴 它**必须有自己的桶**，⛔ 不能落 `other`：`other` 的语义是「我们没给它分类」，
+    # 而这条是**有意的、可解释的**终止 —— 混进去就等于让「政策拦了几次」永远查不到
+    # （而这正是本批**唯一**要回答的运营问题）。
+    # ⚠️ 文案是 `control.POLICY_ABORT_NOTE`（一个常量两个消费者）⇒ 这里的前缀必须
+    # **逐字**是它。`tests/test_agent_stats.py::test_policy_abort_note_is_bucketed`
+    # 按**值**钉这一条（扫字面量那条判据看不见引用形式，理由见 `loop.py` 那处注释）。
+    (control.POLICY_ABORT_NOTE, "policy_abort"),
 )
 
-#: 兜底桶名 —— **非空必报**：它非零只说明一件事：`loop.py` 多了一个/改了文案的
-#: 失败分支，而本表没跟上。看 `unfinished_reasons` 的原文就知道是哪一个。
+#: 兜底桶名 —— **非空必看**。它非零有**两个来源**，靠 `unfinished_reasons` 的原文分得开：
+#:   ① `loop.py` 多了一个/改了文案的**失败**分支，而 `_REASON_BUCKETS` 没跟上 —— 这是故障；
+#:   ② **非失败结局**：用户主动终止/暂停、HITL 待批、等采集、上下文超限降级交出部分答案 ——
+#:      这些本来就该落这里，**不是**故障（它们不是"失败"，只是"没给出正常结论"）。
+#: 🔴 第 ② 类由 `tests/test_agent_stats.py::NON_FAILURE_UNFINISHED` **逐条显式声明**，
+#: 并由 `test_every_unfinished_literal_is_bucketed_or_declared` 守**完整性**：
+#: 新加一条 `unfinished` 文案而两处都不登记 ⇒ 当场红。
+#: ⚠️ 本条此前写的是「它非零**只**说明一件事」—— **那是错的**（2026-10-04 核出：
+#: 上面第 ② 类同样落这里）⇒ 别再把 `other` 读成纯故障信号。
 OTHER_BUCKET = "other"
 
 #: 一次统计最多读多少行。纯防御：`trace`/`unfinished` 是 JSON/文本列，跨 SQLite/MySQL

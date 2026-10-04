@@ -23,6 +23,13 @@
 `is_internal_host` 在本仓**修过绕过漏洞**（判据从正则改成 `socket.inet_aton`）。
 本文件里那组「非标准 IPv4」用例就是那次修复的回归钉 —— 它们同时也钉住
 **我们没有在 `mcp_ext` 里另写一份判定**（另写一份的话，这组必然漏掉几个写法）。
+
+## 🆕 批 11 起还管第三个面：**连接前**那次复检的**可见性**（文件末尾 §面 1·连接前）
+
+上面那张表里"面 1 的闸门在**连接前**"这一格，原来只被当**纯函数**测过
+（`test_mcp_ext_stdio.py` 那两条：返回理由 / 返回 `None`）—— **没有一条**看着
+"它到得了模型"。那三条在文件末尾，判据与两条变异见 §7.1。
+⚠️ 它们的由来是一句**被实测推翻**的设计稿断言，缘由写在那一节的抬头里。
 """
 
 from __future__ import annotations
@@ -233,12 +240,23 @@ def test_pre_check_respects_whitelist():
 # ═══════════════════════════════════════════════════════════
 
 def _run(spec: ToolSpec, args: dict):
-    """跑一次 `_run_one_tool`（同步包装，避免 pytest-asyncio 依赖）。"""
+    """跑一次 `_run_one_tool`（同步包装，避免 pytest-asyncio 依赖）。
+
+    ⚠️ 只回**前三个** `(out, ok, elapsed_ms)`：`_run_one_tool` 还有第 4 个
+    `attempts`（批 10 加重试时新加的），本文件的判据一条都不看它。
+
+    🔴 **本包装曾经漏跟一次，代价值得记**：批 10 把返回值从 3 元组改成 4 元组时
+    这里没跟 ⇒ 下面三个调用点在**收集执行期**就 `ValueError: too many values to unpack`
+    ⇒ **本文件整个不执行**，而默认不跑全量 pytest ⇒ 直到批 11 动同一个面才发现。
+    所以这里**显式解 4 个再回 3 个**（⛔ 不用 `[:3]` 切片）：切片会让"将来再加一个
+    返回值"变成静默取前三个，而显式解包下一次改 arity 时**当场红**。
+    """
     from octoever.agent.registry import ToolCtx
 
     ctx = ToolCtx(tenant_id="t_ssrf", username="alice")
-    return asyncio.run(_run_one_tool(
+    out, ok, elapsed_ms, _attempts = asyncio.run(_run_one_tool(
         {"name": spec.name, "args": args}, [spec], ctx, 1, 1, lambda _e: None))
+    return out, ok, elapsed_ms
 
 
 def test_pre_check_denies_before_any_remote_call():
@@ -319,3 +337,135 @@ def test_pre_check_returns_none_by_default():
         name="x", description="d", input_schema={}, readonly=True,
         handler=lambda a, c: None,
     ).pre_check is None
+
+
+# ═══════════════════════════════════════════════════════════
+# 🆕 批 11（§10 ⑤）：面 1 的**连接前**那一次复检 —— 拒绝必须到得了模型
+# ═══════════════════════════════════════════════════════════
+#
+# ## 🔴 这批的起因是一句**被实测推翻**的话，记在这里免得被再抄一遍
+#
+# 设计稿 §1.2 写着：面 1 的拒绝「**不产生 `tool_result`** ⇒ **模型看不见**这次拦截」。
+# 照它做，就该"新开一条让模型看见的路"。**实测：那句话是错的。**
+#
+# `loader._make_handler` 里那句 `raise RuntimeError(f"外部服务地址被安全策略拒绝：{reason}")`
+# 会一路冒到 `loop._run_one_tool` 的 `except Exception`（`loop.py:1194`）⇒ 被兜成
+# `ok=False` 的**失败文案**，与超时/异常那两种结局走同一条路 ⇒ **它本来就产生 `tool_result`**，
+# 文案里还带着那句可操作的指引（"请由超级管理员把主机名加进内网地址白名单"）。
+#
+# ⇒ 面 C 真正缺的**不是行为，是证据**：全仓只有 `test_mcp_ext_stdio.py` 那两条把
+# `_url_gate` 当**纯函数**测（返回理由 / 返回 `None`），**没有任何一条**看着"它到得了模型"。
+# 所以本节的判据是**回归钉**，⛔ 不是新功能。
+#
+# ## 另一半（发现期）刻意不管
+#
+# `refresh()`（`loader.py:657`）里那次 `_url_gate` 拒绝了 ⇒ 该 server 缓存成 error 条目
+# ⇒ **零工具**。这是**装配**失败、不是拦截：模型侧对它 fail-quiet（目录里没有它，
+# 与"工具坏了"同一档），管理员侧 `probe`（`loader.py:1831-1833`）**显式**回
+# 「外部服务地址被安全策略拒绝：…」。⇒ 与「场景工具缺失对模型 fail-quiet / 对管理员
+# fail-loud」是同一条既定口径，**不在本批改**。
+
+def _gated_spec(monkeypatch, *, url="http://10.0.0.5/mcp", allowlist=()):
+    """造一个走**真** `_make_handler` 的 spec，并给"拨号"与"排队"各装一个记账器。
+
+    两个记账器都是**同步**触发的（`_transport` 那支故意写成同步函数）：`async with`
+    会先**同步调用**它 ⇒ 一旦走进那一行，`dialed` 当场非空 —— 而"协程体没被 await"
+    那种写法会让记账**静默不发生**，变异体反而看不出来。
+    """
+    from octoever.mcp_ext import loader
+
+    dialed: list[str] = []
+    queued: list[str] = []
+
+    def _no_transport(server, **_kw):
+        dialed.append(server["id"])
+        raise RuntimeError("闸门没拦住 —— 真的走到拨号那一行了")
+
+    async def _no_acquire(tenant_id, **_kw):
+        queued.append(tenant_id)
+
+    monkeypatch.setattr(loader, "_transport", _no_transport)
+    monkeypatch.setattr(loader.bulkhead, "acquire", _no_acquire)
+
+    server = {"id": "s1", "url": url}
+    spec = ToolSpec(
+        name="mcp__s1__remote_a", description="d", input_schema={"type": "object"},
+        readonly=True,
+        handler=loader._make_handler(server, "remote_a", list(allowlist), "t_ssrf"),
+        untrusted_output=True,
+    )
+    return spec, dialed, queued
+
+
+def test_conn_time_gate_reaches_the_model_as_a_tool_result(monkeypatch):
+    """🔴 连接前闸门拒绝 ⇒ **模型看得见**（`ok=False` + 拒绝理由进 `out`）。
+
+    这条钉的是"**拒绝不静默**"：一个 `return ""` 式的实现会让模型拿到一次**空结果**
+    ——它会以为自己查过了、只是没查到，于是拿这个"空白"当结论继续说下去。
+    （配置可能在写入之后被绕过 API 直接改库、DNS 也可能已经变了 ⇒ 这一支**可达**，
+     不是理论分支。）
+
+    变异（§10 ⑤ 的连接前面）：
+      · **C1** 把 `raise RuntimeError(...)` 换成 `return ""` ⇒ 本条的可见性断言红；
+      · **C2** 把 `reason = _url_gate(server, allowlist)` 换成 `reason = None`
+        ⇒ 闸门整个没接上 ⇒ 三条断言全红。
+    """
+    spec, _dialed, _queued = _gated_spec(monkeypatch)
+    out, ok, _ms = _run(spec, {})
+
+    assert ok is False, f"被安全闸门拒绝的调用被当成了成功：{out!r}"
+    assert "外部服务地址被安全策略拒绝" in out, (
+        f"拒绝理由没进模型看到的那段文本 ⇒ 模型会把它当成一次普通失败：{out!r}")
+    # 理由是**给管理员的可操作指引**，⛔ 不能只剩一句"被拒了"
+    assert "内网" in out and "白名单" in out, out
+
+
+def test_conn_time_gate_fires_before_dialing_and_before_the_bulkhead(monkeypatch):
+    """🔴 两件事都必须在**闸门之后**：拨号、以及占并发名额。
+
+    「先排队再判地址」的形态很隐蔽：功能上仍然拒绝，但**安全闸门开始吃配额**
+    —— 管理员会发现额度被一堆从未发生的调用耗尽（`loader.py:1453-1454` 那条注释
+    写死了这个口径，它的理由是配额是"调用量"口径）。⇒ 断言 `queued` 为空。
+    ⚠️ 同一件事在记录层还有一条：这一支**不进记账区**（不计熔断）。那条的装置在
+    `test_mcp_ext_bulkhead.py` 里，本文件不重复。
+    """
+    spec, dialed, queued = _gated_spec(monkeypatch)
+    _run(spec, {})
+
+    assert dialed == [], f"闸门放行了这次调用，真的去连了：{dialed}"
+    assert queued == [], f"闸门排在占名额**之后** ⇒ 安全拒绝在吃调用配额：{queued}"
+
+
+def test_conn_time_gate_still_lets_a_whitelisted_host_through(monkeypatch):
+    """成对的一半：**白名单里的主机照常放行**（否则"闸门生效"就成了"什么都拦"）。
+
+    这条不拨真的网：`_no_transport` 会在**拨号那一行**当场抛，所以它在测的是
+    「**越过了闸门**」（`dialed` 非空），⛔ 不是在测"白名单主机应该报错"。
+    （同一个地址，只把 `10.0.0.5` 加进白名单 ⇒ 行为从"拒"翻成"放行"，
+     两次差的**只有名单这一个变量**。）
+    """
+    spec, dialed, _queued = _gated_spec(monkeypatch, allowlist=["10.0.0.5"])
+    _run(spec, {})
+    assert dialed == ["s1"], "白名单里的主机被闸门拦下了（那片白名单等于没生效）"
+
+
+# ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
+MUTATIONS = [
+    # 🔴 C1 打**可见性**：拒绝照常发生（仍旧不拨号、不排队），只是**不说**了。
+    #    这是本节唯一有判别力的方向 —— `dialed`/`queued` 两条断言在这个变异下**仍然绿**，
+    #    因为"静默跳过"与"如实拒绝"在**副作用**上完全一样，区别只在那句话。
+    ("C1 连接前闸门的拒绝改成静默（`return \"\"`）",
+     "src/octoever/mcp_ext/loader.py",
+     '            raise RuntimeError(f"外部服务地址被安全策略拒绝：{reason}")',
+     '            return ""  # 变异：静默跳过',
+     ("tests/test_mcp_ext_ssrf.py"
+      "::test_conn_time_gate_reaches_the_model_as_a_tool_result")),
+    # 🔴 C2 打**接线**：闸门还在（函数没删），但调用点不再用它 ⇒ 会真的去拨号、去排队。
+    #    这条同时打红"不吃配额"那一条 —— C1 打不红它，两条互补。
+    ("C2 闸门没接上（调用点不再用 `_url_gate` 的结果）",
+     "src/octoever/mcp_ext/loader.py",
+     "        reason = _url_gate(server, allowlist)",
+     "        reason = None  # 变异：闸门没接上",
+     ("tests/test_mcp_ext_ssrf.py"
+      "::test_conn_time_gate_fires_before_dialing_and_before_the_bulkhead")),
+]

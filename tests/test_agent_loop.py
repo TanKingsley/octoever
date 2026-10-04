@@ -291,6 +291,85 @@ async def test_轮级起止事件_成对且收在工具之前(env):
 
 
 # ═══════════════════════════════════════════════════════════
+#  1b′. 每轮的流程步号（批 ⑦）—— **差一位**那条
+# ═══════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_带流程时每轮的步号取自轮开始那一刻(env, monkeypatch):
+    """🔴 批 ⑦ 的**行为判据**：第 0 轮是**第 0 步**，第 1 轮是**第 1 步**。
+
+    `_drive_flow`（轮末的驱动点）是 `flow["step"]` 的**全仓唯一写点**，而它在
+    **轮末**跑 —— 推进之后的值属于**下一轮**。⇒ 快照若取在驱动之后，第 0 轮就会
+    报成「第 1 步」。那个错**不报任何红灯**：步号永远是个合法值（这里就是 1、2
+    而不是 0、1），只有人对着流程定义数才看得出来 —— 所以必须有这条用例。
+
+    纯函数那一半在 `tests/test_agent_flow_step.py`（`_flow_step_at` 的三态 / 合并 /
+    两帧），**位置判据**也在那边（`inspect.getsource` 下 `state["cur"]` < 快照 < `_drive_flow`）。
+    这里补的是它测不到的东西：**真跑一遍循环**，证明那两个位置在运行中差了一格。
+
+    ⚠️ `_flow_mount` 被打桩成"就挂 `data_qa_steps`"，但 `_drive_flow` **照常真跑**
+    （⛔ 别把它也打桩）：本用例的全部判别力都来自"轮末真的推进了 `flow["step"]`"，
+    驱动点一旦不推进，两次都读 0，把快照挪到哪儿都测不出来。
+
+    变异：`state["flow_at"] = _flow_step_at(flow)` 那一行挪到 `_drive_flow(...)` 之后
+    ⇒ 本用例的 `[0, 1]` 变成 `[1, 2]` ⇒ 红。
+    """
+    from octoever.agent.skills import staged as F
+
+    e, events = env
+
+    async def _noop(_a, _c):
+        return "结果"
+
+    monkeypatch.setattr(L, "_flow_mount",
+                        lambda tid, names, iters: ("\n[流程]", F.FLOWS["data_qa_steps"]))
+    e.install(_ScriptedLLM([_call("schema_describe", {}), _say("答")]),
+              specs=[_spec("schema_describe", _noop)])
+
+    out = await L.run_agent("先查再答", _ctx(), on_event=events.append)
+
+    starts = [x for x in events if x["stage"] == "round_start"]
+    ends = [x for x in events if x["stage"] == "round_end"]
+    assert [x["iter"] for x in starts] == [0, 1], "前提没成立：这一跑没走满两轮"
+    # 🔴 判据：0、1 —— **不是** 1、2（那是"每轮都显示成下一步"）
+    assert [(x["step"], x["steps"]) for x in starts] == [(0, 3), (1, 3)], \
+        f"轮开始的步号错了（每轮差一位是最可能的错法）：{[x for x in starts]}"
+    assert [(x["step"], x["steps"]) for x in ends] == [(0, 3), (1, 3)], \
+        "收尾帧与开头帧必须是**同一个**快照（⛔ 不是各算一次）"
+
+    # 落库那一半：只有「要了工具的轮」有行，它的步号与实时帧一致
+    assert [r["iter"] for r in out["rounds"]] == [0]
+    assert (out["rounds"][0]["step"], out["rounds"][0]["steps"]) == (0, 3), \
+        f"落库的步号与实时帧对不上（刷新之后会看到另一格）：{out['rounds']}"
+
+
+@pytest.mark.asyncio
+async def test_没挂流程时轮级帧与落库都不带步号键(env):
+    """🔴 三态：没挂流程 ⇒ **缺键**，⛔ 不是 `step: 0`。
+
+    写 `0` 的形态在界面上完全看不出来 —— `0` 是**合法的第一步**，它会显示成
+    「第 1 步 / 共 N 步」。判据在**下游**：多一个键，界面就多显示一句话。
+
+    ⚠️ 这里**不打桩** `_flow_mount`（本租户没启用流程）—— 顺带证明"空配置"这条
+    路径**逐字节**没变：帧的键集合与这条批 ⑦ 之前完全一致。
+    """
+    e, events = env
+
+    async def _noop(_a, _c):
+        return "结果"
+
+    e.install(_ScriptedLLM([_call("t1", {}), _say("答")]), specs=[_spec("t1", _noop)])
+
+    out = await L.run_agent("先查再答", _ctx(), on_event=events.append)
+
+    for x in events:
+        if x["stage"] in ("round_start", "round_end"):
+            assert "step" not in x and "steps" not in x, x
+    for row in out["rounds"]:
+        assert "step" not in row and "steps" not in row, row
+
+
+# ═══════════════════════════════════════════════════════════
 #  1c. 每轮用量落库（批 3）—— `rounds` 行的另一半
 # ═══════════════════════════════════════════════════════════
 

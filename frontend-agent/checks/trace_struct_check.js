@@ -73,6 +73,20 @@ const MUTATIONS = [
     '../src/octoever/static/css/agent.css',
     [['.trace-panel .tp-rt{', '.trace-panel .tp-rtt{']],
     '重试标记的样式'],
+  // 🆕 批 ⑦：这一轮挂在流程的哪一步。三条守三个不同的坏法。
+  ['U10 步号那段的 class 拼错（模板对了、样式对不上 ⇒ 静默降级成裸文本）',
+    'src/components/TracePanel.vue',
+    [['class="tp-round-s"', 'class="tp-round-ss"']],
+    'summary 里有 .tp-round-s'],
+  ['U11 🔴 步号判真值（`step` 是 **0 基** ⇒ 第 1 步整段消失，而其余步一个不少）',
+    'src/components/TracePanel.vue',
+    [['<span v-if="g.step !== null" class="tp-round-s">',
+      '<span v-if="g.step" class="tp-round-s">']],
+    '合法的第一步'],
+  ['U12 CSS 里步号段的选择器拼错（模板对了、样式对不上）',
+    '../src/octoever/static/css/agent.css',
+    [['.trace-panel .tp-round-s{font-weight:400', '.trace-panel .tp-round-ss{font-weight:400']],
+    '步号那段的样式'],
 ]
 
 // 可选 argv[2] / argv[3]：指向**副本**做变异验证用（默认读仓库里的那两个文件）
@@ -301,6 +315,30 @@ console.log('── TracePanel.vue ──')
         + '—— 判真值会把「真的花了 0」和「算不出钱」压成同一个`不显示`')
     }
   }
+
+  /* 🆕 批 ⑦ · 这一轮挂在**流程**的哪一步（`rounds[].step/steps`）。
+     🔴 `v-if` 必须判 **`!== null`**，⛔ 不能判真值：`step` 是 **0 基**，
+     而 `0` 是**合法的第一步** ⇒ `v-if="g.step"` 会让第 1 步整段消失、其余步一个不少，
+     读者只能理解成"这条流程是从第 2 步开始的"。⚠️ 与金额那一段是**同一条**纪律
+     （`0` 是合法值，`null` 才是"没有"），只是这里的 `0` 更隐蔽 —— 它是个**步号**。
+     ⚠️ 位置同样在 `summary` 里：收起时那一行是唯一还看得见的。 */
+  const sSpan = rsum ? find(rsum, 'tp-round-s') : null
+  assert(!!sSpan, '.tp-round > summary 里有 .tp-round-s（这一轮挂在流程的哪一步）'
+    + '—— 紧挨轮号，⛔ 不另起一行（收起时看不见）')
+  const sv = rsum ? findCondChild(rsum, 'tp-round-s') : null
+  assert(!!sv, '步号那一段有 `v-if`（没有条件 ⇒ **没挂流程**的轮也会渲染出一句'
+    + '「第 NaN 步 / 共 undefined 步」）')
+  assert(!!sv && /!==\s*null/.test(sv.cond),
+    '步号那段的 `v-if` 判的是 `!== null`（实际 ' + JSON.stringify(sv ? sv.cond : '') + '）'
+    + '—— 判真值会把「第 1 步」与「没挂流程」压成同一个`不显示`：`step` 是 **0 基**，'
+    + '`0` 是合法的第一步')
+  assert(/共/.test(JSON.stringify(sSpan ? sSpan.children : [])),
+    '步号那段的文案里有「共 … 步」（与注入给模型的那句同措辞，复盘时人工对得上；'
+    + '实际：' + JSON.stringify(sSpan ? sSpan.children : []) + '）')
+  /* 🔴 CSS 在**仓根**（不在 `frontend-agent/` 里）。判"模板对了、样式有没有跟上"：
+     少了它那一段是裸文本，而**没有任何别的检查看得见**。 */
+  assert(/\.trace-panel \.tp-round-s\{/.test(css),
+    'CSS 里有 `.trace-panel .tp-round-s{…}`（步号那段的样式；没有则它是裸文本）')
 
   // 嵌套：.tp-round 得在外层那个 details 的**内容区**里，不能落进它的 summary
   const nestedOk = (() => {

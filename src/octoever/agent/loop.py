@@ -83,7 +83,7 @@ from ..utils.error_i18n import is_context_length_error
 
 # ⚠️ 用**模块**取 `now()` 而不是 `from .task_store import now`：那个名字太通用，
 # 在 `run_agent` 里出现一次就会被误读成某个局部变量。
-from . import control, task_store
+from . import control, policy, task_store
 from .events import (
     STAGE_LLM_DELTA,
     STAGE_ROUND_END,
@@ -93,7 +93,7 @@ from .events import (
     STAGE_TOOL_RESULT,
 )
 from .registry import ToolCtx, ToolSpec
-from .skills.prompt import mount_block, mounted_marks
+from .skills.prompt import forced_args_of, mount_block, mounted_marks, resolve_forced_args
 
 # 🆕 批 8：流程（`docs/agent-flows-design.md`）。🔴 **只 import 纯函数** ——
 # ⛔ 循环不认识任何具体流程，这是"加一条流程不改 `loop.py`"的字面兑现。
@@ -465,7 +465,8 @@ def _flush_delta(state: dict, emit: Callable[[dict], None], step: int) -> None:
 
 
 def _emit_round_start(emit: Callable[[dict], None], iter_idx: int, iters: int,
-                      omitted: int = 0) -> None:
+                      omitted: int = 0,
+                      flow_at: tuple[int, int] | None = None) -> None:
     """一轮模型调用**开始**（🆕 阶段 2 批 2：轮级事件与计时）。
 
     🔴 `iter_idx` 是 **0 基**，与落库的 `row["iter"]` 和 `_note_round(rounds, i, ...)`
@@ -486,13 +487,23 @@ def _emit_round_start(emit: Callable[[dict], None], iter_idx: int, iters: int,
     之前**（闸门贴在 `_stream_round` 前面），与某一个工具的返回没有一一对应关系；
     而 `round_start` 恰好是"这一轮是在什么上下文中发出的"那句话的位置。落点是落地时
     订正的，理由写在这里与设计稿 §8。
+
+    🆕 批 ⑦：`flow_at` = `(步号, 总步数)`，**轮开始那一刻**的流程位置
+    （见 `_flow_step_at`：⛔ 不是轮末推进后的值）。没挂流程 / 读不出 ⇒ `None`
+    ⇒ **一个键都不发**（⛔ 不发 `step: 0`，那会让前端显示成"第 1 步"，设计稿 §4.2）。
+    ⚠️ 与 `omitted` 的"总是发"**方向相反**，别照抄：`omitted` 的三态是
+    "确定没省略 / 未知"，而这里"未知"与"没挂流程"在下游**行为相同**（都不显示）。
     """
-    emit({"stage": STAGE_ROUND_START, "iter": iter_idx, "iters": iters,
-          "omitted": int(omitted)})
+    frame: dict = {"stage": STAGE_ROUND_START, "iter": iter_idx, "iters": iters,
+                   "omitted": int(omitted)}
+    if flow_at is not None:
+        frame["step"], frame["steps"] = int(flow_at[0]), int(flow_at[1])
+    emit(frame)
 
 
 def _emit_round_end(emit: Callable[[dict], None], iter_idx: int, iters: int,
-                    t0: float, ok: bool) -> None:
+                    t0: float, ok: bool,
+                    flow_at: tuple[int, int] | None = None) -> None:
     """一轮模型调用**结束**，带这一轮的**模型耗时**（🆕 阶段 2 批 2）。
 
     🔴 计时**只包模型调用**（`_stream_round` + 尾部 delta 冲刷），⛔ **不含**工具执行：
@@ -503,9 +514,17 @@ def _emit_round_end(emit: Callable[[dict], None], iter_idx: int, iters: int,
     这不是巧合 —— 模型调用不可中途取消，所以「在模型调用期间点暂停」只能等它返回
     之后在 K3′ 生效（见那处注释）。⇒ 暂停 / 超时 / 异常都不会留下「有开始没结束」的轮。
     ⛔ 别把本函数挪到工具循环之后：那会把它推进 K 点的射程里，暂停时少发一条。
+
+    🆕 批 ⑦：`flow_at` 同 `_emit_round_start`（同一轮、同一个快照值）——
+    两帧都带是**有意的**：它们是"这一轮的起"与"这一轮的止"，只给其中一帧
+    会让"只想在轮结束时读一次"的消费者（终端、离线解析 `round_end` 的脚本）
+    拿不到步号，而那不是它该去猜的东西。⛔ 别为了"去重"删掉一处。
     """
-    emit({"stage": STAGE_ROUND_END, "iter": iter_idx, "iters": iters,
-          "elapsed_ms": int((time.perf_counter() - t0) * 1000), "ok": ok})
+    frame: dict = {"stage": STAGE_ROUND_END, "iter": iter_idx, "iters": iters,
+                   "elapsed_ms": int((time.perf_counter() - t0) * 1000), "ok": ok}
+    if flow_at is not None:
+        frame["step"], frame["steps"] = int(flow_at[0]), int(flow_at[1])
+    emit(frame)
 
 
 async def _stream_round(llm, messages: list, on_delta) -> AIMessage:
@@ -829,13 +848,20 @@ def _tool_catalog(specs: list[ToolSpec]) -> str:
     return "\n".join(lines)
 
 
-def _scenario_mount(tenant_id: str, tool_names: list[str]) -> tuple[str, list[str] | None, dict[str, str] | None]:
-    """拼「本空间启用的方案」那一段 + 交出**本次真正挂上了哪几条**及其版本。
+def _scenario_mount(tenant_id: str, tool_names: list[str]
+                    ) -> tuple[str, list[str] | None, dict[str, str] | None, dict[str, dict] | None]:
+    """拼「本空间启用的方案」那一段 + 交出**本次真正挂上了哪几条**及其版本 + 要压的参数。
 
-    返回值是 `(要追加进 system 的文本, 挂上的 id 列表 | None, {id: 版本} | None)`。
-    三件事**必须同源**：文本由 `mount_block` 生成、id 与版本由 `mounted_marks` 取出，
-    而它们**共用同一个 `_resolve`** ⇒ "段落里写了 A 却没记 A"、
-    "段落里写了 A 的 v2 却记成 v3" 这类分歧在结构上不可能发生。
+    返回值是 `(要追加进 system 的文本, 挂上的 id 列表 | None, {id: 版本} | None,
+    强制参数 | None)`。
+    四件事**必须同源**：文本由 `mount_block` 生成、id 与版本由 `mounted_marks` 取出、
+    🆕 强制参数由 `resolve_forced_args` 取出，而它们**共用同一个 `_resolve`**
+    ⇒ "段落里写了 A 却没记 A"、"段落里写了 A 的 v2 却记成 v3"、
+    🆕「段落里没有 B、却按 B 的声明给工具压了值」这类分歧在结构上不可能发生。
+
+    🆕 第四样（批 17）**必须是同一次读出来的**：另起一次读配置的话，两次之间配置被改掉
+    就会让"模型看到的规矩"与"实际压上去的值"来自**不同的方案集合** ——
+    表现是模型被 A 的指令驱动、工具却被 B 的默认值绑着，而两边都没有红灯。
 
     🔴 **版本与 id 同一次取出**（`mounted_marks` 一个函数给两样），⛔ 不是在这里
     另查一次"当前生效版本" —— 两次读之间配置被改掉，版本就会与刚写下的文本对不上。
@@ -887,16 +913,80 @@ def _scenario_mount(tenant_id: str, tool_names: list[str]) -> tuple[str, list[st
         # "记下来的那几条"**对不上**，而那是归因列最不能有的错。
         # 🆕 `mounted_marks` 一次给出 id 与版本两样（同一次 `_resolve`）⇒ 两列不可能错位。
         marks = mounted_marks(block, tool_names, mods)
+        # 🆕 批 17：强制参数与上面三样**同一次读**（`block` / `mods` 是同一份对象）。
+        forced, _clash = resolve_forced_args(block, tool_names, mods)
+        # ⚠️ 冲突（两条方案抢同一个工具的参数）在那边已经记了 warning、也已经把
+        # 抢的那个工具从 `forced` 里摘掉；管理员那一面在 `catalog()` 的 `arg_conflicts`。
         return (mount_block(block, tool_names, mods),
                 [i for i, _v in marks],
-                {i: v for i, v in marks})
+                {i: v for i, v in marks},
+                forced)
     except Exception:
         # 🔴 这一档回 `None` 而**不是** `[]`（第一个返回值照旧是空串，
         # 「读不到 ⇒ 不注入」这条 fail-open 方向没变）：注入的结果是空的，
         # 但我们**并不知道**这个空间配没配方案 —— 那正是"未知"。
         # 🆕 第三个返回值同一次回 `None`（两个列的三态**一起**成立，⛔ 不各判各的）。
         logger.warning("拼「方案」段落失败，按一条都没启用处理", exc_info=True)
-        return "", None, None
+        # 🆕 第四个返回值同一次回 `None`：**读不到配置 ⇒ 一个值都不压**
+        # （⛔ 不是"回空 dict 表示知道且没有" —— 两者在并值侧的效果一样，
+        #  但在"这次到底读没读到配置"这件事上是两态，同上面那条三态纪律）。
+        return "", None, None, None
+
+
+def _forced_args_on_resume(raw_ids) -> dict[str, dict]:
+    """🆕 批 17：**恢复路径专用** —— 由快照里那批**已挂载的 id** 算出强制参数。
+
+    🔴 **两边各自取一面的"当前"，别弄反**（设计稿 §4.2 的一条边角，这里拍板）：
+    - **值**取 `SCENARIOS` 里平台**当前**的声明（发版即生效），⛔ **不是**快照里
+      "当时压了什么" —— 那正是设计稿明令禁的"从快照读旧值"；
+    - **id 集**取**快照**，⛔ 不是重新读配置。
+
+    🔴 第二条是本仓既有的、有明文的不变式，⛔ 别按"按当前配置强制"那句话的字面
+    把它改成重读配置：`_scenario_mount` 的 docstring 写着"改开关注定**不影响在途任务**"
+    （恢复出来的那一轮 system 整份来自快照），而
+    `tests/test_agent_scenario_attribution.py::test_恢复时用的是旧值而不是当前配置`
+    同时钉着"恢复路径**一次都不许**去碰配置"。
+    违反它的表现是**两套规矩同时生效**：模型被 A 的指令驱动、工具却被 B 的默认值绑着
+    —— 而两边都不会报错。先例：`_flow_spec_on_resume` 就是"按 id 现查平台常量、
+    ⛔ 不重读配置"的同一个形状。
+
+    ⚠️ 快照里那份是 `None`（未知）⇒ 回 `{}` ⇒ **一个值都不压**。这是 fail-quiet 的
+    正解：我们**不知道**当时挂了什么，猜一套出来比不压更糟（同 `AgentTurn.scenario_ids`
+    那条三态纪律：⛔ 别把"不知道"当成"没有"）。
+
+    ⚠️ 未知 id（平台删过那条方案）由 `forced_args_of` 的白名单滤掉，不抛。
+    """
+    if not isinstance(raw_ids, (list, tuple)):
+        return {}
+    ids = [v.strip() for v in raw_ids
+           if isinstance(v, str) and not isinstance(v, bool)]
+    # 🔴 必须**现调**、不能缓存：`SCENARIOS` 是代码常量，但测试会替它打桩，
+    # 而缓存住的那一份会让"改了声明却还按旧值压"变成静默的。
+    return forced_args_of(ids)
+
+
+def _apply_forced(args: dict, forced: dict | None) -> tuple[dict, frozenset]:
+    """🆕 批 17：把方案声明的参数**盖**到模型给的 args 上。回 `(args, 被压的键)`。
+
+    🔴 **语义是强制覆盖，⛔ 不是"缺了才补"**：模型给了别的值就压回去。
+    「只在缺失时补」在**模型自己瞎填一个值时恰好失效** —— 而"不许模型按自己的偏好改"
+    正是这条方案存在的理由（设计稿 §9 ①(b)）。
+
+    🔴 **`forced` 为空时原样回传同一个对象**（⛔ 不 `dict(args)` 拷一份）：
+    没有方案的空间走这条路的次数是 100%，而"args 逐字节不变"是 V1 的判据
+    —— 拷一份虽然值相等，但会让"有没有被碰过"这件事在下游不可判。
+
+    ⚠️ **不做深合并**：只按顶层键覆盖。嵌套值的合并语义没有需求，
+    而"看起来更聪明"的深合并会让"这个键到底是谁写的"变得说不清。
+    """
+    if not forced:
+        return args, frozenset()
+    out = dict(args)
+    out.update(forced)
+    # ⚠️ 只把**真的出现**的键算作"被压的"：`forced` 里的键确实都写进去了，
+    # 但"模型原本就给了同一个值"也走这一支 —— 那时它同样**不是模型填的**，
+    # 复盘时仍要能看出来（设计稿 §5-3 的判据是"谁写的"，⛔ 不是"值变没变"）。
+    return out, frozenset(forced)
 
 
 def _flow_mount(tenant_id: str, tool_names: list[str], max_iters: int | None):
@@ -1072,16 +1162,74 @@ def _drive_flow(flow: dict, messages: list, steps: list[dict],
     flow["step"] = new
 
 
+def _flow_step_at(flow: dict) -> tuple[int, int] | None:
+    """🆕 批 ⑦：**这一轮开始时**的流程步号（0 基）与总步数 M；读不出就是 `None`。
+
+    🔴 **必须在轮开始时取**（`docs/agent-trace-step-display-design.md` §4.1）。
+    上面那个 `flow["step"] = new` 是**全仓唯一写点**，而它在**轮末**被 `_drive_flow`
+    推进 —— 推进之后是**下一轮**才用新步号。⇒ 若在轮末取值，**每一轮都会显示成
+    "下一步"**（差一位）。那个错**不会报任何红灯**：步号看着永远是个合法值，
+    只是整条时间轴平移了一格，只有人对着流程定义数才看得出来。
+
+    🔴 **三态，⛔ 不把"没流程"写成 `0`**（设计稿 §4.2）：`0` 是**合法的第一步**
+    （`flow["step"]` 是 0 基）⇒ 写成 0 会让"没挂流程"显示成「第 1 步 / 共 M 步」。
+    ⇒ 返回 `None` 的三种情形一律**缺键**、界面**什么都不显示**：
+    ① 没挂流程 / 读配置炸了（`spec is None` —— 与 `flow` 那句"两态行为相同"的注释一致）
+    ② 恢复路径上快照里没有这个键 ③ 步号不是整数（老快照 / 手工改过的行）。
+    同款纪律的既有先例：`agent_turns.scenario_ids` 的三态。
+
+    ⚠️ **M 与步号同一时刻取**（§4.3）：`spec` 刻意**不进快照**（见 `_snapshot_payload`），
+    若改成让前端拿 `flow_id` 现查，流程改版后**历史行会显示成"新的 M"** ——
+    那会造出第二个真值源。⇒ 写入时就把 M 一并落进那一行。
+    """
+    spec = flow.get("spec")
+    if spec is None:
+        return None
+    step = flow.get("step")
+    # ⚠️ `bool` 是 `int` 的子类：`True` 会被 `isinstance(step, int)` 放过去，
+    # 而它显然不是一个步号。同 `_prepare_resume` 读快照那处的判法。
+    if not isinstance(step, int) or isinstance(step, bool):
+        return None
+    steps = getattr(spec, "steps", None)
+    if not steps:
+        return None
+    return int(step), len(steps)
+
+
+def _merge_flow_at(row: dict, flow_at: tuple[int, int] | None) -> None:
+    """把 `_flow_step_at` 的结果**按键并进** `rounds` 的一行（两处写路共用）。
+
+    🔴 单独抽出来是为了让 `_note_round` 与 `_note_round_usage` **不可能漂**：
+    它们由不同事件触发（模型一返回 / 本轮工具跑完），而界面上那两行是同一个格子。
+    两份各写一遍的形态是"口径一致"这件事**只靠人记得**。
+    ⚠️ `flow_at is None` ⇒ **一个键都不写**（⛔ 不是写 `0`，见上面的三态）。
+    """
+    if flow_at is not None:
+        row["step"], row["steps"] = int(flow_at[0]), int(flow_at[1])
+
+
 async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
                         round_idx: int, slot: int,
                         emit: Callable[[dict], None],
                         task_id: str = "",
                         deny_approval: bool = False,
-                        bstate: _ToolBreaker | None = None) -> tuple[str, bool, int, int]:
+                        bstate: _ToolBreaker | None = None,
+                        *, store=None, row: dict | None = None,
+                        forced: dict | None = None) -> tuple[str, bool, int, int]:
     """跑一个工具调用，返回 `(给模型看的文本, 是否成功, 耗时ms)`。
 
-    🔴 **永不抛**。单工具超时/报错**不致命** —— 错误回喂给模型，其余工具照跑。
+    🔴 **永不抛业务异常**。单工具超时/报错**不致命** —— 错误回喂给模型，其余工具照跑。
     工具抛异常 = 整轮 agent 500，而「这个工具没查成」本身是个正常结果。
+    ⚠️ 唯一的例外是 `control._Paused`（🆕 批 11 的政策终止）：它不是业务异常，
+    而是**本仓既有的控制流信号**，`run_agent` 的 `except control._Paused` 收口它
+    —— 与 `_race_tool_call` 那条路径抛的是同一个东西、同一个收口点。
+
+    🆕 批 11：`store` / `row` 是**政策拦截升级人审**所需的上下文（落待决行要
+    `store`，记 `decision_id` 要 `row`）。🔴 **默认 `None` 是刻意的** —— 它们只用来
+    支撑 `escalate` 那一档；取不到时 `_apply_policy_deny` 降级成 **`deny` 并如实记**
+    （理由写在那边的 docstring 里：⛔ 既不是"降级成放行"，也不是"降级成终止"）。
+    ⚠️ **必须是 keyword-only**：本函数有四个调用点，其中 `_prepare_resume` 那两处是按
+    **位置**传参的（末尾就是 `task_id`），插在中间会**静默错位**。
 
     🆕 批 10：`bstate` 是**本次任务**的重试/熔断状态。🔴 **默认 `None` = 不重试、
     不熔断**（fail-closed），而**不是**"没有状态所以随便试"。
@@ -1099,10 +1247,29 @@ async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
        插在中间会**静默错位** —— 一个"参数传错了但类型恰好都对"的 bug。
     """
     name = str(tc.get("name") or "")
-    args = tc.get("args") or {}
-    if not isinstance(args, dict):
-        args = {}
-    emit({"stage": STAGE_TOOL_CALL, "tool": name, "args": _brief_args(args),
+    #: 🔴 **模型自己填的那份**，并值之后就不再是它了。它必须留一个名字：
+    #: 闸门/trace 要看到的是**并过**的 `args`，而"模型原本填了什么"是复盘要问的
+    #: **另一个**问题（设计稿 §5-3：被压的键要可区分）。
+    raw = tc.get("args") or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    args = raw
+    # ── 🆕 批 17：方案声明的参数**强制并值**。唯一一处（设计稿 §4.2）──
+    # 🔴 **位置的两条红线，两条都别动**：
+    #   ① 在 `spec is None` 判断的**外层**（⛔ 不许只加在下面那条 `else:` 里）：
+    #      并值要落在"这次调用要不要发"之外的层上，否则它会与回放拒绝那一支漂移；
+    #   ② 在**下面那一发 `tool_call` 事件之前**（以及 `_run_pre_check` 之前）：
+    #      闸门与 trace 要看到的都是**真正发出去的那份 args**。并到它们后面 =
+    #      SSRF 闸门校验的不是实参、而复盘者看到的是一个**从没发出去过**的入参。
+    args, forced_keys = _apply_forced(raw, (forced or {}).get(name))
+    if row is not None and forced_keys:
+        # 🔴 落库那条 trace 与快照读的都是 `row["args"]`（建行 `:3105` / `_append_trace`）
+        # ⇒ 不写回的话，**实时那份显示压过的值、刷新之后显示模型原来填的值**，
+        # 同一件事两个说法。`forced_args` 是给 `_append_trace` 打标记用的。
+        row["args"] = dict(args)
+        row["forced_args"] = sorted(forced_keys)
+    emit({"stage": STAGE_TOOL_CALL, "tool": name,
+          "args": _brief_args(args, forced=forced_keys),
           "idx": f"{round_idx}.{slot}"})
 
     spec = next((s for s in specs if s.name == name), None)
@@ -1134,12 +1301,21 @@ async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
         #    `_run_one_tool` 的契约是永不抛；且模型必须**看得见**这次被拒 ——
         #    静默跳过会让它以为自己查过了，回放的答案就成了编的。
         if deny_approval and spec.needs_approval:
-            deny = _MSG_REPLAY_DENIED.format(name=name)
+            # 🆕 批 11：回放拒绝也带码（`str` 子类，文本逐字不变）——
+            # 否则它就是全仓**唯一**一处"靠文本认不出来"的拦截，
+            # 而它恰好在回放那条无人值守的路径上。
+            deny = policy.PolicyDeny(_MSG_REPLAY_DENIED.format(name=name),
+                                     policy.CODE_REPLAY_DENIED)
         else:
             deny = _run_pre_check(spec, args)
         if deny is not None:
             ok = False
             out = deny
+            # 🆕 批 11：**处置分叉**。⛔ 别把这段内联在这里 —— 它要能在不碰主循环的
+            # 前提下被单测直接驱动（`tests/test_agent_policy_codes.py`）。
+            # ⚠️ 默认档（今天全部 8 个码）在这里**直接返回**，行为逐字节不变；
+            # `escalate` / `abort` 两档**永不返回**（抛 `_Paused`）。
+            await _apply_policy_deny(deny, store=store, row=row, task_id=task_id, tc=tc)
         else:
             timeout = _tool_timeout(name)
             # ── 🆕 批 10 熔断闸门 ──
@@ -1231,8 +1407,27 @@ def _truncate(text: str) -> str:
     return text[:limit] + f"\n…（结果过长，已截断至 {limit} 字符）"
 
 
-def _brief_args(args: dict, limit: int = 160) -> str:
-    return _brief_text(" | ".join(f"{k}={v}" for k, v in args.items()), limit)
+#: 🆕 批 17：被方案**强制压**上去的键在 trace 里的标记。
+#: 🔴 它存在的理由是**复盘的正确性**，不是好看：看 trace 的人会拿 args 判断
+#: "模型填参数的能力如何"，而强制值是**后端写的**。没有这个标记，
+#: 一个被压死的 `fetch_limit=20` 会被读成"模型知道该封顶"（设计稿 §5-3 / R5）。
+#: ⚠️ 用中文方括号而**不是** `[]`：`[]` 在 args 的渲染里与数组值同形
+#: （`tags=['a']`），会让人以为这是个列表。
+_FORCED_MARK = "〔方案〕"
+
+
+def _brief_args(args: dict, limit: int = 160, *, forced=None) -> str:
+    """把入参渲染成一行短串（trace / SSE 共用）。
+
+    🆕 批 17：`forced` = 这几个键**是方案强制压的**（⛔ 不是模型填的），
+    渲染时逐个加 `_FORCED_MARK`。⚠️ 判据是"**谁写的**"，⛔ 不是"值变没变" ——
+    模型恰好填了同一个值也算被压（它并没有"选"这个值）。
+    """
+    if not forced:
+        return _brief_text(" | ".join(f"{k}={v}" for k, v in args.items()), limit)
+    return _brief_text(" | ".join(
+        f"{k}={v}{_FORCED_MARK}" if k in forced else f"{k}={v}"
+        for k, v in args.items()), limit)
 
 
 #: 每轮模型正文落库时的截断长度（`rounds` 那一列的 `text`）。
@@ -1249,7 +1444,8 @@ def _brief_text(text: str, limit: int = 120) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def _note_round(rounds: list[dict], iter_no: int, text: str) -> None:
+def _note_round(rounds: list[dict], iter_no: int, text: str,
+                flow_at: tuple[int, int] | None = None) -> None:
     """给第 `iter_no` 轮记一条「模型**当时说了什么**」（`rounds` 那一列的一行）。
 
     调用点有三处：本轮工具全部跑完之后（正常路径）、以及 `TimeoutError` / `_Paused`
@@ -1271,9 +1467,13 @@ def _note_round(rounds: list[dict], iter_no: int, text: str) -> None:
     # 没有一个会报错。写侧红线：本列的**每一个写点**都只能按键合并。
     row = next((r for r in rounds if r.get("iter") == iter_no), None)
     if row is None:
-        rounds.append({"iter": iter_no, "text": text})
+        row = {"iter": iter_no, "text": text}
+        rounds.append(row)
     else:
         row["text"] = text
+    # 🆕 批 ⑦：**这一轮挂在流程的哪一步**（`(步号, 总步数)`，轮开始那一刻的快照）。
+    # 与 `_note_round_usage` 共用同一个合并函数 ⇒ 两条写路口径不可能漂。
+    _merge_flow_at(row, flow_at)
 
 
 def _round_usage(acc, tenant_id: str, elapsed_ms: int) -> dict:
@@ -1342,7 +1542,8 @@ def _accrue_usage(total: dict, entry: dict) -> None:
             total["cur"] = str(entry.get("cur") or "")
 
 
-def _note_round_usage(rounds: list[dict], iter_no: int, entry: dict) -> None:
+def _note_round_usage(rounds: list[dict], iter_no: int, entry: dict,
+                      flow_at: tuple[int, int] | None = None) -> None:
     """给第 `iter_no` 轮补上**模型耗时与用量**（🆕 阶段 2 批 3）。
 
     🔴 与 `_note_round` 是**两条独立的写路**，别合并成一个：那个的调用点在
@@ -1357,9 +1558,14 @@ def _note_round_usage(rounds: list[dict], iter_no: int, entry: dict) -> None:
     """
     row = next((r for r in rounds if r.get("iter") == iter_no), None)
     if row is None:
-        rounds.append({"iter": iter_no, **entry})
+        row = {"iter": iter_no, **entry}
+        rounds.append(row)
     else:
         row.update(entry)
+    # 🆕 批 ⑦：同 `_note_round`（同一个快照、同一个合并函数）。⚠️ 在 `row.update(entry)`
+    # **之后**：`entry` 里不会有 `step`/`steps`，但把这一步放最后是"后写者只可能是它"
+    # 的显式表达 —— 将来谁往 `entry` 里加了一个同名的键，这里仍然是权威。
+    _merge_flow_at(row, flow_at)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -1572,6 +1778,7 @@ async def _prepare_resume(payload: dict, specs: list[ToolSpec], ctx: ToolCtx,
                           emit: Callable[[dict], None], trace: list[dict],
                           decisions: dict[str, str] | None = None,
                           task_id: str = "",
+                          *, forced: dict | None = None,
                           ) -> tuple[list, list[dict], int, list[dict]]:
     """把快照变成「可以继续跑」的状态：补齐尾部调用 + 回填 trace。
 
@@ -1660,9 +1867,17 @@ async def _prepare_resume(payload: dict, specs: list[ToolSpec], ctx: ToolCtx,
             # （它每条 case 都是一次全新的 `run_agent`）⇒ 这一支永远不该被回放碰到。
             # ⛔ 别为了"统一"把它也传进来：那会让一个恢复中的 `needs_approval` 调用
             # 绕过用户刚点的那个"批准"，静默变成拒绝。
+            # 🆕 批 17：重放的那一次**照样**压（⛔ 不是"暂停前压了、恢复后不压"）。
+            # `forced` 由调用方按**当次**配置算好传进来（见 `run_agent` 恢复分支）。
+            # ⚠️ **刻意不传 `row=`**（与上面 `deny_approval` 同一条纪律）：`row` 会打开
+            # `_apply_policy_deny` 的 `escalate` 支路，而那是**批 11 的另一件事**
+            # —— 顺手动它 = 在这一批里悄悄改了政策升级的语义。
+            # 代价：这一条路上跑的行**不会**被写回 `forced_args` ⇒ 它的 trace
+            # 少那个标记（值本身没问题：新写的快照里存的已经是压过的那份）。
+            # ⛔ 别为了"trace 好看"把 `row=` 加上。
             out, ok, elapsed_ms, attempts = await _run_one_tool(
                 tc, specs, ctx, int(row.get("iter") or 0), int(row.get("slot") or 0), emit,
-                task_id)
+                task_id, forced=forced)
             row["state"], row["out_final"] = STEP_DONE, out
             row["ok"], row["elapsed_ms"], row["attempts"] = ok, elapsed_ms, attempts
             _append_trace(trace, row)
@@ -1674,7 +1889,7 @@ async def _prepare_resume(payload: dict, specs: list[ToolSpec], ctx: ToolCtx,
                 # 与 `interrupted` 逐字同路：批准 = 「现在可以发出去」。
                 out, ok, elapsed_ms, attempts = await _run_one_tool(
                     tc, specs, ctx, int(row.get("iter") or 0),
-                    int(row.get("slot") or 0), emit, task_id)
+                    int(row.get("slot") or 0), emit, task_id, forced=forced)
                 row["state"], row["out_final"] = STEP_DONE, out
                 row["ok"], row["elapsed_ms"], row["attempts"] = ok, elapsed_ms, attempts
                 _append_trace(trace, row)
@@ -1911,7 +2126,11 @@ def _append_trace(trace: list[dict], row: dict) -> None:
     item = {
         "tool": row.get("tool") or "",
         "iter": int(row.get("iter") or 0),
-        "args": _brief_args(row.get("args") or {}),
+        # 🆕 批 17：`forced_args` 是 `_run_one_tool` 写回这一行的**被压的键**
+        # （没有它，trace 里显示的值与"是不是模型填的"就分不出来）。
+        # ⚠️ 旧快照 / 恢复路径的补记行**没有这个键** ⇒ `[]` ⇒ 不加标记 ——
+        # 那是对的："这一行是不是被压过"在那些行里**确实不知道**。
+        "args": _brief_args(row.get("args") or {}, forced=row.get("forced_args")),
         "ok": bool(row.get("ok")),
         "elapsed_ms": int(row.get("elapsed_ms") or 0),
         "summary": _brief_text(row.get("out_final") or ""),
@@ -1952,7 +2171,8 @@ async def _race_tool_call(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
                           round_idx: int, slot: int, emit: Callable[[dict], None],
                           store, task_id: str, row: dict,
                           deny_approval: bool = False,
-                          bstate: _ToolBreaker | None = None) -> tuple[str, bool, int, int]:
+                          bstate: _ToolBreaker | None = None,
+                          forced: dict | None = None) -> tuple[str, bool, int, int]:
     """**K2**：工具调用 与 控制请求 竞速 —— 用户要的「调用中暂停」就在这里。
 
     两个 task 谁先完成谁说了算：
@@ -1976,8 +2196,11 @@ async def _race_tool_call(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
     ⚠️ 工具名在注册表里找不到时（模型编的名字）按不可重放处理 —— fail-closed。
     """
     tool_task = asyncio.ensure_future(
+        # 🆕 批 17：`forced` 由调用方透传（⛔ 不在这里自己读配置 —— 这一层在
+        # "调用中暂停"的竞速路径上，读配置会把一次网络/DB 往返塞进那段对时序
+        # 敏感的代码里，而它的语义只是"把主循环算好的那份带下去"）。
         _run_one_tool(tc, specs, ctx, round_idx, slot, emit, task_id, deny_approval,
-                      bstate))
+                      bstate, store=store, row=row, forced=forced))
     ctl_task = asyncio.ensure_future(control.await_control(store, task_id))
     try:
         done, _ = await asyncio.wait({tool_task, ctl_task},
@@ -2133,8 +2356,131 @@ def _needs_approval(specs: list[ToolSpec], tc: ToolCall) -> bool:
     return bool(spec is not None and spec.needs_approval)
 
 
-async def _stop_for_approval(store, task_id: str, tc: ToolCall, row: dict) -> None:
+async def _apply_policy_deny(deny, *, store, row, task_id: str, tc: ToolCall) -> None:
+    """🆕 批 11：一次政策拒绝的**处置** —— **查表**，⛔ 不是读文案。
+
+    | 严重度 | 动作 |
+    |---|---|
+    | `deny`（默认档） | **原样返回**：拒绝文本当工具结果回喂，循环继续 = **逐字节等于今天** |
+    | `escalate` | 复用 `_stop_for_approval`：落待决行 + 停下来等人点头（`waiting_human`）<br>⚠️ **拿不到 `store`/`row` ⇒ 降级成 `deny`**（见下节） |
+    | `abort` | `control.raise_for_policy_abort()` ⇒ 任务落 `failed`（⛔ 不新增状态） |
+
+    ## 🆕 严重度是**两个分量**算出来的（静态档 + 重复次数）
+
+    `sev = repeat_severity(code, hits, severity_of(deny))` —— 静态档来自 `policy.py`
+    的声明表，重复分量来自 `agent_policy_hits`（本任务 × 本码的第几次）。
+    🔴 **只升不降**，且 `REPEAT_ESCALATION` **出厂为空** ⇒ 今天的行为逐字节不变。
+    ⚠️ 记账失败（`hits == 0`）**不是**"0 次"⇒ 退回静态档并记 warning，见下面那段。
+
+    ## 🔴 判据是 `policy.severity_of(deny)`，⛔ 绝不是 `deny.startswith("参数 ")`
+
+    改某条政策的严重度 = 改 `policy.py` 的**一行**，⛔ **不动本函数、不动主循环**
+    （§3 的可达判据）。谁在这里写 `if code == "ssrf_internal"` 谁就把那条毁了。
+
+    ## 🔴 `escalate` 拿不到「人」时**降级成 `deny`**（+ 一条 warning）
+
+    设计稿 §6「回放」行 + V8 **写死了**这一档：回放**无人值守** ⇒ 升级人审等于
+    **永远卡住** ⇒ 必须降级成 `deny` **并如实记**（照批 12 §8 ④ 的既有口径
+    「**判拒绝**，⛔ 不静默跳过」）。`_prepare_resume` **没有 `store` 形参**
+    ⇒ 恢复路径同样落到这一支（那里更该 `deny`：用户刚批准过的调用不该被平台打死）。
+
+    ⚠️ **我第一版写反过，记在这里免得被"优化"回去**：当时的理由是「退回 `deny` 等于
+    '平台说这事需要人、却因为没人而**照跑**'」—— **那是误读**。`deny` 的含义是
+    **这次调用被拒绝**（拒绝文本回喂给模型、也进 trace 与历史），
+    **危险的那次调用没有发生**；「照跑」对应的是返回 `None`（放行），不是 `deny`。
+    ⇒ 相对"这次调用"，`deny` 本来就是 fail-closed 的。
+
+    ⚠️ warning 不能省：**没有它**，这条的失败形态是「升级政策在回放里从来没生效过，
+    而且没人知道」—— 降级本身是对的，**静默**才是要防的。
+    """
+    sev = policy.severity_of(deny)
+    # ── 🆕 「这是第几次」—— 记一笔，再按重复次数并档（§10 ③④）────────────
+    #
+    # 🔴 **记账是"每次政策拒绝都做"**（不看 `REPEAT_ESCALATION` 有没有声明）：
+    # 阈值出厂为空 ⇒ 若无条件跳过记账，那么**开阈值的那一天正是这条写路径
+    # 第一次跑的日子**，而"第一次跑"与"跑得对"是两件事。台账本身也是
+    # 「认得出它在试探」的唯一依据（`models.AgentPolicyHit`）—— 不记就认不出。
+    # ⚠️ 代价有界：一格 = 一个 (任务, 码)，一个任务最多也就那么几行；而且
+    # **政策拒绝本身就是异常事件**，不是热路径。
+    code = policy.code_of(deny)
+    #: 「这次数出来了吗、数到几」与「这次是不是**因为重复**才升上来的」。
+    #: ⚠️ 在块外先给默认值（⛔ 别依赖"能走到下面那支就一定有值"）：`store is None`
+    #: （回放/恢复）与 `code == ""`（老路径的裸 `str`）都会整块跳过 ⇒ 不初始化的话
+    #: 下面 `escalate` 那一支读它们就是 `NameError`，而那是**永不抛**契约的破口。
+    hits, repeat_upgraded = 0, False
+    if code and store is not None:
+        # ⚠️ 非政策拒绝（老路径的裸 `str`、`None`）`code_of` 返回 `""` ⇒ ⛔ 别拿
+        # 空串去记账：那会造出一行 `code=""` 的垃圾，而且它自己永远数不出趋势。
+        #
+        # 🔴 **整段裹在 try 里**：这是**旁路记账**，而 `_run_one_tool` 的契约是
+        # **永不抛**。一次记账失败（表缺、`store` 的形状变了、库连不上）绝不能把
+        # 「一次拒绝」升级成「任务崩掉」—— 那正好是把最该照常处置的那条路毁了。
+        # ⚠️ 只接 `Exception`（⛔ 不是 `BaseException`）：真取消要穿透，见本仓那条
+        # 既有纪律（`CancelledError` 不是 `Exception`）。同款先例：`_save_checkpoint`。
+        try:
+            hits = store.bump_policy_hit(task_id, code)
+        except Exception as e:  # noqa: BLE001 —— 见上：记账坏了也不能动处置
+            logger.warning(f"[agent] 政策命中计数抛异常（任务 {task_id} / 码 {code!r}）"
+                           f"⇒ 本次按静态严重度处置：{e}")
+            hits = 0
+        if hits == 0:
+            # `0` 是"数不出来"（见 `task_store.bump_policy_hit`）⇒ 按**静态档**
+            # 处置（= 出厂行为），并把这件事说出来。⚠️ 静默是本仓反复登记的反模式：
+            # 那条 warning 就是这条政策的兜底可见性。
+            logger.warning(f"[agent] 政策命中计数取不到（任务 {task_id} / 码 {code!r}）"
+                           f"⇒ 本次按静态严重度处置：{sev}")
+        else:
+            upgraded = policy.repeat_severity(code, hits, sev)
+            if upgraded != sev:
+                # 🔴 升级**必须留痕**：`deny` 与 `escalate` 在用户眼里是"任务照跑"
+                # 与"任务停下来了"的区别，而这次变化的起因是**计数**而不是文案。
+                logger.warning(f"[agent] 政策 {code!r} 在任务 {task_id} 内第 {hits} 次命中"
+                               f"⇒ 严重度 {sev} 升为 {upgraded}")
+                sev, repeat_upgraded = upgraded, True
+    if sev == policy.SEVERITY_DENY:
+        return                      # 默认档：行为与今天逐字节相同
+    if sev == policy.SEVERITY_ESCALATE and store is not None and row is not None:
+        # 🆕 批 11 · V3：**把理由带进待决行** —— 审批界面上，"为什么轮到你来批"
+        # 与"批什么"同等重要：一个 `ssrf_internal` 与"同一个码第 3 次命中"在
+        # 界面上长得一模一样，而人要不要点头，取决于他知道不知道这是第几次。
+        #
+        # 🔴 `reason` 用 `str(deny)`（闸门里那句人写的原文，**逐字**），
+        #    只在**重复升级**时追加一句**事实附注**。⛔ 这不是"按码拼文案" ——
+        #    原句一字未改，追加的是"第几次"这个**写这条行时才知道的数**。
+        # ⚠️ 必须在这里拼、⛔ 不能留给前端去查计数表：停顿期间任务不再命中，
+        #    但**恢复后被拒又重试**会让计数继续涨 ⇒ 回头再看这条历史行会显示
+        #    一个**当时并不成立**的次数（与"旧值只能在 install 之前读"同一类坑）。
+        why = str(deny)
+        if repeat_upgraded:
+            why = f"{why}（同一任务内第 {hits} 次命中此政策）"
+        await _stop_for_approval(store, task_id, tc, row,
+                                 reason_code=code, reason=why)
+        return                      # 永不返回（`raise_for_approval` 抛 `_Paused`）
+    if sev == policy.SEVERITY_ESCALATE:
+        logger.warning(f"[agent] 任务 {task_id} 的政策拦截要求升级人审，"
+                       f"但这条路径没有人工确认的上下文（回放/恢复，无人值守）"
+                       f"⇒ 降级成拒绝并如实记：{policy.code_of(deny)!r}")
+        return                      # 降级成 `deny`：拒绝文本照常回喂（见 docstring）
+    else:
+        logger.warning(f"[agent] 任务 {task_id} 因政策拦截被终止："
+                       f"{policy.code_of(deny)!r}（工具 {tc.get('name') or ''}）")
+    control.raise_for_policy_abort()
+
+
+async def _stop_for_approval(store, task_id: str, tc: ToolCall, row: dict, *,
+                             reason_code: str = "", reason: str = "") -> None:
     """**K1′**：撞上 `needs_approval` 的工具 ⇒ 落待决行 + 停下来等人点头。**永不返回**。
+
+    ## 🆕 两个入口共用这一个函数（这就是 `reason_*` 存在的理由）
+
+    | 谁调它 | `reason_code` / `reason` |
+    |---|---|
+    | `_run_one_tool` 的 `needs_approval` 闸门 | **不传**（默认 `""`）—— 理由就是工具本身高危，写出来是同义反复 |
+    | `_apply_policy_deny` 的 `escalate` 档 | **都传** —— 这是**政策升级**，用户界面上必须看得见"为什么是我" |
+
+    🔴 两条路**共用同一台机器**是设计稿 §10 ① 拍的（⛔ 别新造第二套落态），
+    而它们唯一的差别就是"有没有理由" ⇒ 理由只能作为**形参**进来。
+    ⚠️ 空串 = **确定没有政策原因**，⛔ 不是"不知道"（见 `models.AgentTaskDecision`）。
 
     ## 顺序是契约（三段，不能换）
 
@@ -2159,7 +2505,8 @@ async def _stop_for_approval(store, task_id: str, tc: ToolCall, row: dict) -> No
     """
     name = str(tc.get("name") or "")
     dec = await asyncio.to_thread(
-        store.add_decision, task_id, tool=name, args=dict(tc.get("args") or {}))
+        store.add_decision, task_id, tool=name, args=dict(tc.get("args") or {}),
+        reason_code=reason_code, reason=reason)
     if not dec or not dec.get("id"):
         logger.warning(f"[agent] 任务 {task_id} 的待决行写不下来，"
                        f"按 fail-closed 中止这次高危调用（{name}）")
@@ -2498,11 +2845,20 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 不牵连那些与人工确认无关的普通暂停快照。
         decisions = (await asyncio.to_thread(store.decision_statuses, task_id)
                      if controllable else {})
+        # ── 🆕 批 17：恢复分支的**强制参数** ──
+        # 🔴 由**快照里那批 id** 算（⛔ 不重读配置 —— 在途任务不换规矩），
+        # 值取平台**当前**声明（⛔ 不从快照读旧值）。两边的取舍逐条写在
+        # `_forced_args_on_resume` 的 docstring 里。
+        # 🔴 只算一次、往下传（`_prepare_resume` 与主循环共用这一份）：两处各算一次的话，
+        # 两次之间平台发版改了声明就会让**同一次恢复**里"补跑的那几个尾调用"与
+        # "接着跑的新轮次"压的是不同的值。
+        forced = _forced_args_on_resume(resume_from.get("scenario_ids"))
         # 🆕 恢复：上下文、记账、起始轮次全部来自快照。`_prepare_resume` 会在结构不合法时
         # 抛 `SnapshotCorrupt` —— 那时我们**还没有**发起任何模型请求（这个位置在
         # `_stream_round` 之前），正是 fail-closed 要保证的事情。
         messages, steps, start_iter, resumed = await _prepare_resume(
-            resume_from, specs, ctx, emit, trace, decisions, task_id)
+            resume_from, specs, ctx, emit, trace, decisions, task_id,
+            forced=forced)
         # 🔴 **批 15（D9）· 映射应用点 ①**：快照里的 `tool_names` 是**改名之前**
         # 装配出来的（旧命名法 `mcp__<sid>__<包>`），与本次装配名（三段）天然对不上。
         # 不映射的话，下面的 `_note_gone_tools` 会对模型断言
@@ -2620,7 +2976,9 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 目录里那批工具，先给出"有什么"再给"这一类活儿怎么做"才读得通；
         # `_ROUND_NARRATION` 恒在最后（它是全篇的行为约束，压在最后最像"总则"）。
         # 🆕 段落与「挂上了哪几条」**一次取出**（同源，见 `_scenario_mount`）。
-        scenario_text, scenario_ids, scenario_marks = _scenario_mount(ctx.tenant_id, tool_names)
+        # 🆕 批 17：第四个返回值 = 这次要**强制压**给工具的参数（与段落同一次读出）。
+        scenario_text, scenario_ids, scenario_marks, forced = _scenario_mount(
+            ctx.tenant_id, tool_names)
         # 🆕 批 8：流程段落也拼在**同一条** system content 里，位置在方案**之后**、
         # 行为指示**之前**（`_ROUND_NARRATION` 是全篇总则，压在最后）。
         # 🔴 与「方案」不同：流程是**互斥单选**（`agent_config["flow_id"]` 是单个字符串），
@@ -2754,10 +3112,20 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                 # **之后**、这三行**之前** ⇒ 若在那里写，K0 暂停会把**上一轮**的正文
                 # 记到这一轮名下（重复 + 错轮），而那一轮的文字与被中断的那一轮无关。
                 state["cur"] = i
+                # 🆕 批 ⑦：**这一轮挂在流程的哪一步**（`(步号, 总步数)`）。
+                # 🔴 位置贴着 `state["cur"]` 是**判据不是风格**：`flow["step"]` 由
+                # `_drive_flow` 在**轮末**推进（下面那个调用点），推进之后归**下一轮**。
+                # ⇒ 在这一行之后、下一次 `_drive_flow` 之前取的，才正好是"这一轮"的步号。
+                # ⛔ 别挪到轮末那一带去取：那会让每一轮都显示成"下一步"，差一位、
+                #    而且不报任何红灯（步号永远是个合法值）。
+                # ⚠️ 与 `state["cur"]` 同一个口袋：下面两个 `except` 里的补记要按
+                #    "缓冲区属于哪一轮"回答，步号同理 —— 两处必须是**同一轮**的快照。
+                state["flow_at"] = _flow_step_at(flow)
                 # 🆕 轮级起止 + 模型耗时（阶段 2 批 2）。🔴 K0 在上面、K1 及之后都在
                 # 工具循环里 ⇒ 这两条 emit 落在**无 K 点**的那一段，起止必定成对。
                 t_round = time.perf_counter()
-                _emit_round_start(emit, i, iters, omitted=cx_budget["omitted"])
+                _emit_round_start(emit, i, iters, omitted=cx_budget["omitted"],
+                                  flow_at=state["flow_at"])
                 # 🔴 `chars` **必须在模型调用之前**记：它要与 provider 这次报的 `in`
                 # 配对才能算出比值（`_calibrate_context`）。⛔ 别挪到 `_round_usage`
                 # 旁边 —— 那时 messages 已经被这一轮的工具结果追加过了，比值会系统性偏小。
@@ -2765,7 +3133,8 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                 try:
                     acc = await _stream_round(llm, messages, _mk_delta_cb(i, emit, state))
                     _flush_delta(state, emit, i)
-                    _emit_round_end(emit, i, iters, t_round, ok=True)
+                    _emit_round_end(emit, i, iters, t_round, ok=True,
+                                    flow_at=state["flow_at"])
                     # ⚠️ 计时**先算出来**再给下面用：`_note_round_usage` 与
                     # `_emit_round_end` 两个数各测一次会差出几毫秒，而它们说的是同一件事。
                     _llm_ms = int((time.perf_counter() - t_round) * 1000)
@@ -2800,11 +3169,13 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                         _entry["omitted"] = cx_budget["omitted"]
                     _accrue_usage(usage_total, _entry)
                     if getattr(acc, "tool_calls", None):
-                        _note_round_usage(rounds, i, _entry)
+                        _note_round_usage(rounds, i, _entry,
+                                          flow_at=state["flow_at"])
                 except Exception as e:  # noqa: BLE001
                     # 🔴 失败也要收尾：少了它，前端那一轮会永远停在「进行中」，
                     # 而这一轮的终局（`done` + `unfinished` 文案）其实已经发出去了。
-                    _emit_round_end(emit, i, iters, t_round, ok=False)
+                    _emit_round_end(emit, i, iters, t_round, ok=False,
+                                    flow_at=state["flow_at"])
                     # 🆕 批 9：**上下文超限**是确定性的失败（重试 / 换招 / 再来一轮都没用），
                     # 而它今天与别的异常一起走 `break` + 「模型调用失败：<一串英文>」。
                     # 照本函数末尾整体超时那条**降级**先例交出已生成的部分 + 一句人话。
@@ -2894,11 +3265,13 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                     if controllable:
                         out, ok, elapsed_ms, attempts = await _race_tool_call(
                             tc, specs, ctx, i, slot, emit, store, task_id, row,
-                            deny_approval, bstate)
+                            deny_approval, bstate, forced=forced)
                     else:
+                        # 🆕 批 17：`forced` 与上面那条**同源**（同一份、同一个值）
+                        # —— 两条支路只差"要不要与暂停竞速"，⛔ 不是两套口径。
                         out, ok, elapsed_ms, attempts = await _run_one_tool(
                             tc, specs, ctx, i, slot, emit, task_id, deny_approval,
-                            bstate)
+                            bstate, row=row, forced=forced)
                     # ⚠️ `done` 且 `out_final` 是**最终字节**（截断 + 不可信块包裹之后的），
                     # 恢复时不许再后处理一遍（见 `_snapshot_payload`）。
                     row["state"] = STEP_DONE
@@ -2938,7 +3311,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                 # ⚠️ 末轮（要工具的最后一轮）**故意也在内**：它的正文和触顶文案说的
                 # 往往是同一件事，但**面板要的是"这一轮想干什么"**，而触顶文案是
                 # 平台的话、不是模型的话。
-                _note_round(rounds, i, content)
+                _note_round(rounds, i, content, flow_at=state["flow_at"])
                 # 🆕 批 10：本轮有没有工具**刚刚**被熔断 ⇒ 如实告诉模型。
                 # ⚠️ 位置与 `_note_round` 同级（"本轮全部跑完"之后）—— 与
                 # `_note_gone_tools` / `_drive_flow` 同一条纪律：**只在轮与轮之间**
@@ -2974,7 +3347,8 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 🔴 必须读 `state["full"]` 而不是 `content`：第 0 轮里超时时 `content` 还没绑定。
         # 🔴 必须带这个守卫（理由见下面 `_Paused` 里那段，两处同一个陷阱）。
         if state.get("cur") == iters - 1:
-            _note_round(rounds, state["cur"], state["full"])
+            _note_round(rounds, state["cur"], state["full"],
+                        flow_at=state.get("flow_at"))
         answer = state["full"]
         unfinished = (f"处理超时（超过 {total_timeout:.0f} 秒）。"
                       "以下是已完成部分的回答，可以追问以继续。")
@@ -2991,17 +3365,27 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # ⚠️ 三种暂停（终止 / 等人工确认 / 暂停）都走这里 —— 三者被中断的那一轮
         # 都同样需要一条说明，所以**不按 `p.kind` 分叉**。
         if state.get("cur") == iters - 1:
-            _note_round(rounds, state["cur"], state["full"])
+            _note_round(rounds, state["cur"], state["full"],
+                        flow_at=state.get("flow_at"))
         _save_checkpoint(store, task_id, messages, steps, tool_names, iters, question, ctx,
                          rounds, scenario_ids, skill_versions, flow)
         logger.info(f"[agent] 第 {iters} 轮被平台中断（{p.kind}），已落断点："
                     f"steps={len(steps)} done={sum(1 for s in steps if s['state'] == STEP_DONE)}")
         answer = state["full"]
-        # ⚠️ 三档文案**必须分开**：它们对应的用户动作完全不同 —— 「等你去点确认」
-        # 与「你可以点恢复」是两个按钮，而「已经终止」是**没有任何按钮**。
-        # 合成一句话的代价是用户在一条等人点头的任务上找「恢复」按钮（点了也不动）。
+        # ⚠️ 五档文案**必须分开**：它们对应的用户动作完全不同 —— 「等你去点确认」
+        # 与「你可以点恢复」是两个按钮，而两档终止（用户点的 / 政策判的）是
+        # **没有任何按钮**。合成一句话的代价是用户在一条等人点头的任务上找
+        # 「恢复」按钮（点了也不动）。
         if p.kind == control.CONTROL_STOP:
             unfinished = "任务已被终止。"
+        elif p.kind == control.KIND_POLICY_ABORT:
+            # 🆕 批 11。🔴 **用 `control.POLICY_ABORT_NOTE` 这个常量，⛔ 别再写一遍字面量**：
+            # 同一个字符串还要被 `runner._emit_terminal` 写进 `agent_tasks.unfinished`
+            # （界面 + 站内通知），而 `stats.py` 的桶表按**这个前缀**认它
+            # ⇒ 一旦两处漂移，后果是「统计里查不到、界面上看得见」。
+            # ⚠️ 代价：它是**引用**而不是字面量 ⇒ `test_agent_stats.py` 那条扫字面量的
+            # 完整性判据**看不见它**，所以那边补了一条按值判的用例（见该文件）。
+            unfinished = control.POLICY_ABORT_NOTE
         elif p.kind == control.KIND_APPROVAL:
             unfinished = "任务在等待人工确认，批准后会从断点继续。"
         elif p.kind == control.KIND_AWAIT:

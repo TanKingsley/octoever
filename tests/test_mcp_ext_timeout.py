@@ -99,7 +99,10 @@ def test_hung_remote_returns_within_the_budget(monkeypatch):
                     untrusted_output=True)
 
     t0 = time.perf_counter()
-    out, ok, _ms = asyncio.run(L._run_one_tool(
+    # ⚠️ 第 4 个 `attempts`（批 10 加）本文件不看 —— 但**必须显式解出来**，
+    # ⛔ 不用 `[:3]` 切片：切片会把"将来再加一个返回值"变成静默取前三个，
+    # 而显式解包下一次改 arity 时当场红（批 10 那次就是因为没解、整文件静默不执行）。
+    out, ok, _ms, _attempts = asyncio.run(L._run_one_tool(
         {"name": spec.name, "args": {}}, [spec], _ctx(), 1, 1, lambda _e: None))
     elapsed = time.perf_counter() - t0
 
@@ -122,7 +125,7 @@ def test_timeout_text_is_not_wrapped_as_untrusted(monkeypatch):
     spec = ToolSpec(name="mcp__legal__slow", description="d",
                     input_schema={"type": "object"}, readonly=True, handler=_hang,
                     untrusted_output=True)
-    out, ok, _ = asyncio.run(L._run_one_tool(
+    out, ok, _ms, _attempts = asyncio.run(L._run_one_tool(
         {"name": spec.name, "args": {}}, [spec], _ctx(), 1, 1, lambda _e: None))
     assert ok is False and "<untrusted_document" not in out
 

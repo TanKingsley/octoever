@@ -455,7 +455,9 @@ def test_the_shed_text_the_model_reads_is_distinguishable(monkeypatch):
         spec = ToolSpec(name="mcp__s1__remote_tool", description="d",
                         input_schema={"type": "object"}, readonly=True,
                         handler=_handler("s1", "t_shed"), untrusted_output=True)
-        out, ok, _ms = await L._run_one_tool(
+        # ⚠️ 显式解 4 个（批 10 加了 `attempts`），⛔ 不用切片 —— 见
+        # `test_mcp_ext_ssrf.py::_run` 那段：漏跟 arity 会让整文件静默不执行。
+        out, ok, _ms, _attempts = await L._run_one_tool(
             {"name": spec.name, "args": {}}, [spec], _ctx(), 1, 1, lambda _e: None)
 
         gate.release.set()

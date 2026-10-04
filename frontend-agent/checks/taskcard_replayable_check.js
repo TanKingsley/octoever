@@ -124,10 +124,29 @@ walk(descriptor.template.ast, n => {
 const dims = allDims.filter(n => ancestors(n).some(a =>
   (a.props || []).some(p => p.type === 7 && p.name === 'for'
     && /\bpendings\b/.test(p.loc ? p.loc.source : ''))))
-assert(allDims.length >= 2, `③ 阳性对照：文件里确实有两个 .tk-dim（实得 ${allDims.length}）`)
-assert(dims.length === 1, `③ 找到唯一一处**待决项里**的 .tk-dim 说明（找到 ${dims.length}）`)
-if (dims.length === 1) {
-  const dim = dims[0]
+assert(allDims.length >= 3, `③ 阳性对照：文件里至少有三个 .tk-dim（实得 ${allDims.length}）`)
+
+// 🆕 批 11 · V3 把待决项里的 `.tk-dim` 从一处变成两处：**理由段**（`v-if="d.reason"`）
+//    与**说明段**（可重放/不可撤销那两支）。⇒ 按 `v-if` 的判据分开认，⛔ 别再数"第几处"。
+const whyDims = dims.filter(n => /d\.reason\b/.test(propSource(n, 'if') || ''))
+const explDims = dims.filter(n => !/d\.reason\b/.test(propSource(n, 'if') || ''))
+assert(dims.length === 2, `③ 待决项里恰好两处 .tk-dim（理由段 + 说明段）（找到 ${dims.length}）`)
+
+// 🔴 理由段必须**有闸门**：`reason` 空串是正常取值（工具自带的确认没有政策原因）
+//    ⇒ 少那个 `v-if`，每一张待决卡上都会多出一条**空白**的说明行。
+assert(whyDims.length === 1, `③ 唯一一处**政策理由**段，且带 v-if（找到 ${whyDims.length}）`)
+if (whyDims.length === 1) {
+  const src = propSource(whyDims[0], 'if')
+  assert(!!src && /d\.reason\b/.test(src), `③ 理由段的闸门是 d.reason（实得 ${JSON.stringify(src)}）`)
+  // 码那半单独判：`reason_code` 只用来决定**挂不挂「政策拦截」那个词**。
+  let codeIf = null
+  walk(whyDims[0], n => { const s = propSource(n, 'if'); if (s && /d\.reason_code\b/.test(s)) codeIf = s })
+  assert(!!codeIf, '③ 「政策拦截」那个词挂在 d.reason_code 上（⛔ 不是无条件写死）')
+}
+
+assert(explDims.length === 1, `③ 找到唯一一处**待决项里**的 .tk-dim 说明（找到 ${explDims.length}）`)
+if (explDims.length === 1) {
+  const dim = explDims[0]
   const kids = dim.children || []
   const ifBranches = []
   walk(dim, n => {
@@ -215,4 +234,15 @@ const MUTATIONS = [
   ['M6（新补）不可撤销混进幂等那一支（两支都保住）', 'src/components/TaskCard.vue',
    [['相同，不会因为重跑多出第二次副作用。', '相同，不会因为重跑多出第二次副作用，且不可撤销。']],
    '不许出现在幂等那一支里'],
+
+  // 🆕 批 11 · V3。⚠️ 这两条各自够不着对方那条断言（一个打的是"有没有闸门"、
+  //    一个打的是"闸门挂在哪个字段上"）⇒ **必须各留一条**。
+  ['M7 理由段去掉 v-if（每张待决卡多一条空白行）', 'src/components/TaskCard.vue',
+   [['<div v-if="d.reason" class="tk-dim">', '<div class="tk-dim">']],
+   '唯一一处**政策理由**段'],  // 去掉 v-if ⇒ 这一处被归进"说明段"⇒ 先红的是这条
+
+  ['M8 「政策拦截」那个词无条件写死（工具自带的确认也被标成政策拦截）',
+   'src/components/TaskCard.vue',
+   [['<template v-if="d.reason_code">政策拦截 · </template>', '政策拦截 · ']],
+   '挂在 d.reason_code 上'],
 ]

@@ -76,7 +76,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ...cost.store import RECORD_TYPES
 from .spec import _ID_RE, _VERSION_RE, DRIVE_PROMPT, SOURCE_PLATFORM
@@ -137,6 +137,27 @@ class ScenarioSpec:
     #: "这个门永远不生效"，而那**没有任何红灯**。
     requires_modules: tuple[str, ...] = ()
 
+    #: 🆕 批 17：这条方案**强制**给某些工具压上的参数值，形状 `{工具名: {参数: 值}}`。
+    #:
+    #: 🔴 **语义是「强制覆盖」，⛔ 不是"模型没填时才补"**（设计稿 §9 ①(b)）：
+    #: 模型给了别的值 ⇒ 压回去。理由：这条方案存在的意义就是"不许按模型的偏好改"，
+    #: 而"只在缺失时补"在**模型自己瞎填一个值时恰好失效** —— 那正是要拦的那件事。
+    #:
+    #: 🔴 **它与 `params` 是两种东西，⛔ 别合并**：`params` 是**文本**（上面那条注释
+    #: 明写了性质），这个是**结构化并值**。塞进同一个字段的后果是"一个字段两种语义"，
+    #: 而 `params` 已经被 `mount_block` 渲染进提示词、也被 `catalog` 回吐给前端。
+    #:
+    #: 🔴 **键必须是内置工具名**（⛔ 不许是 `mcp__…` 外部名）：外部工具的入参还要过
+    #: 包级 `allow_args`（`mcp_ext/guard.py`），配置期看不出问题、**运行期被闸门静默拒绝**
+    #: —— 而那正是这个功能最不该有的失效形态。⇒ `_validate_registry` 当场挡住。
+    #: ⚠️ 将来真要给外部工具压参数，**必须先在配置期对着那个包的 `allow_args` 判一次**
+    #: （设计稿 §5-2 已登记这条债）。
+    #:
+    #: ⚠️ 值类型必须与该工具 `input_schema` 里的类型相容，同一条自检里判 ——
+    #: 类型不对的失效形态是**静默的**：闸门（`pre_check`）可能不认这个键，
+    #: 也可能工具自己按 `str()` 用它，两种都不会当场报错。
+    default_args: dict[str, dict] = field(default_factory=dict)
+
     # ── 技能层公共面（`skills/spec.py`，S2 引入） ──────────────
     #: 🔴 **无注解 ⇒ 不是 dataclass 字段**：不进构造器、不动上面那张字段表
     #: （顺序一动，位置传参就**静默错位** —— 本类 docstring 那条纪律）。
@@ -176,6 +197,12 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             params=("取数前先问清时间范围与筛选条件；`sql_query` 只接受单条 SELECT，"
                     "⛔ 不要写多语句或改数据的语句。"),
             requires_modules=("nl2sql",),
+            # 🆕 批 17：**这一条刻意一条 `default_args` 都不声明** ——
+            # 它引用到的三个工具，业务入参只有 `sql_query.question` 与
+            # `schema_preview.table_name`，两个都是**必填且只能由模型填**的
+            # （强制一个 `question` 等于把这次问答变成一句写死的话）。
+            # ⇒ "不声明"在这里是**结论**，不是漏填；⛔ 别为了"让每个方案都有默认值"
+            #    硬塞一个键进来 —— 那会实打实地锁死模型本该能填的参数（设计稿 R3）。
         ),
         ScenarioSpec(
             id="site_briefing",
@@ -195,6 +222,17 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             params=("采集任务较慢，先跟用户确认站点范围与条数上限再发起；"
                     "一次不要同时发起多个采集任务。"),
             requires_modules=("crawl",),
+            # 🆕 批 17：本方案里**唯一**一个真正值得强制压的值。
+            # `crawl_run.fetch_limit` 是"单轮抓取条数上限"，工具自身的默认 `0` =
+            # 「沿用该源自身的配置」——那意味着**抓多少完全取决于站点怎么配的**，
+            # 而这条方案的规矩是"先确认范围与条数上限再发起、一次别发起多个"。
+            # 强制封顶正是那句话的可执行版本（⛔ 光写在 `params` 里只是一句劝告，
+            # 模型完全可以在用户说"多抓点"时自己调大 —— 那恰恰是这条方案要拦的）。
+            # ⚠️ `20` 是**产品口径**，不是算出来的：改它 = 改这条方案的行为，
+            #    改的时候连同 `params` 里那句"条数上限"一起看。
+            # ⚠️ `crawl_run.source_id` **刻意不压**：它是必填、只能由模型按用户
+            #    说的站点填（同 `data_qa` 那条注释的理由）。
+            default_args={"crawl_run": {"fetch_limit": 20}},
         ),
     )
 }
@@ -212,6 +250,104 @@ SCENARIOS: dict[str, ScenarioSpec] = {
 #:   见 `docs/agent-toolset-container-design.md` D1）：示例名形状错了会教人写出
 #:   **今天已经装不上**的引用，而那种引用与"这个空间没装那个包"在界面上
 #:   长得**一模一样** —— 既留不住 fail-loud 现场，还白搭一个坏形状进文档。
+
+
+def _builtin_spec_by_name() -> dict:
+    """内置工具名 → `ToolSpec`。🆕 批 17，给 `default_args` 的声明期自检用。
+
+    🔴 **现算，⛔ 不是一张手抄的名单**：手抄名单在加工具时必然漂，而漂的表现是
+    "新工具的参数永远压不上"，**没有任何红灯**（同 `build_tools` 那张镜像表踩过的坑）。
+
+    ⚠️ 惰性 import，且确认过不成环：`agent/tools.py` 模块级只 import
+    `agent/registry` 与 `agent/task_store`（⛔ 不回指 `skills/*`）。
+    写成模块级 import 也行，但会把一个 3000 行的重模块绑进 `prompt.py` 的导入路径
+    —— 而这条自检每进程只在 import 时跑一次，没必要。
+    """
+    from .. import tools as _tools
+    from ..registry import ToolSpec as _ToolSpec
+
+    out: dict = {}
+    for v in vars(_tools).values():
+        if isinstance(v, _ToolSpec):
+            # ⚠️ `setdefault`：万一同一个名字被定义了两次，取**先定义**的那个。
+            # 那本身是另一个问题（`tests/test_agent_tools.py` 管），这里不替它报错。
+            out.setdefault(v.name, v)
+    return out
+
+
+#: Python 值 → JSON Schema `type`。⚠️ `bool` 单独判（它是 `int` 的子类，
+#: 同 `enabled_ids` 里那句"`True` 是 `int` 的子类"）。
+def _json_type_of(v) -> str | None:
+    if isinstance(v, bool):
+        return "boolean"
+    if isinstance(v, int):
+        return "integer"
+    if isinstance(v, float):
+        return "number"
+    return {str: "string", list: "array", dict: "object"}.get(type(v))
+
+
+def _value_matches(v, jtype: str) -> bool:
+    """值 `v` 与 schema 里写的 `jtype` 相容吗。
+
+    ⚠️ `type` 缺失 / 是我们不认识的写法（`$ref`、联合类型…）⇒ 调用方**不判**（fail-open）：
+    这条自检拦的是"明显写错"，⛔ 不是要在这里实现一个 JSON Schema 校验器。
+    """
+    if jtype == "string":
+        return isinstance(v, str)
+    if jtype == "boolean":
+        return isinstance(v, bool)
+    if jtype == "integer":
+        return isinstance(v, int) and not isinstance(v, bool)
+    if jtype == "number":
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+    if jtype == "array":
+        return isinstance(v, list)
+    if jtype == "object":
+        return isinstance(v, dict)
+    return True
+
+
+def _validate_default_args(sid: str, spec: ScenarioSpec) -> None:
+    """`default_args` 的两条声明期自检（设计稿 §4.1 / V7）。**import 时跑。**
+
+    ① 工具名必须是**内置**工具（`⛔ 不许是 `mcp__…` 外部名`，设计稿 §7-5）；
+    ② 值类型必须与该工具 `input_schema` 里那一项相容。
+
+    🔴 **为什么两条都必须当场炸而不是等到跑的时候**：它们的失效形态**都是静默的** ——
+    名字打错 ⇒ 那个键**永远压不上**（并值按工具名查，查不到就什么也不做，不报错）；
+    类型不对 ⇒ 闸门可能不认这个键、也可能工具自己 `str()` 一下就用了，
+    两种都不会当场报错。⇒ 与 `_validate_registry` 的其余各条同一条纪律。
+    """
+    if not spec.default_args:
+        return
+    builtins = _builtin_spec_by_name()
+    for tool, vals in spec.default_args.items():
+        tspec = builtins.get(tool)
+        if tspec is None:
+            raise ValueError(
+                f"方案 {sid} 的 default_args 指向 {tool!r}，它不是平台内置工具。"
+                "⛔ 外部工具（mcp__…）不许压参数：它们的入参还要过包级 allow_args，"
+                "配置期看不出来、运行期会被闸门**静默拒绝**（设计稿 §5-2）。")
+        if not isinstance(vals, dict) or not vals:
+            raise ValueError(
+                f"方案 {sid} 的 default_args[{tool!r}] 必须是一个**非空**的"
+                f"{{参数: 值}}（拿到的是 {vals!r}）")
+        props = (tspec.input_schema or {}).get("properties") or {}
+        for key, val in vals.items():
+            prop = props.get(key)
+            if prop is None:
+                raise ValueError(
+                    f"方案 {sid} 给 {tool} 压了 {key!r}，而该工具的入参里没有这个键；"
+                    f"它认识的是 {sorted(props)}（打错一个字母 ⇒ 这个值**永远压不上**，"
+                    "而并值是按名字查的，查不到就静默什么都不做）")
+            jtype = str(prop.get("type") or "")
+            if jtype and not _value_matches(val, jtype):
+                raise ValueError(
+                    f"方案 {sid} 给 {tool}.{key} 压的值 {val!r} 是 "
+                    f"{_json_type_of(val) or type(val).__name__}，而该参数要 {jtype}")
+        # ⚠️ 必填项**可以**压（那正是"不许模型乱填"的用法），但这里不额外拦 ——
+        # `required` 与"能不能被覆盖"是两件事，多判一条只会挡住合理声明。
 
 
 def _validate_registry() -> None:
@@ -245,6 +381,8 @@ def _validate_registry() -> None:
         bad = [t for t in spec.tools if not isinstance(t, str) or not t.strip()]
         if bad:
             raise ValueError(f"方案 {sid} 的 tools 里有空名字：{bad!r}")
+        # 🆕 批 17：`default_args` 的两条自检（工具名存在 / 值类型相容）。
+        _validate_default_args(sid, spec)
 
 
 _validate_registry()
@@ -265,6 +403,14 @@ BLOCKED_MODULE_OFF = "module_off"      # `requires_modules` 里有模块没开�
 BLOCKED_TOOL_GONE = "tool_gone"        # 引用的工具本次一个都没装配 ⇒ 整条不挂载
 BLOCKED_UNKNOWN_ID = "unknown_id"      # 库里存着一个注册表里没有的 id（方案被删了）
 TOOL_NOT_MOUNTED = "tool_not_mounted"  # 单条工具本次没装配（方案照挂，那条不渲染）
+#: 🆕 批 17：**两条已启用的方案**对**同一个工具**都声明了 `default_args`。
+#: 处置：那个工具**一个值都不压**（⛔ 不是"先勾的赢" —— 谁赢都取决于存储顺序，
+#: 而存储顺序不是任何人做过的决定），并把原因报到管理员那一面。
+#: ⚠️ 写侧（`skills/catalog.validate_and_split`）会 400 拦住把它存进来；
+#: 能走到这里只有一种情形：**发版给某条内置方案新加了默认值**，于是某个空间
+#: 库里那份"当初合法"的勾选组合变成了冲突（写侧不会再跑一次）。
+#: 这正是它必须在**读侧**也有话可说的理由。⛔ 别把它退化成"静默都不压"。
+BLOCKED_ARG_CONFLICT = "arg_conflict"
 
 
 def enabled_ids(block: dict | None) -> list[str]:
@@ -403,6 +549,116 @@ def mounted_marks(block: dict | None, available_tools, modules_on) -> list[tuple
     return [(spec.id, spec.version) for spec, _here, _gone in mounted]
 
 
+def _scan_forced(mounted) -> tuple[dict[str, dict], dict[str, dict[str, dict]]]:
+    """把"挂上了哪几条"变成"要压哪些值"。返回 `(真正生效的, 冲突掉的)`。
+
+    冲突那半的形状是 `{工具名: {方案 id: {参数: 值}}}` —— 带上**两边的值**是刻意的：
+    配置期那条 400 的文案要能说出"是哪两条、抢的是哪个工具、两个值分别是什么"
+    （设计稿 §4.3），而读侧要报到界面上的也是同一份东西。⛔ 别只回一个工具名，
+    那样两边都得再去查一遍注册表。
+
+    🔴 **冲突 ⇒ 那个工具一个值都不压，⛔ 不是"先勾的赢"**：谁赢取决于 `enabled_ids`
+    的顺序（= 存储顺序），而存储顺序**不是任何人做过的决定**（同 `staged` 那条
+    "别把互斥性藏进代码里"的纪律）。⇒ 压不了就如实说压不了。
+    """
+    forced: dict[str, dict] = {}
+    owner: dict[str, str] = {}
+    conflicts: dict[str, dict[str, dict]] = {}
+    for spec, _here, _gone in mounted:
+        for tool, vals in spec.default_args.items():
+            if tool in owner and owner[tool] != spec.id:
+                # 把**两边**都收进来（先声明的那个也要收，否则文案里少一个值）。
+                seat = conflicts.setdefault(tool, {})
+                seat.setdefault(owner[tool], forced.get(tool) or {})
+                seat[spec.id] = vals
+                continue
+            owner[tool] = spec.id
+            forced.setdefault(tool, {}).update(vals)
+    for tool in conflicts:
+        forced.pop(tool, None)
+    return forced, conflicts
+
+
+def _warn_conflicts(conflicts: dict[str, dict[str, dict]]) -> None:
+    """冲突必须**响**（设计稿 §5-6：⛔ 不许静默降级成"都不压"）。
+
+    ⚠️ 三处调用（挂载 / 恢复 / 目录）共用这一份，⛔ 别各写一句 ——
+    措辞一漂，运维按日志搜就搜不全。
+    """
+    if conflicts:
+        logger.warning("[agent] 方案之间抢同一个工具的参数，这些工具本次不压值："
+                       f"{ {t: sorted(v) for t, v in conflicts.items()} }")
+
+
+def resolve_forced_args(block: dict | None, available_tools,
+                        modules_on) -> tuple[dict[str, dict], dict[str, dict[str, dict]]]:
+    """本次**真正要强制压上**的参数，以及**因为冲突而压不了**的那些。
+
+    返回值 `({工具名: {参数: 值}}, {工具名: {方案 id: {参数: 值}}})`。
+
+    🔴 **与 `mount_block` / `mounted_marks` 共用同一个 `_resolve`** —— 这不是省事，
+    是唯一正确的口径：并值必须**只对"真的挂上了"的那几条**做。用 `enabled_ids`
+    （管理员**勾了**哪几条）去并的话，一条被模块门挡住的方案会**照样往工具里压值**
+    （它连指令都没进 system）⇒ 表现是"模型不知道为什么要这么填，而它填不了别的"。
+    同一份 `_resolve` 就是 `agent_turns.scenario_ids` 那一列判据的来源。
+
+    ⚠️ 恢复路径**不走这里**（同 `_scenario_mount`：挂载点只在非恢复分支）。
+    `loop.py` 在恢复时**另算一次**（设计稿 §4.2：这一批的语义是"按**当前**配置强制"，
+    ⛔ 不从快照读旧值）。
+    """
+    ids = enabled_ids(block)
+    if not ids:
+        return {}, {}
+    mounted, _ = _resolve(ids, set(available_tools), set(modules_on))
+    forced, conflicts = _scan_forced(mounted)
+    # 🔴 **必须响**：这几个工具的参数**压不上**了，而它正是这个功能存在的理由。
+    # ⛔ 别静默 —— 那会**恰好在最需要"不许模型乱改"的那一刻**退回裸工具（设计稿 §5-6）。
+    # 管理员那一面在 `catalog()` 的 `arg_conflicts`。
+    _warn_conflicts(conflicts)
+    return forced, conflicts
+
+
+def arg_conflicts_of(ids: list[str]) -> dict[str, dict[str, dict]]:
+    """一批**方案 id** 之间，抢了哪些工具的参数（🆕 批 17，给配置期的 400 用）。
+
+    ⚠️ 与 `resolve_forced_args` 的冲突那半是**同一个 `_scan_forced`** ——
+    ⛔ 别在写侧另写一遍判据：两处漂移的表现是"存的时候说没问题、挂载的时候不压值"，
+    而两边都没有红灯（同 `_resolve` 头注释那条纪律）。
+
+    ⚠️ 这里**不判"这次装配没装配那些工具"**（写侧也没有 `available_tools`）：
+    配置期拦的是"两条方案的声明本身矛盾"，那与这个空间今天装了哪些工具无关
+    —— 与它无关才是对的，否则一条冲突会在模块开关变化时**时有时无**。
+    """
+    return _scan_forced([(SCENARIOS[i], (), ()) for i in ids if i in SCENARIOS])[1]
+
+
+def forced_args_of(ids: list[str]) -> dict[str, dict]:
+    """一批**本次已经挂上了的**方案 id ⇒ 要压的参数。🆕 批 17，**恢复路径专用**。
+
+    ## 🔴 它按的是哪一面的"当前"
+
+    值来自 `SCENARIOS` 里**平台当前**的声明（代码常量，发版即生效），
+    ⛔ **不是**从快照里读回来的那份"当时压了什么" —— 设计稿 §4.2 禁的正是后者。
+
+    ⚠️ 而 `ids` 恰恰相反：它来自**快照**。恢复出来的那一轮，system 整份来自快照
+    （模型看见的还是"本空间启用了方案 A"），所以压的值也必须按 A 算 ——
+    ⛔ 不是按管理员**现在**勾的那几条算。
+    🔴 这不是本函数的自由选择，是本仓一条既有的、有明文的不变式：
+    `loop.py::_scenario_mount` 的"改开关注定**不影响在途任务**"，钉它的是
+    `tests/test_agent_scenario_attribution.py::test_恢复时用的是旧值而不是当前配置`
+    （那条用例同时钉着"恢复路径一次都不许去碰配置"）。
+    违反它的表现是**两套规矩同时生效**：模型被 A 的指令驱动、工具却被 B 的默认值绑着。
+
+    ⚠️ 因此它与 `resolve_forced_args` **是两个函数**，⛔ 别参数化成一个：
+    两者回答的是不同的问题 —— 那边问"**现在**该挂谁、该压什么"（读配置），
+    这边问"**快照里说**当时挂了谁、那些方案**今天**要压什么"（不读配置）。
+    """
+    forced, conflicts = _scan_forced(
+        [(SCENARIOS[i], (), ()) for i in ids if i in SCENARIOS])
+    _warn_conflicts(conflicts)
+    return forced
+
+
 def catalog(block: dict | None, available_tools, modules_on) -> dict:
     """给**管理员**看的目录。返回 `{"scenario_ids", "unknown_ids", "items"}`。
 
@@ -423,6 +679,12 @@ def catalog(block: dict | None, available_tools, modules_on) -> dict:
                if isinstance(v, str) and not isinstance(v, bool)
                and v.strip() and v.strip() not in SCENARIOS]
     unknown = list(dict.fromkeys(unknown))
+
+    # 🆕 批 17：读侧的冲突**不是**靠 `blocked_by` 报出去的 —— 理由是那句话的语义：
+    # 前端拿 `usable = not blocked_by` 画"这一条不会被挂载"的灰字，而冲突**不影响挂载**
+    # （指令照进 system，只是那个工具的参数压不上）⇒ 塞进 `blocked_by` 等于说一句假话。
+    # ⇒ 单开一个 `arg_conflicts`（结构化、带两边的值），纪律照 `blocked_by` 那一套。
+    _, _arg_conflicts = resolve_forced_args(block, have, mods)
 
     items: list[dict] = []
     for sid, spec in SCENARIOS.items():
@@ -446,6 +708,14 @@ def catalog(block: dict | None, available_tools, modules_on) -> dict:
             "blocked_by": reasons,
             "requires_modules": list(spec.requires_modules),
             "params": spec.params,
+            # 🆕 批 17：这条方案会**强制**压给工具的值（管理员看得见才谈得上"知情"）。
+            "default_args": {t: dict(v) for t, v in spec.default_args.items()},
+            # 🆕 批 17：**本空间的**勾选里，这条方案与别人抢了哪些工具。
+            # ⚠️ 空列表是常态（平台今天两条内置方案不抢任何工具）。
+            "arg_conflicts": [
+                {"tool": t, "with": [i for i in seat if i != sid], "values": dict(seat)}
+                for t, seat in _arg_conflicts.items() if sid in seat
+            ],
             "tools": tools,
         })
     return {

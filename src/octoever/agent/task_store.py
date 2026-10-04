@@ -93,6 +93,29 @@ MAX_LIST_TASKS = 100
 #: 冻结的入参 JSON 的最大字符数（`args` 是给审批人看的，不需要无限长）
 _ARGS_MAX = 2000
 
+#: 🆕 批 11：待决行那两列的上限 —— 🔴 **必须与模型的列宽逐字相同**
+#: （`AgentTaskDecision.reason_code` 48 / `reason` 512）。
+#: ⚠️ 不是"顺手也截一下"：MySQL 严格模式下超长 INSERT 是**报错**不是截断 ⇒
+#: 不截的话，一句写长了的拒绝文案会让**落待决行整个失败**，而那条路的失败形态是
+#: `ApprovalUnavailable`（fail-closed 中止调用）—— 一个文案长度问题变成一次功能失效。
+_REASON_CODE_MAX = 48
+_REASON_MAX = 512
+
+
+def _clip(value: str, limit: int, task_id: str, field: str) -> str:
+    """超长就截断并**记一条 warning**（⛔ 不静默）。
+
+    🔴 静默截断在这里是**真的会骗人**：`reason` 是审批人判"批不批"的依据，
+    一句被砍掉结尾的理由看着仍然像一句完整的话（拒绝文案的结论通常在后半句）。
+    ⇒ 每次截断都必须留下一行日志，让"文案写太长了"变成一件看得见的事。
+    """
+    s = str(value or "")
+    if len(s) <= limit:
+        return s
+    logger.warning(f"[agent] 任务 {task_id} 的待决行 {field} 超长（{len(s)} > {limit}）"
+                   f"⇒ 已截断；请检查产它的那句文案")
+    return s[:limit]
+
 
 class AgentTaskStore:
     """一个 (租户, 用户) 桶内的任务读写。"""
@@ -650,12 +673,20 @@ class AgentTaskStore:
             session.close()
 
     # ── 人工决定（HITL） ───────────────────────────────────────
-    def add_decision(self, task_id: str, *, tool: str, args: dict) -> dict | None:
+    def add_decision(self, task_id: str, *, tool: str, args: dict,
+                     reason_code: str = "", reason: str = "") -> dict | None:
         """落一条待决行，返回 `{"id", "grant_id", "tool", "args"}`（取不到任务返 `None`）。
 
         🔴 `grant_id` **由服务端签发**，是这次授权的一次性凭证。它**只在响应里出现**，
         客户端**绝不可能**用它之外的东西自称「我已确认」——那等于把高危工具的门
         交给客户端。
+
+        🆕 **`reason_code` / `reason`：这次为什么轮到人来批**（批 11 · V3）。
+        ⚠️ **默认空串 = 「不是政策升级出来的」**，那是 `needs_approval` 那条路
+        （工具本身高危）与批 11 之前全部存量行的真实语义 ⇒ 那两个调用点**一字不改**。
+        🔴 只有**政策升级**那一支才传值，而它**两件都要传**：
+        `reason` 给人看（闸门里那句原文）、`reason_code` 给机器判（有限枚举）。
+        ⛔ 别只传一个 —— 理由写在 `models.AgentTaskDecision` 那段 docstring 里。
         """
         from ..models.agent import AgentTask as TaskModel
         from ..models.agent import AgentTaskDecision as DecModel
@@ -684,6 +715,11 @@ class AgentTaskStore:
                 decided_by="",
                 decided_at=None,
                 created_at=_now(),
+                # ⚠️ 只剥长度、⛔ 不做任何"清洗"：这两串一个是人写的拒绝原文、一个是
+                # 有限枚举值。`reason` 超长说明闸门文案写太长了 ⇒ 截断并**记一条 warning**
+                # （静默截断会让审批人看到一句被砍掉半截的理由，而他不知道被砍了）。
+                reason_code=_clip(reason_code, _REASON_CODE_MAX, task_id, "reason_code"),
+                reason=_clip(reason, _REASON_MAX, task_id, "reason"),
             ))
             session.commit()
             return {"id": did, "grant_id": grant, "tool": tool or "", "args": frozen}
@@ -691,6 +727,68 @@ class AgentTaskStore:
             session.rollback()
             logger.warning(f"[agent] 落待决行失败（任务 {task_id}）：{e}")
             return None
+        finally:
+            session.close()
+
+    def bump_policy_hit(self, task_id: str, code: str) -> int:
+        """🆕 批 11：把「本任务 × 本码」的命中次数 +1，返回**新的**次数。
+
+        ## 🔴 返回值 `0` 的含义是「数不出来」，⛔ 不是「第 0 次」
+
+        ⇒ 调用方（`loop._apply_policy_deny`）拿它当"这次没数"处理，**并如实记一条
+        warning**。⚠️ 这条失败路径的形态很难看：计数写不下去时，如果**静默**当成 0，
+        那么"重复试探 ⇒ 升级人审"这条政策会**从不生效**，而且**全仓没有一个红灯**
+        —— 它不会报错、不会拒绝得更松、只是再也没人被告知过。⇒ 吞异常可以
+        （策略判定**绝不能**因为记账失败而打死一次调用），静默不行。
+
+        ## 为什么是"先查后写"而不是 `UPDATE ... SET hits = hits + 1`
+
+        同一个任务内的工具调用是**串行**的（租约保证一个任务只有一个执行体，
+        `_run_one_tool` 一次也只跑一个），而模型的每次命中都要拿到**新的次数**
+        才能当场判分档 ⇒ 自增之后还得再读一次，两次往返换不来任何东西。
+        🔴 **不做"并发安全"的额外保证，靠的是 `(task_id, code)` 上的唯一索引**：
+        真出现并发的意外路径时，落两行会被数据库拒绝（`IntegrityError`）
+        ⇒ 走下面那条 warning 分支，⛔ 而不是悄悄多算一次。
+
+        ⚠️ **范围外（越权）的任务返回 0**，与 `add_decision` 的 `not_found` 同口径：
+        任务不在当前作用域 ⇒ 不写、如实返回"数不出来"。
+        """
+        from ..models.agent import AgentPolicyHit as HitModel
+        from ..models.agent import AgentTask as TaskModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            row = self._scoped(session).filter(TaskModel.id == task_id).first()
+            if row is None:
+                logger.warning(f"[agent] 政策命中计数找不到任务 {task_id}（越权或已删）")
+                return 0
+            now = _now()
+            # ⚠️ 这里**没有**走 `_scoped`（那是任务表的查询），但租户这一维照旧钉死：
+            # `task_id` 唯一就够了，多这一维是防"任务 id 万一撞了 ⇒ 跨租户读到别人的计数"。
+            # ⛔ 别再按 `username` 收窄：计数是**任务**的属性，与"谁在看"无关。
+            hit = (session.query(HitModel)
+                   .filter(HitModel.tenant_id == self._tenant_id,
+                           HitModel.task_id == task_id, HitModel.code == code)
+                   .first())
+            if hit is None:
+                hit = HitModel(id=uuid.uuid4().hex[:12], tenant_id=self._tenant_id,
+                               task_id=task_id, code=code, hits=1,
+                               first_seen_at=now, last_seen_at=now)
+                session.add(hit)
+                n = 1
+            else:
+                hit.hits = int(hit.hits or 0) + 1
+                hit.last_seen_at = now
+                n = hit.hits
+            session.commit()
+            return n
+        except Exception as e:  # noqa: BLE001
+            session.rollback()
+            # 🔴 这条 warning 是**本策略的兜底可见性**（见 docstring 那段）：没有它，
+            # "计数表缺了 / 撞了唯一索引"的形态就是"升级政策从未生效且无人知道"。
+            logger.warning(f"[agent] 政策命中计数写不下去（任务 {task_id} / 码 {code}）：{e}")
+            return 0
         finally:
             session.close()
 
@@ -872,8 +970,13 @@ class AgentTaskStore:
                 .order_by(DecModel.created_at.asc(), DecModel.id.asc())
                 .all()
             )
+            # 🆕 批 11：`reason_code` / `reason` 一并回吐（审批界面靠它答「为什么是我」）。
+            # ⚠️ 空串原样回吐，⛔ 别在这里归一成 `None` —— 空串 = **确定没有政策原因**
+            # （`needs_approval` 那条路），而 `None` 会被读成"不知道"，两者语义不同。
             return [{"id": r.id, "grant_id": r.grant_id, "tool": r.tool,
-                     "args": r.args or {}, "created_at": _iso(r.created_at)} for r in rows]
+                     "args": r.args or {}, "created_at": _iso(r.created_at),
+                     "reason_code": r.reason_code or "", "reason": r.reason or ""}
+                    for r in rows]
         finally:
             session.close()
 

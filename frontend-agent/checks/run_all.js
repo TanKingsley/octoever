@@ -4,10 +4,11 @@
  * ## 为什么需要它
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
- * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这十五个脚本是这半个前端
- * **唯一**的真检查（合计 1031 条断言）。聚合器让 CI 只需一行 `node checks/run_all.js`。
+ * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**十六个**脚本是这半个前端
+ * **唯一**的真检查（合计 **1042** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
- * 🔴 这个「合计」是**手抄**的（逐个数：57 + 337 + 47 + 32 + 23 + 51 + 16 + 44 + 221 + 4；
+ * 🔴 下面这段编年史是**手抄时代**留下的（逐个数：57 + 337 + 47 + 32 + 23 + 51 + 16 + 44 + 221 + 4；
  *    🆕 2026-10-01「数据出境口径退出准入层」那批：step2b 51→**53**、step5 335→**337**、
  *    toolsview 220→**221**，其余九份没动 ⇒ 802→**807**；
  *    🆕 2026-10-01「「技能」改名「内部能力包」+ 默认收起」那批：step2b 53→**54**
@@ -212,9 +213,32 @@
  *    ⚠️ 顺带改掉 M7 的锚点：模板从 `v-for="(t, i) in timeline"` 换成了
  *    `v-for="t in tlMerged"` ⇒ 老锚点**一个字都不剩**，`mutate.js` 的原文校验会当场报
  *    "写了就是空操作"（那条校验就是为这种事留的）。
+ * 🔴 2026-10-04 · **这个数从「手抄」改成「实测」，并当场订正了两处漂移。**
+ *    逐份跑一遍数标记行，得到 **1036** —— 与四处写着的 1031 差 **+5**，逐份比对后是两处：
+ *    · `step2b` 写 **119**、真身 **120**（**与本批无关**的旧漂移，来源不可考 —— 这正是
+ *      "手抄的数不会自己红"的代价）；
+ *    · `taskcard_replayable` 写 **23**、真身 **27**（本批批 11 V6 那两条：待决行里多一段
+ *      **政策理由**，按 `v-if` 判据把它与另外那处 `.tk-dim` 分开认 ⇒ 断言 24→27、变异 6→8；
+ *      ⚠️ 注意手抄那份写的是 23，**连"24"这个中间数都没跟上过**）。
+ *    ⇒ 旧的那串 `119+342+50+46+43+27+32+23+51+16+44+221+4+6+7` **自洽地**等于 1031，
+ *    所以它**看着完全正常** —— 与 `checks/README.md` 里记的那次「那串自己加起来是 990」
+ *    是同一个坑的第二次（**自洽 ≠ 正确**：手抄的每一项都可能错，而合计数会让它看起来对）。
+ *    ⚠️ 本批**不重写**上面那段编年史（那是"当时记了什么"的档案），只把**当前值**改对。
+ * 🆕 2026-10-04「平台化 **批 11 收尾 · V3 未验清单**」：**新增** `taskcard_render_smoke_check.js`
+ *    **6** 条（本仓第一条**灌载荷**的 `TaskCard` 烟测），另外十五份没动 ⇒ 1036→**1042**
+ *    （脚本数十五→**十六**）。变异 507→**511**（M1~M4）。
+ *    🔴 **它是被"未验清单"逼出来的**：批 11 V3 那两行模板改动当时**没走渲染验证**，
+ *       而它的两个判据都是 `v-if` ⇒ **空态烟测照绿**（与 `eval_render_smoke` 里 ④⑤
+ *       两张卡同一个形状：那一次也是按空态先渲了一遍、**全绿**）。
+ *    🔴 造载荷时**当场现形一次**，值得记：只放"有码有理由 / 都没有"两条时，
+ *       M4（把前缀的 `v-if` 去掉）是**空操作** —— 外层 `v-if="d.reason"` 已经把空的挡住了
+ *       ⇒ 装置判它"没红"。补上第三条（**有理由、没码**）它才有意义，而那一格守的正是
+ *       `reason_code` 的作用：标签⛔ 不许拿"有没有理由"判，否则「工具自带的确认」
+ *       会被标成**政策拦截** —— 那是**撒谎**，而阳性那一格照样绿。
  * ⚠️ 加检查时
- *    必须回到这里改「十五个」与总数 —— 它不推导（推导得跑一遍每个子进程，而这里
- *    只想知道"规模大概多少"）。
+ *    必须回到文件末尾的 `EXPECTED` 表改数 —— 🆕 2026-10-04 起它**推导了**（本器本来就
+ *    跑每一个子进程，改成 `pipe` 顺手就能数），对不上**当场红**。
+ *    ⛔ 旧注释这里写的是「它不推导」—— 那句**是错的**，也是这个数漂了两处没人发现的根因。
  *
  * ## 为什么每个检查是**独立进程**
  *
@@ -224,7 +248,7 @@
  * ⚠️ 这里是**结构**检查，不是渲染测试：它钉「这一段在不在、选择器对不对」。
  * ⛔ 别把它读成「前端有测试了」。
  *
- * ⚠️ 这十五个文件各自带一份 `MUTATIONS`（「没红的用例是空用例」那条铁律的凭据），
+ * ⚠️ 这十六个文件各自带一份 `MUTATIONS`（「没红的用例是空用例」那条铁律的凭据），
  *    由 `node checks/mutate.js <check 文件>` 跑。⛔ 本聚合器**不**跑变异（每条变异是
  *    一次完整检查进程，那是**人工**装置）。
  *
@@ -398,22 +422,90 @@ const CHECKS = [
   // 而那正是它要防的东西。
   // ⚠️ 同族纪律照旧：不替代结构断言；临时产物写 `os.tmpdir()`（`checks/` 只读仓库文件）。
   'eval_render_smoke_check.js',
+  // 🆕🔴 2026-10-04（平台化批 11 收尾 · V3）· **真跑一次**待决（HITL）区块的渲染 ——
+  // 缘起：批 11 V3 在待决卡里加了「为什么轮到你来批」（政策理由 + `reason_code` 判的那个标签），
+  // 那一刻 build 绿、上面十四份结构断言全绿、变异全红 —— 因为它们**没有一条在执行渲染**。
+  // 🔴 它与前三条烟测**同族但多一层**：这段的两个判据都是 `v-if` ⇒ **空态下压根不渲染**
+  //   ⇒ 照 `toolsview` 那样渲空态会**全绿**，而那正是它要防的东西。
+  //   ⇒ 必须灌一份带 `pending_decisions` 的 task（同 `eval_render_smoke` 那条的教训）。
+  // 🔴 三条待决是**载荷的要点**，⛔ 别删掉任何一条：阳性（有码有理由）/ 阴性（都没有）/
+  //   **有理由没码**。第三条是第一版漏掉的，漏掉的后果**当场现形**：M4（把前缀的 `v-if`
+  //   去掉）在没有它时是**空操作**（外层 `v-if="d.reason"` 已经把空的挡住了），装置判它"没红"。
+  'taskcard_render_smoke_check.js',
 ]
 
+/* ── 断言数：**实测**，⛔ 不再是手抄 ──────────────────────────────────────────
+ * 🆕 2026-10-04 · 这个数一直是**手抄**的（上面那段编年史每一批都写「谁 +N、其余没动」）。
+ *   10-04 逐份实测，它**已经漂了两处**：`step2b` 写 119、真身是 **120**（与本批无关的旧
+ *   漂移）；`taskcard_replayable` 写 23、真身是 **27**（本批 +4）⇒ 四处写着的那句 1031
+ *   对不上真身。而**手抄的数不会自己红**，这就是它漂了两处没人发现的原因。
+ * 🔴 上面那句「它不推导（推导得跑一遍每个子进程，而这里只想知道"规模大概多少"）」**是错的**：
+ *   本器**本来就跑每一个子进程**，只是用 `stdio: 'inherit'` 把输出直接漏给了终端。
+ *   改成 `pipe` 再自己 `write` 回去，顺手就数得出来 —— 代价是**输出按文件成块**
+ *   （子进程跑完才吐，不再逐行直播），换来的是一个**对不上就红**的数。
+ * ⚠️ 记账口径 = **评测次数**（一行标记记一次）⇒ 按组循环的判据记 N 次，与手抄口径逐个吻合
+ *   （旧注释里那句「本器按**评测次数**记账，记 2」说的就是这件事）。
+ * ⚠️ 只认**两空格缩进**的标记行：结尾那行「🔴 N 条不符」的汇总不带缩进 ⇒ 不会被多记
+ *   （实测核对过：含标记行 28 / 计 27，差的就是那行汇总）。
+ * ⚠️ 两族标记都收：多数份打 `✓`/`✕`，五份打 `✅`/`🔴`。
+ * 🔴 改了断言就回来改这张表；**对不上当场红**，⛔ 别只改数、也别只改判据。 */
+const ASSERT_LINE = /^ {2}(?:✓|✕|✅|🔴|✗) /
+const EXPECTED = {
+  'step2b_struct_check.js': 120,
+  'step5_struct_check.js': 342,
+  'trace_struct_check.js': 55,
+  'agentstats_struct_check.js': 46,
+  'skillsupload_struct_check.js': 43,
+  'agentevent_struct_check.js': 33,
+  'task_trace_struct_check.js': 32,
+  'taskcard_replayable_check.js': 27,
+  'task_end_truthfulness_check.js': 51,
+  'taskcard_await_progress_check.js': 16,
+  'chatview_fold_check.js': 44,
+  'toolsview_list_detail_check.js': 221,
+  'toolsview_render_smoke_check.js': 4,
+  'taskcard_render_smoke_check.js': 6,
+  'agentconfig_render_smoke_check.js': 6,
+  'eval_render_smoke_check.js': 7,
+}
+
 let failed = 0
+let total = 0
+const drift = []
 for (const name of CHECKS) {
   console.log(`\n════ ${name} ════`)
-  const r = spawnSync(process.execPath, [path.join(__dirname, name)], { stdio: 'inherit' })
+  const r = spawnSync(process.execPath, [path.join(__dirname, name)], {
+    encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+  })
   if (r.error) {
     failed++
     console.log(`🔴 ${name} 起不来：${r.error.message}`)
-  } else if (r.status !== 0) {
+    continue
+  }
+  // 把子进程的输出原样吐回来（`inherit` 换 `pipe` 之后这一步不能省，否则什么都没了）。
+  process.stdout.write(r.stdout || '')
+  if (r.stderr) process.stderr.write(r.stderr)
+  if (r.status !== 0) {
     failed++
     console.log(`🔴 ${name} 退出码 ${r.status}`)
   }
+  const n = (r.stdout || '').split('\n').filter(l => ASSERT_LINE.test(l)).length
+  total += n
+  const want = EXPECTED[name]
+  if (want === undefined) drift.push(`${name} 没登记在 EXPECTED 里（新加的检查？）`)
+  else if (want !== n) drift.push(`${name}：登记 ${want} 条、实测 ${n} 条`)
+}
+
+/* 🔴 这张表对不上**就是红** —— 它是"断言数"这一栏**唯一**还用手抄的地方，
+   而手抄正是它漂了两处没人发现的原因。要么改判据、要么回来改数，两条都得做。 */
+if (drift.length) {
+  failed++
+  console.log('\n🔴 断言数对不上（`run_all.js` 的 EXPECTED 表）：')
+  for (const d of drift) console.log(`   · ${d}`)
+  console.log('   ⇒ 改了断言就回来改这张表；这张表与真身必须逐份相等。')
 }
 
 console.log(failed
   ? `\n🔴 ${failed}/${CHECKS.length} 个结构检查红了`
-  : `\n✅ ${CHECKS.length} 个结构检查全绿`)
+  : `\n✅ ${CHECKS.length} 个结构检查全绿 · 断言实测合计 ${total} 条`)
 process.exit(failed ? 1 : 0)

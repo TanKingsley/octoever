@@ -196,7 +196,13 @@ class _FakeTaskStore:
         self.checkpoints.append(payload)
         return True
 
-    def add_decision(self, task_id: str, *, tool: str, args: dict) -> dict | None:
+    def add_decision(self, task_id: str, *, tool: str, args: dict,
+                     reason_code: str = "", reason: str = "") -> dict | None:
+        # 🆕 批 11：真身多了这两个形参（政策原因码/理由）。⚠️ 替身**必须收下** ——
+        # 不收的表现是 `TypeError: got an unexpected keyword argument`，
+        # 而它发生在 `_stop_for_approval` 里 ⇒ **整条审批路径**都跑不起来
+        # （不是"少断言一条"，是"这条用例测的东西根本没执行"）。
+        # 本文件只用 `needs_approval` 那条闸门，⛔ 不传这两项 ⇒ 不记也无碍。
         did = f"dec{len(self.added) + 1:09d}"[:12]
         rec = {"id": did, "tool": tool,
                "args": {k: str(v) for k, v in (args or {}).items()}}

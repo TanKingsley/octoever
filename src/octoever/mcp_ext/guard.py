@@ -49,6 +49,8 @@ import logging
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
+from ..agent import policy
+from ..agent.policy import PolicyDeny
 from ..crawl.security import extract_host, host_in_allowed, is_internal_host
 
 logger = logging.getLogger(__name__)
@@ -152,6 +154,12 @@ def make_pre_check(server_id: str, url_fields=None, allowlist=(),
     🔴 **返回文本 = 拒绝**（那段文本按正常工具结果回喂给模型），返回 `None` = 放行 ——
     与 `_run_one_tool` 的"永不抛"契约一致，模型能看到原因并换个做法（换地址 / 换工具）。
     🔴 拒绝时**远端一次都不会被调用**（调用点在 `_run_one_tool` 里排在 pre_check 之后）。
+
+    🆕 **批次 11：拒绝时返回的是 `policy.PolicyDeny`（`str` 的子类）**，
+    除了那段文本还带一个 `.code`（有限枚举，见 `agent/policy.py` 那张码表）。
+    🔴 既有的**每一个**消费者都不用改：它 `isinstance(..., str)` 为真、比较为真、
+    `json.dumps` 为真 —— 那段文本也**逐字没变**（⛔ 文案是契约，别顺手统一措辞）。
+    加 `code` 是为了让下游"认得出来这是政策拦截"，⛔ 不是靠比对文本认的。
     """
     fields = [f for f in (url_fields or []) if isinstance(f, str) and f]
 
@@ -202,17 +210,21 @@ def make_pre_check(server_id: str, url_fields=None, allowlist=(),
                 continue
             scheme = _scheme_of(value)
             if scheme and scheme not in _ALLOWED_SCHEMES:
-                return (f"参数 {field} 只支持 http / https 地址（收到 {scheme}），"
-                        f"本次未调用外部服务。请改用其它地址或其它工具。")
+                return PolicyDeny(
+                    f"参数 {field} 只支持 http / https 地址（收到 {scheme}），"
+                    f"本次未调用外部服务。请改用其它地址或其它工具。",
+                    policy.CODE_ARG_BAD_SCHEME)
             blocked = next((h for h in hosts if not host_allowed(h, allowlist)), "")
             if not blocked:
                 continue
             logger.warning(f"[mcp_ext] pre_check 拦下内网入参 server={server_id} "
                            f"field={field} host={blocked} 全部解读={hosts}")
-            return (f"参数 {field} 指向内网/环回地址（{blocked}），已被本平台的安全策略拒绝，"
-                    f"本次**未调用**外部服务。请不要改用其它写法绕过它；"
-                    f"若该地址确实需要访问，应由管理员把它加进内网白名单。"
-                    f"你可以换一个公网可达的地址，或改用别的工具。")
+            return PolicyDeny(
+                f"参数 {field} 指向内网/环回地址（{blocked}），已被本平台的安全策略拒绝，"
+                f"本次**未调用**外部服务。请不要改用其它写法绕过它；"
+                f"若该地址确实需要访问，应由管理员把它加进内网白名单。"
+                f"你可以换一个公网可达的地址，或改用别的工具。",
+                policy.CODE_SSRF_INTERNAL)
 
         # ── 天花板：本能力包声明的允许域名 ──────────────────────────
         for field, allowed_hosts in host_rules.items():
@@ -233,36 +245,46 @@ def make_pre_check(server_id: str, url_fields=None, allowlist=(),
             # 🔴 文案**必须**与内网那句分得开（两句里不能出现对方的特征词）：
             # 混了的话，管理员会去改**内网白名单**（改错地方，且改完还是不生效）。
             # 内网那句的特征词是「内网白名单」⇒ 这句一个都不许出现。
-            return (f"参数 {field} 的取值不在**本工具**允许的域名列表里（{bad}），"
-                    f"本次**未调用**外部服务。本工具只允许访问："
-                    f"{'、'.join(allowed_hosts)}。请改用允许范围内的地址。")
+            return PolicyDeny(
+                f"参数 {field} 的取值不在**本工具**允许的域名列表里（{bad}），"
+                f"本次**未调用**外部服务。本工具只允许访问："
+                f"{'、'.join(allowed_hosts)}。请改用允许范围内的地址。",
+                policy.CODE_HOST_NOT_ALLOWED)
 
         # ── 参数规矩（整调用谓词，与具体是不是 URL 无关）──────────────
         if deny:
             hit = next((k for k in deny if k in a), "")
             if hit:
                 logger.warning(f"[mcp_ext] pre_check 拦下禁用参数 server={server_id} arg={hit}")
-                return (f"本工具不接受参数 {hit}（它被管理员列为禁用），"
-                        f"本次**未调用**外部服务。请去掉这个参数后重试。")
+                return PolicyDeny(
+                    f"本工具不接受参数 {hit}（它被管理员列为禁用），"
+                    f"本次**未调用**外部服务。请去掉这个参数后重试。",
+                    policy.CODE_ARG_FORBIDDEN)
         if allow:
             extra = next((k for k in a if k not in allow), "")
             if extra:
                 logger.warning(f"[mcp_ext] pre_check 拦下未声明参数 server={server_id} arg={extra}")
-                return (f"本工具只接受这些参数：{'、'.join(sorted(allow))}，"
-                        f"收到的 {extra} 不在其中，本次**未调用**外部服务。")
+                return PolicyDeny(
+                    f"本工具只接受这些参数：{'、'.join(sorted(allow))}，"
+                    f"收到的 {extra} 不在其中，本次**未调用**外部服务。",
+                    policy.CODE_ARG_UNDECLARED)
 
         for arg, limit in max_lens:
             value = a.get(arg)
             if isinstance(value, str) and len(value) > limit:
-                return (f"参数 {arg} 过长（{len(value)} 字，本工具上限 {limit} 字），"
-                        f"本次**未调用**外部服务。请缩短后重试。")
+                return PolicyDeny(
+                    f"参数 {arg} 过长（{len(value)} 字，本工具上限 {limit} 字），"
+                    f"本次**未调用**外部服务。请缩短后重试。",
+                    policy.CODE_ARG_TOO_LONG)
         for arg, options in one_ofs:
             if arg not in a:
                 continue
             value = a.get(arg)
             if isinstance(value, str) and value not in options:
-                return (f"参数 {arg} 只能是这些取值之一：{'、'.join(sorted(options))}"
-                        f"（收到 {value!r}），本次**未调用**外部服务。")
+                return PolicyDeny(
+                    f"参数 {arg} 只能是这些取值之一：{'、'.join(sorted(options))}"
+                    f"（收到 {value!r}），本次**未调用**外部服务。",
+                    policy.CODE_ARG_NOT_IN_ENUM)
         return None
 
     return _pre_check

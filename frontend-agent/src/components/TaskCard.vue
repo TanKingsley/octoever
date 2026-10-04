@@ -36,6 +36,18 @@
         <span v-html="Icons.lock" style="width:14px;height:14px;"></span>
         <span>这一步需要你确认：模型要调用 <code>{{ d.tool }}</code></span>
       </div>
+      <!-- 🆕 批 11 · V3：「**为什么**轮到你来批」。闸门里那句原话逐字呈现，
+           后面可能还带一句事实附注（「同一任务内第 N 次命中此政策」）。
+           ⚠️ 服务端在**写这条行时**就把次数拼进去了 —— 它不随重试继续涨。
+           🔴 空串是正常取值（工具自带的确认没有政策原因）⇒ 那一段整个不渲染，
+              而**不是**显示一句编出来的理由。
+           ⚠️ 用插值、⛔ 不用 `v-html`：这两列是服务端文本，但同一族的入参渲染
+              已按不可信处理（见下面 `argsText`），这里保持一致口径。
+           ⚠️ 复用 `.tk-dim`（既有且已过对比度闸门的一对色），⛔ 别新造 class：
+              新增色对会被 `tests/test_agent_css_scale.py` 拦，而那道闸**现在就有 3 条红**。 -->
+      <div v-if="d.reason" class="tk-dim">
+        <template v-if="d.reason_code">政策拦截 · </template>{{ d.reason }}
+      </div>
       <!-- 🔴 入参是**模型的提议**，按不可信文本渲染（与工具结果同一个口径）：
            用插值而不是 `v-html`，绝不把模型给的内容当标记解析。 -->
       <pre class="tk-args">{{ argsText(d) }}</pre>

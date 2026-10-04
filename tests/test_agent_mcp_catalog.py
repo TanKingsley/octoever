@@ -280,8 +280,14 @@ def test_catalog_is_empty_when_no_external_tools():
 # ═══════════════════════════════════════════════════════════
 
 def _run(spec: ToolSpec, args=None):
-    return asyncio.run(L._run_one_tool(
+    # ⚠️ `_run_one_tool` 回 4 个（批 10 加了 `attempts`）。本文件只看前三个，
+    # 但**必须显式解 4 个**：⛔ 不用 `[:3]` 切片（切片会让"将来再加一个返回值"
+    # 变成静默取前三个）。🔴 这里曾经直接 `return asyncio.run(...)` ⇒ 批 10 改 arity
+    # 之后本文件在**收集执行期**就 `ValueError` ⇒ 整文件不执行，
+    # 而默认不跑全量 pytest ⇒ 直到批 11 才一起发现（同伤的还有 4 个文件）。
+    out, ok, ms, _attempts = asyncio.run(L._run_one_tool(
         {"name": spec.name, "args": args or {}}, [spec], _ctx(), 1, 1, lambda _e: None))
+    return out, ok, ms
 
 
 def test_external_output_is_wrapped_as_untrusted():

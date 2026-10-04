@@ -223,6 +223,15 @@ def init_meta_db() -> None:
         ensure_agent_task_tables(engine)
     except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
         logger.warning(f"⚠️ agent 任务表建表失败（不影响启动，阶段 2 任务/暂停/恢复不可用）: {e}")
+    # 🆕 批 11：`agent_task_decisions` 补 reason_code / reason（待决行**为什么**轮到人来批）。
+    # 🔴 **必须排在 `ensure_agent_task_tables` 之后**（那条腿管建表、这条只管给已有表加列）。
+    #    缺列的失败形态是**审批界面整个打不开**（映射列必定进 SELECT ⇒ 1054），
+    #    而那时任务正卡在 `waiting_human` 上等人 —— 报错里一个字都不会提到缺列。
+    try:
+        from .utilities import ensure_agent_task_decision_columns
+        ensure_agent_task_decision_columns(engine)
+    except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
+        logger.warning(f"⚠️ agent 待决行补列失败（不影响启动，人工确认界面会报错）: {e}")
     # agent_prompt_history 建表（工作台「提示词」的快照 / 回滚）。
     # 🔴 缺表的失败形态**只在写侧发生、且可能被吞**：读当前提示词走 `prompt_templates`（照常），
     #    只有保存/回滚会炸；而留档那一步若被上层 try/except 吞掉，就是「保存成功了、

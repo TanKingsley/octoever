@@ -171,7 +171,7 @@ class AgentTurn(Base):
     total_timeout_ms: Mapped[int] = mapped_column(Integer, default=0)
     # 🆕 **每一轮模型说了什么 + 这一轮的模型耗时与用量** —— 形状
     # `[{"iter": 0, "text": "…", "ms": 12340, "in": 8000, "out": 512,
-    #    "cached": 1024, "cost": 0.15, "cur": "CNY"}]`
+    #    "cached": 1024, "cost": 0.15, "cur": "CNY", "step": 1, "steps": 3}]`
     # （`iter` 0 基，与 `trace` 每行的 `iter` 同源同值；`text` 由 `loop.py` 截断）。
     # 定义处是 `agent/loop.py::run_agent` 里的 `rounds` 列表。
     #
@@ -182,6 +182,12 @@ class AgentTurn(Base):
     #  · `cost` 缺 = **算不出钱**（未启用模型 / 包月模式 / 匹配不到唯一模型）——
     #    面板显示「—」，⛔ 别渲染成 `0.00`：那是把"不知道"画成"免费"。
     #  · 没有 `ms` 的**历史行**（本批之前落的）只有 `iter`/`text` ⇒ 补不了，按未知显示。
+    #  · 🆕 `step`/`steps` 缺 = **这一轮没挂在任何流程上**（或老行 / 步号读不出）——
+    #    界面**整列不出现**，⛔ 别显示成「第 1 步」（`step` 是 **0 基**，`0` 是**合法的
+    #    第一步** ⇒ 写成 0 会让"没挂流程"与"第 1 步"长得一样）。`step` 存 0 基、
+    #    界面显示 `step + 1`。⚠️ `steps`（总步数 M）与 `step` **同一时刻取、同一行落**
+    #    —— `spec` 刻意不进快照，让读侧拿 `flow_id` 现查会造出第二个真值源，
+    #    且流程改版后**历史行会显示成"新的 M"**。见 `loop.py::_flow_step_at`。
     #
     # 🔴 **一行 = 一轮**（`iter` 去重），由**两条独立写路**各写一次（模型一返回时写用量、
     # 本轮工具跑完之后写正文）⇒ 两处都只能**按键合并**，⛔ 谁都不许整行替换
@@ -490,6 +496,28 @@ class AgentTaskDecision(Base):
     ⛔ **绝不接受客户端携带的「我已确认」标记**（那等于把高危工具的门交给客户端）。
     决定行绑 `(task_id, decision_id)`、**不绑工具** —— 绑工具的话，用户确认一次
     就能对**别的任务**复用同一把钥匙。
+
+    ## 🆕 批 11：`reason_code` + `reason` —— **为什么要他来批**
+
+    在这之前，待决行只说得清「批哪个工具、什么入参」，**说不了「为什么轮到你」**。
+    对 `needs_approval` 那条路这没问题（理由就是工具本身高危）；但批 11 起多了
+    **政策升级**那条路：同一个待决界面，用户可能是被一个 `ssrf_internal` 拦下来的，
+    也可能是同一个码**第 3 次**命中才升上来的 —— 而两者在界面上**长得一模一样**。
+
+    🔴 **两列分工，⛔ 不是冗余**：`reason` 是**给人看的那句话**（`PolicyDeny` 的原文，
+    闸门里人写的），`reason_code` 是给机器判的有限枚举（`policy.CODE_*`）。
+    ⚠️ **⛔ 别只留 `reason_code` 靠前端按码拼文案** —— `policy.py` 的 docstring 里那条
+    纪律写死了：`code` 只用来**判**、不来**生成**文案（同一个码在不同上下文里措辞不同）。
+    ⚠️ 也⛔ 别只留 `reason`：那样"这一行是政策升级出来的吗"只能靠文本比对，
+    正是 `policy.py` 存在的理由。
+
+    ## 🔴 `''` 是**如实**的取值，不是"编一个像事实的默认值"
+
+    两列都 `NOT NULL DEFAULT ''`（补列必须带 `DEFAULT`，否则 MySQL 严格模式报 1364）。
+    存量行回填成 `''` = **「这条待决行不是政策升级出来的」** —— 而那是**真的**：
+    政策升级这条路（`_apply_policy_deny` 的 `escalate` 档）在批 11 之前不存在。
+    ⇒ 这一处与 `rounds` / `total_timeout_ms` 那两条「拒绝编默认值」**不矛盾**：
+    那两条防的是"给**未知**编一个**像已知**的值"，而这里 `''` 表达的是**确定的无**。
     """
 
     __tablename__ = "agent_task_decisions"
@@ -513,3 +541,68 @@ class AgentTaskDecision(Base):
     decided_by: Mapped[str] = mapped_column(String(64), default="")
     decided_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    # 🆕 批 11：这次为什么要人来批（见上面那段）。
+    # `''` = **不是政策升级出来的**（`needs_approval` 那条路 / 批 11 之前的存量行）。
+    # ⚠️ 48 与 `AgentPolicyHit.code` **同宽**（两处存的是同一个枚举）。
+    reason_code: Mapped[str] = mapped_column(String(48), nullable=False, default="")
+    #: 闸门里那句人写的拒绝原文（`str(deny)`），逐字存、⛔ 不重新生成。
+    #: 512 是上限：今天最长的拒绝文案约 80 字，留足余量而不用 `TEXT`
+    #: （`TEXT` 在 MySQL 上不进行内、读它有额外一次 IO，而这一列是**审批人每次都在读**的）。
+    reason: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+
+
+class AgentPolicyHit(Base):
+    """🆕 批 11：**政策命中的计数台账** —— 同一任务 × 同一码命中了几次（§10 ③④）。
+
+    ## 这张表补的是「认得出**它在试探**」这件事
+
+    `POLICY_SEVERITY` 只说"这一条该拒"，说不了"**这是第几次**"。而单次越界多半是
+    模型笔误（⇒ 拒绝就够了），**同一任务内重复捶**才是它在试探（⇒ 该停下来问人）。
+    计数落在**任务 × 码**这一格上，正是为了答后者。
+
+    ## 🔴 为什么不复用 `_ToolBreaker`（批 10 那个）
+
+    两件事的**处置方向相反**：熔断问「这个**服务**坏了吗」（处置=摘工具），
+    政策命中问「这个**模型**在试探吗」（处置=升级人审 / 终止）。共用一份计数会把
+    两组阈值搅在一起 —— 而它们**今天就已经是分开的**（`loop.py` 的判据本来就是两条）。
+    ⚠️ **顺带订正一处措辞**（落地实测）：设计稿 §10 ④ 写的是"不复用批 10 **熔断表**"，
+    但 `_ToolBreaker` **不是表、是进程内对象**（`loop.py:619`）⇒ 那句话里"表"字是虚的。
+    决策本身（**另开一份、不共用**）不变，此处记一笔免得下一个人去找那张不存在的表。
+
+    ## 🔴 只有 (task_id, code) 唯一索引，且它**是**正确性锚
+
+    计数靠"先查后写"（同一个任务内的调用是**串行**的：租约保证一个任务只有一个执行体，
+    而循环内一次只跑一个工具调用）⇒ 复合唯一索引是让"并发下也不会落两行"这件事
+    **由数据库兜住**，⛔ 不靠调用方自觉。⚠️ `hits` 那列不是一个可累加的账 —
+    它必须与"有没有这一行"一起读，两处对不上就是漂了。
+
+    ## ⚠️ 与 `agent_tasks` 一样**不入 TTL**（登记项，⛔ 不是遗漏）
+
+    `agent/retention.py` §5.4 那张权威动作表管三张表 + 两张子表，**没有本表**
+    （`agent_tasks` 自己也不入）。⇒ 本表的增长正比于**真实拦截次数**、⛔ 不正比于流量
+    （一条 policy 都不命中就一行都不写），而且它同时是一份**命中台账**，
+    天然属于"要留证"的那种数据。**若要清理它，必须单独定口径**（与 `agent_eval_*`
+    同一处境：不清理是有意的，不是忘了）。
+    """
+
+    __tablename__ = "agent_policy_hits"
+    __table_args__ = (
+        # 🔴 索引写在**模型**上（⛔ 别只写在迁移里）：兜底腿走 `__table__.create`
+        # 自动带上，走兜底的库才不会缺索引（同 `ensure_agent_eval_tables` 那段）。
+        # 🔴 **unique=True 是这张表的正确性锚**，不是性能优化（见类 docstring）。
+        Index("ix_agent_policy_hits_task_code", "task_id", "code", unique=True),
+        _MYSQL,
+    )
+
+    id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    task_id: Mapped[str] = mapped_column(String(12), nullable=False)
+    # `policy.py` 的 `CODE_*` 之一。⚠️ 长度按**最长那个码**留余量：码是代码里的常量，
+    # 加长它是一次发版 ⇒ 列宽不该成为"加一个码"的隐性门槛（`String(48)` 足够）。
+    code: Mapped[str] = mapped_column(String(48), nullable=False)
+    # 累计命中次数（≥1 才有这一行）。⚠️ 它**不是** `count(*)` 的缓存 ——
+    # 一次命中只写一行、`hits` 自增，行数与命中次数**不相等**（别拿行数当计数）。
+    hits: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    first_seen_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    # 排序/展示用这一列（同 `agent_config_changes`：秒级，同秒并列顺序**不保证**）。
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)

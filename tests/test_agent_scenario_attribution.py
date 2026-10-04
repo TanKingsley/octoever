@@ -529,14 +529,14 @@ MUTATIONS = [
     # ⚠️ 锚必须**带上 `mounted_marks` 那一行**：两句返回值在 `_skill_card_mount` 里
     # 长得**逐字一样**（那里是 `card.mounted_marks`），只锚返回值会撞"出现 2 次"。
     ("A1 `_scenario_mount` 只回段落不回 id/版本", "src/octoever/agent/loop.py",
-     ('        marks = mounted_marks(block, tool_names, mods)\n'
-      '        return (mount_block(block, tool_names, mods),\n'
+     ('        return (mount_block(block, tool_names, mods),\n'
       '                [i for i, _v in marks],\n'
-      '                {i: v for i, v in marks})'),
-     ('        marks = mounted_marks(block, tool_names, mods)\n'
-      '        return (mount_block(block, tool_names, mods),\n'
+      '                {i: v for i, v in marks},\n'
+      '                forced)'),
+     ('        return (mount_block(block, tool_names, mods),\n'
       '                [],\n'
-      '                {})')),
+      '                {},\n'
+      '                forced)')),
 
     # ② 记账改用**意图**（勾了就记，不管挂没挂上）—— id 与版本**两列同时**被污染
     #    （这正是"两列必须同源"那条纪律的红色证据：一个变异同时打红两列）
@@ -547,10 +547,10 @@ MUTATIONS = [
 
     # ③ 读配置炸了记空值（把失败编成"没装方案"）—— 两列的三态**一起**塌
     ("A3 读配置失败回空值而不是未知", "src/octoever/agent/loop.py",
-     ('        logger.warning("拼「方案」段落失败，按一条都没启用处理", exc_info=True)\n'
-     '        return "", None, None'),
-     ('        logger.warning("拼「方案」段落失败，按一条都没启用处理", exc_info=True)\n'
-     '        return "", [], {}')),
+     # ⚠️ 锚**只取那一行 return**：warning 与它之间隔着四条注释（批 17 加的），
+     #    连起来写会"一次都没出现"（= 空操作，装置当场拦下）。
+     '        return "", None, None, None',
+     '        return "", [], {}, {}'),
 
     # ④ 恢复时重读配置（把过去归到新勾选上）
     ("A4 恢复时重读配置而不是接快照", "src/octoever/agent/loop.py",

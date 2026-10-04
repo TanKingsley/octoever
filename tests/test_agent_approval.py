@@ -146,6 +146,9 @@ class _FakeStore:
         self.decision_writable = decision_writable
         self.checkpoints: list[dict] = []
         self.added: list[dict] = []
+        #: 🆕 批 11：每次 `add_decision` 收到的 `(reason_code, reason)` ——
+        #: 本文件的用例都不传 ⇒ 全是 `("", "")`，那就是"不写政策原因"的机器化陈述。
+        self.reasons: list[tuple[str, str]] = []
         self.status_reads = 0
         #: 🆕 挂起唤醒批：批准一个 `awaits_event` 工具之后要落「在等什么」三列。
         self.await_rows: list[dict] = []
@@ -162,9 +165,15 @@ class _FakeStore:
                                 "deadline": deadline})
         return True
 
-    def add_decision(self, task_id: str, *, tool: str, args: dict) -> dict | None:
+    def add_decision(self, task_id: str, *, tool: str, args: dict,
+                     reason_code: str = "", reason: str = "") -> dict | None:
         if not self.decision_writable:
             return None
+        # 🆕 批 11：两个 `needs_approval` 路径的用例**都不传**这两项 ⇒ 断言它们为空即可
+        # 钉住「工具自带的闸门不写政策原因」（⛔ 别给这条闸门也编一个理由：
+        # 那会让审批界面上分不出"工具高危"与"政策升级"）。
+        # 返回值形状与真身**逐字一致**（真身也只回 id/grant_id/tool/args）。
+        self.reasons.append((reason_code, reason))
         did = f"dec{len(self.added) + 1:09d}"[:12]
         rec = {"id": did, "grant_id": "grant-" + did, "tool": tool,
                "args": {k: str(v) for k, v in (args or {}).items()}}
@@ -306,6 +315,14 @@ async def test_the_gate_stops_before_the_high_risk_call_is_sent(env, signal):
     )
     assert [d["tool"] for d in store.added] == ["danger"], (
         f"待决行不对：{store.added} —— 审批人看不到他到底在批什么"
+    )
+    # 🆕 批 11 · V3 的**反面**：工具自带的这道闸门**不是**政策升级出来的
+    # ⇒ 两列都必须是**空串**（⛔ 不是"编一句像事实的默认值"）。
+    # ⚠️ 这一条同时钉住"把 `reason_code` 默认成 'needs_approval' 之类"的改法：
+    #    那会让界面把每一次普通高危确认都标成「政策拦截」，而它根本不是。
+    assert store.reasons == [("", "")], (
+        f"工具自带闸门写下了政策理由 {store.reasons!r} —— 这条路没有政策原因，"
+        "空串才是如实的取值（理由见 `models.AgentTaskDecision` 那段）"
     )
     assert "人工确认" in out["unfinished"], (
         f"未完成原因没说清是在等确认：{out['unfinished']!r}"
@@ -1200,3 +1217,22 @@ async def test_a_rejected_crawl_run_is_never_sent(env, signal, monkeypatch, _ali
 def _plain(msg) -> str:
     content = getattr(msg, "content", "")
     return content if isinstance(content, str) else str(content)
+
+
+# ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
+# 🆕 批 11 · V9 补的：这条分支**早就有判据**（`test_a_pending_or_missing_decision_fails_closed`），
+# 但它的 docstring 里那句「变异：改成当作批准 ⇒ 红」**从来没被登记过** —— 全仓零命中
+# （`grep "decided == DECISION_APPROVED" tests/` 空），也就是说这条判据**红没红过没人验**。
+# ⚠️ 这正是本仓第 24 条陷阱的形状：判据写了、装置没接，红不红全靠运气。
+MUTATIONS = [
+    # 🔴 打**方向的默认值**：把"读不到决定"塞进"已批准"那一支。
+    #    ⚠️ 这个改法**不抛异常、不报错**，恰恰相反 —— 它让流程"顺畅"地往下走：
+    #       pending（人还没点）与"表里根本没这条 id"两种情形都会被当成点头了，
+    #       于是**一次没有人批准过的高危调用被真的执行了**。
+    #    ⛔ 别改成 `elif False:` 之类（那会落进 NameError，红的是别的句子）。
+    ("A1 读不到决定就当成已批准（没人点头的高危调用被执行）",
+     "src/octoever/agent/loop.py",
+     "            if decided == DECISION_APPROVED:\n",
+     "            if decided != DECISION_REJECTED:\n",
+     "tests/test_agent_approval.py::test_a_pending_or_missing_decision_fails_closed"),
+]

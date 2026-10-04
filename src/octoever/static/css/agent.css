@@ -297,7 +297,7 @@ input,select,textarea,button{font-family:inherit}
 .proc-head .ms{margin-left:auto;font-size:11px;color:var(--c-text-muted);font-family:var(--font-mono)}
 /* 🆕 批 10：与 `.trace-panel .tp-rt` **同形同色**（两屏说的是同一件事，长得不一样才会
    被读成两件事）。⚠️ 同 `.tp-rt`：中性色，⛔ 不用警告色 —— 重试成功是好结果。 */
-.proc-head .rt{border:1px solid var(--c-border);border-radius:3px;padding:0 4px;
+.proc-head .rt{border:1px solid var(--c-border);border-radius:var(--radius-code);padding:0 4px;
   font-size:11px;color:var(--c-text-muted);font-family:var(--font-mono);flex-shrink:0}
 .proc-args{padding:0 13px 10px 35px;font-family:var(--font-mono);font-size:11px;color:var(--c-text-muted);word-break:break-all;line-height:1.6}
 .proc-sum{padding:0 13px 10px 35px;font-size:12px;color:var(--c-text-secondary);line-height:1.75;word-break:break-word}
@@ -1497,6 +1497,15 @@ input,select,textarea,button{font-family:inherit}
   color:var(--c-text-muted)}
 .trace-panel .tp-round[open] > summary::before{content:'▾'}
 .trace-panel .tp-round-n{flex-shrink:0}
+/* 🆕 批 ⑦：这一轮挂在**流程**的哪一步（`rounds[].step/steps`）。紧挨轮号摆。
+   🔴 **不是轮次**：轮次是"这是第几次模型调用"，步号是"走到流程的第几步"，
+   两者不等（一格流程步可能跨多轮）⇒ 措辞用的是注入给模型的那句「第 N 步 / 共 M 步」。
+   ⚠️ 色档与 `.tp-round-c` 同级（muted）：它是**定位**信息，不是这一轮的结论，
+   ⛔ 别抬到 `--c-text-secondary` —— 那会让它比"失败 N"还抢眼。
+   ⚠️ **不设 `font-size`**：继承 summary 的 11px（本表的字号阶梯有闸门盯着，
+   ⛔ 别在这加一个档外的值）。等宽数字只为逐轮往下读时"第 10 步"不与"第 9 步"错位。 */
+.trace-panel .tp-round-s{font-weight:400;color:var(--c-text-muted);flex-shrink:0;
+  font-variant-numeric:tabular-nums}
 .trace-panel .tp-round-c{font-weight:400;color:var(--c-text-muted);flex-shrink:0}
 /* 🆕 这一轮**模型**花的：耗时 · token · 金额（`rounds[].ms/in/out/cost/cur`，批 3）。
    摆在轮号/调用数/状态之后 —— 左边那两个答"干了什么"，这块答"为什么慢、贵不贵"。
@@ -1559,7 +1568,7 @@ input,select,textarea,button{font-family:inherit}
    （`.tp-ms` 有 `margin-left:auto` 把时间顶到最右），所以它跟工具名排在一起。
    🔴 配色用中性 `--c-text-muted`、**不用**警告色：重试**成功**是正常的好结果
    （`ok` 为真时照样显示"重试 1 次"），涂成橙的会让它看起来像个问题。 */
-.trace-panel .tp-rt{border:1px solid var(--c-border);border-radius:3px;padding:0 4px;
+.trace-panel .tp-rt{border:1px solid var(--c-border);border-radius:var(--radius-code);padding:0 4px;
   font-size:11px;color:var(--c-text-muted);font-family:var(--font-mono);flex-shrink:0}
 .trace-panel .tp-args{font-family:var(--font-mono);font-size:11px;color:var(--c-text-secondary);
   word-break:break-all;margin-top:4px}
@@ -1707,7 +1716,7 @@ body.col-resizing iframe{pointer-events:none}
 /* 上传技能行的来源标记。🔴 它是**信息**不是装饰：区分"正文整段注入"与
    "只挂名片、正文按需展开"两种对模型行为不同的东西。
    ⚠️ 词表只有一个词（「上传」）：内置那批**不加**这个标记 —— 两边都加等于没加。 */
-.cfg-src{flex-shrink:0;font-size:11px;line-height:1;padding:2px 6px;border-radius:6px;
+.cfg-src{flex-shrink:0;font-size:11px;line-height:1;padding:2px 6px;border-radius:var(--radius-xs);
   border:1px solid var(--c-border);color:var(--c-text-secondary);white-space:nowrap}
 /* 单选圈：与上面复选框同一条口径（能点就 `cursor:pointer`，⛔ 不无条件写 not-allowed）。
    ⚠️ 本行**故意不写 `:disabled`**：流程这一组里**没有禁用态**（用不了只是旁边说一句，
@@ -2094,6 +2103,9 @@ body.col-resizing iframe{pointer-events:none}
    有了这条"那句话），任何一处改了另一处会**静默说谎**。
    ⚠️ 这一屏画的是**平台级**的东西（装上的技能对全部空间可见）⇒ 它与 `.ext-view`
    同属"平台配置"，⛔ 别把它读成某个空间的业务功能。
+   🔴 间距 / 行高 / 圆角**只准用既有档位**（`--space-1..5` · 六档行高 · `--radius-*`）——
+   `tests/test_agent_css_scale.py` 的四张闭集钉着；这一块 2026-10-04 收敛过一次
+   —— **实测 4 处**（`gap:4px`/`gap:6px`/`line-height:1.7` ×2；当时全 CSS 越界共 23 处）。
    ══════════════════════════════════════════════════════════════════════════ */
 /* 形状照 `.tasks-view` / `.stats-view`：**整屏自己滚**（`flex:1;min-height:0;overflow-y:auto`）
    —— 页面壳不滚，⛔ 别改成外层滚（同那两屏的纪律）。 */
@@ -2123,11 +2135,11 @@ body.col-resizing iframe{pointer-events:none}
 .skv-h-ico{width:15px;height:15px;flex-shrink:0;color:var(--c-accent)}
 .skv-card-h.bad .skv-h-ico{color:var(--c-danger)}
 .skv-row{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap}
-.skv-check{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--c-text-secondary);cursor:pointer}
-.skv-msg{margin-top:10px;font-size:12px;line-height:1.7;padding:8px 10px;border-radius:var(--radius-xs)}
+.skv-check{display:flex;align-items:center;gap:var(--space-2);font-size:12px;color:var(--c-text-secondary);cursor:pointer}
+.skv-msg{margin-top:10px;font-size:12px;line-height:1.75;padding:8px 10px;border-radius:var(--radius-xs)}
 .skv-msg.ok{background:var(--c-success-light);color:var(--c-success-text)}
 .skv-msg.err{background:var(--c-danger-light);color:var(--c-danger-text)}
-.skv-help{margin-top:12px;font-size:11px;color:var(--c-text-muted);line-height:1.7}
+.skv-help{margin-top:12px;font-size:11px;color:var(--c-text-muted);line-height:1.75}
 .skv-problems{margin:0;padding-left:18px;font-size:11px;color:var(--c-text-muted);line-height:1.9}
 .skv-table{width:100%;border-collapse:collapse;font-size:12px}
 .skv-table th{text-align:left;font-size:11px;font-weight:500;color:var(--c-text-muted);
@@ -2136,7 +2148,7 @@ body.col-resizing iframe{pointer-events:none}
 .skv-nm{font-weight:600;font-size:12px}
 .skv-id{background:none;color:var(--c-text-muted)}
 .skv-c{font-size:11px;color:var(--c-text-muted);line-height:1.6}
-.skv-confirm{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--c-text-muted)}
+.skv-confirm{display:inline-flex;align-items:center;gap:var(--space-1);font-size:11px;color:var(--c-text-muted)}
 /* 行内那几颗小按钮（卸载 / 确认 / 取消）：**就地缩**，⛔ 不给 `.tk-btn` 加一个全局的
    `.sm` 变体 —— 那会让别的屏也能用上它，而这一屏的"小"是**为表格行**定的。 */
 .skv-confirm .tk-btn,.skv-table td>.tk-btn{padding:3px 8px;font-size:11px}
@@ -2153,6 +2165,10 @@ body.col-resizing iframe{pointer-events:none}
 
    ⚠️ 与 `skv-` / `stv-` 同一套变量与卡片形态：**同一个模块里的三张配置屏长得不一样
       会被读成三件不同的事**。⛔ 别在这里新造配色，只用 `--c-*` 既有变量。
+   🔴 同理，间距 / 行高 / 圆角**只准用既有档位**（`--space-1..5` · 六档行高 · `--radius-*`）
+   —— `tests/test_agent_css_scale.py` 的四张闭集钉着；上面那句"三张屏长得不一样"当初
+   就写在这一块里，而这一块自己新造了 **16 处**半档间距/行高（2026-10-04 收敛：
+   `gap:2/5/10/12/14px`、`line-height:1.65/1.7/1.8`，当时全 CSS 越界共 23 处）。
    ⛔ 不碰 `extraction.css` / `app.css` / 爬虫样式（用户红线）。
    ═══════════════════════════════════════════════════════════════════════════ */
 
@@ -2173,7 +2189,7 @@ body.col-resizing iframe{pointer-events:none}
 
 /* 诚实条款（设计稿 §5.4）：**不是折叠块**，是阅读前提。 */
 .ev-honest{padding:10px 14px;border-radius:var(--radius-sm);border:1px solid var(--c-border);
-  background:var(--c-surface-alt);margin-bottom:14px;font-size:12px;line-height:1.8}
+  background:var(--c-surface-alt);margin-bottom:14px;font-size:12px;line-height:1.75}
 .ev-honest-h{display:flex;align-items:center;gap:var(--space-2);font-weight:600;margin-bottom:4px}
 .ev-honest-ico{width:14px;height:14px;flex-shrink:0;color:var(--c-accent)}
 .ev-honest ul{margin:0;padding-left:18px;color:var(--c-text-muted)}
@@ -2200,11 +2216,11 @@ body.col-resizing iframe{pointer-events:none}
 .ev-newset{display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap;margin-bottom:12px}
 
 .ev-note{font-size:12px;line-height:1.75;color:var(--c-text-muted);margin-bottom:10px}
-.ev-help{font-size:12px;line-height:1.8;color:var(--c-text-muted);margin-top:10px}
-.ev-msg{font-size:12px;line-height:1.7;margin-bottom:8px}
+.ev-help{font-size:12px;line-height:1.75;color:var(--c-text-muted);margin-top:10px}
+.ev-msg{font-size:12px;line-height:1.75;margin-bottom:8px}
 .ev-msg.ok{color:var(--c-success-text)}
 .ev-msg.err{color:var(--c-danger-text)}
-.ev-inline{display:inline-flex;align-items:center;gap:5px;margin-left:12px;cursor:pointer}
+.ev-inline{display:inline-flex;align-items:center;gap:var(--space-1);margin-left:12px;cursor:pointer}
 
 /* 「从历史挑」的勾选列表 —— 🔴 `max-height` + 内部滚动是**承重**的：
    50 条问题全铺开会把下面「发起回放」那张卡推到几屏之外，而两者是一件事的两步。 */
@@ -2228,7 +2244,7 @@ body.col-resizing iframe{pointer-events:none}
 .ev-table td{padding:6px 8px;border-bottom:1px solid var(--c-border);vertical-align:top}
 .ev-table tr:last-child td{border-bottom:0}
 .ev-c{text-align:center;white-space:nowrap}
-.ev-q{line-height:1.65;word-break:break-word}
+.ev-q{line-height:1.6;word-break:break-word}
 
 .ev-tag{font-size:11px;padding:1px 7px;border-radius:var(--radius-xs);white-space:nowrap;
   background:var(--c-surface-alt);color:var(--c-text-muted)}
@@ -2239,16 +2255,16 @@ body.col-resizing iframe{pointer-events:none}
 
 .ev-block{border-top:1px solid var(--c-border);padding-top:12px}
 .ev-block-h{font-size:12px;font-weight:600;margin-bottom:6px}
-.ev-kv{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;line-height:1.8}
-.ev-rows{display:flex;flex-direction:column;gap:2px}
-.ev-rrow{display:flex;justify-content:space-between;gap:12px;font-size:12px;
+.ev-kv{display:flex;gap:var(--space-4);flex-wrap:wrap;font-size:12px;line-height:1.75}
+.ev-rows{display:flex;flex-direction:column;gap:var(--space-1)}
+.ev-rrow{display:flex;justify-content:space-between;gap:var(--space-4);font-size:12px;
   line-height:1.9;padding:2px 0}
 .ev-rk{color:var(--c-text-muted)}
 .ev-rv{font-variant-numeric:tabular-nums;flex-shrink:0}
 
 /* 对比的两列 —— 🔴 **等宽**（`flex:1`）：两列宽度不等会让某一边"看起来更重要"，
    而这一屏的纪律恰恰是**不给任何倾向**。 */
-.ev-cmp2{display:flex;gap:12px;margin-bottom:12px}
+.ev-cmp2{display:flex;gap:var(--space-4);margin-bottom:12px}
 .ev-cmp-col{flex:1;min-width:0;border:1px solid var(--c-border);border-radius:var(--radius-xs);
   padding:8px 11px;background:var(--c-surface-alt)}
 .ev-cmp-h{font-size:12px;font-weight:600;margin-bottom:4px}
@@ -2257,7 +2273,7 @@ body.col-resizing iframe{pointer-events:none}
 /* 配对表的两侧格子：A / B **同形**（同一套 class）—— 版式一旦不对称，
    "哪边好"就会被表格本身暗示出来。 */
 .ev-cmp-table td{vertical-align:top}
-.ev-side{font-size:12px;line-height:1.7}
+.ev-side{font-size:12px;line-height:1.75}
 .ev-side-none{color:var(--c-text-muted);font-style:italic}
 .ev-side-v{font-weight:600;margin-bottom:2px}
 .ev-side-u{color:var(--c-danger-text);margin-bottom:2px}
@@ -2275,21 +2291,21 @@ body.col-resizing iframe{pointer-events:none}
    只并排**当时的事实**，不出现"改善 / 胜出 / 幅度"这类字样（`eval_report.py` 抬头）。
    ⚠️ 段与段**同形**（同一套 class、同宽），理由同 `.ev-cmp-table` 那条注释：
    版式一旦不对称，就会被读成"哪一段更好"。 */
-.ev-tl-line{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+.ev-tl-line{display:flex;flex-wrap:wrap;gap:var(--space-4);margin-top:10px}
 .ev-tl-seg{flex:1 1 210px;min-width:0;border:1px solid var(--c-border);
   border-radius:var(--radius-xs);padding:8px 10px;background:var(--c-surface-alt)}
-.ev-tl-h{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;margin-bottom:2px}
+.ev-tl-h{display:flex;align-items:center;gap:var(--space-2);font-size:12px;font-weight:600;margin-bottom:2px}
 .ev-tl-i{flex-shrink:0;font-variant-numeric:tabular-nums;color:var(--c-text-muted)}
 .ev-tl-n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ev-tl-t{font-size:11px;margin-bottom:6px}
-.ev-tl-f{display:flex;gap:6px;font-size:12px;line-height:1.65}
+.ev-tl-f{display:flex;gap:var(--space-2);font-size:12px;line-height:1.6}
 .ev-tl-k{flex-shrink:0;width:56px;color:var(--c-text-muted)}
 .ev-tl-v{flex:1;min-width:0;overflow-wrap:anywhere}
 /* 三态各给一个视觉口径：**未知**用斜体（"没说"读起来就不像个事实），
    空与有值都正体 —— 但它们各自有各自的措辞，⛔ 不靠颜色区分。 */
 .ev-tl-v.k-unknown{font-style:italic;color:var(--c-text-muted)}
 .ev-tl-v.k-none{color:var(--c-text-muted)}
-.ev-tl-note{font-size:12px;line-height:1.7;margin-top:6px}
+.ev-tl-note{font-size:12px;line-height:1.75;margin-top:6px}
 .ev-tl-act{margin-top:8px;width:100%}
 /* 🆕 批 14b：**变更格**（时间线的尾端："改了但还没跑回放"那一格）。
    🔴 **⛔ 不改宽、⛔ 不改字号、⛔ 不用 `opacity`** —— 段与段必须同形，

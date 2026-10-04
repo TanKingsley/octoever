@@ -928,6 +928,12 @@ function restore(turns) {
         trace: t.trace || [],
         rounds: t.rounds || [],
       },
+      // 🆕 批 ⑦：**临时**那一份轮级步号（来自实时流的 `round_start` / `round_end`）。
+      // 🔴 翻历史这一路**必须是空的**：回放出来的轮次，步号就在上面 `meta.rounds`
+      // 那些行里（服务端落库时一并写进去的）—— 这里再填一份就是第二个真值源，
+      // 而两份迟早不一致（比如流程改版后 `roundSteps` 是新 M、落库那份是旧 M）。
+      // ⚠️ 留着这个空对象只为**形状一致**（`TracePanel.build` 无条件读它）。
+      roundSteps: {},
       streaming: false,
     }))
   }
@@ -1004,6 +1010,16 @@ const HANDLERS = {
     m.notes += (m.notes ? '\n' : '') + (evt.text || '')
   },
 
+  /* 🆕 批 ⑦：轮级起止两帧 —— 本屏**只**从它们取「这一轮挂在流程的哪一步」。
+     🔴 **其余轮级数字（耗时 / 用量 / 金额）仍然只走 `done.rounds`**，⛔ 别顺手把
+     `elapsed_ms` 之类也抄进来：那一份与刷新后走 REST 的是**同一份**，从这里再攒一遍
+     就是"同一屏两种口径"（本文件栽过的坑）。
+     分界线的判据：**步号只有这两帧有**（`done` 要等流结束），别的数字两处都有。
+     ⚠️ 两帧都记是**有意的**，不是重复：后端两帧都带这对键（见
+     `agent/loop.py::_emit_round_start` 那段），谁先到谁先用。 */
+  round_start(evt, m) { noteRoundStep(evt, m) },
+  round_end(evt, m) { noteRoundStep(evt, m) },
+
   tool_call(evt, m) {
     m.procs.push({ idx: String(evt.idx ?? m.procs.length), tool: evt.tool, args: evt.args || '', status: 'running', summary: '', ms: 0 })
   },
@@ -1061,6 +1077,20 @@ const HANDLERS = {
   },
 }
 
+/* 🆕 批 ⑦：把这一轮的流程步号按 `iter` 记下来（`round_start` / `round_end` 共用）。
+   🔴 **缺键 ⇒ 什么都不记**（⛔ 不写 `0`）：`step` 是 **0 基**，`0` 是**合法的第一步**
+   ⇒ 兜成 0 会把"这一轮没挂流程"显示成「第 1 步 / 共 M 步」。同一份纪律见
+   `models/agent.py` 里 `rounds` 那一列的注释。
+   🔴 **单独一个字段、⛔ 不建 `m.meta`**：`m.meta === null` 是「还不知道」的判据
+   （`TracePanel` 靠它把轮数/总耗时显示成 `—` 而不是 `0`）—— 为了塞一个步号就把它
+   建出来，会让那一屏重新开始谎报「0 次 · 0.00 s」，而那正是批 3 修掉的 bug。 */
+function noteRoundStep(evt, m) {
+  if (typeof evt.iter !== 'number') return
+  if (typeof evt.step !== 'number' || typeof evt.steps !== 'number') return
+  if (!m.roundSteps) m.roundSteps = {}
+  m.roundSteps[evt.iter] = { step: evt.step, steps: evt.steps }
+}
+
 function handleEvent(evt, m) {
   const h = HANDLERS[evt.stage]
   /* 🔴 认识的、不认识的，**都先问一句「这一帧我认得吗」** —— 这一句不在 `if (h)` 里面：
@@ -1094,7 +1124,7 @@ async function send() {
   // 🔴 必须 `reactive(m)` 再 push，**不能 push 裸对象后继续改那个局部变量** ——
   // Vue 的响应式发生在代理上，改原对象上的属性不会触发重渲染（表现：流式期间界面不动，
   // 直到别的什么把它碰一下才一次性刷出来）。
-  const m = reactive({ role: 'assistant', procs: [], answer: '', thinking: '', notes: '', restored: false, unfinished: '', err: '', meta: null, streaming: true, cid: app.conversationId })
+  const m = reactive({ role: 'assistant', procs: [], answer: '', thinking: '', notes: '', restored: false, unfinished: '', err: '', meta: null, streaming: true, cid: app.conversationId, roundSteps: {} })
   messages.value.push(m)
   sending.value = true
   scrollToEnd()

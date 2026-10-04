@@ -33,13 +33,16 @@ from __future__ import annotations
 #: 契约版本。**载荷形状改了必须 +1**（加键也算 —— 那是"只进不出"里"进"的那一半）。
 #: 前端按它决定怎么解帧；不认识的高版本应当**如实说出来**（见 `ChatView.handleEvent`）。
 #: ⚠️ **版本史**：1 = 批 4 定稿；**2 = 批 10**（`tool_result` 加 `attempts`）；
-#: **3 = 批 9**（`round_start` 加 `omitted`）。
+#: **3 = 批 9**（`round_start` 加 `omitted`）；**4 = 批 ⑦**（`round_start` / `round_end`
+#: 各加 `step` / `steps` —— 轮级**流程步号**，见 `loop.py::_flow_step_at`）。
 #: 抬版本的理由逐字见不变式 2 —— 加键也算，因为前端要能**按版本**决定怎么解，
 #: 而不是靠"能不能读到某个键"去猜（猜错的表现是：老服务端的帧被新前端当成
 #: "重试了 0 次"或"没重试"读出来，两者都不是事实）。
 #: 🔴 **3 是一次"同一版号只抬一次"的实例**：批 9（`omitted`）与设计稿 ⑦（实时步号）
 #: 都要抬，而 ⑦ 还没落地 ⇒ 本批抬到 3，⑦ 落地时抬到 4。⛔ 不许两批各自写死「2→3」。
-CONTRACT_VERSION = 3
+#: ✅ **4 = 批 ⑦ 落地**（`round_start` / `round_end` 各加 `step` / `steps`）——
+#: 按上面那条约定**从 3 抬到 4**，⛔ 不是把 ③ 那行改回「2→3」。
+CONTRACT_VERSION = 4
 
 # ── stage 常量表 ────────────────────────────────────────────────────────────
 #: 流的第一帧：把 `task_id` 交给前端 —— 没有它，模型跑着的时候**没有暂停按钮可点**
@@ -86,8 +89,15 @@ PAYLOAD_KEYS: dict[str, frozenset[str]] = {
     # "老服务端不发这个键"的轮在下游是两件事（前者确定没省略，后者**未知**）
     # ⇒ ⛔ 别改成"只在 > 0 时发"。它回答的是"这次回答是在被裁剪过的上下文上给出的吗"
     # —— 同一个问题两次回答不一样时，复盘者会去怀疑技能与模型，而真凶可能是这个。
-    STAGE_ROUND_START: frozenset({"iter", "iters", "omitted"}),
-    STAGE_ROUND_END: frozenset({"iter", "iters", "elapsed_ms", "ok"}),
+    # 🆕 批 ⑦：`step` / `steps` = 这一轮挂在流程的**哪一步**（0 基）与**共几步**，
+    # 取的是**轮开始那一刻**的快照（`loop.py::_flow_step_at`，⛔ 不是轮末推进后的值）。
+    # 🔴 **没挂流程 / 读不出 ⇒ 这一对键根本不发**（⛔ 不发 `step: 0` —— `0` 是合法的
+    # 第一步，发了就变成"第 1 步"，与"没挂流程"分不开）。⇒ 与 `omitted` 的"总是发"
+    # **方向相反**；判据：下游对"未知"和"没挂流程"的**行为相同**（都不显示），
+    # 所以这里不需要三态，缺键就够。
+    STAGE_ROUND_START: frozenset({"iter", "iters", "omitted", "step", "steps"}),
+    STAGE_ROUND_END: frozenset({"iter", "iters", "elapsed_ms", "ok",
+                                "step", "steps"}),
     STAGE_TOOL_CALL: frozenset({"tool", "args", "idx"}),
     # 🆕 批 10：`attempts` = **实际尝试次数**（1 = 没重试），**总是发**。
     # ⚠️ 判据：一个"没重试"的调用与一个"老服务端不发这个键"的调用，在下游是

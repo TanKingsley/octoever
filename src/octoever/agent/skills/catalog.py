@@ -30,7 +30,8 @@ from .card import MAX_UPLOADED_IDS
 from .card import catalog_items as _uploaded_items
 from .card import enabled_uploaded_ids as _enabled_uploaded
 from .card import unknown_ids as _uploaded_unknown
-from .prompt import MAX_SCENARIO_IDS
+from .prompt import MAX_SCENARIO_IDS, SCENARIOS
+from .prompt import arg_conflicts_of as _arg_conflicts_of
 from .prompt import catalog as _prompt_catalog
 from .registry import get_skill
 from .spec import DRIVE_STAGED, SOURCE_UPLOADED, drive_mode_of
@@ -85,6 +86,24 @@ def validate_and_split(ids: list[str]) -> tuple[list[str], str, list[str]]:
         raise ValueError(f"平台没有这些「技能」：{'、'.join(unknown)}")
     if len(prompt_ids) > MAX_SCENARIO_IDS:
         raise ValueError(f"最多只能启用 {MAX_SCENARIO_IDS} 条「方案」")
+    # 🆕 批 17：**两条方案抢同一个工具的参数** ⇒ 当场拒绝。
+    # 🔴 为什么必须在**写**的时候拒（而不是让挂载期自己挑一条）：两条方案各给了
+    # 一个值，而"谁生效"只能由存储顺序决定 —— 存储顺序**不是任何人做过的决定**，
+    # 于是用户勾完看到的结果与他的预期无关，且不报错。
+    # ⚠️ 文案必须说出**哪两条、哪个工具、两个值分别是什么**：只回"有冲突"的话，
+    # 用户面对一份几十条工具的清单无从下手（同 `prompt` 那套"阻断码 + 原因"纪律）。
+    clash = _arg_conflicts_of(prompt_ids)
+    if clash:
+        detail = "；".join(
+            f"{tool}（" + " / ".join(
+                f"「{SCENARIOS[sid].name}」要给 {vals!r}"
+                for sid, vals in seat.items()) + "）"
+            for tool, seat in clash.items())
+        raise ValueError(
+            "这几条「方案」会给同一个工具压上不同的参数，不能同时启用："
+            + detail
+            + "。去掉其中一条即可（⛔ 别指望「先勾的赢」：「谁生效」取决于存储顺序，"
+              "而那不是任何人的选择）")
     if len(uploaded_ids) > MAX_UPLOADED_IDS:
         raise ValueError(
             f"最多只能启用 {MAX_UPLOADED_IDS} 条上传技能"

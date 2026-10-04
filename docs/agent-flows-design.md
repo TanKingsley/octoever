@@ -368,10 +368,13 @@ next_if: tuple[Predicate, ...]   # 有序，第一条命中者胜；都不中 �
     （`if (!id) return`，或 store 里 `if (patch.flow_id)`）⇒ 用户点「不启用」**静默关不掉**
     （保存 200、灯是绿的、刷新又亮着）。⚠️ 与 `scenario_ids` 误发 `[]` 是**同一个守卫、
     相反的坑**（那个是"全关"，这个是"关不掉"）—— 两条守卫形状相同，结论别互相照抄。
-- ⏸ **TracePanel 每轮「第 N 步 / 共 M 步」仍未做，且比原估贵**：🔴 **今天没有数据源** ——
-  步号只活在内存 + 暂停时落进 `agent_tasks.snapshot`（`loop.py:1853`），
-  `agent_turns.rounds` 与 SSE 事件里**都没有** ⇒ 得先在 `loop.py` 把步号写进轮记录
-  （又一个 `.py` 改动 ⇒ 落完要请用户重启 :8000），**另起一批**
+- ✅ **~~TracePanel 每轮「第 N 步 / 共 M 步」仍未做，且比原估贵~~** —— 🆕 **2026-10-04 已落地（批 ⑦）**：
+  `loop.py::_flow_step_at` 供真值 · `round_start`/`round_end` 各带 `step`/`steps`
+  （`CONTRACT_VERSION` **3 → 4**，与 `agent-events.js` 同改）· 前端 `TracePanel.vue` + `.tp-round-s`。
+  原文留档（它解释了为什么这批**贵在抬契约、不在改 `loop.py`**）：批 8b 收口时
+  🔴 **没有数据源** —— 步号只活在内存 + 暂停时落进 `agent_tasks.snapshot`，
+  `agent_turns.rounds` 与 SSE 事件里**都没有** ⇒ 得先在 `loop.py` 把步号写进轮记录，
+  **另起一批**（就是 ⑦；⚠️ 原文写的 `loop.py:1853` 已漂）。
 - 🔴 **装置级的坑（这一批真踩到）**：`checks/step2b_struct_check.js` 收尾原来是
   `console.log(…)` + `process.exit(1)`，在 `mutate.js` 的 `spawnSync`（**管道**）下
   **掐掉未刷出的尾部** ⇒ 变异机收到截断的 stdout（`✅` 打了一半、`❌` 一个字都没有）

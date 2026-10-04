@@ -162,9 +162,12 @@ def test_one_failing_step_does_not_take_down_the_rest(monkeypatch):
 # ═══════════════════════════════════════════════════════════
 
 def _run(spec, args):
-    return asyncio.run(_run_one_tool(
+    # ⚠️ 显式解 4 个、回 3 个（⛔ 不用 `[:3]`）：理由见 `test_mcp_ext_ssrf.py::_run`
+    # 那段 —— 批 10 改 arity 时漏跟的包装会让**整个文件静默不执行**。
+    out, ok, ms, _attempts = asyncio.run(_run_one_tool(
         {"name": spec.name, "args": args}, [spec],
         ToolCtx(tenant_id="t_pp", username="alice"), 1, 1, lambda _e: None))
+    return out, ok, ms
 
 
 async def _handler(_a, _c) -> str:

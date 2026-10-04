@@ -241,7 +241,7 @@ def test_legacy_rows_get_honest_column_defaults():
 
 
 def test_upgrade_skips_when_everything_already_exists():
-    """存量库（新代码先启动、三个 `ensure_*` 先跑过）：迁移必须**安静跳过**。"""
+    """存量库（新代码先启动、`ensure_*` 先跑过）：迁移必须**安静跳过**。"""
     from octoever.models.utilities import (
         ensure_agent_task_tables,
         ensure_agent_turn_task_columns,
@@ -253,8 +253,14 @@ def test_upgrade_skips_when_everything_already_exists():
 
         eng = create_engine(url)
         try:
+            # ⚠️ 这**四条**是 `ensure_agent_task_tables` 今天建的**全集**（顺序同模型导入序）。
+            # 🔴 第四张 `agent_policy_hits` 是批 11 加的：它与前三张**同属任务族**
+            # （`task_id` 是它的主维度、迁移也挂在同一条链上）⇒ 走**同一条兜底腿**。
+            # ⚠️ 往这条腿里加表 ⇒ 这行会红，那是**设计**：逼你把新表补进来，
+            # 而不是让"兜底腿建了哪些表"悄悄与迁移链分叉（分叉 = 重启后表不存在）。
             assert ensure_agent_task_tables(eng) == [
-                "agent_tasks", "agent_task_checkpoints", "agent_task_decisions"]
+                "agent_tasks", "agent_task_checkpoints", "agent_task_decisions",
+                "agent_policy_hits"]
 
             # ⚠️ 存量库的 `agent_turns` 是本文件用裸 DDL 建的（阶段 1 形状）⇒ 这条腿要补列。
             # 它必须在 `ensure_agent_task_tables` **之后**跑，与 `base.py` 的调用顺序一致。

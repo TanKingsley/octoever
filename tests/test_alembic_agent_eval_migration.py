@@ -32,6 +32,7 @@ from sqlalchemy import create_engine, inspect, text
 
 from alembic import command
 from octoever.models.agent_eval import (
+    AgentConfigChange,
     AgentEvalCase,
     AgentEvalItem,
     AgentEvalRun,
@@ -44,7 +45,19 @@ ALEMBIC_DIR = ROOT / "alembic"
 _DOWN_REV = "d2e3f4a5b6c7"
 _NEW_REV = "e7f8a9b0c1d2"
 
+#: **本条迁移**（`e7f8a9b0c1d2`）建的四张表。⚠️ 用它去核"这条迁移建了什么"。
 _MODELS = (AgentEvalSet, AgentEvalCase, AgentEvalRun, AgentEvalItem)
+
+#: 🔴 **兜底腿**（`ensure_agent_eval_tables`）今天建的**全集** —— ⚠️ 与 `_MODELS`
+#: **刻意不是同一个集合**：批 14b 起那条腿还建 `agent_config_changes`（第五张，
+#: 在 `agent_eval.py` 里，但**不在** `agent_eval_*` 前缀下，判据是读者与生命周期）。
+#: 🔴 **别把两者合并**（我第一版就是那么改的，当场打红两条）：
+#: `test_upgrade_creates_all_four_tables` 与 `test_both_legs_produce_the_same_schema`
+#: 测的是**这条迁移**，而兜底腿**比它多一张** ⇒ 合并后那两条必然红。
+#: 🔴 往这条腿里加表 ⇒ `test_upgrade_skips_...` 会红，那是**设计**：逼新表当场补进来。
+#: **批 14b 加 `agent_config_changes` 时就漏了这一步**（`0f2a7868` 起它一直是红的，
+#: 直到批 11 顺手补上）⇒ 以后见到这条红，先看是不是又有人加表忘了补。
+_ENSURE_TABLES = {m.__tablename__ for m in _MODELS} | {AgentConfigChange.__tablename__}
 
 
 def _stamp_at(url: str) -> None:
@@ -151,7 +164,9 @@ def test_upgrade_skips_when_the_ensure_leg_already_created_them():
         eng = create_engine(url)
         try:
             created = ensure_agent_eval_tables(eng)
-            assert set(created) == {m.__tablename__ for m in _MODELS}
+            # ⚠️ 核的是**兜底腿的全集**（`_ENSURE_TABLES`），⛔ 不是 `_MODELS`
+            # —— 后者只是本条迁移建的四张（见上面那段）。
+            assert set(created) == _ENSURE_TABLES
             assert ensure_agent_eval_tables(eng) == [], "二次调用应是 no-op"
         finally:
             eng.dispose()

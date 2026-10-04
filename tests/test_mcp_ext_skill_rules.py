@@ -52,7 +52,15 @@ def _run(pre_check, args: dict):
     spec = ToolSpec(name="mcp__srv__a", description="d",
                     input_schema={"type": "object"}, readonly=True,
                     handler=_handler, pre_check=pre_check)
-    out, ok, _ms = asyncio.run(_run_one_tool(
+    # ⚠️ 只回**前三个**：`_run_one_tool` 还有第 4 个 `attempts`（批 10 加重试时新加的），
+    # 本文件的判据一条都不看它。
+    # 🔴 **本包装曾经漏跟一次，与 `test_mcp_ext_ssrf.py::_run` 同一处伤**：批 10 把返回值
+    # 从 3 元组改成 4 元组时两处都没跟 ⇒ 这些用例在**收集执行期**就
+    # `ValueError: too many values to unpack` ⇒ **整个文件不执行**，
+    # 而默认不跑全量 pytest ⇒ 直到批 11 才一起发现。
+    # ⇒ 显式解 4 个再回 3 个（⛔ 不用 `[:3]` 切片）：切片会让"将来再加一个返回值"
+    #    变成静默取前三个，而显式解包下一次改 arity 时**当场红**。
+    out, ok, _ms, _attempts = asyncio.run(_run_one_tool(
         {"name": spec.name, "args": args}, [spec],
         ToolCtx(tenant_id="t_rules", username="alice"), 1, 1, lambda _e: None))
     return out, ok, bool(calls)

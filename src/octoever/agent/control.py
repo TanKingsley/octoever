@@ -54,6 +54,44 @@ KIND_APPROVAL = "approval"
 #: 之后决定停下来 —— 没有任何控制请求可读。⛔ 别把它写进 DB 的那一列。
 KIND_AWAIT = "await"
 
+#: `signal.kind` 的**第五档** —— 🆕 政策拦截判「终止」（批 11）。
+#:
+#: ⚠️ 同样是**只出现在信号对象上、不是 `control_req` 列的取值**。
+#:
+#: 🔴 **⛔ 不许复用 `CONTROL_STOP`**：那一档的语义是**用户动作**
+#: （`task_store.request_control` 那条路径），复用会让**审计与通知说「任务已被终止」**，
+#: 而用户根本没点过终止 —— 他会去查自己什么时候按的。这一档是**执行体自己**
+#: 在政策闸门上决定停下来的，两者在审计里必须分得开。
+#: ⚠️ 但它**落的任务状态与 `stop` 相同**（`failed`）：本批 ⛔ 不新增任务状态
+#: （六态与 `TERMINAL_STATUSES` 是既有多处依赖的真值）。「kind 分得开、状态共享」
+#: 正是 `runner._TERMINAL_BY_KIND` 存在的理由 —— kind 记**原因**，状态记**后果**。
+KIND_POLICY_ABORT = "policy_abort"
+
+#: 🔴 政策终止的**用户可见文案** —— **一个字符串，两个消费者**
+#: （`loop` 写 `agent_turns.unfinished` 用于统计分桶；`runner` 写
+#: `agent_tasks.unfinished` 用于界面与通知）。
+#:
+#: ⚠️ 本仓另两档（`stop` / `pause`）的文案是**两处各自写死**的，靠用例钉"逐字一致"
+#: （`test_agent_await_event.py::test_a10` 那条注释）。这一档**刻意不那样**：
+#: 政策终止是本批新加的、且它会**同时**进统计桶表（前缀）与界面 ⇒ 两处一旦漂移，
+#: 后果是"统计里查不到、界面上看得见"的分叉。放一个常量在这里，漂移在**结构上
+#: 不可能**，⛔ 不需要再写一条比对两处的用例。
+POLICY_ABORT_NOTE = "任务因触发平台策略被终止。"
+
+#: 🔴 `signal.kind` 的**完整取值集** —— 声明的、可被用例读的**一个**真值。
+#:
+#: ⚠️ 加这一条的**理由不是整洁**：`runner._emit_terminal` 的分档末尾是一个敞着的
+#: `else`（落 `paused`）⇒ 新加一种中断原因**不报错、不崩**，而是**静默落成「可恢复」**
+#: ——「平台刚判定不该继续的任务，用户点一下「恢复」就被放行了」。
+#: 这个元组让「加了档、忘了改分档」变成**用例能当场抓到**的东西
+#: （`tests/test_agent_terminal_dispatch.py`：表 ∪ {默认档} 必须恰好等于本元组）。
+#:
+#: ⛔ **别把它写进 DB**：前两档（`pause`/`stop`）才是 `control_req` 列的取值
+#: （`task_store.request_control` 会 `ValueError` 拒绝别的）；后面几档只可能由
+#: 执行体自己写进信号对象（理由见各自上方）。`""` = 还没命中。
+KINDS: tuple[str, ...] = ("", CONTROL_PAUSE, CONTROL_STOP,
+                          KIND_APPROVAL, KIND_AWAIT, KIND_POLICY_ABORT)
+
 #: 🔴 存的是**引用共享的可变对象**，不是布尔值 —— 理由见文件头。别改成 `ContextVar[bool]`。
 _SIGNAL: contextvars.ContextVar[PauseSignal | None] = contextvars.ContextVar(
     "agent_pause_signal", default=None)
@@ -72,7 +110,7 @@ class PauseSignal:
     def __init__(self) -> None:
         #: 执行体是否已经决定中断。`_run_one_tool` 那条链上的**唯一**判据。
         self.hit = False
-        #: `''` / `'pause'` / `'stop'` / `'approval'` / `'await'` —— 只是给调用方看原因，判定一律用 `.hit`
+        #: 取值见模块级 `KINDS`（**唯一真值**）—— 只是给调用方看原因，判定一律用 `.hit`
         self.kind = ""
         #: 🆕 中断的**领域引用**：人工确认时是 `agent_task_decisions.id`，其余档恒 `""`。
         #: 只给站内通知算幂等键用（`alerts/inbox.py::dedupe_key_of`），**不参与任何判定**。
@@ -203,6 +241,24 @@ def raise_if_requested(store, task_id: str) -> None:
     if kind in (CONTROL_PAUSE, CONTROL_STOP):
         mark_hit(kind)
         raise _Paused(kind)
+
+
+def raise_for_policy_abort() -> None:
+    """🆕 批 11：政策拦截判「终止」⇒ 翻 `KIND_POLICY_ABORT` + 抛 `_Paused`。**永不返回**。
+
+    🔴 与 `raise_if_requested` / `raise_for_approval` **同一形状**（先翻标记再抛，
+    理由同那两条：终局判定读的是 `signal.hit`，少了它这次终止会被当成「正常跑完」
+    ⇒ 任务落 `completed`，而平台刚刚判定它**不该继续**）。
+
+    ⛔ **不新增任务状态**：这一档落与 `CONTROL_STOP` **相同**的 `failed`
+    （六态与 `TERMINAL_STATUSES` 是既有多处依赖的真值）。分档表在
+    `runner._TERMINAL_BY_KIND`：**kind 记原因，状态记后果**。
+
+    ⛔ 别拿 `CONTROL_STOP` 顶替：那一档的语义是**用户动作**，复用会让审计与通知说
+    「任务已被终止」而用户没点过 —— 他会去查自己什么时候按的（见 `KIND_POLICY_ABORT`）。
+    """
+    mark_hit(KIND_POLICY_ABORT)
+    raise _Paused(KIND_POLICY_ABORT)
 
 
 def raise_for_approval(decision_id: str) -> None:

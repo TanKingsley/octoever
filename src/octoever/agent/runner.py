@@ -726,6 +726,61 @@ async def _notify_terminal(job: Job, task_id: str, status: str,
     ))
 
 
+#: 🔴 `signal.kind` → `(落库状态, 给用户看的 note)`。**中断分档的唯一真值表**。
+#:
+#: ⚠️ **本表此前是一个 `if/elif/elif/else` 链，末尾的 `else` 是敞着的** —— 新加一种
+#: 中断原因**不报错、不崩**，而是静默落成 `paused`。那不是崩溃，是**说谎**：
+#: 界面上会出现一个「恢复」按钮（`TaskCard.vue`），用户点一下，
+#: `claim_resume`（谓词 `status='paused'`）就把一个**平台刚判定不该继续**的任务放行了。
+#: ⇒ 收成表：加档必须**也加在这里**，而「加了 `control.KINDS`、忘了加本表」
+#: 由 `tests/test_agent_terminal_dispatch.py` 当场打红（表 ∪ {默认档} ≡ `control.KINDS`）。
+#:
+#: ⛔ **别把人工确认并进 `paused`**：两者的**唯一出口不同**。`paused` 的出口是
+#: 「恢复」（谓词 `status='paused'`），人工确认的出口是「批准/拒绝」
+#: （谓词 `status='waiting_human'`）—— 用户的动作不是同一个按钮，界面上要渲染的
+#: 也是待决卡片而不是恢复按钮。混在一起的话，恢复端点会把一个「尚未决定」的任务
+#: 当成「用户已经决定要继续」放行 ⇒ 那条被拦下的高危调用**在执行体从没拿到批准的
+#: 情况下被重放**。`task_store` 那两个谓词是分开写死的，这里落的状态必须与它们对齐。
+_TERMINAL_BY_KIND: dict[str, tuple[str, str]] = {
+    control.CONTROL_STOP: (STATUS_FAILED, "任务已被终止。"),
+    control.KIND_APPROVAL: (STATUS_WAITING_HUMAN, "任务在等待人工确认，批准后会从断点继续。"),
+    # 🆕 第四档：不是任何人按的按钮，是执行体自己在 K3′ 决定停下来等一件事。
+    # ⛔ 别并进 `paused`（出口不同：`paused` 的出口是「恢复」按钮，谓词
+    # `status='paused'`；这一档的出口是**采集终局 / 超期 / 「跳过等待，继续」**，
+    # 谓词 `status='waiting_event'`）。并进去的后果不是报错，而是用户点一次
+    # 「恢复」就把一个**采集还没跑完**的任务放行 —— 模型拿到一个不存在的
+    # 「采集结果」，比现状（诚实的「没等」）更坏。
+    # ⚠️ `await_kind` / `await_ref` / `await_deadline` **不在这里写**：
+    # 它们由 `loop` 在抛 `_Paused` **之前**经 `store.set_awaited` 落好
+    # （只有循环手里有 ref，见 `control.raise_for_await` 的 docstring）。
+    # `_emit_terminal` 是**状态列**的唯一写入者，不是等待信息的。
+    control.KIND_AWAIT: (STATUS_WAITING_EVENT,
+                         "任务正在等待采集完成，采集结束后会自动继续。"),
+    # 🆕 第五档（批 11）：政策拦截判「终止」。⚠️ **落 `failed` 与 `stop` 同档**，
+    # 但 note 逐字不同 —— 复用 `stop` 会让审计与通知说「任务已被终止」，
+    # 而用户根本没点过终止（那一档的语义是**用户动作**）。
+    # ⚠️ 文案取自 `control.POLICY_ABORT_NOTE` 而**不是**在此写第二份：
+    # 同一个串还要进 `loop.py`（写 `agent_turns.unfinished`）与统计桶表前缀，
+    # 三处漂移的后果是"统计里查不到、界面上看得见"。见该常量的注释。
+    control.KIND_POLICY_ABORT: (STATUS_FAILED, control.POLICY_ABORT_NOTE),
+}
+
+#: 表里没有的 kind 落这里 —— 今天只有 `""`（信号没命中，本函数不会被走到）与
+#: `pause`。⚠️ 它是 `paused` 的**唯一**来源，`claim_resume` 的谓词依赖它。
+_TERMINAL_DEFAULT: tuple[str, str] = (STATUS_PAUSED, "任务已暂停，可以恢复继续。")
+
+#: 🔴 **「没有断点可恢复」的那几档** —— 判据不是"是不是失败"，是"用户能不能接着跑"。
+#: 清快照与「带工具轨迹的失败通知」都挂在这一档上（见下面 `stopped` 那一支的长注释）。
+_NO_CHECKPOINT_KINDS: frozenset[str] = frozenset({
+    control.CONTROL_STOP,
+    # 🆕 政策终止与 `stop` 同理：它落 `failed`，而 `failed` **没有恢复出口**
+    # （`claim_resume` 的谓词是 `status='paused'`）。不留快照的**理由**与 `stop` 逐字相同：
+    # 留着的话，「按任务维度回放」会给一个**已终止**的任务回吐 `interrupted_snapshot`
+    # —— 端点在替一个矛盾作证。见下面 `clear_checkpoint` 那一支的长注释。
+    control.KIND_POLICY_ABORT,
+})
+
+
 async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
                          out: dict, t0: float,
                          signal: control.PauseSignal) -> None:
@@ -775,43 +830,17 @@ async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
             logger.warning(f"[{job.request_id}] 写审计失败：{e}")
 
     if signal.hit:
-        # 🔴 **三档，不是两档**（挂起的第三种来源见 `control.KIND_APPROVAL`）：
+        # 🔴 **分档表在模块级 `_TERMINAL_BY_KIND`**（kind → `(状态, note)`），这里只**用**它。
+        # ⛔ 别在本处重新散成 `if kind == ...`：散开就回到了"新档静默掉进 `else`"那个坑
+        # —— 完整性用例守的是**那张表**，不是这里的分支。
         #
-        # · `stop`  —— `failed`，**没有断点可恢复**。⚠️ 注意「没有断点可恢复」的**实现方式**：
-        #   循环层**照样落**快照（`loop.py` 的 `except control._Paused` 不按 `p.kind` 分叉），
-        #   是**任务层**在这一支里把它清掉的（见下面 `clear_checkpoint`）。
-        #   ⛔ 旧注释写的是「`stop` 不落快照」—— 那是**假的**，实测见
-        #   `test_a_real_stop_leaves_no_checkpoint_end_to_end`。
-        # · 人工确认 —— `waiting_human`，断点在，等一个决定。
-        # · 其余（`pause`）—— `paused`，断点在，等用户点恢复。
-        #
-        # ⛔ **别把人工确认并进 `paused`**：两者的**唯一出口不同**。`paused` 的出口是
-        # 「恢复」（谓词 `status='paused'`），而人工确认的出口是「批准/拒绝」
-        # （谓词 `status='waiting_human'`）—— 用户的动作不是同一个按钮，
-        # 界面上要渲染的也是待决卡片而不是一个恢复按钮。混在一起的话，
-        # 恢复端点会把一个「尚未决定」的任务当成「用户已经决定要继续」放行
-        # ⇒ 那条被拦下的高危调用**在执行体从没拿到批准的情况下被重放**。
-        # `task_store` 那边两个谓词是分开写死的，这里落的状态必须与它们对齐。
-        stopped = signal.kind == control.CONTROL_STOP
-        if stopped:
-            status, note = STATUS_FAILED, "任务已被终止。"
-        elif signal.kind == control.KIND_APPROVAL:
-            status, note = STATUS_WAITING_HUMAN, "任务在等待人工确认，批准后会从断点继续。"
-        elif signal.kind == control.KIND_AWAIT:
-            # 🆕 **第四档**：不是任何人按的按钮，是执行体自己在 K3′ 决定停下来等一件事。
-            # ⛔ 别并进 `paused`（出口不同：`paused` 的出口是「恢复」按钮，谓词
-            # `status='paused'`；这一档的出口是**采集终局 / 超期 / 「跳过等待，继续」**，
-            # 谓词 `status='waiting_event'`）。并进去的后果不是报错，而是用户点一次
-            # 「恢复」就把一个**采集还没跑完**的任务放行 —— 模型拿到一个不存在的
-            # 「采集结果」，比现状（诚实的「没等」）更坏。
-            # ⚠️ `await_kind` / `await_ref` / `await_deadline` **不在这里写**：
-            # 它们由 `loop` 在抛 `_Paused` **之前**经 `store.set_awaited` 落好
-            # （只有循环手里有 ref，见 `control.raise_for_await` 的 docstring）。
-            # 本函数是**状态列**的唯一写入者，不是等待信息的。
-            status, note = (STATUS_WAITING_EVENT,
-                            "任务正在等待采集完成，采集结束后会自动继续。")
-        else:
-            status, note = STATUS_PAUSED, "任务已暂停，可以恢复继续。"
+        # ⚠️ `stop` 的「**没有断点可恢复**」不是靠它落的 `failed` 实现的：
+        #    循环层**照样落**快照（`loop.py` 的 `except control._Paused` 不按 `p.kind` 分叉），
+        #    是**任务层**在这一支里把它清掉的（见下面 `clear_checkpoint`）。
+        #    ⛔ 旧注释写的是「`stop` 不落快照」—— 那是**假的**，实测见
+        #    `test_a_real_stop_leaves_no_checkpoint_end_to_end`。
+        stopped = signal.kind in _NO_CHECKPOINT_KINDS
+        status, note = _TERMINAL_BY_KIND.get(signal.kind, _TERMINAL_DEFAULT)
         if task_id:
             await asyncio.to_thread(
                 job.store.finish, task_id, status=status, owner=INSTANCE_ID,

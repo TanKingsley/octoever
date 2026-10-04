@@ -799,7 +799,8 @@ _TASK_LAST_VIEWED_DDL = ("last_viewed_at", "DATETIME NULL")
 
 
 def ensure_agent_task_tables(engine) -> list[str]:
-    """缺阶段 2 的三张表时按其模型建表（幂等，跨 SQLite/MySQL）。
+    """缺阶段 2 的三张表（＋ 🆕 批 11 的 `agent_policy_hits`，第四张）时按其模型建表
+    （幂等，跨 SQLite/MySQL）。
 
     防的是「重启新代码但迁移没 upgrade」：缺表的失败形态**各不相同**，且都不是「少个功能」：
 
@@ -824,14 +825,21 @@ def ensure_agent_task_tables(engine) -> list[str]:
     它们是 ORM 映射列，而映射列**必定**进 SELECT ⇒ 缺列 = 1054，
     `AgentTaskStore` 的**每一次**查询都撞。所以这条兜底与
     `ensure_cost_record_cache_columns` 同级，属于「重启即自愈」那一档。
+
+    🆕 **批 11 起多一张 `agent_policy_hits`**（policy 命中计数，§10 ③④）。
+    🔴 **它的缺表失败形态与其他几张都不同，而且要更隐蔽**：缺表 ⇒ 计数写不下去。
+    若那时按"数不出来就当 0"照走，**升级人审这条政策会静默地从不生效** ——
+    而它恰恰是"模型在重复试探"时唯一会喊人的那条路。⇒ 写侧**必须**把这种失败
+    记成一条 warning（见 `task_store.bump_policy_hit` 与 `loop._apply_policy_deny`），
+    ⛔ 不许静默吞。它跟着 `agent_tasks` 一起建（同一个读者：`AgentTaskStore`）。
     """
     from sqlalchemy import inspect as sa_inspect
 
-    from .agent import AgentTask, AgentTaskCheckpoint, AgentTaskDecision
+    from .agent import AgentPolicyHit, AgentTask, AgentTaskCheckpoint, AgentTaskDecision
 
     created: list[str] = []
     existing = set(sa_inspect(engine).get_table_names())
-    for model in (AgentTask, AgentTaskCheckpoint, AgentTaskDecision):
+    for model in (AgentTask, AgentTaskCheckpoint, AgentTaskDecision, AgentPolicyHit):
         if model.__tablename__ in existing:
             continue
         # ⚠️ `type: ignore[attr-defined]`：循环变量是三个模型的联合类型，mypy 把
@@ -893,6 +901,38 @@ def ensure_agent_turn_task_columns(engine) -> list[str]:
         except Exception as e:  # noqa: BLE001 —— 兜底自己绝不抛（详情见 docstring）
             logger.warning(f"agent_turns.task_id 索引补建失败（不影响读写正确性）: {e}")
     return added
+
+
+# ── 🆕 批 11：`agent_task_decisions` 补「为什么轮到人来批」那两列 ──────────
+# ⚠️ 与迁移 `c3d4e5f6a7b8_add_agent_task_decision_reason.py` **逐字一致**（两条腿同构）。
+# 🔴 两个字符串列都 `NOT NULL DEFAULT ''`：与非空列配套的 `DEFAULT` 是**必须**的 ——
+# 没有它，存量行在 `ALTER TABLE ADD COLUMN ... NOT NULL` 上直接失败（MySQL 严格模式 1364）。
+# 而回填的 `''` **恰好就是它本来的语义**（批 11 之前没有政策升级这条路）⇒
+# ⛔ 别改成可空：那会凭空造出「不知道是不是政策升级」这第三个状态，而它今天**不可达**。
+_DEC_REASON_CODE_DDL = ("reason_code", "VARCHAR(48) NOT NULL DEFAULT ''")
+_DEC_REASON_DDL = ("reason", "VARCHAR(512) NOT NULL DEFAULT ''")
+
+
+def ensure_agent_task_decision_columns(engine) -> list[str]:
+    """给已有的 `agent_task_decisions` 补 `reason_code` / `reason`（批 11 · V3，幂等）。
+
+    🔴 **这条兜底不是可选的**：`__table__.create` 只建缺失的**表**、从不给已有表加列
+    ⇒「重启了新代码但没迁移」时这两列会一直缺着，而它们是**映射列** ⇒
+    **必定**进每一条 SELECT。缺列的失败形态因此不是"少了个字段"，是
+    `PendingDecisions` 那个查询整个报错（1054）⇒ **审批界面打不开**，
+    而那时任务正卡在 `waiting_human` 上等人 —— 用户看到的是一屏报错，
+    没有一个字提到"其实是缺列"。
+
+    ⚠️ 与 `ensure_agent_turn_task_columns` 同款历史包袱：这条腿**只管加列**，
+    建表是 `ensure_agent_task_tables` 的事 ⇒ `base.py` 里的调用顺序**必须**
+    「先建表、后补列」（表还不存在时这条的自省会直接抛）。
+    ⛔ 别把它并进 `ensure_agent_task_tables`：那条腿一次 `__table__.create` 就完了，
+    加列它做不到（这正是本文件里"建表腿"与"补列腿"分成两族的原因）。
+
+    ⚠️ 返回的是**真正加上去的列名**（幂等）：第二次调用返回 `[]`。
+    """
+    return _ensure_columns(engine, "agent_task_decisions",
+                           [_DEC_REASON_CODE_DDL, _DEC_REASON_DDL])
 
 
 # ── 幂等补列：cost_records 加「前缀缓存命中数」（成本口径 ①，2026-09-26） ──

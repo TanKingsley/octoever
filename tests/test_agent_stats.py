@@ -18,15 +18,17 @@
 
 from __future__ import annotations
 
+import ast
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from octoever.agent import stats
+from octoever.agent import control, stats
 from octoever.config import settings
 
 LOOP_SRC = Path(__file__).resolve().parent.parent / "src" / "octoever" / "agent" / "loop.py"
+CONTROL_SRC = LOOP_SRC.with_name("control.py")
 
 TENANT = "default"
 
@@ -106,15 +108,39 @@ def test_reason_prefixes_still_exist_in_loop():
 
     变异：把 `stats._REASON_BUCKETS` 里任一前缀改掉（或 `loop.py` 里改文案）⇒ 变红。
     """
-    src = LOOP_SRC.read_text(encoding="utf-8")
+    # 🔴 **两个文件都要扫**：批 11 起，`unfinished` 的文案可以住在
+    # `agent/control.py`（`POLICY_ABORT_NOTE` —— 一个常量两个消费者，见那边的注释）。
+    # ⚠️ 只扫 `loop.py` 的话，那条前缀会因为"文案搬了家"而红，而**文案并没有改** ——
+    # 那会逼着人把常量拆回字面量，正好是反方向。
+    src = "\n".join(p.read_text(encoding="utf-8") for p in (LOOP_SRC, CONTROL_SRC))
     for prefix, bucket in stats._REASON_BUCKETS:
         assert prefix in src, (
-            f"分桶前缀「{prefix}」（桶 {bucket}）在 agent/loop.py 里找不到了 —— "
-            "要么是文案改了（两处必须一起改），要么是这个失败分支被删了"
+            f"分桶前缀「{prefix}」（桶 {bucket}）在 agent/loop.py 与 agent/control.py 里"
+            "都找不到了 —— 要么是文案改了（两处必须一起改），要么是这个失败分支被删了"
             "（那就要把桶也删掉，别留一个永远为 0 的桶）"
         )
     # 兜底桶不得与任何已知前缀同名，否则 `classify_unfinished` 的分支会互相遮蔽
     assert stats.OTHER_BUCKET not in {name for _, name in stats._REASON_BUCKETS}
+
+
+def test_policy_abort_note_is_bucketed():
+    """🔴 批 11：政策终止的文案（`control.POLICY_ABORT_NOTE`）**必须有自己的桶**。
+
+    为什么单开一条**按值**判的用例，而不是指望上面那条扫字面量的完整性判据：
+    那个常量在 `loop.py` 里是**引用**（`unfinished = control.POLICY_ABORT_NOTE`），
+    `_take` 虽然会去解它，但**解的是"这条文案进没进 `out`"**，进 `out` 之后仍需
+    在桶表或豁免清单里 —— 而它现在**两个都可能在**（豁免清单也会放行）。
+    ⇒ 这一条把"它可以落进豁免清单从而没有桶"这条退路**堵死**：
+    政策终止是本批唯一要回答的运营问题，落 `other` 等于答不出来。
+
+    变异：把它从 `_REASON_BUCKETS` 删掉 ⇒ 变红（此时它落 `OTHER_BUCKET`）。
+    """
+    assert stats.classify_unfinished(control.POLICY_ABORT_NOTE) == "policy_abort"
+    assert not any(control.POLICY_ABORT_NOTE.startswith(p)
+                   for p, _reason in NON_FAILURE_UNFINISHED), (
+        "政策终止的文案被列进了**豁免清单** —— 那它就允许没有桶了，与本条冲突。\n"
+        "⇒ 政策拦截了几次是本批唯一要回答的运营问题，它**必须**有桶、不许豁免。"
+    )
 
 
 def test_classify_unfinished_basics():
@@ -137,6 +163,164 @@ def test_classify_unfinished_basics():
         "等待的采集没有结果（已超过等待时限）。以下是基于未知情况给出的回答。"
     ) == "await_unknown", "超期那一档掉出了本桶（两档只差括号里的半句，前缀是同一个）"
     assert stats.classify_unfinished("以后新加的某种失败") == stats.OTHER_BUCKET
+
+
+#: 🔴 **V6 非失败结局豁免清单** —— 这些 `unfinished` 文案**故意没有桶**，它们落
+#: `other` 是对的：用户自己按的终止/暂停，或平台在等外部信号，都不是故障。
+#:
+#: ⚠️ **往这里加一条 = 明确宣布「这不是平台或模型的故障」** —— 右边那列必须写清
+#: 为什么，因为它是这张表存在的唯一意义：把"我没有分类"和"我判定它不是故障"
+#: 这两件事**分开**。⛔ 别为了消红把真故障塞进来。
+NON_FAILURE_UNFINISHED: tuple[tuple[str, str], ...] = (
+    ("这次调用的上下文超出了模型的容量",
+     "provider 真的拒了，但平台**降级交出部分答案**并如实说明 ⇒ 是已披露的残缺，不是静默失败"),
+    ("任务已被终止", "用户（或管理员）主动终止 —— 长任务本来就要能停下来"),
+    ("任务在等待人工确认", "HITL 挂起：等用户点「批准」，从断点继续"),
+    ("任务正在等待采集完成", "等采集回来，是正常的异步等待，不是等待超时那一档"),
+    ("任务已暂停", "用户主动暂停，界面上有「恢复」按钮"),
+)
+
+
+#: 赋值右值里**不含文案**、且是**合法**的形状 —— 只登记类型名，不登记内容。
+#: `_await_unfinished(...)`（`Call`）就是那一处。⛔ 往这里加一项等于宣布
+#: 「这种写法里不可能藏文案」；加之前先确认它真的取不到字符串。
+_NON_LITERAL_RHS: frozenset[str] = frozenset({"Call"})
+
+#: `unfinished = <模块>.<常量>` 里允许被解引用的模块。🔴 **刻意短** ——
+#: 每加一个都等于允许文案再搬一个地方；而文案搬得越远，"改文案忘了改桶"越难发现。
+#: ⚠️ 值必须是**真的模块对象**（`_take` 拿 `getattr` 去解），不是名字字符串。
+_RESOLVABLE_MODULES: dict[str, object] = {"control": control}
+
+
+def _unfinished_literals(src: str) -> tuple[dict[str, int], set[str]]:
+    """抠出 `loop.py` 里**每一条**写进 `unfinished`（或 `*UNFINISHED*` 常量）的文案。
+
+    返回 `(文案 → 行号, 没认出来的右值形状)`。第二个返回值是**完整性自检**：
+    走查只认下面那几种形状，碰到别的就登记下来，由调用方断言它落在
+    `_NON_LITERAL_RHS` 里 —— 否则"换一种写法写文案"会**静默**逃出本判据，
+    而那正是本判据唯一要拦的事。
+
+    🔴 **这一条必须用 AST，上面那条用文本扫** —— 两条问的不是同一件事：
+    上面问「这个前缀**还在**吗」（存在性，文本扫够用且不脆）；
+    这一条问「**还有没有别的**」（完整性，必须枚举**全集**，而"扫源码找像文案的串"
+    枚举不了全集）。
+
+    覆盖两种落点（名字判据一律小写比较，`_AWAIT_UNFINISHED` 也吃得到）：
+    ① 局部赋值 `unfinished = ...`；② 模块级常量（`_AWAIT_UNFINISHED` 的 **dict 值**、
+    `_AWAIT_UNFINISHED_UNKNOWN`）。
+    ⚠️ 相邻字符串字面量在解析期就拼好了（`"甲" "乙"` ⇒ 一个 `Constant`），不用特判。
+    ⚠️ **容器只走值不走进键**（`{"user_skip": "…"}` 的 `user_skip` 是键，不是文案）；
+    **`JoinedStr` 只取顶层常量片段、不递归**（递归会把 `{e}` 的格式规格 `.0f`
+    和被拆开的相邻片段各自算成"一条文案"—— 实测三种误报就是这么来的）。
+    """
+    tree = ast.parse(src)
+    out: dict[str, int] = {}
+    unknown: set[str] = set()
+
+    def _take(node: ast.AST) -> None:
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, str) and node.value.strip():
+                out.setdefault(node.value, node.lineno)
+        elif isinstance(node, ast.JoinedStr):
+            # f-string：**只取顶层的常量片段**（插值是运行期才知道的）。
+            # ⛔ 别改成 `ast.walk(node)`：那会钻进 `FormattedValue.format_spec`，
+            #    把 `f"{x:.0f}"` 的 `.0f` 也当成一条文案收进来。
+            text = "".join(v.value for v in node.values
+                           if isinstance(v, ast.Constant) and isinstance(v.value, str))
+            if text.strip():
+                out.setdefault(text, node.lineno)
+        elif isinstance(node, ast.Dict):
+            for v in node.values:      # ⚠️ 只走 values —— 键是 `user_skip` 这种标识
+                if v is not None:
+                    _take(v)
+        elif isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            for e in node.elts:
+                _take(e)
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            # 🆕 批 11：`unfinished = control.POLICY_ABORT_NOTE` —— 文案**搬到了常量里**。
+            #
+            # 🔴 这里必须**把它解出来**，⛔ 不能只是"登记成非字面量放行"：
+            # 后者会让「把文案挪进任意模块常量」变成一条**静默逃出本判据**的路子 ——
+            # 而本判据唯一要拦的就是"文案溜了"。解出来，它照旧进 `out` 被检查。
+            # ⚠️ 只认 `模块.属性` 且模块在**白名单**里（下面是 import 进来的真模块）：
+            # 别的形状一律落 `unknown` ⇒ 当场红，逼人来看一眼。
+            mod = _RESOLVABLE_MODULES.get(node.value.id)
+            val = getattr(mod, node.attr, None) if mod is not None else None
+            if isinstance(val, str) and val.strip():
+                out.setdefault(val, node.lineno)
+            else:
+                unknown.add("Attribute")
+        else:
+            unknown.add(type(node).__name__)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            if any("unfinished" in n.lower() for n in names):
+                _take(node.value)
+        elif (isinstance(node, ast.AnnAssign) and node.value is not None
+                and isinstance(node.target, ast.Name)
+                and "unfinished" in node.target.id.lower()):
+            _take(node.value)
+    return out, unknown
+
+
+def test_every_unfinished_literal_is_bucketed_or_declared():
+    """🔴 V6：`loop.py` 里**每一条** `unfinished` 文案，要么进桶表，要么在豁免清单里。
+
+    这条钉的是**完整性**，不是存在性。它拦的是本仓**真发生过**的那件事：
+    「文案加进来了、桶没加进来、测试全绿」—— 表现只是统计页上 `other` 悄悄涨，
+    没有任何红灯，而 `other` 涨了没人看得出是"新加了一种失败"。
+
+    🔴 **为什么要有豁免清单**（而不是"全都要有桶"）：`unfinished` 这个字段装的是
+    「这一轮没给出正常结论」，**不等于失败** —— 用户主动终止、暂停、等人工批、
+    等采集，这四条本来就该落 `other`。稿子最初写的是"每条都能匹配到桶表"，
+    照字面实现会**当天就红**（实测 5 条没有桶）⇒ 判据改成"进桶 **或** 显式声明豁免"：
+    两者都要**有人做过决定**，区别只是决定的内容。
+
+    变异：往 `loop.py` 的 `unfinished` 赋值处**加一句**既没桶、也不在清单里的文案 ⇒ 变红。
+    ⚠️ 变异必须是"加一句"的形状：改一句会被下面那道**反向校验**同时抓到，
+   红的原因就分不清是完整性坏了还是豁免失效了。
+    """
+    src = LOOP_SRC.read_text(encoding="utf-8")
+    found, unknown = _unfinished_literals(src)
+    assert found, (
+        "一条 unfinished 字面量都没抠到 —— 是**抠法**坏了，不是 loop.py 变干净了"
+        "（源码里那十处赋值还在，去核 AST 走查的名字判据）"
+    )
+    # 完整性自检：走查不认识的右值形状必须**当场暴露**，⛔ 不能静默跳过 ——
+    # "换一种写法写文案"正是本判据唯一要拦的事，静默跳过就是这条闸门失效。
+    assert unknown <= _NON_LITERAL_RHS, (
+        f"这些右值形状走查认不出来：{sorted(unknown - _NON_LITERAL_RHS)}\n"
+        "⇒ 要么它是 `unfinished` 的新写法（那就得让 `_take` 认识它，否则文案溜了），"
+        "要么确认它取不到字符串、加进 `_NON_LITERAL_RHS` 登记。"
+    )
+
+    prefixes = tuple(p for p, _ in stats._REASON_BUCKETS)
+    declared = tuple(p for p, _ in NON_FAILURE_UNFINISHED)
+
+    orphans = [
+        (lineno, text)
+        for text, lineno in sorted(found.items(), key=lambda kv: kv[1])
+        if not text.startswith(prefixes) and not text.startswith(declared)
+    ]
+    assert not orphans, (
+        "loop.py 里有 unfinished 文案**既不进桶表、也不在 NON_FAILURE_UNFINISHED**：\n"
+        + "\n".join(f"  :{n}  {t!r}" for n, t in orphans)
+        + "\n⇒ 二选一，**都要在这个文件里留下痕迹**："
+          "\n   ① 它是失败分支 ⇒ 进 `stats._REASON_BUCKETS`（配一条用例 + 一条变异）；"
+          "\n   ② 它是非失败结局 ⇒ 进本文件顶部的 `NON_FAILURE_UNFINISHED`（写清理由）。"
+          "\n⛔ 别删这条断言 —— 它拦的正是「文案加了、桶没加、测试全绿」那件真发生过的事。"
+    )
+
+    # 反向校验：清单里的前缀必须**还在源码里** —— 否则它是一条**永远不生效**的豁免，
+    # 而"豁免永不生效"和"这条结局还在"在测试上是**同一个绿**。
+    for prefix, _why in NON_FAILURE_UNFINISHED:
+        assert prefix in src, (
+            f"NON_FAILURE_UNFINISHED 里的「{prefix}」在 loop.py 里已经找不到了 —— "
+            "要么文案改了（两处一起改），要么这个结局没了（那就把这条豁免删掉，"
+            "⛔ 别留一条对着空气的声明）"
+        )
 
 
 # ═══════════════════════════════════════════════════════════
@@ -610,4 +794,17 @@ MUTATIONS = [
         ('    "deadline": "等待的采集没有结果（已超过等待时限）。以下是基于未知情况给出的回答。",',
          '    "deadline": "等的那件事没有回音（已超过等待时限）。以下是基于未知情况给出的回答。",'),
      ], "tests/test_agent_stats.py::test_reason_prefixes_still_exist_in_loop"),
+    # 🔴 S3 打的是 V6（完整性）。**动作必须是「加一句」** —— 加一条既没有桶、
+    #    也不在 `NON_FAILURE_UNFINISHED` 里的文案，正是本仓真发生过的那件事
+    #    （文案进来了、桶没进来、测试全绿）。
+    # ⛔ 别把它改成「改一句」：改一句会被 V6 的**反向校验**（豁免前缀必须还在源码里）
+    #    同时抓到，红是红了，但分不清坏的是完整性还是那张豁免表 —— 变异要能指认凶手。
+    # ⚠️ 加的这句在运行期是**死代码**（前面那行刚赋过值），这不影响判据：
+    #    V6 断的是**源码里有没有人做过分类决定**，不是这条分支跑不跑得到。
+    ("S3 加一句既没桶、也不在非失败清单里的 unfinished 文案",
+     "src/octoever/agent/loop.py",
+     '            unfinished = "任务已被终止。"\n',
+     ('            unfinished = "任务已被终止。"\n'
+      '            unfinished = "安全策略拒绝了这次调用。"\n'),
+     "tests/test_agent_stats.py::test_every_unfinished_literal_is_bucketed_or_declared"),
 ]
