@@ -399,6 +399,9 @@ class AgentConversationStore:
         ⚠️ `trace` **不止那四个**：还有 `args`（截断 160）与 `iter`（0 基轮次号）。
         后两个**只在库里**（SSE 那边用 `idx="轮.slot"`）⇒ 本函数**原样透传**，
         不做任何裁剪（调试面板正是靠 `iter` 还原"第 N 轮调了哪几个工具"）。
+        🆕 批 10 又多了 `attempts`（实际尝试次数，1 = 没重试）—— 它**两边都有**
+        （SSE 与 `trace` 都发），且是唯一一个**可能缺席**的键（本行上线前的 `trace` 行没有）
+        ⇒ 读方按「**不知道**」渲染，⛔ 不许 `or 1` 兜底。
         字段表的另一份副本在 `models/agent.py::AgentTurn.trace` 的注释里，**两处要同步**。
         """
         return {

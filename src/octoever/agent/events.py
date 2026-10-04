@@ -32,7 +32,11 @@ from __future__ import annotations
 
 #: 契约版本。**载荷形状改了必须 +1**（加键也算 —— 那是"只进不出"里"进"的那一半）。
 #: 前端按它决定怎么解帧；不认识的高版本应当**如实说出来**（见 `ChatView.handleEvent`）。
-CONTRACT_VERSION = 1
+#: ⚠️ **版本史**：1 = 批 4 定稿；**2 = 批 10**（`tool_result` 加 `attempts`）。
+#: 抬版本的理由逐字见不变式 2 —— 加键也算，因为前端要能**按版本**决定怎么解，
+#: 而不是靠"能不能读到某个键"去猜（猜错的表现是：老服务端的帧被新前端当成
+#: "重试了 0 次"或"没重试"读出来，两者都不是事实）。
+CONTRACT_VERSION = 2
 
 # ── stage 常量表 ────────────────────────────────────────────────────────────
 #: 流的第一帧：把 `task_id` 交给前端 —— 没有它，模型跑着的时候**没有暂停按钮可点**
@@ -77,7 +81,11 @@ PAYLOAD_KEYS: dict[str, frozenset[str]] = {
     STAGE_ROUND_START: frozenset({"iter", "iters"}),
     STAGE_ROUND_END: frozenset({"iter", "iters", "elapsed_ms", "ok"}),
     STAGE_TOOL_CALL: frozenset({"tool", "args", "idx"}),
-    STAGE_TOOL_RESULT: frozenset({"tool", "ok", "summary", "elapsed_ms", "idx"}),
+    # 🆕 批 10：`attempts` = **实际尝试次数**（1 = 没重试），**总是发**。
+    # ⚠️ 判据：一个"没重试"的调用与一个"老服务端不发这个键"的调用，在下游是
+    #    两件事（前者确定只试了 1 次，后者未知）⇒ ⛔ 别只在重试时发。
+    STAGE_TOOL_RESULT: frozenset({"tool", "ok", "summary", "elapsed_ms", "idx",
+                                  "attempts"}),
     STAGE_PAUSED: frozenset({"task_id", "task_status", "conversation_id", "text"}),
     STAGE_DONE: frozenset({
         "task_id", "conversation_id", "answer", "agent_trace", "tools_available",

@@ -1,0 +1,331 @@
+#!/usr/bin/env node
+/* 🆕 2026-10-04：**真跑一次**「效果评估」屏（`EvalView.vue`）的渲染 ——
+ * 本仓第三条"这段代码跑得起来吗"的检查（其余十三份全是**静态**结构核对）。
+ *
+ * ## 为什么需要它（不是"再加一道保险"，是它当场抓到了一个真 bug）
+ *
+ * 这一屏的五张卡里，④ 单组报告 / ⑤ 逐条对比 **都是 `v-if` 挂着的**（要选中回放、
+ * 要点了「看报告」才出现）。写这条检查时先按 `toolsview_render_smoke_check.js` 的
+ * 做法渲了一遍**空态**：全绿 —— 因为那两张卡压根没渲染。
+ * 随后把载荷灌进去，③ 当场红了：
+ *
+ *   `TypeError: Cannot read properties of undefined (reading 'judged')`
+ *
+ * 真身：报告卡模板里写的是裸的 `s.judged` / `s.buckets` / `s.denied_tools`，
+ * 而全文件**没有 `s` 这个 binding** ⇒ 编译成 `_ctx.s.judged` ⇒ `_ctx.s` 是
+ * `undefined` ⇒ **一打开报告就整屏白掉**（`AgentStatsView` 那次"左栏整块空白"、
+ * `ToolsView` 那次 TDZ 白屏，都是同一类）。
+ * 🔴 那一刻 `npm run build` 是**绿的**、结构断言全绿、变异全红 —— 因为**没有一条在渲染**：
+ * 断的是"源码里有没有这一段"，而白屏时那一段**全都在**，只是**名字**没接上。
+ *
+ * ## 它做什么（四步，产物全在 `os.tmpdir()`，⛔ 不落进仓库）
+ *
+ * 1. `checks/` 必须保持"**只读仓库文件**"（`ci.yml` 那条 dist 一致性闸门依赖它）⇒
+ *    把 `src/` **整树复制**到 `os.tmpdir()`，在副本上做**两处**机械改动（见下），
+ *    仓库里一个字节都不动；
+ * 2. `vite build --ssr` 把副本打成 Node 能 `import()` 的 ESM（只有 `vue` /
+ *    `vue/server-renderer` / `pinia` 是外部依赖）；
+ * 3. **桩掉 `fetch` 回真实形状的载荷**（键名照 `admin/agent_routes.py` 各处 `return`
+ *    逐字抄），`createSSRApp` + `renderToString` —— 这一步会**执行 setup() 与渲染函数**；
+ * 4. 断言"构建成功 / 这一屏**真的去取了**这些接口 / 渲染不抛 / 渲染出来真有加载后的内容"。
+ *
+ * ## ⚠️ 那两处临时改动（本检查的全部机巧，⛔ 都不碰渲染逻辑）
+ *
+ * | 改 | 为什么 |
+ * |---|---|
+ * | `onMounted` → **`onServerPrefetch`**（import 与调用点各一处） | SSR **不跑** `onMounted` ⇒ 不改的话渲出来永远是**空态**，而白屏炸的是**灌了载荷之后**那一版（`agentconfig_smoke_entry.mjs` 抬头记过同一件事） |
+ * | 追加一个 `driveForSmoke()` | ④⑤ 两张卡要**交互过**才出现（选回放 / 设为 A·B）。它只调本组件自己的 `loadSets` / `loadReport` / `setSide` / `loadCompare`，⛔ 一行渲染逻辑都没动 |
+ *
+ * 🔴 **两处替换必须逐处核对命中**（`replace` 悄悄没中 ⇒ 烟测退化成"空态全绿"，
+ * 而那正是它要防的东西）⇒ 下面 ① 里三条断言就是干这个的。
+ *
+ * ⚠️ 它**不替代**结构断言：观感、取值、选择器照旧靠那十三份；这条只补
+ * **"能不能起来"**这一层。
+ *
+ * ⚠️ 本文件与其余检查同一套收尾纪律：**不 `process.exit(1)`**（管道下会丢尾部输出）、
+ * 意料之外的形状**报红不抛异常**（一抛就没有 ✗ 行，变异装置判它"没红"）。
+ */
+
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+const { spawnSync } = require('child_process')
+const { pathToFileURL } = require('url')
+
+const ROOT = path.join(__dirname, '..')          // frontend-agent/
+
+const fail = []
+const ok = []
+function assert(cond, msg) { (cond ? ok : fail).push(msg) }
+
+process.on('uncaughtException', e => {
+  console.log('  ✗ 🔴 检查自身抛异常（多半是临时目录/构建产物没取到就往下用）：'
+    + String(e && e.message ? e.message : e).split('\n')[0])
+  process.exitCode = 1
+})
+
+/* ── 桩 `fetch` 的载荷：`GET /api/v1/admin/agent/eval/*` 的**真实形状** ────────────
+ * 🔴 每个键都照后端 `agent_routes.py` 的 `return` 逐字抄（键名**蛇形**），
+ *    ⛔ 别图省事只写"看起来像"的：烟测抓的就是"形状对不上"这一类
+ *    （2026-10-02 那次左栏空白，根因正是后端给蛇形、前端读驼峰）。 */
+const SET = {
+  id: 'es_smoke_1', name: '登录改造前', note: '改指令之前跑的那批',
+  created_by: 'admin', created_at: '2026-10-01 10:00:00',
+}
+const SETS = { sets: [SET] }
+const SET_DETAIL = {
+  set: SET,
+  cases: [
+    { id: 'ec_1', seq: 1, question: '上个月华东的销售额是多少' },
+    { id: 'ec_2', seq: 2, question: '把去年的合同按金额排个序' },
+    { id: 'ec_3', seq: 3, question: '哪些客户三个月没下单了' },
+  ],
+  max_cases: 20,
+}
+const RUNS = {
+  runs: [
+    { id: 'run_a', label: '改指令前', status: 'done', done_items: 3, total_items: 3,
+      created_at: '2026-10-01 10:05:00', finished_at: '2026-10-01 10:09:00' },
+    { id: 'run_b', label: '改指令后', status: 'running', done_items: 1, total_items: 3,
+      created_at: '2026-10-01 11:05:00', finished_at: null },
+  ],
+  repeat: 1,
+}
+/*: `eval_report.summarize()` 的返回值。⚠️ `judged` = `total - unknown`（判不了**排除出分母**），
+    这里刻意留 1 条 `unknown`：把它并进分母正是那份口径要防的事。 */
+const SUMMARY = {
+  total: 4, judged: 3, unknown: 1,
+  buckets: { completed: 2, iters_exhausted: 1, llm_error: 1 },
+  enough: false, cross_check: { llm_error: 1 },
+  iters: { min: 1, max: 8, avg: 4.5 },
+  elapsed_ms: { max: 31000, avg: 12000 },
+  denied_unknown: 1, denied_tools: ['drop_table'],
+}
+const REPORT = {
+  run: { id: 'run_a', set_id: SET.id, label: '改指令前', status: 'done', done_items: 3,
+         total_items: 3, created_at: '2026-10-01 10:05:00', finished_at: '2026-10-01 10:09:00' },
+  repeat: 1, max_iters: 8, min_cases: 5, summary: SUMMARY,
+}
+/*: `eval_report.compare()` 的返回值。🔴 **没有 `winner` / `delta`** ——
+    配对观察不产出结论（设计稿 §5.4）；下面 ④ 顺带把这件事也断言掉。 */
+const COMPARE = {
+  a: { id: 'run_a', label: '改指令前', status: 'done', created_at: '2026-10-01 10:05:00',
+       finished_at: '2026-10-01 10:09:00', max_iters: 8, total_timeout: 300.0 },
+  b: { id: 'run_b', label: '改指令后', status: 'done', created_at: '2026-10-01 11:05:00',
+       finished_at: null, max_iters: 12, total_timeout: 600.0 },
+  budgets_differ: true,
+  summary_a: SUMMARY,
+  summary_b: { ...SUMMARY, judged: 3, enough: false },
+  compare: {
+    pairs: [
+      { case_id: 'ec_1', repeat_idx: 0, seq: 1, question: '上个月华东的销售额是多少',
+        a: { verdict: 'completed', unfinished: '', iters: 1, elapsed_ms: 900, tools: ['query'],
+             answer: '华东上月 1200 万', usage: {}, denied_tools: [], error: '' },
+        b: { verdict: 'iters_exhausted', unfinished: '达到轮次上限', iters: 12, elapsed_ms: 31000,
+             tools: ['query', 'crawl'], answer: '', usage: {}, denied_tools: ['drop_table'],
+             error: '' } },
+      { case_id: 'ec_2', repeat_idx: 0, seq: 2, question: '把去年的合同按金额排个序',
+        a: { verdict: 'completed', unfinished: '', iters: 2, elapsed_ms: 1500, tools: [],
+             answer: '已排序', usage: {}, denied_tools: null, error: '' },
+        b: null },
+    ],
+  },
+  min_cases: 5, repeat: 1,
+}
+const QUESTIONS = {
+  questions: [
+    { question: '上个月华东的销售额是多少', asked_at: '2026-10-01 09:00:00', unfinished: '' },
+    { question: '哪个合同快到期了', asked_at: '2026-10-01 08:00:00', unfinished: '达到轮次上限' },
+  ],
+  days: 30,
+  note: '只列出「出过答案」的提问 —— 没出现在列表里 ≠ 没人问过。',
+}
+
+/* ── ① 临时副本 + 两处机械改动 ─────────────────────────────────────────────── */
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'octo-ev-smoke-'))
+const patched = { importline: false, prefetch: false, driver: false }
+let copyErr = null
+try {
+  fs.cpSync(path.join(ROOT, 'src'), path.join(tmp, 'src'), { recursive: true })
+  const V = path.join(tmp, 'src', 'views', 'EvalView.vue')
+  let t = fs.readFileSync(V, 'utf8')
+  const swap = (from, to, key) => {
+    if (!t.includes(from)) return
+    t = t.replace(from, to)
+    patched[key] = true
+  }
+  swap("import { ref, reactive, computed, onMounted, h } from 'vue'",
+       "import { ref, reactive, computed, onServerPrefetch, h } from 'vue'", 'importline')
+  swap('onMounted(loadSets)', 'onServerPrefetch(driveForSmoke)', 'prefetch')
+  /* ⚠️ 驱动只调本组件**自己的**函数（⛔ 不碰任何渲染逻辑）—— 它替的是"用户点了那几下"。 */
+  swap('async function loadSets()', [
+    '/* ⚠️ 烟测驱动（只有 check 的临时副本里有这一段）—— 只调本组件自己的函数。 */',
+    'async function driveForSmoke() {',
+    '  await loadSets()',
+    '  if (runs.value.length) await loadReport(runs.value[0].id)',
+    '  if (runs.value.length > 1) {',
+    '    setSide("a", runs.value[0].id)',
+    '    setSide("b", runs.value[1].id)',
+    '    await loadCompare()',
+    '  }',
+    '}',
+    '',
+    'async function loadSets()',
+  ].join('\n'), 'driver')
+  fs.writeFileSync(V, t)
+  /* 最小 vite 配置：只用 vue 插件（真配置里的 `base` / `outDir` 是给生产构建的，
+     烟测在 tmp 里跑，⛔ 别把产物指回仓库 —— 那会踩 ci.yml 的 dist 一致性闸门）。 */
+  fs.writeFileSync(path.join(tmp, 'vite.config.mjs'),
+    "import vue from '@vitejs/plugin-vue'\n"
+    + "export default { plugins: [vue()], logLevel: 'error' }\n")
+  /* 🔴 软链必须**在 build 之前**：`--ssr` 要把 `vue` 标成外部依赖，那一步就得解析到它
+     （`toolsview_render_smoke_check.js` 里是 build 之后才链的 —— 因为那份的
+     `--emptyOutDir` 指着 tmp 根，会把先建好的软链删掉；这里 `--outDir out` 只清 `out`）。 */
+  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(tmp, 'node_modules'), 'dir')
+} catch (e) { copyErr = e }
+
+assert(copyErr === null && patched.importline && patched.prefetch && patched.driver,
+  '① 🔴 临时副本上的**三处**改动都命中了（`onMounted`→`onServerPrefetch` 的 import 与调用点、'
+  + '以及那个驱动函数）—— 少一处，"灌了载荷"就是假的，烟测会退化成**空态全绿**'
+  + `（实得 ${JSON.stringify(patched)}${copyErr ? '，复制/改写抛了：' + copyErr.message : ''}）`)
+
+/* ── ② 构建 ───────────────────────────────────────────────────────────────── */
+const VITE = path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js')
+// ⚠️ 用本仓的 vite（⛔ 不是 npx：CI 里那样会去网上抓包）；缺它时下面那条断言直接红
+const build = (copyErr === null && fs.existsSync(VITE))
+  ? spawnSync(process.execPath, [VITE, 'build', '--ssr', 'src/views/EvalView.vue',
+    '--outDir', 'out', '--emptyOutDir'], { cwd: tmp, encoding: 'utf8' })
+  : null
+const outDir = path.join(tmp, 'out')
+const bundles = fs.existsSync(outDir)
+  // ⚠️ 扩展名是 `.mjs`（临时目录里没有 package.json ⇒ vite 的 SSR ESM 产物默认走这个后缀）。
+  // ⛔ 别只筛 `.js`：那样"构建成功但找不到产物"会被记成构建失败（本文件第一版就这么红了）。
+  ? fs.readdirSync(outDir, { recursive: true })
+      .filter(f => /\.m?js$/.test(String(f))).map(String) : []
+assert(!!build && build.status === 0 && bundles.length >= 1,
+  '② `vite build --ssr` 能把这一屏打成一个 Node 可 import 的 ESM —— '
+  + '语法错 / 模板编译错 / 引错模块在这里就红（⛔ 不是等用户打开页面才发现）'
+  + `（实得退出码 ${build ? build.status : '没跑'}，产物 ${JSON.stringify(bundles)}`
+  + `${build && build.status !== 0 ? '，stderr：' + String(build.stderr || '').split('\n').slice(0, 3).join(' / ') : ''}）`)
+
+/* ── ③ 灌载荷 + 真渲染 ─────────────────────────────────────────────────────── */
+async function main() {
+  if (!build || build.status !== 0 || bundles.length < 1) {
+    // ⛔ 不抛：报一条难看的红，让"构建失败"这件事在 ✗ 行里看得见
+    assert(false, '③ 🔴 这一屏**真的去取了**这些接口（`/eval/sets` → 报告 → 对比）—— 上一条没构建成功，没法判（记红，⛔ 不记"跳过"）')
+    assert(false, '④ 🔴 渲染出来的 HTML 里真有**加载后**的内容 —— 同上，没法判（记红）')
+    return
+  }
+  fs.writeFileSync(path.join(outDir, 'package.json'), '{"type":"module"}')
+
+  const mod = await import(pathToFileURL(path.join(outDir, bundles[0])).href)
+  const Comp = mod.default
+  assert(typeof Comp === 'object' || typeof Comp === 'function',
+    '③ 前置：SSR 产物导出的是一个组件（拿不到它说明 vite 那条链或本检查的取法变了）')
+
+  const { createSSRApp } = await import('vue')
+  const { renderToString } = await import('vue/server-renderer')
+  const { createPinia } = await import('pinia')
+
+  /* 🔴 桩 `fetch`：`api()` 走的就是它。⛔ 只认这一组 URL 的形状，其他一律 404 ——
+     免得本检查在别的读面上**静默**取到这份假载荷，把"这一屏读的是哪个接口"抹掉。
+     ⚠️ 同时记下**打过哪些路径**：这正是「值接上了」≠「这一屏会去取它」那条判据
+     （载荷备好了、接口名拼错了，空态与加载态**都长一个样**）。 */
+  const hits = []
+  globalThis.fetch = async url => {
+    const p = String(url).split('?')[0]
+    hits.push(p)
+    const j = body => ({ ok: true, status: 200, json: async () => body })
+    if (p.endsWith('/admin/agent/eval/sets')) return j(SETS)
+    if (p.endsWith('/cases')) return j({ case_ids: ['ec_1'], max_cases: 20 })
+    if (p.endsWith('/runs')) return j(RUNS)
+    if (p.endsWith('/report')) return j(REPORT)
+    if (p.endsWith('/stop')) return j({ stopped: false })
+    if (p.includes('/admin/agent/eval/compare')) return j(COMPARE)
+    if (p.includes('/admin/agent/eval/questions')) return j(QUESTIONS)
+    if (p.includes('/admin/agent/eval/sets/')) return j(SET_DETAIL)
+    if (p.includes('/admin/agent/eval/runs/')) return j({ run: REPORT.run, repeat: 1 })
+    return { ok: false, status: 404, json: async () => ({}) }
+  }
+
+  const app = createSSRApp(Comp)
+  const pinia = createPinia()
+  app.use(pinia)
+
+  let html = ''
+  let err = null
+  try { html = await renderToString(app) } catch (e) { err = e }
+
+  const need = ['/admin/agent/eval/sets', '/report', '/compare']
+  const miss = need.filter(s => !hits.some(h => h.includes(s)))
+  assert(err === null && miss.length === 0,
+    '③ 🔴 这一屏**真的去取了**这些接口（评估集清单 / 单组报告 / 逐条对比），'
+    + '而且 `setup()` 与模板渲染**跑得起来** —— 跑不起来就是**整屏白页**，'
+    + '而 build / 结构断言 / 变异**全都不会红**（它们不执行这段代码）'
+    + `（实得：${err ? err.constructor.name + ': ' + err.message : '没抛'}；`
+    + `打过的路径 ${JSON.stringify([...new Set(hits)])}，缺 ${JSON.stringify(miss)}）`)
+
+  /* ④ 阳性对照：⛔ 别把"渲染出空态"当成"渲染成功" —— 空态下这一屏也是好的。 */
+  const h2 = /<h2[^>]*>([^<]*)</.exec(html)
+  const need2 = ['ev-view', 'ev-honest', '正常答完', '达到轮次上限', '改指令后',
+    '3 / 3', '没有结果（这一侧没跑到这一条）', '上个月华东的销售额是多少']
+  const miss2 = need2.filter(s => !html.includes(s))
+  /* ⚠️ 扫描范围**只到配对表** (`<table>…</table>`)，⛔ 不是整页：诚实条款那段正文里
+     恰恰**逐字**写着「不给胜出方、不给改善幅度」—— 整页扫会把**否认句**当成**结论句**
+     （本检查第一版就这么红的）。而"胜负"真出现了的话，它一定在表里那一格。 */
+  const tbl = /<table[^>]*ev-cmp-table[\s\S]*?<\/table>/.exec(html)
+  const forbidden = ['winner', 'delta', '改善幅度', '胜出', '更好']
+  const leaked = tbl ? forbidden.filter(s => tbl[0].includes(s)) : ['（配对表整个没渲出来）']
+  assert(html.length >= 2000 && miss2.length === 0 && leaked.length === 0
+    && !!h2 && h2[1] === '效果评估',
+    '④ 🔴 渲染出来的 HTML 里真有**加载后**的内容（分桶文案 / 进度 / 配对表里的那句问题 / '
+    + '一侧缺行的占位），且配对表里**没有** `winner`/`delta`/「胜出」这类字样'
+    + '（配对观察不产出结论，设计稿 §5.4）—— 少了这条，"渲染成功"可能就是**一个空态**'
+    + `或者一个空字符串（实得 ${html.length} 字符，缺 ${JSON.stringify(miss2)}，`
+    + `表里的结论字样 ${JSON.stringify(leaked)}，h2 = ${JSON.stringify(h2 ? h2[1] : null)}）`)
+}
+
+main()
+  .catch(e => {
+    assert(false, '③ 🔴 这条检查自己抛了（⛔ 不能记成"没问题"）：'
+      + String(e && e.message ? e.message : e).split('\n')[0])
+  })
+  .finally(() => {
+    try { fs.rmSync(tmp, { recursive: true, force: true }) } catch (e) { /* 清不掉不算红 */ }
+    console.log(ok.map(m => '  ✓ ' + m).join('\n'))
+    if (fail.length) {
+      console.log('\n' + fail.map(m => '  ✗ ' + m).join('\n'))
+      process.exitCode = 1
+    } else {
+      console.log(`\n全部 ${ok.length} 条通过`)
+    }
+  })
+
+/* ── 变异（`node checks/mutate.js checks/eval_render_smoke_check.js`）─────────────
+ * 四条变异，一条一坑。⚠️ 它们都**不是"改坏功能"**，是**改出白屏 / 空屏 / 假绿**：
+ * M1 复刻 `ToolsView` 那次 TDZ；M2 复刻本检查**当场抓到**的那个 bug（裸 `s.`）；
+ * M3 把载荷的取法改错（证明 ④ 不是在数空气）；M4 本检查自己取错导出。
+ */
+const MUTATIONS = [
+  ['M1 TDZ：`setsState` 在声明之前被读（注册那一刻就求值 ⇒ 整屏白页）',
+   'src/views/EvalView.vue',
+   [['const sets = ref([])', 'console.log(setsState.value)\nconst sets = ref([])']],
+   '跑得起来'],
+
+  ['M2 模板里用回**没有 binding** 的裸 `s.`（就是本检查当天抓到的那条：整屏白掉）',
+   'src/views/EvalView.vue',
+   // ⚠️ 锚点带上前后文（`{{ repS.judged }}` 全文件出现两次 ⇒ 单点锚过不了预检）
+   [['可判的只有 {{ repS.judged }} 条', '可判的只有 {{ s.judged }} 条']],
+   '跑得起来'],
+
+  ['M3 载荷取错键（`d.sets` → `d.set_list` ⇒ 全屏停在空态，而**不报错**）',
+   'src/views/EvalView.vue',
+   [['Array.isArray(d.sets) ? d.sets : []', 'Array.isArray(d.set_list) ? d.set_list : []']],
+   '真有**加载后**的内容'],
+
+  ['M4 本检查自己取错导出（`mod.default` 取成不存在的键 ⇒ ⛔ 不能静默当成"组件拿到了"）',
+   'checks/eval_render_smoke_check.js',
+   // ⚠️ 锚点必须**跨到下一行**（单行锚点在这条变异自己的文本里也出现一次 ⇒ 命中 2 处）
+   [['const Comp = mod.default\n  assert(typeof Comp', 'const Comp = mod.defaultX\n  assert(typeof Comp']],
+   'SSR 产物导出的是一个组件'],
+]

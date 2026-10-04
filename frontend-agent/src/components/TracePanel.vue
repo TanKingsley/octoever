@@ -8,7 +8,7 @@
        旧理由是"后端恒发 `reasoning: ""`"（那条结论是**错的**，见 `loop.py` 模块头订正：
        被剥掉的是 langchain-openai 的转换层，不是通道性质，现在已接回）。
        新理由是**这份数据本身的性质**：思考是**轮次级、且不落库**的 ——
-       `trace` 的每一行只有 `tool/iter/args/ok/elapsed_ms/summary`，没有思考；
+       `trace` 的每一行只有 `tool/iter/args/ok/elapsed_ms/summary/attempts`，没有思考；
        思考只在实时那一轮经 SSE 推给**对话流**（`ChatView` 里那张「模型思考」卡）。
        ⇒ 面板这里按轮次摆一个"思考"区，对**历史轮次**永远只能是空的，
        那比不做更糟：看的人会以为"模型没思考"。边界行里如实写着。
@@ -221,6 +221,12 @@
                        口径与理由（含"恰好 0 为什么反而是 `0.00 s`"）在 `lib/duration.js`，
                        五处共用那一份，⛔ 别在这里就地写 toFixed。 -->
                   <span class="tp-ms">{{ secs(r.ms) }}</span>
+                  <!-- 🆕 批 10：平台**自动重试过**才显示（`attempts > 1`）。
+                       🔴 缺键 = **未知**（本行上线前的 `trace` 行里没有这个键）⇒ 这里
+                       一个字都不出现，⛔ 不写"重试 0 次"/"未重试"——
+                       那是把"不知道"说成一个确定的结论，而复盘这一屏的全部意义就在
+                       分清「一次就成了」与「试了三次才成」。 -->
+                  <span class="tp-rt" v-if="r.attempts > 1">重试 {{ r.attempts - 1 }} 次</span>
                 </div>
                 <div v-if="r.args" class="tp-args">{{ r.args }}</div>
                 <div v-if="r.summary" class="tp-sum">{{ r.summary }}</div>

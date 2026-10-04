@@ -232,6 +232,15 @@ def init_meta_db() -> None:
         ensure_agent_prompt_history_table(engine)
     except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
         logger.warning(f"⚠️ agent_prompt_history 建表失败（不影响启动，提示词快照/回滚不可用）: {e}")
+    # 批 12 效果评估四张表（评估集 / 回放运行 / 回放条目）。
+    # 🔴 缺表的失败形态**只在写侧、且可能被吞**：读面只是"列不出东西"（像"还没有评估集"），
+    #    而录完一批用例点保存才炸；更坏的是留档那步被上层 try/except 吞掉 ⇒
+    #    **保存"成功"了、回放时却读不到**（理由详见该函数 docstring）。
+    try:
+        from .utilities import ensure_agent_eval_tables
+        ensure_agent_eval_tables(engine)
+    except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
+        logger.warning(f"⚠️ agent 评估表建表失败（不影响启动，效果评估不可用）: {e}")
     # cost_records 补 cached_tokens（成本口径 ①：prompt 前缀缓存命中的输入 token，只做展示）。
     # 🔴 这条腿失败的后果**比本文件其余所有补列腿都重**，所以文案点名后果而不只是「补列失败」：
     #    ORM 声明了这一列之后它就在**每一条**语句里（含 `_ensure_loaded()` 的 `count(*)` 探针）

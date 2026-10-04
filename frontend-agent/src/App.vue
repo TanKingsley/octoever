@@ -58,6 +58,7 @@
       <ExtView v-if="app.activeTab === 'ext'" />
       <SkillUploadView v-if="app.activeTab === 'upload'" />
       <AgentStatsView v-if="app.activeTab === 'stats'" />
+      <EvalView v-if="app.activeTab === 'eval'" />
 
       <!-- 「对话」屏 = Header + 三栏（Agent 配置 │ 对话调试 │ Trace 观测）。
            见 `docs/agent-workbench-design.md` §3（三栏骨架）、§5（Header）。
@@ -147,6 +148,7 @@ import ToolsView from './views/ToolsView.vue'
 import ExtView from './views/ExtView.vue'
 import SkillUploadView from './views/SkillUploadView.vue'
 import AgentStatsView from './views/AgentStatsView.vue'
+import EvalView from './views/EvalView.vue'
 import AgentConfigPanel from './components/AgentConfigPanel.vue'
 import { useColumnResize } from './lib/useColumnResize.js'
 
@@ -224,6 +226,21 @@ const tabs = computed(() => {
        而 `TracePanel.vue` 抬头写明**业务版驾驶舱**是阶段 3 的另一件事。
        同名的三类东西混在一起，grep 会失去判别力。 */
     out.push({ key: 'stats', label: '统计', icon: Icons.activity })
+    /* 🆕 批 12：效果评估（`/admin/agent/eval/*`）。
+       🔴 **挂 `canConfigureExternal`（超管）的理由与「统计」同**：那一组端点自己就是
+       `_require_super_admin`。⛔ 别挂模块开关 —— 它虽然不是全平台口径，但它是**评测
+       平台自身能力**的配置面，模块关掉时恰恰最需要它（同「上传技能」那一屏）。
+       ⚠️ **与「统计」的口径方向相反，所以是两个 tab 而不是一个 tab 的两个子页**：
+       「统计」= 全平台（端点刻意不传租户），本屏 = **跑在你自己的空间里**（回放会真的
+       烧配额、按调用者身份读业务数据）。并成一个 tab 的话，"当前是哪一种口径"会随着
+       一次点击静默翻转，而两屏顶部那两条横幅说的正好是相反的话。
+       ⚠️ **不叫「效果评估」以外的名字**：「评估」在本仓没有别的占用，而「驾驶舱」
+       （门户爬虫总览）、「TracePanel 业务版驾驶舱」（阶段 3）都已被占用 —— 见「统计」
+       那条注释，同一条纪律。
+       ⚠️ 图标用 `Icons.list`（清单）—— 这一屏的主体就是那份**问题清单**，
+       与 `list` 在本仓既有的那三处（列表/清单）**同义**。⛔ 别顺手改成 `check`
+       （那在本仓已经是"完成/确认"的意思，一键两义）或 `activity`（那是「统计」）。 */
+    out.push({ key: 'eval', label: '效果评估', icon: Icons.list })
   }
   return out
 })

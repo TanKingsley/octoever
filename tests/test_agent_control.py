@@ -624,7 +624,7 @@ def test_flags_reach_the_toolspec(monkeypatch):
         "skills": [{"id": "a", "tool": "q", "enabled": True,
                     "replayable": True, "needs_approval": True}],
     }])
-    spec = specs["mcp__srv__a"]
+    spec = specs["mcp__srv__a__q"]
     assert spec.replayable is True and spec.needs_approval is True
 
 
@@ -632,15 +632,21 @@ def test_flags_absent_means_false_for_an_unnormalized_skill(monkeypatch):
     """喂**未经归一**的能力包（缺这两个键）⇒ False，而且**这个工具仍要挂上**。
 
     变异：`loader.py` 改成 `sk["replayable"]` ⇒ `KeyError` 被逐包的 `except` 吞掉
-    ⇒ 这个能力包整个消失 ⇒ `specs["mcp__srv__a"]` KeyError ⇒ **红**。
+    ⇒ 这个能力包整个消失 ⇒ `specs["mcp__srv__a__q"]` KeyError ⇒ **红**。
     （那正是线上形态：一个键的拼写问题让这个空间的外部工具**静默下线**，
     线索只有一条 warning。）
     """
+    # 🔴 批 15 起包的工具名单是 **`tools: [str, ...]`**（`_norm_skill_tools` 的
+    # docstring 就是形状的权威）⇒ 夹具要用新形状。⚠️ **缺的仍然是
+    # `replayable` / `needs_approval` 那两个旗标** —— 那才是本条用例的主题。
+    # ⛔ 别改回 `tool: str`：那条路**只在 `_norm_skill` 里**被归一，而本用例
+    # `normalize_skills=False` 刻意绕过它 ⇒ 老形状在这里装配不出来，
+    # 于是包被静默丢掉、`specs[...]` KeyError —— 而那个红**说的不是本条的主题**。
     specs = _mcp_wired(monkeypatch, [{
         "id": "srv", "url": "https://mcp.example.com/mcp", "enabled": True,
         "tools": {"q": {"enabled": True, "data_egress": "none"}},
-        "skills": [{"id": "a", "tool": "q", "enabled": True}],
+        "skills": [{"id": "a", "tools": ["q"], "enabled": True}],
     }], normalize_skills=False)
-    spec = specs["mcp__srv__a"]
+    spec = specs["mcp__srv__a__q"]
     assert spec.replayable is False and spec.needs_approval is False
 

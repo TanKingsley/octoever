@@ -68,6 +68,20 @@ const MUTATIONS = [
     [['  const h = HANDLERS[evt.stage]',
       "  if (evt.stage === 'nope') { /* 链式写法回归 */ }\n  const h = HANDLERS[evt.stage]"]],
     '链式'],
+  // 🆕 批 10：`attempts`（这一条工具调用实际试了几次）。三处判据各配一条 —— 它们
+  // 分别守着"实时抄下来"、"历史读回来"、"1 次不显示"，改一处漏两处是本仓的老坑。
+  ['T12 实时帧把「未知」兜成 1（`attempts` 缺失被说成"确实只试了一次"）',
+    'src/views/ChatView.vue',
+    [['      p.attempts = evt.attempts', '      p.attempts = evt.attempts || 1']],
+    '抄到进度行上'],
+  ['T13 翻历史时不带 `attempts`（实时看到重试过、刷新后什么都不显示）',
+    'src/views/ChatView.vue',
+    [['        attempts: p.attempts,', '        attempts: undefined,']],
+    '翻历史'],
+  ['T14 进度卡判真值（1 次也挂一句「重试 0 次」⇒ 把噪声当信息）',
+    'src/views/ChatView.vue',
+    [['v-if="p.attempts > 1"', 'v-if="p.attempts"']],
+    '进度卡的判据'],
 ]
 
 // ── 求值 `lib/agent-events.js` ───────────────────────────────────────────────
@@ -200,7 +214,27 @@ try {
 } finally { console.warn = realWarn }
 assert(calls === 1, '同一条提示一次会话只报一次（实报 ' + calls + ' 次）—— 刷满的控制台等于没有控制台')
 
-// ── ⑤ 产物 ─────────────────────────────────────────────────────────────────
+// ── ⑤ 「重试过几次」这一格：实时抄下来、翻历史读回来、缺键不编 ──────────────
+/* 🆕 批 10。三处的**键名与口径必须逐字一致** —— 实时那一遍（SSE 的 `tool_result` 帧）
+   与历史那一遍（落库的 `agent_turns.trace`）走的是两份代码，却是**同一次调用**的
+   两个说法：任何一处少抄一个键，用户看到的就成了「刚才明明重试过两次，刷新之后
+   什么都没有」。 */
+assert(/p\.attempts\s*=\s*evt\.attempts\s*$/m.test(script),
+  '实时帧把 `attempts` **原样**抄到进度行上（`p.attempts = evt.attempts` 之后不许再接东西）'
+  + '—— ⛔ 不许 `|| 1`：服务端没报 = **不知道**，而 `|| 1` 是把"不知道"说成'
+  + '"确实只试了一次"，这两件事在排障时意思相反')
+assert(script.indexOf('attempts: p.attempts,') >= 0,
+  '翻历史（`restore()` 里那份映射）时同一个键、同一个口径地读回来 —— 两处不同改，'
+  + '「实时显示重试过 2 次」与「刷新后什么都没有」就是同一次调用的两个说法')
+/* 🔴 模板这一问的判据是 **`> 1`**：`attempts = 1`（一次就成）是常态，而
+   **缺键 = 未知**（本行上线之前落库的 `trace` 行里根本没有这个键）——
+   `undefined > 1` 是 false，正好等于"什么都不显示"，这正是我们要的。
+   ⛔ 写成 `v-if="p.attempts"` 会让每一次调用都挂一句「重试 0 次」。 */
+assert(vue.indexOf('v-if="p.attempts > 1"') >= 0,
+  '进度卡的判据是 `v-if="p.attempts > 1"`（⛔ 不是"有值就显示"）。'
+  + '实际：' + (vue.indexOf('v-if="p.attempts"') >= 0 ? '找到了 `v-if="p.attempts"`' : '没有找到'))
+
+// ── ⑥ 产物 ─────────────────────────────────────────────────────────────────
 const distJs = path.join(DIST, 'js')
 const bundles = fs.existsSync(distJs) ? fs.readdirSync(distJs).filter(f => /^index\..+\.js$/.test(f)) : []
 assert(bundles.length === 1, 'dist 里恰好一个 index.<hash>.js（实际：' + bundles.join(', ') + '）')

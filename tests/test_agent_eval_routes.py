@@ -1,0 +1,475 @@
+"""批 12 · 效果评估的 **HTTP 读面/发起端点**（`admin/agent_routes.py` 的 `/eval/*`）。
+
+🔴 本文件盯的是四件**路由层独有的**事 —— 口径层（`tests/test_agent_eval_report.py`）
+碰不到它们，而它们每一条都能静默出错：
+
+1. **只在调用者自己的空间里跑**。`/stats` 是跨空间的（`tenant_id` 留空 = 全平台），
+   本组端点**刻意相反** —— 回放会真的烧模型配额、按调用者身份读业务数据。
+   把 `/stats` 那条口径抄过来 = 超管能拿一个 id 在别人空间里跑。
+2. **上限在「追加用例」那一刻就拦**，⛔ 不是等到发起回放。晚拦的话用户已经录进去的那
+   十几条正文得自己回去删。
+3. **报告里的 `max_iters` 来自快照，⛔ 不是"此刻的配置"**。这是本仓反复踩的那个坑的
+   同款：读时现取 ⇒ 配置一改，历史回放的触顶判定就跟着漂。
+4. **发起回放那条必须是 `async def`**。同步 `def` 会被丢进线程池，那里没有事件循环，
+   `asyncio.ensure_future` 当场 RuntimeError —— 而它在类型检查和 lint 下**全绿**，
+   只有真打一次 HTTP 才看得见。本文件那条用例就是那个"真打一次"。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from octoever.agent import evaluation as ev
+from octoever.agent.evaluation import EvalStore
+
+JWT_SECRET = "test-secret-for-agent-eval-routes-0123456789"
+BASE = "/api/v1/admin/agent/eval"
+TENANT = "default"
+OTHER = "other-tenant"
+
+
+def _token(username: str, role: str, tenant_id: str = TENANT) -> str:
+    import octoever.config as _config
+    _config.settings.jwt_secret = JWT_SECRET
+    from octoever.auth.jwt_handler import create_token
+    from octoever.auth.user_store import UserStore
+    UserStore().create(username, "Dummy@12345", tenant_id, role=role)
+    return create_token(username, tenant_id, role)
+
+
+def _client(role: str = "super_admin", tenant_id: str = TENANT):
+    from fastapi.testclient import TestClient
+
+    from octoever.main import app
+    return TestClient(app, headers={
+        "Authorization": f"Bearer {_token(f'u_{role}_{tenant_id}', role, tenant_id)}"})
+
+
+def _make_set(tenant_id: str = TENANT, name: str = "改指令前", questions=("q1", "q2")) -> str:
+    """直接走 store 造一个评估集（本文件测的是**路由**，造数据不必绕 HTTP）。"""
+    store = EvalStore()
+    sid = store.create_set(tenant_id, name)
+    if questions:
+        store.add_cases(tenant_id, sid, list(questions))
+    return sid
+
+
+# ═══════════════════════════════════════════════════════════
+# 1. 权限门 + 空间绑定
+# ═══════════════════════════════════════════════════════════
+
+def test_eval_endpoints_require_super_admin():
+    """🔴 与 `/stats` 同门。低于 `super_admin` 一律 403。"""
+    sid = _make_set()
+    for role in ("viewer", "analyst", "admin"):
+        c = _client(role)
+        assert c.get(f"{BASE}/sets").status_code == 403, role
+        assert c.post(f"{BASE}/sets", json={"name": "x"}).status_code == 403, role
+        assert c.get(f"{BASE}/sets/{sid}").status_code == 403, role
+
+
+def test_另一个空间的评估集看不见也发不起():
+    """🔴 本组端点**不跨空间**（与上面 `/stats` 的 `tenant_id` 下钻刻意相反）。
+
+    跨空间时回 **404** 而不是 403：403 等于承认"这个 id 存在"（同 `_require_task`）。
+
+    变异：把 `_set_or_404` 里的 `row.get("tenant_id") != tenant_id` 删掉 ⇒ 本用例红。
+    """
+    sid = _make_set(tenant_id=OTHER)
+    c = _client("super_admin", tenant_id=TENANT)
+    assert c.get(f"{BASE}/sets/{sid}").status_code == 404
+    assert c.post(f"{BASE}/sets/{sid}/cases",
+                  json={"questions": ["偷加一条"]}).status_code == 404
+    assert c.post(f"{BASE}/sets/{sid}/runs", json={"label": "x"}).status_code == 404
+
+
+def test_列表只回自己空间的():
+    mine = _make_set(name="我的")
+    _make_set(tenant_id=OTHER, name="别人的")
+    rows = _client().get(f"{BASE}/sets").json()["sets"]
+    assert [r["id"] for r in rows] == [mine]
+
+
+def test_回放不属于本空间时看不见():
+    """⚠️ `run` 那一侧也得校 —— 只有 `set` 校了的话，拿到一个 run_id 就能读别人空间
+    的回放报告（里面有答案正文与工具序列）。"""
+    set_id = _make_set(tenant_id=OTHER)
+    rid = EvalStore().create_run(set_id=set_id, tenant_id=OTHER, username="someone",
+                                 label="别人的", config_snapshot={}, total_items=1)
+    c = _client("super_admin", tenant_id=TENANT)
+    assert c.get(f"{BASE}/runs/{rid}").status_code == 404
+    assert c.post(f"{BASE}/runs/{rid}/stop").status_code == 404
+    assert c.get(f"{BASE}/runs/{rid}/report").status_code == 404
+
+
+# ═══════════════════════════════════════════════════════════
+# 2. 评估集的读写与**早拦**的上限
+# ═══════════════════════════════════════════════════════════
+
+def _seed_turn(question: str, *, tenant_id: str = TENANT, unfinished: str = "",
+               age_days: float = 0.0) -> None:
+    """直接落一行 `agent_turns` —— 「从历史挑」的取源。"""
+    import uuid
+    from datetime import datetime, timedelta
+
+    from octoever.models.agent import AgentTurn
+    from octoever.models.base import get_meta_session
+
+    session = get_meta_session()
+    try:
+        session.add(AgentTurn(id=uuid.uuid4().hex[:12], tenant_id=tenant_id,
+                              conversation_id="c1", seq=1,
+                              question=question, answer="答案",
+                              iters=1, unfinished=unfinished,
+                              created_at=datetime.now() - timedelta(days=age_days)))
+        session.commit()
+    finally:
+        session.close()
+
+
+def test_从历史挑只回本空间的问题():
+    """🔴 问题正文是业务数据 —— 不因为调用者是超管就变成可以跨空间捞的东西。
+
+    变异：把 `AgentTurn.tenant_id == tenant_id` 那个 filter 删掉 ⇒ 本用例红。
+    """
+    _seed_turn("我的问题")
+    _seed_turn("别人的问题", tenant_id=OTHER)
+    qs = [x["question"] for x in _client().get(f"{BASE}/questions").json()["questions"]]
+    assert qs == ["我的问题"]
+
+
+def test_从历史挑按正文去重且保序():
+    """同一句话问过多次只出一条（评估集一条 case 只该跑一遍，重复是白烧配额）。"""
+    _seed_turn("重复的", age_days=2)
+    _seed_turn("重复的", age_days=0)
+    _seed_turn("另一句", age_days=1)
+    qs = [x["question"] for x in _client().get(f"{BASE}/questions").json()["questions"]]
+    assert qs == ["重复的", "另一句"], "最新的在前，且重复的只留一条"
+
+
+def test_从历史挑把洞随数据一起发出去():
+    """🔴 设计稿 §3.2 洞①：没出过答案的提问**根本不在这张表里**。
+
+    这句话必须**服务端**发（口径的唯一真值），⛔ 不是前端自己编一句 ——
+    不说的话，管理员会把"没出现在列表里"读成"没人问过"，
+    而真相是"问了、答不出来"（后者恰恰最该进评估集）。
+    """
+    body = _client().get(f"{BASE}/questions").json()
+    assert "出过答案" in body["note"] and "不会出现" in body["note"]
+
+
+def test_从历史挑保留做不完的标记():
+    """⚠️ `unfinished` 原样透出，⛔ 别 `or "答完了"`：那会让"没采到"与"真没问题"长得一样。"""
+    _seed_turn("做不完的", unfinished="已达到最大工具调用轮次（8 轮）仍未得出结论。")
+    row = _client().get(f"{BASE}/questions").json()["questions"][0]
+    assert row["unfinished"].startswith("已达到最大工具调用轮次")
+
+
+def test_从历史挑要超管():
+    for role in ("viewer", "analyst", "admin"):
+        assert _client(role).get(f"{BASE}/questions").status_code == 403, role
+
+def test_建集与读回():
+    c = _client()
+    r = c.post(f"{BASE}/sets", json={"name": "登录改造", "note": "备注",
+                                     "questions": ["问题一", "问题二"]})
+    assert r.status_code == 200, r.text
+    sid = r.json()["set_id"]
+    assert r.json()["max_cases"] == ev.MAX_CASES
+
+    body = c.get(f"{BASE}/sets/{sid}").json()
+    assert body["set"]["name"] == "登录改造"
+    assert [x["seq"] for x in body["cases"]] == [1, 2]
+
+
+def test_空白用例被丢掉而不是占位():
+    c = _client()
+    sid = c.post(f"{BASE}/sets", json={"questions": ["真的", "   ", ""]}).json()["set_id"]
+    assert len(c.get(f"{BASE}/sets/{sid}").json()["cases"]) == 1
+
+
+def test_追加用例超过上限当场400():
+    """🔴 **在追加那一刻就拦**（`start_replay` 里也会拦，但那太晚了）。
+
+    变异：把 `eval_add_cases` 里那段 `have + len(incoming) > MAX_CASES` 删掉 ⇒
+    本用例红，而 `start_replay` 那条闸门**兜得住**（发起时仍会 400）——
+    这正是本用例存在的理由：**光看"发起失败"是发现不了这条退化的**。
+    """
+    c = _client()
+    sid = c.post(f"{BASE}/sets", json={
+        "questions": [f"q{i}" for i in range(ev.MAX_CASES)]}).json()["set_id"]
+    r = c.post(f"{BASE}/sets/{sid}/cases", json={"questions": ["再来一条"]})
+    assert r.status_code == 400, r.text
+    assert "最多" in r.json()["detail"]
+    # ⛔ 被拒的那条**不许**落库（400 之后数量必须原样）
+    assert len(c.get(f"{BASE}/sets/{sid}").json()["cases"]) == ev.MAX_CASES
+
+
+def test_建集时就超上限也400():
+    c = _client()
+    r = c.post(f"{BASE}/sets", json={
+        "questions": [f"q{i}" for i in range(ev.MAX_CASES + 1)]})
+    assert r.status_code == 400, r.text
+
+
+def test_空集发回放是400不是500():
+    """⚠️ `start_replay` 用 `ValueError` 表达"这个集合没法跑" ⇒ 路由必须翻成 400。
+
+    没翻的话会变成 500 —— 那会让用户以为服务坏了，而其实是他自己点了个空集。
+    """
+    sid = _make_set(questions=())
+    r = _client().post(f"{BASE}/sets/{sid}/runs", json={"label": "x"})
+    assert r.status_code == 400, r.text
+    assert "一条用例都没有" in r.json()["detail"]
+
+
+# ═══════════════════════════════════════════════════════════
+# 3. 发起回放（async 那条路 + 快照）
+# ═══════════════════════════════════════════════════════════
+
+@pytest.fixture()
+def _no_drive(monkeypatch):
+    """把执行体换掉：本文件测**路由**，⛔ 不真的跑模型。
+
+    ⚠️ 换的是 `evaluation._drive`（模块全局）—— `start_replay` 在**调用时**才取它，
+    所以 `monkeypatch.setattr(ev, "_drive", …)` 打得中。
+    """
+    started: list[tuple] = []
+
+    async def _fake(store, run_id, ctx, cases, repeat):
+        started.append((run_id, ctx, list(cases), repeat))
+
+    monkeypatch.setattr(ev, "_drive", _fake)
+    return started
+
+
+def test_发起回放走得通且落库了租户与身份(_no_drive):
+    """🔴 这条用例是「发起回放那条必须是 `async def`」的**唯一闸门**。
+
+    写成同步 `def` 时 `asyncio.ensure_future` 在线程池里没有事件循环 ⇒ 500，
+    而 ruff / mypy / 静态检查**全绿**。变异：把 `async def eval_start_run` 的
+    `async` 删掉 ⇒ 本用例红。
+    """
+    sid = _make_set()
+    r = _client().post(f"{BASE}/sets/{sid}/runs", json={"label": "改指令前"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["total_items"] == 2 and body["repeat"] == ev.MAX_REPEAT
+    assert body["status"] == ev.STATUS_RUNNING
+
+    row = EvalStore().get_run(body["run_id"])
+    # 🔴 租户与身份**继承发起者**并**落进行里**（设计稿 §4.1）—— 回放跑在后台 task 里，
+    #    那时 HTTP 请求已经结束，读不到了。
+    assert row["tenant_id"] == TENANT
+    assert row["username"].startswith("u_super_admin")
+    assert row["label"] == "改指令前"
+
+
+def test_快照落库的是发起那一刻的配置(_no_drive):
+    """🔴 快照必须**落库**，⛔ 不读"此刻"的配置（设计稿 §4.3）。
+
+    与 `agent_turns.scenario_ids` 那条同源：配置是读时解析的 ⇒ 管理员改一次勾选，
+    所有历史回放都会被按新配置解释，等于给过去**编造**归因。
+    """
+    sid = _make_set()
+    c = _client()
+    rid = c.post(f"{BASE}/sets/{sid}/runs",
+                 json={"label": "A", "enable_masking": True, "max_rows": 50}).json()["run_id"]
+    snap = EvalStore().get_run(rid)["config_snapshot"]
+    assert snap["ctx"] == {"enable_masking": True, "max_rows": 50, "as_of": None}
+    assert snap["budgets"]["max_iters"] >= 1
+    assert "agent_config" in snap, "整块落库，⛔ 不许挑键"
+    # 回放真的用的 ctx 也来自快照，⛔ 不是路由层再读一次活配置
+    assert snap["ctx"]["enable_masking"] is True
+
+
+def test_不接受repeat入参():
+    """⚠️ v1 的 R 恒为 1 ⇒ **刻意不收**这个字段。
+
+    收一个会被静默忽略的入参比不收更坏：界面会让管理员以为"我跑了 3 次"，
+    而库里只有 1 次的样本。Pydantic 默认忽略多余字段 ⇒ 这里断言的是
+    **落库的 repeat 仍然是 1**，而不是"请求被拒"。
+    """
+    sid = _make_set()
+    c = _client()
+    r = c.post(f"{BASE}/sets/{sid}/runs", json={"label": "x", "repeat": 3})
+    assert r.status_code == 200, r.text
+    assert EvalStore().get_run(r.json()["run_id"])["repeat"] == 1
+
+
+def test_读回放时快照整块不发():
+    """⚠️ `agent_config` 可能很大，而"这次跑得怎么样"用不到它 ⇒ 读面只发两小块。
+    但**本空间的 `agent_config` 仍然发**（对比视图要显示"两组配置差在哪"）。"""
+    sid = _make_set()
+    rid = EvalStore().create_run(
+        set_id=sid, tenant_id=TENANT, username="u", label="A",
+        config_snapshot={"agent_config": {"skill_ids": ["s1"]},
+                         "budgets": {"max_iters": 8}, "ctx": {"enable_masking": False}},
+        total_items=2)
+    body = _client().get(f"{BASE}/runs/{rid}").json()["run"]
+    assert body["config_snapshot"] is None
+    assert body["budgets"]["max_iters"] == 8
+    assert body["agent_config"] == {"skill_ids": ["s1"]}
+
+
+# ═══════════════════════════════════════════════════════════
+# 4. 报告 / 对比
+# ═══════════════════════════════════════════════════════════
+
+def _seed_item(store: EvalStore, rid: str, case_id: str, *, out=None, error="",
+               tenant_id: str = TENANT, repeat_idx: int = 0):
+    store.add_item(run_id=rid, tenant_id=tenant_id, case_id=case_id,
+                   repeat_idx=repeat_idx, out=out, error=error)
+
+
+def test_报告的max_iters来自快照不是此刻的配置(monkeypatch):
+    """🔴 本仓反复踩的那个坑的同款：**读时现取** ⇒ 配置一改，历史数据的分桶就全漂。
+
+    变异：把 `eval_report_of_run` 里的
+    `max_iters = (snap.get("budgets") or {}).get("max_iters")` 换成
+    `settings.agent_max_iters` ⇒ 本用例红。
+    """
+    from octoever.config import settings
+
+    sid = _make_set()
+    rid = EvalStore().create_run(set_id=sid, tenant_id=TENANT, username="u", label="A",
+                                 config_snapshot={"budgets": {"max_iters": 8}},
+                                 total_items=1)
+    store = EvalStore()
+    # 一条"触顶"：文案 + 数值都指向 8
+    _seed_item(store, rid, "c1", out={
+        "unfinished": "已达到最大工具调用轮次（8 轮）仍未得出结论。", "iters": 8,
+        "agent_trace": []})
+
+    # 🔴 先证明变异**真的生效** —— 否则 monkeypatch 静默没打上，这条就成了空用例
+    monkeypatch.setattr(settings, "agent_max_iters", 99)
+    assert settings.agent_max_iters == 99
+
+    body = _client().get(f"{BASE}/runs/{rid}/report").json()
+    assert body["max_iters"] == 8, "报告的预算跟着当前配置漂了"
+    assert body["summary"]["cross_check"] == {"iters_exhausted": 1}
+    assert body["summary"]["enough"] is False, "1 条 < MIN_CASES ⇒ 样本不足"
+
+
+def test_报告里的判不了单独一档且排除出分母():
+    sid = _make_set()
+    rid = EvalStore().create_run(set_id=sid, tenant_id=TENANT, username="u", label="A",
+                                 config_snapshot={"budgets": {"max_iters": 8}},
+                                 total_items=2)
+    store = EvalStore()
+    _seed_item(store, rid, "c1", out={"unfinished": "", "iters": 2, "agent_trace": []})
+    _seed_item(store, rid, "c2", error="RuntimeError: boom")
+
+    s = _client().get(f"{BASE}/runs/{rid}/report").json()["summary"]
+    assert s["total"] == 2 and s["judged"] == 1 and s["unknown"] == 1
+    assert "unknown" not in s["buckets"]
+
+
+def test_对比要同一批问题():
+    """🔴 配对的分组键是 `case_id` —— 两个集合的 case 是两批不同的问题，
+    配出来的表是**假的对应关系**，而它在界面上长得跟真的一模一样。"""
+    a = _make_set(name="A")
+    b = _make_set(name="B", questions=("别的1", "别的2"))
+    store = EvalStore()
+    rid_a = store.create_run(set_id=a, tenant_id=TENANT, username="u", label="A",
+                             config_snapshot={}, total_items=1)
+    rid_b = store.create_run(set_id=b, tenant_id=TENANT, username="u", label="B",
+                             config_snapshot={}, total_items=1)
+    r = _client().get(f"{BASE}/compare", params={"a": rid_a, "b": rid_b})
+    assert r.status_code == 400, r.text
+    assert "同一个评估集" in r.json()["detail"]
+
+
+def test_对比同一批问题的两组是逐条并列():
+    sid = _make_set(questions=("q1", "q2"))
+    store = EvalStore()
+    rid_a = store.create_run(set_id=sid, tenant_id=TENANT, username="u", label="改前",
+                             config_snapshot={"budgets": {"max_iters": 8}}, total_items=2)
+    rid_b = store.create_run(set_id=sid, tenant_id=TENANT, username="u", label="改后",
+                             config_snapshot={"budgets": {"max_iters": 8}}, total_items=2)
+    cases = store.cases_of(sid)
+    for c in cases:
+        _seed_item(store, rid_a, c["id"], out={"unfinished": "", "iters": 2,
+                                               "answer": f"a-{c['seq']}", "agent_trace": []})
+    # B 组只跑了第一条 —— ⛔ 第二条**照样要出现在表上**（缺行不许静默消失）
+    _seed_item(store, rid_b, cases[0]["id"], out={"unfinished": "", "iters": 1,
+                                                  "answer": "b-1", "agent_trace": []})
+
+    body = _client().get(f"{BASE}/compare", params={"a": rid_a, "b": rid_b}).json()
+    pairs = body["compare"]["pairs"]
+    assert [p["seq"] for p in pairs] == [1, 2]
+    assert pairs[1]["b"] is None, "B 组没跑的那条必须留一行"
+    assert [p["a"]["answer"] for p in pairs] == ["a-1", "a-2"]
+    # 🔴 只有事实，没有结论（§5.4）
+    assert "winner" not in body and "delta" not in body
+
+
+def test_对比自己跟自己400():
+    sid = _make_set()
+    rid = EvalStore().create_run(set_id=sid, tenant_id=TENANT, username="u", label="A",
+                                 config_snapshot={}, total_items=1)
+    r = _client().get(f"{BASE}/compare", params={"a": rid, "b": rid})
+    assert r.status_code == 400, r.text
+
+
+def test_对比把两组预算不同说出来():
+    """⚠️ 两侧预算不同时，`iters == max_iters` 是两个不同的数 ⇒ 数值列**不可直接比**。
+
+    ⛔ 不在这里拦（对比配置正是本功能的用途之一），但必须**如实上报**，
+    否则读的人会把"A 触顶更多"当成结论。
+    """
+    sid = _make_set(questions=("q1",))
+    store = EvalStore()
+    rid_a = store.create_run(set_id=sid, tenant_id=TENANT, username="u", label="8轮",
+                             config_snapshot={"budgets": {"max_iters": 8}}, total_items=1)
+    rid_b = store.create_run(set_id=sid, tenant_id=TENANT, username="u", label="16轮",
+                             config_snapshot={"budgets": {"max_iters": 16}}, total_items=1)
+    body = _client().get(f"{BASE}/compare", params={"a": rid_a, "b": rid_b}).json()
+    assert body["budgets_differ"] is True
+    assert (body["a"]["max_iters"], body["b"]["max_iters"]) == (8, 16)
+
+
+def test_停一次不存在的回放是404():
+    assert _client().post(f"{BASE}/runs/nope/stop").status_code == 404
+
+
+def test_停已经跑完的回放返回false而不是报错():
+    """⚠️ `request_stop` 用 `False` 表达"这条已经不在跑了"（终局）。
+
+    这不是错误 —— 用户手快点了两次，第二次应该是个平静的 False，⛔ 不是 400/500。
+    """
+    sid = _make_set()
+    store = EvalStore()
+    rid = store.create_run(set_id=sid, tenant_id=TENANT, username="u", label="A",
+                           config_snapshot={}, total_items=1)
+    store.finish_run(rid, ev.STATUS_DONE)
+    r = _client().post(f"{BASE}/runs/{rid}/stop")
+    assert r.status_code == 200 and r.json()["stopped"] is False
+
+
+# ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
+MUTATIONS = [
+    ("R1 丢掉空间校验（跨空间可读可发）", "src/octoever/admin/agent_routes.py",
+     ('    if row is None or row.get("tenant_id") != tenant_id:\n'
+      '        raise HTTPException(status_code=404, detail="评估集不存在")\n'),
+     ('    if row is None:\n'
+      '        raise HTTPException(status_code=404, detail="评估集不存在")\n'),
+     "tests/test_agent_eval_routes.py::test_另一个空间的评估集看不见也发不起"),
+    ("R2 上限只留给发起回放（追加时不拦）", "src/octoever/admin/agent_routes.py",
+     "    if have + len(incoming) > MAX_CASES:\n",
+     "    if False:\n",
+     "tests/test_agent_eval_routes.py::test_追加用例超过上限当场400"),
+    ("R3 报告读此刻的预算而不是快照", "src/octoever/admin/agent_routes.py",
+     ('    max_iters = (snap.get("budgets") or {}).get("max_iters")\n'
+      "    items = store.items_of(run_id)\n"
+      '    return {"run": {k: row[k] for k in\n'),
+     ('    max_iters = settings.agent_max_iters\n'
+      "    items = store.items_of(run_id)\n"
+      '    return {"run": {k: row[k] for k in\n'),
+     "tests/test_agent_eval_routes.py::test_报告的max_iters来自快照不是此刻的配置"),
+    ("R4 「从历史挑」丢掉空间过滤（捞到别人的问题正文）", "src/octoever/admin/agent_routes.py",
+     "                .filter(AgentTurn.tenant_id == tenant_id,\n"
+     "                        AgentTurn.created_at.isnot(None),\n",
+     "                .filter(AgentTurn.created_at.isnot(None),\n",
+     "tests/test_agent_eval_routes.py::test_从历史挑只回本空间的问题"),
+]

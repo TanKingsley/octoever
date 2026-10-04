@@ -19,6 +19,7 @@ import pytest
 from langchain_core.messages import AIMessageChunk
 
 import octoever.agent.loop as L
+from octoever.agent import control
 from octoever.agent.registry import ToolCtx, ToolSpec
 from octoever.config import settings
 from octoever.cost.store import CostTrackingLLM
@@ -103,10 +104,22 @@ class _ScriptedLLM:
             yield chunk
 
 
-def _spec(name: str, handler) -> ToolSpec:
+def _spec(name: str, handler, *, replayable: bool = False) -> ToolSpec:
+    """⚠️ `replayable` 默认 **False**（与 `ToolSpec` 同口径）—— 本仓 fail-closed。
+
+    🔴 这一点对批 10 的用例是**承重**的：不显式写 `replayable=True` 的工具
+    **一次都不该被重试**，所以"写工具不重试"那条判据用的就是**默认值本身**。
+    """
     return ToolSpec(name=name, description=f"测试工具 {name}",
                     input_schema={"type": "object", "properties": {}},
-                    readonly=True, handler=handler)
+                    readonly=True, replayable=replayable, handler=handler)
+
+
+@pytest.fixture
+def fast_retry(monkeypatch):
+    """把重试退避压成 0 —— 用例不该为退避等半秒（那不是被测行为）。"""
+    monkeypatch.setattr(L, "_RETRY_BACKOFF_S", 0.0)
+    monkeypatch.setattr(L, "_RETRY_JITTER_S", 0.0)
 
 
 @pytest.fixture
@@ -1038,6 +1051,363 @@ async def test_historical_question_is_not_wrapped_as_untrusted(env):
 
 
 # ═══════════════════════════════════════════════════════════
+#  🆕 批 10：工具级重试 / 循环级熔断
+#  （判据见 `docs/agent-retry-breaker-design.md` §3/§4/§10）
+#
+#  🔴 装置**直调 `_run_one_tool`** 而不是跑整轮：本批的判据几乎全落在
+#     「这**一次调用内部**」，跑整轮会把它们埋进 SSE 与快照的噪声里。
+#     只有 V1 走整轮 —— 它证明的恰恰是"接在主循环上了"这件事。
+# ═══════════════════════════════════════════════════════════
+
+
+async def _run_tool(specs, name, bstate, *, args=None):
+    """直调 `_run_one_tool`，**带上 `bstate`** ⇒ 走主循环那一档语义。
+
+    ⚠️ 返回的是 `(给模型看的文本, 是否成功, **实际尝试次数**)` —— 🔴 **第三位不是耗时**
+    （`_run_one_tool` 真的返回 4 个值，本助手把耗时刻意丢掉：本批的判据全在尝试次数上，
+    耗时由既有用例覆盖，留着它只会让下面每一行的 `_ms` 名不副实）。
+    """
+    out, ok, _ms, attempts = await L._run_one_tool(
+        {"id": "c1", "name": name, "args": args or {}}, specs, _ctx(),
+        0, 0, lambda _f: None, "t1", False, bstate)
+    return out, ok, attempts
+
+
+@pytest.mark.asyncio
+async def test_retry_happens_inside_a_real_round(env, fast_retry, monkeypatch):
+    """🔴 V1（端到端）：重试**接在主循环上**，且**不产生额外的模型调用**。
+
+    变异：`_retry_allowed` 恒返回 False ⇒ 变红（`calls == 1`）。
+
+    🔴 为什么「不产生额外模型调用」是这条用例的重点：今天超时之后，模型被我们的
+    文案明确建议「换个问法重试」—— 那是**模型驱动**的重试，一次要花掉**一整轮**
+    （含一次完整的模型调用）并在上下文里留下一条噪声失败记录。本批补的是
+    **同一个工具调用内部**再试一次：不占轮次、不动上下文。
+    """
+    e, _ = env
+    monkeypatch.setattr(settings, "agent_tool_kb_timeout", 0.15)
+    monkeypatch.setattr(settings, "agent_tool_retry_max", 1)
+    calls: list[int] = []
+
+    async def _flaky(_a, _c):
+        calls.append(1)
+        if len(calls) == 1:
+            await asyncio.sleep(3)      # 第一次必超时
+        return "第二次成功"
+
+    llm = _ScriptedLLM([_call("flaky", {}), _say("综合之后答案是……")])
+    e.install(llm, specs=[_spec("flaky", _flaky, replayable=True)])
+
+    out = await L.run_agent("q", _ctx())
+
+    assert len(calls) == 2, f"没有重试（或重试次数不对）：{len(calls)}"
+    assert out["agent_trace"][0]["ok"] is True, "重试成功了却还记成失败"
+    # 🔴 **落库那一份也要有**（不只是 SSE 那一份）：`agent_trace` 就是写进
+    # `agent_turns.trace` 的那份数据 ⇒ 少了它，"正在跑的时候看得见重试过 2 次、
+    # 过一天回看同一次调用却是空白"—— 同一次调用两个说法。
+    assert out["agent_trace"][0]["attempts"] == 2, (
+        f"trace 没记下重试次数：{out['agent_trace'][0]!r}")
+    assert llm.calls == 2, "重试多花了一次模型调用 —— 那正是本批要避免的"
+    tool_msgs = [m for m in llm.seen[1] if getattr(m, "type", "") == "tool"]
+    assert "第二次成功" in tool_msgs[0].content, "回喂给模型的不是最后一次的结果"
+
+
+@pytest.mark.asyncio
+async def test_deterministic_failure_is_never_retried_nor_counted(
+        env, fast_retry, monkeypatch):
+    """🔴 V2：确定性失败 ⇒ **一次都不重试**，且**一次都不计入熔断**。
+
+    变异：`_retry_allowed` 里去掉 `_is_transient` 判断 ⇒ 变红（`calls == 2`）；
+          `_count_failure` 里去掉 `transient` 判断 ⇒ 变红（工具被摘掉了）。
+
+    依据：`errors.py` 那张表的**兜底是"一律不计"**。重试一个确定性失败只是白等；
+    把「凭据过期」计成「服务挂了」会把管理员的排查方向引向第三方的日志。
+    """
+    monkeypatch.setattr(settings, "agent_tool_retry_max", 1)
+    calls: list[int] = []
+
+    async def _boom(_a, _c):
+        calls.append(1)
+        raise ValueError("参数不对")     # 兜底 ⇒ 非暂时性
+
+    spec = _spec("boom", _boom, replayable=True)
+    bs = L._ToolBreaker()
+    out, ok, _att = await _run_tool([spec], "boom", bs)
+
+    assert len(calls) == 1, "确定性失败被重试了"
+    assert ok is False and "已重试" not in out
+    # 同一件事的另一面：连失败 4 次也摘不掉它（+1 是上面那次）
+    for _ in range(3):
+        await _run_tool([spec], "boom", bs)
+    assert bs.disabled == [] and bs.fails == {}, "确定性失败被计进了熔断"
+
+
+@pytest.mark.asyncio
+async def test_write_tool_is_never_retried_even_on_timeout(env, fast_retry, monkeypatch):
+    """🔴 V5 / §3.4：`replayable=False`（写工具）**即便超时也一次都不重试**。
+
+    变异：`_retry_allowed` 里去掉 `spec.replayable` 判断 ⇒ 变红（`calls == 2`）。
+
+    ⚠️ 这条用的是 `_spec` 的**默认值**（`replayable=False`），与 `ToolSpec` 同口径。
+    ⇒ 哪天有人把那个默认值改成 True，这条会红 —— 那是**要的**：`crawl_run` 那类
+    工具重放一次就是再烧一次当日配额（`registry.py:179`）。
+    """
+    monkeypatch.setattr(settings, "agent_tool_kb_timeout", 0.15)
+    monkeypatch.setattr(settings, "agent_tool_retry_max", 2)   # 就算给到 2 也不许试
+    calls: list[int] = []
+
+    async def _slow(_a, _c):
+        calls.append(1)
+        await asyncio.sleep(3)
+        return "不该发生"
+
+    # ⚠️ 名字**刻意不叫 `crawl_run`**：那个名字在 `TOOL_TIMEOUT_SETTING` 里登记过，
+    #    超时取的是它自己的档位（本用例 monkeypatch 的是 KB 档，对它无效）⇒
+    #    `sleep(3)` 会跑完、`ok=True`，用例红在一个**与判据无关**的理由上。
+    spec = _spec("write_thing", _slow)        # ⛔ 不写 replayable
+    out, ok, _att = await _run_tool([spec], "write_thing", L._ToolBreaker())
+
+    assert len(calls) == 1, "写工具被自动重试了 —— 那是本批最硬的红线"
+    assert ok is False and "超时" in out
+
+
+@pytest.mark.asyncio
+async def test_platform_pause_blocks_retry(env, fast_retry, monkeypatch):
+    """🔴 V4 / §3.2：平台主动中断到达 ⇒ **一次都不再拨号**。
+
+    变异：`_run_one_tool` 里去掉 `control.pause_hit()` 那个 break ⇒ 变红
+          （`calls == 2`）。
+
+    🔴 **这条最要紧，因为写错它不会有任何别的装置变红**：
+    `is_transient` 对 `CancelledError` 回 **True**（`errors.py:92`）—— 那一行是
+    为**连接层**写的（`wait_for` 超时时被调用方收到的就是取消，不认它超时永不跳闸）。
+    循环层照抄它 ⇒ **用户点一次暂停**就会：① 再对外拨一次号（白等 30s + **再扣一次配额**）；
+    ② 给那个外部服务**误记一次熔断失败**（波及整个空间）。
+    ⇒ 等价物是 `control.pause_hit()`（`control.py:110`：判 `.hit`，**含 `stop`**）。
+    """
+    monkeypatch.setattr(settings, "agent_tool_kb_timeout", 0.15)
+    monkeypatch.setattr(settings, "agent_tool_retry_max", 1)
+    calls: list[int] = []
+
+    async def _slow(_a, _c):
+        calls.append(1)
+        await asyncio.sleep(3)
+        return "不该发生"
+
+    spec = _spec("slow", _slow, replayable=True)
+    sig = control.new_signal()
+    token = control.bind(sig)
+    try:
+        control.mark_hit("pause")
+        out, _ok, _att = await _run_tool([spec], "slow", L._ToolBreaker())
+    finally:
+        control.unbind(token)
+
+    assert _ok is False and len(calls) == 1, "平台暂停之后仍然重试了 —— 又拨了一次号"
+    # ⚠️ 「没重试」必须**说出来**：不说的话，这次失败与"重试过但没用"长得一模一样，
+    #    而两者对排障的含义相反。
+    assert "未重试" in out
+
+
+@pytest.mark.asyncio
+async def test_tool_trips_after_three_failures_then_refuses(env, fast_retry, monkeypatch):
+    """🔴 V6：同一工具累计 3 次暂时性失败 ⇒ **摘掉**；第 4 次**拒绝执行**。
+
+    变异：`_count_failure` 里去掉 `bstate.disabled.append(name)` ⇒ 变红。
+
+    🔴 动作是「**拒绝执行 + 如实回话**」，**⛔ 不是**"从工具清单里摘掉"：
+    `_build_agent_llm` 与 system 的目录都是**一次性**装好的，要"本轮不再提供它"
+    就得每轮重建 LLM 与 system（会撞上成本代理那条顺序约束，见 `_run_one_tool` 注释）。
+    ⇒ 与 `_note_gone_tools` 同构：**说**它没了，而不是假装它不存在。
+    """
+    monkeypatch.setattr(settings, "agent_tool_kb_timeout", 0.15)
+    monkeypatch.setattr(settings, "agent_tool_retry_max", 0)     # 关掉重试，只测熔断
+    monkeypatch.setattr(settings, "agent_tool_trip_after", 3)
+    calls: list[int] = []
+
+    async def _slow(_a, _c):
+        calls.append(1)
+        await asyncio.sleep(3)
+        return "不该发生"
+
+    spec = _spec("slow", _slow, replayable=True)
+    bs = L._ToolBreaker()
+    for _ in range(3):
+        await _run_tool([spec], "slow", bs)
+    assert len(calls) == 3
+    assert bs.disabled == ["slow"], f"没有摘掉：{bs.fails!r}"
+
+    out, ok, _att = await _run_tool([spec], "slow", bs)
+    assert len(calls) == 3, "熔断之后还是把工具发出去了"
+    assert ok is False and "已停止使用" in out
+
+
+@pytest.mark.asyncio
+async def test_tool_face_trips_and_refuses_everything(env, fast_retry, monkeypatch):
+    """🔴 V7：累计 2 个工具被摘 ⇒ **工具面级**跳闸，之后任何工具都拒绝执行。
+
+    变异：`_count_failure` 里去掉 `bstate.face_down = True` ⇒ 变红。
+
+    🔴 动作**不是终止任务**（既有的「工具失败永不致命」立场）：一个工具全坏了的任务
+    仍然可以给出一个诚实的答案，而终止只会把"没有答案"写成一个故障。
+    """
+    monkeypatch.setattr(settings, "agent_tool_kb_timeout", 0.15)
+    monkeypatch.setattr(settings, "agent_tool_retry_max", 0)
+    monkeypatch.setattr(settings, "agent_tool_trip_after", 1)
+    monkeypatch.setattr(settings, "agent_face_trip_after", 2)
+
+    async def _slow(_a, _c):
+        await asyncio.sleep(3)
+        return "不该发生"
+
+    a, b = _spec("a", _slow, replayable=True), _spec("b", _slow, replayable=True)
+    bs = L._ToolBreaker()
+    await _run_tool([a, b], "a", bs)
+    await _run_tool([a, b], "b", bs)
+    assert bs.disabled == ["a", "b"] and bs.face_down is True
+
+    ran: list[int] = []
+
+    async def _ok(_a, _c):
+        ran.append(1)
+        return "不该跑到这里"
+
+    c = _spec("c", _ok, replayable=True)
+    out, ok, _att = await _run_tool([a, b, c], "c", bs)
+    assert ran == [], "工具面已跳闸，却还有工具被真的执行了"
+    assert ok is False and "所有工具" in out
+
+
+@pytest.mark.asyncio
+async def test_unknown_name_and_denied_calls_do_not_count(env, monkeypatch):
+    """🔴 V8 / §4.2：**工具名不存在 / 闸门显式拒绝 ⇒ 一条都不计进熔断**。
+
+    变异：把 `_count_failure` 提到 `spec is None` / `deny` 分支之外（无条件计）⇒ 变红。
+
+    🔴 后果不对称，所以这两条必须分开守：模型多编几次**名字**会摘掉一个**好工具**；
+    模型多探几次**内网**会摘掉那个**安全闸门工具** —— 后者正是批 11 的题目。
+    """
+    bs = L._ToolBreaker()
+    for _ in range(5):
+        out, ok, _ = await _run_tool([], "没见过这个名字", bs)
+        assert ok is False and "没有名为" in out
+    assert bs.fails == {} and bs.disabled == [], "编错名字把状态搞脏了"
+
+    async def _never(_a, _c):
+        raise AssertionError("被闸门拒绝的调用绝不该执行到 handler")
+
+    guarded = ToolSpec(name="guarded", description="d",
+                       input_schema={"type": "object", "properties": {}},
+                       readonly=True, replayable=True,
+                       pre_check=lambda _args: "入参被闸门拒绝（SSRF）",
+                       handler=_never)
+    for _ in range(5):
+        out, ok, _ = await _run_tool([guarded], "guarded", bs)
+        assert ok is False and "闸门拒绝" in out
+    assert bs.fails == {} and bs.disabled == [], "闸门拒绝把状态搞脏了"
+
+
+@pytest.mark.asyncio
+async def test_without_bstate_nothing_is_retried_or_tripped(env, fast_retry, monkeypatch):
+    """🔴 V11/V12 的**机制**：不传 `bstate` ⇒ **不重试、不熔断**（fail-closed 默认值）。
+
+    变异：把 `bstate` 的默认值改成 `_ToolBreaker()` ⇒ 变红（`calls == 2`）。
+
+    🔴 这条比它看起来重要得多：`_prepare_resume` 里有一条是**用户刚点头批准的那一次
+    调用**，也是 `crawl_run`（`needs_approval=True`）在真实链路上**唯一**的到达方式
+    （见 `loop.py` 那两处注释）。平台在超时后自作主张再拨一次 =
+    **把一次审批当成一份长期通行证**。
+    ⚠️ 另一半（"主循环那两条路径**必须**传"）由 `test_main_loop_paths_always_pass_bstate` 守。
+    """
+    monkeypatch.setattr(settings, "agent_tool_kb_timeout", 0.15)
+    monkeypatch.setattr(settings, "agent_tool_retry_max", 2)   # 给到 2 也不许试
+    calls: list[int] = []
+
+    async def _slow(_a, _c):
+        calls.append(1)
+        await asyncio.sleep(3)
+        return "不该发生"
+
+    spec = _spec("slow", _slow, replayable=True)
+    # ⛔ 刻意**不传** `bstate` —— 恢复 / 批准 / 竞速三条路径就是这么调的
+    await L._run_one_tool({"id": "c", "name": "slow", "args": {}}, [spec], _ctx(),
+                          0, 0, lambda _f: None, "t1")
+
+    assert len(calls) == 1, "fail-closed 的默认值被破坏了"
+
+
+def test_trace_row_records_attempts_but_never_invents_it():
+    """🔴 V14：`attempts` **落 trace**，且**不知道的时候不许编**。
+
+    变异：把 `if row.get("attempts"):` 换成无条件 `item["attempts"] = int(... or 1)`
+          ⇒ 变红（第二半：旧行被写成"确实只试了一次"）。
+
+    两半都要，因为它们是**两个**失败模式：
+      · 不落库 ⇒ 复盘/刷新看不到重试（本批白做）；
+      · 落了但兜底成 1 ⇒ 把「不知道」说成「一次就成」—— 而复盘这一屏的全部意义
+        就在于分清这两者（`rounds` 的 `iter` 那条「缺键 = 未知」是同一条纪律）。
+    """
+    row = {"tool": "t", "iter": 0, "args": {}, "ok": True,
+           "elapsed_ms": 12, "out_final": "x"}
+    trace: list[dict] = []
+    L._append_trace(trace, row)
+    assert "attempts" not in trace[0], (
+        f"不知道也照写 —— 把『未知』编成了 {trace[0].get('attempts')!r}")
+
+    trace2: list[dict] = []
+    L._append_trace(trace2, dict(row, attempts=2))
+    assert trace2[0]["attempts"] == 2, "重试过却没落进 trace"
+
+
+def _loop_fn_calls(fn_name: str, callee: str) -> list:
+    """`loop.py` 里 `fn_name` 函数体内所有对 `callee` 的调用节点（AST）。"""
+    import ast
+    import pathlib
+
+    tree = ast.parse(pathlib.Path(L.__file__).read_text(encoding="utf-8"))
+    fn = next(n for n in ast.walk(tree)
+              if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+              and n.name == fn_name)
+    return [n for n in ast.walk(fn)
+            if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Name) and n.func.id == callee]
+
+
+def test_resume_paths_never_pass_bstate():
+    """🔴 V11（结构性）：`_prepare_resume` 的两处 `_run_one_tool` **都没传** `bstate`。
+
+    变异：给其中任何一处补上 `bstate` ⇒ 变红。
+
+    ⚠️ 为什么用 AST 而不是跑一遍恢复：跑恢复要造一整套快照 + 决定表，而这条判据的
+    本质是**调用形状**（"这个位置把不把状态传下去"）。形状问题用形状检查 ——
+    与 `test_reason_prefixes_still_exist_in_loop` 是同一条纪律。
+    """
+    calls = _loop_fn_calls("_prepare_resume", "_run_one_tool")
+    assert len(calls) == 2, f"`_prepare_resume` 里的调用点数变了：{len(calls)}"
+    for c in calls:
+        # `bstate` 是第 9 个形参 ⇒ 按位置传它意味着 len(args) >= 9
+        assert len(c.args) < 9, (
+            f"第 {c.lineno} 行按位置多传了一个参数 —— 恢复路径绝不能被自动重试")
+        assert not any(k.arg == "bstate" for k in c.keywords), (
+            f"第 {c.lineno} 行把 bstate 传进了恢复路径")
+
+
+def test_main_loop_paths_always_pass_bstate():
+    """🔴 互补的一半：主循环那两条路径**必须**传 `bstate`。
+
+    变异：去掉任一处 ⇒ 变红 —— 那条路径上本批的功能**静默失效**（跑起来一切正常，
+    只是永远不重试、永远不熔断）。
+    """
+    direct = _loop_fn_calls("run_agent", "_run_one_tool")
+    raced = _loop_fn_calls("_race_tool_call", "_run_one_tool")
+    assert len(direct) == 1 and len(raced) == 1, (
+        f"主循环的调用点变了：直调 {len(direct)} 处、竞速 {len(raced)} 处")
+    for c in direct + raced:
+        assert len(c.args) >= 9 or any(k.arg == "bstate" for k in c.keywords), (
+            f"第 {c.lineno} 行没把 bstate 传下去 —— 重试与熔断在这条路径上是死的")
+
+
+# ═══════════════════════════════════════════════════════════
 #  变异清单（本文件此前**没有** MUTATIONS —— docstring 里的「变异：」那批
 #  从来没被机器执行过，见 `false-green-test-traps`。这里先收本批新增的两条；
 #  把历史那批补进来是**另一件事**，⛔ 别顺手做。）
@@ -1095,4 +1465,84 @@ MUTATIONS = [
      '    except ZeroDivisionError as e:  # noqa: BLE001\n'
      '        logger.warning(f"[agent] 本轮用量/计价采集失败（不影响本轮）: {e}")\n',
      'tests/test_agent_loop.py::test_计价抛异常不拖垮这一轮'),
+    # ═══════════════════════════════════════════════════════════
+    #  🆕 批 10：工具级重试 / 循环级熔断（R10~R19）
+    #  ⚠️ R11 与 R12 的锚**故意重叠**（同一行 `return`）：它们分别关掉两把钥匙
+    #     中的一把，而两把钥匙要**各自**能证明自己是承重的。
+    # ═══════════════════════════════════════════════════════════
+    ('R10 重试准入恒关（超时也不再试第二次）',
+     'src/octoever/agent/loop.py',
+     ('    if not spec.replayable:\n'
+      '        return False\n'
+      '    return True if exc is None else _is_transient(exc)\n'),
+     '    return False\n',
+     'tests/test_agent_loop.py::test_retry_happens_inside_a_real_round'),
+    ('R11 去掉 G1：写工具（不可重放）也允许重试',
+     'src/octoever/agent/loop.py',
+     ('    if not spec.replayable:\n'
+      '        return False\n'
+      '    return True if exc is None else _is_transient(exc)\n'),
+     '    return True if exc is None else _is_transient(exc)\n',
+     'tests/test_agent_loop.py::test_write_tool_is_never_retried_even_on_timeout'),
+    ('R12 去掉 G2：确定性失败也重试（白等一轮）',
+     'src/octoever/agent/loop.py',
+     '    return True if exc is None else _is_transient(exc)\n',
+     '    return True\n',
+     'tests/test_agent_loop.py::test_deterministic_failure_is_never_retried_nor_counted'),
+    ('R13 去掉 G2 的另一半：确定性失败也计进熔断（把凭据问题报成"服务挂了"）',
+     'src/octoever/agent/loop.py',
+     '    if bstate is None or not transient or bstate.face_down or name in bstate.disabled:\n',
+     '    if bstate is None or bstate.face_down or name in bstate.disabled:\n',
+     'tests/test_agent_loop.py::test_deterministic_failure_is_never_retried_nor_counted'),
+    ('R14 计数器只加不判（连失败 100 次也摘不掉那个工具）',
+     'src/octoever/agent/loop.py',
+     '    if bstate.fails[name] < max(1, int(settings.agent_tool_trip_after)):\n',
+     '    if True:\n',
+     'tests/test_agent_loop.py::test_tool_trips_after_three_failures_then_refuses'),
+    ('R15 工具面永不跳闸（N 个工具全坏了也照发）',
+     'src/octoever/agent/loop.py',
+     ('    if len(bstate.disabled) >= max(1, int(settings.agent_face_trip_after)):\n'
+      '        bstate.face_down = True\n'),
+     ('    if False:\n'
+      '        bstate.face_down = True\n'),
+     'tests/test_agent_loop.py::test_tool_face_trips_and_refuses_everything'),
+    ('R16 去掉 G3：平台暂停之后**照样**重试（再拨一次号 + 误扣一次配额）',
+     'src/octoever/agent/loop.py',
+     '                    if control.pause_hit():\n',
+     '                    if control.pause_hit() and False:\n',
+     'tests/test_agent_loop.py::test_platform_pause_blocks_retry'),
+    ('R17 `bstate` 的默认值不再是 None（恢复/批准也自动重试了）',
+     'src/octoever/agent/loop.py',
+     # ⚠️ 锚**必须**从 `task_id` 那行起 —— 单看 `bstate` 那一行，
+     #    `_race_tool_call`（`:1767`）的签名与它**逐字相同**（唯一性检查会拦下）。
+     ('                        task_id: str = "",\n'
+      '                        deny_approval: bool = False,\n'
+      '                        bstate: _ToolBreaker | None = None) -> tuple[str, bool, int, int]:\n'),
+     ('                        task_id: str = "",\n'
+      '                        deny_approval: bool = False,\n'
+      '                        bstate: _ToolBreaker | None = _ToolBreaker()) -> tuple[str, bool, int, int]:\n'),
+     'tests/test_agent_loop.py::test_without_bstate_nothing_is_retried_or_tripped'),
+    ('R18 恢复路径把状态传下去（把用户那一次批准当成长期通行证）',
+     'src/octoever/agent/loop.py',
+     ('                out, ok, elapsed_ms, attempts = await _run_one_tool(\n'
+      '                    tc, specs, ctx, int(row.get("iter") or 0),\n'
+      '                    int(row.get("slot") or 0), emit, task_id)\n'),
+     ('                out, ok, elapsed_ms, attempts = await _run_one_tool(\n'
+      '                    tc, specs, ctx, int(row.get("iter") or 0),\n'
+      '                    int(row.get("slot") or 0), emit, task_id, bstate=bstate)\n'),
+     'tests/test_agent_loop.py::test_resume_paths_never_pass_bstate'),
+    ('R19 主循环不把状态传下去（本批的功能静默失效：永不重试、永不熔断）',
+     'src/octoever/agent/loop.py',
+     ('                        out, ok, elapsed_ms, attempts = await _run_one_tool(\n'
+      '                            tc, specs, ctx, i, slot, emit, task_id, deny_approval,\n'
+      '                            bstate)\n'),
+     ('                        out, ok, elapsed_ms, attempts = await _run_one_tool(\n'
+      '                            tc, specs, ctx, i, slot, emit, task_id, deny_approval)\n'),
+     'tests/test_agent_loop.py::test_main_loop_paths_always_pass_bstate'),
+    ('R20 🔴 `attempts` 不知道也照写（把「未知」编成「确实只试了一次」）',
+     'src/octoever/agent/loop.py',
+     ('    if row.get("attempts"):\n'
+      '        item["attempts"] = int(row["attempts"])\n'),
+     '    item["attempts"] = int(row.get("attempts") or 1)\n',
+     'tests/test_agent_loop.py::test_trace_row_records_attempts_but_never_invents_it'),
 ]

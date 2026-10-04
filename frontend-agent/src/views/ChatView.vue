@@ -131,6 +131,12 @@
                 <span v-else class="cross" v-html="Icons.close"></span>
                 <span class="nm">{{ labelOf(p.tool) }}</span>
                 <span>{{ p.status === 'running' ? '调用中…' : p.status === 'ok' ? '已完成' : '失败' }}</span>
+                <!-- 🆕 批 10：平台**自动重试过**才显示，且要说清"最后一次成没成"。
+                     🔴 判据是 `p.attempts > 1`，⛔ **不是** `p.attempts` 有值就显示
+                     （attempts=1 是常态，每次都显示等于把噪声当信息）。
+                     ⚠️ 缺键 = **未知**（本行上线前的历史记录里没有这个键）⇒ 一个字都不显示，
+                     ⛔ 别 `|| 1` 兜底成"没重试"：那是把不知道说成知道。 -->
+                <span class="rt" v-if="p.attempts > 1">重试 {{ p.attempts - 1 }} 次</span>
                 <span class="ms" v-if="p.ms">{{ secs(p.ms) }}</span>
               </summary>
               <div v-if="p.args" class="proc-args">{{ p.args }}</div>
@@ -890,6 +896,10 @@ function restore(turns) {
         status: p.ok ? 'ok' : 'fail',
         summary: p.summary || '',
         ms: p.elapsed_ms || 0,
+        // 🆕 批 10：与 SSE 那一遍**同一个键、同一个口径**（缺键 = 未知，⛔ 不 `|| 1`）
+        // —— 这两处必须同改，否则「实时看到重试过 2 次」与「刷新之后什么都没有」
+        // 就是同一次调用的两个说法。
+        attempts: p.attempts,
       })),
       answer: t.answer || '',
       thinking: '',
@@ -1005,6 +1015,10 @@ const HANDLERS = {
       p.status = evt.ok ? 'ok' : 'fail'
       p.summary = evt.summary || ''
       p.ms = evt.elapsed_ms || 0
+      // 🆕 批 10：实际尝试次数。⚠️ 原样接过来（可能是 `undefined` = 未知），
+      // ⛔ **不要 `|| 1`** —— 模板按 `> 1` 判，`undefined > 1` 是 false，正好是"不显示"，
+      // 而 `|| 1` 会把未知说成"确实只试了一次"（两者在排障时意思相反）。
+      p.attempts = evt.attempts
     }
   },
 

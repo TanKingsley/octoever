@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import time
 from collections.abc import Callable
 from datetime import timedelta
@@ -58,17 +59,36 @@ from langchain_core.messages import (
 )
 
 from ..config import settings
-from ..cost.store import (RECORD_TYPE_AGENT, model_name_of_message, price_of_call,
-                          usage_of_message, wrap_llm)
+from ..cost.store import (
+    RECORD_TYPE_AGENT,
+    model_name_of_message,
+    price_of_call,
+    usage_of_message,
+    wrap_llm,
+)
+
 # 🔴 只引**包常量**：`mcp_ext/__init__.py` 不 import 任何子模块，
 # 所以这一行不会把 `loader`（httpx2 / crawl.security）拉进 `agent/loop.py` 的依赖链。
 from ..mcp_ext import PREFIX as _EXTERNAL_PREFIX
+
 # 🆕 批 15（D9）：改名兼容映射。⚠️ 与上面同一行同一个模块 —— 它**也是纯函数、
 # 不碰任何子模块**，所以依赖链一个字都不变（⛔ 别为了"更近"把它挪到 `mcp_ext.xxx`）。
 from ..mcp_ext import rename_prior_tools as _rename_prior_tools
-from . import control
-from .events import (STAGE_LLM_DELTA, STAGE_ROUND_END,
-                     STAGE_ROUND_START, STAGE_THINK, STAGE_TOOL_CALL, STAGE_TOOL_RESULT)
+
+# ⚠️ 用**模块**取 `now()` 而不是 `from .task_store import now`：那个名字太通用，
+# 在 `run_agent` 里出现一次就会被误读成某个局部变量。
+from . import control, task_store
+from .events import (
+    STAGE_LLM_DELTA,
+    STAGE_ROUND_END,
+    STAGE_ROUND_START,
+    STAGE_THINK,
+    STAGE_TOOL_CALL,
+    STAGE_TOOL_RESULT,
+)
+from .registry import ToolCtx, ToolSpec
+from .skills.prompt import mount_block, mounted_marks
+
 # 🆕 批 8：流程（`docs/agent-flows-design.md`）。🔴 **只 import 纯函数** ——
 # ⛔ 循环不认识任何具体流程，这是"加一条流程不改 `loop.py`"的字面兑现。
 # ⚠️ 本层与**已撤下**的批 7 运行期钩子**不是**同一件东西：它**不拦截、不改写**任何调用，
@@ -78,14 +98,8 @@ from .skills.staged import mount_block as _flow_mount_block
 from .skills.staged import mounted as _flow_mounted
 from .skills.staged import notice_block as _flow_notice_block
 from .skills.staged import step_block as _flow_step_block
-# ⚠️ 用**模块**取 `now()` 而不是 `from .task_store import now`：那个名字太通用，
-# 在 `run_agent` 里出现一次就会被误读成某个局部变量。
-from . import task_store
-from .registry import ToolCtx, ToolSpec
-from .skills.prompt import mount_block, mounted_marks
 from .task_store import DECISION_APPROVED, DECISION_REJECTED
-from .tools import (TOOL_REGISTRY, TOOL_TIMEOUT_SETTING, WRITE_OPS, build_tools,
-                    empty_toolset_reason)
+from .tools import TOOL_REGISTRY, TOOL_TIMEOUT_SETTING, WRITE_OPS, build_tools, empty_toolset_reason
 
 logger = logging.getLogger(__name__)
 
@@ -400,6 +414,120 @@ def _tool_timeout(name: str) -> float:
                        f"tools.py::TOOL_TIMEOUT_SETTING")
         return settings.agent_tool_kb_timeout
     return float(getattr(settings, key))
+
+
+# ═══════════════════════════════════════════════════════════
+#  🆕 批 10：工具级重试 / 循环级熔断
+#  （`docs/agent-retry-breaker-design.md`）
+# ═══════════════════════════════════════════════════════════
+
+#: 重试退避的基数与抖动幅度（秒）。⚠️ **刻意不搞指数退避**：本仓**有**那个先例
+#: （`crawl/fetcher.py` 的 `0.5 * 2**attempt`），但那是**无人值守**的批量抓取；
+#: 这里是**对话** —— 任何超过 1s 的静默等待都会被屏幕前的人读成"卡死了"。
+_RETRY_BACKOFF_S = 0.5
+_RETRY_JITTER_S = 0.25
+
+
+class _ToolBreaker:
+    """🔴 **单个 run 内**的工具熔断状态（⛔ **不是**模块级全局）。
+
+    🔴 做成模块级 = **跨租户泄漏**：A 空间某次任务里一个外部服务抖了三下，
+    B 空间下一个任务的工具就**静默消失**了。⇒ 必须每次 `run_agent` 新建一份。
+
+    ⚠️ 与 `mcp_ext/breaker.py` **不是**同一件事，⛔ 别合并：那边键 = `server_id`、
+    寿命 = 进程内长期（跨任务跨租户共享）、不落库、动作 = **不装配**。
+    这边键 = **工具名**、寿命 = **单个 run**、动作 = **拒绝执行 + 如实回话**。
+    唯一的联系是 §4.4 那条**单向汇报**（只写不读）。
+    """
+
+    __slots__ = ("disabled", "face_down", "fails", "noted")
+
+    def __init__(self) -> None:
+        #: 工具名 ⇒ 累计**暂时性**失败次数
+        self.fails: dict[str, int] = {}
+        #: 已被摘掉的工具名。**保序**（`list` 不是 `set`）：念给模型听时顺序稳定、可复现
+        self.disabled: list[str] = []
+        #: 工具**面**级跳闸（后续调用一律拒绝执行）
+        self.face_down = False
+        #: 🔴 **已经念给模型听过**几个（`disabled` 的前缀长度）。⛔ 别用"这次新摘的"
+        #: 在调用点现算 —— 那样每轮都要在调用点维护一个游标，而漏维护的症状是
+        #: **同一句话被追加进 `messages[0]` 好几次**（模型看到三条一样的通知）。
+        self.noted = 0
+
+
+def _is_transient(exc: BaseException) -> bool:
+    """「这次失败**重试有可能成功**吗」—— 复用 `mcp_ext/errors.py` 那份**唯一**的表格。
+
+    🔴 **必须函数内懒导入**：本文件（`:63-68`）只引 `mcp_ext` 的**包常量**，
+    引子模块会把整条依赖链拉进来（那条注释⛔ 明写别为了"更近"挪到 `mcp_ext.xxx`）。
+    ⚠️ 同样的理由，`control.pause_hit()` 那段 docstring 要求 `mcp_ext` 侧反向懒导入
+    `agent` —— 两边都是刻意的，不是疏漏。
+    """
+    from ..mcp_ext.errors import is_transient
+
+    return is_transient(exc)
+
+
+def _retry_allowed(spec: ToolSpec, exc: BaseException | None) -> bool:
+    """G1 + G2：这次失败**值不值得**再拨一次号（设计稿 §3.1）。
+
+    🔴 `replayable` 是**必要不充分**条件 —— `registry.py` 的 docstring 把它的语义
+    写死成「重调一次是**无害的**」，**不是**「能重试」。两把钥匙都要：既要"再拨一次
+    不会多出副作用"，也要"这次失败本身是暂时的"。⇒ 写工具（`replayable=False`）
+    一律进不来，**⛔ 不另立一份"写工具名单"**（两份名单必然漂移，且漂移是静默的）。
+
+    ⚠️ `exc is None` = **超时**（`wait_for` 到点）⇒ 按暂时性处理。它与
+    `is_transient` 表格里那条 `CancelledError` 是同一件事的两面（设计稿 §3.2）。
+    """
+    if not spec.replayable:
+        return False
+    return True if exc is None else _is_transient(exc)
+
+
+def _count_failure(bstate: _ToolBreaker | None, name: str, *,
+                   transient: bool) -> list[str]:
+    """把一次「暂时性失败」计进本次任务的熔断；返回**本次新摘掉**的工具名（可能为空）。
+
+    🔴 **计数的判据是 G2 + G3（暂时性 ∧ 非平台中断），⛔ 不含 G1。**
+    这里与重试准入**刻意不同**，理由是两者问的问题不同：
+      · **重试**问的是「再拨一次号**安全**吗」⇒ 需要 `replayable`（G1）；
+      · **计数**问的是「这个工具**是不是真在坏**」⇒ 与幂等无关。
+    ⇒ 一个**写工具**超时三次**会被摘掉**（这是要的：它拦的是"模型反复捶"），
+      但它**一次都不会被重试**（这是 §3.4 的红线）。两件事不冲突。
+
+    ⚠️ **确定性失败仍然不计**（401 / 业务错误 / 参数错）：那条判据的作用域是
+    「这个**服务**坏了吗」，而 401 不是"坏了"（`errors.py` 抬头：把它计进去会把
+    管理员的排查方向从自己的凭据指向第三方的日志）。代价是模型仍可能捶一个
+    401 的工具几轮 —— 那是**政策拦截**那一类，归批 11，⛔ 别在这里顺手加。
+    """
+    if bstate is None or not transient or bstate.face_down or name in bstate.disabled:
+        return []
+    bstate.fails[name] = bstate.fails.get(name, 0) + 1
+    if bstate.fails[name] < max(1, int(settings.agent_tool_trip_after)):
+        return []
+    bstate.disabled.append(name)
+    if len(bstate.disabled) >= max(1, int(settings.agent_face_trip_after)):
+        bstate.face_down = True
+    return [name]
+
+
+def _note_disabled_tools(messages: list, bstate: _ToolBreaker) -> None:
+    """把「工具 X 本次任务已停用」追加进 `messages[0]`（**只念没念过的那些**）。
+
+    🔴 与 `_note_gone_tools` **逐字同构**（先例就在本文件）：只往 `messages[0]`
+    **追加一句话**，⛔ **不往 `messages` 里插消息** —— `messages` 后半段有
+    「每个 `tool_call.id` 恰好一条 `ToolMessage`」的结构约束，插一条就散架。
+    """
+    if bstate.noted >= len(bstate.disabled):
+        return
+    newly = bstate.disabled[bstate.noted:]
+    bstate.noted = len(bstate.disabled)
+    if not messages or not isinstance(messages[0], SystemMessage):
+        return
+    messages[0] = SystemMessage(content=str(messages[0].content or "") + (
+        "\n\n【平台通知】以下工具在**本次任务**里已连续失败，平台已停止使用它们："
+        + "、".join(newly)
+        + "。⛔ 不要再调用它们；请基于已有信息作答，或改用别的工具。"))
 
 
 def _run_pre_check(spec: ToolSpec, args: dict) -> str | None:
@@ -771,11 +899,28 @@ def _drive_flow(flow: dict, messages: list, steps: list[dict],
 async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
                         round_idx: int, slot: int,
                         emit: Callable[[dict], None],
-                        task_id: str = "") -> tuple[str, bool, int]:
+                        task_id: str = "",
+                        deny_approval: bool = False,
+                        bstate: _ToolBreaker | None = None) -> tuple[str, bool, int, int]:
     """跑一个工具调用，返回 `(给模型看的文本, 是否成功, 耗时ms)`。
 
     🔴 **永不抛**。单工具超时/报错**不致命** —— 错误回喂给模型，其余工具照跑。
     工具抛异常 = 整轮 agent 500，而「这个工具没查成」本身是个正常结果。
+
+    🆕 批 10：`bstate` 是**本次任务**的重试/熔断状态。🔴 **默认 `None` = 不重试、
+    不熔断**（fail-closed），而**不是**"没有状态所以随便试"。
+
+    🔴 **为什么必须是形参、⛔ 不能做成模块级全局**：本函数有**四个**调用点，其中三条
+    **绝不能**重试 ——
+      · `_prepare_resume` 重放 `interrupted` 行（那边**本来就在重放**，再叠一层 =
+        "恢复一次"变成"最多 N+1 次调用"）；
+      · `_prepare_resume` 执行**刚被批准的** `awaiting` 行 —— 🔴 那是**用户刚点头的
+        那一次调用**，也是 `crawl_run` 在真实链路上**唯一**的到达方式。平台在超时后
+        自作主张再拨一次 = **把一次审批当成一份长期通行证**；
+      · `_race_tool_call` 与暂停竞速（那条路径的**主要输入就是取消**）。
+    ⇒ 只有主循环的两条路径（`:2428` 经竞速 / `:2432` 直调）传 `bstate`。
+    ⚠️ 形参**必须在最后**：`_prepare_resume` 是按**位置**传参的（末尾就是 `task_id`），
+       插在中间会**静默错位** —— 一个"参数传错了但类型恰好都对"的 bug。
     """
     name = str(tc.get("name") or "")
     args = tc.get("args") or {}
@@ -786,6 +931,9 @@ async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
 
     spec = next((s for s in specs if s.name == name), None)
     t0 = time.perf_counter()
+    #: 🆕 批 10：**这次调用的实际尝试次数**（默认 1 = 没重试）。
+    #: ⚠️ 必须在 `if spec is None` **之前**初值 —— 那个分支也要发 `tool_result`。
+    attempts = 1
     if spec is None:
         # 模型编了一个不存在的工具名。如实告诉它可用的有哪些（这也是白名单的体现：
         # 注册表里没有的名字，模型喊了也没有任何执行路径）。
@@ -797,23 +945,85 @@ async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
         # （外部工具的面 2 SSRF 闸门靠这个位置生效 —— 被拦下时远端连一次都不会被拨号，
         # 这正是那条用例唯一有判别力的断言），`post_process` 排在拿到结果之后、
         # 截断之前（否则截断可能切掉后处理要读的结构）。
-        deny = _run_pre_check(spec, args)
+        #
+        # 🆕 批 12：**回放**里 `needs_approval` 的工具一律判拒绝（设计稿 §4.5）。
+        # 🔴 为什么必须在这里，⛔ 不能指望"没带 store ⇒ K1′ 闸门自己会拦"：
+        #    K1′ 整段写在 `if controllable:` 里面，而 `controllable` 的定义就是
+        #    `bool(task_id and store is not None)` ⇒ **不带 store 时那道闸门根本不存在**，
+        #    工具会**真的执行**。回放一次就会真去跑 `crawl_run`（不可撤销、烧当日配额）
+        #    —— 正是这里要拦的那件事。
+        # ⚠️ 判据用 `spec.needs_approval`，与 K1′ **同一个字段**（⛔ 别另立一份名单：
+        #    两处一旦漂移，"高危"集合在回放与线上就不一样，且这是**静默**的）。
+        # ⚠️ 出口与 `pre_check` 完全相同（`ok=False` + 文本回喂给模型），⛔ 不抛异常：
+        #    `_run_one_tool` 的契约是永不抛；且模型必须**看得见**这次被拒 ——
+        #    静默跳过会让它以为自己查过了，回放的答案就成了编的。
+        if deny_approval and spec.needs_approval:
+            deny = _MSG_REPLAY_DENIED.format(name=name)
+        else:
+            deny = _run_pre_check(spec, args)
         if deny is not None:
             ok = False
             out = deny
         else:
             timeout = _tool_timeout(name)
-            try:
-                out = await asyncio.wait_for(spec.handler(args, ctx), timeout=timeout)
-                ok = True
-            # 3.11 起 `asyncio.TimeoutError is TimeoutError`（同一个对象），写一个即可。
-            except TimeoutError:
+            # ── 🆕 批 10 熔断闸门 ──
+            # 🔴 动作是「**拒绝执行 + 如实回话**」，⛔ **不是**"从工具清单里摘掉"：
+            #    `_build_agent_llm`（`:2006`）**一次性** `bind_tools`，system 里的工具目录
+            #    （`:2229`）也是**一次性**拼好的 ⇒ "本轮不再提供它"要**每轮重建 LLM 与
+            #    system**，而那会碰到成本代理与模型池的先后约束（`bind_tools` 绕过成本代理）。
+            #    ⇒ 与 `_note_gone_tools` 同构：**说**它没了，而不是假装它不存在。
+            if bstate is not None and bstate.face_down:
                 ok = False
-                out = f"工具 {name} 执行超时（>{timeout:.0f}s），未取得结果。你可以换个问法重试，或先基于已有信息作答。"
-            except Exception as e:  # noqa: BLE001 —— 工具永不致命，见 docstring
+                out = _MSG_TOOLS_DOWN.format(name=name)
+            elif bstate is not None and name in bstate.disabled:
                 ok = False
-                logger.warning(f"[agent] 工具 {name} 抛异常: {e}")
-                out = f"工具 {name} 执行出错：{e}"
+                out = _MSG_TOOL_DISABLED.format(name=name)
+            else:
+                # `bstate is None`（恢复/批准/竞速三条路径）⇒ **不重试也不熔断**。
+                # 🔴 这是 fail-closed 的默认值，见 `_run_one_tool` 的 `bstate` 形参说明。
+                budget = (max(0, int(settings.agent_tool_retry_max))
+                          if bstate is not None else 0)
+                while True:
+                    #: `None` 专指**超时**（`wait_for` 到点）—— 它按暂时性处理，
+                    #: 与 `is_transient` 表格里那条 `CancelledError` 是同一件事的两面。
+                    failed_exc: BaseException | None = None
+                    try:
+                        out = await asyncio.wait_for(spec.handler(args, ctx), timeout=timeout)
+                        ok = True
+                        break
+                    # 3.11 起 `asyncio.TimeoutError is TimeoutError`（同一个对象），写一个即可。
+                    except TimeoutError:
+                        ok = False
+                        out = f"工具 {name} 执行超时（>{timeout:.0f}s），未取得结果。你可以换个问法重试，或先基于已有信息作答。"
+                    except Exception as e:  # noqa: BLE001 —— 工具永不致命，见 docstring
+                        ok = False
+                        failed_exc = e
+                        logger.warning(f"[agent] 工具 {name} 抛异常: {e}")
+                        out = f"工具 {name} 执行出错：{e}"
+                    # ── 走到这里 = 本次尝试失败了 ──
+                    # ⚠️ 这里**只有** `except Exception`：`CancelledError` 是 `BaseException`，
+                    #    天生穿过去 ⇒ 平台中断永远能取消这次调用。⛔ 别改成 `except BaseException`
+                    #    —— 一改就把取消通道堵死，而且**堵得静默**（任务照跑，只是再也停不下来）。
+                    if attempts > budget or not _retry_allowed(spec, failed_exc):
+                        break
+                    # 🔴 G3：平台主动中断 ⛔ **不许**重试（设计稿 §3.2）。
+                    # 位置必须在 `sleep` **之前** —— 放在后面的话，退避期间到的暂停请求
+                    # 会被忽略掉，然后我们照样发起第二次调用（再拨一次号、再扣一次配额）。
+                    # ⚠️ 用 `pause_hit()`（无参、读上下文信号）而**不是** `raise_if_requested`
+                    #    —— 后者会在这里抛 `_Paused`，而下面那个 `except Exception` 正好会
+                    #    把它吃掉、变成一句"工具执行出错"回喂给模型 ⇒ 暂停**静默失效**。
+                    if control.pause_hit():
+                        out += _MSG_RETRY_PAUSED
+                        break
+                    attempts += 1
+                    await asyncio.sleep(_RETRY_BACKOFF_S
+                                        + random.uniform(-_RETRY_JITTER_S, _RETRY_JITTER_S))
+                if attempts > 1:
+                    out += _MSG_RETRIED.format(n=attempts)
+                if not ok:
+                    _count_failure(bstate, name,
+                                   transient=(failed_exc is None
+                                              or _is_transient(failed_exc)))
             out = _run_post_process(spec, str(out or ""))
 
     out = str(out or "")
@@ -827,8 +1037,15 @@ async def _run_one_tool(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     emit({"stage": STAGE_TOOL_RESULT, "tool": name, "ok": ok,
           "summary": _brief_text(out), "elapsed_ms": elapsed_ms,
+          # 🆕 批 10：实际尝试次数（1 = 没重试）。⚠️ **总是发**，别只在重试时发 ——
+          # "缺键"与"试了一次"在下游是两件事，压成一档就没法回答"这个工具重试率多高"。
+          "attempts": attempts,
           "idx": f"{round_idx}.{slot}"})
-    return out, ok, elapsed_ms
+    # 🆕 批 10：`attempts` 也**回给调用方**（第 4 个返回值）—— 它要落进 `trace`。
+    # 🔴 为什么必须回传而不是"发过 SSE 就够了"：SSE 是**实时**那一面，而复盘/刷新走的是
+    #    `agent_turns.trace`（`_append_trace` 生成的**另一条**路径）⇒ 只发不回传的话，
+    #    正在跑的时候看得见"重试过 2 次"、过一天回看同一次调用却是空白 —— 同一件事两个说法。
+    return out, ok, elapsed_ms, attempts
 
 
 def _truncate(text: str) -> str:
@@ -915,6 +1132,40 @@ def _round_usage(acc, tenant_id: str, elapsed_ms: int) -> dict:
     return entry
 
 
+def _accrue_usage(total: dict, entry: dict) -> None:
+    """把 `_round_usage` 的产物并进**跨轮合计**（🆕 批 12，效果评估的回放要用）。
+
+    🔴 **每轮都调**（含零工具的答案轮）—— 这正是它相对 `rounds` 的全部价值：
+    `rounds` 只收「要了工具的轮」，求和会**系统性低估**（差的正是答案轮，往往最贵）。
+    ⛔ 别把它挪进 `if tool_calls` 里面。
+
+    ## 三条口径，都照抄 `_round_usage` 的既有决定
+
+    1. **`cached` 是三态**：`None` = 一次都没拿到这个数，⛔ 不许在最后 `or 0`。
+       整轮都没拿到 ⇒ 合计保持 `None`；只要有一轮给了 `0`，合计就是 `0`（"知道且没命中"）。
+    2. **算不出金额的轮不参与 `cost` 累加**（`entry` 里**没有** `cost` 键）——
+       那不等于 0 元，所以既不加、也不改 `cur`。⚠️ 代价：合计可能**少于**真实花销，
+       但方向是"少算"而不是"编一个"；`cur` 为空串就是"一分钱都没算出来过"。
+    3. **`cur` 取第一个拿到的**：本仓一个租户内币种唯一，跨币种相加没有意义。
+       ⛔ 别改成"后来的覆盖先前的"—— 那会让合计的币种取决于哪一轮最后跑完。
+
+    ⚠️ 与 `_round_usage` 一样**绝不抛**，但它不做 try：入参是已经收好的 dict，
+    这里只做加法与取值，抛不出来。⚠️ 缺键一律按"这一轮没这个数"跳过（不是按 0）。
+    """
+    for k in ("in", "out"):
+        v = entry.get(k)
+        if isinstance(v, int):
+            total[k] = int(total.get(k) or 0) + v
+    if "cached" in entry:
+        c = entry["cached"]
+        if isinstance(c, int):
+            total["cached"] = (0 if total.get("cached") is None else total["cached"]) + c
+    if "cost" in entry:
+        total["cost"] = float(total.get("cost") or 0.0) + float(entry["cost"])
+        if not total.get("cur"):
+            total["cur"] = str(entry.get("cur") or "")
+
+
 def _note_round_usage(rounds: list[dict], iter_no: int, entry: dict) -> None:
     """给第 `iter_no` 轮补上**模型耗时与用量**（🆕 阶段 2 批 3）。
 
@@ -965,6 +1216,25 @@ STEP_AWAITING = "awaiting"
 #: · `interrupted`（可重放）不在这里 —— 它真的重跑，拿的是真结果；
 #: · `interrupted_unknown` 的调用**确实发出去过**，远端有没有执行不可知 ⇒ 只能说「未知」；
 #: · `skipped` 的调用**从来没发出去** ⇒ 说「未执行」是**确定的**，不是猜测。
+# 🆕 批 10：熔断回话。🔴 **三句话必须都在**（缺一句就是"静默关掉能力"）：
+#  · `_MSG_TOOL_DISABLED`：单个工具被摘。**说清是"本次任务"**，别让模型以为这个工具坏了
+#    —— 下一个任务是好的（本状态随 run 消失，不落库）。
+#  · `_MSG_TOOLS_DOWN`：工具**面**级跳闸。
+#  · `_MSG_RETRY_PAUSED`：暂停在重试窗口里到达 ⇒ **没重试**。⚠️ 必须说出来：
+#    不说的话，这次失败与"重试过但没用"长得一模一样，而两者对排障的含义相反。
+_MSG_TOOL_DISABLED = (
+    "工具 {name} 在**本次任务**里已连续失败多次，平台已停止使用它（⛔ 本次任务内不要再"
+    "调用它）。请基于已有信息作答，或改用别的工具。"
+)
+_MSG_TOOLS_DOWN = (
+    "工具 {name} 未执行：本次任务的工具已连续失败，平台**已停止使用所有工具**。"
+    "请直接基于已有信息作答。"
+)
+_MSG_RETRY_PAUSED = "（平台收到中断请求，未重试。）"
+#: 重试过之后追加在结果末尾。⚠️ 只说事实（试了几次），⛔ 不加"仍失败"之类的判断
+#: —— 那句判断在 `ok=False` 的文案里已经有了，重复说会读成两次错误。
+_MSG_RETRIED = "（已重试，共尝试 {n} 次。）"
+
 _MSG_UNKNOWN_CALL = (
     "该调用在平台暂停时被中断，**结果未知**：它可能已经执行了、也可能没有。"
     "不要假定它没有发生，也不要仅凭这一点重复调用一个有副作用的工具；"
@@ -982,6 +1252,23 @@ _MSG_REJECTED = (
     "因此它不可能有任何副作用）。**不要重试这次调用，也不要换个说法再发起一次**"
     "——用户拒绝的是这件事本身，再问一次只会让他再拒一次。请换一条不需要"
     "该权限的路，或者直接向用户说明你为什么需要它。")
+
+# 🆕 批 12：**回放**里 `needs_approval` 的工具一律判拒绝（设计稿 §4.5 已拍板）。
+#
+# 理由：回放**没有人在旁边点头**。线上撞这道闸门会停下来等人，回放停下来就是永远卡住；
+# 而放它过去更坏 —— 那会让一次评估**真的去改东西**（`crawl_run` 不可撤销、烧当日配额），
+# 且两套配置的对比会被"其中一组真跑了采集"彻底污染。
+#
+# 🔴 **前缀是机器判据，⛔ 别改**：回放回来靠 `agent_trace` 里 `summary` 的**开头**
+# 这几个字认出"这条是被回放拒的"（`agent/evaluation.py`），再落进
+# `agent_eval_items.denied_tools`。⚠️ `summary` 截断 120 字 ⇒ 前缀必须在**最前面**。
+# `tests/test_agent_eval_replay.py` 有一条用例钉着这个前缀。
+_MSG_REPLAY_DENIED = (
+    "[回放-拒绝] 工具 {name} 需要人工确认，而**回放没有人在旁边点头**，"
+    "因此本次调用在发出去之前就被平台拦下了（**不会有任何副作用**）。"
+    "本次是效果评估的自动回放，不是在为真实用户服务 ⇒ 不要再尝试它、"
+    "也不要换个说法绕开。请改用不需要人工确认的工具，或如实说明这一条做不到。"
+)
 
 
 class SnapshotCorrupt(Exception):
@@ -1192,11 +1479,16 @@ async def _prepare_resume(payload: dict, specs: list[ToolSpec], ctx: ToolCtx,
         if state == STEP_INTERRUPTED:
             # 🔴 重放的**唯一实现**：还是 `_run_one_tool`（三层超时 / 入参闸门 /
             # 截断 / 不可信块包装 / 记账全在它里面）。另写一条路径 = 这些口径各存一份。
-            out, ok, elapsed_ms = await _run_one_tool(
+            # ⚠️ 这里**刻意不传** `deny_approval`（批 12 加的那个回放开关）：
+            # 本函数只在**恢复**一条暂停/待决任务时跑，而回放**从不恢复**
+            # （它每条 case 都是一次全新的 `run_agent`）⇒ 这一支永远不该被回放碰到。
+            # ⛔ 别为了"统一"把它也传进来：那会让一个恢复中的 `needs_approval` 调用
+            # 绕过用户刚点的那个"批准"，静默变成拒绝。
+            out, ok, elapsed_ms, attempts = await _run_one_tool(
                 tc, specs, ctx, int(row.get("iter") or 0), int(row.get("slot") or 0), emit,
                 task_id)
             row["state"], row["out_final"] = STEP_DONE, out
-            row["ok"], row["elapsed_ms"] = ok, elapsed_ms
+            row["ok"], row["elapsed_ms"], row["attempts"] = ok, elapsed_ms, attempts
             _append_trace(trace, row)
             executed.append(row)
         elif state == STEP_AWAITING:
@@ -1204,11 +1496,11 @@ async def _prepare_resume(payload: dict, specs: list[ToolSpec], ctx: ToolCtx,
             decided = (decisions or {}).get(str(row.get("decision_id") or ""), "")
             if decided == DECISION_APPROVED:
                 # 与 `interrupted` 逐字同路：批准 = 「现在可以发出去」。
-                out, ok, elapsed_ms = await _run_one_tool(
+                out, ok, elapsed_ms, attempts = await _run_one_tool(
                     tc, specs, ctx, int(row.get("iter") or 0),
                     int(row.get("slot") or 0), emit, task_id)
                 row["state"], row["out_final"] = STEP_DONE, out
-                row["ok"], row["elapsed_ms"] = ok, elapsed_ms
+                row["ok"], row["elapsed_ms"], row["attempts"] = ok, elapsed_ms, attempts
                 _append_trace(trace, row)
                 # 🔴 这一行是**用户刚点头批准的那一次调用**，也是 `crawl_run`
                 # （`needs_approval=True`）在真实链路上**唯一**的到达方式 ⇒
@@ -1440,14 +1732,22 @@ def _append_trace(trace: list[dict], row: dict) -> None:
     ⚠️ `args` 走 `_brief_args`：快照里存的是**原始 dict**，而 trace 里是截断后的短串
     —— 不转换的话，恢复过的任务在库里留一份「入参没截断」的 trace，与其它轮次不同形。
     """
-    trace.append({
+    item = {
         "tool": row.get("tool") or "",
         "iter": int(row.get("iter") or 0),
         "args": _brief_args(row.get("args") or {}),
         "ok": bool(row.get("ok")),
         "elapsed_ms": int(row.get("elapsed_ms") or 0),
         "summary": _brief_text(row.get("out_final") or ""),
-    })
+    }
+    # 🆕 批 10：实际尝试次数（1 = 没重试）。⚠️ **只在真的知道时才写这个键** ——
+    # `steps` 里那些**已 `done` 的历史行**（本行上线前跑的、或从旧快照恢复回来的）
+    # 没有它；塞个 1 等于把「未知」画成「确实只试了一次」。
+    # 🔴 与 `rounds` 的 `iter` 同理：**缺键 = 未知**，读方（`agent/stats.py`、前端两屏）
+    # 必须按"不知道"处理，⛔ 不许 `or 1` 兜底。
+    if row.get("attempts"):
+        item["attempts"] = int(row["attempts"])
+    trace.append(item)
 
 
 def _tool_call_facts(trace: list[dict], specs: list[ToolSpec]) -> tuple[tuple[str, bool, bool], ...]:
@@ -1474,7 +1774,9 @@ def _tool_call_facts(trace: list[dict], specs: list[ToolSpec]) -> tuple[tuple[st
 
 async def _race_tool_call(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
                           round_idx: int, slot: int, emit: Callable[[dict], None],
-                          store, task_id: str, row: dict) -> tuple[str, bool, int]:
+                          store, task_id: str, row: dict,
+                          deny_approval: bool = False,
+                          bstate: _ToolBreaker | None = None) -> tuple[str, bool, int, int]:
     """**K2**：工具调用 与 控制请求 竞速 —— 用户要的「调用中暂停」就在这里。
 
     两个 task 谁先完成谁说了算：
@@ -1498,7 +1800,8 @@ async def _race_tool_call(tc: ToolCall, specs: list[ToolSpec], ctx: ToolCtx,
     ⚠️ 工具名在注册表里找不到时（模型编的名字）按不可重放处理 —— fail-closed。
     """
     tool_task = asyncio.ensure_future(
-        _run_one_tool(tc, specs, ctx, round_idx, slot, emit, task_id))
+        _run_one_tool(tc, specs, ctx, round_idx, slot, emit, task_id, deny_approval,
+                      bstate))
     ctl_task = asyncio.ensure_future(control.await_control(store, task_id))
     try:
         done, _ = await asyncio.wait({tool_task, ctl_task},
@@ -1548,7 +1851,7 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
 
     ```
     {"messages":  [...],   # 到断点为止的完整消息列表（langchain 自己的序列化）
-     "steps":     [...],   # 每个工具调用一行：id/iter/slot/tool/args/state/out_final/ok/elapsed_ms
+     "steps":     [...],   # 每个工具调用一行：id/iter/slot/tool/args/state/out_final/ok/elapsed_ms/attempts
      "tool_names":[...],   # 断点时的工具集
      "iters":     N,       # 断点发生在第几轮（= 里面那个 `i + 1`）
      "question":  "...",   # 让 payload 自解释，排障时不依赖任务行还在不在
@@ -1821,7 +2124,8 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                     on_event: Callable[[dict], None] | None = None,
                     store=None, task_id: str = "",
                     resume_from: dict | None = None,
-                    await_outcome: dict | None = None) -> dict:
+                    await_outcome: dict | None = None,
+                    deny_approval: bool = False) -> dict:
     """跑完一轮智能调度，返回最终结果 dict。
 
     Args:
@@ -1848,6 +2152,23 @@ async def run_agent(question: str, ctx: ToolCtx, *,
             （另外两把 CAS 的谓词都取不到那种状态），所以「被唤醒」这件事
             **不可能**在缺 outcome 的情况下发生。⛔ 别给它一个「不知道就留空」的
             默认语义：一条不讲结果的唤醒会让模型基于**不存在的采集结果**编下去。
+        deny_approval: 🆕 批 12 · **效果评估的回放模式**：`needs_approval` 的工具
+            **一律判拒绝**，⛔ 不停下来等人、也⛔ 不真的执行（设计稿 §4.5 已拍板）。
+
+            🔴 **这个开关不是"顺手加的严格模式"，它堵的是一个真实的安全缺口**：
+            人工确认闸门 K1′ 整段在 `if controllable:` 里面，而 `controllable` 的定义是
+            `bool(task_id and store is not None)` ⇒ **回放按设计不带 store**
+            （它没有 HTTP 请求、没有那个鉴权时刻，见 `Job` 的 docstring）
+            ⇒ **不带 store 时 K1′ 根本不存在**，`needs_approval` 的工具会**真的执行**。
+            一次回放就会真去跑 `crawl_run`（不可撤销、烧当日配额），
+            且"其中一组真跑了采集"会把两套配置的对比彻底污染。
+            ⇒ ⛔ 别把回放写成"不传 store 就完事"。
+
+            ⚠️ 拒绝的出口与 `pre_check` **完全相同**（`ok=False` + 文本回喂给模型），
+            ⛔ 不抛异常、也⛔ 不静默跳过 —— 模型必须看得见这次被拒，
+            否则它会以为自己查过了，那条回放的答案就是编的。
+            ⚠️ 名字会出现在 `agent_trace` 的 `summary` 里（前缀 `[回放-拒绝]`），
+            由调用方落进 `agent_eval_items.denied_tools`。
         resume_from: 🆕 **断点快照的 payload**（`_snapshot_payload` 的产物）。给了就是
             **恢复一次被暂停的任务**，而不是新开一轮：
 
@@ -1904,6 +2225,11 @@ async def run_agent(question: str, ctx: ToolCtx, *,
             logger.warning(f"[agent] SSE 推送失败: {e}")
 
     specs = build_tools(ctx.tenant_id, ctx)
+    #: 🆕 批 10：**本次任务**的重试 / 熔断状态。
+    #: 🔴 必须**每次 `run_agent` 新建**：做成模块级 = 跨租户泄漏（A 空间的失败会静默
+    #: 禁掉 B 空间的工具）。⇒ 只有主循环那两条路径把它传下去；恢复 / 批准 / 竞速
+    #: 三条路径传 `None`（= 不重试、不熔断，见 `_run_one_tool` 的 docstring）。
+    bstate = _ToolBreaker()
     tool_names = [s.name for s in specs]
     note = "" if specs else empty_toolset_reason(ctx.tenant_id)
     if note:
@@ -1926,6 +2252,25 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     #: 🔴 `iter` 与 `trace` 行长**同源同值**（都取自循环那个 `i`），面板按 `iter` 归组。
     #: ⚠️ 下面恢复分支会把它换成快照里的那份（**不是追加**），见那里。
     rounds: list[dict] = []
+    #: 🆕 批 12：**本次调用内**全部轮次的用量合计（含**零工具的答案轮**）。
+    #:
+    #: 🔴 **它存在的唯一理由**：`rounds[].cost` 求和**不等于**这个任务的花销 ——
+    #: 那条口径刻意只收「要了工具的轮」（见下面 `if getattr(acc, "tool_calls", ...)`
+    #: 那段注释：零工具的轮在 `trace` 里没有行，记了就是孤儿）。而效果评估的回放
+    #: **要的就是"这一条 case 花了多少"**（设计稿 §4.4 的洞②）⇒ 必须另有一个
+    #: 把**每一轮**都算进去的合计。⛔ 别拿它去改 `rounds` 的口径。
+    #:
+    #: 形状 `{"in": 0, "out": 0, "cached": None, "cost": 0.0, "cur": ""}`：
+    #:  - `cached` 三态，`None` = **一次都没拿到这个数**（⛔ 不是 0）；
+    #:  - `cost` 恒有（初值 `0.0`），但**可能少算**：算不出金额的那一轮不加
+    #:    （`_round_usage` 刻意不给 `cost` 键）⇒ 读侧对 `0.0` 要看 `cur` 是不是空串。
+    #:  - `cur` 取**第一个拿到的**币种；本仓一个租户内币种唯一，跨币种相加没有意义。
+    #:
+    #: ⚠️ **它是「本次调用内」的合计，⛔ 不是「这个任务」的合计**：恢复一次暂停的任务时
+    #: 下面那一支会把 `rounds` 整个换成快照里的那份，而这里**不换**（快照里也没有它）
+    #: ⇒ 恢复后的数字只含**恢复之后**那几轮。今天没有读方依赖跨恢复的合计
+    #: （回放从不恢复）；将来真要，得把它也塞进 `_snapshot_payload`，⛔ 别在读侧硬凑。
+    usage_total: dict = {"in": 0, "out": 0, "cached": None, "cost": 0.0, "cur": ""}
     #: 🆕 **本轮模型实际看见的方案**（`agent_turns.scenario_ids` 的唯一来源）。
     #: 🔴 三态，`None` = **未知**：非恢复路径上 = `_scenario_mount` 那一步炸了；
     #: 恢复路径上 = 快照里没有这个键（这一列之前落的快照）。
@@ -2231,9 +2576,17 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                     # 孤儿。⚠️ 代价：`sum(rounds[].cost)` **小于**任务总花销（差的正是
                     # 答案那一轮，而它往往最贵）⇒ 要"这个任务花了多少"请看成本页，
                     # ⛔ 别拿这里求和。
+                    # 🆕 批 12：**要按本轮求和请用返回 dict 的 `usage`**（它每轮都收，
+                    # 含答案轮，见 `_accrue_usage`）；**要精确到分请仍然看成本页**
+                    # （`usage` 对"算不出金额的轮"是跳过而不是补零 ⇒ 会少算）。
+                    # 🔴 `_round_usage` **每轮调一次**（原先只在 `if` 里面调），
+                    # 结果分发给两个消费者：`rounds`（只收要了工具的轮）与
+                    # `usage_total`（每轮都收）。⚠️ 别为了"顺手"调两次 ——
+                    # 那会跑两遍 `price_of_call`，而两次之间理论上可以拿到不同结果。
+                    _entry = _round_usage(acc, ctx.tenant_id, _llm_ms)
+                    _accrue_usage(usage_total, _entry)
                     if getattr(acc, "tool_calls", None):
-                        _note_round_usage(rounds, i, _round_usage(
-                            acc, ctx.tenant_id, _llm_ms))
+                        _note_round_usage(rounds, i, _entry)
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"[agent] 第 {iters} 轮模型调用失败: {e}")
                     unfinished = f"模型调用失败：{e}"
@@ -2299,20 +2652,29 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                     # 🔴 位置必须在 K1 **之后**：已经请求暂停的任务不该再产生一条待决行
                     # —— 「我现在不想管它」与「请再问我一次要不要批准」是自相矛盾的，
                     # 而不停下来的那条暂停请求会被这次 `_Paused` 一起带出去（信号已翻）。
-                    if controllable and _needs_approval(specs, tc):
+                    # 🆕 批 12：**回放模式（`deny_approval`）下这一支整个跳过** ——
+                    # 回放没有人在旁边点头，停下来就是永远卡住。被跳过的调用**不会**
+                    # 因此漏网：`_run_one_tool` 里有对应的一支把它判成拒绝
+                    # （判据同一个 `needs_approval` 字段），且那一步**先于** handler。
+                    # ⛔ 别把这里改成"跳过就等于不管" —— 那会让回放真去跑 `crawl_run`。
+                    if controllable and not deny_approval and _needs_approval(specs, tc):
                         await _stop_for_approval(store, task_id, tc, row)
                     if controllable:
-                        out, ok, elapsed_ms = await _race_tool_call(
-                            tc, specs, ctx, i, slot, emit, store, task_id, row)
+                        out, ok, elapsed_ms, attempts = await _race_tool_call(
+                            tc, specs, ctx, i, slot, emit, store, task_id, row,
+                            deny_approval, bstate)
                     else:
-                        out, ok, elapsed_ms = await _run_one_tool(
-                            tc, specs, ctx, i, slot, emit, task_id)
+                        out, ok, elapsed_ms, attempts = await _run_one_tool(
+                            tc, specs, ctx, i, slot, emit, task_id, deny_approval,
+                            bstate)
                     # ⚠️ `done` 且 `out_final` 是**最终字节**（截断 + 不可信块包裹之后的），
                     # 恢复时不许再后处理一遍（见 `_snapshot_payload`）。
                     row["state"] = STEP_DONE
                     row["out_final"] = out
                     row["ok"] = ok
                     row["elapsed_ms"] = elapsed_ms
+                    # 🆕 批 10：实际尝试次数，随 `trace` 落库（见 `_append_trace`）。
+                    row["attempts"] = attempts
                     # 🔴 trace 由 `_append_trace` 统一生成 —— 恢复路径回填历史调用时
                     # 用的是**同一个函数**。两处各写一份的话，恢复过的任务在库里留下的
                     # trace 会与没暂停过的任务**不同形**，而这种差异只会在复盘时被人肉发现。
@@ -2345,6 +2707,11 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                 # 往往是同一件事，但**面板要的是"这一轮想干什么"**，而触顶文案是
                 # 平台的话、不是模型的话。
                 _note_round(rounds, i, content)
+                # 🆕 批 10：本轮有没有工具**刚刚**被熔断 ⇒ 如实告诉模型。
+                # ⚠️ 位置与 `_note_round` 同级（"本轮全部跑完"之后）—— 与
+                # `_note_gone_tools` / `_drive_flow` 同一条纪律：**只在轮与轮之间**
+                # 追加 `messages[0]`，⛔ 不在轮内插（那会打断 tool_call/ToolMessage 配对）。
+                _note_disabled_tools(messages, bstate)
                 # 🆕 批 8：**轮间驱动点**。位置就在"本轮全部跑完"之后、下一轮 `for` 之前 ——
                 # 🔴 与 `_note_gone_tools`（同函数内两处）**逐字同构**：只往 `messages[0]`
                 # **追加一句话**，⛔ 不碰 `messages` 其余部分（后半段有"每个 `tool_call.id`
@@ -2435,6 +2802,10 @@ async def run_agent(question: str, ctx: ToolCtx, *,
             # ⚠️ 暂停这条路上它是**残缺**的：暂停那一轮的正文要等恢复跑完、写
             # `agent_turns` 行时才补齐（暂停不写轮次行），前端那份靠快照接力。
             "rounds": rounds,
+            # 🆕 批 12：**本次调用内全部轮次**的用量合计（含零工具的答案轮）。
+            # ⚠️ 暂停这条路上它是**到暂停为止**的部分合计（真实但半截）——
+            # 回放从不恢复，所以对评估没有影响；⛔ 别把它当"这个任务花了多少"。
+            "usage": usage_total,
             # 🆕 归因列（`agent_turns.scenario_ids`）：本轮**模型实际看见**的方案 id。
             # ⚠️ 暂停这条路上它就是最终值 —— 恢复时会从快照里接回同一份（见 `_snapshot_payload`）。
             # `None` = 未知，⛔ 不许在这里 `or []`。
@@ -2500,6 +2871,16 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 🔴 它是**纯展示**数据：**绝不回灌**给模型（`history()` 只读 question/answer），
         # 当成 assistant 消息喂回去等于给 `_HISTORY_FRAME` 堵上的那个注入口子洗白。
         "rounds": rounds,
+        # 🆕 批 12：**本次调用内全部轮次**的用量合计（含零工具的答案轮）。
+        # 🔴 与 `rounds` **不是一回事**，两条口径别互相替代：
+        #   `rounds[]` 只收「要了工具的轮」（面板按 `trace` 的 `iter` 分组，答案轮无处安放）
+        #   ⇒ `sum(rounds[].cost)` **系统性低估**；本键**每轮都收**，是回放要的那个数
+        #   （设计稿 §4.4 的洞②）。⚠️ 但它对"算不出金额的轮"是**跳过**而不是补零
+        #   ⇒ 它会**少算**，精确到分仍请看成本页。
+        # 🔴 **⛔ 不落 `agent_turns`**：它只在返回值里，给回放执行器用。
+        #   线上轮次的花销口径已经在成本层（`cost_records`）有一份真值，
+        #   再开一列就是第二个真值源 —— 两者的差值没有任何闸门能解释。
+        "usage": usage_total,
         # 🆕 归因列（`agent_turns.scenario_ids`）：本轮**模型实际看见**的方案 id
         # （`["a"]` / `[]` / `None`=未知，三态见 `AgentTurn.scenario_ids`）。
         # 🔴 取的是**挂上了哪几条**（`mounted_ids`），⛔ 不是"管理员勾了哪几条"：

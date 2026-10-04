@@ -759,6 +759,105 @@ export const useAppStore = defineStore('app', () => {
     return await r.json()
   }
 
+  /* ══════════════════════════════════════════════════════════════════════════
+     效果评估（批 12）—— `GET·POST /api/v1/admin/agent/eval/…`，**仅超管**。
+
+     🔴 与上面 `agentStats` **一条相反的纪律**：那一屏是**全平台**口径（所以接口刻意
+     不传租户），这一组**跑在你自己的空间里**（服务端取调用者的认证结果，⛔ 不接受
+     传租户进去）。回放会真的烧模型配额、按调用者身份读业务数据 ⇒ 边界必须收在空间内。
+     界面上也必须把这件事说出来（`EvalView.vue` 顶部那条横幅）。
+     ⚠️ 别因为"都是超级管理员看的屏"就把两处的口径统一 —— 方向相反是**故意的**。
+
+     ⚠️ 全部走 `_silent: true` 的理由与 `listUploadedSkills` 同：这一屏自己有 loading
+     三态，再顶一条全局进度条是在为同一件事亮两次灯。**唯一的例外是发起回放** ——
+     它是一次会花钱的写操作，顶栏亮一下是"它在干活"的唯一反馈。 */
+
+  /** 评估集列表。 */
+  async function evalListSets() {
+    const r = await api('/api/v1/admin/agent/eval/sets', { _silent: true })
+    return await r.json()
+  }
+
+  /** 一个评估集 + 它的用例（按 `seq`）。 */
+  async function evalGetSet(id) {
+    const r = await api('/api/v1/admin/agent/eval/sets/' + encodeURIComponent(id),
+                        { _silent: true })
+    return await r.json()
+  }
+
+  /** 新建评估集（`questions` 可空：先建集、之后再从历史挑）。 */
+  async function evalCreateSet(name, note, questions) {
+    const r = await api('/api/v1/admin/agent/eval/sets', {
+      method: 'POST', body: { name, note, questions }, _silent: true,
+    })
+    return await r.json()
+  }
+
+  /** 追加用例。⚠️ 超上限时服务端回 400 + 人话 `detail`，调用点原样显示。 */
+  async function evalAddCases(id, questions) {
+    const r = await api('/api/v1/admin/agent/eval/sets/' + encodeURIComponent(id) + '/cases', {
+      method: 'POST', body: { questions }, _silent: true,
+    })
+    return await r.json()
+  }
+
+  /** 「从历史挑」的取源：本空间最近被问过的问题。
+   *
+   *  🔴 `note` **必须一起拿回来显示**（它说明"只列出出过答案的那些"）——
+   *  服务端发的口径是唯一真值，⛔ 别在前端自己重写一句。 */
+  async function evalRecentQuestions(limit) {
+    const r = await api('/api/v1/admin/agent/eval/questions'
+      + (limit ? '?limit=' + encodeURIComponent(limit) : ''), { _silent: true })
+    return await r.json()
+  }
+
+  /** 某个评估集上的历次回放。 */
+  async function evalListRuns(setId) {
+    const r = await api('/api/v1/admin/agent/eval/sets/' + encodeURIComponent(setId) + '/runs',
+                        { _silent: true })
+    return await r.json()
+  }
+
+  /** 发起一次回放。**唯一不过 `_silent` 的一条** —— 它要花钱，顶栏必须亮。
+   *
+   *  ⚠️ 没有 `repeat`：v1 恒 R=1，界面写死，⛔ 别加一个会被服务端静默忽略的下拉框。 */
+  async function evalStartRun(setId, payload) {
+    const r = await api('/api/v1/admin/agent/eval/sets/' + encodeURIComponent(setId) + '/runs', {
+      method: 'POST', body: payload,
+    })
+    return await r.json()
+  }
+
+  /** 一次回放的进度（`done_items` / `total_items` / 四态）。 */
+  async function evalGetRun(runId) {
+    const r = await api('/api/v1/admin/agent/eval/runs/' + encodeURIComponent(runId),
+                        { _silent: true })
+    return await r.json()
+  }
+
+  /** 请求中止。⚠️ 回 `stopped: false` **不等于没在跑**（可能在另一个副本上）——
+   *  见 `admin/agent_routes.py::eval_stop_run` 那段注释，界面上别把它读成"已经停了"。 */
+  async function evalStopRun(runId) {
+    const r = await api('/api/v1/admin/agent/eval/runs/' + encodeURIComponent(runId) + '/stop', {
+      method: 'POST', _silent: true,
+    })
+    return await r.json()
+  }
+
+  /** 一次回放的单组成效（分桶 / 三态 / 数值并列）。 */
+  async function evalReport(runId) {
+    const r = await api('/api/v1/admin/agent/eval/runs/' + encodeURIComponent(runId) + '/report',
+                        { _silent: true })
+    return await r.json()
+  }
+
+  /** 两次回放逐条配对。`a` / `b` 必须同属一个评估集，否则服务端 400。 */
+  async function evalCompare(a, b) {
+    const r = await api('/api/v1/admin/agent/eval/compare?a=' + encodeURIComponent(a)
+      + '&b=' + encodeURIComponent(b), { _silent: true })
+    return await r.json()
+  }
+
   /** 🆕 已装技能清单（`GET /api/v1/admin/agent/skills`，**仅超管**）。
    *
    *  🔴 回的是**三个东西**，⛔ 不是一个数组：`skills` / `problems` / 三个上限
@@ -992,6 +1091,8 @@ export const useAppStore = defineStore('app', () => {
            conversationId, loadConversation, newConversation,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            agentStats,
+           evalListSets, evalGetSet, evalCreateSet, evalAddCases, evalRecentQuestions,
+           evalListRuns, evalStartRun, evalGetRun, evalStopRun, evalReport, evalCompare,
            listUploadedSkills, uploadSkillZip, uninstallSkill, exportSkillZip,
            decideTask, pollTask,
            forceLogin, t, api, bootstrap, loadTools }

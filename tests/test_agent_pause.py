@@ -719,6 +719,12 @@ async def test_a_pause_keeps_the_partial_answer_and_the_same_return_shape(env, s
         # （`waiting_human` 那一档也要发通知），两边形状不一致的后果正是这条用例
         # 说的那句「落库方会 KeyError」。
         "awaited", "tool_calls",
+        # 🆕 批 12：**本次调用内全部轮次**的用量合计（含零工具的答案轮）。
+        # 效果评估的回放靠它答「这一条 case 花了多少」—— `sum(rounds[].cost)`
+        # **故意**不含答案轮，求和会系统性低估（设计稿 §4.4 的洞②）。
+        # ⚠️ 它**只活在返回值里**（⛔ 不落 `agent_turns`：线上花销的真值在
+        # `cost_records`，再开一列就是第二个真值源）。
+        "usage",
     }, "暂停的返回形状与正常返回不一致 —— 落库方会 KeyError"
     # 🔴 批 3 起同一行还带 `ms/in/out/cached/cost`（用量那一半另有守门人）
     # ⇒ 这里**投影**到正文那一半，只钉暂停路径有没有留下"它想干什么"。

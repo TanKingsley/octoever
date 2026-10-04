@@ -529,7 +529,7 @@ map 让对应关系**在结构上不可能错**。
 `step5_struct_check.js:875` 的负指纹从子串 `skills/export` **收紧**成 `mcp-ext/skills/export`
 （⛔ **不是删断言**；`M118` 复验仍如期红）。
 ⚠️ **产物指纹必须挑静态 class 名，⛔ 别挑中文按钮文案** —— 邻屏撞名是这一批实际踩到的。
-计数四处同步 ⇒ **1011 断言 / 501 变异**（`checks/run_all.js` · `checks/README.md`（三处）· `ci.yml:97`）。
+计数四处同步 ⇒ **1011 断言 / 501 变异**（`checks/run_all.js` · `checks/README.md`（三处）· `ci.yml:97`）。🆕 **批 12（效果评估屏）后为 `1016 断言 / 505 变异`**（该批新增 `eval_render_smoke_check.js` 5 条断言 / 4 条变异，四处已同步）。
 ⚠️ 顺手订正了**一处存在已久的漂移**：括号串 `103+342+…` 自加只有 **990**，而旁边写着"实测合计 1000"
 —— 差的正是 step2b 那 10（它批 15a 时已从 103 涨到 **113**，旧串没跟着改）。
 `agent-dist` 已重建（`index.B_5QiLUx.js` → `index.CSRD6b7L.js`）。

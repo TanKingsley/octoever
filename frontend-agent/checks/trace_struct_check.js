@@ -63,6 +63,16 @@ const MUTATIONS = [
   ['U7 money 把 0 当成未知（免费被画成「算不出」）', 'src/lib/usage.js',
     [["if (cost == null || cost === '') return DASH", 'if (!cost) return DASH']],
     'money(0) 是'],
+  // 🆕 批 10：工具行上的「重试 N 次」。
+  ['U8 重试标记判真值（`attempts` 有值就显示 ⇒ 每次调用都挂一句「重试 0 次」）',
+    'src/components/TracePanel.vue',
+    [['<span class="tp-rt" v-if="r.attempts > 1">重试 {{ r.attempts - 1 }} 次</span>',
+      '<span class="tp-rt" v-if="r.attempts">重试 {{ r.attempts - 1 }} 次</span>']],
+    'attempts > 1'],
+  ['U9 重试标记的 class 拼错（模板对了、样式对不上 ⇒ 静默降级成裸文本）',
+    '../src/octoever/static/css/agent.css',
+    [['.trace-panel .tp-rt{', '.trace-panel .tp-rtt{']],
+    '重试标记的样式'],
 ]
 
 // 可选 argv[2] / argv[3]：指向**副本**做变异验证用（默认读仓库里的那两个文件）
@@ -302,6 +312,21 @@ console.log('── TracePanel.vue ──')
     return false
   })()
   assert(nestedOk, '.tp-round 嵌在 .tp-turn 的**内容区**（不是在 summary 里）')
+
+  /* 🆕 批 10 · 工具行上的「重试 N 次」（`trace` 行的第七个键 `attempts`）。
+     🔴 判据必须是 **`> 1`**，⛔ 不是"有值就显示"：`attempts = 1`（一次就成）是常态，
+     每次都显示等于把噪声当信息；而**缺键 = 未知**（本行上线之前落的 `trace` 行里
+     没有这个键）⇒ `undefined > 1` 为 false，正好等于"一个字都不出现"。
+     ⛔ 写成 `r.attempts || 1` 或判真值，都会把"不知道"说成一个确定的结论 ——
+     而复盘这一屏的全部意义就在分清「一次就成了」与「试了三次才成」。 */
+  const rt = findCondChild(ast, 'tp-rt')
+  const rtexpr = rt ? rt.cond : ''
+  assert(!!rt, '工具行上有 .tp-rt 且带 `v-if`（没有条件 ⇒ 每次调用都挂一句「重试 0 次」）')
+  assert(/attempts/.test(rtexpr) && /^[\s\S]*>\s*1\s*$/.test(rtexpr),
+    '.tp-rt 的 `v-if` 判的是 `attempts > 1`（实际 ' + JSON.stringify(rtexpr) + '）'
+    + '—— ⛔ 不判真值、更不 `|| 1`：缺键是「未知」，把未知说成"确实只试了一次"是编造事实')
+  assert(/\.trace-panel \.tp-rt\{/.test(css),
+    'CSS 里有 `.trace-panel .tp-rt{…}`（重试标记的样式；拼错一个字则那段是没样式的裸文本）')
 }
 
 console.log('── AgentConfigPanel.vue（步 3c 的两个行上标记）──')

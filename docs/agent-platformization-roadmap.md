@@ -1217,8 +1217,12 @@ MCP ≈85% · Skill ≈85~90% → 🆕 **≈90~95%**（批 13 清掉版本/分�
   （`ci.yml:124` 硬闸 `git diff --exit-code -- src/octoever/static/agent-dist/`）。
 - 计数**三处手抄同步**：`frontend-agent/checks/run_all.js:7-8/10/20`、`checks/README.md:9-11`、`ci.yml:97`
   （现 **811 断言 / 415 变异**）。
-- 🔴 **`trace_struct_check.js` 没有变异装置**（全仓 `MUTATIONS` 零命中；`docs/verification-harness-design.md:340`）
-  ⇒ 给 TracePanel 加判据要**先补装置**，否则新判据可能是假绿。每条新判据**必须配自己的红色变异**。
+- 🔴 ~~**`trace_struct_check.js` 没有变异装置**（全仓 `MUTATIONS` 零命中；`docs/verification-harness-design.md:340`）~~
+  ⇒ **订正（2026-10-04，批 10 实施时实测）**：那句话**是错的**，这份检查**早就有**
+  `MUTATIONS`（`U1`~`U7`，2026-10-04 又续了 `U8/U9`）—— 我据此在设计稿里写过一次
+  "要先补装置"，白写。⚠️ 这正是本仓记过多次的那类断言：**"在某一个文件里搜不到"
+  被写成了"全仓没有"**（判"全仓没有"必须按目录 glob 搜，⛔ 别信单文件 grep）。
+  ⇒ 下面那条纪律**照旧成立**（每条新判据必须配自己的红色变异），只是**不需要先补装置**了。
 
 ### F. 观感红线（复用既有结论）
 

@@ -329,7 +329,7 @@
                   <label class="ext-toggle">
                     <input type="checkbox" v-model="form.replayable"><span></span>
                   </label>
-                  <strong>被打断之后可以重放（可重放）</strong>
+                  <strong>失败可自动重试、被打断可重放（可重放）</strong>
                 </span>
               </label>
               <button type="button" class="tools-hint-btn"
@@ -337,9 +337,14 @@
             </div>
           </div>
           <div v-if="helpKey === 'replay'" ref="noteEl" class="ext-sk-note">
-            只在「暂停/终止时这个工具正在调用中」时有意义：可重放 ⇒ 恢复时<strong>再调一次</strong>；
-            关着（默认）⇒ 恢复时如实告诉模型「那次调用被中断了、结果未知，别当它没发生」，
-            <strong>不会再发一次</strong>。<br>
+            这个开关管的是<strong>「这个工具可不可以被真的调用第二次」</strong>，有两处会用到它：<br>
+            ① <strong>失败自动重试</strong>：它<strong>超时</strong>、或撞上暂时性故障（连接断了、对方 5xx）时，
+               平台会在自己的重试预算内<strong>再试一次</strong>，既不用你点、也不用模型再发起一次；
+            ② <strong>被打断后的重放</strong>：暂停/终止时它正在调用中，恢复时<strong>再调一次</strong>。<br>
+            关着（默认）⇒ 超时/故障如实回报给模型，让它自己决定要不要换个问法；
+            恢复时如实告诉模型「那次调用被中断了、结果未知，别当它没发生」，
+            <strong>不会再发一次</strong>。
+            ⚠️ 凭据错、参数错这类<strong>确定不会自己变好</strong>的失败，开着也<strong>不会重试</strong>。<br>
             🔴 判断标准是<strong>重复执行一次会不会有额外后果</strong>：查询类可以打开，
             写、提交、发消息、扣配额的一律别打开 —— 重放一次就是<strong>真的又做了一次</strong>。
           </div>

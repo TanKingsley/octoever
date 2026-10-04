@@ -19,7 +19,14 @@
  * ⚠️ 本模块 **不引用 `import.meta`**（也不 `import` 任何东西）：检查脚本用
  * `new Function(源码)` 求值它，`import.meta` 在那里是不存在的语法上下文。
  */
-export const CONTRACT_VERSION = 1
+/* ⚠️ **版本史**：1 = 批 4 定稿；2 = 批 10（`tool_result` 多了 `attempts`）。
+   🔴 加键也算改形状（后端 `events.py` 那条不变式 2 逐字写着）—— 因为前端要能**按版本**
+   决定怎么解，而不是靠"能不能读到某个键"去猜。
+   ⚠️ 本屏目前**还没消费** `attempts`（= 这次调用实际尝试了几次）；
+   `attempts > 1` 才是"重试过"，而**老帧里没有这个键 ⇒ 那是"未知"，不是"没重试"**。
+   接它的时候（`ChatView.tool_result`）⛔ 别用 `evt.attempts || 1` 兜底：
+   那会把"未知"画成"确实只试了一次"（与 trace 里"缺键 = 未知"同一条纪律）。 */
+export const CONTRACT_VERSION = 2
 
 /* ⚠️ 顺序与后端 `events.py::STAGES` 保持一致（内容相等才是判据，顺序只是让人眼好对）。 */
 export const STAGES = [

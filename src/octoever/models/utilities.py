@@ -937,3 +937,45 @@ def ensure_cost_record_cache_columns(engine) -> list[str]:
     if "cost_records" not in sa_inspect(engine).get_table_names():
         return []
     return _ensure_columns(engine, "cost_records", [_COST_RECORD_CACHE_DDL])
+
+
+def ensure_agent_eval_tables(engine) -> list[str]:
+    """缺 `agent_eval_*` 四张表时按其模型建表（幂等，跨 SQLite/MySQL）。批 12。
+
+    防的是「重启新代码但迁移没 upgrade」。🔴 **失败形态是静默的**，与
+    `ensure_agent_prompt_history_table` 同一处境：评估集的**读**面（列表、详情）在表缺失时
+    只是**列不出东西**，界面看着像"还没有评估集"；真正会炸的是**写**面 —— 而那时用户
+    已经录完 20 条用例、点了保存才看到 500。更坏的一种：留档那步被上层 `try/except`
+    吞掉（本仓 SSE/落库的既有姿势）⇒ **保存"成功"了，回放时却读不到**。
+
+    🔴 **顺序**：四张表之间**没有外键**，所以顺序不影响成败（逐表 `__table__.create`
+    不拓扑排序，见本文件既有的那段说明）；仍按 sets → cases → runs → items 建，
+    只为日志好读。
+
+    🔴 **四张表都不入 TTL**（`agent/retention.py`）—— 评估集是长期资产，
+    被现有 30 天口径清理掉等于评估体系归零。若日后要清理，必须**单独定口径**。
+    这里不做任何保证，只在此记一笔，⛔ 免得下一个人以为"忘了加进 TTL"。
+
+    live DB 已 `alembic upgrade` 时是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .agent_eval import AgentEvalCase, AgentEvalItem, AgentEvalRun, AgentEvalSet
+
+    created: list[str] = []
+    inspector = sa_inspect(engine)
+    existing = set(inspector.get_table_names())
+    # 🔴 索引（含两个复合索引）全部写在**模型**的列定义 / `__table_args__` 里
+    # ⇒ `__table__.create` 自动带上，与迁移 `e7f8a9b0c1d2` 那条腿产出**同构** schema
+    # （`tests/test_alembic_agent_eval_migration.py` 用集合比较钉这条）。
+    # ⛔ 别把索引挪到只写在迁移里：走兜底的库会缺索引。
+    # ⚠️ `type: ignore[attr-defined]`：mypy 把 `__table__` 解析成 `FromClause`
+    # （没有 `.create`）—— 与本文件既有那几处同一形状。
+    for model in (AgentEvalSet, AgentEvalCase, AgentEvalRun, AgentEvalItem):
+        if model.__tablename__ in existing:
+            continue
+        model.__table__.create(engine)  # type: ignore[attr-defined]
+        created.append(model.__tablename__)
+    if created:
+        logger.info(f"📊 agent 评估表已创建（幂等兜底，批 12）：{', '.join(created)}")
+    return created
