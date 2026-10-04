@@ -872,8 +872,20 @@ function walkJs(n, fn) {
      *  ⚠️ **本条不给变异**（沿 `pendingNewSkill` 那条的先例）：它要红的条件恰恰是
      *  "源码与产物不一致"，而变异装置**只改源文件、从不重跑 build** ⇒ 源侧怎么变异它都绿。
      *  ⛔ 别为了凑一条变异把它改写成别的形状（那会变成一条测不到真东西的假断言）。 */
-    assert(!js.includes('skills/export') && !js.includes('skills/import'),
-      '④ 🔴 产物里**没有** `skills/export` · `skills/import` ⇒ 那节导出 / 导入真的重建掉了')
+    /* 🔄 2026-10-04（批 13 · V3 同批）：判据从 **`skills/export`** 收紧成
+     *  **`mcp-ext/skills/export`**。
+     *  ⚠️ 原来那个子串**太宽**：它把 `mcp-ext/skills/export`（撤下的那条）与
+     *  任何别的 `…/skills/export` 一网打尽 —— 而批 13 刚好新加了
+     *  `agent/skills/{id}/export`（**上线中**的那条）。子串留着，下一个人加导出
+     *  端点时会撞上一条**与他无关的红**，而他的第一反应是把断言删掉。
+     *  🔴 **收紧 ≠ 放宽**：撤下的那条路径**逐字包含**新子串 ⇒ M118 照旧打红它；
+     *  ⛔ 别顺手把它删了（删了 = 撤下的那节没有任何凭据）。
+     *  ⚠️ `import` 那一半**不动**：批 13 刻意**没有**导入端点
+     *  （`POST /upload` 就是导入，见 `admin/agent_skill_routes.py::export_skill`）
+     *  ⇒ 它今天仍然是一条**正确**的负指纹。 */
+    assert(!js.includes('mcp-ext/skills/export') && !js.includes('mcp-ext/skills/import'),
+      '④ 🔴 产物里**没有** `mcp-ext/skills/export` · `mcp-ext/skills/import` ⇒ '
+      + '那节导出 / 导入真的重建掉了')
     /* 🔄 🆕 2026-10-01（第四十批）：同款"撤下"闸 —— 屏底那一节 `.srv-sec` 的类名也不许
      *  再出现在产物里。
      *  ⚠️ **本条不给变异**（沿 `pendingNewSkill` 那条的先例）：它要红的条件恰恰是

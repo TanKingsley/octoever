@@ -67,6 +67,34 @@ const MUTATIONS = [
     [['<div v-if="problems.length" class="skv-card skv-card-bad">',
       '<div v-if="false" class="skv-card skv-card-bad">']],
     '读不出来'],
+
+  /* ══ 🆕 V3 导出（2026-10-04 批 13）══
+     ⚠️ 红串写**第一条**被它打红的判据里的字，⛔ 别写第二条（写错位装置会判
+     「红了，但红的不是这条」，那条变异等于白做）。 */
+  ['N8 文件名在界面里自己拼（`${id}-${version}.zip`）⇒ 服务端改了命名规则这里照样绿',
+   'src/stores/app.js',
+    [["    const m = /filename=\"([^\"]+)\"/.exec(cd)\n"
+      + "    return { blob: await r.blob(), filename: m ? m[1] : (id + '.zip') }",
+      "    return { blob: await r.blob(), filename: id + '.zip' }"]],
+   '以服务端为准'],
+  ['N9 多选导出只导第一条（"选中 5 条只下来 1 个"，而界面上没有任何提示）',
+   'src/views/SkillUploadView.vue',
+    [['  for (const id of [...picked.value]) {',
+      '  for (const id of [...picked.value].slice(0, 1)) {']],
+   '逐条发请求'],
+  ['N10 刷新后不剪选中集（卸载过的 id 还留着 ⇒「导出选中（N）」那个 N 说谎）',
+   'src/views/SkillUploadView.vue',
+    [['    picked.value = picked.value.filter(id => alive.has(id))\n', '']],
+   '剪掉'],
+  ['N11 全选勾选框改挂 `@click`（与浏览器自己的 toggle 抢同一个动作 ⇒ 永远勾不上）',
+   'src/views/SkillUploadView.vue',
+    [['@change="toggleAll($event)"', '@click="toggleAll($event)"']],
+   '不是 `@click`'],
+  ['N12 同版本换内容那条提示不写了（管理员被拒后只会以为平台抽风、然后重传一次）',
+   'src/views/SkillUploadView.vue',
+    [['        <strong>同一个版本号的内容必须一字不变</strong>：装过的 id + version 再传一次、',
+      '        <strong>技能包格式</strong>：装过的 id + version 再传一次、']],
+   '写在按钮之前'],
 ]
 
 /* ⚠️ 解析/编译失败**不 `process.exit`**（那是 `agentstats` 那条 `compile()` 的写法）：
@@ -135,8 +163,32 @@ const delFn = fnBody('uninstallSkill')
 assert(!!delFn, '`stores/app.js` 里有 `uninstallSkill()`')
 assert(/method: 'DELETE'/.test(delFn) && /encodeURIComponent\(id\)/.test(delFn),
   '卸载是 `DELETE` + `encodeURIComponent`（技能 id 里可能出现 URL 保留字符）')
-assert(/listUploadedSkills, uploadSkillZip, uninstallSkill,/.test(store),
-  '三个都出现在 store 的 return 导出里（漏一个 ⇒ 视图里 `app.xxx is not a function`，整屏白）')
+
+/* ── ③b 🆕 V3 导出（2026-10-04 批 13）────────────────────────────────
+   🔴 守的是**换机器**那条路：没有它，一条技能装上来就出不去（改一个字也只能
+   翻出当初那个原始 zip，而它多半已经烂在某个人的下载目录里）。 */
+const exFn = fnBody('exportSkillZip')
+assert(!!exFn, '`stores/app.js` 里有 `exportSkillZip()`')
+assert(/'\/api\/v1\/admin\/agent\/skills\/' \+ encodeURIComponent\(id\) \+ '\/export'/.test(exFn),
+  '导出打的是 `.../skills/{id}/export`（**一条技能一个 zip**：包根有且只有一个 `SKILL.md`，'
+  + '`zipguard.read_pack` 卡死了这个形状 ⇒ ⛔ 别改成一次导出多条、也别加 `/skills/export` 那种批量路径）')
+assert(/_silent/.test(exFn),
+  '导出的读挂 `_silent`：它在服务端只是把本地目录打个包（毫秒级），行内那颗按钮自己就是反馈 —— '
+  + '再顶一条全局进度条是在为同一件事亮两次灯')
+/* 🔴 判据必须落在**返回值那一行**上（`filename: m ? m[1]`），⛔ 不能落在
+ *  `Content-Disposition` 这个**串**上。本批第一版写的是
+ *  `assert(/content-disposition/.test(exFn) && ...)`，跑变异时 N8 报「没红」：
+ *  那只变异删掉的是**下一行**（`const m = /filename=.../.exec(cd)`），而
+ *  `const cd = r.headers.get('content-disposition')` 还在 —— 于是"有没有这个词"
+ *  照样成立。**断言匹配到了同一切片的邻居**（假绿陷阱第 25 条）。
+ *  ⇒ 判据要问的是"最终那个文件名**是从哪来的**"，那就得看 `filename:` 后面跟的是谁。 */
+assert(/filename: m \? m\[1\]/.test(exFn) && !/filename: id/.test(exFn),
+  '🔴 **文件名以服务端为准**（`filename:` 后面跟的是从 `Content-Disposition` 里解析出来的 '
+  + '`m[1]`），⛔ 不在界面里再按 `${id}-${version}.zip` 拼一份 —— 那是第二个事实源：'
+  + '服务端改了命名规则，界面照样绿')
+
+assert(/listUploadedSkills, uploadSkillZip, uninstallSkill, exportSkillZip,/.test(store),
+  '四个都出现在 store 的 return 导出里（漏一个 ⇒ 视图里 `app.xxx is not a function`，整屏白）')
 
 // ── ④ 屏本体的四条语义 ─────────────────────────────────────────────
 assert(/rows\.value = \[\]; problems\.value = \[\]/.test(viewSrc),
@@ -153,6 +205,24 @@ assert(/不检查谁在用/.test(viewSrc),
   '卸载那段交代必须在：**真删目录、且不检查引用面** —— 少了它，"删完那个空间悄悄少了一段指令"没有任何地方交代')
 assert(/state === 'loading'/.test(viewSrc) && /state === 'error'/.test(viewSrc),
   '三态齐全（loading / error / 空）—— 本仓反复吃过的形状：一条**假的空态**会让人以为"上传失败了"，然后重传一次')
+
+// ── ④b 🆕 V3 导出面（视图侧）─────────────────────────────────────
+assert(/@click="exportOne\(s\)"/.test(viewSrc),
+  '每一行有一颗「导出」（按行对象整个传进去 —— 文件名要问服务端，而 id 只是它的入参）')
+assert(/@click="exportPicked"/.test(viewSrc) && /导出选中（\{\{ picked\.length \}\}）/.test(viewSrc),
+  '卡头那颗「导出选中（N）」在，且 N **直接读选中集**（⛔ 不另存一个数：那个数会与勾选态漂开）')
+assert(/for \(const id of \[\.\.\.picked\.value\]\)/.test(viewSrc),
+  '🔴 多选导出**逐条发请求**（"选中 3 条" = 3 次下载）—— 一条技能一个 zip，'
+  + '⛔ 别"优化"成打一次拿回一个合并包：那个包 `read_pack` 读不回来（现场是"导出成功、导入失败"）')
+assert(/picked\.value = picked\.value\.filter\(id => alive\.has\(id\)\)/.test(viewSrc),
+  '🔴 刷新后把已经不存在的 id 从选中集里剪掉 —— 卸载过的 id 留在里面会让「导出选中（N）」那个 N 说谎：'
+  + '点下去静默少导一个，而界面上数得对')
+assert(/@change="toggleAll\(\$event\)"/.test(viewSrc) && !/@click="toggleAll/.test(viewSrc),
+  '🔴 全选勾选框挂 **`@change`**，⛔ **不是 `@click`**（本仓在服务级导出那批踩过：`@click` 与浏览器自己的 '
+  + 'toggle 抢同一个动作，现场是**永远勾不上**，而旧断言反着写就成了焊死的绿）')
+assert(/同一个版本号的内容必须一字不变/.test(viewSrc),
+  '🔴 V2 那条拒绝理由**写在按钮之前**（"改回原来的内容 / 把 version 升上去"两条出路）—— '
+  + '只在失败之后才说，管理员的第一反应是"平台抽风了"、然后重传同一个包（再被拒一次）')
 
 // ── ⑤ 门户那边**真的搬走了**（而不是抄了一份）──────────────────────
 assert(!/agent-skills/.test(portal),
@@ -173,6 +243,16 @@ const js = bundles.length ? fs.readFileSync(distJs + '/' + bundles[0], 'utf8') :
 assert(js.indexOf('/api/v1/admin/agent/skills') >= 0,
   '产物里有那个端点（改了源码忘了重建 ⇒ 线上仍是旧那份）')
 assert(js.indexOf('skv-view') >= 0, '产物里有 `.skv-view`（这一屏真的进了构建）')
+assert(js.indexOf('skv-h-act') >= 0,
+  '产物里有 `.skv-h-act`（卡头那颗「导出选中」的定位类）⇒ 导出那颗按钮真的进了构建'
+  + '（源码加了、忘了 `npm run build` 的话线上那份还没有它）')
+/* 🔴 **指纹挑静态 class 名，⛔ 别挑中文按钮文案**：本批第一版这里写的是
+ *  `js.indexOf('导出选中')`，而**它当时就已经是绿的** —— 产物里那个串来自
+ *  `ExtView.vue` 里另一颗**同名按钮**（`导出选中（N）`）。也就是说那条断言
+ *  在源码改动之前就成立，**它测的从来不是这一屏**（假绿陷阱：断言匹配到了邻居）。
+ *  `.skv-h-act` 是本批新加的类名，今天产物里 0 次 —— 它只会因为我改了源码并重建才变绿。
+ *  ⚠️ 同文件上面那条注释写的正是这条纪律（"判据是**子串**匹配 ⇒ 挑静态 class 名"），
+ *  我在同一处又犯了一次。 */
 
 console.log(bad ? '\n🔴 ' + bad + ' 条不符' : '\n✅ 结构核对全部通过')
 /* 收尾用 `process.exitCode` 而**不是** `process.exit()`：stdout 是管道时（`mutate.js`

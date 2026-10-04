@@ -2130,3 +2130,10 @@ body.col-resizing iframe{pointer-events:none}
 /* 行内那几颗小按钮（卸载 / 确认 / 取消）：**就地缩**，⛔ 不给 `.tk-btn` 加一个全局的
    `.sm` 变体 —— 那会让别的屏也能用上它，而这一屏的"小"是**为表格行**定的。 */
 .skv-confirm .tk-btn,.skv-table td>.tk-btn{padding:3px 8px;font-size:11px}
+/* 「导出选中」靠右（卡头那行是 flex ⇒ `margin-left:auto` 把它顶到最右）。
+   ⚠️ 判据是**子元素位置**，⛔ 不是"看起来在右边" —— 观感量尺不进本批判据。 */
+.skv-h-act{margin-left:auto}
+/* 🔴 首列那两颗勾选框（全选 / 逐行）：`vertical-align:middle` 是**承重**的 ——
+   表格行是 `vertical-align:top`，不校正的话勾选框会贴到行顶，与那一行的文字错开。 */
+.skv-table th>input[type=checkbox],.skv-table td>input[type=checkbox]{
+  cursor:pointer;vertical-align:middle;margin:0}

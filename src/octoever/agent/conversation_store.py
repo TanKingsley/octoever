@@ -112,6 +112,7 @@ class AgentConversationStore:
         total_timeout_ms: int = 0,
         rounds: list | None = None,
         scenario_ids: list | None = None,
+        skill_versions: dict | None = None,
     ) -> bool:
         """落一轮问答，并推进线程的 `title`（首轮）与 `updated_at`。
 
@@ -191,6 +192,10 @@ class AgentConversationStore:
                 rounds=None if rounds is None else list(rounds),
                 # 🆕 `None` 保持 `None`（= 未知，见形参说明）。⛔ 别写成 `list(... or [])`。
                 scenario_ids=None if scenario_ids is None else list(scenario_ids),
+                # 🆕 版本 map（`{技能 id: "1.0.0"}`）。**与上一列逐字同款**：
+                # `None` 保持 `None`（= 版本未知），⛔ 别写成 `dict(... or {})` ——
+                # `{}` 是"知道、且一条都没挂"，两者在读侧进**不同**的分组。
+                skill_versions=None if skill_versions is None else dict(skill_versions),
                 created_at=now,
             ))
             # 首轮问句当前 40 字当标题（口径同 `ConversationStore.create` 的「新对话」）

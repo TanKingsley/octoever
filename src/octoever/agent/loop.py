@@ -82,7 +82,7 @@ from .skills.staged import step_block as _flow_step_block
 # 在 `run_agent` 里出现一次就会被误读成某个局部变量。
 from . import task_store
 from .registry import ToolCtx, ToolSpec
-from .skills.prompt import mounted_ids, mount_block
+from .skills.prompt import mount_block, mounted_marks
 from .task_store import DECISION_APPROVED, DECISION_REJECTED
 from .tools import (TOOL_REGISTRY, TOOL_TIMEOUT_SETTING, WRITE_OPS, build_tools,
                     empty_toolset_reason)
@@ -525,12 +525,16 @@ def _tool_catalog(specs: list[ToolSpec]) -> str:
     return "\n".join(lines)
 
 
-def _scenario_mount(tenant_id: str, tool_names: list[str]) -> tuple[str, list[str] | None]:
-    """拼「本空间启用的方案」那一段 + 交出**本次真正挂上了哪几条**。
+def _scenario_mount(tenant_id: str, tool_names: list[str]) -> tuple[str, list[str] | None, dict[str, str] | None]:
+    """拼「本空间启用的方案」那一段 + 交出**本次真正挂上了哪几条**及其版本。
 
-    返回值是 `(要追加进 system 的文本, 挂上的 id 列表 | None)`。两件事**必须同源**：
-    文本由 `mount_block` 生成、id 由 `mounted_ids` 取出，而它们**共用同一个
-    `scenarios._resolve`** ⇒ "段落里写了 A 却没记 A" 这种分歧在结构上不可能发生。
+    返回值是 `(要追加进 system 的文本, 挂上的 id 列表 | None, {id: 版本} | None)`。
+    三件事**必须同源**：文本由 `mount_block` 生成、id 与版本由 `mounted_marks` 取出，
+    而它们**共用同一个 `_resolve`** ⇒ "段落里写了 A 却没记 A"、
+    "段落里写了 A 的 v2 却记成 v3" 这类分歧在结构上不可能发生。
+
+    🔴 **版本与 id 同一次取出**（`mounted_marks` 一个函数给两样），⛔ 不是在这里
+    另查一次"当前生效版本" —— 两次读之间配置被改掉，版本就会与刚写下的文本对不上。
 
     🔴 第二个返回值是 `agent_turns.scenario_ids`（归因列）的来源，三态：
     - `["a"]` = 挂上了这几条（模型确实看见了它们的指令）；
@@ -538,6 +542,12 @@ def _scenario_mount(tenant_id: str, tool_names: list[str]) -> tuple[str, list[st
     - `None` = **未知**（本函数 try 里炸了）。⛔ 别把这一档退化成 `[]` ——
       「不知道」与「知道、且一条都没挂」在归因上是两件事：前者必须**退出**分组，
       混进去就等于把一次读配置失败**记成**"这一轮没装方案"（同 `max_iters = 0` 那条纪律）。
+
+    🔴 **第三个返回值（版本 map）走同一套三态、同一次判断**：
+    `{"a": "1.0.0"}` / `{}`（知道、一条都没挂）/ `None`（未知）。
+    ⛔ **别让它单独判一次** —— 两条线的三态一旦各判各的，"id 是未知、版本是空表"
+    这种**自相矛盾**的组合就会出现，而读侧只能二选一去信一个。
+    落库时它俩是**同一行**的两列，语义必须一起成立。
 
     ⚠️ 已知的一处粗粒度（**既有行为，本批不动**）：store 的读面自己 fail-open
     （`agent_config_store.scenarios_block` 任何异常都回 `{}`，见它的 docstring）
@@ -571,14 +581,18 @@ def _scenario_mount(tenant_id: str, tool_names: list[str]) -> tuple[str, list[st
         # 🔴 下面两句读的是**同一份** `block` / `mods`：分两次调用、各自去取的话，
         # 两次之间配置被改掉（或两次的异常点不同）就会让"段落里写的那几条"与
         # "记下来的那几条"**对不上**，而那是归因列最不能有的错。
+        # 🆕 `mounted_marks` 一次给出 id 与版本两样（同一次 `_resolve`）⇒ 两列不可能错位。
+        marks = mounted_marks(block, tool_names, mods)
         return (mount_block(block, tool_names, mods),
-                mounted_ids(block, tool_names, mods))
+                [i for i, _v in marks],
+                {i: v for i, v in marks})
     except Exception:
         # 🔴 这一档回 `None` 而**不是** `[]`（第一个返回值照旧是空串，
         # 「读不到 ⇒ 不注入」这条 fail-open 方向没变）：注入的结果是空的，
         # 但我们**并不知道**这个空间配没配方案 —— 那正是"未知"。
+        # 🆕 第三个返回值同一次回 `None`（两个列的三态**一起**成立，⛔ 不各判各的）。
         logger.warning("拼「方案」段落失败，按一条都没启用处理", exc_info=True)
-        return "", None
+        return "", None, None
 
 
 def _flow_mount(tenant_id: str, tool_names: list[str], max_iters: int | None):
@@ -618,11 +632,11 @@ def _flow_mount(tenant_id: str, tool_names: list[str], max_iters: int | None):
         return "", None
 
 
-def _skill_card_mount(tenant_id: str) -> tuple[str, list[str] | None]:
-    """拼「本空间启用的技能」**名片**那一段 + 交出**本次真正挂上了哪几条**（S5′b）。
+def _skill_card_mount(tenant_id: str) -> tuple[str, list[str] | None, dict[str, str] | None]:
+    """拼「本空间启用的技能」**名片**那一段 + 交出**本次真正挂上了哪几条**及其版本（S5′b）。
 
-    返回值 `(要追加进 system 的文本, 挂上的 id 列表 | None)`，**与 `_scenario_mount`
-    逐字同款**（含三态、含 fail-open 方向、含"同源"那一条）：
+    返回值 `(要追加进 system 的文本, 挂上的 id 列表 | None, {id: 版本} | None)`，
+    **与 `_scenario_mount` 逐字同款**（含三态、含 fail-open 方向、含"同源"那一条）：
     文本由 `card.mount_block` 生成、id 由 `card.mounted_ids` 取出，两者**共用同一个
     `card._resolve`** ⇒ "名片里写了 A 却没记 A"在结构上不可能发生。
 
@@ -649,13 +663,18 @@ def _skill_card_mount(tenant_id: str) -> tuple[str, list[str] | None]:
         skills = scan().skills
         mods = [k for k, on in get_features(tenant_id).items() if on]
         # 🔴 下面两句读的是**同一份** `block` / `skills` / `mods`（理由同 `_scenario_mount`）
+        # 🆕 `card.mounted_marks` 一次给出 id 与版本两样（同一次 `_resolve`）。
+        # ⚠️ 上传技能的版本来自 `SKILL.md` frontmatter（**上传者手写**）——
+        # 这一条路是"改了正文忘了升版本"唯一的滋生地，挡它的闸门在装卸侧，⛔ 不在这里。
+        marks = card.mounted_marks(block, skills, mods)
         return (card.mount_block(block, skills, mods),
-                card.mounted_ids(block, skills, mods))
+                [i for i, _v in marks],
+                {i: v for i, v in marks})
     except Exception:
         # ⚠️ 与 `_scenario_mount` 逐字同一条 fail-open：读不到 ⇒ **不注入**，
-        # 但第二个返回值是 `None`（**未知**，⛔ 不是 `[]`）。
+        # 但第二个（与第三个）返回值是 `None`（**未知**，⛔ 不是 `[]` / `{}`）。
         logger.warning("拼「技能」名片段落失败，按一条都没启用处理", exc_info=True)
-        return "", None
+        return "", None, None
 
 
 def _flow_spec_on_resume(flow_id, tenant_id: str, tool_names: list[str],
@@ -1522,6 +1541,7 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
                       iters: int, question: str, ctx: ToolCtx,
                       rounds: list[dict] | None = None,
                       scenario_ids: list[str] | None = None,
+                      skill_versions: dict[str, str] | None = None,
                       flow: dict | None = None) -> dict:
     """攒断点快照的 payload。**这是快照格式的唯一定义处**（`models/agent.py` 里那份
     是给人读的副本，改这里要同步那边）。
@@ -1535,7 +1555,8 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
      "ctx":       {...},   # 🆕 当初那次提问的服务端口径（数据源 / 脱敏 / 行数上限 / as_of）
      "rounds":    [...],  # 🆕 每轮 `[{iter, text, ms, in, out, cached, cost, cur}]`
                            #    （暂停前那几轮：模型说的话 + 耗时 / 用量 / 金额）
-     "scenario_ids": [...]|null}  # 🆕 暂停那一刻**模型看见的方案**（`null` = 未知）
+     "scenario_ids": [...]|null,  # 🆕 暂停那一刻**模型看见的方案**（`null` = 未知）
+     "skill_versions": {...}|null}  # 🆕 同上的**版本**（`{id: "1.0.0"}`，`null` = 未知）
     ```
 
     🔴 **存的是「最终字节」**：`steps[].out_final` 里放的是**已经 `_truncate` 且
@@ -1586,6 +1607,12 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
         # ⚠️ `None` 原样存（= 未知），⛔ 别写成 `or []` —— 那会把"不知道"压成
         # "知道、且一条都没挂"，正是这一列的三态要分开的东西。
         "scenario_ids": None if scenario_ids is None else list(scenario_ids),
+        # 🆕 同一批的**版本**列。与 `scenario_ids` **同一条路、同一套三态**，
+        # 理由逐字相同（暂停期间改版/重传 ⇒ 重读会把"当时跑的是 v1"记成"现在生效的 v2"）。
+        # ⛔ 别写成 `or {}` —— 那会把"不知道"压成"知道、且没挂"，同 `scenario_ids`。
+        # ⚠️ 缺这个键的**老快照**读出来是 `None`（版本未知），**而 id 那列仍是有值的** ——
+        # 那是真实的部分未知，不是矛盾（见恢复分支那段注释）。
+        "skill_versions": None if skill_versions is None else dict(skill_versions),
         # 🆕 批 8：**流程走到哪一步了**。`None` = 未知（本键之前的旧快照 / 读配置炸了）；
         # 非 None 时形状 = `{"flow_id": str|None, "step": int, "injected": [int, ...]}`。
         # 🔴 为什么必须存：驱动点**每轮都跑**（不像 system 只拼一次），恢复后若不接回
@@ -1600,6 +1627,7 @@ def _save_checkpoint(store, task_id: str, messages: list, steps: list[dict],
                      tool_names: list[str], iters: int, question: str,
                      ctx: ToolCtx, rounds: list[dict] | None = None,
                      scenario_ids: list[str] | None = None,
+                     skill_versions: dict[str, str] | None = None,
                      flow: dict | None = None) -> None:
     """落快照。**存不下也要让暂停照常完成**（记 warning 就够）。
 
@@ -1608,7 +1636,8 @@ def _save_checkpoint(store, task_id: str, messages: list, steps: list[dict],
     """
     try:
         store.save_checkpoint(task_id, _snapshot_payload(
-            messages, steps, tool_names, iters, question, ctx, rounds, scenario_ids, flow))
+            messages, steps, tool_names, iters, question, ctx, rounds, scenario_ids,
+            skill_versions, flow))
     except Exception as e:  # noqa: BLE001 —— 见 docstring
         logger.warning(f"[agent] 断点快照落库失败（任务 {task_id}，将无法恢复）：{e}")
 
@@ -2004,6 +2033,22 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         raw_scen = resume_from.get("scenario_ids")
         scenario_ids = ([v for v in raw_scen if isinstance(v, str)]
                         if isinstance(raw_scen, list) else None)
+        # 🆕 版本 map：**逐字接过快照里那一份**（与 `scenario_ids` 同一条路、同一把尺子）。
+        # 🔴 它**不是**独立判一次 —— 上面那段"两列的三态必须一起成立"在**恢复路径**上
+        # 同样适用，而且这里多一种组合：**老快照有 id、没版本**（本键之前落的）。
+        # 那是**真实的部分未知**，如实记 `None`，⛔ 别拿 `{}` 顶 —— `{}` 是
+        # 「知道、且一条都没挂」，两者在读侧会进**不同**的分组。
+        # ⚠️ 只收 `str -> str`：快照是 JSON，手改过的负载可能塞进任何东西，
+        # 而下游是**按版本分组**的 ⇒ 非字符串版本会把分组键污染成不可比的东西。
+        raw_ver = resume_from.get("skill_versions")
+        if scenario_ids is None:
+            # id 列都未知了 ⇒ 版本列**不可能**是"知道且空"（自相矛盾），一起记未知。
+            skill_versions = None
+        elif isinstance(raw_ver, dict):
+            skill_versions = {k: v for k, v in raw_ver.items()
+                              if isinstance(k, str) and isinstance(v, str)}
+        else:
+            skill_versions = None
         # 🆕 批 8：流程进度**逐字接过快照里那一份，⛔ 不重算**。
         # 🔴 为什么不重算（⚠️ **不是**"恢复起点没有 `steps`" —— 那句是错的：
         # `_prepare_resume` 会把 `steps` 从快照读回来）：`advance` 是**增量**的 ——
@@ -2044,7 +2089,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 目录里那批工具，先给出"有什么"再给"这一类活儿怎么做"才读得通；
         # `_ROUND_NARRATION` 恒在最后（它是全篇的行为约束，压在最后最像"总则"）。
         # 🆕 段落与「挂上了哪几条」**一次取出**（同源，见 `_scenario_mount`）。
-        scenario_text, scenario_ids = _scenario_mount(ctx.tenant_id, tool_names)
+        scenario_text, scenario_ids, scenario_marks = _scenario_mount(ctx.tenant_id, tool_names)
         # 🆕 批 8：流程段落也拼在**同一条** system content 里，位置在方案**之后**、
         # 行为指示**之前**（`_ROUND_NARRATION` 是全篇总则，压在最后）。
         # 🔴 与「方案」不同：流程是**互斥单选**（`agent_config["flow_id"]` 是单个字符串），
@@ -2054,15 +2099,23 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 🔴 位置在流程**之后**、行为指示**之前**：它与「方案」是同一类东西
         # （"这个空间让我照着做点什么"），所以紧挨着方案那批读起来才顺；
         # 而它比方案**更弱**（正文要自己按需取）⇒ 排在方案之后。
-        skill_card_text, skill_card_ids = _skill_card_mount(ctx.tenant_id)
+        skill_card_text, skill_card_ids, skill_card_marks = _skill_card_mount(ctx.tenant_id)
         # 🔴 归因列**合并两段**（方案 + 上传名片），三态取"与"：
         # 任一边是 `None`（那次读配置炸了）⇒ 整列 `None`（未知）。
         # ⛔ 别把"不知道"与"知道、另一批是空的"压成一档 —— 那正是下面这段
         # 三态的**全部**意义（一次读配置失败会被记成"这一轮没装技能"）。
+        # 🆕 版本 map 与 id 列表走**同一次判断**（⛔ 不各判各的）：分开判会出现
+        # "id 列是未知、版本列却是空表"这种**自相矛盾**的组合，而两列是同一行的，
+        # 读侧只能二选一去信一个 —— 那等于把一个可以避免的分歧留给下游。
         if scenario_ids is None or skill_card_ids is None:
             scenario_ids = None
+            skill_versions = None
         else:
             scenario_ids = list(dict.fromkeys(scenario_ids + skill_card_ids))
+            # ⚠️ 两个 map 的键**按构造不相交**：上传技能撞内置 id 在装卸侧就被拒了
+            # （`uploaded.py` 那句「id … 与平台内置的技能重名」）。⇒ 合并顺序
+            # 不决定谁覆盖谁，这里保序只是为了结果稳定可复现。
+            skill_versions = {**scenario_marks, **skill_card_marks}
         messages = [SystemMessage(content=(_agent_sys_prompt(ctx.tenant_id)
                                            + _tool_catalog(specs)
                                            + scenario_text
@@ -2341,7 +2394,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         if state.get("cur") == iters - 1:
             _note_round(rounds, state["cur"], state["full"])
         _save_checkpoint(store, task_id, messages, steps, tool_names, iters, question, ctx,
-                         rounds, scenario_ids, flow)
+                         rounds, scenario_ids, skill_versions, flow)
         logger.info(f"[agent] 第 {iters} 轮被平台中断（{p.kind}），已落断点："
                     f"steps={len(steps)} done={sum(1 for s in steps if s['state'] == STEP_DONE)}")
         answer = state["full"]
@@ -2386,6 +2439,8 @@ async def run_agent(question: str, ctx: ToolCtx, *,
             # ⚠️ 暂停这条路上它就是最终值 —— 恢复时会从快照里接回同一份（见 `_snapshot_payload`）。
             # `None` = 未知，⛔ 不许在这里 `or []`。
             "scenario_ids": scenario_ids,
+            # 🆕 版本 map：与上一列**同一套三态、同一次判断**（`None` = 未知）。
+            "skill_versions": skill_versions,
             "paused": True,
             "pause_kind": paused_kind,
             # 🆕 站外提醒的两个新事实（见 `_tool_call_facts` 与上面的 `awaited`）。
@@ -2451,6 +2506,11 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 一条被模块开关或"工具一个都没装配"挡掉的方案**一个字都没进提示词**，
         # 拿它去归因会把"根本没生效"记成"生效了但没用"—— 两者的处置方向**相反**。
         "scenario_ids": scenario_ids,
+        # 🆕 版本 map：与上一列**同一套三态、同一次判断**（`None` = 未知，⛔ 不许 `or {}`）。
+        # 🔴 它存在的**唯一**理由在批 13 的设计稿里：没有它，改了技能的正文之后
+        # 历史样本与新样本**混在同一个 id 下**，而「这次改动让 Agent 变好了还是变坏了」
+        # 永远答不出来（批 12 效果评估的硬前置，见 `docs/agent-version-distribution-design.md` §1）。
+        "skill_versions": skill_versions,
         # 🆕 站外提醒的两个新事实（2026-09-28 用户报障批）：
         # `awaited` = 这一轮是不是被一个等待的终局唤醒的（站外「完成提醒」的闸门），
         # `tool_calls` = 本次任务调用过哪些工具、成没成、是不是写操作（唯一能揭穿

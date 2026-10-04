@@ -49,6 +49,17 @@
           说明 ≤ <strong>{{ limits.maxDescriptionChars || '—' }}</strong> 字 ·
           正文 ≤ <strong>{{ limits.maxBodyChars || '—' }}</strong> 字。</template>
       </div>
+
+      <!-- 🔴 这条**必须写在按下按钮之前**：同 id 同 version 换内容会被服务端拒，
+           而拒绝理由（"改回原来的内容，或把 version 升上去"）如果只在失败之后才
+           出现，管理员的第一反应是"平台抽风了"，然后重传同一个包（再被拒一次）。
+           与服务端那句 `SkillInstallError` **说的是同一件事**，⛔ 别只留一边。 -->
+      <div class="skv-help">
+        <strong>同一个版本号的内容必须一字不变</strong>：装过的 id + version 再传一次、
+        而正文或附件改了，会被<b>拒收</b>（不然按版本号归类的历史记录会混进两套正文，
+        事后看不出来）。改过内容就把 <code>SKILL.md</code> 里的 <code>version</code>
+        升上去再传，并在上面勾「覆盖同 id 的已装技能」。
+      </div>
     </div>
 
     <!-- 🔴 「盘上有目录、却读不出来」必须有一处看得见（同 `catalog.unknown_ids` 的理由）：
@@ -68,6 +79,13 @@
       <div class="skv-card-h">
         <span v-html="Icons.upload" class="skv-h-ico"></span>
         <span>已装技能 ({{ rows.length }})</span>
+        <!-- 🔴 与「外部工具」屏那两颗**同形**（`Icons.doc` + 选中数）：同一个动作
+             在两个屏上长得不一样，会被读成两件不同的事。
+             ⚠️ 选中 N 条 = **N 次下载**（一条技能一个 zip，见下面 `exportPicked`）。 -->
+        <button v-if="rows.length" class="tk-btn sm skv-h-act"
+                :disabled="!picked.length || exporting" @click="exportPicked">
+          <span v-html="Icons.doc"></span> 导出选中（{{ picked.length }}）
+        </button>
       </div>
 
       <!-- 🔴 三态：**别让「还没读到」渲染成「一条都没有」** —— 本仓反复吃过的形状。
@@ -89,16 +107,24 @@
 
       <table v-else class="skv-table">
         <thead><tr>
+          <th style="width:34px">
+            <!-- ⚠️ 全选走 `@change`，⛔ 不是 `@click`：`@click` 在"勾上"这件事上
+                 与浏览器自己的 toggle 抢同一个动作（本仓在服务级导出那批踩过，
+                 现场是**永远勾不上**）。`@change` 才是状态落定之后那一次。 -->
+            <input type="checkbox" :checked="allPicked" @change="toggleAll($event)"
+                   title="全选 / 全不选">
+          </th>
           <th style="width:150px">名称</th>
           <th style="width:150px">id</th>
           <th style="width:70px">版本</th>
           <th>说明</th>
           <th style="width:130px">包内文件</th>
           <th style="width:80px">正文字数</th>
-          <th style="width:100px">操作</th>
+          <th style="width:170px">操作</th>
         </tr></thead>
         <tbody>
           <tr v-for="s in rows" :key="s.id">
+            <td><input type="checkbox" :value="s.id" v-model="picked"></td>
             <td><span class="skv-nm">{{ s.name || s.id }}</span></td>
             <td><code class="skv-id">{{ s.id }}</code></td>
             <td class="skv-c">{{ s.version || '—' }}</td>
@@ -106,6 +132,12 @@
             <td class="skv-c">{{ (s.files || []).join('、') || '—' }}</td>
             <td class="skv-c">{{ s.body_chars }}</td>
             <td style="white-space:nowrap">
+              <!-- 🔴 导出**没有二次确认**（卸载才有）：它只读、盘上一个字节都不动，
+                   而且浏览器自己还有"另存为"那一步。给它加确认 = 让安全的动作
+                   比危险的动作更贵，用户会学会闭着眼点"确定"。 -->
+              <button class="tk-btn sm" :disabled="exporting" @click="exportOne(s)">
+                <span v-html="Icons.doc"></span> 导出
+              </button>
               <!-- 🔴 卸载要**二次确认**：它是真删盘上的目录、且不可撤销。 -->
               <template v-if="deletingId === s.id">
                 <span class="skv-confirm">确定卸载？
@@ -133,7 +165,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 
@@ -156,6 +188,54 @@ const uploading = ref(false)
 const overwrite = ref(false)
 const deletingId = ref(null)
 
+/* 多选导出的选中集（存 **id**，⛔ 不存行对象：`load()` 之后行对象会整批换新的，
+   存对象会让"选中态"在刷新后静默失效 —— 界面上看着还勾着、导出的却是空集）。 */
+const picked = ref([])
+const exporting = ref(false)
+const allPicked = computed(() =>
+  rows.value.length > 0 && picked.value.length === rows.value.length)
+
+function toggleAll(e) {
+  picked.value = e.target.checked ? rows.value.map(s => s.id) : []
+}
+
+/* 🔴 **逐条发请求**：后端 `GET .../skills/{id}/export` 一次只导**一条**
+   （包根有且只有一个 `SKILL.md`，`zipguard.read_pack:220` 卡死了这个形状）
+   ⇒ "选中 3 条"就是 3 次下载。⛔ 别"优化"成打一次拿回一个合并包：
+   那个包 `read_pack` 根本读不回来，而现场是"导出成功、导入失败"。
+   ⚠️ **串行**，⛔ 不 `Promise.all`：同源并发下载会互相打断（后一个把前一个顶掉），
+   "选了 5 条只下来 1 个"不会有任何提示。 */
+async function exportPicked() {
+  for (const id of [...picked.value]) {
+    const s = rows.value.find(x => x.id === id)
+    if (s) await exportOne(s)
+  }
+}
+
+function saveBlob(blob, filename) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url; a.download = filename
+  document.body.appendChild(a); a.click(); a.remove()
+  /* ⚠️ `revokeObjectURL` **不能同步调**：那样 URL 在浏览器真正开始下载之前就
+     失效了，部分浏览器会直接**取消**这次下载（而界面上什么都不会说）。 */
+  setTimeout(() => URL.revokeObjectURL(url), 60000)
+}
+
+async function exportOne(s) {
+  exporting.value = true
+  try {
+    const d = await app.exportSkillZip(s.id)
+    saveBlob(d.blob, d.filename)
+  } catch (e) {
+    /* ⚠️ 提示归**调用点**（`api()` 自己一字不弹）—— 本文件既有纪律，⛔ 别搬进 store。
+       失败走 `app.t`（顶栏），因为下载**没有自己的行内提示位**：不报的话
+       用户看到的就是"点了没反应"。 */
+    app.t(((e && e.message) || ('导出失败：' + s.id)), 'error')
+  }
+  exporting.value = false
+}
+
 async function load() {
   state.value = 'loading'
   msg.value = ''
@@ -169,6 +249,10 @@ async function load() {
       maxDescriptionChars: d.max_description_chars,
       maxBodyChars: d.max_body_chars,
     }
+    /* 🔴 刷新后**把已经不存在的 id 从选中集里剪掉**：卸载过的 id 留在里面会让
+       「导出选中（N）」那个 N 说谎 —— 点下去只会静默少导一个，而界面上数得对。 */
+    const alive = new Set(rows.value.map(s => s.id))
+    picked.value = picked.value.filter(id => alive.has(id))
     state.value = 'ok'
   } catch (e) {
     /* 🔴 失败时**必须把旧清单清掉**，⛔ 不能留着上一次的：403 之后留在屏幕上的那份

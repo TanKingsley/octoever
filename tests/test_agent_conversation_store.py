@@ -212,6 +212,69 @@ def test_a_legacy_row_without_rounds_reads_back_as_an_empty_list():
         session.close()
 
 
+def test_append_turn_persists_the_skill_versions_map_and_keeps_null_distinct():
+    """🆕 批 13：这一轮用的是**哪一版** —— 逐字落库，且 `NULL` / `{}` 分得开。
+
+    判据是**库里那一行**，不是函数返回值：V1 的全部承诺是"同一条历史任务答得出
+    它当时跑的是哪一版"，而这个承诺唯一的兑现处就是这一列。⚠️ 只在 `run_agent`
+    的返回值上断言是**不够**的 —— 值算出来了、一路传到了 `append_turn`，
+    却在 INSERT 那句话里被丢掉，任何只看返回值的用例都照样绿
+    （"值接上了 ≠ 这一行会去写它"）。所以这里直查 ORM 行，绕过载荷组装层。
+
+    ⚠️ 与 `rounds` 那条**不重复**：那条钉的是"不传 ⇒ `NULL`"，这条钉的是
+    "传了 ⇒ 逐字进去"，并且**同一列上**三态里的两态都能分得开。
+
+    变异：INSERT 写成 `skill_versions=None`（不落值）⇒ 第 1 段红；
+    写成 `dict(skill_versions or {})`（兜空表）⇒ 第 2 段红。
+    """
+    from octoever.models.agent import AgentTurn as TurnModel
+    from octoever.models.base import get_meta_session
+
+    s = _store("alice")
+    cid = s.create()
+
+    # 1. 传了 ⇒ 逐字（**不是**只留键、也不是重新算一遍）
+    s.append_turn(cid, question="问", answer="答",
+                  scenario_ids=["data_qa", "report"],
+                  skill_versions={"data_qa": "1.2.0", "report": "0.0.9"})
+    # 2. 没传 ⇒ `NULL`（= 不知道），⛔ 不是 `{}`（= 知道、且一条都没挂上）
+    s.append_turn(cid, question="问2", answer="答2", scenario_ids=[])
+
+    session = get_meta_session()
+    try:
+        rows = (session.query(TurnModel)
+                .filter(TurnModel.conversation_id == cid)
+                .order_by(TurnModel.seq).all())
+        assert rows[0].skill_versions == {"data_qa": "1.2.0", "report": "0.0.9"}, (
+            "版本 map 没有逐字落库 —— 「这条历史任务跑的是哪一版」就答不出来了")
+        assert rows[1].skill_versions is None, (
+            "不传版本时列上被写了空表 —— 「不知道」与「知道、没有」在库里必须是两件事")
+        # 两列同源：id 列与版本列的键**必须对得上**（一行里不许出现没有版本的 id）
+        assert sorted(rows[0].skill_versions) == sorted(rows[0].scenario_ids)
+    finally:
+        session.close()
+
+
+# ═══════════════════════════════════════════════════════════
+# 变异清单（本仓铁律：**没红的用例是空用例**）
+# ═══════════════════════════════════════════════════════════
+#
+#     .venv/bin/python scripts/mutate.py tests/test_agent_conversation_store.py
+#
+# ⚠️ 锚点必须在目标文件里**恰好出现一次**（这条 INSERT 断言只此一处）。
+MUTATIONS = [
+    # 值一路传到了这里，却在 INSERT 那句被丢掉
+    ("S1 版本 map 不落库", "src/octoever/agent/conversation_store.py",
+     'skill_versions=None if skill_versions is None else dict(skill_versions),',
+     'skill_versions=None,'),
+
+    # 把「不知道」兜成「知道、且为空」
+    ("S2 版本列把 NULL 兜成空表", "src/octoever/agent/conversation_store.py",
+     'skill_versions=None if skill_versions is None else dict(skill_versions),',
+     'skill_versions=dict(skill_versions or {}),'),
+]
+
+
 # ═══════════════════════════════════════════════════════════
 # 3. 🔴 回灌历史的三条护栏
 # ═══════════════════════════════════════════════════════════

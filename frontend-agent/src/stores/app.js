@@ -799,6 +799,25 @@ export const useAppStore = defineStore('app', () => {
               { method: 'DELETE', _silent: true })
   }
 
+  /** 🆕 下载一条已装技能的**原样** zip（`GET .../skills/{id}/export`）。
+   *
+   *  🔴 **文件名以服务端为准**（`Content-Disposition`），⛔ 别在界面里按
+   *  `${id}-${version}.zip` 再拼一份：那就成了第二个事实源 —— 服务端哪天改了命名
+   *  规则，界面照样绿、而"下载下来的那个文件叫什么"没人再管。取不到时才兜底。
+   *
+   *  ⚠️ 返回 `{ blob, filename }` 而**不是** Response 本身：`Content-Disposition`
+   *  不是 CORS 安全列表里的头，视图侧要读它就得知道这一层 —— 由 store 收口。
+   *  ⚠️ `_silent`：一次导出是本地目录打包，行内按钮自己就是反馈。
+   */
+  async function exportSkillZip(id) {
+    const r = await api(
+      '/api/v1/admin/agent/skills/' + encodeURIComponent(id) + '/export',
+      { _silent: true })
+    const cd = r.headers.get('content-disposition') || ''
+    const m = /filename="([^"]+)"/.exec(cd)
+    return { blob: await r.blob(), filename: m ? m[1] : (id + '.zip') }
+  }
+
   /** 单条任务（含待决的人工确认）。`grant_id` 已由服务端剥掉 —— 前端永远不需要它。 */
   async function getTask(id) {
     const r = await api('/api/v1/agent/tasks/' + encodeURIComponent(id), { _silent: true })
@@ -973,7 +992,7 @@ export const useAppStore = defineStore('app', () => {
            conversationId, loadConversation, newConversation,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            agentStats,
-           listUploadedSkills, uploadSkillZip, uninstallSkill,
+           listUploadedSkills, uploadSkillZip, uninstallSkill, exportSkillZip,
            decideTask, pollTask,
            forceLogin, t, api, bootstrap, loadTools }
 })

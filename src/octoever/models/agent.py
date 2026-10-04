@@ -234,6 +234,33 @@ class AgentTurn(Base):
     # 这一批只做**采集**，读面（按方案分组的评估）是批 8 的事 —— 没有生产消费者
     # 就不付前端契约成本。⛔ 别顺手加进 `_turn_dict`（三态会在那儿被 `or []` 抹掉）。
     scenario_ids: Mapped[list | None] = mapped_column(JSON, default=list)
+    # 🆕 批 13 · **版本列**（`{技能 id: "1.0.0"}`）—— 上一列的同批搭档。
+    #
+    # 🔴 **它存在的全部理由**：「同一列 id 下混着两个版本的样本」是看不见的。改了
+    # 一条技能的正文之后，历史轮次与新轮次**记在同一个 id 上**，而"这次改动让 Agent
+    # 变好了还是变坏了"（批 12 效果评估）**永远答不出来** —— 不是口径没写，是
+    # **分组的键不存在**（与上一列当年那条理由同构，见迁移 `c1d2e3f4a5b6` 的抬头）。
+    #
+    # 🔴 形状是 **map ⛔ 不是 list**：`scenario_ids` 是有序列表、且只是**挂上的**一个子集
+    # ⇒ 两个列表的对应关系**只能靠顺序**，顺序一变（或将来任何一处重排）**版本就串到
+    # 别的技能头上**，而形状上看不出来。map 让这个错**结构上不可能**。
+    #
+    # 🔴 三态与 `scenario_ids` **同源、同一次判断**（⛔ 不是各判各的）：
+    # `NULL` = **不知道**（加这一列之前的存量行 / 读配置炸了 / 从旧快照恢复）
+    # `{}` = 知道、且这一轮一条技能都没挂上。⇒ 读侧把 `NULL` **排除**在分组之外。
+    # ⚠️ **恢复路径**上多一种**真实的部分未知**：老快照有 id、没版本 ⇒ 这一列 `NULL`
+    # 而上一列有值。那不是矛盾（见 `loop.py` 恢复分支那段注释）。
+    #
+    # ⚠️ 版本取自**装配时那一个 spec 对象**（`mounted_marks`，与写下 system 文本的
+    # 是同一份）⇒ "段落里写了 A 的 v2、记的却是 v3"在结构上不可能。
+    #
+    # ⚠️ `| None` 不是可选的（理由逐字同 `rounds` / `scenario_ids`）：`Mapped[dict]`
+    # 会被推导成 `NOT NULL`，而 ensure 腿 / 迁移腿只能加出**可空**列 ⇒ 两条腿不同构。
+    #
+    # 📌 **本列暂不进 REST**（`conversation_store.py::_turn_dict` 里没有它），
+    # 与 `scenario_ids` 同一处置：这一批只做**采集**，读面是批 12 的事 ——
+    # 没有生产消费者就不付前端契约成本。⛔ 别顺手加进 `_turn_dict`（三态会在那儿被 `or {}` 抹掉）。
+    skill_versions: Mapped[dict | None] = mapped_column(JSON, default=dict)
     # 仅展示用，**不参与排序**
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 

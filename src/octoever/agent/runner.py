@@ -614,6 +614,11 @@ def _finish_after_answer(job: Job, task_id: str, out: dict, t0: float) -> None:
             # 在 REST 侧已经被收敛成两态（`_turn_dict` 的 `or []`），而复用它的写法会
             # 把这一列的"未知"第一道口子上就抹掉。⛔ 别为了"看起来一致"改成 `or []`。
             scenario_ids=out.get("scenario_ids"),
+            # 🆕 版本 map（`{技能 id: "1.0.0"}`）。**与上一列逐字同款**：
+            # ⛔ `.get(...)` 不带默认值 —— 缺键要落 `NULL`（版本未知），
+            # 不是 `{}`（"知道、且一条都没挂"）。两列是一行上的两个字段，
+            # 三态必须一起成立（见 `AgentTurn.skill_versions` 的注释）。
+            skill_versions=out.get("skill_versions"),
         )
         if not ok:
             logger.warning(f"[{job.request_id}] 会话 {job.conversation_id} 轮次未落库")

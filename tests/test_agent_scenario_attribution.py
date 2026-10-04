@@ -24,7 +24,7 @@
 `tests/test_alembic_agent_tasks_migration.py::test_both_legs_produce_the_same_schema` 钉住
 （它升到 `head`，所以这条迁移一落地就在它的覆盖里）。
 
-⚠️ 本文件**全程跑真装配**（`_scenario_mount` → `mount_block` / `mounted_ids`），
+⚠️ 本文件**全程跑真装配**（`_scenario_mount` → `mount_block` / `mounted_marks`），
 只把**最外层的数据源**（配置 store 与模块开关）换成假的 —— ⛔ 不要图省事去 patch
 `L._scenario_mount` 自己：那样"段落里写了 A、记下来的是 B"这种分歧**测不出来**，
 而它正是这一列最不能有的错。
@@ -283,6 +283,215 @@ async def test_快照里的形状不对时记未知而不是让恢复失败(env,
     assert out["scenario_ids"] is None
 
 
+# ═══════════════════════════════════════════════════════════
+# 5. 🆕 批 13 · `skill_versions` —— 这一轮用的**是哪一版**
+# ═══════════════════════════════════════════════════════════
+#
+# 为什么非要有这一列：`scenario_ids` 只答得出"用了哪条方案"，答不出"用的是哪一版"。
+# 管理员把 `data_qa` 的指令从 v1 改到 v2 之后，两批历史行在这一列上**长得一模一样**
+# —— 拿它们去比"这条方案好不好用"，等于把两套不同的提示词当成同一套，
+# 而**没有任何红灯**（本批要消的正是这个）。
+#
+# 🔴 本节守的**唯一**一条：版本与 id 出自**同一个 `_resolve`、同一个 spec 对象**。
+# 判据不是"版本号写对了"，而是"它不可能与写进 system 的那段文本对不上"。
+
+
+def _v(sid: str) -> str:
+    """从**注册表现取**版本（⛔ 别在这里手抄一份：抄的那份会随注册表漂）。"""
+    from octoever.agent.skills.prompt import SCENARIOS
+
+    return SCENARIOS[sid].version
+
+
+@pytest.mark.asyncio
+async def test_挂上的方案连版本一起记下(env, monkeypatch):
+    """同一次装配 ⇒ id 与版本**成对**记下。
+
+    变异：`mounted_marks` 改成用**意图**（`[(i, "") for i in ids]`）⇒ 拿 `""` ⇒ 红；
+    拆成"id 一个函数、版本另查一次"⇒ 版本仍对，但那条纪律在结构上失守
+    （见 `prompt.mounted_marks` docstring 的历史注）。
+    """
+    _patch_config(monkeypatch, [_QA])
+    t = Tools(_NoStore(), names=("sql_query",))
+    out = await _run(env, _NoStore(), [_say("直接答。")], [t.spec("sql_query")])
+
+    assert out["scenario_ids"] == [_QA]
+    assert out["skill_versions"] == {_QA: _v(_QA)}
+
+
+@pytest.mark.asyncio
+async def test_被挡掉的方案两列一起空(env, monkeypatch):
+    """🔴 与上文 `..._记的是空表不是它` **逐字同源**：`data_qa` 勾着、工具没装配
+    ⇒ 整条不挂载 ⇒ **两列同时**是"空的"。
+
+    只清 id 不清版本（或反之）会造出一个**自相矛盾**的行：读侧按 id 列分组时，
+    版本列里躺着一个没上场的方案的版本 —— 而两列是同一行的，下游只能二选一去信一个。
+    """
+    _patch_config(monkeypatch, [_QA])
+    t = Tools(_NoStore(), names=("别的工具",))
+    out = await _run(env, _NoStore(), [_say("直接答。")], [t.spec("别的工具")])
+
+    assert out["scenario_ids"] == []
+    assert out["skill_versions"] == {}, "没挂上的方案不该在版本列里留下痕迹"
+
+
+@pytest.mark.asyncio
+async def test_读配置炸了两列的三态一起塌成未知(env, monkeypatch):
+    """🔴 两列三态**同生共死**：读配置那步炸了 ⇒ **都是** `None`。
+
+    分开判的失败形态很安静：id 列是 `NULL`（未知）、版本列却是 `{}`（知道且为空）
+    —— 一行里两个互相打架的事实，**两条用例各自的断言都过**
+    （改 id 那条不看版本，改版本那条不看 id）。
+    """
+    def _boom(_tid):
+        raise RuntimeError("开关表读不出来")
+
+    monkeypatch.setattr("octoever.utils.agent_config_store.get_agent_config_store",
+                        lambda: _Store([_QA]))
+    monkeypatch.setattr("octoever.utils.tenant_features.get_features", _boom)
+    out = await _run(env, _NoStore(), [_say("直接答。")], [])
+
+    assert out["scenario_ids"] is None
+    assert out["skill_versions"] is None, "两列的三态必须一起成立（⛔ 不各判各的）"
+
+
+class _BoomScenarios(_Store):
+    """只有**方案**那一段读不出来 —— 名片那一段正常（用来单独钉合并规则）。"""
+
+    def scenarios_block(self, _tenant_id: str) -> dict:
+        raise RuntimeError("方案配置读不出来")
+
+
+@pytest.mark.asyncio
+async def test_只有一段读炸了时整行仍然是未知(env, monkeypatch):
+    """🔴 **合并规则**：两段里**任意一段**读失败 ⇒ 整行、两列**都是**未知。
+
+    为什么非要有这一条（实测得来的，不是推的）：上一档两条一起炸时，
+    名片那一段照样回 `None`，合并规则又把它盖回 `None` —— 于是
+    `_scenario_mount` 的 `except` 分支返回值写成 `[], {}` **一条用例都打不红**，
+    变异静默存活。让**只有方案这一段**炸，"单段自己得回 `None`"才单独暴露。
+
+    变异（= A3）：`_scenario_mount` 的 `except` 回 `"", [], {}` ⇒ 合并时两段都不是
+    `None` ⇒ 断言拿到 `[]` / `{}` ⇒ 红。
+    """
+    monkeypatch.setattr("octoever.utils.agent_config_store.get_agent_config_store",
+                        lambda: _BoomScenarios([_QA]))
+    monkeypatch.setattr("octoever.utils.tenant_features.get_features",
+                        lambda _tid: {"nl2sql": True})
+    out = await _run(env, _NoStore(), [_say("直接答。")], [])
+
+    assert out["scenario_ids"] is None, "一段读失败 ≠ 这一轮没装方案"
+    assert out["skill_versions"] is None, "版本列不许在 id 列是未知时单独说'空'"
+
+
+@pytest.mark.asyncio
+async def test_暂停时版本跟着快照走(env, signal, monkeypatch):
+    """版本进快照 —— 它是恢复路径上的**唯一**来源。
+
+    变异：`_snapshot_payload` 写成 `"skill_versions": {}` ⇒ 下面直取拿到 `{}` ⇒ 红；
+    去掉整个键 ⇒ KeyError ⇒ 红。
+    """
+    _patch_config(monkeypatch, [_QA])
+    t = Tools(_ResumeStore(), pause_after={"sql_query"}, names=("sql_query",))
+    out = await _run(env, t.store, [_say("先查一下。") + _calls("sql_query")],
+                     [t.spec("sql_query")])
+
+    assert out["paused"] is True
+    assert t.store.ckpt["skill_versions"] == {_QA: _v(_QA)}
+
+
+@pytest.mark.asyncio
+async def test_恢复时用的是快照里的旧版本而不是当前注册表(env, signal, monkeypatch):
+    """🔴 **本节的命门**：快照里写的是 `0.0.1`（一个注册表里**不存在**的版本号），
+    恢复出来的那一轮必须**逐字**记 `0.0.1`。
+
+    为什么这条比"版本号写对了"有判别力：注册表现在是 `_v(_QA)`，所以任何
+    "恢复时现查一次版本"的实现都会给出 `_v(_QA)` —— 断言**只认快照里那个假值**
+    才分得开"接过原值"与"重算一遍"。在途任务的 system 整份来自快照，
+    重算就是**给过去编一个新版本**，而历史行看起来仍然精确。
+
+    变异：恢复分支改成 `skill_versions = {i: _v(i) for i in scenario_ids}`（重算）
+    ⇒ 断言拿到注册表版本 ⇒ 红；`cfg.calls == 0` 同时钉住配置面一次都没被读。
+    """
+    _patch_config(monkeypatch, [_QA])
+    store = _ResumeStore()
+    t = Tools(store, pause_after={"sql_query"}, names=("sql_query",))
+    await _run(env, store, [_say("先查一下。") + _calls("sql_query")],
+               [t.spec("sql_query")])
+
+    payload = dict(store.ckpt)
+    payload["skill_versions"] = {_QA: "0.0.1"}      # 注册表里查不到这个版本
+    cfg = _patch_config(monkeypatch, [])
+    store.req = ""
+    t2 = Tools(store, names=("sql_query",))
+    env.install(_ScriptedLLM([_say("答案在这里。")]), [t2.spec("sql_query")])
+    out = await asyncio.wait_for(
+        L.run_agent("问题", _ctx(), store=store, task_id="t1", resume_from=payload),
+        timeout=5)
+
+    assert out["paused"] is False
+    assert out["skill_versions"] == {_QA: "0.0.1"}, (
+        "恢复时重算了版本 ⇒ 给过去编了一个它当时没用过的版本")
+    assert cfg.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_老快照没有这个键时两列一起未知(env, signal, monkeypatch):
+    """加这两列**之前**落的快照 ⇒ 照常恢复，**两列都是** `None`。
+
+    ⛔ 判 `SnapshotCorrupt` 是错的（fail-closed 会让用户丢掉一次本来能恢复的暂停）；
+    ⛔ 退化成 `{}` 也是错的（那是**编造**一个"这一轮没装技能"的事实）。
+    """
+    store = _ResumeStore()
+    t = Tools(store, pause_after={"sql_query"}, names=("sql_query",))
+    await _run(env, store, [_say("先查一下。") + _calls("sql_query")],
+               [t.spec("sql_query")])
+
+    payload = dict(store.ckpt)
+    payload.pop("scenario_ids")
+    payload.pop("skill_versions")
+    _patch_config(monkeypatch, [])
+    store.req = ""
+    t2 = Tools(store, names=("sql_query",))
+    env.install(_ScriptedLLM([_say("答案在这里。")]), [t2.spec("sql_query")])
+    out = await asyncio.wait_for(
+        L.run_agent("问题", _ctx(), store=store, task_id="t1", resume_from=payload),
+        timeout=5)
+
+    assert out["paused"] is False
+    assert out["answer"] == "答案在这里。"
+    assert out["scenario_ids"] is None
+    assert out["skill_versions"] is None
+
+
+@pytest.mark.asyncio
+async def test_版本列形状不对时记未知而不是让恢复失败(env, signal, monkeypatch):
+    """快照里的 `skill_versions` 被人手改成非 dict ⇒ 记未知、**照常恢复**。
+
+    变异：恢复分支去掉 `isinstance(raw_ver, dict)` 判型、直接 `dict(raw_ver)` ⇒
+    对**列表**形状抛异常 ⇒ 整次恢复失败 ⇒ 红（"形状坏了最坏只是归因少一行，
+    ⛔ 不能赔上一次能恢复的暂停"—— 同 `scenario_ids` 那条尺子）。
+    """
+    store = _ResumeStore()
+    t = Tools(store, pause_after={"sql_query"}, names=("sql_query",))
+    await _run(env, store, [_say("先查一下。") + _calls("sql_query")],
+               [t.spec("sql_query")])
+
+    payload = dict(store.ckpt)
+    payload["skill_versions"] = [[_QA, "1.0.0"]]      # 手改坏了的形状（列表不是 map）
+    _patch_config(monkeypatch, [])
+    store.req = ""
+    t2 = Tools(store, names=("sql_query",))
+    env.install(_ScriptedLLM([_say("答案在这里。")]), [t2.spec("sql_query")])
+    out = await asyncio.wait_for(
+        L.run_agent("问题", _ctx(), store=store, task_id="t1", resume_from=payload),
+        timeout=5)
+
+    assert out["paused"] is False
+    assert out["answer"] == "答案在这里。", "形状不对的 skill_versions 把整次恢复带崩了"
+    assert out["skill_versions"] is None
+
+
 class _NoStore:
     """不需要任务行时的空 store（`run_agent` 的 `controllable` 判据会把它当降级路径）。"""
 
@@ -316,24 +525,32 @@ class _ResumeStore(_NoStore):
 # 🔴 用 4 元组给每条**各自点名目标文件**（本文件的判据跨 `loop.py` 与 `scenarios.py`，
 # 一个模块级 `MUTATION_TARGET` 表达不了）。⚠️ 锚点必须在目标文件里**恰好出现一次**。
 MUTATIONS = [
-    # ① 只拼段落、不记账（归因列恒空）
-    ("A1 `_scenario_mount` 只回段落不回 id", "src/octoever/agent/loop.py",
-     ('        return (mount_block(block, tool_names, mods),\n'
-     '                mounted_ids(block, tool_names, mods))'),
-     '        return (mount_block(block, tool_names, mods), [])'),
+    # ① 只拼段落、不记账（两列恒空）
+    # ⚠️ 锚必须**带上 `mounted_marks` 那一行**：两句返回值在 `_skill_card_mount` 里
+    # 长得**逐字一样**（那里是 `card.mounted_marks`），只锚返回值会撞"出现 2 次"。
+    ("A1 `_scenario_mount` 只回段落不回 id/版本", "src/octoever/agent/loop.py",
+     ('        marks = mounted_marks(block, tool_names, mods)\n'
+      '        return (mount_block(block, tool_names, mods),\n'
+      '                [i for i, _v in marks],\n'
+      '                {i: v for i, v in marks})'),
+     ('        marks = mounted_marks(block, tool_names, mods)\n'
+      '        return (mount_block(block, tool_names, mods),\n'
+      '                [],\n'
+      '                {})')),
 
-    # ② 记账改用**意图**（勾了就记，不管挂没挂上）
-    ("A2 归因改用 enabled_ids（把'没生效'记成'生效了'）", "src/octoever/agent/skills/prompt.py",
-     ('    mounted, _ = _resolve(ids, set(available_tools), set(modules_on))\n'
-     '    return [spec.id for spec, _here, _gone in mounted]'),
-     '    return list(ids)'),
+    # ② 记账改用**意图**（勾了就记，不管挂没挂上）—— id 与版本**两列同时**被污染
+    #    （这正是"两列必须同源"那条纪律的红色证据：一个变异同时打红两列）
+    ("A2 归因改用 enabled_ids（把'没生效'记成'生效了'）",
+     "src/octoever/agent/skills/prompt.py",
+     '    return [(spec.id, spec.version) for spec, _here, _gone in mounted]',
+     '    return [(i, "") for i in ids]'),
 
-    # ③ 读配置炸了记空表（把失败编成"没装方案"）
-    ("A3 读配置失败回 `[]` 而不是未知", "src/octoever/agent/loop.py",
+    # ③ 读配置炸了记空值（把失败编成"没装方案"）—— 两列的三态**一起**塌
+    ("A3 读配置失败回空值而不是未知", "src/octoever/agent/loop.py",
      ('        logger.warning("拼「方案」段落失败，按一条都没启用处理", exc_info=True)\n'
-     '        return "", None'),
+     '        return "", None, None'),
      ('        logger.warning("拼「方案」段落失败，按一条都没启用处理", exc_info=True)\n'
-     '        return "", []')),
+     '        return "", [], {}')),
 
     # ④ 恢复时重读配置（把过去归到新勾选上）
     ("A4 恢复时重读配置而不是接快照", "src/octoever/agent/loop.py",
@@ -351,4 +568,23 @@ MUTATIONS = [
     ("A6 快照不写 scenario_ids", "src/octoever/agent/loop.py",
      '        "scenario_ids": None if scenario_ids is None else list(scenario_ids),',
      '        "scenario_ids": [],'),
+
+    # ⑦ 快照里不落版本（恢复路径失去唯一来源）—— A6 的版本侧孪生
+    ("A7 快照不写 skill_versions", "src/octoever/agent/loop.py",
+     '        "skill_versions": None if skill_versions is None else dict(skill_versions),',
+     '        "skill_versions": {},'),
+
+    # ⑧ 恢复时不判型（形状坏掉从"少一行归因"升级成"丢掉一次能恢复的暂停"）
+    ("A8 恢复时对 skill_versions 不判型", "src/octoever/agent/loop.py",
+     '        elif isinstance(raw_ver, dict):',
+     '        elif True:'),
+
+    # ⑨ 两列三态**各判各的**（造出"id 列未知、版本列空表"这种自相矛盾的行）
+    ("A9 版本列的三态与 id 列分开判", "src/octoever/agent/loop.py",
+     ('        if scenario_ids is None or skill_card_ids is None:\n'
+      '            scenario_ids = None\n'
+      '            skill_versions = None'),
+     ('        if scenario_ids is None or skill_card_ids is None:\n'
+      '            scenario_ids = None\n'
+      '            skill_versions = {}')),
 ]

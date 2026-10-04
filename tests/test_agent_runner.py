@@ -86,7 +86,11 @@ def _out(**kw) -> dict:
             "total_timeout_ms": 270_000,
             # 🆕 每轮模型正文。这里给一条**非空**的：`done` 帧与 `append_turn`
             # 都读它，空列表的话"读到了"与"读了个空"长得一样。
-            "rounds": [{"iter": 0, "text": "先查知识库"}]}
+            "rounds": [{"iter": 0, "text": "先查知识库"}],
+            # 🆕 批 13 每一轮用的技能版本。**同样必须非空**，理由与 `rounds` 逐字相同；
+            # 而且这个值是判"`runner` 有没有把它传下去"的**唯一**信号 —— 不传的话
+            # `out.get(...)` 得 `None`，与"本来就没有"长得一样（见那条用例的变异）。
+            "skill_versions": {"data_qa": "1.2.0"}}
     base.update(kw)
     return base
 
@@ -441,6 +445,13 @@ async def test_the_turn_row_carries_the_task_link_and_the_iters_cap(monkeypatch)
         assert row.rounds == [{"iter": 0, "text": "先查知识库"}], (
             "轮次行没记下每轮模型正文 —— 刷新后 Trace 面板每轮的说明全没了"
             "（实时那一遍显示、刷新那一遍不显示，是最难查的一种不一致）")
+        # 🆕 批 13：`run_agent` 算出来的版本必须**穿过 `runner` 这一跳**落到列上。
+        # ⚠️ 判据只能是"这一串非空值原样到了"，⛔ 不能是 `is None` ——
+        # `runner` 把这一行整个删掉时 `out.get(...)` 也得 `None`，与"本来就没有"
+        # 长得**逐字一样**（"值接上了 ≠ 这一跳会去传它"）。
+        assert row.skill_versions == {"data_qa": "1.2.0"}, (
+            "轮次行没记下这一轮用的技能版本 —— `run_agent` 算对了、`append_turn` 也接得住，"
+            "却在 runner 这一跳被丢掉；历史任务从此答不出「当时跑的是哪一版」")
     finally:
         session.close()
 
@@ -684,3 +695,17 @@ async def test_drain_leaves_the_task_row_running_for_the_next_boot(monkeypatch):
 async def test_drain_is_a_noop_when_nothing_is_running():
     """没有在跑的任务 ⇒ 立刻返回 0（启动/关机路径上会被无条件调用）。"""
     assert await drain_agent_tasks(0.05) == 0
+
+
+# ═══════════════════════════════════════════════════════════
+# 变异清单（本仓铁律：**没红的用例是空用例**）
+# ═══════════════════════════════════════════════════════════
+#
+#     .venv/bin/python scripts/mutate.py tests/test_agent_runner.py
+#
+MUTATIONS = [
+    # `run_agent` 那一侧全绿，只有这一跳把值丢了 ⇒ 历史行永远答不出用的是哪一版
+    ("R1 runner 丢掉 skill_versions（不往轮次行传）", "src/octoever/agent/runner.py",
+     '            skill_versions=out.get("skill_versions"),\n',
+     ''),
+]

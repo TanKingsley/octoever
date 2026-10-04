@@ -532,7 +532,13 @@ def test_注册表里那一条示例流程是合法且非空的():
 # ═══════════════════════════════════════════════════════════
 
 def _payload(flow):
-    return L._snapshot_payload(_msgs(), [], TOOLS, 1, "q", _ctx(), [], None, flow)
+    # 🔴 尾部三个**用关键字传**（2026-10-04，批 13 加 `skill_versions` 时踩的）：
+    # 它们是"逐笔追加"的列，位置传参意味着**任何一次往中间插参数**都会把后一个
+    # 静默挤到下一位 —— 而这次的现场是 `flow` 的值被当成 `skill_versions` 收下，
+    # 断言红在一个与本批**毫无关系**的用例上（`test_快照里的流程三态互不相同`）。
+    # ⛔ 别改回位置传参。
+    return L._snapshot_payload(_msgs(), [], TOOLS, 1, "q", _ctx(), [],
+                               scenario_ids=None, skill_versions=None, flow=flow)
 
 
 def test_快照里的流程三态互不相同():

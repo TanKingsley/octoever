@@ -57,7 +57,7 @@ _COL = "rounds"
 #: 里早就写着这条规矩，本文件这次才补上）。
 #: ⚠️ 与「⛔ 别写 `upgrade head`」是同一族纪律的**另一面**：head 会让腿 B 多跑几笔，
 #: 这里是腿 A 永远补到**代码当下**的形状 —— 两边都得把"之后的变化"显式写出来。
-_LATER_COLS: tuple[str, ...] = ("scenario_ids",)
+_LATER_COLS: tuple[str, ...] = ("scenario_ids", "skill_versions")
 
 
 def _stamp_at_parent(url: str) -> None:

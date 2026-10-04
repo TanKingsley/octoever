@@ -191,8 +191,13 @@ MUTATIONS = [
     # ══ 管理端点：权限门与人话错误 ══
     ('U14 读取面不查超管（回的是上传者写进系统提示词的原文）',
      'src/octoever/admin/agent_skill_routes.py',
-     '    _require_super_admin(request)\n    res = uploaded.scan()',
-     '    res = uploaded.scan()',
+     # ⚠️ 锚必须覆盖到 `return {` 那两行：`_require_super_admin(request)` 后面
+     # 紧跟 `res = uploaded.scan()` 的现在有**两处**（列表 + V3 的导出）
+     # —— 只锚前两行会撞成"改的是哪一处？"。
+     ('    _require_super_admin(request)\n    res = uploaded.scan()\n    return {\n'
+      '        "skills": [_view(s) for s in res.skills.values()],'),
+     ('    res = uploaded.scan()\n    return {\n'
+      '        "skills": [_view(s) for s in res.skills.values()],'),
      'tests/test_agent_skill_upload.py::test_endpoints_require_super_admin'),
     ('U15 包不对回 500（把「你传错了」变成「服务端坏了」）',
      'src/octoever/admin/agent_skill_routes.py',
@@ -210,6 +215,67 @@ MUTATIONS = [
      '                            detail=f"没有名为 {skill_id!r} 的上传技能")'),
      '        return {"status": "ok", "removed": skill_id}',
      'tests/test_agent_skill_upload.py::test_delete_missing_is_404_not_silent_ok'),
+
+    # ══ V2 · 同版本号的内容不许改（内容指纹）══
+    # 设计稿 ⇒ `docs/agent-version-distribution-design.md` §4.2.1 的 J1~J5 表，
+    # **一条性质一个变异**。
+    (('V1 【整道闸删掉】同 id 同版本换了正文也照装（`agent_turns.skill_versions`'
+      ' 按版本号归类的样本静默混进两套正文）'),
+     'src/octoever/agent/skills/uploaded.py',
+     '        if installed_version == fields["version"]:',
+     '        if False:',
+     'tests/test_agent_skill_upload.py::test_same_version_different_content_is_refused'),
+    ('V2 【判据写成"摘要不同就拒"】版本升了也装不进去 ⇒ 版本号变摆设、技能永远改不动',
+     'src/octoever/agent/skills/uploaded.py',
+     '        if installed_version == fields["version"]:',
+     '        if installed_digest is not None:',
+     'tests/test_agent_skill_upload.py::test_same_id_with_a_bumped_version_installs'),
+    (('V3 【摘要掺进 zip 的写入顺序】同一份内容换一种打包方式就认不出 ⇒ '
+      '一模一样的包今天装得进去、明天装不进去'),
+     'src/octoever/agent/skills/uploaded.py',
+     '    for name, data in sorted(pairs, key=lambda kv: kv[0]):',
+     '    for name, data in pairs:',
+     'tests/test_agent_skill_upload.py::test_换一种打包方式摘要不变'),
+    ('V4 【fail-open 改成 fail-closed】盘上那条技能一旦坏掉就永远修不好（连覆盖都装不进去）',
+     'src/octoever/agent/skills/uploaded.py',
+     '        except (SkillInstallError, OSError):',
+     '        except (SkillInstallError, OSError):\n            raise',
+     'tests/test_agent_skill_upload.py::test_a_corrupt_installed_dir_can_still_be_overwritten'),
+    # ⚠️ 这一条两侧**不对称**：只把盘上那份的 `SKILL.md` 摘出摘要，传入的那份仍算它
+    # ⇒ 摘要**永远不相等** ⇒ 连"一字未改地重装"都被拒。
+    # 🔴 **它红的是 J3（幂等），⛔ 不是 J1（换了正文要拒）** —— 因为 J1 本来就
+    # `pytest.raises`，摘要永不等只会让它**照样绿**。这正是「红得对」要看
+    # **是哪一条红**、⛔ 不能只数"红了几条"的现场。
+    # 顺带钉住：两侧**必须同源**（`content_digest` / `dir_digest` 共用 `_digest_of`）。
+    ('V5 【盘上那份的 SKILL.md 不计入摘要】两侧不同源 ⇒ 摘要永远不等 ⇒ 连一字未改地重装都拒',
+     'src/octoever/agent/skills/uploaded.py',
+     '        if not p.is_file():',
+     '        if not p.is_file() or p.name == zipguard.SKILL_FILE:',
+     'tests/test_agent_skill_upload.py::test_same_version_same_content_reinstalls'),
+
+    # ══ V3 · 导出（round-trip）══
+    # 设计稿 ⇒ §4.3.1。⚠️ 判据的形状是 `dir_digest` 相等，⛔ **不是** zip 字节相等
+    # —— 下面三条变异都是"字节还在、但那份字节装不回原样"的现场。
+    (('E1 【直接把盘上目录打一遍就返回】盘上的 `.DS_Store` 混进包 ⇒ '
+      '导出的包比盘上多一个条目，再装回去时它又被跳过 ⇒ round-trip 静默对不上'),
+     'src/octoever/admin/agent_skill_routes.py',
+     '        content=out.getvalue(),',
+     '        content=candidate,',
+     'tests/test_agent_skill_upload.py::test_export_does_not_carry_disk_junk_into_the_pack'),
+    (('E2 【arcname 取文件名而不是相对路径】`references/a.md` 被压成 `a.md` ⇒ '
+      '附件在装回去时改了地方（同名两条还会静默盖成一条）'),
+     'src/octoever/admin/agent_skill_routes.py',
+     '            zf.write(p, arcname=str(p.relative_to(root)).replace("\\\\", "/"))',
+     '            zf.write(p, arcname=p.name)',
+     'tests/test_agent_skill_upload.py::test_export_round_trip_is_digest_identical'),
+    (('E3 【服务端的坏形状回 400】把"盘上那条技能不合法了"说成"你传错了" ⇒ '
+      '真正要修的那条坏数据没有任何人去看'),
+     'src/octoever/admin/agent_skill_routes.py',
+     ('            status_code=500,\n'
+      '            detail=f"技能 {skill_id!r} 在盘上的形状无法导出（装不回去的包不发）：{e}"'),
+     ('            status_code=400,\n'
+      '            detail=f"技能 {skill_id!r} 在盘上的形状无法导出（装不回去的包不发）：{e}"'),
+     'tests/test_agent_skill_upload.py::test_export_of_a_broken_dir_is_500_not_a_pack_that_cannot_be_installed'),
 ]
 
 # ═══════════════════════════════════════════════════════════
@@ -591,8 +657,14 @@ def test_reinstall_with_overwrite_does_not_leave_stale_attachments():
     uploaded.install(_zip([("SKILL.md", MD_OK), ("references/old.md", "旧的")]))
     assert (uploaded.skills_root() / "site_brief" / "references" / "old.md").exists()
 
-    uploaded.install(_zip([("SKILL.md", MD_OK), ("references/new.md", "新的")]),
-                     overwrite=True)
+    # ⚠️ **换内容就必须换版本**（2026-10-04 批 13 · V2 内容指纹）：
+    # 本用例守的是「重传 = 整体替换」，而"同 id 同版本换内容"那条路
+    # **按设计已经装不进去了**（`test_same_version_different_content_is_refused`）。
+    # ⛔ 别把版本改回 1.0.0 —— 那会让本用例红在一个与它毫无关系的闸门上。
+    uploaded.install(
+        _zip([("SKILL.md", MD_OK.replace("version: 1.0.0", "version: 1.0.1")),
+              ("references/new.md", "新的")]),
+        overwrite=True)
     skill = uploaded.get("site_brief")
     assert skill is not None and skill.files == ("references/new.md",)
     assert not (uploaded.skills_root() / "site_brief" / "references" / "old.md").exists()
@@ -743,3 +815,201 @@ def test_list_exposes_problems(_jwt_secret):
     body = _client().get(BASE).json()
     assert body["skills"] == []
     assert body["problems"][0]["dir"] == "broken"
+
+
+# ═══════════════════════════════════════════════════════════
+#  5. 🆕 V2 · 同版本号的内容不许改（内容指纹）
+# ═══════════════════════════════════════════════════════════
+#
+# 设计稿 ⇒ `docs/agent-version-distribution-design.md` §4.2 / §4.2.1。
+#
+# 守的是一条**今天完全不存在**的判断：`uploaded.install` 的判据原本只有
+# `dest.exists()`，同 id **同版本**与**不同版本**走的是同一条分支，`version`
+# 从不参与比较 ⇒「改了正文、忘了升版本」**不可能被察觉** —— 而代价是
+# `agent_turns.skill_versions` 按版本号归类的历史样本**静默混进两套正文**。
+#
+# 🔴 本节最贵的一条是 `..._换一种打包方式摘要不变`：指纹算错层（算到 zip 字节流上）
+# 的现场是「**一模一样的包，今天装得进去、明天装不进去**」，而它**不报错**。
+
+def _md(version: str, body: str = "先列站点，再按站点归并。") -> str:
+    """造一份 `site_brief` 的 SKILL.md（换版本 / 换正文用）。"""
+    return (f"---\nid: site_brief\nname: 站点简报\ndescription: 一句话说明\n"
+            f"version: {version}\n---\n{body}\n")
+
+
+def _zip_stored(items) -> bytes:
+    """**另一种打包方式**：不压缩、且按给定顺序写。
+
+    ⚠️ 存在的唯一理由是让"摘要算在 zip 字节流上"这个错**红得出来** ——
+    同一份逻辑内容，STORED 的字节与 DEFLATED 的字节**逐字节不同**
+    （`test_..._换一种打包方式摘要不变` 靠它）。
+    """
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        for name, data in items:
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def test_same_version_different_content_is_refused():
+    """🔴 **本批的头号闸门**：v1.0.0 装过，再传一个 v1.0.0 但**正文改了**的包 ⇒ 拒。
+
+    ⚠️ 判据必须落在**异常消息**上（`match`），⛔ 不能只 `pytest.raises(...)`：
+    下面那条"已经装过"的分支抛的是**同一个异常类**，只判类型的话
+    **闸门整段删掉也照样绿**（假绿陷阱：断言匹配到了邻居）。
+    """
+    uploaded.install(_zip([("SKILL.md", _md("1.0.0"))]))
+    with pytest.raises(uploaded.SkillInstallError, match="一字不变|已经装过"):
+        uploaded.install(_zip([("SKILL.md", _md("1.0.0", "换了一套说法。"))]),
+                         overwrite=True)   # ⚠️ 勾了覆盖也**不放行**
+    assert uploaded.get("site_brief").body.strip() == "先列站点，再按站点归并。"
+
+
+def test_same_id_with_a_bumped_version_installs():
+    """🔴 反面：**升了版本就该装得进去**（否则闸门变成"永远不许改内容"）。
+
+    这一条钉的是判据里那个 `installed_version == version` 的**与**条件 ——
+    写成"摘要不同就拒"会把它打红。
+    """
+    uploaded.install(_zip([("SKILL.md", _md("1.0.0"))]))
+    got = uploaded.install(_zip([("SKILL.md", _md("1.0.1", "换了一套说法。"))]),
+                           overwrite=True)
+    assert got.version == "1.0.1"
+    assert "换了一套说法" in got.body
+
+
+def test_same_version_same_content_reinstalls():
+    """内容一字未改 ⇒ 幂等放行（⛔ 不许误杀）。"""
+    uploaded.install(_zip([("SKILL.md", _md("1.0.0"))]))
+    uploaded.install(_zip([("SKILL.md", _md("1.0.0"))]), overwrite=True)
+    assert uploaded.get("site_brief").version == "1.0.0"
+
+
+def test_换一种打包方式摘要不变():
+    """🔴🔴 **指纹必须算在"解压后的逻辑条目"上，⛔ 不是 zip 字节流上。**
+
+    同一份内容、换一种打包（STORED vs DEFLATED、条目顺序反过来）⇒
+    字节流**逐字节不同**，但逻辑内容**一模一样** ⇒ 必须**装得进去**。
+
+    算错层的现场：**一模一样的包，今天装得进去、明天装不进去**，
+    而它不报错、不写日志 —— 用户只会觉得"这个平台抽风"。
+    """
+    uploaded.install(_zip([("SKILL.md", _md("1.0.0")), ("references/a.md", "甲")]))
+    # 同一份逻辑内容：范围一样、正文一样，只是**打包方式与顺序**不同
+    again = _zip_stored([("references/a.md", "甲"), ("SKILL.md", _md("1.0.0"))])
+    got = uploaded.install(again, overwrite=True)
+    assert got.files == ("references/a.md",), "换一种打包就不认了 ⇒ 指纹算错了层"
+
+
+def test_a_corrupt_installed_dir_can_still_be_overwritten():
+    """🔴 **判不了就放行**（fail-open）：盘上那条技能**坏了**（缺 `SKILL.md`）
+    ⇒ 读不出它的版本 ⇒ **无从比较** ⇒ 照旧允许覆盖修复。
+
+    写成 fail-closed 的现场：**一个坏技能永远修不好**（连覆盖都装不进去），
+    而这道闸要保护的是"样本可比"，⛔ 不是"目录完整性"（那是 `scan().problems` 的活）。
+    """
+    uploaded.install(_zip([("SKILL.md", _md("1.0.0"))]))
+    (uploaded.skills_root() / "site_brief" / "SKILL.md").unlink()   # 手工弄坏
+
+    got = uploaded.install(_zip([("SKILL.md", _md("1.0.0", "修好了。"))]), overwrite=True)
+    assert "修好了" in got.body
+
+
+# ═══════════════════════════════════════════════════════════
+#  6. 🆕 V3 · 导出（round-trip）
+# ═══════════════════════════════════════════════════════════
+#
+# 设计稿 ⇒ `docs/agent-version-distribution-design.md` §4.3 / §4.3.1 / §4.3.2。
+#
+# 守的一条**今天完全不存在**的能力：一条技能装进这台机器之后**出不去**
+# ⇒ 换一台机器装不回来，改一个字只能靠翻出当初那个原始 zip
+# （而它多半已经在某个人的下载目录里烂掉了）。
+#
+# 🔴 **判据的形状是本节的要害**：`dir_digest(导出前) == dir_digest(传回后)`。
+# ⛔ 不是"两次导出的 zip 字节相同" —— zip 里带 mtime，字节本来就会变，
+# 拿字节当判据得到的是一条**永远红**或（打了桩之后）**永远绿**的用例。
+
+def _export(c, skill_id: str):
+    return c.get(f"{BASE}/{skill_id}/export")
+
+
+def test_export_round_trip_is_digest_identical(_jwt_secret):
+    """🔴🔴 **本批的收官判据**：导出的包**必须能被上传原样吃回去**。
+
+    三步：装 → 导出 → 把导出物**当成一个上传**再装一次 ⇒ 盘上那份的
+    `dir_digest` 与导出前**逐字节一致**。
+
+    ⚠️ 第二次装走的是 `install(..., overwrite=True)` 而在**同一个版本号**上 ——
+    这条路**恰好是 V2 那道闸门把关的那条** ⇒ 本条用例同时钉住了
+    「V2 的摘要对"同一份内容的两种载体（目录 vs zip）"给的是同一个值」。
+    若哪天 `dir_digest` 掺进了 mtime 或路径分隔符，**这里会先红**。
+    """
+    uploaded.install(_zip([("SKILL.md", _md("1.0.0")),
+                           ("references/a.md", "甲"), ("notes/b.md", "乙")]))
+    root = uploaded.skills_root() / "site_brief"
+    before = uploaded.dir_digest(root)
+
+    r = _export(_client(), "site_brief")
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"] == "application/zip"
+
+    back = uploaded.install(r.content, overwrite=True)
+    assert back.files == ("notes/b.md", "references/a.md"), \
+        "子目录没保住 ⇒ arcname 取的是文件名而不是相对路径"
+    assert uploaded.dir_digest(uploaded.skills_root() / "site_brief") == before
+
+
+def test_export_does_not_carry_disk_junk_into_the_pack(_jwt_secret):
+    """🔴 盘上混进的噪音**不许进包**。
+
+    `.DS_Store` 是 Mac 用户 `cd` 进去看一眼就会长出来的东西。`read_pack` 对
+    **上传进来的**噪音是「跳过」而不是拒（G6 那条闸门） ⇒ 一个"直接把盘上目录
+    打一遍就返回"的实现**不会报错**，只是导出的包**比盘上多一个条目**；
+    而那个包再装回去时噪音又被跳过 ⇒ `dir_digest` 静默对不上。
+    """
+    uploaded.install(_zip([("SKILL.md", _md("1.0.0"))]))
+    (uploaded.skills_root() / "site_brief" / ".DS_Store").write_bytes(b"\x00junk")
+
+    r = _export(_client(), "site_brief")
+    assert r.status_code == 200, r.text
+    assert ".DS_Store" not in zipfile.ZipFile(io.BytesIO(r.content)).namelist()
+
+
+def test_export_of_a_broken_dir_is_500_not_a_pack_that_cannot_be_installed(_jwt_secret):
+    """盘上那条技能里混进了**上传面根本不认**的东西（后缀不在白名单）
+    ⇒ **500**，⛔ 不是回一个装着回不去的包。
+
+    🔴 500 而不是 400：错在**服务端**（盘上的形状不合法了），⛔ 不是调用方
+    传错了东西 —— 而把它说成 400 的代价是「用户以为是自己按错了按钮」，
+    真正要修的那条盘上坏数据**没有任何人去看**。
+    """
+    uploaded.install(_zip([("SKILL.md", _md("1.0.0"))]))
+    # ⚠️ 用**后缀**而不是"删掉 SKILL.md"：后者会让 `scan()` 直接读不出这条技能
+    # ⇒ 走到上面的 404 分支去了（工序上更早），那个形状由下一条用例钉。
+    (uploaded.skills_root() / "site_brief" / "evil.exe").write_bytes(b"MZ")
+
+    assert _export(_client(), "site_brief").status_code == 500
+
+
+def test_export_missing_is_404_not_an_empty_pack(_jwt_secret):
+    """⛔ 别回一个空 zip：那会让"换机器"的人拿到一个**装不进去的包**，
+    而错误信息要等到他在另一台上传时才出现（那时已经离开了这一屏）。
+
+    ⚠️ 盘上有目录、但 `SKILL.md` 被删了时**也走这条路** —— 它在 `scan()` 眼里
+    已经不是一条技能，而是一条 `problems`。⇒ 导出面不必单独处理它
+    （但 `GET /skills` 必须把它显示出来，那是 U16 那条用例守的）。
+    """
+    # ⚠️ 一个客户端复用：`_client()` 会往 `UserStore` 建行，
+    # 同一个用户名建两次抛 `UNIQUE constraint failed`（同 `:742-743` 那条注）。
+    c = _client()
+    assert _export(c, "nosuchskill").status_code == 404
+
+    uploaded.install(_zip([("SKILL.md", _md("1.0.0"))]))
+    (uploaded.skills_root() / "site_brief" / "SKILL.md").unlink()
+    assert _export(c, "site_brief").status_code == 404
+
+
+def test_export_requires_super_admin(_jwt_secret):
+    """导出物是**上传者写进系统提示词的原文** + 全部附件 ⇒ 与读取面同一道门。"""
+    analyst = _client(role="analyst", user="skill_exporter")
+    assert analyst.get(f"{BASE}/site_brief/export").status_code == 403

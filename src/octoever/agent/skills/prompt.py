@@ -366,23 +366,31 @@ def mount_block(block: dict | None, available_tools, modules_on) -> str:
     return "\n".join(lines)
 
 
-def mounted_ids(block: dict | None, available_tools, modules_on) -> list[str]:
-    """本次**真正进了 system 的那几条**方案 id —— 与 `mount_block` **逐字同源**。
+def mounted_marks(block: dict | None, available_tools, modules_on) -> list[tuple[str, str]]:
+    """本次**真正进了 system** 的那几条的 `(id, version)` —— 与 `mount_block` **逐字同源**。
 
-    🔴 它与 `enabled_ids` 的差别，就是 `agent_turns.scenario_ids` 这一列存在的全部理由：
-    `enabled_ids` = 管理员**勾了**哪几条（**意图**），本函数 = 模型**看见了**哪几条（**事实**）。
+    🔴 它与 `enabled_ids` 的差别，就是 `agent_turns.scenario_ids` / `skill_versions`
+    这两列存在的全部理由：`enabled_ids` = 管理员**勾了**哪几条（**意图**），
+    本函数 = 模型**看见了**哪几条（**事实**）。
 
     一条方案完全可能"勾了但没挂上"：它的 `requires_modules` 关着，或者它引用的工具
     本次**一个都没装配** ⇒ `_resolve` 把整条挡掉、连指令都不进（见模块 docstring 的 fail 策略）。
     拿意图去归因，会把"它**根本没生效**"记成"它生效了但没起作用"——
     对「这条方案好不好用」是**方向相反**的两个结论（一个该去查装配，一个该去改指令）。
 
+    🔴 **id 与版本出自同一次 `_resolve`、同一个 spec 对象**（所以是**一个**函数返回两样）。
+    ⛔ **别在调用点另外查一次"当前生效版本"**：那样"段落里写了 A 的 v2、记的却是 A 的 v3"
+    在结构上变成可能，而表现是**静默的**（版本号对不上只能靠人去发现）。
+    ⚠️ 历史：本函数之前是一对 `mounted_ids` / 版本各查一次的写法，2026-10-04 批 13
+    合成一个 —— 拆回两个的代价就是上面那句话重新变成可能。
+
     ⚠️ 与 `mount_block` **共用同一个 `_resolve`**（⛔ 不是把判据重写一遍）：
     各写一份的话，"装配说挂了、归因说没挂"就会出现，而**两边都没有红灯**
     （同 `_resolve` 头注释记的那条纪律）。⇒ 要改判据就改 `_resolve`，这里不加过滤条件。
 
     ⚠️ 顺序 = `enabled_ids` 的去重保序 = `mount_block` 生成段落时的顺序（同一份 list）。
-    两边若要比对，不必再排一次序。
+    两边若要比对，不必再排一次序。✅ 版本直接取自 `mount_block` 刚写下
+    `### {name}（v{version}）` 的那一份 ⇒ 文本与版本**不可能对不上**。
 
     ⚠️ 一条都挂不上 ⇒ `[]`（**不是** `None`）：本函数只知道"这次挂了哪些"，
     "这个空间到底有没有配方案"是调用方的事 —— 归因列的三态由 `loop.py` 决定
@@ -392,7 +400,7 @@ def mounted_ids(block: dict | None, available_tools, modules_on) -> list[str]:
     if not ids:
         return []
     mounted, _ = _resolve(ids, set(available_tools), set(modules_on))
-    return [spec.id for spec, _here, _gone in mounted]
+    return [(spec.id, spec.version) for spec, _here, _gone in mounted]
 
 
 def catalog(block: dict | None, available_tools, modules_on) -> dict:

@@ -713,7 +713,7 @@ async def test_a_pause_keeps_the_partial_answer_and_the_same_return_shape(env, s
     assert set(out) == {
         "answer", "agent_trace", "tools_available", "note", "unfinished",
         "iters", "elapsed_ms", "max_iters", "total_timeout_ms",
-        "paused", "pause_kind", "rounds", "scenario_ids",
+        "paused", "pause_kind", "rounds", "scenario_ids", "skill_versions",
         # 🆕 2026-09-28 报障批：给通知层的两个**只读事实**（⛔ 不落库、不回灌模型）。
         # ⚠️ 暂停这一条路也**必须**带它们：`runner` 拿 `out` 的地方不止正常返回那一处
         # （`waiting_human` 那一档也要发通知），两边形状不一致的后果正是这条用例

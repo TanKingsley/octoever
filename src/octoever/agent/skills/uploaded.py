@@ -34,6 +34,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import shutil
 from dataclasses import dataclass, field
@@ -252,6 +253,69 @@ def _fingerprint(root: Path) -> tuple:
         except OSError:
             continue
     return tuple(out)
+
+
+# ═══════════════════════════════════════════════════════════
+#  内容摘要（V2）—— 🔴 与上面那个 `_fingerprint` **不是一回事**
+# ═══════════════════════════════════════════════════════════
+#
+# 🔴🔴 **别把这两个混成一个，也别合并**（设计稿 `agent-version-distribution-design.md` §9 那条遗留）：
+#
+# | | `_fingerprint` | 本节的摘要 |
+# |---|---|---|
+# | 算的是 | `(相对路径, mtime_ns)` | `(相对路径, sha256(内容))` |
+# | 用途 | 判断"**要不要重扫目录**"（缓存失效） | 判断"**这个版本号的内容变了没有**" |
+# | 改内容不改 mtime | **检测不到**（这正是它的已知盲区） | **检测得到**（它就是为这个生的） |
+# | 算错/算偏的代价 | 重扫一遍（幂等，无副作用） | **拒绝一次本该通过的安装**，或**放行一次不该通过的** |
+#
+# ⇒ 拿 `_fingerprint` 当版本绑定的凭据是本批**最贵的一个错**：它安静地放行
+# "改了正文忘升版本"（mtime 变了 ⇒ 缓存重扫 ⇒ 一切正常），而本批要挡的正是这个。
+
+def _digest_of(pairs) -> str:
+    """把 `(相对路径, 字节)` 的集合算成一个摘要。
+
+    🔴 **先排序**：条目的先后（zip 里的写入顺序、`rglob` 的遍历顺序）都**不是内容**，
+    让它进摘要等于给同一个技能造出多个"指纹" —— 而误杀的现场是
+    "**一模一样的包，今天装得进去、明天装不进去**"。
+    ⚠️ 路径与内容**分开喂**并加分隔符：否则 `("a", "bc")` 与 `("ab", "c")` 会撞成同一个串。
+    """
+    h = hashlib.sha256()
+    for name, data in sorted(pairs, key=lambda kv: kv[0]):
+        h.update(name.encode("utf-8"))
+        h.update(b"\x00")
+        h.update(hashlib.sha256(data).digest())
+    return h.hexdigest()
+
+
+def content_digest(entries) -> str:
+    """**来件**的内容摘要 —— 入参是 `zipguard.read_pack()` 交出的 `list[Entry]`。
+
+    🔴 必须用 `read_pack` 的**返回值**，⛔ 不是 zip 的原始字节流：压缩级别、时间戳、
+    条目顺序都会让同一份逻辑内容产出不同的字节（同一份内容重新打包 ⇒ 摘要就变 ⇒
+    闸门**误杀**）。`read_pack` 交出来的已经是"**解压后、且按它的规则筛过**"的逻辑条目集，
+    与落盘之后 `rglob` 看到的东西**逐条对应**。
+    """
+    return _digest_of([(e.name, e.data) for e in entries])
+
+
+def dir_digest(d) -> str:
+    """**盘上已装**那条技能的内容摘要 —— 与 `content_digest` **同一个口径**。
+
+    ⚠️ **含 `SKILL.md`**（与 `_read_dir` 收 `files` 时**刻意排除**它不同）：
+    本摘要要判的正是"**正文改了没有**"，而正文就在 `SKILL.md` 里 ——
+    漏掉它就等于闸门对最常见的那个改动形态瞎了。
+    ⚠️ 这里用**自己的**一趟 `rglob`，⛔ 不复用 `_read_dir` 的 `files`（口径不同，见上）。
+    两趟遍历的差别只有"收不收 `SKILL.md`"这一条，且它在这里是**显式**的。
+    """
+    pairs: list[tuple[str, bytes]] = []
+    for p in d.rglob("*"):
+        if not p.is_file():
+            continue
+        # ⚠️ `read_bytes()` 抛 OSError 就让它抛（⛔ 别 catch 成"跳过这个文件"）：
+        # 少了一个文件的摘要会与"内容真的改了"**长得一样**，而调用方拿它当
+        # "内容不同"去拒绝一次本该通过的安装 —— 那不是 fail-open，是**编**。
+        pairs.append((str(p.relative_to(d)).replace("\\", "/"), p.read_bytes()))
+    return _digest_of(pairs)
 
 
 def scan() -> ScanResult:
@@ -497,6 +561,46 @@ def install(content: bytes, *, overwrite: bool = False) -> UploadedSkill:
 
     root = skills_root()
     dest = root / sid
+
+    # ── 🔴 V2：同 id **且同版本号**，但内容不一样 ⇒ **拒绝** ──
+    #
+    # 判的是"**这个版本号已经发布过、内容不能变**"。今天谁都不读 `version`，
+    # 所以「改了正文、忘了升版本」**不可能被察觉** —— 代价是评估样本
+    # **静默混在同一个版号下**（`agent_turns.skill_versions` 从此答不出真话，
+    # 而它答得**看起来**很精确）。
+    #
+    # 🔴 这道闸在 `overwrite` **之前**，且 **`overwrite=True` 也不放行**：
+    # `overwrite` 的语义是"替换掉旧版本"，⛔ 不是"允许篡改一个已发布的版本号"。
+    # 放行等于本批白做（用户会习惯性勾覆盖，而闸门一次都不会响）。
+    #
+    # ⚠️ 同 id **不同版本** ⇒ 不比较，照旧走下面那套（那是正常升级）。
+    if dest.exists():
+        # ⚠️ 两个都先置 `None`：`_read_dir` 成功而 `dir_digest` 抛的话，
+        # `installed_version` 会**已经绑上**、而 `installed_digest` 从未绑定
+        # ⇒ 下面那句判等一旦为真就是 `NameError`（500），⛔ 而不是走 fail-open。
+        installed_version: str | None = None
+        installed_digest: str | None = None
+        try:
+            installed_version = _read_dir(dest).version
+            installed_digest = dir_digest(dest)
+        except (SkillInstallError, OSError):
+            # 🔴 **判不了就放行**（fail-open），⛔ 不是 fail-closed。
+            # 盘上那个目录坏了（缺 `SKILL.md` / id 与目录名不一致）⇒ 读不出它的版本
+            # ⇒ **无从比较**。此处 fail-closed 会让**一个坏技能永远修不好**
+            # （连"覆盖"都装不进去），而这道闸要保护的是"样本可比"，
+            # ⛔ 不是"目录完整性"（那是 `scan().problems` 的活）。
+            # 方向与 `is_newer` 那句"解析不出就保守认为可更新"是**同一条**：
+            # 能判的时候从严，判不了的时候放行。
+            installed_version = None
+        if installed_version == fields["version"]:
+            incoming_digest = content_digest(entries)
+            if installed_digest != incoming_digest:
+                raise SkillInstallError(
+                    f"技能 {sid!r} 的 v{installed_version} **已经装过**，"
+                    "但这次的内容与它不一样 —— ⛔ 同一个版本号的内容必须一字不变"
+                    "（否则按版本号归类的历史记录会混进两套不同的正文，而看不出来）。"
+                    "两条出路：**改回原来的内容**，或**把 SKILL.md 里的 version 升上去**")
+
     if dest.exists() and not overwrite:
         raise SkillInstallError(
             f"技能 {sid!r} 已经装过（v{_read_dir(dest).version}）；"

@@ -164,6 +164,26 @@ def mounted_ids(block: dict | None, skills: dict[str, UploadedSkill], modules_on
     return [s.id for s in mounted]
 
 
+def mounted_marks(block: dict | None, skills: dict[str, UploadedSkill], modules_on) -> list[tuple[str, str]]:
+    """本次真正进了 system 的那几条的 `(id, version)` —— 顺序与 `mounted_ids` **逐字相同**。
+
+    🔴 形状与纪律与 `prompt.mounted_marks` **逐字同款**（同一个 `_resolve`、同一份入参，
+    ⛔ 不许在调用点另外查一次版本）。两条路各自一份而**不合成一个按 `source` 分支的函数**，
+    理由与 `_resolve` 头注释、以及 `loop.py::_skill_card_mount` 那句"两条路注册表根本不同"
+    是同一条。
+
+    ⚠️ 上传技能的版本来自 `SKILL.md` 的 frontmatter，**由上传者手写** ⇒
+    "改了正文忘了升版本"是这一条独有的失效形态（平台的写在代码里，有发版那道摩擦）。
+    挡它的闸门在**装卸那一侧**（同 `(id, version)` 内容必须一致），⛔ 不在这里 ——
+    这里只如实记录**跑的是哪一版**。
+    """
+    ids = enabled_uploaded_ids(block, skills)
+    if not ids:
+        return []
+    mounted, _ = _resolve(ids, skills, modules_on)
+    return [(s.id, s.version) for s in mounted]
+
+
 def unknown_ids(block: dict | None, names) -> list[str]:
     """库里勾着、而**盘上已经没有**（或读不出来）的 id —— 给管理面用。
 

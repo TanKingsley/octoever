@@ -210,8 +210,10 @@ def test_upgrade_skips_when_ensure_already_added_it():
         try:
             # ⚠️ 断言的是**列表**（顺序 = `models/utilities.py` 里那条 ensure 列表的顺序）：
             # 这个函数是**跨迁移累加器**，后面的迁移每加一列都要在这里补一项
-            # （`rounds` 由 `f1a2b3c4d5e6` 加）。
-            assert ensure_agent_turn_task_columns(eng) == [_COL, "rounds", "scenario_ids"], (
+            # （`rounds` 由 `f1a2b3c4d5e6` 加、`scenario_ids` 由 `c1d2e3f4a5b6` 加、
+            #   `skill_versions` 由 `d2e3f4a5b6c7` 加）。
+            assert ensure_agent_turn_task_columns(eng) == [_COL, "rounds", "scenario_ids",
+                                                          "skill_versions"], (
                 "stage2 形状的表上，这条腿应该只补这些列（另两列已存在）")
             assert ensure_agent_turn_task_columns(eng) == [], "二次调用应返回空（已存在）"
         finally:
