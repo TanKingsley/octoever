@@ -27,7 +27,8 @@
  *    `vue/server-renderer` / `pinia` 是外部依赖）；
  * 3. **桩掉 `fetch` 回真实形状的载荷**（键名照 `admin/agent_routes.py` 各处 `return`
  *    逐字抄），`createSSRApp` + `renderToString` —— 这一步会**执行 setup() 与渲染函数**；
- * 4. 断言"构建成功 / 这一屏**真的去取了**这些接口 / 渲染不抛 / 渲染出来真有加载后的内容"。
+ * 4. 断言"构建成功 / 这一屏**真的去取了**这些接口 / 渲染不抛 / 渲染出来真有加载后的内容 /
+ *    🆕 ③b 那条时间线真渲出来了、且它的**三态分得开**"。
  *
  * ## ⚠️ 那两处临时改动（本检查的全部机巧，⛔ 都不碰渲染逻辑）
  *
@@ -82,12 +83,31 @@ const SET_DETAIL = {
   ],
   max_cases: 20,
 }
+/*: 🔴 同一个端点回**两个方向相反**的列表（`agent_routes.eval_list_runs`）：
+    `runs` 降序（挑选用）、`timeline` 升序（读线用）。这里刻意照那个形状摆：
+    下面那张表要 `runs[0]`，时间线要**最老的**在最左 —— 顺序一错，两处都会现形。
+    ⚠️ 三段刻意把**三态**摆齐：`versions` 有/空但跑过/空且没跑过、
+    `enabled_*` 有值/`null`（没记录）/`[]`（没有勾）、`enabled_flow` 有值/`''`（关掉了）/`null`。 */
 const RUNS = {
   runs: [
-    { id: 'run_a', label: '改指令前', status: 'done', done_items: 3, total_items: 3,
-      created_at: '2026-10-01 10:05:00', finished_at: '2026-10-01 10:09:00' },
+    { id: 'run_c', label: '又改了一版', status: 'running', done_items: 0, total_items: 3,
+      created_at: '2026-10-01 12:05:00', finished_at: null },
     { id: 'run_b', label: '改指令后', status: 'running', done_items: 1, total_items: 3,
       created_at: '2026-10-01 11:05:00', finished_at: null },
+    { id: 'run_a', label: '改指令前', status: 'done', done_items: 3, total_items: 3,
+      created_at: '2026-10-01 10:05:00', finished_at: '2026-10-01 10:09:00' },
+  ],
+  timeline: [
+    { id: 'run_a', label: '改指令前', status: 'done', done_items: 3, total_items: 3,
+      created_at: '2026-10-01 10:05:00', finished_at: '2026-10-01 10:09:00',
+      versions: ['1.0.0+0a1b2c3d'], enabled_scenarios: ['data_qa'], enabled_uploaded: [],
+      enabled_flow: '' },
+    { id: 'run_b', label: '改指令后', status: 'running', done_items: 1, total_items: 3,
+      created_at: '2026-10-01 11:05:00', finished_at: null,
+      versions: [], enabled_scenarios: null, enabled_uploaded: null, enabled_flow: null },
+    { id: 'run_c', label: '又改了一版', status: 'running', done_items: 0, total_items: 3,
+      created_at: '2026-10-01 12:05:00', finished_at: null,
+      versions: [], enabled_scenarios: [], enabled_uploaded: ['brief'], enabled_flow: 'fl_daily' },
   ],
   repeat: 1,
 }
@@ -283,6 +303,52 @@ async function main() {
     + '（配对观察不产出结论，设计稿 §5.4）—— 少了这条，"渲染成功"可能就是**一个空态**'
     + `或者一个空字符串（实得 ${html.length} 字符，缺 ${JSON.stringify(miss2)}，`
     + `表里的结论字样 ${JSON.stringify(leaked)}，h2 = ${JSON.stringify(h2 ? h2[1] : null)}）`)
+
+  /* ⑤ 🆕 ③b 那条时间线（批 14 §4.2）。**只切这一段来判**：时间线之后紧跟着 ④/⑤ 两张卡，
+     把它们扫进来会让下面那条"结论字样"的判据替**别的卡**背书（反过来也一样）。
+     ⚠️ 切法 = 从「改动前后」这个标题起到**下一张 `ev-card`** 为止 —— 它是卡 ③ 的最后一块。 */
+  const tlStart = html.indexOf('改动前后')
+  let tl = tlStart >= 0 ? html.slice(tlStart) : ''
+  const cut = tl.indexOf('ev-card')
+  if (cut >= 0) tl = tl.slice(0, cut)
+  /* 🔴 三段顺序 = **服务端给的升序**（最老的在最左）。⛔ 界面不许自己 `reverse()`
+     —— 这里钉的正是那件事：如果谁在模板里又反了一遍，三个位置会整体倒过来。 */
+  const order = ['改指令前', '改指令后', '又改了一版'].map(s => tl.indexOf(s))
+  const need5 = [
+    '改动前后',
+    '1.0.0+0a1b2c3d',                    // 正文：版本号 + 内容摘要（批 14a 的归因值）
+    '跑过的条目都没用到上传技能',          // 正文：跑过、但一条都没用到技能
+    '还没跑出条目',                        // 正文：**一条都没跑完** ⇒ 与上一条**不是一件事**
+    'data_qa', 'brief',                    // 勾选：有值
+    '没有勾',                              // 勾选：知道、一条都没勾（`[]`）
+    /* 🔴 这一句必须是**整句**，⛔ 不是裸的「没记录」—— 流程那一格的未知态**逐字**也是
+       「没记录」，只判那三个字的话，把**勾选**那两格的未知态兜成"没有勾"之后
+       断言**照样通过**（本检查的 M5 第一版就是这么没红的：断言匹配到了**邻居**，
+       见 `false-green-test-traps.md` 第 25 条）。 */
+    '没记录（这次回放没留下这一项）',       // 勾选：快照里**没有这个键**（`null`）
+    '关掉了（这次没挂流程）',               // 流程：空串 = 明确关掉（⛔ 与"没记录"不同义）
+    'fl_daily',                            // 流程：有值
+    '与上一条对比',                         // 相邻两段一键进 ⑤
+    '这一次还没跑完',                       // 拿没跑完的去比，必须说出来
+  ]
+  const miss5 = need5.filter(s => !tl.includes(s))
+  const leaked5 = forbidden.filter(s => tl.includes(s))
+  /* 流程那一格的未知态（`enabled_flow: null`）只说了「没记录」这三个字 ⇒ 单独数**次数**：
+     整段里光秃秃的那三个字应该**恰好一处**（勾选那两格用的是上面那句整句，
+     后面紧跟一个全角括号 ⇒ 用负向前查把它们排除掉）。
+     ⛔ 别把裸的「没记录」并进 `need5`：它是个会被**邻居**满足的判据（M5 第一版就这么没红的）。 */
+  const flowUnknown = (tl.match(/没记录(?!（)/g) || []).length
+  assert(tl.length > 200 && miss5.length === 0 && leaked5.length === 0 && flowUnknown === 1
+    && order.every((v, i) => v >= 0 && (i === 0 || v > order[i - 1])),
+    '⑤ 🆕 时间线真的渲出来了：每一段带**当时**的正文（含内容摘要）与勾选，'
+    + '而且**三态分得开** —— `null`（没记录）/ `[]`（知道、没有勾）/ 有值是三句话，'
+    + '`versions` 空表还要再分"跑过但没用技能"与"一条都没跑完"'
+    + '（把"当时不知道"读成"当时没勾"，正是这条时间线要防的事）；'
+    + '相邻两段有进 ⑤ 的入口，且全文**没有** `winner`/`delta`/「胜出」这类字样'
+    + '（⛔ 这一层也不许算结论）；段序 = 服务端给的**升序**（界面自己 `reverse()` 过就会红）'
+    + `（实得 ${tl.length} 字符，缺 ${JSON.stringify(miss5)}，`
+    + `结论字样 ${JSON.stringify(leaked5)}，三段位置 ${JSON.stringify(order)}，`
+    + `「没记录」出现 ${flowUnknown} 次〔流程那格应为 1〕）`)
 }
 
 main()
@@ -302,9 +368,12 @@ main()
   })
 
 /* ── 变异（`node checks/mutate.js checks/eval_render_smoke_check.js`）─────────────
- * 四条变异，一条一坑。⚠️ 它们都**不是"改坏功能"**，是**改出白屏 / 空屏 / 假绿**：
+ * 七条变异，一条一坑。⚠️ 它们都**不是"改坏功能"**，是**改出白屏 / 空屏 / 假绿 /
+ * 把"不知道"读成"没问题"**：
  * M1 复刻 `ToolsView` 那次 TDZ；M2 复刻本检查**当场抓到**的那个 bug（裸 `s.`）；
  * M3 把载荷的取法改错（证明 ④ 不是在数空气）；M4 本检查自己取错导出。
+ * 🆕 M5/M6/M7 打的是 ③b 那条时间线（批 14c-2）的三件事：**三态**、
+ * **空表的两种含义**、**顺序**（界面自己 `reverse()`）。
  */
 const MUTATIONS = [
   ['M1 TDZ：`setsState` 在声明之前被读（注册那一刻就求值 ⇒ 整屏白页）',
@@ -328,4 +397,22 @@ const MUTATIONS = [
    // ⚠️ 锚点必须**跨到下一行**（单行锚点在这条变异自己的文本里也出现一次 ⇒ 命中 2 处）
    [['const Comp = mod.default\n  assert(typeof Comp', 'const Comp = mod.defaultX\n  assert(typeof Comp']],
    'SSR 产物导出的是一个组件'],
+
+  /* 🆕 ⑤ 那三条变异（批 14c-2）。⚠️ 它们改的**都不是"坏掉"**，是那三件**看起来更顺眼**的事。 */
+  ['M5 三态塌成两态：『没记录』兜成『没有勾』（把"当时不知道"读成"当时没勾"）',
+   'src/views/EvalView.vue',
+   [["if (v === null || v === undefined) return { k: 'unknown', t: '没记录（这次回放没留下这一项）' }",
+     "if (v === null || v === undefined) return { k: 'none', t: '没有勾' }"]],
+   '时间线真的渲出来了'],
+
+  ['M6 空表两种含义塌成一种：**一条都没跑完**也说「跑过的条目都没用到上传技能」'
+   + '（这是句会被读成结论的话，而它是假的）',
+   'src/views/EvalView.vue',
+   [["  if (!t.done_items) return { k: 'unknown', t: '还没跑出条目' }\n", '']],
+   '时间线真的渲出来了'],
+
+  ['M7 界面自己 `reverse()` 一遍（时间线成了倒序 ⇒ 从右往左读，"改动前后"整个反了）',
+   'src/views/EvalView.vue',
+   [['v-for="(t, i) in timeline"', 'v-for="(t, i) in timeline.slice().reverse()"']],
+   '时间线真的渲出来了'],
 ]

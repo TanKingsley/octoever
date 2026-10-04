@@ -5,6 +5,12 @@
 import re
 from typing import Any
 
+#: 🆕 批 9：**「输入超出模型处理上限」的唯一一份判据**。
+#: 🔴 它同时是下面 `ERROR_PATTERNS` 里的**文案规则**，也是 `is_context_length_error()`
+#: 的**分支判据** —— 两处**必须是同一条**。⛔ 别在别处（例如 agent 那条链上）再抄一份：
+#: 两份一定会漂，而漂的形态是"翻译说是超限、分支却按通用失败处理"，两边都不报错。
+CONTEXT_LENGTH_PATTERN = r"context length|maximum context length|token.*limit"
+
 # 匹配模式 → 中文翻译（按优先级排列，越具体越靠前）
 ERROR_PATTERNS: list[tuple[str, str]] = [
     # ---- MySQL ----
@@ -90,7 +96,7 @@ ERROR_PATTERNS: list[tuple[str, str]] = [
      "连接 AI 服务失败，请检查网络和代理设置"),
     (r"model.*not found|404.*model",
      "AI 模型配置有误，请检查模型名称是否正确"),
-    (r"context length|maximum context length|token.*limit",
+    (CONTEXT_LENGTH_PATTERN,
      "输入内容超出了模型的处理上限，请精简查询或减少 Schema"),
 
     # ---- 数据相关 ----
@@ -131,6 +137,20 @@ def translate(error_text: str, context: str = "general") -> str:
 
     # 无匹配时的降级处理
     return _fallback(text, context)
+
+
+def is_context_length_error(error_text: Any) -> bool:
+    """这条错误是不是「输入超出模型处理上限」？（🆕 批 9 的降级分支用它）
+
+    🔴 判据就是 `CONTEXT_LENGTH_PATTERN` —— 与 `translate()` 命中的是**同一条**，
+    所以「翻译出来的那句话」与「走哪条分支」永远不会互相矛盾。
+    ⚠️ 大小写不敏感，与 `translate()` 的 `re.IGNORECASE` 一致（各家 provider 的
+    文案大小写不一致：`maximum context length` / `Token limit exceeded`）。
+
+    ⚠️ 它只回答"是不是"，**不回答"该说什么"**：文案归调用点（agent 那条链写的是
+    "交出部分答案"那一句，因为它还要连带决定走降级而不是直接失败）。
+    """
+    return bool(re.search(CONTEXT_LENGTH_PATTERN, str(error_text or ""), re.IGNORECASE))
 
 
 def _fallback(text: str, context: str) -> str:

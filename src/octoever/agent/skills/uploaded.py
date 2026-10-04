@@ -318,6 +318,51 @@ def dir_digest(d) -> str:
     return _digest_of(pairs)
 
 
+#: 摘要**算不出来**时占的那一位（🔴 是**后缀的占位**，⛔ 不是"回落成裸版本号"）。
+DIGEST_UNKNOWN = "unknown"
+
+
+def attributed_version(skill: UploadedSkill) -> str:
+    """归因列上**如实记**的版本值：`<版本号>+<内容摘要前 8 位>`（批 14 §4.1）。
+
+    ## 为什么要有这个后缀
+
+    `SKILL.md` 的 `version` 是**上传者手写**的。改了正文而没升版本 ⇒ 两次回放
+    **看起来是同一版**，实则提示词已经不同 ⇒ 评估的归因**落在错的键上**，
+    环闭不上（设计稿 `agent-closed-loop-design.md` §2.2 那一格）。接上摘要之后，
+    "同一版号两种内容"在读侧**当场分得开**。
+
+    ## 四条纪律
+
+    1. 🔴 **只改归因值的构造，⛔ 不改 `UploadedSkill.version` 本身**：那个字段还喂着
+       目录（`catalog`）、装卸闸门（同版号内容必须一致）、界面上「v1.0.0」那行字。
+       把后缀挂到它身上 = 让一次**记录口径**的改动去污染**比较与展示**的口径。
+    2. 🔴 **用 `dir_digest`，⛔ 不用 `_fingerprint`**：后者算的是 `(路径, mtime_ns)`，
+       **改内容不改 mtime 就检测不到** —— 而"改了正文忘升版本"正是这里要挡的那件事
+       （两种指纹的对照表与"最贵的一个错"的警告在 `_fingerprint` 上面那段）。
+    3. 🔴 **算不出来也要占住后缀位**（`+unknown`），⛔ **绝不回落成裸版本号**：
+       裸的 `1.0.0` 在新读数下**有歧义** —— 它可能是本批之前落的老行，也可能是本批之后
+       一次算不出摘要的新行，读侧只能靠猜。**形状恒定**才谈得上可比。
+       ⛔ 同理**不让异常冒泡**：它一冒出去，调用方（`loop.py::_skill_card_mount` 的
+       `except`）会把**整块名片**丢掉 —— 一个坏目录换来"这个空间一条技能都看不见"，
+       代价远大于一个 `unknown`（同 `_scenario_mount` 那条 fail-open 的方向）。
+    4. 🔴 **只认 `skills_root()` 底下的目录**：`UploadedSkill.root` 的默认值是 `Path()`，
+       而它**等于当前目录** ⇒ 少了这道判，一次合成对象（或将来某个调用点忘了传 root）
+       就会把**整个工作目录**（本仓含 1.8G 的 `data/`）`rglob` 一遍去算摘要。
+       那不是摘要，是 IO 事故。判不出来 ⇒ 走 `unknown`（保守方向正确）。
+    """
+    root = getattr(skill, "root", None)
+    # ⚠️ `root` 也可能是 `None`（合成对象，见 `tests/test_agent_skill_card.py::_disk_skill`）
+    # —— 与"目录不在根底下"同一条处置，⛔ 不进下面那个 `except`（那不是 IO 失败）。
+    if root is None or not root.is_dir() or skills_root() not in root.parents:
+        return f"{skill.version}+{DIGEST_UNKNOWN}"
+    try:
+        return f"{skill.version}+{dir_digest(root)[:8]}"
+    except Exception:  # noqa: BLE001 —— 见上面第 3 条（读了盘，任何 IO 异常都只降级成占位）
+        logger.warning("算技能 %s 的内容摘要失败，归因值按未知记", skill.id, exc_info=True)
+        return f"{skill.version}+{DIGEST_UNKNOWN}"
+
+
 def scan() -> ScanResult:
     """扫盘（**带指纹缓存**）。**根目录不存在 ⇒ 空结果**（⛔ 不是错误：没装过技能是正常态）。
 

@@ -34,8 +34,15 @@ const MUTATIONS = [
     [["  'round_end',\n  'tool_call',\n  'tool_result',\n  'done',\n  'paused',\n  'error',\n]",
       "  'round_end',\n  'tool_call',\n  'tool_result',\n  'done',\n  'paused',\n]"]],
     '与后端'],
+  /* ⚠️ 这一条的**左边**必须是 `agent-events.js` 里**当前**那个值，右边必须是**另一个**值
+     （这里刻意往回走一格：守的是"两边必须相等"，改新改旧只要不等就该红）。
+     🔴 **抬契约版本时必须同步改它** —— 抬到 3 那次我漏了，`replace` 找不到目标、
+     变异变成**空操作**（实测：`node checks/mutate.js` 报「原文校验不过：一次都没出现」。
+     ✅ 这一条是**响**的，不是静默的：`mutate.js` 跑之前先校验原文在不在）。
+     ⛔ 别只在"改前端版本号"时想起它 —— 它跟着的是**两边任一侧**的版本（后端 `events.py`
+     抬版本而前端不动，这条同样会失效，只是那时失的是"变不出不一致"）。 */
   ['T2 契约版本两边不一致（前端按旧口径解新帧）', 'src/lib/agent-events.js',
-    [['export const CONTRACT_VERSION = 1', 'export const CONTRACT_VERSION = 2']],
+    [['export const CONTRACT_VERSION = 3', 'export const CONTRACT_VERSION = 2']],
     'CONTRACT_VERSION'],
   ['T3 某个 stage 既没处理体也没登记不消费（真正的"忘了写"）', 'src/lib/agent-events.js',
     [["  'think',\n  'tool_call',", "  'tool_call',"]],

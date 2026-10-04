@@ -719,6 +719,59 @@ let SFC_SRC = ''
   // `|| null` 而不是 `|| []`
   assert(/d\.configurable_external \?\? null/.test(src),
     '⑤ 🔴 目录取的是 `?? null`（写成 `|| []` 会把"看不到"与"平台没有"合并）')
+
+  /* ══ 🆕 批 9：分组 6 的**第三个**旋钮（输入上限 `context_input_max`）══
+     🔴 三条不变式，每条的失效形态都是**静默**的（build 绿、其余断言绿、界面上看着正常）：
+       ① 它**单独提交**（⛔ 不并进 `commitBudget` 那一对）—— 并进去的话，"只拖了上限"
+          会把两个预算一起从"跟随平台默认"变成"本空间自己的值"，而用户根本没碰过它们；
+       ② 提交前必须判**"数字没变"** —— 服务端把"带了这个键"读作**表态**
+          （`None` = 不动它）⇒ 误触一下（点一下滑块再松手）就**永久脱离平台默认**，
+          而屏幕上那个数字一个字都没变；
+       ③ 面板绑的是**草稿**、提交挂在 `@change`（松手）上 —— 绑真值 + `v-model` 会在
+          拖动过程中每格发一次 PUT（每次都要写一遍租户配置）。
+     ⚠️ 判据一律只看**这一个函数体 / 这一个元素**，⛔ 不扫全文：本文件上面记过那条教训 ——
+     整文件扫会被自己的注释打红，而注释恰恰是下一手最需要看到的东西。 */
+  /* ⚠️ 抠这个函数体**必须从 `SFC_SRC`（= 那份 .vue 的 `<script>`）**，⛔ 不是本块的
+     `src`（那是 `stores/app.js`）：`ast` 也属于 app.js ⇒ 用 `fnByName(ast, …)` 找一个
+     组件里的函数**恒返回 null**，于是下面那两条**恒红**（看着像"实现错了"，
+     其实是装置找错了文件）。同 ④e 那块自己编 `ast2` 的理由。 */
+  const past = parser.parse(SFC_SRC, { sourceType: 'module', plugins: ['jsx'] })
+  const imFn = fnByName(past, 'commitInputMax')
+  assert(!!imFn, '⑤b 取到 commitInputMax 函数体（取不到 ⇒ 下面两条恒红，而变异机读成"没红"）')
+  if (imFn) {
+    const imTxt = SFC_SRC.slice(imFn.start, imFn.end)
+    assert(/context_input_max/.test(imTxt) && !/max_iters|total_timeout_s/.test(imTxt),
+      '⑤b 🔴 `commitInputMax` **只发 `context_input_max`**'
+      + '（并进那一对 ⇒ 只拖上限也会把两个预算一起冻结，而用户没碰过它们）')
+    assert(/===\s*app\.agentCfg\.contextInputMax/.test(imTxt),
+      '⑤b 🔴 数字没变就**一个字节都不发**（丢了它 ⇒ 误触一下 = 永久脱离平台默认，'
+      + '而屏幕上什么都没变）')
+  }
+  /* ⚠️ 这里从 `SFC_SRC` 里**只取那一个 `<input>` 元素**（同上：注释里写着
+     `:value="inputMaxDraft"` 之类的话也不能被算进去）。取不到 ⇒ 当场断言，⛔ 不许静默跳过。 */
+  /* ⚠️ 模板那一行得自己读那份 `.vue`：`SFC_SRC` 只是**脚本块**（`jsAst(descriptor, 'acp')`
+     取的是 `descriptor.script.content`）⇒ 拿它找 `<input>` 恒找不到（同 ④/④e 那两块的读法）。 */
+  const vueSrc = fs.readFileSync(path.join(ROOT, 'src/components/AgentConfigPanel.vue'), 'utf8')
+  const imInput = (vueSrc.match(/<input[^>]*@change="commitInputMax"[^>]*>/) || [''])[0]
+  assert(imInput !== '', '⑤b 取到输入上限那个 `<input>`（装置锚点失效）')
+  assert(/type="range"/.test(imInput) && /:value="inputMaxDraft"/.test(imInput)
+    && /@input="onInputMaxInput"/.test(imInput) && !/v-model/.test(imInput),
+    '⑤b 🔴 输入上限的滑块绑**草稿**并只在松手时提交'
+    + `（⛔ 不是 \`v-model\`：拖一格发一次 PUT）` + `（实得：${imInput.trim() || '(没找到)'}）`)
+  /* store 侧：乐观写必须在 `!== undefined` 守卫内。
+     🔴 少了它的症状**不是"发错键"**：别的任何一次保存（比如去勾一个工具）都会把
+     `contextInputMax` 一起写成 `undefined` ⇒ 滑块 `:value` 变空、那一行数字**消失**，
+     而这次保存本身完全成功（灯是绿的）。 */
+  let imGuarded = false
+  walkJs(sv, n => {
+    if (n.type !== 'IfStatement') return
+    const t = src.slice(n.start, n.end)
+    if (!/context_input_max/.test(t)) return
+    if (/!==\s*undefined/.test(src.slice(n.test.start, n.test.end))) imGuarded = true
+  })
+  assert(imGuarded,
+    '⑤b 🔴 `context_input_max` 的乐观写也在 `!== undefined` 守卫内'
+    + '（丢了它 ⇒ 任何一次别的保存都会把这个数写成 undefined，那一行数字直接消失）')
 }
 
 // ══ ⑥ 构建产物：新字段真的进了包 + index.html 指的 hash 真的在 ═══════════════
@@ -740,6 +793,10 @@ let SFC_SRC = ''
                      // 🔄 S3′ 撤掉的是 `scenario_ids` / `flow_id` 两个实发键 ——
                      // 它们**一个字都不该再出现在产物里**（负断言在下面）。
                      'skill_ids', 'skills',
+                     // 🆕 批 9：输入上限的**实发键**（分组 6 的第三个旋钮）。
+                     // ⚠️ 钉它是因为"结构断言绿 + 产物里没有"是可能的：面板改了、
+                     // 构建用的却是旧产物 —— 那时界面上根本没有这个滑块。
+                     'context_input_max',
                      // 🆕 批 8b / 🔄 S3′：`agent-skills-flow` = 流程那半边的单选分组名
                      //（⛔ 别只钉 `skills` —— 那是读面的键）。
                      'agent-skills-flow',
@@ -1118,5 +1175,33 @@ const MUTATIONS = [
     ["maxUploadedIds: typeof d.skills.max_uploaded_ids === 'number'",
      "maxUploadedIds: typeof d.skills.max_ids === 'number'"],
   ], ["`maxUploadedIds` 取自服务端的 `d.skills.max_uploaded_ids`"]],
+
+  /* 🆕 批 9：分组 6 的第三个旋钮（输入上限）。四条分别打 ①②③ 与 store 那道守卫 ——
+     与三条断言一一对应（守卫那一条与 ⑤b 最后那条断言是**同一条判据的两个面**：
+     变异改的是 store、断言读的也是 store）。 */
+  ["M25 🔴 输入上限**并进**那一对（只拖上限会把两个预算一起冻结）",
+   "src/components/AgentConfigPanel.vue", [
+    ["  app.saveAgentConfig({ context_input_max: inputMaxDraft.value })",
+     "  app.saveAgentConfig({ context_input_max: inputMaxDraft.value,\n"
+     + "    max_iters: itersDraft.value, total_timeout_s: timeoutDraft.value })"],
+  ], ["`commitInputMax` **只发 `context_input_max`**"]],
+
+  ["M26 🔴 输入上限**不判「数字没变」**（误触一下 = 永久脱离平台默认）",
+   "src/components/AgentConfigPanel.vue", [
+    ["  if (inputMaxDraft.value === app.agentCfg.contextInputMax) return",
+     "  if (false) return"],
+  ], ["数字没变就**一个字节都不发**"]],
+
+  ["M27 🔴 输入上限改用 `v-model` 绑真值（拖一格发一次 PUT）",
+   "src/components/AgentConfigPanel.vue", [
+    [":value=\"inputMaxDraft\" @input=\"onInputMaxInput\" @change=\"commitInputMax\">",
+     "v-model=\"inputMaxDraft\">"],
+  ], ["输入上限的滑块绑**草稿**并只在松手时提交"]],
+
+  ["M28 🔴 store 里把输入上限的 `!== undefined` 守卫拆了（其它保存会把它写成 undefined）",
+   "src/stores/app.js", [
+    ["if (patch.context_input_max !== undefined) {",
+     "if (true) {"],
+  ], ["`context_input_max` 的乐观写也在 `!== undefined` 守卫内"]],
 
 ]

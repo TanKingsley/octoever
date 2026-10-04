@@ -123,6 +123,20 @@ class AgentConfigRequest(BaseModel):
         # `agent_config_store.budget_mismatch`，不自洽 ⇒ 400。
         description="一轮对话的服务端总预算（秒，30~1200）。不传 = 这次不动它。"
                     "必须撑得下 `max_iters` 轮（每轮最坏约 25s），否则整个请求 400。")
+    context_input_max: int | None = Field(
+        default=None, ge=16000, le=1000000,
+        # 🔴 范围是**与 store 同源的第二道**（权威在
+        # `utils/agent_config_store.py::MIN/MAX_CONTEXT_INPUT_MAX`）。
+        # 🆕 批 9：**输入 token 上限** —— ⛔ 它不是"模型窗口"，有意不引入那个概念
+        # （用户要理解的是"这次能发多少进去"，而"窗口减输出预留再乘系数"是三道弯的算术）。
+        # 🔴 下界 16000 **不是随手取的**：闸门判的是「输入估算 + 输出预留 ≤ 上限」，
+        # 预留 ≈ `1.5 × llm_max_tokens`(8192) ≈ 12288 ⇒ 下界必须 > 预留，
+        # 否则这个值一配进去，**任何**输入都判超限 ⇒ 每轮都在裁剪。
+        # 🔴 **`0` ⛔ 不是"关闭"**（与 `context_turns` 的 0 语义**相反**）：
+        # 放开这个口子 = 每轮把几十万 token 静默发出去且没有红灯，故 `ge` 兜住了它。
+        # 顺带一提：`ge=16000` 这条本身就使得 `0` 在协议层就被拒 —— 那是有意的第二道。
+        description="单次任务里、一次模型调用最多发进去多少 token（16000~1000000）。"
+                    "不传 = 这次不动它（**不是**关闭闸门，也**不是**恢复默认）。")
     skill_ids: list[str] | None = Field(
         default=None, max_length=7,
         # 🔄 S3′：`scenario_ids`（多选）+ `flow_id`（互斥单选）**合成一条线**。

@@ -168,6 +168,41 @@ MIN_SECONDS_PER_ITER = 25.0
 _MAX_ITERS_SUBKEY = "max_iters"
 _TOTAL_TIMEOUT_SUBKEY = "total_timeout_s"
 
+#: 🆕 批 9：**单次 run 内、一次模型调用最多发进去多少 token** 的取值范围（含端点）。
+#: **三处同源**（同 `MIN_AGENT_ITERS` 那条）：这里、`api/schemas.py::AgentConfigRequest`
+#: 的 `ge/le`、`api/routes_agent.py::put_agent_config` 的第二道校验。改一处要一起改。
+#:
+#: 🔴 下界 **16000 不是随手取的**：闸门判的是「**输入估算 + 输出预留** ≤ 上限」，
+#: 而预留是 `1.5 × llm_max_tokens`（8192）≈ **12288**。下界必须 **> 预留**，否则
+#: 这个值一配进去，**任何**输入（哪怕只有系统提示词）都判超限 ⇒ 每一轮都在裁剪，
+#: 用户看到的是"这东西疯了"。16000 给 12288 留了约 3.7k 的头寸。
+#: ⚠️ 它同时是**成本闸**：上限越大，每轮真发出去的 token 越多（值不值得由空间自己定）。
+#:
+#: 🔴 上界 1000000（100 万）：够到当前最大窗口的模型，且**不是**"放开"——
+#: 放开只能由"这个空间没配过"（库里 `None` ⇒ 回落 `settings.agent_context_input_max`，
+#: 见 `config.py` 那段的 `0 ⛔ 不是关闭`）表达。
+MIN_CONTEXT_INPUT_MAX = 16000
+MAX_CONTEXT_INPUT_MAX = 1000000
+
+#: 输入 token 上限的内层键名。
+_CONTEXT_INPUT_MAX_SUBKEY = "context_input_max"
+
+#: **输出预留系数**（批 9）：闸门判的是「输入估算 + 预留 ≤ 上限」，⛔ 不是"输入 ≤ 上限"。
+#: 发模型的是输入，而回复要占输出额度（`llm_max_tokens` = 8192，且**工具调用的参数
+#: 也算输出**）⇒ 预留取它的 **1.5 倍**，给参数留位置。
+OUTPUT_RESERVE_FACTOR = 1.5
+
+
+def output_reserve_tokens(llm_max_tokens: int) -> int:
+    """由 `settings.llm_max_tokens` 算出**输出预留**（token）。
+
+    🔴 它是一个**函数**而不是散在各处的一个乘法（同 `budget_mismatch` 的理由）：
+    "上限"与"预留"这两处一旦各算各的，漂移的形态是——闸门按 A 判、校验按 B 判，
+    而两边都不报错：用户把上限设成刚好够用的值，界面说"设置成功"，
+    实际每一轮都在裁剪。⛔ 别在这里夹下限（那是 `MIN_CONTEXT_INPUT_MAX` 的事）。
+    """
+    return int(llm_max_tokens * OUTPUT_RESERVE_FACTOR)
+
 #: 已启用「方案」的内层键名。
 #:
 #: 🔴 它是**白名单**：键不在 / 值是空表 = **一条都不启用**。
@@ -578,6 +613,56 @@ class AgentConfigStore(TenantConfigStoreMixin):
         finally:
             session.close()
 
+    # ── 🆕 批 9：输入 token 上限（工作台「预算」分组） ──────────────
+    def context_input_max(self, tenant_id: str) -> int | None:
+        """本空间配置的**输入 token 上限**；**没配过 / 值畸形 ⇒ `None`**（= 回落平台默认）。
+
+        ⚠️ **读面 fail-open**：任何异常（缺列 / 库抖动）都当"没配过"⇒ 回落平台默认。
+        与 `budgets` 同一条理由：这个闸门是**保护**、不是**准入** ——
+        上限读不到**不该**让整轮问答起不来。
+        ⛔ `None` 别在调用方用 `or` 合并成平台默认：本值没有合法域内的 0，
+        但同样的写法在本文件别处吞过 0（见 `budgets` 那段注释）。
+        """
+        session = get_meta_session()
+        try:
+            cfg = self._get_config(session, tenant_id) or {}
+        finally:
+            session.close()
+        return context_input_max_of(cfg.get(_CONFIG_KEY))
+
+    @_config_locked
+    def set_context_input_max(self, tenant_id: str, *, value: int) -> int | None:
+        """写**输入 token 上限**（**子键级合并**，见 `_merge_block`）；租户不存在 ⇒ `None`。
+
+        ⚠️ `None` 的语义在本端点全体是**这一次不动它**（同 `set_budgets`），
+        ⛔ 不是"删掉它" —— 所以本方法**没有**"传 None 就清空"的分支：
+        要表达"跟随平台默认"目前**没有入口**（与 `context_turns` / `budgets` 一致）。
+        ⇒ 调用方必须先判空再进来。
+
+        ⚠️ 范围校验**不在这里**（调用方 `PUT /agent/config` 必须在拿到真实
+        `tenant_id` 的地方做）—— 与 `set_kb_ids` 同一条分工。
+        🔴 但**类型**要在这里归一：`bool` 是 `int` 的子类，`True` 落库会变成 `true`，
+        而读侧 `context_input_max_of` 只认 int ⇒ 表现为"设了但没生效"。
+        """
+        if isinstance(value, bool):
+            raise TypeError("context_input_max 不接受 bool（True/False 是 int 的子类）")
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            _merge_block(cfg, {_CONTEXT_INPUT_MAX_SUBKEY: int(value)})
+            self._save_config(session, row, cfg)
+            return context_input_max_of(cfg.get(_CONFIG_KEY))
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
 
 def context_turns_of(raw) -> int | None:
     """把库里读到的原始值归一成 `int | None`。**畸形 ⇒ `None`**（= 跟随平台默认）。
@@ -637,6 +722,28 @@ def total_timeout_of(raw) -> float | None:
         return None
     value = float(value)
     if value < MIN_TOTAL_TIMEOUT_S or value > MAX_TOTAL_TIMEOUT_S:
+        return None
+    return value
+
+
+def context_input_max_of(raw) -> int | None:
+    """把库里读到的原始值归一成**输入 token 上限**。**畸形 / 越界 ⇒ `None`**。
+
+    ⚠️ 与 `max_iters_of` 逐字同一条纪律：`bool` 显式排掉、**越界不在读侧夹取**。
+    这里"不夹取"尤其要紧，理由与那边同源 —— 把库里躺着的 `100` 夹成一个看着
+    正常的 `16000`，会让"我明明设了 100"与"它按 16000 在跑"之间**没有任何红灯**。
+
+    🔴 **`None` ≠ `0`**：`None` = 这个空间**没表态** ⇒ 消费点回落
+    `settings.agent_context_input_max`；而 `0` 是**畸形值**（在下界以下）⇒ 同样归一成
+    `None`。⛔ 别把 `0` 当成"关闭这个闸门" —— 它与 `mcp_ext_description_max` 同形
+    （放开就静默花钱），理由写在 `config.py` 那个常量上面那段。
+    """
+    if not isinstance(raw, dict):
+        return None
+    value = raw.get(_CONTEXT_INPUT_MAX_SUBKEY)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value < MIN_CONTEXT_INPUT_MAX or value > MAX_CONTEXT_INPUT_MAX:
         return None
     return value
 

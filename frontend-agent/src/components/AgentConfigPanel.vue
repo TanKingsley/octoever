@@ -350,7 +350,12 @@
            现在它们落在 `Tenant.config["agent_config"]`，改完**当场生效**
            （`agent/loop.py::_effective_budget` 每个任务开头读一次，⛔ 不是每轮）。
 
-           🔴 **两个滑块一起提交**（`commitBudget` 发的是一**对**）—— 它们是一条约束的
+           🆕 批 9 加了**第三个**旋钮（输入上限，`context_input_max`）：它是**独立**的一项
+           （服务端对它的约束是"上限必须大于输出预留"，与轮次无关）⇒ **单独提交**
+           （`commitInputMax`），⛔ 别并进下面那个成对提交 —— 并进去的话，"只拖了上限"
+           会把两个预算也一起冻结，而用户根本没碰过它们。
+
+           🔴 **前两个滑块一起提交**（`commitBudget` 发的是一**对**）—— 它们是一条约束的
            两半：轮次 × 每轮最坏 ≲ 整轮预算。逐滑块提交的失效形态是"先松手的那一个"
            撞 400（用户想 8 轮 / 120s，可当前是 2 轮 / 120s ⇒ 先把轮次拖到 8 就超了），
            而成对提交让他**两个都摆好再松手**，一次落库。
@@ -362,8 +367,9 @@
            「**最多 N 次模型调用**」而不是「N 轮」，因为「轮」字在两个组里指的是两件事。
            ⚠️ 第二个滑块**故意保持「单轮最长」**（与工作台页脚同一口径）：那个「单轮」
            指的是一次提问到一次作答，是这个仓里既有且正确的用法，⛔ 别跟着一起改掉。
-           ⚠️ 上下界（`maxItersMin/Max`、`totalTimeoutSMin/Max`）**全部由后端下发**，
-           ⛔ 前端不写死 30 / 1200 —— 与 `kbMax`、`contextTurnsMin/Max` 同一条理由。
+           ⚠️ 上下界（`maxItersMin/Max`、`totalTimeoutSMin/Max`、`contextInputMaxMin/Max`）
+           **全部由后端下发**，⛔ 前端不写死 30 / 1200 / 16000~1000000 —— 与 `kbMax`、
+           `contextTurnsMin/Max` 同一条理由。
            🔴 秒滑块用 `step="1"` **不是 30**：`step` 会把不在栅格上的值**吸附**到最近一格
            （`<input type=range min=30 step=30 value=137>` 读出来是 150）⇒ 平台默认若被
            改成一个非 30 倍数的值，界面会显示一个**谁也不认得的数字**，而它正是
@@ -393,6 +399,27 @@
                      :value="timeoutDraft" @input="onTimeoutInput" @change="commitBudget">
               <span class="cfg-slider-v">单轮最长 {{ timeoutDraftLabel }}</span>
             </div>
+            <!-- 🆕 批 9：**输入上限**（本组第三个旋钮）。它管的是"这一次能发多少 token 进去"。
+                 ⚠️ `step="1"`（⛔ 不是 1000）与上面那个秒滑块**同一条理由**：`step` 会把
+                 不在栅格上的值**吸附**到最近一格 —— 平台默认值随时可能不是 1000 的倍数，
+                 那时界面会显示一个**谁也不认得的数字**，而它正是"界面上的数字与真正执行
+                 的那个对不上"这条要修的老毛病。标注走**草稿**（跟手指走），⛔ 不做四舍五入
+                 （写成「N 千」就又是一次"显示的不是真值"）。
+                 🔴 它与上面两个滑块**不是一对**：上面那两个是一条耦合约束的两半
+                 （见组头），这一个是**独立**的一项（服务端对它的约束是"上限必须大于输出
+                 预留"，与轮次无关）⇒ `commitInputMax` 单独提交，⛔ 别并进 `commitBudget`
+                 （并进去的话，只拖了这一格也会把两个预算一起冻结，而用户没碰过它们）。 -->
+            <div class="cfg-slider">
+              <input type="range" :min="app.agentCfg.contextInputMaxMin"
+                     :max="app.agentCfg.contextInputMaxMax" step="1"
+                     :value="inputMaxDraft" @input="onInputMaxInput" @change="commitInputMax">
+              <span class="cfg-slider-v">最多 {{ inputMaxDraft }} token 进模型</span>
+            </div>
+            <p class="cfg-note">
+              <strong>输入上限</strong>说的是「这一次能发多少进去」：估算超了就把**最老的那条
+              工具结果**换成一句省略说明（⛔ 不删消息、也不重跑已经做完的事），
+              这样一次长任务不会因为越跑越长而整轮失败。
+            </p>
             <p class="cfg-note">
               <strong>调用次数</strong>跨恢复累计（人工审批 / 挂起唤醒之后接着算），
               而<strong>单轮预算</strong>每次恢复重开 —— 两者要自洽：
@@ -400,10 +427,14 @@
             </p>
             <!-- 🔴 「跟随平台默认」这件事**必须说出来**：后端 `None`（没表态）与 `=N`
                  （表态了）是两条路，而本批**刻意不做**"恢复跟随默认"的写入口 ⇒
-                 拖过一次之后，平台改默认就不会再影响本空间（同「记忆设置」那条单向门）。 -->
-            <p v-if="budgetsAreDefault" class="cfg-note">
-              本空间<strong>没有单独设置过</strong> ⇒ 现在跟随平台默认。
-              一旦拖动，就变成<strong>本空间自己的值</strong>，以后平台改默认不会再跟过来。
+                 拖过一次之后，平台改默认就不会再影响本空间（同「记忆设置」那条单向门）。
+                 🆕 批 9：本组现在是**三个**旋钮，而它们**各有各的那扇门** ⇒
+                 判据从"两个都还是默认"（旧的那个 bool）改成**逐项点名**：
+                 只拖了上限时，说"预算跟随默认"是假话、说"都不跟随"也是假话 ——
+                 而用户正是靠这句话判断"平台改默认还会不会影响我"。 -->
+            <p v-if="followDefaults" class="cfg-note">
+              {{ followDefaults }}目前<strong>仍是平台默认</strong>（本空间没有单独设置过）；
+              一旦拖动就变成<strong>本空间自己的值</strong>，以后平台改默认不会再跟过来。
             </p>
           </template>
         </div>
@@ -834,12 +865,16 @@ function commitTurns() {
 // 挂载那一刻它还没回来 ⇒ 只赋一次会把草稿钉在初值上，而滑块看上去是"设成那个值了"。
 const itersDraft = ref(1)
 const timeoutDraft = ref(0)
+// 🆕 输入上限（批 9）：同一套草稿/真值分离（⛔ 别把滑块的 `input` 直接接上 `saveAgentConfig`）。
+const inputMaxDraft = ref(0)
 watch(() => app.agentCfg.maxIters, v => { itersDraft.value = v }, { immediate: true })
 watch(() => app.agentCfg.totalTimeoutS, v => { timeoutDraft.value = v }, { immediate: true })
+watch(() => app.agentCfg.contextInputMax, v => { inputMaxDraft.value = v }, { immediate: true })
 
 // `<input type=range>` 的 `value` 是**字符串** ⇒ 必须 `Number()`（同 `onTurnsInput`）。
 function onItersInput(e) { itersDraft.value = Number(e.target.value) }
 function onTimeoutInput(e) { timeoutDraft.value = Number(e.target.value) }
+function onInputMaxInput(e) { inputMaxDraft.value = Number(e.target.value) }
 
 /** 秒 → 人话。⛔ 未知（`0` = 还没读到）不显示成「0 秒」—— 未知 ≠ 零。 */
 function fmtTimeout(s) {
@@ -851,9 +886,20 @@ const budgetSummary = computed(() => (app.agentCfg.loaded
   ? `${app.agentCfg.maxIters} 次调用 · ${fmtTimeout(app.agentCfg.totalTimeoutS)}`
   : '—'))
 const timeoutDraftLabel = computed(() => fmtTimeout(timeoutDraft.value))
-/** 两项**都**是平台默认才说那句话（拖动会同时冻结两项，见 `commitBudget`）。 */
-const budgetsAreDefault = computed(
-  () => app.agentCfg.maxItersDefault && app.agentCfg.totalTimeoutSDefault)
+/** 本组三个旋钮里**哪几项仍是平台默认**（顿号分开，空串 = 三项都已是本空间自己的值）。
+ *  🔴 ⛔ **别再退回成一个 bool**：三项各有各的单向门，只拖了其中一项时，无论说
+ *  "都跟随"还是"都不跟随"都是**假话** —— 而用户正是靠这句话判断"平台改默认还会不会
+ *  影响我"，说错方向他就不会去手动对齐了（那是不可逆的：没有"改回跟随"入口）。
+ *  ⚠️ 两个预算**分开判**（⛔ 不是 `&&` 成一个词）：界面上它们总是成对提交，但
+ *  直调 API 可以只写其中一个 ⇒ 半态是可达的，`&&` 会在半态下**整对不提**、
+ *  于是把"那一项仍跟随默认"这句话吞掉。 */
+const followDefaults = computed(() => {
+  const parts = []
+  if (app.agentCfg.maxItersDefault) parts.push('调用次数')
+  if (app.agentCfg.totalTimeoutSDefault) parts.push('单轮预算')
+  if (app.agentCfg.contextInputMaxDefault) parts.push('输入上限')
+  return parts.join('、')
+})
 
 /** 两个预算**成对提交** —— 它们是一条耦合约束的两半，见模板那段注释。
  *  ⚠️ 「数字没变就一个字节都不发」的判据是**这一对**有没有变，⛔ 不是被拖的那一个：
@@ -868,6 +914,15 @@ function commitBudget() {
   const budget = timeoutDraft.value
   if (iters === app.agentCfg.maxIters && budget === app.agentCfg.totalTimeoutS) return
   app.saveAgentConfig({ max_iters: iters, total_timeout_s: budget })
+}
+
+/** 🆕 输入上限（批 9）**单独提交** —— ⛔ 不并进 `commitBudget`：上面那一对是耦合约束的
+ *  两半，这一项与"轮次 × 每次最坏 ≲ 预算"无关（服务端对它是另一条约束）。
+ *  ⚠️ 同款守卫：数字没变就**一个字节都不发**（哪怕这一格现在还是「跟随平台默认」）——
+ *  服务端把"带了这个键"读作**表态**⇒ 误触一下就会**永久脱离平台默认**。 */
+function commitInputMax() {
+  if (inputMaxDraft.value === app.agentCfg.contextInputMax) return
+  app.saveAgentConfig({ context_input_max: inputMaxDraft.value })
 }
 
 /** 目录里那份停用态**只用于兜底播种**（`bootstrap` 里），界面一律读本地乐观值。 */

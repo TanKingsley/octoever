@@ -112,6 +112,14 @@ export const useAppStore = defineStore('app', () => {
                          totalTimeoutSMin: 30, totalTimeoutSMax: 1200,
                          maxIters: 0, maxItersDefault: true,
                          maxItersMin: 1, maxItersMax: 30,
+                         // 🆕 输入上限（批 9 · 分组 6 的**第三个**旋钮）。**四个键都要有初值**，
+                         // 理由同一个 `disabledSkills`：`loadAgentConfig` 是整体替换 ⇒ 漏键就是
+                         // `undefined` ⇒ 滑块 `:max="undefined"` 会退化成浏览器默认的 100，
+                         // 而这个旋钮的真实范围是 16000~1000000（退化得尤其离谱）。
+                         // ⚠️ 初值只是"读到之前别炸"的占位，**权威永远是后端下发的那四个数**
+                         // （与 `maxItersMin/Max` 同一条理由）。
+                         contextInputMax: 0, contextInputMaxDefault: true,
+                         contextInputMaxMin: 0, contextInputMaxMax: 0,
                          // 🆕 S3′ **统一技能目录**（分组 7；原先是 `scenarios` + `flow` 两块）。
                          // **目录整体**来自后端，前端只搬。
                          // 🔴 初值必须是**空目录而不是 `null`**：面板那一组的门是
@@ -391,6 +399,13 @@ export const useAppStore = defineStore('app', () => {
         maxItersDefault: d.max_iters_is_default !== false,
         maxItersMin: typeof d.max_iters_min === 'number' ? d.max_iters_min : agentCfg.value.maxItersMin,
         maxItersMax: typeof d.max_iters_max === 'number' ? d.max_iters_max : agentCfg.value.maxItersMax,
+        // 🆕 输入上限（批 9 · 分组 6 的第三个旋钮）。同款读数纪律：**只搬不改**，
+        // 上下界由后端下发（与 `kbMax` / `maxItersMin/Max` 同一条理由）。
+        // ⚠️ 回落的是 `agentCfg.value.*`（上一次读到的值 / 初值），⛔ 不回落字面量。
+        contextInputMax: typeof d.context_input_max === 'number' ? d.context_input_max : agentCfg.value.contextInputMax,
+        contextInputMaxDefault: d.context_input_max_is_default !== false,
+        contextInputMaxMin: typeof d.context_input_max_min === 'number' ? d.context_input_max_min : agentCfg.value.contextInputMaxMin,
+        contextInputMaxMax: typeof d.context_input_max_max === 'number' ? d.context_input_max_max : agentCfg.value.contextInputMaxMax,
         // 🆕 S3′ **统一技能目录**（原来是 `scenarios` + `flow` 两块）。
         // 🔴 **整体替换**，与上面 `disabledSkills` 同一条纪律：`agentCfg.value` 是整体替换
         // ⇒ 漏这一行的话，保存失败回滚会把 `skills` 写成上一份的旧目录（或初值空目录），
@@ -553,6 +568,16 @@ export const useAppStore = defineStore('app', () => {
     if (patch.total_timeout_s !== undefined) {
       agentCfg.value.totalTimeoutS = patch.total_timeout_s
       agentCfg.value.totalTimeoutSDefault = false
+    }
+    // 🆕 输入上限（批 9 · 分组 6 的第三个旋钮）。判 `!== undefined`（同上面几条），
+    // 乐观写本地 + 翻掉「跟随平台默认」标记。
+    // ⚠️ 它**不并进上面那一对**：轮次 × 每轮最坏 ≲ 整轮预算 那条耦合与它无关，
+    // 服务端对它的约束是**另一条**（上限必须 > 输出预留，见 `routes_agent.py`）。
+    // ⇒ 单独成一路；并进 `commitBudget` 的话，"只拖了上限"会把两个预算也一起冻结
+    // （而用户没碰过它们）—— 那正是本组那句单向门提示在防的事。
+    if (patch.context_input_max !== undefined) {
+      agentCfg.value.contextInputMax = patch.context_input_max
+      agentCfg.value.contextInputMaxDefault = false
     }
     // 🆕 启用的技能 id（分组 7；S3′ 把方案与流程合成这**一条线**）。
     // 判 `!== undefined`（同上面那几条），乐观写本地。

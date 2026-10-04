@@ -160,15 +160,21 @@ def _snapshot_for(tenant_id: str, req: EvalReplayStart) -> dict:
     那个配置项"会静默不进快照，而"两组到底跑在什么配置上"正是这份快照的**全部意义**。
     `scenarios_block()` 的名字叫方案，但它回的就是**整个内层块**（那处 docstring 明写）。
 
-    ⚠️ `budgets` 取 `_effective_budget`（空间配置优先 → 回落平台设置）——
-    就是 `run_agent` 这次真正会用的那对数。报告侧拿 `max_iters` 做 `cross_check`：
+    ⚠️ `budgets` 取 `_effective_budget` / `_effective_context_input_max`
+    （空间配置优先 → 回落平台设置）—— 就是 `run_agent` 这次真正会用的那几个数。
+    报告侧拿 `max_iters` 做 `cross_check`：
     ⛔ 不能写"读报告那一刻的配置"，那会让历史回放的触顶判定跟着配置漂移。
+
+    🆕 批 9：**`context_input_max` 必须进来**。它不进的话，两次回放可以一组跑在
+    48000、另一组跑在 16000 上，而对比页**一个字都不会说** —— 读到的是
+    「同一个问题，第二次回答差很多」，真凶却是"第二次装不下、丢了三条早期结果"。
+    ⇒ 同一批把它并进 `budgets_differ`（那处只比 `max_iters`，漏了它等于没进）。
 
     ⚠️ **`skill_versions` 刻意不放进快照**：`run_agent` 每次自己算它、`add_item`
     **逐条**落库（比 run 级快照更精确，且那是"这次真的用了什么"）。
     再在快照里放一份 = 第二份真值，两者不一致时没人知道该信谁。
     """
-    from ..agent.loop import _effective_budget
+    from ..agent.loop import _effective_budget, _effective_context_input_max
     from ..utils.agent_config_store import get_agent_config_store
 
     block: dict = {}
@@ -181,7 +187,8 @@ def _snapshot_for(tenant_id: str, req: EvalReplayStart) -> dict:
     max_iters, total_timeout = _effective_budget(tenant_id)
     return {
         "agent_config": block,
-        "budgets": {"max_iters": int(max_iters), "total_timeout": float(total_timeout)},
+        "budgets": {"max_iters": int(max_iters), "total_timeout": float(total_timeout),
+                    "context_input_max": int(_effective_context_input_max(tenant_id))},
         "ctx": {"enable_masking": bool(req.enable_masking),
                 "max_rows": req.max_rows, "as_of": req.as_of},
     }
@@ -306,11 +313,25 @@ def eval_add_cases(set_id: str, req: EvalCasesAdd, request: Request):
 
 @router.get("/eval/sets/{set_id}/runs")
 def eval_list_runs(set_id: str, request: Request):
-    """这个评估集上的历次回放（对比视图的选源）。"""
+    """这个评估集上的历次回放（对比视图的选源）＋**一条时间线**（批 14 §4.2）。
+
+    ## 两个列表为什么都在这里
+
+    - `runs`：**降序**（最近的在最前）—— 给"挑两次来对比"用，`EvalView` 那两个
+      选择框就是它的消费者，顺序**不能动**；
+    - 🆕 `timeline`：**升序**，且每一段多带三样当时的事实（那一跑用过的正文指纹 /
+      勾了哪几条 / 流程 id）—— 给"**这两次之间发生了什么**"用。
+
+    🔴 **两个顺序是刻意的，⛔ 不是重复**：让界面自己 `reverse()` 一遍，
+    就多出一份"谁负责顺序"的实现 —— 而本仓为"同一件事两处实现"付过代价。
+    两条各自的顺序写在各自那一段上，谁也不用猜对方。
+    """
     tenant_id, _ = _eval_tenant(request)
     store = EvalStore()
     _set_or_404(store, set_id, tenant_id)
-    return {"runs": store.list_runs(set_id), "repeat": MAX_REPEAT}
+    return {"runs": store.list_runs(set_id),
+            "timeline": store.runs_timeline(set_id),
+            "repeat": MAX_REPEAT}
 
 
 @router.post("/eval/sets/{set_id}/runs")
@@ -426,11 +447,22 @@ def eval_compare(a: str, b: str, request: Request):
     return {
         "a": {"id": run_a["id"], "label": run_a["label"], "status": run_a["status"],
               "created_at": run_a["created_at"], "finished_at": run_a["finished_at"],
-              "max_iters": ba.get("max_iters"), "total_timeout": ba.get("total_timeout")},
+              "max_iters": ba.get("max_iters"), "total_timeout": ba.get("total_timeout"),
+              "context_input_max": ba.get("context_input_max")},
         "b": {"id": run_b["id"], "label": run_b["label"], "status": run_b["status"],
               "created_at": run_b["created_at"], "finished_at": run_b["finished_at"],
-              "max_iters": bb.get("max_iters"), "total_timeout": bb.get("total_timeout")},
-        "budgets_differ": ba.get("max_iters") != bb.get("max_iters"),
+              "max_iters": bb.get("max_iters"), "total_timeout": bb.get("total_timeout"),
+              "context_input_max": bb.get("context_input_max")},
+        # 🆕 批 9：**三个都要比**。⚠️ 只比 `max_iters` 是这条断言原来唯一守着的东西，
+        # 而它当时是对的（那时只有一对预算）；现在预算不止一对 ⇒ 漏比的后果是
+        # "两组跑在不同上下文上限上，对比页一声不响"（见上面快照那处 docstring）。
+        # ⚠️ 缺键走 `None`：老快照**没有** `context_input_max`（批 9 之前的回放）
+        # ⇒ 两边都是 `None` ⇒ `!=` 为假 ⇒ 如实报"没差异"。
+        # ⛔ 别为了"更稳"塞一个默认值（例如拿平台默认兜底）：那会把"两边都未知"
+        # 画成"两边都是 48000"，而它们可能真的跑在不同的数上。
+        "budgets_differ": (ba.get("max_iters") != bb.get("max_iters")
+                           or ba.get("total_timeout") != bb.get("total_timeout")
+                           or ba.get("context_input_max") != bb.get("context_input_max")),
         "summary_a": eval_report.summarize(items_a, max_iters=ba.get("max_iters")),
         "summary_b": eval_report.summarize(items_b, max_iters=bb.get("max_iters")),
         "compare": eval_report.compare(items_a, items_b, store.cases_of(run_a["set_id"])),

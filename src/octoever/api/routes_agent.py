@@ -438,8 +438,15 @@ async def get_agent_config(request: Request):
     tenant_id = get_tenant(request)
     from ..config import settings
     from ..utils.agent_config_store import (
-        MAX_AGENT_ITERS, MAX_CONTEXT_TURNS, MAX_KB_IDS, MAX_TOTAL_TIMEOUT_S,
-        MIN_AGENT_ITERS, MIN_CONTEXT_TURNS, MIN_TOTAL_TIMEOUT_S,
+        MAX_AGENT_ITERS,
+        MAX_CONTEXT_INPUT_MAX,
+        MAX_CONTEXT_TURNS,
+        MAX_KB_IDS,
+        MAX_TOTAL_TIMEOUT_S,
+        MIN_AGENT_ITERS,
+        MIN_CONTEXT_INPUT_MAX,
+        MIN_CONTEXT_TURNS,
+        MIN_TOTAL_TIMEOUT_S,
     )
     from ..utils.doc_store import owned_kb_ids
 
@@ -458,6 +465,11 @@ async def get_agent_config(request: Request):
     # 🆕 两个预算：同款口径（`None` = 没配过 ⇒ 回吐平台默认值 + `_is_default` 布尔）。
     # ⚠️ **一次读出来**（`budgets` 一次库查询给两个值）—— 它们是一笔账，见 store 那处。
     iters, budget = _agent_cfg_store().budgets(tenant_id)
+    # 🆕 批 9：**输入 token 上限**（同款口径：`None` = 没配过 ⇒ 回吐平台默认值 + 布尔）。
+    # ⚠️ 它**不进** `budgets()` 那个元组：那一对是"一笔账"（`budget_mismatch` 判的是
+    # 它俩的关系），而本值与它们的关系是**另一条**（见下），合在一起会让
+    # `budgets()` 的返回形状为一个不相干的键而变 —— 已经有三个调用点按 2 元组解包。
+    input_max = _agent_cfg_store().context_input_max(tenant_id)
     # 🆕 2026-10-02：本空间**生效的**轮次上限（配过就用租户的，否则平台默认）。
     # 🔴 先落成局部变量是因为它有**两个**消费者，而它们必须是**同一个数**：
     # ① 下面回吐给前端的 `max_iters`；② `skills.catalog` 的流程闸门
@@ -523,6 +535,14 @@ async def get_agent_config(request: Request):
         "max_iters_is_default": iters is None,
         "max_iters_min": MIN_AGENT_ITERS,
         "max_iters_max": MAX_AGENT_ITERS,
+        # 🆕 批 9：输入 token 上限。四件套与上面三个同款（生效值 + 是不是默认 + 范围）——
+        # ⛔ 少了下发默认值，前端就得自己复制一份"默认是多少"，而两份默认值的漂移形态
+        # 正是上面 `context_turns_is_default` 那段写的"界面显示 5、实际按 3 跑"。
+        "context_input_max": (input_max if input_max is not None
+                              else int(settings.agent_context_input_max)),
+        "context_input_max_is_default": input_max is None,
+        "context_input_max_min": MIN_CONTEXT_INPUT_MAX,
+        "context_input_max_max": MAX_CONTEXT_INPUT_MAX,
         # 🆕 S3′ **统一技能目录**。一次库读，三种呈现：
         # `skills.skill_ids` = 本空间**勾上的**（白名单过滤后）——「方案」那批 + 「流程」那条；
         # `skills.items` = 注册表里**每一条**（含没启用的）+ `drive_mode`/`source` + 为什么用不了；
@@ -610,7 +630,8 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
 
     if all(getattr(req, f) is None
            for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns",
-                     "max_iters", "total_timeout_s", "skill_ids")):
+                     "max_iters", "total_timeout_s", "skill_ids",
+                     "context_input_max")):
         # 🔴 空请求**报错而不是"什么也不做"**：`PUT` 一个什么都没带的 body 意味着
         # 调用方以为自己在保存，而实际上什么都没发生 —— 静默 200 会让这类
         # 前端 bug（漏传字段）表现得像"保存成功但没生效"。
@@ -620,7 +641,7 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
         raise HTTPException(
             status_code=400,
             detail="至少要带 disabled_tools、disabled_skills、kb_ids、context_turns、"
-                   "max_iters、total_timeout_s 或 skill_ids 之一")
+                   "max_iters、total_timeout_s、context_input_max 或 skill_ids 之一")
 
     # ══ ① 先把**各组都验完**，再动库 ══════════════════════════════════════
     # 🔴 顺序是**有意的**，别把校验挪回各分支里：那样工具停用表会先落库，
@@ -632,6 +653,7 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
     turns: int | None = None
     iters: int | None = None
     budget: float | None = None
+    input_max: int | None = None
     scenario_ids: list[str] | None = None
     flow_id: str | None = None
     if req.disabled_tools is not None:
@@ -692,6 +714,37 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
                 status_code=400,
                 detail=f"记忆轮数必须在 {MIN_CONTEXT_TURNS}~{MAX_CONTEXT_TURNS} 之间")
         turns = int(req.context_turns)
+
+    if req.context_input_max is not None:
+        # 🆕 批 9。第二道（理由同上：防绕过协议层的调用方 —— 内部直调 /
+        # 将来某个不走 pydantic 的入口）。
+        # ⚠️ 与 `context_turns` 那条**逐字同源**（范围常量取自 store）——
+        # 三处（协议层 `ge/le` / 这里 / 前端输入框）同一条口径，改一处要一起改。
+        from ..config import settings as _settings
+        from ..utils.agent_config_store import (
+            MAX_CONTEXT_INPUT_MAX,
+            MIN_CONTEXT_INPUT_MAX,
+            output_reserve_tokens,
+        )
+
+        if not (MIN_CONTEXT_INPUT_MAX <= req.context_input_max <= MAX_CONTEXT_INPUT_MAX):
+            raise HTTPException(
+                status_code=400,
+                detail=f"输入上限必须 {MIN_CONTEXT_INPUT_MAX}~{MAX_CONTEXT_INPUT_MAX} token 之间")
+        # 🔴 **与输出预留的耦合**（批 9 设计稿 §4.5）：闸门判的是
+        # 「输入估算 + 预留 ≤ 上限」⇒ 上限必须**严格大于**预留。否则这个值一配进去，
+        # **任何**输入（哪怕只有系统提示词）都判超限 ⇒ 每一轮都在裁剪，
+        # 用户看到的是"这东西疯了"，而且没有任何红灯说是因为上限配小了。
+        # ⚠️ 下界 16000 已经盖住了当前的 `llm_max_tokens`(8192 ⇒ 预留 12288)
+        # ⇒ 正常走不到这条。它存在是因为**将来有人把 `llm_max_tokens` 调大**时，
+        # 那两处**没有任何联动** —— 这条就是那个联动。
+        _reserve = output_reserve_tokens(int(_settings.llm_max_tokens))
+        if req.context_input_max <= _reserve:
+            raise HTTPException(
+                status_code=400,
+                detail=f"输入上限必须大于输出预留（{_reserve} token = 1.5 × "
+                       f"llm_max_tokens），否则每次调用都会被判超限")
+        input_max = int(req.context_input_max)
 
     if req.skill_ids is not None:
         # 🔄 S3′：一条线进来，**在同一处**校验 + 按 `drive_mode` 拆回两个存储键。
@@ -858,6 +911,20 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
         if budget is not None:
             out["total_timeout_s"] = budget
 
+    if input_max is not None:
+        # 🆕 批 9：**单独一个 setter**，⛔ 不并进上面那组 —— `set_budgets` 一次写两个
+        # 是因为它俩是**一笔账**（`budget_mismatch` 判的正是它俩的关系）；本值与它们
+        # 的关系是**另一条**（与输出预留比），并在里面会让 `budgets()` 的 2 元组返回
+        # 形状跟着变，而它已经有三个调用点按 2 元组解包。
+        # ⚠️ 它同样是**子键级合并**（`_merge_block` 读-改-写）⇒ 与上面那组互不覆盖。
+        saved_in = _agent_cfg_store().set_context_input_max(tenant_id, value=input_max)
+        if saved_in is None:
+            raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
+        # ⚠️ 回吐**落库后读回来的那个**（`saved_in`）：`int()` 往返虽然等价，
+        # 但读回来的那份是**归一器认过的**（`context_input_max_of`）——
+        # 回吐一个归一器会判成畸形的值，等于让界面显示一个服务端其实不会用的数。
+        out["context_input_max"] = saved_in
+
     from ..utils.audit_log import audit
 
     # 🔴 审计里数的是**停用表长度**，与超管那条同口径（`admin/tenant_routes.py`）。
@@ -882,6 +949,10 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
     if "total_timeout_s" in out:
         # ⚠️ `:g` 去掉 `300.0` 那个没意义的小数尾巴（审计是给人读的）。
         bits.append(f"整轮预算={out['total_timeout_s']:g}s")
+    if "context_input_max" in out:
+        # 🆕 批 9。⚠️ 与上面那三条**同一口径**（只记**真写了**的组，⛔ 不记默认值）——
+        # 记默认值的话，审计里会出现"输入上限=48000"这么一条**没人做过**的改动。
+        bits.append(f"输入上限={out['context_input_max']}token")
     if "skill_ids" in out:
         # 🔴 数的是**条数**，但**把 id 也写进去** —— 只记"启用技能 2 条"的话，
         # 事后回看根本不知道是哪两条，而"平台发版删掉一条技能"这类事只能靠审计对出来。

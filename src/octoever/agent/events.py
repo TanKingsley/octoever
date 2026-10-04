@@ -32,11 +32,14 @@ from __future__ import annotations
 
 #: 契约版本。**载荷形状改了必须 +1**（加键也算 —— 那是"只进不出"里"进"的那一半）。
 #: 前端按它决定怎么解帧；不认识的高版本应当**如实说出来**（见 `ChatView.handleEvent`）。
-#: ⚠️ **版本史**：1 = 批 4 定稿；**2 = 批 10**（`tool_result` 加 `attempts`）。
+#: ⚠️ **版本史**：1 = 批 4 定稿；**2 = 批 10**（`tool_result` 加 `attempts`）；
+#: **3 = 批 9**（`round_start` 加 `omitted`）。
 #: 抬版本的理由逐字见不变式 2 —— 加键也算，因为前端要能**按版本**决定怎么解，
 #: 而不是靠"能不能读到某个键"去猜（猜错的表现是：老服务端的帧被新前端当成
 #: "重试了 0 次"或"没重试"读出来，两者都不是事实）。
-CONTRACT_VERSION = 2
+#: 🔴 **3 是一次"同一版号只抬一次"的实例**：批 9（`omitted`）与设计稿 ⑦（实时步号）
+#: 都要抬，而 ⑦ 还没落地 ⇒ 本批抬到 3，⑦ 落地时抬到 4。⛔ 不许两批各自写死「2→3」。
+CONTRACT_VERSION = 3
 
 # ── stage 常量表 ────────────────────────────────────────────────────────────
 #: 流的第一帧：把 `task_id` 交给前端 —— 没有它，模型跑着的时候**没有暂停按钮可点**
@@ -78,7 +81,12 @@ PAYLOAD_KEYS: dict[str, frozenset[str]] = {
     STAGE_TASK: frozenset({"task_id", "task_status", "conversation_id"}),
     STAGE_LLM_DELTA: frozenset({"phase", "step", "cand", "reasoning", "text"}),
     STAGE_THINK: frozenset({"text", "step"}),
-    STAGE_ROUND_START: frozenset({"iter", "iters"}),
+    # 🆕 批 9：`omitted` = 到这一轮为止**本 run 累计被省略的工具结果条数**（0 = 一条都没
+    # 省略过），**总是发**。⚠️ 判据与 `attempts` 逐字同形：一个"没省略"的轮与一个
+    # "老服务端不发这个键"的轮在下游是两件事（前者确定没省略，后者**未知**）
+    # ⇒ ⛔ 别改成"只在 > 0 时发"。它回答的是"这次回答是在被裁剪过的上下文上给出的吗"
+    # —— 同一个问题两次回答不一样时，复盘者会去怀疑技能与模型，而真凶可能是这个。
+    STAGE_ROUND_START: frozenset({"iter", "iters", "omitted"}),
     STAGE_ROUND_END: frozenset({"iter", "iters", "elapsed_ms", "ok"}),
     STAGE_TOOL_CALL: frozenset({"tool", "args", "idx"}),
     # 🆕 批 10：`attempts` = **实际尝试次数**（1 = 没重试），**总是发**。

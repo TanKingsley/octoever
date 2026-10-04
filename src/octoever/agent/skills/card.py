@@ -40,7 +40,7 @@ from __future__ import annotations
 import logging
 
 from .prompt import BLOCKED_MODULE_OFF
-from .uploaded import UploadedSkill
+from .uploaded import UploadedSkill, attributed_version
 
 logger = logging.getLogger(__name__)
 
@@ -176,12 +176,20 @@ def mounted_marks(block: dict | None, skills: dict[str, UploadedSkill], modules_
     "改了正文忘了升版本"是这一条独有的失效形态（平台的写在代码里，有发版那道摩擦）。
     挡它的闸门在**装卸那一侧**（同 `(id, version)` 内容必须一致），⛔ 不在这里 ——
     这里只如实记录**跑的是哪一版**。
+
+    🆕 **批 14：这里记的第二分量不是裸版本号，而是 `版本号+内容摘要前 8 位`**
+    （`uploaded.attributed_version`）。理由：装卸那道闸门**只在装的那一刻**有效 ——
+    手工改盘、`restore` 换盘、或直接改文件都能绕开它；而轮记录要回答的是
+    "**这一次跑的是哪份正文**" ⇒ 归因键必须自己带得动这个答案。⛔ 别把后缀搬到
+    `UploadedSkill.version` 上（那边还喂着比较与展示，见该函数的第 1 条纪律）。
+    🔴 **只在这一条路上加**：内置那条（`prompt.mounted_marks`）的正文住在**代码**里，
+    改它要走发版 ⇒ git 历史就是它的留痕，不需要第二个指纹。
     """
     ids = enabled_uploaded_ids(block, skills)
     if not ids:
         return []
     mounted, _ = _resolve(ids, skills, modules_on)
-    return [(s.id, s.version) for s in mounted]
+    return [(s.id, attributed_version(s)) for s in mounted]
 
 
 def unknown_ids(block: dict | None, names) -> list[str]:

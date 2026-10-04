@@ -85,6 +85,14 @@ const PAYLOAD = {
   max_iters_is_default: true,
   max_iters_min: 1,
   max_iters_max: 30,
+  // 🆕 批 9：输入上限（分组 6 的第三个旋钮）。⚠️ 这四个键**必须写全**（同上面几组）：
+  // 少了它们，store 回落初值 `0`、滑块 `:max="undefined"` ⇒ 渲染出来的那句会变成
+  // 「最多 0 token 进模型」，而检查**照样绿**（它只判"渲染没抛"）—— 那就是把事故现场
+  // 摆成了一个不会出事的场景。
+  context_input_max: 48000,
+  context_input_max_is_default: true,
+  context_input_max_min: 16000,
+  context_input_max_max: 1000000,
   // 🔄 S3′：方案与流程并成**一块**（`skills`），线上仍是**一个列表**。
   skills: {
     skill_ids: ['data_qa', 'flow_daily_brief', 'contract_review'],
@@ -244,6 +252,27 @@ async function main() {
     + '—— 少了这条，"渲染成功"可能就是**一个空字符串**（阳性对照）'
     + `（实得 ${html.length} 字符，缺 ${JSON.stringify(missing)}，`
     + `单选分组名出现 ${radioGroups} 次，上传标记出现 ${srcBadges} 次）`)
+
+  /* ⑤ 🆕 批 9：**输入上限**（分组 6 的第三个旋钮）真的走到了屏幕上。
+     🔴 三层都要判，少一层这条就退化成一个摆设：
+       · **store 那一层** —— 载荷的蛇形键 `context_input_max` 要落进 `agentCfg.contextInputMax`
+         （⛔ 不是 `context_input_max`：这个工程的前端**一律读驼峰**，透传的话这里是 `undefined`，
+         而屏幕上会显示「最多 0 token 进模型」—— 与"这个空间真配了 0"长得一模一样）；
+       · **渲染那一层** —— 屏幕上那个数字必须是**载荷里那个数**（`48000`）：本仓反复记过
+         「值接上了 ≠ **这一屏会去取它**」，只看 store 的话，模板里写死一个字面量照样全绿；
+       · **那句话的判据那一层** —— 「跟随平台默认」那句提示现在要点名**三项**，
+         而它靠 `followDefaults` 拼出来（`contextInputMaxDefault` 为真时结尾就是「输入上限」）。
+         ⚠️ 判据用 `输入上限目前` 这个**连写**：单独找「输入上限」会命中同组那句说明文字，
+         而那条与这句话在不在没有任何关系（假绿的老形状）。 */
+  const imStore = store.agentCfg && store.agentCfg.contextInputMax
+  assert(imStore === 48000
+    && html.includes('最多 48000 token 进模型')
+    && html.includes('输入上限目前'),
+    '⑤ 🔴 输入上限（`context_input_max`）从载荷一路走到屏幕上'
+    + '（store 是驼峰 `contextInputMax` + 那一行显示的是载荷里那个数 + 「跟随平台默认」那句点名了它）'
+    + `（实得 store=${JSON.stringify(imStore)}，`
+    + `屏幕上那句话 ${html.includes('最多 48000 token 进模型') ? '有' : '没有'}，`
+    + `默认点名的连写 ${html.includes('输入上限目前') ? '有' : '没有'}）`)
 }
 
 main()
@@ -322,4 +351,17 @@ const MUTATIONS = [
    // ⚠️ 锚点必须**跨到下一行**（单行锚点在这条变异自己的文本里也出现一次 ⇒ 命中 2 处）
    [['const Comp = mod.Comp\n  assert(typeof Comp', 'const Comp = mod.Compx\n  assert(typeof Comp']],
    'SSR 产物导出的是一个组件'],
+
+  /* 🆕 批 9：`context_input_max` 这条**在 `loadAgentConfig` 里读错键的方向**
+     （载荷是**蛇形**，这里去读驼峰 ⇒ `undefined` ⇒ `agentCfg.contextInputMax` 落回初值 `0`）。
+     ⚠️ 症状是"屏幕上一个数字"，⛔ 不是白屏 ⇒ 这一条**不会让任何别的闸门红**：
+     build 全绿、结构断言只看源码、SSR 也照常渲染 —— 只是那一行写着
+     「最多 0 token 进模型」，而它看着像"这个空间确实配了 0"
+     （旁边那句"跟随平台默认"还照样挂着，因为 `_is_default` 走的是**另一行**）。
+     🔴 所以本变异打的是 ⑤ 那条**三层**断言：store 那一层先红，屏幕那一层也红。 */
+  ['M7 🔴 输入上限读到别处去了（读驼峰键 ⇒ `undefined` ⇒ 屏幕上写着「最多 0 token 进模型」）',
+   'src/stores/app.js',
+   [["contextInputMax: typeof d.context_input_max === 'number' ? d.context_input_max : agentCfg.value.contextInputMax,",
+     'contextInputMax: d.contextInputMax,']],
+   '输入上限（`context_input_max`）从载荷一路走到屏幕上'],
 ]

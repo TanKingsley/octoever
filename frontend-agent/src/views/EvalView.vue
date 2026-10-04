@@ -228,6 +228,47 @@
         ⚠️ 如果服务端回 <code>stopped: false</code>，<b>不等于没在跑</b> ——
         多副本部署时它可能正在另一个实例上跑，那个实例读得到停止请求。
       </div>
+
+      <!-- 🆕 ══ ③b 改动前后（时间线）═══════════════════════════════════════════
+           设计稿 §4.2 的界面主件。"这两次并排"（⑤）只回答了「有什么不一样」，
+           回答不了「**这两次之间发生了什么**」—— 而后者才是"改完之后到底变好没有"
+           能被读出来的前提。每一段标出**当时**的那三样事实。
+           🔴 **顺序是服务端给的**（`timeline` 升序，与上面那张表**刻意相反**）⇒
+           ⛔ 这里不许再 `reverse()` 一遍：那就多出一份"谁负责顺序"的实现。 -->
+      <div class="ev-tl" v-if="timeline.length">
+        <div class="ev-block-h" style="margin-top:14px;">改动前后（从左到右＝从早到晚）</div>
+        <div class="ev-help" style="margin-top:0;">
+          每一段是<b>当时</b>的事实：那一次回放实际用过的技能正文（版本号 + 内容摘要）
+          与发起时的勾选。相邻两段可以一键并排去 ⑤ 看逐条结果。
+          <b>⛔ 本屏不算「改前改后差多少」</b> —— 与 ⑤ 同一份诚实条款：
+          这是配对观察，<b>「哪边好」由人看</b>。
+        </div>
+        <div class="ev-tl-line">
+          <div v-for="(t, i) in timeline" :key="t.id" class="ev-tl-seg">
+            <div class="ev-tl-h">
+              <span class="ev-tl-i">{{ i + 1 }}</span>
+              <span class="ev-tl-n">{{ t.label || '（未命名）' }}</span>
+              <span class="ev-tag" :class="'st-' + t.status">{{ statusText(t.status) }}</span>
+            </div>
+            <div class="ev-dim ev-tl-t">{{ t.created_at || '—' }}</div>
+            <TlRow name="正文" :fact="tlVersions(t)" />
+            <TlRow name="勾了技能" :fact="tlPicked(t.enabled_uploaded)" />
+            <TlRow name="勾了方案" :fact="tlPicked(t.enabled_scenarios)" />
+            <TlRow name="流程" :fact="tlFlow(t.enabled_flow)" />
+            <!-- ⚠️ 拿没跑完的一次去对比是**允许**的（那是它自己的用途之一），
+                 但必须说出来：配对表里那几条会显示「没有结果」，看着像"模型没答"，
+                 实际是"还没跑到"。 -->
+            <div v-if="t.status !== 'done'" class="ev-warn ev-tl-note">
+              这一次还没跑完（{{ t.done_items }} / {{ t.total_items }}）—— 拿它去对比，
+              没跑到的那几条在配对表里会显示「没有结果」。
+            </div>
+            <button v-if="i" class="tk-btn sm ev-tl-act"
+                    @click="comparePair(timeline[i - 1].id, t.id)">
+              与上一条对比（{{ i }} → {{ i + 1 }}）
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- ══ ④ 单组报告 ═════════════════════════════════════════════════════ -->
@@ -412,6 +453,11 @@ const cases = ref([])
 const maxCases = ref(0)
 const minCases = ref(5)
 const runs = ref([])
+/*: 🆕 同一评估集的历次回放，**升序**（老的在前）+ 每一段当时的事实（批 14 §4.2）。
+   🔴 它与上面那个 `runs` **同源但方向相反**，⛔ 不是重复：`runs` 是"挑两次来对比"
+   （最近的在最前），这一条是给人**从左往右读**的。顺序由服务端给（`runs_timeline`），
+   ⛔ 前端不许自己 `reverse()`。 */
+const timeline = ref([])
 const history = ref([])
 const historyNote = ref('')
 const pickedHist = ref([])
@@ -517,6 +563,56 @@ function fmtMs(ms) {
   return n >= 1000 ? (n / 1000).toFixed(1) + ' s' : n + ' ms'
 }
 
+/*: 时间线一格里的一行（名字 + 三态事实）。做成组件是为了**同一个函数产出的三态**
+   在两处渲染得完全同形 —— 内联模板里手写两遍必然漂（`SideCell` 同一个理由）。 */
+const TlRow = {
+  props: { name: { type: String, required: true }, fact: { type: Object, required: true } },
+  setup(props) {
+    return () => h('div', { class: 'ev-tl-f' }, [
+      h('div', { class: 'ev-tl-k' }, props.name),
+      h('div', { class: 'ev-tl-v k-' + props.fact.k }, props.fact.t),
+    ])
+  },
+}
+
+/*: 「勾选」列的三态。🔴 `null` ＝ 快照里**没有这个键**（那次没留下这个信息）
+   ⛔ 绝不能与 `[]`（知道、一条都没勾）合成一句话 —— 那正是这一条时间线要回答的问题
+   （`runs_timeline` 的 docstring：「⛔ 不许用 `or []` 兜底」）。
+   一个说"当时没勾"，一个说"当时不知道"，两者的处置完全相反。 */
+function tlPicked(v) {
+  if (v === null || v === undefined) return { k: 'unknown', t: '没记录（这次回放没留下这一项）' }
+  if (!v.length) return { k: 'none', t: '没有勾' }
+  return { k: 'some', t: v.join('、') }
+}
+
+/*: 正文列 —— ⚠️ 空表**不是**一种事：一条都没跑完时它是"还没跑到"，
+   ⛔ 不是"跑过的那些都没用到技能"（后者是句会被读成结论的话，而它是假的）。 */
+function tlVersions(t) {
+  const vs = Array.isArray(t.versions) ? t.versions : []
+  if (vs.length) return { k: 'some', t: vs.join('、') }
+  if (!t.done_items) return { k: 'unknown', t: '还没跑出条目' }
+  return { k: 'none', t: '跑过的条目都没用到上传技能' }
+}
+
+/*: 流程列。🔴 **空串是"明确关掉"**（配置层用真值判 ⇒ 关流程必须真发空串），
+   ⛔ 与 `null`（没记录）不同义 —— 把两者并成一格，等于让"关掉了"和"不知道"长得一样。 */
+function tlFlow(v) {
+  if (v === null || v === undefined) return { k: 'unknown', t: '没记录' }
+  if (v === '') return { k: 'none', t: '关掉了（这次没挂流程）' }
+  return { k: 'some', t: String(v) }
+}
+
+/* 🔴 一键对比**相邻两段**：A = 早的那次、B = 晚的那次（"改动前后"的读法）。
+   ⛔ 不走 `setSide` —— 那是个**开关**（再点一次会取消选中），而这里要的是把前后
+   一次性钉死。 */
+function comparePair(prevId, nextId) {
+  aId.value = prevId
+  bId.value = nextId
+  cmp.value = null
+  cmpState.value = 'loading'
+  loadCompare()
+}
+
 async function loadSets() {
   setsState.value = 'loading'
   msg.value = ''
@@ -541,7 +637,7 @@ async function pickSet(ev) {
   setId.value = ev.target.value
   cases.value = []; report.value = null; cmp.value = null
   aId.value = ''; bId.value = ''
-  if (!setId.value) { caseState.value = 'idle'; runs.value = []; return }
+  if (!setId.value) { caseState.value = 'idle'; runs.value = []; timeline.value = []; return }
   await Promise.all([loadCases(), loadRuns()])
 }
 
@@ -565,8 +661,14 @@ async function loadRuns() {
   try {
     const d = await app.evalListRuns(setId.value)
     runs.value = Array.isArray(d.runs) ? d.runs : []
+    /* ⚠️ 两个键**同一次请求**回下来（同一个端点，`agent_routes.eval_list_runs`）——
+       所以不存在"挑选用新的、时间线还是旧的"。缺 `timeline` 只可能**这一次响应**
+       少了它（老服务端）⇒ 渲染成"没有时间线"，⛔ 不拿 `runs` 反推一条出来。 */
+    timeline.value = Array.isArray(d.timeline) ? d.timeline : []
   } catch (e) {
-    runs.value = []
+    /* 🔴 失败时两个都要清：只清一个的话，刷新失败后屏幕上会留着**上一个集合**的时间线
+       —— 而"当前集合"下拉已经跳到新集合了，两者说的不是一件事。 */
+    runs.value = []; timeline.value = []
     msg.value = (e && e.message) || '回放列表读取失败'
   }
 }

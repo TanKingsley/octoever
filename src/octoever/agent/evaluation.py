@@ -281,6 +281,94 @@ class EvalStore:
         finally:
             session.close()
 
+    def runs_timeline(self, set_id: str, *, limit: int = 50) -> list[dict]:
+        """`list_runs` ＋ **那一次跑的时候用的是哪份正文、勾了什么**（批 14 §4.2）。
+
+        ## 为什么要有它
+
+        "改完之后到底变好没有"要答得出来，光把两次 run 并排（`compare`）**不够**：
+        还得知道**这两次之间发生了什么**。而两次回放之间能变的东西只有两样 ——
+        技能正文（内容摘要）与勾选 —— 它们分别落在下面两个位置：
+        - **正文**：`agent_eval_items.skill_versions` 的**值**（批 14 起带内容摘要，
+          见 `skills/uploaded.py::attributed_version`）⇒ 逐条去重就是"这一跑用的那几份"；
+        - **勾选**：run 行上的 `config_snapshot.agent_config`（**发起时**落的那一份），
+          ⛔ 不是"此刻"的配置 —— 读时解析会让历史回放被按新配置解释（那正是
+          快照存在的理由，见 `admin/agent_routes.py::_snapshot_for`）。
+
+        ## 两个形状上的决定
+
+        - 🔴 **顺序是 `created_at` 升序**（老的在前），与 `list_runs` 的**降序相反**：
+          那一条是给"选两次来对比"的挑选用（最近的在最前），这一条是给**一条时间线**
+          读的（人从左往右读）。⛔ 别让界面自己去 `reverse()` —— 两次实现必然漂。
+        - 🔴 **`enabled_*` 三态**：快照里**没有**这个键 ⇒ `None`（未知，
+          本批之前的旧 run 就是这种），键在且是空表 ⇒ `[]`（知道、一条都没勾）。
+          ⛔ 不许用 `or []` 兜底 —— 那会把"当时不知道"读成"当时没勾"。
+
+        🔴 **三个键的**出参名**都走读侧词表**（`enabled_scenarios` / `enabled_uploaded` /
+        `enabled_flow`），⛔ 与存储子键同名（`scenario_ids` / `uploaded_skill_ids` /
+        `flow_id`）—— 这一条是**被闸门逼出来的，但方向是对的**：
+        `step2b_struct_check.js` 有一条**整套产物级**的负断言，禁止 `scenario_ids` /
+        `flow_id` 这两个串出现在前端 bundle 里（它们是 S3′ 撤掉的**实发键**，
+        留着 = "改了一半、服务端静默忽略"）。出参若叫 `flow_id`，EvalView 一读它
+        就会把那个串重新带进 bundle ⇒ 那条闸门红，而它**挡的是一个真问题**
+        （⛔ 别为了这里去放宽它）。读侧本来也不该复用存储键名：快照里存的是**内层块**，
+        形状归存储，名字归读面。
+        """
+        from ..models.agent_eval import AgentEvalItem, AgentEvalRun
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            rows = (session.query(AgentEvalRun)
+                    .filter(AgentEvalRun.set_id == set_id)
+                    .order_by(AgentEvalRun.created_at.asc(), AgentEvalRun.id.asc())
+                    .limit(limit).all())
+            ids = [r.id for r in rows]
+            # 🔴 **一次查询取全部条目**，⛔ 不是每个 run 各查一次：时间线一次要 50 条 run，
+            # 逐条查就是 50 次往返（而这里只要它们的 `skill_versions` 那一个键）。
+            seen: dict[str, set[str]] = {i: set() for i in ids}
+            if ids:
+                for it in (session.query(AgentEvalItem)
+                           .filter(AgentEvalItem.run_id.in_(ids))
+                           .with_entities(AgentEvalItem.run_id,
+                                          AgentEvalItem.skill_versions)
+                           .all()):
+                    seen.setdefault(it.run_id, set()).update(
+                        str(v) for v in (it.skill_versions or {}).values())
+
+            out: list[dict] = []
+            for r in rows:
+                snap = r.config_snapshot if isinstance(r.config_snapshot, dict) else None
+                cfg = (snap or {}).get("agent_config") if snap is not None else None
+                cfg = cfg if isinstance(cfg, dict) else None
+
+                # `_cfg=cfg` 那个默认参数**不是**装饰：它在**定义**时就把这一圈的 `cfg`
+                # 绑死，⛔ 不让函数体去读循环变量（ruff 的 B023；本仓 lint 闸只拦**新增**错误）。
+                def _ids(key: str, _cfg=cfg):
+                    """快照里没有这个键 ⇒ `None`（未知）；有 ⇒ 那个列表（可能是空表）。"""
+                    if _cfg is None or key not in _cfg:
+                        return None
+                    v = _cfg.get(key)
+                    return [str(x) for x in v] if isinstance(v, (list, tuple)) else None
+
+                out.append({
+                    "id": r.id, "label": r.label, "status": r.status,
+                    "done_items": int(r.done_items or 0),
+                    "total_items": int(r.total_items or 0),
+                    "created_at": r.created_at, "finished_at": r.finished_at,
+                    # 这一跑**实际用过**的技能正文指纹（去重后排序，⇒ 可比、可展示）
+                    "versions": sorted(seen.get(r.id, set())),
+                    "enabled_scenarios": _ids("scenario_ids"),
+                    "enabled_uploaded": _ids("uploaded_skill_ids"),
+                    # ⚠️ 右边那个 `"flow_id"` 是**存储子键**（快照里就是这么存的），
+                    # ⛔ 别因为出参改了名就把这里也改掉 —— 见 docstring 末段。
+                    "enabled_flow": (cfg.get("flow_id") if (cfg is not None
+                                                            and "flow_id" in cfg) else None),
+                })
+            return out
+        finally:
+            session.close()
+
     def request_stop(self, run_id: str) -> bool:
         """写中止请求。**返回 False = 这条回放已经不在跑了**（终局或不存在）。
 

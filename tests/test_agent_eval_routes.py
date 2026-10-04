@@ -283,6 +283,47 @@ def test_快照落库的是发起那一刻的配置(_no_drive):
     assert snap["ctx"]["enable_masking"] is True
 
 
+def test_V10_快照与对比都带上上下文上限(_no_drive):
+    """🆕 批 9：`context_input_max` 必须**进快照**，**并且**进 `budgets_differ`。
+
+    🔴 两件事各是一个**静默**失败面，缺任何一个都不会报错：
+    ① **不进快照** ⇒ 两次回放可以一组跑在 48000、另一组跑在 16000 上，
+       而对比页一个字都不说 —— 读到的是「同一个问题，第二次差很多」，
+       真凶却是"第二次装不下、丢了三条早期结果"（设计稿 §6 那条；
+       批 9 的 `omitted` 是另一半，两边要能对上）。
+    ② **进了快照但不进 `budgets_differ`** ⇒ 字段在库里躺着、界面上不提醒，
+       **等于没进**。那条判据原来只比 `max_iters` —— 而它当时是对的（预算那时
+       确实只有一对）；预算不止一对之后，它就是本条要修的那个缺口。
+
+    ⚠️ 断言放在**同一个用例**里是有意的：这两件事只在"放在一起看"时才成立
+    （快照里有、对比不说 ⇒ 复盘的人根本不会去翻那个字段）。
+    """
+    sid = _make_set()
+    # ⚠️ `_client()` **只能调一次**：它内部会 `create_token` ⇒ 再建一遍同一个用户，
+    # 而 `users.username` 是唯一的 ⇒ `UNIQUE constraint failed`。
+    # 🔴 这个坑的**症状**尤其阴：那条用例是真的红，于是配的变异看着"如期红了"，
+    # 而它红的原因跟变异一点关系都没有（基线本来就是红的）。
+    c = _client()
+    rid = c.post(f"{BASE}/sets/{sid}/runs", json={"label": "A"}).json()["run_id"]
+    budgets = EvalStore().get_run(rid)["config_snapshot"]["budgets"]
+    assert isinstance(budgets["context_input_max"], int), "上下文上限没进快照"
+
+    # ② 两组**只差这一项**时也要说出来（其余两项照抄 A 组）
+    other = EvalStore().create_run(
+        set_id=sid, tenant_id=TENANT, username="u", label="B",
+        config_snapshot={"budgets": {
+            "max_iters": budgets["max_iters"],
+            "total_timeout": budgets["total_timeout"],
+            "context_input_max": budgets["context_input_max"] + 1}},
+        total_items=1)
+
+    body = c.get(f"{BASE}/compare", params={"a": rid, "b": other}).json()
+
+    assert body["budgets_differ"] is True, "只差上下文上限 ⇒ 对比页一声不响"
+    assert body["a"]["context_input_max"] == budgets["context_input_max"]
+    assert body["b"]["context_input_max"] == budgets["context_input_max"] + 1
+
+
 def test_不接受repeat入参():
     """⚠️ v1 的 R 恒为 1 ⇒ **刻意不收**这个字段。
 
@@ -447,6 +488,52 @@ def test_停已经跑完的回放返回false而不是报错():
     assert r.status_code == 200 and r.json()["stopped"] is False
 
 
+def test_V11_时间线按时间升序且带上当时用的正文与勾选():
+    """🆕 批 14 §4.2：**"这两次之间发生了什么"** 要答得出来。
+
+    光把两次 run 并排（`compare`）不够 —— 还得知道两次之间能变的那两样东西：
+    **技能正文**（`agent_eval_items.skill_versions` 的值，批 14 起带内容摘要）
+    与**勾选**（run 行上**发起时**落的 `config_snapshot`，⛔ 不是此刻的配置）。
+
+    🔴 三段判据，各自对应一处会静默出错的写法：
+    1. **两个列表的顺序互为倒序**（`runs` 降序给挑选、`timeline` 升序给读线）——
+       ⚠️ 不断言"谁在前"，因为两次 run 的 `created_at` 是**秒级**、同秒时靠 id 决胜
+       （`items_of` 的 docstring 记着这同一个坑）⇒ 只钉**关系**，不钉具体次序；
+    2. **正文汇总取自逐条条目**，⛔ 不是 run 级快照（那是第二份真值）；
+    3. **快照里没有这个键 ⇒ `None`（未知）**，⛔ 不是 `[]`（"当时没勾"）——
+       本批之前的旧 run 就是这种，把它读成"没勾"等于给过去编造归因。
+    """
+    sid = _make_set()
+    store = EvalStore()
+    with_cfg = store.create_run(
+        set_id=sid, tenant_id=TENANT, username="u", label="改指令前",
+        config_snapshot={"agent_config": {"scenario_ids": ["data_qa"],
+                                          "uploaded_skill_ids": []}},
+        total_items=1)
+    store.add_item(run_id=with_cfg, tenant_id=TENANT, case_id="q1", repeat_idx=0,
+                   out={"answer": "a", "skill_versions": {"up_1": "1.0.0+0a1b2c3d"}})
+    # 旧 run：快照是个空块（本批之前落的，或者建快照时读配置失败）
+    no_cfg = store.create_run(set_id=sid, tenant_id=TENANT, username="u", label="改指令后",
+                              config_snapshot={}, total_items=1)
+    store.add_item(run_id=no_cfg, tenant_id=TENANT, case_id="q1", repeat_idx=0,
+                   out={"answer": "b", "skill_versions": {}})
+
+    body = _client().get(f"{BASE}/sets/{sid}/runs").json()
+    tl, runs = body["timeline"], body["runs"]
+    assert [t["id"] for t in runs] == list(reversed([t["id"] for t in tl])), (
+        "`runs`（挑选用）与 `timeline`（读线用）不再是互为倒序的两个顺序 —— "
+        "界面得自己 reverse，于是多出一份'谁负责顺序'的实现")
+
+    by_id = {t["id"]: t for t in tl}
+    a, b = by_id[with_cfg], by_id[no_cfg]
+    assert a["versions"] == ["1.0.0+0a1b2c3d"], (
+        "这一跑用过的正文指纹没汇总上（⛔ 也别拿 run 级快照顶 —— 那是第二份真值）")
+    assert a["enabled_scenarios"] == ["data_qa"] and a["enabled_uploaded"] == []
+    assert b["versions"] == [], "一条都没挂的那一跑应当汇总成空表（知道、且没有）"
+    assert b["enabled_scenarios"] is None and b["enabled_uploaded"] is None, (
+        "快照里没有这个键被兜成了空表 —— 「当时不知道」与「当时没勾」塌成一档")
+
+
 # ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
 MUTATIONS = [
     ("R1 丢掉空间校验（跨空间可读可发）", "src/octoever/admin/agent_routes.py",
@@ -472,4 +559,30 @@ MUTATIONS = [
      "                        AgentTurn.created_at.isnot(None),\n",
      "                .filter(AgentTurn.created_at.isnot(None),\n",
      "tests/test_agent_eval_routes.py::test_从历史挑只回本空间的问题"),
+
+    # 🆕 批 9（V10）：上下文上限的两半，各一条 —— 缺任何一半都是**静默**的。
+    ("R5 上下文上限不进快照（两次回放跑在不同上限上而对比页不说）",
+     "src/octoever/admin/agent_routes.py",
+     ('                    "context_input_max": int(_effective_context_input_max(tenant_id))},\n'),
+     "                    },\n",
+     "tests/test_agent_eval_routes.py::test_V10_快照与对比都带上上下文上限"),
+    ("R6 进了快照但不进 budgets_differ（字段在、界面不提醒 = 等于没进）",
+     "src/octoever/admin/agent_routes.py",
+     '                           or ba.get("context_input_max") != bb.get("context_input_max")),\n',
+     "                           ),\n",
+     "tests/test_agent_eval_routes.py::test_V10_快照与对比都带上上下文上限"),
+
+    # 🆕 批 14（V11）：时间线的两半 —— 顺序与三态，缺任何一半都是**静默**的。
+    ("R7 时间线跟挑选那一列同向（界面得自己 reverse）",
+     "src/octoever/agent/evaluation.py",
+     ("                    .order_by(AgentEvalRun.created_at.asc(), AgentEvalRun.id.asc())\n"),
+     ("                    .order_by(AgentEvalRun.created_at.desc(), AgentEvalRun.id.desc())\n"),
+     "tests/test_agent_eval_routes.py::test_V11_时间线按时间升序且带上当时用的正文与勾选"),
+    ("R8 快照缺键被兜成空表（把『当时不知道』读成『当时没勾』）",
+     "src/octoever/agent/evaluation.py",
+     ('                    if _cfg is None or key not in _cfg:\n'
+      '                        return None\n'),
+     ('                    if _cfg is None or key not in _cfg:\n'
+      '                        return []\n'),
+     "tests/test_agent_eval_routes.py::test_V11_时间线按时间升序且带上当时用的正文与勾选"),
 ]

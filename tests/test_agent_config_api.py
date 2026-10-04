@@ -1275,6 +1275,9 @@ def test_请求面只有一条技能线():
     读一眼下面的集合再决定，别顺手把它改成子集断言（子集断言对"旧名字长回来"
     完全免疫，正是本条要挡的那件事）。
 
+    ✅ 已有先例（照这条规矩走的）：批 9 加了 `context_input_max`（输入 token 上限）
+    —— 它**不是**技能线，加进来是对的；下面那个集合跟着加了它。
+
     变异：给 `AgentConfigRequest` 加回 `scenario_ids: list[str] | None = None` ⇒ 变红。
     """
     from octoever.api.schemas import AgentConfigRequest
@@ -1284,6 +1287,7 @@ def test_请求面只有一条技能线():
     assert set(AgentConfigRequest.model_json_schema()["properties"]) == {
         "disabled_tools", "disabled_skills", "kb_ids", "context_turns",
         "max_iters", "total_timeout_s", "skill_ids", "mcp_ext_baseline",
+        "context_input_max",
     }, (
         "请求面的字段集合变了。若加回来的正是 `scenario_ids` / `flow_id`"
         "（或 `uploaded_skill_ids`），那是把 S3′ 合成的那条线又劈开 —— "

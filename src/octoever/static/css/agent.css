@@ -2270,3 +2270,24 @@ body.col-resizing iframe{pointer-events:none}
 .ev-side-a{margin-top:4px;word-break:break-word;max-height:96px;overflow:auto}
 .ev-side-err{color:var(--c-danger-text);margin-top:4px}
 .ev-side-w{color:var(--c-text-muted);margin-top:4px}
+
+/* 🆕 ③b 改动前后的时间线（批 14 §4.2）。⛔ 这一块与配对表同一条契约：
+   只并排**当时的事实**，不出现"改善 / 胜出 / 幅度"这类字样（`eval_report.py` 抬头）。
+   ⚠️ 段与段**同形**（同一套 class、同宽），理由同 `.ev-cmp-table` 那条注释：
+   版式一旦不对称，就会被读成"哪一段更好"。 */
+.ev-tl-line{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+.ev-tl-seg{flex:1 1 210px;min-width:0;border:1px solid var(--c-border);
+  border-radius:var(--radius-xs);padding:8px 10px;background:var(--c-surface-alt)}
+.ev-tl-h{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;margin-bottom:2px}
+.ev-tl-i{flex-shrink:0;font-variant-numeric:tabular-nums;color:var(--c-text-muted)}
+.ev-tl-n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ev-tl-t{font-size:11px;margin-bottom:6px}
+.ev-tl-f{display:flex;gap:6px;font-size:12px;line-height:1.65}
+.ev-tl-k{flex-shrink:0;width:56px;color:var(--c-text-muted)}
+.ev-tl-v{flex:1;min-width:0;overflow-wrap:anywhere}
+/* 三态各给一个视觉口径：**未知**用斜体（"没说"读起来就不像个事实），
+   空与有值都正体 —— 但它们各自有各自的措辞，⛔ 不靠颜色区分。 */
+.ev-tl-v.k-unknown{font-style:italic;color:var(--c-text-muted)}
+.ev-tl-v.k-none{color:var(--c-text-muted)}
+.ev-tl-note{font-size:12px;line-height:1.7;margin-top:6px}
+.ev-tl-act{margin-top:8px;width:100%}

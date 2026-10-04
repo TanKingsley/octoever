@@ -75,6 +75,12 @@ from ..mcp_ext import PREFIX as _EXTERNAL_PREFIX
 # 不碰任何子模块**，所以依赖链一个字都不变（⛔ 别为了"更近"把它挪到 `mcp_ext.xxx`）。
 from ..mcp_ext import rename_prior_tools as _rename_prior_tools
 
+# 🆕 批 9：**「上下文超限」的判据**。🔴 与 `utils/error_i18n.py` 里那条文案规则
+# **同源**（那边是 `ERROR_PATTERNS` 的一条，这里是它的判据形态）—— ⛔ 别在 agent
+# 这条链上再抄一份正则：两份一定会漂，而漂的形态是"翻译说是超限、分支却按通用失败
+# 处理"，两边都不报错，只有人对着界面看才露馅。
+from ..utils.error_i18n import is_context_length_error
+
 # ⚠️ 用**模块**取 `now()` 而不是 `from .task_store import now`：那个名字太通用，
 # 在 `run_agent` 里出现一次就会被误读成某个局部变量。
 from . import control, task_store
@@ -244,6 +250,165 @@ def _agent_sys_prompt(tenant_id: str) -> str:
 
 
 # ═══════════════════════════════════════════════════════════
+#  批 9：上下文预算闸门（单次 run 内 messages 要不要裁）
+# ═══════════════════════════════════════════════════════════
+
+#: L1 处置：被省略的那条 `ToolMessage` 的 `content` 换成这一句。
+#: 🔴 **必须有这一句**（设计稿 §5.2 红线 1）：静默省略会让模型**以为**自己看过那段
+#: —— 本仓记过多次这类谎报（"模型没看见"与"模型以为自己看见了"是两回事）。
+#: ⚠️ `_omit_oldest_tool_result` 用它**认自己改过的那条**（跳过已是说明的那条），
+#: 所以它同时是一句文案和一枚标记 ⇒ ⛔ 改字之前先去看那处判据。
+_OMIT_NOTE = "（更早的工具结果已因上下文预算省略）"
+
+#: 自校准的起点：`1 字符 ≈ 1 token`。🔴 这是**保守上界**（中英混排的真实比值通常
+#: 明显小于 1；纯英文约 0.25）—— 起点高 ⇒ 估得多 ⇒ 裁得早，方向是安全的。
+#: 跑过一轮就有实测比值把它顶掉（见 `_calibrate_context`）。
+_TPC_FALLBACK = 1.0
+
+
+def _messages_chars(messages: list) -> int:
+    """这份 messages **发出去的字符量**（每条正文 + 工具调用参数）。
+
+    ⚠️ 它**不是 token 数**：只用来与 provider 报的 `in` 配对（算比值）和算增量 ——
+    见 `_estimate_input_tokens`。🔴 配对的两边必须是**同一份 messages**，所以调用点
+    在模型调用**之前**取一次、调用之后再拿 `in` 去配（见 `_calibrate_context`）。
+    """
+    total = 0
+    for m in messages:
+        total += len(_text_of(m))
+        for tc in (getattr(m, "tool_calls", None) or []):
+            total += len(str(tc.get("args") or {}))
+    return total
+
+
+def _estimate_input_tokens(messages: list, state: dict) -> int:
+    """估"这一次调用会发进去多少 token"（设计稿 §4.2，口径 B）。
+
+    🔴 **基准是上一轮实测的 `in`**（provider 数的，免费真值），**只有增量靠估**：
+    `上次 in + (这次字符 − 上次字符) × 比值`。比值由上一轮"provider 说的 token ÷
+    我们数的字符"**自校准** ⇒ ⛔ 不需要 tokenizer（全仓没有；引一个只对 OpenAI 系准，
+    而本仓还有 anthropic / ollama 分支，见设计稿 §4.2-3）。
+
+    ⚠️ **第一轮没有基准** ⇒ 退化成 `字符 × 1.0`（保守上界，设计稿 §11 R1）。
+    ⛔ 别为"更准"去猜一个 0.7 之类的系数：那会让第一轮**少估**，而少估的方向是
+    "该裁没裁" —— 与"默默关掉闸门"同形。
+
+    ⚠️ 裁剪之后字符变少 ⇒ 增量为负 ⇒ `max(0, ...)` 把结果**钳在"上次 in"上**（偏高）。
+    方向同样是安全的：宁可多省略一条，不可漏省略。
+    """
+    chars = _messages_chars(messages)
+    tpc = float(state.get("tpc") or _TPC_FALLBACK)
+    base_in = state.get("base_in")
+    if isinstance(base_in, int) and base_in > 0:
+        base_chars = int(state.get("base_chars") or 0)
+        return int(base_in + max(0, chars - base_chars) * tpc)
+    return int(chars * tpc)
+
+
+def _calibrate_context(state: dict, entry: dict) -> None:
+    """用**这一轮的实测结果**校准下一轮的估算（设计稿 §4.2-2）。
+
+    🔴 `in` 与**调用前那一瞬间**的字符数配对 —— 所以 `chars` 必须在模型调用**之前**
+    写进 `state`（调用点那两行的先后是契约，⛔ 别对调，对调了比值会系统性偏大）。
+    ⚠️ `in` 拿不到（`stream_usage` 没生效 / provider 不发）⇒ **什么都不改**：
+    沿用上一轮的比值与基准。⛔ 别清空、也别塞 0 —— 那会让估算退化成"永远 0 token"，
+    闸门从此**静默**不再触发（设计稿 §4.3 那条红线的正解就是这里）。
+    """
+    in_t = entry.get("in")
+    chars = state.get("chars")
+    if isinstance(in_t, int) and in_t > 0 and isinstance(chars, int) and chars > 0:
+        state["base_in"] = in_t
+        state["base_chars"] = chars
+        state["tpc"] = in_t / chars
+
+
+def _omit_oldest_tool_result(messages: list) -> tuple[list, bool]:
+    """L1 处置：把**最老的**那条 `ToolMessage` 的 `content` 换成省略说明。
+
+    🔴 **返回新列表，调用方必须把返回值接回去**：`messages` 就是"模型看到的那份"，
+    而快照存的是它（设计稿 §6）—— 只给 `llm` 传一份改过的副本、`messages` 原样不动，
+    会让快照里留着模型**从没看到过**的内容，复盘时两边对不上（§9 V9 专测这条）。
+
+    🔴 **只改 `content`，不动结构**：`tool_call_id` / `name` 原样保留 ⇒ 条数不变、
+    每个 `tool_call.id` 仍恰好一条 `ToolMessage`（设计稿 §1.2 那条结构约束）。
+    ⛔ 不许改成"删掉那条消息"：OpenAI 兼容接口直接 400，恢复时也对不上。
+
+    ⚠️ **跳过已经是说明的那条**（拿 `_OMIT_NOTE` 认）：不跳的话每轮都会"省略"
+    同一条，指针永远不往前走 —— 看着在裁剪，实际一条新的都没省。
+
+    ⚠️ **一次只省略一条**（最老的）—— 阶梯的"轻"就在"一次只丢一段"。若丢了一条
+    还不够，那是 L3 的地界（本批**不做**，见设计稿 §12 岔路口 ③）
+    ⇒ ⛔ 别改成 `while` 循环：那会让"一次丢多少"不再有界。
+
+    返回 `(messages, 有没有真的省略)`。
+    """
+    for idx, m in enumerate(messages):
+        if isinstance(m, ToolMessage) and _text_of(m) != _OMIT_NOTE:
+            out = list(messages)
+            out[idx] = ToolMessage(content=_OMIT_NOTE,
+                                   tool_call_id=m.tool_call_id,
+                                   name=getattr(m, "name", "") or "")
+            return out, True
+    return messages, False
+
+
+def _apply_context_budget(messages: list, state: dict, *, limit: int) -> list:
+    """闸门：估一估这次要发进去多少，超了就处置（设计稿 §4 / §5）。
+
+    🔴 返回**新的 `messages`**，调用方必须接回去（理由见 `_omit_oldest_tool_result`）。
+
+    ⚠️ **绝不抛**，且 `limit <= 0` ⇒ 原样返回（**fail-open**）：读不到上限不该让整轮
+    问答起不来，与 `_effective_budget` 同一条纪律。⛔ 别把"读不到"当成 0 上限或
+    "无穷大"再往下走 —— 那是同一个决定的两个名字，都得在这里停住。
+
+    ⚠️ `state["omitted"]` 是**本 run 累计**省略条数（⛔ 不是"这一轮"）：它回答的是
+    设计稿 §8 那个复盘问题 ——「这次回答是在被裁剪过的上下文上给出的吗」。
+    """
+    if limit <= 0:
+        return messages
+    try:
+        est = _estimate_input_tokens(messages, state)
+    except Exception as e:  # noqa: BLE001 —— 估算失败不是任务失败
+        logger.warning(f"[agent] 上下文用量估算失败（本次不裁剪）: {e}")
+        return messages
+    if est <= limit:
+        return messages
+    out, omitted = _omit_oldest_tool_result(messages)
+    if not omitted:
+        # 没有可省略的了 —— 那是 L3 / L4 的地界（本批不做，设计稿 §12 岔路口 ③）。
+        # ⚠️ **如实**：没裁就是没裁，⛔ 别把一次"想裁但没得裁"算进 `omitted`。
+        logger.warning(f"[agent] 上下文估算 {est} > 上限 {limit}，但没有可省略的工具结果")
+        return messages
+    state["omitted"] = int(state.get("omitted") or 0) + 1
+    logger.info(f"[agent] 上下文估算 {est} > 上限 {limit}，已省略最老的一条工具结果"
+                f"（本 run 累计 {state['omitted']} 条）")
+    return out
+
+
+def _effective_context_input_max(tenant_id: str) -> int:
+    """这一次 run 的**输入上限**（token）：空间配置优先 → 回落平台设置。
+
+    🔴 与 `_effective_budget` 逐条同纪律：**fail-open**（读不到就回落平台默认）·
+    **读侧不夹取**（库里躺着的畸形值在 store 的归一器里已经变成 `None` 了，
+    这里再夹一次会把某个"看着正常"的数当成用户配的值）。
+
+    ⚠️ 单开一个函数而不是并进 `_effective_budget` 的返回值：那边已经是 2 元组，
+    为加第三个数去改每一处解包，收益为零而回归面变大（那条 docstring 里写着
+    "只在本函数开头调一次" —— 本函数同样遵守：⛔ 别挪进每轮的循环里）。
+    """
+    try:
+        from ..utils.agent_config_store import get_agent_config_store
+
+        val = get_agent_config_store().context_input_max(tenant_id)
+    except Exception:
+        logger.warning("读取空间上下文输入上限失败，回落平台设置", exc_info=True)
+        val = None
+    if val is not None:
+        return int(val)
+    return int(settings.agent_context_input_max)
+
+
+# ═══════════════════════════════════════════════════════════
 #  流式一轮
 # ═══════════════════════════════════════════════════════════
 
@@ -299,7 +464,8 @@ def _flush_delta(state: dict, emit: Callable[[dict], None], step: int) -> None:
     state["tbuf"] = ""
 
 
-def _emit_round_start(emit: Callable[[dict], None], iter_idx: int, iters: int) -> None:
+def _emit_round_start(emit: Callable[[dict], None], iter_idx: int, iters: int,
+                      omitted: int = 0) -> None:
     """一轮模型调用**开始**（🆕 阶段 2 批 2：轮级事件与计时）。
 
     🔴 `iter_idx` 是 **0 基**，与落库的 `row["iter"]` 和 `_note_round(rounds, i, ...)`
@@ -311,8 +477,18 @@ def _emit_round_start(emit: Callable[[dict], None], iter_idx: int, iters: int) -
     ⚠️ **批 5 没有统一它们**：那批只收了 stage 常量与契约版本，编号形式**仍是三处**
     （要统一得同时动 loop / runner / 前端三方对这几个数的取值口径，属单独拍板的事
     ⇒ ⛔ 别把这条读成"批 5 漏做"）。
+
+    🆕 批 9：`omitted` = **到这一轮为止、本 run 累计被省略的工具结果条数**（0 = 一条都
+    没省略过）。🔴 **总是发**（⛔ 别只在 `> 0` 时发）：一个"没省略"的轮与一个"老服务端
+    不发这个键"的轮，下游是两件事（前者确定没省略，后者**未知**）—— 与 `tool_result`
+    的 `attempts` 是同一条口径（见 `events.py::PAYLOAD_KEYS`）。
+    ⚠️ 落在 `round_start` 而不是设计稿初稿写的 `tool_result`：省略发生在**这一轮发起
+    之前**（闸门贴在 `_stream_round` 前面），与某一个工具的返回没有一一对应关系；
+    而 `round_start` 恰好是"这一轮是在什么上下文中发出的"那句话的位置。落点是落地时
+    订正的，理由写在这里与设计稿 §8。
     """
-    emit({"stage": STAGE_ROUND_START, "iter": iter_idx, "iters": iters})
+    emit({"stage": STAGE_ROUND_START, "iter": iter_idx, "iters": iters,
+          "omitted": int(omitted)})
 
 
 def _emit_round_end(emit: Callable[[dict], None], iter_idx: int, iters: int,
@@ -2305,6 +2481,16 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     # 只在"恢复 + 配了流程"这条路上炸），而装配分支那次的判据会晚于使用。
     # ⚠️ 挪上来**不改任何语义**：它是纯读（租户配置 + 平台设置），两次读之间没有任何写。
     max_iters, total_timeout = _effective_budget(ctx.tenant_id)
+    # 🆕 批 9：**上下文预算**（这一次 run 里"一次模型调用最多发进去多少 token"）。
+    # 🔴 与上面两个预算**同一处读、同一条纪律**（空间配置优先 → 回落平台设置 ·
+    # fail-open · 只查一次库）。⚠️ `<= 0` 在这里就是"闸门关掉"（`_apply_context_budget`
+    # 原样返回）—— 那是**回到今天的行为**，不是打开一个新口子。
+    context_input_max = _effective_context_input_max(ctx.tenant_id)
+    # 自校准状态（口径 B，见 `_estimate_input_tokens`）：`chars` 是**调用前**那一刻的
+    # 字符数、`base_in`/`base_chars` 是上一轮的实测配对、`omitted` 是本 run 累计条数。
+    # ⚠️ 这是**每 run 一份**（不是每轮、也不是全局）：比值只有在同一个模型 + 同一份
+    # prompt 形态下才成立，跨 run 复用会把上一问的比值带进这一问。
+    cx_budget: dict[str, Any] = {"chars": 0, "omitted": 0}
     if resume_from is not None:
         # 🆕 HITL：快照里的 `awaiting` 行要靠人的决定才能处置（批准 ⇒ 执行 /
         # 拒绝 ⇒ 换条路）。⚠️ 读失败**不抛**（`decision_statuses` 返回空 dict）——
@@ -2544,6 +2730,20 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                 # ── K0：轮次边界（什么都还没发生，最便宜的暂停点）──
                 if controllable:
                     control.raise_if_requested(store, task_id)
+                # 🆕 批 9：**上下文预算闸门**（设计稿 §5.1：贴在唯一的模型调用点之前）。
+                # 🔴 位置是硬约束，三条一起看：
+                #  ① 在 K0 **之后** —— 用户点了停止，平台不该还在"整理上下文"
+                #     （设计稿 §5.2 红线 3）。K0 就在上一行、中间一件工作都没有 ⇒
+                #     那一条由它承担。⛔ 别在这里再判一次 `raise_if_requested`：
+                #     重复的一行永远不会让任何变异变红（它不改行为），白送一个假绿点。
+                #  ② 在 `try:` **之前** —— `_Paused` 是 `Exception` 的子类，放进下面
+                #     那个宽 `except` 会被当成"模型调用失败"吞掉（原 `:2590` 那处）。
+                #  ③ 在 `_emit_round_start` **之前** —— 否则闸门抛 `_Paused` 时会留下
+                #     "有开始没结束"的轮，破掉那一对 emit 的成对不变式。
+                # ⚠️ 它只读/换 `messages` 里**已配对好**的 `ToolMessage` 的正文，
+                # ⛔ 不追加、不删除（那会打断 `tool_call` / `ToolMessage` 的配对）。
+                messages = _apply_context_budget(messages, cx_budget,
+                                                 limit=context_input_max)
                 state["full"] = ""
                 state["tbuf"] = ""
                 state["rbuf"] = ""
@@ -2557,7 +2757,11 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                 # 🆕 轮级起止 + 模型耗时（阶段 2 批 2）。🔴 K0 在上面、K1 及之后都在
                 # 工具循环里 ⇒ 这两条 emit 落在**无 K 点**的那一段，起止必定成对。
                 t_round = time.perf_counter()
-                _emit_round_start(emit, i, iters)
+                _emit_round_start(emit, i, iters, omitted=cx_budget["omitted"])
+                # 🔴 `chars` **必须在模型调用之前**记：它要与 provider 这次报的 `in`
+                # 配对才能算出比值（`_calibrate_context`）。⛔ 别挪到 `_round_usage`
+                # 旁边 —— 那时 messages 已经被这一轮的工具结果追加过了，比值会系统性偏小。
+                cx_budget["chars"] = _messages_chars(messages)
                 try:
                     acc = await _stream_round(llm, messages, _mk_delta_cb(i, emit, state))
                     _flush_delta(state, emit, i)
@@ -2584,15 +2788,43 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                     # `usage_total`（每轮都收）。⚠️ 别为了"顺手"调两次 ——
                     # 那会跑两遍 `price_of_call`，而两次之间理论上可以拿到不同结果。
                     _entry = _round_usage(acc, ctx.tenant_id, _llm_ms)
+                    # 🆕 批 9：**自校准** —— 拿 provider 这次报的 `in` 顶掉估算比值
+                    # （与上面那个 `chars` 配对）。⚠️ 拿不到 `in` 时它是**纯 no-op**，
+                    # 沿用上一轮的比值：⛔ 别在这里"退而求其次"塞一个 0。
+                    _calibrate_context(cx_budget, _entry)
+                    # 🆕 批 9：**这一轮是在被裁剪过的上下文上发出的吗**（复盘要问的
+                    # 那句话，设计稿 §8）。⚠️ 只在真省略过时加键 —— 没省略就是今天
+                    # 的形状，逐字节等价（§9 V1）。⛔ 别无条件写 0：那会让"没省略"与
+                    # "老数据没有这个键"混成同一个值（与 `cached` 的三态同一条纪律）。
+                    if cx_budget["omitted"]:
+                        _entry["omitted"] = cx_budget["omitted"]
                     _accrue_usage(usage_total, _entry)
                     if getattr(acc, "tool_calls", None):
                         _note_round_usage(rounds, i, _entry)
                 except Exception as e:  # noqa: BLE001
-                    logger.warning(f"[agent] 第 {iters} 轮模型调用失败: {e}")
-                    unfinished = f"模型调用失败：{e}"
                     # 🔴 失败也要收尾：少了它，前端那一轮会永远停在「进行中」，
                     # 而这一轮的终局（`done` + `unfinished` 文案）其实已经发出去了。
                     _emit_round_end(emit, i, iters, t_round, ok=False)
+                    # 🆕 批 9：**上下文超限**是确定性的失败（重试 / 换招 / 再来一轮都没用），
+                    # 而它今天与别的异常一起走 `break` + 「模型调用失败：<一串英文>」。
+                    # 照本函数末尾整体超时那条**降级**先例交出已生成的部分 + 一句人话。
+                    # 🔴 判据复用 `utils/error_i18n.py` 那条**已有**正则（⛔ 别在这条链上
+                    # 再写第二份文案判断：两份一定会漂，而漂的形态是"翻译说是超限、
+                    # 分支却按通用失败处理"，两边都不报错，只有人对着界面看才露馅）。
+                    # ⚠️ 与 `_apply_context_budget` 是**两条路**：那条是**事前估算**，
+                    # 这条是 provider **真的拒了** —— 估算漏了就靠它兜底（它是兜底不是
+                    # 主路径，所以单独一条用例 V8）。
+                    if is_context_length_error(e):
+                        logger.warning(f"[agent] 第 {iters} 轮上下文超限，降级交出部分答案: {e}")
+                        unfinished = ("这次调用的上下文超出了模型的容量，无法继续。"
+                                      "以下是已完成部分的回答，可以追问以继续。")
+                        # 🔴 读 `state["full"]` 而不是给空串：超限也可能发生在**流出半截
+                        # 之后**（provider 中途才报），那一截正是用户屏幕上已经看到的东西
+                        # —— 丢掉它会让 `done` 里的答案比屏幕上的短。
+                        answer = state.get("full") or ""
+                        break
+                    logger.warning(f"[agent] 第 {iters} 轮模型调用失败: {e}")
+                    unfinished = f"模型调用失败：{e}"
                     break
 
                 # 记账**不在这里做**：`llm` 是 `wrap_llm(...)` 的产物，
