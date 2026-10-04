@@ -565,6 +565,34 @@ def read_attachment(skill_id: str, rel_path: object) -> Attachment:
 #  装卸
 # ═══════════════════════════════════════════════════════════
 
+def peek_skill_id(content: bytes) -> str | None:
+    """只解析出技能 id，**一个字节都不写**（批 14b）。给写面在 `install` **之前**取 id。
+
+    ## 🔴 为什么写面需要它：`install` 之后那个 id 就已经"不是原来那条"了
+
+    重传 = **整体替换**（见 `install` 的 docstring）⇒ 装完之后再拿这个 id 去算
+    `attributed_version`，算出来的是**新内容**；而变更记录要的是**旧内容**。
+    偏偏 id 只有解完 zip 才知道 —— 鸡生蛋。⇒ 先 peek 出 id、在装**之前**把旧值读出来。
+
+    ⚠️ **解两遍是有意的**，⛔ 别"顺手"合并成一个把解包结果传进 `install` 的重载：
+    `install` 里那一遍是"**全验完才落盘**"的第一遍，把它挪到调用方等于让
+    "写入前的完整校验"变成两处拼起来的东西 —— 而调用方有多个，
+    **漏改一个就是一条绕过校验的写路径**。代价有界：包上限 2MB（`MAX_UPLOAD_BYTES`）。
+
+    ⚠️ 解析失败 ⇒ `None`（⛔ **不抛**）：调用点紧接着就会调 `install`，
+    那里会抛出**准确**的那种错误。在这里抢先抛，只会让同一个坏包按路径不同
+    报出两种不同的错（而哪种先跑取决于调用顺序）。
+    """
+    try:
+        entries = zipguard.read_pack(content)
+        skill_md = next(e for e in entries if e.name == zipguard.SKILL_FILE)
+        fields, _ = _parse_skill_md(skill_md.data.decode("utf-8"), zipguard.SKILL_FILE)
+    except Exception:  # noqa: BLE001 —— 见 docstring 末段：错误归 install 报
+        return None
+    sid = fields.get("id")
+    return sid if isinstance(sid, str) and sid else None
+
+
 def install(content: bytes, *, overwrite: bool = False) -> UploadedSkill:
     """把一个 zip 装成技能。**全验完才落盘**（两遍法，见 `zipguard` 抬头）。
 

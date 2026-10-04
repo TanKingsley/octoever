@@ -110,6 +110,22 @@ const RUNS = {
       versions: [], enabled_scenarios: [], enabled_uploaded: ['brief'], enabled_flow: 'fl_daily' },
   ],
   repeat: 1,
+  /*: 🆕 批 14b：`GET /eval/sets/{id}/runs` 回的**第三个**数组（平级，与 `timeline` 同序同形状）。
+      它必须**插在回放之间**才算对 —— 四段刻意摆成"夹在相邻两次回放中间"：
+      `09:30`（最早，正文首次装上）/`10:30`/`11:30`/`12:30`（最晚，正文卸载）。
+      ⛔ 别全排在末尾：那样这条线就在撒谎（"改了什么"读成了"跑完才改的"），
+      而那**不报错、不缺内容**，只有**位置**错了 —— 所以 ⑥ 判的是位置。
+      ⚠️ 值也把三态摆齐：`before=null`（之前没装过）/ `[]`（知道、一条都没勾）/ `after=null`（卸载）。 */
+  changes: [
+    { id: 'chg_0', kind: 'skill_body', target: 'brief',
+      before: null, after: '1.0.0+0a1b2c3d', created_at: '2026-10-01 09:30:00' },
+    { id: 'chg_1', kind: 'skill_body', target: 'brief',
+      before: '1.0.0+0a1b2c3d', after: '1.0.0+9f8e7d6c', created_at: '2026-10-01 10:30:00' },
+    { id: 'chg_2', kind: 'skills_enabled', target: '',
+      before: ['data_qa'], after: [], created_at: '2026-10-01 11:30:00' },
+    { id: 'chg_3', kind: 'skill_body', target: 'brief',
+      before: '1.0.0+9f8e7d6c', after: null, created_at: '2026-10-01 12:30:00' },
+  ],
 }
 /*: `eval_report.summarize()` 的返回值。⚠️ `judged` = `total - unknown`（判不了**排除出分母**），
     这里刻意留 1 条 `unknown`：把它并进分母正是那份口径要防的事。 */
@@ -349,6 +365,37 @@ async function main() {
     + `（实得 ${tl.length} 字符，缺 ${JSON.stringify(miss5)}，`
     + `结论字样 ${JSON.stringify(leaked5)}，三段位置 ${JSON.stringify(order)}，`
     + `「没记录」出现 ${flowUnknown} 次〔流程那格应为 1〕）`)
+
+  /* ⑥ 🆕 批 14b：配置变更行**按时刻插在两次回放之间**（设计稿 §4.5.6）。
+     🔴 判的是**位置**，⛔ 不是"有没有渲出来"：把四段变更全排到末尾，
+     这一屏**不报错、不缺内容、h2 照旧** —— 它只是**撒谎**（"跑完才改的"）。
+     这正与 M7（界面自己 `reverse()`）是同一类风险 ⇒ V12 就是冲它去的。
+     ⚠️ 标记串必须是**整串**：`1.0.0+0a1b2c3d` 在"正文"那一格里也单独出现
+     （`tlVersions`），只判它的话 indexOf 会取到**邻居**（`false-green-test-traps.md` 第 25 条）。 */
+  const marks = [
+    '（之前没有） → 1.0.0+0a1b2c3d',   // chg_0（09:30）—— before=null 的三态
+    '改指令前',                        // run_a（10:05）
+    '1.0.0+0a1b2c3d → 1.0.0+9f8e7d6c', // chg_1（10:30）
+    '改指令后',                        // run_b（11:05）
+    'data_qa → （一条都没勾）',         // chg_2（11:30）—— `[]` 与 `null` 分得开
+    '又改了一版',                      // run_c（12:05）
+    '1.0.0+9f8e7d6c → 已卸载',         // chg_3（12:30）—— after=null ⇒ 说"已卸载"
+  ]
+  const at = marks.map(s => tl.indexOf(s))
+  const orderedC = at.every((v, i) => v >= 0 && (i === 0 || v > at[i - 1]))
+  /*: 序号 = `timeline` 里的下标 + 1（**回放序号**），⛔ 不是合并后的位置 ——
+     中间夹了变更行时它必须还是"第几次回放"。同一处也是"对比按钮指对了哪一条"。 */
+  const nums = [...tl.matchAll(/class="ev-tl-i">(\d+)</g)].map(m => m[1])
+  const cmpCount = (tl.match(/与上一条对比/g) || []).length
+  assert(orderedC && nums.join() === '1,2,3' && cmpCount === 2
+    && (tl.match(/ev-tl-i-chg/g) || []).length === 4,
+    '⑥ 🆕 配置变更行**按时刻插在两次回放之间**（⛔ 不是全排到末尾），'
+    + '且回放序号仍是**第几次回放**（⛔ 不是它在合并后数组里的位置）—— '
+    + '全排尾 / 序号取合并位置，这一屏都**不报错、不缺内容**，它只是**撒谎**；'
+    + '变更那几格没有对比按钮（它们不是一次回放，没有结果可比）'
+    + `（实得位置 ${JSON.stringify(at)}，序号 ${JSON.stringify(nums)}〔应为 1,2,3〕，`
+    + `对比按钮 ${cmpCount} 个〔应为 2：只有 run_b/run_c 有上一条回放〕，`
+    + `变更行 ${(tl.match(/ev-tl-i-chg/g) || []).length} 段〔应为 4〕）`)
 }
 
 main()
@@ -368,12 +415,14 @@ main()
   })
 
 /* ── 变异（`node checks/mutate.js checks/eval_render_smoke_check.js`）─────────────
- * 七条变异，一条一坑。⚠️ 它们都**不是"改坏功能"**，是**改出白屏 / 空屏 / 假绿 /
+ * 九条变异，一条一坑。⚠️ 它们都**不是"改坏功能"**，是**改出白屏 / 空屏 / 假绿 /
  * 把"不知道"读成"没问题"**：
  * M1 复刻 `ToolsView` 那次 TDZ；M2 复刻本检查**当场抓到**的那个 bug（裸 `s.`）；
  * M3 把载荷的取法改错（证明 ④ 不是在数空气）；M4 本检查自己取错导出。
  * 🆕 M5/M6/M7 打的是 ③b 那条时间线（批 14c-2）的三件事：**三态**、
  * **空表的两种含义**、**顺序**（界面自己 `reverse()`）。
+ * 🆕 V12/V12b 打的是 14b 那条**归并**（⑥）：**变更全排尾**（与事实相反）与
+ * **序号取合并位置**（跳号 + 对比按钮指向错的那一条）—— 两者都不报错、不缺内容。
  */
 const MUTATIONS = [
   ['M1 TDZ：`setsState` 在声明之前被读（注册那一刻就求值 ⇒ 整屏白页）',
@@ -413,6 +462,19 @@ const MUTATIONS = [
 
   ['M7 界面自己 `reverse()` 一遍（时间线成了倒序 ⇒ 从右往左读，"改动前后"整个反了）',
    'src/views/EvalView.vue',
-   [['v-for="(t, i) in timeline"', 'v-for="(t, i) in timeline.slice().reverse()"']],
+   [['v-for="t in tlMerged"', 'v-for="t in tlMerged.slice().reverse()"']],
    '时间线真的渲出来了'],
+
+  /* 🆕 V12 那两条（批 14b）。🔴 它们改的**都不是"坏掉"**：改完这一屏
+     **不报错、不缺内容、h2 照旧**，只是那条线**在撒谎** —— 与 M7 同一类假绿。 */
+  ['V12 归并退化成"回放全在前、变更全排尾"（"跑完才改的" —— 与事实相反，而**不报错**）',
+   'src/views/EvalView.vue',
+   [['    else takeA = _tie(a[i]) <= _tie(b[j])', '    else takeA = true']],
+   '按时刻插在两次回放之间'],
+
+  ['V12b 回放序号取**合并后**的位置（⛔ 不是"第几次回放"）⇒ 序号跳号、对比按钮指向错的那一条',
+   'src/views/EvalView.vue',
+   [["out.push(Object.assign({ _k: 'run', _i: i }, run))",
+     "out.push(Object.assign({ _k: 'run', _i: out.length }, run))"]],
+   '按时刻插在两次回放之间'],
 ]

@@ -33,6 +33,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
 
+from ..agent import config_changes
 from ..agent.skills import uploaded, zipguard
 from .routes import _require_super_admin
 
@@ -107,25 +108,68 @@ async def upload_skill(request: Request,
                        f"{zipguard.MAX_UPLOAD_BYTES // 1024 // 1024}MB")
         chunks.append(chunk)
 
+    content = b"".join(chunks)
+
+    # 🆕 批 14b（**写点 W2**）：`skill_body` 的旧值只能在**装之前**读。
+    #
+    # 🔴 **为什么不能装完再读**：`install` 是**整体替换**（先 `rename` 走旧的、
+    # 再把新的 `rename` 上来，见它的 docstring）⇒ 装完之后拿同一个 id 去算
+    # `attributed_version`，算出来的是**新内容** —— 而这个字段要的是**旧内容**。
+    # 偏偏 id 只有解完 zip 才知道（鸡生蛋）⇒ 先 `peek_skill_id` 取 id、
+    # 在装之前把旧值读出来。⚠️ 解析失败 ⇒ `None`（⛔ 不抛）：下面那次 `install`
+    # 会抛出**准确**的错误，这里抢先抛只会让同一个坏包报出两种错。
+    #
+    # ⚠️ `scan()` 是**指纹缓存**的（见它的 docstring）⇒ 这次调用不会白读一遍盘；
+    # 而 `attributed_version` 只对**命中的那一条**算摘要（不是整个目录树）。
+    sid = uploaded.peek_skill_id(content)
+    old_skill = uploaded.scan().skills.get(sid) if sid else None
+    # ⚠️ 旧技能**读不出来**（盘上目录坏了 / `scan` 把它记进了 `problems`）⇒
+    # `before = None`。它与"之前没装过"在这里**是同一个形状** ——
+    # 三态列容不下第四种"有目录但读不出"，如实当作观测不到。
+    before = uploaded.attributed_version(old_skill) if old_skill is not None else None
+
     try:
-        skill = uploaded.install(b"".join(chunks), overwrite=overwrite)
+        skill = uploaded.install(content, overwrite=overwrite)
     except uploaded.SkillInstallError as e:
         # 🔴 400 而不是 500：包不对是**调用方**的事。与 `admin/routes.py:569`
         # 那条 `BadZipFile ⇒ 400 人话` 同一条纪律。
+        #
+        # ⚠️ 走这条出口 ⇒ **什么都不记**：变更**没有发生**（`install` 的失败是
+        # "要么留下原样、要么什么都不留"）。⛔ 别把记录放在 `try` 里面 ——
+        # 那会为一次被拒的上传写出一条假的"正文变了"。
         logger.warning("技能上传被拒（%s）：%s", file.filename, e)
         raise HTTPException(status_code=400, detail=str(e)) from e
-    return {"status": "ok", "skill": _view(skill)}
+
+    # 🔴 `tenant_id = PLATFORM`（空串哨兵）：上传是**平台面**的操作，
+    # 这条路由没有租户上下文；而它改掉的正文**影响每一个空间**的回放。
+    # ⛔ 别按"哪个租户上传的"编一个归属 —— 那会让这条变更只在**一个**空间的
+    # 时间线上出现，与事实相反。读面（`list_changes`）会连同本空间的一起回。
+    logged = config_changes.safe_record(
+        tenant_id=config_changes.PLATFORM, kind=config_changes.KIND_SKILL_BODY,
+        target=skill.id, before=before, after=uploaded.attributed_version(skill))
+    return {"status": "ok", "skill": _view(skill), "change_logged": logged}
 
 
 @router.delete("/{skill_id}")
 def delete_skill(skill_id: str, request: Request):
     """卸载。⚠️ **不检查引用面** —— 理由见 `uploaded.uninstall` 的 docstring。"""
     _require_super_admin(request)
+    # 🆕 批 14b（**写点 W3**）：这里的 id 是**入参**，所以不用 peek ——
+    # 但旧正文仍必须**在删之前**读（删完盘上就没有了，`uninstall` 是 `shutil.rmtree`）。
+    old_skill = uploaded.scan().skills.get(skill_id)
+    before = uploaded.attributed_version(old_skill) if old_skill is not None else None
     if not uploaded.uninstall(skill_id):
         # ⚠️ 404 而不是静默 ok：界面上的"删了"与盘上的"没删"必须一致。
+        # ⚠️ 走这条出口 ⇒ **什么都不记**（什么都没发生），同 W2 那条出口。
         raise HTTPException(status_code=404,
                             detail=f"没有名为 {skill_id!r} 的上传技能")
-    return {"status": "ok", "removed": skill_id}
+    # `after = None`：卸载是**另一种终局** —— 那里没有"新状态"。
+    # 🔴 它不是"记漏了"：读侧看到 `after is None` 就是"这条技能现在没了"，
+    # ⛔ 别塞一个空串进去冒充新值（空串会读成"装了但版本是空的"）。
+    logged = config_changes.safe_record(
+        tenant_id=config_changes.PLATFORM, kind=config_changes.KIND_SKILL_BODY,
+        target=skill_id, before=before, after=None)
+    return {"status": "ok", "removed": skill_id, "change_logged": logged}
 
 
 @router.get("/{skill_id}/export")

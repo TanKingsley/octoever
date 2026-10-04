@@ -321,16 +321,34 @@ def eval_list_runs(set_id: str, request: Request):
       选择框就是它的消费者，顺序**不能动**；
     - 🆕 `timeline`：**升序**，且每一段多带三样当时的事实（那一跑用过的正文指纹 /
       勾了哪几条 / 流程 id）—— 给"**这两次之间发生了什么**"用。
+    - 🆕 批 14b `changes`：**平级**的变更数组（也是升序）—— 时间线的**尾端**。
 
     🔴 **两个顺序是刻意的，⛔ 不是重复**：让界面自己 `reverse()` 一遍，
     就多出一份"谁负责顺序"的实现 —— 而本仓为"同一件事两处实现"付过代价。
     两条各自的顺序写在各自那一段上，谁也不用猜对方。
+
+    ## 🆕 `changes` 为什么是**平级**的第二个数组，⛔ 不是并进 `timeline`
+
+    两者**不是同一种东西**：`timeline` 的每一条是**一次回放**（有 id、有状态、
+    有进度），`changes` 的每一条是一次**配置迁移**（没有 run、没有状态）。
+    并进一个数组就得给每一段补一堆"这一条没有那两个字段"的空值，
+    而读侧从此分不清"字段为空"与"这条本就没有这个字段" ——
+    ⚠️ 本仓为这一条已经吃过一次亏（`enabled_*` 的三态就是这么来的）。
+
+    代价是**归并顺序落到前端**（谁先谁后由 `created_at` 决定）。
+    🔴 那份归并实现必须配一条变异（`checks/` 里的 V12），否则"变更全排到末尾"
+    这种错会**静默通过** —— 而它与 M7（时间线被 `reverse()`）是同一类假绿。
     """
     tenant_id, _ = _eval_tenant(request)
     store = EvalStore()
     _set_or_404(store, set_id, tenant_id)
+    from ..agent.config_changes import list_changes
+
     return {"runs": store.list_runs(set_id),
             "timeline": store.runs_timeline(set_id),
+            # ⚠️ `tenant_id` 是**本空间**的（`_eval_tenant` 已钉死）——
+            # 平台级那几条由 `list_changes` 内部一并回，⛔ 别在这里再拼一次。
+            "changes": list_changes(tenant_id),
             "repeat": MAX_REPEAT}
 
 

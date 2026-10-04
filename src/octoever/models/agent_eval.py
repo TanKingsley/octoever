@@ -1,4 +1,4 @@
-"""效果评估（批 12）—— 评估集 / 回放运行 / 回放条目**四张表**。
+"""效果评估（批 12）—— 评估集 / 回放运行 / 回放条目**四张表** ＋ 配置变更记录**一张**（批 14b）。
 
 📐 权威稿：`docs/agent-effect-evaluation-design.md`（§3.1 / §4.2 定形状，§5 定口径）。
 
@@ -15,8 +15,17 @@
 
 **第二条独立成立的理由是 TTL**：`agent_turns` **在 30 天保留口径内**
 （`agent/retention.py` 第 ③ 条），而评估集是**长期资产** —— 被清理掉等于整个评估体系归零。
-⇒ 🔴 **本文件四张表全部不入 TTL**，与 `agent_tasks` 同款（`retention.py:35` 那句先例）。
+⇒ 🔴 **本文件五张表全部不入 TTL**，与 `agent_tasks` 同款（`retention.py:35` 那句先例）。
 若日后要清理，必须**单独定口径**，⛔ 别顺手挂到现有的 TTL 上。
+
+## 🔴 第五张表（`agent_config_changes`，批 14b）**为什么落在本文件**
+
+它是"变更记录"，听起来像审计，其实是**回放时间线的尾端**：上面四张表的
+`runs_timeline`（`agent/evaluation.py`）能告诉你"第 N 次回放跑的时候用的是哪份正文"，
+但答不出"**我改了、还没跑**"这一格 —— 而那正是调优闭环里最常站的位置。
+⇒ 它与评估集**同一生命周期、同一读者、同一不入 TTL 的理由**，⛔ 不是 `audit_log`
+的一个分支（那栏记的是"人做了什么操作"，本表记的是"**平台可观测的状态迁移**"，
+§4.5.5 已拍板）。
 
 ## 🔴 两条建模纪律（照抄本模块既有决定，别重新发明）
 
@@ -33,6 +42,7 @@
 """
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import JSON, DateTime, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
@@ -198,4 +208,80 @@ class AgentEvalItem(Base):
     # ⚠️ 与 `unfinished` **不是一回事**：`unfinished` 是循环自己判的"为什么没出答案"
     # （触顶/超时/…），`error` 是**回放这条链自己抛了**。两条都要留。
     error: Mapped[str] = mapped_column(String(512), default="")
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class AgentConfigChange(Base):
+    """一次**平台可观测的配置状态迁移**（批 14b）。
+
+    📐 权威稿：`docs/agent-closed-loop-design.md` §4.5。
+
+    ## 它唯一不可替代的贡献是**尾端**
+
+    时间线上相邻两段（`runs_timeline`）已经能看出"这两次用的正文不一样"。
+    本表补的是**改了但还没跑回放**的那一次 —— 那种改动今天在任何界面上都不存在。
+    ⛔ 别把它当"回填能力"去重复建设：它**不是**时间线的替代品，是它的最后一段。
+
+    ## 只记两种 `kind`，⛔ 不记第三种
+
+    - `skill_body` —— `target` = 技能 id，值是**归因值**（`版本号+内容摘要前 8 位`，
+      `skills/uploaded.py::attributed_version`）。
+      🔴🔴 **正文绝不入表**：盘是唯一真值。把几万字的正文抄进库里，等于造出
+      **第二份真值**，而它一定会与盘漂开（改了盘没记录、restore 换了盘没记录）。
+    - `skills_enabled` —— `target` = `''`（一个空间只有一份勾选），值 = 一份勾选列表。
+
+    ⛔ **不记"谁改的"**（§4.5.5 已拍板）：那栏留给 `audit_log`，两处记同一件事必然漂。
+    ⛔ **不记内置方案/流程的名册**：那是代码常量，真值是 git。
+
+    ## 🔴🔴 `after` 是**权威值**，`before` 只是**观测值**
+
+    三个 setter（`agent_config_store.py` 的 `set_scenario_ids` / `set_flow_id` /
+    `set_uploaded_skill_ids`）**各自 `@_config_locked`**（三次独立加锁），所以
+    `before` 只能在锁外读 ⇒ **并发保存会让两条记录的 `before` 相同**。
+    🔴 **如实标成"平台观测到的事实"**，⛔ 别为此把三个 setter 收成一次锁 ——
+    那是改既有写侧，代价远大于这一栏的精度。
+
+    ## ⚠️ 同秒并列的顺序**不保证**
+
+    `created_at` 是全仓口径的**秒级** `DateTime`（同 `agent_eval_*`）。同一秒内落两行时
+    `ORDER BY created_at` 的顺序不确定 ⇒ 🔴 **界面上不许对同日同秒的变更做先后解读**
+    （"先改了 A 再改了 B"这种句子在这张表上答不出来）。⛔ 别加 `seq` 来"修"它：
+    变更不是有序事件流，是一次次独立的状态迁移。
+    """
+
+    __tablename__ = "agent_config_changes"
+    __table_args__ = (
+        # 🔴 索引写在**模型**上（⛔ 别只写在迁移里）：兜底腿走 `__table__.create`
+        # 自动带上，走兜底的库才不会缺索引（同 `ensure_agent_eval_tables` 那段）。
+        # 查询形状 = 「本空间最近的 N 条」⇒ 复合索引，⛔ 不给 tenant_id 单开一个。
+        Index("ix_agent_config_changes_tenant_created", "tenant_id", "created_at"),
+        _MYSQL,
+    )
+
+    id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    # 🔴 **两种用途，⛔ 别当成"永远是某个空间"**：`skills_enabled` ⇒ 那个空间的 id；
+    # `skill_body`（上传 / 卸载技能）⇒ **平台级**，存空串哨兵
+    # （`agent/config_changes.py::PLATFORM`）—— 上传技能不属于任何空间，
+    # 但它改掉的那份正文影响每一个空间的回放。读面必须**连同**本空间的一起回
+    # （`list_changes` 那个 `in_` 就是干这个的）。⚠️ 空串非 NULL 在本仓有先例
+    # （`notification_channels.owner_user_id`）。
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    # 只有两种取值：`skill_body` / `skills_enabled`（见类 docstring）。
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    # `skill_body` ⇒ 技能 id；`skills_enabled` ⇒ 空串。**不是可空列**：
+    # 空串与非空串在 SQL 上是两种形状，而 `skills_enabled` 的"没有目标"
+    # 是一个**已知值**，⛔ 不是"不知道"（那才是 NULL 的语义）。
+    target: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    # 三态：`NULL` = 之前观测不到（没装过 / 读不出），有值 = 观测到的那份。
+    #
+    # ⚠️ 标注是 `Any` 而**不是** `dict`：这一列**按 `kind` 装两种形状** ——
+    # `skill_body` ⇒ 归因值（`str`）、`skills_enabled` ⇒ 一份勾选（`list[str]`）。
+    # 🔴 **刻意不套一层 `{"v": ...}`**：套了之后每一条读侧都要先解包（而解错一层
+    # 就是静默拿到一个 dict 当版本号显示）。两种形状由 `kind` 唯一决定，
+    # 那已经是一个**结构上**的判别式，⛔ 不需要再加一层。
+    # ⚠️ `mapped_column(JSON)` 显式给了类型 ⇒ SQLAlchemy 不从标注推导，
+    # `Any` 是这里唯一诚实的写法（同 `agent_turns.rounds` 那类列的处理方式）。
+    before: Mapped[Any] = mapped_column(JSON, default=None)
+    # ⚠️ `after` 也**可空** —— 卸载是另一种终局，那里没有"新状态"。
+    after: Mapped[Any] = mapped_column(JSON, default=None)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)

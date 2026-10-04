@@ -875,6 +875,20 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
         # 理由见 `agent_config_store._UPLOADED_SKILL_IDS_SUBKEY`）。
         # 读侧仍按这些键读 —— 所以这次写完之后，`GET` 回吐的那一条 `skill_ids`
         # 与"服务端真正会执行的那几条"是**同一个来源**。
+        # 🆕 批 14b（变更记录表的**写点 W1**）：**在写之前**把旧的一份观测下来。
+        #
+        # 🔴 三个 setter 各自 `@_config_locked`（三次独立加锁）⇒ 这一读在**锁外**，
+        # 并发保存会让两条记录的 `before` 相同。**那是已知且接受的** ——
+        # 本表把 `before` 如实记成**平台观测到的事实**，⛔ 别为此把三个 setter 收成
+        # 一次锁（那是改既有写侧，代价远大于这一栏的精度）。
+        #
+        # ⚠️ 只读 `scenarios_block` 一处就够：三个块方法**回的是同一份内层块**
+        # （`agent_config[_CONFIG_KEY]`）。它们刻意不合并是"谁在读这一块"的可追责性
+        # （见 store 里那三段 docstring），⛔ 不是三份不同的数据。
+        from ..agent import config_changes as _changes
+
+        _before_sel = _changes.selection_of(
+            _agent_cfg_store().scenarios_block(tenant_id))
         saved_scen = _agent_cfg_store().set_scenario_ids(tenant_id, scenario_ids)
         if saved_scen is None:
             raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
@@ -893,6 +907,15 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
         out["skill_ids"] = (list(saved_scen)
                             + ([saved_flow] if saved_flow else [])
                             + list(saved_ups))
+        # 🆕 批 14b：记一条。`after` = **刚落库的那一份**（`out["skill_ids"]`，
+        # 去过空白 / 去过重后的），⛔ 不是请求里的原值 —— 与 `before` 必须同一词汇表，
+        # 否则"我传了 [A,A]"会被记成一次真变更。
+        # 🔴 **记录失败绝不阻断保存**：`record` 回 `bool` 且⛔ 不抛；这里把它
+        # **如实回吐**进响应（先例 `snapshot_saved`），⛔ 不静默吞 ——
+        # 吞掉之后"时间线上为什么少一段"就没有任何答案了。
+        out["change_logged"] = _changes.safe_record(
+            tenant_id=tenant_id, kind=_changes.KIND_SKILLS_ENABLED,
+            before=_before_sel, after=list(out["skill_ids"]))
 
     if iters is not None or budget is not None:
         # 🔴 **两个键一次写**（`set_budgets` 一次读-改-写）—— 拆成两次 setter 的话，

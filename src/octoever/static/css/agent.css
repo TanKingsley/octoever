@@ -2291,3 +2291,11 @@ body.col-resizing iframe{pointer-events:none}
 .ev-tl-v.k-none{color:var(--c-text-muted)}
 .ev-tl-note{font-size:12px;line-height:1.7;margin-top:6px}
 .ev-tl-act{margin-top:8px;width:100%}
+/* 🆕 批 14b：**变更格**（时间线的尾端："改了但还没跑回放"那一格）。
+   🔴 **⛔ 不改宽、⛔ 不改字号、⛔ 不用 `opacity`** —— 段与段必须同形，
+   否则版式会被读成"哪一格更重要"（同上面 `.ev-tl-seg` 那条注释）；
+   而且对比度闸门看不到 `opacity` 之后的有效色（`app.css` 那条闸门的已知盲区）。
+   区分只靠那个「改」字标记与一条左边线。 */
+.ev-tl-chg{border-left:2px solid var(--c-text-muted);padding-left:7px}
+.ev-tl-i-chg{font-size:11px;line-height:1.6;border:1px solid var(--c-border);
+  border-radius:var(--radius-xs);padding:0 3px}

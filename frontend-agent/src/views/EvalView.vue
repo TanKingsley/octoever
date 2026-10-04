@@ -235,37 +235,59 @@
            能被读出来的前提。每一段标出**当时**的那三样事实。
            🔴 **顺序是服务端给的**（`timeline` 升序，与上面那张表**刻意相反**）⇒
            ⛔ 这里不许再 `reverse()` 一遍：那就多出一份"谁负责顺序"的实现。 -->
-      <div class="ev-tl" v-if="timeline.length">
+      <div class="ev-tl" v-if="tlMerged.length">
         <div class="ev-block-h" style="margin-top:14px;">改动前后（从左到右＝从早到晚）</div>
         <div class="ev-help" style="margin-top:0;">
           每一段是<b>当时</b>的事实：那一次回放实际用过的技能正文（版本号 + 内容摘要）
           与发起时的勾选。相邻两段可以一键并排去 ⑤ 看逐条结果。
           <b>⛔ 本屏不算「改前改后差多少」</b> —— 与 ⑤ 同一份诚实条款：
           这是配对观察，<b>「哪边好」由人看</b>。
+          <br>带<b>「改」</b>字那几格是<b>配置变更</b>（改了技能正文 / 改了勾选）——
+          它们补的是这条线的<b>尾端</b>：<b>改了还没跑回放</b>的那一次，
+          否则你会看到改了配置却在这条线上什么都看不到。
+          ⚠️ 变更只记<b>变没变</b>，<b>⛔ 不记是谁改的</b>（那在审计日志里）；
+          同一秒内的先后<b>不作解读</b>。
         </div>
         <div class="ev-tl-line">
-          <div v-for="(t, i) in timeline" :key="t.id" class="ev-tl-seg">
-            <div class="ev-tl-h">
-              <span class="ev-tl-i">{{ i + 1 }}</span>
-              <span class="ev-tl-n">{{ t.label || '（未命名）' }}</span>
-              <span class="ev-tag" :class="'st-' + t.status">{{ statusText(t.status) }}</span>
+          <div v-for="t in tlMerged" :key="t._k + ':' + t.id" class="ev-tl-seg">
+            <!-- ══ 一次回放 ══ -->
+            <div v-if="t._k === 'run'" class="ev-tl-run">
+              <div class="ev-tl-h">
+                <span class="ev-tl-i">{{ t._i + 1 }}</span>
+                <span class="ev-tl-n">{{ t.label || '（未命名）' }}</span>
+                <span class="ev-tag" :class="'st-' + t.status">{{ statusText(t.status) }}</span>
+              </div>
+              <div class="ev-dim ev-tl-t">{{ t.created_at || '—' }}</div>
+              <TlRow name="正文" :fact="tlVersions(t)" />
+              <TlRow name="勾了技能" :fact="tlPicked(t.enabled_uploaded)" />
+              <TlRow name="勾了方案" :fact="tlPicked(t.enabled_scenarios)" />
+              <TlRow name="流程" :fact="tlFlow(t.enabled_flow)" />
+              <!-- ⚠️ 拿没跑完的一次去对比是**允许**的（那是它自己的用途之一），
+                   但必须说出来：配对表里那几条会显示「没有结果」，看着像"模型没答"，
+                   实际是"还没跑到"。 -->
+              <div v-if="t.status !== 'done'" class="ev-warn ev-tl-note">
+                这一次还没跑完（{{ t.done_items }} / {{ t.total_items }}）—— 拿它去对比，
+                没跑到的那几条在配对表里会显示「没有结果」。
+              </div>
+              <!-- 🔴 上一条**回放**（⛔ 不是"左边那一格"）：中间夹了变更行时，
+                   按格子取邻居会拿一条变更去对比 ⇒ 拿到 undefined 的 id。 -->
+              <button v-if="t._i" class="tk-btn sm ev-tl-act"
+                      @click="comparePair(timeline[t._i - 1].id, t.id)">
+                与上一条对比（{{ t._i }} → {{ t._i + 1 }}）
+              </button>
             </div>
-            <div class="ev-dim ev-tl-t">{{ t.created_at || '—' }}</div>
-            <TlRow name="正文" :fact="tlVersions(t)" />
-            <TlRow name="勾了技能" :fact="tlPicked(t.enabled_uploaded)" />
-            <TlRow name="勾了方案" :fact="tlPicked(t.enabled_scenarios)" />
-            <TlRow name="流程" :fact="tlFlow(t.enabled_flow)" />
-            <!-- ⚠️ 拿没跑完的一次去对比是**允许**的（那是它自己的用途之一），
-                 但必须说出来：配对表里那几条会显示「没有结果」，看着像"模型没答"，
-                 实际是"还没跑到"。 -->
-            <div v-if="t.status !== 'done'" class="ev-warn ev-tl-note">
-              这一次还没跑完（{{ t.done_items }} / {{ t.total_items }}）—— 拿它去对比，
-              没跑到的那几条在配对表里会显示「没有结果」。
+
+            <!-- ══ 一次配置变更（批 14b）—— 时间线的**尾端** ══
+                 🔴 它**不是一次回放**：没有状态、没有进度、也没有结果可比。
+                 ⛔ 别给它画上面那个对比按钮 —— 那个按钮要的是一个 eval run id。 -->
+            <div v-else class="ev-tl-chg">
+              <div class="ev-tl-h">
+                <span class="ev-tl-i ev-tl-i-chg">改</span>
+                <span class="ev-tl-n">{{ chKind(t.kind) }}</span>
+              </div>
+              <div class="ev-dim ev-tl-t">{{ t.created_at || '—' }}</div>
+              <TlRow :name="chName(t)" :fact="chArrow(t)" />
             </div>
-            <button v-if="i" class="tk-btn sm ev-tl-act"
-                    @click="comparePair(timeline[i - 1].id, t.id)">
-              与上一条对比（{{ i }} → {{ i + 1 }}）
-            </button>
           </div>
         </div>
       </div>
@@ -458,6 +480,12 @@ const runs = ref([])
    （最近的在最前），这一条是给人**从左往右读**的。顺序由服务端给（`runs_timeline`），
    ⛔ 前端不许自己 `reverse()`。 */
 const timeline = ref([])
+/*: 🆕 批 14b：本空间**相关**的配置变更，**升序**。
+   🔴 "相关" 包含**平台级**那几条（上传 / 卸载技能），它们不属于任何空间，
+   但确实改变了这个空间的回放条件 —— 过滤在服务端 `list_changes` 里做，
+   ⛔ 前端别自己再筛一遍 `tenant_id`（筛掉之后**没有任何红灯**，
+   表现只是"时间线短了一截"，与"确实没改过"长得一模一样）。 */
+const changes = ref([])
 const history = ref([])
 const historyNote = ref('')
 const pickedHist = ref([])
@@ -585,6 +613,84 @@ function tlPicked(v) {
   return { k: 'some', t: v.join('、') }
 }
 
+/* ═══════════════════════════════════════════════════════════════════════
+   🆕 批 14b：把两条**升序**的线并成一条（时间线的尾端）
+   ═══════════════════════════════════════════════════════════════════════
+
+   🔴🔴 **为什么归并在前端**：服务端刻意回了**两个平级数组**，⛔ 不并进
+   `timeline` —— 因为两者**不是同一种东西**（一个是回放、有状态有进度；
+   一个是配置迁移、没有 run）。并进去就得给每一段补一堆空值，
+   读侧从此分不清"字段为空"与"这条本就没有这个字段"。
+   ⇒ 代价是**这份归并实现必须配一条变异**（`checks/` 的 V12）：
+   "把变更全排到末尾"必须让检查变红，否则它与 M7（时间线被 reverse）是同一类假绿。
+
+   ⚠️ 两边都是 `created_at, id` 升序（服务端各自 `order_by` 的），
+   所以按同一个键并就能复现一条全局有序的线。
+   ⚠️ `created_at` 是**秒级**的 ⇒ **同一秒内的先后不作解读**（`config_changes.py`
+   的 docstring 已写）。这里用 id 兜一个**确定性**的顺序，⛔ 那**不是**一个时间断言。 */
+function _tie(v) {
+  // 缺时间戳的排到最后：它**不是**"最早"，只是"不知道什么时候"。
+  return (v.created_at || '￿') + '|' + (v.id || '')
+}
+
+const tlMerged = computed(() => {
+  const a = timeline.value, b = changes.value
+  const out = []
+  let i = 0, j = 0
+  while (i < a.length || j < b.length) {
+    let takeA
+    if (i >= a.length) takeA = false
+    else if (j >= b.length) takeA = true
+    else takeA = _tie(a[i]) <= _tie(b[j])
+    if (takeA) {
+      // `_i` = 它在 `timeline` 里的下标（**回放序号**），⛔ 不是合并后的位置：
+      // 中间夹了变更行时，序号必须还是"第几次回放"。
+      const run = a[i]
+      out.push(Object.assign({ _k: 'run', _i: i }, run))
+      i += 1
+    } else {
+      out.push(Object.assign({ _k: 'change' }, b[j]))
+      j += 1
+    }
+  }
+  return out
+})
+
+/*: 变更的两种 `kind`。⚠️ 后端只会有这两种（`config_changes.KIND_*`）——
+   第三种到这里说明后端加了新类型而界面没跟上，**如实显示原串**，⛔ 不猜一个中文名。 */
+function chKind(k) {
+  if (k === 'skill_body') return '技能正文'
+  if (k === 'skills_enabled') return '技能勾选'
+  return String(k == null ? '（未知变更）' : k)
+}
+
+function chName(t) {
+  if (t.kind === 'skill_body') return t.target ? '正文（' + t.target + '）' : '正文'
+  if (t.kind === 'skills_enabled') return '勾选'
+  return '变更'
+}
+
+/*: 值的三态。🔴 `null` ＝ **观测不到**（没装过 / 读不出 / 卸载后没有新状态），
+   ⛔ 与 `[]`（知道、一条都没勾）**必须分开说** —— 与 `tlPicked` 同一条纪律。 */
+function chVal(kind, v) {
+  if (v === null || v === undefined) return null
+  if (kind === 'skills_enabled') {
+    if (!Array.isArray(v)) return String(v)
+    return v.length ? v.join('、') : '（一条都没勾）'
+  }
+  return String(v)
+}
+
+function chArrow(t) {
+  const b = chVal(t.kind, t.before)
+  const a = chVal(t.kind, t.after)
+  /* 🔴 `after` 空 ⇒ **卸载**（后端只为卸载写 `after=null`）⇒ 说"已卸载"，
+     ⛔ 别写成 `→ （无）`：那读起来像"改成了一个空值"。 */
+  const right = (a === null) ? '已卸载' : a
+  const left = (b === null) ? '（之前没有）' : b
+  return { k: 'some', t: left + ' → ' + right }
+}
+
 /*: 正文列 —— ⚠️ 空表**不是**一种事：一条都没跑完时它是"还没跑到"，
    ⛔ 不是"跑过的那些都没用到技能"（后者是句会被读成结论的话，而它是假的）。 */
 function tlVersions(t) {
@@ -665,10 +771,14 @@ async function loadRuns() {
        所以不存在"挑选用新的、时间线还是旧的"。缺 `timeline` 只可能**这一次响应**
        少了它（老服务端）⇒ 渲染成"没有时间线"，⛔ 不拿 `runs` 反推一条出来。 */
     timeline.value = Array.isArray(d.timeline) ? d.timeline : []
+    /* 🆕 批 14b：缺 `changes` 只可能**这一次响应**少了它（老服务端）⇒ 渲染成"没有变更"，
+       ⛔ 不从 `timeline` 的相邻两段反推一条出来（那是**猜**，而猜出来的变更行
+       与真记录长得一模一样）。 */
+    changes.value = Array.isArray(d.changes) ? d.changes : []
   } catch (e) {
     /* 🔴 失败时两个都要清：只清一个的话，刷新失败后屏幕上会留着**上一个集合**的时间线
        —— 而"当前集合"下拉已经跳到新集合了，两者说的不是一件事。 */
-    runs.value = []; timeline.value = []
+    runs.value = []; timeline.value = []; changes.value = []
     msg.value = (e && e.message) || '回放列表读取失败'
   }
 }
