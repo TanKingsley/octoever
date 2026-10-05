@@ -42,6 +42,11 @@ TEXT_EMPTY = "模型没有返回任何内容，请重试或换一种问法。"
 #: ⚠️ 这一档与上面四条**来源不同**：那四条是"本轮自己出了故障"，这条是
 #: "本轮诚实地回答了它不知道" —— 而它在库里长得和正常答完一模一样，正是用户报障的成因。
 TEXT_AWAIT = "等待的采集没有结果（你选择了不等）。以下是基于未知情况给出的回答。"
+#: 🆕 第六条（2026-10-05 用户报障「跑完了之后就跑完了，没有任何反馈」）：**等到了**结果、
+#: 但这一轮的内容**一个字都没到模型手上**（源只留快照 + 服务端预读没读到 + 模型自己也没读）。
+#: 🔴 它与第五条**必须分成两桶**：第五条是"没等到"（要查采集为什么没结束），
+#: 这一条是"等到了却没读出来"（要查内容为什么没到模型手上）—— 处置方向相反。
+TEXT_AWAIT_UNREAD = "等待的采集有结果，但这一轮的数据没有被读出来。以下是未包含采集内容的回答。"
 
 
 def _seed(*, unfinished: str = "", iters: int = 1, elapsed_ms: int = 1000,
@@ -144,13 +149,14 @@ def test_policy_abort_note_is_bucketed():
 
 
 def test_classify_unfinished_basics():
-    """五桶各归各位；空串 ⇒ `None`（正常结束，不是失败）。
+    """六桶各归各位；空串 ⇒ `None`（正常结束，不是失败）。
 
     🆕 第五桶（`await_unknown`）的**两档都在同一个桶里**：`user_skip` 与 `deadline`
     前缀相同、只在括号里分岔 —— 分不分得开取决于统计要不要那个粒度，
     现在不要（要的是「有几轮是在不知道的情况下答的」）。
-    变异：把 `_REASON_BUCKETS` 里那条 `("等待的采集没有结果", "await_unknown")` 删掉
-    ⇒ 落到 `other` ⇒ 变红（同时 `test_reason_prefixes_still_exist_in_loop` 不再扫它）。
+    🆕 第六桶（`await_unread`，2026-10-05）：**等到了**结果却没读出来，与第五桶方向相反。
+    变异：把 `_REASON_BUCKETS` 里那一条删掉 ⇒ 落到 `other` ⇒ 变红
+    （同时 `test_reason_prefixes_still_exist_in_loop` 不再扫它）。
     """
     assert stats.classify_unfinished("") is None
     assert stats.classify_unfinished("   ") is None
@@ -159,6 +165,10 @@ def test_classify_unfinished_basics():
     assert stats.classify_unfinished(TEXT_TIMEOUT) == "timeout"
     assert stats.classify_unfinished(TEXT_EMPTY) == "empty_answer"
     assert stats.classify_unfinished(TEXT_AWAIT) == "await_unknown"
+    assert stats.classify_unfinished(TEXT_AWAIT_UNREAD) == "await_unread", (
+        "「等到了却没读出来」掉出了自己的桶 —— 那两个数要查的方向相反（一个查采集为什么"
+        "没结束、一个查内容为什么没到模型手上），合并起来就只剩一个既不能回答报障有没有"
+        "复发、也不能回答采集健康度的数字")
     assert stats.classify_unfinished(
         "等待的采集没有结果（已超过等待时限）。以下是基于未知情况给出的回答。"
     ) == "await_unknown", "超期那一档掉出了本桶（两档只差括号里的半句，前缀是同一个）"
@@ -780,6 +790,11 @@ def test_stats_tenant_drilldown_via_query():
 MUTATIONS = [
     ("S1 删掉 await_unknown 那一桶（落回 other）", "src/octoever/agent/stats.py",
      '    ("等待的采集没有结果", "await_unknown"),\n', '',
+     "tests/test_agent_stats.py::test_classify_unfinished_basics"),
+    # 🆕 2026-10-05 第六桶。⚠️ 它与 S1 **形状相同、对象不同**，⛔ 别拿一条顶两条：
+    #    两条桶删掉任一条，剩下的那条断言照样绿 —— 那正是"一条变异覆盖两个判据"的假绿形态。
+    ("S4 删掉 await_unread 那一桶（落回 other）", "src/octoever/agent/stats.py",
+     '    ("等待的采集有结果，但这一轮的数据没有被读出来", "await_unread"),\n', '',
      "tests/test_agent_stats.py::test_classify_unfinished_basics"),
     # 🔴 S2 **拆错了两次才对**，两次都值得记：① 第一版只改了那**两档 dict 条目**，
     #    结果**没红** —— 因为第三档（`_AWAIT_UNFINISHED_UNKNOWN`）里也写着同一个前缀，

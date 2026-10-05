@@ -248,7 +248,10 @@ async def _test_openai_compatible(body: dict, timeout: int):
         kwargs = dict(model=model_name, temperature=temperature, api_key=body.get("api_key", ""))
         if body.get("base_url"):
             kwargs["base_url"] = body["base_url"]
+        # 🔴 同步/异步两个都要给（下面走 `await llm.ainvoke(...)`）。只给 `http_client`
+        # 拦不住异步 —— 理由详见 `llm/langchain_agent.py` 同名注释。
         kwargs["http_client"] = httpx.Client(trust_env=False, timeout=float(timeout))
+        kwargs["http_async_client"] = httpx.AsyncClient(trust_env=False, timeout=float(timeout))
         from ..cost.store import wrap_llm
         llm = wrap_llm(ChatAnthropic(**kwargs), label="test-model")
     elif body.get("base_url"):
@@ -383,7 +386,9 @@ async def test_model(model_id: str, request: Request):
             kwargs = dict(model=model_name, temperature=temperature, api_key=m.api_key)
             if m.base_url:
                 kwargs["base_url"] = m.base_url
+            # 🔴 同步/异步两个都要给（下面走 `await llm.ainvoke(...)`）。
             kwargs["http_client"] = httpx.Client(trust_env=False, timeout=float(m.timeout or 60))
+            kwargs["http_async_client"] = httpx.AsyncClient(trust_env=False, timeout=float(m.timeout or 60))
             from ..cost.store import wrap_llm
             llm = wrap_llm(ChatAnthropic(**kwargs), label="test-model")
             t0 = _time.perf_counter()

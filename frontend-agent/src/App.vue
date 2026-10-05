@@ -87,32 +87,52 @@
                「Agent 配置」⇒ 继续复用就是**两份真值**。
                🔴 它的正式归属是**「外部工具」屏**（2026-09-29 用户拍板搬回；A2 那批
                一度放在「可用能力」屏，那一屏现在只读）。
-             · 右栏（Trace）由 **Header 的「观测」开关**控制，默认**开**，且**记住上次的开合**
-               （2026-09-26 改，理由见脚本里 `traceOpen` 那段）。它仍是
-               `ChatView` 内部的一列（`show-trace` prop）—— 因为它与中栏**共用同一份
-               messages 状态**，拎出来就得把那份状态提到 store。
+             · 右栏（Trace）由 **它自己左边缘那颗开关**控制（🆕 2026-10-05 从 Header
+               搬过去，用户拍板：对齐主页面 `.rightbar-toggle` 那个形状）。默认值与
+               「记住上次的开合」仍在本文件（`readTraceOpen` / `TRACE_OPEN_KEY`），
+               ChatView 只发 `toggle-trace` 事件回来。它仍是 `ChatView` 内部的一列
+               （`show-trace` prop）—— 因为它与中栏**共用同一份 messages 状态**，
+               拎出来就得把那份状态提到 store。
              · 左栏可收起（收成 34px 竖条），两栏都能拖（`.col-handle`）。 -->
       <div v-if="app.activeTab === 'chat'" class="wb-wrap">
-        <div class="wb-head">
-          <!-- 应用名/草稿只对**配得动的人**显示（B8）。对普通用户它是"一个你无权过问的
-               东西的名字"，渲染出来只会引发"我是不是改错了什么"的疑问。 -->
-          <div v-if="canConfigAgent" class="wb-app">
-            <span class="wb-app-name">默认应用</span>
-            <!-- B1：本批**只有一个默认应用** ⇒ 下拉不做（做了也只有一项，白占位）。
-                 日后加应用实体时，这里换成真下拉即可。 -->
-            <span class="wb-app-badge">草稿</span>
-          </div>
-          <div class="wb-head-r">
-            <!-- B9 两态灯：只在**正在保存 / 保存失败**时出现，**不表示"脏"**。
-                 删除手动保存后，"有未持久化修改"这个状态几乎不存在（防抖 800ms 就落了），
-                 所以红点表示脏只会闪 800ms。⇒ 它现在报的是**保存这件事本身的进行态**。
-                 `idle` 时**整个不渲染** —— 常驻一个灰灯只会让人去猜它为什么灰。 -->
-            <span v-if="canConfigAgent && app.cfgSave !== 'idle'" class="wb-lamp" :class="app.cfgSave">
-              <span class="wb-lamp-dot"></span>{{ app.cfgSave === 'saving' ? '正在保存…' : '自动保存失败' }}
-            </span>
-            <button class="wb-obs" :class="{ on: traceOpen }" @click="traceOpen = !traceOpen"
-                    title="显示 / 隐藏右侧 Trace 观测栏">观测</button>
-          </div>
+        <!-- 🆕 2026-10-05（第二改）：整条 Header 的存在条件 = **那盏两态灯该不该出现**。
+           它现在**只有这一个成员**了 —— 见下面「默认应用 / 草稿没了」那一整段。
+           为什么必须绑着灯：`.wb-head` 带着 `border-bottom`，一个没有内容的 Header 就是
+           屏幕上**一条空横线**（比不留更糟）；而灯的 `idle` 态按设计**整个不渲染**
+           ⇒ "Header 在不在"与"灯亮不亮"本来就是**同一件事**，写成两个条件就是两处真值。
+           ⛔ 别再给它加回"常驻"的成员（加一个常量成员就会把那条空横线带回来）。 -->
+      <div v-if="canConfigAgent && app.cfgSave !== 'idle'" class="wb-head">
+          <!-- 🗑️ 2026-10-05 删掉了 `默认应用` + `草稿` 徽章。
+               用户原话：「因为我们现在对话没有所谓的保存发布的概念，所以左上方的默认应用、
+               草稿这个概念是不是可以删掉呢」—— 判断是**对**的，而且比"用不上"更硬：
+               两个都是**给一个还没建的层预留的占位**，而占位上的字**当时就不成立**：
+                 · `默认应用` —— B1 定的是「**不建** Agent 应用实体」⇒ 它指的是**本空间那一份
+                   配置**，不是一个应用。而左栏**自己就有准确的题头**：`AgentConfigPanel`
+                   的 `Agent 配置` + `本空间`（`wb-cfg-head`）。⇒ 这条 Header 说的是
+                   **同一件事、却用了一个会让人以为"还有其它应用"的词**。
+                 · `草稿` —— **硬编码字面量**（没有任何绑定）。而设计稿「应用下拉」那一行
+                   本来就写着「版本标签恒「草稿」**或直接不显**」，B5/B9 又把"保存态"整个
+                   交给了两态灯 ⇒ 它断言的是一个**不存在**的状态（没有发布，哪来草稿）。
+               🔴 **不是"以后都不许有"**：B1 推迟的是**应用实体**，等它落地时这里要回来 ——
+                  但那时它该是**绑着真状态的下拉 + 真版本号**，⛔ 不是这两个字面量。
+                  ⇒ 这里**刻意不加"⛔ 别加回来"的负断言**：那种断言会跟一个**已排期的未来**
+                  打架（对比：「去工作台勾选」那颗按钮是同一天撤的，但那是**真撤销**，
+                  所以那边判据反转成了负断言）。⚠️ 这也是本屏**唯一**一处把"删掉的东西"
+                  记在**注释**里而不是判据里的地方 —— 因为这里真正怕的是**误删那盏灯**，
+                  而那盏灯的存在性**现在没有任何判据守着**（已登记未验清单 205）。
+               ⛔ 也别为了"填满这条 Header"把灯搬走、或再塞点什么：`自动保存失败` 是**唯一的
+                  失败反馈**，它必须留在看得见的地方（设计稿 B9）。
+               ⛔ 「观测」开关 2026-10-05 已搬进 ChatView（右栏左边缘那颗 `.trace-toggle`），
+                  不在这里 —— 别再往这条 Header 里加常驻成员。 -->
+          <!-- B9 两态灯：只在**正在保存 / 保存失败**时出现，**不表示"脏"**。
+               删除手动保存后，"有未持久化修改"这个状态几乎不存在（防抖 800ms 就落了），
+               所以红点表示脏只会闪 800ms。⇒ 它现在报的是**保存这件事本身的进行态**。
+               `idle` 时**整个不渲染** —— 常驻一个灰灯只会让人去猜它为什么灰。
+               ⚠️ 这颗上**没有 `v-if`**：门的判断整个搬到了外层 `.wb-head`（两边是同一个
+               条件），留两份就是"两处真值"。 -->
+          <span class="wb-lamp" :class="app.cfgSave">
+            <span class="wb-lamp-dot"></span>{{ app.cfgSave === 'saving' ? '正在保存…' : '自动保存失败' }}
+          </span>
         </div>
 
         <div class="wb-cols">
@@ -124,7 +144,9 @@
             <span v-html="Icons.chevronRight" class="wb-cfg-rail-ico"></span>
           </div>
           <div v-if="canConfigAgent && cfgOpen" class="col-handle" @mousedown="startCfgResize"></div>
-          <ChatView :show-trace="traceOpen" />
+          <!-- ⚠️ 事件名是 `trace-obs`、**不是** `toggle-*`：ChatView 的脚本里不许出现
+               那个词（`chatview_fold_check.js` 的守卫，理由见那边的注释）。 -->
+          <ChatView :show-trace="traceOpen" @trace-obs="traceOpen = !traceOpen" />
         </div>
       </div>
     </main>

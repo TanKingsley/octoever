@@ -839,7 +839,11 @@ async def _test_standard_llm(provider: str, api_key: str, base_url: str, model: 
         if base_url and base_url.strip():
             kwargs["base_url"] = base_url.strip()
         # 禁用系统代理（避免 macOS 失效代理导致 SSL 失败）
+        # 🔴 同步/异步两个都要给：本函数下面走的是 `await llm.ainvoke(...)`（异步），
+        # 只给 `http_client` 的话异步那条照样读系统代理。理由详见
+        # `llm/langchain_agent.py` 同名注释。
         kwargs["http_client"] = httpx.Client(trust_env=False, timeout=15.0)
+        kwargs["http_async_client"] = httpx.AsyncClient(trust_env=False, timeout=15.0)
         llm = ChatOpenAI(**kwargs)
     from ..cost.store import wrap_llm
     llm = wrap_llm(llm, label="test-llm")

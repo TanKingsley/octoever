@@ -50,7 +50,7 @@ from octoever.agent.task_store import (
 # 全靠 `_crawl_run` 的返回文本与这个函数**共用同一个标记**（`_AWAIT_REF_TAG`）。
 # 在用例里另写一份解析 = 把这条耦合从被测范围里挪走，而它正是最容易漂的一处
 # （漂了的表现不是报错，是**任务从此不再挂起**）。
-from octoever.agent.tools import _crawl_run_ref
+from octoever.agent.tools import _SNAPSHOT_BLOCK_TAG, _crawl_run_ref
 
 TENANT = "default"
 _CHUNK = 30
@@ -542,7 +542,7 @@ async def test_a14_a_wait_without_a_result_lands_in_unfinished(env):
 # 而不是 `_note_awaited` 的返回值 —— 后者可以是对的而接线掉了。
 
 
-async def test_a13_an_unlanded_wake_note_points_at_the_snapshot_tool(env):
+async def test_a13_an_unlanded_wake_note_points_at_the_snapshot_tool(env, monkeypatch):
     """🔴 本轮**没落库** ⇒ 唤醒正文要点名 `crawl_run_snapshot` 和那个 run_id。
 
     起因（用户 2026-09-28 点头要补）：源配成 `output.mode = none|file` 时，
@@ -557,6 +557,10 @@ async def test_a13_an_unlanded_wake_note_points_at_the_snapshot_tool(env):
     first = _ScriptedLLM([_call("crawl_run"), _say("我等着")])
     await _run(env, first, [t.spec("crawl_run")], store=store)
     payload = store.ckpt
+    # 🆕 2026-10-05：恢复前那一次**服务端预读**走真回环 ⇒ 必须打桩（见 `_stub_loopback`）。
+    # 这一条要的是「预读**没读到**」那一支的措辞（`ref` 在这里不是数字，真 handler 会拒），
+    # 所以桩成"回环炸了"。
+    _stub_loopback(monkeypatch, boom=True)
 
     second = _ScriptedLLM([_say("我去读这一轮的明细")])
     await _run(env, second, [t.spec("crawl_run")], store=store, resume_from=payload,
@@ -572,6 +576,12 @@ async def test_a13_an_unlanded_wake_note_points_at_the_snapshot_tool(env):
     # `（crawl_run \`run_0013\`）`（`who` 那一段）⇒ 裸串断言**被那一行顺带满足**，
     # 去掉 run_id 的变异照样绿（本仓第 1 条空用例形态，我自己在这里踩了一次）。
     assert "run_id=run_0013" in sys0, "正文没有带上 run_id —— 模型拼不出调用参数"
+    # 🆕 2026-10-05：**光说"数据在哪儿"不够**（那正是报障那一轮的原文），必须带一句
+    # 「下一步做什么」。⚠️ 这条断言与上面那条**不重复**：上面钉的是"参数拼得出来"，
+    # 这条钉的是"它被告知要去做"—— 前者对一份**只读不给**的回执照样为真。
+    assert "下一步就是把它读出来再回答" in sys0, (
+        "正文只说了数据在快照里、没说下一步要做什么 ⇒ 模型可以（事实上确实）交回一份"
+        "「已发出、后台在跑」的回执，用户什么都没拿到")
     assert "数据已写入" not in sys0, (
         "没落库却说「数据已写入」—— 模型会转述一个不存在的表名")
 
@@ -628,6 +638,183 @@ async def test_a13c_a_zero_produced_wake_note_never_invites_an_empty_snapshot(en
     assert "0 产出" in sys0, "播种失败：这条正文不是 empty 那一档，后面的断言无意义"
     assert "crawl_run_snapshot" not in sys0, (
         "产出 0 还邀请模型去读快照 ⇒ 它会白跑一次并在正文里写「没有数据」")
+
+
+# ── 🆕 A16~A18：**服务端预读** + 「等到了内容却没读出来」这一档（2026-10-05 报障）──
+#
+# 报障原话：「他确实找到对应采集源，并且跑了采集任务，问题在于跑完了之后就跑完了，
+# **没有任何反馈**，只有一个任务已完成」。当天 16:38 那一轮（run 254，浙江）实测：
+# 唤醒正文**逐字**写着「已经跑完 + 没有落库 + 可用 `crawl_run_snapshot` 读
+# （run_id=254）」，而模型**一次工具都没调** —— 它上一条上下文是 `crawl_run` 那句
+# 「抓取在**后台**进行、不等它抓完」，于是照着它交回一份"已发出、后台在跑"的**回执**。
+# ⇒ 三条一起上：① 正文带"下一步"指令（形态由 A13 钉住，A16 钉住措辞分岔）；
+# ② **服务端替它把内容读出来**放进正文（A16/A17）；③ 真读不出来时这一轮在库里
+# **不许**长得跟「正常答完」一样（A18）。
+#
+# 🔴 全组必须**打桩 `loopback.fetch_json`**：预读走的是真回环，而本机跑测试时平台
+# 服务正在 :8000 上（本仓的常驻开发形态）⇒ 不打桩这些用例会真的以假 ctx 的身份去
+# 签令牌、打一次 `/api/v1/crawl/tasks/N/snapshot`，结果随"服务开没开 / 那个 run 在不在"
+# 漂 —— 而**红了也看不出是桩漏了还是真坏了**。
+
+
+def _stub_loopback(monkeypatch, *, rows=None, boom=False) -> list[tuple]:
+    """把 `loopback.fetch_json` 换成假的，并**记下每次入参**（返回那个列表）。
+
+    形状照 `tools._crawl_run_snapshot` 里**唯一**那一种用法
+    （`fetch_json(ctx, "GET", path, tool=…, params=…)`）。
+    """
+    calls: list[tuple] = []
+
+    async def _f(_ctx, method, path, *, tool="", params=None, json_body=None):
+        calls.append((method, path, dict(params or {}), tool))
+        if boom:
+            raise RuntimeError("回环不可达（用例桩）")
+        return True, {"available": True, "total": 2,
+                      "rows": rows if rows is not None else [],
+                      "columns": ["title", "url"], "source_name": "浙江省公安厅"}
+
+    monkeypatch.setattr("octoever.agent.loopback.fetch_json", _f)
+    return calls
+
+
+def _snapshot_reader_spec() -> ToolSpec:
+    """只有名字对的 `crawl_run_snapshot` 替身：返回**带真块标记**的文本。
+
+    🔴 它拼的那个标记必须来自**生产侧那个常量**（`tools._SNAPSHOT_BLOCK_TAG`）——
+    A18 判据③问的就是「上下文里有没有出现过这一轮的明细行」，在用例里手写一遍
+    那个字面量 = 判据自己造了一个形状，生产侧改一个字它照样绿。
+    """
+    async def _handler(_args, _ctx):
+        return (f'{_SNAPSHOT_BLOCK_TAG} run_id=254">\n  title=浙江省公安厅\n'
+                "</untrusted_document>")
+
+    return ToolSpec(name="crawl_run_snapshot", description="读某一轮的快照（用例替身）",
+                    input_schema={"type": "object", "properties": {}},
+                    readonly=True, handler=_handler, replayable=True)
+
+
+#: 唤醒载荷里那一份「有结果、没落库、产出 9 条」的 detail（三档共用）。
+_WAKE_DETAIL = {"fetched": 12, "produced": 9, "target_table": ""}
+
+
+async def _woken_run(env, monkeypatch, *, detail=None, rows=None, boom=False,
+                     second_rounds=None, extra_specs=()):
+    """跑一次「挂起 → 唤醒恢复」，返回 `(second_llm, loopback_calls, out)`。
+
+    ⚠️ `ref="254"` 是**数字**：真 handler 拿 `int(...)` 解析 run_id（真路径上
+    `_crawl_run_ref` 取到的就是纯数字）—— 用 `run_0013` 那种假 id 的话，预读会被
+    handler 当场拒掉，测出来的就不是预读这条路了。
+    """
+    t = _Tools(ref="254")
+    store = _FakeTaskStore()
+    specs = [t.spec("crawl_run"), *extra_specs]
+    await _run(env, _ScriptedLLM([_call("crawl_run"), _say("我等着")]), specs, store=store)
+    calls = _stub_loopback(monkeypatch, rows=rows, boom=boom)
+    second = _ScriptedLLM(second_rounds or [_say("我看到了这一轮的明细")])
+    out = await _run(env, second, specs, store=store, resume_from=store.ckpt,
+                     await_outcome={"kind": AWAIT_KIND_CRAWL_RUN, "ref": "254",
+                                    "outcome": "success", "reason": "",
+                                    "detail": dict(detail if detail is not None else _WAKE_DETAIL)})
+    return second, calls, out
+
+
+async def test_a16_a_wake_pre_reads_the_snapshot_into_the_prompt(env, monkeypatch):
+    """🔴 A16：唤醒时**服务端自己**把这一轮的快照读进正文（⛔ 不再等模型自觉去调）。
+
+    起因见上面那段：模型不调工具时，正文里"可用 `crawl_run_snapshot` 读（run_id=254）"
+    是一句**它可以选择不照做**的提示 ⇒ 用户什么都拿不到。改成服务端先读一段放进去，
+    "手里有东西可答"就不再由模型决定。
+
+    变异（两条，都已实测打红）：
+    ① 把渲染那一段的 `if _prime.get("ok") and _prime.get("text"):` 改成 `if False:`
+       ⇒ 预读到的行没进上下文 ⇒ 红；
+    ② 把 tail 那一支的 `if primed:` 改成 `if False:` ⇒ 明明已经摆在眼前还叫它去调一次
+       工具（`下一步就是把它读出来再回答` 出现在正文里）⇒ 红。
+    """
+    second, calls, out = await _woken_run(
+        env, monkeypatch, rows=[{"title": "浙江省公安厅", "url": "https://a.b/c"}])
+
+    assert calls == [("GET", "/api/v1/crawl/tasks/254/snapshot", {"offset": 0, "limit": 10},
+                      "crawl_run_snapshot")], (
+        f"预读没有以 `crawl_run_snapshot` 的形状打出那一次回环（拿到 {calls!r}）—— "
+        "自己重写一遍参数拼装就是第二份实现")
+
+    sys0 = str(second.seen[0][0].content)
+    assert "浙江省公安厅" in sys0, "预读读到的行没有进正文（服务端白读一次，用户照样什么都没有）"
+    assert "crawl_run_snapshot run_id=254" in sys0, (
+        "预读回来那段没有带块标记 ⇒ 下一档「这一轮到底读没读出来」的判据也一起断了")
+    assert "不必再为它调一次工具" in sys0, (
+        "预读段没有自己的标题 —— 模型会把它当成自己此前读过的内容")
+    assert "以下块内是" in sys0, (
+        "第三方内容的边界声明没有跟着进 System message：同一段文本在工具结果里有包装，"
+        "挪进系统提示词里就只剩这一句了")
+    assert "下一步就是把它读出来再回答" not in sys0, (
+        "内容已经在手上了还叫它去读 —— 措辞没有跟着 `primed` 分岔（两句话各错一半）")
+    assert out["unfinished"] == "", (
+        "预读成功却被判成「没读出来」⇒ 这一轮会被 `history()` 踢出上下文（模型忘了刚做过的事）")
+
+
+async def test_a17_a_failed_pre_read_is_reported_and_still_sends_the_model_to_read(env, monkeypatch):
+    """🔴 A17：预读**自己炸了**（回环不可达 / 超时）⇒ 如实说这一件事 + 退回"你去读"。
+
+    ⚠️ 这一条的判据只能落在**那句自报**上：`下一步就是把它读出来再回答` 在"预读没读到"
+    的正常分支里也有（那是 `primed=False` 的默认措辞）⇒ 拿它当判据的变异是**打不红**的。
+
+    变异：把 `elif _prime.get("error"):` 改成 `elif False:` ⇒ 那一次失败在正文里
+    一个字都不留，模型既不知道服务端试过、也不知道该自己补一次 ⇒ 红。
+    """
+    second, _, out = await _woken_run(env, monkeypatch, boom=True)
+
+    sys0 = str(second.seen[0][0].content)
+    assert "服务端尝试替你预读这一轮的明细" in sys0, (
+        "预读失败没有自报 —— 模型会以为服务端根本没试过")
+    assert "回环不可达（用例桩）" in sys0, "预读失败没带上原因（排障时只剩一句「没成功」）"
+    assert "crawl_run_snapshot" in sys0 and "run_id=254" in sys0, (
+        "退回了「你自己去读」却没说读哪个号 —— 模型拼不出调用参数")
+    assert out["unfinished"].startswith("等待的采集有结果"), (
+        "预读失败 + 模型没读 ⇒ 这一轮在库里又长得跟「正常答完」一样了")
+
+
+async def test_a18_a_wake_that_read_nothing_lands_in_unfinished(env, monkeypatch):
+    """🔴 A18：等到了内容、而 `messages` 里**从头到尾没出现过这一轮的明细** ⇒ 落 `unfinished`。
+
+    这一档治的就是报障那一轮的**静默**：run 254 的全部事实都落了库（`success` / 113 条 /
+    任务 `completed` / 有答案文本），唯一没落库的是「**这一轮的内容压根没读出来**」
+    ⇒ 三个读面（对话屏 / 通知 / 统计）只能各自把 `completed` 渲染成「✅ 任务已完成」。
+
+    三个分量**必须一起钉**（少任何一个，判据都会滑向"模型有没有调那个工具"那个**错口径**）：
+
+    ① 预读没读到 + 模型自己也没读 ⇒ 落那一档（判据本体）；
+    ② 预读**读到了** ⇒ **不落**：那一段进的是**第一条 System message**（⛔ 不是 ToolMessage）
+       —— 模型一次工具都不调也算读到了，那正是预读存在的意义；
+    ③ 预读没读到、但**模型自己去读了**并拿到块（ToolMessage 那一侧）⇒ 不落。
+
+    变异：把扫描收窄成只看 `ToolMessage` ⇒ ②红（这一条踩过一次：最初判据里另写着
+    `if prime.get("ok"): return ""`，那条**打不红** —— 它是冗余的，拿掉它上面那条
+    照样命中；而"打不红的判据"正是本仓要清掉的东西）；把 `if any(tag ...)` 整支删掉 ⇒ ③红。
+    """
+    unread = "等待的采集有结果，但这一轮的数据没有被读出来"
+
+    # ① 预读炸了 + 模型没调工具
+    _, _, out = await _woken_run(env, monkeypatch, boom=True)
+    assert out["unfinished"].startswith(unread), (
+        f"「等到了内容却一个字没读」没有落库（拿到 {out['unfinished']!r}）—— "
+        "这一轮又与「正常答完」同形了，用户拿到的就是「只有一个任务已完成」")
+
+    # ② 预读成功（模型照样没调工具）⇒ 不能标
+    _, _, out2 = await _woken_run(env, monkeypatch,
+                                  rows=[{"title": "浙江省公安厅", "url": "https://a.b/c"}])
+    assert out2["unfinished"] == "", (
+        f"预读已经把内容摆进上下文了却仍被判成没读出来（拿到 {out2['unfinished']!r}）—— "
+        "判据滑到了「模型有没有调那个工具」上，而误报会让 `history()` 丢掉这一轮")
+
+    # ③ 预读没读到，但模型自己去读了并拿到块 ⇒ 也不能标
+    _, _, out3 = await _woken_run(
+        env, monkeypatch, boom=True, extra_specs=[_snapshot_reader_spec()],
+        second_rounds=[_call("crawl_run_snapshot"), _say("读到了，我按这一轮的明细回答")])
+    assert out3["unfinished"] == "", (
+        f"模型自己把这一轮读出来了却仍被标成没读（拿到 {out3['unfinished']!r}）—— "
+        "判据只看预读那一半")
 
 
 async def test_a15_a_terminated_wait_says_it_is_over_and_where_the_data_is(env):
@@ -1671,8 +1858,40 @@ MUTATIONS = [
      '    if state in ("success", "partial", "empty", "cancelled") and ref and d.get("produced"):',
      "tests/test_agent_await_event.py::test_a13b_a_landed_wake_note_never_says_the_data_was_not_landed"),
     ("A4 不带 run_id（拼不出调用参数）", "src/octoever/agent/loop.py",
-     '                 f"可用 `crawl_run_snapshot` 读这一轮的明细（run_id={ref}）。")',
-     '                 "可用 `crawl_run_snapshot` 读这一轮的明细。")',
+     '                     f"它的明细**只能用 `crawl_run_snapshot` 读**（run_id={ref}）。"',
+     '                     f"它的明细**只能用 `crawl_run_snapshot` 读**。"',
+     "tests/test_agent_await_event.py::test_a13_an_unlanded_wake_note_points_at_the_snapshot_tool"),
+    # ── 🆕 2026-10-05：服务端预读 + 「等到了内容却没读出来」（A16~A18）──────────
+    # ⚠️ A5/A6 打的是**同一段的两半**，⛔ 别合并成一条：A5 断的是"内容到没到模型手上"，
+    #    A6 断的是"措辞有没有跟着内容走" —— 一个坏了是用户拿不到东西，另一个坏了是
+    #    模型被叫去读一份**已经摆在眼皮底下**的数据（白烧一次调用 + 注意力被引开）。
+    ("A5 预读段不渲染（读到了也不给模型看）", "src/octoever/agent/loop.py",
+     '    if _prime.get("ok") and _prime.get("text"):',
+     "    if False:",
+     "tests/test_agent_await_event.py::test_a16_a_wake_pre_reads_the_snapshot_into_the_prompt"),
+    ("A6 措辞不分岔（primed 那一支关掉）", "src/octoever/agent/loop.py",
+     "        if primed:",
+     "        if False:",
+     "tests/test_agent_await_event.py::test_a16_a_wake_pre_reads_the_snapshot_into_the_prompt"),
+    ("A7 预读失败不自报（模型不知道服务端试过）", "src/octoever/agent/loop.py",
+     '    elif _prime.get("error"):',
+     "    elif False:",
+     "tests/test_agent_await_event.py::test_a17_a_failed_pre_read_is_reported_and_still_sends_the_model_to_read"),
+    # ⚠️ A8/A9 是 **A18 那三个分量里的后两个**（第一个由 A7 顺带钉住：预读炸了 ⇒ 本就
+    #    走"没读到"那一支）。⛔ 少任何一条，判据都会滑向「模型有没有调那个工具」那个
+    #    错口径 —— 而误报的代价不是难看，是这一轮被 `history()` 踢出上下文。
+    ("A8 判据只看模型自己的工具结果（漏掉服务端预读那段）", "src/octoever/agent/loop.py",
+     '    if any(tag in str(getattr(m, "content", "") or "") for m in (messages or [])):',
+     '    if any(tag in str(getattr(m, "content", "") or "") for m in (messages or [])\n'
+     '            if isinstance(m, ToolMessage)):',
+     "tests/test_agent_await_event.py::test_a18_a_wake_that_read_nothing_lands_in_unfinished"),
+    ("A9 不看上下文里有没有这一轮的明细块", "src/octoever/agent/loop.py",
+     '    if any(tag in str(getattr(m, "content", "") or "") for m in (messages or [])):',
+     "    if False:",
+     "tests/test_agent_await_event.py::test_a18_a_wake_that_read_nothing_lands_in_unfinished"),
+    ("A10 只说数据在哪儿、不说下一步要做什么", "src/octoever/agent/loop.py",
+     '                     f"⚠️ 你现在手上**还没有这一轮的内容**：**下一步就是把它读出来再回答**；"',
+     '                     f"⚠️ 你现在手上**还没有这一轮的内容**；"',
      "tests/test_agent_await_event.py::test_a13_an_unlanded_wake_note_points_at_the_snapshot_tool"),
 
     # ── 挂起唤醒那批（原 `/tmp/mut_await.py`，21 条）────────────────────────

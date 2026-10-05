@@ -23,10 +23,14 @@
       <select class="stv-sel" :value="days" @change="changeDays($event)">
         <option v-for="d in DAYS" :key="d.value" :value="d.value">{{ d.label }}</option>
       </select>
-      <button class="tk-btn" :disabled="state === 'loading'" @click="load()">
+      <button class="tk-btn" :disabled="state === 'loading' || refreshing" @click="load()">
         <span v-html="Icons.refresh"></span> 刷新
       </button>
+      <!-- 刷新期间**只在这里转**，⛔ 不换整屏（理由见下面 `load()` 那段注释）。 -->
+      <span v-if="refreshing" class="tk-spin" style="width:12px;height:12px"></span>
       <span v-if="since" class="stv-dim">自 {{ since }} 起</span>
+      <!-- 🔴 改了窗口但这次没读上时，下拉与屏上数字**不是同一件事** —— 说出来。 -->
+      <span v-if="windowMismatch" class="stv-dim">屏上仍是「{{ shownLabel }}」的读数</span>
       <span v-if="msg" class="tk-note err" style="margin:0 0 0 auto">{{ msg }}</span>
     </div>
 
@@ -168,11 +172,27 @@
             <span class="stv-row-m">轮次</span>
             <span class="stv-row-m">做不完</span>
           </div>
-          <div v-for="p in perTenant" :key="p.tenant_id || '(空)'" class="stv-row">
-            <span class="stv-row-k">{{ p.tenant_id || '（无空间）' }}</span>
-            <span class="stv-row-m">{{ p.turns }}</span>
-            <span class="stv-row-m" :class="{ warn: p.unfinished > 0 }">{{ p.unfinished }}</span>
-          </div>
+          <!-- 🆕 2026-10-05：每行可摊开看**这个空间卡在哪**。数据早就在响应里
+               （`per_tenant[].buckets`，服务端现算的），前端此前一个字节没读 ⇒ 这张表
+               只说得出"哪个空间做不完多"。⚠️ 用 `<details>`：与 `.stv-more` 同族，键盘
+               可达、零 JS 状态，也不会长出"刷新后记不记得展开"这类新问题。
+               🔴 `class="stv-tw"` 必须挂在 `<details>` **自己**身上：CSS 那几条是子选择器，
+               中间套一层 wrapper 就静默不匹配（`.skv-help` / `.ext-fold` 踩过的同款）。
+               ⛔ 别把那句"没有做不完的轮次"省掉：展开出来一个空盒子，读的人分不清
+               是"这个空间很干净"还是"展开坏了"。 -->
+          <details v-for="p in perTenant" :key="p.tenant_id || '(空)'" class="stv-tw">
+            <summary class="stv-row">
+              <span class="stv-row-k">{{ p.tenant_id || '（无空间）' }}</span>
+              <span class="stv-row-m">{{ p.turns }}</span>
+              <span class="stv-row-m" :class="{ warn: p.unfinished > 0 }">{{ p.unfinished }}</span>
+            </summary>
+            <div class="stv-tb">
+              <div v-for="b in tenantBuckets(p)" :key="b.key" class="stv-tb-row">
+                <span>{{ b.label }}</span><span class="stv-tb-v">{{ b.count }}</span>
+              </div>
+              <div v-if="!tenantBuckets(p).length" class="stv-tb-none">这个空间窗口内没有做不完的轮次。</div>
+            </div>
+          </details>
         </div>
         </section>
 
@@ -217,6 +237,7 @@ const BUCKET_LABELS = {
   timeout: '处理超时',
   empty_answer: '模型没有返回内容',
   await_unknown: '等待的采集没有结果',
+  await_unread: '采集跑完了但内容没读出来',
   other: '未归类（分桶表没跟上）',
 }
 
@@ -224,6 +245,7 @@ const days = ref(30)
 const data = ref(null)
 const state = ref('loading')
 const msg = ref('')
+const refreshing = ref(false)
 
 /* 三个显示口径在 `lib/statfmt.js`（⛔ 别搬回这里）—— 搬回来就没有**执行**判据了：
    `checks/agentstats_struct_check.js` 要**真的调** `pct(v, denom)` 才能钉住
@@ -251,15 +273,47 @@ const otherCount = computed(() => Number(((data.value && data.value.buckets) || 
 const traceGap = computed(() => Math.max(0, Number(cov.value.turns || 0) - Number(cov.value.turns_with_trace || 0)))
 const iterGap = computed(() => Math.max(0, Number(cov.value.turns || 0) - Number(cov.value.turns_with_iter || 0)))
 
+/* 屏上这份数据属于**哪个窗口** —— `days` 是"我想看哪个"，两者会不一致（改了窗口
+   但这次没读上）。界面必须按**屏上这份**说，否则下拉写着 7 天、数字是 30 天的，
+   看起来像统计算错了。 */
+const shownDays = computed(() => Number((data.value && data.value.window && data.value.window.days) || 0))
+const windowMismatch = computed(() => shownDays.value > 0 && shownDays.value !== days.value)
+const shownLabel = computed(() => {
+  const d = DAYS.find(x => x.value === shownDays.value)
+  return d ? d.label : ('最近 ' + shownDays.value + ' 天')
+})
+
+/* 某个空间的失败原因分布。服务端**已经算好**（`agent/stats.py` 的
+   `per_tenant[].buckets`）—— 此前前端一个字节没读 ⇒ 这张表只说得出"哪个空间做不完
+   多"，说不出"卡在哪"，而答案就在同一个响应里。按条数降序，与「原文明细」同一口径
+   （服务端那边也是降序），⛔ 别在这里另定一套顺序。
+   ⚠️ 标签走上面那张 `BUCKET_LABELS`：⛔ 不另造一套 —— 服务端加桶时这里不认，
+   展开里会变成英文键名，而下面分桶那一节照旧正常，两处不一致没人看得出来。 */
+function tenantBuckets(p) {
+  const b = (p && p.buckets) || {}
+  return Object.keys(b)
+    .filter(k => Number(b[k] || 0) > 0)
+    .map(k => ({ key: k, label: BUCKET_LABELS[k] || k, count: Number(b[k]) }))
+    .sort((x, y) => y.count - x.count)
+}
+
 async function load() {
-  state.value = 'loading'
+  /* 🔴 手上还有数据时**不清屏**：改窗口 / 点刷新是"再取一次"，不是"换一屏"。
+     整屏换 spinner 有两个后果 —— ① 每次切窗口都闪一下；② 下面 catch 里那句
+     无条件的 `state.value = 'error'` 会把**这次没读上**演成"统计坏了"，而屏上
+     那些数字其实还是好的、也还能用。本屏开头守的那条三态纪律（"别让还没读到
+     渲染成没有"）在**刷新**这条路上同样成立，⛔ 别把这两句的 `if` 去掉。 */
+  refreshing.value = Boolean(data.value)
+  if (!data.value) state.value = 'loading'
   msg.value = ''
   try {
     data.value = await app.agentStats(days.value)
     state.value = 'ok'
   } catch (e) {
-    state.value = 'error'
     msg.value = (e && e.message) || '加载失败'
+    if (!data.value) state.value = 'error'
+  } finally {
+    refreshing.value = false
   }
 }
 

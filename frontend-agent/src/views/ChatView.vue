@@ -284,6 +284,24 @@
          也就不会与主界面漂移 —— 这是它**没有**被拎到 App.vue 当独立一列的**唯一**理由
          （拎走就得把 `messages` / `labelOf` 提到 store，那是重写不是搬家）。
          宽度可拖：把手在它**左边缘**（`dir:-1`），所以拖左变宽。 -->
+    <!-- 🆕 2026-10-05：观测开关**从 Header 搬到这条边线上**（用户拍板；对齐主页面
+         `.rightbar-toggle` 那颗「贴右栏左边缘、竖向居中」的把手）。三条定死的决定，
+         ⛔ 别照旧文档把它"还原"回 Header：
+         ① **收起态也留这颗**（所以**没有** `v-if`）—— 收起后右栏整栏消失，要是它也
+            跟着消失，入口就又跑回 Header 去了，「就近」这条等于没兑现。
+         ② 它是 TracePanel 的**兄弟节点、不是子节点**：面板自己 `overflow-y:auto`，
+            放进面板里会**跟着轨迹滚走**（`top:50%` 相对的是滚动内容盒）。定位上下文
+            取 `.chat-wrap`（给它加了 `position:relative`），所以这里只绑 `right`。
+         ③ 竖向中间那 56px 会盖住 `.col-handle` 的拖拽条（本按钮 z-index 更高）。
+            这是**有意**的：整条边线其余高度都还能拖，中间那一段让给按钮。
+            ⛔ 别为了"不挡拖拽"把它挪离竖向居中 —— 居中就是要的那个形状。 -->
+    <button class="trace-toggle" :class="{ collapsed: !showTrace }"
+            :style="{ right: (showTrace ? traceW - 11 : 0) + 'px' }"
+            :aria-expanded="showTrace"
+            :title="showTrace ? '收起 Trace 观测栏' : '展开 Trace 观测栏'"
+            @click="emit('trace-obs')">
+      <span class="trace-toggle-ico" v-html="Icons.chevronRight"></span>
+    </button>
     <div v-if="showTrace" class="col-handle" @mousedown="startTraceResize"></div>
     <TracePanel v-if="showTrace" :style="{ width: traceW + 'px' }" :messages="messages"
                 :label-of="labelOf" @locate="locateTurn" />
@@ -304,16 +322,23 @@ import { copyText } from '../lib/clipboard.js'
 import { useColumnResize } from '../lib/useColumnResize.js'
 import { frameIssue, reportFrameIssue } from '../lib/agent-events.js'
 
-/* 🔴 `showTrace` 由 App.vue 从**「对话」那一屏**传进来（见那里的 tab 定义 + 权限降解表），
-   绑的是 Header 上那个「观测」开关，**默认关**。
-   ⚠️ 它没做成 ChatView 内部的开关按钮，本来理由是「能不能看轨迹是权限问题」；
-   **2026-09-24 起这条理由已作废**（用户拍板：观测对所有能进这一屏的人开放），
-   但**结构不变** —— 开关归壳上，因为它是这一屏 Header 的一部分，
-   且默认值要跟工作台的另外两个开关（左栏展开 / 观测关闭）放在一处才好对照。
-   🔴 同时它也是"这一屏为什么不是光板聊天"的答案，别顺手删掉。 */
+/* 🔴 `showTrace` 由 App.vue 从**「对话」那一屏**传进来（见那里的 tab 定义 + 权限降解表）。
+   默认值**不在这里**：它是「用户存过的选择 > 宽度默认值（窗口 ≥1032px 才默认开）」，
+   求值在 App.vue 的 `readTraceOpen()` 一处 —— ⛔ 别在这边再算一遍。
+   🆕 2026-10-05（用户拍板）：**开关按钮搬进了这一屏**（右栏左边缘那颗 `.trace-toggle`），
+   壳只留状态 ⇒ 所以这里多一个 `toggle-trace` 事件，App.vue 收到就翻转。
+   旧写法是「开关归壳上，因为它是 Header 的一部分」—— 那条理由已作废：
+   控件该贴着它控制的那一栏（原来眼睛要横穿整屏），而且收起态下屏幕右缘得留入口。
+   ⛔ 别把按钮搬回 Header（App.vue 模板注释里另有一段同义说明，两处一起看）。
+
+   🔴 事件名**刻意不叫 `toggle-*`**：`chatview_fold_check.js` 那条守卫要求本文件的
+   **非注释代码里不出现 `toggle` 这个词**（它防的是给 `<details>` 挂 `@toggle` ——
+   程序性改 `open` 也会派发，见下面折叠那段的长注释）。那条守卫是**刻意粗糙**的，
+   ⛔ 不要去放宽它，改名避让就够。 */
 defineProps({
   showTrace: { type: Boolean, default: false },
 })
+const emit = defineEmits(['trace-obs'])
 
 /* 右栏的宽度。下限 240 是 `TracePanel` 里 `code`（工具名）与 `tp-args`（单行 JSON）
    不折成两截定的；上限 700 之后交给窗口宽的一半再收一道（见 `useColumnResize`）。
@@ -528,7 +553,23 @@ function onTaskEnd(id, row, err) {
     if (taskNotes.value.length > 5) taskNotes.value.shift()
   }
 
-  if (!m) { note(); return }
+  /* 🔴 **不在消息流里 ≠ 没有结果可看**（2026-10-05 用户报障：采集跑完，屏幕上只多了
+     一句「你问「…」的那条任务已完成」，模型的答案要**刷新页面**才出来）。
+     真身＝**刷新过 / 切走再回来**之后那条待决任务 —— `restore()` 只回放**轮次**、
+     ⛔ 不回放任务句柄（回放出来的消息上没有 `taskId`），所以它只活在 `pinnedAll` 里，
+     到这里必然找不到 `m`。而唤醒那条链**没有第二条把答案送上屏的路**：
+     `awaiter.sweep_awaited` 传的是 `emit=lambda _e: None`（那边注释写着"前端靠
+     任务翻终态 ⇒ 重新拉一次"）⇒ 这一支若只推一句说明就返回，答案**永远不上屏**。
+     ⇒ 重画的判据必须**提到这里之前**，两支走同一个 `showable`。 */
+  const sameThread = !row.conversation_id || row.conversation_id === app.conversationId
+  const showable = row.status === 'completed' && sameThread && !sending.value
+
+  if (!m) {
+    /* ⚠️ 重读**自己也会失败**（网络 / 服务端）⇒ 那一档仍要留下那句话：
+       否则用户既拿不到答案、也没有任何说明 —— 而"静默"正是这一支原本的病。 */
+    if (showable) { reloadFromServer().then(applied => { if (!applied) note() }); return }
+    note(); return
+  }
 
   /* 🔴 **只有 `completed` 才重画整条消息流**，而且只在没在发新一轮的时候：
      服务端的轮次行是"跑完才落"的 ⇒ 被终止的任务**根本没有那一行**，
@@ -536,8 +577,7 @@ function onTaskEnd(id, row, err) {
      （看起来像"我的提问丢了"）。所以：
        · completed ⇒ 从服务端重画（拿回最终答案 + 轨迹，与刷新后长得一样）；
        · 其它终态 ⇒ 保留屏幕上的东西，把卡片换成一行说明。 */
-  const sameThread = !row.conversation_id || row.conversation_id === app.conversationId
-  if (row.status === 'completed' && sameThread && !sending.value) {
+  if (showable) {
     reloadFromServer()
     return
   }
@@ -551,12 +591,17 @@ function onTaskEnd(id, row, err) {
 }
 
 /** 从服务端重画整条消息流（与刷新页面走的是同一条路）。失败**不抛**：
-    屏幕上已经有半截答案了，不该因为一次重读失败把它变成一片空白。 */
+    屏幕上已经有半截答案了，不该因为一次重读失败把它变成一片空白。
+
+    🆕 返回值 = **这一趟有没有真的换上**（读到轮次并重画了）。调用方有一支
+    （`onTaskEnd` 里 `!m` 那条：刷新/切屏回来的待决任务）屏幕上**本来是空的**
+    ⇒ 那里失败就得退回一句说明，不能跟着一起静默（见那边的注释）。 */
 async function reloadFromServer() {
   try {
     const turns = await app.loadConversation()
-    if (turns.length) messages.value = restore(turns)
-  } catch (e) { /* 保持现状 */ }
+    if (turns.length) { messages.value = restore(turns); return true }
+    return false
+  } catch (e) { return false }   /* 保持现状 */
 }
 
 function stopAllPolls() {

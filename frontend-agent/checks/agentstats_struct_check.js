@@ -130,6 +130,35 @@ const MUTATIONS = [
     [['<span class="stv-h-ico" v-html="Icons.filter"></span>',
       '<span class="stv-h-ico" v-html="Icons.filtr"></span>']],
    '缺：filtr'],
+
+  /* 🆕 2026-10-05（刷新不清屏 / 「按空间」可展开）那批的六条。
+     ⚠️ 六条改的**都不是"崩掉"**，全是"看起来更省事的那一版"：去掉两处 `if` 守卫
+     （代码更短）、键名少写一个字母、标签另起一套、改名时只改了一边、删掉一条以为是
+     多余的样式。六种的**共同症状**：屏上一切正常、build 与其余 15 份检查全绿。 */
+  ['S20 刷新失败把已有数据降级成整屏错误（"这次没读上"演成"统计坏了"）',
+   'src/views/AgentStatsView.vue',
+    [["    if (!data.value) state.value = 'error'", "    state.value = 'error'"]],
+   '会被演成'],
+  ['S21 每次刷新都整屏闪（手上还有数据也换成 spinner）', 'src/views/AgentStatsView.vue',
+    [["  if (!data.value) state.value = 'loading'", "  state.value = 'loading'"]],
+   '每次切窗口都整屏闪'],
+  ['S22 键名少写一个字母 ⇒「按空间」展开永远是空的（看着像"这个空间很干净"）',
+   'src/views/AgentStatsView.vue',
+    [['const b = (p && p.buckets) || {}', 'const b = (p && p.bucket) || {}']],
+   '前端自造分布'],
+  ['S23 展开里的桶名另起一套（服务端加桶后这里显示英文键名，而分桶那节照旧正常）',
+   'src/views/AgentStatsView.vue',
+    [['label: BUCKET_LABELS[k] || k', 'label: String(k)']],
+   '英文键名'],
+  ['S24 `class="stv-tw"` 改名时只改了一边（子选择器静默失配，三角与缩进一起丢）',
+   'src/views/AgentStatsView.vue',
+    [['<details v-for="p in perTenant" :key="p.tenant_id || \'(空)\'" class="stv-tw">',
+      '<details v-for="p in perTenant" :key="p.tenant_id || \'(空)\'" class="stv-tw-x">']],
+   '中间套一层 wrapper'],
+  ['S25 以为 `list-style:none` 多余而删掉（每行前面多一个系统三角，build 全绿）',
+   '../src/octoever/static/css/agent.css',
+    [['.stv-tw>summary{list-style:none;cursor:pointer}', '.stv-tw>summary{cursor:pointer}']],
+   '系统三角'],
 ]
 
 const OVERRIDE = process.argv.slice(2)
@@ -218,7 +247,13 @@ assert(!!find(view.ast, 'stv-scope'), '模板里有 `.stv-scope`（全平台口�
 assert(!!find(view.ast, 'stv-grid'), '模板里有 `.stv-grid`（四格 KPI）')
 
 const css = fs.readFileSync(path.join(REPO, 'src/octoever/static/css/agent.css'), 'utf8')
-const rootRule = /\.stats-view[^{}]*\{([^}]*)\}/.exec(css)
+/* 🔴 2026-10-05：锚点从「文件里第一处 `.stats-view` 字样」收成「**行首**即
+   `.stats-view`」。旧写法非锚定，会从**注释里**第一次提到这个类名的地方开始，
+   一路扫到下一个 `{` —— 于是"读哪条规则的规则体"取决于它前面**有没有注释提到它**。
+   它一直侥幸对，只是因为在那条骨架规则之前恰好没人写过这三个字；一旦写了（当天
+   在 `.main` 上方补的七屏画布注释就提到了），读到的就变成**另一条规则**，症状是
+   "整屏自己滚"凭空报红、而 CSS 一个字没改。同 SKIN 那段的口径：行首即锚点。 */
+const rootRule = /^\.stats-view[^{}]*\{([^}]*)\}/m.exec(css)
 assert(!!rootRule, '`agent.css` 里有 `.stats-view` 规则')
 assert(!!rootRule && /overflow-y:auto/.test(rootRule[1]) && /min-height:0/.test(rootRule[1]),
   '整屏自己滚（`overflow-y:auto` + `min-height:0`）—— 与「任务」屏同形，⛔ 别改成外层滚')
@@ -387,6 +422,48 @@ assert(!!rawX && /r\.text/.test(exprOf(rawX)), '分桶旁边给出**轮次原文
 const gapNote = condChildrenOf(view.ast, 'stv-note').find(x => /iterGap/.test(x.cond) && /跨轮/.test(textSummary(x.el)))
 assert(!!gapNote,
   '有轮号的行不足时，那条**带 `v-if`** 的说明里明说「跨轮 / 分组口径只覆盖 …」—— 否则桶偏小会被读成"最近变好了"')
+
+// ── ⑤′ 🆕 2026-10-05 刷新不清屏 / 「按空间」可展开 ────────────────────
+
+/* 🔴 刷新或改窗口时**不许把已有数据清掉**。真身是 `load()` 开头无条件的
+   `state.value = 'loading'` 与 `catch` 里无条件的 `state.value = 'error'` ——
+   数字明明还在手上，却因为"这次没读上"整屏降级成 spinner / 错误页。
+   ⚠️ 两条**分开判**：只守 `error` 那侧，"每次切窗口整屏闪一下"照旧；只守
+   `loading` 那侧，"刷新失败把好数据清空"照旧。两处修法是同一个 `if`，但症状与
+   后果完全不同，所以各要一条自己的变异。 */
+assert(/if \(!data\.value\) state\.value = 'loading'/.test(view.src),
+  '🔴 整屏 loading **只在手上没有数据时**出现（`if (!data.value)`）—— 否则每次切窗口'
+  + '都整屏闪一次，而屏幕上本来就有能看的数字')
+assert(/if \(!data\.value\) state\.value = 'error'/.test(view.src),
+  '🔴 刷新失败**不把已有数据降级成整屏错误**（`if (!data.value)`）—— 少了它，'
+  + '"这次没读上"会被演成"统计坏了"，而手里那些数字还是好的、也还能用')
+
+/* 🔴 「按空间」那行说的是"哪个空间做不完多"，读的人下一个问题必然是"卡在哪" ——
+   而答案（`per_tenant[].buckets`）服务端**每个空间都算好了**，只是前端从没读过。
+   ⚠️ 这条守的是"读的是**服务端那份**"，⛔ 不是"页面上有个能点开的东西"：前端自己
+   按 `unfinished` 造一套分布，长得一模一样、数字却是编的，而这屏存在的理由正是
+   "先有数字，再谈架构"。 */
+assert(/\bp\.buckets\b/.test(view.src),
+  '🔴「按空间」展开读的是服务端算好的 `per_tenant[].buckets`（⛔ 不是前端自造分布）')
+/* ⚠️ 认的是 `|| k` 那个**回落**，⛔ 不是裸的 `BUCKET_LABELS[k]`：上面 `bucketRows`
+   里**早就有**一模一样的 `label: BUCKET_LABELS[k],` —— 只写键名的话，这条判据会被
+   邻居那一行喂饱，"展开里另起一套标签"照旧绿（本轮实测 S23 正是这么不红的，
+   `false-green-test-traps` 第 25 条）。 */
+assert(/label: BUCKET_LABELS\[k\] \|\| k/.test(view.src),
+  '展开里的桶名走**同一张** `BUCKET_LABELS`（且对认不出的键回落成键名，⛔ 不是空白）'
+  + ' —— 另造一套的话，服务端加桶时这里显示成英文键名，而上面分桶那一节照旧正常，'
+  + '两处不一致没有任何判据看得见')
+
+/* 🔴 展开用 `<details>`（与 `.stv-more` / `.skv-help` 同族），且 `class="stv-tw"` 必须
+   挂在 `<details>` **自己**身上：CSS 那几条都是子选择器，中间套一层 wrapper（或改名时
+   只改了一边）就静默不匹配 —— 三角、指针、缩进一起丢，而 build 与其余 15 份检查全绿
+   （`.skv-help` / `.ext-fold` / `.proc` / `.cfg-grp` 踩过的同款）。 */
+assert(/<details[^>]*class="stv-tw"/.test(view.src),
+  '🔴「按空间」每行的展开挂在 `<details>` 上，class 也挂在它**自己**身上'
+  + '（中间套一层 wrapper ⇒ 子选择器静默不匹配）')
+assert(/\.stv-tw>summary\{[^}]*list-style:none/.test(cssNoCmt),
+  '`.stv-tw>summary` 里那条**抑制系统三角**的规则还在（`list-style:none`）—— 删了它，'
+  + '每行前面会多一个系统三角与一段缩进，而 build 全绿')
 
 // ── ⑥ 显示口径：**执行**它，不是读源码文本 ─────────────────────────
 /* ⚠️ 那个文件是 **ESM**（`export function`），本脚本是 CJS ⇒ `require` 直接抛

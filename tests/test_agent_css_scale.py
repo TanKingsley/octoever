@@ -160,12 +160,26 @@ def test_装饰只留品牌渐变():
     留下的唯一一处 = 品牌标记（logo 与助手头像**同一件事**，共用一个 token）。
 
     变异：把 `.nav-item.active::before` 的 `background` 改回那条 `linear-gradient(180deg,…)`
-    ⇒ 红（命中 `_装饰语义近亲`）；把 body 的 `radial-gradient` 加回去 ⇒ 红。
+    ⇒ 红（命中 `_装饰语义近亲`）；把 body 的 `radial-gradient` 加回去 ⇒ 红；
+    把那条统计屏底纹挪到别的选择器上（或把它从 `_底纹准许` 里删掉）⇒ 红。
     """
     css = _css()
     bad = [h for h in _装饰语义近亲 if h.lower() in css.lower()]
     assert not bad, f"装饰又在借语义色的色相：{bad}"
-    assert "radial-gradient" not in css, "body 的径向洗色回来了（与 extraction.css 共用的那处装饰）"
+    # 🔴 2026-10-05 **放宽**（用户看完"光影层次"那一版之后要真毛玻璃）：从"全文件禁"收成
+    #    "只准出现在白名单的规则里"。**不是把纪律撤掉** —— `radial-gradient` 之所以被禁，
+    #    是因为它曾被用来做 `body` 的两层径向洗色（装饰借了语义色相）；而玻璃的**底纹是
+    #    前提不是装饰**：没有它，`backdrop-filter` 模糊的还是一片纯色，玻璃感为零。
+    #    ⚠️ 白名单比原来的禁令**判别力更强**：它同时说明了"哪里可以有"。
+    #    ⛔ 加新条目前先问"为什么非它不可"，别让这张表变成"谁都能加"。
+    #    🔄 同日再放宽一格：
+    #    白名单从 `.stats-view` 扩到 `.main`（用户要**所有 tab** 都有底纹）——`.main` 是
+    #    7 屏共享的画布，所以这一格**仍然是"一处"**，不是"到处都能加"。
+    _底纹准许 = {".main"}
+    bad_radial = [sel.strip() for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+                  if "radial-gradient" in body and sel.strip() not in _底纹准许]
+    assert not bad_radial, (
+        f"径向洗色只准出现在 {sorted(_底纹准许)} 里，这些地方也有：{bad_radial}")
     assert re.search(r"--grad-brand:\s*linear-gradient\(", css), "--grad-brand 的定义没了"
     for sel in (".sidebar-brand .logo", ".msg.assistant .msg-avatar"):
         m = re.search(rf"{re.escape(sel)}\{{([^}}]*)\}}", css)

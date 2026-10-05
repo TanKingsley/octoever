@@ -23,9 +23,11 @@
 
 from __future__ import annotations
 
+import ast
 import inspect
 import json
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -1775,4 +1777,63 @@ MUTATIONS = [
      "    readonly=True,\n    handler=_crawl_run_snapshot,",
      "    readonly=False,\n    handler=_crawl_run_snapshot,",
      "tests/test_agent_loopback.py::test_snapshot_is_registered_as_readonly_and_replayable"),
+    # 🔴 回环必须绕开**系统代理**（2026-10-05 事故）：三处建点各来一条，
+    # 去掉任何一处，下面那条 AST 判据都必红。
+    ("H1 回环(agent/loopback.py)重新吃系统代理", "src/octoever/agent/loopback.py",
+     "        async with httpx.AsyncClient(timeout=inner_timeout(tool),\n"
+     "                                     trust_env=False) as client:",
+     "        async with httpx.AsyncClient(timeout=inner_timeout(tool)) as client:",
+     "tests/test_agent_loopback.py::test_loopback_clients_disable_trust_env"),
+    ("H2 回环(mcp/client.py·非流式)重新吃系统代理", "src/octoever/mcp/client.py",
+     "    async with httpx.AsyncClient(timeout=LOOPBACK_TIMEOUT,\n"
+     "                                 trust_env=False) as client:",
+     "    async with httpx.AsyncClient(timeout=LOOPBACK_TIMEOUT) as client:",
+     "tests/test_agent_loopback.py::test_loopback_clients_disable_trust_env"),
+    ("H3 回环(mcp/client.py·流式)重新吃系统代理", "src/octoever/mcp/client.py",
+     "        httpx.AsyncClient(timeout=timeout, trust_env=False) as client,",
+     "        httpx.AsyncClient(timeout=timeout) as client,",
+     "tests/test_agent_loopback.py::test_loopback_clients_disable_trust_env"),
 ]
+
+
+# ═══════════════════════════════════════════════════════════
+# 🔴 回环一律绕开**系统代理**（2026-10-05 事故）
+
+def test_loopback_clients_disable_trust_env():
+    """每一处 `httpx.AsyncClient(...)` 都必须带 `trust_env=False`。
+
+    **实测（2026-10-05）**：macOS 开着系统代理（`scutil --proxy` 有
+    `HTTPProxy 127.0.0.1:29290`）时，httpx 默认的 `trust_env=True` 会把这条
+    **打自己**的回环请求交给代理，代理连不上本机 `127.0.0.1:8000` ⇒
+    回一个 **502 空体**（无 body、无 content-type）。同一个 URL 用 `curl` 打是 200。
+    用户的体验是：智能调度被问「看下采集源」时答"平台接口故障（502）"，
+    而 **:8000 的日志里一行错都没有**（请求根本没到）。
+
+    ⚠️ 判据读 **AST 的关键字节点**，不读源码字符串 —— 上面那几段注释里就写着
+    `trust_env=False` 这几个字，用 `in src` 判定会被自己的注释喂饱（假绿）。
+    ⚠️ 也**必须校验取值**：只判"有没有这个关键字"的话，`trust_env=True` 照样绿。
+    ⚠️ 覆盖**两份文件**：`agent/loopback.py`（智能调度 → 自己）与
+    `mcp/client.py`（对外 MCP 服务端 → 自己），打的是同一个回环地址。
+    """
+    agent_dir = Path(loopback.__file__).resolve().parent          # …/octoever/agent
+    targets = [agent_dir / "loopback.py", agent_dir.parent / "mcp" / "client.py"]
+    bad: list[str] = []
+    seen = 0
+    for f in targets:
+        tree = ast.parse(f.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            if not (isinstance(fn, ast.Attribute) and fn.attr == "AsyncClient"):
+                continue
+            seen += 1
+            kws = {k.arg: k.value for k in node.keywords if k.arg}
+            if not (isinstance(kws.get("trust_env"), ast.Constant)
+                    and kws["trust_env"].value is False):
+                bad.append(f"{f.name}:{node.lineno}")
+    assert seen >= 3, f"AsyncClient 建点只找到 {seen} 处，判据可能已失效（期望 3）"
+    assert not bad, (
+        f"这些 httpx.AsyncClient 没写 trust_env=False：{bad} —— 系统代理一开，"
+        "回环请求会被送进代理并换回一个 502 空体，而服务端不会有任何日志"
+    )

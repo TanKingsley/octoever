@@ -468,6 +468,7 @@ const BUCKET_LABELS = {
   timeout: '处理超时',
   empty_answer: '模型没有返回内容',
   await_unknown: '等待的采集没有结果',
+  await_unread: '采集跑完了但内容没读出来',
   other: '未归类（分桶表没跟上）',
 }
 

@@ -177,7 +177,15 @@ def _build_llm(
         if _url:
             kwargs["base_url"] = _url
         # 禁用系统代理（避免 macOS 失效代理导致 SSL 失败）
+        # 🔴 **两个都必须给** —— `http_client` 只管**同步**那条。langchain-openai 对异步
+        # **另建一个 client**（`openai.AsyncOpenAI`），拿不到这个实例，默认 `trust_env=True`
+        # ⇒ 照样读系统代理。而智能调度全程走异步（`ainvoke` / `astream`），所以 2026-10-05
+        # 之前这里**只挡住了同步、异步一直在走代理**：症状是「开关代理就
+        # `模型调用失败：Connection error.`」，且代理配置在 client **构造那一刻**就读进
+        # httpx 的 mounts 固化，进程几点起的就一直用那时代理的状态（只有重启能换过来）。
+        # ⛔ 删掉下面任意一行，代理一开智能调度就会哑。
         kwargs["http_client"] = httpx.Client(trust_env=False, timeout=60.0)
+        kwargs["http_async_client"] = httpx.AsyncClient(trust_env=False, timeout=60.0)
         if stream_usage:
             # 见 docstring：自定义 base_url 下必须显式要，否则流式响应无 usage
             kwargs["stream_usage"] = True

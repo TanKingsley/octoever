@@ -114,7 +114,19 @@ async def fetch_json(ctx: ToolCtx, method: str, path: str, *,
 
     url = settings.mcp_loopback_url + path
     try:
-        async with httpx.AsyncClient(timeout=inner_timeout(tool)) as client:
+        # 🔴 `trust_env=False`：**必须**。httpx 默认 `trust_env=True`，会去读**系统代理**
+        # （macOS 上连 `HTTP_PROXY` 环境变量都不用有 —— `scutil --proxy` 里开着就生效）。
+        # 2026-10-05 实测中招：代理开着时这条回环被送进代理，代理连不上本机
+        # `127.0.0.1:8000` ⇒ 回一个 **502 空体**（无 body、无 content-type），
+        # `_explain` 把它翻成「服务端错误（502）」，于是 13 个 `fetch_json` 工具
+        # （`sources_list` / `crawl_run` / `crawl_quota` …）**集体变哑**，而服务端
+        # **一行日志都没有** —— 请求根本没到（同一个 URL 用 `curl` 打是 200）。
+        # 症状看起来像"平台挂了"，排障方向完全错。
+        # 打的就是我们自己的进程 ⇒ 任何代理都是错的。同一课本仓已学过三次：
+        # `admin/routes.py`「禁用系统代理（避免 macOS 失效代理导致 SSL 失败）」、
+        # `llm/langchain_agent.py`、`api/routes_extraction_model.py`。
+        async with httpx.AsyncClient(timeout=inner_timeout(tool),
+                                     trust_env=False) as client:
             resp = await client.request(
                 method, url, params=params, json=json_body,
                 headers={"Authorization": f"Bearer {token}", AGENT_TOOL_HEADER: tool})

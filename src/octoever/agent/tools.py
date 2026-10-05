@@ -834,6 +834,14 @@ _SNAPSHOT_CELL_TO_MODEL = 500
 #: 下一段怎么读（`offset=`）。
 _SNAPSHOT_TEXT_MAX = 8000
 
+#: 🔴 **真读到行**时那段文本的唯一书写形状 —— 与 `_AWAIT_REF_TAG` 同一个理由：
+#: 生产侧（下面那个 `untrusted_document` 块）与消费侧（`loop._prime_awaited_snapshot`
+#: 用它判"这一读到底有没有拿到内容"）**共用这一个常量**。
+#: ⚠️ 判"有没有读到"**只能**靠这个标记，⛔ 不能靠"函数有没有抛"：handler 按工具层纪律
+#: **永不抛**，它把每一种失败写成一句给人看的话 —— 只判"没抛"会把那几句失败文案
+#: 当成明细摆进模型上下文。
+_SNAPSHOT_BLOCK_TAG = '<untrusted_document source="crawl_run_snapshot'
+
 
 def _snapshot_cell(v) -> tuple[str, bool]:
     """一格 → (文本, 是否被本层截断)。换行压成字面量 `\\n`，保住「一行一行」的读法。"""
@@ -967,7 +975,7 @@ async def _crawl_run_snapshot(args: dict, ctx) -> str:
             break
         body.append(line)
         used += len(line)
-    lines.append(f'<untrusted_document source="crawl_run_snapshot run_id={run_id}">')
+    lines.append(f"{_SNAPSHOT_BLOCK_TAG} run_id={run_id}\">")
     lines += body
     lines.append("</untrusted_document>")
 

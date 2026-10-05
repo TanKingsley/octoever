@@ -103,7 +103,12 @@ async def loopback(
     吞吐，是一个能一直对的形状。
     """
     url = settings.mcp_loopback_url + path
-    async with httpx.AsyncClient(timeout=LOOPBACK_TIMEOUT) as client:
+    # 🔴 `trust_env=False`：与 `agent/loopback.py::fetch_json` 同一条理由 —— 目标是
+    # `settings.mcp_loopback_url`（**本进程**），系统代理会把"打自己"的请求送出去、
+    # 换回一个 502 空体。同一台机器不开代理就跑得通 ⇒ 这个坑只在用户开了代理软件时
+    # 现身（2026-10-05 实测），而它在服务端不留任何痕迹。
+    async with httpx.AsyncClient(timeout=LOOPBACK_TIMEOUT,
+                                 trust_env=False) as client:
         return await client.request(method, url, json=json, params=params,
                                     headers=_request_headers(ctx, tool))
 
@@ -192,7 +197,8 @@ async def loopback_stream(
     final: dict | None = None
 
     async with (
-        httpx.AsyncClient(timeout=timeout) as client,
+        # `trust_env=False` —— 同上（流式版，绕开系统代理）。
+        httpx.AsyncClient(timeout=timeout, trust_env=False) as client,
         client.stream(method, url, json=json, params=params,
                       headers=_request_headers(ctx, tool)) as resp,
     ):

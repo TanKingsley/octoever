@@ -238,7 +238,9 @@ let SFC_SRC = ''
   //   与"这句说明根本不存在"在界面上**完全一样**（而 build 与其余 54 条全绿）。
   //   ⚠️ 判据按**组名**逐个取，⛔ 不写成"全屏有几个 .cfg-hint" —— 那种计数对
   //   "两个图标都长在提示词组里"照样绿（另一个组的说明**静默丢了**）。
-  for (const nm of ['提示词', '知识库']) {
+  //   🆕 2026-10-05：「预算」组**也**搬进了一颗（见 ③e/③f），所以它一并进这轮循环 ——
+  //   加进来的那一次本身就是一条断言（本器按**组的个数**记账）。
+  for (const nm of ['提示词', '知识库', '预算']) {
     const d = detailsBySummary(ast, nm)
     const hints = []
     if (d) walk(d, n => { if (n.type === ELEM && hasClass(n, 'cfg-hint')) hints.push(n) })
@@ -263,6 +265,37 @@ let SFC_SRC = ''
       + `（实际：图标 ${hints.length} 个 / 带 data-tip ${tipped.length} 个 / 画着 info ${drawn.length} 个）`)
   }
 
+  // ══ ③e/③f 🔴 「预算」组那两段说明搬进了 tooltip，**不是丢了**（2026-10-05）══════════
+  // 用户：「左边的预算当中的提示信息太长了，要么就 hover 时显示，要么直接删掉，
+  //       要么学习知识库右侧的提示符」⇒ 走第三条（= 前两条的合体）：那两段散文进 tooltip。
+  // ⚠️ ③b 只看 `data-tip` **非空** —— 把那段文案**换成任何一句话**它都照样绿，而
+  //    "换了内容"与"整段丢了"在界面上**长得一模一样**：图标在、也能弹，弹的是别的
+  //    （= `false-green-test-traps` 第 25 条「匹配到了同一切片里的邻居」的变体）。
+  //    ⇒ ③e 盯**内容**：两半各取一个**只在那段说明里出现**的连写（取词前先确认别处没有：
+  //      `跨恢复累计` / `省略说明` 全文件各 1 处，都在那条 `data-tip` 里）。
+  // ⛔ ③f 守反面：正文里**不许**再把那两段抄回来 —— 抄回来 = 屏上又是三段散文，
+  //    而 hover 那颗图标也还在，两处讲同一件事，正是用户这次要消掉的东西。
+  // ⚠️ 留的那一个 `.cfg-note` 是 `followDefaults` 那行**状态**（本组三项里哪几项还没被
+  //    冻结）—— 它是状态不是知识，⛔ 别顺手也搬进 hover；`agentconfig_render_smoke_check`
+  //    ⑤ 还拿它那句连写判"输入上限从载荷走到了屏幕上"。
+  const budgetGrp = detailsBySummary(ast, '预算')
+  let budgetTip = ''
+  let budgetNotes = 0
+  if (budgetGrp) walk(budgetGrp, n => {
+    if (n.type !== ELEM) return
+    if (hasClass(n, 'cfg-hint')) {
+      const p = (n.props || []).find(p => p.type === 6 && p.name === 'data-tip')
+      if (p && p.value) budgetTip = p.value.content || ''
+    }
+    if (hasClass(n, 'cfg-note')) budgetNotes++
+  })
+  assert(/跨恢复累计/.test(budgetTip) && /省略说明/.test(budgetTip),
+    `③e 🔴 「预算」组那两段说明搬进了标题 tooltip 且**没丢**（\`data-tip\` 里要同时找得到`
+    + `「跨恢复累计」与「省略说明」两个连写）（实得：${budgetTip ? budgetTip.length + ' 字' : '**空的**'}）`)
+  assert(budgetNotes === 1,
+    `③f 🔴 「预算」组正文里**只留那一行状态**（\`.cfg-note\` 恰好 1 个 = \`followDefaults\`），`
+    + `⛔ 别把搬走的两段散文抄回来（实得 ${budgetNotes} 个）`)
+
   // ══ ③c 那个气泡**真的画得出来**（`data-tip` 只是段文本，得有 CSS 读它）══════════════
   // 🔴 用户 2026-10-01 那次报障的真身就在这一层：属性在 DOM 里、光标也变了问号，
   //    可**悬浮什么也不弹**。⇒ 判据不能停在"属性在不在"，要问"**画它的那条规则在不在**"。
@@ -275,6 +308,21 @@ let SFC_SRC = ''
       && /\.cfg-grp>summary\s*\{[^}]*position:relative/.test(css),
     '③c 🔴 `agent.css` 里真有画那个气泡的三件套（`.cfg-hint::after{content:attr(data-tip)}`'
     + ' + `:hover::after{opacity:1}` + `.cfg-grp>summary{position:relative}` 当定位锚）')
+
+  // ══ ③d 🔴 那个「大问号」不会再回来（2026-10-05）════════════════════════════════
+  // 同一件事用户报了**两次**：2026-10-01「光标悬停**显示一个问号**」、2026-10-05「不要悬停时
+  // 还又出现个**大问号**」。第一次只改了气泡（③c 那一层），**光标一个字没动** ⇒ 问号一直在。
+  // 真身就是 `cursor:help` 本身：macOS 把它画成**带问号的箭头**。⛔ 不是图标（`Icons.info`
+  // 是圈+i，③b 守着）、也不是多出来的第二条 tooltip。
+  // ⛔ 缺了这条，`cursor:help` 被写回去时**屏上那个问号原样回来**，而 ③b/③c 与其余全绿
+  //    —— 它们只看 `data-tip` 与气泡那三条规则，一个字都不提光标。
+  // 后半条守本批**新加**的尖角（`::before`）：它同样属于"静默消失、全绿"那一族 ——
+  //    没有尖角气泡照样弹（功能完好），只是看着"贴"在底上，没有东西指向那颗图标。
+  assert(!/\.cfg-hint\b[^{]*\{[^}]*cursor:\s*help/.test(css)
+      && /\.cfg-hint\b[^{]*\{[^}]*cursor:\s*pointer/.test(css)
+      && /\.cfg-hint::before\s*\{[^}]*rotate\(45deg\)/.test(css),
+    '③d 🔴 `.cfg-hint` 走 `cursor:pointer`（⛔ 不是 `help` —— macOS 会把它画成问号光标，'
+    + '就是用户报的那个「大问号」）+ 有一枚指向图标的尖角 `.cfg-hint::before`（转 45°）')
 }
 
 // ══ ④ 脚本：勾选态/发键/计数 的三条判据 ═══════════════════════════════════════
@@ -1084,6 +1132,40 @@ const MUTATIONS = [
     [".cfg-hint::after{content:attr(data-tip);",
      ".cfg-hintx::after{content:attr(data-tip);"],
   ], ["③c 🔴"]],
+
+  /* 🆕 2026-10-05：那个「大问号」用户报了**两次**（10-01「光标悬停显示一个问号」、
+     10-05「不要悬停时还又出现个大问号」）—— 第一次只改了气泡、**光标没动**，所以问号一直在。
+     下面两条各钉 ③d 的两个半边（光标 / 尖角），因为它们是**两种不同的坏法**：
+     光标写回 `help` ⇒ 屏上那个问号原样回来；尖角没了 ⇒ 功能全好、只是气泡看着"贴"在底上。
+     ⚠️ 两条锚串**都实测过唯一**（`align-items:center;color:var(--c-text-muted);cursor:pointer}`
+     与 `rotate(45deg);transition` 在 `agent.css` 里各只出现 1 次）——
+     ⛔ 光写 `cursor:pointer}` 不行：全文有 12 处，`mutate.js` 会改到别的规则上，
+     而 ③d 照样红（变成一条**打错靶子**的变异）。 */
+  ["M2u 🔴 光标改回 `help`（macOS 画成带问号的箭头 —— 用户报的那个「大问号」回来了）",
+   "../src/octoever/static/css/agent.css", [
+    ["align-items:center;color:var(--c-text-muted);cursor:pointer}",
+     "align-items:center;color:var(--c-text-muted);cursor:help}"],
+  ], ["③d 🔴"]],
+
+  ["M2v 🔴 尖角不转了（`rotate(45deg)` 去掉 ⇒ 气泡右上一块没指向图标的小方块）",
+   "../src/octoever/static/css/agent.css", [
+    ["transform:translateY(-4px) rotate(45deg);transition",
+     "transform:translateY(-4px);transition"],
+  ], ["③d 🔴"]],
+
+  /* 🔴 2026-10-05「预算」组那两段说明搬进 tooltip 的两条。它们守的是**两种不同的丢法**：
+     ① 文案被换掉（图标在、也能弹，弹的是别的）—— ③b 只看非空，**看不见这一种**；
+     ② 文案被抄回正文（两处讲同一件事，用户这次要消掉的正是它）。 */
+  ["M2w 🔴 「预算」tooltip 里那段说明被换成别的话（③b 说非空 ⇒ 照样绿）",
+   "src/components/AgentConfigPanel.vue", [
+    ["「调用次数」跨恢复累计", "「调用次数」跨恢复叠加"],
+  ], ["③e 🔴"]],
+
+  ["M2x 🔴 把搬走的那段散文又抄回正文（两处讲同一件事）",
+   "src/components/AgentConfigPanel.vue", [
+    ["              <span class=\"cfg-slider-v\">最多 {{ inputMaxDraft }} token 进模型</span>\n            </div>\n",
+     "              <span class=\"cfg-slider-v\">最多 {{ inputMaxDraft }} token 进模型</span>\n            </div>\n            <p class=\"cfg-note\"><strong>调用次数</strong>跨恢复累计。</p>\n"],
+  ], ["③f 🔴"]],
 
   /* 🔴 **2026-09-29 反转**：这条原来是「把 2b 组从「内部能力包」之后挪到之前」—— 而
      那次调整**已经落地**（成了文件的实际内容）⇒ 再原样跑一遍会被 `mutate.js` 判

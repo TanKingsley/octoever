@@ -13,6 +13,12 @@
  *      它唯一的意思是「模型把话说完了」，而模型如实回答「我没等到那件事，状态未知」时
  *      **照样为真** ⇒ 只看它就会把残缺的一轮说成「已完成」（用户报障的原句）。
  *      服务端 `alerts/task_notice.py` 的站内/站外两份**同一条判据**（那边由 pytest 守）。
+ *   ③ 🆕 2026-10-05 `ChatView.vue`：**唤醒链唯一的送达通道不许被一句说明顶掉**。
+ *      采集挂起 → 唤醒这条路**没有 SSE**（`awaiter.sweep_awaited` 传 `emit=lambda _e: None`），
+ *      答案只落库 ⇒ 前端**唯一**能看到它的方式就是「任务翻终态 ⇒ 重画会话」。
+ *      而「刷新过 / 切走再回来」的待决任务**必然**走 `!m` 那一支（`restore()` 回放出来的
+ *      消息没有 `taskId`）⇒ 那里若只推一句说明就返回，答案是**永远不上屏**的
+ *      （用户报障原话：「只显示…那条任务已完成」，一刷新答案才出来）。
  *
  * ## 🔴 为什么这里用**源码切片**，而 `taskcard_replayable_check.js` 用 AST 遍历
  *
@@ -386,6 +392,30 @@ function iconOf(el) {
   assert(count("row.status === 'completed'") === 3, (
     `② 脚本里按 \`completed\` 分支的地方是 3 处（重画那一处刻意不带守卫，见注释），` +
     `实得 ${count("row.status === 'completed'")} —— 新加的那一处需不需要先看 \`unfinished\`？`))
+
+  // ══ ③ 唤醒链**唯一**的送达通道：任务翻终态 ⇒ 重画 ═══════════════════════════
+  //
+  // 🔴 2026-10-05 用户报障：采集跑完，屏幕上只多了一句「你问「…」的那条任务已完成」，
+  //    模型的答案要**刷新页面**才出来。
+  //    真身＝`if (!m) { note(); return }` 抢在重画判据**之前**返回，而
+  //    **刷新过 / 切走再回来**的那条待决任务必然 `!m`：`restore()` 只回放轮次、
+  //    回放出来的消息上没有 `taskId`（所以它只活在 `pinnedAll` 里）。
+  //    🔴 而唤醒这条路**没有第二条把答案送上屏的路** —— `awaiter.sweep_awaited` 传的是
+  //    `emit=lambda _e: None`（那边注释写着"前端靠任务翻终态 ⇒ 重新拉一次"）
+  //    ⇒ 这一支一旦只推一句说明，答案就**永远不上屏**。两条一起钉：
+  //      ① 判据（`showable`）必须算在 `!m` **之前**；
+  //      ② `!m` 那一支**也要**去重画，且重读失败时退回一句说明（⛔ 不能跟着静默）。
+  const iShowable = code.indexOf('const showable =')
+  const iNoM = code.indexOf('if (!m) {')
+  assert(iShowable !== -1 && iNoM !== -1 && iShowable < iNoM, (
+    '③ 重画判据 `showable` 必须**算在 `!m` 那一支之前**（实得 showable@' + iShowable +
+    ' / `!m`@' + iNoM + '）—— 报障时的原形正是 `if (!m) { note(); return }` 抢在它前面，'
+    + '而「刷新/切屏回来」的待决任务必然 `!m` ⇒ 答案永远不上屏'))
+  assert(count('if (!applied) note()') === 1, (
+    '③ `!m` 那一支必须**也**去重画（`reloadFromServer()`），且**重读失败时退回一句说明**'
+    + '（`if (!applied) note()`）—— 少了它，重读一旦失败，用户既没有答案也没有说明'))
+  assert(count('if (showable) {\n    reloadFromServer()\n    return\n  }') === 1, (
+    '③ 消息流里那一条照旧重画（⛔ 别为了修 `!m` 把这一支删了或改成 `note()`）'))
 }
 
 // ── 收尾 ────────────────────────────────────────────────────────────────────
@@ -393,9 +423,19 @@ console.log(ok.map(m => '  ✓ ' + m).join('\n'))
 if (fail.length) {
   console.log('\n' + fail.map(m => '  ✗ ' + m).join('\n'))
   console.log(`\n${fail.length} 条不通过`)
-  process.exit(1)
 }
-console.log(`\n全部 ${ok.length} 条通过`)
+console.log(fail.length ? '' : `\n全部 ${ok.length} 条通过`)
+
+/* 🔴 收尾用 `process.exitCode` 而**不是** `process.exit()` —— 2026-10-05 实测：
+   `mutate.js` 是用 `spawnSync` 抓 stdout 的（**管道**），而管道下 Node 的 stdout
+   是**异步**的 ⇒ `process.exit()` 会把还没刷出去的尾部**丢掉**（同一份检查连跑三次，
+   抓到的字节数都不一样：3957 / 3719 / 3719）。
+   症状极具误导性：**每一条变异都被判成「检查自己崩了」**（退出码非 0 却一条不符行也
+   没有），而人手工在终端里跑同一条变异**永远是红的** —— 终端是 TTY，写是同步的。
+   ⇒ 那会让这整个文件的变异集**集体变成装置假绿**（`false-green-test-traps` 第 24 条
+   「检查自己崩掉 ⇒ 装置判它没红」正是这个形状）。
+   同款修法与理由见 `agentstats_struct_check.js` 收尾那段。 */
+process.exitCode = fail.length ? 1 : 0
 
 // ── 变异数据：`checks/mutate.js` 读它（AST 抠字面量，⛔ 不 require 本文件）───────
 // 🔴 `red` 是**这条变异该让检查报出哪一句**（子串）。装置会核对"红的正是这一条"，
@@ -511,4 +551,19 @@ const MUTATIONS = [
   ['M10 小结那行退回「completed 就说已完成」的原形', 'src/views/ChatView.vue',
    [["who + (done ? '已完成' : '已结束')", "who + (row.status === 'completed' ? '已完成' : '已结束')"]],
    '原形'],
+
+  // ── 🆕 ③ 唤醒链唯一的送达通道（2026-10-05 报障）─────────────────────────────
+  // ⚠️ M21 / M22 都改**同一小段**，但红的是**两条不同**的断言：
+  //    M21 让「`!m` 那一支也去重画」消失（`.then` 那句没了），
+  //    M22 只把判据挪到 `!m` **后面**（重画那一支原样留着）⇒ 红的是**顺序**那条。
+  //    ⛔ 别拿一条顶两条：只看 M21 的话，「判据写在 `!m` 之后」这个**真身**不受任何检查。
+  ['M21 `!m` 那一支退回原形（只推一句说明就返回 ⇒ 答案永远不上屏）', 'src/views/ChatView.vue',
+   [['    if (showable) { reloadFromServer().then(applied => { if (!applied) note() }); return }\n',
+     '']],
+   '必须**也**去重画'],
+
+  ['M22 把重画判据挪到 `!m` 之后（`!m` 那一支又看不到它了）', 'src/views/ChatView.vue',
+   [["  const showable = row.status === 'completed' && sameThread && !sending.value\n\n  if (!m) {",
+     "  if (!m) {\n    note(); return\n  }\n  const showable = row.status === 'completed' && sameThread && !sending.value\n  if (false) {"]],
+   '必须**算在 `!m` 那一支之前**'],
 ]

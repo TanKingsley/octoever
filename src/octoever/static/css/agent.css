@@ -57,23 +57,35 @@
      ⛔ 别把主色底上的字再写死成 `#fff`：`test_文字色只准走_token_或白` 放行 `#fff`，
      所以写死它能过闸门，只有这条注释和 `test_对比度_AA` 会拦。 */
   --c-on-accent: #fff;
-  /* 🔴 用户侧头像那一对色（2026-09-29 第二版）：**刻意两个主题同值** —— 底下是浅紫、
-     字是深紫，两个主题都不翻，所以这对 token 只在**这里**定义一次，深色块**故意不覆盖**
-     （⛔ 别顺手给它补一份深色值：底不翻而字翻了 ⇒ 深紫字压在深紫底上，读不见）。
+  /* 🔴 用户侧头像那一对色（🔄 **2026-10-05 第四版**：深紫实底 + 白字形）。
+     **刻意两个主题同值** —— 底是深紫、字是白，两个主题都不翻，所以这对 token 只在
+     **这里**定义一次，深色块**故意不覆盖**（⛔ 别顺手给它补一份深色值：底不翻而字翻了
+     ⇒ 那一对就配不上，正是下面这条口径要防的）。
      为什么必须是固定值：底与字只要有一个跟主题走、另一个不走，那一对就配不上。
-     ⚠️ "用户头像的底与主题无关"是本文件的**既有口径**（上一版的灰渐变也是固定值）。
-     ✅ 深紫字压浅紫底 = **5.93:1**（AA 判据 4.5），两个主题同一个数。
-     ⛔ 这一档**不可能**再用白字：白字压 `#c4b5fd` 只有 1.39:1 —— 字色必须翻成深色，
-     这是 4.5:1 那条硬线推出来的，**不是审美取舍**（白字能过的最低一档紫是 `#7c3aed`
-     5.70:1，再浅一档 `#8b5cf6` 就掉到 4.23:1）。 */
-  --c-avatar-user-bg: #c4b5fd; --c-avatar-user-fg: #4c1d95;
+     ⚠️ "用户头像的底与主题无关"是本文件的**既有口径**（第①版的灰渐变、第③版的浅紫
+     都是固定值）。⛔ 也**别**把字改成 `var(--c-on-accent)` 图省事：那个 token 在深色
+     主题下翻成 `#0f1117`，一改就破坏了"两个主题同值"。
+     🔴 **这个底已经是白字的 AA 极限**：`#8a53f0` 白字 **4.59:1**，离 4.5 只差 0.09 ——
+     再浅**一个字**就跌破（`#925ff2` 4.08:1、`#a078f5` 3.23:1、`#c4b5fd` 1.85:1）
+     ⇒ **只准往深里调，⛔ 绝对不许往浅里调**。这是 4.5:1 那条硬线推出来的，**不是审美取舍**。
+     ⛔ 也别拿"图形只要 3:1（WCAG 1.4.11）"来放宽这条：这个人形是 16px 下的 **1.25px
+     细描边**，比粗实心更吃对比度，本仓一直按文字那条 4.5 守 —— 2026-10-05 用户挑"再淡
+     一档"时，3.23:1 那版是**当场列出来过**的，最后选了不破线的这一档。
+     🔄 四版的来龙去脉：①灰渐变 → ②深紫实心 `#7c3aed` →（用户「换个浅色调的」）
+     ③浅紫底 `#c4b5fd` + 深紫字 `#4c1d95`（5.93:1）→（用户「这个内部还是填充白色吧，
+     和左侧机器人一致」）④**又回深紫实底 + 白字形** `#7c3aed` →（用户「目前是深紫色，
+     能换个淡点的紫色吗」）⑤**同日提亮到 `#8a53f0`** —— 白字还能过 AA 的最浅一档。
+     ⛔ 别拿其中任何一版的字面当"正确答案"往回调：每一版都是当场拍板的，唯一硬约束是
+     "白字形要 4.5:1"，而⑤**正骑在那条线上**（4.59）。 */
+  --c-avatar-user-bg: #8a53f0; --c-avatar-user-fg: #fff;
   /* 🔴 **品牌**那一份装饰渐变：`.sidebar-brand .logo` 与 `.msg.assistant .msg-avatar`
      （品牌标记 + 助手头像，同一件事）都走 var()。2026-09-27 收装饰时定的口径 ——
      装饰只留"品牌"这一处，"当前位置"那种位置语义改用主色实色。
      ⛔ 别再加**第三个**装饰渐变（`tests/test_agent_css_scale.py::test_装饰只留品牌渐变` 钉着
      禁色；新增的那一个另有一道封条，见下面 `--grad-page`）。
      🆕 2026-09-29：用户头像那条**灰渐变**也收成实色了（`.msg.user .msg-avatar`，当天
-     晚些又由深紫 `#7c3aed` 改成**浅紫底 + 深紫字**，见 `--c-avatar-user-*` 那段）。
+     晚些又由深紫 `#7c3aed` 改成**浅紫底 + 深紫字**；🔄 2026-10-05 又翻回**深紫实底 +
+     白字形** —— 四次翻转全记在 `--c-avatar-user-*` 那段，⛔ 别只看这一句）。
      🆕 2026-09-30：`--grad-page`（换页栏页码药丸）是本文件的**第二处** `linear-gradient(`
      —— 本条里"只剩这里一处"那句从此刻起**不再成立**，别再照旧的说法核对。 */
   --grad-brand: linear-gradient(135deg, var(--c-accent), #818cf8);
@@ -184,6 +196,27 @@ input,select,textarea,button{font-family:inherit}
 .sidebar-resize{position:absolute;right:0;top:0;bottom:0;width:4px;cursor:col-resize;z-index:11;transition:background .15s;user-select:none;-webkit-user-select:none}
 .sidebar-resize:hover,.sidebar-resize:active{background:var(--c-accent)}
 .main{flex:1;min-width:0;overflow:hidden;display:flex;flex-direction:column}
+/* 🆕 2026-10-05（用户：「调度里面所有的 tab 页都加上这种网络渐变」）—— 底纹铺在 `.main`，
+   也就是**所有 tab 的共享画布**。7 屏（任务 / 可用能力 / 外部工具 / 技能管理 / 统计 /
+   效果评估 / 对话）的根容器**都没有自己的背景**（逐条查过：`.tasks-view` / `.tools-view` /
+   `.ext-view` / `.skv-view` / `.stats-view` / `.ev-view` / `.wb-wrap` 都是 flex + padding）
+   ⇒ 一处改动全部覆盖。⛔ **别改成逐屏加**：那是 7 份会各自漂移的副本，且以后新增一屏必漏。
+   🔴 它同时是**统计屏玻璃成立的前提**，不是装饰：`backdrop-filter` 模糊的是背后的东西，
+   而 `.main` 背后原本只有 `body` 的纯色 `--c-bg`（`.main` / `.chat-col` 自己都没有背景）
+   ⇒ 纯色模糊完还是那个纯色。本仓自己把这句话写在 `user.html` 里。
+   ⛔ 光晕只准走 `--c-accent`：`--c-info` 看着也像蓝的，但它是**语义色**，借它的色相仍然
+     违反那条纪律的本意（颜色一旦既当信号又当装饰，就不再是信号）。
+   ⚠️ 用 `background-image` 而**不是**伪元素：各屏都是 `overflow-y:auto` 的滚动容器，绝对
+     定位的伪元素会跟着内容滚走；背景图相对元素盒定位 ⇒ 光晕**钉在屏上**，内容从下面滑过。
+   ⚠️ `.main{overflow:hidden}` 在这里是**承重**的：它让背景不参与任何滚动。
+   ⚠️ `.module-off`（模块关闭屏）自带 `background:var(--c-bg)` ⇒ 会盖住光晕 —— 这是对的，
+     关闭态不该有氛围。同理各屏**自己的卡片/栏**照常不透明，光晕只在页面级留白处可见。
+   🔴 为此**放宽**了 `test_装饰只留品牌渐变`：`radial-gradient` 从"全文件禁"收成
+     "只准出现在下面这一条规则里"（白名单，同 `_GAP` 那些闭集的做法，判别力反而更强）。 */
+.main{background-image:
+    radial-gradient(620px 340px at 14% -8%, color-mix(in srgb,var(--c-accent) 20%,transparent), transparent 70%),
+    radial-gradient(540px 300px at 86% 2%, color-mix(in srgb,var(--c-accent) 13%,transparent), transparent 72%);
+  background-repeat:no-repeat}
 .sidebar-brand{padding:18px 16px 14px;display:flex;align-items:center;gap:var(--space-3)}
 .sidebar-brand .logo{width:28px;height:28px;background:var(--grad-brand);border-radius:var(--radius-sm);display:flex;align-items:center;justify-content:center;font-size:15px;color:var(--c-on-accent)}
 .sidebar-brand h1{font-size:17px;font-weight:700;letter-spacing:-0.3px}
@@ -214,7 +247,10 @@ input,select,textarea,button{font-family:inherit}
    ⛔ **别把 `overflow-y` 留成 `visible`**：`overflow-x` 一旦非 `visible`，`overflow-y:visible`
    会**计算成 `auto`** ⇒ 这一层凭空多一个纵向滚动容器（既与 `.main{overflow:hidden}` 的
    既有裁剪口径打架，也让 `.chat-col{min-height:0}` 那条账没人兜）。显式 `hidden` = 保持原样。 */
-.chat-wrap{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;overflow-x:auto;overflow-y:hidden}
+.chat-wrap{position:relative;flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;overflow-x:auto;overflow-y:hidden}
+/* ⚠️ 上面这个 `position:relative` 是 `.trace-toggle` 的定位上下文（2026-10-05 加）。
+   加之前已核过：本文件所有 `position:absolute` 规则（`.sidebar-resize` / `.nav-item::before`
+   / `.ext-toggle` / `.cfg-hint::after`）都**不在这棵子树里** ⇒ 不会挪动任何既有元素。 */
 .chat-head{padding:18px 24px 12px;border-bottom:1px solid var(--c-border-light);flex-shrink:0;display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-4);flex-wrap:wrap}
 /* 🔄 🆕 2026-10-05（用户：「目前所有 tab 页的标题字体大小一致了吗」⇒ 拍板**全 7 屏一刀切**）：
    本屏标题 20→**22**、说明 12→**13**，与其余六屏同档。七屏的取值只有一处权威
@@ -242,8 +278,13 @@ input,select,textarea,button{font-family:inherit}
 .msg-avatar{width:28px;height:28px;border-radius:var(--radius-sm);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:13px}
 /* 两侧头像**各自带字色**，基类刻意不给 `color`（2026-09-29）：
    原先基类写的是 `color:#fff`，理由是"用户头像压在**与主题无关**的实色上"⇒ 白字两个主题
-   都对。用户侧改成**浅底深字**之后那条理由就不成立了（白字压浅紫只有 1.39:1），
+   都对。用户侧改成**浅底深字**之后那条理由就不成立了（白字压浅紫 `#c4b5fd` 实测
+   **1.85:1** —— 2026-10-05 按 WCAG 公式当场算的；这条注释原先写的 `1.39:1` 对不上，
+   两个数都远低于 4.5，结论没变，但数字得是真数），
    两侧又都自带 `color` ⇒ 基类那份 `#fff` 会变成一条**没有消费者**的声明，删掉。
+   🔄 2026-10-05 用户侧翻回**深底白字**之后，"基类写 `#fff` 也对"看着又成立了 ——
+   ⛔ 但别加回去：判据**不是"哪个颜色对"，是"这条声明有没有人用"**，下面两侧各自都声明了
+   `color`，基类那份依然零消费者。
    ⚠️ 别再加回来：`color:` 只准 `var()`/`color-mix()`/`#fff`（`test_文字色只准走_token_或白`），
    所以任何"深字"都必须先收成 token。 */
 .msg-avatar svg{width:16px;height:16px}
@@ -1608,15 +1649,15 @@ input,select,textarea,button{font-family:inherit}
 .wb-cols{flex:1;min-height:0;display:flex;flex-direction:row;align-items:stretch}
 
 /* ── Header（PRD §1）───────────────────────────────────────────────────
-   B1 只留应用名 + 徽标（下拉不做：只有一个默认应用）；B5 删了保存按钮；
-   B2 的版本管理 / 发布本批不做 ⇒ 最终 = 应用名 ｜ 两态灯（按需）+ 观测开关。 */
+   🗑️ 2026-10-05：`默认应用` 与 `草稿` 徽章**已删**（用户：「我们现在对话没有所谓的保存
+   发布的概念」）。理由整段写在 `App.vue` 的模板注释里，这里只留结论：它们都是**给 B1
+   推迟的那个「应用实体」预留的占位**，而占位上的字**当时就不成立**（左栏自己已经写着
+   `Agent 配置 · 本空间`；「草稿」是个没有绑定的硬编码字面量）。
+   ⇒ **本批 Header 只剩两态灯**，所以下面这条 `.wb-head` 是**只为那盏灯而存在**的：
+   它的渲染条件写在模板上（`canConfigAgent && cfgSave !== 'idle'`），
+   ⛔ 别让它在空态常驻 —— 一个没有内容的 Header 就是屏幕上一条空横线。 */
 .wb-head{flex-shrink:0;display:flex;align-items:center;gap:var(--space-3);padding:8px 14px;
   border-bottom:1px solid var(--c-border);background:var(--c-surface)}
-.wb-app{display:flex;align-items:center;gap:var(--space-3);min-width:0}
-.wb-app-name{font-size:13px;font-weight:600}
-.wb-app-badge{font-size:11px;color:var(--c-text-muted);background:var(--c-surface-alt);
-  border:1px solid var(--c-border-light);border-radius:var(--radius-pill);padding:1px 8px}
-.wb-head-r{display:flex;align-items:center;gap:var(--space-3);margin-left:auto}
 
 /* 两态灯（B9）。`idle` 时**整个元素不渲染** ⇒ 这里只需要 saving / error 两套。
    它报的是「保存这件事的进行态」，**不是"脏"**（那句区分写在 App.vue 的模板注释里）。 */
@@ -1627,11 +1668,32 @@ input,select,textarea,button{font-family:inherit}
 .wb-lamp.error{color:var(--c-danger-text)}
 .wb-lamp.error .wb-lamp-dot{background:var(--c-danger)}
 
-.wb-obs{font-size:12px;padding:3px 12px;border-radius:var(--radius-pill);cursor:pointer;
-  border:1px solid var(--c-border);background:var(--c-surface);color:var(--c-text-secondary)}
-.wb-obs:hover{border-color:var(--c-accent);color:var(--c-accent)}
-.wb-obs.on{background:var(--c-accent-light);border-color:var(--c-accent);
-  color:var(--c-accent);font-weight:600}
+/* ── 观测开关（前身是 `.wb-obs`，2026-10-05 从 Header 搬到右栏左边缘）────────────
+   形状照主页面 `.rightbar-toggle`：竖向居中、窄条、**只圆左侧** ⇒ 看着像"长在边线上"。
+   🔴 与 `ChatView.vue` 模板注释同义，改一处要两处一起看：
+   ① **收起态也渲染**（`right:0` 贴屏幕右缘）—— 所以模板里没有 `v-if`；
+   ② 它是 TracePanel 的**兄弟**、不是子节点：面板自己 `overflow-y:auto`，塞进面板里会
+      **跟着轨迹滚走**（`top:50%` 相对的是滚动内容盒）。定位上下文取 `.chat-wrap`
+      （上面那条规则里加了 `position:relative`）；⛔ 那条别删。
+   ③ `z-index:3` 是要盖过 `.col-handle` 中间那 56px —— **有意为之**，理由见模板注释。
+   ⚠️ `right` 由模板内联绑定（展开 = `traceW - 11`，骑在面板左边框上；收起 = `0`）
+   ⇒ ⛔ 不要在这里写死 `right`，也不要把 `right` 挪进这里。 */
+.trace-toggle{position:absolute;top:50%;transform:translateY(-50%);z-index:3;
+  width:22px;height:56px;padding:0;display:flex;align-items:center;justify-content:center;
+  cursor:pointer;color:var(--c-text-muted);background:var(--c-surface);
+  border:1px solid var(--c-border);border-right:none;border-radius:var(--radius-sm);
+  transition:background .15s,color .15s,border-color .15s}
+.trace-toggle:hover{background:var(--c-accent-light);color:var(--c-accent);border-color:var(--c-accent)}
+/* 展开态：它骑在面板的左边框上 ⇒ 右边那条边要补回来，否则和面板的边框压出双线。
+   ⚠️ 圆角**四角同值**（`var(--radius-sm)`）—— 主页面那颗是 `8px 0 0 8px` 的单边圆角，
+   但本文件的圆角闸门（`tests/test_agent_css_scale.py::test_border_radius_必须走_token`）
+   只认单值 token ⇒ ⛔ 别把那个四角写法抄过来，也⛔ 别为它放宽闸门。 */
+.trace-toggle:not(.collapsed){border-right:1px solid var(--c-border)}
+.trace-toggle-ico{display:inline-flex}
+/* 收起态箭头转向一半：展开态朝右（"收进去"）、收起态朝左（"拉出来"）。
+   ⚠️ 复用同一枚 `Icons.chevronRight` 靠 CSS 翻转，⛔ 别为它新增一枚图标
+   —— `icons.js` 的契约是「一键一义、逐字同形」。 */
+.trace-toggle.collapsed .trace-toggle-ico{transform:rotate(180deg)}
 
 /* ── 左栏 · Agent 配置 ────────────────────────────────────────────────── */
 .wb-cfg{flex-shrink:0;min-width:0;display:flex;flex-direction:column;
@@ -1688,23 +1750,43 @@ body.col-resizing iframe{pointer-events:none}
 /* 🆕 2026-10-01 分组**标题右侧**的说明图标（用户：「放在对应标题列的右侧，只展示
    图标，换个 svg。光标悬浮时，显示对应信息即可」）。`margin-left:auto` 把它推到标题行
    最右，与组名后那个计数徽章（`.cfg-n`）分开 —— 那一个是"组名的一部分"，这个是"离组名最远"。
-   ⚠️ `cursor:help` 是这个图标**唯一**的可交互暗示，⛔ 别把它改成 pointer：它不是按钮。
+   🔴🔴 **2026-10-05 翻案：`cursor:help` → `cursor:pointer`。** 这一行原来写着「`cursor:help`
+   是这个图标**唯一**的可交互暗示，⛔ 别把它改成 pointer：它不是按钮」—— 那个理由（"语义上
+   不是按钮"）被两件事推翻：① 用户 2026-10-01 的原话就是「光标悬停**显示一个问号**」，而那次
+   **只改了气泡，光标一个字没动**，所以问号一直在；② 用户 2026-10-05 再报「不要悬停时还又
+   出现个**大问号**」（"还又"= 两次说的是同一件）。真身就是**光标本身**：macOS 把 `cursor:help`
+   画成**带问号的箭头**，⛔ 不是图标（`Icons.info` 是圈+i）、也不是多出来的第二条 tooltip。
+   ⇒ 换 `pointer`：手型是"悬浮出说明"这类图标的通用写法，而且这个词用户自己就用了
+   （「不是有个**提示按钮**吗」）。⛔ 别再改回 `help`，改回去那个问号**原样回来**（判据 ③d 守）。
    🔴🔴 **气泡是自绘的，不是原生 `title`**：第一版用 `title`，用户当天报「光标悬停显示一个
    问号，但看不到内容」—— 属性在 DOM 里、光标也变了，**就是不弹**。⇒ 文本改存 `data-tip`，
    由下面这条 `::after` 画。⛔ **别把 `title` 加回来**：两条 tooltip 会**一起弹**。
    ⚠️ 定位锚在 `.cfg-grp>summary`（**不是** `.cfg-hint` 自己）：这样 `right` 与 `max-width`
    量的都是**整行**（≈ 栏宽），气泡既不会从左沿被裁掉、也不会撑出右沿 —— 父链上
    `.wb-cfg-body` 是 `overflow-y:auto`（两轴都会裁，`position:absolute` 逃不掉）。
-   ⚠️ 气泡画在**行下方**：本栏第一个分组（提示词）的行上方就是容器顶边，朝上必被裁。 */
-.cfg-hint{margin-left:auto;display:inline-flex;align-items:center;color:var(--c-text-muted);cursor:help}
+   ⚠️ 气泡画在**行下方**：本栏第一个分组（提示词）的行上方就是容器顶边，朝上必被裁。
+   ✨ 2026-10-05 精修（用户：「提示信息能不能做得更精致一些」）：加了一枚**指向图标的尖角**
+   （`::before` —— `.cfg-hint` 自己没占这个伪元素；`.cfg-grp>summary::before` 是那颗展开三角，
+   是另一个元素）；气泡与尖角改成 **上浮 4px + 淡入**；留白与圆角各放大一档；阴影分两层
+   （贴边一层 + 扩散一层，平面气泡单层阴影看着"贴"在底上）。
+   ⚠️ 尖角水平位置 **17px 是算出来的**：标题行右内边距 12px + 图标半个宽 9px ⇒ 图标中心距行右
+   21px，尖角自身宽 8px ⇒ 右沿落 17px。⛔ 动行内边距或图标尺寸就要重算这个数（硬编码，没有
+   CSS 变量能连带）；转 45° 后它与气泡边框重叠约 4px，靠 `z-index:32`（气泡 31）盖住那道边。 */
+.cfg-hint{margin-left:auto;display:inline-flex;align-items:center;color:var(--c-text-muted);cursor:pointer}
 .cfg-hint:hover{color:var(--c-text)}
-.cfg-hint::after{content:attr(data-tip);position:absolute;right:8px;top:calc(100% + 6px);z-index:31;
-  width:max-content;max-width:calc(100% - 16px);padding:6px 9px;border-radius:var(--radius-xs);
+.cfg-hint::before{content:'';position:absolute;right:17px;top:calc(100% + 3px);z-index:32;
+  width:8px;height:8px;border-top:1px solid var(--c-border);border-left:1px solid var(--c-border);
+  background:var(--c-surface);opacity:0;visibility:hidden;pointer-events:none;
+  transform:translateY(-4px) rotate(45deg);transition:opacity .14s,visibility .14s,transform .14s}
+.cfg-hint::after{content:attr(data-tip);position:absolute;right:8px;top:calc(100% + 8px);z-index:31;
+  width:max-content;max-width:calc(100% - 16px);padding:10px 12px;border-radius:var(--radius-sm);
   border:1px solid var(--c-border);background:var(--c-surface);color:var(--c-text-secondary);
-  box-shadow:0 6px 18px rgba(0,0,0,.16);font-size:12px;font-weight:400;line-height:1.6;
+  box-shadow:0 1px 2px rgba(0,0,0,.05),0 8px 24px rgba(0,0,0,.14);
+  font-size:12px;font-weight:400;line-height:1.6;
   text-align:left;white-space:normal;opacity:0;visibility:hidden;pointer-events:none;
-  transition:opacity .12s,visibility .12s}
-.cfg-hint:hover::after{opacity:1;visibility:visible}
+  transform:translateY(-4px);transition:opacity .14s,visibility .14s,transform .14s}
+.cfg-hint:hover::after{opacity:1;visibility:visible;transform:translateY(0)}
+.cfg-hint:hover::before{opacity:1;visibility:visible;transform:translateY(0) rotate(45deg)}
 .cfg-in{padding:0 12px 12px 22px}
 .cfg-in p{font-size:12px;line-height:1.75;color:var(--c-text-secondary);margin:0 0 6px}
 .cfg-in code{font-family:var(--font-mono);font-size:11px;color:var(--c-text);
@@ -2098,16 +2180,45 @@ body.col-resizing iframe{pointer-events:none}
   border:1px solid var(--c-border);background:var(--c-surface);color:var(--c-text)}
 /* 四格 KPI。窄屏折成两列**只靠 `auto-fit`**，⛔ 不写 `grid-template-columns` 的单列覆盖
    （本仓吃过"窄屏那份漏改 ⇒ 只在 ≤1080px 掉进隐式新行"的亏）。 */
-.stv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:var(--space-3);margin-bottom:20px}
-.stv-card{padding:12px 14px;border-radius:var(--radius-sm);border:1px solid var(--c-border);background:var(--c-surface-alt)}
+/* 🆕 2026-10-05（用户：「加点样式，比如玻璃样式、颜色啊、布局协调啊……现在看上去
+   就像是毛坯没开发的一样」）—— 本屏**只做到合规范围内的那一档**，原因写在这里。
+   🔴 **真毛玻璃在本屏做不成，这不是取舍、是两个硬事实叠出来的**：
+     ① 这一屏背后是 `body` 的 `--c-bg` **纯色**（`.main` / `.chat-col` 都没有背景）
+        ⇒ `backdrop-filter` **没有东西可糊** —— 本仓自己把这句写在 `user.html` 里
+        （"纯色底上做毛玻璃看不出任何效果"）；
+     ② 要给底纹就得用 `radial-gradient`，而它被 `test_装饰只留品牌渐变` **明令禁止**
+        （`linear-gradient` 也只留了品牌标记那一处）。
+   ⇒ 所以走的是**光影层次**：把"大块灰、小块白"翻过来 —— 卡片转 `--c-surface` + 阴影
+     浮起，内层表转 `--c-surface-alt` 凹陷，配主色图标与更松的间距。
+   ⛔ **别为了"更像玻璃"去加半透明底**：对比度闸门 `test_对比度_文字_token_达_AA`
+     **只看得见九对固定 token**，看不见"某个半透明底 + 某个字"被摆到一起 ⇒ 那一步是
+     **闸门看不见的静默破 AA**（本仓第 22 条陷阱）。
+   ⚠️ 顺带修掉三处 `gap` 越界（`5px`/`6px`/`8px`）—— 它们逃过 `test_gap_必须走_spacing_token`
+     是因为那次改动只跑了前端 `run_all.js`、**没跑 pytest**。
+
+   🆕 **同日追加（用户看完上面那一版之后说「需要」）**：真毛玻璃**上了**。上一版列的两条
+   事实没变，变的是处置 —— 第 ② 条那条纪律**被放宽了，不是撤掉**：`radial-gradient` 从
+   "全文件禁"收成"只准出现在 `.stats-view` 这一条规则里"（白名单，同 `_GAP` 那些闭集的
+   做法，判别力反而更强 —— 它同时说明了"哪里可以有"）。
+   ⇒ 底纹铺在 `.main`（所有 tab 的共享画布，见文件开头那条），卡片转半透明 + `backdrop-filter`。
+   🔴 **底纹与半透明是一对，⛔ 不能只留一个**：只留底纹 ⇒ 屏上多两块蓝色污渍；
+     只留半透明 ⇒ 透出来的还是纯色，玻璃感为零。
+   ⚠️ **已知代价**（登记在未验清单）：半透明底让卡片的对比度**逃出** `test_对比度_文字_token_达_AA`
+     （它只看得见九对固定 token）⇒ 那一屏的 AA 从此只能靠眼睛，⛔ 不是"闸门还绿着"。 */
+
+.stv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:var(--space-4);margin-bottom:20px}
+.stv-card{padding:14px 16px;border-radius:var(--radius);border:1px solid var(--c-border);
+  background:color-mix(in srgb,var(--c-surface) 74%,transparent);box-shadow:var(--shadow-sm);
+  -webkit-backdrop-filter:blur(14px) saturate(150%);backdrop-filter:blur(14px) saturate(150%)}
 /* 🆕 2026-10-05（用户：「加一些图标之类的」）：KPI 卡的标签行前面挂一枚图标。
    🔴 图标**不是装饰**：四张卡原先是一模一样的三个文字块，扫的时候只能靠读字；
    一枚 13px 的字形让人在"我在找哪个数"这一步就不用读完整行。
    ⚠️ 尺寸**刻意比正文还小**（13px vs 标签 11px 的字高）—— 它是路标，不是主角，
-   ⛔ 别调大到与数字抢视线。配色走 `--c-text-muted`，与标签同档。 */
-.stv-k{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--c-text-muted);margin-bottom:6px}
-.stv-k-ico{width:13px;height:13px;flex-shrink:0}
-.stv-v{font-size:22px;font-weight:700;letter-spacing:-.5px;font-variant-numeric:tabular-nums;color:var(--c-text)}
+   ⛔ 别调大到与数字抢视线。配色走 `--c-accent`（主色，⛔ 非语义色 —— 八枚图标**同色**，
+   不暗示任何档位差别）。 */
+.stv-k{display:flex;align-items:center;gap:var(--space-1);font-size:11px;color:var(--c-text-muted);margin-bottom:6px}
+.stv-k-ico{width:13px;height:13px;flex-shrink:0;color:var(--c-accent)}
+.stv-v{font-size:22px;font-weight:700;letter-spacing:-.5px;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--c-text)}
 .stv-v.warn{color:var(--c-danger-text)}
 .stv-u{font-size:13px;font-weight:500;color:var(--c-text-muted)}
 .stv-sub{font-size:11px;color:var(--c-text-muted);margin-top:4px}
@@ -2116,20 +2227,21 @@ body.col-resizing iframe{pointer-events:none}
    h3 + 一行小字说明 + 一个描边框，从上滚到下没有任何分段感，前后两节接在一起看像同一块。
    ⚠️ `display:flex` 是为了让标题行里的图标与文字**按中线对齐**：用 `vertical-align`
    对基线的话，13/14px 两种尺寸下会各自偏一点（同 `.stv-scope` 那条用 flex 的理由）。 */
-.stv-sec{padding:14px 16px;margin-bottom:14px;border:1px solid var(--c-border);
-  border-radius:var(--radius-sm);background:var(--c-surface-alt)}
-.stv-h{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--c-text-secondary);margin:18px 0 4px}
+.stv-sec{padding:16px 18px;margin-bottom:14px;border:1px solid var(--c-border);
+  border-radius:var(--radius);background:color-mix(in srgb,var(--c-surface) 74%,transparent);box-shadow:var(--shadow-sm);
+  -webkit-backdrop-filter:blur(14px) saturate(150%);backdrop-filter:blur(14px) saturate(150%)}
+.stv-h{display:flex;align-items:center;gap:var(--space-2);font-size:13px;font-weight:600;color:var(--c-text-secondary);margin:18px 0 4px}
 /* 卡片内那条 h3 的上边距归零：间距改由卡片自己的 `padding` 出，否则首行文字
    离卡顶只有 `14-18` 那点差值，看着像"标题漏到卡外面了"。 */
 .stv-sec .stv-h{margin-top:0}
-.stv-h-ico{width:14px;height:14px;flex-shrink:0;color:var(--c-text-muted)}
+.stv-h-ico{width:14px;height:14px;flex-shrink:0;color:var(--c-accent)}
 .stv-note{font-size:11px;line-height:1.75;color:var(--c-text-muted);margin-bottom:8px}
 /* 计数行：三列（名 / 主值 / 副值）。`min-width:0` 让长空间名截断而不是撑破列。 */
-.stv-rows{border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow:hidden;background:var(--c-surface)}
+.stv-rows{border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow:hidden;background:var(--c-surface-alt)}
 .stv-row{display:grid;grid-template-columns:1fr 90px 90px;gap:var(--space-3);align-items:baseline;
   padding:7px 12px;font-size:12px;border-top:1px solid var(--c-border)}
 .stv-row:first-child{border-top:none}
-.stv-row-head{background:var(--c-surface-alt);color:var(--c-text-muted);font-weight:600}
+.stv-row-head{background:color-mix(in srgb,var(--c-text-muted) 12%,transparent);color:var(--c-text-muted);font-weight:600}
 .stv-row-k{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--c-text-secondary)}
 /* 🔄 2026-10-05（用户：「布局稍微有点乱」）：两格的行里那个值**跨到最后一列**。
    🔴 真身是**右边界不齐**：上面那条是三列（`1fr 90px 90px`），而「分桶 / 覆盖率 /
@@ -2146,14 +2258,43 @@ body.col-resizing iframe{pointer-events:none}
 /* 🔴 零行**压暗而不是隐藏**：分桶表的行数必须恒定（少一行 = 桶被删了，
    而那正是"分桶表没跟上"的第一个信号），所以用颜色表达"这桶是空的"。 */
 .stv-row.zero .stv-row-v{color:var(--c-text-muted);font-weight:400}
+/* 🔴 2026-10-05：这一条**是补的**。「按空间」那行的「做不完」一直写着
+   `:class="{ warn: p.unfinished > 0 }"` —— 但标记挂在 `<span class="stv-row-m">` 上，
+   而上面那条是 `.stv-row.warn .stv-row-m`（要求 warn 挂在**行**上）⇒ **从来没匹配过**，
+   那格永远不变红。而这屏存在的理由正是"哪个空间有问题"，最该显眼的一格是哑的。
+   ⛔ 别改成"把 warn 挪到 `<summary class="stv-row">` 上"：那条会把空间名、轮次一起染红，
+   而这里要强调的只有"做不完"这一格。 */
+.stv-row-m.warn{color:var(--c-danger-text);font-weight:600}
 .stv-gap{font-size:11px;font-weight:400;color:var(--c-text-muted);margin-left:6px}
+
+/* 🆕 2026-10-05：「按空间」每行可摊开看**这个空间卡在哪**。详情数据服务端**早就算好了**
+   （`agent/stats.py` 的 `per_tenant[].buckets`），前端此前一个字节没读 ⇒ 这张表只说得
+   出"哪个空间做不完多"，说不出"卡在哪"，而答案就在同一个响应里。
+   ⚠️ 用 `<details>` 而不是自管 `open` 状态：与 `.stv-more` / `.skv-help` 同族，键盘
+   可达、零 JS 状态，也不会长出"刷新后记不记得展开"这类新问题（`.ext-fold` 那条）。
+   🔴 三条都是**子选择器**：`class="stv-tw"` 必须挂在 `<details>` **自己**身上，中间套一层
+   wrapper 就静默不匹配（`.skv-help` / `.ext-fold` / `.proc` / `.cfg-grp` 踩过的同款，
+   而 build 与大部分断言照旧全绿）。
+   ⚠️ 行与行之间的横线从 `.stv-row` 挪到了 `.stv-tw` 上（`.stv-row:first-child` 现在
+   只命中每张 `<details>` 里那个 `<summary>`）—— ⛔ 别把两条都留着，会画成双线。 */
+.stv-tw{border-top:1px solid var(--c-border)}
+.stv-tw:first-child{border-top:none}
+.stv-tw>summary{list-style:none;cursor:pointer}
+.stv-tw>summary::-webkit-details-marker{display:none}
+.stv-tw[open]>summary{background:color-mix(in srgb,var(--c-text-muted) 12%,transparent)}
+/* 缩进一档 + 换底色：展开出来的东西**从属于**上面那一行，⛔ 别与它同色同边距，
+   否则看起来像"又多了几行空间"。 */
+.stv-tb{padding:6px 12px 8px 24px;background:var(--c-surface);border-top:1px solid var(--c-border)}
+.stv-tb-row{display:flex;gap:var(--space-3);font-size:11px;line-height:1.75;color:var(--c-text-secondary)}
+.stv-tb-v{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--c-text-muted)}
+.stv-tb-none{font-size:11px;line-height:1.75;color:var(--c-text-muted)}
 /* 🔴 高度上限是**承重**的（2026-10-05 补）：这里一行一种失败说法，服务端多几种
    就会把下面「覆盖率」「失败之后换招了吗」「按空间」三节推到几屏之外，
    而它们与这份明细是同一次阅读里要一起看的东西。同一条形状在 `.ev-pick` 里
    已经解过（`max-height` + 内部滚），文案都通用 ⇒ ⛔ 别把它改回 `overflow:hidden`。 */
-.stv-raw{margin-top:10px;border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow-y:auto;max-height:260px;background:var(--c-surface)}
+.stv-raw{margin-top:10px;border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow-y:auto;max-height:260px;background:var(--c-surface-alt)}
 /* 表头钉在滚动容器顶上（同 `.ev-pick-h` 那套）：滚到第 8 种说法时还得知道这列是"条数"。 */
-.stv-raw-t{padding:7px 12px;font-size:11px;font-weight:600;color:var(--c-text-muted);background:var(--c-surface-alt);position:sticky;top:0;z-index:1}
+.stv-raw-t{padding:7px 12px;font-size:11px;font-weight:600;color:var(--c-text-muted);background:color-mix(in srgb,var(--c-text-muted) 12%,transparent);position:sticky;top:0;z-index:1}
 .stv-raw-row{display:flex;gap:var(--space-3);padding:7px 12px;font-size:12px;border-top:1px solid var(--c-border)}
 .stv-raw-c{flex-shrink:0;min-width:36px;text-align:right;font-weight:600;font-variant-numeric:tabular-nums;color:var(--c-danger-text)}
 .stv-raw-x{min-width:0;color:var(--c-text-secondary);word-break:break-word}
@@ -2225,7 +2366,7 @@ body.col-resizing iframe{pointer-events:none}
    ⚠️ `summary` 那行用 `--c-text-secondary`，⛔ 不是正文的 `--c-text-muted`：
    它是**结论行**、也是收起态下唯一还看得见的东西，得比正文实一档。 */
 .skv-help{margin-top:12px;font-size:11px;color:var(--c-text-muted);line-height:1.75}
-.skv-help>summary{display:flex;align-items:center;gap:6px;cursor:pointer;list-style:none;
+.skv-help>summary{display:flex;align-items:center;gap:var(--space-2);cursor:pointer;list-style:none;
   font-size:12px;color:var(--c-text-secondary)}
 .skv-help>summary::-webkit-details-marker{display:none}
 .skv-help>summary::before{content:'';flex-shrink:0;width:0;height:0;
@@ -2279,7 +2420,7 @@ body.col-resizing iframe{pointer-events:none}
 /* 🆕 2026-10-05：`.skv-h-act` 那层外层的**组内布局**（只有本屏有 —— 效果评估那边是单颗）。
    `display:flex` 是为着 `gap`：两颗键挨着靠 `margin` 或空白符都拿不到稳定间距。
    ⚠️ 这里只给布局，⛔ 不给 `margin-left`（贴右仍归上面那条 `.skv-h-act` 管）。 */
-.skv-h-grp{display:flex;align-items:center;gap:8px}
+.skv-h-grp{display:flex;align-items:center;gap:var(--space-3)}
 /* 🔴 首列那两颗勾选框（全选 / 逐行）：`vertical-align:middle` **留着**，但理由变了 ——
    它原本是给上面那条 `td` 的 `top` 打的补丁（不校正的话勾选框贴到行顶、与文字错开）。
    2026-10-05 行改成 `middle` 之后它**已经没有补偿对象**了；可它零成本，而且哪天有人
