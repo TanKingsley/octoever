@@ -122,15 +122,16 @@ def catalog(scen_block: dict | None, flow_block: dict | None,
 
     ```
     {"skill_ids": [...], "unknown_ids": [...],
-     "max_ids": 3, "max_uploaded_ids": 3, "max_steps": 5, "items": [...]}
+     "max_ids": 3, "max_uploaded_ids": 5, "max_steps": 5, "items": [...]}
     ```
 
     🔴 **三个 block 入参**（不是"并过的那个"）：存储是三个键这件事**只到这里为止**，
     本函数内部各传各的；⛔ 别为了少一个形参在这里先把它们并起来 ——
     那等于把"哪个键管哪种技能"的判断挪进调用方，而调用方（路由）恰恰是
     **不该知道**这件事的那一层。
-    ⚠️ `max_ids` 与 `max_uploaded_ids` 是**两个数**，⛔ 别合成一个（两份配额各自算，
-    合并了就会出现"两个 3 相加等于 6"且无红灯，见 `validate_and_split`）。
+    ⚠️ `max_ids` 与 `max_uploaded_ids` 是**两个数**（现在是 3 与 **5**，2026-10-05 抬过上传那份），
+    ⛔ 别合成一个（两份配额各自算，合并了就会出现"两份配额默默相加"且无红灯，见
+    `validate_and_split`）。
 
     - `skill_ids`：本空间**勾上的**（白名单过滤后）—— 界面拿它渲染勾选。
     - `unknown_ids`：存着但**两张表里都没有**的。🔴 **必须单独回吐**：

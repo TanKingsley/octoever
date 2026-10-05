@@ -157,8 +157,13 @@ export const useAppStore = defineStore('app', () => {
                          // `items` = 注册表里**每一条**（含没启用的）+ `drive_mode` + 为什么用不了。
                          // 🔴 合并**只到"一块列表"为止**：两种模式在界面上的**控件仍然不同**
                          // （方案=复选框 / 流程=单选），理由见 `AgentConfigPanel.vue` 本组头注释。
+                         // 🔴 这里的两个上限是**载荷到位前的回落值**，必须与服务端那个数一致
+                         // （`prompt.MAX_SCENARIO_IDS` = 3 / `card.MAX_UPLOADED_IDS` = **5**，
+                         // 2026-10-05 上传那份从 3 抬到 5）—— 两边不等时的症状是"配置还没读到
+                         // 的那几百毫秒里，勾选框按错的上限禁用/放行"，而它**自己会恢复**，
+                         // 所以永远没人报它。⚠️ 真正的读路在下面 `loadAgentConfig`（读 snake 键）。
                          skills: { skillIds: [], unknownIds: [], maxIds: 3,
-                                   maxUploadedIds: 3, items: [] },
+                                   maxUploadedIds: 5, items: [] },
                          loaded: false })
   const kbList = ref([])
   const kbLoaded = ref(false)

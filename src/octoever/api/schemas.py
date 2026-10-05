@@ -138,10 +138,12 @@ class AgentConfigRequest(BaseModel):
         description="单次任务里、一次模型调用最多发进去多少 token（16000~1000000）。"
                     "不传 = 这次不动它（**不是**关闭闸门，也**不是**恢复默认）。")
     skill_ids: list[str] | None = Field(
-        default=None, max_length=7,
+        default=None, max_length=9,
         # 🔄 S3′：`scenario_ids`（多选）+ `flow_id`（互斥单选）**合成一条线**。
         # 🔄 S5′b：+ `uploaded_skill_ids`（多选，**第三份配额**）。
-        # 🔴 上限 7 = `MAX_SCENARIO_IDS`(3) + `MAX_STAGED`(1) + `MAX_UPLOADED_IDS`(3)，
+        # 🔴 上限 9 = `MAX_SCENARIO_IDS`(3) + `MAX_STAGED`(1) + `MAX_UPLOADED_IDS`(**5**)，
+        # （🔄 2026-10-05 上传那份 3→5 ⇒ 7→9。⚠️ 这个数是**派生**的，
+        #  改任何一个上游常量都要回来重算 —— 它是本仓少数几处手抄的派生值之一。）
         # 权威分别在 `agent/skills/prompt.py` / `catalog.py` / `card.py`
         # （⛔ 别在这里重算，也别把它当成"总上限"—— 真正的上限是按类分判的，
         # 这个数只挡"一次提交明显过量"）。

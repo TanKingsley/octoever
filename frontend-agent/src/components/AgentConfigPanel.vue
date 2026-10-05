@@ -598,11 +598,12 @@
                  ⚠️ 判据是 `source`（见脚本里 `uploadedSkills`）：⛔ 别按 `drive_mode` 归批，
                  它只说"正文怎么注入"，说不了"谁产出的"。 -->
             <div v-if="uploadedSkills.length" class="cfg-skillsec">
-              <p class="cfg-note">
-                <strong>上传的技能</strong>：由管理员上传，常驻的只有**名字与一句话**——
-                模型需要正文时会自己去取（所以这里只列名片）。与上面的方案
-                <strong>分开计数</strong>，各自最多 {{ app.agentCfg.skills.maxUploadedIds }} 条。
-              </p>
+              <!-- 🔴 这里**原来有一段开场白**（「由管理员上传，常驻的只有名字与一句话……与上面的
+                   方案分开计数，各自最多 N 条」），2026-10-05 用户点名撤掉 ⇒ **别再加回来**。
+                   它撤掉之后本段靠三样东西自我说明：虚线分隔线（`.cfg-skillsec` 的
+                   `border-top`）、行尾那枚「上传」标记（`cfg-src`）、以及勾满时**复选框自己变灰**
+                   （`atUploadedCap`）。⚠️ 代价：**屏上不再有任何地方写出那个配额数** ——
+                   上限只在勾满那一刻由禁用态体现。 -->
               <label v-for="s in uploadedSkills" :key="s.id" class="cfg-tool"
                      :class="{ off: !isOn(s.id) && atUploadedCap }" :title="s.description">
                 <input type="checkbox" :checked="isOn(s.id)"
