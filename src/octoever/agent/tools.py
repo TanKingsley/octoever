@@ -552,19 +552,22 @@ async def _describe_capabilities(args: dict, ctx) -> str:
     「一个包都没装」和「没探到」对模型是两件事 —— 前者可以直接干活，
     后者要重试或换问法。把后者写成前者，会让模型认定这个空间没有行业术语可用而放弃。
     """
-    from ..cost.store import RECORD_TYPES, RECORD_TYPE_LABELS
+    # 🔴 播报的是**业务模块**（`MODULE_TYPES`），⛔ 不是计费口径 `RECORD_TYPES`：
+    # 后者含 `agent_memory` —— 它没有自己的开关，播报「长期记忆：未开通」是**假话**
+    # （关掉它记忆照跑）。判据见 `cost/store.py::MODULE_TYPES` 上面那段。
+    from ..cost.store import MODULE_TYPES, RECORD_TYPE_LABELS
     from ..utils.tenant_features import is_enabled
 
     try:
-        opened = {m: is_enabled(ctx.tenant_id, m) for m in RECORD_TYPES}
+        opened = {m: is_enabled(ctx.tenant_id, m) for m in MODULE_TYPES}
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[agent] describe_capabilities 失败: {e}")
         return f"读取本空间能力失败：{e}"
 
     lines = ["本空间已开通的模块："]
-    for m in RECORD_TYPES:
+    for m in MODULE_TYPES:
         lines.append(f"- {RECORD_TYPE_LABELS.get(m, m)}：{'已开通' if opened[m] else '未开通'}")
-    off = [RECORD_TYPE_LABELS.get(m, m) for m in RECORD_TYPES if not opened[m]]
+    off = [RECORD_TYPE_LABELS.get(m, m) for m in MODULE_TYPES if not opened[m]]
     if off:
         lines.append(f"（未开通的是：{'、'.join(off)}。相关的问题答不了，"
                      "需要空间管理员开通后才能用。）")

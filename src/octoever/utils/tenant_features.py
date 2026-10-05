@@ -2,9 +2,14 @@
 
 设计见 docs/tenant-capability-design.md。三句话版本：
 
-1. `tenants.features` 是 `{模块键: bool}`，模块键**直接复用**成本模块的 `RECORD_TYPES`
-   （`nl2sql` / `extraction` / `crawl`），不另起一套 —— 保证「计费口径 / 能力口径 / 前端 tab」
-   永远是同一组字符串。
+1. `tenants.features` 是 `{模块键: bool}`，模块键**直接复用**成本模块的
+   `MODULE_TYPES`（`nl2sql` / `extraction` / `crawl` / `agent`），不另起一套 ——
+   保证「计费口径 / 能力口径 / 前端 tab」对**业务模块**永远是同一组字符串。
+   🔴 **2026-10-06（方向 B）从 `RECORD_TYPES` 收窄到 `MODULE_TYPES`**：原本派生自
+   `RECORD_TYPES`，而后者是**计费口径**、含 `agent_memory` 这种辅助性归属 ⇒
+   加一个计费口径就会**顺带长出一个能力开关**。那个开关当时没有任何消费点，
+   却在 `describe_capabilities` 里对模型播报「长期记忆：未开通」——**是句假话**。
+   两者不是一个集合，判据见 `cost/store.py::MODULE_TYPES` 上面那段。
 2. 🔴 **缺键 = 开**。存量租户读出来是 `{}`（老行没有 features 值）。若按「缺键 = 关」判定，
    升级瞬间所有客户的三个模块会一起消失。这是全案唯一的致命失败模式（设计稿 §4.3 / R7）。
 3. 本模块**不判「谁有权改」**，只管「这个租户开通了什么」；写侧入口在 admin/tenant_routes.py。
@@ -16,13 +21,15 @@ import logging
 import threading
 import time
 
-from ..cost.store import RECORD_TYPES
+from ..cost.store import MODULE_TYPES
 
 logger = logging.getLogger(__name__)
 
 # 🔴 默认值 = 全开。DEFAULT_FEATURES 与 features_of() 是两层保险，缺一不可：
 # 前者给「列刚加、值还是 NULL」的读，后者给「dict 里少某几个键」的读。
-DEFAULT_FEATURES: dict[str, bool] = {k: True for k in RECORD_TYPES}
+# ⚠️ 派生自 `MODULE_TYPES`（业务模块），**不是** `RECORD_TYPES`（计费口径）——
+#    见文件头第 1 条：后者含 `agent_memory` 这类没有用户动作的辅助归属。
+DEFAULT_FEATURES: dict[str, bool] = {k: True for k in MODULE_TYPES}
 
 
 def features_of(raw: dict | None) -> dict:

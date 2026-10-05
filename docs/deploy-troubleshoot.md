@@ -314,8 +314,18 @@ git add docker-compose.yml
 
 #### 🔴 新模块默认开（发布时最容易当成 bug 的一条）
 
-`DEFAULT_FEATURES` 由 `RECORD_TYPES` **派生** ⇒ **登记一个新模块的那一刻，
-所有存量空间就自动开通了它**。目前体现为：
+`DEFAULT_FEATURES` 由 **`MODULE_TYPES`** 派生 ⇒ **登记一个新模块的那一刻，
+所有存量空间就自动开通了它**。
+
+> 🔴 **2026-10-06 收窄**：原本派生自 `RECORD_TYPES`。长期记忆批次给 `RECORD_TYPES`
+> 加了 `agent_memory`（**计费口径**）之后，这条"红利"当场变成负债 ——
+> 它顺带长出一个**没有任何消费点**的假开关（详见
+> [tenant-capability-design.md](tenant-capability-design.md) §4.4 那段引文）。
+> ⇒ **登记时要分清是哪一种**：有屏、有用户动作的**业务模块**才进 `MODULE_TYPES`；
+> 只是"这笔钱算谁头上"的**辅助性花销**只进 `RECORD_TYPES`。
+> ⚠️ 下面这条"存量空间未经同意就获得了"只对**写进 `MODULE_TYPES` 的**成立。
+
+目前体现为：
 
 - **智能调度（agent）**（2026-09-23 上线）—— 一个会调模型、**产生 token 花销**的新入口，
   存量空间**未经同意就获得了**（这是已知且已拍板接受的取舍）。

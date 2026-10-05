@@ -733,7 +733,7 @@ SDK 里能力**由"传没传回调"决定**（`session.py:614-649`）：不传 `
 #### 🔴 D5：租户总开关必须「缺键 = **关**」
 
 `utils/tenant_features.py` 的既有不变式是 **缺键 = 开**：
-`DEFAULT_FEATURES = {k: True for k in RECORD_TYPES}`（`:25`），读取是 `feats.get(module, True)`（`:71-73`）。
+`DEFAULT_FEATURES = {k: True for k in MODULE_TYPES}`（`:32` —— ⚠️ 2026-10-06 前是 `RECORD_TYPES`，收窄理由见 [tenant-capability-design.md](tenant-capability-design.md) §4.4），读取是 `feats.get(module, True)`（`:71-73`）。
 
 🚨 若把 MCP 开关写成 `feats.get("mcp", True)` ⇒ **所有存量空间被静默开通一个第三方工具面**——
 没有任何人点过同意。**这是本方案唯一一个"写错就变成安全事故"的地方。**

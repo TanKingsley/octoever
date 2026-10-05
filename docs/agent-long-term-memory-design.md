@@ -422,6 +422,37 @@ if resume_from is None:
 
 ---
 
+## §13b ✅ 回填（2026-10-06 落地后）：`agent_memory` **只进计费口径，不进能力口径**
+
+落地时撞出来的一件事，记在这里免得下次再犯。
+
+**当时的形状**：给成本加了独立 `record_type = agent_memory`（§6.2 拍的板，动机见
+`cost/store.py` 那条注释）。而 `utils/tenant_features.py` 的
+`DEFAULT_FEATURES = {k: True for k in RECORD_TYPES}` 是**派生**的 ⇒
+**加了一项计费口径，能力开关也跟着长了一个**：超管在空间配置里能关掉一个
+**没有任何消费点**的开关（抽取与召回都不判它）；更糟的是
+`agent/tools.py::describe_capabilities` 会拿 `RECORD_TYPES` 逐项对模型播报
+「长期记忆：未开通」—— 超管关掉它，记忆照跑，模型却在跟用户说没开。**那道开关是假的。**
+
+**处置（用户 2026-10-06 拍板方向 B）**：把两种东西拆开 ——
+
+| 集合 | 是什么 | 本项在不在里面 |
+|---|---|---|
+| `RECORD_TYPES` | **计费口径**：这笔花销算谁头上 | ✅ **在**（成本页要能答「记忆花了多少钱」） |
+| `MODULE_TYPES` | **能力口径**：有屏、有用户动作、能整块关掉 | ❌ **不在**（它零操作，本文 §8.1 也明写「不做开关」） |
+
+⇒ `DEFAULT_FEATURES` / 写侧校验 / `describe_capabilities` / 技能与方案的
+`requires_modules` 取值域**一律改走 `MODULE_TYPES`**；写侧收到 `agent_memory` 如实 400。
+
+🔴 **与本文 §8.1 的关系**：这不是"又加了一个开关"，恰恰相反 —— 是把一个**误长出来的**
+开关拆掉。本文 §8.1 那句「不做记忆开关」**一个字都不用改**，B 方向是去**落实**它。
+
+🔴 **可复用的判据**：以后登记任何一项花销归属前先问 **「它有没有自己的屏与用户动作？」**
+没有 ⇒ 只进 `RECORD_TYPES`。详细机理与连带面见
+[tenant-capability-design.md](tenant-capability-design.md) §4.4 与 §14.8 的补记。
+
+---
+
 ## §14 参考
 
 - `docs/agent-workbench-design.md:557` §12.1 —— **本功能的登记处**，五条硬顺序的出处

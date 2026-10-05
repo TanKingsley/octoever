@@ -70,7 +70,7 @@ import logging
 import re
 from dataclasses import dataclass
 
-from ...cost.store import RECORD_TYPES
+from ...cost.store import MODULE_TYPES
 from .spec import _ID_RE, _VERSION_RE, DRIVE_STAGED, SOURCE_PLATFORM
 
 logger = logging.getLogger(__name__)
@@ -179,7 +179,9 @@ class FlowSpec:
     description: str
     steps: tuple[StepSpec, ...]
     version: str = "1.0.0"
-    #: 这条流程依赖的**业务模块**（取值域 = `cost.store.RECORD_TYPES`）。
+    #: 这条流程依赖的**业务模块**（取值域 = `cost.store.MODULE_TYPES`）。
+    # 🔴 是 MODULE_TYPES 不是 RECORD_TYPES —— 理由与 `prompt.py` 那条逐字相同
+    # （`agent_memory` 不是开关，声明它 = 这道门永远不生效）。
     #: 模块关着 ⇒ 整条不挂载（同 `prompt.ScenarioSpec.requires_modules`）。
     requires_modules: tuple[str, ...] = ()
 
@@ -281,11 +283,11 @@ def _validate_registry() -> None:
         if total > MAX_FLOW_CHARS:
             raise ValueError(
                 f"流程 {fid} 的全部指令合计 {total} 字符，超过上限 {MAX_FLOW_CHARS}")
-        unknown = [m for m in spec.requires_modules if m not in RECORD_TYPES]
+        unknown = [m for m in spec.requires_modules if m not in MODULE_TYPES]
         if unknown:
             raise ValueError(
                 f"流程 {fid} 的 requires_modules 含未知模块 {unknown}；"
-                f"合法取值只有 {list(RECORD_TYPES)}（打错一个字母 ⇒ 这道门永远不生效）")
+                f"合法取值只有 {list(MODULE_TYPES)}（打错一个字母 ⇒ 这道门永远不生效）")
 
 
 _validate_registry()

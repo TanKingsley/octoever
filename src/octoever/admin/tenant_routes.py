@@ -9,7 +9,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Request
 
 from ..api.schemas import TenantCreateRequest, TenantUpdateRequest, TenantOut
-from ..cost.store import RECORD_TYPES
+from ..cost.store import MODULE_TYPES
 from ..utils.tenant_features import features_of, invalidate_features
 from ..utils.tenant_mcp_ext import (invalidate_mcp_ext, mcp_ext_on, skills_off,
                                     tools_off)
@@ -186,13 +186,16 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
 
     # ── 能力开关校验：未知键**拒绝**，不静默忽略 ──
     # 静默忽略的后果是「管理员以为关掉了，其实没关」—— 这是安全开关，不能猜。
+    # 🔴 取值域是 `MODULE_TYPES`（业务模块），**不是** `RECORD_TYPES`（计费口径）：
+    # 后者含 `agent_memory` —— 它不是模块、没有任何消费点，收下它只会存进库里
+    # 长出一个假开关。传 `agent_memory` 现在**如实报 400**，⛔ 别为了"兼容"放行。
     features = None
     if req.features is not None:
-        unknown = sorted(set(req.features) - set(RECORD_TYPES))
+        unknown = sorted(set(req.features) - set(MODULE_TYPES))
         if unknown:
             raise HTTPException(
                 status_code=400,
-                detail=f"未知的能力键: {', '.join(unknown)}（可用: {', '.join(RECORD_TYPES)}）",
+                detail=f"未知的能力键: {', '.join(unknown)}（可用: {', '.join(MODULE_TYPES)}）",
             )
         features = {k: bool(v) for k, v in req.features.items()}
 

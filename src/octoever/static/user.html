@@ -2091,8 +2091,11 @@ const app = Vue.createApp({
       // ⚠️ 它与 `mcpExtSkills` 是**两组互不相干的东西**：这组是平台自带的工具，
       // 那组是要发给第三方的能力包（判据、停用表键形状、默认方向都不同，别合并）。
       mcpExtBuiltins: [],
-      // 模块能力开关（① 商业分层）：键必须与后端 `cost/store.RECORD_TYPES` 逐一对应
+      // 模块能力开关（① 商业分层）：键必须与后端 `cost/store.MODULE_TYPES` 逐一对应
       // ——写错一个键名 PUT 会 400（后端拒绝未知键，不静默忽略），错在这里最好，别等到线上。
+      // 🔴 是 `MODULE_TYPES`（业务模块）**不是** `RECORD_TYPES`（计费口径）：后者含
+      // `agent_memory`，它不是模块、也没有开关（2026-10-06 拆开，见 ① 设计稿 §4.4）。
+      // ⚠️ 这一屏**本来就只有四个** —— 拆开之前后端认五个、这屏画四个，两边已经不一致了。
       spModules: [
         { key:'nl2sql',     label:'数据问答' },
         { key:'extraction', label:'智能提取' },

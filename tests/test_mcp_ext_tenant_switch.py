@@ -56,7 +56,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from octoever.agent.registry import ToolCtx
-from octoever.cost.store import RECORD_TYPES
+from octoever.cost.store import MODULE_TYPES
 from octoever.main import app
 from octoever.mcp_ext import config_store as cs
 from octoever.mcp_ext import loader
@@ -253,13 +253,13 @@ def test_module_features_full_does_not_turn_it_on():
     """
     tid = _tenant("t_ext_default")
     feats = tf.get_features(tid)
-    assert set(feats) == set(RECORD_TYPES) and all(feats.values()), feats   # 能力全开
+    assert set(feats) == set(MODULE_TYPES) and all(feats.values()), feats   # 能力全开
     assert tme.mcp_ext_enabled(tid) is False, "模块全开就把外部工具也开通了"
 
 
 def test_switch_is_not_inside_features():
-    """本开关**不属于** `RECORD_TYPES`（它是横切的准入开关，不是第 5 个模块）。"""
-    assert "mcp_ext" not in RECORD_TYPES
+    """本开关**不属于**能力口径（它是横切的准入开关，不是又一个模块）。"""
+    assert "mcp_ext" not in MODULE_TYPES
 
 
 # ═══════════════════════════════════════════════════════════

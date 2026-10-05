@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from octoever.cost.store import RECORD_TYPES
+from octoever.cost.store import MODULE_TYPES
 from octoever.utils import tenant_features as tf
 
 
@@ -24,14 +24,14 @@ def _clear_features_cache():
 
 
 def test_default_features_is_all_open():
-    assert set(tf.DEFAULT_FEATURES) == set(RECORD_TYPES)
+    assert set(tf.DEFAULT_FEATURES) == set(MODULE_TYPES)
     assert all(tf.DEFAULT_FEATURES.values())
 
 
 def test_features_of_none_and_empty_are_all_open():
     for raw in (None, {}, {"unknown_key": True}):
         out = tf.features_of(raw)
-        for mod in RECORD_TYPES:
+        for mod in MODULE_TYPES:
             assert out[mod] is True, f"features_of({raw!r}) 把 {mod} 判成了关"
 
 
@@ -71,13 +71,13 @@ def test_load_failure_falls_open(monkeypatch):
     tf.invalidate_features("t_boom")
     try:
         out = tf.get_features("t_boom")
-        assert all(out.get(m) is True for m in RECORD_TYPES)
+        assert all(out.get(m) is True for m in MODULE_TYPES)
     finally:
         tf.invalidate_features("t_boom")
 
 
 def test_tenant_store_real_row_without_features(monkeypatch):
-    """真走一遍 store：库里的行 features 为空 ⇒ 三个模块全可用。"""
+    """真走一遍 store：库里的行 features 为空 ⇒ 业务模块全可用（缺键=开）。"""
     from octoever.utils.tenant_store import get_tenant_store
 
     store = get_tenant_store()
@@ -85,8 +85,8 @@ def test_tenant_store_real_row_without_features(monkeypatch):
     tf.invalidate_features("t_r7")
     t = store.get("t_r7")
     assert t is not None
-    assert tf.features_of(t.features) == {m: True for m in RECORD_TYPES}
-    assert all(tf.is_enabled("t_r7", m) for m in RECORD_TYPES)
+    assert tf.features_of(t.features) == {m: True for m in MODULE_TYPES}
+    assert all(tf.is_enabled("t_r7", m) for m in MODULE_TYPES)
 
 
 def test_tenant_store_update_is_keywise_merge():

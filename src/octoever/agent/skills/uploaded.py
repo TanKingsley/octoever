@@ -41,7 +41,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ...cost.store import RECORD_TYPES
+from ...cost.store import MODULE_TYPES
 from . import frontmatter, zipguard
 from .spec import _ID_RE, _VERSION_RE, DRIVE_PROMPT, SOURCE_UPLOADED, version_label
 
@@ -243,13 +243,13 @@ def _parse_skill_md(text: str, where: str,
     mods: tuple[str, ...] = ()
     if "requires_modules" in fields:
         mods = tuple(frontmatter.as_list(fields["requires_modules"]))
-        unknown_mods = [m for m in mods if m not in RECORD_TYPES]
+        unknown_mods = [m for m in mods if m not in MODULE_TYPES]
         if unknown_mods:
             # 取值域与 `prompt._validate_registry` / `staged._validate_registry`
-            # **同一份**（`cost.store.RECORD_TYPES`）。⛔ 别在这里另立一份名单。
+            # **同一份**（`cost.store.MODULE_TYPES`）。⛔ 别在这里另立一份名单。
             raise SkillInstallError(
                 f"{where} 的 requires_modules 含未知模块 {unknown_mods}；"
-                f"合法取值：{sorted(RECORD_TYPES)}")
+                f"合法取值：{sorted(MODULE_TYPES)}")
 
     return {
         "id": sid, "name": name, "description": desc, "version": version,

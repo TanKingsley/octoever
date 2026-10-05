@@ -78,7 +78,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from ...cost.store import RECORD_TYPES
+from ...cost.store import MODULE_TYPES
 from .spec import _ID_RE, _VERSION_RE, DRIVE_PROMPT, SOURCE_PLATFORM
 
 logger = logging.getLogger(__name__)
@@ -131,7 +131,10 @@ class ScenarioSpec:
     #: 写成声明会撞"多场景共用同一个工具"的冲突，那需要先有参数优先级的设计。
     params: str = ""
     version: str = "1.0.0"
-    #: 这条方案依赖的**业务模块**（取值域 = `cost.store.RECORD_TYPES`）。
+    #: 这条方案依赖的**业务模块**（取值域 = `cost.store.MODULE_TYPES`）。
+    # 🔴 是 MODULE_TYPES 不是 RECORD_TYPES：后者还含 `agent_memory`，
+    # 而它不是开关（`get_features` 里根本没有这个键）⇒ 声明它 = 这道门**永远不生效**、
+    # 这条方案**永远挂不上**，且一句报错都没有。
     #: 模块关着 ⇒ 整条不挂载（用户没开通那件事，给他看一套用不上它的规矩是噪音）。
     #: ⚠️ 取值域由 `_validate_registry` 当场校验 —— 打错一个字母的后果是
     #: "这个门永远不生效"，而那**没有任何红灯**。
@@ -308,11 +311,11 @@ def _validate_registry() -> None:
         if len(spec.params) > MAX_PARAMS_CHARS:
             raise ValueError(
                 f"方案 {sid} 的 params 有 {len(spec.params)} 字符，超过上限 {MAX_PARAMS_CHARS}")
-        unknown = [m for m in spec.requires_modules if m not in RECORD_TYPES]
+        unknown = [m for m in spec.requires_modules if m not in MODULE_TYPES]
         if unknown:
             raise ValueError(
                 f"方案 {sid} 的 requires_modules 含未知模块 {unknown}；"
-                f"合法取值只有 {list(RECORD_TYPES)}（打错一个字母 ⇒ 这道门永远不生效）")
+                f"合法取值只有 {list(MODULE_TYPES)}（打错一个字母 ⇒ 这道门永远不生效）")
         bad = [t for t in spec.tools if not isinstance(t, str) or not t.strip()]
         if bad:
             raise ValueError(f"方案 {sid} 的 tools 里有空名字：{bad!r}")

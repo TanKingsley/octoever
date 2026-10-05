@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from octoever.cost.store import RECORD_TYPES
+from octoever.cost.store import MODULE_TYPES
 from octoever.main import app
 from octoever.utils import tenant_features as tf
 from octoever.utils.tenant_store import get_tenant_store
@@ -58,15 +58,11 @@ def test_put_merges_keywise_not_replaces(sa_client, target_tenant):
     r = sa_client.put(f"/api/v1/admin/tenants/{target_tenant}",
                       json={"features": {"extraction": False, "nl2sql": False}})
     assert r.status_code == 200, r.text
-    # 🆕 2026-10-06：长期记忆批次给 `RECORD_TYPES` 加了 `agent_memory` ⇒ 能力开关
-    # 从 4 个变 5 个（缺键=开，见 `tenant_features.py` 那条红线）。
-    # 🔴 **但这一项目前没有任何消费点**：抽取/召回都不判它 ⇒ 超管把它关掉，
-    # 记忆照跑，而模型会在 `describe_capabilities` 里答「长期记忆：未开通」。
-    # 这条快照如实反映了**当前**形状；是否该让记忆成为一个真闸门、还是
-    # 让它留在计费口径里而不进能力口径，见待办（⛔ 别只看这条断言改没改）。
+    # 🆕 2026-10-06（方向 B）：长期记忆批次给**计费口径** `RECORD_TYPES` 加了
+    # `agent_memory`，但**能力口径**（本接口）不再跟着涨 —— 两者已拆开，
+    # 判据见 `cost/store.py::MODULE_TYPES`。⇒ 这条快照仍是四键。
     assert r.json()["features"] == {
         "extraction": False, "nl2sql": False, "crawl": True, "agent": True,
-        "agent_memory": True,
     }
 
     r = sa_client.put(f"/api/v1/admin/tenants/{target_tenant}",
@@ -75,7 +71,6 @@ def test_put_merges_keywise_not_replaces(sa_client, target_tenant):
     got = r.json()["features"]
     assert got == {
         "nl2sql": False, "extraction": False, "crawl": False, "agent": True,
-        "agent_memory": True,
     }, (
         f"PUT 被写成了整体替换：{got} —— 关掉爬虫却把另外两个打开了"
     )
@@ -101,16 +96,41 @@ def test_put_rejects_unknown_feature_key(sa_client, target_tenant):
     assert tf.is_enabled(target_tenant, "crawl") is True
 
 
+def test_auxiliary_record_type_is_not_a_capability_key(sa_client, target_tenant):
+    """🆕 2026-10-06（方向 B）：`agent_memory` 在**计费口径**里、**不在能力口径**里。
+
+    🔴 这条守的是一个真出现过的形态：长期记忆批次给 `RECORD_TYPES` 加了
+    `agent_memory`，而 `DEFAULT_FEATURES` 当时是 `{k: True for k in RECORD_TYPES}`
+    派生的 ⇒ 空间配置里**顺带长出一个开关**。它没有任何消费点（抽取/召回都不判它），
+    但 `describe_capabilities` 会对模型播报「长期记忆：未开通」——
+    关掉了记忆照跑，模型却在跟用户说没开。**那道开关是假的。**
+
+    ⇒ 现在写侧如实 400（⛔ 别为了"兼容"把它收下：收下就是又造一个假开关）。
+    """
+    from octoever.cost.store import RECORD_TYPES
+
+    assert "agent_memory" in RECORD_TYPES, "它仍是计费口径的一项（成本页要能看到它）"
+    assert "agent_memory" not in MODULE_TYPES, "它不该是业务模块"
+    assert "agent_memory" not in tf.DEFAULT_FEATURES, "它不该有开关"
+
+    r = sa_client.put(f"/api/v1/admin/tenants/{target_tenant}",
+                      json={"features": {"agent_memory": False}})
+    assert r.status_code == 400, r.text
+    assert "未知的能力键" in r.json()["detail"]
+
+
 def test_list_returns_normalized_features(sa_client, target_tenant):
     """🔴 列表里每个空间的 features 都必须是**归一后**的全部模块键齐全 —— 下发 {} 会让前端
     把所有模块都画成关闭。
 
-    键集**从 RECORD_TYPES 派生**而不是写字面量：这条断言的本意就是「所有模块键都出现」，
-    派生比枚举更贴原意，且下次登记第 5 个模块时不用再改这里（改了反而会漏）。
+    键集**从 MODULE_TYPES 派生**而不是写字面量：这条断言的本意就是「所有模块键都出现」，
+    派生比枚举更贴原意，且下次登记新模块时不用再改这里（改了反而会漏）。
+    🔴 是 `MODULE_TYPES`（业务模块）**不是** `RECORD_TYPES`（计费口径）——
+    后者含 `agent_memory`，而它不该出现在这里（见下一条用例）。
     """
     rows = sa_client.get("/api/v1/admin/tenants").json()
     row = next(r for r in rows if r["id"] == target_tenant)
-    assert set(row["features"]) == set(RECORD_TYPES)
+    assert set(row["features"]) == set(MODULE_TYPES)
     assert all(isinstance(v, bool) for v in row["features"].values())
 
 

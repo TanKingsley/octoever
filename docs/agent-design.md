@@ -201,13 +201,17 @@
 | [cost/store.py](../src/octoever/cost/store.py) | `RECORD_TYPE_AGENT = "agent"` 进 `RECORD_TYPES`；`RECORD_TYPE_LABELS["agent"] = "智能调度"`；`MODULE_ROUTES["agent"] = ("/api/v1/agent",)` |
 | [utils/module_gate.py](../src/octoever/utils/module_gate.py) | `MODULE_LABELS["agent"] = "智能调度"` |
 | [utils/audit_log.py](../src/octoever/utils/audit_log.py) | `"智能调度": "数据查询"` —— 归**既有**板块，不新开（新板块要同步改前端 `CATEGORY_ORDER` 与筛选器，为一个动作改产品面不划算） |
-| [utils/tenant_features.py](../src/octoever/utils/tenant_features.py) | 🟢 **零改动** —— `DEFAULT_FEATURES` 由 `RECORD_TYPES` 派生 |
+| [utils/tenant_features.py](../src/octoever/utils/tenant_features.py) | 🟢 **零改动** —— `DEFAULT_FEATURES` 由模块键派生（⚠️ 2026-10-06 起派生自 **`MODULE_TYPES`**，**不是** `RECORD_TYPES`：后者含 `agent_memory` 这类辅助花销，见 [tenant-capability-design.md](tenant-capability-design.md) §4.4） |
 | `cost/store.py` 的 `_get_record_store` | 🟢 **零改动** —— 通用 store 自动兜住新 `record_type` |
 
 ### 🔴 4.1 「缺键=开」的两个后果
 
-`DEFAULT_FEATURES = {k: True for k in RECORD_TYPES}`
+`DEFAULT_FEATURES = {k: True for k in MODULE_TYPES}` —— 上面两行是**当时**的原文，派生源 2026-10-06 从 `RECORD_TYPES` 收窄成 `MODULE_TYPES`（见下方补记）。
 ⇒ **登记 `agent` 的那一刻，所有存量租户就自动开通了它**（用户拍板沿用这条不变式）。
+
+> 🔴 **2026-10-06 补记**：这条红利有**适用边界** —— 它只对**业务模块**成立。
+> 长期记忆（`agent_memory`）照这条走了，结果长出一个没有消费点的假开关。
+> ⇒ 判据：**有没有自己的屏与用户动作**。没有 ⇒ 只进 `RECORD_TYPES`。
 
 🟢 **好处**：`DEFAULT_FEATURES` 的单行形状与
 [tests/test_tenant_features_default_open.py](../tests/test_tenant_features_default_open.py)

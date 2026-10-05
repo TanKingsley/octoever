@@ -276,16 +276,36 @@ def features_of(tenant_id: str) -> dict:
 
 ### 4.4 模块键名
 
-复用仓库唯一的「模块」权威定义 [cost/store.py:235](../src/octoever/cost/store.py#L235) 的 `RECORD_TYPES`：
+复用仓库唯一的「模块」权威定义 [cost/store.py:235](../src/octoever/cost/store.py#L235) 的
+**`MODULE_TYPES`**：
 
 ```python
 # cost/store.py 已有
-RECORD_TYPES = ("extraction", "nl2sql", "crawl")
-RECORD_TYPE_LABELS = {"extraction": "智能提取", "nl2sql": "数据问答", "crawl": "爬虫采集"}
+RECORD_TYPES = ("extraction", "nl2sql", "crawl", "agent", "agent_memory")  # 计费口径
+MODULE_TYPES = ("extraction", "nl2sql", "crawl", "agent")                  # 能力口径
+RECORD_TYPE_LABELS = {"extraction": "智能提取", "nl2sql": "数据问答", "crawl": "爬虫采集",
+                      "agent": "智能调度", "agent_memory": "长期记忆"}
 ```
 
-**能力键直接用 `RECORD_TYPES` 的取值**，不要另起一套（如 `crawler` vs `crawl` 混用会成为长期隐患）。
+**能力键直接用 `MODULE_TYPES` 的取值**，不要另起一套（如 `crawler` vs `crawl` 混用会成为长期隐患）。
 中文明细复用 `RECORD_TYPE_LABELS`，前端不再各抄一份映射。
+
+> 🔴 **2026-10-06 收窄（本节原文写的是 `RECORD_TYPES`）**：长期记忆批次给**计费口径**
+> `RECORD_TYPES` 加了 `agent_memory`，而 `DEFAULT_FEATURES` 当时是
+> `{k: True for k in RECORD_TYPES}` 派生的 ⇒ **加一项计费口径，能力开关也跟着长一个**。
+> 那个开关**没有任何消费点**（抽取/召回都不判它），但 `describe_capabilities` 会对模型
+> 逐项播报「长期记忆：未开通」—— 超管关掉它，记忆照跑，模型却在跟用户说没开。
+> **那道开关是假的。**
+>
+> 机理是：`RECORD_TYPES` 里混了两种东西 —— **业务模块**（有屏、有用户动作、能整块关掉）
+> 与**辅助性花销归属**（`agent_memory` 这种零操作、纯后台的钱）。两者不是一个集合。
+> ⇒ 拆成 `RECORD_TYPES`（计费，5 项）与 `MODULE_TYPES`（能力，4 项）。
+>
+> ✅ **§4.3 那条不变式对本节仍然逐字成立**：对**业务模块**而言，计费口径 / 能力口径 /
+> 前端 tab 仍是同一组字符串（这四项就是成本页的四张模块卡、也是 `user.html` 那四个开关）。
+> 变的只是：**辅助性花销可以只进计费口径，不进能力口径。**
+> ⚠️ 判据不要写成"计费口径 == 能力口径" —— 那样写会把这个刻意留出的缝重新焊死。
+> 连带面见 §14.8 表格下面的补记。
 
 ---
 
@@ -1108,9 +1128,16 @@ if not get_features(tenant_id).get("nl2sql", True):
 
 | 14.x | ④ 的实际动作 |
 |---|---|
-| 14.1 存储与读取 | 🟢 **零改动** —— `DEFAULT_FEATURES` 由 `RECORD_TYPES` 派生，登记 `agent` 即可（§4.3 那条不变式的红利） |
+| 14.1 存储与读取 | 🟢 **零改动** —— `DEFAULT_FEATURES` 由 `MODULE_TYPES` 派生，登记 `agent` 即可（§4.3 那条不变式的红利） |
 | 14.2 闸门 | 只加自己的 `MODULE_ROUTES["agent"] = ("/api/v1/agent",)` + 新端点上逐端点挂 `require_module("agent")`。**没有一行改到前三个模块** |
-| 14.3 写侧 | 🟢 **零改动** —— 写侧本来就在 `RECORD_TYPES` 上校验、按 key 合并 |
+| 14.3 写侧 | 🟢 **零改动** —— 写侧本来就在模块键上校验、按 key 合并 |
+
+> 🔴 **2026-10-06 补记：第 5 个"模块"办不到了 —— 而这是对的。**
+> 长期记忆（`agent_memory`）进的是**计费口径**（`RECORD_TYPES`），不是能力口径。
+> 它**不是**一次"照 §14 表格走一遍"的复用，因为 §14.1/14.3 那两格"零改动"的红利
+> 恰恰是**不想要**的：它当时会顺带长出一个没有消费点的假开关（机理见 §4.4 那段引文）。
+> ⇒ **登记一个模块之前先问：它有没有自己的屏与用户动作？** 没有 ⇒ 它只有 `record_type`，
+> 没有能力键。这条路以后还会用到（探针、评估之类的辅助花销都会落在这一档）。
 | 14.4 门户 | 两行（第四个入口 + 空态页的 otherModules） |
 | 14.5 SPA | 新工程 `frontend-agent/`，空态判据照 §7.2（`=== false`，不是 `!`） |
 | 14.6 测试 | 🔴 **唯一一处需要改既有测试**：`test_gate_covers_every_module_route` 的 `n >= 5` 改成按模块声明的 `MODULE_GATE_FLOOR`（新模块 P0 只有 2 个端点）。**改成表之后比原来的绝对阈值更严** —— 新模块忘声明下限会当场红 |
