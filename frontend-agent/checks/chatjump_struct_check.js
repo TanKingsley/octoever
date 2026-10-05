@@ -1,0 +1,329 @@
+/* 对话屏「回到最新」那颗按钮 + **有条件的**贴底滚动（2026-10-05）。
+ *
+ * frontend-agent 无测试运行器 ⇒ 唯一真检查 = SFC AST + CSS 文本 + 产物 + 变异。
+ * 每条断言都必须能被打红（本仓铁律：没红的断言是空断言）。
+ *
+ * ## 用户要的是什么
+ *
+ * 「聊天区域，如果往上浏览的话，需要有一个按钮可以一键切到最新聊天信息，
+ *   你可以学习下 nl2sql 首页里面的按钮。最下面时是不展示的，只有往上挡住了
+ *   最新消息时才出现」。
+ * 学习对象 = `src/octoever/static/js/app.js:910` 的 `<scroll-bottom-fab>`
+ * （`css/app.css:182` 是它那套圆钮 + `::after` 箭头）。
+ *
+ * ## 🔴🔴 本文件要守的第一件事：`scrollToEnd()` 必须是**有条件的**
+ *
+ * 改之前它是**无条件** `el.scrollTop = el.scrollHeight` —— 那样「往上翻看历史」
+ * 根本做不成（下一个 token 一到就被拽回底），那颗按钮也就没有存在的余地。
+ * ⇒ **它一旦被改回无条件贴底，整套功能静默失效**：界面上只是「按钮怎么不出现」
+ * （因为 `showJump` 也就永远没机会被置位）。这是本文件存在的首要理由。
+ *
+ * ⚠️ 判据读的必须是 `lastDist`（**上一次 scroll 事件**测到的距底距离），
+ * ⛔ 不能**当场**再量一次 —— 这是本节最贵的一条：绝大多数调用发生在内容刚变多
+ * **之后**，当场量到的是「变高之后」的距离（恒≈0）⇒ 永远贴底，正是要修掉的那个
+ * 行为。而写成当场测量，代码看着**完全合理**、界面也「能用」，只是按钮永不出现。
+ *
+ * ## 另外三条各自会静默坏掉的形状
+ *
+ * 1. 🔴 **按钮挂错层**（它是 `position:absolute`）：挂进 `.msg-list`（滚动容器）
+ *    会跟着内容一起滚走；而没有 `.msg-area` 这层 `position:relative` 则会一路上溯
+ *    到 `.chat-wrap` ⇒ 画在**整个对话区**正中（`.with-trace` 分栏时正落在过程面板上）。
+ * 2. 🔴 **量错了距离**：`onListScroll` 里若写成 `el.scrollTop` 而不是
+ *    `scrollHeight - scrollTop - clientHeight`，判据就变成「滚过多少」⇒ 按钮
+ *    **在底部时出现、翻上去时消失**，与要求**正好相反**。两边都是「有个按钮在那儿
+ *    亮一下」，肉眼极难发现。
+ * 3. 🔴 **点完不归零**：`jumpToLatest` 必须落 `lastDist = 0`。漏掉它，用户点回去
+ *    之后模型再吐字就又被留在半路（症状是「点了没用」）。
+ *
+ * ⚠️ 断言前**必须剥注释**：ChatView.vue 与 agent.css 的注释里逐字写着 `scrollToEnd` /
+ * `lastDist` / `jump-latest` 这些词（三者互为解释）⇒ 不剥就是满分自欺（第 25 条假绿
+ * 陷阱的形状）。脚本侧用 babel 给的 `ast.comments` 偏移**等长填空**（保留换行 ⇒ 偏移
+ * 不变，可继续用同一份 AST 切函数）；CSS 侧剥 `/* * /`；模板侧走 AST，天然没有注释。
+ *
+ * ⚠️ 判据是**真文件**（⛔ 无 argv 覆盖开关）。
+ */
+const fs = require('fs')
+const path = require('path')
+const ROOT = path.join(__dirname, '..')     // frontend-agent/
+const REPO = path.join(ROOT, '..')          // 仓根
+const DIST = path.join(REPO, 'src/octoever/static/agent-dist')
+const sfc = require(path.join(ROOT, 'node_modules/@vue/compiler-sfc'))
+const parser = require(path.join(ROOT, 'node_modules/@babel/parser'))
+
+const ELEM = 1
+const CHAT = 'src/views/ChatView.vue'
+// ⚠️ 相对**仓根**（下面 `path.join(REPO, CSS)` 用），⛔ 别跟 MUTATIONS 的 `target` 混了
+//    —— 那些是相对 `frontend-agent/`（`mutate.js` 的 ROOT），要带 `../`。
+const CSS = 'src/octoever/static/css/agent.css'
+
+const fail = []
+const ok = []
+function assert(cond, msg) { (cond ? ok : fail).push(msg) }
+
+function walk(node, fn) {
+  if (!node || typeof node !== 'object') return
+  fn(node)
+  for (const k of ['children', 'branches', 'elseBranch']) {
+    const v = node[k]
+    if (Array.isArray(v)) v.forEach(n => walk(n, fn))
+    else if (v) walk(v, fn)
+  }
+}
+
+/** 直接会渲染成**子元素**的那些（剥掉 `v-if` / `v-for` 的结构包装层）。 */
+function elementsOf(node) {
+  const out = []
+  const kids = []
+  if (Array.isArray(node.children)) kids.push(...node.children)
+  if (Array.isArray(node.branches)) for (const b of node.branches) kids.push(...(b.children || []))
+  for (const c of kids) {
+    if (c.type === ELEM) out.push(c)
+    else if (c.type === 9 || c.type === 10 || c.type === 11) out.push(...elementsOf(c))
+  }
+  return out
+}
+
+/** 绑定属性的**原文**（`loc.source` 是整条指令，如 `v-show="showJump"`）。
+ *  ⚠️ 指令的 `name` 去掉了 `v-` / `:` / `@` 前缀（`@click` ⇒ name `'on'` + arg `click`）。 */
+function propSource(node, name, argName) {
+  const p = (node.props || []).find(x =>
+    x.type === 7 && x.name === name && (!argName || (x.arg && x.arg.content === argName)))
+  return p && p.loc ? p.loc.source : null
+}
+
+function exactClass(ast, cls) {
+  const hits = []
+  walk(ast, n => {
+    if (n.type !== ELEM || !n.props) return
+    if (n.props.some(p => p.type === 6 && p.name === 'class' && p.value
+      && new RegExp('(^|\\s)' + cls + '(\\s|$)').test(p.value.content || ''))) hits.push(n)
+  })
+  return hits
+}
+
+/** 把注释**等长填空**（换行保留）⇒ 偏移不变，同一份 AST 的 `start`/`end` 仍可用。 */
+function blankRanges(text, ranges) {
+  let out = text
+  for (const r of [...ranges].sort((a, b) => b.start - a.start)) {
+    out = out.slice(0, r.start) + text.slice(r.start, r.end).replace(/[^\n]/g, ' ') + out.slice(r.end)
+  }
+  return out
+}
+
+// ══ ① 脚本侧 ═══════════════════════════════════════════════════════════════
+const chatSrc = fs.readFileSync(path.join(ROOT, CHAT), 'utf8')
+const parsed = sfc.parse(chatSrc, { filename: CHAT })
+assert(parsed.errors.length === 0,
+  'SFC 解析无错' + (parsed.errors.length ? ' —— ' + parsed.errors[0].message : ''))
+const descriptor = parsed.descriptor
+
+const script = sfc.compileScript(descriptor, { id: 'x' }).content
+const jsAst = parser.parse(script, { sourceType: 'module', plugins: ['jsx'], attachComment: false })
+const code = blankRanges(script, jsAst.comments || [])
+/** `function <name>(…) {…}` 的**源码切片**（已剥注释）。
+ *  ⚠️ 必须**递归全树**：`compileScript` 把 `<script setup>` 的语句全塞进
+ *  `export default { setup() { … } }` 里 ⇒ 只扫 `program.body` 是一个都取不到的。 */
+function fnSource(name) {
+  let out = null
+  ;(function scan(n) {
+    if (!n || typeof n !== 'object' || out) return
+    if (n.type === 'FunctionDeclaration' && n.id && n.id.name === name) { out = code.slice(n.start, n.end); return }
+    for (const k of Object.keys(n)) {
+      if (k === 'loc' || k === 'start' || k === 'end') continue
+      scan(n[k])
+      if (out) return
+    }
+  })(jsAst)
+  return out
+}
+const flat = s => (s || '').replace(/\s+/g, ' ')
+
+const NAMES = ['scrollToEnd', 'onListScroll', 'jumpToLatest', 'resetScrollAnchor']
+const missing = NAMES.filter(n => !fnSource(n))
+// ⚠️ 阳性对照：取不到时下面整段会**静默跳过**（本仓栽过的那种"全绿的空洞"）。
+assert(missing.length === 0,
+  `① 取到 ${NAMES.join(' / ')} 四个函数声明（阳性对照：取不到时下面整段会静默跳过）`
+  + (missing.length ? ` —— 缺 ${missing.join('、')}` : ''))
+
+/* 🔴🔴 **本文件最贵的一条**：`scrollToEnd` 的判据里必须有 `lastDist`。
+   写成无条件贴底（或当场重量一次），按钮就永远不出现，而界面看着只是"没做出来"。 */
+assert(/const stick = force \|\| lastDist == null \|\| lastDist <= JUMP_NEAR/.test(flat(fnSource('scrollToEnd'))),
+  '① 🔴🔴 `scrollToEnd` 的贴底判据**读的是 `lastDist`**（上一次 scroll 事件测到的距底距离）'
+  + '且 `force || lastDist == null || <= JUMP_NEAR` —— 退回无条件贴底 / 改成当场测量'
+  + '都会让那颗按钮**永远不出现**，而界面看着完全正常')
+
+assert(/el\.scrollHeight - el\.scrollTop - el\.clientHeight/.test(flat(fnSource('onListScroll')))
+  && /lastDist = d/.test(flat(fnSource('onListScroll')))
+  && /showJump\.value = d > JUMP_NEAR/.test(flat(fnSource('onListScroll'))),
+  '① 🔴 `onListScroll` 量的是**距底部**（`scrollHeight - scrollTop - clientHeight`）'
+  + '并据此置 `showJump` —— 改成 `scrollTop` 就变成"滚过多少"，按钮会**在底部出现、'
+  + '翻上去消失**，与要求正好相反')
+
+assert(/lastDist = 0/.test(flat(fnSource('jumpToLatest'))),
+  '① 🔴 `jumpToLatest` 落 `lastDist = 0`（点完重新贴底）—— 漏了它，用户点回去之后'
+  + '模型再吐字又被留在半路，症状是「点了没用」')
+
+assert(/lastDist = null/.test(flat(fnSource('resetScrollAnchor'))),
+  '① `resetScrollAnchor` 把锚点清零（`lastDist = null`）—— 它是"换线程后第一个气泡'
+  + '不跟着滚到底"那条的守卫')
+
+const resets = (code.match(/resetScrollAnchor\(\)/g) || []).length
+assert(resets === 3,
+  `① 🔴 \`resetScrollAnchor()\` 共 **3 处**（定义 1 + 调用 2：\`reloadFromServer\` 与`
+  + `「新建对话」）—— 漏掉任何一个调用点，上一个线程里"翻到半路"的距离会留到新线程上，`
+  + `表现是新线程第一个气泡不滚到底（看着像"发出去没反应"）（实得 ${resets}）`)
+
+/* 负断言：滚动监听**必须**走模板上的 `@scroll.passive`。
+   ⛔ 别在脚本里手写 `addEventListener('scroll', …)` —— 那只会在 `onBeforeUnmount`
+   多一处必须记得摘掉的监听（本文件的邻居 `stopPresence` 正为同类问题吃过一次亏）。 */
+assert(!/addEventListener\(\s*['"]scroll['"]/.test(code),
+  '① 🔴 脚本里**没有**手写 `addEventListener(\'scroll\', …)` —— 滚动监听只走模板的 '
+  + '`@scroll.passive`（Vue 负责卸载；手写就要多背一处"卸载后还在跑"的静默泄漏）')
+
+// ══ ② 模板侧 ═══════════════════════════════════════════════════════════════
+const tr = sfc.compileTemplate({ source: descriptor.template.content, filename: CHAT, id: 'c' })
+assert(!(tr.errors && tr.errors.length),
+  '② 模板编译无错' + (tr.errors && tr.errors.length ? ' —— ' + tr.errors[0].message : ''))
+/* 🔴 结构化断言用 **`descriptor.template.ast`（transform 之前那份）**，⛔ 不是 `tr.ast`：
+   `compileTemplate` 的输出里 `v-if` 会把元素包成 type 9 的 IF 节点、元素自己**不再带
+   `v-if` 属性** ⇒ `propSource(el,'if')` 只会拿到 `null`，而那种失败看起来就像
+   "模板里没写 v-if"。`tr` 只留着跑"模板编译无错"那一条。 */
+const tpl = descriptor.template.ast
+
+const areas = exactClass(tpl, 'msg-area')
+assert(areas.length === 1, `② 找到唯一的 .msg-area（定位上下文，找到 ${areas.length}）`)
+const areaKids = areas.length === 1 ? elementsOf(areas[0]) : []
+
+const lists = exactClass(tpl, 'msg-list')
+assert(lists.length === 1 && areaKids.includes(lists[0]),
+  `② 🔴 .msg-list 是 .msg-area 的**直接子元素**（找到 .msg-list ${lists.length} 个；`
+  + `它不在 .msg-area 里 ⇒ 少了定位上下文）`)
+
+const fabs = exactClass(tpl, 'jump-latest')
+assert(fabs.length === 1 && fabs[0].tag === 'button' && areaKids.includes(fabs[0]),
+  `② 🔴 「回到最新」是 <button>、且是 .msg-area 的**直接子元素** —— ⛔ 不是 .msg-list 的`
+  + `孩子（那是滚动容器，\`position:absolute\` 在里面会跟着内容滚走）`
+  + `（找到 ${fabs.length} 个${fabs.length ? '，标签 ' + fabs[0].tag : ''}）`)
+
+assert(fabs.length === 1 && /^v-show="showJump"$/.test(propSource(fabs[0], 'show') || ''),
+  '② 🔴 那颗按钮的显隐绑在 `v-show="showJump"` 上（⛔ 不是常显、也不是绑别的量）')
+
+assert(fabs.length === 1 && /^@click="jumpToLatest"$/.test(propSource(fabs[0], 'on', 'click') || ''),
+  '② 🔴 那颗按钮的点击绑在 `@click="jumpToLatest"` 上')
+
+assert(lists.length === 1 && /^@scroll\.passive="onListScroll"$/.test(propSource(lists[0], 'on', 'scroll') || ''),
+  '② 🔴 .msg-list 的滚动绑在 `@scroll.passive="onListScroll"` 上'
+  + `（实得 ${JSON.stringify(propSource(lists.length === 1 ? lists[0] : {}, 'on', 'scroll'))}）`)
+
+// ══ ③ CSS 侧 ═══════════════════════════════════════════════════════════════
+const cssNoCmt = fs.readFileSync(path.join(REPO, CSS), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+
+const areaRule = /\.msg-area\{([^}]*)\}/.exec(cssNoCmt)
+assert(!!areaRule && /position:relative/.test(areaRule[1]),
+  '③ 🔴 `.msg-area` 是 `position:relative`（那颗绝对定位按钮的定位上下文；'
+  + '少了它，按钮一路上溯到 `.chat-wrap` ⇒ 画在整个对话区正中）')
+
+const fabRule = /\.jump-latest\{([^}]*)\}/.exec(cssNoCmt)
+assert(!!fabRule && /position:absolute/.test(fabRule[1]) && !/position:fixed/.test(fabRule[1]),
+  '③ 🔴 `.jump-latest` 是 `position:absolute`、⛔ **不是** `fixed` —— 这一屏有 '
+  + '`.with-trace` 分栏，`fixed + left:50%`（NL2SQL 那边就是那么写的）会画到**整个窗口**'
+  + '的中线，分栏时正落在过程面板边上')
+
+const arrowRule = /\.jl-circle::after\{([^}]*)\}/.exec(cssNoCmt)
+assert(!!arrowRule && /border-right/.test(arrowRule[1]) && /border-bottom/.test(arrowRule[1])
+  && /rotate\(45deg\)/.test(arrowRule[1]),
+  '③ 箭头是 `.jl-circle::after` 两条边框转 45° 画的（⛔ 不是图标键：`Icons` 那套有'
+  + '「逐字同形 + 一键一义」的契约，为这一枚添键不划算）')
+
+assert(!!fabRule && /z-index:/.test(fabRule[1]),
+  '③ `.jump-latest` 写明了 `z-index`（浮在消息之上；与 `.trace-toggle` 同层，两者不同位）')
+
+// ══ ④ 产物 ═════════════════════════════════════════════════════════════════
+let bundle = ''
+try {
+  const html = fs.readFileSync(path.join(DIST, 'index.html'), 'utf8')
+  const m = /src="\/agent-dist\/js\/([^"]+)"/.exec(html)
+  if (m) bundle = fs.readFileSync(path.join(DIST, 'js', m[1]), 'utf8')
+} catch (e) { bundle = '' }
+assert(bundle.includes('jump-latest'),
+  '④ 🔴 产物读得到、且里面有 `jump-latest`（静态 class 在模板里编译成字面量、'
+  + '构建后逐字保留）⇒ dist 与源码**同批**（改了源码忘了重建就会命中这一条）')
+
+// ── 收尾 ────────────────────────────────────────────────────────────────────
+console.log(ok.map(m => '  ✓ ' + m).join('\n'))
+if (fail.length) {
+  console.log('\n' + fail.map(m => '  ✗ ' + m).join('\n'))
+  console.log(`\n${fail.length} 条不通过`)
+  process.exit(1)
+}
+console.log(`\n全部 ${ok.length} 条通过`)
+
+// ── 变异数据：`checks/mutate.js` 读它（⛔ 不 require 本文件）───────────────────
+/* ⚠️ 每条改的都是**"看起来更省事 / 更顺手的那一版"**，⛔ 不是"明显坏掉"。
+   共同症状：build 全绿、其余检查全绿、界面上只是"那颗按钮不出现"或"点了没反应"。
+   ⚠️ 锚串一律带足前后缀 —— 只写尾缀会打到别的规则上，而目标判据**照样红**
+   （第 21 条陷阱，`false-green-test-traps`）。 */
+const MUTATIONS = [
+  ['J1 那层定位上下文改了名（按钮一路上溯到 .chat-wrap，分栏时落在过程面板上）',
+   'src/views/ChatView.vue',
+   [['<div class="msg-area">', '<div class="msg-area-x">']],
+   '找到唯一的 .msg-area'],
+
+  ['J2 按钮挪进 .msg-list（跟着内容一起滚走）',
+   'src/views/ChatView.vue',
+   [['        <button v-show="showJump" class="jump-latest" @click="jumpToLatest" title="回到最新">',
+     '        <button v-show="showJump" class="jump-latest-x" @click="jumpToLatest" title="回到最新">']],
+   '是 <button>、且是 .msg-area 的**直接子元素**'],
+
+  ['J3 按钮改常显（"到底了也挂着"，一颗永远在那儿的按钮）',
+   'src/views/ChatView.vue',
+   [['v-show="showJump" class="jump-latest"', 'v-show="true" class="jump-latest"']],
+   '显隐绑在 `v-show="showJump"` 上'],
+
+  ['J4 滚动监听退回手写 addEventListener（卸载分支全靠人记得）',
+   'src/views/ChatView.vue',
+   [['function onListScroll() {', "document.addEventListener('scroll', () => {})\nfunction onListScroll() {"]],
+   '没有**手写 `addEventListener'],
+
+  ['J5 🔴 贴底判据退回无条件（整套功能静默失效：按钮永不出现）',
+   'src/views/ChatView.vue',
+   [['const stick = force || lastDist == null || lastDist <= JUMP_NEAR', 'const stick = true']],
+   '的贴底判据**读的是 `lastDist`**'],
+
+  ['J6 🔴 距底距离改成 scrollTop（按钮在底部出现、翻上去消失，与要求正好相反）',
+   'src/views/ChatView.vue',
+   [['  const d = el.scrollHeight - el.scrollTop - el.clientHeight', '  const d = el.scrollTop']],
+   '量的是**距底部**'],
+
+  ['J7 点完不归零（"点了没用"：下一个 token 又被留在半路）',
+   'src/views/ChatView.vue',
+   [['  lastDist = 0\n  showJump.value = false\n  el.scrollTo(', '  showJump.value = false\n  el.scrollTo(']],
+   '落 `lastDist = 0`'],
+
+  ['J8 换线程时忘了清锚点（新线程第一个气泡不滚到底）',
+   'src/views/ChatView.vue',
+   [['messages.value = restore(turns); resetScrollAnchor(); return true',
+     'messages.value = restore(turns); return true']],
+   '`resetScrollAnchor()` 共 **3 处**'],
+
+  ['J9 少了定位上下文（同 J1，但改的是 CSS 那一半）',
+   '../src/octoever/static/css/agent.css',
+   [['.msg-area{position:relative;', '.msg-area{']],
+   '`.msg-area` 是 `position:relative`'],
+
+  ['J10 `.jump-latest` 换成 fixed（分栏时画到整个窗口的中线）',
+   '../src/octoever/static/css/agent.css',
+   [['.jump-latest{position:absolute;', '.jump-latest{position:fixed;']],
+   '是 `position:absolute`、⛔ **不是** `fixed`'],
+
+  ['J11 箭头那两条边框没了（圆钮变成一个空点，看不出"往下去"）',
+   '../src/octoever/static/css/agent.css',
+   [["content:'';display:block;width:8px;height:8px;margin-top:-3px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg)",
+     "content:'';display:block;width:8px;height:8px;background:currentColor"]],
+   '两条边框转 45°'],
+
+  ['J12 产物：改掉 index.html 里的产物引用（模拟"改了源码忘了重建"）',
+   '../src/octoever/static/agent-dist/index.html',
+   [['src="/agent-dist/js/index.', 'src="/agent-dist/js/index.NOPE-']],
+   '里面有 `jump-latest`'],
+]

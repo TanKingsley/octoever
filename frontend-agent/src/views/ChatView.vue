@@ -46,7 +46,18 @@
         </div>
       </div>
 
-      <div class="msg-list" ref="listEl">
+      <!-- 🔴 消息列外面这层 `.msg-area` **只为给「回到最新」那颗按钮当定位上下文**
+           （`position:relative`）。⛔ 别把按钮直接放进 `.msg-list`：那是**滚动容器**，
+           一个 `position:absolute` 的孩子会跟着内容一起滚走；挂到 `.chat-col` 上又得
+           按 composer 的高度算偏移，而 composer 会随 textarea 长高（`autoGrow`）
+           ⇒ 那个偏移是**活的**。
+           ⚠️ 内层缩进**刻意不动**（挪一遍是 167 行纯空白的 diff，而结构检查读的是
+           `loc.source`，改缩进有可能动到跨行文本节点）—— 这一层不参与任何样式。
+           ⚠️ 滚动监听走模板上的 `@scroll.passive`，⛔ 不手写 add/removeEventListener：
+           少一个卸载分支就多一处"卸载后还在跑"的静默泄漏（本文件已在 `stopPresence`
+           那里为同类问题踩过一次）。 -->
+      <div class="msg-area">
+      <div class="msg-list" ref="listEl" @scroll.passive="onListScroll">
         <!-- 空态：给三条**多跳 / 跨源**的示例 —— 这正是本模块相对数据问答的不可替代性，
              单跳问题不该往这里引（R1：与数据问答重叠是最大的产品风险）。 -->
         <div v-if="!messages.length" class="empty-fill">
@@ -213,6 +224,21 @@
             </div>
           </div>
         </div>
+      </div>
+        <!-- ══ 「回到最新」════════════════════════════════════════════════════
+             🔴 **只在"用户翻上去了"时出现**（`v-show="showJump"`），判据是**距底部**
+             `scrollHeight - scrollTop - clientHeight` 有没有越过 `JUMP_NEAR`。
+             到底时它**不占地方也不出声** —— 一颗永远挂在那儿的按钮，等于在替用户
+             怀疑他自己看不看得见最新消息。
+             ⚠️ 形状学 NL2SQL 首页那颗 `<scroll-bottom-fab>`（`static/js/app.js:910`）：
+             圆钮 + 靠 `::after` 两条边框转 45° 画箭头，⛔ **不新增 `Icons` 键** ——
+             图标那套有"逐字同形 + 一键一义"的契约，为这个添一枚不划算。
+             ⛔ 定位**不是** `fixed`：这一屏有 `.with-trace` 分栏，`fixed + left:50%`
+             （NL2SQL 那边就是那么写的）会把按钮画在整个窗口的中线，分栏时正落在
+             过程面板边上，而不是消息列里。 -->
+        <button v-show="showJump" class="jump-latest" @click="jumpToLatest" title="回到最新">
+          <span class="jl-circle"></span>
+        </button>
       </div>
 
       <!-- ── 任务区（阶段 2）────────────────────────────────────────────────
@@ -602,7 +628,7 @@ function onTaskEnd(id, row, err) {
 async function reloadFromServer() {
   try {
     const turns = await app.loadConversation()
-    if (turns.length) { messages.value = restore(turns); return true }
+    if (turns.length) { messages.value = restore(turns); resetScrollAnchor(); return true }
     return false
   } catch (e) { return false }   /* 保持现状 */
 }
@@ -795,11 +821,56 @@ function render(raw) {
   }
 }
 
-function scrollToEnd() {
+/* ── 贴底滚动 + 「回到最新」（2026-10-05）───────────────────────────────────
+   🔴🔴 **`scrollToEnd()` 自本日起是"有条件的"**。以前它**无条件**把用户拽到底 ——
+   于是"往上翻着看历史"这件事根本做不成（下一个 token 一到就被拽回去），
+   那颗"回到最新"的按钮也就没有存在的余地。现在的规则与 NL2SQL 首页那颗
+   `<scroll-bottom-fab>`（`static/js/app.js:910`）一致：
+   **近底部 ⇒ 跟着走；离底部远 ⇒ 一个字都不动，只把按钮亮出来。**
+
+   ⚠️ 判据读的是 `lastDist`（**上一次 scroll 事件**测到的距底距离），⛔ 不是**当场**
+   量一次：本函数绝大多数调用发生在**内容刚变多之后**，当场量到的已经是"变高之后"
+   的距离 —— 恒≈0，等于永远贴底，正是要修掉的那个行为。`lastDist` 由 `onListScroll` 维护。
+   ⚠️ `lastDist == null`（首屏 / 刚换过线程）按"贴底"处理：那两处本来就该在底部。 */
+const JUMP_NEAR = 120           // 距底这么多像素以内 ⇒ 认为"用户在跟最新"
+let lastDist = null             // 上一次 scroll 事件测到的距底距离（px）
+const showJump = ref(false)
+
+function onListScroll() {
+  const el = listEl.value
+  if (!el) return
+  const d = el.scrollHeight - el.scrollTop - el.clientHeight
+  lastDist = d
+  showJump.value = d > JUMP_NEAR
+}
+
+function scrollToEnd(force) {
+  const stick = force || lastDist == null || lastDist <= JUMP_NEAR
   nextTick(() => {
     const el = listEl.value
-    if (el) el.scrollTop = el.scrollHeight
+    if (!el) return
+    if (stick) { el.scrollTop = el.scrollHeight; lastDist = 0; showJump.value = false }
+    else showJump.value = true
   })
+}
+
+/* 用户自己点的那一下 —— **点完重新贴底**（`lastDist = 0`），所以模型接着吐字会照旧
+   跟着滚，⛔ 不会出现"点回去了、又被留在半路"。 */
+function jumpToLatest() {
+  const el = listEl.value
+  if (!el) return
+  lastDist = 0
+  showJump.value = false
+  el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+}
+
+/* 消息流被**整块换掉**（重新载入 / 新建对话 / 换线程）时把锚点清零 ——
+   否则上一个线程里"用户翻到半路"的那个距离会留到新线程上，表现是
+   **新线程的第一个气泡不跟着滚到底**（看着像"发出去没反应"）。
+   调用点：`reloadFromServer` 与 `newConversation`。 */
+function resetScrollAnchor() {
+  lastDist = null
+  showJump.value = false
 }
 
 /* ── 中栏两块过程信息的折叠（2026-09-29 立，2026-09-30 **规则翻转**）──────────
@@ -1000,6 +1071,7 @@ async function startNew() {
     return
   }
   messages.value = []
+  resetScrollAnchor()
   input.value = ''
   nextTick(() => { autoGrow(); taEl.value && taEl.value.focus() })
 }
