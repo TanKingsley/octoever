@@ -332,9 +332,27 @@ assert(/'\.\.\/lib\/reltime\.js'/.test(compSrc),
     assert(/:class="\{ armed: isArmed\(r\) \}"/.test(t),
       'Ⓒ17a 🔴 🗑 上绑了 `armed` 类 —— 少了它，武装态**肉眼不可见**：'
       + '第一下点完界面上没有任何变化，用户会以为"点了没反应"然后再点一次（那就是删）')
-    assert(/再点一次即删除/.test(t),
-      'Ⓒ17b 🔴 武装时那半句元信息换成「再点一次即删除」—— 只有红色没有这句话的话，'
+    /* 🆕 2026-10-06 批 5：那句话抽成常量 `ARMED_TEXT`（模板里原来写了两遍，
+       两处必须一样且谁也管不住）⇒ 断言分成两半：**模板绑了它**、**它的值说了两件事**。 */
+    assert(/ARMED_TEXT/.test(t),
+      'Ⓒ17b 🔴 武装时那半句元信息换成 `ARMED_TEXT`（那一句常量）—— 只有红色没有这句话的话，'
       + '用户不知道第二下会发生什么，而**删除是不可逆的**（本仓没有撤销）')
+    const scr17 = flat(sfc.compileScript(compDesc, { id: 'c' }).content)
+    const armed = scr17.match(/const\s+ARMED_TEXT\s*=\s*'([^']*)'/)
+    assert(!!armed,
+      'Ⓒ17c 取到 `ARMED_TEXT` 的定义（阳性对照）—— 取不到时下面那条会**恒红**，'
+      + '⛔ 不能靠抛异常（同本文件第 24 条陷阱）')
+    /* 🔴🔴 这一条守的是**设计稿 §8.3**：这颗 🗑 一次删两样东西 ——
+       对话记录**和**从它提炼的长期记忆（服务端 `conversation_store.delete` 连带
+       `detach_sources`）。措辞不写出来，它就是在**说谎**：用户以为只丢了一屏聊天记录，
+       实际丢的是"平台记住的关于我的事"，而后者**不会**跟着 30 天 TTL 走
+       （`docs/agent-long-term-memory-design.md` §8.1 第 1 条）。
+       ⚠️ 判据是**两半都要**：只留「再点一次即删除」= 退回说谎那一版；
+       只留「记忆」= 用户不知道第二下会发生什么。 */
+    assert(/再点一次即删除/.test(armed[1]) && /记忆/.test(armed[1]),
+      'Ⓒ17d 🔴🔴 武装态那句话要**同时**说清"再点就删"与"连带记忆"（实测：'
+      + armed[1] + '）—— 少了后半句，这颗键在说谎（它一次删掉对话记录**和**'
+      + '从它提炼的长期记忆，而记忆不跟着 30 天 TTL 走）')
   }
 }
 
@@ -726,4 +744,17 @@ const MUTATIONS = [
    [['.conv-act.conv-danger.armed:hover:not(:disabled){background:var(--c-danger);color:var(--c-on-accent)}',
      '.conv-act.conv-danger.armed:hover:not(:disabled){background:var(--c-danger-text);color:var(--c-on-accent)}']],
    '**实心底**'],
+
+  /* 🆕 2026-10-06 批 5：这一条钉的**不是外观，是这句话的真假**（设计稿 §8.3 逐字要求）。
+     🔴 那颗 🗑 一次删两样东西（对话记录 **和** 从它提炼的长期记忆，服务端
+     `conversation_store.delete` 连带 `detach_sources`）—— 措辞漏掉后半句，
+     用户就会以为"删掉的只是聊天记录，平台记住的事还在"，而记忆**真的没了**。
+     ⚠️ 这条与 L18（第一下就删）刻意不合并：L18 坏的是**行为**，这条坏的是**陈述**，
+     两者可以各自单独坏掉（行为对、话是错的，就是这批之前的状态）。 */
+  ['L24 🔴🔴 武装态那句话**漏掉"连带记忆"**（行为没变、记忆照删，只是这话变成了谎：'
+   + '用户以为删掉的只是聊天记录）',
+   'src/components/ConversationList.vue',
+   [["const ARMED_TEXT = '再点一次即删除（连带记忆）'",
+     "const ARMED_TEXT = '再点一次即删除'"]],
+   'Ⓒ17d 🔴🔴'],
 ]

@@ -1082,6 +1082,46 @@ let SFC_SRC = ''
     '⑦d 🔴 `spaceLabel` 的四挡回退都在（名字 → `default` ⇒ 「默认空间」→ id → 「本空间」）')
 }
 
+/* ══ ⑧ 🆕 2026-10-06 批 5：分组 4 里的「清空我的记忆」（设计稿 §8.1 方案 B）══════
+   ⚠️ 这一整块此前在 `checks/` 里**零判据**（那颗键、那个 store 动作从没被读过）。
+   🔴 它守的**不是**"按钮长得对"，是两条**静默**的：
+     · 漏导出 `clearMemories` ⇒ 组件里是 `undefined` ⇒ **点击静默无反应**，
+       而 build 与其余全部检查**全绿**（同 `conversationlist` 那条 Ⓢ6）；
+     · 武装态没早返回 ⇒ **一下就把全部记忆删光**。 */
+{
+  const acp = fs.readFileSync(path.join(ROOT, 'src/components/AgentConfigPanel.vue'), 'utf8')
+  const jsSrc = fs.readFileSync(path.join(ROOT, 'src/stores/app.js'), 'utf8')
+
+  const block = (/<div class="cfg-mem-clear">[\s\S]*?<\/div>/.exec(acp) || [''])[0]
+  assert(!!block, '⑧a 取到「清空我的记忆」那一块（`.cfg-mem-clear`）—— '
+    + '取不到时下面几条会**恒红**，而那个红说的却是"没有按钮"（同 ⑦ 的阳性对照）')
+  assert(/class="cfg-btn cfg-btn-danger"[^>]*:class="\{ armed: memArmed \}"/.test(block),
+    '⑧b 🔴 那颗键绑了 `cfg-btn-danger` 与武装态类 —— 少了武装态，第一下就等于真删')
+  assert(/@click="onClearMemories"/.test(block),
+    '⑧b2 🔴 那颗键点的是 `onClearMemories`（改名/挪走 ⇒ 点了没反应）')
+
+  const fn = (/async function onClearMemories\(\)[\s\S]*?\n\}/.exec(acp) || [''])[0]
+  assert(/if\s*\(!memArmed\.value\)\s*\{[\s\S]{0,240}?return/.test(fn),
+    '⑧c 🔴🔴 武装态：**第一下什么都不删**（`if (!memArmed.value)` 里先 `return`）—— '
+    + '少了这道早返回，点一下就把这个人的全部长期记忆删光，而界面看着"就删完了"')
+  assert(/app\.clearMemories\(\)/.test(fn),
+    '⑧d 🔴 删的走 store 的 `clearMemories()`（⛔ 不在组件里自己拼 `fetch`/`api`：'
+    + '那就多了一份要各自维护的 URL 与身份口径）')
+  assert(/已清空 \$\{n\}/.test(fn),
+    '⑧e 🔴 提示报的是**真删掉的条数**（`已清空 ${n} 条`）—— 一条都没有时也说「已清空」'
+    + '是句**没有信息量的假话**，用户会以为"原来有、刚被我删了"')
+  assert(/30 天/.test(block),
+    '⑧f 🔴🔴 那块里必须有一句说**记忆不跟 30 天记录一起清理** —— '
+    + '这个按钮存在的**唯一理由**就是那条知情差（设计稿 §8.1 第 1 条：轮次有 30 天 TTL、'
+    + '记忆不进 TTL、用户看不见）。少了它，这颗键就只是"一个删除按钮"，'
+    + '而 §8.1 已经说过"用它不需要前端"')
+
+  const ret = (/return \{[^}]*\}/.exec(jsSrc.slice(jsSrc.lastIndexOf('  return {'))) || [''])[0]
+  assert(/\bclearMemories,/.test(ret),
+    '⑧g 🔴 `clearMemories` 在 store 的 `return { … }` 导出块里 —— 漏一个 ⇒ '
+    + '组件里是 `undefined` ⇒ **点击静默无反应**，而 build 与其余检查全绿')
+}
+
 /* 🔴🔴 收尾这**一次**写必须走 `process.stdout.write(..., cb)`，⛔ 不能 `console.log` + `process.exit()`：
    本文件的输出约 9 KB，而 `mutate.js` 用的是 `spawnSync`（子进程 stdout = **管道**）——
    管道下 Node 的输出是**异步**的，`process.exit()` 会在它写完之前掐掉进程
@@ -1634,5 +1674,49 @@ const MUTATIONS = [
    "src/components/AgentConfigPanel.vue", [
     ["|| app.tenantId || '本空间')", "|| app.tenantId)"],
   ], ["⑦d"]],
+
+  /* 🆕 2026-10-06「批 5：左栏「清空我的记忆」+ 对话列表那句措辞」。六条各钉一条判据，
+     两条**最贵的**是 M50（武装态没了 ⇒ 一下删光全部记忆）与 M53（那句知情提示没了 ⇒
+     这颗键退化成"又一个删除按钮"，而 §8.1 说过"用它不需要前端"）。
+     ⚠️ M53 与 M50 刻意**不合并**：它们红的是两条不同的断言，且坏法一个在模板、一个在脚本。 */
+  ["M49 🔴 删的**不走 store**（组件里自己拼一个响应对象 ⇒ 点下去什么都没发生，"
+   + "而按钮的武装/禁用/措辞全都演得像真删过了）",
+   "src/components/AgentConfigPanel.vue", [
+    ["const r = await app.clearMemories()", "const r = { deleted: 0 }"],
+  ], ["⑧d 🔴"]],
+
+  ["M50 🔴🔴 **武装态没了**（第一下就直接删 —— 点一下清空这个人的全部长期记忆，"
+   + "而界面看着\"就删完了\"、没有任何第二道）",
+   "src/components/AgentConfigPanel.vue", [
+    ["  if (!memArmed.value) {\n"
+     + "    memArmed.value = true\n"
+     + "    memTimer = setTimeout(() => { memArmed.value = false; memTimer = null }, 8000)\n"
+     + "    return\n  }\n", ""],
+  ], ["⑧c 🔴"]],
+
+  ["M51 🔴 提示**不看真删了几条**（一律说「已清空」⇒ 一条都没有时也是这句，"
+   + "用户会以为\"原来有、刚被我删了\"）",
+   "src/components/AgentConfigPanel.vue", [
+    ["app.t(n ? `已清空 ${n} 条长期记忆` : '没有可清空的长期记忆')",
+     "app.t('已清空长期记忆')"],
+  ], ["⑧e 🔴"]],
+
+  ["M52 🔴 **那句知情提示被删掉**（按钮还在、还能用，但「记忆不跟 30 天记录一起清理」"
+   + "这条信息没了 —— 这颗键存在的唯一理由就是它）",
+   "src/components/AgentConfigPanel.vue", [
+    ["            <span class=\"cfg-note\">平台记住的事不会跟着 30 天记录一起清理。</span>\n", ""],
+  ], ["⑧f 🔴"]],
+
+  ["M53 🔴 **武装态类没绑上**（脚本里 `memArmed` 照常翻、措辞照常换，只有那颗键"
+   + "不红 ⇒ 用户看着一个字都没变，第二下却在真删）",
+   "src/components/AgentConfigPanel.vue", [
+    [" :class=\"{ armed: memArmed }\"", ""],
+  ], ["⑧b 🔴"]],
+
+  ["M54 🔴🔴 **store 漏导出 `clearMemories`**（组件里是 `undefined` ⇒ 点击**静默无反应**："
+   + "不报错、按钮不抖、控制台干净，而 build 与其余全部闸门全绿）",
+   "src/stores/app.js", [
+    ["           clearMemories,\n", ""],
+  ], ["⑧g 🔴"]],
 
 ]

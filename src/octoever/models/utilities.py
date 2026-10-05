@@ -1032,3 +1032,41 @@ def ensure_agent_eval_tables(engine) -> list[str]:
     if created:
         logger.info(f"📊 agent 评估表已创建（幂等兜底，批 12）：{', '.join(created)}")
     return created
+
+
+def ensure_agent_memory_table(engine) -> bool:
+    """缺 `agent_memories` 表时按其模型建表（幂等，跨 SQLite/MySQL）。长期记忆，批 1。
+
+    🔴 **这条兜底比本文件大多数同款更不可省，因为它防的失败形态是"整条功能静默不存在"。**
+    记忆的**读**（注入，`loop.py` 的 `_HISTORY_FRAME` 那一块）与**写**（抽取，对话终局）
+    两条路都是**刻意 fail-quiet** 的 ——
+    注入失败绝不能带崩作答（§5.1），抽取失败不许冒泡（§6.1，照 `append_turn` 返回 `bool`
+    的先例）。两条都 fail-quiet 叠在一起 ⇒ **缺表的表现与"这个人今天还没攒下记忆"
+    逐字相同**：界面正常、日志正常、模型答得也对，只是记忆功能一个字都没生效。
+    与 `ensure_mcp_ext_calls_table` / `ensure_agent_prompt_history_table` 同一理由：
+    **「设计上 fail-quiet」与「忘了跑迁移」长得一样** ⇒ 只能靠这条腿兜。
+
+    ⚠️ **它不挂在 `ensure_agent_task_tables` 上**（那是任务族），也**不是**按
+    `agent_*` 前缀归类的 —— 判据是**读者与生命周期**（`ensure_agent_eval_tables`
+    里那段话：⛔ 别按"前缀对不对"去判断该不该挂进来）。记忆的读者是记忆自己的 store，
+    生命周期是**长期资产**（⛔ 不入 TTL，见 `agent/retention.py` 顶部），
+    与任务族/会话族都不同 ⇒ 单开一条腿。
+
+    live DB 已 `alembic upgrade` 时是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .agent_memory import AgentMemory
+
+    inspector = sa_inspect(engine)
+    if AgentMemory.__tablename__ in inspector.get_table_names():
+        return False
+    # 🔴 三个索引都写在**模型**里（列上的 `index=True` + `__table_args__` 两处）
+    # ⇒ `__table__.create` 自动带上，与迁移 `d5e6f7a8b9c0` 那条腿产出**同构** schema
+    # （`tests/test_alembic_agent_memory_migration.py` 用集合比较钉这条）。
+    # ⛔ 别把索引挪到只写在迁移里：走兜底的库会缺索引。
+    # ⚠️ `type: ignore[attr-defined]`：mypy 把 `__table__` 解析成 `FromClause`
+    # （没有 `.create`）—— 与本文件既有那几处同一形状。
+    AgentMemory.__table__.create(engine)  # type: ignore[attr-defined]
+    logger.info("🧠 agent_memories 表已创建（幂等兜底，长期记忆）")
+    return True

@@ -21,5 +21,6 @@ from . import kb          # noqa: F401
 from . import crawl       # noqa: F401
 from . import agent       # noqa: F401
 from . import agent_eval  # noqa: F401
+from . import agent_memory  # noqa: F401
 from . import mcp_ext     # noqa: F401
 from . import notifications  # noqa: F401

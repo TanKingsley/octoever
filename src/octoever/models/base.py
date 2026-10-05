@@ -250,6 +250,19 @@ def init_meta_db() -> None:
         ensure_agent_eval_tables(engine)
     except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
         logger.warning(f"⚠️ agent 评估表建表失败（不影响启动，效果评估不可用）: {e}")
+    # 🆕 批 1：长期记忆 `agent_memories`。
+    # 🔴 **缺表的失败形态是全仓最静默的一档：整条功能一个字都不生效，而现象正常。**
+    #    记忆的读（注入）与写（抽取）两条路都是**刻意 fail-quiet** 的
+    #    （注入失败绝不能带崩作答；抽取失败不许冒泡，照 `append_turn` 的先例）
+    #    ⇒ 缺表与"这个人还没攒下记忆"**长得一模一样**：界面正常、模型答得也对。
+    #    ⛔ 别把 warning 文案写成「少个功能」——那是假的，它是**静默归零**。
+    try:
+        from .utilities import ensure_agent_memory_table
+        ensure_agent_memory_table(engine)
+    except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
+        logger.warning(
+            f"⚠️ agent_memories 建表失败（不影响启动；但**长期记忆整条功能静默归零**："
+            f"注入与抽取都是 fail-quiet，界面与日志都不会有任何异样）: {e}")
     # cost_records 补 cached_tokens（成本口径 ①：prompt 前缀缓存命中的输入 token，只做展示）。
     # 🔴 这条腿失败的后果**比本文件其余所有补列腿都重**，所以文案点名后果而不只是「补列失败」：
     #    ORM 声明了这一列之后它就在**每一条**语句里（含 `_ensure_loaded()` 的 `count(*)` 探针）

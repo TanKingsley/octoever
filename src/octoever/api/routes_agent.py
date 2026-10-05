@@ -1497,6 +1497,52 @@ async def delete_conversation(request: Request, conv_id: str):
 
 
 # ═══════════════════════════════════════════════════════════
+#  长期记忆（用户 2026-10-05 拍板方案 B：**只做「清空」，不做列表**）
+# ═══════════════════════════════════════════════════════════
+
+@router.delete("/memories", dependencies=_GATE)
+async def clear_my_memories(request: Request):
+    """**清空我的记忆** —— 把当前用户**全部**长期记忆的来源摘光，列表空掉的条目真删。
+
+    🔴 **作用域就是调用者自己**：`(tenant, username)` 从请求身份取死，
+    请求里塞什么参数都不读 —— 「清空**我的**」不是一个可以指定对象的动作。
+    空 `username` 会被 `AgentMemoryStore` 判成**共享桶**并 fail-closed（一条都不删），
+    ⛔ 别在这里"兜底"成某个默认用户。
+
+    🔴 **为什么只有「清空」没有列表/逐条删**（设计稿 §8.1，用户拍的方案 B）：
+    决策理由是**知情差** —— 源轮次 30 天 TTL、而记忆**不进 TTL**，
+    「记录过一阵就没了」这个预期被长期记忆打破，用户却完全看不到。
+    「清空」解决的是**知道 + 能删**；完整列表（方案 C）v1 没必要。
+
+    🔴 **要进审计**，依据与上面那条删会话**同源**（一致性）：这是用户主动删除
+    **长期留存**的数据，且**不可恢复**。⚠️ **只记条数、⛔ 不记任何正文**
+    —— 记忆正文是从用户问句里提炼出来的业务口径，审计的可见范围比内容宽
+    （同 `delete_conversation` 不记 `title` 的理由）。
+
+    ⚠️ **返回的是真删掉的条数**（`deleted`），前端据此说「已清空 N 条」而不是
+    一律说「已清空」—— 一条都没有时说「已清空」是句**没有信息量的假话**。
+    """
+    from ..utils.audit_log import audit
+
+    detached, deleted = _memory_store(request).detach_sources(None)
+    audit(_current_user(request), "清空智能调度长期记忆",
+          f"空间={get_tenant(request)} 摘掉来源={detached} 删除条目={deleted}",
+          request.client.host if request.client else "")
+    return {"deleted": deleted, "detached": detached}
+
+
+def _memory_store(request: Request):
+    """本请求作用域内的记忆 store（租户 + 用户在这里定死）。
+
+    ⚠️ 与 `_store`（会话）/`_task_store`（任务）刻意不合并 —— 三者作用域同形但
+    生命周期不同：记忆**比会话活得久**（会话删了它还在，见 §8.3）。
+    """
+    from ..agent.memory_store import AgentMemoryStore
+
+    return AgentMemoryStore(get_tenant(request), _current_user(request))
+
+
+# ═══════════════════════════════════════════════════════════
 #  任务（阶段 2）
 # ═══════════════════════════════════════════════════════════
 

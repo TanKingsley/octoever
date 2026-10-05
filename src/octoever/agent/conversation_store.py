@@ -271,6 +271,18 @@ class AgentConversationStore:
         🔴 **返回值就是审计要的「轮次数」**（`routes_agent.py` 那条删除端点的 detail
         「删会话 1 条 / 轮次 N」）。一次 `COUNT` 是顺手的，⛔ 别让调用方再查一遍 ——
         删完之后再数就只会数到 0。
+
+        🔴🆕 **连带撤掉这条对话贡献的长期记忆**（设计稿 §8.3）。挂在这里而不是
+        路由里，理由是**入口不止一个**（今天有 HTTP，将来还会有租户注销的级联）；
+        放路由 ⇒ 第二个入口必然漏掉，而漏掉的表现是「记忆还在，来源对话已经没了」
+        ——一条再也说不清出处的记忆。
+
+        ⚠️ **摘来源不在上面那个事务里**（记忆是另一张表、走自己的 session，
+        硬塞进来要跨 store 共享 session，代价远大于收益）。**这是刻意的**：
+        它失败后的残留态正是设计稿 §3.1 第 3 条已经预期的「来源已过期」态
+        ——记忆仍读得到、也仍能被「清空我的记忆」删掉。`detach_sources` 自己
+        吞异常并记 warning（本仓后台动作的通用纪律），⛔ 别在这里改成外抛：
+        对话**已经删成功**了，为它回滚等于「点删除没反应」。
         """
         from ..models.base import get_meta_session
         from ..models.agent import AgentConversation as ConvModel
@@ -289,12 +301,39 @@ class AgentConversationStore:
             )
             session.delete(row)
             session.commit()
-            return int(n or 0)
+            turns = int(n or 0)
         except Exception:
             session.rollback()
             raise
         finally:
             session.close()
+
+        # 事务**已经提交**之后才动记忆 —— 见上面那段说明。
+        self._detach_memories(conv_id)
+        return turns
+
+    def _detach_memories(self, conv_id: str) -> None:
+        """把 `conv_id` 从长期记忆的来源列表里摘掉，列表空掉的条目真删（§8.3）。
+
+        ⚠️ `conv_id` 是**空串**时**什么都不做**：`detach_sources` 把空串定义成
+        **无效输入**（≠ `None`，`None` 才是「清空全部」）⇒ 这里递一个空串过去
+        只会换回一条 warning，语义上没有意义；但**更要紧的是**将来若有人
+        「顺手」把空串归一成 `None`，删一条对话就会**静默清空这个人的全部记忆**
+        （`memory_store.detach_sources` 的 docstring 详述了这条红线）。
+        所以这里**显式挡一道**，让那条红线在调用点也看得见。
+        """
+        if not conv_id:
+            return
+        try:
+            from .memory_store import AgentMemoryStore
+
+            detached, deleted = AgentMemoryStore(self._tenant_id, self._username).detach_sources(conv_id)
+        except Exception as e:  # noqa: BLE001 —— 见 delete() 的说明：绝不外抛
+            logger.warning("🧠 删会话时记忆来源未摘掉（连接 %s）: %s", conv_id, e)
+            return
+        if detached or deleted:
+            logger.info("🧠 删会话 %s 连带：摘掉 %d 个来源、真删 %d 条记忆",
+                        conv_id, detached, deleted)
 
     # ── 读 ────────────────────────────────────────────────────
     def current(self) -> tuple[str, list[dict]]:

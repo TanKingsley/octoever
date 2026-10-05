@@ -57,17 +57,17 @@
           <button class="conv-open" :disabled="sending" :title="rowTitle(r)"
                   @click="pick(r)">
             <span class="conv-title">{{ r.title || '新对话' }}</span>
-            <!-- 🔴 武装时那半句元信息**换成一句话**（`12 轮 · 3 天前` → `再点一次即删除`）：
+            <!-- 🔴 武装时那半句元信息**换成一句话**（`12 轮 · 3 天前` → `ARMED_TEXT`）：
                  武装态只有一个红色图标是不够的 —— 用户得知道"再点会发生什么"。
                  ⚠️ 它落在 `.conv-open` **里面**：点它等于点这一行（`pick`），
                  而 `pick` → 浮层关闭 → `watch(open)` 把武装清掉，所以不会留下悬空的武装态。 -->
             <span class="conv-meta" :class="{ 'conv-meta-armed': isArmed(r) }">{{
-              isArmed(r) ? '再点一次即删除' : metaOf(r) }}</span>
+              isArmed(r) ? ARMED_TEXT : metaOf(r) }}</span>
           </button>
           <button class="conv-act" title="重命名" @click="startEdit(r)">
             <span v-html="Icons.edit"></span></button>
           <button class="conv-act conv-danger" :class="{ armed: isArmed(r) }"
-                  :title="isArmed(r) ? '再点一次即删除' : delTitle(r)"
+                  :title="isArmed(r) ? ARMED_TEXT : delTitle(r)"
                   :disabled="delDisabled(r)" @click="onTrash(r)">
             <span v-html="Icons.trash"></span></button>
         </template>
@@ -150,8 +150,17 @@ function pick(r) {
 function delDisabled(r) {
   return props.sending && r.conversation_id === props.currentId
 }
+/* 🔴🔴 **这个按钮一次删两样东西**（2026-10-06 批 5，设计稿 §8.3）：
+   对话记录**和**从这条对话里提炼出的**长期记忆**（服务端 `conversation_store.delete`
+   连带 `detach_sources`）。⇒ 措辞**必须说出来**，否则它就是一句谎 ——
+   用户以为只丢了一屏聊天记录，实际丢的是「平台记住的关于我的事」，
+   而后者**不会**跟着 30 天 TTL 走（`docs/agent-long-term-memory-design.md` §8.1 第 1 条：
+   记忆比记录活得久，且用户看不见）。
+   ⚠️ 措辞只说"连带记忆"，⛔ 不写"不可恢复"这类空话：那句对每个删除动作都成立，
+   不构成一条**会改变动作**的信息。 */
+const ARMED_TEXT = '再点一次即删除（连带记忆）'
 function delTitle(r) {
-  return delDisabled(r) ? '正在作答，等这一轮结束再删除' : '删除这条对话'
+  return delDisabled(r) ? '正在作答，等这一轮结束再删除' : '删除这条对话（连带从它提炼的记忆）'
 }
 
 function close() { emit('close') }

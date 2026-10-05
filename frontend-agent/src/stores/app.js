@@ -910,6 +910,19 @@ export const useAppStore = defineStore('app', () => {
     return wasCurrent
   }
 
+  /** 清空**当前用户**的全部长期记忆（设计稿 §8.1 方案 B）。
+
+      🔴 作用域由服务端按身份定死（`(空间, 用户名)`，`agent/memory_store.py` 的
+      fail-closed 那条）—— ⛔ 这里**不传任何身份参数**，传了服务端也不读
+      （同 `/cost/my-usage` 的 v0.94 红线）。
+
+      ⚠️ 返回 `{deleted, detached}`：调用点要用 `deleted` 说「已清空 N 条」——
+      一条都没有时一律说「已清空」是句**没有信息量的假话**。 */
+  async function clearMemories() {
+    const r = await api('/api/v1/agent/memories', { method: 'DELETE' })
+    return await r.json()
+  }
+
   /* ── 阶段 2：任务（`agent/tasks` 六个端点在这里各有一份实现）──────────
      🔴 三条调用方必须记住的契约（全在 `api/routes_agent.py` 的 docstring 里）：
 
@@ -1274,6 +1287,7 @@ export const useAppStore = defineStore('app', () => {
            canConfigureExternal, role, level, cfgSave, tenantId, tenantName,
            conversationId, loadConversation, newConversation,
            listConversations, switchConversation, renameConversation, removeConversation,
+           clearMemories,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            agentStats,
            evalListSets, evalGetSet, evalCreateSet, evalAddCases, evalRecentQuestions,

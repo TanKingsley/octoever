@@ -58,8 +58,15 @@ def test_put_merges_keywise_not_replaces(sa_client, target_tenant):
     r = sa_client.put(f"/api/v1/admin/tenants/{target_tenant}",
                       json={"features": {"extraction": False, "nl2sql": False}})
     assert r.status_code == 200, r.text
+    # 🆕 2026-10-06：长期记忆批次给 `RECORD_TYPES` 加了 `agent_memory` ⇒ 能力开关
+    # 从 4 个变 5 个（缺键=开，见 `tenant_features.py` 那条红线）。
+    # 🔴 **但这一项目前没有任何消费点**：抽取/召回都不判它 ⇒ 超管把它关掉，
+    # 记忆照跑，而模型会在 `describe_capabilities` 里答「长期记忆：未开通」。
+    # 这条快照如实反映了**当前**形状；是否该让记忆成为一个真闸门、还是
+    # 让它留在计费口径里而不进能力口径，见待办（⛔ 别只看这条断言改没改）。
     assert r.json()["features"] == {
         "extraction": False, "nl2sql": False, "crawl": True, "agent": True,
+        "agent_memory": True,
     }
 
     r = sa_client.put(f"/api/v1/admin/tenants/{target_tenant}",
@@ -68,6 +75,7 @@ def test_put_merges_keywise_not_replaces(sa_client, target_tenant):
     got = r.json()["features"]
     assert got == {
         "nl2sql": False, "extraction": False, "crawl": False, "agent": True,
+        "agent_memory": True,
     }, (
         f"PUT 被写成了整体替换：{got} —— 关掉爬虫却把另外两个打开了"
     )

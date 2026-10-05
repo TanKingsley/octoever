@@ -279,8 +279,10 @@
       <!-- ══ 分组 4 · 记忆设置 ════════════════════════════════════════════
            🔴 「轮数」与「持久记忆」**是两个独立维度**（B6），别画成互相依赖。
            ⚠️ 2026-09-29：界面上那句「持久记忆…本批不做」被用户要求删掉了（提示太长的
-           B 批）⇒ **本组现在只有「轮数」这一个维度**。B6 那条在这里已无处可违反，
-           但真做持久记忆时它仍然成立（别把两者画成滑块的两端）。
+           B 批）。🔄 **2026-10-06 批 5 本组多了第二个东西**：长期记忆真的做出来了
+           （因此不再有 B6 那条「别把两者画成滑块的两端」的余地 —— 它**不是**滑块，
+           是下面那颗「清空我的记忆」按钮）。⚠️ 但"两个独立维度"仍然成立：
+           轮数是**进上下文的几轮对话**，记忆是**跨会话存下来的事实**，两者正交。
            🔴 2026-10-02 本组与「预算」组的措辞**一起改**（用户：「记忆设置里面…现在预算
            里面也有，不是重复了吗」）：两边原本都写「N 轮」，指的却是完全不同的两件事 ——
            本组 `context_turns` = **带几轮历史对话**进上下文，预算组 `max_iters` =
@@ -335,6 +337,27 @@
                    用户读到只会去问"那什么时候做"。它没有对应的控件、也没有第二个维度
                    要跟「轮数」区分开（原注释 B6 那句"别画成互相依赖"随之失效）。 -->
           </template>
+
+          <!-- 🔴🆕 2026-10-06 批 5：**「清空我的记忆」**（设计稿 §8.1 方案 B，用户 10-05 拍的板）。
+               ⛔ 它**不是**"记忆的开关"：抽取与召回全自动、用户零操作 ⇒ 本组**没有开关**
+               （§8.1 原话「'用它'确实不需要前端」）。
+               🔴 这一个按钮的**存在理由不是 UI 完整性**，是 §8.1 第 1 条那个**知情差**：
+               轮次有 30 天 TTL，而**记忆不进 TTL、永久留着** ⇒
+               「我的记录过一阵就没了」这个预期被打破，用户**完全看不到**。
+               所以下面那半句 `.cfg-note` 要说的**就是这件事**，
+               ⛔ 不是「清空会删除记忆」这种同义反复（说了等于没说）。
+               ⚠️ §8.1 已明写**不做**完整列表 / 逐条删（方案 C）⇒ ⛔ 别顺手加一个列表。
+
+               ⚠️ 措辞与交互都照对话列表那颗 🗑（`ConversationList.vue::onTrash`）：
+               **武装态**两下才真删。⛔ 本仓不用原生 `confirm`、⛔ 不做二级窗，
+               「就地做」是既有纪律（那条注释里写了第一版被用户打回的原话）。 -->
+          <div class="cfg-mem-clear">
+            <button class="cfg-btn cfg-btn-danger" :class="{ armed: memArmed }"
+                    :disabled="memBusy" @click="onClearMemories">
+              {{ memArmed ? '再点一次即清空' : '清空我的记忆' }}
+            </button>
+            <span class="cfg-note">平台记住的事不会跟着 30 天记录一起清理。</span>
+          </div>
         </div>
       </details>
 
@@ -894,6 +917,50 @@ function commitTurns() {
   // 误触一下就静默改了语义。
   if (turnsDraft.value === app.agentCfg.contextTurns) return
   app.saveAgentConfig({ context_turns: turnsDraft.value })
+}
+
+/* ── 「清空我的记忆」（分组 4 · 设计稿 §8.1 方案 B）───────────────────────────
+   🔴 **武装态**（与对话列表那颗 🗑 同一条交互语言）：第一下什么都不删，
+   只把这颗键自己变成「再点一次即清空」。⛔ 不用原生 `confirm`、⛔ 不做二级窗
+   ——「就地做」是本仓既有纪律（`ConversationList.vue::onTrash` 那段注释里
+   存着用户打回第一版时的原话）。
+
+   ⚠️ **出口只有一个：再点一下**。这里**刻意不做**"关掉浮层就解除"那条
+   （对话列表有，是因为那颗 🗑 在浮层里、关掉浮层是它的天然出口）：
+   本组件挂在**常驻的左栏**里，收的只有 `<details>` 而**组件并不卸载**
+   ⇒ 没有等价的"关掉了"信号可用。⇒ 改成 **8 秒自解武装**。
+   取舍如实写在这里：不设超时的话，用户武装之后去干别的、回来随手一点就
+   **静默清空全部记忆** —— 那比"武装态自己消失、用户得重新点一下"贵得多。 */
+const memArmed = ref(false)
+const memBusy = ref(false)
+let memTimer = null
+
+function disarmMemories() {
+  memArmed.value = false
+  if (memTimer !== null) { clearTimeout(memTimer); memTimer = null }
+}
+
+async function onClearMemories() {
+  if (memBusy.value) return
+  if (!memArmed.value) {
+    memArmed.value = true
+    memTimer = setTimeout(() => { memArmed.value = false; memTimer = null }, 8000)
+    return
+  }
+  disarmMemories()
+  memBusy.value = true
+  try {
+    const r = await app.clearMemories()
+    /* 🔴 报**真删掉的条数**，⛔ 不是一律说「已清空」：一条都没有时说「已清空」
+       是句没有信息量的假话（用户会以为"原来有、刚被我删了"）。
+       服务端 `DELETE /agent/memories` 回的就是 `deleted`/`detached` 这两个数。 */
+    const n = (r && r.deleted) || 0
+    app.t(n ? `已清空 ${n} 条长期记忆` : '没有可清空的长期记忆')
+  } catch (e) {
+    app.t('清空失败：' + ((e && e.message) || e), 'error')
+  } finally {
+    memBusy.value = false
+  }
 }
 
 // ── 两个预算（分组 6）─────────────────────────────────────────────────────

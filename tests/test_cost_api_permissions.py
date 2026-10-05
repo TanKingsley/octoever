@@ -99,7 +99,9 @@ def test_my_usage_is_open_to_viewer(_users):
     assert body["username"] == "cost_viewer"
     # 🔴 字面量而非 `set(RECORD_TYPES)`：per_module 由 RECORD_TYPES 派生，
     # 用派生量断言是同义反复。字面量的作用是「新增模块时有人来看一眼」。
-    assert set(body["per_module"]) == {"extraction", "nl2sql", "crawl", "agent"}
+    # 🆕 v0.161 加了 `agent_memory`（长期记忆抽取）。
+    assert set(body["per_module"]) == {
+        "extraction", "nl2sql", "crawl", "agent", "agent_memory"}
 
 
 # ═══════════════════════════════════════════════════════════

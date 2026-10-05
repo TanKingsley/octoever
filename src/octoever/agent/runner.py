@@ -551,6 +551,50 @@ async def _resume(job: Job, task_id: str, emit: Callable[[dict], None],
 #: 心跳 task 的强引用（防 GC，见 `start_task` 里的注释）
 _HEARTBEATS: set[asyncio.Task] = set()
 
+#: 长期记忆抽取 task 的强引用 —— **与 `_HEARTBEATS` 逐字同一个理由**：
+#: `create_task` 的返回值不留引用，CPython 会在下一条语句之后回收它，而
+#: 「任务被 GC 掉」的表现是**静默**的：抽取不发生、成本不记、界面上一切正常
+#: （既有教训见 `start_task` 里那段注释与 `_RESUMES`）。
+_EXTRACTIONS: set[asyncio.Task] = set()
+
+
+def _schedule_memory_extraction(job: Job, out: dict) -> None:
+    """把长期记忆的抽取甩到后台（设计稿 §6.1）。**⛔ 绝不阻塞答案路径。**
+
+    ✅ 触发点选在 `_finish_after_answer` 里、`append_turn` **成功之后** ——
+    于是两个"不该抽"的场景都是**白拿**的，不必在这里各抄一遍条件：
+
+    - 「暂停 / 终止的那一次」：调用点本来就带 `if not signal.hit:`（见 `run_task`）；
+    - 「轮次没落库」：`append_turn` 的 `False` 有三种成因 —— DB 抖动、线程不属于你、
+      线程没了。后两种意味着**这条会话已经被删了** ⇒ 抽出来就是一条「来源已不存在」
+      的记忆，只能靠「来源已过期」那条路才删得掉；第一种则会让抽取**写进同一个抖动的库**。
+      两种都不值得花这次 token。
+
+    🔴 抽的是 `job.question` + `out["answer"]` 这一对（**不是** `history`）：
+    记忆要的是"这一轮说了什么"，历史那几轮**早就抽过了**（每轮都抽，§6.1）。
+
+    ⚠️ 与 `_finish_after_answer` 的其余部分**同步**不同，这里起的是一个**后台协程**：
+    它要 await 一次真实的 LLM 调用（秒级），而答案此刻已经在用户屏幕上了
+    （`_emit_terminal` 就在紧接着的下一句）。用 `await asyncio.to_thread(...)` 也
+    不阻塞事件循环，但那会把**这一次 run 的收尾**（以及关机排干）白白拖后几秒
+    —— 抽取是本条链路上最不重要的一步，它没有理由延长任何人的等待。
+    """
+    if job.conv_store is None or not job.conversation_id:
+        return
+    try:
+        from .memory_extract import extract_memories
+
+        task = asyncio.create_task(extract_memories(
+            job.question, out.get("answer") or "",
+            tenant_id=job.ctx.tenant_id, username=job.ctx.username,
+            conversation_id=job.conversation_id,
+        ))
+    except Exception as e:  # noqa: BLE001 —— 调度失败同 §6.1：记日志、不冒泡
+        logger.warning(f"[{job.request_id}] 记忆抽取未调度: {e}")
+        return
+    _EXTRACTIONS.add(task)
+    task.add_done_callback(_EXTRACTIONS.discard)
+
 
 async def _heartbeat_loop(store: AgentTaskStore, task_id: str) -> None:
     """每 `agent_task_heartbeat_s` 秒推一次心跳，直到被取消。
@@ -577,6 +621,10 @@ def _finish_after_answer(job: Job, task_id: str, out: dict, t0: float) -> None:
 
     ⚠️ 落库失败**不许连累答案**：`append_turn` 自己吞异常只记日志并返回 bool，
     这里再包一层是防它之外的意外（如 import 失败）把正常流程带崩。
+
+    🆕 末尾还**排一个后台 task**（长期记忆抽取，见 `_schedule_memory_extraction`）。
+    ⛔ 别因为这个就往上面那行"同步"里加 `await` —— 函数本身仍然同步返回，
+    排出去的那件事不在这条路径的等待链上。
     """
     if job.conv_store is None:
         return
@@ -622,6 +670,11 @@ def _finish_after_answer(job: Job, task_id: str, out: dict, t0: float) -> None:
         )
         if not ok:
             logger.warning(f"[{job.request_id}] 会话 {job.conversation_id} 轮次未落库")
+        else:
+            # 🆕 长期记忆抽取（§6.1）：**只在这一轮真的落了库之后**才排（理由见
+            # `_schedule_memory_extraction` 的 docstring）。它起的是后台 task
+            # ⇒ 本函数仍然是「同步、不阻塞答案」的那一个。
+            _schedule_memory_extraction(job, out)
     except Exception:
         # 裸 except 是**有意**的（见上：落库失败不许连累答案）。
         # ⚠️ 这里**不加** `noqa: BLE001` —— 下面调了 `logger.exception`，ruff 对

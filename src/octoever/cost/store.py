@@ -273,17 +273,31 @@ RECORD_TYPE_CRAWL = "crawl"
 # ⚠️ 口径：agent 编排的花销记这里；而它调用的工具内部产生的 SQL 花销记 `nl2sql`
 #    （真实归属 —— 钱确实花在 NL2SQL 能力上），见 agent/tools.py。
 RECORD_TYPE_AGENT = "agent"
+# v0.161 登记：智能调度内部的**长期记忆抽取**（`agent/memory_extract.py`）。
+# 🔴 **独立取值是用户 2026-10-05 拍的板**（设计稿 §6.2 / §12），理由是这一笔的性质
+# 与 `agent` 不同：它**不产生任何用户可见的产物**，纯粹是后台为了下一轮少问几句
+# 而花的钱。混进 `agent` 里 ⇒ 「智能调度花了多少」这个数字里有一块用户看不见的
+# 开销，且**没人能把它们分开**（明细列只有 task_id/label，事后无法按语义筛）。
+# ⇒ 上了成本页（`RECORD_TYPES`）才能回答「记忆这东西一个月花了我多少钱」，
+#   而这个问题正是决定「要不要继续开」的唯一依据。
+# ⚠️ 它**不是** `agent_tool` 那种「工具内部产生的、真实归属在别处」的花销
+#    （对比 `RECORD_TYPE_AGENT` 注释里那条 nl2sql 口径）—— 这一笔就是记忆自己的钱。
+RECORD_TYPE_AGENT_MEMORY = "agent_memory"
 
 RECORD_TYPES: tuple[str, ...] = (
     RECORD_TYPE_EXTRACTION, RECORD_TYPE_NL2SQL, RECORD_TYPE_CRAWL, RECORD_TYPE_AGENT,
+    RECORD_TYPE_AGENT_MEMORY,
 )
 
 # 展示用中文名 —— 成本页与用户中心「我的消耗」共用，前端不再各抄一份映射。
+# ⚠️ 名字里**点明"记忆"**而不是写成「智能调度·辅助」一类的从属描述：这一项跟
+# `agent_tool` 一样会出现在用户的账单明细里，而用户能理解的只有「记忆」这个词。
 RECORD_TYPE_LABELS: dict[str, str] = {
     RECORD_TYPE_EXTRACTION: "智能提取",
     RECORD_TYPE_NL2SQL: "数据问答",
     RECORD_TYPE_CRAWL: "爬虫采集",
     RECORD_TYPE_AGENT: "智能调度",
+    RECORD_TYPE_AGENT_MEMORY: "长期记忆",
 }
 
 
