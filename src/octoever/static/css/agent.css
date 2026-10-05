@@ -300,6 +300,99 @@ input,select,textarea,button{font-family:inherit}
 .jl-circle{display:flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:50%;background:var(--c-surface);border:1px solid var(--c-border);box-shadow:var(--shadow-lg);color:var(--c-text-secondary);transition:background .15s,color .15s,border-color .15s}
 .jl-circle::after{content:'';display:block;width:8px;height:8px;margin-top:-3px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg)}
 .jump-latest:hover .jl-circle{background:var(--c-accent);color:var(--c-on-accent);border-color:var(--c-accent)}
+/* ── 历史对话浮层（2026-10-05）──────────────────────────────────────────────
+   定位上下文 = `.chat-wrap`（`position:relative`，见上面那行）。**向上开**：
+   触发按钮在浮层下方的 composer 里（`.foot-right`）。
+   🔴 `z-index:4` —— 比 `.trace-toggle` / `.jump-latest` 的 3 高一层：那两颗是常驻浮动件，
+   浮层是**用户刚点出来的**，被它们盖住就是"点了没反应"。
+   🔴🔴 `.chat-wrap` 是 `overflow-y:hidden` ⇒ 浮层**超出 wrap 上边界会被裁掉**，
+   而裁掉多少取决于窗口高度（活的）⇒ `max-height` 取 `min(420px, 60vh)`，
+   滚**只滚行区**（`.conv-rows`），头部与脚下那行**不滚**（它们是常数，滚走没意义）。
+   ⚠️ 浮层根节点**不设** `overflow:hidden`（本仓在轻卡片上为"被裁掉"吃过一次亏，
+   `.cfg-hint` 那笔）。📌 **2026-10-06 订正**：这条规矩原本举的例子是 `.conv-ask`
+   （删除确认那一行，窄宽度下换行要被看见），而**那一行当天被删掉了**
+   （删除改成「武装态」）⇒ 例子没了，但**规矩照旧**：现在浮层里仍有一处在窄宽度下
+   要靠"不被裁"才读得全 —— 武装时那半句元信息「再点一次即删除」**比它替掉的
+   `12 轮 · 3 天前` 长**。⛔ 别因为"举的那个例子不存在了"就把这条规矩一起删掉。
+
+   🆕 2026-10-06（用户：「最多展示 100 条…最好是可以下划的，最多一页展示十条差不多了」）：
+   🔴 **一屏恰好 10 行**，行高钉在 `--conv-row-h` 上、`.conv-rows` 的 `max-height` 按它算
+   ⇒ 以后改行距只改这一个数，不会出现"改了字号、可视行数跟着变"的暗账。
+   🔴 **靠滚动，⛔ 不靠砍数据**：服务端最多给 100 条，前端**一条都不截** ——
+   截断会把"轮次跳号/少了哪几条"这类事实藏起来（列表存在的意义正是让人看见这些）。
+   ✅ **实测（2026-10-06，headless Chrome，`--window-size=1440,900`）**：
+   行高 **38.00px** · `.conv-rows` 可视 **388px** / 内容 **578px** ⇒
+   内容盒 388−8(内边距) = 380 = **恰好 10×38** ⇒ **正好 10 行、底部不多露一丝**（零"半行"）；
+   浮层总高 **470px**（这个上限在起作用，⛔ 不是 `68vh`）。
+   ⚠️ **窗口矮的时候是 `68vh` 在起作用**（同一份 markup 在 470px 高的视口里实测只剩 **6.55 行**）
+   —— 这是**要的**：`.chat-wrap` 是 `overflow-y:hidden`，比窗口还高的浮层上半截会被裁掉，
+   ⇒ 宁可少显示几行，也不能让头两行看不见。（`68vh` 那个数就是为此定的，⛔ 别为凑十行调高。）
+   ⚠️ 那 100 条本身是**服务端的上限**（不是本文件的数），浮层脚下那行如实写着。 */
+/* 🔴 **`bottom` 是相对 `.chat-wrap` 底边（= 屏幕底）量的绝对值，⛔ 不是"贴着 composer"**：
+   `.conv-pop` 是 `.chat-wrap` 的绝对定位孩子（见上面那段"为什么挂这一层"），它**看不见**
+   `.composer` 有多高 ⇒ 这里的 `56px` 与 `.composer` 的 `padding-bottom:10px` 是**一对**
+   手调出来的数，改任一个都要重算另一个（2026-10-06：composer 18→10 时这里 64→56 同步，
+   保持"浮层底边 → 「历史」按钮顶边 30px"不变）。
+   ✅ 实测（2026-10-06，headless Chrome，1440×813，把入场动画 `conv-in` 关掉后量的静息位）：
+   浮层底边 **749** · 「历史」按钮 **779~795** ⇒ 间距 **30.00px**。
+   ⚠️ 同一次实测还量到：浮层底边（749）落在 `.composer-box`（720~772）**里面**，
+   与输入框那条纵向重叠 **29px**，横向 1096~1426 又盖住发送键（1374~1408）
+   ⇒ **开着浮层时发送/停止键的上半截是被浮层盖住的**。这是**既有**形状（本批只把
+   composer 下沉 8px、浮层同步 −8px，两者的相对关系一个像素都没动），
+   📌 但"浮层挨不挨着触发按钮"是个**产品观感决定**，已单列，⛔ 别当成本批引入的。 */
+.conv-pop{--conv-row-h:38px;position:absolute;right:14px;bottom:56px;z-index:4;width:330px;
+  max-height:min(470px,68vh);display:flex;flex-direction:column;
+  background:var(--c-surface);border:1px solid var(--c-border);
+  border-radius:var(--radius);box-shadow:var(--shadow-lg);animation:conv-in .14s ease-out}
+@keyframes conv-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+.conv-pop-head{display:flex;align-items:center;justify-content:space-between;
+  padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--c-border-light);
+  font-size:12px;font-weight:600;color:var(--c-text)}
+.conv-pop-foot{padding:var(--space-2) var(--space-4);border-top:1px solid var(--c-border-light);
+  font-size:11px;color:var(--c-text-muted)}
+.conv-rows{list-style:none;margin:0;padding:var(--space-1) 0;overflow-y:auto;flex:1;min-height:0;
+  max-height:calc(var(--conv-row-h) * 10 + var(--space-1) * 2)}
+/* 🔴 `min-height` 把行高**钉死**（不是"大概这么高"）：上面那个"10 行"的上限是按
+   `--conv-row-h` 算出来的，可**撑开这一行的其实是内容**（`.conv-open` 的上下内边距 +
+   13px 文字 + 行距，随字号与行高走）⇒ 不钉的话 `max-height` 与实际装得下的行数
+   会是两个数，"十条"就成了一句空话。钉死之后：**行高由这里定，行数由上面定**。 */
+.conv-row{display:flex;align-items:center;gap:var(--space-1);min-height:var(--conv-row-h);
+  padding:0 var(--space-2) 0 var(--space-4)}
+.conv-row:hover{background:var(--c-surface-alt)}
+/* 🔴 「当前线程」那行给底色 —— 它**可能是一条零轮次的线程**（服务端列表里没有它，
+   由组件在顶部补一行占位）⇒「我在哪」永远有答案。 */
+.conv-row.on{background:var(--c-accent-light)}
+.conv-open{flex:1;min-width:0;display:flex;align-items:baseline;gap:var(--space-3);
+  background:none;border:none;padding:var(--space-3) 0;font:inherit;text-align:left;
+  cursor:pointer;color:var(--c-text)}
+.conv-open:disabled{cursor:not-allowed;opacity:.55}
+.conv-title{flex:1;min-width:0;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conv-meta{flex-shrink:0;font-size:11px;color:var(--c-text-muted);white-space:nowrap}
+.conv-act{flex-shrink:0;background:none;border:none;padding:0;width:22px;height:22px;
+  display:inline-flex;align-items:center;justify-content:center;font:inherit;
+  color:var(--c-text-muted);cursor:pointer;border-radius:var(--radius-xs);transition:color .15s,background .15s}
+.conv-act:hover:not(:disabled){color:var(--c-accent);background:var(--c-surface)}
+.conv-act:disabled{opacity:.4;cursor:not-allowed}
+/* 危险动作用 `--c-danger-text`（⛔ 不是 `--c-danger`）：后者在深色下是纯色块级红，
+   压在浮层底上读不清；`-text` 那枚两套主题都按"文字前景"调过。 */
+.conv-act.conv-danger:hover:not(:disabled){color:var(--c-danger-text);background:var(--c-danger-light)}
+/* 🆕 2026-10-06 删除改成**武装态**（用户：「点击删除要不直接弄成武装态」）：
+   第一下只把这颗 🗑 自己点亮，第二下才删 ⇒ 它必须有**一眼可辨**的差别，
+   ⛔ 不能只是"颜色深一点"。取的是**实心底 + 反白图标**（与常态的"透明底 + 灰图标"
+   是两种形状，不是两个色阶），在深浅两套主题下都成立。
+   ⚠️ 底色用 `--c-danger`（**块级红**）而不是 `--c-danger-text` —— 这里它是**底**，
+   上面压的是 `--c-on-accent` 那个前景；上面 `.conv-danger:hover` 那行用的是 `-text`，
+   因为那里它是**字**。同一个 token 的两面，⛔ 别把两处统一成一个。 */
+.conv-act.armed,
+.conv-act.conv-danger.armed:hover:not(:disabled){background:var(--c-danger);color:var(--c-on-accent)}
+.conv-act.armed:disabled{opacity:.4}
+/* 武装时那一行的元信息位换成「再点一次即删除」（`ConversationList.vue` 里换的文案）。 */
+.conv-meta-armed{color:var(--c-danger-text)}
+.conv-input{flex:1;min-width:0;font:inherit;font-size:13px;padding:var(--space-2) var(--space-3);
+  border:1px solid var(--c-accent);border-radius:var(--radius-xs);
+  background:var(--c-surface-alt);color:var(--c-text);outline:none}
+.conv-hint{padding:var(--space-5) var(--space-4);font-size:12px;color:var(--c-text-muted);text-align:center}
+.conv-hint-err{color:var(--c-danger-text)}
 .msg{display:flex;gap:var(--space-3);max-width:100%}
 .msg.user{flex-direction:row-reverse}
 .msg-avatar{width:28px;height:28px;border-radius:var(--radius-sm);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:13px}
@@ -417,7 +510,16 @@ input,select,textarea,button{font-family:inherit}
 .answer-meta{margin-top:8px;font-size:11px;color:var(--c-text-muted);display:flex;gap:var(--space-4);flex-wrap:wrap;font-family:var(--font-mono)}
 
 /* ═══════════ 输入区 ═══════════ */
-.composer{flex-shrink:0;padding:12px 24px 18px;border-top:1px solid var(--c-border-light);background:var(--c-surface)}
+/* 🆕 2026-10-06（用户：「这行文字下方空白 px 有点大…能不能往下再移点」）：
+   `padding-bottom` **18 → 10**。整块因此**往下移 8px**，`foot` 底边到屏幕底 18 → 10。
+   ✅ 实测（headless Chrome，1440×813）：改前 `foot.bottom→屏幕底 = 18.00px`，
+   `elementFromPoint(正中, 屏幕底−1)` 就是 `.composer` 自己 ⇒ 那 18px **全是这条
+   `padding-bottom`**，下面没有别的盒子在占位（⛔ 别去别处找）。`18` 是模块第一版
+   （v0.112.0）随手给的，全仓无注释、无判据依赖它。
+   🔴 **连带面（改这个数必须一起看）**：`.conv-pop` 的 `bottom:56px` 是**相对
+   `.chat-wrap`（= 屏幕底）**的绝对值，**不是**相对 composer ⇒ 这里是唯一一处
+   「composer 高度变了、浮层却没跟着动」的耦合点，⛔ 别只改一边。 */
+.composer{flex-shrink:0;padding:12px 24px 10px;border-top:1px solid var(--c-border-light);background:var(--c-surface)}
 .composer-box{display:flex;gap:var(--space-3);align-items:flex-end;background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:var(--radius);padding:8px 8px 8px 14px;transition:border-color .15s,box-shadow .15s}
 .composer-box:focus-within{border-color:var(--c-accent);box-shadow:0 0 0 3px var(--c-accent-light)}
 .composer textarea{flex:1;border:none;background:none;outline:none;resize:none;font-size:13px;line-height:1.75;max-height:140px;min-height:26px;color:var(--c-text)}
@@ -433,6 +535,53 @@ input,select,textarea,button{font-family:inherit}
 .new-conv{background:none;border:none;padding:0;font:inherit;color:var(--c-text-muted);cursor:pointer;display:inline-flex;align-items:center;gap:var(--space-1);transition:color .15s}
 .new-conv:hover:not(:disabled){color:var(--c-accent)}
 .new-conv:disabled{opacity:.5;cursor:not-allowed}
+/* 🔴 **图标与文字对齐**（用户 2026-10-06：「图标和文字没有垂直居中」）。
+   两件事叠在一起，所以修法也是两件：
+
+   ① **模板里那个 `<span style="width:13px;height:13px">` 是无效的**，已删。
+   `icons.js` 的 `I()` 生成的 `<svg>` **自带行内** `style="width:18px;height:18px…"`
+   （`icons.js:5`）。那个 span 在 `inline-flex` 里被**块化**成 13×13 的盒，
+   可里面的 svg 照样 18px ⇒ **从盒底溢出去 5px** ⇒ 视觉上图标比文字低一截。
+   ⛔ 别把宽高写回那个 span：它管不住 svg，只会再骗一次人。
+
+   ② 🔴🔴 **这里的 `!important` 是必需的，不是手滑**：
+   svg 的宽高是**行内样式**，按 CSS 规范**优先级高于任何不带 `!important` 的选择器**。
+   ⇒ 本文件里其它同类规则 —— `.composer-send svg`(:474) / `.msg-avatar svg`(:363/:376) /
+   `.ext-badge svg`(:1130) / `.tk-ico svg`(:2137) 那一族 —— **一条都没生效过**，
+   全站图标一直是 `I()` 里那个 18px 的"生"尺寸。
+   ⚠️ 本批**只**修 composer 这一排（用户报的就是这里）；上面那几条**故意不一起动** ——
+   它们各自管着一片屏（消息气泡 / 头像 / 徽标 / 任务卡），要一片一片看过再改。
+   ⚠️⛔ **不能**改成去动 `icons.js` 的模板：那份模板要和
+   `frontend-extraction` / `frontend-crawl` / `static/js/icons.js` **逐字同形**。
+
+   ✅ **实测（2026-10-06，headless Chrome `--dump-dom` 里跑 `getComputedStyle`）**：
+   · 带行内 `width:18px` 的 svg 上挂 `#a svg{width:16px}`（**普通选择器**）⇒ 实测 **`18px`**，
+   该规则**不生效**（② 成立）；
+   · 同一条改成 `!important` ⇒ 实测 **`13px`**（① 的修法成立）；
+   · 真实选择器 `.new-conv svg{width:13px!important}` 打在真实 markup 上 ⇒ 实测 **`13px`**。
+   ⚠️ 本仓**没有** DOM 环境（无 jsdom / playwright），上面这三条是用
+   `/Applications/Google Chrome.app/.../Google Chrome --headless --dump-dom` 量的，
+   **不是** pytest/checks 里的一条闸门 —— 所以它⛔ **不会**在 CI 上重跑，
+   是本批的**一次性实测**（重跑命令：见本批对话/`pending-browser-verification`）。
+   13px 是**配 11px 文字**选的光学尺寸（该列 `.composer-foot` 是 `font-size:11px`）。 */
+.new-conv svg{width:13px!important;height:13px!important}
+
+/* 「数据脱敏」那颗勾选框：**与左边两颗按钮齐**（用户 2026-10-06：「也就数据脱敏这个还有间距」）。
+   🔴 原先这里是**一串行内样式** + 一个**裸 `<input>`**，三处不齐：
+   · 原生 checkbox 自带 `margin:3px 3px 3px 4px` ⇒ **左右间距不对称**（用户看到的就是它）；
+   · 行内写死的 `gap:5px` 不跟 token 走，与旁边两颗按钮的 `--space-1`/`--space-4` 又是第三套；
+   · 裸 `<input>` 的基线比 `inline-flex` 的两颗按钮低 ⇒ 三样东西的**下沿对不齐**。
+   ⇒ 收成一条规则：`margin:0` 抹掉原生外边距（本文件既有先例：`.cfg-slider input[type=range]`:2014
+   也是 `margin:0`），间距交给 `gap`，纵向交给 `align-items`。
+   ⚠️ `:has()` 也是本文件既有写法（`.ext-pick`:1422）。
+   ⛔ 不加 `accent-color`：本文件的滑块那条已经记着它和自绘轨道**不是叠加关系**，
+   勾选框要换色应当走别处（本批只治间距与对齐）。 */
+.mask-toggle{display:inline-flex;align-items:center;gap:var(--space-2);
+  cursor:pointer;color:var(--c-text-muted);transition:color .15s}
+.mask-toggle:hover{color:var(--c-accent)}
+.mask-toggle:has(input:disabled){opacity:.5;cursor:not-allowed}
+.mask-toggle input[type=checkbox]{flex-shrink:0;margin:0;cursor:pointer}
+.mask-toggle input[type=checkbox]:disabled{cursor:not-allowed}
 
 /* ═══════════ 空态 ═══════════ */
 .empty-fill{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px;color:var(--c-text-muted);text-align:center}

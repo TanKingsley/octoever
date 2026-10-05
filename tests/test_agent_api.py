@@ -837,3 +837,274 @@ def test_conversation_endpoints_require_auth(monkeypatch):
 
     assert anon.get("/api/v1/agent/conversation").status_code in (401, 403)
     assert anon.post("/api/v1/agent/conversation").status_code in (401, 403)
+
+
+# ═══════════════════════════════════════════════════════════
+# 会话列表（看 / 切 / 改名 / 删）—— 2026-10-05
+# ═══════════════════════════════════════════════════════════
+#
+# ⚠️ 注意路径只差一个 `s`：`/agent/conversation`（单数）= **当前**线程；
+# `/agent/conversations`（复数）= 列表 / 操作**某一条**。本组全部走复数。
+
+def _thread(client, question="本月案件同比") -> str:
+    """跑一轮问答，返回那条线程的 id（顺带保证它有 ≥1 轮）。"""
+    return _done_of(_run(client, question))["conversation_id"]
+
+
+def test_list_conversations_excludes_empty_threads(_user, _fake_agent, monkeypatch):
+    """🔴 点「新对话」留下的**零轮次**行不许出现在列表里。
+
+    ⚠️ 这条守的是**正确性**不是性能：`.limit(100)` 之后再在 Python 里筛空线程，
+    会让「库里有 300 条非空线程」的列表**静默返回 0 条**。
+
+    🔴🔴 **变异要两处改动，⛔ 不是「join 改 outerjoin」**（2026-10-05 当场跑过：
+    只改 `join()` ⇒ 用例**照绿** —— `WHERE` 里的 `TurnModel.tenant_id` 压在右侧表上，
+    SQL 语义会把外连接拽回内连接）。真要弄坏：**同时**把租户条件从 `WHERE` 挪进 `ON`
+    （= 人做外连接时的自然写法）⇒ 空线程冒出来 ⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+    client = _client()
+
+    cid = _thread(client)
+    empty = client.post("/api/v1/agent/conversation").json()["conversation_id"]
+
+    body = client.get("/api/v1/agent/conversations").json()
+    ids = [c["conversation_id"] for c in body["conversations"]]
+    assert cid in ids
+    assert empty not in ids, "零轮次线程混进列表了（点几次「新对话」就有几条垃圾）"
+    assert body["count"] == len(ids)
+
+
+def test_list_conversations_row_has_the_three_display_fields(_user, _fake_agent, monkeypatch):
+    """每行要有**标题 / 轮次数 / 时间** —— 前端那行显示「12 轮 · 3 天前」。
+
+    🔴 `turns` 是**轮次数（整数）**，与 `turns()` 那个返回轮次数组的方法**不是一个东西** ——
+    名字撞得很近。变异：把 `list_threads` 的 `"turns"` 改成轮次数组 ⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+    client = _client()
+
+    cid = _thread(client)
+
+    (row,) = client.get("/api/v1/agent/conversations").json()["conversations"]
+    assert row["conversation_id"] == cid
+    assert row["title"] == "本月案件同比"
+    assert row["turns"] == 1, "轮次数必须是整数，不是轮次数组"
+    assert row["updated_at"] and row["created_at"]
+
+
+def test_conversation_by_id_reports_first_seq(_user, _fake_agent, monkeypatch):
+    """🔴 `first_seq` = 首条轮次的 `seq`，前端靠它提示「更早的记录已清理」。
+
+    这里**手工删掉第 1 轮**来复现 TTL 的效果（会话按 `updated_at` 判超期、
+    轮次按 `created_at` ⇒ "还活着但很老"的线程，早期轮次会被删掉）。
+
+    变异：`first_seq` 改成恒 `1`（或前端自己按 `seq` 缺口推）⇒ 变红。
+    🔴 分工的成文依据是 `ExtView.vue` 那段 `probedAt` 的注释：**判断在后端、前端只表述**
+    ⇒ ⛔ 别在前端按缺口自己推，否则"什么算被清理"有了两份定义。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+    client = _client()
+    cid = _thread(client)
+    _run(client, "第二轮", conversation_id=cid)
+
+    body = client.get(f"/api/v1/agent/conversations/{cid}").json()
+    assert body["first_seq"] == 1, "正常线程不该提示「更早的已清理」"
+    assert body["count"] == 2
+
+    from octoever.models.agent import AgentTurn as TurnModel
+    from octoever.models.base import get_meta_session
+
+    session = get_meta_session()
+    try:
+        session.query(TurnModel).filter(TurnModel.conversation_id == cid,
+                                        TurnModel.seq == 1).delete()
+        session.commit()
+    finally:
+        session.close()
+
+    body = client.get(f"/api/v1/agent/conversations/{cid}").json()
+    assert body["first_seq"] == 2, "早期轮次被清理了，首条 seq 却还说是 1"
+    assert body["count"] == 1
+
+
+def test_conversation_by_id_is_404_for_another_user(
+        _user, _second_user, _fake_agent, monkeypatch):
+    """🔴 越权一律 **404**（⛔ 不是 403）—— 403 等于承认这条 id 存在、可被枚举。
+
+    变异：改成 `raise HTTPException(403)` ⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+    cid = _thread(_client())
+
+    assert _client("other_user").get(
+        f"/api/v1/agent/conversations/{cid}").status_code == 404
+    assert _client().get("/api/v1/agent/conversations/deadbeef0000").status_code == 404
+
+
+def test_rename_rejects_blank_titles(_user, _fake_agent, monkeypatch):
+    """🔴🔴 空 / 全空白 ⇒ **400**（`min_length=1` 拦不住 `"   "`）。
+
+    允许存进空串的话，下一轮提问会被 `append_turn:202` 的
+    `if not conv.title or conv.title == "新对话"` 当成"还没起过名"直接覆盖
+    ⇒ 用户看到**「我改的名字自己变回去了」**，而且**不报错**。
+
+    变异：端点层去掉 `if not title: raise 400`，改成直接存 `req.title` ⇒ 变红
+    （`"   "` 会 200）。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+    client = _client()
+    cid = _thread(client)
+
+    for blank in ("", "   ", "\t\n "):
+        r = client.patch(f"/api/v1/agent/conversations/{cid}", json={"title": blank})
+        assert r.status_code in (400, 422), f"空标题被接受了：{blank!r} → {r.status_code}"
+
+
+def test_rename_survives_the_next_turn(_user, _fake_agent, monkeypatch):
+    """🔴 改过的名字**下一轮提问不许被覆盖**（= 404 + 400 两道闸焊死的那条不变式）。
+
+    变异：`AgentConversationStore.rename` 里改成 `row.title = (title or "")`（不拦空）
+    且端点层去掉 400 ⇒ 本用例仍绿（这里传的是非空值）⇒ 所以**空**那一半
+    由 `test_rename_rejects_blank_titles` 单独守，两条合起来才是完整的不变式。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+    client = _client()
+    cid = _thread(client, "帮我看看这个")
+
+    r = client.patch(f"/api/v1/agent/conversations/{cid}", json={"title": "案件同比口径确认"})
+    assert r.status_code == 200, r.text
+    assert r.json()["title"] == "案件同比口径确认"
+
+    _run(client, "再算一次", conversation_id=cid)
+
+    (row,) = client.get("/api/v1/agent/conversations").json()["conversations"]
+    assert row["title"] == "案件同比口径确认", "改的名字被下一轮提问覆盖了"
+
+
+def test_rename_is_404_for_another_user(_user, _second_user, _fake_agent, monkeypatch):
+    """🔴 越权改名 ⇒ 404，且**原名不变**。变异：端点改成不查 `owns` ⇒ 变红。"""
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+    client = _client()
+    cid = _thread(client, "原名")
+
+    r = _client("other_user").patch(
+        f"/api/v1/agent/conversations/{cid}", json={"title": "被改了"})
+    assert r.status_code == 404
+    assert client.get("/api/v1/agent/conversations").json()["conversations"][0]["title"] == "原名"
+
+
+def test_rename_does_not_reorder_the_list(_user, _fake_agent, monkeypatch):
+    """🔴 改名 **不 bump `updated_at`** ⇒ 那一行**不当着用户的面跳走**。
+
+    变异：`rename` 里加 `row.updated_at = datetime.now()` ⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+    client = _client()
+    older = _thread(client, "早的那条")
+    newer = _thread(client, "晚的那条")
+
+    before = [c["conversation_id"] for c in client.get("/api/v1/agent/conversations").json()["conversations"]]
+    assert before == [newer, older]
+
+    client.patch(f"/api/v1/agent/conversations/{older}", json={"title": "改个名"})
+
+    after = [c["conversation_id"] for c in client.get("/api/v1/agent/conversations").json()["conversations"]]
+    assert after == before, "改名把那一行顶到最前面了"
+
+
+def test_delete_conversation_drops_the_thread_and_audits_without_the_title(
+        _user, _fake_agent, monkeypatch):
+    """🔴 删除：线程连同轮次一起没；**进审计**，但审计里 ⛔ **不带 `title`**。
+
+    为什么要审计：TTL 清理**已经**审计了「删会话」（`retention.py:64` 的 `agent.retention`）
+    ⇒ 用户主动删却不记，审计表里这一类事件**只有系统那一半**，事后回看会以为"没人删过"。
+    🔴 为什么不记 title：`title = question[:40]`，**它就是用户的原始问题**，
+    而**审计的可见范围比内容宽**（同 `routes_agent.py:1160-1161` 那条提示词的判例）。
+
+    变异：① 去掉 `audit(...)` ⇒ 变红；② detail 里加上 `title` ⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+    client = _client()
+    cid = _thread(client, "含内部表名的问句 dwd_case_detail")
+
+    import octoever.utils.audit_log as AuditMod
+
+    seen: list[tuple] = []
+    monkeypatch.setattr(AuditMod, "audit",
+                        lambda user, action, detail, ip="": seen.append((user, action, detail, ip)))
+
+    r = client.delete(f"/api/v1/agent/conversations/{cid}")
+    assert r.status_code == 200, r.text
+    assert r.json()["turns"] == 1
+
+    assert client.get("/api/v1/agent/conversations").json()["conversations"] == []
+    assert client.get(f"/api/v1/agent/conversations/{cid}").status_code == 404
+    assert client.post("/api/v1/agent/conversation").json()["conversation_id"]
+
+    assert len(seen) == 1, "删除没进审计"
+    _user_name, action, detail, _ip = seen[0]
+    assert "会话" in action
+    assert cid in detail and "轮次=1" in detail
+    assert "dwd_case_detail" not in detail, "审计里带了 title —— 那就是用户的原始问题"
+
+
+def test_delete_current_thread_leaves_the_empty_state(_user, _fake_agent, monkeypatch):
+    """✅ 删「当前」那条**服务端零特殊分支**：之后 `GET /conversation` 回到空态（**不是 404**）。
+
+    变异：删当前时顺手把 `current()` 改成 404 ⇒ 变红（前端首屏就会报错）。
+    """
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+    client = _client()
+    cid = _thread(client)
+
+    assert client.delete(f"/api/v1/agent/conversations/{cid}").status_code == 200
+
+    body = client.get("/api/v1/agent/conversation").json()
+    assert body == {"conversation_id": "", "turns": [], "count": 0}
+
+
+def test_delete_is_404_for_another_user(_user, _second_user, _fake_agent, monkeypatch):
+    """🔴 越权删 ⇒ 404，且那条线程**还在**。变异：端点不查 `owns` ⇒ 变红。"""
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": True})
+    _fake_agent([])
+    client = _client()
+    cid = _thread(client)
+
+    assert _client("other_user").delete(
+        f"/api/v1/agent/conversations/{cid}").status_code == 404
+    assert client.get(f"/api/v1/agent/conversations/{cid}").status_code == 200
+
+
+def test_conversation_list_endpoints_403_when_module_disabled(_user, monkeypatch):
+    """🔴 `agent` 关闭 ⇒ **四条新端点全部 403**（新端点最容易漏挂闸）。
+
+    变异：任一条忘了写 `dependencies=_GATE` ⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"agent": False})
+    client = _client()
+
+    assert client.get("/api/v1/agent/conversations").status_code == 403
+    assert client.get("/api/v1/agent/conversations/x").status_code == 403
+    assert client.patch("/api/v1/agent/conversations/x",
+                        json={"title": "t"}).status_code == 403
+    assert client.delete("/api/v1/agent/conversations/x").status_code == 403
+
+
+def test_conversation_list_endpoints_require_auth(monkeypatch):
+    """未登录 ⇒ 401/403（照既有两条端点的口径）。"""
+    _stub_features(monkeypatch, {"agent": True})
+    anon = TestClient(app)
+
+    assert anon.get("/api/v1/agent/conversations").status_code in (401, 403)
+    assert anon.delete("/api/v1/agent/conversations/x").status_code in (401, 403)

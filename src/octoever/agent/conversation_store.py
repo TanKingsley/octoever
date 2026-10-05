@@ -40,6 +40,14 @@ logger = logging.getLogger(__name__)
 #: `GET /agent/conversation` 单次最多回吐多少轮（防长线程整表回吐 answer + trace JSON）。
 MAX_RESTORE_TURNS = 200
 
+#: `GET /agent/conversations` 一次最多列出多少条线程（硬上限、超出截断，**无 `offset`**）。
+#: 照 `task_store.MAX_LIST_TASKS = 100` 的先例。100 条 × 30 天 TTL 够不着需要翻页的规模。
+MAX_LIST_CONVERSATIONS = 100
+
+#: 线程标题的列宽（`models/agent.py` 的 `title` 是 `String(200)`）。
+#: 自动标题只写 40 字，**改名**可以用满这一列 ⇒ 行内显示靠 CSS 截断，⛔ 不值得为它改列。
+MAX_CONVERSATION_TITLE = 200
+
 
 class AgentConversationStore:
     """一个 (租户, 用户) 桶内的 agent 会话读写。"""
@@ -211,6 +219,83 @@ class AgentConversationStore:
         finally:
             session.close()
 
+    def rename(self, conv_id: str, title: str) -> bool:
+        """改线程标题。`False` = 线程不归你 / 不存在（调用方翻 **404**）。
+
+        🔴 **为什么不额外做"拒绝空串"**：那一条在**端点层**（空 / 全空白 ⇒ 400），
+        这里不再判一次。理由与 `turns_by_task` 的 `!= ""` 同源 ——
+        同一道判断写在两处，就有两份可以**各自漂移**的真值；
+        而这里的职责只有一句：**在作用域内找到这一行、把 title 换成给的值**。
+        ⚠️ 但要是调用方真传了空串，下游 `append_turn:202` 的
+        `if not conv.title or conv.title == "新对话"` 会把它当"没标题"重新覆盖
+        ⇒ 用户会看到「我改的名字自己变回去了」。⇒ **那道理必须在端点层焊死**。
+
+        🔴🔴 **刻意不碰 `updated_at`**：它是列表的**排序键**
+        （`current()` 的 `updated_at DESC, seq DESC, id DESC`），bump 的话用户改完名字，
+        那一行会**当着他的面跳到最上面**。
+        ⚠️ 代价如实记着：**改名不延长 TTL**（`retention.py` 按 `updated_at` 判超期）。
+        这是对的 —— 改名不是"又聊了一次"；但只要之后又提了一个问题，
+        `append_turn` 照常 bump，那条线程就正常续命。
+        """
+        from ..models.base import get_meta_session
+        from ..models.agent import AgentConversation as ConvModel
+
+        session = get_meta_session()
+        try:
+            row = self._conv_query(session).filter(ConvModel.id == conv_id).first()
+            if row is None:
+                return False
+            row.title = title
+            session.commit()
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def delete(self, conv_id: str) -> int | None:
+        """删掉一条线程**连同它所有的轮次**，返回删掉的轮次数。
+
+        `None` = 线程不归你 / 不存在（调用方翻 **404**）。
+
+        🔴 **两件事必须在同一个事务里**（照 `retention.py:28-31` 那条既有不变式）：
+        「conversations 与 turns 必须同批删」，理由正是它写的
+        「左栏还有一个会话，**点进去是空的**」。删一半（先删线程再删轮次、中间失败）
+        会正好造出那个状态。
+
+        🔴 **`conversation_id` 是普通列、没有外键也没有 CASCADE**
+        （`models/agent.py:18` 写明了理由）⇒ **没有"数据库帮我删轮次"这回事**，
+        轮次必须显式删。⛔ 别以为 DB 会级联。
+
+        🔴 **返回值就是审计要的「轮次数」**（`routes_agent.py` 那条删除端点的 detail
+        「删会话 1 条 / 轮次 N」）。一次 `COUNT` 是顺手的，⛔ 别让调用方再查一遍 ——
+        删完之后再数就只会数到 0。
+        """
+        from ..models.base import get_meta_session
+        from ..models.agent import AgentConversation as ConvModel
+        from ..models.agent import AgentTurn as TurnModel
+
+        session = get_meta_session()
+        try:
+            row = self._conv_query(session).filter(ConvModel.id == conv_id).first()
+            if row is None:
+                return None
+            n = (
+                session.query(TurnModel)
+                .filter(TurnModel.conversation_id == conv_id,
+                        TurnModel.tenant_id == self._tenant_id)
+                .delete(synchronize_session=False)
+            )
+            session.delete(row)
+            session.commit()
+            return int(n or 0)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
     # ── 读 ────────────────────────────────────────────────────
     def current(self) -> tuple[str, list[dict]]:
         """当前线程（`updated_at` 最新）+ 它的轮次，供前端**刷新恢复**。
@@ -238,6 +323,80 @@ class AgentConversationStore:
         if not conv_id:
             return "", []
         return conv_id, self.turns(conv_id, limit=MAX_RESTORE_TURNS)
+
+    def list_threads(self, limit: int = MAX_LIST_CONVERSATIONS) -> list[dict]:
+        """本用户可见的线程列表，`updated_at DESC, seq DESC, id DESC`。
+
+        🔴🔴 **空线程必须筛掉，而且筛选发生在 `.limit()` **之前**。**
+        这不是性能偏好，是**正确性**：`.limit(100)` 拿回 100 条之后再在 Python 里
+        筛掉空线程，那么库里明明有 300 条非空线程，也可能返回 **0 条**
+        —— 用户看到空列表，以为记录没了，**且不报错**。
+
+        ✅ **这里的"筛"就是那个 `JOIN` 本身**：`JOIN` 是 **INNER**，
+        零轮次的线程根本进不了结果集 ⇒ 它在 SQL 里、在 `GROUP BY` 与 `LIMIT` 之前，
+        不需要第二条 `HAVING`。
+
+        ⚠️⚠️ **这道筛有两道护栏，实测过（2026-10-05）**：
+        · 护栏 ① 是 `JOIN` 的 INNER 语义；
+        · 护栏 ② 是 `WHERE` 里的 `TurnModel.tenant_id == self._tenant_id`
+          —— 它压在**右侧表**的列上，SQL 语义等价于把外连接**又拽回内连接**
+          （NULL 行上的 `=` 结果是 NULL ⇒ 整行被 `WHERE` 刷掉）。
+        ⇒ **只把 `join()` 改成 `outerjoin()`，列表行为一个字节都不变**（当场跑过，用例仍绿）。
+        真要弄坏它，得**同时**把租户条件从 `WHERE` 挪进 `ON` —— 而那正是做外连接时的
+        **自然写法**，所以这个坏法**很现实**。
+        ⇒ 变异装置里对应的那条**是两处改动**，不是"改个 join"；
+        ⛔ 别写成"join 改 outerjoin ⇒ 变红"（跑不红，会让人误以为用例没覆盖）。
+        守它的用例：`test_list_threads_excludes_empty_threads`（store 侧）
+        ＋ `test_list_conversations_excludes_empty_threads`（端点侧）。
+
+        ⚠️ 为什么非要筛：`create()` **立刻建行**（用户点一次「新对话」就多一条零轮次、
+        标题 `"新对话"` 的行）。⛔ **不能靠"把 `create()` 改懒建"来消灭它们** ——
+        那正是 **P1-E1**（点完「新对话」不提问就刷新 ⇒ 被 `current()` 拉回旧线程）
+        修掉的可复现 bug，见 `models/agent.py` 与 `agent-design.md:610`。
+
+        🔴 **`turns` 是一个 SQL `COUNT`，⛔ 不是 `len(self.turns(id))`**：
+        `turns()` 有 `limit=MAX_RESTORE_TURNS`（200）⇒ 长线程会**算少**；
+        被 TTL 删过早期轮次的更会算少 —— 而"算少"正好把**轮次跳号**这个事实藏起来
+        （前端要靠它提示「更早的记录已按留存策略清理」）。
+        顺带：它和上面那个 `JOIN` 共用同一次聚合，**不多一次查询**。
+
+        ⚠️ 返回的 `turns` 是**轮次数**（整数），与 `turns()` 那个返回轮次数组的方法
+        **不是一个东西** —— 名字撞得很近，读的时候留意。
+        """
+        from sqlalchemy import func as sa_func
+
+        from ..models.base import get_meta_session
+        from ..models.agent import AgentConversation as ConvModel
+        from ..models.agent import AgentTurn as TurnModel
+
+        session = get_meta_session()
+        try:
+            rows = (
+                session.query(ConvModel, sa_func.count(TurnModel.id))
+                .join(TurnModel, TurnModel.conversation_id == ConvModel.id)
+                .filter(ConvModel.tenant_id == self._tenant_id,
+                        ConvModel.username == self._username,
+                        TurnModel.tenant_id == self._tenant_id)
+                .group_by(ConvModel.id)
+                # 排序三键照抄 `current()`：`updated_at` 是秒级，同秒并列时
+                # 只按它会**随机**排序（`seq` 的列注释详述了同一个理由）。
+                .order_by(ConvModel.updated_at.desc(), ConvModel.seq.desc(),
+                          ConvModel.id.desc())
+                .limit(max(1, int(limit)))
+                .all()
+            )
+            return [
+                {
+                    "conversation_id": c.id,
+                    "title": c.title or "",
+                    "turns": int(n or 0),
+                    "updated_at": c.updated_at.isoformat() if c.updated_at else "",
+                    "created_at": c.created_at.isoformat() if c.created_at else "",
+                }
+                for c, n in rows
+            ]
+        finally:
+            session.close()
 
     def turns(self, conv_id: str, limit: int = MAX_RESTORE_TURNS) -> list[dict]:
         """线程内的轮次，**按 `seq` 正序**（时间顺序，供整段还原）。

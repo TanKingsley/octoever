@@ -834,6 +834,82 @@ export const useAppStore = defineStore('app', () => {
     return conversationId.value
   }
 
+  /* ── 🆕 「历史对话」（2026-10-05）────────────────────────────────────────
+     四个动作与上面三个**挨着放**（本仓既有分法：会话动作全在这两段里，⛔ 别拆两处）。
+
+     🔴🔴 **这一层不存列表**：`listConversations()` **返回**数组，⛔ 不写进任何 `ref`。
+     依据就是上面 `conversationId` 那段注释立的规矩 —— 「每次挂载都从服务端重新还原，
+     比在 store 里维护一份易失副本更不容易漂」。数组由 `ConversationList.vue` 自己拿，
+     浮层一关就丢。
+
+     🔴 **改 `conversationId` 只有 `_setThread()` 这一个入口**：切换（`switchConversation`）
+     与「删掉的是当前那条」（`removeConversation`）都要动它，两份实现迟早只改一份。
+
+     ⚠️⚠️ **"指针与 `messages` 必须一起换"这条，store 只能安排、保不了。**
+     `messages` 是 `ChatView` 的**局部** `ref`（`ChatView.vue:465`），**不在 store 里**
+     —— 代码里**零处**：本文件出现的 `messages` **全在注释中**（含你正在读的这几行）。
+     ⚠️ **核这件事⛔ 别用 `grep -c`**：它把注释一起数进来 ⇒ 既**恒不为 0**，
+     又会随注释增删而变（本批写这几行时它就自己从 7 变 8）。
+     ⇒ 要核就 `grep -n messages stores/app.js` **逐行看**，或直接
+     `node -e` 走 AST 数标识符。**别把任何数字写进判据。**
+     ⇒ 约定是：这三个动作**要么抛错、要么已经把指针换好了**；调用方拿到轮次后
+     **在同一个 tick 里**赋给 `messages`。
+     🔴 **两个入口，形状不同**（别以为只有一条路）：
+     · `switchConversation(id)` —— **返回** `{ turns, firstSeq }`，调用方自己赋屏
+       （`ChatView.onPickConversation`，`ChatView.vue:943`）；
+     · `removeConversation(id)` —— **返回** `wasCurrent`，调用方据此转发
+       `emit('pick', '')`，**合流进上面同一个函数**（`ConversationList.commitDelete`）。
+     🔴 设计稿 §3.6 理由 1 原本写「`conversationId` 与 `messages` 都是 store 的」
+     —— **那半句是错的**，10-05 当场核订正；理由 2（P1-E2 不随组件生命周期漂）与
+     理由 3（与现有三个动作挨着）仍然成立，所以动作照样放这里。 */
+  function _setThread(convId) { conversationId.value = convId || '' }
+
+  /** 拉历史会话列表。**返回**数组，⛔ 不进 store 常驻（见上）。
+      抛错交给调用方渲染 —— 拉不到列表要让人看见，⛔ 不能显示成"你没有历史对话"。 */
+  async function listConversations() {
+    const r = await api('/api/v1/agent/conversations', { _silent: true })
+    const d = await r.json()
+    return d.conversations || []
+  }
+
+  /** 切到某条线程。**取到了才动指针**，返回 `{turns, firstSeq}`。
+      🔴 顺序是**先取后换**，⛔ 不是先换后取：先换的话，取失败就变成
+      「屏幕上还是 A 的内容、下次提问却写进 B」—— 比"没切成功"糟得多，而且**不报错**。
+      照 `loadConversation()` 的 docstring：失败时 `conversationId` 保持不动。 */
+  async function switchConversation(id) {
+    const r = await api(`/api/v1/agent/conversations/${encodeURIComponent(id)}`,
+                        { _silent: true })
+    const d = await r.json()
+    _setThread(d.conversation_id || id)
+    return { turns: d.turns || [], firstSeq: d.first_seq || 0 }
+  }
+
+  /** 改名。成功后**不本地改数组** ⇒ 由调用方重取列表：
+      本地改会和"服务端不 bump `updated_at`"（§2.6）打架 —— **排序真相在服务端**。 */
+  async function renameConversation(id, title) {
+    const r = await api(`/api/v1/agent/conversations/${encodeURIComponent(id)}`,
+                        { method: 'PATCH', body: { title } })
+    return await r.json()
+  }
+
+  /** 删除。**删的若是当前那条**返回 `true`（指针已清空；调用方负责把 `messages` 一起清）。
+
+      🔴 指针与 `messages` **必须一起清**：只清指针不清消息 ⇒ 屏幕上还留着一条
+      **已经删掉**的对话，用户看得到内容、再提问却被服务端懒建进新线程 ⇒
+      **内容凭空换掉**。这与「切换」是同一条纪律 ⇒ 与它共用 `_setThread`。
+
+      🔴 **⛔ 这里不顺手 `newConversation()` 顶一条新的**：那会留下一行零轮次的新线程
+      （`create()` 立刻建行），而列表恰好要把它筛掉 ⇒ 白建。
+      空串态本来就是合法的 —— `GET /agent/conversation` 明写无线程返回 `{"", []}`「不是 404」。 */
+  async function removeConversation(id) {
+    const r = await api(`/api/v1/agent/conversations/${encodeURIComponent(id)}`,
+                        { method: 'DELETE' })
+    await r.json()
+    const wasCurrent = conversationId.value === id
+    if (wasCurrent) _setThread('')
+    return wasCurrent
+  }
+
   /* ── 阶段 2：任务（`agent/tasks` 六个端点在这里各有一份实现）──────────
      🔴 三条调用方必须记住的契约（全在 `api/routes_agent.py` 的 docstring 里）：
 
@@ -1197,6 +1273,7 @@ export const useAppStore = defineStore('app', () => {
            agentPrompt, promptSave, loadAgentPrompt, saveAgentPrompt, rollbackAgentPrompt,
            canConfigureExternal, role, level, cfgSave, tenantId, tenantName,
            conversationId, loadConversation, newConversation,
+           listConversations, switchConversation, renameConversation, removeConversation,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            agentStats,
            evalListSets, evalGetSet, evalCreateSet, evalAddCases, evalRecentQuestions,

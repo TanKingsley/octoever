@@ -133,6 +133,7 @@ from .deps import get_tenant
 from .routes_extraction_utils import _require_role
 from .schemas import (
     AgentConfigRequest,
+    AgentConversationRenameRequest,
     AgentPromptRequest,
     AgentPromptRollbackRequest,
     AgentRunRequest,
@@ -1379,6 +1380,120 @@ async def new_conversation(request: Request):
     旧线程仍在库里（为将来做会话列表预留），但本批没有任何 UI 能走到它。
     """
     return {"conversation_id": _store(request).create()}
+
+
+# ═══════════════════════════════════════════════════════════
+#  会话列表（看 / 切 / 改名 / 删）
+# ═══════════════════════════════════════════════════════════
+
+# ⚠️ 这组路径与上面两个**只差一个 `s`**：`/conversation`（单数）= **当前**线程，
+# `/conversations`（复数）= **列/操作某条**线程。FastAPI 里是两个不同的字面量路径、
+# 不冲突，但对人是个坑 ⇒ 两种语义在 URL 上就分开，⛔ 别给单数那条加 `?id=`
+# （那条 docstring 明写「没有 `conversation_id` 入参」，加进去等于把两种语义揉成一个端点）。
+
+
+@router.get("/conversations", dependencies=_GATE)
+async def list_conversations(request: Request):
+    """本用户可见的**线程列表** —— 供「历史对话」浮层。
+
+    🔴 **只列有轮次的线程**，且筛选在 SQL 里、在 `LIMIT` 之前
+    （见 `AgentConversationStore.list_threads` 的 docstring：先截断再筛会**静默返回 0 条**）。
+
+    ⚠️ **上限 100、无 `offset`**：口径照 `list_tasks`（`:1457-1458`）
+    「真到了需要翻页的规模，正确的做法是把筛选条件下推到 SQL，而不是加一个 `offset`」。
+
+    🔴 **界面上 ⛔ 不能承诺"全部历史"**：`agent_conversations` 受 30 天 TTL 管
+    （`retention.py` 按 `updated_at` 判超期）⇒ 这个列表**天然只覆盖 30 天**。
+    """
+    rows = _store(request).list_threads()
+    return {"conversations": rows, "count": len(rows)}
+
+
+@router.get("/conversations/{conv_id}", dependencies=_GATE)
+async def get_conversation_by_id(request: Request, conv_id: str):
+    """取**某一条**线程的轮次 —— 点列表里的一行就调它。
+
+    🔴 404 而不是 403，走 `owns()` 的作用域校验（详见 `conversation_store.py:12-14`：
+    403 等于承认「这条 id 存在，只是不归你」，拿 id 试一遍就能枚举别人建了哪些线程）。
+
+    🆕 **`first_seq`** = 首条轮次的 `seq`，**不是 1 就说明"更早的看不到了"**
+    （会话按 `updated_at` 判超期、轮次按 `created_at`，两者不同步 ⇒
+    "还活着但很老"的线程，早期轮次可能已被 TTL 删掉）。
+    数据是现成的 —— `turns()` 的 `_turn_dict` 本就有 `seq`，取首条即可，**不多一次查询**。
+
+    🔴 **判断在后端、前端只表述**（`ExtView.vue` 那段 `probedAt` 的注释立的分工）：
+    前端**不按 `seq` 缺口自己推**，否则"什么算被清理"就有两份定义。
+    ⚠️ 一个数同时盖两种原因（TTL 删了一半 / 轮次超过 `MAX_RESTORE_TURNS` 被截断），
+    这是**有意的** —— 拆开就得在屏上解释内部概念，而它对用户没有意义。
+    """
+    store = _store(request)
+    if not store.owns(conv_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    turns = store.turns(conv_id)
+    first_seq = int(turns[0]["seq"]) if turns else 0
+    return {"conversation_id": conv_id, "turns": turns,
+            "first_seq": first_seq, "count": len(turns)}
+
+
+@router.patch("/conversations/{conv_id}", dependencies=_GATE)
+async def rename_conversation(request: Request, conv_id: str,
+                              req: AgentConversationRenameRequest):
+    """给一条线程**改名**。
+
+    🔴 **为什么值得做**：自动标题取自**第一个问题的前 40 字**
+    （`conversation_store.py:202-203`）⇒ 「帮我看看这个」这类开场，标题**等于没有**。
+    而列表一长，标题就是**唯一的识别手段**。
+
+    🔴🔴 **这里必须先判「trim 后为空」⇒ 400**（`min_length=1` 拦不住 `"   "`）。
+    允许存进空串的话，下一轮提问会被 `append_turn:202` 的
+    `if not conv.title or conv.title == "新对话"` 当成"还没起过名"直接覆盖
+    ⇒ 用户看到**「我改的名字自己变回去了」**，而且**不报错**。
+    焊死之后不变式只有一句话：**非空 title 永不被自动覆盖**。
+
+    ⚠️ **不进审计**：改名是纯标签操作，进审计只是噪声
+    （对照：`DELETE` 那条**要**进 —— 见那里的理由）。
+
+    🔴 **不 bump `updated_at`**（`AgentConversationStore.rename` 的 docstring 详述），
+    ⇒ 改完名字那一行**不会当着用户的面跳走**。
+    """
+    title = (req.title or "").strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="标题不能为空")
+    if not _store(request).rename(conv_id, title):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return {"conversation_id": conv_id, "title": title}
+
+
+@router.delete("/conversations/{conv_id}", dependencies=_GATE)
+async def delete_conversation(request: Request, conv_id: str):
+    """删掉一条线程**连同它所有的轮次**（同一个事务）。
+
+    ✅ **删「当前」那条不需要任何特殊逻辑**：`GET /agent/conversation` 在无线程时
+    返回 `{conversation_id: "", turns: []}`（`:1358` 明写**「不是 404」**），
+    前端的空串态本来就有，下一次提问走 `:1269` 的懒建 ⇒ **服务端零特殊分支**。
+    ⚠️ 但**前端必须把 `conversationId` 与 `messages` 一起清**（与「切换」同一条纪律）。
+
+    🔴 **要进审计**（10-05 拍板），依据是**一致性**：TTL 清理**已经**审计了「删会话」
+    （`retention.py:64` 的 `agent.retention`，detail 里就是「删会话 N 条」）。
+    用户主动删却不记 ⇒ 审计表里这一类事件**只有系统那一半**，
+    事后回看会得到「没人删过」的错误印象。
+
+    🔴🔴 **⛔ 不记 `title`**：`title = question[:40]`，**它就是用户的原始问题**，
+    可能含业务口径 / 内部表名。先例见本文件 `:1160-1161`（提示词那条）
+    「审计**只记长度与是否留档，不记正文**」—— 理由同源：**审计的可见范围比内容宽**。
+    轮次数从 `delete()` 顺手拿（删完再数就只会数到 0）。
+    """
+    store = _store(request)
+    n = store.delete(conv_id)
+    if n is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    from ..utils.audit_log import audit
+
+    audit(_current_user(request), "删除智能调度会话",
+          f"空间={get_tenant(request)} 会话={conv_id} 轮次={n}",
+          request.client.host if request.client else "")
+    return {"deleted": True, "conversation_id": conv_id, "turns": n}
 
 
 # ═══════════════════════════════════════════════════════════

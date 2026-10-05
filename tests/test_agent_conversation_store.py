@@ -469,3 +469,171 @@ def test_history_of_zero_turns_is_empty(monkeypatch, n):
     s.append_turn(cid, question="问", answer="答")
 
     assert s.history(cid) == []
+
+
+# ═══════════════════════════════════════════════════════════
+# 5. 会话列表 / 改名 / 删除（2026-10-05 新增）
+# ═══════════════════════════════════════════════════════════
+
+def test_list_threads_excludes_empty_threads():
+    """🔴 **零轮次的线程不进列表** —— 「新对话」每点一次就留一条这样的行。
+
+    ⛔ **不能反过来靠"把 `create()` 改成懒建"消灭这些行**：那是 P1-E1 修掉的
+    可复现 bug（点完「新对话」不提问就刷新 ⇒ 被 `current()` 拉回旧线程）。
+
+    🔴🔴 **变异要两处改动，⛔ 不是「join 改 outerjoin」**（2026-10-05 当场跑过：
+    只改 `join()` ⇒ 本用例**照绿**）。原因：`WHERE` 里的
+    `TurnModel.tenant_id == self._tenant_id` 压在右侧表上，SQL 语义会把外连接
+    拽回内连接（NULL 行上 `=` 求值为 NULL ⇒ 整行被刷掉）。
+    真弄坏：**同时**把租户条件从 `WHERE` 挪进 `ON`（= 人做外连接时的自然写法）⇒ 变红。
+    """
+    s = _store("alice")
+    with_turn = s.create()
+    s.append_turn(with_turn, question="有轮次", answer="答")
+    empty = s.create()  # 点了一次「新对话」但没提问
+    s.create()          # 再点一次
+
+    ids = [c["conversation_id"] for c in s.list_threads()]
+    assert ids == [with_turn], "零轮次线程混进列表了"
+    assert empty not in ids
+
+
+def test_list_threads_is_scoped_to_the_current_user():
+    """🔴 列表与其它读路径**同一条作用域纪律**（`_conv_query` 那一处定义）。
+
+    变异：`list_threads` 去掉 `username` 条件 ⇒ 变红。
+    """
+    alice = _store("alice")
+    cid = alice.create()
+    alice.append_turn(cid, question="机密问句", answer="机密答案")
+
+    assert _store("bob").list_threads() == []
+    assert [c["conversation_id"] for c in _store("alice", "other-tenant").list_threads()] == []
+
+
+def test_list_threads_breaks_same_second_ties_by_seq():
+    """🔴 同秒并列时靠 `seq` 兜底 —— 只按 `updated_at` 排会**随机**（照抄 `current()` 的理由）。
+
+    `updated_at` 是**秒级** `DateTime`：用例里两条线程必然落在同一秒，
+    于是能稳定地复现「只按 `updated_at` 排 = 顺序不确定」这个前提。
+    ⚠️ 这也是为什么本用例的预期是 `[second, first]`（`seq` 大的在前），
+    **不是**"先建的在前" —— 后者是 `ORDER BY created_at ASC` 的语义，不是这里的。
+
+    变异：排序只留 `updated_at`（去掉 `seq` / `id` 两个兜底键）⇒ 变红。
+    """
+    s = _store("alice")
+    first = s.create()
+    s.append_turn(first, question="早", answer="答")
+    second = s.create()
+    s.append_turn(second, question="晚", answer="答")
+
+    assert [c["conversation_id"] for c in s.list_threads()] == [second, first]
+
+
+def test_list_threads_counts_turns_by_sql_not_by_the_restore_cap():
+    """🔴🔴 轮次数必须是 **SQL `COUNT`**，⛔ 不是 `len(self.turns(id))`。
+
+    `turns()` 有 `limit=MAX_RESTORE_TURNS`（200）⇒ 数到 200 就停。
+    而**"算少"正好把「轮次跳号」这个事实藏起来** —— 前端要靠这个数提示
+    「更早的记录已按留存策略清理」。所以这里刻意造到 **201** 轮：
+    前 200 条与第 201 条在 `len(turns())` 那条错实现下**完全一样**，只有 COUNT 能分开。
+
+    变异：改成 `len(self.turns(c["conversation_id"]))` ⇒ 断言 201 处变红（得到 200）。
+    """
+    from octoever.agent.conversation_store import MAX_RESTORE_TURNS
+
+    s = _store("alice")
+    cid = s.create()
+    for i in range(MAX_RESTORE_TURNS + 1):
+        s.append_turn(cid, question=f"问{i}", answer=f"答{i}")
+
+    (row,) = s.list_threads()
+    assert row["turns"] == MAX_RESTORE_TURNS + 1, "轮次数被 MAX_RESTORE_TURNS 截断了"
+    assert len(s.turns(cid)) == MAX_RESTORE_TURNS, "前提变了：turns() 不再截断"
+
+
+def test_rename_does_not_bump_updated_at():
+    """🔴 改名 **不碰 `updated_at`** ⇒ 那一行不当着用户的面跳到最上面。
+
+    变异：`rename` 里加 `row.updated_at = datetime.now()` ⇒ 变红（第 2 条会跑到前面）。
+    """
+    s = _store("alice")
+    older = s.create()
+    s.append_turn(older, question="早", answer="答")
+    newer = s.create()
+    s.append_turn(newer, question="晚", answer="答")
+
+    assert [c["conversation_id"] for c in s.list_threads()] == [newer, older]
+    assert s.rename(older, "改了名") is True
+    assert [c["conversation_id"] for c in s.list_threads()] == [newer, older], \
+        "改名把那一行顶到最前面了 —— 用户会看到它在眼皮底下跳走"
+    assert [c["title"] for c in s.list_threads()] == ["晚", "改了名"]
+
+
+def test_rename_refuses_a_conversation_outside_the_scope():
+    """🔴 越权改名必须**改不动**（不是「改了但被拦」）。
+
+    变异：`rename` 只按 `id` 找行、不校验归属 ⇒ 变红。
+    """
+    alice = _store("alice")
+    cid = alice.create()
+    alice.append_turn(cid, question="原名", answer="答")
+
+    assert _store("bob").rename(cid, "被别人改了") is False
+    assert alice.list_threads()[0]["title"] == "原名"
+
+
+def test_rename_survives_the_next_turn():
+    """🔴🔴 改过的名字**下一轮提问不许被覆盖** —— 这是 §2.6 焊死「拒绝空串」的目的。
+
+    `append_turn:202` 的写入条件是 `if not conv.title or conv.title == "新对话"`：
+    改名一旦允许存空串，下一轮提问就会把它当"还没起过名"覆盖回 `question[:40]`，
+    用户看到**「我改的名字自己变回去了」**，且不报错。
+
+    变异：`rename` 里改成 `row.title = (title or "").strip()` 且不拦空串 ⇒
+    端点层的 400 就成了唯一防线；本用例守的是**非空**那一半
+    （`test_rename_rejects_blank_*` 守空的那一半）。
+    """
+    s = _store("alice")
+    cid = s.create()
+    s.append_turn(cid, question="帮我看看这个", answer="答")
+    s.rename(cid, "案件同比口径确认")
+    s.append_turn(cid, question="再算一次", answer="答")
+
+    assert s.list_threads()[0]["title"] == "案件同比口径确认"
+
+
+def test_delete_removes_the_thread_and_all_its_turns():
+    """🔴 删线程**连同它的轮次**，且**在同一个事务里**（照 `retention.py:28-31`）。
+
+    `conversation_id` 是普通列、**没有外键也没有 CASCADE**（`models/agent.py:18`）
+    ⇒ ⛔ 别以为数据库会帮着删轮次。
+
+    变异：`delete` 里去掉 `.delete()`（只删线程行）⇒ 变红；
+    或把两句拆到两个事务、中间 `commit` ⇒ 中途失败会留下"点进去是空的"线程。
+    """
+    s = _store("alice")
+    cid = s.create()
+    for i in range(3):
+        s.append_turn(cid, question=f"问{i}", answer=f"答{i}")
+
+    assert s.delete(cid) == 3, "返回值就是审计要的轮次数"
+    assert s.turns(cid) == []
+    assert s.list_threads() == []
+    # 🔴 线程行本身也没了（不是只清了轮次）
+    assert s.owns(cid) is False
+
+
+def test_delete_refuses_a_conversation_outside_the_scope():
+    """🔴 越权删必须**删不掉**，且返回 `None`（端点据此翻 404，⛔ 不是 403）。
+
+    变异：`delete` 的 `_conv_query` 换成裸 `session.query(ConvModel)` ⇒ 变红。
+    """
+    alice = _store("alice")
+    cid = alice.create()
+    alice.append_turn(cid, question="机密问句", answer="答")
+
+    assert _store("bob").delete(cid) is None
+    assert _store("alice", "other-tenant").delete(cid) is None
+    assert alice.owns(cid) is True, "别人的删除请求把这条线程删掉了"
+    assert len(alice.turns(cid)) == 1

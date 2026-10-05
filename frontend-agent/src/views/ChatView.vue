@@ -295,12 +295,25 @@
                  ⚠️ 旧线程**不删**（服务端只是轮转）；本批没有任何 UI 能再走到它。 -->
             <button class="new-conv" :disabled="sending" @click="startNew"
                     title="开一条新的会话线程（当前这条仍保留在服务端）">
-              <span v-html="Icons.plus" style="width:13px;height:13px;"></span>新对话
+              <span v-html="Icons.plus"></span>新对话
+            </button>
+            <!-- 🆕 历史对话浮层（2026-10-05）。🔴 **为什么放在这一排**：它**所有人可见**；
+                 左边那根栏是 `level>=100` 才渲染的（`App.vue` 的 `canConfigAgent`），
+                 而「找回我刚才的对话」是**全员**需求。
+                 🔴🔴 `@click.stop` **必须在**：浮层靠 document 上的监听实现"点外面关掉"
+                 ⇒ 少了这个 `.stop`，这一下会冒泡到 document，**浮层开了立刻又被关掉**
+                 （看着像"点了没反应"），而 build 与全部结构检查**全绿**。
+                 ⚠️ 与「新对话」不同，这颗**不禁用**：`sending` 时仍然要看历史、
+                 仍然可以改名与删别的线程 —— 只是浮层内部把"切换"与"删当前"禁掉了
+                 （见 `ConversationList.vue` 的 `pick` / `delDisabled`）。 -->
+            <button class="new-conv" @click.stop="toggleHistory"
+                    :title="'查看历史对话（最多 100 条 · 仅最近 30 天）'">
+              <span v-html="Icons.history"></span>历史
             </button>
             <!-- 脱敏口径是**服务端上下文**（模型改不了，见 routes_agent._build_ctx），
                  但要不要开由用户定 —— 不暴露这个开关，agent 就永远查的明文。 -->
-            <label style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;">
-              <input type="checkbox" v-model="masking" :disabled="sending" style="cursor:pointer;">
+            <label class="mask-toggle">
+              <input type="checkbox" v-model="masking" :disabled="sending">
               数据脱敏
             </label>
           </div>
@@ -324,6 +337,17 @@
          ③ 竖向中间那 56px 会盖住 `.col-handle` 的拖拽条（本按钮 z-index 更高）。
             这是**有意**的：整条边线其余高度都还能拖，中间那一段让给按钮。
             ⛔ 别为了"不挡拖拽"把它挪离竖向居中 —— 居中就是要的那个形状。 -->
+    <!-- 🆕 历史对话浮层（2026-10-05）。
+         🔴 **挂 `.chat-wrap` 的定位上下文，⛔ 不放进 `.msg-area`**：后者是**滚动容器**，
+         一个 `position:absolute` 的孩子会**跟着内容滚走**（「回到最新」那颗按钮踩过
+         同一个坑，上面 `.msg-area` 那段注释记着完整理由）。
+         ⚠️ `.chat-wrap` 是 `overflow-y:hidden` ⇒ 浮层**超出 wrap 上边界会被裁掉**，
+         而"裁掉多少"取决于窗口高度（活的）⇒ 浮层自带 `max-height` + 内部滚动（见 `agent.css`）。
+         ⚠️ 它**向上开**（往消息区方向），因为触发按钮在浮层下方的 composer 里。 -->
+    <ConversationList :open="showHistory" :current-id="app.conversationId"
+                      :sending="sending"
+                      @close="showHistory = false" @pick="onPickConversation" />
+
     <button class="trace-toggle" :class="{ collapsed: !showTrace }"
             :style="{ right: (showTrace ? traceW - 11 : 0) + 'px' }"
             :aria-expanded="showTrace"
@@ -345,6 +369,7 @@ import { useAppStore, isTerminal } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 import TracePanel from '../components/TracePanel.vue'
 import TaskCard from '../components/TaskCard.vue'
+import ConversationList from '../components/ConversationList.vue'
 import { labelOf } from '../lib/tool-labels.js'
 import { secs } from '../lib/duration.js'
 import { copyText } from '../lib/clipboard.js'
@@ -864,13 +889,82 @@ function jumpToLatest() {
   el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
 }
 
-/* 消息流被**整块换掉**（重新载入 / 新建对话 / 换线程）时把锚点清零 ——
-   否则上一个线程里"用户翻到半路"的那个距离会留到新线程上，表现是
+/* 消息流被**整块换掉**（重新载入 / 新建对话 / **切换线程** / 删掉当前线程）时把锚点清零
+   —— 否则上一个线程里"用户翻到半路"的那个距离会留到新线程上，表现是
    **新线程的第一个气泡不跟着滚到底**（看着像"发出去没反应"）。
-   调用点：`reloadFromServer` 与 `newConversation`。 */
+   🔴 调用点**三个**：`reloadFromServer`(:656) / `onPickConversation`(:944) / `startNew`(:1146)
+   —— 「删掉当前那条」走的是**同一个** `onPickConversation('')`，⛔ 不是第四处。
+   ⚠️ 上面那三处**只有两处**紧跟一句 `scrollToEnd()`（`onMounted` 那条独立的路上也有一句）。
+   📌 2026-10-06 补的是 `onPickConversation`：它此前只清锚点、**不滚**
+   ⇒ "从浮层切过去"停在最上面一条（用户报的），而**刷新页面反而正常** —— 差别就在这句。
+   ⚠️ 这个数字被 `checks/chatjump_struct_check.js` 按"带括号的出现次数"数着
+   （定义 1 + 调用 3 = **4**）⇒ 加调用点时**那条检查要一起改**，
+   不然 CI 先红在检查上，而不是红在功能上。
+   ✅ **实测（2026-10-05，当场跑过）**：那个计数是**带注释剔除**的
+   （`blankRanges(script, jsAst.comments)`）—— 往注释里塞一句带括号的写法，
+   不剥 5 / 剥了 4 ⇒ 注释**不进计数**。
+   🔴 **订正**：此处原先写着"注释剔除挡不住注释里这一处、写进去就从 4 变 5"——
+   **那是错的**。当时 `4→5` 的真因是我在 `onPickConversation` 里写了**两处**调用
+   （`id === ''` 与成功各一支），合并成尾部一处之后就好了。
+   ⛔ 别再按那个错的因果去改这里的措辞。 */
 function resetScrollAnchor() {
   lastDist = null
   showJump.value = false
+}
+
+/* ── 🆕 历史对话（2026-10-05）───────────────────────────────────────────── */
+const showHistory = ref(false)
+
+function toggleHistory() { showHistory.value = !showHistory.value }
+
+/** 浮层点了一行（或删掉了当前那条 ⇒ 传 `''`）。
+ *
+ *  🔴🔴 **指针与 `messages` 必须一起换，而且只在这一处换。**
+ *  `conversationId` 在 store、`messages` 在这里（`ChatView` 的局部 `ref`）——
+ *  `stores/app.js` 那三个动作只能保证"**要么抛错、要么指针已经换好**"，
+ *  **"一起换"这件事只能由这个函数安排**：
+ *  · 先 `await` 取轮次（失败 ⇒ store 抛错、指针没动 ⇒ 这里什么都不改，屏幕上还是原来那条）；
+ *  · 取到了才动 `messages` + 清锚点 —— 与 store 里那次赋值处在**同一个 tick**，
+ *    Vue 批处理 ⇒ 中间态**不会被渲染出来**。
+ *  ⛔ 别把 `messages` 的赋值散到别处（先换 id 再取失败 ⇒ **屏幕上还是 A 的内容、
+ *  下次提问却写进 B**，比"没切换成功"糟得多，而且**不报错**）。
+ *
+ *  ⚠️ `''`（删掉当前那条）**不走网络**：store 已经清好指针了，这里只需把屏幕清空。 */
+async function onPickConversation(id) {
+  showHistory.value = false
+  if (id && id === app.conversationId) return    /* 点的是当前那条 ⇒ 无事发生 */
+
+  let turns = []
+  if (id) {
+    try {
+      ;({ turns } = await app.switchConversation(id))
+    } catch (e) {
+      /* 🔴 失败**绝不**碰 `conversationId` / `messages`（两样都还是原来那条）。
+         说出来是必须的 —— 静默的话用户会以为"点了没反应"。 */
+      app.t('打开这条对话失败：' + ((e && e.message) || e), 'error')
+      return
+    }
+  }
+  /* 🔴 **唯一**一处同时换"屏幕内容 + 滚动锚点"的地方 —— 两条分支（切到某条 / 删掉当前
+     那条 ⇒ `id === ''`）合流到这里，⛔ 别各自写一份：两份实现迟早只改一份。
+     ⚠️ `id === ''` 时**不发网络请求**：store 已经把指针清好了（`removeConversation`），
+     这里只需把屏幕清空 —— 服务端的空串态本来就是合法的（不是 404）。 */
+  messages.value = id ? restore(turns) : []
+  resetScrollAnchor()
+  /* 🆕 2026-10-06（用户：「切到历史对话，直接展示最新消息吧，目前是最上面的消息」）
+     —— **换完线程要贴底**。
+     🔴 这一句**不是**可选的收尾：`messages` 被整块换掉之后，滚动容器里那批 DOM 节点
+     也跟着换了一批，`scrollTop` **不会**自己跑到新内容的底部（实测表现 = 停在顶部，
+     也就是用户报的"显示最上面的消息"）。`onMounted` 那条路(:1423)一直有这一句，
+     所以**只有"从浮层切过去"这一条路**是漏的 —— 首屏刷新反而正常，这正是它难被发现的原因。
+     ⚠️ 顺序**不能反**：`resetScrollAnchor()` 先把 `lastDist` 清成 `null`，
+     `scrollToEnd()` 才按"刚换过线程 ⇒ 贴底"走（那条判据见函数上方注释）；
+     倒过来写的话它读到的还是**上一条线程**的距底距离 —— 用户在上一条里翻到半路，
+     新线程就正好不贴底。
+     ⚠️ `id === ''`（删掉当前那条）**也走这一句**：那时 `messages` 是空的，`scrollToEnd`
+     无害。合并在这里是为了让"两条分支只有一个出口"这条纪律继续成立（见上面那段）。 */
+  scrollToEnd()
+  input.value = ''
 }
 
 /* ── 中栏两块过程信息的折叠（2026-09-29 立，2026-09-30 **规则翻转**）──────────

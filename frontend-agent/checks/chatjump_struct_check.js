@@ -167,11 +167,16 @@ assert(/lastDist = null/.test(flat(fnSource('resetScrollAnchor'))),
   '① `resetScrollAnchor` 把锚点清零（`lastDist = null`）—— 它是"换线程后第一个气泡'
   + '不跟着滚到底"那条的守卫')
 
+/* 🆕 2026-10-05：**2 处调用 → 3 处** —— 会话列表的「切换线程」是第三个
+   （`onPickConversation`；它同时接管了「删掉当前线程」，见那边注释）。
+   ⚠️ 计数是**带注释剔除**的（`blankRanges(script, jsAst.comments)`）⇒ 注释里写
+   `resetScrollAnchor()` 不计入，别为了避开计数去改注释措辞。 */
 const resets = (code.match(/resetScrollAnchor\(\)/g) || []).length
-assert(resets === 3,
-  `① 🔴 \`resetScrollAnchor()\` 共 **3 处**（定义 1 + 调用 2：\`reloadFromServer\` 与`
-  + `「新建对话」）—— 漏掉任何一个调用点，上一个线程里"翻到半路"的距离会留到新线程上，`
-  + `表现是新线程第一个气泡不滚到底（看着像"发出去没反应"）（实得 ${resets}）`)
+assert(resets === 4,
+  `① 🔴 \`resetScrollAnchor()\` 共 **4 处**（定义 1 + 调用 3：\`reloadFromServer\`、`
+  + `「新建对话」、\`onPickConversation\`）—— 漏掉任何一个调用点，上一个线程里`
+  + `"翻到半路"的距离会留到新线程上，表现是新线程第一个气泡不滚到底`
+  + `（看着像"发出去没反应"）（实得 ${resets}）`)
 
 /* 负断言：滚动监听**必须**走模板上的 `@scroll.passive`。
    ⛔ 别在脚本里手写 `addEventListener('scroll', …)` —— 那只会在 `onBeforeUnmount`
@@ -343,7 +348,7 @@ const MUTATIONS = [
    'src/views/ChatView.vue',
    [['messages.value = restore(turns); resetScrollAnchor(); return true',
      'messages.value = restore(turns); return true']],
-   '`resetScrollAnchor()` 共 **3 处**'],
+   '`resetScrollAnchor()` 共 **4 处**'],
 
   ['J9 少了定位上下文（同 J1，但改的是 CSS 那一半）',
    '../src/octoever/static/css/agent.css',

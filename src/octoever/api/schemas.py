@@ -65,6 +65,24 @@ class AgentRunRequest(BaseModel):
     as_of: str | None = Field(default=None, description="时间回溯：crawl 版本 id 或 ISO 时间串")
 
 
+class AgentConversationRenameRequest(BaseModel):
+    """`PATCH /agent/conversations/{conv_id}` —— 给一条会话线程改标题。
+
+    ⚠️ **`min_length=1` 挡不住"全是空格"**：`"   "` 长度是 3，能过 Pydantic，
+    而它 `strip()` 之后是空串 —— 那正是必须拒的形状（端点层再判一次 ⇒ **400**）。
+    🔴 **理由不是洁癖**：空标题会被 `append_turn` 的
+    `if not conv.title or conv.title == "新对话"` 当成"还没起过名"，
+    下一轮提问直接覆盖成 `question[:40]` ⇒ 用户看到**「我改的名字自己变回去了」**。
+    ⇒ `min_length=1` 与端点层的 `strip()` 判断**不是重复**，是两道不同的闸。
+
+    ⚠️ `max_length` 取 `String(200)` 的**列宽**（`conversation_store.MAX_CONVERSATION_TITLE`），
+    ⛔ **不是**自动标题那个 40 —— 自动标题只写 40 是"首句截断"的口径，
+    手写的名字没有理由受同一个限制。**手抄派生值**：动列宽要回来改这里。
+    """
+    title: str = Field(..., min_length=1, max_length=200,
+                       description="新的线程标题；trim 后不得为空")
+
+
 class AgentConfigRequest(BaseModel):
     """工作台左栏的**写面**（`PUT /api/v1/agent/config`）—— 一个面板一次保存**四组**。
 
