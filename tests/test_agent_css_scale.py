@@ -50,8 +50,14 @@ _LINE_HEIGHTS = {"1", "1.2", "1.4", "1.6", "1.75", "1.9"}
 _GAP = {"var(--space-1)", "var(--space-2)", "var(--space-3)",
         "var(--space-4)", "var(--space-5)", "0", "1px"}
 #  `0 2px 2px 0` 是侧栏那枚激活竖条的半圆端；`50%` 是头像/圆点
+#  🆕 2026-10-05 `var(--radius-sm) var(--radius-sm) 0 0`：左栏配置分组做成了**轻卡片**，
+#  展开时标题行（`summary`）上两个角要跟卡片走、下面两个角必须是**直角**（下缘接内容区）。
+#  ⚠️ 只写 `var(--radius-sm)` 的话，hover 时标题行那圈浅蓝底会在下面两个角露出**白色缺口**
+#  （卡片自己的底）—— 不 hover 时两色相同、看不出来，所以是"只有悬停才露头"的那种。
+#  ⇒ 四角写法是必需的，而它仍然是 **token 派生的**（⛔ 不是就地发明的 8px）。
 _RADII = {"var(--radius)", "var(--radius-sm)", "var(--radius-xs)",
-          "var(--radius-pill)", "var(--radius-code)", "50%", "0 2px 2px 0"}
+          "var(--radius-pill)", "var(--radius-code)", "50%", "0 2px 2px 0",
+          "var(--radius-sm) var(--radius-sm) 0 0"}
 
 # 「浅底深字」三兄弟：值只能出现在 token 定义行里
 _TEXT_TOKENS = ("--c-warning-text", "--c-success-text", "--c-danger-text")

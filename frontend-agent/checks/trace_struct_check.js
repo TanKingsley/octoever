@@ -87,6 +87,25 @@ const MUTATIONS = [
     '../src/octoever/static/css/agent.css',
     [['.trace-panel .tp-round-s{font-weight:400', '.trace-panel .tp-round-ss{font-weight:400']],
     '步号那段的样式'],
+  // 🆕 2026-10-05 汇总卡片的质感：三条各守一种"看起来什么都没变"的退化。
+  ['U13 🔴 汇总卡片那道浮起被"顺手清理"掉（`box-shadow` 删掉）—— 这张卡退回'
+    + '"只靠 1.5% 底色差"跟面板分开，看着还是一块白，而其余闸门全绿',
+    '../src/octoever/static/css/agent.css',
+    [['padding:10px;margin-bottom:10px;box-shadow:var(--shadow-sm)}',
+      'padding:10px;margin-bottom:10px}']],
+    '汇总卡片要'],
+  ['U14 🔴 读数砖的底写成与卡片**同一个** token（`var(--c-bg)` → `var(--c-surface)`）'
+    + '—— 四枚砖当场消失、只剩四个数字浮在卡上；不报错、不缺元素、build 全绿',
+    '../src/octoever/static/css/agent.css',
+    [['background:var(--c-bg);border:1px solid var(--c-border-light)}',
+      'background:var(--c-surface);border:1px solid var(--c-border-light)}']],
+    '读数砖的底'],
+  ['U15 🔴 危险态的数字色改回 `--c-danger`（压 `--c-danger-light`：浅 3.44:1 / 深 1.86:1，'
+    + '两个主题都不达 AA —— 而它正是这一屏最该看清的那一位）',
+    '../src/octoever/static/css/agent.css',
+    [['.trace-panel .tp-stat.hot b{color:var(--c-danger-text)}',
+      '.trace-panel .tp-stat.hot b{color:var(--c-danger)}']],
+    '危险态的数字'],
 ]
 
 // 可选 argv[2] / argv[3]：指向**副本**做变异验证用（默认读仓库里的那两个文件）
@@ -365,6 +384,47 @@ console.log('── TracePanel.vue ──')
     + '—— ⛔ 不判真值、更不 `|| 1`：缺键是「未知」，把未知说成"确实只试了一次"是编造事实')
   assert(/\.trace-panel \.tp-rt\{/.test(css),
     'CSS 里有 `.trace-panel .tp-rt{…}`（重试标记的样式；拼错一个字则那段是没样式的裸文本）')
+
+  /* 🆕 2026-10-05 · 汇总卡片的"质感"（用户：「尤其是那个统计卡，加点质感」）。
+     三条各守一种**静默**退化 —— 都不报错、不缺元素、`npm run build` 全绿，
+     唯一的现象是"这张卡看着还是一块白的"。⛔ 三条都是**样式**判据，不碰模板。 */
+  // ⚠️ 取规则体而不是全文 `.test()`：规则被改名/删掉时取到 `''`，
+  //    而下面的判据都要求"体里有什么" ⇒ 取不到就当场红，⛔ 不会变成恒绿的空操作。
+  const ruleOf = sel => {
+    const m = new RegExp(sel.replace(/\./g, '\\.') + '\\{([^}]*)\\}').exec(css)
+    return m ? m[1] : ''
+  }
+  const cardRule = ruleOf('.trace-panel .tp-card')
+  const statRule = ruleOf('.trace-panel .tp-stat')
+  const hotBRule = ruleOf('.trace-panel .tp-stat.hot b')
+  const bgOf = s => (/background:([^;}]+)/.exec(s) || [, ''])[1].trim()
+
+  // ① 卡片抬得起来：边 `--c-border` + 一道 `--shadow-sm`。
+  //    ⛔ 原来那条 `--c-border-light` 压 `--c-surface-alt` 只有 1.12:1 ⇒ 这张卡
+  //    只靠 1.5% 的底色差跟面板分开，"是一块白"而不是"是一张卡"。
+  assert(/box-shadow:var\(--shadow-sm\)/.test(cardRule),
+    '① 🔴 汇总卡片要**抬起来**：`.tp-card` 里得有 `box-shadow:var(--shadow-sm)`'
+    + '（实际规则：' + JSON.stringify(cardRule) + '）—— 少了它这张卡退回'
+    + '"只靠 1.5% 底色差"与面板分开，而没有任何别的东西看得见')
+
+  // ② 🔴🔴 最值钱的一条：读数砖的底必须**与卡片不是同一个 token**。
+  //    写成 `var(--c-surface)` 就是与卡同底 ⇒ 四枚砖**当场消失**（只剩四个数字浮在卡上），
+  //    而这是"少了一层"、不是"多了个错"：不报错、不缺元素、build 全绿。
+  //    ⚠️ 也必须是 token（`var(--…)`）：写死一个浅色 hex 在**深色主题下**会与卡底撞成
+  //    同色 ⇒ 浅色全对、深色砖块静默消失 —— 与滑块那道渐变是**同一族**的坏法。
+  const cardBg = bgOf(cardRule), statBg = bgOf(statRule)
+  assert(/^var\(--/.test(statBg) && !!cardBg && statBg !== cardBg,
+    '② 🔴 读数砖的底走 token 且**不等于**卡片的底（砖 ' + JSON.stringify(statBg)
+    + ' vs 卡 ' + JSON.stringify(cardBg) + '）—— 同一个 token 就是"砖块静默消失"，'
+    + '写死 hex 就是"深色主题下消失"，两种都不会有别的检查报红')
+
+  // ③ 🔴🔴 危险态的**数字**走 `--c-danger-text`，⛔ 不是 `--c-danger`。
+  //    后者压 `--c-danger-light`：浅色 **3.44:1**、深色 **1.86:1** —— 两个主题都不达 AA，
+  //    而它是 17px 的粗体数字、正是这一屏最该看清的那一位。`--c-danger-text` 两边各 7.05:1，
+  //    且与同一张卡里的 `.tp-status.err` 是**同一个色对**（同一件事不该有两种红）。
+  assert(/color:var\(--c-danger-text\)/.test(hotBRule),
+    '③ 🔴 危险态的数字是 `var(--c-danger-text)`（实际规则：' + JSON.stringify(hotBRule)
+    + '）—— ⛔ 不是 `var(--c-danger)`：后者压 `--c-danger-light` 浅 3.44:1 / 深 1.86:1')
 }
 
 console.log('── AgentConfigPanel.vue（步 3c 的两个行上标记）──')

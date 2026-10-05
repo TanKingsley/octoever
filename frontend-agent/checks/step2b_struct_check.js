@@ -273,11 +273,17 @@ let SFC_SRC = ''
   //    （= `false-green-test-traps` 第 25 条「匹配到了同一切片里的邻居」的变体）。
   //    ⇒ ③e 盯**内容**：两半各取一个**只在那段说明里出现**的连写（取词前先确认别处没有：
   //      `跨恢复累计` / `省略说明` 全文件各 1 处，都在那条 `data-tip` 里）。
-  // ⛔ ③f 守反面：正文里**不许**再把那两段抄回来 —— 抄回来 = 屏上又是三段散文，
-  //    而 hover 那颗图标也还在，两处讲同一件事，正是用户这次要消掉的东西。
-  // ⚠️ 留的那一个 `.cfg-note` 是 `followDefaults` 那行**状态**（本组三项里哪几项还没被
-  //    冻结）—— 它是状态不是知识，⛔ 别顺手也搬进 hover；`agentconfig_render_smoke_check`
-  //    ⑤ 还拿它那句连写判"输入上限从载荷走到了屏幕上"。
+  // ⛔ ③f 守反面：正文里**一个 `.cfg-note` 都不许有** —— 那两段散文已经上了 hover，
+  //    抄回来 = 屏上又是三段散文，而 hover 那颗图标也还在，两处讲同一件事。
+  //    🔄 **2026-10-05 当天翻案**：原先这里判 `=== 1`（"留的那一个是 `followDefaults`
+  //    那行状态"）。用户随后说「文字信息可以去掉」并**逐字引了那句** ⇒ 状态行也撤了
+  //    （同「记忆设置」组同款那一行，见 `AgentConfigPanel.vue` 两处撤销注释）
+  //    ⇒ 这一格从 `1` 改成 `0`。
+  //    🔴 **改 `=== 0` 之后必须自己补回"组在不在"**：组取不到时 `budgetNotes` 恒 `0`
+  //    ⇒ 老写法（`=== 1`）会当场红，新写法会**恒绿**（本文件第 24 条那族的反面：
+  //    这次是"判据自己变成空操作"）。所以把 `!!budgetGrp` 并进同一条断言 ——
+  //    ⛔ 别拆成两条（拆了就是"组没了"与"散文抄回来了"各报各的，而两者其实是同一件事：
+  //    这一组的正文长什么样已经没人管了）。
   const budgetGrp = detailsBySummary(ast, '预算')
   let budgetTip = ''
   let budgetNotes = 0
@@ -292,9 +298,76 @@ let SFC_SRC = ''
   assert(/跨恢复累计/.test(budgetTip) && /省略说明/.test(budgetTip),
     `③e 🔴 「预算」组那两段说明搬进了标题 tooltip 且**没丢**（\`data-tip\` 里要同时找得到`
     + `「跨恢复累计」与「省略说明」两个连写）（实得：${budgetTip ? budgetTip.length + ' 字' : '**空的**'}）`)
-  assert(budgetNotes === 1,
-    `③f 🔴 「预算」组正文里**只留那一行状态**（\`.cfg-note\` 恰好 1 个 = \`followDefaults\`），`
-    + `⛔ 别把搬走的两段散文抄回来（实得 ${budgetNotes} 个）`)
+  assert(!!budgetGrp && budgetNotes === 0,
+    `③f 🔴 「预算」组**取得到**且正文里**一个 \`.cfg-note\` 都没有**（说明全在 hover，状态行也撤了），`
+    + `⛔ 别把搬走的散文抄回正文（实得：组 ${budgetGrp ? '在' : '**没取到**'}，`
+    + `\`.cfg-note\` ${budgetNotes} 个）`)
+
+  // ══ ③g~③i 🔴 四个滑块那道**蓝色已走过填充**（2026-10-05 用户：「拖拽条…过于粗糙」）══
+  // 自绘轨道之后，左侧那一截靠 CSS 变量 `--slider-p` 填色（`agent.css` 那条渐变读它）。
+  // 🔴 三个各自会**静默**坏掉的形状，一条一坑：
+  //   · **漏绑一个滑块** —— 那一格永远空轨，而旁边三格都填着，看着像"这一项没有值"；
+  //   · **CSS 里那条渐变不再读 `--slider-p`** —— 轨道整条一个颜色，只是丢了位置信息；
+  //   · **分母守卫被拿掉** —— `min == max` 时算出 `NaN%`，整条 `background` 在计算值阶段
+  //     被判非法 ⇒ 轨道**整条变透明**（滑块还在、还能拖），而 build 与其余闸门全绿。
+  // ⚠️ 三条都取**逐字**的词（`fillStyle(` / `--slider-p` / `hi > lo`），⛔ 不用"包含 slider"
+  // 这类宽词：这个文件里 `cfg-slider` 出现好几处，宽词会匹配到**邻居**（第 25 条陷阱）。
+  // ⚠️ 本块**自己读文件**（`tplSource` / `cssSource` 这些名字在本块里并不存在 ——
+  //    下面 ③c 那个 `const css` 在本块**之后**才声明，直接引用就是 TDZ）。
+  //    名字带 `slider` 前缀：同一个块里不许重名（重名 = SyntaxError，而装置会把它读成
+  //    "检查自己崩了 ⇒ 没红"）。
+  const sliderVueSrc = fs.readFileSync(path.join(ROOT, 'src/components/AgentConfigPanel.vue'), 'utf8')
+  const sliderCssSrc = fs.readFileSync(path.join(ROOT, '../src/octoever/static/css/agent.css'), 'utf8')
+  const rangeTags = (sliderVueSrc.match(/<input[^>]*type="range"[\s\S]{0,400}?>/g) || [])
+  const filled = rangeTags.filter(t => t.includes('fillStyle('))
+  assert(rangeTags.length === 4 && filled.length === 4,
+    `③g 🔴 四个滑块（记忆轮数 + 「预算」组三项）**每一个**都绑了 \`fillStyle()\``
+    + `（漏一个 = 那一格永远空轨，而旁边三格都填着）（实得 range ${rangeTags.length} 个，`
+    + `绑了 ${filled.length} 个）`)
+  const trackRule = (sliderCssSrc.match(/::-webkit-slider-runnable-track\{[^}]*\}/) || [''])[0]
+  const baseRule = (sliderCssSrc.match(/\.cfg-slider input\[type=range\]\{[^}]*\}/) || [''])[0]
+  assert(/var\(--slider-p/.test(trackRule) && !/accent-color/.test(trackRule)
+    && !/accent-color/.test(baseRule),
+    `③h 🔴 轨道那条规则用 \`var(--slider-p\` 填色，且 \`accent-color\` 已从滑块规则里撤掉`
+    + `（两者不是叠加关系：留着 \`accent-color\` 只会让人以为填充是它画的）`
+    + `（实得轨道规则 ${trackRule ? trackRule.length + ' 字' : '**没取到**'}，`
+    + `基准规则 ${baseRule ? baseRule.length + ' 字' : '**没取到**'}）`)
+  const fillFn = (sliderVueSrc.match(/function fillStyle\(v, min, max\)\s*\{[\s\S]{0,520}?\n\}/) || [''])[0]
+  assert(/hi\s*>\s*lo/.test(fillFn),
+    `③i 🔴 \`fillStyle()\` 里**有分母守卫**（\`hi > lo\` —— \`min == max\` 时不除）——`
+    + `少了它算出来是 \`NaN%\`，整条 \`background\` 在计算值阶段被判非法 ⇒ 轨道整条变透明`
+    + `（实得 ${fillFn ? fillFn.length + ' 字' : '**没取到**'}）`)
+
+  // ══ ③j 🔴 分组是**轻卡片**，而卡片**不许裁子元素**（2026-10-05）══════════════════
+  // 用户：「每组用轻卡片包裹，`border-radius: 8px`；底部加极细分隔线，不用大面积色块」。
+  // 🔴 这条最容易顺手带进来的是 `overflow:hidden`（自绘圆角的**标准动作**）——
+  //    而 `summary` 里那颗 `.cfg-hint` 的气泡是 `position:absolute`、**探出卡片上缘**画的。
+  //    裁掉之后：图标还在、悬停**什么都不弹**，build 与其余闸门全绿 ——
+  //    与 ③c 守着的那次用户报障（「显示一个问号。但是没有看到…内容」）**同一种症状**，
+  //    只是这次的动因是我自己加的圆角。⇒ 圆角挂在 `summary` 身上，卡片本身一个 `overflow` 都没有。
+  const cardCssSrc = fs.readFileSync(path.join(ROOT, '../src/octoever/static/css/agent.css'), 'utf8')
+  const grpRule = (cardCssSrc.match(/\.cfg-grp\{[^}]*\}/) || [''])[0]
+  assert(/border-radius:\s*var\(--radius-sm\)/.test(grpRule) && !/overflow/.test(grpRule),
+    `③j 🔴 分组是**轻卡片**（\`border-radius:var(--radius-sm)\` —— 就是 8px，但⛔ 不许就地写`
+    + ` \`8px\`：那是 pytest 的 \`test_border_radius_必须走_token\` 管的）且**不裁子元素**`
+    + `（\`.cfg-grp\` 那条规则里 \`overflow\` 一个都不许有 —— 裁掉的话那颗说明气泡整颗消失，`
+    + `而屏上看着只是"悬停没反应"）（实得 ${grpRule || '**没取到**'}）`)
+
+  // ══ ③k 🔴 填充段是**渐变**，不是纯色（2026-10-05 第二版）══════════════════════
+  // 用户：「这个拖拽条太细了，宽一点，然后颜色渐变」。轨高那半（2px → 5px）在 `--preflight`
+  // 与视觉上都归人眼，**只有"渐变的形状"能钉**：
+  //   · 起点是 `color-mix(in srgb,var(--c-accent) …,var(--c-surface))` —— ⛔ **不是写死的
+  //     hex**：写死的话深色主题下会与 `--c-accent` 撞成同色、渐变**静默消失**（浅色下正常）；
+  //   · 两个色标都压在 `var(--slider-p)` 上 ⇒ 不论拖到哪儿，填充段永远是"浅→深"完整一段
+  //     （若按 0%/100% 铺渐变，拖到 20% 时只看得到最浅那头 = 看着像"没填上色"）。
+  // ⚠️ 别把这条并进 ③h：③h 判的是"**读不读** `--slider-p`"（填色跟着走到哪儿），
+  //    这条判的是"**那段色是不是渐变**"。退化成纯色时 ③h 照样全绿（M44 就是这一下）。
+  assert(/linear-gradient\(\s*to right/.test(trackRule)
+    && /color-mix\(in srgb,\s*var\(--c-accent\)/.test(trackRule),
+    `③k 🔴 轨道的填充段是**蓝族渐变**：\`linear-gradient(to right,…)\` 的起点走`
+    + ` \`color-mix(in srgb,var(--c-accent) …,var(--c-surface))\`（⛔ 不是纯色、`
+    + `更不是写死的 hex —— 写死某一个色值会让**深色主题下渐变消失**，因为它与深色下的`
+    + ` \`--c-accent\` 同色，而浅色下一切正常）（实得轨道规则 ${trackRule || '**没取到**'}）`)
 
   // ══ ③c 那个气泡**真的画得出来**（`data-tip` 只是段文本，得有 CSS 读它）══════════════
   // 🔴 用户 2026-10-01 那次报障的真身就在这一层：属性在 DOM 里、光标也变了问号，
@@ -630,6 +703,35 @@ let SFC_SRC = ''
     '④e 🔴 上传那几行量的是上传自己的配额（`atUploadedCap` / `capFor`）')
 }
 
+// ══ ④f 那排虚线：只在**上面真有东西**时才画 ═══════════════════════════════════
+/* 🔴 缘起（2026-10-05，用户报障）：「技能上面咋还有一排虚线」。
+   `.cfg-skillsec` 的 `border-top` 全部意义是"这一批与**上面那批**不是一回事"，
+   而上面那两段（方案 / 流程）**出厂是空的**（`SCENARIOS = {}` / 无流程注册表）。
+   ⚠️ 而这时**连 `.cfg-none` 那句也不渲染**（判据是 `skills.items.length`，而 `items`
+   里含上传技能、非空）⇒ 虚线上头是**完全空白** —— 一个分隔符隔开了空气。
+   ⇒ 模板按 `promptSkills.length || stagedSkills.length` 挂 `.split`。
+   ⛔ 两个方向都是坏形状：恒画（回到今天这个 bug）、整个删掉（平台哪天再发一条内置方案，
+   它就是那两批之间唯一的视觉分界）。两支各有一条变异 —— ④f 这一族横跨 `.vue` 与 `.css`。 */
+{
+  const src = fs.readFileSync(path.join(ROOT, 'src/components/AgentConfigPanel.vue'), 'utf8')
+  const secTags = src.match(/<div[^>]*class="cfg-skillsec"[\s\S]{0,200}?>/g) || []
+  // ⚠️ 先守住"取到了" —— 取不到时下面那条会**恒红**，而拿抛异常去守是本文件第 24 条陷阱
+  //    （装置崩掉 ⇒ 一条 ✗ 都不打印 ⇒ 变异机读成"没红"）。
+  assert(secTags.length === 1,
+    `④f 取到 \`.cfg-skillsec\` 那个开标签（实际 ${secTags.length} 个）`)
+  const secTag = secTags[0] || ''
+  assert(/promptSkills\.length/.test(secTag) && /stagedSkills\.length/.test(secTag),
+    '④f 🔴 那排虚线是**有条件**画的（开标签里要同时找得到 `promptSkills.length` 与 '
+    + '`stagedSkills.length`）—— 恒画就是"隔开了空气"，而屏上只多一排线、别处全绿')
+  // CSS 那半：把线搬回基类同样会复原那个 bug，且**模板一个字都不用改** ⇒ 得单独守。
+  const cssSrc = fs.readFileSync(path.join(ROOT, '../src/octoever/static/css/agent.css'), 'utf8')
+  const baseRule = (cssSrc.match(/\.cfg-skillsec\{[^}]*\}/) || [''])[0]
+  assert(/\.cfg-skillsec\.split\{[^}]*border-top/.test(cssSrc),
+    '④f 🔴 `agent.css` 里画那排虚线的是 `.cfg-skillsec.split`（⛔ 别搬回基类）')
+  assert(baseRule !== '' && !/border-top/.test(baseRule),
+    `④f 🔴 基类 \`.cfg-skillsec\` 自己不画那排线（实际：${baseRule || '(没取到)'}）`)
+}
+
 // ══ ⑤ store：三个新名字必须真的**被 return 出去** + 两处对象字面量带 disabledSkills ══
 // pinia 的 setup store 是"不 return = 不存在"——`ref` 建了、组件里也能读，
 // 但读到的永远是 `undefined`，而**不报错**。
@@ -934,6 +1036,52 @@ let SFC_SRC = ''
   }
 }
 
+// ══ ⑦ 题头那枚药丸：从恒写「本空间」改成**这个空间叫什么** ════════════════════
+/* 🆕 2026-10-05（用户问「右侧的『本空间』是啥意思，有特殊意义吗」，看了解释后选「显示真实
+   空间名」）。改之前它是**恒写死的三个字** ⇒ 一栏配置摆在那儿，却不告诉你它属于**哪个**空间。
+   🔴 四条各守一挡，因为它们的失效形态**都是"看着正常"**：
+     ⑦a store 真去读了 `/auth/me` 的 `tenant_info`（没读 ⇒ 名字恒空 ⇒ 悄悄回落到 id）；
+     ⑦b 名字是**按 id 找**出来的（取 `tenant_info[0]` ⇒ 多空间用户看到**别的空间的名字**
+        —— 一个真实存在的名字，比空白更像对的）；
+     ⑦c 模板渲染的是 `spaceLabel`（直接渲染 `app.tenantName` ⇒ 读不到时药丸变成一块
+        **空白灰底**，而 build 与其余检查**全绿**）；
+     ⑦d 四挡回退都在（少哪一挡都会让某类用户看到空串或裸 id）。
+   ⚠️ 这枚药丸此前在 `checks/` 里是**零判据**的（`wb-cfg-space` 从没被读过）⇒ 这是头一份。
+   ⚠️ ⑦c/⑦d 读 `.vue`：名字**刻意在 store 里解析、⛔ 不在组件里**（门户 `static/js/app.js`
+      也读同一份 `tenant_info`，两处各解一遍必然漂）。 */
+{
+  const acp = fs.readFileSync(path.join(ROOT, 'src/components/AgentConfigPanel.vue'), 'utf8')
+  const jsSrc = fs.readFileSync(path.join(ROOT, 'src/stores/app.js'), 'utf8')
+  const ast = parser.parse(jsSrc, { sourceType: 'module' })
+
+  // ⑦a + ⑦b：名字在 store 的 `bootstrap` 里解析
+  const boot = fnByName(ast, 'bootstrap')
+  // ⚠️ 先守住"取到了" —— 函数被改名时下面两条会**恒红**，而那个红说的却是 `tenant_info`
+  //    的事，会把人指向错的地方（④f 那条同款理由）。
+  assert(!!boot, '⑦ 取到 store 的 `bootstrap` 函数体')
+  const bootBody = boot ? jsSrc.slice(boot.start, boot.end) : ''
+  assert(/tenantName\.value\s*=/.test(bootBody) && /tenant_info/.test(bootBody),
+    '⑦a 🔴 `bootstrap` 从 `/auth/me` 的 `tenant_info` 里解析出空间名'
+    + '（没读 ⇒ 药丸只会显示 id，或回落到那三个字）')
+  assert(/Array\.isArray\(d\.tenant_info\)/.test(bootBody)
+    && /\.find\(/.test(bootBody) && /\.id\s*===\s*tenantId\.value/.test(bootBody),
+    '⑦b 🔴 名字是**按 id 找**的（`tenant_info` 下发的是这个人能进的**每一个**空间，'
+    + '取 `[0]` 会让多空间用户看到别的空间的名字）')
+
+  // ⑦c：模板渲染的是 computed，⛔ 不是裸 `app.tenantName`
+  const pillTags = acp.match(/<span[^>]*class="wb-cfg-space"[^>]*>[\s\S]*?<\/span>/g) || []
+  assert(pillTags.length === 1, `⑦c 取到题头那枚药丸（实际 ${pillTags.length} 个）`)
+  const pill = pillTags[0] || ''
+  assert(/\{\{\s*spaceLabel\s*\}\}/.test(pill),
+    '⑦c 🔴 药丸渲染的是 `spaceLabel`（⛔ 不是裸 `app.tenantName`：读不到时它是空串 ⇒ '
+    + '一块空白灰底，而 build 与其余检查全绿）')
+
+  // ⑦d：四挡回退（名字 → `default` ⇒ 「默认空间」→ id → 「本空间」）
+  const lbl = (/const spaceLabel\s*=\s*computed\([\s\S]{0,300}?\n\s*\n/.exec(acp) || [''])[0]
+  assert(/'默认空间'/.test(lbl) && /'本空间'/.test(lbl) && /app\.tenantId/.test(lbl),
+    '⑦d 🔴 `spaceLabel` 的四挡回退都在（名字 → `default` ⇒ 「默认空间」→ id → 「本空间」）')
+}
+
 /* 🔴🔴 收尾这**一次**写必须走 `process.stdout.write(..., cb)`，⛔ 不能 `console.log` + `process.exit()`：
    本文件的输出约 9 KB，而 `mutate.js` 用的是 `spawnSync`（子进程 stdout = **管道**）——
    管道下 Node 的输出是**异步**的，`process.exit()` 会在它写完之前掐掉进程
@@ -1169,6 +1317,37 @@ const MUTATIONS = [
     ["              <span class=\"cfg-slider-v\">最多 {{ inputMaxDraft }} token 进模型</span>\n            </div>\n",
      "              <span class=\"cfg-slider-v\">最多 {{ inputMaxDraft }} token 进模型</span>\n            </div>\n            <p class=\"cfg-note\"><strong>调用次数</strong>跨恢复累计。</p>\n"],
   ], ["③f 🔴"]],
+
+  /* 🔴 2026-10-05「拖拽条过于粗糙」那批：滑块自绘之后的三条**静默**失效。
+     三条都**不报错、不缺元素、build 全绿**，各自只是少了一点东西。 */
+  ["M40 🔴 分母守卫拿掉（`min == max` 时算出 `NaN%` ⇒ 整条 background 在计算值阶段判非法 ⇒ 轨道整条变透明）",
+   "src/components/AgentConfigPanel.vue", [
+    ["  if (hi > lo && Number.isFinite(n)) {", "  if (Number.isFinite(n)) {"],
+  ], ["③i 🔴"]],
+
+  ["M41 🔴 有一个滑块漏了 `:style`（那一格永远空轨，而旁边三格都填着）",
+   "src/components/AgentConfigPanel.vue", [
+    ["                     :style=\"fillStyle(inputMaxDraft, app.agentCfg.contextInputMaxMin, app.agentCfg.contextInputMaxMax)\"\n", ""],
+  ], ["③g 🔴"]],
+
+  ["M42 🔴 轨道那条渐变不再读 `--slider-p`（整条一个颜色 ⇒ 丢了\"拖到哪儿了\"）",
+   "../src/octoever/static/css/agent.css", [
+    ["var(--c-accent) var(--slider-p,0%),\n    var(--c-border) var(--slider-p,0%))}",
+     "var(--c-accent) 0%,\n    var(--c-border) 0%))}"],
+  ], ["③h 🔴"]],
+
+  ["M44 🔴 填充段退化成**纯色**（把渐变那个浅色起点拿掉 ⇒ 两个色标同色，看着还是"
+   + "\"填上了\"，只是渐变没了 —— 而 ③h 照样全绿）",
+   "../src/octoever/static/css/agent.css", [
+    ["    color-mix(in srgb,var(--c-accent) 45%,var(--c-surface)) 0%,\n", ""],
+  ], ["③k 🔴"]],
+
+  ["M43 🔴 给「轻卡片」顺手加 `overflow:hidden`（自绘圆角的标准动作 ⇒ 把 `summary` 里那颗"
+   + " `.cfg-hint` 的 absolute 气泡整颗裁掉：图标在、悬停什么都不弹，而 build 与其余闸门全绿）",
+   "../src/octoever/static/css/agent.css", [
+    ["border-radius:var(--radius-sm);margin:0 6px 6px}",
+     "border-radius:var(--radius-sm);margin:0 6px 6px;overflow:hidden}"],
+  ], ["③j 🔴"]],
 
   /* 🔴 **2026-09-29 反转**：这条原来是「把 2b 组从「内部能力包」之后挪到之前」—— 而
      那次调整**已经落地**（成了文件的实际内容）⇒ 再原样跑一遍会被 `mutate.js` 判
@@ -1406,5 +1585,54 @@ const MUTATIONS = [
    "src/stores/app.js", [
     ["} else {", "} if (true) {"],
   ], ["落在**排程那句的 else 支路**里"]],
+
+  /* 🔴 ④f 那族的两支（2026-10-05 用户报障「技能上面咋还有一排虚线」）。
+     ⚠️ 两支打的是**不同层**：一支在 `.vue`（条件类），一支在 `.css`（线画在哪条规则上）——
+     而症状**一模一样**（虚线上头什么都没有）。CSS 那支尤其要单独守：它**模板一个字都不用改**，
+     只把 `border-top` 搬回基类就把 bug 复原了，而 `.vue` 侧的断言照样全绿。 */
+  ["M38 🔴 那排虚线改回**恒画**（条件类恒真 ⇒ 上面空着时也画一排线）",
+   "src/components/AgentConfigPanel.vue", [
+    [':class="{ split: promptSkills.length || stagedSkills.length }"',
+     ':class="{ split: true }"'],
+  ], ["那排虚线是**有条件**画的"]],
+
+  ["M39 🔴 那排虚线**搬回基类**（`.vue` 一个字没改，虚线却恒画了）",
+   "../src/octoever/static/css/agent.css", [
+    [".cfg-skillsec{margin-top:12px}",
+     ".cfg-skillsec{margin-top:12px;padding-top:10px;border-top:1px dashed var(--c-border)}"],
+    [".cfg-skillsec.split{padding-top:10px;border-top:1px dashed var(--c-border)}",
+     ".cfg-skillsec.split{padding-top:10px}"],
+  ], ["别搬回基类"]],
+
+  /* 🔴 ⑦ 那族（2026-10-05 题头药丸：恒写「本空间」→ 显示真实空间名）。
+     ⚠️ 四支打的是**四层**，症状各不相同却都"看着正常"：
+     M45 根本没接线（名字恒空 ⇒ 悄悄回落到 id / 那三个字）·
+     M46 接了线但**按位置取**（多空间用户看到别人的空间名）·
+     M47 值算对了、**模板没改**（读不到时药丸是一块空白灰底）·
+     M48 少一挡回退（某类用户看到空串）。
+     ⛔ 别把 M46 与 M45 合并：M45 红的时候 ⑦b 也红，看着像"⑦b 有人守了"——
+     而真正**只有** M46 能证明"按 id 找"这半条（`tenant_info` 读了、`find` 没了）。 */
+  ["M45 🔴 空间名**根本没接线**（`bootstrap` 不读 `tenant_info` ⇒ 名字恒空）",
+   "src/stores/app.js", [
+    ["\n        const _ti = Array.isArray(d.tenant_info) ? d.tenant_info : []\n        "
+     + "const _hit = _ti.find(x => x && x.id === tenantId.value)\n        "
+     + "tenantName.value = (_hit && _hit.name) ? String(_hit.name) : ''", ""],
+  ], ["⑦a"]],
+
+  ["M46 🔴 名字**按位置取**（`tenant_info[0]` ⇒ 多空间用户看到别的空间的名字）",
+   "src/stores/app.js", [
+    ["const _hit = _ti.find(x => x && x.id === tenantId.value)",
+     "const _hit = _ti[0]"],
+  ], ["⑦b"]],
+
+  ["M47 🔴 值算对了、**模板没改**（裸渲染 `app.tenantName` ⇒ 读不到时药丸是一片空白灰底）",
+   "src/components/AgentConfigPanel.vue", [
+    ["{{ spaceLabel }}", "{{ app.tenantName }}"],
+  ], ["⑦c"]],
+
+  ["M48 🔴 四挡回退**少一挡**（连身份都没读到 ⇒ 药丸是空字符串，不是那三个字）",
+   "src/components/AgentConfigPanel.vue", [
+    ["|| app.tenantId || '本空间')", "|| app.tenantId)"],
+  ], ["⑦d"]],
 
 ]

@@ -239,6 +239,20 @@ export const useAppStore = defineStore('app', () => {
   const role = ref('')
   const level = ref(0)
 
+  /* ── 🆕 2026-10-05：**本空间叫什么** ────────────────────────────────────
+     用途只有一处：左栏题头那枚药丸（原来恒显示字面量「本空间」）。
+     🔴 **零后端改动**：`GET /auth/me` 早就一并下发 `tenant_id` 与
+     `tenant_info: [{id, name}]`（`utils/permissions.py::get_user_info`），此前只是前端没接。
+
+     🔴 名字**在这里解析、⛔ 不在组件里**：同一个 `tenant_info` 门户那边也读
+     （`static/js/app.js::tenantName`），两处各解一遍必然漂 —— 而这两个 SPA 显示的
+     是**同一个东西**。口径逐字照搬门户：`default` ⇒ 「默认空间」· 有名字用名字 ·
+     ⛔ 名字读不到时才回落到 id。
+     ⚠️ 回落到 id 而不是空串：空串会渲染成一枚**空白药丸**（看着像加载中/坏了），
+     而 id 至少是**真的**（它就是这个空间的主键）。 */
+  const tenantId = ref('')
+  const tenantName = ref('')
+
   // ── 工作台左栏的自动保存状态（B5 防抖自动保存 / B9 两态灯）──────────────
   // `'idle' | 'saving' | 'error'` —— **三态，不是布尔**。
   // 🔴 `idle` 时 Header 的灯**整个不渲染**（见 App.vue 那段）：删掉手动保存后，
@@ -308,6 +322,14 @@ export const useAppStore = defineStore('app', () => {
         // 同一次响应、同一个赋值点：三个键要么一起拿到，要么一起保持默认。
         role.value = d.role || ''
         level.value = typeof d.level === 'number' ? d.level : 0
+        // 🆕 同一次响应、同一个赋值点：本空间的身份。
+        // 🔴 名字从 `tenant_info` 里**按 id 找**（⛔ 不取 `tenant_info[0].name`）：
+        // `tenant_info` 下发的是**这个用户能进的每一个空间**（`tenant_ids`），
+        // 取第 0 个 = 显示**别人**的空间名 —— 而那看上去完全正常。
+        tenantId.value = d.tenant_id || ''
+        const _ti = Array.isArray(d.tenant_info) ? d.tenant_info : []
+        const _hit = _ti.find(x => x && x.id === tenantId.value)
+        tenantName.value = (_hit && _hit.name) ? String(_hit.name) : ''
       }
     } catch (e) { /* 保持 true / false */ }
 
@@ -433,7 +455,12 @@ export const useAppStore = defineStore('app', () => {
         // 🆕 记忆轮数。🔴 **服务端回的是解析后的值**（没配过的空间回平台默认值，
         // ⛔ 不是 `null`）⇒ 这里不需要、也**不许**在前端复制一份"默认是多少"
         // 的逻辑：两份默认值漂移的形态是"界面显示 5、实际按 3 跑"。
-        // `contextTurnsDefault` 只用于在界面上标「跟随平台默认」那句话。
+        // ⚠️ `*Default` 三/四个（`contextTurnsDefault` / `totalTimeoutSDefault` /
+        // `maxItersDefault` / `contextInputMaxDefault`）**现在没有任何界面读它** ——
+        // 2026-10-05 那句「跟随平台默认 / 不再跟随」按用户要求从界面上撤掉了
+        // （见 `AgentConfigPanel.vue` 两处撤销注释）。⛔ 别把它们删掉：它们是**载荷里的
+        // 事实**（服务端说这个空间表没表过态），只是暂时没有读侧；⛔ 更别拿它们重新拼一句话
+        // 放回正文。写侧仍要维护（`saveAgentConfig` 成功后置 `false`）。
         // ⚠️ 上下界同样**从后端下发**（与 `kbMax` 同一条理由：写死的话后端改范围时
         // 滑块会继续夹在旧范围上，表现是"我明明能拖到 30，第 21 格就拖不动了"）。
         contextTurns: typeof d.context_turns === 'number' ? d.context_turns : agentCfg.value.contextTurns,
@@ -1168,7 +1195,7 @@ export const useAppStore = defineStore('app', () => {
            builtinCatalog, extCatalog, extCatalogLoaded,
            agentCfg, kbList, kbLoaded, loadAgentConfig, loadKbs, saveAgentConfig,
            agentPrompt, promptSave, loadAgentPrompt, saveAgentPrompt, rollbackAgentPrompt,
-           canConfigureExternal, role, level, cfgSave,
+           canConfigureExternal, role, level, cfgSave, tenantId, tenantName,
            conversationId, loadConversation, newConversation,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            agentStats,

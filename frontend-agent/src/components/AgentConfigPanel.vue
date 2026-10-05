@@ -2,7 +2,7 @@
   <div class="wb-cfg">
     <div class="wb-cfg-head">
       <strong>Agent 配置</strong>
-      <span class="wb-cfg-space">本空间</span>
+      <span class="wb-cfg-space" title="这一栏的配置只作用于这个空间">{{ spaceLabel }}</span>
       <button class="wb-cfg-fold" title="收起配置栏" @click="$emit('collapse')">
         <span v-html="Icons.chevronRight" class="wb-cfg-fold-ico"></span>
       </button>
@@ -305,29 +305,24 @@
               <!-- ⚠️ 用 `@change`（松手/键盘提交）而不是 `v-model`：`input` 每拖一格就发一次，
                    800ms 防抖也压不住"拖到底 = 几十次 PUT"，而每次 PUT 都要写一遍租户配置。
                    `@input` 只更新**草稿**（数字跟着手指走），提交只在松手时发生。 -->
+              <!-- 🔴 滑块左半段那道蓝色填充靠 `--slider-p`（`fillStyle()` 按**草稿**算的
+                   百分比），⛔ 别只留 `accent-color` —— 见 `agent.css` 那条规则上的注释。 -->
               <input type="range" :min="app.agentCfg.contextTurnsMin"
                      :max="app.agentCfg.contextTurnsMax" step="1"
+                     :style="fillStyle(turnsDraft, app.agentCfg.contextTurnsMin, app.agentCfg.contextTurnsMax)"
                      :value="turnsDraft" @input="onTurnsInput" @change="commitTurns">
               <span class="cfg-slider-v">带 {{ turnsDraft }} 轮历史</span>
             </div>
-            <!-- 🔴 「跟随平台默认」这件事**必须说出来**，因为它是一个**单向门**：
-                 后端 `context_turns=None`（没表态）与 `=N`（表态了）是两条路，
-                 而本批**刻意不做**"恢复跟随默认"的写入口（`None` 的语义是"不动它"）
-                 ⇒ 拖过一次之后，平台调默认值就不会再影响本空间。
-                 把这句话省掉 = 用户以为自己只是"试试"，实际是**永久脱离**平台默认。
-                 🆕 2026-09-29 压短（用户「提示内容太多太长」），⛔ **单向门那半句没删** ——
-                 省掉的只是"要跟平台一致就手动拖到那个数"：那是对**动作**的解释，
-                 而"没有改回入口"这半句已经足够让他不去白找按钮。
+            <!-- 🔄 **2026-10-05：这里原来那行「跟随平台默认 / 不再跟随」的 `.cfg-note` 已撤掉**
+                 （用户：「文字信息可以去掉」，逐字点了这句）。连「预算」组同款那一行一起撤。
+                 ⚠️ **撤掉的是一句关于单向门的提示**：后端 `context_turns=None`（没表态）与
+                 `=N`（表态了）是两条路，而这个版本**刻意不做**"改回跟随默认"的入口 ⇒
+                 真拖过一次之后，平台再改默认就不会影响本空间了，而屏上现在**不再说这件事**。
+                 这是用户看过后拍的板（⛔ 不是我顺手删的），代价如实记在这里：`followDefaults`
+                 这个 computed 随之删除——⛔ 别在别处再拿 `contextTurnsDefault` /
+                 `maxItersDefault` / `totalTimeoutSDefault` / `contextInputMaxDefault` 拼一句话
+                 加回正文（那正是这次要消掉的东西）。
                  🔴 同批删掉的两条见下面 `turnsDraft === 0` 那条注释的末尾（别再加回来）。 -->
-            <p class="cfg-note">
-              <template v-if="app.agentCfg.contextTurnsDefault">
-                本空间<strong>没有单独设置过</strong> ⇒ 现在跟随平台默认（{{ app.agentCfg.contextTurns }} 轮）。
-                一旦拖动，就变成<strong>本空间自己的值</strong>，以后平台改默认不会再跟过来。
-              </template>
-              <template v-else>
-                本空间自己的值，<strong>不再跟随平台默认</strong>（无"改回跟随"入口）。
-              </template>
-            </p>
             <!-- `0` 是个**合法且有意义的**值（服务端与前端都刻意不用真值判它），
                  所以它值得一句自己的话 —— 否则拖到 0 的用户会以为滑块坏了。
 
@@ -405,12 +400,14 @@
             <div class="cfg-slider">
               <input type="range" :min="app.agentCfg.maxItersMin"
                      :max="app.agentCfg.maxItersMax" step="1"
+                     :style="fillStyle(itersDraft, app.agentCfg.maxItersMin, app.agentCfg.maxItersMax)"
                      :value="itersDraft" @input="onItersInput" @change="commitBudget">
               <span class="cfg-slider-v">最多 {{ itersDraft }} 次模型调用</span>
             </div>
             <div class="cfg-slider">
               <input type="range" :min="app.agentCfg.totalTimeoutSMin"
                      :max="app.agentCfg.totalTimeoutSMax" step="1"
+                     :style="fillStyle(timeoutDraft, app.agentCfg.totalTimeoutSMin, app.agentCfg.totalTimeoutSMax)"
                      :value="timeoutDraft" @input="onTimeoutInput" @change="commitBudget">
               <span class="cfg-slider-v">单轮最长 {{ timeoutDraftLabel }}</span>
             </div>
@@ -427,25 +424,23 @@
             <div class="cfg-slider">
               <input type="range" :min="app.agentCfg.contextInputMaxMin"
                      :max="app.agentCfg.contextInputMaxMax" step="1"
+                     :style="fillStyle(inputMaxDraft, app.agentCfg.contextInputMaxMin, app.agentCfg.contextInputMaxMax)"
                      :value="inputMaxDraft" @input="onInputMaxInput" @change="commitInputMax">
               <span class="cfg-slider-v">最多 {{ inputMaxDraft }} token 进模型</span>
             </div>
             <!-- 🔄 **2026-10-05：这里原有的两段 `.cfg-note` 已搬去标题行那颗
                  `Icons.info` 的 tooltip**（用户：「提示信息太长了…学习知识库右侧的提示符」）——
                  原来那两段是「输入上限是什么意思」与「调用次数 / 单轮预算要自洽」。
-                 文案**逐字保留**，只是不再占正文两行；正文只剩**状态**那一行（见下）。
-                 ⛔ 别把它们抄回来：抄回来 = 屏上又是三段散文，而 hover 那颗图标也还在。 -->
-            <!-- 🔴 「跟随平台默认」这件事**必须说出来**：后端 `None`（没表态）与 `=N`
-                 （表态了）是两条路，而本批**刻意不做**"恢复跟随默认"的写入口 ⇒
-                 拖过一次之后，平台改默认就不会再影响本空间（同「记忆设置」那条单向门）。
-                 🆕 批 9：本组现在是**三个**旋钮，而它们**各有各的那扇门** ⇒
-                 判据从"两个都还是默认"（旧的那个 bool）改成**逐项点名**：
-                 只拖了上限时，说"预算跟随默认"是假话、说"都不跟随"也是假话 ——
-                 而用户正是靠这句话判断"平台改默认还会不会影响我"。 -->
-            <p v-if="followDefaults" class="cfg-note">
-              {{ followDefaults }}目前<strong>仍是平台默认</strong>（本空间没有单独设置过）；
-              一旦拖动就变成<strong>本空间自己的值</strong>，以后平台改默认不会再跟过来。
-            </p>
+                 文案**逐字保留**，只是不再占正文两行。
+                 ⛔ 别把它们抄回来：抄回来 = 屏上又是三段散文，而 hover 那颗图标也还在。
+                 🔴 **同一天晚些时候：正文最后那行「跟随平台默认」也撤掉了**
+                 （用户：「文字信息可以去掉」，与上面那条同一句话）。它原来是 `followDefaults`
+                 拼出来的**状态**（本组三项里哪几项还没被冻结），撤掉之后本组正文
+                 **一个 `.cfg-note` 都没有**。⚠️ 代价与「记忆设置」组那条逐字相同：
+                 单向门（拖过一次就永久脱离平台默认）现在**不再有屏上提示**。
+                 ⛔ 别用 `maxItersDefault` / `totalTimeoutSDefault` / `contextInputMaxDefault`
+                 再拼一句话放回正文（那正是这次要消掉的东西）——
+                 `followDefaults` 这个 computed 已随本批删除。 -->
           </template>
         </div>
       </details>
@@ -597,13 +592,23 @@
 
                  ⚠️ 判据是 `source`（见脚本里 `uploadedSkills`）：⛔ 别按 `drive_mode` 归批，
                  它只说"正文怎么注入"，说不了"谁产出的"。 -->
-            <div v-if="uploadedSkills.length" class="cfg-skillsec">
+            <div v-if="uploadedSkills.length" class="cfg-skillsec"
+                 :class="{ split: promptSkills.length || stagedSkills.length }">
               <!-- 🔴 这里**原来有一段开场白**（「由管理员上传，常驻的只有名字与一句话……与上面的
                    方案分开计数，各自最多 N 条」），2026-10-05 用户点名撤掉 ⇒ **别再加回来**。
-                   它撤掉之后本段靠三样东西自我说明：虚线分隔线（`.cfg-skillsec` 的
-                   `border-top`）、行尾那枚「上传」标记（`cfg-src`）、以及勾满时**复选框自己变灰**
-                   （`atUploadedCap`）。⚠️ 代价：**屏上不再有任何地方写出那个配额数** ——
-                   上限只在勾满那一刻由禁用态体现。 -->
+                   它撤掉之后本段靠两样东西自我说明：行尾那枚「上传」标记（`cfg-src`）、
+                   以及勾满时**复选框自己变灰**（`atUploadedCap`）。⚠️ 代价：**屏上不再有
+                   任何地方写出那个配额数** —— 上限只在勾满那一刻由禁用态体现。
+
+                   🔴 `split` 那个条件类是**第二批的补丁**（同日，用户：「技能上面咋还有一排虚线」）：
+                   那排虚线（`border-top`）的全部意义是"这一批与**上面那批**不是一回事"，
+                   而上面那批（方案 / 流程）出厂是空的（`SCENARIOS = {}` / 无流程注册表）
+                   ⇒ 虚线上头**什么都没有**，只剩一排光秃秃的线。⚠️ 而这时候那句
+                   `.cfg-none`「平台没有内置技能…」**也不渲染**（`items` 里含上传技能、
+                   非空）⇒ 虚线上是**完全空白** —— 一个"分隔符"隔开了空气。
+                   ⇒ 有条件地画：`promptSkills.length || stagedSkills.length`。
+                   ⛔ 别改成恒画（回到今天这个 bug），也⛔ 别整个删掉（平台哪天再发一条
+                   内置方案，它就是那两批之间唯一的视觉分界）。 -->
               <label v-for="s in uploadedSkills" :key="s.id" class="cfg-tool"
                      :class="{ off: !isOn(s.id) && atUploadedCap }" :title="s.description">
                 <input type="checkbox" :checked="isOn(s.id)"
@@ -772,6 +777,20 @@ import { labelOf } from '../lib/tool-labels.js'
 const app = useAppStore()
 defineEmits(['collapse'])
 
+/* 🆕 2026-10-05 · 题头那枚药丸：原来恒写着字面量「本空间」，现在写**这个空间叫什么**。
+   四挡回退，⛔ 一挡都不能少（每一挡的失效形态都是**看着正常**）：
+     ① 服务端给了名字 —— 正常路径；
+     ② 名字没给但 id 是 `default` ⇒「默认空间」（口径照抄门户 `static/js/app.js::tenantName`，
+        这两个 SPA 显示的是同一个东西，⛔ 别各写一套）；
+     ③ 名字没给、id 有 ⇒ 显示 id（它**是真的**，只是不好看）；
+     ④ 连身份都没读到（`/auth/me` 失败）⇒ 回落到原来那三个字。
+   🔴 **⛔ 不能直接渲染 `app.tenantName`**：读不到时它是空串 ⇒ 那枚药丸变成
+   **一块空白灰底**（看着像"加载中"或"坏了"），而 build 与全部结构检查**全绿**。
+   ⚠️ 这枚只是**范围声明**（"这些配置属于这个空间"），不是页面标题 —— 所以它跟在
+   「Agent 配置」后面、刻意做得比标题轻。悬停给一句范围说明，把"本空间"这层意思补回来。 */
+const spaceLabel = computed(() =>
+  app.tenantName || (app.tenantId === 'default' ? '默认空间' : '') || app.tenantId || '本空间')
+
 /* 参数（有哪些工具/库）在这里读；**状态**（各自开没开）归 `app.agentCfg`。
    两条分开的理由写在模板里那段注释上 —— 合成一条的失效形态是"点了弹回原状"。 */
 onMounted(() => {
@@ -904,20 +923,25 @@ const budgetSummary = computed(() => (app.agentCfg.loaded
   ? `${app.agentCfg.maxIters} 次调用 · ${fmtTimeout(app.agentCfg.totalTimeoutS)}`
   : '—'))
 const timeoutDraftLabel = computed(() => fmtTimeout(timeoutDraft.value))
-/** 本组三个旋钮里**哪几项仍是平台默认**（顿号分开，空串 = 三项都已是本空间自己的值）。
- *  🔴 ⛔ **别再退回成一个 bool**：三项各有各的单向门，只拖了其中一项时，无论说
- *  "都跟随"还是"都不跟随"都是**假话** —— 而用户正是靠这句话判断"平台改默认还会不会
- *  影响我"，说错方向他就不会去手动对齐了（那是不可逆的：没有"改回跟随"入口）。
- *  ⚠️ 两个预算**分开判**（⛔ 不是 `&&` 成一个词）：界面上它们总是成对提交，但
- *  直调 API 可以只写其中一个 ⇒ 半态是可达的，`&&` 会在半态下**整对不提**、
- *  于是把"那一项仍跟随默认"这句话吞掉。 */
-const followDefaults = computed(() => {
-  const parts = []
-  if (app.agentCfg.maxItersDefault) parts.push('调用次数')
-  if (app.agentCfg.totalTimeoutSDefault) parts.push('单轮预算')
-  if (app.agentCfg.contextInputMaxDefault) parts.push('输入上限')
-  return parts.join('、')
-})
+/** 滑块左半段（已经走过的那一截）的填充百分比 —— 交给 CSS 变量 `--slider-p`，
+ *  由 `agent.css` 的 `::-webkit-slider-runnable-track` 那条渐变读它。
+ *  四个滑块（记忆轮数 + 本组三项）**都要绑**：漏一个的形态是那一格永远空轨，
+ *  而旁边三格都填着，看着像"这一项没有值"（判据在 `checks/step2b_struct_check.js` ③g）。
+ *  🔴 **分母守卫不是可选的**：`max <= min` 时 `(v-min)/0` 是 `NaN` ⇒ 拼出来 `NaN%`
+ *  ⇒ 整条 `background` 在**计算值阶段**被判非法 ⇒ 轨道**整条变透明**（滑块看着"还在"，
+ *  只是那道轨没了），而 build 与四个闸门全绿 —— 平台把某一项的上下界配成相等就命中。
+ *  ⚠️ 结果夹到 0~100：草稿可能短暂落在界外（后端下发的值变了、草稿还是旧的），
+ *  不夹的话渐变会画出界（Chrome 上表现为整条被填满，同样看不出是错的）。 */
+function fillStyle(v, min, max) {
+  const n = Number(v)
+  const lo = Number(min)
+  const hi = Number(max)
+  let pct = 0
+  if (hi > lo && Number.isFinite(n)) {
+    pct = Math.min(100, Math.max(0, ((n - lo) / (hi - lo)) * 100))
+  }
+  return { '--slider-p': pct.toFixed(1) + '%' }
+}
 
 /** 两个预算**成对提交** —— 它们是一条耦合约束的两半，见模板那段注释。
  *  ⚠️ 「数字没变就一个字节都不发」的判据是**这一对**有没有变，⛔ 不是被拖的那一个：

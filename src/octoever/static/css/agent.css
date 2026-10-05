@@ -91,7 +91,13 @@
   --grad-brand: linear-gradient(135deg, var(--c-accent), #818cf8);
   /* 🆕 2026-09-30：换页栏页码药丸的彩虹底 —— 本文件**第二处** `linear-gradient(`，
      上面那句"只剩一处"从此刻起不再成立（口径没变：装饰仍然只给品牌与这一枚药丸，
-     ⛔ 别再加第三个）。缘起是用户那句「目前换页控件能不能弄成爬虫采集当中那个任务
+     ⛔ 别再加第三个）。
+     🔄 **2026-10-05 补记：第三个已经加了**（用户：「这个拖拽条太细了，宽一点，然后颜色
+     渐变」）—— `.cfg-slider input[type=range]::-webkit-slider-runnable-track` 的填充段。
+     ⛔ **口径没有放宽**：它只用了 `var(--c-accent)` + `color-mix(…,var(--c-surface))`
+     （零硬编码色值），**没有借任何语义色相** —— 那条禁令要防的是"颜色既当信号又当装饰"，
+     而这里从头到尾只有主色一族。别拿这一条去给"再加第四个"开口子。
+     缘起是用户那句「目前换页控件能不能弄成爬虫采集当中那个任务
      历史的那个控件」—— 爬虫那边用的就是这五道色相（Tailwind-400 档）。
 
      🔴🔴 **2026-09-30 当天第二版 —— 第一版方向反了，用户当场看了出来**：
@@ -1445,18 +1451,36 @@ input,select,textarea,button{font-family:inherit}
 
 /* ── 汇总卡片 + 筛选（2026-09-24）──────────────────────────────────────
    卡片数的是**本线程全部轮次**，筛选只改下面渲染哪几轮 —— 两者不一致时靠
-   `.tp-hit` 那行说明（让计数跟着筛选走，会把"失败调用 3"缩成"1"）。 */
-.trace-panel .tp-card{background:var(--c-surface);border:1px solid var(--c-border-light);
-  border-radius:var(--radius-sm);padding:9px 10px;margin-bottom:10px}
-.trace-panel .tp-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:var(--space-1)}
+   `.tp-hit` 那行说明（让计数跟着筛选走，会把"失败调用 3"缩成"1"）。
+
+   🆕 2026-10-05 加质感（用户：「尤其是那个统计卡，加点质感」）—— 三件事：
+   ① **卡片抬起来**：边从 `--c-border-light` 换成 `--c-border` + 一道 `--shadow-sm`。
+      原来那条浅边压 `--c-surface-alt` 只有 **1.12:1** ⇒ 这张卡其实只靠 1.5% 的
+      底色差跟面板分开，看着是"一块白"而不是"一张卡"。
+   ② **四个数各成一枚"读数砖"**（`.tp-stat`）：底 `--c-bg`、边 `--c-border-light`。
+      🔴 砖的底必须是**与卡片不同一个** token —— 写成 `var(--c-surface)` 就是
+      与卡同底、砖块静默消失（没有别的检查看得见，判据已钉住这一条）。
+   ③ 数字 `15px → 17px`（两档都在白名单里；11px 的标签不动 —— 它已经是
+      `test_对比度_AA` 允许的最浅一档，再小/再浅就要动跨屏 token 表）。 */
+.trace-panel .tp-card{background:var(--c-surface);border:1px solid var(--c-border);
+  border-radius:var(--radius-sm);padding:10px;margin-bottom:10px;box-shadow:var(--shadow-sm)}
+.trace-panel .tp-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:var(--space-2)}
 .trace-panel .tp-stat{display:flex;flex-direction:column;align-items:center;gap:1px;
-  padding:2px 0;border-radius:var(--radius-xs)}
-.trace-panel .tp-stat b{font-size:15px;font-weight:700;font-family:var(--font-mono);
+  padding:6px 2px;border-radius:var(--radius-xs);
+  background:var(--c-bg);border:1px solid var(--c-border-light)}
+.trace-panel .tp-stat b{font-size:17px;font-weight:700;font-family:var(--font-mono);
   color:var(--c-text);line-height:1.2}
 .trace-panel .tp-stat span{font-size:11px;color:var(--c-text-muted);white-space:nowrap}
-/* 🔴 **只有非零才上色**：0 是个好消息，给 0 上红底会让人以为出事了。 */
-.trace-panel .tp-stat.hot b{color:var(--c-danger)}
-.trace-panel .tp-stat.hot{background:var(--c-danger-light)}
+/* 🔴 **只有非零才上色**：0 是个好消息，给 0 上红底会让人以为出事了。
+   ⚠️ 那个态要**三件一起翻**（底 / 边 / 数）：只换底色的话，那枚红砖的边还是中性的，
+   在一排灰砖里反而像"色没上完"。
+   🔴🔴 数字走 `--c-danger-text`，⛔ **不是** `--c-danger`：后者压 `--c-danger-light`
+   浅色 **3.44:1**、深色 **1.86:1** —— 两个主题都不达 AA，而这是 17px 的粗体数字、
+   正是这一屏最该看清的那一位。`--c-danger-text` 两个主题各自 **7.05:1**，
+   也与同一张卡里 `.tp-status.err` 是**同一个色对**（同一件事不该有两种红）。 */
+.trace-panel .tp-stat.hot{background:var(--c-danger-light);
+  border-color:color-mix(in srgb,var(--c-danger) 30%,transparent)}
+.trace-panel .tp-stat.hot b{color:var(--c-danger-text)}
 .trace-panel .tp-filter{display:flex;align-items:center;gap:var(--space-2);margin-top:7px;
   padding-top:7px;border-top:1px dashed var(--c-border-light)}
 .trace-panel .tp-filter label{display:flex;align-items:center;gap:var(--space-2);font-size:11px;
@@ -1758,16 +1782,33 @@ body.col-resizing iframe{pointer-events:none}
 /* ── 左栏的五个分组（PRD §2）──────────────────────────────────────────
    用原生 `<details>`：与 `.trace-panel .tp-turn` 同一个取舍 —— 本仓零折叠库，
    而原生的 summary 语义、键盘操作、aria 展开态全都白送。 */
-.cfg-grp{border-bottom:1px solid var(--c-border-light)}
+/* 🆕 2026-10-05（用户：「每组用轻卡片包裹，`border-radius: 8px`；底部加极细分隔线，
+   不用大面积色块」）—— 原来是**通栏**列表，靠相邻两条 `border-bottom` 拉开。
+   现在是轻卡片：`--c-surface` 底 + 1px `--c-border` 边 + 6px 间距（⛔ 不是大色块）。
+   🔴🔴 **绝对不许给 `.cfg-grp` 加 `overflow:hidden`**（自绘圆角时最容易顺手加的一条）：
+   `summary` 里那颗 `.cfg-hint` 的气泡是 `position:absolute`、**探出卡片上缘**画，
+   裁掉之后屏上就是"图标在、悬停什么都不弹"，而 build 与其余闸门**全绿**
+   （判据 `checks/step2b_struct_check.js` ③j 专守这一条）。⇒ 圆角改挂在 `summary` 自己身上。
+   ⚠️ hover 从 `--c-surface-alt`（#f8fafc，压在**白卡**上几乎看不见）改成
+   `--c-accent-light`：卡片底换成 `--c-surface` 之后，原来那个"轻灰底"的反馈就没了。 */
+.cfg-grp{background:var(--c-surface);border:1px solid var(--c-border);
+  border-radius:var(--radius-sm);margin:0 6px 6px}
 .cfg-grp>summary{position:relative;display:flex;align-items:center;gap:var(--space-2);padding:9px 12px;
-  font-size:12px;font-weight:600;cursor:pointer;list-style:none;color:var(--c-text)}
+  font-size:12px;font-weight:600;cursor:pointer;list-style:none;color:var(--c-text);
+  border-radius:var(--radius-sm)}
 .cfg-grp>summary::-webkit-details-marker{display:none}
 .cfg-grp>summary::before{content:'';flex-shrink:0;width:0;height:0;
   border-left:4px solid var(--c-text-muted);border-top:3.5px solid transparent;
   border-bottom:3.5px solid transparent;transition:transform .15s}
 .cfg-grp[open]>summary::before{transform:rotate(90deg)}
-.cfg-grp>summary:hover{background:var(--c-surface-alt)}
-.cfg-n{font-size:11px;font-weight:400;color:var(--c-text-muted)}
+/* 展开时：上面两个角跟着卡片圆角走，下缘补一条**极细**分隔线（标题行 / 内容之间）——
+   "用线分开、不用色块"就是这一条。 */
+.cfg-grp[open]>summary{border-radius:var(--radius-sm) var(--radius-sm) 0 0;border-bottom:1px solid var(--c-border-light)}
+.cfg-grp>summary:hover{background:var(--c-accent-light)}
+.cfg-grp[open]>summary:hover{border-radius:var(--radius-sm) var(--radius-sm) 0 0}
+/* 标题行里那个计数（「带 5 轮历史」）：同「数值标签」一档（灰蓝），⛔ 不跟着标题一起用
+   `--c-text` —— 它是**值**不是标题，同深就看不出谁主谁次。 */
+.cfg-n{font-size:11px;font-weight:400;color:var(--c-text-secondary)}
 /* 🆕 2026-10-01 分组**标题右侧**的说明图标（用户：「放在对应标题列的右侧，只展示
    图标，换个 svg。光标悬浮时，显示对应信息即可」）。`margin-left:auto` 把它推到标题行
    最右，与组名后那个计数徽章（`.cfg-n`）分开 —— 那一个是"组名的一部分"，这个是"离组名最远"。
@@ -1831,7 +1872,13 @@ body.col-resizing iframe{pointer-events:none}
    另一段"）—— 单独起一个类名而不是复用，是因为语义不同（那是"流程"、这是"上传"），
    复用的表现是下一手改流程那段的分隔线时**顺手改了上传这一段**。
    ⚠️ 两处若哪天长得不一样了，是**有意**的，别当成漏改去"对齐"。 */
-.cfg-skillsec{margin-top:12px;padding-top:10px;border-top:1px dashed var(--c-border)}
+.cfg-skillsec{margin-top:12px}
+/* 🔴 那排虚线只在**上面真有东西**（方案 / 流程那两段）时才画 —— `.split` 由模板按
+   `promptSkills.length || stagedSkills.length` 挂上。2026-10-05 用户报障
+   「技能上面咋还有一排虚线」：出厂零内置（`SCENARIOS = {}`）时上面是**空的**
+   （连「平台没有内置技能…」那句都不渲染，因为 `items` 里含上传技能、非空）
+   ⇒ 一条分隔符隔开了空气。⛔ 别把它改回 `.cfg-skillsec` 基类 —— 那正是被报障的形状。 */
+.cfg-skillsec.split{padding-top:10px;border-top:1px dashed var(--c-border)}
 /* 上传技能行的来源标记。🔴 它是**信息**不是装饰：区分"正文整段注入"与
    "只挂名片、正文按需展开"两种对模型行为不同的东西。
    ⚠️ 词表只有一个词（「上传」）：内置那批**不加**这个标记 —— 两边都加等于没加。 */
@@ -1907,11 +1954,67 @@ body.col-resizing iframe{pointer-events:none}
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* 记忆轮数（分组 4）：滑块 + 右边的数字。数字用等宽、宽度固定 ——
-   从 9 拖到 10 时标签宽度变化会把滑块的右端**推着走**，手感像"越拖越长"。 */
+   从 9 拖到 10 时标签宽度变化会把滑块的右端**推着走**，手感像"越拖越长"。
+   🆕 2026-10-05 用户：「记忆设置与预算的拖拽条，样式可以优化下吗？颜色还是蓝色为主色调
+   没问题，现在的过于粗糙」⇒ 自绘轨道与拇指（蓝色主色调保留）。
+   🔴 左侧**已经走过的那一截**靠 CSS 变量 `--slider-p`（模板里 `fillStyle()` 按**草稿**
+   算出来的百分比）填色。⚠️ 一旦给 `::-webkit-slider-runnable-track` 设了 `background`，
+   `accent-color` 的原生填充就**不再画了**（两者不是叠加关系）⇒ `accent-color` 已从这条
+   规则里**撤掉**：留着它只会让人以为那道填充是它画的（"读起来像对的"的假线索）。
+   ⛔ 别把 `--slider-p` 从模板那侧拿掉：轨道会整条变灰，而它**看着没坏**，
+   只是丢了"拖到哪儿了"这条信息（判据在 `checks/step2b_struct_check.js` ③g~③i）。
+   ⚠️ `--slider-p,0%` 那个回退值要有：变量没落上时轨道仍是完整一条灰轨（而不是透明）。 */
 .cfg-slider{display:flex;align-items:center;gap:var(--space-3);margin:7px 0 4px}
-.cfg-slider input[type=range]{flex:1;min-width:0;accent-color:var(--c-accent);cursor:pointer}
+.cfg-slider input[type=range]{flex:1;min-width:0;cursor:pointer;margin:0;height:18px;
+  background:transparent;appearance:none;-webkit-appearance:none}
+/* 🆕 2026-10-05 第二版（用户：「这个拖拽条太细了，宽一点，然后颜色渐变」）：
+   ① 轨高 2px → **5px**（2px 是照第一版规范做的，真机上太细）；
+   ② 已走过那一段从**纯色**改成**蓝色系渐变**：0% 是"主色混白"、到滑块位置收在主色上。
+   🔴 两个色标都压在 `var(--slider-p)`（⛔ 不是 0%/100%）⇒ 不管拖到哪儿，
+   **填充段永远是"浅→深"完整一段**（若按整条轨道铺渐变，拖到 20% 时只看得到最浅那头）。
+   ⚠️ 零硬编码色值：起点用 `color-mix(in srgb,var(--c-accent) 45%,var(--c-surface))`
+   —— 与 `--grad-page` 同一个写法 ⇒ 浅色下是"浅蓝→主蓝"、深色下是"暗蓝→亮蓝"，
+   **两个主题各自成立**（写死某个 hex 的话深色下会与 `--c-accent` 撞成同色、渐变消失）。
+   ⛔ 别借语义色（success/warning/danger）——那是 `test_装饰只留品牌渐变` 明令的：
+   颜色一旦既当信号又当装饰就不再是信号。 */
+.cfg-slider input[type=range]::-webkit-slider-runnable-track{height:5px;border-radius:var(--radius-pill);
+  appearance:none;-webkit-appearance:none;
+  background:linear-gradient(to right,
+    color-mix(in srgb,var(--c-accent) 45%,var(--c-surface)) 0%,
+    var(--c-accent) var(--slider-p,0%),
+    var(--c-border) var(--slider-p,0%))}
+.cfg-slider input[type=range]::-webkit-slider-thumb{width:18px;height:18px;margin-top:-6.5px;
+  border-radius:50%;background:var(--c-surface);border:2px solid var(--c-accent);
+  box-shadow:0 1px 2px rgba(15,17,23,.16);
+  appearance:none;-webkit-appearance:none;
+  transition:transform .12s ease,box-shadow .12s ease}
+.cfg-slider input[type=range]:hover::-webkit-slider-thumb{transform:scale(1.12)}
+/* 「按下」是**整段拖动期间**的状态（`type=range` 的 `:active` 一直挂到松手）⇒ 比 hover
+   再大一点、外加一圈浅蓝，读起来就是"捏住了"。⛔ 别写回 `scale(1)` 或更小：
+   那样一按反而缩小，手感像"从手指下滑走了"。（`margin-top:-6.5px` 是
+   **`(5px 轨 − 18px 拇指)/2`**，改轨道高度或拇指直径都要跟着重算 ——
+   不跟着改的话拇指会偏出轨道中心。⚠️ 输入框 `height:18px` = 拇指直径，
+   这个相等关系别打破：track 在内容盒里居中，两边一起变才不会歪。） */
+.cfg-slider input[type=range]:active::-webkit-slider-thumb{transform:scale(1.16);
+  box-shadow:0 1px 2px rgba(15,17,23,.16),0 0 0 6px var(--c-accent-light)}
+.cfg-slider input[type=range]:focus-visible{outline:none}
+.cfg-slider input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px var(--c-accent-light)}
+/* Firefox 没有 `::-webkit-*`，但它自带 `::-moz-range-progress` ⇒ 那一侧**不需要**
+   `--slider-p`（浏览器自己知道拇指在哪儿）。⚠️ 别因为"统一"就把 Firefox 那三行删了：
+   Chromium 系（用户实际在看的那个）与 Firefox 各走各的，删了 Firefox 就退回裸滑块。
+   ⚠️ 这一侧的 `::-moz-range-progress` 也可以铺渐变（`linear-gradient(to right, …)`），
+   但那要让 `--slider-p` 落成一个 CSS 变量才对齐 —— 而 Firefox 侧本来就自带进度段，
+   ⛔ **别为了"两边逐字一样"把 `--slider-p` 硬塞进来**（那是第二份真值源）。 */
+.cfg-slider input[type=range]::-moz-range-track{height:5px;border-radius:var(--radius-pill);background:var(--c-border)}
+.cfg-slider input[type=range]::-moz-range-progress{height:5px;border-radius:var(--radius-pill);background:var(--c-accent)}
+.cfg-slider input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;
+  background:var(--c-surface);border:2px solid var(--c-accent);box-shadow:0 1px 2px rgba(15,17,23,.16)}
+/* 🆕 2026-10-05（用户：「数值标签：灰蓝」）：原来这里是 `--c-text`（与标题一样深）⇒
+   三级层次塌成两级。改 `--c-text-secondary` 之后是「标题最深 → 数值灰蓝 → 说明最浅」。
+   ⛔ **别再往下压到 `--c-text-muted`**：11px 的等宽数字是这一格**唯一的读数**，
+   muted 是给"辅助说明"留的那一档（对比度也刚好卡在 AA 线上，见 tokens 段那条注释）。 */
 .cfg-slider-v{flex-shrink:0;min-width:44px;text-align:right;
-  font-family:var(--font-mono);font-size:11px;color:var(--c-text)}
+  font-family:var(--font-mono);font-size:11px;color:var(--c-text-secondary)}
 
 /* ══ 任务（阶段 2：`TaskCard.vue` / `TasksView.vue` / 对话里的任务区）══════
    「事中」这一层的三个落点共用一套样式：气泡里的控制面、钉在对话下方的

@@ -5,8 +5,14 @@
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
  * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**十七个**脚本是这半个前端
- * **唯一**的真检查（合计 **1150** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * **唯一**的真检查（合计 **1168** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
+ *
+ * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
+ *    一直没跟着走（`1150→1154→1157` 两次都只改了 `README.md:8` 与 `ci.yml:97`）。
+ *    它偏偏又紧挨着「这个数是**实测**的」那半句 ⇒ 读起来最像权威的一处反而是最旧的那个数。
+ *    ⛔ 别再把它读成"示例值"：改断言时它和另外三处一起改（四处 = 本行 · 本行的 `EXPECTED` 表 ·
+ *    `checks/README.md:8` · `.github/workflows/ci.yml:97`）。
  *
  * 🔴 下面这段编年史是**手抄时代**留下的（逐个数：57 + 337 + 47 + 32 + 23 + 51 + 16 + 44 + 221 + 4；
  *    🆕 2026-10-01「数据出境口径退出准入层」那批：step2b 51→**53**、step5 335→**337**、
@@ -458,9 +464,9 @@ const CHECKS = [
  * 🔴 改了断言就回来改这张表；**对不上当场红**，⛔ 别只改数、也别只改判据。 */
 const ASSERT_LINE = /^ {2}(?:✓|✕|✅|🔴|✗) /
 const EXPECTED = {
-  'step2b_struct_check.js': 135,
+  'step2b_struct_check.js': 150,
   'step5_struct_check.js': 342,
-  'trace_struct_check.js': 55,
+  'trace_struct_check.js': 58,
   'agentstats_struct_check.js': 61,
   'skillsupload_struct_check.js': 83,
   'agentevent_struct_check.js': 33,
