@@ -72,8 +72,21 @@
             <sql-block :sql="m.sql"></sql-block>
           </div>
         </template>
-        <scroll-bottom-fab></scroll-bottom-fab>
       </div>
+      <!-- 「回到底部」那颗按钮**挂在 #main 下、而不是 #chat 里**（2026-10-05，用户：
+           「nl2sql 那个不太对……如果左右两侧折叠或展开之后，这个按钮并没有居中」）。
+           🔴 它原来是 `position:fixed; left:50%` —— **居中基准是视口**，而两侧栏一收一放
+           （`#sidebar.closed{width:0}` / `#rightbar.closed{margin-right:-w}`）内容区就挪了
+           ⇒ 按钮永远偏在视口正中，用户看到的就是"没居中"。
+           ‣ 现在挂到 `#main`（它有 `position:relative`，见 app.css），`left:50%` 量的就是
+             **内容列自己的宽**，收起/展开/拖拽改宽/窄屏浮层四种情形一次性全对 —— 不需要
+             任何 JS 去"算"偏移（`.rightbar-toggle` 那套 `calc(var(--rightbar-w) - 24px)`
+             是因为它必须贴在被推出去的那块上；这里没有那个约束）。
+           ⚠️ **⛔ 别再放回 `#chat` 里面**：`#chat` 是滚动容器（`overflow-y:auto`），
+             绝对定位的子元素会**跟着消息一起滚走**。
+           ⚠️ **⛔ 也别改 `#main` 的兄弟**：`.rightbar-toggle` 是 `#app-body` 的孩子
+             （不是 `#main` 的），所以给 `#main` 加 `position:relative` 不会动它。 -->
+      <scroll-bottom-fab></scroll-bottom-fab>
       <query-controls></query-controls>
       <div id="input-area">
         <div v-if="Q._contextTable" class="context-chip-row">

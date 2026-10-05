@@ -5,7 +5,7 @@
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
  * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**十七个**脚本是这半个前端
- * **唯一**的真检查（合计 **1147** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * **唯一**的真检查（合计 **1150** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 下面这段编年史是**手抄时代**留下的（逐个数：57 + 337 + 47 + 32 + 23 + 51 + 16 + 44 + 221 + 4；
@@ -469,7 +469,7 @@ const EXPECTED = {
   'task_end_truthfulness_check.js': 54,
   'taskcard_await_progress_check.js': 16,
   'chatview_fold_check.js': 44,
-  'chatjump_struct_check.js': 20,
+  'chatjump_struct_check.js': 23,
   'toolsview_list_detail_check.js': 221,
   'toolsview_render_smoke_check.js': 4,
   'taskcard_render_smoke_check.js': 6,

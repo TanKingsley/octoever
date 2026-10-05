@@ -111,7 +111,16 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 #sidebar.closed { width:0; border-right:none; }
 
 /* ===== Main Area ===== */
-#main { flex:1; display:flex; flex-direction:column; overflow:hidden; min-width:0; background:var(--bg); }
+/* `position:relative` 是给 `#chat` 底下那颗「回到底部」按钮当定位上下文的（2026-10-05）。
+   🔴 它原来 `position:fixed; left:50%` ⇒ 居中基准是**视口**，两侧栏一收一放内容区就挪了，
+   按钮就永远偏在视口正中。挂到 `#main` 之后 `left:50%` 量的是**内容列自己的宽**。
+   ⚠️ 想知道加这一句会不会伤到别的绝对定位件：`#main` **下面**的绝对定位件（`.msg-actions` /
+   `.chat-a .actions` / `.at-menu` …）各自都有更近的定位祖先（`.chat-q` / `.chat-a` /
+   `.input-capsule` 都是 `position:relative`），**碰不到**；而 `#main` 的**兄弟**
+   `.rightbar-toggle`（`right:calc(var(--rightbar-w) - 24px)`，吃的是 `#app-body`）不是它的
+   后代 ⇒ 也不动。⛔ 别把 `position:relative` 挪到 `#app-body` 上去"顺便统一" —— 那正好会
+   把 `.rightbar-toggle` 从"贴被推出去的那块"改成"贴 `#app-body` 右边"，一开右栏它就跑到左半屏。 */
+#main { position:relative; flex:1; display:flex; flex-direction:column; overflow:hidden; min-width:0; background:var(--bg); }
 
 /* ===== Rightbar ===== */
 #rightbar { width:var(--rightbar-w); background:var(--surface); border-left:1px solid var(--border); display:flex; flex-direction:column; flex-shrink:0; transition:margin-right var(--transition); overflow:hidden; }
@@ -177,8 +186,12 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 /* ===== Chat ===== */
 #chat { flex:1; overflow-y:auto; padding:var(--sp-2xl) var(--sp-lg) var(--sp-lg); display:flex; flex-direction:column; gap:var(--sp-2xl); scroll-behavior:smooth; }
 
-/* Scroll-to-bottom FAB */
-.scroll-bottom-fab { position:fixed; bottom:130px; left:50%; transform:translateX(-50%); z-index:30; background:none; border:none; cursor:pointer; padding:0; animation:fab-in .2s ease-out; }
+/* Scroll-to-bottom FAB
+   ⚠️ `absolute`（⛔ 不是 `fixed`），定位上下文 = `#main`（那里写着为什么）。
+   `bottom:130px` 与老版**逐像素同高**：`#app-body` 的下边就是视口下边（它后面只有
+   `toast-container` / `er-modal`，两个都不占流内高度）⇒ 从 `#main` 底边往上 130px
+   ＝ 从视口底边往上 130px。改这一条时**别顺手调这个数**。 */
+.scroll-bottom-fab { position:absolute; bottom:130px; left:50%; transform:translateX(-50%); z-index:30; background:none; border:none; cursor:pointer; padding:0; animation:fab-in .2s ease-out; }
 @keyframes fab-in { from { opacity:0; transform:translateX(-50%) translateY(8px); } to { opacity:1; transform:translateX(-50%) translateY(0); } }
 .sb-fab-circle { display:flex; align-items:center; justify-content:center; width:34px; height:34px; border-radius:50%; background:var(--surface); border:1.5px solid var(--border); box-shadow:var(--shadow-lg); color:var(--text-secondary); transition:all var(--transition); }
 .sb-fab-circle::after { content:''; display:block; width:10px; height:10px; border-right:2.5px solid; border-bottom:2.5px solid; transform:rotate(45deg) translateY(-1px); color:inherit; }

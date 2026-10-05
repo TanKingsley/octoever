@@ -249,6 +249,45 @@ assert(bundle.includes('jump-latest'),
   '④ 🔴 产物读得到、且里面有 `jump-latest`（静态 class 在模板里编译成字面量、'
   + '构建后逐字保留）⇒ dist 与源码**同批**（改了源码忘了重建就会命中这一条）')
 
+// ══ ⑤ NL2SQL 首页那颗同款（`static/` 手写页，⛔ 无构建）═══════════════════════
+/* 🔴 **同一个 bug 的另一处**，2026-10-05 用户报的：「nl2sql 那个不太对……如果左右两侧
+   折叠或展开之后，这个按钮并没有居中」。那边写的是 `position:fixed; left:50%` ⇒ 居中基准是
+   **视口**，而两侧栏一收一放（`#sidebar.closed{width:0}` / `#rightbar.closed{margin-right:-w}`）
+   内容区就挪了 ⇒ 按钮永远偏在视口正中。
+   ‣ 修法 = 挂到 `#main`（`left:50%` 量的就是**内容列自己的宽**），全靠 CSS，零 JS 偏移量 ——
+     收起 / 展开 / 拖拽改宽 / 窄屏浮层四种情形一次性全对。
+   ⚠️ `bottom:130px` 逐像素没动：`#app-body` 的下边就是视口下边（它后面只有
+     `toast-container` / `er-modal`，都不占流内高度）⇒ 从 `#main` 底边往上 130px 与从视口
+     底边往上 130px **同高**。⛔ 别把这条算成"顺手挪了下位置"。 */
+const NL_HTML = 'src/octoever/static/index.html'
+const NL_CSS = 'src/octoever/static/css/app.css'
+const nlHtml = fs.readFileSync(path.join(REPO, NL_HTML), 'utf8')
+const nlCss = fs.readFileSync(path.join(REPO, NL_CSS), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+
+const mainRule = /#main \{([^}]*)\}/.exec(nlCss)
+assert(!!mainRule && /position:relative/.test(mainRule[1]),
+  '⑤ 🔴 NL2SQL 的 `#main` 是 `position:relative`（那颗按钮的定位上下文）—— 少了它，'
+  + '按钮一路上溯到 `#app-body`（它已是 relative）⇒ 又回到"按整个 `#app-body` 居中"，'
+  + '而 `#app-body` 是**含两侧栏**的 ⇒ 一收一放又不居中了')
+
+const nlFabRule = /\.scroll-bottom-fab\s*\{([^}]*)\}/.exec(nlCss)
+assert(!!nlFabRule && /position:absolute/.test(nlFabRule[1]) && !/position:fixed/.test(nlFabRule[1]),
+  '⑤ 🔴 NL2SQL 那颗是 `position:absolute`、⛔ **不是** `fixed` —— `fixed` 的居中基准是'
+  + '**视口**，左侧栏 230px + 右栏 290px 一收一放内容区就挪，按钮永远偏在视口正中'
+  + '（用户 2026-10-05 报的原文：「如果左右两侧折叠或展开之后，这个按钮并没有居中」）')
+
+const FAB_TAG = '<scroll-bottom-fab></scroll-bottom-fab>'
+/* ⚠️ **先剥 HTML 注释**：那段"为什么挂到 `#main`"的解释**就写在 `</div>` 与这颗按钮之间**
+   ⇒ 不剥的话下面这条正则恒假，而它看起来像"按钮挂错地方了"（[[false-green-test-traps]]
+   第 25 条那一族：注释里逐字写着判据要找的词）。 */
+const nlClean = nlHtml.replace(/<!--[\s\S]*?-->/g, '')
+const fabAt = nlClean.indexOf(FAB_TAG)
+assert(fabAt > -1 && nlClean.indexOf(FAB_TAG, fabAt + 1) === -1
+  && /<\/div>\s*<scroll-bottom-fab><\/scroll-bottom-fab>\s*<query-controls>/.test(nlClean),
+  '⑤ 🔴 NL2SQL 的 `<scroll-bottom-fab>` 恰好一处、且是 `#main` 的**直接子元素**'
+  + '（在 `#chat` 的收尾 `</div>` **之后**、`<query-controls>` **之前**）—— ⛔ 别放回 `#chat` '
+  + '里面：那是滚动容器（`overflow-y:auto`），绝对定位的子元素会跟着消息一起滚走')
+
 // ── 收尾 ────────────────────────────────────────────────────────────────────
 console.log(ok.map(m => '  ✓ ' + m).join('\n'))
 if (fail.length) {
@@ -326,4 +365,21 @@ const MUTATIONS = [
    '../src/octoever/static/agent-dist/index.html',
    [['src="/agent-dist/js/index.', 'src="/agent-dist/js/index.NOPE-']],
    '里面有 `jump-latest`'],
+
+  ['J13 NL2SQL · `#main` 的 `position:relative` 没了（按钮又按整个 `#app-body` 居中）',
+   '../src/octoever/static/css/app.css',
+   [['#main { position:relative; flex:1;', '#main { flex:1;']],
+   'NL2SQL 的 `#main` 是 `position:relative`'],
+
+  ['J14 🔴 NL2SQL · 那颗按钮退回 `fixed`（就是用户报的那个"没居中"）',
+   '../src/octoever/static/css/app.css',
+   [['.scroll-bottom-fab { position:absolute;', '.scroll-bottom-fab { position:fixed;']],
+   '那颗是 `position:absolute`、⛔ **不是** `fixed`'],
+
+  ['J15 NL2SQL · 按钮挪回 `#chat` 里（跟着消息一起滚走）',
+   '../src/octoever/static/index.html',
+   [['      <scroll-bottom-fab></scroll-bottom-fab>\n      <query-controls></query-controls>',
+     '      <query-controls></query-controls>'],
+    ['        </template>\n      </div>', '        </template>\n        <scroll-bottom-fab></scroll-bottom-fab>\n      </div>']],
+   '且是 `#main` 的**直接子元素**'],
 ]
