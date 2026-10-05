@@ -475,6 +475,60 @@ class AgentConfigStore(TenantConfigStoreMixin):
         finally:
             session.close()
 
+    def tenants_using_uploaded_skill(self, skill_id: str) -> list[str]:
+        """**哪些空间正勾着这条上传技能** —— 只读，给上传那条路的"告知"用。
+
+        🔴 为什么非有不可：覆盖一个**同 id** 的包，改的是**每一个勾着它的空间**的
+        系统提示词（内容进的是它们的 `messages[0]`）。此前上传侧完全不知道有几个
+        这样的空间 —— `uploaded.uninstall` 刻意不看引用面，而这一面也没有别的读口。
+        ⇒ 不报数的话，「我覆盖了一下」与「我改了 N 个空间的模型行为」是同一件事
+        的两种说法，而管理员只看到前一种。
+
+        ⚠️ **两种情形共用这一个数**（调用方的文案要同时罩住）：
+          · 这条本来就在盘上 ⇒ 那些空间**已经在用**，新内容是**替换**；
+          · 这条先前被卸载过、空间侧还留着 id ⇒ 它们**下次提问会直接恢复**挂载
+            （白名单是"盘上有没有"，见 `agent/skills/card.py::enabled_uploaded_ids`）
+            —— 这一条才是真正没人同意过的那一步。
+        ⛔ 别在这里替它们清 id（"重装即恢复"会跟着一起消失，而空间管理员会以为
+        "我装回来了怎么不生效"）—— 那条路的取舍写在 `uploaded.uninstall` 的 docstring。
+
+        ⚠️ **只读 + fail-open**：读不出来回空表（同 `uploaded_block`）。这个数只是
+        **提示**，算不出来时最坏的后果是"少说一句"，⛔ 绝不能让一次上传失败。
+        ⚠️ 全表扫 `tenants.config`：空间数是十位数量级，一次 SELECT 两列足够；
+        ⛔ 别为此加 JSON 路径查询 —— SQLite 与 MySQL 的 JSON 语法不同，
+        换来的是一处**只在生产库上**才走到的方言分支。
+        ⚠️ 返回**排序后**的 id：同一个库状态两次调用要给出同一个答案，
+        否则测试与提示都在抖。
+        """
+        if not isinstance(skill_id, str) or not skill_id:
+            return []
+        try:
+            session = get_meta_session()
+            try:
+                rows = session.query(TenantModel.tenant_id,
+                                     TenantModel.config).all()
+            finally:
+                session.close()
+        except Exception:
+            logger.warning("统计「哪些空间勾了这条上传技能」失败，按「没有空间在用」处理",
+                           exc_info=True)
+            return []
+        out: list[str] = []
+        for tenant_id, cfg in rows:
+            block = (cfg or {}).get(_CONFIG_KEY) if isinstance(cfg, dict) else None
+            raw = block.get(_UPLOADED_SKILL_IDS_SUBKEY) if isinstance(block, dict) else None
+            if not isinstance(raw, (list, tuple)):
+                continue
+            for v in raw:
+                # ⚠️ `bool` 要显式拒（`True` 是 `int` 的子类）——同 `card.py` 那句。
+                if isinstance(v, bool) or not isinstance(v, str):
+                    continue
+                if v.strip() == skill_id:
+                    if isinstance(tenant_id, str) and tenant_id:
+                        out.append(tenant_id)
+                    break
+        return sorted(out)
+
     @_config_locked
     def set_scenario_ids(self, tenant_id: str, ids: list[str]) -> list[str] | None:
         """写已启用的方案 id（子键级合并，见 `_merge_block`）；租户不存在 ⇒ `None`。

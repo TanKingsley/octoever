@@ -35,6 +35,7 @@ from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFil
 
 from ..agent import config_changes
 from ..agent.skills import uploaded, zipguard
+from ..utils.agent_config_store import get_agent_config_store
 from .routes import _require_super_admin
 
 logger = logging.getLogger(__name__)
@@ -45,12 +46,22 @@ router = APIRouter(prefix="/agent/skills", tags=["agent-skills-admin"])
 _CHUNK = 64 * 1024
 
 
-def _view(s) -> dict:
+def _view(s, build: str) -> dict:
     """给管理面的只读视图。🔴 **不回 body**：正文可能上万字，而这一屏只需要
-    知道"有没有、多长"；正文的读面是 L2/L3，不是管理列表。"""
+    知道"有没有、多长"；正文的读面是 L2/L3，不是管理列表。
+
+    🆕 **`build` 是入参、⛔ 不在这里现算**（2026-10-05）：它要爬一遍技能目录，
+    而本函数在列表里**逐条**被调；`uploaded.build_ids()` 那层缓存只有
+    整份列表一起过才生效。
+
+    🔴 `build` 的用途**只有一个**：`version` 是 `None`（未版本化，一条合法状态）
+    时，界面那一栏拿它顶上 —— 否则那一格是空的（用户：「技能版本这个字段……
+    现在是空的」）。⛔ **别拿它去当 `version` 用**：它不表达"第几版"，
+    只表达"内容是哪一份"（`uploaded.build_id` 的 docstring 里有取舍）。
+    """
     return {
         "id": s.id, "name": s.name, "description": s.description,
-        "version": s.version, "drive_mode": s.drive_mode,
+        "version": s.version, "build": build, "drive_mode": s.drive_mode,
         "requires_modules": list(s.requires_modules),
         "files": list(s.files), "body_chars": len(s.body),
     }
@@ -66,8 +77,10 @@ def list_skills(request: Request):
     """
     _require_super_admin(request)
     res = uploaded.scan()
+    builds = uploaded.build_ids(res)
     return {
-        "skills": [_view(s) for s in res.skills.values()],
+        "skills": [_view(s, builds.get(s.id, uploaded.DIGEST_UNKNOWN))
+                   for s in res.skills.values()],
         "problems": list(res.problems),
         "max_skills": uploaded.MAX_SKILLS,
         "max_description_chars": uploaded.MAX_DESCRIPTION_CHARS,
@@ -147,7 +160,22 @@ async def upload_skill(request: Request,
     logged = config_changes.safe_record(
         tenant_id=config_changes.PLATFORM, kind=config_changes.KIND_SKILL_BODY,
         target=skill.id, before=before, after=uploaded.attributed_version(skill))
-    return {"status": "ok", "skill": _view(skill), "change_logged": logged}
+    # 🆕 2026-10-05：把「有几个空间正勾着它」一并回吐。
+    #
+    # 🔴 这一步**不在**变更记录里、也不是审计，而是**告知**：覆盖一个同 id 的包，
+    # 改的是每一个勾着它的空间的系统提示词，而上传侧此前不知道有几个这样的空间
+    # （`uploaded.uninstall` 刻意不看引用面，这一面没有别的读口）。
+    # 🔴 **算在装之后**：`install` 的成功与否与这个数无关，而先算的话一旦
+    # `install` 被拒（400）就白扫一遍库 —— 那个出口连变更记录都不写。
+    # ⚠️ 调用点**必须**在 `install` 之后、且失败时**什么都不做**：这条数只描述
+    # "盘上现在有这条、而某几个空间勾着它"，装没成功时它是没有意义的。
+    # ⚠️ `tenants_using_uploaded_skill` 自己 fail-open（回空表）⇒ 这里不 try：
+    # 再包一层只会把"提示算不出来"写成两种形状。
+    affected = get_agent_config_store().tenants_using_uploaded_skill(skill.id)
+    # ⚠️ 这里**单条现算**（⛔ 不走 `build_ids` 那层列表缓存）：刚刚装上来的这一条
+    # 不在任何一份已缓存的 `ScanResult` 里，喂一个自拼的进去只会让它每次重算。
+    return {"status": "ok", "skill": _view(skill, uploaded.build_id(skill)),
+            "change_logged": logged, "affected_tenants": affected}
 
 
 @router.delete("/{skill_id}")
@@ -237,7 +265,13 @@ def export_skill(skill_id: str, request: Request):
     # `_VERSION_RE` = `\d+\.\d+\.\d+`，见 `skills/spec.py:78-81`）⇒ 这里
     # **可以**直接拼进响应头。⚠️ 若哪天把 `version` 放宽到允许中文，
     # 这一行会变成 500（HTTP 头是 latin-1）—— 那正是它刻意保持窄的理由之一。
-    filename = f"{skill_id}-{skill.version}.zip"
+    #
+    # 🔴 2026-10-05：`version` 从这天起**可以是 `None`**（未版本化）⇒ 上面那句
+    # "两个都是窄字符集"对**第二项**不再无条件成立，不能再直接插值：
+    # 那会给出去一个 `site_brief-None.zip`（把"没有版本号"说成"版本叫 None"）。
+    # ⚠️ 回落值必须是 **ASCII** —— 上面那条 latin-1 限制对**服务端拼的**这一截
+    # 同样成立，所以 ⛔ 不能用 `version_label()` 的「未版本化」（那是给人和模型看的）。
+    filename = f"{skill_id}-{skill.version or 'unversioned'}.zip"
     return Response(
         content=out.getvalue(),
         media_type="application/zip",

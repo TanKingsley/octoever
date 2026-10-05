@@ -430,7 +430,7 @@ map 让对应关系**在结构上不可能错**。
 |---|---|---|
 | R-1 | ⛔ **`scripts/` 绝不执行** —— 只作**引用**指向已注册工具名 | `agent-skill-unification-design.md` §4；一执行就绕过全部闸门 |
 | R-2 | **zip 解压安全原样复用 `zipguard`**（zip-slip / 条目数 / 总量 / 类型白名单 / 拒符号链接 / 拒嵌套） | 同上 §4 R-2；导出侧**同样**要过一遍（导出的是自己产的，但**导入回来的不一定**） |
-| R-3 | **配额一条都不能丢**：`MAX_SKILLS`、`mcp_ext_description_max = 600`（`config.py:370`）、`MAX_INSTRUCTION_CHARS` / `MAX_FLOW_STEPS` 等 | `agent-skill-unification-design.md` §3.7；导出**不改变**任何配额 |
+| R-3 | **配额一条都不能丢**：`MAX_SKILLS`、`mcp_ext_description_max = 1500`（`config.py:426`）、`MAX_INSTRUCTION_CHARS` / `MAX_FLOW_STEPS` 等 | `agent-skill-unification-design.md` §3.7；导出**不改变**任何配额 |
 | R-4 | ⛔ **不改装配契约** —— 两条注入路径（`prompt` / `staged`）文本与归因**必须同源** | `agent/skill-unification-design.md` §7「三条契约一个字都不能丢」 |
 | R-5 | **在途任务按挂载时的版本读**，展开文本落快照（§8.1 #8 已拍） | 否则暂停中的任务恢复后会读到**与挂载时不同版本**的 body |
 

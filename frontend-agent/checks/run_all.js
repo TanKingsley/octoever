@@ -5,7 +5,7 @@
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
  * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**十六个**脚本是这半个前端
- * **唯一**的真检查（合计 **1042** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * **唯一**的真检查（合计 **1113** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 下面这段编年史是**手抄时代**留下的（逐个数：57 + 337 + 47 + 32 + 23 + 51 + 16 + 44 + 221 + 4；
@@ -451,11 +451,11 @@ const CHECKS = [
  * 🔴 改了断言就回来改这张表；**对不上当场红**，⛔ 别只改数、也别只改判据。 */
 const ASSERT_LINE = /^ {2}(?:✓|✕|✅|🔴|✗) /
 const EXPECTED = {
-  'step2b_struct_check.js': 120,
+  'step2b_struct_check.js': 131,
   'step5_struct_check.js': 342,
   'trace_struct_check.js': 55,
-  'agentstats_struct_check.js': 46,
-  'skillsupload_struct_check.js': 43,
+  'agentstats_struct_check.js': 54,
+  'skillsupload_struct_check.js': 83,
   'agentevent_struct_check.js': 33,
   'task_trace_struct_check.js': 32,
   'taskcard_replayable_check.js': 27,
@@ -466,7 +466,7 @@ const EXPECTED = {
   'toolsview_render_smoke_check.js': 4,
   'taskcard_render_smoke_check.js': 6,
   'agentconfig_render_smoke_check.js': 6,
-  'eval_render_smoke_check.js': 7,
+  'eval_render_smoke_check.js': 8,
 }
 
 let failed = 0

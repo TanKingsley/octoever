@@ -25,6 +25,7 @@
 | | MD-Zip Skill（prompt 级） | Py+MD Skill（执行型） |
 |---|---|---|
 | 载体 | zip：`SKILL.md`（必需）+ `references/` / `scripts/` / `assets/` | `.md` + `.yaml` + `logic.py` |
+| ⚠️ | `SKILL.md` 的位置：**包根**，或**整包只套一层文件夹**时就在那一层（`zipguard.strip_single_root`，2026-10-05） | — |
 | `SKILL.md` | frontmatter = **名片**（id/name/description/trigger）；body = 目标/步骤/规则/输出格式/示例 | md 只讲"怎么调" |
 | 执行主体 | **模型自己**按 body 走步骤、自己调 MCP | **后端 py** |
 | 优势 | 复用极简（zip 导入，不改后端代码） | 稳定可控（校验/重试/权限） |
@@ -121,7 +122,7 @@ SkillSpec:
   id            # ^[a-z][a-z0-9_]{0,47}$  （沿用 scenarios._ID_RE / flows 同形）
   name          # 显示名
   description   # 🔴 名片 —— 唯一常驻的那一行（L1）
-  version       # ^\d+\.\d+\.\d+$（沿用 scenarios._VERSION_RE）
+  version       # ^\d+\.\d+\.\d+$（沿用 scenarios._VERSION_RE）· ⚠️ 上传的可不写 ⇒ None
   drive_mode    # "prompt" | "staged"      🆕
   source        # "platform" | "uploaded"  🆕
   body          # 正文（L2，按需展开）      🆕
@@ -130,6 +131,25 @@ SkillSpec:
   requires_modules
   # —— staged 模式下另有 steps（结构照 FlowSpec，含 on_fail / next_if）
 ```
+
+#### 🆕 3.1.1 上传面的两处放宽（2026-10-05 实做时定的）
+
+生态里流通的技能包（Anthropic Agent Skills 那套规范）与**本平台的 schema 不是一套**：
+它们普遍只有 `name` + `description`，且 macOS 右键「压缩 文件夹」出来的包**必然**多套一层。
+两者都按原口径拒掉 ⇒ 把一个真包卡住两轮。放宽的是**入口**，⛔ 不是校验强度：
+
+| 项 | 原口径 | 现口径 | 仍然严在哪 |
+|---|---|---|---|
+| `SKILL.md` 位置 | 必须在包根（`e.name == "SKILL.md"`） | 包根 **或** 整包只套一层文件夹时在那一层 | **无歧义才剥**：两个顶层目录 / 根上混着条目 / 那一层下没有 `SKILL.md` ⇒ 照旧拒。⛔ 只认**一层**（`a/b/SKILL.md` 不收） |
+| `id` | 必填 | 可省 ⇒ 派生 `包名 → name` | 派生结果必须过 `_ID_RE`；两个源都推不出 ⇒ **报错让人自己写**，⛔ 不替用户发明 id |
+| `version` | 必填 | 可省 ⇒ `None`（「未版本化」） | ⚠️ **它正是 V2 闸的钥匙**：写了版本号，"同一版内容必须一字不变"照旧生效；不写 ⇒ 那道闸**对它不响**（两边都是 `None` ⛔ **不能**被判成"同一版"，否则第二次上传反而被拒 —— 方向完全反了） |
+
+🔴 **剥层必须一路剥到底**：`extract` 按名字写盘、`content_digest(entries)` 又要与盘上的
+`dir_digest(dest)` 比 —— 三者看的是**同一套名字**，否则一次一字未改的重装会被判成"内容不一样"（V2 闸误杀）。
+⇒ `install` 最前面调一次 `strip_single_root`，此后**一路用剥后的条目**。
+
+🔴 **展示侧只有一个读口**：`spec.version_label()`。`None` 一旦漏出去，名片那一行
+（**常驻系统提示词**）就会印成「### 某某（vNone）」，模型每轮都读得到。
 
 ### 3.2 两个来源，**权限性质不同**
 
@@ -158,7 +178,7 @@ SkillSpec:
 落点就是现成的那一串（[loop.py:1969](../../src/octoever/agent/loop.py#L1969)）：
 `_agent_sys_prompt + _tool_catalog + scenario_text + flow_text + _ROUND_NARRATION`。
 ⛔ **不新增第二条 system**（多 system 在各家 OpenAI 兼容网关上的接受度不一 —— 该注释逐字保留）。
-🔴 **必须有配额**：先例 `mcp_ext_description_max = 600`
+🔴 **必须有配额**：先例 `mcp_ext_description_max = 1500`
 （[config.py:370](../../src/octoever/config.py#L370)，注释原话"不夹住等于把每轮成本交给一个输入框"）。
 ⚠️ **上传的包是新的、更长的文本源** ⇒ 每条上限都要**重新面对**，不能只沿用 §3.7 那批。
 
@@ -200,7 +220,7 @@ SkillSpec:
 | `MAX_FLOW_STEPS` | 5 | flows.py:89 |
 | `MAX_STEP_CHARS` | 400 | flows.py:94 |
 | `MAX_FLOW_CHARS` | 2000 | flows.py:97 |
-| `mcp_ext_description_max` | 600 | config.py:370 |
+| `mcp_ext_description_max` | 1500 | config.py:426 |
 
 ✅ `MAX_FLOW_STEPS` 与租户 `agent_max_iters` 的**耦合闸门已落地**（2026-10-02）：
 装配期 `staged._resolve` 拿租户本次的 `max_iters` 与 `len(spec.steps)` 比一次，
@@ -216,6 +236,38 @@ SkillSpec:
 |---|---|---|
 | **R-1** | **`scripts/` 绝不执行** —— 只作**引用**（指向已注册的工具名），⛔ 不"携带可执行体" | 一次执行就**绕过全部闸门**：9 个阻断码、参数收窄、出口脱敏、HITL、熔断。本仓自 D24 起的立场是"外部能力的执行必须走 MCP + 能力包闸门" |
 | **R-2** | **zip 解压安全**：zip-slip（路径穿越）· 条目数上限 · 解压后总大小上限 · 类型白名单 · 拒绝符号链接 · 拒绝嵌套 zip | 上传面一经开放就是攻击面 |
+
+#### 🆕 R-2 的容量口径订正（2026-10-05，**实测驱动**）
+
+社区流通的「技能包」普遍是**整个仓库的 zipball**（GitHub `-main.zip`）。桌面三个真包实测：
+
+| 包 | zip | `infolist()` | 其中目录条目 | 白名单后缀那部分 |
+|---|---|---|---|---|
+| `dbskill-main` | 7.18MB | 290 | 99 | **3.45MB**（91 篇 md 占 3.06MB） |
+| `html-anything-main` | 15.58MB | 514 | 137 | **0.39MB** |
+
+⇒ 三处改动，**判据一条没松**：
+
+1. `MAX_UPLOAD_BYTES` **2MB → 20MB**、`MAX_TOTAL_UNCOMPRESSED` **8MB → 48MB**（配套抬；
+   20MB × 实测解压比 2.4~2.9 ≈ 48MB，不配套会出现"包收下了、解压却超"）。
+   ⚠️ 代价：单次上传内存峰值 ≈68MB（原 2+8=10MB），上传面只有超管 ⇒ 接受。
+2. **「一次报全」**：`read_pack` 里**逐条目**那一批问题从"首错即抛"改成"收集完一起抛"
+   （`_raise_problems`）。真实包里不收的东西是**成批**的 —— 实测 377 个条目里有
+   **245 个 `.ts`**，首错即抛 = 改一个传一次、**245 轮**。
+   整包级那四道（空 / 过大 / 不是 zip / 条目过多）仍是当场抛：那时没有可枚举的清单。
+3. **`MAX_ENTRIES` 的分母订正**：判的是**要处理的条目**（`_skipped()` 之后剩下的），
+   ⛔ **不是 `len(infolist())`** —— 目录条目不再算数。原先按 `len(infolist())` 判，
+   `dbskill-main` 那 191 个真文件被读成"**290 条**"而拒，而报错说的是「条目过多」：
+   用户数自己的文件**怎么数都数不到 200**，只能得出"平台在乱报"。
+   ⚠️ 判据与循环**共用同一个 `_skipped()`** —— 两处各写一份，改了跳过规则就会让
+   "数出来的条数"与"真正处理的条数"静默分叉，而两边各自看都自洽。
+
+🔴 **要记住的反面**：抬这三道**不会**让上面那两个包装得进来。`dbskill-main` 现在过得了
+条目数（191 ≤ 200），但它真正是文本的只有 **1.25MB** —— 其余那 245 个 `.ts` 会被白名单拒；
+`html-anything-main` 连条目数都过不了（377 > 200）。抬闸门只是让用户走到
+"哪些文件不收"那条**有用**的报错前。`.pdf`/图片要真支持，走
+[[uploaded-skill-capacity-backlog]]（解析 / 分块 / 检索），**不是**改数字。
+
 | **R-3** | **上传的 body 进 system ⇒ 权限面扩大**，口径必须先拍（§8） | 见 §2.2 |
 | **R-4** | **工具集不收窄**（挂上技能不让别的工具消失） | scenarios.py 不变式 2；收窄 = 模型**静默**失去能力 |
 | **R-5** | **缺键 = 关**（白名单）· 空串 = 明确关掉 · 有值 = 开 —— **上传的包同样** | scenarios.py 不变式 3；自动生效 = **静默改变模型行为**。⛔ 不用停用表 |

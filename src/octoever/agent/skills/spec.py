@@ -78,7 +78,22 @@ SOURCE_VALUES = (SOURCE_PLATFORM, SOURCE_UPLOADED)
 _ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 
 #: 版本号形状（`1.0.0`）。与语义包 `SkillPack.version` 同形，便于将来一起搬。
+#: ⚠️ 只管**写了版本号**的那一档 —— 上传的技能**可以不写**（见 `version_label`）。
 _VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+
+
+def version_label(version: str | None) -> str:
+    """给人 / 给模型看的**那一截版本串**。🔴 **唯一读口**，⛔ 别自己拼 `v{version}`。
+
+    「未版本化」是一条**合法状态**（2026-10-05 拍板：`SKILL.md` 可以不写 `version`，
+    因为生态里流通的技能包普遍只有 `name` + `description`）⇒ `version` 是 `None`。
+
+    这么做是为了**堵住 `None` 漏出去**：它一漏，就会变成名片里那句
+    「### 某某（vNone）」（而名片是**常驻系统提示词**，模型每轮都读得到）、
+    L2 展开出的正文抬头、以及界面上的版本那一格。三个地方各写一遍判空，
+    迟早有一处漏 —— 所以收成这一个函数。
+    """
+    return f"v{version}" if version else "未版本化"
 
 
 def drive_mode_of(spec) -> str:

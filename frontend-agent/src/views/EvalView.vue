@@ -198,29 +198,35 @@
       <div v-if="!runs.length" class="empty-fill" style="padding:18px 0;">
         <div class="es">这个集合还没跑过 —— 用上面的「开始回放」。</div>
       </div>
-      <table v-else class="ev-table">
-        <thead><tr>
-          <th style="width:150px">名字</th><th style="width:88px">状态</th>
-          <th style="width:100px">进度</th><th style="width:150px">开始</th>
-          <th style="width:230px">操作</th>
-        </tr></thead>
-        <tbody>
-          <tr v-for="r in runs" :key="r.id">
-            <td>{{ r.label || '（未命名）' }}</td>
-            <td><span class="ev-tag" :class="'st-' + r.status">{{ statusText(r.status) }}</span></td>
-            <!-- ⚠️ `done_items` 的推进点是**每条跑完之后**（`evaluation._drive`）⇒
-                 读取方别指望它实时：一条十几秒，中途那一条算不进去。 -->
-            <td class="ev-c">{{ r.done_items }} / {{ r.total_items }}</td>
-            <td class="ev-dim ev-c">{{ r.created_at || '—' }}</td>
-            <td style="white-space:nowrap">
-              <button class="tk-btn sm" @click="loadReport(r.id)">看报告</button>
-              <button class="tk-btn sm" @click="setSide('a', r.id)" :class="{ primary: aId === r.id }">设为 A</button>
-              <button class="tk-btn sm" @click="setSide('b', r.id)" :class="{ primary: bId === r.id }">设为 B</button>
-              <button v-if="r.status === 'running'" class="tk-btn danger sm" @click="stopRun(r.id)">停止</button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <!-- 🔴 这张表的列宽是**固定 px** 合计出来的（5 列 ~718）⇒ 窄窗下超出行宽。
+           不包这一层，横向溢出会让**整屏**（连同卡头和标题）被横拖走 ——
+           `.ev-view` 自己带 `overflow-y:auto`，`overflow-x` 因此计算成 `auto`。
+           见 `agent.css::.tk-scroll-x`（与「上传技能」屏那张表同一条）。 -->
+      <div v-else class="tk-scroll-x">
+        <table class="ev-table">
+          <thead><tr>
+            <th style="width:150px">名字</th><th style="width:88px">状态</th>
+            <th style="width:100px">进度</th><th style="width:150px">开始</th>
+            <th style="width:230px">操作</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="r in runs" :key="r.id">
+              <td>{{ r.label || '（未命名）' }}</td>
+              <td><span class="ev-tag" :class="'st-' + r.status">{{ statusText(r.status) }}</span></td>
+              <!-- ⚠️ `done_items` 的推进点是**每条跑完之后**（`evaluation._drive`）⇒
+                   读取方别指望它实时：一条十几秒，中途那一条算不进去。 -->
+              <td class="ev-c">{{ r.done_items }} / {{ r.total_items }}</td>
+              <td class="ev-dim ev-c">{{ r.created_at || '—' }}</td>
+              <td style="white-space:nowrap">
+                <button class="tk-btn sm" @click="loadReport(r.id)">看报告</button>
+                <button class="tk-btn sm" @click="setSide('a', r.id)" :class="{ primary: aId === r.id }">设为 A</button>
+                <button class="tk-btn sm" @click="setSide('b', r.id)" :class="{ primary: bId === r.id }">设为 B</button>
+                <button v-if="r.status === 'running'" class="tk-btn danger sm" @click="stopRun(r.id)">停止</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <!-- 🔴 中止的**粒度是一条问题**（回放不带任务行 ⇒ 跑到一半那条收不住）——
            不说的话，用户点完看到进度不动会以为"停止没生效"，然后再点几次。 -->
       <div class="ev-help">

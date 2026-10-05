@@ -76,18 +76,30 @@ class MockEmbeddingProvider(EmbeddingProvider):
 # 测试必须重定向到临时 SQLite，绝不读写真实 MySQL（octoever_meta），并在每个测试前清空。
 
 _ORIG_META_DATABASE_URL: str | None = None
+_ORIG_MCP_EXT_PREWARM: bool | None = None
 
 
 @pytest.fixture(scope="session", autouse=True)
 def _meta_db_session(tmp_path_factory):
-    """把元数据库重定向到临时 SQLite 文件，并建全量表（仅一次）。"""
+    """把元数据库重定向到临时 SQLite 文件，并建全量表（仅一次）。
+
+    🔴 顺带在**同一个位置**关掉外部工具的启动预热（`settings.mcp_ext_prewarm`）——
+    与本 fixture 重定向 `meta_database_url` 是**同一条理由同一个做法**：两者都会
+    **真外呼 / 真落盘**，而配置是全局的、跨测试残留的。
+
+    ⚠️ 不关的话，每一次 `TestClient(app)` 进 lifespan 都会向**上一个测试残留的配置**里的
+    第三方拨一次号（`main.py` 的 `_app_lifespan` → `mcp_ext/loader.py::prewarm`）。
+    这与"测试不该依赖网络"是同一条纪律，与下面那个 SQLite 重定向是同一个形状。
+    """
     import octoever.models as _models  # noqa: F401  # 注册全部 ORM 表
     import octoever.models.base as _mb
     from octoever.config import settings
 
-    global _ORIG_META_DATABASE_URL
+    global _ORIG_META_DATABASE_URL, _ORIG_MCP_EXT_PREWARM
     _install_sqlite_datetime_coercion()  # 测试库允许字符串写 DateTime（贴近 MySQL 隐式转换）
     _ORIG_META_DATABASE_URL = settings.meta_database_url
+    _ORIG_MCP_EXT_PREWARM = settings.mcp_ext_prewarm
+    settings.mcp_ext_prewarm = False
     db_path = tmp_path_factory.mktemp("meta") / "meta_test.db"
     settings.meta_database_url = f"sqlite:///{db_path}"
     _mb._meta_engine = None
@@ -95,6 +107,7 @@ def _meta_db_session(tmp_path_factory):
     _mb.Base.metadata.create_all(bind=_mb.get_meta_engine())
     yield
     settings.meta_database_url = _ORIG_META_DATABASE_URL
+    settings.mcp_ext_prewarm = _ORIG_MCP_EXT_PREWARM
     _mb._meta_engine = None
     _mb._MetaSessionFactory = None
 

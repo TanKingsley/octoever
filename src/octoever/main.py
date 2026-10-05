@@ -245,6 +245,23 @@ async def _app_lifespan(app: FastAPI):
     if settings.embedding_provider == "local":
         _asyncio.create_task(run_warmup())
 
+    # 🆕 2026-10-05：外部工具发现缓存的**启动预热**（`mcp_ext/loader.py::prewarm`）。
+    #
+    # 🔴 为什么这件事要在**组装根**做：`loader.py` 头部原本写死"任何情况下启动都不外呼"，
+    # 卡住它的不是保守、是**测试期没有隔离手段** —— 预热要求启动时向配置里的第三方
+    # **无条件**拨号，而配置是全局、跨测试残留的 ⇒ 每次 `TestClient(app)` 进 lifespan
+    # 都会真的外呼一次（实测 `TestClient(` 出现在 86 个测试文件里）。闸门现在补上了：
+    # `settings.mcp_ext_prewarm`，由 `prewarm()` 自己判，`tests/conftest.py` 的
+    # session 级 fixture 把它在测试期置 `False` ⇒ 这一行在测试里是**空操作**。
+    #
+    # 🔴 **绝不能加 `await`**：发现一个第三方要几十秒，启动不该等它（同 `_kick_refresh`
+    # 自己 docstring 里那条）。⚠️ 非致命且不冒泡：`refresh()` 逐 server 各自 try，
+    # 唯一在 try 外的 `load_config()` 自己 fail-safe —— 见 `prewarm()` 的 docstring。
+    from .mcp_ext import loader as _mcp_loader
+    _mcp_loader.prewarm()
+    if settings.mcp_ext_prewarm:
+        logger.info("   MCP-Ext: 外部工具发现缓存预热已排程（不等待）")
+
     # 存量文档 text_chars 回填（0.13 新列，异步执行不阻塞启动）
     _asyncio.create_task(run_text_chars_backfill())
 

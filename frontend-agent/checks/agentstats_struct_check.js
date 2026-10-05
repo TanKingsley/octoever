@@ -61,10 +61,14 @@ const MUTATIONS = [
   ['S8 屏根 class 拼错（样式整屏静默降级）', 'src/views/AgentStatsView.vue',
     [['<div class="stats-view">', '<div class="stats-viewx">']],
     '屏根'],
+  /* 🔄 2026-10-05：锚点重挂 —— 三屏骨架当天**合并成一条**（见 S13）之后，
+     原来那句独立的 `.stats-view{flex:1;…}` 在工作区里**已经不存在**了 ⇒ 这条变异
+     变成**空操作**（"没红"看着像"守住了"，其实什么都没改）。⛔ 别把锚照着 HEAD 那版
+     写回去：HEAD 里那条规则在、工作区里不在，写回去就是**下次预检报"一次都没出现"**。 */
   ['S8b CSS 丢了「整屏自己滚」（页面壳跟着滚，与「任务」屏不同形）',
     '../src/octoever/static/css/agent.css',
-    [['.stats-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}',
-      '.stats-view{flex:1;padding:20px 24px 32px}']],
+    [['.stats-view,.skv-view,.ev-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}',
+      '.stats-view,.skv-view,.ev-view{flex:1;overflow-y:auto;padding:20px 24px 32px}']],
     '整屏自己滚'],
   ['S9 侧栏那一项没了（屏还在，但没有入口）', 'src/App.vue',
     [["    out.push({ key: 'stats', label: '统计', icon: Icons.activity })\n", '']],
@@ -76,6 +80,56 @@ const MUTATIONS = [
   ['S11 覆盖率缺口那句警告删掉（桶偏小会被读成"最近变好了"）', 'src/views/AgentStatsView.vue',
     [['<p v-if="iterGap > 0" class="stv-note">', '<p v-if="false" class="stv-note">']],
     '跨轮'],
+  ['S12 「原文明细」不设高度上限（多几种说法就把下面三节推到几屏之外）',
+   '../src/octoever/static/css/agent.css',
+    [['.stv-raw{margin-top:10px;border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow-y:auto;max-height:260px;background:var(--c-surface)}',
+      '.stv-raw{margin-top:10px;border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow:hidden;background:var(--c-surface)}']],
+   '高度上限'],
+
+  /* 🆕 2026-10-05：CSS 去重那条护栏的变异。⚠️ 它改的**不是"坏掉"**，是
+     "合并的时候手滑漏了一个" —— 那一屏**整个不滚**，而 build / 12 份检查
+     的其余部分 / 短内容下的观感**全绿**（内容不长时与正常一模一样）。 */
+  ['S13 三屏骨架合并时漏掉一屏（`.ev-view` 不在选择器表里 ⇒ 那一屏整个不滚）',
+   '../src/octoever/static/css/agent.css',
+    [['.stats-view,.skv-view,.ev-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}',
+      '.stats-view,.skv-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}']],
+   '漏掉一个前缀'],
+
+  /* 🆕 2026-10-05：七屏标题/说明归一档那两条判据的变异。
+     ⚠️ 两条改的**都不是"坏掉"**，是"看起来更省事的那一版"—— 一屏字号与别人不同
+     只是"看着有点怪"，build / 其余 15 份检查 / 短内容下的观感**全绿**。
+     ⚠️ S15 是**真实发生过的那一次**：全 7 屏的第一遍改完，"标题六条全是 22px"看着
+     已经齐了，漏的正是可用能力屏的**说明段**（选择器叫 `.tools-main>p`）。 */
+  ['S14 七屏里某一屏的标题退回 20px（"全 7 屏一档"当初就是为了消掉这个）',
+   '../src/octoever/static/css/agent.css',
+    [['.tasks-view h2{font-size:22px', '.tasks-view h2{font-size:20px']],
+   '七屏的标题只有一档'],
+  ['S15 可用能力屏的说明段退回 12px（第一遍按 `h2` 扫时它整个漏在名单外）',
+   '../src/octoever/static/css/agent.css',
+    [['.tools-main>p{font-size:13px', '.tools-main>p{font-size:12px']],
+   '七屏的说明段落也只有一档'],
+
+  /* 🆕 2026-10-05（「布局稍微有点乱」+「加一些图标」）那批的四条。
+     ⚠️ 四条改的**都不是"坏掉"**，全是"看起来更省事的那一版"—— 跨列那句手滑写成
+     `grid-column:2`、某一张卡／某一节少挂一枚图标、图标键名拼错一个字母。
+     四种坏形状的**共同症状**：屏上每一节自己看都正常，build / 其余 15 份检查全绿。
+     ⚠️ S19 是四条里最险的一条：`Icons` 是个普通对象，取不存在的键**不抛**，
+     `v-html` 拿到 `undefined` 就渲染成空 —— 屏上只是"那个标题前面空了一小截"。 */
+  ['S16 两格的行不再跨列（四节的数字右边界差一整列，而每节自己看还都是齐的）',
+   '../src/octoever/static/css/agent.css',
+    [['.stv-row-v{grid-column:2/-1}', '.stv-row-v{grid-column:2}']],
+   '差一整列'],
+  ['S17 KPI 卡少挂一枚图标（那一格只比邻居矮一截）', 'src/views/AgentStatsView.vue',
+    [['<span class="stv-k-ico" v-html="Icons.statistics"></span>平均轮次', '平均轮次']],
+   '一张不落'],
+  ['S18 节标题漏挂一枚图标（那一节退回"一排长得一样的东西"）', 'src/views/AgentStatsView.vue',
+    [['<span class="stv-h-ico" v-html="Icons.building"></span>', '']],
+   '逐个带图标'],
+  ['S19 图标键名拼错（`v-html` 取到 `undefined` ⇒ 静默渲染成空，所有闸门全绿）',
+   'src/views/AgentStatsView.vue',
+    [['<span class="stv-h-ico" v-html="Icons.filter"></span>',
+      '<span class="stv-h-ico" v-html="Icons.filtr"></span>']],
+   '缺：filtr'],
 ]
 
 const OVERRIDE = process.argv.slice(2)
@@ -164,11 +218,138 @@ assert(!!find(view.ast, 'stv-scope'), '模板里有 `.stv-scope`（全平台口�
 assert(!!find(view.ast, 'stv-grid'), '模板里有 `.stv-grid`（四格 KPI）')
 
 const css = fs.readFileSync(path.join(REPO, 'src/octoever/static/css/agent.css'), 'utf8')
-const rootRule = /\.stats-view\{([^}]*)\}/.exec(css)
+const rootRule = /\.stats-view[^{}]*\{([^}]*)\}/.exec(css)
 assert(!!rootRule, '`agent.css` 里有 `.stats-view` 规则')
 assert(!!rootRule && /overflow-y:auto/.test(rootRule[1]) && /min-height:0/.test(rootRule[1]),
   '整屏自己滚（`overflow-y:auto` + `min-height:0`）—— 与「任务」屏同形，⛔ 别改成外层滚')
-assert(/\.stv-scope\{/.test(css), '`agent.css` 里有 `.stv-scope` 规则（提示不是裸文本）')
+/* 🔴 「三屏共用一份规则」的护栏（🆕 2026-10-05 的 CSS 去重）。
+   合并最危险的失效是**漏掉一个选择器**：屏幕骨架漏掉一屏 ⇒ 那一屏**整个不滚**
+   （父不滚、子也不滚 ⇒ 内容顶破外层被裁），而 build / 语法 / 短内容下的观感
+   **全不报错**。⛔ 别把这条读成"样式表里有这些类名"——它读的是**选择器表**。
+   ⚠️ 取法是「**行首即锚点**、取整行」：所以那几条合并规则必须让锚点**顶格**。
+   这里刻意用 `startsWith` 而不是 `indexOf`：`indexOf` 会先命中**注释里**对类名的
+   引用（合并说明里一定写得到那些类名）⇒ 判据恒绿，正是第 25 条假绿陷阱的形状。 */
+const SKIN = [
+  ['.stats-view', ['.stats-view', '.skv-view', '.ev-view'], '屏幕骨架'],
+  ['.stv-scope', ['.stv-scope', '.skv-scope', '.ev-scope'], '口径横幅'],
+  ['.stv-scope-ico', ['.stv-scope-ico', '.skv-scope-ico', '.ev-scope-ico'], '横幅图标'],
+  ['.stv-dim', ['.stv-dim', '.skv-dim', '.ev-dim'], '次要文字'],
+  ['.skv-h-act', ['.skv-h-act', '.ev-h-act'], '卡头靠右那颗'],
+]
+const skinBad = []
+for (const [anchor, want, what] of SKIN) {
+  const line = css.split('\n').find(l => l.startsWith(anchor))
+  if (!line) { skinBad.push(what + ' 那一行没了'); continue }
+  for (const w of want) if (line.indexOf(w) < 0) skinBad.push(what + ' 少了 ' + w)
+}
+assert(skinBad.length === 0,
+  '三屏共用的五条规则：**合并之后每个前缀都还在选择器表里**（漏掉一个前缀 = 那一屏'
+  + '整个不滚 / 那条提示没样式，而构建与短内容下全看不出来）'
+  + (skinBad.length ? '：' + skinBad.join('；') : ''))
+
+/* 🆕 2026-10-05：**全模块七屏的标题与说明只有一档**（h2 **22px** / 说明 **13px**）。
+   缘起（用户两次）：「这个技能管理的标题字体好像和其他的 tab 页的标题不一致是不是」
+   →「目前所有 tab 页的标题字体大小一致了吗」。查下来本屏与「外部工具」是 22/13、
+   其余五屏 20/12 ⇒ 用户拍板**全 7 屏统一到 22/13**。
+   🔴 为什么这条判据住在**本文件**：本屏（统计）只是七屏之一，而"七屏同档"是**跨屏**
+   不变式 —— 上面那张 `SKIN` 表已经在做同一件事（跨屏共用规则的护栏），归在一起。
+   🔴 **标题那半扫全文件**、⛔ 不按屏点名白名单：白名单的下场就是这一轮真实发生的
+   —— 第一遍只按 `h2` 规则扫，六条 `h2` 全在名单里，看着"全对"；**漏的是说明那半**：
+   `.tools-main>p`（可用能力屏的说明段，选择器写的是 `.tools-main` ⛔ 不是
+   `.tools-view`）字号还停在 12px，而它在**按屏点名**的名单里根本没有位置。
+   ⚠️ 标题那半唯一的排除项是 `.answer .md h1,h2,h3`（**回答正文里的 markdown 标题**，
+   15px）：它长得也是 `h2`，但那是**内容样式**不是屏标题 —— 归进来就等于要求模型写的
+   h2 变 22px。判据里必须**逐字**排除它，⛔ 不是"排除所有 15px"。
+   ⚠️ 扫的是"选择器里出现过 `h2`"的规则 ⇒ 先**去掉注释**再扫（合并说明里必然写得到
+   这些选择器，不去注释会命中注释里的引用 ⇒ 判据恒绿，正是第 25 条假绿陷阱的形状）。
+   ⚠️ 环境块（`@media`）里那份是**扁平**扫进来的：本文件三处 `@media`
+   （`agent.css` 的 `:672/:851/:976`）都**不含 `h2` 规则**，所以今天等价；哪天在窄屏
+   那一档里写一条 `h2` 字号，这里会把它读成「`@media …` 的规则体」而**看不到** ——
+   那时必须换成分层解析，⛔ 别只把 `>= 5` 那个下限调大（它拦不住"吞掉一条"）。
+   ⚠️ 说明那半**只能点名**（`.cfg-in p` 12px / `.stv-more p` 11px / `.tools-main>p`
+   之外的那些是正文与卡片里的 `<p>`，不是屏说明）⇒ 五条规则，覆盖七屏。 */
+const cssNoCmt = css.replace(/\/\*[\s\S]*?\*\//g, '')
+const h2Rules = [...cssNoCmt.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+  .map(m => [m[1].trim().replace(/\s+/g, ' '), m[2].replace(/\s+/g, ' ').trim()])
+  .filter(([s]) => /h2/.test(s) && !/\.answer \.md h2/.test(s))
+const h2Off = h2Rules.filter(([, b]) => !/font-size:22px/.test(b))
+  .map(([s, b]) => s + ' ⇒ ' + ((/font-size:[^;]*/.exec(b) || ['（没写 font-size）'])[0]))
+assert(h2Rules.length >= 5 && h2Off.length === 0,
+  '🔴 七屏的标题只有一档（h2 **22px**：扫全文件所有带 `h2` 的规则，除 `.answer .md h2` '
+  + '那条回答正文的 markdown 标题（15px，刻意排除）外**条条都是 22px**）—— '
+  + '新加一屏写成别的字号会当场红，⛔ 别只改其中一屏（实得 ' + h2Rules.length + ' 条：'
+  + (h2Off.length ? h2Off.join('；') : '全对') + '）')
+
+const INTRO_P = [
+  ['.chat-head p', ['.chat-head p'], '对话'],
+  ['.tools-main>p', ['.tools-main>p'], '可用能力'],
+  ['.ext-body>p', ['.ext-body>p'], '外部工具'],
+  ['.tasks-view>p', ['.tasks-view>p'], '任务'],
+  ['.stats-view>p', ['.stats-view>p', '.skv-view>p', '.ev-view>p'], '统计 / 技能管理 / 效果评估'],
+]
+const introBad = []
+for (const [anchor, want, what] of INTRO_P) {
+  const line = cssNoCmt.split('\n').find(l => l.startsWith(anchor))
+  if (!line) { introBad.push(what + ' 那条没了'); continue }
+  for (const w of want) if (line.indexOf(w) < 0) introBad.push(what + ' 少了 ' + w)
+  const sz = (/font-size:([^;]+)/.exec(line) || [, ''])[1]
+  if (sz !== '13px') introBad.push(what + ' 是 ' + (sz || '没写') + '（应为 13px）')
+}
+assert(introBad.length === 0,
+  '🔴 七屏的说明段落也只有一档（**13px**：对话 / 可用能力 / 外部工具 / 任务 / '
+  + '统计·技能管理·效果评估 三条共用一条规则 —— 五条规则覆盖七屏）'
+  + (introBad.length ? '：' + introBad.join('；') : ''))
+
+/* 🆕 2026-10-05：「原文明细」要有**高度上限**。它一行一种失败说法，服务端多几种
+   就把下面「覆盖率 / 失败之后换招了吗 / 按空间」三节推到几屏之外 —— 而那三节
+   与这份明细是**同一次阅读里**要一起看的东西（判据在那三节里，明细只负责指路）。
+   同一条形状在 `.ev-pick` 里已经解过（`max-height` + 内部滚），理由逐字通用。 */
+const rawRule = /\.stv-raw\{([^}]*)\}/.exec(css)
+assert(!!rawRule && /max-height:/.test(rawRule[1]) && /overflow-y:auto/.test(rawRule[1]),
+  '「原文明细」有高度上限（`max-height` + 内部滚）—— 否则多几种失败说法就把下面三节推到几屏之外')
+
+// ── ①′ 🆕 2026-10-05 分节卡片与图标（用户：「加一些图标之类的，布局稍微有点乱」）──
+
+/* 🔴 四节的**数字右边界必须齐**。真身：`.stv-row` 是三列（`1fr 90px 90px`），而
+   「分桶 / 覆盖率 / 换招」三节的行只填两格（名 + 值）⇒ 数字停在距右边缘**一整列**处；
+   「按空间」三格填满 ⇒ 顶到最右边。**四节差了一整列**，而每一节自己单独看都是齐的
+   —— 只有把它们上下对比才看得出来，构建 / 其余 15 份检查 / 单节观感**全绿**。
+   ⚠️ 两条**一起**判：上面那条守"「按空间」那张三列表的骨架还在"，下面那条守"两格的
+   行跨到最后一列"。少任何一条，另一半都能被"顺手统一"掉而没人发现。 */
+const stvRowRule = /\.stv-row\{([^}]*)\}/.exec(cssNoCmt)
+const stvRowV = /\.stv-row-v\{([^}]*)\}/.exec(cssNoCmt)
+/* ⚠️ 归一是 `\s+` → **一个空格**，⛔ 不是 → 空串：那条规则体是**跨两行**写的
+   （`grid-template-columns` 在第一行、`padding` 在第二行），抹掉全部空白会把
+   `1fr 90px 90px` 一起压成 `1fr90px90px` ⇒ 判据去找一个不存在的串、**恒红**。
+   我第一版正是这么写的，实测报红。 */
+assert(!!stvRowRule && /grid-template-columns:1fr 90px 90px/.test(stvRowRule[1].replace(/\s+/g, ' ')),
+  '`.stv-row` 仍是三列（`1fr 90px 90px`）—— 它是「按空间」那张三列表的骨架')
+assert(!!stvRowV && /grid-column:2\/-1/.test(stvRowV[1].replace(/\s+/g, ' ')),
+  '🔴 两格的行里那个值**跨到最后一列**（`.stv-row-v{grid-column:2/-1}`）—— 少了它，'
+  + '四节的数字右边界差一整列，而每一节自己看都是齐的')
+
+/* 🔴 八枚图标。这里守的是**两件都静默**的事：
+   ① `v-html="Icons.<拼错的名字>"` ⇒ Vue 把它求值成 `undefined` ⇒ **什么都不渲染**：
+      图标没了，而 build / 模板编译 / 其余 15 份检查**全绿**（`Icons` 是个对象，
+      取不到键返回 `undefined`，不抛、也不在控制台留任何痕迹）；
+   ② "少挂一枚" —— 四张卡里少一枚，或某一节标题漏了图标，屏上只是"那块看着有点空"。
+   ⚠️ 数的是**接线形态**（`v-html="Icons.x"`），⛔ 不数裸串 `Icons.` —— 注释里会写到
+   这些键名（`icons.js` 那段选形记录、本屏模板里那两段说明），裸串会被一起数进去
+   ⇒ 判据恒红（`skillsupload_struct_check.js` 里 `cube` 那条踩过同一个坑）。 */
+const wiredIcons = [...view.src.matchAll(/v-html="Icons\.([A-Za-z0-9_]+)"/g)].map(m => m[1])
+const iconsSrc = fs.readFileSync(path.join(ROOT, 'src/components/icons.js'), 'utf8')
+const iconMissing = wiredIcons.filter(n => !new RegExp('^\\s{2}' + n + ':', 'm').test(iconsSrc))
+assert(iconMissing.length === 0,
+  '模板里每个 `v-html="Icons.X"` 都能在 `icons.js` 里取到**同名键**（取不到 ⇒ 静默渲染成空，'
+  + '图标没了而所有闸门全绿）' + '（缺：' + iconMissing.join('、') + '）')
+const kIco = (view.src.match(/class="stv-k-ico"/g) || []).length
+assert(kIco === 4,
+  '🔴 四张 KPI 卡**一张不落**都挂了图标（实测 ' + kIco + ' 枚）—— 少一枚，那一格就只比'
+  + '邻居矮一截，没有任何别的判据看得见')
+const hIco = (view.src.match(/class="stv-h-ico"/g) || []).length
+assert(hIco === 4,
+  '🔴 四个节标题**逐个带图标**（实测 ' + hIco + ' 枚）—— 少一枚，那一节就退回'
+  + '"一排长得一样的东西"，正是这批要消掉的形状')
 
 // ── ② 「全平台口径」必须说出来（最容易被误读的一条）────────────────
 const scope = find(view.ast, 'stv-scope')
@@ -266,7 +447,9 @@ assert(statsLine && !/驾驶舱/.test(statsLine),
 assert(/<AgentStatsView v-if="app\.activeTab === 'stats'" \/>/.test(appv.src),
   '主区挂了这一屏（`tabs` 与主区必须逐一同步：漏一个的症状是"点了没反应"，不是报错）')
 assert(/import AgentStatsView from '\.\/views\/AgentStatsView\.vue'/.test(appv.src), 'App.vue 导入了它')
-assert(/六个图标形状互不相似/.test(appv.src),
+// ⚠️ 逐字匹配：`App.vue` 那句里的数字**不许加 `**` 加粗**（`**七个**图标` 会让这条红，
+//    而它红了看起来正像"数没跟着改"—— 我在 2026-10-05 改名那批上踩过一次）。
+assert(/七个图标形状互不相似/.test(appv.src),
   '侧栏那段注释里的图标数跟着改了（加一项而不改那句 ⇒ 注释从"说明"变成"误导"）')
 /* ⚠️ 上面那条判据**逐字匹配数字**，所以加一项侧栏屏时它必红 —— 那是**对的**
    （它要的就是"加了屏就得改那句话"），⛔ 别为了让它变绿把数字换成 `\d+`：

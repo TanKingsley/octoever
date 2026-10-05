@@ -110,7 +110,7 @@ MUTATIONS = [
      'tests/test_agent_skill_upload.py::test_not_a_zip_is_a_human_error'),
     ('G12 不查包里有没有 SKILL.md',
      'src/octoever/agent/skills/zipguard.py',
-     '    if not any(e.name == SKILL_FILE for e in entries):',
+     '    if not any(e.name == SKILL_FILE for e in entries) and strip_single_root(entries)[1] is None:',
      '    if False:',
      'tests/test_agent_skill_upload.py::test_missing_skill_md'),
 
@@ -194,11 +194,20 @@ MUTATIONS = [
      # ⚠️ 锚必须覆盖到 `return {` 那两行：`_require_super_admin(request)` 后面
      # 紧跟 `res = uploaded.scan()` 的现在有**两处**（列表 + V3 的导出）
      # —— 只锚前两行会撞成"改的是哪一处？"。
-     ('    _require_super_admin(request)\n    res = uploaded.scan()\n    return {\n'
-      '        "skills": [_view(s) for s in res.skills.values()],'),
-     ('    res = uploaded.scan()\n    return {\n'
-      '        "skills": [_view(s) for s in res.skills.values()],'),
+     ('    _require_super_admin(request)\n    res = uploaded.scan()\n'
+      '    builds = uploaded.build_ids(res)\n    return {\n'
+      '        "skills": [_view(s, builds.get(s.id, uploaded.DIGEST_UNKNOWN))'),
+     ('    res = uploaded.scan()\n'
+      '    builds = uploaded.build_ids(res)\n    return {\n'
+      '        "skills": [_view(s, builds.get(s.id, uploaded.DIGEST_UNKNOWN))'),
      'tests/test_agent_skill_upload.py::test_endpoints_require_super_admin'),
+    ('N15 🔴【build 被补成默认版本号】`build` 那格发的是 `s.version or "1.0.0"` —— '
+     '用户最先提的那个做法：未版本化这条**合法状态**当场消失（界面那一栏看着"有值了"，'
+     '而它既不是作者声明的版本、也不是内容摘要 ⇒ 拿它去对 `skill_versions` 一个字都对不上）',
+     'src/octoever/admin/agent_skill_routes.py',
+     '"version": s.version, "build": build, "drive_mode": s.drive_mode,',
+     '"version": s.version, "build": s.version or "1.0.0", "drive_mode": s.drive_mode,',
+     'tests/test_agent_skill_upload.py::test_payload_carries_the_content_digest_as_build'),
     ('U15 包不对回 500（把「你传错了」变成「服务端坏了」）',
      'src/octoever/admin/agent_skill_routes.py',
      '        raise HTTPException(status_code=400, detail=str(e)) from e',
@@ -222,12 +231,15 @@ MUTATIONS = [
     (('V1 【整道闸删掉】同 id 同版本换了正文也照装（`agent_turns.skill_versions`'
       ' 按版本号归类的样本静默混进两套正文）'),
      'src/octoever/agent/skills/uploaded.py',
-     '        if installed_version == fields["version"]:',
+     # ⚠️ 锚是**这一行**（2026-10-05 加了 `incoming_version is not None` 那半句，
+     # ⛔ 不是 `fields["version"]` 了）—— 全量跑到 V1/V2 才现形：它们一时成了
+     # **空操作**（"原文校验不过：一次都没出现"），而 --only 单跑那两条是**看不出来**的。
+     '        if incoming_version is not None and installed_version == incoming_version:',
      '        if False:',
      'tests/test_agent_skill_upload.py::test_same_version_different_content_is_refused'),
     ('V2 【判据写成"摘要不同就拒"】版本升了也装不进去 ⇒ 版本号变摆设、技能永远改不动',
      'src/octoever/agent/skills/uploaded.py',
-     '        if installed_version == fields["version"]:',
+     '        if incoming_version is not None and installed_version == incoming_version:',
      '        if installed_digest is not None:',
      'tests/test_agent_skill_upload.py::test_same_id_with_a_bumped_version_installs'),
     (('V3 【摘要掺进 zip 的写入顺序】同一份内容换一种打包方式就认不出 ⇒ '
@@ -276,6 +288,112 @@ MUTATIONS = [
      ('            status_code=400,\n'
       '            detail=f"技能 {skill_id!r} 在盘上的形状无法导出（装不回去的包不发）：{e}"'),
      'tests/test_agent_skill_upload.py::test_export_of_a_broken_dir_is_500_not_a_pack_that_cannot_be_installed'),
+    # ══ 🆕 2026-10-05：单层包裹 · `id` / `version` 可为空 ══
+    (('N1 【单层包裹收下了却没剥】条目带着 `pkg/` 前缀一路写盘 ⇒ `load_skill` 与 '
+      '`read_skill_file` 按 `skill.root` 解析全部落空，而**安装那一刻一声不响**'),
+     'src/octoever/agent/skills/zipguard.py',
+     ('    cut = len(top) + 1\n'
+      '    return [Entry(name=e.name[cut:], data=e.data) for e in entries], top'),
+     '    return list(entries), top',
+     'tests/test_agent_skill_upload.py::test_single_root_folder_is_accepted_and_actually_stripped'),
+    ('N2 【两个顶层目录也照剥】替用户猜"哪一个是技能根"：猜错了就是把 A 的正文装在 B 的名字下',
+     'src/octoever/agent/skills/zipguard.py',
+     ('    if len(tops) != 1:\n'
+      '        return entries, None'),
+     '    if False:\n        return entries, None',
+     'tests/test_agent_skill_upload.py::test_single_root_is_not_stripped_when_ambiguous'),
+    (('N3 【根上混着同名条目时也剥】`pkg.md` 减去 `pkg.md/` 这一截 ⇒ 造出**空条目名**，'
+      '一路走到 `extract` 的写盘那一步'),
+     'src/octoever/agent/skills/zipguard.py',
+     ('    if any(len(PurePosixPath(e.name).parts) == 1 for e in entries):\n'
+      '        return entries, None'),
+     '    if False:\n        return entries, None',
+     'tests/test_agent_skill_upload.py::test_single_root_is_not_stripped_over_a_same_named_root_entry'),
+    (('N4 【id 派生只看 name、不看包名】`dbs-xhs-title/` 这类包推不出 id ⇒ '
+      '用户拿到的仍是"缺 id"，而文件夹名这个最自然的来源从没被试过'),
+     'src/octoever/agent/skills/uploaded.py',
+     '        sid = _slug_id(id_fallback) or _slug_id(name)',
+     '        sid = _slug_id(name)',
+     'tests/test_agent_skill_upload.py::test_id_is_derived_from_the_pack_folder_then_the_name'),
+    (('N5 🔴【V2 闸把"两边都没写版本号"判成**同一版**】两次都是 `None` ⇒ `None == None` 为真 ⇒ '
+      '**第二次上传（内容已改）反而被拒**，方向与设计完全相反'),
+     'src/octoever/agent/skills/uploaded.py',
+     '        if incoming_version is not None and installed_version == incoming_version:',
+     '        if installed_version == incoming_version:',
+     'tests/test_agent_skill_upload.py::test_unversioned_packs_skip_the_same_version_gate'),
+    (('N6 【归因值退回裸 version】未版本化印成 `None+ab12cd34` ⇒ '
+      '`agent_turns.skill_versions` 里出现一个不存在的版本号'),
+     'src/octoever/agent/skills/uploaded.py',
+     '    ver = skill.version or ATTR_UNVERSIONED',
+     '    ver = skill.version',
+     'tests/test_agent_skill_upload.py::test_unversioned_install_records_an_honest_attribution_key'),
+    (('N7 【导出文件名把未版本化印成 `None`】用户拿到 `site_brief-None.zip` —— '
+      '把"没写版本号"说成"版本叫 None"'),
+     'src/octoever/admin/agent_skill_routes.py',
+     "    filename = f\"{skill_id}-{skill.version or 'unversioned'}.zip\"",
+     '    filename = f"{skill_id}-{skill.version}.zip"',
+     'tests/test_agent_skill_upload.py::test_export_filename_of_an_unversioned_skill_says_unversioned'),
+    # ══ 🆕 2026-10-05：容量上限 · 「一次报全」 ══
+    (('N8 【只报第一条】把 `_raise_problems` 的合并循环截成 `problems[:1]` ⇒ '
+      '回到"改一个、传一次、再被拒下一个"：实测一个 377 条目的包里有 245 个 `.ts`，那就是 245 轮'),
+     'src/octoever/agent/skills/zipguard.py',
+     ('    groups: dict[str, list[str | None]] = {}\n'
+      '    for head, detail in problems:\n'
+      '        groups.setdefault(head, []).append(detail)'),
+     ('    groups: dict[str, list[str | None]] = {}\n'
+      '    for head, detail in problems[:1]:\n'
+      '        groups.setdefault(head, []).append(detail)'),
+     'tests/test_agent_skill_upload.py::test_all_problems_are_reported_in_one_go_not_just_the_first'),
+    (('N9 🔴【收尾忘了抛】把 `_raise_problems(problems)` 删掉 ⇒ 闸门变成'
+      '"报一堆错然后**把包收下**"，而返回值看起来一切正常（那些条目一个都没少）'),
+     'src/octoever/agent/skills/zipguard.py',
+     '    _raise_problems(problems)\n    return entries',
+     '    return entries',
+     'tests/test_agent_skill_upload.py::test_collecting_problems_did_not_turn_rejection_into_acceptance'),
+    (('N10 【总量超了不停读】闸门说了"超了"却接着把整包读完 —— 那正是这个内存闸门要挡的事；'
+      '表现为后面每条都再撞一次闸、收集条数变多'),
+     'src/octoever/agent/skills/zipguard.py',
+     '                stop_reading = True\n                continue',
+     '                stop_reading = stop_reading\n                continue',
+     'tests/test_agent_skill_upload.py::test_total_cap_stops_reading_at_the_first_overrun'),
+    (('N11 【容量上限被改回 2MB】拍板依据（实测社区包 7.18MB / 15.58MB）就白测了 —— '
+      '其余容量用例全用常量自己构造越界，常量怎么改都照样绿'),
+     'src/octoever/agent/skills/zipguard.py',
+     'MAX_UPLOAD_BYTES = 20 * 1024 * 1024',
+     'MAX_UPLOAD_BYTES = 2 * 1024 * 1024',
+     'tests/test_agent_skill_upload.py::test_capacity_caps_are_the_agreed_numbers'),
+    # ══ 🆕 2026-10-05：`MAX_ENTRIES` 的分母口径 ══
+    (('N12 🔴【条目数把**目录条目**算进去】退回 `len(infos)` ⇒ GitHub `-main.zip` 那个形状'
+      '（实测 290 条里 99 条是目录）被当成 290 条拒掉，而报错说「条目过多」—— '
+      '用户数自己的文件怎么数都数不到 200，只能得出"平台在乱报"'),
+     'src/octoever/agent/skills/zipguard.py',
+     ('        n_entries = sum(1 for i in infos if not _skipped(i))\n'
+      '        if n_entries > MAX_ENTRIES:\n'
+      '            _reject(f"包内条目过多：上限 {MAX_ENTRIES}，当前 {n_entries}")'),
+     ('        n_entries = len(infos)\n'
+      '        if n_entries > MAX_ENTRIES:\n'
+      '            _reject(f"包内条目过多：上限 {MAX_ENTRIES}，当前 {n_entries}")'),
+     'tests/test_agent_skill_upload.py::test_directory_entries_do_not_count_toward_the_entry_cap'),
+    (('N13 🔴【目录条目不再跳过】删掉 `_skipped` 里那条判据 ⇒ 目录条目走到底、按"没有后缀"'
+      '被拒（同一个包昨天还装得进来）—— 而它真正要挡的是**写盘**那条：先在盘上造一个'
+      '同名文件，后面 `dir/x.md` 再 mkdir 就撞上它，终局是 500 且已写一半'),
+     'src/octoever/agent/skills/zipguard.py',
+     ('    if info.is_dir() or raw.endswith("/"):\n'
+      '        return True\n'
+      '    return raw.startswith(_SKIP_PREFIX) or PurePosixPath(raw).name in _SKIP_BASENAMES'),
+     '    return raw.startswith(_SKIP_PREFIX) or PurePosixPath(raw).name in _SKIP_BASENAMES',
+     'tests/test_agent_skill_upload.py::test_directory_entries_do_not_count_toward_the_entry_cap'),
+    # ══ 🆕 2026-10-05：上传时回吐「有几个空间正勾着它」 ══
+    #
+    # 🔴 挑**统计侧**（而不是路由那行 `"affected_tenants": affected`）是因为这一条
+    # 把整个功能一次性打回"从来不报数"：字段还在、形状还是列表、**永远是空的**
+    # —— 那正是这条告知最可能的失效形态（没人会去数一个恒为 0 的数）。
+    ('N14 🔴【空间引用数】统计那一句恒假 ⇒ `affected_tenants` 永远是空表'
+     '（字段还在、200 照旧，而上传侧再也说不出"我改了 N 个空间的行为"）',
+     'src/octoever/utils/agent_config_store.py',
+     '                if v.strip() == skill_id:',
+     '                if False:',
+     'tests/test_agent_skill_upload.py::test_upload_reports_which_spaces_have_it_selected'),
 ]
 
 # ═══════════════════════════════════════════════════════════
@@ -422,6 +540,39 @@ def test_too_many_entries():
         zipguard.read_pack(_zip(items))
 
 
+def test_directory_entries_do_not_count_toward_the_entry_cap():
+    """🔴 2026-10-05 **口径订正**：`MAX_ENTRIES` 的分母是**要处理的条目**，
+    ⛔ 不是 `len(infolist())` —— 目录条目不算。
+
+    现场：`zip -r` / GitHub 的 `-main.zip` 造的包里三成是目录条目（实测
+    `dbskill-main`：290 条里 **99 条是目录**）。旧口径把它当成"290 条"拒掉，
+    而报错说的是「条目过多」—— 用户数自己的文件怎么数都数不到 200，
+    唯一能得出的结论是"平台在乱报"。
+    """
+    n = zipguard.MAX_ENTRIES - 1
+    items = [("SKILL.md", MD_OK)]
+    # 真包就是这个形状：每条文件前面先来一条目录条目。
+    for i in range(n):
+        items.append((f"references/d{i}/", ""))
+        items.append((f"references/d{i}/f.md", "x"))
+    entries = zipguard.read_pack(_zip(items))
+    # 目录条目**一条都没进** `entries`（它们本来就该被跳过），而包**收下了**。
+    assert [e.name for e in entries if e.name.endswith("/")] == []
+    assert len(entries) == 1 + n
+
+
+def test_too_many_entries_still_bites_when_the_dirs_are_backed_by_real_files():
+    """上面那条的**反面**：目录条目不算数 ≠ 这道闸门不设限。
+
+    ⚠️ 缺了它，**把整道闸门删掉**也照样全绿 —— 上面那条只证得了"收下了"。
+    """
+    items = [("SKILL.md", MD_OK)]
+    items += [(f"references/d{i}/", "") for i in range(zipguard.MAX_ENTRIES + 5)]
+    items += [(f"references/{i}.md", "x") for i in range(zipguard.MAX_ENTRIES + 5)]
+    with pytest.raises(zipguard.SkillPackError, match="条目过多"):
+        zipguard.read_pack(_zip(items))
+
+
 def test_single_entry_too_large():
     """单文件上限。⚠️ 它在**解压比**之前判 —— 所以这条用例**确实**打的是单文件那条闸门
     （见下面 `test_total_uncompressed_budget` 的注释：那条闸门没这么好够到）。"""
@@ -458,7 +609,7 @@ def test_total_uncompressed_budget(monkeypatch):
     比值闸门（`entry > upload × 20`）对高度可压缩的包**先于**总量闸门触发，
     所以"天然构造"的包几乎总在比值那关就被拦下。总量闸门真正覆盖的是
     **比值落在 4~20 之间**的那一段（技能包是 markdown，正好在这一段）。
-    三个常量（2MB / 8MB / ×20）里，8MB 这个数只有在这条用例的形状下才生效 ⇒
+    三个常量（20MB / 48MB / ×20）里，48MB 这个数只有在这条用例的形状下才生效 ⇒
     ⛔ 别把这条用例删掉当成"重复覆盖"。
     """
     monkeypatch.setattr(zipguard, "MAX_TOTAL_UNCOMPRESSED", 1000)
@@ -604,7 +755,7 @@ def test_bad_id_shape_is_refused():
 
 def test_description_over_cap_is_refused():
     """🔴 这条是**成本闸门**而不是格式检查：名片是**常驻** system 的那一行
-    （先例 `mcp_ext_description_max = 600`）。"""
+    （先例 `mcp_ext_description_max = 1500`）。"""
     md = MD_OK.replace("description: 按站点汇总最近公告的写法",
                        "description: " + "很" * (uploaded.MAX_DESCRIPTION_CHARS + 1))
     with pytest.raises(uploaded.SkillInstallError, match="description 超过"):
@@ -794,6 +945,47 @@ def test_upload_list_delete_roundtrip(_jwt_secret):
     assert c.get(BASE).json()["skills"] == []
 
 
+def test_upload_reports_which_spaces_have_it_selected(_jwt_secret):
+    """🔴 「我覆盖了一下」与「我改了 N 个空间的模型行为」**不是同一句话**。
+
+    守的是上传侧的**告知**：同 id 的包一装，勾着它的空间下一步就用上这份新内容
+    （正文进的是它们的 `messages[0]`），而此前这一面**没有任何读口**
+    —— `uploaded.uninstall` 刻意不看引用面，于是"有几个空间在用"无处可问。
+
+    ⚠️ 两种情形**共用**这一个数，本用例覆盖的是情形 ②：盘上本来没有这条、
+    而空间侧还留着 id ⇒ 重装即**恢复**挂载。那一步正是覆盖勾选框**没勾**的时候
+    （第一次装完删掉、再传一次），也是整条链上**没有任何人同意过**的一步。
+
+    ⚠️ 卸载之后那个数**必须还在**（空间侧的 id 不会跟着消失）—— 这就是"重装即恢复"
+    的来源。把它写成"卸载时顺手清掉"的实现会在这里红。
+    """
+    from octoever.models.base import get_meta_session
+    from octoever.models.core import Tenant
+    from octoever.utils.agent_config_store import get_agent_config_store
+
+    session = get_meta_session()
+    try:
+        session.add(Tenant(tenant_id="space_a", name="space_a", database_url=""))
+        session.add(Tenant(tenant_id="space_b", name="space_b", database_url=""))
+        session.commit()
+    finally:
+        session.close()
+    store = get_agent_config_store()
+    store.set_uploaded_skill_ids("space_a", ["site_brief", "other"])
+    store.set_uploaded_skill_ids("space_b", ["other"])      # 没勾它 ⇒ 不该出现
+
+    c = _client()
+    r = c.post(f"{BASE}/upload", files={"file": ("a.zip", _zip([("SKILL.md", MD_OK)]))})
+    assert r.status_code == 200, r.text
+    assert r.json()["affected_tenants"] == ["space_a"]
+
+    assert c.delete(f"{BASE}/site_brief").status_code == 200
+    r2 = c.post(f"{BASE}/upload", files={"file": ("a.zip", _zip([("SKILL.md", MD_OK)]))})
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["affected_tenants"] == ["space_a"], (
+        "卸载**不清**空间侧的 id ⇒ 重装就是把挂载还回去，这个数必须照旧报出来")
+
+
 def test_bad_zip_is_400_not_500(_jwt_secret):
     """🔴 包不对是**调用方**的事 ⇒ 400 + 人话。500 会把"你传错了"变成"服务端坏了"。
     先例 `admin/routes.py:569-573`。"""
@@ -815,6 +1007,40 @@ def test_list_exposes_problems(_jwt_secret):
     body = _client().get(BASE).json()
     assert body["skills"] == []
     assert body["problems"][0]["dir"] == "broken"
+
+
+def test_payload_carries_the_content_digest_as_build(_jwt_secret):
+    """🆕 2026-10-05（用户：「我觉得版本默认v1.0.0呗……因为现在是空的」）：下发 `build`。
+
+    🔴 **三条性质一起守**：
+    ① 未版本化时 `version` 就是 `None`（⛔ **不补一个默认版本号** —— 那是替作者声明
+       一件他没声明的事，会把「同版本号内容必须一字不变」那道闸重新武装成最糟的
+       形状：改了正文再传，报错让他去升 `SKILL.md` 里的 `version`，而那里没有这一行。
+       取舍记在 `uploaded.build_id` 的 docstring）；
+    ② `build` 是**内容摘要**，且与 `attributed_version` 的 `+<摘要>` 后缀**逐字相同**
+       —— 用户才拿列表里这一栏去对"某次运行到底用的哪份正文"
+       （`agent_turns.skill_versions`）。⚠️ 判的是**相等**、⛔ 不是"两边都有值"：
+       两处各算各的（哪怕算法一样）迟早会漂；
+    ③ 它是**摘要**、⛔ 不是常量也⛔ 不是计数器：内容一改就变（所以原样重传不会变，
+       而"每次重传 +1"那种做法会让评估把两份一样的正文当成两版）。
+    """
+    # ⚠️ `_client()` **只建一次用户**（它内部 `UserStore().create` 撞名会抛
+    # UNIQUE constraint，看起来像"鉴权坏了"）⇒ 两次请求**共用一个客户端**。
+    client = _client()
+    md = "---\nid: brief\nname: 简报\ndescription: 按站点汇总\n---\n\n正文。\n"
+    uploaded.install(_zip([("SKILL.md", md)]))
+
+    row = next(s for s in client.get(BASE).json()["skills"] if s["id"] == "brief")
+    assert row["version"] is None, "没写 version 的包**如实**就是 None，⛔ 不许被补成 1.0.0"
+    on_disk = uploaded.scan().skills["brief"]
+    assert row["build"] == uploaded.build_id(on_disk), "下发的必须就是这个包的**内容摘要**"
+    assert row["build"] != uploaded.DIGEST_UNKNOWN
+    assert uploaded.attributed_version(on_disk).endswith("+" + row["build"]), \
+        "两处必须是**同一串**（归因列的后缀 vs 界面上那一栏）"
+
+    uploaded.install(_zip([("SKILL.md", md + "多一句。\n")]), overwrite=True)
+    again = next(s for s in client.get(BASE).json()["skills"] if s["id"] == "brief")
+    assert again["build"] != row["build"], "正文改了，摘要必须跟着变"
 
 
 # ═══════════════════════════════════════════════════════════
@@ -1013,3 +1239,207 @@ def test_export_requires_super_admin(_jwt_secret):
     """导出物是**上传者写进系统提示词的原文** + 全部附件 ⇒ 与读取面同一道门。"""
     analyst = _client(role="analyst", user="skill_exporter")
     assert analyst.get(f"{BASE}/site_brief/export").status_code == 403
+
+
+# ══════════════════════════════════════════════════════════════
+#  🆕 2026-10-05：单层包裹 · `id` / `version` 可为空
+#
+#  起因是**真实摩擦**（一个真包在这上面卡了两轮）：生态里流通的技能包
+#  （Anthropic 那套规范）普遍只有 `name` + `description`，而 macOS 右键
+#  「压缩 文件夹」出来的包**必然**多套一层 ⇒ 两样都得人工修才能传。
+# ══════════════════════════════════════════════════════════════
+
+
+def _md_min(name: str = "site-brief", desc: str = "一句话说明",
+            body: str = "先列站点，再按站点归并。") -> str:
+    """**只有名片两个键**的 SKILL.md —— 缺 `id` 与 `version`（生态里最常见的形状）。"""
+    return f"---\nname: {name}\ndescription: {desc}\n---\n{body}\n"
+
+
+def test_single_root_folder_is_accepted_and_actually_stripped():
+    """🔴 「装上了」**不是**判据 —— 要断言那一层**真的被剥了**。
+
+    只看"接受"是**假绿**：条目名带着 `pkg/` 前缀一路写到盘上，而
+    `load_skill` / `read_skill_file` 是按 `skill.root` 白名单解析的 ⇒ 全部落空，
+    且**安装那一刻一声不响**（这正是本仓最忌的那种静默）。
+    """
+    entries, folder = zipguard.strip_single_root(
+        zipguard.read_pack(_zip([("site-brief/SKILL.md", _md_min()),
+                                 ("site-brief/references/a.md", "x")])))
+    assert folder == "site-brief"
+    assert [e.name for e in entries] == ["SKILL.md", "references/a.md"]
+
+
+def test_single_root_is_not_stripped_when_ambiguous():
+    """两个顶层目录 ⇒ ⛔ **不能**剥：剥了就是平台替用户猜"哪一个是技能根"。"""
+    with pytest.raises(zipguard.SkillPackError, match="SKILL.md"):
+        zipguard.read_pack(_zip([("a/SKILL.md", _md_min()), ("b/x.md", "x")]))
+
+
+def test_two_level_nesting_is_still_rejected():
+    """只认**一层**。`a/b/SKILL.md` 不收 —— 否则 `docs/old/SKILL.md` 也会混进来。"""
+    with pytest.raises(zipguard.SkillPackError, match="SKILL.md"):
+        zipguard.read_pack(_zip([("a/b/SKILL.md", _md_min())]))
+
+
+def test_single_root_is_not_stripped_over_a_same_named_root_entry():
+    """根上的文件 `pkg.md` 与目录 `pkg.md/` **同名同前缀** ⇒ ⛔ 不剥。
+
+    🔴 剥了会造出**空条目名**（`pkg.md` 减去 `pkg.md/` 这一截什么都不剩），
+    而空名会一路走到 `extract` 的写盘那一步。
+    """
+    with pytest.raises(zipguard.SkillPackError, match="SKILL.md"):
+        zipguard.read_pack(_zip([("pkg.md", "x"), ("pkg.md/SKILL.md", _md_min())]))
+
+
+def test_id_is_derived_from_the_pack_folder_then_the_name():
+    """缺 `id` ⇒ 派生，次序 = **包名（那层文件夹）→ name**。
+
+    🔴 这条用例**必须让两个源给出不同结果**，否则它是空用例：把包名与 name 都写成
+    `dbs-xhs-title` 的话，两个源派生出的都是 `dbs_xhs_title` —— 连 `id_fallback`
+    这一项整个删掉也照样绿（变异 N4 第一版就是这么漏过去的）。
+    ⇒ 所以这里 **name 用中文（派生不出 id）、包名用 ASCII**。
+    """
+    # 第 1 段：包名能派生 ⇒ 用包名（哪怕 name 派生不出）
+    s = uploaded.install(
+        _zip([("dbs-xhs-title/SKILL.md", _md_min(name="小红书标题工具"))]))
+    assert s.id == "dbs_xhs_title"
+    assert s.version is None
+
+    # 第 2 段：没有包裹（包名 = None）⇒ 回落到 name
+    s2 = uploaded.install(_zip([("SKILL.md", _md_min(name="site-brief"))]))
+    assert s2.id == "site_brief"
+
+    # 第 3 段：两个源都派生不出（`75-titles` 不合 `^[a-z]`、汉字被 slug 丢掉）
+    # ⇒ 必须**报错让人自己写**，⛔ 不是平台替用户发明一个 id
+    with pytest.raises(uploaded.SkillInstallError, match="推不出来"):
+        uploaded.install(_zip([("75-titles/SKILL.md", _md_min(name="小红书标题"))]))
+
+
+def test_unversioned_packs_skip_the_same_version_gate():
+    """🔴 `version` 缺失 ⇒ 那道「同一版本号的内容必须一字不变」的闸**对它不响**。
+
+    ⚠️ 这条用例真正挡的是**反方向**：判据一旦写成裸的
+    `installed_version == incoming_version`，两边都是 `None` 时为**真**
+    ⇒ "两个都没写版本号"被判成"同一版" ⇒ **第二次上传（内容改过）反而被拒**，
+    与设计意图完全相反（变异 N5 就是它）。
+    """
+    uploaded.install(_zip([("SKILL.md", _md_min(body="第一版"))]))
+    s = uploaded.install(_zip([("SKILL.md", _md_min(body="改过的第二版"))]), overwrite=True)
+    assert s.version is None
+
+
+def test_unversioned_install_records_an_honest_attribution_key():
+    """归因列（喂 `agent_turns.skill_versions`）必须**如实**说"未版本化"，
+    ⛔ 不是把 `None` 拼进去（`None+ab12cd34`），也 ⛔ 不是编一个 `1.0.0`。"""
+    s = uploaded.install(_zip([("SKILL.md", _md_min())]))
+    key = uploaded.attributed_version(s)
+    assert key.startswith("未版本化+")
+    assert "None" not in key
+
+
+def test_version_label_never_leaks_none():
+    """🔴 名片那一行是**常驻系统提示词** ⇒ `v{None}` 印出来就是 `vNone`，每轮都在。"""
+    from octoever.agent.skills.spec import version_label
+    assert version_label(None) == "未版本化"
+    assert version_label("1.0.0") == "v1.0.0"
+
+
+def test_export_filename_of_an_unversioned_skill_says_unversioned(_jwt_secret):
+    """🔴 导出文件名里**不许出现 `None`** —— 那等于把"没写版本号"说成"版本叫 None"。
+
+    ⚠️ 这条**顺带**钉住第二件事：回落值必须是 **ASCII**。`Content-Disposition`
+    是 latin-1 头 ⇒ 换成 `version_label()` 的「未版本化」会当场 500，
+    而**只有真去导一个未版本化的包才会发现**（现有导出用例全带版本号）。
+    """
+    uploaded.install(_zip([("SKILL.md", _md_min())]))
+    r = _export(_client(), "site_brief")
+    assert r.status_code == 200, r.text
+    disp = r.headers["content-disposition"]
+    assert "None" not in disp
+    assert "site_brief-unversioned.zip" in disp
+
+
+# ══════════════════════════════════════════════════════════════
+#  🆕 2026-10-05：容量上限（20MB / 48MB）· 「一次报全」
+# ══════════════════════════════════════════════════════════════
+
+
+def test_capacity_caps_are_the_agreed_numbers():
+    """🔴 两个容量上限是 **2026-10-05 拍板**的数，不是随手值。
+
+    ⚠️ 为什么值得单钉一条：其余容量用例全用常量**自己**构造越界
+    （`MAX_UPLOAD_BYTES + 1`）⇒ 常量改成任何数它们**照样绿**。
+    拍板依据（实测）写在 `zipguard.py` 那两个常量的注释里：
+    社区流通的包是**整个仓库 zipball**，实测 7.18MB / 15.58MB。
+    """
+    assert zipguard.MAX_UPLOAD_BYTES == 20 * 1024 * 1024
+    assert zipguard.MAX_TOTAL_UNCOMPRESSED == 48 * 1024 * 1024
+    assert zipguard.MAX_TOTAL_UNCOMPRESSED / zipguard.MAX_UPLOAD_BYTES >= 2, \
+        "解压倍数要留够（实测真包 2.4~2.9）—— 否则会出现「包收下了、解压却超」这种自相矛盾的拒绝"
+
+
+def test_all_problems_are_reported_in_one_go_not_just_the_first():
+    """🔴 **一次报全**：一个包同时有多种毛病 ⇒ **四类一次全列出来**。
+
+    这条挡的是"首错即抛"那个形状，它在真实包上的表现是用户「改一个、传一次、
+    再被拒下一个」—— 实测一个 377 条目的 zipball 里有 **245 个 `.ts`**，
+    首错即抛就是 **245 轮**，而每轮报的还是同一类。
+
+    ⚠️ 断言的是**四类都在**，⛔ 不是"报错里提到了某一类"：后者在首错即抛的实现下
+    **照样绿**（第一类总会被报出来）⇒ 那是一条空用例。
+    """
+    with pytest.raises(zipguard.SkillPackError) as ei:
+        zipguard.read_pack(_zip([
+            ("SKILL.md", MD_OK),
+            ("notes/a.ts", "x"),          # 后缀不在白名单
+            ("notes/b.ts", "x"),          # 同类第 2 条：形态是"合并成一行 + 报条数"
+            ("bad\\name.md", "x"),        # 名字含 `\`
+            ("../escape.md", "x"),        # 路径穿越
+            # ⚠️ 重名那两条必须**名字都合法**：上面那两条 `.ts` 连 `seen` 都进不去
+            # （被后缀判据先拒了）⇒ 拿它们造重名**造不出来**，用例会静默少一类。
+            ("references/ok.md", "x"),
+            ("references/ok.md", "y"),
+        ]))
+    msg = str(ei.value)
+    for kind in ("不在白名单", "含非法字符", "路径不合法", "重名"):
+        assert kind in msg, f"这一类问题没被报出来：{kind}\n---\n{msg}"
+    assert "共 5 处问题" in msg, f"条数不对（重名那条应算第 5 处）\n---\n{msg}"
+
+
+def test_collecting_problems_did_not_turn_rejection_into_acceptance():
+    """🔴 **反方向**：改成"收集"之后，只有一条问题的包**仍然必须被拒**。
+
+    ⚠️ 这条不是废话 —— 把收尾那句 `_raise_problems` 漏掉（或写成"发现问题就
+    跳过该条目、照常返回"），闸门就变成"报一堆错然后**把包收下**"。
+    而按"返回的列表非空""有没有抛"写得松的用例**抓不到**它：
+    `entries` 里那条好文件还在，返回值看起来一切正常。
+    """
+    with pytest.raises(zipguard.SkillPackError, match="不在白名单"):
+        zipguard.read_pack(_zip([("SKILL.md", MD_OK), ("notes/a.ts", "x")]))
+
+
+def test_total_cap_stops_reading_at_the_first_overrun(monkeypatch):
+    """🔴 总量闸门一超 ⇒ **立刻停读**，后面的条目一个都不再碰。
+
+    ⚠️ 可观测量是**收集到的条数**，⛔ 不是"同一句话刷几遍"：同一个 `head` 会被
+    `_raise_problems` **合并成一行**，刷多少遍在文本上长得一模一样（我第一版就是这么
+    写错的，变异 N10 当场证明那条断言是空的）。真正的差别在**头部那个总数**：
+    不停读 ⇒ 后面每一条都再撞一次闸、每条都记一笔 ⇒ 条数变多。
+    而它背后挡的是**内存**：不停读就是"闸门说了超了，却接着把整包读完"。
+
+    ⚠️ 构造要对齐常量：`SKILL.md` 144 字节、每条 400 字节 ⇒ 前三条装得下（944），
+    第 4 条超 ⇒ **只剩最后一条可越界**，停不停都差一条。
+    """
+    monkeypatch.setattr(zipguard, "MAX_TOTAL_UNCOMPRESSED", 1000)
+    monkeypatch.setattr(zipguard, "MAX_ENTRY_BYTES", 10 ** 9)
+    monkeypatch.setattr(zipguard, "MAX_UPLOAD_BYTES", 10 ** 9)
+    monkeypatch.setattr(zipguard, "MAX_DECOMPRESSION_RATIO", 10 ** 9)
+    monkeypatch.setattr(zipguard, "MAX_ENTRIES", 10 ** 9)
+    items = [("SKILL.md", MD_OK)] + [(f"references/{i}.md", "y" * 400) for i in range(4)]
+    with pytest.raises(zipguard.SkillPackError) as ei:
+        zipguard.read_pack(_zip(items))
+    msg = str(ei.value)
+    assert "总量过大" in msg
+    assert "共 1 处问题" in msg, \
+        f"闸门超了之后还接着读后面的条目（那正是内存闸门要挡的事）\n---\n{msg}"

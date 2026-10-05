@@ -40,6 +40,7 @@ from __future__ import annotations
 import logging
 
 from .prompt import BLOCKED_MODULE_OFF
+from .spec import version_label
 from .uploaded import UploadedSkill, attributed_version
 
 logger = logging.getLogger(__name__)
@@ -134,7 +135,7 @@ def mount_block(block: dict | None, skills: dict[str, UploadedSkill], modules_on
         return ""
     lines = ["", "## 本空间启用的技能", ""]
     for spec in mounted:
-        lines.append(f"### {spec.name}（v{spec.version}）")
+        lines.append(f"### {spec.name}（{version_label(spec.version)}）")
         lines.append(spec.description)
         # 🔴 这句话是**带 id 的**（⛔ 不是"用上面那个技能"）：模型的下一步是一个
         # **函数调用**，参数必须逐字可得。写成自然语言指代的话，它得自己把显示名

@@ -424,7 +424,32 @@ main()
  * 🆕 V12/V12b 打的是 14b 那条**归并**（⑥）：**变更全排尾**（与事实相反）与
  * **序号取合并位置**（跳号 + 对比按钮指向错的那一条）—— 两者都不报错、不缺内容。
  */
+
+/* 🆕 2026-10-05：③ 那张表的**横向滚动容器**（与「上传技能」屏那张表同一条）。
+   它 5 列**固定 px**（~718）⇒ 窄屏下超出行宽；不包容器的话溢出落在**整屏**上
+   （`.ev-view` 自己带 `overflow-y:auto` ⇒ `overflow-x` 计算成 `auto`），
+   表现为"标题连同卡片一起被横着拖走"。
+   ⛔ 这条判的是**源码结构**、不是渲染结果，却落在本文件里：本屏**没有**别的结构检查
+   （`eval_render_smoke_check.js` 是它唯一的检查）—— 宁可把结构判据放进这里，
+   也不要为了"归类整齐"让它没有判据（那才是真漏洞）。
+   ⚠️ 锚点必须带上 `v-else`：本文件里 `.ev-table` 出现三次（① 用例表 / ③ 回放表 /
+   ⑤ 配对表），只有 ③ 那张是固定 px 宽 ⇒ 只按类名锚会锚到别的表上。 */
+try {
+  const evSrc = fs.readFileSync(path.join(ROOT, 'src/views/EvalView.vue'), 'utf8')
+  assert(/<div v-else class="tk-scroll-x">\s*<table class="ev-table">/.test(evSrc),
+    '③ 历次回放那张表包在 `.tk-scroll-x` 里（否则窄屏下横向溢出会把整屏连标题一起横拖）')
+} catch (e) {
+  assert(false, '③ 读 `EvalView.vue` 失败（⛔ 不能记成"没问题"）：' + String(e && e.message || e))
+}
+
 const MUTATIONS = [
+  /* 🆕 2026-10-05：上面那条护栏的变异。⚠️ 只改类名 ⇒ 模板照样编得过、整屏照样渲染
+     —— 它测的正是"包没包这一层"，⛔ 不是"改坏了会不会白屏"。 */
+  ['V13 ③ 那张表不包 `.tk-scroll-x`（窄屏下横向溢出把整屏连标题一起横拖）',
+   'src/views/EvalView.vue',
+   [['<div v-else class="tk-scroll-x">', '<div v-else class="tk-scroll-x-off">']],
+   '横拖'],
+
   ['M1 TDZ：`setsState` 在声明之前被读（注册那一刻就求值 ⇒ 整屏白页）',
    'src/views/EvalView.vue',
    [['const sets = ref([])', 'console.log(setsState.value)\nconst sets = ref([])']],

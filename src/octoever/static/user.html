@@ -395,7 +395,8 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
       <!-- 🔄 2026-10-02：「上传技能」**搬去了智能调度页**。用户原话：「这个上传技能的
            放在智能调度页面，放在外部工具下方」⇒ 现在的落点是
              · 侧栏那一项 / 那一屏的挂载 —— `frontend-agent/src/App.vue`
-               （`canConfigureExternal` 组里，紧跟「外部工具」之下，`key: 'upload'`）；
+               （`canConfigureExternal` 组里，紧跟「外部工具」之下，`key: 'upload'`；
+                 ⚠️ 2026-10-05 显示名已改成**「技能管理」**，`key` 仍是 `upload`）；
              · 屏本体 —— `frontend-agent/src/views/SkillUploadView.vue`；
              · 结构判据 —— `frontend-agent/checks/skillsupload_struct_check.js`。
            ⛔ **别在这里加回来**：留两份的代价是两条真值 —— 上限口径（`max_skills` /

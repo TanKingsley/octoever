@@ -2244,6 +2244,7 @@ async def _load_skill(args: dict, ctx) -> str:
     from ..utils.agent_config_store import get_agent_config_store
     from ..utils.tenant_features import get_features
     from .skills import card
+    from .skills.spec import version_label
     from .skills.uploaded import scan
 
     raw = args.get("skill_id")
@@ -2283,12 +2284,12 @@ async def _load_skill(args: dict, ctx) -> str:
         return (f"技能 {spec.name}（{sid}）的正文是空的 —— "
                 "平台上确实有这条技能，但它的 SKILL.md 除了 frontmatter 之外没有内容。"
                 "请如实告诉用户，⛔ 不要替它编一段。")
-    logger.info("展开技能 %s（v%s，%d 字）", sid, spec.version, len(spec.body))
+    logger.info("展开技能 %s（%s，%d 字）", sid, version_label(spec.version), len(spec.body))
     # 🔴 标题里带 **id 与版本号**：版本进文本是**给失配留痕**用的 ——
     # 名片来自挂载那一刻的快照，而正文是**现在**读的（设计稿 §8.1 拍板 8）。
     # 中间发生过一次改版时，用户/排障者能当场看出两处版本不一致，
     # ⛔ 而不是让"模型照着旧名片用了新正文"变成一个看不见的事实。
-    out = f"# {spec.name}（{sid} v{spec.version}）\n\n{spec.body}"
+    out = f"# {spec.name}（{sid} {version_label(spec.version)}）\n\n{spec.body}"
     # 🆕 S6′：把**附件清单**接在正文后面 —— 这是 L3 唯一的**发现路径**。
     # ⛔ 别挪进名片（`card.py`）：名片是常驻 system 的那一行，而附件名可以很长、
     # 条数可以很多 ⇒ 那是拿每轮成本换一次"也许用得上"。
@@ -2363,6 +2364,7 @@ async def _read_skill_file(args: dict, ctx) -> str:
     from ..utils.agent_config_store import get_agent_config_store
     from ..utils.tenant_features import get_features
     from .skills import card
+    from .skills.spec import version_label
     from .skills.uploaded import SkillFileError, read_attachment, scan
 
     raw = args.get("skill_id")
@@ -2419,7 +2421,7 @@ async def _read_skill_file(args: dict, ctx) -> str:
 
     logger.info("读技能附件 %s/%s（%d 字%s）", sid, att.rel_path, att.total_chars,
                 "，已截断" if att.truncated else "")
-    head = f"# {spec.name}（{sid} v{spec.version}）的附件：{att.rel_path}\n\n"
+    head = f"# {spec.name}（{sid} {version_label(spec.version)}）的附件：{att.rel_path}\n\n"
     tail = ""
     if att.truncated:
         tail = (f"\n\n⚠️ 这个文件一共 {att.total_chars} 字，上面只给了**前 "

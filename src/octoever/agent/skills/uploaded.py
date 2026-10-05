@@ -36,13 +36,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ...cost.store import RECORD_TYPES
 from . import frontmatter, zipguard
-from .spec import _ID_RE, _VERSION_RE, DRIVE_PROMPT, SOURCE_UPLOADED
+from .spec import _ID_RE, _VERSION_RE, DRIVE_PROMPT, SOURCE_UPLOADED, version_label
 
 logger = logging.getLogger(__name__)
 
@@ -60,10 +61,19 @@ ALLOWED_KEYS = frozenset({
 })
 
 #: 必须出现的键。
-REQUIRED_KEYS = ("id", "name", "description", "version")
+#: 🔴 2026-10-05 起**只剩名片那两个** —— `id` / `version` 变成可选：
+#:  · `id` 缺 ⇒ 从「单层包裹的文件夹名 → 否则 name」派生（推不出合法形状就**报错**，
+#:    ⛔ 不硬凑一个平台发明的 id）。
+#:  · `version` 缺 ⇒ `None` = **未版本化**，那道「同一个版本号的内容必须一字不变」
+#:    的闸门**对它不响**。⛔ 别改成填 `1.0.0`：第二次上传（内容变过）会撞闸，
+#:    而报错说的「v1.0.0 已经装过但内容不一样」比"我没写 version"更难懂。
+#: 起因：生态里流通的技能包（Anthropic 那套规范）普遍只有 `name` + `description`，
+#: 每个包都要手工补两个键才能传 —— 那道摩擦得由平台吸收。
+REQUIRED_KEYS = ("name", "description")
 
-#: 名片的字符上限。先例 `mcp_ext_description_max = 600`
-#: （`config.py:370`，原话"不夹住等于把每轮成本交给一个输入框"）。
+#: 名片的字符上限。⛔ **与 `mcp_ext_description_max`（工具说明，现 1500）是两件事** ——
+#: 那一个是外部工具的说明、这一个是技能名片（管理员写的、常驻）。数字**不联动**，
+#: ⛔ 别顺手同步（本条 2026-10-05 随工具说明上限 600→1500 复核过：名片维持 600）。
 MAX_DESCRIPTION_CHARS = 600
 
 #: 显示名上限（纯防呆，名片是 `name` + `description` 两行）。
@@ -97,7 +107,10 @@ class UploadedSkill:
     id: str
     name: str
     description: str
-    version: str
+    #: 🔴 `None` = **未版本化**（`SKILL.md` 没写 `version`，一条**合法**状态）。
+    #: 要展示一律过 `spec.version_label()`；⛔ 别自己拼 `v{...}`（会印出 `vNone`，
+    #: 而名片那一行是**常驻系统提示词**）。
+    version: str | None
     drive_mode: str
     body: str
     #: 附件相对路径（**不含** `SKILL.md`）。S6′ 的 L3 读面按它白名单。
@@ -129,8 +142,36 @@ def skills_root() -> Path:
 #  读取
 # ═══════════════════════════════════════════════════════════
 
-def _parse_skill_md(text: str, where: str) -> tuple[dict, str]:
-    """`SKILL.md` 文本 → 校验过的字段 + body。抛 `SkillInstallError`。"""
+#: slug 时的**分隔符**（转成 `_`）与**丢弃字符**（除 `[a-z0-9_]` 外全丢，含汉字）。
+#: ⚠️ 丢汉字是有意的：`_ID_RE` 只认 `[a-z0-9_]`，丢掉之后**推不出来就报错**
+#: （`_slug_id` 返回 `None`）—— 比硬塞一个平台造出来的 id 好。
+_SLUG_SEP_RE = re.compile(r"[\s\-.]+")
+_SLUG_DROP_RE = re.compile(r"[^a-z0-9_]+")
+
+
+def _slug_id(raw: str | None) -> str | None:
+    """把一个人类写的东西转成合法 id。**转不出合法的就返回 `None`**，⛔ 不硬凑。
+
+    ⚠️ 不补前缀、不补数字：`75-titles` 转出来是 `75_titles`，**不合** `^[a-z]`
+    开头 ⇒ 返回 `None` ⇒ 上游报错、让用户自己写一个。平台替用户发明 id 的代价是
+    「改个包名就换一个身份」，而 id 是**身份**：它进 `agent_config` 的键、进
+    `blocked_by` 串、进 URL，还喂着 `agent_turns.skill_versions`。
+    """
+    if not raw:
+        return None
+    s = _SLUG_DROP_RE.sub("", _SLUG_SEP_RE.sub("_", raw.strip().lower()))
+    s = re.sub(r"_+", "_", s).strip("_")[:48]
+    return s if _ID_RE.match(s) else None
+
+
+def _parse_skill_md(text: str, where: str,
+                    id_fallback: str | None = None) -> tuple[dict, str]:
+    """`SKILL.md` 文本 → 校验过的字段 + body。抛 `SkillInstallError`。
+
+    `id_fallback` = **包名**（单层包裹的那个文件夹名）。只在 `SKILL.md` 没写 `id`
+    时用，派生次序 = `id_fallback` → `name`。⚠️ 扫盘那条路（`_read_dir`）传的是
+    **目录名** —— 那正是 id 的真身（盘上目录就是按 id 建的）。
+    """
     try:
         fields, body = frontmatter.split(text)
     except frontmatter.FrontmatterError as e:
@@ -144,15 +185,6 @@ def _parse_skill_md(text: str, where: str) -> tuple[dict, str]:
     missing = [k for k in REQUIRED_KEYS if k not in fields]
     if missing:
         raise SkillInstallError(f"{where} 的 frontmatter 缺键：{'、'.join(missing)}")
-
-    sid = frontmatter.as_scalar(fields["id"])
-    if not _ID_RE.match(sid):
-        raise SkillInstallError(
-            f"{where} 的 id 形状不合法：{sid!r}（要求 {_ID_RE.pattern}）")
-    version = frontmatter.as_scalar(fields["version"])
-    if not _VERSION_RE.match(version):
-        raise SkillInstallError(
-            f"{where} 的 version 形状不合法：{version!r}（要求 {_VERSION_RE.pattern}）")
 
     name = frontmatter.as_scalar(fields["name"])
     desc = frontmatter.as_scalar(fields["description"])
@@ -169,6 +201,33 @@ def _parse_skill_md(text: str, where: str) -> tuple[dict, str]:
         raise SkillInstallError(
             f"{where} 的正文超过 {MAX_BODY_CHARS} 字符"
             f"（正文会按需喂进模型上下文，⛔ 不是没有界）")
+
+    # 🆕 2026-10-05：`id` / `version` **都不再必填**（`REQUIRED_KEYS` 那条注释里有起因）。
+    # ⚠️ 这一段必须在 `name` 之后：派生 id 的第二个源就是 `name`。
+    if "id" in fields:
+        sid = frontmatter.as_scalar(fields["id"])
+    else:
+        sid = _slug_id(id_fallback) or _slug_id(name)
+        if sid is None:
+            raise SkillInstallError(
+                f"{where} 里没写 id，也**推不出来**（试过包名 {id_fallback!r} 与 "
+                f"name {name!r}）—— 请在 frontmatter 里显式写一个"
+                f"（形状 {_ID_RE.pattern}，⚠️ ⛔ 不含连字符）")
+    if not _ID_RE.match(sid):
+        raise SkillInstallError(
+            f"{where} 的 id 形状不合法：{sid!r}（要求 {_ID_RE.pattern}）")
+
+    if "version" in fields:
+        version = frontmatter.as_scalar(fields["version"])
+        if not _VERSION_RE.match(version):
+            raise SkillInstallError(
+                f"{where} 的 version 形状不合法：{version!r}"
+                f"（要求 {_VERSION_RE.pattern}；不想要版本号就**整行删掉**，"
+                f"⛔ 别写空串或 `latest`）")
+    else:
+        #: 🔴 `None` = **未版本化**，是一条合法状态。展示一律走
+        #: `spec.version_label()`，判闸一律看下面 `install` 里的 `is not None`。
+        version = None
 
     # 🔴 **`drive_mode` 缺键 = `prompt`**（设计稿 §8.1 拍板 5），
     # ⛔ 不是"靠 body 里有没有某个标题推断"—— 那不可判定，且同一份 md 换个标题
@@ -204,7 +263,7 @@ def _read_dir(d: Path) -> UploadedSkill:
     if not md.is_file():
         raise SkillInstallError(f"{d.name}/ 里没有 {zipguard.SKILL_FILE}")
     text = md.read_text(encoding="utf-8", errors="strict")
-    fields, body = _parse_skill_md(text, f"技能 {d.name!r}")
+    fields, body = _parse_skill_md(text, f"技能 {d.name!r}", id_fallback=d.name)
 
     # 🔴 frontmatter 的 id 与**目录名**必须一致。不一致的来源只有两种：
     # 手工改盘、或某次安装写坏了。两种都该**当场响**，⛔ 不能"以某一个为准"——
@@ -322,27 +381,43 @@ def dir_digest(d) -> str:
 DIGEST_UNKNOWN = "unknown"
 
 
-def attributed_version(skill: UploadedSkill) -> str:
-    """归因列上**如实记**的版本值：`<版本号>+<内容摘要前 8 位>`（批 14 §4.1）。
+#: 归因列上「未版本化」的占位。⛔ **不是** `version_label()` 那个带 `v` 的展示串 ——
+#: 这一列是**机器键**（喂 `agent_turns.skill_versions`），形状必须恒定，
+#: 所以它照样带 `+<摘要>` 后缀（见 `build_id` 第 3 条纪律）。
+ATTR_UNVERSIONED = "未版本化"
 
-    ## 为什么要有这个后缀
 
-    `SKILL.md` 的 `version` 是**上传者手写**的。改了正文而没升版本 ⇒ 两次回放
-    **看起来是同一版**，实则提示词已经不同 ⇒ 评估的归因**落在错的键上**，
-    环闭不上（设计稿 `agent-closed-loop-design.md` §2.2 那一格）。接上摘要之后，
-    "同一版号两种内容"在读侧**当场分得开**。
+def build_id(skill: UploadedSkill) -> str:
+    """这条技能**内容摘要的前 8 位**。算不出来 ⇒ `DIGEST_UNKNOWN`。
 
-    ## 四条纪律
+    🆕 2026-10-05（用户：「技能版本这个字段……现在是空的」）：管理面那一栏
+    **未版本化**的技能显示的就是它 —— 见 `admin/agent_skill_routes.py::_view`。
 
-    1. 🔴 **只改归因值的构造，⛔ 不改 `UploadedSkill.version` 本身**：那个字段还喂着
+    ## 为什么是"摘要"而不是给个默认版本号
+
+    ⛔ **缺 `version` 时补一个 `1.0.0` 是把 V2 闸门重新武装成最糟的形状**：
+    闸门的语义是"**作者声明过**这个版号、那它的内容就不能变"。作者没声明、
+    平台替他声明，等于拿一个他没做过的声明去拒他 —— 现场是"改了正文再传，
+    报错让他去升 `SKILL.md` 里的 `version`，而那个文件里根本没有这一行"
+    （起因与取舍记在 `_parse_skill_md` 的 `REQUIRED_KEYS` 那段）。
+    摘要不谎称任何人声明过版本，却把同一件事答得更准：**内容变没变**。
+
+    🔴 **与 `attributed_version` 是同一个摘要、同一套护栏**（提取出来就是为了这个）：
+    列表里那一栏看到的号，与运行记录 `agent_turns.skill_versions` 里的
+    `+<摘要>` 后缀**逐字相同** ⇒ 用户能拿"盘上这条"去对"某次运行到底用的哪份正文"。
+    各算各的（哪怕算法一样）迟早会漂。
+
+    ## 四条纪律（护栏口径与提取前一字不改）
+
+    1. 🔴 **只算一个数、⛔ 不碰 `UploadedSkill.version`**：那个字段还喂着
        目录（`catalog`）、装卸闸门（同版号内容必须一致）、界面上「v1.0.0」那行字。
-       把后缀挂到它身上 = 让一次**记录口径**的改动去污染**比较与展示**的口径。
+       把摘要挂到它身上 = 让一次**记录口径**的改动去污染**比较与展示**的口径。
     2. 🔴 **用 `dir_digest`，⛔ 不用 `_fingerprint`**：后者算的是 `(路径, mtime_ns)`，
        **改内容不改 mtime 就检测不到** —— 而"改了正文忘升版本"正是这里要挡的那件事
        （两种指纹的对照表与"最贵的一个错"的警告在 `_fingerprint` 上面那段）。
-    3. 🔴 **算不出来也要占住后缀位**（`+unknown`），⛔ **绝不回落成裸版本号**：
-       裸的 `1.0.0` 在新读数下**有歧义** —— 它可能是本批之前落的老行，也可能是本批之后
-       一次算不出摘要的新行，读侧只能靠猜。**形状恒定**才谈得上可比。
+    3. 🔴 **算不出来也要占住位**（`unknown`），⛔ **绝不回落成裸版本号**：
+       裸的 `1.0.0` 在有摘要之后**有歧义** —— 它可能是加摘要之前落的老行，
+       也可能是加摘要之后一次算不出摘要的新行，读侧只能靠猜。**形状恒定**才谈得上可比。
        ⛔ 同理**不让异常冒泡**：它一冒出去，调用方（`loop.py::_skill_card_mount` 的
        `except`）会把**整块名片**丢掉 —— 一个坏目录换来"这个空间一条技能都看不见"，
        代价远大于一个 `unknown`（同 `_scenario_mount` 那条 fail-open 的方向）。
@@ -355,12 +430,59 @@ def attributed_version(skill: UploadedSkill) -> str:
     # ⚠️ `root` 也可能是 `None`（合成对象，见 `tests/test_agent_skill_card.py::_disk_skill`）
     # —— 与"目录不在根底下"同一条处置，⛔ 不进下面那个 `except`（那不是 IO 失败）。
     if root is None or not root.is_dir() or skills_root() not in root.parents:
-        return f"{skill.version}+{DIGEST_UNKNOWN}"
+        return DIGEST_UNKNOWN
     try:
-        return f"{skill.version}+{dir_digest(root)[:8]}"
-    except Exception:  # noqa: BLE001 —— 见上面第 3 条（读了盘，任何 IO 异常都只降级成占位）
-        logger.warning("算技能 %s 的内容摘要失败，归因值按未知记", skill.id, exc_info=True)
-        return f"{skill.version}+{DIGEST_UNKNOWN}"
+        return dir_digest(root)[:8]
+    except Exception:  # noqa: BLE001 —— 见纪律 3（读了盘，任何 IO 异常都只降级成占位）
+        logger.warning("算技能 %s 的内容摘要失败，摘要按未知记", skill.id, exc_info=True)
+        return DIGEST_UNKNOWN
+
+
+def attributed_version(skill: UploadedSkill) -> str:
+    """归因列上**如实记**的版本值：`<版本号或「未版本化」>+<内容摘要前 8 位>`（批 14 §4.1）。
+
+    ## 为什么要有这个后缀
+
+    `SKILL.md` 的 `version` 是**上传者手写**的。改了正文而没升版本 ⇒ 两次回放
+    **看起来是同一版**，实则提示词已经不同 ⇒ 评估的归因**落在错的键上**，
+    环闭不上（设计稿 `agent-closed-loop-design.md` §2.2 那一格）。接上摘要之后，
+    "同一版号两种内容"在读侧**当场分得开**。
+
+    🔴 摘要那半**只从 `build_id()` 来**，⛔ 别在这里另算一遍 —— 那四条纪律
+    （不用 `_fingerprint` / 算不出来占位 / 只认 `skills_root()` 底下 / 不碰
+    `UploadedSkill.version`）连同实现都在那边。
+
+    🔴 **纪律：只改归因值的构造，⛔ 不改 `UploadedSkill.version` 本身**（纪律 1，在
+    `build_id` 里也写着一条同源的）—— 见该函数。
+    """
+    return f"{skill.version or ATTR_UNVERSIONED}+{build_id(skill)}"
+
+
+#: `build_ids()` 的单条缓存：`(上一次那份 ScanResult, {id: 摘要})`。
+#: 🔴 钥匙是**那个对象本身**（`is`），⛔ 不是新算一遍 `_fingerprint(root)`：
+#: `scan()` 已经按指纹缓存了，同一次请求里拿到的就是同一个对象 ⇒ 拿它当钥匙
+#: 等于**免费**跟着 `scan()` 一起失效，也不会为同一件事爬两遍目录树。
+#: ⚠️ 必须持有那个对象（强引用）：否则 `id()` 会被回收后复用，钥匙就串了。
+_build_cache: "tuple[ScanResult, dict[str, str]] | None" = None
+
+
+def build_ids(res: ScanResult) -> dict[str, str]:
+    """一次扫描里**每条技能**的 `build_id`：`{id: 摘要前 8 位}`。
+
+    🔴 **要这一层缓存，不是优化**：`dir_digest` 会把技能目录**每个文件读一遍**，
+    而 `MAX_SKILLS = 50` / 单个包上限 20MB ⇒ 最坏一屏列表是 1GB 的 IO，
+    而列表是**每次打开这一屏**都拉的。缓存之后只在这一屏第一次打开、
+    或盘上真变了之后各付一次。
+
+    ⚠️ 换来的代价：`build_ids()` 只能吃 `scan()` 交出来的那个 `ScanResult`，
+    ⛔ 别拿一个自己拼的 `ScanResult`（那样每次都算，缓存等于没有）。
+    """
+    global _build_cache
+    if _build_cache is not None and _build_cache[0] is res:
+        return _build_cache[1]
+    out = {sid: build_id(s) for sid, s in res.skills.items()}
+    _build_cache = (res, out)
+    return out
 
 
 def scan() -> ScanResult:
@@ -577,16 +699,20 @@ def peek_skill_id(content: bytes) -> str | None:
     ⚠️ **解两遍是有意的**，⛔ 别"顺手"合并成一个把解包结果传进 `install` 的重载：
     `install` 里那一遍是"**全验完才落盘**"的第一遍，把它挪到调用方等于让
     "写入前的完整校验"变成两处拼起来的东西 —— 而调用方有多个，
-    **漏改一个就是一条绕过校验的写路径**。代价有界：包上限 2MB（`MAX_UPLOAD_BYTES`）。
+    **漏改一个就是一条绕过校验的写路径**。代价有界：包上限 20MB（`MAX_UPLOAD_BYTES`，
+    2026-10-05 由 2MB 抬上来 —— 详见那个常量上的实测依据）。
 
     ⚠️ 解析失败 ⇒ `None`（⛔ **不抛**）：调用点紧接着就会调 `install`，
     那里会抛出**准确**的那种错误。在这里抢先抛，只会让同一个坏包按路径不同
     报出两种不同的错（而哪种先跑取决于调用顺序）。
     """
     try:
-        entries = zipguard.read_pack(content)
+        entries, folder = zipguard.strip_single_root(zipguard.read_pack(content))
         skill_md = next(e for e in entries if e.name == zipguard.SKILL_FILE)
-        fields, _ = _parse_skill_md(skill_md.data.decode("utf-8"), zipguard.SKILL_FILE)
+        # ⚠️ `id_fallback` 必须与 `install` 那次**同源**，否则"peek 出来的 id"
+        # 与"装完之后的 id"可以是两个值 —— 而覆盖闸门正是拿 peek 的值去读旧版本。
+        fields, _ = _parse_skill_md(skill_md.data.decode("utf-8"),
+                                    zipguard.SKILL_FILE, id_fallback=folder)
     except Exception:  # noqa: BLE001 —— 见 docstring 末段：错误归 install 报
         return None
     sid = fields.get("id")
@@ -605,6 +731,10 @@ def install(content: bytes, *, overwrite: bool = False) -> UploadedSkill:
         entries = zipguard.read_pack(content)
     except zipguard.SkillPackError as e:
         raise SkillInstallError(str(e)) from e
+    # 🆕 **单层包裹在这里剥掉**，此后一律用**剥后**的条目 —— `extract` 按名字写盘、
+    # `content_digest(entries)` 又要与盘上的 `dir_digest(dest)` 比，三者必须看
+    # **同一套名字**（理由见 `zipguard.strip_single_root` 的 docstring）。
+    entries, pack_folder = zipguard.strip_single_root(entries)
     skill_md = next(e for e in entries if e.name == zipguard.SKILL_FILE)
     try:
         text = skill_md.data.decode("utf-8")
@@ -612,7 +742,7 @@ def install(content: bytes, *, overwrite: bool = False) -> UploadedSkill:
         raise SkillInstallError(f"{zipguard.SKILL_FILE} 不是 UTF-8 文本") from e
     # body 这里**故意不接**：落盘之后由 `_read_dir` 从盘上读回来 —— 盘是唯一真值，
     # 这里再留一份内存副本只会多一个可能与盘不一致的东西。
-    fields, _ = _parse_skill_md(text, zipguard.SKILL_FILE)
+    fields, _ = _parse_skill_md(text, zipguard.SKILL_FILE, id_fallback=pack_folder)
     sid = fields["id"]
 
     # 🔴 **与 `platform` 注册表撞 id 必须在这里挡住。**
@@ -665,7 +795,13 @@ def install(content: bytes, *, overwrite: bool = False) -> UploadedSkill:
             # 方向与 `is_newer` 那句"解析不出就保守认为可更新"是**同一条**：
             # 能判的时候从严，判不了的时候放行。
             installed_version = None
-        if installed_version == fields["version"]:
+        # 🆕 **未版本化的包，这道闸对它不响**（10-05 拍板）。
+        # 🔴 判据是 `incoming_version is not None`，⛔ **不能**只写
+        # `installed_version == incoming_version` —— 两边都是 `None` 时后者为**真**，
+        # 那会把"两个都没写版本号"判成"同一版"，于是**第二次上传（内容改过）
+        # 反而被拒**，方向完全反了。
+        incoming_version = fields["version"]
+        if incoming_version is not None and installed_version == incoming_version:
             incoming_digest = content_digest(entries)
             if installed_digest != incoming_digest:
                 raise SkillInstallError(
@@ -676,7 +812,7 @@ def install(content: bytes, *, overwrite: bool = False) -> UploadedSkill:
 
     if dest.exists() and not overwrite:
         raise SkillInstallError(
-            f"技能 {sid!r} 已经装过（v{_read_dir(dest).version}）；"
+            f"技能 {sid!r} 已经装过（{version_label(_read_dir(dest).version)}）；"
             "要替换请显式勾选「覆盖」")
     if not dest.exists():
         existing = scan().skills

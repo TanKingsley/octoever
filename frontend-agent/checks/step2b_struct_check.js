@@ -774,6 +774,72 @@ let SFC_SRC = ''
     + '（丢了它 ⇒ 任何一次别的保存都会把这个数写成 undefined，那一行数字直接消失）')
 }
 
+// ══ ⑤c 冷启动兜底：外部能力包挂「远端清单未就绪」时的**有界**重读 ═══════════════════
+// 真身 `stores/app.js::scheduleExtRewarm`（2026-10-05）。后端发现缓存是**进程内存**
+// （重启即空），而左栏读的就是它 ⇒ 冷缓存的第一次读给每个包挂 `orphan_unknown`
+// （界面「远端清单未就绪（要平台管理员在「外部工具」屏点一次检测）」），几秒后**自己就好**。
+// 🔄 后端那半（`main.py` → `mcp_ext/loader.py::prewarm`）2026-10-05 也补上了 ——
+// 两条**互补**：后端把窗口挪到"还没人看"，这条治"**撞上了也不留在屏上**"。
+// 下面每条断言各自的失效形态都写在理由里（§ 假绿陷阱：判据要能被人**改坏**才算装置）。
+{
+  const src = fs.readFileSync(path.join(ROOT, 'src/stores/app.js'), 'utf8')
+  const ast = parser.parse(src, { sourceType: 'module' })
+
+  const triesM = /const EXT_REWARM_TRIES\s*=\s*(\d+)/.exec(src)
+  const delayM = /const EXT_REWARM_DELAY_MS\s*=\s*(\d+)/.exec(src)
+  assert(!!triesM && Number(triesM[1]) >= 1,
+    '⑤c 🔴 有 `EXT_REWARM_TRIES` 且 ≥1 —— 没有上限就是**死循环**：`orphan_unknown` 是'
+    + '**两义**的（冷、几秒自愈 / 这个服务**每次发现都失败**），后者上无限重读 = 打服务端')
+  assert(!!delayM && Number(delayM[1]) >= 3000,
+    '⑤c 🔴 `EXT_REWARM_DELAY_MS` ≥ 3000 —— 后端那轮后台发现实测 ~4s 才落地'
+    + '（见 `loadTools` docstring），⛔ 更短等于重读**必定又落在它之前**，白打')
+
+  const fn = fnByName(ast, 'scheduleExtRewarm')
+  assert(!!fn, '⑤c 取到 `scheduleExtRewarm` 函数体')
+  if (fn) {
+    const b = src.slice(fn.start, fn.end)
+    assert(/extRewarmTimer\s*!==\s*null\s*\|\|\s*extRewarmTries\s*>=\s*EXT_REWARM_TRIES/.test(b),
+      '⑤c 🔴 守卫是**两句话的合取**：`extRewarmTimer !== null`（去重）**且**'
+      + '`extRewarmTries >= EXT_REWARM_TRIES`（限次）—— 少了前半 ⇒ 同一次冷启动'
+      + '被 bootstrap 与 ToolsView.onMounted 各排一次、打两发；少了后半 ⇒ 死循环')
+    assert(/extRewarmTries\s*\+=\s*1/.test(b),
+      '⑤c 🔴 计数在**排程那一刻**加，⛔ 不在回调里加 —— 放回调里的话，两次并发载入'
+      + '会各排各的（去重只看"有没有排队中的"，挡不住这一对）')
+    assert(/extRewarmTimer\s*=\s*null/.test(b) && /loadTools\(\)/.test(b),
+      '⑤c 🔴 回调里既**复位句柄**又**真的重读** —— 少了 `loadTools()` 就是"排了程、'
+      + '什么都不做"：定时器烧完、计数也加了，屏上却一个字都不变')
+  }
+
+  assert(!/setInterval\s*\(/.test(src),
+    '⑤c 🔴 全文件**没有** `setInterval` —— 轮询就是那个死循环换了个名字')
+
+  const lt = fnByName(ast, 'loadTools')
+  assert(!!lt, '⑤c 取到 `loadTools` 函数体')
+  if (lt) {
+    const b = src.slice(lt.start, lt.end)
+    assert(/scheduleExtRewarm\(\)/.test(b),
+      '⑤c 🔴 `loadTools` 里**真的接了** `scheduleExtRewarm()` —— 该族的老毛病是'
+      + '"判据写了、装置没接上"：函数建好了却没人调，检查全绿、屏上照旧')
+    assert(/includes\(\s*['"]orphan_unknown['"]\s*\)/.test(b),
+      '⑤c 🔴 判据只认 `orphan_unknown` —— `orphan` / `tools_partial_orphan` 要 '
+      + '`remote_ready` 为真才发得出来（`_per_tool_blockers`），**冷缓存下一条都不会有**'
+      + '⇒ 拿它们当冷标记会把"真孤儿"误判成"在冷启动"，于是一直重读一个永远好不了的服务')
+    // 🔴 归零必须在 **else** 支路（"整表干净"那一半）。
+    // 挪进 if 支路 ⇒ 冷的时候也归零 ⇒ 限次失效 = 死循环（且**屏上什么都看不出来**）。
+    let zeroOk = false
+    walkJs(lt, n => {
+      if (n.type !== 'IfStatement') return
+      if (!/scheduleExtRewarm\(\)/.test(src.slice(n.start, n.end))) return
+      const cons = n.consequent ? src.slice(n.consequent.start, n.consequent.end) : ''
+      const alt = n.alternate ? src.slice(n.alternate.start, n.alternate.end) : ''
+      if (/extRewarmTries\s*=\s*0/.test(alt) && !/extRewarmTries\s*=\s*0/.test(cons)) zeroOk = true
+    })
+    assert(zeroOk,
+      '⑤c 🔴 `extRewarmTries = 0` 落在**排程那句的 else 支路**里（= 只在整表干净时归零）'
+      + ' —— 条件是"还有 orphan_unknown"，否支才是"干净了"')
+  }
+}
+
 // ══ ⑥ 构建产物：新字段真的进了包 + index.html 指的 hash 真的在 ═══════════════
 {
   const dist = path.join(REPO, 'src/octoever/static/agent-dist')
@@ -1203,5 +1269,57 @@ const MUTATIONS = [
     ["if (patch.context_input_max !== undefined) {",
      "if (true) {"],
   ], ["`context_input_max` 的乐观写也在 `!== undefined` 守卫内"]],
+
+  // ── ⑤c 冷启动兜底（2026-10-05）───────────────────────────────────────────────
+  // 真身 `stores/app.js::scheduleExtRewarm` / `loadTools`。九条，每个断言都至少有一条
+  // 能把它**改坏**的变异 —— ⛔ 别加"没有对应变异的断言"（那正是「判据写了 ≠ 装置接上了」）。
+  ["M29 🔴 冷启动重读只剩「去重」没有「限次」⇒ 永久发现失败的服务上就是死循环",
+   "src/stores/app.js", [
+    ["extRewarmTimer !== null || extRewarmTries >= EXT_REWARM_TRIES",
+     "extRewarmTimer !== null"],
+  ], ["守卫是**两句话的合取**"]],
+
+  ["M30 🔴 冷启动重读只剩「限次」没有「去重」⇒ 一次冷启动被两个载入点各排一次、打两发",
+   "src/stores/app.js", [
+    ["extRewarmTimer !== null || extRewarmTries >= EXT_REWARM_TRIES",
+     "extRewarmTries >= EXT_REWARM_TRIES"],
+  ], ["守卫是**两句话的合取**"]],
+
+  ["M31 🔴 重读上限清零（= 「限次」那半失效，而屏上什么都看不出来）",
+   "src/stores/app.js", [
+    ["const EXT_REWARM_TRIES = 3", "const EXT_REWARM_TRIES = 0"],
+  ], ["没有上限就是**死循环**"]],
+
+  ["M32 🔴 重读延时压到 500ms（必定又落在后端那轮发现之前，白打）",
+   "src/stores/app.js", [
+    ["const EXT_REWARM_DELAY_MS = 4000", "const EXT_REWARM_DELAY_MS = 500"],
+  ], ["等于重读**必定又落在它之前**"]],
+
+  ["M33 🔴 定时器回调里不重读（排了程、计数也加了，屏上却一个字都不变）",
+   "src/stores/app.js", [
+    ["      extRewarmTimer = null\n      loadTools()",
+     "      extRewarmTimer = null"],
+  ], ["回调里既**复位句柄**又**真的重读**"]],
+
+  ["M34 🔴 定时器换成 `setInterval`（轮询 = 那个死循环换了个名字）",
+   "src/stores/app.js", [
+    ["extRewarmTimer = setTimeout(() => {", "extRewarmTimer = setInterval(() => {"],
+  ], ["全文件**没有** `setInterval`"]],
+
+  ["M35 🔴 冷启动判据从 `orphan_unknown` 换成 `pack_gone`（把「真孤儿」误判成「在冷启动」）",
+   "src/stores/app.js", [
+    ["(x.blocked_by || []).includes('orphan_unknown')",
+     "(x.blocked_by || []).includes('pack_gone')"],
+  ], ["判据只认 `orphan_unknown`"]],
+
+  ["M36 🔴 `scheduleExtRewarm` 建好了但 `loadTools` 里不调（判据写了、装置没接上）",
+   "src/stores/app.js", [
+    ["        scheduleExtRewarm()\n", ""],
+  ], ["里**真的接了**"]],
+
+  ["M37 🔴 计数归零挪进 if 支路（冷的时候也归零 ⇒ 「限次」当场失效）",
+   "src/stores/app.js", [
+    ["} else {", "} if (true) {"],
+  ], ["落在**排程那句的 else 支路**里"]],
 
 ]

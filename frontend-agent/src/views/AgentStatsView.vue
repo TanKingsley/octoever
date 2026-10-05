@@ -60,32 +60,40 @@
             ⇒ <b>比例可用，绝对量偏小</b>。</div>
         </div>
 
+        <!-- 🆕 2026-10-05：四张卡各挂一枚图标。⚠️ 选形**渲出来看过**（13px 真实尺寸，
+             不是纸面推形）——`restart` 与 `chart` 都在那个尺寸下与同屏已有的 `refresh`
+             / 侧栏的 `activity` 撞形，两枚都落选，见 `icons.js` 那段的记录。
+             ⚠️ 复用本模块**已有**的键（`alert` / `history` / `tool`）而不是新拷一颗
+             同义字形 —— 同一个意思在本模块只该有一颗。 -->
         <div class="stv-grid">
           <div class="stv-card">
-            <div class="stv-k">做不完</div>
+            <div class="stv-k"><span class="stv-k-ico" v-html="Icons.alert"></span>做不完</div>
             <div class="stv-v" :class="{ warn: totals.unfinished > 0 }">
               {{ totals.unfinished }} <span class="stv-u">/ {{ totals.turns }}</span>
             </div>
             <div class="stv-sub">占 {{ pct(totals.unfinished_ratio, totals.turns) }}</div>
           </div>
           <div class="stv-card">
-            <div class="stv-k">平均轮次</div>
+            <div class="stv-k"><span class="stv-k-ico" v-html="Icons.statistics"></span>平均轮次</div>
             <div class="stv-v">{{ num(totals.avg_iters) }}</div>
             <div class="stv-sub">窗口内平均</div>
           </div>
           <div class="stv-card">
-            <div class="stv-k">平均耗时</div>
+            <div class="stv-k"><span class="stv-k-ico" v-html="Icons.history"></span>平均耗时</div>
             <div class="stv-v">{{ dur(totals.avg_elapsed_ms) }}</div>
             <div class="stv-sub">窗口内平均</div>
           </div>
           <div class="stv-card">
-            <div class="stv-k">工具失败</div>
+            <div class="stv-k"><span class="stv-k-ico" v-html="Icons.tool"></span>工具失败</div>
             <div class="stv-v" :class="{ warn: t.failed > 0 }">{{ t.failed }} <span class="stv-u">/ {{ t.calls }}</span></div>
             <div class="stv-sub">占 {{ pct(t.fail_ratio, t.calls) }}</div>
           </div>
         </div>
 
-        <h3 class="stv-h">为什么做不完（分桶）</h3>
+        <!-- 🆕 2026-10-05：四节各成一块（用户：「布局稍微有点乱」）。⚠️ 每节的图标
+             与 KPI 卡那四枚**不重复**，且都在 13px 下与同屏其它字形分得开。 -->
+        <section class="stv-sec">
+        <h3 class="stv-h"><span class="stv-h-ico" v-html="Icons.filter"></span>为什么做不完（分桶）</h3>
         <p class="stv-note">
           判据是<strong>轮次里那句原文</strong>，不是数值推导 —— 触顶与"最后一轮模型失败"
           都可能让轮次等于上限，光看数字分不出来。
@@ -105,6 +113,9 @@
             说明服务端多了一个失败说法，而分桶表没跟上。看下面的原文明细定位是哪一条。</div>
         </div>
 
+        <!-- ⚠️ 原文明细**跟着分桶那一节走**（上面那句"看下面的原文明细"指的就是它）⇒
+             它在这张卡**里面**。⛔ 别为了"卡片整齐"把它提成独立一块：那样引路的那句话
+             与被引的东西隔着一层卡片边界，读的人要在两块之间找。 -->
         <div class="stv-raw" v-if="reasons.length">
           <div class="stv-raw-t">原文明细（{{ reasons.length }} 种说法）</div>
           <div v-for="r in reasons" :key="r.text" class="stv-raw-row">
@@ -112,8 +123,10 @@
             <span class="stv-raw-x">{{ r.text }}</span>
           </div>
         </div>
+        </section>
 
-        <h3 class="stv-h">覆盖率（这份统计盖住了多少）</h3>
+        <section class="stv-sec">
+        <h3 class="stv-h"><span class="stv-h-ico" v-html="Icons.crosshair"></span>覆盖率（这份统计盖住了多少）</h3>
         <p class="stv-note">
           <strong>0 不等于"没问题"，也可能等于"判不了"</strong> —— 所以判不了的行数一律并列报出来。
         </p>
@@ -131,8 +144,10 @@
           轮号是后加的列，在此之前落库的历史行没有它 ⇒ 上面对应数字<strong>偏小</strong>，
           别读成"最近变好了"。
         </p>
+        </section>
 
-        <h3 class="stv-h">失败之后换招了吗</h3>
+        <section class="stv-sec">
+        <h3 class="stv-h"><span class="stv-h-ico" v-html="Icons.sync"></span>失败之后换招了吗</h3>
         <p class="stv-note">
           分母是<strong>有下一笔</strong>的失败次数；"这一轮就此结束"的失败没得换，单独列。
         </p>
@@ -143,8 +158,10 @@
           <div class="stv-row"><span class="stv-row-k">这一轮就此结束</span><span class="stv-row-v">{{ af.turn_ended }}</span></div>
           <div class="stv-row"><span class="stv-row-k">其中最后没做完</span><span class="stv-row-v">{{ af.turn_ended_unfinished }}</span></div>
         </div>
+        </section>
 
-        <h3 class="stv-h">按空间</h3>
+        <section class="stv-sec">
+        <h3 class="stv-h"><span class="stv-h-ico" v-html="Icons.building"></span>按空间</h3>
         <div class="stv-rows">
           <div class="stv-row stv-row-head">
             <span class="stv-row-k">空间</span>
@@ -157,6 +174,7 @@
             <span class="stv-row-m" :class="{ warn: p.unfinished > 0 }">{{ p.unfinished }}</span>
           </div>
         </div>
+        </section>
 
         <!-- 交叉校验与口径说明**照抄服务端**，⛔ 不在前端自己解释一遍：
              口径的唯一真值是 `agent/stats.py`，前端复述一遍就是第二份真值。 -->

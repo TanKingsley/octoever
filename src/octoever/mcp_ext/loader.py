@@ -22,12 +22,14 @@
   管理员保存完当场就能从返回体里看到"发现了几个工具"）；② 请求路径发现缓存冷/过期时
   的后台刷新（`_kick_refresh`）。
 
-⚠️ **没有「启动预热」**（设计稿曾写"三处"，实现时**有意去掉**）：那要求应用启动时
-**无条件**向配置里的第三方拨号，而本仓没有任何"测试期"检测惯例（grep 过
-`PYTEST_CURRENT_TEST` 之类的写法，一处都没有）⇒ 每一次 `TestClient(app)` 进 lifespan
-都会真的外呼一次，而配置是全局的、跨测试残留的。代价是**重启后的第一问**会少挂外部工具
-（后台刷新在那一问同时被排程，第二问就有），换来的是：**任何情况下启动都不外呼**。
-这个取舍是刻意的，不是漏做 —— 改回去要连"测试期怎么隔离"一起解决。
+🔄 **2026-10-05：加了「启动预热」（`prewarm`，第三处）。** 原先这里写的是"没有启动预热、
+实现时**有意去掉**"，理由是那要求启动时**无条件**向配置里的第三方拨号，而当时**没有
+测试期隔离手段** ⇒ 每一次 `TestClient(app)` 进 lifespan 都会真的外呼一次，而配置是全局、
+跨测试残留的。**那个前提现在解决了**：`settings.mcp_ext_prewarm` 这个可关开关 + `tests/conftest.py`
+的 session 级 fixture 置 `False`（与它重定向 `meta_database_url` 同一个先例）。
+而代价那一面也变了：没有预热时，重启后**第一次**打开左栏「外部能力包」，每个包都挂
+`orphan_unknown`，界面说"要平台管理员点一次检测"，**几秒后却自己就好** —— 写成了假因果。
+⇒ 改为预热（`prewarm()`），并把"撞上了"那一半交给前端有界重读兜底。
 
 ## 🔴 三道降级，一层都不能抛
 
@@ -698,7 +700,35 @@ def _kick_refresh() -> None:
         return
 
 
-# ═══════════════════════════════════════════════════════════
+def prewarm() -> None:
+    """**启动期**预热发现缓存。后台去发现一次，这一次不等它（同 `_kick_refresh`）。
+
+    🔴 **为什么需要它**：发现缓存是**进程内内存**（`_CACHE`，重启即空），而左栏
+    「外部能力包」那一栏（`configurable_external`）是**只读缓存、自己不预热**。于是冷启动
+    后的第一次 `GET /agent/tools` 里，同一条响应内：`build_tools` 先把后台发现**丢出去**
+    （`_kick_refresh`，不 await），紧接着下面几行的 `configurable_external` 读到的还是
+    **那个空缓存** ⇒ 每个能力包都挂 `orphan_unknown`（界面："远端清单未就绪（要平台管理员
+    在「外部工具」屏点一次检测）"），**而它几秒后自己就好** —— 用户看到的是假因果。
+    在这里预热 = 把那个窗口从「用户第一次打开面板」挪到「服务刚起来、还没人看」。
+
+    ⚠️ 它**不保证**窗口为零：重启后立刻打开那一栏仍可能撞上（这一轮发现还没跑完）。
+    前端另有一条**有界**重读兜底（`frontend-agent/src/stores/app.js::scheduleExtRewarm`，
+    4s 一次、最多 3 次、只在整表干净时归零）。两处**都保留**：这里治本，那边治"撞上了
+    也不留在屏上"。
+
+    🔴 **闸门是 `settings.mcp_ext_prewarm`，默认开、测试期关**（`tests/conftest.py` 的
+    session 级 autouse fixture）。这不是洁癖：预热要求启动时向配置里的第三方**无条件**拨号，
+    而配置是全局、跨测试残留的 ⇒ 少了这道闸门，每一次 `TestClient(app)` 进 lifespan 都会
+    真的外呼一次。**本函数是那个开关唯一的消费点**（`refresh()` 本身不判它 —— 管理面 PUT
+    那条路必须照常发现，见模块头部"缓存由两处填"）。
+
+    ⚠️ 发现失败不会冒泡：`refresh()` 逐 server 各自 try，而它唯一在 try 外的
+    `config_store.load_config()` 自己就是 fail-safe 的（读不出回 `_EMPTY`，见那边 docstring）
+    ⇒ 这里不会往事件循环里丢一个没人取回的 task 异常。
+    """
+    if not settings.mcp_ext_prewarm:
+        return
+    _kick_refresh()# ═══════════════════════════════════════════════════════════
 #  适配成 ToolSpec（同步、只读缓存、绝不抛）
 # ═══════════════════════════════════════════════════════════
 
@@ -1367,7 +1397,10 @@ def configurable_external(tenant_id: str) -> list[dict]:
 _DESC_CUT = "……（说明过长，平台已截断）"
 
 
-def _cap_desc(body: str) -> str:
+#: `who` 只是**日志主语**。加它是因为原警告只报了长度、没有主语 —— 运维在终端看到
+#: 「604 > 600」时，**没法知道该去改哪一个包**，只能挨个翻。
+#: ⛔ 它不参与截断（截断只认 `body`），也**不进**任何给模型看的文本。
+def _cap_desc(body: str, *, who: str = "") -> str:
     """说明的字符上限，见 `config.py::mcp_ext_description_max`（那里有完整的成本账）。
 
     🔴 **只截 body，绝不截 head**（调用方负责拼 head）：头部回显的是
@@ -1382,8 +1415,9 @@ def _cap_desc(body: str) -> str:
     body = str(body or "")
     if len(body) <= limit:
         return body
-    logger.warning(f"[mcp_ext] 工具说明过长（{len(body)} > {limit} 字符），已截断 —— "
-                   f"说明同时进 schema 与目录、每个字付两次，请让管理员把说明改短")
+    logger.warning(f"[mcp_ext] 工具说明过长（{len(body)} > {limit} 字符），已截断："
+                   f"{who or '（主语未提供）'} —— 说明同时进 schema 与目录、"
+                   f"请让管理员把说明改短（能力包那份**优先于**远端给的）")
     return body[:limit] + _DESC_CUT
 
 
@@ -1412,7 +1446,8 @@ def _describe(server_id: str, tool: dict, skill: dict | None = None) -> str:
     body = (skill or {}).get("description") or tool.get("description") or ""
     if not body:
         body = f"平台外接入的工具 {remote}（对方未提供说明，谨慎使用）。"
-    return f"{head}{_cap_desc(body)}"
+    who = f"{server_id}/{remote}" + (f"「{name}」" if name else "")
+    return f"{head}{_cap_desc(body, who=who)}"
 
 
 def _make_handler(server: dict, remote_name: str, allowlist, tenant_id: str):

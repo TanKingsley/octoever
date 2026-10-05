@@ -2005,7 +2005,10 @@ const MUTATIONS = [
    '含「批准并执行」'],
 
   ['T10 CSS 那条子选择器改回 .tools-view>p（intro 静默失配）', '../src/octoever/static/css/agent.css',
-   [['.tools-main>p{font-size:12px', '.tools-view>p{font-size:12px']],
+   // 🔄 2026-10-05：锚点里的字号跟着 CSS 一起抬（12px → 13px，全模块七屏归一档）。
+   //    这条变异判的是**选择器**，字号只是让它逐字唯一 —— 但锚串会**逐字**匹配，
+   //    所以 CSS 改字号的同批必须一起改，否则 `--preflight` 会报"锚一次都没命中"。
+   [['.tools-main>p{font-size:13px', '.tools-view>p{font-size:13px']],
    'CSS **没有** `.tools-view>p{`'],
 
   ['T11 失败态的门并进「读取中」（没读到被渲染成一个都没有）', 'src/views/ToolsView.vue',

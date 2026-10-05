@@ -68,6 +68,33 @@ export const useAppStore = defineStore('app', () => {
   // ⚠️ 「还没拉到」≠「确实一个都没有」—— 照 `toolsLoaded` 那条既有纪律。
   const extCatalogLoaded = ref(false)
 
+  // ── 冷启动兜底：有限重读 ──────────────────────────────────────────────────
+  // 🔴 发现缓存是**进程内存**（`mcp_ext/loader.py::_CACHE`，重启即空），而这一栏读的
+  // 就是它 —— 冷缓存的第一次读给每个包挂上 `orphan_unknown`（界面：「远端清单未就绪
+  // （要平台管理员在「外部工具」屏点一次检测）」），**而后端那轮后台发现实测 ~4s 才落地**
+  // （`loadTools` 的 docstring 记着这个数）。症状是「重启后第一次进这一栏满屏中文提示，
+  // 刷新一下又没了」—— 不是配置坏了，是**那份冷快照没人重读**：SPA 启动时那次
+  // `loadTools` 已经踢了后台发现，但取回来的冷结果一直没人再取一次。
+  //
+  // 🔴 **这不是新发明，是同一族里的第三处**（⛔ 别各写一套）：
+  //   ① `ToolsView.vue` 的 `onMounted` 重读 —— 那次是用户报「外部工具**依旧**没有显示」；
+  //   ② `ToolsView.vue` 的 `!hasExternal`「**再给一次机会、且只给一次**（6s 后一次，⛔ 不是轮询）」；
+  //   ③ 本条（左栏「外部能力包」）。
+  // 🔄 **2026-10-05 后端也补了启动预热**（`main.py` → `mcp_ext/loader.py::prewarm`）。
+  // 两条**互补**，⛔ 别因为有了后端那条就把这里删掉：预热把窗口挪到"还没人看"，这条治的是
+  // "**撞上了也不留在屏上**"（重启后立刻打开那一栏仍可能撞上）。
+  //
+  // 🔴 **不许改成无限重读**：`orphan_unknown` 是**两义**的 —— 既可能是"冷、几秒后自愈"，
+  // 也可能是"这个服务**每次发现都失败**"（`refresh()` 失败会把条目换成 `tools` 为空的
+  // `_Entry(error=...)`，`usable()` 恒假）。第二种情形下无限重读就是**打服务端的死循环**。
+  // 计数**只在整表干净时归零** ⇒ 一旦有服务是真坏的，重读最多发生在本次页面会话的头几次。
+  // ⚠️ 判据只认 `orphan_unknown`：`orphan` / `tools_partial_orphan` 要 `remote_ready` 为真
+  // 才发得出来（`_per_tool_blockers`），冷缓存下**一条都不会有** ⇒ 它们是真孤儿，不是冷。
+  const EXT_REWARM_TRIES = 3
+  const EXT_REWARM_DELAY_MS = 4000
+  let extRewarmTimer = null
+  let extRewarmTries = 0
+
   // ── 左栏的两组配置（知识库勾选 + 工具停用表）────────────────────────────
   // 🔴 **服务端才是唯一真值**：这里存的是"最近一次从服务端读到的值"，
   // 每个勾选动作都**乐观更新本地 + 防抖落库**（B5），失败时**回滚**（见 `saveAgentConfig`）。
@@ -282,6 +309,20 @@ export const useAppStore = defineStore('app', () => {
     await loadTools()
   }
 
+  /** 冷启动兜底：左栏还挂着「远端清单未就绪」⇒ 过几秒重读一次（**有限次**）。
+   *
+   *  形状与理由见上面 `EXT_REWARM_TRIES` 那段。这里只做三件事：**去重**（已排了就不再排）、
+   *  **限次**（用完不再排）、**计数**（排一次就加一；归零由 `loadTools` 在整表干净时做）。
+   */
+  function scheduleExtRewarm() {
+    if (extRewarmTimer !== null || extRewarmTries >= EXT_REWARM_TRIES) return
+    extRewarmTries += 1
+    extRewarmTimer = setTimeout(() => {
+      extRewarmTimer = null
+      loadTools()
+    }, EXT_REWARM_DELAY_MS)
+  }
+
   /** 读一次工具清单（`GET /agent/tools`）。**可重复调** —— 所以它必须有名字、有出口。
    *
    *  🔴 为什么不能继续内联在 `bootstrap` 里（2026-09-29 用户报障「外部工具**依旧**没有
@@ -315,6 +356,16 @@ export const useAppStore = defineStore('app', () => {
       // 🔴 只有**读到过这份目录**才允许播种（见下面那段）。⛔ 别把它挪到 `catch` 外面
       // —— 那次请求失败时它还是 `false`，正好挡住"用空的目录把停用态抹掉"。
       extCatalogLoaded.value = true
+      // 🔴 冷启动兜底（形状与理由见上面 `EXT_REWARM_TRIES` 那段）：还挂着
+      // 「远端清单未就绪」就排一次有限重读；**整表干净才把计数归零**。
+      // ⚠️ 放在 `try` 里、且在播种**之后** —— 重读只是把这个函数再跑一遍，
+      // 播种那两条各自有 `loaded` 守卫，不会用新快照盖掉用户刚落的修改。
+      if (extCatalog.value
+          && extCatalog.value.some(x => (x.blocked_by || []).includes('orphan_unknown'))) {
+        scheduleExtRewarm()
+      } else {
+        extRewarmTries = 0
+      }
       // 🔴 **同一条兜底播种，理由逐字相同**：不播的话，已被本空间停用的外部包
       // 会被画成**已勾选**，用户一点就把它启用回来了，而他以为自己在"确认"。
       // ⚠️ 与 `disabledTools` 分开两个判断：`disabledTools` 有 `builtinCatalog` 兜底，

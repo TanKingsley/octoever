@@ -216,8 +216,15 @@ input,select,textarea,button{font-family:inherit}
    既有裁剪口径打架，也让 `.chat-col{min-height:0}` 那条账没人兜）。显式 `hidden` = 保持原样。 */
 .chat-wrap{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;overflow-x:auto;overflow-y:hidden}
 .chat-head{padding:18px 24px 12px;border-bottom:1px solid var(--c-border-light);flex-shrink:0;display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-4);flex-wrap:wrap}
-.chat-head h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:2px}
-.chat-head p{font-size:12px;color:var(--c-text-muted)}
+/* 🔄 🆕 2026-10-05（用户：「目前所有 tab 页的标题字体大小一致了吗」⇒ 拍板**全 7 屏一刀切**）：
+   本屏标题 20→**22**、说明 12→**13**，与其余六屏同档。七屏的取值只有一处权威
+   —— `checks/agentstats_struct_check.js` 那条跨屏判据（h2 **22** / 说明 **13**），
+   ⛔ 改这里之前先看它（改一屏而漏另外几屏，正是这条判据存在的理由）。
+   ⚠️ **只动字号**：`margin-bottom:2px`（其余六屏是 4px）与这一行说明**没有** `line-height`
+   （其余六屏是 1.75）**照旧没动** —— 那两条是**排版**不是字号，且这一屏的头部与别屏结构
+   不同（`display:flex` + 右上角那颗按钮同行），动它要先看窄屏折行。 */
+.chat-head h2{font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:2px}
+.chat-head p{font-size:13px;color:var(--c-text-muted)}
 /* `.chat-head .tools-hint` 两条**已随那块 UI 一起删**（2026-09-26，用户点掉右上角
    「本空间可用能力」那串工具名，理由写在 `ChatView.vue` 的 `.chat-head` 上方）。
    ⛔ 别为了"将来可能用得上"留着 —— 一个没有消费者的类就是一处会腐烂的描述。 */
@@ -391,8 +398,13 @@ input,select,textarea,button{font-family:inherit}
 /* ⚠️ 这条必须配 `.tools-main`：`>` 是**子**选择器，intro 一搬进 `.tools-main` 就
    静默失配（段落掉成浏览器默认样式）而构建全绿。判据是「选择器能不能匹配」。
    🆕 `flex:none`：卡是**唯一**可伸缩的那一节（见 `.tv-body`）—— 这一节跟着缩，
-   矮屏下它会与相邻元素**叠在一起**，而构建全绿。 */
-.tools-main>p{font-size:12px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px;flex:none}
+   矮屏下它会与相邻元素**叠在一起**，而构建全绿。
+   🔄 2026-10-05：`font-size` **12px → 13px**（全模块七屏的标题与说明归**一档**：
+   h2 **22** / 说明 **13**）。⚠️ 这一条是**当天第二轮才发现的漏网** —— 第一轮按
+   "`h2` 规则里有谁不一致"扫，六条 `h2` 里它是 22px 早就对了，**说明那半**因为
+   选择器写的是 `.tools-main>p`（⛔ 不是 `.tools-view>p`）而不在那一轮的名单里。
+   ⇒ 这就是那条跨屏判据**必须扫全文件**、⛔ 不能按屏点名白名单的理由。 */
+.tools-main>p{font-size:13px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px;flex:none}
 /* ⚠️ 这一条**故意不改**：它是**后代**选择器，h2 搬进 `.tools-main` 后照样匹配。
    🆕 `.cap-h` / `.srv-sec` 的**祖先换过一次**（2026-09-29：能力包节从「可用能力」屏
    搬回「外部工具」屏 ⇒ `.tools-view` → `.ext-view`）。换的只是前缀，规则体一字未动；
@@ -408,7 +420,10 @@ input,select,textarea,button{font-family:inherit}
    对不齐（**观感问题，CSS 里没有判据**）。改成 flex 容器后 `align-items:center` 由
    布局保证同行同中轴，与字号无关。🔴 `flex:none` 一个字不能动（㉑：h2 是 `.tools-main`
    里"不跟着清单伸缩"的三节之一，`display:flex` 与它互不冲突）。 */
-.tools-view h2{display:flex;align-items:center;gap:var(--space-2);font-size:20px;font-weight:700;
+/* 🔄 2026-10-05：`font-size` 20→**22**（全 7 屏一刀切，权威在
+   `checks/agentstats_struct_check.js` 那条跨屏判据）。⚠️ 本屏**没有**说明段
+   （`<h2>` 之后直接是提示块 / 清单）⇒ 跨屏那条判据里它只在"标题"那半出现。 */
+.tools-view h2{display:flex;align-items:center;gap:var(--space-2);font-size:22px;font-weight:700;
   letter-spacing:-0.5px;margin-bottom:4px;flex:none}
 /* 右栏：`~1/3` + 上下夹。抄 `.trace-panel`（定宽 / flex-shrink:0 / border-left /
    凹底 / 自己 overflow-y:auto）。 */
@@ -1336,7 +1351,8 @@ input,select,textarea,button{font-family:inherit}
    flex，`.chat-col` 的高度由 `align-items:stretch` 给定，`min-height:auto` 在交叉轴上
    不参与计算 —— **同一份数据、两屏表现相反**，所以别按那一屏的表现下结论。 */
 /* 🔴 **中栏的硬下限 300px**（2026-09-27 加）。它和另外两个数是**同一笔账**，改一个要改全部：
-     · `App.vue` 的 `useColumnResize(506, { …, reserve: 50 + 380 + 2 + 300 })` —— **末项**
+     · `App.vue` 的 `useColumnResize(460, { …, reserve: 50 + 380 + 2 + 300 })` —— **末项**
+       （⚠️ 首参 460 与这里**无关**，改它不动这笔账；只有**末项**与 `min` 参与）
      · `App.vue` 的 `TRACE_DEFAULT_MIN_W`（= 各栏最小之和 = 300 + 732 = 1032）
    ⇒ `tests/test_agent_css_scale.py::test_三栏预算自洽` 钉着「下限 == reserve 末项」。
    ⚠️ 原来是 `min-width:0`，**那正是"三栏挤不下时中栏变成一片空白"的成因**
@@ -2026,24 +2042,56 @@ body.col-resizing iframe{pointer-events:none}
 
 /* 「任务」屏：复用 `.ext-view` 的排版节奏（同样的标题层级与留白）。 */
 .tasks-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
-.tasks-view h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
-.tasks-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px}
+.tasks-view h2{font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
+.tasks-view>p{font-size:13px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px}
 .tk-bar{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-bottom:12px}
 
 /* ════ 「统计」屏（2026-10-02 · 平台化路线图批 4）════
    形状照 `.tasks-view`：**整屏自己滚**（`flex:1;min-height:0;overflow-y:auto`）
-   —— 与「任务」屏同一条：页面壳不滚，🚫 别改成外层滚。 */
-.stats-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
-.stats-view h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
-.stats-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.75;margin-bottom:14px}
-.stv-dim{color:var(--c-text-muted)}
-/* 🔴 「全平台口径」那条：**醒目**是功能，不是装饰 —— 它防的是把这屏的数字
-   当成"我这个空间的用量"（端点刻意不取调用者自己的租户）。 */
-.stv-scope{display:flex;gap:var(--space-2);align-items:flex-start;font-size:12px;line-height:1.75;
+   —— 与「任务」屏同一条：页面壳不滚，🚫 别改成外层滚。
+
+   🔄 2026-10-05 **三张平台屏（统计 / 上传技能 / 效果评估）收成一份共用规则**。
+   此前是**三份逐字拷贝**（屏幕骨架 3 条 + `-dim` + 口径横幅 + 横幅图标），
+   而它们本来就该长得一样 —— 拷贝的代价是"改一处要记得改三处"，
+   **漏改的那一屏不会有任何红灯**（`.ev-scope` 那次就是这么漂的：三条横幅里
+   唯一一条说"相反的话"的，恰恰是唯一一条样式不同的）。
+   🔴 **合并最危险的失效是漏掉一个选择器**：屏幕骨架漏掉一屏 ⇒ 那一屏**整个不滚**
+   （父不滚、子也不滚 ⇒ 内容顶破外层被裁），而 build / 语法 / 短内容下的观感
+   **全不报错**（内容不长时与正常一模一样）。⇒ `checks/agentstats_struct_check.js`
+   有一条判据钉**每个前缀都还在选择器表里**（它按"行首即锚点"读，所以下面每一条
+   合并规则都必须让锚点**顶格**，⛔ 别往选择器前面挪东西）。 */
+.stats-view,.skv-view,.ev-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
+/* 🔄 🆕 2026-10-05（用户：「技能管理的标题字体好像和其他的 tab 页不一致是不是」→
+   再问「目前所有 tab 页的标题字体大小一致了吗」⇒ 拍板**全 7 屏一刀切**）：
+   这两条从 20/12 抬到 **22/13**，与另外四屏同档。
+   ⚠️ **`.skv-view` 曾在当天上午被拆出去单列过一版 22/13**（当时只想让它跟「外部工具」齐），
+   下午既然定了全模块一刀切，**那套单列就删了、合回这里** —— 别名两份真值，
+   改一处漏一处正是这半天里反复出现的形状。⛔ 别看到"技能管理曾经特殊"又拆回去。
+   🔴 **上一条 `.stats-view,.skv-view,.ev-view`（骨架：`flex/min-height/overflow-y/padding`）
+   一个字没动** —— 它的判据（`agentstats_struct_check.js` 的 `SKIN` 表）读的是**行首即锚点**，
+   ⛔ 别把 `.skv-view` 从那条里摘掉：摘掉 = 这一屏**整个不滚**（内容顶破外层被裁），
+   而 build / 语法 / 短内容下的观感**全不报错**。
+   ⚠️ 七屏共一档的**权威判据**是 `checks/agentstats_struct_check.js` 的那条跨屏断言
+   （h2 **22** / 说明 **13**）：它扫**全文件**所有 `h2` 规则（`.answer .md h2` 那条是
+   回答正文里的 markdown 标题、15px，**刻意排除**）⇒ 以后**新加一屏写成 20px 会当场红**。 */
+.stats-view h2,.skv-view h2,.ev-view h2{font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
+.stats-view>p,.skv-view>p,.ev-view>p{font-size:13px;color:var(--c-text-muted);line-height:1.75;margin-bottom:14px}
+.stv-dim,.skv-dim,.ev-dim{color:var(--c-text-muted)}
+/* 🔴 「口径横幅」那一条（三屏各一句）：**醒目**是功能，不是装饰 —— 它防的是把这个
+   数字/动作读成别的口径（统计屏的端点刻意不取调用者自己的租户；上传技能那一屏
+   对**全部**空间可见；效果评估**恰恰相反**，跑在你自己的空间里）。
+   ⚠️ 三句话说的可以是**相反**的意思 ⇒ 形态必须一致：形态一致才让人去读字，
+   形态不一致会让人以为"那条不重要"。⛔ 别只改其中一屏（改一处 = 改这一条）。
+   🔄 2026-10-05：三份合并时把 `margin-bottom` 统一成 `14px`（原先两个 14、一个 12）。 */
+.stv-scope,.skv-scope,.ev-scope{display:flex;gap:var(--space-2);align-items:flex-start;font-size:12px;line-height:1.75;
   padding:10px 14px;margin-bottom:14px;border-radius:var(--radius-sm);
   background:var(--c-accent-light);border:1px solid color-mix(in srgb,var(--c-accent) 28%,transparent);
   color:var(--c-text-secondary)}
-.stv-scope .stv-scope-ico{width:15px;height:15px;flex-shrink:0;margin-top:2px;color:var(--c-accent)}
+/* ⚠️ 这里**去掉了后代部分**（原先是 `.stv-scope .stv-scope-ico`）：三个图标类
+   各自只出现在对应那条横幅里，后代限定不带来任何约束，却让这条合并规则的锚点
+   不顶格 ⇒ 上面那条判据读不到它。 */
+.stv-scope-ico,.skv-scope-ico,.ev-scope-ico{
+  width:15px;height:15px;flex-shrink:0;margin-top:2px;color:var(--c-accent)}
 .stv-bar{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-bottom:14px}
 .stv-lab{font-size:12px;color:var(--c-text-muted)}
 .stv-sel{font-size:12px;padding:5px 8px;border-radius:var(--radius-sm);
@@ -2052,12 +2100,29 @@ body.col-resizing iframe{pointer-events:none}
    （本仓吃过"窄屏那份漏改 ⇒ 只在 ≤1080px 掉进隐式新行"的亏）。 */
 .stv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:var(--space-3);margin-bottom:20px}
 .stv-card{padding:12px 14px;border-radius:var(--radius-sm);border:1px solid var(--c-border);background:var(--c-surface-alt)}
-.stv-k{font-size:11px;color:var(--c-text-muted);margin-bottom:6px}
+/* 🆕 2026-10-05（用户：「加一些图标之类的」）：KPI 卡的标签行前面挂一枚图标。
+   🔴 图标**不是装饰**：四张卡原先是一模一样的三个文字块，扫的时候只能靠读字；
+   一枚 13px 的字形让人在"我在找哪个数"这一步就不用读完整行。
+   ⚠️ 尺寸**刻意比正文还小**（13px vs 标签 11px 的字高）—— 它是路标，不是主角，
+   ⛔ 别调大到与数字抢视线。配色走 `--c-text-muted`，与标签同档。 */
+.stv-k{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--c-text-muted);margin-bottom:6px}
+.stv-k-ico{width:13px;height:13px;flex-shrink:0}
 .stv-v{font-size:22px;font-weight:700;letter-spacing:-.5px;font-variant-numeric:tabular-nums;color:var(--c-text)}
 .stv-v.warn{color:var(--c-danger-text)}
 .stv-u{font-size:13px;font-weight:500;color:var(--c-text-muted)}
 .stv-sub{font-size:11px;color:var(--c-text-muted);margin-top:4px}
-.stv-h{font-size:13px;font-weight:600;color:var(--c-text-secondary);margin:18px 0 4px}
+/* 🆕 2026-10-05（用户：「布局稍微有点乱」）：四节**各自成块**。
+   ⚠️ 判据不是"卡片好看"，是「**长滚动不再是一排长得一样的东西**」—— 改之前四节都是
+   h3 + 一行小字说明 + 一个描边框，从上滚到下没有任何分段感，前后两节接在一起看像同一块。
+   ⚠️ `display:flex` 是为了让标题行里的图标与文字**按中线对齐**：用 `vertical-align`
+   对基线的话，13/14px 两种尺寸下会各自偏一点（同 `.stv-scope` 那条用 flex 的理由）。 */
+.stv-sec{padding:14px 16px;margin-bottom:14px;border:1px solid var(--c-border);
+  border-radius:var(--radius-sm);background:var(--c-surface-alt)}
+.stv-h{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--c-text-secondary);margin:18px 0 4px}
+/* 卡片内那条 h3 的上边距归零：间距改由卡片自己的 `padding` 出，否则首行文字
+   离卡顶只有 `14-18` 那点差值，看着像"标题漏到卡外面了"。 */
+.stv-sec .stv-h{margin-top:0}
+.stv-h-ico{width:14px;height:14px;flex-shrink:0;color:var(--c-text-muted)}
 .stv-note{font-size:11px;line-height:1.75;color:var(--c-text-muted);margin-bottom:8px}
 /* 计数行：三列（名 / 主值 / 副值）。`min-width:0` 让长空间名截断而不是撑破列。 */
 .stv-rows{border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow:hidden;background:var(--c-surface)}
@@ -2066,6 +2131,15 @@ body.col-resizing iframe{pointer-events:none}
 .stv-row:first-child{border-top:none}
 .stv-row-head{background:var(--c-surface-alt);color:var(--c-text-muted);font-weight:600}
 .stv-row-k{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--c-text-secondary)}
+/* 🔄 2026-10-05（用户：「布局稍微有点乱」）：两格的行里那个值**跨到最后一列**。
+   🔴 真身是**右边界不齐**：上面那条是三列（`1fr 90px 90px`），而「分桶 / 覆盖率 /
+   换招」三节的行只有两格（名 + 值）⇒ 数字停在距右边缘一整列处；「按空间」三格填满
+   ⇒ 数字顶到最右边。**四节的数字右边界差一整列**，而每一节自己单独看都是齐的 ——
+   只有上下对比才看得出来，构建与结构判据全绿。顺带还解掉一处：`.stv-gap` 那句
+   「（N 条没有）」原先挤在 90px 里**折成两行**。
+   ⚠️ ⛔ 别改成"给三节的行补一个空 `<span>`"：那是往模板里加两处**没有内容**的节点，
+   以后每加一节都要记得补；跨列是一句话，且对"以后再有几节"自动成立。 */
+.stv-row-v{grid-column:2/-1}
 .stv-row-v,.stv-row-m{font-variant-numeric:tabular-nums;text-align:right;color:var(--c-text)}
 .stv-row-m{color:var(--c-text-secondary)}
 .stv-row.warn .stv-row-k,.stv-row.warn .stv-row-m,.stv-row.warn .stv-row-v{color:var(--c-danger-text);font-weight:600}
@@ -2073,8 +2147,13 @@ body.col-resizing iframe{pointer-events:none}
    而那正是"分桶表没跟上"的第一个信号），所以用颜色表达"这桶是空的"。 */
 .stv-row.zero .stv-row-v{color:var(--c-text-muted);font-weight:400}
 .stv-gap{font-size:11px;font-weight:400;color:var(--c-text-muted);margin-left:6px}
-.stv-raw{margin-top:10px;border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow:hidden;background:var(--c-surface)}
-.stv-raw-t{padding:7px 12px;font-size:11px;font-weight:600;color:var(--c-text-muted);background:var(--c-surface-alt)}
+/* 🔴 高度上限是**承重**的（2026-10-05 补）：这里一行一种失败说法，服务端多几种
+   就会把下面「覆盖率」「失败之后换招了吗」「按空间」三节推到几屏之外，
+   而它们与这份明细是同一次阅读里要一起看的东西。同一条形状在 `.ev-pick` 里
+   已经解过（`max-height` + 内部滚），文案都通用 ⇒ ⛔ 别把它改回 `overflow:hidden`。 */
+.stv-raw{margin-top:10px;border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow-y:auto;max-height:260px;background:var(--c-surface)}
+/* 表头钉在滚动容器顶上（同 `.ev-pick-h` 那套）：滚到第 8 种说法时还得知道这列是"条数"。 */
+.stv-raw-t{padding:7px 12px;font-size:11px;font-weight:600;color:var(--c-text-muted);background:var(--c-surface-alt);position:sticky;top:0;z-index:1}
 .stv-raw-row{display:flex;gap:var(--space-3);padding:7px 12px;font-size:12px;border-top:1px solid var(--c-border)}
 .stv-raw-c{flex-shrink:0;min-width:36px;text-align:right;font-weight:600;font-variant-numeric:tabular-nums;color:var(--c-danger-text)}
 .stv-raw-x{min-width:0;color:var(--c-text-secondary);word-break:break-word}
@@ -2107,26 +2186,21 @@ body.col-resizing iframe{pointer-events:none}
    `tests/test_agent_css_scale.py` 的四张闭集钉着；这一块 2026-10-04 收敛过一次
    —— **实测 4 处**（`gap:4px`/`gap:6px`/`line-height:1.7` ×2；当时全 CSS 越界共 23 处）。
    ══════════════════════════════════════════════════════════════════════════ */
-/* 形状照 `.tasks-view` / `.stats-view`：**整屏自己滚**（`flex:1;min-height:0;overflow-y:auto`）
-   —— 页面壳不滚，⛔ 别改成外层滚（同那两屏的纪律）。 */
-.skv-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
-.skv-view h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
-.skv-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.75;margin-bottom:14px}
-.skv-dim{color:var(--c-text-muted)}
 .skv-view code{font-size:11px;padding:1px 4px;border-radius:var(--radius-xs);
   background:var(--c-surface-alt);color:var(--c-text-secondary)}
-
-/* 🔴 「平台级」那条：**醒目**是功能不是装饰 —— 它防的是把这里的动作当成"只影响我
-   这个空间"（装上的技能对**全部**空间可见）。形状**逐字照 `.stv-scope`**（同一类提示，
-   ⛔ 别另造一个成语；那边连 `28%` 这个透明度都是量出来的）。 */
-.skv-scope{display:flex;gap:var(--space-2);align-items:flex-start;font-size:12px;line-height:1.75;
-  padding:10px 14px;margin-bottom:14px;border-radius:var(--radius-sm);
-  background:var(--c-accent-light);border:1px solid color-mix(in srgb,var(--c-accent) 28%,transparent);
-  color:var(--c-text-secondary)}
-.skv-scope .skv-scope-ico{width:15px;height:15px;flex-shrink:0;margin-top:2px;color:var(--c-accent)}
+/* ⛔ 屏幕骨架 / `.skv-dim` / 口径横幅 / 横幅图标**不在这里** —— 🆕 2026-10-05 起
+   三张平台屏共用「统计」那一块里的三选一规则（锚点行首那个 `.stats-view`）。
+   写回这里就是三份拷贝，"改一处忘两处"当场复发，且漏改的那一屏**没有红灯**。
+   ⚠️ 唯一还留在本屏的那句是：装上的技能对**全部**空间可见 —— 那条提示的**文案**
+   在 `.vue` 里（判据在 `checks/skillsupload_struct_check.js`），样式已合并。 */
 
 .skv-card{padding:14px 16px;border-radius:var(--radius-sm);border:1px solid var(--c-border);
   background:var(--c-surface);margin-bottom:14px}
+/* 🆕 2026-10-05：拖拽悬停时那张上传卡的高亮（`@dragover` 置真、`drop`/`dragleave` 置假）。
+   ⚠️ 只换边框色**不动尺寸**：加 padding / 边框宽度会让卡在悬停时**跳一下** ——
+   而那正是拖拽落点最难瞄的时刻。⛔ 也**不画虚线**：本仓虚线是"未配置"的意思
+   （见 `ext-*` 那几处），这里它只是"松开手"的提示。 */
+.skv-drop{border-color:var(--c-accent);background:var(--c-accent-light)}
 /* 坏目录那张卡：**只换边框色、不换底色** —— 底色一换它就和下面的清单区混成两个世界，
    而它装的内容（一行行原因）本来就和清单同族。 */
 .skv-card-bad{border-color:var(--c-danger)}
@@ -2139,26 +2213,118 @@ body.col-resizing iframe{pointer-events:none}
 .skv-msg{margin-top:10px;font-size:12px;line-height:1.75;padding:8px 10px;border-radius:var(--radius-xs)}
 .skv-msg.ok{background:var(--c-success-light);color:var(--c-success-text)}
 .skv-msg.err{background:var(--c-danger-light);color:var(--c-danger-text)}
+/* 🆕 2026-10-05：上传卡那两段说明**折进原生 `<details>`** —— 原先两张常显的
+   `.skv-help` 合计约 260 字，是本屏常显文字最多的一块，而只在"第一次打包"时用得到。
+   形状照 `AgentStatsView` 的 `.stv-more` 与 `.ext-fold`（本仓零折叠库：三角画在
+   `summary::before` 上、marker 藏掉、`[open]` 时转 90°）。
+   🔴 三条都是**子选择器**：`class="skv-help"` 必须挂在 `<details>` **自己**身上，
+   中间套一层 wrapper 就静默不匹配（`.ext-fold` / `.proc` / `.cfg-grp` 踩过的同款，
+   而 build 与大部分断言照旧全绿）—— `skillsupload_struct_check.js` 有一条钉着它。
+   🔴 **默认收起 = 不写 `open`** ⇒ 折叠态⛔ 不进 `ref`（同 `.ext-fold` 那条：一旦进了
+   就会长出"保存 / 刷新后记不记得"这类新问题）。
+   ⚠️ `summary` 那行用 `--c-text-secondary`，⛔ 不是正文的 `--c-text-muted`：
+   它是**结论行**、也是收起态下唯一还看得见的东西，得比正文实一档。 */
 .skv-help{margin-top:12px;font-size:11px;color:var(--c-text-muted);line-height:1.75}
+.skv-help>summary{display:flex;align-items:center;gap:6px;cursor:pointer;list-style:none;
+  font-size:12px;color:var(--c-text-secondary)}
+.skv-help>summary::-webkit-details-marker{display:none}
+.skv-help>summary::before{content:'';flex-shrink:0;width:0;height:0;
+  border-left:4px solid var(--c-text-muted);border-top:3.5px solid transparent;
+  border-bottom:3.5px solid transparent;transition:transform .15s}
+.skv-help[open]>summary::before{transform:rotate(90deg)}
+.skv-help>summary:hover{color:var(--c-accent)}
+.skv-help-in{padding-top:6px}
 .skv-problems{margin:0;padding-left:18px;font-size:11px;color:var(--c-text-muted);line-height:1.9}
 .skv-table{width:100%;border-collapse:collapse;font-size:12px}
 .skv-table th{text-align:left;font-size:11px;font-weight:500;color:var(--c-text-muted);
   padding:6px 8px;border-bottom:1px solid var(--c-border)}
-.skv-table td{padding:8px;border-bottom:1px solid var(--c-border-light);vertical-align:top}
+/* 🔄 2026-10-05（用户：「已装技能表格中文字好像没有垂直居中呢」）：`top` → `middle`。
+   原来是 `top`：行高由**最高的一格**撑着（`说明` 或 `包内文件` 折了行、或操作列那三颗键），
+   其余格子里的那行文字便贴着自己那格的**上沿** ⇒ 同一行里文字、勾选框、按钮**不在一条线上**。
+   ⛔ 别按"表格就该顶对齐"改回去：本表**没有**需要"首行对齐"的多行正文列，唯一会折行的
+   `说明` 折了行也仍是整格居中，观感反而更稳。
+   ⚠️ 这条是**纯观感**改动：没有任何 check/pytest 读它，⛔ 别写成"有断言守着"。 */
+.skv-table td{padding:8px;border-bottom:1px solid var(--c-border-light);vertical-align:middle}
 .skv-nm{font-weight:600;font-size:12px}
-.skv-id{background:none;color:var(--c-text-muted)}
+/* 🆕 2026-10-05：`.skv-build` 与 `.skv-id` **同一档**（都是"机器标识"那一类：等宽、
+   不抢眼、⛔ 不带底色）。它显示的是**未版本化**技能的**内容摘要前 8 位** ——
+   理由与取舍在 `SkillUploadView.vue` 那一格上面、以及 `agent/skills/uploaded.py
+   ::build_id` 的 docstring 里。⚠️ 这一档是**给眼睛**的，⛔ 不承担任何判据。 */
+.skv-id,.skv-build{background:none;color:var(--c-text-muted)}
 .skv-c{font-size:11px;color:var(--c-text-muted);line-height:1.6}
-.skv-confirm{display:inline-flex;align-items:center;gap:var(--space-1);font-size:11px;color:var(--c-text-muted)}
-/* 行内那几颗小按钮（卸载 / 确认 / 取消）：**就地缩**，⛔ 不给 `.tk-btn` 加一个全局的
-   `.sm` 变体 —— 那会让别的屏也能用上它，而这一屏的"小"是**为表格行**定的。 */
-.skv-confirm .tk-btn,.skv-table td>.tk-btn{padding:3px 8px;font-size:11px}
-/* 「导出选中」靠右（卡头那行是 flex ⇒ `margin-left:auto` 把它顶到最右）。
-   ⚠️ 判据是**子元素位置**，⛔ 不是"看起来在右边" —— 观感量尺不进本批判据。 */
-.skv-h-act{margin-left:auto}
-/* 🔴 首列那两颗勾选框（全选 / 逐行）：`vertical-align:middle` 是**承重**的 ——
-   表格行是 `vertical-align:top`，不校正的话勾选框会贴到行顶，与那一行的文字错开。 */
+/* 行内那几颗小按钮（导出 / 复制 id / 卸载）：**就地缩**，⛔ 不给 `.tk-btn` 加一个全局的
+   `.sm` 变体 —— 那会让别的屏也能用上它，而这一屏的"小"是**为表格行**定的。
+   🔄 2026-10-05：原先跟着一起缩的还有「确定卸载？[确认][取消]」那一组，随
+   「卸载改两击武装」一起没了 ⇒ `.skv-confirm` 那条规则**同批删掉**（留着一个
+   0 消费者的选择器，下次有人照着它加回一个"待确认框"就复活了两套成语）。
+   ⚠️ 模板里那几个 `class="… sm"` 里的 `sm` **全仓没有对应规则**（`.tk-btn.sm` 不存在），
+   真正生效的是这一条 —— 只登记、本批不动（删它要同批扫另外几屏）。 */
+.skv-table td>.tk-btn{padding:3px 8px;font-size:11px}
+/* 卡头那**一组**靠右的键（卡头那行是 flex ⇒ `margin-left:auto` 把这组顶到最右）。
+   🔄 2026-10-05（用户：「导出选中应该放在刷新按钮的左边，列表的右上角。然后默认是隐藏的」）：
+   这个类从「刷新」那一颗**挪到了包着它俩的外层 div** 上 —— 那一组现在由
+   `<div class="skv-h-act skv-h-grp">` 承载，组内左边是「导出选中」（带
+   `v-if="picked.length"`，默认不渲染）、右边是「刷新」（恒在）。
+   ⛔ 别再把它挪回任何**一颗键**上，两种挪法都错、且都是静默错位：
+     · 挂「导出选中」⇒ 没勾选时它一消失，组就没有载体了，刷新掉回标题右边；
+     · 挂「刷新」⇒ 没勾选时看着对，一勾上「导出选中」就落到**标题后头**
+       （auto 那口空档在刷新**左边**，而导出排在刷新前面 ⇒ 被那口空档甩在左边）。
+   载体必须是**恒在**的那一层。
+   ⚠️ 判据是**类挂在哪一层 / 组内次序**，⛔ 不是"看起来在右边" —— 观感量尺不进本批判据。
+   🆕 2026-10-05：与效果评估那份（`.ev-h-act`）**逐字相同** ⇒ 合并成一条
+   —— 两屏的卡头都是 flex，`margin-left:auto` 是同一个意思。
+   ⚠️ 效果评估那边仍是**挂在一颗键**上（那边没有"默认隐藏"的第二颗），所以这条合并
+   规则在两边的服务对象不同形，⛔ 别顺手把那边也改成包一层。 */
+.skv-h-act,.ev-h-act{margin-left:auto}
+/* 🆕 2026-10-05：`.skv-h-act` 那层外层的**组内布局**（只有本屏有 —— 效果评估那边是单颗）。
+   `display:flex` 是为着 `gap`：两颗键挨着靠 `margin` 或空白符都拿不到稳定间距。
+   ⚠️ 这里只给布局，⛔ 不给 `margin-left`（贴右仍归上面那条 `.skv-h-act` 管）。 */
+.skv-h-grp{display:flex;align-items:center;gap:8px}
+/* 🔴 首列那两颗勾选框（全选 / 逐行）：`vertical-align:middle` **留着**，但理由变了 ——
+   它原本是给上面那条 `td` 的 `top` 打的补丁（不校正的话勾选框贴到行顶、与文字错开）。
+   2026-10-05 行改成 `middle` 之后它**已经没有补偿对象**了；可它零成本，而且哪天有人
+   把行改回 `top`，它立刻重新变成补丁。⛔ 别顺手删。 */
 .skv-table th>input[type=checkbox],.skv-table td>input[type=checkbox]{
   cursor:pointer;vertical-align:middle;margin:0}
+
+/* 🆕 2026-10-05：**宽表的横向滚动容器**（`.skv-table` 8 列、效果评估 ③ 那张 5 列，
+   列宽是固定 px ⇒ 合计 ~784 / ~718，窄窗下必然超出行宽）。
+   🔴 不包这一层的话滚动条落在**整屏**上：那两张表的宿主屏自己带 `overflow-y:auto`
+   ⇒ `overflow-x` **计算成 `auto`** ⇒ 横向溢出时整屏连标题一起被横拖走。
+   包上之后滚动条只属于**这张表**，标题与卡头不动。
+   ⚠️ `table` 是 `width:100%` 但**不会缩到溢出**：min-content 由那些固定 `th` 宽撑着，
+   所以容器一窄滚动条如期出现（这正是它要的效果，⛔ 别给它配 `min-width:100%`）。 */
+.tk-scroll-x{overflow-x:auto}
+
+/* 🆕 2026-10-05：技能管理屏的**换页栏**（用户：「能学习外部工具 tab 页，也加上换页控件，
+   一样的样式即可」）—— 八件逐字照搬 `.tv-pager` 那一份（它本身又是照抄爬虫「任务历史」
+   的 `.pagination`），**只换前缀**（`tv-` → `skv-`；`tp-` 在本文件已被 TracePanel 占了）。
+   🔴 `background:var(--grad-page)` 复用 `:root` 里那**同一个**页码药丸渐变 ——
+   ⛔ 别在这里写第三处 `linear-gradient(`：那个 token 存在的全部理由就是
+   "全文件只此两处渐变"（见它上面那段注释）。
+   🔴 **与 `.tv-pager` 的一处实质差别**：那条是卡的**第四节**（`flex:none`，钉在
+   定高卡的底部、行区自己滚）；这一屏是**整屏一个滚动条**，换页栏就跟着内容走
+   ⇒ 这里 ⛔ **不写** `flex:none`、⛔ 不写 `border-top` 顶一条横线（它下面是屏底
+   padding，不是另一节）。⚠️ `flex-wrap:wrap` 照留：窄屏下八件装不下，不折行
+   最右边那截会被挤出去（与筛选栏那条同一个理由）。
+   ⚠️ 底用 `--c-surface-alt`：**⛔ 别照抄爬虫那份的纯白底** —— 那条注释记着这个坑
+   （那边 `.pagination` 底是白的，而本文件的卡底就是 `--c-surface-alt`，照抄会消失）。 */
+.skv-pager{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;
+  gap:var(--space-2);margin-top:14px;padding:7px 10px;border-radius:var(--radius-sm);
+  background:var(--c-surface-alt)}
+.skv-pg-total{margin-right:var(--space-2);font-size:11px;line-height:1.75;color:var(--c-text-muted)}
+.skv-pg-b{padding:4px 13px;font-size:12px;line-height:1;border:1px solid var(--c-border);
+  border-radius:var(--radius-sm);background:var(--c-surface);color:var(--c-text-secondary);cursor:pointer}
+.skv-pg-b:hover:not(:disabled){color:var(--c-accent);border-color:var(--c-accent)}
+.skv-pg-b:disabled{opacity:.4;cursor:default}
+.skv-pg-pill{display:inline-flex;align-items:center;padding:5px 13px;border-radius:var(--radius-sm);
+  font-size:12px;font-weight:600;line-height:1;color:var(--c-text);white-space:nowrap;
+  background:var(--grad-page);box-shadow:var(--shadow-sm)}
+.skv-pg-gap{font-size:11px;line-height:1.75;color:var(--c-text-muted);white-space:nowrap}
+.skv-pg-goto{margin-left:var(--space-2);font-size:11px;line-height:1.75;color:var(--c-text-muted)}
+.skv-pg-in{width:42px;padding:3px 5px;text-align:center;font-size:12px;color:var(--c-text);
+  background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-sm);outline:none}
+.skv-pg-in:focus{border-color:var(--c-accent)}
 
 /* ═══════════════════════════════════════════════════════════════════════════
    效果评估（`EvalView.vue`，批 12）—— 前缀 `ev-`
@@ -2172,20 +2338,16 @@ body.col-resizing iframe{pointer-events:none}
    ⛔ 不碰 `extraction.css` / `app.css` / 爬虫样式（用户红线）。
    ═══════════════════════════════════════════════════════════════════════════ */
 
-.ev-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
-.ev-view h2{font-size:20px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
-.ev-view>p{font-size:12px;color:var(--c-text-muted);line-height:1.75;margin-bottom:14px}
 .ev-view code,.ev-code{font-size:11px;padding:1px 4px;border-radius:var(--radius-xs);
   background:var(--c-surface-alt);color:var(--c-text)}
-.ev-dim{color:var(--c-text-muted)}
 .ev-warn{color:var(--c-danger-text)}
+/* ⛔ 屏幕骨架 / `.ev-dim` / 口径横幅 / 横幅图标**不在这里** —— 🆕 2026-10-05 起三张
+   平台屏共用「统计」那一块里的三选一规则。
+   📌 这一屏那条横幅的历史值得留着：它此前与另两条**不同形**（灰底 + 中性边 +
+   `9px 13px`），而**三条里视觉最弱的，恰恰是唯一一条说"相反的话"的**
+   （另两条说"全平台 / 平台级"，这一条说"跑在你自己的空间里"）——
+   形态不一致会让读者以为那条不重要。先逐字对齐，再合并成共用规则。 */
 
-/* 口径横幅：与 `.stv-scope` / `.skv-scope` **同形**（左图标 + 两行说明）。
-   🔴 这一屏的那条说的是**相反的话**（本空间 vs 全平台）—— 形态一致才让人去读字。 */
-.ev-scope{display:flex;gap:var(--space-2);align-items:flex-start;font-size:12px;line-height:1.75;
-  padding:9px 13px;border-radius:var(--radius-sm);background:var(--c-surface-alt);
-  border:1px solid var(--c-border);margin-bottom:12px}
-.ev-scope .ev-scope-ico{width:15px;height:15px;flex-shrink:0;margin-top:2px;color:var(--c-accent)}
 
 /* 诚实条款（设计稿 §5.4）：**不是折叠块**，是阅读前提。 */
 .ev-honest{padding:10px 14px;border-radius:var(--radius-sm);border:1px solid var(--c-border);
@@ -2200,7 +2362,8 @@ body.col-resizing iframe{pointer-events:none}
   margin-bottom:12px}
 .ev-h-ico{width:15px;height:15px;flex-shrink:0;color:var(--c-accent)}
 .ev-h-sub{font-weight:400;font-size:12px}
-.ev-h-act{margin-left:auto}
+/* ⛔ `.ev-h-act` 不在这里 —— 🆕 2026-10-05 起与 `.skv-h-act` 合并成一条
+   （`margin-left:auto`，两屏卡头都是 flex，意思逐字相同）。 */
 
 .ev-row{display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap;margin-bottom:10px}
 .ev-lab{font-size:12px;color:var(--c-text-muted);white-space:nowrap}
@@ -2241,7 +2404,13 @@ body.col-resizing iframe{pointer-events:none}
 .ev-table{width:100%;border-collapse:collapse;font-size:12px}
 .ev-table th{text-align:left;font-weight:600;color:var(--c-text-muted);font-size:11px;
   padding:6px 8px;border-bottom:1px solid var(--c-border);vertical-align:bottom}
-.ev-table td{padding:6px 8px;border-bottom:1px solid var(--c-border);vertical-align:top}
+/* 🔄 2026-10-05（用户：「可以啊」—— 跟着「已装技能」那一屏一起改）：`top` → `middle`。
+   与 `.skv-table td` **同一处置、同一理由**：行高由**最高的一格**撑着（这一屏是「问题」
+   那一列折行），`top` 会让短格子（状态 / 耗时 / 条数这类只有一行的数值列）**贴着行顶**，
+   底下空出一大块 —— 一列数字各站各的高度，看着像没对齐。
+   ⚠️ **纯观感**，没有任何自动判据量得到（`vertical-align` 不进本仓的对比度/结构闸门）；
+   ⛔ 别为了"让它有判据"去编一条 —— 观感量尺不进本批判据，登记在记忆的未验清单里。 */
+.ev-table td{padding:6px 8px;border-bottom:1px solid var(--c-border);vertical-align:middle}
 .ev-table tr:last-child td{border-bottom:0}
 .ev-c{text-align:center;white-space:nowrap}
 .ev-q{line-height:1.6;word-break:break-word}
@@ -2272,7 +2441,11 @@ body.col-resizing iframe{pointer-events:none}
 
 /* 配对表的两侧格子：A / B **同形**（同一套 class）—— 版式一旦不对称，
    "哪边好"就会被表格本身暗示出来。 */
-.ev-cmp-table td{vertical-align:top}
+/* 🔄 2026-10-05：`top` → `middle`。⚠️ **两侧一起改**（这一条比上面那句"同形"
+   更容易破：只改一侧的 `vertical-align` 就是**版式不对称**，而它恰恰是
+   "哪边好"的暗示 —— 这行改动的唯一正确改法是**两处同时命中**，
+   因为 A / B 用的是**同一个** `.ev-cmp-table td` 选择器，⛔ 没有第二条要同步。 */
+.ev-cmp-table td{vertical-align:middle}
 .ev-side{font-size:12px;line-height:1.75}
 .ev-side-none{color:var(--c-text-muted);font-style:italic}
 .ev-side-v{font-weight:600;margin-bottom:2px}
