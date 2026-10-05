@@ -80,10 +80,13 @@ const MUTATIONS = [
   ['S11 覆盖率缺口那句警告删掉（桶偏小会被读成"最近变好了"）', 'src/views/AgentStatsView.vue',
     [['<p v-if="iterGap > 0" class="stv-note">', '<p v-if="false" class="stv-note">']],
     '跨轮'],
+  // 🔴 2026-10-05：锚点**重挂** —— 旧串写的是 `--c-surface`，而 `.stv-raw` 那条早已改成
+  //    `--c-surface-alt` ⇒ `--preflight` 报「一次都没出现」，**这条变异其实一直在空转**
+  //    （`max-height` 那条判据因此长期没有装置把守）。⛔ 改 CSS 变量名时记得同看这里。
   ['S12 「原文明细」不设高度上限（多几种说法就把下面三节推到几屏之外）',
    '../src/octoever/static/css/agent.css',
-    [['.stv-raw{margin-top:10px;border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow-y:auto;max-height:260px;background:var(--c-surface)}',
-      '.stv-raw{margin-top:10px;border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow:hidden;background:var(--c-surface)}']],
+    [['.stv-raw{margin-top:10px;border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow-y:auto;max-height:260px;background:var(--c-surface-alt)}',
+      '.stv-raw{margin-top:10px;border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow:hidden;background:var(--c-surface-alt)}']],
    '高度上限'],
 
   /* 🆕 2026-10-05：CSS 去重那条护栏的变异。⚠️ 它改的**不是"坏掉"**，是
@@ -107,7 +110,9 @@ const MUTATIONS = [
   ['S15 可用能力屏的说明段退回 12px（第一遍按 `h2` 扫时它整个漏在名单外）',
    '../src/octoever/static/css/agent.css',
     [['.tools-main>p{font-size:13px', '.tools-main>p{font-size:12px']],
-   '七屏的说明段落也只有一档'],
+   // ⚠️ 标签是**断言文案的子串**（`mutate.js` 用 `l.includes(r)` 判红节点）⇒ 改文案
+   //    必须同批改这里，否则装置报"红节点没找到"，看着像锚烂了。
+   '有说明段的六屏只有一档'],
 
   /* 🆕 2026-10-05（「布局稍微有点乱」+「加一些图标」）那批的四条。
      ⚠️ 四条改的**都不是"坏掉"**，全是"看起来更省事的那一版"—— 跨列那句手滑写成
@@ -282,7 +287,7 @@ assert(skinBad.length === 0,
   + '整个不滚 / 那条提示没样式，而构建与短内容下全看不出来）'
   + (skinBad.length ? '：' + skinBad.join('；') : ''))
 
-/* 🆕 2026-10-05：**全模块七屏的标题与说明只有一档**（h2 **22px** / 说明 **13px**）。
+/* 🆕 2026-10-05：**全模块七屏的标题只有一档**（h2 **22px**）、**有说明段的六屏**说明 **13px**。
    缘起（用户两次）：「这个技能管理的标题字体好像和其他的 tab 页的标题不一致是不是」
    →「目前所有 tab 页的标题字体大小一致了吗」。查下来本屏与「外部工具」是 22/13、
    其余五屏 20/12 ⇒ 用户拍板**全 7 屏统一到 22/13**。
@@ -302,7 +307,10 @@ assert(skinBad.length === 0,
    那一档里写一条 `h2` 字号，这里会把它读成「`@media …` 的规则体」而**看不到** ——
    那时必须换成分层解析，⛔ 别只把 `>= 5` 那个下限调大（它拦不住"吞掉一条"）。
    ⚠️ 说明那半**只能点名**（`.cfg-in p` 12px / `.stv-more p` 11px / `.tools-main>p`
-   之外的那些是正文与卡片里的 `<p>`，不是屏说明）⇒ 五条规则，覆盖七屏。 */
+   之外的那些是正文与卡片里的 `<p>`，不是屏说明）⇒ 四条规则，覆盖六屏。
+   🔴 2026-10-05 起**「对话」不在其中**：用户点掉了那一屏的副标题，`.chat-head p`
+   连同它的消费者一起删（详见 `ChatView.vue` 的 `.chat-head` 上方）。⛔ 别只撤这一项
+   而把 CSS 规则留着 —— 那会变成"断言一条没人渲染的规则"，被测对象没了、断言照旧绿。 */
 const cssNoCmt = css.replace(/\/\*[\s\S]*?\*\//g, '')
 const h2Rules = [...cssNoCmt.matchAll(/([^{}]+)\{([^}]*)\}/g)]
   .map(m => [m[1].trim().replace(/\s+/g, ' '), m[2].replace(/\s+/g, ' ').trim()])
@@ -316,7 +324,7 @@ assert(h2Rules.length >= 5 && h2Off.length === 0,
   + (h2Off.length ? h2Off.join('；') : '全对') + '）')
 
 const INTRO_P = [
-  ['.chat-head p', ['.chat-head p'], '对话'],
+  // ⚠️ 「对话」那一项（`.chat-head p`）**2026-10-05 已撤** —— 见上面那段说明。
   ['.tools-main>p', ['.tools-main>p'], '可用能力'],
   ['.ext-body>p', ['.ext-body>p'], '外部工具'],
   ['.tasks-view>p', ['.tasks-view>p'], '任务'],
@@ -331,8 +339,9 @@ for (const [anchor, want, what] of INTRO_P) {
   if (sz !== '13px') introBad.push(what + ' 是 ' + (sz || '没写') + '（应为 13px）')
 }
 assert(introBad.length === 0,
-  '🔴 七屏的说明段落也只有一档（**13px**：对话 / 可用能力 / 外部工具 / 任务 / '
-  + '统计·技能管理·效果评估 三条共用一条规则 —— 五条规则覆盖七屏）'
+  '🔴 有说明段的六屏只有一档（**13px**：可用能力 / 外部工具 / 任务 / '
+  + '统计·技能管理·效果评估 三条共用一条规则 —— 四条规则覆盖六屏；'
+  + '⚠️ 对话屏 2026-10-05 起**没有说明段**，故不在其中）'
   + (introBad.length ? '：' + introBad.join('；') : ''))
 
 /* 🆕 2026-10-05：「原文明细」要有**高度上限**。它一行一种失败说法，服务端多几种

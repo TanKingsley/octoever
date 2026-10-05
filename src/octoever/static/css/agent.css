@@ -253,17 +253,21 @@ input,select,textarea,button{font-family:inherit}
    / `.ext-toggle` / `.cfg-hint::after`）都**不在这棵子树里** ⇒ 不会挪动任何既有元素。 */
 .chat-head{padding:18px 24px 12px;border-bottom:1px solid var(--c-border-light);flex-shrink:0;display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-4);flex-wrap:wrap}
 /* 🔄 🆕 2026-10-05（用户：「目前所有 tab 页的标题字体大小一致了吗」⇒ 拍板**全 7 屏一刀切**）：
-   本屏标题 20→**22**、说明 12→**13**，与其余六屏同档。七屏的取值只有一处权威
-   —— `checks/agentstats_struct_check.js` 那条跨屏判据（h2 **22** / 说明 **13**），
+   本屏标题 20→**22**，与其余六屏同档。七屏的取值只有一处权威 ——
+   `checks/agentstats_struct_check.js` 那条跨屏判据（h2 **22** / 说明 **13**），
    ⛔ 改这里之前先看它（改一屏而漏另外几屏，正是这条判据存在的理由）。
-   ⚠️ **只动字号**：`margin-bottom:2px`（其余六屏是 4px）与这一行说明**没有** `line-height`
-   （其余六屏是 1.75）**照旧没动** —— 那两条是**排版**不是字号，且这一屏的头部与别屏结构
-   不同（`display:flex` + 右上角那颗按钮同行），动它要先看窄屏折行。 */
+   ⚠️ **只动字号**：`margin-bottom:2px`（其余六屏是 4px）**照旧没动** —— 那是**排版**
+   不是字号，且这一屏的头部与别屏结构不同（`display:flex` + 右上角那颗按钮同行），
+   动它要先看窄屏折行。
+   🔴 同批那条「说明 12→**13**」**已随副标题本身一起删**（见下）⇒ 本屏今天**没有说明段**，
+   跨屏判据里「对话」那一项也同步撤了，**说明那半现在覆盖六屏、标题那半仍是七屏**。 */
 .chat-head h2{font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:2px}
-.chat-head p{font-size:13px;color:var(--c-text-muted)}
-/* `.chat-head .tools-hint` 两条**已随那块 UI 一起删**（2026-09-26，用户点掉右上角
-   「本空间可用能力」那串工具名，理由写在 `ChatView.vue` 的 `.chat-head` 上方）。
+/* 🔴 `.chat-head p{font-size:13px;color:var(--c-text-muted)}` 那条**已随副标题一起删**
+   （2026-10-05，用户点掉「一句话说清你要什么，模型自己决定查业务库还是检索知识库，
+   多步就自己串多步」；连带面写在 `ChatView.vue` 的 `.chat-head` 上方）。
    ⛔ 别为了"将来可能用得上"留着 —— 一个没有消费者的类就是一处会腐烂的描述。 */
+/* `.chat-head .tools-hint` 两条**已随那块 UI 一起删**（2026-09-26，用户点掉右上角
+   「本空间可用能力」那串工具名，理由写在 `ChatView.vue` 的 `.chat-head` 上方）。 */
 
 /* 顶部告警条：工具集为空 / 会话出错 —— **不弹 toast**（用户不需据此立刻改行为），
    就地一条说明＋原因，正是爬虫/提取的既定口径。 */
