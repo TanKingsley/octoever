@@ -31,6 +31,17 @@ from tests.test_agent_skill_upload import _zip
 # 变异清单（批 14b 后端四条）：tests/test_agent_config_changes.py
 # 🔴 原文必须在目标文件里**恰好出现一次**（`count(old) == 1`）—— 装置会拒掉不唯一的锚。
 # ⚠️ **五元组** `(名字, 目标文件, 原文, 新文, 钉的用例)`：本文件一条变异打两个目标文件。
+
+
+@pytest.fixture(autouse=True)
+def _skill_samples(install_skill_samples):
+    """本文件**自带样本** —— 出厂「方案 / 流程」注册表自 2026-10-05 起为空。
+
+    见 `docs/agent-skills-removal-plan.md` §0.5（只删内容、留机制）：机制一行未动，
+    只是样本不再借生产注册表 —— 测的仍是同一套机制。
+    """
+
+
 MUTATIONS = [
     # ══ V8：变了才记 ══
     ('C1 无条件落行（每次保存都写一条"变更"，哪怕一个字节都没变）',

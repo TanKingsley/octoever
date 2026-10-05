@@ -49,6 +49,17 @@ from octoever.agent.skills import frontmatter, uploaded, zipguard
 #    里存在** —— 四元组会被读成 `(名字, 目标, 原文, 新文)`，于是"目标文件"变成一行源码，
 #    报的是「变异目标文件不存在」（我第一版就是这么写的，装置当场指出来了）。
 # `red` 是按**子串**匹配 FAILED 行的 ⇒ 打参数化用例时写函数名就够。
+
+
+@pytest.fixture(autouse=True)
+def _skill_samples(install_skill_samples):
+    """本文件**自带样本** —— 出厂「方案 / 流程」注册表自 2026-10-05 起为空。
+
+    见 `docs/agent-skills-removal-plan.md` §0.5（只删内容、留机制）：机制一行未动，
+    只是样本不再借生产注册表 —— 测的仍是同一套机制。
+    """
+
+
 MUTATIONS = [
     # ══ zipguard：R-2 的每一条闸门（抬头那张表逐行对应）══
     ('G1 路径闸门丢掉「规范化后必须等于自己 + 含 `..` 就拒」',

@@ -11,6 +11,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
 from octoever.embedding import EmbeddingProvider
+from octoever.agent.skills import prompt as _P
+from octoever.agent.skills import staged as _F
 
 
 # ---- SQLite DateTime 宽松处理器 ----
@@ -237,3 +239,151 @@ def mcp_client():
                 routes[i] = r
 
     return _factory
+
+
+# ═══════════════════════════════════════════════════════════
+#  出厂技能样本（🆕 2026-10-05 起由**测试自带**）
+# ═══════════════════════════════════════════════════════════
+#
+# 🔴 出厂「方案 / 流程」注册表已清空（用户拍板"只删内容、留机制"，
+#    见 `docs/agent-skills-removal-plan.md` §0.5）。此前多个测试文件把生产注册表里的
+#    `data_qa` / `site_briefing` / `data_qa_steps` 当**样本**用 —— 清空后它们集体变成
+#    `KeyError`：机制没坏，**是样本没了**。
+#
+# ⇒ 样本搬到这里，**沿用同样的 id**（载荷里的 `{"scenario_ids": ["data_qa"]}` 与各处
+#    断言因此一处都不用改），测的仍然是同一套机制。
+#
+# ⚠️ **一份共享**，⛔ 别各文件各抄一份：这些 id 同时出现在**请求载荷**与**断言**里，
+#    各抄必漂 —— 而漂的表现是"某个文件的样本少了个字段，恰好它的断言也放宽了"，
+#    **没有任何红灯**。
+# ⚠️ ⛔ **绝不 autouse 到全仓**：那会让"注册表里到底有什么"这类断言拿**测试样本**
+#    当答案，是标准的假绿。要用的文件自己显式声明一个 `_skill_samples` 夹具。
+
+#: 出厂两条方案（原 `skills/prompt.py:178` 的 `SCENARIOS`，逐字搬来）。
+SAMPLE_SCENARIOS = {
+    s.id: s
+    for s in (
+        _P.ScenarioSpec(
+            id="data_qa",
+            name="数据问答与解读",
+            description="取数前先看表结构、口径写在结论里、数字用表格给 —— 让每一次问答都可复核。",
+            instruction=(
+                "本空间启用了「数据问答与解读」方案。回答涉及数据的问题时，按下面的秩序做：\n"
+                "1. **先看结构再取数**：写 SQL 之前先用 `schema_describe` 确认相关表的列名与含义，"
+                "⛔ 不要凭列名猜业务含义。\n"
+                "2. **口径要写在结论里**：说明这个数字覆盖的时间范围、过滤条件、以及分母是什么。"
+                "如果问题里没有给时间范围，**先按最合理的范围取一次并明确写出你用了哪个范围**，"
+                "再问用户要不要换。\n"
+                "3. **数字用表格给**，不要只写一句话结论；关键数字后面括注它的口径。\n"
+                "4. 取不到数时**如实说取不到**（表不存在 / 权限不足 / 结果为空），"
+                "⛔ 不要用相近的表或字段凑一个看起来合理的答案。"
+            ),
+            tools=("schema_describe", "schema_preview", "sql_query"),
+            params=("取数前先问清时间范围与筛选条件；`sql_query` 只接受单条 SELECT，"
+                    "⛔ 不要写多语句或改数据的语句。"),
+            requires_modules=("nl2sql",),
+            # 批 17：这一条**刻意一条 `default_args` 都不声明** —— 它引用到的三个工具里
+            # 业务入参只有 `sql_query.question` 与 `schema_preview.table_name`，两个都是
+            # 必填且只能由模型填的。⇒ "不声明"在这里是**结论**不是漏填。
+        ),
+        _P.ScenarioSpec(
+            id="site_briefing",
+            name="站点公告简报",
+            description="按站点汇总最新公告，逐条给出来源链接；正文解析需要空间自备外部能力包。",
+            instruction=(
+                "本空间启用了「站点公告简报」方案。整理站点内容时，按下面的秩序做：\n"
+                "1. **先列出可用采集源**（`sources_list`），再决定抓哪个；⛔ 不要凭空说出站点名。\n"
+                "2. 每条公告**都要能指回它的来源**（站点名 + 链接）；拿不到链接的条目要说明"
+                "「这一条拿不到原文链接」，⛔ 不要用站点的首页链接顶替。\n"
+                "3. 汇总时按**发布时间倒序**；时间缺失的条目排在最后并标注「时间未知」，"
+                "⛔ 不要用抓取时间冒充发布时间。\n"
+                "4. 正文解析所需的工具若本次不可用，**只给标题与链接**，"
+                "并如实告知用户「这一项能力当前不可用」，⛔ 不要根据标题推测正文内容。"
+            ),
+            tools=("sources_list", "crawl_run", "mcp__crawl__article_parse__extract"),
+            params=("采集任务较慢，先跟用户确认站点范围与条数上限再发起；"
+                    "一次不要同时发起多个采集任务。"),
+            requires_modules=("crawl",),
+            # 批 17：本样本里**唯一**一个真正值得强制压的值（`crawl_run.fetch_limit`
+            # 自身的默认 `0` = "沿用该源自己的配置"）。⚠️ `20` 是产品口径，不是算出来的。
+            default_args={"crawl_run": {"fetch_limit": 20}},
+        ),
+    )
+}
+
+#: 出厂那条流程（原 `skills/staged.py:202` 的 `FLOWS`，逐字搬来）。
+#:
+#: ⚠️ 它同时是「流程**不该**用来干什么」的样板：这是**纯问答**，`nl2sql` 那套
+#:    永远不会中断 ⇒ "跨中断持有进度"这条腿用不上。留着它是因为它**恰好**把
+#:    `next_if` 分支、多步、末步无工具这几个机制点都用上了，测试要靠它。
+SAMPLE_FLOWS = {
+    f.id: f
+    for f in (
+        _F.FlowSpec(
+            id="data_qa_steps",
+            name="数据问答三步走",
+            description="把「先看结构 → 再取数 → 再复核口径」定成有序步骤，逐步推着走。",
+            requires_modules=("nl2sql",),
+            steps=(
+                _F.StepSpec(
+                    id="inspect",
+                    summary="先确认表结构，⛔ 不凭列名猜业务含义",
+                    tools=("schema_describe",),
+                    # 唯一在走的 `next_if`：拿不到表结构就**别去取数**，直接跳到末步如实作答。
+                    # ⚠️ 目标只能是**已存在的步 id**（没有"结束流程"哨兵）。
+                    next_if=(_F.Predicate(_F.PRED_TOOL_FAILED, to="review",
+                                          tool="schema_describe"),),
+                    instruction=(
+                        "看结构：这一步**只做一件事**，用 `schema_describe` 确认相关表的列名与含义。"
+                        "⛔ 不要在这一步就写 SQL、也不要用 `sql_query`。"
+                        "表结构确认清楚之后，平台会给你下一步的指示。"
+                    ),
+                ),
+                _F.StepSpec(
+                    id="query",
+                    summary="按已确认的列名取数",
+                    tools=("sql_query",),
+                    instruction=(
+                        "取数：上一步已经确认过表结构。现在用 `sql_query` 取数：只写**单条 SELECT**。"
+                        "列名一律用上一步**实际看到**的那些，⛔ 不要凭印象拼。"
+                        "取不到就如实说取不到（表不存在 / 权限不足 / 结果为空）。"
+                    ),
+                ),
+                _F.StepSpec(
+                    id="review",
+                    summary="把口径写进结论、数字用表格给",
+                    tools=(),
+                    instruction=(
+                        "复核口径并作答：**不要再调用任何工具**。把结论写出来，"
+                        "并且必须带上三件事：\n"
+                        "1. 这个数字覆盖的**时间范围**与**过滤条件**；\n"
+                        "2. **分母**是什么；\n"
+                        "3. 数字用**表格**给，⛔ 不要只写一句话结论。\n"
+                        "如果问题里没给时间范围，明确写出你用了哪个范围，并问用户要不要换。\n"
+                        "⚠️ 如果你是被**直接送到这一步**的（上一步没做成，取数没跑），"
+                        "那就如实说明是哪一步没做成、因此这次给不出可信的取数结果，"
+                        "并说明可以怎么排查（例如换一个数据源，或补上库名/表名）。"
+                        "⛔ 不要凭列名猜业务含义硬写 SQL，也**不要编一个看起来合理的数字**。"
+                    ),
+                ),
+            ),
+        ),
+    )
+}
+
+
+@pytest.fixture
+def install_skill_samples(monkeypatch):
+    """把上面两份出厂样本临时装回注册表，测试结束自动还原。
+
+    用它 = 声明"本用例测的是**机制**，样本是自带的"。要用的文件写成：
+
+        @pytest.fixture(autouse=True)
+        def _skill_samples(install_skill_samples):
+            ...
+    """
+    for _sid, _spec in SAMPLE_SCENARIOS.items():
+        monkeypatch.setitem(_P.SCENARIOS, _sid, _spec)
+    for _fid, _spec in SAMPLE_FLOWS.items():
+        monkeypatch.setitem(_F.FLOWS, _fid, _spec)
+    return SAMPLE_SCENARIOS, SAMPLE_FLOWS

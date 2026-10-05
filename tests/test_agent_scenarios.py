@@ -29,6 +29,17 @@ from fastapi.testclient import TestClient
 from octoever.main import app
 
 #: 变异的目标文件（下面全是三元组，共用这一个）。
+
+
+@pytest.fixture(autouse=True)
+def _skill_samples(install_skill_samples):
+    """本文件**自带样本** —— 出厂「方案 / 流程」注册表自 2026-10-05 起为空。
+
+    见 `docs/agent-skills-removal-plan.md` §0.5（只删内容、留机制）：机制一行未动，
+    只是样本不再借生产注册表 —— 测的仍是同一套机制。
+    """
+
+
 MUTATION_TARGET = "src/octoever/agent/skills/prompt.py"
 
 MUTATIONS = [
@@ -433,6 +444,10 @@ def test_方案的驱动模式是prompt且来源是内置():
     """
     from octoever.agent.skills import spec
 
+    # 🔴 **非空断言是反假绿的**：`SCENARIOS` 一空，下面那个 for 就**空转**、整条用例恒绿 ——
+    #    而出厂注册表 2026-10-05 起**确实为空**（`docs/agent-skills-removal-plan.md` §0.5），
+    #    样本靠 `_skill_samples` 装回来 ⇒ 少了这一行，这条判据随时会悄悄失效。
+    assert SCENARIOS, "样本没装上 ⇒ 下面的循环会空转而全绿"
     for s in SCENARIOS.values():
         assert s.drive_mode == spec.DRIVE_PROMPT, f"{s.id} 没声明 drive_mode"
         assert s.source == spec.SOURCE_PLATFORM, f"{s.id} 的 source 不是内置来源"

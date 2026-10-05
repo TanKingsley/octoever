@@ -48,6 +48,15 @@ signal = _signal_fixture
 # ═══════════════════════════════════════════════════════════
 
 
+@pytest.fixture(autouse=True)
+def _skill_samples(install_skill_samples):
+    """本文件**自带样本** —— 出厂「方案 / 流程」注册表自 2026-10-05 起为空。
+
+    见 `docs/agent-skills-removal-plan.md` §0.5（只删内容、留机制）：机制一行未动，
+    只是样本不再借生产注册表 —— 测的仍是同一套机制。
+    """
+
+
 def _syn(sid: str = "syn_qa", *, args: dict | None = None, tools=("sql_query",)):
     """一条**合成方案**（⛔ 不用内置那两条：它们的声明是产品口径，用例不该跟着它走）。
 
@@ -335,10 +344,13 @@ def test_压一个类型不对的值时声明期就炸():
             "syn", _syn("syn", args={"sql_query": {"question": 1}}))
 
 
-def test_内置_爬虫方案声明的条数上限本身是合法的():
-    """反向锚：**平台今天真的那两条声明**要能过自检。
+def test_样本里那条爬虫方案声明的条数上限本身是合法的():
+    """反向锚：一份**真的**声明要能过自检。
 
     ⚠️ 少了这条，上面三条把自检写死成"永远抛"也全绿。
+    🆕 2026-10-05：出厂注册表已清空（`docs/agent-skills-removal-plan.md` §0.5），
+    所以这里的"真的声明"改由**本测试自带的样本**充当（`install_skill_samples`）——
+    它证明的仍是同一件事：`_validate_registry` 对合法声明**放行**，而不只是会拦坏的。
     """
     assert P.SCENARIOS["site_briefing"].default_args == {"crawl_run": {"fetch_limit": 20}}
     assert P.SCENARIOS["data_qa"].default_args == {}

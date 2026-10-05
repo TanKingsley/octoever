@@ -28,8 +28,20 @@ from __future__ import annotations
 
 import inspect
 
+import pytest
+
 from octoever.agent import loop as L
 from octoever.agent.skills import staged as F
+
+
+@pytest.fixture(autouse=True)
+def _skill_samples(install_skill_samples):
+    """本文件**自带样本** —— 出厂「方案 / 流程」注册表自 2026-10-05 起为空。
+
+    见 `docs/agent-skills-removal-plan.md` §0.5（只删内容、留机制）：机制一行未动，
+    只是样本不再借生产注册表 —— 测的仍是同一套机制。
+    """
+
 
 FLOW_ID = "data_qa_steps"        # 注册表里那条三步流程（inspect / query / review）
 FLOW_STEPS = 3

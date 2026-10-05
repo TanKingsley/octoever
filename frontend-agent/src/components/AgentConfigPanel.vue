@@ -494,8 +494,12 @@
             正在读取技能清单…（读不到就会一直停在这句，刷新重试）
           </div>
           <template v-else>
+            <!-- 🔴 2026-10-05：出厂**零内容**（`docs/agent-skills-removal-plan.md` §0.5：
+                 只删内容、留机制）⇒ 这一屏平时就是这个样子。
+                 ⛔ 别把文案改回"平台还没有声明任何技能" —— 那句读起来像"等平台更新"，
+                 而现在**等不来**：内容一律由管理员上传。 -->
             <div v-if="!app.agentCfg.skills.items.length" class="cfg-none">
-              平台还没有声明任何技能。
+              平台没有内置技能。要加能力，去「技能管理」上传技能包。
             </div>
 
             <!-- 🔴 勾选态读 **`agentCfg.skills.skillIds`（本地乐观值）**，
@@ -629,7 +633,10 @@
               它们不会生效，也不在上面的列表里；在这里改动任何一项时会被一并清掉。
             </p>
 
-            <p class="cfg-note">
+            <!-- 🔴 这一段解释的是**方案**（`promptSkills`）；一条方案都没有时，它整段都在
+                 描述一个**不存在的东西** ⇒ 必须跟着方案一起消失（⛔ 别只删最后那句：
+                 前两句同样是关于方案的）。⚠️ 出厂是"零方案"的常态 ⇒ 这里平时不渲染。 -->
+            <p v-if="promptSkills.length" class="cfg-note">
               这些给的是<strong>怎么干活的提示</strong>：勾上它
               <strong>不会</strong>让别的工具消失，也<strong>不保证</strong>模型一定照做。
               方案最多同时启用 {{ app.agentCfg.skills.maxIds }} 条。
