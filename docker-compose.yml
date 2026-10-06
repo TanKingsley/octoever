@@ -34,6 +34,7 @@ services:
       #    钉镜像源或持久 HOME，唯一通道是 `.env` 的 `MCP_EXT_STDIO_ENV`（出厂值见 .env.example）。
       #    也因此**别把镜像源写成 Dockerfile 的 ENV** —— 同样到不了子进程。
       - RERANKER_SERVICE_URL=http://reranker:8002
+      - ASR_SERVICE_URL=http://asr:8003
       # Redis 仅容器内部访问（compose 内置 redis 服务）；本地非 Docker 跑留 .env 默认 127.0.0.1 地址
       - REDIS_URL=redis://redis:6379/0
     volumes:
@@ -126,6 +127,62 @@ services:
         reservations:
           memory: 1G
           cpus: "1"
+
+  # ASR Server —— 语音输入转写（sherpa-onnx，**不依赖 torch**），进程隔离
+  #
+  # ⚠️ 与 reranker 块有两处**刻意不同**，别"对齐"回去：
+  #   ① **不 publish 端口**（reranker 发了 8002）。本侧车**没有任何鉴权**，而它唯一的
+  #      调用方是同一 compose 网络里的主进程 —— 发到宿主等于给任何能碰到宿主的人
+  #      一个免费烧 CPU 的入口（要调试时自行取消注释）。
+  #   ② **不进 octoever 的 depends_on**。reranker 进了，是因为 RAG 没它就不成立；
+  #      而本服务按设计**模型缺失也照常启动**（`/health` 回 503 + 原因）⇒ 一旦写进
+  #      `condition: service_healthy`，权重没下载就会**让整个平台起不来** —— 语音输入
+  #      只是可选功能，没有资格阻塞启动。
+  # 所以下面那条 healthcheck 的作用是**给人看**（`docker compose ps` 一眼看出语音能不能用），
+  # 而不是给编排用的。
+  asr:
+    build:
+      context: .
+      args:
+        # 同 octoever/reranker：同名镜像**必须同值**（详见上面那两段注释）
+        ENABLE_PLAYWRIGHT: ${ENABLE_PLAYWRIGHT:-0}
+        NODE_IMAGE: ${NODE_IMAGE:-node:20-bookworm-slim}
+        BUN_IMAGE: ${BUN_IMAGE:-oven/bun:1-debian}
+    image: octoever:latest
+    container_name: octoever-asr
+    # ports:  # ⛔ 刻意不发（无鉴权）。调试时取消注释：
+    #   - "8003:8003"
+    environment:
+      - PYTHONPATH=/app/src
+      # 🔴 线程数只能在这里定（进程启动前）：模型载入后再 set 是压不回来的（asr_service.py §线程）
+      - OMP_NUM_THREADS=${ASR_NUM_THREADS:-4}
+    volumes:
+      # ⚠️ 模型走这个挂载（宿主 ./data/models/paraformer-zh-small → 容器 /app/data/...）。
+      #    镜像里**不含**权重，首次部署要先把模型放进去。
+      - ./data:/app/data
+      - ./src:/app/src:ro
+      - /etc/localtime:/etc/localtime:ro
+    restart: unless-stopped
+    command: python -m octoever.asr_service
+    healthcheck:
+      # 🔴 未就绪时 /health 回 **503**（不是"200 + body 里一个字段"）—— 否则 `curl -sf`
+      #    在模型缺失时也会成功，健康检查就变成了一句空话。
+      test: ["CMD", "curl", "-sf", "--max-time", "5", "http://localhost:8003/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          # 实测常驻 266~268MB（本机 macOS arm64 的仓内 venv；见
+          # docs/agent-voice-input-probe-record.md §8）。给 ~2.8 倍余量：
+          # 载入 82MB int8 权重时会有一次峰值，而**按稳态给 limit 会在启动瞬间被 OOM**。
+          memory: 768M
+          cpus: "1"
+        reservations:
+          memory: 256M
+          cpus: "0.5"
 
   # ChromaDB Server —— 独立向量数据库，多实例共享
   # 注意：镜像版本必须与 requirements.txt 中 chromadb 客户端版本一致（1.5.9），

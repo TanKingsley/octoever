@@ -50,6 +50,11 @@ dependencies = [
     # ---- Embedding ----
     "sentence-transformers>=3.0.0,<4.0.0",
 
+    # ---- 语音输入（ASR 侧车：src/octoever/asr_service.py） ----
+    # 🔴 **刻意不用 torch**（实测 torch 单是 import 就 494.9MB，onnxruntime 28.8MB）。
+    #    onnxruntime 已由 rapidocr-onnxruntime 拉进来，这里只是小增量。
+    "sherpa-onnx>=1.13.0,<2.0.0",
+
     # ---- Auth ----
     "PyJWT>=2.8.0,<3.0.0",
     "bcrypt>=4.1.0,<5.0.0",

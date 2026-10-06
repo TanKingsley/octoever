@@ -1114,14 +1114,25 @@ export const useAppStore = defineStore('app', () => {
               + '/' + encodeURIComponent(attId), { method: 'DELETE' })
   }
 
-  /** 清空**这次对话**的全部附件（行 + 目录 + 解析产物 + 向量）。
-   *  🔴 与上面那条**同一个作用域**（会话级），⛔ 不是第三条生命周期级联。
-   *  ⚠️ **返回体要读**：`deleted` 是真删掉的条数 —— 界面据此说「已清空 N 份」
-   *  而不是一律说「已清空」，一条都没有时说「已清空」是句没有信息量的假话
-   *  （同 `clear_my_memories` 那条的纪律）。 */
-  async function clearAttachments(convId) {
-    const r = await api('/api/v1/agent/attachments/' + encodeURIComponent(convId),
-                        { method: 'DELETE' })
+  /** 「卸下」—— 把这次对话的若干份（或**全部**）收起来。
+   *
+   *  🔴 **这不是删除**，是"这条对话还喂不喂它"的一个开关：行 / 文件 / 解析产物 /
+   *  向量**一个都不动** ⇒ 「文件」那一屏照样列着、照样能下载，一键就能挂回
+   *  （`remountAttachments`）。真删只走 `deleteAttachment`（「文件」屏，逐份 + 确认）。
+   *  ⚠️ 用户 2026-10-07 报的现场就是这条线走岔了：那颗按钮上写着"收起来"，
+   *  做的事却是删除（`DELETE /attachments/{conv}`）—— 文件真的没了，而屏上没说过。
+   *  ⛔ 别把调用点接回那条 `DELETE`：它是真删，本模块的界面**不再有**它的入口。
+   *
+   *  ⚠️ `ids` **省略 / `null` = 全部**（界面今天只传一份：`[a.id]`，
+   *  「全部收起」那颗按钮已按用户 2026-10-07 的第二句拍板撤下）—— 但**接口形状不变**：
+   *  服务端那条 `POST …/detach` 本来就支持不带 ids，留着它比让每个调用点自己拼 URL 好。
+   *  🔴 **`[]` 不是"全部"**：服务端把 `[]` 读成"一份都不卸"（回 `{detached: 0}`）——
+   *  在调用点顺手写 `ids.length ? ids : undefined` 这种回落，恰好在"一份都没有"时
+   *  把整条对话卸光（`[]` 与 `undefined` 在 JS 里既同真也同假）。
+   *  ⚠️ 不吃 `_silent`：它是一次明确的用户动作，失败必须有回执（同 `deleteAttachment`）。 */
+  async function detachAttachments(convId, ids) {
+    const r = await api('/api/v1/agent/attachments/' + encodeURIComponent(convId) + '/detach',
+                        { method: 'POST', body: ids == null ? {} : { ids } })
     return r.json()
   }
 
@@ -1129,6 +1140,28 @@ export const useAppStore = defineStore('app', () => {
   function attachmentUrl(convId, attId) {
     return '/api/v1/agent/attachments/' + encodeURIComponent(convId)
            + '/' + encodeURIComponent(attId)
+  }
+
+  /** 语音输入：把浏览器录好的一段 **16k/单声道/PCM16 WAV** 送去转写，回 `{text, …}`。
+   *
+   *  🔴 **发的是本站的 `/agent/asr`，⛔ 不是 ASR 侧车的 `:8003`**：侧车绑 127.0.0.1、
+   *  没有任何鉴权、也没有 CORS 中间件，浏览器**结构上够不着**（跨源 + 预检必失败；
+   *  容器部署里那个端口**根本没发布**）。由服务端代理这一跳的理由写在
+   *  `routes_agent.py::transcribe` 的 docstring 里。
+   *
+   *  ⚠️ 走 `FormData`（字段名 `audio`，与后端 `File()` 的形参同名）而**不是**裸 body：
+   *  这样能直接复用 `api()` 那条"`FormData` 就跳过 `Content-Type`"的口径，
+   *  否则手写 `Content-Type: audio/wav` 就绕开了 `api()` 的 401 处理与错误提取。
+   *  真正的格式闸门在**侧车**（服务端逐字节转发），这里不判、也不转码。
+   *
+   *  🔴 **不做重试、不做转码兜底**：格式不对是录音端的问题，重试一万次还是 400；
+   *  把失败原样抛给调用点（含服务端那句人话 `detail`），由它决定怎么显示。
+   */
+  async function transcribeAudio(blob) {
+    const form = new FormData()
+    form.append('audio', blob, 'voice.wav')
+    const r = await api('/api/v1/agent/asr', { method: 'POST', body: form })
+    return r.json()
   }
 
 
@@ -1499,7 +1532,7 @@ export const useAppStore = defineStore('app', () => {
            listConversations, switchConversation, renameConversation, removeConversation,
            clearMemories,
            listAttachments, listMyFiles, uploadAttachments, deleteAttachment,
-           clearAttachments, attachmentUrl,
+           detachAttachments, attachmentUrl, transcribeAudio,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            agentStats,
            evalListSets, evalGetSet, evalCreateSet, evalAddCases, evalRecentQuestions,

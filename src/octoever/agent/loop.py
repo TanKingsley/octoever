@@ -309,7 +309,9 @@ def _read_attach_text(store, row: dict) -> str:
 
 
 async def _recall_long_attachments(tenant_id: str, username: str, conversation_id: str,
-                                   rows: list[dict], question: str) -> dict[str, list[dict]]:
+                                   rows: list[dict], question: str,
+                                   keep_ids: list[str] | None = None
+                                   ) -> dict[str, list[dict]]:
     """按**本轮问句**给长文档（`kind == chunked`）取几片最相关的（设计稿 §7）。
 
     返回 `{附件id: [片段, …]}`（片段已按原文序）。🔴 **返回空 dict 的语义 =
@@ -324,6 +326,13 @@ async def _recall_long_attachments(tenant_id: str, username: str, conversation_i
     ⚠️ 一次调用**覆盖本次会话的全部长文档**（`recall` 收的是整个 `rows`）：
     逐份各调一次的话，每份都要跑一遍 `_sync`（一次 `get` 往返 + 可能一次
     embedding）—— 而它们本来就在同一张表、同一个集合、同一个会话桶里。
+
+    🆕 `keep_ids` = **被用户卸下的那几份**（`store.detached_ids()`）。`rows` 已经滤掉了
+    它们（`load()` 的活），而 `_sync` 的清理判据是"集合里有、`rows` 里没有 ⇒ 已删"
+    ⇒ 不告诉它一声，"卸下一份长文档"就会顺手把它几千片向量删掉，挂回时要重新付
+    embedding 的钱。**它只影响清理，⛔ 不影响召回**（召回只认 `rows`）。
+    ⚠️ 拿到 `[]`（读失败）时的后果只是"那几片这轮被当成已删"，下一次按需重建 ——
+    钱与时间，不是数据（同 `AttachmentIndex.recall` 的 `keep_ids` 那段）。
     """
     from ..models.agent_attachment import KIND_CHUNKED, STATUS_READY
 
@@ -337,7 +346,8 @@ async def _recall_long_attachments(tenant_id: str, username: str, conversation_i
         from .attachment_index import AttachmentIndex
 
         hits = await AttachmentIndex(
-            tenant_id, username, conversation_id).recall(question, rows)
+            tenant_id, username, conversation_id).recall(
+                question, rows, keep_ids=keep_ids)
     except Exception as e:  # noqa: BLE001 —— 同 `_attachments_block`：读不到就是走原路
         # ⚠️ 实测（2026-10-06，变异 C4 的第一版**没红**）：`embed` 失败**到不了这里**
         # —— `AttachmentIndex.recall()` 自己就吞了（它返回 `None`，走下面那条正常路径）。
@@ -419,8 +429,12 @@ async def _attachments_block(tenant_id: str, username: str, conversation_id: str
     # 🆕 C 期（§7）：长文档按本轮问句检索，取最相关的几片代替"从头截断"。
     # 🔴 拿不到（索引不可用 / 没命中 / 不是长文档）⇒ 空 dict ⇒ **照旧读全文截断**。
     # ⛔ 别在失败时"跳过这份文件" —— 那会把一次向量库抖动变成"用户的文件凭空消失"。
+    # 🔴 `keep_ids` 是**必须**传的（⛔ 别省成默认值）：`rows` 来自 `load()`，
+    # 已经不含卸下的那几份，不告诉索引"它们只是不看、不是删了"，_sync 就会把
+    # 它们的向量当垃圾清掉 —— 而 detach 对用户承诺的是"什么都没删"。
     recalled = await _recall_long_attachments(
-        tenant_id, username, conversation_id, rows, question)
+        tenant_id, username, conversation_id, rows, question,
+        keep_ids=store.detached_ids())
 
     parts = [_ATTACH_FRAME]
     budget = INJECT_MAX_CHARS

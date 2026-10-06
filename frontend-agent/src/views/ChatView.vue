@@ -295,11 +295,14 @@
              `flex-shrink:0`、挂在 `.msg-area{flex:1}` 下面 ⇒ **堆高多少，消息区就矮多少**
              （`.chat-wrap` 还是 `overflow-y:hidden`，连滚都不滚）。
              ⇒ 两层：`.att-strip`（定位层，**不滚**）+ `.att-chips`（**滚动层**）。
-             🔴 「清空」必须住在**定位层**：放进滚动层会被一起滚走，
-             而它的全部价值就是"一直在那儿、不用一个个点 `×`"。 -->
+             🆕 2026-10-07：这一层**今天没有常驻元素**了（原来那颗「清空 / 全部收起」
+             已撤下）—— 它留着是因为"行容器 + 可滚动子项"本来就是这一条的正常形状。
+             ⚠️ 将来要往这一排加任何"不跟着滚"的东西，仍然放这一层（⛔ 别放进
+             `.att-chips`：那里横向一滚就找不着了）。 -->
         <div v-if="atts.length" class="att-strip">
           <div class="att-chips">
-            <span v-for="a in atts" :key="a.id" class="att-chip" :class="{ bad: a.status !== 'ready' }"
+            <span v-for="a in atts" :key="a.id" class="att-chip"
+                  :class="{ bad: a.status !== 'ready', new: attNew.includes(a.id) }"
                   :title="a.status === 'ready'
                     ? `${a.filename} · 解析出 ${a.text_chars} 字 · 提问时会自动读取`
                     : `${a.filename} · ${a.error || '没有解析成功'}（内容这轮用不了，文件本身还在）`">
@@ -326,29 +329,20 @@
                    `Content-Disposition` 给，两处**同一个口径**。 -->
               <a class="att-chip-d" :href="app.attachmentUrl(app.conversationId, a.id)" download
                  v-html="Icons.download" title="下载这份文件（拿回和传上去时一样的原字节）"></a>
-              <!-- 🔴🆕 2026-10-07：**这颗 `×` 取消了二次确认**（用户拍板「单个删除不需要
-                   武装态，只有清空才需要」）—— 原来是"先点一下变个确认态、再点才真删"。
-                   撤掉它的理由就是**这一条本身**：它删的是**一份**附件，删错了重传一份
-                   就回来了；而它与「清空」的代价**不对等** —— 清空一次抹掉这条对话上
-                   **全部**附件（含解析产物），那个才留武装态。
-                   ⚠️ ⇒ 现在两颗按钮**刻意不同形**：`×` 一次点掉、「清空」二次确认。
-                   ⛔ 别为了"整齐"把它们再合并成一个 `attArmed` —— 那正是这次的返工。
-                   （另：`×` 紧挨着下载键那件事仍然成立，见上面 `.att-chip-d` 那条；
-                   这次的取舍是"一份文件值得多一次点击吗" —— 答案是**不值**。） -->
-              <button class="att-chip-x" @click="removeAtt(a)"
-                      title="从这次对话移除（文件与解析产物一起删掉）">×</button>
+              <!-- 🔴🆕 2026-10-07（第三版）：**这颗 `×` 是这一排唯一的移除入口**，
+                   它干的是「不再在这次对话里展示」—— 行 / 文件 / 解析产物**一个都不动**。
+                   这条改过两次：第一版钉"二次确认的真删"，第二版钉"一次点掉的**真删**"
+                   —— 用户当天报的现场正是第二版的结果：点它文件**真的没了**，
+                   而这一排上写着的是"收起来"。错的是**语义**，不是确认次数。
+                   第三版把上一版加的「全部收起 / 挂回」那套也撤了（用户拍板：这一排
+                   只需要"点 `×` 就不再展示"这一件事）⇒ 连锁地：不需要武装态、
+                   也不需要"已收起 N 份 · 挂回"那一行。
+                   ⛔ 别把这颗接回 `app.deleteAttachment`：真删只在「文件」那一屏
+                   （逐份 + 二次确认）。⚠️ `×` 紧挨着下载键那件事仍然成立（见上）。 -->
+              <button class="att-chip-x" @click="detachAtt(a)"
+                      title="不再在这次对话里展示（文件不删、解析产物也不删，可在「文件」里下载）">×</button>
             </span>
           </div>
-          <!-- 🔴 **唯一保留武装态的那颗**（用户 2026-10-07 拍板：「只有清空才需要」）。
-               它一次抹掉这条对话上**全部**附件（连解析产物），且**没有回收站** ⇒
-               一次点击只把它换成「确认清空」。上面那颗 `×` 已按同一批的决定改成
-               **一次点掉**（见那里），⇒ 这一屏上只有这一个 `clearArmed`。
-               ⚠️ 武装态与 `:hover` 同层并列的老坑同样适用（见 `agent.css` 那条）。 -->
-          <button v-if="clearArmed" class="att-clear armed" @click="clearAtts"
-                  @blur="clearArmed = false"
-                  title="再点一次：清空这次对话挂着的全部文件（每份的解析产物一起删掉）">确认清空</button>
-          <button v-else class="att-clear" @click="clearArmed = true"
-                  title="清空这次对话挂着的全部文件">清空</button>
         </div>
         <!-- 🔴 只装**没落库**的那两种结果（`rejected` / `error`）：它们服务端**没有行**
              ⇒ 不在这里说出来，用户看到的就是"拖进去了，什么都没发生"。
@@ -365,6 +359,17 @@
             <span>{{ r.filename }}<template v-if="r.size_bytes">（{{ sizeIfKnown(r.size_bytes) }}）</template>：{{ upText(r) }}</span>
           </div>
         </div>
+        <!-- 🔴 语音失败就地说，**不弹 toast**（本模块既定口径：只留失败类提示，
+             且失败提示归调用点 —— `api()` 自己一字不弹）。
+             ⚠️ 一行文字**不是**要凑成"录音面板"：录音这件事没有中间态要展示，
+             唯一需要说出来的就是**为什么没成功**（没权限 / 没听清 / 侧车没起）。
+             与 `.att-rows` 同形（`v-if` 的直接子元素 ⇒ 不占常驻高度，见 `checks/
+             filesview_struct_check.js` 的 Ⓥ23）。
+             ⚠️ 下一次开录时清掉（`startRec` 里），⛔ 不自动消失 —— 会自己走掉的
+             失败提示正好会在用户切走再切回来时消失。 -->
+        <div v-if="recError" class="rec-err">
+          <span v-html="Icons.alert"></span><span>{{ recError }}</span>
+        </div>
         <div class="composer-box">
           <!-- 🔴 回车走 `onEnter` 而**不是**直接 `send`：拼音**组词中**那一下回车是
                「选中候选字」，直接发出去就把半截问句送走了。守卫与门槛（为什么不能写成
@@ -374,8 +379,24 @@
           <button v-if="sending" class="composer-send stop" @click="cancel" title="停止">
             <span v-html="Icons.stop"></span>
           </button>
-          <button v-else class="composer-send" :disabled="!input.trim()" @click="send" title="发送">
+          <!-- 🔴🆕 2026-10-07（用户拍板）：**空输入时这颗不是发送键，是麦克风**。
+               「输入框右侧目前是一个发送的按钮，先默认展示一个录音机的按钮。如果用户
+               文字输入则改为原有的发送按钮，相当于用户现在文字输入，如果是点击了
+               录音机按钮，则开始进行语音输入。」
+               ⇒ 判据是**输入框里有没有字**（`input.trim()`），⛔ 不是"有没有录过音"、
+               也⛔ 不是某个开关：三态的顺序是 停止 > 发送（有字）> 麦克风（空），
+               而 `sending` 那条必须排在最前（流式期间那格是「停止」，与输入框内容无关）。
+               ⚠️ 有字时**麦克风就消失了** —— 这正是用户要的（见上句），⛔ 别为了
+               "随时能补一段语音"把它做成两颗并排：那会挤掉输入框的宽度。
+               ⚠️ 录音中（`recording`）仍走这一支，只是换了外观与 title（见 script
+               `recState`）：**判据还是 `input.trim()`**，录音态是它的一个子态，
+               ⛔ 别再抄一份 `v-else-if` 出来，两份判据迟早会漂。 -->
+          <button v-else-if="input.trim()" class="composer-send" @click="send" title="发送">
             <span v-html="Icons.send"></span>
+          </button>
+          <button v-else class="composer-send mic" :class="{ rec: recording }"
+                  :disabled="transcribing" @click="toggleRec" :title="recTitle">
+            <span v-html="Icons.mic"></span>
           </button>
         </div>
         <div class="composer-foot">
@@ -577,6 +598,20 @@ const SAMPLES = [
 const messages = ref([])
 const input = ref('')
 const sending = ref(false)
+/* ── 🆕 语音输入（2026-10-07）────────────────────────────────────────────
+   三颗按钮的顺序是 **停止 > 发送（有字）> 麦克风（空）**，见模板里那段。
+   这里只存**录音机自己**的状态：
+
+   · `recording` —— 正在录。⚠️ 它与"正在转写"是**两件事**（一个是麦克风还开着，
+     一个是音频已经送去识别了），⛔ 别合并成一个 `busy`：合并之后"停止录音"
+     与"等一下"在界面上长得一样，而用户对这两件事该做的事完全不同。
+   · `transcribing` —— 已录完、正在转写（这颗键此时置灰，⛔ 不能再点一次开始录，
+     否则第二次按住说话会把第一段的结果覆盖掉）。
+   · `recError` —— 就地显示的那一句话（没权限 / 没听清 / 侧车没起）。
+     形态与 `.att-rows` 一样是**常驻到下一次动作**，⛔ 不自动消失。 */
+const recording = ref(false)
+const transcribing = ref(false)
+const recError = ref('')
 const masking = ref(false)
 const listEl = ref(null)
 const taEl = ref(null)
@@ -594,17 +629,29 @@ const taEl = ref(null)
       ⛔ 但也**不能**因此把失败当成"没有附件"—— `listAttachments` 失败时这里抛，
       走 catch 保持原样（不把 `atts` 清空），下次 watcher 触发或重传时自然对齐。 */
 const atts = ref([])
+/* 🔴🆕 2026-10-07：**刚生成的那几份**（导出工具刚落地的）在条上高亮，直到用户发出
+   下一个问题（用户拍板：「让用户清楚知道在哪」）。
+   ⚠️ 上传件**不标**：上传是用户自己的动作、文件当场出现在眼前；而导出是**后台跑完
+   才冒出来**的那一份 —— 本轮之前它连条上都不出现（见 `trackExportGate` 那段），
+   用户没有任何理由知道该去哪儿找它。
+   存的是**附件 id**（⛔ 不是下标、也不是文件名）：每次刷新按 id 与新列表比，
+   而文件名/大小是会变的。
+   ⚠️ 三处清空缺一不可：发下一问（`send`）、切线程（下面那个 watcher）、
+   以及**以响应为准**地重算（`refreshAtts(true)` ⇒ ⛔ 不是就地 `push` 一个 id ——
+   服务端没落库时（格式不认识 / 写盘失败）就地 push 会高亮一份不存在的文件，
+   同 `noteExported()` 那条"重算而不是 +1"的纪律）。 */
+const attNew = ref([])
 const upRows = ref([])
 const uploading = ref(false)
-/* 🔴 「清空」那颗按钮的**武装态**（一次点击只把它换成「确认清空」）。
-   用户 2026-10-07 拍板：**这一屏上只有它需要** —— chip 上那颗 `×` 同批改成一次点掉了。
-   留下的理由是**代价不对等**：`×` 删一份（删错了重传一份就回来），
-   而这一颗一次抹掉这条对话上**全部**附件、连解析产物，且**没有回收站**。
-   ⚠️ 它现在是个**布尔**。原先为了让 `×` 与「清空」共用，写的是 `ref('')` + 一个
-   `'__all__'` 哨兵值（去和 12 位 hex 的附件 id 区分）—— 只剩一颗按钮在武装之后，
-   哨兵就没有存在理由了，⛔ 别把那个值型留着当"备用"。
-   ⛔ 也别把 `×` 的武装态加回来"对齐"两颗按钮：那正是这次的返工。 */
-const clearArmed = ref(false)
+/* 🔴🆕 2026-10-07：**这一屏上既没有武装态、也没有批量动作**。
+   这条线上原来有三样东西，用户当天连着否了两次：
+   ① 「清空」（二次确认的**真删**）→ ② 「全部收起」（卸下全部）→ ③ 连它一起撤，
+   只留 chip 上那颗 `×`。他原话：「我主要是**不要在输入框上方展示**而已」。
+   ⇒ 现在这一排只有一个动作：`×` = 把这一份从这次对话**移除展示**
+   （行 / 文件 / 解析产物**一个都不动**，见 `detachAtt`）。
+   ⛔ 别把「清空 / 全部收起」加回来（要么在删东西、要么在说一件它不做的事），
+   ⛔ 也别加武装态：可逆动作不值得确认，而**真删的武装态在「文件」那一屏**
+   （`FilesView` 的 `armed`，逐份，那里删的是行 + 文件本体）。 */
 const dragOn = ref(false)
 const fileEl = ref(null)
 
@@ -637,12 +684,19 @@ function attIcon(ext) {
   return ATT_ICONS[String(ext || '').toLowerCase()] || Icons.file
 }
 
-async function refreshAtts() {
+async function refreshAtts(markNew) {
   const cid = app.conversationId
-  if (!cid) { atts.value = []; return }
+  if (!cid) { atts.value = []; attNew.value = []; return }
   try {
     const d = await app.listAttachments(cid)
     if (app.conversationId !== cid) return   /* 🔴 迟到的响应，见上面第三条 */
+    /* 🆕 标"刚生成"：拿**上一份列表**做差集 —— ⛔ 别用"最后一项"（服务端按
+       `created_at asc` 排，但在途的两份先后不定），也⛔ 别把整张列表都标上
+       （那样每一次导出都会把屏上所有 chip 点亮）。 */
+    if (markNew) {
+      const before = new Set(atts.value.map(a => a.id))
+      attNew.value = (d.attachments || []).filter(a => !before.has(a.id)).map(a => a.id)
+    }
     atts.value = d.attachments || []
   } catch (e) { /* 见上面「不弹错、不清空」 */ }
 }
@@ -650,7 +704,13 @@ async function refreshAtts() {
 /* `immediate: true` 让首屏（`onMounted` 里 `loadConversation()` 设好指针之后）
    与后续每一次切换**走同一条路**，⛔ 别在 `onMounted` 里再补一句 —— 两份实现
    迟早只改一份，而漏掉的那条的表现是"某一条入口进来附件条是空的"。 */
-watch(() => app.conversationId, refreshAtts, { immediate: true })
+watch(() => app.conversationId, () => {
+  /* 🔴 上一线程的"刚生成"标记一律作废：ids 是全局唯一的 ⇒ 不清的话，切走再切回来
+     那几颗 chip 会**重新亮起**（标记一直在数组里），而用户在这中间可能已经问过好几轮了
+     —— 表现是"明明早就生成完了，它又亮了"。 */
+  attNew.value = []
+  refreshAtts()
+}, { immediate: true })
 
 function pickFiles() { if (fileEl.value) fileEl.value.click() }
 
@@ -700,38 +760,21 @@ function upText(r) {
   return r.status
 }
 
-/** 从这次对话移除（**连带删掉文件本身**，那条端点的语义就是删）。
- *  🔴 删完**重拉**而不是本地 `filter` 掉：本地删掉的话，"服务端其实没删成"
+/** 把这一份从这次对话**收起**（🆕 2026-10-07：**不是删除**）。
+ *  🔴 行 / 文件 / 解析产物 / 向量**一个都不动**：它只是这条对话不再读它了，
+ *  「文件」那一屏照样列着、照样能下载，也能一键挂回。
+ *  ⚠️ 它和 `app.deleteAttachment`（真删）**是两个动作**，⛔ 别再把这一颗接回去
+ *  —— 那正是用户 2026-10-07 报的现场（点完它，文件真的没了）。
+ *  🆕 这一屏**不再有武装态**：可逆的动作不值得二次确认（真删的武装态在「文件」那一屏，逐份）。
+ *  🔴 卸完**重拉**而不是本地 `filter` 掉：本地抹掉的话，"服务端其实没卸成"
  *  在这一屏上永远看不出来 —— 刷新一下它又回来了。
- *  🆕 2026-10-07：**不再有武装态**（用户拍板）—— 一次点击直接走这里，
- *  ⇒ 原先那句 `attArmed.value = ''` 也一起删了（现在只有 `clearArmed`，
- *  它是「清空」那颗的，与这一颗无关）。 */
-async function removeAtt(a) {
+ *  ⛔ 成功不弹 toast：这一排**当场少一个 chip** 就是回执（同 `detachAllAtts`）。 */
+async function detachAtt(a) {
   try {
-    await app.deleteAttachment(app.conversationId, a.id)
+    await app.detachAttachments(app.conversationId, [a.id])
     await refreshAtts()
   } catch (e) {
     app.t('移除失败：' + ((e && e.message) || e), 'error')
-  }
-}
-
-/** 清空**这次对话**的全部附件（用户 2026-10-07 报的「要一个个点不成」）。
- *  🔴 与 `removeAtt` **同一条纪律**：删完**重拉**而不是本地清空 `atts`
- *  —— 本地清掉的话，"服务端其实没删成"在这一屏上永远看不出来（刷新又全回来）。
- *  🔴 成功**不弹 toast**（用户 2026-10-07 明确要求去掉）：这一刻的反馈就是附件条
- *  自己**当场空掉**，chips 消失比一句「已清空 N 份」更直接，弹一次反而是噪声。
- *  ⚠️ 与 `removeAtt` 现在的形状**完全一致**（那颗 `×` 本来就没有成功回执）——
- *  同一排上的两个动作不该一个静默一个有话说。
- *  ⛔ **失败的 `catch` 不许一起删**：清空失败时 chips 原样留着，没有任何别的信号，
- *  那一条 toast 是"服务端没删成"的**唯一**回执（本仓纪律：每个写操作的失败都要有回执）。
- *  `api()` 抛的就是它给的那句话，⛔ 不在这里自己判 HTTP 码。 */
-async function clearAtts() {
-  clearArmed.value = false
-  try {
-    await app.clearAttachments(app.conversationId)
-    await refreshAtts()
-  } catch (e) {
-    app.t('清空失败：' + ((e && e.message) || e), 'error')
   }
 }
 
@@ -788,9 +831,10 @@ function trackExportGate(row) {
   if (exportPending.has(row.id) && isTerminal(row.status)) {
     exportPending.delete(row.id)
     app.noteExported()
-    /* ⚠️ 附件条也要一起刷：导出的那份要立刻出现在输入框上方那一条里，
-       ⛔ 不是等下次切线程/刷新页面才冒出来。 */
-    refreshAtts()
+    /* ⚠️ 附件条也要一起刷、并**标成"刚生成"**：导出的那份要立刻出现在输入框上方
+       那一条里、且一眼看得见是哪一份，⛔ 不是等下次切线程/刷新页面才冒出来。
+       ⚠️ 这条路径才是 `file_export` 在真实链路上**唯一**的到达方式（见函数头那段）。 */
+    refreshAtts(true)
   }
 }
 
@@ -1583,7 +1627,7 @@ const HANDLERS = {
        但也不能 fire-and-forget 到 `void`：读失败在 store 里自己吞掉了，不会外抛。 */
     if (p && p.tool === 'file_export' && evt.ok) {
       app.noteExported()
-      refreshAtts()
+      refreshAtts(true)
     }
   },
 
@@ -1663,11 +1707,165 @@ function onEnter(e) {
   send()
 }
 
+/* ── 🆕 语音输入：录音 → 转 16k 单声道 WAV → POST /agent/asr → 回填输入框 ──────
+   🔴🔴 **重采样在浏览器里做，⛔ 不是服务端**：ASR 侧车刻意"格式不对就 400、
+   绝不重采样"（`asr_service.py` §音频格式 写了理由 —— 服务端宽容一次，那道闸门就
+   变成"有时候管用"）。而浏览器这边：`MediaRecorder` 只会吐 webm-opus / mp4-aac，
+   且设备原生采样率 44.1k / 48k 都有 ⇒ 不转就**一定是 400**。
+   ⇒ 这一段的职责就是产出那个唯一被接受的格式：**16kHz / 单声道 / PCM16**。
+
+   ⚠️ 三步都不能省：`decodeAudioData` 解容器（webm 与 mp4 都认）→
+   `OfflineAudioContext` 渲染成 **16000Hz 单声道**（重采样 + 下混一次做完，
+   ⛔ 别自己写线性插值：那正是"听起来差不多、识别率悄悄变差"的一类改动）→
+   手写 44 字节 WAV 头打包。最后那步没引任何库（ffmpeg.wasm 那类几十 MB 的
+   东西不该为一次录音进包），而 WAV 头就是 44 个固定字节，写死比引依赖稳。 */
+const REC_MAX_MS = 60000   // 忘了停的兜底：到点自动停，⛔ 不无限录
+
+let mediaRec = null
+let recChunks = []
+let recStream = null
+let recTimer = null
+
+const recTitle = computed(() => {
+  if (transcribing.value) return '正在识别…'
+  return recording.value ? '点击停止并识别' : '语音输入（点击开始录音）'
+})
+
+function _stopTracks() {
+  if (recStream) {
+    for (const t of recStream.getTracks()) t.stop()
+    recStream = null
+  }
+}
+
+function toggleRec() {
+  if (transcribing.value) return
+  if (recording.value) {
+    if (mediaRec) mediaRec.stop()
+    return
+  }
+  startRec()
+}
+
+async function startRec() {
+  recError.value = ''
+  /* ⚠️ 没有 `getUserMedia` 基本只有一种情况：**非安全上下文**。
+     它在 `http://` 的**非 localhost** 地址上不存在 —— 而本平台完全可以被
+     局域网 IP 访问（用户就是本地服务器）⇒ 这句话必须说出来，
+     否则表现是"点了没反应"，用户只会以为按钮坏了。 */
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    recError.value = '这个页面打不开麦克风 —— 浏览器只在 https 或 localhost 下允许录音'
+    return
+  }
+  let stream
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+  } catch (e) {
+    recError.value = e && e.name === 'NotAllowedError'
+      ? '麦克风权限被拒 —— 在浏览器地址栏放开权限后再试'
+      : ('打不开麦克风：' + ((e && e.message) || e))
+    return
+  }
+  recStream = stream
+  recChunks = []
+  mediaRec = new MediaRecorder(stream)
+  mediaRec.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data) }
+  mediaRec.onstop = onRecStopped
+  mediaRec.start()
+  recording.value = true
+  recTimer = setTimeout(() => { if (mediaRec) mediaRec.stop() }, REC_MAX_MS)
+}
+
+function onRecStopped() {
+  clearTimeout(recTimer)
+  recTimer = null
+  recording.value = false
+  _stopTracks()
+  const rec = mediaRec
+  mediaRec = null
+  const blob = new Blob(recChunks, { type: (rec && rec.mimeType) || 'audio/webm' })
+  recChunks = []
+  if (!blob.size) { recError.value = '没录到声音'; return }
+  finishRec(blob)
+}
+
+async function finishRec(blob) {
+  transcribing.value = true
+  try {
+    const wav = await toWav16kMono(blob)
+    const d = await app.transcribeAudio(wav)
+    const text = (d.text || '').trim()
+    /* 🔴 识别为空是**合法**结果（用户没说话 / 只有环境音），但必须说出来：
+       静默什么都不做，用户看到的是"按了没反应"（同 `asr_service.py` 里
+       `empty` 那个字段存在的理由，两边是同一件事的两端）。 */
+    if (!text) { recError.value = '这段录音里没识别到内容'; return }
+    // 🔴 **追加**而不是覆盖：用户完全可能先打了一半字、再补一句语音。
+    input.value = input.value ? input.value + text : text
+    autoGrow()
+    nextTick(() => { if (taEl.value) taEl.value.focus() })
+  } catch (e) {
+    // 🔴 显示服务端/侧车那句人话（`api()` 已经把 `detail` 提出来了）——
+    // "录音格式不对"与"语音服务没在运行"是两句不同的话，处置方向也相反。
+    recError.value = '语音识别失败：' + ((e && e.message) || e)
+  } finally {
+    transcribing.value = false
+  }
+}
+
+async function toWav16kMono(blob) {
+  const decoded = await blob.arrayBuffer()
+  const ac = new AudioContext()
+  let buf
+  try {
+    buf = await ac.decodeAudioData(decoded)
+  } finally {
+    await ac.close()
+  }
+  const frames = Math.max(1, Math.ceil(buf.duration * 16000))
+  // ⚠️ 目标是**单声道**：源若是 2 声道，由 `OfflineAudioContext` 自动下混，
+  //    ⛔ 别手写"左右取平均"—— 那是同一个坑的另一个入口。
+  const off = new OfflineAudioContext(1, frames, 16000)
+  const src = off.createBufferSource()
+  src.buffer = buf
+  src.connect(off.destination)
+  src.start()
+  const rendered = await off.startRendering()
+  return new Blob([_encodeWav(rendered.getChannelData(0))], { type: 'audio/wav' })
+}
+
+/** float32 [-1,1] → 44 字节头的 PCM16 WAV。 */
+function _encodeWav(samples) {
+  const n = samples.length
+  const ab = new ArrayBuffer(44 + n * 2)
+  const dv = new DataView(ab)
+  const tag = (o, str) => { for (let i = 0; i < str.length; i++) dv.setUint8(o + i, str.charCodeAt(i)) }
+  tag(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); tag(8, 'WAVE')
+  tag(12, 'fmt '); dv.setUint32(16, 16, true)
+  dv.setUint16(20, 1, true)              // PCM
+  dv.setUint16(22, 1, true)              // 单声道
+  dv.setUint32(24, 16000, true)          // 采样率
+  dv.setUint32(28, 32000, true)          // 字节率 = 16000 × 1 × 2
+  dv.setUint16(32, 2, true)              // 块对齐
+  dv.setUint16(34, 16, true)             // 位宽
+  tag(36, 'data'); dv.setUint32(40, n * 2, true)
+  for (let i = 0; i < n; i++) {
+    /* 🔴 先钳到 [-1,1] 再乘：解码出来的样本**可以**略微越界，直接 `× 32767`
+       会绕回一个反向的大尖峰 —— 那听起来是一声爆音，而不是"稍微过载"。 */
+    const v = Math.max(-1, Math.min(1, samples[i]))
+    dv.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true)
+  }
+  return ab
+}
+
 async function send() {
   const q = input.value.trim()
   if (!q || sending.value) return
   input.value = ''
   autoGrow()
+  /* 🆕 用户**问了新问题** ⇒ "刚生成"这一档当场作废（用户拍板的时限就是它）。
+     这一句放在这里而不是 `done` 里：用户是**在这一刻**把注意力从文件挪回问题的，
+     而答案可能跑好几分钟 —— 期间它一直亮着才是对的（那份文件正是这一步的输入）。 */
+  attNew.value = []
 
   messages.value.push({ role: 'user', text: q })
   // 🔴 必须 `reactive(m)` 再 push，**不能 push 裸对象后继续改那个局部变量** ——
@@ -1799,6 +1997,13 @@ onBeforeUnmount(() => {
   // （`classList.remove` 不报错，属于静默的无效操作 —— 但白留一个定时器）。
   if (flashTimer) { clearTimeout(flashTimer); flashTimer = null }
   if (copyTimer) { clearTimeout(copyTimer); copyTimer = null }
+  /* 🆕 录音中卸载（切去别的屏）必须**把麦克风关掉**：`MediaRecorder` 不会因为
+     组件没了就停，轨道还开着 ⇒ 浏览器标签页上那个"正在录音"的红点一直亮着，
+     而界面已经换走了。⚠️ 这里**刻意不触发转写**（`onstop` 会被清掉）——
+     用户是"离开了"，不是"说完了"。 */
+  if (recTimer) { clearTimeout(recTimer); recTimer = null }
+  if (mediaRec) { mediaRec.onstop = null; mediaRec.stop(); mediaRec = null }
+  _stopTracks()
   // 🔴 漏了这句的表现是**静默的**：轮询继续打服务端，而回调去写一个已经卸载的
   // 组件里的响应式对象（不报错、界面上也看不见）。
   // ⚠️ 它**只**清"已经在跑的"那几路；"卸载之后才来登记的"由 `disposed` 挡。

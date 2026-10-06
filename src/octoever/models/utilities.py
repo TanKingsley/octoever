@@ -1104,3 +1104,35 @@ def ensure_agent_attachment_table(engine) -> bool:
     AgentAttachment.__table__.create(engine)  # type: ignore[attr-defined]
     logger.info("📎 agent_attachments 表已创建（幂等兜底，会话附件）")
     return True
+
+
+# ── 🆕 2026-10-07：`agent_attachments` 补「卸下」那一列 ────────────────────
+# ⚠️ 与迁移 `e8f9a0b1c2d3_add_agent_attachment_detached.py` **逐字一致**（两条腿同构）。
+# 🔴 **可空、无 `DEFAULT`**：`NULL` = 挂着 —— 那**恰好就是存量行的语义**
+#   （这一列之前不存在 ⇒ 每一份都是挂着的）⇒ 零回填、零行为变更。
+#   ⚠️ 也正因如此这里**不能**写成 `NOT NULL DEFAULT 0` 那种"未知"哨兵：本列没有"未知"
+#   这一档，而 `DEFAULT 0` 在 `DateTime` 列上会造出一个**假的**时间点。
+_ATT_DETACHED_DDL = ("detached_at", "DATETIME NULL")
+
+
+def ensure_agent_attachment_columns(engine) -> list[str]:
+    """给已有的 `agent_attachments` 补 `detached_at`（幂等）。
+
+    🔴 **这条兜底与建表那条理由不同，同样不可省**：`__table__.create` **只建缺失的表，
+    从不给已有表加列**。本表是 A1a 就存在的 ⇒ 「重启了新代码但迁移没 upgrade」时
+    它**不会**被重建，这一列会一直缺着。
+
+    缺列的失败形态是 **fail-loud 但指不到原因**：ORM 声明了这一列之后它就在**每一条**
+    语句里（映射列必定进 `SELECT` —— 同 `cost_records.cached_tokens` 那条腿写下的理由）
+    ⇒ 查询直接 1054，表现成「附件条一直空」+「点上传报 500」，而 500 的文案里
+    **一个字都不会提到缺列**。与 `ensure_agent_attachment_table` 是同一个处境：
+    **报出来的错指不到真正的原因**。
+
+    ⚠️ 「重启了新代码但没跑迁移」在本仓是**常态**（现场：`alembic_version` 停在
+    `e7f8a9b0c1d2`，而 head 已经到 `e6f7a8b9c0d1`，中间压着 5 条）⇒ 这条腿是升级后
+    **唯一**的自动修复路径，⛔ 别因为它"看起来只是补一列"而省掉。
+
+    ⚠️ **调用方必须先保证表在**（`_ensure_columns` 自省一个不存在的表会抛
+    `NoSuchTableError`）—— `base.py::init_meta_db` 里两条腿的**先后顺序**就是这个约束。
+    """
+    return _ensure_columns(engine, "agent_attachments", [_ATT_DETACHED_DDL])

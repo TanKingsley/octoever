@@ -75,6 +75,18 @@ class Settings(BaseSettings):
     reranker_model_name: str = "BAAI/bge-reranker-base"
     reranker_local_dir: str = "data/models/bge-reranker-base"
 
+    # ---- ASR 服务（语音输入，src/octoever/asr_service.py）----
+    # 独立侧车，形状照 reranker。⚠️ 端口 8002 已被 reranker 占用 ⇒ 这里用 8003。
+    asr_service_url: str = "http://localhost:8003"
+    asr_port: int = 8003
+    # 模型类型决定走哪个 sherpa-onnx 工厂，见 asr_service.py 的 BUILDERS。
+    # ⚠️ 只有 sense_voice 自带标点；paraformer / zipformer_ctc 是纯声学模型，无标点。
+    asr_model_kind: str = "paraformer"
+    asr_local_dir: str = "data/models/paraformer-zh-small"
+    # 🔴 只是"上限"，不是保底：实测模型载入路径会自己改线程数，且运行时 setter **压不回来**
+    #   ⇒ 真要钉死线程数得在**进程启动前**给 `OMP_NUM_THREADS`（见 asr_service.py §线程）。
+    asr_num_threads: int = 4
+
     # ---- API ----
     api_host: str = "0.0.0.0"
     api_port: int = 8000

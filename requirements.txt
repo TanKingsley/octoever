@@ -85,3 +85,10 @@ rapidocr-onnxruntime==1.4.4
 # xlsx 一路走 openpyxl（与 api/routes_query.py:1266 的既有导出同一个库，样式一致）。
 #  ⛔ 别为了"既然装了就用上"把 xlsx 改成 XlsxWriter —— 两个库写出来的 xlsx 样式不同。
 python-pptx==1.0.2
+
+# ---- 语音输入（ASR 侧车：src/octoever/asr_service.py） ----
+# 🔴 **刻意不用 torch**：实测 torch 单是 import 就占 494.9MB，onnxruntime 只要 28.8MB
+#   （2026-10-07 实测，见 docs/agent-voice-input-probe-record.md）。onnxruntime 本就
+#   被 rapidocr-onnxruntime 拉进来装着，sherpa-onnx 是在这之上的小增量。
+# ⚠️ 换模型（`settings.asr_model_kind`）**不需要动这里**，只换数据目录。
+sherpa-onnx==1.13.8

@@ -226,6 +226,17 @@ def _row_dict(r) -> dict:
         "kind": r.kind or "",
         "status": r.status or "",
         "error": r.error or "",
+        # 🆕 2026-10-07「卸下」：`None` = 挂在这条对话上；非空 = 用户把它从输入框上方撤下来了。
+        # 🔴 **原样下发时间戳，⛔ 不在这儿折算成 `bool`**：三个读面都要它，且各自要的形状不同 ——
+        #   「文件」屏要知道"这一份在该对话里是卸下的"（逐行标记）；
+        #   附件条要知道"现在挂着的有哪些"（`load()` 已经滤过了，拿到的一律是 `None`）；
+        #   注入面要拿**卸下的 id 列表**去保住它们在向量库里的片（见 `detached_ids()`）——
+        #   布尔在这里就丢了"哪些 id"这一半信息。
+        # ⚠️ 也是同 `_ATT_DETACHED_DDL` 那条"本列没有未知档"：折成布尔之后
+        #   "从没卸过"与"卸了、但时间读不出来"又变成同一个值了。
+        # ⚠️ 前端经 JSON 拿到的是 **ISO 字符串或 `null`** ⇒ 判据写 `!!r.detached_at`，
+        #   ⛔ 别写 `=== true`。
+        "detached_at": r.detached_at,
         "created_at": r.created_at,
     }
 
@@ -449,11 +460,27 @@ class AgentAttachmentStore:
     # ── 读 ────────────────────────────────────────────────────────
 
     def load(self) -> list[dict]:
-        """这次对话挂着的**全部**附件（含 `failed`），按上传先后。
+        """这次对话**挂着**的全部附件（含 `failed`），按上传先后 —— **⛔ 不含已卸下的**。
 
         🔴 **一次性全取、不筛 `status`**：注入方（B 期）需要**看得见失败的**才能如实
         告诉模型"这份文件没解析出来"（§10.2 四态）；在这里筛掉就等于把"解析失败"
         伪装成"用户没传"。⛔ 别在这里加 `status == STATUS_READY`。
+
+        🔴🆕 **要筛的只有一列：`detached_at`（卸下）—— 而它与上面那句话方向相反，
+        两条都在这里，⛔ 别把任何一条搬去调用方。**
+        理由是这一列**只在这一个地方等于"该不该喂给模型"**：
+        - 注入走 `loop._attachments_block()` 的 `store.load()` ⇒ 滤在这里，卸下就自动
+          "不喂"（连长文档的向量召回也一并停，因为 `rows` 也是 `recall()` 的入参）；
+        - 附件条走 `GET /attachments/{conv_id}` 的同一个 `load()` ⇒ 滤在这里，
+          卸下就自动"不展示"；
+        - 「文件」屏走 `list_for_user()`（**另一个作用域**）⇒ **不滤**，卸下的照样列。
+        三条读面里两条滤、一条不滤，差别只在"这是谁的作用域"：
+        前两条问的是"**这一条对话现在读什么**"，最后一条问的是"**我有哪些文件**"。
+        ⚠️ 若把这一滤搬去调用方，两处调用点就会各写一份判据 —— 将来谁改了注入侧、
+        另一侧**静默跟着变**（同 `_row_dict` 那条"形状只在一处定义"）。
+
+        ⚠️ **`find()` 刻意不滤**（见它自己的 docstring）：下载面必须够得着卸下的文件，
+        否则用户一按「清空」就再也下载不回自己的文件了 —— 而它**只是想收起来**。
         """
         if not self._scoped:
             logger.warning("📎 附件未读取：作用域不完整（storage scope incomplete）")
@@ -465,6 +492,7 @@ class AgentAttachmentStore:
         try:
             rows = (
                 self._att_query(session)
+                .filter(AgentAttachment.detached_at.is_(None))
                 .order_by(AgentAttachment.created_at.asc(), AgentAttachment.id.asc())
                 .all()
             )
@@ -482,6 +510,13 @@ class AgentAttachmentStore:
         拼出来的，而 `ext` 只存在于行里。
         ⛔ **别改成"猜几个后缀各试一遍"**：那会让"行不在"与"文件不在"在返回码上变成
         同一件事，而这两件事的处置完全不同（前者是越权/不存在，后者是上次清理失败）。
+
+        🔴🆕 **刻意不滤 `detached_at`**（与 `load()` 正相反，⛔ 这不是漏改）：
+        卸下是"这次对话别再读它"，**⛔ 不是"把它藏起来"** —— 用户随时要能把它
+        **下载回来**，而要下载就得先拿到 `ext`/`filename`，那只有行里有。
+        滤掉的表现是：点一次「清空」之后，输入框上方那排 chip 没了、
+        「文件」屏里点下载却 404 —— 用户会以为自己的文件被删了（**而它其实好好的**）。
+
         ⚠️ 读侧 fail-quiet（同 `load()`）：拿不到就当作不存在，由调用方回 404。
         """
         if not self._scoped:
@@ -516,6 +551,170 @@ class AgentAttachmentStore:
         if conv_dir is None or not _path_safe(attachment_id):
             return None
         return conv_dir / f"{attachment_id}{PARSED_SUFFIX}"
+
+    # ── 卸下 / 挂回（用户动作：**只是不看它**，⛔ 什么都不删）──────────
+    #
+    # 🔴 2026-10-07 用户报的那件事（附件条上的「清空」把文件真删了）之后新增的一档。
+    #    见 `models/agent_attachment.py` 里 `detached_at` 那段长注释：缺的不是一个按钮，
+    #    是**一个状态** —— 「这一条对话现在还读不读它」。
+
+    def detach(self, attachment_ids: list[str] | None = None) -> int | None:
+        """把这次对话的附件**卸下**（`detached_at` 打戳），返回**这一次卸下**了几份。
+
+        ## 🔴 卸下 ≠ 删除（用户 2026-10-07 拍板：「卸下：不展示也不喂」）
+
+        行、字节、解析产物、向量**一概不动**：「文件」屏照样列、照样下载得回来。
+        变的只有一件事 —— **这一条对话不再把它喂给模型**（`load()` 滤掉非 `NULL` 的行
+        ⇒ 注入与长文档召回一并停）。真正的删除只有三处，⛔ 都别从这里绕过去：
+        `delete()` / `delete_all()` / 三条生命周期级联（§6.2）。
+
+        ## 为什么必须有这一档，而不能"前端不显示就完了"
+
+        附件注入的取数范围是 `(租户, 用户, 会话)`（§4 D3），**没有**"这一轮挂哪几份"。
+        前端自己藏起来的话，行照旧被 `load()` 取到 ⇒ 模型读着用户以为已经清掉的文件，
+        而**界面上没有任何东西能显示出这件事**（本仓最忌讳的"界面说假话"）。
+
+        ## 入参
+
+        `attachment_ids=None` ⇒ 卸下**现在挂着的全部**（附件条那颗「清空」）。
+        🔴 ⛔ **别把 `[]` 也当成"全部"**：`[]` = 一份都不卸（返回 `0`），
+        `None` = 全部。两个意图合成一个入参，调用方传错**不会有任何红灯**。
+
+        🔴 **只动 `detached_at IS NULL` 的行**，已经卸下的**不重新打戳**：
+        否则重复点一次「清空」就把"用户第一次卸下它是什么时候"改掉了 ——
+        而那个时间点正是这一列存在的理由之一（"这次对话别再读它"是个用户动作）。
+        副作用顺带有一条：这个函数的返回值因此**天然是"这次真卸下了几份"**，
+        而不是"这条会话一共几份"。
+
+        ⛔ **不碰 `updated_at`**：改名不 bump `updated_at` 的先例（`conversation_store`）
+        同源 —— 这一列在本表里没有读面，而 detach 改的是**另一列自己的语义**，
+        让它跳到现在只会给"最后一次用户写入"这个时间点添一句假话。
+
+        ## 返回值
+
+        `None` = **这一次没动成**（作用域不完整 / DB 不可写）；`0` = 动了、
+        但本来就没有挂着的（或传进来的 `ids` 一份都不在这条会话的作用域里）。
+        🔴 两个值**必须分开**（同 `delete_all()`）：合成一个 `0` 会让界面把"卸下失败"
+        显示成「已卸下 0 份」，而用户看着文件还在，只能反复点。
+        """
+        if not self._scoped:
+            logger.warning("📎 附件未卸下：作用域不完整（storage scope incomplete）")
+            return None
+
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            q = self._att_query(session).filter(AgentAttachment.detached_at.is_(None))
+            if attachment_ids is not None:
+                # ⚠️ 只做**形状**过滤，⛔ 不校验"这个 id 是不是本会话的" ——
+                # 那由 `_att_query` 的作用域负责（别人的 id 自然匹配不上，
+                # 表现是"少卸了几份"而不是越权），⛔ 别在这儿另写一份归属判断。
+                ids = [str(i) for i in attachment_ids if str(i or "").strip()]
+                if not ids:
+                    return 0
+                q = q.filter(AgentAttachment.id.in_(ids))
+            rows = q.all()
+            n = len(rows)
+            stamp = datetime.now()  # noqa: DTZ005 —— 同全仓：列是 naive DateTime
+            for r in rows:
+                r.detached_at = stamp
+            session.commit()
+        except Exception as e:  # noqa: BLE001 —— 同 delete()/delete_all()：不外抛
+            session.rollback()
+            logger.warning("📎 附件未卸下（连接 %s）: %s", self._conversation_id, e)
+            return None
+        finally:
+            session.close()
+
+        # 🔴 只在这一刻记（`n` 为 0 时不记）：这一档**没有文件系统那一步**
+        # （卸下不动磁盘），所以"0 份"里没有任何值得留痕的东西 ——
+        # 与 `delete_all()` 的 `if n or removed:` 是同一条口径。
+        # ⚠️ 但**卸下非 0 就必须记**：用户 2026-10-07 那次"文件怎么没了"的排查里，
+        # 正是**静默的**那几条动作让归因断了线（现场：单删一次日志都没有）。
+        if n:
+            logger.info("📎 卸下会话附件：%d 份（%s）", n, self._conversation_id)
+        return n
+
+    def remount_all(self) -> int | None:
+        """把这次对话**卸下的全部挂回来**（`detached_at` 置回 `NULL`），返回挂回几份。
+
+        🔴 与 `detach()` 是**同一条用户动作的反向**，作用域一样（由 `_att_query` 兜住）。
+
+        ⛔ **刻意不做"挂回某一份"**：卸下之后**没有逐份的呈现位置**可点（chip 已经不显示了），
+        要做逐份挂回就得先做一个"已卸下的清单"—— 而那份清单在产品上就是「文件」屏，
+        它的动作是**删除**。两个动作落进同一个列表 = 用户想"挂回"却点成"永久删掉"。
+        ⇒ 挂回只给一个**整体**入口（附件条下方那一行「已卸下 N 份 · 挂回」）。
+        ⛔ 也别去文件屏上加"挂回"：那正是上面这条撞车。
+
+        🔴 **只动 `detached_at` 非空的行**（⛔ 不是把本会话所有行都写一遍）：
+        返回的 `N` 就是"挂回了几份"，而把本来就挂着的行也 UPDATE 一遍会让这个 N
+        变成"本会话一共几份" —— 界面要显示「已挂回 N 份」，那就成了一句**多出来的假话**。
+
+        `None` = 这一次没成；`0` = 成了、但本来就没有卸下的（同 `detach()`）。
+        """
+        if not self._scoped:
+            logger.warning("📎 附件未挂回：作用域不完整（storage scope incomplete）")
+            return None
+
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            rows = self._att_query(session).filter(
+                AgentAttachment.detached_at.isnot(None)).all()
+            n = len(rows)
+            for r in rows:
+                r.detached_at = None
+            session.commit()
+        except Exception as e:  # noqa: BLE001 —— 同 detach()：不外抛
+            session.rollback()
+            logger.warning("📎 附件未挂回（连接 %s）: %s", self._conversation_id, e)
+            return None
+        finally:
+            session.close()
+
+        if n:
+            logger.info("📎 挂回会话附件：%d 份（%s）", n, self._conversation_id)
+        return n
+
+    def detached_ids(self) -> list[str]:
+        """这次对话上**被卸下的**附件 id（⛔ 不是行 —— 它只为一件事而存在）。
+
+        🔴 **为什么需要它**：`AttachmentIndex._sync()` 的清理判据是
+        "集合里有、这次 `wanted` 里没有 ⇒ 已删 ⇒ 删向量"，而 `wanted` 来自 `load()`
+        （**已经滤掉卸下的**）⇒ 不加这一路，"卸下一份长文档"就等于把它那几千片向量一起删掉，
+        挂回时要**重新付一遍 embedding 的钱**（真金白银 + 那一次问答明显变慢）。
+        而 `detach()` 对用户承诺的是"只是不看它，什么都没删" —— 向量也得照这句话办。
+
+        ⚠️ 读失败 ⇒ `[]`（fail-quiet，同 `load()`）。后果**只是**"那几片向量这一轮被当成已删"
+        （下次召回按需重建）—— 是钱与时间，⛔ 不是数据丢失、⛔ 更不是越权：
+        召回侧还有一道 `known` 交集（`AttachmentIndex.recall()`）守着，
+        卸下的文件即使向量还在也**召不回**。
+
+        ⚠️ 界面要的那一份**不是它**：文件屏逐行标记读的是 `_row_dict` 里的 `detached_at`
+        （行自带），附件条要的"已卸下 N 份"是它的 `len()` —— 一处实现、两处取用。
+        """
+        if not self._scoped:
+            logger.warning("📎 附件未读取：作用域不完整（storage scope incomplete）")
+            return []
+
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            rows = (
+                self._att_query(session)
+                .filter(AgentAttachment.detached_at.isnot(None))
+                .with_entities(AgentAttachment.id)
+                .all()
+            )
+            return [str(r[0]) for r in rows]
+        except Exception as e:  # noqa: BLE001 —— 读侧 fail-quiet，同 load/find
+            logger.warning("📎 卸下的附件未读取（本轮按「没有卸下的」处理）: %s", e)
+            return []
+        finally:
+            session.close()
 
     # ── 单删（文件板块的删除按钮；§10）─────────────────────────────
 

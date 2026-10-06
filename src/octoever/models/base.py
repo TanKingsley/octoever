@@ -269,12 +269,16 @@ def init_meta_db() -> None:
     #    ⚠️ 而那个 500 的文案里**一个字都不会提到缺表** ⇒ 排查会从"文件格式不对"
     #    一路查到"磁盘权限"，**成本比静默更高**。
     try:
-        from .utilities import ensure_agent_attachment_table
+        # 🆕 2026-10-07：补「卸下」那一列（`detached_at`）—— **必须在建表腿之后**，
+        # `_ensure_columns` 自省一个不存在的表会抛 `NoSuchTableError`（见它自己的 docstring）。
+        from .utilities import ensure_agent_attachment_columns, ensure_agent_attachment_table
         ensure_agent_attachment_table(engine)
+        ensure_agent_attachment_columns(engine)
     except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
         logger.warning(
-            f"⚠️ agent_attachments 建表失败（不影响启动；但**上传附件会报 500**，"
-            f"而 500 的文案里不会提到缺表 —— 现象会指向文件格式或磁盘权限）: {e}")
+            f"⚠️ agent_attachments 建表/补列失败（不影响启动；但**上传附件会报 500**、"
+            f"**附件条会一直空**，而 500 与空列表都不会提到缺表/缺列 —— "
+            f"现象会指向文件格式或磁盘权限）: {e}")
     # cost_records 补 cached_tokens（成本口径 ①：prompt 前缀缓存命中的输入 token，只做展示）。
     # 🔴 这条腿失败的后果**比本文件其余所有补列腿都重**，所以文案点名后果而不只是「补列失败」：
     #    ORM 声明了这一列之后它就在**每一条**语句里（含 `_ensure_loaded()` 的 `count(*)` 探针）

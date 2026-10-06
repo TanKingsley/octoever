@@ -97,6 +97,7 @@ from collections.abc import AsyncGenerator
 from typing import Annotated
 from urllib.parse import quote
 
+import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
@@ -1639,6 +1640,68 @@ async def upload_attachments(request: Request,
     return {"conversation_id": conv_id, "results": results, "count": len(results)}
 
 
+@router.post("/asr", dependencies=_GATE)
+async def transcribe(request: Request, audio: Annotated[UploadFile, File()]):
+    """语音输入转写：把浏览器录的一段 WAV **原样转发**给 ASR 侧车（`asr_service.py`）。
+
+    §为什么要有这一跳（⛔ 别把它当成"多此一举的中转"）
+    -------------------------------------------------
+    侧车绑 `127.0.0.1:8003` 且**没有任何鉴权**，浏览器**结构上够不着它**：
+      · 原生部署：页面在 :8000、侧车在 :8003 ⇒ 跨源；侧车没有 CORS 中间件，
+        `Content-Type: audio/wav` 又不属于 CORS 安全列表 ⇒ 一定触发预检、一定失败。
+      · 容器部署：compose 里那一块**刻意不 publish 端口**（见 docker-compose.yml 的注释）
+        ⇒ 浏览器连"有个 8003"都不知道。
+    ⇒ 侧车只能由**服务端**调用，这一跳是设计的一部分，不是绕路。
+
+    §转发而不是"解析后再发"（🔴 判据：格式只能有**一个**裁判）
+    -----------------------------------------------------------
+    请求体**逐字节**转发，本函数**不做任何**解码/重采样/格式嗅探。侧车的 `/asr`
+    刻意是"格式不对就 400 + 人话"的硬闸门（见 `asr_service.py` 的 §音频格式）；
+    这一层若自作主张宽容一次，那道闸门就变成"有时候管用"——等于没有。
+
+    §状态码原样透传（⚠️ 前端要能分清"服务没起"和"录音格式不对"）
+    ------------------------------------------------------------
+    侧车的 503（模型未就绪）与 400（格式不对）**码不变、`detail` 用侧车自己那句**。
+    ⛔ 别统一兜成 500：前端对这两种的处置**方向相反**——一个是"稍后再试/去看侧车日志"，
+    另一个是"录音端产出的格式不对"，糊成一个码就只能显示一句没用的"失败了"。
+    侧车连不上（没起）是第三种，本层自己判、给 503。
+    """
+    from ..config import settings
+
+    raw = await audio.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="没收到音频数据")
+
+    url = settings.asr_service_url.rstrip("/") + "/asr"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60)) as client:
+            r = await client.post(url, content=raw,
+                                  headers={"Content-Type": "audio/wav"})
+    except httpx.HTTPError as e:
+        # ⚠️ 侧车**没在运行**会走到这里（不是 503、是连接被拒）——
+        # 这正是"语音输入不可用"最常见的一种，必须说清是哪个地址连不上。
+        logger.warning("语音转写失败：连不上 ASR 侧车 %s（%s）", url, e)
+        raise HTTPException(
+            status_code=503,
+            detail=f"语音服务没在运行（连不上 {url}）。请确认 ASR 侧车已启动。",
+        ) from e
+
+    if r.status_code >= 400:
+        # 🔴 用侧车那句 `detail`：它本来就是给孩子看的人话（"音频格式不对：收到 8000Hz/…"）。
+        try:
+            detail = r.json().get("detail") or ""
+        except ValueError:
+            detail = ""
+        raise HTTPException(status_code=r.status_code,
+                            detail=detail or f"语音转写失败（HTTP {r.status_code}）")
+
+    body = r.json()
+    logger.info("🎙️ 语音转写：%s 秒音频 → %d 字（%.0fms）",
+                body.get("duration_s"), len(body.get("text") or ""),
+                body.get("elapsed_ms") or 0)
+    return body
+
+
 @router.get("/attachments", dependencies=_GATE)
 async def list_my_attachments(request: Request):
     """**文件板块**：我在**全部会话**里的附件，最新在前（§10 的**可见性**作用域）。
@@ -1667,18 +1730,112 @@ async def list_my_attachments(request: Request):
 
 @router.get("/attachments/{conv_id}", dependencies=_GATE)
 async def list_attachments(request: Request, conv_id: str):
-    """这次对话挂着的**全部**附件（含解析失败的）—— 对话屏附件条与文件板块都读它。
+    """这次对话**还挂着**的附件（含解析失败的）—— 对话屏附件条读它。
 
     🔴 **不筛 `status`**（同 `AgentAttachmentStore.load` 的理由）：界面要能如实显示
     "这份解析失败了"，筛掉就等于把"解析失败"显示成"用户没传"。
+    🔴🆕 **但筛「卸下」**（`detached_at` 非空的不出现）：卸下的定义就是"不展示在输入上方
+    （也不喂给模型）"，而这一条正是那个展示面 —— 判据写在 `load()` 里，⛔ 别在这层再写一份。
+
+    🆕 `detached` = **这次对话被卸下的份数**，附件条据此显示
+    「已卸下 N 份 · 挂回」（`remount` 那条端点的入口）。⚠️ 它与 `count` **不是一回事**：
+    `count` 是"现在读得到的"、`detached` 是"收起来了的"，两者相加才是这条对话传过的总数。
+    ⛔ 别让界面把 `detached` 那几份渲染成"不见了" —— 它们在「文件」屏里**照样列、照样下载**。
+
     ⚠️ 作用域是**会话级**（§4 D3 的检索作用域）；**用户级**的文件板块（可见性）是另一个
-    读路径，要新开一个只读方法 + 端点，⛔ 别在这里加"传空 conv 就列全部"那种开关
+    读路径（`GET /attachments`），⛔ 别在这里加"传空 conv 就列全部"那种开关
     —— 那会让"检索作用域"与"可见性"两个量悄悄合并，正是 §4 D3 点名要避免的。
     """
     if not _store(request).owns(conv_id):
         raise HTTPException(status_code=404, detail="会话不存在")
-    rows = _att_store(request, conv_id).load()
-    return {"conversation_id": conv_id, "attachments": rows, "count": len(rows)}
+    st = _att_store(request, conv_id)
+    rows = st.load()
+    return {"conversation_id": conv_id, "attachments": rows,
+            "count": len(rows), "detached": len(st.detached_ids())}
+
+
+@router.post("/attachments/{conv_id}/detach", dependencies=_GATE)
+async def detach_attachments(request: Request, conv_id: str):
+    """把这次对话的附件**卸下**（不带请求体 = 全部；带 `{"ids": [...]}` = 只卸那几份）。
+
+    ## 🔴 这条端点为什么存在（用户 2026-10-07 报的那件事）
+
+    附件条上那颗「清空」**原来调的是 `DELETE /attachments/{conv_id}`** —— 一点下去
+    行没了、字节被 `rmtree` 了、「文件」屏里那份也跟着没了。而那个位置（每轮重画的一排
+    chip）在用户读来是"把这些收起来，别再占着输入框"，⛔ **不是**"永久删除"。
+
+    现在这一颗走**卸下**：行、字节、解析产物、向量一概不动，只是**这一条对话**
+    不再把它喂给模型、也不再显示在输入框上方。真正的删除留在「文件」屏（逐份、带确认）。
+
+    ## 语义边界（三句话）
+
+    - **卸下**：不展示、不喂、**什么都还在**（本端点）；
+    - **删除**：`DELETE /attachments/{conv_id}/{attachment_id}` —— 行 + 文件 + 向量，
+      文件屏那一条（带二次确认）；
+    - **清空**：`DELETE /attachments/{conv_id}` —— 整条对话的真删。
+      ⚠️ **界面已不再调它**（原来那颗「清空」改走本端点），留着是给 API 调用方用的，
+      见那条端点自己的 docstring。
+
+    ## 入参
+
+    请求体**可选**：没有请求体 / 不是合法 JSON / 没有 `ids` 键 ⇒ **全部卸下**。
+    ⚠️ `ids` 给了就**只认它**，但**空数组 `[]` = 一份都不卸**（返回 `0`），
+    ⛔ 不是"全部" —— 两个意图必须分得开（同 `AgentAttachmentStore.detach` 的 docstring）。
+    ⚠️ 传了 `ids` 时，**不在这条会话作用域里的 id 会被静默忽略**（少卸几份，⛔ 不是报错）：
+    归属判断只有 `_att_query` 那一处，⛔ 别在这层另写一份。
+
+    ## 幂等与 `500`
+
+    🔴 **重复点不会重复打戳**（只动 `detached_at IS NULL` 的行）⇒ 已经卸下的再点一次
+    返回 `0`，而**不会**把"第一次卸下的时间"改掉。
+    🔴 `None`（没卸成）⇒ **500**，⛔ 不是 `{"detached": 0}`：合成 0 会让界面说
+    「已卸下 0 份」，而用户看着文件还在、只能反复点（同 `clear_attachments` 那条）。
+    """
+    if not _store(request).owns(conv_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    ids: list[str] | None = None
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 —— 没有请求体 / 不是 JSON ⇒ 按"全部"处理
+        body = None
+    if isinstance(body, dict) and "ids" in body:
+        raw = body.get("ids")
+        # ⚠️ 形状不对就 **400**，⛔ 别宽容成 None（那会静默变成"全部卸下"——
+        # 一个把"我只要卸这一份"变成"全收起来"的静默降级）。
+        if not isinstance(raw, list) or any(not isinstance(i, str) for i in raw):
+            raise HTTPException(
+                status_code=400,
+                detail="ids 必须是字符串数组（要卸下全部就不要传这个键）")
+        ids = raw
+
+    n = _att_store(request, conv_id).detach(ids)
+    if n is None:
+        raise HTTPException(status_code=500, detail="卸下失败：这些记录没能改过来")
+    return {"detached": n, "conversation_id": conv_id}
+
+
+@router.post("/attachments/{conv_id}/remount", dependencies=_GATE)
+async def remount_attachments(request: Request, conv_id: str):
+    """把这次对话**卸下的全部挂回来**（`detached_at` 置回 `NULL`），返回挂回几份。
+
+    🔴 与 `detach` 是**同一条用户动作的反向**，入射口是附件条下方那一行
+    「已卸下 N 份 · 挂回」。⛔ **没有"只挂回某一份"**：卸下之后那些 chip 已经不显示了，
+    做逐份挂回就得先做一个"已卸下的清单"—— 而那份清单在产品上就是「文件」屏，
+    它的动作是**删除**（同 `AgentAttachmentStore.remount_all` 的 docstring）。
+
+    🔴 **幂等**：只动 `detached_at` 非空的行 ⇒ 返回的 `N` 是"**这次**挂回了几份"，
+    而不是"这条对话一共几份"。⛔ 别把判据改成"本会话所有行都 UPDATE 一遍"：
+    界面要显示「已挂回 N 份」，那样就成了"一共几份"——一句多出来的假话。
+    `0` = 本来就没有卸下的（正常）。
+    🔴 `None` ⇒ **500**（同 `detach`）：⛔ 别回 `{"remounted": 0}`。
+    """
+    if not _store(request).owns(conv_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    n = _att_store(request, conv_id).remount_all()
+    if n is None:
+        raise HTTPException(status_code=500, detail="挂回失败：这些记录没能改过来")
+    return {"remounted": n, "conversation_id": conv_id}
 
 
 @router.get("/attachments/{conv_id}/{attachment_id}", dependencies=_GATE)
@@ -1734,12 +1891,24 @@ async def delete_attachment(request: Request, conv_id: str, attachment_id: str):
 
 @router.delete("/attachments/{conv_id}", dependencies=_GATE)
 async def clear_attachments(request: Request, conv_id: str):
-    """**清空这次对话挂着的全部附件**（行 + 目录 + 向量），返回删掉的行数。
+    """**真删掉这次对话挂着的全部附件**（行 + 目录 + 向量），返回删掉的行数。
 
-    🔴 为什么要有这一条（用户 2026-10-07 报的）：附件条**不设上限**，而导出工具
-    每跑一次就落**一份新行**（`store()` 每次 `uuid4()`，⛔ 不去重）⇒ 一条常聊的
-    对话里文件会一直涨。此前唯一的删除入口是 `DELETE …/{id}`，**一次一份** ——
-    三十份就是三十次点击，而用户想表达的是「这次对话的文件我不要了」。
+    ## 🔴🔴 界面⛔ 不要再把这条接到"看起来像清理列表"的按钮上
+
+    这就是用户 2026-10-07 报的那件事的**工具本身**：附件条上那颗「清空」原来调它，
+    而用户在那一排 chip 上读到的是"把这些收起来"，⛔ 不是"永久删除" ——
+    于是点一下，行、字节、解析产物**全没了**，且**不可恢复**（无回收站、备份默认关）。
+
+    ⇒ 那颗按钮**已改走 `POST /attachments/{conv_id}/detach`**（卸下：什么都不删）。
+    这条端点**留着**，只给 API 调用方 / 运维用：它确实表达了一个合法意图
+    （"这条对话的文件我确定不要了"），而 `delete_all()` 也不是别处会调的代码。
+    ⚠️ **谁要给它做界面，必须配二次确认**（照「文件」屏逐份删除那条的做法），
+    并且文案要写"**删除**"、⛔ 不能写"清空/收起/移除" —— 用户对后三个词的理解
+    就是本事件的原因。
+
+    背景（当初为什么加它）：附件条**不设上限**，而导出工具每跑一次就落**一份新行**
+    （`store()` 每次 `uuid4()`，⛔ 不去重）⇒ 一条常聊的对话里文件会一直涨。
+    此前唯一的删除入口是 `DELETE …/{id}`，**一次一份** —— 三十份就是三十次点击。
 
     ⚠️ 作用域是**会话级**（同上面那条单删）：`owns()` 判会话归属，行由
     `_att_query` 按 `(tenant, username, conversation_id)` 圈住。

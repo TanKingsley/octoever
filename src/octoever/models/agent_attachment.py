@@ -105,5 +105,21 @@ class AgentAttachment(Base):
     # 是**约定**而不是约束 —— ⛔ 别加 CHECK：本仓的建表两条腿（迁移 / 兜底）
     # 要产出同构 schema，加约束会让其中一条腿变成一个容易漏改的地方。
     error: Mapped[str] = mapped_column(String(255), default="")
+    # 🆕 2026-10-07 —— **卸下**（detach）。`NULL` = 挂在这条对话上；非空 = 用户把它从
+    # 输入框上方撤下来了。🔴 **⛔ 不等于删掉**：行还在、字节还在、解析产物还在、
+    # 「文件」屏照样列它、照样下载得回来 —— 只是**这一条对话**不再把它喂给模型。
+    #
+    # 🔴 为什么必须有这一列（而不是"前端不显示就完了"）：附件注入的取数范围是
+    #   `(租户, 用户, 会话)`（§4 D3），**没有**"这一轮挂哪几份"这个维度。
+    #   前端自己藏起来的话，行照旧被 `load()` 取到 ⇒ 模型读着用户以为已经清掉的文件，
+    #   而**界面上没有任何东西能显示出这件事** —— 那正是本仓最忌讳的"界面说假话"
+    #   （同族：解析失败被渲染成"没传"、读失败被渲染成"没有文件"）。
+    #   ⇒ 状态必须落在**行**上，三处读面（注入 / 附件条 / 文件屏）才有同一个真值。
+    #
+    # ⚠️ **可空、无 `DEFAULT`**（同 `_TURN_ROUNDS_DDL` 的理由，⛔ 不是 `DEFAULT 0`
+    #   那种"未知"哨兵）：形状天然分得开 —— `NULL` = 挂着（存量行的正确语义，⛔ 不需要
+    #   回填），非空 = 卸下且**记下了什么时候卸的**（"这次对话别再读它"是个**用户动作**，
+    #   时间点是有信息量的；而"未知"这一档在这里**不可达**）。
+    detached_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)

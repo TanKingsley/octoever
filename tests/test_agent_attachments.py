@@ -1425,4 +1425,342 @@ MUTATIONS = [
      "    _purge_vectors(tenant_id, whole_tenant=True)\n",
      "    pass  # 变异：空间注销不清向量\n",
      "tests/test_agent_attachments.py::test_purging_a_tenant_takes_the_whole_vector_collection"),
+
+    # ── 卸下 / 挂回（D1~D7，2026-10-07）──────────────────────────────
+    ('D1 `load()` 不滤 `detached_at` ⇒ 用户点完「清空」模型照旧读着那份文件，'
+     '而界面上**没有任何东西**能看出这件事（本仓最忌讳的"界面说假话"）',
+     "src/octoever/agent/attachments.py",
+     "                self._att_query(session)\n"
+     "                .filter(AgentAttachment.detached_at.is_(None))\n"
+     "                .order_by(AgentAttachment.created_at.asc(), AgentAttachment.id.asc())\n",
+     "                self._att_query(session)\n"
+     "                .order_by(AgentAttachment.created_at.asc(), AgentAttachment.id.asc())\n",
+     "tests/test_agent_attachments.py::test_load_hides_detached_but_deletes_nothing"),
+
+    ('D2 空数组 `[]` 被当成「全部卸下」⇒ 调用方传错**不会有任何红灯**，'
+     '而后果是整条会话的注入内容全变（attr 的 `None` 与 `[]` 是两个意图）',
+     "src/octoever/agent/attachments.py",
+     '                ids = [str(i) for i in attachment_ids if str(i or "").strip()]\n'
+     "                if not ids:\n"
+     "                    return 0\n"
+     "                q = q.filter(AgentAttachment.id.in_(ids))\n",
+     '                ids = [str(i) for i in attachment_ids if str(i or "").strip()]\n'
+     "                if ids:\n"
+     "                    q = q.filter(AgentAttachment.id.in_(ids))\n",
+     "tests/test_agent_attachments.py::test_detach_all_is_not_detach_nothing"),
+
+    ('D3 重复点会**重新打戳** ⇒ "用户第一次把它收起来是什么时候"这个事实被改写，'
+     '而那一列没有任何别的读面能对回来',
+     "src/octoever/agent/attachments.py",
+     "            q = self._att_query(session).filter(AgentAttachment.detached_at.is_(None))\n"
+     "            if attachment_ids is not None:\n",
+     "            q = self._att_query(session)\n"
+     "            if attachment_ids is not None:\n",
+     "tests/test_agent_attachments.py::test_detaching_twice_keeps_the_first_timestamp"),
+
+    ('D4 `remount_all()` 把本会话所有行都 UPDATE 一遍 ⇒ 返回的 N 变成"一共几份"，'
+     '界面那句「已挂回 N 份」当场成了假话',
+     "src/octoever/agent/attachments.py",
+     "            rows = self._att_query(session).filter(\n"
+     "                AgentAttachment.detached_at.isnot(None)).all()\n",
+     "            rows = self._att_query(session).all()\n",
+     "tests/test_agent_attachments.py::test_remount_counts_only_what_was_detached"),
+
+    ('D5 卸下时**不挡空作用域** ⇒ 会去动 `(租户, "", 会话)` 那个真实存在的桶'
+     '（"没有作用域"与"某个用户的空名字桶"在库里长得一样）',
+     "src/octoever/agent/attachments.py",
+     "        if not self._scoped:\n"
+     '            logger.warning("📎 附件未卸下：作用域不完整（storage scope incomplete）")\n'
+     "            return None\n",
+     "        if False:  # 变异：不挡空作用域\n"
+     '            logger.warning("📎 附件未卸下：作用域不完整（storage scope incomplete）")\n'
+     "            return None\n",
+     "tests/test_agent_attachments.py::test_detach_fails_closed_on_an_incomplete_scope"),
+
+    ('D6 「文件」屏那条读路径也滤 `detached_at` ⇒ 用户点一次「清空」，'
+     '文件屏里那份忽然不见了 —— 他会以为**自己的文件被删了**（而它其实好好的）',
+     "src/octoever/agent/attachments.py",
+     "            session.query(AgentAttachment)\n"
+     "            .filter(\n"
+     "                AgentAttachment.tenant_id == tenant_id,\n"
+     "                AgentAttachment.username == username,\n"
+     "            )\n",
+     "            session.query(AgentAttachment)\n"
+     "            .filter(\n"
+     "                AgentAttachment.tenant_id == tenant_id,\n"
+     "                AgentAttachment.username == username,\n"
+     "                AgentAttachment.detached_at.is_(None),\n"
+     "            )\n",
+     "tests/test_agent_attachments.py::test_a_detached_file_still_shows_up_in_the_file_screen"),
+
+    ('D7 `_row_dict` 少下发 `detached_at` ⇒ 文件屏**没法**把"这份在该对话里已收起"'
+     '标出来（前端拿到 `undefined` 渲染成没这回事，一声不吭）',
+     "src/octoever/agent/attachments.py",
+     '        "detached_at": r.detached_at,\n'
+     '        "created_at": r.created_at,\n',
+     '        "created_at": r.created_at,\n',
+     "tests/test_agent_attachments.py::test_a_detached_file_still_shows_up_in_the_file_screen"),
 ]
+
+
+# ═══════════════════════════════════════════════════════════
+#  15. 卸下 / 挂回（2026-10-07 用户报的「清空」把文件删了）
+# ═══════════════════════════════════════════════════════════
+#
+# 🔴 这一节守的是**一句话**：「卸下 ≠ 删除」。
+#
+# 用户点的是输入框上方那一排 chip 上的「清空」，读到的是"把这些收起来"；而在这批改动
+# 之前它调的是 `DELETE /attachments/{conv_id}` ⇒ 行没了、字节被 `rmtree` 了、
+# 文件屏里那份也没了，且**不可恢复**（无回收站、备份默认关）。
+#
+# ⚠️ 所以下面每一条都在同时证**两件事**：**注入面看不见它** ＋ **别处一样都没少**。
+# 只证前一半（`load()` 空了）的用例，对"文件其实被删了"**完全不敏感** ——
+# 而后者才是这次事故的内容。
+
+def _files(conv: str) -> list[str]:
+    """这条会话目录下的文件名（含解析产物）。⛔ 不经过被测代码的读路径。"""
+    d = A._conversation_dir(TENANT, conv)
+    return sorted(p.name for p in d.iterdir()) if d and d.exists() else []
+
+
+def _stamp(att_id: str):
+    """直接读 `detached_at` 那一列 —— ⛔ 不走 `_row_dict`（它是被测的形状之一）。"""
+    from octoever.models.agent_attachment import AgentAttachment
+    from octoever.models.base import get_meta_session
+
+    session = get_meta_session()
+    try:
+        r = session.query(AgentAttachment).filter(AgentAttachment.id == att_id).first()
+        return None if r is None else r.detached_at
+    finally:
+        session.close()
+
+
+def _put_with_text(conv_id: str, *, name: str = "报告.pdf",
+                   text: str = "解析产物正文") -> tuple[A.AgentAttachmentStore, str]:
+    """落一份**带解析产物**的附件（原字节 + `.parsed.txt` 两份文件）。"""
+    st = _store(conv_id)
+    att_id = st.store(data=b"%PDF-1.4 hello", filename=name, ext="pdf",
+                      kind=A.KIND_FULL, text_chars=len(text), text=text)
+    assert att_id, "夹具自己就没存进去"
+    return st, att_id
+
+
+def test_load_hides_detached_but_deletes_nothing(sandbox):
+    """🔴 「清空」= 卸下：`load()` 空、注入面看不见它，而**行 / 字节 / 解析产物一样都没少**。
+
+    后一半（三样都在）才是本用例的重点 —— 变异 D1 之外，把 `detach()` 的实现换成
+    `delete_all()` 也会让它红，而那正是这次事故原本的形状。
+    """
+    conv = _cid()
+    st, att_id = _put_with_text(conv)
+    on_disk = _files(conv)
+    assert len(on_disk) == 2, f"原字节 + 解析产物都该在：{on_disk}"
+
+    assert st.detach() == 1, "卸下的份数不对"
+
+    assert st.load() == [], "卸下之后还读得到 ⇒ 模型照旧读着用户以为已经收起的文件"
+    assert _rows(id=att_id) == 1, "行被删了 —— 这不是卸下"
+    assert _files(conv) == on_disk, "字节 / 解析产物被删了 —— 这不是卸下"
+    assert st.find(att_id) is not None, "下载面够不着了：用户再也拿不回自己的文件"
+    disk = st.path_of(att_id, "pdf")
+    assert disk is not None and disk.exists()
+
+
+def test_detach_one_leaves_the_others_mounted(sandbox):
+    """chip 上的 × 只卸那一份（⛔ 不是「清空」的等价物）。
+
+    变异：去掉 `detach()` 里那句 `q.filter(AgentAttachment.id.in_(ids))`
+    ⇒ 传一份 id 也会把整条会话全卸掉 ⇒ 变红。
+    """
+    conv = _cid()
+    st, a1 = _put(conv, name="一.pdf")
+    _, a2 = _put(conv, name="二.pdf")
+
+    assert st.detach([a1]) == 1
+    assert [r["id"] for r in st.load()] == [a2]
+    assert st.detached_ids() == [a1]
+    # 顺序按上传先后（`load()` 的排序）—— 挂回之后位置不能变
+    assert st.remount_all() == 1
+    assert [r["id"] for r in st.load()] == [a1, a2]
+
+
+def test_detach_all_is_not_detach_nothing(sandbox):
+    """🔴 `None`（全部）与 `[]`（一份都不）**必须分得开**。
+
+    合成一个入参，调用方传错不会有任何红灯 —— 而两者的后果差**一整条会话的注入内容**。
+    变异：D2（见 `MUTATIONS`）。
+    """
+    conv = _cid()
+    st, _ = _put(conv, name="一.pdf")
+    _put(conv, name="二.pdf")
+
+    assert st.detach([]) == 0, "空数组被当成了「全部卸下」"
+    assert len(st.load()) == 2 and st.detached_ids() == []
+    assert st.detach() == 2, "None 才是「全部」"
+
+
+def test_detaching_twice_keeps_the_first_timestamp(sandbox):
+    """🔴 重复点**不重新打戳**：第二次返回 0，且第一次的时间原样留着。
+
+    为什么这条要紧：`detached_at` 的值就是"用户什么时候把它收起来的"这个事实本身
+    （见模型里那段注释），而它没有第二个读面能对回来。
+    变异：D3。
+    """
+    conv = _cid()
+    st, a1 = _put(conv)
+
+    assert st.detach([a1]) == 1
+    first = _stamp(a1)
+    assert first is not None, "没打上戳"
+
+    assert st.detach([a1]) == 0, "已经卸下的又算了一次"
+    assert _stamp(a1) == first, "第一次卸下的时间被改写了"
+    assert st.detach() == 0, "「全部」也不该把已卸下的再算一遍"
+
+
+def test_remount_counts_only_what_was_detached(sandbox):
+    """🔴 「已挂回 N 份」的 N 必须**真的是这次挂回来的那几份**。
+
+    变异：D4（把本会话所有行都 UPDATE 一遍 ⇒ N 变成"一共几份"）。
+    """
+    conv = _cid()
+    st, a1 = _put(conv, name="一.pdf")
+    _put(conv, name="二.pdf")
+    _put(conv, name="三.pdf")
+
+    assert st.detach([a1]) == 1
+    assert st.remount_all() == 1, "N 不是「这次挂回了几份」"
+    assert len(st.load()) == 3 and st.detached_ids() == []
+    assert st.remount_all() == 0, "本来就没有卸下的（幂等）"
+
+
+def test_detach_fails_closed_on_an_incomplete_scope(sandbox):
+    """🔴 空作用域一律 fail-closed，且返回 **`None`**（⛔ 不是 `0`）。
+
+    `(租户, "")` 在库里是一个**真实存在的桶**（不是"没有作用域"）；
+    而回 `0` 会让端点以为"卸下成功了，只是没有可卸的"。变异：D5。
+    """
+    conv = _cid()
+    st, a1 = _put_with_text(conv)
+
+    assert _store(conv, user="").detach() is None
+    assert _store(conv, user="").remount_all() is None
+    assert _store("", user=USER).detach() is None
+    assert _store("", user=USER).remount_all() is None
+    # 🔴 上面四次失败调用**一份都不许动到**（这才是"fail-closed"的实质，
+    # 而"返回了 None"只证明它嘴上说没做）
+    assert st.load() and _stamp(a1) is None and st.detached_ids() == []
+
+
+def test_detaching_a_foreign_id_is_silently_ignored(sandbox):
+    """别人的附件 id 传进来：**少卸几份**（返回 0），⛔ 不是 400、也不是"卸掉了别人的"。
+
+    归属判断只在 `_att_query` 那一处 —— 变异：把它换成裸 `session.query(AgentAttachment)`
+    ⇒ 本条会把另一个用户的附件卸下 ⇒ 变红。
+    """
+    conv, other = _cid(), _cid()
+    st, mine = _put(conv)
+    _, theirs = _put(other, user="u2")
+
+    assert st.detach([theirs]) == 0
+    assert _stamp(theirs) is None, "把别人的附件动了"
+    assert st.detach([mine]) == 1
+
+
+def test_a_detached_file_still_shows_up_in_the_file_screen(sandbox):
+    """🔴 **可见性那个作用域（「文件」屏）不滤 `detached_at`** —— 卸下是"这条对话别再读它"，
+    ⛔ 不是"把它藏起来"。
+
+    滤掉的表现：用户点一次「清空」，文件屏里那份忽然不见了 ⇒ 他会以为自己的文件被删了
+    （而它其实好好的）。⚠️ 同时钉住**行里带着 `detached_at`**：没有它，文件屏就没法把
+    "这份在该对话里已收起"标出来，用户只能看见文件在、不知道它已经不在上下文里。
+    变异：D6 / D7。
+    """
+    conv = _cid()
+    st, a1 = _put(conv, name="报告.pdf")
+    assert st.detach() == 1
+
+    out = A.list_for_user(TENANT, USER)
+    assert [r["id"] for r in out["attachments"]] == [a1], "卸下的文件在文件屏里消失了"
+    assert out["attachments"][0]["detached_at"] is not None, (
+        "行里没有卸下的痕迹 —— 文件屏没法把它标出来")
+    # ⚠️ 而**会话那条读路径**照旧看不见它（两条作用域的分界正在此）
+    assert st.load() == []
+
+
+def test_http_detach_is_not_a_delete(sandbox, _user, monkeypatch):
+    """🔴 **本批的核心契约**：附件条那颗「清空」走的端点**什么都不删**。
+
+    ⚠️ 这一段刻意走真 `TestClient`：store 那一层测不出"**哪个端点被接上了**" ——
+    而这次事故的全部原因就是那颗按钮接错了端点。
+
+    ⚠️ 判据有两半，缺一不可：`GET` 看不到它（不展示 / 不喂）＋ **下载还回得来**
+    （⛔ 不是删除）。只测前一半的用例，在"端点其实还是调 DELETE"时**照样绿**。
+    """
+    _stub_features(monkeypatch, {"agent": True})
+    c = _client()
+    body = "正文内容".encode()
+    out = _upload(c, [("说明.md", body)])
+    conv, att = out["conversation_id"], out["results"][0]["attachment_id"]
+    assert c.get(_url(conv)).json()["count"] == 1
+
+    r = c.post(f"/api/v1/agent/attachments/{conv}/detach")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"detached": 1, "conversation_id": conv}
+
+    listed = c.get(_url(conv)).json()
+    assert listed["count"] == 0 and listed["attachments"] == []
+    assert listed["detached"] == 1, "附件条要拿它显示「已卸下 N 份 · 挂回」"
+
+    # 🔴 这一半才是"≠ 删除"
+    got = c.get(_url(conv, att))
+    assert got.status_code == 200 and got.content == body, (
+        "卸下之后下载不回来了 —— 那就是把「收起来」做成了「删掉」，正是本次事故")
+
+
+def test_http_detach_one_then_remount_it_back(sandbox, _user, monkeypatch):
+    """带 `{"ids": [...]}` 只卸那一份；`/remount` 挂回来（附件条那一行的入口）。
+
+    变异：把 `remount_attachments` 里的 `remount_all()` 换成 `delete_all()`
+    ⇒ 后一半（`count` 回到 2 且**下载仍回得来**）变红。
+    """
+    _stub_features(monkeypatch, {"agent": True})
+    c = _client()
+    out = _upload(c, [("一.md", b"a"), ("二.md", b"bb")])
+    conv = out["conversation_id"]
+    a1, a2 = (r["attachment_id"] for r in out["results"])
+
+    r = c.post(f"/api/v1/agent/attachments/{conv}/detach", json={"ids": [a2]})
+    assert r.status_code == 200 and r.json()["detached"] == 1
+    assert [a["id"] for a in c.get(_url(conv)).json()["attachments"]] == [a1]
+
+    r = c.post(f"/api/v1/agent/attachments/{conv}/remount")
+    assert r.status_code == 200 and r.json() == {"remounted": 1, "conversation_id": conv}
+    assert c.get(_url(conv)).json()["count"] == 2
+    assert c.get(_url(conv, a2)).content == b"bb", "挂回来的是行、不是文件"
+    # 幂等：本来就没有卸下的 ⇒ 0（⛔ 不是 2）
+    assert c.post(f"/api/v1/agent/attachments/{conv}/remount").json()["remounted"] == 0
+
+
+def test_http_detach_rejects_a_malformed_ids(sandbox, _user, monkeypatch):
+    """`ids` 形状不对 ⇒ **400**，⛔ 别宽容成 `None`。
+
+    宽容的后果是一次**静默降级**："我只要卸这一份"变成"全收起来"，而用户看到的
+    只是文件全从输入框上方消失了 —— 与本次事故的症状**一模一样**。
+    变异：删掉端点里那段 `isinstance` 校验 ⇒ 变红。
+    """
+    _stub_features(monkeypatch, {"agent": True})
+    c = _client()
+    out = _upload(c, [("一.md", b"a"), ("二.md", b"bb")])
+    conv = out["conversation_id"]
+
+    for bad in ("abc", [1, 2], {"a": 1}):
+        r = c.post(f"/api/v1/agent/attachments/{conv}/detach", json={"ids": bad})
+        assert r.status_code == 400, f"{bad!r} 没被拒：{r.status_code}"
+    # 🔴 三次坏请求之后**一份都没被卸下**（400 不是"拒一半"）
+    after = c.get(_url(conv)).json()
+    assert after["count"] == 2 and after["detached"] == 0, (
+        f"坏请求动到了数据：count={after['count']} detached={after['detached']}")
+    # ⚠️ 没有 `ids` 键 / 干脆没有请求体 ⇒ **全部卸下**（那颗「清空」的调法）
+    assert c.post(f"/api/v1/agent/attachments/{conv}/detach").json()["detached"] == 2

@@ -237,6 +237,18 @@ const FILES_FNS = fnMap(sfc.compileScript(filesParsed.descriptor, { id: 'f' }).c
     + `（实得 赋值@${iRows} / 名单@${iNew} / 推水位@${iMark}）`)
 }
 
+/* 🔴🆕 2026-10-07：**卸下的行在这一屏要看得出来**。
+   用户在对话里收起一份、回这一屏什么变化都没有 ⇒ 他只会以为"文件没了"，
+   而它其实**一行一字节都没动**（只是那条对话不再读它了）。 */
+{
+  assert(/v-if="r\.detached_at"/.test(filesTpl) && /class="fl-detached"/.test(filesTpl),
+    'Ⓕ13 🔴🔴 卸下的行带 `v-if="r.detached_at"` 的中性标记 `.fl-detached`'
+    + '（「已从该对话收起 —— 文件还在，可下载」）。⚠️ 用**中性色**而⛔ 不是 `.fl-bad` '
+    + '那套红：卸下是**正常状态**，画成失败色会让用户去"修"一个没坏的东西'
+    + '（变异 F3 就是把类名换成 `fl-bad` ⇒ 变红）。'
+    + '⚠️ 它与 `.fl-bad` **可以同时出现**（卸下 + 解析失败），两条各占一行、互不覆盖。')
+}
+
 /* ══ ② store：两条读路径（`src/stores/app.js`）══════════════════════════════ */
 const appSrc = read(APP)
 const { fns: APP_FNS } = fnMap(appSrc)
@@ -287,20 +299,50 @@ const { fns: APP_FNS } = fnMap(appSrc)
   const M = flat(APP_FNS.listMyFiles)
   const U = flat(APP_FNS.uploadAttachments)
   const D = flat(APP_FNS.deleteAttachment)
+  const DT = flat(APP_FNS.detachAttachments)
   assert(/_silent: true/.test(A) && /_silent: true/.test(M),
     'Ⓢ5 🔴 两条**读**路径都带 `_silent: true` —— 两张屏各自有 loading 三态与失败横幅，'
     + '再弹一次就是同一件事说两遍（`api()` 自己一字不弹是既有口径）')
-  assert(!/_silent/.test(U) && !/_silent/.test(D),
+  assert(!/_silent/.test(U) && !/_silent/.test(D)
+    && !/_silent/.test(DT),
     'Ⓢ6 🔴 **上传/删除不静默** —— 它们各是一次明确的用户动作，行内那颗按钮就是它的反馈；'
     + '静默掉失败的话，用户点完删除、界面上一行没了（本地 filter 掉的），'
-    + '下次刷新它又回来了，而且**全程没有一句话**')
+    + '下次刷新它又回来了，而且**全程没有一句话**；'
+    + '🆕 2026-10-07 的「卸下」（`detachAttachments`）同理：静默掉的话，卸下失败时 chips '
+    + '原样留着（本地 filter 掉的假象也不会有），用户只会以为点了没反应')
+}
+
+/* 🔴🆕 2026-10-07：「卸下」两条写路径的形状 —— 本批**唯一**的语义开关。
+   判据：路径 + 方法 + **"不带 ids 才是全部"那个哨兵**。 */
+{
+  const DT = flat(APP_FNS.detachAttachments)
+  assert(/\/detach'/.test(DT) && /method: 'POST'/.test(DT)
+    && DT.includes('body: ids == null ? {} : { ids }'),
+    'Ⓢ9 🔴🔴 `detachAttachments` 打的是 `POST …/detach`，且**"全部"的判据是 '
+    + '`ids == null`**（`body: ids == null ? {} : { ids }`）。'
+    + '⚠️ 服务端把 `[]` 读成"一份都不卸"，而 `[]` 与 `undefined` 在本仓的调用点上'
+    + '**既同真也同假** ⇒ 一旦有人把这句写成 `ids || []` 或 `{ ids: ids || [] }`，'
+    + '`detachAttachments` 就会**静默什么都不做**（点了没反应、屏上没有任何异常）。'
+    + '变异见 S9。⛔ 也别把它接回 `DELETE /attachments/{conv}`：那条**真的删**'
+    + '（用户 2026-10-07 报的现场就是它），真删只留在「文件」屏的 `deleteAttachment`。')
+  /* 🔴 判"标识符在不在"必须**先剥注释**：store 里那段 docstring 逐字提到了它
+     （当时是"它与 `detach` 是一对"）。不剥的话这条**恒红**，而红的原因是注释。 */
+  const appNoNote = appSrc.replace(/\/\*[\s\S]*?\*\//g, '')
+  assert(!/remountAttachments/.test(appNoNote),
+    'Ⓢ9b 🔴 store 里**没有** `remountAttachments` —— 用户 2026-10-07 第二句拍板：'
+    + '这一排不需要"收起来 / 挂回"那一套，只剩下 chip 上那颗 `×`（一份一份地不展示）。'
+    + '⚠️ 服务端那条 `POST …/remount` 与 `detach` **仍然是一对**（API 面留着）；'
+    + '但**界面上没有入口**之前，store 里不留一个没人调的转发 —— 那正是"看着像有挂回、'
+    + '其实点不到"的形状。要加回来，就得连一颗真按钮一起加（那时本断言自然跟着改：'
+    + '⛔ 别只把它删了当没看见）。')
 }
 
 /* 🔴 漏导出 ⇒ 组件里 `undefined` ⇒ 点击静默无反应，而 build 全绿。 */
 {
   const tail = appSrc.slice(appSrc.lastIndexOf('return {'))
   const miss = ['listAttachments', 'listMyFiles', 'uploadAttachments',
-    'deleteAttachment', 'clearAttachments', 'attachmentUrl']
+    'deleteAttachment',
+    'detachAttachments', 'attachmentUrl']
     .filter(n => !new RegExp(`\\b${n}\\b`).test(tail))
   assert(miss.length === 0,
     'Ⓢ7 🔴 六个动作**都在** `return { … }` 的导出块里（漏一个 ⇒ 组件里是 `undefined` ⇒ '
@@ -360,10 +402,10 @@ const CH = fnMap(chatScript)
 const CHAT_FNS = CH.fns
 
 {
-  const want = ['refreshAtts', 'doUpload', 'onPicked', 'removeAtt', 'onDragOver', 'upText']
+  const want = ['refreshAtts', 'doUpload', 'onPicked', 'detachAtt', 'onDragOver', 'upText']
   const miss = want.filter(n => !CHAT_FNS[n])
   assert(miss.length === 0,
-    'Ⓥ0b 取到六个函数（`refreshAtts` / `doUpload` / `onPicked` / `removeAtt` / '
+    'Ⓥ0b 取到六个函数（`refreshAtts` / `doUpload` / `onPicked` / `detachAtt` / '
     + '`onDragOver` / `upText`）—— 阳性对照'
     + (miss.length ? ` —— 缺 ${miss.join('、')}` : ''))
 }
@@ -473,11 +515,20 @@ const CHAT_FNS = CH.fns
 /* 🔴 首屏与后续每一次切换**走同一条路**。 */
 {
   const code = flat(CH.code)
-  assert(/watch\(\s*\(\)\s*=>\s*app\.conversationId\s*,\s*refreshAtts\s*,\s*\{\s*immediate:\s*true\s*\}\)/.test(code),
-    'Ⓥ5 🔴 `watch(() => app.conversationId, refreshAtts, { immediate: true })` —— '
+  const iW = code.indexOf('watch(() => app.conversationId')
+  const iHead = code.indexOf('() => {', iW)
+  const iClear = code.indexOf('attNew.value = []', iW)
+  const iRef = code.indexOf('refreshAtts()', iW)
+  const iTail = code.indexOf('{ immediate: true })', iW)
+  assert(iW >= 0 && iHead > iW && iClear > iHead && iRef > iClear && iTail > iRef,
+    'Ⓥ5 🔴 `watch(() => app.conversationId, () => { … }, { immediate: true })` —— '
     + '`immediate` 不是风格：首屏（`onMounted` 里 `loadConversation()` 设好指针之后）'
     + '与后续每一次切换必须走**同一条路**，少了它就得在 `onMounted` 里再补一句，'
-    + '而那两份实现迟早只改一份（漏掉的那条表现是"某一条入口进来附件条是空的"）')
+    + '而那两份实现迟早只改一份（漏掉的那条表现是"某一条入口进来附件条是空的"）。'
+    + '🔴🆕 2026-10-07：切线程时**先把"刚生成"的标记作废**再重拉（`attNew.value = []` '
+    + '在 `refreshAtts()` 之前）—— 那两个 id 是全局唯一的，不清的话切走再切回来那几颗 '
+    + 'chip 会**重新亮起**，而用户在这中间可能已经问过好几轮了'
+    + `（实得 watch@${iW} / 体@${iHead} / 作废@${iClear} / 重拉@${iRef} / immediate@${iTail}）`)
 }
 
 /* 🔴 选完必须清 `input.value`。 */
@@ -494,9 +545,12 @@ const CHAT_FNS = CH.fns
     'Ⓥ7 🔴 chips 的渲染源就是 `atts` 本身（`v-for="a in atts"`）—— ⛔ **不筛 `status`**：'
     + '服务端刻意不筛（`failed` 有行），前端一筛就把"解析失败"显示成"用户没传"，'
     + '而模型下一轮会一口咬定「你并没有上传文件」，两边都没错、谁都查不出来')
-  assert(/:class="\{ bad: a\.status !== 'ready' \}"/.test(chatTpl),
+  assert(/:class="\{ bad: a\.status !== 'ready', new: attNew\.includes\(a\.id\) \}"/.test(chatTpl),
     'Ⓥ8 🔴 非 `ready` 的 chip 带 `bad` 类（CSS 上给红边 + 红字）—— 少了它，"这份读不出内容"'
-    + '在界面上与已就绪的**肉眼不可分**，用户唯一能做的处置（重传 / 换格式）就不会发生')
+    + '在界面上与已就绪的**肉眼不可分**，用户唯一能做的处置（重传 / 换格式）就不会发生。'
+    + '🆕 2026-10-07 同一处 class 对象里另一档是 `new`（刚生成的那一份，见 Ⓥ26/Ⓩ12）—— '
+    + '两档都挂在**同一条 `:class`** 上：分开写两个 `:class` 的话 Vue 会以后一个为准，'
+    + '而表现是"红边/蓝边只剩一个"，两件事都看不到任何报错')
   assert(/:title="a\.status === 'ready'/.test(chatTpl) && /a\.error/.test(chatTpl),
     'Ⓥ9 🔴 那颗 chip 的 `title` 要带上**服务端给的那句话**（`a.error`）—— 只显示一个"失败"'
     + '标记的话，用户唯一能做的就是再传一遍，然后一样失败（那些话是"扫描件读不出文字"'
@@ -582,25 +636,29 @@ const CHAT_FNS = CH.fns
     + '（`_row_dict` 不含它）⇒ 拼出 `…/undefined/<id>`，点下去 404，'
     + '而它长得像「文件被删了」——两边都查不出来')
 
-  /* Ⓥ18 —— 🔴 chip 上那颗 `×` 是**一次点掉**（用户 2026-10-07 拍板：
-     「单个删除不需要武装态，只有清空才需要」），⛔ 没有「确认删」那一档。 */
+  /* Ⓥ18 —— 🔴 chip 上那颗 `×` 是**一次点掉 + 卸下**（一次点掉是第一版的结论，
+     **动作**才是 2026-10-07 第二版改的）。 */
   {
-    const b = flat(CHAT_FNS.removeAtt)
-    const iDel = b.indexOf('app.deleteAttachment')
+    const b = flat(CHAT_FNS.detachAtt)
+    const iDet = b.indexOf('app.detachAttachments(')
     const iRef = b.indexOf('refreshAtts()')
-    assert(iDel >= 0 && iRef > iDel
-      && /<button class="att-chip-x" @click="removeAtt\(a\)"/.test(chatTpl)
+    assert(iDet >= 0 && iRef > iDet && !/app\.deleteAttachment/.test(b)
+      && /<button class="att-chip-x" @click="detachAtt\(a\)"/.test(chatTpl)
       && !/确认删/.test(chatTpl)
       && !/<button v-else class="att-chip-x"/.test(chatTpl),
-      'Ⓥ18 🔴🔴 chip 上那颗 `×` 是**一次点掉**（`@click="removeAtt(a)"`，'
-      + '⛔ 没有"先变「确认删」再点一次"那一档）—— 用户 2026-10-07 明确拍板：'
-      + '「单个删除不需要武装态，只有清空才需要」。⚠️ 这一条 2026-10-07 之前'
-      + '**恰好是反的**（当时钉的是"必须有二次确认"），⛔ 别照着旧版把它改回去。'
-      + '留下武装态的理由只剩「清空」那一颗：它一次抹掉这条对话上**全部**附件、'
-      + '连解析产物，且没有回收站；而 `×` 删的是**一份**，删错了重传一份就回来。'
-      + '⚠️ 但"**点完重拉**"这条纪律没变（`app.deleteAttachment` 在前、'
-      + '`refreshAtts()` 在后）：就地 `filter` 掉的话，"服务端其实没删成"在这一屏上'
-      + `永远看不出来 —— 刷新一下文件又全回来了（实得 删除@${iDel} / 重拉@${iRef}）`)
+      'Ⓥ18 🔴🔴 chip 上那颗 `×` 是**一次点掉**，而且干的是**卸下**'
+      + '（`@click="detachAtt(a)"` → `app.detachAttachments(conv, [a.id])`）。'
+      + '⚠️ 这一条 2026-10-07 **改过两次**，⛔ 别照着旧版改回去：'
+      + '第一版钉"必须有二次确认"；第二版钉"一次点掉的**真删**"——'
+      + '而用户当天报的现场正是第二版的结果：点了它文件**真的没了**，'
+      + '而这一排上写着的是"收起来"。错的是**语义**，不是确认次数。'
+      + '⇒ 现在两颗按钮都不删东西，真删只在「文件」那一屏（逐份 + 二次确认）。'
+      + '⚠️ 没有「确认删」那一档的理由也变了：不是"一份不值得多一次点击"，'
+      + '而是**它根本不删**（可逆 ⇒ 不值得任何确认）。'
+      + '变异：把这颗接回 `app.deleteAttachment` ⇒ 变红（V24）。'
+      + '⚠️ 但"**点完重拉**"这条纪律没变（`app.detachAttachments` 在前、'
+      + '`refreshAtts()` 在后）：就地 `filter` 掉的话，"服务端其实没卸成"在这一屏上'
+      + `永远看不出来 —— 刷新一下文件又全回来了（实得 卸下@${iDet} / 重拉@${iRef}）`)
   }
 
   /* Ⓥ19 —— 🔴 只有 `file_export` **成功**那一次才提醒，且**走 store 的
@@ -612,15 +670,15 @@ const CHAT_FNS = CH.fns
   {
     const m = chatScript.match(/if\s*\(\s*p\s*&&\s*p\.tool === 'file_export'\s*&&\s*evt\.ok\s*\)\s*\{([^}]*)\}/)
     const body = m ? m[1] : ''
-    assert(!!m && /app\.noteExported\(\)/.test(body) && /refreshAtts\(\)/.test(body)
+    assert(!!m && /app\.noteExported\(\)/.test(body) && /refreshAtts\(true\)/.test(body)
       && !/filesUnread/.test(body),
       'Ⓥ19 🔴🔴 提醒挂在 `if (p && p.tool === \'file_export\' && evt.ok)` 上、'
       + '走的是 store 的 `app.noteExported()` —— ⛔ 别就地 `app.filesUnread++`：'
       + '就地那一下把「有没有新文件」变成**客户端自己编的数**，而导出可能**根本没落库**'
       + '（格式不认识 / 写盘失败），角标于是指向一份不存在的文件；'
       + '`noteExported()` 每次都拿 `listMyFiles()` **重算**，编不出来。'
-      + '⚠️ 它同时**顺手拉一次 `refreshAtts()`**：这次的导出要立刻出现在输入框上方'
-      + '那一条里，⛔ 不是等下次切线程才冒出来（那正是这一批要修的那件事）'
+      + "⚠️ 它同时**顺手拉一次 `refreshAtts(true)`**：这次的导出要立刻出现在输入框上方"
+      + '那一条里、并**标成"刚生成"**，⛔ 不是等下次切线程才冒出来（那正是这一批要修的那件事）'
       + (m ? '' : ' —— ⛔ 没抠到那段 `if`（`p &&` 那一半也在判据里）'))
   }
 
@@ -634,7 +692,7 @@ const CHAT_FNS = CH.fns
     const g = flat(CHAT_FNS.trackExportGate)
     const iTerm = g.indexOf('isTerminal(')
     const iNote = g.indexOf('app.noteExported()')
-    const iRef = g.indexOf('refreshAtts()')
+    const iRef = g.indexOf('refreshAtts(true)')
     assert(CHAT_FNS.trackExportGate
       && flat(CHAT_FNS.applyRow).includes('trackExportGate(')
       && flat(CHAT_FNS.onTaskEnd).includes('trackExportGate(')
@@ -644,11 +702,43 @@ const CHAT_FNS = CH.fns
       'Ⓥ20 🔴🔴 「批准之后才落地的那份导出」由 `trackExportGate()` 收口，'
       + '且它**在 `applyRow` 与 `onTaskEnd` 两处都被调到**、'
       + '判据认的是 `pending_decisions` 里那个 `file_export` **并且等到 `isTerminal`**'
-      + '才重算（`app.noteExported()` + `refreshAtts()`）—— '
+      + '才重算（`app.noteExported()` + `refreshAtts(true)`）—— '
       + '🔴 只认 `tool_result` 那一帧是**接不上的**（见上面那段）；'
       + '而判据若改成"离开 `waiting_human` 的那一刻"，重算发生在工具**还没跑**的时候 ⇒ '
       + '算出来是 0，表现与"这个功能没做"一模一样'
       + `（实得 终态判@${iTerm} / 重算@${iNote} / 刷附件条@${iRef}）`)
+  }
+
+  /* 🔴🆕 2026-10-07：**刚生成的那一份**在条上高亮（用户拍板：「当前对话生成的文件，
+     如果刚生成直到用户问了新问题前，应该文件信息边框高亮出来，让用户清楚知道在哪」）。
+     ⚠️ 这条判据必须把**四处**一起抠出来判（⛔ 不是"文件里出现过 `attNew`"）：
+     少算一处与漏清一处，表现都是"标记看着挺好"，而差别是**它什么时候该灭**
+     —— 那正是用户这句话里唯一有信息量的那半句（"直到用户问了新问题前"）。 */
+  {
+    const code = flat(CH.code)
+    const iDecl = code.indexOf('const attNew = ref([])')
+    const iFn = code.indexOf('async function refreshAtts(markNew)')
+    const b = flat(CHAT_FNS.refreshAtts)
+    const iGuard = b.indexOf('if (markNew)')
+    const iDiff = b.indexOf('new Set(atts.value.map')
+    const iHas = b.indexOf('!before.has(a.id)')
+    const iSet = b.indexOf('atts.value = d.attachments')
+    const iSend = flat(CHAT_FNS.send).indexOf('attNew.value = []')
+    const iWatch = code.indexOf('watch(() => app.conversationId')
+    const iWatchClear = code.indexOf('attNew.value = []', iWatch)
+    assert(iDecl >= 0 && iFn >= 0 && iGuard >= 0 && iDiff > iGuard && iHas > iDiff
+      && iSet > iHas && iSend >= 0 && iWatchClear > iWatch,
+      'Ⓥ26 🔴🔴 「刚生成的那一份」的标记：① 状态 `const attNew = ref([])`；'
+      + '② `refreshAtts(markNew)` 里**先判 `markNew`**、再用**上一份列表做差集**'
+      + '（`new Set(atts.value.map(…))` ⇒ `!before.has(a.id)`）算出该标哪几份、'
+      + '然后才赋值 ⇒ ⛔ 别标"最后一项"（在途两份的先后不定），也⛔ 别把整张列表都标上'
+      + '（那样每一次导出都会把屏上所有 chip 点亮，等于没标）；'
+      + '③ **两处灭点**：发下一问（`send` 里）与切线程（watcher 里）—— '
+      + '前者是用户拍板的时限（"直到用户问了新问题前"，那时文件已经不当输入了），'
+      + '后者是因为 id 全局唯一、切回来会**重新亮起**'
+      + '（实得 声明@' + iDecl + ' / 函数@' + iFn + ' / 门槛@' + iGuard
+      + ' / 差集@' + iDiff + ' / 比对@' + iHas + ' / 赋值@' + iSet
+      + ' / send清@' + iSend + ' / watch清@' + iWatchClear + '）')
   }
 
   /* 🔴🆕 2026-10-07：附件条改成**横向单行滚动 + 一颗「清空」**（用户报的
@@ -664,7 +754,6 @@ const CHAT_FNS = CH.fns
     }
     const has = (cls, want) => new RegExp(`(^|\\s)${want}(\\s|$)`).test(cls)
     let stripCount = 0, stripInComposer = false, chipsInStrip = false
-    let clearCount = 0, clearOutsideChips = true
     ;(function walk(nodes, chain) {
       for (const n of nodes || []) {
         if (!n || n.type !== 1) continue
@@ -676,10 +765,6 @@ const CHAT_FNS = CH.fns
         if (has(cls, 'att-chips') && chain.some(c => has(classOf(c), 'att-strip'))) {
           chipsInStrip = true
         }
-        if (has(cls, 'att-clear')) {
-          clearCount++
-          if (chain.some(c => has(classOf(c), 'att-chips'))) clearOutsideChips = false
-        }
         walk(n.children, chain.concat([n]))
       }
     /* ⚠️ `descriptor.template.ast` 是 **ROOT（`type: 0`）**、不是根元素 —— 写成
@@ -690,43 +775,42 @@ const CHAT_FNS = CH.fns
       'Ⓥ21a 🔴🔴 `.att-strip` **恰好一份、住在 `.composer` 里、`.att-chips` 在它里面**'
       + `（实得 份数=${stripCount} / 在输入框里=${stripInComposer} / chips 在里面=${chipsInStrip}）`
       + ' —— 两层一合并，`overflow-x:auto` 就只能加在**含按钮的那一层**上 ⇒ '
-      + '两颗按钮跟着 chip 一起滚走（见 Ⓥ21b）')
-    assert(clearCount === 2 && clearOutsideChips,
-      'Ⓥ21b 🔴🔴 两颗「清空」（武装态 / 常态）都住在 `.att-strip` 那一层、'
-      + '⛔ **不在** `.att-chips`（滚动层）里（实得 颗数=' + clearCount
-      + ' / 在滚动层外=' + clearOutsideChips + '）'
-      + ' —— ⚠️ 判据认的是**祖链**而不是"文件里有没有这个 class"：'
-      + '把按钮挪进 `.att-chips` 之后它照样在、照样能点，只有**横向滚起来**才看得出来丢了，'
-      + '而丢掉的正是它存在的全部理由：不用一个个点 `×`')
+      + '要放「不跟着滚」的东西（比如那颗已撤下的「全部收起」）就只能放定位层')
+    /* Ⓥ21b（2026-10-07 撤下）：原来钉的是"那颗「清空 / 全部收起」必须住在定位层、
+        ⛔ 不在滚动层"。用户当天把批量那颗按钮整个撤了 ⇒ 这一屏上**没有**"住在定位层"的
+        元素，那条判据失去了被测物。⚠️ **不是**把它换成一条更松的：Ⓥ21a 仍然钉着
+        `.att-strip` 里套 `.att-chips` 这个两层形状 —— 要往这一排加"不跟着滚"的东西，
+        仍应当放定位层（理由见模板里那段注释），只是今天恰好没有这样的元素。 */
   }
 
-  /* 🔴🆕 「清空」的**二次确认**与**删完重拉** —— 它是这一屏上**唯一**还带武装态的
-     按钮（chip 那颗 `×` 在 2026-10-07 按同一批决定改成一次点掉了，见 Ⓥ18）。 */
+  /* 🔴🆕 2026-10-07：这一排**只剩一个动作** —— chip 上那颗 `×`（= 移除展示）。
+     用户当天连否两次：先是「清空」（真删），再是「全部收起 / 挂回」那一套。
+     判据：模板与脚本里**都不许**再留批量入口的痕迹 —— 留了痕迹就说明有人把那条路
+     加回来了，而它加回来只有两种下场：**在删东西**，或者在**说一件它不做的事**。 */
   {
-    const b = flat(CHAT_FNS.clearAtts)
-    const iArm = b.indexOf('clearArmed.value = false')
-    const iCall = b.indexOf('app.clearAttachments(')
-    const iRef = b.indexOf('refreshAtts()')
-    assert(/v-if="clearArmed"/.test(chatTpl)
-      && /class="att-clear armed"/.test(chatTpl)
-      && /<button v-else class="att-clear"/.test(chatTpl)
-      && !!CHAT_FNS.clearAtts
-      && iArm >= 0 && iCall > iArm && iRef > iCall
-      && !/atts\.value\s*=/.test(b)
-      && /const clearArmed = ref\(false\)/.test(chatScript)
-      && !/ATTS_ALL/.test(chatScript),
-      'Ⓥ22 🔴🔴 「清空」走**二次确认**（`clearArmed` 为真时换成「确认清空」）'
-      + '—— 它是这一屏上**唯一**保留武装态的按钮：它一次抹掉这条对话上**全部**附件'
-      + '（连解析产物）、没有回收站。⚠️ chip 那颗 `×` 同批改成一次点掉了，'
-      + '于是那个 `ATTS_ALL` 哨兵值**整块撤下**（它原本只是为了让两颗按钮共用一个 '
-      + '`attArmed` 而存在）—— ⛔ 别把它当"备用"加回来：它一回来就说明又有两颗按钮'
-      + '在共用武装态了。'
-      + '⚠️ **先复位再调用**（`clearArmed.value = false` 排在 `app.clearAttachments` '
-      + '之前）：反过来的话，清空一失败（异常抛出）那颗按钮就**永远停在「确认清空」**上。'
-      + '清空后**重拉**（`app.clearAttachments()` 在前、`refreshAtts()` 在后）而⛔ 不是就地 '
-      + '`atts.value = []` —— 就地清掉的话"服务端其实没删成"在这一屏上永远看不出来，'
-      + '刷新一下文件全回来'
-      + `（实得 复位@${iArm} / 调用@${iCall} / 重拉@${iRef}）`)
+    /* 🔴 判"某标识符在不在"必须**先剥注释**：本仓的注释里大量引用标识符名，
+       不剥的话，一条"⛔ 别把 clearArmed 加回来"的注释本身就能让这条断言变红。 */
+    const strip = x => (x || '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')  /* JS 块注释 */
+      .replace(/<!--[\s\S]*?-->/g, '')   /* 模板注释 */
+    const S = strip(chatScript)
+    const T = strip(chatTpl)
+    assert(!/clearArmed|attArmed|ATTS_ALL|'__all__'/.test(S)
+      && !/attDetached|remountAtts|detachAllAtts/.test(S)
+      && !/确认清空/.test(T) && !/清空/.test(T) && !/全部收起/.test(T)
+      && !/att-clear|att-detached|att-remount/.test(T),
+      'Ⓥ25 🔴🔴 附件条上**只剩 chip 那颗 `×`** 一个动作：武装态（`clearArmed` / '
+      + '`attArmed` / 那个哨兵）与批量那套（`.att-clear` 那颗按钮、`attDetached` 计数、'
+      + '`.att-remount` 那颗挂回）**一个都不许在**。'
+      + '⚠️ 这条线当天改了三次，⛔ 别照着旧版改回去：①「清空」= 二次确认的**真删**；'
+      + '②「全部收起」= 一次点掉的"卸下全部"，还带一行「已收起 N 份 · 挂回」；'
+      + '③（本版）**连它也撤了** —— 用户原话：「我主要是**不要在输入框上方展示**而已」。'
+      + '⇒ 要"不展示"就点那颗 `×`（一份一份），行 / 文件 / 解析产物都不动。'
+      + '🔴 真删与它的武装态**还在**，在「文件」那一屏（逐份、`armed`）—— '
+      + '⛔ 别把两边搞成同一个形状，它们现在是**两个动作**。'
+      + '⚠️ 这也**不是**"以后不许加批量"：要加就**连一颗真按钮一起加**，那时本断言'
+      + '跟着改 —— 它挡的是"路加回来了、而界面上看不出来"。'
+      + '变异：把批量那颗按钮加回来 ⇒ 变红（V27）。')
   }
 }
 
@@ -826,21 +910,41 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
     + '不写它 `overflow-x:auto` **永不触发** —— 内容把那一格撑宽而不是滚动，'
     + '而表现恰恰是"看起来改了但没生效"')
 
-  /* 🔴🔴 武装态必须与 `:hover` **同层并列**（本仓栽过多次的老坑）。 */
-  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   /* ⚠️ 2026-10-07：这份清单从两处缩到一处 —— chip 那颗 `.att-chip-x` 的武装态
      **整块撤下**（用户拍板"单个删除不需要武装态"）⇒ 它连同那条 CSS 一起没了。
      ⛔ 别把 `.att-chip-x` 加回来"对齐"：加了它这条就会红（那份 CSS 已经不存在）。 */
-  const armedMissing = ['.att-clear'].filter(s =>
-    !new RegExp(`${esc(s)}:hover,${esc(s)}\\.armed\\{`).test(cssCode))
-  assert(armedMissing.length === 0,
-    'Ⓩ11 🔴🔴 武装态与 `:hover` **同层并列**（没做到的是 `'
-    + armedMissing.join('` / `') + '`）—— 只写 `X.armed` 是 (0,2,0)、`X:hover` 也是 (0,2,0)，'
-    + '同特异性下**后写的赢**，而 `.armed` 那条排在 `:hover` **前面** ⇒ '
-    + '鼠标停在刚点过的那颗上时武装态**当场褪回**（表现是"点了清空，按钮没变"）。'
-    + '⚠️ 另一头同样致命：写成 `X:hover:not(:disabled)` 会把特异性抬到 (0,3,0)、'
-    + '反过来**压过** `.armed` —— 同一个坑的另一个方向'
-    + '（`.att-add` 那条写得 `:not()`，是因为它真的会 disable）')
+  /* 🔴🆕 2026-10-07：上一批加的那几颗按钮 / 那一行说明**整块撤下**（用户拍板：
+     这一排只要"点 `×` 就不再展示"）。它们的 CSS 必须跟着消失 —— 模板里没有的类
+     留在 `.agent.css` 里就是**死规则**，而它们的名字还说着"删 / 清"。
+     ⚠️ 必须先剥 CSS 注释再判：上面那段"⛔ 别把这几个类加回来"的说明本身就把
+     这三个类名逐字写了一遍 —— 不剥的话这条**恒红**，而红的原因是注释自己。 */
+  const cssNoNote = cssCode.replace(/\/\*[\s\S]*?\*\//g, '')
+  const deadAtt = ['.att-clear', '.att-detached', '.att-remount']
+    .filter(x => cssNoNote.split(x).length > 1)
+  assert(deadAtt.length === 0,
+    'Ⓩ11 🔴🔴 附件条那几颗按钮 / 那一行说明的规则**一条都不该在**（实得还在：'
+    + deadAtt.join('` / `') + '）—— 模板里已经没有这些类，留着就是死规则；'
+    + '⚠️ 尤其别把 `.att-clear:hover,.att-clear.armed{…--c-danger…}` 那条加回来：'
+    + '它既在说"这里能批量删 / 清"，又抢了"解析失败"那个红的独占含义。'
+    + '变异见 Z13。')
+
+  /* 🔴🆕 2026-10-07：那一档高亮的样式（用户拍板"边框高亮出来"）。 */
+  const hl = ruleOf('.att-chip.new')
+  assert(/border-color\s*:\s*var\(--c-accent\)/.test(hl)
+    && /color-mix\(in srgb,\s*var\(--c-accent\)\s*18%/.test(hl)
+    && !/--c-danger/.test(hl),
+    'Ⓩ12 🔴🆕 刚生成那一份的 chip 走 `.att-chip.new{border-color:var(--c-accent); '
+    + 'background:color-mix(in srgb,var(--c-accent) 18%,var(--c-surface-alt))}` —— '
+    + '⛔ 别用 `--c-danger`：红在附件这一族里已经被"解析失败"独占'
+    + '（`.att-chip.bad` 就在它上面一条），两件事长成一个样子**最难自查**'
+    + '（用户会以为"这份读不出来"）。'
+    + '⚠️ 特异性与 `.att-chip.bad` 同为 (0,2,0) ⇒ 别为"万一同时挂上"再加 `!important`：'
+    + '刚导出的那份必然是 `ready`，两档不可能同时命中。'
+    + '🔴 **`18%` 这个数也钉住**（⛔ 不是"随手一个 mix"）：用户 2026-10-07 问过"用粉红合适吗"'
+    + '—— 结论是不换色相、**加量**，所以 10%→18% 就是那次答复的全部内容；'
+    + '把它调回 10%（或更淡）时这条必须红（Z15），否则"看着改了其实还是看不见"。'
+    + '（实得：'
+    + (hl || '（这条规则根本没写）') + '）')
 }
 
 /* 🔴🔴 附件条里那四条 `svg` 尺寸规则**必须带 `!important`**。
@@ -1081,11 +1185,15 @@ const MUTATIONS = [
 
   ['S5 🔴 漏导出其中一个动作（组件里是 undefined ⇒ 点击静默无反应）',
    'src/stores/app.js',
-   [['           listAttachments, listMyFiles, uploadAttachments, deleteAttachment,\n'
-     + '           clearAttachments, attachmentUrl,',
-     '           listAttachments, listMyFiles, uploadAttachments, deleteAttachment,\n'
-     + '           attachmentUrl,']],
+   [['           detachAttachments, attachmentUrl, transcribeAudio,',
+     '           attachmentUrl, transcribeAudio,']],
    'Ⓢ7 🔴'],
+
+  ['S9 🔴🔴 `detachAttachments` 把"不带 ids 才是全部"那个哨兵写成 `ids || []`'
+   + '（服务端把 `[]` 读成"一份都不卸" ⇒ 调用点**静默什么都不做**）',
+   'src/stores/app.js',
+   [['body: ids == null ? {} : { ids }', 'body: { ids: ids || [] }']],
+   'Ⓢ9 🔴🔴'],
 
   ['V1 🔴🔴 附件条改打「我的全部文件」（把别的会话的隐私文件喂进这次对话）',
    'src/views/ChatView.vue',
@@ -1114,9 +1222,27 @@ const MUTATIONS = [
 
   ['V4 🔴 `watch` 去掉 `immediate`（首屏那条入口进来附件条是空的）',
    'src/views/ChatView.vue',
-   [['watch(() => app.conversationId, refreshAtts, { immediate: true })',
-     'watch(() => app.conversationId, refreshAtts)']],
+   [['  refreshAtts()\n}, { immediate: true })',
+     '  refreshAtts()\n})']],
    'Ⓥ5 🔴'],
+  ['V28 🔴🆕 「批准之后才落地的那一份」**不再标"刚生成"**（轮询那条路上把 `true` 丢了）'
+   + ' —— 而它正是真实链路上唯一会跑到的那条',
+   'src/views/ChatView.vue',
+   [['       ⚠️ 这条路径才是 `file_export` 在真实链路上**唯一**的到达方式（见函数头那段）。 */\n    refreshAtts(true)',
+     '       ⚠️ 这条路径才是 `file_export` 在真实链路上**唯一**的到达方式（见函数头那段）。 */\n    refreshAtts()']],
+   'Ⓥ20 🔴🔴'],
+  ['V29 🔴🆕 标记**不再做差集**（整张列表都标上）—— 每一次导出都会把屏上所有 chip 点亮，'
+   + '等于没标',
+   'src/views/ChatView.vue',
+   [['      attNew.value = (d.attachments || []).filter(a => !before.has(a.id)).map(a => a.id)',
+     '      attNew.value = (d.attachments || []).map(a => a.id)']],
+   'Ⓥ26 🔴🔴'],
+  ['V30 🔴🆕 用户**问了新问题**而标记不灭（`send` 里那一句没了）—— 于是它一直亮到切线程为止，'
+   + '"刚生成"变成"这一轮对话里生成过"',
+   'src/views/ChatView.vue',
+   [['  attNew.value = []\n\n  messages.value.push({ role: \'user\', text: q })',
+     '  messages.value.push({ role: \'user\', text: q })']],
+   'Ⓥ26 🔴🔴'],
 
   ['V5 🔴 选完不清 `input.value`（再传同一个文件"点了没反应"）',
    'src/views/ChatView.vue',
@@ -1245,10 +1371,10 @@ const MUTATIONS = [
   ['V15 🔴🔴 chip 的 `×` 改回**二次确认**（用户 2026-10-07 明确说：单个删除不要武装态，'
    + '只有清空才要）',
    'src/views/ChatView.vue',
-   [['              <button class="att-chip-x" @click="removeAtt(a)"\n'
-     + '                      title="从这次对话移除（文件与解析产物一起删掉）">×</button>',
-     '              <button v-if="xArmed === a.id" class="att-chip-x armed" @click="removeAtt(a)"\n'
-     + '                      title="再点一次">确认删</button>\n'
+   [['              <button class="att-chip-x" @click="detachAtt(a)"\n'
+     + '                      title="不再在这次对话里展示（文件不删、解析产物也不删，可在「文件」里下载）">×</button>',
+     '              <button v-if="xArmed === a.id" class="att-chip-x armed" @click="detachAtt(a)"\n'
+     + '                      title="再点一次">确认收起</button>\n'
      + '              <button v-else class="att-chip-x" @click="xArmed = a.id">×</button>']],
    'Ⓥ18 🔴🔴'],
 
@@ -1338,17 +1464,7 @@ const MUTATIONS = [
      '        <div v-if="atts.length" class="att-outer">']],
    'Ⓥ21a 🔴🔴'],
 
-  ['A6 🔴🔴 把滚动层挂到**外层**（「清空」于是落进滚动容器的祖链里，横向一滚就找不着）',
-   'src/views/ChatView.vue',
-   [['        <div v-if="atts.length" class="att-strip">',
-     '        <div v-if="atts.length" class="att-strip att-chips">']],
-   'Ⓥ21b 🔴🔴'],
 
-  ['V19 🔴🔴 清空改成**就地清掉** `atts`（服务端没删成时，这一屏永远看不出来）',
-   'src/views/ChatView.vue',
-   [['    await app.clearAttachments(app.conversationId)\n',
-     '    await app.clearAttachments(app.conversationId)\n    atts.value = []\n']],
-   'Ⓥ22 🔴🔴'],
 
   ['Z10 🔴🔴 `.att-chips` 去掉 `min-width:0`（`overflow-x:auto` 于是永不触发：内容撑宽而非滚动）',
    '../src/octoever/static/css/agent.css',
@@ -1356,9 +1472,46 @@ const MUTATIONS = [
      '.att-chips{flex:1;display:flex;flex-wrap:nowrap;gap:var(--space-2);']],
    'Ⓩ10 🔴🔴'],
 
-  ['Z11 🔴 「清空」的武装态不再与 `:hover` 并列（鼠标停在刚点过的那颗上，武装态当场褪回）',
+  ['F14 🔴 「文件」屏把卸下的行标成**失败色**（用户会去"修"一个没坏的东西）',
+   'src/views/FilesView.vue',
+   [['            <div v-if="r.detached_at" class="fl-detached">',
+     '            <div v-if="r.detached_at" class="fl-bad">']],
+   'Ⓕ13 🔴🔴'],
+
+  ['V27 🔴🔴 附件条那颗**批量按钮**又加回来（模板里冒出 `.att-clear` = 一条看着能批量删/清的路）',
+   'src/views/ChatView.vue',
+   [['          </div>\n        </div>\n        <!-- 🔴 只装**没落库**的那两种结果',
+     '          </div>\n          <button class="att-clear" @click="detachAllAtts" title="全部收起">全部收起</button>\n'
+     + '        </div>\n        <!-- 🔴 只装**没落库**的那两种结果']],
+   'Ⓥ25 🔴🔴'],
+
+  ['Z13 🔴🔴 附件条那条**死规则**又加回来（模板里已经没有这个类，CSS 里留着 ⇒ 下一个人照着读以为能批量动手）',
    '../src/octoever/static/css/agent.css',
-   [['.att-clear:hover,.att-clear.armed{border-color:var(--c-danger);',
-     '.att-clear.armed{border-color:var(--c-danger);']],
+   [['.att-chip-x:hover{opacity:1}\n/* 🔴🆕 2026-10-07：这一颗的',
+     '.att-chip-x:hover{opacity:1}\n.att-clear{border:1px solid var(--c-border)}\n'
+     + '/* 🔴🆕 2026-10-07：这一颗的']],
    'Ⓩ11 🔴🔴'],
+
+  ['Z14 🔴🆕 那一档高亮的样式**没了**（`--c-accent` 被拿掉）—— 表现是用户报的那件事原样'
+   + '回来：导出跑完了，界面上一片安静，没有哪一份看着"是刚出来的"',
+   '../src/octoever/static/css/agent.css',
+   [['--c-accent) 18%,var(--c-surface-alt))}\n',
+     '--c-surface-alt))}\n']],
+   'Ⓩ12 🔴🆕'],
+  ['Z15 🔴🆕 底色 mix 从 **18% 退回 10%**（"加量"那个决定被撤销）—— 蓝还是那条蓝，'
+   + '差别只在**够不够看得见**：用户 2026-10-07 选的就是这一档',
+   '../src/octoever/static/css/agent.css',
+   [['var(--c-accent) 18%,var(--c-surface-alt))}',
+     'var(--c-accent) 10%,var(--c-surface-alt))}']],
+   'Ⓩ12 🔴🆕'],
+
+  ['V24 🔴🔴 chip 那颗 `×` 接回**真删**（用户 2026-10-07 报的现场：点完文件真没了）',
+   'src/views/ChatView.vue',
+   [['    await app.detachAttachments(app.conversationId, [a.id])',
+     '    await app.deleteAttachment(app.conversationId, a.id)']],
+   'Ⓥ18 🔴🔴'],
+
+
+
+
 ]

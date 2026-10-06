@@ -333,7 +333,11 @@ async def test_the_intersection_line_still_holds_when_sync_cannot_clean(sandbox,
     rows = store.load()
     await _index().recall("杭州", rows)                       # 先正常建一遍索引
 
-    async def _noop(self, wanted):
+    # ⚠️ 签名要跟上 `_sync`（`keep` 是 2026-10-07「卸下」那批加的）：写成 `(self, wanted)`
+    # 时 `recall()` 会**抛 TypeError** ⇒ 被它自己的 fail-quiet 吞掉、整条召回退化成
+    # "走原来那条路" ⇒ 本用例变成"召回返回 None"，**红得莫名其妙**（实测过）。
+    # ⛔ 别改成 `*a, **kw` 那种万能签名：那就再也拦不住"`_sync` 的入参变了"这件事了。
+    async def _noop(self, wanted, keep=()):
         return None
     monkeypatch.setattr(AttachmentIndex, "_sync", _noop)
 
@@ -450,3 +454,52 @@ def test_sqlite_backed_rows_survive_a_round_trip(sandbox):
     n = get_meta_session().execute(
         sql_text("SELECT COUNT(*) FROM agent_attachments")).scalar()
     assert n == 1
+
+
+# ── 9. 🆕 卸下（2026-10-07）：它的向量**一片都不许少** ────────────────
+#
+# 🔴 背景：`rows` 是 `load()` 的产物，而 `load()` **已经滤掉了卸下的那几份**
+# （那是「卸下」的定义：不展示也不喂）。而 `_sync` 的清理判据是
+# "集合里有、`wanted` 里没有 ⇒ 已删 ⇒ 删向量" ⇒ 不告诉它一声，
+# 用户点一次「清空」就等于把那份长文档几千片向量一起删掉，
+# **挂回时要重新付一遍 embedding 的钱**（真金白银 + 那一次问答明显变慢）。
+# 而 detach 对用户的承诺是「只是不看它，什么都没删」。
+
+async def test_detaching_a_long_document_keeps_its_vectors(sandbox, provider):
+    """🔴 卸下一份长文档 ⇒ 它的片**一片都不许少**（`keep_ids` 存在的全部理由）。
+
+    ⚠️ 两半都要钉：
+    - 片**还在**（`keep_ids` 挡住了 stale 那一支）；
+    - 但它们**也召不回**（`keep_ids` 只影响清理，⛔ 不参与召回 ——
+      召回只认 `rows`，还有那道 `known` 交集）——
+      只钉前一半的话，"卸下了还在喂"这条也可能绿。
+
+    ⚠️ 必须有**第二份还挂着的长文档**：一份都没有时 `loop` 那层根本不会调
+    `recall()`，`_sync` 也就不跑 ⇒ 向量自然"还在"，用例会**因为没测到**而假绿。
+
+    变异：把 `recall()` 里那句 `keep=keep_ids or ()` 改成 `keep=()`
+    ⇒ 卸下之后那些片被当"已删"清掉 ⇒ 本条变红。
+    """
+    store = _store()
+    gone = _put(store, "要卸的.txt", _line("杭州"))
+    stay = _put(store, "留着的.txt", _line("北京"))
+    assert await _index().recall("杭州", store.load(), keep_ids=[]), "前置条件：索引先建起来"
+
+    def _chunks_of(att: str) -> list[str]:
+        got = _collection().get(
+            where={"username": USER, "conversation_id": CONV}).get("ids") or []
+        return sorted(i for i in got if i.startswith(f"{att}#"))
+
+    before = _chunks_of(gone)
+    assert before, "索引里没有它的片 ⇒ 这条用例根本测不到清理那一步"
+
+    assert store.detach([gone]) == 1
+    mounted = store.load()
+    assert [r["id"] for r in mounted] == [stay], "前置条件：卸下的那份不在注入面里了"
+
+    hits = await _index().recall("杭州", mounted, keep_ids=store.detached_ids())
+
+    assert _chunks_of(gone) == before, (
+        "卸下把它的向量清掉了 —— 那不是「只是不看它」，是把挂回的成本悄悄转嫁给用户")
+    assert all(h["attachment_id"] != gone for h in (hits or [])), (
+        "卸下的文件被召回了 —— 那就是「卸下了还在喂」")

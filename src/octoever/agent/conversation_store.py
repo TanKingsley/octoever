@@ -588,6 +588,7 @@ class AgentConversationStore:
         # 合法取值（"这一轮不带上历史"），`or` 会把它静默换成默认轮数。
         return int(settings.agent_context_turns) if configured is None else configured
 
+
     def history(self, conv_id: str, limit: int | None = None) -> list[tuple[str, str]]:
         """拼模型上下文用的历史 —— 最近 N 轮的 `(问句, 答案)`，时间顺序。
 

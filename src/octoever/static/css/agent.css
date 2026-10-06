@@ -572,6 +572,23 @@ input,select,textarea,button{font-family:inherit}
 .composer-send:disabled{opacity:.4;cursor:not-allowed}
 .composer-send svg{width:16px;height:16px}
 .composer-send.stop{background:var(--c-danger)}
+/* 🆕 2026-10-07 语音输入：**空输入时那颗键是麦克风**（有字才换回发送键）。
+   ⚠️ 底色**沿用 `.composer-send` 的 accent**，⛔ 别做成次级灰：它顶替的正是发送键的
+   位置与分量，做成灰的会让"这里本来能点"当场看不出来（同屏的对比物是 `.new-conv`
+   那种真正的次级动作）。
+   ⚠️ 图标尺寸仍然走 `.composer-send svg` 那条（`:573`）—— 那条**从未生效过**
+   （svg 的宽高是 `icons.js` 里的**行内样式**，普通选择器压不住，见 `:596` 那段实测），
+   所以这一枚与发送键那枚一样是 18px。⇒ 本批**刻意不动**那条既有规则：
+   要修就得一片屏一片屏地看（那段注释里已列全），⛔ 别只顺手修这一处。 */
+.composer-send.mic.rec{background:var(--c-danger);animation:rec-pulse 1.4s ease-in-out infinite}
+/* 呼吸圈：录音中唯一要传达的是"**现在还在录**"——静止的红块看不出它是活的，
+   而用户最怕的正是"我到底停了没有"。⚠️ 用 `box-shadow` 而不是改尺寸：
+   改尺寸会推着左右布局动（`.composer-box` 是 flex 行），一个会呼吸的按钮
+   把输入框挤得忽宽忽窄。 */
+@keyframes rec-pulse{0%,100%{box-shadow:0 0 0 0 rgba(0,0,0,0)}50%{box-shadow:0 0 0 3px var(--c-danger-light)}}
+/* ⚠️ `disabled`（正在转写）时 `animation` 必须停 —— 那一刻它已经**不在录**了，
+   还在呼吸就是在说反话。`:disabled` 的 `opacity:.4`（`:572`）照旧。 */
+.composer-send.mic:disabled{animation:none}
 .composer-foot{margin-top:7px;font-size:11px;color:var(--c-text-muted);display:flex;justify-content:space-between;gap:var(--space-4);align-items:center}
 /* 右侧一组（新对话 + 数据脱敏）：外面那层是 space-between，三个孩子会让提示跑到中间去 */
 .composer-foot .foot-right{display:flex;align-items:center;gap:var(--space-4)}
@@ -3001,6 +3018,10 @@ body.col-resizing iframe{pointer-events:none}
 .fl-name{font-size:13px;color:var(--c-text);white-space:nowrap;overflow:hidden;
   text-overflow:ellipsis;margin-bottom:2px}
 .fl-bad{font-size:11px;line-height:1.6;color:var(--c-danger-text);margin-top:2px}
+/* 🆕 2026-10-07：这份**从那次对话卸下了**（不是删除，见 `ChatView` 那颗「全部收起」）。
+   🔴 中性色、⛔ **不是** `.fl-bad` 那套红：卸下是正常状态；画成红的，
+   用户会去"修"一个根本没坏的东西。⚠️ 与 `.fl-bad` 可以同时出现（卸下 + 解析失败）。 */
+.fl-detached{font-size:11px;line-height:1.6;color:var(--c-text-secondary);margin-top:2px}
 /* 🔴 删除的**武装态**必须与 `:hover:not(:disabled)` **同层并列**（本仓的老坑）：
    `.tk-btn.danger:hover:not(:disabled)` 是 (0,4,0)，只写 `.fl-row .tk-btn.armed`
    (0,3,0) 的话，鼠标停在刚点过的那颗按钮上时规则**被 hover 吃掉** ——
@@ -3031,6 +3052,18 @@ body.col-resizing iframe{pointer-events:none}
    而"这份读不出内容"这件事只有用户看得见才能处置（重传 / 换个格式）。 */
 .att-chip.bad{border-color:color-mix(in srgb,var(--c-danger) 40%,transparent);
   color:var(--c-danger-text);background:var(--c-danger-light)}
+/* 🔴🆕 2026-10-07：**刚生成的那一份**在条上高亮，直到用户发出下一个问题
+   🔴 用户同日问过「用粉红合适吗」⇒ **不合适**，所以这里是同一档蓝的**加量**而不是
+   换色相：粉在 `--c-danger`(#ef4444) 那条轴上，而那根轴已被"解析失败"独占
+   （11px 的 chip 上分不开，误读方向是"这份文件坏了"）。10%→18% 就是那个答复。
+   （用户拍板：「让用户清楚知道在哪」）。导出的文件是**后台跑完才冒出来**的，
+   而本轮之前它连条上都不出现 ⇒ 没有这个标记，用户只能靠"记得刚才发生过导出"。
+   🔴 走 `--c-accent`（"新的 / 可以点"的蓝），⛔ 别用 `--c-danger`：红在这一族里
+   已经被"解析失败"独占（见上面那条 `.att-chip.bad`），两件事长成一个样子最难自查。
+   ⚠️ 特异性与 `.att-chip.bad` **同为 (0,2,0)** ⇒ 两者在同一颗 chip 上不会同时出现
+   （刚导出的那份必然 `ready`），⛔ 别为"万一"再加 `!important`。 */
+.att-chip.new{border-color:var(--c-accent);
+  background:color-mix(in srgb,var(--c-accent) 18%,var(--c-surface-alt))}
 .att-chip-i{display:inline-flex;flex-shrink:0;opacity:.75}
 /* 🔴🔴 这三条（本行 + 下面 `.att-row-i` / `.att-add` 各一条）**必须带 `!important`**：
    `Icons` 的 `I()` 发的是**内联** `style="width:18px;height:18px"`，内联**必胜**任何
@@ -3068,32 +3101,35 @@ body.col-resizing iframe{pointer-events:none}
 /* 🔴🆕 2026-10-07：这一颗的**武装态整块撤掉**（用户拍板「单个删除不需要武装态，
    只有清空才需要」）⇒ 原来那两条 `.att-chip-x.armed{…}`（「确认删」的红字 + 字号
    回落）是死规则，一并删了，⛔ 别留着当"备用"。
-   ⚠️ 顺带记一笔本仓的老坑，下面 `.att-clear` 那条还在踩它：武装态必须与 `:hover`
-   **同层并列**（`.X:hover,.X.armed{…}`）。同特异性下**后写的赢** ⇒ 分开写成
-   `.X.armed{…}` 且排在 `:hover` 前面时，鼠标停在刚点过的那颗上武装态**当场褪回**
-   （表现是"点了按钮，按钮没变"）。这一颗不再武装，于是这条对它失效 —— 但那个
-   坑本身还在，`.att-clear` 那一条就是为它写的。 */
+   ⚠️ 顺带记一笔本仓的老坑：武装态必须与 `:hover` **同层并列**（`.X:hover,.X.armed{…}`）。
+   同特异性下**后写的赢** ⇒ 分开写成 `.X.armed{…}` 且排在 `:hover` 前面时，鼠标停在
+   刚点过的那颗上武装态**当场褪回**（表现是"点了按钮，按钮没变"）。
+   本条这一屏上已经**没有任何武装态的附件按钮**了（下一段里那几条 2026-10-07 全撤了）
+   —— 但那个坑本身还在，现存的实例是「文件」那一屏的
+   `.fl-row .tk-btn.danger.armed`（见本文件那一段，它必须带着 `.danger`）。 */
 .att-chip-x:hover{opacity:1}
-/* 🔴🆕 2026-10-07：附件条上那颗「清空」（用户报的「要一个个点不成」）。
-   ⚠️ 它住在 `.att-strip`（**定位层**）而⛔ **不在** `.att-chips`（滚动层）里：
-   放进滚动层会跟着 chip 一起滚走，而它的全部价值就是"一直在那儿"。
-   `flex-shrink:0` 保证它永不被 chip 挤扁（同上一条 `.att-chip-s` 的理由）。 */
-.att-clear{flex-shrink:0;border:1px solid var(--c-border);background:none;cursor:pointer;
-  padding:3px 9px;font-size:11px;line-height:1.5;border-radius:var(--radius-xs);
-  color:var(--c-text-secondary);white-space:nowrap}
-/* 🔴🔴 武装态必须与 `:hover` **同层并列**（本仓栽过多次的老坑，同上面 `.att-chip-x`）：
-   同特异性下**后写的赢**，而 `.armed` 那条排在 `:hover` 前面 ⇒ 鼠标停在刚点过的那颗上时
-   武装态**当场褪回**（表现是"点了清空，按钮没变"）。
-   ⚠️ **刻意不写 `:not(:disabled)`**：这颗按钮从不 disable，而 `:not(…)` 会把特异性抬到
-   (0,3,0)、反过来**压过** `.armed`(0,2,0) —— 那是同一个坑的另一个方向
-   （`.att-add:hover:not(:disabled)` 那条写得，是因为它真的会 disable）。 */
-.att-clear:hover,.att-clear.armed{border-color:var(--c-danger);
-  color:var(--c-danger-text);background:var(--c-danger-light)}
+/* 🔴🆕 2026-10-07：这一条上原来那颗「清空」（后来的「全部收起」）**整块撤下** ——
+   用户拍板：这一排只需要"点 chip 上那颗 `×` 就不再展示"这一件事，
+   不需要"全部收起来 / 挂回"那一套。
+   ⇒ `.att-clear` / `.att-clear:hover` / `.att-detached` / `.att-remount` 四条
+   （以及更早的 `.att-clear.armed`）**都不该存在**：模板里已经没有这些类，
+   留着就是死规则 —— 而它们的名字还说着"删 / 清"，下一个人照着读会以为
+   这一排能批量动手。⛔ 别为了"以后可能用到"留着（本仓为同族的死规则栽过几次）。
+   ⚠️ `.att-strip`（定位层）与 `.att-chips`（滚动层）两层**照旧**：一个行容器 +
+   一个可滚动子项，这一层今天没有常驻元素，将来要加"不跟着滚"的东西仍住这一层。 */
 .att-rows{margin-bottom:7px}
 .att-row{display:flex;gap:6px;align-items:flex-start;font-size:11px;line-height:1.6;
   color:var(--c-danger-text)}
 .att-row-i{display:inline-flex;flex-shrink:0;margin-top:2px}
 .att-row-i svg{width:12px!important;height:12px!important}
+/* 🆕 2026-10-07 语音输入失败那一行（「`.att-rows` 的孪生」——同一位置、同一形状、
+   同一条纪律：**就地显示、常驻到下一次动作**，⛔ 不弹 toast、不自动消失）。
+   ⚠️ 它是 `.composer` 的**直接子元素**且带 `v-if` —— 这正是 `checks/
+   filesview_struct_check.js` 那条 Ⓥ23 允许的形状（没录过音时**一行都不占**）；
+   ⛔ 别把这一行塞进 `.composer-box` 里：那会把输入框那格挤窄。 */
+.rec-err{display:flex;gap:6px;align-items:flex-start;margin-bottom:7px;
+  font-size:11px;line-height:1.6;color:var(--c-danger-text)}
+.rec-err svg{width:12px!important;height:12px!important;flex-shrink:0;margin-top:2px}
 /* 🆕 2026-10-07：「+ 文件」搬进 `.composer-foot`（原来是 `.att-bar` 独占一行，
    见模板里那条注释）。⇒ 那条 `.att-bar{display:flex;…;margin-bottom:7px}` **整条删掉**
    —— 留着就是死规则（模板里已经没有这个类），而且它会随 `.att-strip`/`.att-rows`

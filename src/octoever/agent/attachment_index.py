@@ -50,7 +50,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Iterable
 
 from ..models.agent_attachment import KIND_CHUNKED, STATUS_READY
 
@@ -140,6 +140,7 @@ class AttachmentIndex:
 
     async def recall(
         self, question: str, rows: list[dict], limit: int = RECALL_TOP_K,
+        keep_ids: list[str] | None = None,
     ) -> list[dict] | None:
         """按**相关性**挑出长文档里最相关的几片；**任何失败一律 `None`**。
 
@@ -153,6 +154,13 @@ class AttachmentIndex:
 
         🔴 返回的每一项都**必定**属于 `rows` 里某一份 `chunked` 附件（交集那道校验）；
         顺序**不是**相关度序 —— 选择按相关度，**呈现按原文序**（见下面那段注释）。
+
+        🆕 `keep_ids` = **要把向量保住的那几份**（当前实现里就是「被用户卸下的」，
+        `AgentAttachmentStore.detached_ids()` 的产物）。它**只影响清理、不影响召回**：
+        没有它，`rows` 里少掉的每一份都会被 `_sync` 当成"已删"而删掉向量 ——
+        而"卸下"对用户的承诺是"只是不看它，什么都没删"（`detach()` 的 docstring）。
+        ⛔ 别拿它当"这些文件也要能召回"：召回面**只认 `rows`**，卸下的文件
+        即使向量还在也召不回（下面那道 `known` 交集）。
         """
         if not self.scoped or limit <= 0 or not (question or "").strip():
             return None
@@ -170,7 +178,7 @@ class AttachmentIndex:
             # 危害是"占磁盘 + 下次重建时白算一遍"，不是串数据）。
             # ⚠️ 代价可接受：空桶这一次 `missing` 为空 ⇒ **不会算任何向量**，
             # 只多一次 `get()` 往返（与记忆为每个用户做的那次同量级）。
-            await self._sync(wanted)
+            await self._sync(wanted, keep=keep_ids or ())
             if not wanted:
                 return None
             hits = await self._search(question, limit)
@@ -231,11 +239,15 @@ class AttachmentIndex:
             )
         stamp_collection(self._collection, provider)
 
-    async def _sync(self, wanted: list[dict]) -> None:
+    async def _sync(self, wanted: list[dict], keep: Iterable[str] = ()) -> None:
         """把集合补齐到与**表**一致：缺的补上、多出来的（已删附件）删掉。
 
         ⚠️ `get(where=...)` 只取 id/metadata、不取向量 ⇒ 每次召回多一次很轻的往返。
+
+        ⚠️ `keep` = **本轮不算"已删"** 的那几份（卸下的，见 `recall` 的 docstring）。
+        它只**收窄**清理范围，⛔ 绝不参与"要不要索引"：`wanted` 仍是唯一依据。
         """
+        keep_set = {str(i) for i in (keep or ())}
         want: dict[str, str] = {}
         #: 读不到解析产物的那几份。🔴 **必须单独记着** —— 它们这一轮没进 `want`，
         #: 若不加区分就会被下面那句 stale 删掉；而"读盘偶发失败"与"用户删了文件"
@@ -255,10 +267,16 @@ class AttachmentIndex:
         ).get("ids") or [])
         got_set = set(got)
 
-        # ⚠️ 判据必须是 `not in want and 不属于 protected`：只写前半句，
-        # 上面那次"读盘失败"就会把好好的索引清掉，而**日志里只有一条 warning**。
+        # ⚠️ 判据必须是 `not in want and 不属于 protected and 不属于 keep`：只写前半句，
+        # 上面那次"读盘失败"就会把好好的索引清掉，而**日志里只有一条 warning**；
+        # 少了 `keep` 那一项，"用户卸下一份长文档"会把它几千片向量当垃圾删掉
+        # （挂回时重新付一遍 embedding 的钱），而**同样只有一条 debug 日志**。
+        # 🔴 `keep` 与 `protected` 是**两个不同的理由**（一个"这轮读不到"、一个"用户
+        # 明说不看"），这里合并成同一个判据，⛔ 别把两个集合在赋值处合成一个 ——
+        # 那样将来谁想改其中一个的理由，就会顺手改掉另一个的行为。
         stale = [i for i in got
-                 if i not in want and _att_of(i) not in protected]
+                 if i not in want and _att_of(i) not in protected
+                 and _att_of(i) not in keep_set]
         if stale:
             self._collection.delete(ids=sorted(stale))
 
