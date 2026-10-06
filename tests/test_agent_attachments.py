@@ -309,6 +309,32 @@ def test_delete_removes_row_and_file(sandbox):
     assert st.delete(att_id) is False, "第二次删应该是 no-op"
 
 
+def test_delete_takes_the_parsed_sidecar_too(sandbox):
+    """🔴🔴 删一份附件必须**两份文件一起删**（原字节 + `{id}.parsed.txt`）。
+
+    变异：把 `delete()` 里那句 `targets = (disk, self.text_path_of(...))` 改回
+    只删 `disk` ⇒ 本用例变红。
+
+    🔴🔴 为什么这条是**安全**问题而不是磁盘卫生：旁挂那份是**这份文档的全文纯文本**。
+    只删原字节的话，用户删掉一份敏感 PDF 之后**字节没了、文本还留在盘上** ——
+    而界面两处（对话屏 chip 的 `title`、文件板块那一行的删除按钮）都写着
+    「文件与解析产物一起删掉」，**两处都在说假话**，且没有任何入口能再删掉它
+    （表里的行已经没了，`load()` 列不出来 ⇒ 界面上这份文件**看起来已经消失**）。
+    ⚠️ 这不是假设：现场实测过 `data/default/agent_attach/{conv}/` 里躺着
+    7 个 `.parsed.txt` 而表里 0 行。"""
+    conv = _cid()
+    st = _store(conv)
+    att_id = st.store(data=b"raw bytes", filename="敏感.pdf", ext="pdf",
+                      kind=A.KIND_FULL, text_chars=6, text="这份文档的全文正文")
+    assert att_id
+    raw, parsed = st.path_of(att_id, "pdf"), st.text_path_of(att_id)
+    assert raw.exists() and parsed.exists(), "夹具自己就没铺好两份文件"
+
+    assert st.delete(att_id) is True
+    assert not raw.exists(), "原字节还在"
+    assert not parsed.exists(), "🔴 解析产物还在（全文正文留在了盘上）"
+
+
 # ═══════════════════════════════════════════════════════════
 #  6. 级联一：删对话
 # ═══════════════════════════════════════════════════════════
@@ -976,6 +1002,9 @@ def test_upload_list_download_roundtrip(sandbox, _user, monkeypatch):
     assert out["count"] == 1
     r0 = out["results"][0]
     assert r0["status"] == STATUS_READY and r0["kind"] == A.KIND_FULL
+    assert r0["size_bytes"] == len(body), (
+        "🔴 上传结果没报这份文件的大小 —— 对话屏那条 chip 与「文件」屏那一行"
+        "显示的是同一个数，缺了它界面上就只有文件名、没有大小（用户的原话）")
     conv, att = out["conversation_id"], r0["attachment_id"]
     assert conv and att
 
@@ -1018,6 +1047,20 @@ def test_upload_rejects_bad_files_without_storing_them(sandbox, _user, monkeypat
         assert by[name]["attachment_id"] == "", f"{name} 不该有 id"
 
     assert c.get(_url(out["conversation_id"])).json()["count"] == 1, "被拒的留下了行"
+
+    # 🔴🔴 `size_bytes` 的 **`0` = "不知道"，⛔ 不是"0 字节"**（见
+    # `upload_attachments` 的 docstring）：界面上据此**不显示**那一格。
+    # ⚠️ 「不支持的文件类型」那一支**刻意在 `read()` 之前就拒掉** —— 读一个 20MB 的
+    # 文件只为了说"类型不对"是本仓明令禁止的 ⇒ 它**根本没有字节数可报**。
+    # ⇒ 这一条钉的正是"那一支不许瞎填一个数"：填 `len(raw)` 就得先读，填个估摸值
+    # 就会让界面上出现一个**看起来很像真的**大小。
+    assert by["坏东西.exe"]["size_bytes"] == 0, "后缀被拒的那支不该有字节数"
+    # ⚠️ 「太大」这一支**是**读到字节之后才判的 ⇒ 它有（而且只有一个）正确答案：
+    # 超限的文件恰恰是用户最需要看到自己传了多大的那种。
+    assert by["太大.txt"]["size_bytes"] == A.MAX_FILE_BYTES + 1
+    # ⚠️ 「空文件」这一支也是 0，但这里是**真的** 0 字节 —— 两种含义在这里重合了。
+    # 可以重合：拒绝原因那句写着"文件是空的"，界面隐藏不隐藏这一格都不产生歧义。
+    assert by["空文件.txt"]["size_bytes"] == 0
 
 
 def test_more_files_than_the_batch_cap_is_400(sandbox, _user, monkeypatch):

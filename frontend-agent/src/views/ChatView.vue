@@ -294,9 +294,37 @@
                 :title="a.status === 'ready'
                   ? `${a.filename} · 解析出 ${a.text_chars} 字 · 提问时会自动读取`
                   : `${a.filename} · ${a.error || '没有解析成功'}（内容这轮用不了，文件本身还在）`">
-            <span class="att-chip-i" v-html="Icons.doc"></span>
+            <span class="att-chip-i" v-html="attIcon(a.ext)"></span>
             <span class="att-chip-t">{{ a.filename }}</span>
-            <button class="att-chip-x" @click="removeAtt(a)"
+            <!-- 文件大小**接在名字后面**（用户 2026-10-07 拍板）。名字那一截继续吃
+                 省略号，这一格是 `flex-shrink:0` ⇒ ⛔ 不会被名字挤掉。
+                 `v-if` 判的是真值：`size_bytes` 是整数，`0` = 服务端**不知道**大小
+                 （见 `lib/format.js` 那条）—— 那时整格连分隔号一起不出现，
+                 ⛔ 别渲染成「0 B」。 -->
+            <span v-if="a.size_bytes" class="att-chip-s">{{ sizeIfKnown(a.size_bytes) }}</span>
+            <!-- 🔴🆕 2026-10-07：**下载键**。
+                 此前全仓唯一能下载的入口是「文件」那一屏，而工具返回给模型的文案写的是
+                 「可以在**对话的**「文件」处下载」—— 界面上**没有这个对应物**。
+                 模型照着说、用户回对话里找，找到的是一颗**点了没反应**的 chip
+                 （而它上面唯一的按钮是 `×`）。⇒ 这句文案要么改掉、要么让它成真，
+                 这里选的是**让它成真**。
+                 🔴 用 `app.conversationId` 而**不是** `a.conversation_id`：会话级那条
+                 读路径的行里**没有** `conversation_id`（`_row_dict` 不含它，只有
+                 「文件」屏那条用户级端点才补上）⇒ 写成 `a.conversation_id` 会拼出
+                 `/attachments/undefined/{id}`，**404**。而这里用当前线程是**对的**：
+                 `refreshAtts` 已经把"迟到的响应"挡在外面了（那一段的 id 比对）。
+                 ⚠️ 加裸 `download`（同「文件」屏那一行）：文件名由服务端的
+                 `Content-Disposition` 给，两处**同一个口径**。 -->
+            <a class="att-chip-d" :href="app.attachmentUrl(app.conversationId, a.id)" download
+               v-html="Icons.download" title="下载这份文件（拿回和传上去时一样的原字节）"></a>
+            <!-- 🔴 **武装态**：这颗按钮**直接删行 + 删文件**（没有回收站）。
+                 原来是一点就删 —— 而它现在紧挨着刚加的那颗下载键，误点的代价从
+                 「多点一下」变成了「刚导出的文件没了」。照「文件」屏那两颗的做法
+                 （`ConversationList` 立的规矩）：一次点击只把它换成「确认删除」。
+                 ⚠️ 武装态**必须与 `:hover` 那条同层并列**（本仓的老坑，见 `agent.css`）。 -->
+            <button v-if="attArmed === a.id" class="att-chip-x armed" @click="removeAtt(a)"
+                    @blur="attArmed = ''" title="再点一次：删掉这份文件（文件与解析产物一起删）">确认删</button>
+            <button v-else class="att-chip-x" @click="attArmed = a.id"
                     title="从这次对话移除（文件与解析产物一起删掉）">×</button>
           </span>
         </div>
@@ -308,7 +336,11 @@
         <div v-if="upRows.length" class="att-rows">
           <div v-for="(r, i) in upRows" :key="i" class="att-row">
             <span v-html="Icons.alert" class="att-row-i"></span>
-            <span>{{ r.filename }}：{{ upText(r) }}</span>
+            <!-- 大小放在括号里（用户 2026-10-07 要看大小）—— 最有用的一支是
+                 「超过 20MB 限制」那条：只说超限，用户不知道自己超了多少。
+                 ⚠️ `rejected` 里的「不支持的文件类型」那一支**刻意没有大小**
+                 （服务端在 `read()` 之前就拒了）⇒ 括号整块不出现，⛔ 不是「0 B」。 -->
+            <span>{{ r.filename }}<template v-if="r.size_bytes">（{{ sizeIfKnown(r.size_bytes) }}）</template>：{{ upText(r) }}</span>
           </div>
         </div>
         <div class="att-bar">
@@ -423,6 +455,7 @@ import TracePanel from '../components/TracePanel.vue'
 import TaskCard from '../components/TaskCard.vue'
 import ConversationList from '../components/ConversationList.vue'
 import { labelOf } from '../lib/tool-labels.js'
+import { sizeIfKnown } from '../lib/format.js'
 import { secs } from '../lib/duration.js'
 import { copyText } from '../lib/clipboard.js'
 import { useColumnResize } from '../lib/useColumnResize.js'
@@ -536,6 +569,11 @@ const taEl = ref(null)
 const atts = ref([])
 const upRows = ref([])
 const uploading = ref(false)
+/* 移除附件那颗按钮的**武装态**（一次点击只换成「确认删」）。
+   🔴 加它的理由不是"删除要慎重"这种一般性说法，是**这颗按钮的位置变了**：
+   它现在紧挨着新加的下载键（`↓` 与 `×` 相距不到 20px），而它**一点就删行 + 删文件**
+   （没有回收站）。⇐ 「文件」屏那两颗按钮、以及对话列表那次，都是同一个处置。 */
+const attArmed = ref('')
 const dragOn = ref(false)
 const fileEl = ref(null)
 
@@ -547,6 +585,28 @@ const attHint = computed(() => {
     ? `${n} 份文件 · 其中 ${bad} 份解析失败（内容这轮用不了，但文件本身能下载）`
     : `${n} 份文件已就绪 —— 每轮提问都会自动读它们`
 })
+
+/** 按**后缀**挑图标（字形在 `components/icons.js` 那一节，全部逐字来自主仓）。
+ *
+ *  🔴 键是**后缀**、取值是**封闭集合** ⇒ "认不出的后缀"这一支在界面上**不可能**出现
+ *  （上传端点先按白名单拒掉），真出现了回落到 `file` —— ⛔ 不是空白。
+ *  ⚠️ `ext` 由服务端给的是**白名单校验的产物**（⛔ 不是从 `filename` 现切的开放集合），
+ *  所以这里可以放心按它分叉。
+ *  ⚠️ `csv` 与 `xlsx` / `xls` **共用** `excel`：主仓另有一颗逐字可拷的 `csv`，但它里面
+ *  是一个 `<text>CSV</text>` —— 12px 下那是一团糊，而这一族的页面轮廓本来就一样、
+ *  分辨全靠那个小色块的**颜色**。两者都是"表格"，合并是**有意的**。
+ */
+const ATT_ICONS = {
+  pdf: Icons.pdf,
+  docx: Icons.word, doc: Icons.word,
+  xlsx: Icons.excel, xls: Icons.excel, csv: Icons.excel,
+  png: Icons.image, jpg: Icons.image, jpeg: Icons.image,
+  webp: Icons.image, gif: Icons.image,
+  // ⚠️ `md` / `txt` **故意不列** —— 它们落在下面那句默认里，就是 `file` 的意思。
+}
+function attIcon(ext) {
+  return ATT_ICONS[String(ext || '').toLowerCase()] || Icons.file
+}
 
 async function refreshAtts() {
   const cid = app.conversationId
@@ -615,6 +675,7 @@ function upText(r) {
  *  🔴 删完**重拉**而不是本地 `filter` 掉：本地删掉的话，"服务端其实没删成"
  *  在这一屏上永远看不出来 —— 刷新一下它又回来了。 */
 async function removeAtt(a) {
+  attArmed.value = ''
   try {
     await app.deleteAttachment(app.conversationId, a.id)
     await refreshAtts()
@@ -647,6 +708,40 @@ const pinnedTasks = computed(() => {
 })
 /** `taskId -> 停止函数`。**卸载时必须逐个停掉**（见 `pollTask` 的注释）。 */
 const polls = new Map()
+
+/* 🆕 2026-10-07：「**点了批准之后才落地的那份导出**」—— 这条链路上有个坑，
+   而它正是 `file_export` 在真实链路上**唯一**的到达方式。
+ *
+ * 🔴 `file_export` 的 `needs_approval=True`（`agent/tools.py` 的 `FILE_EXPORT`）⇒
+ * 模型调它时，循环在 **K1′** 停下（`loop.py::_stop_for_approval` 第 3 步抛 `_Paused`），
+ * **这一轮的 SSE 流当场就断了**。用户点「批准」之后，`begin_after_decision` 在
+ * **服务端**把执行体接回去（同一个 `task_id`），工具跑完那一帧 `tool_result`
+ * —— **没有任何人在读它**（原流的 reader 早退出了）。
+ * ⇒ 只在 `HANDLERS.tool_result` 里判 `p.tool === 'file_export'` 的话，
+ * 这条路径上「角标」与「附件条」**两个信号一个都不会来**；
+ * 而"刷新一下就好了"正是它骗过自查的方式：`onMounted` 那条路一直有 `refreshAtts()`。
+ *
+ * ⇒ 这里改成**问服务端**：等这一行的 `pending_decisions` 里出现过 `file_export`、
+ * 且它已经走到终态，就重算一次。⛔ 不是 `+1`、也不是本地插一条 —— 拒绝时服务端
+ * 本来就没有新行，重算出来自然是 0（与 `stores/app.js::noteExported` 同一条纪律）。 */
+const exportPending = new Set()
+
+/** 见上面 `exportPending` 那段。`row` 可能是 `null`（轮询断了），那时什么也不做。 */
+function trackExportGate(row) {
+  if (!row || !row.id) return
+  const pend = (row.pending_decisions || []).some(d => d && d.tool === 'file_export')
+  if (pend && row.status === 'waiting_human') { exportPending.add(row.id); return }
+  /* 🔴 判**终态**而不是"离开 `waiting_human` 的那一刻"：批准之后那一跳是
+     `waiting_human → running`，而工具**还没跑**（接回去才刚开始）⇒ 在那一跳上重算，
+     重算到的是 0。终态才保证它已经落过库了。 */
+  if (exportPending.has(row.id) && isTerminal(row.status)) {
+    exportPending.delete(row.id)
+    app.noteExported()
+    /* ⚠️ 附件条也要一起刷：导出的那份要立刻出现在输入框上方那一条里，
+       ⛔ 不是等下次切线程/刷新页面才冒出来。 */
+    refreshAtts()
+  }
+}
 
 async function refreshTasks() {
   try {
@@ -700,6 +795,7 @@ function watchTask(id) {
 /** 把回读到的**权威行**贴回它该在的地方（气泡里 / 钉住的列表里）。 */
 function applyRow(row) {
   if (!row || !row.id) return
+  trackExportGate(row)
   const m = messages.value.find(x => x.taskId === row.id)
   if (m) { m.task = row; return }
   const i = pinnedAll.value.findIndex(t => t.id === row.id)
@@ -707,6 +803,11 @@ function applyRow(row) {
 }
 
 function onTaskEnd(id, row, err) {
+  /* ⚠️ 终态那一跳有时**只落在 `onEnd` 这一条路上**（`pollTask` 是在
+     `isTerminal` 那一下同时 `onTick` + `onEnd` 的，但 404 / 超时 / 网络断
+     那几条只有 `onEnd`）⇒ 这里再调一次。它是幂等的：`exportPending` 里那条
+     已经在 `applyRow` 里删掉了，这里就是一个 no-op。 */
+  trackExportGate(row)
   const m = messages.value.find(x => x.taskId === id)
   /* 🔴 「轮询停了」有三种，**只有一种是「它不在了」**（`stores/app.js` 里那段有全表）：
      · 404 ⇒ 真不在我的作用域里了（换账号 / 被清）；
@@ -1404,6 +1505,34 @@ const HANDLERS = {
       // ⛔ **不要 `|| 1`** —— 模板按 `> 1` 判，`undefined > 1` 是 false，正好是"不显示"，
       // 而 `|| 1` 会把未知说成"确实只试了一次"（两者在排障时意思相反）。
       p.attempts = evt.attempts
+    }
+    /* 🆕 2026-10-07：模型**刚导出了一份文件** —— 文件落在**另一屏**（侧栏「文件」）里，
+       用户此刻正看着对话，此前**没有任何信号**。
+
+    🔴🔴 **这一段不是主路径** —— `file_export` 的 `needs_approval=True` ⇒ 真实链路上
+       它必然先停在 K1′ 等人点头，而**那一停就把这一条 SSE 流断掉了**（`_Paused`），
+       批准之后工具跑完的那一帧 `tool_result` **没有 reader**（恢复是服务端自己接着跑的）。
+       ⇒ 真正管用的是 `trackExportGate()`（轮询那条路）。这一段留着是给
+       "将来某个不需要确认的导出"兜底，⛔ 别因为它在这就以为主路径接上了 ——
+       本轮用户报障「刷新一下才出现」就是这么来的。
+
+       🔴 判据是 `p.tool === 'file_export'` **且 `evt.ok`**：
+       · 只判工具名 ⇒ 导出**失败**（格式不认识 / 缺库 / 存盘失败）也白跑一趟；
+       · 只判 `evt.ok` ⇒ 任何工具成功都白跑一趟。
+       ⚠️ **别把这两个读成正确性边界**：角标不是就地加的，`noteExported()` 每次都拿
+       `listMyFiles()` **重算** —— 导出失败时服务端本来**没有新行**，重算出来自然是 0，
+       谎报不出来。这两句是**省一次请求**，⛔ 不是"少了它就会冒假角标"。
+       ⚠️ `p` 可能取不到（`evt.idx` 对不上任何一条时那个兜底也会落空）⇒
+       这一句跟着 `p` 一起判，别写成"取不到 tool 名就当不是导出"那种默认。
+
+       ⚠️ 顺带 `refreshAtts()`：跑完一轮**此前不刷附件条**（只在挂载/切线程/上传/移除时刷）
+       ⇒ 刚导出的文件**连「本次对话」那条 chip 里都不出现**，而本轮新加的那颗下载键
+       正是挂在那条 chip 上的 —— 不刷就等于这个功能只对"刷新过页面的人"生效。
+       🔴 两个 `await` 都**不阻塞**这一帧的渲染（`tool_result` 之后还有后续帧要处理），
+       但也不能 fire-and-forget 到 `void`：读失败在 store 里自己吞掉了，不会外抛。 */
+    if (p && p.tool === 'file_export' && evt.ok) {
+      app.noteExported()
+      refreshAtts()
     }
   },
 

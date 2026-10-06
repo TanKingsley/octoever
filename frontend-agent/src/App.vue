@@ -33,9 +33,35 @@
                业务屏与平台配置**之间**，分的是三类东西；现在「对话」本身就是
                那张编排面，再给它单列一组就等于把业务屏劈成两半。 -->
           <div v-if="t.sep" class="nav-sep"></div>
+          <!-- 🔴 「文件」那一项上的**未读角标**（🆕 2026-10-07）。
+               用户原话：「既然导出了文件，是不是左边栏的文件 tab 页要有个标识，
+               这样用户清楚知道出现在了哪里」—— 模型导出之后文件落在**这一屏**里，
+               而用户正看着对话屏，此前没有任何信号。
+
+               ⚠️ 判据 `t.key === 'files'` 与 `app.filesUnread` **两件都要**：
+               前者把角标钉在这一项上（⛔ 别写成"第几个 tab"—— 顺序会变），
+               后者是那个数（0 时整块不渲染，⛔ 不显示「0」）。
+
+               🔴 `:title` **要跟着换**：折叠时这一项只剩图标（`font-size:0`），
+               角标是唯一的信号 —— 不换 title 的话，折叠态下把鼠标放上去
+               得到的是「文件」，而看不到"有几份新的"。
+
+               🔴🆕 角标现在挂在**图标自己**的右上角（用户：「能不能用红色啊，
+               然后在对应 svg 的右上角，目前是在 svg 正上方了」）⇒ 图标与角标
+               一起套进 `.nav-icon-wrap`（那一层是 `position:relative`，角标靠它定位）。
+               ⛔ 别把角标提回 `.nav-item` 的子元素：`.nav-item` 本身也是定位元素，
+               提回去就是**静默飞回旧位置**（在图标正上方 `right:8px`），而 build
+               与所有结构断言**全绿**（`Ⓐ4` + `Ⓩ7` + 变异 `A4` 钉的就是这一条）。 -->
           <div class="nav-item" :class="{ active: app.activeTab === t.key }"
-               @click="app.activeTab = t.key" :title="t.label" style="justify-content:flex-start;">
-            <span v-html="t.icon" class="nav-icon"></span>
+               @click="app.activeTab = t.key"
+               :title="t.key === 'files' && app.filesUnread
+                 ? `${t.label} · ${app.filesUnread} 份还没看过`
+                 : t.label"
+               style="justify-content:flex-start;">
+            <span class="nav-icon-wrap">
+              <span v-html="t.icon" class="nav-icon"></span>
+              <span v-if="t.key === 'files' && app.filesUnread" class="nav-badge">{{ app.filesUnread }}</span>
+            </span>
             <span v-show="!sidebarCollapsed">{{ t.label }}</span>
           </div>
         </template>

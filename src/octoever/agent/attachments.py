@@ -549,10 +549,21 @@ class AgentAttachmentStore:
             session.close()
 
         # 表先删掉了 ⇒ 这一步失败只是磁盘垃圾（同三条级联的不对称推理）
+        #
+        # 🔴🔴 **两份文件都要删**（原字节 + 解析产物）。第一版只删了 `path_of` 那一份，
+        # 而 `{id}.parsed.txt` 是**这份文件的全文纯文本** —— 用户删掉一份敏感文档之后
+        # 字节没了、**文本还留在盘上**，而界面（对话屏 chip 的 title、文件板块那一行）
+        # 写着「文件与解析产物一起删掉」，**两处都在说假话**。
+        # ⚠️ 只有**这一条**入口漏：另外三条（删对话 / 空间注销 / TTL）走
+        # `purge_for_conversations` 的 `rmtree`，整个目录一起没。现场实测过：
+        # `data/default/agent_attach/{conv}/` 里躺着 7 个 `.parsed.txt`、表里 0 行。
         disk = self.path_of(attachment_id, ext)
-        if disk is not None:
+        targets = (disk, self.text_path_of(attachment_id))
+        for p in targets:
+            if p is None:
+                continue
             try:
-                disk.unlink(missing_ok=True)
+                p.unlink(missing_ok=True)
             except OSError as e:
                 logger.warning("📎 附件行已删、文件未删（残留垃圾）: %s", e)
 

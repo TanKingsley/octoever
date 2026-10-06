@@ -44,7 +44,19 @@
         <div v-for="r in rows" :key="r.id" class="fl-row">
           <span class="fl-ico" v-html="Icons.doc"></span>
           <div class="fl-main">
-            <div class="fl-name" :title="r.filename">{{ r.filename }}</div>
+            <!-- 🆕 2026-10-07：**哪几份是新的**。
+                 侧栏角标只回答了"有没有"，回答不了"是哪一份" —— 而后者才是用户
+                 点进来要的东西（一列文件名里认不出哪份是刚导出的）。
+                 🔴 标记放在**名字里面、文字之前**（⛔ 不是另起一行、也不是放名字后面）：
+                 · 另起一行 ⇒ `.fl-main` 是竖排的，会多出一行空档；
+                 · 放名字后面 ⇒ 这个名字正好被 `text-overflow:ellipsis` 截断时，
+                   标记跟着一起被吃掉 —— 而**长文件名恰恰是最需要标出来的**那种。
+                 放前面则无论名字多长都看得见。
+                 ⚠️ 不为此把 `.fl-name` 改成 flex：那三条（`nowrap` / `overflow`
+                 / `ellipsis`）被 Ⓩ2 与变异 Z3 钉子，改名/挪走就是**改松一条判据**。
+                 🔴 只在**这一次访问**里标：`newIds` 是进屏那一刻算的（见 `load()`），
+                 水位同时被推走 ⇒ 刷新之后它们就是"看过的"了，标记也该没。 -->
+            <div class="fl-name" :title="r.filename"><span v-if="newIds.includes(r.id)" class="fl-new">新</span>{{ r.filename }}</div>
             <div class="tk-dim">
               <span>{{ sizeText(r.size_bytes) }}</span>
               <span> · {{ timeText(r.created_at) }}</span>
@@ -75,6 +87,10 @@
 import { ref, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
+/* 🔴 `sizeText` **不在这里定义**：对话屏的附件 chip 显示的是同一个数，
+   两处各写一份迟早只改一处 —— 而那种漂移两边**都看着对**（同 `stores/app.js`
+   里「下载路径只拼一份」那条推理）。 */
+import { sizeText } from '../lib/format.js'
 
 const app = useAppStore()
 
@@ -88,6 +104,13 @@ const limit = ref(0)
    「确认删除」，⛔ 不弹 `confirm()` —— 那里是一次会话级删除，这里删的是**一份文件**，
    误删的代价与"再传一遍"相当，一个二次确认足够。 */
 const armed = ref('')
+/* 🆕 2026-10-07：进这一屏的那一刻**比水位新**的那几份（主区那一行上的「新」标记）。
+   🔴 它只在**这一次挂载**里算一次（见 `load()` 里那个 `seen` 开关）：
+   每刷一次都重算的话，删完一份触发的 `load()` 会让刚标出来的几个「新」
+   **当场消失**（水位已经被推走了），而用户只是删了别的文件。 */
+const newIds = ref([])
+/** `newIds` 只在**本组件的这一条命**里算一次（⛔ 不是每次 `load()`）。见上面那段。 */
+let seen = false
 
 /** 收 `{attachments, count, limit, truncated, ok}` —— 见 `stores/app.js::listMyFiles`。 */
 async function load() {
@@ -104,6 +127,21 @@ async function load() {
     rows.value = d.attachments || []
     truncated.value = !!d.truncated
     limit.value = d.limit || 0
+    /* 🆕 2026-10-07：进屏即"已读" —— 侧栏那颗角标就是在这儿清零的。
+       🔴 **顺序反了就是空名单**：`newFileIds()` 要在 `markFilesSeen()` **之前**调
+       （后者把水位推到最新，之后这份名单永远是空的）—— 反了的表现是
+       「点了角标进来，一份都没标出来」，而角标**确实**清掉了，所以看着像标错了。
+       🔴 只在**第一次**成功的 `load()` 里做：`load()` 同时服务于「刷新」按钮与
+       删完重拉，每次都做的话，删掉一份别的文件会让手上的「新」标记全掉
+       （水位已经推走、名单重算为空）。
+       ⚠️ 走 `ok === false` 那一支时**什么也不做**（它在上面 `return` 掉了）：
+       读失败等于**这一屏什么都没给用户看**，这时推水位 = 把没看过的文件
+       当成看过了 —— 角标再也回不来，而用户确实没看见它们。 */
+    if (!seen) {
+      seen = true
+      newIds.value = app.newFileIds(rows.value)
+      app.markFilesSeen(rows.value)
+    }
     state.value = 'ok'
   } catch (e) {
     state.value = 'error'
@@ -128,13 +166,6 @@ async function doDelete(r) {
 
 function shortId(v) {
   return v ? String(v).slice(0, 6) : '—'
-}
-
-function sizeText(n) {
-  const b = Number(n) || 0
-  if (b < 1024) return b + ' B'
-  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB'
-  return (b / 1024 / 1024).toFixed(1) + ' MB'
 }
 
 /** ⚠️ 服务端回的是 **naive** 时间串（无时区后缀）。`new Date()` 对无后缀的串按**本地时区**

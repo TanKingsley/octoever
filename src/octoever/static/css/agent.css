@@ -233,6 +233,36 @@ input,select,textarea,button{font-family:inherit}
 .nav-item.active::before{content:"";position:absolute;left:0;top:4px;bottom:4px;width:2px;background:var(--c-accent);border-radius:0 2px 2px 0}
 .nav-icon{width:18px;height:18px;display:inline-flex;flex-shrink:0}
 .nav-icon svg{width:18px;height:18px}
+/* 🆕 2026-10-07：「文件」那一项上的**未读角标**（模型导出的文件落在这一屏里）。
+   🔴 `font-size` **必须显式写**：折叠态那条 `.sidebar.collapsed .nav-item{font-size:0}`
+   （`:199`）是拿字号**藏文字**的，角标跟着继承就是**整块看不见** ——
+   而折叠恰恰是最需要它的形态（只剩图标，label 已经没了，角标是唯一的信号）。
+   🔴 `position:absolute` 是唯一可行的定位：`.nav-item` 本身是 `flex` +
+   折叠时 `justify-content:center`，做成 flex 子项的话它会**跟着图标居中**
+   （折叠/展开两种形态下位置差一大截）。
+   ⚠️ `pointer-events:none`：它是**标记**不是按钮 —— 让它吃点击的话，点角标
+   不会切屏（`@click` 挂在外层，事件冒泡上去了，**能**切），但鼠标停在数字上时
+   `.nav-item:hover` 会闪；更何况整项本来就是点哪儿都切。⇒ 交出去更干净。
+
+   🆕 2026-10-07 二次改（用户：「能不能用红色啊，然后在对应 svg 的右上角，
+   目前是在 svg 正上方了」）—— 两道改动，各自都有可静默退化的形状：
+
+   ① **锚点从 `.nav-item` 换成图标自己** ⇒ 靠上面那层 `.nav-icon-wrap`。
+      🔴🔴 `absolute` 找的是**最近的定位祖先**，而 `.nav-item` **自己也是**
+      `position:relative`（`::before` 那条在用）⇒ 少了 `.nav-icon-wrap` 的
+      `position:relative`，角标**不报错、不动声色地飞回旧位置**（在图标正上方），
+      而 build 与所有断言全绿 —— 正是这一趟要修的那个观感 bug 原地复活。
+      ⛔ 也别改用 `left/top` 手算：展开态内边距 `11px 10px`、折叠态 `11px 6px`、
+      两种形态的 `gap` 与 `justify-content` 都不一样，手算的那组数只对其中一种成立。
+   ② **底色改红**：取词与 `.fl-row .tk-btn.danger.armed`（`:2990`）**同一套** ——
+      底 `--c-danger`（**块级红**）+ 前景 `--c-on-accent`。
+      ⛔ 别用 `--c-danger-text`：那是给**字**调的，当底用时深色下与卡片底同色
+      （说明在最上面那段 token 注释里，本条与它同一条推理）。 */
+.nav-icon-wrap{position:relative;display:inline-flex;flex-shrink:0}
+.nav-badge{position:absolute;top:-7px;right:-8px;min-width:16px;height:16px;padding:0 4px;
+  border-radius:8px;background:var(--c-danger);color:var(--c-on-accent);
+  font-size:10px;font-weight:600;line-height:16px;text-align:center;
+  font-variant-numeric:tabular-nums;pointer-events:none;box-sizing:border-box}
 .sidebar-fold-btn{display:flex;align-items:center;justify-content:flex-end;padding-right:10px;height:35px;margin-top:auto;cursor:pointer;color:var(--c-text-muted);border-top:1px solid color-mix(in srgb,var(--c-text-muted) 18%,transparent);transition:all .15s}
 .sidebar-fold-btn:hover{color:var(--c-accent);background:var(--c-accent-light)}
 .sidebar-fold-icon{width:24px;height:24px;display:block;transition:transform .2s}
@@ -2954,6 +2984,14 @@ body.col-resizing iframe{pointer-events:none}
 .fl-ico{flex-shrink:0;color:var(--c-text-muted);display:inline-flex}
 .fl-ico svg{width:16px;height:16px}
 .fl-main{flex:1;min-width:0}
+/* 🆕 2026-10-07：那一行文件名**前面**的「新」标记（这次进来才有的）。
+   ⚠️ `display:inline-block` + `margin-right`：它挂在 `.fl-name` **里面**、
+   文件名文字之前 —— `.fl-name` 是 `nowrap` + `ellipsis`，标记在内联流里会跟着
+   一起被截断，这正是"放前面"的理由（放后面的话，长文件名一截就把它吃掉了）。
+   ⚠️ `vertical-align` 微调一下，否则 10px 的行盒会让 13px 的文字基线偏。 */
+.fl-new{display:inline-block;margin-right:5px;padding:0 4px;border-radius:3px;
+  background:var(--c-accent);color:var(--c-on-accent);font-size:10px;
+  line-height:15px;font-weight:600;vertical-align:1px}
 /* 🔴 长文件名**必须截断**（`min-width:0` + `ellipsis`）：中文文件名可以很长，
    不截的话这一行的「下载/删除」两颗按钮会被挤出可视区 —— 而它们才是这一行的用处。 */
 .fl-name{font-size:13px;color:var(--c-text);white-space:nowrap;overflow:hidden;
@@ -2980,23 +3018,57 @@ body.col-resizing iframe{pointer-events:none}
 .att-chip.bad{border-color:color-mix(in srgb,var(--c-danger) 40%,transparent);
   color:var(--c-danger-text);background:var(--c-danger-light)}
 .att-chip-i{display:inline-flex;flex-shrink:0;opacity:.75}
-.att-chip-i svg{width:12px;height:12px}
+/* 🔴🔴 这三条（本行 + 下面 `.att-row-i` / `.att-add` 各一条）**必须带 `!important`**：
+   `Icons` 的 `I()` 发的是**内联** `style="width:18px;height:18px"`，内联**必胜**任何
+   外部选择器 ⇒ 不带 `!important` 的话这三条**一次都没生效过**，附件条里的图标一直按
+   **18px** 画（而这一条的字号是 11px）。同一份文件里 `.proc-head .tick svg`（`:469`）
+   与 `.think-ico svg`（`:497`）已经为**同一件事**写过 `!important`，那两处的注释就写着
+   "原来那条一次都没生效过"（2026-10-07 修）。
+
+   🔴🔴 **两个维度都得带，⛔ 不是"写一个就够"**（我第一版就只写在了 `height` 上）：
+   内联样式是**逐条**覆盖的 ⇒ `height` 加了 `!important` 只赢回高度，`width` 那一半
+   照样吃内联的 18px ⇒ 图标画成 **18×12**（横向拉扁）。这个形状**特别难看出来**：
+   源码上"写了 `!important`"、放大看也确实比原来小了，只有拿尺子量才发现是变形的
+   —— 而 `:469` / `:497` 那两处写的正是 `width:…!important;height:…!important`。 */
+.att-chip-i svg{width:12px!important;height:12px!important}
+/* 文件大小（2026-10-07）。🔴 分隔号写在 CSS 里：`v-if` 不成立时**整格连点一起消失**，
+   ⛔ 不会在 chip 尾巴上留一个孤零零的「·」。 */
+.att-chip-s{flex-shrink:0;opacity:.8;font-variant-numeric:tabular-nums}
+.att-chip-s::before{content:" · "}
 /* ⚠️ 长文件名在这一条里必须截断（中文名可以很长）：不截的话那颗 `×` 会被挤出去，
    而用户唯一的"移除"入口就是它。 */
 .att-chip-t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 🆕 2026-10-07：chip 上的**下载键**（`↓`）。
+   ⚠️ 位置在 `×` **左边**（先拿到、再决定删不删）—— 两颗按钮现在只隔十几像素，
+   而 `×` 是**一点就删行 + 删文件**（没有回收站）⇒ 它必须走武装态（见下面那条）。 */
+.att-chip-d{display:inline-flex;flex-shrink:0;align-items:center;padding:0 3px;
+  color:inherit;opacity:.65;text-decoration:none}
+.att-chip-d:hover{opacity:1}
+/* 🔴🔴 `I()` 发的是**内联** `style="width:18px;height:18px"` ⇒ 这条**必须**带
+   `!important`，而且**两个维度都要**（只写一个 = 图标画成 18×12 的扁的）。
+   同 `.att-chip-i svg` 那一段的完整推理。 */
+.att-chip-d svg{width:12px!important;height:12px!important}
 .att-chip-x{border:none;background:none;cursor:pointer;padding:0 3px;font-size:13px;
   line-height:1;color:inherit;opacity:.65}
 .att-chip-x:hover{opacity:1}
+/* 🔴🔴 武装态必须与 `:hover` **同层并列**（本仓栽过多次的老坑）：
+   只写 `.att-chip-x.armed` 是 (0,2,0)、`.att-chip-x:hover` 也是 (0,2,0) ——
+   同特异性下**后写的赢**，而这条排在 `:hover` **前面** ⇒ 鼠标停在刚点过的那颗上时
+   武装态**当场褪回**（表现是"点了删除，按钮没变"）。写 `:hover` 那一份**并列**
+   在同一选择器里就没有这个问题（顺序不再是判据）。
+   ⚠️ 文字从 `×` 换成「确认删」，所以这一条的 `font-size` 要跟着回到正文尺寸。 */
+.att-chip-x:hover,.att-chip-x.armed{opacity:1}
+.att-chip-x.armed{color:var(--c-danger-text);font-size:11px;padding:0 2px;white-space:nowrap}
 .att-rows{margin-bottom:7px}
 .att-row{display:flex;gap:6px;align-items:flex-start;font-size:11px;line-height:1.6;
   color:var(--c-danger-text)}
 .att-row-i{display:inline-flex;flex-shrink:0;margin-top:2px}
-.att-row-i svg{width:12px;height:12px}
+.att-row-i svg{width:12px!important;height:12px!important}
 .att-bar{display:flex;align-items:center;gap:var(--space-3);margin-bottom:7px}
 .att-add{display:inline-flex;align-items:center;gap:var(--space-2);padding:3px 9px;
   border:1px dashed var(--c-border);border-radius:var(--radius-xs);background:none;
   cursor:pointer;font-size:11px;color:var(--c-text-secondary);flex-shrink:0}
-.att-add svg{width:12px;height:12px}
+.att-add svg{width:12px!important;height:12px!important}
 .att-add:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-accent)}
 .att-add:disabled{opacity:.5;cursor:not-allowed}
 /* 拖着文件悬在这一条上时给一个**整块**的反馈。用 `outline` 而不是 `border`：

@@ -120,11 +120,15 @@ const filesTpl = filesParsed.descriptor.template.content
 const FILES_FNS = fnMap(sfc.compileScript(filesParsed.descriptor, { id: 'f' }).content).fns
 
 {
-  const want = ['load', 'doDelete', 'shortId', 'sizeText', 'timeText']
+  /* ⚠️ 2026-10-07：`sizeText` **从这里划掉** —— 它搬去了 `src/lib/format.js`
+     （对话屏附件 chip 要显示同一个数，两处各写一份迟早只改一处）。
+     🔴 这条名单是"**本文件里的函数**"，搬走的东西留在这儿就是一句**假话**
+     （名字还在、实现不在）—— 而它正是下面整段的阳性对照。 */
+  const want = ['load', 'doDelete', 'shortId', 'timeText']
   const miss = want.filter(n => !FILES_FNS[n])
   // ⚠️ 阳性对照：取不到时下面整段会**静默跳过**（本仓栽过的那种"全绿的空洞"）。
   assert(miss.length === 0,
-    'Ⓕ0b 取到五个函数（`load` / `doDelete` / `shortId` / `sizeText` / `timeText`）'
+    'Ⓕ0b 取到四个函数（`load` / `doDelete` / `shortId` / `timeText`）'
     + ' —— 阳性对照：取不到时下面整段静默跳过'
     + (miss.length ? ` —— 缺 ${miss.join('、')}` : ''))
 }
@@ -214,6 +218,25 @@ const FILES_FNS = fnMap(sfc.compileScript(filesParsed.descriptor, { id: 'f' }).c
     + '出现，却不知道它属于哪次对话，下次提问也不会带上它')
 }
 
+/* 🆕 2026-10-07：进屏即「已读」—— 那句「哪几份是新的」的**顺序与位置**。
+   🔴 顺序：`newFileIds()` 必须在 `markFilesSeen()` **之前**（后者把水位推到最新，
+   之后算出来的名单**恒为空**）；位置：两件都必须在 `rows.value = …` **之后**
+   （= 读成功那一支里），⛔ 不许挪到 `if (!d.ok)` 判空之前。 */
+{
+  const b = flat(FILES_FNS.load)
+  const iRows = b.indexOf('rows.value = d.attachments')
+  const iNew = b.indexOf('app.newFileIds(')
+  const iMark = b.indexOf('app.markFilesSeen(')
+  assert(iRows >= 0 && iNew > iRows && iMark > iNew,
+    'Ⓕ12 🔴🔴 `load()` 里 `app.newFileIds()` 排在 `app.markFilesSeen()` **之前**、'
+    + '且两件都在 `rows.value = …` **之后** —— 顺序反了：`markFilesSeen` 先把水位'
+    + '推到最新，紧接着算的名单**恒为空** ⇒ 「点了角标进来，一份都没标出来」，'
+    + '而角标**确实**清掉了（看着像标记标错了地方）；位置反了（挪到 `!d.ok` '
+    + '那道判空之前）：读失败也推水位 = 把**没看过**的文件当成看过了，'
+    + '那几份再也不会被标出来，而用户这一屏**什么都没看见**'
+    + `（实得 赋值@${iRows} / 名单@${iNew} / 推水位@${iMark}）`)
+}
+
 /* ══ ② store：两条读路径（`src/stores/app.js`）══════════════════════════════ */
 const appSrc = read(APP)
 const { fns: APP_FNS } = fnMap(appSrc)
@@ -294,6 +317,38 @@ const { fns: APP_FNS } = fnMap(appSrc)
     + '"列表里点得动、下载 404"，而那个 404 看着像"文件被删了"')
 }
 
+/* 🆕 2026-10-07：「文件」角标那一组（未读水位 + 已读清零）。 */
+{
+  const tail = appSrc.slice(appSrc.lastIndexOf('return {'))
+  const miss = ['filesUnread', 'syncFilesUnread', 'markFilesSeen', 'newFileIds', 'noteExported']
+    .filter(n => !new RegExp(`\\b${n}\\b`).test(tail))
+  assert(miss.length === 0,
+    'Ⓢ9 🔴 角标那五个名字**都在** store 的 `return { … }` 导出块里'
+    + '（`filesUnread` / `syncFilesUnread` / `markFilesSeen` / `newFileIds` / `noteExported`）'
+    + ' —— 漏一个，组件里拿到的是 `undefined`：角标恒不显示、或者点进去'
+    + '「什么都没标出来」，而 build 与其余断言**全绿**（同 Ⓢ7 那条推理）'
+    + (miss.length ? ` —— 没导出：${miss.join('、')}` : ''))
+
+  /* 🔴🔴 「未读」的水位键**必须带上空间与用户**。
+     少了任何一段，同一个浏览器上换个人登录（或换个空间）看到的就是**别人**的水位
+     —— 表现是"我刚进来就显示有 3 份没看过"或"我明明没看过却是 0"，
+     而两边都像是这个功能坏了、看不出是键拼错了。 */
+  const k = flat(APP_FNS._filesSeenKey || (() => ''))
+  assert(/tenantId\.value/.test(k) && /username\.value/.test(k),
+    'Ⓢ10 🔴🔴 水位键里**同时**带 `tenantId` 与 `username`（`agent.filesSeen.{空间}.{用户}`）'
+    + ' —— 缺任何一段，换个身份登录（或换个空间）读到的就是**别人**的水位，'
+    + '而症状（"刚进来就有 3 份没看过"）看着完全像功能自己坏了'
+    + (k ? '' : ' —— ⛔ 先把 `_filesSeenKey` 造出来'))
+
+  /* 🔴 **冷启动必须建水位**（`syncFilesUnread({ seed: true })` 的唯一调用点）。
+     不建的话水位**永远是空的** ⇒ `_countUnread` 恒回 0 ⇒ 角标**一次都不会出现**，
+     而它要等用户手动进一次「文件」屏才建 —— 可那正是**用户还不知道要去那儿**的时候。 */
+  assert(/syncFilesUnread\(\{\s*seed:\s*true\s*\}\)/.test(appSrc),
+    'Ⓢ11 🔴🔴 冷启动调了一次 `syncFilesUnread({ seed: true })`（建水位的**唯一**时刻）'
+    + ' —— 少了它，水位永远是空的：角标一次都不出现，而屏上一切正常、'
+    + '其它断言全绿（表现为"这个功能没做"）')
+}
+
 /* ══ ③ 对话屏附件条（`src/views/ChatView.vue`）══════════════════════════════ */
 const chatSrc = read(CHAT)
 const chatParsed = sfc.parse(chatSrc, { filename: CHAT })
@@ -315,12 +370,19 @@ const CHAT_FNS = CH.fns
 
 /* 🔴🔴 附件条的取数源**只能是** `listAttachments`（作用域不合并的另一半）。 */
 {
+  /* ⚠️ 负向那半句**剥掉注释**再判（⛔ 不拿整份原文 `grep`）：注释里写出那个函数名
+     不是"调用它" —— 而按原文 grep，一句**解释为什么这里绝不用它**的注释会把这条
+     判成红的（本趟正是这么撞上的：那句注释的本意恰好是"别走用户级那条路"），
+     于是后来的人只能删掉有用的注释来让它变绿。
+     🔴 剥的只是**注释**：`CH.code` 是剥过注释的 script（`fnMap` 里 `blankRanges`），
+     模板那边单独剥掉 HTML 注释。代码里真出现这个标识符照样红。 */
+  const chatBare = CH.code + ' ' + chatTpl.replace(/<!--[\s\S]*?-->/g, ' ')
   assert(/await app\.listAttachments\(cid\)/.test(flat(CHAT_FNS.refreshAtts))
-    && !/listMyFiles/.test(chatSrc),
-    'Ⓥ1 🔴🔴 附件条只打 `app.listAttachments(cid)`，且**整份 `ChatView.vue` 里 0 处** '
-    + '`listMyFiles` —— 它是**会话级**的（这次对话挂着什么）。合并成"我的全部文件"的'
-    + '表现是：**把别的会话里传的隐私文件喂进这次对话**（模型会把它们读进上下文），'
-    + '而界面上只是"文件多了几个"，看上去完全正常')
+    && !/listMyFiles/.test(chatBare),
+    'Ⓥ1 🔴🔴 附件条只打 `app.listAttachments(cid)`，且整份 `ChatView.vue`（注释除外）'
+    + '**0 处** `listMyFiles` —— 它是**会话级**的（这次对话挂着什么）。'
+    + '合并成"我的全部文件"的表现是：**把别的会话里传的隐私文件喂进这次对话**'
+    + '（模型会把它们读进上下文），而界面上只是"文件多了几个"，看上去完全正常')
 }
 
 /* 🔴 附件条住在 `.composer` 里、⛔ 不在 `.msg-area` 里。
@@ -435,6 +497,124 @@ const CHAT_FNS = CH.fns
     + '消失了"，而那条对话其实还好好的')
 }
 
+/* 🆕 2026-10-07：附件条**按类型分形** + **显示文件大小**
+   （用户：「不同的文件类型的图标能不能用不一样的 svg」/「展示文件大小，
+   目前只有文件名称及后缀」）。 */
+{
+  assert(CHAT_FNS.attIcon,
+    'Ⓥ13a 取到 `attIcon` —— 阳性对照：取不到时下面两条会**静默跳过**')
+
+  /* Ⓥ13 —— 🔴 图标必须**按后缀**取。写死一个字形的话，一份 PDF、一张图、一个表格
+     在列表里长得**一模一样**，而"这是个什么文件"正是用户扫这一条时唯一要看的东西。 */
+  assert(/v-html="attIcon\(a\.ext\)"/.test(chatTpl),
+    'Ⓥ13 🔴🔴 chip 的图标按**后缀**挑（`v-html="attIcon(a.ext)"`）—— 写死一个字形'
+    + '（此前挂的是 `Icons.doc`）时，PDF / 表格 / 图片在这一条上长得完全一样；'
+    + '⚠️ 顺带修掉一个串义：`doc` 在本模块已经是「知识库 / 导出 / 配置屏标题」')
+
+  /* Ⓥ14 —— 🔴 四族各有着落 + **认不出的回落到 `file`**（⛔ 不是空白）。
+     白名单是封闭集合、上传端点先拒，所以"认不出"这一支今天不可达 ——
+     但兜底那句正是"⛔ 不许空白"的兑现点，删掉它没有任何红灯。 */
+  const attBox = flat(CHAT_FNS.attIcon)
+  const families = ['pdf', 'docx', 'xlsx', 'png']
+  const missFam = families.filter(k => !new RegExp(`${k}:\\s*Icons\\.`).test(chatScript))
+  assert(missFam.length === 0 && /\|\|\s*Icons\.file/.test(attBox),
+    'Ⓥ14 🔴 pdf / docx / xlsx / 图**四族各有着落**，且认不出的后缀**回落到 `file`**'
+    + ' —— 白名单只有那十几项（`md` / `txt` 就落在兜底里），'
+    + '没有兜底那一句，任何一个没列进去的后缀都会让图标**整块消失**'
+    + (missFam.length ? ` —— 缺 ${missFam.join('、')}` : ''))
+
+  /* Ⓥ15 —— 🔴🔴 大小那一格必须带 `v-if`。
+     `size_bytes` 的 **`0` = 服务端不知道**（「不支持的文件类型」那一支刻意不读字节），
+     ⛔ 渲染成「0 B」是一句**假话**（用户会以为自己的文件被读成了空的）。 */
+  assert(/v-if="a\.size_bytes"[\s\S]{0,60}att-chip-s/.test(chatTpl)
+    && /v-if="r\.size_bytes"[\s\S]{0,60}sizeIfKnown\(r\.size_bytes\)/.test(chatTpl),
+    'Ⓥ15 🔴🔴 大小那一格（chip 与上传结果行**两处**）都带 `v-if` 判真值 —— '
+    + '服务端用 `size_bytes: 0` 表示「**不知道**」（上传结果里"不支持的文件类型"'
+    + '那一支在 `read()` 之前就拒了），⛔ 不是「0 字节」；'
+    + '不带 `v-if` 就会把所有"不知道"渲染成「0 B」，而"不知道"与"零"是两回事')
+}
+
+/* 🆕 2026-10-07：chip 上的**下载键**与**二次确认的 `×`**，以及「导出成功」那一下提醒。
+   （用户：「加一颗 ↓ 小按钮」/「二次确认」/「导出了要有个标识」） */
+{
+  /* Ⓥ17 —— 🔴 那颗下载键的地址参数是**当前会话指针**（`app.conversationId`）。
+     ⚠️ 与「文件」屏那一列**刻意不同**：那边跨会话、按行自己的 `r.conversation_id`；
+     这一条是**会话内**的，附件行里根本没有 `conversation_id` 这个字段
+     （`attachments.py::_row_dict` 不含它 —— 只有用户级的 `list_for_user` 才有）。 */
+  assert(/<a[^>]*class="att-chip-d"[^>]*:href="app\.attachmentUrl\(app\.conversationId,\s*a\.id\)"[\s\S]{0,80}?download/.test(chatTpl),
+    'Ⓥ17 🔴🔴 chip 那颗下载键走 `app.attachmentUrl(app.conversationId, a.id)` 且带 `download` '
+    + '—— ⛔ 别照抄「文件」屏那一列的 `r.conversation_id`：那一屏按行自己的会话列'
+    + '（它跨会话），而**这一屏是会话内的**，附件行里根本没有 `conversation_id` 这个键'
+    + '（`_row_dict` 不含它）⇒ 拼出 `…/undefined/<id>`，点下去 404，'
+    + '而它长得像「文件被删了」——两边都查不出来')
+
+  /* Ⓥ18 —— 🔴 `×` 是**二次确认**（`attArmed`），⛔ 不是一次点掉；且点完要复位。 */
+  {
+    const b = flat(CHAT_FNS.removeAtt)
+    const iReset = b.indexOf("attArmed.value = ''")
+    const iDel = b.indexOf('app.deleteAttachment')
+    assert(/v-if="attArmed === a\.id"/.test(chatTpl)
+      && /class="att-chip-x armed"/.test(chatTpl)
+      && /<button v-else class="att-chip-x"/.test(chatTpl)
+      && iReset >= 0 && iReset < iDel,
+      'Ⓥ18 🔴🔴 chip 上那颗 `×` 是**二次确认**（`attArmed === a.id` 时换成「确认删」）'
+      + '—— 一次点掉的话，手指在一条 11px 字号的横条上滑一下就把刚传的文件**连带'
+      + '文件本体与解析产物一起删了**（那条端点的语义就是删），而它旁边紧挨着的'
+      + '正是不该误触的下载键；`removeAtt` 里那句 `attArmed.value = \'\'` 还要排在'
+      + '`app.deleteAttachment` **之前** —— 排在后面的话，删除一失败（异常抛出）'
+      + '按钮就**永远停在「确认删」**上，用户再点一次才走掉'
+      + `（实得 复位@${iReset} / 删除@${iDel}）`)
+  }
+
+  /* Ⓥ19 —— 🔴 只有 `file_export` **成功**那一次才提醒，且**走 store 的
+     `app.noteExported()`**、⛔ 不是就地 `app.filesUnread++`。
+     ⚠️ `tool_result` 是**对象方法**（`handlers = { tool_result(evt, m) {…} }`），
+     `fnMap` 只收函数声明与 `const x = fn` ⇒ 取不到它 ⇒ 这儿直接对 `chatScript`
+     抠那段 `if (…) {…}`（⛔ 别 `flat(CHAT_FNS.tool_result)`：那是 `undefined`，
+     整条断言会**恒红**，而红的原因跟被测代码毫无关系）。 */
+  {
+    const m = chatScript.match(/if\s*\(\s*p\s*&&\s*p\.tool === 'file_export'\s*&&\s*evt\.ok\s*\)\s*\{([^}]*)\}/)
+    const body = m ? m[1] : ''
+    assert(!!m && /app\.noteExported\(\)/.test(body) && /refreshAtts\(\)/.test(body)
+      && !/filesUnread/.test(body),
+      'Ⓥ19 🔴🔴 提醒挂在 `if (p && p.tool === \'file_export\' && evt.ok)` 上、'
+      + '走的是 store 的 `app.noteExported()` —— ⛔ 别就地 `app.filesUnread++`：'
+      + '就地那一下把「有没有新文件」变成**客户端自己编的数**，而导出可能**根本没落库**'
+      + '（格式不认识 / 写盘失败），角标于是指向一份不存在的文件；'
+      + '`noteExported()` 每次都拿 `listMyFiles()` **重算**，编不出来。'
+      + '⚠️ 它同时**顺手拉一次 `refreshAtts()`**：这次的导出要立刻出现在输入框上方'
+      + '那一条里，⛔ 不是等下次切线程才冒出来（那正是这一批要修的那件事）'
+      + (m ? '' : ' —— ⛔ 没抠到那段 `if`（`p &&` 那一半也在判据里）'))
+  }
+
+  /* 🆕 2026-10-07：**人工确认那条路**（`trackExportGate`）。
+     🔴🔴 `file_export` 的 `needs_approval=True` ⇒ 真实链路上它**必先停在 K1′ 等人点头**，
+     而那一停就把 SSE 流断掉了（`loop.py::_stop_for_approval` 第 3 步抛 `_Paused`）；
+     批准之后工具跑完的那一帧 `tool_result` **没有 reader**（`begin_after_decision`
+     是服务端接着跑的）。⇒ `HANDLERS.tool_result` 里那一段在这条路径上**一次都不会跑**
+     —— 用户报障「刷新一下才出现」就是这么来的。真正管用的是**轮询那条路**。 */
+  {
+    const g = flat(CHAT_FNS.trackExportGate)
+    const iTerm = g.indexOf('isTerminal(')
+    const iNote = g.indexOf('app.noteExported()')
+    const iRef = g.indexOf('refreshAtts()')
+    assert(CHAT_FNS.trackExportGate
+      && flat(CHAT_FNS.applyRow).includes('trackExportGate(')
+      && flat(CHAT_FNS.onTaskEnd).includes('trackExportGate(')
+      && /pending_decisions[^;]*tool === 'file_export'/.test(g)
+      && g.includes("status === 'waiting_human'")
+      && iTerm >= 0 && iNote > iTerm && iRef > iTerm,
+      'Ⓥ20 🔴🔴 「批准之后才落地的那份导出」由 `trackExportGate()` 收口，'
+      + '且它**在 `applyRow` 与 `onTaskEnd` 两处都被调到**、'
+      + '判据认的是 `pending_decisions` 里那个 `file_export` **并且等到 `isTerminal`**'
+      + '才重算（`app.noteExported()` + `refreshAtts()`）—— '
+      + '🔴 只认 `tool_result` 那一帧是**接不上的**（见上面那段）；'
+      + '而判据若改成"离开 `waiting_human` 的那一刻"，重算发生在工具**还没跑**的时候 ⇒ '
+      + '算出来是 0，表现与"这个功能没做"一模一样'
+      + `（实得 终态判@${iTerm} / 重算@${iNote} / 刷附件条@${iRef}）`)
+  }
+}
+
 /* ══ ④ 侧栏那一项（`src/App.vue`）═════════════════════════════════════════ */
 {
   const topSrc = read(APPTOP)
@@ -461,6 +641,33 @@ const CHAT_FNS = CH.fns
     'Ⓐ2 🔴 主区里挂了 `<FilesView v-if="app.activeTab === \'files\'" />` —— 少了它，'
     + '侧栏那一项点下去**什么都不出现**（选中态变了、主区还是上一屏），'
     + '而 build 与所有结构检查全绿')
+
+  /* 🆕 2026-10-07：**「文件」那一项身上的数字角标**（用户：「是不是左边栏的文件 tab 页，
+     要有个标识。这样用户清楚知道出现在了哪里吧」）。
+     🔴 判据两件都要：`t.key === 'files'` **且** `app.filesUnread`。
+     · 少了前半句：那是一颗**挂在 `v-for` 里**的角标 ⇒ 侧栏**每一项**上都会顶着同一个
+       数字（对话 / 任务 / 配置…），看着像"到处都有新东西"；
+     · 少了后半句：数字恒为 `0` 也照样渲染 ⇒ 每一项都挂着一颗写着「0」的角标。 */
+  assert(/v-if="t\.key === 'files' && app\.filesUnread"[^>]*class="nav-badge"/.test(topSrc),
+    "Ⓐ3 🔴🔴 数字角标挂在**「文件」那一项自己身上**"
+    + "（`v-if=\"t.key === 'files' && app.filesUnread\"` + `class=\"nav-badge\"`）"
+    + '—— 它住在 `v-for="t in tabs"` 里：只写 `app.filesUnread` 的话**每一项**都会'
+    + '顶着同一个数字；只写 `t.key === \'files\'` 的话每一项都挂一颗「0」')
+
+  /* 🆕 2026-10-07 二次改（用户：「能不能用红色啊，然后在对应 svg 的右上角，
+     目前是在 svg 正上方了」）—— 角标的**定位祖先**换成了图标那一层。
+     🔴🔴 `absolute` 找的是**最近的定位祖先**，而 `.nav-item` **自己也是**
+     `position:relative`（`::before` 那条在用）⇒ 少了这层 `nav-icon-wrap`，
+     角标**不报错、不动声色地飞回旧位置**（`.nav-item` 的 `top:5px;right:8px`
+     = 图标正上方），而 build 与其余断言**全绿** —— 也就是用户这一趟报的那个
+     观感 bug **原地复活**。⛔ 别只判"屏上有 `nav-icon-wrap` 这个串"：
+     角标必须是它的**后代**、且图标在前、角标在后（顺序是这两层关系的实际内容）。 */
+  assert(/<span class="nav-icon-wrap">\s*<span v-html="t\.icon" class="nav-icon"><\/span>\s*<span v-if="t\.key === 'files' && app\.filesUnread" class="nav-badge">/
+      .test(topSrc),
+    'Ⓐ4 🔴🔴 角标住在 `.nav-icon-wrap`（图标在前、角标在后，同在那一层）—— '
+    + '那一层是它唯一的定位锚点（`position:relative` 在 CSS 里，见 `Ⓩ7`）：'
+    + '提回 `.nav-item` 的直接子元素就是**静默飞回图标正上方**，'
+    + '而 build 与其余断言全绿')
 }
 
 /* ══ ⑤ CSS（`src/octoever/static/css/agent.css`）═══════════════════════════ */
@@ -483,6 +690,43 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
   assert(/text-overflow\s*:\s*ellipsis/.test(ruleOf('.att-chip-t')),
     'Ⓩ3 🔴 附件条上那份文件名同样要截断（`.att-chip-t`）—— 不截的话那颗 `×` 被挤出去，'
     + '而用户唯一的"移除"入口就是它')
+
+  /* Ⓥ15b —— 大小那一格的**分隔号写在 `::before` 里**。
+     🔴 为什么不是模板里那个字面量：`size_bytes` 为「不知道」时整格被 `v-if` 拿掉，
+     分隔号写在模板里的话 chip 尾巴上会留一个**孤零零的「·」**（同 `ChatView` 里
+     "分隔号跟着后半句一起走"那条推理）。 */
+  assert(/\.att-chip-s::before\{[^}]*content\s*:\s*" · "/.test(cssCode),
+    'Ⓥ15b 🔴 分隔号在 `.att-chip-s::before` 的 `content` 里（⛔ 不是模板里那个字面量）'
+    + ' —— 写在模板里的话，`v-if` 不成立时会留下一个**孤零零的「·」**')
+}
+
+/* 🔴🔴 附件条里那四条 `svg` 尺寸规则**必须带 `!important`**。
+   `Icons` 的 `I()` 发的是**内联** `style="width:18px;height:18px"` —— 内联**必胜**
+   任何外部选择器 ⇒ 不带 `!important` 的话这三条**一次都没生效过**，图标一直按 18px
+   画在一条 11px 字号的 chip 里。同一份文件里 `.proc-head .tick svg` 与 `.think-ico svg`
+   已经为**同一件事**写过 `!important`（那两处的注释写着"原来那条一次都没生效过"）
+   —— 本仓在这个坑上栽过两次，这是第三次的现场。 */
+{
+  const svgSel = ['.att-chip-i svg', '.att-row-i svg', '.att-add svg', '.att-chip-d svg']
+  const bad = svgSel.filter(s => {
+    const re = new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\{([^}]*)\\}')
+    const m = cssCode.match(re)
+    /* 🔴 **两个维度各判一次**（⛔ 不是"看见 `!important` 就算过"）：内联样式是
+       **逐条**覆盖的，只给 `height` 加 `!important` 只赢回高度，`width` 那一半
+       照样吃内联的 18px ⇒ 图标画成 **18×12**（横向拉扁）。第一版就是这么写的，
+       而这正是本条要拦的形状 —— 见 `agent.css` 那段注释。 */
+    return !(m && /width\s*:\s*12px\s*!important/.test(m[1])
+      && /height\s*:\s*12px\s*!important/.test(m[1]))
+  })
+  assert(bad.length === 0,
+    'Ⓥ16 🔴🔴 附件条里四条 svg 尺寸规则**两个维度都带 `!important`**（'
+    + '`.att-chip-i svg` / `.att-row-i svg` / `.att-add svg` / `.att-chip-d svg`）'
+    + '—— `I()` 发的是**内联** '
+    + '`style="width:18px;height:18px"`，内联必胜外部选择器，不带 `!important` 就是'
+    + '**一次都不生效**（图标按 18px 画在 11px 的 chip 里）；'
+    + '🔴 且**只加一个维度不够** —— 内联是逐条覆盖的，只给 `height` 加就画成 **18×12**'
+    + '的扁图标，而这形状最难看出来（源码上"写了 `!important`"、也确实变小了）'
+    + (bad.length ? ` —— 缺 ${bad.join('、')}` : ''))
 }
 
 /* 🔴🔴 武装态必须与 `:hover:not(:disabled)` **同层并列**（本仓的老坑）。
@@ -497,6 +741,40 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
     + '这条是 (0,3,0)，**输给** `.tk-btn.danger:hover:not(:disabled)` 的 (0,4,0) ⇒'
     + '鼠标停在刚点过的那颗按钮上时武装态当场褪回浅红底（"点了删除，按钮没变"）；'
     + '⛔ 底色也别换成 `--c-danger-text`（那是给**字**调的，当底用时深色下和卡片底同色）')
+}
+
+/* 🆕 2026-10-07：侧栏那颗数字角标的**两条静默失效**（样式层）。 */
+{
+  const nb = (cssCode.match(/\.nav-badge\{[^}]*\}/) || [''])[0]
+  assert(/font-size\s*:\s*\d+px/.test(nb),
+    'Ⓩ5 🔴🔴 `.nav-badge` 里**显式**写着一个 `font-size`（⛔ 不是继承）—— '
+    + '`.sidebar.collapsed .nav-item{font-size:0}`（`:199`）是拿字号**藏 label** 的，'
+    + '角标跟着继承就是**整块看不见**；而折叠态恰恰是最需要它的形态（label 已经没了，'
+    + '角标是这一项上**唯一**的信号）—— 展开时好好的，一折叠就没了，'
+    + '而用户多半是折叠着用侧栏的')
+  assert(/position\s*:\s*absolute/.test(nb),
+    'Ⓩ6 🔴 `.nav-badge` 是 `position:absolute` —— 做成 flex 子项的话它会**跟着图标居中**'
+    + '（`.nav-item` 折叠时 `justify-content:center`），折叠与展开两种形态下位置**差一大截**；'
+    + 'absolute 的锚点是 `.nav-icon-wrap`（见 `Ⓩ7`），⛔ 不是 `.nav-item`')
+  /* 🆕 2026-10-07 二次改：`.nav-badge` 的 `absolute` 锚在**图标那一层**上。
+     🔴🔴 少了这条 `position:relative`，角标会一路找到 `.nav-item`
+     （它**自己也是** `position:relative`，`::before` 那条在用）⇒ **不报错、
+     不动声色地飞回"图标正上方"那个旧位置**，而 build 与其余断言全绿。
+     ⚠️ 这就是"观感回归"里最难自查的一类：屏上确实有一颗角标、大小颜色都对，
+     只是**它站的地方不对**。 */
+  const wrap = (cssCode.match(/\.nav-icon-wrap\{[^}]*\}/) || [''])[0]
+  assert(/position\s*:\s*relative/.test(wrap),
+    'Ⓩ7 🔴🔴 `.nav-icon-wrap` 是 `position:relative` —— 它是角标唯一的定位锚点；'
+    + '去掉它，`absolute` 会找到 `.nav-item`（那也是 `position:relative`）'
+    + '⇒ 角标飞回**图标正上方**，而 build 与其余断言全绿（正是用户这一趟报的形状）')
+  /* 🆕 2026-10-07 二次改：底色改**红**（用户：「能不能用红色啊」）。
+     取词与 `.fl-row .tk-btn.danger.armed`（`:2990`）同一套：底 `--c-danger`（块级红）。
+     ⛔ 别用 `--c-danger-text`：那是给**字**调的，当底用时深色下与卡片底同色。 */
+  assert(/background\s*:\s*var\(--c-danger\)/.test(nb),
+    'Ⓩ8 🔴 `.nav-badge` 的底色是 `var(--c-danger)`（块级红）—— '
+    + '⛔ 别回退成 `--c-accent`（那是"可以点"的蓝，与侧栏选中态同色，'
+    + '角标混进选中态里就**不再是告警**）；⛔ 也别换成 `--c-danger-text`'
+    + '（那是给**字**调的，当底用时深色下与卡片底同色）')
 }
 
 /* ── 收尾 ────────────────────────────────────────────────────────────────
@@ -712,4 +990,130 @@ const MUTATIONS = [
      + '  text-overflow:ellipsis;margin-bottom:2px}',
      '.fl-name{font-size:13px;color:var(--c-text);margin-bottom:2px}']],
    'Ⓩ2 🔴'],
+
+  ['V10 🔴🔴 chip 的图标写死一枚（PDF / 表格 / 图片在这一条上长得完全一样）',
+   'src/views/ChatView.vue',
+   [['<span class="att-chip-i" v-html="attIcon(a.ext)"></span>',
+     '<span class="att-chip-i" v-html="Icons.doc"></span>']],
+   'Ⓥ13 🔴🔴'],
+
+  ['V11 🔴 认不出的后缀回落到 `doc` 而不是 `file`（那是个串义：`doc` 在本模块已经是「知识库」）',
+   'src/views/ChatView.vue',
+   [["  return ATT_ICONS[String(ext || '').toLowerCase()] || Icons.file",
+     "  return ATT_ICONS[String(ext || '').toLowerCase()] || Icons.doc"]],
+   'Ⓥ14 🔴'],
+
+  ['V12 🔴🔴 大小那一格不带 `v-if`（把服务端的「不知道」渲染成「0 B」）',
+   'src/views/ChatView.vue',
+   [['<span v-if="a.size_bytes" class="att-chip-s">',
+     '<span class="att-chip-s">']],
+   'Ⓥ15 🔴🔴'],
+
+  ['V13 🔴 分隔号搬回模板字面量（大小那格消失时尾巴上留一个孤零零的「·」）',
+   '../src/octoever/static/css/agent.css',
+   [['.att-chip-s::before{content:" · "}', '.att-chip-s::before{content:""}']],
+   'Ⓥ15b 🔴'],
+
+  ['Z4 🔴🔴 只给 `height` 加 `!important`（内联的 `width:18px` 照样赢 ⇒ 图标画成 18×12）',
+   '../src/octoever/static/css/agent.css',
+   [['.att-chip-i svg{width:12px!important;height:12px!important}',
+     '.att-chip-i svg{width:12px;height:12px!important}']],
+   'Ⓥ16 🔴🔴'],
+
+  ['F9 🔴🔴 「新」名单在**推走水位之后**才算（名单恒为空 ⇒ 点进去一份都没标出来）',
+   'src/views/FilesView.vue',
+   [["      newIds.value = app.newFileIds(rows.value)\n"
+     + "      app.markFilesSeen(rows.value)",
+     "      app.markFilesSeen(rows.value)\n"
+     + "      newIds.value = app.newFileIds(rows.value)"]],
+   'Ⓕ12 🔴🔴'],
+
+  ['S6 🔴 漏导出 `noteExported`（组件里是 undefined ⇒ 模型导出之后角标永远不冒）',
+   'src/stores/app.js',
+   [['filesUnread, syncFilesUnread, markFilesSeen, newFileIds, noteExported,',
+     'filesUnread, syncFilesUnread, markFilesSeen, newFileIds,']],
+   'Ⓢ9 🔴'],
+
+  ['S7 🔴🔴 水位键里**不带用户名**（换个人登录读到的是别人的水位）',
+   'src/stores/app.js',
+   [["    return `agent.filesSeen.${tenantId.value || '?'}.${username.value || '?'}`",
+     "    return `agent.filesSeen.${tenantId.value || '?'}.anon`"]],
+   'Ⓢ10 🔴🔴'],
+
+  ['S8 🔴🔴 冷启动不建水位（角标一次都不出现 ⇒ 这个功能看着像没做）',
+   'src/stores/app.js',
+   [['    await syncFilesUnread({ seed: true })', '    await syncFilesUnread()']],
+   'Ⓢ11 🔴🔴'],
+
+  ['V14 🔴🔴 chip 那颗下载键拿行上的 `a.conversation_id`（附件行根本没这个键 ⇒ 404）',
+   'src/views/ChatView.vue',
+   [[':href="app.attachmentUrl(app.conversationId, a.id)"',
+     ':href="app.attachmentUrl(a.conversation_id, a.id)"']],
+   'Ⓥ17 🔴🔴'],
+
+  ['V15 🔴🔴 chip 的 `×` 改成**一次点掉**（手指滑一下就把刚导出的文件连本体一起删了）',
+   'src/views/ChatView.vue',
+   [['            <button v-if="attArmed === a.id" class="att-chip-x armed" @click="removeAtt(a)"\n'
+     + '                    @blur="attArmed = \'\'" title="再点一次：删掉这份文件（文件与解析产物一起删）">确认删</button>\n'
+     + '            <button v-else class="att-chip-x" @click="attArmed = a.id"\n'
+     + '                    title="从这次对话移除（文件与解析产物一起删掉）">×</button>',
+     '            <button class="att-chip-x" @click="removeAtt(a)"\n'
+     + '                    title="从这次对话移除（文件与解析产物一起删掉）">×</button>']],
+   'Ⓥ18 🔴🔴'],
+
+  ['V16 🔴🔴 提醒不判工具名（且丢了 `p &&` 那半句：任何工具成功都去重算一遍）',
+   'src/views/ChatView.vue',
+   [["    if (p && p.tool === 'file_export' && evt.ok) {\n      app.noteExported()",
+     "    if (p) {\n      app.noteExported()"]],
+   'Ⓥ19 🔴🔴'],
+
+  ['A3 🔴🔴 角标不判是哪一项（侧栏**每一项**都顶着同一个数字）',
+   'src/App.vue',
+   [['<span v-if="t.key === \'files\' && app.filesUnread" class="nav-badge">',
+     '<span v-if="app.filesUnread" class="nav-badge">']],
+   'Ⓐ3 🔴🔴'],
+
+  ['Z5 🔴🔴 角标不写 `font-size`（折叠态继承 `font-size:0` ⇒ 整块看不见）',
+   '../src/octoever/static/css/agent.css',
+   [['  border-radius:8px;background:var(--c-accent);color:var(--c-on-accent);\n'
+     + '  font-size:10px;font-weight:600;line-height:16px;text-align:center;',
+     '  border-radius:8px;background:var(--c-accent);color:var(--c-on-accent);\n'
+     + '  font-weight:600;line-height:16px;text-align:center;']],
+   'Ⓩ5 🔴🔴'],
+
+  ['Z6 🔴 角标改成 `position:relative`（折叠/展开两种形态下位置差一大截）',
+   '../src/octoever/static/css/agent.css',
+   [['.nav-badge{position:absolute;top:-7px;right:-8px;min-width:16px;height:16px;padding:0 4px;',
+     '.nav-badge{position:relative;top:-7px;right:-8px;min-width:16px;height:16px;padding:0 4px;']],
+   'Ⓩ6 🔴'],
+
+  ['Z7 🔴🔴 新加的那颗下载键只给 `height` 加 `!important`（内联 `width:18px` 照样赢）',
+   '../src/octoever/static/css/agent.css',
+   [['.att-chip-d svg{width:12px!important;height:12px!important}',
+     '.att-chip-d svg{width:12px;height:12px!important}']],
+   'Ⓥ16 🔴🔴'],
+
+  ['V17 🔴🔴 「批准之后才落地的导出」改在**离开 `waiting_human` 那一刻**重算'
+   + '（工具还没跑 ⇒ 重算到 0 ⇒ 与"没做这个功能"表现一致）',
+   'src/views/ChatView.vue',
+   [["  if (exportPending.has(row.id) && isTerminal(row.status)) {",
+     "  if (exportPending.has(row.id) && row.status !== 'waiting_human') {"]],
+   'Ⓥ20 🔴🔴'],
+
+  ['A4 🔴🔴 角标那一层去掉 `nav-icon-wrap` 的类名（角标于是飞回**图标正上方**那个旧位置）',
+   'src/App.vue',
+   [['<span class="nav-icon-wrap">', '<span>']],
+   'Ⓐ4 🔴🔴'],
+
+  ['Z8 🔴🔴 `.nav-icon-wrap` 改成 `position:static`（角标的 `absolute` 于是找到 `.nav-item`）',
+   '../src/octoever/static/css/agent.css',
+   [['.nav-icon-wrap{position:relative;display:inline-flex;flex-shrink:0}',
+     '.nav-icon-wrap{position:static;display:inline-flex;flex-shrink:0}']],
+   'Ⓩ7 🔴🔴'],
+
+  ['Z9 🔴 角标底色回退成 `--c-accent`（混进侧栏选中态的蓝里，不再像告警）',
+   '../src/octoever/static/css/agent.css',
+   [['border-radius:8px;background:var(--c-danger);color:var(--c-on-accent);',
+     'border-radius:8px;background:var(--c-accent);color:var(--c-on-accent);']],
+   'Ⓩ8 🔴'],
 ]

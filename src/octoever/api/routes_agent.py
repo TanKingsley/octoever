@@ -1574,11 +1574,16 @@ async def upload_attachments(request: Request,
     🔴 **白名单在这里判一次、`classify` 里再判一次**（顺序：这里判是为了**先拒后读**，
     别把 20MB 读进内存再拒）。⛔ 别删任何一处，理由写在 `classify` 的 docstring 里。
 
-    🔴 **每条结果**都带**同一套六个键**（`filename / attachment_id / status / kind /
-    text_chars / error`），`rejected` 的那三种也一样（值留空）。⛔ 别为了"省两个字段"
+    🔴 **每条结果**都带**同一套七个键**（`filename / attachment_id / status / kind /
+    text_chars / error / size_bytes`），`rejected` 的那三种也一样（值留空）。⛔ 别为了"省两个字段"
     让它们少键：§10.2 要界面把**已就绪 / 解析失败 / 不支持的类型**渲染成**同一张列表**，
     少键就等于逼前端按 `status` 分叉去猜"这个状态下有没有 `kind`"——
     而那种分叉写错了**不会报错**，只会安静地显示空白。
+
+    ⚠️ `size_bytes` 的 **`0` = 不知道**（界面据此**不显示**这一格），⛔ 别读成"这个文件
+    是 0 字节"：「不支持的文件类型」那一支**刻意在 `read()` 之前就拒掉**（见上），所以
+    那一支**根本没有字节数可报**；真实大小只在**读到字节之后**的那几支上有
+    （超限 / 就绪 / 解析失败）。
     """
     conv_store = _store(request)
     form = await request.form()
@@ -1594,9 +1599,10 @@ async def upload_attachments(request: Request,
 
     st = AgentAttachmentStore(get_tenant(request), _current_user(request), conv_id)
 
-    def _rejected(name: str, why: str) -> dict:
+    def _rejected(name: str, why: str, size: int = 0) -> dict:
         return {"filename": name, "attachment_id": "", "status": "rejected",
-                "kind": "", "text_chars": 0, "error": why}
+                "kind": "", "text_chars": 0, "error": why,
+                "size_bytes": int(size or 0)}
 
     results = []
     for f in files:
@@ -1613,7 +1619,7 @@ async def upload_attachments(request: Request,
             continue
         if len(raw) > MAX_FILE_BYTES:
             results.append(_rejected(
-                name, f"超过 {MAX_FILE_BYTES // (1024 * 1024)}MB 限制"))
+                name, f"超过 {MAX_FILE_BYTES // (1024 * 1024)}MB 限制", len(raw)))
             continue
 
         verdict = classify(name, raw)
@@ -1625,6 +1631,7 @@ async def upload_attachments(request: Request,
             "kind": verdict["kind"],
             "text_chars": verdict["text_chars"],
             "error": verdict["error"] if att_id else "保存失败（磁盘或数据库不可写）",
+            "size_bytes": len(raw),
         })
     logger.info("📎 附件上传：会话=%s 收 %d 份、其中就绪 %d 份",
                 conv_id, len(files), sum(1 for r in results if r["status"] == "ready"))

@@ -253,6 +253,116 @@ export const useAppStore = defineStore('app', () => {
   const tenantId = ref('')
   const tenantName = ref('')
 
+  /* 🆕 2026-10-07：当前登录名。用途只有一处 —— 给下面「文件」角标的**已读水位**
+     拼 localStorage 键（`{空间}.{用户}`）。⛔ 别拿 `role` 代替：`role` 是**角色**
+     （`analyst` 可以有一百个人），拿它当键 = 同一个浏览器上两个分析师共用一份水位，
+     其中一个人导出之后另一个人看见一个**说不清来历**的角标。 */
+  const username = ref('')
+
+  /* ── 🆕 2026-10-07：「文件」那一项上的**未读角标** ─────────────────────────
+     用户原话：「既然导出了文件，是不是左边栏的文件 tab 页要有个标识，这样用户
+     清楚知道出现在了哪里」。⇒ 模型导出之后，用户正看着对话屏，而文件落在
+     **另一屏**（侧栏「文件」）里，此前**没有任何信号**。
+
+     🔴 **"未读"的判据是"比水位新的文件"，⛔ 不是前端自己数的数**：
+     前者对着**服务端的真值**（每一次文件列表刷新都能自愈），后者是个只会走偏的
+     计数器（导出失败 +1、后台任务 +0、换设备不同步，三处都静默）。
+     ⇒ 水位 = 上次进「文件」屏时看到的**最新一份的 `created_at`**。
+
+     ⚠️ **水位存 localStorage，这是本仓少有的"观感状态落前端"**，理由是：
+     它记的是「**这个人在这台设备上看到过没有**」—— 这本来就只存在于本地
+     （同"滚动位置"）。丢了的后果是**角标又冒出来**（轻微），⛔ 不是"文件丢了"。
+     ⇒ 与业务数据那条"真值只有一个"的纪律**不冲突**：它不是业务数据。
+
+     ⚠️ 键里必须带 `tenantId` + `username`：不带的话换个人登录，看到的是**别人**的水位
+     （表现是"我刚进来就显示有 3 份没看过"或"我明明没看过却是 0"），而两边都像是 bug。 */
+  const filesUnread = ref(0)
+
+  function _filesSeenKey() {
+    return `agent.filesSeen.${tenantId.value || '?'}.${username.value || '?'}`
+  }
+
+  /** 上次进「文件」屏时看到的最新一份的时间串（`''` = 从没看过）。 */
+  function _filesSeenWatermark() {
+    try { return localStorage.getItem(_filesSeenKey()) || '' } catch (e) { return '' }
+  }
+
+  /** 数一份列表里**比水位新**的有几份。
+   *
+   *  ⚠️ 比的是**服务端给的 `created_at` 串**（`YYYY-MM-DD HH:MM:SS.ffffff`），
+   *  ⛔ **不是**"现在的时间"：客户端时钟可能偏，而且"导出发生在几秒前"这件事
+   *  只有服务端的时间戳说了才算。
+   *  ⚠️ 水位为空（从没看过）时**返回 0 而不是全部** —— 把"没记录"当成"全都新的"，
+   *  第一次打开这一屏的人会看到一个巨大的数字，而那是**假的**（他没有没见过它们，
+   *  他只是刚用上这个功能）。 */
+  function _countUnread(rows) {
+    const wm = _filesSeenWatermark()
+    if (!wm) return 0
+    return (rows || []).filter(r => String(r.created_at || '') > wm).length
+  }
+
+  /** 把水位推到这份列表里**最新的那一刻**（= 「我现在看到的就是全部了」）。 */
+  function _pushWatermark(rows) {
+    const newest = (rows || []).reduce(
+      (a, r) => { const t = String(r.created_at || ''); return t > a ? t : a }, '')
+    if (!newest) return
+    // ⚠️ `localStorage` 在**隐私模式 / 禁用 cookie** 下会**抛**（不是返回 null）⇒
+    //    不包住的话，一次进「文件」屏就是整个 `load()` 断在这儿（白屏）。
+    //    包住之后的表现是"角标每次都重新出现"—— 功能降级，但屏照常可用。
+    try { localStorage.setItem(_filesSeenKey(), newest) } catch (e) { /* 降级：不记住 */ }
+  }
+
+  /** 这份列表里**比水位新**的那几份的 id（`FilesView` 据此打「新」标记）。
+   *
+   *  🔴 必须在 `markFilesSeen()` **之前**调 —— 那个函数会把水位推到最新，
+   *  之后这份名单就永远是空的了。顺序反了的表现是「点击角标进去，一份都没标出来」。
+   *  ⛔ 不用 `_countUnread(rows)` 替代：那是**数**，这里要的是**哪几份**。 */
+  function newFileIds(rows) {
+    const wm = _filesSeenWatermark()
+    if (!wm) return []
+    return (rows || []).filter(r => String(r.created_at || '') > wm).map(r => r.id)
+  }
+
+  /** 对着**服务端**重算未读数。
+   *
+   *  `seed` = 还没有水位时，**把当前最新的那一份设为水位**（只在冷启动那一次传 `true`）。
+   *
+   *  🔴 为什么必须有一个 seeding 时刻：没有水位时若判成"全是新的"，第一次用的人
+   *  会看到一个几十的角标（假的，那些文件他早就见过）；若判成"全不是新的"，
+   *  那**第一次导出永远不冒角标**（水位要等他手动进一次「文件」屏才建起来）。
+   *  ⇒ 建水位的唯一正确时刻 = **冷启动**（那一刻列表里的一切，他确实都见过了）。
+   *
+   *  🔴 **读失败保持原值**（⛔ 不清零）：同 `ChatView::refreshAtts` 那条推理 ——
+   *  服务端抖一下就把角标抹掉，用户会以为"没有新文件"，而其实只是没读到。 */
+  async function syncFilesUnread({ seed = false } = {}) {
+    if (!moduleOn.value) return
+    try {
+      const d = await listMyFiles()
+      if (!d || !d.ok) return
+      const rows = d.attachments || []
+      if (!_filesSeenWatermark()) {
+        if (seed) _pushWatermark(rows)
+        filesUnread.value = 0
+        return
+      }
+      filesUnread.value = _countUnread(rows)
+    } catch (e) { /* 保持原值 */ }
+  }
+
+  /** 进「文件」屏时调：把水位推到最新 ⇒ 角标清零。`newIds` 要在调它**之前**取。 */
+  function markFilesSeen(rows) {
+    _pushWatermark(rows)
+    filesUnread.value = 0
+  }
+
+  /** 模型刚**成功**导出了一份文件（对话屏收到 `file_export` 的结果时调）。
+   *  ⚠️ 只在这一种结果上调 —— 导出失败 / 存盘失败**都没有文件落地**，
+   *  那时冒角标就是让用户去找一份**不存在**的文件。
+   *  🔴 重算走的是服务端那份列表（`syncFilesUnread`），⛔ 不是本地 `+1`。 */
+  async function noteExported() {
+    await syncFilesUnread()
+  }
+
   // ── 工作台左栏的自动保存状态（B5 防抖自动保存 / B9 两态灯）──────────────
   // `'idle' | 'saving' | 'error'` —— **三态，不是布尔**。
   // 🔴 `idle` 时 Header 的灯**整个不渲染**（见 App.vue 那段）：删掉手动保存后，
@@ -330,8 +440,19 @@ export const useAppStore = defineStore('app', () => {
         const _ti = Array.isArray(d.tenant_info) ? d.tenant_info : []
         const _hit = _ti.find(x => x && x.id === tenantId.value)
         tenantName.value = (_hit && _hit.name) ? String(_hit.name) : ''
+        // 🆕 2026-10-07：同上，本空间**这个人**是谁 —— 「文件」角标的水位键要用它。
+        // ⚠️ 拼接顺序**不能颠倒**：上面的 `tenantId` 必须已经落值（键是
+        // `agent.filesSeen.{空间}.{用户}`，空间那段在拼键时才读，见 `_filesSeenKey`）。
+        username.value = d.username || ''
       }
     } catch (e) { /* 保持 true / false */ }
+
+    /* 🆕 2026-10-07：**冷启动建「文件」角标的水位**（`seed` 的唯一调用点）。
+       🔴 必须排在身份那次 `await` **之后** —— 键是 `{空间}.{用户}` 拼的，
+       抢在前面跑就会拿着**空身份**去读写一个 `?.?` 的桶（读到的永远是"没看过"）。
+       ⚠️ `await` 它（不是 fire-and-forget）：`moduleOn` 与 `username` 都是刚拿到的，
+       而这一趟本身只读一次小表；抢跑省下的那点时间换不来任何东西。 */
+    await syncFilesUnread({ seed: true })
 
     await loadTools()
   }
@@ -1361,7 +1482,8 @@ export const useAppStore = defineStore('app', () => {
            builtinCatalog, extCatalog, extCatalogLoaded,
            agentCfg, kbList, kbLoaded, loadAgentConfig, loadKbs, saveAgentConfig,
            agentPrompt, promptSave, loadAgentPrompt, saveAgentPrompt, rollbackAgentPrompt,
-           canConfigureExternal, role, level, cfgSave, tenantId, tenantName,
+           canConfigureExternal, role, level, cfgSave, tenantId, tenantName, username,
+           filesUnread, syncFilesUnread, markFilesSeen, newFileIds, noteExported,
            conversationId, loadConversation, newConversation,
            listConversations, switchConversation, renameConversation, removeConversation,
            clearMemories,

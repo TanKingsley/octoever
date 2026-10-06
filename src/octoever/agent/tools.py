@@ -2560,8 +2560,9 @@ async def _file_export(args: dict, ctx: ToolCtx) -> str:
                 f"请告诉用户这次导出没有成功，⛔ 不要说文件已经好了、也不要说在哪下载。")
 
     logger.info("[agent] 导出 %s（%s，%d 字节，附件 %s）", filename, fmt, len(data), att_id)
-    return (f"✅ 已生成文件《{filename}》（{fmt}，{len(data)} 字节），"
-            f"已放进**本次对话**的文件里，用户可以在对话的「文件」处下载。\n"
+    return (f"✅ 已生成文件《{filename}》（{fmt}，{len(data)} 字节）。"
+            f"两个入口：**对话输入框上方那条**（本次对话的文件，每份右边有下载键）、"
+            f"以及**左侧栏的「文件」那一屏**（你在这个空间里传过和导出过的全部文件，最新在前）。\n"
             f"⚠️ 如实告诉用户文件已经生成即可，⛔ 不要自己编一个下载链接或文件名前缀。")
 
 
