@@ -578,6 +578,10 @@ input,select,textarea,button{font-family:inherit}
 .new-conv{background:none;border:none;padding:0;font:inherit;color:var(--c-text-muted);cursor:pointer;display:inline-flex;align-items:center;gap:var(--space-1);transition:color .15s}
 .new-conv:hover:not(:disabled){color:var(--c-accent)}
 .new-conv:disabled{opacity:.5;cursor:not-allowed}
+/* ⚠️ 2026-10-07：这一排**没有**药丸 —— 那颗药丸被用户点名要的是左边那颗「文件」
+   （`.att-add`，见本文件尾部那条）。这里**曾经**加过一条 `.new-conv.primary`
+   （药丸 + 蓝框 + 淡蓝底）并已**整条撤掉**：认错了对象。⛔ 别照"同一排该有主次"
+   之类的理由再加回来。这一颗保持原样（无框无底，`hover` 才变蓝）。 */
 /* 🔴 **图标与文字对齐**（用户 2026-10-06：「图标和文字没有垂直居中」）。
    两件事叠在一起，所以修法也是两件：
 
@@ -3061,14 +3065,15 @@ body.col-resizing iframe{pointer-events:none}
 .att-chip-x{border:none;background:none;cursor:pointer;padding:0 3px;font-size:13px;
   line-height:1;color:inherit;opacity:.65}
 .att-chip-x:hover{opacity:1}
-/* 🔴🔴 武装态必须与 `:hover` **同层并列**（本仓栽过多次的老坑）：
-   只写 `.att-chip-x.armed` 是 (0,2,0)、`.att-chip-x:hover` 也是 (0,2,0) ——
-   同特异性下**后写的赢**，而这条排在 `:hover` **前面** ⇒ 鼠标停在刚点过的那颗上时
-   武装态**当场褪回**（表现是"点了删除，按钮没变"）。写 `:hover` 那一份**并列**
-   在同一选择器里就没有这个问题（顺序不再是判据）。
-   ⚠️ 文字从 `×` 换成「确认删」，所以这一条的 `font-size` 要跟着回到正文尺寸。 */
-.att-chip-x:hover,.att-chip-x.armed{opacity:1}
-.att-chip-x.armed{color:var(--c-danger-text);font-size:11px;padding:0 2px;white-space:nowrap}
+/* 🔴🆕 2026-10-07：这一颗的**武装态整块撤掉**（用户拍板「单个删除不需要武装态，
+   只有清空才需要」）⇒ 原来那两条 `.att-chip-x.armed{…}`（「确认删」的红字 + 字号
+   回落）是死规则，一并删了，⛔ 别留着当"备用"。
+   ⚠️ 顺带记一笔本仓的老坑，下面 `.att-clear` 那条还在踩它：武装态必须与 `:hover`
+   **同层并列**（`.X:hover,.X.armed{…}`）。同特异性下**后写的赢** ⇒ 分开写成
+   `.X.armed{…}` 且排在 `:hover` 前面时，鼠标停在刚点过的那颗上武装态**当场褪回**
+   （表现是"点了按钮，按钮没变"）。这一颗不再武装，于是这条对它失效 —— 但那个
+   坑本身还在，`.att-clear` 那一条就是为它写的。 */
+.att-chip-x:hover{opacity:1}
 /* 🔴🆕 2026-10-07：附件条上那颗「清空」（用户报的「要一个个点不成」）。
    ⚠️ 它住在 `.att-strip`（**定位层**）而⛔ **不在** `.att-chips`（滚动层）里：
    放进滚动层会跟着 chip 一起滚走，而它的全部价值就是"一直在那儿"。
@@ -3089,12 +3094,57 @@ body.col-resizing iframe{pointer-events:none}
   color:var(--c-danger-text)}
 .att-row-i{display:inline-flex;flex-shrink:0;margin-top:2px}
 .att-row-i svg{width:12px!important;height:12px!important}
-.att-bar{display:flex;align-items:center;gap:var(--space-3);margin-bottom:7px}
-.att-add{display:inline-flex;align-items:center;gap:var(--space-2);padding:3px 9px;
-  border:1px dashed var(--c-border);border-radius:var(--radius-xs);background:none;
-  cursor:pointer;font-size:11px;color:var(--c-text-secondary);flex-shrink:0}
+/* 🆕 2026-10-07：「+ 文件」搬进 `.composer-foot`（原来是 `.att-bar` 独占一行，
+   见模板里那条注释）。⇒ 那条 `.att-bar{display:flex;…;margin-bottom:7px}` **整条删掉**
+   —— 留着就是死规则（模板里已经没有这个类），而且它会随 `.att-strip`/`.att-rows`
+   一起让"这一块占多高"变得没人算得清。
+   ⚠️ 这一条的行内尺寸仍然写 `font-size:11px`：`.composer-foot` 就是 11px
+   （`agent.css:575`），两边一致 —— 搬过去**不是**把它塞进了一个字号不同的容器。
+
+   🆕 同日第二刀：这一颗做成**药丸**（用户拍板「药丸 + 淡蓝底 + 蓝字」）。
+   ⚠️ 这颗药丸**原本被我错挂到了「新对话」上**（当天加上又撤，见 `agent.css:581` 那条
+   遗留说明）—— 用户要的是**这一颗**：搬进 `.composer-foot` 之后它是最左边那颗按钮，
+   而这一排其余（「新对话」「历史」「数据脱敏」）都是无框无底的文字键。
+   🔴 **无边框**（用户当天第二句：「不需要实线蓝框」）—— 我中间写过一版
+   `1px solid var(--c-accent)`，已撤。药丸的辨识度由**底色 + 圆角**给，
+   加框是两件事叠着做；⛔ 别"顺手补一条淡框"回来。
+   ⚠️ 原先是 `1px dashed var(--c-border)`（虚线框），那版是"这里可以拖进来"的
+   提示框语汇 → 现在整条 `border` 都没了，拖拽反馈**另有其人** ——
+   `.composer.att-drag`(:3126) 那条整块 `outline`。
+   ⚠️ `padding` 从 `3px 10px` 抬到 `4px 11px`：**是为了把那条撤掉的边框补回来**。
+   外边距没动 ⇒ 撤框后盒子内外各少 1px、这颗按钮会**比同排其它键矮 2px**，
+   而 `.composer-foot` 是 `align-items:center`，矮下去看不出来但会跟着移位。
+   ⛔ 别把它当成"顺手放大了一点"再调回去。
+   ⚠️ `border-radius` 走 `--radius-pill` 而不是写死 `999px`：本仓 radius 全走 token
+   （`test_border_radius_必须走_token` 那个 pytest 会红）。
+   ⚠️ hover 从"变蓝"改成"填满"：底色基线已经是淡蓝 ⇒ 只改 `color` 的 hover 会**变成
+   一条和基线同值的死规则**（点了没反应）。撤了边框之后 hover 里那句
+   `border-color` 也一并删掉 —— 没有边框的 `border-color` 是条空转的声明。
+
+   🔴🔴 **底色不用 `--c-accent-light`，用 `color-mix` 现调**（用户当天第三句：
+   「蓝色底，比现在再深一点点，目前过于淡了」）。两个理由，都不是审美：
+   ① **`--c-accent-light` 是全局 token**（`extraction.css:65` 的 `.nav-item.active`
+   也在用）⇒ 改它等于改**另一个 SPA** 的侧栏，而用户要的只是这一颗按钮；
+   ② 深色块里 `--c-*-light` 本来就是 `color-mix` 推出来的（见 `[data-theme="dark"]`
+   那段），这里用**同一条 idiom**，「深一点」在两个主题下都自动成立。
+   ⚠️ 16% 这个数是**可调的设计旋钮，刻意没有判据钉住**（Ⓥ24 只钉"底色是从主色现调的、
+   不是那块固定的淡色 token"）⇒ 想再深一档改这个数即可，不会把构建弄红。
+
+   🔴 **字色跟着换成 `--c-accent-hover`，这是算出来的、不是顺手改的**：
+   底色深了，压在它上面的字必须跟着压深（浅色）/ 提亮（深色），否则破 AA。
+   实测**浅色**：`--c-accent`(#4560dd) 压旧底 #eef1fe 是 **4.70:1**，换到新底
+   #e1e6fa 只剩 **4.26:1**（11px 小字，AA 要 4.5）⇒ 字色换 `--c-accent-hover`
+   (#3d5bd9) 拉回 **4.57:1**；**深色**：新底 #2d3349 上 `--c-accent-hover`(#a5b4fc)
+   **6.26:1**。这两对数**没有任何闸门看得见**（`test_对比度_文字_token_达_AA` 只收纯 hex，
+   `var()`/`color-mix()` 进不去）⇒ 换了值必须在这里把数留下，⛔ 别只留"更深一点"。
+   ⚠️ 这个 token 叫 `-hover` 却能当静态字色，是因为它在**两个主题下方向相反**
+   （浅色更暗、深色更亮）—— 恰好就是"压在自家浅底上"要的那个方向。 */
+.att-add{display:inline-flex;align-items:center;gap:var(--space-2);padding:4px 11px;
+  border:none;border-radius:var(--radius-pill);
+  background:color-mix(in srgb,var(--c-accent) 16%,var(--c-surface));cursor:pointer;
+  font-size:11px;color:var(--c-accent-hover);flex-shrink:0}
 .att-add svg{width:12px!important;height:12px!important}
-.att-add:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-accent)}
+.att-add:hover:not(:disabled){background:var(--c-accent-hover);color:var(--c-on-accent)}
 .att-add:disabled{opacity:.5;cursor:not-allowed}
 /* 拖着文件悬在这一条上时给一个**整块**的反馈。用 `outline` 而不是 `border`：
    `border` 会在拖动中改元素盒模型 ⇒ 底下的消息区跟着跳一下。 */

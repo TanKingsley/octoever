@@ -395,33 +395,67 @@ const CHAT_FNS = CH.fns
     return a && a.value && a.value.content ? a.value.content : ''
   }
   const has = (cls, want) => new RegExp(`(^|\\s)${want}(\\s|$)`).test(cls)
-  let barCount = 0, barInComposer = false, composerInMsgArea = false
+  let addCount = 0, addInComposer = false, addInFoot = false, composerInMsgArea = false
+  let composerNode = null
   ;(function walk(nodes, chain) {
     for (const n of nodes || []) {
       if (!n || n.type !== 1) continue
       const cls = classOf(n)
-      if (has(cls, 'att-bar')) {
-        barCount++
-        if (chain.some(c => has(classOf(c), 'composer'))) barInComposer = true
+      if (has(cls, 'att-add')) {
+        addCount++
+        if (chain.some(c => has(classOf(c), 'composer'))) addInComposer = true
+        if (chain.some(c => has(classOf(c), 'composer-foot'))) addInFoot = true
       }
-      if (has(cls, 'composer') && chain.some(c => has(classOf(c), 'msg-area'))) {
-        composerInMsgArea = true
+      if (has(cls, 'composer')) {
+        composerNode = n
+        if (chain.some(c => has(classOf(c), 'msg-area'))) composerInMsgArea = true
       }
       walk(n.children, chain.concat([n]))
     }
     /* ⚠️ `descriptor.template.ast` 是 **ROOT（`type: 0`）**、不是那个根元素
        （`conversationlist_struct_check.js` 那边是 `(ast.children || []).filter(…)` 取的根）。
        👉 写成 `walk([ast], [])` 会被上面那句 `type !== 1` 一句 `continue` 掉，
-       于是**一个元素都遍历不到** ⇒ `barCount` 恒 0 ⇒ Ⓥ2 **恒红**（这次就是这么发现的）。 */
+       于是**一个元素都遍历不到** ⇒ `addCount` 恒 0 ⇒ Ⓥ2 **恒红**（这次就是这么发现的）。 */
   })((ast && ast.type === 1) ? [ast] : ((ast && ast.children) || []), [])
-  assert(barCount === 1 && barInComposer,
-    'Ⓥ2 🔴🔴 模板里 `.att-bar` **恰好一份、且住在 `.composer` 里**（实测 '
-    + `份数=${barCount} / 在里面=${barInComposer}）—— 挂进 .msg-area 就被滚动带走`
+  assert(addCount === 1 && addInComposer && addInFoot,
+    'Ⓥ2 🔴🔴 上传按钮 `.att-add` **恰好一份、住在 `.composer-foot` 里**（实测 '
+    + `份数=${addCount} / 在 .composer 里=${addInComposer} / 在 .composer-foot 里=${addInFoot}）`
+    + '—— 挂进 .msg-area 就被滚动带走'
     + '（那一层是滚动容器）：用户翻到半路看不见自己刚传了什么，'
-    + '而它本来就属于"这次输入"、不属于消息流（同 `JumpLatest` 那颗按钮当年的坑）')
+    + '而它本来就属于"这次输入"、不属于消息流（同 `JumpLatest` 那颗按钮当年的坑）'
+    + '。🆕 2026-10-07：它的宿主从 `.att-bar`（**.composer-box 上方独占一行**）'
+    + '换成了 `.composer-foot`（输入框**下面**那一排的左格）—— 判据跟着换宿主，'
+    + '⛔ 别把它读成"随便挂在 .composer 里就行"：拆回单独一行的话，'
+    + '"没附件时输入框上方一行都不占"当场失效（那正是这次搬家的全部理由）')
   assert(!composerInMsgArea,
     'Ⓥ3 🔴 `.composer` **不是** `.msg-area` 的后代 —— 反过来的话，输入框连同附件条'
     + '一起跟着消息滚走，而"回到最新"那颗按钮的定位上下文（`.msg-area`）也跟着扩大')
+
+  /* 🔴🆕 2026-10-07：**没挂附件时，输入框上方一行都不占**（用户拍板搬家的全部理由）。
+     判据 = `.composer` 的**直接子元素**里，只有输入框与页脚那排是**常驻**的，
+     其余每一个都必须带 `v-if`。⛔ 别拿"模板里有没有 `v-if`"当判据（那是恒真的）——
+     承重的是**谁的直接子元素**：插一行常驻说明到别处不算，插到 `.composer` 里才算，
+     而后者正是这次要拿掉的那个高度。 */
+  {
+    const ALWAYS = ['composer-box', 'composer-foot']
+    const isIf = p => p.type === 7 && p.name === 'if'
+    const bare = []
+    for (const ch of (composerNode && composerNode.children) || []) {
+      if (ch.type !== 1) continue           // 注释 / 文本节点（type 3 / 2）不算
+      const cls = classOf(ch)
+      if (ALWAYS.some(w => has(cls, w))) continue
+      if ((ch.props || []).some(isIf)) continue
+      bare.push(cls || ch.tag)
+    }
+    assert(composerNode && bare.length === 0,
+      'Ⓥ23 🔴🔴 `.composer` 的直接子元素里**只有输入框与页脚那排是常驻的**'
+      + `（没有 \`v-if\` 的多余子元素实得：${bare.length ? bare.join(' / ') : '无'}）`
+      + '—— 这一条钉的是"没挂附件时输入框上方一行都不占"：多一行常驻的工具条/说明，'
+      + '输入框区就**永远**变高（`.composer` 是 `flex-shrink:0`、挂在 `.msg-area{flex:1}`'
+      + '下面，而 `.chat-wrap` 是 `overflow-y:hidden` ⇒ 挤掉的全是消息区、连滚都不滚）。'
+      + '⚠️ 这条是 2026-10-07 那次搬家的**账**：「+ 文件」原本独占一行挂在这里，'
+      + '所以每一屏都白赔一行高（那个 `.att-bar` 名字已随搬家消失）。')
+  }
 }
 
 /* 🔴🔴 迟到的响应必须丢掉。 */
@@ -548,22 +582,25 @@ const CHAT_FNS = CH.fns
     + '（`_row_dict` 不含它）⇒ 拼出 `…/undefined/<id>`，点下去 404，'
     + '而它长得像「文件被删了」——两边都查不出来')
 
-  /* Ⓥ18 —— 🔴 `×` 是**二次确认**（`attArmed`），⛔ 不是一次点掉；且点完要复位。 */
+  /* Ⓥ18 —— 🔴 chip 上那颗 `×` 是**一次点掉**（用户 2026-10-07 拍板：
+     「单个删除不需要武装态，只有清空才需要」），⛔ 没有「确认删」那一档。 */
   {
     const b = flat(CHAT_FNS.removeAtt)
-    const iReset = b.indexOf("attArmed.value = ''")
     const iDel = b.indexOf('app.deleteAttachment')
-    assert(/v-if="attArmed === a\.id"/.test(chatTpl)
-      && /class="att-chip-x armed"/.test(chatTpl)
-      && /<button v-else class="att-chip-x"/.test(chatTpl)
-      && iReset >= 0 && iReset < iDel,
-      'Ⓥ18 🔴🔴 chip 上那颗 `×` 是**二次确认**（`attArmed === a.id` 时换成「确认删」）'
-      + '—— 一次点掉的话，手指在一条 11px 字号的横条上滑一下就把刚传的文件**连带'
-      + '文件本体与解析产物一起删了**（那条端点的语义就是删），而它旁边紧挨着的'
-      + '正是不该误触的下载键；`removeAtt` 里那句 `attArmed.value = \'\'` 还要排在'
-      + '`app.deleteAttachment` **之前** —— 排在后面的话，删除一失败（异常抛出）'
-      + '按钮就**永远停在「确认删」**上，用户再点一次才走掉'
-      + `（实得 复位@${iReset} / 删除@${iDel}）`)
+    const iRef = b.indexOf('refreshAtts()')
+    assert(iDel >= 0 && iRef > iDel
+      && /<button class="att-chip-x" @click="removeAtt\(a\)"/.test(chatTpl)
+      && !/确认删/.test(chatTpl)
+      && !/<button v-else class="att-chip-x"/.test(chatTpl),
+      'Ⓥ18 🔴🔴 chip 上那颗 `×` 是**一次点掉**（`@click="removeAtt(a)"`，'
+      + '⛔ 没有"先变「确认删」再点一次"那一档）—— 用户 2026-10-07 明确拍板：'
+      + '「单个删除不需要武装态，只有清空才需要」。⚠️ 这一条 2026-10-07 之前'
+      + '**恰好是反的**（当时钉的是"必须有二次确认"），⛔ 别照着旧版把它改回去。'
+      + '留下武装态的理由只剩「清空」那一颗：它一次抹掉这条对话上**全部**附件、'
+      + '连解析产物，且没有回收站；而 `×` 删的是**一份**，删错了重传一份就回来。'
+      + '⚠️ 但"**点完重拉**"这条纪律没变（`app.deleteAttachment` 在前、'
+      + '`refreshAtts()` 在后）：就地 `filter` 掉的话，"服务端其实没删成"在这一屏上'
+      + `永远看不出来 —— 刷新一下文件又全回来了（实得 删除@${iDel} / 重拉@${iRef}）`)
   }
 
   /* Ⓥ19 —— 🔴 只有 `file_export` **成功**那一次才提醒，且**走 store 的
@@ -663,23 +700,29 @@ const CHAT_FNS = CH.fns
       + '而丢掉的正是它存在的全部理由：不用一个个点 `×`')
   }
 
-  /* 🔴🆕 「清空」的**二次确认**与**删完重拉**（同 chip 那颗 `×` 的纪律）。 */
+  /* 🔴🆕 「清空」的**二次确认**与**删完重拉** —— 它是这一屏上**唯一**还带武装态的
+     按钮（chip 那颗 `×` 在 2026-10-07 按同一批决定改成一次点掉了，见 Ⓥ18）。 */
   {
     const b = flat(CHAT_FNS.clearAtts)
-    const iArm = b.indexOf("attArmed.value = ''")
+    const iArm = b.indexOf('clearArmed.value = false')
     const iCall = b.indexOf('app.clearAttachments(')
     const iRef = b.indexOf('refreshAtts()')
-    assert(/v-if="attArmed === ATTS_ALL"/.test(chatTpl)
+    assert(/v-if="clearArmed"/.test(chatTpl)
       && /class="att-clear armed"/.test(chatTpl)
       && /<button v-else class="att-clear"/.test(chatTpl)
       && !!CHAT_FNS.clearAtts
       && iArm >= 0 && iCall > iArm && iRef > iCall
       && !/atts\.value\s*=/.test(b)
-      && /const ATTS_ALL = '__all__'/.test(chatScript),
-      'Ⓥ22 🔴🔴 「清空」走**二次确认**、且与 chip 那颗 `×` **共用同一个 `attArmed`**'
-      + "（哨兵值 `ATTS_ALL` = `'__all__'`；附件 id 是 12 位 hex ⇒ 撞不上）—— "
-      + '共用不是省一个 `ref`：分成两个的话"先点了一颗 × 的确认、又点了清空"会让两颗按钮'
-      + '**同时**武装，而它们同屏可见。'
+      && /const clearArmed = ref\(false\)/.test(chatScript)
+      && !/ATTS_ALL/.test(chatScript),
+      'Ⓥ22 🔴🔴 「清空」走**二次确认**（`clearArmed` 为真时换成「确认清空」）'
+      + '—— 它是这一屏上**唯一**保留武装态的按钮：它一次抹掉这条对话上**全部**附件'
+      + '（连解析产物）、没有回收站。⚠️ chip 那颗 `×` 同批改成一次点掉了，'
+      + '于是那个 `ATTS_ALL` 哨兵值**整块撤下**（它原本只是为了让两颗按钮共用一个 '
+      + '`attArmed` 而存在）—— ⛔ 别把它当"备用"加回来：它一回来就说明又有两颗按钮'
+      + '在共用武装态了。'
+      + '⚠️ **先复位再调用**（`clearArmed.value = false` 排在 `app.clearAttachments` '
+      + '之前）：反过来的话，清空一失败（异常抛出）那颗按钮就**永远停在「确认清空」**上。'
       + '清空后**重拉**（`app.clearAttachments()` 在前、`refreshAtts()` 在后）而⛔ 不是就地 '
       + '`atts.value = []` —— 就地清掉的话"服务端其实没删成"在这一屏上永远看不出来，'
       + '刷新一下文件全回来'
@@ -785,13 +828,16 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
 
   /* 🔴🔴 武装态必须与 `:hover` **同层并列**（本仓栽过多次的老坑）。 */
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const armedMissing = ['.att-chip-x', '.att-clear'].filter(s =>
+  /* ⚠️ 2026-10-07：这份清单从两处缩到一处 —— chip 那颗 `.att-chip-x` 的武装态
+     **整块撤下**（用户拍板"单个删除不需要武装态"）⇒ 它连同那条 CSS 一起没了。
+     ⛔ 别把 `.att-chip-x` 加回来"对齐"：加了它这条就会红（那份 CSS 已经不存在）。 */
+  const armedMissing = ['.att-clear'].filter(s =>
     !new RegExp(`${esc(s)}:hover,${esc(s)}\\.armed\\{`).test(cssCode))
   assert(armedMissing.length === 0,
     'Ⓩ11 🔴🔴 武装态与 `:hover` **同层并列**（没做到的是 `'
     + armedMissing.join('` / `') + '`）—— 只写 `X.armed` 是 (0,2,0)、`X:hover` 也是 (0,2,0)，'
     + '同特异性下**后写的赢**，而 `.armed` 那条排在 `:hover` **前面** ⇒ '
-    + '鼠标停在刚点过的那颗上时武装态**当场褪回**（表现是"点了删除/清空，按钮没变"）。'
+    + '鼠标停在刚点过的那颗上时武装态**当场褪回**（表现是"点了清空，按钮没变"）。'
     + '⚠️ 另一头同样致命：写成 `X:hover:not(:disabled)` 会把特异性抬到 (0,3,0)、'
     + '反过来**压过** `.armed` —— 同一个坑的另一个方向'
     + '（`.att-add` 那条写得 `:not()`，是因为它真的会 disable）')
@@ -824,6 +870,44 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
     + '🔴 且**只加一个维度不够** —— 内联是逐条覆盖的，只给 `height` 加就画成 **18×12**'
     + '的扁图标，而这形状最难看出来（源码上"写了 `!important`"、也确实变小了）'
     + (bad.length ? ` —— 缺 ${bad.join('、')}` : ''))
+}
+
+/* 🆕 2026-10-07：「+ 文件」那颗药丸（用户拍板「药丸 + 蓝边框 + 淡蓝底」）。
+   🔴 这条是**补上来的**：药丸先把 CSS 写下去、判据没跟上，于是"谁把这三个属性删了"
+   会**全绿**——`Ⓥ2` 只钉 `.att-add` 这个**类名**在不在、住哪，一个字都不读它的外观。
+   ⚠️ 判据取整条规则（`.att-add{…}`）——`\.att-add\{` 这个锚**天然躲开**两条邻居：
+   `.att-add svg{`（`{` 前面有空格）与 `.att-add:hover:not(:disabled){`（`:` 不是 `{`）
+   ⇒ 不会误读到那两条里的 `width` / `border-color`。
+   ⛔ 别把判据松成"整份 CSS 里有没有 `--radius-pill`"：那个 token 全文件几十处，
+   松到那份上就等于没判。 */
+{
+  const m = cssCode.match(/\.att-add\{([^}]*)\}/)
+  const body = m ? m[1] : ''
+  const want = [
+    [/border-radius\s*:\s*var\(--radius-pill\)/, '药丸圆角 `--radius-pill`'],
+    /* 🔴 底色要**从主色现调**（`color-mix(…var(--c-accent)…)`），⛔ 不是那块固定的
+       `--c-accent-light`：它是全局 token，`extraction.css:65` 的 `.nav-item.active`
+       也在用 ⇒ 拿它当这里的底色，就等于"想让这颗按钮深一点"要动**另一个 SPA** 的侧栏。
+       ⚠️ 16% 这个数**刻意不判** —— 它是设计旋钮，钉住它会让"再深一档"变成红构建。 */
+    [/background\s*:\s*color-mix\([^;]*var\(--c-accent\)/, '底色从主色现调（`color-mix(…var(--c-accent)…)`）'],
+    [/color\s*:\s*var\(--c-accent(?:-hover)?\)/, '蓝字 `--c-accent*`']
+  ]
+  const miss = want.filter(w => !w[0].test(body)).map(w => w[1])
+  /* 🔴 **无框**那一半要单独抠出来判：`border:none` 是"没有框"，任何别的值都是框。
+     ⚠️ 正则写 `border\s*:` 而**不是** `border` —— 后者会连 `border-radius` 一起吃掉。
+     ⛔ 别只看"有没有 `--c-accent` 的框"：那样一条灰框、黑框都能溜过去，而用户要的是
+     "这颗键**不靠框**区分"，框是什么颜色都算破。 */
+  const frames = [...body.matchAll(/border\s*:\s*([^;]*)/g)]
+    .map(x => x[1].trim()).filter(v => v !== 'none')
+  assert(m && miss.length === 0 && frames.length === 0,
+    'Ⓥ24 🔴 「+ 文件」那颗是**药丸**：圆角 `--radius-pill` + 淡蓝底 + 蓝字三件同时在'
+    + '同一条 `.att-add{…}` 里，且**不带任何边框**'
+    + (miss.length ? ` —— 缺 ${miss.join('、')}` : '')
+    + (frames.length ? ` —— 多了框 \`border:${frames.join('; border:')}\`（用户当天第二句'
+      + '就是「不需要实线蓝框」：辨识度由底色+圆角给，加框是两件事叠着做）` : '')
+    + '。⚠️ 圆角**必须走 token**（写死 `999px` 会被 `test_border_radius_必须走_token` 红）；'
+    + '⚠️ 原来那条 `1px dashed var(--c-border)` 是"这里可以拖进来"的提示框语汇，'
+    + '而拖拽反馈另有其人（`.composer.att-drag` 的整块 `outline`）⇒ 按钮自己不承担那个语义')
 }
 
 /* 🔴🔴 武装态必须与 `:hover:not(:disabled)` **同层并列**（本仓的老坑）。
@@ -1008,12 +1092,20 @@ const MUTATIONS = [
    [['    const d = await app.listAttachments(cid)', '    const d = await app.listMyFiles()']],
    'Ⓥ1 🔴🔴'],
 
-  ['V2 🔴 消息区里又挂一份附件条（那一层是滚动容器，翻到半路就看不见了）',
+  ['V2 🔴 消息区里又挂一份上传按钮（那一层是滚动容器，翻到半路就看不见了）',
    'src/views/ChatView.vue',
    [['        <button v-show="showJump" class="jump-latest" @click="jumpToLatest" title="回到最新">',
-     '        <div class="att-bar"></div>\n'
+     '        <button class="att-add"></button>\n'
      + '        <button v-show="showJump" class="jump-latest" @click="jumpToLatest" title="回到最新">']],
    'Ⓥ2 🔴🔴'],
+
+  ['V20 🔴🔴 往 `.composer` 里插一行**常驻**工具条（没挂附件时，输入框上方也白占一行 —— '
+   + '用户 2026-10-07 正是为这件事才让「+ 文件」搬家的）',
+   'src/views/ChatView.vue',
+   [['        <div class="composer-box">',
+     '        <div class="att-hint-row">把文件拖到这里上传</div>\n'
+     + '        <div class="composer-box">']],
+   'Ⓥ23 🔴🔴'],
 
   ['V3 🔴🔴 迟到的响应不丢弃（B 的对话里显示着 A 的文件，且看起来完全正常）',
    'src/views/ChatView.vue',
@@ -1150,14 +1242,14 @@ const MUTATIONS = [
      ':href="app.attachmentUrl(a.conversation_id, a.id)"']],
    'Ⓥ17 🔴🔴'],
 
-  ['V15 🔴🔴 chip 的 `×` 改成**一次点掉**（手指滑一下就把刚导出的文件连本体一起删了）',
+  ['V15 🔴🔴 chip 的 `×` 改回**二次确认**（用户 2026-10-07 明确说：单个删除不要武装态，'
+   + '只有清空才要）',
    'src/views/ChatView.vue',
-   [['              <button v-if="attArmed === a.id" class="att-chip-x armed" @click="removeAtt(a)"\n'
-     + '                      @blur="attArmed = \'\'" title="再点一次：删掉这份文件（文件与解析产物一起删）">确认删</button>\n'
-     + '              <button v-else class="att-chip-x" @click="attArmed = a.id"\n'
+   [['              <button class="att-chip-x" @click="removeAtt(a)"\n'
      + '                      title="从这次对话移除（文件与解析产物一起删掉）">×</button>',
-     '              <button class="att-chip-x" @click="removeAtt(a)"\n'
-     + '                      title="从这次对话移除（文件与解析产物一起删掉）">×</button>']],
+     '              <button v-if="xArmed === a.id" class="att-chip-x armed" @click="removeAtt(a)"\n'
+     + '                      title="再点一次">确认删</button>\n'
+     + '              <button v-else class="att-chip-x" @click="xArmed = a.id">×</button>']],
    'Ⓥ18 🔴🔴'],
 
   ['V16 🔴🔴 提醒不判工具名（且丢了 `p &&` 那半句：任何工具成功都去重算一遍）',
@@ -1174,9 +1266,9 @@ const MUTATIONS = [
 
   ['Z5 🔴🔴 角标不写 `font-size`（折叠态继承 `font-size:0` ⇒ 整块看不见）',
    '../src/octoever/static/css/agent.css',
-   [['  border-radius:8px;background:var(--c-accent);color:var(--c-on-accent);\n'
+   [['  border-radius:8px;background:var(--c-danger);color:var(--c-on-accent);\n'
      + '  font-size:10px;font-weight:600;line-height:16px;text-align:center;',
-     '  border-radius:8px;background:var(--c-accent);color:var(--c-on-accent);\n'
+     '  border-radius:8px;background:var(--c-danger);color:var(--c-on-accent);\n'
      + '  font-weight:600;line-height:16px;text-align:center;']],
    'Ⓩ5 🔴🔴'],
 
@@ -1191,6 +1283,30 @@ const MUTATIONS = [
    [['.att-chip-d svg{width:12px!important;height:12px!important}',
      '.att-chip-d svg{width:12px;height:12px!important}']],
    'Ⓥ16 🔴🔴'],
+
+  ['V21 🔴 「+ 文件」那颗药丸的圆角退回方块（`--radius-pill` → `--radius-xs`）'
+   + '—— 用户点名要的"药丸"当场没了，而模板一个字节没变、`Ⓥ2` 照样绿',
+   '../src/octoever/static/css/agent.css',
+   [['  border:none;border-radius:var(--radius-pill);\n'
+     + '  background:color-mix(in srgb,var(--c-accent) 16%,var(--c-surface));cursor:pointer;\n',
+     '  border:none;border-radius:var(--radius-xs);\n'
+     + '  background:color-mix(in srgb,var(--c-accent) 16%,var(--c-surface));cursor:pointer;\n']],
+   'Ⓥ24 🔴'],
+
+  ['V23 🔴 底色退回那块固定的淡色 token（`--c-accent-light`）—— 用户当天第三句'
+   + '「蓝色底…目前过于淡了」说的就是这一块；而它是全局 token，改它等于改另一个 SPA',
+   '../src/octoever/static/css/agent.css',
+   [['  background:color-mix(in srgb,var(--c-accent) 16%,var(--c-surface));cursor:pointer;\n',
+     '  background:var(--c-accent-light);cursor:pointer;\n']],
+   'Ⓥ24 🔴'],
+
+  ['V22 🔴 给那颗药丸补一条实线蓝框（用户当天明确说过「不需要实线蓝框」）'
+   + '—— `border:none` 换成 `1px solid var(--c-accent)`，看起来"更像一颗按钮"，'
+   + '而判据只认三件外观的话它是绿的',
+   '../src/octoever/static/css/agent.css',
+   [['  border:none;border-radius:var(--radius-pill);\n',
+     '  border:1px solid var(--c-accent);border-radius:var(--radius-pill);\n']],
+   'Ⓥ24 🔴'],
 
   ['V17 🔴🔴 「批准之后才落地的导出」改在**离开 `waiting_human` 那一刻**重算'
    + '（工具还没跑 ⇒ 重算到 0 ⇒ 与"没做这个功能"表现一致）',
@@ -1230,8 +1346,8 @@ const MUTATIONS = [
 
   ['V19 🔴🔴 清空改成**就地清掉** `atts`（服务端没删成时，这一屏永远看不出来）',
    'src/views/ChatView.vue',
-   [['    const d = await app.clearAttachments(app.conversationId)\n',
-     '    const d = await app.clearAttachments(app.conversationId)\n    atts.value = []\n']],
+   [['    await app.clearAttachments(app.conversationId)\n',
+     '    await app.clearAttachments(app.conversationId)\n    atts.value = []\n']],
    'Ⓥ22 🔴🔴'],
 
   ['Z10 🔴🔴 `.att-chips` 去掉 `min-width:0`（`overflow-x:auto` 于是永不触发：内容撑宽而非滚动）',

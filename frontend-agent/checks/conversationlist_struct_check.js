@@ -500,7 +500,10 @@ const cssCode = css.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '))
     + '表现正是"图标和文字没有垂直居中"')
   /* 🔴 那个 span **管不住** svg：它是 flex 项（被块化成 13px 盒），里面的 svg 照样 18px
      ⇒ 从盒底溢出去。写回去只会再骗一次人。 */
-  assert(!/v-html="Icons\.(plus|history)"[^>]*style="[^"]*width:/.test(chatSrc),
+  /* 🆕 2026-10-07：圈进来的字形从 `plus|history` 变成 `plus|history|edit` ——
+     「新对话」那颗的图标同批从 `plus` 换成了 `edit`，不跟着扩，这一条就对它**
+     一次都不生效**了（本仓对"爆炸半径变了判据不跟着走"的既有口径见 Ⓨ9 那段）。 */
+  assert(!/v-html="Icons\.(plus|history|edit)"[^>]*style="[^"]*width:/.test(chatSrc),
     'Ⓨ6 🔴 模板里 `<span v-html="Icons.…">` **不写**行内宽高 —— 它只能约束 span 自己，'
     + '管不住里面那个自带 `width:18px` 的 svg ⇒ 那个"尺寸"是**假的**，'
     + '而它看起来像已经设过了（比不写更糟）')

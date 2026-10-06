@@ -326,26 +326,28 @@
                    `Content-Disposition` 给，两处**同一个口径**。 -->
               <a class="att-chip-d" :href="app.attachmentUrl(app.conversationId, a.id)" download
                  v-html="Icons.download" title="下载这份文件（拿回和传上去时一样的原字节）"></a>
-              <!-- 🔴 **武装态**：这颗按钮**直接删行 + 删文件**（没有回收站）。
-                   原来是一点就删 —— 而它现在紧挨着刚加的那颗下载键，误点的代价从
-                   「多点一下」变成了「刚导出的文件没了」。照「文件」屏那两颗的做法
-                   （`ConversationList` 立的规矩）：一次点击只把它换成「确认删除」。
-                   ⚠️ 武装态**必须与 `:hover` 那条同层并列**（本仓的老坑，见 `agent.css`）。 -->
-              <button v-if="attArmed === a.id" class="att-chip-x armed" @click="removeAtt(a)"
-                      @blur="attArmed = ''" title="再点一次：删掉这份文件（文件与解析产物一起删）">确认删</button>
-              <button v-else class="att-chip-x" @click="attArmed = a.id"
+              <!-- 🔴🆕 2026-10-07：**这颗 `×` 取消了二次确认**（用户拍板「单个删除不需要
+                   武装态，只有清空才需要」）—— 原来是"先点一下变个确认态、再点才真删"。
+                   撤掉它的理由就是**这一条本身**：它删的是**一份**附件，删错了重传一份
+                   就回来了；而它与「清空」的代价**不对等** —— 清空一次抹掉这条对话上
+                   **全部**附件（含解析产物），那个才留武装态。
+                   ⚠️ ⇒ 现在两颗按钮**刻意不同形**：`×` 一次点掉、「清空」二次确认。
+                   ⛔ 别为了"整齐"把它们再合并成一个 `attArmed` —— 那正是这次的返工。
+                   （另：`×` 紧挨着下载键那件事仍然成立，见上面 `.att-chip-d` 那条；
+                   这次的取舍是"一份文件值得多一次点击吗" —— 答案是**不值**。） -->
+              <button class="att-chip-x" @click="removeAtt(a)"
                       title="从这次对话移除（文件与解析产物一起删掉）">×</button>
             </span>
           </div>
-          <!-- 🔴 **与上面 chip 那两颗 `×` 共用同一个 `attArmed`**（哨兵值 `ATTS_ALL`，
-               见 script 里那段）⇒ 同一时刻只可能有一个东西处于武装态。
-               ⛔ 别改成两个 ref：「× 的确认」与「确认清空」会同时武装，
-               而它们**同屏可见**，用户看到的是"我刚才到底在删哪个"。
+          <!-- 🔴 **唯一保留武装态的那颗**（用户 2026-10-07 拍板：「只有清空才需要」）。
+               它一次抹掉这条对话上**全部**附件（连解析产物），且**没有回收站** ⇒
+               一次点击只把它换成「确认清空」。上面那颗 `×` 已按同一批的决定改成
+               **一次点掉**（见那里），⇒ 这一屏上只有这一个 `clearArmed`。
                ⚠️ 武装态与 `:hover` 同层并列的老坑同样适用（见 `agent.css` 那条）。 -->
-          <button v-if="attArmed === ATTS_ALL" class="att-clear armed" @click="clearAtts"
-                  @blur="attArmed = ''"
+          <button v-if="clearArmed" class="att-clear armed" @click="clearAtts"
+                  @blur="clearArmed = false"
                   title="再点一次：清空这次对话挂着的全部文件（每份的解析产物一起删掉）">确认清空</button>
-          <button v-else class="att-clear" @click="attArmed = ATTS_ALL"
+          <button v-else class="att-clear" @click="clearArmed = true"
                   title="清空这次对话挂着的全部文件">清空</button>
         </div>
         <!-- 🔴 只装**没落库**的那两种结果（`rejected` / `error`）：它们服务端**没有行**
@@ -363,14 +365,6 @@
             <span>{{ r.filename }}<template v-if="r.size_bytes">（{{ sizeIfKnown(r.size_bytes) }}）</template>：{{ upText(r) }}</span>
           </div>
         </div>
-        <div class="att-bar">
-          <button class="att-add" :disabled="uploading" @click="pickFiles"
-                  :title="'把文件挂到这次对话上（提问时会自动读取）'">
-            <span v-html="Icons.plus"></span>{{ uploading ? '上传中…' : '文件' }}
-          </button>
-          <span class="tk-dim">{{ attHint }}</span>
-          <input ref="fileEl" type="file" multiple hidden @change="onPicked">
-        </div>
         <div class="composer-box">
           <!-- 🔴 回车走 `onEnter` 而**不是**直接 `send`：拼音**组词中**那一下回车是
                「选中候选字」，直接发出去就把半截问句送走了。守卫与门槛（为什么不能写成
@@ -385,21 +379,43 @@
           </button>
         </div>
         <div class="composer-foot">
-          <!-- 🔴 后面那半句**不是写死的**：它来自 `GET /agent/config` 的 `total_timeout_s`，
-               来源与取值理由在 script 里 `budgetSec` / `durHint` 上方那段（两处一起看）。
-               ⚠️ 插值**只负责时长那半句**，键位说明（逗号面那截）刻意留在静态文本里 ——
-               于是「模板里不许出现数字」是一条**真判据**（见 AST 检查），
-               而不是"整句都搬进 script 之后自然成立"的空话。
-               ⚠️ `:title` 里刻意**不出现数字**（它是语义说明，不随配置变）—— 一处数字，一处来源。 -->
-          <span :title="'单轮 = 一次提问到一次作答（含这轮里所有工具调用）。超过则交出已完成的部分并保留上下文，可以追问继续 —— 不会报错。'">Enter 发送 · Shift+Enter 换行{{ durHint }}</span>
+          <!-- 🔴🆕 2026-10-07：「+ 文件」**从输入框上方搬到了这一排**（用户拍板）。
+               它原来独占一行（`.att-bar`），挂在 `.composer-box` **上面**，而 `.composer`
+               是 `flex-shrink:0`、挂在 `.msg-area{flex:1}` 下面（`.chat-wrap` 还是
+               `overflow-y:hidden`）⇒ 那一行**永远**占着高度，哪怕一份文件都没传。
+               搬进这一排之后：**没挂附件时，输入框上方一行都不占**（`.att-strip` 带
+               `v-if="atts.length"`），而这一排本来就在（右边三颗按钮）。
+               ⛔ 别把它再拆回单独一行 —— 那样"没文件时更矮"这件事当场失效。
+               🔴 同一批**删掉了这一排左边原先那句**「Enter 发送 · Shift+Enter 换行 ·
+               单轮最长 X 分钟」：那格空出来正好给这颗按钮。撤掉的是**提示**不是**行为**
+               —— 单轮预算本身照旧（`abortMs` 还在读 `budgetSec`，见 script 那段），
+               只是屏上不再常驻一行说明；回车键的用法在 placeholder 那儿有例子可循。
+               ⛔ 那行常驻说明（含「拖放」提示）**刻意不再加回来**：它正是这次要拿掉的高度。 -->
+          <button class="att-add" :disabled="uploading" @click="pickFiles"
+                  :title="'把文件挂到这次对话上（提问时会自动读取）'">
+            <span v-html="Icons.plus"></span>{{ uploading ? '上传中…' : '文件' }}
+          </button>
+          <!-- 原生 file 选择器**藏在这里**（`pickFiles` 点它）：它必须与按钮在**同一个
+               `ref` 生命周期**里，搬到这一排只是换了父节点，逻辑一字未动。 -->
+          <input ref="fileEl" type="file" multiple hidden @change="onPicked">
           <div class="foot-right">
             <!-- 🔴 「新对话」是**服务端动作**（`POST /agent/conversation`，见 stores/app.js）：
                  只在前端清空、等下次提问再懒建的话，用户点完不提问直接刷新会被
                  `GET /agent/conversation` 按 `updated_at` 拉回**旧线程**，「新对话」静默失效。
                  ⚠️ 旧线程**不删**（服务端只是轮转）；本批没有任何 UI 能再走到它。 -->
+            <!-- 🔴🆕 2026-10-07：图标从 `Icons.plus` 换成 `Icons.edit`（用户拍板）——
+                 这一排左边刚搬下来的「+ 文件」用的就是 `plus`，两颗 `+` 挨着同屏，
+                 一眼分不出"加文件"与"开新对话"。
+                 ⚠️ `edit` 是 `icons.js` 里**已有的**字形（`ConversationList` 的改名键、
+                 `AgentConfigPanel` 的「编辑…」都在用），⛔ 不是新画的 —— 那份文件的
+                 契约是"逐字与主仓同形"，自己描一个就破了约。 -->
+            <!-- ⚠️ 这一颗**刻意不上药丸/不上色**（2026-10-07 当天先是加了又撤）：
+                 用户要的那颗药丸指的是**左边那颗「文件」**，不是这一颗。⇒ 药丸落在
+                 `.att-add` 上，见 `agent.css` 那条；这里保持 `.new-conv` 的原样
+                 （无边框、无底色，`hover` 才变蓝）。⛔ 别看到旁边有药丸就顺手补一颗。 -->
             <button class="new-conv" :disabled="sending" @click="startNew"
                     title="开一条新的会话线程（当前这条仍保留在服务端）">
-              <span v-html="Icons.plus"></span>新对话
+              <span v-html="Icons.edit"></span>新对话
             </button>
             <!-- 🆕 历史对话浮层（2026-10-05）。🔴 **为什么放在这一排**：它**所有人可见**；
                  左边那根栏是 `level>=100` 才渲染的（`App.vue` 的 `canConfigAgent`），
@@ -543,20 +559,11 @@ const abortMs = computed(() => (budgetSec.value
   ? budgetSec.value * 1000 + ABORT_SLACK_MS
   : FALLBACK_ABORT_MS))
 
-/* 页脚提示里**时长那半句**（逗号面「Enter 发送 / Shift+Enter 换行」在模板上）。
-   ⚠️ 数字**未知时回空串 ⇒ 那小半句整段不出现**（宁可不说，不说错）—— 回落到某个
-   字面量就又是"界面承诺一个它并不知道的数字"，正是这一条要修的毛病。
-   ⚠️ 说「**单轮**」不是啰嗦：用户原先把「最多 5 分钟」读成了"整个流程的时长上限"，
-   而它约束的是**一次提问到一次作答**（含这轮里所有工具调用）；超时不是报错，
-   是交出已完成部分（那句解释在 `:title` 上，见模板）。 */
-const durHint = computed(() => {
-  const s = budgetSec.value
-  if (!s) return ''
-  // 整分钟就说分钟（300 ⇒ 「5 分钟」；2026-09-28 之前是 240 ⇒ 「4 分钟」），
-  // 否则说秒（90 ⇒ 「90 秒」）——
-  // 后者是运维把预算调成 90s 这种值时的诚实说法，⛔ 别四舍五入成「2 分钟」。
-  return s % 60 === 0 ? ` · 单轮最长 ${s / 60} 分钟` : ` · 单轮最长 ${Math.round(s)} 秒`
-})
+/* 🆕 2026-10-07：原来这里还有一个 `durHint`（页脚那句「· 单轮最长 X 分钟」）。
+   用户拍板删掉页脚左侧整句（理由与落点见模板 `.composer-foot` 那条注释）⇒
+   `durHint` 一起删了，⛔ 别留着"没人读的提示"。
+   ⚠️ `budgetSec` **不许跟着删**：它上面那两行（`abortMs` 与中止预算）还在用它 ——
+   那个是**行为**（客户端什么时候掐断），不是文案；`durHint` 只是它的一个显示面。 */
 
 /* 工具名 → 人话的那张表**搬去了 `lib/tool-labels.js`**（2026-09-24）：
    工作台左栏「内部能力包」也要它，两份必然漏一处。加工具时改那一个文件。 */
@@ -589,28 +596,24 @@ const taEl = ref(null)
 const atts = ref([])
 const upRows = ref([])
 const uploading = ref(false)
-/* 移除附件那颗按钮的**武装态**（一次点击只换成「确认删」）。
-   🔴 加它的理由不是"删除要慎重"这种一般性说法，是**这颗按钮的位置变了**：
-   它现在紧挨着新加的下载键（`↓` 与 `×` 相距不到 20px），而它**一点就删行 + 删文件**
-   （没有回收站）。⇐ 「文件」屏那两颗按钮、以及对话列表那次，都是同一个处置。 */
-const attArmed = ref('')
-/* 🔴 「清空」与上面那颗 `×` **共用 `attArmed` 这一个武装态**，靠这个哨兵值区分。
-   ⛔ 不是"省一个 ref"：分成两个的话，"先点了一颗 × 的确认、又点了清空"会让两颗按钮
-   **同时**处于武装态 —— 而它们同屏可见，用户看到的是"我刚才到底在删哪个"。
-   ⚠️ 哨兵值必须**撞不上任何附件 id**：id 是 12 位 hex（`uuid4().hex[:12]`），
-   带下划线的串永远不可能出现。⛔ 别图省事写成 `'all'` / `'0'` 这类可能撞的值。 */
-const ATTS_ALL = '__all__'
+/* 🔴 「清空」那颗按钮的**武装态**（一次点击只把它换成「确认清空」）。
+   用户 2026-10-07 拍板：**这一屏上只有它需要** —— chip 上那颗 `×` 同批改成一次点掉了。
+   留下的理由是**代价不对等**：`×` 删一份（删错了重传一份就回来），
+   而这一颗一次抹掉这条对话上**全部**附件、连解析产物，且**没有回收站**。
+   ⚠️ 它现在是个**布尔**。原先为了让 `×` 与「清空」共用，写的是 `ref('')` + 一个
+   `'__all__'` 哨兵值（去和 12 位 hex 的附件 id 区分）—— 只剩一颗按钮在武装之后，
+   哨兵就没有存在理由了，⛔ 别把那个值型留着当"备用"。
+   ⛔ 也别把 `×` 的武装态加回来"对齐"两颗按钮：那正是这次的返工。 */
+const clearArmed = ref(false)
 const dragOn = ref(false)
 const fileEl = ref(null)
 
-const attHint = computed(() => {
-  const n = atts.value.length
-  if (!n) return '可以把文件拖到这一条上 —— 提问时模型会自己读它们'
-  const bad = atts.value.filter(a => a.status !== 'ready').length
-  return bad
-    ? `${n} 份文件 · 其中 ${bad} 份解析失败（内容这轮用不了，但文件本身能下载）`
-    : `${n} 份文件已就绪 —— 每轮提问都会自动读它们`
-})
+/* 🆕 2026-10-07：原来这里还有一个 `attHint`（「可以把文件拖到这一条上」/
+   「N 份文件已就绪 —— 每轮提问都会自动读它们」），挂在 `.att-bar` 那行右边。
+   用户拍板连那行一起撤掉 ⇒ 这个 computed 一起删了。
+   它的两截信息今天的落点：①「已就绪」由 chips 自己说（名字 + 大小 + 解析失败的红样式
+   + `:title`）；②「拖放」靠拖上去时 `.composer.att-drag` 的整块高亮来发现
+   （见 `agent.css` 那条）—— ⛔ 别再在屏上加回一行常驻说明，那正是这次要拿掉的高度。 */
 
 /** 按**后缀**挑图标（字形在 `components/icons.js` 那一节，全部逐字来自主仓）。
  *
@@ -699,9 +702,11 @@ function upText(r) {
 
 /** 从这次对话移除（**连带删掉文件本身**，那条端点的语义就是删）。
  *  🔴 删完**重拉**而不是本地 `filter` 掉：本地删掉的话，"服务端其实没删成"
- *  在这一屏上永远看不出来 —— 刷新一下它又回来了。 */
+ *  在这一屏上永远看不出来 —— 刷新一下它又回来了。
+ *  🆕 2026-10-07：**不再有武装态**（用户拍板）—— 一次点击直接走这里，
+ *  ⇒ 原先那句 `attArmed.value = ''` 也一起删了（现在只有 `clearArmed`，
+ *  它是「清空」那颗的，与这一颗无关）。 */
 async function removeAtt(a) {
-  attArmed.value = ''
   try {
     await app.deleteAttachment(app.conversationId, a.id)
     await refreshAtts()
@@ -713,14 +718,17 @@ async function removeAtt(a) {
 /** 清空**这次对话**的全部附件（用户 2026-10-07 报的「要一个个点不成」）。
  *  🔴 与 `removeAtt` **同一条纪律**：删完**重拉**而不是本地清空 `atts`
  *  —— 本地清掉的话，"服务端其实没删成"在这一屏上永远看不出来（刷新又全回来）。
- *  ⚠️ 报的是服务端回的**真条数**：一条都没有时说「已清空」是句没有信息量的假话
- *  （同 `clear_my_memories` 那条的纪律）。失败走 `catch` 说人话，
- *  ⛔ 不在这里自己判 HTTP 码（`api()` 抛的就是它给的那句话）。 */
+ *  🔴 成功**不弹 toast**（用户 2026-10-07 明确要求去掉）：这一刻的反馈就是附件条
+ *  自己**当场空掉**，chips 消失比一句「已清空 N 份」更直接，弹一次反而是噪声。
+ *  ⚠️ 与 `removeAtt` 现在的形状**完全一致**（那颗 `×` 本来就没有成功回执）——
+ *  同一排上的两个动作不该一个静默一个有话说。
+ *  ⛔ **失败的 `catch` 不许一起删**：清空失败时 chips 原样留着，没有任何别的信号，
+ *  那一条 toast 是"服务端没删成"的**唯一**回执（本仓纪律：每个写操作的失败都要有回执）。
+ *  `api()` 抛的就是它给的那句话，⛔ 不在这里自己判 HTTP 码。 */
 async function clearAtts() {
-  attArmed.value = ''
+  clearArmed.value = false
   try {
-    const d = await app.clearAttachments(app.conversationId)
-    app.t(d.deleted ? `已清空 ${d.deleted} 份文件` : '这次对话没有挂着的文件')
+    await app.clearAttachments(app.conversationId)
     await refreshAtts()
   } catch (e) {
     app.t('清空失败：' + ((e && e.message) || e), 'error')
