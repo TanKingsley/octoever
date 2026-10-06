@@ -40,6 +40,17 @@ class _StubClient:
     def heartbeat(self): return True
 
 
+def is_stub_client(client) -> bool:
+    """这个客户端是不是**降级桩**（ChromaDB 不可达）。
+
+    🔴 存在的理由：桩的写操作是 **no-op**，但它**上游**那些动作（尤其是
+    `embedding` 的模型推理）是**真花钱、真耗时**的。调用方需要在动手之前就知道
+    "这次白干" —— ⛔ 别用 `collection.count() == 0` 代替：**真集合刚建好时也是 0**，
+    那种情况恰恰要回填，两者必须分开（`agent/memory_index._ensure_init` 就是这么用的）。
+    """
+    return isinstance(client, _StubClient)
+
+
 def get_chroma_client(persist_dir: str | None = None) -> chromadb.PersistentClient | chromadb.HttpClient | _StubClient:
     """获取共享的 ChromaDB 客户端。
 

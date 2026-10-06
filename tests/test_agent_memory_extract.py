@@ -98,7 +98,18 @@ def test_parse_caps_at_limit():
 
 
 def test_parse_filters_non_string_and_blank():
-    assert parse_memories('["ok", 42, null, "  ", {"content": "no"}, "也ok"]') == ["ok", "也ok"]
+    """🔴 判据是"**认得的形状**收、认不得的丢"，⛔ 不是"非字符串一律丢"。
+
+    🆕 v2 起 `{"content": ...}` 是**正式契约**（不再是"形状不符"）⇒ 它必须被收下；
+    而 `{"text": ...}` / `{"内容": ...}` 那种仍然是破契约，照样丢。
+    ⚠️ 这两个方向**必须同时钉**：只钉一半的话，"把 `_one_decision` 写成只认 str"
+    或"写成对任何 dict 都取第一个值"都能混过去。
+    """
+    raw = ('["ok", 42, null, "  ", {"content": "no"}, {"text": "丢"}, '
+           '{"content": "也收"}, "也ok"]')
+    # ⚠️ `limit=10` 是必须的：默认上限是 3，那样这条会**因为截断**少一条，
+    # 而断言失败的信息看起来像"过滤规则错了" —— 判据就指错了地方。
+    assert parse_memories(raw, limit=10) == ["ok", "no", "也收", "也ok"]
 
 
 def test_parse_empty_array_is_legal_and_silent(caplog):
@@ -131,8 +142,10 @@ def test_parse_blank_or_nonstring_is_silent(raw, caplog):
     #    根本没有 `[`，在"找不到数组"那一步就返回了）。留着是当**负例**：
     #    它证明"不是数组"的输入不会漏过前两道闸门。
     '{"content": "这不是数组"}',
-    # ⑥ 合法数组、元素全是字典 ⇒ 走"数组里没有可用的字符串条目"那条
-    '[{"content": "形状不符的条目"}]',
+    # ⑥ 合法数组、元素全是**认不得的**字典 ⇒ 走"数组里没有可用的条目"那条。
+    #    ⚠️ v2 起 `{"content": ...}` 是正式契约、**不再是坏形状**（见
+    #    `test_parse_filters_non_string_and_blank`）⇒ 这一例必须换成一个真认不得的键。
+    '[{"text": "形状不符的条目"}]',
 ])
 def test_parse_bad_shapes_warn_and_return_empty(raw, caplog):
     """🔴 形状不符 ⇒ 空列表 + **一条 warning**。
@@ -160,7 +173,16 @@ def test_parse_bad_shapes_warn_and_return_empty(raw, caplog):
 # ═══════════════════════════════════════════════════════════
 
 def _extract(items, *, q="问题", a="答案", tenant="t1", user="u1", conv="c1", **kw):
-    """把 `_ask_model` 换成一个直接返回 `items` 的假货，其余全走真代码。"""
+    """把 `_ask_model` 换成一个直接返回 `items` 的假货，其余全走真代码。
+
+    🆕 v2：`_ask_model` 的**契约**是决策对象（`parse_decisions` 的产物）⇒ 这里把
+    传进来的字符串统一包成 `{"content": …, "replaces": None}`（调用点照旧写字符串，
+    短）。⚠️ 传 dict 时原样透传 —— 替换决策的用例要能直接给 `replaces`。
+    🔴 这个包装**只在装置里**：⛔ 别把它搬进 `extract_memories` 当容错，
+    那等于把 `_ask_model` 的返回形状重新变成"两种都行"。
+    """
+    items = [i if isinstance(i, dict) else {"content": i, "replaces": None} for i in items]
+
     async def _fake(_q, _a, **_kw):
         return items
     mx._ask_model, old = _fake, mx._ask_model
@@ -291,14 +313,19 @@ def test_ask_model_uses_async_exit(monkeypatch):
     """🔴 走 `ainvoke`。假货的同步 `invoke` 一调就炸 ⇒ 这条用例是它的唯一守卫。"""
     monkeypatch.setattr(mx, "_build_extraction_llm",
                         lambda _t, _u: _fake_llm(_resp('["一条"]')))
-    assert asyncio.run(mx._ask_model("q", "a", tenant_id="t", username="u")) == ["一条"]
+    got = asyncio.run(mx._ask_model("q", "a", tenant_id="t", username="u",
+                                    candidates=[]))
+    # 🆕 v2：返回值是**决策对象**（纯字符串是 v1 形状 ⇒ replaces 恒 None）
+    assert got == [{"content": "一条", "replaces": None}]
 
 
 def test_ask_model_reads_content_block_list(monkeypatch):
     """anthropic 系的 `content` 是**内容块列表** —— `_text_of` 不处理就是静默 0 条。"""
     monkeypatch.setattr(mx, "_build_extraction_llm", lambda _t, _u: _fake_llm(
         types.SimpleNamespace(content=[{"type": "text", "text": '["一条"]'}])))
-    assert asyncio.run(mx._ask_model("q", "a", tenant_id="t", username="u")) == ["一条"]
+    got = asyncio.run(mx._ask_model("q", "a", tenant_id="t", username="u",
+                                    candidates=[]))
+    assert got == [{"content": "一条", "replaces": None}]
 
 
 # ═══════════════════════════════════════════════════════════

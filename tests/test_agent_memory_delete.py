@@ -6,7 +6,7 @@
 🔴 本批最值钱的三条判据都是**静默**的：
 
 1. **删对话时摘的是"来源"，⛔ 不是"那条记忆"** —— 一条记忆可能同时来自好几条会话
-   （v2 判重之后**必然**如此）。做成"删对话就删记忆"会把**别的会话贡献的那部分**
+   （🆕 **2026-10-06 起 v1 就如此**：`add()` 判重命中会**合并来源**，不再只记第一条）。做成"删对话就删记忆"会把**别的会话贡献的那部分**
    一起抹掉，而用户看到的是"我删的是那条对话，怎么别处的记忆也没了"。
 2. **`_detach_memories("")` 一条都不能删** —— `None`（清空全部）与 `""`（无效输入）
    必须同形。认错一次 = **删一条对话静默清空这个人的全部记忆**。
@@ -97,36 +97,19 @@ def _seed(content: str, conv: str, user: str = USER) -> None:
 
 
 def _seed_shared(content: str, *convs: str, user: str = USER) -> None:
-    """**一条记忆挂多个来源** —— 直接建行，⛔ 不走 `add()`。
+    """**一条记忆挂多个来源** —— 走 `add()` 的真实路径（每条会话各写一次）。
 
-    🔴 为什么必须直建：v1 的 `add()` 判重命中就 `return False`，**不合并来源**
-    （合并是 v2 的事，`memory_store.py:172-174` 那段注释明写）。
-    ⇒ v1 里每一行**恰好一个**来源，于是"摘来源"与"删条目"这两种实现
-    **在 v1 的数据上表现完全一样** —— 一条 seed 若只有单来源，
-    ⛔ 根本区分不出 §8.3 点名要挡的那个错（"删对话顺手删光那条记忆"）。
-    这个多来源行就是让那条判据**能被证伪**的唯一装置；
-    它的形状从第一天起就在 schema 里（`source_conversation_ids` 是列表）。
+    🔴 **2026-10-06 起不再直建行**：`add()` 判重命中时会**合并来源**
+    （设计稿 §13e 的修正），所以"多来源行"在生产路径下**真的造得出来**了。
+    旧版是直建行的，理由是「v1 不合并来源 ⇒ 这个形状不可达」——**那个前提已经没了**。
+    ⚠️ 顺带把装置变强了：它现在同时证「合并」与「摘来源」两件事，⛔ 别再退回直建 ——
+    直建会绕过合并那段代码，等于把新加的那条判据又变成空用例。
     """
-    import uuid
-    from datetime import datetime
-
-    from octoever.agent.memory_store import content_hash
-    from octoever.models.agent_memory import AgentMemory as MemModel
-    from octoever.models.base import get_meta_session
-
-    text = content.strip()
-    now = datetime.now()  # noqa: DTZ005 —— 同 add()，秒级朴素本地时间
-    session = get_meta_session()
-    try:
-        session.add(MemModel(
-            id=uuid.uuid4().hex[:12], tenant_id=TENANT, username=user,
-            content=text, content_hash=content_hash(text),
-            source_conversation_ids=list(convs), source_turn_seq=0,
-            created_at=now, updated_at=now,
-        ))
-        session.commit()
-    finally:
-        session.close()
+    for conv in convs:
+        _mem(user).add(content, conversation_id=conv)
+    got = list(_sources(user).get(content.strip(), []))
+    assert got == list(convs), \
+        f"来源没有按顺序合并齐：期望 {list(convs)}、实得 {got}（add() 的合并那条路坏了）"
 
 
 # ═══════════════════════════════════════════════════════════

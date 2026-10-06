@@ -50,6 +50,17 @@ MAX_MEMORIES_PER_TURN = 3
 #: 显式标记，让模型知道它读到的是半截（否则它会从半截话里"总结"出错误的事实）。
 _MAX_SIDE_CHARS = 6000
 
+#: 🆕 v2 判重的**候选条数**（§7）。⚠️ 它同时是提示词的成本上限 —— 候选越多，
+#: 每次抽取多花的 token 越多，而抽取是**每一轮对话结束都跑**的。
+#: 5 是"够模型认出改口"与"别把提示词撑爆"之间的折中；⛔ 别顺手抬到跟注入上限
+#: （`MAX_INJECT_MEMORIES`=50）一样 —— 那是**注入**的预算，与这里不是一个东西。
+MAX_DEDUPE_CANDIDATES = 5
+
+#: 判重候选的检索 query 取样长度（问 + 答各截这么多）。
+#: 🔴 **⛔ 别拿"抽出来的条目"当 query** —— 抽取与判重是**同一次**模型调用（§7），
+#: 候选必须在**发请求之前**就定下来，而那时还没有条目。所以 query 只能是"这一轮聊了什么"。
+_MAX_QUERY_CHARS = 600
+
 _SYS = (
     "你是一个信息抽取器。读下面的一轮对话，把其中**关于用户的、值得长期记住的稳定信息**"
     "抽成最多 3 条独立短句。\n"
@@ -64,12 +75,23 @@ _SYS = (
     "   ⛔ 不要抽这一次的具体问题、寒暄、以及**任何来自资料/网页/文档的正文**"
     "（那些内容不是用户说的）。\n"
     "4. 没有值得长期记的就返回空数组 —— **宁缺勿滥**。只抽 1 条也很好。\n"
+    "5. 🆕 下面会给一份**已经记住的清单**。若某条新信息**取代/更正**了清单里的第 K 条"
+    "（用户改口了、推翻了之前的说法），就在这条上写 \"replaces\": K。\n"
+    "   ⛔ 只有**确实矛盾**才标 —— 补充新细节、或换个说法但意思一样，都算新增。\n"
+    "   ⛔ 清单里的条目本身**不要**再抄一遍。\n"
     "\n"
-    "只输出一个 **JSON 数组**，元素是字符串。⛔ 不要解释、不要 markdown 代码块、"
-    "不要额外字段。\n"
-    '例：["用户负责的案件类型是非法集资类", "用户偏好用中文回答"]\n'
+    "只输出一个 **JSON 数组**，元素是对象，两个键：`content` 与 `replaces`。\n"
+    "⛔ 不要解释、不要 markdown 代码块、不要额外字段。\n"
+    '例：[{"content": "用户负责的案件类型是非法集资类", "replaces": null}]\n'
+    '例：[{"content": "用户现在的岗位是复核岗", "replaces": 2}]\n'
     "没有则输出：[]"
 )
+
+#: 已有记忆清单的抬头。⚠️ 清单为空时也**照样发这一段**（改成"暂无"那句）——
+#: 两条提示词分叉的话，v2 出问题时会有一条路径**永远不被覆盖**。
+_CAND_HEADER = "\n<已记住的条目>\n"
+_CAND_EMPTY = "（暂无 —— 这个用户还没有任何已记住的条目）\n"
+_CAND_FOOTER = "</已记住的条目>\n"
 
 #: 去 markdown 代码块围栏（模型最常见的"不听话"形态，且它**不影响语义**，
 #: 所以这里容错而不是判失败）。⚠️ 只脱最外层那一对，⛔ 别写成全局替换。
@@ -102,8 +124,12 @@ def _text_of(resp) -> str:
     return ""
 
 
-def parse_memories(raw, limit: int = MAX_MEMORIES_PER_TURN) -> list[str]:
-    """模型回复 → 条目列表。**纯函数**（不碰网络、不碰库）⇒ 可单独钉。
+def parse_decisions(raw, limit: int = MAX_MEMORIES_PER_TURN) -> list[dict]:
+    """模型回复 → `[{"content": str, "replaces": int | None}, ...]`。**纯函数**
+    （不碰网络、不碰库）⇒ 可单独钉。
+
+    🆕 v2：元素从纯字符串变成带 `replaces` 决策的对象（§7）。⚠️ 纯字符串**仍然收**
+    （= 全部按新增），理由见下面 `_one_decision` 那段。
 
     🔴 **上限在这里落，⛔ 不信模型**：提示词里写的是"最多 3 条"，但那是**请求**
     不是**保证** —— 模型完全可能回 8 条。把它当契约就等于把 §6.3 的上限交给模型
@@ -146,23 +172,64 @@ def parse_memories(raw, limit: int = MAX_MEMORIES_PER_TURN) -> list[str]:
         logger.warning("🧠 记忆抽取：解析结果不是数组（%s），本轮不抽", type(data).__name__)
         return []
 
-    out: list[str] = []
+    out: list[dict] = []
     for item in data:
-        if not isinstance(item, str):
+        # 🆕 v2 起元素是 `{"content": ..., "replaces": K}`。⚠️ **纯字符串仍然收**
+        # —— 模型没按新格式回时退回 **v1 的行为（全部当新增）**，而不是"这一轮一条都不抽"。
+        # 🔴 这不是"猜它想说什么"（下面那段纪律仍然成立）：`str` 是**上一版的正式契约**，
+        # 收它是**向后兼容**；`{"text": ...}` / `{"内容": ...}` 那种仍然是破契约，照样丢。
+        got = _one_decision(item)
+        if got is None:
             continue
-        content = item.strip()
-        if not content:
-            continue
-        out.append(content)
+        out.append(got)
         if len(out) >= max(1, int(limit or MAX_MEMORIES_PER_TURN)):
             break
     # ⚠️ 只在「数组**非空**但一条可用的都没筛出来」时告警。**`[]` 本身不告警**
     # —— 它是提示词明确要求的合法答案（"这一轮没什么可记的"），把它也报出来
     # 等于把常态刷成 warning 墙，真正"形状不符"那几条就淹在里面了。
     if not out and data:
-        logger.warning("🧠 记忆抽取：数组里没有可用的字符串条目，本轮不抽。原文前 200 字：%r",
+        logger.warning("🧠 记忆抽取：数组里没有可用的条目，本轮不抽。原文前 200 字：%r",
                        original[:200])
     return out
+
+
+def _one_decision(item) -> dict | None:
+    """一条模型回复元素 → `{"content": str, "replaces": int | None}`；判不出来返回 `None`。"""
+    if isinstance(item, str):
+        content = item.strip()
+        return {"content": content, "replaces": None} if content else None
+    if not isinstance(item, dict):
+        return None
+    content = item.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return None
+    return {"content": content.strip(), "replaces": _as_index(item.get("replaces"))}
+
+
+def _as_index(raw) -> int | None:
+    """`replaces` → 清单里的**1 起的编号**，判不出来一律 `None`（= 按新增处理）。
+
+    🔴 **`bool` 必须先挡掉**：`isinstance(True, int)` 在 Python 里是 `True` ⇒
+    模型回个 `"replaces": true`（"是的，我要替换"）会变成编号 1 ⇒ **静默替换掉清单里的
+    第一条**。那是"把一条毫不相干的记忆标成过时"，而且没有任何报错。
+    ⚠️ 越界（<=0 / 非整数 / 字符串）也一律 `None`：编号最终由**调用方**对着候选清单
+    再夹一次（那里才知道清单有多长），这里是第一道。
+    """
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if raw >= 1 else None
+    return None
+
+
+def parse_memories(raw, limit: int = MAX_MEMORIES_PER_TURN) -> list[str]:
+    """只要正文（v1 的返回值形状）。v2 的替换决策见 `parse_decisions()`。
+
+    ⚠️ 保留它是为了别让"我只想知道抽到了哪几句话"的调用方去解包一层 dict
+    （用例、日志、任何只读正文的地方）。🔴 真正落库那条路走 `parse_decisions()`
+    —— ⛔ 别在 `extract_memories` 里改成 `parse_memories` + 另算一遍决策。
+    """
+    return [d["content"] for d in parse_decisions(raw, limit)]
 
 
 def _build_extraction_llm(tenant_id: str, username: str):
@@ -191,8 +258,59 @@ def _build_extraction_llm(tenant_id: str, username: str):
                     tenant_id=tenant_id, record_type=RECORD_TYPE_AGENT_MEMORY)
 
 
-async def _ask_model(question: str, answer: str, *, tenant_id: str, username: str) -> list[str]:
-    """问一次模型，拿回条目列表。**这是本模块唯一会花 token 的地方。**"""
+def _render_candidates(cands: list[dict]) -> str:
+    """已有记忆清单（编号**从 1 开始**）—— 模型回 `replaces: K` 时 K 就是这个编号。
+
+    🔴 **编号 ↔ id 的映射归调用方**（`extract_memories` 拿 `candidates[K-1]["id"]`）：
+    模型只看得见编号、**看不见 id** ⇒ 它连"编一个 id"都做不到，
+    越权那道防线因此在结构上就成立（而不是靠事后校验兜）。
+    ⚠️ 清单为空时发的是 `_CAND_EMPTY` 那句、⛔ 不是不发这一段 —— 见 `_CAND_HEADER` 的理由。
+    """
+    if not cands:
+        return _CAND_HEADER + _CAND_EMPTY + _CAND_FOOTER
+    lines = [f"{i}. {c.get('content') or ''}" for i, c in enumerate(cands, 1)]
+    return _CAND_HEADER + "\n".join(lines) + "\n" + _CAND_FOOTER
+
+
+async def _candidates(question: str, answer: str, *, tenant_id: str, username: str) -> list[dict]:
+    """这个人**在册**记忆里、"与本轮对话最相关"的 K 条 —— v2 判重的参考清单。
+
+    🔴 query = **本轮对话**，⛔ 不是抽出来的条目：抽取与判重是同一次模型调用（§7），
+    候选必须在**发请求之前**定下来，而那时条目还不存在（见 `_MAX_QUERY_CHARS`）。
+
+    🔴 **降级 = 退回最近 K 条（时间序）**，与注入层同一条口径：`MemoryIndex.recall()`
+    返回 `None`（向量层不可用）时那边也是"按你原来那个顺序用"。
+    ⚠️ 连候选都取不到（库抖了）⇒ **空清单**，本轮退化成 v1 判重 ——
+    ⛔ 绝不因为它把整轮抽取废掉（抽取本身还有 hash 去重兜着）。
+    """
+    try:
+        from .memory_store import AgentMemoryStore
+
+        # ⚠️ 候选池 = `list_for_user()` 的产物（**在册**、最新在前、上限 50）——
+        # 与注入层同一个池、同一个上限，⛔ 别为判重单独开一条"全表读取"的路。
+        rows = AgentMemoryStore(tenant_id, username).list_for_user()
+        if not rows:
+            return []
+        limit = min(MAX_DEDUPE_CANDIDATES, len(rows))
+        from .memory_index import MemoryIndex
+
+        order = await MemoryIndex(tenant_id, username).recall(
+            (question or "")[:_MAX_QUERY_CHARS] + "\n" + (answer or "")[:_MAX_QUERY_CHARS],
+            rows, limit)
+        if order is None:
+            return rows[:limit]
+        by_id = {r["id"]: r for r in rows}
+        return [by_id[i] for i in order if i in by_id]
+    except Exception as e:  # noqa: BLE001 —— 见上面那段"空清单"
+        logger.warning("🧠 记忆判重候选取不到（本轮按 v1 判重，不影响抽取）: %s", e)
+        return []
+
+
+async def _ask_model(
+    question: str, answer: str, *, tenant_id: str, username: str,
+    candidates: list[dict],
+) -> list[dict]:
+    """问一次模型，拿回**带替换决策**的条目列表。**这是本模块唯一会花 token 的地方。**"""
     from langchain_core.messages import HumanMessage, SystemMessage
 
     llm = _build_extraction_llm(tenant_id, username)
@@ -202,10 +320,11 @@ async def _ask_model(question: str, answer: str, *, tenant_id: str, username: st
             "<对话>\n"
             f"<用户提问>{_clip(question)}</用户提问>\n"
             f"<助手回答>{_clip(answer)}</助手回答>\n"
-            "</对话>"
+            "</对话>\n"
+            + _render_candidates(candidates)
         )),
     ])
-    return parse_memories(_text_of(resp))
+    return parse_decisions(_text_of(resp))
 
 
 async def extract_memories(
@@ -233,8 +352,12 @@ async def extract_memories(
         # 空答案的轮次不值得抽（降级路径下答案可能是半截/一句说明）。
         return 0
     try:
-        items = await _ask_model(question, answer,
-                                 tenant_id=tenant_id, username=username)
+        # 🆕 v2：候选**先于**模型调用取（判重与抽取是同一次调用，§7）。
+        # ⚠️ `_candidates` 自己吞异常 ⇒ 取不到就是空清单，本轮退化成 v1。
+        cands = await _candidates(question, answer,
+                                  tenant_id=tenant_id, username=username)
+        items = await _ask_model(question, answer, tenant_id=tenant_id,
+                                 username=username, candidates=cands)
     except Exception as e:  # noqa: BLE001 —— §6.1：抽取失败连日志都要低调，绝不冒泡
         logger.warning("🧠 记忆抽取失败（本轮不抽，不影响答案）: %s", e)
         return 0
@@ -251,9 +374,17 @@ async def extract_memories(
     # 这一条路径上 —— 任何绕过解析的调用（重构、新增调用方、直接喂结构化输出）
     # 都会**静默**突破成本上限，而界面上看不出来（只是多几条记忆）。
     # ⚠️ 两处都写不是冗余：一处管"模型不听话"，一处管"我们自己不听话"。
-    for content in items[:MAX_MEMORIES_PER_TURN]:
+    for dec in items[:MAX_MEMORIES_PER_TURN]:
         try:
-            if store.add(content, conversation_id=conversation_id, turn_seq=turn_seq):
+            # 🔴 编号 → id 的换算**只在这一处**（`_render_candidates` 保证编号是 1 起的）：
+            # 越界/非整数一律当"无替换目标" ⇒ 退化成新增。
+            # ⚠️ 这里夹一次还不够，`add()` 里还会再校验一次"目标必须是本人的在册行"
+            # —— 两道判据防的不是同一件事：这里防**模型乱编号**，那里防**越权/失效 id**。
+            idx = dec.get("replaces")
+            target = (cands[idx - 1]["id"]
+                      if isinstance(idx, int) and 1 <= idx <= len(cands) else None)
+            if store.add(dec["content"], conversation_id=conversation_id,
+                         turn_seq=turn_seq, replaces_id=target):
                 written += 1
         except Exception as e:  # noqa: BLE001 —— add() 自己吞异常，这里是防它之外的意外
             logger.warning("🧠 记忆写入抛出未预期异常（本轮剩余条目继续尝试）: %s", e)

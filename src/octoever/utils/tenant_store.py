@@ -282,6 +282,7 @@ class TenantStore:
             session.delete(row)
             session.commit()
             logger.info(f"空间已删除: id={tenant_id}")
+            _purge_agent_memory(tenant_id)
             return True
         except Exception:
             session.rollback()
@@ -300,6 +301,37 @@ class TenantStore:
             ).count()
         finally:
             session.close()
+
+
+# ── 空间注销的级联（设计稿 §13d）─────────────────────────────────────
+
+def _purge_agent_memory(tenant_id: str) -> None:
+    """空间注销后清掉它的长期记忆：**表 + 向量集合两处**，缺一处都是坑（§13d）。
+
+    🔴 **为什么挂在这里而不是路由里**：与 `conversation_store.delete()` 同一条理由
+    ——**入口不止一个**，放路由 ⇒ 第二个入口（脚本 / 将来的批量注销）必然漏掉，
+    而漏掉的表现是「空间已经不存在了，它的记忆还在库里等着 id 被复用」。
+
+    🔴 **只在这个空间的那一行 `tenants` 真删掉（commit 之后）才调**：本函数不做存活
+    校验，调用时机就是唯一那道判断。⚠️ 也别挪到 `session.delete(row)` 之前 ——
+    中间任何一步失败都会变成"空间还在、记忆没了"。
+
+    ⚠️ **整个函数绝不外抛**（两个被调方各自也吞异常，这里是第二道）：调用方已经把
+    空间删成功了，为一次清理失败抛出去 ⇒ 界面报失败而空间其实没了。
+    """
+    try:
+        # 懒 import：`utils` 是底层，⛔ 别在模块顶部把 agent 那一坨拖进来
+        # （同本文件其它方法里 `from ..models.core import ...` 的姿势）。
+        from ..agent.memory_index import purge_tenant as purge_vectors
+        from ..agent.memory_store import purge_tenant as purge_rows
+
+        rows = purge_rows(tenant_id)
+        # 🔴 顺序固定：**先表、后集合**。反过来的失败后果不对称，见 `memory_index.purge_tenant`。
+        vectors = purge_vectors(tenant_id)
+        logger.info("空间注销级联：记忆行 %d 条、向量集合 %s（space=%s）",
+                    rows, "已删" if vectors else "未删/不存在", tenant_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("空间注销级联失败（记忆残留，space=%s）: %s", tenant_id, e)
 
 
 # ── 全局单例 ─────────────────────────────────────────────────────────────

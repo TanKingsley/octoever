@@ -113,9 +113,31 @@ class AgentMemoryStore:
         *,
         conversation_id: str,
         turn_seq: int = 0,
+        replaces_id: str | None = None,
     ) -> bool:
-        """写一条记忆。返回 `False` = **没写**（作用域不全 / 内容空 / 没有来源 /
+        """写一条记忆。返回 `False` = **没有新增条目**（作用域不全 / 内容空 / 没有来源 /
         去重命中 / 写库失败）。
+
+        🆕 **v2：`replaces_id` = 「这条新说法取代了那一条」**（§7）。传了就：
+        新行照常插入、**旧行保留**并把 `superseded_by` 指向新行（读侧只看在册 ⇒
+        旧说法立刻不再注入，但行还在，改口这件事有据可查）。
+
+        🔴 **新行继承旧行的全部来源**（顺序去重后接了本次会话）。⛔ 别想成"只挂本次"：
+        旧来源正是"这条事实还被别的会话证过"的唯一痕迹，不继承 ⇒ **删掉本次会话
+        会把整条事实带走**，而它明明在 B、C 两条会话里也说过 —— 那正是 §13e 修掉的病。
+
+        🔴 **越权/失效的 `replaces_id` 一律降级成"新增"**，⛔ 不是报错、⛔ 也不是静默忽略：
+        判据是它**必须**落在本人的**在册**记忆里（`_mem_query` 带 tenant+username）
+        ⇒ 模型编一个 id、或指向别人的行、或指向一条已经被取代的行，都查不到。
+        ⚠️ 与 `MemoryIndex.recall()` 那道 `known` 交集同一条纪律：**安全边界是"查不到"，
+        不是"不会有人传错"**。
+        ⚠️ hash 判重**先于**替换判断：内容与某条在册记忆逐字相同 ⇒ 走上面那条合并来源
+        的分支，此时 `replaces_id` **作废**（没有新东西可写，也就无所谓取代）。
+
+        🆕 2026-10-06：`False` **不等于"什么都没发生"** —— 判重命中但这次来源是**新的**时，
+        本函数会把 `conversation_id` **合并进那一行的来源列表**（见下方"判重命中"那段）。
+        ⇒ 调用方（`memory_extract`）用它数"这次新写了几条"是对的，⛔ 但别拿它当
+        "这次有没有改动库" —— 那是两件事。
 
         🔴 **与 `append_turn` 的分界（刻意不同，别"修"成一样）**：
         `append_turn` 对**逻辑**失败返回 `False`、对**写库异常**照抛
@@ -125,9 +147,14 @@ class AgentMemoryStore:
         把一条后台抽取的 DB 异常捅进答案路径，收益为零、风险是整轮作答。
 
         ⚠️ 代价：`False` 是**多义的**（"重复了"和"库挂了"同形）。
-        ⇒ 补偿手段是**日志，而且两者的待遇刻意不同**：
-        **去重命中不记任何日志**（那是常态：同一句话反复被抽到就是 v1 要挡的东西，
-        记 warning 等于刷屏、把真正的异常淹掉）；**写库失败记 WARNING**。
+        ⇒ 补偿手段是**日志，而且三者的待遇刻意不同**：
+
+        | 情形 | 日志 |
+        |---|---|
+        | 判重命中、**来源也已存在** | **一句都不记**（常态：同一句话反复被抽到正是 v1 要挡的东西，记 warning 等于刷屏、把真正的异常淹掉） |
+        | 判重命中、**来源是新的**（合并） | `INFO`（"记忆来源已合并"）—— 这是真的改了库，要留痕 |
+        | 写库失败 | `WARNING` |
+
         所以"没有 warning" ≠ "写成功了" —— 分辨率只能靠 `caplog` 看**有没有**那条文案，
         ⛔ 别指望从返回值上分辨。
 
@@ -159,24 +186,69 @@ class AgentMemoryStore:
                 MemModel.content_hash == digest,
             ).first()
             if dup is not None:
+                # 🆕 2026-10-06：判重命中时**合并来源**，⛔ 不再把这次的
+                # `conversation_id` 直接丢掉（设计稿 §13e 的修正）。
+                # 🔴 丢掉它是有代价的：同一条事实在 A、B 两条会话都说过时只记 A ⇒
+                # **删 A 会把 B 也证过的那条一起删掉**（B 留下的唯一痕迹被 A 的删除带走）。
+                # 这正是 `source_conversation_ids` 必须是**列表**的全部理由 ——
+                # v1 现在就用上它，不再"只为 v2 预留"。
+                ids = list(dup.source_conversation_ids or [])
+                if conversation_id in ids:
+                    return False        # 同一条会话重复抽到 ⇒ 真的什么都没变
+                dup.source_conversation_ids = ids + [conversation_id]
+                dup.updated_at = datetime.now()  # noqa: DTZ005 —— 同下，秒级朴素本地时间
+                session.commit()
+                logger.info("🧠 记忆来源已合并：%s += 会话 %s", dup.id, conversation_id)
                 return False
             # 朴素本地时间（⛔ 不带 tzinfo）—— 与 `agent_turns` / `agent_conversations`
             # 的秒级口径逐字一致（`agent/evaluation.py:118` 那条注释同一决定）。
             now = datetime.now()  # noqa: DTZ005
+            new_id = uuid.uuid4().hex[:12]
+
+            # ── v2：这一条新说法取代了哪一条？（见 docstring 那段）──────────
+            target = None
+            if replaces_id:
+                target = self._active(self._mem_query(session)).filter(
+                    MemModel.id == replaces_id,
+                ).first()
+                if target is None:
+                    # ⚠️ 记 warning 而不是静默：这一支**在正常数据下也能发生**
+                    # （模型给了个过期/编造的编号）⇒ 不留痕就查不出"判重根本没生效"。
+                    logger.warning(
+                        "🧠 记忆替换未生效（目标不在本人的在册记忆里，按新增处理）: %s",
+                        replaces_id)
+
+            sources = [conversation_id]
+            if target is not None:
+                # 🔴 继承旧来源（⛔ 别只挂本次）—— 见 docstring；`dict.fromkeys` 是
+                # "保序去重"，本次会话已经在旧来源里时不会重复出现。
+                sources = list(dict.fromkeys(
+                    list(target.source_conversation_ids or []) + [conversation_id]))
+
             session.add(MemModel(
-                id=uuid.uuid4().hex[:12],
+                id=new_id,
                 tenant_id=self._tenant_id,
                 username=self._username,
                 content=text,
                 content_hash=digest,
                 # 🔴 **列表**：v1 建的条目只有一个来源，但这个列从第一天起就是列表
                 # —— v2 判重合并之后一条记忆会同时来自好几条会话（§4.4）。
-                source_conversation_ids=[conversation_id],
+                source_conversation_ids=sources,
                 source_turn_seq=int(turn_seq or 0),
                 created_at=now,
                 updated_at=now,
             ))
+            if target is not None:
+                # 🔴 旧行**保留**（⛔ 不删）：它记着"用户以前是这么说的"，
+                # 而 v2 的全部意义就是让改口这件事**有据可查**。
+                # ⚠️ 用 `now` 而不是 `created_at`：`updated_at` 的语义是"最后一次用户写入"
+                # （与 `crawl` 那边收窄过的口径一致）。
+                target.superseded_by = new_id
+                target.updated_at = now
             session.commit()
+            if target is not None:
+                logger.info("🧠 记忆替换：%s 被 %s 取代（旧行保留，来源 %d 条继承）",
+                            target.id, new_id, len(sources))
         except Exception as e:  # noqa: BLE001 —— 见上面那段"连异常也吞掉"的分界
             session.rollback()
             logger.warning(
@@ -262,6 +334,9 @@ class AgentMemoryStore:
         - `conversation_id="c0ffee..."` ⇒ 摘掉这一条来源（删一条对话的连带动作）；
         - `conversation_id=None` ⇒ 摘光**全部**来源 = **「清空我的记忆」**。
 
+        🆕 **v2 起够得着「被取代的旧版本行」**（⛔ 不再筛 `_active`，用户 2026-10-06 拍板）：
+        隐私动作必须覆盖**这个桶里的每一行**。⚠️ 代价写在下面对 `_mem_query` 的注释里。
+
         🔴🔴 **`None` 与 `""` 是两件事，⛔ 绝不能同形**：`None` = 清空全部，
         `""` = **无效输入**（返回 `(0, 0)` 并记 warning）。
         把空串当 `None` 认，等于「一个传错参数的调用方**静默清空用户全部记忆**」——
@@ -287,7 +362,14 @@ class AgentMemoryStore:
 
         session = get_meta_session()
         try:
-            rows = self._active(self._mem_query(session)).all()
+            # 🔴🆕 **不筛 `_active`**（v2，2026-10-06 用户拍板"够得着"）——
+            # 被取代的旧版本行**也在这次遍历里**。理由：删除是**隐私动作**，
+            # 只清一半 = 用户以为清干净了、库里还留着他历次改口的旧说法。
+            # ⛔ 别"顺手"把 `_active` 加回来：那会让「清空我的记忆」静默漏掉旧版本行，
+            # 而唯一的可见表现是"用户说清空了、其实没清空"。
+            # ⚠️ 代价：「保留被替换的行以便考证」只在**来源还活着**的期间成立
+            # —— 来源被摘空的行一样会被真删。这是刻意的取舍。
+            rows = self._mem_query(session).all()
             detached = 0
             deleted = 0
             now = datetime.now()  # noqa: DTZ005 —— 同 `add()`，秒级朴素本地时间
@@ -325,3 +407,46 @@ class AgentMemoryStore:
                 "（全部=清空）" if conversation_id is None else conversation_id,
                 detached, deleted)
         return (detached, deleted)
+
+
+# ── 空间注销的级联（设计稿 §13d）────────────────────────────────
+
+def purge_tenant(tenant_id: str) -> int:
+    """🔴 空间被注销时，把它名下**所有**记忆行删光（不分用户），返回删掉的行数。
+
+    ⛔ **这不是 `detach_sources()` 的第二个删除函数**，那条「删除只有一个底层动作」
+    （§8.3）管的是**用户动作**：清空 / 删对话都作用在"一个人的桶"里、都要讲来源语义。
+    这一条是**租户生命周期**的级联 —— 整个空间都没了，桶、来源、在册与否全都没意义
+    ⇒ 硬删 `WHERE tenant_id = ?`，**⛔ 不筛 `superseded_by`、⛔ 不摘来源**。
+
+    🔴 为什么必须连表一起删（§13d）：孤儿行按 `tenant_id` 归属，只要空间 id 不复用就
+    永不召回，但它是**永久垃圾**；而一旦 id 被复用（本仓的空间 id 是可自定义的短串）
+    ⇒ 新空间会读到上一个空间的记忆 —— 那是**串数据**，不是垃圾。
+
+    ⚠️ 只允许在 `TenantStore.delete()` **提交之后**调用（见那里的注释）。本函数
+    **不做任何存活校验** —— 时机错了就是"把一个还活着的空间的记忆删了"，
+    所以那一道判断留在调用方，且只有一处。
+    """
+    if not tenant_id:
+        logger.warning("🧠 记忆未清除：tenant_id 为空（按设计不清任何东西）")
+        return 0
+
+    from ..models.agent_memory import AgentMemory as MemModel
+    from ..models.base import get_meta_session
+
+    session = get_meta_session()
+    try:
+        n = session.query(MemModel).filter(
+            MemModel.tenant_id == tenant_id,
+        ).delete(synchronize_session=False)
+        session.commit()
+    except Exception as e:  # noqa: BLE001 —— 同 detach_sources：后台动作不外抛
+        session.rollback()
+        logger.warning("🧠 记忆未清除（空间 %s 已注销，记忆行残留）: %s", tenant_id, e)
+        return 0
+    finally:
+        session.close()
+
+    if n:
+        logger.info("🧠 空间注销：清除 %d 条记忆行（space=%s）", n, tenant_id)
+    return int(n or 0)

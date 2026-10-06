@@ -74,6 +74,107 @@ class MockEmbeddingProvider(EmbeddingProvider):
     @property
     def model_name(self) -> str:
         return "mock-embedding-test"
+
+
+# ═══════════════════════════════════════════════════════════
+#  长期记忆的**向量层**在测试里一律走假的（2026-10-06，设计稿 §13c）
+# ═══════════════════════════════════════════════════════════
+
+class FakeChromaCollection:
+    """记忆索引的假集合 —— 只实现 `agent/memory_index.py` 用到的那几个方法。
+
+    🔴 **为什么必须用假的、⛔ 不接真 Chroma**（与 `test_fewshot_retriever` 的选择相反，
+    那边是有意接真的）：
+
+    1. **跨用例会串**：conftest 没有 chroma 的持久目录隔离 ⇒ 真集合是**整台机器一份**，
+       前一个用例写进去的行会漏进下一个用例。那种失败表现为「单跑绿、整文件红」——
+       正是本仓记过的那个陷阱形状。
+    2. **模型**：真 provider 首次 `embed()` 会加载 SentenceTransformer（秒级、可能要联网）。
+
+    ⚠️ 它**算余弦相似度**（不是直接返回插入顺序）：`_sync` 的顺序与召回顺序必须能分开，
+    否则"按相关性排"这条判据在假集合上恒真 = 空用例。
+    """
+
+    def __init__(self):
+        self.rows: dict[str, tuple[str, dict, list[float]]] = {}
+
+    @property
+    def metadata(self) -> dict:
+        return {}
+
+    def modify(self, **kwargs) -> None:  # marker.stamp_collection 会调
+        pass
+
+    def get(self, where=None, **kwargs) -> dict:
+        ids = self._match(where)
+        return {"ids": ids, "metadatas": [self.rows[i][1] for i in ids]}
+
+    def upsert(self, ids=None, embeddings=None, documents=None, metadatas=None, **kwargs) -> None:
+        for n, i in enumerate(ids or []):
+            self.rows[i] = (documents[n], metadatas[n], embeddings[n])
+
+    def delete(self, ids=None, **kwargs) -> None:
+        for i in ids or []:
+            self.rows.pop(i, None)
+
+    def query(self, query_embeddings=None, n_results=10, where=None, **kwargs) -> dict:
+        qv = (query_embeddings or [[]])[0]
+        cands = [(self._cos(qv, self.rows[i][2]), i) for i in self._match(where)]
+        cands.sort(key=lambda t: -t[0])
+        return {"ids": [[i for _, i in cands[:n_results]]]}
+
+    # ── 内部 ──
+    def _match(self, where) -> list[str]:
+        return [i for i, (_, m, _) in self.rows.items()
+                if not where or all(m.get(k) == v for k, v in where.items())]
+
+    @staticmethod
+    def _cos(a: list[float], b: list[float]) -> float:
+        if not a or not b:
+            return 0.0
+        dot = sum(x * y for x, y in zip(a, b))
+        na = sum(x * x for x in a) ** 0.5
+        nb = sum(x * x for x in b) ** 0.5
+        return dot / (na * nb) if na and nb else 0.0
+
+
+class FakeChromaClient:
+    """假客户端：**同名集合只建一次** —— 一次用例里多个 `MemoryIndex` 实例要看到同一份数据。"""
+
+    def __init__(self):
+        self.collections: dict[str, FakeChromaCollection] = {}
+
+    def get_or_create_collection(self, name, **kwargs) -> FakeChromaCollection:
+        return self.collections.setdefault(name, FakeChromaCollection())
+
+    def delete_collection(self, name) -> None:
+        self.collections.pop(name, None)
+
+    def list_collections(self) -> list[str]:
+        """🆕 空间注销级联要用（`memory_index.purge_tenant` 先探存在再删）。
+        ⚠️ 真 chroma 在集合**不存在**时 `delete_collection` 会抛 ⇒ 那个探存在不是可选的，
+        假客户端也得把这个形状带上，否则那条分支在测试里永远走不到。"""
+        return list(self.collections)
+
+
+@pytest.fixture(autouse=True)
+def _memory_vector_isolation(monkeypatch):
+    """把长期记忆的向量层接到假 provider + 假客户端上（**每个用例一份**）。
+
+    ⚠️ 只 patch `octoever.agent.memory_index` 与 `octoever.chroma` 这两处 ——
+    别的模块（fewshot / schema）拿的是真东西，⛔ 别改成 patch
+    `create_embedding_provider`（那会波及全仓，且单例已缓存时根本不生效）。
+    """
+    import octoever.chroma as chroma_mod
+    import octoever.agent.memory_index as mi
+
+    provider = MockEmbeddingProvider()
+    client = FakeChromaClient()
+    monkeypatch.setattr(mi, "_shared_provider", lambda: provider)
+    monkeypatch.setattr(chroma_mod, "get_chroma_client", lambda *a, **kw: client)
+    return client
+
+
 # 所有 store 现在走 get_meta_session()（SQLAlchemy 单例引擎，绑定 settings.meta_database_url）。
 # 测试必须重定向到临时 SQLite，绝不读写真实 MySQL（octoever_meta），并在每个测试前清空。
 

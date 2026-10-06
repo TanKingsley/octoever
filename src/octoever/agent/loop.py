@@ -191,8 +191,14 @@ def _memory_neutralize(text: str) -> str:
     return out
 
 
-def _memory_block(tenant_id: str, username: str) -> str:
+async def _memory_block(question: str, tenant_id: str, username: str) -> str:
     """取这个人的长期记忆、拼成一段可注入的 system 文本。取不到 ⇒ 空串。
+
+    🆕 2026-10-06（设计稿 §13c）：**带 `question` 进来做向量召回**。顺序由
+    `agent/memory_index.MemoryIndex.recall()` 给；它返回 `None`（索引不可用）时
+    **原样保留 `list_for_user()` 的时间序** —— 那正是加向量之前的行为。
+    🔴 所以「有没有向量」这件事在本函数里是**降级关系、不是二选一**：
+    ⛔ 别把 `None` 写成分支"那就没有记忆了"。
 
     🔴 **失败一律退化成空串，⛔ 不抛**：这一层在 `run_agent` 的注入点上，
     一次 DB 抖动若冒泡出去，runner 那边会把它判成**整轮失败** —— 而用户要的是答案，
@@ -219,6 +225,14 @@ def _memory_block(tenant_id: str, username: str) -> str:
         logger.warning(
             f"[agent] 长期记忆注入被截断：桶内 {total} 条、本次只注入了 {len(rows)} 条"
             f"（上限见 memory_store.MAX_INJECT_MEMORIES）")
+    # 🆕 向量召回：**只改顺序、不改集合**（`limit` 就是上面那批的条数）。
+    # 🔴 `None` = 索引不可用 ⇒ **保持原顺序**（⛔ 不是"没有记忆"）。
+    from .memory_index import MemoryIndex
+
+    order = await MemoryIndex(tenant_id, username).recall(question, rows, len(rows))
+    if order is not None:
+        by_id = {r["id"]: r for r in rows}
+        rows = [by_id[i] for i in order if i in by_id]
     parts = [_MEMORY_FRAME]
     for row in rows:
         parts.append(_wrap_untrusted(
@@ -3340,7 +3354,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # 📌 恢复路径**整段跳过** ⇒ 恢复的任务不注入记忆，这是**设计**不是缺口：
         # 快照里的上下文已经是首次跑时的那一份（含当时的记忆），
         # 详见 §5.1 与 `docs/agent-long-term-memory-design.md` §12 那条决定。
-        memory_block = _memory_block(ctx.tenant_id, ctx.username)
+        memory_block = await _memory_block(question, ctx.tenant_id, ctx.username)
         if memory_block:
             messages.append(SystemMessage(content=memory_block))
         messages.append(HumanMessage(content=question))

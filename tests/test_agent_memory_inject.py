@@ -18,6 +18,8 @@ import ast
 import logging
 from pathlib import Path
 
+import asyncio
+
 import pytest
 
 from octoever.agent import loop
@@ -35,8 +37,15 @@ def _seed(*contents, tenant=_TENANT, user=_USER):
         assert store.add(c, conversation_id="c1"), f"播种失败：{c!r}"
 
 
-def _block(tenant=_TENANT, user=_USER):
-    return loop._memory_block(tenant, user)
+def _block(tenant=_TENANT, user=_USER, question="这一轮问了点啥"):
+    """🆕 `_memory_block` 2026-10-06 起是 **async**（向量召回要 await）⇒ 这里包一层。
+
+    ⚠️ 本文件测的是**块本身的形状**（包裹、截断、失败降级），与召回顺序无关
+    ⇒ 用 `asyncio.run` 就地起一次循环即可，⛔ 别把整个文件改成一堆 async 用例：
+    那会让"这条用例到底在测什么"变模糊。召回顺序的判据在
+    `tests/test_agent_memory_vector_recall.py`。
+    """
+    return asyncio.run(loop._memory_block(question, tenant, user))
 
 
 # ═══════════════════════════════════════════════════════════
@@ -80,10 +89,10 @@ def test_wrapper_says_reference_not_instruction():
 def test_block_is_fail_closed_on_empty_scope():
     """空 username 是**共享桶** ⇒ 读也必须 fail-closed（与写侧同一条边界）。"""
     _seed("别人的记忆", user="u2")
-    assert loop._memory_block("t1", "") == ""
-    assert loop._memory_block("", "") == ""
+    assert _block("t1", "") == ""
+    assert _block("", "") == ""
     # 反面：u2 自己读得到（证明上面的空串不是因为"库里根本没有"）
-    assert "别人的记忆" in loop._memory_block("t1", "u2")
+    assert "别人的记忆" in _block("t1", "u2")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -127,7 +136,7 @@ def test_read_failure_degrades_to_empty(monkeypatch, caplog):
             raise RuntimeError("DB 抖了")
     monkeypatch.setattr(ms, "AgentMemoryStore", _Boom)
     with caplog.at_level(logging.WARNING):
-        assert loop._memory_block("t1", "u1") == ""
+        assert _block("t1", "u1") == ""
     assert any("长期记忆读取失败" in r.getMessage() for r in caplog.records)
 
 
