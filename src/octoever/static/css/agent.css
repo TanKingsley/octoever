@@ -3009,7 +3009,17 @@ body.col-resizing iframe{pointer-events:none}
    位置在 `.composer-box` **上方**、`.composer` **里面**：它属于"这次输入"，
    不属于消息流（放进 `.msg-area` 会被滚动带走，且那一层是滚动容器 ——
    同 `JumpLatest` 那个坑，见 `.chat-wrap` 上方那段注释）。 */
-.att-chips{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-bottom:7px}
+/* 🔴🆕 2026-10-07：附件条改成**横向单行滚动**（用户拍板）。
+   原来 `flex-wrap:wrap` 且**不设上限** ⇒ 文件越多条越高，而 `.composer` 是
+   `flex-shrink:0`、挂在 `.msg-area{flex:1}` 下面 ⇒ **堆高多少，消息区就矮多少**
+   （`.chat-wrap` 还是 `overflow-y:hidden`，连滚都不滚）。
+   ⇒ 两层结构：`.att-strip` 是**定位层**（不滚、放按钮），`.att-chips` 是**滚动层**。
+   🔴 `min-width:0` 这一句**不能省**：flex 子项的默认值是 `min-width:auto`，
+   不写它 `overflow-x:auto` **永远不触发** —— 内容会把这一格撑宽而不是滚动，
+   而表现恰恰是"看起来改了但没生效"（同 `.att-chip-i svg` 那条 `!important` 的坑型）。 */
+.att-strip{display:flex;align-items:center;gap:var(--space-2);margin-bottom:7px}
+.att-chips{flex:1;min-width:0;display:flex;flex-wrap:nowrap;gap:var(--space-2);
+  overflow-x:auto;overflow-y:hidden;padding-bottom:2px}
 .att-chip{display:inline-flex;align-items:center;gap:5px;max-width:260px;
   padding:3px 4px 3px 8px;border:1px solid var(--c-border);border-radius:var(--radius-xs);
   background:var(--c-surface-alt);font-size:11px;color:var(--c-text-secondary)}
@@ -3059,6 +3069,21 @@ body.col-resizing iframe{pointer-events:none}
    ⚠️ 文字从 `×` 换成「确认删」，所以这一条的 `font-size` 要跟着回到正文尺寸。 */
 .att-chip-x:hover,.att-chip-x.armed{opacity:1}
 .att-chip-x.armed{color:var(--c-danger-text);font-size:11px;padding:0 2px;white-space:nowrap}
+/* 🔴🆕 2026-10-07：附件条上那颗「清空」（用户报的「要一个个点不成」）。
+   ⚠️ 它住在 `.att-strip`（**定位层**）而⛔ **不在** `.att-chips`（滚动层）里：
+   放进滚动层会跟着 chip 一起滚走，而它的全部价值就是"一直在那儿"。
+   `flex-shrink:0` 保证它永不被 chip 挤扁（同上一条 `.att-chip-s` 的理由）。 */
+.att-clear{flex-shrink:0;border:1px solid var(--c-border);background:none;cursor:pointer;
+  padding:3px 9px;font-size:11px;line-height:1.5;border-radius:var(--radius-xs);
+  color:var(--c-text-secondary);white-space:nowrap}
+/* 🔴🔴 武装态必须与 `:hover` **同层并列**（本仓栽过多次的老坑，同上面 `.att-chip-x`）：
+   同特异性下**后写的赢**，而 `.armed` 那条排在 `:hover` 前面 ⇒ 鼠标停在刚点过的那颗上时
+   武装态**当场褪回**（表现是"点了清空，按钮没变"）。
+   ⚠️ **刻意不写 `:not(:disabled)`**：这颗按钮从不 disable，而 `:not(…)` 会把特异性抬到
+   (0,3,0)、反过来**压过** `.armed`(0,2,0) —— 那是同一个坑的另一个方向
+   （`.att-add:hover:not(:disabled)` 那条写得，是因为它真的会 disable）。 */
+.att-clear:hover,.att-clear.armed{border-color:var(--c-danger);
+  color:var(--c-danger-text);background:var(--c-danger-light)}
 .att-rows{margin-bottom:7px}
 .att-row{display:flex;gap:6px;align-items:flex-start;font-size:11px;line-height:1.6;
   color:var(--c-danger-text)}

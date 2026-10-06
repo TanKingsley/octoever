@@ -289,44 +289,64 @@
         <!-- 已挂上的文件。⚠️ `failed` 的也列出来（服务端刻意不筛 status）——
              不显示就等于把"解析失败"变成"用户没传"，而模型下一轮会一口咬定
              「你并没有上传文件」（两边都没错，谁都查不出来）。 -->
-        <div v-if="atts.length" class="att-chips">
-          <span v-for="a in atts" :key="a.id" class="att-chip" :class="{ bad: a.status !== 'ready' }"
-                :title="a.status === 'ready'
-                  ? `${a.filename} · 解析出 ${a.text_chars} 字 · 提问时会自动读取`
-                  : `${a.filename} · ${a.error || '没有解析成功'}（内容这轮用不了，文件本身还在）`">
-            <span class="att-chip-i" v-html="attIcon(a.ext)"></span>
-            <span class="att-chip-t">{{ a.filename }}</span>
-            <!-- 文件大小**接在名字后面**（用户 2026-10-07 拍板）。名字那一截继续吃
-                 省略号，这一格是 `flex-shrink:0` ⇒ ⛔ 不会被名字挤掉。
-                 `v-if` 判的是真值：`size_bytes` 是整数，`0` = 服务端**不知道**大小
-                 （见 `lib/format.js` 那条）—— 那时整格连分隔号一起不出现，
-                 ⛔ 别渲染成「0 B」。 -->
-            <span v-if="a.size_bytes" class="att-chip-s">{{ sizeIfKnown(a.size_bytes) }}</span>
-            <!-- 🔴🆕 2026-10-07：**下载键**。
-                 此前全仓唯一能下载的入口是「文件」那一屏，而工具返回给模型的文案写的是
-                 「可以在**对话的**「文件」处下载」—— 界面上**没有这个对应物**。
-                 模型照着说、用户回对话里找，找到的是一颗**点了没反应**的 chip
-                 （而它上面唯一的按钮是 `×`）。⇒ 这句文案要么改掉、要么让它成真，
-                 这里选的是**让它成真**。
-                 🔴 用 `app.conversationId` 而**不是** `a.conversation_id`：会话级那条
-                 读路径的行里**没有** `conversation_id`（`_row_dict` 不含它，只有
-                 「文件」屏那条用户级端点才补上）⇒ 写成 `a.conversation_id` 会拼出
-                 `/attachments/undefined/{id}`，**404**。而这里用当前线程是**对的**：
-                 `refreshAtts` 已经把"迟到的响应"挡在外面了（那一段的 id 比对）。
-                 ⚠️ 加裸 `download`（同「文件」屏那一行）：文件名由服务端的
-                 `Content-Disposition` 给，两处**同一个口径**。 -->
-            <a class="att-chip-d" :href="app.attachmentUrl(app.conversationId, a.id)" download
-               v-html="Icons.download" title="下载这份文件（拿回和传上去时一样的原字节）"></a>
-            <!-- 🔴 **武装态**：这颗按钮**直接删行 + 删文件**（没有回收站）。
-                 原来是一点就删 —— 而它现在紧挨着刚加的那颗下载键，误点的代价从
-                 「多点一下」变成了「刚导出的文件没了」。照「文件」屏那两颗的做法
-                 （`ConversationList` 立的规矩）：一次点击只把它换成「确认删除」。
-                 ⚠️ 武装态**必须与 `:hover` 那条同层并列**（本仓的老坑，见 `agent.css`）。 -->
-            <button v-if="attArmed === a.id" class="att-chip-x armed" @click="removeAtt(a)"
-                    @blur="attArmed = ''" title="再点一次：删掉这份文件（文件与解析产物一起删）">确认删</button>
-            <button v-else class="att-chip-x" @click="attArmed = a.id"
-                    title="从这次对话移除（文件与解析产物一起删掉）">×</button>
-          </span>
+        <!-- 🔴🆕 2026-10-07：附件条改成**横向单行滚动 + 一颗「清空」**（用户拍板）。
+             原来 `flex-wrap:wrap` 且**不设上限**，而导出工具每跑一次就落一份新行
+             （服务端每次 `uuid4()`，⛔ 不去重）⇒ 文件越多条越高；`.composer` 又是
+             `flex-shrink:0`、挂在 `.msg-area{flex:1}` 下面 ⇒ **堆高多少，消息区就矮多少**
+             （`.chat-wrap` 还是 `overflow-y:hidden`，连滚都不滚）。
+             ⇒ 两层：`.att-strip`（定位层，**不滚**）+ `.att-chips`（**滚动层**）。
+             🔴 「清空」必须住在**定位层**：放进滚动层会被一起滚走，
+             而它的全部价值就是"一直在那儿、不用一个个点 `×`"。 -->
+        <div v-if="atts.length" class="att-strip">
+          <div class="att-chips">
+            <span v-for="a in atts" :key="a.id" class="att-chip" :class="{ bad: a.status !== 'ready' }"
+                  :title="a.status === 'ready'
+                    ? `${a.filename} · 解析出 ${a.text_chars} 字 · 提问时会自动读取`
+                    : `${a.filename} · ${a.error || '没有解析成功'}（内容这轮用不了，文件本身还在）`">
+              <span class="att-chip-i" v-html="attIcon(a.ext)"></span>
+              <span class="att-chip-t">{{ a.filename }}</span>
+              <!-- 文件大小**接在名字后面**（用户 2026-10-07 拍板）。名字那一截继续吃
+                   省略号，这一格是 `flex-shrink:0` ⇒ ⛔ 不会被名字挤掉。
+                   `v-if` 判的是真值：`size_bytes` 是整数，`0` = 服务端**不知道**大小
+                   （见 `lib/format.js` 那条）—— 那时整格连分隔号一起不出现，
+                   ⛔ 别渲染成「0 B」。 -->
+              <span v-if="a.size_bytes" class="att-chip-s">{{ sizeIfKnown(a.size_bytes) }}</span>
+              <!-- 🔴🆕 2026-10-07：**下载键**。
+                   此前全仓唯一能下载的入口是「文件」那一屏，而工具返回给模型的文案写的是
+                   「可以在**对话的**「文件」处下载」—— 界面上**没有这个对应物**。
+                   模型照着说、用户回对话里找，找到的是一颗**点了没反应**的 chip
+                   （而它上面唯一的按钮是 `×`）。⇒ 这句文案要么改掉、要么让它成真，
+                   这里选的是**让它成真**。
+                   🔴 用 `app.conversationId` 而**不是** `a.conversation_id`：会话级那条
+                   读路径的行里**没有** `conversation_id`（`_row_dict` 不含它，只有
+                   「文件」屏那条用户级端点才补上）⇒ 写成 `a.conversation_id` 会拼出
+                   `/attachments/undefined/{id}`，**404**。而这里用当前线程是**对的**：
+                   `refreshAtts` 已经把"迟到的响应"挡在外面了（那一段的 id 比对）。
+                   ⚠️ 加裸 `download`（同「文件」屏那一行）：文件名由服务端的
+                   `Content-Disposition` 给，两处**同一个口径**。 -->
+              <a class="att-chip-d" :href="app.attachmentUrl(app.conversationId, a.id)" download
+                 v-html="Icons.download" title="下载这份文件（拿回和传上去时一样的原字节）"></a>
+              <!-- 🔴 **武装态**：这颗按钮**直接删行 + 删文件**（没有回收站）。
+                   原来是一点就删 —— 而它现在紧挨着刚加的那颗下载键，误点的代价从
+                   「多点一下」变成了「刚导出的文件没了」。照「文件」屏那两颗的做法
+                   （`ConversationList` 立的规矩）：一次点击只把它换成「确认删除」。
+                   ⚠️ 武装态**必须与 `:hover` 那条同层并列**（本仓的老坑，见 `agent.css`）。 -->
+              <button v-if="attArmed === a.id" class="att-chip-x armed" @click="removeAtt(a)"
+                      @blur="attArmed = ''" title="再点一次：删掉这份文件（文件与解析产物一起删）">确认删</button>
+              <button v-else class="att-chip-x" @click="attArmed = a.id"
+                      title="从这次对话移除（文件与解析产物一起删掉）">×</button>
+            </span>
+          </div>
+          <!-- 🔴 **与上面 chip 那两颗 `×` 共用同一个 `attArmed`**（哨兵值 `ATTS_ALL`，
+               见 script 里那段）⇒ 同一时刻只可能有一个东西处于武装态。
+               ⛔ 别改成两个 ref：「× 的确认」与「确认清空」会同时武装，
+               而它们**同屏可见**，用户看到的是"我刚才到底在删哪个"。
+               ⚠️ 武装态与 `:hover` 同层并列的老坑同样适用（见 `agent.css` 那条）。 -->
+          <button v-if="attArmed === ATTS_ALL" class="att-clear armed" @click="clearAtts"
+                  @blur="attArmed = ''"
+                  title="再点一次：清空这次对话挂着的全部文件（每份的解析产物一起删掉）">确认清空</button>
+          <button v-else class="att-clear" @click="attArmed = ATTS_ALL"
+                  title="清空这次对话挂着的全部文件">清空</button>
         </div>
         <!-- 🔴 只装**没落库**的那两种结果（`rejected` / `error`）：它们服务端**没有行**
              ⇒ 不在这里说出来，用户看到的就是"拖进去了，什么都没发生"。
@@ -574,6 +594,12 @@ const uploading = ref(false)
    它现在紧挨着新加的下载键（`↓` 与 `×` 相距不到 20px），而它**一点就删行 + 删文件**
    （没有回收站）。⇐ 「文件」屏那两颗按钮、以及对话列表那次，都是同一个处置。 */
 const attArmed = ref('')
+/* 🔴 「清空」与上面那颗 `×` **共用 `attArmed` 这一个武装态**，靠这个哨兵值区分。
+   ⛔ 不是"省一个 ref"：分成两个的话，"先点了一颗 × 的确认、又点了清空"会让两颗按钮
+   **同时**处于武装态 —— 而它们同屏可见，用户看到的是"我刚才到底在删哪个"。
+   ⚠️ 哨兵值必须**撞不上任何附件 id**：id 是 12 位 hex（`uuid4().hex[:12]`），
+   带下划线的串永远不可能出现。⛔ 别图省事写成 `'all'` / `'0'` 这类可能撞的值。 */
+const ATTS_ALL = '__all__'
 const dragOn = ref(false)
 const fileEl = ref(null)
 
@@ -681,6 +707,23 @@ async function removeAtt(a) {
     await refreshAtts()
   } catch (e) {
     app.t('移除失败：' + ((e && e.message) || e), 'error')
+  }
+}
+
+/** 清空**这次对话**的全部附件（用户 2026-10-07 报的「要一个个点不成」）。
+ *  🔴 与 `removeAtt` **同一条纪律**：删完**重拉**而不是本地清空 `atts`
+ *  —— 本地清掉的话，"服务端其实没删成"在这一屏上永远看不出来（刷新又全回来）。
+ *  ⚠️ 报的是服务端回的**真条数**：一条都没有时说「已清空」是句没有信息量的假话
+ *  （同 `clear_my_memories` 那条的纪律）。失败走 `catch` 说人话，
+ *  ⛔ 不在这里自己判 HTTP 码（`api()` 抛的就是它给的那句话）。 */
+async function clearAtts() {
+  attArmed.value = ''
+  try {
+    const d = await app.clearAttachments(app.conversationId)
+    app.t(d.deleted ? `已清空 ${d.deleted} 份文件` : '这次对话没有挂着的文件')
+    await refreshAtts()
+  } catch (e) {
+    app.t('清空失败：' + ((e && e.message) || e), 'error')
   }
 }
 

@@ -1114,6 +1114,17 @@ export const useAppStore = defineStore('app', () => {
               + '/' + encodeURIComponent(attId), { method: 'DELETE' })
   }
 
+  /** 清空**这次对话**的全部附件（行 + 目录 + 解析产物 + 向量）。
+   *  🔴 与上面那条**同一个作用域**（会话级），⛔ 不是第三条生命周期级联。
+   *  ⚠️ **返回体要读**：`deleted` 是真删掉的条数 —— 界面据此说「已清空 N 份」
+   *  而不是一律说「已清空」，一条都没有时说「已清空」是句没有信息量的假话
+   *  （同 `clear_my_memories` 那条的纪律）。 */
+  async function clearAttachments(convId) {
+    const r = await api('/api/v1/agent/attachments/' + encodeURIComponent(convId),
+                        { method: 'DELETE' })
+    return r.json()
+  }
+
   /** 下载地址（纯字符串，给 `<a :href>` 用）。见本节抬头那段"⛔ 别 fetch"。 */
   function attachmentUrl(convId, attId) {
     return '/api/v1/agent/attachments/' + encodeURIComponent(convId)
@@ -1487,7 +1498,8 @@ export const useAppStore = defineStore('app', () => {
            conversationId, loadConversation, newConversation,
            listConversations, switchConversation, renameConversation, removeConversation,
            clearMemories,
-           listAttachments, listMyFiles, uploadAttachments, deleteAttachment, attachmentUrl,
+           listAttachments, listMyFiles, uploadAttachments, deleteAttachment,
+           clearAttachments, attachmentUrl,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            agentStats,
            evalListSets, evalGetSet, evalCreateSet, evalAddCases, evalRecentQuestions,

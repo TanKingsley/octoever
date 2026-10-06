@@ -439,6 +439,95 @@ def test_deleting_one_attachment_also_drops_its_vectors(sandbox, vector_purges):
     assert kw == {"username": USER, "conversation_id": conv, "attachment_id": att_id}
 
 
+# ── 清空**一条对话**的全部（附件条上那颗「清空」）────────────────────────
+#
+# 🔴 它是 `delete()` 的**批量兄弟**、同属"用户动作"那一个范围 —— ⛔ 不是第四条级联：
+# 调用前提是**对话还活着**，作用域照旧 `(tenant, username, conversation_id)`。
+
+def test_clear_all_takes_every_row_and_the_whole_directory(sandbox):
+    """🔴 清空 = **行 + 整个目录**，⛔ 不是逐行 `unlink`。
+
+    判据是那具**孤儿**：目录里放一份"没有行"的 `*.parsed.txt` —— 正是单删漏删
+    那阵子留下的形状（现场实测过：`data/default/agent_attach/{conv}/` 里躺着 7 个，
+    表里 0 行）。实现改成逐行 unlink 的话它会**原封不动留着**，而它是某份文件的**全文本**。
+    """
+    conv = _cid()
+    st, _ = _put(conv, name="a.md", ext="md")
+    _put(conv, name="b.md", ext="md")
+    d = A._conversation_dir(TENANT, conv)
+    (d / "deadbeefcafe.parsed.txt").write_text("没有行的孤儿", encoding="utf-8")
+
+    assert st.delete_all() == 2
+
+    assert _rows(tenant_id=TENANT, conversation_id=conv) == 0, "行还在"
+    assert not d.exists(), "目录还在（要么 rmtree 没跑，要么被写成了逐行 unlink）"
+
+
+def test_clearing_an_empty_conversation_is_zero_not_a_failure(sandbox):
+    """🔴 `0` = 删了、但没有行；`None` = **没删成**。两个值必须分开。
+
+    合成一个 `0` 的话，端点会把"清空失败"回成 `{"deleted": 0}` ⇒
+    界面说「已清空 0 份」，而用户看着空列表以为成了，**刷新一下文件全回来**。
+    """
+    assert _store(_cid()).delete_all() == 0
+
+
+def test_clear_all_drops_the_conversations_vectors_without_an_id(sandbox, vector_purges):
+    """🔴 而且 ⛔ **不带 `attachment_id`** —— 这条动作的对象是**整个会话**。
+
+    带了的话只剩最后一份的向量被清掉，其余全成召不回的幽灵：
+    `recall()` 的交集只认表里活着的 id ⇒ 它们召不回、**看着一切正常**。
+    """
+    conv = _cid()
+    st, _ = _put(conv)
+
+    assert st.delete_all() == 1
+
+    assert vector_purges, "行删了，向量那片一个字都没清"
+    kind, tenant, kw = vector_purges[0]
+    assert kind == "purge" and tenant == TENANT
+    assert kw == {"username": USER, "conversation_id": conv, "attachment_id": ""}
+
+
+def test_clear_all_stays_inside_one_conversation_and_one_user(sandbox):
+    """🔴 作用域还是**三个维度**：别的会话、同会话里别人传的，都得活着。
+
+    少一维的表现是"我把这次对话的文件清了，顺手把**他**的文件也删了"，
+    而界面上没有任何异常（同 `test_another_user_cannot_see_or_delete_mine` 守的那条）。
+    """
+    mine, theirs = _cid(), _cid()
+    _put(mine)
+    _put(mine)
+    _put(theirs)
+    _put(mine, user="u2", name="别人的.md", ext="md")
+
+    assert _store(mine).delete_all() == 2
+
+    assert _rows(tenant_id=TENANT, conversation_id=mine) == 1, "把同会话里别人的那份也删了"
+    assert _rows(tenant_id=TENANT, conversation_id=theirs) == 1, "误伤了别的会话"
+
+
+def test_a_failed_clear_touches_no_files(sandbox, monkeypatch):
+    """🔴🔴 表没删成 ⇒ **一个字都不动文件**（同三条级联的不对称推理）。
+
+    反过来会让"行说已就绪、文件已不在"变成用户可见的**下载 404**。
+    返回 `None` 是为了让端点回 **500** —— ⛔ 不是假装清了 0 份。
+    """
+    conv = _cid()
+    st, att_id = _put(conv)
+    disk = st.path_of(att_id, "pdf")   # ⚠️ 跟 `_put` 的默认 `ext` 一致（不是 "md"）
+    assert disk is not None and disk.exists()
+
+    class _Boom:
+        def all(self):  # noqa: D102 —— 只为了在 `_att_query(...).all()` 那一刻炸
+            raise RuntimeError("数据库没了")
+
+    monkeypatch.setattr(A.AgentAttachmentStore, "_att_query", lambda self, s: _Boom())
+    assert st.delete_all() is None
+    assert disk.exists(), "删表失败了，文件却没了"
+    assert _rows(tenant_id=TENANT, conversation_id=conv) == 1
+
+
 def test_the_row_is_already_gone_when_the_vectors_are_purged(sandbox, monkeypatch):
     """🔴 次序判据 —— 读数**发生在清除调用的那一刻**（不是在用例末尾回看）。"""
     from octoever.agent import attachment_index as ai
@@ -1096,13 +1185,14 @@ def test_upload_without_a_conversation_creates_one(sandbox, _user, monkeypatch):
     assert c.get(_url(conv)).json()["count"] == 2
 
 
-def test_someone_elses_conversation_is_404_on_all_three_verbs(sandbox, _user, monkeypatch):
+def test_someone_elses_conversation_is_404_on_all_four_verbs(sandbox, _user, monkeypatch):
     """🔴 **404 而不是 403**（照 `get_conversation_by_id` 的教义）：403 等于承认
     "这条 id 存在，只是不归你"，拿 id 试一遍就能枚举别人建了哪些线程。
 
-    ⚠️ **三个动词都要挡**：上传 / 列 / 下载是三条各自写了一遍 `owns()` 的路径
-    （⛔ 没有共用装饰器），只测其中一条 ⇒ 另外两条漏挂 `owns()` 时本用例全绿。
-    附加的「列」尤其要紧：它一次吐出**全部**文件名，漏了就是**批量**泄漏。
+    ⚠️ **四个动词都要挡**：上传 / 列 / 下载 / **清空**是四条各自写了一遍 `owns()` 的路径
+    （⛔ 没有共用装饰器），只测其中一条 ⇒ 另外三条漏挂 `owns()` 时本用例全绿。
+    附加的「列」与「清空」尤其要紧：前者一次吐出**全部**文件名、后者一次删掉**全部**，
+    漏了就是**批量**泄漏 / **批量**破坏。
     """
     _stub_features(monkeypatch, {"agent": True})
     out = _upload(_client(), [("a.md", b"1")])
@@ -1116,6 +1206,7 @@ def test_someone_elses_conversation_is_404_on_all_three_verbs(sandbox, _user, mo
     assert intruder.get(_url(mine)).status_code == 404
     assert intruder.get(_url(mine, att)).status_code == 404
     assert intruder.delete(_url(mine, att)).status_code == 404
+    assert intruder.delete(_url(mine)).status_code == 404
 
     # ⚠️ 断言**具体是哪一条 404**：下载与删除这两条路上，光去掉 `owns()` 是**杀不掉**的
     # —— 底下 `find()`/`delete()` 都走 `_att_query`，而它按 `username` 过滤，陌生人一样
@@ -1124,6 +1215,12 @@ def test_someone_elses_conversation_is_404_on_all_three_verbs(sandbox, _user, mo
     # "附件不存在"的区分（前端据此决定是"回列表"还是"重传"）。
     assert intruder.get(_url(mine, att)).json()["detail"] == "会话不存在"
     assert intruder.delete(_url(mine, att)).json()["detail"] == "会话不存在"
+    assert intruder.delete(_url(mine)).json()["detail"] == "会话不存在"
+
+    # ⚠️ 阳性对照：**原主**清得掉，且真的删掉了 —— 少了这一条，上面那四句 404
+    # 可能只是因为"这个动词压根没实现"，而那样测的是路由表不是作用域。
+    assert _client().delete(_url(mine)).json()["deleted"] == 1
+    assert _client().get(_url(mine)).json()["count"] == 0
 
 
 def test_an_attachment_is_unreachable_from_another_conversation(sandbox, _user, monkeypatch):
@@ -1205,6 +1302,30 @@ def test_delete_via_http_takes_the_row_and_the_file(sandbox, _user, monkeypatch)
     assert c.get(_url(conv)).json()["count"] == 0
     assert not disk.exists()
     assert c.delete(_url(conv, att)).status_code == 404
+
+
+def test_clear_via_http_takes_every_row_and_returns_the_count(sandbox, _user, monkeypatch):
+    """清空一条对话：`deleted` 是**真删掉的条数** —— 界面据此说「已清空 N 份」，
+    而一条都没有时说「已清空」是句**没有信息量的假话**（同 `clear_my_memories` 那条纪律）。
+
+    🔴 而且**再清一次是 `deleted=0`、⛔ 不是 404**：这不是"删一份"（那一份没了 ⇒ 404），
+    是"让这条对话没有附件"—— 已经是你要的状态了，回 404 等于说"你要的状态不存在"。
+    """
+    _stub_features(monkeypatch, {"agent": True})
+    c = _client()
+    out = _upload(c, [("a.md", b"1"), ("b.md", b"2")])
+    conv = out["conversation_id"]
+    d = A._conversation_dir(_API_TENANT, conv)
+    assert d is not None and d.exists()
+
+    got = c.delete(_url(conv))
+    assert got.status_code == 200
+    assert got.json()["deleted"] == 2
+    assert c.get(_url(conv)).json()["count"] == 0
+    assert not d.exists(), "行没了、目录还在（解析产物与孤儿都留在盘上）"
+
+    again = c.delete(_url(conv))
+    assert again.status_code == 200 and again.json()["deleted"] == 0
 
 
 def test_a_row_whose_file_vanished_says_so_differently(sandbox, _user, monkeypatch):

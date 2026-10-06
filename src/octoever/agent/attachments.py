@@ -575,6 +575,71 @@ class AgentAttachmentStore:
                        attachment_id=attachment_id)
         return True
 
+    # ── 清空（用户动作：**这条对话的全部**；附件条上那颗「清空」）──────────
+
+    def delete_all(self) -> int | None:
+        """清空**这次对话**挂着的全部附件（行 + 目录 + 向量），返回删掉的行数。
+
+        🔴 这是 `delete()` 的**批量兄弟**，同属"用户动作"那一个范围（⛔ 不是第三条
+        生命周期级联）：调它的前提是**对话还活着**，作用域依旧是
+        `(tenant, username, conversation_id)` —— 由 `_att_query` 兜住，
+        ⛔ 别退化成 `purge_for_conversations(tenant, [conv])`：那一条**不筛
+        `username`**，而它的调用前提是"对话已经没了"。
+
+        🔴 返回 `None` = **这一次没删成**；`0` = 删了、但本来就没有行。
+        两个值**必须分开**（同 `_delete_rows` 的理由）：合成一个 `0` 会让
+        "清空失败"在界面上显示成「已清空 0 份」—— 一句**没有信息量的假话**，
+        而用户看着空空的列表以为删成了，刷新一下文件全回来。
+
+        🔴 磁盘这一步用 **`rmtree` 整个目录**，⛔ 不是逐行 `unlink` —— 这里**刻意
+        与 `delete()` 不同**。语义是"这条对话的文件全没了"，而目录里可能还躺着
+        **没有行**的孤儿（上次单删失败留下的 `*.parsed.txt`，现场实测过
+        `data/default/agent_attach/{conv}/` 里 7 个、表里 0 行）。逐行 unlink
+        只会删掉"有行的那几份"，孤儿**永远留着** —— 而它们正是这份文件的全文本。
+        ⚠️ 目录路径里**不含 username**，所以这里隐含"一条对话只有一个主人"这个前提；
+        与三条级联的 `rmtree` 是同一个前提（会话本就单属）。
+        """
+        if not self._scoped:
+            logger.warning("📎 附件未清空：作用域不完整（storage scope incomplete）")
+            return None
+
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            rows = self._att_query(session).all()
+            n = len(rows)
+            for r in rows:
+                session.delete(r)
+            session.commit()
+        except Exception as e:  # noqa: BLE001 —— 同 `delete()`/三条级联：不外抛
+            session.rollback()
+            logger.warning("📎 附件未清空（连接 %s）: %s", self._conversation_id, e)
+            return None
+        finally:
+            session.close()
+
+        # 表已经空了 ⇒ 下面两步失败都只是残留垃圾（同 `delete()` 的不对称推理）。
+        # 次序照 `delete()`（同为用户动作的兄弟）：**表 → 文件 → 集合**。
+        d = _conversation_dir(self._tenant_id, self._conversation_id)
+        removed = 0
+        if d is not None and d.exists():
+            removed = _count_files(d)
+            try:
+                shutil.rmtree(d, ignore_errors=True)
+            except OSError as e:  # 理论上 rmtree(ignore_errors=True) 不抛，留一道
+                logger.warning("📎 附件目录未删（残留垃圾）: %s", e)
+
+        # ⛔ 不传 `attachment_id`：这条动作的对象是**整个会话**，传了就只剩下最后一份
+        # 的向量被清掉，其余的全成了召不回的幽灵（而 `recall()` 的交集只认表里活着的
+        # id ⇒ 它们召不回、看着一切正常）。
+        _purge_vectors(self._tenant_id, username=self._username,
+                       conversation_id=self._conversation_id)
+        if n or removed:
+            logger.info("📎 清空会话附件：行 %d 条、文件 %d 个（%s）",
+                        n, removed, self._conversation_id)
+        return n
+
 
 # ── 用户作用域内的读（文件板块；§4 D3 的**另一个量**）────────────────
 

@@ -300,11 +300,11 @@ const { fns: APP_FNS } = fnMap(appSrc)
 {
   const tail = appSrc.slice(appSrc.lastIndexOf('return {'))
   const miss = ['listAttachments', 'listMyFiles', 'uploadAttachments',
-    'deleteAttachment', 'attachmentUrl']
+    'deleteAttachment', 'clearAttachments', 'attachmentUrl']
     .filter(n => !new RegExp(`\\b${n}\\b`).test(tail))
   assert(miss.length === 0,
-    'Ⓢ7 🔴 五个动作**都在** `return { … }` 的导出块里（漏一个 ⇒ 组件里是 `undefined` ⇒ '
-    + '图标点了静默无反应，而 build 与其余断言全绿）'
+    'Ⓢ7 🔴 六个动作**都在** `return { … }` 的导出块里（漏一个 ⇒ 组件里是 `undefined` ⇒ '
+    + '点了静默无反应，而 build 与其余断言全绿）'
     + (miss.length ? ` —— 没导出：${miss.join('、')}` : ''))
 }
 
@@ -613,6 +613,78 @@ const CHAT_FNS = CH.fns
       + '算出来是 0，表现与"这个功能没做"一模一样'
       + `（实得 终态判@${iTerm} / 重算@${iNote} / 刷附件条@${iRef}）`)
   }
+
+  /* 🔴🆕 2026-10-07：附件条改成**横向单行滚动 + 一颗「清空」**（用户报的
+     「文件一直增加吗，没有清空机制吗，要一个个点不成」）。
+     ⇒ 两层结构（`.att-strip` 定位层 / `.att-chips` 滚动层），而这两层的全部意义都在
+     **谁包含谁**上 ⇒ 照 Ⓥ2 的做法用**模板 AST** 判（⛔ 不拿正则扫全文：
+     "文件里存在这个 class" 与 "按钮的祖链里有没有它" 是两件事）。 */
+  {
+    const ast = chatParsed.descriptor.template.ast
+    const classOf = n => {
+      const a = (n.props || []).find(p => p.type === 6 && p.name === 'class')
+      return a && a.value && a.value.content ? a.value.content : ''
+    }
+    const has = (cls, want) => new RegExp(`(^|\\s)${want}(\\s|$)`).test(cls)
+    let stripCount = 0, stripInComposer = false, chipsInStrip = false
+    let clearCount = 0, clearOutsideChips = true
+    ;(function walk(nodes, chain) {
+      for (const n of nodes || []) {
+        if (!n || n.type !== 1) continue
+        const cls = classOf(n)
+        if (has(cls, 'att-strip')) {
+          stripCount++
+          if (chain.some(c => has(classOf(c), 'composer'))) stripInComposer = true
+        }
+        if (has(cls, 'att-chips') && chain.some(c => has(classOf(c), 'att-strip'))) {
+          chipsInStrip = true
+        }
+        if (has(cls, 'att-clear')) {
+          clearCount++
+          if (chain.some(c => has(classOf(c), 'att-chips'))) clearOutsideChips = false
+        }
+        walk(n.children, chain.concat([n]))
+      }
+    /* ⚠️ `descriptor.template.ast` 是 **ROOT（`type: 0`）**、不是根元素 —— 写成
+       `walk([ast], [])` 会被 `type !== 1` 一句 `continue` 掉、**一个元素都遍历不到**，
+       于是上面三个计数器恒为 0 ⇒ 这两条断言**恒红**（同 Ⓥ2 那次）。 */
+    })((ast && ast.type === 1) ? [ast] : ((ast && ast.children) || []), [])
+    assert(stripCount === 1 && stripInComposer && chipsInStrip,
+      'Ⓥ21a 🔴🔴 `.att-strip` **恰好一份、住在 `.composer` 里、`.att-chips` 在它里面**'
+      + `（实得 份数=${stripCount} / 在输入框里=${stripInComposer} / chips 在里面=${chipsInStrip}）`
+      + ' —— 两层一合并，`overflow-x:auto` 就只能加在**含按钮的那一层**上 ⇒ '
+      + '两颗按钮跟着 chip 一起滚走（见 Ⓥ21b）')
+    assert(clearCount === 2 && clearOutsideChips,
+      'Ⓥ21b 🔴🔴 两颗「清空」（武装态 / 常态）都住在 `.att-strip` 那一层、'
+      + '⛔ **不在** `.att-chips`（滚动层）里（实得 颗数=' + clearCount
+      + ' / 在滚动层外=' + clearOutsideChips + '）'
+      + ' —— ⚠️ 判据认的是**祖链**而不是"文件里有没有这个 class"：'
+      + '把按钮挪进 `.att-chips` 之后它照样在、照样能点，只有**横向滚起来**才看得出来丢了，'
+      + '而丢掉的正是它存在的全部理由：不用一个个点 `×`')
+  }
+
+  /* 🔴🆕 「清空」的**二次确认**与**删完重拉**（同 chip 那颗 `×` 的纪律）。 */
+  {
+    const b = flat(CHAT_FNS.clearAtts)
+    const iArm = b.indexOf("attArmed.value = ''")
+    const iCall = b.indexOf('app.clearAttachments(')
+    const iRef = b.indexOf('refreshAtts()')
+    assert(/v-if="attArmed === ATTS_ALL"/.test(chatTpl)
+      && /class="att-clear armed"/.test(chatTpl)
+      && /<button v-else class="att-clear"/.test(chatTpl)
+      && !!CHAT_FNS.clearAtts
+      && iArm >= 0 && iCall > iArm && iRef > iCall
+      && !/atts\.value\s*=/.test(b)
+      && /const ATTS_ALL = '__all__'/.test(chatScript),
+      'Ⓥ22 🔴🔴 「清空」走**二次确认**、且与 chip 那颗 `×` **共用同一个 `attArmed`**'
+      + "（哨兵值 `ATTS_ALL` = `'__all__'`；附件 id 是 12 位 hex ⇒ 撞不上）—— "
+      + '共用不是省一个 `ref`：分成两个的话"先点了一颗 × 的确认、又点了清空"会让两颗按钮'
+      + '**同时**武装，而它们同屏可见。'
+      + '清空后**重拉**（`app.clearAttachments()` 在前、`refreshAtts()` 在后）而⛔ 不是就地 '
+      + '`atts.value = []` —— 就地清掉的话"服务端其实没删成"在这一屏上永远看不出来，'
+      + '刷新一下文件全回来'
+      + `（实得 复位@${iArm} / 调用@${iCall} / 重拉@${iRef}）`)
+  }
 }
 
 /* ══ ④ 侧栏那一项（`src/App.vue`）═════════════════════════════════════════ */
@@ -698,6 +770,31 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
   assert(/\.att-chip-s::before\{[^}]*content\s*:\s*" · "/.test(cssCode),
     'Ⓥ15b 🔴 分隔号在 `.att-chip-s::before` 的 `content` 里（⛔ 不是模板里那个字面量）'
     + ' —— 写在模板里的话，`v-if` 不成立时会留下一个**孤零零的「·」**')
+
+  /* 🆕 2026-10-07：附件条**横向单行滚动**（用户拍板）。三条缺一不可。 */
+  const chips = ruleOf('.att-chips')
+  assert(/flex-wrap\s*:\s*nowrap/.test(chips) && /overflow-x\s*:\s*auto/.test(chips)
+    && /min-width\s*:\s*0/.test(chips),
+    'Ⓩ10 🔴🔴 `.att-chips` 是**横向单行滚动**（`nowrap` + `overflow-x:auto` + `min-width:0`）'
+    + ' —— 原来 `wrap` 时不设上限，文件越多条越高，而 `.composer` 是 `flex-shrink:0`、'
+    + '挂在 `.msg-area{flex:1}` 下面 ⇒ **堆高多少消息区就矮多少**'
+    + '（`.chat-wrap` 还是 `overflow-y:hidden`，连滚都不滚）。'
+    + '⚠️ **`min-width:0` 不能省**：flex 子项的默认值是 `min-width:auto`，'
+    + '不写它 `overflow-x:auto` **永不触发** —— 内容把那一格撑宽而不是滚动，'
+    + '而表现恰恰是"看起来改了但没生效"')
+
+  /* 🔴🔴 武装态必须与 `:hover` **同层并列**（本仓栽过多次的老坑）。 */
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const armedMissing = ['.att-chip-x', '.att-clear'].filter(s =>
+    !new RegExp(`${esc(s)}:hover,${esc(s)}\\.armed\\{`).test(cssCode))
+  assert(armedMissing.length === 0,
+    'Ⓩ11 🔴🔴 武装态与 `:hover` **同层并列**（没做到的是 `'
+    + armedMissing.join('` / `') + '`）—— 只写 `X.armed` 是 (0,2,0)、`X:hover` 也是 (0,2,0)，'
+    + '同特异性下**后写的赢**，而 `.armed` 那条排在 `:hover` **前面** ⇒ '
+    + '鼠标停在刚点过的那颗上时武装态**当场褪回**（表现是"点了删除/清空，按钮没变"）。'
+    + '⚠️ 另一头同样致命：写成 `X:hover:not(:disabled)` 会把特异性抬到 (0,3,0)、'
+    + '反过来**压过** `.armed` —— 同一个坑的另一个方向'
+    + '（`.att-add` 那条写得 `:not()`，是因为它真的会 disable）')
 }
 
 /* 🔴🔴 附件条里那四条 `svg` 尺寸规则**必须带 `!important`**。
@@ -900,8 +997,10 @@ const MUTATIONS = [
 
   ['S5 🔴 漏导出其中一个动作（组件里是 undefined ⇒ 点击静默无反应）',
    'src/stores/app.js',
-   [['           listAttachments, listMyFiles, uploadAttachments, deleteAttachment, attachmentUrl,',
-     '           listAttachments, listMyFiles, uploadAttachments, deleteAttachment,']],
+   [['           listAttachments, listMyFiles, uploadAttachments, deleteAttachment,\n'
+     + '           clearAttachments, attachmentUrl,',
+     '           listAttachments, listMyFiles, uploadAttachments, deleteAttachment,\n'
+     + '           attachmentUrl,']],
    'Ⓢ7 🔴'],
 
   ['V1 🔴🔴 附件条改打「我的全部文件」（把别的会话的隐私文件喂进这次对话）',
@@ -1053,12 +1152,12 @@ const MUTATIONS = [
 
   ['V15 🔴🔴 chip 的 `×` 改成**一次点掉**（手指滑一下就把刚导出的文件连本体一起删了）',
    'src/views/ChatView.vue',
-   [['            <button v-if="attArmed === a.id" class="att-chip-x armed" @click="removeAtt(a)"\n'
-     + '                    @blur="attArmed = \'\'" title="再点一次：删掉这份文件（文件与解析产物一起删）">确认删</button>\n'
-     + '            <button v-else class="att-chip-x" @click="attArmed = a.id"\n'
-     + '                    title="从这次对话移除（文件与解析产物一起删掉）">×</button>',
-     '            <button class="att-chip-x" @click="removeAtt(a)"\n'
-     + '                    title="从这次对话移除（文件与解析产物一起删掉）">×</button>']],
+   [['              <button v-if="attArmed === a.id" class="att-chip-x armed" @click="removeAtt(a)"\n'
+     + '                      @blur="attArmed = \'\'" title="再点一次：删掉这份文件（文件与解析产物一起删）">确认删</button>\n'
+     + '              <button v-else class="att-chip-x" @click="attArmed = a.id"\n'
+     + '                      title="从这次对话移除（文件与解析产物一起删掉）">×</button>',
+     '              <button class="att-chip-x" @click="removeAtt(a)"\n'
+     + '                      title="从这次对话移除（文件与解析产物一起删掉）">×</button>']],
    'Ⓥ18 🔴🔴'],
 
   ['V16 🔴🔴 提醒不判工具名（且丢了 `p &&` 那半句：任何工具成功都去重算一遍）',
@@ -1116,4 +1215,34 @@ const MUTATIONS = [
    [['border-radius:8px;background:var(--c-danger);color:var(--c-on-accent);',
      'border-radius:8px;background:var(--c-accent);color:var(--c-on-accent);']],
    'Ⓩ8 🔴'],
+
+  ['A5 🔴🔴 附件条外层不再叫 `.att-strip`（两层塌成一层：滚动层与按钮同居）',
+   'src/views/ChatView.vue',
+   [['        <div v-if="atts.length" class="att-strip">',
+     '        <div v-if="atts.length" class="att-outer">']],
+   'Ⓥ21a 🔴🔴'],
+
+  ['A6 🔴🔴 把滚动层挂到**外层**（「清空」于是落进滚动容器的祖链里，横向一滚就找不着）',
+   'src/views/ChatView.vue',
+   [['        <div v-if="atts.length" class="att-strip">',
+     '        <div v-if="atts.length" class="att-strip att-chips">']],
+   'Ⓥ21b 🔴🔴'],
+
+  ['V19 🔴🔴 清空改成**就地清掉** `atts`（服务端没删成时，这一屏永远看不出来）',
+   'src/views/ChatView.vue',
+   [['    const d = await app.clearAttachments(app.conversationId)\n',
+     '    const d = await app.clearAttachments(app.conversationId)\n    atts.value = []\n']],
+   'Ⓥ22 🔴🔴'],
+
+  ['Z10 🔴🔴 `.att-chips` 去掉 `min-width:0`（`overflow-x:auto` 于是永不触发：内容撑宽而非滚动）',
+   '../src/octoever/static/css/agent.css',
+   [['.att-chips{flex:1;min-width:0;display:flex;flex-wrap:nowrap;gap:var(--space-2);',
+     '.att-chips{flex:1;display:flex;flex-wrap:nowrap;gap:var(--space-2);']],
+   'Ⓩ10 🔴🔴'],
+
+  ['Z11 🔴 「清空」的武装态不再与 `:hover` 并列（鼠标停在刚点过的那颗上，武装态当场褪回）',
+   '../src/octoever/static/css/agent.css',
+   [['.att-clear:hover,.att-clear.armed{border-color:var(--c-danger);',
+     '.att-clear.armed{border-color:var(--c-danger);']],
+   'Ⓩ11 🔴🔴'],
 ]

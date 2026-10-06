@@ -34,6 +34,7 @@
 | `GET  /agent/attachments/{conv_id}` | 🆕 列出这次对话挂着的附件（**检索**作用域，上传先后；**含解析失败的**） |
 | `GET  /agent/attachments/{conv_id}/{id}` | 🆕 下载原字节（RFC 5987 文件名，见 `_content_disposition`） |
 | `DELETE /agent/attachments/{conv_id}/{id}` | 🆕 删一份（**刻意不进审计**，理由在 handler 里） |
+| `DELETE /agent/attachments/{conv_id}` | 🆕 **清空这次对话的全部附件**（附件条上那颗「清空」；⛔ 不是第三条级联） |
 
 ⚠️ `tests/test_module_routes_coverage.py::test_gate_covers_every_module_route`
 原本要求每个模块 `n >= 5` 个挂闸端点 —— 那是**按前三个模块的体量标定的经验值**。
@@ -1729,6 +1730,35 @@ async def delete_attachment(request: Request, conv_id: str, attachment_id: str):
     if not _att_store(request, conv_id).delete(attachment_id):
         raise HTTPException(status_code=404, detail="附件不存在")
     return {"deleted": True, "conversation_id": conv_id, "attachment_id": attachment_id}
+
+
+@router.delete("/attachments/{conv_id}", dependencies=_GATE)
+async def clear_attachments(request: Request, conv_id: str):
+    """**清空这次对话挂着的全部附件**（行 + 目录 + 向量），返回删掉的行数。
+
+    🔴 为什么要有这一条（用户 2026-10-07 报的）：附件条**不设上限**，而导出工具
+    每跑一次就落**一份新行**（`store()` 每次 `uuid4()`，⛔ 不去重）⇒ 一条常聊的
+    对话里文件会一直涨。此前唯一的删除入口是 `DELETE …/{id}`，**一次一份** ——
+    三十份就是三十次点击，而用户想表达的是「这次对话的文件我不要了」。
+
+    ⚠️ 作用域是**会话级**（同上面那条单删）：`owns()` 判会话归属，行由
+    `_att_query` 按 `(tenant, username, conversation_id)` 圈住。
+    ⛔ 别在这里加"传空 conv 就清全部"那种开关 —— 那会顺手把**别的对话**的文件也删了
+    （同 `list_attachments` 那条 docstring 点名的「两个量被悄悄合并」）。
+
+    ⚠️ **刻意不进审计**：与单删同源（理由在 `delete_attachment` 的 docstring 里）——
+    这是**文件级**的增删，不是"删会话"那种要事后回看的事件。
+
+    🔴 **`500` 而不是"假装清空了 0 份"**：`delete_all()` 用 `None` 区分"没删成"与
+    "本来就没有"。把前者也回成 `{"deleted": 0}` 的话，界面会说「已清空 0 份」——
+    而用户看到的是一份**看起来成功、刷新后文件全回来**的假话。
+    """
+    if not _store(request).owns(conv_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    n = _att_store(request, conv_id).delete_all()
+    if n is None:
+        raise HTTPException(status_code=500, detail="清空失败：这些记录没能删掉")
+    return {"deleted": n, "conversation_id": conv_id}
 
 
 # ═══════════════════════════════════════════════════════════
