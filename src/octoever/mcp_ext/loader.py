@@ -1416,7 +1416,8 @@ def _cap_desc(body: str, *, who: str = "") -> str:
     if len(body) <= limit:
         return body
     logger.warning(f"[mcp_ext] 工具说明过长（{len(body)} > {limit} 字符），已截断："
-                   f"{who or '（主语未提供）'} —— 说明同时进 schema 与目录、"
+                   f"{who or '（主语未提供）'} —— 这段说明进的是 schema"
+                   f"（目录自 2026-10-06 起默认只列名字、不抄描述），"
                    f"请让管理员把说明改短（能力包那份**优先于**远端给的）")
     return body[:limit] + _DESC_CUT
 

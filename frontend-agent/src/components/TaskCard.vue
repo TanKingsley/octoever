@@ -317,8 +317,10 @@ const STATES = {
      转圈是唯一能让用户看出"它没死"的东西 —— `paused` / `waiting_human` 那两个
      **静止**的才是"轮到你动手了"。⛔ 别因为"它其实没在算"就把它改成静止的。 */
   waiting_event: { label: '等待采集完成', key: 'waiting', spin: true, icon: '' },
-  completed:     { label: '已完成',     key: 'done',    spin: false, icon: Icons.check },
-  failed:        { label: '已结束',     key: 'failed',  spin: false, icon: Icons.close },
+  /* 🆕 2026-10-06：这两颗与过程卡那张卡头**同一对**（圈+勾 / 圈+叉）——
+     它们也是**只读状态**、"这一步完了没有"，⛔ 不是按钮。见 icons.js 里那对字形那段。 */
+  completed:     { label: '已完成',     key: 'done',    spin: false, icon: Icons.checkCircle },
+  failed:        { label: '已结束',     key: 'failed',  spin: false, icon: Icons.closeCircle },
 }
 const state = computed(() => {
   const st = props.task.status

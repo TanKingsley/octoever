@@ -458,9 +458,15 @@ input,select,textarea,button{font-family:inherit}
 .proc[open]>summary::before{content:'▾'}
 .proc-head .spin{width:12px;height:12px;border:2px solid var(--c-accent-light);border-top-color:var(--c-accent);border-radius:50%;animation:agent-spin .7s linear infinite;flex-shrink:0}
 @keyframes agent-spin{to{transform:rotate(360deg)}}
-.proc-head .tick{width:14px;height:14px;color:var(--c-success);flex-shrink:0;display:inline-flex}
-.proc-head .cross{width:14px;height:14px;color:var(--c-danger);flex-shrink:0;display:inline-flex}
-.proc-head .tick svg,.proc-head .cross svg{width:14px;height:14px}
+/* 🔴🔴 2026-10-06：`.tick` / `.cross` 上的 `width/height` **删掉了**，尺寸收进下面那条
+   带 `!important` 的 svg 规则 —— 与 `.new-conv svg`(:567) 同一条道理（:547 那段逐字写了
+   根因）：`I()` 生成的 svg 自带**行内** `width:18px;height:18px`，行内样式优先级高于任何
+   不带 `!important` 的选择器 ⇒ 原来那条 `.proc-head .tick svg{width:14px}` **一次都没生效过**，
+   图标一直是 18px、在 14px 的盒子里从**底部溢出去 4px**（flex 行把盒子居中了，里面的画偏下）。
+   ⛔ 别把宽高写回 `.tick`/`.cross`：那只约束盒子、管不住 svg，只会再骗一次人（Ⓨ6 那条）。 */
+.proc-head .tick{color:var(--c-success);flex-shrink:0;display:inline-flex}
+.proc-head .cross{color:var(--c-danger);flex-shrink:0;display:inline-flex}
+.proc-head .tick svg,.proc-head .cross svg{width:14px!important;height:14px!important}
 .proc-head .nm{font-weight:600;color:var(--c-text)}
 .proc-head .ms{margin-left:auto;font-size:11px;color:var(--c-text-muted);font-family:var(--font-mono)}
 /* 🆕 批 10：与 `.trace-panel .tp-rt` **同形同色**（两屏说的是同一件事，长得不一样才会
@@ -482,6 +488,13 @@ input,select,textarea,button{font-family:inherit}
 .think-box[open]>summary::before{content:'▾'}
 .think-body{padding:0 13px 11px 33px;font-size:12px;line-height:1.75;color:var(--c-text-secondary);white-space:pre-wrap;word-break:break-word}
 .think-live{margin-left:auto;font-size:11px;color:var(--c-accent)}
+/* 🆕 2026-10-06：「模型思考」行首那颗机器人（用户报「icon 和文字没有水平/垂直居中」）。
+   🔴 与 `.new-conv svg`(:567) **同一个病、同一个修法**：模板那个 span 上的
+   `style="width:13px;height:13px"` 管不住里面自带行内 `width:18px` 的 svg
+   ⇒ 盒子 13px、画 18px，从底面溢出 5px。span 现在只留「hug 住 svg」这一件事，
+   真实尺寸由下面那条带 `!important` 的规则说了算。⛔ 别改回行内宽高。 */
+.think-ico{display:inline-flex;flex-shrink:0}
+.think-ico svg{width:13px!important;height:13px!important}
 /* 🆕 收起态的体量信号（2026-09-29）。⚠️ **不带 `margin-left:auto`** —— 那个位置是
    `.think-live` 的（两个 `auto` 会平分行尾空白）。`color` 走 token ⇒ 对比度闸门过。 */
 .think-n{font-size:11px;color:var(--c-text-muted)}

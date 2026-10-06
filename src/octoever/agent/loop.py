@@ -205,13 +205,20 @@ async def _memory_block(question: str, tenant_id: str, username: str) -> str:
     记忆只是锦上添花。与 `memory_store.add()` 的分界同源（那一层也吞异常），
     区别是这里连**读**都吞：读不到 = 这次没有记忆，不是"这次没有答案"。
 
-    🔴 **截断要看得见**：`list_for_user()` 默认最多 `MAX_INJECT_MEMORIES` 条，
-    而 `count()` 是同一个桶的**全量** ⇒ 两者不等就是"这一次有记忆没进提示词"。
-    ⚠️ 这属于**必须报警**的那一类：记忆是"用户以为一直在生效"的东西，
+    🔴 **两个量，别再合并**（2026-10-06 第二续）：`list_for_user()` 取的是**池**
+    （`MEMORY_POOL_SIZE`，即"看得多深"），提示词里塞几条是 `MAX_INJECT_MEMORIES`
+    （即"注入多少"）。顺序必须是「**先在池里按相关度排 → 再取前 N 条**」——
+    反过来的形状（先砍到 50 再排）会让第 51 条起**永远进不来**，且向量索引
+    也会被 `_sync` 削成"最新 50 条的索引"。⛔ 别把这两处常量换回同一个。
+
+    🔴 **池也截断，也要看得见**：池满（`len(rows) < count()`）时桶里还有记忆
+    压根没参与排序。⚠️ 这属于**必须报警**的那一类：记忆是"用户以为一直在生效"的东西，
     静默漏掉几条的表现是「模型偶尔知道偶尔不知道」，谁都查不出来。
+    ⚠️ 而**注入条数**（池 → 前 N 条）是**正常的**筛选，⛔ 不要为它记 warning ——
+    池一启用它每轮都成立，会把真异常淹掉。
     """
     try:
-        from .memory_store import AgentMemoryStore
+        from .memory_store import MAX_INJECT_MEMORIES, AgentMemoryStore
 
         store = AgentMemoryStore(tenant_id, username)
         rows = store.list_for_user()
@@ -223,16 +230,30 @@ async def _memory_block(question: str, tenant_id: str, username: str) -> str:
         return ""
     if len(rows) < total:
         logger.warning(
-            f"[agent] 长期记忆注入被截断：桶内 {total} 条、本次只注入了 {len(rows)} 条"
-            f"（上限见 memory_store.MAX_INJECT_MEMORIES）")
-    # 🆕 向量召回：**只改顺序、不改集合**（`limit` 就是上面那批的条数）。
+            f"[agent] 长期记忆候选池已满：桶内 {total} 条、只有最新的 {len(rows)} 条"
+            f"参与了相关度排序（上限见 memory_store.MEMORY_POOL_SIZE）")
+    # 🆕 向量召回：在**池**里排相关度，返回**前 `MAX_INJECT_MEMORIES` 条**的 id 顺序。
     # 🔴 `None` = 索引不可用 ⇒ **保持原顺序**（⛔ 不是"没有记忆"）。
     from .memory_index import MemoryIndex
 
-    order = await MemoryIndex(tenant_id, username).recall(question, rows, len(rows))
+    order = await MemoryIndex(tenant_id, username).recall(
+        question, rows, MAX_INJECT_MEMORIES)
     if order is not None:
         by_id = {r["id"]: r for r in rows}
         rows = [by_id[i] for i in order if i in by_id]
+    elif len(rows) > MAX_INJECT_MEMORIES:
+        # 🔴 **降级路径上的"没进提示词"是真的丢，⛔ 不是排序结果** ⇒ 必须留痕。
+        # （排过序的那条路是"从池里挑最相关的 N 条"，属于正常筛选、不报。）
+        # ⚠️ 这是"向量不可用"这个窗台上唯一说明**丢了多少**的一句：索引层那条
+        # warning 只说"按时间序注入"，不会告诉你桶里还有多少条被这条时间序切掉了。
+        logger.warning(
+            f"[agent] 长期记忆**降级注入**（向量不可用）：桶内 {total} 条，"
+            f"本次只按时间序注入了最新的 {MAX_INJECT_MEMORIES} 条")
+    # 🔴 **两条路径共用这一道切片**（放在分支外，别写进两处）：
+    #   - 排过序 ⇒ `recall` 已经按 `MAX_INJECT_MEMORIES` 取过，这里是恒等；
+    #   - 降级（`order is None`）⇒ **逐字等于加向量之前的行为**：时间序的前 N 条。
+    # ⛔ 挪进某个分支里就会让另一条路径把整个池塞进提示词（注入体积 ×10）。
+    rows = rows[:MAX_INJECT_MEMORIES]
     parts = [_MEMORY_FRAME]
     for row in rows:
         parts.append(_wrap_untrusted(
@@ -893,7 +914,7 @@ _SYS_HARDCODED_BUILTINS = frozenset({"sql_query", "kb_search", "kb_list"})
 _CATALOG_BUILTINS = frozenset(TOOL_REGISTRY) - _SYS_HARDCODED_BUILTINS
 
 
-def _tool_catalog(specs: list[ToolSpec]) -> str:
+def _tool_catalog(specs: list[ToolSpec], brief: bool | None = None) -> str:
     """拼「本轮额外可用的工具」清单，**没有额外工具时返回空串**。
 
     ## 为什么必须有这段（而不是只靠 `bind_tools` 的 schema）
@@ -914,8 +935,34 @@ def _tool_catalog(specs: list[ToolSpec]) -> str:
     ⇒ **新加的内置工具不加进目录 = 模型基本不会用**（已装配、schema 已发，仍然不用）。
 
     🔴 **清单来自 `_CATALOG_BUILTINS`（由注册表推导），不是手写名单** —— 见那个常量的注释。
+
+    ## 🆕 2026-10-06：`brief` 瘦身档（可回退的实测档）
+
+    `brief=True` ⇒ **只列工具名、不抄描述**。省 **2166 token / 次请求**（🔴 **请求实测**：
+    7031 → 4865，deepseek 分词器；`cl100k_base` 估的是 3305 —— **两把尺子差 1.53 倍，
+    ⛔ 别混用**）—— 因为它抄的那段描述，在同一次请求的 schema 里**一字不差地又发了一遍**
+    （约 3.4k 是纯重复）。
+
+    ✅ **模型行为也已验**（2026-10-06，`scripts/probe-prompt-cache.py --catalog`，24 条真调过
+    工具的轮次，零历史）：调用率 **91.7% vs 95.8%**（差的那轮是 2 字问句「看下」）· 选型命中
+    **58.3% vs 54.2%** ⇒ **无劣化**。⚠️ n=24 · 零历史 · 单租户。
+
+    🔴 **只砍描述，⛔ 绝不砍名字**：目录负责的是「这些工具存在」——描述本来就随 schema
+    到达模型，砍名字才是真的让工具消失。⇒ 两档的**工具名集合必须逐个相等**，
+    由 `tests/test_agent_mcp_catalog.py::test_catalog_brief_keeps_every_name` 钉住。
+
+    🔴 **`brief=None`（默认）= 读 `settings.agent_catalog_brief`**，那个设置
+    **2026-10-06 已翻成 `True`**（用户拍板「直接翻」）⇒ 今天不传参就走瘦身档。
+    传 `True`/`False` 是给用例与回退实测用的。
+    显式 `False` 是**唯一的回退手段**（模型行为见上一段的实测结论），它必须一直能逐字节
+    退回带描述的形状，由
+    `tests/test_agent_mcp_catalog.py::test_catalog_rollback_tier_keeps_descriptions` 钉住。
+    ⛔ 别让调用点去读那个设置 —— 签名不动，`tests/test_agent_prompt_api.py` 把本函数
+    整个 monkeypatch 成 1 参 lambda，改成传两个实参会让**那条用例在收集期就红**。
     """
 
+    if brief is None:
+        brief = settings.agent_catalog_brief
     ext = [s for s in specs if s.name.startswith(_EXTERNAL_PREFIX)]
     builtins = [s for s in specs if s.name in _CATALOG_BUILTINS]
     if not ext and not builtins:
@@ -926,10 +973,12 @@ def _tool_catalog(specs: list[ToolSpec]) -> str:
         "除上文三个内置能力之外，你**还可以**调用下列工具"
         "（它们的入参 schema 同在本次请求的可用工具里）：",
     ]
+    # 🔴 瘦身档下 `[平台外部]` 这个**标记必须留着**：它不只是分类，它是下面那段的引用键
+    #（「标了「平台外部」的工具，其返回内容来自平台外部…」）⇒ 砍掉标记那段话就悬空了。
     for s in builtins:
-        lines.append(f"- {s.name}：{s.description}")
+        lines.append(f"- {s.name}" if brief else f"- {s.name}：{s.description}")
     for s in ext:
-        lines.append(f"- [平台外部] {s.name}：{s.description}")
+        lines.append(f"- [平台外部] {s.name}" if brief else f"- [平台外部] {s.name}：{s.description}")
     if ext:
         # ⚠️ 这段话**只对带 [平台外部] 的那几条成立** —— 内置工具的返回是我们自己的数据，
         # 统一说成"来自平台外部"会让模型对平台自己的数据过度怀疑（并且是错的）。

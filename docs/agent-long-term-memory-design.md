@@ -166,7 +166,9 @@ conversation_store.history(conv_id)      ← 按 conv_id 取，最近 N 轮
 🔴 **2026-10-06 落地复核：v1 只做到了上面**第一行** —— 向量集合一个都没建**
 （`grep -rn "chroma\|Chroma\|embed\|embedding"` 打在 `agent/memory_store.py` /
 `agent/memory_extract.py` / `models/agent_memory.py` ⇒ **零命中**）。
-召回退化成 `list_for_user()` 的「最新 50 条」。判定与补法见 **§13c**。
+召回退化成 `list_for_user()` 的「最新 50 条」（⚠️ 注意这是 **v1 时代**的说法：
+当时读面与注入面是同一个 50；2026-10-06 第二续后读面是**池**、注入仍是 50，见 §7b）。
+判定与补法见 **§13c**。
 ⛔ 别照本节字面认为"两张"已经建好了。
 
 ### 4.3 表结构草案（**未定稿**，动手前要复核）
@@ -309,7 +311,7 @@ if resume_from is None:
 
 | 动作 | 落点 |
 |---|---|
-| 取候选 | `memory_extract._candidates()` —— `list_for_user()`（在册、最新在前、50 条上限）→ `MemoryIndex.recall()` 取最相关 `MAX_DEDUPE_CANDIDATES=5` 条 |
+| 取候选 | `memory_extract._candidates()` —— `list_for_user()`（在册、最新在前，上限 = **池** `MEMORY_POOL_SIZE`）→ `MemoryIndex.recall()` 取最相关 `MAX_DEDUPE_CANDIDATES=5` 条（§7b：清单长度由那个 5 独自兜底，⛔ 与池无关） |
 | 问模型 | 同一次调用（§7 原话"同时判"）：清单作为**编号**附在对话后面，输出契约 `[{"content":…, "replaces": K\|null}]` |
 | 落库 | `memory_store.add(replaces_id=…)` —— 新行照插，旧行 `superseded_by=new_id` |
 
@@ -339,18 +341,50 @@ if resume_from is None:
 2. **模型判重没有租户级开关** —— 2026-10-06 用户拍板"不加"（判重与抽取是同一次调用，
    单独关掉它没有意义：关了就退化成 v1 hash 判重，而 v1 本来就在那儿兜着）。
 
-🔴 **一条已经登记的、v2 让它变硬了的**（本轮没碰；**不是**本批引入的）：
+🔴 **一条曾经登记的、2026-10-06 当日第二续已拍板并落地**：见本节末尾 §7b。
 
-`list_for_user()` 是**唯一**的读路径（已 grep 全仓核实：注入 `loop.py:217`、
-判重候选 `memory_extract.py:291`，别处没有第三方）⇒ `MAX_INJECT_MEMORIES = 50`
-这个"**注入**上限"事实上成了"这个人一辈子**能被看见**的记忆条数"，第 51 条起不可达
-（既注入不到，也进不了判重候选）。
-⚠️ **它不是静默的**：`count()` 就是为这件事存在的（`memory_store.py:54` 逐字写着
-「`len(list_for_user()) < count()` 即'有记忆没进提示词' ⇒ **要记 warning**」），
-`loop._memory_block` 也照做了 ⇒ §13c 定的触发条件（"截断 warning 开始出现"）**是可观测的**。
-⚠️ 但 v2 让它更硬：一条掉出窗口的事实，模型**再也标不了它被取代** ⇒ 只能新增一行
-⇒ 更快把别的挤出去（**窗口自己推自己**）。⇒ 若要处理，这是本条的第三个触发条件
-（前两个见 §13c），⛔ 别在没触发时就改 —— 它是**定过的常量**（§12 #5「可调，非待办」）。
+### 7b. ✅ 窗口 ≠ 注入条数（2026-10-06 第二续，用户拍板池 = 500）
+
+**问题**（当时登记的原文）：`list_for_user()` 是**唯一**读路径（grep 全仓核实：
+注入 `loop.py:217`、判重候选 `memory_extract.py:291`，别处没有第三方）⇒
+`MAX_INJECT_MEMORIES = 50` 这个"**注入**上限"事实上成了"这个人一辈子**能被看见**的
+记忆条数"，第 51 条起不可达（既注入不到，也进不了判重候选）。且 v2 让它更硬：
+掉出窗口的事实模型**再也标不了它被取代** ⇒ 只能新增一行 ⇒ 更快把别的挤出去。
+
+**当年漏看的一层**（本轮才看出来）：这不只是"少注入几条"，而是**顺序错了** ——
+两个量共用一个常量 ⇒ 相关度排序被迫发生在**截断之后**（"先砍到最新 50、再在 50 条里排"）
+⇒ 第 51 条不管多相关都进不来。更隐蔽的是 `memory_index._sync()` 的
+`stale = got - set(want)`：它把**没传进来的行**的向量删掉 ⇒ 那张索引其实只是
+"最新 50 条的索引"，名副其实的**残缺索引**（§12 要的"两张表"里第二张一直是半张）。
+
+**拍板形状**（拆成两个量，⛔ 别再合并）：
+
+| 量 | 常量 | 含义 | 值 |
+| --- | --- | --- | --- |
+| 看得多深 | `memory_store.MEMORY_POOL_SIZE` | `list_for_user()` 的默认上限 = 参与排序的范围 | **500** |
+| 注入多少 | `memory_store.MAX_INJECT_MEMORIES` | 最终进提示词的条数 = `recall()` 的 limit | 50（**没变**） |
+
+顺序固定为「**先在池里按相关度排 → 再取前 N 条**」：`loop._memory_block` 先把池交给
+`recall(question, rows, MAX_INJECT_MEMORIES)`，再**在分支外**统一切片
+`rows = rows[:MAX_INJECT_MEMORIES]`（两条路径共用一道，⛔ 别挪进某个分支）。
+
+- ⚠️ **注入体积与每轮 token 一个字节都没变**（仍然是 ≤50 条）。
+- ⚠️ **判重那条路也没变**：`memory_extract._candidates()` 早就自有上限
+  （`MAX_DEDUPE_CANDIDATES = 5`，`recall()` 与降级切片都按它取）⇒ 池变大**不会**
+  让候选清单变长，只是"哪 5 条"从"最新 5 条"变成"最相关 5 条"。
+- 🔴 **降级路径逐字等于加向量之前的行为**：`recall()` 返回 `None` ⇒ 时间序的前 50 条。
+- 🔴 **两个阈值两条 warning，别混**：`len(rows) < count()`（**池满**，有记忆压根没参与
+  排序）⇒ 报；池 → 前 50 条（**排过相关度的筛选**）⇒ ⛔ 不报（每轮都成立，会把真异常淹掉）；
+  但**降级**那条上的切割是**真的丢**（`order is None` 且 `len(rows) > 50`）⇒ 单报一句。
+- 500 的来由：用户 2026-10-06 从 `[200 / 500 / 1000]` 里选了 **500** —— 它是
+  "看得够深"与"一次查询别拖垮注入路径"之间的折中；⛔ 它**不是**新的用户可见上限
+  （用户看不见条数，见到的仍然是 50 条注入上限）。
+
+判据：`tests/test_agent_memory_vector_recall.py`（窗口外那条相关记忆进得去 /
+降级仍封顶 50 / 池必须大于注入上限）+ `tests/test_agent_memory_store.py`
+（池满时 `count()` 与读数仍分得开）+ `tests/test_agent_memory_inject.py`
+（池满留痕 / 降级切割留痕 / 不该报时不报）。变异见三份文件各自的 `MUTATIONS`
+（S1~S3 / V5~V6 / I1~I2，全红在期望节点）。
 
 🔴 **2026-10-06 复核：v1 那张表的"挡住"有副作用，当时没写下来** ——
 命中 hash 就 `return False`，**新来源被丢掉、旧来源不被合并** ⇒
@@ -627,7 +661,7 @@ grep -rn "chroma\|Chroma\|embed\|embedding" \
 | 2 | ✅ **已拍 = 恢复路径不注入记忆**。`loop.py` 的 `if resume_from is None:` **真的**把历史帧 + 记忆一起跳过（docstring 也写明是设计） |
 | 3 | ✅ 已落：`runner.py::_schedule_memory_extraction`，触发点在 `_finish_after_answer` 的 `append_turn` **成功之后**，起后台 task、失败只记日志（两个"不该抽"的场景**白拿**） |
 | 4 | ✅ 已落：`record_type = agent_memory`，进成本页 —— 即 §13b 拆出来的那件事 |
-| 5 | ✅ 已定常量：抽取 `MAX_MEMORIES_PER_TURN = 3`、注入 `MAX_INJECT_MEMORIES = 50`（可调，非待办） |
+| 5 | ✅ 已定常量：抽取 `MAX_MEMORIES_PER_TURN = 3`、注入 `MAX_INJECT_MEMORIES = 50`、**候选池 `MEMORY_POOL_SIZE = 500`**（§7b，2026-10-06 补；三者均"可调，非待办"） |
 | 6 | ⚠️ **空转**（无向量）；但**表那一份也没删** ⇒ 见 §13d |
 | 7 | ⚠️ **仍未定**：来源列表单调变长。⚠️ 补一条 v1 事实：**因为 §13e 的不合并来源，v1 每条记忆实际只有一个来源** ⇒ 压力是 v2 的，不是现在的 |
 | 8 | ✅ 已落：清空记忆留痕「清空智能调度长期记忆」（`api/routes_agent.py`）；删对话留痕「删除智能调度会话」 |

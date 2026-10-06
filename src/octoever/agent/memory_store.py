@@ -49,10 +49,24 @@ from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
-#: 注入时单次最多取多少条（防提示词膨胀；§3.1 第 4 条要的是"有量上限"）。
+#: 注入进提示词的**条数**上限（防提示词膨胀；§3.1 第 4 条要的是"有量上限"）。
 #: ⚠️ **截断是静默的**，所以调用方要能发现：`count()` 是同一个桶的**全量**，
 #: `len(list_for_user()) < count()` 即"这一次有记忆没进提示词" ⇒ **要记 warning**。
 MAX_INJECT_MEMORIES = 50
+
+#: 召回时**参与排序**的范围上限 —— 即"看得多深"，与上面那个"注入几条"是**两个量**。
+#:
+#: 🔴 **为什么必须拆开（2026-10-06 第二续）**：两个量曾共用一个常量 ⇒ 相关度排序被迫
+#: 发生在**截断之后**（"先砍到最新 50，再在 50 条里按相关排"）⇒ 第 51 条不管多相关都
+#: 进不来，用户的表现是「我明明早跟它说过」；而 `_sync()` 的 `stale = got - want` 会把
+#: 窗口外的向量**删掉** ⇒ 索引其实只是"最新 50 条的索引"，**两张表里那张索引是残缺的**。
+#: 现在的形状是「**先在全量里按相关排 → 取前 `MAX_INJECT_MEMORIES` 条**」。
+#:
+#: ⚠️ **注入体积与每轮 token 完全没变**（仍然是 ≤ `MAX_INJECT_MEMORIES` 条）——
+#: 池只管"能参与排序的范围"，不管"最终塞几条进提示词"。
+#: ⚠️ 向量层不可用（`recall()` 返回 `None`）时**回落到时间序的前 N 条**，
+#: 与加向量之前逐字一致 —— 池再大也不会把降级路径注入撑爆（`loop._memory_block` 里那道切片）。
+MEMORY_POOL_SIZE = 500
 
 _WS = re.compile(r"\s+")
 
@@ -260,8 +274,15 @@ class AgentMemoryStore:
         return True
 
     # ── 读 ────────────────────────────────────────────────────
-    def list_for_user(self, limit: int = MAX_INJECT_MEMORIES) -> list[dict]:
-        """注入层用：这个人的在册记忆，**最新在前**，最多 `limit` 条。
+    def list_for_user(self, limit: int = MEMORY_POOL_SIZE) -> list[dict]:
+        """召回层用：这个人的在册记忆，**最新在前**，最多 `limit` 条。
+
+        🔴 **默认是"池"（`MEMORY_POOL_SIZE`），⛔ 不是"注入条数"**（2026-10-06 第二续）。
+        本方法是全仓**唯一**读路径（注入 + 判重候选池两处），返回的是**候选全集**；
+        "最终塞几条进提示词"由调用方在**排完相关度之后**决定（`loop._memory_block`
+        传 `MAX_INJECT_MEMORIES` 给 `recall()`，再切片）。⛔ 别把默认值改回 50 ——
+        那等于让**相关性排序发生在截断之后**，第 51 条起不管多相关都永远进不来。
+        ⚠️ 判重那边（`memory_extract._candidates`）要的是**全量**，同一个默认值即正确。
 
         ℹ️ 返回**原始 `content`** —— 包 `<untrusted_document>` 是**注入层**的责任
         （§5.2：记忆跨会话永久存活 ⇒ 与历史问句**刻意相反**的处置）。
@@ -282,7 +303,7 @@ class AgentMemoryStore:
             rows = (
                 self._active(self._mem_query(session))
                 .order_by(MemModel.created_at.desc(), MemModel.id.desc())
-                .limit(int(limit or 0) or MAX_INJECT_MEMORIES)
+                .limit(int(limit or 0) or MEMORY_POOL_SIZE)
                 .all()
             )
             return [

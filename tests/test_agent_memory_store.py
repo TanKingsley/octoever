@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from octoever.agent.memory_store import (
     MAX_INJECT_MEMORIES,
+    MEMORY_POOL_SIZE,
     AgentMemoryStore,
     content_hash,
     normalize_content,
@@ -342,19 +343,24 @@ def test_truncation_is_visible_via_count():
     `len(rows) < count()`。这条用例存在的意义就是**证明那对数字确实分得开**
     （否则注入层那条 warning 永远不触发，也没人会发现）。
 
-    🔴 **条数必须真的超过默认上限**，否则本用例是空的：一个把 `count()` 写成
-    `len(self.list_for_user())` 的实现在 3 条时**照样返回 3**（默认 limit=50 没截到），
-    用例照绿 —— 只有超限才分得开。（第一版就是 3 条，当场发现打不红才改的。）
-
-    变异：`count()` 改成 `len(self.list_for_user())` ⇒ 变红。
+    🔴 **条数必须真的超过"默认上限"**，否则本用例是空的：一个把 `count()` 写成
+    `len(self.list_for_user())` 的实现在 3 条时**照样返回 3**（没截到），用例照绿
+    —— 只有超限才分得开。
+    ⚠️ **2026-10-06 第二续后"默认上限"变成了池**（`MEMORY_POOL_SIZE`=500，⛔ 不再是 50）
+    ⇒ 播种量跟着抬到 501。这不是为了测池，而是**让 `count()` 那条变异继续可杀**：
+    只播 51 条的话 `len(list_for_user())` 也是 51 ⇒ 变异体照绿（装置悄悄失效）。
+    注入那一道（池 → 前 `MAX_INJECT_MEMORIES` 条）不在这里测，它在
+    `test_agent_memory_vector_recall.py`（要带向量层才分得出"排过序"）。
     """
     s = _store("alice")
-    total = MAX_INJECT_MEMORIES + 1
+    total = MEMORY_POOL_SIZE + 1
     for i in range(total):
         assert s.add(f"第 {i} 条事实", conversation_id=CONV_A) is True
 
-    assert len(s.list_for_user()) == MAX_INJECT_MEMORIES, "默认上限本身没生效"
-    assert s.count() == total, "分母被截断污染了 —— 注入层再也发现不了'有记忆没进提示词'"
+    assert len(s.list_for_user()) == MEMORY_POOL_SIZE, "池上限本身没生效"
+    assert s.count() == total, "分母被池截断污染了 —— 注入层再也发现不了'有记忆没进提示词'"
+    # 显式 limit 仍然收得住（判重那边就是靠它把提示词钉在 5 条）
+    assert len(s.list_for_user(limit=MAX_INJECT_MEMORIES)) == MAX_INJECT_MEMORIES
 
 
 def test_list_for_user_carries_source_and_turn():
@@ -414,3 +420,31 @@ def test_duplicate_hit_logs_nothing(caplog):
     with caplog.at_level("WARNING"):
         assert s.add("同一句话", conversation_id=CONV_B) is False
     assert caplog.records == []
+
+
+# ═══════════════════════════════════════════════════════════
+#  变异清单（`python scripts/mutate.py tests/test_agent_memory_store.py`）
+# ═══════════════════════════════════════════════════════════
+# ⚠️ **装置债**：本文件上面几条用例的 docstring 里一直写着「变异：… ⇒ 变红」，
+# 而 `MUTATIONS` **一条都没有**（临时脚本跑完就没了）—— 那正是
+# 「判据写了 ≠ 装置接上了」。补回来，判据和装置从此住在一起。
+
+MUTATION_TARGET = "src/octoever/agent/memory_store.py"
+
+MUTATIONS = [
+    ('S1 池塌回注入上限（读面只看得见最新 50 条 —— 相关度排序被迫发生在截断之后）',
+     '    def list_for_user(self, limit: int = MEMORY_POOL_SIZE) -> list[dict]:',
+     '    def list_for_user(self, limit: int = MAX_INJECT_MEMORIES) -> list[dict]:'),
+
+    ('S2 `count()` 拿被截断的读数当分母（`loop` 那条"有记忆没进提示词"的 warning 永远不触发）',
+     '            return int(\n'
+     '                self._active(self._mem_query(session))\n'
+     '                .with_entities(sa_func.count(MemModel.id))\n'
+     '                .scalar() or 0\n'
+     '            )\n',
+     '            return len(self.list_for_user())  # 变异：分母被池截断污染\n'),
+
+    ('S3 显式 `limit` 不再生效（判重那份 5 条候选清单会涨成整个池）',
+     '                .limit(int(limit or 0) or MEMORY_POOL_SIZE)',
+     '                .limit(0)'),
+]

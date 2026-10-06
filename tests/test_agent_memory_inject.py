@@ -23,7 +23,11 @@ import asyncio
 import pytest
 
 from octoever.agent import loop
-from octoever.agent.memory_store import MAX_INJECT_MEMORIES, AgentMemoryStore
+from octoever.agent.memory_store import (
+    MAX_INJECT_MEMORIES,
+    MEMORY_POOL_SIZE,
+    AgentMemoryStore,
+)
 
 _REPO = Path(__file__).resolve().parent.parent
 _LOOP_SRC = _REPO / "src" / "octoever" / "agent" / "loop.py"
@@ -140,25 +144,52 @@ def test_read_failure_degrades_to_empty(monkeypatch, caplog):
     assert any("长期记忆读取失败" in r.getMessage() for r in caplog.records)
 
 
-def test_truncation_is_loud(caplog):
+def test_truncation_is_loud(monkeypatch, caplog):
     """🔴 截断必须留痕。静默漏掉几条的表现是「模型偶尔知道、偶尔不知道」，
-    而用户以为记忆是**一直在生效**的东西 —— 这是查不出来的那类现象。"""
+    而用户以为记忆是**一直在生效**的东西 —— 这是查不出来的那类现象。
+
+    ⚠️ **2026-10-06 第二续后这条的含义变了**（池 500 ≠ 注入 50）：正常路径上
+    「池 → 前 50 条」是**排过相关度的筛选**、⛔ 不是截断（不报）；只有**降级**那条
+    （`recall()` 返回 `None` ⇒ 只能按时间序取最新 50）才是**真的丢**。
+    ⇒ 这里**显式钉死降级**：⛔ 别靠"环境里恰好有没有 Chroma"，那会让本用例时红时绿。
+    """
+    from octoever.agent.memory_index import MemoryIndex
+
+    async def _unavailable(*_a, **_kw):
+        return None          # `None` = "按你原来那个顺序用"（⛔ 不是 `[]`，见 memory_index）
+
+    monkeypatch.setattr(MemoryIndex, "recall", _unavailable)
     _seed(*[f"事实{i}" for i in range(MAX_INJECT_MEMORIES + 1)])
     with caplog.at_level(logging.WARNING):
         block = _block()
-    assert any("注入被截断" in r.getMessage() for r in caplog.records), \
-        "超过了注入上限却一条 warning 都没有"
-    # 反面：截断确实发生了（否则上面那条 warning 可能来自别的路径）
+    assert any("降级注入" in r.getMessage() for r in caplog.records), \
+        "向量不可用、时间序把记忆切掉了，却一条 warning 都没有"
+    # 反面：切割确实发生了（否则上面那条 warning 可能来自别的路径）
     assert block.count("<untrusted_document") == MAX_INJECT_MEMORIES
 
 
+def test_pool_overflow_is_loud(caplog):
+    """🔴 池（`MEMORY_POOL_SIZE`）满了 ⇒ 桶里还有记忆**压根没参与排序**，必须留痕。
+
+    这是对外承诺的那条观测线：过了池的东西**不是"排得靠后"、是永远不可达**，
+    而它现在是 500（⛔ 不是 50）—— 阈值搬了，判据也得跟着搬，否则这条会变成
+    "永远不会触发"的空断言（51 条时再也不会报）。
+    """
+    _seed(*[f"事实{i}" for i in range(MEMORY_POOL_SIZE + 1)])
+    with caplog.at_level(logging.WARNING):
+        _block()
+    assert any("候选池已满" in r.getMessage() for r in caplog.records), \
+        "桶超过池上限了（有记忆根本没参与排序）却一条 warning 都没有"
+
+
 def test_no_truncation_warning_when_everything_fits(caplog):
-    """⚠️ 与上一条成对：没有截断时**不许**报。
+    """⚠️ 与上两条成对：没有截断时**不许**报。
     否则「有 warning」本身就不再是判据（刷屏把真异常淹掉，同 `add()` 里那条分界）。"""
     _seed("就一条")
     with caplog.at_level(logging.WARNING):
         _block()
-    assert not any("注入被截断" in r.getMessage() for r in caplog.records)
+    assert not any("候选池已满" in r.getMessage() or "降级注入" in r.getMessage()
+                   for r in caplog.records)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -251,3 +282,23 @@ def test_wrap_untrusted_default_unchanged():
 def test_wrap_untrusted_falsy_desc_falls_back(desc):
     """空串与 `None` 都走默认句 —— ⛔ 别把 `desc=""` 变成"一个字的定调句都没有"。"""
     assert "平台外部" in loop._wrap_untrusted("x", "t", desc=desc)
+
+
+# ═══════════════════════════════════════════════════════════
+#  变异清单（`python scripts/mutate.py tests/test_agent_memory_inject.py`）
+# ═══════════════════════════════════════════════════════════
+# ⚠️ 本文件此前**一条 `MUTATIONS` 都没有** —— 上面那三条"静默"判据（包裹关不掉 /
+# 首轮也注入 / 失败退化）的验证全是临时脚本做的，跑完就没了。
+# 这里先补**本批新加的两条**（池满 / 降级切割），旧三条的补装置另起一批。
+
+MUTATION_TARGET = "src/octoever/agent/loop.py"
+
+MUTATIONS = [
+    ('I1 池满不再报（桶里超池的记忆**压根没参与排序**，而一声不吭）',
+     '    if len(rows) < total:\n',
+     '    if False:\n'),
+
+    ('I2 降级路径的切割不再报（向量不可用时时间序切掉的记忆**静默消失**）',
+     '    elif len(rows) > MAX_INJECT_MEMORIES:\n',
+     '    elif False:\n'),
+]

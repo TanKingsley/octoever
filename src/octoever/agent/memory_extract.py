@@ -286,8 +286,10 @@ async def _candidates(question: str, answer: str, *, tenant_id: str, username: s
     try:
         from .memory_store import AgentMemoryStore
 
-        # ⚠️ 候选池 = `list_for_user()` 的产物（**在册**、最新在前、上限 50）——
-        # 与注入层同一个池、同一个上限，⛔ 别为判重单独开一条"全表读取"的路。
+        # ⚠️ 候选池 = `list_for_user()` 的产物（**在册**、最新在前、上限 `MEMORY_POOL_SIZE`）。
+        # 🔴 **本方法的提示词体积由上面那个 `limit` 独自兜底**（`MAX_DEDUPE_CANDIDATES`=5）——
+        # 池变大**不会**让候选清单变长：`recall()` 与降级切片都按 `limit` 取。
+        # ⛔ 别为判重单独开一条"全表读取"的路（注入层与判重必须共用同一个池）。
         rows = AgentMemoryStore(tenant_id, username).list_for_user()
         if not rows:
             return []

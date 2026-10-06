@@ -128,7 +128,12 @@ async def test_catalog_lists_external_tools_in_same_system_message(install):
     content = system_msgs[0].content
     assert content.startswith(expected), "种子提示词被改写了（它应原样保留在最前面）"
     assert "mcp__legal__fetch" in content, "外部工具没进目录 ⇒ 模型看不见它"
-    assert "查法条（外部）" in content
+    # 🆕 2026-10-06：默认档已翻成**瘦身档**（`settings.agent_catalog_brief=True`）
+    # ⇒ system 里只剩**名字**，描述在同一次请求的 schema 里又发了一遍（那正是省下
+    # 3305 token 的来源）。🔴 这条**负**判据必须与
+    # `test_catalog_rollback_tier_keeps_descriptions`（显式 `False` 那档**要**有描述）
+    # **成对读**：只有两条都在，"两档真的不同"才有判据；⛔ 单独留这条是个恒绿的摆设。
+    assert "查法条（外部）" not in content, "瘦身档没生效（描述又被抄进 system 了）"
     assert content != expected and len(content) > len(expected)
 
 
@@ -222,8 +227,11 @@ async def test_external_entries_carry_the_marker_and_the_warning(install):
     await L.run_agent("你好", _ctx(), on_event=None)
 
     content = [m for m in llm.seen[0] if isinstance(m, SystemMessage)][0].content
-    assert "- schema_describe：" in content, "内置工具那一行不该带外部标记"
-    assert "- [平台外部] mcp__legal__fetch：" in content
+    # 🔴 判"内置那一行不带标记"要拿**带标记的完整形状**去比对，⛔ 不是比 `- 名字：` 这个
+    # 前缀 —— 后者在"标记挪到了行尾"之类的改法下照样绿。（🆕 2026-10-06：默认档是瘦身档，
+    # 行里没有 `：` 了，所以那条前缀判据**连形状都对不上**，正好一起换掉。）
+    assert "- [平台外部] schema_describe" not in content, "内置工具被误标成外部来源"
+    assert "- [平台外部] mcp__legal__fetch" in content
     assert "来自平台外部" in content
 
 
@@ -273,6 +281,135 @@ def test_catalog_is_empty_when_no_external_tools():
     assert L._tool_catalog([]) == ""
     assert L._tool_catalog([SQL_QUERY]) == ""
     assert L._tool_catalog([_ext()]) != ""
+
+
+def test_catalog_rollback_tier_keeps_descriptions():
+    """🆕 2026-10-06 🔴🔴 **回退档必须一直退得回去** —— 显式 `False` 要**逐字节**回吐
+    加瘦身档之前的形状（每条都是 `- 名字：完整描述`）。
+
+    ## 这条是 2026-10-06 那次翻默认的**配对**判据
+
+    同一天 `settings.agent_catalog_brief` 默认从 `False` 翻成了 `True`（用户拍板）。
+    翻的那天**没有实测模型行为** ⇒ `False` 这条路是**唯一的回退手段**，
+    它一旦悄悄失效（比如有人"顺手"把条件写成只看描述长度），
+    平台就**再也回不到带描述的档**了，而界面上没有任何红灯。
+
+    ⚠️ 判据取的是**回退档自己的形状**（描述在不在、长度对不对），
+    ⛔ 不是"两档不相等" —— 后者在"两档一起变瘦"时照样绿。
+    """
+    from octoever.agent.tools import TOOL_REGISTRY
+    from octoever.config import settings
+
+    specs = list(TOOL_REGISTRY.values())
+    full = L._tool_catalog(specs, False)
+    brief = L._tool_catalog(specs)
+    # 🔴 阳性对照：今天默认是**瘦身**档（翻默认的落点就在这一行）。
+    assert settings.agent_catalog_brief is True, "默认档被翻回去了？那本批的收益也没了"
+    assert brief == L._tool_catalog(specs, True)
+    # 回退档：描述一条不少。
+    catalogued = [s for s in specs if s.name in L._CATALOG_BUILTINS]
+    missing = [s.name for s in catalogued if s.description not in full]
+    assert not missing, f"回退档里这些工具的描述不见了：{missing} ⇒ 翻不回去了"
+    assert len(full) > len(brief) * 3, "回退档没有比瘦身档长出量级 ⇒ 它已经形同虚设"
+
+
+def test_catalog_brief_keeps_every_name():
+    """🆕 2026-10-06 🔴🔴 瘦身档**只砍描述，一个名字都不许砍**。
+
+    目录存在的**唯一理由**是「告诉模型这些工具存在」（`_AGENT_SYS` 只硬编码了三个，
+    新工具不进目录模型就不用）⇒ 砍名字 = 工具在模型的"世界观"里消失，
+    而那**没有任何红灯**（schema 照样发过去了）。描述本来就随同一次请求的 schema
+    到达模型，是**纯重复**：本档实测省 3305 token / 次请求（3433 → 128，`cl100k_base`）。
+
+    ⚠️ 判据是**集合相等**，⛔ 不是"瘦身档比全量短" —— 后者在"顺手少挂一个工具"
+    时照样绿，而那正是本档最危险的失效形态。
+    """
+    from octoever.agent.tools import TOOL_REGISTRY
+
+    specs = list(TOOL_REGISTRY.values()) + [_ext()]
+    full, brief = L._tool_catalog(specs, False), L._tool_catalog(specs, True)
+
+    def _names(blob):
+        # 取每行 `- ` 后面的**工具名**：去掉 `[平台外部] ` 这个分类标记，再切掉 `：描述`。
+        out = set()
+        for ln in blob.splitlines():
+            if not ln.startswith("- "):
+                continue
+            head = ln[2:].replace("[平台外部] ", "").split("：")[0].strip()
+            out.add(head)
+        return out
+
+    assert _names(brief) == _names(full), (
+        "瘦身档的工具名集合与全量档不相等 —— 砍掉的必须是**描述**，"
+        "⛔ 不是名字：名字没了 = 工具在模型眼里不存在，而界面上没有任何红灯")
+    # 条数由 `_CATALOG_BUILTINS` 推导（⛔ 别写死 19：那三个硬编码在种子提示词里的
+    # `sql_query`/`kb_search`/`kb_list` **本来就不进目录**），外加那个外部工具。
+    assert len(_names(full)) == len(L._CATALOG_BUILTINS) + 1, "名字集合本身取空了/取少了"
+    # 🔴 标记必须留着：下面那段「标了「平台外部」的工具…」靠它当引用键。
+    assert "[平台外部]" in brief, "瘦身档把 `[平台外部]` 标记也砍了 ⇒ 那段警示悬空"
+    # 描述确实没了（阳性对照：同样的话在全量档里找得到）。
+    # ⚠️ 只遍历**真进目录的**那些 —— 三个硬编码在 `_AGENT_SYS` 里的内置工具
+    # （`sql_query`/`kb_search`/`kb_list`）**从来不在目录里**，拿它们当对照会恒假。
+    for s in [x for x in specs if x.name in L._CATALOG_BUILTINS] + [_ext()]:
+        assert s.description and s.description not in brief, f"{s.name} 的描述没被砍掉"
+        assert s.description in full, f"{s.name} 的描述在全量档里都不见了"
+    assert len(brief) < len(full) / 4, "瘦身档没瘦下来（判据可能取错了对象）"
+
+
+def test_platform_setting_is_actually_read(monkeypatch):
+    """🆕 2026-10-06 🔴🔴 `settings.agent_catalog_brief` 必须**真的被读到**。
+
+    少了这条，那个开关就是个**死开关**：改它，请求体一个字符都不变，
+    而**没有任何红灯**（"参数在、线没接"正是本仓
+    `false-green-test-traps` 那一族最贵的一种）。
+    ⛔ 别把这条并进上面那条：上面那条断的是"回退档还在"，这条断的是"开关能动" ——
+    两者可以各自单独坏掉（回退档完好、开关没接线，就是本条存在之前的形状）。
+
+    ⚠️ 探的是**非默认的那一档**（`False`）。默认翻成 `True` 之后，
+    若照着旧的写法去 monkeypatch `True`，两边都是瘦身档 ⇒ 这条会退化成恒等断言
+    （永远绿，也就永远证明不了开关是活的）。
+    """
+    from octoever.agent.tools import TOOL_REGISTRY
+    from octoever.config import settings
+
+    specs = list(TOOL_REGISTRY.values())
+    on = L._tool_catalog(specs)           # 不传参 = 读平台配置（今天 = True）
+    monkeypatch.setattr(settings, "agent_catalog_brief", False)
+    off = L._tool_catalog(specs)
+    assert off != on, "把平台开关关掉后目录一个字符都没变 ⇒ 那个开关是死的"
+    assert off == L._tool_catalog(specs, False), "关掉开关后走的不是回退档"
+
+
+# ═══════════════════════════════════════════════════════════
+#  变异清单（`python scripts/mutate.py tests/test_agent_mcp_catalog.py`）
+# ═══════════════════════════════════════════════════════════
+# ⚠️ 本文件此前**一条 `MUTATIONS` 都没有** —— 上面那些 docstring 里写的"变异：…⇒ 变红"
+# 全是临时脚本做的，跑完就没了（本仓「判据写了 ≠ 装置接上了」）。这里先补**本批
+# 新加的三条**（默认档 / 开关接线 / 外部标记）；旧那几条的补装置另起一批。
+
+MUTATIONS = [
+    ('C1 **回退档失效**：显式 `False` 也不再回吐描述（`brief=False` 形同虚设 ⇒ 翻不回去）',
+     'src/octoever/agent/loop.py',
+     '        lines.append(f"- {s.name}" if brief else f"- {s.name}：{s.description}")',
+     '        lines.append(f"- {s.name}")',
+     # ⚠️ 红 node **必须点名**：这条变异同时会让"开关能动"那条（两档变成一样）一起红，
+     # 而那条红**不能证明"回退档"这条判据有效**（本仓第 33 条陷阱：随便红一条就算过）。
+     'tests/test_agent_mcp_catalog.py::test_catalog_rollback_tier_keeps_descriptions'),
+
+    ('C2 瘦身开关**没接线**（设了也不读 ⇒ 死开关，而请求体一字不变）',
+     'src/octoever/agent/loop.py',
+     '    if brief is None:\n        brief = settings.agent_catalog_brief\n',
+     '    if brief is None:\n        brief = False\n',
+     'tests/test_agent_mcp_catalog.py::test_platform_setting_is_actually_read'),
+
+    ('C3 瘦身档把 `[平台外部]` 标记**连描述一起砍了**（后面那段警示当场悬空）',
+     'src/octoever/agent/loop.py',
+     'lines.append(f"- [平台外部] {s.name}" if brief else '
+     'f"- [平台外部] {s.name}：{s.description}")',
+     'lines.append(f"- {s.name}" if brief else '
+     'f"- [平台外部] {s.name}：{s.description}")',
+     'tests/test_agent_mcp_catalog.py::test_catalog_brief_keeps_every_name'),
+]
 
 
 # ═══════════════════════════════════════════════════════════

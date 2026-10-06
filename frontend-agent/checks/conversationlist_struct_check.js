@@ -514,6 +514,38 @@ const cssCode = css.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '))
     'Ⓨ8 🔴🔴 `.mask-toggle` 里的 checkbox 要 `margin:0` —— 原生 checkbox 自带 '
     + '`margin:3px 3px 3px 4px`，**左 4 右 3 不对称**（用户 2026-10-06 报的"还有间距"'
     + '就是它）；外间距必须交给 `gap`，否则永远对不齐')
+
+  /* 🔴🔴 「模型思考」行首的机器人（2026-10-06 用户报「icon 和文字没有水平/垂直居中」）
+     —— 与 Ⓨ5 是**同一个病在外面又犯了一次**，所以判据也照抄那一对：
+     `.new-conv` 那次只修了 composer 那一排（`agent.css:552` 逐字写了"故意不一起动"），
+     `.proc-head` 的 ✔/✘ 与这颗机器人**都**还带着老写法（行内 18px 的 svg
+     + 一个写着 13/14px 的假盒子），于是用户两次都看到了同一个"不居中"。
+     ⚠️ Ⓨ5/Ⓨ6 的正则**刻意只圈了 `Icons.plus|Icons.history`**（那是当时的爆炸半径）
+     ⇒ `Icons.robot` 与 `.proc-head .tick` **一次都没被这两条覆盖过**。
+     ⛔ 别把这一节并回 Ⓨ5 —— 换一处选择器就要换一条判据，否则下次再犯的还是没人管。 */
+  assert(/width\s*:13px\s*!important/.test(ruleOf('.think-ico svg')),
+    'Ⓨ9 🔴🔴 `.think-ico svg` 的尺寸带 `!important` —— 与 Ⓨ5 同根：`I()` 把 '
+    + '`width:18px;height:18px` 写在 svg 的**行内样式**里，行内优先级高于任何不带 '
+    + '`!important` 的选择器 ⇒ 少了它，那颗机器人在 13px 的盒子里画 18px、'
+    + '从底面溢出 5px，表现就是用户报的「icon 和文字没有水平/垂直居中」')
+  assert(!/v-html="Icons\.robot"[^>]*style="[^"]*width:/.test(chatSrc),
+    'Ⓨ10 🔴 模板里那颗机器人的 `<span v-html="Icons.robot">` **不写**行内宽高 —— '
+    + '它只能约束 span 自己、管不住里面那个自带 `width:18px` 的 svg ⇒ 那个"尺寸"是'
+    + '**假的**，而它看起来像已经设过了（比不写更糟；Ⓨ6 的同一条，只是那次圈的范围没到这里）')
+
+  /* 🔴 折叠行那颗状态勾/叉：老写法 `.tick{width:14px}` + `.tick svg{width:14px}` 里，
+     **只有后者可能生效而它没有 `!important`** ⇒ 真的生效的只有盒子那个 14px，
+     画还是 18px（用户 2026-10-06 同时报了勾/叉"不居中"这一族）。
+     ⇒ 尺寸只留 svg 那条（带 `!important`），盒子**一个字都不写**。 */
+  assert(/width\s*:14px\s*!important/.test(ruleOf('.proc-head .tick svg,.proc-head .cross svg')),
+    'Ⓨ11 🔴🔴 `.proc-head .tick svg` / `.cross svg` 的尺寸带 `!important` —— '
+    + '⛔ 别退回成 `.proc-head .tick{width:14px}` 那种写法：那只约束**盒子**，'
+    + '管不住里面自带行内 `width:18px` 的 svg，于是 18px 的画从 14px 的盒底溢出去 4px，'
+    + '而样式表里"看着已经设过尺寸了"')
+  assert(!/width\s*:/.test(ruleOf('.proc-head .tick')) && !/width\s*:/.test(ruleOf('.proc-head .cross')),
+    'Ⓨ12 🔴 `.tick` / `.cross` 自己**不声明** `width/height` —— 那个数是假的'
+    + '（它管的是盒子、画在 svg 里），写回去只会再骗一次人，'
+    + '真实的尺寸在 `.proc-head .tick svg` 那条')
 }
 
 /* ══ ⑤ `lib/reltime.js`：**真执行**（这几条不是"源码里有没有"，是行为）══════ */
@@ -757,4 +789,32 @@ const MUTATIONS = [
    [["const ARMED_TEXT = '再点一次即删除（连带记忆）'",
      "const ARMED_TEXT = '再点一次即删除'"]],
    'Ⓒ17d 🔴🔴'],
+
+  /* 🆕 2026-10-06：Ⓨ9~Ⓨ12 那一族（同一个"行内 18px 的 svg + 假盒子"病，
+     在 `.new-conv` 之外又被用户撞见两次 —— 「模型思考」的机器人和折叠行的勾/叉）。
+     ⚠️ 四条判据各自配一条变异（⛔ 别合并成"一条 CSS 变异杀四条断言"：
+     那样只是碰巧红，下次其中一条的锚点烂掉不会被发现）。 */
+  ['L25 🔴🔴 机器人 svg 的 `!important` 拿掉（画 18px 塞进 13px 的盒 ⇒ 不居中）',
+   '../src/octoever/static/css/agent.css',
+   [['.think-ico svg{width:13px!important;height:13px!important}',
+     '.think-ico svg{width:13px;height:13px}']],
+   'Ⓨ9 🔴🔴'],
+
+  ['L26 🔴 把行内宽高写回机器人那个 span（假的尺寸，且看着像已经设过了）',
+   'src/views/ChatView.vue',
+   [['<span v-html="Icons.robot" class="think-ico"></span>',
+     '<span v-html="Icons.robot" class="think-ico" style="width:13px;height:13px;"></span>']],
+   'Ⓨ10 🔴'],
+
+  ['L27 🔴🔴 折叠行勾/叉的 `!important` 拿掉（等于回到"一次都没生效过"的那条规则）',
+   '../src/octoever/static/css/agent.css',
+   [['.proc-head .tick svg,.proc-head .cross svg{width:14px!important;height:14px!important}',
+     '.proc-head .tick svg,.proc-head .cross svg{width:14px;height:14px}']],
+   'Ⓨ11 🔴🔴'],
+
+  ['L28 🔴 把假尺寸写回 `.tick` 的盒子上（只约束盒子、管不住 svg ⇒ 再骗一次人）',
+   '../src/octoever/static/css/agent.css',
+   [['.proc-head .tick{color:var(--c-success);flex-shrink:0;display:inline-flex}',
+     '.proc-head .tick{width:14px;height:14px;color:var(--c-success);flex-shrink:0;display:inline-flex}']],
+   'Ⓨ12 🔴'],
 ]

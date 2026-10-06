@@ -464,6 +464,12 @@ def test_catalog_line_reuses_the_same_capped_text(wired, monkeypatch):
     🔴 这条钉的是那个**耦合**（就是"每个字付两次"那笔账的落点）：哪天有人在目录侧
     另取一份原始说明，就变成"schema 截了、目录没截" —— 白截，且**不会红**。
 
+    🆕 2026-10-06 🔴 **这个耦合只在回退档里成立。** `settings.agent_catalog_brief`
+    已翻成 `True` ⇒ 默认档**只列名字、一个字描述都不抄**，"两边同一份截断"在那里是
+    **空条件**（描述压根不进目录）。所以要**显式传 `False`** 才测得到这个耦合；
+    反过来，默认档要钉的是「描述**不在**目录里」—— 哪天有人"顺手"把描述加回去，
+    省下的那 2166 token 会**静默**长回来（目录与 schema 又是一模一样两份、无红灯）。
+
     变异：让目录侧取 `tool.get("description")` 原值（或在 `_describe` 之外再拼一遍）⇒ 红。
     """
     from octoever.agent.loop import _tool_catalog
@@ -471,7 +477,14 @@ def test_catalog_line_reuses_the_same_capped_text(wired, monkeypatch):
     limit = 100
     _solo(wired, monkeypatch, limit=limit, remote="甲" * 5000)
     spec = loader.external_specs("t", None)[0]
-    cat = _tool_catalog([spec])
+
+    # 🔴 回退档：显式 `False`。⛔ 别写 `_tool_catalog([spec])`（那是默认档，见上）。
+    cat = _tool_catalog([spec], False)
     assert "甲" * limit in cat            # 上限之内的部分在
     assert loader._DESC_CUT in cat        # 而且**带着**截断标记（模型要知道它不完整）
     assert "甲" * (limit + 1) not in cat  # 超出的部分两处都没漏出去
+
+    # 🔴 瘦身档：名字照旧在，描述**一个字节都不许在**（那是本档唯一省下的东西）。
+    lean = _tool_catalog([spec], True)
+    assert spec.name in lean, "瘦身档把名字砍了 —— 工具会在模型的「世界观」里消失"
+    assert "甲" not in lean, "瘦身档又把描述抄回来了 ⇒ 2166 token/次 的收益静默还回去了"

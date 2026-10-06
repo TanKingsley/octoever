@@ -23,7 +23,11 @@ from __future__ import annotations
 import pytest
 
 from octoever.agent.memory_index import COLLECTION_NAME, MemoryIndex
-from octoever.agent.memory_store import AgentMemoryStore
+from octoever.agent.memory_store import (
+    MAX_INJECT_MEMORIES,
+    MEMORY_POOL_SIZE,
+    AgentMemoryStore,
+)
 
 TENANT = "vrec"
 USER = "alice"
@@ -232,6 +236,91 @@ async def test_deleted_memories_are_dropped_from_the_index(_memory_vector_isolat
 
 
 # ═══════════════════════════════════════════════════════════
+#  3b. 🔴 窗口 ≠ 注入条数（2026-10-06 第二续）
+# ═══════════════════════════════════════════════════════════
+# 「看得多深」与「注入几条」原先是**同一个数**（`MAX_INJECT_MEMORIES`）⇒ 相关度排序
+# 被迫发生在截断**之后**：第 51 条不管多相关都进不来；`_sync` 还会顺手把它的向量删掉
+# （`stale = got - want`，而 `want` 就是那个被砍过的集合）⇒ 索引其实只是"最新 50 条的索引"。
+
+#: 制造"窗口外"用的总条数：比注入上限多出 10 条。
+_OVER_WINDOW = MAX_INJECT_MEMORIES + 10
+
+
+def _backdate(mem_id: str, *, days: int) -> None:
+    """把一条记忆的 `created_at` 改老 —— **确定地**制造"落在窗口外"的行。
+
+    ⚠️ 为什么非它不可：`list_for_user` 排 `created_at DESC, id DESC`，而 `created_at`
+    是**秒级**的 ⇒ 同一秒落的那批只能按 `id`（uuid4）排 ⇒ 谁在窗口外**全看运气**。
+    靠运气的话，"目标恰好还在窗口内"时用例会**静默地什么都没测**（照绿）。
+    """
+    from datetime import datetime, timedelta
+
+    from octoever.models.agent_memory import AgentMemory as MemModel
+    from octoever.models.base import get_meta_session
+
+    session = get_meta_session()
+    try:
+        session.query(MemModel).filter(MemModel.id == mem_id).update(
+            {MemModel.created_at: datetime.now() - timedelta(days=days)})  # noqa: DTZ005
+        session.commit()
+    finally:
+        session.close()
+
+
+async def test_a_relevant_memory_outside_the_window_still_reaches_the_prompt(monkeypatch):
+    """🔴🔴 **本组的意义**：池外那条相关记忆必须**真的进到提示词里**。
+
+    今天的行为是「先按最新砍到 50 → 再在 50 条内部按相关排」⇒ 老记忆**永远进不来**，
+    用户的表现是「我明明早跟它说过」，而日志里一条报错都没有。
+
+    改成「先在全量里按相关排 → 取前 N」之后这条才绿。
+    ⚠️ 中间那句前置断言**必须有**：不写的话，目标恰好落在窗口内时用例照样绿 ——
+    那测的是空气（假绿陷阱：装置成立了、判据空转）。
+    """
+    from octoever.agent import loop
+
+    _use_provider(monkeypatch, _TopicProvider())
+    old_id = _seed("杭州的项目在西湖区")[0]
+    _backdate(old_id, days=30)
+    _seed(*[f"北京的项目第 {i} 号" for i in range(_OVER_WINDOW - 1)])
+
+    window = [r["content"] for r in _store().list_for_user(limit=MAX_INJECT_MEMORIES)]
+    assert "杭州的项目在西湖区" not in window, "前置没成立：目标还在窗口里，本用例什么都没测"
+
+    block = await loop._memory_block("杭州那边怎么样", TENANT, USER)
+    assert "杭州" in block, f"窗口外那条相关记忆进不了提示词：\n{block[:300]}"
+
+
+async def test_degraded_path_still_caps_injection(monkeypatch):
+    """🔴 池变大**不许**顺带把降级路径的注入条数也放大。
+
+    向量层不可用时注入 `rows[:MAX_INJECT_MEMORIES]`（时间序）⇒ 与加向量之前**逐字一致**。
+    ⛔ 若图省事"把常量抬到 500 就完事"，Chroma 一挂就直接往提示词里塞 500 条 —— 那才是事故。
+
+    ⚠️ 如实说明：本用例**在改动之前也是绿的**（那时默认取数就是 50）⇒ 它是**形状护栏**，
+    ⛔ 不是"抓当前缺陷"的用例。变异：把 `rows[:MAX_INJECT_MEMORIES]` 写成 `rows` ⇒ 变红。
+    """
+    from octoever.agent import loop
+
+    _use_provider(monkeypatch, _TopicProvider(boom=True))
+    _seed(*[f"第 {i} 号事实" for i in range(MAX_INJECT_MEMORIES + 10)])
+
+    block = await loop._memory_block("随便问问", TENANT, USER)
+    got = block.count("<untrusted_document")
+    assert got == MAX_INJECT_MEMORIES, f"降级路径注入了 {got} 条（不是 {MAX_INJECT_MEMORIES}）"
+
+
+def test_the_pool_is_a_different_quantity_from_the_injection_cap():
+    """两个常量必须是**两个数** —— 这是上面两条用例成立的前提。
+
+    ⛔ 别为了"少一个常量"把它们合回去：合了以后「多深」与「注入几条」又被绑死，
+    相关度排序必然再次退化成"在窗口内部排序"（= 本组用例描述的那个缺陷）。
+    """
+    assert MEMORY_POOL_SIZE > MAX_INJECT_MEMORIES, \
+        "池必须比注入上限大，否则'先排后取'根本没有可排的余地"
+
+
+# ═══════════════════════════════════════════════════════════
 #  4. 🔴 越权防线（`where` 不是安全边界）
 # ═══════════════════════════════════════════════════════════
 
@@ -315,4 +404,15 @@ MUTATIONS = [
      '            if not rows:\n'
      '                return None\n'
      '            await self._sync(rows)'),
+
+    # ── 窗口 ≠ 注入条数（`loop._memory_block`，2026-10-06 第二续）────────────
+    ('V5 注入那道切片没了（整个池塞进提示词 —— 注入体积 ×10，且降级路径也一起爆）',
+     'src/octoever/agent/loop.py',
+     '    rows = rows[:MAX_INJECT_MEMORIES]',
+     '    rows = rows  # 变异：切片没了'),
+
+    ('V6 池上限又跟注入上限合并（"看得多深"退回 50 ⇒ 第 51 条起永远进不来）',
+     'src/octoever/agent/loop.py',
+     '        rows = store.list_for_user()',
+     '        rows = store.list_for_user(limit=MAX_INJECT_MEMORIES)'),
 ]

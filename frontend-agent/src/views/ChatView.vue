@@ -100,7 +100,14 @@
                  保持展开；**用户手动点过之后永久听他的**。 -->
             <details v-if="m.thinking" class="think-box" :open="thinkOpen(m)">
               <summary @click="m.thinkOpen = !thinkOpen(m)">
-                <span v-html="Icons.robot" style="width:13px;height:13px;"></span>
+                <!-- 🔴 2026-10-06 用户报「机器人的 icon 和文字没有水平/垂直居中」——
+                     与 `.new-conv`（2026-10-06 修过）**同一个病**：`I()` 生成的 svg 自带
+                     **行内** `width:18px;height:18px`，行内样式打得过任何不带 `!important`
+                     的选择器 ⇒ 那个写在 span 上的 13px 是**假的**，svg 照样 18px、
+                     从 13px 的盒底溢出去 5px（flex 行里盒子居中、里面的画偏下）。
+                     ⇒ 尺寸挪进 CSS（`.think-ico svg`，带 `!important`），span 只留
+                     「hug 住 svg」这一件事。⛔ 别把行内宽高写回来（同 `conversationlist_struct_check.js` 的 Ⓨ6）。 -->
+                <span v-html="Icons.robot" class="think-ico"></span>
                 模型思考
                 <!-- ⚠️ 这个字数**只在收起态**出现：它的用途就是补上「折叠着 = 没人展开」
                      时缺的那个量。生成中常显会跟着涨字，那是噪音。
@@ -140,9 +147,13 @@
                  处理函数**取反、⛔ 不读 DOM** —— 理由见 `procOpen` 上方那段。 -->
             <details v-for="p in m.procs" :key="p.idx" class="proc" :open="procOpen(m, p)">
               <summary class="proc-head" @click="p.open = !procOpen(m, p)">
+                <!-- 🆕 2026-10-06：状态那两颗换成**圈 + 勾 / 圈 + 叉**（`checkCircle` /
+                     `closeCircle`）—— 这里的勾是**只读状态**（"这一步跑完了"），
+                     ⛔ 与四颗按钮上那颗裸勾（「点我确认」）不是一件事，见 icons.js 那段。
+                     🔴 失败那一侧**必须一起换**：同一行里成功带圈、失败裸着，像没改完。 -->
                 <span v-if="p.status === 'running'" class="spin"></span>
-                <span v-else-if="p.status === 'ok'" class="tick" v-html="Icons.check"></span>
-                <span v-else class="cross" v-html="Icons.close"></span>
+                <span v-else-if="p.status === 'ok'" class="tick" v-html="Icons.checkCircle"></span>
+                <span v-else class="cross" v-html="Icons.closeCircle"></span>
                 <span class="nm">{{ labelOf(p.tool) }}</span>
                 <span>{{ p.status === 'running' ? '调用中…' : p.status === 'ok' ? '已完成' : '失败' }}</span>
                 <!-- 🆕 批 10：平台**自动重试过**才显示，且要说清"最后一次成没成"。
