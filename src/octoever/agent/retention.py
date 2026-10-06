@@ -210,19 +210,48 @@ def _purge_terminal(session, tenant_id: str, retention_days: int) -> dict:
         TurnModel.tenant_id == tenant_id,
         TurnModel.created_at < cutoff,
     ).delete(synchronize_session=False)
+
+    # 🔴 **会话 id 必须在删行之前取出来**（附件设计稿 §6.2 第 2 条）：附件是**另一张表**，
+    # 删完会话就再也问不出"刚才删的是哪几条"了。谓词与下面那条 `DELETE` **必须逐字相同**
+    # —— 差一个字就会漏掉几条会话的附件（留在磁盘 + 留在表里），而**没有任何红灯**。
+    gone_convs = [
+        str(r[0]) for r in session.query(ConvModel.id).filter(
+            ConvModel.tenant_id == tenant_id,
+            ConvModel.updated_at < cutoff,
+        ).all()
+    ]
     convs = session.query(ConvModel).filter(
         ConvModel.tenant_id == tenant_id,
         ConvModel.updated_at < cutoff,
     ).delete(synchronize_session=False)
 
     return {"checkpoints": int(cps or 0), "turns": int(turns or 0),
-            "conversations": int(convs or 0)}
+            "conversations": int(convs or 0),
+            # ⚠️ 带下划线 = **本函数内部用**，`cleanup_tenant` 会在写日志/审计前 pop 掉
+            # （它是一个 id 列表，混进 `any(out.values())` 与审计文案里都是噪音）。
+            "_gone_conversations": gone_convs}
+
+
+def _purge_attachments(tenant_id: str, conversation_ids: list) -> int:
+    """把 TTL 刚删掉的那批会话名下的附件也清掉（行 + 目录）。返回删掉的行数。绝不外抛。
+
+    🔴 **这是附件设计稿 §6.2 第 2 条在 TTL 这条腿上的落点**，⛔ 不是"顺手多删一样"
+    —— 不接这一句，附件就是**唯一一张不入 TTL 的 agent 表**：会话 30 天后没了，
+    它的附件行与**磁盘字节**永远留着（`conversation_store.delete()` 覆盖不到这条腿）。
+
+    ⚠️ 被调方（`attachments.purge_for_conversations`）自己**绝不外抛**、且**先表后文件**
+    ⇒ 这里不判异常、不重试、不记 warning（它自己记）。失败时的残留是"表在文件在、
+    会话没了"的孤儿行，属**已登记的已知残留**（见 `agent/attachments.py` 顶部）。
+    """
+    from .attachments import purge_for_conversations
+
+    return purge_for_conversations(tenant_id, conversation_ids)
 
 
 def cleanup_tenant(tenant_id: str, *, retention_days: int, paused_max_days: int) -> dict:
     """对一个租户跑一次完整清理。**测试直调入口**（`background` 只负责遍历租户）。
 
-    返回 `{"expired", "decisions", "checkpoints", "turns", "conversations"}`。
+    返回 `{"expired", "decisions", "checkpoints", "turns", "conversations", "attachments"}`。
 
     🔴 **两个键各自独立地「关」**（§5.1）：`0` 是合法值，**必须真的关得掉** ⇒
     判据是 `int(x) > 0`，⛔ **绝不写 `days or 30`**（`config.py` 里 `crawl_attach_ttl_days`
@@ -230,7 +259,11 @@ def cleanup_tenant(tenant_id: str, *, retention_days: int, paused_max_days: int)
     """
     do_expire = int(paused_max_days or 0) > 0
     do_purge = int(retention_days or 0) > 0
-    out = {"expired": 0, "decisions": 0, "checkpoints": 0, "turns": 0, "conversations": 0}
+    out = {"expired": 0, "decisions": 0, "checkpoints": 0, "turns": 0,
+           "conversations": 0, "attachments": 0}
+    # ⚠️ 在 `try` **之前**声明：只开 `do_expire` 不开 `do_purge` 时（§5.1 两个键各自
+    # 独立地关）下面那条 `gone = ...` 根本不会跑到，⛔ 别把声明写在里面。
+    gone: list = []
     if not do_expire and not do_purge:
         return out
 
@@ -244,13 +277,25 @@ def cleanup_tenant(tenant_id: str, *, retention_days: int, paused_max_days: int)
                 session, tenant_id, int(paused_max_days),
                 int(retention_days) if do_purge else 0)
         if do_purge:
-            out.update(_purge_terminal(session, tenant_id, int(retention_days)))
+            part = _purge_terminal(session, tenant_id, int(retention_days))
+            gone = part.pop("_gone_conversations", [])
+            out.update(part)
         session.commit()
     except Exception:
         session.rollback()
         raise
     finally:
         session.close()
+
+    # 🔴 **附件在事务之外清**（附件设计稿 §6.2 第 2 条），与 `conversation_store.delete()`
+    # 那条级联**同一条纪律、另一个调用点**：TTL 这条腿**绕过 store** 直接 `DELETE FROM
+    # agent_conversations` ⇒ 光在 store 里挂一次必然漏掉这里（而漏掉的表现是
+    # "左栏那条会话早没了、文件板块里它还挂着几份文件"——没有红灯）。
+    # ⚠️ 挪到 `session.close()` 之后是**刻意的**：被调方删的是**表和文件两样**，
+    # 文件那半截本来就不在事务里；混进事务只会让它看起来能回滚，而它不能。
+    # ⚠️ 被调方绝不外抛（同记忆摘来源），所以这一段不需要 try。
+    if gone:
+        out["attachments"] = _purge_attachments(tenant_id, gone)
 
     # ── 两条**独立**的日志（§5.5 护栏 2）：改状态与删数据绝不混进同一条 ──
     if out["expired"]:
@@ -260,15 +305,17 @@ def cleanup_tenant(tenant_id: str, *, retention_days: int, paused_max_days: int)
                   "[agent-retention] 🔴 首次把超期在途任务扫成 failed：tenant=%s"
                   "（阈值 %s 天；本次 %s 条，连带落定待决项 %s 条）",
                   tenant_id, int(paused_max_days), out["expired"], out["decisions"])
-    if out["checkpoints"] or out["turns"] or out["conversations"]:
+    if (out["checkpoints"] or out["turns"] or out["conversations"]
+            or out["attachments"]):
         logger.info("[agent-retention] 删除已终局任务数据：tenant=%s days=%s %s",
                     tenant_id, int(retention_days),
-                    {k: out[k] for k in ("checkpoints", "turns", "conversations")})
+                    {k: out[k] for k in ("checkpoints", "turns", "conversations",
+                                         "attachments")})
         _log_once(tenant_id, "purge",
                   "[agent-retention] 🔴 首次删除超期落库数据：tenant=%s（TTL %s 天；"
-                  "快照 %s / 轮次 %s / 会话 %s）",
+                  "快照 %s / 轮次 %s / 会话 %s / 附件 %s）",
                   tenant_id, int(retention_days), out["checkpoints"],
-                  out["turns"], out["conversations"])
+                  out["turns"], out["conversations"], out["attachments"])
 
     if any(out.values()):
         _write_audit(tenant_id, retention_days, paused_max_days, out)
@@ -297,7 +344,7 @@ def _write_audit(tenant_id: str, retention_days: int, paused_max_days: int, out:
             detail=(f"落库保留清理：TTL={retention_days} 天 / 在途阈值={paused_max_days} 天；"
                     f"转 failed {out['expired']} · 落定待决 {out['decisions']} · "
                     f"删快照 {out['checkpoints']} · 删轮次 {out['turns']} · "
-                    f"删会话 {out['conversations']}"),
+                    f"删会话 {out['conversations']} · 删附件 {out.get('attachments', 0)}"),
         )
     except Exception as e:  # noqa: BLE001 审计写失败不该让清理回滚（清理已经提交了）
         logger.warning("[agent-retention] 审计写入失败：tenant=%s err=%s", tenant_id, e)

@@ -117,7 +117,12 @@ MODULE_BUILTINS = {
               # 🆕 S6′：L3 读附件。同样只读 + 可重放（读盘上的一个文件）⇒
               # `space_toggleable` 天然放行。它与 `load_skill` **同门**：
               # 准入用的是同一个 `card.mounted_ids`，两处不会错位。
-              "read_skill_file"],
+              "read_skill_file",
+              # 🆕 导出批：**第四个非只读**的内置工具（`needs_approval=True` +
+              # `write_op="create"` 两把钥匙齐才装配得上）。归 `agent` 是**结构性**
+              # 的：它写的是会话附件目录（`agent_attach/{conversation_id}/`），
+              # 那个桶属于本模块。
+              "file_export"],
 }
 
 #: `nl2sql` 开、空间没有停用任何工具时装配出来的那一档（历史用例按它写）。

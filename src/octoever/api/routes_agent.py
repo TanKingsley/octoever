@@ -29,6 +29,11 @@
 | `GET  /agent/prompt` | 🆕 提示词面板读面：当前生效的提示词 + 内置原文 + 历史版本 |
 | `PUT  /agent/prompt` | 🆕 保存提示词（**`admin`+**，先给旧值留档） |
 | `POST /agent/prompt/rollback` | 🆕 回滚到某个历史版本（**`admin`+**，回滚本身也留档） |
+| `POST /agent/attachments` | 🆕 会话附件：上传一批（`conversation_id` 可空 ⇒ 懒建一条线程） |
+| `GET  /agent/attachments` | 🆕 **文件板块**：我在**全部会话**里的附件（**可见性**作用域，最新在前） |
+| `GET  /agent/attachments/{conv_id}` | 🆕 列出这次对话挂着的附件（**检索**作用域，上传先后；**含解析失败的**） |
+| `GET  /agent/attachments/{conv_id}/{id}` | 🆕 下载原字节（RFC 5987 文件名，见 `_content_disposition`） |
+| `DELETE /agent/attachments/{conv_id}/{id}` | 🆕 删一份（**刻意不进审计**，理由在 handler 里） |
 
 ⚠️ `tests/test_module_routes_coverage.py::test_gate_covers_every_module_route`
 原本要求每个模块 `n >= 5` 个挂闸端点 —— 那是**按前三个模块的体量标定的经验值**。
@@ -36,7 +41,15 @@
 凑出来的端点没有用户，只会变成要维护的面。
 🆕 阶段 2 把下限从 4 抬到 11（**不是计划稿写的 10** —— 上面表里数出来是
 4 老 + 7 新，按实际个数写，`MODULE_GATE_FLOOR` 里那段注释有完整交代）；
-🆕 工作台步 2/步 3 再加两个 ⇒ 13；🆕 提示词面板再加三个 ⇒ 16。
+🆕 工作台步 2/步 3 再加两个 ⇒ 13；🆕 提示词面板再加三个 ⇒ 16；
+🆕 会话附件再加四个；🆕 记忆清空 / 任务 trace / 挂起终止 / 两个人工确认各一个。
+
+🔴 **2026-10-06 核算**：上面这条链条此前只推到 16，而**实际挂闸端点是 29 个**
+（`dependencies=_GATE` 逐个数的，不是估的）⇒ `MODULE_GATE_FLOOR["agent"]` 一并从 19
+抬到 **29**。⚠️ 它是**棘轮**：只写下限而不跟着端点长，那么"新端点**忘了挂闸**"
+这件事恰恰**不会让它响**（19 那个数已经比实际少了 6）⇒ 加端点时两处都要动。
+🆕 本轮这 4 个新端点**全部挂了闸**，理由与 `/tools` / `/run` 同源：关掉 `agent`
+模块之后它们**一个都不能还能用**——它们写的是本模块自己的数据目录。
 
 🔴 **`GET /config` 与 `PUT /config` 的准入不同**（读面不判角色、写面判 `admin`+）——
 理由写在各自 handler 的 docstring 里，⛔ 不要为了"对齐"给读面也加一道角色门。
@@ -77,15 +90,28 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import mimetypes
 import uuid
 from collections.abc import AsyncGenerator
+from typing import Annotated
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi.responses import Response, StreamingResponse
 
 from ..agent import runner
-from ..agent.events import STAGE_ERROR, stamp as _stamp_event
+from ..agent.attachments import (
+    ALLOWED_EXTS,
+    MAX_BATCH_FILES,
+    MAX_FILE_BYTES,
+    AgentAttachmentStore,
+    classify,
+    ext_of,
+    list_for_user,
+)
 from ..agent.conversation_store import AgentConversationStore
+from ..agent.events import STAGE_ERROR
+from ..agent.events import stamp as _stamp_event
 from ..agent.registry import ToolCtx
 from ..agent.task_store import (
     AWAIT_KIND_CRAWL_RUN,
@@ -233,12 +259,17 @@ def _resolve_kb_ids(req: AgentRunRequest, tenant_id: str) -> str | list[str] | N
     return owned
 
 
-def _build_ctx(req: AgentRunRequest, request: Request) -> ToolCtx:
+def _build_ctx(req: AgentRunRequest, request: Request, conversation_id: str) -> ToolCtx:
     """从**请求上下文**派生 `ToolCtx` —— 工具能用的每个能力口径都在这里定死。
 
     🔴 这个函数是「模型碰不到服务端口径」那条红线的**唯一注入点**：
     `tenant_id` / `username` / `role` 来自认证中间件（不是请求体），
     `enable_masking` / `max_rows` 来自显式入参，工具 schema 里一个都没有。
+
+    ⚠️ `conversation_id` 是**位置必填**（不是关键字默认值）：它的真值在 handler
+    里已经解析完（懒建也跑过了，`:1289-1298`），而这里是**唯一**能让工具用到它的
+    地方。给它一个默认值 ⇒ 将来新调用点忘了传，症状是导出工具说"存不进去"，
+    而没有任何地方报错。⛔ 别为了方便改成默认 `""`。
     """
     tenant_id = get_tenant(request)
     return ToolCtx(
@@ -253,6 +284,8 @@ def _build_ctx(req: AgentRunRequest, request: Request) -> ToolCtx:
         enable_masking=req.enable_masking,
         max_rows=req.max_rows,
         as_of=req.as_of,
+        # 🆕 导出批：`file_export` 落盘要用（`data/{tenant}/agent_attach/{conv}/`）。
+        conversation_id=conversation_id,
     )
 
 
@@ -290,9 +323,10 @@ async def list_tools(request: Request):
             {"name": s.name, "description": s.description,
              "readonly": s.readonly, "side_effect": s.side_effect,
              # 🆕 **入参**（2026-09-29，「可用能力」右栏的「入参」段用）。
-             # 🔴 只发**业务入参**：`ToolCtx` 那 11 个字段（tenant_id / username /
+             # 🔴 只发**业务入参**：`ToolCtx` 那 12 个字段（tenant_id / username /
              # role / datasource_id / db_name / db_names / kb_id / folder_id /
-             # enable_masking / max_rows / as_of）**永远不在** `input_schema` 里
+             # enable_masking / max_rows / as_of / conversation_id）**永远不在**
+             # `input_schema` 里
              # —— 那是 `agent/registry.py::ToolCtx` 头部写死的一条红线（模型若能填
              # 这几个键，它就能自己决定以谁的身份、在哪个空间、按不按脱敏去查）。
              # 界面拿它做**提示**、不做闸门 —— 与 `/admin/mcp-ext/probe`
@@ -783,8 +817,11 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
         # 三处（协议层 / 这里 / 前端滑块）同一条口径，改一处要一起改。
         from ..config import settings
         from ..utils.agent_config_store import (
-            MAX_AGENT_ITERS, MAX_TOTAL_TIMEOUT_S, MIN_AGENT_ITERS,
-            MIN_TOTAL_TIMEOUT_S, budget_mismatch,
+            MAX_AGENT_ITERS,
+            MAX_TOTAL_TIMEOUT_S,
+            MIN_AGENT_ITERS,
+            MIN_TOTAL_TIMEOUT_S,
+            budget_mismatch,
         )
 
         if req.max_iters is not None and not (
@@ -1298,7 +1335,7 @@ async def agent_run(req: AgentRunRequest, request: Request):
                 store=task_store,
                 conversation_id=conv_id,
                 question=req.question,
-                ctx=_build_ctx(req, request),
+                ctx=_build_ctx(req, request, conv_id),
                 history=history,
                 conv_store=store,
                 request_id=request_id,
@@ -1494,6 +1531,197 @@ async def delete_conversation(request: Request, conv_id: str):
           f"空间={get_tenant(request)} 会话={conv_id} 轮次={n}",
           request.client.host if request.client else "")
     return {"deleted": True, "conversation_id": conv_id, "turns": n}
+
+
+# ═══════════════════════════════════════════════════════════
+#  会话附件（设计稿 `docs/agent-attachment-design.md` §5 的上传 / 下载面）
+# ═══════════════════════════════════════════════════════════
+
+def _att_store(request: Request, conv_id: str) -> AgentAttachmentStore:
+    """本请求作用域内的附件 store —— `(租户, 用户, 会话)` **三维都在这里定死**（§4 D3）。"""
+    return AgentAttachmentStore(get_tenant(request), _current_user(request), conv_id)
+
+
+def _content_disposition(filename: str, fallback: str) -> str:
+    """附件的下载头。⛔ **不能照抄本仓别处的 `filename="{name}"`**。
+
+    那条先例自己的注释就写着「若哪天把 `version` 放宽到允许中文，这一行会变成 500
+    （HTTP 头是 latin-1）」（`admin/agent_skill_routes.py:269`）—— 而**附件名就是用户起的**，
+    中文是最常见的情况（`报告.pdf`）⇒ 直接插值 = 用户传个中文名，下载就 500。
+    ⇒ `filename*=` 走 RFC 5987 的百分号编码，另给一个纯 ASCII 的 `filename=` 兜底
+    （老客户端挑它）。⚠️ 兜底用 `fallback`（服务端生成的 `{id}.{ext}`，恒 ASCII），
+    ⛔ 不是把中文转拼音或删字符 —— 那会让下载下来的名字"看着像、其实不对"。
+    """
+    return (f'attachment; filename="{fallback}"; '
+            f"filename*=UTF-8''{quote(filename or fallback, safe='')}")
+
+
+@router.post("/attachments", dependencies=_GATE)
+async def upload_attachments(request: Request,
+                             files: Annotated[list[UploadFile], File()]):
+    """上传一批附件到某条会话（表单里的 `conversation_id` **可以为空**）。
+
+    🔴 **会话可以还没建**：用户完全可能**先把文件拖进来、再提问**，而线程是第一次提问
+    时才懒建的（`POST /agent/run` 那条）：⇒ 这里照同一条懒建走，并把**新建出来的 id
+    回给前端**由它采纳。⛔ 别在这里拒绝空 id —— 那等于把"先传文件"这条最自然的顺序堵死。
+
+    🔴 **逐文件的 `status` 就是 §10.2 那四态的来源**：`ready` / `failed` /
+    `rejected`（不支持的类型 / 超过 20MB / 空文件）。⚠️ 三种 `rejected` **都不落库**
+    —— "不支持的类型"在界面上是一个**响应态、不是一条记录**（它没有 id 可点、也不该占
+    TTL 与磁盘）。另有一个 `error`（第五态）：**存不下**（磁盘或元数据库坏了），
+    它不是 §10.2 的显示态，是**传输层的失败**，前端应当按调用点失败提示处理。
+
+    🔴 **白名单在这里判一次、`classify` 里再判一次**（顺序：这里判是为了**先拒后读**，
+    别把 20MB 读进内存再拒）。⛔ 别删任何一处，理由写在 `classify` 的 docstring 里。
+
+    🔴 **每条结果**都带**同一套六个键**（`filename / attachment_id / status / kind /
+    text_chars / error`），`rejected` 的那三种也一样（值留空）。⛔ 别为了"省两个字段"
+    让它们少键：§10.2 要界面把**已就绪 / 解析失败 / 不支持的类型**渲染成**同一张列表**，
+    少键就等于逼前端按 `status` 分叉去猜"这个状态下有没有 `kind`"——
+    而那种分叉写错了**不会报错**，只会安静地显示空白。
+    """
+    conv_store = _store(request)
+    form = await request.form()
+    conv_id = str(form.get("conversation_id") or "").strip()
+    if conv_id:
+        if not conv_store.owns(conv_id):
+            raise HTTPException(status_code=404, detail="会话不存在")
+    else:
+        conv_id = conv_store.create()
+
+    if len(files) > MAX_BATCH_FILES:
+        raise HTTPException(status_code=400, detail=f"单次最多 {MAX_BATCH_FILES} 个文件")
+
+    st = AgentAttachmentStore(get_tenant(request), _current_user(request), conv_id)
+
+    def _rejected(name: str, why: str) -> dict:
+        return {"filename": name, "attachment_id": "", "status": "rejected",
+                "kind": "", "text_chars": 0, "error": why}
+
+    results = []
+    for f in files:
+        name = f.filename or "untitled"
+        ext = ext_of(name)
+        if ext not in ALLOWED_EXTS:
+            results.append(_rejected(
+                name, "不支持的文件类型"
+                      f"：{('.' + ext) if ext else '（没有后缀）'}"))
+            continue
+        raw = await f.read()
+        if not raw:
+            results.append(_rejected(name, "文件是空的"))
+            continue
+        if len(raw) > MAX_FILE_BYTES:
+            results.append(_rejected(
+                name, f"超过 {MAX_FILE_BYTES // (1024 * 1024)}MB 限制"))
+            continue
+
+        verdict = classify(name, raw)
+        att_id = st.store(data=raw, filename=name, ext=ext, **verdict)
+        results.append({
+            "filename": name,
+            "attachment_id": att_id or "",
+            "status": verdict["status"] if att_id else "error",
+            "kind": verdict["kind"],
+            "text_chars": verdict["text_chars"],
+            "error": verdict["error"] if att_id else "保存失败（磁盘或数据库不可写）",
+        })
+    logger.info("📎 附件上传：会话=%s 收 %d 份、其中就绪 %d 份",
+                conv_id, len(files), sum(1 for r in results if r["status"] == "ready"))
+    return {"conversation_id": conv_id, "results": results, "count": len(results)}
+
+
+@router.get("/attachments", dependencies=_GATE)
+async def list_my_attachments(request: Request):
+    """**文件板块**：我在**全部会话**里的附件，最新在前（§10 的**可见性**作用域）。
+
+    🔴 **与紧跟着的那条不是同一条读路径，⛔ 别合并成一个端点**（§4 D3 的两个量）：
+    - 这一条按 `(空间, 用户)` 取 —— 回答「**我能看见什么**」；
+    - `/attachments/{conv_id}` 按会话取 —— 回答「**这次对话挂着什么**」。
+    两者的**顺序也不同**（这里最新在前、那里上传先后）：前者给人看，后者给注入用。
+
+    🔴 **每条都带 `conversation_id`**：下载与单删两条端点都是会话级路径
+    （`/attachments/{conv_id}/{id}`），少了它这一页的文件**没有 URL 可点**。
+
+    ⚠️ **已经被删掉的那条会话的残留行也在这里列出来**（三条级联失败时会留下）：
+    它们照样列得出、也下载得回 —— 这比"列表里忽然少一条"要好，后者用户只会以为
+    自己的文件丢了。⛔ 别在这里 join `agent_conversations` 把残留行滤掉。
+
+    ⚠️ **`ok=false` 是"读失败"，⛔ 不是"没有文件"**：界面必须分开说
+    （一个该说「读取失败，请重试」，另一个该说「还没有文件」）。把两者合成一个空列表，
+    数据库一抖界面就会说「你还没有文件」—— 用户据此以为自己传丢了。
+
+    ⚠️ 只读、无参数：作用域**从请求身份取死**（同 `clear_my_memories`）。
+    ⛔ 别加 `?username=` 之类的入参 —— 「看**我的**文件」不是一个可以指定对象的动作。
+    """
+    return list_for_user(get_tenant(request), _current_user(request))
+
+
+@router.get("/attachments/{conv_id}", dependencies=_GATE)
+async def list_attachments(request: Request, conv_id: str):
+    """这次对话挂着的**全部**附件（含解析失败的）—— 对话屏附件条与文件板块都读它。
+
+    🔴 **不筛 `status`**（同 `AgentAttachmentStore.load` 的理由）：界面要能如实显示
+    "这份解析失败了"，筛掉就等于把"解析失败"显示成"用户没传"。
+    ⚠️ 作用域是**会话级**（§4 D3 的检索作用域）；**用户级**的文件板块（可见性）是另一个
+    读路径，要新开一个只读方法 + 端点，⛔ 别在这里加"传空 conv 就列全部"那种开关
+    —— 那会让"检索作用域"与"可见性"两个量悄悄合并，正是 §4 D3 点名要避免的。
+    """
+    if not _store(request).owns(conv_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    rows = _att_store(request, conv_id).load()
+    return {"conversation_id": conv_id, "attachments": rows, "count": len(rows)}
+
+
+@router.get("/attachments/{conv_id}/{attachment_id}", dependencies=_GATE)
+async def download_attachment(request: Request, conv_id: str, attachment_id: str):
+    """下载**一份**附件（**原字节**，⛔ 不是解析产物 —— 下载回来必须和传上去的一样）。
+
+    🔴 404 而不是 403，且**先判会话归属、再判附件**（照 `get_conversation_by_id` 的教义：
+    403 等于承认"这条 id 存在，只是不归你"，拿 id 试一遍就能枚举别人传过什么）。
+
+    🔴 **"行在、文件不在"要单独说出来**：三条级联都是**先表后文件**（§6.2），所以这
+    只可能是上次删文件失败留下的活口子。⛔ 别和"附件不存在"合成同一个 404 ——
+    界面上一个该显示"已被清理"、另一个该显示"没有这份"，而用户看到的都是"点了没反应"。
+    """
+    if not _store(request).owns(conv_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    st = _att_store(request, conv_id)
+    row = st.find(attachment_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="附件不存在")
+    disk = st.path_of(attachment_id, row["ext"])
+    if disk is None or not disk.exists():
+        raise HTTPException(status_code=404, detail="附件的文件已不在（可能已被清理）")
+    # `mimetypes` 而不是自己列一张表：表会随着白名单变而腐烂，而这里要的只是"给个像样的
+    # Content-Type"（认不出来 ⇒ 二进制流，照样下载得下来）。
+    media = mimetypes.guess_type(row["filename"] or disk.name)[0] or "application/octet-stream"
+    return Response(
+        content=disk.read_bytes(),
+        media_type=media,
+        headers={"Content-Disposition":
+                 _content_disposition(row["filename"], f"{attachment_id}.{row['ext']}")},
+    )
+
+
+@router.delete("/attachments/{conv_id}/{attachment_id}", dependencies=_GATE)
+async def delete_attachment(request: Request, conv_id: str, attachment_id: str):
+    """删**一份**附件（行 + 文件）。
+
+    🔴 **刻意不进审计**（与上面删会话、清记忆那两条**方向相反**，理由不是"不重要"）：
+    知识库删文档那条**也没有**审计（`routes_kb.py` 全文零 `audit`）—— 本仓对
+    **文件级**的增删就是这个口径：附件是"用户刚传的东西"，一次问答可能挂十份、
+    传了又删是常态。每份都记一遍只会把审计表淹掉，而**它淹掉的正是"删会话"
+    那类真正需要事后回看的事件**。
+
+    ⚠️ 删除是**幂等**的：不在这条会话里、或已经删过 ⇒ 404（与 `load`/`find` 同一套
+    作用域校验，⛔ 不另写一份）。
+    """
+    if not _store(request).owns(conv_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    if not _att_store(request, conv_id).delete(attachment_id):
+        raise HTTPException(status_code=404, detail="附件不存在")
+    return {"deleted": True, "conversation_id": conv_id, "attachment_id": attachment_id}
 
 
 # ═══════════════════════════════════════════════════════════

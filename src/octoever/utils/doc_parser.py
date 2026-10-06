@@ -96,6 +96,11 @@ def _parse_content(filename: str, raw: bytes, parse_method: str = "auto") -> str
         # docx 直接解析；旧版二进制 .doc 走 python-docx 失败后的 LibreOffice 降级
         # （服务器未装 LibreOffice 时给出清晰报错，而非落进 utf-8 兜底变乱码）
         return _parse_docx(raw)
+    elif ext == "pptx":
+        # 🔴 **必须有这条**：没有它 `.pptx` 会掉进本函数末尾那条 utf-8 兜底，
+        # 把 zip 二进制硬解成乱码 —— 而 `status` 照样是 `ready`（**静默**的假内容）。
+        # 下游正好是导出工具 `file_export` 产出的 `.pptx`（2026-10-06 补）。
+        return _parse_pptx(raw)
     elif ext in ("jpg", "jpeg", "png", "bmp", "tiff", "tif"):
         return _parse_image(raw)
     return raw.decode("utf-8", errors="replace")
@@ -260,6 +265,8 @@ def _parse_pdf(data: bytes) -> str:
 def _parse_docx(data: bytes) -> str:
     try:
         import docx
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
     except ImportError:
         raise RuntimeError(
             "Word 文档解析需要 python-docx：\n"
@@ -267,7 +274,24 @@ def _parse_docx(data: bytes) -> str:
         )
     try:
         doc = docx.Document(BytesIO(data))
-        texts = [p.text for p in doc.paragraphs if p.text.strip()]
+        # 🔴 **按正文顺序**遍历（段落 + 表格），⛔ 不能只取 `doc.paragraphs`：
+        # 那个属性**只含 body 级段落**，表格里的文字一个都读不到，而它照样返回
+        # 非空文本 ⇒ `status` 是 `ready`（**静默的内容损失**，用户问"表里那行是多少"
+        # 时模型会说"文件里没有提"）。
+        # ⚠️ 本仓自己的导出工具（`utils/doc_export.py`）会把 Markdown 表格写成
+        # **真 Word 表格** ⇒ 这条回路的完整性直接取决于这里读不读表格（2026-10-06 补）。
+        from docx.oxml.ns import qn
+
+        texts: list[str] = []
+        for child in doc.element.body.iterchildren():
+            if child.tag == qn("w:p"):
+                t = Paragraph(child, doc).text.strip()
+                if t:
+                    texts.append(t)
+            elif child.tag == qn("w:tbl"):
+                for row in Table(child, doc).rows:
+                    texts.append(" | ".join(c.text.strip() for c in row.cells))
+        texts = [t for t in texts if t]
         if not texts:
             raise RuntimeError("Word 文档解析为空（文档可能无文字内容）")
         return "\n\n".join(texts)
@@ -280,6 +304,39 @@ def _parse_docx(data: bytes) -> str:
             "  Linux: sudo apt install libreoffice-writer\n"
             "  或将文件用 Word/WPS 另存为 .docx 格式后重新上传"
         ) from e
+
+
+def _parse_pptx(data: bytes) -> str:
+    """PPTX → 纯文本：**逐页**取所有形状里的文字，表格按行拼成 `a | b`。
+
+    🔴 分页标记 `【第 N 页】` 是刻意的：演示稿的语义单位是**页**，丢掉页边界的文本
+    在检索/注入时会把两页的内容连成一句（"这页在讲什么"这类问题就答不对）。
+    ⚠️ 形状里的**图片不解析**（同 §2：图片是第三类，既不解析也不检索）。
+    """
+    try:
+        from pptx import Presentation
+    except ImportError:
+        raise RuntimeError("PPTX 解析需要 python-pptx：\n  pip install python-pptx")
+    try:
+        prs = Presentation(BytesIO(data))
+    except Exception as e:
+        raise RuntimeError(f"PPTX 解析失败（文件可能已损坏）：{e}") from e
+
+    pages: list[str] = []
+    for i, slide in enumerate(prs.slides, 1):
+        texts: list[str] = []
+        for shape in slide.shapes:
+            if getattr(shape, "has_text_frame", False) and shape.text_frame.text.strip():
+                texts.append(shape.text_frame.text.strip())
+            if getattr(shape, "has_table", False):
+                for row in shape.table.rows:
+                    texts.append(" | ".join(c.text.strip() for c in row.cells))
+        if texts:
+            pages.append(f"【第 {i} 页】\n" + "\n".join(texts))
+    if not pages:
+        raise RuntimeError("PPTX 解析为空（各页都没有文字）")
+    logger.info(f"PPTX 解析完成: {len(pages)} 页有文字, {sum(len(p) for p in pages)} 字符")
+    return "\n\n".join(pages)
 
 
 def _parse_doc_via_libreoffice(data: bytes) -> str:

@@ -283,6 +283,14 @@ class AgentConversationStore:
         ——记忆仍读得到、也仍能被「清空我的记忆」删掉。`detach_sources` 自己
         吞异常并记 warning（本仓后台动作的通用纪律），⛔ 别在这里改成外抛：
         对话**已经删成功**了，为它回滚等于「点删除没反应」。
+
+        🔴🆕 **连带删掉这条对话挂着的附件**（附件设计稿 §6.2 第 1 条），**同一处、
+        同一理由**：入口不止一个。挂在这里而 TTL 那条是**另一个**调用点
+        （`agent/retention.py::cleanup_tenant` 自己 `DELETE FROM agent_conversations`，
+        **绕过本方法**）⇒ ⛔ 别以为补了这一处就覆盖全了。
+        ⚠️ 附件是**真删**（行 + 文件），不像记忆那样"摘来源、空了才删"——
+        附件的来源就是它自己那条会话，会话没了它就没有存在的意义。
+        ⚠️ 同样在**事务之外**、同样吞异常：那一刻对话已经删成功了。
         """
         from ..models.base import get_meta_session
         from ..models.agent import AgentConversation as ConvModel
@@ -308,8 +316,9 @@ class AgentConversationStore:
         finally:
             session.close()
 
-        # 事务**已经提交**之后才动记忆 —— 见上面那段说明。
+        # 事务**已经提交**之后才动记忆与附件 —— 见上面那段说明。
         self._detach_memories(conv_id)
+        self._purge_attachments(conv_id)
         return turns
 
     def _detach_memories(self, conv_id: str) -> None:
@@ -334,6 +343,33 @@ class AgentConversationStore:
         if detached or deleted:
             logger.info("🧠 删会话 %s 连带：摘掉 %d 个来源、真删 %d 条记忆",
                         conv_id, detached, deleted)
+
+    def _purge_attachments(self, conv_id: str) -> None:
+        """把 `conv_id` 名下的附件**真删**（行 + 目录），附件设计稿 §6.2 第 1 条。
+
+        ⚠️ 与 `_detach_memories` 是**两条不同的纪律**，⛔ 别照着那条改这条：
+
+        - 记忆：**摘来源**，"列表空了才真删" —— 一条记忆可以同时来自好几条会话，
+          直接删会把别人贡献的那部分一起抹掉；
+        - 附件：**直接删** —— 一份附件的来源就是它自己那次上传、那条会话，
+         会话没了它就没有意义，没有"另一个来源"这回事。
+
+        🔴 `conv_id` 空串时**什么都不做**（同 `_detach_memories`）：空串在
+        `purge_for_conversations` 里会拼出 `data/{tenant}/agent_attach/` 那个
+        **共用目录**（所有会话都挂在它下面）⇒ 删它是一次**跨会话误伤**。
+        那一边已经有显式挡板，这里再挡一道，让红线在调用点也看得见。
+        """
+        if not conv_id:
+            return
+        try:
+            from .attachments import purge_for_conversations
+
+            rows = purge_for_conversations(self._tenant_id, [conv_id])
+        except Exception as e:  # noqa: BLE001 —— 见 delete() 的说明：绝不外抛
+            logger.warning("📎 删会话时附件未清掉（连接 %s）: %s", conv_id, e)
+            return
+        if rows:
+            logger.info("📎 删会话 %s 连带：删掉附件 %d 条", conv_id, rows)
 
     # ── 读 ────────────────────────────────────────────────────
     def current(self) -> tuple[str, list[dict]]:

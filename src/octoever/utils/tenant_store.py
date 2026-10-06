@@ -283,6 +283,7 @@ class TenantStore:
             session.commit()
             logger.info(f"空间已删除: id={tenant_id}")
             _purge_agent_memory(tenant_id)
+            _purge_agent_attachments(tenant_id)
             return True
         except Exception:
             session.rollback()
@@ -332,6 +333,32 @@ def _purge_agent_memory(tenant_id: str) -> None:
                     rows, "已删" if vectors else "未删/不存在", tenant_id)
     except Exception as e:  # noqa: BLE001
         logger.warning("空间注销级联失败（记忆残留，space=%s）: %s", tenant_id, e)
+
+
+def _purge_agent_attachments(tenant_id: str) -> None:
+    """空间注销后清掉它的**会话附件**：表 + `data/{tenant}/agent_attach/` **两处**。
+
+    🔴 **为什么是独立的一个函数、⛔ 不并进上面那条记忆的**：记忆与附件的生命周期
+    规则**不同**（附件随对话与 TTL 走，记忆是长期资产），错误也在两处 `purge_tenant`
+    里各自处理。合并成一个 `_purge_agent_data` 会让"给附件加一条清理规则"看起来像
+    在改记忆的逻辑 —— 而这两样东西的失败后果差别很大（记忆残留是串数据，
+    附件残留主要是垃圾 + 磁盘占用）。**共用的是时机与纪律，不是范围。**
+
+    🔴 **时机与记忆逐字相同**：只在 `tenants` 那一行真删掉（`commit()` 之后）才调、
+    本函数不存活校验、绝不外抛（调用方已经把空间删成功了，抛出去 ⇒ 界面报失败
+    而空间其实没了）。
+
+    🔴 **顺序**：被调方内部是**先表、后文件**（`attachments.purge_tenant`），
+    ⛔ 别在这里调换成先删目录 —— 表在文件不在会让"界面显示已就绪、下载 404"。
+    """
+    try:
+        # 懒 import：`utils` 是底层，⛔ 别在模块顶部把 agent 那一坨拖进来。
+        from ..agent.attachments import purge_tenant as purge_files
+
+        rows = purge_files(tenant_id)
+        logger.info("空间注销级联：附件行 %d 条（space=%s）", rows, tenant_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("空间注销级联失败（附件残留，space=%s）: %s", tenant_id, e)
 
 
 # ── 全局单例 ─────────────────────────────────────────────────────────────

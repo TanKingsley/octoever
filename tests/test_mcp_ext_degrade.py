@@ -96,7 +96,10 @@ _BUILTIN = ["sql_query", "kb_search", "kb_list",
             # ⚠️ 补在这里是**补一笔旧账**（不是批 15 的产物）：这两个工具加进来时
             # 本清单没跟着补 ⇒ 本文件那三条 `== _BUILTIN` 的断言**一直是红的**，
             # 而它与外部工具装配无关。留着会让"15a 的影响面全绿"这句话说不出口。
-            "load_skill", "read_skill_file"]
+            "load_skill", "read_skill_file",
+            # 🆕 导出批（`file_export`）：同上 —— 「外部 MCP 挂了 ⇒ 连文件都导不出来」
+            # 同样是一条会被当成平台整体故障报上来的症状。
+            "file_export"]
 
 
 def _ctx() -> ToolCtx:

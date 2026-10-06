@@ -4,8 +4,8 @@
  * ## 为什么需要它
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
- * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**十八个**脚本是这半个前端
- * **唯一**的真检查（合计 **1238** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十个**脚本是这半个前端
+ * **唯一**的真检查（合计 **1292** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -455,6 +455,33 @@ const CHECKS = [
   //   SSR 下 `renderToString` 不等那个 `await` ⇒ 烟测只会渲出"读取中…"，
   //   等于把事故现场摆成不会出事的场景。**登记未做，⛔ 别当成已覆盖。**
   'conversationlist_struct_check.js',
+  // 🆕 2026-10-06 · 「文件」屏（`FilesView.vue`）+ 对话屏附件条 —— 设计稿
+  // `docs/agent-attachment-design.md` §4 D3 / §10。
+  // 它守的全是**静默**的，且最贵的一条是**两个作用域不许合并**：
+  //   · `listAttachments(convId)` = **检索**作用域（这次对话挂着什么，上传先后）；
+  //   · `listMyFiles()` = **可见性**作用域（我全部会话里的文件，最新在前）。
+  //   合并的表现是双向的 —— 把别的会话的隐私文件喂进这次对话（模型会读进上下文），
+  //   或者"我在别处传过的文件再也找不到"，而界面上只是"文件多了几个"。
+  // 其余几条同一族：`ok=false` 被当成「你没有文件」（数据库抖一下就是一句假话，用户会重传）、
+  // 懒建出来的线程 id 不走 `_setThread`（"先拖文件再提问" ⇒ 文件不在那条线程里）、
+  // 迟到的响应不丢弃（B 的对话里显示着 A 的文件）、附件条落进滚动区（翻到半路看不见）。
+  // ⚠️ 它**没有**渲染烟测（理由写在文件抬头，同 `conversationlist` 那条登记）。
+  // ⚠️ 它是**第十九个**进本清单的检查 —— 那三处数（本文件抬头 / `README.md` / `ci.yml`）
+  // 要一起改，别只改一处。
+  'filesview_struct_check.js',
+  // 🆕 2026-10-06 · **真跑一次**「文件」屏的渲染（`FilesView.vue`）—— 本仓第**五**条
+  // "这段代码跑得起来吗"的检查（另四条：`toolsview` / `agentconfig` / `eval` / `taskcard`）。
+  // 🔴 为什么这一屏**有**烟测，而上面 `conversationlist_struct_check.js` 那条**登记未做**：
+  //   那一份的数据来自它自己在 `watch(open)` 里的 `fetch`，SSR 下 `renderToString` 不等那个
+  //   `await` ⇒ 烟测只会渲出"读取中…"（等于把事故现场摆成不会出事的场景）；
+  //   **这一屏的 `await` 在 `onMounted` 里** ⇒ `onMounted→onServerPrefetch` 那套机巧正好适用。
+  //   两条的理由**不同**，⛔ 别把这一条读成"那条的借口过期了"。
+  // 🔴 它守的是**执行**那一层：build 绿 / 43 条结构断言全绿 / 变异全红，白屏时也可以是全绿
+  //   （本仓栽过两次：`ToolsView` 的 TDZ、`AgentConfigPanel` 的蛇形/驼峰）。
+  // 🔴 最贵的一条是**三态分不分得开**：`ok=false`（HTTP 照样 200）必须渲成「读取失败」，
+  //   ⛔ 不是「还没有文件」—— 合并成空态就是一句假话，用户会以为自己传丢了而重传。
+  //   ⚠️ 它配了 `ok=true` 且空的**阳性对照**：少了那半，"不出现『还没有文件』"是**恒真**的。
+  'filesview_render_smoke_check.js',
 ]
 
 /* ── 断言数：**实测**，⛔ 不再是手抄 ──────────────────────────────────────────
@@ -492,6 +519,8 @@ const EXPECTED = {
   'agentconfig_render_smoke_check.js': 6,
   'eval_render_smoke_check.js': 8,
   'conversationlist_struct_check.js': 62,
+  'filesview_struct_check.js': 43,
+  'filesview_render_smoke_check.js': 11,
 }
 
 let failed = 0

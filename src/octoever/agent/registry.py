@@ -58,6 +58,22 @@ class ToolCtx:
     enable_masking: bool = False
     max_rows: int | None = None
     as_of: str | None = None
+    # 🆕 导出批（`file_export`）：**这次执行属于哪条会话线程**。
+    #
+    # 🔴 存在的唯一理由：导出物要落进 `data/{tenant}/agent_attach/{conv}/`
+    # —— 与上传的附件**同一个桶**（`docs/agent-attachment-design.md` §9：
+    # 「同一个板块、同一套生命周期」），而那个目录名就是会话 id。
+    # ⛔ `task_id` 顶不了它：一次 run 会写新线程（懒建）也可以续问旧线程，
+    # 两者不是一对一；而附件的作用域维度是按**会话**定义的（§4 D3 三维度）。
+    #
+    # ⚠️ **空串是合法值**（= 没有会话上下文）：`GET /agent/tools` 的装配 ctx 与
+    # 评测回放那条路都不带会话 ⇒ 导出工具在这两条路上会如实回一句"存不进去"，
+    # ⛔ 不是抛异常（工具永不抛那条约定的形状）。
+    # ⚠️ 它**不在** `input_schema` 里（本类头部的红线对新增字段一样有效：
+    # 模型若能自己填会话 id，它就能把文件写到**别人的**会话目录下）。
+    # ✅ 恢复路径不用改：快照落的是 `asdict(ctx)`（`loop.py:2659`），
+    # 还原时按 `fields(ToolCtx)` 过滤（`ctx_from_snapshot`）⇒ 本字段自动往返。
+    conversation_id: str = ""
 
 
 @dataclass(frozen=True)

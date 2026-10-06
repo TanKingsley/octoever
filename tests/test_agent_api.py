@@ -143,11 +143,12 @@ def test_tools_endpoint_lists_available(_user, monkeypatch):
         # 顺序取自 `build_tools` 里 `specs += [...]` 的先后，⛔ 不是字典序。
         # ⚠️ **它漏过一次**：S5′b 加 `load_skill` 时这份清单没跟上（本用例当时是红的），
         # 因为它是**逐字名单**而不是"引用某个符号"—— 机械扫符号引用扫不到它。
-        "notifications_list", "load_skill", "read_skill_file"]
-    assert body["count"] == 19
-    # 写工具**如实**标出来（**三个**），其余全部只读
+        # 🆕 导出批：`file_export` 也在这一桶（它写的是会话附件目录）。
+        "notifications_list", "load_skill", "read_skill_file", "file_export"]
+    assert body["count"] == 20
+    # 写工具**如实**标出来（**四个**），其余全部只读
     assert [t["name"] for t in body["tools"] if not t["readonly"]] == [
-        "schema_reindex", "crawl_run", "extraction_run"], (
+        "schema_reindex", "crawl_run", "extraction_run", "file_export"], (
         "写工具的 readonly 标志没有如实回传（前端据此标「写操作」）")
     assert body["note"] == ""
 
@@ -167,6 +168,8 @@ def test_tools_endpoint_says_why_when_empty(_user, monkeypatch):
       ⇒ 空集现在只能靠**停用表**构造。
     - 第三次（S6′）：`agent` 桶变成三条 ⇒ 停用表要**停全**，否则空集构造不出来
       （而症状是"这条用例还在绿，只是它测的不再是空集"）。
+    - **第四次（导出批）：不再手抄名单** —— 前三次全是同一个漏洞（漏抄一条 ⇒
+      静默失效），改成 `set(TOOL_REGISTRY)` 之后这条路被永久堵上。
     ⚠️ **注意这不是把断言改松**：`note` 那条保证仍然被本用例守着，只是它的
     构造路径从"关模块"换成了"停用工具"—— 而**源码一行没动**
     （`loop.py` / `routes_agent.py` 里那两句 `"" if specs else empty_toolset_reason(...)`
@@ -174,11 +177,17 @@ def test_tools_endpoint_says_why_when_empty(_user, monkeypatch):
     """
     _stub_features(monkeypatch, {"agent": True, "nl2sql": False,
                                  "crawl": False, "extraction": False})
-    # 🆕 **第三次改写（S6′）**：`agent` 桶里现在有**三条**（`notifications_list` /
-    # `load_skill` / `read_skill_file`）⇒ 要构造空集就得三条都停。
-    # ⚠️ 漏停一条的表现不是"这条用例红"，而是**它悄悄不再测空集**（`note` 那半句
-    # 变成恒真）⇒ 停用表列全这件事本身也是判据的一部分。
-    _stub_tools_off(monkeypatch, off=["notifications_list", "load_skill", "read_skill_file"])
+    # 🆕 **第四次改写（导出批）：改成从注册表取全集，不再手抄名单。**
+    #
+    # 抄名单这件事**已经烂了三次**（回环档 / 站内通知 / S6′），而每次的失效形态
+    # 都不是"这条用例红"，而是**它悄悄不再测空集**（`note` 那半句变成恒真）——
+    # 一个每次都要靠人记起来的判据，等于判据本身在腐烂。
+    # 🔴 `set(TOOL_REGISTRY)` 在这里恰好就是"能装配出来的全集"：本用例只开了
+    # `agent` 一个模块，而注册表里的每个成员都是 `space_toggleable` 的
+    # （不满足的那几个**本来就装配不上**，停不停都一样）⇒ 停全 ⇒ 必然空集。
+    # ⛔ 别改回逐字名单：那样加一个 `agent` 桶工具就又静默失效一次。
+    from octoever.agent.tools import TOOL_REGISTRY
+    _stub_tools_off(monkeypatch, off=set(TOOL_REGISTRY))
     body = _client().get("/api/v1/agent/tools").json()
     assert body["tools"] == [] and body["count"] == 0
     assert body["note"] and "数据问答" in body["note"]
@@ -209,7 +218,8 @@ def test_tools_endpoint_exposes_input_schema(_user, monkeypatch):
     对应出入参的说明吗」）。同族先例是 `/admin/mcp-ext/probe`
     （`mcp_ext/loader.py` 的 `t.get("schema") or {}`），理由同样是"不给就只能靠猜"。
 
-    ⚠️ **只发业务入参**：`ToolCtx` 那 11 个字段绝不在此（`agent/registry.py` 头部
+    ⚠️ **只发业务入参**：`ToolCtx` 那些字段（今天的全量名单见 `registry.py::ToolCtx`
+    —— 加一个字段就要跟着加一个）绝不在此（`agent/registry.py` 头部
     那条红线）。界面对它只做**提示、不做闸门**。
 
     变异：
@@ -243,7 +253,10 @@ def test_tools_endpoint_exposes_input_schema(_user, monkeypatch):
     # 一个都不许进任何工具的入参 —— 模型若能填，它就能自己决定以谁的身份、
     # 在哪个空间、按不按脱敏、最多取多少行去查，而 agent 恰恰是提示词注入的
     # 兑现目标（KB 文档 analyst 就能上传，内容会进模型上下文）。
-    AUTHORITY = {"tenant_id", "username", "role", "enable_masking", "max_rows"}
+    # 🆕 导出批把 `conversation_id` 加进来：它决定导出物落进**哪条会话**的目录，
+    # 与 `username` 同一族（"以谁的身份、在哪个桶里写"）⇒ ⛔ 绝不能让模型填。
+    AUTHORITY = {"tenant_id", "username", "role", "enable_masking", "max_rows",
+                 "conversation_id"}
     assert AUTHORITY <= {f.name for f in dataclasses.fields(ToolCtx)}, (
         "`ToolCtx` 的字段改名了 ⇒ 下面这条红线的名单过期了，先对齐再谈别的")
     leaked = sorted({k for t in body["tools"]

@@ -1070,3 +1070,37 @@ def ensure_agent_memory_table(engine) -> bool:
     AgentMemory.__table__.create(engine)  # type: ignore[attr-defined]
     logger.info("🧠 agent_memories 表已创建（幂等兜底，长期记忆）")
     return True
+
+
+def ensure_agent_attachment_table(engine) -> bool:
+    """缺 `agent_attachments` 表时按其模型建表（幂等，跨 SQLite/MySQL）。会话附件，A1a。
+
+    🔴 **与 `ensure_agent_memory_table` 的失败形态相反，所以它同样不可省。**
+    记忆的两条路都是 fail-quiet ⇒ 缺表表现成"这个人还没攒下记忆"（**静默**）；
+    附件相反 —— 上传端点是 **fail-loud** 的（用户当场看到失败，§10.2），
+    缺表的表现是「点上传报 500」。⚠️ **但那个 500 的文案里一个字都不会提到缺表**
+    ⇒ 排查会从"文件格式不对"一路查到"磁盘权限"，**成本比静默更高**。
+    与 `ensure_mcp_ext_calls_table` 同一理由：**报出来的错指不到真正的原因**。
+
+    ⚠️ **它不挂在 `ensure_agent_conversation_tables` 上**，也不是按 `agent_*` 前缀
+    归类的 —— 判据是**读者与生命周期**（照 `ensure_agent_memory_table` 那段话：
+    ⛔ 别按"前缀对不对"判断该不该挂进来）。附件的读者是附件自己的 store，
+    生命周期是**随对话 + 30 天 TTL**（与记忆那张"长期资产"刻意相反），
+    与任务族/会话族/记忆族都不同 ⇒ 单开一条腿。
+
+    live DB 已 `alembic upgrade` 时是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .agent_attachment import AgentAttachment
+
+    inspector = sa_inspect(engine)
+    if AgentAttachment.__tablename__ in inspector.get_table_names():
+        return False
+    # 🔴 三个索引都写在**模型**里（列上的 `index=True` + `__table_args__` 两处）
+    # ⇒ `__table__.create` 自动带上，与迁移 `e6f7a8b9c0d1` 那条腿产出**同构** schema
+    # （`tests/test_alembic_agent_attachment_migration.py` 用集合比较钉这条）。
+    # ⛔ 别把索引挪到只写在迁移里：走兜底的库会缺索引。
+    AgentAttachment.__table__.create(engine)  # type: ignore[attr-defined]
+    logger.info("📎 agent_attachments 表已创建（幂等兜底，会话附件）")
+    return True

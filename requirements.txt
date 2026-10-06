@@ -79,3 +79,9 @@ pymupdf==1.28.2
 python-docx==1.2.0
 pypdf==4.3.1
 rapidocr-onnxruntime==1.4.4
+
+# ---- 文档生成（同属 docs extras；导出工具 file_export） ----
+# ⚠️ python-pptx 会**传递拉进 XlsxWriter**，那是它的依赖，不是我们的选择：
+# xlsx 一路走 openpyxl（与 api/routes_query.py:1266 的既有导出同一个库，样式一致）。
+#  ⛔ 别为了"既然装了就用上"把 xlsx 改成 XlsxWriter —— 两个库写出来的 xlsx 样式不同。
+python-pptx==1.0.2

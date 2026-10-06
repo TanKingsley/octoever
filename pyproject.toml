@@ -83,10 +83,14 @@ clickhouse = [
     "clickhouse-connect>=0.7.0,<1.0.0",
 ]
 docs = [
-    "pymupdf>=1.23,<2.0",
-    "python-docx>=0.8,<2.0",
+    "pymupdf>=1.23,<2.0",          # 解析 PDF + **生成** PDF（utils/doc_export.py）
+    "python-docx>=0.8,<2.0",       # 解析 .docx + **生成** .docx
     "pypdf>=3.0,<5.0",  # fallback
     "rapidocr-onnxruntime>=1.3,<2.0",  # 扫描件 OCR
+    # 导出工具 file_export 的 pptx 一路（`utils/doc_export.py`）。
+    # ⚠️ 它同时拉进 XlsxWriter（python-pptx 的传递依赖），但 xlsx 一路我们走 openpyxl
+    #   （`api/routes_query.py:1266` 的既有先例，样式一致），⛔ 别混用两个写 xlsx 的库。
+    "python-pptx>=1.0,<2.0",
 ]
 
 [project.scripts]

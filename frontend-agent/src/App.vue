@@ -55,6 +55,7 @@
            但 `tabs` 与这里必须**逐一同步** —— 漏一个的症状是「点了没反应」，不是报错。 -->
       <TasksView v-if="app.activeTab === 'tasks'" />
       <ToolsView v-if="app.activeTab === 'tools'" />
+      <FilesView v-if="app.activeTab === 'files'" />
       <ExtView v-if="app.activeTab === 'ext'" />
       <SkillUploadView v-if="app.activeTab === 'upload'" />
       <AgentStatsView v-if="app.activeTab === 'stats'" />
@@ -167,6 +168,7 @@ import { Icons } from './components/icons.js'
 import ChatView from './views/ChatView.vue'
 import TasksView from './views/TasksView.vue'
 import ToolsView from './views/ToolsView.vue'
+import FilesView from './views/FilesView.vue'
 import ExtView from './views/ExtView.vue'
 import SkillUploadView from './views/SkillUploadView.vue'
 import AgentStatsView from './views/AgentStatsView.vue'
@@ -223,6 +225,21 @@ const tabs = computed(() => {
        一条 `waiting_human` 的任务在刷新之后就再也没有任何入口。 */
     out.push({ key: 'tasks', label: '任务',     icon: Icons.select })
     out.push({ key: 'tools', label: '可用能力', icon: Icons.tool })
+    /* 🆕 2026-10-06：会话附件 + 导出产物的**下载面**（设计稿 §10 的文件板块）。
+       🔴 **归属判据同「对话」「任务」，⛔ 不是「外部工具」那一类**：这一屏读的是
+       **这个模块的运行时数据**（我的附件行），模块关掉时根本没有数据可读。
+       ⛔ 别挂 `canConfigureExternal` —— 附件是**业务数据**（用户自己传的文件、
+       模型导出的产物），不是平台级配置；挂错了的表现是"普通用户在自己的空间里
+       传了文件却看不到它"。
+       ⚠️ **它不是「对话」的子页**：作用域**刻意不同**（§4 D3 的两个量）——
+       对话屏附件条是**这次对话**的（检索作用域、上传先后），这一屏是
+       **我全部会话**的（可见性作用域、最新在前）。并成一个的话，
+       "别处传过的文件在哪"这个问题就没有答案了。
+       🔴 图标用 `Icons.folder` —— 主仓已有、**本模块此前从未用过**（`grep -rn Icons.folder src/`
+       在加这一行之前命中 0）。形状是**左上带页签的文件夹**，与侧栏其余七枚
+       （机器头 / 翻口托盘 / 扳手 / 节点图 / 立方体 / 折线 / 清单）不相似：
+       最接近的 `select` 是**圆角托盘 + 一道穿过上缘的对勾**，没有页签那一角。 */
+    out.push({ key: 'files', label: '文件', icon: Icons.folder })
   }
   if (app.canConfigureExternal) {
     out.push({ key: 'ext', label: '外部工具', icon: Icons.nodes, sep: out.length > 0 })
@@ -288,11 +305,14 @@ watch(tabs, (list) => {
 /* 🔴 侧栏**默认就是图标态**（50px），不是 188px（2026-09-24 改，用户提出）。
    它是**唯一**的换屏入口（这个 SPA 没有 vue-router），所以**不能撤**；
    但 50px 的图标态与 188px 的功能完全相同 —— 省下的 138px 正是工作台左栏要的宽度。
-   🆕 2026-10-02 加了这一档（当时叫「上传技能」，10-05 改名「技能管理」）⇒ 七个图标形状互不相似
-   （机器头 / 敞口框 / 扳手 / 节点图 / 立方体 / 折线 / 清单）+ 各带 `title` 悬停，撑得住无文字；
+   🆕 2026-10-02 加了这一档（当时叫「上传技能」，10-05 改名「技能管理」）⇒ 八个图标形状互不相似
+   （机器头 / 翻口托盘 / 扳手 / **文件夹** / 节点图 / 立方体 / 折线 / 清单）
+   + 各带 `title` 悬停，撑得住无文字；
    底部那个折叠按钮随时能把文字展开。
-   ⚠️ 那句「七个」是**手抄的**，`agentstats_struct_check` 里有一条断言逐字盯着它
+   ⚠️ 那句「八个」是**手抄的**，`agentstats_struct_check` 里有一条断言逐字盯着它
    （「加一项而不改那句 ⇒ 注释从"说明"变成"误导"」）—— 加减侧栏项时它会同批红。
+   ⚠️ 10-06 那一枚是 `Icons.folder`（主仓已有、本模块从未用过）：见 `tabs` 里
+   「文件」那条注释末尾，它为什么与 `select` 那一枚不是同形。
    ✅ 10-05 顺手解掉一处**勉强放行**的撞形：原来那枚是 `upload`（托盘 + 上箭头），
    与 `restore` 几乎同形，当时靠"同形但同义"过关；改名之后这一屏的主语是"一包一包的
    技能"，于是换成 `cube`（主仓已有、本模块从未用过）—— 撞形的理由随之消失。

@@ -230,7 +230,12 @@ def test_exempt_paths_all_exist():
 #: `POST /tasks/{id}/skip-wait`（「跳过等待，继续」）。
 #: ⚠️ 与 `pause`/`stop` 一样是**路径带 `{task_id}` 之外的子段**，不是新资源 ——
 #: 但它们各自挂闸、各自出现在归属表里，所以照实记进端点面。
-MODULE_GATE_FLOOR = {"nl2sql": 5, "extraction": 5, "crawl": 5, "agent": 19}
+#: 🆕 会话附件那批再加四个（上传 / 列 / 下载 / 单删）⇒ **29**。
+#: 🔴 **2026-10-06 核算**：这条链条此前只推到 18（下面那段注释写到 16，代码里是 19），
+#: 而 `routes_agent.py` 里实际挂了闸的端点是 **29 个**（`dependencies=_GATE` 逐个数的）。
+#: ⚠️ 这说明它作为**棘轮**此前是松的：19 比实际少 6 ⇒ 那 6 个端点**即使漏挂闸也不会
+#: 让这条断言响**。⇒ 加端点时**两处都要动**（本表 + `routes_agent.py` 顶部那条链条）。
+MODULE_GATE_FLOOR = {"nl2sql": 5, "extraction": 5, "crawl": 5, "agent": 29}
 
 
 def test_gate_covers_every_module_route():

@@ -277,7 +277,48 @@
         <TaskCard v-for="t in pinnedTasks" :key="t.id" :task="t" @changed="refreshTasks" />
       </div>
 
-      <div class="composer">
+      <!-- 🆕 2026-10-06 会话附件条（设计稿 §10）。
+           🔴 **作用域是"这次对话"**（`conversationId`），⛔ 不是"我的全部文件"——
+           后者是侧栏那个「文件」屏（可见性作用域，§4 D3 的两个量）。
+           挂在这一条上的文件，**每一轮提问都会自动被注入**（`loop.py::_attachments_block`），
+           ⛔ 不需要用户在问句里写"请看附件"。
+           ⚠️ 拖放只认**文件**（见 `onDragOver` 里那个 `types` 判断）：不判的话，
+           在输入框里拖一段选中的文字经过这里也会亮起"松手即可上传"。 -->
+      <div class="composer" :class="{ 'att-drag': dragOn }"
+           @dragover.prevent="onDragOver" @dragleave="onDragLeave" @drop.prevent="onDrop">
+        <!-- 已挂上的文件。⚠️ `failed` 的也列出来（服务端刻意不筛 status）——
+             不显示就等于把"解析失败"变成"用户没传"，而模型下一轮会一口咬定
+             「你并没有上传文件」（两边都没错，谁都查不出来）。 -->
+        <div v-if="atts.length" class="att-chips">
+          <span v-for="a in atts" :key="a.id" class="att-chip" :class="{ bad: a.status !== 'ready' }"
+                :title="a.status === 'ready'
+                  ? `${a.filename} · 解析出 ${a.text_chars} 字 · 提问时会自动读取`
+                  : `${a.filename} · ${a.error || '没有解析成功'}（内容这轮用不了，文件本身还在）`">
+            <span class="att-chip-i" v-html="Icons.doc"></span>
+            <span class="att-chip-t">{{ a.filename }}</span>
+            <button class="att-chip-x" @click="removeAtt(a)"
+                    title="从这次对话移除（文件与解析产物一起删掉）">×</button>
+          </span>
+        </div>
+        <!-- 🔴 只装**没落库**的那两种结果（`rejected` / `error`）：它们服务端**没有行**
+             ⇒ 不在这里说出来，用户看到的就是"拖进去了，什么都没发生"。
+             （`failed` 有行，归上面的 chips 显示红标记。）
+             ⚠️ 不自动消失：下一批上传时清掉 —— 一条会自己走掉的失败提示，
+             正好会在用户切走再切回来时消失。 -->
+        <div v-if="upRows.length" class="att-rows">
+          <div v-for="(r, i) in upRows" :key="i" class="att-row">
+            <span v-html="Icons.alert" class="att-row-i"></span>
+            <span>{{ r.filename }}：{{ upText(r) }}</span>
+          </div>
+        </div>
+        <div class="att-bar">
+          <button class="att-add" :disabled="uploading" @click="pickFiles"
+                  :title="'把文件挂到这次对话上（提问时会自动读取）'">
+            <span v-html="Icons.plus"></span>{{ uploading ? '上传中…' : '文件' }}
+          </button>
+          <span class="tk-dim">{{ attHint }}</span>
+          <input ref="fileEl" type="file" multiple hidden @change="onPicked">
+        </div>
         <div class="composer-box">
           <!-- 🔴 回车走 `onEnter` 而**不是**直接 `send`：拼音**组词中**那一下回车是
                「选中候选字」，直接发出去就把半截问句送走了。守卫与门槛（为什么不能写成
@@ -373,7 +414,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { useAppStore, isTerminal } from '../stores/app.js'
@@ -479,6 +520,109 @@ const sending = ref(false)
 const masking = ref(false)
 const listEl = ref(null)
 const taEl = ref(null)
+/* ── 🆕 会话附件（2026-10-06）──────────────────────────────────────────
+   作用域是**这次对话**（`app.conversationId`）。四条纪律：
+
+   🔴 **不在本组件里存"我全部文件"** —— 那是侧栏「文件」屏的事（可见性作用域）。
+      两个作用域是两个量（§4 D3），在这里合并就是把一份文件喂进另一次对话。
+   🔴 **`conversationId` 一变就重拉**（下面的 `watch`）：切线程、删掉当前那条、
+     以及"第一次上传时服务端懒建出一条线程"三件事都会改它，而它们各自的路径
+     **一个都不在同一个函数里** ⇒ 挂在 watcher 上是唯一能覆盖全的形状。
+   🔴 **迟到的响应必须丢掉**（`refreshAtts` 里那道 id 比对）：切线程那一瞬间上一次
+      请求可能还在飞，落进来就是「B 的对话里显示着 A 的文件」—— 而且它看起来很正常。
+   ⚠️ 附件读失败**不弹错、不拦对话**：它是锦上添花，对话本身还能用。
+      ⛔ 但也**不能**因此把失败当成"没有附件"—— `listAttachments` 失败时这里抛，
+      走 catch 保持原样（不把 `atts` 清空），下次 watcher 触发或重传时自然对齐。 */
+const atts = ref([])
+const upRows = ref([])
+const uploading = ref(false)
+const dragOn = ref(false)
+const fileEl = ref(null)
+
+const attHint = computed(() => {
+  const n = atts.value.length
+  if (!n) return '可以把文件拖到这一条上 —— 提问时模型会自己读它们'
+  const bad = atts.value.filter(a => a.status !== 'ready').length
+  return bad
+    ? `${n} 份文件 · 其中 ${bad} 份解析失败（内容这轮用不了，但文件本身能下载）`
+    : `${n} 份文件已就绪 —— 每轮提问都会自动读它们`
+})
+
+async function refreshAtts() {
+  const cid = app.conversationId
+  if (!cid) { atts.value = []; return }
+  try {
+    const d = await app.listAttachments(cid)
+    if (app.conversationId !== cid) return   /* 🔴 迟到的响应，见上面第三条 */
+    atts.value = d.attachments || []
+  } catch (e) { /* 见上面「不弹错、不清空」 */ }
+}
+
+/* `immediate: true` 让首屏（`onMounted` 里 `loadConversation()` 设好指针之后）
+   与后续每一次切换**走同一条路**，⛔ 别在 `onMounted` 里再补一句 —— 两份实现
+   迟早只改一份，而漏掉的那条的表现是"某一条入口进来附件条是空的"。 */
+watch(() => app.conversationId, refreshAtts, { immediate: true })
+
+function pickFiles() { if (fileEl.value) fileEl.value.click() }
+
+/** 选完必须把 `value` 清空：不清的话**再选同一个文件不会触发 `change`**
+ *  （浏览器认为值没变）—— 表现是"我把刚才那份删了，想再传一遍，点了没反应"。 */
+function onPicked(e) {
+  const files = Array.from((e.target && e.target.files) || [])
+  if (e.target) e.target.value = ''
+  doUpload(files)
+}
+
+function onDragOver(e) {
+  const types = (e.dataTransfer && e.dataTransfer.types) || []
+  if (!Array.from(types).includes('Files')) return
+  dragOn.value = true
+}
+function onDragLeave() { dragOn.value = false }
+function onDrop(e) {
+  dragOn.value = false
+  doUpload(Array.from((e.dataTransfer && e.dataTransfer.files) || []))
+}
+
+async function doUpload(files) {
+  if (!files.length || uploading.value) return
+  uploading.value = true
+  upRows.value = []
+  try {
+    /* ⚠️ `app.uploadAttachments` **自己会采纳懒建出来的 `conversation_id`**
+       （见 store 里那段）：不采纳的话，用户"先拖文件、再提问"时那个问题会
+       另建一条线程，刚传的文件不在里面。 */
+    const d = await app.uploadAttachments(files, app.conversationId)
+    const rs = d.results || []
+    upRows.value = rs.filter(r => r.status !== 'ready' && r.status !== 'failed')
+    const bad = rs.filter(r => r.status === 'failed').length
+    if (bad) app.t(`${bad} 份文件解析失败（文件名旁的标记能看到原因）`, 'error')
+    await refreshAtts()
+  } catch (e) {
+    app.t('上传失败：' + ((e && e.message) || e), 'error')
+  } finally { uploading.value = false }
+}
+
+/** `rejected` / `error` 的服务端原话（`error` 那一栏就是它给的一句话）。 */
+function upText(r) {
+  if (r.error) return r.error
+  if (r.status === 'rejected') return '不支持的文件类型'
+  if (r.status === 'error') return '保存失败（服务端没能写下来）'
+  return r.status
+}
+
+/** 从这次对话移除（**连带删掉文件本身**，那条端点的语义就是删）。
+ *  🔴 删完**重拉**而不是本地 `filter` 掉：本地删掉的话，"服务端其实没删成"
+ *  在这一屏上永远看不出来 —— 刷新一下它又回来了。 */
+async function removeAtt(a) {
+  try {
+    await app.deleteAttachment(app.conversationId, a.id)
+    await refreshAtts()
+  } catch (e) {
+    app.t('移除失败：' + ((e && e.message) || e), 'error')
+  }
+}
+
 let abortCtl = null
 /** 右栏「定位」的闪光计时器（见 `locateTurn`）—— 卸载时要清掉。 */
 let flashTimer = null

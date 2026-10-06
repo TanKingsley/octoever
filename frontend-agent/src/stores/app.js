@@ -923,6 +923,83 @@ export const useAppStore = defineStore('app', () => {
     return await r.json()
   }
 
+  /* ── 🆕 会话附件（2026-10-06，设计稿 `docs/agent-attachment-design.md` §10）──
+
+     🔴🔴 **两条读路径，⛔ 别合并成一个动作**（§4 D3 的两个量）：
+     · `listAttachments(convId)` —— **检索**作用域：这次对话挂着什么（对话屏附件条）；
+     · `listMyFiles()` —— **可见性**作用域：我全部会话里的文件（文件板块）。
+     后端也是两条端点（`/attachments` 与 `/attachments/{conv_id}`），**顺序都不同**
+     （前者最新在前、后者上传先后）。合并的表现是把一份隐私文件喂进另一个会话，
+     或者反过来 —— 用户在别处传过的文件再也找不到。
+
+     🔴 **下载⛔ 不在这里 fetch**：后端那条端点自带 `Content-Disposition: attachment`，
+     而同源导航会自己带上会话 cookie ⇒ 视图侧一个 `<a :href="attachmentUrl(...)">`
+     就够了。⛔ 别照 `exportSkillZip` 那套 fetch+blob：那是为**跨源读不到的响应头**
+     （技能导出要自己定文件名）付的代价，这里不需要 —— 平白多一次内存里的大文件往返。
+     ⚠️ 但**路径只在这里拼一份**（同 `_content_disposition` 的理由）：两处各拼一次，
+     将来路由一改就是"列表里点得动、下载 404"。
+
+     ⚠️ `_silent` 的分法照本仓既有口径：**列**表静默（那一屏自己有 loading 三态），
+     **上传/删除**不静默（一次重请求、行内按钮就是它的反馈）。 */
+
+  /** 这次对话挂着的**全部**附件（含解析失败的）—— 对话屏附件条。
+   *  ⚠️ 不筛 `status`：筛掉 = 把"解析失败"显示成"用户没传"。 */
+  async function listAttachments(convId) {
+    const r = await api('/api/v1/agent/attachments/' + encodeURIComponent(convId),
+                        { _silent: true })
+    return await r.json()
+  }
+
+  /** **我全部会话**里的附件，最新在前 —— 文件板块（**可见性**作用域）。
+   *
+   *  🔴 回的是 `{attachments, count, limit, truncated, ok}`，**⛔ 不是一个数组**：
+   *  `ok=false` 是「读失败」、⛔ 不是「没有文件」—— 两者合成一个空列表，
+   *  界面在数据库抖一下之后会说「你还没有文件」，用户据此以为自己传丢了。
+   *  `truncated` 同理：真截断了要说出来（静默少几个文件，界面上毫无异常）。
+   */
+  async function listMyFiles() {
+    const r = await api('/api/v1/agent/attachments', { _silent: true })
+    return await r.json()
+  }
+
+  /** 上传一批文件到某条会话；`convId` 为空 ⇒ **服务端懒建一条线程并回吐 id**。
+   *
+   *  🔴 **懒建出来的 id 必须被采纳**（照 `_setThread()` 那唯一的入口，
+   *  ⛔ 不直接赋值 `conversationId.value`）：「先拖文件、再提问」是最自然的顺序，
+   *  而线程是提问时才懒建的 —— 不采纳的话，用户紧接着提的那个问题会**又**建一条
+   *  新线程，刚传的文件**不在里面**（表现成"传了但模型看不见"，两边都查不出来）。
+   *
+   *  ⚠️ 不设 `Content-Type`（`api()` 对 `FormData` 刻意跳过）—— 手写一个
+   *  `multipart/form-data` 会丢掉 `boundary`，服务端直接解不出文件。
+   *  ⚠️ 表单字段名是 `files`（复数，`File()` 收 list），⛔ 不是 `file`。
+   *  ⚠️ 每条结果都带同一套六个键（`filename/attachment_id/status/kind/text_chars/error`），
+   *  `rejected` 的那几种也一样 ⇒ 调用方**按 `status` 渲染，⛔ 别猜某个状态下有没有某个键**。
+   */
+  async function uploadAttachments(files, convId) {
+    const form = new FormData()
+    form.append('conversation_id', convId || '')
+    for (const f of files) form.append('files', f)
+    const r = await api('/api/v1/agent/attachments', { method: 'POST', body: form })
+    const d = await r.json()
+    if (d.conversation_id && d.conversation_id !== conversationId.value) {
+      _setThread(d.conversation_id)
+    }
+    return d
+  }
+
+  /** 删**一份**附件（行 + 文件）。⚠️ 会话**外的**看不见也删不掉（作用域在服务端的 WHERE 里）。 */
+  async function deleteAttachment(convId, attId) {
+    await api('/api/v1/agent/attachments/' + encodeURIComponent(convId)
+              + '/' + encodeURIComponent(attId), { method: 'DELETE' })
+  }
+
+  /** 下载地址（纯字符串，给 `<a :href>` 用）。见本节抬头那段"⛔ 别 fetch"。 */
+  function attachmentUrl(convId, attId) {
+    return '/api/v1/agent/attachments/' + encodeURIComponent(convId)
+           + '/' + encodeURIComponent(attId)
+  }
+
+
   /* ── 阶段 2：任务（`agent/tasks` 六个端点在这里各有一份实现）──────────
      🔴 三条调用方必须记住的契约（全在 `api/routes_agent.py` 的 docstring 里）：
 
@@ -1288,6 +1365,7 @@ export const useAppStore = defineStore('app', () => {
            conversationId, loadConversation, newConversation,
            listConversations, switchConversation, renameConversation, removeConversation,
            clearMemories,
+           listAttachments, listMyFiles, uploadAttachments, deleteAttachment, attachmentUrl,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            agentStats,
            evalListSets, evalGetSet, evalCreateSet, evalAddCases, evalRecentQuestions,

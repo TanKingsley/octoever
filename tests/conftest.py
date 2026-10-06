@@ -113,15 +113,26 @@ class FakeChromaCollection:
         for n, i in enumerate(ids or []):
             self.rows[i] = (documents[n], metadatas[n], embeddings[n])
 
-    def delete(self, ids=None, **kwargs) -> None:
-        for i in ids or []:
+    def delete(self, ids=None, where=None, **kwargs) -> None:
+        """🆕 支持 `where=`（会话附件按 `(会话, 附件)` 删向量那条走的就是它）。
+
+        ⚠️ 真 chroma 的 `delete` **两种都收**，而假客户端原先只有 `ids=` ⇒
+        `attachment_index.purge()` 在这边会走成 AttributeError → 被那条
+        "只记 warning" 的 `except` 吞掉 ⇒ **用例只会看到"删了但没删掉"，
+        而看不出是桩缺方法**。同 `list_collections` 那次（见下面那段注释）。
+        """
+        targets = list(ids or []) + ([i for i in self._match(where)] if where else [])
+        for i in targets:
             self.rows.pop(i, None)
 
     def query(self, query_embeddings=None, n_results=10, where=None, **kwargs) -> dict:
         qv = (query_embeddings or [[]])[0]
         cands = [(self._cos(qv, self.rows[i][2]), i) for i in self._match(where)]
         cands.sort(key=lambda t: -t[0])
-        return {"ids": [[i for _, i in cands[:n_results]]]}
+        top = [i for _, i in cands[:n_results]]
+        # 🆕 同时回 `documents`（真 chroma 一直有）。⚠️ 少了它，附件召回的用例
+        # 只能拿到 id、拿不到片段正文 ⇒ 断言只能退化成"调到了"，测不出"召回的是哪一片"。
+        return {"ids": [top], "documents": [[self.rows[i][0] for i in top]]}
 
     # ── 内部 ──
     def _match(self, where) -> list[str]:
@@ -149,6 +160,13 @@ class FakeChromaClient:
 
     def delete_collection(self, name) -> None:
         self.collections.pop(name, None)
+
+    def get_collection(self, name) -> FakeChromaCollection:
+        """🆕 按名取（不建）。⚠️ 真 chroma 在集合**不存在**时会抛 —— 这里照带这个形状，
+        否则"先探存在再取"那两条删除路径在测试里永远只能走到成功那一支。"""
+        if name not in self.collections:
+            raise ValueError(f"Collection {name} does not exist")
+        return self.collections[name]
 
     def list_collections(self) -> list[str]:
         """🆕 空间注销级联要用（`memory_index.purge_tenant` 先探存在再删）。

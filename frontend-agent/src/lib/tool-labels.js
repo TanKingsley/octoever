@@ -45,6 +45,14 @@ export const TOOL_LABELS = {
   // 名词化的「提取」会读成"提取功能"，那是这条工具**唯一**不能传达的意思。
   // 🔴 同上：真正的警告不靠这个标签，在 `TaskCard` 批准条（那一处分两档文案）。
   extraction_run:          '建一个提取任务',
+  // 🆕 附件批：导出工具（`docs/agent-attachment-design.md` §9）—— 模型把这一轮的
+  // 结果写成一份 docx/xlsx/pdf/pptx/csv/md 落到**这次对话**的附件里。
+  // ⚠️ 「导出」在本仓已是**采集源导出**的意思（`mcp-ext-server-export-import`、
+  // 技能包导出），但那些都在**别的屏**（外部工具 / 技能管理），步骤条上不会同屏出现
+  // ⇒ 这里用它是对的；写成「生成文档」反而丢了"它会把文件留下来"这层意思。
+  // 🔴 真正的警告不靠这个标签：它是 `write_op="create"` + `replayable=False`
+  // ⇒ 批准条上说的是「不可撤销」那一档（同 `crawl_run` / `extraction_run`）。
+  file_export:             '导出文件',
 }
 
 export function labelOf(name) { return TOOL_LABELS[name] || name }

@@ -1,0 +1,832 @@
+"""智能调度**会话附件**的落盘与落库 —— 设计稿 `docs/agent-attachment-design.md` §5 / §6。
+
+## 这一层只做三件事
+
+`store(...)` 落盘+落表 · `load(...)` 读回 · 删除（三条生命周期入口）·
+`classify(...)` 解析并判定档位（复用 `utils/doc_parser`，发生在**上传那一步**）。
+**拼块**（`_wrap_untrusted`，与 `_memory_block` 同形）是 B 期的活，⛔ 不在本模块里
+—— 本模块的形状是"纯数据进、纯数据出"，便于单测。
+
+🔴 **解析为什么在 A 期就落在这里**（设计稿 §14 那张表把它排在 B 期）：`status` 的语义是
+「非 `ready` 即 `failed`」（见 `models/agent_attachment.py`），而 `kind` / `text_chars`
+也都是解析的产物 ⇒ 没有解析，上传端点就只能落一行**三个字段全空**的记录，而
+"这份文件解析失败了"这件事**没法表达** —— §10.2 明确要求它必须被用户看见。
+所以端点与解析**同批**落地，B 期剩下的只是"拼块 + 注入"。
+
+## 🔴 目录：`data/{tenant_id}/agent_attach/{conversation_id}/`
+
+```
+{id}.{ext}          ← 上传的**原字节**（下载回原样 / 图片的 content block）
+{id}.parsed.txt     ← `classify` 的**解析产物**（B 期全量注入 / C 期建索引的输入）
+```
+
+🔴 **解析产物落旁挂文件，⛔ 不落 DB 列**：表的定位是"只存元数据"，
+而"每轮重新解析一遍"是那种上线后才发现的成本（一个扫描件 PDF 每问一次跑一次 OCR）。
+⚠️ 两个名字**永不互撞**：`ext` 一律来自白名单，而 `parsed` 不在白名单里；且旁挂文件的
+stem 是 `{id}.parsed` 而不是 `{id}`。⚠️ 旁挂文件**只有解析成功的才有**（图片与解析失败
+的都没有文本可存），所以它**不是**"每个附件都有两个文件"。
+
+⛔⛔ **绝不落 `data/{tenant_id}/files/`**：`background.py::run_file_cleanup` 每天扫那个
+目录，`st_mtime < now-7d` 就**无差别 `unlink()`**，不判来源、日志只报「删除 N 个过期
+文件」。落了就是"用户三个月后翻记录发现文件没了"，而且**没有任何红灯**
+（同一个坑在 `crawl_attach_ttl_days` 那一带已经踩过一次）。
+⇒ 单独一个子目录是本模块存在的**第一理由**，比任何一条注释都硬。
+
+🔴 **`filename` 绝不参与路径**（见 `models/agent_attachment.py`）：用户上传的名字可以
+含 `../`、中文、空格、NUL。磁盘名一律用**服务端生成的 id**，`filename` 只用于展示与
+`_wrap_untrusted` 的 `source=`。
+
+## 🔴 三条生命周期，三个入口，**缺一条都不会响**
+
+| 入口 | 调用方 | 范围 |
+|---|---|---|
+| 删对话 | `conversation_store.delete()`（事务**之后**） | 一条会话 |
+| 空间注销 | `tenant_store` 的注销级联（`tenants` 行 commit **之后**） | 整个空间 |
+| TTL | `agent/retention.py::cleanup_tenant`（会话行删掉**之后**） | 超期会话那几条 |
+
+🔴 **删对话与 TTL 都是"随对话删除"，但走的是两个调用点** —— 这正是"入口不止一个"
+那条纪律的现场：`conversation_store.delete()` 是用户动作，`retention` 是后台动作，
+它**绕过 store 直接 `DELETE FROM agent_conversations`** ⇒ 只挂 store 必然漏掉 TTL 那条。
+
+🔴 **三个入口一律"先表、后文件"**（§6.2 第 3 条的同一条推理）：表删了文件还在
+= 纯磁盘垃圾（无用户可见故障）；文件删了表还在 = 界面上那份文件**显示"已就绪"、
+下载 404**。⚠️ 与记忆那条「先表后集合」是**同一条推理、不同的两样东西**。
+
+🔴 **三个入口一律绝不外抛**（本仓后台动作的通用纪律）：对话/空间**已经删成功**了，
+为一次清理失败抛出去 ⇒ 界面报失败而东西其实没了。
+
+## ⚠️ 如实记一笔：不做的两件事
+
+1. **孤儿行不在清理面内**。三条入口各自失败时（都会记 warning）会留下"表在、文件在、
+   对话没了"的残留行，⛔ 本模块**没有**「扫 orphans」的函数。代价：磁盘上留垃圾。
+   ⇒ 真要补，判据必须是「`created_at` 超期 **且** `conversation_id` 已不在
+   `agent_conversations` 里」—— ⚠️ **⛔ 别只按 `created_at` 扫**：那会把一条**还活着**
+   的长会话的旧附件删掉，表现成"模型突然看不见三周前那份文件了"，而没有任何红灯。
+2. **失败附件的字节照样落盘**（`status=failed`）。理由：那正是用户想自己下载回来看的那份
+   —— 丢字节等于"解析失败"直接变成"文件白传了"。
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from ..config import settings
+from ..models.agent_attachment import (
+    KIND_CHUNKED,
+    KIND_FULL,
+    KIND_IMAGE,
+    STATUS_FAILED,
+    STATUS_READY,
+    AgentAttachment,
+)
+
+# 🔴 解析复用 `utils/doc_parser`（设计稿 §2.1：⛔ 不新写解析器）。
+# `agent/` 的 AST 白名单放行 `utils`（`tests/test_agent_tools.py::_ALLOWED_OCTOEVER`），
+# 且 `doc_parser` 自己**一个 `octoever.*` 都不 import**（重依赖全是函数内懒加载）
+# ⇒ 既过红线也不成环。
+from ..utils.doc_parser import _parse_content
+
+logger = logging.getLogger(__name__)
+
+#: `data/{tenant_id}/` 下的子目录名。🔴 与 `files` / `backfill_failed.json` **平级且不同名**
+#: —— 见模块 docstring 第一条。
+SUBDIR = "agent_attach"
+
+# ── 后缀白名单（§2.2）与两个限额（§3）──────────────────────────────
+
+#: 文本类后缀。⚠️ 四组分开写，因为**三类的注入形式不同**（§2 那张表），
+#: 而"是不是图片"这个判断是上传端点唯一需要从后缀上知道的组。
+TEXT_EXTS: frozenset[str] = frozenset({"csv", "md", "txt"})
+TABLE_EXTS: frozenset[str] = frozenset({"xls", "xlsx"})
+#: 文档类后缀。
+#: ⚠️ `pptx` 是 2026-10-06 补的，起因是导出工具 `file_export` **能产出 `.pptx`**
+#: —— 它产出的文件必须能被重新上传解析回来（导出→上传→问答这条回路要闭合）。
+#: 补它时**连带补了 `doc_parser._parse_pptx`**：`doc_parser` 原先没有 pptx 分支，
+#: `.pptx` 会掉进末尾的 utf-8 兜底，把 zip 二进制解成乱码而 `status` 照样 `ready`。
+DOC_EXTS: frozenset[str] = frozenset({"doc", "docx", "pdf", "pptx"})
+#: 🔴 图片是**第三类**：既不解析成文本、也不分片检索（§2）。
+IMAGE_EXTS: frozenset[str] = frozenset({"gif", "jpeg", "jpg", "png", "webp"})
+
+#: 🔴 **封闭集合**，⛔ 不是"`doc_parser` 认什么就放什么"（§2.2）：能被解析 = 能被喂进
+#: 上下文 = 能被注入。⚠️ `doc_parser` 还认 `bmp`/`tiff`，这里**刻意不收** ——
+#: 白名单的判据是"我们要不要"，不是"解析器会不会"。⚠️ `zip` 不在（解压有独立的
+#: 炸弹风险面，二期；§2.2 末段）。
+ALLOWED_EXTS: frozenset[str] = TEXT_EXTS | TABLE_EXTS | DOC_EXTS | IMAGE_EXTS
+
+#: 小/大文本的分界（§3）。🔴 单位是**解析后的字符数**，⛔ 不是上传字节 ——
+#: 一个 2MB 的扫描件 PDF 可能只解析出 3000 字，而 200KB 的纯文本有 15 万字。
+SMALL_TEXT_CHARS = 8000
+
+#: 🆕 **单轮注入的总字符额度**（§11 定稿值 6000）。
+#:
+#: 🔴 **为什么必须自己定一个**：附件进的是**消息区**，而消息区才是上下文爆炸的主力
+#: （工具块只占上限的 10.1%）。而既有那道 48000 的闸门只丢**最老一条工具结果** ——
+#: 附件**不是工具结果** ⇒ 它既不被那道闸门保护、也不会被它丢掉。
+#:
+#: 🔴 **取前 k 的顺序必须是稳定的**（这里 = `load()` 的上传先后）。
+#: ⛔ 别按相关度逐轮实时排序：那样这段文本**每问一次就换一次**，而它落在
+#: system 段 ⇒ 前缀缓存整块作废（`prompt-cache-prefix-order`：改动越靠前越贵）。
+#: ⚠️ 额度用满后**没进去的那几份必须被说出来** —— 静默丢掉的表现是
+#: 「我明明传了那份文件」，而模型会一口咬定用户没传。
+INJECT_MAX_CHARS = 6000
+
+#: 单文件上限（§3，与技能包一致）。⚠️ §3 的原话：**最硬的墙是后缀白名单，不是体积**。
+MAX_FILE_BYTES = 20 * 1024 * 1024
+
+#: 单批文件数（§3，用户 2026-10-06 定 10）。
+#: ⚠️ **刻意不复用 `settings.upload_max_batch`**（那是知识库的 20，`routes_kb.py:488`）：
+#: 两个入口是两套额度，借用会让"定了 10"变成"实际跟着知识库的设置走"，而且以后改知识库
+#: 的配置会**静默**改掉这里的额度。
+MAX_BATCH_FILES = 10
+
+#: 解析产物的旁挂后缀。见模块 docstring 的目录段。
+PARSED_SUFFIX = ".parsed.txt"
+
+#: `doc_parser` 里**不抛异常、而是返回一个带方括号的失败标记串**的那几条路径
+#: （今天只有 `_parse_xlsx`，`utils/doc_parser.py:168`）。
+#: 🔴 **必须显式认出来**：标记串**非空**，不认它就会把"解析失败的表格"落成
+#: `status=ready` —— 界面上显示"已就绪"，B 期还会把那几行报错文字当成**文件内容**
+#: 喂给模型。⚠️ 它是一条**跨模块的字符串契约**，所以有一条用例直接喂坏 xlsx 进来钉住
+#: 它（标记串一改，那条用例就红，而不是静默退回"已就绪"）。
+_PARSE_FAIL_PREFIXES = ("[XLSX 解析失败",)
+
+#: 解析失败的两句人话（`error` 列会进界面 tooltip，`String(255)`）。
+_FAIL_PARSE = "解析失败：文件内容读不出来（文件可能已损坏，或服务器缺少对应的解析依赖）"
+_FAIL_EMPTY = "没有解析出可用的文字（可能是扫描件、图片型 PDF 或空文件）"
+
+
+# ── 路径 ─────────────────────────────────────────────────────────────
+
+def _path_safe(seg: str) -> bool:
+    """这一段能不能安全地当路径成分。
+
+    🔴 **刻意宽松**（只挡穿越，不做白名单）：`tenant_id` 是用户可自定义的短串，
+    本仓既有代码（`background.py:108`）已经把它直接拼进路径了 ⇒ 这里再上一道白名单，
+    只会让"某些空间莫名其妙存不了附件"，而**不报错**。挡死 `/`、`\\`、`\\0` 之后，
+    唯一剩下的穿越形状就是整段等于 `.` 或 `..`，单独判掉即可。
+    """
+    if not seg or seg in (".", ".."):
+        return False
+    return not any(ch in seg for ch in ("/", "\\", "\0"))
+
+
+def _conversation_dir(tenant_id: str, conversation_id: str) -> Path | None:
+    """`data/{tenant}/agent_attach/{conv}/`。⚠️ 返回路径**不保证存在**（调用方自己判）。"""
+    if not (_path_safe(tenant_id) and _path_safe(conversation_id)):
+        return None
+    return Path(settings.project_root) / "data" / tenant_id / SUBDIR / conversation_id
+
+
+def _tenant_dir(tenant_id: str) -> Path | None:
+    """`data/{tenant}/agent_attach/`（⛔ 不是 `data/{tenant}/` —— 同级的 `files` 不归我们）。"""
+    if not _path_safe(tenant_id):
+        return None
+    return Path(settings.project_root) / "data" / tenant_id / SUBDIR
+
+
+def _count_files(d: Path) -> int:
+    """`rmtree` 之前数一下 —— 只为了日志和用例能说"删了几个文件"。"""
+    try:
+        return sum(1 for p in d.rglob("*") if p.is_file())
+    except OSError:
+        return 0
+
+
+def _unlink_quietly(paths: list[Path]) -> None:
+    """尽力回收刚写的文件。⚠️ 失败只记 warning —— 残留文件是**纯磁盘垃圾**
+    （无用户可见故障），为它抛出去反而会把"落表失败"这场事故变成两场。"""
+    for p in paths:
+        try:
+            p.unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning("📎 回收文件失败（残留垃圾，无用户可见故障）: %s", e)
+
+
+# ── 后缀与解析（§2.1 / §2.2 / §3）────────────────────────────────────
+
+def _row_dict(r) -> dict:
+    """ORM 行 → 读侧 dict。🔴 **这个形状只有这一处定义**（`load` / `find` 共用）：
+    各写一份的话，将来加一列只会加到其中一条路径上，另一条**静默少一个键**
+    —— 前端拿到 `undefined` 渲染成空白，且没有任何报错。
+
+    ⚠️ 返回 dict 而**不是 ORM 行**：session 关掉之后 ORM 实例是 detached 的，
+    调用方碰一下属性就炸（`DetachedInstanceError`）—— 那是个只在生产才出现的形状。
+    """
+    return {
+        "id": r.id,
+        "filename": r.filename or "",
+        "ext": r.ext or "",
+        "size_bytes": int(r.size_bytes or 0),
+        "text_chars": int(r.text_chars or 0),
+        "kind": r.kind or "",
+        "status": r.status or "",
+        "error": r.error or "",
+        "created_at": r.created_at,
+    }
+
+
+def ext_of(filename: str) -> str:
+    """文件名的后缀（小写、不含点）；没有 `.` 返回空串。
+
+    🔴 **必须与 `utils/doc_parser._parse_content:76` 用同一条规则**（`rsplit(".", 1)[-1]
+    .lower()`）：两边一旦分叉，白名单放行的那个 `ext` 就不是解析器实际拿去分发的那个
+    `ext` —— 表现是"某个后缀上传成功、解析出来却是 utf-8 兜底的一堆乱码"，
+    而**没有任何红灯**。所以这里连"没有 `.` ⇒ 空串"这个边界都逐字照抄。
+    """
+    return filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+
+
+def _fail_sentence(e: BaseException) -> str:
+    """异常 → 给用户看的一句话。⚠️ `error` 列是 `String(255)` 且会进界面 tooltip。"""
+    # 压成一行：`doc_parser` 的 docx 那条报错是**多行安装说明**（`doc_parser.py:264`）。
+    msg = " ".join(str(e).split())
+    return f"解析失败：{msg or type(e).__name__}"
+
+
+def _failed(error: str) -> dict[str, Any]:
+    """一格失败结果。⚠️ `kind` 留空 = "判不出来"（读侧按未知渲染）、`text` 留空
+    ⇒ 不写旁挂文件；但**原字节照样落盘**（用户在文件板块里还能把它下载回来看，
+    见模块 docstring 末尾那条"不做的第二件事"）。"""
+    return {"kind": "", "text_chars": 0, "text": "",
+            "status": STATUS_FAILED, "error": error[:255]}
+
+
+def classify(filename: str, raw: bytes) -> dict[str, Any]:
+    """解析一份上传的字节 → **可直接 `store(**...)` 的五个字段**。
+
+    🔴 **判定发生在这一步 = 上传那一步**（§2 末句）：小/大是**文件的属性**，不是问题的
+    属性 ⇒ ⛔ 不是每轮现算。而且 `chunked` 那一档将来要建索引，那是上传时的一次性工作。
+
+    🔴 **总函数、绝不外抛**：空字节、损坏文件、不在白名单的后缀，一律返回一个能落库的
+    字典 —— 调用方只要看 `status`。
+
+    ⚠️ **白名单在这里判第二遍**（第一遍在上传端点，为了**先拒后读**：别把 20MB 读进
+    内存再拒）。两处都要：少了这一处，本函数就成了"谁来调都放行"；端点那一处只为省 IO。
+    ⛔ 别把两处合并成一处（合并后要么丢内存保护，要么丢"谁也绕不过"）。
+
+    ⚠️ 返回的 dict 键集与 `store` 的形参**逐字对应**（`kind` / `text_chars` / `text` /
+    `status` / `error`）—— 多一个键会在调用点 `TypeError`，少一个会用默认值**静默**顶上，
+    所以有一条用例钉住键集。
+    """
+    ext = ext_of(filename)
+    if ext not in ALLOWED_EXTS:
+        # 防御路径：上传端点会先拒掉，真走到这里说明有调用方**绕过了端点**。
+        return _failed(f"不支持的文件类型：{('.' + ext) if ext else '（没有后缀）'}")
+    if ext in IMAGE_EXTS:
+        # 🔴 图片**不解析**（§2 第三类）：进上下文的是**原图**的 content block，
+        # 不是 OCR 出来的文本 —— OCR 会把一张图退化成"一堆认错的字"。
+        return {"kind": KIND_IMAGE, "text_chars": 0, "text": "",
+                "status": STATUS_READY, "error": ""}
+
+    try:
+        text = _parse_content(filename, raw)
+    except Exception as e:  # noqa: BLE001 —— 解析器抛什么的都有（ImportError / RuntimeError / zipfile.BadZipFile ...）
+        logger.warning("📎 附件解析失败（%s）: %s", filename, e)
+        return _failed(_fail_sentence(e))
+
+    text = (text or "").strip()
+    if not text:
+        # 空文本**不算 ready**：读出来是空的，B 期注入也只会注入一段空白，
+        # 而界面会显示"已就绪" —— 又一个"看起来成功了其实什么都没拿到"。
+        logger.info("📎 附件解析出空文本（%s）", filename)
+        return _failed(_FAIL_EMPTY)
+    if text.startswith(_PARSE_FAIL_PREFIXES):
+        # ⚠️ 见 `_PARSE_FAIL_PREFIXES`：`_parse_xlsx` 是"不抛异常、返回标记串"的形状。
+        logger.info("📎 附件解析返回失败标记（%s）", filename)
+        return _failed(_FAIL_PARSE)
+
+    return {
+        "kind": KIND_FULL if len(text) <= SMALL_TEXT_CHARS else KIND_CHUNKED,
+        "text_chars": len(text),
+        "text": text,
+        "status": STATUS_READY,
+        "error": "",
+    }
+
+
+# ── 会话作用域内的读写 ────────────────────────────────────────────────
+
+class AgentAttachmentStore:
+    """一个 `(租户, 用户, 会话)` 三元组内的附件读写。
+
+    🔴 **三个维度缺一不可**（§4 D3）：
+    - `tenant_id` —— 空间边界；
+    - `username` —— **可见性**边界（文件板块按用户列自己的文件）；
+    - `conversation_id` —— **检索**边界（注入时只喂这次对话挂着的文件）。
+
+    ⚠️ 后两个是**两个量、别合并**（§4 D3）：合并的表现是把一个会话的隐私文件
+    悄悄喂进另一个会话，或者反过来——用户在别处看不到自己传过的文件。
+
+    🔴 空值一律 **fail-closed**（照 `AgentMemoryStore`）：`(tenant_id, "")` 在库里是
+    一个**真实的桶**而不是"没有作用域"，回落进去就是串号。与①「租户能力门控」的
+    **缺键=开**方向相反，⛔ 不是笔误：那一条是功能开关，这一条是安全边界。
+    """
+
+    def __init__(self, tenant_id: str, username: str, conversation_id: str):
+        self._tenant_id = tenant_id
+        self._username = username
+        self._conversation_id = conversation_id
+
+    @property
+    def _scoped(self) -> bool:
+        return bool(self._tenant_id and self._username and self._conversation_id)
+
+    def _att_query(self, session):
+        """**所有**附件查询都从这里出发 —— 作用域只在这一处定义。"""
+        return session.query(AgentAttachment).filter(
+            AgentAttachment.tenant_id == self._tenant_id,
+            AgentAttachment.username == self._username,
+            AgentAttachment.conversation_id == self._conversation_id,
+        )
+
+    # ── 写 ────────────────────────────────────────────────────────
+
+    def store(
+        self,
+        *,
+        data: bytes,
+        filename: str,
+        ext: str,
+        kind: str,
+        text_chars: int = 0,
+        text: str = "",
+        status: str = STATUS_READY,
+        error: str = "",
+    ) -> str | None:
+        """收一份附件：**先落盘、后落表**，返回附件 id；`None` = 没存下（调用方翻错误）。
+
+        🔴 **顺序是"先落盘、后落表"**，与三条删除入口的方向正相反 —— 理由是同一条
+        不对称推理：落盘成功而落表失败 = 一个没人引用的文件（**纯磁盘垃圾**）；
+        落表成功而落盘失败 = 一行"已就绪"却读不出字节的附件（**下载 404、模型读到空**）。
+        ⇒ 所以落表失败时要**尽力回收**刚写的文件（best-effort，回收失败只记 warning）。
+
+        ⚠️ `ext` 必须是**白名单校验的产物**（§2.2），⛔ 不是从 `filename` 现切的
+        —— 前者是封闭集合、后者是开放集合。本函数**不校验白名单**（那是上传端点的活），
+        只把它当路径成分挡一道；传空串 = 无后缀，合法。
+        ⚠️ `text_chars` 是**解析后的字符数**，⛔ 不是 `len(data)`（§3 的唯一单位）。
+        ⚠️ `text` 是 `classify` 的**解析产物**：非空 ⇒ 同时落一份 `{id}.parsed.txt`
+        （见模块 docstring 的目录段）。没有它，B 期的全量注入就得**每轮重解析**
+        —— 一个扫描件 PDF 每问一次跑一次 OCR。空串 = 不落旁挂（图片、解析失败）。
+        """
+        if not self._scoped:
+            logger.warning("📎 附件未保存：作用域不完整（storage scope incomplete）")
+            return None
+        if not data:
+            logger.warning("📎 附件未保存：字节为空（filename=%s）", filename)
+            return None
+
+        conv_dir = _conversation_dir(self._tenant_id, self._conversation_id)
+        if conv_dir is None:
+            logger.warning("📎 附件未保存：路径成分不安全（tenant=%s conv=%s）",
+                           self._tenant_id, self._conversation_id)
+            return None
+
+        att_id = uuid.uuid4().hex[:12]
+        disk = conv_dir / (f"{att_id}.{ext}" if ext else att_id)
+        tpath = (conv_dir / f"{att_id}{PARSED_SUFFIX}") if text else None
+
+        # ⚠️ 两个文件一起回收（`written` 而不是只管 `disk`）：旁挂那份和原字节那份
+        # 是**同一次写入的两个产物**，只回收其中一个等于把"落表失败"变成"磁盘垃圾少一点"。
+        written: list[Path] = []
+        try:
+            conv_dir.mkdir(parents=True, exist_ok=True)
+            disk.write_bytes(data)
+            written.append(disk)
+            if tpath is not None:
+                tpath.write_text(text, encoding="utf-8")
+                written.append(tpath)
+        except OSError as e:
+            logger.warning("📎 附件未保存：落盘失败（%s）: %s", disk, e)
+            _unlink_quietly(written)
+            return None
+
+        # 🔴 **取会话那一步也必须在 `try` 里面**：它在 `try` 外面时，一旦元数据库连不上，
+        # 异常会**直接穿出本函数**、而刚写的那个文件**没人回收**（用户看到 500、
+        # 磁盘上多一份垃圾，两件事之间没有任何联系）。⚠️ 这不是假想 ——
+        # `tests/test_agent_attachments.py` 那条"落表失败要回收"的用例第一版就是这么红的。
+        session = None
+        try:
+            from ..models.base import get_meta_session
+
+            session = get_meta_session()
+            row = AgentAttachment(
+                id=att_id,
+                tenant_id=self._tenant_id,
+                username=self._username,
+                conversation_id=self._conversation_id,
+                # ⚠️ 截到列宽：`filename` 是 `String(255)`，而浏览器给的名字可能更长
+                # （中文名按字符算，255 个字符≈765 字节）。不截的话 MySQL 严格模式会
+                # 直接**插不进去**，表现成"这个文件名一传就失败"，而 SQLite（用例）
+                # 一声不吭 —— 一条只在生产出现的形状。
+                filename=(filename or "")[:255],
+                ext=ext or "",
+                size_bytes=len(data),
+                text_chars=int(text_chars or 0),
+                kind=kind or "",
+                status=status or STATUS_READY,
+                error=error or "",
+                created_at=datetime.now(),  # noqa: DTZ005 —— 同全仓：列是 naive DateTime
+                updated_at=datetime.now(),  # noqa: DTZ005
+            )
+            session.add(row)
+            session.commit()
+            return att_id
+        except Exception as e:  # noqa: BLE001 —— 失败要**响**（用户当场看得见），但先回收文件
+            if session is not None:
+                session.rollback()
+            logger.warning("📎 附件未保存：落表失败，回收已写的文件（%s）: %s", disk, e)
+            _unlink_quietly(written)
+            return None
+        finally:
+            if session is not None:
+                session.close()
+
+    # ── 读 ────────────────────────────────────────────────────────
+
+    def load(self) -> list[dict]:
+        """这次对话挂着的**全部**附件（含 `failed`），按上传先后。
+
+        🔴 **一次性全取、不筛 `status`**：注入方（B 期）需要**看得见失败的**才能如实
+        告诉模型"这份文件没解析出来"（§10.2 四态）；在这里筛掉就等于把"解析失败"
+        伪装成"用户没传"。⛔ 别在这里加 `status == STATUS_READY`。
+        """
+        if not self._scoped:
+            logger.warning("📎 附件未读取：作用域不完整（storage scope incomplete）")
+            return []
+
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            rows = (
+                self._att_query(session)
+                .order_by(AgentAttachment.created_at.asc(), AgentAttachment.id.asc())
+                .all()
+            )
+            return [_row_dict(r) for r in rows]
+        except Exception as e:  # noqa: BLE001 —— 读侧 fail-quiet，同记忆注入那条纪律
+            logger.warning("📎 附件未读取（照常作答，只是这一轮没有附件）: %s", e)
+            return []
+        finally:
+            session.close()
+
+    def find(self, attachment_id: str) -> dict | None:
+        """取**一份**附件的元数据（同 `load()` 的形状）；不在作用域里 ⇒ `None`。
+
+        🔴 下载面必须在**读字节之前**拿到 `ext` 与 `filename` —— 磁盘名是 `{id}.{ext}`
+        拼出来的，而 `ext` 只存在于行里。
+        ⛔ **别改成"猜几个后缀各试一遍"**：那会让"行不在"与"文件不在"在返回码上变成
+        同一件事，而这两件事的处置完全不同（前者是越权/不存在，后者是上次清理失败）。
+        ⚠️ 读侧 fail-quiet（同 `load()`）：拿不到就当作不存在，由调用方回 404。
+        """
+        if not self._scoped:
+            logger.warning("📎 附件未读取：作用域不完整（storage scope incomplete）")
+            return None
+
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            r = self._att_query(session).filter(
+                AgentAttachment.id == attachment_id).first()
+            return _row_dict(r) if r is not None else None
+        except Exception as e:  # noqa: BLE001 —— 读侧 fail-quiet
+            logger.warning("📎 附件未读取（id=%s）: %s", attachment_id, e)
+            return None
+        finally:
+            session.close()
+
+    def path_of(self, attachment_id: str, ext: str) -> Path | None:
+        """磁盘路径。⚠️ **不判存在**（调用方判）；路径成分不安全 ⇒ `None`。"""
+        conv_dir = _conversation_dir(self._tenant_id, self._conversation_id)
+        if conv_dir is None or not _path_safe(attachment_id):
+            return None
+        return conv_dir / (f"{attachment_id}.{ext}" if ext else attachment_id)
+
+    def text_path_of(self, attachment_id: str) -> Path | None:
+        """解析产物的路径（`{id}.parsed.txt`）。⚠️ 同 `path_of`：**不判存在** ——
+        图片与解析失败的附件**本来就没有**这个文件，所以调用方必须自己 `exists()`
+        （判不了存在就叫"读不出内容"会把"这张图没文本"谎报成"文件丢了"）。"""
+        conv_dir = _conversation_dir(self._tenant_id, self._conversation_id)
+        if conv_dir is None or not _path_safe(attachment_id):
+            return None
+        return conv_dir / f"{attachment_id}{PARSED_SUFFIX}"
+
+    # ── 单删（文件板块的删除按钮；§10）─────────────────────────────
+
+    def delete(self, attachment_id: str) -> bool:
+        """删**一份**附件（行 + 文件）。`False` = 不在你的作用域里 / 已经没了。
+
+        🔴 与下面两条级联是**三个不同的范围**，⛔ 别合并：这一条是**用户动作**、
+        作用在"我的、这次对话的"桶里；另外两条是生命周期级联，按会话 / 按空间。
+        """
+        if not self._scoped:
+            logger.warning("📎 附件未删除：作用域不完整（storage scope incomplete）")
+            return False
+
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            row = self._att_query(session).filter(
+                AgentAttachment.id == attachment_id).first()
+            if row is None:
+                return False
+            ext = row.ext or ""
+            session.delete(row)
+            session.commit()
+        except Exception as e:  # noqa: BLE001 —— 同三条级联：不外抛
+            session.rollback()
+            logger.warning("📎 附件未删除（连接 %s / id %s）: %s",
+                           self._conversation_id, attachment_id, e)
+            return False
+        finally:
+            session.close()
+
+        # 表先删掉了 ⇒ 这一步失败只是磁盘垃圾（同三条级联的不对称推理）
+        disk = self.path_of(attachment_id, ext)
+        if disk is not None:
+            try:
+                disk.unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning("📎 附件行已删、文件未删（残留垃圾）: %s", e)
+
+        # 🆕 C 期：向量那片（§6.2 第 3 条，**表→集合→文件**这个次序）。
+        # 🔴 `purge` 自己不抛、失败只记 warning ⇒ 调用方拿到 `False` 也无事可做
+        # （行已经没了，残留向量召不回）—— 所以这里不看返回值，只顺序照做。
+        _purge_vectors(self._tenant_id, username=self._username,
+                       conversation_id=self._conversation_id,
+                       attachment_id=attachment_id)
+        return True
+
+
+# ── 用户作用域内的读（文件板块；§4 D3 的**另一个量**）────────────────
+
+#: 文件板块一次最多列这么多条。
+#: ⚠️ 超出的**必须被说出来**（`list_for_user` 的 `truncated`）：静默截断的表现是
+#: 「我明明有三个文件，列表里只有两个」，而界面上**没有任何异常**。
+LIST_MAX_ROWS = 200
+
+
+def list_for_user(tenant_id: str, username: str, *,
+                  limit: int = LIST_MAX_ROWS) -> dict[str, Any]:
+    """**可见性**作用域的读路径：我在**全部会话**里的附件，最新在前（§10 的文件板块）。
+
+    🔴 **为什么是模块级函数，⛔ 不是 `AgentAttachmentStore` 的第四个方法**：
+    那个类的 `_scoped` 要求**三个**维度齐全，而这一条只按 `(tenant, username)` 取
+    —— 塞进类里，"作用域只在 `_att_query` 一处定义"这条就当场作废：同一个类里会同时
+    住着两套作用域，将来谁改了其中一处，另一处**静默跟着变**、且没有任何红灯。
+
+    🔴🔴 **这就是 §4 D3 那句"两个量、别合并"的现场**：
+    - `conversation_id` = **检索**作用域（注入时喂哪几份文件的正文）；
+    - `username` = **可见性**作用域（文件板块列谁的文件）。
+    ⛔ 所以**别**回头在 `load()` 上加"传空 conv 就列全部"的开关 —— 那正是上传/下载
+    那两条端点的 docstring 点名要避免的合并：一旦合并，某天改注入的取数范围，
+    就会顺手改掉"用户能看见什么"。
+
+    🔴 **每条都带 `conversation_id`**（`_row_dict` 的形状里**没有**这个键）：
+    下载与单删两条端点都是**会话级**路径（`/attachments/{conv_id}/{id}`），
+    少了它，文件板块里那份文件**没有 URL 可点** —— 表现成"列表里有、点了没反应"。
+
+    ⚠️ **顺序是最新在前**（`created_at desc`），与 `load()` 的上传先后**刻意不同**：
+    这一条是**给人看的列表**（刚传的应该在顶上），那一条是**注入载荷**（必须逐轮稳定，
+    否则前缀缓存整块作废，见 `INJECT_MAX_CHARS`）。⛔ 别把两个顺序"统一"成同一个。
+
+    ⚠️ **顺序里还带了 `id`**（而不只是 `created_at`）：同一秒里落的两行只按时间排，
+    顺序由 SQLite/MySQL 各自决定 ⇒ 翻页/两次刷新之间会**自己换位**。同
+    `load()` 的 `id.asc()` 兜底，方向相反。
+
+    ⚠️ **读侧 fail-quiet，但要答得出来是"读失败"还是"没有文件"**：`ok=False` 是前者。
+    ⛔ 别把两者合成一个空列表 —— 数据库连不上时界面会说「你还没有文件」，
+    那是句**假话**，而用户会据此以为自己传丢了（同族：注入那边"解析失败"被当成"没传"）。
+
+    ⚠️ 空 `tenant_id` / 空 `username` **一律 fail-closed**（照 `AgentMemoryStore`）：
+    `(tenant, "")` 在库里是一个**真实的桶**，不是"没有作用域"，回落进去就是串号。
+    """
+    empty = {"attachments": [], "count": 0, "limit": limit,
+             "truncated": False, "ok": True}
+    if not (tenant_id and username):
+        logger.warning("📎 文件列表未读取：作用域不完整（storage scope incomplete）")
+        return {**empty, "ok": False}
+
+    from ..models.base import get_meta_session
+
+    # 🔴 **取连接那一步必须在 `try` 里面**（同 `store()` 里那条同源注释）：写在 `try`
+    # 外面时，元数据库连不上 ⇒ 异常**直接穿出本函数**、端点回 500，而上面承诺的是
+    # fail-quiet。⚠️ **这不是假想** —— 本函数的第一版就是这么写的，
+    # `test_db_failure_is_not_an_empty_list` 当场把它红了。
+    session = None
+    try:
+        session = get_meta_session()
+        rows = (
+            session.query(AgentAttachment)
+            .filter(
+                AgentAttachment.tenant_id == tenant_id,
+                AgentAttachment.username == username,
+            )
+            .order_by(AgentAttachment.created_at.desc(), AgentAttachment.id.desc())
+            # ⚠️ 多取**一条**只为知道"后面还有没有"：把 `truncated` 算出来的代价是
+            # 一次 limit+1 的行，而不是再跑一遍 `count(*)`。
+            .limit(limit + 1)
+            .all()
+        )
+    except Exception as e:  # noqa: BLE001 —— 读侧 fail-quiet（同 load/find）
+        logger.warning("📎 文件列表未读取（界面要如实说读取失败）: %s", e)
+        return {**empty, "ok": False}
+    finally:
+        if session is not None:
+            session.close()
+
+    truncated = len(rows) > limit
+    return {
+        "attachments": [{**_row_dict(r), "conversation_id": r.conversation_id}
+                        for r in rows[:limit]],
+        "count": min(len(rows), limit),
+        "limit": limit,
+        "truncated": truncated,
+        "ok": True,
+    }
+
+
+# ── 三条生命周期入口（全部：先表后文件、绝不外抛）────────────────────
+
+def purge_for_conversations(tenant_id: str, conversation_ids: list[str]) -> int:
+    """删掉这些会话名下的**全部**附件（行 + 目录），返回删掉的行数。
+
+    🔴 **两个调用方，范围不同、动作同一个**：
+    - `conversation_store.delete()` —— 用户删了一条对话（一个 id）；
+    - `agent/retention.py::cleanup_tenant` —— TTL 到期，会话行被批量删掉（一批 id）。
+
+    ⚠️ **`conversation_ids` 里出现空串时逐条跳过**（⛔ 不是"跳过整批"）：空串会
+    拼出 `data/{tenant}/agent_attach/` 这个**共用目录**，删它就是一次跨会话误伤。
+    ⚠️ 与 `AgentMemoryStore.detach_sources` 的空串红线**同源不同形**：那里空串
+    若被当成 `None` 会清空用户**全部**记忆，这里空串若被当成有效 id 会删掉
+    **别人的会话**目录 —— 两个方向都致命，所以两处都是显式分支。
+    """
+    if not _path_safe(tenant_id):
+        logger.warning("📎 附件未清除：tenant_id 不安全/为空（按设计不清任何东西）")
+        return 0
+
+    ids = [c for c in (conversation_ids or []) if _path_safe(c)]
+    if len(ids) != len(conversation_ids or []):
+        logger.warning("📎 附件清除：跳过了 %d 个非法会话 id（空串/含路径分隔符）",
+                       len(conversation_ids or []) - len(ids))
+    if not ids:
+        return 0
+
+    rows = _delete_rows(tenant_id, ids)
+    if rows is None:
+        # 🔴 表没删成 ⇒ **一个字都不动文件**：反过来会让"行说已就绪、文件已不在"
+        # 变成用户可见的下载 404。这一步失败只记 warning，残留行是死的（会话已没了）。
+        return 0
+
+    # 🆕 C 期：向量那片（§6.2 第 3 条）。逐会话一条 `where`（一个会话一把闸），
+    # ⛔ 别写成一条"删这个租户下所有会话"的 `where` —— 那等于把"删这几条对话"
+    # 升格成"删整个空间"，而调用方传进来的本来就是**一个批次的 id**。
+    # ⚠️ 这里能安全地逐条循环：`ids` 在前面已经过 `_path_safe`（空串已被剔掉）。
+    for conv_id in ids:
+        _purge_vectors(tenant_id, username="", conversation_id=conv_id)
+
+    removed = 0
+    for conv_id in ids:
+        d = _conversation_dir(tenant_id, conv_id)
+        if d is None or not d.exists():
+            continue
+        removed += _count_files(d)
+        # rmtree 整个目录（⛔ 不是逐行 unlink）：对话都没了，这个目录下的一切都归它，
+        # 包括那些**没有行**的孤儿文件（上次级联失败留下的）。
+        try:
+            shutil.rmtree(d, ignore_errors=True)
+        except OSError as e:  # 理论上 rmtree(ignore_errors=True) 不抛，留一道
+            logger.warning("📎 附件目录未删（残留垃圾）: %s", e)
+    if rows or removed:
+        logger.info("📎 删会话连带：附件行 %d 条、文件 %d 个（%d 条会话）",
+                    rows, removed, len(ids))
+    return rows
+
+
+def purge_tenant(tenant_id: str) -> int:
+    """🔴 空间被注销时，把它名下**所有**附件删光（不分用户），返回删掉的行数。
+
+    ⛔ **这不是 `purge_for_conversations` 的第二个删除函数**（那条「删除只有一个底层
+    动作」管的是**用户动作**：单删一份、删一条对话都作用在"某个桶"里）。这一条是
+    **租户生命周期**的级联 —— 整个空间都没了，用户与会话的边界全都没意义
+    ⇒ 硬删 `WHERE tenant_id = ?`，**⛔ 不筛 username、⛔ 不筛 conversation_id**。
+
+    🔴 为什么必须真删（与记忆那条**逐字相同**的理由）：孤儿行按 `tenant_id` 归属，
+    只要空间 id 不复用就永不读到，但它是**永久垃圾**（还占着磁盘）；而一旦 id 被复用
+    （本仓的空间 id 是可自定义的短串）⇒ 新空间会读到上一个空间的文件 ——
+    那是**串数据**，不是垃圾。
+
+    ⚠️ 只允许在 `TenantStore.delete()` **提交之后**调用。本函数不做任何存活校验
+    —— 时机错了就是"把一个还活着的空间的文件删了"，所以那一道判断留在调用方，且只有一处。
+    """
+    if not _path_safe(tenant_id):
+        logger.warning("📎 附件未清除：tenant_id 不安全/为空（按设计不清任何东西）")
+        return 0
+
+    rows = _delete_rows(tenant_id, None)
+    if rows is None:
+        return 0
+
+    # 🆕 C 期：向量那片。⚠️ 走 `purge_tenant()`（删集合本身）而⛔ 不是按 `where` 逐条删
+    # —— 空间都没了，`username`/`conversation_id` 的边界全无意义，而逐条删在
+    # "表已清空"之后**没有任何东西可供枚举**（也就清不干净残留向量）。
+    _purge_vectors(tenant_id, whole_tenant=True)
+
+    d = _tenant_dir(tenant_id)
+    removed = 0
+    if d is not None and d.exists():
+        removed = _count_files(d)
+        try:
+            shutil.rmtree(d, ignore_errors=True)
+        except OSError as e:  # 同 purge_for_conversations：留一道
+            logger.warning("📎 附件目录未删（残留垃圾）: %s", e)
+    if rows or removed:
+        logger.info("📎 空间注销级联：附件行 %d 条、文件 %d 个（space=%s）",
+                    rows, removed, tenant_id)
+    return rows
+
+
+def _purge_vectors(tenant_id: str, *, username: str = "", conversation_id: str = "",
+                   attachment_id: str = "", whole_tenant: bool = False) -> bool:
+    """删掉这些附件在**向量集合**里那一片。🔴 三条删除路径**共用这一个入口**。
+
+    顺序纪律（§6.2 第 3 条）：**表 → 集合 → 文件**。理由是不对称的失败后果 ——
+    表删了、集合没删 ⇒ 残留的是召不回的幽灵（占一点磁盘）；反过来先删集合、
+    表删失败 ⇒ 留下的是**能召回的真数据**，那才是串数据。
+
+    ⚠️ 收在这里而⛔ 不是让三条路径各自 `import attachment_index`：那样"先表后集合"
+    这个次序就退化成三条路径各自的约定，而它一旦弄反**没有任何红灯**
+    （`recall()` 的交集只认表里活着的 id ⇒ 幽灵召不回、看着一切正常）。
+
+    ⚠️ 任何失败**不外抛**（同三条级联的纪律）：调用方是用户动作或生命周期级联，
+    抛出去只会把"文件已经删了"变成界面上的一个 500。
+    """
+    try:
+        from . import attachment_index as ai
+
+        if whole_tenant:
+            return ai.purge_tenant(tenant_id)
+        return ai.purge(tenant_id, username=username,
+                        conversation_id=conversation_id, attachment_id=attachment_id)
+    except Exception as e:  # noqa: BLE001 —— 见 docstring
+        logger.warning("📎 附件向量未删（行那份已删，残留向量召不回）: %s", e)
+        return False
+
+
+def _delete_rows(tenant_id: str, conversation_ids: list[str] | None) -> int | None:
+    """删 `agent_attachments` 行。`conversation_ids=None` = 整个空间。
+
+    🔴 返回 `None` = **这一次没删成**（调用方据此**不碰文件**）；返回 `0` = 删了、
+    但本来就没有行。⚠️ 这两个值**必须分开** —— 合成一个 `0` 会让"删失败"和
+    "没什么可删"长得一模一样，而前者会留下"行在、文件在"的活口子。
+    """
+    from ..models.base import get_meta_session
+
+    session = get_meta_session()
+    try:
+        q = session.query(AgentAttachment).filter(
+            AgentAttachment.tenant_id == tenant_id)
+        if conversation_ids is not None:
+            q = q.filter(AgentAttachment.conversation_id.in_(conversation_ids))
+        n = q.delete(synchronize_session=False)
+        session.commit()
+        return int(n or 0)
+    except Exception as e:  # noqa: BLE001 —— 同三条级联：后台动作不外抛
+        session.rollback()
+        logger.warning("📎 附件行未清除（tenant=%s）: %s", tenant_id, e)
+        return None
+    finally:
+        session.close()
+
+
+__all__ = [
+    "ALLOWED_EXTS",
+    "DOC_EXTS",
+    "IMAGE_EXTS",
+    "KIND_CHUNKED",
+    "KIND_FULL",
+    "KIND_IMAGE",
+    "LIST_MAX_ROWS",
+    "MAX_BATCH_FILES",
+    "MAX_FILE_BYTES",
+    "PARSED_SUFFIX",
+    "SMALL_TEXT_CHARS",
+    "STATUS_FAILED",
+    "STATUS_READY",
+    "SUBDIR",
+    "TABLE_EXTS",
+    "TEXT_EXTS",
+    "AgentAttachmentStore",
+    "classify",
+    "ext_of",
+    "list_for_user",
+    "purge_for_conversations",
+    "purge_tenant",
+]

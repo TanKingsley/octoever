@@ -169,8 +169,11 @@ def test_zero_disables_both_gates():
 
     out = retention.cleanup_tenant(TENANT, retention_days=0, paused_max_days=0)
 
+    # 🔴 这条是**逐字全等**断言（本仓少见，这里刻意留着）：它顺手把"返回值长什么样"
+    # 钉死 —— 将来往 `out` 里加键必须**显式改这一行**，不会悄悄溜过去。
+    # ⚠️ `attachments` 是 A1b 加的（会话附件随 TTL 走，见 `agent/attachments.py` §6.2 第 2 条）。
     assert out == {"expired": 0, "decisions": 0, "checkpoints": 0,
-                   "turns": 0, "conversations": 0}
+                   "turns": 0, "conversations": 0, "attachments": 0}
     assert _get_task(tid).status == "paused"          # ① 没跑
     assert _count("AgentTaskCheckpoint", tenant_id=TENANT) == 1   # ② 没跑
     assert _count("AgentConversation", tenant_id=TENANT) == 1     # ③ 没跑

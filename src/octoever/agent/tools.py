@@ -18,6 +18,7 @@
 | 🆕 `extraction_configs_list` | 回环 `GET /api/v1/extraction/configs` | —— |
 | 🆕 `schema_reindex` | 回环 `POST /api/v1/schema/index`（**写工具批的第一个写操作**） | 直调 `schema/retriever`（绕模块闸门 + 绕审计 + 拿不到 `_SCHEMA_INDEXED` 那面旗） |
 | 🆕 `crawl_run` | 回环 `POST /api/v1/crawl/sources/{id}/run`（**第一个非幂等的写操作**） | 直调 `crawl/runner.py::launch_run`（绕脱敏 + 绕审计 `_log` + 绕角色闸门 —— 而它**真的打第三方站点**） |
+| 🆕 `file_export` | 直调 `utils/doc_export.py` + `agent/attachments.py::AgentAttachmentStore`（**上传侧同一个 store**） | 另开一条"agent 自己写文件"的路（作用域判断会有第二份，而它一旦漂开就是**把文件写到别人的会话目录**） |
 
 顺带解决 import 图：不碰 `routes_query`（1500+ 行的 HTTP 模块），无循环 import。
 
@@ -50,11 +51,17 @@
 
 > ✅ **本段的前提已兑现，「限制」随之解除**（写工具批，`docs/agent-write-tools-design.md`）：
 > 人工确认闸门早已接线（`loop.py::_needs_approval` / `_stop_for_approval`），
-> `schema_reindex` / `crawl_run` 是本文件**仅有的两个** `readonly=False` 内置工具
-> （P2 见 `docs/agent-crawl-run-tool-design.md`）。
-> 🔴 **但下面两条理由一个字都没过期** —— 它们正是这两个写工具**为什么必须**
+> `schema_reindex` / `crawl_run` / `extraction_run` / `file_export` 是本文件**全部四个**
+> `readonly=False` 内置工具（P2 见 `docs/agent-crawl-run-tool-design.md`，
+> 导出见 `docs/agent-attachment-design.md` §9）。
+> ⚠️ **这条名单漂过**：`extraction_run` 加进来时这里还写着"仅有的两个"
+> ⇒ 加写工具时**连这句话一起改**（`tests/test_agent_tools.py::MODULE_BUILTINS`
+> 管的是名单，管不了这句话）。
+> 🔴 **但下面两条理由一个字都没过期** —— 它们正是前三个写工具**为什么必须**
 > `needs_approval=True` 的原因，也是「删」永远不进 `WRITE_OPS` 的原因。
 > ⛔ 别把本段当"过期限制"删掉：它是那两个字段的论证，删了它们就变成没有理由的旗标。
+> （`file_export` 的确认理由**不同** —— 它不改业务数据、烧的不是配额，而是
+> **产生一个用户看得见的产物**；但闸门字段是同一套，见那个 spec 的注释。）
 
 1. **写工具是提示词注入的兑现目标。** KB 文档 `admin|analyst` 就能上传，内容会进
    agent 上下文。只读工具下，注入的最大杀伤是「答案被带偏」（与今天的 RAG 同级）；
@@ -76,6 +83,11 @@ from __future__ import annotations
 import logging
 
 from .registry import ToolCtx, ToolSpec
+# 🔴 `EXPORT_FORMATS` **在模块级** import：它是 `file_export` 的 `enum` 取值域，
+# 必须与真正能导的那几个**同源**（`doc_export.py` 一个模块级重依赖都没有 ——
+# 四条重库全是 `utils/doc_export.py` 里函数内的惰性 import）⇒ 不进 `agent/` 的
+# AST 白名单问题，也不拖慢进程启动。
+from ..utils.doc_export import EXPORT_FORMATS
 # 🔴 事件种类名**只有一份定义**（`task_store.AWAIT_KIND_*`），这里引用它而不是写字面量：
 # 收敛器（`awaiter.py`）按同一个常量去 `probe`，两处漂开的表现是「任务挂起后再也没人唤醒」。
 # ⚠️ `task_store` 只 import `config`，与本模块无环（包内 level=1 相对 import 不受 AST 白名单约束）。
@@ -2221,15 +2233,6 @@ SCHEMA_REINDEX = ToolSpec(
 )
 
 
-#: 全部**已注册**的工具。🔴 这是白名单 —— `build_tools` 只从这里挑，
-#: 模型没有任何路径能调到一个不在此表中的工具。
-#:
-#: ⚠️ 这里的顺序**不决定**装配顺序（`build_tools` 自己拼列表），也不要依赖它；
-#: 用例只断言**集合**。`build_tools` 的返回顺序才是模型看到的顺序。
-#:
-#: 🔴 **`sources_list` / `crawl_quota` / `extraction_configs_list` 不归 `nl2sql` 管**
-#: —— 它们各归自己的模块（`crawl` / `extraction`，`build_tools` 里逐档挂）。
-#: 这条与"只读工具"无关：模块闸门问的是「这个空间买没买这个模块」。
 async def _load_skill(args: dict, ctx) -> str:
     """展开一条**本空间已启用**的上传技能的正文（L2，S5′b）。
 
@@ -2481,6 +2484,159 @@ READ_SKILL_FILE = ToolSpec(
 )
 
 
+# ── 🆕 导出批：`file_export`（出方向的第一个工具）────────────────────
+
+#: 导出的正文长度上限（字符）。🔴 **不是防爆炸，是防"白跑一趟"**：
+#: 超长正文在几种版式上会**先花几十秒排版、再顶穿工具超时**（30s）——
+#: 模型拿到的会是一句笼统的「工具超时」，而它本来完全可以把内容分两次导出。
+#: ⚠️ 20 万字符 ≈ 一份 200 页的 Word；正常报告（几千到几万字）**碰不到这条线**。
+MAX_EXPORT_CHARS = 200_000
+
+
+async def _file_export(args: dict, ctx: ToolCtx) -> str:
+    """把一段 Markdown 写成文件，存进**本次会话**的附件目录，返回一句给模型看的话。
+
+    ## 为什么是"直调"而不是回环（同一个判据：要复刻的闸门栈有多厚）
+
+    §9 已经把落点定死：导出物与上传附件**同一个桶**（`data/{tenant}/agent_attach/`）。
+    那个桶没有 HTTP 端点（上传/下载端点都在外层路由里，走的是同一套 store），
+    所以这里走的是**同一个 `AgentAttachmentStore`** —— 与上传侧字面上是同一份代码，
+    没有第二套作用域判断可漂。⛔ 别为它另开一条"agent 自己写文件"的路。
+
+    ## 🔴 四个"静默出口"逐个堵（同 `_crawl_run_snapshot` 那几条的精神）
+
+    1. **内容为空** —— 不抛、也不导一个空文件，直接说清楚。
+    2. **格式不认识 / 缺库** —— `export()` 抛 `ExportError`，这里转成 `str(e)`。
+       那句话是**给人看的**（"可用：docx、xlsx…"），模型据此能自己改。
+    3. **没有会话上下文**（`ctx.conversation_id` 为空，如评测回放那条路）——
+       `store()` 会 fail-closed 返 `None`，这里如实说"没能存进本次对话"，
+       ⛔ 不是让调用方以为文件已经在了。
+    4. **落盘/落表失败** —— 同上，`store()` 返 `None` 时给一句人话。
+
+    ⚠️ **导出物也落一份 `parsed.txt` 旁挂**（`store(text=...)`），但喂进去的是
+    **模型写的原文**，⛔ 不是把刚生成的 docx/pdf 再解析一遍：源文本是**无损**的，
+    而解析回来是有损的（PDF 的文字层会重排、pptx 会丢版式）。这也让"下一轮
+    就着刚导出的文件再问"不需要跑一次解析。
+    """
+    from ..utils.doc_export import ExportError, export, suggested_name
+
+    content = str(args.get("content") or "")
+    fmt = str(args.get("format") or "").strip().lower().lstrip(".")
+    title = str(args.get("title") or "").strip()
+
+    if not content.strip():
+        return "⛔ 没有可导出的内容：`content` 是空的。把要导出的正文写进 `content` 再调一次。"
+    if len(content) > MAX_EXPORT_CHARS:
+        return (f"⛔ 这次要导出的正文有 {len(content)} 字，超过单次上限 {MAX_EXPORT_CHARS} 字。"
+                f"请拆成几份分别导出（比如按章节），或者先精简再导。")
+
+    try:
+        data = export(content, fmt, title=title)
+    except ExportError as e:
+        # 🔴 **不抛**（工具契约"永不抛"）：文案本身就是给模型看的诊断
+        # （格式不认识会列出可用的那几个、缺库会点名缺哪个包、csv 没表格会告诉它
+        #  要补一行 `|---|---|`）。
+        return f"⛔ 导出失败：{e}"
+
+    # ⚠️ 规范化过的 `fmt` 才是磁盘后缀（`export` 内部也这么归一，两处同一套）
+    filename = suggested_name(title, fmt)
+    from .attachments import KIND_CHUNKED, KIND_FULL, SMALL_TEXT_CHARS, AgentAttachmentStore
+
+    store = AgentAttachmentStore(ctx.tenant_id, ctx.username, ctx.conversation_id)
+    att_id = store.store(
+        data=data,
+        filename=filename,
+        ext=fmt,
+        # 🔴 分档沿用上传侧那条**唯一**的判据（解析后字符数），⛔ 别另立一个阈值：
+        # 导出物与上传物落在同一张表里，两套阈值会让界面上同一种大小显示两种档。
+        kind=KIND_FULL if len(content) <= SMALL_TEXT_CHARS else KIND_CHUNKED,
+        text_chars=len(content),
+        text=content,
+    )
+    if att_id is None:
+        logger.warning("[agent] 导出成功但未入库（tenant=%s conv=%s fmt=%s）",
+                       ctx.tenant_id, ctx.conversation_id, fmt)
+        return (f"⛔ 文件已生成（{filename}，{len(data)} 字节），但**没能存进本次对话**。"
+                f"请告诉用户这次导出没有成功，⛔ 不要说文件已经好了、也不要说在哪下载。")
+
+    logger.info("[agent] 导出 %s（%s，%d 字节，附件 %s）", filename, fmt, len(data), att_id)
+    return (f"✅ 已生成文件《{filename}》（{fmt}，{len(data)} 字节），"
+            f"已放进**本次对话**的文件里，用户可以在对话的「文件」处下载。\n"
+            f"⚠️ 如实告诉用户文件已经生成即可，⛔ 不要自己编一个下载链接或文件名前缀。")
+
+
+FILE_EXPORT = ToolSpec(
+    name="file_export",
+    description=(
+        "把一段内容**导出成一个文件**并放进本次对话，用户可以在「文件」里下载。"
+        "当用户说「导出一份 Word / Excel / PDF / PPT」「生成一个文件给我」"
+        "「这段结果存成表格」「做个汇报材料」时用它。\n"
+        "内容由**你**组织成下面的 Markdown 子集，平台负责排版成目标格式：\n"
+        "· `docx` = Word 文档；`xlsx` = Excel（**每个表格一个 sheet**）；"
+        "`pdf` = 定版 PDF（版式固定、不可编辑）；"
+        "`pptx` = 演示文稿（**一级标题 `#` 就是新的一页**，每张表格单独占一页）；"
+        "`md` / `txt` = 原样文本；`csv` = 逗号分隔（**必须含一张表格**）。\n"
+        "支持的写法（只认这些，其余按普通段落）：`#` / `##` / `###` 标题、"
+        "`- ` 无序列表、`1. ` 有序列表、`| 列A | 列B |` 加一行 `|---|---|` 的表格、"
+        "`**粗体**`、空行分段。\n"
+        "⚠️ 表格**必须**有 `|---|---|` 那一行分隔，否则会被当成普通文字 —— "
+        "要导成 Excel 或 CSV 时尤其注意。\n"
+        "⚠️ 这是**写操作**，会先请用户确认；确认后**每次都会产生一个新文件**，"
+        "不会覆盖之前导出的。\n"
+        "⚠️ 导出的是**文件**，不是把长内容贴进回答里：内容放进 `content` 参数，"
+        "回复里只说一句「文件已生成，可以在『文件』里下载」，⛔ 别把正文再抄一遍。"
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "content": {
+                "type": "string",
+                "description": "要导出的正文（Markdown 子集，见工具说明）。"
+                               "完整的正文写在这里 —— 这里的内容才是文件里的内容",
+            },
+            "format": {
+                "type": "string",
+                "enum": list(EXPORT_FORMATS),
+                "description": "目标格式。Word=docx，Excel=xlsx，PPT=pptx，"
+                               "表格数据=csv（需含表格），纯文本=md/txt，定版报告=pdf",
+            },
+            "title": {
+                "type": "string",
+                "description": "文档标题；同时用作**文件名**。留空则用正文第一个标题",
+            },
+        },
+        "required": ["content", "format"],
+    },
+    readonly=False,
+    handler=_file_export,
+    # 🔴 四个旗标与 `docs/agent-attachment-design.md` §9 那张表**逐字一致**，
+    # 且 `write_op="create"` ⇒ `replayable=False` 是被
+    # `tests/test_agent_control.py` 那条**性质推导**不变式推导出来的（不是选的）：
+    # 每次导出都产生一个**新文件**，重放一次就是两个文件。
+    replayable=False,
+    # 🔴 两把钥匙（`space_toggleable`）：少一条 ⇒ **任何空间都装配不上**，
+    # 且门户 chip 用同一个函数 ⇒ 界面上也**看不见**这个工具，全屏零报错。
+    needs_approval=True,
+    write_op="create",
+    # ⚠️ 正文是**模型自己写的**，不是第三方数据 ⇒ 不包不可信块（与 `load_skill`
+    # 同口径）。它写的是给用户看的报告，不是"照它做事的指令"。
+    untrusted_output=False,
+)
+
+
+#: 全部**已注册**的工具。🔴 这是白名单 —— `build_tools` 只从这里挑，
+#: 模型没有任何路径能调到一个不在此表中的工具。
+#:
+#: ⚠️ 这里的顺序**不决定**装配顺序（`build_tools` 自己拼列表），也不要依赖它；
+#: 用例只断言**集合**。`build_tools` 的返回顺序才是模型看到的顺序。
+#:
+#: 🔴 **`sources_list` / `crawl_quota` / `extraction_configs_list` 不归 `nl2sql` 管**
+#: —— 它们各归自己的模块（`crawl` / `extraction`，`build_tools` 里逐档挂）。
+#: 这条与"只读工具"无关：模块闸门问的是「这个空间买没买这个模块」。
+#:
+#: ⚠️ 本段注释曾**留在原地而表被搬到下面**（加 `LOAD_SKILL` 那次），于是它一度
+#: 直接压在 `_load_skill` 函数头上、读起来像是那个函数的文档 —— 而它讲的是注册表。
+#: 这类"注释与主语分家"没有任何检查能发现（用例只看集合），只能靠搬表时顺手带过来。
 TOOL_REGISTRY: dict[str, ToolSpec] = {
     t.name: t for t in (
         SQL_QUERY, KB_SEARCH, KB_LIST,
@@ -2515,6 +2671,12 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         # 🔴 它是 `card.py` 那张名片的**唯一**消费者 —— 没有它，名片上的 id
         # 就是一句模型做不到的话（这正是 S4′ 并进 S5′ 的理由）。
         LOAD_SKILL, READ_SKILL_FILE,
+        # 🆕 导出批：本表里**第四个** `readonly=False` 的成员（前三个：`schema_reindex`
+        # / `crawl_run` / `extraction_run`）。它不像那三个那样"改业务数据" ——
+        # 它产生的是**用户自己的文件**，🔴 但装配闸门只认那两把钥匙、不认这个区别
+        # （见 `docs/agent-attachment-design.md` §9 那条订正：草稿曾建议 `write_op=None`，
+        # 实测 `""` 会让它**在任何空间都装不上且界面上连 chip 都没有**）。
+        FILE_EXPORT,
     )
 }
 
@@ -2782,6 +2944,14 @@ TOOL_TIMEOUT_SETTING: dict[str, str] = {
     # 🆕 S6′：`read_skill_file` 与它同档，理由**更轻**：读的是包内一个
     # 最多 `zipguard.MAX_ENTRY_BYTES` 的文件，同样不走回环、不查库。
     "read_skill_file": "agent_tool_kb_timeout",
+    # 🆕 导出批：`file_export` —— **与 KB 同档（30s）**，理由是核过的：不走回环、
+    # 不查库、不调模型，只有**内存里的排版**（docx/pdf/pptx 四条路的渲染）。
+    # ⚠️ 实测量级：一份 8 段内容四条路都在 1s 内；3.5MB 的 PDF 是**字体**大、
+    # 不是算得慢（见 `utils/doc_export.py` docstring 第 1 条）。
+    # 🔴 它**有**一个真正的长尾 —— 超长正文会先排版再超时（模型只看到"工具超时"，
+    # 而它本来可以分两次导）⇒ 那道闸门是 `MAX_EXPORT_CHARS`（本文件里），
+    # ⛔ 不是把这一档调大：调大只会让它多烧几十秒再失败。
+    "file_export": "agent_tool_kb_timeout",
 }
 
 
@@ -2795,7 +2965,7 @@ def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
     | `nl2sql` | `sql_query` / `kb_search` / `kb_list` / `schema_describe` / `schema_preview` / `describe_capabilities` / `metrics_dictionary` / `questions_library` / `corpus_examples_list` / `schema_reindex` |
     | `crawl` | `sources_list` / `crawl_quota` / `crawl_run` / `crawl_run_snapshot` |
     | `extraction` | `extraction_configs_list` / `extraction_run` |
-    | `agent` | `notifications_list` / `load_skill` / `read_skill_file` |
+    | `agent` | `notifications_list` / `load_skill` / `read_skill_file` / `file_export` |
 
     🔴 **上面这张表是"镜像"，权威是下面那个函数体**（`specs += [...]` 的**四条并排分支**）
     再加 `tests/test_agent_tools.py::MODULE_BUILTINS` —— **三处必须同时改**。
@@ -2868,7 +3038,11 @@ def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
         # 是在 `loop.py::_skill_card_mount` 里拼的，那条路只在 agent 跑起来时才走
         # ⇒ 模块关掉时本来也没有名片要展开。两处同门，不会出现
         # "名片里列了 X、而展开 X 的工具没装配"。
-        specs += [NOTIFICATIONS_LIST, LOAD_SKILL, READ_SKILL_FILE]
+        # 🔴 `file_export` 也归这里，理由同样是结构性的：它写的是**会话附件**
+        # （`data/{tenant}/agent_attach/{conversation_id}/`）—— 那个目录的存在前提
+        # 就是这个模块。归 nl2sql 的话，"智能调度关掉、问数开着"的空间会拿到一个
+        # 往**没人会去看的桶**里写文件的工具。
+        specs += [NOTIFICATIONS_LIST, LOAD_SKILL, READ_SKILL_FILE, FILE_EXPORT]
     # ✅ 写工具批已接三个：`schema_reindex` 归 **nl2sql**（重建的是问数用的表召回索引，
     # 与采集/提取无关）；`crawl_run` 归 **crawl**（跑的就是采集源）；
     # `extraction_run` 归 **extraction**（建的就是提取任务）
