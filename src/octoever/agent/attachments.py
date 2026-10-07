@@ -147,6 +147,14 @@ MAX_BATCH_FILES = 10
 #: 解析产物的旁挂后缀。见模块 docstring 的目录段。
 PARSED_SUFFIX = ".parsed.txt"
 
+#: 预览面（「文件」屏右栏）单次回吐的**解析产物**上限（字符数）。
+#: ⚠️ 它与 `INJECT_MAX_CHARS` **不是一个口径**、⛔ 别合并：那个是"这一轮喂模型多少字"
+#: （成本），这个是"给人看多少字"（一份 20MB 的 PDF 文字层可以上百万字，
+#: 一次 JSON 塞回去又慢又白占内存）。合并的代价是改其中一个的理由静默改掉另一个。
+#: 🔴 超限必须**如实说**（`truncated` + 总字数），⛔ 不静默截断 —— 而"导出物"恰恰
+#: 经常很长：用户看着一段完整的话，不会知道后面还有一半。
+PREVIEW_MAX_CHARS = 200_000
+
 #: `doc_parser` 里**不抛异常、而是返回一个带方括号的失败标记串**的那几条路径
 #: （今天只有 `_parse_xlsx`，`utils/doc_parser.py:168`）。
 #: 🔴 **必须显式认出来**：标记串**非空**，不认它就会把"解析失败的表格"落成
@@ -1092,6 +1100,7 @@ __all__ = [
     "MAX_BATCH_FILES",
     "MAX_FILE_BYTES",
     "PARSED_SUFFIX",
+    "PREVIEW_MAX_CHARS",
     "SMALL_TEXT_CHARS",
     "STATUS_FAILED",
     "STATUS_READY",

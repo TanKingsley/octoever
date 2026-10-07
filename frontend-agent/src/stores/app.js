@@ -1142,6 +1142,41 @@ export const useAppStore = defineStore('app', () => {
            + '/' + encodeURIComponent(attId)
   }
 
+  /** 一份附件的**原字节**（`Blob`）—— 「文件」屏的预览（PDF / 图片）用它。
+   *
+   *  🔴 **为什么预览不能把 `attachmentUrl` 直接挂到 `<iframe>` / `<img>` 上**：
+   *  那条端点带 `Content-Disposition: attachment`（它是为**下载**定的），而 `<iframe>`
+   *  拿到这个头**不渲染、直接触发下载** ⇒ 预览要么一片空白、要么弹一个下载框，
+   *  而代码看起来完全正常。⇒ 字节取回来变成 blob URL 再挂（撤销归调用点，
+   *  见 `FilesView.vue` 的 `releaseBlob`）。
+   *
+   *  ⚠️ 路径**复用 `attachmentUrl`**（⛔ 不在这儿再拼一份）：两处各拼一份的话，
+   *  将来路由一改就是"列表里点得动、预览读不到"，而那个 404 看着像"文件被删了"。
+   *  ⚠️ 静默（`_silent: true`）：预览区自己有 loading 三态 + 失败横幅。
+   */
+  async function attachmentBlob(convId, attId) {
+    const r = await api(attachmentUrl(convId, attId), { _silent: true })
+    return await r.blob()
+  }
+
+  /** 一份附件的**解析产物文本**（`{id}.parsed.txt`）—— 「文件」屏的预览读它。
+   *
+   *  🔴 它与下载是**两条不同的读面**，⛔ 别合并：下载要的是**原字节**
+   *  （`attachmentUrl` 那条，带 `Content-Disposition: attachment`），预览要的是
+   *  **能排版的文字**。对导出物来说这份文字就是**模型写的那段原文**（无损 ——
+   *  见 `tools.py::_file_export` 的 docstring），对上传件是解析出来的文本（有损）。
+   *
+   *  ⚠️ `has_text=false` 是**正常状态**（图片 / 扫描件 / 解析失败本来就没有旁挂），
+   *  ⛔ 别把它和"读失败"合成一件事：读失败走非 2xx ⇒ `api()` 抛，由调用点提示
+   *  （本仓那条"空 ≠ 失败"的纪律，同 `listMyFiles` 的 `ok`）。
+   *  ⚠️ 路径同 `attachmentUrl`：**只在这里拼一份**。
+   */
+  async function loadAttachmentText(convId, attId) {
+    const r = await api('/api/v1/agent/attachments/' + encodeURIComponent(convId)
+                        + '/' + encodeURIComponent(attId) + '/text', { _silent: true })
+    return await r.json()
+  }
+
   /** 语音输入：把浏览器录好的一段 **16k/单声道/PCM16 WAV** 送去转写，回 `{text, …}`。
    *
    *  🔴 **发的是本站的 `/agent/asr`，⛔ 不是 ASR 侧车的 `:8003`**：侧车绑 127.0.0.1、
@@ -1532,7 +1567,7 @@ export const useAppStore = defineStore('app', () => {
            listConversations, switchConversation, renameConversation, removeConversation,
            clearMemories,
            listAttachments, listMyFiles, uploadAttachments, deleteAttachment,
-           detachAttachments, attachmentUrl, transcribeAudio,
+           detachAttachments, attachmentUrl, attachmentBlob, loadAttachmentText, transcribeAudio,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            agentStats,
            evalListSets, evalGetSet, evalCreateSet, evalAddCases, evalRecentQuestions,

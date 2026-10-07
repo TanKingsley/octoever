@@ -5,7 +5,7 @@
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
  * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十一个**脚本是这半个前端
- * **唯一**的真检查（合计 **1350** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * **唯一**的真检查（合计 **1356** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -355,6 +355,45 @@
  *    圆角 `3px/8px`、字色 `inherit`（全部来自 `.att-chip` / `.fl-new` 那一族既有规则）。
  *    本批**没有加重它**：`.pinned-q` 的 `gap:7px` 已改回 `var(--space-2)`（逐份对照过
  *    HEAD 与工作区的越界集合，两边相等）。📌 这 5 条要不要修是**另一笔账**。
+ *    🆕 2026-10-07「「文件」屏右栏预览」：用户原话「文件点击一下，在该页面**右侧 3/4** 的
+ *    区域显示预览效果」。分三档、**如实分开**（⛔ 不是"一律当文本排一遍"）：PDF 与图片
+ *    **原样**（浏览器自带阅读器 / 原字节）、其余文档按**解析出的文字重排**（顶上明写
+ *    "重排"与「要看原样请下载」）。🔴🔴 **PDF 那一档的 `src` 挂 blob、⛔ 不挂
+ *    `app.attachmentUrl(…)`** —— 那条端点带 `Content-Disposition: attachment`（它是为
+ *    **下载**定的），`<iframe>` 拿到它**不渲染、直接触发下载**：点了 PDF 什么都看不见
+ *    （或弹个下载框），而代码看着完全正常 ⇒ 字节由 store 的 `attachmentBlob`（内部
+ *    **复用 `attachmentUrl`** 拼路径）取回来、变成 blob URL（切一份 / 离开这一屏**两处**
+ *    撤销）。后端新开一条读面 `GET /agent/attachments/{conv}/{id}/text` 读**解析产物**
+ *    （与下载的**原字节**是两条读面、两个口径；`has_text=false` 是**正常状态**，
+ *    ⛔ 不是 404 —— 那正是这一屏已有的"`ok=false` ≠ 没有文件"那条纪律的同一条）。
+ *    `filesview_struct_check.js` 74→**79**（新增 Ⓕ14 两栏位置用**模板 AST** 判 /
+ *    Ⓕ15 字节走 blob / Ⓕ16 如实标注 + 下载入口 / Ⓕ17 blob 两处撤销 / Ⓕ18 store 两个
+ *    新读面），其余二十份没动 ⇒ 1350→**1355**。变异 735→**740**：新增 F15 / F16 / F17 /
+ *    F18 / F19 五条（F18 那条改的是**类名而非结构**：`.fl-preview` → `.fl-pane` ⇒
+ *    Ⓕ14 那三个计数器当场破功）—— 五条`--only` 逐条实测如期红、逐字节还原、还原后复跑全绿。
+ *    ⚠️ 本批同时改了 `FilesView.vue` / `stores/app.js` / `agent.css`（+ 后端 `.py`）
+ *    ⇒ **重建产物已入库**；🔴 后端有 `.py` 改动 ⇒ **要请用户重启 :8000**（无 `--reload`）。
+ *    📌 未验（见 `pending-browser-verification.md`）：预览的**观感**与端到端 —— 浏览器的
+ *    PDF 阅读器在 blob URL 下渲染得怎么样、窄屏 ≤1080px 两栏叠起来后预览区的高度够不够。
+ *    🆕 2026-10-07「悬停问句条 · **只在问句看不见时才钉**」（同一条功能，用户当天第二句）：
+ *    用户原话「这个问题不一定是常驻的。如果当前页面问题和回答都在同一页面下，都能看得到，
+ *    其实就不需要展示对应问题了啊。我主要是回答内容过长时，当前页面**只能看到回答内容看不到
+ *    问题**时才需要展示」。🔴 第一版**只做了一半**：判据「最后一条完全越过上沿的用户气泡」
+ *    在多轮长回答里会钉住**一条更老的**问句 —— 你正看着 Q3 的回答，沿上却钉着 Q2（Q2 确实
+ *    越过了上沿），而 Q3 就在视口里 ⇒ 那条钉子既无用又误导，且**界面看着完全正常**。
+ *    ✅ 补上另一半：循环里那句 `break` 之前多判一次 —— **那条露头的问句自己是不是还看得见**
+ *    （`r.top < 容器底`）：看得见 ⇒ `mi = -1`（一条都不钉）。⚠️ **两个边都要判**：只判
+ *    "有没有问句可见"会把「正在读 A2、而 Q3 还在折叠下方」（A2 的那一问确实已经看不见）
+ *    也一起藏掉 —— 那正是这条钉子**该出现**的时候。⛔ 也别写成"距底多近就藏"（那是另一件事）。
+ *    `chatjump_struct_check.js` 31→**32**（新增 ⑥ 一条：`if (r.top < box.bottom) mi = -1`；
+ *    判据那条正则一并从 `top` 改指 `box.top`），其余二十份没动 ⇒ 1355→**1356**。
+ *    变异**仍是 740** —— J16 / J17 的原文锚点跟着新形状**重指**（⛔ 撤下 ≠ 松掉），
+ *    ⛔ 不是新增：`--list` 抬头实测仍是 **23 条**（本文件逐份相加 740 不变），两条 `--only`
+ *    实测如期红（红串与声明逐字一致）、逐字节还原、还原后复跑全绿。
+ *    ⚠️ 本批改了 `ChatView.vue` ⇒ **重建产物已入库**（`ci.yml` 硬闸；新包
+ *    `index.I_WJN2Nb.js`，它同时带上了上面那批预览的改动）；🔴 无 `.py` 改动
+ *    ⇒ **无需重启 :8000**。📌 未验（见 `pending-browser-verification.md`）：多轮长回答里
+ *    "滚到 Q3 与 A3 之间时钉子出现、滚回 A2 时换成 Q2"的手感。
  */
 const { spawnSync } = require('child_process')
 const path = require('path')
@@ -600,14 +639,14 @@ const EXPECTED = {
   'task_end_truthfulness_check.js': 54,
   'taskcard_await_progress_check.js': 16,
   'chatview_fold_check.js': 44,
-  'chatjump_struct_check.js': 31,
+  'chatjump_struct_check.js': 32,
   'toolsview_list_detail_check.js': 221,
   'toolsview_render_smoke_check.js': 4,
   'taskcard_render_smoke_check.js': 6,
   'agentconfig_render_smoke_check.js': 6,
   'eval_render_smoke_check.js': 8,
   'conversationlist_struct_check.js': 62,
-  'filesview_struct_check.js': 74,
+  'filesview_struct_check.js': 79,
   'filesview_render_smoke_check.js': 11,
   'voice_input_struct_check.js': 19,
 }

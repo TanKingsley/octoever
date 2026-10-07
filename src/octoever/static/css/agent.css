@@ -3038,7 +3038,9 @@ body.col-resizing iframe{pointer-events:none}
   border:1px solid var(--c-border);border-radius:var(--radius-sm);background:var(--c-surface)}
 .fl-ico{flex-shrink:0;color:var(--c-text-muted);display:inline-flex}
 .fl-ico svg{width:16px;height:16px}
-.fl-main{flex:1;min-width:0}
+/* 🆕 2026-10-07：`cursor:pointer` 是这一层**新增**的 —— 点选预览的落点就在这一格
+   （⛔ 不是整行：右边那颗「删除」是它的兄弟，见 `FilesView.vue` 模板里那段注释）。 */
+.fl-main{flex:1;min-width:0;cursor:pointer}
 /* 🆕 2026-10-07：那一行文件名**前面**的「新」标记（这次进来才有的）。
    ⚠️ `display:inline-block` + `margin-right`：它挂在 `.fl-name` **里面**、
    文件名文字之前 —— `.fl-name` 是 `nowrap` + `ellipsis`，标记在内联流里会跟着
@@ -3063,6 +3065,51 @@ body.col-resizing iframe{pointer-events:none}
    ⚠️ 两条都写：第二条与 hover 同层、且在本文件更靠后 ⇒ 由源序取胜。 */
 .fl-row .tk-btn.armed,.fl-row .tk-btn.danger.armed{background:var(--c-danger);
   border-color:var(--c-danger);color:var(--c-on-accent)}
+
+/* ── 🆕 2026-10-07「文件」屏的**右栏预览**（用户：点一下文件，右侧 3/4 显示内容）─────
+   两栏：左 = 原来那一列（1/4），右 = 预览（3/4）。⚠️ 结构没动（见 `FilesView.vue`
+   模板里那段注释），两栏全靠 `.fl-split{display:flex}` 排。
+   ⚠️ `flex-wrap:wrap` 是给窄屏用的：把右边的 basis 顶到 100% 它自己就折到下一行
+   ⇒ 窄屏那个 `@media` 里只需要改 basis，⛔ 不用再写一遍 `display`（写两遍就是
+   "改一处漏一处"的老形状）。 */
+.fl-split{display:flex;flex-wrap:wrap;gap:var(--space-4);align-items:flex-start}
+.fl-split .fl-rows{flex:0 0 25%;min-width:220px;max-width:380px}
+/* 🔴 触发条**只有 1/4 宽**，所以那一行里的「下载 / 删除」会换行挤在一起 ——
+   允许换行（`wrap`），并让按钮那一格不参与压缩（它们才是这一行的用处）。 */
+.fl-split .fl-row{flex-wrap:wrap}
+.fl-preview{flex:1 1 60%;min-width:0;padding:12px 14px;border:1px solid var(--c-border);
+  border-radius:var(--radius-sm);background:var(--c-surface)}
+/* 🆕 选中的那一行。🔴 视觉落在**整行**上（`:has()` 是本文件既有写法，见 `.mask-toggle`）——
+   判据（`.fl-main.sel`）在名字那一层，而用户看到的那一行是一个整体。
+   ⚠️ `color-mix` 的底是 `--c-surface`（**行自己的底**），⛔ 别拿 `--c-surface-alt`：
+   那它与"这一行到底有没有被选中"就不是一件事了（同 TracePanel 那四枚砖的坑型）。 */
+.fl-row:has(.fl-main.sel){border-color:var(--c-accent);
+  background:color-mix(in srgb,var(--c-accent) 8%,var(--c-surface))}
+.pv-head{display:flex;align-items:center;gap:var(--space-3)}
+.pv-title{flex:1;min-width:0;font-size:13px;font-weight:600;color:var(--c-text);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pv-meta{font-size:11px;margin-top:2px;line-height:1.6}
+/* 🔴 那句**如实说明**（"这是重排、不是原样"）单独一块底色 —— 它与正文必须一眼分得开：
+   混在正文里的话，用户会把"重排出来的东西"当成排过版的原件。 */
+.pv-note{font-size:11px;line-height:1.75;color:var(--c-text-secondary);margin-top:8px;
+  padding:6px 8px;border-radius:var(--radius-xs);background:var(--c-surface-alt)}
+.pv-hint{font-size:12px;line-height:1.75;color:var(--c-text-muted);padding:16px 2px}
+/* 🔴 正文**自己滚**（`max-height` + `overflow:auto`）：不设上限时一份长文档会把
+   这一栏撑到几千像素高，整屏跟着滚 —— 而左栏那一列就此**翻到页面外**，
+   用户想换一份文件得先滚回去。 */
+.pv-body{max-height:64vh;overflow:auto;margin-top:10px;font-size:12px;line-height:1.75;
+  color:var(--c-text)}
+.pv-img{display:block;max-width:100%;max-height:64vh;margin:10px auto 0;
+  border-radius:var(--radius-xs)}
+/* ⚠️ `border:0`：`<iframe>` 默认带一圈立体边（浅色下像一条灰缝、深色下格外明显）。 */
+.pv-frame{display:block;width:100%;height:64vh;margin-top:10px;border:0;
+  border-radius:var(--radius-xs);background:var(--c-surface-alt)}
+
+/* 窄屏（≤1080px）折成**一栏**：右栏 basis 顶到 100% 就自己换行（见 `.fl-split` 的 wrap）。 */
+@media (max-width:1080px){
+  .fl-split .fl-rows{flex:1 1 100%;max-width:none}
+  .fl-preview{flex:1 1 100%}
+}
 
 /* ── 🆕 对话屏的附件条（2026-10-06，设计稿 §10.1）────────────────────────
    位置在 `.composer-box` **上方**、`.composer` **里面**：它属于"这次输入"，

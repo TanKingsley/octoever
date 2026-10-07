@@ -117,7 +117,11 @@ const filesParsed = sfc.parse(filesSrc, { filename: FILES })
 assert(filesParsed.errors.length === 0,
   'Ⓕ0a SFC 解析无错' + (filesParsed.errors.length ? ' —— ' + filesParsed.errors[0].message : ''))
 const filesTpl = filesParsed.descriptor.template.content
-const FILES_FNS = fnMap(sfc.compileScript(filesParsed.descriptor, { id: 'f' }).content).fns
+/* ⚠️ 编译后的 **script 原文**单独留一份：第 ⑥ 组（右栏预览）要判
+   "这一屏有没有自己 `fetch`" / "卸载钩子挂没挂" —— 那两件都在函数**外面**
+   （`fnMap` 只收函数体，取不到 ⇒ 那两条会**恒真**：本仓栽过的"空洞断言"）。 */
+const filesScript = sfc.compileScript(filesParsed.descriptor, { id: 'f' }).content
+const FILES_FNS = fnMap(filesScript).fns
 
 {
   /* ⚠️ 2026-10-07：`sizeText` **从这里划掉** —— 它搬去了 `src/lib/format.js`
@@ -1062,6 +1066,112 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
     + '（那是给**字**调的，当底用时深色下与卡片底同色）')
 }
 
+/* ══ ⑥ 🆕 2026-10-07 **右栏预览**（`FilesView.vue` + store）══════════════════
+   用户原话：「文件点击一下，在该页面右侧 3/4 的区域显示预览效果」。
+   四组判据，每组对应一个**静默**的坏形状（都能 build 全绿）：
+
+   🔴🔴 ①**两栏**：`.fl-preview` 必须是 `.fl-split` 的**直接子元素**、与 `.fl-rows` 平级
+   —— 判的是"它在谁下面"，⛔ 不是"文件里有没有这个 class"：住进 `.fl-rows`（或住进某一行）
+   的话，它会被列表的 `flex-direction:column` 与那 25% 的宽度一起吃掉，**两栏塌成一栏**，
+   而模板看着一点问题都没有。照 Ⓥ2/Ⓥ21a 用**模板 AST** 判。
+   🔴🔴 ②**字节走 blob**：`<iframe>` / `<img>` 的 `src` 挂 `blobUrl`，⛔ 不挂
+   `app.attachmentUrl(…)` —— 那条端点带 `Content-Disposition: attachment`（它是为**下载**
+   定的），`<iframe>` 拿到它会**不渲染、直接触发下载**：用户点了 PDF，什么都没显示
+   （或者浏览器弹一个下载框），而代码看着完全正常。⚠️ 这一屏**也不许自己 `fetch`**：
+   同一条 URL 的第二处拼法 + 漏掉会话过期的统一处置。
+   🔴 ③**如实标注**：文字那一路必须同时有"这是**重排**、不是原样"那句**和**「下载」入口 ——
+   两件缺一，用户就会把重排出来的东西当成排过版的原件（本仓纪律：不发"看着像原样、
+   其实不是"的东西）。
+   🔴 ④**blob 要撤销**：`revokeObjectURL` + **两处**调用（切一份 / 离开这一屏）——
+   一份 20MB 的附件看十遍就是十个 20MB 挂在页面里，直到整页刷新。 */
+{
+  const b = flat(FILES_FNS.preview || (() => ''))
+  const B = flat(APP_FNS.attachmentBlob || (() => ''))
+  const noNote = filesScript.replace(/\/\*[\s\S]*?\*\//g, '')
+
+  /* ① 两栏（模板 AST） */
+  {
+    const ast = filesParsed.descriptor.template.ast
+    const classOf = n => {
+      const a = (n.props || []).find(p => p.type === 6 && p.name === 'class')
+      return a && a.value && a.value.content ? a.value.content : ''
+    }
+    const has = (cls, want) => new RegExp(`(^|\\s)${want}(\\s|$)`).test(cls)
+    let splitN = 0, pvN = 0, pvInSplit = false, pvInList = false
+    ;(function walk(nodes, chain) {
+      for (const n of nodes || []) {
+        if (!n || n.type !== 1) continue
+        const cls = classOf(n)
+        if (has(cls, 'fl-split')) splitN++
+        if (has(cls, 'fl-preview')) {
+          pvN++
+          if (chain.some(c => has(classOf(c), 'fl-split'))) pvInSplit = true
+          /* ⚠️ `.fl-rows` = 左边那一列；住进去就是"两栏塌成一栏" */
+          if (chain.some(c => has(classOf(c), 'fl-rows'))) pvInList = true
+        }
+        walk(n.children, chain.concat([n]))
+      }
+    /* ⚠️ `descriptor.template.ast` 是 **ROOT（`type: 0`）**、不是根元素 —— 写成
+       `walk([ast], [])` 会被 `type !== 1` 一句 `continue` 掉、**一个元素都遍历不到**，
+       于是上面三个计数器恒为 0 ⇒ 本条**恒红**（同 Ⓥ2 那次踩的坑）。 */
+    })((ast && ast.type === 1) ? [ast] : ((ast && ast.children) || []), [])
+    assert(splitN === 1 && pvN === 1 && pvInSplit && !pvInList,
+      'Ⓕ14 🔴🔴 预览是 `.fl-split` 里的**另一栏**（与 `.fl-rows` 平级）'
+      + `（实得 两栏层=${splitN} / 预览=${pvN} / 在 split 里=${pvInSplit} / 误住进列表里=${pvInList}）`
+      + ' —— 住进 `.fl-rows` 的话它会被列表的 `flex-direction:column` 和那 25% 的宽度'
+      + '一起吃掉：**两栏塌成一栏**，预览掉到列表下面（窄屏看着还挺正常），'
+      + '而模板本身一点问题都没有。变异见 F18。')
+  }
+
+  /* ② 字节走 blob（⛔ 不把下载端点挂到 src 上；⛔ 这一屏不自己 fetch） */
+  assert(/<iframe v-else-if="pv === 'pdf'" class="pv-frame" :src="blobUrl"/.test(filesTpl)
+    && /<img v-else-if="pv === 'image'" class="pv-img" :src="blobUrl"/.test(filesTpl)
+    && !/:src="app\.attachmentUrl\(/.test(filesTpl)
+    && !/\bfetch\s*\(/.test(noNote)
+    && /URL\.createObjectURL\(await app\.attachmentBlob\(r\.conversation_id, r\.id\)\)/.test(b),
+    'Ⓕ15 🔴🔴 预览的 `src` 挂的是 **blob**（`blobUrl`），字节由 store 的 `attachmentBlob` '
+    + '取回来 —— ⛔ 别把 `app.attachmentUrl(…)` 直接挂到 `<iframe>` 上：那条端点带 '
+    + '`Content-Disposition: attachment`（它是为**下载**定的），`<iframe>` 拿到它'
+    + '**不渲染、直接触发下载** ⇒ 点了 PDF 什么都没有（或弹一个下载框），'
+    + '而代码看着完全正常；⚠️ 这一屏也**不许**自己 `fetch`（同一条 URL 的第二处拼法 + '
+    + '漏掉会话过期的统一处置）。变异见 F15。')
+
+  /* ③ 如实标注（重排那句 + 下载入口） */
+  assert(/v-html="renderMarkdown\(pvText, \{ breaks: true \}\)"/.test(filesTpl)
+    && FILES_FNS.preview.includes('重排显示') && FILES_FNS.preview.includes('要看原样请下载')
+    && /<a class="tk-btn" :href="app\.attachmentUrl\(sel\.conversation_id, sel\.id\)" download>下载<\/a>/
+      .test(filesTpl),
+    'Ⓕ16 🔴 文字预览那条路**必须如实说明**：顶上那句"按文件里的文字**重排**显示…'
+    + '**要看原样请下载**"与预览头里的「下载」入口**两件都要在** —— '
+    + '缺了那句，用户会把重排出来的东西当成排过版的原件（docx / xlsx / pptx 的'
+    + '真版式在这一屏**结构上做不到**，那是另一个决定）；缺了下载入口，'
+    + '想拿原件的用户找不到出路。变异见 F16。')
+
+  /* ④ blob 要撤销（两处：切一份 / 离开这一屏） */
+  assert(/URL\.revokeObjectURL\(blobUrl\.value\)/.test(flat(FILES_FNS.releaseBlob || (() => '')))
+    && /^\s*(async\s+)?function\s+preview\(r\)\s*\{\s*releaseBlob\(\)/.test(b)
+    && /onBeforeUnmount\(\(\) => releaseBlob\(\)\)/.test(noNote),
+    'Ⓕ17 🔴🔴 blob URL **两处都必须撤销**（`releaseBlob` 开头的 `revokeObjectURL` + '
+    + '`preview` 一进来就调它 + `onBeforeUnmount` 那处）—— 撤销漏一处，'
+    + '每看一份文件就有一份**完整字节**（最大 20MB）留在页面里，看十份就是十份，'
+    + '直到整页刷新；而界面一切正常（只是内存涨）。变异见 F17。')
+
+  /* ⑤ store 那两个新读面：路径只拼一份、且都在导出块里 */
+  {
+    const tail = appSrc.slice(appSrc.lastIndexOf('return {'))
+    assert(/api\(attachmentUrl\(convId, attId\)/.test(B) && /_silent: true/.test(B)
+      && /\/attachments\/' \+ encodeURIComponent\(convId\)\s*\+ '\/' \+ encodeURIComponent\(attId\)\s*\+ '\/text'/
+        .test(flat(APP_FNS.loadAttachmentText || (() => '')))
+      && /\battachmentBlob\b/.test(tail) && /\bloadAttachmentText\b/.test(tail),
+      'Ⓕ18 🔴 store 的两个新读面：`attachmentBlob` **复用 `attachmentUrl`** 拼路径'
+      + '（⛔ 不另拼一份 —— 两处各拼一次，路由一改就是"列表里点得动、预览读不到"，'
+      + '而那个 404 看着像"文件被删了"）；`loadAttachmentText` 打的是 `…/{id}/text` '
+      + '那条（预览读**解析产物**，与下载的**原字节**是两条读面、两个口径）；'
+      + '两个名字都必须在 `return { … }` 的导出块里 —— 漏一个，组件里是 `undefined`，'
+      + '点了**静默无反应**，而 build 与其余断言全绿（同 Ⓢ7）。变异见 F19。')
+  }
+}
+
 /* ── 收尾 ────────────────────────────────────────────────────────────────
    🔴 **不 `process.exit(1)`**：`spawnSync` 的管道下会掐掉尾部输出 ⇒ 变异装置收到截断的
    stdout ⇒ 按"检查自己崩了"判 ⇒ 本文件全部变异**静默失效**（step2b 栽过这一次）。 */
@@ -1511,7 +1621,40 @@ const MUTATIONS = [
      '    await app.deleteAttachment(app.conversationId, a.id)']],
    'Ⓥ18 🔴🔴'],
 
+  /* ── 🆕 2026-10-07 第 ⑥ 组：右栏预览（`FilesView.vue` + store）────────────── */
+  ['F15 🔴🔴 PDF 预览的 `src` 挂回下载端点（`Content-Disposition: attachment` ⇒ '
+   + '`<iframe>` 不渲染、直接触发下载：点了 PDF 什么都看不见，而代码看着完全正常）',
+   'src/views/FilesView.vue',
+   [['<iframe v-else-if="pv === \'pdf\'" class="pv-frame" :src="blobUrl" :title="sel.filename"></iframe>',
+     '<iframe v-else-if="pv === \'pdf\'" class="pv-frame" :src="app.attachmentUrl(sel.conversation_id, sel.id)" :title="sel.filename"></iframe>']],
+   'Ⓕ15 🔴🔴'],
 
+  ['F16 🔴 文字预览**不再说明"这是重排"**（用户会把重排出来的东西当成排过版的原件）'
+   + '—— 那句如实标注整条拿掉，界面照样渲染得好好的',
+   'src/views/FilesView.vue',
+   [["    pvNote.value = d.truncated\n"
+     + "      ? `内容太长，只显示了前 ${pvText.value.length} 字（共 ${d.chars} 字）—— 完整内容请下载原件。`\n"
+     + "      : '按文件里的文字重排显示 —— 标题 / 列表 / 表格与原文件对得上，字体与页边距不会一样。要看原样请下载。'",
+     "    pvNote.value = ''"]],
+   'Ⓕ16 🔴'],
 
+  ['F17 🔴🔴 切一份文件时**不撤销上一个 blob**（每看一份就留一份完整字节在页面里，'
+   + '看十份就是十份，直到整页刷新 —— 而界面一切正常，只是内存涨）',
+   'src/views/FilesView.vue',
+   [['async function preview(r) {\n  releaseBlob()', 'async function preview(r) {']],
+   'Ⓕ17 🔴🔴'],
+
+  ['F18 🔴🔴 预览那一栏搬进左边的列表里（`.fl-rows` 是 `flex-direction:column` + 25% 宽 ⇒ '
+   + '**两栏塌成一栏**，预览掉到列表下面；窄屏看着还挺正常，而模板本身一点问题都没有）',
+   'src/views/FilesView.vue',
+   [['      <div class="fl-preview">', '      <div class="fl-pane">']],
+   'Ⓕ14 🔴🔴'],
+
+  ['F19 🔴 store 的 `attachmentBlob` 自己另拼一份路径（两处各拼一次 ⇒ 路由一改就是'
+   + '"列表里点得动、预览读不到"，而那个 404 看着像"文件被删了"）',
+   'src/stores/app.js',
+   [["    const r = await api(attachmentUrl(convId, attId), { _silent: true })",
+     "    const r = await api('/api/v1/agent/attachments/' + convId + '/' + attId, { _silent: true })"]],
+   'Ⓕ18 🔴'],
 
 ]

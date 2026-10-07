@@ -33,6 +33,7 @@
 | `GET  /agent/attachments` | 🆕 **文件板块**：我在**全部会话**里的附件（**可见性**作用域，最新在前） |
 | `GET  /agent/attachments/{conv_id}` | 🆕 列出这次对话挂着的附件（**检索**作用域，上传先后；**含解析失败的**） |
 | `GET  /agent/attachments/{conv_id}/{id}` | 🆕 下载原字节（RFC 5987 文件名，见 `_content_disposition`） |
+| `GET  /agent/attachments/{conv_id}/{id}/text` | 🆕 **预览**读**解析产物**（「文件」屏右栏；`has_text=false` = 本来就没有，⛔ 不是 404） |
 | `DELETE /agent/attachments/{conv_id}/{id}` | 🆕 删一份（**刻意不进审计**，理由在 handler 里） |
 | `DELETE /agent/attachments/{conv_id}` | 🆕 **清空这次对话的全部附件**（附件条上那颗「清空」；⛔ 不是第三条级联） |
 
@@ -106,6 +107,7 @@ from ..agent.attachments import (
     ALLOWED_EXTS,
     MAX_BATCH_FILES,
     MAX_FILE_BYTES,
+    PREVIEW_MAX_CHARS,
     AgentAttachmentStore,
     classify,
     ext_of,
@@ -1867,6 +1869,50 @@ async def download_attachment(request: Request, conv_id: str, attachment_id: str
         headers={"Content-Disposition":
                  _content_disposition(row["filename"], f"{attachment_id}.{row['ext']}")},
     )
+
+
+@router.get("/attachments/{conv_id}/{attachment_id}/text", dependencies=_GATE)
+async def attachment_text(request: Request, conv_id: str, attachment_id: str):
+    """一份附件的**解析产物文字**（`{id}.parsed.txt`）—— 「文件」屏右栏的预览读它。
+
+    🔴 **它与下载是两条读面**（同 `find()` 里那段"别把两件事合成一个返回码"）：
+    下载回**原字节**（带 `Content-Disposition: attachment`），这里回**能排版的文字**。
+    对导出物来说这份文字就是**模型写的那段原文**（无损 —— `tools.py::_file_export`
+    存进 `store(text=…)` 的就是 `content`），对上传件是解析出来的文本（有损）。
+    ⇒ ⛔ 别想着"预览就解析一遍原字节"：那正是导出物**故意**不做的有损那一步。
+
+    🔴 `has_text=false` 是**正常状态**、回 200，⛔ **不是 404**：图片 / 扫描件 /
+    解析失败本来就没有这份旁挂（`store()` 只在 `text` 非空时写它）。回成 404，
+    界面就只能把"这一份没有文字"显示成"文件没了" —— 用户会去重传一遍。
+
+    🔴 而"旁挂不在"与"读盘失败"**必须分开**：后者回 500（同 `detach`/`remount` 那条
+    "读不出来就说读不出来"的口径），⛔ 别让它也落进 `has_text=false` 那一支 ——
+    合成一支的表现是"服务端抖了一下，界面说这份文件是空的"。
+
+    ⚠️ 404 而不是 403，且**先判会话归属、再判附件**（照 `download_attachment`）。
+
+    ⚠️ 超长如实回 `truncated` + 总字数（`PREVIEW_MAX_CHARS`），⛔ 不静默截断。
+    """
+    if not _store(request).owns(conv_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    st = _att_store(request, conv_id)
+    row = st.find(attachment_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="附件不存在")
+    path = st.text_path_of(attachment_id)
+    if path is None or not path.exists():
+        return {"attachment_id": attachment_id, "has_text": False,
+                "text": "", "chars": 0, "truncated": False}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        # 🔴 与"本来就没有"分开（见 docstring 第三条）。
+        logger.warning("📎 解析产物读取失败（附件=%s）: %s", attachment_id, e)
+        raise HTTPException(status_code=500, detail="读不出这份文件的内容（解析产物读取失败）")
+    chars = len(text)
+    return {"attachment_id": attachment_id, "has_text": True,
+            "text": text[:PREVIEW_MAX_CHARS], "chars": chars,
+            "truncated": chars > PREVIEW_MAX_CHARS}
 
 
 @router.delete("/attachments/{conv_id}/{attachment_id}", dependencies=_GATE)

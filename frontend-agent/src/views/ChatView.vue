@@ -60,7 +60,10 @@
       <!-- ══ 🆕 悬停问句条（2026-10-07）════════════════════════════════════════
            用户报的原话：「有时候回答内容一旦很长，用户问题我得往上不停去找」
            ⇒ 一条长回答往上滚到**自己那一问已经看不见**时，把那一问钉在消息区上沿；
-           继续往上滚过上一问 ⇒ 条上换成上一问。可见性判据全在 `syncPinnedQ`。
+           继续往上滚过上一问 ⇒ 条上换成上一问。
+           🔴🆕 反过来也成立（当天第二句）：**问题还看得见时，一条都不钉** ——
+           判据（两件都要）全在 `syncPinnedQ`：那一问自己滚出去了 **且** 视口里
+           没有别的问句露着头。
            🔴 挂 `.msg-area` 这一层（`position:relative`），与「回到最新」同一层：
            ⛔ 放进 `.msg-list`（滚动容器）会**跟着内容一起滚走** —— 那颗按钮踩过这个坑。
            ⛔ 显隐走 `v-show` 而**不是** `v-if`：滚动中它会反复出现/消失，`v-if` 每次
@@ -519,8 +522,6 @@
 
 <script setup>
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
-import { marked } from 'marked'
-import DOMPurify from 'dompurify'
 import { useAppStore, isTerminal } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 import TracePanel from '../components/TracePanel.vue'
@@ -1183,34 +1184,11 @@ function onTaskChanged() {
 }
 
 /* ── markdown 渲染 ──────────────────────────────────────────────────────
-   它渲染的是「模型读了不可信文档后写出来的话」：agent 的上下文里一定有 KB 文档
-   （analyst 就能上传），**而且从 v0.115 起还可能有平台外接入的工具的返回值**；
-   CSP 带着 `unsafe-inline` ⇒ 这里出来的 HTML 一律当作**外部输入**对待。
-
-   两道，缺一不可，它们拦的不是同一类东西：
-
-   ① `replace(/</g,'&lt;')` —— 把源文本里的 `<` 全转成 `&lt;`，**根除原始标签注入**
-      （`<img src=x onerror=…>` 会变成一段无害的文本），markdown 语法一位不受影响
-      （行首的 `>` 引用不受累 —— 只动 `<`）。
-   ② `DOMPurify.sanitize` —— 🔴 **① 拦不住 URL 型注入**：markdown 的链接语法不需要 `<`，
-      而 `marked` 原样透传 href ⇒ `[点我](javascript:alert(1))` 会渲染出一个**真的**
-      `<a href="javascript:…">`，点一下就执行。`data:text/html;base64,…` 同理。
-      DOMPurify 会把这类协议从 href/src 上剥掉。
-
-   两道都留：①是零成本的主防线，②是①的补集。 */
-function render(raw) {
-  const src = String(raw || '').replace(/</g, '&lt;')
-  let html
-  try { html = marked.parse(src) } catch (e) {
-    html = src.replace(/\n/g, '<br>')
-  }
-  // 🔴 消毒器自身出问题时**回落到纯文本**，不回落成 `html` ——
-  // 后者是 fail-open：sanitize 一旦不可用（依赖导入形态变了、被 tree-shake 掉），
-  // 整条防线就静默消失，而界面看起来一切正常。
-  try { return DOMPurify.sanitize(html) } catch (e) {
-    return src.replace(/\n/g, '<br>')
-  }
-}
+   🔴 2026-10-07：实现**搬到了 `lib/md.js`**（`renderMarkdown`）—— 「文件」屏的预览
+   也要渲染同一批不可信文本，两处各写一份的话，将来某一道防线只在一边加固、另一边
+   **静默少一道**（而它看起来完全正常）。两道防线（转义 `<` + DOMPurify）与
+   那句 fail-closed 的推理都在那个文件里，改渲染请去那儿改。 */
+import { renderMarkdown as render } from '../lib/md.js'
 
 /* ── 贴底滚动 + 「回到最新」（2026-10-05）───────────────────────────────────
    🔴🔴 **`scrollToEnd()` 自本日起是"有条件的"**。以前它**无条件**把用户拽到底 ——
@@ -1248,6 +1226,22 @@ function onListScroll() {
    ⛔ 也别加"距底多近就藏起来"：用户要的是"这一问自己看不见了才补一条"，
    与到底不到底无关 —— 最后一问的长回答读到末尾时，它照样该在。
 
+   🔴🆕 2026-10-07 二次（用户第二句：「如果当前页面问题和回答都在同一页面下，都能看得到，
+   其实就不需要展示对应问题了啊。我主要是回答内容过长时，当前页面只能看到回答内容
+   看不到问题时才需要展示」）—— 这一句其实是把用户**第一句里那半句**又指了一遍：
+   「**如果当前回复内容所对应的用户问题在同一页面，则不需要**」。第一版只做了前半段
+   （"这一问滚出去了就补一条"），**漏了后半段**。
+   ⚠️ 表现（多轮对话、坐在底部）：视口里 `Q3 + A3` 明明都在，条上却钉着**更早的 Q2**
+   —— 它确实是"最后一条越过上沿的"，但用户正在读的那一段对应的是 Q3，而 Q3 看得见。
+   用户看到的是一句**与自己眼前内容无关**的问句，只会当成"这条怎么老是在"。
+   ⇒ 所以循环里那句 `break` 之前要多判一次：**那条露头的问句自己是不是还看得见**
+   （`r.top < 视口底`）。看得见 ⇒ `mi = -1`（一条都不钉）。
+   ⚠️ 判"看得见"只能用 `bottom` 之外再加一个 `top`：只判 `bottom > top` 的话，
+   一条**在视口下方还没滚到**的问句也算进来 ⇒ 读 A2 中段时（Q2 在上、Q3 在下）
+   条会**整个不出现** —— 而那正是用户要它出现的时候。
+   ⚠️ 也⛔ 不是"距底多近就藏"：坐在最底部、而最新那一问也滚出去了（超长回答）时，
+   它照样该在（同上面那条）。
+
    ⚠️ 只在 `onListScroll` 里算（与 `showJump` 同一趟，读的是**当下**的滚动位置）。
    ⛔ 别挪进 `scrollToEnd` 的 `nextTick`：那里读不到座位 —— 往 `scrollTop` 赋值是
    **异步生效**的，当场量到的是赋值**之前**的位置（`lastDist` 那条注释里的同一笔账）。
@@ -1260,11 +1254,17 @@ const pinnedQ = ref('')    // 要钉在沿上的那句话（空串 = 不显示�
 const pinnedMi = ref(-1)   // 它是 `messages` 里的第几条（点了就回到它）
 
 function syncPinnedQ(el) {
-  const top = el.getBoundingClientRect().top
+  const box = el.getBoundingClientRect()
   let mi = -1
   /* 文档序 ⇒ 碰到第一条**没有**完全越过上沿的就该停：它后面的只会更低。 */
   for (const n of el.querySelectorAll('.msg.user')) {
-    if (n.getBoundingClientRect().bottom > top + 1) break
+    const r = n.getBoundingClientRect()
+    if (r.bottom > box.top + 1) {
+      /* 🔴🆕 2026-10-07：这一条**还看得见**（顶边在视口底之上）⇒ 一条都不钉。
+         见函数头那句「当前回复内容所对应的用户问题在同一页面，则不需要」。 */
+      if (r.top < box.bottom) mi = -1
+      break
+    }
     mi = Number(n.dataset.mi)
   }
   pinnedMi.value = mi

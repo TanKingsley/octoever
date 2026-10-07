@@ -40,10 +40,27 @@
     </div>
 
     <template v-else>
+      <!-- 🔴🆕 2026-10-07：**两栏** —— 左边那一列还是原来的行列表（占 1/4），右边是预览（3/4）。
+           （用户：「文件点击一下，在该页面右侧 3/4 的区域显示预览效果」。）
+
+           ⚠️ `.fl-rows` 与它里面的每一行**刻意不重新缩进**（照 `ChatView` 里那条同类注释）：
+           `filesview_render_smoke_check.js` 里那一整套变异（R6/R7/R8/R9/R10/R11/R12）
+           的锚点是**逐字节**匹配这些行的 —— 改缩进它们就**找不到锚点**，
+           而装置据此报的是"这条变异没红"（`false-green-test-traps` 第 33 条的同族：
+           红的不是它，或者干脆不红）。⇒ 要动这一块，先去看那些锚点。
+
+           ⚠️ 两栏靠 CSS 的 `.fl-split{display:flex}` 排（窄屏折成一栏，见 agent.css）；
+           ⛔ 别为了"缩进好看"给它换一层包裹 —— 那是零收益、纯风险的一次重排。 -->
+      <div class="fl-split">
       <div class="fl-rows">
         <div v-for="r in rows" :key="r.id" class="fl-row">
           <span class="fl-ico" v-html="Icons.doc"></span>
-          <div class="fl-main">
+          <!-- 🔴🆕 点击选中挂在**这一层**（名字 + 那几行说明），⛔ 不是整个 `.fl-row`：
+               右边那两颗按钮（下载 / 删除）是 `.fl-main` 的**兄弟** ⇒ 点它们不会顺带
+               把这一份选中。⚠️ 挂在 `.fl-row` 上则必须给按钮加 `@click.stop` ——
+               而那一行的 `<a …download>下载</a>` 是冒烟检查变异 R11 的**逐字节锚点**，
+               碰它 = 那条变异失效。挂这里两个问题一起没有。 -->
+          <div class="fl-main" :class="{ sel: sel && sel.id === r.id }" @click="pick(r)">
             <!-- 🆕 2026-10-07：**哪几份是新的**。
                  侧栏角标只回答了"有没有"，回答不了"是哪一份" —— 而后者才是用户
                  点进来要的东西（一列文件名里认不出哪份是刚导出的）。
@@ -85,6 +102,56 @@
                   @blur="armed = ''" title="删掉这份文件（文件本身与解析产物一起删）">删除</button>
         </div>
       </div>
+      <!-- ── 右栏：预览（点左边任意一份）───────────────────────────────────
+           🔴 **三种格式三条路，如实分开**（⛔ 不是"一律当文本排一遍"）：
+             · **PDF** —— 浏览器自带的阅读器（`<iframe>` + blob）⇒ **原样**；
+             · **图片** —— 原字节（`<img>` + blob）⇒ **原样**；
+             · **其余**（docx / xlsx / pptx / md / txt / csv…）—— 服务端解析出的
+               **文字**，按 Markdown 重排 ⇒ **结构对得上、版式不是原样**，
+               顶上一句如实说明（见脚本里那段注释）。
+
+           🔴🔴 **`src` 挂的是 `blobUrl`，⛔ 不是 `app.attachmentUrl(…)`**：
+           那条端点带 `Content-Disposition: attachment`（它是为**下载**定的），
+           `<iframe>` 拿到它**不会渲染、直接触发下载**（图片在 `<img>` 里碰巧能显示，
+           但别指望这个"碰巧"）⇒ 预览要么一片空白、要么弹一个下载框，而代码看着完全正常。
+           ⇒ 字节由 store 取回来（`app.attachmentBlob`）、在这里变成 blob URL。 -->
+      <div class="fl-preview">
+        <div v-if="!sel" class="pv-hint">
+          点左边任意一份，这里显示它的内容。<br>
+          PDF 与图片按原样显示；其余文档按文件里的文字重排（标题 / 列表 / 表格对得上，
+          字体与页边距不会一样 —— 要看原样请下载）。
+        </div>
+        <template v-else>
+          <div class="pv-head">
+            <div class="pv-title" :title="sel.filename">{{ sel.filename }}</div>
+            <a class="tk-btn" :href="app.attachmentUrl(sel.conversation_id, sel.id)" download>下载</a>
+          </div>
+          <!-- ⚠️ 时间走 `timeText`（naive 串直接用 `new Date`，⛔ 不补 `Z`），
+               与左边那一列**同一个函数**：两处各写一份迟早只改一处。 -->
+          <div class="tk-dim pv-meta">
+            {{ sizeText(sel.size_bytes) }} · {{ timeText(sel.created_at) }} ·
+            会话 {{ shortId(sel.conversation_id) }}
+          </div>
+          <div v-if="pvNote" class="pv-note">{{ pvNote }}</div>
+          <div v-if="pv === 'loading'" class="pv-body">
+            <span class="tk-spin" style="width:14px;height:14px"></span> 正在读取…
+          </div>
+          <!-- 🔴 读失败**独立成一档**（同这一屏上面那条"`ok=false` ≠ 没有文件"）：
+               把它显示成"这份文件没有内容"就是在说假话 —— 用户会去重传一遍，
+               而文件一直是好的。 -->
+          <div v-else-if="pv === 'error'" class="chat-banner err" style="margin:0;">
+            <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
+            <div><b>读不到这份文件的内容</b><br>{{ pvErr }}</div>
+          </div>
+          <div v-else-if="pv === 'none'" class="pv-body">这一份没有可以显示的内容（原因见上）。</div>
+          <img v-else-if="pv === 'image'" class="pv-img" :src="blobUrl" :alt="sel.filename">
+          <iframe v-else-if="pv === 'pdf'" class="pv-frame" :src="blobUrl" :title="sel.filename"></iframe>
+          <!-- `breaks: true` 是给**纯文本**那半边的（上传件的解析产物）：markdown 默认
+               把单个换行折成一个空格，纯文本那样排就成了一整坨。见脚本里那段注释。 -->
+          <div v-else class="pv-body pv-md" v-html="renderMarkdown(pvText, { breaks: true })"></div>
+        </template>
+      </div>
+      </div>
       <p v-if="truncated" class="tk-note" style="margin-top:10px">
         只显示了最近的 {{ limit }} 条 —— 更早的文件没有列出来。
       </p>
@@ -100,6 +167,16 @@ import { Icons } from '../components/icons.js'
    两处各写一份迟早只改一处 —— 而那种漂移两边**都看着对**（同 `stores/app.js`
    里「下载路径只拼一份」那条推理）。 */
 import { sizeText } from '../lib/format.js'
+/* ⚠️ `onBeforeUnmount` **单独一行 import**（⛔ 别并进上面那行 `from 'vue'` 里）：
+   上面那一行是 `filesview_render_smoke_check.js` 里 R14 变异的**逐字节锚点** ——
+   并进去，那条变异就找不到锚点 ⇒ 装置报"这条变异没红"，而实际是**装置失效**
+   （`false-green-test-traps` 那族）。拼一行之所以看着更顺眼，正是它的诱惑所在。 */
+import { onBeforeUnmount } from 'vue'
+/* 🔴 预览里的 markdown 走 `lib/md.js`（**全仓唯一一份**）—— 对话屏正文用的是同一个函数。
+   ⛔ 别在这一屏再 `import { marked }`：那个函数里是**两道安全防线**（转义 `<` + DOMPurify），
+   两处各写一份的话，少写一道的那一份**看起来完全正常**（渲染得好好的），
+   直到有人把一份带 `<img onerror=…>` 的文档导出成 docx、再从这一屏点开。 */
+import { renderMarkdown } from '../lib/md.js'
 
 const app = useAppStore()
 
@@ -121,6 +198,149 @@ const newIds = ref([])
 /** `newIds` 只在**本组件的这一条命**里算一次（⛔ 不是每次 `load()`）。见上面那段。 */
 let seen = false
 
+/* 🆕 2026-10-07 右栏预览（用户：「文件点击一下，在该页面右侧 3/4 的区域显示预览效果」）。
+
+   ## 三档读法，各自如实
+   · **PDF** ⇒ `<iframe>` + blob URL：浏览器自带的阅读器 ⇒ **原样**，且零服务端改动；
+   · **图片** ⇒ `<img>` + blob URL ⇒ **原样**；
+   · **其余**（docx / xlsx / pptx / md / txt / csv…）⇒ 服务端那份**解析文字**，
+     按 Markdown 重排 ⇒ **结构对得上（标题 / 列表 / 表格）、版式不是原样**。
+     🔴 顶上一句如实说明 + 一个「下载」入口，⛔ 别让用户以为这就是排过版的原件
+     （本仓的纪律：不发"看着像原样、其实不是"的东西）。
+
+   🔴🔴 **为什么字节要自己取回来变成 blob，而不是直接把 `attachmentUrl` 挂上去**：
+   那条端点带 `Content-Disposition: attachment`（下载面本来就该带），而 `<iframe>`
+   拿到它会**不渲染、直接触发下载** ⇒ 预览要么空白要么弹下载框。图片在 `<img>` 里
+   碰巧能显示，但**别指望这个"碰巧"**（同一个坑的另一半今天没踩到不代表明天没有）。
+   ⚠️ 取字节走 store（`app.attachmentBlob`，内部复用 `attachmentUrl` 拼路径）——
+   ⛔ 不在这一屏自己 `fetch`：那是同一份 URL 的第二处拼法，且会漏掉会话过期的统一处置。
+
+   ## 状态机：`none` 与 `error` **必须分开**
+   `''` 没选 | `loading` 在读 | `text` 重排的文字 | `image` / `pdf` 原样
+   | `none` 这一份**本来就没有**可显示的文字 | `error` **读失败**。
+   合成一档的表现同本屏上面那条（`ok=false` ≠ 没有文件）：服务端抖一下，
+   界面说"这份文件是空的"，用户据此重传一遍。
+   ⚠️ `sel` 存**整行对象**（⛔ 不是 id）：预览头要用行里的名字 / 大小 / 时间。
+   重拉之后由 `syncSel()` 对齐到新对象上。 */
+const sel = ref(null)
+const pv = ref('')
+const pvText = ref('')
+const pvNote = ref('')
+const pvErr = ref('')
+/* 🔴 图片 / PDF 的**原字节**在页面里的临时地址。
+   ⚠️ 它必须被**撤销**：一份 20MB 的附件看十遍 = 十个 20MB 挂在内存里直到刷新。
+   两处调用（`preview` 开头切一份、`onBeforeUnmount` 离开这一屏），见 `releaseBlob`。 */
+const blobUrl = ref('')
+
+/** 图片后缀兜底白名单（`kind === 'image'` 才是服务端**当场判的**权威那一半）。 */
+const IMG_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp']
+
+function isImage(r) {
+  return r.kind === 'image' || IMG_EXTS.includes(String(r.ext || '').toLowerCase())
+}
+
+/** 撤掉手上那条 blob URL。 */
+function releaseBlob() {
+  if (blobUrl.value) {
+    URL.revokeObjectURL(blobUrl.value)
+    blobUrl.value = ''
+  }
+}
+
+function clearPreview() {
+  releaseBlob()
+  sel.value = null
+  pv.value = ''
+  pvText.value = ''
+  pvNote.value = ''
+  pvErr.value = ''
+}
+
+/** 重拉之后把选中态对齐到**新的那一行对象**上（`rows` 每次 `load()` 都是新对象，
+ *  不对齐的话预览头上那个文件名会停在重拉之前的快照上）。
+ *  🔴 顺手处理"选中的那一份被删了"：收掉预览 —— ⛔ 别留着一份**已经不存在的**
+ *  文件的内容显示在那儿，而用户刚点的是「确认删除」。 */
+function syncSel() {
+  if (!sel.value) return
+  const cur = rows.value.find(x => x.id === sel.value.id)
+  if (cur) sel.value = cur
+  else clearPreview()
+}
+
+/** 点一行 ⇒ 选中并预览。
+ *  ⚠️ 再点同一份**不重来**（PDF / 图片那两条要重新取一次字节，而重来没有任何新信息），
+ *  除非上一次是**失败** —— 那时用户点它就是在"重试"，⛔ 别把那一下也吞掉。 */
+async function pick(r) {
+  if (sel.value && sel.value.id === r.id && pv.value !== 'error') return
+  sel.value = r
+  await preview(r)
+}
+
+/** 取内容。三种格式三条路（见本段抬头），⛔ 别把"读字节"与"读文字"合成一条。 */
+async function preview(r) {
+  releaseBlob()
+  pvText.value = ''
+  pvNote.value = ''
+  pvErr.value = ''
+  const ext = String(r.ext || '').toLowerCase()
+
+  if (isImage(r) || ext === 'pdf') {
+    pv.value = 'loading'
+    try {
+      /* 🔴 走 store 的 `attachmentBlob`（它内部复用 `attachmentUrl` 拼路径）。 */
+      blobUrl.value = URL.createObjectURL(await app.attachmentBlob(r.conversation_id, r.id))
+      pvNote.value = ext === 'pdf'
+        ? '原样显示（这是浏览器自带的 PDF 阅读器）。'
+        : '原图 —— 与下载下来的一模一样。'
+      pv.value = ext === 'pdf' ? 'pdf' : 'image'
+    } catch (e) {
+      pv.value = 'error'
+      pvErr.value = (e && e.message) || '读取失败'
+    }
+    return
+  }
+
+  pv.value = 'loading'
+  try {
+    const d = await app.loadAttachmentText(r.conversation_id, r.id)
+    /* 🔴 `has_text === false` 是**正常状态**（图片没有文字层 / 扫描件 / 解析失败），
+       ⛔ 不是"读失败"：读失败走非 2xx ⇒ 下面那个 `catch`。 */
+    if (!d.has_text) {
+      pvNote.value = noTextNote(r)
+      pv.value = 'none'
+      return
+    }
+    pvText.value = d.text || ''
+    /* ⚠️ 排版用的是 `marked` 的 `breaks: true`（模板里那个调用点）：上传件的解析产物是
+       **纯文本**，而 markdown 默认把单个换行折成一个空格 ⇒ 那样排出来是一整坨。
+       导出物本来就是 markdown（模型写的原文），`breaks` 对它几乎没有影响。 */
+    pvNote.value = d.truncated
+      ? `内容太长，只显示了前 ${pvText.value.length} 字（共 ${d.chars} 字）—— 完整内容请下载原件。`
+      : '按文件里的文字重排显示 —— 标题 / 列表 / 表格与原文件对得上，字体与页边距不会一样。要看原样请下载。'
+    pv.value = 'text'
+  } catch (e) {
+    pv.value = 'error'
+    pvErr.value = (e && e.message) || '读取失败'
+  }
+}
+
+/** 「这一份没有可显示的文字」的**原因**。
+ *  🔴 服务端给的那句原话优先（同左边那一列 `.fl-bad` 的理由）：只说一句"没有内容"，
+ *  用户唯一能做的就是再传一遍，然后一样失败 —— 那些话是"扫描件读不出文字"这类
+ *  **可处置**的原因。 */
+function noTextNote(r) {
+  if (r.status !== 'ready') {
+    return r.error || '这份文件没有解析成功，所以没有可预览的文字（文件本身能下载）。'
+  }
+  return '这份文件里没有可显示的文字（图片、扫描件或空文档）—— 请下载原件看。'
+}
+
+/* 🔴 离开这一屏要**撤掉**手上那条 blob URL：组件被 `v-if` 摘掉时，
+   那条 URL 指着的那份字节会一直挂在页面里（20MB 级的附件看几次就是几次）。
+   ⚠️ 写成 `() => releaseBlob()`（⛔ 不是 `onBeforeUnmount(releaseBlob)`）：
+   前者在正文里一眼看得见"卸载时干什么"，也不依赖别人记得 `releaseBlob` 不该被改签名。 */
+onBeforeUnmount(() => releaseBlob())
+
 /** 收 `{attachments, count, limit, truncated, ok}` —— 见 `stores/app.js::listMyFiles`。 */
 async function load() {
   state.value = 'loading'; err.value = ''; note.value = ''
@@ -136,6 +356,10 @@ async function load() {
     rows.value = d.attachments || []
     truncated.value = !!d.truncated
     limit.value = d.limit || 0
+    /* 🆕 选中态对齐到重拉后的**新行对象**上（含"选中那份被删了 ⇒ 收掉预览"）。
+       ⚠️ 它插在 `newFileIds()` **之前**不动那条顺序判据（Ⓕ12 判的是
+       `赋值 < 算名单 < 推水位` 这个先后，⛔ 不是"紧挨着"）。 */
+    syncSel()
     /* 🆕 2026-10-07：进屏即"已读" —— 侧栏那颗角标就是在这儿清零的。
        🔴 **顺序反了就是空名单**：`newFileIds()` 要在 `markFilesSeen()` **之前**调
        （后者把水位推到最新，之后这份名单永远是空的）—— 反了的表现是

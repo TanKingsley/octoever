@@ -1764,3 +1764,62 @@ def test_http_detach_rejects_a_malformed_ids(sandbox, _user, monkeypatch):
         f"坏请求动到了数据：count={after['count']} detached={after['detached']}")
     # ⚠️ 没有 `ids` 键 / 干脆没有请求体 ⇒ **全部卸下**（那颗「清空」的调法）
     assert c.post(f"/api/v1/agent/attachments/{conv}/detach").json()["detached"] == 2
+
+
+def test_preview_text_reads_the_sidecar_not_the_bytes(sandbox, _user, monkeypatch):
+    """「文件」屏右栏的预览读面：`GET …/{att}/text`（2026-10-07）。
+
+    四条判据，每条都对应一个**会静默出错**的分支：
+
+    | # | 形状 | 出错的样子 |
+    |---|---|---|
+    | ① | 有旁挂 ⇒ `has_text=true` 且文字**逐字**等于解析产物 | 预览排版对不上原文，而界面看着挺好 |
+    | ② | **没有旁挂**（图片 / 扫描件 / 解析失败）⇒ 200 + `has_text=false` | 回 404 的话，界面只能把"这一份没有文字"显示成"文件没了" ⇒ 用户重传一遍 |
+    | ③ | 超长 ⇒ `truncated=true` + 总字数，且**只回 `PREVIEW_MAX_CHARS` 那么长** | 静默截断：用户看着一段完整的话，不知道后面还有一半 |
+    | ④ | 归属不对（别人的会话）⇒ **404** | 403 等于承认"这个 id 存在、只是不归你" |
+
+    🔴 ① 那句 `==` 是本条的正身：**导出物**落库的 `text` 就是**模型写的那段原文**
+    （`tools.py::_file_export`），上传件是解析出来的文字 —— 预览的全部价值就在于
+    回吐的是**同一份**文字，⛔ 不是"再解析一遍刚生成的 docx"（那是有损的）。
+    """
+    _stub_features(monkeypatch, {"agent": True})
+    c = _client()
+
+    # ① 有旁挂的一份（`.md` 走文本解析 ⇒ `store()` 同时落 `{id}.parsed.txt`）
+    body = "# 标题\n\n正文一段。\n"
+    out = _upload(c, [("说明.md", body.encode())])
+    conv, att = out["conversation_id"], out["results"][0]["attachment_id"]
+
+    r = c.get(_url(conv, att) + "/text")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["has_text"] is True and d["text"].strip() == body.strip(), (
+        f"预览回来的不是这份文件的文字：{d!r}")
+    # ⚠️ 与 `body` 比的是 **`.strip()` 之后**：解析器自己会修掉首尾空白（那是它的口径），
+    # 这条用例要判的是"回吐的是**同一份文字**"，⛔ 不是"解析器一个字节都不动"。
+    assert d["chars"] == len(d["text"]) and d["truncated"] is False, d
+
+    # ② 没有旁挂的一份（图片：`text=""` ⇒ 不落旁挂）
+    out2 = _upload(c, [("照片.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")])
+    att2 = out2["results"][0]["attachment_id"]
+    r2 = c.get(_url(out2["conversation_id"], att2) + "/text")
+    assert r2.status_code == 200, r2.text
+    d2 = r2.json()
+    assert d2["has_text"] is False and d2["text"] == "" and d2["chars"] == 0, (
+        "「本来就没有文字」必须回 200 + has_text=false —— ⛔ 不是 404："
+        f"回 404 界面就会把这一份显示成「文件没了」（实得 {r2.status_code} {d2!r}）")
+    assert d2["truncated"] is False, d2
+
+    # ③ 超长那一份：回吐长度必须**恰好**是 `min(总字数, 上限)`
+    big = "字" * (A.PREVIEW_MAX_CHARS + 500)
+    out3 = _upload(c, [("长文.txt", big.encode())])
+    d3 = c.get(_url(out3["conversation_id"], out3["results"][0]["attachment_id"]) + "/text").json()
+    assert len(d3["text"]) == min(d3["chars"], A.PREVIEW_MAX_CHARS), (
+        f"超长回吐长度不对：chars={d3['chars']} len(text)={len(d3['text'])}")
+    assert d3["truncated"] is (d3["chars"] > A.PREVIEW_MAX_CHARS), (
+        "「截了」必须说出来 —— 静默截断时用户看着一段完整的话，"
+        f"不知道后面还有一半（实得 {d3['truncated']}）")
+
+    # ④ 别人的会话 ⇒ 404（与"附件不存在"同一句话：⛔ 别给 403）
+    assert c.get(_url(_cid(), att) + "/text").status_code == 404
+    assert c.get(_url(conv, _cid()) + "/text").status_code == 404

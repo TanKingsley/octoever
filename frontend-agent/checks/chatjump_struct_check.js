@@ -305,11 +305,31 @@ assert(fabAt > -1 && nlClean.indexOf(FAB_TAG, fabAt + 1) === -1
    ⚠️ 与「回到最新」共用 `onListScroll`（同一趟量的是同一个滚动位置），⛔ 别另起一个监听。 */
 const pinSrc = flat(fnSource('syncPinnedQ'))
 assert(!!pinSrc && /querySelectorAll\('\.msg\.user'\)/.test(pinSrc)
-  && /\.bottom > top \+ 1\) break/.test(pinSrc) && /dataset\.mi/.test(pinSrc),
+  && /\.bottom > box\.top \+ 1\)/.test(pinSrc) && /dataset\.mi/.test(pinSrc),
   '⑥ 🔴 悬停问句条取的是**最后一条已经完全越过上沿的用户气泡**（`.msg.user` 的 `bottom` 高于容器顶'
   + ' ⇒ `break`，取它的 `data-mi`）—— ⛔ 不是"最靠上那条可见的"、⛔ 不是"离中间最近那条"：'
   + '用户正读一段长回答时，下一条问句往往刚露个头（那个回答一个字还没读），按那两条口径'
   + '会把沿上的字换成**你还没读到的那一问**，而界面看着完全正常')
+
+/* 🔴🆕 2026-10-07 二次：**问题还看得见时，一条都不钉**。
+   （用户第二句：「如果当前页面问题和回答都在同一页面下，都能看得到，其实就不需要展示
+   对应问题了啊。我主要是回答内容过长时，当前页面只能看到回答内容看不到问题时才需要展示」）
+   —— 它其实就是用户第一句里那半句「**如果当前回复内容所对应的用户问题在同一页面，
+   则不需要**」，第一版只做了前半段。
+
+   静默的坏形状（多轮、坐在底部）：视口里 `Q3 + A3` 都在，条上却钉着**更早的 Q2**
+   —— 它确实"最后一条越过上沿"，而用户正在读的那一段对应的是 Q3。用户看到的是一句
+   与自己眼前内容无关的问句，只会当成"这条怎么老是在"。
+   ⚠️ 判"还看得见"必须**两个边都读**：只有 `bottom > top`（= 越过上沿）不够 ——
+   一条**在视口下方还没滚到**的问句也满足它。少了 `top < 视口底` 这半边，
+   读 A2 中段时（Q2 在上、Q3 在下）条会**整个不出现**，而那正是用户要它出现的时候。 */
+assert(/\.top < box\.bottom\)\s*mi = -1/.test(pinSrc),
+  '⑥ 🔴🆕 **视口里还看得见的问句 ⇒ 一条都不钉**（`if (r.top < box.bottom) mi = -1`）—— '
+  + '少了它，多轮对话坐在底部时（`Q3 + A3` 都在眼前）条上钉的是**更早的 Q2**：'
+  + '用户看到一句与自己眼前内容无关的问句，只会当成"这条怎么老是在"；'
+  + '⚠️ 而少了**上沿那半边**（`bottom > box.top`）就会反过来 —— 一条还在视口下方的问句'
+  + '也被算成"露头了"，读 A2 中段时条**整个不出现**（那正是要它出现的时候）。'
+  + '变异见 J16。')
 
 assert(/syncPinnedQ\(el\)/.test(flat(fnSource('onListScroll'))),
   '⑥ 🔴 `onListScroll` 里真的调了 `syncPinnedQ(el)`（与 `showJump` 同一趟，读同一份滚动位置）'
@@ -434,14 +454,18 @@ const MUTATIONS = [
    [['.scroll-bottom-fab { position:absolute;', '.scroll-bottom-fab { position:fixed;']],
    '那颗是 `position:absolute`、⛔ **不是** `fixed`'],
 
-  ['J16 🔴🆕 悬停问句条的判据取了"最靠上那条可见的"（`break` 改 `continue`）⇒ 条上的字提前换成你还没读到的那一问',
+  /* 🔴🆕 2026-10-07 二次：J16/J17 的**原文锚点**随这次判据收口一起换了
+     （源码从 `top` 变量换成 `box`、并多了一层"还看得见就不钉"）—— ⛔ 别照旧版改回去。 */
+  ['J16 🔴🆕 少了"**还看得见的问句就不钉**"那半边（多轮坐在底部时，条上钉着更早的 Q2 —— '
+   + '而 Q3 就在眼前，用户看到一句与自己眼前内容无关的问句）',
    'src/views/ChatView.vue',
-   [['> top + 1) break', '> top + 1) continue']],
-   '悬停问句条取的是**最后一条已经完全越过上沿的用户气泡**'],
+   [['      if (r.top < box.bottom) mi = -1\n      break',
+     '      break']],
+   '**视口里还看得见的问句 ⇒ 一条都不钉**'],
 
   ['J17 🆕 判据把气泡的 `bottom` 换成 `top`（刚露出一半就换句：问句自己还在屏上）',
    'src/views/ChatView.vue',
-   [['n.getBoundingClientRect().bottom > top + 1', 'n.getBoundingClientRect().top > top + 1']],
+   [['    if (r.bottom > box.top + 1) {', '    if (r.top > box.top + 1) {']],
    '悬停问句条取的是**最后一条已经完全越过上沿的用户气泡**'],
 
   ['J18 🆕 `onListScroll` 里不调 `syncPinnedQ`（条永远不出现，屏上一切正常）',
