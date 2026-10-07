@@ -1074,11 +1074,20 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
    —— 判的是"它在谁下面"，⛔ 不是"文件里有没有这个 class"：住进 `.fl-rows`（或住进某一行）
    的话，它会被列表的 `flex-direction:column` 与那 25% 的宽度一起吃掉，**两栏塌成一栏**，
    而模板看着一点问题都没有。照 Ⓥ2/Ⓥ21a 用**模板 AST** 判。
-   🔴🔴 ②**字节走 blob**：`<iframe>` / `<img>` 的 `src` 挂 `blobUrl`，⛔ 不挂
-   `app.attachmentUrl(…)` —— 那条端点带 `Content-Disposition: attachment`（它是为**下载**
-   定的），`<iframe>` 拿到它会**不渲染、直接触发下载**：用户点了 PDF，什么都没显示
-   （或者浏览器弹一个下载框），而代码看着完全正常。⚠️ 这一屏**也不许自己 `fetch`**：
-   同一条 URL 的第二处拼法 + 漏掉会话过期的统一处置。
+   🔴🔴 ②**PDF 走同源内联 URL、图片走 blob**（2026-10-07 真机报障后改的形状）：
+   `<iframe>` 的 `src` 必须是 `app.attachmentInlineUrl(…)`（= 下载端点 + `?inline=1`），
+   ⛔ **不是** `blobUrl`、也⛔ **不是**裸的 `app.attachmentUrl(…)`。两条路各自撞一堵墙，
+   而且**两堵墙都只能靠"那一片什么都不显示"看出来**：
+     · 裸下载 URL 带 `Content-Disposition: attachment`（它是为**下载**定的）⇒ `<iframe>`
+       拿到它**不渲染、直接触发下载**；
+     · `blobUrl` 那条是真机上**实际炸掉**的那条（用户报「该内容被屏蔽了。请联系网站所有者
+       以解决此问题。」）—— **blob 文档会继承创建它的那个文档的 CSP**，而本站 HTML 页的
+       CSP 有 `frame-ancestors 'none'` + `object-src 'none'` ⇒ 那个 PDF 自己拒绝被嵌。
+   ⇒ `inline=1`（浏览器渲不渲染）与"同源、非 text/html"（允不允许渲染）**两条必须一起**。
+   ⚠️ 图片不受影响：`<img>` 归 `img-src` 管、那条明确写了 `blob:` ⇒ 照旧 `blobUrl`。
+   ⚠️ PDF 那一档因此**不许**再走 `createObjectURL` / `attachmentBlob`（没有请求可 catch
+   ⇒ 也就没有本屏那条失败横幅，「行在、文件不在」落到浏览器阅读器自己的错误页）。
+   ⚠️ 这一屏**也不许自己 `fetch`**：同一条 URL 的第二处拼法 + 漏掉会话过期的统一处置。
    🔴 ③**如实标注**：文字那一路必须同时有"这是**重排**、不是原样"那句**和**「下载」入口 ——
    两件缺一，用户就会把重排出来的东西当成排过版的原件（本仓纪律：不发"看着像原样、
    其实不是"的东西）。
@@ -1123,18 +1132,25 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
       + '而模板本身一点问题都没有。变异见 F18。')
   }
 
-  /* ② 字节走 blob（⛔ 不把下载端点挂到 src 上；⛔ 这一屏不自己 fetch） */
-  assert(/<iframe v-else-if="pv === 'pdf'" class="pv-frame" :src="blobUrl"/.test(filesTpl)
+  /* ② PDF 走同源 inline URL、图片走 blob（⛔ 裸下载端点不许上 src；⛔ 这一屏不自己 fetch） */
+  /* ⚠️ `b` 已经过 `flat()` ⇒ 这里**没有换行**可用，两段之间只剩一个空格
+     （写成 `\n` 的版本会**恒不匹配** ⇒ `pdfSeg` 恒为空串 ⇒ 本条恒红）。
+     恒红不是静默，但红的是装置自己 —— 见 `vue-sfc-template-ast-root` 那条同族教训。 */
+  const pdfSeg = (b.match(/if \(ext === 'pdf'\)[\s\S]*?(?=if \(isImage\(r\)\))/) || [''])[0]
+  assert(/<iframe v-else-if="pv === 'pdf'" class="pv-frame"[\s\S]{0,120}?:src="app\.attachmentInlineUrl\(sel\.conversation_id, sel\.id\)"/.test(filesTpl)
     && /<img v-else-if="pv === 'image'" class="pv-img" :src="blobUrl"/.test(filesTpl)
     && !/:src="app\.attachmentUrl\(/.test(filesTpl)
     && !/\bfetch\s*\(/.test(noNote)
+    && pdfSeg !== '' && !/createObjectURL|attachmentBlob/.test(pdfSeg)
     && /URL\.createObjectURL\(await app\.attachmentBlob\(r\.conversation_id, r\.id\)\)/.test(b),
-    'Ⓕ15 🔴🔴 预览的 `src` 挂的是 **blob**（`blobUrl`），字节由 store 的 `attachmentBlob` '
-    + '取回来 —— ⛔ 别把 `app.attachmentUrl(…)` 直接挂到 `<iframe>` 上：那条端点带 '
-    + '`Content-Disposition: attachment`（它是为**下载**定的），`<iframe>` 拿到它'
-    + '**不渲染、直接触发下载** ⇒ 点了 PDF 什么都没有（或弹一个下载框），'
-    + '而代码看着完全正常；⚠️ 这一屏也**不许**自己 `fetch`（同一条 URL 的第二处拼法 + '
-    + '漏掉会话过期的统一处置）。变异见 F15。')
+    'Ⓕ15 🔴🔴 PDF 的 `src` 挂 `app.attachmentInlineUrl(…)`（下载端点 + `?inline=1`，**同源**），'
+    + '图片的 `src` 挂 `blobUrl` —— ⛔ 别把它改回 `blobUrl`（**真机上就是这么炸的**：'
+    + 'blob 文档继承本页 CSP，而本页有 `frame-ancestors \'none\'` + `object-src \'none\'` '
+    + "⇒ 那个 PDF 自己拒绝被嵌，Chrome 只给一句「该内容被屏蔽了」)；"
+    + '⛔ 也别挂裸的 `app.attachmentUrl(…)`（带 `Content-Disposition: attachment` ⇒ '
+    + '`<iframe>` 不渲染、直接触发下载）；⚠️ PDF 那一档**不许**再走 `createObjectURL` / '
+    + '`attachmentBlob`（走了就没有"同源"这条路可走）；⚠️ 这一屏也**不许**自己 `fetch`。'
+    + '变异见 F15。')
 
   /* ③ 如实标注（重排那句 + 下载入口） */
   assert(/v-html="renderMarkdown\(pvText, \{ breaks: true \}\)"/.test(filesTpl)
@@ -1156,19 +1172,25 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
     + '每看一份文件就有一份**完整字节**（最大 20MB）留在页面里，看十份就是十份，'
     + '直到整页刷新；而界面一切正常（只是内存涨）。变异见 F17。')
 
-  /* ⑤ store 那两个新读面：路径只拼一份、且都在导出块里 */
+  /* ⑤ store 那三个读面：路径只拼一份、且都在导出块里 */
   {
     const tail = appSrc.slice(appSrc.lastIndexOf('return {'))
+    const I = flat(APP_FNS.attachmentInlineUrl || (() => ''))
     assert(/api\(attachmentUrl\(convId, attId\)/.test(B) && /_silent: true/.test(B)
+      && /return attachmentUrl\(convId, attId\) \+ '\?inline=1'/.test(I)
+      && !/\/api\/v1\/agent\/attachments\//.test(I)
       && /\/attachments\/' \+ encodeURIComponent\(convId\)\s*\+ '\/' \+ encodeURIComponent\(attId\)\s*\+ '\/text'/
         .test(flat(APP_FNS.loadAttachmentText || (() => '')))
-      && /\battachmentBlob\b/.test(tail) && /\bloadAttachmentText\b/.test(tail),
-      'Ⓕ18 🔴 store 的两个新读面：`attachmentBlob` **复用 `attachmentUrl`** 拼路径'
-      + '（⛔ 不另拼一份 —— 两处各拼一次，路由一改就是"列表里点得动、预览读不到"，'
-      + '而那个 404 看着像"文件被删了"）；`loadAttachmentText` 打的是 `…/{id}/text` '
-      + '那条（预览读**解析产物**，与下载的**原字节**是两条读面、两个口径）；'
-      + '两个名字都必须在 `return { … }` 的导出块里 —— 漏一个，组件里是 `undefined`，'
-      + '点了**静默无反应**，而 build 与其余断言全绿（同 Ⓢ7）。变异见 F19。')
+      && /\battachmentBlob\b/.test(tail) && /\battachmentInlineUrl\b/.test(tail)
+      && /\bloadAttachmentText\b/.test(tail),
+      'Ⓕ18 🔴 store 的三个读面：`attachmentInlineUrl` 必须是 `attachmentUrl(…) + \'?inline=1\'`'
+      + '（**同一个函数**加一个查询串 ⇒ 路由改了它跟着改；⛔ 不另拼一份路径）；'
+      + '`attachmentBlob` 同样**复用 `attachmentUrl`**（⛔ 不另拼一份 —— 两处各拼一次，'
+      + '路由一改就是"列表里点得动、预览读不到"，而那个 404 看着像"文件被删了"）；'
+      + '`loadAttachmentText` 打的是 `…/{id}/text` 那条（预览读**解析产物**，与下载的'
+      + '**原字节**是两条读面、两个口径）；三个名字都必须在 `return { … }` 的导出块里 '
+      + '—— 漏一个，组件里是 `undefined`，点了**静默无反应**，而 build 与其余断言全绿'
+      + '（同 Ⓢ7）。变异见 F19 / F20。')
   }
 }
 
@@ -1622,11 +1644,12 @@ const MUTATIONS = [
    'Ⓥ18 🔴🔴'],
 
   /* ── 🆕 2026-10-07 第 ⑥ 组：右栏预览（`FilesView.vue` + store）────────────── */
-  ['F15 🔴🔴 PDF 预览的 `src` 挂回下载端点（`Content-Disposition: attachment` ⇒ '
-   + '`<iframe>` 不渲染、直接触发下载：点了 PDF 什么都看不见，而代码看着完全正常）',
+  ['F15 🔴🔴 PDF 预览的 `src` 挂回 **blob**（**这正是 2026-10-07 真机上炸掉的那个形状**：'
+   + 'blob 文档继承本页 CSP，而本页有 `frame-ancestors \'none\'` + `object-src \'none\'` '
+   + '⇒ 那个 PDF 自己拒绝被嵌，Chrome 只给一句「该内容被屏蔽了」—— 而代码看着全对、断言全绿）',
    'src/views/FilesView.vue',
-   [['<iframe v-else-if="pv === \'pdf\'" class="pv-frame" :src="blobUrl" :title="sel.filename"></iframe>',
-     '<iframe v-else-if="pv === \'pdf\'" class="pv-frame" :src="app.attachmentUrl(sel.conversation_id, sel.id)" :title="sel.filename"></iframe>']],
+   [['                  :src="app.attachmentInlineUrl(sel.conversation_id, sel.id)"></iframe>',
+     '                  :src="blobUrl"></iframe>']],
    'Ⓕ15 🔴🔴'],
 
   ['F16 🔴 文字预览**不再说明"这是重排"**（用户会把重排出来的东西当成排过版的原件）'
@@ -1655,6 +1678,14 @@ const MUTATIONS = [
    'src/stores/app.js',
    [["    const r = await api(attachmentUrl(convId, attId), { _silent: true })",
      "    const r = await api('/api/v1/agent/attachments/' + convId + '/' + attId, { _silent: true })"]],
+   'Ⓕ18 🔴'],
+
+  ['F20 🔴🔴 `attachmentInlineUrl` 自己另拼一份路径（两处各拼一次 ⇒ 路由一改就是'
+   + '"列表里点得动、PDF 预览读不到"，而那个 404 看着像"文件被删了"）'
+   + '—— 而且它拼出来的是**裸下载 URL**：连 `?inline=1` 也一并丢了',
+   'src/stores/app.js',
+   [["    return attachmentUrl(convId, attId) + '?inline=1'",
+     "    return '/api/v1/agent/attachments/' + convId + '/' + attId"]],
    'Ⓕ18 🔴'],
 
 ]

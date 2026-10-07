@@ -1142,13 +1142,33 @@ export const useAppStore = defineStore('app', () => {
            + '/' + encodeURIComponent(attId)
   }
 
-  /** 一份附件的**原字节**（`Blob`）—— 「文件」屏的预览（PDF / 图片）用它。
+  /** PDF 预览的 `<iframe src>`：下载端点 + `?inline=1` ⇒ 内联渲染**同一份原字节**。
    *
-   *  🔴 **为什么预览不能把 `attachmentUrl` 直接挂到 `<iframe>` / `<img>` 上**：
-   *  那条端点带 `Content-Disposition: attachment`（它是为**下载**定的），而 `<iframe>`
-   *  拿到这个头**不渲染、直接触发下载** ⇒ 预览要么一片空白、要么弹一个下载框，
-   *  而代码看起来完全正常。⇒ 字节取回来变成 blob URL 再挂（撤销归调用点，
-   *  见 `FilesView.vue` 的 `releaseBlob`）。
+   *  🔴🔴 **为什么不是 blob**（2026-10-07 真机报障后改的，⛔ 别再改回去）：
+   *  原先走 `URL.createObjectURL` + `<iframe>`，真机上浏览器直接拒了 ——
+   *  Chrome ：「该内容被屏蔽了。请联系网站所有者以解决此问题。」
+   *  根因**不在那条端点**上：**blob 文档会继承创建它的那个文档的 CSP**（本地 scheme
+   *  的策略容器继承），而本站 HTML 页的 CSP 有 `frame-ancestors 'none'` +
+   *  `object-src 'none'`（`middleware/security.py`）⇒ 那个 PDF 文档**自己拒绝被嵌、
+   *  也拒绝起阅读器插件**。⚠️ 代码看着全对，只有那一片什么都不显示。
+   *  ⇒ 换一条**同源、非 text/html** 的 URL：父页 `default-src 'self'` 允许嵌同源
+   *  （`frame-src` 回落），而中间件只给 text/html 加 CSP ⇒ 这个响应自己没有 CSP 可继承。
+   *  ⚠️ 光加 `?inline=1` 还不够（那只解决"带 attachment 的 `<iframe>` 会触发下载"）——
+   *  两条必须**一起**：`inline` 决定浏览器渲不渲染，同源决定它**允不允许**被渲染。
+   *
+   *  ⚠️ 路径**复用 `attachmentUrl`**（⛔ 不在这儿再拼一份）：两处各拼一份的话，
+   *  将来路由一改就是"列表里点得动、预览读不到"，而那个 404 看着像"文件被删了"。
+   */
+  function attachmentInlineUrl(convId, attId) {
+    return attachmentUrl(convId, attId) + '?inline=1'
+  }
+
+  /** 一份附件的**原字节**（`Blob`）—— 「文件」屏预览**图片**那条用它。
+   *
+   *  🔴 图片**不是** PDF 那个坑：`<img>` 归 `img-src` 管（本站 CSP 那一条明确写了
+   *  `blob:`），且 `Content-Disposition` 本来就管不着 `<img>`。⇒ 这一条照旧取字节。
+   *  ⚠️ 它必须被撤销（一份 20MB 看十遍 = 十个 20MB 挂在内存里，见 `FilesView.vue`
+   *  的 `releaseBlob`）—— PDF 那条改走 `attachmentInlineUrl` 之后**没有这个问题**。
    *
    *  ⚠️ 路径**复用 `attachmentUrl`**（⛔ 不在这儿再拼一份）：两处各拼一份的话，
    *  将来路由一改就是"列表里点得动、预览读不到"，而那个 404 看着像"文件被删了"。
@@ -1567,7 +1587,8 @@ export const useAppStore = defineStore('app', () => {
            listConversations, switchConversation, renameConversation, removeConversation,
            clearMemories,
            listAttachments, listMyFiles, uploadAttachments, deleteAttachment,
-           detachAttachments, attachmentUrl, attachmentBlob, loadAttachmentText, transcribeAudio,
+           detachAttachments, attachmentUrl, attachmentInlineUrl, attachmentBlob,
+          loadAttachmentText, transcribeAudio,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            agentStats,
            evalListSets, evalGetSet, evalCreateSet, evalAddCases, evalRecentQuestions,

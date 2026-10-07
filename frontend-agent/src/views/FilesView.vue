@@ -104,17 +104,21 @@
       </div>
       <!-- ── 右栏：预览（点左边任意一份）───────────────────────────────────
            🔴 **三种格式三条路，如实分开**（⛔ 不是"一律当文本排一遍"）：
-             · **PDF** —— 浏览器自带的阅读器（`<iframe>` + blob）⇒ **原样**；
+             · **PDF** —— 浏览器自带的阅读器（`<iframe>` + **`?inline=1` 的同源 URL**）
+               ⇒ **原样**；
              · **图片** —— 原字节（`<img>` + blob）⇒ **原样**；
              · **其余**（docx / xlsx / pptx / md / txt / csv…）—— 服务端解析出的
                **文字**，按 Markdown 重排 ⇒ **结构对得上、版式不是原样**，
                顶上一句如实说明（见脚本里那段注释）。
 
-           🔴🔴 **`src` 挂的是 `blobUrl`，⛔ 不是 `app.attachmentUrl(…)`**：
-           那条端点带 `Content-Disposition: attachment`（它是为**下载**定的），
-           `<iframe>` 拿到它**不会渲染、直接触发下载**（图片在 `<img>` 里碰巧能显示，
-           但别指望这个"碰巧"）⇒ 预览要么一片空白、要么弹一个下载框，而代码看着完全正常。
-           ⇒ 字节由 store 取回来（`app.attachmentBlob`）、在这里变成 blob URL。 -->
+           🔴🔴 **PDF 挂的是 `app.attachmentInlineUrl(…)`，⛔ 不是 blob、也⛔ 不是
+           `app.attachmentUrl(…)`**：裸的下载 URL 带 `Content-Disposition: attachment`
+           ⇒ `<iframe>` 拿到它**不渲染、直接触发下载**；而把字节取回来变 blob 那条路
+           真机上**被浏览器拒了**（Chrome：「该内容被屏蔽了。请联系网站所有者以解决
+           此问题。」）—— blob 文档会继承本页 CSP，而本页 CSP 有
+           `frame-ancestors 'none'` + `object-src 'none'` ⇒ 那个 PDF 自己拒绝被嵌。
+           ⇒ 用**同源**的内联 URL（两条一起才行）。完整交代见 store 的
+           `attachmentInlineUrl` docstring，⛔ 别再改回去。 -->
       <div class="fl-preview">
         <div v-if="!sel" class="pv-hint">
           点左边任意一份，这里显示它的内容。<br>
@@ -145,7 +149,8 @@
           </div>
           <div v-else-if="pv === 'none'" class="pv-body">这一份没有可以显示的内容（原因见上）。</div>
           <img v-else-if="pv === 'image'" class="pv-img" :src="blobUrl" :alt="sel.filename">
-          <iframe v-else-if="pv === 'pdf'" class="pv-frame" :src="blobUrl" :title="sel.filename"></iframe>
+          <iframe v-else-if="pv === 'pdf'" class="pv-frame" :title="sel.filename"
+                  :src="app.attachmentInlineUrl(sel.conversation_id, sel.id)"></iframe>
           <!-- `breaks: true` 是给**纯文本**那半边的（上传件的解析产物）：markdown 默认
                把单个换行折成一个空格，纯文本那样排就成了一整坨。见脚本里那段注释。 -->
           <div v-else class="pv-body pv-md" v-html="renderMarkdown(pvText, { breaks: true })"></div>
@@ -201,19 +206,26 @@ let seen = false
 /* 🆕 2026-10-07 右栏预览（用户：「文件点击一下，在该页面右侧 3/4 的区域显示预览效果」）。
 
    ## 三档读法，各自如实
-   · **PDF** ⇒ `<iframe>` + blob URL：浏览器自带的阅读器 ⇒ **原样**，且零服务端改动；
+   · **PDF** ⇒ `<iframe>` + **`?inline=1` 的同源 URL**：浏览器自带的阅读器 ⇒ **原样**；
    · **图片** ⇒ `<img>` + blob URL ⇒ **原样**；
    · **其余**（docx / xlsx / pptx / md / txt / csv…）⇒ 服务端那份**解析文字**，
      按 Markdown 重排 ⇒ **结构对得上（标题 / 列表 / 表格）、版式不是原样**。
      🔴 顶上一句如实说明 + 一个「下载」入口，⛔ 别让用户以为这就是排过版的原件
      （本仓的纪律：不发"看着像原样、其实不是"的东西）。
 
-   🔴🔴 **为什么字节要自己取回来变成 blob，而不是直接把 `attachmentUrl` 挂上去**：
-   那条端点带 `Content-Disposition: attachment`（下载面本来就该带），而 `<iframe>`
-   拿到它会**不渲染、直接触发下载** ⇒ 预览要么空白要么弹下载框。图片在 `<img>` 里
-   碰巧能显示，但**别指望这个"碰巧"**（同一个坑的另一半今天没踩到不代表明天没有）。
-   ⚠️ 取字节走 store（`app.attachmentBlob`，内部复用 `attachmentUrl` 拼路径）——
-   ⛔ 不在这一屏自己 `fetch`：那是同一份 URL 的第二处拼法，且会漏掉会话过期的统一处置。
+   🔴🔴 **PDF 那一条是踩过坑改出来的，⛔ 别再改回 blob**：第一版把字节取回来
+   `URL.createObjectURL` 再挂 `<iframe>`，真机上浏览器**直接拒渲**（Chrome：
+   「该内容被屏蔽了。请联系网站所有者以解决此问题。」）。根因不在端点上 ——
+   **blob 文档继承创建者的 CSP**（本地 scheme 的策略容器继承），而本站 HTML 页的
+   CSP 里有 `frame-ancestors 'none'` + `object-src 'none'`（`middleware/security.py`）
+   ⇒ 那个 PDF 文档自己拒绝被嵌、也拒绝起阅读器插件。⚠️ 代码看着全对、断言全绿，
+   只有那一片**什么都不显示**。
+   ⇒ 换**同源、非 text/html** 的 URL：父页 `default-src 'self'` 允许嵌同源
+   （`frame-src` 回落），中间件又**只给 text/html 加 CSP** ⇒ 响应自己没有 CSP 可继承。
+   ⚠️ `inline=1` 与"同源"**两条必须一起**：前者决定浏览器渲不渲染，后者决定它允许不允许。
+   ⚠️ 取字节/文字走 store（`app.attachmentInlineUrl` / `attachmentBlob` /
+   `loadAttachmentText`，都复用 `attachmentUrl` 拼路径）—— ⛔ 不在这一屏自己 `fetch`：
+   那是同一份 URL 的第二处拼法，且会漏掉会话过期的统一处置。
 
    ## 状态机：`none` 与 `error` **必须分开**
    `''` 没选 | `loading` 在读 | `text` 重排的文字 | `image` / `pdf` 原样
@@ -227,7 +239,7 @@ const pv = ref('')
 const pvText = ref('')
 const pvNote = ref('')
 const pvErr = ref('')
-/* 🔴 图片 / PDF 的**原字节**在页面里的临时地址。
+/* 🔴 **图片**的原字节在页面里的临时地址（PDF 那条改走同源 URL 之后**不再需要它**）。
    ⚠️ 它必须被**撤销**：一份 20MB 的附件看十遍 = 十个 20MB 挂在内存里直到刷新。
    两处调用（`preview` 开头切一份、`onBeforeUnmount` 离开这一屏），见 `releaseBlob`。 */
 const blobUrl = ref('')
@@ -268,8 +280,9 @@ function syncSel() {
 }
 
 /** 点一行 ⇒ 选中并预览。
- *  ⚠️ 再点同一份**不重来**（PDF / 图片那两条要重新取一次字节，而重来没有任何新信息），
- *  除非上一次是**失败** —— 那时用户点它就是在"重试"，⛔ 别把那一下也吞掉。 */
+ *  ⚠️ 再点同一份**不重来**（图片那条要重新取一次字节、文字那条要重新发一次请求，
+ *  而重来没有任何新信息），除非上一次是**失败** —— 那时用户点它就是在"重试"，
+ *  ⛔ 别把那一下也吞掉。 */
 async function pick(r) {
   if (sel.value && sel.value.id === r.id && pv.value !== 'error') return
   sel.value = r
@@ -284,15 +297,28 @@ async function preview(r) {
   pvErr.value = ''
   const ext = String(r.ext || '').toLowerCase()
 
-  if (isImage(r) || ext === 'pdf') {
+  if (ext === 'pdf') {
+    /* 🔴🔴 PDF **不取字节**：`<iframe>` 直接挂 `?inline=1` 的那条**同源** URL。
+       取回来变 blob 再挂那条路**真机上被浏览器拒了**（Chrome：「该内容被屏蔽了」）——
+       blob 文档会继承创建它的那个文档的 CSP，而本站 HTML 页的 CSP 里有
+       `frame-ancestors 'none'` + `object-src 'none'` ⇒ 那个 PDF 文档自己拒绝被嵌。
+       完整交代写在 store 的 `attachmentInlineUrl` docstring 里（⛔ 别再改回 blob）。
+       ⚠️ 代价**如实记在这一行**：这一档因此没有"读失败"那一态（没有请求可 catch），
+       「行在、文件不在」落到浏览器阅读器自己的错误页 —— 可见，但不是本屏那条横幅。 */
+    pvNote.value = '原样显示（这是浏览器自带的 PDF 阅读器）。'
+    pv.value = 'pdf'
+    return
+  }
+
+  if (isImage(r)) {
     pv.value = 'loading'
     try {
-      /* 🔴 走 store 的 `attachmentBlob`（它内部复用 `attachmentUrl` 拼路径）。 */
+      /* 🔴 走 store 的 `attachmentBlob`（它内部复用 `attachmentUrl` 拼路径）。
+         ⚠️ 图片**不受** PDF 那个 CSP 限制：`<img>` 归 `img-src` 管，本站那条明确写了
+         `blob:`。⇒ 照旧取字节（也就照旧要撤销）。 */
       blobUrl.value = URL.createObjectURL(await app.attachmentBlob(r.conversation_id, r.id))
-      pvNote.value = ext === 'pdf'
-        ? '原样显示（这是浏览器自带的 PDF 阅读器）。'
-        : '原图 —— 与下载下来的一模一样。'
-      pv.value = ext === 'pdf' ? 'pdf' : 'image'
+      pvNote.value = '原图 —— 与下载下来的一模一样。'
+      pv.value = 'image'
     } catch (e) {
       pv.value = 'error'
       pvErr.value = (e && e.message) || '读取失败'

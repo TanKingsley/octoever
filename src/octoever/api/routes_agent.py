@@ -32,7 +32,7 @@
 | `POST /agent/attachments` | 🆕 会话附件：上传一批（`conversation_id` 可空 ⇒ 懒建一条线程） |
 | `GET  /agent/attachments` | 🆕 **文件板块**：我在**全部会话**里的附件（**可见性**作用域，最新在前） |
 | `GET  /agent/attachments/{conv_id}` | 🆕 列出这次对话挂着的附件（**检索**作用域，上传先后；**含解析失败的**） |
-| `GET  /agent/attachments/{conv_id}/{id}` | 🆕 下载原字节（RFC 5987 文件名，见 `_content_disposition`） |
+| `GET  /agent/attachments/{conv_id}/{id}` | 🆕 下载原字节（RFC 5987 文件名，见 `_content_disposition`）；`?inline=1` 且类型是 PDF ⇒ 内联（「文件」屏右栏的 `<iframe>` 走这条） |
 | `GET  /agent/attachments/{conv_id}/{id}/text` | 🆕 **预览**读**解析产物**（「文件」屏右栏；`has_text=false` = 本来就没有，⛔ 不是 404） |
 | `DELETE /agent/attachments/{conv_id}/{id}` | 🆕 删一份（**刻意不进审计**，理由在 handler 里） |
 | `DELETE /agent/attachments/{conv_id}` | 🆕 **清空这次对话的全部附件**（附件条上那颗「清空」；⛔ 不是第三条级联） |
@@ -1546,7 +1546,8 @@ def _att_store(request: Request, conv_id: str) -> AgentAttachmentStore:
     return AgentAttachmentStore(get_tenant(request), _current_user(request), conv_id)
 
 
-def _content_disposition(filename: str, fallback: str) -> str:
+def _content_disposition(filename: str, fallback: str,
+                         disposition: str = "attachment") -> str:
     """附件的下载头。⛔ **不能照抄本仓别处的 `filename="{name}"`**。
 
     那条先例自己的注释就写着「若哪天把 `version` 放宽到允许中文，这一行会变成 500
@@ -1555,8 +1556,13 @@ def _content_disposition(filename: str, fallback: str) -> str:
     ⇒ `filename*=` 走 RFC 5987 的百分号编码，另给一个纯 ASCII 的 `filename=` 兜底
     （老客户端挑它）。⚠️ 兜底用 `fallback`（服务端生成的 `{id}.{ext}`，恒 ASCII），
     ⛔ 不是把中文转拼音或删字符 —— 那会让下载下来的名字"看着像、其实不对"。
+
+    🔴 `disposition` 只有两档，且 `inline` 只有 `download_attachment` 在**媒体类型是
+    `application/pdf`** 时才传（理由写在那个 handler 里）—— 它是**白名单式**的一档，
+    ⛔ 不是"调用方想内联就内联"的开关：本仓上传件带用户内容，浏览器在我们这个源里
+    渲染任意字节是另一件事。
     """
-    return (f'attachment; filename="{fallback}"; '
+    return (f'{disposition}; filename="{fallback}"; '
             f"filename*=UTF-8''{quote(filename or fallback, safe='')}")
 
 
@@ -1841,7 +1847,8 @@ async def remount_attachments(request: Request, conv_id: str):
 
 
 @router.get("/attachments/{conv_id}/{attachment_id}", dependencies=_GATE)
-async def download_attachment(request: Request, conv_id: str, attachment_id: str):
+async def download_attachment(request: Request, conv_id: str, attachment_id: str,
+                              inline: int = 0):
     """下载**一份**附件（**原字节**，⛔ 不是解析产物 —— 下载回来必须和传上去的一样）。
 
     🔴 404 而不是 403，且**先判会话归属、再判附件**（照 `get_conversation_by_id` 的教义：
@@ -1850,6 +1857,24 @@ async def download_attachment(request: Request, conv_id: str, attachment_id: str
     🔴 **"行在、文件不在"要单独说出来**：三条级联都是**先表后文件**（§6.2），所以这
     只可能是上次删文件失败留下的活口子。⛔ 别和"附件不存在"合成同一个 404 ——
     界面上一个该显示"已被清理"、另一个该显示"没有这份"，而用户看到的都是"点了没反应"。
+
+    🔴🔴 **`?inline=1`：为什么 PDF 非要走这条同源 URL，而不能用 blob** —— 「文件」屏
+    右栏原先是把字节取回来 `URL.createObjectURL` 再挂 `<iframe>`，**真机上被浏览器
+    拒绝渲染**（Chrome：「该内容被屏蔽了。请联系网站所有者以解决此问题。」）。根因不在
+    这条端点上：**blob 文档会继承创建它的那个文档的 CSP**（本地 scheme 的策略容器继承），
+    而本站 HTML 页的 CSP 里同时有 `frame-ancestors 'none'` 与 `object-src 'none'`
+    （`middleware/security.py`）⇒ 那个 PDF 文档**自己拒绝被嵌、也拒绝起阅读器插件**。
+    ⚠️ 症状极难自查：代码看着全对（blob 造出来了、`<iframe>` 也挂上了），只有"那一片
+    什么都不显示"。
+    ⇒ 内联读一条**同源、非 text/html** 的 URL 就绕开两条：父页 `default-src 'self'`
+    允许嵌同源（`frame-src` 回落），而中间件**只给 text/html 加 CSP** ⇒ 这个响应自己
+    没有任何 CSP 可继承。
+
+    ⚠️ `inline` 只对 **`application/pdf`** 生效（别的一律回落成下载）：浏览器的 PDF
+    阅读器就是我们要的那一档，而"在我们这个源里内联渲染任意用户字节"是另一件事
+    （SVG 之类能在本源里执行脚本）。认不出的类型本来就回 `application/octet-stream`。
+    ⚠️ 传了 `inline` 但类型不在白名单里 ⇒ **静默回落成下载**，⛔ 不 400：那一侧的失败
+    方向是安全的（用户拿到的是一个下载，而不是一段被渲染的字节）。
     """
     if not _store(request).owns(conv_id):
         raise HTTPException(status_code=404, detail="会话不存在")
@@ -1863,11 +1888,15 @@ async def download_attachment(request: Request, conv_id: str, attachment_id: str
     # `mimetypes` 而不是自己列一张表：表会随着白名单变而腐烂，而这里要的只是"给个像样的
     # Content-Type"（认不出来 ⇒ 二进制流，照样下载得下来）。
     media = mimetypes.guess_type(row["filename"] or disk.name)[0] or "application/octet-stream"
+    # 🔴 内联白名单**只有 PDF**（见 docstring 最后两段）。判 `media` 而不是判后缀：
+    # 后缀是用户能随便起的，而浏览器按 `Content-Type` 决定渲不渲染。
+    disposition = "inline" if (inline and media == "application/pdf") else "attachment"
     return Response(
         content=disk.read_bytes(),
         media_type=media,
         headers={"Content-Disposition":
-                 _content_disposition(row["filename"], f"{attachment_id}.{row['ext']}")},
+                 _content_disposition(row["filename"], f"{attachment_id}.{row['ext']}",
+                                      disposition)},
     )
 
 

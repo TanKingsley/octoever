@@ -394,6 +394,34 @@
  *    `index.I_WJN2Nb.js`，它同时带上了上面那批预览的改动）；🔴 无 `.py` 改动
  *    ⇒ **无需重启 :8000**。📌 未验（见 `pending-browser-verification.md`）：多轮长回答里
  *    "滚到 Q3 与 A3 之间时钉子出现、滚回 A2 时换成 Q2"的手感。
+ *    🔴🔄 2026-10-07「右栏预览的 **PDF 真机渲染不出来**」（用户当天报障：「pdf 没法渲染出来，
+ *    提示：该内容被屏蔽了。请联系网站所有者以解决此问题。」）—— **两小时前那条预览批的
+ *    未验项 220① 当场被真机打红**，断的正是那一批唯一"代码看着全对、点下去什么都不发生"
+ *    的地方（这条正好是"登记了未验就不要写成已验"那套纪律的回本）。
+ *    根因**不在下载端点**上：预览原先把字节取回来 `URL.createObjectURL` 再挂 `<iframe>`，
+ *    而 **blob 文档会继承创建它的那个文档的 CSP**（本地 scheme 的策略容器继承）——
+ *    本站 HTML 页的 CSP 里有 `frame-ancestors 'none'` + `object-src 'none'`
+ *    （`middleware/security.py`）⇒ 那个 PDF 文档**自己拒绝被嵌、也拒绝起阅读器插件**。
+ *    ⇒ 改走**同源、非 text/html** 的 URL：下载端点 + `?inline=1`。两条**必须一起** ——
+ *    `inline` 决定浏览器渲不渲染、"同源"决定它**允不允许**被渲染（父页 `default-src 'self'`
+ *    放行同源 `frame-src`；中间件只给 text/html 加 CSP ⇒ 这个响应没有 CSP 可继承）。
+ *    🔴 `inline` **只对 `application/pdf` 生效**（判 `Content-Type` 而不是后缀），别的一律
+ *    **静默回落成下载**、⛔ 不 400：在我们这个源里内联渲染任意用户字节是另一件事
+ *    （SVG 之类能在本源里执行脚本）；且回落那一侧的失败方向是安全的。
+ *    ⚠️ 图片**不受影响**（`<img>` 归 `img-src` 管，本站 CSP 那条明确写了 `blob:`）
+ *    ⇒ 照旧走 blob（也就照旧要撤销）。⚠️ 代价如实记：PDF 这一档因此**没有**"读失败"那一态
+ *    （没有请求可 catch），「行在、文件不在」落到浏览器阅读器自己的错误页。
+ *    `filesview_struct_check.js` **断言数不变（仍 79）** —— Ⓕ15 整条重写（判
+ *    `attachmentInlineUrl` 而不是 blob）、Ⓕ18 从两个读面扩成**三个**，都是**在原地改**
+ *    ⛔ 不是加一条；其余二十份没动 ⇒ 合计仍 **1356**。
+ *    变异 740→**741**：**F15 重指**（把它挂回 **`blobUrl`** —— 真机上炸的就是这个形状，
+ *    比"挂裸下载 URL"值钱得多）、**新增 F20**（`attachmentInlineUrl` 自己另拼一份路径 ⇒
+ *    连 `?inline=1` 一并丢），F17 / F19 原文未动 —— 四条 `--only` 逐条实测如期红、
+ *    逐字节还原、还原后复跑全绿。后端侧 `tests/test_agent_attachments.py` 新增
+ *    `test_inline_is_only_honoured_for_pdf`（默认不带这一位 ⇒ 头一个字节都没变 /
+ *    PDF ⇒ `inline` / 非 PDF ⇒ 静默回落 / 换会话 ⇒ 404）。
+ *    ⚠️ 本批改了 `FilesView.vue` / `stores/app.js`（+ 后端 `.py`）⇒ **重建产物已入库**
+ *    （新包 `index.CIQ6UMo6.js`）；🔴 有 `.py` 改动 ⇒ **要请用户重启 :8000**。
  */
 const { spawnSync } = require('child_process')
 const path = require('path')

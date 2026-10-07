@@ -1271,6 +1271,50 @@ def test_a_chinese_filename_does_not_blow_up_the_download_header(sandbox, _user,
     assert f'{att}.md' in cd
 
 
+def test_inline_is_only_honoured_for_pdf(sandbox, _user, monkeypatch):
+    """🔴🔴 `?inline=1` 是**只给 PDF 开的一档**，默认（不带这一位）一个字节都不变。
+
+    缘起：真机上「文件」屏右栏的 PDF **渲染不出来**（Chrome：「该内容被屏蔽了。请联系
+    网站所有者以解决此问题。」）。根因是那一屏原先把字节取回来变成 **blob** 再挂
+    `<iframe>` —— 而 **blob 文档会继承创建它的那个文档的 CSP**，本站 HTML 页的 CSP 里有
+    `frame-ancestors 'none'` + `object-src 'none'` ⇒ 那个 PDF 文档自己拒绝被嵌。
+    ⇒ 预览改挂这条**同源** URL + `inline`（中间件只给 text/html 加 CSP，所以这个响应
+    自己没有任何 CSP 可继承）。本用例钉住这条端点的**服务端那一半**。
+
+    ⚠️ 非 PDF 传了 `inline` ⇒ **静默回落成下载**，⛔ 不是 400：那一侧的失败方向是安全的
+    （用户拿到一个下载，而不是"在我们这个源里被渲染的任意用户字节"）。
+    ⚠️ 判的是 `Content-Type`（由后缀 guess 出来）而不是后缀本身 —— 但其实两者同源，
+    这里只钉住**服务端按类型分档**这件事。
+    """
+    _stub_features(monkeypatch, {"agent": True})
+    c = _client()
+    out = _upload(c, [("报告.pdf", b"%PDF-1.4\nfake"), ("笔记.md", b"body")])
+    ids = {r["filename"]: r["attachment_id"] for r in out["results"]}
+    pdf, md = ids["报告.pdf"], ids["笔记.md"]
+    assert pdf and md, out
+
+    # ① 不带 `inline` ⇒ 照旧下载（**默认行为一个字节都没变**）
+    plain = c.get(_url(out["conversation_id"], pdf))
+    assert plain.status_code == 200
+    assert plain.headers["content-disposition"].startswith("attachment;")
+    assert plain.content == b"%PDF-1.4\nfake"
+
+    # ② PDF + `inline=1` ⇒ 内联，且回的是**同一份原字节**
+    got = c.get(_url(out["conversation_id"], pdf) + "?inline=1")
+    assert got.status_code == 200
+    assert got.headers["content-disposition"].startswith("inline;")
+    assert got.headers["content-type"].startswith("application/pdf")
+    assert got.content == plain.content
+
+    # ③ ⛔ 非 PDF **不**内联（静默回落，不是 400）
+    other = c.get(_url(out["conversation_id"], md) + "?inline=1")
+    assert other.status_code == 200
+    assert other.headers["content-disposition"].startswith("attachment;")
+
+    # ④ 归属门照旧（换成别的会话就是 404，与带不带 `inline` 无关）
+    assert c.get(_url("nope", pdf) + "?inline=1").status_code == 404
+
+
 def test_a_file_that_fails_to_parse_is_kept_and_downloadable(sandbox, _user, monkeypatch):
     """🔴 "解析失败的字节**照样落盘**"（模块 docstring 末尾那条）—— 端到端钉住它：
     那正是用户想自己下载回来看个究竟的那份。丢了字节，"解析失败"就变成"文件白传了"。"""
