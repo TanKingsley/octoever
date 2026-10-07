@@ -293,6 +293,59 @@ assert(fabAt > -1 && nlClean.indexOf(FAB_TAG, fabAt + 1) === -1
   + '（在 `#chat` 的收尾 `</div>` **之后**、`<query-controls>` **之前**）—— ⛔ 别放回 `#chat` '
   + '里面：那是滚动容器（`overflow-y:auto`），绝对定位的子元素会跟着消息一起滚走')
 
+// ══ ⑥ 🆕 悬停问句条（2026-10-07）═════════════════════════════════════════════
+/* 用户报的原话：「有时候回答内容一旦很长，用户问题我得往上不停去找。……不停往上滑时，
+   用户问题也会不停变化；如果当前回复内容所对应的用户问题在同一页面，则不需要。」
+   ⇒ 往上滚时把**当前正在读的那一段**对应的问句钉在消息区上沿。
+
+   🔴 这一节守的是**唯一那个静默失败点**：判据取错了那一头。
+   取「最靠上那条可见的」或「离中间最近那条」，条上的字会在"你还没读到下一问"时就换掉
+   —— 而 build 全绿、其余检查全绿、界面看着**有理有据**（字确实换成了某一个问句，
+   只是换早了）。这与 ① 里那条"按钮在底部出现、翻上去消失"是同一族：错得**看着对**。
+   ⚠️ 与「回到最新」共用 `onListScroll`（同一趟量的是同一个滚动位置），⛔ 别另起一个监听。 */
+const pinSrc = flat(fnSource('syncPinnedQ'))
+assert(!!pinSrc && /querySelectorAll\('\.msg\.user'\)/.test(pinSrc)
+  && /\.bottom > top \+ 1\) break/.test(pinSrc) && /dataset\.mi/.test(pinSrc),
+  '⑥ 🔴 悬停问句条取的是**最后一条已经完全越过上沿的用户气泡**（`.msg.user` 的 `bottom` 高于容器顶'
+  + ' ⇒ `break`，取它的 `data-mi`）—— ⛔ 不是"最靠上那条可见的"、⛔ 不是"离中间最近那条"：'
+  + '用户正读一段长回答时，下一条问句往往刚露个头（那个回答一个字还没读），按那两条口径'
+  + '会把沿上的字换成**你还没读到的那一问**，而界面看着完全正常')
+
+assert(/syncPinnedQ\(el\)/.test(flat(fnSource('onListScroll'))),
+  '⑥ 🔴 `onListScroll` 里真的调了 `syncPinnedQ(el)`（与 `showJump` 同一趟，读同一份滚动位置）'
+  + '—— 漏掉它，沿上那条**永远不出现**，而屏上一切正常（表现成"这个功能没做"）')
+
+assert(/pinnedQ\.value = ''/.test(flat(fnSource('resetScrollAnchor'))),
+  '⑥ 🔴 换线程 / 重载时 `resetScrollAnchor` 把沿上那句清掉 —— 不清的话，新线程**没滚动过**'
+  + '（没有 scroll 事件）⇒ 条上留着**上一个会话的问句**，而它的下标已指向新线程的另一条消息'
+  + '（点一下跳到不相干的地方）')
+
+const pins = exactClass(tpl, 'pinned-q')
+assert(pins.length === 1 && pins[0].tag === 'button' && areaKids.includes(pins[0]),
+  `⑥ 🔴 悬停问句条是 <button>、且是 .msg-area 的**直接子元素** —— ⛔ 不是 .msg-list 的`
+  + `孩子（那是滚动容器，绝对定位在里面会跟着内容滚走）（找到 ${pins.length} 个`
+  + `${pins.length ? '，标签 ' + pins[0].tag : ''}）`)
+
+assert(pins.length === 1 && /^v-show="pinnedQ"$/.test(propSource(pins[0], 'show') || ''),
+  '⑥ 🔴 它的显隐绑在 `v-show="pinnedQ"` 上（⛔ 不是常显；⛔ 也**不是 `v-if`**：'
+  + '滚动中它会反复出现/消失，`v-if` 每次都要插一节 DOM ⇒ 上沿的高度在挂卸之间跳，'
+  + '而用户正在读的字会跟着抖）')
+
+assert(pins.length === 1 && /^@click="jumpToQuestion"$/.test(propSource(pins[0], 'on', 'click') || ''),
+  '⑥ 点它回到那一问（绑 `jumpToQuestion`，走既有 `locateTurn`：居中 + 闪一下）')
+
+const pinRule = /\.pinned-q\{([^}]*)\}/.exec(cssNoCmt)
+assert(!!pinRule && /position:absolute/.test(pinRule[1]) && !/position:fixed/.test(pinRule[1])
+  && /top:0/.test(pinRule[1]),
+  '⑥ 🔴 `.pinned-q` 是 `position:absolute` + `top:0`（钉在消息区上沿）、⛔ **不是** `fixed` —— '
+  + '这一屏有 `.with-trace` 分栏，`fixed` 的基准是**视口**（同 `.jump-latest` 那条）')
+
+const pqText = /\.pinned-q \.pq-text\{([^}]*)\}/.exec(cssNoCmt)
+assert(!!pqText && /white-space:nowrap/.test(pqText[1]) && /text-overflow:ellipsis/.test(pqText[1]),
+  '⑥ 🔴 条上那句是**单行 + 省略号**（`white-space:nowrap` + `text-overflow:ellipsis`）—— '
+  + '少了 `nowrap`，一句长问句会换行成两行，把消息区上沿顶开一条**半屏高的条**'
+  + '（它本来就只是个路标，全文走 `title`）')
+
 // ── 收尾 ────────────────────────────────────────────────────────────────────
 console.log(ok.map(m => '  ✓ ' + m).join('\n'))
 if (fail.length) {
@@ -380,6 +433,47 @@ const MUTATIONS = [
    '../src/octoever/static/css/app.css',
    [['.scroll-bottom-fab { position:absolute;', '.scroll-bottom-fab { position:fixed;']],
    '那颗是 `position:absolute`、⛔ **不是** `fixed`'],
+
+  ['J16 🔴🆕 悬停问句条的判据取了"最靠上那条可见的"（`break` 改 `continue`）⇒ 条上的字提前换成你还没读到的那一问',
+   'src/views/ChatView.vue',
+   [['> top + 1) break', '> top + 1) continue']],
+   '悬停问句条取的是**最后一条已经完全越过上沿的用户气泡**'],
+
+  ['J17 🆕 判据把气泡的 `bottom` 换成 `top`（刚露出一半就换句：问句自己还在屏上）',
+   'src/views/ChatView.vue',
+   [['n.getBoundingClientRect().bottom > top + 1', 'n.getBoundingClientRect().top > top + 1']],
+   '悬停问句条取的是**最后一条已经完全越过上沿的用户气泡**'],
+
+  ['J18 🆕 `onListScroll` 里不调 `syncPinnedQ`（条永远不出现，屏上一切正常）',
+   'src/views/ChatView.vue',
+   [['  showJump.value = d > JUMP_NEAR\n  syncPinnedQ(el)', '  showJump.value = d > JUMP_NEAR']],
+   '真的调了 `syncPinnedQ(el)`'],
+
+  ['J19 🆕 换线程时不清沿上那句（新线程里留着上一个会话的问句，点一下跳到不相干的地方）',
+   'src/views/ChatView.vue',
+   [["  pinnedQ.value = ''\n  pinnedMi.value = -1", '  pinnedMi.value = -1']],
+   '`resetScrollAnchor` 把沿上那句清掉'],
+
+  ['J20 🆕 悬停问句条改常显（没有任何问句越出上沿时也挂着一条空条）',
+   'src/views/ChatView.vue',
+   [['v-show="pinnedQ" class="pinned-q"', 'v-show="true" class="pinned-q"']],
+   '显隐绑在 `v-show="pinnedQ"` 上'],
+
+  ['J21 🆕 条挪进 `.msg-list`（跟着内容一起滚走）',
+   'src/views/ChatView.vue',
+   [['      <button v-show="pinnedQ" class="pinned-q"', '      <button v-show="pinnedQ" class="pinned-q-x"']],
+   '悬停问句条是 <button>、且是 .msg-area 的**直接子元素**'],
+
+  ['J22 🆕 条换成 `fixed`（分栏时钉在**视口**上沿，而不是消息列）',
+   '../src/octoever/static/css/agent.css',
+   [['.pinned-q{position:absolute;top:0;', '.pinned-q{position:fixed;top:0;']],
+   '`.pinned-q` 是 `position:absolute` + `top:0`'],
+
+  ['J23 🆕 条上的字不再单行省略（一句长问句换行，把消息区上沿顶开半屏高的一条）',
+   '../src/octoever/static/css/agent.css',
+   [[".pinned-q .pq-text{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis",
+     ".pinned-q .pq-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis"]],
+   '单行 + 省略号'],
 
   ['J15 NL2SQL · 按钮挪回 `#chat` 里（跟着消息一起滚走）',
    '../src/octoever/static/index.html',

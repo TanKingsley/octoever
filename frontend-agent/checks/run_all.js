@@ -5,7 +5,7 @@
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
  * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十一个**脚本是这半个前端
- * **唯一**的真检查（合计 **1342** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * **唯一**的真检查（合计 **1350** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -333,6 +333,28 @@
  *    ⚠️ 本批同时改了 `ChatView.vue` / `agent.css` ⇒ **重建产物已入库**（`ci.yml` 硬闸）。
  *    📌 未验（见 `pending-browser-verification.md`）：高亮的**观感** —— 蓝边的深浅够不够
  *    看出来、与 `.bad` 那条红边会不会在同一屏上打架。
+ *    🆕 2026-10-07「**悬停问句条**」（用户：「回答内容一旦很长，用户问题我得往上不停去找……
+ *    如果当前回复内容所对应的用户问题在同一页面，则不需要」）：一条长回答往上滚到**自己那一问
+ *    已经看不见**时，把那一问钉在消息区上沿；继续往上滚过上一问 ⇒ 沿上换成上一问。
+ *    判据 = **最后一条已经完全越过上沿的用户气泡**（`bottom` 高于容器顶 ⇒ `break`，取 `data-mi`），
+ *    ⛔ 不是"最靠上那条可见的"：长回答里下一条问句往往刚露头（内容一个字没读），按那条口径
+ *    会把沿上的字换成**你还没读到的那一问** —— 而界面看着完全正常。落点：`ChatView.vue`
+ *    （`syncPinnedQ` + `onListScroll` 里那一句调用 + `resetScrollAnchor` 清零 + 模板里那颗
+ *    `.pinned-q`）+ `agent.css`。⚠️ 与「回到最新」**同层**（`.msg-area` 的 `position:absolute`），
+ *    ⛔ 不进 `.msg-list`（会跟着内容滚走）。⚠️ 样式走玻璃（`color-mix` + `backdrop-filter`）：
+ *    背后是 `.main` 的氛围光晕，不透明底会切一条硬缝；📌 代价同 `.stv-card` —— 对比度**逃出**
+ *    `test_对比度_文字_token_达_AA`，只能靠眼睛（已登记未验清单）。
+ *    `chatjump_struct_check.js` 23→**31**（新增 ⑥ 共 8 条），其余二十份没动 ⇒ 1342→**1350**。
+ *    变异 727→**735**（J16 判据取"最靠上可见的" / J17 `bottom`→`top` / J18 不调 `syncPinnedQ` /
+ *    J19 换线程不清 / J20 改常显 / J21 挪进 `.msg-list` / J22 换 `fixed` / J23 去掉单行省略）
+ *    —— 八条逐条实测如期红、逐字节还原、还原后复跑全绿。
+ *    ⚠️ 本批同时改了 `ChatView.vue` / `agent.css` ⇒ **重建产物已入库**（`ci.yml` 硬闸；新包
+ *    `index.CjA783Y3.js`）。
+ *    🔴 **顺带实测到一件事（本批之前的既有状态，⛔ 不是本批引入）**：`tests/test_agent_css_scale.py`
+ *    的 5 条闸门在 **HEAD 上就是红的** —— 字号 `10px`、行高 `15px/16px`、gap `5px/6px`、
+ *    圆角 `3px/8px`、字色 `inherit`（全部来自 `.att-chip` / `.fl-new` 那一族既有规则）。
+ *    本批**没有加重它**：`.pinned-q` 的 `gap:7px` 已改回 `var(--space-2)`（逐份对照过
+ *    HEAD 与工作区的越界集合，两边相等）。📌 这 5 条要不要修是**另一笔账**。
  */
 const { spawnSync } = require('child_process')
 const path = require('path')
@@ -578,7 +600,7 @@ const EXPECTED = {
   'task_end_truthfulness_check.js': 54,
   'taskcard_await_progress_check.js': 16,
   'chatview_fold_check.js': 44,
-  'chatjump_struct_check.js': 23,
+  'chatjump_struct_check.js': 31,
   'toolsview_list_detail_check.js': 221,
   'toolsview_render_smoke_check.js': 4,
   'taskcard_render_smoke_check.js': 6,

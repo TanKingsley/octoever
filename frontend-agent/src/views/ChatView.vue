@@ -57,6 +57,21 @@
            少一个卸载分支就多一处"卸载后还在跑"的静默泄漏（本文件已在 `stopPresence`
            那里为同类问题踩过一次）。 -->
       <div class="msg-area">
+      <!-- ══ 🆕 悬停问句条（2026-10-07）════════════════════════════════════════
+           用户报的原话：「有时候回答内容一旦很长，用户问题我得往上不停去找」
+           ⇒ 一条长回答往上滚到**自己那一问已经看不见**时，把那一问钉在消息区上沿；
+           继续往上滚过上一问 ⇒ 条上换成上一问。可见性判据全在 `syncPinnedQ`。
+           🔴 挂 `.msg-area` 这一层（`position:relative`），与「回到最新」同一层：
+           ⛔ 放进 `.msg-list`（滚动容器）会**跟着内容一起滚走** —— 那颗按钮踩过这个坑。
+           ⛔ 显隐走 `v-show` 而**不是** `v-if`：滚动中它会反复出现/消失，`v-if` 每次
+           挂载都要插一节 DOM ⇒ 上沿那条的高度在**挂卸之间跳**，而用户正在读的字会跟着抖。
+           🔴 整条**可点**：点一下回到那一问（走既有 `locateTurn` —— 居中 + 闪一下）。
+           ⛔ 不为它新增 `Icons` 键（那套有"逐字同形 + 一键一义"的契约，为这一枚不划算）。 -->
+      <button v-show="pinnedQ" class="pinned-q" @click="jumpToQuestion"
+              :title="pinnedQ + '（点一下回到这一问）'">
+        <span class="pq-mark">问</span>
+        <span class="pq-text">{{ pinnedQ }}</span>
+      </button>
       <div class="msg-list" ref="listEl" @scroll.passive="onListScroll">
         <!-- 空态：给三条**多跳 / 跨源**的示例 —— 这正是本模块相对数据问答的不可替代性，
              单跳问题不该往这里引（R1：与数据问答重叠是最大的产品风险）。 -->
@@ -1218,6 +1233,43 @@ function onListScroll() {
   const d = el.scrollHeight - el.scrollTop - el.clientHeight
   lastDist = d
   showJump.value = d > JUMP_NEAR
+  syncPinnedQ(el)
+}
+
+/* ── 🆕 悬停问句条（2026-10-07）───────────────────────────────────────────
+   用户报的原话：「有时候回答内容一旦很长，用户问题我得往上不停去找。……
+   不停往上滑时，用户问题也会不停变化；如果当前回复内容所对应的用户问题在同一页面，
+   则不需要。」
+
+   🔴 判据 = **最后一条已经完全滚出上沿的用户气泡**（它的底边在容器顶之上）。
+   ⛔ 不是"最靠上那条可见的"、⛔ 不是"离中间最近那条" —— 用户正读一段长回答时，
+   下一条问句往往刚露个头（内容一个字还没读），按那两条口径会把沿上的字换成
+   **你还没读到的那一问**，看着像是"条上的字提前跳了"。
+   ⛔ 也别加"距底多近就藏起来"：用户要的是"这一问自己看不见了才补一条"，
+   与到底不到底无关 —— 最后一问的长回答读到末尾时，它照样该在。
+
+   ⚠️ 只在 `onListScroll` 里算（与 `showJump` 同一趟，读的是**当下**的滚动位置）。
+   ⛔ 别挪进 `scrollToEnd` 的 `nextTick`：那里读不到座位 —— 往 `scrollTop` 赋值是
+   **异步生效**的，当场量到的是赋值**之前**的位置（`lastDist` 那条注释里的同一笔账）。
+   📌 自动贴底滚动（`el.scrollTop = …`）与 `jumpToLatest` 的平滑滚动**都会**触发
+   scroll 事件 ⇒ 那两条路不用另外调一次。
+   ⚠️ 换线程 / 重载必须清零（`resetScrollAnchor`）—— 与 `showJump` 同因：不清的话，
+   新线程没滚动过 ⇒ 沿上留着一句**上一个会话的问句**，而它的下标在本线程里
+   指向另一条消息（点一下会跳到不相干的地方）。 */
+const pinnedQ = ref('')    // 要钉在沿上的那句话（空串 = 不显示）
+const pinnedMi = ref(-1)   // 它是 `messages` 里的第几条（点了就回到它）
+
+function syncPinnedQ(el) {
+  const top = el.getBoundingClientRect().top
+  let mi = -1
+  /* 文档序 ⇒ 碰到第一条**没有**完全越过上沿的就该停：它后面的只会更低。 */
+  for (const n of el.querySelectorAll('.msg.user')) {
+    if (n.getBoundingClientRect().bottom > top + 1) break
+    mi = Number(n.dataset.mi)
+  }
+  pinnedMi.value = mi
+  const m = mi >= 0 ? messages.value[mi] : null
+  pinnedQ.value = m ? m.text : ''
 }
 
 function scrollToEnd(force) {
@@ -1238,6 +1290,15 @@ function jumpToLatest() {
   lastDist = 0
   showJump.value = false
   el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+}
+
+/* 🆕 悬停问句条上点一下 —— 回到那一问。
+   走既有的 `locateTurn`（`block:'center'` + 闪一下），⛔ 不另写一套跳转：
+   它本来就是"从过程面板定位到某条消息"的那只手，而这里要的是同一件事。
+   ⛔ 不用手动把沿上的条收起来：那一问跳进来就可见了，滚动事件自己会重算
+   （见 `syncPinnedQ` 的判据）—— 手动清反而会在"平滑滚动还没走完"时闪一下。 */
+function jumpToQuestion() {
+  if (pinnedMi.value >= 0) locateTurn(pinnedMi.value)
 }
 
 /* 消息流被**整块换掉**（重新载入 / 新建对话 / **切换线程** / 删掉当前线程）时把锚点清零
@@ -1261,6 +1322,11 @@ function jumpToLatest() {
 function resetScrollAnchor() {
   lastDist = null
   showJump.value = false
+  /* 🆕 悬停问句条与 `showJump` 同因、**必须一起清**：换线程后没滚动过 ⇒ 没有任何
+     scroll 事件 ⇒ 沿上会留着**上一个会话的问句**（而下标已经指向新线程的另一条消息，
+     点一下会跳到不相干的地方）。理由详见 `syncPinnedQ` 上方那段。 */
+  pinnedQ.value = ''
+  pinnedMi.value = -1
 }
 
 /* ── 🆕 历史对话（2026-10-05）───────────────────────────────────────────── */

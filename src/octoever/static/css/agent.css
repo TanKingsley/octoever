@@ -330,6 +330,40 @@ input,select,textarea,button{font-family:inherit}
 .jl-circle{display:flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:50%;background:var(--c-surface);border:1px solid var(--c-border);box-shadow:var(--shadow-lg);color:var(--c-text-secondary);transition:background .15s,color .15s,border-color .15s}
 .jl-circle::after{content:'';display:block;width:8px;height:8px;margin-top:-3px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg)}
 .jump-latest:hover .jl-circle{background:var(--c-accent);color:var(--c-on-accent);border-color:var(--c-accent)}
+/* ── 🆕 悬停问句条（2026-10-07）─────────────────────────────────────────────
+   用户报的原话：「回答内容一旦很长，用户问题我得往上不停去找」 ⇒ 把**当前正在读的
+   那一段回答所对应的问句**钉在消息区上沿（换句与显隐判据在 `ChatView.vue::syncPinnedQ`）。
+
+   🔴 **定位与「回到最新」同层**（`position:absolute` + `z-index:3`，挂在 `.msg-area`）：
+   ⛔ 别放进 `.msg-list` —— 那是滚动容器，绝对定位的孩子会**跟着内容一起滚走**
+   （上面那颗按钮踩过这个坑，`chatjump_struct_check.js` ② 就是守它的）。
+   ⛔ 也别用 `position:fixed`：这一屏有 `.with-trace` 分栏，`fixed` 的基准是**视口**。
+
+   ⚠️ **不透明压不住底纹，所以走玻璃那套**（与统计屏同一条纪律，见 `.stv-card` 上方）：
+   消息列背后是 `.main` 的氛围光晕，写死 `background:var(--c-bg)` 会在光晕上切出一条
+   **硬缝**（一条横穿渐变的横线，比它要解决的问题还显眼）。半透明 + 模糊 ⇒ 滑过去的字
+   被糊掉、光晕继续透上来。
+   📌 **已知代价**（同 `.stv-card`，登记在未验清单）：半透明底让这一条的文字对比度
+   **逃出** `test_对比度_文字_token_达_AA`（它只看得见九对固定 token）⇒ 这里的 AA
+   只能靠眼睛，⛔ 不是"闸门还绿着"。混合比例因此取 **86%**（比卡片那 74% 高）：
+   沿上这一条上面压着正文，字必须比卡片上的更实。
+   ⚠️ 内边距左右 **24px 与 `.msg-list` 同宽**（`padding:20px 24px 8px`）⇒ 条上的字与
+   下面的问句气泡**左对齐**，一眼看得出"这是同一列里的东西"。 */
+.pinned-q{position:absolute;top:0;left:0;right:0;z-index:3;display:flex;align-items:center;gap:var(--space-2);
+  appearance:none;width:auto;margin:0;padding:7px 24px 8px;border:0;border-bottom:1px solid var(--c-border-light);
+  background:color-mix(in srgb,var(--c-bg) 86%,transparent);
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
+  font-family:inherit;font-size:12px;line-height:1.4;text-align:left;color:var(--c-text-secondary);
+  cursor:pointer;animation:pq-in .16s ease-out}
+/* ⚠️ 「问」这一枚**不是图标键**（`Icons` 那套有"逐字同形 + 一键一义"的契约，为它添键不划算）
+   —— 与「回到最新」用 `::after` 画箭头是同一种处置。它的用途是把这一条与上面的
+   **回答正文**分开：一长条灰色小字里，没有这枚标就分不清是"用户问的"还是"模型说的"。 */
+.pinned-q .pq-mark{flex-shrink:0;font-size:11px;font-weight:600;color:var(--c-accent)}
+/* 单行 + 省略号：这一条是**路标**，⛔ 不许它长成两行（长问句换行会把消息区上沿顶开一条
+   半屏高的条）。全文走 `title`（见模板那句 `:title`）。 */
+.pinned-q .pq-text{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--c-text)}
+.pinned-q:hover .pq-text{color:var(--c-accent)}
+@keyframes pq-in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
 /* ── 历史对话浮层（2026-10-05）──────────────────────────────────────────────
    定位上下文 = `.chat-wrap`（`position:relative`，见上面那行）。**向上开**：
    触发按钮在浮层下方的 composer 里（`.foot-right`）。
