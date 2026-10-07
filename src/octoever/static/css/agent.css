@@ -3037,7 +3037,12 @@ body.col-resizing iframe{pointer-events:none}
 .fl-row{display:flex;align-items:center;gap:var(--space-3);padding:9px 12px;
   border:1px solid var(--c-border);border-radius:var(--radius-sm);background:var(--c-surface)}
 .fl-ico{flex-shrink:0;color:var(--c-text-muted);display:inline-flex}
-.fl-ico svg{width:16px;height:16px}
+/* 🔴🔴 `!important` **必须有**：`components/icons.js` 的 `I()` 往每个 `<svg>` 上发的是
+   **内联** `style="width:18px;height:18px…"`，内联赢过任何不带 `!important` 的规则
+   ⇒ 原来那句 `width:16px;height:16px` 从写下来那天起就**一次都没生效过**（图标一直是 18px），
+   而它看着完全正常（18 与 16 在 1x 屏上只差一点点）—— 同族的坑见 Ⓥ16 / 变异 Z4。
+   ⚠️ 两条都要 `!important`：只给 `height` 加的话宽度照样是内联的 18 ⇒ 画成 18×16 的扁形。 */
+.fl-ico svg{width:16px!important;height:16px!important}
 /* 🆕 2026-10-07：`cursor:pointer` 是这一层**新增**的 —— 点选预览的落点就在这一格
    （⛔ 不是整行：右边那颗「删除」是它的兄弟，见 `FilesView.vue` 模板里那段注释）。 */
 .fl-main{flex:1;min-width:0;cursor:pointer}
@@ -3053,6 +3058,26 @@ body.col-resizing iframe{pointer-events:none}
    不截的话这一行的「下载/删除」两颗按钮会被挤出可视区 —— 而它们才是这一行的用处。 */
 .fl-name{font-size:13px;color:var(--c-text);white-space:nowrap;overflow:hidden;
   text-overflow:ellipsis;margin-bottom:2px}
+/* 🆕 2026-10-07：文件名那一行**自己是一条 flex** —— 尾巴上挂后缀药丸（`.fl-ext`）。
+   🔴 这一块**必须**排在 `.fl-name{}`（上面那条）**之后**：文件屏那条 Ⓩ2 用
+   `ruleOf('.fl-name')` 取的是**全文第一处** `.fl-name{`，排前面它就读到下面这条、
+   而这条里没有 `nowrap`/`ellipsis` ⇒ **当场变红**（我已踩过一次）。
+   🔴 那两句也**必须**单开一条规则，⛔ 别并进 `.fl-name{}`：那个声明块是变异 Z3 的
+   **逐字节锚点**，动它 = 那条变异失效（而装置只会说"没红"）。
+   ⚠️ `min-width:0` 是 ellipsis 在 flex 子项上的**前提**：默认 `min-width:auto`
+   会让盒子撑到内容宽、`overflow:hidden` 就没得截，长文件名把药丸顶出可视区 ——
+   而这正是"药丸放在右边"最怕的那种坏形状。 */
+.fl-top{display:flex;align-items:center;gap:var(--space-2)}
+.fl-top .fl-name{flex:1;min-width:0}
+/* 🆕 后缀药丸（用户：「左侧文件列表，右上角加一个文件后缀的药丸标识」）。
+   ⚠️ 底色取 `--c-surface-alt` 而**不是**行自己的 `--c-surface`：与行同色的话它就
+   **整块消失**（本仓栽过：TracePanel 那四枚砖与卡片同底 ⇒ 静默不见）。
+   ⚠️ 字号 / 行高 / 圆角**全部走允许档位**（11px · 1.4 · `--radius-xs`）——
+   `tests/test_agent_css_scale.py` 那四条是**闭集**断言，`.fl-new` 的 10px/15px/3px
+   本来就在越界名单里（既有，非本批引入），⛔ 别再添一份新的。 */
+.fl-ext{flex-shrink:0;padding:0 5px;border-radius:var(--radius-xs);
+  background:var(--c-surface-alt);color:var(--c-text-muted);
+  font-size:11px;line-height:1.4;font-weight:600;letter-spacing:.3px}
 .fl-bad{font-size:11px;line-height:1.6;color:var(--c-danger-text);margin-top:2px}
 /* 🆕 2026-10-07：这份**从那次对话卸下了**（不是删除，见 `ChatView` 那颗「全部收起」）。
    🔴 中性色、⛔ **不是** `.fl-bad` 那套红：卸下是正常状态；画成红的，

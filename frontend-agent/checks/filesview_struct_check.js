@@ -122,6 +122,11 @@ const filesTpl = filesParsed.descriptor.template.content
    （`fnMap` 只收函数体，取不到 ⇒ 那两条会**恒真**：本仓栽过的"空洞断言"）。 */
 const filesScript = sfc.compileScript(filesParsed.descriptor, { id: 'f' }).content
 const FILES_FNS = fnMap(filesScript).fns
+/* 🆕 2026-10-07：后缀 → 字形的映射住在这儿，**两个屏共用一份**
+   （对话屏的附件 chip 与「文件」屏左边那一列）。判据见 Ⓥ14 / Ⓥ17。 */
+const LIB = 'src/lib/filetype.js'
+const libSrc = read(LIB)
+const LIB_FNS = fnMap(libSrc).fns
 
 {
   /* ⚠️ 2026-10-07：`sizeText` **从这里划掉** —— 它搬去了 `src/lib/format.js`
@@ -591,9 +596,13 @@ const CHAT_FNS = CH.fns
 
 /* 🆕 2026-10-07：附件条**按类型分形** + **显示文件大小**
    （用户：「不同的文件类型的图标能不能用不一样的 svg」/「展示文件大小，
-   目前只有文件名称及后缀」）。 */
+   目前只有文件名称及后缀」）。
+   🔴 2026-10-07 晚：映射与 `attIcon` **搬去了 `src/lib/filetype.js`** ——
+   「文件」屏左边那一列现在也按后缀挑字形，两处各写一份迟早只改一处。
+   ⇒ 下面三条的**取值对象**从 `chatScript` 换成 `libSrc`（判据一条没松：
+   映射仍在、四族仍有着落、兜底仍在），另加一条判"两个屏取自**同一份**"。 */
 {
-  assert(CHAT_FNS.attIcon,
+  assert(LIB_FNS.attIcon,
     'Ⓥ13a 取到 `attIcon` —— 阳性对照：取不到时下面两条会**静默跳过**')
 
   /* Ⓥ13 —— 🔴 图标必须**按后缀**取。写死一个字形的话，一份 PDF、一张图、一个表格
@@ -606,14 +615,29 @@ const CHAT_FNS = CH.fns
   /* Ⓥ14 —— 🔴 四族各有着落 + **认不出的回落到 `file`**（⛔ 不是空白）。
      白名单是封闭集合、上传端点先拒，所以"认不出"这一支今天不可达 ——
      但兜底那句正是"⛔ 不许空白"的兑现点，删掉它没有任何红灯。 */
-  const attBox = flat(CHAT_FNS.attIcon)
+  const attBox = flat(LIB_FNS.attIcon)
   const families = ['pdf', 'docx', 'xlsx', 'png']
-  const missFam = families.filter(k => !new RegExp(`${k}:\\s*Icons\\.`).test(chatScript))
+  const missFam = families.filter(k => !new RegExp(`${k}:\\s*Icons\\.`).test(libSrc))
   assert(missFam.length === 0 && /\|\|\s*Icons\.file/.test(attBox),
     'Ⓥ14 🔴 pdf / docx / xlsx / 图**四族各有着落**，且认不出的后缀**回落到 `file`**'
     + ' —— 白名单只有那十几项（`md` / `txt` 就落在兜底里），'
     + '没有兜底那一句，任何一个没列进去的后缀都会让图标**整块消失**'
     + (missFam.length ? ` —— 缺 ${missFam.join('、')}` : ''))
+
+  /* Ⓥ17 🆕 —— 🔴🔴 **一份映射，两个屏**。「文件」屏那一列（与本条同批加的）也要按
+     后缀分形；两处各攥一张表的话，将来一处加了 `pptx`、另一处没跟，**同一种文件在
+     两个屏上长得不一样**，而两边都看着对（`lib/format.js::sizeText` 那条的老形状）。
+     ⚠️ 判据是"两边**都从 `lib/filetype.js` 取**"，⛔ 不是"两处都写了 `ATT_ICONS`"
+     —— 后者在各自复制一份时**照样绿**，那正是要拦的形状。 */
+  assert(/import \{ attIcon \} from '\.\.\/lib\/filetype\.js'/.test(filesScript)
+    && /import \{ attIcon \} from '\.\.\/lib\/filetype\.js'/.test(chatScript)
+    && /export function attIcon\(/.test(libSrc)
+    && !/const ATT_ICONS = \{/.test(chatScript),
+    'Ⓥ17 🔴🔴 附件 chip 与「文件」屏那**两处**都从 `lib/filetype.js` 取字形'
+    + '（实测 文件屏 import=' + /import \{ attIcon \}/.test(filesScript)
+    + ' / 对话屏 import=' + /import \{ attIcon \}/.test(chatScript)
+    + ' / 对话屏还留着一份本地表=' + /const ATT_ICONS = \{/.test(chatScript) + '）'
+    + ' —— 各写一份的话，同一种文件在两个屏上会长得不一样，而两边都看着对')
 
   /* Ⓥ15 —— 🔴🔴 大小那一格必须带 `v-if`。
      `size_bytes` 的 **`0` = 服务端不知道**（「不支持的文件类型」那一支刻意不读字节），
@@ -1194,6 +1218,84 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
   }
 }
 
+/* ══ ⑦ 🆕 2026-10-07 **左栏那一行：按类型分形 + 后缀药丸** ═══════════════════
+   用户原话：「文件tab页，左侧文件列表，最好右上角加一个文件后缀的药丸标识，
+   图标也需要基于文件类型给出不同的特征」。两句各对应一个**静默**的坏形状：
+
+   🔴🔴 ①**图标写死一枚**（此前挂的正是 `Icons.doc`）⇒ 一列文件名里 PDF / 表格 /
+   图片长得**完全一样**，而"这是个什么文件"正是用户扫这一列时唯一要看的东西。
+   🔴🔴 ②**药丸挂错一层** ⇒ 它被 `.fl-name` 的 `nowrap` + `ellipsis` 一起截掉 ——
+   文件名**越长越需要它**，恰好在最需要的时候消失；而屏上看着完全正常
+   （只是那一格没有药丸），文件短的时候怎么也复现不出来。
+
+   ⚠️ 两条都走**模板 AST** 判"它是谁的子节点"，⛔ 不用类名 grep：`fl-ext` 在
+   文件里"存在"与"挂在 `.fl-top` 里"是两件事，而后者才是判据（本仓老坑：
+   改一层包装，子选择器静默不匹配、build 全绿）。 */
+{
+  const ast = filesParsed.descriptor.template.ast
+  /* ⚠️ ⑤ 块里的 `ruleOf` 是**块级** `const`、这儿取不到 ⇒ 就地照抄一份
+     （`cssCode` 是模块级的，注释已被等长填空）。 */
+  const ruleOf = sel =>
+    (cssCode.match(new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\{[^}]*\\}')) || [''])[0]
+  const classOf = n => {
+    const a = (n.props || []).find(p => p.type === 6 && p.name === 'class')
+    return a && a.value && a.value.content ? a.value.content : ''
+  }
+  const has = (cls, want) => new RegExp(`(^|\\s)${want}(\\s|$)`).test(cls)
+  const attrOf = (n, name, kind) => {
+    const p = (n.props || []).find(x => x.type === kind && x.name === name)
+    return p && p.exp ? p.exp.content : ''
+  }
+  let icoHtml = []
+  let pill = null, pillInName = false, topKids = []
+  ;(function walk(nodes, chain) {
+    for (const n of nodes || []) {
+      if (!n || n.type !== 1) continue
+      const cls = classOf(n)
+      if (has(cls, 'fl-ico')) icoHtml.push(attrOf(n, 'html', 7))
+      if (has(cls, 'fl-top')) topKids = (n.children || []).filter(c => c.type === 1)
+      if (has(cls, 'fl-ext')) {
+        pill = n
+        if (chain.some(c => has(classOf(c), 'fl-name'))) pillInName = true
+      }
+      walk(n.children, chain.concat([n]))
+    }
+    /* ⚠️ 根是 **ROOT（`type: 0`）**，⛔ 写 `walk([ast], [])` 一个元素都遍历不到 ⇒
+       下面三条**恒红**（同 ⑥ 那次踩的坑，见 [[vue-sfc-template-ast-root]]）。 */
+  })((ast && ast.type === 1) ? [ast] : ((ast && ast.children) || []), [])
+
+  assert(icoHtml.length === 1 && icoHtml[0] === 'attIcon(r.ext)'
+    && /import \{ attIcon \} from '\.\.\/lib\/filetype\.js'/.test(filesScript),
+    'Ⓕ19 🔴🔴 左栏那一行的图标按**后缀**挑（`v-html="attIcon(r.ext)"`，实得 '
+    + JSON.stringify(icoHtml) + '）—— 写死一枚（此前是 `Icons.doc`）时，'
+    + 'PDF / 表格 / 图片在这一列上长得完全一样，而"这是个什么文件"正是用户扫这一列时'
+    + '唯一要看的东西；⚠️ 映射走 `lib/filetype.js`（与对话屏 chip **同一份**，见 Ⓥ17）。变异见 F21。')
+
+  assert(pill !== null && !pillInName && attrOf(pill, 'if', 7) === 'extLabel(r)'
+    && topKids.some(c => has(classOf(c), 'fl-name'))
+    && topKids.some(c => has(classOf(c), 'fl-ext'))
+    && /r\.ext/.test(flat(FILES_FNS.extLabel || (() => ''))),
+    'Ⓕ20 🔴🔴 后缀药丸是 `.fl-name` 的**兄弟**、同住在 `.fl-top` 里（实得 药丸=' + (pill ? '有' : '无')
+    + ' / 误住进 `.fl-name` 里=' + pillInName
+    + ' / `.fl-top` 的直接子元素=' + JSON.stringify(topKids.map(classOf)) + '）'
+    + ' —— 住进 `.fl-name` 里面就会被它的 `nowrap` + `ellipsis` **一起截掉**：'
+    + '文件名越长越需要它，恰好在最需要的时候消失，而屏上看着完全正常。'
+    + '⚠️ 药丸上那几个字取**服务端给的 `r.ext`**（⛔ 不从 `filename` 现切：'
+    + '`filename` 是显示串，两处口径一旦不一致，药丸说的和图标挑的就不是一件事）。变异见 F22。')
+
+  assert(/flex\s*:\s*1/.test(ruleOf('.fl-top .fl-name'))
+    && /min-width\s*:\s*0/.test(ruleOf('.fl-top .fl-name'))
+    && /background\s*:\s*var\(--c-surface-alt\)/.test(ruleOf('.fl-ext'))
+    && !/background\s*:\s*var\(--c-surface\)/.test(ruleOf('.fl-ext'))
+    && /white-space\s*:\s*nowrap/.test(ruleOf('.fl-name')),
+    'Ⓕ21 🔴🔴 `.fl-top .fl-name` 必须是 `flex:1` + **`min-width:0`** —— 后者是 ellipsis '
+    + '在 flex 子项上的前提（默认 `min-width:auto` 会让盒子撑到内容宽、`overflow:hidden` '
+    + '没得截 ⇒ 长文件名把药丸顶出可视区，而那正是这一格最要紧的时候）；'
+    + '⚠️ 药丸底色必须是 `--c-surface-alt`、⛔ 不是行自己的 `--c-surface`'
+    + '（同色 ⇒ 它整块**静默消失**，本仓在 TracePanel 那四枚砖上栽过）；'
+    + '⚠️ 这两句**单开一条规则**（⛔ 别并进 `.fl-name{}`：那个声明块是变异 Z3 的逐字节锚点）。变异见 F23 / F24。')
+}
+
 /* ── 收尾 ────────────────────────────────────────────────────────────────
    🔴 **不 `process.exit(1)`**：`spawnSync` 的管道下会掐掉尾部输出 ⇒ 变异装置收到截断的
    stdout ⇒ 按"检查自己崩了"判 ⇒ 本文件全部变异**静默失效**（step2b 栽过这一次）。 */
@@ -1446,8 +1548,10 @@ const MUTATIONS = [
      '<span class="att-chip-i" v-html="Icons.doc"></span>']],
    'Ⓥ13 🔴🔴'],
 
+  /* 🆕 2026-10-07 晚：映射搬去了 `src/lib/filetype.js` ⇒ 这条的**目标文件**跟着搬
+     （判据一条没松：兜底仍然是 `file`，只是现在只在那一处）。 */
   ['V11 🔴 认不出的后缀回落到 `doc` 而不是 `file`（那是个串义：`doc` 在本模块已经是「知识库」）',
-   'src/views/ChatView.vue',
+   'src/lib/filetype.js',
    [["  return ATT_ICONS[String(ext || '').toLowerCase()] || Icons.file",
      "  return ATT_ICONS[String(ext || '').toLowerCase()] || Icons.doc"]],
    'Ⓥ14 🔴'],
@@ -1687,5 +1791,35 @@ const MUTATIONS = [
    [["    return attachmentUrl(convId, attId) + '?inline=1'",
      "    return '/api/v1/agent/attachments/' + convId + '/' + attId"]],
    'Ⓕ18 🔴'],
+
+  ['F21 🔴🔴 左栏那一行的图标写死一枚（PDF / 表格 / 图片在一列里长得完全一样 ⇒ '
+   + '一屏文件名里认不出哪份是 PDF），而且挂的是 `Icons.doc`（本模块的「知识库」）',
+   'src/views/FilesView.vue',
+   [['<span class="fl-ico" v-html="attIcon(r.ext)"></span>',
+     '<span class="fl-ico" v-html="Icons.doc"></span>']],
+   'Ⓕ19 🔴'],
+
+  ['F22 🔴🔴 后缀药丸塞进 `.fl-name` **里面**（它的 `nowrap` + `ellipsis` 会把药丸'
+   + '跟着一起截掉 —— 文件名越长越需要它，恰好在最需要的时候消失；'
+   + '而文件短的时候怎么也复现不出来）',
+   'src/views/FilesView.vue',
+   [['<div class="fl-name" :title="r.filename"><span v-if="newIds.includes(r.id)" class="fl-new">新</span>{{ r.filename }}</div>',
+     '<div class="fl-name" :title="r.filename"><span v-if="newIds.includes(r.id)" class="fl-new">新</span>{{ r.filename }}<span v-if="extLabel(r)" class="fl-ext">{{ extLabel(r) }}</span></div>']],
+   'Ⓕ20 🔴'],
+
+  ['F23 🔴🔴 `.fl-top .fl-name` 去掉 `min-width:0`（flex 子项默认 `min-width:auto` ⇒ '
+   + '盒子撑到内容宽、`overflow:hidden` 没得截 ⇒ 长文件名把药丸顶出可视区）',
+   '../src/octoever/static/css/agent.css',
+   [['.fl-top .fl-name{flex:1;min-width:0}', '.fl-top .fl-name{flex:1}']],
+   'Ⓕ21 🔴'],
+
+  ['F24 🔴🔴 后缀药丸的底取行自己的 `--c-surface`（同色 ⇒ 药丸整块**静默消失**，'
+   + '而 build / 其余断言全绿；同 TracePanel 那四枚砖的坑型）',
+   '../src/octoever/static/css/agent.css',
+   [['.fl-ext{flex-shrink:0;padding:0 5px;border-radius:var(--radius-xs);\n'
+     + '  background:var(--c-surface-alt);color:var(--c-text-muted);',
+     '.fl-ext{flex-shrink:0;padding:0 5px;border-radius:var(--radius-xs);\n'
+     + '  background:var(--c-surface);color:var(--c-text-muted);']],
+   'Ⓕ21 🔴'],
 
 ]

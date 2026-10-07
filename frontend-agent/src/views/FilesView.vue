@@ -54,7 +54,13 @@
       <div class="fl-split">
       <div class="fl-rows">
         <div v-for="r in rows" :key="r.id" class="fl-row">
-          <span class="fl-ico" v-html="Icons.doc"></span>
+          <!-- 🔴🆕 2026-10-07：按**后缀**挑字形（此前写死 `Icons.doc`）—— 一份 PDF、
+               一张图、一个表格在这一列上原本长得**一模一样**，而"这是个什么文件"
+               正是用户扫这一列时唯一要看的东西。
+               ⚠️ 映射走 `lib/filetype.js`（与对话屏的附件 chip **同一份**，⛔ 别在这一屏
+               再写一张表：两处各写一份的话，将来一处加了新后缀、另一处没跟着加，
+               同一种文件在两个屏上长得不一样，而两边都看着对）。 -->
+          <span class="fl-ico" v-html="attIcon(r.ext)"></span>
           <!-- 🔴🆕 点击选中挂在**这一层**（名字 + 那几行说明），⛔ 不是整个 `.fl-row`：
                右边那两颗按钮（下载 / 删除）是 `.fl-main` 的**兄弟** ⇒ 点它们不会顺带
                把这一份选中。⚠️ 挂在 `.fl-row` 上则必须给按钮加 `@click.stop` ——
@@ -69,11 +75,29 @@
                  · 放名字后面 ⇒ 这个名字正好被 `text-overflow:ellipsis` 截断时，
                    标记跟着一起被吃掉 —— 而**长文件名恰恰是最需要标出来的**那种。
                  放前面则无论名字多长都看得见。
-                 ⚠️ 不为此把 `.fl-name` 改成 flex：那三条（`nowrap` / `overflow`
-                 / `ellipsis`）被 Ⓩ2 与变异 Z3 钉子，改名/挪走就是**改松一条判据**。
+                 ⚠️ `.fl-name` 那三条（`nowrap` / `overflow` / `ellipsis`）**一个字没动**
+                 —— 它们被 Ⓩ2 与变异 Z3 钉子。🆕 后缀药丸进来之后它成了 flex 子项，
+                 `flex:1;min-width:0` 写在**另一条规则**里（`.fl-top .fl-name`）：
+                 ⛔ 别把那两句并进 `.fl-name{}` —— 那个声明块是 Z3 的**逐字节锚点**，
+                 并进去 = 那条变异找不到原文（装置报"没红"，而实际是**装置失效**）。
                  🔴 只在**这一次访问**里标：`newIds` 是进屏那一刻算的（见 `load()`），
                  水位同时被推走 ⇒ 刷新之后它们就是"看过的"了，标记也该没。 -->
-            <div class="fl-name" :title="r.filename"><span v-if="newIds.includes(r.id)" class="fl-new">新</span>{{ r.filename }}</div>
+            <!-- 🆕 2026-10-07：名字那一行**自己是一条 flex**，尾巴上挂后缀药丸
+                 （用户：「左侧文件列表，右上角加一个文件后缀的药丸标识」）。
+                 🔴 药丸与名字**必须同一条 flex**：`.fl-name` 是 `nowrap` + `ellipsis`，
+                 药丸当它的**兄弟**才会被挤到右边；放进 `.fl-name` 里面就是"跟着文件名
+                 一起被截掉"（那正是这一格最不该消失的时候）。
+                 ⚠️ 为什么不是 `position:absolute` 钉在右上角：`.fl-main` 是 `flex:1`、
+                 名字盒子一直伸到行的右沿 ⇒ 绝对定位的药丸会**压住文件名的尾巴**，
+                 而右上角本来就没有空位（那一行的高度是名字撑出来的）。
+                 走 flex 则是"让名字自己让位"，不用给谁加 `padding-right` 硬凑。 -->
+            <div class="fl-top">
+              <div class="fl-name" :title="r.filename"><span v-if="newIds.includes(r.id)" class="fl-new">新</span>{{ r.filename }}</div>
+              <!-- ⚠️ 空后缀 ⇒ `v-if` **不渲染**（⛔ 不是渲染一个空药丸）：
+                   服务端给的后缀是白名单校验的产物，正常总有；真缺了时一个空底色块
+                   会让人以为是"这份文件有问题"。 -->
+              <span v-if="extLabel(r)" class="fl-ext">{{ extLabel(r) }}</span>
+            </div>
             <div class="tk-dim">
               <span>{{ sizeText(r.size_bytes) }}</span>
               <span> · {{ timeText(r.created_at) }}</span>
@@ -172,6 +196,9 @@ import { Icons } from '../components/icons.js'
    两处各写一份迟早只改一处 —— 而那种漂移两边**都看着对**（同 `stores/app.js`
    里「下载路径只拼一份」那条推理）。 */
 import { sizeText } from '../lib/format.js'
+/* 🔴 后缀 → 字形走 `lib/filetype.js`（**与对话屏的附件 chip 同一份映射**）。
+   ⛔ 别在这一屏再写一张表，也⛔ 别从 `filename` 现切后缀 —— 见 `extLabel` / `attIcon`。 */
+import { attIcon } from '../lib/filetype.js'
 /* ⚠️ `onBeforeUnmount` **单独一行 import**（⛔ 别并进上面那行 `from 'vue'` 里）：
    上面那一行是 `filesview_render_smoke_check.js` 里 R14 变异的**逐字节锚点** ——
    并进去，那条变异就找不到锚点 ⇒ 装置报"这条变异没红"，而实际是**装置失效**
@@ -425,6 +452,17 @@ async function doDelete(r) {
 
 function shortId(v) {
   return v ? String(v).slice(0, 6) : '—'
+}
+
+/** 后缀药丸上那几个字（大写）。空后缀 ⇒ **空串** ⇒ 模板用 `v-if` 不渲染这一格。
+ *
+ *  🔴 取**服务端给的那个后缀**（`r.ext`，白名单校验的产物），⛔ **不从 `filename` 现切**：
+ *  `filename` 是显示串、用户能随便改，两处口径一旦不一致，药丸上写的和左边图标挑的
+ *  就**不是同一件事**了 —— 而两个都在同一行上，用户只会觉得界面在瞎说。
+ *  ⚠️ 大写是显示约定（`pdf` → `PDF`）；映射那头比的是**小写**，两处各转各的，
+ *  ⛔ 别在这里转完再指望 `attIcon` 认（它自己 `toLowerCase()`，重复一次无害但没必要）。 */
+function extLabel(r) {
+  return String(r.ext || '').toUpperCase()
 }
 
 /** ⚠️ 服务端回的是 **naive** 时间串（无时区后缀）。`new Date()` 对无后缀的串按**本地时区**

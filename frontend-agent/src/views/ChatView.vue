@@ -529,6 +529,7 @@ import TaskCard from '../components/TaskCard.vue'
 import ConversationList from '../components/ConversationList.vue'
 import { labelOf } from '../lib/tool-labels.js'
 import { sizeIfKnown } from '../lib/format.js'
+import { attIcon } from '../lib/filetype.js'
 import { secs } from '../lib/duration.js'
 import { copyText } from '../lib/clipboard.js'
 import { useColumnResize } from '../lib/useColumnResize.js'
@@ -678,27 +679,11 @@ const fileEl = ref(null)
    + `:title`）；②「拖放」靠拖上去时 `.composer.att-drag` 的整块高亮来发现
    （见 `agent.css` 那条）—— ⛔ 别再在屏上加回一行常驻说明，那正是这次要拿掉的高度。 */
 
-/** 按**后缀**挑图标（字形在 `components/icons.js` 那一节，全部逐字来自主仓）。
- *
- *  🔴 键是**后缀**、取值是**封闭集合** ⇒ "认不出的后缀"这一支在界面上**不可能**出现
- *  （上传端点先按白名单拒掉），真出现了回落到 `file` —— ⛔ 不是空白。
- *  ⚠️ `ext` 由服务端给的是**白名单校验的产物**（⛔ 不是从 `filename` 现切的开放集合），
- *  所以这里可以放心按它分叉。
- *  ⚠️ `csv` 与 `xlsx` / `xls` **共用** `excel`：主仓另有一颗逐字可拷的 `csv`，但它里面
- *  是一个 `<text>CSV</text>` —— 12px 下那是一团糊，而这一族的页面轮廓本来就一样、
- *  分辨全靠那个小色块的**颜色**。两者都是"表格"，合并是**有意的**。
- */
-const ATT_ICONS = {
-  pdf: Icons.pdf,
-  docx: Icons.word, doc: Icons.word,
-  xlsx: Icons.excel, xls: Icons.excel, csv: Icons.excel,
-  png: Icons.image, jpg: Icons.image, jpeg: Icons.image,
-  webp: Icons.image, gif: Icons.image,
-  // ⚠️ `md` / `txt` **故意不列** —— 它们落在下面那句默认里，就是 `file` 的意思。
-}
-function attIcon(ext) {
-  return ATT_ICONS[String(ext || '').toLowerCase()] || Icons.file
-}
+/* 🔴🆕 2026-10-07：`ATT_ICONS` / `attIcon` **搬去了 `../lib/filetype.js`** ——
+   「文件」屏左边那一列现在也按后缀挑字形，两处各写一份迟早只改一处
+   （同 `lib/format.js::sizeText` 那条理由）。⛔ 别把一份映射搬回这里。
+   ⚠️ 映射本身（四族 + 兜底 `file` + `csv` 合表）与理由**全部随注释一起搬走了**，
+   这里只留这根指针；要看那几条判断去 `lib/filetype.js`。 */
 
 async function refreshAtts(markNew) {
   const cid = app.conversationId

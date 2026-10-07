@@ -5,7 +5,7 @@
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
  * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十一个**脚本是这半个前端
- * **唯一**的真检查（合计 **1356** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * **唯一**的真检查（合计 **1360** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -422,6 +422,26 @@
  *    PDF ⇒ `inline` / 非 PDF ⇒ 静默回落 / 换会话 ⇒ 404）。
  *    ⚠️ 本批改了 `FilesView.vue` / `stores/app.js`（+ 后端 `.py`）⇒ **重建产物已入库**
  *    （新包 `index.CIQ6UMo6.js`）；🔴 有 `.py` 改动 ⇒ **要请用户重启 :8000**。
+ *    🆕 2026-10-07「**「文件」屏左栏按类型分形 + 后缀药丸**」：用户原话「文件tab页，
+ *    左侧文件列表，最好右上角加一个文件后缀的药丸标识，图标也需要基于文件类型给出
+ *    不同的特征」。两件事各拦一个**静默**的坏形状：①图标写死一枚（此前挂的正是
+ *    `Icons.doc`）⇒ 一列文件名里 PDF / 表格 / 图片长得完全一样；②药丸挂错一层 ⇒
+ *    被 `.fl-name` 的 `nowrap` + `ellipsis` 一起截掉（文件名越长越需要它，恰好在最
+ *    需要的时候消失，而文件短的时候怎么也复现不出来）。
+ *    🔴 `ATT_ICONS` / `attIcon` **从 `ChatView.vue` 搬去 `src/lib/filetype.js`** ——
+ *    「文件」屏也要按后缀挑字形，两处各写一份迟早只改一处（同 `lib/format.js::sizeText`
+ *    那次）。判据一条没松，只是**取值对象**换成了那一份新文件（Ⓥ14 改读 `libSrc`），
+ *    另加 Ⓥ17 判"两个屏取自**同一份**"。
+ *    `filesview_struct_check.js` 79→**83**（+Ⓥ17 一份映射两个屏 · +Ⓕ19 左栏图标按
+ *    后缀挑 · +Ⓕ20 药丸是 `.fl-name` 的**兄弟**、同住 `.fl-top`（模板 AST 判"它是谁的
+ *    子节点"）· +Ⓕ21 那条 flex 的 `min-width:0` 与药丸的底 ≠ 行底）；其余二十份没动
+ *    ⇒ 合计 1356→**1360**。变异 741→**745**：**新增 F21~F24**，另把 **V11 的目标文件**
+ *    跟着映射一起搬到 `lib/filetype.js`（⛔ 不是删掉重写）。五条 `--only` 逐条如期红、
+ *    逐字节还原、还原后复跑全绿。
+ *    🔴 顺手修掉一处**一直没生效的样式**：`.fl-ico svg{width:16px;height:16px}` 少了
+ *    `!important`，而 `icons.js` 的 `I()` 发的是**内联** `width:18px` ⇒ 那条规则从写下来
+ *    那天起一次都没赢过（图标一直是 18px）。改成 `!important`（同 Ⓥ16 / 变异 Z4 那个坑）。
+ *    ⚠️ 本批**没有 `.py` 改动** ⇒ 不用重启 :8000；但改了 `.vue` / CSS ⇒ **要重建产物**。
  */
 const { spawnSync } = require('child_process')
 const path = require('path')
@@ -674,7 +694,7 @@ const EXPECTED = {
   'agentconfig_render_smoke_check.js': 6,
   'eval_render_smoke_check.js': 8,
   'conversationlist_struct_check.js': 62,
-  'filesview_struct_check.js': 79,
+  'filesview_struct_check.js': 83,
   'filesview_render_smoke_check.js': 11,
   'voice_input_struct_check.js': 19,
 }
