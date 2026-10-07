@@ -7,17 +7,20 @@
       <span class="tk-dim">这里看不到别的空间、也看不到别人传的文件。</span>
     </p>
 
-    <div class="tk-bar">
-      <button class="tk-btn" :disabled="state === 'loading'" @click="load()">
-        <span v-html="Icons.refresh"></span> 刷新
-      </button>
-      <!-- 🔴 **不要"顺手加个上传按钮"**：附件的作用域是**会话级**（它是"这次对话挂着
-           的文件"）。从这一屏上传就得先**凭空建一条线程**，而那条线程在这一屏里
-           **不可见**（这一屏按用户列、不按会话）—— 用户会看到一份文件出现，
-           却不知道它属于哪次对话，下次提问也不会带上它。上传的入口是对话屏。 -->
-      <span class="tk-dim">在「对话」里上传文件；模型导出的文档也会出现在这里</span>
-      <span v-if="note" class="tk-note" style="margin:0 0 0 auto">{{ note }}</span>
-      <span v-if="err" class="tk-note err" style="margin:0 0 0 auto">{{ err }}</span>
+    <!-- 🔴 **不要"顺手加个上传按钮"**：附件的作用域是**会话级**（它是"这次对话挂着
+         的文件"）。从这一屏上传就得先**凭空建一条线程**，而那条线程在这一屏里
+         **不可见**（这一屏按用户列、不按会话）—— 用户会看到一份文件出现，
+         却不知道它属于哪次对话，下次提问也不会带上它。上传的入口是对话屏。
+         🆕 2026-10-07：那颗「刷新」与那句「在「对话」里上传文件…」**整条撤下**（用户
+         要求）：那句话与页头那段说明、以及空态里那句「去「对话」里把一份文档拖进…」
+         **三处说同一件事**。"这一屏没有上传入口"因此改由**空态那句用户可见的话**兜着。
+         ⚠️ 撤下的不只是装饰：「刷新」是**读取失败之后唯一的重试出口** —— 它搬去了
+         下面那张失败横幅里那颗「重试」，⛔ 别顺手一起删掉。
+         ⚠️ `v-if` 里那句 `state !== 'error'`：失败时 `err` 与横幅里那句是**同一句话**，
+         同时显示就是把它说两遍。横幅归读取失败，这一条归"已删除：xxx"与删除失败。 -->
+    <div v-if="(note || err) && state !== 'error'" class="tk-bar">
+      <span v-if="note" class="tk-note">{{ note }}</span>
+      <span v-if="err" class="tk-note err">{{ err }}</span>
     </div>
 
     <div v-if="state === 'loading'" class="empty-fill" style="padding:40px 0;">
@@ -31,6 +34,10 @@
     <div v-else-if="state === 'error'" class="chat-banner err" style="margin:0;">
       <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
       <div><b>读取失败</b><br>{{ err }}</div>
+      <!-- 🆕 2026-10-07：顶上那颗「刷新」撤下之后，**这里是唯一的重试出口**。
+           🔴 ⛔ 别当装饰删掉：没有它，读失败之后用户能做的只剩"切走再切回来"，
+           而上面那句「请稍后重试」就成了一句**没有出口**的话 —— 界面看着照样完整。 -->
+      <button class="tk-btn fl-retry" @click="load()">重试</button>
     </div>
 
     <div v-else-if="!rows.length" class="empty-fill">
@@ -96,7 +103,12 @@
               <!-- ⚠️ 空后缀 ⇒ `v-if` **不渲染**（⛔ 不是渲染一个空药丸）：
                    服务端给的后缀是白名单校验的产物，正常总有；真缺了时一个空底色块
                    会让人以为是"这份文件有问题"。 -->
-              <span v-if="extLabel(r)" class="fl-ext">{{ extLabel(r) }}</span>
+              <!-- 🆕 2026-10-07：药丸**按类型上色**（用户：「文件类型标识符号，加点颜色
+                   样式啥的」）。`:class` 绑的是 `attKind(r.ext)`（`pdf`/`doc`/`sheet`/
+                   `image`，认不出的回落到**空串** ⇒ 走 `.fl-ext` 那条中性底色）。
+                   🔴 色族**从同一个 `attIcon` 现推**（见 `lib/filetype.js`）⇒ 药丸的颜色
+                   与左边那枚字形**结构上不可能**说两件事，⛔ 别在这一屏另写一张颜色表。 -->
+              <span v-if="extLabel(r)" class="fl-ext" :class="attKind(r.ext)">{{ extLabel(r) }}</span>
             </div>
             <div class="tk-dim">
               <span>{{ sizeText(r.size_bytes) }}</span>
@@ -196,9 +208,10 @@ import { Icons } from '../components/icons.js'
    两处各写一份迟早只改一处 —— 而那种漂移两边**都看着对**（同 `stores/app.js`
    里「下载路径只拼一份」那条推理）。 */
 import { sizeText } from '../lib/format.js'
-/* 🔴 后缀 → 字形走 `lib/filetype.js`（**与对话屏的附件 chip 同一份映射**）。
-   ⛔ 别在这一屏再写一张表，也⛔ 别从 `filename` 现切后缀 —— 见 `extLabel` / `attIcon`。 */
-import { attIcon } from '../lib/filetype.js'
+/* 🔴 后缀 → 字形 / 色族走 `lib/filetype.js`（**与对话屏的附件 chip 同一份映射**）。
+   ⛔ 别在这一屏再写一张表，也⛔ 别从 `filename` 现切后缀 —— 见 `extLabel` / `attIcon`。
+   ⚠️ `attKind`（药丸的颜色档）**也从这一份里取**：颜色与字形同源 ⇒ 不说两件事。 */
+import { attIcon, attKind } from '../lib/filetype.js'
 /* ⚠️ `onBeforeUnmount` **单独一行 import**（⛔ 别并进上面那行 `from 'vue'` 里）：
    上面那一行是 `filesview_render_smoke_check.js` 里 R14 变异的**逐字节锚点** ——
    并进去，那条变异就找不到锚点 ⇒ 装置报"这条变异没红"，而实际是**装置失效**

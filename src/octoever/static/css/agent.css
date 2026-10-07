@@ -3030,7 +3030,22 @@ body.col-resizing iframe{pointer-events:none}
    复用 `.tk-*` 那一套（按钮/提示/微字），这里只加"一行文件"自己的形状。
    🔴 骨架与 `.tasks-view` **逐字同构**（`flex:1` + 自己滚动）：这一屏也是
    `<main>` 的直接子元素，跟着主区一起滚会把侧栏顶出去。 */
-.files-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
+/* 🔴🆕 2026-10-07（用户：「右侧预览区域能不能到屏幕底部呢，现在距离底部太多了」）——
+   这一屏改成**一列 flex**，好让下面那个 `.fl-split` 把剩余高度**吃掉**。
+   ⛔ 别退回"内容多高就多高"：那时右栏预览是一张**跟着文字长短走**的卡片 ——
+   一份两行的 md 之后就是**大半屏空白**，而那片空白看着像"这一屏还没加载完"
+   （同 `.pv-body` 那条 `max-height` 的旧形状）。⚠️ `overflow-y:auto` 留着：
+   页头 + 提示条这些**固定高度的东西**在很矮的窗口里仍然可能超出，
+   那时这一屏自己滚（⛔ 不是把页头压扁 —— flex 子项默认能被压缩）。
+   ⚠️ 面板本身的底纹是 `.main` 铺的（见上面那段），这里**不加背景**。
+   🔴🆕 2026-10-07 二次（用户：「之前容器底部距离屏幕底部太远了，我是让你距离14px差不多了」）：
+   下内边距 `32px → 14px` —— **这一格就是"预览卡片的底沿离屏幕底多远"**（`.files-view` 铺满
+   `.main`、两栏是它最后一个子元素）⇒ 想调那个距离**只调这一个数**，⛔ 别去动 `.fl-preview`
+   的 margin（那会让卡片与它下面那句「只显示了最近的 N 条」打架）。
+   ⚠️ `padding` 在这里写死 px 是**本规则原样**（20/24px 也是字面量；`_GAP` 那道闸只管 `gap`），
+   ⛔ 不是"漏了 token"—— 间距 token 里没有 14px 这一档。 */
+.files-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 14px;
+  display:flex;flex-direction:column}
 .files-view h2{font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
 .files-view>p{font-size:13px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px}
 .fl-rows{display:flex;flex-direction:column;gap:var(--space-2)}
@@ -3078,6 +3093,27 @@ body.col-resizing iframe{pointer-events:none}
 .fl-ext{flex-shrink:0;padding:0 5px;border-radius:var(--radius-xs);
   background:var(--c-surface-alt);color:var(--c-text-muted);
   font-size:11px;line-height:1.4;font-weight:600;letter-spacing:.3px}
+/* 🆕 2026-10-07：药丸**按类型上色**（用户：「文件类型标识符号，加点颜色样式啥的」）。
+   ⚠️ **必须排在 `.fl-ext{}`（上面那条）之后**：那四条 Ⓕ21 判据用 `ruleOf('.fl-ext')` 取
+   **全文第一处**匹配（同本文件里 `.fl-name` 那条的老坑）—— 排前面它就读到 `.fl-ext.pdf{}`，
+   而那条里没有中性底色 ⇒ **当场变红**。
+   🔴 四族各一对 token、**全是主题变量**（⛔ 不写死 hex：写死的话深色下不跟着变，
+   `tests/test_agent_css_scale.py::test_文字色只准走_token_或白` 会直接红）。
+   ⚠️ 四对的对比度都是**本仓实测过的那几对**：`--c-danger-light`+`--c-danger-text`（7.05:1）·
+   `--c-accent-light`+`--c-accent`（4.70:1，`.tv-p-tag.req` / `.nav-item.active` 用的就是它）·
+   `--c-success-light`+`--c-success-text`（5.07:1）· `--c-info-light`+`--c-text-secondary`
+   （浅 5.48:1 / 深 4.94:1 —— 与 `.ext-badge.stdio` 同一对）。11px 加粗按小字算，四对都过 AA。
+   🔴 **字色⛔ 不许用 `--c-info` 本身**（压在 `--c-info-light` 上只有 3.99:1 / 深色 3.15:1，
+   不达标）—— 那是 `.ext-badge.stdio` 那条注释里已经量过的数，这里照它办。
+   🔴 底色四种都 ≠ 行底 `--c-surface`（本仓在 TracePanel 那四枚砖上栽过：同底 ⇒ 静默消失）；
+   认不出的后缀回落**中性**那一条（`md` / `txt`），⛔ 不是随手挑一族的颜色。 */
+.fl-ext.pdf{background:var(--c-danger-light);color:var(--c-danger-text)}
+.fl-ext.doc{background:var(--c-accent-light);color:var(--c-accent)}
+.fl-ext.sheet{background:var(--c-success-light);color:var(--c-success-text)}
+.fl-ext.image{background:var(--c-info-light);color:var(--c-text-secondary)}
+/* 🆕 2026-10-07：读取失败横幅里那颗「重试」—— 顶上那颗「刷新」整条撤下之后，
+   **这里是唯一的重试出口**（见 `FilesView.vue` 里那段注释）。⛔ 别当装饰删掉。 */
+.fl-retry{margin-left:auto;align-self:center;flex-shrink:0}
 .fl-bad{font-size:11px;line-height:1.6;color:var(--c-danger-text);margin-top:2px}
 /* 🆕 2026-10-07：这份**从那次对话卸下了**（不是删除，见 `ChatView` 那颗「全部收起」）。
    🔴 中性色、⛔ **不是** `.fl-bad` 那套红：卸下是正常状态；画成红的，
@@ -3097,13 +3133,36 @@ body.col-resizing iframe{pointer-events:none}
    ⚠️ `flex-wrap:wrap` 是给窄屏用的：把右边的 basis 顶到 100% 它自己就折到下一行
    ⇒ 窄屏那个 `@media` 里只需要改 basis，⛔ 不用再写一遍 `display`（写两遍就是
    "改一处漏一处"的老形状）。 */
-.fl-split{display:flex;flex-wrap:wrap;gap:var(--space-4);align-items:flex-start}
-.fl-split .fl-rows{flex:0 0 25%;min-width:220px;max-width:380px}
+/* 🔴🆕 2026-10-07：两栏**一起吃掉剩余高度**（`flex:1 1 auto` + `min-height:0`：
+   矮内容时被拉满、长内容时**不撑破这一屏** —— 撑破的话左栏一列会被顶到页面外，
+   换一份文件得先滚回去，那正是 `.pv-body` 那条 `max-height` 当初在防的事）。
+   🔴 `align-items` 从 `flex-start` 改成 `stretch`（= 默认值，所以这句是**删掉**）：
+   `flex-start` 让两栏各按**自己内容**的高度排 ⇒ 右栏又变回那张"跟着文字长短走"的
+   卡片，而它下面那片空白正是用户这次报的东西。⛔ 别加回来。
+   🔴🔴 **`flex-wrap:wrap` 必须从这里拿掉**（2026-10-07 真机复现后改的）——
+   它一开，`flex-wrap` 就把它变成**多行 flex 容器**，而行高由**行内各项自己**决定
+   （`align-content:stretch` 只会把行**撑高**、⛔ 从不把行**压矮**）⇒
+   上面那句 `flex:1 1 auto;min-height:0` 确实把 `.fl-split` 压到了剩余高度
+   （实测 h=706），可**两栏各自还是内容那么高**（实测 h=8474）⇒ 整屏照旧滚。
+   症状与"高度链没接上"一模一样（用户就以为是没改），而 grep `flex` 处处都在。
+   ⇒ 宽屏**单行**（`nowrap` = 默认值，所以这句也是**删掉**）：单行时行高 == 容器内高，
+   两栏才被 `align-items:stretch` 钉死在剩余高度上。`wrap` 挪进文末那个 `@media`。 */
+.fl-split{display:flex;gap:var(--space-4);flex:1 1 auto;min-height:0}
+/* 🔴 左栏自己滚（`overflow-y:auto`）：`.fl-split` 被钉死在"剩余高度"上之后，
+   文件多起来这一列**必须自己消化**，⛔ 不能靠把这一屏撑高（撑不动了）。
+   ⚠️ 里面的 `.fl-row` **不会**被压扁：它们是列向 flex 子项、`min-height:auto`
+   默认取内容高度（自动最小尺寸），所以是"溢出 ⇒ 滚"，不是"挤扁 ⇒ 变形"。 */
+.fl-split .fl-rows{flex:0 0 25%;min-width:220px;max-width:380px;overflow-y:auto}
 /* 🔴 触发条**只有 1/4 宽**，所以那一行里的「下载 / 删除」会换行挤在一起 ——
    允许换行（`wrap`），并让按钮那一格不参与压缩（它们才是这一行的用处）。 */
 .fl-split .fl-row{flex-wrap:wrap}
+/* 🔴🆕 2026-10-07：预览自己也是**一列 flex** —— 卡片的**框**由上面那句 `stretch`
+   撑到屏幕底，而里面那一块内容区（`.pv-body` / `.pv-frame`）再吃掉卡片的剩余高度。
+   ⛔ 别退回"给内容区写死 `64vh`"：写死之后卡片框与内容区**各算各的**，
+   矮文档留下一片空白（用户这次报的），高窗口里 PDF 也只占 64%。 */
 .fl-preview{flex:1 1 60%;min-width:0;padding:12px 14px;border:1px solid var(--c-border);
-  border-radius:var(--radius-sm);background:var(--c-surface)}
+  border-radius:var(--radius-sm);background:var(--c-surface);
+  display:flex;flex-direction:column}
 /* 🆕 选中的那一行。🔴 视觉落在**整行**上（`:has()` 是本文件既有写法，见 `.mask-toggle`）——
    判据（`.fl-main.sel`）在名字那一层，而用户看到的那一行是一个整体。
    ⚠️ `color-mix` 的底是 `--c-surface`（**行自己的底**），⛔ 别拿 `--c-surface-alt`：
@@ -3119,21 +3178,35 @@ body.col-resizing iframe{pointer-events:none}
 .pv-note{font-size:11px;line-height:1.75;color:var(--c-text-secondary);margin-top:8px;
   padding:6px 8px;border-radius:var(--radius-xs);background:var(--c-surface-alt)}
 .pv-hint{font-size:12px;line-height:1.75;color:var(--c-text-muted);padding:16px 2px}
-/* 🔴 正文**自己滚**（`max-height` + `overflow:auto`）：不设上限时一份长文档会把
-   这一栏撑到几千像素高，整屏跟着滚 —— 而左栏那一列就此**翻到页面外**，
-   用户想换一份文件得先滚回去。 */
-.pv-body{max-height:64vh;overflow:auto;margin-top:10px;font-size:12px;line-height:1.75;
-  color:var(--c-text)}
+/* 🔴 正文**自己滚**（`overflow:auto` + `min-height:0`）：一份长文档不许把这一栏
+   撑到几千像素高、把整屏顶得跟着滚（同 `.fl-split` 那段）。
+   🆕 2026-10-07：上限从写死的 `max-height:64vh` 换成 **`flex:1 1 auto`** ——
+   "这一块占卡片剩下的全部高度"，于是**框和内容同高**（矮文档不再留一大片空白）。
+   🔴 `min-height:0` **不能省**：flex 子项的自动最小尺寸是**内容高度**
+   ⇒ 少了它，长文档照样把卡片顶破，`overflow:auto` 形同虚设。 */
+.pv-body{flex:1 1 auto;min-height:0;overflow:auto;margin-top:10px;font-size:12px;
+  line-height:1.75;color:var(--c-text)}
+/* ⚠️ 图片**仍然限高**（`64vh`）而不跟着拉满：它是一张位图，被拉满只会**放大**它
+   （糊）；而且 `.pv-img` 不是 flex 子项、`max-height` 对它本来就够用。 */
 .pv-img{display:block;max-width:100%;max-height:64vh;margin:10px auto 0;
   border-radius:var(--radius-xs)}
-/* ⚠️ `border:0`：`<iframe>` 默认带一圈立体边（浅色下像一条灰缝、深色下格外明显）。 */
-.pv-frame{display:block;width:100%;height:64vh;margin-top:10px;border:0;
-  border-radius:var(--radius-xs);background:var(--c-surface-alt)}
+/* ⚠️ `border:0`：`<iframe>` 默认带一圈立体边（浅色下像一条灰缝、深色下格外明显）。
+   🆕 2026-10-07：高度从 `64vh` 换成吃剩余高度（同 `.pv-body` 那条）。`min-height`
+   是**兜底**：窄屏折成一栏、或这一栏高度算不出来时，PDF 至少还有 40vh 能看，
+   ⛔ 不会塌成一条缝（`height:auto` 下 `<iframe>` 的固有高度只有 150px）。 */
+.pv-frame{display:block;width:100%;height:auto;flex:1 1 auto;min-height:40vh;
+  margin-top:10px;border:0;border-radius:var(--radius-xs);background:var(--c-surface-alt)}
 
-/* 窄屏（≤1080px）折成**一栏**：右栏 basis 顶到 100% 就自己换行（见 `.fl-split` 的 wrap）。 */
+/* 窄屏（≤1080px）折成**一栏**：右栏 basis 顶到 100% 就自己换行。
+   🔴🆕 2026-10-07：`flex-wrap:wrap` **搬到这里** —— 宽屏单行（= 两栏被钉在剩余高度上），
+   窄屏折行（= 两栏上下排，这一屏自然跟着滚）。⚠️ 折行后**行高由内容决定**（见 `.fl-split`
+   那条），所以卡片**不再**贴屏幕底，`.pv-body` 要把上限加回来，否则一份长文档在窄屏上
+   会摊成几千像素高（那正是它原来那条 `max-height` 在防的事）。 */
 @media (max-width:1080px){
+  .fl-split{flex-wrap:wrap}
   .fl-split .fl-rows{flex:1 1 100%;max-width:none}
   .fl-preview{flex:1 1 100%}
+  .pv-body{max-height:64vh}
 }
 
 /* ── 🆕 对话屏的附件条（2026-10-06，设计稿 §10.1）────────────────────────

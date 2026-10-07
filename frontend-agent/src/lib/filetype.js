@@ -27,3 +27,22 @@ export const ATT_ICONS = {
 export function attIcon(ext) {
   return ATT_ICONS[String(ext || '').toLowerCase()] || Icons.file
 }
+
+/* ===== 「它属于哪一族」—— 给药丸上色（CSS：`.fl-ext.pdf` / `.doc` / `.sheet` / `.image`）=====
+
+   🔴🔴 **从 `attIcon` 现推，⛔ 不另抄一张「后缀 → 色族」表**：两张表迟早只改一张
+   （新加一个后缀、只加进其中一张），而症状是**那一份文件的药丸颜色不对** ——
+   屏上看着一切正常，谁也不会去比对两张表。按"它用的是哪一枚字形"归类则
+   **结构上不可能**与图标分叉（同 `lib/format.js::sizeText` 那条「只留一份」的理由）。
+   ⚠️ 认不出的后缀（含 `md` / `txt`）回落到**空串** ⇒ 药丸走 `.fl-ext` 那条**中性**底色，
+   ⛔ 不是随手挑一族的颜色给它 —— 「不知道是什么」不该长成「这是个 PDF」。
+   ⚠️ 比的是 `Icons.*` 的**字符串本身**（`attIcon` 返回的就是那几串常量）⇒ 四族必须两两不同；
+   真撞了也不会崩，只是那一族的颜色画错（下面 Ⓕ22 / Ⓥ18 把四族钉住）。 */
+export function attKind(ext) {
+  const ic = attIcon(ext)
+  if (ic === Icons.pdf) return 'pdf'
+  if (ic === Icons.word) return 'doc'
+  if (ic === Icons.excel) return 'sheet'
+  if (ic === Icons.image) return 'image'
+  return ''
+}

@@ -5,7 +5,7 @@
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
  * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十一个**脚本是这半个前端
- * **唯一**的真检查（合计 **1360** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * **唯一**的真检查（合计 **1365** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -442,6 +442,58 @@
  *    `!important`，而 `icons.js` 的 `I()` 发的是**内联** `width:18px` ⇒ 那条规则从写下来
  *    那天起一次都没赢过（图标一直是 18px）。改成 `!important`（同 Ⓥ16 / 变异 Z4 那个坑）。
  *    ⚠️ 本批**没有 `.py` 改动** ⇒ 不用重启 :8000；但改了 `.vue` / CSS ⇒ **要重建产物**。
+ *    🆕 2026-10-07「**「文件」屏顶栏撤下 + 药丸按类型上色**」（用户原话：「上方的：刷新 /
+ *    在「对话」里上传文件；模型导出的文档也会出现在这里 是不是可以去掉，然后文件类型
+ *    标识符号，加点颜色样式啥的」）。① 顶栏那两块**整条撤下**：那句提示与页头那段说明、
+ *    以及空态里那句**三处说同一件事**；那颗「刷新」的日常用途（进屏自动重拉、删完也重拉）
+ *    几乎为零 —— 🔴 但它同时是**读取失败之后唯一的重试出口** ⇒ 搬成失败横幅里那颗
+ *    「重试」，⛔ 不是连同一起消失（横幅上「请稍后重试」就成了一句没有出口的话）。
+ *    ② 药丸按四族上色：PDF 红 / 文档蓝 / 表格绿 / 图片淡靛，认不出的（`md`/`txt`）**仍是中性**
+ *    —— 画成某一族的颜色就是在一份 `md` 上说"这是个 PDF"。🔴 色族**从 `attIcon` 现推**
+ *    （`attKind` 按"它用的是哪一枚字形"归类），⛔ 不另抄一张后缀→色族的表：两张表迟早
+ *    只改一张，而症状只是那一份文件的药丸颜色不对、屏上看着一切正常。四对 token 全是
+ *    **主题变量**，对比度取的是本仓实测过的四对（7.05 / 4.70 / 5.07 / 5.48·4.94）——
+ *    🔴 图片那族⛔ 不许用 `--c-info` 本身（压在 `--c-info-light` 上实测 3.99:1 / 深 3.15:1）。
+ *    `filesview_struct_check.js` 83→**87**（+Ⓕ22 刷新撤下/重试在 · +Ⓕ23 重试**住在横幅里**
+ *    ——模板 AST 判归属，光看"有没有 `fl-retry`"在它被挪成常显按钮时**照样绿** ·
+ *    +Ⓕ24 药丸绑 `attKind` + 四族 token · +Ⓥ18 `attKind` 从 `attIcon` 现推 + 兜底空串）；
+ *    Ⓕ11 / Ⓕ19 / Ⓥ17 三条的**取值锚点重指**（提示那句撤了 ⇒ 改挂空态里那句用户可见的话；
+ *    两处 import 多了 `attKind`），变异 F8 的锚点跟着挪。变异 745→**749**（新增 F25~F28）。
+ *    五条 `--only F8,F25,F26,F27,F28` 逐条如期红、逐字节还原、还原后复跑全绿。
+ *    ⚠️ 本批**没有 `.py` 改动** ⇒ 不用重启 :8000；但改了 `.vue` / CSS ⇒ **要重建产物**。
+ *
+ *    🆕 2026-10-07（同一天、同一批未提交）「**右栏预览贴到屏幕底**」（用户原话：
+ *    「右侧预览区域能不能到屏幕底部呢，现在距离底部太多了」）：
+ *    `filesview_struct_check.js` 87→**88**（+Ⓕ25 高度链**一路接到 `.pv-body`** ——
+ *    `.files-view{display:flex;flex-direction:column}` → `.fl-split{flex:1 1 auto;min-height:0}`
+ *    且**不许再有 `align-items:flex-start`** → `.fl-preview` 自己也成一列 flex →
+ *    `.pv-body{flex:1 1 auto;min-height:0}` 且**不许再有 `max-height`**），
+ *    变异 749→**754**（F29 = 把 `align-items:flex-start` 加回来 / F30 = 把 `max-height:64vh`
+ *    加回来 / F31 = 把 `.files-view` 下内边距调回 `32px` / F32 = 把 `flex-wrap:wrap` 加回
+ *    `.fl-split` / F33 = 删掉窄屏那个 `@media` 里的 `flex-wrap:wrap`）。
+ *    五条 `--only F29,F30,F31,F32,F33` 如期红、逐字节还原、还原后复跑全绿。
+ *    🔴🔴 **F32 是这一批真正的那条**：`.fl-split` 上**不能有 `flex-wrap`**。
+ *    `wrap` 一开，flex 容器就成了**多行**容器 ⇒ **行高由行内各项自己决定**
+ *    （`align-content:stretch` 只把行**撑高**、⛔ 从不把行**压矮**）⇒
+ *    `flex:1 1 auto;min-height:0` 确实把 `.fl-split` 压到了剩余高度（真机实测 h=706），
+ *    可**两栏各自还是内容那么高**（实测 h=8474）⇒ 整屏照旧滚。
+ *    症状与"高度链压根没接上"**一模一样**（用户就是这么报的：「可是现在还是整屏滚啊」），
+ *    而 grep `flex` 处处都在、四条高度链判据全绿。`wrap` 属于窄屏，住 `@media` 里。
+ *    ⚠️ 真机复现手段（这仓头一回用）：**headless Chrome 量 rect**
+ *    —— `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new
+ *    --window-size=1600,900 --virtual-time-budget=2000 --dump-dom`，页面里塞一段脚本把
+ *    `clientHeight/scrollHeight/flexWrap` 写进 DOM 再 dump。CSS 层叠看不见的东西
+ *    （判据只读得到文本），这样能量出来 —— 别再用"按理说应该"下结论。
+ *    🔴 下内边距 `32px → 14px`（用户二次原话：「之前容器底部距离屏幕底部太远了，我是让你
+ *    距离14px差不多了」）—— `.files-view` 铺满 `.main`、两栏是它最后一个子元素
+ *    ⇒ **这一格就是"卡片底沿离屏幕底多远"**，也**只有**这一格是；⛔ 别去动 `.fl-preview`
+ *    的 margin（那会和它下面那句「只显示了最近的 N 条」打架）。`padding` 写死 px 是本规则
+ *    原样（`_GAP` 那道闸只管 `gap`），间距 token 里也没有 14px 这一档。
+ *    🔴 这条判的是**高度链有没有接上**，⛔ 不是"哪条规则里出现过 `flex`"：旧形状的根因是
+ *    `.pv-body` 写死 `max-height:64vh` —— 卡片框与内容区**各算各的**，一份两行的文档之后
+ *    就是大半屏空白，而"文件里搜 `flex`"那一类判据对它照样绿（F30 钉的就是这一支）。
+ *    ⚠️ 本批**同样没有 `.py` 改动**；⚠️ 只改了 CSS ⇒ **不用重建产物**（`agent-dist` 是 JS 包，
+ *    `agent.css` 是老后端直接发的静态文件）。
  */
 const { spawnSync } = require('child_process')
 const path = require('path')
@@ -694,7 +746,7 @@ const EXPECTED = {
   'agentconfig_render_smoke_check.js': 6,
   'eval_render_smoke_check.js': 8,
   'conversationlist_struct_check.js': 62,
-  'filesview_struct_check.js': 83,
+  'filesview_struct_check.js': 88,
   'filesview_render_smoke_check.js': 11,
   'voice_input_struct_check.js': 19,
 }

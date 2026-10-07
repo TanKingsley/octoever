@@ -94,7 +94,7 @@ jobs:
   # ⚠️ 本工程**没有** eslint / vitest，所以这里不写 `npm run lint` —— 写了就是
   # `command not found` 直接红。要加，先把脚本和配置做出来；**别用 `|| true` 糊过去**，
   # 那是把闸门变成装饰。
-  # ✅ `npm run test` = `node checks/run_all.js`（1360 条结构断言），**不是**单元测试 ——
+  # ✅ `npm run test` = `node checks/run_all.js`（1365 条结构断言），**不是**单元测试 ——
   #    🆕 2026-10-04 起这个数是 `run_all.js` **实测**的（末尾那张 `EXPECTED` 表对不上当场红），
   #    ⛔ 不再手抄 —— 手抄那版漂了两处（step2b 119→120、taskcard_replayable 23→27）没人发现。
   # 这个工程至今仍没有测试运行器。它断的是「这一段在不在、选择器对不对、产物里带没带」，

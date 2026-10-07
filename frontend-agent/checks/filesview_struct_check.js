@@ -218,13 +218,39 @@ const LIB_FNS = fnMap(libSrc).fns
     + '一模一样**，而用户永远不会去翻更早的那些')
 }
 
-/* 🔴 这一屏**没有上传入口**（作用域不合并的另一面）。 */
+/* 🔴 这一屏**没有上传入口**（作用域不合并的另一面）。
+   ⚠️ 2026-10-07 晚**重指**：这一条原先靠顶栏那句「在「对话」里上传文件；模型导出的文档
+   也会出现在这里」成立 —— 那句话整条撤下了（与页头那段说明、以及空态里那句三处重复），
+   ⇒ 判据改挂**空态里那句用户可见的话**（「去「对话」里把一份文档拖进…」）。判据一条没松：
+   仍然是"没有上传入口 **且** 屏幕上说了去哪儿传"，只是那句话搬到了它真正有用的地方
+   （列表为空时才需要被告诉去哪儿传）。⛔ 别把这句话删掉换成一个注释：注释用户看不见。 */
 {
-  assert(!/type="file"/.test(filesSrc) && /在「对话」里上传文件/.test(filesSrc),
-    'Ⓕ11 🔴 「文件」屏**没有**上传入口（模板里 0 处 `type="file"`），且明写了'
-    + '「在「对话」里上传文件」—— 附件的作用域是**会话级**，从这一屏上传就得先凭空建一条'
-    + '线程，而那条线程在这一屏里**不可见**（它按用户列、不按会话）⇒ 用户看到一份文件'
-    + '出现，却不知道它属于哪次对话，下次提问也不会带上它')
+  assert(!/type="file"/.test(filesSrc) && /去「对话」里把一份文档/.test(filesSrc),
+    'Ⓕ11 🔴 「文件」屏**没有**上传入口（模板里 0 处 `type="file"`），且屏幕上写明了'
+    + '去哪儿传（空态那句「去「对话」里把一份文档拖进…」）—— 附件的作用域是**会话级**，'
+    + '从这一屏上传就得先凭空建一条线程，而那条线程在这一屏里**不可见**'
+    + '（它按用户列、不按会话）⇒ 用户看到一份文件出现，却不知道它属于哪次对话，'
+    + '下次提问也不会带上它')
+}
+
+/* 🆕 2026-10-07：**顶上那两块撤下了**（用户：「上方的：刷新 / 在「对话」里上传文件…
+   是不是可以去掉」）—— 那颗「刷新」与那句提示整条撤下。
+   🔴 撤下的不只是装饰：「刷新」原先是**读取失败之后唯一的重试出口** ⇒ 它必须搬进
+   上面那张失败横幅里，⛔ 不许连同它一起消失（横幅上「请稍后重试」那句就成了一句
+   **没有出口**的话，而界面看着照样完整）。
+   🔴 这一条只判**三样东西在不在**：「刷新」没了 · 重试那颗按钮在 · 它有样式规则。
+   ⚠️ 「它挂在**横幅里面**」是另一件事、由 Ⓕ23 用模板 AST 判（⛔ 不是"文件里出现过
+   `fl-retry`"—— 挪到横幅外变成一颗**常显**的按钮时，光看它在不在**照样绿**，
+   而那等于把「刷新」原样搬了回来，只换了个名字）。 */
+{
+  assert(!/Icons\.refresh/.test(filesTpl)
+    && /<button class="tk-btn fl-retry" @click="load\(\)">重试<\/button>/.test(filesTpl),
+    'Ⓕ22 🔴 顶上那颗「刷新」撤下了（模板里 0 处 `Icons.refresh`），取代它的是'
+    + '那颗「重试」。原「刷新」的日常用途（进屏已自动重拉、删完也重拉）几乎为零，'
+    + '去掉不丢东西；丢的是"读失败之后怎么办"这条路 —— 现在归它。'
+    + '⚠️ 它必须是一条**真按钮**（⛔ 不是一句"请重试"的文案）：光有文案就等于没有出口。'
+    + '⚠️ 它的归属（住在横幅里）与它的样式规则见 Ⓕ23（那两条要用 `cssCode`，'
+    + '而 `cssCode` 在本块里还没初始化）')
 }
 
 /* 🆕 2026-10-07：进屏即「已读」—— 那句「哪几份是新的」的**顺序与位置**。
@@ -629,15 +655,38 @@ const CHAT_FNS = CH.fns
      两个屏上长得不一样**，而两边都看着对（`lib/format.js::sizeText` 那条的老形状）。
      ⚠️ 判据是"两边**都从 `lib/filetype.js` 取**"，⛔ 不是"两处都写了 `ATT_ICONS`"
      —— 后者在各自复制一份时**照样绿**，那正是要拦的形状。 */
-  assert(/import \{ attIcon \} from '\.\.\/lib\/filetype\.js'/.test(filesScript)
+  assert(/import \{ attIcon, attKind \} from '\.\.\/lib\/filetype\.js'/.test(filesScript)
     && /import \{ attIcon \} from '\.\.\/lib\/filetype\.js'/.test(chatScript)
     && /export function attIcon\(/.test(libSrc)
     && !/const ATT_ICONS = \{/.test(chatScript),
     'Ⓥ17 🔴🔴 附件 chip 与「文件」屏那**两处**都从 `lib/filetype.js` 取字形'
-    + '（实测 文件屏 import=' + /import \{ attIcon \}/.test(filesScript)
-    + ' / 对话屏 import=' + /import \{ attIcon \}/.test(chatScript)
+    + '（实测 文件屏 import=' + /from '\.\.\/lib\/filetype\.js'/.test(filesScript)
+    + ' / 对话屏 import=' + /from '\.\.\/lib\/filetype\.js'/.test(chatScript)
     + ' / 对话屏还留着一份本地表=' + /const ATT_ICONS = \{/.test(chatScript) + '）'
-    + ' —— 各写一份的话，同一种文件在两个屏上会长得不一样，而两边都看着对')
+    + ' —— 各写一份的话，同一种文件在两个屏上会长得不一样，而两边都看着对。'
+    + '⚠️ 「文件」屏那一行 import 现在多带一个 `attKind`（药丸的颜色档）：判据跟着'
+    + '**重指**到新的字面量，⛔ 不是放宽成 `from ' + "'…'" + '` —— 那样连"导入了什么"都看不出来')
+
+  /* Ⓥ18 🆕 —— 🔴🔴 `attKind`（药丸的颜色档）**从 `attIcon` 现推**，⛔ 不是第二张表。
+     两张表迟早只改一张（新加一个后缀、只加进其中一张），而症状是**那一份文件的药丸
+     颜色不对** —— 屏上看着一切正常，谁也不会去比对两张表。
+     ⚠️ 判据抠的是**函数体**：四族各一条 `if (ic === Icons.X) return 'Y'` 的**孪生**
+     （左半边是字形、右半边是色族名字）＋ 认不出的回落**空串**。 */
+  {
+    const kb = flat(LIB_FNS.attKind || (() => ''))
+    const PAIRS = [['Icons.pdf', 'pdf'], ['Icons.word', 'doc'], ['Icons.excel', 'sheet'],
+                   ['Icons.image', 'image']]
+    const missPair = PAIRS.filter(([ic, fam]) =>
+      kb.indexOf(`if (ic === ${ic}) return '${fam}'`) < 0).map(([, f]) => f)
+    assert(LIB_FNS.attKind && missPair.length === 0
+      && /return ''/.test(kb) && /attIcon\(/.test(kb)
+      && !/const ATT_KINDS = \{/.test(libSrc),
+      'Ⓥ18 🔴🔴 药丸的颜色档 `attKind` **从 `attIcon` 现推**（`attIcon(` 必须在它的函数体里）、'
+      + '四族一一对上（实得 缺=' + JSON.stringify(missPair) + '）、认不出的回落**空串**'
+      + '（`return \'\'` —— 它落到 CSS 里那条中性底；画成某一族的颜色就是在一份 `md` 上'
+      + '说"这是个 PDF"）—— ⛔ 别改成"再抄一张后缀→色族"的表：两张表迟早只改一张，'
+      + '而症状只是那一份文件的药丸颜色不对，屏上看着一切正常。变异见 F27。')
+  }
 
   /* Ⓥ15 —— 🔴🔴 大小那一格必须带 `v-if`。
      `size_bytes` 的 **`0` = 服务端不知道**（「不支持的文件类型」那一支刻意不读字节），
@@ -1156,6 +1205,63 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
       + '而模板本身一点问题都没有。变异见 F18。')
   }
 
+  /* ⑤ 🆕 2026-10-07：两栏**一起吃掉剩余高度** ⇒ 右栏预览**贴到屏幕底**。
+     用户原话：「右侧预览区域能不能到屏幕底部呢，现在距离底部太多了」。
+     🔴🔴 这四条是**一串**、缺一条就退回"卡片跟着文字长短走"的旧形状，而**四条都在
+     文件里**（grep 得到）⇒ 只判"文件里有没有 flex"，五种坏形状全都绿：
+       · `.files-view` 一列 flex —— 没有它，下面那条 `flex:1 1 auto` 无处可长；
+       · `.fl-split{flex:1 1 auto;min-height:0}` —— 没有它，两栏只有内容那么高；
+       · `.files-view` 的下内边距**是 14px**（用户给的数，原 32px）—— ⛔ 这一格就是
+         "卡片底沿离屏幕底多远"，调回 32 就是用户这次报的"距离底部太多"；
+       · `.fl-split` **不能有 `flex-wrap`**（+ 窄屏那个 `@media` 里**要有**）—— 这是最阴的一条：
+         `wrap` 一开容器就成了**多行**容器，行高由**行内各项自己**决定，
+         `.fl-split` 被压到剩余高度了、两栏却还是内容那么高（真机复现：706 vs 8474）⇒ 整屏照滚；
+       · `.fl-split` **不能再有 `align-items:flex-start`** —— 它就是"各按自己内容
+         的高度排"，回来了右栏就是一张几百像素的卡片（用户这次报的形状），
+         而其余三条照样绿（那三条管的是"能不能长"，这条管的是"长不长"）；
+       · `.pv-body` 的 `flex:1 1 auto;min-height:0` + **不许再有 `max-height`** ——
+         少了 `min-height:0`，flex 子项的自动最小尺寸（内容高度）会把卡片顶破，
+         长文档照样撑高整屏；`max-height` 回来则矮文档又留一大片空白。
+     ⚠️ 换个说法：这条判的是**高度链有没有接上**（`.files-view` → `.fl-split` →
+     `.fl-preview` → `.pv-body`），⛔ 不是"某条规则里出现过 `flex` 这个词"。
+     变异见 F29（把 `align-items:flex-start` 加回去）/ F30（把 `max-height:64vh` 加回去）。 */
+  {
+    const rv = sel =>
+      (cssCode.match(new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\{[^}]*\\}')) || [''])[0]
+    const fv = rv('.files-view'), sp = rv('.fl-split'),
+          pv = rv('.fl-preview'), pb = rv('.pv-body')
+    /* 🔴🔴 窄屏那个 `@media` 块（文件里**不止一个** 1080px 媒体查询 —— `.tools-view` 也有
+       一个 ⇒ 必须挑**含 `.fl-split` 的那个**，⛔ 不能取第一个匹配）。 */
+    const narrow = (cssCode.match(/@media \(max-width:1080px\)\{[\s\S]*?\n\}/g) || [])
+      .find(b => b.includes('.fl-split')) || ''
+    assert(/display\s*:\s*flex/.test(fv) && /flex-direction\s*:\s*column/.test(fv)
+      && /padding\s*:\s*20px\s+24px\s+14px/.test(fv)
+      && /flex\s*:\s*1\s+1\s+auto/.test(sp) && /min-height\s*:\s*0/.test(sp)
+      && !/align-items\s*:\s*flex-start/.test(sp)
+      && !/flex-wrap/.test(sp) && /flex-wrap\s*:\s*wrap/.test(narrow)
+      && /display\s*:\s*flex/.test(pv) && /flex-direction\s*:\s*column/.test(pv)
+      && /flex\s*:\s*1\s+1\s+auto/.test(pb) && /min-height\s*:\s*0/.test(pb)
+      && !/max-height/.test(pb),
+      'Ⓕ25 🔴🔴 高度链一路接到 `.pv-body`，右栏预览才**贴得到屏幕底**'
+      + `（实得 .files-view=${JSON.stringify(fv)} / .fl-split=${JSON.stringify(sp)}`
+      + ` / .fl-preview=${JSON.stringify(pv)} / .pv-body=${JSON.stringify(pb)}）—— `
+      + '🔴 尤其别把 `align-items:flex-start` 加回 `.fl-split`（那是"各按自己内容的高度排"，'
+      + '右栏立刻退回一张**跟着文字长短走**的卡片，短文档下面一大片空白），'
+      + '也别把 `max-height:64vh` 加回 `.pv-body`（同上），'
+      + '更别删 `.pv-body` 的 `min-height:0`（flex 子项的自动最小尺寸是内容高度，'
+      + '少了它长文档照样把整屏顶高）。'
+      + '⚠️ 顺带钉住 `.files-view` 的下内边距 `14px`（= 卡片底沿离屏幕底的距离，'
+      + '用户 2026-10-07 亲自给的数：「我是让你距离 14px 差不多了」）—— '
+      + '它原来是 `32px`，⛔ 别"顺手调回整档"：那是**用户看着屏幕报的数**，不是随手写的。'
+      + '🔴🔴 还有一条**最容易漏**的：`.fl-split` 上**不能有 `flex-wrap`** —— 它一开，'
+      + '这个 flex 容器就成了**多行**容器，**行高由行内各项自己决定**（`align-content:stretch` '
+      + '只把行**撑高**、⛔ 从不把行**压矮**）⇒ `.fl-split` 确实被压到了剩余高度，'
+      + '可**两栏各自还是内容那么高**，整屏照旧滚（2026-10-07 真机复现：split h=706 而两栏 h=8474）。'
+      + '症状与"高度链压根没接上"一模一样 —— 用户就是这么报的（「可是现在还是整屏滚啊」），'
+      + '而 grep `flex` 处处都在。`wrap` 属于窄屏，住 `@media` 里（那条也在判据里：'
+      + '少了它窄屏会挤成一排，⛔ 不是"白折行"）。变异见 F29 / F30 / F31 / F32 / F33。')
+  }
+
   /* ② PDF 走同源 inline URL、图片走 blob（⛔ 裸下载端点不许上 src；⛔ 这一屏不自己 fetch） */
   /* ⚠️ `b` 已经过 `flat()` ⇒ 这里**没有换行**可用，两段之间只剩一个空格
      （写成 `\n` 的版本会**恒不匹配** ⇒ `pdfSeg` 恒为空串 ⇒ 本条恒红）。
@@ -1248,6 +1354,8 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
   }
   let icoHtml = []
   let pill = null, pillInName = false, topKids = []
+  /* 🆕 那颗「重试」的**归属**（见 Ⓕ23）：光判它在不在，等于放行"挪到横幅外变成常显"。 */
+  let retry = null, retryInBanner = false
   ;(function walk(nodes, chain) {
     for (const n of nodes || []) {
       if (!n || n.type !== 1) continue
@@ -1258,6 +1366,10 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
         pill = n
         if (chain.some(c => has(classOf(c), 'fl-name'))) pillInName = true
       }
+      if (has(cls, 'fl-retry')) {
+        retry = n
+        if (chain.some(c => has(classOf(c), 'chat-banner'))) retryInBanner = true
+      }
       walk(n.children, chain.concat([n]))
     }
     /* ⚠️ 根是 **ROOT（`type: 0`）**，⛔ 写 `walk([ast], [])` 一个元素都遍历不到 ⇒
@@ -1265,7 +1377,7 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
   })((ast && ast.type === 1) ? [ast] : ((ast && ast.children) || []), [])
 
   assert(icoHtml.length === 1 && icoHtml[0] === 'attIcon(r.ext)'
-    && /import \{ attIcon \} from '\.\.\/lib\/filetype\.js'/.test(filesScript),
+    && /import \{ attIcon, attKind \} from '\.\.\/lib\/filetype\.js'/.test(filesScript),
     'Ⓕ19 🔴🔴 左栏那一行的图标按**后缀**挑（`v-html="attIcon(r.ext)"`，实得 '
     + JSON.stringify(icoHtml) + '）—— 写死一枚（此前是 `Icons.doc`）时，'
     + 'PDF / 表格 / 图片在这一列上长得完全一样，而"这是个什么文件"正是用户扫这一列时'
@@ -1294,6 +1406,49 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
     + '⚠️ 药丸底色必须是 `--c-surface-alt`、⛔ 不是行自己的 `--c-surface`'
     + '（同色 ⇒ 它整块**静默消失**，本仓在 TracePanel 那四枚砖上栽过）；'
     + '⚠️ 这两句**单开一条规则**（⛔ 别并进 `.fl-name{}`：那个声明块是变异 Z3 的逐字节锚点）。变异见 F23 / F24。')
+
+  /* Ⓕ23 🆕 —— 🔴 「重试」必须**住在失败横幅里面**。 */
+  assert(retry !== null && retryInBanner && /margin-left\s*:\s*auto/.test(ruleOf('.fl-retry')),
+    'Ⓕ23 🔴🔴 那颗「重试」住在**读取失败的横幅里**（实得 按钮=' + (retry ? '有' : '无')
+    + ' / 住在横幅里=' + retryInBanner + '）—— 横幅只在 `state === \'error\'` 那一支出现'
+    + ' ⇒ 按钮住进去才等于"出事时才出现"。⚠️ 判"文件里有没有 `fl-retry`"是**不够**的：'
+    + '把它挪到横幅外面，那颗按钮就成了一颗**常显**的「重试」—— 而那正是用户要求'
+    + '从顶上撤掉的那颗按钮（只是换了个名字）。'
+    + '⚠️ 顺带要求 `.fl-retry` 有规则（`margin-left:auto` 把它推到横幅右端）：'
+    + '一条规则都没有的话那颗按钮是**裸文字**，与横幅里其余文字读不出区别。变异见 F25。')
+
+  /* Ⓕ24 🆕 —— 🔴 药丸按类型上色（用户：「文件类型标识符号，加点颜色样式啥的」）。
+     四族各一对**主题 token**，⛔ 不写死 hex（`test_agent_css_scale.py::test_文字色只准走_token_或白`
+     会直接红；写死的色深色下也不跟着变）。 */
+  {
+    const bindOf = (n, name) => {
+      const p = (n.props || []).find(x => x.type === 7 && x.name === 'bind'
+        && x.arg && x.arg.content === name)
+      return p && p.exp ? p.exp.content : ''
+    }
+    const FAM_COLOR = {
+      pdf: ['--c-danger-light', '--c-danger-text'],
+      doc: ['--c-accent-light', '--c-accent'],
+      sheet: ['--c-success-light', '--c-success-text'],
+      image: ['--c-info-light', '--c-text-secondary'],
+    }
+    /* 🔴 `--c-info`(#6366f1) 压在 `--c-info-light` 上只有 **3.99:1**（深色 **3.15:1**），
+       11px 小字要 4.5 ⇒ 图片那一族的字色只能用 `--c-text-secondary`（浅 5.48 / 深 4.94，
+       与 `.ext-badge.stdio` 同一对，本仓实测过）。⛔ 别"顺手"换回 `--c-info`。 */
+    const wrong = Object.entries(FAM_COLOR).filter(([f, [bg, fg]]) => {
+      const r = ruleOf('.fl-ext.' + f)
+      return !r || r.indexOf('background:var(' + bg + ')') < 0
+        || r.indexOf('color:var(' + fg + ')') < 0
+    }).map(([f]) => f)
+    assert(pill !== null && bindOf(pill, 'class') === 'attKind(r.ext)'
+      && LIB_FNS.attKind && wrong.length === 0,
+      'Ⓕ24 🔴🔴 药丸的颜色档绑 `attKind(r.ext)`（实得 ' + JSON.stringify(pill ? bindOf(pill, 'class') : '')
+      + '）且四族各一对主题 token（实得 不对的族=' + JSON.stringify(wrong) + '）—— '
+      + '颜色与左边那枚字形**同源**（`attKind` 从 `attIcon` 现推，见 `lib/filetype.js`）'
+      + '⇒ 结构上不可能说两件事；⛔ 别在这一屏另写一张颜色表。'
+      + '⚠️ 认不出的后缀（`md` / `txt`）回落**空串** ⇒ 走 `.fl-ext` 那条中性底，'
+      + '画成某一族的颜色就是在说"这是个 PDF"（这一半的判据在 Ⓥ18）。变异见 F26 / F28。')
+  }
 }
 
 /* ── 收尾 ────────────────────────────────────────────────────────────────
@@ -1386,9 +1541,9 @@ const MUTATIONS = [
 
   ['F8 🔴 给「文件」屏加回一个上传入口（凭空建一条这一屏看不见的线程）',
    'src/views/FilesView.vue',
-   [['      <span class="tk-dim">在「对话」里上传文件；模型导出的文档也会出现在这里</span>',
-     '      <input type="file" multiple hidden>\n'
-     + '      <span class="tk-dim">在「对话」里上传文件；模型导出的文档也会出现在这里</span>']],
+   [['    <div v-if="(note || err) && state !== \'error\'" class="tk-bar">',
+     '    <input type="file" multiple hidden>\n'
+     + '    <div v-if="(note || err) && state !== \'error\'" class="tk-bar">']],
    'Ⓕ11 🔴'],
 
   ['S1 🔴🔴 两条读路径合并（「文件」屏也去打会话级那条端点）',
@@ -1821,5 +1976,71 @@ const MUTATIONS = [
      '.fl-ext{flex-shrink:0;padding:0 5px;border-radius:var(--radius-xs);\n'
      + '  background:var(--c-surface);color:var(--c-text-muted);']],
    'Ⓕ21 🔴'],
+
+  ['F25 🔴🔴 那颗「重试」**搬到顶栏**（= 把用户要求撤掉的「刷新」原样搬回来，'
+   + '只换了个名字：横幅外的那颗按钮**常显**）',
+   'src/views/FilesView.vue',
+   [['      <button class="tk-btn fl-retry" @click="load()">重试</button>\n', ''],
+    ['    <div v-if="(note || err) && state !== \'error\'" class="tk-bar">',
+     '    <div class="tk-bar">\n'
+     + '      <button class="tk-btn fl-retry" @click="load()">重试</button>']],
+   'Ⓕ23 🔴🔴'],
+
+  ['F26 🔴🔴 药丸的颜色档不再绑 `attKind(r.ext)`（改绑后缀本身 ⇒ 类名成了 `PDF`，'
+   + '四族那四条 CSS 一条都匹配不上 ⇒ 全屏药丸退回中性灰，"按类型分色"静默消失）',
+   'src/views/FilesView.vue',
+   [['<span v-if="extLabel(r)" class="fl-ext" :class="attKind(r.ext)">{{ extLabel(r) }}</span>',
+     '<span v-if="extLabel(r)" class="fl-ext" :class="r.ext">{{ extLabel(r) }}</span>']],
+   'Ⓕ24 🔴🔴'],
+
+  ['F27 🔴🔴 `attKind` 的兜底不再是**空串**（认不出的后缀也挑一族颜色 ⇒ 一份 `md` 上'
+   + '写着"这是个表格"；而屏上看着只是"多了个颜色"）',
+   'src/lib/filetype.js',
+   [["  if (ic === Icons.image) return 'image'\n  return ''",
+     "  if (ic === Icons.image) return 'image'\n  return 'sheet'"]],
+   'Ⓥ18 🔴🔴'],
+
+  ['F28 🔴🔴 图片那一族的字色改用 `--c-info` 本身（压在 `--c-info-light` 上实测 **3.99:1**、'
+   + '深色 **3.15:1** —— 11px 小字要 4.5，不达标）',
+   '../src/octoever/static/css/agent.css',
+   [['.fl-ext.image{background:var(--c-info-light);color:var(--c-text-secondary)}',
+     '.fl-ext.image{background:var(--c-info-light);color:var(--c-info)}']],
+   'Ⓕ24 🔴🔴'],
+
+  ['F29 🔴🔴 `.fl-split` 加回 `align-items:flex-start`（= 用户报的那张形状：两栏各按'
+   + '**自己内容**的高度排 ⇒ 右栏退回"跟着文字长短走"的卡片，短文档下面一大片空白）',
+   '../src/octoever/static/css/agent.css',
+   [['.fl-split{display:flex;gap:var(--space-4);flex:1 1 auto;min-height:0}',
+     '.fl-split{display:flex;gap:var(--space-4);flex:1 1 auto;min-height:0;align-items:flex-start}']],
+   'Ⓕ25 🔴🔴'],
+
+  ['F30 🔴🔴 `.pv-body` 的 `max-height:64vh` 回来（框和内容区又各算各的 ⇒ 矮文档留着'
+   + '一大片空白；而 `flex:1 1 auto` 还在，所以"文件里搜 `flex`"那一类判据照样绿）',
+   '../src/octoever/static/css/agent.css',
+   [['.pv-body{flex:1 1 auto;min-height:0;overflow:auto;margin-top:10px;font-size:12px;',
+     '.pv-body{flex:1 1 auto;min-height:0;max-height:64vh;overflow:auto;margin-top:10px;font-size:12px;']],
+   'Ⓕ25 🔴🔴'],
+
+  ['F31 🔴🔴 `.files-view` 的下内边距调回 `32px`（= 用户报的「距离底部太多」那个数；'
+   + '顺带说明这是**唯一**能调"卡片底沿离屏幕底多远"的地方）',
+   '../src/octoever/static/css/agent.css',
+   [['.files-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 14px;',
+     '.files-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px;']],
+   'Ⓕ25 🔴🔴'],
+
+  ['F32 🔴🔴 `.fl-split` 加回 `flex-wrap:wrap`（最阴的一条：容器变成**多行** ⇒ 行高由'
+   + '行内各项自己决定 ⇒ `.fl-split` 被压到剩余高度了、**两栏却还是内容那么高**）—— '
+   + '整屏照旧滚，而"高度链"那几条判据**全绿**（真机复现：split h=706 / 两栏 h=8474）',
+   '../src/octoever/static/css/agent.css',
+   [['.fl-split{display:flex;gap:var(--space-4);flex:1 1 auto;min-height:0}',
+     '.fl-split{display:flex;flex-wrap:wrap;gap:var(--space-4);flex:1 1 auto;min-height:0}']],
+   'Ⓕ25 🔴🔴'],
+
+  ['F33 🔴🔴 窄屏那个 `@media` 里的 `flex-wrap:wrap` 删掉（窄屏两栏被挤成**并排**、'
+   + '各 100% basis ⇒ 挤成两条缝，而宽屏一切正常）',
+   '../src/octoever/static/css/agent.css',
+   [['@media (max-width:1080px){\n  .fl-split{flex-wrap:wrap}\n',
+     '@media (max-width:1080px){\n']],
+   'Ⓕ25 🔴🔴'],
 
 ]
