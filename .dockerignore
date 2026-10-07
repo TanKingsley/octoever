@@ -27,12 +27,12 @@ htmlcov/
 .coverage
 coverage.xml
 
-# Data (mounted as volume)
-data/chroma/
-data/*.db
-data/models/
-data/huggingface/
-data/logs/
+# Data：整个目录在运行期被 `./data:/app/data` 的 bind mount 盖掉 ⇒ 打进镜像**一点用都没有**，
+# 只白占镜像层 + 把构建上下文撑大（本地实测 590MB，且全是真数据：抓取原文/会话附件/上传文档）。
+# ⛔ 别再改回按子目录逐条列（`data/chroma/` `data/models/` …）—— 漏一条就是一个洞：
+#    2026-10-07 之前就是这么列的，`data/default/` 一直在往镜像里进。
+# ⚠️ `data/` 下没有任何被 git 跟踪的文件（`git ls-files data/` = 0）⇒ 排掉不影响构建。
+data/
 
 # Env (injected via docker-compose)
 .env

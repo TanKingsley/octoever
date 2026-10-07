@@ -128,9 +128,14 @@ RUN if [ "$ENABLE_PLAYWRIGHT" = "1" ]; then \
 # 依赖装完再 COPY 源码：此后改代码重建时，上面的依赖层缓存直接命中
 COPY . .
 
-# 预下载嵌入模型（失败不阻塞构建；运行时 compose 另有幂等预下载兜底）。
-# bge-small-zh = 系统默认；all-MiniLM-L6-v2 = 按库可选的英文向量模型。
-RUN HF_ENDPOINT=https://hf-mirror.com python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-zh-v1.5'); SentenceTransformer('all-MiniLM-L6-v2')" || echo "embedding skip"
+# ⛔ **刻意不在构建期预下载嵌入模型**（这里原先有一行 `RUN HF_ENDPOINT=… SentenceTransformer(…)`）。
+#    它下到了运行期**永远读不到**的地方：构建期跑在 `USER octoever` 之前（= root）、又不带
+#    `HF_HOME` ⇒ 模型落在 `/root/.cache/huggingface`；而运行期 compose 给的是
+#    `HF_HOME=/app/data/huggingface`、进程是 non-root ⇒ 那份缓存一辈子不会被读，白占约 180MB
+#    镜像层 + 构建时白等一轮下载（远端失败还被末尾的 `|| echo` 吞掉，所以从来没报过错）。
+# ⚠️ 也别指望"把 HF_HOME 指过去"能修好：运行期 `./data:/app/data` 的 bind mount 会把它整个盖掉。
+# ✅ 真正管用的预下载是 compose 里那条**幂等启动预下载**（`docker-compose.yml` 的 `command` 段，
+#    失败不阻塞启动）。要手工预热就落到**宿主的** `./data/huggingface/`。
 
 RUN useradd octoever && chown -R octoever:octoever /app
 USER octoever

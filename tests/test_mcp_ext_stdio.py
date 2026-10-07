@@ -889,24 +889,29 @@ def test_stdio_whitelist_matches_what_the_image_actually_provides():
             assert needle in text, f"{cmd} 在镜像里的来源（{needle!r}）已从 Dockerfile 消失"
 
 
-def test_compose_build_args_are_identical_across_the_two_services():
-    """两个 service（octoever / reranker）共用 `octoever:latest` 镜像名 ⇒ 同名构建参数
-    **必须逐字相同**。
+def test_compose_build_args_are_identical_across_services_sharing_the_image():
+    """共用 `octoever:latest` 镜像名的**每一个** service（现为 octoever / reranker / asr）
+    ⇒ 同名构建参数**必须逐字相同**。
 
-    不同值时，**后构建的那个把同名镜像覆盖掉**，两个容器跑的是同一份镜像内容 —— 症状是
+    不同值时，**后构建的那个把同名镜像覆盖掉**，几个容器跑的是同一份镜像内容 —— 症状是
     "reranker 那边有 node、octoever 这边没有"（或反过来），**没有任何报错**。⛔ 别把这条
     读成"reranker 用不上 bun 所以无所谓"：正因为共用镜像名，它用不上也得跟着传同一个值。
 
-    封条用的是"这两行在文件里各出现**两次**"（compose 的形状简单到不值得引入 yaml 依赖）。
-    变异：把 reranker 那半的 `BUN_IMAGE` 改成别的值 ⇒ 该行只剩一次 ⇒ 红。
+    封条 = "这几行在文件里出现的次数 == 共用该镜像的 service 数"，份数**从 `image:` 行推**。
+    🔴 ⛔ **别把份数写死**：2026-10-07 加 `asr` 那批（`bff983d4`）让份数 2 → 3，写死的 `2`
+    当场变红；同一批还把变异 S8 的锚点变成"出现两次"（装置**拒绝**该条）⇒ 一条判据废掉 +
+    一条变异失效，两个都没人发现（`ci.yml:59` 跑 pytest ⇒ main 的 CI 一直是红的）。
+    变异 S8：把某一个 service 的 `BUN_IMAGE` 改成别的值 ⇒ 该行只剩 n-1 份 ⇒ 红。
     """
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
     text = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    n = text.count("image: octoever:latest")
+    assert n >= 2, f"至少应有 octoever / reranker 两个 service 共用该镜像，实际 {n} 个"
     for line in ("NODE_IMAGE: ${NODE_IMAGE:-node:20-bookworm-slim}",
                  "BUN_IMAGE: ${BUN_IMAGE:-oven/bun:1-debian}"):
-        assert text.count(line) == 2, f"`{line}` 应两个 service 各一份（逐字相同），实际 {text.count(line)} 份"
+        assert text.count(line) == n, f"`{line}` 应 {n} 个 service 各一份（逐字相同），实际 {text.count(line)} 份"
 
 
 # ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
@@ -961,14 +966,19 @@ MUTATIONS = [
             '')]),
     ], ["tests/test_mcp_ext_stdio.py::test_stdio_whitelist_matches_what_the_image_actually_provides"]),
 
-    ("S8  只给 reranker 传了另一个 BUN_IMAGE（同名镜像后构建者覆盖前者）", [
+    # ⚠️ 锚点必须带**上一行的注释**才唯一：那三行 arg 现在在 octoever/reranker/asr 里各有一份，
+    #    光用三行做锚 ⇒ `count(old) == 3` ⇒ 装置拒绝（2026-10-07 加 `asr` 时正是这么废掉的）。
+    #    这里取 asr 那段（它上面的注释与 reranker 那段不同）。
+    ("S8  只给 asr 传了另一个 BUN_IMAGE（同名镜像后构建者覆盖前者）", [
         ("docker-compose.yml", [(
-            ("        ENABLE_PLAYWRIGHT: ${ENABLE_PLAYWRIGHT:-0}\n"
+            ("        # 同 octoever/reranker：同名镜像**必须同值**（详见上面那两段注释）\n"
+             "        ENABLE_PLAYWRIGHT: ${ENABLE_PLAYWRIGHT:-0}\n"
              "        NODE_IMAGE: ${NODE_IMAGE:-node:20-bookworm-slim}\n"
              "        BUN_IMAGE: ${BUN_IMAGE:-oven/bun:1-debian}"),
-            ("        ENABLE_PLAYWRIGHT: ${ENABLE_PLAYWRIGHT:-0}\n"
+            ("        # 同 octoever/reranker：同名镜像**必须同值**（详见上面那两段注释）\n"
+             "        ENABLE_PLAYWRIGHT: ${ENABLE_PLAYWRIGHT:-0}\n"
              "        NODE_IMAGE: ${NODE_IMAGE:-node:20-bookworm-slim}\n"
              "        BUN_IMAGE: ${BUN_IMAGE:-oven/bun:1}"),
         )]),
-    ], ["tests/test_mcp_ext_stdio.py::test_compose_build_args_are_identical_across_the_two_services"]),
+    ], ["tests/test_mcp_ext_stdio.py::test_compose_build_args_are_identical_across_services_sharing_the_image"]),
 ]
