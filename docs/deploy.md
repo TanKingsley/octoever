@@ -1,24 +1,28 @@
-# OctoEver 部署指南（面向小白）
+# OctoEver 部署指南（从零开始）
 
-> 最后更新：2026-09-07 | 适用版本：v0.41.x（正文已随 compose 5 服务更新；头部版本此前未同步）
+> 最后更新：2026-10-07 | 适用版本：**git tag `v0.172.0`**
 >
-> 📌 已在服务器部署过、现在要**升级**（新代码 / 新依赖 / 数据库迁移，含「要不要重新打镜像」判定、
+> 📌 已经在服务器上跑过一版、现在要**升级**（新代码 / 新依赖 / 数据库迁移，含「要不要重新打镜像」判定、
 > `1050 already exists` 处理）→ 直接看 [server-upgrade-runbook.md](server-upgrade-runbook.md)。
+> 本文档第 3 节末尾有一小块「升级才看」，那部分**从零部署时整段跳过**。
 
-这份文档从零开始，手把手教你把这个系统跑起来。**不需要你会写代码**，只需要会复制粘贴命令、会编辑一个配置文件即可。
+这份文档从**一台空机器**开始，手把手教你把这个系统跑起来。**不需要你会写代码**，只需要会复制粘贴命令、会编辑一个配置文件即可。
 
-如果你只想在本地电脑上先体验一下，看 [第 1 部分](#1-本地快速体验无-docker)；如果要部署到服务器给别人用，直接跳到 [第 2 部分](#2-docker-生产部署逐步教程)。
+- 只想在本地电脑上先体验 → [第 1 部分](#1-本地快速体验无-docker)
+- 要部署到服务器给别人用 → 直接跳到 [第 2 部分](#2-docker-生产部署逐步教程)
 
 ---
 
-## 先搞懂一件事：两个数据库
+## 0. 开工前先搞懂三件事
+
+### 0.1 两个数据库
 
 OctoEver 其实会用到**两个数据库**，这是新手最容易搞混的地方，先花 1 分钟搞清楚：
 
 | 名称 | 环境变量 | 用途 | 用什么数据库 |
 |------|----------|------|--------------|
 | **元数据库** | `META_DATABASE_URL` | 存 OctoEver **自己的**数据：用户账号、租户、审计日志、成本记录等 | **MySQL（生产推荐）**，本地开发可用 SQLite |
-| **业务数据库** | `DATABASE_URL` | 存你**要查询的业务数据**（订单、用户、报表等），系统对这个库执行只读查询 | 任意：MySQL / PostgreSQL / SQLite / Oracle 等 |
+| **业务数据库** | `DATABASE_URL` | 存你**要查询的业务数据**（订单、用户、报表等），系统对它执行查询 | 任意：MySQL / PostgreSQL / SQLite / Oracle 等 |
 
 打个比方：
 
@@ -28,6 +32,45 @@ OctoEver 其实会用到**两个数据库**，这是新手最容易搞混的地�
 两者完全独立，**不能填成同一个值**（即使地址相同，也应该用不同的库名区分开，避免表结构互相污染）。
 
 > ⚠️ 最关键的一步就是 `META_DATABASE_URL`。它不填的话，登录会直接报错（因为用户数据没地方存）。很多「部署失败/登录不了」都是漏了这一项。
+>
+> ⚠️ **业务库不是严格只读**。NL2SQL 问数那一路确实是只读查询、不建表；但**爬虫采集**和**智能提取**会按你的配置往业务库里**建表、写结果表**（见 [architecture.md](architecture.md)）。给业务库账号授权时按这个前提来。
+
+### 0.2 版本号怎么认（30 秒，但很坑）
+
+这个仓库里**同时存在三套版本号**，而且**只有一套是活的**：
+
+| 你在哪看到它 | 值 | 状态 |
+|---|---|---|
+| **git tag**（`git tag --sort=-v:refname \| head -1`） | `v0.172.0` | ✅ **唯一权威**，每发布一版打一个 tag，共 270 个 |
+| `python -m octoever.main --version` / `./run.sh` 启动横幅 | `0.42.0` / `v1.0.0` | ❌ **冻结的旧常量**，最后一次跟随发布在 v0.42 前后 |
+| [docs/versions/](versions/) 发布说明目录 | 停在 `v0.41.1` | ❌ 同一时期起就没再写过 |
+
+**实际影响**：⛔ 别用 `--version` 或 `./run.sh` 的横幅判断你装的是哪一版。要确认服务器上跑的是哪一版，用：
+
+```bash
+git -C /opt/octoever describe --tags        # 例：v0.172.0
+```
+
+本文档以下所有「自 vX.Y 起」的说法，指的都是 **git tag** 这套编号。
+
+### 0.3 六个容器各是干什么的
+
+Docker 部署会起 **6 个容器**（compose 里还会看到一个被注释掉的 `postgres`，那是可选的，默认不用）：
+
+| 容器 | 对外端口 | 干什么 | 缺了它行不行 |
+|---|---|---|---|
+| `octoever` | **8000** | 主应用（FastAPI + 全部前端页面） | ❌ 不行，它就是本体 |
+| `reranker` | **8002** | Cross-Encoder 精排（RAG 检索质量） | ❌ 不行，RAG 没它不成立 |
+| `asr` | **不发**（见下） | 语音输入转写（sherpa-onnx 侧车） | ✅ **可以** —— 是可选功能 |
+| `chromadb` | 内部 | 向量数据库 | ❌ 不行，知识库/文档检索靠它 |
+| `mysql` | 内部 | 元数据库 + 业务数据库**宿主** | ❌ 不行（除非你改用外部 MySQL） |
+| `redis` | 内部 | 试抓预览快照缓存（纯 TTL，重启即清） | ✅ 可以，连不上自动降级 |
+
+> 🔴 `asr` 有**两处刻意的例外**，别在调试时「顺手对齐」成 reranker 的样子：
+> ① **不对外发端口** —— 它**没有任何鉴权**，唯一的调用方是同一个 compose 网络里的主进程；
+>    开放到宿主等于给任何能碰到这台机器的人一个免费烧 CPU 的入口。
+> ② **不在 `octoever` 的 `depends_on` 里** —— 它按设计**模型缺失也照常启动**（`/health` 回 503 + 原因）。
+>    一旦写进 `condition: service_healthy`，权重没下载就会**让整个平台起不来** —— 语音输入没有资格阻塞启动。
 
 ---
 
@@ -35,7 +78,7 @@ OctoEver 其实会用到**两个数据库**，这是新手最容易搞混的地�
 
 适合：只是想在自己电脑上看看效果、没接触过服务器。
 
-**前置条件**：电脑装了 Python 3.10+ 和 Git。
+**前置条件**：电脑装了 **Python 3.11+**（`pyproject.toml` 要求 `>=3.11`；`run.sh` 会去找 `python3.11` 这个可执行文件）和 Git。
 
 ```bash
 # 1. 拉代码
@@ -52,6 +95,10 @@ pip install -e ".[docs]"
 # 4. 复制配置模板
 cp .env.example .env
 ```
+
+> 💡 `.[docs]` 这个 extras 装的是 **PDF/Word/PPT 解析 + 扫描件 OCR**（`pymupdf` / `python-docx` / `rapidocr-onnxruntime` / `python-pptx`）。只想跑问数可以只装 `pip install -e .`，但知识库上传 PDF、智能提取读扫描件都会失败。
+>
+> 也可以交互式生成配置：`python -m octoever.main init`（会问你 LLM / 数据库几项，直接写出 `.env`，适合第一次接触）。
 
 打开 `.env`，**至少改 4 项**（用任意文本编辑器）：
 
@@ -79,6 +126,12 @@ JWT_SECRET=粘贴生成的随机字符串
 python3 -c "import secrets; print(secrets.token_hex(32))"
 ```
 
+> 🔴 **非 Docker 本地跑，有一行 `.env` 必须处理**：`.env.example` 里的
+> `MCP_EXT_STDIO_ENV` 把 `HOME` 钉在 **`/app/data/mcp-home`** —— 那是**容器里的路径，本地根本不存在**。
+> 接外部工具（stdio MCP）时子进程会拿不到可写的 HOME。
+> 两种改法任选：把 `HOME` 换成本机一个**可写目录**，或者**整行删掉**
+> （删掉/留空 = 回落到系统临时目录，功能不受影响，只是下载的包重启后要重下）。
+
 然后启动：
 
 ```bash
@@ -86,14 +139,21 @@ python3 -c "import secrets; print(secrets.token_hex(32))"
 # 等价于: PYTHONPATH=src python -m octoever.main
 ```
 
+`run.sh` 除了主应用，还会**自动拉起两个侧车**（并在这条命令退出时一起关掉）：
+
+- **Reranker（8002）** —— 首次会从 HF 镜像下载 ~1.1GB 的 `bge-reranker-base`，最多等 120 秒；
+- **ASR（8003）** —— 见下。⚠️ 它的就绪判据读的是 `/health` 里的 `ready` 字段，**不只看进程还活着**（本服务「模型载入失败也照常启动」，光看进程会误判）。
+
 看到日志后，浏览器打开 **http://localhost:8000**，用下面账号登录（首次登录会强制改密码）：
 
 - 管理员：`admin` / `@staticpw110`
 - 访客：`test` / `Aa123456`
 
-> 💡 首次启动会自动创建元数据库表（`init_meta_db`），也会自动创建上面两个默认账号。业务数据库 `dev.db` 如果不存在，需要你自己往里面导入业务数据，系统只是「只读查询」它。
+> 💡 首次启动会自动创建元数据库表（`init_meta_db` → `create_all`），也会自动创建上面两个默认账号。业务数据库 `dev.db` 如果不存在，需要你自己往里面导入业务数据。
 >
 > 💡 **Redis 可选**（试抓预览快照缓存等）：本地体验**不用装**——`REDIS_URL` 连不上或留空只会关闭该缓存，其余功能不受影响。想体验缓存时：`brew install redis && redis-server`，`.env` 里 `REDIS_URL` 保持默认 `redis://127.0.0.1:6379/0` 即可。
+>
+> 💡 **语音输入（ASR）默认不可用**，且这是**预期**的：模型权重不在仓库里（见 [第 2 部分第 8 步](#第-8-步可选启用语音输入asr)），本地启动时 `run.sh` 会明确告警一句「ASR 未就绪 —— 语音输入不可用」，**其余功能完全不受影响**。
 
 **停止**：终端里 `Ctrl+C`。
 
@@ -101,7 +161,7 @@ python3 -c "import secrets; print(secrets.token_hex(32))"
 
 ## 2. Docker 生产部署（逐步教程）
 
-> 目标：`https://你的域名` → Nginx(HTTPS) → OctoEver + ChromaDB + Reranker
+> 目标：`https://你的域名` → Nginx(HTTPS) → OctoEver + ChromaDB + Reranker（+ 可选 ASR）
 
 下面每一步都给你命令，照着敲就行。整个流程约 30~60 分钟（大部分时间在下载依赖）。
 
@@ -109,11 +169,19 @@ python3 -c "import secrets; print(secrets.token_hex(32))"
 
 | 准备项 | 说明 | 是否必需 |
 |--------|------|----------|
-| 云服务器 | Ubuntu 22.04 / 24.04，建议 **2 核 4G** 起步（Reranker 容器需要 2G 内存） | ✅ 必需 |
+| 云服务器 | Ubuntu 22.04 / 24.04，**建议 4 核 8G 起步**（见下方预算说明） | ✅ 必需 |
 | 域名 | 指向服务器 IP（备案按需，中国大陆服务器通常需要） | 建议 |
 | LLM API Key | DeepSeek / OpenAI 等，需要一个能访问的模型接口 | ✅ 必需 |
 | MySQL | compose 已内置 MySQL 容器（`mysql:8.0`），**无需单独安装** | ✅ 一键部署 |
 | 业务数据库 | 你要查询的那份数据（MySQL/PG/...），需自行导入到容器里的 MySQL | ✅ 必需 |
+| ASR 模型权重 | **只有想用语音输入才需要**，~74MB，不在仓库里，要手动放进去 | 可选 |
+
+> ⚠️ **内存为什么从「2 核 4G」抬到「4 核 8G」**：六个容器的内存上限加起来是
+> **1.5 + 1.5 + 0.75 + 1 + 0.5 + 0.125 ≈ 5.4 GB**，再加上宿主系统本身，4G 的机器会持续吃 swap。
+> 这些是 compose 里写死的 `deploy.resources.limits`（**想省内存得改 compose，不是改 `.env`**）：
+> 主应用 1.5G（embedding + torch 常驻 ~520M，OCR 处理扫描件时峰值会冲破 512M 被 OOM kill）、
+> reranker 1.5G（常驻 ~757M + 首次加载 1.1GB 模型）、chromadb 1G（HNSW 索引常驻约向量体积 2~3 倍）、
+> mysql 512M、asr 768M、redis 128M。
 
 ---
 
@@ -143,13 +211,16 @@ docker compose version
 cd /opt
 git clone https://github.com/TanKingsley/octoever.git
 cd octoever
+
+# 确认拿到的是哪一版（别用 --version，那是个冻结的旧常量，见 0.2）
+git describe --tags
 ```
 
 ---
 
 ### 第 3 步：准备 MySQL（一键部署，无需单独安装）
 
-现在 MySQL 已经**内置在 `docker-compose.yml` 里**了，`docker compose up -d` 时会自动拉取 `mysql:8.0` 镜像并启动，**不需要你手动装 MySQL**。
+MySQL 已经**内置在 `docker-compose.yml` 里**了，`docker compose up -d` 时会自动拉取 `mysql:8.0` 镜像并启动，**不需要你手动装 MySQL**。
 
 它负责两件事：
 
@@ -204,7 +275,7 @@ docker compose exec -T mysql mysql -uroot -p'你的密码' anti_fraud_case < dum
 ### 第 4 步：配置 .env（核心步骤）
 
 ```bash
-# 生成两个随机密钥
+# 生成两个随机密钥（一个是 JWT，另外两个是加密密钥，用途见下）
 python3 -c "import secrets; print(secrets.token_hex(32))"
 
 # 复制模板并编辑
@@ -243,12 +314,28 @@ JWT_SECRET=粘贴生成的随机字符串
 # 改成你的域名（用 IP 就写 http://你的IP）
 CORS_ORIGINS=https://你的域名
 
+# ============ 必填：放在 Nginx 后面时（🔴 漏了会有具体故障，见下） ============
+# ① 反代 IP —— 不填的话后端**不信任** X-Forwarded-Proto，邀请链接会生成成
+#    http://0.0.0.0:8000 而不是 https://你的域名
+FORWARDED_ALLOW_IPS=172.17.0.1
+# ② 限流用的可信代理 IP（同上，不填则所有客户端塌缩成代理 IP 共用一个配额）
+RATE_LIMIT_TRUSTED_PROXIES=172.17.0.1
+# ③ 🔴 MCP 允许的 Host —— 必须**逐个列举**你的对外域名。SDK **不支持通配符**，
+#    写 "*" 一个都匹配不上 ⇒ 所有外部工具调用一律 421。
+#    标准 443 端口只写裸域名；用非标准端口访问才要再加一条 `你的域名:端口`。
+MCP_ALLOWED_HOSTS=127.0.0.1,localhost,127.0.0.1:8000,localhost:8000,你的域名
+
 # ============ 可选但推荐 ============
 EMBEDDING_PROVIDER=local
 EMBEDDING_MODEL=BAAI/bge-small-zh-v1.5
-CHROMA_PERSIST_DIR=./data/chroma
 RERANKER_SERVICE_URL=http://reranker:8002
 ALLOW_EXECUTION=true
+
+# 与 JWT_SECRET 解耦的独立加密密钥（留空会回退到「用 JWT 密钥带盐派生」，
+# 那样泄漏 JWT 密钥就**连带**泄出下面这两样东西；生产建议各设一个 ≥32 字符随机串）
+# EMAIL_ENCRYPTION_KEY=          # 设置页里 SMTP 密码的加密
+# CRAWL_CONTENT_ENCRYPTION_KEY=  # 采集源「正文压缩加密落库」的密钥
+#                                # ⚠️ 这个要**长期锁定**：换钥 = 旧正文永远解不开
 ```
 
 关键点说明：
@@ -257,9 +344,12 @@ ALLOW_EXECUTION=true
 - **`META_DATABASE_URL`**：主机名用服务名 `mysql`（compose 内网 DNS 自动解析，不能用 `127.0.0.1`，那是容器自己）。元库 `octoever_meta` 由 MySQL 容器首次启动自动创建。
 - **`DATABASE_URL`**：库名填你在第 3 步 `CREATE DATABASE` 建的那个业务库名。
 - **`JWT_SECRET`**：不填的话程序启动时会打印 `❌ JWT_SECRET 仍为默认开发密钥...` 然后退出，这是**故意**的安全保护，不是 bug。
+- **`FORWARDED_ALLOW_IPS`**：🔴 **这条现在是「不填就关」**（`main.py:800` 的 `proxy_headers=bool(settings.forwarded_allow_ips)`）。老文档说「v0.25.x 起默认开启」，**那个说法已经作废了** —— 现在默认**不信任**任何 `X-Forwarded-*`，这是刻意的：`forwarded_allow_ips="*"` 会让任意客户端伪造 XFF 绕过每 IP 限流。经 Nginx 部署时填**代理的 IP**（容器网络下通常是 `172.17.0.1`，可用 `docker network inspect` 确认）。
+- **`MCP_ALLOWED_HOSTS`**：🔴 只要你要用**外部工具 / MCP 网关**，就必须把对外域名（以及**带端口的形式**，如 `你的域名:443`）加进去。漏了不是报错而是**静默全 421**，界面上表现为「工具怎么都连不上」。
 - **`RERANKER_SERVICE_URL`**：Docker 部署下固定写 `http://reranker:8002`（容器间用服务名互通）。
 - **`REDIS_URL`**：**通常不用配**——compose 已内置 `redis` 容器并自动注入 `redis://redis:6379/0`。仅当改用外部 Redis 实例时才在这里覆盖。
-- 其他所有可选配置项的含义，参考 [.env.example](../.env.example) 里的注释。
+- **`MCP_EXT_STDIO_ENV`**：⚠️ **Docker 部署下保持出厂值不动**（它把 `HOME` 钉到数据卷、把 npm/uv 下载源钉到国内镜像）。只有**非 Docker 部署**才需要改它（见 [第 1 部分](#1-本地快速体验无-docker)）。
+- 其他所有可选配置项的含义，参考 [.env.example](../.env.example) 里的注释（每一段都写了「不填会怎样」）。
 
 ---
 
@@ -276,14 +366,30 @@ chmod -R 777 data
 # 启动所有服务（后台运行）
 docker compose up -d
 
-# 看是否都起来了（5 个服务都应该 healthy / running：octoever / reranker / chromadb / mysql / redis）
+# 看是否都起来了
 docker compose ps
 
 # 看主服务日志（确认没有报错、JWT 校验通过）
 docker compose logs octoever --tail 50
 ```
 
-> Reranker 容器首次启动会自动下载约 1.1GB 的模型，需要几分钟。日志里看到 `模型加载成功` 才算就绪。健康检查已放宽到约 10 分钟，下载慢也不会被误判 unhealthy。
+**`docker compose ps` 应该看到 6 行**。逐个确认：
+
+| 容器 | 期望状态 | 不是这个怎么办 |
+|---|---|---|
+| `octoever` | healthy | 看 `docker compose logs octoever` |
+| `reranker` | healthy | 首次要下载 ~1.1GB 模型，**给到 10 分钟**（健康检查已放宽到 `start_period: 300s`） |
+| `chromadb` / `mysql` / `redis` | healthy | 看各自日志 |
+| `asr` | **`unhealthy` 是正常的** | 见下 |
+
+> 🔴 **`asr` 显示 `unhealthy` 不是故障**，只要它的 `/health` 回的是 503 而非超时，就说明「进程活着、模型没放」。
+> 这是**设计**（见 0.3 那两处例外）：语音输入是可选功能，没有资格阻塞启动。
+> 想让它 healthy → 走 [第 8 步](#第-8-步可选启用语音输入asr)。
+>
+> ⚠️ 这条 `healthcheck` 的作用是**给人看**（`docker compose ps` 一眼看出语音能不能用），
+> **不是给编排用的** —— 它刻意不在任何 `depends_on` 里。
+
+> Reranker 容器首次启动会自动下载约 1.1GB 的模型，需要几分钟。日志里看到 `模型加载成功` 才算就绪。
 
 ---
 
@@ -375,10 +481,52 @@ sudo certbot --nginx -d 你的域名
 
 完成后浏览器访问 `https://你的域名` 即可。
 
-> ⚠️ **HTTPS 部署必须配套的 3 件事**（否则链接/邀请会出错）：
-> 1. **后端已开启 `proxy_headers`**（v0.25.x 起默认开启）——它信任 Nginx 转发的 `X-Forwarded-Proto`，这样后端生成链接（如邀请链接）才能自动用 `https://你的域名`，而不是 `http://0.0.0.0:8000`。如果你用的是旧版本，需手动在启动命令加 `--proxy-headers`。
+> ⚠️ **HTTPS 部署必须配套做好的 4 件事**（否则链接/邀请/外部工具会出错）：
+> 1. **`.env` 里配 `FORWARDED_ALLOW_IPS=代理IP`** —— 后端只有在这一项非空时才 `proxy_headers=True` 去信任 `X-Forwarded-Proto`，这样生成邀请链接才会用 `https://你的域名` 而不是 `http://0.0.0.0:8000`。**不填就是错的**（旧版本曾默认开启，现在已改成默认关闭，见第 4 步说明）。
 > 2. **`.env` 的 `CORS_ORIGINS` 改成你的 https 域名**，例如 `CORS_ORIGINS=https://你的域名`。不要留 `*`（后端启动会告警）。
-> 3. **重新构建并重启**：改了 `.env` 和依赖后 `docker compose restart octoever`（源码改动会自动挂载生效）。
+> 3. **`.env` 的 `MCP_ALLOWED_HOSTS` 加上你的域名**，否则外部工具/MCP 网关的请求一律 **421**。
+> 4. **重新构建并重启**：改了 `.env` 和依赖后 `docker compose restart octoever`（源码改动会自动挂载生效）。
+
+---
+
+### 第 8 步（可选）：启用语音输入（ASR）
+
+**不做这一步，前面 7 步跑出来的系统完全可用**，只是「语音输入」那个麦克风按钮会提示未就绪。想做就照下面来。
+
+模型权重**不在仓库里**（`data/models/` 被 `.gitignore` 忽略），要手动放一次：
+
+```bash
+cd /opt/octoever
+
+# 1. 下载模型包（~74MB）
+REL=https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models
+curl -fL -o m.tar.bz2 $REL/sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2
+tar xjf m.tar.bz2
+
+# 2. 改名成 .env 里 ASR_LOCAL_DIR 期望的那个目录名（目录名 = release asset 名）
+mkdir -p data/models
+mv sherpa-onnx-paraformer-zh-small-2024-03-09 data/models/paraformer-zh-small
+rm m.tar.bz2
+
+# 3. 重启侧车让它载入
+docker compose restart asr
+docker compose ps asr          # 这次应该是 healthy
+```
+
+验证一下真的就绪了（**未就绪时 `/health` 回 503，所以 `-sf` 会失败**，这正是我们要的判据）：
+
+```bash
+docker compose exec asr curl -s http://localhost:8003/health
+# 期望：ready=true
+# 若是 503 + 一个 error 字段，就是模型没放对位置
+```
+
+要换模型就改 `.env` 的 `ASR_MODEL_KIND`（`paraformer` 默认无标点 / `sense_voice` 自带标点但多 ~307MB / `zipformer_ctc`），
+同时把对应目录放到 `data/models/` 下。⚠️ 模型是**载入期**加载的 —— 改配置必须 **重启进程**，不能热切。
+
+> ⚠️ **两条边界**（别按「这个功能能用了」理解成「可以上线了」）：
+> - **真实语音零验证**：选型时的全部数据来自 TTS 合成音，干净得不真实。本仓的记录已注明「足以支持内存选型，**不足以支持上线**」。
+> - **模型缺失不阻塞启动**是刻意的 —— 所以 `asr` 一直 `unhealthy` 也不会有任何东西来提醒你（除了 `docker compose ps` 那一行）。
 
 ---
 
@@ -393,18 +541,67 @@ docker compose up -d        # 重新应用配置（源码已挂载，秒级生�
 ```
 
 > `docker-compose.yml` 里配了 `./src:/app/src:ro` 源码只读挂载，**改代码不用重建镜像**。只有以下情况才需要重建：
-> - `pyproject.toml` 新增了依赖；
+> - `pyproject.toml` / `requirements.txt` 新增了依赖；
 > - `Dockerfile` 有改动；
 > ```bash
 > docker compose build --no-cache && docker compose up -d
 > ```
 
-**⚠️ 数据库表有新增时（如看板结果缓存表 `board_card_results`）：**
-
-先判断元数据库是哪种管理方式，再按对应方式操作：
+### 查看日志
 
 ```bash
-# 判断方法：有返回结果（存在 alembic_version 表）= 方式 B；无返回 = 方式 A
+docker compose logs -f octoever      # 主服务，Ctrl+C 退出
+docker compose logs -f reranker      # 精排服务
+docker compose logs -f asr           # 语音输入侧车
+docker compose logs -f chromadb      # 向量库
+```
+
+### 备份数据
+
+项目自带一键备份脚本 [scripts/backup_data.sh](../scripts/backup_data.sh)，同时备份：
+- **`data/` 目录**（历史、标注、对话、任务链、租户数据、ChromaDB 向量索引、模型缓存）
+- **MySQL 元数据库 `octoever_meta`**（用户账号、权限、审计、成本记录）
+
+```bash
+# 一次性备份（默认输出到 ./backup/）
+./scripts/backup_data.sh
+
+# 备份到指定目录，并带上 MySQL 密码以同时导出元数据库
+MYSQL_PASSWORD='你的密码' ./scripts/backup_data.sh /opt/octoever-backup
+```
+
+**建议配置 cron 每日自动备份**（每天凌晨 3 点，保留最近 14 份，自动清理）：
+
+```bash
+crontab -e
+# 加入这一行（注意把 /opt/octoever 换成你的实际项目路径）
+0 3 * * * cd /opt/octoever && MYSQL_PASSWORD='你的密码' ./scripts/backup_data.sh /opt/octoever-backup >> /opt/octoever-backup/backup.log 2>&1
+```
+
+> 备份恢复：解包 `octoever-data-*.tar.gz` 到项目目录（`tar xzf ... -C /opt/octoever`），SQL 用 `docker compose exec -T mysql mysql octoever_meta < 你的.sql` 导回。恢复前请先停掉 octoever 服务。
+
+### 停止 / 重启
+
+```bash
+docker compose restart octoever      # 重启单个服务
+docker compose restart asr           # 重启侧车（改了 ASR_* 配置后要这样）
+docker compose down                  # 停止全部（数据保留）
+docker compose up -d                 # 再次启动
+```
+
+---
+
+### ⬆️ 升级才看：数据库表有新增时怎么处理（从零部署**整段跳过**）
+
+> 下面这一块是给**已经在跑的部署**看的：新版本往元数据库加了表/列，你该怎么收敛。
+> 第一次装机器的人按第 2 节走完就行 —— **`init_meta_db()` 的 `create_all` 会把表一次建全，全新部署完全不需要 alembic**。
+> 完整的升级流程（含「要不要重新打镜像」判定、`stamp head` 误操作的救法）见
+> [server-upgrade-runbook.md](server-upgrade-runbook.md)。
+
+**先判断你的元数据库是哪种管理模式：**
+
+```bash
+# 有返回结果（存在 alembic_version 表）= 方式 B；无返回 = 方式 A
 docker compose exec mysql mysql -uroot -p"$(grep '^MYSQL_ROOT_PASSWORD=' .env | cut -d= -f2)" octoever_meta -e "SHOW TABLES LIKE 'alembic_version';"
 ```
 
@@ -437,6 +634,17 @@ docker compose up -d
 ```
 
 跑完再访问看板。漏跑不报错，但新功能（看板缓存）会静默失效回退为每次直查。
+
+> ⚠️ 迁移的链尾现在是 **`e8f9a0b1c2d3`**（用 `docker compose run --rm octoever alembic heads` 确认；
+> **别按文件名排序猜** —— 迁移是一条图上的链，字典序最大的 `f6a7b8c9d0e1` 并不是链尾），中间包含
+> 智能调度（agent）的一批表：`agent_turns` / `agent_tasks` / `agent_attachments` /
+> `agent_eval_sets` / `agent_eval_cases` / `agent_eval_runs` / `agent_eval_items` 等。
+> `create_all` 能补建**缺失的表**，但**永远不改主键 / 列类型 / 索引** —— 所以下面这类改动必须走 alembic。
+
+#### 历史上几个「`create_all` 复现不了」的版本（老部署对照用）
+
+<details>
+<summary><b>点开看 v0.87.1 / v0.89.0 / v0.91.0 / v0.97 / v0.98 那几笔</b>（新装机器不需要）</summary>
 
 **⚠️ v0.87.1 的迁移属于「`create_all` 复现不了」的那一类 —— 上面两种方式都不能照抄：**
 
@@ -486,85 +694,60 @@ docker compose up -d
 - 同一版本 `/alerts`（告警通知 / 成本管理）的读侧统一收到 **analyst+**，租户级写仍是 **admin**。
   viewer 打开 `/alerts` 会看到明确的「无权访问」占位而非空白页；这是有意的收口，不是故障。
   ⚠️ **这条口径已被 v0.98 修正**（个人自服务那半边降回 viewer+，见下）。
-- **v0.97 变更**：告警通知已并回爬虫 / 提取各自的模块子页，`/alerts` 的余下部分（成本管理）
-  **正名为 `/cost`**，租户级读侧（`/cost/models`、`/cost/stats`、`/cost/models/{id}/records`）
-  同样收到 **analyst+**；老地址 `/alerts` 保留 **307 跳转**，历史书签不受影响。
-  个人的花销在**用户中心 → 我的消耗**（`/user?tab=cost`），走 `GET /cost/my-usage` ——
-  该接口**无角色门**（低权限用户本就该看得到自己的消耗），归属只认服务端身份。
-- **成本管理页已并入用户中心**（本轮）：`/cost` 那个独立 SPA（`frontend-alerts/` 与
-  `static/cost-dist/`）**已删除**，页面重写为「我的消耗」正下方的并列 tab
-  **`/user?tab=cost-models`**（analyst+ 可见）。**API 一律未动** —— `GET /cost/models`、
-  `/cost/stats`、`/cost/models/{identifier}`
-  （⚠️ 键是 `identifier` 不是 `id`）、`/cost/models/available`、`/cost/my-usage` 全部照旧，
-  角色门也不变（读 + PUT = analyst+，DELETE = admin）。
-  门户左栏那个钱包图标入口已摘除。
-  ⚠️ **两代老地址都保留 307 跳转**（`/alerts` → 与 `/cost` → 均指向 `/user?tab=cost-models`）
-  —— `/cost` 的页面路由虽已删除，那条跳转却是它**唯一的出口**，看着像多余的兼容层，
-  其实不能顺手删。
-- **v0.98 权限口径修正 —— 按「作用域」分，不再按「读还是写」分**：
-  租户级配置面（`/alerts/channels`、`/alerts/rules`、`/alerts/history`、全租户订阅名单、`/cost/*`）
-  仍是 **analyst+ 读 / admin 写**；**个人自服务**（用户中心 → 通知渠道那一屏：`/alerts/my-channels`
-  全组、个人订阅的增删查、`/alerts/targets`）开放到 **viewer+**。
-  v0.91 把这些个人接口一并抬到 analyst+，代价是 **viewer / editor 连自己的通知偏好都配不了**
-  （用户中心「通知渠道」整屏 403）。SSRF 的风险改由上面那道**写侧地址闸门**承担，角色门不该充当
-  它的替代品 —— 故同一版本补齐了闸门对**非标准 IPv4 写法**（`http://2130706433/`、`http://127.1/`、
-  `http://0x7f000001/`、`http://0177.0.0.1/`）的识别；**先修闸门、再放开角色门**，两步绑在一起，
-  也是这次升级为什么没有单独的「只放开角色门」选项。
 
-### 查看日志
+**v0.97 变更 —— `/alerts` 的下半部分改名了：**
 
-```bash
-docker compose logs -f octoever      # 主服务，Ctrl+C 退出
-docker compose logs -f reranker      # 精排服务
-docker compose logs -f chromadb      # 向量库
-```
+告警通知已并回爬虫 / 提取各自的模块子页，`/alerts` 的余下部分（成本管理）
+**正名为 `/cost`**，租户级读侧（`/cost/models`、`/cost/stats`、`/cost/models/{id}/records`）
+同样收到 **analyst+**；老地址 `/alerts` 保留 **307 跳转**，历史书签不受影响。
+个人的花销在**用户中心 → 我的消耗**（`/user?tab=cost`），走 `GET /cost/my-usage` ——
+该接口**无角色门**（低权限用户本就该看得到自己的消耗），归属只认服务端身份。
 
-### 备份数据
+**成本管理页已并入用户中心：**
 
-项目自带一键备份脚本 [scripts/backup_data.sh](../scripts/backup_data.sh)，同时备份：
-- **`data/` 目录**（历史、标注、对话、任务链、租户数据、ChromaDB 向量索引、模型缓存）
-- **MySQL 元数据库 `octoever_meta`**（用户账号、权限、审计、成本记录）
+`/cost` 那个独立 SPA（`frontend-alerts/` 与 `static/cost-dist/`）**已删除**，页面重写为
+「我的消耗」正下方的并列 tab **`/user?tab=cost-models`**（analyst+ 可见）。
+**API 一律未动** —— `GET /cost/models`、`/cost/stats`、`/cost/models/{identifier}`
+（⚠️ 键是 `identifier` 不是 `id`）、`/cost/models/available`、`/cost/my-usage` 全部照旧，
+角色门也不变（读 + PUT = analyst+，DELETE = admin）。门户左栏那个钱包图标入口已摘除。
+⚠️ **两代老地址都保留 307 跳转**（`/alerts` 与 `/cost` 均指向 `/user?tab=cost-models`）
+—— `/cost` 的页面路由虽已删除，那条跳转却是它**唯一的出口**，看着像多余的兼容层，
+其实不能顺手删。
 
-```bash
-# 一次性备份（默认输出到 ./backup/）
-./scripts/backup_data.sh
+**v0.98 权限口径修正 —— 按「作用域」分，不再按「读还是写」分：**
 
-# 备份到指定目录，并带上 MySQL 密码以同时导出元数据库
-MYSQL_PASSWORD='你的密码' ./scripts/backup_data.sh /opt/octoever-backup
-```
+租户级配置面（`/alerts/channels`、`/alerts/rules`、`/alerts/history`、全租户订阅名单、`/cost/*`）
+仍是 **analyst+ 读 / admin 写**；**个人自服务**（用户中心 → 通知渠道那一屏：`/alerts/my-channels`
+全组、个人订阅的增删查、`/alerts/targets`）开放到 **viewer+**。
+v0.91 把这些个人接口一并抬到 analyst+，代价是 **viewer / editor 连自己的通知偏好都配不了**
+（用户中心「通知渠道」整屏 403）。SSRF 的风险改由上面那道**写侧地址闸门**承担，角色门不该充当
+它的替代品 —— 故同一版本补齐了闸门对**非标准 IPv4 写法**（`http://2130706433/`、`http://127.1/`、
+`http://0x7f000001/`、`http://0177.0.0.1/`）的识别；**先修闸门、再放开角色门**，两步绑在一起，
+也是这次升级为什么没有单独的「只放开角色门」选项。
 
-**建议配置 cron 每日自动备份**（每天凌晨 3 点，保留最近 14 份，自动清理）：
-
-```bash
-crontab -e
-# 加入这一行（注意把 /opt/octoever 换成你的实际项目路径）
-0 3 * * * cd /opt/octoever && MYSQL_PASSWORD='你的密码' ./scripts/backup_data.sh /opt/octoever-backup >> /opt/octoever-backup/backup.log 2>&1
-```
-
-> 备份恢复：解包 `octoever-data-*.tar.gz` 到项目目录（`tar xzf ... -C /opt/octoever`），SQL 用 `docker compose exec -T mysql mysql octoever_meta < 你的.sql` 导回。恢复前请先停掉 octoever 服务。
-
-### 停止 / 重启
-
-```bash
-docker compose restart octoever      # 重启单个服务
-docker compose down                  # 停止全部（数据保留）
-docker compose up -d                 # 再次启动
-```
+</details>
 
 ---
 
 ## 4. Docker Compose 服务一览
 
-| 服务 | 端口 | 说明 | 内存 |
+| 服务 | 端口 | 说明 | 内存上限 |
 |------|------|------|------|
-| `octoever` | 8000 | FastAPI 主应用 + 内嵌前端页面 | 1.5G 限制 |
-| `reranker` | 8002 | Cross-Encoder 精排服务（独立的 BGE 模型服务） | 1.5G 限制 |
-| `chromadb` | 内部 | ChromaDB 向量数据库（`chromadb/chroma:1.5.9`），仅内部访问 | - |
-| `mysql` | 内部 | MySQL 8.0（元数据库 + 业务数据库宿主），仅内部访问 | 512M 限制 |
-| `redis` | 内部 | Redis 7（试抓预览快照缓存等；纯 TTL 缓存、重启清空不落盘），仅内部访问 | 128M 限制 |
+| `octoever` | 8000 | FastAPI 主应用 + 内嵌前端页面 | 1.5G |
+| `reranker` | 8002 | Cross-Encoder 精排服务（独立的 BGE 模型服务） | 1.5G |
+| `asr` | **不发** | 语音输入转写（sherpa-onnx，`data/models/` 里的权重） | 768M |
+| `chromadb` | 内部 | ChromaDB 向量数据库（`chromadb/chroma:1.5.9`），仅内部访问 | 1G |
+| `mysql` | 内部 | MySQL 8.0（元数据库 + 业务数据库宿主），仅内部访问 | 512M |
+| `redis` | 内部 | Redis 7（试抓预览快照缓存等；纯 TTL、重启清空不落盘），仅内部访问 | 128M |
 
-> `postgres` 服务在 compose 里默认仍是**注释掉的**（可选），MySQL 已默认启用。
-> `redis` 是纯 TTL 缓存（试抓预览快照缓存等），连不上时功能自动降级为 no-op（缓存关闭、主功能不受影响），不会拖垮主应用。
+> 🔴 **ChromaDB 镜像版本必须与 `requirements.txt` 里客户端版本一致（现在是 `1.5.9`）**，
+> 否则客户端/服务端 API 不兼容，会**静默降级为空桩**导致向量检索失效 —— 不报错，只是搜不到东西。
+>
+> `asr` 的内存上限按「载入 82MB int8 权重时的那一次峰值」留了 ~2.8 倍余量（实测常驻 266~268MB）；
+> **按稳态给 limit 会在启动瞬间被 OOM**。
+>
+> `postgres` 在 compose 里默认是**注释掉的**（可选），MySQL 已默认启用。
+> `redis` 连不上时功能自动降级为 no-op（缓存关闭、主功能不受影响），不会拖垮主应用。
 
 ### 已知限制 · 任务控制（🆕 **只限爬虫任务**）
 
@@ -599,7 +782,7 @@ docker compose up -d                 # 再次启动
 
 ## 5. 所有页面
 
-> 以 [src/octoever/main.py](../src/octoever/main.py) `_PAGES` 为准（2026-09-07 核对）。
+> 以 [src/octoever/main.py](../src/octoever/main.py) `_PAGES` 为准（2026-10-07 核对）。
 
 | 路径 | 说明 |
 |------|------|
@@ -609,12 +792,17 @@ docker compose up -d                 # 再次启动
 | `/board` | 业务看板（viewer 落地页） |
 | `/crawl` | 爬虫采集台（`crawl-dist`） |
 | `/extraction` | 智能提取（文件/DB → LLM → 结构化） |
+| `/agent` | 智能调度工作台（`agent-dist`） |
 | `/docs` | 知识库/业务文档管理页 |
 | `/spaces` | 空间 |
-| `/user` | 用户中心（账户/成员/审计） |
+| `/user` | 用户中心（账户/成员/审计/我的消耗） |
 | `/share/{sid}` | 分享页 |
+| `/alerts` `/cost` | ⚠️ 两代老地址，**307 跳转**到 `/user?tab=cost-models` |
 
 > ⚠️ `/docs` 被知识库页占用，**Swagger API 文档在 `/api/docs`**（`/openapi.json` 同源）。
+>
+> 💡 `/crawl` `/extraction` `/agent` 都是**匿名可达的页面壳**（空态在 SPA 内渲染），
+> 真正的能力由各自的模块开关控制。
 
 ---
 
@@ -637,14 +825,19 @@ docker compose up -d                 # 再次启动
 | 登录报错 / 页面提示服务器错误 | 99% 是 `META_DATABASE_URL` 没配或连不上。检查该值，确认 MySQL 可访问、库名正确 |
 | MySQL 容器起不来 / 一直 starting | `docker compose logs mysql` 看报错。常见：`MYSQL_ROOT_PASSWORD` 与 `META_DATABASE_URL` 里密码不一致；或 `data/mysql` 残留旧数据卷，密码已改但卷还是旧的 → `docker compose down -v` 清卷后重启（会删数据，谨慎） |
 | 查询一直转圈，不出结果 | Nginx 没配 `proxy_buffering off`（SSE 被缓冲）。按第 7 步检查 |
+| **邀请链接打开是 `http://0.0.0.0:8000`** | 🆕 `.env` 没配 `FORWARDED_ALLOW_IPS`。该值非空才会让 uvicorn 信任 `X-Forwarded-Proto`（第 4 步） |
+| **外部工具 / MCP 全部连不上，或返回 421** | 🆕 `MCP_ALLOWED_HOSTS` 里没有你的对外域名。🔴 它**不支持通配符**，写 `*` 一个都匹配不上 —— 必须逐个列举。标准 443 端口**只写裸域名**即可（`你的域名`）；只有用非标准端口访问时，才要**再单独加一条** `你的域名:端口` |
+| **`docker compose ps` 里 `asr` 一直 unhealthy** | **正常**（模型没放）。要修就走第 8 步。它的 `/health` 回 503 是设计，不是崩溃 |
+| 语音输入点了没反应 | `asr` 未就绪。`docker compose exec asr curl -s http://localhost:8003/health` 看 `error` 字段（多半是 `data/models/paraformer-zh-small` 不存在或目录名不对） |
 | 端口被占用 | `lsof -ti:8000 \| xargs kill -9`（本地）或 `docker compose restart octoever` |
 | ChromaDB 报错 | 删除 `data/chroma_server`（或 `data/chroma`）后重启重建索引 |
+| **向量检索不报错但搜不到东西** | ChromaDB 镜像版本与客户端版本不一致（静默降级为空桩）。确认 `docker-compose.yml` 里是 `chromadb/chroma:1.5.9`，与 `requirements.txt` 对齐 |
 | LLM 报 401 | 检查 `OPENAI_API_KEY` 和 `OPENAI_BASE_URL`（DeepSeek 要带 `/v1`） |
 | Reranker 不生效 | `docker compose ps reranker` 看是否 healthy；`docker compose logs reranker` 看是否 `模型加载成功` |
 | Reranker 模型下载慢/失败 | 首次启动要下载 ~1.1GB 模型，耐心等待；网络受限可配置镜像 `HF_ENDPOINT=https://hf-mirror.com` |
 | Reranker 报 `Permission denied: /app/data/huggingface/...` | 容器以非 root 用户 `octoever` 运行，宿主机 `data/` 目录不可写。执行 `chmod -R 777 data` 后 `docker compose up -d` |
 | 日志出现 `Redis 不可用...缓存自动降级` | 试抓预览快照缓存连不上 Redis。检查 `REDIS_URL` 是否正确、容器是否 healthy（`docker compose ps redis`）。该降级是**预期行为**，缓存关闭不影响主功能；本地无 Redis 时可忽略此 WARN |
-| 终止任务报 409「该任务正由其它服务实例执行」 | 该任务不在当前实例执行：给 `octoever` 加了 `--workers` / 多副本，或上次异常退出留下 running 残留行。**单实例**部署见第 4 节「已知限制 · 任务终止」——残留行由下一个调度 tick 接管处置，多实例则该缺口需先补跨进程终止 |
+| 终止任务报 409「该任务正由其它服务实例执行」 | 该任务不在当前实例执行：给 `octoever` 加了 `--workers` / 多副本，或上次异常退出留下 running 残留行。**单实例**部署见第 4 节「已知限制 · 任务控制」——残留行由下一个调度 tick 接管处置，多实例则该缺口需先补跨进程终止 |
 | 容器起不来 | 用 `docker compose up -d`（不是 restart）；改了 yml 或 env 后要先 down 再 up |
 | 静态页面没更新 | 源码已挂载，`git pull` 后 `docker compose restart octoever` |
 
@@ -653,9 +846,12 @@ docker compose up -d                 # 再次启动
 ## 8. 更多资料
 
 - **新手上手总纲**：[onboarding.md](onboarding.md)（权威现状，含文档可信度地图）
+- **升级既有部署**：[server-upgrade-runbook.md](server-upgrade-runbook.md)（要不要重建镜像 / 迁移收敛 / 踩坑）
+- **零停机发布**：[zero-downtime-deploy.md](zero-downtime-deploy.md)
+- **备份与恢复**：[backup-recovery.md](backup-recovery.md)
 - 架构说明：[architecture.md](architecture.md)（已标过期，核心概念可读）
 - 爬虫采集模块现状：[crawler-module-description.md](crawler-module-description.md)（在维护）
 - 历史踩坑记录：[deploy-troubleshoot.md](deploy-troubleshoot.md)（已过时，仅作参考）
-- 资源需求：[resource-requirements.md](resource-requirements.md)（已过时，仅作参考）
-- 配置项完整说明：[../.env.example](../.env.example)
-- 版本演进：[versions/](versions/)
+- 资源需求：[resource-requirements.md](resource-requirements.md)（已过时，仅作参考 —— 内存口径以本文档第 2 节为准）
+- 配置项完整说明：[../.env.example](../.env.example)（每一项都注明了「不填会怎样」）
+- 版本演进：[versions/](versions/) ⚠️ **只写到 v0.41.1 就停了**，之后的版本看 `git tag` 与提交记录（见本文档 0.2 节）
