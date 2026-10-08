@@ -444,6 +444,17 @@ def _ds_payload(**over):
     return item
 
 
+def _mk_zip(files: dict) -> bytes:
+    """手搓一个归档包（{成员名: bytes|str}）—— 用来造「导出侧目前造不出来的形状」。"""
+    import io as _io
+    import zipfile as _zip
+    buf = _io.BytesIO()
+    with _zip.ZipFile(buf, "w", _zip.ZIP_DEFLATED) as z:
+        for name, data in files.items():
+            z.writestr(name, data.encode("utf-8-sig") if isinstance(data, str) else data)
+    return buf.getvalue()
+
+
 class TestDataSourceRoutes:
     def test_list_requires_viewer(self, _users):
         assert _client("ds_admin").get(URLS).status_code == 200
@@ -569,7 +580,8 @@ class TestDataSourceRoutes:
                                       unrestricted_domains=True))
         c.post(URLS, json=_ds_payload(name="限制站", domain="tight.example.com"))
 
-        r = c.get(f"{URLS}/export")
+        # with_urls=0：2026-10-08 起 /export 默认出归档 zip，这里要的是那份**纯站点表**
+        r = c.get(f"{URLS}/export?with_urls=0")
         text = r.content.decode("utf-8-sig")
         head = [x.strip('"') for x in text.split("\n")[0].split(",")]
         assert "unrestricted_domains" in head
@@ -612,7 +624,7 @@ class TestDataSourceRoutes:
                                       auto_attachment=True))
         c.post(URLS, json=_ds_payload(name="手工站", domain="manual.example.com"))
 
-        text = c.get(f"{URLS}/export").content.decode("utf-8-sig")
+        text = c.get(f"{URLS}/export?with_urls=0").content.decode("utf-8-sig")
         head = [x.strip('"') for x in text.split("\n")[0].split(",")]
         assert "auto_attachment" in head
         rows = text.rstrip("\n").split("\n")[1:]
@@ -665,7 +677,7 @@ class TestDataSourceRoutes:
         c = _client("ds_admin")
         c.post(URLS, json=_ds_payload(domain="rt1.example.com", category="科幻-外星"))
         c.post(URLS, json=_ds_payload(domain="rt2.example.com", category="公安"))
-        csv_text = c.get(f"{URLS}/export?format=csv").text
+        csv_text = c.get(f"{URLS}/export?format=csv&with_urls=0").text  # 纯站点表（默认出 zip）
         assert "科幻-外星" in csv_text
         # 换个租户口径不成立，直接清库不现实 —— 用新的域名证明「同一份文件能再吃一遍」
         csv_text = csv_text.replace("rt1.example.com", "rt1b.example.com") \
@@ -897,7 +909,7 @@ class TestDataSourceRoutes:
         b = c.post(URLS, json=_ds_payload(name="停用站", domain="off.example.com", enabled=False)).json()
         c.put(f"{URLS}/{b['id']}/access", json={"proxy": "http://proxy.example.com:8080"})
 
-        r = c.get(f"{URLS}/export")
+        r = c.get(f"{URLS}/export?with_urls=0")
         assert r.status_code == 200
         assert r.headers["content-type"].startswith("text/csv")
         assert "attachment" in r.headers["content-disposition"]
@@ -926,7 +938,7 @@ class TestDataSourceRoutes:
         assert TestClient(app).get(f"{URLS}/export").status_code == 401
         assert _client("ds_viewer").get(f"{URLS}/export").status_code == 403
         pytest.importorskip("openpyxl")
-        x = c.get(f"{URLS}/export?format=xlsx")
+        x = c.get(f"{URLS}/export?format=xlsx&with_urls=0")  # 纯站点表（默认出 zip）
         assert x.status_code == 200
         assert "spreadsheetml" in x.headers["content-type"]
         assert x.content.startswith(b"PK")  # xlsx = zip 容器
@@ -1077,11 +1089,11 @@ class TestDataSourceRoutes:
         assert rows[0]["parse_override"] == {"content_selector": "div.article"}
 
     def test_export_sites_with_urls_zip(self, _users):
-        """勾「含入口链接」⇒ 出 zip：sites.csv + entry_links.csv + README.txt。
+        """**批量导出默认就出归档 zip**：sites.csv + entry_links.csv + README.txt。
 
-        🔴 关键不变式：**sites.csv 与不勾时那一份逐字节相同** ⇒ 与「批量导入」的文件对
-        契约完全不受影响（不勾时输出也逐字节不变）。入口链接表前置两列归属、无链接的站
-        不产生行；表头以 site_name 开头 ⇒ 结构上不可能被单站「入口链接」导入误吃。
+        🔴 关键不变式：**sites.csv 与 `with_urls=0` 那份逐字节相同** ⇒ 与「批量导入」的
+        文件对契约完全不受影响。入口链接表前置两列归属、无链接的站不产生行；表头以
+        site_name 开头 ⇒ 结构上不可能被单站「入口链接」导入误吃。
         """
         import io as _io
         import zipfile as _zip
@@ -1091,8 +1103,8 @@ class TestDataSourceRoutes:
         c.post(f"{URLS}/{a}/urls", json={"url": "https://example.com/news", "url_type": "list", "col_type": "经济"})
         c.post(f"{URLS}/{a}/urls", json={"url": "https://example.com/api", "url_type": "api"})
 
-        plain = c.get(f"{URLS}/export")
-        z = c.get(f"{URLS}/export?with_urls=1")
+        plain = c.get(f"{URLS}/export?with_urls=0")   # 留的口子：只要站点表（老调用方/看表格）
+        z = c.get(f"{URLS}/export")                   # 🔴 默认 = 归档包
         assert z.status_code == 200
         assert "application/zip" in z.headers["content-type"]
         assert '.zip"' in z.headers["content-disposition"]
@@ -1106,12 +1118,12 @@ class TestDataSourceRoutes:
         assert '"站A","example.com"' in rows[0]
         assert "站B" not in links                           # 无链接的站不产生行
         assert "入口链接" in zf.read("README.txt").decode("utf-8")
-        # 默认路径不变：不带 with_urls 仍是纯 CSV，且不是 zip 容器
+        # with_urls=0 那条路仍是纯 CSV，且不是 zip 容器
         assert plain.headers["content-type"].startswith("text/csv")
         assert not plain.content.startswith(b"PK")
 
     def test_export_sites_with_urls_subset_and_xlsx(self, _users):
-        """`with_urls` 与 `ids` 子集、`format=xlsx` 正交：zip 里站点主体就是 xlsx。"""
+        """`ids` 子集与 `format=xlsx` 与归档正交：zip 里站点主体就是 xlsx。"""
         import io as _io
         import zipfile as _zip
         pytest.importorskip("openpyxl")
@@ -1119,13 +1131,102 @@ class TestDataSourceRoutes:
         a = c.post(URLS, json=_ds_payload(name="站A")).json()["id"]
         c.post(URLS, json=_ds_payload(name="站B", domain="b.example.com"))
         c.post(f"{URLS}/{a}/urls", json={"url": "https://example.com/news", "url_type": "list"})
-        z = c.get(f"{URLS}/export?format=xlsx&ids={a}&with_urls=1")
+        z = c.get(f"{URLS}/export?format=xlsx&ids={a}")
         assert z.status_code == 200
         zf = _zip.ZipFile(_io.BytesIO(z.content))
         assert zf.namelist() == ["sites.xlsx", "entry_links.csv", "README.txt"]
         assert zf.read("sites.xlsx").startswith(b"PK")       # xlsx 本身也是 zip 容器
         # ids 子集：只有站A 的入口链接
         assert "站B" not in zf.read("entry_links.csv").decode("utf-8-sig")
+
+    # ── 归档包（zip）回导：站点 + 入口链接一次导入 ──
+
+    def _import_zip(self, c, data: bytes, name: str = "sites_2026-10-08.zip"):
+        return c.post(f"{URLS}/import-archive", files={"file": (name, data, "application/zip")})
+
+    def test_import_archive_adds_sites_and_entry_links(self, _users):
+        """🔴 归档包一次导入：新站建出来、链接按 site_domain 归到各自站上，字段逐项还原。"""
+        c = _client("ds_admin")
+        r = self._import_zip(c, _mk_zip({
+            "sites.csv": "name,domain,category\n站A,example.com,科技\n站B,b.example.com,科技\n",
+            "entry_links.csv": ('"site_name","site_domain","url","url_type","enabled"\n'
+                                '"站A","example.com","https://example.com/news","list","是"\n'
+                                '"站B","b.example.com","https://b.example.com/api","api","否"\n'),
+        }))
+        assert r.status_code == 200, r.text
+        body = r.json()
+        # skipped=1 = **表头行本身**（与单站/批量导入同一口径，不在这里另立一套计数）
+        assert body["added"] == 2 and body["skipped"] == 1 and body["errors"] == []
+        assert body["urls_added"] == 2
+        assert body["urls_skipped"] == 2    # 每站一组、每组那份小表各带一个表头行
+        by_domain = {s["domain"]: s["id"] for s in c.get(URLS).json()}
+        a_urls = c.get(f"{URLS}/{by_domain['example.com']}/urls").json()
+        b_urls = c.get(f"{URLS}/{by_domain['b.example.com']}/urls").json()
+        assert [(u["url"], u["url_type"]) for u in a_urls] == [("https://example.com/news", "list")]
+        assert [(u["url"], u["url_type"], u["enabled"]) for u in b_urls] == \
+            [("https://b.example.com/api", "api", False)]   # 「否」必须还原成 False
+
+    def test_import_archive_merges_links_into_existing_site(self, _users):
+        """🔴 站点已存在（同主域名）⇒ **站点行跳过、它的入口链接照常并入**。
+
+        这是「把包导进去就完事」的核心语义：往已有台账上补链接。⛔ 若改成"整站跳过"，
+        这个功能对已有站点就完全没用了（而备份/交接场景里站点多数是已存在的）。
+        """
+        c = _client("ds_admin")
+        a = c.post(URLS, json=_ds_payload(name="站A")).json()["id"]
+        body = self._import_zip(c, _mk_zip({
+            "sites.csv": "name,domain,category\n站A（改过名）,example.com,科技\n",
+            "entry_links.csv": ('"site_name","site_domain","url","url_type"\n'
+                                '"站A","example.com","https://example.com/news","list"\n'),
+        })).json()
+        # skipped=2：表头行 + 「站A」那一行（已存在 ⇒ 只跳站点行）
+        assert body["added"] == 0 and body["skipped"] == 2 and body["errors"] == []
+        assert body["urls_added"] == 1
+        assert [u["url"] for u in c.get(f"{URLS}/{a}/urls").json()] == ["https://example.com/news"]
+        # 不覆盖：站点的名字还是原来的
+        assert c.get(f"{URLS}/{a}").json()["name"] == "站A"
+
+    def test_import_archive_reports_unknown_site_domain_as_row_error(self, _users):
+        """链接表里某一站的 domain 在台账里找不到 ⇒ **该行报错并指出是哪一站**，⛔ 不静默丢。"""
+        c = _client("ds_admin")
+        c.post(URLS, json=_ds_payload(name="站A"))
+        body = self._import_zip(c, _mk_zip({
+            "sites.csv": "name,domain,category\n站A,example.com,科技\n",
+            "entry_links.csv": ('"site_name","site_domain","url","url_type"\n'
+                                '"幽灵站","ghost.example","https://ghost.example/a","list"\n'),
+        })).json()
+        assert body["added"] == 0 and body["skipped"] == 2     # 表头行 + 已存在的「站A」
+        assert body["urls_added"] == 0
+        assert len(body["errors"]) == 1
+        e = body["errors"][0]
+        assert e["file"] == "entry_links.csv" and e["line"] == 2   # 行号是**原文件**的行号
+        assert "ghost.example" in e["reason"]
+
+    def test_import_archive_shape_gates(self, _users):
+        """形状闸：不是 zip / 包里没有 sites.* ⇒ 400 + 能照做的人话（⛔ 不冒泡成 500）。"""
+        c = _client("ds_admin")
+        r = self._import_zip(c, b"definitely not a zip")
+        assert r.status_code == 400 and "zip" in r.json()["detail"]
+        r = self._import_zip(c, _mk_zip({"README.txt": "只有说明，没有表"}))
+        assert r.status_code == 400 and "sites.csv" in r.json()["detail"]
+
+    def test_import_archive_roundtrip_is_idempotent(self, _users):
+        """导出 → 原样回导（同一台账）：不重复建站、链接按 URL 去重、`parse_override` 不丢。
+
+        ⚠️ 走的是**导出侧真造出来的那个 zip**（不是手搓的），所以这条同时钉住了
+        「两张表的名字与表头」这个跨模块契约：改导出侧成员名/列序而忘了导入侧 ⇒ 这里红。
+        """
+        c = _client("ds_admin")
+        a = c.post(URLS, json=_ds_payload()).json()["id"]
+        c.post(f"{URLS}/{a}/urls", json={"url": "https://example.com/news", "url_type": "list",
+                                         "parse_override": {"content_selector": "div.article"}})
+        body = self._import_zip(c, c.get(f"{URLS}/export").content).json()
+        assert body["added"] == 0 and body["skipped"] == 2   # 表头行 + 已存在的站点行
+        assert body["urls_added"] == 0                      # 同 URL 已存在 ⇒ 去重，不算新增
+        assert [e["reason"] for e in body["errors"]] == ["入口链接已存在：https://example.com/news"]
+        urls = c.get(f"{URLS}/{a}/urls").json()
+        assert len(urls) == 1                               # ⛔ 没有变成两条
+        assert urls[0]["parse_override"] == {"content_selector": "div.article"}
 
 
 # ───────────────────────── 栏目类型词表（col_type_suggest） ─────────────────────────

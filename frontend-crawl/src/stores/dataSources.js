@@ -303,18 +303,18 @@ export const useDataSourceStore = defineStore('dataSources', () => {
     return j
   }
 
-  /* 批量导出站点台账（后端生成 CSV/XLSX → fetch→blob→下载，Bearer 鉴权；admin+）。
-     与「批量导入」互为镜像。成功不 toast（文件本身即反馈）；失败 toast 并 rethrow。
-     ids 可给勾选子集（默认空 = 整表，即备份/交接镜像）。
-     withUrls=true 时后端改出 zip（sites.<fmt> + entry_links.csv + README.txt），扩展名随之变 zip；
-     文件名仍从 Content-Disposition 取（那次后端就发 .zip），故这里的回落名按 withUrls 给对扩展。 */
-  async function exportSites(fmt = 'csv', ids = [], withUrls = false) {
+  /* 批量导出站点档案归档包（后端生成 zip → fetch→blob→下载，Bearer 鉴权；admin+）。
+     2026-10-08 起**恒定出 zip**（后端 with_urls 默认 1）：sites.csv（站点主体）+ entry_links.csv
+     （全部站点的入口链接，每链接一行 + site_name/site_domain 两列归属）+ README.txt。
+     ⇒ 产出的 zip 直接回喂本页「批量导入」（importArchive）即可站点 + 入口链接一次还原，
+       这就是它与「批量导入」互为镜像的那份文件对。
+     成功不 toast（文件本身即反馈）；失败 toast 并 rethrow。
+     ids 可给勾选子集（默认空 = 整表，即备份/交接镜像）。 */
+  async function exportSites(fmt = 'csv', ids = []) {
     try {
       const q = ids && ids.length ? '&ids=' + ids.join(',') : ''
-      const w = withUrls ? '&with_urls=1' : ''
-      const res = await app.api('/api/v1/crawl/data-sources/export?format=' + fmt + q + w, { _silent: true })
-      const ext = withUrls ? 'zip' : fmt
-      await saveBlob(res, 'sites_' + new Date().toISOString().slice(0, 10) + '.' + ext)
+      const res = await app.api('/api/v1/crawl/data-sources/export?format=' + fmt + q, { _silent: true })
+      await saveBlob(res, 'sites_' + new Date().toISOString().slice(0, 10) + '.zip')
       return true
     } catch (e) {
       app.t(e.message || '导出失败', 'error')
@@ -322,12 +322,27 @@ export const useDataSourceStore = defineStore('dataSources', () => {
     }
   }
 
+  /* 回导「站点档案归档包」（zip）：站点 + 入口链接一次导入（POST .../import-archive）。
+     语义由后端保证 = **只新增不覆盖**（同主域名的站点行跳过并计入 skipped，但它的入口链接
+     照常并进去），前端只负责把结果如实报出来（added/skipped/errors + urls_added/urls_skipped）。
+     ⚠️ 走 FormData（字段名 `file`，与后端 `File()` 形参同名）：`api()` 对 FormData **刻意跳过**
+     Content-Type —— 手写一个会把 multipart 的 boundary 弄丢。 */
+  async function importArchive(file) {
+    const form = new FormData()
+    form.append('file', file)
+    const r = await app.api('/api/v1/crawl/data-sources/import-archive', { method: 'POST', body: form })
+    const j = await r.json()
+    await loadDataSources()
+    return j
+  }
+
   return {
     dataSources, loading, booted,
     colTypeVocab, colTypeVocabLoaded, folderOrder, siteOrder,
     isAdmin, isSuper, canWrite,
     loadDataSources, loadDataSource, loadLinkedSources,
-    saveDataSource, removeDataSource, toggleDataSource, renameCategory, batchImportSources, exportSites,
+    saveDataSource, removeDataSource, toggleDataSource, renameCategory, batchImportSources,
+    exportSites, importArchive,
     saveUrl, removeUrl, toggleUrl, batchImportUrls, syncUrls,
     saveSiteAccess, resumeSite,
     loadColTypeVocab, saveColTypeVocab, renameColTypeVocab,

@@ -73,14 +73,10 @@
           <span v-html="app.icons.importFile"></span> 批量导入
         </button>
         <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="exportBusy"
-                title="导出站点台账为 CSV（盘点/归档/交接；凭据键 proxy 不导出）；勾上左边「含入口链接」则连全部站点的入口链接一起，改出 zip"
+                title="导出站点档案归档包（zip）：站点表 + 全部站点的入口链接表 + 说明（盘点/归档/交接；凭据键 proxy 不导出）。这个 zip 可以直接喂给左边的「批量导入」，站点与入口链接一次还原"
                 @click="doExport">
           <span v-if="exportBusy" class="spinner"></span><span v-else v-html="app.icons.exportFile"></span> 批量导出
         </button>
-        <label v-if="dsStore.canWrite" class="ds-chk"
-               title="导出为 zip：站点表（与平时那份逐字节相同）+ 入口链接表（全部站点，每链接一行）+ 说明文件。不勾则仍是单个 CSV/XLSX">
-          <input type="checkbox" v-model="withUrls"> 含入口链接
-        </label>
         <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" title="维护「栏目类型」建议词表（打标 datalist 与跨站装配共用；改名会同步已打标入口链接）"
                 @click="ui.open('coltypes')">
           <span v-html="app.icons.settings"></span> 栏目词表
@@ -96,11 +92,8 @@
         <span class="tb-batch-hint">已选 <strong class="mono-num">{{ sel.length }}</strong> 个站点</span>
         <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(true)"><span v-if="batchBusy" class="spinner"></span>批量启用</button>
         <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="batchBusy" @click="batchToggle(false)"><span v-if="batchBusy" class="spinner"></span>批量停用</button>
-        <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="exportBusy" @click="exportSelected"><span v-if="exportBusy" class="spinner"></span>导出所选</button>
-        <label v-if="dsStore.canWrite" class="ds-chk"
-               title="同上：勾上则导出所选这几个站点的 zip（站点表 + 这些站点的入口链接表）">
-          <input type="checkbox" v-model="withUrls"> 含入口链接
-        </label>
+        <button v-if="dsStore.canWrite" class="btn btn-ghost btn-sm" :disabled="exportBusy"
+                title="导出所选这几个站点的归档包（zip：站点表 + 这些站点的入口链接表）" @click="exportSelected"><span v-if="exportBusy" class="spinner"></span>导出所选</button>
         <button v-if="dsStore.canWrite" class="btn btn-danger btn-sm" :class="{ 'arm-on': armed === 'batch' }" :disabled="batchBusy" @click="batchRemove"><span v-if="batchBusy" class="spinner"></span><span v-if="armed === 'batch'" class="arm-txt">确认删除</span><template v-else>批量删除</template></button>
         <div class="spacer"></div>
         <button class="btn btn-ghost btn-sm" @click="sel = []">取消选择</button>
@@ -578,9 +571,6 @@ const cat = ref('')
 const st = ref('')
 const sel = ref([])
 const exportBusy = ref(false)  // 批量导出 in-flight 防双击
-/* 「含入口链接」：勾上后导出改出 zip（站点表 + 跨站入口链接表）。默认关 ⇒ 不勾时输出与历史
-   逐字节相同，与「批量导入」的文件对契约不受影响。两条导出路径（批量导出 / 导出所选）共用。 */
-const withUrls = ref(false)
 
 /* ── 工具条两态等高（v0.80）────────────────────────────────────────────────
    筛选态的高度是**内容驱动**的（flex-wrap + 层内还多一个档位切换），不能用常数
@@ -1188,11 +1178,12 @@ function toggleSel(d) {
 
 function fmt(s) { return s ? String(s).slice(0, 19).replace('T', ' ') : '—' }
 
-/* 批量导出（后端生成整表 CSV，admin+；失败 toast 已由 store 承接，此处只复位 busy）
-   withUrls 共享给「导出所选」：同一个勾，两条导出路径语义一致（勾了就都带入口链接）。 */
+/* 批量导出（后端生成归档 zip，admin+；失败 toast 已由 store 承接，此处只复位 busy）。
+   2026-10-08 起导出**恒定是 zip**（站点表 + 全部站点的入口链接表 + 说明）—— 用户拍板：
+   站点档案批量导出就该一次把入口链接带上，而 zip 正好是这个页面「批量导入」的输入。 */
 async function doExport() {
   exportBusy.value = true
-  try { await dsStore.exportSites('csv', [], withUrls.value) } catch { /* 已在 store 内 toast */ }
+  try { await dsStore.exportSites('csv', []) } catch { /* 已在 store 内 toast */ }
   finally { exportBusy.value = false }
 }
 
@@ -1200,7 +1191,7 @@ async function doExport() {
 async function exportSelected() {
   if (!sel.value.length) return
   exportBusy.value = true
-  try { await dsStore.exportSites('csv', sel.value, withUrls.value) } catch { /* 已在 store 内 toast */ }
+  try { await dsStore.exportSites('csv', sel.value) } catch { /* 已在 store 内 toast */ }
   finally { exportBusy.value = false }
 }
 

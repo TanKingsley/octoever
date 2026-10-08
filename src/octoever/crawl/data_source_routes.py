@@ -17,9 +17,12 @@ import ipaddress
 import json
 import logging
 import re
+import zipfile
 from datetime import date
+from pathlib import PurePosixPath
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 
 from ..api.deps import get_tenant
 from ..api.routes_extraction_utils import _log, _require_role
@@ -29,7 +32,7 @@ from .col_type_store import get_col_type_store
 from .data_source_store import (CAT_SEG_MAX, CAT_SEP, URL_TYPES,  # 分类解析口径单一事实源（后端只此一份）
                                 cat_join, cat_parts, get_data_source_store)
 from .export import (DS_EXPORT_COLS, ds_rows_csv, ds_rows_xlsx,  # 顶层 import 安全：export 模块顶只依赖 json/logging（versioning 在函数内懒 import）
-                     sites_archive_zip, url_rows_csv, URL_PARSE_COL)
+                     SITE_URL_LEAD_COLS, sites_archive_zip, url_rows_csv, URL_PARSE_COL)
 from .security import bare_domain, find_blacklisted, find_internal_targets
 from .selector_lint import lint_parse_selectors
 from .source_store import as_bool  # CSV 布尔列归一（"False" 字符串不能当真）
@@ -370,32 +373,25 @@ def _csv_int(v, default):
         return default
 
 
-@router.post("/data-sources/batch-import")
-async def batch_import_data_sources(req: dict, request: Request):
-    """批量导入数据源，坏行不中断。两种输入：
+def _collect_site_candidates(text: str) -> tuple[bool, int, list[dict], list[dict]]:
+    """站点表文本 → `(csv_mode, skipped, candidates, errors)`。
 
-    - **导出的 CSV 备份**（首行表头 = export.DS_EXPORT_COLS 全列，单元格带引号也认）→ **全字段还原**：
-      extra_domains/tags 分号拆列表逐项校验、category 校验（一级枚举 + 可选 `一级-二级`）、enabled 是/否、access 传输键
-      （rate_per_min/timeout/retry/render/render_scope/user_agent）随站还原（同 update_access 钳制口径）；
-      记账列 created_by/created_at/updated_at/url_count/linked_source_count 不还原
-      （落库记当前时间、url 空、关联计数由归属自然重算）。与 GET /data-sources/export 互为文件对。
-    - **旧式纯文本**（每行「名称,域名[,分类]」，,与，兼容；空行/# 注释跳过）→ 兼容，仅取前三列。
+    两种输入形态（判据 = 首条非空/非注释行的首格是不是 `name`）：
 
-    行级校验（主域名 SSRF/黑名单、分类、附加域）逐条做，落库由 store.create_batch 单次写
-    （P2-A7：取代逐条 create 的 O(N²) 深拷贝）。重复主域名等批次级错误按行号回填。
+    - **CSV 表头模式**（首行表头 = `export.DS_EXPORT_COLS`）→ 列映射 + 全字段还原；
+    - **旧式纯文本**（每行「名称,域名[,分类]」，`,` 与 `，` 兼容）→ 只取前三列。
+
+    只做**行级**校验与归一，不碰库 —— 落库（`create_batch` 单次写）与批次级错误回填留在调用方。
+    🔴 抽成独立函数的理由：`POST /data-sources/import-archive` 也要认这同一张表，否则归档包里的
+    站点表会漂成第二套口径（而它们必须是同一份「文件对」）。
     """
-    _require_role(request, "admin")
-    tenant = get_tenant(request)
-    username = request.scope.get("username", "")
-    text = ((req or {}).get("text") or "").lstrip("\ufeff")  # 剥文件 BOM（csv.reader 对 BOM 开头不识别引号）
-    store = _store()
     lines = text.splitlines()
     # 首条非空/非注释行判 CSV 表头模式（真引号解析 + 列映射），否则旧式三列文本
     first = next((ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")), "")
     head = _parse_csv_line(first)
     csv_mode = bool(head and head[0].lstrip("\ufeff").lower().strip() == "name")
     col = {c.lower().lstrip("\ufeff").strip(): i for i, c in enumerate(head)} if csv_mode else {}
-    added, skipped, errors = 0, 0, []
+    skipped, errors = 0, []
     candidates: list[dict] = []  # [{line, name, domain, ...}] 通过行级校验的候选行
     for i, raw in enumerate(lines, start=1):
         line = raw.strip()
@@ -475,6 +471,33 @@ async def batch_import_data_sources(req: dict, request: Request):
                 errors.append({"line": i, "reason": e.detail if isinstance(e, HTTPException) else str(e)})
                 continue
             candidates.append({"line": i, "name": name, "domain": domain, "category": category})
+    return csv_mode, skipped, candidates, errors
+
+
+@router.post("/data-sources/batch-import")
+async def batch_import_data_sources(req: dict, request: Request):
+    """批量导入数据源，坏行不中断。两种输入：
+
+    - **导出的 CSV 备份**（首行表头 = export.DS_EXPORT_COLS 全列，单元格带引号也认）→ **全字段还原**：
+      extra_domains/tags 分号拆列表逐项校验、category 校验（一级枚举 + 可选 `一级-二级`）、enabled 是/否、access 传输键
+      （rate_per_min/timeout/retry/render/render_scope/user_agent）随站还原（同 update_access 钳制口径）；
+      记账列 created_by/created_at/updated_at/url_count/linked_source_count 不还原
+      （落库记当前时间、url 空、关联计数由归属自然重算）。
+    - **旧式纯文本**（每行「名称,域名[,分类]」，,与，兼容；空行/# 注释跳过）→ 兼容，仅取前三列。
+
+    行级校验（主域名 SSRF/黑名单、分类、附加域）逐条做，落库由 store.create_batch 单次写
+    （P2-A7：取代逐条 create 的 O(N²) 深拷贝）。重复主域名等批次级错误按行号回填。
+
+    ⚠️ 本入口**只导站点行**。要把入口链接一起回导，走 `POST /data-sources/import-archive`
+    （选「批量导出」出的那个 zip 原文件）；当然，把 zip 里的 `sites.<fmt>` 取出来单独贴这里
+    也行 —— 与历史完全一样。解析口径与归档导入**共用** `_collect_site_candidates`。
+    """
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    username = request.scope.get("username", "")
+    text = ((req or {}).get("text") or "").lstrip("\ufeff")  # 剥文件 BOM（csv.reader 对 BOM 开头不识别引号）
+    store = _store()
+    csv_mode, skipped, candidates, errors = _collect_site_candidates(text)
     try:
         added, dedup_errors = store.create_batch(tenant, candidates, username)
     except ValueError as e:
@@ -507,17 +530,19 @@ async def rename_data_source_category(req: dict, request: Request):
 
 
 @router.get("/data-sources/export")
-async def export_data_sources(request: Request, format: str = "csv", ids: str = "", with_urls: int = 0):
+async def export_data_sources(request: Request, format: str = "csv", ids: str = "", with_urls: int = 1):
     """站点台账批量导出为 CSV/XLSX（盘点 / 归档 / 交接用）。
 
     全字段（export.DS_EXPORT_COLS）：名称/主域名/附加授权域/分类/标签/描述/备注/启停 +
     access 传输键拉平（rate/timeout/retry/render/user_agent）+ 记账/时间/计数。
 
-    入口链接：**默认不在本表里**（它是 1:N，塞进「一行一站」会把表撑坏），只给 url_count。
-    要连入口链接一起拿 → `with_urls=1`，改出 **zip**：`sites.<fmt>`（就是上面这份，逐字节相同）
-    + `entry_links.csv`（全部站点的入口链接，每链接一行 + 站点归属两列）+ README.txt。
-    ⚠️ 不勾时输出**逐字节与历史一致** ⇒ 与批量导入的「文件对」契约不受影响。
-    （单站入口链接仍可各站 GET .../urls/export 单导，本开关是「一次拿全」的便捷路径。）
+    入口链接：**默认一起导出**（2026-10-08 起）。它是 1:N，塞进「一行一站」的表会把表撑坏，
+    故走 **zip**：`sites.<fmt>`（就是上面那份，逐字节与单文件导出相同）+ `entry_links.csv`
+    （全部站点的入口链接，每链接一行 + `site_name`/`site_domain` 两列归属）+ `README.txt`。
+    ⇒ 回导时**把整个 zip 交给「批量导入」**，站点与入口链接一次还原
+    （`POST /data-sources/import-archive`）；把 `sites.<fmt>` 单独拿出来贴进「批量导入」也照旧可用。
+    ⚠️ `with_urls=0` 仍可拿到那个**纯站点单文件**（给只想看表格的场景留的口子），
+    它的字节与历史完全一致 ⇒ 与批量导入的「文件对」契约不受影响。
 
     凭据键 proxy/proxies 永不导（_redact_ds_for_api 兜底置空，防内嵌 user:pass@ 泄漏）；
     权限 admin+（与批量导入同面）。字面路径须先于 {ds_id} 声明（防路由遮蔽，见模块头注释）。
@@ -550,6 +575,207 @@ async def export_data_sources(request: Request, format: str = "csv", ids: str = 
         media_type=media,
         headers={"Content-Disposition": f'attachment; filename="sites_{date.today().isoformat()}.{ext}"'},
     )
+
+
+#: 「站点档案归档包」（zip）**上传本体**上限。包内容 = 站点表 + 入口链接表 + 说明：
+#: 一行一站 / 一行一链接 ⇒ 几百站的台账也就几百 KB，8MB 已有大量余量。
+MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
+#: 单个成员**解压后**上限（防 zip 炸弹与"头部谎报"）。两张表各判一次。
+MAX_ARCHIVE_MEMBER_BYTES = 16 * 1024 * 1024
+#: 读文件的片大小（上传与解压共用；🔴 两边都**边读边判**）
+_ARCHIVE_CHUNK = 256 * 1024
+
+
+def _read_archive_member(zf: zipfile.ZipFile, name: str) -> bytes:
+    """按名字读一个成员 —— 🔴 **边读边判**上限（读完了再判 ⇒ 判之前炸弹已经在内存里了）。"""
+    total, chunks = 0, []
+    with zf.open(name) as fh:
+        while True:
+            chunk = fh.read(_ARCHIVE_CHUNK)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_ARCHIVE_MEMBER_BYTES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"归档包里的 {name} 解压后过大（上限 {MAX_ARCHIVE_MEMBER_BYTES // 1024 // 1024}MB）")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _pick_archive_member(names: list[str], wanted: str) -> str | None:
+    """在成员名里找 `wanted`：先逐字同名，再退回「同名文件」（用户重打包常多套一层目录）。
+
+    多个同名 ⇒ 400。zip 允许重名且 `read` 只会拿到其中一个 —— 随便挑一个等于**赌**，
+    赌错就是把别的站点的链接导进来，而结果看起来完全正常。
+    """
+    if wanted in names:
+        return wanted
+    hits = [n for n in names if PurePosixPath(n).name == wanted]
+    if len(hits) > 1:
+        raise HTTPException(status_code=400, detail=f"归档包里有多个 {wanted}，无法判断用哪个")
+    return hits[0] if hits else None
+
+
+def _xlsx_to_csv_text(blob: bytes) -> str:
+    """归档包里的 `sites.xlsx` → CSV 文本（只为喂给**同一套**按表头取列的解析器，⛔ 不另开一套）。"""
+    try:
+        from openpyxl import load_workbook
+    except ImportError as e:
+        raise HTTPException(status_code=400,
+                            detail="归档包里的站点表是 xlsx，但服务端没装 openpyxl：请改用 csv 导出后重导") from e
+    try:
+        wb = load_workbook(io.BytesIO(blob), read_only=True, data_only=True)
+    except Exception as e:  # 打开失败原因五花八门（坏文件/格式/裁切），一律回 400 人话
+        raise HTTPException(status_code=400, detail=f"归档包里的 sites.xlsx 读不出来：{e}") from e
+    try:
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        for row in wb.active.iter_rows(values_only=True):
+            w.writerow(["" if v is None else str(v) for v in row])
+        return buf.getvalue()
+    finally:
+        wb.close()
+
+
+@router.post("/data-sources/import-archive")
+async def import_data_sources_archive(request: Request, file: Annotated[UploadFile, File()]):
+    """回导「站点档案归档包」（zip）：**站点 + 入口链接一次导入**。
+
+    输入 = `GET /data-sources/export` 出的那个 zip（multipart 字段名 `file`，与形参同名）。
+    包内容：`sites.csv`（或 `sites.xlsx`）+ `entry_links.csv`（`README.txt` 忽略）。
+
+    🔴 **语义：只新增，不覆盖** —— 导入不是"恢复出厂"，不拿归档包里的旧值盖掉现在的台账：
+      · 站点行按主域名去重：已存在的站**跳过该站点行**（计入 `skipped`），它现有字段一个都不动；
+      · 入口链接按 `site_domain` 归站、逐条并入 —— **包括刚跳过的那种「已存在」的站**
+        （"把包导进去就完事"要的正是这个：往已有台账上补链接；重复 URL 由 store 去重）；
+      · 表里某站的 domain 在台账里找不到 ⇒ 该站的行**逐行报错**并指出是哪一站，⛔ 不静默丢。
+
+    形状闸（一律按"调用方给错了东西"回 400，⛔ 不冒泡成 500）：上传本体 ≤8MB（**边读边判**）、
+    不是 zip、解压后单表 ≤16MB、包里没有 `sites.csv|xlsx`（提示"请选「批量导出」出的那个 .zip 原文件"）、
+    同名成员多个。响应在站点那对 `added/skipped/errors` 之外多给 `urls_added` / `urls_skipped`；
+    每条 error 带 `file`（哪张表）+ `line`（原文件行号）。
+
+    ⚠️ 为什么 `entry_links.csv` 单站入口链接页导不进去：它的表头以 `site_name` 开头
+    （前置两列归属，`export.SITE_URL_LEAD_COLS`），而那一层判 CSV 模式的判据是首格 `url`
+    ⇒ **结构上认不出来**。本端点自己去认这两张表：把归属两列剥掉再喂 `_collect_url_candidates`。
+    ⚠️ `created_at` 不还原（落库记当前时间），与单站入口链接导入同口径。
+    """
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    username = request.scope.get("username", "")
+    # 分片读并当场判上限（⛔ 不是 read() 之后再判 —— 判之前整个包已经在内存里了）
+    chunks, size = [], 0
+    while True:
+        chunk = await file.read(_ARCHIVE_CHUNK)
+        if not chunk:
+            break
+        size += len(chunk)
+        if size > MAX_ARCHIVE_BYTES:
+            raise HTTPException(status_code=400, detail=f"归档包过大（上限 {MAX_ARCHIVE_BYTES // 1024 // 1024}MB）")
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    if not raw:
+        raise HTTPException(status_code=400, detail="没有收到文件")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile as e:
+        raise HTTPException(status_code=400, detail="这不是一个 zip 包（请选「批量导出」出的那个 .zip 原文件）") from e
+    with zf:
+        names = zf.namelist()
+        sites_name = _pick_archive_member(names, "sites.csv") or _pick_archive_member(names, "sites.xlsx")
+        if not sites_name:
+            raise HTTPException(status_code=400,
+                                detail="归档包里没有 sites.csv / sites.xlsx（请选「批量导出」出的那个 .zip 原文件）")
+        links_name = _pick_archive_member(names, "entry_links.csv")
+        sites_blob = _read_archive_member(zf, sites_name)
+        links_text = (_read_archive_member(zf, links_name).decode("utf-8-sig", errors="replace")
+                      if links_name else "")
+    file_label = "sites.csv" if sites_name.endswith(".csv") else "sites.xlsx"
+    sites_text = (sites_blob.decode("utf-8-sig", errors="replace") if file_label == "sites.csv"
+                  else _xlsx_to_csv_text(sites_blob))
+
+    store = _store()
+    # 🔴 「已存在」名单必须在**导入之前**读：导完再读，刚进去的那批也会被当成"已存在"
+    have = {bare_domain(r.get("domain") or "") for r in store.list(tenant)}
+    _csv_mode, skipped, candidates, errors = _collect_site_candidates(sites_text)
+    errors = [{**e, "file": file_label} for e in errors]
+    fresh = []
+    for c in candidates:
+        if bare_domain(c["domain"]) in have:
+            skipped += 1  # 已存在的站：站点行跳过（它的入口链接照常并入，见下）
+            continue
+        fresh.append(c)
+    try:
+        added, dedup_errors = store.create_batch(tenant, fresh, username)
+    except ValueError as e:
+        raise HTTPException(status_code=400 if "不存在" not in str(e) else 404, detail=str(e))
+    errors.extend({"file": file_label, "line": fresh[de["index"]]["line"], "reason": de["reason"]}
+                  for de in dedup_errors)
+
+    urls_added, urls_skipped = 0, 0
+    links_lines = links_text.splitlines()
+    if any(ln.strip() for ln in links_lines):
+        first = next((ln for ln in links_lines if ln.strip()), "")
+        head = [c.lstrip("\ufeff").strip().lower() for c in (_parse_csv_line(first) or [])]
+        if "url" not in head:
+            errors.append({"file": "entry_links.csv", "line": 1,
+                           "reason": "表头里没有 url 列（这不是站点档案归档包里的入口链接表？）"})
+        else:
+            groups: dict[str, list[tuple[int, list[str]]]] = {}
+            for i, raw_line in enumerate(links_lines, start=1):
+                if not raw_line.strip() or raw_line.lstrip().startswith("#"):
+                    continue
+                row = _parse_csv_line(raw_line)
+                if not row or (row[0] or "").lstrip("\ufeff").lower().strip() == "site_name":
+                    continue  # 表头行本身
+                cells = {head[j]: (row[j] if j < len(row) else "") for j in range(len(head))}
+                key = bare_domain(cells.get("site_domain") or "")
+                if not key:
+                    errors.append({"file": "entry_links.csv", "line": i,
+                                   "reason": "缺 site_domain，无法判断这些链接属于哪个站点"})
+                    continue
+                groups.setdefault(key, []).append((i, row))
+            by_domain = {bare_domain(r.get("domain") or ""): r for r in store.list(tenant)}
+            for key, entries in groups.items():
+                target = by_domain.get(key)
+                if target is None:
+                    for orig, _row in entries:
+                        errors.append({"file": "entry_links.csv", "line": orig,
+                                       "reason": f"台账里没有主域名为 {key} 的站点：请先把这个站点导进来"})
+                    continue
+                # 剥掉前置两列归属 → 组内小 CSV，喂**同一套**入口链接解析器（含 parse_override / 类型闸）
+                # 🔴 表头和数据行必须用**同一组下标**：只删表头那两格而数据行照旧全写 ⇒ 整行列错位
+                # （`url` 头对上 `site_name` 值），症状是"启用状态无法识别: https://…"，与真实原因毫无关系。
+                keep = [j for j, c in enumerate(head) if c not in set(SITE_URL_LEAD_COLS)]
+                buf = io.StringIO()
+                w = csv.writer(buf)
+                w.writerow([head[j] for j in keep])
+                line_map: dict[int, int] = {}
+                for n, (orig, row) in enumerate(entries, start=2):  # 1 = 表头
+                    w.writerow([row[j] if j < len(row) else "" for j in keep])
+                    line_map[n] = orig
+                cands, skipped_n, errs = _collect_url_candidates(tenant, buf.getvalue(), "list", True)
+                urls_skipped += skipped_n
+                for e in errs:
+                    errors.append({"file": "entry_links.csv", "line": line_map.get(e["line"], e["line"]),
+                                   "reason": e["reason"]})
+                try:
+                    n_added, dedup = store.add_url_batch(tenant, target["id"], cands)
+                except ValueError as e:
+                    for orig, _row in entries:
+                        errors.append({"file": "entry_links.csv", "line": orig, "reason": str(e)})
+                    continue
+                urls_added += n_added
+                for de in dedup:
+                    c = cands[de["index"]]
+                    errors.append({"file": "entry_links.csv", "line": line_map.get(c["line"], c["line"]),
+                                   "reason": de["reason"]})
+                _ingest_col_types(tenant, (c["col_type"] for c in cands))
+    _log(request, "站点档案归档导入",
+         f"sites_added={added} skipped={skipped} urls_added={urls_added} errors={len(errors)}")
+    return {"added": added, "skipped": skipped, "errors": errors,
+            "urls_added": urls_added, "urls_skipped": urls_skipped}
 
 
 @router.post("/data-sources")
@@ -700,35 +926,27 @@ async def export_ds_urls(ds_id: str, request: Request):
     )
 
 
-@router.post("/data-sources/{ds_id}/urls/batch")
-async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
-    """批量导入入口链接，坏行不中断。两种输入：
+def _collect_url_candidates(tenant: str, text: str, default_type: str,
+                            default_enabled: bool) -> tuple[list[dict], int, list[dict]]:
+    """单站入口链接表文本 → `(candidates, skipped, errors)`。
 
-    - **导出的 CSV 备份**（首行表头 = `export.URL_EXPORT_COLS`，按**列名**取，单元格带引号也认）
-      → **全字段还原**：enabled 是/否、url_type 白名单、模板血缘存在性逐行校验；
-      `col_type` 栏目类型原样还原（≤50 截断）；`parse_override` 从 JSON 单元格还原并做选择器语法闸；
-      `created_at` 不还原（落库记当前时间）。与 GET .../urls/export 互为文件对。
-      ⚠️ 按列名取 ⇒ 表头里没有的列在旧文件上自然缺省；但**导出侧发了、这里不认**的列会
-      **静默丢**（`parse_override` 就这么丢了很久，本仓把它当 bug 修，而不是当"可选"）。
-    - **旧式纯文本**（每行「URL[,描述]」，容忍中文逗号）→ 兼容，类型/启用取请求默认。
+    两种输入形态（判据 = 首条非空/非注释行的首格是不是 `url`）：
 
-    行级校验（http(s)/SSRF/黑名单/模板）逐条做，落库由 store.add_url_batch 单次写
-    （P2-A7：取代逐条 add_url 的 O(N²) 深拷贝）。重复 URL 等批次级错误按行号回填。
+    - **CSV 表头模式**（首行表头 = `export.URL_EXPORT_COLS`，**按列名**取）→ 全字段还原；
+    - **旧式纯文本**（每行「URL[,描述]」，容忍中文逗号）→ 类型/启用取 `default_type` / `default_enabled`。
+
+    `default_*` 由调用方从请求上取（两条入口的默认值来源不同：单站入口链接接口的 body /
+    归档导入的固定值）。只做行级校验，落库与批次级回填留在调用方。
+    🔴 `tenant` 是**形参不是全局**：模板血缘存在性（`template_id`）校验要按租户查模板库，
+    漏了它会当场 `NameError` —— 只有"表里真有 template_id 列且非空"的行才走到，静默面很窄。
     """
-    _require_role(request, "admin")
-    tenant = get_tenant(request)
-    store = _store()
-    text = (req or {}).get("text") or ""
-    text = text.lstrip("\ufeff")  # 剥文件 BOM：csv.reader 对 BOM 开头的行不识别引号（首格整段当字段），须先在文本层剥
-    default_type = (req or {}).get("url_type") or "list"
-    default_enabled = bool((req or {}).get("enabled", True))
     lines = text.splitlines()
     # 首条非空/非注释行判 CSV 表头模式（真引号解析 + 列映射），否则旧式两列文本
     first = next((ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")), "")
     head = _parse_csv_line(first)
     csv_mode = bool(head and head[0].lstrip("\ufeff").lower().strip() == "url")
     col = {name.lower().lstrip("\ufeff").strip(): i for i, name in enumerate(head)} if csv_mode else {}
-    added, skipped, errors = 0, 0, []
+    skipped, errors = 0, []
     candidates: list[dict] = []  # [{line, url, url_desc, url_type, enabled, remark, template_id, col_type, parse_override}]
     for i, raw in enumerate(lines, start=1):
         line = raw.strip()
@@ -801,6 +1019,36 @@ async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
         candidates.append({"line": i, "url": url, "url_desc": url_desc, "url_type": url_type,
                            "enabled": en, "remark": remark, "template_id": template_id,
                            "col_type": col_type or "", "parse_override": parse_override})
+    return candidates, skipped, errors
+
+
+@router.post("/data-sources/{ds_id}/urls/batch")
+async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
+    """批量导入入口链接，坏行不中断。两种输入：
+
+    - **导出的 CSV 备份**（首行表头 = `export.URL_EXPORT_COLS`，按**列名**取，单元格带引号也认）
+      → **全字段还原**：enabled 是/否、url_type 白名单、模板血缘存在性逐行校验；
+      `col_type` 栏目类型原样还原（≤50 截断）；`parse_override` 从 JSON 单元格还原并做选择器语法闸；
+      `created_at` 不还原（落库记当前时间）。与 GET .../urls/export 互为文件对。
+      ⚠️ 按列名取 ⇒ 表头里没有的列在旧文件上自然缺省；但**导出侧发了、这里不认**的列会
+      **静默丢**（`parse_override` 就这么丢了很久，本仓把它当 bug 修，而不是当"可选"）。
+    - **旧式纯文本**（每行「URL[,描述]」，容忍中文逗号）→ 兼容，类型/启用取请求默认。
+
+    ⚠️ 本入口认的表**首格必须是 `url`** —— 这正是归档包里的 `entry_links.csv` 认不出来的原因
+    （那表前面有两列站点归属，刻意如此，见 `export.SITE_URL_LEAD_COLS`）。跨站回导走
+    `POST /data-sources/import-archive`；解析口径与它**共用** `_collect_url_candidates`。
+
+    行级校验（http(s)/SSRF/黑名单/模板）逐条做，落库由 store.add_url_batch 单次写
+    （P2-A7：取代逐条 add_url 的 O(N²) 深拷贝）。重复 URL 等批次级错误按行号回填。
+    """
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    store = _store()
+    text = (req or {}).get("text") or ""
+    text = text.lstrip("\ufeff")  # 剥文件 BOM：csv.reader 对 BOM 开头的行不识别引号（首格整段当字段），须先在文本层剥
+    default_type = (req or {}).get("url_type") or "list"
+    default_enabled = bool((req or {}).get("enabled", True))
+    candidates, skipped, errors = _collect_url_candidates(tenant, text, default_type, default_enabled)
     try:
         added, dedup_errors = store.add_url_batch(tenant, ds_id, candidates)
     except ValueError as e:
