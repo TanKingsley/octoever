@@ -843,6 +843,34 @@ def test_env_example_is_loadable_as_the_real_env(monkeypatch):
     assert "NPM_CONFIG_REGISTRY" in s.mcp_ext_stdio_env
 
 
+def test_stdio_env_default_carries_download_mirrors(monkeypatch):
+    """🔴 两条**下载源镜像**必须是 `mcp_ext_stdio_env` 的**代码默认值**（2026-10-07 抬上来）。
+
+    为什么值得做成判据、而不是只留在 `.env.example` 里：模板只保护**新**部署
+    （`cp .env.example .env`），而**升级**部署手里是**旧 `.env`** —— 少这一项 ⇒ 子进程退回
+    `registry.npmjs.org` ⇒ `npx` 卡在 TCP 连接上、`initialize` 握手 60s 后超时，而报错长得
+    **像第三方服务挂了**。2026-10-07 现网原样踩到过：
+    `server=yfinance_mcp 发现失败: Request 'initialize' timed out`（排查绕了很远）。
+
+    同时钉住**反面**：`HOME` ⛔ 不许进这个默认值。`/app/data/mcp-home` 是 Docker 专属路径，
+    非 Docker 跑（`run.sh`）时它建不出来 ⇒ 同样是"报错像网络故障"，而且是从"配置得挺对"
+    变成**悄悄坏掉**（见 `_stdio_params` 那段注释）。要持久缓存由 `.env` 显式给。
+
+    变异：S9 —— 把 `mcp_ext_stdio_env` 的默认值改回 `{}` ⇒ 本用例红。
+    """
+    from octoever.config import Settings
+
+    # 本机 shell 若导出过它，会盖掉默认值（与上面那条用例同一条环境依赖）⇒ 先清掉
+    monkeypatch.delenv("MCP_EXT_STDIO_ENV", raising=False)
+    s = Settings(_env_file=None)
+    assert s.mcp_ext_stdio_env.get("NPM_CONFIG_REGISTRY"), (
+        "NPM_CONFIG_REGISTRY 不在代码默认值里 ⇒ 拿旧 .env 升级的部署会静默退回官方源")
+    assert s.mcp_ext_stdio_env.get("UV_DEFAULT_INDEX")
+    assert "HOME" not in s.mcp_ext_stdio_env, (
+        "HOME 不许进代码默认值：/app/data/mcp-home 是 Docker 专属路径，"
+        "非 Docker 部署会因此静默坏掉")
+
+
 # 白名单命令 → 「出厂镜像里它从哪来」的**逐字封条**（在 Dockerfile 的**指令行**上找）。
 # 🔴 这张表是**显式登记**，⛔ 不是"搜到字面量就算过"：新加一个白名单命令时，要么在
 #    Dockerfile 里真装上并在下面指认一行，要么登记进 `_BASE_IMAGE_PROVIDES`（基底自带）
@@ -981,4 +1009,17 @@ MUTATIONS = [
              "        BUN_IMAGE: ${BUN_IMAGE:-oven/bun:1}"),
         )]),
     ], ["tests/test_mcp_ext_stdio.py::test_compose_build_args_are_identical_across_services_sharing_the_image"]),
+
+    # ⚠️ S9 与 S5/S6 **方向相反**：那两条改的是"出厂模板/解析"，这条改的是**代码默认值**。
+    #    少了两条下载源 ⇒ 子进程退回 `registry.npmjs.org` ⇒ `npx` 卡住、"initialize" 超时，
+    #    而报错长得像第三方服务的问题（2026-10-07 现网原样踩到）。
+    #    锚点必须带下面那个 `}` 才唯一（上面两行在 `.env.example` 里也有一份，但那是另一个文件；
+    #    同一文件里这两行只出现在这个默认值里）。
+    ("S9  下载源镜像退回代码默认 `{}`（拿旧 .env 升级的部署静默退回官方源）", [
+        ("src/octoever/config.py", [(
+            ('        "NPM_CONFIG_REGISTRY": "https://registry.npmmirror.com",\n'
+             '        "UV_DEFAULT_INDEX": "https://pypi.tuna.tsinghua.edu.cn/simple",\n'
+             '    }'),
+            '    }')]),
+    ], ["tests/test_mcp_ext_stdio.py::test_stdio_env_default_carries_download_mirrors"]),
 ]

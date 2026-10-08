@@ -4,7 +4,7 @@
 >
 > 仍准确的部分：§1 两库分离、§4 NL→SQL 管线图、§6 多租户、§10 安全体系、§5 存储分层（已修订于 [data-storage-landscape.md](data-storage-landscape.md)）。
 >
-> 已滞后需以 [onboarding.md](onboarding.md)（权威现状总纲）为准的部分：系统已是 **四大引擎**（NL2SQL + 爬虫采集 `crawl/` + 智能提取 `extraction/` + 语义层/看板/KB）；前端**三套并存**（CDN 主工作台 + `frontend-crawl/`→`crawl-dist/` + `frontend-extraction/`→`extraction-dist/`）；docker-compose 已 **3→5 服务**（新增 mysql + redis）。权威地图见 [crawler-code-map.md](crawler-code-map.md)、`src/octoever/api/routes.py`、[models/](../src/octoever/models/)。
+> 已滞后需以 [onboarding.md](onboarding.md)（权威现状总纲）为准的部分：系统已是 **四大引擎**（NL2SQL + 爬虫采集 `crawl/` + 智能提取 `extraction/` + 语义层/看板/KB）；前端**三套并存**（CDN 主工作台 + `frontend-crawl/`→`crawl-dist/` + `frontend-extraction/`→`extraction-dist/`）；docker-compose 已 **3→6 服务**（新增 mysql + redis + asr 语音转写侧车）。权威地图见 [crawler-code-map.md](crawler-code-map.md)、`src/octoever/api/routes.py`、[models/](../src/octoever/models/)。
 
 **原版本标记：** 最后更新 2026-08-13 | 适用版本 v0.25.x（已滞后，见上）
 
@@ -78,7 +78,7 @@ octoever/
 ├── tests/                     ← pytest 测试
 ├── data/                      ← 运行时数据（SQLite 库、ChromaDB、模型缓存）
 ├── alembic/                   ← 数据库迁移（元数据库）
-├── docker-compose.yml         ← 5 服务编排（octoever + reranker + chromadb + mysql + redis）
+├── docker-compose.yml         ← 6 服务编排（octoever + reranker + asr + chromadb + mysql + redis）
 ├── Dockerfile
 ├── run.sh                     ← 本地一键启动
 ├── .env.example               ← 配置模板
@@ -368,7 +368,7 @@ docker-compose.yml
     └── healthcheck: /dev/tcp
 ```
 
-> ⚠️ 上文为 v0.25 时的 3 服务编排（octoever/reranker/chromadb）。当前 compose 已含 **5 服务**（另加 `mysql` 元库/业务库容器与 `redis`），详情以 [docker-compose.yml](../docker-compose.yml) 与 [deploy.md](deploy.md) 为准。
+> ⚠️ 上文为 v0.25 时的 3 服务编排（octoever/reranker/chromadb）。当前 compose 已含 **6 服务**（另加 `mysql` 元库/业务库容器、`redis` 缓存、`asr` 语音转写侧车），详情以 [docker-compose.yml](../docker-compose.yml) 与 [deploy.md](deploy.md) 为准。
 
 详细逐步部署见 [deploy.md](deploy.md)。
 
@@ -438,6 +438,6 @@ tests/
 | **认证** | JWT (HS256) + bcrypt | 多租户 payload，24h 过期 |
 | **前端** | Vue 3（CDN + Vite 双模式） | 主工作台 CDN 无构建，提取前端 Vite |
 | **图表/编辑器** | ECharts + CodeMirror | 可视化 + SQL 编辑 |
-| **容器化** | Docker 多阶段构建 + docker-compose | 5 服务（octoever/reranker/chromadb/mysql/redis） |
+| **容器化** | Docker 多阶段构建 + docker-compose | 6 服务（octoever/reranker/asr/chromadb/mysql/redis） |
 | **CI** | GitHub Actions | lint + mypy + pytest + Docker build |
 | **测试** | pytest | 60% 覆盖率底线 |

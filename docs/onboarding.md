@@ -139,7 +139,7 @@ make dev                      # PYTHONPATH=src python -m octoever.main → http:
 | `make frontend` | 构建 extraction 前端 → `static/extraction-dist/` |
 | `make docker` | Docker 构建 + compose up |
 
-> 本地无 Docker 时用 `.env.example` 默认 SQLite 即可；Docker 部署（5 服务：octoever/reranker/chromadb/mysql/redis）见 [deploy.md](deploy.md)（在维护）+ [server-upgrade-runbook.md](server-upgrade-runbook.md)（升级专用）。
+> 本地无 Docker 时用 `.env.example` 默认 SQLite 即可；Docker 部署（**6 个容器**：octoever/reranker/asr/chromadb/mysql/redis，其中 `asr` 语音转写可选、非默认必开）见 [deploy.md](deploy.md)（在维护）+ [server-upgrade-runbook.md](server-upgrade-runbook.md)（升级专用）。
 
 **前端改动须知**：crawl/extraction 是 Vite 工程，改完**要重新 build** 并提交产物 hash；主工作台是 CDN 无构建、改 js/css 直接生效（`{{CACHE_VER}}` 自动按文件 mtime 换版本，前端改动无需重启后端；**Python 改动需重启**）。
 

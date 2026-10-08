@@ -559,13 +559,33 @@ class Settings(BaseSettings):
     # 🔴 **这不是安全边界**：`npx`/`python` 本身就是任意代码启动器，它只防手滑。
     mcp_ext_stdio_commands: str = ""
     # 平台**强加**给每个 stdio 子进程的环境变量（先于管理员在 `/admin/mcp-ext` 里声明的 env，
-    # 后者可覆盖它）。用途只有一个：镜像/网络相关基线，例如
-    #   MCP_EXT_STDIO_ENV={"HOME":"/app/data/mcp-home","NPM_CONFIG_REGISTRY":"https://registry.npmmirror.com"}
+    # 后者可覆盖它）。用途只有一个：镜像/网络相关基线。
     # ⚠️ `HOME` 若不给，平台会回落到 `<临时目录>/octoever-mcp-home` 并自动建目录 ——
     #    镜像里 `useradd octoever` **没有 `-m`**，不注入 HOME 的话 `npx`/`uvx` 建不了缓存，
     #    报错长得像网络故障。
     # 🔴 **本项只放非凭据变量**（同上：凭据走 `/admin/mcp-ext` 的加密 env，不进这里）。
-    mcp_ext_stdio_env: dict[str, str] = {}
+    #
+    # 🔴 **出厂默认值 = 两条下载源镜像**（2026-10-07）。此前这里是 `{}`，镜像配置**只**写在
+    #    `.env.example` ⇒ 从**旧模板**抄来的 `.env`（升级场景，本仓最常发生的一种）会静默
+    #    退回 `registry.npmjs.org`：子进程卡在 TCP 连接上、`initialize` 握手 60s 后超时，
+    #    而报错长得**像第三方服务的问题**。现网原样踩到过一次 ——
+    #    `server=yfinance_mcp 发现失败: Request 'initialize' timed out`，
+    #    排查绕了很远（先怀疑包名、再怀疑白名单、最后才查到 `.env` 缺这一行）。
+    #    ⇒ 抬成代码默认：**任何缺这一项的 `.env` 都自动拿到它**，与旧模板无关。
+    #    ⚠️ 与库里的值**整体替换**（不是逐键合并）⇒ 要自定义源就得把整条 JSON 写全，
+    #       只写 `{"HOME":…}` 会把下面这两条**一起丢掉**。
+    #    ⚠️ 想彻底不要镜像（境外部署想要官方源）：`.env` 里写 `MCP_EXT_STDIO_ENV=`（空串
+    #       ⇒ 下面那个 validator 归 `{}` ⇒ 真的什么都不强加）。
+    mcp_ext_stdio_env: dict[str, str] = {
+        # ⛔ **别把 `HOME` 也放进这个默认值**：`/app/data/mcp-home` 是 **Docker 专属路径**，
+        #    本地非 Docker 跑（`run.sh`）时它建不出来/不可写 ⇒ `npx`/`uvx` 建不了缓存、
+        #    报错又长得**像网络故障**，正是 `_stdio_params` 那段注释警告的形状，
+        #    而且是**从"配置得挺对"变成"悄悄坏掉"**。不给 HOME 时 `_stdio_params` 会回落到
+        #    `<临时目录>/octoever-mcp-home` 并**建得出来**（任何平台都可写，只是不持久）。
+        #    要持久缓存是**部署侧**的事，由 `.env.example` 那行显式给（那里同时给了 HOME）。
+        "NPM_CONFIG_REGISTRY": "https://registry.npmmirror.com",
+        "UV_DEFAULT_INDEX": "https://pypi.tuna.tsinghua.edu.cn/simple",
+    }
     # STDIO 专属的**全局在途上限**。🔴 为什么不复用 `mcp_ext_bulkhead_global`(32)：
     #    那个数是按「轻量 HTTP 连接」定的，而一次 stdio 调用 = **一整个解释器进程**
     #    （node 常驻 50–100MB）。32 个并发 node ≈3GB，而 compose 给容器 1.5G

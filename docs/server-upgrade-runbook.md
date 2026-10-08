@@ -32,6 +32,7 @@ git log -1 --format='%ci' -- requirements.txt Dockerfile  # ② 依赖/镜像定
 | ② **晚于** ①（requirements.txt 或 Dockerfile 改过） | **必须重建镜像**（见 §2） |
 | 只改了 `src/` 下的代码 | `git pull` + `docker compose restart`（见 §1） |
 | 本次带了数据库结构改动 | **额外**做 §4 的迁移（独立一步，restart 不会自动迁移） |
+| **`.env` 里可能有新增键**（旧部署升级几乎必然） | **额外**做 §2.5 的对照补齐（独立一步，缺键**不报错、只静默降级**） |
 
 > 本次实例：镜像 `2026-08-17`、依赖 `2026-09-06` → 缺 `cryptography / prometheus-client / cssselect / redis`
 > 四个运行时依赖（分别服务 SMTP/正文加密、爬虫观测指标、合规检查 CSS 选择器、试抓预览快照缓存）→ 必须重建。
@@ -56,26 +57,94 @@ docker compose restart octoever reranker
 
 ## 2. 重建镜像（依赖 / Dockerfile 已变的完整路径）
 
-依赖与 Dockerfile 落后时，重建 `octoever` 与 `reranker` —— **两个服务共用 `octoever:latest` 同一个镜像名，
-必须一起 build**，否则只 build 一个会把另一个也悄悄换到新镜像。
+依赖与 Dockerfile 落后时，重建 `octoever`、`reranker`、`asr` —— **三个服务共用 `octoever:latest`
+同一个镜像名，必须一起 build**，否则只 build 一个会把另外两个也悄悄换到新镜像（`asr` 是语音输入服务，
+2026-09 之后才加的，老 runbook 只写了前两个）。
 
 ```bash
 cd <服务器仓库目录>
 git pull
 
 # 默认：不带 JS 渲染（镜像精简）
-docker compose build octoever reranker
+docker compose build octoever reranker asr
 docker compose up -d
 ```
 
 要启用可选 JS 渲染（`fetch.render="playwright"`，Dockerfile build-arg）时，构建前置该变量：
 
 ```bash
-ENABLE_PLAYWRIGHT=1 docker compose build octoever reranker && docker compose up -d
+ENABLE_PLAYWRIGHT=1 docker compose build octoever reranker asr && docker compose up -d
 # 首次构建会多下 chromium ~150MB + 系统库；之后同一镜像不开也不需反复建
 ```
 
-重建很慢是正常的：要重拉 CPU 版 torch + 全量依赖（国内源已写进 Dockerfile）。等待期间可先做 §4 的准备判断。
+重建很慢是正常的：要重拉 CPU 版 torch + 全量依赖（国内源已写进 Dockerfile）。等待期间可先做 §2.5 的
+配置对照与 §4 的准备判断。
+
+---
+
+## 2.5 对照 `.env.example` 补齐新增键（升级必做 —— 缺键不报错，只静默降级）
+
+**为什么单独立一节**：`.env` 不进 `git pull` 的 diff（它在 `.gitignore` 里），所以「代码升级了、配置没跟上」
+是**整条升级路径上唯一不会自己报错的一步**。每一种缺键都表现为「某个功能悄悄不工作」，而报错位置离根因很远。
+
+> 真实实例（2026-10-07 现网）：老 `.env` 缺 `MCP_EXT_STDIO_ENV` ⇒ stdio 外部工具点「检测」**永远转圈**，
+> 后台 60 秒后才出一条 `Request 'initialize' timed out` —— 看着像第三方服务挂了，实际是子进程走官方
+> npm 源卡在 TCP 上。
+
+**第一步：一条命令列出差异**（打印「模板里有、你的 `.env` 里没有」的键）
+
+```bash
+cd <服务器仓库目录>
+comm -23 \
+  <(grep -o '^[A-Z][A-Z0-9_]*' .env.example | sort -u) \
+  <(grep -o '^[A-Z][A-Z0-9_]*' .env       | sort -u)
+```
+
+⚠️ 出来的清单**不能无脑全抄** —— 下面分三档。
+
+### 第一档：必须逐字对上（缺 = 静默降级）
+
+| 键 | 代码默认值 | 缺了会怎样 |
+|---|---|---|
+| `MCP_ALLOWED_HOSTS` | `127.0.0.1,localhost,127.0.0.1:8000,localhost:8000` | 代码默认只认 localhost ⇒ **经域名 / nginx 访问时所有 MCP 请求 421**。🔴 SDK **不支持通配符**（写 `*` 一个都匹配不上），必须把对外域名**逐个列举**，带端口的写法另列一条 |
+| `MCP_EXT_STDIO_ENV` | 两条国内下载源（2026-10-07 起进代码默认） | 缺 ⇒ 子进程走官方源 ⇒ `npx` 卡在 TCP ⇒ `initialize` 超时（`mcp_ext_read_timeout` 默认 60s）。⚠️ 该项是**整体替换不是逐键合并** ⇒ 自定义要把三样写全；非 Docker 部署把 `HOME` 改成本机可写目录或整项删掉 |
+| `FORWARDED_ALLOW_IPS` | `""`（运行时回落 `127.0.0.1`） | 不信任 `X-Forwarded-*` ⇒ 反代后拿不到真实协议 ⇒ **邀请链接会生成 `http://` 而不是 `https://`**（备案域名走 HTTPS 时踩），限流也按代理 IP 算 |
+| `RATE_LIMIT_TRUSTED_PROXIES` | `""` | 不采信 `X-Forwarded-For` ⇒ 所有客户端**塌缩成同一个代理 IP** ⇒ 全站共享一份「每 IP」配额（不报错，是某天突然全员 429）。建议与上一项保持一致（如 `172.17.0.1`） |
+
+### 第二档：🔴 一旦用了就别事后补（补 = 旧数据解不开）
+
+| 键 | 代码默认值 | 留空时 |
+|---|---|---|
+| `EMAIL_ENCRYPTION_KEY` | `""` ⇒ 回退 `sha256("octoever:email:v1:" + JWT_SECRET)` | **开箱可用**，只是与 JWT 密钥耦合 |
+| `CRAWL_CONTENT_ENCRYPTION_KEY` | `""` ⇒ 回退 `sha256(盐 + JWT_SECRET)` | 同上 |
+
+🔴🔴 **这两个密钥有一条不对称的坑**：回退派生与独立密钥产出的**是两把不同的钥匙**。
+
+- 一开始就设 → 无感。
+- 跑了一阵才补上 → **旧密文全部解不开**，而且表现不是崩溃、是**静默丢东西**：
+  - SMTP 密码：`_decrypt_secret` fail-closed **返回空串**（设置页那格变空、发信静默失败）；
+  - 采集正文：`decrypt_text` 解不开时**返回原密文串**（用户看到一串 `oc1:...`）。
+
+⇒ 要么**第一次部署时**就设好并长期锁定（**换钥同样 = 旧正文解不开**），要么就别动它。
+
+### 第三档：留空无害（按需）
+
+- 不用邮件功能 ⇒ `SMTP_*` 一组全空；
+- `ENABLE_PLAYWRIGHT` 只是 build-arg，不必进 `.env`；
+- `TENANTS` / 策展类开关等留空即出厂行为。
+
+### 改完 `.env` 必须**重建容器**（`restart` 不重读 `env_file`）
+
+```bash
+docker compose up -d octoever        # ⚠️ 是 up -d，不是 restart
+# restart 只重启进程，.env 的改动不会进容器
+```
+
+核对已生效：
+
+```bash
+docker compose exec octoever printenv | grep -E 'MCP_ALLOWED_HOSTS|FORWARDED_ALLOW_IPS|MCP_EXT_STDIO_ENV'
+```
 
 ---
 
@@ -372,7 +441,10 @@ curl -s localhost:8000/metrics | head -5                     # prometheus 文本
 | **`stamp head` 吞掉改主键类迁移** | 版本号显示 head，但表结构是旧的 → 新代码读新列报错 | **§4.6**：`stamp` 到该迁移**之前** → `upgrade head`；`stamp` 只写版本号，倒回去安全 |
 | 老表列宽未加宽 | 写超长 rule_id 等 MySQL 严格模式报错 | §4.4 定向 `MODIFY` |
 | 迁移半路失败 | `alembic current` 停在中间版本 | 先看停点，别整跑；必要时 §4.3 收敛 |
-| reranker 单独 build | 两个服务镜像互相覆盖 | 永远 `docker compose build octoever reranker` 一起 |
+| reranker / asr 单独 build | 服务镜像互相覆盖（三个共用 `octoever:latest`） | 永远 `docker compose build octoever reranker asr` 一起 |
+| **旧 `.env` 缺新增键** | 功能**静默降级**、报错位置离根因很远（如 stdio 检测卡住 → 60s 后 `initialize timed out`） | **§2.5**：`comm` 列差异 → 按三档补齐 → `docker compose up -d`（**不是 `restart`**） |
+| 改了 `.env` 只 `restart` | 新键**没进容器**，改了跟没改一样 | `docker compose up -d octoever`（`restart` 不重读 `env_file`） |
+| 事后补 `EMAIL/CRAWL_CONTENT_ENCRYPTION_KEY` | 旧密文解不开 ⇒ SMTP 密码变空、采集正文显示 `oc1:...` | **§2.5 第二档**：要么首部署就设、要么别动（回退派生与独立键是两把钥匙） |
 | 给 `octoever` 扩副本/加 `--workers` | 「终止任务」报 409「该任务正由其它服务实例执行」，任务停不下来 | 当前是**单进程**设计（终止信号是进程内字典、停机排干只覆盖本进程）——**保持 1 副本**；要横向扩须先补跨进程终止，见 [deploy.md](deploy.md) §4「已知限制 · 任务终止」 |
 
 ---
@@ -384,9 +456,13 @@ curl -s localhost:8000/metrics | head -5                     # prometheus 文本
 docker inspect octoever --format '{{.Created}}'
 git log -1 --format='%ci' -- requirements.txt Dockerfile
 
+# 对照 .env.example 看缺了哪些新增键（§2.5）
+comm -23 <(grep -o '^[A-Z][A-Z0-9_]*' .env.example | sort -u) \
+         <(grep -o '^[A-Z][A-Z0-9_]*' .env       | sort -u)
+
 # 重建 + 升级 + 迁移（create_all 库形态，推荐顺序）
 git pull
-docker compose build octoever reranker && docker compose up -d
+docker compose build octoever reranker asr && docker compose up -d
 docker compose exec -T octoever python - <<'PY'
 from octoever.models import Base, get_meta_engine
 Base.metadata.create_all(bind=get_meta_engine())
