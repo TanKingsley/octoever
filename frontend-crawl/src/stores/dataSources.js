@@ -305,12 +305,16 @@ export const useDataSourceStore = defineStore('dataSources', () => {
 
   /* 批量导出站点台账（后端生成 CSV/XLSX → fetch→blob→下载，Bearer 鉴权；admin+）。
      与「批量导入」互为镜像。成功不 toast（文件本身即反馈）；失败 toast 并 rethrow。
-     ids 可给勾选子集（默认空 = 整表，即备份/交接镜像）。 */
-  async function exportSites(fmt = 'csv', ids = []) {
+     ids 可给勾选子集（默认空 = 整表，即备份/交接镜像）。
+     withUrls=true 时后端改出 zip（sites.<fmt> + entry_links.csv + README.txt），扩展名随之变 zip；
+     文件名仍从 Content-Disposition 取（那次后端就发 .zip），故这里的回落名按 withUrls 给对扩展。 */
+  async function exportSites(fmt = 'csv', ids = [], withUrls = false) {
     try {
       const q = ids && ids.length ? '&ids=' + ids.join(',') : ''
-      const res = await app.api('/api/v1/crawl/data-sources/export?format=' + fmt + q, { _silent: true })
-      await saveBlob(res, 'sites_' + new Date().toISOString().slice(0, 10) + '.' + fmt)
+      const w = withUrls ? '&with_urls=1' : ''
+      const res = await app.api('/api/v1/crawl/data-sources/export?format=' + fmt + q + w, { _silent: true })
+      const ext = withUrls ? 'zip' : fmt
+      await saveBlob(res, 'sites_' + new Date().toISOString().slice(0, 10) + '.' + ext)
       return true
     } catch (e) {
       app.t(e.message || '导出失败', 'error')

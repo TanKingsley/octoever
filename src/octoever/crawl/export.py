@@ -348,27 +348,99 @@ def build_rows_export(rows: list[dict], fmt: str, *, attach_resolver: "AttachRes
 
 
 # 入口链接导出列（固定顺序即 CSV 表头；id 属内部键不导，与快照列跳过内部键同口径）
-# col_type=栏目类型（主题标注，v0.47）；旧行无值导空单元格
-URL_EXPORT_COLS = ("url", "url_desc", "url_type", "col_type", "enabled", "remark", "template_id", "created_at")
+# col_type=栏目类型（主题标注，v0.47）；parse_override=单 URL 解析覆盖（v0.49.1），dict → JSON 单元格；
+# 旧行无值导空单元格。
+URL_EXPORT_COLS = ("url", "url_desc", "url_type", "col_type", "enabled", "remark", "template_id",
+                   "parse_override", "created_at")
+
+# 入口链接表里嵌 `parse_override` 的那一列名（导入侧按名取，见 data_source_routes.batch_import_ds_urls）
+URL_PARSE_COL = "parse_override"
+
+
+def _url_cell(row: dict, c: str) -> str:
+    """入口链接行 → 单格文本。enabled 布尔转「是/否」；dict/list（parse_override）转 JSON。
+
+    ⚠️ dict 不能直接进 `_csv_escape` —— `_cell_text` 走 `str(v)` 会吐 Python repr（单引号、
+    True 而非 true），导入侧 `json.loads` 解不开 ⇒ 静默丢这一列，正是本列要修的病灶。
+    """
+    v = row.get(c)
+    if c == "enabled":
+        return "是" if v else "否"
+    if isinstance(v, (dict, list)):
+        # 空解析覆盖（声明式剔空后的 `{}`）导空格：与「空 = 不参与」同语义，也让人眼好读
+        return json.dumps(v, ensure_ascii=False) if v else ""
+    return "" if v is None else str(v)
 
 
 def url_rows_csv(urls: list[dict]) -> bytes:
     """站点入口链接清单 → CSV bytes（UTF-8 BOM + Excel 公式注入防护）。
 
     数据源档案「入口链接」归档 / 盘点导出：列固定（URL_EXPORT_COLS），
-    enabled 布尔转「是/否」便于 Excel 直读；created_at 保持 ISO 字符串原样。
+    enabled 布尔转「是/否」便于 Excel 直读；created_at 保持 ISO 字符串原样；
+    parse_override 转 JSON 单元格（导入侧还原，见 batch_import_ds_urls）。
     只读站点侧即可取数，不必经落库连接，故不走 run_rows_csv（表/连接语义不同）。
     """
     lines = [",".join(_csv_escape(c) for c in URL_EXPORT_COLS)]
     for r in urls or []:
-        vals = []
-        for c in URL_EXPORT_COLS:
-            v = r.get(c)
-            if c == "enabled":
-                v = "是" if v else "否"
-            vals.append("" if v is None else v)
-        lines.append(",".join(_csv_escape(x) for x in vals))
+        lines.append(",".join(_csv_escape(_url_cell(r, c)) for c in URL_EXPORT_COLS))
     return "\n".join(lines).encode("utf-8-sig")
+
+
+# 跨站入口链接表的归属两列（前置）。⚠️ 表头以 site_name 开头是**刻意**的：各站
+# 「入口链接」页的批量导入靠 `head[0] == "url"` 判 CSV 模式 ⇒ 本表**结构上不可能**被
+# 误当成单站导入文件吃进去（那层要的是单站、以 url 开头的表）。见 sites_archive_zip。
+SITE_URL_LEAD_COLS = ("site_name", "site_domain")
+
+
+def url_rows_csv_multi(pairs: list[tuple[dict, list[dict]]]) -> bytes:
+    """全部站点的入口链接 → 一张线性 CSV（`pairs` = [(站点 dict, 该站入口链接列表), ...]）。
+
+    每链接一行、前置 site_name/site_domain 两列做归属（站点台账是「一行一站」，入口链接是
+    一对多 ⇒ 合表会把站点表撑坏，故站点档案导出勾「含入口链接」时改出 zip 的两张表，
+    见 sites_archive_zip）。无链接的站点不产生行。
+    """
+    cols = list(SITE_URL_LEAD_COLS) + list(URL_EXPORT_COLS)
+    lines = [",".join(_csv_escape(c) for c in cols)]
+    for ds, urls in pairs or []:
+        lead = {"site_name": ds.get("name"), "site_domain": ds.get("domain")}
+        for r in urls or []:
+            merged = {**lead, **{c: _url_cell(r, c) for c in URL_EXPORT_COLS}}
+            lines.append(",".join(_csv_escape(merged.get(c)) for c in cols))
+    return "\n".join(lines).encode("utf-8-sig")
+
+
+_ARCHIVE_README = """\
+※ 这个 zip 里有什么
+
+  sites.{fmt}      站点台账主体 —— 与平时点「批量导出」拿到的那份**逐字节相同**
+  entry_links.csv  全部站点的入口链接，每链接一行（前置 site_name / site_domain 两列做归属）
+  README.txt       本说明
+
+入口链接为什么单独一张表：它是**一对多**（一个站点 N 条链接）。塞进站点表要么把表头撑坏、
+要么得把多条压进一个单元格里（Excel 里就没法筛选了）。想按站点看，用前两列筛即可。
+
+⚠️ 本包是**盘点 / 归档 / 交接**用的。
+   · 回导：把 sites.{fmt} 交给站点档案页的「批量导入」（与平时完全一样）。
+   · entry_links.csv **不要**拿去导入口链接 —— 它的表头以 site_name 开头，
+     各站「入口链接」页的批量导入认不出来（那层要的是单站、以 url 开头的表）。
+     入口链接的回导请在各站「入口链接」页用站级导出/导入配对做。
+"""
+
+
+def sites_archive_zip(sites_bytes: bytes, fmt: str, pairs: list[tuple[dict, list[dict]]]) -> bytes:
+    """站点台账 + 跨站入口链接表 + README → zip bytes（勾「含入口链接」时才走这条）。
+
+    站点主体原样打包（`sites.<fmt>` 就是单文件导出那份的字节），故**不破坏既有的
+    「导出 CSV ⇄ 批量导入」文件对**：不勾这个选项时逐字节与历史一致。
+    """
+    fmt = "xlsx" if (fmt or "").strip().lower() == "xlsx" else "csv"
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(f"sites.{fmt}", sites_bytes)
+        z.writestr("entry_links.csv", url_rows_csv_multi(pairs))
+        z.writestr("README.txt", _ARCHIVE_README.format(fmt=fmt))
+    return buf.getvalue()
+
 
 
 # 站点台账导出列（固定顺序即 CSV 表头；id 属内部键不导，与入口链接导出同口径）。

@@ -863,7 +863,8 @@ class TestDataSourceRoutes:
         lines = text.rstrip("\n").split("\n")
         head = lines[0]
         head_cells = [x.strip('"') for x in head.split(",")]
-        assert head_cells == ["url", "url_desc", "url_type", "col_type", "enabled", "remark", "template_id", "created_at"]  # 固定列序
+        assert head_cells == ["url", "url_desc", "url_type", "col_type", "enabled", "remark", "template_id",
+                              "parse_override", "created_at"]  # 固定列序（parse_override 于 v0.173 补入）
         body = "\n".join(lines[1:])
         assert '"https://example.com/home"' in body
         assert "首页" in body
@@ -1012,6 +1013,119 @@ class TestDataSourceRoutes:
         assert got["https://example.com/api"]["enabled"] is False
         assert got["https://example.com/api"]["remark"] == "含,逗号备注"
         assert got["https://example.com/api"]["col_type"] == ""
+
+    # ── parse_override 往返（v0.173 修：此前导出不发列、导入不认列 ⇒ 静默丢） ──
+
+    def test_export_urls_csv_carries_parse_override(self, _users):
+        """🔴 `parse_override` 必须进导出，且是 **JSON 单元格**（⛔ 不是 Python repr）。
+
+        病灶形状：`_cell_text` 走 `str(v)` 会吐 `{'content_selector': '…'}`（单引号、大写 True）
+        ⇒ 导入侧 `json.loads` 解不开 ⇒ **静默丢这一列**。本用例把「能解回同样的 dict」钉死。
+        顺带钉住 `dict` 不会被逗号拆列（真 CSV 解析后仍是完整一格）。
+        """
+        import csv as _csv
+        import io as _io
+        import json as _json
+        c = _client("ds_admin")
+        ds_id = c.post(URLS, json=_ds_payload()).json()["id"]
+        c.post(f"{URLS}/{ds_id}/urls", json={"url": "https://example.com/news", "url_type": "list",
+                                            "parse_override": {"content_selector": "div.article"}})
+        text = c.get(f"{URLS}/{ds_id}/urls/export").content.decode("utf-8-sig")
+        lines = text.rstrip("\n").split("\n")
+        head = next(_csv.reader(_io.StringIO(lines[0])))
+        row = next(_csv.reader(_io.StringIO(lines[1])))
+        raw = row[head.index("parse_override")]
+        assert raw.startswith("{"), f"应是 JSON 对象单元格，实得 {raw!r}（Python repr 就是那个病灶）"
+        assert _json.loads(raw) == {"content_selector": "div.article"}
+
+    def test_export_import_roundtrip_parse_override(self, _users):
+        """🔴 导出 → 导入另一个站：`parse_override` 一并往返。
+
+        没有这条时导入文档里那句「全字段还原」是**假的**：用户导出再导回，每条入口链接的
+        单 URL 定制解析无声消失（本仓把「导出侧发了、导入侧不认」当 bug，不当"可选"）。
+        没配过的链接照旧「不参与」（不凭空长出一个空 dict）。
+        """
+        c = _client("ds_admin")
+        a = c.post(URLS, json=_ds_payload(name="站A")).json()["id"]
+        b = c.post(URLS, json=_ds_payload(name="站B", domain="b.example.com")).json()["id"]
+        c.post(f"{URLS}/{a}/urls", json={"url": "https://example.com/news", "url_type": "list",
+                                         "parse_override": {"content_selector": "div.article"}})
+        c.post(f"{URLS}/{a}/urls", json={"url": "https://example.com/plain", "url_type": "list"})
+        text = c.get(f"{URLS}/{a}/urls/export").content.decode("utf-8")  # 不剥 BOM，验导入端 lstrip
+        assert c.post(f"{URLS}/{b}/urls/batch", json={"text": text}).json()["added"] == 2
+        got = {x["url"]: x for x in c.get(f"{URLS}/{b}/urls").json()}
+        assert got["https://example.com/news"]["parse_override"] == {"content_selector": "div.article"}
+        assert not got["https://example.com/plain"].get("parse_override")
+
+    def test_batch_import_parse_override_bad_cell_is_row_error(self, _users):
+        """`parse_override` 单元格坏了 ⇒ **行级报错**（不整批 400，好行照落）。"""
+        c = _client("ds_admin")
+        ds_id = c.post(URLS, json=_ds_payload()).json()["id"]
+        csv_text = (
+            "url,url_type,parse_override\n"
+            'https://example.com/a,list,"{不是 json"\n'                 # 非法 JSON
+            'https://example.com/b,list,"[""x""]"\n'                    # JSON 但不是对象
+            'https://example.com/c,list,"{""content_selector"": ""div.article""}"\n'  # 好行
+        )
+        body = c.post(f"{URLS}/{ds_id}/urls/batch", json={"text": csv_text}).json()
+        assert body["added"] == 1
+        assert [e["line"] for e in body["errors"]] == [2, 3]
+        assert "不是合法 JSON" in body["errors"][0]["reason"]
+        assert "必须是 JSON 对象" in body["errors"][1]["reason"]
+        rows = c.get(f"{URLS}/{ds_id}/urls").json()
+        assert [x["url"] for x in rows] == ["https://example.com/c"]
+        assert rows[0]["parse_override"] == {"content_selector": "div.article"}
+
+    def test_export_sites_with_urls_zip(self, _users):
+        """勾「含入口链接」⇒ 出 zip：sites.csv + entry_links.csv + README.txt。
+
+        🔴 关键不变式：**sites.csv 与不勾时那一份逐字节相同** ⇒ 与「批量导入」的文件对
+        契约完全不受影响（不勾时输出也逐字节不变）。入口链接表前置两列归属、无链接的站
+        不产生行；表头以 site_name 开头 ⇒ 结构上不可能被单站「入口链接」导入误吃。
+        """
+        import io as _io
+        import zipfile as _zip
+        c = _client("ds_admin")
+        a = c.post(URLS, json=_ds_payload(name="站A")).json()["id"]
+        c.post(URLS, json=_ds_payload(name="站B", domain="b.example.com"))  # 站B 无入口链接
+        c.post(f"{URLS}/{a}/urls", json={"url": "https://example.com/news", "url_type": "list", "col_type": "经济"})
+        c.post(f"{URLS}/{a}/urls", json={"url": "https://example.com/api", "url_type": "api"})
+
+        plain = c.get(f"{URLS}/export")
+        z = c.get(f"{URLS}/export?with_urls=1")
+        assert z.status_code == 200
+        assert "application/zip" in z.headers["content-type"]
+        assert '.zip"' in z.headers["content-disposition"]
+        zf = _zip.ZipFile(_io.BytesIO(z.content))
+        assert zf.namelist() == ["sites.csv", "entry_links.csv", "README.txt"]
+        assert zf.read("sites.csv") == plain.content        # 🔴 站点主体逐字节一致
+        links = zf.read("entry_links.csv").decode("utf-8-sig")
+        head, *rows = links.rstrip("\n").split("\n")
+        assert head.startswith('"site_name","site_domain","url"')
+        assert len(rows) == 2                               # 只有站A 的两条
+        assert '"站A","example.com"' in rows[0]
+        assert "站B" not in links                           # 无链接的站不产生行
+        assert "入口链接" in zf.read("README.txt").decode("utf-8")
+        # 默认路径不变：不带 with_urls 仍是纯 CSV，且不是 zip 容器
+        assert plain.headers["content-type"].startswith("text/csv")
+        assert not plain.content.startswith(b"PK")
+
+    def test_export_sites_with_urls_subset_and_xlsx(self, _users):
+        """`with_urls` 与 `ids` 子集、`format=xlsx` 正交：zip 里站点主体就是 xlsx。"""
+        import io as _io
+        import zipfile as _zip
+        pytest.importorskip("openpyxl")
+        c = _client("ds_admin")
+        a = c.post(URLS, json=_ds_payload(name="站A")).json()["id"]
+        c.post(URLS, json=_ds_payload(name="站B", domain="b.example.com"))
+        c.post(f"{URLS}/{a}/urls", json={"url": "https://example.com/news", "url_type": "list"})
+        z = c.get(f"{URLS}/export?format=xlsx&ids={a}&with_urls=1")
+        assert z.status_code == 200
+        zf = _zip.ZipFile(_io.BytesIO(z.content))
+        assert zf.namelist() == ["sites.xlsx", "entry_links.csv", "README.txt"]
+        assert zf.read("sites.xlsx").startswith(b"PK")       # xlsx 本身也是 zip 容器
+        # ids 子集：只有站A 的入口链接
+        assert "站B" not in zf.read("entry_links.csv").decode("utf-8-sig")
 
 
 # ───────────────────────── 栏目类型词表（col_type_suggest） ─────────────────────────

@@ -1010,6 +1010,14 @@ td .zero{color:var(--c-warning);font-weight:600}
   padding:12px 14px;margin-bottom:16px}
 .ds-toolbar > .search-input{flex:0 1 280px;min-width:200px}
 .ds-toolbar > .mini-select{flex-shrink:0}
+/* 「含入口链接」：导出按钮旁的修饰勾（勾上改出 zip）。内联复选框，跟 .btn-sm 同一行基线。
+   ⚠️ 刻意**不写 `cursor:help`** —— macOS 会把它画成问号光标（既有 `.ext-card-warn` 同族坑）；
+   说明一律走 `title` 原生 tooltip。⚠️ 勾选框**只挂 v-model**，⛔ 不挂 `@click`
+   （点击在 input 上、label 转发，挂 @click 会在 label 点击时双触发）。 */
+.ds-toolbar .ds-chk{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;
+  color:var(--c-text);white-space:nowrap;user-select:none;cursor:pointer}
+.ds-toolbar .ds-chk input{width:14px;height:14px;margin:0;accent-color:var(--c-primary);cursor:pointer}
+.ds-toolbar .ds-chk:hover{color:var(--c-primary)}
 
 /* 卡片 | 表格 视图切换 */
 .ds-view-toggle{display:inline-flex;border:1px solid var(--c-border);border-radius:9px;overflow:hidden;flex-shrink:0}

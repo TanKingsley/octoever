@@ -14,6 +14,7 @@ import copy
 import csv
 import io
 import ipaddress
+import json
 import logging
 import re
 from datetime import date
@@ -27,7 +28,8 @@ from ..utils.module_gate import require_module
 from .col_type_store import get_col_type_store
 from .data_source_store import (CAT_SEG_MAX, CAT_SEP, URL_TYPES,  # 分类解析口径单一事实源（后端只此一份）
                                 cat_join, cat_parts, get_data_source_store)
-from .export import DS_EXPORT_COLS, ds_rows_csv, ds_rows_xlsx, url_rows_csv  # 顶层 import 安全：export 模块顶只依赖 json/logging（versioning 在函数内懒 import）
+from .export import (DS_EXPORT_COLS, ds_rows_csv, ds_rows_xlsx,  # 顶层 import 安全：export 模块顶只依赖 json/logging（versioning 在函数内懒 import）
+                     sites_archive_zip, url_rows_csv, URL_PARSE_COL)
 from .security import bare_domain, find_blacklisted, find_internal_targets
 from .selector_lint import lint_parse_selectors
 from .source_store import as_bool  # CSV 布尔列归一（"False" 字符串不能当真）
@@ -505,12 +507,17 @@ async def rename_data_source_category(req: dict, request: Request):
 
 
 @router.get("/data-sources/export")
-async def export_data_sources(request: Request, format: str = "csv", ids: str = ""):
+async def export_data_sources(request: Request, format: str = "csv", ids: str = "", with_urls: int = 0):
     """站点台账批量导出为 CSV/XLSX（盘点 / 归档 / 交接用）。
 
     全字段（export.DS_EXPORT_COLS）：名称/主域名/附加授权域/分类/标签/描述/备注/启停 +
     access 传输键拉平（rate/timeout/retry/render/user_agent）+ 记账/时间/计数。
-    与入口链接导出的边界：**入口链接内容不在此**（各站 GET .../urls/export 单导，本导出只给 url_count）。
+
+    入口链接：**默认不在本表里**（它是 1:N，塞进「一行一站」会把表撑坏），只给 url_count。
+    要连入口链接一起拿 → `with_urls=1`，改出 **zip**：`sites.<fmt>`（就是上面这份，逐字节相同）
+    + `entry_links.csv`（全部站点的入口链接，每链接一行 + 站点归属两列）+ README.txt。
+    ⚠️ 不勾时输出**逐字节与历史一致** ⇒ 与批量导入的「文件对」契约不受影响。
+    （单站入口链接仍可各站 GET .../urls/export 单导，本开关是「一次拿全」的便捷路径。）
 
     凭据键 proxy/proxies 永不导（_redact_ds_for_api 兜底置空，防内嵌 user:pass@ 泄漏）；
     权限 admin+（与批量导入同面）。字面路径须先于 {ds_id} 声明（防路由遮蔽，见模块头注释）。
@@ -533,7 +540,11 @@ async def export_data_sources(request: Request, format: str = "csv", ids: str = 
         content = ds_rows_csv(rows)
         media = "text/csv; charset=utf-8"
         ext = "csv"
-    _log(request, "导出站点台账", f"rows={len(rows)} fmt={ext}")
+    if with_urls:
+        # 入口链接已在 rows 里（list() 嵌套返回，_redact_ds_for_api 只动 access.proxy/proxies）
+        content = sites_archive_zip(content, ext, [(r, r.get("urls") or []) for r in rows])
+        media, ext = "application/zip", "zip"
+    _log(request, "导出站点台账", f"rows={len(rows)} fmt={ext} with_urls={1 if with_urls else 0}")
     return Response(
         content=content,
         media_type=media,
@@ -669,8 +680,10 @@ async def list_ds_urls(ds_id: str, request: Request):
 async def export_ds_urls(ds_id: str, request: Request):
     """导出入口链接为 CSV 清单（UTF-8 BOM + Excel 公式注入防护）——归档/盘点/交接用。
 
-    列固定全字段（url/url_desc/url_type/col_type/enabled/remark/template_id/created_at），
-    enabled 布尔转「是/否」。只读：viewer 即可导出（与 list_urls 同权限面）。
+    列固定全字段 = `export.URL_EXPORT_COLS`（**表头即列名的单一事实源**，别在此处再抄一遍：
+    曾经这里逐字列了 8 个列名、`parse_override` 加进来后就对不上了）。
+    enabled 布尔转「是/否」、`parse_override`（dict）转 JSON 单元格。
+    只读：viewer 即可导出（与 list_urls 同权限面）。
     """
     _require_role(request, "viewer")
     tenant = get_tenant(request)
@@ -691,10 +704,12 @@ async def export_ds_urls(ds_id: str, request: Request):
 async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
     """批量导入入口链接，坏行不中断。两种输入：
 
-    - **导出的 CSV 备份**（首行表头 `url,url_desc,url_type,col_type,enabled,remark,template_id[,created_at]`，
-      单元格带引号也认）→ **全字段还原**：enabled 是/否、url_type 白名单、模板血缘存在性逐行校验；
-      `col_type` 栏目类型原样还原（≤50 截断）；`created_at` 不还原（落库记当前时间）。
-      与 GET .../urls/export 互为文件对。
+    - **导出的 CSV 备份**（首行表头 = `export.URL_EXPORT_COLS`，按**列名**取，单元格带引号也认）
+      → **全字段还原**：enabled 是/否、url_type 白名单、模板血缘存在性逐行校验；
+      `col_type` 栏目类型原样还原（≤50 截断）；`parse_override` 从 JSON 单元格还原并做选择器语法闸；
+      `created_at` 不还原（落库记当前时间）。与 GET .../urls/export 互为文件对。
+      ⚠️ 按列名取 ⇒ 表头里没有的列在旧文件上自然缺省；但**导出侧发了、这里不认**的列会
+      **静默丢**（`parse_override` 就这么丢了很久，本仓把它当 bug 修，而不是当"可选"）。
     - **旧式纯文本**（每行「URL[,描述]」，容忍中文逗号）→ 兼容，类型/启用取请求默认。
 
     行级校验（http(s)/SSRF/黑名单/模板）逐条做，落库由 store.add_url_batch 单次写
@@ -714,7 +729,7 @@ async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
     csv_mode = bool(head and head[0].lstrip("\ufeff").lower().strip() == "url")
     col = {name.lower().lstrip("\ufeff").strip(): i for i, name in enumerate(head)} if csv_mode else {}
     added, skipped, errors = 0, 0, []
-    candidates: list[dict] = []  # [{line, url, url_desc, url_type, enabled, remark, template_id, col_type}]
+    candidates: list[dict] = []  # [{line, url, url_desc, url_type, enabled, remark, template_id, col_type, parse_override}]
     for i, raw in enumerate(lines, start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -737,6 +752,7 @@ async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
             remark = cell("remark")
             template_id = (cell("template_id") or "").strip()
             col_type = (cell("col_type") or "").strip()[:50]  # 栏目类型原样还原（旧表头无此列 → 空）
+            raw_po = (cell(URL_PARSE_COL) or "").strip()      # 单 URL 解析覆盖：导出侧发 JSON 单元格
             en = _coerce_enabled(cell("enabled"), default_enabled)
             if en is None:
                 errors.append({"line": i, "reason": f"无法识别启用状态: {cell('enabled')}（应为是/否）"})
@@ -749,7 +765,25 @@ async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
             remark = ""
             template_id = ""
             col_type = ""
+            raw_po = ""
             en = default_enabled
+        # parse_override：JSON 单元格 → dict（旧文件无此列 / 空格 ⇒ 不参与，与 store 的「空=不参与」同义）
+        parse_override = None
+        if raw_po:
+            try:
+                parse_override = json.loads(raw_po)
+            except (TypeError, ValueError):
+                errors.append({"line": i, "reason": f"{URL_PARSE_COL} 不是合法 JSON"})
+                continue
+            if not isinstance(parse_override, dict):
+                errors.append({"line": i, "reason": f"{URL_PARSE_COL} 必须是 JSON 对象（形如 {{\"content_selector\": \"...\"}}）"})
+                continue
+            try:
+                _block_bad_parse(parse_override, "入口链接独立解析")
+            except HTTPException as e:
+                # 行级拦：整批里一行选择器写错不该让其余行一起失败（与 _validate_url 同款）
+                errors.append({"line": i, "reason": e.detail})
+                continue
         if not url:
             errors.append({"line": i, "reason": "缺少 URL"})
             continue
@@ -766,7 +800,7 @@ async def batch_import_ds_urls(ds_id: str, req: dict, request: Request):
             continue
         candidates.append({"line": i, "url": url, "url_desc": url_desc, "url_type": url_type,
                            "enabled": en, "remark": remark, "template_id": template_id,
-                           "col_type": col_type or ""})
+                           "col_type": col_type or "", "parse_override": parse_override})
     try:
         added, dedup_errors = store.add_url_batch(tenant, ds_id, candidates)
     except ValueError as e:
