@@ -1,214 +1,149 @@
-# OctoEver (NL2SQL)
+# OctoEver
 
-自然语言 → SQL 查询系统。输入"查一下昨天的订单总数"，输出 `SELECT COUNT(*) FROM orders WHERE date = ...` 并返回结果。
+> **一个「数据供给 → 治理 → 问数」的数据平台。** 单 FastAPI 进程 + 四大引擎 + 一套 CDN 主工作台 + 三套 Vite 单页应用。
+
+```text
+公网数据 ──爬虫──→ 落库成表 ──抽取──→ 结构化结果 ──NL2SQL──→ 自然语言问答
+          采集(crawl)     治理(extraction)    消费(nl2sql) + 语义层 / 看板 / 知识库
+```
+
+四个引擎**相对独立、可各自 import 运行**，共享一套叶子基建：LLM 客户端 · 成本记账 · 业务库连接 · 调度器 · 告警 · 向量库。
+
+每条链路都自带观测与闸门，而不是靠"约定"：sqlglot **AST 只读校验** · 工具装配**准入闸门** · 人工审批与确认 · 审计留痕 · 成本按模块归属 · 失败分桶。
+
+## 四个引擎
+
+| 引擎 | 干什么 | 代码入口 | 页面 |
+|---|---|---|---|
+| **NL2SQL 问数** | 自然语言 → Schema 检索 → LLM 生成 SQL → AST 只读校验 → 执行 → 洞察 / 追问推荐 | `api/pipeline.py::run_pipeline()` → `db/executor.py` | `/`（CDN 主工作台） |
+| **爬虫采集** | 公网页面 / 列表接口 → 抓取解析 → 落库成表 + 版本快照，供问数与抽取消费 | `crawl/routes.py` → `runner.py` → `engine.py` → `fetcher` / `parser` → `persist.py` | `/crawl` |
+| **智能提取** | 文件 / 数据库 / 爬虫产物 → LLM → 结构化字段，写回业务库并刷新 Schema 索引 | `extraction/engine.py` + `extraction/dag_engine.py` | `/extraction` |
+| **智能调度** | 一句话 → 模型自选工具（查库 / 翻文档 / 调外部 MCP 服务）→ 多步 → 合成答案 | `agent/loop.py` → `agent/tools.py` | `/agent` |
+
+另有一层横切能力：**语义层**（术语 / 指标 / 关联注入问数）· **策展看板** · **知识库 RAG**（`semantic/` · `kb/` · `utils/board_store.py`），嵌在主工作台与 `/board`。
+
+**引擎之间唯一的"接线点"**：采集 / 抽取把结果写进业务库后，调 `api/deps.py::ensure_schema_indexed()` 刷新问数的 Chroma Schema 索引 —— **新表立刻可被问**。
 
 ## 快速开始
 
+### 本地（SQLite，3 步）
+
 ```bash
 git clone <repo> && cd octoever
-
-# 安装
 pip install -e ".[dev]"
-
-# 配置
-cp .env.example .env   # 编辑填入 OPENAI_API_KEY、META_DATABASE_URL 和 DATABASE_URL
-
-# 启动
-python -m octoever.main
-# → http://localhost:8000 (工作台)  http://localhost:8000/docs (API)
-
-# 测试
-pytest tests/ -v
+cp .env.example .env      # 至少填 OPENAI_API_KEY；其余见下方「配置」
+make db-init              # 造 dev 业务库示例表（users / orders）
+make dev                  # → http://localhost:8000
 ```
 
-## 功能一览
+`make dev` 展开就是 `PYTHONPATH=src python -m octoever.main`。
 
-### 核心引擎
-- **NL → SQL**: 自然语言 → Schema检索 → Few-shot → LLM生成 → 校验修复 → 执行
-- **多方言**: SQLite / PostgreSQL / MySQL / Oracle / MSSQL
-- **双模式**: Direct (单次生成) / Agent (工具调用)
-- **LLM 后端**: OpenAI / Anthropic / 兼容代理
+> ⚠️ 交互式 API 文档在 **`/api/docs`** —— `/docs` 这个路径被知识库页面占用了。
 
-### 三层缓存
-| 层 | 机制 | 省 Token |
-|----|------|----------|
-| L1 | 问题完全相同 → 直接返回 | 100% |
-| L2 | 仅变量不同 → 正则替换 | 100% |
-| L3 | 结构相同变量变更 → LLM 填值 | ~80% |
+### Docker（6 个容器）
 
-### 多轮对话
-- 自动管理对话会话，LLM 感知上下文
-- 支持代词指代："再筛选北京的" 理解前文的表名和条件
-- 对话历史面板，一键切换/新建/删除
-
-### Prompt 模板
-- 可视化编辑器，支持 `{schema_prompt} {question} {dialect}` 等变量
-- 多模板管理，一键切换默认
-- 点击变量自动插入
-
-### 监控 & 标注
-- **监控大盘** (`/dashboard`): 查询量/缓存命中率/错误率/方言分布/热门表
-- **标注平台**: 审核 SQL 结果，修正并导出微调数据集
-- **Prometheus**: `/metrics` 端点暴露请求延迟/错误率/并发数
-
-### 安全
-- **AST 级校验**: sqlglot 解析语法树，拒绝任何非只读语句
-- **API Key 鉴权**: Bearer Token（可选启用）
-- **IP 限流**: 滑动窗口，每 IP 独立计数（可选启用）
-- **启动校验**: 自动检测 10+ 配置问题
-
-### 运维
-- **Docker**: 多阶段构建 + Compose（含 ChromaDB 独立服务）
-- **Alembic**: 数据库迁移版本管理
-- **健康检查**: `/api/v1/health` 检测 DB/LLM/ChromaDB/Embedding
-- **SSE 流式**: 实时推送查询进度
-
-## 项目结构
-
-```
-octoever-project/
-├── src/octoever/
-│   ├── main.py                  # FastAPI 入口 + CLI + lifespan 管理
-│   ├── config.py                # pydantic-settings 配置管理
-│   ├── config_validator.py      # 启动配置校验
-│   ├── chroma.py                # ChromaDB PersistentClient 单例
-│   ├── db/
-│   │   ├── connector.py         # 数据库连接 + Schema 自省
-│   │   └── executor.py          # AST 级安全 SQL 执行器
-│   ├── llm/
-│   │   ├── base.py              # LLM 抽象接口
-│   │   └── langchain_agent.py   # LangChain SQL Agent (Direct/Agent)
-│   ├── embedding/               # Embedding 抽象 + 本地/远程实现
-│   ├── cache/
-│   │   ├── semantic_cache.py    # 三层语义缓存 (L1/L2/L3)
-│   │   └── variable_masker.py   # 变量掩码 + 参数化替换
-│   ├── schema/retriever.py      # 表结构向量索引 + ChromaDB 检索
-│   ├── fewshot/                 # Few-shot 示例管理 + 向量检索
-│   ├── semantic/
-│   │   ├── store.py             # 语义层 CRUD (术语/指标/关联)
-│   │   ├── resolver.py          # 问题语义匹配 (精确/Token/模糊)
-│   │   └── presets.py           # 6 大行业预设 (公安/金融/电商等)
-│   ├── validator/sql_validator.py # sqlglot SQL 校验 + 自动修复
-│   ├── interpreter/
-│   │   ├── insight_analyzer.py  # LLM 结果洞察分析
-│   │   └── followup_generator.py # LLM 追问推荐生成
-│   ├── history/store.py         # 查询历史 (MySQL 元库, 500 条)
-│   ├── conversation/store.py    # 多轮对话管理
-│   ├── annotation/              # 标注数据收集 (微调数据)
-│   ├── prompt/store.py          # 提示词模板 (4 套内置预设)
-│   ├── stats/aggregator.py      # 监控大盘统计
-│   ├── auth/
-│   │   ├── jwt_handler.py       # JWT 签发与验证 (HS256)
-│   │   └── user_store.py        # 用户存储 (MySQL 元库, bcrypt)
-│   ├── admin/routes.py          # 管理后台 API (用户/配置/备份)
-│   ├── middleware/
-│   │   ├── tenant.py            # JWT 多租户中间件
-│   │   ├── auth.py              # API Key 鉴权 (Legacy)
-│   │   └── rate_limit.py        # 滑动窗口 IP 限流
-│   ├── utils/                   # 工具集 (原子写/权限/脱敏/邮件/审计等)
-│   ├── api/
-│   │   ├── routes.py            # REST API (60+ 端点)
-│   │   └── schemas.py           # Pydantic 请求/响应模型
-│   └── static/                  # Vue 3 SPA (无构建步骤)
-├── data/                        # 运行时数据 (SQLite 库 + ChromaDB + 模型缓存)
-├── alembic/                     # 数据库迁移
-├── tests/                       # 测试套件
-├── docs/                        # 文档
-│   ├── architecture.md          # 架构文档
-│   ├── pipeline.md              # 管线文档
-│   └── api.md                   # API 参考
-├── Dockerfile                   # 多阶段构建
-├── docker-compose.yml           # App + ChromaDB
-└── .github/workflows/ci.yml     # CI Pipeline
+```bash
+docker compose up -d      # → http://localhost:8000
 ```
 
-> 完整架构说明见 [docs/architecture.md](docs/architecture.md)
+| 容器 | 作用 | 端口 |
+|---|---|---|
+| `octoever` | 主应用（四大引擎 + 静态前端） | `8000:8000` |
+| `reranker` | 重排侧车 | `8002:8002` |
+| `asr` | 语音转写侧车（可选；刻意**不对外发端口**，浏览器够不着它，由主进程代理） | — |
+| `chromadb` | 向量库（仅容器内部访问） | — |
+| `mysql` | 元数据库 | — |
+| `redis` | 缓存 / 快照（连不上时**自动降级 no-op**，不阻塞主流程） | — |
 
-## API 端点
+> 部署细节 → [docs/deploy.md](docs/deploy.md)（活跃维护）；**升级已有部署** → [docs/server-upgrade-runbook.md](docs/server-upgrade-runbook.md)。
+> ⚠️ 三个服务共用 `octoever:latest` 这一个镜像 ⇒ 改了 `Dockerfile` 或构建参数要**三个一起重建**。
 
-### 核心
-| Method | Path | 说明 |
-|--------|------|------|
-| POST | `/api/v1/query` | NL → SQL（核心） |
-| POST | `/api/v1/query/stream` | SSE 流式查询 |
-| POST | `/api/v1/execute` | 直接执行 SQL |
-| POST | `/api/v1/export` | 导出 XLSX/CSV |
-| GET | `/api/v1/schema` | 数据库 Schema |
-| GET | `/api/v1/health` | 健康检查 |
+## 页面清单
 
-### 会话 & 历史
-| Method | Path | 说明 |
-|--------|------|------|
-| POST | `/api/v1/conversations` | 新建对话 |
-| GET | `/api/v1/conversations` | 列出对话 |
-| GET | `/api/v1/conversations/{id}` | 对话详情 |
-| DELETE | `/api/v1/conversations/{id}` | 删除对话 |
-| GET | `/api/v1/history` | 查询历史 |
-| POST | `/api/v1/history/{id}/favorite` | 收藏/取消 |
+以 `main.py::_PAGES` 为准（运行时真实存在）：
 
-### Prompt & 标注
-| Method | Path | 说明 |
-|--------|------|------|
-| GET/POST/PUT/DELETE | `/api/v1/prompts` | Prompt 模板 CRUD |
-| POST | `/api/v1/prompts/{id}/default` | 设为默认 |
-| GET/POST/PUT/DELETE | `/api/v1/annotations` | 标注 CRUD |
-| GET | `/api/v1/annotations/export` | 导出训练数据 |
+| 路径 | 说明 |
+|---|---|
+| `/` | NL2SQL 主工作台（CDN，无构建步骤） |
+| `/login` · `/user` | 登录 · 用户中心（含「我的消耗」） |
+| `/dashboard` | 监控大盘 |
+| `/board` | 业务看板（viewer 落地页） |
+| `/crawl` | 爬虫采集台 |
+| `/extraction` | 智能提取台 |
+| `/agent` | 智能调度台 |
+| `/spaces` | 空间管理 |
+| `/docs` | 知识库 / 业务文档管理（KB 前台） |
+| `/share/{sid}` | 分享页 |
+| `/api/docs` | Swagger 交互式 API 文档 |
 
-### 监控 & 缓存
-| Method | Path | 说明 |
-|--------|------|------|
-| GET | `/api/v1/stats/dashboard` | 完整仪表盘 |
-| GET | `/api/v1/stats/overview` | 核心指标 |
-| GET | `/api/v1/stats/daily` | 每日趋势 |
-| GET | `/api/v1/cache/stats` | 缓存统计 |
-| DELETE | `/api/v1/cache` | 清空缓存 |
-| GET | `/metrics` | Prometheus 指标 |
+## 仓库结构
+
+```text
+octoever/
+├── src/octoever/           后端主包（FastAPI 单体）
+│   ├── main.py             app 定义 + lifespan（建表 / 一次性迁移 / 后台守护）+ 页面路由 + CLI
+│   ├── config.py           pydantic-settings，读 .env
+│   ├── models/             SQLAlchemy ORM（元数据库）
+│   ├── api/                全部 REST 路由（routes.py 聚合）+ NL2SQL 管线
+│   ├── auth/ admin/ middleware/      认证 · 平台管理 · 租户与限流中间件
+│   ├── db/                 业务库连接器 · AST 只读执行器
+│   ├── llm/ embedding/ schema/ fewshot/ validator/ cache/ conversation/   NL2SQL 引擎
+│   ├── extraction/ chain/  智能提取引擎 + DAG 编排
+│   ├── crawl/              爬虫采集引擎
+│   ├── agent/              智能调度引擎：工具注册表 + 手写 agent 循环
+│   ├── mcp/ mcp_ext/       MCP 服务端（对外暴露工具）/ 客户端（接入外部工具）
+│   ├── skill_packs/        能力包（工具准入 + 策略外壳）
+│   ├── semantic/ kb/ review/ stats/ cost/ alerts/ schedule/ interpreter/ confidence/
+│   ├── background.py       常驻后台循环（邮件 / 清理 / 成本巡检 / 备份）
+│   └── static/             前端产物 + CDN 主工作台页面
+├── frontend/               ⚠️ 历史遗留 Vue 源码，**不参与运行时**
+├── frontend-crawl/         爬虫前台（Vue 3 + Vite + Pinia）→ static/crawl-dist/
+├── frontend-extraction/    提取前台 → static/extraction-dist/
+├── frontend-agent/         智能调度前台 → static/agent-dist/（自带结构检查 + 变异装置）
+├── tests/                  后端 pytest 测试套件
+├── alembic/                元数据库迁移（单链）
+├── scripts/  deploy/       运维脚本
+├── data/                   运行时数据（Chroma / 模型缓存 / 爬虫产物 / 日志）
+└── docs/                   文档目录（⚠️ 大量文档已随版本过期，见「文档导航」）
+```
+
+## API 速览
+
+全部 REST 收敛到**一个聚合 router**：`api/routes.py`，prefix `/api/v1`，其下 19 个子路由（`routes_*.py` + `crawl/` + `admin/`）。想摸全后端边界，顺着这棵树走比看任何文档都快。
+
+| 前缀 | 域 |
+|---|---|
+| `/api/v1/query` · `/execute` · `/export` | 问数核心 |
+| `/api/v1/conversations` · `/history` | 会话与历史 |
+| `/api/v1/prompts` · `/annotations` | 提示词模板 · 标注数据集 |
+| `/api/v1/semantic` · `/kb` · `/docs` | 语义层 · 知识库 · 文档 |
+| `/api/v1/extraction` | 智能提取 |
+| `/api/v1/crawl` | 爬虫采集（含站点档案 / 采集源管理） |
+| `/api/v1/agent` | 智能调度 |
+| `/api/v1/skill-packs` · `/chains` | 能力包 · 任务链 |
+| `/api/v1/alerts` · `/notifications` · `/cost` · `/review` · `/schedule` | 告警 · 通知 · 成本 · 审校 · 调度 |
+| `/api/v1/admin` | 平台管理（用户 / 租户 / 备份恢复 / API Key / MCP 外部服务） |
+| `/api/v1/health` · `/metrics` | 健康检查 · Prometheus 指标 |
 
 ## 配置
 
-```bash
-# .env
-# ---- LLM ----
-LLM_PROVIDER=openai              # openai | anthropic
-OPENAI_API_KEY=sk-xxx
-SQL_GEN_MODEL=gpt-4o
-SQL_GEN_MODE=direct              # direct | agent
-
-# ---- 数据库 ----
-META_DATABASE_URL=sqlite:///./data/octoever_meta.db   # 元数据库（必填，生产用 MySQL）
-DATABASE_URL=sqlite:///./data/dev.db                  # 业务数据库
-
-# ---- Embedding ----
-EMBEDDING_PROVIDER=local         # local | openai
-EMBEDDING_MODEL=BAAI/bge-small-zh-v1.5 # 中文检索推荐；或 all-MiniLM-L6-v2 / text-embedding-3-small
-
-# ---- 缓存 ----
-CACHE_ENABLED=true
-CACHE_SIMILARITY_THRESHOLD=0.08  # 余弦距离，越小越严格
-
-# ---- 安全 ----
-SQL_TIMEOUT=30
-MAX_RESULT_ROWS=1000
-API_KEY=                         # 留空=不启用鉴权
-RATE_LIMIT_PER_MINUTE=0          # 0=不限流
-```
-
-## Docker 部署
+复制 `.env.example` 为 `.env`。最少要填三样：
 
 ```bash
-docker compose up -d
-# → App: http://localhost:8000
-# → ChromaDB: 仅内部访问（无对外端口）
-# → Prometheus metrics: http://localhost:8000/metrics
-
-# 含 PostgreSQL 的部署
-# 取消 docker-compose.yml 中 postgres 服务的注释
-# DATABASE_URL=postgresql://user:pass@postgres:5432/demo
+OPENAI_API_KEY=sk-xxx                              # 或走 Anthropic / 兼容代理
+META_DATABASE_URL=sqlite:///./data/octoever_meta.db # 元数据库（生产用 MySQL）
+DATABASE_URL=sqlite:///./data/dev.db                # 业务数据库（被只读查询）
 ```
 
-## Pipeline
+其余按模块分组（LLM / Embedding / 缓存 / 安全 / 邮件 / 爬虫 / MCP / ASR / 成本…），**完整清单看 [.env.example](.env.example) —— 每一项都带注释**，字段定义在 [src/octoever/config.py](src/octoever/config.py)。启动时会做一轮配置校验，把有问题的项一并报出来。
 
-```
+> 🔴 少数加密类键（如 `EMAIL_*` / `CRAWL_CONTENT_ENCRYPTION_KEY`）**一旦投入使用就不要事后补**——回退派生与独立键是两把不同的钥匙，补上之后旧密文解不开（症状是 SMTP 密码静默变空、正文显示成 `oc1:...`）。
+
+## NL2SQL 管线
+
+四大引擎之一，单独展开：
+
+```text
 用户问题
   │
   ├─ 1. Schema Retriever (ChromaDB 向量检索 Top-K 相关表)
@@ -227,15 +162,55 @@ docker compose up -d
 返回 {sql, explanation, rows, from_cache, retry_count, ...}
 ```
 
+管线细节 → [docs/pipeline.md](docs/pipeline.md)（概念仍准，代码定位以 `api/pipeline.py` 为准）。
+
 ## 技术栈
 
 | 层 | 技术 |
-|----|------|
-| LLM | LangChain + OpenAI/Anthropic |
-| SQL 校验 | sqlglot (AST 级别) |
-| 数据库 | SQLAlchemy 2.0 + Alembic |
+|---|---|
+| LLM / Agent | LangChain + OpenAI / Anthropic（可换 Ollama 等兼容后端） |
+| SQL 校验 | sqlglot（AST 级别，拒绝非只读语句） |
+| 数据库 | SQLAlchemy 2.0 + Alembic（元库 MySQL / SQLite；业务库 SQLite / PostgreSQL / MySQL / Oracle / MSSQL） |
 | 向量库 | ChromaDB + sentence-transformers |
-| Web | FastAPI + Pydantic v2 + SSE |
-| 缓存 | ChromaDB 余弦相似度 + 变量掩码 |
+| Web | FastAPI + Pydantic v2 + SSE 流式 |
+| 缓存 | 三层语义缓存 + Redis（快照 / 预览） |
+| 外部工具 | MCP（服务端 FastMCP + stdio / HTTP 客户端） |
+| 语音 | sherpa-onnx（**刻意不用 torch**，见 `pyproject.toml` 注释） |
 | 监控 | Prometheus + 内置仪表盘 |
-| 部署 | Docker + Compose + CI (GitHub Actions) |
+| 前端 | Vue 3 + Vite + Pinia（爬虫 / 提取 / 调度）· 主工作台为无构建 CDN 页面 |
+| 部署 | Docker Compose（6 容器）+ GitHub Actions CI |
+
+## 测试与质量闸
+
+```bash
+make test           # 后端 pytest（全量较慢，日常改动按受影响文件挑着跑）
+make lint           # ruff
+cd frontend-crawl && npm run test        # 爬虫前端单测
+cd frontend-agent && npm run test        # 智能调度：结构检查 + 变异装置
+```
+
+- **前端改动要先 build 并提交产物**（crawl / extraction / agent 三套都是硬闸，CI 会校验产物与源码同步）；主工作台是 CDN 无构建，改 js/css 直接生效。
+- **改了 `.py` 要重启后端**（没有 `--reload`）；改前端不用。
+
+## 文档导航
+
+> ⚠️ `docs/` 下**大部分文档已随版本过期**。读之前先看该文件头部的「时效性」横幅。
+
+| 文档 | 状态 |
+|---|---|
+| [docs/onboarding.md](docs/onboarding.md) | ✅ **权威现状总纲** —— 新同学从这里进 |
+| [docs/deploy.md](docs/deploy.md) · [docs/server-upgrade-runbook.md](docs/server-upgrade-runbook.md) | 🟡 活跃维护：部署 / 升级 |
+| [docs/crawler-module-description.md](docs/crawler-module-description.md) | ✅ 爬虫现状全景 |
+| [docs/versions/](docs/versions/) | ✅ 演进史（查"某功能为何长这样"） |
+| `agent-*-design.md` · `*-prd.md` · `REVIEW_*` · `postmortem-*` | 🔴 设计稿 / 历史存档，定格在当时，**勿当现状** |
+
+## 版本
+
+以 **git tag** 为准：
+
+```bash
+git describe --tags          # 当前版本
+git tag --sort=-v:refname | head -20
+```
+
+`pyproject.toml` 里的 `version` 与 `docs/versions/` 是历史遗留，不代表当前发布版本。
