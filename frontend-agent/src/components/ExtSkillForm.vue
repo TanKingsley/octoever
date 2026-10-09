@@ -464,7 +464,7 @@
               <template v-if="runOut.ok === null">
                 ℹ️ 只取了入参清单，<strong>还没有真的调用</strong> —— 填好参数后点「试跑一次」。
               </template>
-              <template v-else-if="runOut.ok">✅ 对方正常应答（{{ runOut.elapsed_ms }} ms）</template>
+              <template v-else-if="runOut.ok">● 对方正常应答（{{ runOut.elapsed_ms }} ms）</template>
               <template v-else>❌ {{ runOut.error || '调用失败' }}</template>
             </div>
             <template v-if="runOut.result">

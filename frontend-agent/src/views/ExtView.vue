@@ -360,7 +360,7 @@
           + '与卡头那颗胶囊的检测回执不是同一件事'">连通 {{ status.servers_ready || 0 }}</span> ·
         工具 {{ status.discovered || 0 }}<span v-if="lastFail"> · 最近一次失败：{{ lastFail }}</span>
         <b v-if="nTodo" class="ext-sum-todo">· ⚠️ {{ nTodo }} 项需处理</b>
-        <span v-else-if="nServers" class="ext-sum-ok">· ✅ 没有待处理项</span>
+        <span v-else-if="nServers" class="ext-sum-ok">· ● 没有待处理项</span>
       </div>
       <div v-for="(s, si) in cfg.servers" :key="si" class="ext-card" :data-si="si"
            :class="{ 'is-dragging': dragSi === si, 'is-dragover': dragOverSi === si }"
@@ -751,7 +751,11 @@
                             @click="newSkill(s.id, t.name)">
                       <span v-html="Icons.plus"></span> 新建能力包
                     </button>
-                    <span v-if="s.toolReasons[t.name]" class="ext-reason">{{ s.toolReasons[t.name] }}</span>
+                    <!-- 🔴 2026-10-08（用户：「**不要出现 ✅ 这个 icon，要么就换成绿色圆心**」）：
+                         记号与文案拆成两个节点 —— 只有记号上色。`toolReasons` 的契约仍是
+                         「一句人话」、记号就在那句开头（由 `probe()` 一处产出），这里只是把它
+                         切出来单独染绿；整行染色会把后面「未声明只读性」这类**中性尾巴**也染绿。 -->
+                    <span v-if="s.toolReasons[t.name]" class="ext-reason"><b class="ext-rdot" :class="{ ok: reasonDot(s.toolReasons[t.name]) === '●' }">{{ reasonDot(s.toolReasons[t.name]) }}</b>{{ reasonRest(s.toolReasons[t.name]) }}</span>
                     <!-- 🆕 2026-10-01（第五十九批）：工具行的删除键。用户报
                          「我看添加请求头一切都很正常……可以正常删除。但是为啥工具清单，我点击手工添加，
                           新增行为啥没有删除按钮」—— 这一行**从 v0.115.0 起就没有删除键**
@@ -1450,7 +1454,7 @@ async function delCred(s, hi, si) {
      ⇒ 发请求也删不掉任何东西，只会白写一次整份配置。只从草稿里拿掉。 */
   if (!(row.k || '').trim()) { rows.splice(hi, 1); return }
   row.del = true
-  const ok = await save(null, '✅ 已删除这一项并保存，下一次问答即生效')
+  const ok = await save(null, '● 已删除这一项并保存，下一次问答即生效')
   if (!ok) row.del = false                 // 写失败 ⇒ 行**回到屏上**（画面与库里永远一致）
 }
 
@@ -1531,6 +1535,17 @@ function delTool(s, ti, si) {
  *  真想让它不被装配，正确的动作本来就是**取消左边的启用勾选**（`_tool_eligible`
  *  第一道门），而不是把行删掉 —— 那句话必须出现在这里，因为那是用户点这颗键的时刻。
  *  🔴 判据用 `toolReasons`：**只有 `probe()` 会给它写值** ⇒ 手工加的行不会被误报。 */
+/** 🆕 2026-10-08（用户：「外部工具里面**无论是检测还是什么**都不要出现 ✅ 这个 icon，
+ *  要么就换成绿色圆心也行」）—— 把工具行那句状态开头的**记号**单独切出来上色用。
+ *
+ *  🔴 为什么是"切一刀"而不是再存一个布尔：`toolReasons` 的契约是 `{工具名: 一句人话}`，
+ *  记号本来就在那句话开头（`probe()` **一处**产出：`'● 可装配…'` / `'⚠ 不可用…'`）
+ *  ⇒ 再存一份 `eligible` 就是第二份事实源，而两份漂移的症状只是**圆点颜色不对**，
+ *  没有任何一处会报错。记号本身就是要判的那件事，所以直接判记号。
+ *  ⚠️ `reasonRest` 顺手掐掉记号与文案之间那个空格（原本住在字符串里）。 */
+function reasonDot(txt) { return (txt || '').slice(0, 1) }
+function reasonRest(txt) { return (txt || '').slice(1).replace(/^\s+/, '') }
+
 function toolDelHint(s, t) {
   const base = '把这个工具从清单里移除（点「保存全部更改」后生效）'
   if (t.name && s.toolReasons[t.name]) {
@@ -2044,7 +2059,7 @@ async function exportServers() {
     document.body.appendChild(a); a.click(); a.remove()
     URL.revokeObjectURL(url)
     srvOk.value = true
-    srvMsg.value = `✅ 已导出勾选的 ${srvPicked.value.size} 个服务（不含凭据）`
+    srvMsg.value = `● 已导出勾选的 ${srvPicked.value.size} 个服务（不含凭据）`
   } catch (e) {
     srvOk.value = false
     srvMsg.value = '❌ ' + (e.message || '导出失败')
@@ -2088,7 +2103,7 @@ async function doSrvImport(dry) {
     srvImpReport.value = await r.json()
     if (!dry) {
       srvOk.value = true
-      srvMsg.value = '✅ 已导入，下一次问答即生效'
+      srvMsg.value = '● 已导入，下一次问答即生效'
       srvImpDoc.value = null
       await load(true)                       // 重读：导入建的服务要立刻出现在列表里
     }
@@ -2178,7 +2193,7 @@ async function delServer(i) {
   }
   /* 成功 ⇒ `save()` 末尾那次重读已经让 `cfg` 整份换新、这张卡**自己就没了**
      （⛔ 这里不许再 `splice`：下标已经换了人）。失败 ⇒ `cfg` 原样，卡片留着。 */
-  await save(rest, '✅ 已移除服务 ' + s.id + '，下一次问答即生效')
+  await save(rest, '● 已移除服务 ' + s.id + '，下一次问答即生效')
 }
 
 /** 🆕 第四十批：**删除选中** —— 把勾中的服务整批从配置里拿掉。
@@ -2217,7 +2232,7 @@ async function delPicked() {
     msgOk.value = false
     return
   }
-  await save(rest, `✅ 已移除 ${ids.size} 个服务，下一次问答即生效`)
+  await save(rest, `● 已移除 ${ids.size} 个服务，下一次问答即生效`)
 }
 
 /** 那次检测发生在多久以前（后端给的 unix 秒 → 人话）。
@@ -2330,7 +2345,7 @@ function probeMsgOf(r) {
     return '❌ ' + (d.error || '检测失败') + line
       + (d.transport === 'stdio' ? '（子进程自己的报错原文在服务端日志里）' : '')
   }
-  return '✅ 连通，对方提供 ' + (d.tool_count || 0) + ' 个工具' + line
+  return '● 连通，对方提供 ' + (d.tool_count || 0) + ' 个工具' + line
 }
 
 /** STDIO 服务「实际起了什么」那一行（成功/失败**两个分支共用**）。
@@ -2394,7 +2409,7 @@ async function probe(s, si) {
       const SE = { read: '只读', write: '对方标为可写', unknown: '未声明只读性' }
       const reasons = {}, notes = {}, hints = {}
       ;(d.tools || []).forEach(t => {
-        reasons[t.name] = (t.eligible ? '✅ 可装配' : ('⚠ ' + (t.reason || '不可用')))
+        reasons[t.name] = (t.eligible ? '● 可装配' : ('⚠ ' + (t.reason || '不可用')))
           + ' · ' + (SE[t.side_effect] || SE.unknown)
         if (t.note) notes[t.name] = t.note
         hints[t.name] = paramsOf(t.input_schema)
@@ -2432,7 +2447,7 @@ async function probe(s, si) {
  *  （所以这里再加一层 `Array.isArray` 兜底：签名一旦被误用，宁可退回草稿也别发一个
  *  形状怪异的载荷。）
  */
-async function save(servers = null, okText = '✅ 已保存，下一次问答即生效') {
+async function save(servers = null, okText = '● 已保存，下一次问答即生效') {
   saving.value = true; msg.value = ''
   const list = Array.isArray(servers) ? servers : cfg.value.servers
   try {

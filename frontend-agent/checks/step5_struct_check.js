@@ -3734,9 +3734,9 @@ const MUTATIONS = [
        `.ext-sum` 的闭合 `</div>` 前面不再是动作组自己的闭合 `</div>`
        （那条第四十批写的锚点已经不存在了），而是摘要最后那两行里的 `ext-sum-ok`。
        ⛔ 换锚不是删掉：改锚点只为了让"插一个 `</div>` 收尾"这件事仍然落在**同一个地方**。 */
-    ['        <span v-else-if="nServers" class="ext-sum-ok">· ✅ 没有待处理项</span>\n'
+    ['        <span v-else-if="nServers" class="ext-sum-ok">· ● 没有待处理项</span>\n'
      + '      </div>\n      <div v-for="(s, si) in cfg.servers"',
-     '        <span v-else-if="nServers" class="ext-sum-ok">· ✅ 没有待处理项</span>\n'
+     '        <span v-else-if="nServers" class="ext-sum-ok">· ● 没有待处理项</span>\n'
      + '      </div></div>\n      <div v-for="(s, si) in cfg.servers"'],
   ], ["摘要的**直接父元素**是服务清单那个外框"]],
 
@@ -4285,15 +4285,15 @@ const MUTATIONS = [
 
   ["M76 「移除」退回草稿模型（只从画面上拿掉、不落库 —— 用户报的**就是这一条**）",
    "src/views/ExtView.vue", [
-    ["  await save(rest, '✅ 已移除服务 ' + s.id + '，下一次问答即生效')\n",
+    ["  await save(rest, '● 已移除服务 ' + s.id + '，下一次问答即生效')\n",
      "  cfg.value.servers.splice(i, 1)\n"],
   ], ["「移除」是**当场写回**的"]],
 
   ["M77 🔴 先删后写（`splice` 提到 `await save` 之前 —— 失败时屏幕上没了、库里还在，"
    + "而它**成功时的样子完全正常**）",
    "src/views/ExtView.vue", [
-    ["  await save(rest, '✅ 已移除服务 ' + s.id + '，下一次问答即生效')\n",
-     "  cfg.value.servers.splice(i, 1)\n  await save(rest, '✅ 已移除服务 ' + s.id + '，下一次问答即生效')\n"],
+    ["  await save(rest, '● 已移除服务 ' + s.id + '，下一次问答即生效')\n",
+     "  cfg.value.servers.splice(i, 1)\n  await save(rest, '● 已移除服务 ' + s.id + '，下一次问答即生效')\n"],
   ], ["都落在一条**会 return 的提前分支**里"]],
 
   ["M78 本地粗筛写成恒真（这一屏上还有填不完的卡时，整份 PUT 必被 400 —— 卡片没删掉、还多一句红字）",
@@ -4316,8 +4316,8 @@ const MUTATIONS = [
 
   ["M81 `delServer` 里另写一个 fetch（第二条写路径：两份载荷形状迟早漂移，而漂移**不报错**）",
    "src/views/ExtView.vue", [
-    ["  await save(rest, '✅ 已移除服务 ' + s.id + '，下一次问答即生效')\n",
-     "  await save(rest, '✅ 已移除服务 ' + s.id + '，下一次问答即生效')\n"
+    ["  await save(rest, '● 已移除服务 ' + s.id + '，下一次问答即生效')\n",
+     "  await save(rest, '● 已移除服务 ' + s.id + '，下一次问答即生效')\n"
      + "  await app.api('/api/v1/admin/mcp-ext', { method: 'PUT', body: { enabled: cfg.value.enabled } })\n"],
   ], ["整屏仍然**只有一条写路径**"]],
 
@@ -4635,14 +4635,14 @@ const MUTATIONS = [
    + "这句「已把服务调到第 N 位」是纯回执，读起来像「还要等它一下」",
    "src/views/ExtView.vue", [
     ["await save(arr, '')",
-     "await save(arr, '✅ 已把服务调到第 ' + (to + 1) + ' 位（只影响清单次序，能调的工具不变）')"],
+     "await save(arr, '● 已把服务调到第 ' + (to + 1) + ' 位（只影响清单次序，能调的工具不变）')"],
   ], ["拖拽写回"]],
 
   ["M114 🔴 成功分支给 `okText` 兜一句『已保存』（`msg.value = okText || '✅ 已保存…'`）—— "
    + "空串本来一个字符都不渲染，兜底之后**拖拽又开始说话了**，而这正是用户刚让删掉的那句",
    "src/views/ExtView.vue", [
     ['msg.value = okText; msgOk.value = true',
-     "msg.value = okText || '✅ 已保存，下一次问答即生效'; msgOk.value = true"],
+     "msg.value = okText || '● 已保存，下一次问答即生效'; msgOk.value = true"],
   ], ["原样**取"]],
 
   ["M115 🔴 `save()` 的 `catch` 不再写红字（把「静默」从**成功**推到**失败**）—— "
@@ -4699,7 +4699,7 @@ const MUTATIONS = [
   ["M128 🔴 `delPicked` 只改草稿、**不发 `save(`**（「屏上没了、库里还在」——"
    + "刷新一次卡又回来，而过程里一句报错都没有）",
    "src/views/ExtView.vue", [
-    ["  await save(rest, `✅ 已移除 ${ids.size} 个服务，下一次问答即生效`)",
+    ["  await save(rest, `● 已移除 ${ids.size} 个服务，下一次问答即生效`)",
      '  cfg.value.servers = rest'],
   ], ["最终**发 `save(`**"]],
 
@@ -5291,8 +5291,8 @@ const MUTATIONS = [
    "src/components/ExtSkillForm.vue", [
     ['                  <strong>每次调用都要人先点头（人工确认）</strong>\n',
      '                  <span>每次调用都要人先点头（人工确认）</span>\n'],
-    ['                  <strong>被打断之后可以重放（可重放）</strong>\n',
-     '                  <span>被打断之后可以重放（可重放）</span>\n'],
+    ['                  <strong>失败可自动重试、被打断可重放（可重放）</strong>\n',
+     '                  <span>失败可自动重试、被打断可重放（可重放）</span>\n'],
   ], ["名字仍然是 `<strong>`"]],
 
   /* 🔴🔴 **本批那个 bug 本身**（用户报障的形状）：`sv.tools` 是归一化之后的**数组**，
@@ -5338,8 +5338,8 @@ const MUTATIONS = [
   ["M184 🔴🔴 `row.del = true` 挪到 `await save(` **之后** —— 发请求时那一行还是正常值，"
    + "后端按「设置」处理 ⇒ **什么都没删掉**；而保存返回 200、提示是绿的、屏上一切正常",
    "src/views/ExtView.vue", [
-    ["  row.del = true\n  const ok = await save(null, '✅ 已删除这一项并保存，下一次问答即生效')\n",
-     "  const ok = await save(null, '✅ 已删除这一项并保存，下一次问答即生效')\n  row.del = true\n"],
+    ["  row.del = true\n  const ok = await save(null, '● 已删除这一项并保存，下一次问答即生效')\n",
+     "  const ok = await save(null, '● 已删除这一项并保存，下一次问答即生效')\n  row.del = true\n"],
   ], ["落在 `await save(` **之前**"]],
 
   /* 🔴 失败不回滚：写失败（含整份 PUT 被后端 400）之后屏幕说"删了"、库里还在 ——

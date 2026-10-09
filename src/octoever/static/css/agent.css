@@ -1433,6 +1433,12 @@ input,select,textarea,button{font-family:inherit}
 
 .ext-tool{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;padding:5px 0;border-top:1px solid var(--c-border-light)}
 .ext-reason{font-size:12px;color:var(--c-text-muted)}
+/* 🆕 2026-10-08：工具行那句状态开头的记号单独一层 —— 🔴 三处 `.ext-msg.ok` / `.ext-sum-ok`
+   那两个容器自己就是绿的，`●` 直接就是**绿点**；只有这一行住在灰字里，所以得单独给色。
+   ⛔ 别整行染绿：那句话尾巴上还挂着「· 未声明只读性」这类**中性**说明。 */
+.ext-rdot{font-weight:600;margin-right:4px}
+/* ⚠ 那一档没有规则 ⇒ 原样继承 `.ext-reason` 的灰字（与本批之前**逐像素相同**，没顺手改它）。 */
+.ext-rdot.ok{color:var(--c-success)}
 .ext-note{flex-basis:100%;font-size:12px;color:var(--c-warning);padding-left:34px;line-height:1.75}
 
 .ext-actions{display:flex;gap:var(--space-3);align-items:center;flex-wrap:wrap;margin-top:4px}
