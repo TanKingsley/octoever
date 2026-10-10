@@ -7,8 +7,14 @@
            与行内的检测/移除混在一起 —— 用户初稿点名的"位置不明确"。
            🔴 `.ext-title-actions` 是**既有**的右对齐槽（`margin-left:auto`），
            ⛔ 不新造一套、⛔ 不给 h2 单开 CSS 类。
-           ⚠️ 两颗按钮的**顺序不能反**：「添加外部服务」是常态动作，「保存更改」只在
-           dirty 时冒出来 —— 反过来的话，最常点的那颗按钮的位置会随状态左右跳。 -->
+           🔴 2026-10-10 第六十二批：**保存那一颗整条搬出了 h2** —— 用户第三次提同一件事
+           「保存按钮放在屏幕右上角……应该放在对应编辑服务的表单当中」，并且**否决**了我
+           先做的 `.ext-save-bar`（「你的保存按钮一直是在 ext-body……和我说的需求完全不一样」）。
+           ⇒ 现在 `.ext-view` 里**没有**屏幕级保存：每张 `.ext-card` 的标题行右端各有一颗
+           （平台卡 ⇒ `/platform`，服务卡 ⇒ `/servers/{id}`）。
+           ⇒ 这一格**只剩「添加外部服务」**，"两颗按钮的顺序"与下面那段"让位"不变式随之**一起退役**
+           （那两条都只对"这里有一颗保存"成立）。⛔ 别再把"别的按钮"往这里塞 ——
+           那是漂移回旧形态的第一步。 -->
       <span class="ext-title-actions">
         <!-- 🆕 第五十八批（2026-10-01）。用户原话（第一次）：「把调度里面外部工具tab页面，
              右上角的添加外部服务按钮添加蓝色，内部svg、文字用白色」；
@@ -22,18 +28,15 @@
              ⚠️ **不是硬编码 `#fff`**：深色主题的 `--c-on-accent` 是 `#0f1117`
              （`agent.css:146`）—— 那一档的 accent 是**浅蓝**（`#93a5fb`），白字压上去
              只有约 2:1，反而读不了。语义 token 才是"实心底上该用什么颜色"的唯一事实源。
-             🔴🔴 **填色是"让位"的意义上存在的**：`primary` 当且仅当**保存按钮不在场**。
-             保存那颗的门是 `dirty || saving`，所以条件**逐字就是它取反** ——
-             ⛔ 别改写成看着等价的 `!dirty && !saving`：那样两处各有一份条件，
-             下一次改保存的门（比如加第三个词）就**静默漏掉这一颗**，
-             而屏上只是"两颗又一样重了"。判定这条不变式的是 `checks/step5_struct_check.js`
-             ⑩（它把**这两处表达式**逐字对一遍，⚠️ 不是只看有没有 `primary` 四个字母）。
-             ⚠️ 用户那句话里的"点击了添加之后"与这里的条件是**同一件事**：`addServer`
-             会往 `cfg.servers` 里加一张卡 ⇒ 签名变 ⇒ `dirty` 变真 ⇒ 保存按钮出现。
-             但**反过来也算**（改任何一格导致 dirty 时一样让位）—— 那正是他给的理由
-             「我想突出保存全部更改」的全文，⛔ 不是只在"点过添加"这一个动作上生效。
-             ⚠️ 大小不变：`.ext-btn.primary` 只改底色/字色，⛔ 不碰 padding 与字号
-             ⇒ 这一颗在两态之间**不跳**（量尺量的是同一个盒子）。
+             🔴🔴 **填色原来是"让位"的意义上存在的**（`primary` 当且仅当保存按钮不在场，
+             条件逐字是 `dirty || saving` 的取反）。🆕 第六十二批：**它让位的那个对象搬出 h2 了**
+             ⇒ 不变式的前提消失。⚠️ 保留原样就是个真缺陷：改任何一格都会让**添加这颗变灰，
+             而没有任何一颗变蓝**（屏上读起来像"按钮死掉了"）⇒ 本批改成**无条件 `primary`**。
+             ⛔ 别把它改回去"看着等价"的条件式：这一格现在**只有这一颗**，没有可让的对象。
+             ⚠️ 与 `agent.css` 的 `.ext-btn.primary{transition:none}`（第六十批那一下"闪"）
+             无关，那条继续有效。
+             ⚠️ 用户那句话里的"点击了添加之后"当时指的就是这件事：`addServer` 会往
+             `cfg.servers` 里加一张卡 ⇒ 签名变 ⇒ `dirty` 变真 ⇒ 旧形态下保存按钮出现。
 
              🆕 第六十批（2026-10-01）用户追问：「刚才那个颜色切换，为啥**一闪而过**，
              不能是**按键实时触发**吗，这种动作人眼都能看出请求」。核过两件事：
@@ -45,32 +48,36 @@
                与本屏「移除即保存」同一条纪律（见 `delServer` 那段）：**成功了才从画面上
                拿掉**。若按键就清 `dirty`，一次**失败**的保存会与成功的长得一模一样
                （按钮消失、只剩一行红字），而那正是最容易漏看的东西。⛔ 别改成乐观清基线。 -->
-        <button class="ext-btn" :class="{ primary: !(dirty || saving) }" @click="addServer"><span v-html="Icons.plus"></span> 添加外部服务</button>
-        <!-- 🔴 条件里必须带 `saving`：保存**进行中**时它得还在 —— 否则「保存中…」跟着
-             按钮一起消失，用户看到的是"点了一下，按钮没了"，而不是"正在保存"。
-             ⚠️ 「无改动不出现保存按钮」是 FR-P0-03；dirty 的判据在脚本里
-             （`docSig()` / `_baseline`），⛔ 别在这里另写条件。
-             🆕 2026-10-01 第十批：文案从「保存更改」改成「**保存全部更改**」。
-             起因是用户问「这个保存只是作用于新建的服务，应该放在服务编辑页里面」——
-             前提是错的（`save()` 是**整份 PUT**：所有服务 + 能力包 + 平台开关一次写回，
-             改一个**已有**服务的地址不按它照样丢），但那个误解正是「更改」两个字不够重
-             造成的 ⇒ 把"整份"写进按钮里，而不是把按钮搬进某张卡。 -->
-        <button v-if="dirty || saving" class="ext-btn primary" @click="save()" :disabled="saving">
-          <span v-html="Icons.save"></span> {{ saving ? '保存中…' : '保存全部更改' }}
-        </button>
+        <button class="ext-btn primary" @click="addServer"><span v-html="Icons.plus"></span> 添加外部服务</button>
       </span>
     </h2>
 
     <!-- 🆕 2026-10-01 第十批：**钉住的那一段到此为止** —— 从这个 div 开始，全部交给
-         `.ext-body` 自己滚（`h2` 钉在顶上，那颗保存按钮因此在**任何**滚动位置都在屏幕
-         顶上）。起因是用户「不要放在右上角……应该放在服务编辑页里面」—— 真身不是位置，
-         是它过去会跟着内容一起滚出屏幕，服务一多就得往回滚才找得到。
+         `.ext-body` 自己滚。
          🔴 **别把浮层搬进来**：下面那两个（`noticeOpen` 遮罩 / `ExtSkillForm`）留在
          `.ext-body` **之外**，它们是 `position:fixed`、本来就不吃滚动，且本屏的注释
          一直写着"浮层不挂进滚动内容里"。
          ⚠️ 里面那些行的缩进**刻意不动**（少改 700 行、diff 里只看得到这两行）——
          ⛔ 别为了对齐重排整个模板。 -->
     <div class="ext-body">
+    <!-- 🆕 第六十二批（2026-10-10）：**保存按钮搬进每一张卡自己的表单里**。
+         对我上一版（第六十一批的 `.ext-save-bar`）用户的评价是：「不对吧，我们服务清单的
+         卡片是在 ext-card 里面，但是你的保存按钮一直是在 ext-body，你这样不是只有一个
+         全局的按钮了吗？**和我说的需求完全不一样**」—— 他说得对：`sticky` 那版仍然是
+         **屏幕级的一颗**，只是钉在了表单顶上，而他要的是「n 个服务清单编辑页里面都要有」。
+         ⇒ 现在每张卡在自己的**标题行右端**各有一颗，**写范围也真的收窄了**：
+             · 平台卡那颗 ⇒ `PUT /mcp-ext/platform`（只写总开关 + 内网白名单）
+             · 服务卡那颗 ⇒ `PUT /mcp-ext/servers/{id}`（只写这一条）
+         🔴🔴 **为什么必须配套那两个端点、⛔ 不能继续发整份 PUT**：`save_config` 对缺键是
+         **清空**语义（`servers` 缺 ⇒ 全删、`enabled` 缺 ⇒ 关、白名单缺 ⇒ 空），
+         而一张卡的载荷天然只带自己那一格 —— 拿整份 PUT 发出去，点一下「保存」
+         就把**其他所有服务删光**，而 HTTP 是 **200**、提示还是绿的。
+         ⛔ 也别走成"载荷拼齐全量、只是按钮挂在卡上"：那等于按钮在撒谎
+         （改完 A 没保存，去点 B 的保存，A 一起被提交了）。
+         🔴 收尾**也不再是整份 `load(true)`**：那会把**其他卡上还没保存的改动丢掉**，
+         而这正是"每张卡各存各的"要避免的事 ⇒ 见 `_reloadOne()`（只换这张卡）。
+         ⚠️ `.ext-view` / `.ext-body` 那两层滚动一个字没动，本节不再往里插任何东西
+         （`.ext-save-bar` 与它的 `position:sticky` 规则已整条撤掉）。 -->
     <p>
       让「智能调度」能调用<strong>本平台之外</strong>的服务（第三方 MCP 工具）。
     </p>
@@ -122,6 +129,18 @@
             <span class="ext-title-note-txt">🔴 开通后模型可能把<strong>业务数据</strong>当入参发给第三方：每个工具都要<strong>先勾选启用、再给它一个启用中的能力包</strong>，内网地址默认全部拒绝。</span>
             <button class="ext-btn" @click="noticeOpen = true">查看完整安全说明</button>
           </span>
+          <!-- 🆕 第六十二批：**这张卡自己那颗保存按钮**（范围 = 只这卡的两格：
+               总开关 + 内网白名单）。它落在标题行右端 —— `.ext-title-note` 自带
+               `margin-left:auto` ⇒ 这一对（警示语 + 这颗）整组贴右，⛔ 不给它自己再加
+               `margin-left:auto`（两个 auto 会**平分**空白，把警示语挤到行中间去）。
+               🔴 走 `/platform` 而不是整份 PUT：那张端点只收这两格、服务清单逐条原样保留。
+               ⛔ 别拿 `save()` 顶替 —— 这张卡的载荷里没有 `servers`，一保存就把所有外部
+               服务删光（200 绿，界面上看不出来）。判据在 `checks/step5_struct_check.js` ⑨。 -->
+          <button v-if="platDirty || saving" class="ext-btn primary" :disabled="saving"
+                  @click="savePlatform()"
+                  :title="'只保存平台总开关与内网白名单（各服务卡上还没保存的改动不动）'">
+            <span v-html="Icons.save"></span> {{ saving ? '保存中…' : '保存' }}
+          </button>
         </div>
 
         <div class="ext-grid">
@@ -482,8 +501,9 @@
                     @click.prevent.stop="openMsg(s)">{{ probeChip(s).text }}</button>
             <span class="ext-dim">{{ s.enabled ? '● 启用中' : '○ 未启用' }} · {{ s.tools.length }} 个工具</span>
             <span class="ext-title-actions">
-              <!-- 🔴 这两颗在 `summary` 里 ⇒ 必须 `.prevent`：`<summary>` 的默认动作不看 target，
-                   漏了就是「点一下检测，卡片被弹开/收起」。`.stop` 是防御性的（别再往上传）。 -->
+              <!-- 🔴 这三颗在 `summary` 里 ⇒ 必须 `.prevent`（`移除` 那颗同）：`<summary>` 的
+                   默认动作**不看 target**，漏了就是「点一下检测，卡片被弹开/收起」。
+                   `.stop` 是防御性的（别再往上传）。 -->
               <button class="ext-btn" @click.prevent.stop="probe(s, si)" :disabled="probing[si]">
                 <span v-html="Icons.refresh"></span> {{ probing[si] ? '检测中…' : '检测' }}
               </button>
@@ -493,6 +513,40 @@
                       @click.prevent.stop="delServer(si)"
                       :title="armed==='srv:'+si?'再点一次确认删除':'移除这个外部服务（立即写入，不用再点保存）'">
                 <span v-if="armed==='srv:'+si" class="arm-txt">确认删除</span><span v-else><span v-html="Icons.trash"></span> 移除</span>
+              </button>
+              <!-- 🆕🔄 第六十二批之二：**每张服务卡自己那颗保存按钮**（范围 = 只这一条服务）。
+                   🔄 用户看过第一版（它排在这组动作的**第一位**）之后说：
+                   「编辑之后，未保存，保存这个按钮是不是可以放在**最右侧**，也就是移除按钮右边」
+                   ⇒ 移到**行末最后一位**。🔴 三个理由（不是"随便放放"）：
+                     ① 平台那张卡的保存按钮**本来就在标题行最右端**（住 `.ext-title-note` 之后）
+                        ⇒ 两颗同一个位置，读法只有一种；
+                     ② 这一组是**右锚定**的（`.ext-title-actions{margin-left:auto}`）⇒ 插在**末尾**
+                        时它自己贴着行右沿（提交类动作的固定位），插在**开头**时会挤进
+                        「检测 / 移除」左边，像"混在中间的一颗"；
+                     ③ 提交类主按钮在本屏的落点一贯是容器右端（同 `h2` 那格的「添加外部服务」）。
+                   ⚠️ 代价（已量，别当成 bug）：右锚定下插在末尾会把 `检测` / `移除` 整体**左推**
+                   约一个按钮宽（~60px）—— "提交贴右沿"要付的就是这笔钱。
+                   🔴 用户同时问过「或者暂时先把移除按钮隐藏」—— ⛔ **不采用**：
+                     · 本屏纪律是「**禁用而不是消失**」（没 ID 的新卡禁用、`skAdd` 同理）——
+                       一个**此刻仍然可用**的动作被藏起来，是界面替用户做主；
+                     · `移除` **本身就是一条写路径**（"移除即保存"：整份 PUT 会把草稿一起落库）
+                       ⇒ 藏它既保护不了草稿，又让用户在最想删的时候找不到它；
+                     · 它有两击武装（`arm-on`）当闸门，误触本来就有二次确认。
+                   🔴 必须在 `summary` 里 ⇒ `.prevent.stop`（同上面两颗）。
+                   🔴 走 `/servers/{id}` 而不是整份 PUT：这张卡的载荷只带它自己，
+                   而整份 PUT 对缺键是**清空**语义 ⇒ 一点保存就把别的服务全删掉（200 绿）。
+                   ⛔ 也别改成"先拼齐全量再发" —— 那是"按钮在撒谎"（见模板顶上那段）。
+                   ⚠️ 门是 `cardDirty(s, si) || saving`：**这一张**脏了才出现（FR-P0-03），
+                   与平台卡那颗同一个形状。
+                   🔴 没 ID 的新卡**禁用而不是消失**（同上面 `skAdd` 那条纪律）：路径是
+                   `/servers/{id}`，空 id 会打到 `/servers/`（404）⇒ 只能禁用，但旁边
+                   必须把原因写出来 —— `title` 换成「先给它一个 ID」，⛔ 不是一句灰按钮
+                   扔在那儿让人猜（`saveOne` 里还有同一道守卫，别只靠禁用：禁用只挡鼠标）。 -->
+              <button v-if="cardDirty(s, si) || saving" class="ext-btn primary"
+                      :disabled="saving || !s.id" @click.prevent.stop="saveOne(si)"
+                      :title="!s.id ? '这张卡还没有 ID —— 先给它起个名字再保存'
+                                    : '只保存这个外部服务（其他卡上还没保存的改动不动）'">
+                <span v-html="Icons.save"></span> {{ saving ? '保存中…' : '保存' }}
               </button>
             </span>
             <!-- 🔴🔴 **本批的命门**：卡一收起，卡内那条「配置缺失」横幅就看不见了 ⇒
@@ -765,7 +819,7 @@
                          🔴 它长得像凭据行那颗，**语义却不同**，所以生效方式也不同 ——
                          见 `delTool()` 的头注释（凭据的"空值"= 保留原值 ⇒ 那行只能即改即存；
                          工具没有这层保留 ⇒ 这一颗走本地草稿，与同行的启用/口径/`url_fields`
-                         **同一个时机**，随「保存全部更改」生效）。
+                         **同一个时机**，随这张卡右上角那颗「保存」生效）。
                          ⚠️ 落点在 `.ext-reason` **之后**（行尾，与第 57 批「删改钉行尾」同一条纪律）、
                          `.ext-note` 之前 —— 后者是 `flex-basis:100%` 的整行提示，必须留在最后一行。
                          ⛔ 别给它加 `margin-left:auto`：那会与「新建能力包」那颗**平分**剩余空间，
@@ -863,7 +917,7 @@
                          四行扫下来眼睛有落点。
                          🔴 `.ext-toggle input:checked+span` 是**相邻**兄弟选择器 ⇒ span 必须紧跟
                          input（写反了一条都不匹配，而 build 全绿、症状是"开关点了没反应"）。
-                         只改草稿，不发请求 —— 写库由标题行右侧那颗「保存更改」一次性完成。 -->
+                         只改草稿，不发请求 —— 写库由这张卡右上角那颗「保存」一次性完成。 -->
                     <label class="ext-toggle" :title="sk.enabled ? '停用这个能力包' : '启用这个能力包'">
                       <input type="checkbox" v-model="sk.enabled"><span></span>
                     </label>
@@ -1506,10 +1560,11 @@ function toolKey(si, ti) { return 'tool:' + si + ':' + ti }
  *  凭据的空 **值** 是「保留原值」（掩码合并，`merge_headers`）⇒ 清空 ≠ 删除，
  *  删除**必须**发一个显式 `null`，所以那颗键只能即改即存。工具没有这层"保留"
  *  —— 名字没了这个工具就没了 ⇒ 摘掉一行本来就够（`toolsOf` 下次也不会再给它发键）。
- *  ⇒ 这一颗走 **本地草稿 + 随「保存全部更改」生效**，与同行的启用勾选 / 口径下拉 /
- *  `url_fields` **同一个时机**。⛔ 别改成"顺手发一发 PUT"：一行里两种生效时机
- *  才是最坏的那种"看不出哪一下生效了"，而且整份 PUT 会把这屏上别的草稿一起落库。
- *  ⚠️ 由此 `_baseline` 变脏 ⇒ 标题行那颗「保存全部更改」自己出现，删掉的东西
+ *  ⇒ 这一颗走 **本地草稿 + 随那张卡右上角的「保存」生效**（🆕 第六十二批：原来是"随标题行
+ *  那颗保存全部更改"，那颗已经不在了），与同行的启用勾选 / 口径下拉 / `url_fields`
+ *  **同一个时机**。⛔ 别改成"顺手发一发 PUT"：一行里两种生效时机才是最坏的那种
+ *  "看不出哪一下生效了"，而且整份 PUT 会把这屏上别的草稿一起落库。
+ *  ⚠️ 由此这张卡 `cardDirty` 变真 ⇒ **这张卡**右上角那颗「保存」自己出现，删掉的东西
  *  不会在用户没点头的情况下落地（这也是它**可以**本地化的前提）。
  *
  *  🔴 **两击武装**（第 53 批的定论，用户：「所有的删除按钮都需要武装」）——
@@ -1547,7 +1602,7 @@ function reasonDot(txt) { return (txt || '').slice(0, 1) }
 function reasonRest(txt) { return (txt || '').slice(1).replace(/^\s+/, '') }
 
 function toolDelHint(s, t) {
-  const base = '把这个工具从清单里移除（点「保存全部更改」后生效）'
+  const base = '把这个工具从清单里移除（点这张卡右上角的「保存」后生效）'
   if (t.name && s.toolReasons[t.name]) {
     return base + '。⚠️ 对方仍在提供它 ⇒ 下次点「检测」会重新列出；'
       + '不想装配它，取消左边的启用勾选即可'
@@ -1577,8 +1632,17 @@ async function load(refresh = false) {
     srvPicked.value = new Set([...srvPicked.value].filter(id => alive.has(id)))
     /* 🆕 第八批：**基线只在这里打**（`save()` 末尾也走 `load(true)` ⇒ 保存完自动回位）。
        ⛔ 别在别处再打一次：那样"用户改了 A、某处顺手重读一次"就会把 A 的改动洗掉、
-       保存按钮无声消失 —— 而库里其实没存。 */
+       保存按钮无声消失 —— 而库里其实没存。
+       🆕 第六十二批：三条基线（整屏 / 每张卡 / 平台两格）**在这里一起打、一起归零** ——
+       ⛔ 别只更新其中一条：`_baseline` 归位而 `_baseCards` 停在旧值，症状正是
+       "保存成功、卡上的保存键还亮着"（看起来像没存进去，其实存了）。
+       ⚠️ `saveOne` / `savePlatform` **不走这里**（它们是"只重读刚保存的那一张"，见
+       `_reloadOne`）—— 那一侧只动自己那一条基线，这是刻意的：整份重置会把
+       **其他卡上还没保存的改动**一起洗掉，而那在屏幕上没有任何提示。 */
     _baseline.value = docSig()
+    _platBase.value = JSON.stringify(platSig())
+    _baseCards.value = Object.fromEntries(
+      (cfg.value.servers || []).map((s, i) => [srvKey(s, i), JSON.stringify(srvSig(s))]))
     status.value = d.status || {}
     // 🔴 顶层 `orphans`：`{服务id: [{skill_id, remote_tool}]}`（`loader.orphans_by_server()`）。
     //   非空项才会出现 ⇒ 缺键是常态，回落 `{}` 是对的（**这里**的"没有"就是没有孤儿）。
@@ -1598,10 +1662,13 @@ async function load(refresh = false) {
 /* ══ 能力包（🆕 2026-09-29 从「可用能力」屏搬回本屏）═════════════════════════
    数据源 = 本屏**已有的**那份 `GET /api/v1/admin/mcp-ext`（它的 `servers[].skills`
    就是 `config_for_api` 归一后的包清单）—— 没有新端点、没有第二条读路径。
-   🔴 写回也只有一条：`save()`（整份 PUT）—— 标题行右侧那颗「保存更改」和服务卡上的
-   「移除」**共用一个函数**。能力包行上的开关 / 删除 / 表单保存都**只改本地草稿** ⇒
-   不存在"两个入口谁最后写谁赢"（🆕 2026-10-01 服务卡的「移除」改成当场写回了，
-   但它走的是**同一个** `save()`、同一份载荷形状 ⇒ 这里说的"一条"指的是**路径**，不是按钮数）。
+   🔴 写回也只有一条：`save()`（整份 PUT）—— 服务卡上的「移除」和它**共用一个函数**。
+   能力包行上的开关 / 删除 / 表单保存都**只改本地草稿** ⇒ 不存在"两个入口谁最后写谁赢"
+   （🆕 2026-10-01 服务卡的「移除」改成当场写回了，但它走的是**同一个** `save()`、
+   同一份载荷形状 ⇒ 这里说的"一条"指的是**路径**，不是按钮数）。
+   🆕 第六十二批：卡上那颗保存走的是 **`saveOne(si)`**（只发这一个服务），**不经 `save()`**
+   —— 它**共用的仍然是 `serverPayload()` 那份载荷形状**，所以"能力包整份回环"这条纪律
+   对它一样成立（那正是把载荷抽成一个函数的原因）。
 
    ⚠️ 已作废的旧判据（别照着它改回来）：2026-09-24 ~ 2026-09-29 之间，本屏
    **禁止**出现任何能力包的读/写面，跨屏跳转走的是 store 的 `app.pendingNewSkill`。
@@ -1874,7 +1941,8 @@ async function moveServer(from, to) {
   /* 🔴🔴 **拖拽成功后一个字都不说**（空串 = 静默；用户 2026-10-01：「**这种拖拽之后的提示
      信息不需要，删掉吧**」—— 原话面是那条 `✅ 已把服务调到第 N 位（只影响清单次序…）`）。
      为什么这条提示本来就是多余的：卡片在**松手那一刻已经在新位置**了（上面那次 `splice`
-     是同步的），而这屏"存进去了"的常规回执落在**标题行那颗按钮**上。
+     是同步的），而这屏"存进去了"的常规回执落在**每张卡右上角那颗保存**上（🆕 第六十二批：
+     原来是"标题行那颗"，它已经不在了 —— 拖拽走整份 `save()`，回执仍是那行绿字）。
      ⚠️ 空串 ≠ "失败也不说话"：`save()` 的 `catch` 那支照旧写红字（下面 `!ok` 还会把顺序
      摆回去）—— 静默的只有**成功**。
      ⚠️ 别顺手把它改成"只在失败时说"以外的任何形态：这一屏在拖拽这条路上的反馈契约就是
@@ -1887,39 +1955,75 @@ async function moveServer(from, to) {
   if (!ok) cfg.value.servers = before
 }
 
-/* ── dirty：只在**真的改过**时才显示「保存更改」（FR-P0-03）───────────────
+/* ── dirty：**这张卡**真的改过时才显示**这张卡**的「保存」（FR-P0-03）──────────
+   🆕 第六十二批：判据从"整屏脏"变成"每张卡各脏各的"（`cardDirty` / `platDirty`）。
+   🔴 `dirty`（整屏那份）**留着**，但它的消费者只剩「添加外部服务」那格的样式与
+   `moveServer` 的调用——⛔ 别把它接回任何一颗保存按钮的门上（那会退回"一颗管全屏"）。
    🔴⛔ **不是**"把整份 `cfg` 序列化后比较"：`cfg` 里混着**会话字段**
    （`probeMsg`/`probeOk`/`probeAt`/`probeStale`/`flash`/`credentials_set`/`paramHints`/
    `toolReasons`）—— 检测一次、或者十秒后 `flash` 自己翻回 false，都会让整份 JSON 变化 ⇒
-   按钮凭空冒出来。所以只挑**会进 `save()` 载荷的那些字段**（与 `save()` 的映射逐项对齐）。
-   🔴 与 `save()` 一样的坑：`skills` 的三态（`null` = 这次没读到）**原样**进签名 ——
+   按钮凭空冒出来。所以只挑**会进载荷的那些字段**（与 `serverPayload` / `platPayload`
+   的映射逐项对齐）。
+   🔴 与载荷一样的坑：`skills` 的三态（`null` = 这次没读到）**原样**进签名 ——
    读不到的一趟不该被当成"改过"。
-   ⚠️ 它只影响**按钮显不显示**，⛔ 不参与任何写判断（写不写只由 `save()` 自己决定）。 */
-function docSig() {
+   ⚠️ 它只影响**按钮显不显示**，⛔ 不参与任何写判断（写不写由 `save` / `saveOne` /
+   `savePlatform` 自己决定）。 */
+/* 🆕 第六十二批（用户：「保存按钮…应该放在对应编辑服务的表单当中…n 个服务清单编辑页
+   里面都要有保存按钮」）⇒ **每张卡各有一颗保存**，于是签名也要**按卡切一份**。
+   🔴 `srvSig` / `platSig` 是**唯一实现**，`docSig()` 由它们拼出来 —— ⛔ 别各写一遍：
+   两处漂移的症状是"卡上的保存键不亮，而整屏 `dirty` 是真的"（或反过来），
+   两种都**没有任何报错**，用户只会觉得"我改的东西存不进去"。
+   ⚠️ 它们**只**决定按钮显不显示，⛔ 不参与任何写判断（写什么由 `serverPayload` 定）。 */
+function platSig() {
   const c = cfg.value || {}
-  return JSON.stringify({
+  return {
     e: c.enabled === true,
     a: (c.allowText || '').split('\n').map(x => x.trim()).filter(Boolean),
-    s: (c.servers || []).map(s => ({
-      id: s.id || '', tr: isStdio(s) ? 'stdio' : 'http', en: s.enabled === true,
-      url: s.url || '', cmd: s.command || '', args: s.args || '', cwd: s.cwd || '',
-      /* 凭据行**原样**（含 `del` 与空行）：空行不进 `save()` 的载荷，所以"点了一下
-         + 建出一行空的"不算改动 —— 但"把一个键删掉"算。 */
-      cr: credRows(s).map(h => [h.k || '', h.v || '', h.del === true]),
-      /* 🔴 第三格用 `|| DEFAULT_EGRESS`，与 `fromApi` **同口径**（2026-10-01）：
-         两边不一致的症状是「一进屏保存键就是亮的」—— 而它按 `dirty` 判，用户会以为
-         "什么都没改凭什么让我保存"。⚠️ 别改成 `|| ''`：那正是不一致的那一半。 */
-      tl: (s.tools || []).map(t => [t.name || '', t.enabled === true,
-                                   t.data_egress || DEFAULT_EGRESS, t.url_fields || '']),
-      sk: Array.isArray(s.skills) ? s.skills : null,
-    })),
-  })
+  }
+}
+function srvSig(s) {
+  return {
+    id: s.id || '', tr: isStdio(s) ? 'stdio' : 'http', en: s.enabled === true,
+    url: s.url || '', cmd: s.command || '', args: s.args || '', cwd: s.cwd || '',
+    /* 凭据行**原样**（含 `del` 与空行）：空行不进 `save()` 的载荷，所以"点了一下
+       + 建出一行空的"不算改动 —— 但"把一个键删掉"算。 */
+    cr: credRows(s).map(h => [h.k || '', h.v || '', h.del === true]),
+    /* 🔴 第三格用 `|| DEFAULT_EGRESS`，与 `fromApi` **同口径**（2026-10-01）：
+       两边不一致的症状是「一进屏保存键就是亮的」—— 而它按 `dirty` 判，用户会以为
+       "什么都没改凭什么让我保存"。⚠️ 别改成 `|| ''`：那正是不一致的那一半。 */
+    tl: (s.tools || []).map(t => [t.name || '', t.enabled === true,
+                                 t.data_egress || DEFAULT_EGRESS, t.url_fields || '']),
+    sk: Array.isArray(s.skills) ? s.skills : null,
+  }
+}
+function docSig() {
+  const c = cfg.value || {}
+  return JSON.stringify({ ...platSig(), s: (c.servers || []).map(srvSig) })
 }
 /* 基线 = **最近一次与服务端一致的那份草稿**（`load()` 成功之后打一次，`save()` 内部
    也走 `load(true)` ⇒ 保存完自动回位）。⚠️ 初值是空串 ⇒ 首屏还没读到之前 `dirty`
    恒为 false（否则加载中就会闪一颗保存按钮出来）。 */
 const _baseline = ref('')
 const dirty = computed(() => _baseline.value !== '' && docSig() !== _baseline.value)
+
+/* 🆕 第六十二批：**每张卡各一条基线**，与 `_baseline` **同时**在 `load()` / 重读里打。
+   🔴 键必须**稳定**：`id` 有就用 `id`（改名只是改草稿里的字符串，位置随便挪都追得住），
+   没有 id（新加的那张）才退回下标 —— 新卡在 `load()` 之后就不存在了，这个键只活到
+   它被保存（而没 id 的卡压根保存不了，见 `saveOne`）。
+   ⚠️ 为什么不用下标做键：本屏的服务清单**是可以拖动排序的**（`moveServer`）⇒ 下标
+   一挪，两张卡的基线就互换了，症状是"拖一下之后两张卡的保存键一起亮"，而库里没变。 */
+function srvKey(s, si) { return s && s.id ? ('srv:' + s.id) : ('new:' + si) }
+const _baseCards = ref({})
+const _platBase = ref('')
+const platDirty = computed(() =>
+  _platBase.value !== '' && JSON.stringify(platSig()) !== _platBase.value)
+/** 这张卡自己脏不脏。⚠️ `_baseCards` 里没有这张卡 ⇒ **算脏**（保守）：能到这种状态的
+ *  只有"`load()` 之后才新加的一张卡"，它确实还没保存过。⛔ 别反转成 `!== undefined`
+ *  的那种写法 —— 那会让新卡从一开始就不亮保存键，而它恰恰最需要保存。 */
+function cardDirty(s, si) {
+  const base = _baseCards.value[srvKey(s, si)]
+  return base === undefined || JSON.stringify(srvSig(s)) !== base
+}
 
 /** 工具行上那颗「新建能力包」的 `title` —— **一个判据派生**（与 `ExtSkillForm.submitHint`
  *  同一条纪律：按钮为什么这样，旁边就该有一句话）。
@@ -2187,7 +2291,7 @@ async function delServer(i) {
     /* ⚠️ 这句走 `{{ msg }}` **插值**（⛔ 不是 `v-html`）⇒ 别在这里写 markdown 星号，
        它会**字面显示**出来。同屏其它提示也都是纯文本。 */
     msg.value = '⚠️ 已从草稿里移除，但【没有写入】：这张屏上还有没填完的服务'
-      + '（缺 id / 地址 / 启动命令）。补齐后按标题行右侧的「保存更改」才会真正落库。'
+      + '（缺 id / 地址 / 启动命令）。把它补齐后按那张卡右上角的「保存」才会真正落库。'
     msgOk.value = false
     return
   }
@@ -2228,7 +2332,7 @@ async function delPicked() {
     const n = cfg.value.servers.length
     msg.value = `⚠️ 已从草稿里移除这 ${ids.size} 个服务（现有 ${n} 个），但【没有写入】：`
       + '这张屏上还有没填完的服务（缺 id / 地址 / 启动命令）。'
-      + '补齐后按标题行右侧的「保存全部更改」才会真正落库。'
+      + '把它补齐后按那张卡右上角的「保存」才会真正落库。'
     msgOk.value = false
     return
   }
@@ -2433,7 +2537,163 @@ async function probe(s, si) {
   probing.value = { ...probing.value, [si]: false }
 }
 
-/** 🔴 **整屏唯一的写回路径**（`save` 按钮与「移除即保存」共用一个函数、一份载荷形状）。
+/** 🆕 第六十二批：**整屏唯一的 `PUT` 收发点** —— 整份 / 平台两格 / 单个服务三条写路径
+ *  共用这一个函数，⛔ 别在别处再写 `method: 'PUT'`。
+ *  🔴 那份 `_silent` 的理由（2026-10-01 用户：「为啥拖拽我看屏幕上方还有运行进度一样的，
+ *     看上去像是卡顿……不能静默吗，让用户察觉不到」）现在住在这里，三条路径一起沾光：
+ *     · 那条线**不是本屏画的** —— 它是 `App.vue` 里那条全局 2px 指示条
+ *       （`v-if="app.busy > 0"`，`position:fixed;top:0`，全宽、accent 色），由 `stores/app.js`
+ *       的 `busy` 计数驱动，且 **200ms 之后才亮**（短请求根本看不见）；
+ *     · 本屏唯一能让它亮的就是这几发 PUT（`load()` / 两条导出端点早就是 `_silent` 了）；
+ *     · 本屏**不需要**它：每个调用点都已经有本地反馈（发起处那颗按钮变「保存中…」并
+ *       `:disabled`；导入那节写着「正在处理…」）。拖拽尤其 —— `moveServer` 是先 `splice`
+ *       本地再 `await`，卡片在松手那一刻**已经到位了**，屏幕上没有任何东西在等这一发请求。
+ *  ⚠️ `_silent` **只管那条线**，⛔ 不是"不报错"：401 跳登录、非 2xx 抛错（`app.js` 的
+ *     `api()` 里那两条）都在 `_silent` 之外，照旧生效。
+ *  ⚠️ **它不缩短等待**：这几发在服务端会**有界地预热一次发现缓存**（`loader.refresh()`
+ *     逐个真连启用中的服务，stdio 还会现起子进程，`_WARM_TIMEOUT=20s`）⇒ 该等还是等，
+ *     只是不再挂一条"有人还在等"的暗示。 */
+async function _put(path, body) {
+  return app.api(path, { _silent: true, method: 'PUT', body })
+}
+
+/** 平台那两格的载荷（总开关 + 内网白名单）。
+ *  🔴 **只有这两格**：`PUT /platform` 后端会**把服务清单逐条原样保留**（读库里那份、
+ *  只盖这两个键）—— ⛔ 别顺手把 `servers` 也塞进来，那会让这条路径又变回一次整份覆盖。 */
+function platPayload() {
+  return {
+    enabled: cfg.value.enabled === true,
+    internal_host_allowlist: splitLines(cfg.value.allowText),
+  }
+}
+
+/** 一个服务的**写回载荷** —— 唯一实现。🔴 整份 `save()` 与单卡 `saveOne()` **共用这一份**：
+ *  两份各写一遍的漂移形态是"整份保存带 `skills`、单卡保存不带" ⇒ 单卡保存会把这个服务的
+ *  能力包**静默删光**（返回 200、提示是绿的）。
+ *
+ *  `skills` 与 `tools`: **必须整份回环**（2026-09-29 本屏拿回了编辑面）。
+ *  `config_store.save_config` 的语义是**按键在不在**分岔：载荷**带** `skills` ⇒ 整体替换这个
+ *  服务的能力包；**缺键** ⇒ 原样保留库里的（`config_store.py:734-759`）。
+ *  🔴 两面都是坑，所以用**条件展开**，⛔ 不是无条件属性：
+ *    · 写 `skills: []`（或 `s.skills || []`）= 把平台**全部能力包删掉**，而保存返回 200、
+ *      提示是**绿的**；
+ *    · 写 `skills: s.skills` 而 `s.skills === null`（这次**没读到**）⇒ 发的是一个 `null`，
+ *      后端按"带键"处理 ⇒ 同样是**静默清空**。
+ *  ⇒ 判据只有一个：**读到了才带上**（`Array.isArray`）—— 读不到就走"缺键=保留"。
+ *  ⚠️ 对称的坑在 `tools` 上更狠：那个键**没有**"缺键=保留"的保护 ⇒ 它必须继续整份发。
+ *
+ *  🔴 **按传输条件展开**，⛔ 不是无条件属性。后端 `validate` 对"填了另一侧的字段"是 400
+ *  （stdio 条目带 `url`/`headers` ⇒ 整份配置保存失败）。所以：
+ *    · stdio ⇒ 发 `command/args/cwd/env`，**不发** `url`/`headers`；
+ *    · http  ⇒ 发 `url`/`headers`，**不发**那四个。
+ *  ⚠️ `transport` 两边都要发（它决定后端读哪一组，缺键 = http）。 */
+function serverPayload(s) {
+  return {
+    id: (s.id || '').trim(), enabled: s.enabled === true,
+    transport: isStdio(s) ? 'stdio' : 'http', tools: toolsOf(s),
+    ...(isStdio(s)
+      ? { command: (s.command || '').trim(), args: splitLines(s.args),
+          cwd: (s.cwd || '').trim(), env: envOf(s, false) }
+      : { url: (s.url || '').trim(), headers: headersOf(s, false) }),
+    ...(Array.isArray(s.skills) ? { skills: s.skills } : {}),
+  }
+}
+
+/** 只把**刚保存的那一张**重读回来，⛔ **不打整份 `load(true)`**。
+ *
+ *  🔴 这是"每张卡各存各的"的**承重部分**：`load()` 里是 `cfg.value = fromApi(d)` —— 整份换掉。
+ *  单卡保存之后走它，会把**其他卡上还没保存的改动**一起丢掉，而那些改动在屏幕上**看不出来**
+ *  （输入框里的字直接变回旧值，用户只会觉得"我改的东西怎么没了"，且**没有任何报错**）。
+ *  ⚠️ 反过来说，只换这一张也意味着**别处的服务端变化不会自动进来** —— 这是对的：本屏是单
+ *  管理员的配置面，"我点了保存"只该刷新我保存的那一张。
+ *  🔴 走 GET 而不是拿 PUT 的返回体：那条返回体只有 `{status, status_detail}`，**不带配置** ⇒
+ *  拿它回填只能填一半（凭据掩码 / `credentials_set` / 探针回执全在 GET 里）。
+ *
+ *  @param kind `'plat'` = 平台那两格；其余 = 单个服务
+ *  @param sid  服务 id（`kind === 'plat'` 时忽略）
+ */
+async function _reloadOne(kind, sid) {
+  try {
+    const d = await (await app.api('/api/v1/admin/mcp-ext', { _silent: true })).json()
+    const fresh = fromApi(d)
+    if (kind === 'plat') {
+      /* ⚠️ 就地改这两个字段（⛔ 别 `cfg.value = fresh`）：服务清单上还没保存的改动全在
+         `cfg.value.servers` 里，整份换掉就是上面那条注释说的那个坑。 */
+      cfg.value.enabled = fresh.enabled
+      cfg.value.allowText = fresh.allowText
+      _platBase.value = JSON.stringify(platSig())
+    } else {
+      const i = cfg.value.servers.findIndex(x => (x.id || '') === sid)
+      const g = fresh.servers.find(x => (x.id || '') === sid)
+      if (i >= 0 && g) cfg.value.servers.splice(i, 1, g)
+      /* 🔴 基线跟着这张卡走。⚠️ 用**读回来的那个对象**算签名（`g`），⛔ 不是本地草稿 `s` ——
+         拿草稿算等于"自己给自己盖章"：库里的值与你刚发的不同（后端归一过 `url`、或
+         `skills` 被拒收）时按钮会灭，而下次 `load()` 一眨眼又亮起来。 */
+      if (g) _baseCards.value = { ..._baseCards.value, [srvKey(g, i)]: JSON.stringify(srvSig(g)) }
+    }
+    status.value = d.status || {}
+    orphans.value = d.orphans || {}
+  } catch (e) {
+    /* 🔴 重读失败**不影响保存结果**（后端那一次已经落库了，`msg` 里刚写的那行绿字保留）。
+       ⛔ 别在这里回滚基线与本地草稿 —— 那会让"保存成功、界面说没保存"。
+       ⚠️ 代价：这一张卡上的凭据掩码 / 探针胶囊停在旧值，下一次 `load()` 自然归位。 */
+    msg.value = '⚠️ 已保存，但重新读取失败：' + (e.message || '')
+    msgOk.value = false
+  }
+}
+
+/** 🆕 第六十二批 · 平台卡上那颗保存：**只存总开关与内网白名单**。
+ *  🔴 各服务卡上还没保存的改动**一个字都不动**（后端 `/platform` 保证逐条原样保留）。 */
+async function savePlatform() {
+  saving.value = true; msg.value = ''
+  try {
+    const d = await (await _put('/api/v1/admin/mcp-ext/platform', platPayload())).json()
+    msg.value = '● 已保存，下一次问答即生效'; msgOk.value = true
+    if (d.status_detail) status.value = d.status_detail
+    await _reloadOne('plat')
+    saving.value = false
+    return true
+  } catch (e) {
+    msg.value = '❌ ' + (e.message || '保存失败'); msgOk.value = false
+    saving.value = false
+    return false
+  }
+}
+
+/** 🆕 第六十二批 · 服务卡上那颗保存：**只存这一个服务**（`PUT /servers/{id}`）。
+ *  🔴 走这条而不是整份 `save()`：整份会把**其他卡上还没保存的改动一起写进库**，
+ *  而那正是用户不想要的 —— "我只想存这一张"。 */
+async function saveOne(si) {
+  const s = cfg.value.servers[si]
+  if (!s) return false
+  const sid = (s.id || '').trim()
+  /* 🔴 没 id 的新卡发不出去：路径是 `/servers/{id}`，空 id 会打到 `/servers/`（404）。
+     模板那颗按钮已经 `:disabled` 了，这里再挡一层 —— ⛔ 别指望"按钮禁用了就没事"，
+     禁用只挡鼠标。 */
+  if (!sid) {
+    msg.value = '❌ 这张卡还没有 ID —— 先给它一个再保存'; msgOk.value = false
+    return false
+  }
+  saving.value = true; msg.value = ''
+  try {
+    const d = await (await _put('/api/v1/admin/mcp-ext/servers/' + encodeURIComponent(sid),
+                                serverPayload(s))).json()
+    msg.value = '● 已保存，下一次问答即生效'; msgOk.value = true
+    if (d.status_detail) status.value = d.status_detail
+    await _reloadOne('srv', sid)
+    saving.value = false
+    return true
+  } catch (e) {
+    msg.value = '❌ ' + (e.message || '保存失败'); msgOk.value = false
+    saving.value = false
+    return false
+  }
+}
+
+/** **整份**写回（「保存全部更改」、「移除即保存」、拖拽排序共用）。
+ *  🆕 第六十二批：⛔ 它**不再是**"整屏唯一的写回路径" —— 每张卡有自己那颗按钮，走的是
+ *  `saveOne` / `savePlatform`（只写一格）。这一条留给"我确实要把整份交出去"的场合：
+ *  删除服务、拖动排序、导入之后的落库。
  *
  *  @param servers 要写回去的服务清单；不给 = 当前草稿。**只有 `delServer` 会传**
  *                 （传的是"去掉刚删那一条"之后的清单）。
@@ -2451,57 +2711,8 @@ async function save(servers = null, okText = '● 已保存，下一次问答即
   saving.value = true; msg.value = ''
   const list = Array.isArray(servers) ? servers : cfg.value.servers
   try {
-    const r = await app.api('/api/v1/admin/mcp-ext', {
-      /* 🆕 2026-10-01（用户：「为啥拖拽我看屏幕上方还有运行进度一样的，看上去像是卡顿……
-         不能静默吗，让用户察觉不到」）。
-         🔴 那条线**不是本屏画的** —— 它是 `App.vue` 里那条全局 2px 指示条
-         （`v-if="app.busy > 0"`，`position:fixed;top:0`，全宽、accent 色），
-         由 `stores/app.js` 的 `busy` 计数驱动，且 **200ms 之后才亮**（短请求根本看不见）。
-         本屏唯一能让它亮的就是这一发 PUT（`load()` / 两条导出端点早就是 `_silent` 了）。
-         🔴 为什么本屏**不需要**它：每一个 `save()` 的调用点**都已经有本地反馈** ——
-            · 标题行那颗按钮变「保存中…」并 `:disabled`（它钉在 `h2` 里，滚到哪儿都看得见）；
-            · 导入那节写着「正在处理…」。
-          ⚠️ 拖拽尤其：`moveServer` 是**先 `splice` 本地、再 `await save()`** ——
-            卡片在松手那一刻**已经到位了**，屏幕上**没有任何东西在等这一发请求**，
-            那条线是纯噪音，读起来就是"卡了一下"。
-         ⚠️ `_silent` **只管那条线**，⛔ 不是"不报错"：401 跳登录、非 2xx 抛错
-            （`app.js` 的 `api()` 里那两条）都在 `_silent` 之外，照旧生效。
-         ⚠️ **它不缩短等待**：这一发 PUT 在服务端会**有界地预热一次发现缓存**
-            （`loader.refresh()` 逐个真连启用中的服务，stdio 还会现起子进程，
-            `_WARM_TIMEOUT=20s`）⇒ 该等还是等，只是不再挂一条"有人还在等"的暗示。 */
-      _silent: true,
-      method: 'PUT',
-      body: {
-        enabled: cfg.value.enabled === true,
-        internal_host_allowlist: (cfg.value.allowText || '').split('\n').map(x => x.trim()).filter(Boolean),
-        /* 🆕 `skills` 与 `tools` 同列：**必须整份回环**（2026-09-29 本屏拿回了编辑面）。
-           `config_store.save_config` 的语义是**按键在不在**分岔：
-           载荷**带** `skills` ⇒ 整体替换这个服务的能力包；**缺键** ⇒ 原样保留库里的
-           （`config_store.py:734-759`）。
-           🔴 两面都是坑，所以用**条件展开**，⛔ 不是无条件属性：
-           · 写 `skills: []`（或 `s.skills || []`）= 把平台**全部能力包删掉**，
-             而保存返回 200、提示是**绿的**；
-           · 写 `skills: s.skills` 而 `s.skills === null`（这次**没读到**）⇒ 发的就是
-             一个 `null`，后端按"带键"处理 ⇒ 同样是**静默清空**。
-           ⇒ 判据只有一个：**读到了才带上**（`Array.isArray`）—— 读不到就走"缺键=保留"。
-           ⚠️ 对称的坑在 `tools` 上更狠：那个键**没有**"缺键=保留"的保护 ⇒ 它必须继续整份发。 */
-        /* 🔴 与上面 `skills` 同一条纪律：**按传输条件展开**，⛔ 不是无条件属性。
-           后端 `validate` 对"填了另一侧的字段"是 400（stdio 条目带 `url`/`headers`
-           ⇒ 整份配置保存失败）。所以：
-           · stdio ⇒ 发 `command/args/cwd/env`，**不发** `url`/`headers`；
-           · http  ⇒ 发 `url`/`headers`，**不发**那四个。
-           ⚠️ `transport` 两边都要发（它决定后端读哪一组，缺键 = http）。 */
-        servers: list.map(s => ({
-          id: (s.id || '').trim(), enabled: s.enabled === true,
-          transport: isStdio(s) ? 'stdio' : 'http', tools: toolsOf(s),
-          ...(isStdio(s)
-            ? { command: (s.command || '').trim(), args: splitLines(s.args),
-                cwd: (s.cwd || '').trim(), env: envOf(s, false) }
-            : { url: (s.url || '').trim(), headers: headersOf(s, false) }),
-          ...(Array.isArray(s.skills) ? { skills: s.skills } : {}),
-        })),
-      },
-    })
+    const r = await _put('/api/v1/admin/mcp-ext',
+      { ...platPayload(), servers: list.map(serverPayload) })
     const d = await r.json()
     msg.value = okText; msgOk.value = true
     if (d.status_detail) status.value = d.status_detail

@@ -6,14 +6,28 @@
  *
  * **两件事**（现场 A / 现场 B，各自独立跑 Chrome，互不影响）：
  *
- * ### A. 那颗保存按钮，滚到哪儿都够得着吗？
+ * ### A. 保存按钮到底在哪一层？（🔄 第六十二批改过判据与副本）
  *
- * 缘起（用户原话）：「我觉得是不是不要放在右上角，这个保存……应该放在服务编辑页里面」。
- * 真身不是位置 —— 是 `.ext-view` 过去是**唯一**的滚动容器（`overflow-y:auto`），
- * 一开就 `h2`（连同那颗按钮）跟着内容一起滚出屏幕；服务一多，想保存就得往回滚。
+ * 缘起（用户原话，说了四次）：「我觉得是不是不要放在右上角，这个保存……应该放在服务编辑页
+ * 里面」→「我指的是放在**每个服务表单的右上角**」→「n 个服务清单，**n 个编辑页里都要有**
+ * 保存按钮」→「我们服务清单的卡片是在 `ext-card` 里面，但是你的保存按钮一直是在 `ext-body`
+ * …… 你这样不是只有一个全局的按钮了吗？」
  *
- * 修法：本屏从一个滚动容器拆成**两段** —— `h2` 钉住（`flex:none`），余下全交给
- * `.ext-body` 自己滚。⛔ 没用 `position:sticky`（全仓零 sticky）。
+ * 🔴 真身**不是位置、也不是"够不够得着"** —— 是**归属**：那颗按钮必须长在**它自己那张卡**
+ * 里。前两批（第十批 / 第六十一批）量的都是"滚到哪儿都够得着"，而第十批的做法（`h2` 钉住、
+ * `.ext-body` 接滚动）与第六十一批的做法（`.ext-body` 顶上一条 `position:sticky` 的
+ * `.ext-save-bar`）**在一个"按钮在卡外"世界里都能绿** ⇒ 那两批的判据**回答不了这个问题**。
+ *
+ * 现在的结构（真组件：`src/views/ExtView.vue` 的 `<summary class="ext-card-title">`）：
+ * · `h2` 钉住（`flex:none`），余下全交给 `.ext-body` 自己滚（第十批，**没变**）；
+ * · 那颗按钮住在**每张卡的卡头条**里（`.ext-card-title > span.ext-title-actions > .ext-btn.primary`,
+ *   模板 `:518`），一张卡一颗、只存这一条服务。
+ *
+ * ⇒ 本文件量的是这条**只有真浏览器量得出来**的事：滚到底之后，**最后那张卡**上那颗按钮
+ * **在视口里、且在它自己那张卡的矩形之内**。⛔ 别把判据写回"还在视口里"就算数 ——
+ * 一个屏幕级的条（用户否决的那个形状）也满足；`btnInCard` 那一条才是"归属"。
+ * 🔴 而 `.ext-body` 里有几千像素的内容 ⇒ 把按钮搬出卡片**是**很容易顺手发生的事，
+ * 且结构断言 / `build` / SSR 冒烟在那个世界里**全绿**。
  *
  * ### 🆕 B. 能力包那一行：开关在不在最左、编辑 / 删除在不在最右？（第五十七批）
  *
@@ -31,14 +45,16 @@
  * ## 做法（三步，产物全在 `os.tmpdir()`，⛔ 不落进仓库）
  *
  * 1. 拼一个页面：**真 `agent.css`** + 一份**标记副本**（`.ext-view > h2` + `.ext-body`
- *    + 若干张 `.ext-card`）+ 一段量尺脚本；
+ *    + 若干张 `.ext-card`，**每张卡的卡头里带一颗保存按钮**）+ 一段量尺脚本；
  * 2. 交给本机 Chrome 无头跑（`--dump-dom`，量出来的数写进 `<title>`）；
- * 3. 断言**十条**：A 七条（六件事，其中"长内容"拆成"跑起来了 / 值对"两半）
- *    + B 三条（开关贴左 / 动作键贴右 / **换行那一档真的折了**的阳性对照）。
+ * 3. 断言**十二条**：A 八条（⓪有 Chrome / ①跑完了 / ②③④⑤⑥⑦ 六件事，其中"长内容"
+ *    拆成"跑起来了 / 值对"两半）+ B 四条（开关贴左 / 动作键贴右 / **换行那一档真的折了**
+ *    的阳性对照 / 两档宽度都拿到了数）。
  *
  * ⚠️ **它是副本、不是本体**（真组件要登录 + 真数据）。页面里那份标记必须与
- * `src/views/ExtView.vue` 的**两段结构同形**（`h2` 钉住 + `.ext-body` 包住余下全部）
- * —— 改了那个根结构就回来改这里。判据很粗但够用：两段的类名与嵌套关系。
+ * `src/views/ExtView.vue` **同形**，两处：①根结构（`h2` 钉住 + `.ext-body` 包住余下全部）、
+ * ②🔴 **卡头那一行里那颗按钮的落点**（`.ext-card-title > span.ext-title-actions > .ext-btn.primary`）
+ * —— 改了这两处就回来改这里。判据很粗但够用：类名与嵌套关系。
  *
  * 🔴 **量的是"滚到底之后"**，⛔ 不是 `scrollTop = 0` 时 —— 后者在两个世界（钉住 /
  * 没钉住）里**长得一模一样**（`getBoundingClientRect` 在没滚之前谁都数是 20px）⇒
@@ -98,21 +114,26 @@ function page(cssHref, cards) {
   <main class="main">
     <div class="ext-view">
       <h2>外部工具
-        <!-- 🆕 第五十八批：本体给「添加外部服务」加的是**条件填色**
-             （:class 绑一个 primary，条件是「保存按钮不在场」）⇒ 这一屏有**两个**状态。
-             副本摆的是**两颗都在**的那一个（= 有未保存改动），因为标题行**最宽**的就是
-             它 —— 本文件量的正是"滚到底之后 h2 还在不在窗口顶上"，最坏那一档才是要量的。
-             而那一档里「添加外部服务」是**空心**的（填色让位给保存按钮）⇒ 副本这里
-             写 ext-btn，⛔ 别照抄本体那个 :class 字符串（冒号开头的属性在真浏览器里
-             等于没有，而副本是**静态 HTML**，抄进来就是一句不存在的话）。
-             ⚠️ 这两处**不加反引号**：本块是 JS 模板串，一个裸反引号就把模板提前闭合
-             （整个检查 SyntaxError，而它⛔ 不在 run_all.js 里 ⇒ CI 全绿、只有人肉跑才现形）。 -->
+        <!-- 🆕 第六十二批：本体给「添加外部服务」的**条件填色撤了**（第五十八批那条"让位
+             给保存按钮"的规矩随 \`.ext-save-bar\` 一起作废 —— 保存按钮已经不住在 h2 这一层了）
+             ⇒ 它现在**无条件**是 primary，副本照抄那两个类名。
+             ⚠️ 这一颗与卡头那些保存按钮**同类同名**（都是 \`.ext-btn.primary\`）⇒ 下面认人
+             ⛔ 绝不能按类名全屏去抓（那会抓到**这一颗**，而它本来就不在卡里 ⇒ ⑥ 变成
+             一条恒红的假判据）。⚠️ 本块是 JS 模板串 ⇒ 反引号一律转义化，⛔ 别改回裸的。 -->
         <span class="ext-title-actions">
-          <button type="button" class="ext-btn">添加外部服务</button>
-          <button type="button" class="ext-btn primary">保存全部更改</button>
+          <button type="button" class="ext-btn primary">添加外部服务</button>
         </span>
       </h2>
       <div class="ext-body">
+        <!-- 🔄🆕 第六十二批（2026-10-10）：第六十一批摆在这里的那条 \`.ext-save-bar\`
+             （\`position:sticky;top:0\` 的「保存全部更改」）**整条删掉了** —— 用户当场否决：
+             「我们服务清单的卡片是在 ext-card 里面，但是你的保存按钮一直是在 ext-body，
+             你这样不是只有一个全局的按钮了吗？」
+             ⇒ 那颗按钮现在住在**每张卡的卡头里**（见下面生成卡片那段的 ext-title-actions）。
+             ⛔ 别在这一层再摆一颗"屏级的保存" —— 那正是他否决的形状；结构检查 ⑩ 与
+             M220 都盯着它不许回来。⚠️ 本块是 JS 模板串 ⇒ 反引号一律转义，⛔ 别改回裸的
+             （一个裸反引号就把模板提前闭合，整个检查 SyntaxError，而它不在 run_all.js 里
+             ⇒ CI 全绿、只有人肉跑才现形）。 -->
         <p>让「智能调度」能调用<strong>本平台之外</strong>的服务（第三方 MCP 工具）。</p>
         <!-- 🆕 第三十八批：真组件里服务卡外面多了一层区域外框（\`.ext-srv-box\`）——
              副本跟上，⛔ 不是为了量它（本文件 8 条断言一条都不看它），而是维持
@@ -158,13 +179,31 @@ var box = document.getElementById('cards');
 for (var i = 1; i <= N; i++) {
   var d = document.createElement('div');
   d.className = 'ext-card';
-  /* ⚠️ 类名必须与真组件逐字同形（ext-card-title / ext-badge / ext-dim 都来自 ExtView.vue）
-     —— 写错就是"样式没加载"那一种假象：卡变得又扁又矮，30 张也撑不出一屏。
-     🔴 本注释住在**模板串里** ⇒ ⛔ 不许出现反引号（会当场闭合整个模板 —— 本仓踩过）。 */
+  /* ⚠️ 类名必须与真组件逐字同形（ext-card-title / ext-card-id / ext-badge / ext-dim /
+     ext-title-actions 都来自 ExtView.vue 卡头那一行）—— 写错就是"样式没加载"那一种假象：
+     卡变得又扁又矮，30 张也撑不出一屏。
+     🔴 本注释住在**模板串里** ⇒ ⛔ 一个反引号都不许出现（会当场闭合整个模板 —— 本仓踩过）。 */
   d.innerHTML = '<div class="ext-card-title"><span class="ext-grip"><span class="ext-dots">⠿</span>服务 ' + i + '</span>'
     + '<span class="ext-card-id">legal-' + i + '</span>'
     + '<span class="ext-badge http">http</span>'
-    + '<span class="ext-badge">● 已启用</span></div>'
+    + '<span class="ext-badge">● 已启用</span>'
+    /* 🆕 第六十二批：**每张卡的卡头里那颗保存按钮** —— 本文件要量的就是"它在不在卡里"。
+       · 每张都给（本体是 v-if=cardDirty 那一档，只有脏卡才有）：副本摆的是**最多的那一档**，
+         同 h2 那句注释的理由 —— 本文件量的是"滚到底之后它在哪儿"，而按钮在不在都改不了
+         "它在卡头右端"这件事，多摆几颗只会让卡更高（更该滚）。
+       · 🔴 那颗图标（本体是 v-html="Icons.save"，18px 内联尺寸）**要留着**：它算进按钮宽度，
+         而 ⑥ 量的正是这颗按钮的**矩形落点与卡的关系** —— 省掉就不是真屏幕那一颗了。
+         同 rowPage 那条注（那处省掉 SVG 是因为它量的不是宽度，这里不同因）。
+       · 🔴 ext-title-actions 这个类名**必须逐字来自本体**：它是右对齐槽（margin-left:auto）。
+         省掉它，按钮会紧贴着"● 已启用"那枚药丸 —— 而 ⑥ **照样绿**（按钮仍在卡里）
+         ⇒ 那是"量到了错的东西"，不是判据坏了。
+       ⚠️ 本块同样在模板串里：⛔ 无裸反引号、⛔ 别写美元符号加大括号那种插值（外层
+       模板会当场拿它当变量求值 —— 同样是整个检查 SyntaxError、CI 全绿）。 */
+    + '<span class="ext-title-actions">'
+    + '<button type="button" class="ext-btn primary">'
+    + '<svg style="width:18px;height:18px" width="18" height="18" viewBox="0 0 24 24"'
+    + ' fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3h18v18H3z"/></svg> 保存</button>'
+    + '</span></div>'
     + '<div class="ext-dim">legal-' + i + ' · http · 地址 https://mcp.example.com/' + i + '/mcp</div>'
     + '<div class="ext-dim">这个服务有 3 个远端工具，其中 1 个已经封装成能力包；数据出境口径 = 业务数据。</div>'
     + '<div class="ext-dim">最近一次检测：3 分钟前 · 结论 = 连得上（远端 3 个工具）。</div>';
@@ -174,10 +213,20 @@ for (var i = 1; i <= N; i++) {
 var view = document.querySelector('.ext-view');
 var h2 = document.querySelector('.ext-view > h2');
 var body = document.querySelector('.ext-body');
-var btn = document.querySelector('.ext-view > h2 .ext-btn.primary');
+var cardsEls = document.querySelectorAll('.ext-card');
+var lastCard = cardsEls.length ? cardsEls[cardsEls.length - 1] : null;
+/* 🔄 第六十二批：认人路径跟着搬家 —— 那颗按钮现在住在**每张卡的卡头**里
+   （\`.ext-card-title > .ext-title-actions > .ext-btn.primary\`）。
+   🔴 **必须取最后一张卡**（⛔ 不是 \`querySelector\` 出来的第一颗）：本文件量的是
+   "**滚到底之后**"，而第一张卡在那时候早就滚到屏幕顶上去了 ⇒ 拿第一颗量出来的
+   \`btnInView\` **恒为 false**，⑥ 会成一条恒红的假判据。
+   ⛔ 也别写 \`document.querySelector('.ext-btn.primary')\`：那会抓到 h2 里那颗
+   「添加外部服务」（第六十二批起它**无条件**是 primary）—— 它**本来就不在卡里**，
+   同样是恒红。
+   ⚠️ 本块同样在 JS 模板串里 ⇒ 反引号一律转义。 */
+var btn = lastCard ? lastCard.querySelector('.ext-title-actions .ext-btn.primary') : null;
 
 function rectTop(el) { return el ? Math.round(el.getBoundingClientRect().top) : null }
-function rectBottom(el) { return el ? Math.round(el.getBoundingClientRect().bottom) : null }
 /* 谁真的能滚：排除 html/body（页面自身的滚动是另一件事，由 docOverflow 单独量）。 */
 function scrollers() {
   var all = document.querySelectorAll('#app *'), out = [];
@@ -191,7 +240,8 @@ function scrollers() {
 }
 
 var h2Top0 = rectTop(h2);
-var btnBottom0 = rectBottom(btn);
+var btnTop0 = rectTop(btn);
+var cardTop0 = rectTop(lastCard);
 var sc = scrollers();
 /* 🔴 把**每一个**能滚的都滚到底 —— 模拟用户"往下翻去找那颗保存按钮"。
    ⚠️ 不写死滚 \`.ext-body\`：那正是被测的那件事（谁是滚动容器）⇒ 写死就等于
@@ -206,9 +256,19 @@ sc.forEach(function (cn) {
 document.title = 'PROBE=' + JSON.stringify({
   cards: N, win: [innerWidth, innerHeight],
   h2Top0: h2Top0, h2TopAfter: rectTop(h2),
-  btnBottom0: btnBottom0, btnBottomAfter: rectBottom(btn),
+  btnTop0: btnTop0, btnTopAfter: rectTop(btn),
+  cardTop0: cardTop0, cardTopAfter: rectTop(lastCard),
+  /* ⑥ 的三个数：①滚到底之后它还在视口里吗 ②它的矩形**在它那张卡的矩形之内**吗
+     （±1px 容差 —— 这正是"归属"那一条）③它的位置**变了**吗（钉住的全局条不变）。 */
   btnInView: btn ? (btn.getBoundingClientRect().top >= 0
     && btn.getBoundingClientRect().bottom <= innerHeight) : null,
+  btnInCard: (btn && lastCard) ? (function () {
+    var b = btn.getBoundingClientRect(), c = lastCard.getBoundingClientRect();
+    return b.top >= c.top - 1 && b.bottom <= c.bottom + 1
+      && b.left >= c.left - 1 && b.right <= c.right + 1;
+  })() : null,
+  btnMoved: (btn && btnTop0 !== null && rectTop(btn) !== null)
+    ? rectTop(btn) !== btnTop0 : null,
   scrollers: sc,
   bodyScrollTop: Math.round(body.scrollTop),
   bodyClient: body.clientHeight, bodyScroll: body.scrollHeight,
@@ -355,11 +415,27 @@ assert(!!big && big.bodyScrollTop > 0 && big.bodyScroll > big.bodyClient,
   + `${big ? big.bodyClient : '?'}）—— 没滚的话 ②③ 是在量一个根本没发生的场景，`
   + '两条都会绿，而屏幕上什么都没有')
 
-/* ⑥ 用户要的是"找得到它"，所以直接量那颗按钮：滚到底之后它还在视口里吗。 */
-assert(!!big && big.btnInView === true && big.btnBottomAfter !== null,
-  '⑥ 🔴 滚到底之后那颗「保存全部更改」**仍在视口内**（实得在视口内 = '
-  + `${big ? big.btnInView : '没跑'}，底边 ${big ? big.btnBottomAfter : '?'}px）—— `
-  + '这一条才是用户真正关心的事（他问的是"为啥还需要右上角有个保存"）')
+/* ⑥ 🔴🔴 用户要的是"**每张表单自己那颗保存口**"，所以直接量**最后一张卡**上那颗按钮：
+   滚到底之后 ① 它还在视口里、② 它**在它自己那张卡的矩形之内**、③ 它的位置**跟着卡变了**。
+
+   ⚠️ ② 是本条的**全部承重**，⛔ 少写它这条就废了：
+   · 没有 ② ⇒ 一个屏幕级的条也满足 —— 第六十一批那条 `.ext-save-bar` 就是这么绿的，
+     而用户当场否决（「不是只有一个全局的按钮了吗」）；
+   · 没有 ③ ⇒ 一条 `sticky` 的全局条照样绿（它位置不变、永远在视口里）；
+   · 只有 ① 是最松的那一档：**按钮随内容滑出屏幕**它才红 ⇒ 量不到"归属"这件事。
+   🔴 拿**最后一张卡**是对的：滚到底时它就是屏幕最底下那一张（第一张早滚出去了）。
+   ⚠️ 结构检查 ⑨ 守着同一件事的源码那一半（按钮的父元素是卡头）；本条量的是**真浏览器
+   算出来的矩形** —— `build` 与 SSR 都没有盒模型。 */
+assert(!!big && big.btnInView === true && big.btnInCard === true && big.btnMoved === true,
+  '⑥ 🔴🔴 滚到底之后，**最后那张卡**上那颗「保存」仍在视口内、'
+  + '**在它自己那张卡的矩形之内**、且随卡一起滚（实得在视口内 = '
+  + `${big ? big.btnInView : '没跑'}，在卡内 = ${big ? big.btnInCard : '没跑'}，`
+  + `位置变了 = ${big ? big.btnMoved : '没跑'}；按钮顶边 滚动前 ${big ? big.btnTop0 : '?'}px → `
+  + `滚到底 ${big ? big.btnTopAfter : '?'}px）—— 这是用户前后说了**四次**的那件事的真身：`
+
+  + '「n 个服务清单，n 个编辑页里都要有保存按钮」「你的保存按钮一直是在 ext-body……'
+  + '不是只有一个全局的按钮了吗」。⛔ 别把中间那一条去掉：去掉之后**一个全局的条**'
+  + '（上一版被否决的那个形状）也能让这条绿。')
 
 /* ⑦ 那一段真的被撑开了（几百 px），⛔ 不是 0 / 不是"内容自己"。
    ⚠️ 这条只证"盒子被撑开"，**不**证 `flex:1` —— 见下面 M3 的注。 */
@@ -427,7 +503,9 @@ if (fail.length) {
 try { fs.rmSync(tmp, { recursive: true, force: true }) } catch (e) { /* 临时目录清不掉不算红 */ }
 
 /* ── 变异（`node checks/mutate.js checks/extview_layout_probe.js`）───────────
- * 三条，一条对一个坑。⚠️ 这条检查**自己**跑 Chrome（每条变异 ≈ 4~8 秒：两个现场）。
+ * **七条**：M1~M3 第十批（现场 A 的根结构）· M4~M6 第五十七批（现场 B 那一行）·
+ * M7 第六十二批（现场 A 的**按钮落点**）。一条对一个坑。
+ * ⚠️ 这条检查**自己**跑 Chrome（每条变异 ≈ 4~8 秒：两个现场）。
  */
 const MUTATIONS = [
   ['M1 🔴 `.ext-body` 丢掉 `overflow-y:auto`（内容撑破它 ⇒ 滚动条回到 `.ext-view` 上，'
@@ -484,6 +562,34 @@ const MUTATIONS = [
      '              <span class="ext-sk-id mono">pack_web_fetch_long_name</span>\n'
      + '              <label class="ext-toggle"><input type="checkbox" checked><span></span></label>']],
    '开关**独占行首**'],
+
+  /* 🆕🔄 第六十二批：这条**换掉了**第六十一批那条（它是对着 `.ext-save-bar` 的 `sticky`
+     写的，而那条规则现在已经不存在了 —— 见结构检查 ⑩）。
+     🔴 它现在打的是本文件**自己的现场**（同 `M3`/`M5`/`M6` 的手法），因为"每张卡一颗按钮"
+     这件事只存在于**副本**里：源码里无论怎么改，这把尺子量到的都还是副本摆出来的那一幕。
+     ⇒ 只有把副本改回**被用户否决的那个形状**（屏幕级一条 `.ext-save-bar` + 卡头里没有按钮），
+     才能证明 ⑥ 真的在盯"归属"。
+     ⚠️ 坏形状 = 第六十一批原样：按钮在 `.ext-body` 顶上、每张卡的卡头里干净。
+     在那个世界里：结构检查 ⑩ 之外的一切（`build` / SSR 冒烟 / 父元素断言**之外**的几条）
+     全绿，而用户看到的就是他第四次抱怨的那一句「不是只有一个全局的按钮了吗」。 */
+  ['M7 🔴 保存按钮**搬回屏幕级那一条**（第六十一批被否决的 `.ext-save-bar` 形状复活：'
+   + '`.ext-body` 顶上一条、卡头里没有）—— ⑥ 必须当场红；'
+   + '少了它，⑥ 在"按钮压根不在卡里"的世界里是**白过**的',
+   'checks/extview_layout_probe.js',
+   /* ⚠️ 两根锚点都必须**跨行**（`\n` 而不是真的换行）—— 同 `M3` 那条注：这个定义就住在
+      本文件里，锚点若与代码行逐字相同，`--preflight` 会数到 2 次当场拒收。 */
+   [[`        <div class="ext-srv-box">\n` + `          <div class="ext-card-title ext-srv-title">`,
+     `        <div class="ext-save-bar">
+          <button type="button" class="ext-btn primary">保存全部更改</button>
+        </div>
+        <div class="ext-srv-box">\n` + `          <div class="ext-card-title ext-srv-title">`],
+    [`    + '<span class="ext-title-actions">'\n`
+     + `    + '<button type="button" class="ext-btn primary">'\n`
+     + `    + '<svg style="width:18px;height:18px" width="18" height="18" viewBox="0 0 24 24"'\n`
+     + `    + ' fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3h18v18H3z"/></svg> 保存</button>'\n`
+     + `    + '</span></div>'`,
+     `    + '</span></div>'`]],
+   '在它自己那张卡的矩形之内'],
 ]
 
 /* 🔴 **2026-10-01 的两条"没红"记录（⛔ 别当成待补的变异去补）**：

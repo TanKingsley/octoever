@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -444,7 +445,8 @@ def test_audit_actions_have_a_category():
     """
     from octoever.utils.audit_log import CATEGORY_ORDER, category_for_action
 
-    for action in ("修改外部工具配置", "检测外部工具服务"):
+    for action in ("修改外部工具配置", "检测外部工具服务",
+                   "修改外部工具平台开关", "修改外部服务配置"):
         assert category_for_action(action) != "其他", action
         assert category_for_action(action) in CATEGORY_ORDER
 
@@ -609,3 +611,241 @@ def test_audit_records_the_transport_per_server(sa_client):
     e = list_audit_logs(limit=200, action="修改外部工具配置")[0]
     assert "loc(stdio)" in e["detail"] and "legal(http)" in e["detail"], e["detail"]
     assert "secr3t-argv" not in e["detail"], "审计里带了命令行参数"
+
+
+# ═══════════════════════════════════════════════════════════
+# 6. 局部写：一次只写一片（🆕 第六十二批 ——「每张卡片自己那颗保存按钮」）
+#
+# 🔴 这一节存在的唯一理由是一条**静默清空**：`save_config` 对缺键是**清空**语义
+# （`enabled` 缺 ⇒ 关、`internal_host_allowlist` 缺 ⇒ 空、`servers` 缺 ⇒ 全删），
+# 而一张卡片的载荷天然只带自己那一格。所以"每张卡一颗保存按钮"必须配只收一片的端点，
+# 否则字面上的"只存这一张" = 一保存就把整份配置洗掉、而 HTTP 是 **200**。
+# ═══════════════════════════════════════════════════════════
+
+def _raw() -> dict:
+    """库里那份的**原始** JSON（凭据仍是密文）。
+
+    🔴 "没碰的那条没被改"只能这样证：`load_config()` 会过 `_norm_server`，
+    它对读不出来的条目是"整条丢掉"、对字段是"重建" —— 拿它当尺子量不出"原样"。
+    """
+    return json.loads(get_override(cs.KEY))
+
+
+def _plain(item: dict) -> dict:
+    """把原始条目里的凭据解回明文。
+
+    ⚠️ 比"没变"时**不能比密文**：`save_config` 每次保存都用新 nonce 重新加密，
+    逐字节比对会把"内容一模一样"判成变红了。
+    """
+    out = dict(item)
+    for k in ("headers", "env"):
+        if isinstance(out.get(k), dict):
+            out[k] = cs._decrypt_secret_map(out[k])[0] or {}
+    return out
+
+
+def _two_servers(**over):
+    """两条服务（http 带凭据与能力包 / stdio 带环境变量）+ 一条白名单。
+
+    stdio 那条是**故意**的：`_norm_server` 在 stdio 能力总闸关掉时会把它整条丢掉，
+    这正是"底座不能取 `config_for_api()`"那个坑的探针。
+    """
+    cfg = _payload(servers=[
+        {"id": "legal", "url": "https://mcp.example.com/mcp", "enabled": True,
+         "headers": {"Authorization": "Bearer s3cr3t"}, "tools": {},
+         "skills": [_skill("law_search", name="法规检索")]},
+        {"id": "loc", "transport": "stdio", "command": "npx", "args": ["-y", "srv"],
+         "env": {"API_KEY": "e3nv"}, "enabled": False, "tools": {}},
+    ])
+    cfg["internal_host_allowlist"] = ["corp.local"]
+    cfg.update(over)
+    return cfg
+
+
+def test_full_put_without_servers_wipes_everything(sa_client):
+    """🔴 **这一条是"为什么要有局部端点"的证据**，不是要守住的美德。
+
+    全量 `PUT` 的载荷里没有 `servers` ⇒ `save_config` 读成"服务清空"
+    （`cfg.get("servers") or []`），同时 `enabled` 缺键 ⇒ 关、白名单缺键 ⇒ 空。
+    三样一起没，而 HTTP 是 **200**。
+
+    ⚠️ 若哪天有人把 `save_config` 改成"缺键 = 保留"，这条会变红 ——
+    那时候**别顺手改它**，先回来问 `/platform` 与 `/servers/{sid}` 还有没有必要。
+    """
+    cs.save_config(_two_servers())
+    r = sa_client.put("/api/v1/admin/mcp-ext", json={"enabled": True})
+    assert r.status_code == 200, r.text
+    after = _raw()
+    assert after["servers"] == [], "全量 PUT 的缺键清空语义变了 —— 请回看上面那条注释"
+    assert after["internal_host_allowlist"] == []
+
+
+def test_platform_slice_changes_only_the_two_platform_cells(sa_client):
+    """`PUT /platform` 只动总开关与白名单；服务清单**逐字段**原样（含凭据与能力包）。"""
+    cs.save_config(_two_servers())
+    before = _raw()
+    r = sa_client.put("/api/v1/admin/mcp-ext/platform",
+                      json={"enabled": False, "internal_host_allowlist": ["a.example.com"]})
+    assert r.status_code == 200, r.text
+    after = _raw()
+    assert after["enabled"] is False
+    assert after["internal_host_allowlist"] == ["a.example.com"]
+    assert [_plain(s) for s in after["servers"]] == [_plain(s) for s in before["servers"]], \
+        "服务清单被动过了"
+    assert cs.get_server("legal")["headers"] == {"Authorization": "Bearer s3cr3t"}
+
+
+def test_platform_slice_never_silently_drops_a_stdio_service(sa_client, monkeypatch):
+    """🔴 stdio 能力总闸关着（`MCP_EXT_STDIO_ENABLED=false`）时，库里那条 stdio 服务
+    在 `_norm_server` 里会被**整条丢掉**。
+
+    所以局部写的底座**不能**取 `config_for_api()`（它建在 `_norm_server` 上）：
+    那样一次"只改总开关"的保存会把那台服务的配置**静默删掉**，而 HTTP 是 **200**。
+    逐条透传 ⇒ 撞上 `validate` 那条"平台未开启 STDIO 接入"⇒ **400 且什么都不写**。
+
+    ⚠️ 400 是**有意的**、也是更好的那一个：管理员的配置一个字节没动，
+    而且报错里点了名（"保存外部服务 loc"）。⛔ 别为了"保存能成功"把它改成过滤掉那条 ——
+    那就变回静默删除了。
+    变异：底座换成 `config_store.config_for_api()["servers"]` ⇒ 这条变红
+    （200，且清单少一条）。
+    """
+    cs.save_config(_two_servers())
+    before = _raw()
+    monkeypatch.setattr(cs, "stdio_enabled", lambda: False)
+    r = sa_client.put("/api/v1/admin/mcp-ext/platform", json={"enabled": True})
+    assert r.status_code == 400, r.text
+    assert "STDIO" in r.json()["detail"], r.json()["detail"]
+    assert _raw() == before, "一次被拒的保存改动了库"
+
+
+def test_server_slice_changes_only_that_one_server(sa_client):
+    """`PUT /servers/{sid}` 改一条：另一条**逐字段**不变，平台那两格也不变。"""
+    cs.save_config(_two_servers())
+    before = _raw()
+    r = sa_client.put("/api/v1/admin/mcp-ext/servers/legal",
+                      json={"id": "legal", "url": "https://mcp2.example.com/mcp",
+                            "enabled": True, "tools": {},
+                            "headers": {"Authorization": cs._MASK}})
+    assert r.status_code == 200, r.text
+    after = _raw()
+    legal = cs.get_server("legal")
+    assert legal["url"] == "https://mcp2.example.com/mcp"
+    # 🔴 掩码回传 ⇒ 凭据**保留**（走 `merge_headers` 的"保留原值"）
+    assert legal["headers"] == {"Authorization": "Bearer s3cr3t"}
+    # 🔴 载荷里**没带** skills ⇒ 库里那份能力包原样留着（`save_config` 的缺键=保留分支）
+    assert [sk["id"] for sk in legal["skills"]] == ["law_search"]
+    # 另一条服务：内容一个字段都不该动
+    assert _plain(after["servers"][1]) == _plain(before["servers"][1]), \
+        "没被编辑的那条服务被动过了"
+    # 平台那两格：服务级保存**碰不到**它们
+    assert after["enabled"] is True and after["internal_host_allowlist"] == ["corp.local"]
+
+
+def test_server_slice_keeps_the_order_of_the_list(sa_client):
+    """🔴 就地替换，**不是**"删掉再追加"。
+
+    变异：把 `out.append(item)` 挪到循环之后 ⇒ 刚保存的服务跳到清单最后一位。
+    症状是"编辑一下顺序就乱"，而这张屏的顺序是用户拖出来的（拖动排序是既有权）
+    ⇒ 静默覆盖掉他那次拖动，**没有红灯**。
+    """
+    cs.save_config(_two_servers())
+    r = sa_client.put("/api/v1/admin/mcp-ext/servers/legal",
+                      json={"id": "legal", "url": "https://mcp2.example.com/mcp",
+                            "enabled": True, "tools": {}})
+    assert r.status_code == 200, r.text
+    assert [s["id"] for s in _raw()["servers"]] == ["legal", "loc"]
+
+
+def test_server_slice_keeps_credentials_when_the_payload_omits_them(sa_client):
+    """🔴 「只改了地址」必须**真的只改地址**。
+
+    `save_config` 那条路是 `merge_headers(prev, None)` ⇒ `None` ⇒ `_encrypt_headers({})`
+    ⇒ **清空**（docstring 里那句"整体不动"到不了库里）。局部写按 `_hydrate_draft`
+    那条纪律，把草稿**没说**的格子用库里的掩码补上。
+    变异：去掉 `_hydrate_slice(item, prev_item)` 那一行 ⇒ 这条变红。
+    """
+    cs.save_config(_two_servers())
+    r = sa_client.put("/api/v1/admin/mcp-ext/servers/legal",
+                      json={"url": "https://mcp2.example.com/mcp", "enabled": True, "tools": {}})
+    assert r.status_code == 200, r.text
+    assert cs.get_server("legal")["headers"] == {"Authorization": "Bearer s3cr3t"}
+
+
+def test_server_slice_path_id_wins_over_the_body_id(sa_client):
+    """🔴 `{sid}` 路径即真相：body 里写着别的 id 也只认路径。
+
+    变异：改用 `payload["id"]` 而不是路径参数 ⇒ 这条变红。症状是"改 A 却写了 B"，
+    而**没有任何红灯**。
+    """
+    cs.save_config(_two_servers())
+    r = sa_client.put("/api/v1/admin/mcp-ext/servers/legal",
+                      json={"id": "loc", "url": "https://mcp3.example.com/mcp",
+                            "enabled": True, "tools": {}})
+    assert r.status_code == 200, r.text
+    assert [s["id"] for s in _raw()["servers"]] == ["legal", "loc"]
+    assert cs.get_server("legal")["url"] == "https://mcp3.example.com/mcp"
+
+
+def test_server_slice_adds_a_service_that_is_not_stored_yet(sa_client):
+    """库里没有这个 id ⇒ **新增**（新加的服务卡第一次点保存就是这条路），排在末尾。"""
+    cs.save_config(_two_servers())
+    r = sa_client.put("/api/v1/admin/mcp-ext/servers/fresh",
+                      json={"url": "https://new.example.com/mcp", "enabled": True, "tools": {}})
+    assert r.status_code == 200, r.text
+    assert [s["id"] for s in _raw()["servers"]] == ["legal", "loc", "fresh"]
+
+
+def test_server_slice_receives_the_same_400_for_a_bad_shape(sa_client):
+    """局部写**不是绕过校验的后门**：地址不合法照样 400 + 人话，且库里那份一个字节没变。"""
+    cs.save_config(_two_servers())
+    before = _raw()
+    r = sa_client.put("/api/v1/admin/mcp-ext/servers/legal",
+                      json={"url": "ftp://nope", "enabled": True, "tools": {}})
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"], "400 但没给原因"
+    assert _raw() == before, "校验失败却写了库"
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/api/v1/admin/mcp-ext/platform", {"enabled": True}),
+    ("/api/v1/admin/mcp-ext/servers/legal", {"url": "https://mcp.example.com/mcp"}),
+])
+@pytest.mark.parametrize("client_name", ["admin_client", "user_client"])
+def test_slice_endpoints_are_super_admin_only(path, body, client_name, request):
+    """🔴 未授权必须 **403**，不是 500 —— 权限判定要跑在"读库"**之前**。
+
+    变异：把 `_require_super_admin(request)` 挪到 `_read_sound_doc()` 后面 ⇒ 变红
+    （读库那条路先抛 500、403 轮不到，顺带把"库里有没有坏数据"泄漏给未授权者）。
+    """
+    c = request.getfixturevalue(client_name)
+    assert c.put(path, json=body).status_code == 403
+
+
+def test_slice_refuses_to_write_when_the_stored_doc_is_unreadable(sa_client):
+    """🔴 库里那份不是合法 JSON ⇒ **500 拒绝写入**，绝不"当作空配置"然后整份写回。
+
+    变异：`_read_sound_doc` 换成 `config_store.load_config()`（它对任何异常都归一成
+    「未启用」、`servers=[]`）⇒ 局部写拿这个空底座整份写回 ⇒ **把坏数据洗成空配置**，
+    而 HTTP 是 200。那正是"读失败"与"真的没配"长得一模一样的那类事故。
+    """
+    from octoever.utils.settings_store import set_override
+
+    cs.save_config(_two_servers())
+    set_override(cs.KEY, "{这不是合法 JSON")
+    assert sa_client.put("/api/v1/admin/mcp-ext/platform",
+                         json={"enabled": True}).status_code == 500
+    assert sa_client.put("/api/v1/admin/mcp-ext/servers/legal",
+                         json={"url": "https://mcp.example.com/mcp"}).status_code == 500
+    assert get_override(cs.KEY) == "{这不是合法 JSON", "局部写把读不出来的那份覆盖掉了"
+
+
+def test_slice_audit_actions_are_distinct(sa_client):
+    """两种局部写各有自己的动作名，都落审计（分类归属见上一节那条用例）。"""
+    from octoever.utils.audit_log import list_audit_logs
+
+    cs.save_config(_two_servers())
+    sa_client.put("/api/v1/admin/mcp-ext/platform", json={"enabled": True})
+    sa_client.put("/api/v1/admin/mcp-ext/servers/legal",
+                  json={"url": "https://mcp.example.com/mcp", "enabled": True, "tools": {}})
+    assert list_audit_logs(limit=200, action="修改外部工具平台开关")
+    assert list_audit_logs(limit=200, action="修改外部服务配置")

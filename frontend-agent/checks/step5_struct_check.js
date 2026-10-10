@@ -223,36 +223,47 @@ function walkJs(n, fn) {
   /* 🔴 先**定位 PUT 的那一份载荷**，别拿"文件里第一处 `body`"当它：
      `probe()` 也有一个 `body: {id,url,headers,tools}`，它排在 `save()` 前面。
      判据用 `internal_host_allowlist` —— 只有平台级 PUT 载荷有这个键。 */
-  const putBodies = []        // 含 internal_host_allowlist 的对象字面量
-  const servers = []          // 所有 `servers:` 的属性节点
-  let payloadObj = null       // 🔴 载荷里那个 map 回调返回的对象字面量 —— ② 后半段要它的**源码切片**
+  const platBodies = []       // 含 internal_host_allowlist 的对象字面量（= 平台那两格）
+  const srvBodies = []        // 服务那份载荷（= `serverPayload` 返回的对象）
+  const fullBodies = []       // 整份载荷（= `{...platPayload(), servers: list.map(serverPayload)}`）
+  let payloadObj = null       // 🔴 服务载荷那个对象字面量 —— ② 后半段要它的**源码切片**
+  /* 🔄 🔴🆕 第六十二批：定位方式整个换了 —— 第六十一批之前"PUT 只有一份载荷"，
+     那个含 `internal_host_allowlist` 的大对象**同时**带着 `servers`，一条 `walk` 就够。
+     现在载荷拆成两份（平台两格 / 一个服务），而**服务那份**才是原来这些判据的被测物：
+       · 平台那份 = `platPayload()` 返回的对象（含 `internal_host_allowlist`）；
+       · 服务那份 = `serverPayload(s)` 返回的对象（整份 / 单卡**共用**这同一个函数）；
+       · 整份那份 = `{ ...platPayload(), servers: list.map(serverPayload) }`。
+     ⚠️ 三份**必须分别定位**：拿平台那份当服务那份去断言，`keys.includes('tools')` 会
+     **全部落空**（恒红，看得见）；反过来拿服务那份当平台那份，`skills` 那条会**恒绿**
+     （而它守的正是"静默删光能力包"）。 */
   walkJs(jsAst, n => {
-    if (n.type === 'ObjectExpression') {
-      const names = n.properties.filter(p => p.type === 'ObjectProperty').map(p => p.key.name)
-      if (names.includes('internal_host_allowlist')) putBodies.push(n)
-    }
-    if (n.type === 'ObjectProperty' && n.key && n.key.name === 'servers') servers.push(n)
+    if (n.type !== 'ObjectExpression') return
+    const names = n.properties.filter(p => p.type === 'ObjectProperty' && p.key).map(p => p.key.name)
+    if (names.includes('internal_host_allowlist')) platBodies.push(n)
+    if (names.includes('servers')
+      && n.properties.some(p => p.type === 'SpreadElement'
+        && /platPayload\(\)/.test(sf.slice(p.start, p.end)))) fullBodies.push(n)
   })
-
-  assert(putBodies.length === 1, `② 找到唯一一处平台级 PUT 载荷（找到 ${putBodies.length}）`)
-  // 🔴 `servers` 这个键在本文件里有 3 处（`cfg` 初始化 / `fromApi` 的返回 / PUT 载荷），
-  //    ⇒ 只认**PUT 载荷里那一个**。取"文件里第一处"会拿 `cfg` 的初始化去断言，恒绿。
-  const putServers = putBodies.length
-    ? putBodies[0].properties.filter(p => p.type === 'ObjectProperty' && p.key.name === 'servers')
-    : []
-  assert(putServers.length === 1, `② PUT 载荷里唯一一处 servers（找到 ${putServers.length}）`)
-  if (putServers.length === 1) {
-    // `servers: cfg.value.servers.map(s => ({...}))` ⇒ 取那个**箭头函数返回的对象字面量**
-    let obj = null
-    walkJs(putServers[0].value, n => {
-      if (n.type === 'ArrowFunctionExpression' && n.body && n.body.type === 'ObjectExpression') obj = n.body
-      if (n.type === 'ArrowFunctionExpression' && n.body && n.body.type === 'ParenthesizedExpression') {
-        obj = n.body.expression
+  walkJs(jsAst, n => {
+    if (n.type !== 'FunctionDeclaration' || !n.id || n.id.name !== 'serverPayload') return
+    walkJs(n.body || n, m => {
+      if (m.type === 'ReturnStatement' && m.argument && m.argument.type === 'ObjectExpression') {
+        srvBodies.push(m.argument)
       }
     })
-    assert(!!obj, '② servers 载荷里有一个返回对象字面量的 map 回调')
+  })
+
+  assert(platBodies.length === 1, `② 找到唯一一处「平台那两格」载荷（找到 ${platBodies.length}）`)
+  assert(srvBodies.length === 1,
+    `② 找到唯一一处服务载荷（\`serverPayload(s)\` 的返回对象，找到 ${srvBodies.length}）—— `
+    + '它是整份写回与单卡写回**共用**的那一份；两处各写一份就是"单卡保存不带 skills"那条静默删库路')
+  assert(fullBodies.length === 1,
+    `② 整份 PUT 载荷只有一处（\`{ ...platPayload(), servers: list.map(serverPayload) }\`，`
+    + `找到 ${fullBodies.length}）—— 它是「把整份草稿交出去」那条路（移除 / 拖拽 / 导入）的载荷`)
+  if (srvBodies.length === 1) {
+    const obj = srvBodies[0]
     payloadObj = obj
-    if (obj) {
+    {
       const keys = obj.properties.filter(p => p.type === 'ObjectProperty').map(p => p.key.name)
       assert(keys.includes('tools') && keys.includes('transport'),
         `② 🔴 save() 的服务条目**仍带** tools 与 transport（缺 tools = 静默清空工具勾选；`
@@ -308,8 +319,8 @@ function walkJs(n, fn) {
         + ' —— 缺键=后端原样保留（`config_store.py:734-759` 按**键在不在**分岔）')
     }
   }
-  if (putBodies.length) {
-    const keys = putBodies[0].properties.filter(p => p.type === 'ObjectProperty').map(p => p.key.name)
+  if (fullBodies.length) {
+    const keys = fullBodies[0].properties.filter(p => p.type === 'ObjectProperty' && p.key).map(p => p.key.name)
     assert(!keys.includes('skills'), `② PUT 载荷顶层不含 skills（实际：${keys.join(',')}）`)
     assert(keys.includes('servers'), `② PUT 载荷顶层带 servers（实际：${keys.join(',')}）`)
   }
@@ -2384,8 +2395,11 @@ function walkJs(n, fn) {
     `⑦ 🔴🔴 \`DEFAULT_EGRESS\` 必须是**一个**模块级常量、且值是 \`'business'\`（实测 ${egressDecl ? JSON.stringify(egressDecl.replace(/\s+/g, ' ').slice(0, 80)) : '(没找到)'}）—— `
     + '⛔ 不是 `none`：缺键时兜的那一档要**更保守**（少声明一层 = 把管理员的沉默读成"没数据"），'
     + '也⛔ 不许退回空串（空串在下拉里是**第四档**、渲染成空白，不是"没设置"）')
-  assert(/DEFAULT_EGRESS/.test(fnSrc('fromApi') || '') && /DEFAULT_EGRESS/.test(fnSrc('docSig') || ''),
-    '⑦ 🔴🔴 `fromApi`（进屏）与 `docSig`（脏判定）必须**同口径**地兜 `DEFAULT_EGRESS` —— '
+  /* 🔄 🆕 第六十二批：`docSig` 那一处**拆成了 `srvSig(s)`**（每张卡各脏各的）⇒ 锚跟着换。
+     ⚠️ 不换的后果是**恒红**（`docSig` 里已经没有 `DEFAULT_EGRESS` 了，它只剩拼接），
+     而恒红比假绿好、但同样不是判据 —— 这条守的仍然是"两个面同口径"。 */
+  assert(/DEFAULT_EGRESS/.test(fnSrc('fromApi') || '') && /DEFAULT_EGRESS/.test(fnSrc('srvSig') || ''),
+    '⑦ 🔴🔴 `fromApi`（进屏）与 `srvSig`（脏判定，`docSig` 由它拼出来）必须**同口径**地兜 `DEFAULT_EGRESS` —— '
     + '只兜一处的症状是「一进屏保存键就是亮的」，而屏上**看不出任何异样**')
 
   /* (i)-15 🆕 第十一批：**开发口语真的没了**（用户拍的第 1 条：「去掉开发口语"不会装配、
@@ -2427,6 +2441,35 @@ function walkJs(n, fn) {
     + `${/\.ext-badge\s*\{[^}]*font-size:12px/.test(css)}）—— 用户 2026-10-01：`
     + '「连接正常这个字体小一点点」；⚠️ 同屏 `.ext-badge.warn`（跳闸徽章）是**只读**的，'
     + '把字号并进通用那条 = 顺手替另一件事做了决定')
+
+  /* (i)-17 🆕 2026-10-10（第六十三批）：**展开态看得出来**（用户：「点开之后要不显示一个
+     更显目的颜色吧，这样用户知道点击区域内进行折叠」）。
+     🔴 三件一起钉，三件的坏法**在屏上都看不出错**：
+       ① 规则**在不在**：选择器拼错（少个 `[open]`、`>` 写成空格）⇒ 屏上"就是没颜色"，
+          而 pytest 只约束取值、不判"这条规则存在"（同 (i)-7 / (i)-10 的理由）；
+       ② 色相**必须由 `--c-accent` 推出**：本屏的颜色只讲状态（卡头那颗四态胶囊 + 那行
+          黄字=配置缺失），绿 / 红 / 黄三个语义位都已被占 ⇒ 拿 `--c-warning` 去染展开态，
+          屏上**照样好看**，但它开始撒谎（"配置缺失"和"这张开着"长得一样）；
+       ③ ⛔ 规则里**不许有 `border` 宽度**：加边框会让卡片抖一下（`.is-dragover` 当年就是
+          为这个改用 `outline`）—— 分隔线必须走 `box-shadow: inset`（**不占布局**）。
+     ⚠️ 判据是**关系**，⛔ 不是"必须是 8%"这个数（具体档位归 `tests/test_agent_css_scale.py`
+     的闭集；深浅两个主题下 8% 的感知强度不一样，那条只能真机看）。 */
+  const openRule = (css.match(/\.ext-fold-card\[open\]\s*>\s*summary\s*\{([^}]*)\}/) || [])[1] || ''
+  const openBg = (openRule.match(/background\s*:([^;]*)/) || [])[1] || ''
+  const semanticHue = ['--c-success', '--c-warning', '--c-danger', '--c-info']
+    .filter(h => openBg.includes(h))
+  assert(!!openRule && /color-mix/.test(openBg) && openBg.includes('--c-accent')
+    && semanticHue.length === 0,
+    `⑦ 🔴 展开态那条规则（\`.ext-fold-card[open]>summary\`）在 \`agent.css\` 里、`
+    + `且底色由 \`--c-accent\` 推出（实测命中 ${!!openRule}、底 = ${JSON.stringify(openBg.trim() || '(没有 background)')}）`
+    + '—— 选择器拼错 ⇒ 屏上"就是没颜色"、而所有闸门全绿（pytest 只管取值，不管规则在不在）；'
+    + `色相换成语义色 ⇒ 屏上照样好看，但它开始撒谎${semanticHue.length ? `（现在用的是 ${semanticHue.join('、')}）` : ''}`)
+  assert(openRule !== '' && !/border(-width|-bottom|-top)?\s*:/.test(openRule)
+    && /box-shadow\s*:[^;]*inset/.test(openRule),
+    `⑦ 🔴 展开态那条规则**不碰边框宽度**、分隔线走 \`box-shadow: inset\`（实测规则体 = `
+    + `${JSON.stringify(openRule.replace(/\s+/g, ' ').trim() || '(没有这条规则)')}）—— `
+    + '加 `border-width` 会让卡片抖一下（`.is-dragover` 当年就是为这个改用 `outline`）；'
+    + '⛔ 也别改成给 `summary` 加条件内边距：那一跳只在展开瞬间出现，看着像坏掉')
 }
 
 // ══ ⑧ 「外部工具」屏第二批：说明搬迁 + 每卡状态胶囊（2026-09-30，PRD 第 2 批）══════
@@ -2648,9 +2691,16 @@ function walkJs(n, fn) {
     + `${mixed.join('、') || '无'}）—— 工具清单与入参是对方**这一刻**的快照，`
     + '顺回来就是第二份事实源、必然与对方漂移（它们有自己的 TTL 通道）')
   const saveFn = fnSrc('save')
-  const leaked = ['probeAt', 'probeStale', 'probeMsg', 'probeOk'].filter(w => saveFn.includes(w))
-  assert(!!saveFn && leaked.length === 0,
-    '⑧ 🔴 回执字段（`probeAt` / `probeStale` / `probeMsg` / `probeOk`）⛔ **不进 `save()` 的载荷**'
+  /* 🔄 🔴🆕 第六十二批：载荷的形状从 `save()` 体内搬进了 **`serverPayload(s)`**
+     （两条写路径共用一份，见 ⑨ 那条）。⇒ 这条扫描面必须**跟着搬**，否则它守的
+     变成一句空话：`save()` 里现在只剩 `list.map(serverPayload)`，回执字段混进
+     **载荷函数**里它一个字都看不见（M43 重锚后当场暴露了这一点：改了却**没红**）。 */
+  const payloadFn = fnSrc('serverPayload')
+  const leaked = ['probeAt', 'probeStale', 'probeMsg', 'probeOk']
+    .filter(w => (saveFn + payloadFn).includes(w))
+  assert(!!saveFn && !!payloadFn && leaked.length === 0,
+    '⑧ 🔴 回执字段（`probeAt` / `probeStale` / `probeMsg` / `probeOk`）'
+    + '⛔ **不进载荷**（`save()` 与它共用的 `serverPayload()` 两处都扫）'
     + `（实测进去了：${leaked.join('、') || '无'}）—— 它们是回执、不是配置，`
     + '后端 `PUT` 也不认（只写自己的白名单）')
 
@@ -2749,13 +2799,21 @@ function walkJs(n, fn) {
        ② 🔴 **成功才把卡拿掉** —— `splice` 一律发生在 `await save(` **之前**；
        ③ 写回**仍然只有一条路径**（同一个 `save()`；全文件只有一个 PUT）；
        ④ 够不着写回条件时**退回草稿模型并明说没落库**，⛔ 不发一个注定 400 的请求。 */
-  const saveBtnClick = (btns().map(b => dirSource(b, 'on') || '').find(s => /save\(/.test(s))) || null
-  /* ⛔ 这条**必须**读 AST，不能拿正则扫全文：本文件上方（以及 `.vue` 里）逐字写着
+  /* 🔄 🆕 第六十二批：原来这里找的是**那颗全局保存**的 `@click="save()"`。现在屏上
+     没有"接 `save()` 的按钮"了（每张卡各一颗，走 `saveOne(si)` / `savePlatform()`），
+     但**同一个坑原样还在**：写成 `@click="saveOne"` 会把 `MouseEvent` 当成 `si`。
+     🔴 症状比从前更**安静** —— `cfg.value.servers[MouseEvent]` 取到 `undefined`，
+     `saveOne` 里那句 `if (!s) return false` 直接吞掉 ⇒ 点一下**什么事都不发生**、
+     一个字都不报（整份 `save` 那版至少还会 `map is not a function` 当场炸）。
+     ⛔ 这条**必须**读 AST，不能拿正则扫全文：本文件上方（以及 `.vue` 里）逐字写着
      「⛔ 不能写 `@click="save"`」这句注释，扫全文会把它当成故障报出来。 */
-  assert(!!saveBtnClick && /save\(\)/.test(saveBtnClick),
-    `⑧ 🔴 保存按钮上写的是 \`@click="save()"\`（实测 \`${saveBtnClick || '（没找到接 save 的按钮）'}\`）—— `
-    + '`@click="save"` 会把 `MouseEvent` 当成第一个实参，而**事件对象是个真值** ⇒ '
-    + '`servers.map is not a function` 当场炸（`Array.isArray` 兜底只是第二道防线）')
+  const saveClickSrcs = btns().map(b => dirSource(b, 'on') || '').filter(s => /save/.test(s))
+  assert(saveClickSrcs.length === 2
+    && saveClickSrcs.every(s => /save(?:One\([^)]*\)|Platform\(\))/.test(s)),
+    `⑧ 🔴 两颗保存按钮上写的都是**调用**（\`@click="saveOne(si)"\` / \`@click="savePlatform()"\`，`
+    + `实测 ${JSON.stringify(saveClickSrcs)}）—— ⛔ 不能写成 \`@click="saveOne"\`：`
+    + '那样第一个实参是 `MouseEvent`（**真值对象**），`servers[si]` 取不到 ⇒ '
+    + '这一下**静默什么都不做**、一个字都不报（只有 `:disabled` 与按钮文案在骗人）')
   const delFn = fnSrc('delServer')
   assert(!!delFn && /await\s+save\(/.test(delFn),
     '⑧ 🔴 「移除」是**当场写回**的（`delServer` 里必须出现 `await save(`）—— '
@@ -2801,15 +2859,17 @@ function walkJs(n, fn) {
   assert(!!delBtn && /disabled/.test(delDisabled) && /saving/.test(delDisabled),
     `⑧ 🔴 落库期间那颗「移除」是**禁用的**（实测 \`${delDisabled || '（没有 :disabled）'}\`）—— `
     + '不禁 = 用户可以在请求飞在半空时再点一次，而那一下算的是同一个下标')
-  /* 🔴 写回**仍然只有一条路径**：全文件只有一处 PUT，且它在 `save()` 体内。
-     这条钉的是"以后有人图省事，在 `delServer` 里另写一份 fetch"。 */
+  /* 🔴 载荷构造**仍然只有一份**。🔄 🆕 第六十二批：`method: 'PUT'` 那半条判据搬去了 ⑨
+     （它现在住在 `_put()` 里，且服务卡那颗也走它）；这里守的是**载荷**那一半 ——
+     第六十二批把逐字段映射抽成了 `serverPayload(s)`，于是"只有一份"这句话的判据也跟着变。 */
   const saveFn2 = fnSrc('save')
-  assert((code.match(/method:\s*'PUT'/g) || []).length === 1 && /method:\s*'PUT'/.test(saveFn2)
-    && /servers:\s*list\.map\(/.test(saveFn2),
-    `⑧ 🔴 整屏仍然**只有一条写路径**（全文件 \`method: 'PUT'\` 实得 `
-    + `${(code.match(/method:\s*'PUT'/g) || []).length} 处，且载荷在 \`save()\` 里按 \`list.map\` 构造）—— `
-    + '「移除即保存」多出来的只是**触发点**，⛔ 不是第二条载荷构造；'
-    + '两份载荷形状迟早漂移，而漂移的那一份**不会报错**、只会写坏配置')
+  assert(/servers:\s*list\.map\(serverPayload\)/.test(saveFn2)
+    && (code.match(/function serverPayload\(/g) || []).length === 1,
+    `⑧ 🔴 服务载荷**只有一处构造**（\`serverPayload(s)\`，实测定义 `
+    + `${(code.match(/function serverPayload\(/g) || []).length} 处；整份写回按 `
+    + `\`list.map(serverPayload)\` 拼）—— 「移除即保存」与单卡保存多出来的只是**触发点**，`
+    + '⛔ 不是第二条载荷构造；两份形状迟早漂移，而漂移的那一份**不会报错**、只会写坏配置'
+    + '（最狠的一种：单卡保存不带 `skills` ⇒ 那个服务的能力包全被删光，200 绿）')
 }
 
 // ══ ⑨ 「外部工具」屏第八/九批：首屏摘要 · 拖拽排序 · 主操作上移 · 只有改过才给保存 ══
@@ -2826,8 +2886,15 @@ function walkJs(n, fn) {
 //   ② **摘要与列表同源**：四个数里能由本屏算出来的那两个（服务数 / 需处理）必须走
 //      **和卡头警示同一份**派生（`needsWork`）；⛔ 别拿 `status.servers_configured`
 //      当服务数 —— 它与屏上的卡数会不一致，症状是"摘要说 3 个、我数到 4 张卡"。
-//   ③ **主操作在任何滚动位置都找得到**：复用既有的 `h2` 右槽 `.ext-title-actions`，
-//      ⛔ 不新造一套；列表末尾那组整个搬走，⛔ 不许两处各留一颗保存按钮。
+//   ③ **主操作在任何滚动位置都找得到**：「添加外部服务」复用既有的 `h2` 右槽
+//      `.ext-title-actions`，⛔ 不新造一套；列表末尾那组整个搬走。
+//      🔄 🆕 第六十二批：**保存按钮的归属定了**。用户前后提了三次「保存按钮放在屏幕
+//      右上角不合理，应该在对应编辑服务的表单当中」；前两批（第八批搬进 `h2` 右槽、
+//      第十批让 `h2` 钉住）只修了"够不够得着"；第六十一批我把它搬进 `.ext-body` 顶上的
+//      `.ext-save-bar`，被当场否决（「你这样就只有一个全局的按钮了」）⇒ 现在**每张卡
+//      各一颗**（平台卡 ⇒ `/platform`、服务卡 ⇒ `/servers/{id}`），判据见本节 (e)。
+//      ⛔ 「在标题行那格里」这条判据**作废**（保存按钮已不在 h2），⛔ 也别换成
+//      "在 `.ext-body` 里"—— 那个更弱的条件被否掉的那一版也满足。
 //   ④ **dirty 只看可持久化字段**：`docSig()` 必须剔掉会话字段（回执 / 闪现 / 发现结果），
 //      否则"检测一次"、或"十秒后 flash 自己翻回 false"都会让保存按钮凭空冒出来。
 // 第九批的拖拽另有**三条特有**的坑，都写进了下面的断言与变异：
@@ -3165,35 +3232,112 @@ function walkJs(n, fn) {
   assert(addBtns.length === 1 && pm.get(addBtns[0]) === slot,
     `⑨ 🔴 「添加外部服务」那颗按钮在标题行那格里、且**全屏只有一颗**`
     + `（实得 ${addBtns.length} 颗）—— 两处各留一颗 = 又长出第二个入口`)
-  const saveBtns = btns().filter(b => /save\(\)/.test(allProps(b)))
-  assert(saveBtns.length === 1 && pm.get(saveBtns[0]) === slot,
-    `⑨ 🔴 全屏**只有一颗保存按钮**，且它也在标题行那格里（实得 ${saveBtns.length} 颗）—— `
-    + '「一份草稿只有一个保存口」是本屏自 2026-09-29 起的承重纪律；'
-    + '列表末尾那组整个搬走，⛔ 别在原处再补一颗同样的')
-  const saveBtn = saveBtns[0]
-  assert(!!saveBtn && /v-if\s*=\s*"dirty\s*\|\|\s*saving"/.test(allProps(saveBtn)),
-    '⑨ 🔴 保存按钮的 `v-if` 是 `dirty || saving`（FR-P0-03：没改过就不出现）—— '
-    + '⛔ 条件里**不能**少了 `saving`：保存进行中它得还在，否则「保存中…」跟着按钮一起消失，'
+  /* ══ 🆕🔴🔴 第六十二批：保存按钮的**归属**（用户第三次提、并当场否决了我的中间版本）══
+     用户原话：「有个点需要改一下，就是目前编辑外部工具，我们是把保存按钮放在了屏幕右上角，
+     这个操作行为特别不合理，应该放在对应编辑服务的表单当中，表单的右上角会不会更好点」，
+     我做了个 `.ext-save-bar`（`sticky` 钉在表单顶上），他随即否决：
+     「不对吧，我们服务清单的卡片是在 ext-card 里面，但是你的保存按钮一直是在 ext-body，
+     你这样不是只有一个全局的按钮了吗？**和我说的需求完全不一样**」。
+     ⇒ 判据必须是**归属**：每颗保存按钮的祖先里必须有 `.ext-card`（它就是"这张表单"），
+     ⛔ 不是"它在 `.ext-body` 里"（那个更弱的条件 `.ext-save-bar` 也满足，正是被否掉的那版）。
+     🔴 三颗形状一起钉：
+       ① 全屏**恰好两颗**保存按钮：`savePlatform()`（平台卡）与 `saveOne()`（服务卡，
+          在 `v-for` 里 ⇒ 源码一处、n 张卡各渲染一颗）；
+       ② 各自的门是**自己那张卡**脏了才出现（`platDirty` / `cardDirty(s, si)`），
+          且都带 `saving`（保存进行中它得还在，否则「保存中…」跟着按钮一起消失）；
+       ③ 各走**自己的端点**（`/platform` / `/servers/{id}`）—— 拿整份 PUT 顶替就是
+          "点一下保存把别的服务全删掉"（缺键=清空，200 绿）。
+     ⚠️ 这三条**互不蕴含**：只有 ②能过而 ③写成整份 PUT 时，屏上一切正常、库里全空。 */
+  const oneBtns = btns().filter(b => /saveOne\(/.test(allProps(b)))
+  const platBtns = btns().filter(b => /savePlatform\(/.test(allProps(b)))
+  assert(oneBtns.length === 1 && platBtns.length === 1,
+    `⑨ 🔴🔴 全屏**恰好两颗**保存按钮：平台卡那颗走 \`savePlatform()\`、服务卡那颗走 \`saveOne()\``
+    + `（实测 savePlatform ${platBtns.length} 颗 / saveOne ${oneBtns.length} 颗）—— `
+    + '服务卡那颗在 `v-for` 里 ⇒ 源码只有一处、n 张卡各渲染一颗（这正是用户要的'
+    + '「n 个服务清单编辑页里面都要有保存按钮」）；⛔ 别再长出第三颗或退回"屏幕级的一颗"')
+  const saveBtn = oneBtns[0]
+  const platBtn = platBtns[0]
+  /* 找一个祖先里**含某类名**的元素（"这颗按钮属于哪张表"只能这样问）。 */
+  const ancWith = (n, cls) => {
+    let p = pm.get(n)
+    while (p) { if (p.type === ELEM && hasClass(p, cls)) return p; p = pm.get(p) }
+    return null
+  }
+  const cardOf = (b) => (b ? ancWith(b, 'ext-card') : null)
+  assert(!!cardOf(saveBtn) && !!cardOf(platBtn) && cardOf(saveBtn) !== cardOf(platBtn),
+    '⑨ 🔴🔴 两颗保存按钮**各自落在不同的 `.ext-card` 里**（实测服务卡那颗：'
+    + `${cardOf(saveBtn) ? '在' : '不在'}卡内 · 平台卡那颗：${cardOf(platBtn) ? '在' : '不在'}卡内）`
+    + ' —— 「在不在卡里」就是这一次需求的**全部**：他否决 `.ext-save-bar` 的原话是'
+    + '「你的保存按钮一直是在 ext-body……不是只有一个全局的按钮了吗」。'
+    + '⚠️ 弱化成"在 `.ext-body` 里"会让被否掉的那版**照绿**（本仓第 24 类假绿）')
+  assert(!!saveBtn && /v-if\s*=\s*"cardDirty\(s,\s*si\)\s*\|\|\s*saving"/.test(allProps(saveBtn)),
+    '⑨ 🔴 服务卡那颗保存的 `v-if` 是 `cardDirty(s, si) || saving`（FR-P0-03 逐卡版：'
+    + '**这一张**改过才出现，⛔ 不是整屏 `dirty`）—— '
+    + '⛔ 也不能少了 `saving`：保存进行中它得还在，否则「保存中…」跟着按钮一起消失，'
     + '用户看到的是"点了一下，按钮没了"而不是"正在保存"')
+  assert(!!platBtn && /v-if\s*=\s*"platDirty\s*\|\|\s*saving"/.test(allProps(platBtn)),
+    '⑨ 🔴 平台卡那颗保存的 `v-if` 是 `platDirty || saving`（同上，只是范围换成平台那两格）—— '
+    + '⚠️ 两个判定式**必须各自独立**：写成同一份 `dirty` 就是退回"一颗管全屏"')
+  /* 🔄🆕 第六十二批之二：那颗按钮在**这一组里的位置**。用户看过第一版（它排在最前）之后说：
+     「编辑之后，未保存，保存这个按钮是不是可以放在**最右侧**，也就是移除按钮右边」。
+     🔴 判据 = 它是 `.ext-title-actions` 这个槽里的**最后一个元素子节点**（在「移除」之后）。
+     ⚠️ 与上面几条**互不蕴含**：在不在卡里（归属）、`v-if`（门）、端点（载荷）全对，
+     位置仍可能回到被否掉的那一版（挤在「检测 / 移除」前面）⇒ 只有这一条看得见。
+     🔴 为什么不能"随便放"：**平台那张卡的保存按钮本来就住在标题行最右端**（`.ext-title-note`
+     之后，自带 `margin-left:auto` ⇒ 整组贴右）—— 两颗同类动作同一个位置，读法才只有一种。
+     ⚠️ 代价已量、别当 bug：这组是右锚定的（`.ext-title-actions{margin-left:auto}`）⇒
+     插在末尾会把「检测 / 移除」整体左推一个按钮宽（~60px）；插在最前则它们不动。 */
+  const actSlot = saveBtn ? ancWith(saveBtn, 'ext-title-actions') : null
+  const actKids = actSlot ? (actSlot.children || []).filter(c => c.type === ELEM) : []
+  assert(!!saveBtn && !!actSlot && actKids.length > 0 && actKids[actKids.length - 1] === saveBtn,
+    '⑨ 🔴 服务卡那颗保存按钮是它那格动作组（`.ext-title-actions`）里的**最后一颗**、'
+    + '**也就是移除按钮右边**（实测槽内 ' + `${actKids.length} 颗、它 `
+    + `${actKids.length && actKids[actKids.length - 1] === saveBtn ? '是' : '**不是**'}最后一颗）`
+    + '—— 用户：「编辑之后，未保存，保存这个按钮是不是可以放在最右侧」。'
+    + '⚠️ 平台那张卡那颗**本来就在最右端**（住 `.ext-title-note` 之后）⇒ 两颗同一个位置。')
 
-  /* 🔴🔴 `save()` 那一发整份 PUT 必须带 `_silent`（2026-10-01 用户：「**为啥拖拽我看屏幕
-   *  上方还有运行进度一样的，看上去像是卡顿**……不能静默吗，让用户察觉不到」）。
+  /* 🔴🔴 那一发 PUT 必须带 `_silent`（2026-10-01 用户：「**为啥拖拽我看屏幕上方还有运行
+   *  进度一样的，看上去像是卡顿**……不能静默吗，让用户察觉不到」）。
    *  那条线**不是本屏画的** —— 是 `App.vue` 的全局 2px 指示条（`v-if="app.busy > 0"`，
    *  `position:fixed;top:0`，全宽 accent 色），由 `stores/app.js` 的 `busy` 驱动，
-   *  **200ms 之后才亮**。本屏唯一能让它亮的就是这一发 PUT（`load()` 与两条导出端点
+   *  **200ms 之后才亮**。本屏唯一能让它亮的就是这几发 PUT（`load()` 与两条导出端点
    *  早就是 `_silent`）。
-   *  🔴 为什么本屏不需要它：每个 `save()` 调用点**都有本地反馈**（标题行那颗按钮变
-   *  「保存中…」并禁用 / 导入那节写着「正在处理…」）；拖拽更特殊 —— `moveServer`
-   *  **先 `splice` 本地再 `await`**，卡片在松手那一刻已经到位，屏幕上**没有任何东西
-   *  在等这一发请求**，那条线是纯噪音。
+   *  🔴 为什么本屏不需要它：每个调用点**都有本地反馈**（发起处那颗按钮变「保存中…」
+   *  并禁用 / 导入那节写着「正在处理…」）；拖拽更特殊 —— `moveServer` **先 `splice`
+   *  本地再 `await`**，卡片在松手那一刻已经到位，屏幕上**没有任何东西在等这一发请求**。
    *  ⚠️ 它**不缩短等待**（服务端那 20s 有界的预热照旧）—— 这条断言守的只是"别再挂一条
    *  没人需要的'有人还在等'"。
-   *  ⚠️ 取法：`fnSrc('save')` 只到第一个顶格 `}`，而这一发 `app.api` 在函数开头附近。 */
+   *  🔄 🔴🆕 第六十二批：这三发 PUT **合并进了一个 `_put()`**（第六十二批之前只有
+   *  `save()` 一处）⇒ 断言从"扫 `save()` 体内"改成"`_put()` 体内有它、且**全文件只有
+   *  一次 `method: 'PUT'`**"。⚠️ 别把这条改回"每个函数各扫一遍"：那样三处各写一份
+   *  `_silent` 的漂移（漏一处就是那条进度条只在一颗按钮上闪）会**照绿**。 */
   const saveFn = fnSrc('save') || ''
-  assert(/app\.api\('\/api\/v1\/admin\/mcp-ext',\s*\{[\s\S]*?_silent:\s*true/.test(saveFn),
-    '⑨ 🔴 `save()` 那一发整份 PUT 带 `_silent: true`（那颗全局 2px 进度条不该由本屏点亮）—— '
-    + '少了它，拖拽松手后屏幕顶上闪一条"运行进度"，读起来就是"卡了一下"，'
-    + '而卡片**早就已经到位了**、没有东西在等这一发请求')
+  const putFn = fnSrc('_put') || ''
+  assert(/method:\s*'PUT'/.test(putFn) && /_silent:\s*true/.test(putFn)
+    && (code.match(/method:\s*'PUT'/g) || []).length === 1,
+    '⑨ 🔴 三条写路径共用一个 `_put()`，它带 `_silent: true` 且**全文件只有这一处** '
+    + `\`method: 'PUT'\`（实测 ${(code.match(/method:\s*'PUT'/g) || []).length} 处）—— `
+    + '那颗全局 2px 进度条不该由本屏点亮：少了 `_silent`，拖拽松手后屏幕顶上闪一条'
+    + '"运行进度"，读起来就是"卡了一下"，而卡片**早就已经到位了**；'
+    + '多出一处 PUT = 又一条不经过 `_put()` 的写路径')
+
+  /* 🔴 两颗按钮各自打**自己的端点**（这是"只存这一张"在请求层的判据）。 */
+  const oneFn = fnSrc('saveOne') || ''
+  const platFn = fnSrc('savePlatform') || ''
+  assert(/\/servers\/'/.test(oneFn) && /encodeURIComponent\(sid\)/.test(oneFn),
+    '⑨ 🔴 服务卡那颗写 `/api/v1/admin/mcp-ext/servers/{id}`（实测 `saveOne()` 里'
+    + `${/\/servers\/'/.test(oneFn) ? '有' : '**没有**'}那个路径）—— `
+    + '拿整份 PUT 顶替它，点一下「保存」就把**其他所有服务删光**'
+    + '（`save_config` 对缺键是清空语义，而 HTTP 是 200、提示还是绿的）')
+  assert(/\/platform'/.test(platFn),
+    '⑨ 🔴 平台卡那颗写 `/api/v1/admin/mcp-ext/platform`（只那两格）—— '
+    + '同一条理由：⛔ 别让它走整份 PUT，也⛔ 别让它顺手带上 `servers`')
+  assert(/serverPayload\b/.test(oneFn) && /servers:\s*list\.map\(serverPayload\)/.test(saveFn),
+    '⑨ 🔴🔴 **载荷只有一份**：`saveOne()` 与整份 `save()` 都从 `serverPayload(s)` 取（实测 '
+    + `saveOne ${/serverPayload\b/.test(oneFn) ? '有' : '**没有**'} · `
+    + `save ${/servers:\s*list\.map\(serverPayload\)/.test(saveFn) ? '有' : '**没有**'}）—— `
+    + '各写一份的形状漂移是"整份保存带 `skills`、单卡保存不带" ⇒ 单卡保存把这个服务的'
+    + '能力包**静默删光**，返回 200 且提示是绿的')
 
   /* 🔴🔴 **拖拽成功后一个字都不说**（用户 2026-10-01：「**这种拖拽之后的提示信息不需要，
      删掉吧**」—— 删掉的是那条 `✅ 已把服务调到第 N 位（只影响清单次序，能调的工具不变）`）。
@@ -3221,9 +3365,11 @@ function walkJs(n, fn) {
     + '而「为什么退回去」一个字都没有')
   const strayActs = els('ext-actions')
     /* 🆕 第十批：保存按钮的文案改成「保存**全部**更改」⇒ 这条负断言的词表必须跟上，
-       ⛔ 不然它**静默变弱**（它是"列表里不许再出现主操作"，少列一个词 = 少挡一种写法）。 */
+       ⛔ 不然它**静默变弱**（它是"列表里不许再出现主操作"，少列一个词 = 少挡一种写法）。
+       🆕 第六十二批：两条保存路径的函数名也进词表 —— 现在屏上根本没有「保存全部更改」
+       这个文案了，只靠文案匹配**挡不住**"有人在列表里补一颗 `@click="saveOne()"`"。 */
     .filter(n => /添加外部服务|保存更改|保存全部更改|保存外部工具配置/.test(textOf(n))
-      || /addServer|save\(\)/.test(allProps(n)))
+      || /addServer|save\(\)|saveOne\(|savePlatform\(/.test(allProps(n)))
   assert(strayActs.length === 0,
     `⑨ 🔴 列表里那几格 \`.ext-actions\` 只剩下**导出 / 导入**这类动作（实得 ${strayActs.length} 处混进了主操作）`
     + ' —— 主操作搬走之后在原地留一颗，就是本屏第三次长出"第二个保存口"')
@@ -3242,6 +3388,23 @@ function walkJs(n, fn) {
     `⑨ 🔴 基线**只在 \`load()\` 里打一次**（实测赋值 ${assigns.length} 处）—— `
     + '在别处也打（例如 `save()` 之前"顺手对齐一下"）会让基线追着草稿跑 ⇒ '
     + '改动**永远不算改动**、保存按钮再也不出现，而这个坏形状**全屏无报错**')
+  /* 🆕🔴 第六十二批：**每张卡各自一条基线**（`_baseCards` / `_platBase`），同一条纪律 ——
+     除了 `_reloadOne()`（"只重读刚保存的那一张"，那是它们存在的理由）之外，
+     只能在 `load()` 里打。
+     ⚠️ 少打一条的症状**不是**"按钮不亮"，而是**保存成功之后按钮还亮着**（看起来像没存进去）；
+     多打一条（例如 `saveOne()` 里顺手 `_baseCards.value = {}` 整份重置）的症状是
+     **别的卡上还没保存的改动被洗掉**，而屏幕上没有任何提示 —— 两种都零报错。 */
+  const reloadFn = fnSrc('_reloadOne') || ''
+  const baseCardAssigns = (code.match(/_baseCards\.value\s*=/g) || []).length
+  const platBaseAssigns = (code.match(/_platBase\.value\s*=/g) || []).length
+  assert(/_baseCards\.value\s*=/.test(loadFn) && /_platBase\.value\s*=/.test(loadFn)
+    && baseCardAssigns === 2 && platBaseAssigns === 2
+    && /_platBase\.value\s*=/.test(reloadFn),
+    `⑨ 🔴 每张卡的基线与平台基线**和整屏基线一起在 \`load()\` 里打**（实测 `
+    + `\`_baseCards.value =\` ${baseCardAssigns} 处 / \`_platBase.value =\` ${platBaseAssigns} 处，`
+    + '预期各 2 = `load()` 一处 + `_reloadOne()` 一处）—— '
+    + '⛔ 别只更新整屏那条而漏了卡的：那样"保存成功、那张卡上的按钮还亮着"，'
+    + '用户看到的是"没存进去"')
   const dirtyInit = constInit('dirty')
   assert(!!dirtyInit && /_baseline\.value\s*!==\s*''/.test(dirtyInit),
     '⑨ 🔴 `dirty` 带**空基线守卫**（`_baseline.value !== \'\'`）—— 少了它，'
@@ -3399,34 +3562,36 @@ function walkJs(n, fn) {
   assert(ghostMust.every(n => !hasClass(n, 'primary') && !hasClass(n, 'danger-solid')),
     '⑩ 🔴 这几颗带文字的次按钮**维持空心**：'
     + `${JSON.stringify(ghostMust.filter(n => hasClass(n, 'primary') || hasClass(n, 'danger-solid')).map(ownText))}`
-    + ' —— 实心档在这一屏只留给**主操作**（标题行那两颗）与**武装态**：全填了'
-    + '「添加外部服务」/「保存全部更改」就不再突出，而屏上看起来只是"按钮都变得显眼了"')
+    + ' —— 实心档在这一屏只留给**主操作**（标题行的「添加外部服务」）与**武装态**：'
+    + '全填了它们就不再突出，而屏上看起来只是"按钮都变得显眼了"')
 
-  /* 🆕 第五十八批。用户原话（一）：「把调度里面外部工具tab页面，右上角的添加外部服务按钮
-     添加蓝色，内部svg、文字用白色」；原话（二）：「如果点击了添加外部服务，能不能**先去掉
-     填充色**，因为我想**突出保存全部更改**这个按钮」。
-     🔵 **正向**断言 —— 上面那条负断言此刻已经**看不见这颗按钮了**（它退出了词表）。
-     🔴 它判的⛔ **不是**"有没有 `primary` 四个字母"，而是**两处条件同源**：
-     这一颗的 `primary` 当且仅当**保存按钮不在场**（把那颗的门**取反**）。
-     ⚠️ 为什么必须逐字对条件、而不是"看着等价就行"：`!dirty && !saving` 与
-     `!(dirty || saving)` 今天完全等价 —— 但它是**第二份**条件。下一次有人往保存那颗的
-     门里加第三个词（那正是 ⑨ 的地盘，改动很常见），这一颗**静默不同步**，
-     屏上只是"两颗又一样重了"，而 build / ⑨ / 其余 325 条全绿。
+  /* 🆕 第五十八批（2026-10-01）。用户原话（一）：「把调度里面外部工具tab页面，右上角的
+     添加外部服务按钮添加蓝色，内部svg、文字用白色」；原话（二）：「如果点击了添加外部服务，
+     能不能**先去掉填充色**，因为我想**突出保存全部更改**这个按钮」。
+     🔄 🔴🆕 第六十二批（2026-10-10）**翻案**：第五十八批让这颗**让位**给那颗全局保存
+     （`primary` 当且仅当保存不在场，两处条件逐字取反）。现在那颗全局保存**不存在了**
+     （每张卡各一颗，见 ⑨）⇒ "让位"的前提消失。
+     🔴 保留旧条件就是个**真缺陷**：改任何一格 `dirty` 都会让这颗变灰，
+     **而没有任何一颗变蓝** —— 屏上读起来就是"按钮死掉了"。
+     ⇒ 现在的判据反转成：它**无条件**是 `primary`（`class` 里逐字有 `primary`、
+     且**没有** `:class` 绑定去反悔）。
+     ⚠️ 这条不是"放宽"：它挡的是同一个坏形状的另一半 —— 有人再给它挂一个
+     `:class="{ primary: … }"`（无论条件写成什么），屏上就会多出一次没有对象的"让位"。
      ⚠️ 这个作用域里 `btns` 是**数组**（⛔ 不是 ⑨ 那个 `btns()` 函数）、也没有
      `allProps` —— 认人靠 `ownText`，读属性只能自己写。 */
   const props58 = (n) => (n && n.props ? n.props : []).map(x => (x.loc && x.loc.source) || '').join(' ')
   const pick58 = (n, re) => (re.exec(props58(n)) || [])[1] || null
   const nz58 = (s) => (s || '').replace(/\s+/g, '')
   const addServerBtn = btns.filter(n => ownText(n) === '添加外部服务')
-  const saveBtn58 = btns.filter(n => /@click\s*=\s*"save\(\)?"/.test(props58(n)))
-  const saveGate = saveBtn58.length === 1 ? pick58(saveBtn58[0], /v-if\s*=\s*"([^"]*)"/) : null
   const addFill = addServerBtn.length === 1 ? pick58(addServerBtn[0], /:class\s*=\s*"([^"]*)"/) : null
-  assert(!!saveGate && !!addFill && nz58(addFill).includes('!(' + nz58(saveGate) + ')'),
-    '⑩ 🔵 「添加外部服务」的填色**跟着保存按钮走**：`primary` 当且仅当保存按钮不在场，'
-    + `这一颗的条件要**逐字**含 \`!(${saveGate || '（读不到保存那颗的门）'})\` —— `
-    + '用户第五十八批：「如果点击了添加外部服务，能不能先去掉填充色，'
-    + '因为我想**突出保存全部更改**这个按钮」；'
-    + `（实得：\`${addFill || '（这颗按钮上没有 :class 绑定）'}\`）`)
+  assert(addServerBtn.length === 1
+    && /class\s*=\s*"[^"]*\bprimary\b[^"]*"/.test(props58(addServerBtn[0]))
+    && addFill === null,
+    '⑩ 🔵 「添加外部服务」**无条件**是实心档（`class` 里逐字有 `primary`，'
+    + `且**没有** \`:class\` 绑定去反悔；实得绑定：\`${addFill || '（没有 :class 绑定）'}\`）—— `
+    + '第五十八批让它"让位给保存那颗"（用户：「我想突出保存全部更改这个按钮」），'
+    + '而第六十二批那个对象**已经不在标题行了** ⇒ 再留着条件就是'
+    + '"改一格就变灰、却没有任何一颗变蓝"，屏上看起来像按钮坏了')
 
   /* (g) CSS 四半（⛔ 少了任何一半，"改回来了"都只有真机才看得见）：
        · 🆕 第五十六批：`.ext-btn.danger:hover:not(:disabled)` **悬停才填红底**
@@ -3489,6 +3654,30 @@ function walkJs(n, fn) {
     + '读起来就是"按下去还在动、像在等一个请求"（用户第六十批：「为啥一闪而过，'
     + '不能是按键实时触发吗」）。⛔ 别只摘 `background` 那条：底色瞬切而字色渐变，'
     + '中间几帧是"蓝底灰字"，比现在更难懂')
+
+  /* 🆕🔄🔴 第六十二批（2026-10-10）：**第六十一批的 `.ext-save-bar` 整条撤掉了** ——
+     用户否决了它：「不对吧，我们服务清单的卡片是在 ext-card 里面，但是你的保存按钮一直是
+     在 ext-body，你这样不是只有一个全局的按钮了吗？和我说的需求完全不一样」。
+     那条粘性条仍然是**屏幕级的一颗**，而他要的是每张卡各自一颗。
+     ⇒ 这里换成**负断言**（"它不许回来"），与 ⑨ 那两条**正断言**（在卡里 / 各打自己的端点）
+     成对：正的那两条证明"现在的形状对"，这一条证明"被否掉的形状不会被悄悄搬回来"。
+     ⚠️ 为什么必须留一条负断言：`sticky` 那半屏蔽掉了之后，把按钮搬回 `h2` 或再长一条
+     `save-bar` 在**屏幕上完全正常**（一颗按钮而已），而需求正是被这一颗否掉的 ——
+     只有断言能挡（结构检查看得见类名，build 与 SSR 冒烟都看不见）。
+     ⛔ 别改成"检查它有没有 `position:sticky`"：那条断言的前提（这个类存在）已经不成立，
+     对着一个不存在的类写肯定式判据 = **恒红**（本仓第 24 类假绿的反面）。 */
+  let svcTpl = ''
+  try {
+    svcTpl = stripHtmlComments(
+      fs.readFileSync(path.join(ROOT, 'src/views/ExtView.vue'), 'utf8'))
+  } catch (e) { svcTpl = '' }
+  assert(ruleBody('.ext-save-bar') === null && !/ext-save-bar/.test(svcTpl),
+    '⑩ 🔴🔴 `.ext-save-bar`（第六十一批那条粘性保存条）**不许回来**（实测 agent.css 里 '
+    + `${ruleBody('.ext-save-bar') === null ? '没有' : '**有**'}这条规则、ExtView.vue 模板里 `
+    + `${/ext-save-bar/.test(svcTpl) ? '**还引用着**' : '没有引用'}）—— `
+    + '它是被用户当场否掉的那一版（「你这样就只有一个全局的按钮了」）：'
+    + '保存按钮属于**每一张卡**，⛔ 不是任何一个屏幕级/粘性的容器')
+
 
   /* ══ (h) 🔴🔴 翻案（第五十三批）：**所有的删除按钮都需要武装** ═══════════════════
      用户原话：「不能单击删除啊，**所有的删除按钮都需要武装**，也就是二次点击才能删」。
@@ -3606,7 +3795,7 @@ function walkJs(n, fn) {
   assert(!!delToolFn && iSpliceT !== -1 && !/app\.api\(|\bsave\(/.test(delToolFn),
     '⑩ 🔴🔴 `delTool` 是**本地草稿改动**（`s.tools.splice(ti, 1)`，体内**没有**任何'
     + ' `app.api(` / `save(`）—— 它与同行的启用勾选 / 口径下拉 / `url_fields` **同一个时机**：'
-    + '随「保存全部更改」生效。⛔ 别照抄 `delCred` 的"即改即存" —— 凭据的"空值"意思是'
+    + '随这张卡右上角那颗「保存」生效（🆕 第六十二批之前是"随标题行那颗保存全部更改"）。⛔ 别照抄 `delCred` 的"即改即存" —— 凭据的"空值"意思是'
     + '**保留原值**（掩码合并）所以它非发一个 `null` 不可，而工具没有这层保留'
     + '（名字没了这个工具就没了）；一行里两种生效时机才是最坏的那种"看不出哪一下生效了"')
   /* (i7) 文案如实：**「检测」列出来的行删不干净**。`probe()` 对"对方提供了、清单里
@@ -3775,9 +3964,19 @@ const MUTATIONS = [
      "{{ sk.id }}"],
   ], ["渲染了**远端工具名**", "渲染了**装配名**"]],
 
+  /* 🔄 🔴🆕 第六十二批重锚：`orphans.value = d.orphans || {}` 现在有**两处**
+     （`load()` 与 `_reloadOne()` 那条重读路径），裸锚「出现了 2 次」预检当场拒跑。
+     ⇒ 带上它后面那行 `state.value = 'ok'`（只有 `load()` 有）把它定死。
+     ⚠️ 这正是预检存在的理由：单卡重读那条路径**也**写 `orphans`，改键名时两处都得改 ——
+     锚只钉一处时，另一处漂了这条变异照样红，但**判不出是哪一处**。 */
   ["M11 孤儿信号断线（改了键名，界面只是少一个标）", "src/views/ExtView.vue", [
-    ["orphans.value = d.orphans || {}",
-     "orphans.value = d.orphan_servers || {}"],
+    ["    orphans.value = d.orphans || {}\n    state.value = 'ok'",
+     "    orphans.value = d.orphan_servers || {}\n    state.value = 'ok'"],
+    /* ⚠️ **两处都要改**：`load()` 与 `_reloadOne()` 各写一次（第六十二批起）。
+       只改一处的话判据 `/orphans\.value = d\.orphans/` 照样命中另一处 ⇒ **不红**
+       （这条重锚后第一次跑就是"没达到必须红"）—— 而"改了键名"本来就是改**读面**。 */
+    ["    orphans.value = d.orphans || {}\n  } catch (e) {",
+     "    orphans.value = d.orphan_servers || {}\n  } catch (e) {"],
   ], ["孤儿信号接上了"]],
 
   // ── 🆕 2026-09-30：「三道闸门」的自述与批量建包 ─────────────────────────
@@ -3988,11 +4187,14 @@ const MUTATIONS = [
      "    return { cls: 'err', text: '⏱ 上次检测 ' + ago,"],
   ], ["过期（>24h）那一档走**中性**档"]],
 
+  /* 🔄 🔴🆕 第六十二批重锚：载荷的唯一构造点从 `save()` 体内搬进了 `serverPayload(s)`
+     （缩进 10 → 4 空格，两个调用点共用一份）⇒ 旧锚「一次都没出现」，这条变异**一次都没验过**。
+     ⇒ 锚点跟着搬到那个函数里；变异语义（回执混进配置）一个字没变。 */
   ["M43 回执字段混进 `save()` 的载荷（回执被当成配置发上去）",
    "src/views/ExtView.vue", [
-    ["          transport: isStdio(s) ? 'stdio' : 'http', tools: toolsOf(s),",
-     "          transport: isStdio(s) ? 'stdio' : 'http', tools: toolsOf(s), probeAt: s.probeAt,"],
-  ], ["不进 `save()` 的载荷"]],
+    ["    transport: isStdio(s) ? 'stdio' : 'http', tools: toolsOf(s),",
+     "    transport: isStdio(s) ? 'stdio' : 'http', tools: toolsOf(s), probeAt: s.probeAt,"],
+  ], ["**不进载荷**"]],
 
   ["M44 `fromApi` 把回执那个键名读错（永远读不到 ⇒ 整个持久化**静默失效**，与「从没检测过」长得一样）",
    "src/views/ExtView.vue", [
@@ -4277,11 +4479,11 @@ const MUTATIONS = [
      M75~M81 七条 = (g) 那一段断言的唯一红。
      🔴 这一批的故障形状比第五批更阴：**成功时全都正常**。先删后写、闸门恒真、
      第二条写路径 —— 三种写法在"一切顺利"的那条路上跑出来**一模一样**。 */
-  ["M75 保存按钮写成 `@click=\"save\"`（MouseEvent 当真值实参 ⇒ `servers.map` 当场炸）",
+  ["M75 保存按钮写成 `@click=\"saveOne\"`（MouseEvent 当 `si` ⇒ 那个服务取不到 ⇒ "
+   + "**静默什么都不做**，比从前更安静：没有报错、没有红字，只有按钮在骗人）",
    "src/views/ExtView.vue", [
-    ['        <button v-if="dirty || saving" class="ext-btn primary" @click="save()" :disabled="saving">',
-     '        <button v-if="dirty || saving" class="ext-btn primary" @click="save" :disabled="saving">'],
-  ], ["保存按钮上写的是"]],
+    ['@click.prevent.stop="saveOne(si)"', '@click.prevent.stop="saveOne"'],
+  ], ["两颗保存按钮上写的都是"]],
 
   ["M76 「移除」退回草稿模型（只从画面上拿掉、不落库 —— 用户报的**就是这一条**）",
    "src/views/ExtView.vue", [
@@ -4319,7 +4521,7 @@ const MUTATIONS = [
     ["  await save(rest, '● 已移除服务 ' + s.id + '，下一次问答即生效')\n",
      "  await save(rest, '● 已移除服务 ' + s.id + '，下一次问答即生效')\n"
      + "  await app.api('/api/v1/admin/mcp-ext', { method: 'PUT', body: { enabled: cfg.value.enabled } })\n"],
-  ], ["整屏仍然**只有一条写路径**"]],
+  ], ["这一条整份写路径"]],
 
   /* ── 「服务级导出 / 导入」（2026-10-01 · 第七批）─────────────────────────────
      用户原话：「**服务是不是直接导入导出，这样方便迁移**」。M82~M85 四条 = ③b 那一节
@@ -4401,12 +4603,90 @@ const MUTATIONS = [
      + "  const el = all[all.length - 1]"],
   ], ["找刚建的那张卡"]],
 
+  /* 🔄 🔴🆕 第六十二批重锚：这颗按钮**搬进了平台卡**（第六十二批之前它是整屏唯一那颗、
+     住 `h2`，条件逐字是 `dirty || saving`；现在范围收成那张卡的两格 ⇒ `platDirty || saving`）。
+     ⇒ 旧锚「一次都没出现」。变异语义（拿掉"有改动才出现"这一层）一个字没变 ——
+     按钮一直在 ⇒ 它就不再是「有改动」的信号，只是现在这条信号是**按卡**发的。 */
   ["M90 🔴 保存按钮的 `v-if` 去掉 `dirty`（永远显示）—— FR-P0-03 失效，而这正是初稿点名的"
    + "「不知道什么时候该保存」：按钮一直在 ⇒ 它就不再是「有改动」的信号",
    "src/views/ExtView.vue", [
-    ['<button v-if="dirty || saving" class="ext-btn primary"',
+    ['<button v-if="platDirty || saving" class="ext-btn primary"',
      '<button class="ext-btn primary"'],
-  ], ["保存按钮的"]],
+  ], ["平台卡那颗保存的"]],
+
+  /* 🆕 第六十二批：守「保存按钮住在**每张卡**里」这条**关系**。
+     🔴 坏形状 = 用户三次提的那件事原样复发（按钮回到屏幕级的位置）。⚠️ 它**不是**
+     "类名写错"那种形状 —— 类名/Vue 属性一个都没动，只是**搬了家**：
+     ⑥ 那几颗的计数、`v-if`、载荷/端点那几条断言**全绿**（搬走的那颗本来就在 `v-for` 里，
+     源码计数还是一处），而屏上又只剩"一个全局的保存口"——正是他否决 `.ext-save-bar`
+     时说的那句话。这正是摘要那条（M122，「搬到别处类名还在」）同一个坑 ⇒ 判据必须问**归属**。
+     ⚠️ 这一条与 M220 是**一对**：这条把按钮搬出卡，那条把被否掉的容器搬回来。 */
+  ["M219 🔴 服务卡那颗保存搬进标题行那格（用户三次提的「不该在屏幕右上角」原样复发）—— "
+   + "类名/Vue 属性一个都没改，只是换了归属：计数与 `v-if` 那几条断言**全绿**，"
+   + "而屏上又只剩「一个全局的按钮」",
+   "src/views/ExtView.vue", [
+    [`              <button v-if="cardDirty(s, si) || saving" class="ext-btn primary"
+                      :disabled="saving || !s.id" @click.prevent.stop="saveOne(si)"
+                      :title="!s.id ? '这张卡还没有 ID —— 先给它起个名字再保存'
+                                    : '只保存这个外部服务（其他卡上还没保存的改动不动）'">
+                <span v-html="Icons.save"></span> {{ saving ? '保存中…' : '保存' }}
+              </button>
+`, ''],
+    [`        <button class="ext-btn primary" @click="addServer"><span v-html="Icons.plus"></span> 添加外部服务</button>`,
+     `        <button class="ext-btn primary" @click="addServer"><span v-html="Icons.plus"></span> 添加外部服务</button>\n`
+     + `        <button v-if="dirty || saving" class="ext-btn primary" :disabled="saving" @click="saveOne(0)"\n`
+     + `                :title="'只保存这个外部服务'"><span v-html="Icons.save"></span> {{ saving ? '保存中…' : '保存' }}</button>`],
+  ], ["各自落在不同的"]],
+
+  /* 🆕 第六十二批：上面 M219 守"按钮**属于卡**"，这条守"**被否掉的那个容器**不许回来"。
+     🔴 坏形状 = 有人把按钮包回一个屏幕级的条里（`.ext-save-bar` 那一版的形状）：按钮
+     仍然在卡内（⑨ 那条照绿）、类名照旧、`v-if` 一字不差 ⇒ 只有 ⑩ 那条负断言看得见。
+     ⚠️ 这正是一对"搬出卡 / 搬回容器"的两半：只守一半时，另一半的改法**全绿**。 */
+  ["M220 🔴 保存按钮又被包回一个屏幕级的条里（`.ext-save-bar` 那一版复活）—— "
+   + "按钮还在卡内、类名与 `v-if` 一个都没改 ⇒ ⑨ 那几条照绿，"
+   + "而用户否决过的那个形状（「你这样不是只有一个全局的按钮了吗」）又回到了屏上",
+   "src/views/ExtView.vue", [
+    [`          <button v-if="platDirty || saving" class="ext-btn primary" :disabled="saving"
+                  @click="savePlatform()"
+                  :title="'只保存平台总开关与内网白名单（各服务卡上还没保存的改动不动）'">
+            <span v-html="Icons.save"></span> {{ saving ? '保存中…' : '保存' }}
+          </button>`,
+     `          <div class="ext-save-bar">
+          <button v-if="platDirty || saving" class="ext-btn primary" :disabled="saving"
+                  @click="savePlatform()"
+                  :title="'只保存平台总开关与内网白名单（各服务卡上还没保存的改动不动）'">
+            <span v-html="Icons.save"></span> {{ saving ? '保存中…' : '保存' }}
+          </button>
+          </div>`],
+  ], ["不许回来"]],
+
+  /* 🔄🆕 第六十二批之二：上面 M219/M220 守"按钮在不在卡里"，这条守"它在**这一组的哪一头**"。
+     🔴 坏形状 = 用户看过第一版之后点出来的那个摆放（保存挤在「检测 / 移除」**左边**）：
+     归属对、`v-if` 对、端点对、全屏计数对 ⇒ 上面每一条都绿，只有位置那条看得见。
+     ⚠️ 它就是这段代码**真实的第一版**（不是编出来的形状）—— 判据挡的是"改回去"。 */
+  ["M221 🔴 保存按钮又排回**这一组的第一位**（「检测 / 移除」的左边）—— "
+   + "归属、`v-if`、端点、全屏两颗计数**全绿**，只有「它在最右边」那条红；"
+   + "而用户看过第一版之后点的正是这一处",
+   "src/views/ExtView.vue", [
+    [`              <button v-if="cardDirty(s, si) || saving" class="ext-btn primary"
+                      :disabled="saving || !s.id" @click.prevent.stop="saveOne(si)"
+                      :title="!s.id ? '这张卡还没有 ID —— 先给它起个名字再保存'
+                                    : '只保存这个外部服务（其他卡上还没保存的改动不动）'">
+                <span v-html="Icons.save"></span> {{ saving ? '保存中…' : '保存' }}
+              </button>
+            </span>`,
+     `            </span>`],
+    [`            <span class="ext-title-actions">
+              <!-- 🔴 这三颗在`,
+     `            <span class="ext-title-actions">
+              <button v-if="cardDirty(s, si) || saving" class="ext-btn primary"
+                      :disabled="saving || !s.id" @click.prevent.stop="saveOne(si)"
+                      :title="!s.id ? '这张卡还没有 ID —— 先给它起个名字再保存'
+                                    : '只保存这个外部服务（其他卡上还没保存的改动不动）'">
+                <span v-html="Icons.save"></span> {{ saving ? '保存中…' : '保存' }}
+              </button>
+              <!-- 🔴 这三颗在`],
+  ], ["也就是移除按钮右边"]],
 
   ["M91 🔴 `dirty` 丢掉**空基线守卫**（首屏还没读到配置时签名就与空串不等 ⇒ 加载中闪一颗"
    + "「保存更改」出来，点下去写的是**空配置**）",
@@ -4621,12 +4901,12 @@ const MUTATIONS = [
      守 `save()` 那一发 PUT 的 `_silent`。第 13 批那条（勾选框）守"点得动"，这一条守
      "点了之后别在屏幕顶上挂一条没人需要的进度"：两者都是**用户当场报的观感**，
      而两个坏形状在源码里都只是一两个词。 */
-  ["M112 🔴 `save()` 的 PUT 去掉 `_silent`（全局那条 2px 进度条回来 —— 拖拽松手后它"
+  ["M112 🔴 `_put()` 里那一发 PUT 去掉 `_silent`（全局那条 2px 进度条回来 —— 拖拽松手后它"
    + "在屏幕顶上闪，读起来就是「卡了一下」，而卡片**早就到位了**、没东西在等它）",
    "src/views/ExtView.vue", [
-    ['      _silent: true,\n      method: \'PUT\',',
-     '      method: \'PUT\','],
-  ], ["那一发整份 PUT 带"]],
+    ["return app.api(path, { _silent: true, method: 'PUT', body })",
+     "return app.api(path, { method: 'PUT', body })"],
+  ], ["三条写路径共用一个"]],
 
   /* 🆕 2026-10-01 第三十五批（用户：「**这种拖拽之后的提示信息不需要，删掉吧**」）——
      三条守同一条契约的两面。⚠️ 前两条是**负断言/精确断言**，它们守的是"别再冒出来"，
@@ -4645,11 +4925,23 @@ const MUTATIONS = [
      "msg.value = okText || '● 已保存，下一次问答即生效'; msgOk.value = true"],
   ], ["原样**取"]],
 
+  /* 🔄 🔴🆕 第六十二批重锚：这一行现在有**三处**（`save()` / `savePlatform()` / `saveOne()`
+     三个 `catch` 的正文逐字相同）⇒ 裸锚「出现了 3 次」预检当场拒跑，而这正是本屏要的
+     形态（三条写路径的失败回执必须一样）。
+     ⇒ 带上 `save()` 独有的那三行（`await load(true)` 那条静默重读注释）把它定死。
+     ⚠️ 判据那边扫的是 `fnSrc('save')` 的函数体 ⇒ 变异只需在**整份**这条路径上打红。 */
   ["M115 🔴 `save()` 的 `catch` 不再写红字（把「静默」从**成功**推到**失败**）—— "
    + "拖拽写不进去时画面会自己退回原顺序、而「为什么退回去」一个字都没有",
    "src/views/ExtView.vue", [
-    ["    msg.value = '❌ ' + (e.message || '保存失败'); msgOk.value = false\n",
-     ''],
+    ["    await load(true)                   // 静默重读：凭据回显、探针状态都回到服务端口径\n"
+     + "    saving.value = false\n"
+     + "    return true\n"
+     + "  } catch (e) {\n"
+     + "    msg.value = '❌ ' + (e.message || '保存失败'); msgOk.value = false\n",
+     "    await load(true)                   // 静默重读：凭据回显、探针状态都回到服务端口径\n"
+     + "    saving.value = false\n"
+     + "    return true\n"
+     + "  } catch (e) {\n"],
   ], ["那支**照旧**写红字"]],
 
   /* 🆕 2026-10-01 第三十六批（用户：「我觉得勾选框放在最左侧更合适」）——
@@ -4820,8 +5112,7 @@ const MUTATIONS = [
    "src/views/ExtView.vue", [
     ['          <span class="ext-title-note">\n',
      '        </div>\n        <div class="ext-notice">\n'],
-    ['          </span>\n        </div>\n\n        <div class="ext-grid">',
-     '        </div>\n\n        <div class="ext-grid">'],
+    ['查看完整安全说明</button>\n          </span>\n', '查看完整安全说明</button>\n'],
   ], ["**直接父元素**就是那张卡的卡头", "模板里**没有** `ext-notice`"]],
 
   ["M136 🔴 这个承载元素**改回** `.ext-notice`（撤下那块黄底横幅的类名又长回来）——"
@@ -5521,43 +5812,47 @@ const MUTATIONS = [
      + "                    <label class=\"ext-toggle\" :title=\"sk.enabled ? '停用这个能力包' : '启用这个能力包'\">"],
   ], ["首个子元素**都是 `label.ext-toggle`"]],
 
-  /* 🆕 第五十八批：三条变异守**同一条**不变式（那颗填色"跟着保存按钮走"），
+  /* 🆕 第五十八批：三条变异守**同一条**不变式（那颗填色的条件式），
      打的是**三种不同的坏形状** —— ⛔ 别合并成一条：
-     M202 = 恒空心（这一批之前的形状，常态下屏上没有主操作）·
-     M203 = 恒实心（**用户这一批刚刚否掉**的形状：保存一出现就两颗实心蓝并列）·
+     M202 = 恒空心（常态下屏上没有主操作）·
+     M203 = 让位条件又挂回来（条件为假时它变灰、而**没有任何一颗**替它变蓝）·
      M204 = 条件**漂了一半**（只判 `saving`）—— 它是最像"改对了"的那一种：
-     两颗按钮都还在、`⑨` 全绿、只有"有未保存改动但没在保存"这一档露馅。 */
+     `⑨` 全绿、按钮也都还在，只有"正在保存"那一档露馅。
+     🔄 🔴🆕 第六十二批（2026-10-10）**翻案**：第五十八批那三条打的是"让位给保存那颗"
+     （`primary` 当且仅当保存不在场，两处条件逐字取反）。那颗全局保存**已经不在标题行了**
+     （每张卡各一颗，见 ⑨）⇒ "让位"的**对象**消失，②③两条的原文（恒实心 / 半漂）
+     在本屏再也长不出来。⇒ 按"**留下这条不变式的三种坏形状**"重锚，判据那边同步反转成
+     「无条件 `primary` 且**没有** `:class` 绑定去反悔」（见 ⑩ 那条的注释）。 */
 
-  /* ① 把那半条 `:class` **整条删掉** ⇒ 恒空心。 */
-  ["M202 🔵 标题行那颗「添加外部服务」的 `:class` 绑定**整条删掉** ⇒ 恒空心"
+  /* ① 把 `primary` 从 `class` 里**摘掉** ⇒ 恒空心（这一批之前的形状）。 */
+  ["M202 🔵 标题行那颗「添加外部服务」的 `primary` **摘掉** ⇒ 恒空心"
    + "（第五十八批之前的形状）—— 用户第一次点名要它「蓝色底、内部 svg 与文字白色」；"
-   + "删掉之后它跟满屏的次按钮长得一模一样，而保存那颗只在 dirty 时才出现 ⇒ "
-   + "常态下这一屏再没有一颗看起来像「主要动作」的按钮",
+   + "摘掉之后它跟满屏的次按钮长得一模一样，屏上再没有一颗看起来像「主要动作」的按钮",
    "src/views/ExtView.vue", [
-    ['<button class="ext-btn" :class="{ primary: !(dirty || saving) }" @click="addServer">',
+    ['<button class="ext-btn primary" @click="addServer">',
      '<button class="ext-btn" @click="addServer">'],
-  ], ["跟着保存按钮走"]],
+  ], ["无条件**是实心档"]],
 
-  /* ② 把条件换成**常开** ⇒ 恒实心 —— 正是用户这一批刚刚否掉的那个形状
-     （「因为我想**突出保存全部更改**这个按钮」）。屏上没有任何异常，只是两颗一样重。 */
-  ["M203 🔵 把那一颗的填色条件换成**常开**（`{ primary: !(dirty || saving) }` ⇒ "
-   + "`{ primary: true }`）—— **正是用户刚刚否掉的形状**：保存按钮一出现，标题行就是"
-   + "两颗实心蓝，「突出保存全部更改」当场失效",
+  /* ② 把**旧的让位条件挂回去** —— 那个条件在这屏上已经没有对象了（全局保存那颗不在标题行），
+     所以它一旦为假，这颗就变灰而**没有任何一颗**变蓝 ⇒ 屏上读起来像"按钮坏掉了"。 */
+  ["M203 🔵 把旧的**让位条件挂回去**（`:class=\"{ primary: !(dirty || saving) }\"`）—— "
+   + "让位的对象**已经不在标题行**（每张卡各一颗保存）⇒ 条件一旦为假，这颗变灰而"
+   + "**没有任何一颗变蓝**；用户第五十八批的原话正是「我想**突出保存全部更改**」，"
+   + "而那颗已经不住这儿了",
    "src/views/ExtView.vue", [
-    [':class="{ primary: !(dirty || saving) }"',
-     ':class="{ primary: true }"'],
-  ], ["跟着保存按钮走"]],
+    ['<button class="ext-btn primary" @click="addServer">',
+     '<button class="ext-btn primary" :class="{ primary: !(dirty || saving) }" @click="addServer">'],
+  ], ["无条件**是实心档"]],
 
-  /* ③ 条件**漂了一半**：只判 `saving`、丢掉 `dirty` —— 有未保存改动（保存按钮已在场）
-     的那一档，这一颗**照样是实心蓝**。⚠️ 这是三条里最像"改对了"的一条：
-     `⑨` 全绿（没碰保存那颗）、按钮也都还在，只有"两颗并列"那一屏露馅。 */
-  ["M204 🔵 把那一颗的条件**漂掉一半**（`!(dirty || saving)` ⇒ `!saving`）—— "
-   + "有未保存改动但没在保存的那一档，保存按钮已经在场、这一颗**照样实心蓝**，"
-   + "标题行又是两颗一样重；而 `⑨` 与其余断言全绿",
+  /* ③ 条件**漂了一半**：只判 `saving`、丢掉 `dirty`。⚠️ 这是三条里最像"改对了"的一条：
+     `⑨` 全绿（没碰保存那颗）、其余断言也全绿，差别只在**"正在保存"那一档**主操作会暗掉。 */
+  ["M204 🔵 把挂回去的条件**漂掉一半**（`!(dirty || saving)` ⇒ `!saving`）—— "
+   + "屏上几乎看不出差别，只有「正在保存」那一档这颗会**变灰**（一发请求回来之前，"
+   + "这一屏的主操作自己先暗掉）；而 `⑨` 与其余断言全绿",
    "src/views/ExtView.vue", [
-    [':class="{ primary: !(dirty || saving) }"',
-     ':class="{ primary: !saving }"'],
-  ], ["跟着保存按钮走"]],
+    ['<button class="ext-btn primary" @click="addServer">',
+     '<button class="ext-btn primary" :class="{ primary: !saving }" @click="addServer">'],
+  ], ["无条件**是实心档"]],
 
   /* 🆕 第五十九批（工具行的删除键）：六条，打**六种不同的**坏形状 —— ⛔ 别合并。
      这一批最贵的一条是 M206：它长得**完全像照抄凭据那行**，而两行的语义不同。 */
@@ -5704,4 +5999,29 @@ const MUTATIONS = [
     ["            ① <strong>失败自动重试</strong>：",
      "            ① <strong>失败时</strong>："],
   ], ["④ 可重放（重试面）"]],
+
+  /* 🆕 第六十三批（用户：「点开之后要不显示一个更显目的颜色吧」）：展开态那条规则。
+     两条各打一个**屏上看不出错**的坏法 —— 都不是"规则没了"那种一眼可见的坏。 */
+
+  /* ① 色相换成语义色：屏上**照样好看**（黄底也读得出来），但它开始撒谎 ——
+     本屏的颜色只讲状态，黄 = "配置缺失"那行字就在同一块卡头上。 */
+  ["M222 🔴 展开态改用**语义色**去染（`--c-accent` ⇒ `--c-warning`）—— 屏上照样好看、"
+   + "对比度也够，只是「这张开着」从此与同一块卡头上那行黄字（配置缺失）同色："
+   + "本屏「颜色只讲状态」的纪律被静默破掉",
+   "../src/octoever/static/css/agent.css", [
+    [`background:color-mix(in srgb,var(--c-accent) 8%,var(--c-surface));
+  box-shadow:inset 0 -1px 0 var(--c-accent)}`,
+     `background:color-mix(in srgb,var(--c-warning) 8%,var(--c-surface));
+  box-shadow:inset 0 -1px 0 var(--c-warning)}`],
+  ], ["色相换成语义色"]],
+
+  /* ② 选择器漏掉 `[open]`：规则还在、取值也没变，只是**展开与收起长得一模一样**
+     ⇒ 用户当时提的那个问题原样复发（"用户不知道点哪里能折叠"），而屏上"看着就是有颜色"。 */
+  ["M223 🔴 展开态那条规则的选择器漏掉 `[open]`（`.ext-fold-card[open]>summary` ⇒ "
+   + "`.ext-fold-card>summary`）—— 取值一个字没动、规则也还在，只是**收起态也铺上了底** "
+   + "⇒ 展开与收起长得一样，用户当时那个问题原样复发，而屏上「看着就是有颜色」",
+   "../src/octoever/static/css/agent.css", [
+    [".ext-fold-card[open]>summary{background:color-mix",
+     ".ext-fold-card>summary{background:color-mix"],
+  ], ["展开态那条规则"]],
 ]

@@ -5,7 +5,9 @@
 | 端点 | 用途 |
 |---|---|
 | `GET /api/v1/admin/mcp-ext` | 读配置（**凭据脱敏**，值一律 `********`） |
-| `PUT /api/v1/admin/mcp-ext` | 写配置（凭据加密落库；**写后主动失效发现缓存**） |
+| `PUT /api/v1/admin/mcp-ext` | 写配置（凭据加密落库；**写后主动失效发现缓存**）—— **整份**文档 |
+| `PUT /api/v1/admin/mcp-ext/platform` | 🆕 **只写平台那两格**（总开关 + 内网白名单），服务清单逐条原样保留 |
+| `PUT /api/v1/admin/mcp-ext/servers/{sid}` | 🆕 **只写一个服务**，其余服务逐条原样保留 |
 | `POST /api/v1/admin/mcp-ext/probe` | 探针：连一次，逐个工具回「能不能用 / 为什么不能」 |
 | `POST /api/v1/admin/mcp-ext/skills/test` | 🆕 试跑**未保存的**能力包草稿 + 入参（真拨号一次，不碰配额/熔断/指标） |
 | `GET /api/v1/admin/mcp-ext/servers/export` | 🆕 导出**服务**为 JSON 文件（地址/命令/工具开关/数据出境口径/能力包，**凭据只导名字**） |
@@ -111,15 +113,21 @@ async def get_mcp_ext(request: Request):
     return cfg
 
 
-@router.put("")
-async def put_mcp_ext(payload: dict, request: Request):
-    """写平台配置。
+async def _commit(payload: dict, request: Request, action: str) -> dict:
+    """写一份**完整文档**并收尾：写库 → 回收回执 → 审计 → 有界预热 → 返回。
+
+    🔴 三个写端点共用这一份尾巴（全量 `PUT` / 平台那两格 / 单个服务）。
+    各写一遍的漂移形态是"局部那条保存了但**没预热**"—— 界面上写着保存成功，
+    而发现缓存是冷的 ⇒ 下一次问答一个外部工具都不挂，唯一的解释入口是翻日志。
 
     🔴 **凭据的空值保留**由 `config_store.merge_headers` 负责：前端把 `GET` 拿到的
     掩码 `********` 原样回传时必须**保留原值**，而不是把凭据冲成掩码串
     （采集源那侧踩过同一个坑）。
     🔴 校验失败返 **400 + 人话原因**（`ConfigError` 的消息是给管理员看的），
     写库失败返 500 —— 不能让"保存成功"是个假象。
+
+    ⚠️ `action` 由调用点给：三种写范围的审计**分开记**（一个服务的地址 vs 平台总开关，
+    翻日志的人关心的不是同一件事），`CATEGORY_MAP` 三条都要在。
     """
     username = _require_super_admin(request)[0]
     try:
@@ -142,7 +150,7 @@ async def put_mcp_ext(payload: dict, request: Request):
     # 传输类型要记：它决定"这次改的是不是一个会在本机起子进程的口子"。
     who = "、".join(f"{s.get('id')}({s.get('transport') or 'http'})"
                     for s in cfg.get("servers") or []) or "(无)"
-    _audit(request, username, "修改外部工具配置",
+    _audit(request, username, action,
            f"平台总开关={'开' if cfg.get('enabled') else '关'} 服务={who} "
            f"内网白名单={len(cfg.get('internal_host_allowlist') or [])} 条")
 
@@ -170,6 +178,158 @@ async def put_mcp_ext(payload: dict, request: Request):
     if warm_error and not detail["servers_ready"]:
         detail["last_error"] = warm_error
     return {"status": "ok", "status_detail": detail}
+
+
+@router.put("")
+async def put_mcp_ext(payload: dict, request: Request):
+    """写**整份**平台配置（全量替换语义：载荷里没有的服务会被删掉）。
+
+    ⚠️ 界面上的按钮**不走这里**了 —— 每个卡片那颗走 `/platform` 与 `/servers/{sid}`。
+    这条留给"导入 / 手工构造整份 payload"这类真正需要全量替换的调用方。
+    """
+    return await _commit(payload, request, "修改外部工具配置")
+
+
+def _read_sound_doc() -> dict:
+    """读库里那份配置的**原始** JSON（凭据仍是密文），给局部写当"底座健全性"判据。
+
+    🔴 为什么不能省这一步：局部写 = 「读现有 → 换掉一片 → 整份写回」。
+    而**读**这一侧有两条静默清空的路 —— `config_store.load_config()` 任何异常都
+    归一成「未启用」（`_EMPTY`，`servers=[]`），`config_for_api()` 又直接建在它上面。
+    拿这个空文档当底座整份写回 ⇒ **所有服务被删、总开关被关、白名单清空**，
+    而 `save_config` 对缺键本来就是**清空**语义（":1030 / :1103 / :1104"，不是保留）
+    ⇒ 写侧一声不响，界面上是 200。
+
+    所以这里读**原始串**并要求它可解析、是对象；读不出来一律 500 **拒绝写入**。
+    宁可让管理员看到一句报错，也不让一次"保存"把配置洗掉。
+    ⛔ 别把这里换成 `load_config()` —— 那正是"读失败 ⇒ 空文档 ⇒ 清空"那条路。
+    """
+    try:
+        raw = config_store.get_override(config_store.KEY)
+    except Exception as e:  # 有意捕宽：读库失败必须让人看到，绝不当作"空配置"
+        logger.error(f"[mcp_ext] 读现有配置失败，已中止局部写入: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail="读不到现有的外部工具配置，为避免误清空已中止本次保存（详见服务端日志）") from e
+    if not raw:
+        return {}          # 库里本来就空（全新安装）⇒ 底座就是空文档，正常
+    try:
+        doc = json.loads(raw)
+    except (TypeError, ValueError) as e:
+        logger.error(f"[mcp_ext] 现有配置不是合法 JSON，已中止局部写入: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail="现有的外部工具配置不是合法 JSON，为避免误清空已中止本次保存") from e
+    if not isinstance(doc, dict):
+        raise HTTPException(
+            status_code=500,
+            detail="现有的外部工具配置形状不对（不是对象），为避免误清空已中止本次保存")
+    return doc
+
+
+def _stored_credentials_as_masks(item: dict) -> dict:
+    """把一条**库里原样**的服务条目里的凭据换成**掩码**，其余字段一个不动。
+
+    🔴 为什么不能原样透传：库里存的是**密文**（`oc1:`…），而 `save_config` 的契约是
+    "进来的 `headers`/`env` 是**明文或掩码**"。密文会被 `merge_headers` 当成一个
+    **新值**、再被 `_encrypt_headers` 加一层 ⇒ **二次加密**。症状是
+    「管理员只改了总开关，某个服务的凭据却'失效'了」，而日志里一切正常
+    （同一条坑的另一面见 `config_store.save_config` 里那段注释）。
+
+    换成 `{名字: ********}` 之后走的是 `merge_headers` 的"保留原值"分支
+    ⇒ 与"管理员点了一次全量保存、什么都没改"逐字等价。
+
+    ⛔ **别改用 `config_store.config_for_api()`** 来拿这份底座：它建在 `_norm_server`
+    上，而 `_norm_server` 会把**读不出来的条目整条丢掉** —— 最现实的一例是
+    stdio 能力总闸关掉时，库里那条 stdio 服务会在归一里消失。于是"只改总开关"
+    这一下就把那条服务删了。这里**逐条透传**，读不出来的交给 `validate` 去**报 400**：
+    静默少一个服务没人知道，报错至少看得见。
+    """
+    if not isinstance(item, dict):
+        return item                     # 形状不对的条目照留，让 `validate` 去报
+    out = dict(item)
+    for k in ("headers", "env"):
+        v = out.get(k)
+        if isinstance(v, dict):
+            out[k] = {name: config_store._MASK for name in v}
+    return out
+
+
+def _hydrate_slice(item: dict, prev_item) -> None:
+    """就地补齐这一片**没说**的那一格 —— 与 `_hydrate_draft` 是**同一条纪律**
+    （草稿说了以草稿为准，没说才回落库里）。区别只在这边回落的形状是**掩码**。
+
+    🔴 尤其是凭据那两格。`merge_headers(prev, None)` 的 docstring 写着"整体不动"，
+    但调用点 `save_config` 是 `_encrypt_headers(merged or {})` ⇒ `None` 落成 `{}`
+    ⇒ **清空**。于是"只改了地址"的调用若不回传 `headers`，凭据会被静默冲掉。
+    在局部写的语义里那显然不是调用方的意思（"只改这一片"），所以这里按库里那份补上。
+    ⛔ 想清空请显式给 `{}`（`merge_headers` 里空对象 = 清空全部），补这一手不妨碍它。
+    """
+    if not isinstance(prev_item, dict):
+        return                          # 新增的服务：没有"库里那份"可回落
+    for k in ("headers", "env"):
+        if k in item:
+            continue
+        v = prev_item.get(k)
+        if isinstance(v, dict):
+            item[k] = {name: config_store._MASK for name in v}
+
+
+@router.put("/platform")
+async def put_mcp_ext_platform(payload: dict, request: Request):
+    """只改**平台级**那两格（总开关 + 内网白名单），服务清单逐条原样保留。
+
+    🆕 给「平台开关与现状」那张卡自己那颗保存按钮走。
+    🔴 ⛔ 别拿全量 `PUT` 顶替：那张卡的载荷里**没有** `servers`，而 `save_config`
+    对缺键是**清空**语义 ⇒ 一保存就把所有外部服务删光（**200 绿**，界面上看不出来）。
+
+    ⚠️ 已知的一条**会 400** 的形状：`MCP_EXT_STDIO_ENABLED=false` 而库里存着 stdio 服务
+    ⇒ `validate` 会拒（"平台未开启 STDIO 接入，不能保存外部服务 X"）。这是**有意的**：
+    那条服务会被透传进载荷、撞上校验，于是**什么都没写**。⛔ 别改成"把它过滤掉"
+    —— 过滤 = 保存成功但那条服务被静默删除，比一句报错坏得多。
+    """
+    _require_super_admin(request)   # 🔴 必须在 `_read_sound_doc` **之前**：否则未授权请求先撞上读库的 500，403 就轮不到了
+    doc = _read_sound_doc()
+    doc["enabled"] = payload.get("enabled") is True
+    doc["internal_host_allowlist"] = payload.get("internal_host_allowlist") or []
+    doc["servers"] = [_stored_credentials_as_masks(s) for s in (doc.get("servers") or [])]
+    return await _commit(doc, request, "修改外部工具平台开关")
+
+
+@router.put("/servers/{sid}")
+async def put_mcp_ext_server(sid: str, payload: dict, request: Request):
+    """只改**一个**外部服务，其余服务逐条原样保留。
+
+    🆕 每个服务卡片自己那颗保存按钮走这里。
+    🔴 `{sid}` 路径参数**即真相**：body 里带不带 `id`、带的什么，一律覆盖成 `sid`。
+    不这么做的话"改 A 却写了 B"是一个**没有任何红灯**的错位。
+    ⚠️ 库里没有这个 id ⇒ **新增**（新加的服务卡第一次点保存走的就是这条路）。
+    """
+    _require_super_admin(request)   # 同上：先判权限，再碰库
+    doc = _read_sound_doc()
+    stored = [_stored_credentials_as_masks(s) for s in (doc.get("servers") or [])]
+    prev_item = next((s for s in stored if isinstance(s, dict) and s.get("id") == sid), None)
+    item = dict(payload or {})
+    item["id"] = sid
+    _hydrate_slice(item, prev_item)
+    out: list = []
+    placed = False
+    for s in stored:
+        if isinstance(s, dict) and s.get("id") == sid:
+            if placed:
+                # 同一个 id 的第二条：库里本不该有（`validate` 拒重复）。**丢掉** ——
+                # 留着会让整份写回撞"id 重复"而 400，把这张卡**永久**锁死。
+                continue
+            # 🔴 **就地**替换。⛔ 别写成"最后再 append"：那会把刚保存的服务**挪到清单最后一位**，
+            # 而这张屏的服务顺序是用户拖出来的（拖动排序是既有权），静默重排 = 编辑一下顺序就乱。
+            out.append(item)
+            placed = True
+            continue
+        out.append(s)
+    if not placed:
+        out.append(item)           # 新增的服务排末尾
+    doc["servers"] = out
+    return await _commit(doc, request, "修改外部服务配置")
 
 
 def _fresh_secrets(m) -> bool:
