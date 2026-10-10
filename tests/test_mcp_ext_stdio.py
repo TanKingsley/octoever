@@ -942,6 +942,107 @@ def test_compose_build_args_are_identical_across_services_sharing_the_image():
         assert text.count(line) == n, f"`{line}` 应 {n} 个 service 各一份（逐字相同），实际 {text.count(line)} 份"
 
 
+# ── 归因方向：`CONNECTION_CLOSED` **不是**「对方回了一个错」────────────────────────
+# 2026-10-10 抓到的真实形状：`uvx --with mcp<2 yfinance-mcp` 在本机 Python 3.10 上
+# **import pydantic 就炸** ⇒ 子进程当场退出 ⇒ 管道提前关闭 ⇒ SDK 抛
+# `MCPError(code=-32000, message="Connection closed")` ⇒ 平台把它渲染成
+# 「这属于**该外部服务**的报错」。真凶在本机（解释器太旧），而那句文案会把管理员
+# 指向 yfinance 的日志。下面四条钉住：**同一类异常，归因方向随传输不同**，
+# 且判据是**错误码**而不是**异常文本**。
+#
+# 🔴 归因文案之外，`is_transient` **也**按传输分了（同日拍板）：stdio 的 `CONNECTION_CLOSED`
+#    **不计入熔断**（那十有八九是管理员改配置就能修的确定性错，而熔断是 per-server、**全平台
+#    共享**的 ⇒ 一个空间配错会让所有空间的工具一起停），HTTP 的同名异常**照旧计入**。
+#    ⇒ 同一个 `transport` 形参同时喂**文案**与**熔断**两处，判据必须同源：下面的用例把两侧一起钉。
+
+
+def _connection_closed():
+    from mcp import MCPError
+    from mcp_types.jsonrpc import CONNECTION_CLOSED
+
+    return MCPError(code=CONNECTION_CLOSED, message="Connection closed")
+
+
+def test_stdio_connection_closed_points_at_the_local_subprocess():
+    """stdio 「一字未回」⇒ 先查**本机那条命令**，⛔ 不许说成"该外部服务的报错"。"""
+    text = errors.describe_exception(_connection_closed(), "yfinance_mcp", transport="stdio")
+    assert "子进程" in text
+    assert "本机" in text
+    assert "该外部服务" not in text
+
+
+def test_http_connection_closed_does_not_blame_the_service_either():
+    """非 stdio 同样是「没等到应答」⇒ 同样**不做强归因**；也⛔ 不许照抄 stdio 那句
+    （HTTP 这边根本没有子进程这回事）。
+
+    第三格是**缺省值**：调用点不知道自己传输时也必须能翻（向后兼容 `transport=""`）。
+    """
+    for transport in ("http", ""):
+        text = errors.describe_exception(_connection_closed(), "t", transport=transport)
+        assert "该外部服务" not in text
+        assert "子进程" not in text
+        assert "连接" in text
+
+
+def test_connection_closed_is_keyed_on_the_code_not_the_message():
+    """🔴 判**错误码**，⛔ 不判文本 —— 文本是 SDK 的措辞、会随版本漂，码是协议常量。
+
+    两条对照（互为反面）：
+      · 码对、文本**被改掉** ⇒ 必须仍走新文案；
+      · 文本对、码**是别的** ⇒ 必须仍走旧文案（"返回了协议层错误…该外部服务"）。
+    """
+    from mcp import MCPError
+    from mcp_types.jsonrpc import CONNECTION_CLOSED
+
+    by_code = MCPError(code=CONNECTION_CLOSED, message="SDK 把这句措辞改了")
+    assert "子进程" in errors.describe_exception(by_code, "t", transport="stdio")
+
+    by_text = MCPError(code=-32001, message="Connection closed")
+    text = errors.describe_exception(by_text, "t", transport="stdio")
+    assert "子进程" not in text
+    assert "该外部服务" in text
+
+
+def test_other_protocol_errors_keep_the_older_wording():
+    """新分支**不许吃掉整类** `MCPError`：对方真的回了一个错 ⇒ 仍然归因给对方。"""
+    from mcp import MCPError
+
+    text = errors.describe_exception(MCPError(code=-32601, message="Method not found"),
+                                     "t", transport="stdio")
+    assert "该外部服务" in text
+    assert "子进程" not in text
+
+
+# ── 熔断归因：同一异常，**熔断**按传输取相反结论 ────────────────────────────────
+# 与上面那一组的区别：上面钉的是**说给模型听的话**，这里钉的是**记不记这次失败**。
+# 判据（`is_transient`）与文案（`_describe`）同源同参 —— 分界线都是 stdio vs 非 stdio。
+
+
+def test_stdio_connection_closed_is_not_counted_toward_the_breaker():
+    """stdio 的「子进程没起来」= **确定性**配置错 ⇒ **不计**入熔断；非 stdio 照旧计入。
+
+    🔴 第三格是**缺省值**，它防的是一种静默改语义：`agent/loop.py::_is_transient`
+    （喂**重试**）和 `tests/test_mcp_ext_breaker.py` 的整张表都**不传** transport，
+    若把缺省值改成 `"stdio"`，那些调用点的行为会被**悄悄**改掉而没有任何用例变红。
+    """
+    assert errors.is_transient(_connection_closed(), transport="stdio") is False
+    assert errors.is_transient(_connection_closed(), transport="http") is True
+    assert errors.is_transient(_connection_closed(), transport="") is True
+
+
+def test_the_stdio_break_on_connection_closed_does_not_swallow_the_rest():
+    """⛔ 新分支不许把整类 `MCPError` 一起降级 —— 它只该吃掉 stdio 的 `CONNECTION_CLOSED`：
+    版本不兼容照旧不计（本来就该），**别的**协议错误（对方真回了一个错）照旧计入熔断。
+    """
+    from mcp import MCPError
+    from mcp_types.jsonrpc import UNSUPPORTED_PROTOCOL_VERSION
+
+    assert errors.is_transient(
+        MCPError(code=UNSUPPORTED_PROTOCOL_VERSION, message="x"), transport="stdio") is False
+    assert errors.is_transient(
+        MCPError(code=-32601, message="Method not found"), transport="stdio") is True
+
+
 # ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
 # 跑法：`.venv/bin/python scripts/mutate.py tests/test_mcp_ext_stdio.py`
 # 锚点用的是**跨文件复合**形状（这四条分别落在 loader.py 与 config_store.py）——
@@ -1022,4 +1123,39 @@ MUTATIONS = [
              '    }'),
             '    }')]),
     ], ["tests/test_mcp_ext_stdio.py::test_stdio_env_default_carries_download_mirrors"]),
+
+    # ⚠️ S10/S11 是**同一条判据的两个决定**，分开钉：S10 钉"判码还是判文本"，
+    #    S11 钉"这一支还在不在"。两者都**不会**碰旧用例（旧用例根本不构造
+    #    `CONNECTION_CLOSED`）—— 正是"判据写了但装置没接上"最容易漏的形状。
+    ("S10 `CONNECTION_CLOSED` 改判异常文本（SDK 改措辞 ⇒ 静默退回错误归因）", [
+        ("src/octoever/mcp_ext/errors.py", [(
+            '        if code == CONNECTION_CLOSED:',
+            '        if str(getattr(exc, "message", "") or "") == "Connection closed":')]),
+    ], ["tests/test_mcp_ext_stdio.py::test_connection_closed_is_keyed_on_the_code_not_the_message"]),
+
+    ("S11 `CONNECTION_CLOSED` 那一支失效（退回「这属于该外部服务的报错」）", [
+        ("src/octoever/mcp_ext/errors.py", [(
+            ('        if code == CONNECTION_CLOSED:\n'
+             '            return _describe_connection_closed(tool_name, transport)'),
+            ('        if False:\n'
+             '            return _describe_connection_closed(tool_name, transport)'))]),
+    ], ["tests/test_mcp_ext_stdio.py::test_stdio_connection_closed_points_at_the_local_subprocess",
+        "tests/test_mcp_ext_stdio.py::test_http_connection_closed_does_not_blame_the_service_either",
+        "tests/test_mcp_ext_stdio.py::test_connection_closed_is_keyed_on_the_code_not_the_message"]),
+
+    # ⚠️ S12/S13 又是**同一条判据（熔断）的两个决定**，分开钉 —— 与 S10/S11 完全同构：
+    #    S12 钉「stdio 那一档还在不在」，S13 钉「它有没有吃掉整类 MCPError」。
+    ("S12 stdio 的 `CONNECTION_CLOSED` 照旧计入熔断（配置错伪装成服务挂了 ⇒ 全平台停摆）", [
+        ("src/octoever/mcp_ext/errors.py", [(
+            ('        return not (code == UNSUPPORTED_PROTOCOL_VERSION\n'
+             '                    or (code == CONNECTION_CLOSED and transport == "stdio"))'),
+            '        return code != UNSUPPORTED_PROTOCOL_VERSION')]),
+    ], ["tests/test_mcp_ext_stdio.py::test_stdio_connection_closed_is_not_counted_toward_the_breaker"]),
+
+    ("S13 熔断那一档吃掉整类 `MCPError`（对方真回了错也不计 ⇒ 死站永不跳闸）", [
+        ("src/octoever/mcp_ext/errors.py", [(
+            ('        return not (code == UNSUPPORTED_PROTOCOL_VERSION\n'
+             '                    or (code == CONNECTION_CLOSED and transport == "stdio"))'),
+            '        return False')]),
+    ], ["tests/test_mcp_ext_stdio.py::test_the_stdio_break_on_connection_closed_does_not_swallow_the_rest"]),
 ]

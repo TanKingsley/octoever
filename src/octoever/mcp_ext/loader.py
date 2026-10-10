@@ -667,7 +667,8 @@ async def refresh(server_ids: list[str] | None = None) -> dict[str, str]:
             logger.info(f"[mcp_ext] server={s['id']} 发现 {len(tools)} 个工具（TTL {ttl:.0f}s）")
             continue
         except Exception as e:  # noqa: BLE001 —— 发现失败只是"这个 server 不可用"
-            err = errors.describe_exception(e, f"（连接 {s['id']}）")
+            err = errors.describe_exception(e, f"（连接 {s['id']}）",
+                                            transport=_transport_of(s))
             # 🔴 日志打**叶异常**，不是 `{e}`：HTTP 走 SDK 的 TaskGroup ⇒ `{e}` 只有
             # "unhandled errors in a TaskGroup (1 sub-exception)"，真正的死因（ConnectError /
             # 401 / 证书）被埋掉，管理员在这一行上什么都看不到。见 `errors.root_cause`。
@@ -1538,7 +1539,11 @@ def _make_handler(server: dict, remote_name: str, allowlist, tenant_id: str):
                     raise       # 原样重抛（下面是同一个语义），只是不再走记账
                 # 🔴 **只把暂时性故障计进熔断**。确定性失败（401/403、响应过大、
                 # 配置错）计进去会让"凭据过期"伪装成"服务挂了"，把管理员引向第三方的日志。
-                transient = errors.is_transient(e)
+                # ⚠️ **必须传 transport**：`is_transient` 里唯一按传输分的那一支是
+                # `CONNECTION_CLOSED` —— stdio 的「子进程没起来」是**配置错**（不计入），
+                # 而 HTTP 的同名异常多是链路抖动（照旧计入）。不传 ⇒ 退回旧行为、
+                # 配置错重新伪装成"服务挂了"，且与上一行 `describe_exception` 的归因**打架**。
+                transient = errors.is_transient(e, transport=_transport_of(server))
                 if transient:
                     breaker.mark_failure(sid)
                 outcome = "transport_error" if transient else "remote_error"
@@ -1546,7 +1551,8 @@ def _make_handler(server: dict, remote_name: str, allowlist, tenant_id: str):
                     # 🔴 原样重抛，**不翻成 RuntimeError** —— 上层的 `wait_for` 依赖这个语义。
                     raise
                 # 其余翻成**模型看得懂**的一句话再上抛
-                raise RuntimeError(errors.describe_exception(e, remote_name)) from e
+                raise RuntimeError(errors.describe_exception(
+                    e, remote_name, transport=_transport_of(server))) from e
 
             # 走到这里 = 传输通了 ⇒ 熔断清零。
             # ⚠️ 在 `is_error` 判定**之前**：业务错误也是"对方正常应答"，
@@ -1714,7 +1720,8 @@ async def probe(server: dict) -> dict:
         # 送进 SPA、再被粘进对话。见 `_transport` 的注释。）
         tools, ttl = await _discover_once(server, errlog=sys.stderr)
     except Exception as e:  # noqa: BLE001 —— 探针的失败也要给人看，不是 500
-        return {"ok": False, "error": errors.describe_exception(e, server.get("id") or ""),
+        return {"ok": False, "error": errors.describe_exception(
+                    e, server.get("id") or "", transport=_transport_of(server)),
                 "tools": [], "orphans": [], **shape}
 
     cfg_tools = server.get("tools") or {}
@@ -1876,7 +1883,8 @@ async def run_skill_once(server: dict, skill: dict, args: dict | None = None,
     try:
         tools, _ttl = await _discover_once(server, errlog=sys.stderr)
     except Exception as e:  # noqa: BLE001 —— 试跑的失败也要给人看，不是 500
-        return _run_out(error=errors.describe_exception(e, sid))
+        return _run_out(error=errors.describe_exception(
+            e, sid, transport=_transport_of(server)))
     by_remote = {t.get("name"): t for t in tools}
     t = by_remote.get(remote)
     if t is None:
@@ -1953,7 +1961,8 @@ async def run_skill_once(server: dict, skill: dict, args: dict | None = None,
                     if _transport_of(server) == "stdio":
                         _cap_stdio_result(res)
         except Exception as e:  # noqa: BLE001 —— 见 docstring：失败也给人看
-            return _run_out(error=errors.describe_exception(e, remote),
+            return _run_out(error=errors.describe_exception(
+                                e, remote, transport=_transport_of(server)),
                             remote_tool=remote, args_hints=hints, notes=notes,
                             elapsed_ms=int((time.monotonic() - t0) * 1000))
     finally:
