@@ -1908,12 +1908,16 @@ MUTATIONS = [
     ('M1 K3′挂起挪到 K1（调用发出前）', 'src/octoever/agent/loop.py', [
         ('                if controllable:\n                    await _suspend_for_await(store, task_id, specs, round_rows)\n            else:\n',
          '            else:\n'),
-        ('                    round_rows.append(row)\n                    steps.append(row)\n                for slot, tc in enumerate(acc.tool_calls):\n                    # ── K1：还没发出去的调用（零副作用，最该拦的其实是这里）──\n',
-         '                    round_rows.append(row)\n                    steps.append(row)\n                if controllable:\n                    await _suspend_for_await(store, task_id, specs, round_rows)\n                for slot, tc in enumerate(acc.tool_calls):\n                    # ── K1：还没发出去的调用（零副作用，最该拦的其实是这里）──\n'),
+        # 🆕 P1-3：登记循环与工具执行段**原地抽成** `_register_round_rows` /
+        # `_run_round_calls` ⇒ 锚从"登记行 + 调用循环"那一段换成"调用辅助函数之前"。
+        # 语义完全不变：仍然是"把 K3′ 的挂起挪到调用**发出前**"。
+        ('                steps.extend(round_rows)\n                await _run_round_calls(\n',
+         '                steps.extend(round_rows)\n                if controllable:\n                    await _suspend_for_await(store, task_id, specs, round_rows)\n                await _run_round_calls(\n'),
      ], 'tests/test_agent_await_event.py::test_a1_a_successful_await_tool_suspends_after_the_call'),
     ('M2 K3 那一步落成 interrupted（挂起点挪到结果拿到之前）', 'src/octoever/agent/loop.py', [
-        ('                    row["state"] = STEP_DONE\n                    row["out_final"] = out\n',
-         '                    row["state"] = STEP_INTERRUPTED\n                    row["out_final"] = out\n'),
+        # 🆕 P1-3：`row[...] = ...` 那几行搬进了 `_run_round_calls` ⇒ 缩进少 8 格。
+        ('        row["state"] = STEP_DONE\n        row["out_final"] = out\n',
+         '        row["state"] = STEP_INTERRUPTED\n        row["out_final"] = out\n'),
      ], 'tests/test_agent_await_event.py::test_a1_a_successful_await_tool_suspends_after_the_call'),
     ('M3 快照里不存工具消息（那一步的结果文本丢了）', 'src/octoever/agent/loop.py', [
         ('        "messages": messages_to_dict(messages),',

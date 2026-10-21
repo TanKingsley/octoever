@@ -3272,6 +3272,240 @@ def _effective_budget(tenant_id: str) -> tuple[int, float]:
     return max_iters, total_timeout
 
 
+def _register_round_rows(acc, i: int) -> list[dict]:
+    """把本轮模型要的**全部**调用先登记成 `pending` 行，返回本轮的行列表。
+
+    🔴 「先登记、再执行」是快照的语义前提 —— 与调用点那条 `AIMessage` 同时成立：
+    模型**已经**要求了它们，但它们**还都没发出去**。快照必须能说出这件事。
+
+    ⚠️ 只**造行**，不往 `steps` 里追加：调用点紧接着 `steps.extend(rows)`。
+    `steps` 是整轮的累积列表，本函数不该拥有它（同一条理由见 `_run_round_calls`）。
+    """
+    rows: list[dict] = []
+    for slot, tc in enumerate(acc.tool_calls):
+        rows.append({
+            "iter": i,
+            "slot": slot,
+            "id": tc.get("id") or f"call_{i}_{slot}",
+            "tool": tc.get("name") or "",
+            "args": tc.get("args") or {},
+            "state": STEP_PENDING,
+            "out_final": "",
+        })
+    return rows
+
+
+async def _run_round_calls(*, acc, i: int, specs, ctx, emit, store, task_id,
+                           controllable: bool, deny_approval: bool, bstate,
+                           forced: bool, trace: list, messages: list,
+                           round_rows: list[dict]) -> None:
+    """执行本轮**已登记**的全部工具调用（行由 `_register_round_rows` 先造好）。
+
+    ⚠️ 本函数拥有「单个调用」的粒度，**不**拥有「轮边界」：`_note_round` /
+    `_note_disabled_tools` / `_drive_flow` / `_suspend_for_await` 仍留在 `run_agent`
+    里。它们判的是"这一轮已经完整发生过"，而这里判的是"这个调用跑完了" ——
+    搬进来会让一个函数同时拥有两种粒度，调用点就再也看不出轮边界在哪。
+
+    入参全部按关键字传：这里同时有 `store`/`task_id`/`row` 这类同型参数，
+    位置传参写反了不会报错、只会静默把暂停信号打到别的任务上。
+    """
+    for slot, tc in enumerate(acc.tool_calls):
+        # ── K1：还没发出去的调用（零副作用，最该拦的其实是这里）──
+        if controllable:
+            control.raise_if_requested(store, task_id)
+        row = round_rows[slot]
+        # ── K1′：人工确认闸门（HITL）──
+        # 🔴 位置必须在 K1 **之后**：已经请求暂停的任务不该再产生一条待决行
+        # —— 「我现在不想管它」与「请再问我一次要不要批准」是自相矛盾的，
+        # 而不停下来的那条暂停请求会被这次 `_Paused` 一起带出去（信号已翻）。
+        # 🆕 批 12：**回放模式（`deny_approval`）下这一支整个跳过** ——
+        # 回放没有人在旁边点头，停下来就是永远卡住。被跳过的调用**不会**
+        # 因此漏网：`_run_one_tool` 里有对应的一支把它判成拒绝
+        # （判据同一个 `needs_approval` 字段），且那一步**先于** handler。
+        # ⛔ 别把这里改成"跳过就等于不管" —— 那会让回放真去跑 `crawl_run`。
+        if controllable and not deny_approval and _needs_approval(specs, tc):
+            await _stop_for_approval(store, task_id, tc, row)
+        if controllable:
+            out, ok, elapsed_ms, attempts = await _race_tool_call(
+                tc, specs, ctx, i, slot, emit, store, task_id, row,
+                deny_approval, bstate, forced=forced)
+        else:
+            # 🆕 批 17：`forced` 与上面那条**同源**（同一份、同一个值）
+            # —— 两条支路只差"要不要与暂停竞速"，⛔ 不是两套口径。
+            out, ok, elapsed_ms, attempts = await _run_one_tool(
+                tc, specs, ctx, i, slot, emit, task_id, deny_approval,
+                bstate, row=row, forced=forced)
+        # ⚠️ `done` 且 `out_final` 是**最终字节**（截断 + 不可信块包裹之后的），
+        # 恢复时不许再后处理一遍（见 `_snapshot_payload`）。
+        row["state"] = STEP_DONE
+        row["out_final"] = out
+        row["ok"] = ok
+        row["elapsed_ms"] = elapsed_ms
+        # 🆕 批 10：实际尝试次数，随 `trace` 落库（见 `_append_trace`）。
+        row["attempts"] = attempts
+        # 🔴 trace 由 `_append_trace` 统一生成 —— 恢复路径回填历史调用时
+        # 用的是**同一个函数**。两处各写一份的话，恢复过的任务在库里留下的
+        # trace 会与没暂停过的任务**不同形**，而这种差异只会在复盘时被人肉发现。
+        #
+        # 轮次号（0 基，`for i in range(max_iters)` 的那个 `i`）在 `row` 里：
+        # 没有它，一条 `trace` 就只是**扁平时序**：能看出调了几次工具、谁失败了，
+        # 但**看不出"第 2 轮一口气调了 2 个"**（同一轮内 `slot` 递增、`iter` 相同），
+        # 也看不出"失败之后**下一轮**换了什么招"（跨轮的因果需要轮边界）。
+        # ⚠️ 不在 SSE 的 `tool_result` 事件里（那里用 `idx="轮.slot"` 表示同一件事），
+        # 只有落库的 trace 有它 ⇒ 历史轮次（本行上线前）没有这个键，
+        # 读方（`agent/stats.py`）必须按"缺键 = 未知"处理，别当 0。
+        _append_trace(trace, row)
+        messages.append(ToolMessage(
+            content=out,
+            # 工具调用 id 必须回填，否则 OpenAI 兼容接口直接 400
+            tool_call_id=tc.get("id") or f"call_{i}_{slot}",
+            name=tc.get("name") or "",
+        ))
+        # ── K3：结果**已拿到**（快照里这条是 `done`，恢复时不必重跑）──
+        if controllable:
+            control.raise_if_requested(store, task_id)
+
+
+def _paused_unfinished(p) -> str:
+    """被平台中断时给用户看的那句话 —— **五档必须分开**。
+
+    它们对应的用户动作完全不同：「等你去点确认」与「你可以点恢复」是两个按钮，
+    而两档终止（用户点的 / 政策判的）是**没有任何按钮**。合成一句话的代价是
+    用户在一条等人点头的任务上找「恢复」按钮（点了也不动）。
+    """
+    if p.kind == control.CONTROL_STOP:
+        return "任务已被终止。"
+    if p.kind == control.KIND_POLICY_ABORT:
+        # 🆕 批 11。🔴 **用 `control.POLICY_ABORT_NOTE` 这个常量，⛔ 别再写一遍字面量**：
+        # 同一个字符串还要被 `runner._emit_terminal` 写进 `agent_tasks.unfinished`
+        # （界面 + 站内通知），而 `stats.py` 的桶表按**这个前缀**认它
+        # ⇒ 一旦两处漂移，后果是「统计里查不到、界面上看得见」。
+        # ⚠️ 代价：它是**引用**而不是字面量 ⇒ `test_agent_stats.py` 那条扫字面量的
+        # 完整性判据**看不见它**，所以那边补了一条按值判的用例（见该文件）。
+        return control.POLICY_ABORT_NOTE
+    if p.kind == control.KIND_APPROVAL:
+        return "任务在等待人工确认，批准后会从断点继续。"
+    if p.kind == control.KIND_AWAIT:
+        # 🆕 四档文案**必须分开**（与上面那条注释同一个理由）：这一档用户能做
+        # 的事既不是「恢复」也不是「批准」，而是**等**（或点「跳过等待，继续」）。
+        # ⚠️ 与 `runner._emit_terminal` 那句逐字一致 —— 两处写的是同一件事，
+        # 而它们**都会**出现在界面上（这里进 `unfinished` 列，那里进 SSE 的 `text`）。
+        return "任务正在等待采集完成，采集结束后会自动继续。"
+    return "任务已暂停，可以恢复继续。"
+
+
+def _paused_result(*, answer, trace, tool_names, note, unfinished, iters,
+                   elapsed_ms: int, max_iters: int, total_timeout: float,
+                   rounds, usage_total, scenario_ids, skill_versions,
+                   paused_kind: str, awaited, specs) -> dict:
+    """暂停/终止这条路的返回值（形状与 `_final_result` **刻意不同**）。"""
+    return {
+        "answer": answer,
+        "agent_trace": trace,
+        "tools_available": tool_names,
+        "note": note,
+        "unfinished": unfinished,
+        "iters": iters,
+        "elapsed_ms": elapsed_ms,
+        "max_iters": max_iters,
+        # 🆕 本轮实际用的**总预算**（毫秒）。与 `max_iters` **同一条理由、同一批次**：
+        # 统计侧判「这轮是不是超时结束的」要拿 `elapsed_ms` 与它比，而
+        # `agent_total_timeout` 是**设置**（读时现取 ⇒ 配置一改，历史行的判定语义就变）。
+        # 🔴 单位是**毫秒**（列名带单位）；设置项是**秒**，这里乘 1000。
+        "total_timeout_ms": int(total_timeout * 1000),
+        # 🆕 每轮模型正文（`[{iter, text}]`）—— 面板按 `iter` 归到轮分组里，
+        # 回答「**为什么又开了一轮**」（`agent_trace` 只说得清"干了什么"）。
+        # ⚠️ 暂停这条路上它是**残缺**的：暂停那一轮的正文要等恢复跑完、写
+        # `agent_turns` 行时才补齐（暂停不写轮次行），前端那份靠快照接力。
+        "rounds": rounds,
+        # 🆕 批 12：**本次调用内全部轮次**的用量合计（含零工具的答案轮）。
+        # ⚠️ 暂停这条路上它是**到暂停为止**的部分合计（真实但半截）——
+        # 回放从不恢复，所以对评估没有影响；⛔ 别把它当"这个任务花了多少"。
+        "usage": usage_total,
+        # 🆕 归因列（`agent_turns.scenario_ids`）：本轮**模型实际看见**的方案 id。
+        # ⚠️ 暂停这条路上它就是最终值 —— 恢复时会从快照里接回同一份（见 `_snapshot_payload`）。
+        # `None` = 未知，⛔ 不许在这里 `or []`。
+        "scenario_ids": scenario_ids,
+        # 🆕 版本 map：与上一列**同一套三态、同一次判断**（`None` = 未知）。
+        "skill_versions": skill_versions,
+        "paused": True,
+        "pause_kind": paused_kind,
+        # 🆕 站外提醒的两个新事实（见 `_tool_call_facts` 与上面的 `awaited`）。
+        # ⚠️ `await_outcome` 在这一刻可能**还在**（比如刚恢复又立刻撞上第二个等待），
+        # 所以这两个键都如实带出去，由通知层按 `status` 决定用不用。
+        "awaited": awaited,
+        "tool_calls": _tool_call_facts(trace, specs),
+    }
+
+
+def _final_result(*, answer, trace, tool_names, note, unfinished, iters,
+                  elapsed_ms: int, max_iters: int, total_timeout: float,
+                  rounds, usage_total, scenario_ids, skill_versions,
+                  awaited, specs) -> dict:
+    """正常走完（含超时降级）这条路的返回值。"""
+    return {
+        "answer": answer,
+        "agent_trace": trace,
+        "tools_available": tool_names,
+        "note": note,
+        "unfinished": unfinished,
+        # 🆕 阶段 2：本轮的**暂停标记**（正常走完恒为 False）。⚠️ 它只是给读的人看的
+        # 说明，**判据不在这里** —— 终局与「要不要落轮次」一律读 `signal.hit`
+        # （同一个事实有两处表示，就会有一处忘记改；所以这里刻意不复制那份判断逻辑）。
+        "paused": False,
+        "pause_kind": "",
+        "iters": iters,
+        "elapsed_ms": elapsed_ms,
+        # 🆕 本轮**实际**用的轮次上限（`_effective_budget` 返回的那个）。
+        # 🔴 落库它而不是让读方现取 `settings`：`agent/stats.py` 的「触顶」分桶判据是
+        # `iters == max_iters`，读时现取的话**配置一改，历史数据的分桶就全错**，
+        # 而「是轮次不够」与「是模型故障」的处置方向**相反**（前者加轮次、后者查模型）。
+        # ⚠️ 存量轮次的这一列是 `0` = **未知**，读侧不许当 0 参与分桶。
+        "max_iters": max_iters,
+        # 🆕 本轮**实际**用的总预算（毫秒）—— `max_iters` 的孪生列，理由逐字同上：
+        # `agent/stats.py` 判「超时结束」要拿 `elapsed_ms` 比它，⛔ 别再回头取
+        # `settings.agent_total_timeout`（那会让历史行的判定随配置漂移）。
+        # 🔴 单位毫秒（列名带单位）；设置项 `agent_total_timeout` 是秒。
+        # ⚠️ 存量轮次这一列是 `0` = **未知**，读侧**不许**参与比较（见列注释）。
+        "total_timeout_ms": int(total_timeout * 1000),
+        # 🆕 每个「要了工具的轮」里模型自己说的话：`[{"iter": 0, "text": "…"}]`。
+        # `iter` 与 `agent_trace` 每行的 `iter` **同源同值**（都取自循环那个 `i`）⇒
+        # 面板按它归组；`text` 已按 `_ROUND_TEXT_MAX` 截断。
+        # ⚠️ 最后那个退化轮（没要工具、正文即答案）**不在内**（它没有轮分组可挂）；
+        # 空正文的轮也不在内。读侧别把"缺一条"当成"这一轮没发生过"。
+        # 🔴 它是**纯展示**数据：**绝不回灌**给模型（`history()` 只读 question/answer），
+        # 当成 assistant 消息喂回去等于给 `_HISTORY_FRAME` 堵上的那个注入口子洗白。
+        "rounds": rounds,
+        # 🆕 批 12：**本次调用内全部轮次**的用量合计（含零工具的答案轮）。
+        # 🔴 与 `rounds` **不是一回事**，两条口径别互相替代：
+        #   `rounds[]` 只收「要了工具的轮」（面板按 `trace` 的 `iter` 分组，答案轮无处安放）
+        #   ⇒ `sum(rounds[].cost)` **系统性低估**；本键**每轮都收**，是回放要的那个数
+        #   （设计稿 §4.4 的洞②）。⚠️ 但它对"算不出金额的轮"是**跳过**而不是补零
+        #   ⇒ 它会**少算**，精确到分仍请看成本页。
+        # 🔴 **⛔ 不落 `agent_turns`**：它只在返回值里，给回放执行器用。
+        #   线上轮次的花销口径已经在成本层（`cost_records`）有一份真值，
+        #   再开一列就是第二个真值源 —— 两者的差值没有任何闸门能解释。
+        "usage": usage_total,
+        # 🆕 归因列（`agent_turns.scenario_ids`）：本轮**模型实际看见**的方案 id
+        # （`["a"]` / `[]` / `None`=未知，三态见 `AgentTurn.scenario_ids`）。
+        # 🔴 取的是**挂上了哪几条**（`mounted_ids`），⛔ 不是"管理员勾了哪几条"：
+        # 一条被模块开关或"工具一个都没装配"挡掉的方案**一个字都没进提示词**，
+        # 拿它去归因会把"根本没生效"记成"生效了但没用"—— 两者的处置方向**相反**。
+        "scenario_ids": scenario_ids,
+        # 🆕 版本 map：与上一列**同一套三态、同一次判断**（`None` = 未知，⛔ 不许 `or {}`）。
+        # 🔴 它存在的**唯一**理由在批 13 的设计稿里：没有它，改了技能的正文之后
+        # 历史样本与新样本**混在同一个 id 下**，而「这次改动让 Agent 变好了还是变坏了」
+        # 永远答不出来（批 12 效果评估的硬前置，见 `docs/agent-version-distribution-design.md` §1）。
+        "skill_versions": skill_versions,
+        # 🆕 站外提醒的两个新事实（2026-09-28 用户报障批）：
+        # `awaited` = 这一轮是不是被一个等待的终局唤醒的（站外「完成提醒」的闸门），
+        # `tool_calls` = 本次任务调用过哪些工具、成没成、是不是写操作（唯一能揭穿
+        # 「模型说它做了」的东西）。两者都只给通知层用，⛔ 不回灌模型、不落库。
+        "awaited": awaited,
+        "tool_calls": _tool_call_facts(trace, specs),
+    }
+
+
 async def run_agent(question: str, ctx: ToolCtx, *,
                     history: list[tuple[str, str]] | None = None,
                     on_event: Callable[[dict], None] | None = None,
@@ -3899,74 +4133,13 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                                           tool_calls=list(acc.tool_calls)))
                 # 本轮的调用先全部登记成 `pending` —— 与上面那条 AIMessage 同时成立：
                 # 模型**已经**要求了它们，但它们**还都没发出去**。快照必须能说出这件事。
-                round_rows: list[dict] = []
-                for slot, tc in enumerate(acc.tool_calls):
-                    row = {
-                        "iter": i,
-                        "slot": slot,
-                        "id": tc.get("id") or f"call_{i}_{slot}",
-                        "tool": tc.get("name") or "",
-                        "args": tc.get("args") or {},
-                        "state": STEP_PENDING,
-                        "out_final": "",
-                    }
-                    round_rows.append(row)
-                    steps.append(row)
-                for slot, tc in enumerate(acc.tool_calls):
-                    # ── K1：还没发出去的调用（零副作用，最该拦的其实是这里）──
-                    if controllable:
-                        control.raise_if_requested(store, task_id)
-                    row = round_rows[slot]
-                    # ── K1′：人工确认闸门（HITL）──
-                    # 🔴 位置必须在 K1 **之后**：已经请求暂停的任务不该再产生一条待决行
-                    # —— 「我现在不想管它」与「请再问我一次要不要批准」是自相矛盾的，
-                    # 而不停下来的那条暂停请求会被这次 `_Paused` 一起带出去（信号已翻）。
-                    # 🆕 批 12：**回放模式（`deny_approval`）下这一支整个跳过** ——
-                    # 回放没有人在旁边点头，停下来就是永远卡住。被跳过的调用**不会**
-                    # 因此漏网：`_run_one_tool` 里有对应的一支把它判成拒绝
-                    # （判据同一个 `needs_approval` 字段），且那一步**先于** handler。
-                    # ⛔ 别把这里改成"跳过就等于不管" —— 那会让回放真去跑 `crawl_run`。
-                    if controllable and not deny_approval and _needs_approval(specs, tc):
-                        await _stop_for_approval(store, task_id, tc, row)
-                    if controllable:
-                        out, ok, elapsed_ms, attempts = await _race_tool_call(
-                            tc, specs, ctx, i, slot, emit, store, task_id, row,
-                            deny_approval, bstate, forced=forced)
-                    else:
-                        # 🆕 批 17：`forced` 与上面那条**同源**（同一份、同一个值）
-                        # —— 两条支路只差"要不要与暂停竞速"，⛔ 不是两套口径。
-                        out, ok, elapsed_ms, attempts = await _run_one_tool(
-                            tc, specs, ctx, i, slot, emit, task_id, deny_approval,
-                            bstate, row=row, forced=forced)
-                    # ⚠️ `done` 且 `out_final` 是**最终字节**（截断 + 不可信块包裹之后的），
-                    # 恢复时不许再后处理一遍（见 `_snapshot_payload`）。
-                    row["state"] = STEP_DONE
-                    row["out_final"] = out
-                    row["ok"] = ok
-                    row["elapsed_ms"] = elapsed_ms
-                    # 🆕 批 10：实际尝试次数，随 `trace` 落库（见 `_append_trace`）。
-                    row["attempts"] = attempts
-                    # 🔴 trace 由 `_append_trace` 统一生成 —— 恢复路径回填历史调用时
-                    # 用的是**同一个函数**。两处各写一份的话，恢复过的任务在库里留下的
-                    # trace 会与没暂停过的任务**不同形**，而这种差异只会在复盘时被人肉发现。
-                    #
-                    # 轮次号（0 基，`for i in range(max_iters)` 的那个 `i`）在 `row` 里：
-                    # 没有它，一条 `trace` 就只是**扁平时序**：能看出调了几次工具、谁失败了，
-                    # 但**看不出"第 2 轮一口气调了 2 个"**（同一轮内 `slot` 递增、`iter` 相同），
-                    # 也看不出"失败之后**下一轮**换了什么招"（跨轮的因果需要轮边界）。
-                    # ⚠️ 不在 SSE 的 `tool_result` 事件里（那里用 `idx="轮.slot"` 表示同一件事），
-                    # 只有落库的 trace 有它 ⇒ 历史轮次（本行上线前）没有这个键，
-                    # 读方（`agent/stats.py`）必须按"缺键 = 未知"处理，别当 0。
-                    _append_trace(trace, row)
-                    messages.append(ToolMessage(
-                        content=out,
-                        # 工具调用 id 必须回填，否则 OpenAI 兼容接口直接 400
-                        tool_call_id=tc.get("id") or f"call_{i}_{slot}",
-                        name=tc.get("name") or "",
-                    ))
-                    # ── K3：结果**已拿到**（快照里这条是 `done`，恢复时不必重跑）──
-                    if controllable:
-                        control.raise_if_requested(store, task_id)
+                round_rows = _register_round_rows(acc, i)
+                steps.extend(round_rows)
+                await _run_round_calls(
+                    acc=acc, i=i, specs=specs, ctx=ctx, emit=emit, store=store,
+                    task_id=task_id, controllable=controllable,
+                    deny_approval=deny_approval, bstate=bstate, forced=forced,
+                    trace=trace, messages=messages, round_rows=round_rows)
                 # 🆕 本轮的调用**全部跑完**了 —— 记下模型当时说的话。
                 # 🔴 位置是硬约束，三选一里只有这一处对：
                 #  · 放在 K3 的 `raise_if_requested` **之前** ⇒ 那个 K 点本来是「结果已拿到，
@@ -4038,70 +4211,17 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         logger.info(f"[agent] 第 {iters} 轮被平台中断（{p.kind}），已落断点："
                     f"steps={len(steps)} done={sum(1 for s in steps if s['state'] == STEP_DONE)}")
         answer = state["full"]
-        # ⚠️ 五档文案**必须分开**：它们对应的用户动作完全不同 —— 「等你去点确认」
-        # 与「你可以点恢复」是两个按钮，而两档终止（用户点的 / 政策判的）是
-        # **没有任何按钮**。合成一句话的代价是用户在一条等人点头的任务上找
-        # 「恢复」按钮（点了也不动）。
-        if p.kind == control.CONTROL_STOP:
-            unfinished = "任务已被终止。"
-        elif p.kind == control.KIND_POLICY_ABORT:
-            # 🆕 批 11。🔴 **用 `control.POLICY_ABORT_NOTE` 这个常量，⛔ 别再写一遍字面量**：
-            # 同一个字符串还要被 `runner._emit_terminal` 写进 `agent_tasks.unfinished`
-            # （界面 + 站内通知），而 `stats.py` 的桶表按**这个前缀**认它
-            # ⇒ 一旦两处漂移，后果是「统计里查不到、界面上看得见」。
-            # ⚠️ 代价：它是**引用**而不是字面量 ⇒ `test_agent_stats.py` 那条扫字面量的
-            # 完整性判据**看不见它**，所以那边补了一条按值判的用例（见该文件）。
-            unfinished = control.POLICY_ABORT_NOTE
-        elif p.kind == control.KIND_APPROVAL:
-            unfinished = "任务在等待人工确认，批准后会从断点继续。"
-        elif p.kind == control.KIND_AWAIT:
-            # 🆕 四档文案**必须分开**（与上面那条注释同一个理由）：这一档用户能做
-            # 的事既不是「恢复」也不是「批准」，而是**等**（或点「跳过等待，继续」）。
-            # ⚠️ 与 `runner._emit_terminal` 那句逐字一致 —— 两处写的是同一件事，
-            # 而它们**都会**出现在界面上（这里进 `unfinished` 列，那里进 SSE 的 `text`）。
-            unfinished = "任务正在等待采集完成，采集结束后会自动继续。"
-        else:
-            unfinished = "任务已暂停，可以恢复继续。"
+        unfinished = _paused_unfinished(p)
         paused_kind = p.kind
         answer = (answer or "").strip()
         elapsed_ms = int((time.perf_counter() - t_start) * 1000)
-        return {
-            "answer": answer,
-            "agent_trace": trace,
-            "tools_available": tool_names,
-            "note": note,
-            "unfinished": unfinished,
-            "iters": iters,
-            "elapsed_ms": elapsed_ms,
-            "max_iters": max_iters,
-            # 🆕 本轮实际用的**总预算**（毫秒）。与 `max_iters` **同一条理由、同一批次**：
-            # 统计侧判「这轮是不是超时结束的」要拿 `elapsed_ms` 与它比，而
-            # `agent_total_timeout` 是**设置**（读时现取 ⇒ 配置一改，历史行的判定语义就变）。
-            # 🔴 单位是**毫秒**（列名带单位）；设置项是**秒**，这里乘 1000。
-            "total_timeout_ms": int(total_timeout * 1000),
-            # 🆕 每轮模型正文（`[{iter, text}]`）—— 面板按 `iter` 归到轮分组里，
-            # 回答「**为什么又开了一轮**」（`agent_trace` 只说得清"干了什么"）。
-            # ⚠️ 暂停这条路上它是**残缺**的：暂停那一轮的正文要等恢复跑完、写
-            # `agent_turns` 行时才补齐（暂停不写轮次行），前端那份靠快照接力。
-            "rounds": rounds,
-            # 🆕 批 12：**本次调用内全部轮次**的用量合计（含零工具的答案轮）。
-            # ⚠️ 暂停这条路上它是**到暂停为止**的部分合计（真实但半截）——
-            # 回放从不恢复，所以对评估没有影响；⛔ 别把它当"这个任务花了多少"。
-            "usage": usage_total,
-            # 🆕 归因列（`agent_turns.scenario_ids`）：本轮**模型实际看见**的方案 id。
-            # ⚠️ 暂停这条路上它就是最终值 —— 恢复时会从快照里接回同一份（见 `_snapshot_payload`）。
-            # `None` = 未知，⛔ 不许在这里 `or []`。
-            "scenario_ids": scenario_ids,
-            # 🆕 版本 map：与上一列**同一套三态、同一次判断**（`None` = 未知）。
-            "skill_versions": skill_versions,
-            "paused": True,
-            "pause_kind": paused_kind,
-            # 🆕 站外提醒的两个新事实（见 `_tool_call_facts` 与上面的 `awaited`）。
-            # ⚠️ `await_outcome` 在这一刻可能**还在**（比如刚恢复又立刻撞上第二个等待），
-            # 所以这两个键都如实带出去，由通知层按 `status` 决定用不用。
-            "awaited": awaited,
-            "tool_calls": _tool_call_facts(trace, specs),
-        }
+        return _paused_result(
+            answer=answer, trace=trace, tool_names=tool_names, note=note,
+            unfinished=unfinished, iters=iters, elapsed_ms=elapsed_ms,
+            max_iters=max_iters, total_timeout=total_timeout, rounds=rounds,
+            usage_total=usage_total, scenario_ids=scenario_ids,
+            skill_versions=skill_versions, paused_kind=paused_kind,
+            awaited=awaited, specs=specs)
 
     answer = (answer or "").strip()
     if not answer and not unfinished:
@@ -4126,64 +4246,9 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     elapsed_ms = int((time.perf_counter() - t_start) * 1000)
     logger.info(f"[agent] 完成 iters={iters} tools={len(trace)} "
                 f"elapsed={elapsed_ms}ms unfinished={bool(unfinished)}")
-    return {
-        "answer": answer,
-        "agent_trace": trace,
-        "tools_available": tool_names,
-        "note": note,
-        "unfinished": unfinished,
-        # 🆕 阶段 2：本轮的**暂停标记**（正常走完恒为 False）。⚠️ 它只是给读的人看的
-        # 说明，**判据不在这里** —— 终局与「要不要落轮次」一律读 `signal.hit`
-        # （同一个事实有两处表示，就会有一处忘记改；所以这里刻意不复制那份判断逻辑）。
-        "paused": False,
-        "pause_kind": "",
-        "iters": iters,
-        "elapsed_ms": elapsed_ms,
-        # 🆕 本轮**实际**用的轮次上限（上面 `max(1, int(settings.agent_max_iters))` 那个）。
-        # 🔴 落库它而不是让读方现取 `settings`：`agent/stats.py` 的「触顶」分桶判据是
-        # `iters == max_iters`，读时现取的话**配置一改，历史数据的分桶就全错**，
-        # 而「是轮次不够」与「是模型故障」的处置方向**相反**（前者加轮次、后者查模型）。
-        # ⚠️ 存量轮次的这一列是 `0` = **未知**，读侧不许当 0 参与分桶。
-        "max_iters": max_iters,
-        # 🆕 本轮**实际**用的总预算（毫秒）—— `max_iters` 的孪生列，理由逐字同上：
-        # `agent/stats.py` 判「超时结束」要拿 `elapsed_ms` 比它，⛔ 别再回头取
-        # `settings.agent_total_timeout`（那会让历史行的判定随配置漂移）。
-        # 🔴 单位毫秒（列名带单位）；设置项 `agent_total_timeout` 是秒。
-        # ⚠️ 存量轮次这一列是 `0` = **未知**，读侧**不许**参与比较（见列注释）。
-        "total_timeout_ms": int(total_timeout * 1000),
-        # 🆕 每个「要了工具的轮」里模型自己说的话：`[{"iter": 0, "text": "…"}]`。
-        # `iter` 与 `agent_trace` 每行的 `iter` **同源同值**（都取自循环那个 `i`）⇒
-        # 面板按它归组；`text` 已按 `_ROUND_TEXT_MAX` 截断。
-        # ⚠️ 最后那个退化轮（没要工具、正文即答案）**不在内**（它没有轮分组可挂）；
-        # 空正文的轮也不在内。读侧别把"缺一条"当成"这一轮没发生过"。
-        # 🔴 它是**纯展示**数据：**绝不回灌**给模型（`history()` 只读 question/answer），
-        # 当成 assistant 消息喂回去等于给 `_HISTORY_FRAME` 堵上的那个注入口子洗白。
-        "rounds": rounds,
-        # 🆕 批 12：**本次调用内全部轮次**的用量合计（含零工具的答案轮）。
-        # 🔴 与 `rounds` **不是一回事**，两条口径别互相替代：
-        #   `rounds[]` 只收「要了工具的轮」（面板按 `trace` 的 `iter` 分组，答案轮无处安放）
-        #   ⇒ `sum(rounds[].cost)` **系统性低估**；本键**每轮都收**，是回放要的那个数
-        #   （设计稿 §4.4 的洞②）。⚠️ 但它对"算不出金额的轮"是**跳过**而不是补零
-        #   ⇒ 它会**少算**，精确到分仍请看成本页。
-        # 🔴 **⛔ 不落 `agent_turns`**：它只在返回值里，给回放执行器用。
-        #   线上轮次的花销口径已经在成本层（`cost_records`）有一份真值，
-        #   再开一列就是第二个真值源 —— 两者的差值没有任何闸门能解释。
-        "usage": usage_total,
-        # 🆕 归因列（`agent_turns.scenario_ids`）：本轮**模型实际看见**的方案 id
-        # （`["a"]` / `[]` / `None`=未知，三态见 `AgentTurn.scenario_ids`）。
-        # 🔴 取的是**挂上了哪几条**（`mounted_ids`），⛔ 不是"管理员勾了哪几条"：
-        # 一条被模块开关或"工具一个都没装配"挡掉的方案**一个字都没进提示词**，
-        # 拿它去归因会把"根本没生效"记成"生效了但没用"—— 两者的处置方向**相反**。
-        "scenario_ids": scenario_ids,
-        # 🆕 版本 map：与上一列**同一套三态、同一次判断**（`None` = 未知，⛔ 不许 `or {}`）。
-        # 🔴 它存在的**唯一**理由在批 13 的设计稿里：没有它，改了技能的正文之后
-        # 历史样本与新样本**混在同一个 id 下**，而「这次改动让 Agent 变好了还是变坏了」
-        # 永远答不出来（批 12 效果评估的硬前置，见 `docs/agent-version-distribution-design.md` §1）。
-        "skill_versions": skill_versions,
-        # 🆕 站外提醒的两个新事实（2026-09-28 用户报障批）：
-        # `awaited` = 这一轮是不是被一个等待的终局唤醒的（站外「完成提醒」的闸门），
-        # `tool_calls` = 本次任务调用过哪些工具、成没成、是不是写操作（唯一能揭穿
-        # 「模型说它做了」的东西）。两者都只给通知层用，⛔ 不回灌模型、不落库。
-        "awaited": awaited,
-        "tool_calls": _tool_call_facts(trace, specs),
-    }
+    return _final_result(
+        answer=answer, trace=trace, tool_names=tool_names, note=note,
+        unfinished=unfinished, iters=iters, elapsed_ms=elapsed_ms,
+        max_iters=max_iters, total_timeout=total_timeout, rounds=rounds,
+        usage_total=usage_total, scenario_ids=scenario_ids,
+        skill_versions=skill_versions, awaited=awaited, specs=specs)

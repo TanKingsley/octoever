@@ -215,9 +215,10 @@ def _unfinished_literals(src: str) -> tuple[dict[str, int], set[str]]:
     这一条问「**还有没有别的**」（完整性，必须枚举**全集**，而"扫源码找像文案的串"
     枚举不了全集）。
 
-    覆盖两种落点（名字判据一律小写比较，`_AWAIT_UNFINISHED` 也吃得到）：
+    覆盖三种落点（名字判据一律小写比较，`_AWAIT_UNFINISHED` 也吃得到）：
     ① 局部赋值 `unfinished = ...`；② 模块级常量（`_AWAIT_UNFINISHED` 的 **dict 值**、
-    `_AWAIT_UNFINISHED_UNKNOWN`）。
+    `_AWAIT_UNFINISHED_UNKNOWN`）；③ `_paused_unfinished()` 里的 `return "…"`
+    （P1-3 把那五档文案原地抽走了 —— 只认赋值的话它们会**整批静默逃出**本判据）。
     ⚠️ 相邻字符串字面量在解析期就拼好了（`"甲" "乙"` ⇒ 一个 `Constant`），不用特判。
     ⚠️ **容器只走值不走进键**（`{"user_skip": "…"}` 的 `user_skip` 是键，不是文案）；
     **`JoinedStr` 只取顶层常量片段、不递归**（递归会把 `{e}` 的格式规格 `.0f`
@@ -272,6 +273,17 @@ def _unfinished_literals(src: str) -> tuple[dict[str, int], set[str]]:
                 and isinstance(node.target, ast.Name)
                 and "unfinished" in node.target.id.lower()):
             _take(node.value)
+        # 🆕 P1-3：五档文案从 `unfinished = ...` 原地抽成了
+        # `_paused_unfinished()` 的 `return ...`。🔴 **必须专门认这一处** ——
+        # 只认赋值的话它们会**整批**静默逃出本判据（`found` 仍有别的赋值，
+        # 「一条都没抠到」那条自检照样绿）。
+        # ⚠️ 只认**这一个函数**里的 `return`，⛔ 别放宽成"全仓 return 字面量"：
+        # 那会把无关字符串拉进来，判据变成误报机器。
+        elif (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name == "_paused_unfinished"):
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Return) and sub.value is not None:
+                    _take(sub.value)
     return out, unknown
 
 
@@ -839,9 +851,15 @@ MUTATIONS = [
     #    V6 断的是**源码里有没有人做过分类决定**，不是这条分支跑不跑得到。
     ("S3 加一句既没桶、也不在非失败清单里的 unfinished 文案",
      "src/octoever/agent/loop.py",
-     '            unfinished = "任务已被终止。"\n',
-     ('            unfinished = "任务已被终止。"\n'
-      '            unfinished = "安全策略拒绝了这次调用。"\n'),
+     # 🆕 P1-3：五档文案搬进了 `_paused_unfinished()`，形状也从赋值变成 `return`
+     # ⇒ 锚跟着走。⛔ 别改回 `unfinished = ...`：那里已经没有这五行了，
+     # 改回去只会让变异"一次都没出现"（空操作），而判据照样绿。
+     ('    if p.kind == control.CONTROL_STOP:\n'
+      '        return "任务已被终止。"\n'),
+     ('    if p.kind == control.CONTROL_STOP:\n'
+      '        return "任务已被终止。"\n'
+      '    if p.kind == "probe_s3":\n'
+      '        return "安全策略拒绝了这次调用。"\n'),
      "tests/test_agent_stats.py::test_every_unfinished_literal_is_bucketed_or_declared"),
     # 🆕 2026-10-21：原文明细按桶分组靠服务端给的 `bucket` 键。
     # 🔴 动作是**删掉这个键**，⛔ 不是"给错值" —— 界面的分组是

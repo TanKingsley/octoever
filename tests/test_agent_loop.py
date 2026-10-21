@@ -1486,10 +1486,17 @@ def test_main_loop_paths_always_pass_bstate():
     变异：去掉任一处 ⇒ 变红 —— 那条路径上本批的功能**静默失效**（跑起来一切正常，
     只是永远不重试、永远不熔断）。
     """
-    direct = _loop_fn_calls("run_agent", "_run_one_tool")
+    # 🔴 工具执行段已从 `run_agent` **原地抽成** `_run_round_calls`（P1-3）⇒ 直调点
+    # 现在长在那个函数里。⛔ 别把这条改回 `run_agent`：那里已经没有直调点了，
+    # 改回去的写法只能靠放宽断言才绿 —— 而那正是把判据弄瞎。
+    direct = _loop_fn_calls("_run_round_calls", "_run_one_tool")
     raced = _loop_fn_calls("_race_tool_call", "_run_one_tool")
     assert len(direct) == 1 and len(raced) == 1, (
         f"主循环的调用点变了：直调 {len(direct)} 处、竞速 {len(raced)} 处")
+    # 🔴 抽出去之后必须**仍然有人调用它**：否则工具执行段变成死代码，
+    # 上面那条断言照样绿、模型要的工具一条都不跑。
+    assert len(_loop_fn_calls("run_agent", "_run_round_calls")) == 1, (
+        "`run_agent` 不再调用 `_run_round_calls` —— 工具执行段被摘掉了")
     for c in direct + raced:
         assert len(c.args) >= 9 or any(k.arg == "bstate" for k in c.keywords), (
             f"第 {c.lineno} 行没把 bstate 传下去 —— 重试与熔断在这条路径上是死的")
@@ -1621,11 +1628,15 @@ MUTATIONS = [
      'tests/test_agent_loop.py::test_resume_paths_never_pass_bstate'),
     ('R19 主循环不把状态传下去（本批的功能静默失效：永不重试、永不熔断）',
      'src/octoever/agent/loop.py',
-     ('                        out, ok, elapsed_ms, attempts = await _run_one_tool(\n'
-      '                            tc, specs, ctx, i, slot, emit, task_id, deny_approval,\n'
-      '                            bstate)\n'),
-     ('                        out, ok, elapsed_ms, attempts = await _run_one_tool(\n'
-      '                            tc, specs, ctx, i, slot, emit, task_id, deny_approval)\n'),
+     # ⚠️ 锚跟着 P1-3 的原地抽取走了一层缩进（`run_agent` → `_run_round_calls`），
+     #    末尾的 `row=row, forced=forced` 是批 17 加的，也必须一起带着 ——
+     #    少了它锚就命不中，装置会报"前置检查失败"而不是变红。
+     ('            out, ok, elapsed_ms, attempts = await _run_one_tool(\n'
+      '                tc, specs, ctx, i, slot, emit, task_id, deny_approval,\n'
+      '                bstate, row=row, forced=forced)\n'),
+     ('            out, ok, elapsed_ms, attempts = await _run_one_tool(\n'
+      '                tc, specs, ctx, i, slot, emit, task_id, deny_approval,\n'
+      '                row=row, forced=forced)\n'),
      'tests/test_agent_loop.py::test_main_loop_paths_always_pass_bstate'),
     ('R20 🔴 `attempts` 不知道也照写（把「未知」编成「确实只试了一次」）',
      'src/octoever/agent/loop.py',
