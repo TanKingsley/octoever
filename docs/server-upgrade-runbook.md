@@ -31,6 +31,7 @@ git log -1 --format='%ci' -- requirements.txt Dockerfile  # ② 依赖/镜像定
 |---|---|
 | ② **晚于** ①（requirements.txt 或 Dockerfile 改过） | **必须重建镜像**（见 §2） |
 | 只改了 `src/` 下的代码 | `git pull` + `docker compose restart`（见 §1） |
+| 改过 **`scripts/`**（或 `alembic/`、`docs/` 等） | **必须重建镜像** —— 只有 `./src` 是挂载的，其它目录由 `Dockerfile` 的 `COPY . .` 烤进镜像（见 §2 末尾） |
 | 本次带了数据库结构改动 | **额外**做 §4 的迁移（独立一步，restart 不会自动迁移） |
 | **`.env` 里可能有新增键**（旧部署升级几乎必然） | **额外**做 §2.5 的对照补齐（独立一步，缺键**不报错、只静默降级**） |
 
@@ -145,6 +146,58 @@ docker compose up -d octoever        # ⚠️ 是 up -d，不是 restart
 ```bash
 docker compose exec octoever printenv | grep -E 'MCP_ALLOWED_HOSTS|FORWARDED_ALLOW_IPS|MCP_EXT_STDIO_ENV'
 ```
+
+---
+
+### 2.6 本版特有（v0.176.0 → v0.178.0）：备份链路与部署自检
+
+> 一次性步骤。以后升级若这两块没再动过，跳过本节。
+
+🔴 这版**必须重建镜像**，两条理由（少任一条都会"看着升级了、其实没变"）：
+
+- `Dockerfile` 新增了 `default-mysql-client`（备份要 `mysqldump`、恢复演练要 `mysql`）；
+- `scripts/backup.py` 修了退出码（缺库/缺客户端不再报成功）—— 而 **`scripts/` 是烤进镜像的**，
+  只 `git pull + restart` 的话容器里跑的还是旧脚本，现象正是「退出码恒 0」。
+
+#### ① 宿主机先建备份目录并放权限
+
+```bash
+mkdir -p <仓库目录>/backup && chmod 777 <仓库目录>/backup
+```
+
+容器以非 root 的 `octoever` 运行；Docker 自动创建的目录属 root ⇒ 备份写不进去（Permission denied）。
+`data/` 当年也是这么处理的。
+
+#### ② 要开自动备份就在 `.env` 里加
+
+⛔ **不要填 `BACKUP_DIR`** —— compose 已钉成 `/app/backup`。
+
+```bash
+BACKUP_ENABLED=true
+BACKUP_KEEP_DAYS=14
+BACKUP_HOUR=3
+```
+
+#### ③ 重建 + 起容器
+
+`docker compose build octoever reranker asr && docker compose up -d`（见 §2）
+
+#### ④ 四个验收（一条都别省）
+
+| # | 命令 | 期望 |
+| --- | --- | --- |
+| 1 | `docker compose exec octoever mysqldump --version` | 有版本输出（客户端真的进镜像了） |
+| 2 | `docker compose exec octoever python scripts/backup.py` 然后 `ls -lh backup/` | **三件产物**：`meta_*.sql` + `business_*.sql` + `octoever-data_*.tar.gz` |
+| 3 | `docker compose exec octoever python scripts/restore_drill.py --force` | 演练通过（临时库自动 DROP） |
+| 4 | `docker compose logs octoever \| grep 部署配置不自洽`；再看超管「生产就绪度」 | 无输出；`backup_dump_client` / `backup_drill` / `deploy_consistency` 三项都不在 |
+
+第 2 步同时是 **mariadb-client 导 MySQL 8 的兼容性验证**：真不兼容时退出码是 1（不再静默），
+日志里会写 `❌ 备份不完整（缺 meta/business）`。
+
+#### ⑤ 数据库不用手工迁移
+
+这版唯一的结构改动（效果评估的逐条评分三列）由启动时的 `ensure_agent_eval_tables()` 幂等补列
+（列已在就不动）。**⛔ 别跑 `alembic upgrade head`** —— 本服务器是 `create_all` 形态，见 §4.3。
 
 ---
 
