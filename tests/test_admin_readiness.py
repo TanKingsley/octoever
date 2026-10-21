@@ -33,12 +33,21 @@ def _no_tenant_store():
 
 @pytest.fixture
 def _stub(monkeypatch):
-    """默认打桩：无租户、无渠道、alertmanager 路径指向不存在 → 只剩 backup 项可变。"""
+    """默认打桩：无租户、无渠道、无 stdio 服务、alertmanager 不存在 → 只剩 backup 项可变。
+
+    🔴 stdio 那一项也必须打桩：它读的是平台设置库（`config_store.load_config`），
+    不打桩的话这些"纯函数式"用例会去连真库 —— 库里有 stdio 服务时当场多出一项，
+    用例红了却与本意无关。
+    """
     monkeypatch.setattr(readiness, "get_tenant_store", _no_tenant_store)
     monkeypatch.setattr(readiness, "get_alert_store",
                         lambda tenant_id: _Chans([]))
     monkeypatch.setattr(readiness, "_alertmanager_path",
                         lambda: Path("/nonexistent-deploy-dir/alertmanager.yml"))
+    monkeypatch.setattr(readiness, "_enabled_stdio_servers", list)
+    # 🔴 `backup_drill`（P0-3 那一批加的）读的是 `backup/.last_drill` 这个**工作区状态**
+    # ⇒ 不打桩的话「全绿」用例在任何没跑过恢复演练的机器 / CI 上都红，而红的原因与本意无关。
+    monkeypatch.setattr(readiness, "_drill_overdue", lambda days=35: False)
 
 
 def _run_items(_stub):
@@ -122,6 +131,51 @@ def test_alertmanager_clean_no_gap(_stub, monkeypatch, tmp_path):
 
 def test_alertmanager_file_missing_no_gap(_stub):
     assert "alertmanager_receiver" not in _keys(_run_items(_stub))
+
+
+# ── stdio 出站缺口（P1-11）──
+#
+# 判据只有一条："存在已启用的 stdio 服务" ⇒ 报。⛔ 不要改成"总闸开就报"：
+# 出厂默认就是开的，无条件报 = 横幅永远亮着 = 装饰。
+
+def test_stdio_egress_reported_when_enabled_stdio_server_exists(_stub, monkeypatch):
+    monkeypatch.setattr(settings, "mcp_ext_stdio_enabled", True)
+    monkeypatch.setattr(readiness, "_enabled_stdio_servers", lambda: ["legal_fetch"])
+    item = readiness._check_stdio_egress()
+    assert item is not None
+    assert item["key"] == "stdio_egress_gap"
+    assert item["level"] == "warn"
+    assert "legal_fetch" in item["detail"]
+
+
+def test_stdio_egress_not_reported_without_stdio_servers(_stub, monkeypatch):
+    """只有 http 服务 / 一个都没配 ⇒ 不报（总闸开着不等于有风险对象）。"""
+    monkeypatch.setattr(settings, "mcp_ext_stdio_enabled", True)
+    assert readiness._check_stdio_egress() is None
+
+
+def test_stdio_egress_off_when_total_gate_off(_stub, monkeypatch):
+    """总闸关 ⇒ 即使库里有条目也不报（`_norm_server` 那时也已把它们丢掉了）。"""
+    monkeypatch.setattr(settings, "mcp_ext_stdio_enabled", False)
+    monkeypatch.setattr(readiness, "_enabled_stdio_servers", lambda: ["legal_fetch"])
+    assert readiness._check_stdio_egress() is None
+
+
+def test_stdio_egress_read_failure_is_not_a_gap(_stub, monkeypatch):
+    """配置读不出来 ⇒ 不误报（与其余检查同一条纪律，也别让就绪度 500）。"""
+    def boom():
+        raise RuntimeError("meta db down")
+    monkeypatch.setattr(settings, "mcp_ext_stdio_enabled", True)
+    monkeypatch.setattr(readiness, "_enabled_stdio_servers", boom)
+    assert readiness._check_stdio_egress() is None
+
+
+def test_readiness_items_includes_stdio_gap(_stub, monkeypatch):
+    """🔴 接线判据：光有 `_check_stdio_egress` 不够 —— 没进 `readiness_items`
+    的检查**永远不会出现在横幅上**（这正是"列加了 ≠ 接线了"）。"""
+    monkeypatch.setattr(settings, "mcp_ext_stdio_enabled", True)
+    monkeypatch.setattr(readiness, "_enabled_stdio_servers", lambda: ["legal_fetch"])
+    assert "stdio_egress_gap" in _keys(_run_items(_stub))
 
 
 # ── 全绿 ──

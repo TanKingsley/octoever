@@ -201,6 +201,90 @@ BACKUP_HOUR=3
 
 ---
 
+### 2.7 stdio 外部工具：子进程出站**没有平台闸门**（P1-11，长期有效）
+
+> 这一节不是"本版特有"，只要 `MCP_EXT_STDIO_ENABLED=true` 且配了 stdio 服务就适用。
+
+**平台做了什么**：
+
+- 子进程只看得到 6 个基础环境变量 + 平台默认 + 管理员声明的那些（`DATABASE_URL` / `JWT_SECRET`
+  这些**进不去**）；
+- 解释器白名单（`MCP_EXT_STDIO_COMMANDS`）与参数控制字符校验 —— ⚠️ **只防手滑，不是安全边界**；
+- 工具入参里的 URL 仍走 `url_fields` pre_check（管"模型给的参数指向哪里"）；
+- 并发上限与输出截断。
+
+**平台没做什么**：子进程（以及它 `npx`/`uvx` 下来的依赖）**自己发起的网络连接没有闸门**。
+平台的 SSRF 内网白名单只看平台侧 HTTP 客户端，看不到子进程的 socket ⇒ 它可以直连内网或云元数据
+地址（`169.254.169.254`）。这是评测基线 R8 登记、有意接受的缺口。
+
+**超管「生产就绪度」会报**：存在**已启用**的 stdio 服务时，横幅出现
+`stdio_egress_gap`（warn）。总闸开着但没配 stdio 服务时**不报**（避免狼来了）。
+
+#### 处置一（推荐）：不用就关掉
+
+```bash
+# .env
+MCP_EXT_STDIO_ENABLED=false
+docker compose up -d octoever      # ⚠️ up -d，不是 restart
+```
+
+关掉后：管理面**保存** stdio 条目会 400；库里已有的 stdio 条目在读取时被丢弃（按不存在处理）。
+
+#### 处置二：要用 ⇒ 在宿主侧限制容器出站
+
+先拿到容器网段：
+
+```bash
+docker network inspect octoever_default -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}'
+# 例：172.18.0.0/16
+```
+
+**A. 有白名单代理（最稳）**：把应用容器改成只经代理出站（宿主侧或旁路代理按域名放行）——
+按 IP 维护白名单很快会烂掉（模型 API 是 CDN）。若选择用环境变量代理，只能写进
+`MCP_EXT_STDIO_ENV`，而且**要清楚它只是辅助**：Node 的 `fetch`/undici 默认**不读**
+`HTTP_PROXY`，npm 会读；⇒ 代理 env 不能当保证。
+
+**B. 没有代理：用 `DOCKER-USER` 做**deny-list**（挡掉最危险的那几段）
+
+```bash
+SUBNET=172.18.0.0/16          # 换成上一步查到的网段
+# ① 先放行 compose 内部互通（mysql / redis / chromadb 都在这段里）
+iptables -C DOCKER-USER -s $SUBNET -d $SUBNET -j RETURN 2>/dev/null || \
+  iptables -I DOCKER-USER -s $SUBNET -d $SUBNET -j RETURN
+# ② 再挡元数据地址与常见内网段（-I 插到最前 ⇒ 顺序由上到下为 ② 在前？见下面的核对）
+for d in 169.254.169.254 10.0.0.0/8 192.168.0.0/16; do
+  iptables -C DOCKER-USER -s $SUBNET -d $d -j REJECT 2>/dev/null || \
+    iptables -I DOCKER-USER -s $SUBNET -d $d -j REJECT
+done
+```
+
+⚠️ **`-I` 是插到链首**：上面 ② 的规则会排在 ① **前面** ⇒ `-d $SUBNET` 若落在 `10/8` 或
+`192.168/16`（自定义 docker 网段常见），容器连数据库会被一起挡掉。核对顺序：
+
+```bash
+iptables -L DOCKER-USER -n --line-numbers
+```
+
+顺序必须是「放行 compose 网段」在上、「REJECT 内网段」在下。`172.16.0.0/12` **不要**整段拒绝
+（compose 默认网段就在里面）—— 要拒就逐段列，并确认不含 `$SUBNET`。
+
+⚠️ 局限（写清楚，别当成"加固完成"）：deny-list 只挡列出的地址；子进程仍然可以访问公网任意主机，
+也可以把数据发到外面。它降低的是"直达内网/云元数据"这一类，不改变"能跑任意代码"的前提。
+真正隔离要把这类服务放到单独的网络/主机。
+
+#### 核对
+
+```bash
+docker compose exec octoever python - <<'PY'
+from octoever.mcp_ext import config_store as cs
+print([s["id"] for s in cs.load_config(decrypt=False)["servers"]
+       if s.get("transport") == "stdio" and s.get("enabled")])
+PY
+# 有输出 ⇒ 超管「生产就绪度」应出现 stdio_egress_gap
+```
+
+---
+
 ## 3.（推荐）升级前备份元数据库
 
 迁移动的是 `octoever_meta`，先落一份快照（业务库如需可另行全量备份）：
@@ -499,6 +583,7 @@ curl -s localhost:8000/metrics | head -5                     # prometheus 文本
 | 改了 `.env` 只 `restart` | 新键**没进容器**，改了跟没改一样 | `docker compose up -d octoever`（`restart` 不重读 `env_file`） |
 | 事后补 `EMAIL/CRAWL_CONTENT_ENCRYPTION_KEY` | 旧密文解不开 ⇒ SMTP 密码变空、采集正文显示 `oc1:...` | **§2.5 第二档**：要么首部署就设、要么别动（回退派生与独立键是两把钥匙） |
 | 给 `octoever` 扩副本/加 `--workers` | 「终止任务」报 409「该任务正由其它服务实例执行」，任务停不下来 | 当前是**单进程**设计（终止信号是进程内字典、停机排干只覆盖本进程）——**保持 1 副本**；要横向扩须先补跨进程终止，见 [deploy.md](deploy.md) §4「已知限制 · 任务终止」 |
+| **stdio 外部工具触达内网** | 超管就绪度横幅出现 `stdio_egress_gap`；平台侧**没有任何报错** | **§2.7**：不用就 `MCP_EXT_STDIO_ENABLED=false`；要用就在宿主侧限制容器出站（deny-list / 白名单代理），⚠️ 别整段拒 `172.16.0.0/12`（compose 默认网段在里面，会挡掉数据库） |
 
 ---
 

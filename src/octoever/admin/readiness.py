@@ -199,10 +199,62 @@ def _check_deploy() -> dict | None:
     }
 
 
+def _enabled_stdio_servers() -> list[str]:
+    """已启用的 stdio 外部服务 id。
+
+    单独成函数只为让用例打桩（就绪度是纯函数式检查，⛔ 不该为了它去连真库）。
+    `load_config` 自己吞异常并归一到「未启用」⇒ 读不出来时这里是空表。
+    """
+    from ..mcp_ext import config_store as _cs
+
+    cfg = _cs.load_config(decrypt=False)
+    return [s["id"] for s in (cfg.get("servers") or [])
+            if s.get("transport") == "stdio" and s.get("enabled") is True]
+
+
+def _check_stdio_egress() -> dict | None:
+    """stdio 外部工具的子进程**出站没有平台闸门**（P1-11）。
+
+    `mcp_ext/loader.py::_url_gate` 对 stdio 整条跳过 —— 那道闸门回答的是「**我们**
+    能不能拨这个地址」，而子进程**自己**发起的连接它看不见。现有控制各管一段：
+    环境变量裁剪（看不到平台密钥）· 解释器白名单（`config.py` 自己写明「**不是安全
+    边界**：npx/python 本身就是任意代码启动器」）· 入参 `url_fields` pre_check（管
+    模型给的参数指向哪里）—— **都不限制出站**。
+
+    ⇒ 一个第三方 MCP 包（含它依赖里带进来的包）可以直连内网、云元数据地址。
+    平台侧没有笼统的修法，只能部署侧限制容器出站。
+
+    ⚠️ 只在**风险真的有对象**时报警（存在已启用的 stdio 服务）：总闸出厂默认开，
+    无条件报会让横幅永远亮着、变成装饰 —— 那比不报更糟（本仓最忌讳"狼来了"）。
+    """
+    try:
+        if not settings.mcp_ext_stdio_enabled:
+            return None
+        ids = _enabled_stdio_servers()
+    except Exception:  # noqa: BLE001 —— 与其余检查同一条纪律：单检查失败不误报、不 500
+        return None
+    if not ids:
+        return None
+    shown = "、".join(ids[:5]) + ("…" if len(ids) > 5 else "")
+    return {
+        "key": "stdio_egress_gap",
+        "level": "warn",
+        "title": f"stdio 外部工具没有出站闸门（{len(ids)} 个已启用）",
+        "detail": f"这些服务在平台服务器上起子进程（{shown}），子进程自己发起的网络连接"
+                  "不经过平台的内网白名单；解释器白名单只防手滑、不是安全边界。"
+                  "带上网关/代理白名单或宿主侧出站限制前，请确认你信任这些包及其依赖。",
+        "action": "不用 stdio ⇒ .env 设 MCP_EXT_STDIO_ENABLED=false 并 docker compose up -d；"
+                  "要用 ⇒ 在宿主侧限制容器出站（DOCKER-USER / 白名单代理），"
+                  "见 docs/server-upgrade-runbook.md §2.7",
+        "href": "",
+    }
+
+
 def readiness_items() -> list[dict]:
     """汇总全部缺口项（无缺口 → []，横幅据此隐藏）。"""
     items: list[dict] = []
-    for check in (_check_backup, _check_alert_channels, _check_alertmanager, _check_deploy):
+    for check in (_check_backup, _check_alert_channels, _check_alertmanager, _check_deploy,
+                  _check_stdio_egress):
         try:
             item = check()
         except Exception:  # noqa: BLE001 单检查异常 → 跳过该项，不让横幅误报 500
