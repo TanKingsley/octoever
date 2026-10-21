@@ -35,6 +35,22 @@ export function pct(v, denom) {
   return (n * 100).toFixed(1).replace(/\.0$/, '') + '%'
 }
 
+/** 条形图的一段宽度 ⇒ 可以直接塞进 `width` 的字符串（`'37.5%'`）。
+ *
+ *  🔴 它与 `pct()` 的分工**不是"两个写法"**：`pct()` 是给人看的（未知 ⇒ `—`），
+ *  `bar()` 是给 CSS 看的（只能是合法宽度）。**"要不要画这条"不归它管** —— 分母为 0
+ *  或计数为 0 时，模板必须 `v-if` 掉整条：一条 0% 的灰道留在屏上会被读成
+ *  "有那么一点"，正是这一屏最忌的「未知画成零」（开头那条纪律）。
+ *  它返回 `'0%'` 而不是 `—` / `NaN%`，是为了让调用方**永远拿不到**会让整条静默消失
+ *  的值（`width:NaN%` 不报错，连空道都不画）。
+ *  ⚠️ 超过 100% 夹到 100：桶与分母同源，理论上不会超，夹一下的代价是 0。 */
+export function bar(count, denom) {
+  const n = Number(count)
+  const d = Number(denom)
+  if (!Number.isFinite(n) || !Number.isFinite(d) || d <= 0 || n <= 0) return '0%'
+  return Math.min(100, (n / d) * 100).toFixed(1) + '%'
+}
+
 /** 毫秒 ⇒ 人话。与 `lib/duration.js` 的分工：那边是**秒**级耗时（每一轮），
  *  这边是**均值**（窗口内几千次的平均，可能是几十毫秒）⇒ 保留了 `ms` 这一档。 */
 export function dur(ms) {

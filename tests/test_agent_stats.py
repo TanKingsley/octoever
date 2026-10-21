@@ -591,6 +591,27 @@ def test_reasons_detail_is_sorted_by_count_desc():
     assert [r["text"] for r in out["unfinished_reasons"]] == [TEXT_EMPTY, TEXT_TIMEOUT]
 
 
+def test_reasons_detail_carries_its_bucket():
+    """🆕 2026-10-21：每条原文带 `bucket` —— 界面把它挂到对应那一桶的行上。
+
+    🔴 为什么必须由**服务端**给：前端自己按前缀分类就是**第二份分类表**，
+    而 `_REASON_BUCKETS` 改一个字之后，那张表不会跟着改、也不会报错 ——
+    原文明细存在的理由正是"发现多了一个没归类的说法"，它自己不能先猜一遍。
+
+    变异：把 `bucket` 键从这一项里删掉 ⇒ 本用例红（界面按桶分组时那条会消失）。
+    """
+    _seed(unfinished="将来才有的第五种失败原因")
+    _seed(unfinished=TEXT_ITERS)
+
+    out = stats.overview(days=30)
+    by_text = {r["text"]: r for r in out["unfinished_reasons"]}
+    assert by_text["将来才有的第五种失败原因"]["bucket"] == stats.OTHER_BUCKET
+    assert by_text[TEXT_ITERS]["bucket"] == "iters_exhausted"
+    # 🔴 **每一条**都要带，⛔ 不是"能给的那几条才带"：
+    # 界面按 `bucket` 分组，缺键的那一条会在每一行下都匹配不到 ⇒ 静默消失。
+    assert all("bucket" in r for r in out["unfinished_reasons"])
+
+
 # ═══════════════════════════════════════════════════════════
 # 3. 窗口 / 上限 / 覆盖范围
 # ═══════════════════════════════════════════════════════════
@@ -822,4 +843,13 @@ MUTATIONS = [
      ('            unfinished = "任务已被终止。"\n'
       '            unfinished = "安全策略拒绝了这次调用。"\n'),
      "tests/test_agent_stats.py::test_every_unfinished_literal_is_bucketed_or_declared"),
+    # 🆕 2026-10-21：原文明细按桶分组靠服务端给的 `bucket` 键。
+    # 🔴 动作是**删掉这个键**，⛔ 不是"给错值" —— 界面的分组是
+    #    `reasons.filter(r => r.bucket === k)`，缺键的那一条在**每一行**下都匹配不到
+    #    ⇒ 静默消失。给错值会跑到别的桶（错，但看得见），缺键是彻底看不见。
+    ("S5 原文明细不带 `bucket`（界面按桶分组时这一条会消失）",
+     "src/octoever/agent/stats.py",
+     '{"text": k, "count": v, "bucket": classify_unfinished(k)}',
+     '{"text": k, "count": v}',
+     "tests/test_agent_stats.py::test_reasons_detail_carries_its_bucket"),
 ]

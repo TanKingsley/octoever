@@ -132,9 +132,9 @@ const MUTATIONS = [
    '逐个带图标'],
   ['S19 图标键名拼错（`v-html` 取到 `undefined` ⇒ 静默渲染成空，所有闸门全绿）',
    'src/views/AgentStatsView.vue',
-    [['<span class="stv-h-ico" v-html="Icons.filter"></span>',
-      '<span class="stv-h-ico" v-html="Icons.filtr"></span>']],
-   '缺：filtr'],
+    [['<span class="stv-h-ico" v-html="Icons.nodes"></span>',
+      '<span class="stv-h-ico" v-html="Icons.nodez"></span>']],
+   '缺：nodez'],
 
   /* 🆕 2026-10-05（刷新不清屏 / 「按空间」可展开）那批的六条。
      ⚠️ 六条改的**都不是"崩掉"**，全是"看起来更省事的那一版"：去掉两处 `if` 守卫
@@ -164,6 +164,90 @@ const MUTATIONS = [
    '../src/octoever/static/css/agent.css',
     [['.stv-tw>summary{list-style:none;cursor:pointer}', '.stv-tw>summary{cursor:pointer}']],
    '系统三角'],
+
+  /* 🆕 2026-10-21 三处条形图。⚠️ 六条改的**都不是"崩掉"**，全是"看起来更省事的那一版"：
+     分母换成总数、零桶也画一条、没有可换招的失败时画一条全绿的、按空间改用全平台分母。
+     四种坏形状的共同症状：**数字一个不差、build 全绿**，只有"条"在说假话。
+     ⚠️ S26 是这一批最阴的一条：`totals.unfinished` 与 `unfinished_total` **今天逐值相等**
+     ⇒ 改完屏上今天完全看不出差别，差别只在服务端将来把某类结局从分桶里拎出去的那一天
+     —— 而那一天没有别的判据会报。 */
+  ['S26 分桶条的分母换成 `totals.unfinished`（今天两者相等，明天不是）', 'src/views/AgentStatsView.vue',
+    [['bar(b.count, unfinishedTotal)', 'bar(b.count, totals.unfinished)']],
+   'buckets.unfinished_total'],
+  ['S27 零桶也画条（0% 的灰道被读成"有那么一点"）', 'src/views/AgentStatsView.vue',
+    [['<span v-if="b.count" class="stv-brow-fill"', '<span class="stv-brow-fill"']],
+   '计数为 0 的桶'],
+  ['S28 恢复条把"就此结束"并进分母（"没得恢复"被算成"恢复失败"）', 'src/views/AgentStatsView.vue',
+    [['bar(af.next_ok, af.pairs)', 'bar(af.next_ok, af.pairs + af.turn_ended)']],
+   '分母都是 `pairs`'],
+  ['S29 没有可恢复的失败时照样画条（一句"全都恢复成功"的假话）', 'src/views/AgentStatsView.vue',
+    [['v-if="af.pairs"', 'v-if="true"']],
+   '每次都恢复成功'],
+  ['S30 「按空间」的条改用全平台轮次当分母（每个空间的条都缩成一小截）', 'src/views/AgentStatsView.vue',
+    [['bar(p.unfinished, p.turns)', 'bar(p.unfinished, totals.turns)']],
+   '该空间内'],
+  ['S31 `bar()` 丢掉分母判据（0 / 未知被画成 100%，即"全都成功"）', 'src/lib/statfmt.js',
+    [["if (!Number.isFinite(n) || !Number.isFinite(d) || d <= 0 || n <= 0) return '0%'",
+      "if (!Number.isFinite(n) || !Number.isFinite(d)) return '0%'"]],
+   '分母为 0 / 未知'],
+  ['S32 「按空间」的行丢了四列模板（表头与条整体左移一格）', '../src/octoever/static/css/agent.css',
+    [['.stv-row.tbar{grid-template-columns:minmax(110px,1fr) minmax(60px,1.4fr) 70px 80px}',
+      '.stv-row.tbar{display:grid}']],
+   '自己的列模板'],
+
+  /* 🆕 2026-10-21 原文明细挂进桶行。⚠️ 两条改的都**不是"崩掉"**：
+     S33 每桶都列出**全部**原文（展开任一行看到的东西一模一样，而数字全对）；
+     S34 `class` 拼错一个字母（子选择器静默失配 ⇒ 展开区没有底、没有缩进、没有横线，
+     但内容是好的，build 全绿）。 */
+  ['S33 每个桶都列出**全部**原文（展开任一行看到的一样，数字全对）', 'src/views/AgentStatsView.vue',
+    [['texts: reasons.value.filter(r => r.bucket === k),', 'texts: reasons.value,']],
+   '按**服务端给的** `r.bucket` 分组'],
+  ['S34 桶行的 `class` 拼错（子选择器静默失配：展开区没底、没缩进）', 'src/views/AgentStatsView.vue',
+    [['<details v-for="b in bucketRows" :key="b.key" class="stv-bw"',
+      '<details v-for="b in bucketRows" :key="b.key" class="stv-bwx"']],
+   '挂在 `details` 自己身上'],
+  ['S35 没有原文的桶展开成一个空盒子（分不清"是空的"还是"展开坏了"）', 'src/views/AgentStatsView.vue',
+    [['<div v-else class="stv-bw-none">这个桶窗口内没有原文。</div>', '']],
+   '有话说'],
+
+  /* 🆕 2026-10-21 换招那节的空态。⚠️ 两条都不是"崩掉"，而是**用户当场问「这是个啥玩意」**
+     的那一版：窗口里没有可换招的记录时，屏上依旧摆着标题 + 分母说明 + "判不了" + 脚注，
+     四行字只说了一个"空"字。 */
+  ['S36 换招那节去掉外层门（一次失败都没有的窗口里照样留一块空区域）', 'src/views/AgentStatsView.vue',
+    [['<section class="stv-sec" v-if="af.pairs || af.turn_ended">', '<section class="stv-sec">']],
+   '整节不出现'],
+  ['S37 脚注挪到 `v-if` 分支外面（没有数据的那一屏照样列一串数）', 'src/views/AgentStatsView.vue',
+    [['          <p class="stv-af-foot">\n'
+      + '            有下一笔（可恢复）{{ af.pairs }} 次；这一轮就此结束（没得恢复）{{ af.turn_ended }} 次，\n'
+      + '            其中最后没做完 {{ af.turn_ended_unfinished }} 次。\n'
+      + '          </p>\n', ''],
+     // ⚠️ 脚注要加在 `v-else` **之后**：加在 `</template>` 与 `v-else` 之间的话，
+     // 中间隔了一个兄弟 ⇒ `v-else` 不再紧邻 `v-if` ⇒ 模板编译直接抛错，
+     // 装置看到的是"退出码 1 但一条断言都没跑"（那不是断言红了，是文件坏了）。
+     ['          这条线<strong>判不了</strong>（不是"每次都恢复成功"）。\n        </p>\n',
+      '          这条线<strong>判不了</strong>（不是"每次都恢复成功"）。\n        </p>\n'
+      + '        <p class="stv-af-foot">有下一笔（可恢复）{{ af.pairs }} 次</p>\n']],
+   '脚注（「有下一笔'],
+
+  /* 🆕 2026-10-21 图标尺寸。⚠️ 四条改的**全都不是"崩掉"**：图标还在、颜色还在、
+     位置也还在 —— 只是**大了一圈**（18px 而不是 13/14/15px），
+     于是与文字的间距被吃掉、上下也不居中。build 与其余判据一条都看不见。 */
+  ['S38 节标题图标只写外层尺寸（行内 18px 照样撑破盒子）', '../src/octoever/static/css/agent.css',
+    [['.stv-h-ico svg{width:14px!important;height:14px!important;display:block}',
+      '.stv-h-ico svg{display:block}']],
+   '压在 svg 自己身上'],
+  ['S39 KPI 标签图标同上（18px 的行内尺寸直接压到字上）', '../src/octoever/static/css/agent.css',
+    [['.stv-k-ico svg{width:13px!important;height:13px!important;display:block}',
+      '.stv-k-ico svg{display:block}']],
+   '压到标签字上'],
+  ['S40 节标题图标只留盒子尺寸、不居中（图在盒子里浮着）', '../src/octoever/static/css/agent.css',
+    [['.stv-h-ico{display:inline-flex;align-items:center;justify-content:center;',
+      '.stv-h-ico{']],
+   '双向居中'],
+  ['S41 口径横幅图标只改统计那一屏（三条横幅尺寸不再一致）', '../src/octoever/static/css/agent.css',
+    [['.stv-scope-ico svg,.skv-scope-ico svg,.ev-scope-ico svg{', '.stv-scope-ico svg{']],
+   '三个选择器**同一条规则'],
+
 ]
 
 const OVERRIDE = process.argv.slice(2)
@@ -348,7 +432,10 @@ assert(introBad.length === 0,
    就把下面「覆盖率 / 失败之后换招了吗 / 按空间」三节推到几屏之外 —— 而那三节
    与这份明细是**同一次阅读里**要一起看的东西（判据在那三节里，明细只负责指路）。
    同一条形状在 `.ev-pick` 里已经解过（`max-height` + 内部滚），理由逐字通用。 */
-const rawRule = /\.stv-raw\{([^}]*)\}/.exec(css)
+/* ⚠️ 必须**从行首**锚定：2026-10-21 起多了一条 `.stv-bw .stv-raw{…}`（嵌套在展开区里
+   的那份，只覆盖边距/底色），它写在这条基类**前面** ⇒ 不锚行首的话 `exec` 抓到的是
+   那条覆盖规则，`max-height` 这条判据就会**恒红**（而基类其实还在）。 */
+const rawRule = /^\.stv-raw\{([^}]*)\}/m.exec(css)
 assert(!!rawRule && /max-height:/.test(rawRule[1]) && /overflow-y:auto/.test(rawRule[1]),
   '「原文明细」有高度上限（`max-height` + 内部滚）—— 否则多几种失败说法就把下面三节推到几屏之外')
 
@@ -372,6 +459,64 @@ assert(!!stvRowV && /grid-column:2\/-1/.test(stvRowV[1].replace(/\s+/g, ' ')),
   '🔴 两格的行里那个值**跨到最后一列**（`.stv-row-v{grid-column:2/-1}`）—— 少了它，'
   + '四节的数字右边界差一整列，而每一节自己看都是齐的')
 
+// ── ①″ 🆕 2026-10-21 三处条形图（用户：「统计页，我觉得文字太密了」）──────
+/* 🔴 这一批的坏形状**全是静默的**：分母换错 ⇒ 条长与数字各自都"对"，只有"哪条最长"
+   错了；零桶照样画条 ⇒ 屏上多出一排"很小"的灰道（被读成"有量"）；没有可换招的失败时
+   也画条 ⇒ 一句"全都换招成功"的假话；「按空间」用全平台轮次当分母 ⇒ 每个空间的条都
+   缩成一小截，而三列数字仍然全对。
+   ⚠️ 所以判据钉的是**分母是谁**，⛔ 不是"页面上有没有一条 bar" —— 后者随便换个变量都绿
+   （`false-green-test-traps` 第 25 条：判据被邻居喂饱）。
+   ⚠️ 另三条守的是"条不能替代数字"：每一处条旁边都留着原来的数值（⛔ 为省行数删数字）。 */
+assert(/class="stv-brow"/.test(view.src) && /v-for="b in bucketRows"/.test(view.src),
+  '分桶那八行仍是**逐桶**渲染的条行（`v-for="b in bucketRows"` + `.stv-brow`）')
+assert(/bar\(b\.count, unfinishedTotal\)/.test(view.src),
+  '🔴 分桶条的分母是 `buckets.unfinished_total`（⛔ 不是 `totals.unfinished`，也不是"当前最大值"）'
+  + ' —— 按最大值缩放会让每次刷新后的条**不可比**，而屏上没有任何数字会变')
+assert(/<span v-if="b\.count" class="stv-brow-fill"/.test(view.src),
+  '🔴 计数为 0 的桶**不画条**（`v-if="b.count"`）—— 一条 0% 的灰道会被读成"有那么一点"，'
+  + '而"这一桶是空的"正是分桶表要表达的事')
+/* 🆕 2026-10-21：原文明细挂到**它自己那一桶**的行上（用户：「放在上方图表名称」）。
+   🔴 分组键必须是**服务端给的** `r.bucket`：前端按前缀自己分类是第二份分类表，
+   而 `_REASON_BUCKETS` 改一个字之后它不会跟着改 —— 症状是"展开每一桶都只有一部分原文"，
+   build 与所有数字仍然全绿。 */
+assert(/r\.bucket === k/.test(view.src),
+  '🔴 原文明细按**服务端给的** `r.bucket` 分组（⛔ 不是前端按前缀再分一次）')
+assert(/<details[^>]*class="stv-bw"/.test(view.src),
+  '分桶每行是 `<details class="stv-bw">`（原文点开看）—— class 必须挂在 `details` 自己身上，'
+  + 'CSS 那几条是子选择器，中间套一层 wrapper 就静默不匹配')
+assert(/v-else class="stv-bw-none"/.test(view.src),
+  '🔴 没有原文的桶展开后**有话说**（"这个桶窗口内没有原文"）—— 空盒子会让人分不清'
+  + '"这一桶是空的"还是"展开坏了"（同 `.stv-tb-none` 那条）')
+assert(/bar\(af\.next_ok, af\.pairs\)/.test(view.src) && /bar\(af\.next_fail, af\.pairs\)/.test(view.src),
+  '🔴 恢复条两段条的**分母都是 `pairs`**（有下一笔的失败次数）—— ⛔ 别把 `turn_ended` '
+  + '并进分母：那等于把"没得恢复"算成"恢复失败"，两者处置方向相反')
+assert(/v-if="af\.pairs"/.test(view.src) && /v-else class="stv-af-none"/.test(view.src),
+  '🔴 没有可恢复的失败时**不画条**，并明说"判不了"（⛔ 不是画一条全绿的条 = "每次都恢复成功"）')
+assert(/<section class="stv-sec" v-if="af\.pairs \|\| af\.turn_ended">/.test(view.src),
+  '🔴 窗口内一次工具失败都没有时**整节不出现**（门是 `af.pairs || af.turn_ended`）—— '
+  + '换成 `v-if="true"` 就是在没有失败的那一屏上留一块"什么都没有"的区域：'
+  + '读的人会以为这条线在报"零"，而实际是这一屏压根没东西可报')
+const afIf = view.src.indexOf('<template v-if="af.pairs">')
+const afEnd = afIf < 0 ? -1 : view.src.indexOf('</template>', afIf)
+const afElse = view.src.indexOf('<p v-else class="stv-af-none">')
+assert(afIf > -1 && afEnd > afIf && afElse > afEnd,
+  '🔴 空态那句是 `v-if` 分支**之后的 `v-else`**（`<p v-else class="stv-af-none">`）—— '
+  + '两者不是兄弟的话它永远不会出现，而"0 次恢复"那一屏又会退回四行字')
+assert(afIf > -1 && afEnd > afIf && /stv-af-foot/.test(view.src.slice(afIf, afEnd)),
+  '🔴 脚注（「有下一笔（可恢复）N 次；这一轮就此结束 M 次…」）在 `v-if="af.pairs"` 分支**里面** —— '
+  + '留在外面的话，没有数据时它照样渲染，屏上就是一串没人问的数（用户原话：「这是个啥玩意」）')
+assert(/bar\(p\.unfinished, p\.turns\)/.test(view.src),
+  '🔴「按空间」的条长是**该空间内**的比例（分子分母都在同一行）—— 换成全平台轮次当分母，'
+  + '每个空间的条都会缩成一小截，而三列数字仍然全对')
+const tbarRule = /\.stv-row\.tbar\{([^}]*)\}/.exec(cssNoCmt)
+assert(!!tbarRule && /grid-template-columns:/.test(tbarRule[1]),
+  '`.stv-row.tbar` 有自己的列模板（空间 / 条 / 轮次 / 做不完）—— 少了它，表头那两格与'
+  + '每行的条会整体左移一格（`.stv-row` 本体仍是覆盖率 / 换招两节在用的三列）')
+const browTrack = /\.stv-brow-track\{([^}]*)\}/.exec(cssNoCmt)
+assert(!!browTrack && /height:/.test(browTrack[1]) && /background:/.test(browTrack[1]),
+  '分桶条有**可见的轨道**（高度 + 底色）—— 只画填充段的话，短条与"没有条"分不出来')
+
+
 /* 🔴 八枚图标。这里守的是**两件都静默**的事：
    ① `v-html="Icons.<拼错的名字>"` ⇒ Vue 把它求值成 `undefined` ⇒ **什么都不渲染**：
       图标没了，而 build / 模板编译 / 其余 15 份检查**全绿**（`Icons` 是个对象，
@@ -394,6 +539,35 @@ const hIco = (view.src.match(/class="stv-h-ico"/g) || []).length
 assert(hIco === 4,
   '🔴 四个节标题**逐个带图标**（实测 ' + hIco + ' 枚）—— 少一枚，那一节就退回'
   + '"一排长得一样的东西"，正是这批要消掉的形状')
+
+/* 🔴 2026-10-21（用户：「各类小标题前方的 svg 与标题文字没有间距，而且没有水平垂直
+   （居中）」）。根因不是 gap 写小了 —— `icons.js` 的 `I()` 给**每枚 svg** 发的是
+   **行内** `style="width:18px;height:18px;vertical-align:middle"`：行内样式压过一切
+   不带 `!important` 的选择器 ⇒ 只在外层 span 上写 13/14/15px **一个字都不生效**，
+   真正画出来的还是 18px —— 向右溢出 2~2.5px 把 `gap` 吃掉（"贴在一起"）、
+   上下各溢出同样多（`align-items:center` 居中的是那个小盒子，不是里面的图）。
+   ⚠️ 尺寸不落到 `svg` 上并带 `!important` 的话，build / 模板编译 / SSR / 其余判据
+   **全都看不见**（同 `.think-ico svg` / `.fl-ico svg` 那一族的理由）。 */
+const hIcoSvgRule = /\.stv-h-ico svg\{([^}]*)\}/.exec(cssNoCmt)
+assert(!!hIcoSvgRule && /width:14px!important/.test(hIcoSvgRule[1])
+  && /height:14px!important/.test(hIcoSvgRule[1]),
+  '🔴 `.stv-h-ico svg` 用 `!important` 把尺寸压在 svg 自己身上 —— `I()` 发的是**行内** 18px，'
+  + '只写外层 span 是一句空话（图标照样撑破盒子：右侧吃掉与文字的间距、上下不居中）')
+const hIcoRule = /\.stv-h-ico\{([^}]*)\}/.exec(cssNoCmt)
+assert(!!hIcoRule && /display:inline-flex/.test(hIcoRule[1])
+  && /align-items:center/.test(hIcoRule[1]) && /justify-content:center/.test(hIcoRule[1]),
+  '🔴 `.stv-h-ico` 自己是 `inline-flex` + 双向居中 —— 盒子必须"刚好包住图"，'
+  + '否则 `align-items:center` 居中的是一个空壳，图在旁边浮着')
+const kIcoSvgRule = /\.stv-k-ico svg\{([^}]*)\}/.exec(cssNoCmt)
+assert(!!kIcoSvgRule && /width:13px!important/.test(kIcoSvgRule[1])
+  && /height:13px!important/.test(kIcoSvgRule[1]),
+  '🔴 `.stv-k-ico svg` 同一条：KPI 标签那枚 13px 的行内 18px 图标，'
+  + '在 `--space-2`（6px）的 gap 下直接压到标签字上（用户看到的就是"没有间距"）')
+const scopeIcoSvgRule = /\.stv-scope-ico svg,\.skv-scope-ico svg,\.ev-scope-ico svg\{([^}]*)\}/.exec(cssNoCmt)
+assert(!!scopeIcoSvgRule && /width:15px!important/.test(scopeIcoSvgRule[1])
+  && /height:15px!important/.test(scopeIcoSvgRule[1]),
+  '🔴 三屏那条口径横幅的图标也一样（15px 盒子 + 行内 18px）—— 三个选择器**同一条规则**：'
+  + '只改其中一屏 ⇒ 三条横幅尺寸各不相同，而它们的内容恰恰是"同一件事的三种口径"')
 
 // ── ② 「全平台口径」必须说出来（最容易被误读的一条）────────────────
 const scope = find(view.ast, 'stv-scope')
@@ -481,10 +655,11 @@ assert(/\.stv-tw>summary\{[^}]*list-style:none/.test(cssNoCmt),
 let F = null
 const fsrc = fs.readFileSync(path.join(ROOT, 'src/lib/statfmt.js'), 'utf8')
 try {
-  F = new Function(fsrc.replace(/\bexport\s+/g, '') + '\nreturn { num: num, pct: pct, dur: dur }')()
+  F = new Function(fsrc.replace(/\bexport\s+/g, '') + '\nreturn { num: num, pct: pct, dur: dur, bar: bar }')()
 } catch (e) { console.log('  （求值 lib/statfmt.js 抛了：' + e.message + '）') }
-assert(!!F && typeof F.num === 'function' && typeof F.pct === 'function' && typeof F.dur === 'function',
-  'lib/statfmt.js 能求值出 { num, pct, dur }')
+assert(!!F && typeof F.num === 'function' && typeof F.pct === 'function' && typeof F.dur === 'function'
+  && typeof F.bar === 'function',
+  'lib/statfmt.js 能求值出 { num, pct, dur, bar }')
 if (F && F.num) {
   assert(F.num(null) === '—' && F.num(undefined) === '—' && F.num('') === '—',
     'num 的未知（null / undefined / 空串）一律 `—`')
@@ -499,6 +674,16 @@ if (F && F.num) {
   assert(F.pct(null, 10) === '—', 'pct 的未知一律 `—`')
   assert(F.dur(null) === '—' && F.dur(0) === '0 ms' && F.dur(1500) === '1.5 s' && F.dur(90000) === '1 分 30 秒',
     'dur 三档（<1s 给 ms · <60s 给一位小数秒 · 否则分+秒），未知给 `—`')
+  /* 🆕 2026-10-21 条形图那一段的宽度。🔴 它是**执行**判据，⛔ 不是读源码：
+     `bar()` 返回的是要直接塞进 CSS 的串，`NaN%` / `Infinity%` 都**不抛** ——
+     它们让那条静默消失（连空道都没有），而这与"这一桶是空的"长得一模一样。
+     ⚠️ 分母为 0 时必须回 `'0%'`（调用方再靠 `v-if` 整条不画）：
+     回 `'100.0%'` 等于"每次都换招成功"，回 `—` 则是一条 CSS 无效值。 */
+  assert(F.bar(1, 4) === '25.0%', 'bar 正常路径：1 / 4 ⇒ `25.0%`')
+  assert(F.bar(1, 0) === '0%' && F.bar(null, 5) === '0%' && F.bar(0, 5) === '0%',
+    '🔴 bar 在**分母为 0 / 未知 / 计数为 0** 时回 `0%`（⛔ 不是 `100%`：那是"全都成功"的假话；'
+    + '⛔ 也不是 `—`：那是无效宽度，整条会静默消失）')
+  assert(F.bar(5, 3) === '100.0%', 'bar 超过 100% 夹到 100.0%（`width:166%` 会撑破那一行）')
 }
 // 三个调用点都**必须**给分母（少了就是 `0%` 那个假话的入口）
 const pctCalls = (view.src.match(/pct\(/g) || []).length

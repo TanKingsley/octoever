@@ -97,16 +97,38 @@
         <!-- 🆕 2026-10-05：四节各成一块（用户：「布局稍微有点乱」）。⚠️ 每节的图标
              与 KPI 卡那四枚**不重复**，且都在 13px 下与同屏其它字形分得开。 -->
         <section class="stv-sec">
-        <h3 class="stv-h"><span class="stv-h-ico" v-html="Icons.filter"></span>为什么做不完（分桶）</h3>
+        <h3 class="stv-h"><span class="stv-h-ico" v-html="Icons.nodes"></span>未完成归因</h3>
         <p class="stv-note">
           判据是<strong>轮次里那句原文</strong>，不是数值推导 —— 触顶与"最后一轮模型失败"
           都可能让轮次等于上限，光看数字分不出来。
         </p>
         <div class="stv-rows">
-          <div v-for="b in bucketRows" :key="b.key" class="stv-row" :class="{ zero: !b.count, warn: b.key === 'other' && b.count > 0 }">
-            <span class="stv-row-k">{{ b.label }}</span>
-            <span class="stv-row-v">{{ b.count }}</span>
-          </div>
+          <details v-for="b in bucketRows" :key="b.key" class="stv-bw" :class="{ zero: !b.count, warn: b.key === 'other' && b.count > 0 }">
+            <summary class="stv-brow">
+              <span class="stv-brow-k">{{ b.label }}</span>
+              <!-- 🔴 计数为 0 时**整条不画**（`v-if="b.count"`）：一条 0% 的灰道会被读成
+                   "有那么一点"，而这一屏最忌的正是「零 / 判不了」与「有量」长得一样。
+                   分母为 0 时同样画不出非零值（`bar()` 只负责宽度，不负责判断要不要画）。 -->
+              <span class="stv-brow-track" aria-hidden="true"><span v-if="b.count" class="stv-brow-fill" :style="{ width: bar(b.count, unfinishedTotal) }"></span></span>
+              <span class="stv-brow-v">{{ b.count }}</span>
+            </summary>
+            <!-- 🆕 2026-10-21（用户：「原文明细放到图表名称上」）：原文挂到**它自己那一桶**
+                 的行上，点开看。
+                 ⚠️ 用 `<details>` 而不是 hover：① 自己画的浮层逃不出 `.stv-rows` 的
+                 `overflow:hidden` 与 `.stats-view` 的 `overflow-y:auto`；② 这段原文是要复制
+                 去 grep `loop.py` 的，气泡里选不中；③ 键盘 / 触屏够不着。
+                 🔴 `texts` 按**服务端给的** `r.bucket` 分好组（见 `bucketRows`），
+                 ⛔ 前端不按前缀再分一次。 -->
+            <div v-if="b.texts.length" class="stv-raw">
+              <div v-for="r in b.texts" :key="r.text" class="stv-raw-row">
+                <span class="stv-raw-c">{{ r.count }}</span>
+                <span class="stv-raw-x">{{ r.text }}</span>
+              </div>
+            </div>
+            <!-- 🔴 展开出来必须**有话说**：空盒子会让人分不清"这一桶是空的"还是"展开坏了"
+                 （同 `.stv-tb-none` 那条）。 -->
+            <div v-else class="stv-bw-none">这个桶窗口内没有原文。</div>
+          </details>
         </div>
 
         <!-- 🔴 兜底桶非空**必报**：它非零只说明一件事 —— 服务端多了一个失败分支，
@@ -114,23 +136,13 @@
         <div v-if="otherCount" class="chat-banner warn" style="margin:12px 0 0;">
           <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
           <div><b>有 {{ otherCount }} 条没能归类</b><br>
-            说明服务端多了一个失败说法，而分桶表没跟上。看下面的原文明细定位是哪一条。</div>
-        </div>
-
-        <!-- ⚠️ 原文明细**跟着分桶那一节走**（上面那句"看下面的原文明细"指的就是它）⇒
-             它在这张卡**里面**。⛔ 别为了"卡片整齐"把它提成独立一块：那样引路的那句话
-             与被引的东西隔着一层卡片边界，读的人要在两块之间找。 -->
-        <div class="stv-raw" v-if="reasons.length">
-          <div class="stv-raw-t">原文明细（{{ reasons.length }} 种说法）</div>
-          <div v-for="r in reasons" :key="r.text" class="stv-raw-row">
-            <span class="stv-raw-c">{{ r.count }}</span>
-            <span class="stv-raw-x">{{ r.text }}</span>
-          </div>
+            说明服务端多了一个失败说法，而分桶表没跟上。展开上方「未归类（分桶表没跟上）」那一行看原文。</div>
         </div>
         </section>
 
+
         <section class="stv-sec">
-        <h3 class="stv-h"><span class="stv-h-ico" v-html="Icons.crosshair"></span>覆盖率（这份统计盖住了多少）</h3>
+        <h3 class="stv-h"><span class="stv-h-ico" v-html="Icons.crosshair"></span>覆盖率</h3>
         <p class="stv-note">
           <strong>0 不等于"没问题"，也可能等于"判不了"</strong> —— 所以判不了的行数一律并列报出来。
         </p>
@@ -150,27 +162,58 @@
         </p>
         </section>
 
-        <section class="stv-sec">
-        <h3 class="stv-h"><span class="stv-h-ico" v-html="Icons.sync"></span>失败之后换招了吗</h3>
-        <p class="stv-note">
-          分母是<strong>有下一笔</strong>的失败次数；"这一轮就此结束"的失败没得换，单独列。
+
+
+        <!-- 🆕 2026-10-21：窗口内连一次工具失败都没有 ⇒ **整节不出现**（不是显示一屏"没有数据"）。
+             有失败但全都落在最后一笔 ⇒ 只留**一句**实话，不画条、不列脚注：
+             那两项（`pairs` / `turn_ended`）只有一个非零时，条和外框全是形式。 -->
+        <section class="stv-sec" v-if="af.pairs || af.turn_ended">
+        <h3 class="stv-h"><span class="stv-h-ico" v-html="Icons.sync"></span>失败恢复率</h3>
+        <template v-if="af.pairs">
+          <p class="stv-note">
+            分母是<strong>有下一笔</strong>的失败次数；这一轮就此结束的失败没得恢复，单独列。
+          </p>
+          <!-- 🔴 这一节天生是一条**二选一**（换招成功 / 仍失败），分母是 `pairs` ——
+               原来那五行里只有三行属于这条分母。⇒ 条只画属于它的两段，
+               「这一轮就此结束」那两个数**留在条外**：把它们塞进同一条，
+               等于把"没得换招"算成"换招失败"，而两者处置方向完全不同。 -->
+          <div class="stv-af">
+            <div class="stv-af-track" role="img"
+                 :aria-label="'有下一笔的失败 ' + af.pairs + ' 次：换招后成功 ' + af.next_ok + ' 次，仍失败 ' + af.next_fail + ' 次'">
+              <span class="stv-af-seg ok" :style="{ width: bar(af.next_ok, af.pairs) }"></span>
+              <span class="stv-af-seg bad" :style="{ width: bar(af.next_fail, af.pairs) }"></span>
+            </div>
+            <div class="stv-af-legend">
+              <span class="stv-af-key"><span class="stv-af-dot ok"></span>下一笔成功 <b>{{ af.next_ok }}</b><span class="stv-gap">占 {{ pct(af.next_ok_ratio, af.pairs) }}</span></span>
+              <span class="stv-af-key"><span class="stv-af-dot bad"></span>仍然失败 <b>{{ af.next_fail }}</b></span>
+            </div>
+          </div>
+          <p class="stv-af-foot">
+            有下一笔（可恢复）{{ af.pairs }} 次；这一轮就此结束（没得恢复）{{ af.turn_ended }} 次，
+            其中最后没做完 {{ af.turn_ended_unfinished }} 次。
+          </p>
+        </template>
+        <!-- 🔴 没有可恢复的失败时**不画条**，并且必须说清这是"判不了"而不是
+             "每次都恢复成功" —— 空条 / 全绿条在这里是一句假话（三态纪律）。 -->
+        <p v-else class="stv-af-none">
+          窗口内 {{ af.turn_ended }} 次工具失败都发生在这一轮的最后一笔，后面没得恢复 ——
+          这条线<strong>判不了</strong>（不是"每次都恢复成功"）。
         </p>
-        <div class="stv-rows">
-          <div class="stv-row"><span class="stv-row-k">有下一笔（可换招）</span><span class="stv-row-v">{{ af.pairs }}</span></div>
-          <div class="stv-row"><span class="stv-row-k">换招后成功</span><span class="stv-row-v">{{ af.next_ok }} <span class="stv-gap">占 {{ pct(af.next_ok_ratio, af.pairs) }}</span></span></div>
-          <div class="stv-row"><span class="stv-row-k">换招后还是失败</span><span class="stv-row-v">{{ af.next_fail }}</span></div>
-          <div class="stv-row"><span class="stv-row-k">这一轮就此结束</span><span class="stv-row-v">{{ af.turn_ended }}</span></div>
-          <div class="stv-row"><span class="stv-row-k">其中最后没做完</span><span class="stv-row-v">{{ af.turn_ended_unfinished }}</span></div>
-        </div>
         </section>
 
         <section class="stv-sec">
         <h3 class="stv-h"><span class="stv-h-ico" v-html="Icons.building"></span>按空间</h3>
         <div class="stv-rows">
-          <div class="stv-row stv-row-head">
+          <!-- 🆕 2026-10-21：这一表多一列**条**（该空间内的做不完占比）。
+               🔴 条长 = `unfinished / turns`，分子分母都在**这一行里** ⇒ 3 次里的 3 次
+               与 300 次里的 300 次画得一样长；跨空间的**绝对量**仍由「轮次」那一列表达
+               （⛔ 别用条长去表达绝对量：那会让一个只跑过 3 次的空间比跑过 3000 次的更醒目）。
+               ⚠️ 表头那两格必须显式落到第 3/4 列（`stv-col-*`）：条只出现在下面每行里，
+               表头不跟着落列就会整体左移一格，与数值列错位。 -->
+          <div class="stv-row stv-row-head tbar">
             <span class="stv-row-k">空间</span>
-            <span class="stv-row-m">轮次</span>
-            <span class="stv-row-m">做不完</span>
+            <span class="stv-row-m stv-col-3">轮次</span>
+            <span class="stv-row-m stv-col-4">做不完</span>
           </div>
           <!-- 🆕 2026-10-05：每行可摊开看**这个空间卡在哪**。数据早就在响应里
                （`per_tenant[].buckets`，服务端现算的），前端此前一个字节没读 ⇒ 这张表
@@ -181,8 +224,9 @@
                ⛔ 别把那句"没有做不完的轮次"省掉：展开出来一个空盒子，读的人分不清
                是"这个空间很干净"还是"展开坏了"。 -->
           <details v-for="p in perTenant" :key="p.tenant_id || '(空)'" class="stv-tw">
-            <summary class="stv-row">
+            <summary class="stv-row tbar">
               <span class="stv-row-k">{{ p.tenant_id || '（无空间）' }}</span>
+              <span class="stv-tbar-track" aria-hidden="true"><span v-if="p.unfinished" class="stv-tbar-fill" :style="{ width: bar(p.unfinished, p.turns) }"></span></span>
               <span class="stv-row-m">{{ p.turns }}</span>
               <span class="stv-row-m" :class="{ warn: p.unfinished > 0 }">{{ p.unfinished }}</span>
             </summary>
@@ -217,7 +261,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
-import { num, pct, dur } from '../lib/statfmt.js'
+import { num, pct, dur, bar } from '../lib/statfmt.js'
 
 const app = useAppStore()
 
@@ -264,12 +308,26 @@ const perTenant = computed(() => (data.value && data.value.per_tenant) || [])
 const since = computed(() => (data.value && data.value.window && data.value.window.since) || '')
 const turns = computed(() => Number(totals.value.turns || 0))
 
-/* 分桶按服务端给的**固定顺序**摆（不按数值排序）：顺序稳定才看得出"哪一桶动了"。 */
+/* 分桶按服务端给的**固定顺序**摆（不按数值排序）：顺序稳定才看得出"哪一桶动了"。
+   🆕 2026-10-21：每行带上**属于它的原文明细**（`texts`），展开那一行就能看到。
+   🔴 分组键是服务端给的 `r.bucket`，⛔ 不是前端按前缀再分一次 —— 那是第二份分类表，
+   而 `stats.py::_REASON_BUCKETS` 改一个字之后它不会跟着改、也不会有任何报错
+   （本屏末尾那条「口径的唯一真值是 agent/stats.py」说的就是这件事）。 */
 const bucketRows = computed(() => {
   const b = (data.value && data.value.buckets) || {}
-  return Object.keys(BUCKET_LABELS).map(k => ({ key: k, label: BUCKET_LABELS[k], count: Number(b[k] || 0) }))
+  return Object.keys(BUCKET_LABELS).map(k => ({
+    key: k,
+    label: BUCKET_LABELS[k],
+    count: Number(b[k] || 0),
+    texts: reasons.value.filter(r => r.bucket === k),
+  }))
 })
 const otherCount = computed(() => Number(((data.value && data.value.buckets) || {}).other || 0))
+/* 分桶条的分母 = 服务端给的 `unfinished_total`（八桶之和）。
+   ⚠️ ⛔ 别拿 `totals.unfinished` 顶替：两者今天相等，但分桶表的真值是它**自己**
+   那一份 —— 将来服务端若把某类结局从分桶里单独拎出去，用错分母会让所有条**一起变长**，
+   而屏上没有任何东西会报错。分母为 0 时模板整条不画（见 `bar()` 的注释）。 */
+const unfinishedTotal = computed(() => Number(((data.value && data.value.buckets) || {}).unfinished_total || 0))
 const traceGap = computed(() => Math.max(0, Number(cov.value.turns || 0) - Number(cov.value.turns_with_trace || 0)))
 const iterGap = computed(() => Math.max(0, Number(cov.value.turns || 0) - Number(cov.value.turns_with_iter || 0)))
 

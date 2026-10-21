@@ -315,7 +315,14 @@ def overview(*, tenant_id: str | None = None, days: int = DEFAULT_WINDOW_DAYS) -
         "totals": out_totals,
         "buckets": {**buckets, "unfinished_total": totals["unfinished"]},
         "unfinished_reasons": [
-            {"text": k, "count": v}
+            # 🆕 2026-10-21：每条原文带 **`bucket`** —— 界面把它挂到对应的桶行上
+            # （「为什么做不完」那八行可展开看自己的原文）。
+            # 🔴 它**必须由服务端给出**：前端自己按前缀分类就是**第二份分类表**，
+            # 而 `_REASON_BUCKETS` 改一个字之后，那张表不会跟着改、也不会报错 ——
+            # 原文明细存在的理由正是"发现多了一个没归类的说法"，它自己不能先猜一遍。
+            # ⚠️ 用的是**同一个** `classify_unfinished()`（对非空文本幂等），
+            # ⛔ 不在这里另写一份前缀表。
+            {"text": k, "count": v, "bucket": classify_unfinished(k)}
             for k, v in sorted(reasons.items(), key=lambda kv: -kv[1])
         ],
         "cross_check": {

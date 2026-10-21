@@ -2619,7 +2619,14 @@ body.col-resizing iframe{pointer-events:none}
    各自只出现在对应那条横幅里，后代限定不带来任何约束，却让这条合并规则的锚点
    不顶格 ⇒ 上面那条判据读不到它。 */
 .stv-scope-ico,.skv-scope-ico,.ev-scope-ico{
-  width:15px;height:15px;flex-shrink:0;margin-top:2px;color:var(--c-accent)}
+  width:15px;height:15px;flex-shrink:0;margin-top:2px;color:var(--c-accent);
+  display:inline-flex;align-items:center;justify-content:center}
+/* 🔴 同 `.stv-h-ico svg` 那条：`I()` 发的行内 18px 只有 `!important` 压得住，
+   否则这一枚在 15px 的盒子里向右多出 3px、把与文字之间的间距吃掉。
+   ⚠️ 三屏（统计 / 评估 / 效果评估）一起改：这条规则本来就是共用的，
+   只改其中一屏 ⇒ 三条横幅的形态不再一致（那正是这条规则存在的理由）。 */
+.stv-scope-ico svg,.skv-scope-ico svg,.ev-scope-ico svg{
+  width:15px!important;height:15px!important;display:block}
 .stv-bar{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-bottom:14px}
 .stv-lab{font-size:12px;color:var(--c-text-muted)}
 .stv-sel{font-size:12px;padding:5px 8px;border-radius:var(--radius-sm);
@@ -2662,8 +2669,12 @@ body.col-resizing iframe{pointer-events:none}
    ⚠️ 尺寸**刻意比正文还小**（13px vs 标签 11px 的字高）—— 它是路标，不是主角，
    ⛔ 别调大到与数字抢视线。配色走 `--c-accent`（主色，⛔ 非语义色 —— 八枚图标**同色**，
    不暗示任何档位差别）。 */
-.stv-k{display:flex;align-items:center;gap:var(--space-1);font-size:11px;color:var(--c-text-muted);margin-bottom:6px}
-.stv-k-ico{width:13px;height:13px;flex-shrink:0;color:var(--c-accent)}
+.stv-k{display:flex;align-items:center;gap:var(--space-2);font-size:11px;color:var(--c-text-muted);margin-bottom:6px}
+/* 🔴 同 `.stv-h-ico` 那条：行内 18px 的 svg 撑破了 13px 的盒子 —— 在 `--space-1`（4px）
+   的 gap 下它**真的压到字上**，看起来就是"图标与标签之间没有间距"。 */
+.stv-k-ico{display:inline-flex;align-items:center;justify-content:center;
+  width:13px;height:13px;flex-shrink:0;color:var(--c-accent)}
+.stv-k-ico svg{width:13px!important;height:13px!important;display:block}
 .stv-v{font-size:22px;font-weight:700;letter-spacing:-.5px;line-height:1.2;font-variant-numeric:tabular-nums;color:var(--c-text)}
 .stv-v.warn{color:var(--c-danger-text)}
 .stv-u{font-size:13px;font-weight:500;color:var(--c-text-muted)}
@@ -2676,11 +2687,22 @@ body.col-resizing iframe{pointer-events:none}
 .stv-sec{padding:16px 18px;margin-bottom:14px;border:1px solid var(--c-border);
   border-radius:var(--radius);background:color-mix(in srgb,var(--c-surface) 74%,transparent);box-shadow:var(--shadow-sm);
   -webkit-backdrop-filter:blur(14px) saturate(150%);backdrop-filter:blur(14px) saturate(150%)}
-.stv-h{display:flex;align-items:center;gap:var(--space-2);font-size:13px;font-weight:600;color:var(--c-text-secondary);margin:18px 0 4px}
+.stv-h{display:flex;align-items:center;gap:var(--space-3);font-size:13px;font-weight:600;color:var(--c-text-secondary);margin:18px 0 4px}
 /* 卡片内那条 h3 的上边距归零：间距改由卡片自己的 `padding` 出，否则首行文字
    离卡顶只有 `14-18` 那点差值，看着像"标题漏到卡外面了"。 */
 .stv-sec .stv-h{margin-top:0}
-.stv-h-ico{width:14px;height:14px;flex-shrink:0;color:var(--c-accent)}
+/* 🔴 2026-10-21（用户：「各小标题前方的 svg 与标题文字没有间距，而且没有水平垂直（居中）」）：
+   尺寸**写在 span 上是不够的** —— `icons.js` 的 `I()` 给每枚 svg 发了**行内**
+   `style="width:18px;height:18px;vertical-align:middle"`，行内样式优先于任何不带
+   `!important` 的选择器 ⇒ span 是 14px、里面那枚 svg **照样 18px**：
+   向右溢出 4px 把 `gap` 吃掉（看着就是"贴在一起"）、上下各溢出 2px
+   （`align-items:center` 居中的是那个 14px 的盒子，不是里面真正画出来的图）。
+   ⇒ 尺寸必须落在 `svg` 上并带 `!important`（同 `.think-ico svg` / `.fl-ico svg` 那一族），
+   外层则用 `inline-flex` 把那个盒子收成"刚好包住图"，居中才谈得上。
+   ⚠️ 这不是风格问题：`build` / 结构断言 / SSR 全都看不见行内样式的优先级。 */
+.stv-h-ico{display:inline-flex;align-items:center;justify-content:center;
+  width:14px;height:14px;flex-shrink:0;color:var(--c-accent)}
+.stv-h-ico svg{width:14px!important;height:14px!important;display:block}
 .stv-note{font-size:11px;line-height:1.75;color:var(--c-text-muted);margin-bottom:8px}
 /* 计数行：三列（名 / 主值 / 副值）。`min-width:0` 让长空间名截断而不是撑破列。 */
 .stv-rows{border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow:hidden;background:var(--c-surface-alt)}
@@ -2713,6 +2735,87 @@ body.col-resizing iframe{pointer-events:none}
 .stv-row-m.warn{color:var(--c-danger-text);font-weight:600}
 .stv-gap{font-size:11px;font-weight:400;color:var(--c-text-muted);margin-left:6px}
 
+/* ═══ 🆕 2026-10-21：统计屏的三处条形图 ═══
+   起因（用户）：「统计页，我觉得文字太密了」。这一屏原本是 20 行「名字 + 右对齐数字」，
+   而其中三块的数字**都挂在同一个分母上** ⇒ 条本来就是它们该有的形状。
+   🔴 三条共同的纪律：
+     ① **不引图表库**：本工程 `dependencies` 只有 vue/pinia/marked/dompurify。
+        一条 `width:%` 的 div 就够 —— 引库要进构建、进产物、进体积闸门，收益是负的。
+     ② **条不承载唯一的真值**：每一处条旁边**都留着原来的数字**。条负责"扫一眼"，
+        数字负责"读准"，⛔ 别为了省行数把数字删掉。
+     ③ **零 / 未知不画条**（模板 `v-if`）：一条 0% 的灰道会被读成"有那么一点"，
+        正是这一屏开头那条三态纪律要防的东西。
+   ⚠️ 类名**刻意不叫 `.stv-bar`** —— 那个已经被顶部工具条占了（同前缀撞名会静默串样式）。
+   🔴 颜色一律走 token：中性主色 `--c-accent` / 失败 `--c-danger` / 成功 `--c-success`。
+      ⛔ 不写 hex（`test_浅底深字只准出现在_token_定义行` 会红，且本屏是半透明卡片底）。
+   ⚠️ 轨道用 `--c-text-muted` 的 12% 混合（与表头同一做法），⛔ 不用半透明白：
+      深色主题下白色低透明度几乎看不见（同 TracePanel 统计卡那条教训）。 */
+
+/* ① 分桶八行：名 / 条 / 数。标签列**不参与拉伸**（`minmax(96px,160px)`）——
+   否则最长的桶名会把所有条一起压短，八条之间就不可比了。
+   🆕 2026-10-21：整行是 `<details class="stv-bw">`，`summary` 才是这一行。
+   ⇒ 横线挂在 `.stv-bw` 上（同 `.stv-tw` 的做法），`.stv-brow` 自己是 `summary`、
+   永远是第一个孩子，所以它那条 `:first-child` 会把边框去掉，⛔ 别两处都留（双线）。 */
+.stv-bw{border-top:1px solid var(--c-border)}
+.stv-bw:first-child{border-top:none}
+.stv-bw>summary{list-style:none;cursor:pointer}
+.stv-bw>summary::-webkit-details-marker{display:none}
+/* 展开态给一点底色（同 `.stv-tw`）：否则看不出"这一行正摊开着"。
+   ⚠️ 8% 是 `--c-text-muted` 的混合，浅色下刻意比表头那条还淡 —— 它只是状态提示，
+   上面还有一条 8px 的彩色条要读。 */
+.stv-bw[open]>summary{background:color-mix(in srgb,var(--c-text-muted) 12%,transparent)}
+.stv-brow{display:grid;grid-template-columns:minmax(96px,160px) minmax(0,1fr) 56px;gap:var(--space-3);
+  align-items:center;padding:7px 12px;font-size:12px;border-top:1px solid var(--c-border)}
+.stv-brow:first-child{border-top:none}
+.stv-brow-k{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--c-text-secondary)}
+.stv-brow-track{height:8px;border-radius:var(--radius-pill);overflow:hidden;
+  background:color-mix(in srgb,var(--c-text-muted) 12%,transparent)}
+.stv-brow-fill{display:block;height:100%;border-radius:var(--radius-pill);background:var(--c-accent)}
+.stv-brow-v{text-align:right;font-variant-numeric:tabular-nums;color:var(--c-text)}
+/* 兜底桶（`other`）非零 ⇒ 整行转红：它非零是"分桶表没跟上"，与"其它"不是一回事。
+   ⚠️ 状态类挂在 `<details class="stv-bw">` 上（不是 `summary`）⇒ 选择器以 `.stv-bw` 起头。 */
+.stv-bw.warn .stv-brow-k,.stv-bw.warn .stv-brow-v{color:var(--c-danger-text);font-weight:600}
+.stv-bw.warn .stv-brow-fill{background:var(--c-danger)}
+/* 零桶**压暗不隐藏**：行数恒定才看得出"桶少了"（同 `.stv-row.zero` 的理由）。 */
+.stv-bw.zero .stv-brow-v{color:var(--c-text-muted);font-weight:400}
+/* 展开出来的原文：缩进一档 + 换底色，从属于上面那一行（同 `.stv-tb` 的做法）。
+   ⚠️ 只覆盖**嵌套位置**上的那份 `.stv-raw`，基类（含 `max-height` 上限）保持原样 ——
+   某些桶的说法可能很多，那一档上限仍然承重。 */
+.stv-bw .stv-raw{margin-top:0;border:none;border-top:1px solid var(--c-border);
+  border-radius:0;padding-left:24px;background:var(--c-surface)}
+/* 🔴 展开出来必须**有话说**：空盒子会让人分不清"这一桶是空的"还是"展开坏了"。 */
+.stv-bw-none{padding:6px 12px 8px 24px;background:var(--c-surface);border-top:1px solid var(--c-border);
+  font-size:11px;line-height:1.75;color:var(--c-text-muted)}
+
+/* ② 换招：一条两段（成功 / 仍失败）。两段各自的 `width` 由 `bar()` 分开算，
+   四舍五入的半格由 flex 吸收 —— ⛔ 别在这里再算一次比例。 */
+.stv-af-track{display:flex;height:10px;border-radius:var(--radius-pill);overflow:hidden;
+  background:color-mix(in srgb,var(--c-text-muted) 12%,transparent)}
+.stv-af-seg{display:block;height:100%}
+.stv-af-seg.ok{background:var(--c-success)}
+.stv-af-seg.bad{background:var(--c-danger)}
+.stv-af-legend{display:flex;flex-wrap:wrap;gap:var(--space-4);margin-top:8px;
+  font-size:12px;color:var(--c-text-secondary)}
+.stv-af-key{display:flex;align-items:center;gap:var(--space-2)}
+.stv-af-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.stv-af-dot.ok{background:var(--c-success)}
+.stv-af-dot.bad{background:var(--c-danger)}
+.stv-af-foot{margin-top:8px;font-size:11px;line-height:1.75;color:var(--c-text-muted)}
+.stv-af-none{font-size:11px;line-height:1.75;color:var(--c-text-muted)}
+
+/* ③ 「按空间」：只改**这一行**的列模板（`.stv-row.tbar`），⛔ 不动 `.stv-row` 本体 ——
+   覆盖率 / 换招两节还在用它，而 `agentstats_struct_check.js` 逐字钉着
+   `grid-template-columns:1fr 90px 90px`。那张表现在是四列（多了「条」这一列），
+   判据与它那条注释同批更新（见检查文件里那条断言的新文案）。
+   🔴 条长 = `unfinished / turns`，分子分母都在**同一行** ⇒ 3/3 与 300/300 一样长；
+   跨空间的绝对量仍由「轮次」那一列表达，⛔ 别让条长去表达绝对量。 */
+.stv-row.tbar{grid-template-columns:minmax(110px,1fr) minmax(60px,1.4fr) 70px 80px}
+.stv-col-3{grid-column:3}
+.stv-col-4{grid-column:4}
+.stv-tbar-track{height:8px;border-radius:var(--radius-pill);overflow:hidden;align-self:center;
+  background:color-mix(in srgb,var(--c-text-muted) 12%,transparent)}
+.stv-tbar-fill{display:block;height:100%;border-radius:var(--radius-pill);background:var(--c-danger)}
+
 /* 🆕 2026-10-05：「按空间」每行可摊开看**这个空间卡在哪**。详情数据服务端**早就算好了**
    （`agent/stats.py` 的 `per_tenant[].buckets`），前端此前一个字节没读 ⇒ 这张表只说得
    出"哪个空间做不完多"，说不出"卡在哪"，而答案就在同一个响应里。
@@ -2734,10 +2837,11 @@ body.col-resizing iframe{pointer-events:none}
 .stv-tb-row{display:flex;gap:var(--space-3);font-size:11px;line-height:1.75;color:var(--c-text-secondary)}
 .stv-tb-v{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--c-text-muted)}
 .stv-tb-none{font-size:11px;line-height:1.75;color:var(--c-text-muted)}
-/* 🔴 高度上限是**承重**的（2026-10-05 补）：这里一行一种失败说法，服务端多几种
-   就会把下面「覆盖率」「失败之后换招了吗」「按空间」三节推到几屏之外，
-   而它们与这份明细是同一次阅读里要一起看的东西。同一条形状在 `.ev-pick` 里
-   已经解过（`max-height` + 内部滚），文案都通用 ⇒ ⛔ 别把它改回 `overflow:hidden`。 */
+/* 🔴 高度上限仍然**承重**（2026-10-05 起，2026-10-21 改了位置但没改理由）：
+   原先它是屏上一整块总表，服务端多几种说法就把下面三节推到几屏之外；现在它挂进
+   **每个桶的展开区**，同一条风险换了个位置 —— 某个桶自己就能攒出几十种说法。
+   同一条形状在 `.ev-pick` 里已经解过（`max-height` + 内部滚），文案通用
+   ⇒ ⛔ 别把它改回 `overflow:hidden`。 */
 .stv-raw{margin-top:10px;border:1px solid var(--c-border);border-radius:var(--radius-sm);overflow-y:auto;max-height:260px;background:var(--c-surface-alt)}
 /* 表头钉在滚动容器顶上（同 `.ev-pick-h` 那套）：滚到第 8 种说法时还得知道这列是"条数"。 */
 .stv-raw-t{padding:7px 12px;font-size:11px;font-weight:600;color:var(--c-text-muted);background:color-mix(in srgb,var(--c-text-muted) 12%,transparent);position:sticky;top:0;z-index:1}
@@ -2936,13 +3040,6 @@ body.col-resizing iframe{pointer-events:none}
    形态不一致会让读者以为那条不重要。先逐字对齐，再合并成共用规则。 */
 
 
-/* 诚实条款（设计稿 §5.4）：**不是折叠块**，是阅读前提。 */
-.ev-honest{padding:10px 14px;border-radius:var(--radius-sm);border:1px solid var(--c-border);
-  background:var(--c-surface-alt);margin-bottom:14px;font-size:12px;line-height:1.75}
-.ev-honest-h{display:flex;align-items:center;gap:var(--space-2);font-weight:600;margin-bottom:4px}
-.ev-honest-ico{width:14px;height:14px;flex-shrink:0;color:var(--c-accent)}
-.ev-honest ul{margin:0;padding-left:18px;color:var(--c-text-muted)}
-
 .ev-card{padding:14px 16px;border-radius:var(--radius-sm);border:1px solid var(--c-border);
   background:var(--c-surface);margin-bottom:14px}
 .ev-card-h{display:flex;align-items:center;gap:var(--space-2);font-size:13px;font-weight:600;
@@ -3046,6 +3143,20 @@ body.col-resizing iframe{pointer-events:none}
 .ev-side-a{margin-top:4px;word-break:break-word;max-height:96px;overflow:auto}
 .ev-side-err{color:var(--c-danger-text);margin-top:4px}
 .ev-side-w{color:var(--c-text-muted);margin-top:4px}
+/* 🆕 人工评分（§5.4「哪边好由人看」）。三档 + 清除，**逐格**出现。
+   ⚠️ 选中态只用 `--c-accent-light` 底 + 主题色描边：⛔ 别借红/绿 ——
+   那两个在别处已经承载"失败/成功"的语义，借用会让"评了差"看起来像"出错了"。 */
+.ev-rate{display:flex;align-items:center;gap:var(--space-1);flex-wrap:wrap;margin-top:8px}
+.ev-rate-k{font-size:11px;line-height:1.6;color:var(--c-text-muted)}
+.ev-rate-b{font:inherit;font-size:11px;line-height:1.6;padding:1px 7px;cursor:pointer;
+  color:var(--c-text-secondary);background:transparent;border:1px solid var(--c-border);
+  border-radius:var(--radius-xs)}
+.ev-rate-b:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-accent)}
+.ev-rate-b.on{background:var(--c-accent-light);border-color:var(--c-accent);
+  color:var(--c-accent);font-weight:600}
+.ev-rate-b:disabled{cursor:default;opacity:.5}
+.ev-rate-clear{margin-left:2px}
+.ev-rate-by{font-size:11px;line-height:1.6;color:var(--c-text-muted);margin-top:4px}
 
 /* 🆕 ③b 改动前后的时间线（批 14 §4.2）。⛔ 这一块与配对表同一条契约：
    只并排**当时的事实**，不出现"改善 / 胜出 / 幅度"这类字样（`eval_report.py` 抬头）。
@@ -3067,6 +3178,9 @@ body.col-resizing iframe{pointer-events:none}
 .ev-tl-v.k-none{color:var(--c-text-muted)}
 .ev-tl-note{font-size:12px;line-height:1.75;margin-top:6px}
 .ev-tl-act{margin-top:8px;width:100%}
+/* 🆕 2026-10-21：默认只有尾部窗口，更早的段收在下面这颗按钮后面。
+   ⚠️ 它**不是**"加载更多"（数据早就在了），只是把已经渲染的段显示出来。 */
+.ev-tl-more{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;margin-top:8px}
 /* 🆕 批 14b：**变更格**（时间线的尾端："改了但还没跑回放"那一格）。
    🔴 **⛔ 不改宽、⛔ 不改字号、⛔ 不用 `opacity`** —— 段与段必须同形，
    否则版式会被读成"哪一格更重要"（同上面 `.ev-tl-seg` 那条注释）；
@@ -3075,6 +3189,105 @@ body.col-resizing iframe{pointer-events:none}
 .ev-tl-chg{border-left:2px solid var(--c-text-muted);padding-left:7px}
 .ev-tl-i-chg{font-size:11px;line-height:1.6;border:1px solid var(--c-border);
   border-radius:var(--radius-xs);padding:0 3px}
+
+/* ── 🆕 2026-10-21 主从布局（A 层）──────────────────────────────────────────
+   原先是**五张卡纵向排到底**：选集合 → 发起 → 回放列表 → 报告 → 对比。
+   那是**实现流水线**的顺序，不是用户问题的顺序 —— 用户来这一屏要的是
+   「我改完之后有没有把它弄坏」，而时间线被埋在第三张卡的最底下、还要手点刷新。
+   现在：左栏 = 选集合 / 回放 / 发起（都是"对准一次评估"的输入），
+   右栏 = 结果（改动前后 / 用例 / 报告 / 对比），同一时刻只读一块。
+   ⚠️ 右栏四块用 `v-show` 而不是 `v-if` —— 渲染烟测只 SSR 一遍，要一次看到四块；
+      用户视角仍是"切一块"（隐藏的块 `display:none`，不占位）。
+   ⚠️ 窄屏回落到单列整屏一滚（本仓既有纪律：⛔ 不做双栏各自滚）。 */
+/* 🔴 2026-10-21（用户：「全屏不需要支持滚动」）：这一屏**自己不再滚**。
+   共享骨架（`.stats-view,.skv-view,.ev-view`）给的是 `overflow-y:auto`，
+   这里**只覆盖本屏**（⛔ 不动那条共用规则 —— 另两屏仍要整屏滚）。
+   分配方式：标题/横幅固定高度，`.ev-layout` 吃掉剩余高度；
+   左栏「历次回放」与右栏当前页签各自滚内部，卡片底边贴着屏幕下方（只剩 padding）。 */
+.ev-view{display:flex;flex-direction:column;overflow:hidden;padding-bottom:17px}
+.ev-scope{flex-shrink:0}
+.ev-layout{display:grid;grid-template-columns:300px minmax(0,1fr);
+  grid-template-rows:minmax(0,1fr);gap:var(--space-4);flex:1;min-height:0}
+.ev-rail{min-width:0;min-height:0;display:flex;flex-direction:column;
+  gap:var(--space-2);overflow:hidden}
+.ev-rail .ev-sel{max-width:100%;width:100%}
+.ev-rail .ev-inp{min-width:0;width:100%}
+.ev-rail-meta{display:flex;align-items:center;justify-content:space-between;
+  gap:var(--space-2);font-size:12px;line-height:1.75;color:var(--c-text-muted)}
+.ev-rail-note{font-size:12px;line-height:1.75;margin-top:6px}
+.ev-main{min-width:0;min-height:0;display:flex;flex-direction:column}
+.ev-pane{margin-bottom:0;flex-shrink:0}
+/* 左栏第二张卡（回放 + 发起）吃掉剩余高度：卡头/对比栏/发起表单固定，
+   **只有回放列表**内部滚 —— 发起按钮不该被一长串历史推到屏幕外。 */
+.ev-rail>.ev-pane:last-child{flex:1 1 auto;min-height:0;display:flex;
+  flex-direction:column;overflow:hidden}
+/* 卡内除列表外的每一块（卡头 / 对比栏 / 帮助 / 发起表单）**不许被压扁**：
+   flex 子项默认可以缩到 0，表现为文字被裁掉而没人报错。
+   ⛔ 只有回放列表是可伸缩的那一块。 */
+.ev-rail>.ev-pane:last-child>*{flex-shrink:0}
+.ev-rail>.ev-pane:last-child>.ev-runs{flex:1 1 auto;flex-shrink:1;min-height:0;
+  overflow-y:auto}
+/* 右栏：页签固定，当前页签的卡吃掉剩余高度并在**卡内**滚动。
+   ⚠️ 那个"先建或选一个评估集"的提示卡不参与拉伸（`.ev-res-prompt`），
+   否则 setId 之前会是一张撑满整屏的空卡。 */
+.ev-res{flex:1 1 auto;min-height:0;overflow-y:auto;margin-bottom:0}
+.ev-res-prompt{flex:0 0 auto;margin-bottom:0}
+@media (max-width:1080px){
+  /* 窄屏：右栏在下，整块布局作为**卡外的一个**滚动区（页面本身仍不滚）。 */
+  .ev-layout{display:flex;flex-direction:column;overflow-y:auto}
+  .ev-rail,.ev-main,.ev-res,.ev-res-prompt{flex:none;min-height:auto;overflow:visible}
+  .ev-rail{overflow:visible}
+  .ev-rail>.ev-pane:last-child .ev-runs{max-height:320px;overflow-y:auto}
+}
+
+.ev-tabs{display:flex;gap:var(--space-1);flex-wrap:wrap;margin-bottom:10px}
+.ev-tab{font-size:12px;line-height:1.6;padding:5px 12px;border-radius:var(--radius-xs);
+  border:1px solid var(--c-border);background:var(--c-surface);color:var(--c-text-muted);
+  cursor:pointer}
+.ev-tab:hover:not(:disabled){color:var(--c-text);border-color:var(--c-text-muted)}
+/* 🔴 选中态只用强调色描边 + 浅底：⛔ 不用 success/danger —— 四个页签里没有哪个
+   "更好"或"出错"，它们只是同一屏的四种看法。 */
+.ev-tab.active{color:var(--c-accent);border-color:var(--c-accent);
+  background:var(--c-accent-light)}
+.ev-tab:disabled{color:var(--c-text-muted);cursor:default}
+
+/* 左栏的回放列表：每条一行，勾选框在左、动作在下一行。
+   ⚠️ 勾选 != 选中报告：勾选只服务于「对比这两次」，看报告是另一颗按钮。 */
+.ev-runs{display:flex;flex-direction:column;gap:var(--space-2)}
+.ev-run{display:flex;gap:var(--space-2);align-items:flex-start;padding:8px 11px;
+  border:1px solid var(--c-border);border-radius:var(--radius-xs);
+  background:var(--c-surface-alt);min-width:0}
+.ev-run.on{border-color:var(--c-accent)}
+.ev-run-pick{flex-shrink:0;cursor:pointer}
+.ev-run-pick input{cursor:pointer}
+.ev-run-main{flex:1;min-width:0}
+.ev-run-top{display:flex;align-items:center;gap:var(--space-1);min-width:0}
+.ev-run-name{flex:1;font-size:12px;font-weight:600;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.ev-run-meta{font-size:11px;line-height:1.6;color:var(--c-text-muted);
+  font-variant-numeric:tabular-nums}
+.ev-run-act{display:flex;gap:var(--space-1);flex-wrap:wrap;margin-top:6px}
+.ev-side-tag{font-size:11px;line-height:1.6;padding:0 3px;flex-shrink:0;
+  border-radius:var(--radius-xs);background:var(--c-accent-light);color:var(--c-accent)}
+.ev-cmpbar{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;
+  margin-top:10px}
+
+/* 「改了但还没跑回放」—— 时间线尾端的补跑入口。
+   ⚠️ 左侧那条 2px 实线是**形状**上的提示（与变更格的左边线同源），
+   ⛔ 不是"严重程度"：这是一条待办，不是故障。 */
+.ev-pending{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;
+  padding:8px 11px;margin-bottom:10px;font-size:12px;line-height:1.75;
+  border:1px solid var(--c-accent);border-left:2px solid var(--c-accent);
+  border-radius:var(--radius-xs);background:var(--c-accent-light)}
+
+/* 对比表的筛选 + 差异标签。🔴 标签只描述"两边判定一不一样"，
+   ⛔ 不出现"更好 / 改善 / 胜出"（设计稿 §5.4）—— 所以它用强调色而不是危险色：
+   差异**不是错误**，只是"这一条值得人看一眼"。 */
+.ev-filter{display:flex;gap:var(--space-1);flex-wrap:wrap;margin-bottom:10px}
+.ev-diff{font-size:11px;line-height:1.6;margin-top:2px;color:var(--c-text-muted)}
+.ev-diff.k-diff{color:var(--c-accent)}
+.ev-diff.k-miss{font-style:italic}
+.ev-hist-q{flex:1;min-width:120px;max-width:260px}
 
 /* ── 🆕 「文件」屏（2026-10-06，设计稿 `agent-attachment-design.md` §10）────
    复用 `.tk-*` 那一套（按钮/提示/微字），这里只加"一行文件"自己的形状。
