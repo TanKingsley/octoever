@@ -346,6 +346,10 @@ ALLOW_EXECUTION=true
 - **`JWT_SECRET`**：不填的话程序启动时会打印 `❌ JWT_SECRET 仍为默认开发密钥...` 然后退出，这是**故意**的安全保护，不是 bug。
 - **`FORWARDED_ALLOW_IPS`**：🔴 **这条现在是「不填就关」**（`main.py:800` 的 `proxy_headers=bool(settings.forwarded_allow_ips)`）。老文档说「v0.25.x 起默认开启」，**那个说法已经作废了** —— 现在默认**不信任**任何 `X-Forwarded-*`，这是刻意的：`forwarded_allow_ips="*"` 会让任意客户端伪造 XFF 绕过每 IP 限流。经 Nginx 部署时填**代理的 IP**（容器网络下通常是 `172.17.0.1`，可用 `docker network inspect` 确认）。
 - **`MCP_ALLOWED_HOSTS`**：🔴 只要你要用**外部工具 / MCP 网关**，就必须把对外域名（以及**带端口的形式**，如 `你的域名:443`）加进去。漏了不是报错而是**静默全 421**，界面上表现为「工具怎么都连不上」。
+- **这三条会自检**（P0-6）：服务启动时从 `CORS_ORIGINS` 推出"对外来源"，若它是域名而
+  `FORWARDED_ALLOW_IPS` 为空、或该域名不在 `MCP_ALLOWED_HOSTS` 里，日志里会打 **critical**；
+  `TEST_AUTH_BYPASS=1` 同样报 critical。⚠️ 它**只报不拦**（拦会误伤本地开发），
+  所以**启动日志不是唯一出口**：超管「生产就绪度」横幅会常驻这一项（扫码不会滚走）。
 - **`RERANKER_SERVICE_URL`**：Docker 部署下固定写 `http://reranker:8002`（容器间用服务名互通）。
 - **`REDIS_URL`**：**通常不用配**——compose 已内置 `redis` 容器并自动注入 `redis://redis:6379/0`。仅当改用外部 Redis 实例时才在这里覆盖。
 - **`MCP_EXT_STDIO_ENV`**：⚠️ **Docker 部署下保持出厂值不动**（它把 `HOME` 钉到数据卷、把 npm/uv 下载源钉到国内镜像）。只有**非 Docker 部署**才需要改它（见 [第 1 部分](#1-本地快速体验无-docker)）。

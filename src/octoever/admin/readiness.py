@@ -175,10 +175,34 @@ def _check_alertmanager() -> dict | None:
     }
 
 
+def _check_deploy() -> dict | None:
+    """部署三键不自洽（P0-6）—— 判据与启动日志**共用一份** `utils/deploy_consistency.py`。
+
+    三种故障的共同点是**不报错**：邀请链接变 http、外部工具全 421、测试旁路开着。
+    启动日志只在那一次启动里能看到（滚动之后没人翻），横幅是它们唯一常驻的出口。
+    """
+    try:
+        from ..utils.deploy_consistency import check as _deploy_check
+        issues = _deploy_check(settings.cors_origins, settings.forwarded_allow_ips,
+                               settings.mcp_allowed_hosts, settings.test_auth_bypass)
+    except Exception:  # noqa: BLE001 —— 自检异常不该让整份就绪度 500
+        return None
+    if not issues:
+        return None
+    return {
+        "key": "deploy_consistency",
+        "level": "critical" if any(i["level"] == "critical" for i in issues) else "warn",
+        "title": f"部署配置不自洽（{len(issues)} 项）",
+        "detail": " ".join(i["text"] for i in issues),
+        "action": "按 docs/deploy.md「域名 / 访问来源」一节逐条补齐，改完重启服务",
+        "href": "",
+    }
+
+
 def readiness_items() -> list[dict]:
     """汇总全部缺口项（无缺口 → []，横幅据此隐藏）。"""
     items: list[dict] = []
-    for check in (_check_backup, _check_alert_channels, _check_alertmanager):
+    for check in (_check_backup, _check_alert_channels, _check_alertmanager, _check_deploy):
         try:
             item = check()
         except Exception:  # noqa: BLE001 单检查异常 → 跳过该项，不让横幅误报 500

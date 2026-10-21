@@ -75,6 +75,20 @@ async def _app_lifespan(app: FastAPI):
     else:
         logger.warning("⚠️  测试认证旁路已启用 (TEST_AUTH_BYPASS=1)，生产环境请务必关闭！")
 
+    # 部署三键自洽检查（P0-6）：域名部署下这三种配错的**共同点是不报错** ——
+    # 邀请链接变 http、外部工具全 421、旁路开着却一切正常。判据与超管「生产就绪度」
+    # 横幅共用一份（`utils/deploy_consistency.py`），⛔ 别在这里另写一套条件。
+    try:
+        from octoever.utils.deploy_consistency import check as _deploy_check
+        for _it in _deploy_check(settings.cors_origins, settings.forwarded_allow_ips,
+                                 settings.mcp_allowed_hosts, settings.test_auth_bypass):
+            if _it["level"] == "critical":
+                logger.critical("⚠️  部署配置不自洽：%s", _it["text"])
+            else:
+                logger.warning("⚠️  部署配置不自洽：%s", _it["text"])
+    except Exception as e:  # noqa: BLE001 —— 自检失败不该拦住启动
+        logger.warning(f"⚠️  部署配置自检异常（忽略）: {e}")
+
     # 配置校验
     validation = validate_config()
     if not validation.ok:
