@@ -1513,7 +1513,10 @@ MUTATIONS = [
     #    它的 `rounds` 只挑 `round_*`，少一条起点就对不上）。
     ('R1 轮级起点事件不再发（`round_start` 消失）',
      'src/octoever/agent/loop.py',
-     '                _emit_round_start(emit, i, iters)\n',
+     # 🆕 批 9 给 `_emit_round_start` 加了 `omitted` / `flow_at` 两个关键字实参，
+     # 锚随之更新（判据不变：起点事件消失 ⇒ 起止不再成对）。
+     '                _emit_round_start(emit, i, iters, omitted=cx_budget["omitted"],\n'
+     '                                  flow_at=state["flow_at"])\n',
      '                pass\n',
      'tests/test_agent_loop.py::test_轮级起止事件_成对且收在工具之前'),
     # 🔴 失败那一轮不再收尾：只有**模型抛异常**这条支路能打到它 ⇒ 单独一条。
@@ -1521,7 +1524,9 @@ MUTATIONS = [
     #    「一个方法里两处分支各要一条」那条）。
     ('R2 模型失败那一轮不再收尾（`round_end` 少发）',
      'src/octoever/agent/loop.py',
-     '                    _emit_round_end(emit, i, iters, t_round, ok=False)\n',
+     # 🆕 `flow_at` 同上（批 ⑦ 加的）。只改失败那一支的锚 —— `ok=True` 那处是另一条支路。
+     '                    _emit_round_end(emit, i, iters, t_round, ok=False,\n'
+     '                                    flow_at=state["flow_at"])\n',
      '                    pass\n',
      'tests/test_agent_loop.py::test_model_failure_degrades_not_raises'),
     # ── 批 3（每轮用量落库）────────────────────────────────────
@@ -1530,20 +1535,33 @@ MUTATIONS = [
     #    是三种不同的故障，最后一种最贵（用户看到的是一条假失败）。
     ('U1 用量不再落库（`_note_round_usage` 那次调用消失）',
      'src/octoever/agent/loop.py',
+     # 🆕 批 9 把用量收成 `_entry` 之后分发（正文与合计共用同一份，⛔ 不调两次），
+     # 所以锚从"就地算"变成"从 `_entry` 写"。判据不变：这次写调用消失。
      '                    if getattr(acc, "tool_calls", None):\n'
-     '                        _note_round_usage(rounds, i, _round_usage(\n'
-     '                            acc, ctx.tenant_id, int((time.perf_counter() - t_round) * 1000)))\n',
+     '                        _note_round_usage(rounds, i, _entry,\n'
+     '                                          flow_at=state["flow_at"])\n',
      '                    pass\n',
      'tests/test_agent_loop.py::test_每轮用量落库_与正文合并不互相抹掉'),
     ('U2 正文写回整行替换（把同一行的用量抹掉）',
      'src/octoever/agent/loop.py',
+     # 🆕 批 ⑦ 给这一行加了 `flow_at`（与用量共用同一个合并函数）⇒ 锚扩到
+     # 含 `_merge_flow_at` 的那一行。替换版仍必须保留 `row` 这个名字，
+     # ⛔ 别让它落成 NameError —— 那样红的原因就变成"炸了"，不是"用量被抹掉"。
      '    row = next((r for r in rounds if r.get("iter") == iter_no), None)\n'
      '    if row is None:\n'
-     '        rounds.append({"iter": iter_no, "text": text})\n'
+     '        row = {"iter": iter_no, "text": text}\n'
+     '        rounds.append(row)\n'
      '    else:\n'
-     '        row["text"] = text\n',
+     '        row["text"] = text\n'
+     '    # 🆕 批 ⑦：**这一轮挂在流程的哪一步**（`(步号, 总步数)`，轮开始那一刻的快照）。\n'
+     '    # 与 `_note_round_usage` 共用同一个合并函数 ⇒ 两条写路口径不可能漂。\n'
+     '    _merge_flow_at(row, flow_at)\n',
      '    rounds[:] = [r for r in rounds if r.get("iter") != iter_no]\n'
-     '    rounds.append({"iter": iter_no, "text": text})\n',
+     '    row = {"iter": iter_no, "text": text}\n'
+     '    rounds.append(row)\n'
+     '    # 🆕 批 ⑦：**这一轮挂在流程的哪一步**（`(步号, 总步数)`，轮开始那一刻的快照）。\n'
+     '    # 与 `_note_round_usage` 共用同一个合并函数 ⇒ 两条写路口径不可能漂。\n'
+     '    _merge_flow_at(row, flow_at)\n',
      'tests/test_agent_loop.py::test_每轮用量落库_与正文合并不互相抹掉'),
     ('U3 算不出金额时兜成 `0.0`（把「不知道」画成「免费」）',
      'src/octoever/agent/loop.py',
@@ -1610,21 +1628,26 @@ MUTATIONS = [
      'src/octoever/agent/loop.py',
      # ⚠️ 锚**必须**从 `task_id` 那行起 —— 单看 `bstate` 那一行，
      #    `_race_tool_call`（`:1767`）的签名与它**逐字相同**（唯一性检查会拦下）。
+     # 🆕 批 11 / 批 17 给签名尾部补了 `*, store / row / forced` ⇒ 原锚里的
+     # `) -> tuple[...]` 已经不在 `bstate` 后面了。锚只取到 `bstate` 那一行为止：
+     # `task_id` 前缀保证唯一（`_race_tool_call` 的缩进与它不同）。
      ('                        task_id: str = "",\n'
       '                        deny_approval: bool = False,\n'
-      '                        bstate: _ToolBreaker | None = None) -> tuple[str, bool, int, int]:\n'),
+      '                        bstate: _ToolBreaker | None = None,\n'),
      ('                        task_id: str = "",\n'
       '                        deny_approval: bool = False,\n'
-      '                        bstate: _ToolBreaker | None = _ToolBreaker()) -> tuple[str, bool, int, int]:\n'),
+      '                        bstate: _ToolBreaker | None = _ToolBreaker(),\n'),
      'tests/test_agent_loop.py::test_without_bstate_nothing_is_retried_or_tripped'),
     ('R18 恢复路径把状态传下去（把用户那一次批准当成长期通行证）',
      'src/octoever/agent/loop.py',
+     # 🆕 批 17 给这两处补了 `forced=forced`（另一处是单行实参，这条锚只命中多行那处）。
+     # 变异仍只在末尾补 `bstate=bstate` ⇒ 判据同样是"恢复路径绝不带熔断状态"。
      ('                out, ok, elapsed_ms, attempts = await _run_one_tool(\n'
       '                    tc, specs, ctx, int(row.get("iter") or 0),\n'
-      '                    int(row.get("slot") or 0), emit, task_id)\n'),
+      '                    int(row.get("slot") or 0), emit, task_id, forced=forced)\n'),
      ('                out, ok, elapsed_ms, attempts = await _run_one_tool(\n'
       '                    tc, specs, ctx, int(row.get("iter") or 0),\n'
-      '                    int(row.get("slot") or 0), emit, task_id, bstate=bstate)\n'),
+      '                    int(row.get("slot") or 0), emit, task_id, forced=forced, bstate=bstate)\n'),
      'tests/test_agent_loop.py::test_resume_paths_never_pass_bstate'),
     ('R19 主循环不把状态传下去（本批的功能静默失效：永不重试、永不熔断）',
      'src/octoever/agent/loop.py',

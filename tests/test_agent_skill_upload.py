@@ -335,8 +335,10 @@ MUTATIONS = [
     (('N6 【归因值退回裸 version】未版本化印成 `None+ab12cd34` ⇒ '
       '`agent_turns.skill_versions` 里出现一个不存在的版本号'),
      'src/octoever/agent/skills/uploaded.py',
-     '    ver = skill.version or ATTR_UNVERSIONED',
-     '    ver = skill.version',
+     # 🆕 归因值后来抽成 `attributed_version()` 的一行 f-string（`ver` 那个中间变量
+     # 已经没了）⇒ 锚跟着换。变异语义不变：未版本化时印出字面 `None`。
+     '    return f"{skill.version or ATTR_UNVERSIONED}+{build_id(skill)}"\n',
+     '    return f"{skill.version}+{build_id(skill)}"\n',
      'tests/test_agent_skill_upload.py::test_unversioned_install_records_an_honest_attribution_key'),
     (('N7 【导出文件名把未版本化印成 `None`】用户拿到 `site_brief-None.zip` —— '
       '把"没写版本号"说成"版本叫 None"'),

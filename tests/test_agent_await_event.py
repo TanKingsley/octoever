@@ -1986,8 +1986,12 @@ MUTATIONS = [
         ]),
      ], 'tests/test_agent_await_event.py::test_a8_resume_on_a_waiting_task_is_409_in_plain_words'),
     ('M18 把 waiting_event 那一档并进 paused', 'src/octoever/agent/runner.py', [
-        ('            status, note = (STATUS_WAITING_EVENT,',
-         '            status, note = (STATUS_PAUSED,'),
+        # 🆕 终止分派表后来收成了 `_TERMINAL_BY_KIND` 字典 ⇒ 锚从元组赋值改成
+        # 字典条目。判据不变：这一档落 `paused` 会被本用例抓到。
+        ('    control.KIND_AWAIT: (STATUS_WAITING_EVENT,\n'
+         '                         "任务正在等待采集完成，采集结束后会自动继续。"),',
+         '    control.KIND_AWAIT: (STATUS_PAUSED,\n'
+         '                         "任务正在等待采集完成，采集结束后会自动继续。"),'),
      ], 'tests/test_agent_await_event.py::test_a10_the_await_branch_writes_waiting_event_not_paused'),
     ('M19 空 ref 也挂起', 'src/octoever/agent/loop.py', [
         ('    if not ref:\n        return "", ""\n    return spec.awaits_event, ref\n',

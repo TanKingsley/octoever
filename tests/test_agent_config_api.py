@@ -68,10 +68,13 @@ MUTATIONS = [
     # ⚠️ 2026-10-02（S3′）：锚**第四次**跟住源码 —— `scenario_ids` + `flow_id`
     #    合并成了 `skill_ids`（8 → 7 个名字）。变异**意图逐字未变**。
     ('C4 空请求守卫漏掉 disabled_skills（只带它就 400）',
+     # 🆕 批 9 往元组尾补了 `context_input_max` ⇒ 锚扩到那一行。
      '           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns",\n'
-     '                     "max_iters", "total_timeout_s", "skill_ids")):',
+     '                     "max_iters", "total_timeout_s", "skill_ids",\n'
+     '                     "context_input_max")):',
      '           for f in ("disabled_tools", "kb_ids", "context_turns",\n'
-     '                     "max_iters", "total_timeout_s", "skill_ids")):'),
+     '                     "max_iters", "total_timeout_s", "skill_ids",\n'
+     '                     "context_input_max")):'),
     ('C5 不校验键形状（废键静默入库）',
      '        skill_keys = _parse_disabled_skills(req.disabled_skills)',
      '        skill_keys = sorted(set(req.disabled_skills))'),
@@ -96,7 +99,9 @@ MUTATIONS = [
 
     # ── 🆕 2026-10-02 批：两个预算可配 ──────────────────────────────
     ('B1 读面的 `max_iters` 忽略租户值（改完界面数字不跟着变）',
-     '        "max_iters": iters if iters is not None else int(settings.agent_max_iters),',
+     # 🆕 读面现在回吐 precomputed 的 `eff_iters`（请求值 → 租户值 → 平台默认的三段回落）
+     # ⇒ 锚跟着换。变异仍把它压成平台默认，判据不变。
+     '        "max_iters": eff_iters,',
      '        "max_iters": int(settings.agent_max_iters),'),
     ('B2 读面的 `total_timeout_s` 忽略租户值（同一处，另一半）',
      '        "total_timeout_s": budget if budget is not None else float(settings.agent_total_timeout),',
@@ -119,9 +124,13 @@ MUTATIONS = [
      '        if False:\n'
      '            raise HTTPException(status_code=400, detail=mismatch)'),
     ('B5 空请求守卫漏掉两个新字段名（只带它 ⇒ 400，整个新组不可用）',
+     # 🆕 批 9 补了 `context_input_max`：它在，不等于两个预算字段在 —— 变异只摘
+     # `max_iters` / `total_timeout_s` / `skill_ids`，`context_input_max` 原样保留。
      '           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns",\n'
-     '                     "max_iters", "total_timeout_s", "skill_ids")):',
-     '           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns")):'),
+     '                     "max_iters", "total_timeout_s", "skill_ids",\n'
+     '                     "context_input_max")):',
+     '           for f in ("disabled_tools", "disabled_skills", "kb_ids", "context_turns",\n'
+     '                     "context_input_max")):'),
     ('B6 两个预算根本没落库（回吐看起来一切正常）',
      '        pair = _agent_cfg_store().set_budgets(\n'
      '            tenant_id, max_iters=iters, total_timeout_s=budget)',

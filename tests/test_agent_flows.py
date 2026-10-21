@@ -100,10 +100,13 @@ MUTATIONS = [
      '        text = _flow_step_block(spec, new, tool_names)'),
     ('F10 没挂流程也追加（空配置不再逐字节等价）',
      'src/octoever/agent/loop.py',
-     '    spec = flow.get("spec")\n    if spec is None:\n        return',
+     # 🔴 末尾必须带 `\n`：`step_block` 里那段是 `return None`，不带换行的话
+     #    这条锚会**同时命中两处**（`return` 是 `return None` 的前缀）。这是本仓
+     #    变异装置"锚必须唯一"那条检查真正拦下来的形状。
+     '    spec = flow.get("spec")\n    if spec is None:\n        return\n',
      '    spec = flow.get("spec")\n'
      '    if spec is None:\n'
-     '        spec = _flow_mounted({"flow_id": "data_qa_steps"}, [], ["nl2sql"], 99)'),
+     '        spec = _flow_mounted({"flow_id": "data_qa_steps"}, [], ["nl2sql"], 99)\n'),
     ('F11 快照不存流程（恢复必然从头再推一遍）',
      'src/octoever/agent/loop.py',
      '        "flow": flow,', '        "flow": None,'),
@@ -113,8 +116,12 @@ MUTATIONS = [
      '        return _flow_mounted({"flow_id": flow_id}, tool_names, [], max_iters)'),
     ('F13 空请求守卫漏掉 skill_ids（只带它 ⇒ 400，整个新组不可用）',
      'src/octoever/api/routes_agent.py',
-     '"max_iters", "total_timeout_s", "skill_ids")):',
-     '"max_iters", "total_timeout_s")):'),
+     # 🆕 元组尾后来补了 `context_input_max`（批 9），锚扩到它那一行；
+     # 变异只摘 `skill_ids`，其余字段原样保留。
+     '"max_iters", "total_timeout_s", "skill_ids",\n'
+     '                     "context_input_max")):',
+     '"max_iters", "total_timeout_s",\n'
+     '                     "context_input_max")):'),
     ('F14 写侧未知 id 静默丢掉（我点了保存、勾没勾上、也不报错）',
      'src/octoever/agent/skills/catalog.py',
      '        raise ValueError(f"平台没有这些「技能」：{\'、\'.join(unknown)}")',
@@ -127,8 +134,13 @@ MUTATIONS = [
      '        "skills": skills_cat,', '        "skills": None,'),
     ('F25 回吐漏掉流程那条（前端保存后勾自己跳掉，而库里是好的）',
      'src/octoever/api/routes_agent.py',
-     '        out["skill_ids"] = list(saved_scen) + ([saved_flow] if saved_flow else [])',
-     '        out["skill_ids"] = list(saved_scen)'),
+     # 🆕 上传那一批把回吐扩成三段（方案 / 流程 / 上传）⇒ 锚跟着换。
+     # 变异仍只摘「流程那条」，判据不变。
+     '        out["skill_ids"] = (list(saved_scen)\n'
+     '                            + ([saved_flow] if saved_flow else [])\n'
+     '                            + list(saved_ups))',
+     '        out["skill_ids"] = (list(saved_scen)\n'
+     '                            + list(saved_ups))'),
     ('F26 目录并表时不带 drive_mode（前端分不出哪条是流程 ⇒ 回退成"两块"）',
      'src/octoever/agent/skills/catalog.py',
      '        items.append({**it, "drive_mode": drive_mode_of(spec), "source": spec.source})',

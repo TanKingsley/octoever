@@ -1722,7 +1722,9 @@ MUTATIONS = [
      '        return (f"采集任务 {run_id} 这一页没有任何行（没有数据）。")',
      "tests/test_agent_loopback.py::test_snapshot_offset_past_the_end_is_not_no_data"),
     ("T4 去掉 <untrusted_document> 包裹", "src/octoever/agent/tools.py",
-     '    lines.append(f\'<untrusted_document source="crawl_run_snapshot run_id={run_id}">\')\n'
+     # 🆕 开标签后来与消费侧共用 `_SNAPSHOT_BLOCK_TAG` 常量（不再写字面量整串）⇒
+     # 锚跟着换。变异仍是把开/闭两条 append 全摘掉。
+     '    lines.append(f"{_SNAPSHOT_BLOCK_TAG} run_id={run_id}\\">")\n'
      "    lines += body\n"
      '    lines.append("</untrusted_document>")',
      "    lines += body",

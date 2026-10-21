@@ -275,17 +275,20 @@ def test_v6_old_rows_are_read_verbatim_and_never_rewritten():
 # ⚠️ 锚点必须在目标文件里**恰好出现一次**。
 MUTATIONS = [
     # ① "算不出摘要"那一支回落成裸版本号 ⇒ 形状退化（读侧分不出老行与新行）
+    # 🆕 摘要后来从 `attributed_version` 里抽成了独立的 `build_id()`（只回摘要、
+    # 不回版本号）⇒ 锚跟着换。变异语义不变：**算不出来时回落裸版本号**。
     ("C1 算不出摘要就回落裸版本", "src/octoever/agent/skills/uploaded.py",
      ('    if root is None or not root.is_dir() or skills_root() not in root.parents:\n'
-      '        return f"{skill.version}+{DIGEST_UNKNOWN}"'),
+      '        return DIGEST_UNKNOWN'),
      ('    if root is None or not root.is_dir() or skills_root() not in root.parents:\n'
       '        return skill.version')),
 
     # ② 摘要改用 mtime 算（= 拿 `_fingerprint` 当版本凭据，设计稿点名的"最贵的一个错"）
+    # 🆕 同上：`build_id()` 现在**只回摘要本身**（版本号由 `attributed_version` 拼）。
     ("C2 摘要改用 mtime（改内容不改 mtime 就检测不到）",
      "src/octoever/agent/skills/uploaded.py",
-     '        return f"{skill.version}+{dir_digest(root)[:8]}"',
-     '        return f"{skill.version}+{str(int(root.stat().st_mtime))[:8]}"'),
+     '        return dir_digest(root)[:8]',
+     '        return str(int(root.stat().st_mtime))[:8]'),
 
     # ③ 归因层开始判"哪边好"（`eval_report.py` 的模块级契约）
     ("C3 归因层产出结论", "src/octoever/agent/eval_report.py",
