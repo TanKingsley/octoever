@@ -1,3 +1,12 @@
+# 容器日志上限（P1-10）：默认 json-file 驱动**不轮转**，2 核 4G 那台盘小，
+# 一个跑飞的容器能把盘写满、然后整机一起挂（落盘失败比崩溃更难查）。
+# ⚠️ 改这里要 `docker compose up -d`（重建容器）才生效，`restart` 不算。
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   octoever:
     build:
@@ -52,6 +61,7 @@ services:
       - ./src:/app/src:ro
       - /etc/localtime:/etc/localtime:ro
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
       chromadb:
         condition: service_healthy
@@ -117,6 +127,7 @@ services:
       - ./src:/app/src:ro
       - /etc/localtime:/etc/localtime:ro
     restart: unless-stopped
+    logging: *default-logging
     command: python -m uvicorn octoever.reranker_service:app --host 0.0.0.0 --port 8002
     healthcheck:
       # 首次启动需从 HF 镜像下载 ~1.1GB 的 bge-reranker-base 模型，留足时间避免误判 unhealthy
@@ -171,6 +182,7 @@ services:
       - ./src:/app/src:ro
       - /etc/localtime:/etc/localtime:ro
     restart: unless-stopped
+    logging: *default-logging
     command: python -m octoever.asr_service
     healthcheck:
       # 🔴 未就绪时 /health 回 **503**（不是"200 + body 里一个字段"）—— 否则 `curl -sf`
@@ -207,6 +219,7 @@ services:
       - PERSIST_DIRECTORY=/chroma/chroma
       - ANONYMIZED_TELEMETRY=FALSE
     restart: unless-stopped
+    logging: *default-logging
     healthcheck:
       test: ["CMD", "bash", "-c", "echo >/dev/tcp/localhost/8000 || exit 1"]
       interval: 10s
@@ -238,6 +251,7 @@ services:
     volumes:
       - ./data/mysql:/var/lib/mysql
     restart: unless-stopped
+    logging: *default-logging
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-octoever-root-change-me}"]
       interval: 10s
@@ -259,6 +273,7 @@ services:
     #   - "6379:6379"
     command: redis-server --save '' --appendonly no  # 纯缓存语义：重启清空、不写盘
     restart: unless-stopped
+    logging: *default-logging
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s

@@ -1236,3 +1236,80 @@ MUTATIONS = [
      "            if decided != DECISION_REJECTED:\n",
      "tests/test_agent_approval.py::test_a_pending_or_missing_decision_fails_closed"),
 ]
+
+
+# ═══════════════════════════════════════════════════════════
+#  8. P1-9：任务控制与人工确认必须进审计
+# ═══════════════════════════════════════════════════════════
+
+def _capture_audit(monkeypatch):
+    """把 `audit()` 换成记录器（`routes_agent` 在函数内懒导入 ⇒ 改模块属性即可）。"""
+    import octoever.utils.audit_log as AuditMod
+    seen: list[tuple] = []
+    monkeypatch.setattr(AuditMod, "audit",
+                        lambda user, action, detail, ip="": seen.append((user, action, detail, ip)))
+    return seen
+
+
+def test_approve_is_audited_and_a_repeat_is_not(_api_user, monkeypatch,
+                                                _body_handed_over, _lease):
+    """🔴 批准进审计；**重复的 409 不进**（审计只记已经生效的动作）。
+
+    变异：① 去掉 `_decide` 里那句 `_audit_control(...)` ⇒ `seen` 为空 ⇒ 红；
+    ② 把它挪到 CAS 之前（连冲突也记）⇒ 第二条也会出现 ⇒ 红。
+    """
+    _open_the_gate(monkeypatch)
+    _st, tid, dec = _waiting_task(user="agent_user")
+    seen = _capture_audit(monkeypatch)
+    c = _api()
+
+    r = c.post(f"/api/v1/agent/tasks/{tid}/decisions/{dec['id']}/approve")
+    assert r.status_code == 200, r.text
+    assert len(seen) == 1, f"批准没进审计：{seen}"
+    user, action, detail, _ip = seen[0]
+    assert user == "agent_user"
+    assert action == "批准智能调度人工确认"
+    assert tid in detail and dec["id"] in detail and "接回执行体=是" in detail
+
+    r2 = c.post(f"/api/v1/agent/tasks/{tid}/decisions/{dec['id']}/approve")
+    assert r2.status_code == 409
+    assert len(seen) == 1, "被拒的重复批准进了审计（它什么都没改）"
+
+
+def test_reject_is_audited_under_its_own_action(_api_user, monkeypatch,
+                                                _body_handed_over, _lease):
+    """🔴 拒绝也进审计，且动作名与批准**分开** —— 合成一条就读不出"谁放行过"。
+
+    变异：两处共用同一个 action 串 ⇒ 本用例与上一条必有一条红。
+    """
+    _open_the_gate(monkeypatch)
+    _st, tid, dec = _waiting_task(user="agent_user")
+    seen = _capture_audit(monkeypatch)
+    c = _api()
+    r = c.post(f"/api/v1/agent/tasks/{tid}/decisions/{dec['id']}/reject")
+    assert r.status_code == 200, r.text
+    assert [a for _u, a, _d, _i in seen] == ["拒绝智能调度人工确认"]
+    assert tid in seen[0][2]
+
+
+def test_pause_is_audited_but_a_terminal_409_is_not(_api_user, monkeypatch):
+    """🔴 暂停进审计；对**已结束**的任务再暂停 ⇒ 409 且不进审计。
+
+    变异：① 去掉 `_request_control` 里那句 `_audit_control(...)` ⇒ 第一条红；
+    ② 挪到 `request_control` 之前（404/409 也记）⇒ 第二条红。
+    """
+    _open_the_gate(monkeypatch)
+    st = _store("agent_user")
+    tid = st.create("c00000000002", "问题", owner="replica-a")
+    seen = _capture_audit(monkeypatch)
+    c = _api()
+
+    r = c.post(f"/api/v1/agent/tasks/{tid}/pause")
+    assert r.status_code == 202, r.text
+    assert [a for _u, a, _d, _i in seen] == ["暂停智能调度任务"]
+    assert tid in seen[0][2]
+
+    st.finish(tid, status=STATUS_FAILED, owner="replica-a")
+    r2 = c.post(f"/api/v1/agent/tasks/{tid}/pause")
+    assert r2.status_code == 409, r2.text
+    assert len(seen) == 1, "被拒的控制请求进了审计"

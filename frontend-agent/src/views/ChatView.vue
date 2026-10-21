@@ -1498,6 +1498,23 @@ function fill(q) {
    （`tool` / `ok` / `elapsed_ms` / `summary`）—— 恢复出来必须和实时看到的长得一样，
    否则这个功能唯一要保证的事就没了。`args` 取自 `tool_call` 那一帧的同名字段。
    `trace` 里**没有 `idx`**（那是流内配对进度用的），下标用数组位置补。 */
+/* 🔴 **两条到达路径的唯一入口**（P1-5）：`done` 帧（实时）与 REST 轮次行（刷新恢复）。
+
+   此前这一小块在 `restore()` 与 `done` 分支各写一遍，而两边的**载荷键名不同**：
+   实时那份轨迹叫 `agent_trace`、恢复那份叫 `trace`；耗时一边叫 `total_elapsed_ms`、
+   另一边叫 `elapsed_ms`。于是「只改一处」的代价不是多写几行，而是**同一次调用在
+   同一屏上有两种说法** —— v0.112.0 就正是这么坏的（实时那一轮永远显示「未调用工具」）。
+   ⇒ 取键交给调用点（它们各自清楚自己的载荷），**归一放在这里一份**。
+   ⚠️ 缺键一律兜成 0 / 空数组（存量行、降级路径）；⛔ 别在该兜底处编默认值。 */
+function mergeMeta({ iters, elapsedMs, trace, rounds }) {
+  return {
+    iters: iters || 0,
+    total_elapsed_ms: elapsedMs || 0,
+    trace: trace || [],
+    rounds: rounds || [],
+  }
+}
+
 function restore(turns) {
   const out = []
   for (const t of turns) {
@@ -1535,14 +1552,15 @@ function restore(turns) {
       // 右栏 Trace 按 `iter` 并进轮分组 —— 回答「为什么又开了一轮」。
       // 🔴 **这一处与 `done` 分支那一处必须同时存在**：只做一处就是
       // 「实时有、刷新没有」（那一对不一致是本文件已经栽过的坑，见 `done` 里那段）。
-      // ⚠️ `|| []` 兜的是**存量行**：这一列加之前落的轮次在库里是 NULL，
+      // ⚠️ `rounds` 的 `|| []` 兜的是**存量行**：这一列加之前落的轮次在库里是 NULL，
       // 服务端 `_turn_dict` 已经兜成 `[]`，这里再兜一次是防旧服务端/降级路径。
-      meta: {
-        iters: t.iters || 0,
-        total_elapsed_ms: t.elapsed_ms || 0,
-        trace: t.trace || [],
-        rounds: t.rounds || [],
-      },
+      // 🔴 形状归一在 `mergeMeta()`（与 `done` 分支共用，见那段注释）。
+      meta: mergeMeta({
+        iters: t.iters,
+        elapsedMs: t.elapsed_ms,   // ⚠️ REST 这一侧叫 elapsed_ms
+        trace: t.trace,            // ⚠️ REST 这一侧叫 trace（实时叫 agent_trace）
+        rounds: t.rounds,
+      }),
       // 🆕 批 ⑦：**临时**那一份轮级步号（来自实时流的 `round_start` / `round_end`）。
       // 🔴 翻历史这一路**必须是空的**：回放出来的轮次，步号就在上面 `meta.rounds`
       // 那些行里（服务端落库时一并写进去的）—— 这里再填一份就是第二个真值源，
@@ -1700,15 +1718,13 @@ const HANDLERS = {
     // `agent_trace`，而模板读的是 `meta.trace` —— 直接赋值会让「工具 N 次」
     // 在**实时**那一轮永远显示「未调用工具」（v0.112.0 的真实 bug），
     // 而恢复出来的那一轮却显示正确 —— 同一屏两种口径。
-    m.meta = {
-      iters: evt.iters || 0,
-      total_elapsed_ms: evt.total_elapsed_ms || 0,
-      trace: evt.agent_trace || [],
-      // 🆕 每轮模型正文（`[{iter, text}]`）—— 右栏 Trace 按 `iter` 并进轮分组。
-      // 🔴 字段名与 `restore()` 里那一处**逐字相同**（键名不同就要多一条转换，
-      // 而那条转换只会活在两处之一）：服务端 `done` 帧与 REST 载荷刻意同形。
-      rounds: evt.rounds || [],
-    }
+    // 🔴 形状归一在 `mergeMeta()`（与 `restore()` 共用，见那段注释）。
+    m.meta = mergeMeta({
+      iters: evt.iters,
+      elapsedMs: evt.total_elapsed_ms,   // ⚠️ 实时这一侧叫 total_elapsed_ms
+      trace: evt.agent_trace,            // ⚠️ 实时这一侧叫 agent_trace（REST 叫 trace）
+      rounds: evt.rounds,
+    })
     // `done.note` 与 `think` 同类（平台的话）⇒ 同进 `notes`。
     // ⚠️ 判空键也必须是 `notes`：写成 `!m.thinking` 会让模型思考把平台这句挤掉。
     if (evt.note && !m.notes) m.notes = evt.note

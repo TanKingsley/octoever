@@ -217,6 +217,13 @@ def init_meta_db() -> None:
         ensure_agent_turn_task_columns(engine)
     except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
         logger.warning(f"⚠️ agent_turns 补列失败（不影响启动，驾驶舱统计会报错）: {e}")
+    # P1-8：两张既有表的时间列索引（**不加列**，所以不能指望上面那条补列腿顺手补）。
+    # 缺索引不报错，只让按时间窗的查询随历史变慢；必须排在建表腿之后（表不存在时跳过）。
+    try:
+        from .utilities import ensure_agent_time_indexes
+        ensure_agent_time_indexes(engine)
+    except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
+        logger.warning(f"⚠️ agent 时间列索引补建失败（不影响启动，只是查询变慢）: {e}")
     # 阶段 2 任务三张表（缺 checkpoints 的失败形态**最隐晦**：暂停照常成功、恢复静默置 failed）
     try:
         from .utilities import ensure_agent_task_tables

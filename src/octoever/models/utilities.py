@@ -903,6 +903,51 @@ def ensure_agent_turn_task_columns(engine) -> list[str]:
     return added
 
 
+# ── P1-8：两张 agent 时间列的索引（运行期幂等兜底）────────────────────────
+#: (表, 索引名, 列) —— 与迁移 `c0d1e2f3a4b5` **逐字一致**（模型里 `index=True` 是第三条腿）。
+_AGENT_TIME_INDEXES = (
+    ("agent_turns", "ix_agent_turns_created_at", "created_at"),
+    ("agent_conversations", "ix_agent_conversations_updated_at", "updated_at"),
+)
+
+
+def ensure_agent_time_indexes(engine) -> list[str]:
+    """给**已存在**的 `agent_turns` / `agent_conversations` 补时间列索引（P1-8，幂等）。
+
+    🔴 为什么必须单独一条：`__table__.create` 只建**缺失的表**，从不给已有表补索引
+    —— 「重启了新代码但没跑迁移」是常态，那些库不会凭空长出新索引。缺索引**不报错**，
+    只表现为按时间窗的查询（保留清理 / 统计的「最近 N 天」）随历史单调变慢，
+    而那是最难被当成 bug 的一档。
+
+    ⛔ 别塞进 `ensure_agent_turn_task_columns`：它只在**加了列**时才补索引（`if added:`），
+    而本批不给表加列 ⇒ 塞进去等于永远不执行。
+    """
+    from sqlalchemy import inspect as sa_inspect
+    from sqlalchemy import text as sa_text
+
+    created: list[str] = []
+    try:
+        tables = set(sa_inspect(engine).get_table_names())
+    except Exception as e:  # noqa: BLE001 —— 兜底自己绝不抛（同上一条的先例）
+        logger.warning(f"agent 时间索引补建前自省失败（不影响读写正确性）: {e}")
+        return created
+    for table, idx, col in _AGENT_TIME_INDEXES:
+        if table not in tables:
+            continue  # 表都不存在：由建表那条腿带着索引一起建，这里不抢
+        try:
+            if idx in {i["name"] for i in sa_inspect(engine).get_indexes(table)}:
+                continue
+            with engine.connect() as conn:
+                conn.execute(sa_text(f"CREATE INDEX {idx} ON {table} ({col})"))
+                conn.commit()
+            created.append(idx)
+        except Exception as e:  # noqa: BLE001 —— 同上：补索引失败不该拖住启动
+            logger.warning(f"{table}.{col} 索引补建失败（不影响读写正确性）: {e}")
+    if created:
+        logger.info(f"🎛️ agent 时间列索引已补建（幂等兜底）：{', '.join(created)}")
+    return created
+
+
 # ── 🆕 批 11：`agent_task_decisions` 补「为什么轮到人来批」那两列 ──────────
 # ⚠️ 与迁移 `c3d4e5f6a7b8_add_agent_task_decision_reason.py` **逐字一致**（两条腿同构）。
 # 🔴 两个字符串列都 `NOT NULL DEFAULT ''`：与非空列配套的 `DEFAULT` 是**必须**的 ——

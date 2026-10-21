@@ -4,8 +4,8 @@
  * ## 为什么需要它
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
- * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十一个**脚本是这半个前端
- * **唯一**的真检查（合计 **1396** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十三个**脚本是这半个前端
+ * **唯一**的真检查（合计 **1404** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -709,6 +709,21 @@ const CHECKS = [
   // ⚠️ 它是**第二十一个**进本清单的检查 —— 那三处数（本文件抬头 / `README.md` / `ci.yml`）
   // 要一起改，别只改一处。
   'voice_input_struct_check.js',
+  // 🆕🔴 2026-10-21（P1-6）· **真跑一次**「外部工具」屏（`ExtView.vue`）的 setup + 渲染。
+  // 缘起：这一屏是能力包 / 外部工具的唯一入口、改它的人最多，而此前只有**静态**结构断言
+  // （`step5_struct_check.js` 等）—— 本仓栽过两次同类事故（`ToolsView` 的 TDZ、
+  // `AgentConfigPanel` 的蛇形/驼峰）：白屏那一刻 build 绿、结构断言全绿、变异全红，
+  // 因为它们**没有一条在执行这段代码**。
+  // ⚠️ `onMounted` 在 SSR 下不跑 ⇒ 渲的是 `state === 'loading'` 那一屏（空态，够抓白屏）；
+  //   观感/取值/选择器照旧靠那几份结构断言。临时产物写 `os.tmpdir()`。
+  'extview_render_smoke_check.js',
+  // 🆕🔴 2026-10-21（P1-6）· **真跑一次**「能力包」表单（`ExtSkillForm.vue`）的渲染。
+  // 缘起：2026-09-30 用户「新建能力包完全用不了」—— `isNew` 判据写成"父组件传没传对象"，
+  // 而新建时父组件传的正是**空草稿** ⇒ 判成编辑档 ⇒ ID 框禁用、「确定」永远灰。
+  // 那一刻 build 绿、结构断言全绿（那一段**全都在**，只是判据语义接错了）。
+  // 🔴 它按"新建空草稿"的形状灌 props（`{ id: '', tools: [...] }`），断言标题**逐字**
+  //   「新建能力包」；变异 M1 就是复刻那次事故的判据。⛔ 别把空草稿"精简"成 `null`。
+  'extskillform_render_smoke_check.js',
 ]
 
 /* ── 断言数：**实测**，⛔ 不再是手抄 ──────────────────────────────────────────
@@ -749,6 +764,8 @@ const EXPECTED = {
   'filesview_struct_check.js': 88,
   'filesview_render_smoke_check.js': 11,
   'voice_input_struct_check.js': 19,
+  'extview_render_smoke_check.js': 4,
+  'extskillform_render_smoke_check.js': 4,
 }
 
 let failed = 0

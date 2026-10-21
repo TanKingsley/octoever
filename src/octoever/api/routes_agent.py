@@ -2220,6 +2220,18 @@ async def get_task_trace(task_id: str, request: Request):
     }
 
 
+def _audit_control(request: Request, action: str, detail: str) -> None:
+    """任务控制动作的审计（P1-9）—— ⛔ 只记**已经生效**的动作。
+
+    失败路径（404 / 409 / 503）不记：那些请求什么都没改，记进去等于把审计日志
+    变成"点过什么"的流水，而它要回答的是"发生过什么"。
+    `audit()` 自身吞异常（写审计失败不该让控制动作失败），这里不重复兜。
+    """
+    from ..utils.audit_log import audit
+    audit(_current_user(request), action, f"空间={get_tenant(request)} {detail}",
+          request.client.host if request.client else "")
+
+
 async def _request_control(request: Request, task_id: str, kind: str) -> dict:
     """暂停 / 终止的公共实现。
 
@@ -2246,6 +2258,9 @@ async def _request_control(request: Request, task_id: str, kind: str) -> dict:
         raise HTTPException(status_code=404, detail="任务不存在")
     if outcome == "terminal":
         raise HTTPException(status_code=409, detail="任务已结束，无法再控制")
+    _audit_control(request,
+                   "暂停智能调度任务" if kind == CONTROL_PAUSE else "终止智能调度任务",
+                   f"任务={task_id} 结果={outcome}")
     return {"status": outcome, "task_id": task_id, "control": kind}
 
 
@@ -2387,6 +2402,7 @@ async def resume_task(task_id: str, request: Request):
     outcome = await runner.begin_resume(
         _resume_job(request, row), task_id, lambda _e: None, lock=distributed_lock)
     if outcome == "started":
+        _audit_control(request, "恢复智能调度任务", f"任务={task_id}")
         return {"status": outcome, "task_id": task_id}
     raise HTTPException(status_code=409,
                         detail=_RESUME_DETAIL.get(outcome, "无法恢复该任务"))
@@ -2455,6 +2471,8 @@ async def skip_wait(task_id: str, request: Request):
         logger.warning(f"[agent] 「跳过等待，继续」接执行体异常（任务 {task_id}）：{e}")
         raise HTTPException(status_code=503, detail="继续失败，请稍后重试") from e
     if outcome == "started":
+        _audit_control(request, "跳过等待继续智能调度任务",
+                       f"任务={task_id}（采集状态记为未知）")
         return {"status": outcome, "task_id": task_id}
     raise HTTPException(status_code=409,
                         detail=_RESUME_DETAIL.get(outcome, "任务已不在等待中"))
@@ -2522,6 +2540,8 @@ async def await_stop(task_id: str, request: Request):
         raise HTTPException(status_code=409, detail="那条采集任务已不在运行中")
 
     logger.info(f"[agent] 用户终止了任务 {task_id} 正在等的采集 run_id={run_id}")
+    _audit_control(request, "终止智能调度正在等待的采集",
+                   f"任务={task_id} 采集={run_id}")
     # 返回 "stopping"（⛔ 不是 "stopped"）：与采集侧同口径 —— 信号已受理，引擎在
     # 下一个页边界才收手。任务卡的状态由外层轮询回读，⛔ 前端不许本地推断成已终止。
     return {"status": "stopping", "run_id": run_id, "task_id": task_id}
@@ -2584,6 +2604,9 @@ async def _decide(request: Request, task_id: str, decision_id: str, *, approve: 
     except Exception as e:  # noqa: BLE001 —— 决定已经落了，这里只能如实上报「没接上」
         logger.warning(f"[agent] 决定已落但接执行体异常（任务 {task_id}）：{e}")
         started = "error"
+    _audit_control(request, "批准智能调度人工确认" if approve else "拒绝智能调度人工确认",
+                   f"任务={task_id} 决定={decision_id} 接回执行体="
+                   f"{'是' if started == 'started' else '否'}")
     return {
         "status": "approved" if approve else "rejected",
         "task_id": task_id,

@@ -85,7 +85,12 @@ class AgentConversation(Base):
     seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     # 决定「哪条是当前线程」；每次落一轮都要同步推进
-    updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    # 🔴 P1-8：加索引 —— 会话列表与「取当前线程」都按它倒序（`current()` 的
+    # `ORDER BY updated_at DESC, seq DESC, id DESC`），行数上去后是全表 filesort。
+    # 与迁移 `c0d1e2f3a4b5` **逐字同构**（`__table__.create` 与 `op.create_index` 两条腿，
+    # 见本文件 `ix_agent_turns_conv_seq` 那段注释；运行期补建在
+    # `utilities.py::ensure_agent_time_indexes`）。
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None, index=True)
 
 
 class AgentTurn(Base):
@@ -271,8 +276,12 @@ class AgentTurn(Base):
     # 与 `scenario_ids` 同一处置：这一批只做**采集**，读面是批 12 的事 ——
     # 没有生产消费者就不付前端契约成本。⛔ 别顺手加进 `_turn_dict`（三态会在那儿被 `or {}` 抹掉）。
     skill_versions: Mapped[dict | None] = mapped_column(JSON, default=dict)
-    # 仅展示用，**不参与排序**
-    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    # 仅展示用，**不参与排序**（⚠️ 线程内排序一律用 `seq`，见本文件开头第 2 条）
+    # 🔴 P1-8：加索引不是为了排序，而是**按时间窗清理 / 回看**（保留策略、统计的
+    # 「最近 N 天」）—— `agent_turns` 是 append-only 的大表，按 `created_at` 扫全表
+    # 会随历史单调变慢。与迁移 `c0d1e2f3a4b5` 逐字同构，运行期补建见
+    # `utilities.py::ensure_agent_time_indexes`。
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None, index=True)
 
 
 class AgentTask(Base):

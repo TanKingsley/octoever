@@ -18,6 +18,13 @@
       </div>
     </div>
 
+    <!-- 🔴 P1-7：刷新失败时屏上仍是**旧数字** —— 必须在数字上方说清楚。
+         ⛔ 不能只靠工具条末尾那行 `msg`：那些数字看起来与刚读回来的一模一样。 -->
+    <div v-if="stale" class="tk-note err" style="margin:10px 0 0">
+      ⚠️ 这次没读到新数据 —— 屏上是<b>{{ since || '上次' }}</b>那一份的读数，
+      <b>不是最新的</b>。别拿它回答"现在怎么样"；改窗口或点刷新重试。
+    </div>
+
     <div class="stv-bar">
       <label class="stv-lab">回看窗口</label>
       <select class="stv-sel" :value="days" @change="changeDays($event)">
@@ -290,6 +297,10 @@ const data = ref(null)
 const state = ref('loading')
 const msg = ref('')
 const refreshing = ref(false)
+/* 🔴 刷新失败但屏上还有旧数字时必须**当场说**「这些是旧的」（P1-7）。只把错误写进
+   `msg` 不够：那一行在工具条末尾，而整屏数字看上去与刚读回来的一模一样 —— 用户会
+   拿上一轮的结论去回答"现在到底多严重"。 */
+const stale = ref(false)
 
 /* 三个显示口径在 `lib/statfmt.js`（⛔ 别搬回这里）—— 搬回来就没有**执行**判据了：
    `checks/agentstats_struct_check.js` 要**真的调** `pct(v, denom)` 才能钉住
@@ -367,9 +378,13 @@ async function load() {
   try {
     data.value = await app.agentStats(days.value)
     state.value = 'ok'
+    stale.value = false
   } catch (e) {
     msg.value = (e && e.message) || '加载失败'
     if (!data.value) state.value = 'error'
+    /* 有旧数据 ⇒ 屏上继续显示它，但**从这一刻起它不再是"现在"**（见 `stale` 的注释）。
+       首次加载失败走上面的 `state='error'`，那条横幅只服务"刷新失败"这一种。 */
+    else stale.value = true
   } finally {
     refreshing.value = false
   }
