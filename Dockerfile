@@ -37,6 +37,15 @@ RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debia
         # npm/pip 会抛一条**长得像网络故障**的错（"git: not found" 或 registry 404）。
         # ⛔ 不要为了省体积删掉：平台白名单里 npx/uvx/uv 都在，它们随时会要 git。
         git \
+        # 🔴 备份链路的一环（P0-2）：`background.run_backup` 在**本容器内**起
+        #    `scripts/backup.py` 子进程，导 MySQL 靠 `shutil.which("mysqldump")`。
+        #    镜像不带 ⇒ 每天那份"成功"的备份里只有 data/ tar、**两个库一个字节都没有**，
+        #    而退出码仍是 0（`_dump_db` 返回 None 被当成"跳过"）—— 全线绿着，恢复那天才发现。
+        #    ⚠️ bookworm 的 `default-mysql-client` 实际是 **mariadb-client**：对 MySQL 8.0
+        #    的常规 dump/restore 可用；真撞上兼容性问题，它会以非 0 退出、被 backup.py
+        #    记成"不完整"并返回 1，⛔ 不会再静默。下面的 `--version` 是**构建期**断言：
+        #    哪天包名变了或被人顺手删掉，镜像直接构建失败，而不是等到恢复那天。
+        default-mysql-client \
         # RapidOCR 依赖的 OpenCV 需要这些系统库；精简镜像缺了会在运行时报
         # "libxcb.so.1 / libGL.so.1 / libgthread-2.0.so.0: cannot open shared object file"
         libgl1 \
@@ -47,6 +56,7 @@ RUN sed -i 's/deb.debian.org/mirrors.aliyun.com/g' /etc/apt/sources.list.d/debia
         libxrender1 \
         libgomp1 \
         && \
+    mysqldump --version && mysql --version && \
     rm -rf /var/lib/apt/lists/*
 
 # ═══ STDIO MCP 的运行时：node 20 + npm/npx + bun/bunx + uv/uvx（2026-09-30）═══

@@ -2,6 +2,7 @@
 
 出厂即裸奔的信任问题逐项探测（部署新环境时最常漏掉的三类）：
   1. backup          自动备份未开启 —— backup_enabled 出厂默认 False，进程内备份循环被 gate
+     （开着也可能空转：MySQL 而本机无 `mysqldump` ⇒ `backup_dump_client` 那一项）
   2. alert_channels  无「已启用且可用」的告警渠道 —— 渠道出厂空/未启用，任务失败/巡检/成本告警全静默
   3. alertmanager    deploy/monitoring/alertmanager.yml 的编排告警 receiver 仍是 <占位> 未替换
 
@@ -14,6 +15,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 from pathlib import Path
 
 from ..alerts.store import get_alert_store
@@ -45,8 +47,67 @@ def _channel_usable(channel) -> bool:
     return True
 
 
+def _uses_mysql() -> bool:
+    """任一库是 MySQL ⇒ 备份必须靠 `mysqldump`（SQLite 走 `.backup` API，不需要外部命令）。"""
+    try:
+        from sqlalchemy.engine import make_url  # 局部 import：本模块其余检查都用不到
+        return any(make_url(u).get_backend_name() == "mysql"
+                   for u in (settings.meta_database_url, settings.database_url)
+                   if u and str(u).strip())
+    except Exception:  # noqa: BLE001 —— 解析不了就别报这一项（⛔ 不用"疑似"吓人）
+        return False
+
+
+def _drill_overdue(days: int = 35) -> bool:
+    """最近一次**通过**的恢复演练是否已过期（标记由 `scripts/restore_drill.py` 落）。
+
+    🔴 为什么要有这一条：备份链路的所有"绿"都只证明写出去过。没演练过的备份是一个假设，
+    而假设在下一次真实故障里才被检验 —— 那时已经晚了。判据用**标记文件**而不是日志：
+    日志里"跑过一次"与"跑通过一次"分不开（脚本失败也会留下日志）。
+    """
+    try:
+        bd = Path(settings.backup_dir or "./backup")
+        if not bd.is_absolute():
+            bd = Path(settings.project_root) / bd
+        mark = bd / ".last_drill"
+        if not mark.exists():
+            return True
+        from datetime import datetime, timedelta
+        last = datetime.fromisoformat(mark.read_text().strip())
+        return datetime.now() - last > timedelta(days=days)
+    except Exception:  # noqa: BLE001 —— 判不出来就别报（⛔ 不用"疑似"吓人）
+        return False
+
+
 def _check_backup() -> dict | None:
     if settings.backup_enabled:
+        # 🔴 开着也可能**什么都没备下来**（P0-2）：`background.run_backup` 在**本容器内**
+        # 起子进程，MySQL 那两支靠 `shutil.which("mysqldump")`。镜像里没有它时，
+        # `_dump_db` 只打一行 ⚠️ 就返回 None，修复前的 `backup()` 仍返回 0
+        # ⇒ 每天"备份完成"，产物里只有 data/ tar。这条检查就是那个缺口唯一的用户侧入口。
+        if _uses_mysql() and shutil.which("mysqldump") is None:
+            return {
+                "key": "backup_dump_client",
+                "level": "critical",
+                "title": "备份开着，但导出数据库的工具不在",
+                "detail": "当前库是 MySQL，而本机没有 `mysqldump`：每日备份只会打包 data/，"
+                          "**两个数据库一个字节都不会进去**（备份日志里是一行 ⚠️，退出码现在是非 0）。"
+                          "容器部署请用出厂镜像（Dockerfile 已装 default-mysql-client）；"
+                          "裸机请装 mysql-client / mariadb-client。",
+                "action": "装 mysql-client（或 mariadb-client），然后手工跑一次 backup.py 确认三件产物都在",
+                "href": "",
+            }
+        if _drill_overdue():
+            return {
+                "key": "backup_drill",
+                "level": "warn",
+                "title": "备份最近没有演练过",
+                "detail": "备份每天都在写，但**从未（或很久没有）真恢复过一次**。"
+                          "备份成功只证明写出去过；能否恢复，只有演练能回答。",
+                "action": "跑一次 python scripts/restore_drill.py --force（一次性库，不碰生产），"
+                          "建议每月一次",
+                "href": "",
+            }
         return None
     return {
         "key": "backup",

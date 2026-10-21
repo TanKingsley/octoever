@@ -37,9 +37,17 @@ services:
       - ASR_SERVICE_URL=http://asr:8003
       # Redis 仅容器内部访问（compose 内置 redis 服务）；本地非 Docker 跑留 .env 默认 127.0.0.1 地址
       - REDIS_URL=redis://redis:6379/0
+      # 🔴 备份产物**必须落在挂载卷上**（P0-2）：默认值 `./backup` 在容器里解析成
+      #    `/app/backup` —— 那是可写层，`docker compose down/up` 或重建镜像就**整目录消失**，
+      #    而备份"当天成功"的记录还留在 data/.last_backup 里。⇒ 下面挂 ./backup。
+      # ⛔ **不要改成 `/app/data/backup`**：`scripts/backup.py::_tar_data` 打的是整个 data/，
+      #    排除表（REGENERABLE）里没有 backup ⇒ 新备份会把旧备份一起打进自己，指数膨胀。
+      - BACKUP_DIR=/app/backup
     volumes:
       # Persist data (history, annotations, conversations, prompts) across restarts
       - ./data:/app/data
+      # 备份产物（meta/business dump + data tar）。与 BACKUP_DIR 成对：只设其中一个都等于没设。
+      - ./backup:/app/backup
       # 源码挂载：改代码只需 git pull + docker compose restart，无需重建镜像
       - ./src:/app/src:ro
       - /etc/localtime:/etc/localtime:ro

@@ -848,9 +848,15 @@ def test_readiness_rejects_non_super(client):
 
 
 def test_readiness_super_returns_clean(sa_client, monkeypatch):
-    """超管 + 三项全绿 → 200，{ready:true, items:[]}。"""
+    """超管 + 全绿 → 200，{ready:true, items:[]}。
+
+    ⚠️ 2026-10-21 起「绿」多一个条件：**最近演练过**（P0-3）。`_drill_overdue` 读的是
+    备份目录里的 `.last_drill` 标记 —— 本用例不依赖仓库里有没有那个文件（谁跑一次演练
+    就会变），直接把它钉成 False。
+    """
     from octoever.admin import readiness
     monkeypatch.setattr(readiness.settings, "backup_enabled", True)
+    monkeypatch.setattr(readiness, "_drill_overdue", lambda: False)
     monkeypatch.setattr(readiness, "_alertmanager_path",
                         lambda: Path("/nonexistent-deploy-dir/alertmanager.yml"))
     monkeypatch.setattr(readiness, "get_alert_store", _ok_channel_store)

@@ -105,6 +105,22 @@ def _sqlite_backup(src_path: Path, tmp_path: Path) -> bool:
         return False
 
 
+def _db_expected(url: str) -> bool:
+    """这个库**应该**产出 dump 吗（空 URL / 不认识的方言 = 不算）。
+
+    🔴 它是"跳过"与"失败"的分界线（P0-2）。改之前 `_dump_db` 一律返回 `None`，
+    调用点于是把「没配这个库」与「`mysqldump` 不在，导出不了」当成同一件事
+    ⇒ 容器里每天那份备份**只有 data/ tar**，`backup()` 仍返回 0，`background.run_backup`
+    照常写 `data/.last_backup`、照常打"每日备份完成"。恢复那天才发现两个库都不在里面。
+    """
+    if not url or not str(url).strip():
+        return False
+    try:
+        return make_url(url).get_backend_name() in ("mysql", "sqlite")
+    except Exception:  # noqa: BLE001 —— 解析不了就得当"期望产出"：失败要报出来
+        return True
+
+
 def _dump_db(url: str, label: str, backup_dir: Path, ts: str) -> Path | None:
     """导出单个 DB → 原子落盘 {label}_{ts}.sql / .sqlite。返回产物路径（失败 None）。"""
     if not url or not str(url).strip():
@@ -189,17 +205,27 @@ def backup(backup_dir: Path, no_data: bool = False, keep_days: int | None = None
     print(f"🔄 备份开始: {ts} → {backup_dir}")
     try:
         artifacts: list[Path] = []
-        meta = _dump_db(settings.meta_database_url, "meta", backup_dir, ts)
-        if meta:
-            artifacts.append(meta)
-        biz = _dump_db(settings.database_url, "business", backup_dir, ts)
-        if biz:
-            artifacts.append(biz)
+        #: 期望产出却没产出的东西。非空 ⇒ 退出码 1（"部分失败"），⛔ 不能算成功：
+        #: 上层拿 0 就去写 `data/.last_backup`，那一天不会再重试，缺口一路留到恢复时。
+        failed: list[str] = []
+        for label, url in (("meta", settings.meta_database_url),
+                           ("business", settings.database_url)):
+            art = _dump_db(url, label, backup_dir, ts)
+            if art:
+                artifacts.append(art)
+            elif _db_expected(url):
+                failed.append(label)
         if not no_data:
             data = _tar_data(backup_dir, ts)
             if data:
                 artifacts.append(data)
+            elif (settings.project_root / "data").is_dir():  # 目录在、却打不出包 ⇒ 失败
+                failed.append("data")
         _cleanup(backup_dir, keep_days)
+        if failed:
+            print(f"❌ 备份不完整: {ts}（缺 {'/'.join(failed)}；已产出 {len(artifacts)} 个）"
+                  " —— 恢复时会缺这一块，按失败处理")
+            return 1
         print(f"✅ 备份完成: {ts}（产物 {len(artifacts)} 个）")
         return 0
     except Exception as e:

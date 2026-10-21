@@ -4,6 +4,11 @@ __pycache__/
 *.egg-info/
 .venv/
 
+# 备份产物（compose 把 ./backup 挂成容器的 /app/backup）。
+# 🔴 不忽略的话，第一次自动备份之后 `git status` 里会多出一个未跟踪目录 ——
+# 那正是 `data/` 今天的样子，而有人顺手 `git add -A` 就会把整包数据库 dump 提交上去。
+/backup/
+
 # Data
 data/chroma/
 data/*.db

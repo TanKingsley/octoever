@@ -83,14 +83,43 @@ mysql -h 127.0.0.1 -P 3306 -u root anti_fraud_case < backup/business_20260830_03
 - 备份目录存在 `.backup.lock`（有备份正在运行）→ 拒绝；
 - 未传 `--force` → 拒绝（保护误操作）。
 
-## compose 内 MySQL 的 mysqldump
+## 恢复演练（P0-3，建议每月一次）
+
+**备份成功 ≠ 恢复得了。** 演练会取最近一套产物，**在一次性目标里真恢复一遍**，验三件事：
+读得开（gzip/tar/sqlite 完整性）、装得进（SQLite 复制到临时目录 / MySQL 导入 `octoever_drill_*`
+临时库）、数得出（恢复库的表集合与源库一致，行数并排打印）。全程不碰生产库与生产文件。
+
+```bash
+.venv/bin/python scripts/restore_drill.py --force                 # 取 BACKUP_DIR 里最新一套
+.venv/bin/python scripts/restore_drill.py --force --backup-dir /data/bk
+.venv/bin/python scripts/restore_drill.py --force --keep          # 保留临时库/目录供排查
+```
+
+退出码 `0` = 三件事都验过；`1` = 报告里有一条 ❌（少表、导入失败、产物读不开、没有客户端…）。
+🔴 三条边界：必须显式 `--force`；SQLite 只恢复到**副本**；MySQL 临时库名以 `octoever_drill_`
+开头且**断言不等于生产库名**，正常结束时 `DROP`（`--keep` 除外，会提示你手工删）。
+
+## mysqldump 从哪来（容器 / 裸机）
 
 备份工具自动调用本机 `mysqldump`（`MYSQL_PWD` 传凭据，不进命令行参数）。
-若 `mysqldump` 不在 PATH，或 MySQL 在容器内，两种处理：
 
-- **裸机 MySQL**：`brew install mysql-client` 后确认 `which mysqldump` 可用；
-- **容器 MySQL**：脚本直接连 `DATABASE_URL` 指向的 127.0.0.1:3306 端口
-  （docker-compose 已映射），宿主机装了 mysql-client 即可。容器内路径不用管。
+- **docker compose（推荐路径）**：自动备份由 `background.run_backup` 在 **octoever 容器内**
+  起子进程执行 ⇒ 用的是**镜像里那个**。出厂镜像已装 `default-mysql-client`
+  （= mariadb-client），且 Dockerfile 里有构建期断言 `mysqldump --version`，删了/装不上会直接构建失败。
+  ⚠️ compose 的 `mysql` 服务**没有发布 3306 端口**（原始 compose 里是注释掉的）⇒
+  **宿主侧跑脚本这条路默认不通**，别照旧文档在宿主机装 client 就以为能连。
+- **裸机 MySQL**：`apt install mysql-client`（或 `mariadb-client`），确认 `which mysqldump` 可用。
+
+🔴 **退出码就是判据**：`0` = 期望的产物三件都齐；`1` = 至少一件**期望的**产物没产出
+（"哪个库没配"不算失败，`META_DATABASE_URL` 为空本来就该跳过）。修复前缺 `mysqldump` 时
+`_dump_db` 只打一行 ⚠️，退出码仍是 0 ⇒ 每日自动备份"成功"地只打包了 data/，两个库一个字节都没有。
+现在非 0 时 `background.run_backup` **不会**写 `data/.last_backup`，下一轮会重试并在日志里报错；
+超管「生产就绪度」横幅也会以 `backup_dump_client` 报出来。
+
+🔴 **容器部署的 `BACKUP_DIR` 必须落在挂载卷上**：compose 已把它钉成 `/app/backup` 并挂了
+`./backup`。默认值 `./backup` 在容器里是 `/app/backup` 的**可写层** —— 重建镜像/`down` 后整个
+目录消失，而"当天已备份"的记录还在。⛔ 也别指到 `/app/data/backup`：打包 data/ 时会把旧备份
+一起打进新备份（排除表里没有它）。
 
 ## 环境变量表
 
