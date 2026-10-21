@@ -130,6 +130,7 @@ from ..agent.tools import (
     configurable_external_catalog,
     disabled_builtins,
     empty_toolset_reason,
+    external_tools_note,
     tool_replayable,
 )
 
@@ -342,7 +343,11 @@ async def list_tools(request: Request):
             for s in specs
         ],
         "count": len(specs),
-        "note": "" if specs else empty_toolset_reason(ctx.tenant_id),
+        # 🔴 两支（判据 = "工具集空不空"），与 `agent/loop.py::run_agent` 那处**同改**：
+        # 空 ⇒ `empty_toolset_reason`；非空 ⇒ `external_tools_note`（内置还在时，
+        # "外部工具整批没挂上"原先在这一屏也零痕迹）。⛔ 别只改一处。
+        "note": (empty_toolset_reason(ctx.tenant_id) if not specs
+                 else external_tools_note(ctx.tenant_id, specs)),
         # 🆕 **可配置目录**（工作台左栏「技能」组用）—— 与上面 `tools` 是**两条不同的口径**：
         # `tools` = 「模型这次能调什么」（**已滤掉停用的**），本键 = 「平台有什么、各自停没停」
         # （**含已停用的**）。🔴 界面必须照本键画 —— 照 `tools` 画的话，

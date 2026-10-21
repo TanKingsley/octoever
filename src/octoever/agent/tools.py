@@ -3208,3 +3208,110 @@ def empty_toolset_reason(tenant_id: str) -> str:
         return (f"已配置 {st['servers_configured']} 个外部服务，但当前都不可用{tail}。"
                 "请检查外部服务是否可访问，或在「智能调度 → 外部工具」里重新检测。")
     return "当前空间没有可用的工具。"
+
+
+def external_tools_note(tenant_id: str, specs) -> str:
+    """🔴 **外部工具整批没挂上、但内置工具还在**时的一句话原因（⛔ 不静默退化）。
+
+    ## 为什么要有它（P1-1，2026-10-10 评测报告）
+
+    `build_tools` 把 `_external_specs(...)` 的返回值**无条件并进**结果，而
+    `empty_toolset_reason` 的**两个**消费点写的都是 `"" if specs else ...`
+    （`loop.py::run_agent` / `api/routes_agent.py::agent_tools`）⇒
+    **内置工具还在 ⇒ `specs` 非空 ⇒ 那句原因永远不触发**。
+    于是"管理员配完 server、打开开关、结果什么都没发生"这个**最常见的排障场景**，
+    用户侧唯一的线索是翻日志 —— 正是设计稿 §7.5 与 `empty_toolset_reason` 的 docstring
+    要避免的那件事（两者说的"为空必须给原因"是同一件事，只是这里空的是**一支**）。
+
+    ## 与 `empty_toolset_reason` 的分工（⛔ 别合并）
+
+    - `empty_toolset_reason`：**工具集为空**时说话。它的每一句都以"没有可调度的能力"
+      为前提，在这里说就是假话（模型照样答得出话，只是能力少了一块）。
+    - 本函数：工具集**非空**时说话。文案必须相应地只说"外部那一支没挂上"。
+    ⇒ 两支互斥调用，判据在调用点（`"" if specs else ...` 的**反面**）。
+
+    ## 🔴 只在"整批"没挂上时说话
+
+    只要挂上了**任何一个**外部工具就返回 `""`。部分可用是**正常态**（多个服务里坏一个），
+    那种情况下喊一嗓子会把这句提示变成噪音 —— 而噪音会让真正需要它的那一次也被划过去。
+    判据用名字前缀（`mcp_ext.PREFIX`，与前端 `ToolsView.vue` 的 `EXT_PREFIX` 逐字同形，
+    那条封条在 `toolsview_list_detail_check.js` ⑳）。
+
+    ## 出口的顺序与理由（照 `empty_toolset_reason` 的形状）
+
+    先说 **正常态（返回 `""`）** 三支：平台没开通 / 平台没配任何服务 / **本空间自己把
+    外部工具闸关了** —— 这三种"没有外部工具"是**设计如此**，不是掉了，说出去就是噪音。
+    然后按**可行动性**排：超配额 → 正在跳闸 → 服务都不可用 → 没发现到工具 →
+    包被全停用 → 没挂任何包（兜底）。与 `empty_toolset_reason` 同样地，
+    跳闸/超配额**恰好**表现为"装配不上"，排在后面就永远命中不了。
+
+    ⚠️ **代价**：未挂上时才走到 `loader.status()`（一次库读，同 `empty_toolset_reason`
+    那一支；`status()` 不触发网络 I/O）。挂了外部工具的空间**第一行就返回**，不走这条路。
+    """
+    try:
+        from ..mcp_ext import PREFIX as _prefix
+        from ..mcp_ext import loader
+    except Exception:  # noqa: BLE001 —— 解释失败不该让问答失败
+        return ""
+    # 🔴 空 `specs` ⇒ 说话权归 `empty_toolset_reason`（本函数一个字都不说）。
+    # 调用点本来就是这个判据（`"" if specs else ...` 的反面），这里**再判一次**是刻意的：
+    # 让"两支互斥"成为**函数自己的性质**，而不是"调用点写对了才成立"的性质 ——
+    # 否则将来多一个调用点忘了加前置条件，工具集为空时会同时听到两种解释。
+    if not specs:
+        return ""
+    if any(str(getattr(s, "name", "")).startswith(_prefix) for s in specs):
+        return ""
+    try:
+        st = loader.status(tenant_id)
+    except Exception:  # noqa: BLE001 —— 同上
+        return ""
+    # ---- 正常态：平台没开 / 平台没配任何服务 —— 不说（默认就没有，不是"掉了"）----
+    # ⚠️ 这三支都是**空返回**，与 `empty_toolset_reason` 里"平台没开通 ⇒ 给一句"不同：
+    # 那边工具集是空的，总得说点什么；这边内置工具还在，模型答得出话 —— 把"你没配外部
+    # 工具"当提示推给每个普通用户就是噪音。
+    if not st.get("platform_enabled") or not st.get("servers_configured"):
+        return ""
+    # 本空间自己把「外部工具」这一整个闸关掉了 ⇒ 同样属于正常态（是人的动作，且当场可见）。
+    try:
+        if not loader.mcp_ext_enabled(tenant_id):
+            return ""
+    except Exception:  # noqa: BLE001 —— 判不出来就按"没什么可说"处理
+        return ""
+    # ---- 第一支：超配额（最可行动 —— 管理员改配额或等明天）----
+    limit = int(st.get("quota_limit") or 0)
+    if limit > 0 and int(st.get("quota_used") or 0) >= limit:
+        return (f"本空间今日外部工具调用已达上限（{limit} 次），外部工具今天不再可用，"
+                "**明日自动恢复**。内置能力不受影响，仍可正常使用。")
+    # ---- 第二支：正在跳闸（短暂，会自愈）----
+    open_servers = st.get("breaker_open_servers") or []
+    if open_servers:
+        names = "、".join(open_servers)
+        return (f"外部服务 {names} 连续多次连接失败，已**暂时暂停**（约 1 分钟后自动重试）—— "
+                "本轮回答里没有它的能力。若长时间不恢复，请检查该服务是否可访问。")
+    ready = int(st.get("servers_ready") or 0)
+    # ---- 第三支：服务配了、但一个都不可用（发现失败）----
+    if ready <= 0:
+        tail = f"（{st['last_error']}）" if st.get("last_error") else ""
+        return (f"已配置 {st['servers_configured']} 个外部服务，但当前都不可用{tail} —— "
+                "这些服务下的工具本轮没有挂上。请检查外部服务是否可访问，"
+                "或在「智能调度 → 外部工具」里重新检测。")
+    # ---- 第四支：服务是通的，但**一个工具都没发现到** ----
+    if int(st.get("discovered") or 0) <= 0:
+        return ("外部服务已就绪，但没有从它那里发现到任何工具，因此本轮没有挂上外部能力。"
+                "请在「智能调度 → 外部工具」里对该服务重新检测一次工具清单。")
+    # ---- 第五支：服务与工具都在，但**没挂到服务上 / 被空间全停用了** ----
+    # 🔴 下面这两句是**两句不同的话**，别压成一句：处置方向相反 ——
+    # 一句是"你还没挂包"（去挂），一句是"你把包全停了"（去启用）。
+    # ⚠️ `avail and not usable` 两个条件都要（同 `empty_toolset_reason` ⑥ 那条）：
+    #    `avail == 0`（平台压根没有可用包）时不该说"你把包全停了"。
+    try:
+        avail, usable = loader.skills_gate_summary(tenant_id)
+    except Exception:  # noqa: BLE001
+        avail, usable = 0, 1
+    if avail and not usable:
+        return (f"本空间已开通外部工具，但**把全部能力包都停用了**（平台现有 {avail} 个可用），"
+                "因此本轮没有可用的外部工具。请空间管理员在「空间设置 → 编辑 → 已开通能力」"
+                "里重新启用 —— 内置能力不受影响。")
+    return ("外部服务是通的，但它下面**没有挂上任何能力包**，因此本轮没有可用的外部工具。"
+            "请在「智能调度 → 外部工具」里检查每个服务下挂了哪些能力包"
+            "（若刚改过配置，下一轮提问即生效）。")

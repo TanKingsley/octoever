@@ -105,7 +105,14 @@ from .skills.staged import mounted as _flow_mounted
 from .skills.staged import notice_block as _flow_notice_block
 from .skills.staged import step_block as _flow_step_block
 from .task_store import DECISION_APPROVED, DECISION_REJECTED
-from .tools import TOOL_REGISTRY, TOOL_TIMEOUT_SETTING, WRITE_OPS, build_tools, empty_toolset_reason
+from .tools import (
+    TOOL_REGISTRY,
+    TOOL_TIMEOUT_SETTING,
+    WRITE_OPS,
+    build_tools,
+    empty_toolset_reason,
+    external_tools_note,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -541,9 +548,23 @@ _ROUND_NARRATION = ("\n\n请始终用中文进行思考。在调用任何工具�
 #  LLM 构造
 # ═══════════════════════════════════════════════════════════
 
-def _build_agent_llm(ctx: ToolCtx, specs: list[ToolSpec]):
-    """构造**已绑工具、已包成本代理**的 LLM。顺序不能反（见模块 docstring 红线 1）。"""
+def _build_agent_llm(ctx: ToolCtx, specs: list[ToolSpec], task_id: str = ""):
+    """构造**已绑工具、已包成本代理**的 LLM。顺序不能反（见模块 docstring 红线 1）。
+
+    🆕 P1-4（2026-10-10 评测报告）：`label` **不再恒为字面量 `"agent"`**。
+    这个值一路落到 `cost_records.task_id` / `task_name`（`cost/store.py:1716-1717`
+    的 `task_id=label, task_name=label`）⇒ 原先一个空间的**所有** agent 成本都压在
+    同一个 key 上，成本明细里无法回答"这一条是哪次任务花的"。
+    ⇒ 传任务行 id 进去；**`or "agent"` 兜底必须留着**（建行失败时的降级路径
+    `task_id=""`，见 `run_agent` 的同名形参 docstring）。
+
+    ⚠️ **成本页的分模块数字不变**：那一侧按 `record_type` 聚合（`RECORD_TYPE_AGENT`），
+    不是按 label。变的只有明细列的语义 —— 从 `agent` 变成任务 id（`routes_cost.py:208`
+    原样回显这两个字段）。
+    """
     from ..llm.langchain_agent import _build_llm
+
+    lbl = task_id or "agent"
 
     raw = _build_llm(
         provider=settings.llm_provider,
@@ -554,12 +575,12 @@ def _build_agent_llm(ctx: ToolCtx, specs: list[ToolSpec]):
         stream_usage=True,
     )
     bound = raw.bind_tools([s.to_llm_tool() for s in specs]) if specs else raw
-    llm = wrap_llm(bound, label="agent", username=ctx.username,
+    llm = wrap_llm(bound, label=lbl, username=ctx.username,
                    tenant_id=ctx.tenant_id, record_type=RECORD_TYPE_AGENT)
     # 双保险：wrap_llm 已经带了 tenant，这里再显式设一次 —— 将来 raw 换成
     # 模型池（多层代理）时不至于静默退回 "default"。
     try:
-        llm.set_context(label="agent", username=ctx.username, tenant_id=ctx.tenant_id)
+        llm.set_context(label=lbl, username=ctx.username, tenant_id=ctx.tenant_id)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[agent] set_context 失败: {e}")
     return llm
@@ -2923,11 +2944,18 @@ def _save_checkpoint(store, task_id: str, messages: list, steps: list[dict],
                      ctx: ToolCtx, rounds: list[dict] | None = None,
                      scenario_ids: list[str] | None = None,
                      skill_versions: dict[str, str] | None = None,
-                     flow: dict | None = None) -> None:
+                     flow: dict | None = None,
+                     on_event: Callable[[dict], None] | None = None) -> None:
     """落快照。**存不下也要让暂停照常完成**（记 warning 就够）。
 
     ⚠️ 反过来说：存不下 ⇒ 这次暂停**恢复不了**（恢复端点会因为没有断点返回 409，
     见 `runner.begin_resume`）。这比「暂停失败、任务继续跑」更接近用户的意图，所以不抛。
+
+    🆕 P1-2（2026-10-10 评测报告）：**"不抛"这个取舍不变，但连用户都不告诉是另一回事**。
+    原先只有一条 `logger.warning` ⇒ 界面上是一次**看不出任何异常的暂停**，
+    用户要等到点「继续」才拿到 409 —— 那时已经离场，排障起点被推到最坏的位置。
+    ⇒ `on_event` 给得起就补一帧 `think`（同 `empty_toolset_reason` 那条通道）。
+    ⛔ 仍然不抛：推流失败与落库失败是两件事，一个不许连累另一个。
     """
     try:
         store.save_checkpoint(task_id, _snapshot_payload(
@@ -2935,6 +2963,15 @@ def _save_checkpoint(store, task_id: str, messages: list, steps: list[dict],
             skill_versions, flow))
     except Exception as e:  # noqa: BLE001 —— 见 docstring
         logger.warning(f"[agent] 断点快照落库失败（任务 {task_id}，将无法恢复）：{e}")
+        if on_event is not None:
+            try:
+                on_event({"stage": STAGE_THINK,
+                          "text": "本次暂停的状态**没能保存下来**，所以这个任务**无法恢复**"
+                                  "（点「继续」会提示找不到断点）。已完成的步骤不受影响，"
+                                  "但如果还要接着做，建议把当前结论记下来、或重新提问一次。",
+                          "step": "0"})
+            except Exception:  # noqa: BLE001, S110 —— 推流失败不改变"快照没落库"这件事
+                pass
 
 
 def _needs_approval(specs: list[ToolSpec], tc: ToolCall) -> bool:
@@ -3347,14 +3384,17 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     #: 三条路径传 `None`（= 不重试、不熔断，见 `_run_one_tool` 的 docstring）。
     bstate = _ToolBreaker()
     tool_names = [s.name for s in specs]
-    note = "" if specs else empty_toolset_reason(ctx.tenant_id)
+    # 🔴 不静默退化：把**原因**推给前端。两支，判据是"工具集空不空"：
+    # - 空 ⇒ `empty_toolset_reason`（它的每一句都以"没有可调度的能力"为前提，
+    #   排「没开通模块」与「模型没选工具」是完全不同的两条路）。
+    # - 非空 ⇒ `external_tools_note`（🆕 P1-1）：内置还在 ⇒ `specs` 非空 ⇒ 外面那一支
+    #   **永远不触发**，于是"外部工具整批没挂上"在界面上零痕迹。见该函数 docstring。
+    note = (empty_toolset_reason(ctx.tenant_id) if not specs
+            else external_tools_note(ctx.tenant_id, specs))
     if note:
-        # 🔴 不静默退化：工具集为空也要把**原因**推给前端，
-        # 否则用户只看到 agent「答非所问」，而「没开通模块」和「模型没选工具」
-        # 的排障路径完全不同。
         emit({"stage": STAGE_THINK, "text": note, "step": "0"})
 
-    llm = _build_agent_llm(ctx, specs)
+    llm = _build_agent_llm(ctx, specs, task_id)
     #: 快照的骨架：每个工具调用一条，**含还没轮到的**（`pending`）。
     #: 🔴 为什么「没轮到」也要记：恢复时 OpenAI 兼容网关要求每个 `tool_call.id`
     #: **恰好一条** `ToolMessage`。只记已完成的那些，恢复方就无法区分
@@ -3994,7 +4034,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
             _note_round(rounds, state["cur"], state["full"],
                         flow_at=state.get("flow_at"))
         _save_checkpoint(store, task_id, messages, steps, tool_names, iters, question, ctx,
-                         rounds, scenario_ids, skill_versions, flow)
+                         rounds, scenario_ids, skill_versions, flow, on_event=emit)
         logger.info(f"[agent] 第 {iters} 轮被平台中断（{p.kind}），已落断点："
                     f"steps={len(steps)} done={sum(1 for s in steps if s['state'] == STEP_DONE)}")
         answer = state["full"]
