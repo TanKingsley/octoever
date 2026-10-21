@@ -49,7 +49,12 @@ class AgentRunRequest(BaseModel):
     下面这些字段是**服务端上下文**，会原样进 `ToolCtx` 交给工具用 ——
     模型**看不到也改不了**（工具入参 schema 里没有它们，见 `agent/tools.py`）。
     """
-    question: str = Field(..., description="用户的一句话需求", min_length=1, max_length=2000)
+    # 🔴 2026-10-21：**刻意不设上限**（原 `max_length=2000` 已去掉，用户拍板）。
+    # 粘贴长材料、整段合同这类正常用法不该被协议层 422 挡掉。
+    # 真正兜住"发太多"的是循环里的上下文预算（`agent_context_input_max`：超限只丢
+    # 最老的工具结果，⛔ 不拒绝输入）与 provider 自己的窗口。
+    # ⛔ 别再把 2000 加回来：它拦的是正常输入，而不是异常输入。
+    question: str = Field(..., description="用户的一句话需求", min_length=1)
     # 🔴 **归属校验在服务端**（`(tenant_id, username)` 双重过滤，不符一律 404）——
     # 这个 id 从客户端来，直接拿去查库等于绕开租户隔离（见 `agent/conversation_store.py`）。
     # 传 `null` ⇒ 懒建一条新线程，`done` 事件里回吐真实 id。

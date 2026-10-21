@@ -20,6 +20,19 @@ from fastapi.testclient import TestClient
 
 from octoever.main import app
 
+def test_超长提问不再被协议层拒掉():
+    """🔴 2026-10-21 用户拍板：单条提问**不设字符上限**（原 `max_length=2000` 已去掉）。
+
+    这里只钉协议层：5000 字要能建出请求体。⛔ 别把这条改回"超 2000 应 422"——
+    那是被撤掉的行为。真正的护栏在循环的上下文预算（超限只丢最老的工具结果，
+    ⛔ 不拒绝输入），见 `agent/loop.py::_apply_context_budget`。
+    """
+    from octoever.api.schemas import AgentRunRequest
+
+    q = "长" * 5000
+    assert AgentRunRequest(question=q).question == q
+
+
 TENANT = "default"
 
 
