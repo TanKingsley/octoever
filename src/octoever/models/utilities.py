@@ -979,6 +979,16 @@ def ensure_cost_record_cache_columns(engine) -> list[str]:
     return _ensure_columns(engine, "cost_records", [_COST_RECORD_CACHE_DDL])
 
 
+#: `agent_eval_items` 的人工评分三列（与模型 `AgentEvalItem` 逐字同构）。
+#: 🔴 **NOT NULL DEFAULT ''**：空串 = "还没评"这个**已知状态**（存量行也一样），
+#: ⛔ 不是"信息不存在" ⇒ 与 `_TURN_ROUNDS_DDL` 的 `JSON`（可空）刻意相反。
+_EVAL_ITEM_RATING_COLS = [
+    ("rating", "VARCHAR(8) NOT NULL DEFAULT ''"),
+    ("rated_by", "VARCHAR(64) NOT NULL DEFAULT ''"),
+    ("rated_at", "DATETIME"),
+]
+
+
 def ensure_agent_eval_tables(engine) -> list[str]:
     """缺 `agent_eval_*` 四张表（＋ `agent_config_changes`，批 14b）时按其模型建表（幂等，跨 SQLite/MySQL）。批 12。
 
@@ -1029,6 +1039,10 @@ def ensure_agent_eval_tables(engine) -> list[str]:
             continue
         model.__table__.create(engine)  # type: ignore[attr-defined]
         created.append(model.__tablename__)
+    # 🔴 **表已在 ≠ 列已在**：人工评分三列是后加的，而 `__table__.create` 对已存在的表
+    # 一个字节都不改。它们是 ORM 映射列 ⇒ 必定进 SELECT ⇒ 缺列 = 1054，
+    # **效果评估的所有读面**（列表 / 报告 / 对比）当场 500，不是"少个功能"。
+    _ensure_columns(engine, AgentEvalItem.__tablename__, _EVAL_ITEM_RATING_COLS)
     if created:
         logger.info(f"📊 agent 评估表已创建（幂等兜底，批 12）：{', '.join(created)}")
     return created

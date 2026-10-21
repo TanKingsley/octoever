@@ -404,6 +404,43 @@ class EvalStore:
         finally:
             session.close()
 
+    def delete_run(self, run_id: str, *, tenant_id: str) -> int | None:
+        """删掉一次回放**连同它的全部条目**。返回删掉的条目数；`None` = 不存在 / 不属本空间。
+
+        🔴 **进行中的回放不许删**（抛 `ValueError`，路由层回 409）：执行体还在往
+        `agent_eval_items` 里写，删完那几行会变成**挂在一个不存在的 run 上**的孤儿 ——
+        界面上它们永远不会出现，却一直占着库，而且没有任何读路径会因此报错。
+        ⇒ 先「停止」，等它转成终局再删。
+
+        🔴 **没有外键、没有 CASCADE**（`models/agent_eval.py` 抬头第 1 条）⇒ 子表必须
+        **显式删**，且与父行**同一个事务**：分两次提交的话，中间失败会留下一批没有 run
+        的条目（孤儿），而"删除失败了"这件事根本看不出来。
+
+        ⛔ **不删 `agent_config_changes`**：它记的是平台状态迁移，不是这次回放的私有物
+        （回放只是它的读者）。
+
+        ⚠️ 条目上的人评分跟着条目一起走（三列就在 `agent_eval_items` 里）—— 这正是
+        "评一条答案"的语义：答案没了，对它的人工判断也没有承载物。
+        """
+        from ..models.agent_eval import AgentEvalItem, AgentEvalRun
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            r = session.get(AgentEvalRun, run_id)
+            if r is None or r.tenant_id != tenant_id:
+                return None
+            if r.status == STATUS_RUNNING:
+                raise ValueError("这次回放还在跑，先「停止」它、等它结束后再删除")
+            n = (session.query(AgentEvalItem)
+                 .filter(AgentEvalItem.run_id == run_id)
+                 .delete(synchronize_session=False))
+            session.delete(r)
+            session.commit()
+            return int(n or 0)
+        finally:
+            session.close()
+
     def finish_run(self, run_id: str, status: str) -> None:
         from ..models.agent_eval import AgentEvalRun
         from ..models.base import get_meta_session
@@ -488,7 +525,52 @@ class EvalStore:
                      # 塌成 `[]` 会把"没采集到"读成"没有工具需要人工确认" ——
                      # 而后者正是本模块存在的理由所依赖的那个事实（见模块 docstring）。
                      "denied_tools": r.denied_tools,
-                     "error": r.error} for r in rows]
+                     "error": r.error,
+                     # 人工评分（`""` = 还没评）。⚠️ 三档由 `eval_report.RATINGS` 定，
+                     # ⛔ 别在这里写死第二份。
+                     "rating": r.rating or "",
+                     "rated_by": r.rated_by or "",
+                     "rated_at": (r.rated_at.isoformat() if r.rated_at else None)}
+                    for r in rows]
+        finally:
+            session.close()
+
+    def rate_item(self, *, item_id: str, tenant_id: str, rating: str,
+                  username: str) -> dict | None:
+        """给**一条回放答案**打人评分（三档），或清除。
+
+        🔴 评分落在 **item** 上，⛔ **不落配对**：同一条答案换一个比对对象时，
+        人给的判断不该变；配对级评分会让"哪边好"随"跟谁比"漂 —— 而那一栏正是
+        本模块刻意不产出的东西（`eval_report.py` 抬头 §5.4）。
+
+        `rating=""` = **清除**（回到"还没评"）。返回 `None` = 条目不存在**或不属于
+        这个空间**（调用方统一回 404：403 等于承认这个 id 存在，同 `_set_or_404`）。
+
+        ⚠️ 本方法**只存人的判断**，⛔ 不据此算胜出方 / 综合分 / 改善幅度。
+        """
+        from ..models.agent_eval import AgentEvalItem
+        from ..models.base import get_meta_session
+
+        rating = (rating or "").strip()
+        from .eval_report import RATINGS
+        if rating and rating not in RATINGS:
+            raise ValueError(f"评分只能是 {'/'.join(RATINGS)} 或空串（清除）")
+        session = get_meta_session()
+        try:
+            row = (session.query(AgentEvalItem)
+                   .filter(AgentEvalItem.id == item_id,
+                           AgentEvalItem.tenant_id == tenant_id).first())
+            if row is None:
+                return None
+            # 三列**同进同退**：清除时把"谁、什么时候"也一并清掉，
+            # 否则会留下一条"有评分人但没有评分"的幽灵记录。
+            row.rating = rating
+            row.rated_by = (username or "") if rating else ""
+            row.rated_at = _now() if rating else None
+            session.commit()
+            return {"item_id": row.id, "rating": row.rating,
+                    "rated_by": row.rated_by,
+                    "rated_at": (row.rated_at.isoformat() if row.rated_at else None)}
         finally:
             session.close()
 

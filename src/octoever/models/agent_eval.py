@@ -210,6 +210,21 @@ class AgentEvalItem(Base):
     error: Mapped[str] = mapped_column(String(512), default="")
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
+    # —— 人工评分（设计稿 §5.4「哪边好由人看」的唯一落点）——
+
+    # 三档：`good` / `fair` / `bad`。🔴 **空串 = 还没评**（⛔ 不是"评了差"）——
+    # 这是一个**已知状态**，所以用 `NOT NULL DEFAULT ''` 而不是可空列：
+    # 存量行确实"没有评分"，空串正是它的正确读法（与 `rounds` 那种"信息本来不存在
+    # 所以必须 NULL"的形状不同，别照抄那边）。
+    #
+    # 🔴 **评分落在 item（一条答案）上，⛔ 不落配对**：同一条答案换一个比对对象时，
+    # 人给的判断不该变；配对级评分会让"哪边好"随"跟谁比"漂。
+    rating: Mapped[str] = mapped_column(String(8), nullable=False, default="")
+    # 打分人的用户名快照（⛔ 不是外键，同 `created_by` 口径）。
+    rated_by: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    # 未评 = NULL（与 `rating` 的空串同进同退；清除评分时一并置空）。
+    rated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
 
 class AgentConfigChange(Base):
     """一次**平台可观测的配置状态迁移**（批 14b）。

@@ -4,9 +4,11 @@
  *
  * ## 为什么需要它（不是"再加一道保险"，是它当场抓到了一个真 bug）
  *
- * 这一屏的五张卡里，④ 单组报告 / ⑤ 逐条对比 **都是 `v-if` 挂着的**（要选中回放、
+ * 当时这一屏的五张卡里，④ 单组报告 / ⑤ 逐条对比 **都是 `v-if` 挂着的**（要选中回放、
  * 要点了「看报告」才出现）。写这条检查时先按 `toolsview_render_smoke_check.js` 的
  * 做法渲了一遍**空态**：全绿 —— 因为那两张卡压根没渲染。
+ * （2026-10-21 主从布局改造后，右栏四块改成 `v-show` 常驻 DOM、由数据决定内容 ——
+ *   这条驱动**仍然必需**：不灌载荷时报告与配对表都只有空态。）
  * 随后把载荷灌进去，③ 当场红了：
  *
  *   `TypeError: Cannot read properties of undefined (reading 'judged')`
@@ -35,7 +37,7 @@
  * | 改 | 为什么 |
  * |---|---|
  * | `onMounted` → **`onServerPrefetch`**（import 与调用点各一处） | SSR **不跑** `onMounted` ⇒ 不改的话渲出来永远是**空态**，而白屏炸的是**灌了载荷之后**那一版（`agentconfig_smoke_entry.mjs` 抬头记过同一件事） |
- * | 追加一个 `driveForSmoke()` | ④⑤ 两张卡要**交互过**才出现（选回放 / 设为 A·B）。它只调本组件自己的 `loadSets` / `loadReport` / `setSide` / `loadCompare`，⛔ 一行渲染逻辑都没动 |
+ * | 追加一个 `driveForSmoke()` | ④⑤ 两块要**交互过**才有数据（选回放 / 设为 A·B）。它只调本组件自己的 `loadSets` / `loadReport` / `setSide` / `loadCompare`，⛔ 一行渲染逻辑都没动 |
  *
  * 🔴 **两处替换必须逐处核对命中**（`replace` 悄悄没中 ⇒ 烟测退化成"空态全绿"，
  * 而那正是它要防的东西）⇒ 下面 ① 里三条断言就是干这个的。
@@ -136,6 +138,8 @@ const SUMMARY = {
   iters: { min: 1, max: 8, avg: 4.5 },
   elapsed_ms: { max: 31000, avg: 12000 },
   denied_unknown: 1, denied_tools: ['drop_table'],
+  /*: 🆕 人工评分：三档计数 + **覆盖度**（⛔ 只有三档计数会让 2 条已评看起来像评了全部）。 */
+  human: { good: 1, fair: 1, bad: 0, rated: 2, unrated: 2 },
 }
 const REPORT = {
   run: { id: 'run_a', set_id: SET.id, label: '改指令前', status: 'done', done_items: 3,
@@ -155,14 +159,18 @@ const COMPARE = {
   compare: {
     pairs: [
       { case_id: 'ec_1', repeat_idx: 0, seq: 1, question: '上个月华东的销售额是多少',
-        a: { verdict: 'completed', unfinished: '', iters: 1, elapsed_ms: 900, tools: ['query'],
-             answer: '华东上月 1200 万', usage: {}, denied_tools: [], error: '' },
-        b: { verdict: 'iters_exhausted', unfinished: '达到轮次上限', iters: 12, elapsed_ms: 31000,
-             tools: ['query', 'crawl'], answer: '', usage: {}, denied_tools: ['drop_table'],
-             error: '' } },
+        a: { item_id: 'ei_1a', verdict: 'completed', unfinished: '', iters: 1,
+             elapsed_ms: 900, tools: ['query'], answer: '华东上月 1200 万', usage: {},
+             denied_tools: [], error: '', rating: 'good', rated_by: 'admin',
+             rated_at: '2026-10-21 09:00:00' },
+        b: { item_id: 'ei_1b', verdict: 'iters_exhausted', unfinished: '达到轮次上限', iters: 12,
+             elapsed_ms: 31000, tools: ['query', 'crawl'], answer: '', usage: {},
+             denied_tools: ['drop_table'], error: '', rating: '', rated_by: '',
+             rated_at: null } },
       { case_id: 'ec_2', repeat_idx: 0, seq: 2, question: '把去年的合同按金额排个序',
-        a: { verdict: 'completed', unfinished: '', iters: 2, elapsed_ms: 1500, tools: [],
-             answer: '已排序', usage: {}, denied_tools: null, error: '' },
+        a: { item_id: 'ei_2a', verdict: 'completed', unfinished: '', iters: 2,
+             elapsed_ms: 1500, tools: [], answer: '已排序', usage: {}, denied_tools: null,
+             error: '', rating: '', rated_by: '', rated_at: null },
         b: null },
     ],
   },
@@ -190,8 +198,10 @@ try {
     t = t.replace(from, to)
     patched[key] = true
   }
-  swap("import { ref, reactive, computed, onMounted, h } from 'vue'",
-       "import { ref, reactive, computed, onServerPrefetch, h } from 'vue'", 'importline')
+  /* ⚠️ 替换的**目标行**是带 `onUnmounted` 的那一版（2026-10-21 加了自动刷新轮询）——
+     少了 `onUnmounted` 这一项，`swap` 悄悄不命中 ⇒ ① 会红，而后面的驱动根本不存在。 */
+  swap("import { ref, reactive, computed, onMounted, onUnmounted, h } from 'vue'",
+       "import { ref, reactive, computed, onUnmounted, onServerPrefetch, h } from 'vue'", 'importline')
   swap('onMounted(loadSets)', 'onServerPrefetch(driveForSmoke)', 'prefetch')
   /* ⚠️ 驱动只调本组件**自己的**函数（⛔ 不碰任何渲染逻辑）—— 它替的是"用户点了那几下"。 */
   swap('async function loadSets()', [
@@ -303,8 +313,16 @@ async function main() {
 
   /* ④ 阳性对照：⛔ 别把"渲染出空态"当成"渲染成功" —— 空态下这一屏也是好的。 */
   const h2 = /<h2[^>]*>([^<]*)</.exec(html)
-  const need2 = ['ev-view', 'ev-honest', '正常答完', '达到轮次上限', '改指令后',
-    '3 / 3', '没有结果（这一侧没跑到这一条）', '上个月华东的销售额是多少']
+  const need2 = ['ev-view', 'ev-scope', '正常答完', '达到轮次上限', '改指令后',
+    '3 / 3', '没有结果（这一侧没跑到这一条）', '上个月华东的销售额是多少',
+    /* 🆕 人工评分：三档计数 + 覆盖度必须**一起**出现在页面上（只报三档 = 把
+       2 条已评读成评了全部）；`ev-rate-b on` 钉住"已打的那档是选中态"，
+       ⛔ 别只判按钮在不在 —— 全都不选中也能渲染出那一排按钮。 */
+    '人评：好 1', '（已评 2/4）', 'ev-rate-b on',
+    /* 🆕 删除回放：两句**互斥**的说明必须在同一页上各出现一次 ——
+       `run_b`/`run_c` 是 `running` ⇒ 删不了（并说原因）；`run_a` 是 `done` ⇒ 可删。
+       ⛔ 只判"垃圾桶图标在不在"：那颗按钮在所有行上都有，判不出任何一条规则。 */
+    '进行中的回放不能删', '删除这次回放（含全部条目与人评分，不可恢复）']
   const miss2 = need2.filter(s => !html.includes(s))
   /* ⚠️ 扫描范围**只到配对表** (`<table>…</table>`)，⛔ 不是整页：诚实条款那段正文里
      恰恰**逐字**写着「不给胜出方、不给改善幅度」—— 整页扫会把**否认句**当成**结论句**
@@ -415,7 +433,7 @@ main()
   })
 
 /* ── 变异（`node checks/mutate.js checks/eval_render_smoke_check.js`）─────────────
- * 九条变异，一条一坑。⚠️ 它们都**不是"改坏功能"**，是**改出白屏 / 空屏 / 假绿 /
+ * 十二条变异，一条一坑。⚠️ 它们都**不是"改坏功能"**，是**改出白屏 / 空屏 / 假绿 /
  * 把"不知道"读成"没问题"**：
  * M1 复刻 `ToolsView` 那次 TDZ；M2 复刻本检查**当场抓到**的那个 bug（裸 `s.`）；
  * M3 把载荷的取法改错（证明 ④ 不是在数空气）；M4 本检查自己取错导出。
@@ -425,19 +443,19 @@ main()
  * **序号取合并位置**（跳号 + 对比按钮指向错的那一条）—— 两者都不报错、不缺内容。
  */
 
-/* 🆕 2026-10-05：③ 那张表的**横向滚动容器**（与「上传技能」屏那张表同一条）。
-   它 5 列**固定 px**（~718）⇒ 窄屏下超出行宽；不包容器的话溢出落在**整屏**上
-   （`.ev-view` 自己带 `overflow-y:auto` ⇒ `overflow-x` 计算成 `auto`），
-   表现为"标题连同卡片一起被横着拖走"。
+/* 🆕 2026-10-05 / 2026-10-21：**配对表**的横向滚动容器（与「上传技能」屏那张表同一条）。
+   它是本屏唯一一张四列、带固定百分比宽的表（问题 + A + B 两侧格子）⇒ 窄屏下超出行宽；
+   不包容器的话溢出落在**整屏**上（`.ev-view` 自己带 `overflow-y:auto`
+   ⇒ `overflow-x` 计算成 `auto`），表现为"标题连同卡片一起被横着拖走"。
+   ⚠️ 2026-10-21 主从布局改造后，原先那张 5 列固定 px 的「回放表」变成了左栏的
+   `.ev-runs` 列表 —— 需要这道护栏的是**配对表**，改锚点、⛔ 不是删断言。
    ⛔ 这条判的是**源码结构**、不是渲染结果，却落在本文件里：本屏**没有**别的结构检查
    （`eval_render_smoke_check.js` 是它唯一的检查）—— 宁可把结构判据放进这里，
-   也不要为了"归类整齐"让它没有判据（那才是真漏洞）。
-   ⚠️ 锚点必须带上 `v-else`：本文件里 `.ev-table` 出现三次（① 用例表 / ③ 回放表 /
-   ⑤ 配对表），只有 ③ 那张是固定 px 宽 ⇒ 只按类名锚会锚到别的表上。 */
+   也不要为了"归类整齐"让它没有判据（那才是真漏洞）。 */
 try {
   const evSrc = fs.readFileSync(path.join(ROOT, 'src/views/EvalView.vue'), 'utf8')
-  assert(/<div v-else class="tk-scroll-x">\s*<table class="ev-table">/.test(evSrc),
-    '③ 历次回放那张表包在 `.tk-scroll-x` 里（否则窄屏下横向溢出会把整屏连标题一起横拖）')
+  assert(/<div class="tk-scroll-x">\s*<table class="ev-table ev-cmp-table">/.test(evSrc),
+    '③ 逐条对比那张表包在 `.tk-scroll-x` 里（否则窄屏下横向溢出会把整屏连标题一起横拖）')
 } catch (e) {
   assert(false, '③ 读 `EvalView.vue` 失败（⛔ 不能记成"没问题"）：' + String(e && e.message || e))
 }
@@ -447,7 +465,7 @@ const MUTATIONS = [
      —— 它测的正是"包没包这一层"，⛔ 不是"改坏了会不会白屏"。 */
   ['V13 ③ 那张表不包 `.tk-scroll-x`（窄屏下横向溢出把整屏连标题一起横拖）',
    'src/views/EvalView.vue',
-   [['<div v-else class="tk-scroll-x">', '<div v-else class="tk-scroll-x-off">']],
+   [['<div class="tk-scroll-x">', '<div class="tk-scroll-x-off">']],
    '横拖'],
 
   ['M1 TDZ：`setsState` 在声明之前被读（注册那一刻就求值 ⇒ 整屏白页）',
@@ -487,7 +505,9 @@ const MUTATIONS = [
 
   ['M7 界面自己 `reverse()` 一遍（时间线成了倒序 ⇒ 从右往左读，"改动前后"整个反了）',
    'src/views/EvalView.vue',
-   [['v-for="t in tlMerged"', 'v-for="t in tlMerged.slice().reverse()"']],
+   /* ⚠️ 2026-10-21 主从布局改造后 `v-for` 带上了下标 `idx`（默认窗口用它判断显示与否）
+      —— 锚点跟着改，⛔ 不是把这条变异删掉。 */
+   [['v-for="(t, idx) in tlMerged"', 'v-for="(t, idx) in tlMerged.slice().reverse()"']],
    '时间线真的渲出来了'],
 
   /* 🆕 V12 那两条（批 14b）。🔴 它们改的**都不是"坏掉"**：改完这一屏
@@ -502,4 +522,20 @@ const MUTATIONS = [
    [["out.push(Object.assign({ _k: 'run', _i: i }, run))",
      "out.push(Object.assign({ _k: 'run', _i: out.length }, run))"]],
    '按时刻插在两次回放之间'],
+
+  /* 🆕 人工评分（2026-10-21）。⚠️ 改完**页面照样渲染、按钮照样在**，
+     只是"这条评过了没有"再也看不出来 —— 与 M7 同一类假绿。 */
+  ['M8 已选中的评分档不再标出来（三颗按钮长得一样 ⇒ 人看不出这条评过没有，而页面不报错）',
+   'src/views/EvalView.vue',
+   [["class: ['ev-rate-b', s.rating === o.v ? 'on' : '']",
+     "class: ['ev-rate-b', '']"]],
+   'ev-rate-b on'],
+
+  /* 🆕 删除回放（2026-10-21）。改完**页面照样渲染、按钮照样在**，只是那颗按钮
+     在跑着的回放上也能点、悬停还说「删除这次回放」—— 用户点下去才撞 409。 */
+  ['M9 进行中的回放也能删（`isRunning` 恒假 ⇒ 按钮不灰、说明还写成可以删）',
+   'src/views/EvalView.vue',
+   [['function isRunning(r) { return r.status === \'running\' }',
+     'function isRunning(r) { return false }']],
+   '进行中的回放不能删'],
 ]

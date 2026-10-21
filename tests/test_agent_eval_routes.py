@@ -66,6 +66,9 @@ def test_eval_endpoints_require_super_admin():
         assert c.get(f"{BASE}/sets").status_code == 403, role
         assert c.post(f"{BASE}/sets", json={"name": "x"}).status_code == 403, role
         assert c.get(f"{BASE}/sets/{sid}").status_code == 403, role
+        assert c.post(f"{BASE}/items/nope/rating",
+                      json={"rating": "good"}).status_code == 403, role
+        assert c.delete(f"{BASE}/runs/nope").status_code == 403, role
 
 
 def test_另一个空间的评估集看不见也发不起():
@@ -358,9 +361,10 @@ def test_读回放时快照整块不发():
 # ═══════════════════════════════════════════════════════════
 
 def _seed_item(store: EvalStore, rid: str, case_id: str, *, out=None, error="",
-               tenant_id: str = TENANT, repeat_idx: int = 0):
-    store.add_item(run_id=rid, tenant_id=tenant_id, case_id=case_id,
-                   repeat_idx=repeat_idx, out=out, error=error)
+               tenant_id: str = TENANT, repeat_idx: int = 0) -> str:
+    # ⚠️ 返回 item id：人工评分的写入键是**条目**（⛔ 不是 case_id / 配对）
+    return store.add_item(run_id=rid, tenant_id=tenant_id, case_id=case_id,
+                          repeat_idx=repeat_idx, out=out, error=error)
 
 
 def test_报告的max_iters来自快照不是此刻的配置(monkeypatch):
@@ -488,6 +492,80 @@ def test_停已经跑完的回放返回false而不是报错():
     assert r.status_code == 200 and r.json()["stopped"] is False
 
 
+# ═══════════════════════════════════════════════════════════
+# 5. 人工评分（§5.4「哪边好由人看」）
+# ═══════════════════════════════════════════════════════════
+
+def test_人评可以打分清除并计入覆盖度():
+    """🔴 评分**可选** ⇒ 摘要必须同时给三档计数与 `rated/unrated` 覆盖度。
+
+    变异：`summarize` 里去掉 `human["unrated"]` ⇒ 两条已评看起来像评了全部。
+    """
+    sid = _make_set(questions=("q1", "q2"))
+    store = EvalStore()
+    rid = store.create_run(set_id=sid, tenant_id=TENANT, username="u", label="A",
+                           config_snapshot={"budgets": {"max_iters": 8}}, total_items=2)
+    i1 = _seed_item(store, rid, "c1", out={"unfinished": "", "iters": 1, "agent_trace": []})
+    _seed_item(store, rid, "c2", out={"unfinished": "", "iters": 2, "agent_trace": []})
+
+    c = _client()
+    r = c.post(f"{BASE}/items/{i1}/rating", json={"rating": "good"})
+    assert r.status_code == 200, r.text
+    assert r.json()["rating"] == "good" and r.json()["rated_by"]
+    assert r.json()["rated_at"], "打分必须记下时间"
+
+    human = c.get(f"{BASE}/runs/{rid}/report").json()["summary"]["human"]
+    assert human == {"good": 1, "fair": 0, "bad": 0, "rated": 1, "unrated": 1}
+
+    # 清除：三列**同进同退**（⛔ 别留下"有评分人但没有评分"的幽灵行）
+    cleared = c.post(f"{BASE}/items/{i1}/rating", json={"rating": ""}).json()
+    assert cleared["rating"] == "" and cleared["rated_by"] == ""
+    assert cleared["rated_at"] is None
+    human = c.get(f"{BASE}/runs/{rid}/report").json()["summary"]["human"]
+    assert human["rated"] == 0 and human["unrated"] == 2
+
+
+def test_对比每一侧都带出item_id与评分():
+    """界面逐格打分拿的是 `item_id`（⛔ 不是 `(case_id, 侧)` 自己拼）。"""
+    sid = _make_set(questions=("q1",))
+    store = EvalStore()
+    rid_a = store.create_run(set_id=sid, tenant_id=TENANT, username="u", label="A",
+                             config_snapshot={}, total_items=1)
+    rid_b = store.create_run(set_id=sid, tenant_id=TENANT, username="u", label="B",
+                             config_snapshot={}, total_items=1)
+    case = store.cases_of(sid)[0]
+    ia = _seed_item(store, rid_a, case["id"],
+                    out={"unfinished": "", "iters": 1, "answer": "a", "agent_trace": []})
+    ib = _seed_item(store, rid_b, case["id"],
+                    out={"unfinished": "", "iters": 1, "answer": "b", "agent_trace": []})
+
+    c = _client()
+    c.post(f"{BASE}/items/{ia}/rating", json={"rating": "bad"})
+    body = c.get(f"{BASE}/compare", params={"a": rid_a, "b": rid_b}).json()
+    pair = body["compare"]["pairs"][0]
+    assert pair["a"]["item_id"] == ia and pair["a"]["rating"] == "bad"
+    assert pair["b"]["item_id"] == ib and pair["b"]["rating"] == ""
+    # 🔴 仍然没有结论：评分只是并排的事实
+    assert "winner" not in body and "delta" not in body
+
+
+def test_打分只认三档且不跨空间():
+    """非法档位 400；别人的条目 404（403 等于承认这个 id 存在）。"""
+    sid = _make_set(questions=("q1",))
+    store = EvalStore()
+    rid = store.create_run(set_id=sid, tenant_id=TENANT, username="u", label="A",
+                           config_snapshot={}, total_items=1)
+    iid = _seed_item(store, rid, "c1",
+                     out={"unfinished": "", "iters": 1, "agent_trace": []})
+
+    c = _client()
+    assert c.post(f"{BASE}/items/{iid}/rating",
+                  json={"rating": "great"}).status_code == 400
+    other = _client("super_admin", tenant_id=OTHER)
+    assert other.post(f"{BASE}/items/{iid}/rating",
+                      json={"rating": "bad"}).status_code == 404
+
+
 def test_V11_时间线按时间升序且带上当时用的正文与勾选():
     """🆕 批 14 §4.2：**"这两次之间发生了什么"** 要答得出来。
 
@@ -532,6 +610,80 @@ def test_V11_时间线按时间升序且带上当时用的正文与勾选():
     assert b["versions"] == [], "一条都没挂的那一跑应当汇总成空表（知道、且没有）"
     assert b["enabled_scenarios"] is None and b["enabled_uploaded"] is None, (
         "快照里没有这个键被兜成了空表 —— 「当时不知道」与「当时没勾」塌成一档")
+
+
+# ═══════════════════════════════════════════════════════════
+# 6. 删除回放（连带条目；进行中删不掉）
+# ═══════════════════════════════════════════════════════════
+
+def test_删除回放连同条目一起删干净():
+    """🔴 **没有外键、没有 CASCADE**（`models/agent_eval.py` 抬头第 1 条）⇒ 条目必须
+    **显式删**。只 `session.delete(run)` 的话，这一屏照常工作（读过 run 的路径都查不到
+    孤儿），而那批行永远占着库 —— 没有任何读路径会报错。
+
+    ⛔ 删的是一次回放，**不是**这个评估集：用例是长期资产，回放只是它的一次读数。
+    """
+    sid = _make_set(questions=("q1", "q2"))
+    store = EvalStore()
+    rid = store.create_run(set_id=sid, tenant_id=TENANT, username="u", label="A",
+                           config_snapshot={}, total_items=2)
+    i1 = _seed_item(store, rid, "c1",
+                    out={"unfinished": "", "iters": 1, "agent_trace": []})
+    _seed_item(store, rid, "c2",
+               out={"unfinished": "", "iters": 2, "agent_trace": []})
+    # 人评分落在条目上 ⇒ 条目没了，它也没有承载物
+    store.rate_item(item_id=i1, tenant_id=TENANT, rating="good", username="admin")
+    store.finish_run(rid, ev.STATUS_DONE)
+
+    c = _client()
+    r = c.delete(f"{BASE}/runs/{rid}")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"deleted": True, "run_id": rid, "items": 2}
+    assert EvalStore().get_run(rid) is None
+    assert EvalStore().items_of(rid) == [], "条目没跟着删（孤儿行）"
+    # 评估集与用例**不动**
+    assert c.get(f"{BASE}/sets/{sid}").status_code == 200
+
+
+def test_进行中的回放删不掉():
+    """🔴 执行体还在往 `agent_eval_items` 里写，删完那几行会变成挂在不存在的 run 上的
+    孤儿 —— 界面上永远不出现，却一直占着库，而且**没有任何读路径会报错**。
+
+    变异：去掉 `delete_run` 里 `if r.status == STATUS_RUNNING: raise ValueError(...)`
+    ⇒ 本用例红（409 变成 200）。
+    """
+    sid = _make_set(questions=("q1",))
+    store = EvalStore()
+    rid = store.create_run(set_id=sid, tenant_id=TENANT, username="u", label="跑着",
+                           config_snapshot={}, total_items=1)
+    _seed_item(store, rid, "c1",
+               out={"unfinished": "", "iters": 1, "agent_trace": []})
+
+    r = _client().delete(f"{BASE}/runs/{rid}")
+    assert r.status_code == 409, r.text
+    assert EvalStore().get_run(rid) is not None
+    assert len(EvalStore().items_of(rid)) == 1, "拒删的那一刻就已经动过条目了"
+
+
+def test_删别的空间的回放是404且真没删():
+    """跨空间回 404（403 等于承认这个 id 存在，同 `_set_or_404` 的口径）。
+    变异：`if r is None or r.tenant_id != tenant_id` 去掉后半句 ⇒ 本用例红。
+    """
+    sid = _make_set(tenant_id=OTHER, questions=("q1",))
+    store = EvalStore()
+    rid = store.create_run(set_id=sid, tenant_id=OTHER, username="u", label="别人的",
+                           config_snapshot={}, total_items=1)
+    store.finish_run(rid, ev.STATUS_DONE)
+
+    assert _client().delete(f"{BASE}/runs/{rid}").status_code == 404
+    assert EvalStore().get_run(rid) is not None, "回了 404 却已经删掉了"
+    # 本空间的人删得掉它
+    assert _client("super_admin", tenant_id=OTHER).delete(
+        f"{BASE}/runs/{rid}").status_code == 200
+
+
+def test_删不存在的回放是404():
+    assert _client().delete(f"{BASE}/runs/nope").status_code == 404
 
 
 # ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
@@ -585,4 +737,27 @@ MUTATIONS = [
      ('                    if _cfg is None or key not in _cfg:\n'
       '                        return []\n'),
      "tests/test_agent_eval_routes.py::test_V11_时间线按时间升序且带上当时用的正文与勾选"),
+
+    # 🆕 删除回放（2026-10-21）三条：跨空间、进行中、孤儿条目。
+    ("R9 删除丢空间校验（拿一个 id 就能删别人的回放）",
+     "src/octoever/agent/evaluation.py",
+     ('            if r is None or r.tenant_id != tenant_id:\n'
+      '                return None\n'),
+     ('            if r is None:\n'
+      '                return None\n'),
+     "tests/test_agent_eval_routes.py::test_删别的空间的回放是404且真没删"),
+    ("R10 进行中的回放也删（执行体随后写出挂在不存在的 run 上的孤儿行）",
+     "src/octoever/agent/evaluation.py",
+     ('            if r.status == STATUS_RUNNING:\n'
+      '                raise ValueError("这次回放还在跑，先「停止」它、等它结束后再删除")\n'),
+     ('            if False:\n'
+      '                raise ValueError("这次回放还在跑，先「停止」它、等它结束后再删除")\n'),
+     "tests/test_agent_eval_routes.py::test_进行中的回放删不掉"),
+    ("R11 只删 run 行、不显式删条目（无外键 ⇒ 孤儿行永远占着库，且没有任何读路径报错）",
+     "src/octoever/agent/evaluation.py",
+     ('            n = (session.query(AgentEvalItem)\n'
+      '                 .filter(AgentEvalItem.run_id == run_id)\n'
+      '                 .delete(synchronize_session=False))\n'),
+     ('            n = 0\n'),
+     "tests/test_agent_eval_routes.py::test_删除回放连同条目一起删干净"),
 ]

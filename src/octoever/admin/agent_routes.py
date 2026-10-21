@@ -124,6 +124,16 @@ class EvalReplayStart(BaseModel):
     as_of: str | None = None
 
 
+class EvalItemRating(BaseModel):
+    """人工评分。`rating=""` = **清除**；三档见 `eval_report.RATINGS`。
+
+    ⚠️ **可选**：不强制评完才允许看对比 —— 界面显示「已评 n / 总数」，
+    统计只覆盖已评的那些。强制会让一次 40 格的对照变成必须点 40 下的表单。
+    """
+
+    rating: str = Field(default="", max_length=8)
+
+
 def _eval_tenant(request: Request) -> tuple[str, str]:
     """超管门 + 本组端点的 (tenant_id, username)。**见上面第 1 条纪律。**"""
     username, tenant_id = _require_super_admin(request)
@@ -412,6 +422,30 @@ def eval_stop_run(run_id: str, request: Request):
     return {"stopped": store.request_stop(run_id)}
 
 
+@router.delete("/eval/runs/{run_id}")
+def eval_delete_run(run_id: str, request: Request):
+    """删掉一次回放**连同它的全部条目**（条目上的人评分一并消失）。
+
+    🔴 **进行中的回放删不掉**（409）：执行体还在写条目，删完会留下挂在不存在的
+    run 上的孤儿行（`evaluation.delete_run` 那段注释）。先「停止」，等它转终局。
+    ⛔ **只删这次回放**：评估集、用例、`agent_config_changes` 都不动 —— 前两者不是
+    回放的私有物，后者记的是平台状态迁移（回放只是它的读者）。
+    """
+    tenant_id, username = _eval_tenant(request)
+    try:
+        n = EvalStore().delete_run(run_id, tenant_id=tenant_id)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    if n is None:
+        # 跨空间也回 404（同 `_set_or_404` 的口径）。
+        raise HTTPException(status_code=404, detail="回放不存在")
+    from ..utils.audit_log import audit
+    audit(username, "删除效果评估回放",
+          f"空间={tenant_id} 回放={run_id} 条目={n}",
+          request.client.host if request.client else "")
+    return {"deleted": True, "run_id": run_id, "items": n}
+
+
 @router.get("/eval/runs/{run_id}/report")
 def eval_report_of_run(run_id: str, request: Request):
     """一次回放的**单组**成效收口（分桶 / 三态 / 数值并列）。
@@ -487,3 +521,28 @@ def eval_compare(a: str, b: str, request: Request):
         "min_cases": eval_report.MIN_CASES,
         "repeat": MAX_REPEAT,
     }
+
+
+@router.post("/eval/items/{item_id}/rating")
+def eval_rate_item(item_id: str, req: EvalItemRating, request: Request):
+    """给**一条回放答案**打人评分（好 / 一般 / 差 / 清除），仅超管、仅本空间。
+
+    🔴 这是设计稿 §5.4「哪边好由人看」的**唯一落点**：平台只**存人的判断并计数**，
+    ⛔ 不据此算胜出方 / 综合分 / 改善幅度 —— 那会把一份配对观察包装成一次随机实验
+    （`eval_report.py` 抬头那段）。评分落在 **item** 上（⛔ 不是配对），
+    所以同一条答案在任意两次对比里看到时，人给的判断是同一份。
+
+    ⚠️ 评分**可选**：`summary.human` 同时回三档计数与 `rated/unrated` 覆盖度。
+    """
+    tenant_id, username = _eval_tenant(request)
+    rating = (req.rating or "").strip()
+    if rating and rating not in eval_report.RATINGS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"评分只能是 {'/'.join(eval_report.RATINGS)} 或空串（清除）")
+    out = EvalStore().rate_item(item_id=item_id, tenant_id=tenant_id,
+                                rating=rating, username=username)
+    if out is None:
+        # 跨空间也回 404（同 `_set_or_404` 的口径：403 等于承认这个 id 存在）。
+        raise HTTPException(status_code=404, detail="回放条目不存在")
+    return out

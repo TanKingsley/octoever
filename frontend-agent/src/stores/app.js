@@ -1338,6 +1338,18 @@ export const useAppStore = defineStore('app', () => {
     return await r.json()
   }
 
+  /** 删掉一次回放（连同它的全部条目与人评分）。
+   *
+   *  🔴 **进行中的回放删不掉**：服务端 409（执行体还在写条目，删完会留下孤儿行）
+   *  —— 界面那颗按钮在 `running` 时就是 disabled（`EvalView.vue::canDelete`），
+   *  这条 409 是**权威判据**，⛔ 别把它读成"前端漏拦了"。
+   */
+  async function evalDeleteRun(runId) {
+    const r = await api('/api/v1/admin/agent/eval/runs/' + encodeURIComponent(runId),
+                        { method: 'DELETE', _silent: true })
+    return await r.json()
+  }
+
   /** 一次回放的单组成效（分桶 / 三态 / 数值并列）。 */
   async function evalReport(runId) {
     const r = await api('/api/v1/admin/agent/eval/runs/' + encodeURIComponent(runId) + '/report',
@@ -1349,6 +1361,18 @@ export const useAppStore = defineStore('app', () => {
   async function evalCompare(a, b) {
     const r = await api('/api/v1/admin/agent/eval/compare?a=' + encodeURIComponent(a)
       + '&b=' + encodeURIComponent(b), { _silent: true })
+    return await r.json()
+  }
+
+  /** 🆕 人工评分（`POST /eval/items/{item_id}/rating`，**仅超管**）。
+   *
+   *  `rating` = `good` / `fair` / `bad`；**空串 = 清除**。
+   *  🔴 评分落在**一条答案**上（item），⛔ 不是配对 —— 同一答案在任意两次对比里
+   *  看到时是同一份判断。服务端只存人的判断并计数，⛔ 不算胜负。
+   */
+  async function evalRateItem(itemId, rating) {
+    const r = await api('/api/v1/admin/agent/eval/items/' + encodeURIComponent(itemId)
+      + '/rating', { method: 'POST', body: { rating: rating || '' }, _silent: true })
     return await r.json()
   }
 
@@ -1592,7 +1616,8 @@ export const useAppStore = defineStore('app', () => {
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            agentStats,
            evalListSets, evalGetSet, evalCreateSet, evalAddCases, evalRecentQuestions,
-           evalListRuns, evalStartRun, evalGetRun, evalStopRun, evalReport, evalCompare,
+           evalListRuns, evalStartRun, evalGetRun, evalStopRun, evalDeleteRun, evalReport,
+           evalCompare, evalRateItem,
            listUploadedSkills, uploadSkillZip, uninstallSkill, exportSkillZip,
            decideTask, pollTask,
            forceLogin, t, api, bootstrap, loadTools }

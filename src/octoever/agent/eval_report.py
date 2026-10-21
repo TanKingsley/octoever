@@ -36,6 +36,11 @@ UNKNOWN_BUCKET = "unknown"
 #: 那个是"分了但归不进已知桶"（说明 `loop.py` 多了失败文案），这个是"正常结束"。
 COMPLETED_BUCKET = "completed"
 
+#: 人工评分的三档（§5.4「哪边好由人看」）。`""` = 还没评，⛔ 不是第四档。
+#: 🔴 三档**等距**、**不换算成分数**：一旦加权求和，"人评"就变成了一个
+#: 平台算出来的结论 —— 而那正是本模块抬头禁止的事。
+RATINGS = ("good", "fair", "bad")
+
 
 def verdict_of(item: dict) -> str:
     """一条回放结果的**成效分桶**。
@@ -90,6 +95,12 @@ def summarize(items: list[dict], *, max_iters: int | None = None) -> dict:
 
     iters = [int(it.get("iters") or 0) for it in items]
     elapsed = [int(it.get("elapsed_ms") or 0) for it in items]
+    # 🆕 人工评分的**描述性计数**（可选评分 ⇒ 必须同时给覆盖度）。
+    # 🔴 `unrated` 要显式给出：只报"好 2 / 一般 1"会让 3 条已评看起来像评了全部。
+    human = {k: sum(1 for it in items
+                    if str(it.get("rating") or "") == k) for k in RATINGS}
+    human["rated"] = sum(human.values())
+    human["unrated"] = len(items) - human["rated"]
     return {
         "total": len(items),
         # 🔴 `judged` 才是分母。⛔ 别用 `total` 去算比率。
@@ -112,6 +123,9 @@ def summarize(items: list[dict], *, max_iters: int | None = None) -> dict:
         "denied_unknown": sum(1 for it in items if it.get("denied_tools") is None),
         "denied_tools": sorted({t for it in items
                                 for t in (it.get("denied_tools") or [])}),
+        # 🔴 只计数，⛔ 不算分、不算胜负（见 `RATINGS` 那段）。覆盖度 `rated/unrated`
+        # 与三档计数**必须同时出现**：缺了覆盖度，两个"1 好"分不清是评了 2 条还是 20 条。
+        "human": human,
     }
 
 
@@ -164,6 +178,9 @@ def compare(items_a: list[dict], items_b: list[dict],
 def _pair_row(it: dict) -> dict:
     """配对表里一侧的一格。**只放事实**，⛔ 不算 delta（见 `compare` docstring）。"""
     return {
+        # 🔴 评分接口的**写入键**：界面逐格打分要拿它。⛔ 别用 `(case_id, side)`
+        # 自己拼一个 —— 那在 R > 1 时会指到错的那一行。
+        "item_id": it.get("id") or "",
         "verdict": verdict_of(it),
         "unfinished": it.get("unfinished") or "",
         "iters": int(it.get("iters") or 0),
@@ -177,4 +194,8 @@ def _pair_row(it: dict) -> dict:
         # 🔴 三态原样透出（`None` = 不知道），⛔ 不在这里 `or []`。
         "denied_tools": it.get("denied_tools"),
         "error": it.get("error") or "",
+        # 人工评分：`""` = 还没评；谁评的只作为归属事实并排显示，⛔ 不产生结论。
+        "rating": str(it.get("rating") or ""),
+        "rated_by": it.get("rated_by") or "",
+        "rated_at": it.get("rated_at"),
     }

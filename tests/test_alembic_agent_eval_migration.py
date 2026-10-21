@@ -43,7 +43,13 @@ ROOT = Path(__file__).resolve().parent.parent
 ALEMBIC_DIR = ROOT / "alembic"
 
 _DOWN_REV = "d2e3f4a5b6c7"
-_NEW_REV = "e7f8a9b0c1d2"
+#: ⚠️ **不是**本条迁移自己的 revision（`e7f8a9b0c1d2`），而是**当下 head**。
+#: 理由：下面那条"两条腿 schema 同构"是拿**模型**当参照的，模型会随后续迁移长列
+#: （🆕 人工评分三列 = `a9b8c7d6e5f4`）。若这里钉在旧 revision，模型一长列这条
+#: 就会红在一个**与本迁移无关**的原因上。⇒ 每加一条改 `agent_eval_*` 的迁移，
+#: 把这里抬到新 head（与 `test_alembic_agent_turn_rounds_migration.py` 的
+#: `_LATER_COLS` 是同一族纪律的两面）。
+_NEW_REV = "a9b8c7d6e5f4"
 
 #: **本条迁移**（`e7f8a9b0c1d2`）建的四张表。⚠️ 用它去核"这条迁移建了什么"。
 _MODELS = (AgentEvalSet, AgentEvalCase, AgentEvalRun, AgentEvalItem)
