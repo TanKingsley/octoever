@@ -21,6 +21,7 @@ from . import kb          # noqa: F401
 from . import crawl       # noqa: F401
 from . import agent       # noqa: F401
 from . import agent_eval  # noqa: F401
+from . import nl2sql_eval  # noqa: F401
 from . import agent_memory  # noqa: F401
 # 🔴 会话附件（A1a/A1b）。**漏了这一行不会在建表时报错，而是在很久以后**：
 # 表注册进 `Base.metadata` 的时机变成"第一次有人 import 到它"（`agent.attachments`

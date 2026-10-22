@@ -365,6 +365,10 @@ app.component('status-bar', {
     </span>
     <a href="/dashboard" class="sb-link" title="运维大盘">${Icons.chart}</a>
     <a href="/board" class="sb-link" title="业务看板">${Icons.trending}</a>
+    <!-- 标注队列入口**刻意不在这里**（2026-10-23 用户拍板）：它挂在运维大盘右上角
+         （dashboard.html 的「NL2SQL 标注队列 →」，同样只给 admin / super_admin）。
+         理由：那里是「看正确率 → 去标注」的同一条链；侧栏那枚 check 图标既难认又占位。
+         ⚠️ 深链 /nl2sql-eval 一直有效（main.py 的 _PAGES），别把页面本身删了。 -->
     <button class="sb-btn" @click="App.toggleTheme()" :title="App.theme==='light'?'暗色模式':'亮色模式'"><span v-html="App.theme==='light'?Icons.moon:Icons.sun"></span></button>
     <!-- 站内通知铃铛。位置是**决定性的**：在主题按钮之后、租户切换器之前 ——
          租户切换器是条件渲染的（超管或有多空间才在），铃铛放它之后会随角色左右跳动，

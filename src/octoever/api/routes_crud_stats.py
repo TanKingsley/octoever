@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, HTTPException, Request
 
 from ..config import settings
 from .deps import get_stats_aggregator, get_tenant
 from .schemas import DashboardOut
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -29,8 +33,18 @@ def _require_admin(request: Request) -> tuple[str, str, bool]:
 
 @router.get("/stats/dashboard", response_model=DashboardOut)
 async def dashboard(request: Request):
-    agg = get_stats_aggregator(get_tenant(request))
-    return DashboardOut(**agg.dashboard())
+    tenant_id = get_tenant(request)
+    agg = get_stats_aggregator(tenant_id)
+    data = agg.dashboard()
+    # NL2SQL 质量块：口径在 `nl2sql_eval.quality_summary`。**失败一律降级成
+    # `available: False`**，⛔ 不让评估表缺失把整个运维大盘带挂。
+    try:
+        from ..nl2sql_eval import quality_summary
+        data["nl2sql_eval"] = quality_summary(tenant_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"NL2SQL 质量块不可用: {e}")
+        data["nl2sql_eval"] = {"available": False}
+    return DashboardOut(**data)
 
 
 @router.get("/stats/overview")

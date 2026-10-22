@@ -393,6 +393,9 @@ class DashboardOut(BaseModel):
     dialect_distribution: list[dict[str, Any]]
     cache: dict[str, Any]
     annotations: dict[str, Any]
+    # NL2SQL 质量（评估集 / 最近回放 / 趋势）。⚠️ 默认空 dict：表未建或没跑过评估时
+    # 前端按「还没跑过」渲染，⛔ 别让整页因为这一块 500。
+    nl2sql_eval: dict[str, Any] = {}
 
 
 # ---- Conversation ----

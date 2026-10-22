@@ -291,6 +291,7 @@ async def run_pipeline(
     record: bool = True,
     fewshot_human_only: bool = True,
     cost_label: str = "nl2sql",
+    eval_mode: bool = False,
 ) -> dict:
     """共享查询流水线：schema → fewshot → cache → LLM → 校验 → 执行。
 
@@ -331,6 +332,24 @@ async def run_pipeline(
             以便把「用户问的」与「agent 自己拟的子问题」在成本记录里区分开。
             ⚠️ label 是**尽力而为**的：`get_engine` 按租户/数据源缓存实例，
             并发请求下 `set_context` 会相互覆盖（这是既有性质，本参数不新增一类问题）。
+
+        eval_mode: **评测模式**：不读语义缓存、不写语义缓存、不做 few-shot 自动入库。
+            评测要测的是「这套配置能不能生成对的 SQL」，而缓存命中会让第 N 次评测
+            复用第 N-1 次的答案（同一批问题互相污染）；自动入库则会让**评测自己改变
+            被测对象** —— 同一份评估集跑第二遍比第一遍更准，指标变化就说不清来自哪。
+            另加两条同样是「白烧 LLM」的：
+            ① **0 行时的空结果诊断**（`empty_diagnoser.diagnose`）—— 它是给人看的
+            `insight` 文本（解读/追问已在 `include_insight=False` 时关掉，这是同一条链上
+            漏网的一处），评测不读它；
+            ② **medium 分触发的 LLM 语义校验**（`scorer.semantic_check`）—— 它只改置信度，
+            而正确率的分母与逐条判定都不看置信度；评测要的是**可复现**的信号分
+            （两遍跑出两个 `avg_confidence` 说不清是模型变了还是校验抖了）。
+
+            这些只关**副作用与给人看的输出**；校验 / 重试 / 信号置信度 / `_bm_*` 观测照常
+            （它们记的是真实发生的活动，关掉会让运维看板少报开销）。默认 False ⇒ 存量行为一字不变。
+
+            ⚠️ 不要用 `record=False` 代替它：`record` 管的是「留痕」，与缓存/入库正交，
+            语义不同（同 `fewshot_human_only` 处那条理由）。
 
     Returns:
         dict 包含 SQLResult 所需的所有字段
@@ -594,7 +613,8 @@ async def run_pipeline(
                      "update", "delete", "insert", "drop", "alter", "replace"]
     _is_dml_question = any(kw in effective_question.lower() for kw in _dml_keywords)
     cache = get_cache(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
-    if cache is not None and not _is_dml_question:
+    # 评测模式不读缓存：同一批问题第二次跑会命中第一次的答案，指标就测不出生成能力。
+    if cache is not None and not _is_dml_question and not eval_mode:
         t_cache = time.perf_counter()
         _think("查询语义缓存，尝试复用已有结果…", "3")
         logger.info(f"[{request_id}] Step 3/8 — 语义缓存查询开始")
@@ -636,7 +656,7 @@ async def run_pipeline(
         # cache 阶段观测（B6）：命中/填充/未命中/降级各终态汇合处记一次（t_cache 全在作用域）
         _bm_stage_duration(tenant_id, "cache", (time.perf_counter() - t_cache) * 1000)
     else:
-        logger.info(f"[{request_id}] Step 3/8 — 缓存未启用，跳过")
+        logger.info(f"[{request_id}] Step 3/8 — 缓存未启用或评测模式，跳过")
 
     # ============================================================
     #  Step 4 — 上下文 + Prompt 模板
@@ -935,7 +955,8 @@ async def run_pipeline(
     logger.info(f"[{request_id}] Step 6/8 — SQL 校验{'通过' if not validation_errors else f'失败({len(validation_errors)} errors)'} (retries={retry_count}, {time.perf_counter()-t6:.2f}s)")
 
     # Cache write
-    if not from_cache and gen_result.sql and not validation_errors and not is_dml and cache is not None:
+    if (not from_cache and not eval_mode and gen_result.sql
+            and not validation_errors and not is_dml and cache is not None):
         try:
             await cache.store(effective_question, gen_result.sql)
             logger.info(f"[{request_id}] Step 6/8 — 有效 SQL 已写入缓存")
@@ -1080,7 +1101,10 @@ async def run_pipeline(
             row_count=row_count,
         )
         # 中间分 → 轻量 LLM 语义校验（任务化，与解读/追问并行）
-        if confidence.level == "medium":
+        # 🔴 `eval_mode` 下不跑：它只改**置信度**（正确率的分母与逐条判定都不看它），
+        # 而评测要的是**可复现**的信号分 —— 同一批题两次跑出两个 avg_confidence
+        # 说不清是模型变了还是校验抖了；顺带每道 medium 题省一次 LLM。
+        if confidence.level == "medium" and not eval_mode:
             logger.info(f"[{request_id}] Step 7a2/8 — LLM 语义校验（中间分 {confidence.score}，与解读并行）")
             semantic_task = asyncio.create_task(
                 semantic_check(
@@ -1095,7 +1119,9 @@ async def run_pipeline(
     insight = ""
     followup_questions: list[str] = []
     analysis_type = ""
-    if executed and row_count == 0 and gen_result.sql:
+    # 🔴 `eval_mode` 下跳过：诊断是**给人看的输出**（把问题 + SQL + 整段 schema 再发一次
+    # 轻量模型），评测只看结果集，一个字都不读它 —— 每道 0 行题白烧一次 LLM。
+    if executed and row_count == 0 and gen_result.sql and not eval_mode:
         from ..confidence.empty_diagnoser import diagnose
         insight = await diagnose(
             question=effective_question, sql=gen_result.sql, columns=columns,
@@ -1238,8 +1264,9 @@ async def run_pipeline(
     # P3 闸门：入库前必须通过表名+字段校验。防止「列名是业务别名 / 与当前 schema 错位」
     # 的 SQL 进 few-shot 库反向污染后续生成（自动入库只应沉淀 canonical、schema 干净的样本）。
     _conf_score = confidence.score if confidence else 0
+    # 🔴 评测模式不入库：否则第二遍评测会被第一遍"教"过，指标变化来源说不清。
     if (executed and row_count > 0 and not is_dml and not from_cache
-            and _conf_score >= 80 and gen_result.sql):
+            and not eval_mode and _conf_score >= 80 and gen_result.sql):
         try:
             from ..fewshot.store import FewShotExample
             # 🔴 `record=False` = 这一笔是**智能调度**的工具子查询（判据同 `:1258`）⇒

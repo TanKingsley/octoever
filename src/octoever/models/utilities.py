@@ -1093,6 +1093,45 @@ def ensure_agent_eval_tables(engine) -> list[str]:
     return created
 
 
+def ensure_nl2sql_eval_tables(engine) -> list[str]:
+    """缺 `nl2sql_eval_*` 五张表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    防的是「重启新代码但迁移没 upgrade」。失败形态与 `ensure_agent_eval_tables`
+    同一处境，但**更静默**：评估的读面在表缺失时只是列不出东西，界面看着像
+    "还没跑过评估"；真正会炸的是**写**面 —— 用户录完一批用例点保存才 500，
+    或者 CLI 跑到第一条用例才 `no such table`。
+
+    ⚠️ 五张表之间**没有外键**，逐表 `__table__.create` 不需要拓扑排序；仍按
+    sets → cases → runs → items → reviews 建，只为日志好读。索引全部写在模型上
+    （`__table_args__`）⇒ 走兜底的库与迁移产出同构 schema。
+
+    🔴 五张表都**不入 TTL**（理由见 `models/nl2sql_eval.py` 抬头）。
+    live DB 已 `alembic upgrade` 时是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .nl2sql_eval import (
+        NL2SQLEvalCase,
+        NL2SQLEvalItem,
+        NL2SQLEvalReview,
+        NL2SQLEvalRun,
+        NL2SQLEvalSet,
+    )
+
+    created: list[str] = []
+    inspector = sa_inspect(engine)
+    existing = set(inspector.get_table_names())
+    for model in (NL2SQLEvalSet, NL2SQLEvalCase, NL2SQLEvalRun, NL2SQLEvalItem,
+                  NL2SQLEvalReview):
+        if model.__tablename__ in existing:
+            continue
+        model.__table__.create(engine)  # type: ignore[attr-defined]
+        created.append(model.__tablename__)
+    if created:
+        logger.info(f"📊 NL2SQL 评估表已创建（幂等兜底）：{', '.join(created)}")
+    return created
+
+
 def ensure_agent_memory_table(engine) -> bool:
     """缺 `agent_memories` 表时按其模型建表（幂等，跨 SQLite/MySQL）。长期记忆，批 1。
 

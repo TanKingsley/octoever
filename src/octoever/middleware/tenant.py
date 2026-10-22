@@ -54,6 +54,7 @@ _PUBLIC_PREFIXES = (
 # 完整路径匹配（避免 "/" 误匹配所有路径）
 _PUBLIC_EXACT = {
     "/login", "/user", "/dashboard", "/", "/board", "/share", "/extraction", "/spaces",
+    "/nl2sql-eval",  # 标注队列页面壳；数据接口不公开（/api/v1/admin/... 走角色门）
     "/crawl",  # 爬虫采集板块（与 /extraction 同级，页面壳整页导航不带 Authorization）
     # 智能调度板块：页面壳匿名可达 —— 模块开关的**空态只能在 SPA 内渲染**
     # （壳里塞不进按租户的信息）。SPA 自己拉 /auth/me 判 features.agent。

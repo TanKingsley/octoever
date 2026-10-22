@@ -139,7 +139,8 @@ def env(monkeypatch, mock_embedding_provider):
     tf._features_cache.clear()
 
     async def run(record: bool, question: str = "查询所有用户",
-                  execute: bool = False, fewshot_human_only: bool = True):
+                  execute: bool = False, fewshot_human_only: bool = True,
+                  eval_mode: bool = False):
         """⚠️ `execute` 默认 **False**，与 `NLQueryRequest` 的默认一致（存量用例不变）。
 
         但 few-shot 自动入库（Step 8b）的门槛里有 `executed and row_count > 0`
@@ -149,7 +150,7 @@ def env(monkeypatch, mock_embedding_provider):
         return await P.run_pipeline(
             NLQueryRequest(question=question, execute=execute), f"rid-{record}",
             tenant_id=TENANT, username="alice", record=record,
-            fewshot_human_only=fewshot_human_only,
+            fewshot_human_only=fewshot_human_only, eval_mode=eval_mode,
         )
 
     return types.SimpleNamespace(

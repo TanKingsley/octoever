@@ -71,8 +71,9 @@ _REPO = Path(__file__).resolve().parents[1]
 _JS_DIR = _REPO / "src" / "octoever" / "static" / "js"
 _FILES = ("app.js", "docs-page.js")
 # 手写门户页：**只**用于「裸下划线标识符」那一条（它们的模板是 in-DOM 的，不能拿去 compile，
-# 理由见模块 docstring）—— 那 7 个加载 vue.global.prod.js 的页（`login.html` 不加载，排除）。
-_HTML_FILES = ("index.html", "board.html", "user.html", "spaces.html", "dashboard.html", "share.html", "docs.html")
+# 理由见模块 docstring）—— 那 8 个加载 vue.global.prod.js 的页（`login.html` 不加载，排除）。
+_HTML_FILES = ("index.html", "board.html", "user.html", "spaces.html", "dashboard.html",
+               "share.html", "docs.html", "nl2sql-eval.html")
 _COMPILER = _REPO / "frontend-agent" / "node_modules" / "@vue" / "compiler-dom"
 
 # 每个文件的模板字面量个数（含单引号写法，也含写在**一行里**的 `app.component('msg-error', {…})`）。

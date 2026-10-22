@@ -257,6 +257,14 @@ def init_meta_db() -> None:
         ensure_agent_eval_tables(engine)
     except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
         logger.warning(f"⚠️ agent 评估表建表失败（不影响启动，效果评估不可用）: {e}")
+    # NL2SQL 效果评估四张表。
+    # 🔴 缺表同样是"读空、写炸"的形状：`/dashboard` 只会显示「还没有跑过评估」，
+    #    而录用例/跑批次时才 `no such table` ⇒ 和大盘上"这条线是空的"分不出来。
+    try:
+        from .utilities import ensure_nl2sql_eval_tables
+        ensure_nl2sql_eval_tables(engine)
+    except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning
+        logger.warning(f"⚠️ NL2SQL 评估表建表失败（不影响启动，质量评估不可用）: {e}")
     # 🆕 批 1：长期记忆 `agent_memories`。
     # 🔴 **缺表的失败形态是全仓最静默的一档：整条功能一个字都不生效，而现象正常。**
     #    记忆的读（注入）与写（抽取）两条路都是**刻意 fail-quiet** 的

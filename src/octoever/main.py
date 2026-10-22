@@ -643,6 +643,8 @@ if static_dir.exists():
         ("/",            "index.html",  {"Cache-Control": "no-cache, no-store, must-revalidate"}),
         ("/dashboard",   "dashboard.html"),
         ("/board",       "board.html"),
+        # NL2SQL 标注队列：页面壳匿名可达（与 /dashboard 同），数据面按 admin 角色判。
+        ("/nl2sql-eval", "nl2sql-eval.html"),
         ("/extraction",  "extraction-dist/index.html"),
         ("/crawl",       "crawl-dist/index.html"),
         # 智能调度：页面壳**匿名可达**（与 /extraction、/crawl 同），空态只能在 SPA 内渲染
