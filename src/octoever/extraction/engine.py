@@ -625,6 +625,9 @@ class ExtractionEngine:
                         self._active_store.update_task(task.id, {
                             "success_count": success,
                             "failed_count": failed,
+                            # `total_count` 只在内存里设过、以前从不回写 ⇒ 库里恒为 0，
+                            # 列表页会因此落进「待处理」兜底文案（不是真的在排队）。
+                            "total_count": task.total_count,
                             "pending_count": task.pending_count,
                             "progress_pct": task.progress_pct,
                             "avg_duration_ms": task.avg_duration_ms,
@@ -700,6 +703,7 @@ class ExtractionEngine:
 
         self._update_status(task, final_status,
                             success_count=success, failed_count=failed,
+                            total_count=total,
                             pending_count=0, progress_pct=100,
                             finished_at=_now(),
                             total_duration_ms=total_duration,

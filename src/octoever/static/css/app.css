@@ -167,6 +167,14 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .schema-search { background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23f59e0b' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='8'/%3E%3Cline x1='21' y1='21' x2='16.65' y2='16.65'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:8px center; }
 .conv-search:focus { border-color:#7c3aed; box-shadow:0 0 0 2px rgba(124,58,237,.12); background-color:var(--surface); }
 .schema-search:focus { border-color:#f59e0b; box-shadow:0 0 0 2px rgba(245,158,11,.12); background-color:var(--surface); }
+/* 左栏数据源/库切换：原生 select —— 面板是 overflow:hidden，浮层菜单会被裁掉 */
+.schema-dsbar { display:flex; gap:6px; margin:var(--sp-xs) 8px 0; }
+.schema-ds-field { flex:1; min-width:0; display:flex; align-items:center; gap:4px; padding:0 6px; border:1px solid var(--border); border-radius:var(--r-sm); background:var(--bg); transition:border-color var(--transition),box-shadow var(--transition); }
+.schema-ds-field:focus-within { border-color:#f59e0b; box-shadow:0 0 0 2px rgba(245,158,11,.12); }
+.schema-ds-label { flex:0 0 auto; font-size:10px; color:var(--text-dim); white-space:nowrap; }
+.schema-ds-select { flex:1; min-width:0; padding:4px 0; border:none; outline:none; background:transparent; color:var(--text); font-size:11px; cursor:pointer; }
+.schema-ds-select:disabled { cursor:default; color:var(--text-dim); }
+.schema-ds-select option { background:var(--surface); color:var(--text); }
 .schema-actions { display:flex; gap:3px; margin:var(--sp-xs) 8px 0; }
 .schema-actions button { flex:1; padding:3px 0; font-size:var(--text-xs); border:1px solid var(--border); border-radius:var(--r-sm); cursor:pointer; background:var(--surface); color:var(--text-secondary); }
 .schema-actions button:hover { background:rgba(245,158,11,.08); color:#b45309; border-color:#f59e0b; }
@@ -575,7 +583,7 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 /* 模板编辑按钮（✎）：紧凑方形图标按钮 */
 .ctrl-edit { width:22px; height:22px; padding:0; border:none; background:none; border-radius:var(--r-sm); color:var(--text-muted); font-size:12px; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; transition:all .15s; flex-shrink:0; }
 .ctrl-edit:hover { background:var(--primary-light); color:var(--primary); }
-.seg { display:inline-flex; align-items:center; height:26px; box-sizing:border-box; padding:0 2px; border-radius:999px; background:var(--bg); border:1px solid var(--border); flex-shrink:0; margin-right:6px; }  /* 输出格式分段胶囊：文字/卡片 同容器互斥单选；与右侧 SQL 解释/行数 留间距 */
+.seg { display:inline-flex; align-items:stretch; height:26px; box-sizing:border-box; padding:0 2px; border-radius:999px; background:var(--bg); border:1px solid var(--border); flex-shrink:0; margin-right:6px; }  /* 输出格式分段胶囊：文字/卡片 同容器互斥单选；与右侧 SQL 解释/行数 留间距。align-items:stretch ⇒ 选中态蓝底撑满内高（center 会让它只剩文字行高） */
 .seg-opt { padding:0 14px; min-width:46px; justify-content:center; border:none; border-radius:999px; background:transparent; color:var(--text-secondary); font-size:11px; font-weight:500; cursor:pointer; display:inline-flex; align-items:center; white-space:nowrap; transition:all .15s; }
 .seg-opt:hover { color:var(--primary); }
 .seg-opt.active { background:var(--primary); color:#fff; font-weight:600; box-shadow:0 1px 4px rgba(30,144,255,.4); }

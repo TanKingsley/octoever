@@ -22,6 +22,11 @@ router = APIRouter(prefix="/datasources", tags=["datasources"])
 
 _ALLOWED_DB_TYPES = {"sqlite", "mysql", "postgresql", "oracle", "mssql"}
 
+# 与 extraction/engine_persist._ensure_crawl_landing_queryable 自动注册的名字保持一致。
+# 只认这个名字（不认"任意指向业务库的数据源"）：用户自建的同库数据源可能带**不同的写权限凭据**，
+# 从落库下拉里藏掉会让人失去唯一可写的连接。改自动注册的名字时必须同步这里。
+_SPACE_DEFAULT_DS_NAME = "业务库（空间默认）"
+
 
 def _require_admin_with_tenant(request: Request) -> str:
     """校验管理员并返回当前空间 id。"""
@@ -44,10 +49,39 @@ def _validate_item(item: dict) -> None:
 
 @router.get("")
 async def list_datasources(request: Request):
-    """列出当前空间的数据源（密码打码）。"""
+    """列出当前空间的数据源（密码打码）。
+
+    两条**平台自动创建**的数据源带派生标记（只加在响应里，不改存储白名单）：
+    - `is_generated=true`：「生成数据专用库」的数据源本体。查询侧是正常可选目标（生成表就在
+      里面），但输出配置侧与哨兵 `__generated__` 是同一件事；
+    - `is_space_default=true`：业务库（空间默认）的**自动注册行**（按名字 + 库身份认，见常量注释）。
+      这一行不能删：**业务表白名单只在有 datasource_id 时生效**，删了业务库就没法配范围。
+    crawl 前端据此把两者从**落库下拉**里藏掉，否则同一个库会各出现两次。
+    """
     tenant_id = _require_admin_with_tenant(request)
     items = get_datasource_store().list(tenant_id)
-    return [to_public(it) for it in items]
+    from ..db.tenant_connector import resolve_tenant_database_url
+    from ..utils.db_url import parse_db_url
+    from ..utils.generated_data import GENERATED_DS_NAME, generated_datasource_id
+
+    gen_id = generated_datasource_id(tenant_id)  # 只读绑定，⛔ 不建库
+    # 空间默认库身份：db_name 为空（实例级）永不判是默认库 —— 默认库必有具体库名/文件
+    biz = parse_db_url(resolve_tenant_database_url(tenant_id))
+    biz_type = (biz.get("db_type") or "").strip().lower()
+    biz_name = (biz.get("db_name") or "").strip()
+
+    out = []
+    for it in items:
+        pub = to_public(it)
+        # 绑定能对上 id 即认（数据源被改名也照样认）；绑定丢了则按名称回退（与 ensure 的认领口径一致）
+        pub["is_generated"] = (bool(gen_id) and it.get("id") == gen_id) \
+            or it.get("name") == GENERATED_DS_NAME
+        pub["is_space_default"] = bool(biz_name) \
+            and it.get("name") == _SPACE_DEFAULT_DS_NAME \
+            and (it.get("db_type") or "").strip().lower() == biz_type \
+            and (it.get("db_name") or "").strip() == biz_name
+        out.append(pub)
+    return out
 
 
 @router.post("")
@@ -61,6 +95,25 @@ async def create_datasource(req: dict, request: Request):
     dispose_tenant_connections(tenant_id)
     from ..api.deps import reset_schema_index_for_datasource
     reset_schema_index_for_datasource(tenant_id, item["id"])
+    return to_public(item)
+
+
+@router.post("/generated")
+async def provision_generated_datasource(request: Request):
+    """创建/返回本空间的「生成数据专用库」数据源（幂等）。
+
+    爬虫落库选择「生成数据专用库」时前端调这里，把建库失败（账号无 CREATE DATABASE
+    权限等）**在保存前**暴露出来，而不是等第一趟抓取才在 run 里报错。
+    """
+    tenant_id = _require_admin_with_tenant(request)
+    from ..utils.generated_data import ensure_generated_datasource
+
+    try:
+        item = ensure_generated_datasource(tenant_id)
+    except Exception as e:  # 建库失败/权限不足：原样带回给前端
+        raise HTTPException(status_code=400, detail=str(e)[:300]) from e
+    if item is None:
+        raise HTTPException(status_code=404, detail="空间不存在")
     return to_public(item)
 
 
@@ -167,6 +220,12 @@ async def delete_datasource(ds_id: str, request: Request):
     ok = get_datasource_store().delete(tenant_id, ds_id)
     if not ok:
         raise HTTPException(status_code=404, detail="数据源不存在")
+    # 删的若是「生成数据专用库」→ 清掉绑定（保留绑定会让读路径一直指向一个不存在的源）
+    from ..utils.generated_data_store import get_generated_data_store
+
+    rec = get_generated_data_store().get(tenant_id)
+    if rec.get("datasource_id") == ds_id:
+        get_generated_data_store().clear(tenant_id)
     dispose_tenant_connections(tenant_id)
     from ..api.deps import reset_schema_index_for_datasource
     reset_schema_index_for_datasource(tenant_id, ds_id)

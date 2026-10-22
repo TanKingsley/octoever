@@ -914,7 +914,26 @@
                 </div>
                 <div class="form-group">
                   <label class="form-label">目标表</label>
-                  <input class="form-input" v-model="form.output.target_table" placeholder="留空 = 采集源ID 自动建表" />
+                  <!-- 表名会被**裸拼**进 DDL，所以这里与后端同一白名单（字母/数字/下划线）；
+                       ⛔ 别放宽成"中文也行"：中文要靠反引号转义，而这条路径不做转义。 -->
+                  <input class="form-input" data-req="table-ctl" v-model="form.output.target_table"
+                         :class="{ 'is-bad': !!tableNameErr }"
+                         :placeholder="`留空 = 自动命名 ${suggestedTable}`" />
+                  <div v-if="tableNameErr" class="field-note" style="color:var(--c-danger)">
+                    {{ tableNameErr }}
+                    <button type="button" class="btn btn-ghost btn-sm" style="margin-left:6px"
+                            @click="form.output.target_table = suggestedTable">用建议名</button>
+                  </div>
+                  <div v-else-if="!String(form.output.target_table || '').trim()" class="field-note"
+                       style="color:var(--c-hint);font-size:11.5px">
+                    保存时自动建表 <code>{{ suggestedTable }}</code>（按源 ID 生成，建源后固定不变）
+                  </div>
+                  <div v-else-if="tableChanged" class="field-note" style="color:var(--c-required);font-size:11.5px">
+                    改表名 = 从下一趟起写<b>新表</b>，旧表数据不会搬过来；增量去重、下游联动、<code>_ext</code> 结果表也会指向新表
+                  </div>
+                  <div v-else class="field-note" style="color:var(--c-hint);font-size:11.5px">
+                    表名建源后不宜再改：增量去重、下游联动、<code>_ext</code> 结果表都按它定位
+                  </div>
                 </div>
                 <div class="form-group">
                   <label class="form-label">冲突策略</label>
@@ -928,9 +947,11 @@
                   <div class="form-group" v-if="dsOk">
                     <label class="form-label">落库数据库（NL2SQL）</label>
                     <select class="form-select" v-model="form.output.datasource_id">
-                      <option value="">空间默认库</option>
-                      <option v-for="d in dss" :key="d.id" :value="d.id">{{ d.name }}</option>
+                      <option value="__generated__">生成数据专用库（自动创建，推荐）</option>
+                      <option value="">空间默认库（业务库，会混入生成表）</option>
+                      <option v-for="d in selectableDss" :key="d.id" :value="d.id">{{ d.name }}</option>
                     </select>
+                    <div class="field-note" style="color:var(--c-hint);font-size:11.5px">爬虫落地表、提取结果表与总表视图都写在这个库里，业务库不被写入；每个空间一个库，首次保存时自动创建并注册为数据源。</div>
                   </div>
                   <div class="form-group" v-else>
                     <label class="form-label">落库数据库 ID（NL2SQL）</label>
@@ -1070,6 +1091,33 @@
             </div>
           </div>
         </div>
+
+        <!-- ⑦ 下游联动：本源每趟产生**真·新增行**后，自动触发「消费已落库数据」的提取任务。
+             面板与采集源详情卡共用 HandoffPanel（状态文案/合批窗口话术只有一份）。 -->
+        <div class="form-card wizard-page" v-show="activeStep === 6">
+          <div class="form-card-head"><span class="num">⑦</span><b>下游联动</b></div>
+          <div class="form-card-body">
+            <!-- 联动**依赖落库**：没有真·新增行就没有事件，没有落地表也没有数据可读。
+                 ⇒ 没选「落库到数据库」时整块不出现，只留一句怎么解锁（⛔ 别让用户配一堆不会生效的东西）。 -->
+            <template v-if="form.output.mode === 'db'">
+              <div class="field-note" style="color:var(--c-hint);font-size:12px;margin-bottom:10px">
+                采集完自动喂给提取任务：每趟有<b>真·新增行</b>才触发。不配也能正常采集。
+              </div>
+              <HandoffPanel :source-id="isEdit ? props.source.id : ''"
+                            :source-runnable="sourceBindable"
+                            :source-name="form.name || ''"
+                            :target-table="form.output.target_table || ''"
+                            output-mode="db"
+                            v-model:pending="pendingConsumers"
+                            v-model:pending-create="pendingCreate" />
+            </template>
+            <div v-else class="handoff-gate">
+              <div>本源当前<b>不落库</b>，没有数据可以交给提取。</div>
+              <div class="muted">把「输出配置」改成<b>落库到数据库</b>，这里才会出现联动设置。</div>
+              <button type="button" class="btn btn-primary btn-sm" @click="activeStep = 4">去 ⑤ 输出配置</button>
+            </div>
+          </div>
+        </div>
         </template>
       </div>
       <div class="drawer-foot">
@@ -1146,7 +1194,8 @@ import { rejectToastMsg } from '../utils/rejectMsg.js'  // 多项未通过时 to
 import { DEFAULT_UA } from '../ua.js'  // 默认 UA 唯一事实源（真实浏览器 UA）
 import { FIELD_SPECS, parseSpec, composeSpec, seedFieldParams, fieldNameIssue, lpDeclaredCount, lpMeaningful, parseOverrideDiff, PARSE_KEY_LABELS, presetUrlsOf, seedEmptyNote, _minCharsOf, _reqMethodOf, _reqBodyOf, ATTACHMENT_MIN_CHARS_DEFAULT, ATTACHMENT_MODE_LABELS, ATTACHMENT_MODES, REQUEST_METHOD_LABELS } from '../utils/parseProfile.js'  // _minCharsOf/ATTACHMENT_MIN_CHARS_DEFAULT/ATTACHMENT_MODES：附件阈值夹紧与档位白名单（v0.63/v0.66）与后端同源一份；_reqMethodOf/_reqBodyOf：请求形态成对归一（v0.67）  // v0.50 字段类型工具集中（LedgerParseEditor 同源）；lpDeclaredCount/lpMeaningful 供台账继承提示；parseOverrideDiff/PARSE_KEY_LABELS 供「本卡被站点接管」逐键标注（v0.53）；presetUrlsOf/seedEmptyNote 供预设栏目列表与空态文案（区分「没有」与「全停用」）
 import { createSelectorLinter } from '../utils/selectorLint.js'  // 选择器语法体检（行内）：判定在后端，与 LedgerParseEditor 同源同措辞
-import AttachmentFields from './AttachmentFields.vue'  // 附件正文字段块（v0.65）：与台账层共用同一份（原先两边各一份拷贝、文案已分叉）
+import AttachmentFields from './AttachmentFields.vue'
+import HandoffPanel from './HandoffPanel.vue'  // ⑦ 下游联动：与采集源详情卡共用一份（⛔ 别在两处各写一套状态文案）  // 附件正文字段块（v0.65）：与台账层共用同一份（原先两边各一份拷贝、文案已分叉）
 
 const props = defineProps({
   source: { type: Object, default: null },
@@ -1178,6 +1227,41 @@ const mode = ref(isEdit ? 'wizard' : hasTemplate ? 'simple' : props.createFromSi
 
 /* 已启用（approved）采集源编辑：普通字段直接生效，敏感字段触发重新审批（与后端一致） */
 const sourceApproved = computed(() => !!props.source && props.source.status === 'approved')
+/* ⑦ 下游联动：提取侧只列「已通过审批 + 已启用」的采集源。
+   未满足时仍显示面板（让用户看到预期形态），但把深链换成一句「先审批并启用」的说明。 */
+const sourceBindable = computed(() => sourceApproved.value && !!props.source.enabled)
+/* 目标表名：与后端 `versioning._TABLE_IDENT_RE` 同口径（字母/数字/下划线），只做**提前拦**；
+   真正拼进 DDL 的是后端，⛔ 别在这里放宽。 */
+const tableNameErr = computed(() => {
+  const v = String(form.output.target_table || '').trim()
+  return v && !/^[A-Za-z0-9_]+$/.test(v)
+    ? '表名只能用字母、数字、下划线（中文表名请改用英文）；留空则自动命名'
+    : ''
+})
+/* 留空时的默认名预览：`crawl_<源ID后6位>`（与后端 suggest_table_name 同一口径）。
+   🔴 建源时生成一次后随源固定 —— ⛔ 不是每趟重算（表名必须按源稳定）。 */
+const suggestedTable = computed(() => {
+  // 新建态还没有 id → xxxxxx 占位；清洗口径与后端一致（非 ASCII 字母数字一律去掉）
+  const sid = String((props.source && props.source.id) || '').replace(/[^A-Za-z0-9]+/g, '').slice(-6) || 'xxxxxx'
+  return `crawl_${sid}`
+})
+/* 已有源改表名 = 换一张表写：旧表数据不搬、下游联动/结果表的定位也跟着变 ⇒ 必须当场警示。
+   🔴 空串要折算成建议名再比：清空 = 改回自动命名（不是"没填"），
+      只有折算后真的换表才警示（把建议名手动敲回去不算改）。 */
+const effTableName = (v) => String(v || '').trim() || suggestedTable.value
+const tableChanged = computed(() => {
+  const old = (props.source && props.source.output && props.source.output.target_table) || ''
+  return isEdit && effTableName(old) !== effTableName(form.output.target_table)
+})
+/* 新建态：第 ⑦ 步先勾好的提取任务 id；源创建成功后再补做绑定（⛔ 不要求等审批）。 */
+const pendingConsumers = ref([])
+/* 新建源时第 ⑦ 步选的「配置 + 模型」列表：源还没有 id，任务只能在保存拿到 id 后批量建 */
+const pendingCreate = ref([])
+/* 输出一离开「落库到数据库」，第 ⑦ 步整块消失 ⇒ 已选的下游联动也必须清掉：
+   ⛔ 不能留着在保存时再试 —— 那只会换来一串注定 400 的请求。 */
+watch(() => form.output.mode, (m) => {
+  if (m !== 'db') { pendingCreate.value = []; pendingConsumers.value = [] }
+})
 
 const _listEq = (a, b) => {
   const A = (a || []).map(x => String(x).trim().toLowerCase()).filter(Boolean).sort()
@@ -1195,7 +1279,9 @@ const sensitiveChanged = computed(() => {
   const fmMode = form.output.mode || 'none'
   const oaFmt = oa.mode === 'file' ? (oa.file_format === 'xlsx' ? 'xlsx' : 'csv') : ''
   const fmFmt = fmMode === 'file' ? (form.output.file_format === 'xlsx' ? 'xlsx' : 'csv') : ''
-  const output = (oa.target_table || '') !== (form.output.target_table || '').trim()
+  // 空表名 = 自动命名：折算成建议名再比（与后端 `_sensitive_changed` 同口径），
+  // 否则「清空/敲回建议名」会被误报成换了落库目标。
+  const output = effTableName(oa.target_table) !== effTableName(form.output.target_table)
     || (oa.datasource_id || '') !== (form.output.datasource_id || '').trim()
     || (oa.conflict_strategy || 'skip') !== (form.output.conflict_strategy || 'skip')
     || oaMode !== fmMode  // 产出去向改向（db↔none↔file）→ 敏感重审批
@@ -1388,6 +1474,23 @@ const hasSeeds = computed(() => lst(form.seeds).length > 0)
 /* 目标数据源下拉：仅管理员可访问 GET /api/v1/admin/datasources；403 回退文本输入（留空=空间默认库） */
 const dss = ref([])
 const dsOk = ref(false)
+/* 平台自动创建的两条数据源（后端派生标记）在落库下拉里藏掉 —— 上面已有等价的内置选项，
+   露出来就是同一个库各出现两次：`is_generated`=哨兵「生成数据专用库」、
+   `is_space_default`=业务库（空间默认）。查询侧（NL2SQL）两者仍照常可选。 */
+const selectableDss = computed(() => dss.value.filter(d => !d.is_generated && !d.is_space_default))
+function applyDss(arr) {
+  dss.value = arr
+  dsOk.value = true
+  /* 存量源记的可能正是这两条的**数据源 id**（搬迁后 / 落库自动注册后），不是内置选项值：
+     归一回内置选项，否则下拉对不上任何选项，一保存就把落库目标改成了别的库。
+     两者语义上都等于内置选项（生成库=哨兵解析到同一个 id；业务库=空间默认库的快照）。 */
+  const cur = (form.output.datasource_id || '').trim()
+  if (!cur) return
+  const gen = arr.find(d => d.is_generated)
+  const biz = arr.find(d => d.is_space_default)
+  if (gen && cur === gen.id) form.output.datasource_id = '__generated__'
+  else if (biz && cur === biz.id) form.output.datasource_id = ''
+}
 onMounted(async () => {
   store.loadCrawlConfig()  // 全局域名黑名单等运行配置（表单实时警告）
   if (!dsStore.dataSources.length) dsStore.loadDataSources()  // 归属站点候选：仅在空时拉（站点档案侧 CRUD 已刷新 store）
@@ -1395,7 +1498,7 @@ onMounted(async () => {
   try {
     const r = await app.api('/api/v1/admin/datasources', { _silent: true })
     const arr = await r.json()
-    if (Array.isArray(arr)) { dss.value = arr; dsOk.value = true }
+    if (Array.isArray(arr)) applyDss(arr)
   } catch (e) { dsOk.value = false }
 })
 
@@ -1511,7 +1614,9 @@ function blank() {
     parse_rules: [],  // 跨站装配源携带的「站点解析快照」（v0.49）：无归属 list_page 按 URL host 逐站选规则
     parse_from_ledger: false,  // v0.54：无归属源是否按种子域名接管站点台账解析。仅装配屏置 true；手配源缺省 false = 台账完全不参与
     schedule: { type: 'manual', cron: '', hour: 8 },  // 新建默认仅手动抓取：不自动定时，用户显式选每天/cron 才排程
-    output: { datasource_id: '', target_table: '', conflict_strategy: 'skip', mode: 'none', file_format: 'csv', conn: connBlank() },
+    /* 新建源默认落「生成数据专用库」：生成表不再混进业务库（存量源保持原值，⛔ 不静默迁移）。
+       `__generated__` 是哨兵值，后端首次落库时建库并注册数据源，见 utils/generated_data.py。 */
+    output: { datasource_id: '__generated__', target_table: '', conflict_strategy: 'skip', mode: 'none', file_format: 'csv', conn: connBlank() },
     raw_retention_days: 7,
     drift: { enabled: false, threshold: 50, consecutive: 3, channels: [] },
     alerts: alertsFromRaw(null),  // 事件规则表（三类各一行，全关；漂移行在 form.drift）
@@ -2469,6 +2574,7 @@ const STEPS = [
   { num: '④', name: '调度&入库' },
   { num: '⑤', name: '输出配置' },
   { num: '⑥', name: '告警' },
+  { num: '⑦', name: '下游联动' },
 ]
 const bodyRef = ref(null)
 /* 初值只在**第一次**求值 —— 弹窗是 `v-if` 挂载的（App.vue），每次打开都是新实例，
@@ -2517,6 +2623,7 @@ const FIELD_SEL = {
   headers: '[data-req="headers-ctl"]',
   login_form: '[data-req="login-form-ctl"]',
   conn: '[data-req="conn-db-ctl"]',
+  target_table: '[data-req="table-ctl"]',
   // 自定义字段名红字行（动态行，无 data-req）；闪现第一处问题行
   parse_fields: '.pf-rowerr',
   request_body: '[data-req="request-body-ctl"]',
@@ -2715,13 +2822,74 @@ async function submit() {
     }
   }
 
+  /* 目标表名非法 → 当场拦截并跳到 ⑤ 输出配置（后端同口径 400；
+     这里先拦是别让用户填完 6 步才在保存时被拒）。 */
+  if (form.output.mode === 'db' && tableNameErr.value) {
+    fieldError('target_table', tableNameErr.value)
+    return
+  }
+
   /* 已启用采集源改敏感字段 → **不再弹确认**：后果由表单顶部 .reapprove-banner 常驻说明，
      改动时该横幅会当场点名改了什么并转为警示色（保存前一眼可见），再叠一层弹窗只是
      重复它已经说过的话，还把每次保存都拦一下。保存后后端照旧重新走审批并自动停用。 */
 
+  /* 「生成数据专用库」= 首次使用时后端建库 + 注册数据源。在这里先探一次（幂等），
+     把「账号没有 CREATE DATABASE 权限」这类问题**在保存前**报出来 —— 否则源已经建好、
+     人要等第一趟抓取才在 run 里看到失败。非管理员（dsOk=false）跳过预探，运行时仍会创建。 */
+  if (form.output.mode === 'db' && !outCustom.value && dsOk.value
+      && (form.output.datasource_id || '').trim() === '__generated__') {
+    try {
+      await app.api('/api/v1/admin/datasources/generated', { method: 'POST', _silent: true })
+      // 新数据源已注册 → 刷新下拉（不刷会让人以为没生效）；刷新失败不影响保存本身
+      try {
+        const r = await app.api('/api/v1/admin/datasources', { _silent: true })
+        const arr = await r.json()
+        if (Array.isArray(arr)) applyDss(arr)
+      } catch { /* 下拉刷新失败：保命不管 */ }
+    } catch (e) {
+      app.t(`生成数据专用库创建失败：${e.message || '未知原因'}`, 'error')
+      return
+    }
+  }
+
   saving.value = true
   try {
     const res = await store.saveSource(payload, props.source ? props.source.id : '')
+    /* 新建时第 ⑦ 步配好的下游联动：源一拿到 id 就补做。
+       ⚠️ 任何一步失败**不回滚源**（源是主产物）：如实报出来，回详情页「下游联动」可重试。 */
+    const newId = res && res.id
+    if (!isEdit && newId) {
+      const failed = []
+      // ① 用「配置 + 模型」新建的任务（可多个；逐个建，一个失败不挡其余）
+      if (pendingCreate.value.length) {
+        for (const pc of pendingCreate.value) {
+          try {
+            await store.createLandingTask({
+              sourceId: newId, configId: pc.config_id, modelId: pc.model_id,
+              // 表名留空时后端会生成默认名；任务必须指向**同一张**表 ⇒ 用保存回吐的实际表名
+              name: pc.name,
+              targetTable: (res.output && res.output.target_table) || form.output.target_table || '',
+            })
+          } catch (e) {
+            failed.push(`新建「${pc.name}」失败（${e.message || '未知原因'}）`)
+          }
+        }
+        pendingCreate.value = []
+      }
+      // ② 第 ⑦ 步勾选的已有任务
+      if (pendingConsumers.value.length) {
+        const ids = pendingConsumers.value.slice()
+        for (const tid of ids) {
+          try { await store.bindConsumer(newId, tid) }
+          catch (e) { failed.push(`接入 ${tid} 失败（${e.message || '未知原因'}）`) }
+        }
+        pendingConsumers.value = []
+      }
+      // 成功静默（保存成功本来就会关抽屉）；只有「没全部生效」才弹 error —— 那是要人去重试的。
+      if (failed.length) {
+        app.t(`采集源已创建，但下游联动未全部生效：${failed.join('；')}。可在详情页「下游联动」重试`, 'error')
+      }
+    }
     /* 成功静默（抽屉关闭=已保存）；敏感重审自动检查未通过才 error 提示 */
     if (sourceApproved.value && sensitiveChanged.value.any && res && res.status === 'rejected') {
       app.t(rejectToastMsg(res, '已保存：敏感字段已更新，但自动检查未通过'), 'error')

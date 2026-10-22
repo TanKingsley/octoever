@@ -544,3 +544,139 @@ class TestBuildRowsAttachmentColumn:
         row = _build_rows(self._items(_attach=[{"path": "a/1.pdf"}, {"path": "b/2.pdf"},
                                                {"name": "缺 path 的坏项"}]), "t1")[0]
         assert row[ATTACH_COL] == "a/1.pdf; b/2.pdf"    # 坏项跳过，不让它把列写脏
+
+
+# ─────────────── 写行分桶（inserted / updated / skipped） ───────────────
+# 🔴 为什么不能拿返回值 `saved` 判"这一趟有没有新数据"：
+#    `append` 每行都算 saved（重复也照算）；`overwrite` 命中已有行走 UPDATE 也算 saved。
+#    拿它当新增数 ⇒ **高频全量源每趟都会触发下游提取**，成本随抓取频率线性上涨。
+#    下游联动只认 `stats["inserted"]`。
+
+
+class TestWriteRowsStats:
+    def _rows(self, n: int = 2) -> list[dict]:
+        return _build_rows([
+            {"ref": f"crawl:https://a{i}", "content": f"正文{i}", "_url": f"https://a{i}",
+             "_title": f"标{i}"}
+            for i in range(n)
+        ], "t1")
+
+    def test_skip_counts_new_into_inserted_and_existing_into_skipped(self, tmp_path):
+        engine = create_engine(f"sqlite:///{tmp_path}/stats_skip.db")
+        stats: dict = {}
+        saved = write_rows_to_table(engine, "s1", self._rows(), "skip", stats=stats)
+        assert (saved, stats["inserted"], stats["updated"], stats["skipped"]) == (2, 2, 0, 0)
+        saved2 = write_rows_to_table(engine, "s1", self._rows(), "skip", stats=stats)
+        # 第二趟一行没写，但累计计数要能看出"全是既有行"
+        assert (saved2, stats["inserted"], stats["updated"], stats["skipped"]) == (0, 2, 0, 2)
+
+    def test_overwrite_counts_updates_separately_from_inserts(self, tmp_path):
+        """🔴 头条判据：`overwrite` 下第二趟 `saved > 0` 但 `inserted == 0`。"""
+        engine = create_engine(f"sqlite:///{tmp_path}/stats_overwrite.db")
+        stats: dict = {}
+        write_rows_to_table(engine, "s2", self._rows(), "overwrite", stats=stats)
+        assert (stats["inserted"], stats["updated"]) == (2, 0)
+        second: dict = {}
+        saved = write_rows_to_table(engine, "s2", self._rows(), "overwrite", stats=second)
+        assert saved == 2                      # ← 返回值说"写了 2 行"
+        assert second["inserted"] == 0         # ← 实际一条新数据都没有
+        assert second["updated"] == 2
+
+    def test_append_counts_every_row_as_insert(self, tmp_path):
+        engine = create_engine(f"sqlite:///{tmp_path}/stats_append.db")
+        stats: dict = {}
+        write_rows_to_table(engine, "s3", self._rows(), "append", stats=stats)
+        write_rows_to_table(engine, "s3", self._rows(), "append", stats=stats)
+        assert (stats["inserted"], stats["updated"], stats["skipped"]) == (4, 0, 0)
+
+    def test_empty_rows_still_zero_fills_stats(self, tmp_path):
+        """空产出也要有键（调用方不该面对"键不存在"与"值是 0"两种形态）。"""
+        engine = create_engine(f"sqlite:///{tmp_path}/stats_empty.db")
+        stats: dict = {}
+        assert write_rows_to_table(engine, "s4", [], "skip", stats=stats) == 0
+        assert stats == {"inserted": 0, "updated": 0, "skipped": 0}
+
+    def test_no_stats_arg_is_unchanged(self, tmp_path):
+        """不传 stats ⇒ 行为与今天逐字节一致（其它调用点零影响）。"""
+        engine = create_engine(f"sqlite:///{tmp_path}/stats_none.db")
+        assert write_rows_to_table(engine, "s5", self._rows(), "skip") == 2
+
+
+class TestGeneratedDatabase:
+    """「生成数据专用库」落库路径 —— 失败必须中止，⛔ 绝不回落业务库。"""
+
+    def _source(self):
+        return {"id": "cs_gen", "name": "源", "output": {
+            "mode": "db", "target_table": "gen_land", "datasource_id": "__generated__"}}
+
+    def _items(self):
+        return [{"ref": "crawl:https://a", "content": "正文", "_url": "https://a", "_title": "甲"}]
+
+    def test_provision_failure_aborts_and_never_falls_back(self, tmp_path, monkeypatch):
+        engine = create_engine(f"sqlite:///{tmp_path}/fallback.db")
+        calls = []
+
+        def fake_connector(tid, datasource_id=None):
+            calls.append(datasource_id)
+            return SimpleNamespace(engine=engine)
+
+        def boom(*a, **k):
+            raise RuntimeError("无建库权限")
+
+        monkeypatch.setattr("octoever.db.tenant_connector.get_connector", fake_connector)
+        monkeypatch.setattr("octoever.utils.generated_data.ensure_generated_datasource", boom)
+        res = asyncio.run(persist_crawl_results("default", self._source(), self._items(),
+                                                task_id="88"))
+        assert "生成数据专用库创建失败" in res["error"]
+        assert res["datasource_id"] == ""
+        assert calls == []          # 没有打开任何写引擎 ⇒ 业务库一个字节都没写
+        assert not sa.inspect(engine).has_table("gen_land")
+
+    def test_provision_success_writes_to_generated_datasource(self, tmp_path, monkeypatch):
+        engine = create_engine(f"sqlite:///{tmp_path}/gen.db")
+        calls = []
+
+        def fake_connector(tid, datasource_id=None):
+            calls.append(datasource_id)
+            return SimpleNamespace(engine=engine)
+
+        monkeypatch.setattr("octoever.db.tenant_connector.get_connector", fake_connector)
+        monkeypatch.setattr("octoever.utils.generated_data.ensure_generated_datasource",
+                            lambda tid, emit=None: {"id": "ds_gen"})
+        res = asyncio.run(persist_crawl_results("default", self._source(), self._items(),
+                                                task_id="89"))
+        assert res["error"] == "" and res["saved"] == 1
+        assert res["datasource_id"] == "ds_gen"
+        assert calls == ["ds_gen"]
+
+    def test_empty_rows_do_not_create_database(self, monkeypatch):
+        """跑一趟 0 行不值得建一个空库；但也**不能**因此回落到默认库。"""
+        called = []
+        monkeypatch.setattr("octoever.utils.generated_data.ensure_generated_datasource",
+                            lambda *a, **k: called.append(1))
+        res = asyncio.run(persist_crawl_results("default", self._source(), [], task_id="90"))
+        assert called == []
+        assert res["datasource_id"] == ""
+        assert res["error"] == ""
+
+    def test_blank_target_table_uses_auto_short_name(self, tmp_path, monkeypatch):
+        """空表名 = 自动命名 `crawl_<源ID后6位>`（与建源/读路径同一口径，⛔ 不是源 id）。
+
+        这条钉的是用户 2026-10-22 反馈的「清空表名还是写旧长表名」：清空后配置里就是空串，
+        落库必须现算出短名，而不是沿用任何存量值。
+        """
+        engine = create_engine(f"sqlite:///{tmp_path}/auto_name.db")
+        monkeypatch.setattr("octoever.db.tenant_connector.get_connector",
+                            lambda tid, datasource_id=None: SimpleNamespace(engine=engine))
+
+        async def noop_landing(*a, **k):
+            return None
+
+        monkeypatch.setattr("octoever.extraction.engine_persist._ensure_crawl_landing_queryable",
+                            noop_landing)
+        src = {"id": "cs_abc123def456", "name": "源",
+               "output": {"mode": "db", "target_table": ""}}
+        res = asyncio.run(persist_crawl_results("default", src, self._items(), task_id="91"))
+        assert res["error"] == ""
+        assert res["target_table"] == "crawl_def456"
+        assert sa.inspect(engine).has_table("crawl_def456")

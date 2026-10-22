@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from sqlalchemy import Engine, create_engine, event, inspect, text
@@ -42,12 +43,14 @@ class TableInfo:
     """
 
     def __init__(self, name: str, columns: list[dict[str, Any]], foreign_keys: list[dict[str, Any]],
-                 comment: str = "", db_name: str = ""):
+                 comment: str = "", db_name: str = "", is_view: bool = False):
         self.name = name
         self.db_name = db_name or ""
         self.columns = columns  # [{name, type, nullable, primary_key, comment}]
         self.foreign_keys = foreign_keys  # [{column, referred_table, referred_column}]
         self.comment = comment  # 表级注释（如「涉案银行卡/支付账户表」）
+        # 视图也进 schema（采集+提取的「总表」就是视图）：只读、可查询，但不是写入目标
+        self.is_view = bool(is_view)
 
     @property
     def qualified_name(self) -> str:
@@ -60,8 +63,9 @@ class TableInfo:
         return f"{self.db_name}.{ref}"
 
     def to_ddl(self) -> str:
-        """生成简化的 CREATE TABLE 语句供 LLM 理解。"""
-        lines = [f"CREATE TABLE {self.qualified_name} ("]
+        """生成简化的 CREATE TABLE / CREATE VIEW 语句供 LLM 理解。"""
+        kind = "CREATE VIEW" if self.is_view else "CREATE TABLE"
+        lines = [f"{kind} {self.qualified_name} ("]
         for col in self.columns:
             line = f"  {col['name']} {col['type']}"
             if col.get("primary_key"):
@@ -138,6 +142,9 @@ class DatabaseConnector:
         self.database_url = database_url or settings.database_url
         self._engine: Engine | None = None
         self._schema_cache: list[TableInfo] | None = None
+        # 单库内省缓存的时间戳 + TTL（见 `get_all_tables_info` 的 🔴 注释）
+        self._schema_cache_at: float = 0.0
+        self._schema_cache_ttl: float = 30.0
         self._sample_cache: dict[str, tuple[float, list[list]]] = {}  # {table: (timestamp, rows)}
         # 跨库内省缓存：{sorted(db_names): (timestamp, tables)}，TTL 覆盖一次查询/一次 schema 加载内的多次调用，
         # 避免每次 get_schema/pipeline 都真连库内省并重复打日志
@@ -220,11 +227,25 @@ class DatabaseConnector:
     # ---- Schema 提取 ----
 
     def get_table_names(self) -> list[str]:
+        """**只列表**（不含视图）。
+
+        ⚠️ 刻意不把视图混进来：这里被大量"表存在吗 / 要不要建 / 要不要删"的写入侧判断
+           使用（落库建表、恢复快照、删源 DROP 表…），把只读视图算成表会让那些判断出错。
+           需要"可查询对象全集（表+视图）"请用 `get_all_tables_info()`。
+        """
         inspector = inspect(self.engine)
         return inspector.get_table_names()
 
-    def get_table_info(self, table_name: str) -> TableInfo:
-        """提取单表完整元信息。"""
+    def get_view_names(self) -> list[str]:
+        """视图名（读失败按"无视图"降级 —— 不能因为权限不足拖垮整个 schema 面）。"""
+        try:
+            return list(inspect(self.engine).get_view_names())
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"⚠️ 视图清单读取失败，按无视图处理: {e}")
+            return []
+
+    def get_table_info(self, table_name: str, *, is_view: bool = False) -> TableInfo:
+        """提取单表/单视图完整元信息。"""
         inspector = inspect(self.engine)
 
         try:
@@ -258,30 +279,43 @@ class DatabaseConnector:
 
             logger.debug(f"📋 表结构提取: {table_name}, {len(columns)} 列, {len(foreign_keys)} 外键")
             return TableInfo(name=table_name, columns=columns, foreign_keys=foreign_keys,
-                             comment=table_comment)
+                             comment=table_comment, is_view=is_view)
         except Exception as e:
             logger.warning(f"⚠️ 表结构提取失败: {table_name}, error={e}")
             raise
 
     def get_all_tables_info(self, use_cache: bool = True) -> list[TableInfo]:
-        """获取所有表信息（首次调用缓存，避免 N+1 内省查询）。"""
-        if use_cache and self._schema_cache is not None:
+        """获取所有表信息（缓存 `_schema_cache_ttl` 秒，避免 N+1 内省查询）。
+
+        🔴 缓存**必须有 TTL**：爬虫落库会**新建表**（`crawl_<源ID后6位>`，旧名含类型与日期），
+           而全仓**没有任何地方调 `invalidate_schema_cache()`**。无 TTL ⇒ 建表之前已经
+           内省过的连接**永远**看不到新表：NL2SQL 左侧表列表里没有它，schema 向量索引
+           也永远不重建（它比对的是同一份陈旧清单）⇒ 「落库后 NL2SQL 可查」整条承诺静默失效。
+           实测现场：服务进程返回 11 张表、缺 3 张当天新建的 `crawl_list_page_*`。
+        """
+        if use_cache and self._schema_cache is not None \
+                and time.monotonic() - self._schema_cache_at < self._schema_cache_ttl:
             return self._schema_cache
-        import time
         t0 = time.perf_counter()
         table_names = self.get_table_names()
+        # 视图也算「可查询对象」：采集+提取的「总表」就是视图，NL2SQL 必须能看见它。
+        # ⚠️ 只在这里并进来；`get_table_names()` 保持纯表（写入侧判断依赖它）。
+        view_names = [v for v in self.get_view_names() if v not in set(table_names)]
+        names = [*table_names, *view_names]
+        _views = set(view_names)
         tables: list[TableInfo] = []
         failed: list[str] = []
-        for t in table_names:
+        for t in names:
             try:
-                tables.append(self.get_table_info(t))
+                tables.append(self.get_table_info(t, is_view=t in _views))
             except Exception as e:
-                logger.warning(f"⚠️ 表 {t} 内省失败，跳过: {e}")
+                logger.warning(f"⚠️ 表/视图 {t} 内省失败，跳过: {e}")
                 failed.append(t)
         if failed:
-            logger.warning(f"⚠️ Schema 内省部分失败: {len(tables)}/{len(table_names)} 成功, "
+            logger.warning(f"⚠️ Schema 内省部分失败: {len(tables)}/{len(names)} 成功, "
                            f"失败={failed}")
         self._schema_cache = tables
+        self._schema_cache_at = time.monotonic()
         logger.info(f"📋 Schema 内省完成: {len(tables)} 张表, 耗时 {time.perf_counter()-t0:.2f}s")
         return self._schema_cache
 
@@ -309,7 +343,15 @@ class DatabaseConnector:
             except Exception as e:
                 logger.warning(f"⚠️ 列出库 {db} 的表失败，跳过: {e}")
                 continue
-            for t in names:
+            # 视图也要进 schema 面：爬虫/提取联动生成的「总表」就是视图，
+            # 漏了它 ⇒ NL2SQL 看得见两张分表、看不见那张可问答的总表。
+            try:
+                view_names = [v for v in inspector.get_view_names(schema=db) if v not in names]
+            except Exception as e:  # noqa: BLE001 权限不足等：按"无视图"降级
+                logger.warning(f"⚠️ 列出库 {db} 的视图失败，按无视图处理: {e}")
+                view_names = []
+            _views = set(view_names)
+            for t in [*names, *view_names]:
                 try:
                     columns = []
                     for col in inspector.get_columns(t, schema=db):
@@ -336,7 +378,8 @@ class DatabaseConnector:
                     except Exception:
                         table_comment = ""
                     tables.append(TableInfo(name=t, columns=columns, foreign_keys=foreign_keys,
-                                            comment=table_comment, db_name=db))
+                                            comment=table_comment, db_name=db,
+                                            is_view=t in _views))
                 except Exception as e:
                     logger.warning(f"⚠️ 表 {db}.{t} 内省失败，跳过: {e}")
         self._multi_db_cache[key] = (time.perf_counter(), tables)
@@ -352,6 +395,7 @@ class DatabaseConnector:
     def invalidate_schema_cache(self) -> None:
         """清除 schema 缓存（表结构变更后调用）。"""
         self._schema_cache = None
+        self._schema_cache_at = 0.0
         self._multi_db_cache.clear()
         logger.info("🔄 Schema 缓存已失效")
 

@@ -9,6 +9,8 @@ import re
 import time as _time
 from collections.abc import Callable
 
+from ..utils.generated_data import GENERATED_SENTINEL
+
 logger = logging.getLogger(__name__)
 
 
@@ -54,6 +56,124 @@ def _field_column_map(field_names: list[str]) -> dict[str, str]:
     return col_map
 
 
+def _is_landing_source(source: dict) -> bool:
+    """`consume_mode == "landing"`（缺键=false）。判据与读路径**同一份实现**。"""
+    from .engine_sources import _is_landing
+
+    try:
+        return _is_landing(source or {})
+    except Exception:  # noqa: BLE001 判据异常按 recrawl（保守：不改变既有行为）
+        return False
+
+
+def _result_table_name(exec_s: dict, source: dict, tenant_id: str) -> str:
+    """结果表名三级：显式 `target_table` → `{落地表}_ext`（landing）→ 日期表。
+
+    🔴 **`{landing}_ext` 是稳定的**：回写按 `source_ref` 覆盖，表只有一张、行只刷新；
+       沿用 `extract_result_{YYYYMMDD}` 会**每天新建一张表**，Schema 索引无限增长。
+
+    ⚠️ **与方案 §4.1 的刻意偏离**（第三档）：方案写的是 `extract_{task_id}`，但定时/联动
+       子任务**每次运行都是新 task id** ⇒ 那会是"每跑一次建一张表"，比按天更糟。
+       没有稳定锚点时保持原日期表名，行为逐字节不变。
+    """
+    explicit = (exec_s.get("target_table") or "").strip()
+    if explicit:
+        return explicit
+    if str(source.get("type") or "") == "crawl" and _is_landing_source(source):
+        try:
+            from ..crawl.source_store import get_crawl_source_store
+            from .engine_sources import _crawl_source_ids, _landing_target
+
+            ids = _crawl_source_ids(source)
+            cfg = get_crawl_source_store().get(tenant_id, ids[0]) if ids else None
+            if cfg:
+                base = _landing_target(cfg, tenant_id)[0]
+                if base:
+                    return f"{base}_ext"
+        except Exception as e:  # noqa: BLE001 取名失败回落日期表（绝不阻断落库）
+            logger.warning("[落库] 稳定表名推导失败，回落日期表: %s", e)
+    return f"extract_result_{_time.strftime('%Y%m%d')}"
+
+
+def ensure_source_ref_unique_index(engine, table: str) -> dict:
+    """给结果表建 `source_ref` 唯一索引（幂等）。返回 `{status, duplicates}`。
+
+    - `created` / `exists` / `no_table`
+    - `duplicates`：已有重复 ref ⇒ **不建索引**并把重复项交回调用方（⛔ 不自动删数据）
+
+    ⚠️ MySQL utf8mb4 下 `source_ref`(500) 索引 2000 字节，超行格式限制 ⇒ 用前缀
+       `source_ref(191)`；sqlite 直接整列。
+    """
+    import sqlalchemy as sa
+
+    insp = sa.inspect(engine)
+    if table not in insp.get_table_names():
+        return {"status": "no_table", "duplicates": []}
+    idx_name = f"ux_{table}_source_ref"[:64]
+    for ix in insp.get_indexes(table):
+        if ix.get("unique") and ix.get("column_names") == ["source_ref"]:
+            return {"status": "exists", "duplicates": []}
+        if str(ix.get("name") or "") == idx_name:
+            return {"status": "exists", "duplicates": []}
+    dup_sql = (
+        f'SELECT source_ref, COUNT(*) AS n FROM "{table}" '
+        "GROUP BY source_ref HAVING COUNT(*) > 1 LIMIT 20"
+        if engine.dialect.name != "mysql"
+        else f"SELECT source_ref, COUNT(*) AS n FROM `{table}` "
+             "GROUP BY source_ref HAVING COUNT(*) > 1 LIMIT 20"
+    )
+    with engine.connect() as conn:
+        dups = [dict(r) for r in conn.execute(sa.text(dup_sql)).mappings().all()]
+    if dups:
+        return {"status": "duplicates", "duplicates": dups}
+    mysql = engine.dialect.name == "mysql"
+    col = "source_ref(191)" if mysql else "source_ref"
+    tbl = f"`{table}`" if mysql else f'"{table}"'
+    try:
+        with engine.begin() as conn:
+            conn.execute(sa.text(f"CREATE UNIQUE INDEX {idx_name} ON {tbl} ({col})"))
+    except sa.exc.SQLAlchemyError as e:
+        # 并发/历史空 ref 等：索引建不上不能让落库失败；由调用方决定是否报给用户
+        return {"status": "failed", "duplicates": [], "error": str(e)[:300]}
+    return {"status": "created", "duplicates": []}
+
+
+def _resolve_task_datasource(tenant_id: str, exec_s: dict, source: dict,
+                             landing: bool) -> str | None:
+    """提取结果的落库数据源：显式配置优先，联动任务**默认继承落地表所在库**。
+
+    🔴 为什么必须继承：总表视图是**同一库内**的 LEFT JOIN。结果表落默认库、落地表落
+       生成库/自定义数据源时，视图会被静默跳过（只有一行 WARN）⇒ 用户看到的是「总表没了」。
+       同库也是 PostgreSQL 唯一能 join 的前提（跨 database 不支持）。
+
+    非联动任务（recrawl / 文本源）没有落地表，结果表默认落本空间的**生成库**（若已开通）；
+    未开通 ⇒ None = 空间默认库（业务库），与加这个功能之前逐字节一致。
+    """
+    from ..crawl.persist import resolve_output_datasource_id
+
+    raw = (exec_s.get("datasource_id") or "").strip()
+    if raw == GENERATED_SENTINEL:
+        return resolve_output_datasource_id(tenant_id, {"datasource_id": raw}, create=True)
+    if raw:
+        return raw
+    if not landing:
+        # 非联动提取（recrawl / 文本源）没有落地表可继承：结果同样属于「生成数据」，
+        # 默认落本空间的生成库（**已开通时**）。⛔ 这里绝不建库（create=False）：
+        # 没开通过 ⇒ 回落空间默认库（存量行为逐字节不变），⛔ 不能读一次就凭空建一个库。
+        from ..utils.generated_data import generated_datasource_id
+
+        return generated_datasource_id(tenant_id, create=False)
+    from ..crawl.source_store import get_crawl_source_store
+    from .engine_sources import _crawl_source_ids
+
+    ids = _crawl_source_ids(source)
+    cfg = get_crawl_source_store().get(tenant_id, ids[0]) if ids else None
+    if not cfg:
+        return None
+    # 哨兵已选但生成库被删 → ValueError 冒泡（任务判失败），⛔ 不回落默认库
+    return resolve_output_datasource_id(tenant_id, cfg.get("output") or {}, create=False)
+
+
 async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
                               *, result_ids: list[str] | None = None, tenant_id: str) -> int:
     """将成功的提取结果写入数据库。可指定 result_ids 仅落库部分结果。
@@ -69,17 +189,15 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
     from ..db.tenant_connector import get_connector
 
     exec_s = task.exec_settings or {}
-    datasource_id = (exec_s.get("datasource_id") or "").strip() or None
+    source = task.source or {}
+    landing = _is_landing_source(source)
+    datasource_id = _resolve_task_datasource(tenant_id, exec_s, source, landing)
     connector = get_connector(tenant_id, datasource_id)
     engine = connector.engine
-    target_table = exec_s.get("target_table", "").strip()
-    conflict_strategy = exec_s.get("conflict_strategy", "skip")
-    source = task.source or {}
-
-    if not target_table:
-        # 自动命名：extract_result_{YYYYMMDD}
-        date_suffix = _time.strftime("%Y%m%d")
-        target_table = f"extract_result_{date_suffix}"
+    target_table = _result_table_name(exec_s, source, tenant_id)
+    # 联动（landing）默认按 source_ref 覆盖：同一条已落库的采集数据反复提取时，
+    # 结果表只保留最新一份；显式配置仍优先。
+    conflict_strategy = exec_s.get("conflict_strategy") or ("overwrite" if landing else "skip")
 
     results = store.get_results(task.id, status="success", limit=99999)
     if result_ids:
@@ -118,6 +236,12 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
             table = sa.Table(target_table, sa.MetaData(), *columns)
             table.create(engine)
             emit_log("INFO", f"建表: {target_table} ({len(field_names)} 个字段)")
+            if landing:
+                # 新表 0 行 ⇒ 不可能有重复，建唯一索引是安全的（幂等写的地基）。
+                # 已有表**不自动建**：可能有重复 ref，删哪条是用户的决定（见 plan §4.5）。
+                res = ensure_source_ref_unique_index(engine, target_table)
+                if res["status"] == "created":
+                    emit_log("INFO", f"已建唯一索引: ux_{target_table}_source_ref (source_ref)")
         else:
             # schema 漂移：本批出现表里没有的新字段 → 幂等补 TEXT 列。此前缺列会让整行
             # INSERT 抛异常被 except 吞掉（静默丢数据，且仍标 saved_to_db=True）。
@@ -141,10 +265,16 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
             conf_values = [v for v in confidence.values() if isinstance(v, (int, float))]
             conf_avg = round(sum(conf_values) / len(conf_values), 2) if conf_values else 0.0
 
+            # 联动（landing）默认**不写** source_content：正文在落地表里已有一份真值，
+            # 结果表再存一遍就是第二份副本（列保留、值为空，兼容旧读取方）。
+            # 元库 extraction_results.source_content 照旧写（比对校验读的是它）。
+            store_src = exec_s.get("store_source_content")
+            if store_src is None:
+                store_src = not landing
             row_data = {
                 "task_id": task.id,
                 "source_ref": r.get("source_ref", ""),
-                "source_content": r.get("source_content", ""),
+                "source_content": r.get("source_content", "") if store_src else "",
                 "model_name": r.get("model_name", ""),
                 "duration_ms": r.get("duration_ms", 0),
                 "confidence_avg": conf_avg,
@@ -190,6 +320,29 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
                 failed_ids.append(str(r.get("id", "")))
 
         conn.commit()
+
+    # 「总表」视图（NL2SQL 可直接问答）：落地表全部列 + 结果表除 source_ref 外的列（`ext_` 前缀）。
+    # 为什么不合表见 `landing_view` 模块头；失败降级 WARN —— 视图是查询便利层，不是数据真值。
+    if landing and saved:
+        try:
+            from ..crawl.source_store import get_crawl_source_store
+            from .engine_sources import _crawl_source_ids, _landing_target
+            from .landing_view import refresh_landing_view, same_database
+
+            ids = _crawl_source_ids(source)
+            cfg = get_crawl_source_store().get(tenant_id, ids[0]) if ids else None
+            if cfg is None:
+                emit_log("INFO", "总表视图跳过：采集源已不存在")
+            else:
+                landing_table, landing_engine = _landing_target(cfg, tenant_id)
+                if not same_database(landing_engine, engine):
+                    # 结果表写在另一个数据源 ⇒ 视图不能 join（不做跨库视图：方言不可移植）
+                    emit_log("WARN", f"总表视图跳过：结果表与落地表 {landing_table} 不在同一个库")
+                else:
+                    refresh_landing_view(engine, landing_table=landing_table,
+                                         result_table=target_table, emit=emit_log)
+        except Exception as e:  # noqa: BLE001 视图绝不能阻断落库
+            emit_log("WARN", f"总表视图生成失败（不影响落库）: {e}")
 
     # 爬虫落库后的可查性接线：目标库未注册为数据源则自动注册 + 新表立即入 schema。
     # B9：与直落路径 persist.py 同口径，受「闭环联动」开关门控（默认关=独立模式）。
@@ -332,7 +485,7 @@ async def _ensure_crawl_landing_queryable(tenant_id: str, datasource_id: str | N
                 )
                 if not exists:
                     ds.create(tenant_id, {
-                        "name": "空间默认库（爬虫自动注册）",
+                        "name": "业务库（空间默认）",
                         "db_type": parts["db_type"],
                         "host": parts["db_host"],
                         "port": parts["db_port"],
@@ -340,7 +493,12 @@ async def _ensure_crawl_landing_queryable(tenant_id: str, datasource_id: str | N
                         "pass": parts["db_pass"],
                         "db_name": parts["db_name"],
                     })
-                    emit_log("INFO", "[crawl] 空间默认库已自动注册为数据源（爬取结果可被选择）")
+                    emit_log("INFO", "[crawl] 业务库（空间默认）已自动注册为数据源（可被选择）")
+        # 🔴 先让**这个连接**的内省缓存失效，否则 `ensure_schema_indexed` 拿到的是建表前
+        #    的那份表清单：它照样"一致" ⇒ 不重建索引 ⇒ 新表永远进不了 NL2SQL。
+        #    （默认库走的是另一个 connector 实例，靠 `_schema_cache_ttl` 自然过期。）
+        from ..db.tenant_connector import get_connector
+        get_connector(tenant_id, datasource_id).invalidate_schema_cache()
         await ensure_schema_indexed(tenant_id, datasource_id)
         emit_log("INFO", f"[crawl] 新表已入 schema: {target_table}")
     except Exception as e:  # noqa: BLE001 接线失败降级：首次查询懒补齐兜底

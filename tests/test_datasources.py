@@ -459,6 +459,34 @@ class TestDatasourceRoutes:
         assert client.delete(f"/api/v1/admin/datasources/{ds_id}").json()["status"] == "deleted"
         assert client.get("/api/v1/admin/datasources").json() == []
 
+    def test_list_marks_generated_datasource(self, client):
+        """生成库的数据源本体带 `is_generated`：crawl 落库下拉据此避重复（哨兵已占一格）。"""
+        from octoever.utils.generated_data import GENERATED_DS_NAME
+
+        _seed_tenant("default")
+        _seed_datasource("default", {"name": "普通库", "db_type": "sqlite", "db_name": "/tmp/a.db"})
+        _seed_datasource("default", {"name": GENERATED_DS_NAME, "db_type": "sqlite", "db_name": "/tmp/g.db"})
+
+        items = client.get("/api/v1/admin/datasources").json()
+        flags = {it["name"]: it.get("is_generated") for it in items}
+        assert flags == {"普通库": False, GENERATED_DS_NAME: True}
+
+    def test_list_marks_space_default_datasource(self, client):
+        """空间默认库的**自动注册行**带 `is_space_default`：按名字 + 库身份认。
+
+        同库但不同名的用户自建源**不算**（它可能带不同的写权限凭据，藏掉会让人没法选）。
+        """
+        _seed_tenant("default", database_url="sqlite:////tmp/biz_default.db")
+        _seed_datasource("default", {"name": "业务库（空间默认）", "db_type": "sqlite",
+                                     "db_name": "/tmp/biz_default.db"})
+        _seed_datasource("default", {"name": "同库但自建（可写）", "db_type": "sqlite",
+                                     "db_name": "/tmp/biz_default.db"})
+        _seed_datasource("default", {"name": "别的库", "db_type": "sqlite", "db_name": "/tmp/other.db"})
+
+        items = client.get("/api/v1/admin/datasources").json()
+        flags = {it["name"]: it.get("is_space_default") for it in items}
+        assert flags == {"业务库（空间默认）": True, "同库但自建（可写）": False, "别的库": False}
+
     def test_invalid_db_type_rejected(self, client):
         _seed_tenant("default")
         r = client.post("/api/v1/admin/datasources", json={

@@ -211,6 +211,8 @@
               <template v-else-if="s.status !== 'approved'">
                 <span class="muted sc-approval-muted">{{ STATUS_LABEL[s.status] }}</span>
               </template>
+              <span v-if="s.has_consumers" class="tag handoff-badge"
+                    title="有提取任务在消费本源的落库数据（详情页「下游联动」可看链路与重放）">下游联动</span>
               <span class="src-creator" :title="'创建人 ' + (s.created_by || '—')">{{ s.created_by || '—' }}</span>
               <span class="sc-meta-right">
                 <span v-if="linkedSite(s)" class="tag src-site-chip" role="link" tabindex="0"

@@ -18,6 +18,7 @@ import logging
 import re
 from datetime import datetime
 
+from ..utils.generated_data import GENERATED_SENTINEL
 from .settings import effective_extraction_link
 
 logger = logging.getLogger(__name__)
@@ -398,7 +399,8 @@ def _build_rows(items: list[dict], task_id: str, sites: list[tuple] | None = Non
 
 
 def write_rows_to_table(engine, target_table: str, rows: list[dict], strategy: str = "skip",
-                        emit=None, coltypes: dict | None = None) -> int:
+                        emit=None, coltypes: dict | None = None,
+                        stats: dict | None = None) -> int:
     """同步写行到业务表：建表/补列 + 按 conflict_strategy 幂等 upsert。返回实际写入行数。
 
     persist 落库路径与跑后「推送落库」共用同一份写逻辑，杜绝两份建表/写行实现漂移。
@@ -409,6 +411,10 @@ def write_rows_to_table(engine, target_table: str, rows: list[dict], strategy: s
       决定建表/补列的 DDL 类型，写入前对声明列做值强转（varchar 超长截断；其余非法置空、行保留、
       置空格数 emit 一次 WARN）；缺省/无法解析 → 全 text 兜底。
       强转作用于浅拷贝，不改原 rows —— 快照留存原始文本值。
+    - `stats`：可选**出参**（就地累加 `inserted / updated / skipped`），可跨多次调用复用。
+      🔴 **返回值 ≠ 新增数**：`append` 每行都算、`overwrite` 命中已有行走 UPDATE 也算 ⇒
+      拿它当"这一趟新增了几条"会让高频全量源**每趟都触发下游提取**。
+      联动触发只认 `stats["inserted"]`。
     """
     import sqlalchemy as sa
 
@@ -416,6 +422,10 @@ def write_rows_to_table(engine, target_table: str, rows: list[dict], strategy: s
     from .versioning import add_missing_columns, build_typed_table, snapshot_columns
 
     _emit = emit or (lambda lv, msg: None)
+    # 出参先补零键：空产出也返回 0 行，但调用方不该面对"键不存在"与"值是 0"两种形态。
+    counters = stats if stats is not None else {}
+    for _k in ("inserted", "updated", "skipped"):
+        counters.setdefault(_k, 0)
     if not rows:
         return 0
     if (strategy or "").strip().lower() not in _OUTPUT_STRATEGIES:
@@ -445,6 +455,7 @@ def write_rows_to_table(engine, target_table: str, rows: list[dict], strategy: s
             if strategy == "append":
                 conn.execute(table.insert().values(**data))
                 saved += 1
+                counters["inserted"] += 1
                 continue
             existing_row = conn.execute(
                 table.select().where(table.c.source_ref == ref)
@@ -453,17 +464,52 @@ def write_rows_to_table(engine, target_table: str, rows: list[dict], strategy: s
                 if strategy == "overwrite":
                     conn.execute(table.update().where(table.c.id == existing_row.id).values(**data))
                     saved += 1
-                # skip：已存在则跳过（幂等，重复运行不产生重复行）
+                    counters["updated"] += 1
+                else:
+                    # skip：已存在则跳过（幂等，重复运行不产生重复行）
+                    counters["skipped"] += 1
             else:
                 conn.execute(table.insert().values(**data))
                 saved += 1
+                counters["inserted"] += 1
         conn.commit()
     return saved
+
+
+def resolve_output_datasource_id(tenant_id: str, output: dict, *,
+                                 create: bool = False) -> str | None:
+    """把 `output.datasource_id` 解析成**平台数据源 id**（单点规则，读写删三处共用）。
+
+    - 空 / 自定义连接（`output.conn` 外部 sink，只写不查）→ None（= 空间默认库 / 不归属数据源）
+    - `GENERATED_SENTINEL` → 该空间的「生成数据专用库」数据源 id（每空间一个）
+    - 其他 → 原值
+
+    🔴 `create` 只有**写路径**能传 True：
+       - 读路径传 True ⇒ 生成库被删后会被"空库重建"，读出来 0 行且**不报错**；
+       - 删路径传 True ⇒ 把「生成库已不存在」这个事实掩盖掉。
+    """
+    if _inline_db_url(output.get("conn")) is not None:
+        return None
+    raw = (output.get("datasource_id") or "").strip()
+    if not raw:
+        return None
+    if raw == GENERATED_SENTINEL:
+        from ..utils.generated_data import generated_datasource_id
+
+        ds_id = generated_datasource_id(tenant_id, create=create)
+        if not ds_id:
+            raise ValueError(
+                "生成数据专用库尚未创建或已被删除；请重新选择「生成数据专用库」后再运行")
+        return ds_id
+    return raw
 
 
 def _resolve_write_engine(tenant_id: str, output: dict, datasource_id: str | None):
     """db 模式写引擎二选一：output.conn 命中白名单 → 内联直写外部库（外部交付 sink，只写不查）；
     否则走平台数据源 get_connector（空 datasource_id = 空间默认库，原行为）。
+
+    ⚠️ `datasource_id` 必须是**已解析**的真实 id（哨兵先过
+       `resolve_output_datasource_id`）；本函数不认识 `__generated__`。
 
     返回 (engine, is_inline)。lazy import 防环（与既有 get_connector 内联 import 同风格）。
     """
@@ -489,12 +535,16 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
     produced/质量/漂移在落库前计算（runner._execute_run），本函数只决定「去向」，不影响抓取成败。
     任一步失败降级 WARN 不冒泡（抓取本身已成功，投放失败不应使任务报错悬挂）。
     """
-    from .versioning import record_snapshot, safe_table_name
+    from .versioning import record_snapshot, safe_table_name, suggest_table_name
 
     output = source.get("output") if isinstance(source.get("output"), dict) else {}
     mode, file_format = _output_mode(source)
     sid = source.get("id") or ""
-    emit = lambda level, msg: logger.info("[crawl][%s] %s", sid, msg)
+    # 尊重 level：表名回退/快照失败这类 msg 写着 WARN，就别用 INFO 打出去
+    # （否则运维按级别筛日志时整条警告都不出现）。
+    def emit(level: str, msg: str) -> None:
+        log = logger.warning if str(level).upper() == "WARN" else logger.info
+        log("[crawl][%s] %s", sid, msg)
     # 来源列（site_name/site_domain）：站点台账整批读一次，按每行 URL 主机名归属，未命中留空。
     # 读失败/无站点 → 空索引，两列整体留空，不影响落库主体（见 _site_index 降级口径）。
     rows = _build_rows(items, task_id, _site_index(tenant_id))
@@ -521,17 +571,35 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
 
     # ── db：落业务库（原行为） ──
     if mode == "db":
-        target_table = (output.get("target_table") or "").strip() or source.get("id") or "crawl_landing"
-        datasource_id = (output.get("datasource_id") or "").strip() or None
+        # 空表名 = 自动命名 `crawl_<源ID后6位>`（与建源时 `_new_source` 同一口径）。
+        # 🔴 按源 ID 现算 ⇒ 同源恒同名；⛔ 别回落到源 id 本身（那是旧口径，会多出一套表名）。
+        target_table = (output.get("target_table") or "").strip() or suggest_table_name(source_id=sid)
+        raw_datasource_id = (output.get("datasource_id") or "").strip()
         strategy = (output.get("conflict_strategy") or "skip").strip().lower()
         # 表名白名单：非法标识符（注入字符/带点 schema）回退安全默认，防 ALTER 裸拼注入面
-        target_table = safe_table_name(target_table, fallback=source.get("id") or "crawl_landing", emit=emit)
+        target_table = safe_table_name(target_table, fallback=sid or "crawl_landing", emit=emit)
         result["target_table"] = target_table
         # 自定义连接（外部库）不归属数据源：即使空产出/写失败，run 行也不该回填陈旧 datasource_id
-        if _inline_db_url(output.get("conn")) is not None:
-            result["datasource_id"] = ""
-        else:
-            result["datasource_id"] = datasource_id or ""
+        is_inline_sink = _inline_db_url(output.get("conn")) is not None
+        datasource_id = None if is_inline_sink else (raw_datasource_id or None)
+        if not is_inline_sink and raw_datasource_id == GENERATED_SENTINEL:
+            # 「生成数据专用库」首次使用在这里建库 + 注册数据源（显式选择才走，⛔ 不改存量源默认）。
+            # 空产出不建库（跑一趟 0 行就建一个空库没意义）；失败必须中止落库，
+            # ⛔ 绝不回落空间默认库 —— 那正是要隔离掉的库。
+            if not rows:
+                datasource_id = None
+            else:
+                try:
+                    from ..utils.generated_data import ensure_generated_datasource
+                    item = ensure_generated_datasource(tenant_id, emit=emit)
+                    datasource_id = item["id"] if item else None
+                    if datasource_id is None:
+                        raise RuntimeError("空间不存在，无法创建生成数据专用库")
+                except Exception as e:  # noqa: BLE001 建库失败落成 run 错误并中止（不重抛）
+                    result["error"] = f"生成数据专用库创建失败: {type(e).__name__}: {e}"
+                    emit("WARN", result["error"])
+                    return result
+        result["datasource_id"] = (datasource_id or "") if not is_inline_sink else ""
         if not rows:
             return result  # 空产出：回填了目标表名但不建表不写（兼容旧行为）
         try:
@@ -540,9 +608,13 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
             # 不接 NL2SQL 可查性接线，快照也记空 datasource_id。
             engine, is_inline = _resolve_write_engine(tenant_id, output, datasource_id)
             # 自定义字段声明类型随源 parse.fields 下发：决定建表/补列 DDL 与写入值强转
+            # 分桶计数（inserted/updated/skipped）**出参**：`saved` 把 UPDATE 也算进去，
+            # 下游联动的触发判据只认 inserted（见 write_rows_to_table 的 docstring）。
+            write_stats: dict = {}
             saved = write_rows_to_table(engine, target_table, storage_rows, strategy, emit=emit,
-                                        coltypes=_field_types_from(source))
+                                        coltypes=_field_types_from(source), stats=write_stats)
             result["saved"] = saved
+            result["write_stats"] = write_stats
 
             # 版本快照（meta 库，本次实际写入的行 + 脱敏源配置；失败仅 WARN）
             try:
@@ -553,6 +625,34 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
                 )
             except Exception as e:
                 emit("WARN", f"版本快照失败: {e}")
+
+            # 「总表」视图刷新：视图的列卡在**建视图那一刻**（`c.*` 也会展开），本趟新增的
+            # 自定义字段不刷新就看不到。结果表还没跑过时 refresh 自己会跳过。
+            # 失败只 debug：视图是查询便利层，⛔ 不能让爬虫落库为它报错。
+            if not is_inline:
+                try:
+                    from ..extraction.landing_view import refresh_landing_view
+                    refresh_landing_view(engine, landing_table=target_table,
+                                         result_table=f"{target_table}_ext")
+                except Exception as e:  # noqa: BLE001
+                    logger.debug("[crawl][%s] 总表视图刷新失败: %s", sid, e)
+
+            # ── 下游联动（爬虫 → 提取）──────────────────────────────────────
+            # 顺序**不能倒**：必须落在"落库 + 快照"之后，事件才是"数据已经可读"的事实回执。
+            # 外部 sink（自定义连接直写）跳过：只写不查，平台不把它当可消费的落地表。
+            if not is_inline:
+                try:
+                    from .handoff import enqueue_handoffs
+                    _n = enqueue_handoffs(
+                        tenant_id=tenant_id, source=source, run_id=str(task_id),
+                        snapshot_id=result.get("snapshot_id"),
+                        target_table=target_table, datasource_id=datasource_id or "",
+                        write_stats=write_stats,
+                    )
+                    if _n:
+                        emit("INFO", f"下游联动: 投递 {_n} 个提取任务")
+                except Exception as e:  # 投递失败绝不能让抓取失败
+                    emit("WARN", f"下游联动投递失败（不影响抓取）: {type(e).__name__}: {e}")
 
             # NL2SQL 可查性接线（爬虫→抽取引擎闭环联动）：由 crawl_extraction_link 有效值控制
             # （env 默认 + meta 库持久化覆盖），默认关=爬虫板块独立自洽，落库仅写目标库；
@@ -611,7 +711,7 @@ def drop_source_target_table(tenant_id: str, source: dict) -> dict:
 
     只对产出去向 mode==db 的源动作——none/file 模式不产生业务表（留存 meta 快照 / 落盘文件），
     删源不该碰任何库表。目标表名与写引擎解析和落库路径**完全同源**（_output_mode →
-    output target_table / source.id / crawl_landing → safe_table_name；_resolve_write_engine），
+    output target_table / `crawl_<源ID后6位>` → safe_table_name；_resolve_write_engine），
     保证 DROP 的正是该源实际写入的那张表。
 
     误删护栏（DROP 不可逆，本函数宁可跳过不误删）：
@@ -623,16 +723,23 @@ def drop_source_target_table(tenant_id: str, source: dict) -> dict:
     注意：多个源共享同一 target_table 时，删其一即清共享表——该行为是全局开关显式开启的
     破坏性选项，调用方（超管/编辑）须知情。返回 {"dropped", "table", "reason"}。
     """
-    from .versioning import safe_table_name
+    from .versioning import safe_table_name, suggest_table_name
 
     output = source.get("output") if isinstance(source.get("output"), dict) else {}
     mode, _fmt = _output_mode(source)
     if mode != "db":
         return {"dropped": False, "table": "", "reason": "mode_not_db"}
     sid = source.get("id") or ""
-    target_table = (output.get("target_table") or "").strip() or sid or "crawl_landing"
+    # 与落库写路径同一口径：空表名 → `crawl_<源ID后6位>`（⛔ 不是源 id）
+    target_table = (output.get("target_table") or "").strip() or suggest_table_name(source_id=sid)
     target_table = safe_table_name(target_table, fallback=sid or "crawl_landing")
     datasource_id = (output.get("datasource_id") or "").strip() or None
+    if datasource_id == GENERATED_SENTINEL:
+        # 生成库已删/绑定已清 → 不回退默认库 DROP（读路径同理，⛔ 不重建）
+        from ..utils.generated_data import generated_datasource_id
+        datasource_id = generated_datasource_id(tenant_id)
+        if not datasource_id:
+            return {"dropped": False, "table": target_table, "reason": "generated_db_gone"}
 
     # 显式平台数据源已被删 → 不回退默认库 drop（同名表可能属其他数据）
     if datasource_id and _inline_db_url(output.get("conn")) is None:

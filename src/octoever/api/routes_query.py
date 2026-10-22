@@ -276,8 +276,11 @@ async def index_schema(request: Request, datasource_id: str | None = None, db_na
                       or t.name in _store.get_table_scope(tenant_id, datasource_id, t.db_name)]
         retriever.clear_index()
         await retriever.index_tables(tables)
-        from .deps import _SCHEMA_INDEXED
-        _SCHEMA_INDEXED[f"{tenant_id}\0{datasource_id or ''}\0{_multi_db_key(_db_names)}"] = True
+        # ⚠️ 必须走 `_schema_mark`（值 = (时间戳, 表集合)）：直接写 `True` 会让下一次
+        #    `_schema_fresh_hit` 的 `ts, names = hit` 解包抛 TypeError。
+        from .deps import _schema_mark
+        _schema_mark(f"{tenant_id}\0{datasource_id or ''}\0{_multi_db_key(_db_names)}",
+                     frozenset(t.qualified_name for t in tables))
         pruned = _prune_stale_cache(tables, tenant_id, datasource_id, None, _db_names)
         logger.info(f"重建索引完成(多库): tables={len(tables)} 缓存清理={pruned}")
         return {"status": "ok", "indexed_tables": len(tables), "pruned": pruned}
@@ -297,8 +300,11 @@ async def index_schema(request: Request, datasource_id: str | None = None, db_na
             tables = [t for t in tables if t.name in scope]
     retriever.clear_index()
     await retriever.index_tables(tables)
-    from .deps import _SCHEMA_INDEXED
-    _SCHEMA_INDEXED[f"{tenant_id}\0{datasource_id or ''}\0{db_name or ''}"] = True
+    # 键必须用**解析后**的 `_db_name`（`resolve_db_scope` 可能补出默认库）；
+    # 写原始 `db_name` 会与查询路径的键不一致 ⇒ 标记永远命不中、每 TTL 都重建。
+    from .deps import _schema_mark
+    _schema_mark(f"{tenant_id}\0{datasource_id or ''}\0{_db_name or ''}",
+                 frozenset(t.name for t in tables))
     pruned = _prune_stale_cache(tables, tenant_id, datasource_id, _db_name, None)
     logger.info(f"重建索引完成: tables={len(tables)} 缓存清理={pruned}")
     return {"status": "ok", "indexed_tables": len(tables), "pruned": pruned}

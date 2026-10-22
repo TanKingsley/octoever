@@ -49,8 +49,9 @@
               <div class="form-group" v-if="dsOk">
                 <label class="form-label">目标数据库（NL2SQL）</label>
                 <select class="form-select" v-model="body.datasource_id">
-                  <option value="">空间默认库</option>
-                  <option v-for="d in store.adminDatasources" :key="d.id" :value="d.id">{{ d.name }}</option>
+                  <option value="__generated__">生成数据专用库（自动创建，推荐）</option>
+                  <option value="">空间默认库（业务库，会混入生成表）</option>
+                  <option v-for="d in selectableDss" :key="d.id" :value="d.id">{{ d.name }}</option>
                 </select>
               </div>
               <div class="form-group" v-else>
@@ -122,7 +123,8 @@ const store = useSourceStore()
 const meta = ref({})          // GET /tasks/{id}/delivery 响应
 const loading = ref(true)
 const metaErr = ref('')
-const body = reactive({ datasource_id: '', target_table: '', conflict_strategy: 'skip' })
+/* 默认落「生成数据专用库」：生成表不混进业务库（与采集源默认一致） */
+const body = reactive({ datasource_id: '__generated__', target_table: '', conflict_strategy: 'skip' })
 const fmt = ref('csv')        // 导出格式（拉 meta 后按 default_format 覆盖）
 const pushing = ref(false)
 const pushErr = ref('')
@@ -130,6 +132,9 @@ const pushedMsg = ref('')
 const downloading = ref(false)
 
 const dsOk = computed(() => store.adminDsLoaded)
+/* 平台自动创建的两条（生成库本体 / 业务库自动注册行）不单列：上面已有等价的内置选项 */
+const selectableDss = computed(() =>
+  (store.adminDatasources || []).filter(d => !d.is_generated && !d.is_space_default))
 
 onMounted(async () => {
   // 目标库下拉（admin 可读；403 回退手填 ds_）

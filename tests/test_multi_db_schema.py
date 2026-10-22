@@ -326,7 +326,10 @@ def test_schema_index_multi(monkeypatch):
     assert retriever.clear_calls == 1
     assert retriever._indexed == {"anti_fraud.case_info", "crawler.doc"}
     from octoever.db.tenant_connector import _multi_db_key
-    assert deps._SCHEMA_INDEXED.get(f"default\0\0{_multi_db_key(['anti_fraud', 'crawler'])}") is not None
+    marker = deps._SCHEMA_INDEXED.get(f"default\0\0{_multi_db_key(['anti_fraud', 'crawler'])}")
+    # 值必须是 (时间戳, 表集合)：写 `True` 会让下一次 `_schema_fresh_hit` 的 `ts, names = hit` 解包炸掉
+    assert isinstance(marker, tuple)
+    assert marker[1] == {"anti_fraud.case_info", "crawler.doc"}
 
 
 # ---- deps.ensure_schema_indexed 多库 ----

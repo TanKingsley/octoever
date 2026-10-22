@@ -19,9 +19,11 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 
+from ..api._shared import read_json_object
 from ..api.deps import get_tenant
 from ..api.routes_extraction_utils import _log, _require_role
 from ..config import settings
+from ..utils.generated_data import GENERATED_SENTINEL
 from ..utils.module_gate import require_module
 from .access import effective_source, site_health_paused  # B 轮：运行源合并 / 站点暂停注解
 from .access import site_transport_display  # 已归属源限速回显（源级无该键，读站点档）
@@ -32,6 +34,17 @@ from .detect import analyze as detect_analyze
 from .detect import recommend_template as detect_recommend
 from .engine import _INCREMENTAL_TYPES, extract_embedded_media, run_crawl
 from .fetcher import CrawlFetcher, http_status_hint, legacy_tls_hint
+from .handoff import (
+    TRIGGER_RUN_STATUSES,
+    bind_consumer,
+    crawl_candidate_tasks,
+    landing_consumer_source_ids,
+    landing_consumers,
+    list_run_handoffs,
+    recent_by_task,
+    replay_handoff,
+    unbind_consumer,
+)
 from .link_url_lint import explain_link_url
 from .pagination_lint import explain_pagination
 from .parser import count_matches
@@ -54,10 +67,14 @@ from .security import (
 )
 from .selector_lint import lint_parse_selectors, lint_selectors
 from .settings import (
+    HANDOFF_BATCH_MAX,
+    HANDOFF_WAIT_MAX,
     effective_auto_approve,
     effective_extraction_link,
+    effective_handoff_window,
     set_auto_approve,
     set_extraction_link,
+    set_handoff_window,
 )
 from .source_store import (
     SOURCE_TYPES,
@@ -139,11 +156,13 @@ def _require_super_admin(request: Request) -> None:
         raise HTTPException(status_code=403, detail="仅超级管理员可执行此操作")
 
 
-def _validate_source(item: dict, *, lint_selectors: bool = True) -> None:
+def _validate_source(item: dict, *, lint_selectors: bool = True,
+                     validate_output: bool = True) -> None:
     """采集源表单校验（创建/更新共用）。
 
     `lint_selectors=False` 供**试抓预览**使用：预览是排查通道，选择器写错时更要能跑起来看归因
     （语法错误本身也在预览里如实回传）。若在这里一并 400，草稿一错就连试抓都打不开 —— 把排查回路自己堵死。
+    `validate_output=False` 同理：预览/试抓不落库，表名写错不该堵住排查回路（保存时照拦）。
     """
     if not (item.get("name") or "").strip():
         raise HTTPException(status_code=400, detail="采集源名称不能为空")
@@ -157,6 +176,19 @@ def _validate_source(item: dict, *, lint_selectors: bool = True) -> None:
     for s in seeds:
         if not s.startswith(("http://", "https://")):
             raise HTTPException(status_code=400, detail=f"种子 URL 必须为 http(s): {s}")
+    if validate_output:
+        # 表名会**裸拼**进 `ALTER TABLE {name}`（见 versioning._TABLE_IDENT_RE）。
+        # 保存时就拦：运行时 `safe_table_name` 只会静默回退成源 id，用户在界面上看到的
+        # 表名和库里实际写的表对不上，而且要到跑完才在日志里发现。
+        out = item.get("output") if isinstance(item.get("output"), dict) else {}
+        tt = str(out.get("target_table") or "").strip()
+        from .versioning import is_valid_table_name
+        if tt and not is_valid_table_name(tt):
+            raise HTTPException(
+                status_code=400,
+                detail=(f"落库表名只能用字母、数字、下划线（当前: {tt!r}）；"
+                        "例 crawl_0c1685。留空则由系统按"
+                        "「crawl_源ID后6位」自动命名"))
     if lint_selectors:
         # 选择器语法拦截放在保存时（运行时 `_select` 会把异常吞成 0 命中 → 用户只看到"抽不出来"）。
         # 只拦**阻断级**问题（非法表达式 / 引号外全角）；`ok=True` 的警告不拦。详见 selector_lint。
@@ -285,7 +317,17 @@ def _sensitive_changed(old: dict, req: dict) -> bool:
                     # 切换 → 敏感重审批；仅改口令不触发（口令轮换不是「写哪」语义，且 API 恒回显空）。
                     "conn": _conn_key(o),
                 }
-            if _norm(old.get("output") or {}) != _norm(req.get("output") or {}):
+            a, b = _norm(old.get("output") or {}), _norm(req.get("output") or {})
+            # 空表名 = 自动命名：两侧都折算成 `crawl_<源ID后6位>` 再比。
+            # ⛔ 别再沿用「空 = 保留旧值」—— 写侧现在会真落空（`_merge_output`），
+            # 不折算就会出现「实际换表了却不重审批」的静默口子。
+            from .versioning import suggest_table_name
+            auto = suggest_table_name(source_id=str(old.get("id") or ""))
+            if not a["target_table"]:
+                a["target_table"] = auto
+            if not b["target_table"]:
+                b["target_table"] = auto
+            if a != b:
                 return True
         elif k == "parse":
             # 只比请求形态那两个键（见 _PARSE_SENSITIVE_KEYS 上方注释）；其余解析键改动不触发。
@@ -414,6 +456,169 @@ async def set_crawl_auto_approve(req: dict, request: Request):
     logger.info("[crawl] 超管切换自动审批 enabled=%s by=%s", enabled,
                 request.scope.get("username", ""))
     return {"auto_approve": set_auto_approve(enabled)}
+
+
+# ── 下游联动（爬虫 → 提取）────────────────────────────────────────────
+# 链路视图只**渲染**后端给的状态与原因，⛔ 前端不另造文案（两处维护必然漂移）。
+
+@router.get("/runs/{run_id}/handoffs")
+async def get_run_handoffs(run_id: str, request: Request):
+    """某一趟 run 的全部下游回执（链路视图）。
+
+    ⚠️ `run_id` 是**字符串**：连续任务的回执共用常驻父行 id，分不开轮次；
+       轮次的精确指针是每条回执的 `snapshot_id`。
+    """
+    _require_role(request, "viewer")
+    tenant = get_tenant(request)
+    rows = list_run_handoffs(tenant, run_id)
+    # 没有任何回执且这趟 run 也不存在 ⇒ 404（只有回执没有 run：run 已被历史清理，
+    # 链路仍应可读，返回 200 空壳才是"数据没了还以为没联动过"）
+    if not rows and run_id.isdigit() and _get_run(tenant, int(run_id)) is None:
+        raise HTTPException(status_code=404, detail="运行记录不存在")
+    return {"run_id": run_id, "handoffs": rows}
+
+
+@router.get("/sources/{source_id}/consumers")
+async def get_source_consumers(source_id: str, request: Request):
+    """采集源的「下游联动」块：消费方（landing 任务）+ 每个消费方最近 5 条回执。"""
+    _require_role(request, "viewer")
+    tenant = get_tenant(request)
+    if _store().get(tenant, source_id) is None:
+        raise HTTPException(status_code=404, detail="采集源不存在")
+    consumers = landing_consumers(tenant, source_id)
+    recent = recent_by_task(tenant, source_id)
+    for c in consumers:
+        c["recent"] = recent.get(c["id"], [])
+    return {
+        "source_id": source_id,
+        "consumers": consumers,
+        # 「可接入的提取任务」：让用户**在本侧直接选**，⛔ 不必跳到提取模块（2026-10-22）
+        "candidates": crawl_candidate_tasks(tenant, source_id),
+        # 触发条件是消费端的**规则**，不是本源的配置 ⇒ 如实下发，别让前端猜
+        "trigger": {"requires_new_rows": True, "run_statuses": list(TRIGGER_RUN_STATUSES)},
+        "window": effective_handoff_window(tenant),
+    }
+
+
+@router.get("/handoff/candidates")
+async def get_handoff_candidates(request: Request):
+    """可接入的提取任务（**不限采集源**）—— 新建采集源时还没有 id，选择器先用这份。
+
+    与 `GET /sources/{id}/consumers` 里的 `candidates` 同源同形状（`bound` 恒 false）。
+    """
+    _require_role(request, "viewer")
+    return {"candidates": crawl_candidate_tasks(get_tenant(request))}
+
+
+@router.post("/sources/{source_id}/consumers")
+async def add_source_consumer(source_id: str, request: Request):
+    """把已有提取任务接为消费方（**跨模块写**：改的是提取任务的 source + 定时）。
+
+    🔴 管理级动作：它会把一个可能正在按日历跑的任务改成事件驱动、并清掉定时设置。
+    ⚠️ **不要求源已审批**：新建源是 draft，而用户要求「建源时就先把联动选好」。
+       draft/停用的源跑不起来 ⇒ 在审批通过并启用之前，联动**不会触发**（不是错配，
+       是"还没到能跑的时候"）；界面据此显示「待审批」。若源被拒，消费方会一直等 ——
+       所以详情页对「未审批/未启用 + 有消费方」要出提示，⛔ 不能静默。
+    """
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    source = _store().get(tenant, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="采集源不存在")
+    body = await read_json_object(request)
+    task_id = str(body.get("extraction_task_id") or "").strip()
+    if not task_id:
+        raise HTTPException(status_code=400, detail="缺少 extraction_task_id")
+    try:
+        res = bind_consumer(tenant, source_id, task_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    _log(request, "接入下游提取任务", f"source={source_id} task={task_id}")
+    logger.info("[crawl] 接入消费方 source=%s task=%s by=%s", source_id, task_id,
+                request.scope.get("username", ""))
+    # 如实回吐源的审批/启用态：未满足时联动**不会触发**，界面要能把这句话说出口
+    return {"status": "ok", **res,
+            "source_status": source.get("status", ""),
+            "source_enabled": bool(source.get("enabled"))}
+
+
+@router.delete("/sources/{source_id}/consumers/{task_id}")
+async def remove_source_consumer(source_id: str, task_id: str, request: Request):
+    """解除消费方绑定（只摘掉本源；任务还有别的源就继续消费它们）。"""
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    if _store().get(tenant, source_id) is None:
+        raise HTTPException(status_code=404, detail="采集源不存在")
+    try:
+        res = unbind_consumer(tenant, source_id, task_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    _log(request, "解除下游提取任务", f"source={source_id} task={task_id}")
+    return {"status": "ok", **res}
+
+
+@router.post("/handoffs/{handoff_id}/replay")
+async def replay_crawl_handoff(handoff_id: int, request: Request, req: dict | None = None):
+    """重放一条联动回执（置回 pending，等下一 tick 重新认领）。
+
+    权限对齐「创建提取任务」= analyst：重放会真的再跑一遍模型、产生成本。
+    """
+    _require_role(request, "analyst")
+    tenant = get_tenant(request)
+    res = replay_handoff(tenant, handoff_id, confirm_done=bool((req or {}).get("confirm")))
+    if not res.get("ok"):
+        err = res.get("error")
+        if err == "not_found":
+            raise HTTPException(status_code=404, detail="联动回执不存在")
+        if err == "in_flight":
+            raise HTTPException(status_code=409, detail="该回执正在处理中，不能重放")
+        if err == "confirm_required":
+            raise HTTPException(
+                status_code=400,
+                detail="该回执已成功落库，重放会覆盖结果表同 source_ref 的行；请带 confirm 明确确认")
+        raise HTTPException(status_code=400,
+                            detail=f"当前状态不可重放: {res.get('status') or '未知'}")
+    _log(request, "重放联动回执", f"handoff_id={handoff_id} attempts={res.get('attempts')}")
+    logger.info("[crawl] 重放联动回执 id=%s by=%s", handoff_id,
+                request.scope.get("username", ""))
+    return res
+
+
+@router.get("/config/handoff")
+async def get_handoff_config(request: Request):
+    """联动合批窗口（租户级有效值 + 取值范围供前端钳制）。"""
+    _require_role(request, "viewer")
+    tenant = get_tenant(request)
+    return {
+        **effective_handoff_window(tenant),
+        "limits": {"min_batch": [1, HANDOFF_BATCH_MAX],
+                   "min_wait_seconds": [0, HANDOFF_WAIT_MAX]},
+    }
+
+
+@router.put("/config/handoff")
+async def set_handoff_config(req: dict, request: Request):
+    """调本空间的合批窗口。
+
+    权限 = 空间管理员（admin）：窗口只影响**本空间**的模型调用节奏与账单，
+    与平台级开关（`/config/extraction_link`，超管）不是一回事。
+    """
+    _require_role(request, "admin")
+    tenant = get_tenant(request)
+    try:
+        win = set_handoff_window(
+            tenant,
+            min_batch=req.get("min_batch") if "min_batch" in req else None,
+            min_wait_seconds=(req.get("min_wait_seconds")
+                              if "min_wait_seconds" in req else None),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    _log(request, "调整联动合批窗口",
+         f"min_batch={win['min_batch']} min_wait_seconds={win['min_wait_seconds']}")
+    logger.info("[crawl] 调整联动合批窗口 tenant=%s window=%s by=%s", tenant, win,
+                request.scope.get("username", ""))
+    return win
 
 
 @router.get("/quota")
@@ -588,10 +793,12 @@ async def list_sources(request: Request):
         _ac = _d.get("access")
         _h = _ac.get("health") if isinstance(_ac, dict) else None
         ds_meta[_d["id"]] = {"health": _h if isinstance(_h, dict) else None}
+    consumed_sids = landing_consumer_source_ids(tenant)   # 列表「下游」徽标，一次算全集（防 N+1）
     result = []
     for it in items:
         redacted = redact_source_for_api(it)
         redacted["run_state"] = get_run_state(it["id"])
+        redacted["has_consumers"] = it["id"] in consumed_sids
         dsi = (it.get("data_source_id") or "").strip()
         redacted["data_source_name"] = ds_map.get(dsi, "")
         if dsi:
@@ -1279,7 +1486,7 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     # → 校验种子在其域内。与正式运行授权口径一致，后续 SSRF/黑名单/种子校验看到的都是强制后的域名。
     _resolve_data_source_link(tenant, req, None)
     # 预览**不做**选择器语法拦截：草稿写错时更要能跑起来看归因（错误本身回传在 selector_hits 里）
-    _validate_source(req, lint_selectors=False)
+    _validate_source(req, lint_selectors=False, validate_output=False)
     _internal_target_block(req, None)
     _blacklist_block(req, None)
     source = {"id": "preview", "status": "approved", "enabled": True, **req}
@@ -1834,7 +2041,7 @@ def _no_retained_reason(run: dict) -> str:
     | 候选 | 证据在哪 |
     |---|---|
     | 写快照时失败 | `record_snapshot` 按设计把异常降级成一条 **WARNING** 不冒泡（不阻断抓取），run 行看着是成功的 ⇒ 那条 WARNING 是唯一出口 |
-    | 已过保留期被清理 | 快照 TTL `crawl_snapshot_ttl_days`（默认 7 天，`cleanup_expired_versions` 每日删）⇒ **删得无痕**，只在 INFO 留一行，**没有 WARNING** |
+    | 已过保留期被清理 | 快照 TTL `crawl_snapshot_ttl_days`（默认 2 天，`cleanup_expired_versions` 每日删）⇒ **删得无痕**，只在 INFO 留一行，**没有 WARNING** |
 
     🔴 ⛔ 别把「服务端日志有对应 WARNING」写成**无条件**成立 —— 过期那条路上没有 WARNING，
     原样写出来等于**把人指向一个不存在的日志行**（本档改动前的写法就是这个毛病）。
@@ -2030,7 +2237,7 @@ async def deliver_run_to_db(run_id: int, req: dict, request: Request):
 
     body: {datasource_id?, target_table?, conflict_strategy?}
     - datasource_id 空 = 空间默认库；非空须存在于 ds_* 台账（防拼错静默落默认库）；
-    - target_table 空 = 兜底该源 id（safe_table_name 防注入）；
+    - target_table 空 = 自动命名 `crawl_<源ID后6位>`（与落库/读路径同一口径）；
     - 持续任务父行（continuous=1）未落库：各轮留存快照只含本轮行 → 按 source_ref 合成整份累积
       后整份推送（一次性物化快照；之后 output=none/file 的新轮仍走留存，如需再次推送须先删表归零）；
     - 守卫：404 → running 409 → 已落库 400 → 无留存 400 → ds 不存在 400；
@@ -2042,7 +2249,8 @@ async def deliver_run_to_db(run_id: int, req: dict, request: Request):
     from ..utils.datasource_store import get_datasource_store
     from .persist import _field_types_from, write_rows_to_table
     from .runs_store import update_run_delivery
-    from .versioning import latest_snapshot_for_task, record_snapshot, safe_table_name
+    from .versioning import (latest_snapshot_for_task, record_snapshot, safe_table_name,
+                             suggest_table_name)
 
     run = _get_run(tenant, run_id)
     if run is None:
@@ -2076,12 +2284,22 @@ async def deliver_run_to_db(run_id: int, req: dict, request: Request):
 
     body = req or {}
     datasource_id = (body.get("datasource_id") or "").strip()
-    if datasource_id and get_datasource_store().get(tenant, datasource_id) is None:
+    if datasource_id == GENERATED_SENTINEL:
+        # 手动推送也支持「生成数据专用库」：写路径 ⇒ 允许首次建库（与落库路径同一条规则）
+        from .persist import resolve_output_datasource_id
+
+        try:
+            datasource_id = resolve_output_datasource_id(
+                tenant, {"datasource_id": datasource_id}, create=True) or ""
+        except Exception as e:  # noqa: BLE001 建库失败/库已删：原样报给调用点
+            raise HTTPException(status_code=400, detail=str(e)) from e
+    elif datasource_id and get_datasource_store().get(tenant, datasource_id) is None:
         raise HTTPException(status_code=400,
                             detail="数据源不存在，请检查 datasource_id（留空 = 空间默认库）")
     target_table = (body.get("target_table") or "").strip()
     if not target_table:
-        target_table = run.get("source_id") or "crawl_landing"
+        # 与落库写路径同一口径：空表名 = 自动命名（⛔ 不是源 id）
+        target_table = suggest_table_name(source_id=str(run.get("source_id") or ""))
     strategy = (body.get("conflict_strategy") or "skip").strip().lower()
     if strategy not in ("skip", "overwrite", "append"):
         strategy = "skip"

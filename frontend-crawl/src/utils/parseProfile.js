@@ -61,6 +61,7 @@ export function _reqBodyOf(raw) {
 /* ── 自定义字段列类型（与采集源解析卡同源；v0.42 放开常用 SQL 类型）── */
 export const FIELD_SPECS = [
   { value: 'text', label: 'TEXT' },
+  { value: 'longtext', label: 'LONGTEXT' },   // 正文类字段超 64KB 必须用它（TEXT 上限会静默丢行）
   { value: 'varchar', label: 'VARCHAR(n)' },
   { value: 'int', label: 'INT' },
   { value: 'bigint', label: 'BIGINT' },

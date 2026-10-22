@@ -26,6 +26,27 @@ logger = logging.getLogger(__name__)
 
 # 表名标识符白名单：仅字母/数字/下划线。防用户可控 target_table 裸拼进 `ALTER TABLE {name}` 的注入面。
 _TABLE_IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")
+# 生成默认表名时的组件清洗：非 ASCII 字母数字下划线一律折叠成 `_`
+# （中文在 MySQL 里带反引号是合法的，但本仓表名是**裸拼**进 DDL 的 ⇒ 只放可证明安全的字符）。
+_TABLE_COMPONENT_RE = re.compile(r"[^A-Za-z0-9_]+")
+
+
+def is_valid_table_name(name: str) -> bool:
+    """落库表名能否裸拼进 DDL（与 `safe_table_name` 同一白名单）。空串视为"未指定"，由调用方决定默认。"""
+    return bool(_TABLE_IDENT_RE.fullmatch((name or "").strip()))
+
+
+def suggest_table_name(*, source_id: str) -> str:
+    """默认落库表名：`crawl_<源ID后6位>`（例 `crawl_def456`）。
+
+    🔴 **只含源 ID**，不含类型/日期（2026-10-22 用户拍板简化：原名 30 字符太长）。
+       表名必须**按源稳定**：增量去重（`skip` 依赖表内已有 URL）、下游联动（landing 只读一张表）、
+       `_ext` 结果表派生、导出/快照恢复全部按表名定位 —— 名字按"每趟/每天"重算，这些会一起散架。
+       类型与建源日仍可在采集源/落库版本里查到，不必塞进表名。
+    🔴 只生成 ASCII：表名是裸拼进 `ALTER TABLE {name}` 的（见 `_TABLE_IDENT_RE`）。
+    """
+    sid = _TABLE_COMPONENT_RE.sub("", str(source_id or ""))[-6:]
+    return f"crawl_{sid}"[:64] if sid else "crawl_landing"
 
 # 单条快照 INSERT 的负载上限（v0.84）。为什么要有这道闸：
 # MySQL 的 `max_allowed_packet` 常规是 64MB，超了服务端**在收包途中**掐断连接
@@ -179,6 +200,11 @@ def _sa_coltype(spec):
     kind = p["kind"]
     if kind == "text":
         return sa.Text()
+    if kind == "longtext":
+        # MySQL 真 LONGTEXT（上限 4GB）；sqlite 无差异，退回 Text（同 REAL/TEXT 亲和）。
+        from sqlalchemy.dialects import mysql as _mysql
+
+        return sa.Text().with_variant(_mysql.LONGTEXT(), "mysql")
     if kind == "varchar":
         return sa.String(p.get("length", 255))
     if kind == "int":

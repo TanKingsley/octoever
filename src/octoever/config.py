@@ -134,8 +134,26 @@ class Settings(BaseSettings):
     crawl_allow_internal_targets: bool = False
 
     # 版本快照 TTL（天）：超期快照由爬虫调度器每日自动清理。0=关闭清理（永久保留）。
-    # 默认 7 天——crawl_versions 留存快照（含不落库留存）全量 data 占存储，按存储压力定。
-    crawl_snapshot_ttl_days: int = 7
+    # 🔴 2026-10-22 由 7 天降到 2 天（用户拍板，单机存储紧张）。crawl_versions 是**每趟 run 一份
+    # 完整行集副本**（不是差异），高频全量源按 7 天留能到 GB 级。代价：可回溯/可重放窗口缩到
+    # 2~3 天（清理是每日一次，所以实际介于 2 天与 3 天之间）；要长回溯的部署请显式调回。
+    crawl_snapshot_ttl_days: int = 2
+
+    # 联动事件 TTL（天）：`crawl_handoffs` 是**回执**（不存正文，~200 字节/行），30 天足够复盘
+    # 与重放；超期由爬虫调度器每日清理。0=关闭清理。
+    # 🔴 只删**终局**行（done/failed/cancelled）；挂着的 pending/claimed 另按 2×TTL 当孤儿收走
+    # —— 否则消费方被删后那些行会永远留着。
+    crawl_handoff_ttl_days: int = 30
+
+    # 联动合批窗口：消费侧（landing 提取任务）每 tick（60s）看一次待认领回执。
+    # 🔴 **两个条件任一满足即触发**：攒够 `min_batch` 条，或最老一条已等满
+    # `min_wait_seconds`。只按条数会让低频源的回执永远等不到（一天 2 条的源）。
+    # 界面必须显示「已等 N 分钟（窗口 M 分钟）」—— 延迟不可见 = 用户以为坏了。
+    crawl_handoff_min_batch: int = 20
+    crawl_handoff_min_wait_seconds: int = 300
+    # 认领租约：claimed 超过这么久还没收尾 ⇒ 当崩溃残留收回 pending（attempts 不清零）。
+    # ⚠️ 必须明显大于一次单批提取的典型耗时；太小会让两批同时跑、重复写结果表。
+    crawl_handoff_claim_ttl_minutes: int = 60
 
     # ---- 智能调度（agent，第 4 个模块）----
     # 编排用的模型。**刻意不从模型池里自动挑**：池里的 poweragent/dify/fastgpt 这类

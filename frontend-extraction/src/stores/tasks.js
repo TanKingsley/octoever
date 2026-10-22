@@ -21,8 +21,9 @@ export const useTaskStore = defineStore('tasks', () => {
   const wizardStep = ref(0)
   const newTask = reactive({
     name: '', config_id: '', model_id: '',
-    source: { type: 'file_upload', file_ids: [] },
-    exec_settings: { concurrency: 5, call_mode: 'async', schedule_type: 'once' }
+    // consume_mode 缺键 = recrawl（与「缺键必须=开」方向相反）：老任务行为一个字节都不变
+    source: { type: 'file_upload', file_ids: [], consume_mode: 'recrawl' },
+    exec_settings: { concurrency: 5, call_mode: 'async', schedule_type: 'once', store_source_content: false }
   })
 
   const paged = computed(() => list.value)
@@ -30,9 +31,24 @@ export const useTaskStore = defineStore('tasks', () => {
   const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
 
   // API helpers
-  function stLabel(st) {
+  /* 联动模板 = 落地任务（`consume_mode=landing`）且**不是**某批的子任务（无 `handoff_template_id`）。
+     🔴 它自己永远不执行：每批回执到齐后由消费侧克隆一个 `(联动 N 条)` 子任务去跑。
+        所以模板的状态会一直停在 `pending` —— 显示「待执行」会让人以为卡住了。 */
+  function isLinkTemplate(t) {
+    const src = (t && t.source) || {}
+    const es = (t && t.exec_settings) || {}
+    return String(src.consume_mode || '').toLowerCase() === 'landing' && !es.handoff_template_id
+  }
+
+  function stLabel(st, task) {
+    if (task && isLinkTemplate(task) && (st === 'pending' || st === 'paused')) return '联动待命'
     const m = { pending: '待执行', running: '处理中', paused: '已暂停', partial: '部分', completed: '完成', failed: '失败', cancelled: '已取消' }
     return m[st] || st
+  }
+
+  /* 进度列的文字（模板没有"执行进度"，只有"在等回执"） */
+  function pendingText(t) {
+    return isLinkTemplate(t) ? '待命 · 等回执' : '待执行'
   }
 
   function sLabel(s) {
@@ -178,5 +194,5 @@ export const useTaskStore = defineStore('tasks', () => {
     load()
   }
 
-  return { list, total, detail, results, resTotal, resPage, filter, page, pageSize, selectedIds, stats, hasData, creating, wizardStep, newTask, paged, totalPages, stLabel, sLabel, schLabel, fmtMs, fmtDate, load, loadStats, loadDetail, loadDetailResults, create, remove, pause, resume, cancel, retryFailed, resetFilter }
+  return { list, total, detail, results, resTotal, resPage, filter, page, pageSize, selectedIds, stats, hasData, creating, wizardStep, newTask, paged, totalPages, stLabel, isLinkTemplate, pendingText, sLabel, schLabel, fmtMs, fmtDate, load, loadStats, loadDetail, loadDetailResults, create, remove, pause, resume, cancel, retryFailed, resetFilter }
 })

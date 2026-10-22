@@ -428,6 +428,25 @@ def _finalize_quality(stats: dict, items: list, source: dict, incremental: bool)
         return {}
 
 
+def _merge_write_stats(quality: dict | None, persist: dict | None) -> dict | None:
+    """把落库分桶（`inserted/updated/skipped`）并进 `quality_flags`（**零 DDL**）。
+
+    🔴 为什么必须记：`crawl_runs` 没有 `saved` 列，而「这一趟到底新增了几条」是对账与链路
+    视图的唯一依据。⚠️ 只认 `rows_inserted`——`saved` 把 UPDATE 也算进去，
+    拿它当"有出新数据"会让高频全量源每趟都触发下游提取。
+    合并发生在写行**之后**（`_finalize_quality` 早于 persist），所以只能在这里补。
+    """
+    if not isinstance(quality, dict) or not isinstance(persist, dict):
+        return quality
+    ws = persist.get("write_stats")
+    if not isinstance(ws, dict):
+        return quality
+    for key in ("inserted", "updated", "skipped"):
+        if key in ws:
+            quality[f"rows_{key}"] = int(ws.get(key) or 0)
+    return quality
+
+
 def _resolve_status(quality: dict | None) -> str:
     """由质量事实判定成功类终局状态：empty（未采集到）/ partial（部分采集）/ success。
 
@@ -637,6 +656,9 @@ async def _execute_run(source: dict, tenant_id: str, run_id: int, fetch_limit: i
                         "base_seconds": settings.crawl_retry_base_seconds,
                         "cap_seconds": settings.crawl_retry_cap_seconds,
                     }
+                # 写行分桶并入 quality_flags：quality 在上面的成功/异常分支已算好，
+                # 而 persist 的结果比它晚 ⇒ 只能在这个收尾点补（两个 finish 分支共用）。
+                quality = _merge_write_stats(quality, persist)
                 if continuous and round_id:
                     result = finish_continuous_round(
                         run_id, round_id, status=status, fetched=fetched, produced=produced,

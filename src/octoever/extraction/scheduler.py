@@ -234,6 +234,18 @@ class ExtractionScheduler:
                 except Exception as e:  # noqa: BLE001 单任务触发失败不阻断本轮其余
                     logger.error(f"定时触发失败 [{task.name}]: {e}")
 
+            # 联动消费（D2-b）：扫 landing 任务 → 合批 → CAS 认领 → 启动一次性子任务。
+            # ⚠️ 放在能力闸门与分布式锁之内：提取模块关掉时**不消费**（与"不启动新工作"同向）；
+            #   单模板失败只 WARN，不能让一条坏回执把整轮调度循环打断。
+            try:
+                from .handoff_consumer import consume_due
+                started = await consume_due(self._tenant_id)
+                if started:
+                    logger.info("⏰ 联动消费触发: tenant=%s batches=%s",
+                                self._tenant_id, started)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"⏰ 联动消费异常: {e}")
+
     def _maybe_cleanup(self, now: _time.struct_time) -> None:
         """每日一次存储生命周期清理（B5-A④）：任务/结果台账 TTL + 自动结果表保留。
 

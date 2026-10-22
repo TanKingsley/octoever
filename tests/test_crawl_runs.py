@@ -7,6 +7,7 @@
 
 import asyncio
 import json
+import re
 import time
 from types import SimpleNamespace
 
@@ -431,13 +432,20 @@ class TestPersist:
         result, _ = self._run(tmp_path, monkeypatch, src, [])
         assert result["saved"] == 0 and result["rows"] == 0
 
-    def test_target_table_defaults_to_source_id(self, tmp_path, monkeypatch):
+    def test_target_table_defaults_to_generated_name(self, tmp_path, monkeypatch):
+        """空表名 = **未指定** ⇒ 建源时后端按「crawl_源ID后6位」自动命名并随源固定。
+
+        （旧行为是落库时回退 `cs_<源ID>` —— 难看且不可读，已被"科学表名"取代；
+         2026-10-22 再去掉类型与建源日，名字从 30 字符缩到 12。）
+        """
         src = _approved_source(output={"target_table": ""})
+        table = src["output"]["target_table"]
+        assert re.fullmatch(r"crawl_[a-z0-9]{6}", table), table
         result, engine = self._run(tmp_path, monkeypatch, src, _FAKE_ITEMS)
-        assert result["target_table"] == src["id"]
+        assert result["target_table"] == table
         tables = engine.connect().execute(
             sa.text("SELECT name FROM sqlite_master WHERE type='table'")).scalars().all()
-        assert src["id"] in tables
+        assert table in tables
 
     def test_snapshot_carries_sanitized_config(self, tmp_path, monkeypatch):
         """版本快照落库时携带脱敏后的源配置（cookies/login 剥离，白名单外运行时键剔除）。"""
@@ -1055,7 +1063,7 @@ class TestRoutes:
         c = self._client()
         h = {"Authorization": f"Bearer {self._token('runs_vw')}"}
         j = c.get("/api/v1/crawl/config", headers=h).json()
-        assert j["snapshot_ttl_days"] == 7  # 默认（留存快照按存储压力定 7 天）
+        assert j["snapshot_ttl_days"] == 2  # 默认（2026-10-22 由 7 降到 2，单机存储紧张）
         assert "allow_internal_targets" in j
         assert j["extraction_link"] is False  # 默认独立模式（拆分后）
         # 单轮抓取条数默认/上限（列表/站点地图表单回显与钳制用；可配置文件调整）
@@ -1794,6 +1802,25 @@ class TestDelivery(TestRoutes):
         assert c.post(f"/api/v1/crawl/tasks/{rid_ok}/deliver/db",
                       json={"datasource_id": "ds_nope"}, headers=he).status_code == 400  # ds 不存在
 
+    def test_deliver_to_generated_database(self, tmp_path, monkeypatch):
+        """手动推送支持「生成数据专用库」哨兵：建库后可写，run 行记**真实**数据源 id（⛔ 不记哨兵）。"""
+        self._users()
+        rid, _src, engine = self._retained_run(tmp_path, monkeypatch)
+        monkeypatch.setattr("octoever.utils.generated_data.ensure_generated_datasource",
+                            lambda tid, emit=None: {"id": "ds_gen"})
+        c = self._client()
+        he = {"Authorization": f"Bearer {self._token('runs_ed')}"}
+        r = c.post(f"/api/v1/crawl/tasks/{rid}/deliver/db",
+                   json={"datasource_id": "__generated__", "target_table": "gen_deliver"},
+                   headers=he)
+        assert r.status_code == 200, r.text
+        assert r.json()["saved"] == 2
+        run = get_run("default", rid)
+        assert run["target_table"] == "gen_deliver"
+        assert run["datasource_id"] == "ds_gen"
+        assert engine.connect().execute(
+            sa.text("SELECT count(*) FROM gen_deliver")).scalar() == 2
+
     def test_export_from_retention(self, tmp_path, monkeypatch):
         """未落库但留存的 run：export csv/xlsx 200（从快照生成）；无留存仍 400。"""
         self._users()
@@ -2326,6 +2353,50 @@ class TestSnapshotRead(TestRoutes):
             assert c.get(f"/api/v1/crawl/tasks/{rid}/snapshot", headers=h).status_code == 200
 
 
+# ───────────────────────── quality_flags 并入写行分桶（D1-c） ─────────────────────────
+
+class TestMergeWriteStats:
+    """`_merge_write_stats`：把落库分桶并进 `quality_flags`（`crawl_runs` 没有 `saved` 列）。
+
+    🔴 头条判据：**只认 `inserted`**。`saved` 把 UPDATE 也算进去，拿它当"有出新数据"
+       会让 overwrite 的高频全量源每趟都触发下游提取（模型成本随抓取频率线性上涨）。
+    """
+
+    def test_merges_buckets_into_quality(self):
+        from octoever.crawl.runner import _merge_write_stats
+        q = {"empty": False, "outcomes": {"ok": 9}}
+        out = _merge_write_stats(q, {"saved": 5, "write_stats": {
+            "inserted": 3, "updated": 2, "skipped": 0}})
+        assert out["rows_inserted"] == 3
+        assert out["rows_updated"] == 2
+        assert out["rows_skipped"] == 0
+        assert out["outcomes"] == {"ok": 9}      # 既有键不许被覆盖
+        assert "rows_saved" not in out           # `saved` 不是新增数
+
+    def test_overwrite_run_reports_zero_inserted(self):
+        """overwrite 的纯更新趟：`saved == 5` 但 `rows_inserted == 0`（下游据此不触发）。"""
+        from octoever.crawl.runner import _merge_write_stats
+        out = _merge_write_stats({}, {"saved": 5, "write_stats": {
+            "inserted": 0, "updated": 5, "skipped": 0}})
+        assert out["rows_inserted"] == 0 and out["rows_updated"] == 5
+
+    def test_missing_stats_leaves_quality_untouched(self):
+        from octoever.crawl.runner import _merge_write_stats
+        q = {"empty": True}
+        assert _merge_write_stats(q, {}) is q
+        assert _merge_write_stats(None, {"write_stats": {"inserted": 1}}) is None
+
+    def test_quality_flags_roundtrip_through_run_row(self):
+        """落到 `crawl_runs.quality_flags` 后读回仍是 dict（链路视图与对账读它）。"""
+        rid = start_run("default", "cs_ws", "分桶源", "manual")
+        finish_run(rid, status="success", fetched=3, produced=3,
+                   quality_flags=json.dumps(
+                       {"empty": False, "rows_inserted": 3, "rows_updated": 0, "rows_skipped": 0},
+                       ensure_ascii=False))
+        q = get_run("default", rid)["quality_flags"]
+        assert q["rows_inserted"] == 3 and q["rows_skipped"] == 0
+
+
 # ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
 # 快照读面那批（原先散在 `/tmp/mut_snapshot.py`）。E* 改的是**端点**（`crawl/routes.py`），
 # 判据却是本文件里的两个类 —— 装置按「判据文件」分批跑，所以 E* 放这里、T* 在
@@ -2337,6 +2408,10 @@ class TestSnapshotRead(TestRoutes):
 # （见 `TestDelivery::test_retained_missing_reason_is_not_a_guess` 的 ③a 与
 # `TestSnapshotRead::test_没有快照时给原因而不是404` 的 ③b）。
 MUTATIONS = [
+    # D1-c：写行分桶里的 `inserted` 不进 quality_flags ⇒ 对账/链路视图永远看不到新增数。
+    ("W1 分桶里漏掉 inserted", "src/octoever/crawl/runner.py",
+     "        if key in ws:", '        if key in ws and key != "inserted":',
+     "tests/test_crawl_runs.py::TestMergeWriteStats::test_merges_buckets_into_quality"),
     ("E1 忽略 offset（永远回第一页）", "src/octoever/crawl/routes.py",
      "    for row in rows[offset:offset + limit]:", "    for row in rows[:limit]:",
      "tests/test_crawl_runs.py::TestSnapshotRead::test_分页与列集稳定"),

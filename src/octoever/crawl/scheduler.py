@@ -25,6 +25,7 @@ from . import metrics
 from .access import site_health_paused  # 纯谓词（B 轮站点级暂停判定，不触发 DB）
 from .anticrawl import is_source_paused
 from .artifacts import cleanup_expired_export
+from .handoff import cleanup_expired_handoffs
 from .locks import distributed_lock
 from .quota import QuotaExceeded, budget
 from .runner import get_running_run_ids, is_running, launch_run
@@ -254,6 +255,15 @@ class CrawlScheduler:
                                 self._tenant_id, ttl, runs_n, rounds_n, seen_n)
             except Exception as e:  # noqa: BLE001 单日清理失败不阻断本轮 tick 其余
                 logger.warning("⏰ 任务台账 TTL 清理失败: %s", e)
+        # 联动事件 TTL（crawl_handoff_ttl_days，0=关闭）：终局按 TTL、挂起按 2×TTL 当孤儿收走
+        # ⚠️ 与上面两段一样，单段失败只 WARN —— 清理是维护动作，绝不能拖垮本轮 tick。
+        try:
+            n_term, n_orphan = cleanup_expired_handoffs(self._tenant_id, settings.crawl_handoff_ttl_days)
+            if n_term or n_orphan:
+                logger.info("⏰ 联动事件 TTL 清理: tenant=%s, days=%s, terminal=%s orphan=%s",
+                            self._tenant_id, settings.crawl_handoff_ttl_days, n_term, n_orphan)
+        except Exception as e:  # noqa: BLE001 单日清理失败不阻断本轮 tick 其余
+            logger.warning("⏰ 联动事件 TTL 清理失败: %s", e)
         try:
             n = mark_stale_runs(self._tenant_id, settings.crawl_stale_run_hours,
                                 exclude_run_ids=get_running_run_ids())

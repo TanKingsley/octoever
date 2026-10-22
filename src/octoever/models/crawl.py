@@ -147,3 +147,59 @@ class CrawlSeen(Base):
     source_id: Mapped[str] = mapped_column(String(32), index=True)
     url: Mapped[str] = mapped_column(String(2000), default="")
     first_seen_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class CrawlHandoff(Base):
+    """爬虫 → 提取的**联动事件**（一份"数据已经可读"的回执/指针）。
+
+    🔴 本表**不存正文**。正文只有一份真值：落地表（业务库）里的行；要按"某一趟/某一轮"
+    精确取数时用 `snapshot_id` 指向的版本快照。事件只回答三件事：
+    哪一趟（run）、哪一份快照（snapshot）、哪个提取任务该来处理（extraction_task_id）。
+
+    为什么需要这张表：`_read_crawl` 是**现场重新抓取**，抓取侧落库成功这件事从来没有
+    传到提取侧 ⇒ 「抓到了 → 抽一遍」只能靠"再抓一次"。本表是该缺口的唯一接线点。
+
+    ⚠️ **`run_id` 是字符串**：`persist_crawl_results(..., task_id=str(run_id))` 传的是连续任务
+    的**常驻父行 id**，同一父行下每一轮的 run_id 相同 ⇒ **它分不开轮次**。
+    所以唯一键里的轮次游标是 `snapshot_id`（每轮一份），⛔ 不是 `round_id`
+    （`round_id` 存在但**没有传给 persist**，拿不到）。
+
+    ⚠️ 没有 FK/CASCADE（全仓一致）：删源/删 run 时本表按 TTL 自然过期，不参与级联。
+    """
+
+    __tablename__ = "crawl_handoffs"
+    __table_args__ = (
+        # 幂等键：同一趟（run + snapshot）对同一个提取任务只会有一条。
+        # ⚠️ 长度核算（utf8mb4）：64+32+32+32 = 160 字符 = 640 字节 + Integer ⇒ 远低于 3072。
+        Index("uq_crawl_handoff_unit", "tenant_id", "source_id", "run_id",
+              "snapshot_id", "extraction_task_id", unique=True),
+        Index("ix_crawl_handoff_tenant_status", "tenant_id", "status", "id"),
+        Index("ix_crawl_handoff_task_status", "tenant_id", "extraction_task_id", "status", "id"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_id: Mapped[str] = mapped_column(String(32))
+    source_name: Mapped[str] = mapped_column(String(128), default="")  # 冗余源名，删源后仍可读
+    run_id: Mapped[str] = mapped_column(String(32), default="")        # ⚠️ 连续任务=常驻父行 id
+    snapshot_id: Mapped[int] = mapped_column(Integer, default=0)       # 唯一精确的取数指针
+    target_table: Mapped[str] = mapped_column(String(128), default="")
+    datasource_id: Mapped[str] = mapped_column(String(64), default="")  # 空 = 空间默认库
+    # 写行分桶（真·新增 / 更新 / 跳过）。🔴 触发判据只认 rows_new：`saved` 把更新也算进去，
+    # 拿它判会让高频全量源**每趟都触发**（见 persist.write_rows_to_table 的 stats 出参）。
+    rows_new: Mapped[int] = mapped_column(Integer, default=0)
+    rows_updated: Mapped[int] = mapped_column(Integer, default=0)
+    rows_skipped: Mapped[int] = mapped_column(Integer, default=0)
+    # pending | claimed | done | failed | cancelled
+    # ⚠️ **run 的成败不在这里判**：persist 发生在 runner 定终局**之前**，所以这里只记"可读"。
+    #    消费侧认领时要 join `crawl_runs.status`（只认 success / partial）。
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    extraction_task_id: Mapped[str] = mapped_column(String(32), default="")
+    claim_token: Mapped[str] = mapped_column(String(32), default="")  # CAS 认领凭据
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    reason: Mapped[str] = mapped_column(String(255), default="")  # 未触发/跳过的原因（界面直出）
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)

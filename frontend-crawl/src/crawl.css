@@ -3148,3 +3148,142 @@ td .zero{color:var(--c-warning);font-weight:600}
   border:1px solid var(--c-accent);color:var(--c-accent);text-decoration:none;font-size:13px;
   transition:background-color .15s}
 .module-off-btn:hover{background:color-mix(in srgb,var(--c-accent) 10%,transparent)}
+
+/* ── 下游联动（爬虫 → 提取）：采集源详情卡 + 配置向导第 ⑦ 步 + 任务历史展开行 ──
+   状态色只表达"回执走到了哪一档"，⛔ 不新造色相：待认领=中性、处理中=蓝、
+   已提取=绿、失败=红、已放弃=橙、已撤回=灰。
+
+   字号口径（与详情卡 `.detail-sec` / `.kv` 同一套，⛔ 别在组件里零散写 font-size）：
+     正文 12.5px · 行内元信息 / 输入 12px · 提示 11.5px · 徽标 11px。
+   分组口径：外层 `.handoff-sec` 用虚线分隔，块内列表用带边框的 `.handoff-list`，
+   ⛔ 不再靠"每行一条 dashed 边线"区分层级（此前整块看起来又密又散）。 */
+.handoff-panel{font-size:12.5px;line-height:1.7;color:var(--c-text)}
+.handoff-lead{margin:0 0 10px;font-size:11.5px;line-height:1.75;color:var(--c-hint)}
+.handoff-lead b{color:var(--c-text-secondary);font-weight:600}
+.handoff-note{margin:8px 0 0;font-size:11.5px;line-height:1.7;color:var(--c-hint)}
+.handoff-empty{padding:14px 12px;text-align:center;font-size:12px;line-height:1.8;
+  color:var(--c-text-muted);border:1px dashed var(--c-border);border-radius:10px}
+.handoff-empty a{margin-left:4px;color:var(--c-accent);text-decoration:none}
+.handoff-empty a:hover{text-decoration:underline}
+.handoff-none{padding:6px 0;font-size:11.5px;color:var(--c-hint)}
+/* 外层分组：虚线只出现在块与块之间 —— 与详情卡 `.detail-sec` 的节奏一致 */
+.handoff-sec{margin-top:14px;padding-top:12px;border-top:1px dashed var(--c-border-light)}
+/* 紧跟引导语的第一块不要抬头虚线（新建源分支里它就是面板的第一个区块） */
+.handoff-panel > .handoff-lead + .handoff-sec{margin-top:0;padding-top:0;border-top:none}
+.handoff-sec-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;
+  margin:0 0 8px;font-size:12.5px;font-weight:600;color:var(--c-text)}
+.handoff-sec-meta{margin-left:auto;font-size:11px;font-weight:400;color:var(--c-text-muted)}
+.handoff-sec-link{font-size:11.5px;font-weight:400;color:var(--c-accent);
+  text-decoration:none;white-space:nowrap}
+.handoff-sec-link:hover{text-decoration:underline}
+/* 「触发条件 / 合批窗口」用详情卡的键值行（`.kv`）呈现；这里只去掉它自带的虚线底边 */
+.handoff-sum{border-top:1px solid var(--c-border-light);border-bottom:1px solid var(--c-border-light)}
+.handoff-sum .kv{padding:6px 0;border-bottom:none}
+.handoff-sum .kv + .kv{border-top:1px dashed var(--c-border-light)}
+.handoff-sum .kv-v{gap:6px}
+.handoff-rule{font-size:12px;color:var(--c-text-secondary)}
+.handoff-win-hint{margin:4px 0 10px;font-size:11.5px;line-height:1.7;color:var(--c-hint)}
+.handoff-win-edit{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  margin:0 0 10px;padding:9px 11px;border:1px solid var(--c-border-light);border-radius:8px;
+  background:var(--c-bg-soft);font-size:12px}
+.handoff-num{width:72px;height:28px;margin:0 4px;padding:0 7px;border-radius:7px;
+  border:1px solid var(--c-border);background:var(--c-surface);
+  color:var(--c-text);font-family:inherit;font-size:12.5px}
+.handoff-num:focus{outline:none;border-color:var(--c-accent)}
+/* 消费方：一张卡一个任务，回执列表贴在卡内 */
+.handoff-consumers{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.handoff-consumer{margin:0;padding:9px 11px;border:1px solid var(--c-border-light);
+  border-radius:8px;background:var(--c-bg-soft)}
+.handoff-ctitle{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.handoff-cname{font-size:12.5px;font-weight:600;color:var(--c-text)}
+.handoff-cid{font-size:11px;color:var(--c-text-muted)}
+.handoff-lines{margin-top:2px}
+.handoff-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:5px 0;font-size:12px;line-height:1.6;border-top:1px solid var(--c-border-light)}
+.handoff-line:first-child{border-top:none}
+.handoff-line .mono{color:var(--c-text-muted);font-size:11px}
+.handoff-run{font-size:11px;color:var(--c-text-muted);font-variant-numeric:tabular-nums}
+.handoff-meta{font-size:11px;color:var(--c-text-muted);white-space:nowrap}
+.handoff-reason{flex:1 1 160px;min-width:0;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;font-size:11px;color:var(--c-text-muted)}
+.handoff-st{padding:1px 8px;border-radius:999px;font-size:11px;line-height:18px;
+  border:1px solid transparent;white-space:nowrap}
+.handoff-st.st-pending{color:var(--c-text-muted);border-color:var(--c-border);background:var(--c-bg-soft)}
+.handoff-st.st-claimed{color:var(--c-accent);background:var(--c-accent-soft)}
+.handoff-st.st-done{color:var(--c-success, #15803d);background:var(--c-success-light, #e7f6ec)}
+.handoff-st.st-failed{color:var(--c-danger);background:var(--c-danger-light, #fdeaea)}
+.handoff-st.st-dropped{color:var(--c-warning-strong);background:var(--c-warning-light, #fdf3e2)}
+.handoff-st.st-cancelled{color:var(--c-text-muted);background:var(--c-bg-soft)}
+/* ⑦ 下游联动的「未落库」闸门：整块配置不出现，只留一句怎么解锁 + 一个跳转按钮 */
+.handoff-gate{padding:22px 16px;border:1px dashed var(--c-border);border-radius:10px;
+  text-align:center;font-size:12px;line-height:1.9;color:var(--c-text)}
+.handoff-gate .muted{font-size:12px}
+.handoff-gate .btn{margin-top:10px}
+/* 「输出没落库 ⇒ 联动永远不会触发」：必须比普通说明更扎眼（用户会以为配了就成了）。
+   琥珀底+左侧实线，与既有告警语义色一致；⛔ 不要做成可点掉的提示。 */
+.handoff-warn{margin:0 0 10px;padding:8px 11px;border-radius:8px;font-size:12px;line-height:1.7;
+  color:var(--c-warning-strong);background:var(--c-warning-light,#fdf3e2);
+  border-left:3px solid var(--c-warning-strong)}
+.handoff-err{margin:6px 0;padding:6px 10px;border-radius:8px;font-size:12px;
+  color:var(--c-danger);background:var(--c-danger-light, #fdeaea)}
+/* 「接入提取任务」候选行（2026-10-22）：让用户在**采集源这一侧**直接选，
+   ⛔ 不再要求跳到提取模块。标签复用既有语义色：已接入=蓝、现场重抓=中性、有定时=橙。
+   两栏布局：左边名称（可勾选），右边 id/时间/标签/动作 —— 折行也不会把名称挤散。 */
+.handoff-search{width:100%;height:30px;margin:0 0 8px;padding:0 9px;border-radius:8px;
+  border:1px solid var(--c-border);background:var(--c-surface);
+  color:var(--c-text);font-family:inherit;font-size:12.5px;
+  transition:border-color .15s,box-shadow .15s}
+.handoff-search:focus{outline:none;border-color:var(--c-accent);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--c-accent) 22%,transparent)}
+/* 候选列表固定「5 行高 + 内部滚动」：候选来自全平台，任务一多就会把面板撑成一片，
+   而这里只需要"扫一眼最近几条"。行高用同一个变量钉住，改字号/内边距时只动一处。
+   ⚠️ 窄屏候选行会折行（元信息掉到第二行）⇒ 同样高度下可见的条数会变少，这是预期。 */
+.handoff-list{display:flex;flex-direction:column;--handoff-row-h:34px;
+  max-height:calc(var(--handoff-row-h) * 5);
+  border:1px solid var(--c-border-light);border-radius:8px;
+  overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain}
+.handoff-cand{display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap;
+  box-sizing:border-box;min-height:var(--handoff-row-h);
+  padding:7px 10px;font-size:12px;line-height:1.6;
+  border-top:1px solid var(--c-border-light);transition:background-color .15s}
+.handoff-cand:first-child{border-top:none}
+.handoff-cand:hover{background:var(--c-bg-soft)}
+/* 名称列有最小宽度、元信息列靠右：一行放不下时元信息整列折到下一行（而不是把名称挤没） */
+.handoff-cand-pick,.handoff-cand-main{display:flex;align-items:center;gap:7px;
+  flex:1 1 160px;min-width:0}
+.handoff-cand-pick{cursor:pointer}
+.handoff-cand-pick input{flex:none;cursor:pointer;accent-color:var(--c-accent)}
+.handoff-cand-name{font-weight:500;min-width:0;max-width:100%;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.handoff-cand-meta{display:flex;align-items:center;justify-content:flex-end;gap:6px;
+  flex-wrap:wrap;flex:0 1 auto;margin-left:auto}
+.handoff-cand .mono{color:var(--c-text-muted);font-size:11px}
+.handoff-tag{padding:0 7px;border-radius:999px;font-size:11px;line-height:18px;white-space:nowrap;
+  color:var(--c-text-muted);border:1px solid var(--c-border);background:var(--c-bg-soft)}
+.handoff-tag.on{color:var(--c-accent);border-color:var(--c-accent);background:var(--c-accent-soft)}
+.handoff-tag.warn{color:var(--c-warning-strong);background:var(--c-warning-light, #fdf3e2);border-color:transparent}
+/* 「用已有提取配置新建任务」：模型 / 任务名前缀 / 按钮 一行，配置列表另起一块。
+   窄屏折成一列，按钮靠左 —— 与候选行同一断点。 */
+.handoff-new{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) auto;
+  align-items:center;gap:8px;margin:0 0 8px}
+.handoff-new-sel,.handoff-new-name{width:100%;height:30px;min-width:0;padding:0 9px;
+  border-radius:8px;border:1px solid var(--c-border);background:var(--c-surface);
+  color:var(--c-text);font-family:inherit;font-size:12.5px}
+.handoff-new-sel:focus,.handoff-new-name:focus{outline:none;border-color:var(--c-accent);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--c-accent) 22%,transparent)}
+.handoff-new .btn{white-space:nowrap;justify-self:end}
+.handoff-staged{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  margin:0 0 8px;padding:7px 10px;border-radius:8px;font-size:11.5px;
+  background:var(--c-accent-soft);color:var(--c-accent)}
+.handoff-staged .btn{margin-left:auto}
+.handoff-staged-item{padding:0 7px;border-radius:999px;font-size:11px;line-height:18px;
+  white-space:nowrap;background:var(--c-surface);border:1px solid var(--c-accent-soft)}
+.handoff-drill td{background:var(--c-bg-soft);padding:8px 14px}
+.handoff-drill .handoff-line{font-size:12px}
+.handoff-badge{margin-left:6px;border-color:var(--c-accent);color:var(--c-accent);
+  background:var(--c-accent-soft);font-size:11px}
+/* 窄屏：新建三件套改一列（候选行自带折行，不需要额外处理） */
+@media(max-width:760px){
+  .handoff-new{grid-template-columns:1fr}
+  .handoff-new .btn{justify-self:start}
+}

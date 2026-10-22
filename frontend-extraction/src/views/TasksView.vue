@@ -44,10 +44,10 @@
           <td style="font-size:12px;color:var(--c-text-secondary);max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="store.sLabel(t.source)">{{store.sLabel(t.source)}}</td>
           <td style="font-size:12px;"><a href="javascript:void(0)" @click="goConfigs(t.config_id)" style="color:var(--c-accent);">{{cfgName(t.config_id)}}</a></td>
           <td style="font-size:12px;"><a href="javascript:void(0)" @click="app.activeTab='models'" style="color:var(--c-accent);">{{mdlName(t.model_id)}}</a></td>
-          <td><span class="tag" :class="'tag-'+t.status" :title="failTip(t)" @mouseenter="highlightCard=t.status" @mouseleave="highlightCard=''">{{store.stLabel(t.status)}}</span></td>
+          <td><span class="tag" :class="'tag-'+t.status" :title="failTip(t)" @mouseenter="highlightCard=t.status" @mouseleave="highlightCard=''">{{store.stLabel(t.status, t)}}</span></td>
           <td style="text-align:center;font-size:11px;" :style="{color:(t.actual_concurrency||0)>0&&t.actual_concurrency<(t.exec_settings&&t.exec_settings.concurrency||5)?'#f59e0b':'var(--c-text-secondary)'}">{{(t.actual_concurrency||0)>0?t.actual_concurrency:(t.exec_settings&&t.exec_settings.concurrency||5)}}</td>
           <td style="text-align:center;font-size:11px;font-weight:500;" :style="{color:(t.exec_settings&&t.exec_settings.priority||5)>=7?'#ef4444':(t.exec_settings&&t.exec_settings.priority||5)<=3?'#6b7280':''}">{{t.exec_settings&&t.exec_settings.priority||5}}</td>
-          <td style="width:165px;"><div class="progress" style="width:100%;"><div class="progress-bar" :class="t.status==='completed'?'success':t.status==='failed'?'danger':t.status==='partial'?'warning':t.status==='running'?'running':'pending'" :style="{width:(t.status==='completed'||t.status==='failed'?100:t.status==='pending'?100:(t.total_count>0?Math.round(t.success_count/t.total_count*100):0))+'%'}"></div></div><div style="font-size:11px;color:#6b7280;margin-top:4px;font-family:var(--font-mono);font-size:11px;">{{t.status==='pending'&&t.total_count>0?'0/'+t.total_count+' · 待执行':t.total_count===0?(t.status==='completed'?'已完成':t.status==='failed'?'已失败':t.status==='pending'?'待执行':'待处理'):t.success_count+'/'+t.total_count+' · '+Math.round(t.success_count/t.total_count*100)+'%'}}</div></td>
+          <td style="width:165px;"><div class="progress" style="width:100%;"><div class="progress-bar" :class="t.status==='completed'?'success':t.status==='failed'?'danger':t.status==='partial'?'warning':t.status==='running'?'running':'pending'" :style="{width:(t.status==='completed'||t.status==='failed'?100:t.status==='pending'?100:(t.total_count>0?Math.round(t.success_count/t.total_count*100):0))+'%'}"></div></div><div style="font-size:11px;color:#6b7280;margin-top:4px;font-family:var(--font-mono);font-size:11px;">{{t.status==='pending'&&t.total_count>0?'0/'+t.total_count+' · '+store.pendingText(t):t.total_count===0?(t.status==='completed'?'已完成':t.status==='failed'?'已失败':t.status==='pending'?store.pendingText(t):t.status==='partial'?'部分完成':t.status==='running'?'处理中':t.status==='cancelled'?'已取消':'待处理'):t.success_count+'/'+t.total_count+' · '+Math.round(t.success_count/t.total_count*100)+'%'}}</div></td>
           <td style="font-size:11px;color:var(--c-text-secondary);">{{store.fmtMs(t.avg_duration_ms)}}</td>
           <td style="font-size:14px;">{{store.schLabel(t)}}</td>
           <td style="text-align:center;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;" :style="{background:(t.saved_count||0)>0?'#10b981':'#d1d5db'}"></span></td>
@@ -82,7 +82,7 @@
       <!-- Step 0: 数据源 -->
       <div v-if="wizardStep===0">
         <div class="form-group"><label class="form-label">任务名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="newTask.name" placeholder="例：笔录批量提取、警情结构化" :class="wizShakeField==='name'?'input-invalid':''" :style="{borderColor:(wizValidating&&!(newTask.name||'').trim())||wizNameError?'#ef4444':''}" @input="wizNameError=''"><div v-if="wizNameError" style="font-size:11px;color:#ef4444;margin-top:4px;display:flex;align-items:center;gap:4px;">⚠️ {{wizNameError}}</div></div>
-        <div class="form-group"><label class="form-label">数据源类型</label><select class="form-select" v-model="newTask.source.type"><option v-for="st in sourceTypes" :value="st.v">{{st.n}}</option></select></div>
+        <div class="form-group"><label class="form-label">数据源类型</label><select class="form-select" v-model="newTask.source.type" @change="onSourceTypeChange"><option v-for="st in sourceTypes" :value="st.v">{{st.n}}</option></select></div>
         <template v-if="newTask.source.type==='db_field'">
           <div class="form-row"><div class="form-group"><label class="form-label">表名 <span style="color:var(--c-danger);">*</span></label><select class="form-select" v-model="newTask.source.table_name" @change="onTableChange" :class="wizShakeField==='table_name'?'input-invalid':''" :style="{borderColor:wizValidating&&!newTask.source.table_name?'#ef4444':''}"><option value="">选择表...</option><option v-for="t in schemaTables" :value="t.name">{{t.name}} ({{t.columns.length}}列)</option></select></div><div class="form-group"><label class="form-label">文本字段 <span style="color:var(--c-danger);">*</span></label><select class="form-select" v-model="newTask.source.field_name" :class="wizShakeField==='field_name'?'input-invalid':''" :style="{borderColor:wizValidating&&!newTask.source.field_name?'#ef4444':''}"><option value="">选择字段...</option><option v-for="c in schemaFields" :value="c.name">{{c.name}} — {{c.type}}</option></select></div></div>
           <div style="margin-bottom:16px;"><button class="btn btn-xs" @click="previewTableData" :disabled="!newTask.source.table_name"><span v-html="app.icons.search" style="width:12px;height:12px;display:inline-flex;vertical-align:middle;margin-right:3px;"></span>预览数据</button><span v-if="previewLoading" style="font-size:11px;color:var(--c-text-muted);margin-left:8px;">加载中...</span></div>
@@ -147,7 +147,39 @@
             <div v-if="crawlSourcesLoaded&&approvedCrawlSources.length===0" class="form-hint" style="color:#ef4444;">暂无已批准启用的采集源 —— 请先在「采集源」页创建并等待超管审批</div>
             <div v-if="(newTask.source.crawl_source_ids||[]).length>0" class="form-hint" style="margin-top:6px;">✅ 已选 {{newTask.source.crawl_source_ids.length}} 个采集源 · 并发 {{newTask.source.concurrency||1}}</div>
           </div>
-          <div class="form-row"><div class="form-group"><label class="form-label">每源抓取上限</label><input class="form-input" type="number" v-model.number="newTask.source.fetch_limit" min="1" placeholder="每源最多抓取多少页/条（默认 200）"></div><div class="form-group"><label class="form-label">并发上限</label><input class="form-input" type="number" v-model.number="newTask.source.concurrency" min="1" max="20" placeholder="并发抓取源数（默认 1）"><div class="form-hint">多源在并发上限内同时抓取，各源仍守自己的限速/robots</div></div></div>
+          <!-- 消费方式（爬虫 → 提取联动）：缺键 = recrawl（与「缺键必须=开」方向相反） -->
+          <div class="form-group" v-if="(newTask.source.crawl_source_ids||[]).length">
+            <label class="form-label">消费方式 <span style="color:var(--c-danger);">*</span></label>
+            <div style="display:flex;gap:18px;font-size:12px;">
+              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+                <input type="radio" value="recrawl" v-model="newTask.source.consume_mode" @change="onConsumeModeChange">
+                现场重新抓取（默认）
+              </label>
+              <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+                <input type="radio" value="landing" v-model="newTask.source.consume_mode" @change="onConsumeModeChange">
+                消费已落库数据（联动）
+              </label>
+            </div>
+            <div class="form-hint" v-if="newTask.source.consume_mode==='landing'">
+              采集源每趟产生<b>真·新增行</b>后自动触发本任务；本任务不再自己抓取，也不配定时。
+            </div>
+            <div class="form-hint" v-if="landingSkipSources.length" style="color:#b45309;">
+              ⚠️ 所选源「{{ landingSkipSources.map(s => s.name).join('、') }}」的落库冲突策略不是「覆盖」：
+              老 URL 的内容更新后不会重写，提取只会在首次新增时发生。
+              <a v-for="s in landingSkipSources" :key="s.id" :href="'/crawl#/sources/' + s.id"
+                 target="_blank" style="margin-left:6px;">去「{{ s.name }}」改为覆盖 →</a>
+            </div>
+            <div class="form-hint" v-if="landingNotDbSources.length" style="color:var(--c-danger);">
+              ❌ 所选源「{{ landingNotDbSources.map(s => s.name).join('、') }}」的输出不落业务库（当前为快照/文件），
+              没有已落库数据可消费。
+              <a v-for="s in landingNotDbSources" :key="s.id" :href="'/crawl#/sources/' + s.id"
+                 target="_blank" style="margin-left:6px;">去「{{ s.name }}」改成自动落库 →</a>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group" v-if="newTask.source.consume_mode!=='landing'"><label class="form-label">每源抓取上限</label><input class="form-input" type="number" v-model.number="newTask.source.fetch_limit" min="1" placeholder="每源最多抓取多少页/条（默认 200）"></div>
+            <div class="form-group"><label class="form-label">并发上限</label><input class="form-input" type="number" v-model.number="newTask.source.concurrency" min="1" max="20" placeholder="并发抓取源数（默认 1）"><div class="form-hint">多源在并发上限内同时抓取，各源仍守自己的限速/robots</div></div>
+          </div>
         </template>
       </div>
       <!-- Step 1: 配置 -->
@@ -169,8 +201,19 @@
         </div>
         <div style="border:1px solid var(--c-border);border-left:3px solid #3b82f6;border-radius:10px;padding:14px 16px;background:#fff;">
           <div style="font-size:12px;font-weight:700;margin-bottom:12px;display:flex;align-items:center;gap:6px;"><span v-html="app.icons.database" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>数据落库</div>
+          <template v-if="isLanding">
+            <div class="form-hint" style="margin-bottom:10px;">联动任务的落库口径由「已有落库数据」决定，无需另配：</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px 18px;font-size:11px;color:var(--c-text-secondary);margin-bottom:10px;">
+              <span>写入数据库：<b>是</b></span>
+              <span>冲突处理：<b>覆盖</b>（同一来源重复提取以最新为准）</span>
+              <span>保存采集原文：<b>关</b>（正文已在采集侧落地表，⛔ 不存第二份）</span>
+            </div>
+            <div class="form-group" style="margin-bottom:0;"><label class="form-label" style="font-size:11px;">目标表名</label><input class="form-input" v-model="newTask.exec_settings.target_table" :placeholder="landingTableSuggestion || '留空=自动命名'" style="font-size:13px;"></div>
+          </template>
+          <template v-else>
           <div class="form-row" style="margin-bottom:10px;"><div class="form-group"><label class="form-label" style="font-size:11px;">写入数据库</label><select class="form-select" v-model="newTask.exec_settings.save_to_db" style="font-size:12px;"><option :value="true">是</option><option :value="false">否</option></select></div><div class="form-group"><label class="form-label" style="font-size:11px;">冲突处理</label><select class="form-select" v-model="newTask.exec_settings.conflict_strategy" style="font-size:12px;"><option value="skip">跳过已有</option><option value="overwrite">覆盖</option><option value="append">追加</option></select></div></div>
           <div class="form-group" style="margin-bottom:0;"><label class="form-label" style="font-size:11px;">目标表名</label><input class="form-input" v-model="newTask.exec_settings.target_table" placeholder="留空=自动命名 extract_result_YYYYMMDD" style="font-size:13px;"></div>
+          </template>
           <div v-if="newTask.exec_settings.save_to_db&&newTask.config_id&&selectedConfigFields.length>0" style="background:var(--c-surface-alt);border-radius:8px;padding:10px;margin-top:10px;font-size:11px;">
             <div style="font-weight:600;margin-bottom:4px;">📋 字段映射</div>
             <div v-for="f in selectedConfigFields" :key="f.name" style="color:var(--c-text-secondary);font-size:10px;">{{f.name}} → {{f.name.replace(/[^a-zA-Z0-9_]/g,'_').toLowerCase()}}</div>
@@ -197,9 +240,12 @@
         </div>
         <div style="border:1px solid var(--c-border);border-left:3px solid #6b7280;border-radius:10px;padding:14px 16px;background:#fff;">
           <div style="font-size:12px;font-weight:700;margin-bottom:12px;display:flex;align-items:center;gap:6px;"><span v-html="app.icons.clock" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>定时执行</div>
+          <div v-if="isLanding" class="form-hint" style="margin-bottom:0;">由采集源触发 —— 每趟采集产生真·新增行后自动运行一次，<b>不按日历定时</b>（避免与采集节奏错位时重复提取同一批数据）。</div>
+          <template v-else>
           <div class="form-group" style="margin-bottom:8px;"><select class="form-select" v-model="newTask.exec_settings.schedule_type" style="font-size:12px;"><option v-for="st in scheduleTypes" :value="st.v">{{st.n}}</option></select></div>
           <div v-if="newTask.exec_settings.schedule_type==='cron'" class="form-group" style="margin-bottom:6px;"><input class="form-input" v-model="newTask.exec_settings.schedule_cron" placeholder="0 8 * * *" style="flex:1;font-size:13px;"></div>
           <div v-if="newTask.exec_settings.schedule_type!=='once'" class="form-group" style="margin-bottom:0;"><label class="form-label" style="font-size:11px;">重叠策略</label><select class="form-select" v-model="newTask.exec_settings.schedule_overlap" style="font-size:12px;"><option value="skip">跳过本次</option><option value="queue">排队等待</option><option value="terminate">终止上次</option></select></div>
+          </template>
         </div>
       </div>
     </div>
@@ -218,7 +264,7 @@
       <button class="btn btn-sm" @click="backToList" :style="{borderColor:store.detail.status==='completed'?'#10b981':store.detail.status==='failed'?'#ef4444':store.detail.status==='running'?'#3b82f6':store.detail.status==='partial'?'#f59e0b':'#8b5cf6',background:store.detail.status==='completed'?'#ecfdf5':store.detail.status==='failed'?'#fef2f2':store.detail.status==='running'?'#eff6ff':store.detail.status==='partial'?'#fff7ed':'#f5f3ff',color:store.detail.status==='completed'?'#059669':store.detail.status==='failed'?'#dc2626':store.detail.status==='running'?'#2563eb':store.detail.status==='partial'?'#d97706':'#7c3aed'}">← 返回</button>
       <h2 v-if="!editingTaskName" style="margin:0;font-size:18px;cursor:pointer;" @dblclick="startEditTaskName" :title="store.detail.name">{{store.detail.name}}</h2>
       <input v-else ref="taskNameInput" v-model="editingTaskName" @keydown.enter="saveTaskName" @keydown.escape="editingTaskName=''" @blur="saveTaskName" style="font-size:20px;font-weight:700;margin:0;padding:2px 6px;border:2px solid var(--c-accent);border-radius:4px;background:var(--c-accent-light);color:var(--c-text);width:300px;" maxlength="50">
-      <span class="tag" :class="'tag-'+store.detail.status">{{store.stLabel(store.detail.status)}}</span>
+      <span class="tag" :class="'tag-'+store.detail.status">{{store.stLabel(store.detail.status, store.detail)}}</span>
       <span style="font-size:12px;color:var(--c-text-muted);">配置: {{cfgName(store.detail.config_id)}} · 模型: {{mdlName(store.detail.model_id)}}</span>
       <div style="position:relative;">
         <span @click.stop="cfgConflictOpen=!cfgConflictOpen" style="font-size:11px;color:var(--c-accent);cursor:pointer;padding:2px 8px;border:1px dashed var(--c-border);border-radius:4px;">落库: {{store.detail.exec_settings&&store.detail.exec_settings.conflict_strategy==='overwrite'?'覆盖':store.detail.exec_settings&&store.detail.exec_settings.conflict_strategy==='append'?'追加':'跳过'}}</span>
@@ -494,7 +540,58 @@ const sourceTypes=[{v:'db_field',n:'数据库字段'},{v:'file_upload',n:'文件
 const scheduleTypes=[{v:'once',n:'一次执行'},{v:'hourly',n:'每小时整点'},{v:'daily',n:'每天 08:00'},{v:'weekly',n:'每周一 08:00'},{v:'cron',n:'Cron 表达式'}]
 const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📊'}
 const selectedConfigFields=computed(()=>{if(!newTask.config_id)return[];const c=configs.value.find(x=>x.id===newTask.config_id);return c?.fields||[]})
-const newTask=reactive({name:'',config_id:'',model_id:'',source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false,parse_mode:'local',file_ids:[],crawl_source_id:'',crawl_source_ids:[],concurrency:1,fetch_limit:200},exec_settings:{call_mode:'async',concurrency:5,timeout:120,max_retries:1,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',schedule_type:'once',schedule_cron:'',schedule_overlap:'skip',priority:5,sampling:{mode:'off',sample_size:10,confidence_max:0}}})
+const newTask=reactive({name:'',config_id:'',model_id:'',source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false,parse_mode:'local',file_ids:[],crawl_source_id:'',crawl_source_ids:[],concurrency:1,fetch_limit:200,consume_mode:'recrawl'},exec_settings:{call_mode:'async',concurrency:5,timeout:120,max_retries:1,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',store_source_content:false,schedule_type:'once',schedule_cron:'',schedule_overlap:'skip',priority:5,sampling:{mode:'off',sample_size:10,confidence_max:0}}})
+
+// ── 爬虫 → 提取联动（consume_mode='landing'）──
+// 🔴 缺键 = recrawl：与「缺键必须=开」方向相反，老任务一个字节都不改行为
+const isLanding=computed(()=>newTask.source.type==='crawl'&&newTask.source.consume_mode==='landing')
+const landingSources=computed(()=>(newTask.source.crawl_source_ids||[]).map(id=>approvedCrawlSources.value.find(s=>s.id===id)).filter(Boolean))
+// 冲突策略不是 overwrite 的源：老 URL 内容更新后不会重写 ⇒ 提取只发生在首次新增，必须提示
+const landingSkipSources=computed(()=>isLanding.value?landingSources.value.filter(s=>((s.output&&s.output.conflict_strategy)||'skip')!=='overwrite'):[])
+// 输出不落业务库（none/file）的源根本没得消费 ⇒ 后端会 400，这里先讲清楚是哪几个
+const landingNotDbSources=computed(()=>isLanding.value?landingSources.value.filter(s=>((s.output&&s.output.mode)||'db')!=='db'):[])
+// 目标表建议值：首选源的落地表名 + _ext（用户可改）
+const landingTableSuggestion=computed(()=>{const s=landingSources.value[0];const t=(s&&s.output&&s.output.target_table)||'';return t?t+'_ext':''})
+function onSourceTypeChange(){
+  if(newTask.source.type!=='crawl'){
+    // 换走非爬虫类型 ⇒ 消费方式回落缺省值，⛔ 别把 landing 留给下一次
+    newTask.source.consume_mode='recrawl'
+    onConsumeModeChange()
+  }
+}
+function onConsumeModeChange(){
+  if(isLanding.value){
+    // landing 的落库口径是硬约束（消费侧按这些值写入自己的结果表）
+    newTask.exec_settings.save_to_db=true
+    newTask.exec_settings.conflict_strategy='overwrite'
+    newTask.exec_settings.store_source_content=false  // 正文已在采集侧落地表，⛔ 不存第二份
+    newTask.exec_settings.schedule_type='once'
+    newTask.exec_settings.schedule_cron=''
+    if(!newTask.exec_settings.target_table)newTask.exec_settings.target_table=landingTableSuggestion.value
+  }else if(newTask.source.type==='crawl'){
+    // 切回 recrawl：只还原「由 landing 强制过」的那几项，⛔ 不重置用户自己设的
+    newTask.exec_settings.schedule_type='once'
+    newTask.exec_settings.schedule_cron=''
+  }
+}
+// ── 深链：/extraction/?crawl_source=<id>&consume=landing（从采集源详情页「配置提取」跳来）──
+function consumeHandoffQuery(){
+  let qs=''
+  try{qs=new URLSearchParams(window.location.search)}catch(e){return}
+  const sid=qs.get('crawl_source');const consume=qs.get('consume')
+  if(!sid&&!consume)return
+  if(sid&&!newTask.source.crawl_source_ids.includes(sid))newTask.source.crawl_source_ids.push(sid)
+  if(consume==='landing')newTask.source.consume_mode='landing'
+  newTask.source.type='crawl'
+  onConsumeModeChange()
+  wizardStep.value=0
+  showCreateTask.value=true
+  if(typeof history!=='undefined'&&history.replaceState){
+    // 消费掉 query：刷新/回退时⛔ 别再把用户拽回向导
+    const u=new URL(window.location.href);['crawl_source','consume'].forEach(k=>u.searchParams.delete(k))
+    history.replaceState({},'',u.pathname+(u.search||'')+(u.hash||''))
+  }
+}
 
 // ── 结果预览 ──
 const previewItem=ref(null);const previewEdit=ref(false);const viewMode=ref('compare');const formattedJson=ref('');const hoverField=ref('');const expandedKeys=ref({})
@@ -582,7 +679,8 @@ const etaText=computed(()=>{if(!store.detail||!store.detail.pending_count||!stor
 onMounted(async()=>{store.detail=null;store.load();store.loadStats()
   try{configs.value=await(await app.api('/api/v1/extraction/configs')).json()}catch(e){}
   try{models.value=await(await app.api('/api/v1/extraction/models')).json()}catch(e){}
-  loadCrawlSources()
+  // 深链要在源列表到货之后再解析：目标表建议值来自源的 output.target_table
+  loadCrawlSources().then(()=>{consumeHandoffQuery();if(isLanding.value&&!newTask.exec_settings.target_table)newTask.exec_settings.target_table=landingTableSuggestion.value})
   // 🔴 这个句柄**必须存下来**：`App.vue` 用 `v-if` 切 tab，本组件在切走时卸载 ——
   //    句柄不存就没法 clear，定时器会一直活着（切回来还会与新的那个并存 ⇒ 重复拉取）。
   _listPoll=setInterval(()=>{if(app.activeTab==='tasks'&&!store.detail){const active=store.list.some(t=>t.status==='running'||t.status==='pending'||t.status==='paused');if(active||!store.list.length){store.load();store.loadStats()}}},2200)})
@@ -685,8 +783,20 @@ async function doCreateTask(){
     const b=JSON.parse(JSON.stringify(newTask));b.source.file_ids_str=''
     if(b.source.type==='file_upload')b.source.file_ids=uploadFiles.value.filter(x=>x.status==='done'&&x.doc_id).map(x=>x.doc_id)
     if(b.source.type==='existing_files')b.source.file_ids=pickFileIds.value
+    if(b.source.type!=='crawl')delete b.source.consume_mode  // ⛔ 非爬虫源别带这个键
+    if(b.source.consume_mode==='landing'){
+      // 提交前兜一遍 landing 的硬约束：界面上的隐藏/只读控件拦不住脚本或被改过的草稿
+      b.exec_settings.save_to_db=true;b.exec_settings.conflict_strategy='overwrite'
+      b.exec_settings.store_source_content=false
+      b.exec_settings.schedule_type='once';b.exec_settings.schedule_cron=''  // 空串≠不传，⛔ 后端会按 cron 校验
+    }
     const r=await app.api('/api/v1/extraction/tasks',{method:'POST',body:b});const j=await r.json()
-    if(j.status==='ok'||j.id){newTaskId.value=j.id;showCreateTask.value=false;store.load();store.loadStats();setTimeout(()=>openDetail(j.id),500)}
+    if(j.status==='ok'||j.id){
+      newTaskId.value=j.id;showCreateTask.value=false;store.load();store.loadStats()
+      // landing 任务不会当场跑（否则会把落地表历史全量提取一遍）⇒ 如实告诉用户它在等事件
+      if(j.waiting_trigger)app.t('任务已创建：等采集源产生真·新增行后自动运行','info')
+      setTimeout(()=>openDetail(j.id),500)
+    }
   }catch(e){app.t('创建失败: '+(e.message||''),'error')}
 }
 

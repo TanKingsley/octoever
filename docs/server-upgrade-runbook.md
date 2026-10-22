@@ -103,6 +103,11 @@ comm -23 \
 
 ⚠️ 出来的清单**不能无脑全抄** —— 下面分三档。
 
+> 🔴 **`comm` 只比键名，不比取值**。模板里**改了默认值**的旧键（键两边都有）**永远不会出现在这份清单里**
+> ⇒ 你服务器上那份老值会继续生效，而升级说明里写的"已改成 X"完全不成立。每版若有"改了默认值"的键，
+> 会在下面「本版特有」里单列（例：§2.8 的 `CRAWL_SNAPSHOT_TTL_DAYS`）。没单列时，对拿不准的几个键
+> 直接 `grep -E '^KEY=' .env` 与 `.env.example` 手动比。
+
 ### 第一档：必须逐字对上（缺 = 静默降级）
 
 | 键 | 代码默认值 | 缺了会怎样 |
@@ -282,6 +287,73 @@ print([s["id"] for s in cs.load_config(decrypt=False)["servers"]
 PY
 # 有输出 ⇒ 超管「生产就绪度」应出现 stdio_egress_gap
 ```
+
+### 2.8 本版特有：爬虫 → 提取联动（D1~D3）
+
+> 一次性步骤。以后升级若 `crawl_handoff_*` 与快照 TTL 没再动过，跳过本节。
+
+#### ① 新增 4 个键（`comm` 那一节能扫出来，但扫出来也别无脑抄——这 4 个有可用默认值）
+
+```env
+CRAWL_HANDOFF_TTL_DAYS=30            # 联动回执保留天数，0=永久。只存回执（~200B/行），不存正文
+CRAWL_HANDOFF_MIN_BATCH=20           # 合批：攒够 N 条就触发
+CRAWL_HANDOFF_MIN_WAIT_SECONDS=300   # 合批：或最老一条等满 M 秒（低频源靠这个兜底）
+CRAWL_HANDOFF_CLAIM_TTL_MINUTES=60   # 认领租约，超期当崩溃残留收回 pending（attempts 不清零）
+```
+
+**缺这 4 个键不会报错，会按上面的默认值跑** —— 若默认值就是你要的，不补也行。
+但要知道：`CRAWL_HANDOFF_MIN_BATCH` / `MIN_WAIT_SECONDS` 只是**平台默认**，
+空间管理员还能在「采集源详情 → 下游联动 → 合批窗口」按空间覆盖（空间级优先）。
+
+#### ② 一个**改了默认值的旧键** —— `comm` 扫不出来，必须手动对
+
+```env
+CRAWL_SNAPSHOT_TTL_DAYS=2
+```
+
+它从 **30 改成了 2**（2026-10-22 用户拍板：快照是每趟 run 一份**完整行集副本**，高频源按 30 天留能到 GB 级）。
+
+🔴 **这是比新增键更隐蔽的一类漂移**：`comm -23` 只比键名，`CRAWL_SNAPSHOT_TTL_DAYS` 两边都有 ⇒
+**不会出现在差异清单里**，你服务器上那份 `.env` 里写着的 `30` 会继续生效，磁盘占用一点都不会降。
+代价也要知道：可回溯 / 可重放窗口从 30 天缩到 2~3 天（清理是每日一次）。
+
+核对（有输出且不是 2 ⇒ 你还在用旧值）：
+
+```bash
+grep -E '^CRAWL_(SNAPSHOT_TTL_DAYS|HANDOFF_[A-Z_]+)=' .env
+```
+
+需要长回溯（版本对比 / restore / as-of）的部署，显式写回 30 即可。
+
+#### ③ 改完照例 `up -d`，不是 `restart`
+
+```bash
+docker compose up -d octoever   # restart 不重读 env_file
+docker compose exec octoever printenv | grep -E 'CRAWL_(HANDOFF|SNAPSHOT)'
+```
+
+#### ④ 功能自检（改完跑一次，确认联动真的通了）
+
+前提：某采集源 `output.mode = db` 且至少有一个 `consume_mode = landing` 的提取任务。
+跑一趟采集后：
+
+```bash
+docker compose exec octoever python - <<'PY'
+from octoever.models.base import get_meta_session
+from octoever.models.crawl import CrawlHandoff
+s = get_meta_session()
+try:
+    for r in s.query(CrawlHandoff).order_by(CrawlHandoff.id.desc()).limit(5):
+        print(r.id, r.status, r.rows_new, r.run_id, r.extraction_task_id)
+finally:
+    s.close()
+PY
+```
+
+- **空表**：先确认那趟 run 真有 `inserted > 0`（纯更新 / 空增量**不投递**，这是设计），
+  以及源里有 landing 消费方；再看采集源详情页的「下游联动」卡是否列出消费方。
+- **有 `pending` 一直不动**：消费侧调度器没跑或模块被关；看 `crawl_handoff_min_wait_seconds`
+  —— 低频源本来就要等满这个窗口。
 
 ---
 

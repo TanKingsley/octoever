@@ -1,5 +1,7 @@
 """爬虫采集源测试 —— 状态机 + 自动合规检查器 + API 两级审批。"""
 
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -2204,3 +2206,53 @@ class TestPreviewSelectorHits:
         body = self._preview(monkeypatch, lambda s: None)
         assert [h["key"] for h in body["selector_hits"]] == \
             ["selector", "title_selector", "content_selector", "attachment_selector"]
+
+
+# ───────────────────────── 目标表名（落库） ─────────────────────────
+
+class TestTargetTableName:
+    """表名会**裸拼**进 DDL ⇒ 只放 ASCII；留空则由系统按「crawl_源ID后6位」生成。
+
+    生成只在**建源时做一次**：表名必须按源稳定（增量去重 / 下游联动 / `_ext` 结果表都按它定位），
+    ⛔ 不能在落库时重算。
+    """
+
+    def test_blank_table_gets_readable_default(self):
+        src = _new_source(output={"mode": "db", "target_table": ""})
+        tt = src["output"]["target_table"]
+        assert re.fullmatch(r"crawl_[a-z0-9]{6}", tt), tt
+        assert tt.endswith(src["id"][-6:])
+
+    def test_default_is_stable_across_reads(self):
+        src = _new_source(output={"mode": "db"})
+        tt = src["output"]["target_table"]
+        assert get_crawl_source_store().get(STORE, src["id"])["output"]["target_table"] == tt
+
+    def test_explicit_table_kept_verbatim(self):
+        src = _new_source(output={"mode": "db", "target_table": "crawl_manual"})
+        assert src["output"]["target_table"] == "crawl_manual"
+
+    def test_non_ascii_table_rejected_before_run(self, _users):
+        """中文表名在保存时就 400 —— ⛔ 别等落库时静默回退成源 id（界面/库里两个名字）。"""
+        r = _client("crawl_editor").post(
+            "/api/v1/crawl/sources",
+            json=_sample_source(output={"mode": "db", "target_table": "新浪测试1022"}))
+        assert r.status_code == 400, r.text
+        assert "字母、数字、下划线" in r.json()["detail"]
+
+    def test_suggest_is_source_id_only(self):
+        """2026-10-22 简化：名字只留 `crawl_` + 源 ID 后 6 位（类型/日期不再进表名）。"""
+        from octoever.crawl.versioning import suggest_table_name
+        assert suggest_table_name(source_id="cs_abc123def456") == "crawl_def456"
+
+    def test_clearing_table_reverts_to_auto_name(self):
+        """清空表名 = 改回自动命名（2026-10-22 用户反馈：以前空串被 `_merge_output` 静默忽略，
+        界面写着「留空则自动命名」却永远清不掉旧长表名）。"""
+        from octoever.crawl.versioning import suggest_table_name
+        store = get_crawl_source_store()
+        src = _new_source(output={"mode": "db", "target_table": "crawl_list_page_20261022_deadbe"})
+        assert store.update(STORE, src["id"], {"output": {"target_table": ""}})
+        stored = store.get(STORE, src["id"])["output"]["target_table"]
+        assert stored == "", f"空表名必须真落空，不能保留旧值: {stored!r}"
+        # 落库路径按源 ID 现算，同源恒同名
+        assert suggest_table_name(source_id=src["id"]) == "crawl_" + src["id"][-6:]

@@ -37,6 +37,15 @@ export const useAppStore = defineStore('app', () => {
       sysTab.value = _s
     }
   } catch (e) {}
+  // 深链支持：/extraction?tab=configs → 直达「提取配置」（采集侧联动面板的「管理配置 →」跳来）。
+  // 白名单与 `App.vue` 的 tab 集合同源；⛔ 不放 `sys` / `alerts` —— 它们各有自己的寻址方式
+  // （`?sys=` 与 `#/alerts`），混进来会让两套参数互相覆盖。
+  try {
+    const _t = new URLSearchParams(window.location.search).get('tab')
+    if (_t && ['tasks', 'dag', 'dagflow', 'schedules', 'configs', 'models', 'review-desk'].includes(_t)) {
+      activeTab.value = _t
+    }
+  } catch (e) {}
   const toasts = ref([])
   const busy = ref(0)
   const icons = typeof window !== 'undefined' ? (window.Icons || {}) : {}

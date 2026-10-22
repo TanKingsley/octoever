@@ -158,7 +158,10 @@ def _merge_output(base: dict, patch_output: dict) -> None:
       也会让切换「平台/自定义」时残留的 conn 字段静默存回）；
     - conn.pass 空值（`_empty_credential`）= 未改动，保留存量（A1 写侧闭环同 fetch 凭据）；
     - patch.conn.db_type 不在白名单/为空 → 清空 base.conn（显式「无自定义连接」），
-      防陈旧 conn 在 mode=db 时抢在 datasource_id 前按内联路由。
+      防陈旧 conn 在 mode=db 时抢在 datasource_id 前按内联路由；
+    - 🔴 `target_table` 空串 = **改回自动命名**（2026-10-22 用户反馈）：必须真落空，
+      否则界面写着「留空则自动命名」却永远清不掉旧表名。落库/联动/DROP 都按
+      `suggest_table_name` 现算（按源稳定，同源恒同名），不靠存量值。
     """
     for kk, vv in patch_output.items():
         if vv is None:
@@ -407,8 +410,12 @@ _FIELD_MAX = 24  # 自定义字段条数上限（防配置越界爆列/爆 paylo
 # 存储/下发形态 = 单键规范串（如 "varchar(100)" / "decimal(10,2)" / "int" / "text"），存 JSON 零迁移；
 # 版本化解析见 parse_coltype/canon_coltype。类型只影响「新列的 DDL + 该列的值强转」，已有 TEXT 列不自动改型。
 # 向后兼容：旧四 token text/int/float/datetime 都是新文法里的合法无参形式。
+# 🆕 `longtext`（2026-10-22）：正文类字段超 64KB 时，未声明类型的列落 MySQL `TEXT` 会
+# INSERT 抛错并被收成一条 WARN ⇒ **整行静默丢**。想存长正文必须能声明 `longtext`。
+# ⛔ 不要用"截断正文"绕过：截断无人知道，比丢行更难查。
 _FIELD_COLTYPE_KINDS = frozenset({
-    "text", "varchar", "int", "bigint", "float", "double", "decimal", "date", "datetime",
+    "text", "longtext", "varchar", "int", "bigint", "float", "double", "decimal",
+    "date", "datetime",
 })
 # 参数钳制范围（缺省值兜底）：越界一律按 [min,max] 钳，保证 DDL 安全。
 _FIELD_COLTYPE_RANGES = {
@@ -881,8 +888,16 @@ def _new_source(item: dict, created_by: str) -> dict:
     drift = item.get("drift") if isinstance(item.get("drift"), dict) else {}
     output = item.get("output") if isinstance(item.get("output"), dict) else {}
     crawl = item.get("crawl") if isinstance(item.get("crawl"), dict) else {}
+    sid = f"cs_{uuid.uuid4().hex[:12]}"
+    out = _normalize_output(output)
+    # 新源落库且没填表名 ⇒ 生成稳定的默认名（`crawl_<源ID后6位>`）。
+    # 表名按源稳定（增量去重 / 下游联动 / `_ext` 结果表都按它定位）：落库/DROP/读取三处
+    # 对空表名都用**同一个** `suggest_table_name` 现算，同源恒同名；存量源空表名同样走这里。
+    if str(out.get("mode") or "db") == "db" and not out.get("target_table"):
+        from .versioning import suggest_table_name
+        out["target_table"] = suggest_table_name(source_id=sid)
     return {
-        "id": f"cs_{uuid.uuid4().hex[:12]}",
+        "id": sid,
         "name": (item.get("name") or "").strip()[:100],
         "status": STATUS_DRAFT,
         "reject_reason": "",
@@ -904,7 +919,7 @@ def _new_source(item: dict, created_by: str) -> dict:
         "parse": _normalize_parse(parse),
         "parse_rules": _normalize_parse_rules(item.get("parse_rules")),  # 跨站源按 URL 归属的解析快照（空=无规则）
         "schedule": _normalize_schedule(sched),
-        "output": _normalize_output(output),  # 立即抓取落库目标：datasource_id/target_table/conflict_strategy
+        "output": out,  # 立即抓取落库目标：datasource_id/target_table/conflict_strategy（空表名已填默认）
         "raw_retention_days": _int(item.get("raw_retention_days"), 7),
         "drift": _normalize_drift(drift),
         "crawl": _normalize_crawl(crawl),  # 整站递归安全上限（max_depth/max_pages/min_content_len）

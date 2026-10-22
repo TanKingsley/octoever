@@ -425,6 +425,8 @@ app.component('schema-panel', {
       this.previewLoad=false;
     },
     expandAll() { Q.schema.forEach((_,i) => this.expanded[i] = true); },
+    /* 左栏「库」下拉：'__multi__' 是多库态的显示占位，重选它不算切换（多选仍走工具栏勾选） */
+    onDbPick(v) { if (v === '__multi__') return; Q.switchDb(v); },
     collapseAll() { this.expanded = {}; },
     /* 🔴 当前**没有入口**：全仓只有这一处定义，模板里没人调它。改成两击而不是直接删掉，是为了
        不在仓里留一份原生 confirm 的样板（回归闸扫到就会红）；要么补一个入口（比如对话区右键菜单），
@@ -459,10 +461,26 @@ app.component('schema-panel', {
     <div class="side-divider" @mousedown="Q.startResizeY($event)"></div>
     <div class="side-section schema" style="flex:2;display:flex;flex-direction:column;overflow:hidden">
       <div class="side-header"><span style="display:inline-flex;align-items:center;gap:5px">${Icons.table} 表结构</span><button class="btn-icon" @click="Q.reindexSchema()" title="重建索引">${Icons.refresh}</button></div>
+      <div class="schema-dsbar">
+        <label class="schema-ds-field" title="切换查询目标数据源：左侧表结构与问答目标一起跟随">
+          <select class="schema-ds-select" :value="Q.opts.datasourceId" :disabled="Q.datasourceLoading" @change="Q.selectDs($event.target.value)">
+            <option value="">默认数据库</option>
+            <option v-for="d in Q.datasources" :key="d.id" :value="d.id">{{ d.name }}</option>
+          </select>
+        </label>
+        <label class="schema-ds-field" v-if="Q.opts.datasourceId && Q._effectiveDatasource() && !Q._effectiveDatasource().db_name" title="选择要加载表结构的数据库（实例级数据源）">
+          <span class="schema-ds-label">库</span>
+          <select class="schema-ds-select" :value="Q.opts.dbName || ((Q.opts.dbNames && Q.opts.dbNames.length) ? '__multi__' : '')" :disabled="Q.dbLoading" @change="onDbPick($event.target.value)">
+            <option value="">{{ Q.dbLoading ? '加载中…' : '请选择数据库' }}</option>
+            <option v-if="Q.opts.dbNames && Q.opts.dbNames.length" value="__multi__">已选 {{ Q.opts.dbNames.length }} 个库</option>
+            <option v-for="d in Q.databases" :key="d" :value="d">{{ d }}</option>
+          </select>
+        </label>
+      </div>
       <div class="schema-actions"><button @click="expandAll" title="展开全部">${Icons.folder}</button><button @click="collapseAll" title="折叠全部" class="flip-icon">${Icons.folder}</button><button @click="showER" title="表关系图谱">${Icons.link}</button></div>
       <input class="schema-search" v-model="search" placeholder="搜索表或字段...">
       <div class="schema-wrap"><div v-if="Q.schemaLoading" class="empty-state"><span class="spinner"></span></div>
-        <div v-if="!Q.schemaLoading && Q.opts.datasourceId && Q._effectiveDatasource() && !Q._effectiveDatasource().db_name && !Q.opts.dbName && !(Q.opts.dbNames && Q.opts.dbNames.length)" class="empty-state" style="font-size:12px;color:var(--text-dim);line-height:1.6">在右上角「库」下拉勾选一个或多个数据库，即可加载对应库的表结构</div>
+        <div v-if="!Q.schemaLoading && Q.opts.datasourceId && Q._effectiveDatasource() && !Q._effectiveDatasource().db_name && !Q.opts.dbName && !(Q.opts.dbNames && Q.opts.dbNames.length)" class="empty-state" style="font-size:12px;color:var(--text-dim);line-height:1.6">在上方「库」下拉选择一个数据库（或到右上角工具栏勾选多个库），即可加载对应库的表结构</div>
         <template v-for="row in schemaRows" :key="row.type==='hdr' ? 'hdr-'+row.db : row.t.name">
           <div v-if="row.type==='hdr'" class="schema-db-hdr">{{ row.db }}</div>
           <template v-else>

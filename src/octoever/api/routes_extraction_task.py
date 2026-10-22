@@ -106,6 +106,51 @@ async def get_task(task_id: str, request: Request):
     }
 
 
+def _landing_source_ids(source: dict) -> list[str]:
+    from ..extraction.engine_sources import _crawl_source_ids
+    return _crawl_source_ids(source)
+
+
+def _validate_landing_source(request: Request, task: ExtractionTask) -> None:
+    """「消费已落库数据」（`source.consume_mode = "landing"`）的硬校验。
+
+    🔴 前端锁只是提示 —— 绕过界面的直接 POST 也必须被挡住，否则下面两件事会**静默**发生：
+       - landing + 非 crawl 源 ⇒ 按 recrawl 的路径跑，用户以为自己没重抓；
+       - landing + 定时调度 ⇒ 事件触发与 cron 双管齐下，**成倍烧模型 token**。
+    ⚠️ 这里只校验**去向与形状**，⛔ 不校验落地表是否存在：建任务可以早于第一趟落库。
+       真正读不到数据时由 `_read_landing` 报明确原因。
+    """
+    source = task.source if isinstance(task.source, dict) else {}
+    if str(source.get("consume_mode") or "recrawl").strip().lower() != "landing":
+        return
+    if str(source.get("type") or "") != "crawl":
+        raise HTTPException(status_code=400, detail="消费已落库数据仅适用于采集源（type=crawl）")
+    exec_settings = task.exec_settings if isinstance(task.exec_settings, dict) else {}
+    sched_type = str(exec_settings.get("schedule_type") or "once").strip().lower()
+    if sched_type not in ("", "once") or str(exec_settings.get("schedule_cron") or "").strip():
+        raise HTTPException(
+            status_code=400,
+            detail="消费已落库数据的任务由采集源触发，不能同时配置定时调度（会双触发、成倍消耗模型成本）",
+        )
+    ids = _landing_source_ids(source)
+    if not ids:
+        raise HTTPException(status_code=400, detail="消费已落库数据需指定 crawl_source_id 或 crawl_source_ids")
+    from ..crawl.persist import _output_mode
+    from ..crawl.source_store import get_crawl_source_store
+    store = get_crawl_source_store()
+    tenant = get_tenant(request)
+    for sid in ids:
+        cfg = store.get(tenant, sid)
+        if cfg is None:
+            raise HTTPException(status_code=400, detail=f"采集源不存在: {sid}")
+        mode, _fmt = _output_mode(cfg)
+        if mode != "db":
+            raise HTTPException(
+                status_code=400,
+                detail=f"采集源 {sid} 的输出未落业务库（{mode}），无法消费已落库数据",
+            )
+
+
 @router.post("/tasks", dependencies=_GATE)
 async def create_task(request: Request):
     _require_role(request, "analyst")
@@ -120,6 +165,7 @@ async def create_task(request: Request):
     )
     if not task.name:
         raise HTTPException(status_code=400, detail="任务名称不能为空")
+    _validate_landing_source(request, task)
 
     # 幂等键 = 请求身份指纹 ⇒ 同一次提交重发会算出同一个 id ⇒ 建行时被识别为重放（R5）。
     # 🔴 必须先于下面所有**写**动作求出来并使用：估算是 `update_task(total_count/pending_count)`，
@@ -131,15 +177,25 @@ async def create_task(request: Request):
     )
     t = get_extraction_store(get_tenant(request)).create_task(task, dedupe_key=_dedupe_key)
 
+    _src = task.source if isinstance(task.source, dict) else {}
+    is_landing = (str(_src.get("type") or "") == "crawl"
+                  and str(_src.get("consume_mode") or "").strip().lower() == "landing")
+
     if t.reused:
         # 🔴 重放 ⇒ **立刻返回**：不估算、⛔ 绝不起第二次 run（那正是 N 倍 token 的来源）。
         logger.info(f"重复提交已合并: name={task.name} id={t.id} by={task.created_by}")
-        return {"status": "ok", "id": t.id, "reused": True}
+        # `waiting_trigger` 让界面如实说「已创建，等采集源产生新行」而不是假装已经跑起来了
+        return {"status": "ok", "id": t.id, "reused": True,
+                **({"waiting_trigger": True} if is_landing else {})}
+
+    # 🔴 engine 提到 try 外面：估算抛异常时下面还要用它起跑，放里面会 NameError（存量隐患）
+    engine = get_extraction_engine(get_tenant(request))
 
     # 快速估算数据源条目数（不加载全部数据）
+    # ⛔ landing 不估算：它数的是**整张落地表**，而模板任务的真实进度由每次事件运行时回填
+    #    ⇒ 估出来的数字会让任务列表看起来"有一大批待处理"，实际它在等事件。
     try:
-        engine = get_extraction_engine(get_tenant(request))
-        estimated = await engine._count_source(t)
+        estimated = await engine._count_source(t) if not is_landing else 0
         logger.info(f"任务创建: 预估条目数={estimated} source={t.source.get('type')}")
         if estimated > 0:
             t.total_count = estimated
@@ -149,8 +205,12 @@ async def create_task(request: Request):
         logger.warning(f"预估条目数失败: {e}")
 
     # 定时任务不立即执行，待调度器触发
+    # 🔴 landing 任务**创建时不自动跑一次**：它是事件驱动的模板，缺 `handoff_events` /
+    #    `snapshot_id` / `run_id` 时 `_read_landing` 会走第 3 档「读整张落地表」⇒
+    #    点一次「创建并执行」就把历史全量提取一遍（又慢又烧模型）。需要一次性回填历史的
+    #    场景，由用户在任务列表里显式「运行」（那一档语义仍保留）。
     schedule_type = task.exec_settings.get("schedule_type", "once")
-    if schedule_type == "once" or not schedule_type:
+    if not is_landing and (schedule_type == "once" or not schedule_type):
         if task.exec_settings.get("call_mode", "async") == "sync":
             await engine.run_task(t.id)
         else:
@@ -158,7 +218,9 @@ async def create_task(request: Request):
 
     logger.info(f"创建任务: name={body.get('name','')} id={t.id}")
     _log(request, "创建任务", body.get("name", ""))
-    return {"status": "ok", "id": t.id, "reused": False}
+    # `waiting_trigger` 让界面如实说「已创建，等采集源产生新行」而不是假装已经跑起来了
+    return {"status": "ok", "id": t.id, "reused": False,
+            **({"waiting_trigger": True} if is_landing else {})}
 
 
 @router.delete("/tasks/{task_id}", dependencies=_GATE)

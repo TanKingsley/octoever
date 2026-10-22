@@ -4,6 +4,7 @@ import { ref, computed } from 'vue'
 import { useAppStore } from './app.js'
 import { setReservedFieldNames } from '../utils/parseProfile.js'  // 配置下发 → 字段保留名（单一事实源在后端）
 import { rejectToastMsg } from '../utils/rejectMsg.js'  // 多项未通过时 toast 只列项名（完整原因在卡片/明细弹窗）
+import { buildLandingTaskPayload } from '../utils/handoff.js'  // landing 任务的请求体只有一份（含四项硬约束）
 
 export const STATUS_LABEL = {
   draft: '草稿',
@@ -123,6 +124,8 @@ export const useSourceStore = defineStore('sources', () => {
   const canEdit = computed(() => ['editor', 'analyst', 'admin', 'super_admin'].includes(role))
   /* v0.35 解析模板：admin/super_admin 可维护（editor 只读市场、不写模板）——勿用含 editor 的 canEdit */
   const canManageTemplates = computed(() => ['admin', 'super_admin'].includes(role))
+  /* 联动重放 = 再跑一遍模型 ⇒ 与后端同档 analyst；⛔ 别复用 canEdit（含 editor，40 级会被 403） */
+  const canReplay = computed(() => ['analyst', 'admin', 'super_admin'].includes(role))
 
   /* 审批页「我的提交」：我创建的采集源 */
   const mySubmissions = computed(() =>
@@ -507,6 +510,121 @@ export const useSourceStore = defineStore('sources', () => {
     return j
   }
 
+  /* ── 下游联动（爬虫 → 提取）──
+     链路状态一律由后端给（status / reason 原样渲染），⛔ 前端不另造文案。
+     `error` 走卡片内联，不弹全局 toast（提示飘在右下角说明不了是哪张卡失败）。 */
+  const handoffInfo = ref({ consumers: [], candidates: [], trigger: null, window: null, loaded: false, error: '' })
+
+  /* 新建采集源时还没有 id：先列出「可接入的提取任务」让用户选，保存后再补绑定。
+     形状与 `handoffInfo.candidates` 一致，`bound` 恒 false。 */
+  const candidateTasks = ref({ items: [], loaded: false, error: '' })
+  async function loadCandidateTasks() {
+    try {
+      const r = await app.api('/api/v1/crawl/handoff/candidates', { _silent: true })
+      const j = await r.json()
+      candidateTasks.value = { items: j.candidates || [], loaded: true, error: '' }
+    } catch (e) {
+      candidateTasks.value = { ...candidateTasks.value, loaded: true, error: e.message || '加载失败' }
+    }
+  }
+
+  /* 同一源的并发只发一次 GET：详情卡与配置向导第 ⑦ 步会**同时挂载**，
+     不合并就是每次打开弹窗都打两枪（结果一样，纯浪费）。只合并**并发**，不缓存结果 ——
+     心跳/重放后的刷新照常真发。 */
+  let _hoInflight = null
+  async function loadHandoffs(sourceId) {
+    if (!sourceId) return
+    if (_hoInflight && _hoInflight.id === sourceId) return _hoInflight.p
+    const p = _fetchHandoffs(sourceId)
+    _hoInflight = { id: sourceId, p }
+    p.finally(() => { if (_hoInflight && _hoInflight.p === p) _hoInflight = null })
+    return p
+  }
+  async function _fetchHandoffs(sourceId) {
+    try {
+      const r = await app.api('/api/v1/crawl/sources/' + sourceId + '/consumers', { _silent: true })
+      const j = await r.json()
+      handoffInfo.value = {
+        consumers: j.consumers || [], candidates: j.candidates || [],
+        trigger: j.trigger || null,
+        window: j.window || null, loaded: true, error: '',
+      }
+    } catch (e) {
+      handoffInfo.value = { ...handoffInfo.value, loaded: true, error: e.message || '加载失败' }
+    }
+  }
+
+  /* 单趟 run 的下游回执（链路视图）。404 = 这趟 run 没有联动或已被历史清理。 */
+  async function loadRunHandoffs(runId) {
+    const r = await app.api('/api/v1/crawl/runs/' + runId + '/handoffs', { _silent: true })
+    const j = await r.json()
+    return j.handoffs || []
+  }
+
+  /* 在**采集源这一侧**直接接入 / 解除提取任务（跨模块写：会改提取任务的 source 与定时） */
+  async function bindConsumer(sourceId, extractionTaskId) {
+    const r = await app.api('/api/v1/crawl/sources/' + sourceId + '/consumers', {
+      method: 'POST', body: { extraction_task_id: extractionTaskId },
+    })
+    return r.json()
+  }
+  async function unbindConsumer(sourceId, extractionTaskId) {
+    const r = await app.api('/api/v1/crawl/sources/' + sourceId + '/consumers/'
+      + encodeURIComponent(extractionTaskId), { method: 'DELETE' })
+    return r.json()
+  }
+
+  /* ── 用**已有提取配置**直接建任务（不再要求跳去提取模块走 4 步向导）──
+     配置与模型都读提取模块的公开读端点；写走同一个 POST /extraction/tasks，
+     校验（landing 四项硬约束、输出必须落库）与提取向导完全一致 ⇒ 这里不另设闸门。
+     只读一次并缓存：配置/模型在弹窗开着的这几秒里不会变，真变了重新打开即刷新。 */
+  const linkOptions = ref({ configs: [], models: [], loaded: false, error: '' })
+  let _linkInflight = null
+  async function loadLinkOptions(force = false) {
+    if (!force && linkOptions.value.loaded) return
+    if (_linkInflight) return _linkInflight
+    _linkInflight = _fetchLinkOptions()
+    try { return await _linkInflight } finally { _linkInflight = null }
+  }
+  async function _fetchLinkOptions() {
+    try {
+      const [rc, rm] = await Promise.all([
+        app.api('/api/v1/extraction/configs', { _silent: true }),
+        app.api('/api/v1/extraction/models', { _silent: true }),
+      ])
+      const [jc, jm] = await Promise.all([rc.json(), rm.json()])
+      linkOptions.value = {
+        // 停用的配置不能新建任务（提取侧向导也只在启用集合里选）
+        configs: (Array.isArray(jc) ? jc : []).filter(c => c && c.enabled !== false),
+        models: Array.isArray(jm) ? jm : [],
+        loaded: true, error: '',
+      }
+    } catch (e) {
+      linkOptions.value = { ...linkOptions.value, loaded: true, error: e.message || '加载失败' }
+    }
+  }
+
+  async function createLandingTask({ sourceId, configId, modelId, name, targetTable }) {
+    const r = await app.api('/api/v1/extraction/tasks', {
+      method: 'POST',
+      body: buildLandingTaskPayload({ sourceId, configId, modelId, name, targetTable }),
+    })
+    return r.json()
+  }
+
+  async function replayHandoff(handoffId, confirmDone = false) {
+    const r = await app.api('/api/v1/crawl/handoffs/' + handoffId + '/replay', {
+      method: 'POST', body: confirmDone ? { confirm: true } : {},
+    })
+    return r.json()
+  }
+
+  /* 合批窗口（租户级）。只传要改的键 —— 后端按缺键保留，不会把另一项重置成默认。 */
+  async function setHandoffWindow(payload) {
+    const r = await app.api('/api/v1/crawl/config/handoff', { method: 'PUT', body: payload })
+    return r.json()
+  }
+
   /* ── 版本操作 ── */
 
   async function restoreVersion(id) {
@@ -549,7 +667,10 @@ export const useSourceStore = defineStore('sources', () => {
   return {
     sources, pending, versions, runs, recentTasks, mergedTasks, tasks, tasksTotal, tasksAllTotal, taskSums, runsFilter, metricsBySource, crawlConfig, quota, quotaLoaded, templates, templatesErr, usage, loading, booted,
     canSkipSeen, resumeTip,
-    isSuper, canEdit, isTemplateManager, kpis, username,
+    isSuper, canEdit, canManageTemplates, canReplay, isTemplateManager, kpis, username,
+    handoffInfo, loadHandoffs, loadRunHandoffs, replayHandoff, setHandoffWindow,
+    bindConsumer, unbindConsumer, candidateTasks, loadCandidateTasks,
+    linkOptions, loadLinkOptions, createLandingTask,
     runItems, versionStats, dedupTotal,
     mySubmissions,
     adminDatasources, adminDsLoaded,

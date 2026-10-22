@@ -132,7 +132,7 @@
           </span>
         </div>
         <template v-if="outMode === 'db'">
-          <div class="kv"><span class="kv-k">落库目标表</span><span class="kv-v mono">{{ output.target_table || '（自动：源 ID）' }}</span></div>
+          <div class="kv"><span class="kv-k">落库目标表</span><span class="kv-v mono">{{ output.target_table || ('（自动：' + autoTable + '）') }}</span></div>
           <div class="kv"><span class="kv-k">冲突策略</span><span class="kv-v">{{ output.conflict_strategy }}</span></div>
           <div class="kv"><span class="kv-k">落库数据库</span><span class="kv-v mono">{{ output.datasource_id || '空间默认库' }}</span></div>
           <div class="kv"><span class="kv-k">闭环联动</span>
@@ -162,6 +162,19 @@
           </span>
         </div>
         <InlineErr :msg="incrErr.err" @close="incrErr.clear" />
+      </div>
+
+      <!-- 下游联动（爬虫 → 提取）：状态与原因全部来自后端，⛔ 前端不另造文案。
+           面板与配置向导第 ⑦ 步共用 HandoffPanel —— 两处各写一套必然漂移。 -->
+      <div class="card detail-sec handoff-card">
+        <div class="ds-title">下游联动
+          <span v-if="ho.consumers.length" class="count">{{ ho.consumers.length }}</span>
+        </div>
+        <HandoffPanel :source-id="props.id" :source-runnable="sourceBindable" :manage="false"
+                      @edit="$emit('edit', src)"
+                      :source-name="src?.name || ''"
+                      :target-table="src?.output?.target_table || ''"
+                      :output-mode="src?.output?.mode || 'db'" />
       </div>
 
       <div class="card detail-sec">
@@ -262,7 +275,8 @@
             </colgroup>
             <thead><tr><th>触发</th><th>状态</th><th>开始时间</th><th>抓取</th><th>产出</th><th>落库表</th><th>错误信息</th><th style="text-align:right">操作</th></tr></thead>
             <tbody>
-              <tr v-for="r in sourceRuns" :key="(r.round_of ? 'o' : 'n') + r.id" class="row-link" @click="goTasks">
+              <template v-for="r in sourceRuns" :key="(r.round_of ? 'o' : 'n') + r.id">
+              <tr class="row-link" @click="goTasks">
                 <td class="muted">
                   <template v-if="isRound(r)">
                     <span :title="'持续任务第 ' + roundNoOf(r) + ' 轮（归属单行持续任务 #' + r.round_of + '，不另起任务行）'">持续 · 轮{{ roundNoOf(r) }}</span>
@@ -290,6 +304,12 @@
                 </td>
                 <td class="muted err" :title="errText(r)">{{ errText(r) }}</td>
                 <td class="ops" @click.stop>
+                  <!-- 下游联动：展开这趟 run 的回执（一次 GET，不逐行拉）。无消费方时不显示 -->
+                  <button v-if="ho.consumers.length" class="icon-btn"
+                          :title="downstreamOpen(r) ? '收起下游联动' : '查看这趟的下游联动'"
+                          aria-label="下游联动" @click="toggleDownstream(r)">
+                    <span v-html="app.icons.link"></span>
+                  </button>
                   <!-- 终止：**点击即发、无确认框**（用户 2026-09-10）；不可逆说明从原弹窗移进 title。
                        受理后转 spinner「终止已受理」，由本页心跳把行刷到 cancelled 后自动复位。 -->
                   <button v-if="r.status === 'running'" class="icon-btn hover-red op-stop"
@@ -322,6 +342,28 @@
                   </button>
                 </td>
               </tr>
+              <!-- 这趟 run 的下游回执（展开行；状态原样来自后端） -->
+              <tr v-if="downstreamOpen(r)" class="handoff-drill">
+                <td colspan="8">
+                  <div v-if="downstream.loading" class="muted">加载中…</div>
+                  <div v-else-if="downstream.error" class="handoff-err">{{ downstream.error }}</div>
+                  <div v-else-if="!downstream.rows.length" class="muted handoff-none">
+                    这趟没有下游回执（未产生真·新增行、无快照，或当时还没有消费方）。
+                  </div>
+                  <template v-else>
+                    <div v-for="h in downstream.rows" :key="h.id" class="handoff-line">
+                      <span class="handoff-st" :class="'st-' + h.status">{{ hoStatus(h.status) }}</span>
+                      <span class="mono">{{ h.created_at || '—' }}</span>
+                      <span>{{ h.extraction_task_name || h.extraction_task_id }}</span>
+                      <span>{{ h.rows_new }} 新增</span>
+                      <span class="muted handoff-reason" :title="h.reason">{{ h.reason || '' }}</span>
+                      <button v-if="store.canReplay && canReplayRow(h)" class="btn btn-ghost btn-sm"
+                              @click="doReplay(h, true)">重放</button>
+                    </div>
+                  </template>
+                </td>
+              </tr>
+              </template>
               <tr v-if="!sourceRuns.length">
                 <td colspan="8" class="empty-state empty-cell">暂无任务记录 —— 触发「立即抓取」或定时任务后持久化到这里</td>
               </tr>
@@ -369,6 +411,8 @@ import { useActionError } from '../utils/actionError.js'
 import { saveBlob } from '../utils/download.js'
 import TaskDeliverModal from '../components/TaskDeliverModal.vue'
 import InlineErr from '../components/InlineErr.vue'
+import HandoffPanel from '../components/HandoffPanel.vue'
+import { hoStatus, canReplayRow } from '../utils/handoff.js'
 import { go } from '../router.js'
 import { runtimeParseRows, runtimeRuleRows } from '../utils/parseProfile.js'
 
@@ -477,6 +521,12 @@ const tpRender = computed(() => (siteDriven.value ? sa.value.render : fetch.valu
 const tpLegacyTls = computed(() => ((siteDriven.value ? sa.value.legacy_tls : fetch.value.legacy_tls) ? '开启' : '关闭'))
 const ds = computed(() => (src.value && src.value.drift_state) || {})
 const output = computed(() => (src.value && src.value.output) || {})
+/* 空表名的实际落库表名：与后端 `suggest_table_name` 同口径（crawl_<源ID后6位>）。
+   🔴 这里是**展示**值，不写回配置 —— 写回会让「自动命名」变成固定值，再也跟不上源 ID。 */
+const autoTable = computed(() => {
+  const sid = String((src.value && src.value.id) || '').replace(/[^A-Za-z0-9]+/g, '').slice(-6)
+  return `crawl_${sid || 'landing'}`
+})
 /* 旧源缺嵌套键兜底（store.list 不做读侧规范化，draft 期之前的存量源可能无 parse/schedule/drift）：
    与右侧 SourceDetailPanel 同款 `|| {}` 守卫，杜绝整页空白 */
 const srcParse = computed(() => (src.value && src.value.parse) || {})
@@ -617,6 +667,54 @@ function exportable(r) {
 }
 const deliverTask = ref(null)  // 任务投放弹窗（推送落库 / 导出文件）
 
+/* ── 下游联动（爬虫 → 提取）──
+   状态与原因一律来自后端；本页只负责渲染、排序与展开。
+   合批窗口是**租户级**配置（`/crawl/config/handoff`），只有 admin+ 能改。 */
+const ho = computed(() => store.handoffInfo)
+/* 提取侧只列「已通过审批 + 已启用」的采集源；未满足时接入按钮点过去是空的 */
+const sourceBindable = computed(() => src.value?.status === 'approved' && !!src.value?.enabled)
+
+/* 本页只剩单趟 run 展开行里的「重放」；面板那份重放在 HandoffPanel 里自己管 */
+async function doReplay(h, fromDrill = false) {
+  let confirmDone = false
+  if (h.status === 'done') {
+    const ok = await confirm.ask({
+      title: `重放回执 #${h.id}`,
+      message: '该回执已提取成功。重放会重新提取，并覆盖结果表同 source_ref 的行。继续？',
+      danger: true, confirmText: '重放覆盖',
+    })
+    if (!ok) return
+    confirmDone = true
+  }
+  try {
+    await store.replayHandoff(h.id, confirmDone)
+    await store.loadHandoffs(props.id)
+    if (fromDrill && downstream.runId) downstream.rows = await store.loadRunHandoffs(downstream.runId)
+  } catch (e) {
+    /* 展开行自带错误位（downstream.error）⇒ 失败就地长在那一行上，不另起一条 */
+    downstream.error = e?.message || '重放失败'
+  }
+}
+
+/* 单趟 run 的下游回执：展开时一次 GET，⛔ 不逐行请求 */
+const downstream = reactive({ runId: '', rows: [], loading: false, error: '' })
+function downstreamOpen(r) { return downstream.runId === String(taskIdOf(r)) }
+async function toggleDownstream(r) {
+  const rid = String(taskIdOf(r))
+  if (downstream.runId === rid) { downstream.runId = ''; return }
+  downstream.runId = rid
+  downstream.rows = []
+  downstream.error = ''
+  downstream.loading = true
+  try {
+    downstream.rows = await store.loadRunHandoffs(rid)
+  } catch (e) {
+    downstream.error = e.status === 404 ? '这趟运行记录不存在（可能已被历史清理）' : (e.message || '加载失败')
+  } finally {
+    downstream.loading = false
+  }
+}
+
 async function onDelivered() {
   deliverTask.value = null
   // 推送成功：run 落库表列回填 + 新增「具体投放」快照 → 任务与版本列表一起刷新
@@ -631,6 +729,7 @@ const IDLE_TICK = 15000
 const LIVE_TICK = 2000
 let timer = null
 let disposed = false
+let lastHoAt = 0            // 下游联动卡：心跳最快 2s，链路刷 5s 一次就够（回执不是秒级事务）
 function hasLive() {
   return (pausing.size + stopping.size) > 0 || sourceRuns.value.some(r => r.status === 'running')
 }
@@ -646,9 +745,19 @@ async function tick() {
     if (hasLive()) await Promise.allSettled([store.loadRuns(true), store.loadSources(true)])
     else await store.loadRuns(true)
   } catch { /* 单跳失败不打断心跳，下一跳自会重试 */ }
+  // 链路状态按 5s 节流（心跳本身 2s/15s 两档；回执变化不是秒级）
+  if (Date.now() - lastHoAt > 5000) {
+    lastHoAt = Date.now()
+    await store.loadHandoffs(props.id)
+  }
   schedule()
 }
 onBeforeUnmount(() => { disposed = true; if (timer) { clearTimeout(timer); timer = null } })
+watch(() => props.id, id => {
+  lastHoAt = 0
+  downstream.runId = ''
+  store.loadHandoffs(id)
+}, { immediate: true })
 
 async function loadRuns() {
   if (!props.id) return
