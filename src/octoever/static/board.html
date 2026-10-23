@@ -375,6 +375,9 @@
             <span v-if="m.default_table" class="dict-meta-item"><span class="dict-label">来源表</span><code>{{ m.default_table }}</code></span>
             <span v-if="m.default_filter" class="dict-meta-item"><span class="dict-label">口径过滤</span><code>{{ m.default_filter }}</code></span>
             <span v-if="m.target" class="dict-meta-item"><span class="dict-label">目标值</span>{{ m.target }}</span>
+            <!-- 口径治理（P1a）：这两项**总是显示**，无值用「—」；⛔ 不渲染空标签 -->
+            <span class="dict-meta-item"><span class="dict-label">负责人</span>{{ m.owner || '—' }}</span>
+            <span class="dict-meta-item"><span class="dict-label">口径版本</span>{{ m.version || '—' }}</span>
             <span v-if="!m.category" class="dict-meta-item"><span class="dict-label">分组</span>未分组</span>
           </div>
         </div>

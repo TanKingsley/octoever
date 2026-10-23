@@ -78,7 +78,7 @@ _COMPILER = _REPO / "frontend-agent" / "node_modules" / "@vue" / "compiler-dom"
 
 # 每个文件的模板字面量个数（含单引号写法，也含写在**一行里**的 `app.component('msg-error', {…})`）。
 # 钉死个数是防「抽取逻辑悄悄退化成 0 个 ⇒ 永远绿」的哨兵：改了这里说明真加了/删了模板。
-_EXPECT_COUNT = {"app.js": 39, "docs-page.js": 1}
+_EXPECT_COUNT = {"app.js": 41, "docs-page.js": 1}   # 41 = 40 + `semantic-item-form`（2026-10-23 内联表单）
 
 # 已登记的存量结构错（见模块 docstring）。键 = 组件名（拿不到组件名时用 `文件:行号`）。
 # 2026-09-27 起**空了**：`semantic-modal` 那条（`</div>` / `</template>` 写反位）已修。
@@ -894,3 +894,165 @@ def test_模板读的_store_键都声明过():
         "（点一下就恢复，所以极难复现）：\n" + "\n".join(bad)
         + "\n  ⇒ 在对应的 store 里把这个键声明出来：数据键写进 `reactive({…})` 字面量、"
           "方法写成 `Q.x = function(){}`。")
+
+
+def test_数据地图与分级标签的界面红线():
+    """P1b 数据地图 / P2a 分级标签的界面红线（docs/data-governance-product-design.md §7.4 / §8.2）。
+
+    变异（每条都验过红）：① 把 `levelOpts` 的第一项改成 `['public','公开']` ⇒ 红
+    （「未分级」被默认成公开，是本能力唯一致命的失败方式）；② 删掉「仅看敏感但未脱敏」按钮 ⇒ 红；
+    ③ 在目录弹层里加一枚 `显示全部` 开关 ⇒ 红（表范围白名单之外不许出现在地图里）。
+    """
+    src = _read("app.js")
+    # 未分级是独立状态：空串在前，公开在后
+    assert "levelOpts:[['','未分级'],['public','公开']" in src
+    assert "未分级" in src and "levelOpts" in src
+
+    cat = TEMPLATES["ds-catalog-modal"]
+    assert "levelLabel(c.level)" in cat        # 分级列
+    assert "refRows" in cat                    # 引用计数（null → 「—」）
+    assert "显示全部" not in cat and "showAll" not in cat, "数据地图⛔ 不能开白名单旁路"
+
+    mask = TEMPLATES["mask-config-modal"]
+    assert "仅看未分级" in mask and "仅看敏感但未脱敏" in mask
+    assert "敏感未脱敏" in mask                 # 统计行里的 K
+    assert "未脱敏</span>" in mask              # 行内警示
+
+
+def test_口径治理字段的界面红线():
+    """P1a `owner` / `version` 的界面红线（docs/data-governance-product-design.md §6.4）。
+
+    变异（每条都验过红）：① 把 `form.owner` 的输入框删掉 ⇒ 红；② 把看板字典的
+    `m.owner || '—'` 改成 `v-if="m.owner"`（无值时整条消失）⇒ 红。
+    """
+    src = _read("app.js")
+    assert 'v-model="form.owner"' in src and 'v-model="form.version"' in src
+    assert "口径治理" in src                                   # 表单分组标题
+    assert "item.owner || '—'" in src                          # 列表卡片：无负责人显示「—」
+
+    board = (_REPO / "src" / "octoever" / "static" / "board.html").read_text(encoding="utf-8")
+    # 详情区**常显**两行，无值「—」；⛔ 不能写成 v-if（那样缺值就整条消失）
+    assert "{{ m.owner || '—' }}" in board
+    assert "{{ m.version || '—' }}" in board
+    assert '<span v-if="m.owner"' not in board
+
+
+def test_指标体检必须有界面入口():
+    """`GET /semantic/lint` **必须有可点到的入口**（P1a，用户实测反馈）。
+
+    只有后端端点、没有入口 = 能力对用户不存在。变异：删掉「体检」按钮 ⇒ 红。
+    """
+    src = _read("app.js")
+
+    # ① 按钮与调用点（在搜索行，⛔ 不是只在选中分组后才出现）
+    assert '@click="runLint()"' in src
+    assert "{{ lintLoading?'检查中…':'体检' }}" in src
+    # ② 方法真的打那个端点，且失败要说话（fetch 自身一字不弹）
+    assert "async runLint()" in src
+    assert "fetch('/api/v1/semantic/lint')" in src
+    assert "体检失败" in src
+    # ③ 结果面板：计数 / 逐条 name+message / 空态 / 明确「不影响发布」
+    assert "v-if=\"tab==='metrics' && lintOpen\"" in src
+    assert "{{ lint.errors }} 错误 · {{ lint.warnings }} 提示" in src
+    assert "{{ i.name }}" in src and "{{ i.message }}" in src
+    assert "没有发现口径问题" in src
+    assert "只报告，不影响发布" in src
+
+
+def test_术语指标表单紧贴对应卡片():
+    """用户实测：点任意条目，编辑表单总跑到列表末尾 ⇒ 看不出在编辑哪一条。
+
+    红线：① 表单抽成**独立组件**（同一份要出现在「编辑=卡片下方」与「新增=列表顶部」两处，
+    在父模板里复制两份迟早漂移）；② 列表用 `<template v-for>` 同时容纳「卡片 + 表单」，
+    展开条件必须是 `editing.id===item.id`（紧贴那一条）；③ 有 ▾/▸ 指示且再点一次收起。
+    变异：把表单挪回列表末尾（删内联那条）⇒ 红；去掉 chevron ⇒ 红。
+    """
+    src = _read("app.js")
+    assert "app.component('semantic-item-form'" in src
+    assert '<template v-for="item in folderItems" :key="item.id">' in src
+    assert 'v-if="showForm && editing && editing.id===item.id"' in src      # 编辑：贴卡片
+    assert 'v-if="showForm && !editing"' in src                              # 新增：贴分组标题
+    assert "Icons.chevronDown:Icons.chevronRight" in src                     # 展开/收起可辨认
+    assert "toggleEdit(item)" in src and "closeForm()" in src
+    assert '<!-- 表单 -->' not in src                                        # 列表末尾那份已删
+
+
+def test_语义层删除要两击且责任人有候选():
+    """用户实测两条：① 卡片右侧垃圾桶**一击直删**（别处都是两击武装）；② 责任人只能手打。
+
+    红线：
+    ① 卡片删除走 `delClick(item)` 且武装键带 id（⛔ 别退回 `openEdit(item);del()` 的直删）；
+       表单里的「删除」也要两击（键 `semform`），两处都不能再是 `@click="$emit('remove')"`。
+    ② 责任人输入框挂 `<datalist>`（原生下拉，⛔ 不受弹层滚动容器裁剪），候选来自
+       `GET /semantic/owners`；**手填必须仍然有效** ⇒ `v-model="form.owner"` 一个字不能少。
+    变异：`delClick(item)` 改回 `openEdit(item);del()` ⇒ 红；去掉 `list="sem-owner-opts"` ⇒ 红；
+         去掉 `v-model="form.owner"`（只剩下拉）⇒ 红。
+    """
+    src = _read("app.js")
+    assert '@click.stop="delClick(item)"' in src
+    assert ":class=\"{'arm-on':delArm==='sem:'+tab+':'+item.id}\"" in src
+    assert "async delClick(item)" in src and "armDelete('sem:' + this.tab + ':' + item.id)" in src
+    assert "openEdit(item);del()" not in src
+    # 表单删除：两击
+    assert '@click="askRemove()"' in src
+    assert "armDelete('semform')" in src
+    assert '@click="$emit(\'remove\')"' not in src
+    # 责任人：手填 + 候选并存
+    assert 'v-model="form.owner" list="sem-owner-opts"' in src
+    assert '<datalist id="sem-owner-opts"><option v-for="o in owners"' in src
+    assert "fetch('/api/v1/semantic/owners')" in src
+    assert "ownerOptions()" in src
+    # 候选 ⛔ 不能变成白名单：接口只读、不参与保存校验
+    assert "owners: { type: Array, default: () => [] }" in src
+
+
+def test_语义层左栏可拖动且新建分组不被挤掉():
+    """用户实测：左栏写死 175px ⇒「新建分组」行里的「创建」按钮显示不全；分组目录与右侧表单之间应当能拖。
+
+    红线：
+    ① 左栏宽度绑 `folderWidth`（⛔ 写死 px），中间有拖动分隔条（`startFolderDrag`）+ 双击复位 + 记住上次宽度；
+    ② 新建分组那行：输入框 `min-width:0`、两个按钮 `flex-shrink:0`。
+       🔴 少任何一个都会在窄栏下把「创建」挤没 —— `flex:1` 的 input 默认 `min-width:auto`，
+       不让它在内容宽度以下收缩，按钮就被推出可视区（不是换行、不是省略号，是**看不见**）。
+    变异：左栏改回 `style="width:175px` ⇒ 红；去掉 `min-width:0` ⇒ 红；去掉分隔条的 mousedown ⇒ 红。
+    """
+    src = _read("app.js")
+    assert ":style=\"{width:folderWidth+'px'}\"" in src
+    assert '@mousedown.prevent="startFolderDrag"' in src
+    assert "startFolderDrag(e)" in src and "resetFolderWidth()" in src
+    assert "parseInt(localStorage.getItem('semantic.folderWidth')" in src
+    assert 'style="width:175px;border-right:1px solid var(--border)' not in src
+    # 「创建」按钮不被挤掉：输入框可收缩、按钮不收缩
+    row = src.split('placeholder="分组名称"', 1)[1][:600]
+    assert "min-width:0" in row.split('>', 1)[0]        # input 自己允许收缩
+    assert row.count("flex-shrink:0") >= 2               # 创建 / ✕ 两个按钮都不收缩
+
+
+def test_导入导出图标方向与动作一致():
+    """导出=download（箭头向下，落回本地）· 导入=upload（箭头向上，进入系统）。
+
+    用户实测：右上这两个按钮的图标**整个对调了**，且第二个只写「Excel」，读起来像两个导出。
+    判据必须**按动作配对**（`exportSemantic()` 之后紧跟着的是哪个图标），⛔ 别只 grep 图标名 ——
+    两个图标本来都在文件里，对调了照样"存在"。
+    变异：把两个 `v-html="Icons.*"` 对调 ⇒ 红。
+    """
+    src = _read("app.js")
+    export_btn = src.split('@click="exportSemantic()"', 1)[1][:400]
+    import_btn = src.split('@click="importSemanticFile()"', 1)[1][:400]
+    assert "Icons.download" in export_btn and "Icons.upload" not in export_btn
+    assert "Icons.upload" in import_btn and "Icons.download" not in import_btn
+    assert "</span> 导入</button>" in import_btn   # 标签只要「导入」两个字（Excel 上下文留在 :title）
+
+
+def test_分级有个找得到的入口():
+    """分级标签只挂在「脱敏」弹层里 ⇒ 按钮必须自报家门（用户实测：找不到）。
+
+    弹层标题写的是「脱敏与分级」，入口却只写「脱敏」⇒ 分级对用户不存在。
+    变异：按钮文案改回「脱敏」⇒ 红。
+    """
+    src = _read("app.js")
+    assert "脱敏与分级</button>" in src                     # 设置面板底部入口
+    assert "> 脱敏与分级 <button class=\"modal-close\"" in src  # 弹层标题（同一名称）
+    # 逐列可编辑：下拉挂在每一行，未分级是独立选项（⛔ 不回落 public）
+    assert "levelOpts:[['','未分级'],['public','公开'],['internal','内部'],['sensitive','敏感'],['core','核心']]" in src
+    assert "setLevel(t.name,c.name,$event.target.value)" in src

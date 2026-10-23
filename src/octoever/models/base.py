@@ -123,6 +123,12 @@ def init_meta_db() -> None:
         ensure_semantic_metric_acl_column(engine)
     except Exception as e:
         logger.warning(f"⚠️ semantic_metrics 表补列失败（不影响启动，后续指标 ACL 不可用）: {e}")
+    # semantic_metrics 补 owner / version（P1a 口径治理；用户服务器 create_all 模式下唯一生效的加列路径）
+    try:
+        from .semantic import ensure_semantic_metric_standard_columns
+        ensure_semantic_metric_standard_columns(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ semantic_metrics 补口径治理列失败（不影响启动，指标字典负责人/版本不可用）: {e}")
     # 三张语义表补 pack_id / pack_version（④ 技能包来源列；缺列会让装载/卸载两处都炸）
     try:
         from .semantic import ensure_semantic_pack_columns

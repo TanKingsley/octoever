@@ -144,6 +144,8 @@ class DatabaseConnector:
         self._schema_cache: list[TableInfo] | None = None
         # 单库内省缓存的时间戳 + TTL（见 `get_all_tables_info` 的 🔴 注释）
         self._schema_cache_at: float = 0.0
+        # 墙钟时间（人看得懂的「最后内省」）：`_schema_cache_at` 是 monotonic，只能算 TTL，⛔ 不能展示。
+        self._schema_cache_wall_at: str = ""
         self._schema_cache_ttl: float = 30.0
         self._sample_cache: dict[str, tuple[float, list[list]]] = {}  # {table: (timestamp, rows)}
         # 跨库内省缓存：{sorted(db_names): (timestamp, tables)}，TTL 覆盖一次查询/一次 schema 加载内的多次调用，
@@ -316,6 +318,7 @@ class DatabaseConnector:
                            f"失败={failed}")
         self._schema_cache = tables
         self._schema_cache_at = time.monotonic()
+        self._schema_cache_wall_at = time.strftime("%Y-%m-%d %H:%M:%S")
         logger.info(f"📋 Schema 内省完成: {len(tables)} 张表, 耗时 {time.perf_counter()-t0:.2f}s")
         return self._schema_cache
 
@@ -396,6 +399,7 @@ class DatabaseConnector:
         """清除 schema 缓存（表结构变更后调用）。"""
         self._schema_cache = None
         self._schema_cache_at = 0.0
+        self._schema_cache_wall_at = ""
         self._multi_db_cache.clear()
         logger.info("🔄 Schema 缓存已失效")
 

@@ -553,6 +553,8 @@ class SemanticMetricCreate(BaseModel):
     category: str = ""
     definition: str = ""   # 指标字典：人工可读定义
     published: bool = True  # 指标字典：发布开关（False=草稿，不进业务字典）
+    owner: str = ""        # 口径治理：责任人/责任部门（⛔ 不进提示词）
+    version: str = ""      # 口径治理：口径版本，如 v1.2（⛔ 不进提示词）
 
 
 class SemanticMetricUpdate(BaseModel):
@@ -566,6 +568,8 @@ class SemanticMetricUpdate(BaseModel):
     category: str | None = None
     definition: str | None = None
     published: bool | None = None
+    owner: str | None = None     # 口径治理：传空串 = 清除（落库为 NULL）
+    version: str | None = None
 
 
 class SemanticRelationCreate(BaseModel):

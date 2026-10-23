@@ -2245,21 +2245,119 @@ app.component('corpus-panel', {
   template: `<div class="corpus-panel"><div class="corpus-toolbar"><span class="corpus-hint">few-shot 示例 · 共 {{ list.length }} 条 · 人工 {{ nCurated }} · 自动 {{ nAuto }} —— 生成 SQL 时按语义相似度检索、注入提示词；<strong>用户问答只召回「策展/手工」的示例</strong>，自动沉淀的那些只供智能调度自己使用。发布问题库收藏会自动收录（需分析师及以上）。</span><button class="btn btn-sm btn-ghost" :class="{'arm-on':Q.delArm==='corpus-sync'}" @click="Q.syncCorpus()" title="把「已发布到问题库、但不在语料里」的收藏补收进来（重复点幂等）"><span v-if="Q.delArm==='corpus-sync'" class="arm-txt">确认补收</span><span v-else><span v-html="Icons.download"></span> 补收已发布</span></button><button class="btn btn-sm btn-ghost" :class="{'arm-on':Q.delArm==='corpus-rebuild'}" @click="Q.rebuildCorpusIndex()" title="删掉向量集合、按当前语料全量重灌 —— 清掉幽灵向量（含入库时向量写失败的那些）"><span v-if="Q.delArm==='corpus-rebuild'" class="arm-txt">确认重建</span><span v-else><span v-html="Icons.refresh"></span> 重建索引</span></button></div><div v-if="!list.length" class="empty-state">语料库是空的 —— 在问题库里发布一条带 SQL 的收藏即可收录（需分析师及以上）；已被别的角色发布过的可在上方点「补收已发布」</div><div class="corpus-list"><div v-for="ex in list" :key="ex.id" class="corpus-row"><div class="corpus-row-head" @click="toggle(ex.id)"><span class="corpus-src" :class="isHuman(ex) ? 'curated' : 'auto'">{{ badge(ex) }}</span><span class="corpus-q" :title="ex.question">{{ ex.question }}</span><span v-if="isUnverified(ex)" class="corpus-badge-unverified" title="表名/字段不在当前空间默认库的白名单里（跨库收藏会落在这里）—— 已收录，但建议核对">待核</span><span class="corpus-id">{{ ex.id }}</span><button class="corpus-del" :class="{'arm-on':Q.delArm==='corpus:'+ex.id}" @click.stop="Q.deleteCorpusExample(ex.id)" :title="Q.delArm==='corpus:'+ex.id ? '再点一次确认删除' : '从语料库删除（该示例不再被检索）'"><span v-if="Q.delArm==='corpus:'+ex.id" class="arm-txt">确认删除</span><span v-else v-html="Icons.trash"></span></button></div><div v-if="expandedId===ex.id" class="corpus-detail"><div class="corpus-src-line"><template v-if="!ex.source">来源：{{ sourceOf(ex) }}（服务端未下发来源详情）</template><template v-else-if="ex.source.kind==='curated'"><span v-if="ex.source.unknown" class="corpus-src-warn">来源收藏这次读不出来（收藏服务异常，不等于被删除）—— 改动只落在语料里</span><span v-else-if="ex.source.missing" class="corpus-src-warn">来源收藏已被删除（这条成了孤儿）—— 改动只落在语料里</span><template v-else>来自收藏「<strong>{{ ex.source.name || '未命名' }}</strong>」<span v-if="ex.source.group"> · 分组：{{ ex.source.group }}</span><span v-if="ex.source.published"> · 已发布到问题库</span><span v-else class="corpus-src-warn"> · 已下架（改动不回写收藏）</span><span v-if="ex.source.favorited_at"> · 收藏于 {{ ex.source.favorited_at.slice(0,16) }}</span></template></template><template v-else-if="ex.source.kind==='auto' || ex.source.kind==='auto_agent'">自动沉淀的示例（未经人工审核，用户问答不召回）—— 编辑一次即转为人工</template><template v-else>手工添加的示例（没有来源收藏）</template></div><template v-if="Q._editCorpusId===ex.id"><label class="corpus-edit-label">问题</label><textarea class="corpus-edit" rows="2" v-model="Q._editCorpusQuestion" @keydown="onKey(ex,$event)"></textarea><label class="corpus-edit-label">SQL</label><textarea class="corpus-edit corpus-edit-sql" rows="7" v-model="Q._editCorpusSql" @keydown="onKey(ex,$event)"></textarea><div class="corpus-edit-actions"><span v-if="errId===ex.id" class="corpus-save-err">{{ errMsg }}</span><span v-else class="corpus-edit-hint">Ctrl / ⌘ + Enter 保存 · Esc 取消 —— 改的是收藏的问答内容，收藏卡片标题（名称）不变</span><button class="btn btn-sm btn-ghost" @click="cancelEdit">取消</button><button class="btn btn-sm btn-primary" :disabled="busyId===ex.id" @click="save(ex)">{{ busyId===ex.id ? '保存中…' : '保存' }}</button></div></template><template v-else><div class="corpus-sql-head"><span v-if="savedId===ex.id" class="corpus-saved">已保存 —— 模型下次检索即用新内容</span><button class="corpus-edit-btn" @click="edit(ex)" title="改这条示例的问题与 SQL（同步写回来源收藏，并立即更新向量索引）"><span class="icon-12" v-html="Icons.edit"></span> 编辑</button></div><pre class="corpus-sql">{{ ex.sql }}</pre></template></div></div></div></div>`,
 });
 
+/* 语义条目表单（术语 / 指标共用）—— **内联在条目卡片下方**展开（用户实测反馈）。
+   独立成组件的原因：同一份表单要出现在**两个位置**（编辑=紧贴那条卡下方 / 新增=列表顶部），
+   在父模板里复制两份迟早漂移。⛔ 别再把它挪回列表末尾：那样点哪条都一样、且看不出在编辑谁。 */
+app.component('semantic-item-form', {
+  props: { tab: String, form: Object, editing: Object, aclRoles: Array,
+    owners: { type: Array, default: () => [] } },
+  emits: ['save', 'remove', 'polish', 'toggle-role', 'close'],
+  methods: {
+    // 删除要两击：第一击只武装（.arm-on 红底 + 「确认删除」），第二击才真删。
+    // 用独立键 'semform'，与卡片右侧那个键互不串（切换键本来就会撤防）。
+    askRemove() { if (this.armDelete('semform')) this.$emit('remove'); },
+  },
+  template: `<div style="background:var(--bg);border:1px solid var(--primary);border-radius:10px;padding:14px">
+            <div style="font-size:11px;font-weight:600;color:var(--primary);margin-bottom:10px">
+              {{ editing?'编辑'+(tab==='terms'?'术语':'指标'):'新增'+(tab==='terms'?'术语':'指标') }}
+              <span @click="$emit('close')" style="float:right;cursor:pointer;font-size:16px;color:var(--text-dim)" title="收起">✕</span>
+            </div>
+            <template v-if="tab==='terms'">
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">名称 *</label><input v-model="form.name" placeholder="如: 高价值客户" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
+                <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">别名</label><input v-model="form.aliases" placeholder="VIP, 大客户" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
+              </div>
+              <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">一句话定义</label>
+              <div style="position:relative">
+                <input v-model="form.definition" placeholder="累计消费金额超过 10,000 的用户" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
+                <button @click="$emit('polish','definition')" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色"><span class="icon-12" v-html="Icons.sparkle"></span></button>
+              </div>
+              <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">SQL 片段</label>
+              <div style="position:relative">
+                <textarea v-model="form.sql_fragment" rows="3" placeholder="user_id IN (SELECT user_id FROM orders GROUP BY user_id HAVING SUM(amount) > 10000)" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:11px;font-family:var(--mono);resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
+                <button @click="$emit('polish','sql_fragment')" style="position:absolute;right:8px;top:8px;background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色"><span class="icon-12" v-html="Icons.sparkle"></span></button>
+              </div>
+              <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">标签</label>
+              <input v-model="form.tags" placeholder="用户, 分层" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
+            </template>
+            <template v-if="tab==='metrics'">
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">指标名 *</label><input v-model="form.name" placeholder="如: 毛利率" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
+                <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">别名</label><input v-model="form.aliases" placeholder="margin, 毛利" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
+              </div>
+              <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">SQL 表达式 *</label>
+              <div style="position:relative">
+                <textarea v-model="form.expr" rows="3" placeholder="(SUM(amount)-SUM(cost))/SUM(amount)*100" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:11px;font-family:var(--mono);resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
+                <button @click="$emit('polish','expr')" style="position:absolute;right:8px;top:8px;background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色"><span class="icon-12" v-html="Icons.sparkle"></span></button>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
+                <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">默认表</label><input v-model="form.default_table" placeholder="orders o" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
+                <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">默认过滤</label><input v-model="form.default_filter" placeholder="status='completed'" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
+              </div>
+              <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">指标定义（业务字典展示）</label>
+              <div style="position:relative">
+                <textarea v-model="form.definition" rows="2" placeholder="如: 毛利占营业收入的比例，反映业务盈利能力" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
+                <button @click="$emit('polish','definition')" style="position:absolute;right:8px;top:8px;background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色"><span class="icon-12" v-html="Icons.sparkle"></span></button>
+              </div>
+              <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)">
+                <div style="font-size:10px;color:var(--text-muted);margin-bottom:4px">口径治理：<span style="color:var(--text-dim)">用于业务字典与体检，⛔ 不进提示词（不花 token）</span></div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                  <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">责任人 / 部门</label><input v-model="form.owner" list="sem-owner-opts" maxlength="64" placeholder="可选用户名，也可手填 数据组 / 张三" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"><datalist id="sem-owner-opts"><option v-for="o in owners" :key="o" :value="o"></option></datalist><span style="font-size:9px;color:var(--text-dim)">候选=本空间用户；部门/小组请直接手填</span></div>
+                  <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">口径版本</label><input v-model="form.version" maxlength="32" placeholder="如: v1.2" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
+                <label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--text-muted);cursor:pointer"><input type="checkbox" v-model="form.published" style="accent-color:var(--primary)"> 发布到业务指标字典</label>
+                <span v-if="!form.published" style="font-size:10px;color:var(--text-dim)">草稿：业务侧字典不可见</span>
+                <span v-else style="font-size:10px;color:var(--success)">已发布：业务侧字典可见</span>
+              </div>
+              <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)">
+                <div style="font-size:10px;color:var(--text-muted);margin-bottom:4px">可见角色（指标级 ACL）：<span style="color:var(--text-dim)">不勾选 = 发布后全员可见</span></div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-muted);cursor:pointer;padding:3px 8px;border:1px solid var(--border);border-radius:12px" :style="{background:!form.visible_roles.length?'var(--primary-light)':'transparent'}"><input type="checkbox" :checked="!form.visible_roles.length" @change="form.visible_roles=[]" style="accent-color:var(--primary)"> 全员</label>
+                  <label v-for="r in aclRoles" :key="r.key" style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-muted);cursor:pointer;padding:3px 8px;border:1px solid var(--border);border-radius:12px" :style="{background:form.visible_roles.indexOf(r.key)>-1?'var(--primary-light)':'transparent'}"><input type="checkbox" :checked="form.visible_roles.indexOf(r.key)>-1" @change="$emit('toggle-role', r.key)" style="accent-color:var(--primary)"> {{ r.label }}</label>
+                </div>
+                <span v-if="form.visible_roles.length" style="font-size:10px;color:var(--danger);display:block;margin-top:4px">受限：仅 {{ form.visible_roles.join('、') }} 可见，其余角色在业务字典与自然语言查询中不可用</span>
+                <span v-else style="font-size:10px;color:var(--text-dim);display:block;margin-top:4px">不限角色：发布后所有角色可见可用</span>
+              </div>
+            </template>
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+              <button v-if="editing" @click="askRemove()" :class="{'arm-on':delArm==='semform'}" class="btn btn-sm btn-ghost" style="color:var(--danger)" :title="delArm==='semform' ? '再点一次确认删除' : '删除'"><span v-if="delArm==='semform'" class="arm-txt">确认删除</span><template v-else>${Icons.trash} 删除</template></button>
+              <button @click="$emit('save')" class="btn btn-sm btn-primary">${Icons.save} {{ editing?'保存':'添加' }}</button>
+            </div>
+          </div>`,
+});
+
 /* Semantic Modal */
 app.component('semantic-modal', {
   props: ['open'], emits: ['close'],
   data() { return { tab:'terms', sdata:{terms:[],metrics:[],relations:[]}, loading:false, aiBusy:false,
     selectedFolder:'', showNewFolder:false, newFolderName:'', showForm:false, search:'',
+    // 左栏宽度（拖动分隔条可调）。localStorage 只是界面偏好，读写失败一律回落 175。
+    folderWidth: (() => { try { const v = parseInt(localStorage.getItem('semantic.folderWidth') || '', 10); return (v >= 120 && v <= 420) ? v : 175; } catch(e) { return 175; } })(),
     selectedItems:[], batchMode:false, showBatchMove:false, testQuery:'', testResult:null,
     suggestions:[], showSuggest:false, suggestLoading:false,
     // ④ 语义包（原「技能包」，为「技能」让名）：packs 来自 GET /api/v1/skill-packs（**含未装的**，未装的显示为可装 chip）；
     // packBusy 是正在装卸的 pack_id，用来禁用那一个 chip 的重复点击。
     packs:[], packBusy:'',
+    // P1a 指标体检：只读报告，⛔ 不阻断发布（docs/data-governance-product-design.md §6.5）
+    lint:{items:[],total:0,errors:0,warnings:0}, lintOpen:false, lintLoading:false,
+    // 责任人候选（本空间用户）。**只是候选项**：⛔ 不校验、不拦手填 —— 责任人允许是部门/小组。
+    owners:[], ownersLoaded:false,
     aclRoles:[{key:'viewer',label:'业务访客'},{key:'editor',label:'数据编辑'},{key:'analyst',label:'分析师'}],
     editing:null, form:{name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:'',
       expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,
       visible_roles:[],from_col:'',to_col:'',join_type:'LEFT JOIN',description:''} }; },
   computed: {
+    ownerOptions() {
+      // 候选 = 本空间用户 + 已有指标里出现过的责任人（含手填的部门/小组），去重保序。
+      const out = [...(this.owners || [])];
+      (this.sdata.metrics || []).forEach(m => {
+        const o = (m.owner || '').trim();
+        if (o && out.indexOf(o) < 0) out.push(o);
+      });
+      return out;
+    },
     folders() {
       // 保持存储顺序 + 追加数据中出现的未存储分组
       const stored = this.tab==='terms'?(this.sdata.term_folders||[]):(this.sdata.metric_folders||[]);
@@ -2277,18 +2375,61 @@ app.component('semantic-modal', {
     },
   },
   methods: {
-    async load() { this.loading=true; this.sdata={terms:[],metrics:[],relations:[],term_folders:[],metric_folders:[]}; try{this.sdata=await fetch('/api/v1/semantic').then(r=>r.json()); this.sdata.term_folders=this.sdata.term_folders||[]; this.sdata.metric_folders=this.sdata.metric_folders||[]; try{this.stats=await fetch('/api/v1/semantic/stats').then(r=>r.json());}catch(e){this.stats={};} }catch(e){} this.loading=false; this.loadPacks(); },
+    async load() { this.loading=true; this.sdata={terms:[],metrics:[],relations:[],term_folders:[],metric_folders:[]}; try{this.sdata=await fetch('/api/v1/semantic').then(r=>r.json()); this.sdata.term_folders=this.sdata.term_folders||[]; this.sdata.metric_folders=this.sdata.metric_folders||[]; try{this.stats=await fetch('/api/v1/semantic/stats').then(r=>r.json());}catch(e){this.stats={};} }catch(e){} this.loading=false; this.loadPacks(); this.loadOwners(); },
     heat(id) { const n= (this.stats||{})[id]||0; const f=(c)=>'<span class="sem-heat">'+Array(c).fill(Icons.flame).join('')+'</span>'; if(n>=20)return f(3); if(n>=10)return f(2); if(n>=5)return f(1); return ''; },
-    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,visible_roles:[],from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; },
+    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; },
     selectFolder(f) { this.selectedFolder=f; this.resetForm(); this.showSuggest=false; this.suggestions=[]; this.selectedItems=[]; this.batchMode=false; },
     toggleSelect(item) { const idx=this.selectedItems.findIndex(x=>x.id===item.id); if(idx>=0) this.selectedItems.splice(idx,1); else this.selectedItems.push(item); this.batchMode=this.selectedItems.length>0; },
     toggleSelectAll() { if(this.selectedItems.length===this.folderItems.length) this.selectedItems=[]; else this.selectedItems=[...this.folderItems]; this.batchMode=this.selectedItems.length>0; },
     async batchDelete() { const t=this.tab==='terms'?'term':'metric'; for(const item of this.selectedItems){await fetch('/api/v1/semantic/'+t+'s/'+item.id,{method:'DELETE'});} this.selectedItems=[];this.batchMode=false; await this.load(); },
     toggleBatchMove() { this.showBatchMove=!this.showBatchMove; },
     async batchMoveTo(cat) { const t=this.tab==='terms'?'term':'metric'; for(const item of this.selectedItems){await fetch('/api/v1/semantic/'+t+'s/'+item.id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({category:cat})});} this.selectedItems=[];this.batchMode=false;this.showBatchMove=false; await this.load(); },
+    async runLint() {
+      // 指标体检：只报告缺什么，⛔ 不拦发布。失败要把话说出来（api 自身一字不弹）
+      this.lintLoading = true;
+      try {
+        const r = await fetch('/api/v1/semantic/lint');
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        this.lint = await r.json();
+        this.lintOpen = true;
+      } catch(e) {
+        Q.toast('体检失败：' + ((e && e.message) || e), 'error');
+      } finally {
+        this.lintLoading = false;
+      }
+    },
     editTerm(t) { this.resetForm(); this.editing={type:'term',id:t.id}; Object.assign(this.form,t); this.showForm=true; },
     editMetric(m) { this.resetForm(); this.editing={type:'metric',id:m.id}; Object.assign(this.form,m); this.showForm=true; },
     editRelation(r) { this.resetForm(); this.editing={type:'relation',id:r.id}; Object.assign(this.form,r); this.showForm=true; },
+    // 点条目 = 展开/收起（展开态由卡片底色 + ▾/▸ 指示；用户实测：原先看不出哪一条在编辑）
+    openEdit(item) { this.tab==='terms' ? this.editTerm(item) : this.editMetric(item); },
+    toggleEdit(item) {
+      const same = this.showForm && this.editing && this.editing.id === item.id;
+      if (same) { this.showForm = false; this.editing = null; } else { this.openEdit(item); }
+    },
+    closeForm() { this.showForm = false; this.editing = null; },
+    // 左栏宽度：拖动分隔条调整（120~420），双击复位；记住上次宽度（纯界面偏好）
+    startFolderDrag(e) {
+      if (!e || e.button !== 0) return;
+      const startX = e.clientX, startW = this.folderWidth;
+      const move = (ev) => {
+        this.folderWidth = Math.max(120, Math.min(420, startW + (ev.clientX - startX)));
+      };
+      const up = () => {
+        document.removeEventListener('mousemove', move);
+        document.removeEventListener('mouseup', up);
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        this.saveFolderWidth();
+      };
+      document.addEventListener('mousemove', move);
+      document.addEventListener('mouseup', up);
+      // 拖动时锁光标/禁选中，否则指针一离开那条 6px 就变成文本光标
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+    },
+    resetFolderWidth() { this.folderWidth = 175; this.saveFolderWidth(); },
+    saveFolderWidth() { try { localStorage.setItem('semantic.folderWidth', String(this.folderWidth)); } catch(e) {} },
     newItem() { this.resetForm(); this.form.category=this.selectedFolder; this.showForm=true; },
     toggleAclRole(key) { const i=this.form.visible_roles.indexOf(key); if(i>=0) this.form.visible_roles.splice(i,1); else this.form.visible_roles.push(key); },
     async save() {
@@ -2303,12 +2444,30 @@ app.component('semantic-modal', {
       if (isNew) {
         // 持续新增：清空表单但保留分组
         this.editing = null;
-        this.form = {name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,visible_roles:[],from_col:'',to_col:'',join_type:'LEFT JOIN',description:''};
+        this.form = {name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''};
       } else {
         this.resetForm();
       }
     },
     async del() { if(!this.editing)return; await fetch('/api/v1/semantic/'+this.tab+'/'+this.editing.id,{method:'DELETE'}); this.resetForm(); await this.load(); },
+    async loadOwners() {
+      // 责任人候选：只影响输入框的下拉提示。读不到 ⇒ 静默空着（手填照旧可用），⛔ 不弹错。
+      if (this.ownersLoaded) return;
+      this.ownersLoaded = true;
+      try {
+        const r = await fetch('/api/v1/semantic/owners');
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const d = await r.json();
+        this.owners = Array.isArray(d.items) ? d.items : [];
+      } catch(e) { this.owners = []; }
+    },
+    async delClick(item) {
+      // 卡片右侧的删除：第一击只武装，第二击才发请求（原先是单击直删）
+      if (!this.armDelete('sem:' + this.tab + ':' + item.id)) return;
+      if (this.editing && this.editing.id === item.id) this.closeForm();
+      await fetch('/api/v1/semantic/' + this.tab + '/' + item.id, { method:'DELETE' });
+      await this.load();
+    },
     async autoDiscover() {
       try {
         const r = await fetch('/api/v1/semantic/auto-discover', { method:'POST' });
@@ -2476,27 +2635,45 @@ app.component('semantic-modal', {
       <!-- 语料 tab：把原来左栏那枚独立入口搬进来（2026-09-27 用户拍板）。🔴 门用 can('template')（后端 GET /examples 同档），⛔ 它**不能比弹窗自己的门（can('semantic')）更高** —— 否则这一屏对某些角色永久不可达；今天两者都是 60。⚠️ 本段是模板字符串里的 HTML 注释，**不能出现反引号**。 -->
       <button v-if="App.can('template')" @click="tab='corpus'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='corpus'?'var(--primary)':'transparent'),color:tab==='corpus'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='corpus'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.cube"></span> 语料</button>
     </div>
-<div v-if="['terms','metrics'].includes(tab)" style="display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap"><span style="font-size:10px;color:var(--text-dim)">语义包:</span><span v-for="p in packs" :key="p.pack_id" style="display:inline-flex;align-items:center;gap:2px"><button @click="installPack(p)" :disabled="packBusy===p.pack_id" :title="(p.description||'')+(p.installed?('（已装 v'+p.installed_version+(p.updatable?('，可更新到 v'+p.version):'')+'）'):('（未安装，共 '+(p.counts.terms+p.counts.metrics+p.counts.relations)+' 条）'))+' · 安装/更新不覆盖你改过或手工创建的同名词条'" :style="packChipStyle(p)" @mouseenter="$event.currentTarget.style.opacity='.8'" @mouseleave="$event.currentTarget.style.opacity='1'">{{ p.name }}<template v-if="p.installed"> ✓{{ p.installed_version }}</template><template v-if="p.updatable"> ↑{{ p.version }}</template></button><button v-if="p.installed" class="pack-del" :class="{'arm-on':delArm==='pack:'+p.pack_id}" @click="uninstallPack(p)" :disabled="packBusy===p.pack_id" :title="delArm==='pack:'+p.pack_id ? '再点一次确认删除' : '卸载（只删该包带来的术语/指标/表关联，你手工创建的不受影响）'"><span v-if="delArm==='pack:'+p.pack_id" class="arm-txt">确认删除</span><span v-else>✕</span></button></span><span v-if="!packs.length" style="font-size:10px;color:var(--text-dim)">加载中…</span><span style="flex:1"></span><button @click="exportSemantic()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.upload"></span> 导出</button><button @click="importSemanticFile()" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.download"></span> Excel</button></div>
+<div v-if="['terms','metrics'].includes(tab)" style="display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap"><span style="font-size:10px;color:var(--text-dim)">语义包:</span><span v-for="p in packs" :key="p.pack_id" style="display:inline-flex;align-items:center;gap:2px"><button @click="installPack(p)" :disabled="packBusy===p.pack_id" :title="(p.description||'')+(p.installed?('（已装 v'+p.installed_version+(p.updatable?('，可更新到 v'+p.version):'')+'）'):('（未安装，共 '+(p.counts.terms+p.counts.metrics+p.counts.relations)+' 条）'))+' · 安装/更新不覆盖你改过或手工创建的同名词条'" :style="packChipStyle(p)" @mouseenter="$event.currentTarget.style.opacity='.8'" @mouseleave="$event.currentTarget.style.opacity='1'">{{ p.name }}<template v-if="p.installed"> ✓{{ p.installed_version }}</template><template v-if="p.updatable"> ↑{{ p.version }}</template></button><button v-if="p.installed" class="pack-del" :class="{'arm-on':delArm==='pack:'+p.pack_id}" @click="uninstallPack(p)" :disabled="packBusy===p.pack_id" :title="delArm==='pack:'+p.pack_id ? '再点一次确认删除' : '卸载（只删该包带来的术语/指标/表关联，你手工创建的不受影响）'"><span v-if="delArm==='pack:'+p.pack_id" class="arm-txt">确认删除</span><span v-else>✕</span></button></span><span v-if="!packs.length" style="font-size:10px;color:var(--text-dim)">加载中…</span><span style="flex:1"></span><button @click="exportSemantic()" title="导出本空间的术语/指标为 Excel" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.download"></span> 导出</button><button @click="importSemanticFile()" title="从 Excel 导入术语/指标" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.upload"></span> 导入</button></div>
     <!-- ⚠️ 这一屏的三处 tab 判据原先都是**否定式**（「tab 不等于 relations」那种写法）：
          **加一个 tab 就得记得再排除一次** —— 语料 tab 就是这么漏的（同屏三处里两处记得排除、
          一处没排）；而且写错只会多一块或少一块面板，构建与模板编译都照样全绿。
          现在一律**正向枚举**（见下方三处），并由 tests/test_portal_templates_compile.py 的
          test_no_negated_tab_predicate_in_semantic_modal 把否定式判据整个禁掉。
          ⚠️ 这是**有意的收紧**：搜索框那处（原本只排除 corpus）语义等价，也一并改成枚举。 -->
-    <div v-show="!loading && ['terms','metrics','relations'].includes(tab)" style="display:flex;gap:6px;padding:6px 0"><input v-model="search" placeholder="搜索术语/指标..." style="flex:1;font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)"><button v-if="search" @click="search=''" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer">✕ 清除</button></div>
+    <div v-show="!loading && ['terms','metrics','relations'].includes(tab)" style="display:flex;gap:6px;padding:6px 0"><input v-model="search" placeholder="搜索术语/指标..." style="flex:1;font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)"><button v-if="search" @click="search=''" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer">✕ 清除</button><button v-if="tab==='metrics'" @click="runLint()" :disabled="lintLoading" style="font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);cursor:pointer;white-space:nowrap" title="口径体检：检查全部已发布指标，只报告不阻断发布"><span class="icon-12" v-html="Icons.activity"></span> {{ lintLoading?'检查中…':'体检' }}</button></div>
+    <!-- 口径体检结果（P1a）。⛔ 不阻断发布：这是报告，不是闸门 -->
+    <div v-if="tab==='metrics' && lintOpen" style="margin:4px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:11px">
+      <div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border)">
+        <span style="font-weight:600">口径体检</span>
+        <span :style="{color:lint.errors?'var(--danger-text,#991b1b)':'var(--text-dim)'}">{{ lint.errors }} 错误 · {{ lint.warnings }} 提示</span>
+        <span style="margin-left:auto;font-size:10px;color:var(--text-dim)">只报告，不影响发布</span>
+        <button @click="lintOpen=false" style="border:none;background:none;color:var(--text-dim);cursor:pointer;font-size:13px">✕</button>
+      </div>
+      <div v-if="!lint.total" style="padding:12px;color:var(--text-dim)">没有发现口径问题</div>
+      <div v-else style="max-height:180px;overflow-y:auto">
+        <div v-for="(i,idx) in lint.items" :key="idx" style="display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border)">
+          <span :style="{flexShrink:0,fontSize:'9px',padding:'1px 6px',borderRadius:'10px',background:i.level==='error'?'var(--danger-bg,#fee2e2)':'var(--warning-bg,#fef3c7)',color:i.level==='error'?'var(--danger-text,#991b1b)':'var(--warning-text,#92400e)'}">{{ i.level==='error'?'错误':'提示' }}</span>
+          <span style="font-weight:600;flex-shrink:0;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ i.name }}</span>
+          <span style="color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="i.message">{{ i.message }}</span>
+        </div>
+      </div>
+    </div>
     <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span> 加载中...</div>
     <div v-else style="flex:1;overflow-y:auto;margin-top:10px">
       <!-- 术语/指标：左右布局 -->
       <div v-if="['terms','metrics'].includes(tab)" style="display:flex;gap:0;height:100%">
-        <div style="width:175px;border-right:1px solid var(--border);overflow-y:auto;flex-shrink:0;padding-right:10px;display:flex;flex-direction:column">
+        <!-- 左栏宽度可拖（双击复位）。⛔ 别写死 175px —— 「新建分组」那行的「创建」按钮会被挤没 -->
+        <div :style="{width:folderWidth+'px'}" style="border-right:1px solid var(--border);overflow-y:auto;flex-shrink:0;padding-right:10px;display:flex;flex-direction:column">
           <div style="font-size:9px;color:var(--text-dim);padding:0 8px 6px;letter-spacing:.5px;text-transform:uppercase">分组目录</div>
           <div v-if="!showNewFolder" style="margin-bottom:8px">
             <button @click="showNewFolder=true;newFolderName=''" style="width:100%;padding:6px;border:1px dashed var(--primary);border-radius:6px;background:var(--primary-light);color:var(--primary);cursor:pointer;font-size:11px;text-align:center;transition:all .15s">+ 新建分组</button>
           </div>
           <div v-if="showNewFolder" style="display:flex;gap:4px;margin-bottom:8px">
-            <input v-model="newFolderName" @keydown.enter="createFolder()" @keydown.escape="showNewFolder=false;newFolderName=''" placeholder="分组名称" autofocus style="flex:1;font-size:11px;padding:5px 8px;border:1px solid var(--primary);border-radius:4px;outline:none;background:var(--bg);color:var(--text)">
-            <button @click="createFolder()" style="font-size:11px;border:none;border-radius:4px;background:var(--primary);color:#fff;cursor:pointer;padding:5px 10px;white-space:nowrap">创建</button>
-            <button @click="showNewFolder=false" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer;padding:5px 4px">✕</button>
+            <input v-model="newFolderName" @keydown.enter="createFolder()" @keydown.escape="showNewFolder=false;newFolderName=''" placeholder="分组名称" autofocus style="flex:1;min-width:0;font-size:11px;padding:5px 8px;border:1px solid var(--primary);border-radius:4px;outline:none;background:var(--bg);color:var(--text)">
+            <button @click="createFolder()" style="flex-shrink:0;font-size:11px;border:none;border-radius:4px;background:var(--primary);color:#fff;cursor:pointer;padding:5px 10px;white-space:nowrap">创建</button>
+            <button @click="showNewFolder=false" style="flex-shrink:0;font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer;padding:5px 4px">✕</button>
           </div>
           <div v-for="f in folders" :key="f" @click="selectFolder(f)" style="padding:7px 10px;cursor:pointer;border-radius:6px;font-size:12px;margin-bottom:2px;display:flex;align-items:center;gap:6px;transition:all .1s" :style="{background:selectedFolder===f?'var(--primary-light)':'transparent',color:selectedFolder===f?'var(--primary)':'var(--text)'}">
             <span><span class="icon-14" v-html="selectedFolder===f?Icons.folderOpen:Icons.folder"></span></span>
@@ -2504,6 +2681,7 @@ app.component('semantic-modal', {
             <span style="font-size:9px;color:var(--text-dim);flex-shrink:0">{{ (tab==='terms'?sdata.terms:sdata.metrics).filter(x=>x.category===f).length }}</span>
           </div>
         </div>
+        <div @mousedown.prevent="startFolderDrag" @dblclick="resetFolderWidth()" title="拖动调整左栏宽度，双击恢复默认" style="width:6px;flex-shrink:0;cursor:col-resize;align-self:stretch;background:linear-gradient(90deg,transparent 2px,var(--border) 2px,var(--border) 4px,transparent 4px)"></div>
         <div style="flex:1;overflow-y:auto;padding-left:14px;display:flex;flex-direction:column;gap:10px">
           <div v-if="!selectedFolder" style="flex:1;display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:13px">
             <div style="text-align:center"><div style="margin-bottom:8px;opacity:.4"><span class="big-ico" v-html="Icons.folder"></span></div><div>选择左侧分组或新建一个</div></div>
@@ -2515,21 +2693,30 @@ app.component('semantic-modal', {
             <button @click="aiSuggest()" style="padding:5px 10px;border:1px dashed var(--primary);border-radius:5px;background:none;color:var(--primary);cursor:pointer;font-size:10px;white-space:nowrap;display:inline-flex;align-items:center;gap:4px" title="AI 根据分组和已有数据生成建议"><span class="icon-12" v-html="Icons.robot"></span> 生成</button>
             <button @click="newItem()" style="margin-left:auto;padding:5px 12px;border:none;border-radius:5px;background:var(--primary);color:#fff;cursor:pointer;font-size:11px;font-weight:500">+ 新增</button>
           </div>
+          <!-- 新增表单贴在分组标题下（编辑表单则贴在对应卡片下方，见列表内 semantic-item-form） -->
+          <semantic-item-form v-if="showForm && !editing" :tab="tab" :form="form" :editing="editing" :acl-roles="aclRoles" :owners="ownerOptions" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @close="closeForm"></semantic-item-form>
           <!-- 条目卡片 -->
           <div v-if="folderItems.length" style="display:flex;flex-direction:column;gap:4px">
-            <div v-for="item in folderItems" :key="item.id" style="padding:10px 12px;cursor:pointer;border-radius:8px;border:1px solid var(--border);font-size:12px;display:flex;align-items:center;gap:8px;transition:all .15s;background:var(--surface)" :style="{borderColor:editing&&editing.id===item.id?'var(--primary)':selectedItems.some(x=>x.id===item.id)?'var(--primary)':'var(--border)'}">
+            <template v-for="item in folderItems" :key="item.id">
+            <div @click="toggleEdit(item)" style="padding:10px 12px;cursor:pointer;border-radius:8px;border:1px solid var(--border);font-size:12px;display:flex;align-items:center;gap:8px;transition:all .15s" :style="{background:editing&&editing.id===item.id?'var(--primary-light)':'var(--surface)',borderColor:editing&&editing.id===item.id?'var(--primary)':selectedItems.some(x=>x.id===item.id)?'var(--primary)':'var(--border)'}">
               <input type="checkbox" :checked="selectedItems.some(x=>x.id===item.id)" @click.stop="toggleSelect(item)" style="flex-shrink:0;accent-color:var(--primary);cursor:pointer">
-              <div @click="tab==='terms'?editTerm(item):editMetric(item)" style="display:flex;align-items:center;gap:8px;flex:1;min-width:0">
+              <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:0">
               <span class="icon-14" style="flex-shrink:0"><span v-html="tab==='terms'?Icons.prompt:Icons.barChart"></span></span>
               <div style="flex:1;min-width:0">
                 <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" v-html="highlight(item.name)"></div><span v-if="tab==='metrics'" :style="{flexShrink:0,fontSize:'9px',padding:'1px 6px',borderRadius:'10px',marginLeft:'4px',background:item.published?'var(--success)':'var(--border)',color:item.published?'#fff':'var(--text-dim)'}">{{ item.published?'已发布':'草稿' }}</span><span v-if="tab==='metrics' && (item.visible_roles||[]).length" style="flex-shrink:0;font-size:9px;padding:1px 6px;border-radius:10px;margin-left:4px;background:var(--warning-bg,#fef3c7);color:var(--warning-text,#92400e)" :title="'仅 '+item.visible_roles.join('、')+' 可见'">受限</span><span v-if="heat(item.id)" style="font-size:10px;flex-shrink:0;margin-left:4px" :title="'命中 '+(stats[item.id]||0)+' 次'" v-html="heat(item.id)"></span>
                 <div v-if="item.aliases" style="font-size:9px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ item.aliases }}</div>
                 <div v-if="item.definition" style="font-size:9px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px">{{ item.definition }}</div>
+                <div v-if="tab==='metrics' && (item.owner || item.version)" style="font-size:9px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px" title="口径治理：责任人与版本"><span v-html="Icons.user" style="margin-right:2px"></span>{{ item.owner || '—' }}<span v-if="item.version"> · {{ item.version }}</span></div>
               </div>
-              <button @click.stop="tab==='terms'?editTerm(item):editMetric(item);del()" style="background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:13px;padding:2px 4px;flex-shrink:0;opacity:0;transition:opacity .15s" :style="{opacity:''}">${Icons.trash}</button>
-            </div>
+              <!-- 删除两击：第一击武装（红底 + 「确认删除」），第二击才删；武装态必须显形，别让它停在 opacity:0 -->
+              <button @click.stop="delClick(item)" :class="{'arm-on':delArm==='sem:'+tab+':'+item.id}" :title="delArm==='sem:'+tab+':'+item.id ? '再点一次确认删除' : '删除'" style="background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:12px;padding:2px 6px;flex-shrink:0;transition:opacity .15s" :style="{opacity: delArm==='sem:'+tab+':'+item.id ? '1' : ''}"><span v-if="delArm==='sem:'+tab+':'+item.id" class="arm-txt">确认删除</span><span v-else v-html="Icons.trash"></span></button>
               </div>
+              <!-- 展开/收起指示：这一条正在编辑时给 ▾ 且卡片换底，⛔ 别再让用户自己找表单在哪 -->
+              <span style="flex-shrink:0;color:var(--text-dim);display:inline-flex;align-items:center" :title="editing&&editing.id===item.id?'收起编辑':'展开编辑'" v-html="editing&&editing.id===item.id?Icons.chevronDown:Icons.chevronRight"></span>
             </div>
+            <semantic-item-form v-if="showForm && editing && editing.id===item.id" :tab="tab" :form="form" :editing="editing" :acl-roles="aclRoles" :owners="ownerOptions" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @close="closeForm"></semantic-item-form>
+            </template>
+          </div>
           </template>
           <!-- 批量工具栏 -->
           <div v-if="batchMode" style="display:flex;flex-direction:column;gap:6px;padding:8px 12px;background:var(--primary-light);border-radius:8px;font-size:11px">
@@ -2561,69 +2748,6 @@ app.component('semantic-modal', {
                 <input v-model="sug.alias" placeholder="别名" style="width:80px;font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none">
                 <button @click="sug.editing=false" style="background:none;border:none;cursor:pointer;font-size:14px;color:var(--primary);flex-shrink:0">✓</button>
               </template>
-            </div>
-          </div>
-          <!-- 表单 -->
-          <div v-if="showForm" style="background:var(--bg);border:1px solid var(--primary);border-radius:10px;padding:14px;margin-top:4px">
-            <div style="font-size:11px;font-weight:600;color:var(--primary);margin-bottom:10px">
-              {{ editing?'编辑'+(tab==='terms'?'术语':'指标'):'新增'+(tab==='terms'?'术语':'指标') }}
-              <span v-if="editing" @click="editing=null;showForm=false" style="float:right;cursor:pointer;font-size:16px;color:var(--text-dim)">✕</span>
-            </div>
-            <template v-if="tab==='terms'">
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-                <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">名称 *</label><input v-model="form.name" placeholder="如: 高价值客户" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
-                <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">别名</label><input v-model="form.aliases" placeholder="VIP, 大客户" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
-              </div>
-              <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">一句话定义</label>
-              <div style="position:relative">
-                <input v-model="form.definition" placeholder="累计消费金额超过 10,000 的用户" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
-                <button @click="aiPolish('definition')" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色"><span class="icon-12" v-html="Icons.sparkle"></span></button>
-              </div>
-              <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">SQL 片段</label>
-              <div style="position:relative">
-                <textarea v-model="form.sql_fragment" rows="3" placeholder="user_id IN (SELECT user_id FROM orders GROUP BY user_id HAVING SUM(amount) > 10000)" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:11px;font-family:var(--mono);resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
-                <button @click="aiPolish('sql_fragment')" style="position:absolute;right:8px;top:8px;background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色"><span class="icon-12" v-html="Icons.sparkle"></span></button>
-              </div>
-              <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">标签</label>
-              <input v-model="form.tags" placeholder="用户, 分层" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
-            </template>
-            <template v-if="tab==='metrics'">
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-                <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">指标名 *</label><input v-model="form.name" placeholder="如: 毛利率" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
-                <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">别名</label><input v-model="form.aliases" placeholder="margin, 毛利" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
-              </div>
-              <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">SQL 表达式 *</label>
-              <div style="position:relative">
-                <textarea v-model="form.expr" rows="3" placeholder="(SUM(amount)-SUM(cost))/SUM(amount)*100" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:11px;font-family:var(--mono);resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
-                <button @click="aiPolish('expr')" style="position:absolute;right:8px;top:8px;background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色"><span class="icon-12" v-html="Icons.sparkle"></span></button>
-              </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
-                <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">默认表</label><input v-model="form.default_table" placeholder="orders o" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
-                <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">默认过滤</label><input v-model="form.default_filter" placeholder="status='completed'" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
-              </div>
-              <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">指标定义（业务字典展示）</label>
-              <div style="position:relative">
-                <textarea v-model="form.definition" rows="2" placeholder="如: 毛利占营业收入的比例，反映业务盈利能力" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
-                <button @click="aiPolish('definition')" style="position:absolute;right:8px;top:8px;background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色"><span class="icon-12" v-html="Icons.sparkle"></span></button>
-              </div>
-              <div style="display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap">
-                <label style="display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--text-muted);cursor:pointer"><input type="checkbox" v-model="form.published" style="accent-color:var(--primary)"> 发布到业务指标字典</label>
-                <span v-if="!form.published" style="font-size:10px;color:var(--text-dim)">草稿：业务侧字典不可见</span>
-                <span v-else style="font-size:10px;color:var(--success)">已发布：业务侧字典可见</span>
-              </div>
-              <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)">
-                <div style="font-size:10px;color:var(--text-muted);margin-bottom:4px">可见角色（指标级 ACL）：<span style="color:var(--text-dim)">不勾选 = 发布后全员可见</span></div>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                  <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-muted);cursor:pointer;padding:3px 8px;border:1px solid var(--border);border-radius:12px" :style="{background:!form.visible_roles.length?'var(--primary-light)':'transparent'}"><input type="checkbox" :checked="!form.visible_roles.length" @change="form.visible_roles=[]" style="accent-color:var(--primary)"> 全员</label>
-                  <label v-for="r in aclRoles" :key="r.key" style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-muted);cursor:pointer;padding:3px 8px;border:1px solid var(--border);border-radius:12px" :style="{background:form.visible_roles.indexOf(r.key)>-1?'var(--primary-light)':'transparent'}"><input type="checkbox" :checked="form.visible_roles.indexOf(r.key)>-1" @change="toggleAclRole(r.key)" style="accent-color:var(--primary)"> {{ r.label }}</label>
-                </div>
-                <span v-if="form.visible_roles.length" style="font-size:10px;color:var(--danger);display:block;margin-top:4px">受限：仅 {{ form.visible_roles.join('、') }} 可见，其余角色在业务字典与自然语言查询中不可用</span>
-                <span v-else style="font-size:10px;color:var(--text-dim);display:block;margin-top:4px">不限角色：发布后所有角色可见可用</span>
-              </div>
-            </template>
-            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
-              <button v-if="editing" @click="del()" class="btn btn-sm btn-ghost" style="color:var(--danger)">${Icons.trash} 删除</button>
-              <button @click="save" class="btn btn-sm btn-primary">${Icons.save} {{ editing?'保存':'添加' }}</button>
             </div>
           </div>
         </div>
@@ -2678,10 +2802,11 @@ app.component('semantic-modal', {
 /* Datasource Modal —— 空间级多数据源管理 */
 app.component('datasource-modal', {
   props: ['open'], emits: ['close'],
-  data() { return { list: [], loading:false, editing:null, showForm:false, testing:false, testResult:null, scopeDs:null,
+  data() { return { list: [], loading:false, editing:null, showForm:false, testing:false, testResult:null, scopeDs:null, catalogDs:null,
     form:{ name:'', db_type:'mysql', host:'localhost', port:'3306', user:'', pass:'', db_name:'' } }; },
   methods: {
     openScope(d) { this.scopeDs = d; },
+    openCatalog(d) { this.catalogDs = d; },
     async load() {
       this.loading = true;
       try {
@@ -2774,11 +2899,13 @@ app.component('datasource-modal', {
         </div>
         <button class="btn btn-sm" @click="testConn(d.id)" :disabled="testing" title="用存储的凭据测试连接">{{ testing ? '…' : '测试' }}</button>
         <button class="btn btn-sm" @click="openScope(d)" title="勾选参与问答的业务表">表范围</button>
+        <button class="btn btn-sm" @click="openCatalog(d)" title="查看表/列结构与仓内引用（只读）">目录</button>
         <button class="btn btn-sm" @click="editItem(d)">编辑</button>
         <button class="btn btn-sm" :class="{'arm-on':delArm==='ds:'+d.id}" style="color:#dc2626;border-color:#dc2626" @click="del(d)" :title="delArm==='ds:'+d.id ? '再点一次确认删除' : '删除数据源（当前连接将断开）'"><span v-if="delArm==='ds:'+d.id" class="arm-txt">确认删除</span><template v-else>删除</template></button>
       </div>
     </div>
     <ds-scope-modal v-if="scopeDs" :open="true" :ds="scopeDs" @close="scopeDs=null" @saved="scopeDs=null;load()"></ds-scope-modal>
+    <ds-catalog-modal v-if="catalogDs" :open="true" :ds="catalogDs" @close="catalogDs=null"></ds-catalog-modal>
   </div></div>`,
 });
 
@@ -2888,15 +3015,236 @@ app.component('ds-scope-modal', {
   </div></div>`,
 });
 
+/* 数据地图 Modal（P1b）—— 表/列结构 + 仓内引用，只读。
+   口径见 docs/data-governance-product-design.md §7：
+   - 引用失败显示「—」（后端给 null），⛔ 不显示 0；
+   - 表范围白名单之外的表后端就不返回，这里⛔ 不做「显示全部」开关。 */
+app.component('ds-catalog-modal', {
+  props: ['open', 'ds'], emits: ['close'],
+  data() { return { dbName:'', dbList:[], tables:[], refs:{}, selected:'', search:'',
+    loading:false, error:'', cachedAt:'', elapsedMs:0, truncated:false, totalTables:0,
+    scopeLimited:false, scopeSize:null }; },
+  computed: {
+    filtered() {
+      const q = (this.search || '').toLowerCase();
+      if (!q) return this.tables;
+      return this.tables.filter(t => (t.name||'').toLowerCase().includes(q) || (t.comment||'').toLowerCase().includes(q));
+    },
+    cur() { return this.tables.find(t => t.name === this.selected) || null; },
+    curRefs() { return (this.cur && this.refs[this.cur.name]) || {}; },
+    refRows() {
+      const r = this.curRefs;
+      return [['metrics','指标'], ['terms','术语'], ['relations','关联'], ['favorites','收藏'], ['fewshot','语料']]
+        .map(([key, label]) => {
+          const total = r[key + '_total'];
+          return { key, label, total: (total === null || total === undefined) ? '—' : total, names: r[key] || [] };
+        });
+    },
+  },
+  methods: {
+    async load(refresh) {
+      if (!this.ds) return;
+      this.loading = true; this.error = '';
+      try {
+        if (!this.ds.db_name) {
+          // 实例级数据源：先出库下拉（与「表范围」同一份接口）
+          if (!this.dbList.length) {
+            const r0 = await fetch('/api/v1/admin/datasources/' + this.ds.id + '/databases');
+            const d0 = await r0.json();
+            this.dbList = Array.isArray(d0.databases) ? d0.databases.filter(Boolean) : [];
+          }
+          if (!this.dbName) this.dbName = this.dbList.length ? this.dbList[0] : '';
+        } else {
+          this.dbList = []; this.dbName = this.ds.db_name;
+        }
+        if (!this.dbName) { this.error = '该数据源没有可用的库'; this.tables = []; this.loading = false; return; }
+        const url = '/api/v1/admin/datasources/' + this.ds.id + '/catalog?db_name=' +
+          encodeURIComponent(this.dbName) + (refresh ? '&refresh=1' : '');
+        const r = await fetch(url);
+        let d = {};
+        try { d = await r.json(); } catch(_) {}
+        if (!r.ok) {
+          // 🔴 连不上/超时要显示失败，⛔ 不是一张空表（空表会被读成「这个库没有表」）
+          this.error = (d && d.detail) || ('HTTP ' + r.status);
+          this.tables = []; this.refs = {};
+        } else {
+          this.tables = d.tables || [];
+          this.refs = d.refs || {};
+          this.cachedAt = d.cached_at || '';
+          this.elapsedMs = d.elapsed_ms || 0;
+          this.truncated = !!d.truncated;
+          this.totalTables = d.total_tables || 0;
+          this.scopeLimited = !!d.scope_limited;
+          this.scopeSize = d.scope_size;
+          if (!this.selected || !this.tables.some(t => t.name === this.selected)) {
+            this.selected = this.tables.length ? this.tables[0].name : '';
+          }
+        }
+      } catch(e) {
+        this.error = '请求失败：' + e.message;
+        this.tables = []; this.refs = {};
+      }
+      this.loading = false;
+    },
+    fmtNum(n) { return (n === null || n === undefined) ? '—' : n; },
+    levelLabel(lv) {
+      if (lv === null || lv === undefined) return '—';
+      return ({ public:'公开', internal:'内部', sensitive:'敏感', core:'核心' })[lv] || '未分级';
+    },
+  },
+  mounted() { this.load(); },
+  watch: { open(v) { if (v) { this.search = ''; this.selected = ''; this.dbName = ''; this.dbList = []; this.load(); } } },
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:1040px;height:82vh">
+    <h2><span class="h2-ico" v-html="Icons.table"></span> 数据地图 <span style="font-weight:normal;font-size:12px;color:var(--text-dim)">{{ ds.name }}<template v-if="dbName"> · {{ dbName }}</template></span> <button class="modal-close" @click="$emit('close')">✕</button></h2>
+    <div style="padding:6px 0 10px;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap;flex-shrink:0">
+      <label v-if="!ds.db_name" style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:6px">库
+        <select v-model="dbName" @change="load(false)" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--bg);color:var(--text);outline:none">
+          <option v-for="db in dbList" :key="db" :value="db">{{ db }}</option>
+        </select>
+      </label>
+      <input v-model="search" placeholder="搜索表名/注释…" style="flex:1;min-width:150px;font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)">
+      <span v-if="cachedAt" style="font-size:11px;color:var(--text-dim)">最后内省：{{ cachedAt }}</span>
+      <button class="btn btn-sm" @click="load(true)" :disabled="loading" title="绕过连接器缓存重新内省（表多时较慢）"><span v-html="Icons.refresh"></span> 刷新</button>
+    </div>
+    <div v-if="error" style="margin:10px 0;padding:10px 12px;border:1px solid #dc2626;border-radius:8px;background:rgba(220,38,38,.06);color:#dc2626;font-size:12px;display:flex;align-items:center;gap:10px;flex-shrink:0">
+      <span style="flex:1">❌ {{ error }}</span>
+      <button class="btn btn-sm" @click="load(true)">重试</button>
+    </div>
+    <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span></div>
+    <div v-else-if="!error" style="flex:1;min-height:0;display:flex;gap:12px;padding-top:10px">
+      <div style="width:270px;flex-shrink:0;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
+        <div v-for="t in filtered" :key="t.name" @click="selected=t.name" style="cursor:pointer;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);flex-shrink:0" :style="selected===t.name ? {borderColor:'var(--primary)',background:'var(--bg)'} : {}">
+          <div style="font-size:12px;color:var(--text);display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span style="font-weight:600;word-break:break-all">{{ t.name }}</span>
+            <span style="font-size:10px;color:var(--text-dim);border:1px solid var(--border);border-radius:4px;padding:0 4px">{{ t.column_count }} 列</span>
+            <span v-if="t.is_view" style="font-size:10px;color:var(--primary);border:1px solid var(--primary);border-radius:4px;padding:0 4px">视图</span>
+            <span v-if="t.is_crawl_landing" style="font-size:10px;color:#d97706;border:1px solid #d97706;border-radius:4px;padding:0 4px">采集落地表</span>
+          </div>
+          <div v-if="t.comment" style="font-size:11px;color:var(--text-dim);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ t.comment }}</div>
+        </div>
+        <div v-if="!filtered.length" style="text-align:center;padding:24px 8px;color:var(--text-dim);font-size:12px">
+          {{ search ? '无匹配的表' : (scopeLimited ? '表范围白名单内没有表' : '该库没有表') }}
+        </div>
+      </div>
+      <div style="flex:1;min-width:0;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:12px 14px;background:var(--surface)">
+        <template v-if="cur">
+          <div style="font-size:14px;font-weight:600;color:var(--text);word-break:break-all;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            {{ cur.qualified_name || cur.name }}
+            <span v-if="cur.is_view" style="font-size:10px;color:var(--primary);border:1px solid var(--primary);border-radius:4px;padding:0 4px;font-weight:normal">视图</span>
+            <span v-if="cur.is_crawl_landing" style="font-size:10px;color:#d97706;border:1px solid #d97706;border-radius:4px;padding:0 4px;font-weight:normal">采集落地表</span>
+          </div>
+          <div v-if="cur.comment" style="font-size:12px;color:var(--text-muted);margin-top:4px">{{ cur.comment }}</div>
+          <div style="font-size:11px;color:var(--text-dim);margin-top:4px">{{ cur.column_count }} 列</div>
+
+          <div style="margin-top:12px;font-size:11px;color:var(--text-muted);display:flex;gap:14px;flex-wrap:wrap">
+            <span v-for="row in refRows" :key="row.key" :title="row.names.join('、')">
+              {{ row.label }} <strong style="color:var(--text)">{{ row.total }}</strong><template v-if="row.names.length"> · {{ row.names.join('、') }}</template>
+            </span>
+            <span v-if="!refRows.some(r => r.total !== '—' && Number(r.total) > 0)" style="color:var(--text-dim)">未被引用</span>
+          </div>
+
+          <table style="width:100%;border-collapse:collapse;margin-top:12px;font-size:12px">
+            <thead>
+              <tr style="text-align:left;color:var(--text-muted);font-size:11px">
+                <th style="padding:6px 8px;border-bottom:1px solid var(--border)">列</th>
+                <th style="padding:6px 8px;border-bottom:1px solid var(--border)">类型</th>
+                <th style="padding:6px 8px;border-bottom:1px solid var(--border)">可空</th>
+                <th style="padding:6px 8px;border-bottom:1px solid var(--border)">主键</th>
+                <th style="padding:6px 8px;border-bottom:1px solid var(--border)">注释</th>
+                <th style="padding:6px 8px;border-bottom:1px solid var(--border)">脱敏</th>
+                <th style="padding:6px 8px;border-bottom:1px solid var(--border)">分级</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="c in cur.columns" :key="c.name">
+                <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text);word-break:break-all">{{ c.name }}</td>
+                <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text-muted)">{{ c.type }}</td>
+                <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text-dim)">{{ c.nullable ? '是' : '否' }}</td>
+                <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text-dim)">{{ c.primary_key ? '是' : '' }}</td>
+                <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text-muted)">{{ c.comment }}</td>
+                <td style="padding:6px 8px;border-bottom:1px solid var(--border)" :style="c.mask ? {color:'#059669'} : {color:'var(--text-dim)'}">{{ c.mask || '—' }}</td>
+                <td style="padding:6px 8px;border-bottom:1px solid var(--border)" :style="(c.level==='sensitive'||c.level==='core') ? {color:'#dc2626'} : {color: c.level ? 'var(--text-muted)' : 'var(--text-dim)'}">{{ levelLabel(c.level) }}</td>
+              </tr>
+              <tr v-if="!cur.columns.length"><td colspan="7" style="padding:16px;text-align:center;color:var(--text-dim)">无列信息</td></tr>
+            </tbody>
+          </table>
+        </template>
+        <div v-else class="empty-state">选择左侧的表查看详情</div>
+      </div>
+    </div>
+    <div style="padding:10px 0 0;border-top:1px solid var(--border);font-size:11px;color:var(--text-dim);display:flex;gap:14px;flex-wrap:wrap;flex-shrink:0;margin-top:10px">
+      <span>表 {{ tables.length }} / {{ totalTables }}</span>
+      <span v-if="scopeLimited">表范围白名单：{{ scopeSize }} 张（名单外的表不在此显示）</span>
+      <span v-else>未设表范围：全部表参与问答</span>
+      <span v-if="elapsedMs">内省 {{ (elapsedMs / 1000).toFixed(1) }}s</span>
+      <span v-if="truncated" style="color:#d97706">仅显示前 {{ tables.length }} 张（共 {{ totalTables }} 张）</span>
+    </div>
+  </div></div>`,
+});
+
 /* Mask Config Modal */
 app.component('mask-config-modal', {
   props: ['open'], emits: ['close'],
-  data() { return { schema:[], config:{}, loading:false, search:'', expanded:{}, preview:{} }; },
+  data() { return { schema:[], config:{}, levels:{}, loading:false, search:'', expanded:{}, preview:{}, levelFilter:'',
+    levelOpts:[['','未分级'],['public','公开'],['internal','内部'],['sensitive','敏感'],['core','核心']] }; },
   computed: {
-    filteredSchema() { const q=this.search.toLowerCase(); if(!q)return this.schema; return this.schema.filter(t=>t.name.toLowerCase().includes(q)||(t.columns||[]).some(c=>c.name.toLowerCase().includes(q))); },
+    /* 分级是独立状态：缺失 = 未分级（空串），⛔ 不回落成 public。 */
+    stats() {
+      const all = [];
+      this.schema.forEach(t => (t.columns||[]).forEach(c => all.push([t.name, c.name])));
+      let rated = 0, sensitiveUnmasked = 0;
+      all.forEach(([t, c]) => {
+        const lv = this.levelOf(t, c);
+        if (lv) rated++;
+        if ((lv === 'sensitive' || lv === 'core') && !this.ruleOf(t, c)) sensitiveUnmasked++;
+      });
+      return { total: all.length, rated, unrated: all.length - rated, sensitiveUnmasked };
+    },
+    filteredSchema() {
+      const q = (this.search || '').toLowerCase();
+      const mode = this.levelFilter;
+      const out = [];
+      this.schema.forEach(t => {
+        const tmatch = !q || t.name.toLowerCase().includes(q);
+        const cols = (t.columns || []).filter(c => {
+          const lv = this.levelOf(t.name, c.name);
+          if (!tmatch && !c.name.toLowerCase().includes(q)) return false;
+          if (mode === 'unrated' && lv) return false;
+          if (mode === 'sens_unmasked'
+              && !((lv === 'sensitive' || lv === 'core') && !this.ruleOf(t.name, c.name))) return false;
+          return true;
+        });
+        if (cols.length) out.push({ name: t.name, columns: cols });
+      });
+      return out;
+    },
   },
   methods: {
-    async load() { this.loading=true; try{const r=await fetch('/api/v1/schema');this.schema=(await r.json()).tables||[];}catch(e){} try{this.config=await fetch('/api/v1/masking/config').then(r=>r.json());}catch(e){} this.loading=false; },
+    levelOf(table, col) { return ((this.levels[table]||{})[col]) || ''; },
+    ruleOf(table, col) { return ((this.config[table]||{})[col]) || ''; },
+    async load() {
+      this.loading = true;
+      try{const r=await fetch('/api/v1/schema');this.schema=(await r.json()).tables||[];}catch(e){}
+      try{this.config=await fetch('/api/v1/masking/config').then(r=>r.json());}catch(e){}
+      try{this.levels=await fetch('/api/v1/masking/levels').then(r=>r.json());}catch(e){}
+      this.loading = false;
+    },
+    async setLevel(table, col, level) {
+      try {
+        const r = await fetch('/api/v1/masking/levels', { method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ table, column: col, level }) });
+        if (!r.ok) {
+          let detail = 'HTTP ' + r.status;
+          try { const j = await r.json(); if (j && j.detail) detail = j.detail; } catch(_) {}
+          return Q.toast('保存分级失败: ' + detail, 'error');
+        }
+        if (level) { if (!this.levels[table]) this.levels[table] = {}; this.levels[table][col] = level; }
+        else if (this.levels[table]) {
+          delete this.levels[table][col];
+          if (!Object.keys(this.levels[table]).length) delete this.levels[table];
+        }
+      } catch(e) { Q.toast('保存分级失败: ' + e.message, 'error'); }
+    },
     async setRule(table,col,rule) { await fetch('/api/v1/masking/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({table,column:col,rule})}); if(!this.config[table])this.config[table]={}; if(rule)this.config[table][col]=rule; else delete this.config[table][col]; },
     /* 原为原生 confirm；已删（非删除类确认直接执行）。那句「已有手动规则的列不会被覆盖」是确认框里
        唯一的独有信息 ⇒ 补进按钮左边那行常驻说明（见模板）。 */
@@ -2906,10 +3254,14 @@ app.component('mask-config-modal', {
   },
   mounted() { this.load(); },
   watch: { open(v) { if(v)this.load(); } },
-  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:700px;height:80vh"><h2><span class="h2-ico" v-html="Icons.lock"></span> 脱敏配置 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:880px;height:80vh"><h2><span class="h2-ico" v-html="Icons.lock"></span> 脱敏与分级 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
     <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span></div>
     <div v-else style="display:flex;flex-direction:column;gap:6px;flex:1;overflow:hidden">
       <input v-model="search" placeholder="搜索表名或列名..." style="font-size:12px;padding:8px 12px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text);flex-shrink:0">
+      <div style="display:flex;gap:6px;flex-shrink:0;align-items:center;flex-wrap:wrap">
+        <button @click="levelFilter = levelFilter==='unrated' ? '' : 'unrated'" :style="levelFilter==='unrated' ? {borderColor:'var(--primary)',color:'var(--primary)'} : {}" style="font-size:10px;border:1px solid var(--border);border-radius:4px;background:none;color:var(--text-muted);cursor:pointer;padding:4px 10px">仅看未分级（{{ stats.unrated }}）</button>
+        <button @click="levelFilter = levelFilter==='sens_unmasked' ? '' : 'sens_unmasked'" :style="levelFilter==='sens_unmasked' ? {borderColor:'#dc2626',color:'#dc2626'} : {}" style="font-size:10px;border:1px solid var(--border);border-radius:4px;background:none;color:var(--text-muted);cursor:pointer;padding:4px 10px">仅看敏感但未脱敏（{{ stats.sensitiveUnmasked }}）</button>
+      </div>
       <div style="display:flex;gap:6px;flex-shrink:0;align-items:center"><span style="font-size:10px;color:var(--text-muted);flex:1">手动规则优先（已有手动规则的列不会被「智能检测」覆盖）；留空自动检测。支持折叠/搜索。</span><button @click="batchApply()" style="font-size:10px;border:1px solid var(--primary);border-radius:4px;background:none;color:var(--primary);cursor:pointer;padding:4px 10px;white-space:nowrap;display:inline-flex;align-items:center;gap:4px"><span class="icon-12" v-html="Icons.search"></span> 智能检测</button></div>
       <div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px">
         <div v-for="t in filteredSchema" :key="t.name" style="border:1px solid var(--border);border-radius:8px;overflow:hidden;flex-shrink:0">
@@ -2918,10 +3270,15 @@ app.component('mask-config-modal', {
             <div v-for="c in (t.columns||[])" :key="c.name" style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px;border-bottom:1px solid var(--border)">
               <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)">{{ c.name }}</span>
               <span style="font-size:9px;color:var(--text-dim);width:60px;text-align:right;flex-shrink:0">{{ c.type }}</span>
+              <select @change="setLevel(t.name,c.name,$event.target.value)" :value="levelOf(t.name,c.name)" title="分级（未分级 ≠ 公开）" style="font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none;cursor:pointer"><option v-for="o in levelOpts" :key="o[0]" :value="o[0]">{{ o[1] }}</option></select>
+              <span v-if="(levelOf(t.name,c.name)==='sensitive'||levelOf(t.name,c.name)==='core') && !ruleOf(t.name,c.name)" title="敏感级别但没有脱敏规则" style="font-size:10px;color:#dc2626;flex-shrink:0">未脱敏</span>
               <select @change="setRule(t.name,c.name,$event.target.value)" :value="(config[t.name]||{})[c.name]||\'\'" style="font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none;cursor:pointer"><option value="">自动</option><option value="手机号">手机号</option><option value="身份证">身份证</option><option value="邮箱">邮箱</option><option value="银行卡">银行卡</option><option value="姓名">姓名</option></select>
             </div>
           </div>
         </div>
+      </div>
+      <div style="flex-shrink:0;font-size:10px;color:var(--text-dim);border-top:1px solid var(--border);padding-top:6px">
+        共 {{ stats.total }} 列 · 已分级 {{ stats.rated }} · 未分级 {{ stats.unrated }} · <span :style="stats.sensitiveUnmasked ? {color:'#dc2626'} : {}">敏感未脱敏 {{ stats.sensitiveUnmasked }}</span>
       </div>
     </div>
   </div></div>`,
@@ -3421,7 +3778,7 @@ app.component('settings-modal', {
     <div class="set-toolbar">
       <button class="btn btn-sm btn-primary" @click="App.settingsOpen=false;App.datasourceOpen=true"><span v-html="Icons.database"></span> 数据源管理</button>
       <span class="set-toolbar-sep"></span>
-      <button class="btn btn-sm btn-ghost" @click="App.maskConfigOpen=true"><span v-html="Icons.lock"></span> 脱敏</button>
+      <button class="btn btn-sm btn-ghost" @click="App.maskConfigOpen=true"><span v-html="Icons.lock"></span> 脱敏与分级</button>
       <button class="btn btn-sm btn-ghost" @click="App.emailScheduleOpen=true"><span v-html="Icons.mail"></span> 推送</button>
       <button class="btn btn-sm btn-ghost" @click="App.shareListOpen=true"><span v-html="Icons.share"></span> 分享</button>
       <!-- v0.93.2：这里原先是「告警渠道」按钮（已上移成第 4 个 tab），快捷键从 tab 挪下来补这个位。

@@ -77,8 +77,9 @@ async def metric_dictionary(request: Request):
     role = request.scope.get("role", "viewer")
     # 指标级 ACL：published 且对当前角色可见（visible_roles 白名单 + 草稿拦截）
     metrics = [m for m in store.metrics if m.published and m.visible_to(role)]
+    # 口径治理字段（P1a）：随字典一起下发；⛔ 不进提示词（that 是 resolver.to_prompt 的白名单）
     fields = ("id", "name", "aliases", "definition", "expr", "default_table",
-              "default_filter", "format", "target", "category")
+              "default_filter", "format", "target", "category", "owner", "version")
     items = [{k: getattr(m, k) for k in fields} for m in metrics]
     # 分类列表：非空分类按首次出现排序，空分类归「未分组」放最后
     categories = []
@@ -92,6 +93,113 @@ async def metric_dictionary(request: Request):
         "total": len(items),
         "published_only": True,
     }
+
+@router.get("/semantic/lint")
+async def metric_lint(request: Request):
+    """指标体检（P1a）：只读、只报告，**⛔ 不阻断发布**。
+
+    缺治理字段是提示不是闸门 —— 否则历史已发布指标一夜「不合规」，用户第一反应是关掉 lint。
+    编码见 `docs/data-governance-product-design.md` §6.5。
+    """
+    require_permission(request, "semantic")
+    from ..semantic.store import get_semantic_store
+    from ..utils.datasource_store import get_datasource_store
+
+    tenant = get_tenant(request)
+    store = get_semantic_store(tenant)
+    store.ensure_loaded()
+
+    # 表范围：多个数据源的白名单取并集；**并集为空 = 不限制**（⛔ 不是「全部越界」）
+    scope_union: set[str] = set()
+    for ds in get_datasource_store().list(tenant):
+        for names in (ds.get("table_scope") or {}).values():
+            for n in names or []:
+                if isinstance(n, str) and n.strip():
+                    scope_union.add(n.strip().lower())
+
+    def _table_of(default_table: str) -> str:
+        token = (default_table or "").strip().split()[0] if (default_table or "").strip() else ""
+        token = token.replace("`", "").replace('"', "").replace("[", "").replace("]", "")
+        return token.rsplit(".", 1)[-1].lower()
+
+    try:
+        import sqlglot
+        from sqlglot import exp
+    except Exception:  # noqa: BLE001 缺 sqlglot 时降级：跳过依赖解析的两条规则
+        sqlglot = None
+        exp = None
+
+    items: list[dict] = []
+    for m in store.metrics:
+        def add(code: str, level: str, message: str) -> None:
+            items.append({"id": m.id, "name": m.name, "code": code,
+                          "level": level, "message": message})
+
+        if not m.published:
+            continue
+        expr = (m.expr or "").strip()
+        if not expr:
+            add("no_expr", "error", "已发布指标表达式为空")
+
+        parsed = None
+        if expr and sqlglot is not None:
+            try:
+                parsed = sqlglot.parse_one(f"SELECT {expr}")
+                if parsed is None or len(parsed.expressions) != 1:
+                    raise ValueError("不是单个 select 项")
+            except Exception:  # noqa: BLE001
+                parsed = None
+                add("bad_expr", "error", f"表达式无法解析为单个 select 项：{expr[:60]}")
+
+        if parsed is not None and not (m.default_table or "").strip():
+            if any(isinstance(node, exp.Column) for node in parsed.find_all(exp.Column)):
+                add("no_table", "error", "表达式引用了列，但没有填默认表")
+
+        table = _table_of(m.default_table)
+        if table and scope_union and table not in scope_union:
+            add("table_out_of_scope", "warn",
+                f"默认表 {table} 不在当前空间的表范围白名单内")
+
+        # dup_code：仅在启用 standard_code 字段时参与。v1 默认不加该列 ⇒ 本条恒不触发。
+        if hasattr(m, "standard_code"):
+            pass  # pragma: no cover  # 启用编号后在这里实现重复检测
+
+        if not (m.owner or "").strip():
+            add("no_owner", "warn", "已发布指标没有责任人")
+        if not (m.definition or "").strip():
+            add("no_definition", "warn", "已发布指标没有人工定义")
+
+    return {
+        "items": items,
+        "total": len(items),
+        "errors": sum(1 for i in items if i["level"] == "error"),
+        "warnings": sum(1 for i in items if i["level"] == "warn"),
+    }
+
+
+@router.get("/semantic/owners")
+async def owner_options(request: Request):
+    """指标责任人候选：本空间的用户列表（昵称优先，回落用户名）。
+
+    只给「可选」，**⛔ 不做白名单** —— 责任人本来就允许是部门 / 小组，手填照旧有效。
+    权限门与 lint 一致（semantic ⇒ analyst 60）；⛔ 不复用 `/admin/users`（超管门）。
+    用户库读失败 ⇒ 降级成空候选，**不挡表单**。
+    """
+    require_permission(request, "semantic")
+    tenant = get_tenant(request)
+    try:
+        users = UserStore().list_by_tenant(tenant)
+    except Exception:  # noqa: BLE001
+        logger.warning("语义层责任人候选读取失败 tenant=%s", tenant, exc_info=True)
+        return {"items": []}
+
+    items: list[str] = []
+    for u in users:
+        name = (u.nickname or "").strip() or (u.username or "").strip()
+        if name and name not in items:
+            items.append(name)
+    return {"items": items}
+
 
 @router.post("/semantic/suggest/{ftype}")
 async def suggest_semantic(request: Request, ftype: str, req: dict):

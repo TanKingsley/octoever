@@ -114,8 +114,10 @@ class TestDictionaryEndpoint:
         assert m["definition"] == "成交订单金额总和"
         assert m["category"] == "营收"
         # 字典字段白名单（不含 created_at / published 等配置字段）
+        # P1a：口径治理的 owner / version 随字典下发（⛔ 不进提示词）
         assert set(m.keys()) == {"id", "name", "aliases", "definition", "expr",
-                                 "default_table", "default_filter", "format", "target", "category"}
+                                 "default_table", "default_filter", "format", "target", "category",
+                                 "owner", "version"}
 
     def test_categories_grouping_only_nonempty(self, client, seeded_store):
         _seed(seeded_store)

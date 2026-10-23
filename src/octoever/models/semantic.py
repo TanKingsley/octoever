@@ -49,6 +49,10 @@ class SemanticMetric(Base):
     definition: Mapped[str] = mapped_column(Text, default="")     # 指标字典：人工可读定义
     published: Mapped[bool] = mapped_column(Boolean, default=True)  # 指标字典：发布开关（True 才进业务字典）
     visible_roles: Mapped[list | None] = mapped_column(JSON, default=list)  # 指标级 ACL：角色白名单（空=全角色可见）
+    # 口径治理（P1a）：台账字段，**⛔ 不进提示词**（resolver.to_prompt 是白名单）。
+    # 可空：历史行为 NULL，与「没填负责人」同义。
+    owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # 来源（④ 技能包）—— 语义同 SemanticTerm.pack_id，见那里的注释。
     pack_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     pack_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
@@ -81,6 +85,21 @@ class SemanticFolder(Base):
     folder_type: Mapped[str] = mapped_column(String(16), default="term")  # "term" | "metric"
 
 
+def ensure_semantic_metric_standard_columns(engine) -> list[str]:
+    """给已有 semantic_metrics 表补口径治理列（P1a：`owner` / `version`，幂等）。
+
+    🔴 用户服务器是 **create_all 模式**（没有 `alembic_version`），升级时不跑迁移
+    ⇒ 这条 `ensure_*` 是那边**唯一会生效**的加列路径。范式照
+    `ensure_semantic_metric_acl_column`，内部复用 `models/utilities.py::_ensure_columns`。
+
+    ⚠️ 只加列、不回填：NULL 就是「没填」，⛔ 不要写默认值或回填脚本。
+    """
+    from .utilities import _ensure_columns
+
+    return [f"semantic_metrics.{c}" for c in
+            _ensure_columns(engine, "semantic_metrics", _METRIC_STANDARD_COLS)]
+
+
 def ensure_semantic_metric_acl_column(engine) -> list[str]:
     """给已有 semantic_metrics 表补 visible_roles 列（指标级 ACL，幂等，跨 SQLite/MySQL）。
 
@@ -101,6 +120,10 @@ def ensure_semantic_metric_acl_column(engine) -> list[str]:
     if added:
         logger.info(f"📋 semantic_metrics 表补列: {', '.join(added)}")
     return added
+
+
+#: 口径治理列（P1a）。**可空、无默认值**：NULL = 没填，⛔ 不要给 DEFAULT ''。
+_METRIC_STANDARD_COLS = [("owner", "VARCHAR(64)"), ("version", "VARCHAR(32)")]
 
 
 #: ④ 技能包的来源列。**可空、无默认值** —— `pack_id IS NULL` 就是「手工行」这个语义本身，

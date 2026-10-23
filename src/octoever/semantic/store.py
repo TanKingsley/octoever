@@ -18,6 +18,10 @@ from ..config import settings
 logger = logging.getLogger(__name__)
 
 
+#: 口径治理列（P1a）：写入时空串归一为 NULL —— 「没填」只有一种表示。
+_EMPTY_AS_NULL = ("owner", "version")
+
+
 @dataclass
 class Term:
     """业务术语：如"高价值客户"、"大促期间"、"活跃用户"。"""
@@ -56,6 +60,9 @@ class Metric:
     definition: str = ""     # 指标字典：人工可读定义
     published: bool = True   # 指标字典：发布开关（True 才进业务字典）
     visible_roles: list[str] = field(default_factory=list)  # 指标级 ACL：角色白名单（空=全角色可见）
+    # 口径治理（P1a）：台账字段，⛔ 不进提示词（resolver.to_prompt 是白名单）。
+    owner: str = ""          # 责任人 / 责任部门（自由文本）
+    version: str = ""        # 口径版本，如 v1.2
     # 来源（④ 技能包）—— 语义同 Term.pack_id。
     pack_id: str = ""
     pack_version: str = ""
@@ -179,6 +186,7 @@ class SemanticStore:
                 definition=r.definition or "",
                 published=bool(r.published) if r.published is not None else True,
                 visible_roles=list(r.visible_roles) if getattr(r, "visible_roles", None) else [],
+                owner=r.owner or "", version=r.version or "",
                 pack_id=r.pack_id or "", pack_version=r.pack_version or "",
                 created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
             ) for r in metric_rows]
@@ -431,6 +439,9 @@ class SemanticStore:
                     definition=kwargs.get("definition", ""),
                     published=kwargs.get("published", True),
                     visible_roles=kwargs.get("visible_roles") or [],
+                    # 口径治理（P1a）：空串归一成 NULL —— 与历史行同义（没填）
+                    owner=kwargs.get("owner") or None,
+                    version=kwargs.get("version") or None,
                     # 来源列只由 installer 传入（同 add_term 的注释）
                     pack_id=kwargs.get("pack_id", "") or None,
                     pack_version=kwargs.get("pack_version", "") or None,
@@ -464,7 +475,8 @@ class SemanticStore:
                 return None
             for k, v in kwargs.items():
                 if hasattr(row, k) and v is not None:
-                    setattr(row, k, v)
+                    # 口径治理列：空串归一为 NULL（与历史行「没填」同义）
+                    setattr(row, k, (v or None) if k in _EMPTY_AS_NULL else v)
             session.commit()
         except Exception:
             session.rollback()
@@ -477,7 +489,7 @@ class SemanticStore:
                 if m.id == mid:
                     for k, v in kwargs.items():
                         if hasattr(m, k) and v is not None:
-                            setattr(m, k, v)
+                            setattr(m, k, v or "" if k in _EMPTY_AS_NULL else v)
                     logger.info(f"📏 指标更新(MySQL): id={mid}, fields={list(kwargs.keys())}")
                     return m
         return None

@@ -7,12 +7,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 
 from fastapi import APIRouter, HTTPException, Request
 
 from ..db.tenant_connector import dispose_tenant_connections, list_datasource_databases
 from ..utils.datasource_store import get_datasource_store, to_public
+from .datasource_catalog import (
+    MAX_TABLES, collect_refs, is_crawl_landing, refs_for_table,
+)
 
 from .routes import _require_admin
 
@@ -140,6 +145,119 @@ async def get_datasource_scope(ds_id: str, request: Request, db_name: str | None
         raise HTTPException(status_code=404, detail="数据源不存在")
     scope = store.get_table_scope(tenant_id, ds_id, db_name)
     return {"db_name": db_name or "", "tables": sorted(scope) if scope else [], "limited": scope is not None}
+
+
+_MULTI_DB_TYPES = {"mysql", "postgresql", "oracle", "mssql"}
+_CATALOG_TIMEOUT_S = 90.0
+
+
+def _introspect_tables(tenant_id: str, ds_id: str, db_name: str, refresh: bool):
+    """同步内省（N+1 次查元数据）—— 由 `asyncio.to_thread` 搬到线程池，别堵事件循环。"""
+    from ..api.deps import get_connector
+
+    conn = get_connector(tenant_id, ds_id, db_name)
+    tables = conn.get_all_tables_info(use_cache=not refresh)
+    return list(tables), getattr(conn, "_schema_cache_wall_at", "") or ""
+
+
+@router.get("/{ds_id}/catalog")
+async def get_datasource_catalog(ds_id: str, request: Request,
+                                 db_name: str | None = None, refresh: int = 0):
+    """数据地图：表/列内省 + 仓内引用（只读派生，不新增存储）。
+
+    红线见 `docs/data-governance-product-design.md` §7.4：
+    - 表范围白名单之外的表**不出现**（与问答可见性同一把尺子，⛔ 没有「显示全部」后门）；
+    - 引用失败显示「—」（响应里是 null），⛔ 不是 0；
+    - 内省默认走连接器缓存，只有 `refresh=1` 穿透（几百张表的 N+1 元数据查询要十几秒）。
+    """
+    tenant_id = _require_admin_with_tenant(request)
+    store = get_datasource_store()
+    item = store.get(tenant_id, ds_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="数据源不存在")
+    db = (db_name or item.get("db_name") or "").strip()
+    if not db:
+        raise HTTPException(status_code=400, detail="实例级数据源请先选择库（db_name）")
+
+    scope = store.get_table_scope(tenant_id, ds_id, db)
+
+    t0 = time.perf_counter()
+    try:
+        tables, cached_at = await asyncio.wait_for(
+            asyncio.to_thread(_introspect_tables, tenant_id, ds_id, db, bool(refresh)),
+            timeout=_CATALOG_TIMEOUT_S,
+        )
+    except asyncio.TimeoutError:
+        # 线程会继续跑完并填缓存；这里只负责别让界面一直转圈。
+        raise HTTPException(status_code=504,
+                            detail=f"内省超时（{int(_CATALOG_TIMEOUT_S)} 秒）——表可能很多，可稍后重试")
+    except Exception as e:  # noqa: BLE001 连接失败要如实报错，⛔ 不能返回空表格
+        raise HTTPException(status_code=400, detail=f"连接或内省失败：{str(e)[:200]}") from e
+    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+
+    # 🔴 白名单之外的表不出现（scope=None 才是「不限制」）
+    visible = [t for t in tables if scope is None or t.name in scope]
+    visible.sort(key=lambda t: (t.name or "").lower())
+    total_tables = len(visible)
+    truncated = total_tables > MAX_TABLES
+    visible = visible[:MAX_TABLES]
+
+    try:
+        from ..utils.data_masking import get_masker
+
+        mask_cfg = get_masker(tenant_id).get_config() or {}
+    except Exception:  # noqa: BLE001 脱敏面失败不影响地图主体
+        mask_cfg = {}
+    try:
+        from ..utils.data_levels import get_levels_store
+
+        level_cfg: dict | None = get_levels_store(tenant_id).get_levels()
+    except Exception:  # noqa: BLE001 读不到分级 ⇒ 未知（None），⛔ 不谎报「未分级」
+        level_cfg = None
+
+    # 引用面要扫语义层/收藏/语料（三处 DB 读），同样搬去线程池
+    refs = await asyncio.to_thread(collect_refs, tenant_id)
+    db_type = (item.get("db_type") or "").strip().lower()
+    out_tables = []
+    out_refs: dict[str, dict] = {}
+    for t in visible:
+        table_db = t.db_name or (db if db_type in _MULTI_DB_TYPES else "")
+        rules = mask_cfg.get(t.name) or {}
+        out_tables.append({
+            "name": t.name,
+            "db_name": table_db,
+            "qualified_name": f"{table_db}.{t.name}" if table_db else t.name,
+            "comment": t.comment or "",
+            "is_view": bool(t.is_view),
+            "is_crawl_landing": is_crawl_landing(t.name),
+            "column_count": len(t.columns or []),
+            "columns": [{
+                "name": c.get("name", ""),
+                "type": c.get("type", ""),
+                "nullable": bool(c.get("nullable", True)),
+                "primary_key": bool(c.get("primary_key", False)),
+                "comment": c.get("comment") or "",
+                "mask": rules.get(c.get("name", ""), ""),
+                # 空串 = 未分级（独立状态）；None = 分级面读取失败（未知，界面「—」）
+                "level": (None if level_cfg is None
+                          else (level_cfg.get(t.name) or {}).get(c.get("name", ""), "")),
+            } for c in (t.columns or [])],
+        })
+        out_refs[t.name] = refs_for_table(t.name, table_db, refs)
+
+    return {
+        "datasource": {"id": item.get("id", ""), "name": item.get("name", ""),
+                       "db_type": db_type},
+        "db_name": db,
+        "cached_at": cached_at,
+        "elapsed_ms": elapsed_ms,
+        "total_tables": total_tables,
+        "truncated": truncated,
+        "scope_limited": scope is not None,
+        "scope_size": len(scope) if scope is not None else None,
+        "tables": out_tables,
+        "refs": out_refs,
+    }
 
 
 @router.put("/{ds_id}/table-scope")
