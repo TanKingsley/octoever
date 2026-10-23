@@ -532,6 +532,30 @@ docker compose exec asr curl -s http://localhost:8003/health
 > - **真实语音零验证**：选型时的全部数据来自 TTS 合成音，干净得不真实。本仓的记录已注明「足以支持内存选型，**不足以支持上线**」。
 > - **模型缺失不阻塞启动**是刻意的 —— 所以 `asr` 一直 `unhealthy` 也不会有任何东西来提醒你（除了 `docker compose ps` 那一行）。
 
+### 第 9 步（可选）：启用报告出图（Mermaid）
+
+**不做这一步，系统完全可用** —— 导出 Word / PDF / PPT 时，正文里的 Mermaid 代码块会
+**按源码原样保留**成代码块：不报错、不丢内容，只是没有图。想要图就照下面来。
+
+出图和爬虫的 JS 渲染**共用同一个开关** `ENABLE_PLAYWRIGHT`（复用同一份 chromium，
+⛔ 不额外装 mermaid-cli —— 那会再拉一份重复的浏览器）：
+
+```bash
+cd /opt/octoever
+ENABLE_PLAYWRIGHT=1 docker compose build octoever reranker asr
+docker compose up -d
+```
+
+验证（期望 `True`）：
+
+```bash
+docker compose exec octoever python -c \
+  "from octoever.utils.mermaid_render import available; print(available())"
+```
+
+⚠️ **内存**：chromium 常驻约 150–300MB。2 核 4G 的机器**先加 2G swap**。
+失败怎么判、怎么回退，见 [server-upgrade-runbook.md](server-upgrade-runbook.md) §2.9。
+
 ---
 
 ## 3. 日常运维

@@ -33,6 +33,7 @@ git log -1 --format='%ci' -- requirements.txt Dockerfile  # ② 依赖/镜像定
 | 只改了 `src/` 下的代码 | `git pull` + `docker compose restart`（见 §1） |
 | 改过 **`scripts/`**（或 `alembic/`、`docs/` 等） | **必须重建镜像** —— 只有 `./src` 是挂载的，其它目录由 `Dockerfile` 的 `COPY . .` 烤进镜像（见 §2 末尾） |
 | 本次带了数据库结构改动 | **额外**做 §4 的迁移（独立一步，restart 不会自动迁移） |
+| **想让导出件里出图**（Mermaid → 图片） | **必须重建**，且带 `ENABLE_PLAYWRIGHT=1`（见 §2.9）—— `restart` 不会装 chromium |
 | **`.env` 里可能有新增键**（旧部署升级几乎必然） | **额外**做 §2.5 的对照补齐（独立一步，缺键**不报错、只静默降级**） |
 
 > 本次实例：镜像 `2026-08-17`、依赖 `2026-09-06` → 缺 `cryptography / prometheus-client / cssselect / redis`
@@ -71,7 +72,10 @@ docker compose build octoever reranker asr
 docker compose up -d
 ```
 
-要启用可选 JS 渲染（`fetch.render="playwright"`，Dockerfile build-arg）时，构建前置该变量：
+要启用**可选浏览器能力**时，构建前置该变量。🔴 这一个开关管**两件事**（详见 §2.9）：
+
+- 爬虫 JS 渲染（`fetch.render="playwright"`）
+- 报告出图（Mermaid 代码块 → 图片，用于 Word / PDF / PPT 导出）
 
 ```bash
 ENABLE_PLAYWRIGHT=1 docker compose build octoever reranker asr && docker compose up -d
@@ -357,6 +361,83 @@ PY
 
 ---
 
+### 2.9 本版特有：报告出图（Mermaid → 图片）
+
+**一句话**：导出 Word / PDF / PPT 时，正文里的 Mermaid 代码块会被渲染成图片嵌进去。
+渲染后端**就是 §2 那个 `ENABLE_PLAYWRIGHT` 开关**（复用爬虫的 playwright + chromium），
+⛔ 不另外装 mermaid-cli —— 那会再拉一份 chromium，和爬虫那份完全重复。
+
+#### 开不开的差别
+
+| | 不开（默认 `0`） | 开（`ENABLE_PLAYWRIGHT=1`） |
+|---|---|---|
+| 爬虫 JS 渲染 | 降级 httpx | ✅ |
+| 报告里的流程图 / 时序图 / 甘特图 | **按源码原样保留成代码块**，导出结果里明确提示「未渲染成图」 | ✅ 渲染成 PNG 嵌入 |
+| 代码块（非 Mermaid） | ✅ 等宽排版 | ✅ 等宽排版 |
+
+⚠️ **不开也不会坏**：图不丢、不报错、导出照常成功，只是变成源码文本。
+但**投标 / 演示场合会露馅** —— 客户看到的是 `flowchart LR` 而不是流程图。
+
+#### 操作
+
+```bash
+cd <服务器仓库目录>
+git pull
+
+# 🔴 三个服务共用 octoever:latest，必须一起 build（§2 那条规则同样适用）
+ENABLE_PLAYWRIGHT=1 docker compose build octoever reranker asr
+docker compose up -d
+```
+
+首次构建会多下 chromium ~150MB + 系统库；之后同一镜像不开也不需反复建。
+
+#### 验证
+
+```bash
+# ① 渲染器自检（期望 True）
+docker compose exec octoever python -c \
+  "from octoever.utils.mermaid_render import available; print(available())"
+
+# ② chromium 真的在镜像里（应列出 chromium-* 目录）
+docker compose exec octoever ls /opt/ms-playwright
+
+# ③ 端到端：在智能调度里让它「把一张流程图导出成 Word」，
+#    到「文件」屏下载，打开看是图还是 ``` 源码
+```
+
+#### 🔴 内存账（2 核 4G 必读）
+
+chromium 常驻约 **150–300MB**。本机 6 个容器 limit 合计 5.4G、常驻约 2G ⇒
+**开之前先加 2G swap**：
+
+```bash
+free -h
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile \
+  && sudo mkswap /swapfile && sudo swapon /swapfile
+```
+
+内存已经很紧时，先关掉可选模块 asr（语音输入）：
+
+```bash
+docker compose stop asr
+```
+
+#### 失败时怎么判
+
+| 现象 | 原因 | 处置 |
+|---|---|---|
+| `available()` 返回 `False` | 镜像没带 playwright / chromium | 确认 build 时带了 `ENABLE_PLAYWRIGHT=1`，且**三个服务一起 build** |
+| 导出的图是一堆 `flowchart LR` 文字 | 同上（走的是降级路径） | 同上 |
+| 日志 `mermaid 渲染后端不可用` | chromium 启动失败（缺系统库 / 内存不足） | 加 swap；仍失败则 `docker compose exec octoever python -m playwright install-deps chromium` |
+| 日志 `mermaid 未产出 svg` | **Mermaid 语法错误**，不是部署问题 | 让模型改写法；`flowchart` / `sequenceDiagram` / `gantt` 最稳 |
+| 导出很慢 / 工具超时 | 单次导出图太多（渲染总预算 20s） | 拆成几份导出 |
+
+#### 回退
+
+**不需要改代码**：去掉 `ENABLE_PLAYWRIGHT` 重新 build 即可，图自动降级成代码块。
+
+---
+
 ## 3.（推荐）升级前备份元数据库
 
 迁移动的是 `octoever_meta`，先落一份快照（业务库如需可另行全量备份）：
@@ -616,6 +697,10 @@ docker compose exec octoever python -c \
 docker compose exec octoever sh -c 'cd /app && alembic current'
 git -C <服务器仓库目录> log -1 --format='%h %s' -- alembic/versions
 
+# 报告出图（开了 ENABLE_PLAYWRIGHT 才是 True，见 §2.9）
+docker compose exec octoever python -c \
+  "from octoever.utils.mermaid_render import available; print(available())"
+
 # 爬虫侧冒烟：登录后开「采集源」页；新建/试抓一条即见任务行
 curl -s localhost:8000/metrics | head -5                     # prometheus 文本（crawl_* 需 CRAWL_METRICS_ENABLED=true）
 ```
@@ -656,6 +741,7 @@ curl -s localhost:8000/metrics | head -5                     # prometheus 文本
 | 事后补 `EMAIL/CRAWL_CONTENT_ENCRYPTION_KEY` | 旧密文解不开 ⇒ SMTP 密码变空、采集正文显示 `oc1:...` | **§2.5 第二档**：要么首部署就设、要么别动（回退派生与独立键是两把钥匙） |
 | 给 `octoever` 扩副本/加 `--workers` | 「终止任务」报 409「该任务正由其它服务实例执行」，任务停不下来 | 当前是**单进程**设计（终止信号是进程内字典、停机排干只覆盖本进程）——**保持 1 副本**；要横向扩须先补跨进程终止，见 [deploy.md](deploy.md) §4「已知限制 · 任务终止」 |
 | **stdio 外部工具触达内网** | 超管就绪度横幅出现 `stdio_egress_gap`；平台侧**没有任何报错** | **§2.7**：不用就 `MCP_EXT_STDIO_ENABLED=false`；要用就在宿主侧限制容器出站（deny-list / 白名单代理），⚠️ 别整段拒 `172.16.0.0/12`（compose 默认网段在里面，会挡掉数据库） |
+| **导出件里的图变成 `flowchart LR` 文字** | 部署没开 `ENABLE_PLAYWRIGHT` —— **不报错**，导出照常成功，只是图降级成源码 | **§2.9**：带 `ENABLE_PLAYWRIGHT=1` 重建三个服务；内存紧先加 swap |
 
 ---
 

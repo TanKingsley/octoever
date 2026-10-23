@@ -37,6 +37,13 @@
 - `| a | b |` 且**下一行是 `|---|` 分隔行** → 表格（首行是表头）
 - 空行分隔段落；其余非空行 → 段落
 - `**粗体**`：`docx` 走真 run 级加粗、`pdf` 走 `<b>`；其余格式**剥掉标记**（⛔ 不原样留着 `**`）
+- ``` ```lang ``` 围栏 → 代码块（等宽排版）；其中 ``` ```mermaid ``` **有渲染器时转成图片**，
+  没有就**原样保留成代码块**（⛔ 不丢、也不报错）
+- `![说明](地址)` **独占一行** → 图片。地址只认两种：`data:image/...;base64,` 内联，
+  或 `images` 入参里给的键。🔴 **http(s) 一律不取** —— 导出侧不做网络请求（SSRF 红线）
+
+⚠️ `xlsx` / `csv` **没有图**（表格软件里插图没有意义，且会撑爆 sheet）⇒ 图片块被跳过；
+`md` / `txt` 落**原文**，Mermaid 源码原样留着，在 GitHub / Typora 里照样能渲染。
 
 ⚠️ **不认识的东西不丢**：没有表格时 `xlsx` 也不报错，全部内容进「正文」表；
 `csv` 是**唯一**会对形状报错的（一段散文存成 csv 没有意义）⇒ 报错文案由调用方回给模型，
@@ -69,6 +76,9 @@ CJK_FONT = "微软雅黑"
 #: 页边距（PDF，pt）与 A4。
 PDF_MARGIN = 50
 
+#: PDF 里图片的最大宽度（pt）。A4 595 − 左右边距 100 = 495，留 15pt 余量。
+PDF_IMG_WIDTH = 480
+
 
 class ExportError(Exception):
     """导出失败（格式不支持 / 内容形状不合 / 缺库）。
@@ -88,8 +98,19 @@ _OL_RE = re.compile(r"^\s*\d+[.)]\s+(.*)$")
 _ROW_RE = re.compile(r"^\s*\|(.+)\|\s*$")
 _SEP_RE = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
+#: 围栏代码块：```` ``` ```` 或 `~~~`，允许带语言标记（`mermaid` 有特殊待遇）。
+_FENCE_RE = re.compile(r"^\s*(```+|~~~+)\s*([A-Za-z0-9_+.\-]*)\s*$")
+#: 独占一行的图片。**行内混排不认**（"文字 ![图](x) 文字" 仍是段落）。
+_IMG_RE = re.compile(r"^!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\s*\)$")
+#: 只认这四种位图 MIME；其余（svg 等）不认 —— 嵌入端不一定支持矢量。
+_DATA_URI_RE = re.compile(r"^data:image/(png|jpe?g|gif|webp);base64,([A-Za-z0-9+/=\s]+)$", re.I)
+
+#: 单张图上限。🔴 不是防爆炸，是防"一张 30MB 的截图把整份 PDF 顶到 40MB"，
+#: 那种文件在邮件和门户里都传不过去，而模型不会意识到这一点。
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
 #: 块 = `("h", 级别, 文本)` / `("p", 文本)` / `("list", 有序?, [项])` / `("table", [[单元格]])`
+#:    / `("code", 语言, 源码)` / `("image", 说明, 图片字节)`
 Block = tuple
 
 
@@ -98,8 +119,63 @@ def _cells(line: str) -> list[str]:
     return [c.strip() for c in (m.group(1) if m else "").split("|")]
 
 
-def _blocks(content: str) -> list[Block]:
-    """Markdown 子集 → 块序列。**不做嵌套**（列表里的列表、表格里的列表都不认）。"""
+def mermaid_key(source: str) -> str:
+    """Mermaid 源码 → `images` 字典的键。
+
+    🔴 **由源码算出来，不是模型编的**：模型先写围栏块，渲染器按同一函数算出键，
+    两边不需要约定命名 —— 也就不会出现"键对不上、图静默丢失"。
+    `mermaid_render.py` 用的就是这个函数（唯一一份）。
+    """
+    import hashlib
+
+    return "mermaid:" + hashlib.sha1((source or "").strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _img_mime(data: bytes) -> str:
+    """按魔术字节认图片类型。⛔ 不引入 Pillow —— 只为加一个 `<img>` 的 mime 不值当。"""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/png"          # 认不出就当 PNG：渲染器产出的就是 PNG
+
+
+def image_bytes(url: str, images: dict[str, bytes] | None = None) -> bytes | None:
+    """图片地址 → 字节。**只认两种来源**，其余一律 `None`：
+
+    1. `images` 入参里**按地址原样**给的键（渲染器 / 调用方塞进来的）；
+    2. `data:image/...;base64,` 内联。
+
+    🔴 **http(s) 永不取**：导出侧不做任何网络请求。理由不是性能，是 SSRF ——
+    Markdown 正文是**模型写的**，让它决定平台去 GET 哪个地址，等于把内网探测的
+    入口开在了"导出一份文件"这个看起来无害的动作上。
+    """
+    if images and url in images:
+        blob = images[url]
+        return blob if blob and len(blob) <= MAX_IMAGE_BYTES else None
+    m = _DATA_URI_RE.match(url or "")
+    if not m:
+        return None
+    import base64
+
+    try:
+        blob = base64.b64decode(m.group(2), validate=True)
+    except (ValueError, TypeError):
+        return None
+    return blob if blob and len(blob) <= MAX_IMAGE_BYTES else None
+
+
+def _blocks(content: str, images: dict[str, bytes] | None = None) -> list[Block]:
+    """Markdown 子集 → 块序列。**不做嵌套**（列表里的列表、表格里的列表都不认）。
+
+    `images`：Mermaid 源码键（`mermaid_key`）或图片地址 → 图片字节。**只在这里查一次**，
+    下游四个 writer 拿到的都是最终块（要么是 `("image", ...)`，要么已降级成代码块）。
+    """
+    images = images or {}
     lines = (content or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     out: list[Block] = []
     i = 0
@@ -108,6 +184,42 @@ def _blocks(content: str) -> list[Block]:
         line = raw.strip()
 
         if not line:
+            i += 1
+            continue
+
+        # 围栏代码块 —— **必须在表格/列表之前判**：`|` 开头的代码行不该被吃成表格
+        m = _FENCE_RE.match(line)
+        if m:
+            i += 1
+            body: list[str] = []
+            while i < len(lines) and not _FENCE_RE.match(lines[i].strip()):
+                body.append(lines[i].rstrip())
+                i += 1
+            i += 1                                  # 收尾围栏；没有也照样收，⛔ 不吞后文
+            source = "\n".join(body)
+            if not source.strip():
+                continue
+            if m.group(2).lower() == "mermaid":
+                blob = images.get(mermaid_key(source))
+                if blob:
+                    out.append(("image", "流程图", blob))
+                else:
+                    # 没开渲染（或渲染失败）⇒ 降级成代码块。模型写的源码一字不丢。
+                    out.append(("code", "mermaid", source))
+                continue
+            out.append(("code", m.group(2).lower(), source))
+            continue
+
+        # 独占一行的图片
+        m = _IMG_RE.match(line)
+        if m:
+            alt, url = m.group(1).strip(), m.group(2)
+            blob = image_bytes(url, images)
+            if blob:
+                out.append(("image", alt, blob))
+            else:
+                logger.warning("📄 导出时跳过一张图片（不认识的地址或未随文提供）：%s", url[:80])
+                out.append(("p", alt or url))
             i += 1
             continue
 
@@ -204,6 +316,7 @@ def available_formats() -> list[str]:
 def _write_docx(blocks: list[Block], title: str) -> bytes:
     import docx
     from docx.oxml.ns import qn
+    from docx.shared import Inches, Pt
 
     d = docx.Document()
 
@@ -251,6 +364,20 @@ def _write_docx(blocks: list[Block], title: str) -> bytes:
                         for para in t.cell(ri, ci).paragraphs:
                             for run in para.runs:
                                 run.bold = True
+        elif b[0] == "image" and b[2]:
+            # 🔴 只缩不放：宽 6 英寸是 A4 正文宽；**竖长的图**（流程图常见）
+            # 若按 6 英寸定宽会算出十几英寸的高，一页放不下 —— 改由高度定宽。
+            width = 6.0
+            size = _png_size(b[2])
+            if size and size[1] > 0 and 6.0 * size[1] / size[0] > 8.5:
+                width = 8.5 * size[0] / size[1]      # A4 可打印高约 9.7 英寸，留余量
+            d.add_picture(io.BytesIO(b[2]), width=Inches(width))
+        elif b[0] == "code":
+            p = d.add_paragraph()
+            run = p.add_run(b[2])
+            run.font.name = "Consolas"
+            run.font.size = Pt(9)
+            run.element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), CJK_FONT)
         first = False
 
     buf = io.BytesIO()
@@ -335,7 +462,7 @@ def _write_csv(blocks: list[Block], title: str) -> bytes:
 
 
 def _text_lines(blocks: list[Block]) -> list[str]:
-    """块序列 → 纯文本行（`h`/`p`/`list` 都算一行/多行；表格**不算**，它有自己的版式）。"""
+    """块序列 → 纯文本行（`h`/`p`/`list`/`code` 都算行；表格与图片**不算**，各有各的版式）。"""
     out: list[str] = []
     for b in blocks:
         if b[0] == "h":
@@ -344,17 +471,32 @@ def _text_lines(blocks: list[Block]) -> list[str]:
             out.append(_plain(b[1]))
         elif b[0] == "list":
             out.extend(_plain(i) for i in b[2])
+        elif b[0] == "code":
+            out.extend(b[2].split("\n"))
     return out
 
 
+def _png_size(data: bytes) -> tuple[int, int] | None:
+    """PNG 的宽高（IHDR 固定在第 16~24 字节）。认不出就 `None`，由调用方决定怎么排。"""
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    return None
+
+
 def _html(blocks: list[Block], title: str) -> str:
+    import base64
     import html as _h
 
     parts = []
     if title:
         parts.append(f"<h1>{_h.escape(title)}</h1>")
+    first = True
     for b in blocks:
         if b[0] == "h":
+            # 与 docx 同一条：正标题与文档标题同一句 ⇒ 不重复渲染
+            if first and title and b[1] == 1 and _plain(b[2]) == title:
+                first = False
+                continue
             lv = min(b[1], 3)
             parts.append(f"<h{lv}>{_h.escape(b[2])}</h{lv}>")
         elif b[0] == "p":
@@ -371,6 +513,15 @@ def _html(blocks: list[Block], title: str) -> str:
                 f"<th>{_h.escape(_plain(c))}</th>" for c in head) + "</tr>"
                 + "".join("<tr>" + "".join(f"<td>{_h.escape(_plain(c))}</td>" for c in row)
                           + "</tr>" for row in body) + "</table>")
+        elif b[0] == "image" and b[2]:
+            src = f"data:{_img_mime(b[2])};base64,{base64.b64encode(b[2]).decode()}"
+            # 只缩不放：小图强行拉宽会糊。`Story` 对 CSS `max-width` 不生效，只认 width 属性。
+            size = _png_size(b[2])
+            width = f" width='{min(size[0], PDF_IMG_WIDTH)}'" if size else ""
+            parts.append(f"<img src='{src}'{width}/>")
+        elif b[0] == "code":
+            parts.append(f"<pre>{_h.escape(b[2])}</pre>")
+        first = False
     return "".join(parts) or "<p>（空）</p>"
 
 
@@ -380,6 +531,9 @@ _PDF_CSS = (
     "table { border-collapse: collapse; margin: 6px 0; }"
     "th, td { border: 1px solid #999; padding: 3px 7px; }"
     "th { background-color: #eef; }"
+    "pre { font-family: monospace; font-size: 9px; background-color: #f1f5f9;"
+    " padding: 6px; line-height: 1.4; }"
+    "img { margin: 6px 0; }"
 )
 
 
@@ -422,48 +576,62 @@ def _drop_first_line(blocks: list[Block], line: str) -> list[Block]:
     return blocks
 
 
-def _pptx_sections(blocks: list[Block], title: str) -> list[tuple[str, list[Block], list[list[str]]]]:
-    """块序列 → 页序列 `[(标题, 文字块, 表格们)]`。
+def _pptx_sections(
+    blocks: list[Block], title: str,
+) -> list[tuple[str, list[Block], list[list[str]], list[bytes]]]:
+    """块序列 → 页序列 `[(标题, 文字块, 表格们, 图片们)]`。
 
     🔴 **一级标题就是分页符**（`#` = 新的一页），这是"模型写得出、我们认得出"的唯一分页约定。
     - 第一个 `#` **之前**的内容 → 封面页（标题取 `title`，没有就取首行）；
-    - 每张表格**独占一页**：与文字同页会重叠（占位符自动撑高，而表格是**绝对定位**的）。
+    - 每张表格 / 每张图**独占一页**：与文字同页会重叠（占位符自动撑高，而表格与图片是
+      **绝对定位**的）。
     """
     first = next((i for i, b in enumerate(blocks) if b[0] == "h" and b[1] == 1), None)
-    pages: list[tuple[str, list[Block], list[list[str]]]] = []
+    pages: list[tuple[str, list[Block], list[list[str]], list[bytes]]] = []
+
+    def _is_abs(b: Block) -> bool:
+        """绝对定位的块：不能和文字同页。"""
+        return b[0] == "table" or b[0] == "image"
 
     if first is None:
-        text = [b for b in blocks if b[0] != "table"]
+        text = [b for b in blocks if not _is_abs(b)]
         tables = [b[1] for b in blocks if b[0] == "table" and b[1]]
+        images = [b[2] for b in blocks if b[0] == "image" and b[2]]
         lines = _text_lines(text)
-        pages.append((title or (lines[0] if lines else "导出内容"), text, tables))
+        pages.append((title or (lines[0] if lines else "导出内容"), text, tables, images))
     else:
-        cover = [b for b in blocks[:first] if b[0] != "table"]
-        if cover or title:
+        cover = [b for b in blocks[:first] if not _is_abs(b)]
+        # 封面页：标题与第一个 `#` 是同一句时不重复加（与 docx / pdf 同一条去重）
+        same_head = bool(title) and _plain(blocks[first][2]) == title
+        if cover or (title and not same_head):
             clines = _text_lines(cover)
-            pages.append((title or (clines[0] if clines else "导出内容"), cover, []))
-        head, text, tables = "", [], []
+            pages.append((title or (clines[0] if clines else "导出内容"), cover, [], []))
+        head, text, tables, images = "", [], [], []
         for b in blocks[first:]:
             if b[0] == "h" and b[1] == 1:
                 if head:
-                    pages.append((head, text, tables))
-                head, text, tables = b[2], [], []
+                    pages.append((head, text, tables, images))
+                head, text, tables, images = b[2], [], [], []
             elif b[0] == "table":
                 if b[1]:
                     tables.append(b[1])
+            elif b[0] == "image":
+                if b[2]:
+                    images.append(b[2])
             else:
                 text.append(b)
         if head:
-            pages.append((head, text, tables))
+            pages.append((head, text, tables, images))
 
-    out: list[tuple[str, list[Block], list[list[str]]]] = []
-    for h, txt, tbls in pages:
+    out: list[tuple[str, list[Block], list[list[str]], list[bytes]]] = []
+    for h, txt, tbls, imgs in pages:
         # 正文里若重复了页标题，去掉那一行（标题取自 `#` 时它已被消费，取自正文/入参时不然）
         if txt and _text_lines(txt)[:1] == [_plain(h)]:
             txt = _drop_first_line(txt, _plain(h))
-        out.append((h, txt, []))
-        # 表格拆成独立页，排在它所属那一页之后（顺序不乱）
-        out.extend((h, [], [t]) for t in tbls)
+        out.append((h, txt, [], []))
+        # 表格 / 图片拆成独立页，排在它所属那一页之后（顺序不乱）
+        out.extend((h, [], [t], []) for t in tbls)
+        out.extend((h, [], [], [i]) for i in imgs)
     return out
 
 
@@ -471,11 +639,16 @@ def _write_pptx(blocks: list[Block], title: str) -> bytes:
     from pptx import Presentation
 
     prs = Presentation()
-    for head, text, tables in _pptx_sections(blocks, title):
+    for head, text, tables, images in _pptx_sections(blocks, title):
         if tables:
             slide = prs.slides.add_slide(prs.slide_layouts[5])   # 只有标题
             slide.shapes.title.text = _plain(head)
             _pptx_table(slide, tables[0])
+            continue
+        if images:
+            slide = prs.slides.add_slide(prs.slide_layouts[5])
+            slide.shapes.title.text = _plain(head)
+            _pptx_picture(slide, images[0])
             continue
         slide = prs.slides.add_slide(prs.slide_layouts[1])       # 标题 + 内容
         slide.shapes.title.text = _plain(head)
@@ -490,6 +663,19 @@ def _write_pptx(blocks: list[Block], title: str) -> bytes:
     buf = io.BytesIO()
     prs.save(buf)
     return buf.getvalue()
+
+
+def _pptx_picture(slide, data: bytes) -> None:
+    """把一张图按比例塞进内容区（8.6 × 5.5 英寸，标题下方）。"""
+    from pptx.util import Inches
+
+    width = 8.6
+    size = _png_size(data)
+    if size and size[0]:
+        ratio = size[1] / size[0]
+        if ratio and width * ratio > 5.5:
+            width = 5.5 / ratio
+    slide.shapes.add_picture(io.BytesIO(data), Inches(0.6), Inches(1.5), width=Inches(width))
 
 
 def _pptx_table(slide, rows: list[list[str]]) -> None:
@@ -508,13 +694,17 @@ def _pptx_table(slide, rows: list[list[str]]) -> None:
 #  出口
 # ═══════════════════════════════════════════════════════════
 
-def export(content: str, fmt: str, *, title: str = "") -> bytes:
+def export(content: str, fmt: str, *, title: str = "",
+           images: dict[str, bytes] | None = None) -> bytes:
     """把一段 Markdown 子集渲染成 `fmt` 格式的字节流。
 
     Args:
         content: 模型写的正文（见模块 docstring 的子集说明）。
         fmt: `EXPORT_FORMATS` 之一（也**就是**磁盘后缀）。
         title: 文档标题（可选）；`docx`/`pdf` 会渲染成正标题，`pptx` 无一级标题时当封面标题。
+        images: 预先渲染好的图片 —— 键是 `mermaid_key(源码)` 或正文里图片地址的原串。
+            **渲染不在这个函数里做**：它保持同步、无 IO、无网络，调用方（agent 工具）
+            负责把 Mermaid 渲染成 PNG 再传进来。传空 = 所有 Mermaid 降级成代码块。
 
     Raises:
         ExportError: 格式不认识 / 缺库 / 内容形状不合（`str(e)` 是可以直接给用户看的中文）。
@@ -531,7 +721,7 @@ def export(content: str, fmt: str, *, title: str = "") -> bytes:
     if fmt in TEXT_FORMATS:
         return (content.rstrip("\n") + "\n").encode("utf-8")
 
-    blocks = _blocks(content)
+    blocks = _blocks(content, images)
     try:
         if fmt == "docx":
             data = _write_docx(blocks, title)

@@ -2519,6 +2519,7 @@ async def _file_export(args: dict, ctx: ToolCtx) -> str:
     就着刚导出的文件再问"不需要跑一次解析。
     """
     from ..utils.doc_export import ExportError, export, suggested_name
+    from ..utils.mermaid_render import extract_sources, render_all
 
     content = str(args.get("content") or "")
     fmt = str(args.get("format") or "").strip().lower().lstrip(".")
@@ -2530,8 +2531,29 @@ async def _file_export(args: dict, ctx: ToolCtx) -> str:
         return (f"⛔ 这次要导出的正文有 {len(content)} 字，超过单次上限 {MAX_EXPORT_CHARS} 字。"
                 f"请拆成几份分别导出（比如按章节），或者先精简再导。")
 
+    # 🆕 Mermaid → PNG。**渲染失败一律降级**（源码原样保留），⛔ 不让一张画不出来的图
+    # 把整次导出变成「工具超时」——那对模型和用户都是无信息量的失败。
+    # `md`/`txt` 不渲染：源码原样落下去，在 GitHub / Typora 里反而能看。
+    # `xlsx`/`csv` 不渲染：表格软件里没有"插图"这个位置。
+    note = ""
+    mermaid_srcs = extract_sources(content) if fmt not in ("md", "txt") else []
+    images: dict[str, bytes] = {}
+    if mermaid_srcs:
+        if fmt in ("xlsx", "csv"):
+            note = (f"\n⚠️ {fmt} 不支持插图：正文里 {len(mermaid_srcs)} 张 Mermaid 图"
+                    f"已按源码原样保留。要出图请改用 docx / pdf / pptx。")
+        else:
+            images = await render_all(content)
+            if not images:
+                note = (f"\n⚠️ 正文里有 {len(mermaid_srcs)} 张 Mermaid 图**没有渲染成图片**"
+                        f"（当前部署未启用图形渲染，或源码有语法错误）——已按源码原样保留。"
+                        f"⛔ 回复用户时如实说明，不要说「图已经画好了」。")
+            elif len(images) < len(mermaid_srcs):
+                note = (f"\n⚠️ {len(mermaid_srcs)} 张图里只渲染出 {len(images)} 张，"
+                        f"其余按源码保留。")
+
     try:
-        data = export(content, fmt, title=title)
+        data = export(content, fmt, title=title, images=images)
     except ExportError as e:
         # 🔴 **不抛**（工具契约"永不抛"）：文案本身就是给模型看的诊断
         # （格式不认识会列出可用的那几个、缺库会点名缺哪个包、csv 没表格会告诉它
@@ -2559,10 +2581,14 @@ async def _file_export(args: dict, ctx: ToolCtx) -> str:
         return (f"⛔ 文件已生成（{filename}，{len(data)} 字节），但**没能存进本次对话**。"
                 f"请告诉用户这次导出没有成功，⛔ 不要说文件已经好了、也不要说在哪下载。")
 
-    logger.info("[agent] 导出 %s（%s，%d 字节，附件 %s）", filename, fmt, len(data), att_id)
+    logger.info("[agent] 导出 %s（%s，%d 字节，图 %d 张，附件 %s）",
+                filename, fmt, len(data), len(images), att_id)
+    if images:
+        note = f"\n🖼 {len(images)} 张 Mermaid 图已渲染成图片并嵌入文件。" + note
     return (f"✅ 已生成文件《{filename}》（{fmt}，{len(data)} 字节）。"
             f"两个入口：**对话输入框上方那条**（本次对话的文件，每份右边有下载键）、"
-            f"以及**左侧栏的「文件」那一屏**（你在这个空间里传过和导出过的全部文件，最新在前）。\n"
+            f"以及**左侧栏的「文件」那一屏**（你在这个空间里传过和导出过的全部文件，最新在前）。"
+            f"{note}\n"
             f"⚠️ 如实告诉用户文件已经生成即可，⛔ 不要自己编一个下载链接或文件名前缀。")
 
 
@@ -2580,6 +2606,13 @@ FILE_EXPORT = ToolSpec(
         "支持的写法（只认这些，其余按普通段落）：`#` / `##` / `###` 标题、"
         "`- ` 无序列表、`1. ` 有序列表、`| 列A | 列B |` 加一行 `|---|---|` 的表格、"
         "`**粗体**`、空行分段。\n"
+        "🖼 **可以画图**：用三反引号围栏写 `mermaid` 代码块（流程图 / 时序图 / 甘特图），"
+        "平台会渲染成图片嵌进 docx / pdf / pptx；"
+        "也可以写 `![说明](data:image/png;base64,...)` 独占一行。"
+        "⚠️ 图片地址只支持内联 data URI，⛔ http 链接会被忽略；"
+        "xlsx / csv 不出图（要出图请选 docx / pdf / pptx）。"
+        "⚠️ 当前部署若未开启图形渲染，Mermaid 会按源码原样保留 —— "
+        "这种情况下**如实告诉用户没渲染成图**，⛔ 别说到图已经画好了。\n"
         "⚠️ 表格**必须**有 `|---|---|` 那一行分隔，否则会被当成普通文字 —— "
         "要导成 Excel 或 CSV 时尤其注意。\n"
         "⚠️ 这是**写操作**，会先请用户确认；确认后**每次都会产生一个新文件**，"
