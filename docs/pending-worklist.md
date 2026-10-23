@@ -4,7 +4,8 @@
 > 观感类验证债**不抄进来** —— 它们在 `~/.claude/.../memory/pending-browser-verification.md`（编号 1~248）。
 > 判当前状态前先实测：`git status` + `git describe --tags`。
 
-**基线**：`main` = `e2154200`（tag `v0.184.0`），已推；工作区仅未跟踪 `data/`。
+**基线**：`main` = `1667afa6`（未推；上一个已推点是 `e2154200` / tag `v0.184.0`）；
+工作区仅未跟踪 `data/`。
 
 ## 0. 使用纪律
 
@@ -98,7 +99,7 @@
 🔴 全部是**设计图**，⛔ 没有实测血缘图（需要外部 ETL 任务元数据）。ETL 被画成**外部集成边界**，
 并明确写进「明确不做」。`抽取引擎` 已按事实描述为「结构化抽取」，⛔ 不是 ETL。
 
-### [x] S10a 报告出图（批 A，2026-10-23 完成，**未提交**）
+### [x] S10a 报告出图（批 A，2026-10-23 完成，已提交 `ff766e21`）
 
 `doc_export._blocks()` 新增 `code` / `image` 两类块；`docx` / `pdf` / `pptx` 三种格式真嵌图
 （实测 docx/pptx 的 `media/image1.png` + PDF `get_images()=1`）。
@@ -115,6 +116,27 @@ Mermaid 渲染走 **playwright**（⛔ 不是 mermaid-cli —— 它会再拉一
 ⚠️ 服务器要出图必须**重建镜像**：`ENABLE_PLAYWRIGHT=1 docker compose build octoever`。
 默认 0 ⇒ 未开启时 Mermaid 按源码保留并提示"未渲染成图"。
 📌 部署文档已同步：`docs/server-upgrade-runbook.md` **§2.9**（升级）+ `docs/deploy.md` **第 9 步**（首次部署）。
+
+### [x] S10c 对话屏 / 文件预览内联渲染 Mermaid（2026-10-23 完成，已提交 `1667afa6`）
+
+`v-mermaid` 指令把 ```mermaid 围栏**就地**画成图，每张图带 PNG / SVG 下载。
+浏览器就是 Mermaid 的原生环境 ⇒ 这条链路**不需要 chromium**，与 S10a 是两条独立的路径。
+
+- `frontend-agent/src/lib/mermaid.js`：懒加载 `/static/js/lib/mermaid/mermaid.min.js`
+  —— 🔴 与服务端导出**共用同一份**，⛔ 别 npm 再装一份（两份会各自漂，
+  症状是「界面正常、导出报语法错」；agent-dist 也会平白多 2.5MB）
+- 🔴🔴 **只写 `flowchart:{htmlLabels:false}` 不够**：实测仍残留 4 个 `<foreignObject>`，
+  SVG 进 `<img>` 后画布被污染、`toBlob()` 抛 `SecurityError`，症状是
+  **PNG 按钮点了什么都不发生**。必须写**根级** `htmlLabels:false`
+  （实测 foreignObject 0 个、119364 非底色像素 / 58KB PNG）
+- 流式：`v-html` 每次重渲染都整个重设 `innerHTML`（复制按钮改状态也会）⇒
+  已渲染的按「主题 + 源码」缓存并**同步**补回，只有未渲染过的才防抖 300ms
+- 两处接线：对话屏 `.md` + 「文件」屏预览 `.pv-body`（CSS 用 `:is()` 一份规则）
+- 新增 `checks/mermaid_struct_check.js`：**18 条断言 + 10 条变异**，守的全是
+  「没有一处会报错」的失败 ⇒ 计数四处同步 **1404 → 1422**（24 份脚本）/ 变异 **783 → 793**
+- 📌 「切主题后已有图不重画」**不是缺陷**：`data-theme` 只在页面加载时设一次
+  （`frontend-agent/index.html:9`），本 SPA 没有运行时开关；从门户换主题 = 重新加载
+- ⚠️ **真实页面观感未验**（指令接线 / 两个按钮的实际下载 / 深色下的图）⇒ 验证债
 
 ### [ ] S10b 数据图表导出（批 B，估 5–8 人日）
 
