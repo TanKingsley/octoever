@@ -1,0 +1,31 @@
+%% 图 05 · 问数调用时序（设计图）
+%% 重点：生成与执行之间是静态校验；行级注入发生在「SQL 选定之后、执行之前」
+sequenceDiagram
+    autonumber
+    participant U as 业务用户
+    participant F as 前端
+    participant P as 问数管线
+    participant C as 语义缓存
+    participant L as 大模型
+    participant V as SQL 校验器
+    participant X as 执行器
+    participant M as 脱敏与审计
+
+    U->>F: 输入问题
+    F->>P: 提问请求
+    P->>C: 查找相似问法
+    alt 命中缓存
+        C-->>P: 历史 SQL 与结果
+    else 未命中
+        P->>L: 召回的表结构 + 相似问法 + 问题
+        L-->>P: 候选 SQL
+        P->>V: 只读 / 方言 / 危险关键字
+        V-->>P: 通过，或返回纠错建议
+        P->>C: 写入缓存（存原始 SQL）
+    end
+    P->>P: 行级权限注入（规划）
+    P->>X: 执行 SQL（行数上限 + 超时）
+    X-->>P: 结果集
+    P->>M: 出口脱敏 + 审计
+    M-->>F: 表格 / 图表 / 解读
+    F-->>U: 展示结果

@@ -1,0 +1,91 @@
+%% 图 01 · 总体架构（设计图，非实测血缘）
+%% 虚框 = 外部实施范围，不属于本平台交付
+flowchart TB
+  subgraph DATA["数据层 · 客户现有"]
+    D1["业务库<br/>MySQL / PostgreSQL / Oracle"]
+    D2["数仓 / 主题库"]
+    D3["文档 / 表格"]
+  end
+
+  subgraph EXT["集成层 · 外部实施，非本平台范围"]
+    E1["抽取 / 清洗 / 转换<br/>SeaTunnel · DataX"]
+    E2["调度与依赖编排<br/>DolphinScheduler"]
+  end
+
+  subgraph ACCESS["接入层 · 本平台"]
+    A1["连接器<br/>连接池 / 连通测试"]
+    A2["元数据内省<br/>表 / 字段 / 主键 / 外键"]
+    A3["表范围白名单"]
+  end
+
+  subgraph GOV["治理层 · 本平台"]
+    G1["数据地图"]
+    G2["分级标签"]
+    G3["指标口径<br/>负责人 / 版本"]
+    G4["术语 / 别名 / 表关联"]
+    G5["数据体检"]
+  end
+
+  subgraph SVC["服务层 · 本平台"]
+    S1["智能问数"]
+    S2["看板 / 报表"]
+    S3["问题库 / 收藏"]
+    S4["REST API / MCP"]
+    S5["多格式导出"]
+  end
+
+  subgraph SEC["安全与合规 · 横切"]
+    C1["认证 / 五级角色"]
+    C2["表级范围"]
+    C3["行级权限（规划）"]
+    C4["出口脱敏"]
+    C5["审计日志"]
+  end
+
+  subgraph OBS["观测与运营 · 横切"]
+    O1["效果评估闭环"]
+    O2["标注队列"]
+    O3["运维大盘 / 告警"]
+    O4["成本核算"]
+  end
+
+  D1 --> E1
+  D2 --> E1
+  D3 --> E1
+  E2 --> E1
+  E1 --> A1
+  D1 --> A1
+
+  A1 --> A2
+  A2 --> A3
+  A2 --> G1
+  A3 --> G1
+
+  G1 --> G2
+  G1 --> G3
+  G1 --> G4
+  G1 --> G5
+
+  G2 --> S1
+  G3 --> S1
+  G4 --> S1
+  S1 --> S2
+  S1 --> S3
+  S1 --> S4
+  S2 --> S5
+
+  C1 --> C2
+  C2 --> C3
+  C3 --> C4
+  C4 --> C5
+  C5 --> S1
+
+  S1 --> O1
+  O1 --> O2
+  S2 --> O3
+  S1 --> O4
+  O2 --> G4
+
+  style EXT fill:#fff8e1,stroke:#c9a227,stroke-width:2px,stroke-dasharray: 6 4
+  style SEC fill:#f3f4f6,stroke:#9ca3af
+  style OBS fill:#f3f4f6,stroke:#9ca3af

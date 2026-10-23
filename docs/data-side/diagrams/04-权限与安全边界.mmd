@@ -1,0 +1,22 @@
+%% 图 04 · 权限与安全边界（设计图）
+%% 虚线节点 = 规划中，尚未交付；⛔ 不得在方案里当作已具备能力
+flowchart LR
+  U["用户请求"] --> G1{"认证通过"}
+  G1 -- 否 --> R1["401 / 跳转登录"]
+  G1 -- 是 --> G2{"角色级别够"}
+  G2 -- 否 --> R2["403 权限不足"]
+  G2 -- 是 --> G3{"表在可见范围"}
+  G3 -- 否 --> R3["拒绝并说明表不可见"]
+  G3 -- 是 --> G4{"行级策略命中<br/>（规划）"}
+  G4 -- 否 --> R4["403 无数据范围<br/>（规划）"]
+  G4 -- 是 --> SQL["生成 SQL 并注入行谓词<br/>（规划）"]
+  SQL --> G5{"只读 / 行数上限 / 超时"}
+  G5 -- 否 --> R5["拒绝并给出可读原因"]
+  G5 -- 是 --> EXE["执行"]
+  EXE --> MASK["出口脱敏<br/>按列规则遮罩"]
+  MASK --> AUD["审计<br/>用户 / 动作 / 命中列"]
+  AUD --> OUT["返回结果"]
+
+  style G4 stroke-dasharray: 6 4,stroke:#c9a227,fill:#fff8e1
+  style R4 stroke-dasharray: 6 4,stroke:#c9a227,fill:#fff8e1
+  style SQL stroke-dasharray: 6 4,stroke:#c9a227,fill:#fff8e1
