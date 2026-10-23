@@ -129,6 +129,21 @@ class Settings(BaseSettings):
     sql_timeout: int = 30
     max_result_rows: int = 1000
 
+    # 🆕 P0-2 查询成本防护（`utils/query_cost_guard.py`）：执行前跑一次 EXPLAIN，
+    # 只在**明显全表扫描**时拒绝 —— 判据是「计划里有全表扫描节点 ∧ 估算行数 ≥ 阈值
+    # ∧ 查询里没有任何 WHERE/HAVING/LIMIT」，三者同时成立才拦（⛔ 不一刀切）。
+    # 🔴 **EXPLAIN 失败一律放行并记日志**：拿不到计划不等于查询有问题，
+    #    误杀正常的查询比漏拦一条贵得多（用户看到的是"查询用不了"）。
+    # ⚠️ 默认开：关掉等于这个功能不存在，而默认关的防护功能通常永远不会被打开。
+    query_cost_guard_enabled: bool = True
+    # 估算扫描行数的门槛。默认 500 万：只拦"一看就是全量导出"的查询。
+    query_cost_guard_max_scan_rows: int = 5_000_000
+    # EXPLAIN 自身的超时（毫秒）—— 这条是**防护的防护**：计划生成也可能卡住。
+    query_cost_guard_explain_timeout_ms: int = 2000
+    # 永不拦截的表（逗号分隔，`users` 或 `db.users` 都认，大小写不敏感）。
+    # 用途：小字典表 / 元数据表 —— 它们全表扫也不贵，但估算行数可能很大。
+    query_cost_guard_whitelist: str = ""
+
     # 采集源 SSRF 防护：True=放行指向内网/环回/保留网段的采集目标（自托管合法内网采集等场景）。
     # 默认 False=拦截（crawl/security.py，routes 新建/修改目标时校验）。已有内网测试源不受影响。
     crawl_allow_internal_targets: bool = False
@@ -889,7 +904,18 @@ class Settings(BaseSettings):
     conversation_context_turns: int = 5 # LLM 上下文最近轮数
     conversation_context_enabled: bool = True  # 多轮上下文理解总开关（判别+改写）
     conversation_rewrite_min_len: int = 40     # 超过此长度且无代词标记 → 判自包含，免 LLM
-    audit_max_entries: int = 5000       # 审计日志最大条数
+    audit_max_entries: int = 5000       # 审计日志最大条数（**每租户计数上限**，与下面那条并存）
+    # 🆕 P0-3：审计日志的**时间**保留（天，默认 30，2026-10-23 拍板）。
+    # 🔴 计数上限与时间保留是**两把锁、都要有用**：计数上限只兜"一个活跃租户涨到 5000 条"，
+    #    治不了"很多租户 × 长期低速增长"；反过来时间保留治不了"一天灌 10 万条"。
+    # 🔴 **`0` = 关闭清理，是合法值，⛔ 不得写 `or 30` 吞掉**（同 `agent_retention_days` 的教训）。
+    # ⚠️ 这是个**删数据**的开关且默认开 ⇒ 首次真的删掉行时额外记一条 WARNING
+    #    （见 `background.py::_audit_retention_once`）。
+    audit_retention_days: int = 30
+    # 进程级清理总开关（默认开）。关掉时**连循环都不进**（仿 `agent_retention_enabled`）。
+    audit_retention_enabled: bool = True
+    # 清理循环的日闸间隔（秒）。下限 1 小时（这是个「天」级的事）。
+    audit_retention_interval_seconds: int = 86400
 
     # ---- 成员管理 ----
     max_users_per_tenant: int = 50       # 每租户最大用户数

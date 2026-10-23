@@ -300,6 +300,12 @@ class SQLResult(BaseModel):
     reliability: dict[str, Any] | None = Field(default=None, description="RAG 答案可靠性判定 {level: high|medium|low, score, reason, basis}；非 RAG 为空")
     self_check: dict[str, Any] | None = Field(default=None, description="RAG LLM 自检 {grounded, confidence, used, reason}；生成失败/未开启时为空")
     as_of_note: str = Field(default="", description="时间回溯说明：按版本快照执行时的徽章文案；未回溯为空")
+    # 行级权限（RLS）：`sql` 字段给的是**注入后真正执行**的那一份；
+    # 留痕（缓存/历史/语料/评估集）仍是未注入的原始 SQL，与这两个字段正交。
+    rls_applied: bool = Field(default=False, description="本次执行的 SQL 是否被行级权限注入过")
+    rls_rules: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="命中的行级权限规则 [{rule_id, table, column}]；未注入为空")
 
 
 class SchemaInfo(BaseModel):

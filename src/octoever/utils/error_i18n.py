@@ -81,6 +81,13 @@ ERROR_PATTERNS: list[tuple[str, str]] = [
     (r"out of memory",
      "数据库内存不足，请简化查询或联系管理员"),
 
+    # ---- 查询成本防护（P0-2）----
+    # 形态是 `COST_GUARD_FULL_SCAN: <中文原因>`（`SQLExecutor` 拼的）。
+    # 🔴 冒号后面那句原因**本来就是人话**（含千分位行数与 WHERE/LIMIT 提示），
+    # 所以这里只剥掉机器码、换个开头，⛔ 别重写原因 —— reason 只有一份（`decide()`）。
+    (r"COST_GUARD_FULL_SCAN:\s*(.*)",
+     r"查询已被成本防护拦截：\1"),
+
     # ---- 超时 ----
     (r"Query execution was cancelled|query timeout|timeout",
      "查询执行超时，建议缩小查询范围或添加筛选条件"),

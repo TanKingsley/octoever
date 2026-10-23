@@ -107,6 +107,9 @@ class ExecuteResult:
     row_count: int = 0
     error: str | None = None
     truncated: bool = False
+    #: P0-2 成本防护的判定摘要（`{code, table, estimated_rows, threshold}`）。
+    #: 空 dict = 没被防护拦过（含「没跑 EXPLAIN」）—— ⛔ 别把「没跑」写成「通过了」。
+    cost_guard: dict[str, Any] = field(default_factory=dict)
 
     def to_dicts(self) -> list[dict[str, Any]]:
         return [dict(zip(self.columns, row)) for row in self.rows]
@@ -327,7 +330,8 @@ class SQLExecutor:
             return False, "不允许的 SET 语句"
         return True, None
 
-    def execute(self, sql: str, allow_dml: bool = False, max_rows: int | None = None) -> ExecuteResult:
+    def execute(self, sql: str, allow_dml: bool = False, max_rows: int | None = None,
+                tenant_id: str | None = None) -> ExecuteResult:
         """安全执行 SQL，返回结构化结果（方言级超时 + 只读控制）。
 
         Args:
@@ -358,6 +362,13 @@ class SQLExecutor:
         # 2. 执行权限检查
         if not self.allow_execution:
             return ExecuteResult(success=False, sql=sql, error="SQL 执行已被禁用 (allow_execution=false)")
+
+        # 2.5 P0-2 查询成本防护：**明显全表扫描**才拦（判定见 utils/query_cost_guard）
+        blocked = self._cost_guard(sql, tenant_id)
+        if blocked is not None:
+            return ExecuteResult(success=False, sql=sql,
+                                 error=f"{blocked.code}: {blocked.reason}",
+                                 cost_guard=blocked.to_audit())
 
         # 3. 执行
         t0 = _time.perf_counter()
@@ -403,8 +414,56 @@ class SQLExecutor:
 
         调用此方法不会阻塞 FastAPI 事件循环。
         """
+        # 🔴 `run_in_executor` **不传播 contextvar** ⇒ 租户必须在**这里**取好再传进去
+        #    （工作在另一个线程里，那边 `current_tenant()` 是 None）。
+        #    这里只读 contextvar（纯内存），DB 读取留给线程里的 `config_for()`。
+        from ..utils.audit_log import current_tenant
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self.execute, sql, False, max_rows)
+        return await loop.run_in_executor(
+            None, self.execute, sql, False, max_rows, current_tenant())
+
+    # ---- P0-2 成本防护 ----
+
+    def _cost_guard(self, sql: str, tenant_id: str | None):
+        """返回 `GuardDecision`（拦）或 `None`（放行）。
+
+        顺序是先便宜后昂贵：
+          ① 方言支持吗（SQLite/MSSQL 直接跳过）
+          ② 租户/平台配置开着吗
+          ③ **语句有过滤吗**（纯 AST）—— 有过滤**直接放行、连 EXPLAIN 都不跑**。
+             这是绝大多数查询的路径：防护只在「裸全表扫」这种形状上花一次往返。
+          ④ 跑 EXPLAIN，拿计划判。
+        🔴 ③ 之后才 EXPLAIN，意味着 EXPLAIN 的开销只落在**本来就可疑**的查询上。
+        """
+        from ..db import explain_plan as EP
+        from ..utils import query_cost_guard as CG
+        from ..utils import query_cost_guard_metrics as QGM
+
+        try:
+            # ⚠️ 方言不支持是**设计内的不做**（SQLite/MSSQL），不算 fail-open ⇒ 不计数。
+            if not EP.is_supported(self._dialect):
+                return None
+            cfg = CG.config_for(tenant_id)
+            if not cfg.enabled or cfg.max_scan_rows <= 0:
+                return None
+            if CG.is_filtered(sql, self._dialect):
+                return None
+            with self.engine.connect() as conn:
+                nodes = EP.collect_scan_nodes(
+                    conn, sql, self._dialect,
+                    int(settings.query_cost_guard_explain_timeout_ms or 0))
+        except Exception as e:  # noqa: BLE001 拿不到计划 ⇒ 放行（红线）
+            logger.warning("成本防护：EXPLAIN 失败，放行（dialect=%s）：%s", self._dialect, e)
+            QGM.record_failopen(tenant_id, self._dialect)
+            return None
+
+        decision = CG.decide(nodes, filtered=False, config=cfg)
+        if decision.blocked:
+            logger.warning("🚧 成本防护拦截: table=%s 预计 %s 行（阈值 %s）",
+                           decision.table, decision.estimated_rows, decision.threshold)
+            QGM.record_blocked(tenant_id, decision.table)
+            return decision
+        return None
 
     # ---- 方言适配 ----
 

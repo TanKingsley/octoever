@@ -214,6 +214,12 @@ async def get_datasource_catalog(ds_id: str, request: Request,
         level_cfg: dict | None = get_levels_store(tenant_id).get_levels()
     except Exception:  # noqa: BLE001 读不到分级 ⇒ 未知（None），⛔ 不谎报「未分级」
         level_cfg = None
+    try:
+        from ..utils.column_annotations import get_annotations_store
+
+        ann_cfg: dict | None = get_annotations_store(tenant_id).get_all()
+    except Exception:  # noqa: BLE001 读不到标注 ⇒ 未知（None）；未标注的列是空 dict，两者别混
+        ann_cfg = None
 
     # 引用面要扫语义层/收藏/语料（三处 DB 读），同样搬去线程池
     refs = await asyncio.to_thread(collect_refs, tenant_id)
@@ -241,6 +247,9 @@ async def get_datasource_catalog(ds_id: str, request: Request,
                 # 空串 = 未分级（独立状态）；None = 分级面读取失败（未知，界面「—」）
                 "level": (None if level_cfg is None
                           else (level_cfg.get(t.name) or {}).get(c.get("name", ""), "")),
+                # 标注（P0-4）：`{}` = 没标注；None = 标注文件读取失败（未知）
+                "annotation": (None if ann_cfg is None
+                               else (ann_cfg.get(t.name) or {}).get(c.get("name", ""), {})),
             } for c in (t.columns or [])],
         })
         out_refs[t.name] = refs_for_table(t.name, table_db, refs)

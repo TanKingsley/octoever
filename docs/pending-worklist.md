@@ -19,15 +19,32 @@
 
 ## 1. P0 · 投标与验收会被直接问到
 
-### [ ] P0-1 行级权限 RLS（9–13 人日）
+### [x] P0-1 行级权限 RLS（9–13 人日）—— ✅ 2026-10-23 全部落地（R1~R5）
 
 **设计已定稿**：[`docs/rls-design.md`](rls-design.md)。⛔ 不要再按旧稿的「三路候选各注入 / 指纹进缓存键」做。
 
-- [ ] **R1** `utils/rls_policy.py`（策略存储 + 身份解析，mtime 热重载）+ `validator/rls_injector.py`（纯函数 AST 注入）+ 单测（12 种 SQL 形状 / 5 种 source / 损坏文件）
-- [ ] **R2** `api/pipeline.py` Step 6.9 接缝（选定后、执行前）+ `test_rls_sql_never_cached` + 历史/语料不落谓词断言
-- [ ] **R3** 其余读入口收口：`routes_query.py` 的 `/execute`、`/execute-curated`、`/schema/profile`
-- [ ] **R4** `GET/PUT /rls/policies` + `POST /rls/preview` + 设置面板「行级权限」弹层 + 审计（绕过/拒绝/改配置）
-- [ ] **R5** 变异 7 条 + 文档 + 验证债登记
+- [x] **R1** `utils/rls_policy.py`（策略存储 + 身份解析，mtime 热重载）+ `validator/rls_injector.py`（纯函数 AST 注入）+ 单测（12 种 SQL 形状 / 5 种 source / 损坏文件）—— 2026-10-23 **已落**，`tests/test_rls_injector.py` 25 条 + `tests/test_rls_policy.py` 31 条全绿。
+  实施中发现**设计稿之外的两个坑**（已回写 `rls-design.md` §5.1/§5.2）：① sqlglot 25 的 `From.this` 才是第一张表（只读 `expressions` ⇒ 主表永远拿不到）；② `Select.where()` 默认**返回副本、原树不动**，必须 `copy=False`，否则「全绿但一条谓词都没进去」且计数照常。
+- [x] **R2** `api/pipeline.py` Step 6.9 接缝（选定后、执行前）+ `test_rls_sql_never_cached` + 历史/语料不落谓词断言 —— 2026-10-23 **已落**，`tests/test_rls_pipeline.py` 6 条全绿；响应新增 `rls_applied` / `rls_rules`（`SQLResult` + SSE `done` 两处）。
+  🔴 **接缝位置比设计稿更靠前一步**：必须在**缓存写入之前**。设计稿 §6.1 写的是「缓存写完再注入」，实测那样「缺属性 ⇒ 403」时缓存里已经躺了一条本该被拒的查询（§9.3 要求「未产生缓存写入」）。现在两条同时成立：拒绝发生在任何留痕之前，而**写进缓存的仍是原始 SQL**。
+- [x] **R3** 其余读入口收口：`routes_query.py` 的 `/execute`、`/execute-curated`、`/schema/profile` —— 2026-10-23 **已落**，`tests/test_rls_api.py` 8 条全绿（直接 await 路由函数，断言的是**执行器真正收到的那条 SQL**，不是返回值）。
+  - `/execute`：注入在 `get_executor` 之前，`response.sql` 回的是**真正执行的那份**；审计详情追加命中规则 id。
+  - `/execute-curated`：**没有数据源上下文** ⇒ 只有 `datasource="*"` 的规则参与；`apply_rls` 对「有具名数据源规则被跳过」每进程每租户**吼一次 warning**（`RlsPolicyStore._warned_no_ds`）——静默跳过是最容易漏的越权面。
+  - `/schema/profile`：`COUNT(*)` / `COUNT(DISTINCT)` 同样会泄露看不见的行的统计 ⇒ 聚合 SQL 走同一条接缝。⚠️ 该函数内层 `except` 会把执行异常吞成「列全空 ⇒ 200」，所以用例额外验了**列真的算出来了**（2 列），否则假绿。
+  - `/schema/preview` 仍**未覆盖**（采样 SQL 在 connector 内部执行），已登记 `rls-design.md` §8。
+- [x] **R4a** 后端：`api/routes_rls.py`（`GET/PUT /rls/policies` + `POST /rls/preview`）+ 三类审计 —— 2026-10-23 **已落**，`test_rls_api.py` 19 条全绿。
+  - 🔴 **PUT 必填 `enabled` 与 `rules`**：整份覆盖写里「缺键」与「空数组」必须分开 —— 少传一个键就把全空间规则清空（本仓踩过 `skills` 那条）。
+  - 🔴 **配置损坏时 PUT 仍可用**（唯一恢复路径）；校验不过 ⇒ 400 且**不落盘**，内存旧策略继续生效。
+  - 🔴 审计挂在 `apply_rls` **内部**（唯一收口点）⇒ 任何新读入口不可能「接了过滤却忘了审计」。绕过审计只记 `would_rules`（本来会命中哪几条），空则不写；评估回放 `audit_enabled=False`。
+  - 🔴 **`/rls/preview` 模块级零 executor 导入** ⇒ 结构上不可能执行（用例断言了模块命名空间）。`/rls/catalog` **不做**：表/列候选复用 `GET /admin/datasources/{id}/catalog`。
+  - ⚠️ 实施坑：`routes_rls` 是**模块级** `from ... import get_rls_store` ⇒ 测试只打 `RP.get_rls_store` 会写到真实 `data/{tenant}/rls_policies.json`（已删污染目录 `data/t_rls_api/`）。
+- [x] **R4b** 前端：设置面板底部「行级权限」按钮 + 弹层（用户属性 / 规则 / 预览三段）—— 2026-10-23 **已落**（`app.js` 组件 + `index.html` 挂载 + `app-store.rlsOpen` + ESC 分支）。
+  - 结构闸门：`test_portal_templates_compile.py` 的模板清点 **41 → 42**，新组件**自动进**「每个模板真编一遍」的参数化用例；另加一条红线用例（两句空态文案 / 三块分区 / 删规则两击 / 预览「不执行」），**已实测变异红**。
+  - 🔴 又一次踩到**模板串里的反引号**：写在 `<!-- -->` 注释里的 `can('system_config')` 让 `node --check` 直接报错（比白屏好，但仍属同一族）。
+  - ⚠️ 观感未验：整页一次都没在浏览器里渲过（见 [[pending-browser-verification]] #250）。
+- [x] **R5** 变异 7 条 + 文档 + 验证债登记 —— 2026-10-23 **已落**。7 条在 `tests/test_rls_api.py::MUTATIONS`（带 red node），`scripts/mutate.py` 实测 **7/7 如期红**、4 个被改文件逐字节还原、复跑 81 passed。
+  - ⚠️ **P0-1 验收口径**：四个读入口全接；`/schema/preview` **仍未覆盖**（采样 SQL 在 `connector.py:444/467` 内部拼并执行，接缝不在 API 层）⇒ 它漏的是「预览样例行」，不改变任何查询结果的行集范围，但**不是零风险**，已单列在 `rls-design.md` §8。
+  - 📌 观感债 #250（弹层整页未渲）未验；`/rls/*` 三类审计（拒绝/绕过/改配置）只有单测，**没有端到端看过真实审计表**。
 
 **前置三问**（2026-10-23 已自查，无需用户回答）：
 1. `/execute-curated` **没有** `datasource_id`：`ExecuteCuratedRequest` 只有 `source_type/favorite_id/board_id/card_id`，
@@ -42,7 +59,7 @@
 
 ---
 
-### [ ] P0-2 查询成本防护（4–6 人日）
+### [x] P0-2 查询成本防护（4–6 人日）—— ✅ 2026-10-23 落地（C1 判定 + C2 执行器 + C3 出口；变异 11/11）
 
 **落点**：`db/executor.py` 执行前 `EXPLAIN`（方言分支：MySQL/PG 直接、Oracle `EXPLAIN PLAN FOR`、SQLite 跳过）；阈值进 `settings` + 租户覆盖；拒绝事件进审计与大盘「拒绝量」。
 
@@ -50,9 +67,34 @@
 
 **验收**：大表无过滤被拒且原因可读 · 带时间范围正常通过 · EXPLAIN 失败不误杀。
 
+#### 落地事实（10-23，未提交）
+
+设计稿：[docs/query-cost-guard-design.md](query-cost-guard-design.md)。
+
+- **C1 · 判定**（`utils/query_cost_guard.py`，纯函数）：**三条同时成立才拦** —— ① EXPLAIN 有全表扫描节点
+  ② 估算行数 ≥ 阈值 ③ **根节点**没有 WHERE/HAVING/LIMIT（子查询里的 WHERE 不算）。
+  - 🔴 租户覆盖**缺键回落平台值**（⛔ 不是关）；白名单**并集**（租户只能加）。
+  - 🔴 `0` / 负数阈值 = **关**，不是「每条都拦」。
+- **C2 · 执行器**（`db/executor.py:366-372` + `_cost_guard()`）：顺序是「方言 → 配置 → **AST 过滤判据** →
+  才 EXPLAIN」⇒ 带过滤的查询**零额外往返**。拦下之后**真正的 SQL 一次都不执行**。
+  - 🔴 **fail-open 四类**：EXPLAIN 失败 / 方言不支持 / 估算行数未知 / SQL 解析失败。
+  - 🔴🔴 **当场抓到的静默洞**：sqlglot 不认 `postgresql` / `mariadb` ⇒ 解析抛错被 fail-open 接住 ⇒
+    **PG 与 MariaDB 上防护从没生效过而且全绿**。已加 `_SQLGLOT_DIALECT` 翻译表 + 参数化用例 + 变异 E4。
+    后端新增支持方言时**必须同步看这张表**。
+  - Oracle：`EXPLAIN PLAN` 往 `PLAN_TABLE` **写行** ⇒ 随机 `statement_id` + `finally` 删自己的行。
+  - `execute_async` 里取 `current_tenant()` 显式传参（`run_in_executor` 不传播 contextvar）。
+- **C3 · 出口**：审计 detail 在被拦时升级 JSON（`{blocked, table, estimated_rows, threshold, tables, sql_hash}`，
+  🔴 **只存哈希不落原文**）· `error_i18n` 翻成「查询已被成本防护拦截：…」（只剥机器码，原因只有 `decide()` 一份）·
+  操作日志 `detailText()` 摊平 · 指标 `query_cost_guard_blocked_total{tenant_id,table}` +
+  `query_cost_guard_failopen_total{tenant_id,dialect}`（🔴 后者是「看着开着其实没拦」的唯一信号）。
+- **装置**：`test_query_cost_guard.py` 26 / `test_cost_guard_executor.py` 15 / `test_audit_sensitive_hits.py` 14；
+  变异 Q1–Q6 + E1–E5 + H1–H6，**11/11 如期红**。
+- **已知边界**：`/schema/preview` 不走执行器 ⇒ 不受防护（与 RLS 同一缺口）；
+  🔴 **RLS 注入的 WHERE 会让 `is_filtered()` 判成「有过滤」** ⇒ 开了 RLS 的数据源上防护对被注入的查询不生效（静默，已写进设计稿 §7）；租户覆盖无界面；大盘「拒绝量」接线在 P1-4。
+
 ---
 
-### [ ] P0-3 审计补「敏感命中」（2–3 人日）
+### [x] P0-3 审计补「敏感命中」（2–3 人日）—— ✅ 2026-10-23 落地（A 段 + B 段 + 变异 7/7）
 
 **落点**：`api/pipeline.py` 出口 `DataMasker.apply()` 处收集命中规则与列；`audit_action.detail` 升级为结构化 JSON `{tables, rules, masked_columns, row_count, sql_hash}`。
 
@@ -63,9 +105,75 @@
 
 **建议**：与 P0-1 同批 —— 同一个出口、同一套审计字段。
 
+#### 落地事实（10-23，未提交）
+
+- **A · 结构化 detail**：`DataMasker.apply_with_report()` 返回 `(rows, MaskReport)`，`apply()` 变薄壳
+  （3 份既有用例不改）。`_audit_detail()` 只在**真命中**时升级 JSON，否则逐字节保持
+  `查询: {问题前 80 字}` —— ⛔ 不给没命中的查询塞一份字段全空的 JSON。
+  - 🔴 **「配了规则」≠「命中」**：自动检测只按**列名**认规则（值正则在 `apply` 时才卡），
+    所以 `rules` 非空、`masked_columns` 可能为空 ⇒ 后者才是审计判据。
+  - 🔴 **哈希取执行态**（RLS 注入后 / as-of 改写后），不是生成态：要能证明「跑的就是这一条」。
+  - 🔴 多一个 `question` 字段（问题前 80 字）：结构化之后只剩列名的话，审计员看不出「这次查的是什么」。
+  - ⚠️ `exec_sql` / `mask_report` 必须在 Step 7 之前**给初值**（未执行 / DML 跳过时审计要读它们）。
+- **B · 时间保留**：`AUDIT_RETENTION_DAYS=30` / `_ENABLED=true` / `_INTERVAL_SECONDS=86400`
+  （`audit_retention_*`，已进 `.env.example`）。`AuditLog.purge_expired(days)` +
+  `background.run_audit_retention`（进程级 + `audit:retention` 分布式锁，挂在 `main.py` lifespan）。
+  - 🔴 **`0` = 关**，`purge_expired` 与 `_audit_retention_once` **两处都单独判**，⛔ 任何一处 `or 30` 都会让「关了」变「照删」。
+  - 🔴 与 `AUDIT_MAX_ENTRIES`（每租户 5000 条）**是两把锁**：计数治「单租户涨到顶」，时间治「多租户长期低速增长」。反过来也都不成立。
+  - 护栏：首次真的删行记一条 WARNING（按进程记一次）。
+- **C · 呈现**：`audit-log-modal` 的 `detailText()` 把命中 JSON 摊成一句话（`敏感命中：phone（手机号）· N 行 · 表 users`），
+  完整 JSON 进 `title`；其它 detail（含 RLS 的两类 JSON）**原样呈现**。
+- **变异 7/7 如期红**：`scripts/mutate.py tests/test_audit_sensitive_hits.py`（5 条）+
+  `tests/test_audit_retention.py`（2 条），逐字节还原、复跑 18 passed。
+- ⚠️ **验收口径**：`enable_masking` 在 `NLQueryRequest` 里**默认 False** ⇒ 默认部署下这条审计不会产生记录（先有脱敏才有命中）；观感未验见 `#251`。
+
 ---
 
-### [ ] P0-4 字段标注可编辑 + 枚举值 / 值域（8–10 人日）
+### [x] P0-4 字段标注可编辑 + 枚举值 / 值域（8–10 人日）—— ✅ 全落（2026-10-23，未提交）
+
+**落稿**：`docs/column-annotations-design.md`（存储 / 提示词 / API / 导入导出 / 体检 / 装置 / 已知边界）。
+
+**A 段落地（10-23）**：
+- 存储 `utils/column_annotations.py`（`data/{tenant}/column_annotations.json`，与分级/脱敏**分文件**）：
+  形状 `{table: {column: {description, enum_values, range{min,max}, updated_at, by}}}`；三项全空 ⇒ **删列**（空了连表键一起删）。
+  🔴 值域**保持字符串、不做数值校验**；枚举落盘上限 500，**进提示词时单字段截到 50 并提示总数**（`MAX_ENUM_IN_PROMPT`）。
+- 提示词：`prompt_block(tables)` **只注入本次 schema 里出现的表**（没标注 ⇒ 空串，提示词逐字节不变）；
+  主管线 Step 1 注入 + SQL 修复 `_build_fix_schema` 带相关表标注。
+  ⚠️ 顺手修了 `_schema_tables` 只认 `CREATE TABLE` 的老问题：向量检索那条路给的是 `[table]` 头部 ⇒ 正则永远空。
+- API `api/routes_annotations.py`：`GET/POST /api/v1/column-annotations`（权限沿用 `masking_config`，审计记「设置/清除」）。
+- 读面：`GET /admin/datasources/{id}/catalog` 每列新增 `annotation` 字段（`{}` = 没标注；`None` = 读取失败，与分级同口径）。
+- 装置：`tests/test_column_annotations.py` 16 条 + 变异 N1–N5 **5/5 如期红**；`run_pipeline` 相关 6 份用例 **182 passed**。
+
+**C 段落地（10-23）· 界面**：
+
+- 入口 = 数据源管理每行「目录」→ 数据地图弹层 `ds-catalog-modal`（`static/js/app.js`）：
+  列详情表新增「标注」列（摘要 + 每行「编辑」）；编辑器在表下方展开（描述 / 枚举 / 值域 min~max）。
+- 🔴 三态照分级列同一口径：`{}` = 没标注（「—」）、`null` = 读取失败（「—（读取失败）」）。
+- 🔴 保存失败**就地红条**、不关闭编辑器（静默关掉会被读成「保存成功」）；保存成功**就地回填**那一列。
+- 换表收起编辑器（`editing` 只存列名，不收起会指到另一张表的同名列上）。
+- 装置 `test_字段标注在数据地图里可编辑`（7 组判据）+ 变异 M1–M4 **4/4 红**。
+
+**D 段落地（10-23）· lint / 导入导出**：
+
+- `GET /annotations/lint`：三条只报告规则 —— `enum_breaking_char`（取值含 `/` 或换行 ⇒ 提示词里
+  相邻取值会糊成一项）· `enum_over_prompt_limit`（>50 会截断）· `range_inverted`（min/max 都是数字且 min>max）。
+  ⛔ **没做「枚举越界」**（对照真实数据）—— 属数据体检 P3 条件项。
+- `GET /annotations/export` / `POST /annotations/import`：CSV（枚举格 JSON 数组、BOM、ASCII 文件名）；
+  导入一次落盘、空记录=清除、本来没有的算 skipped、**错误带行号**；上限 2 MB。
+- 界面工具栏：「导出标注 / 导入标注 / 标注体检」，导入成功**回读目录**。
+- 装置：往返逐字段相等 + 5 条导入/lint 用例（共 22 条）；变异 M5–M7 + D1–D3 **6/6 红**。
+  ⚠️ M5 第一版只删按钮文字、留着 `@click` ⇒ **照绿**（变异形状写错，不是断言弱）⇒ 按整颗元素重做才红。
+
+**已知边界**：🔴 同名列跨库**共用标注**（键是表名；注入侧按无库名匹配）· 值域不校验 ·
+文件损坏时「保存一次」是唯一恢复路径。
+
+**🔴 已修（2026-10-23 用户实测 bug）**：数据地图里点某列「编辑」⇒ 整个弹层消失，再点「目录」打不开。
+根因 ① `annEnumCount` 是 computed，模板写成 `{{ annEnumCount() }}` ⇒ 渲染期 TypeError ⇒ 子树被卸掉；
+**父组件 `catalogDs` 仍是「已设置」⇒ 再点赋同一个对象 ⇒ 不重渲染**（不刷新页面恢复不了）。
+② 「清除标注」判 `hasAnn(cur)`（整张表）⇒ 永不显示，改判 `editCol`。
+装置：新增 `test_computed_绝不能当函数调用()`（扫全仓组件 computed 键）+ 变异 **M8 已进
+`scripts/mutate.py`**（实测红、逐字节还原）。⚠️ 原用例里 `assert "annEnumCount()" in cat`
+**把 bug 焊成了绿**，已改为钉「不带括号」。
 
 **落点**：新文件 `data/{tenant}/column_annotations.json`（⛔ 不塞 `data_levels.json` / `masking.json`）；数据地图弹层可编辑描述；枚举值只对配置过的字段限量进提示词；导入导出带上标注。
 

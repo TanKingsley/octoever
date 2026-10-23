@@ -13,7 +13,9 @@ from .routes_query import router as query_router
 from .routes_semantic import router as semantic_router
 from .routes_skill_packs import router as skill_packs_router
 from .routes_crud import router as crud_router
+from .routes_annotations import router as annotations_router
 from .routes_masking import router as masking_router
+from .routes_rls import router as rls_router
 from .routes_approval import router as approval_router
 from .routes_docs import router as docs_router
 from .routes_kb import router as kb_router
@@ -41,6 +43,8 @@ router.include_router(semantic_router)
 router.include_router(skill_packs_router)
 router.include_router(crud_router)
 router.include_router(masking_router)
+router.include_router(annotations_router)
+router.include_router(rls_router)
 router.include_router(approval_router)
 router.include_router(docs_router)
 router.include_router(kb_router)

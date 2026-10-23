@@ -154,6 +154,15 @@ def _build_fix_schema(sql: str, tenant_id: str, fallback: str, datasource_id: st
                     lines.append(t.to_prompt_text())
     if not lines:
         return fallback
+    # P0-4：修复时也带上相关表的字段标注 —— 修错最常见的原因就是口径猜错，
+    # 而标注正是口径。只带 `relevant`（+FK 邻居）那几张，不带全库。
+    try:
+        from ..utils.column_annotations import get_annotations_store
+        _ann = get_annotations_store(tenant_id).prompt_block([t.name for t in relevant])
+        if _ann:
+            lines.append(_ann)
+    except Exception:  # noqa: BLE001 标注读不到不阻断修复
+        pass
     return "\n".join(lines)
 
 
@@ -272,6 +281,67 @@ async def _classify_intent(question: str) -> str:
             pass
 
     return "query"
+
+
+def _audit_detail(req, exec_sql: str, row_count: int, mask_report,
+                  cost_guard_info: dict | None = None) -> str:
+    """查询审计的 detail（P0-3：**敏感命中**时升级为结构化 JSON；P0-2：**被拦截**时亦然）。
+
+    两条红线写在实现里，不是写在文档里：
+
+    - ⛔ **不存完整 SQL** —— 只存 `sha256(真正执行的那一份)[:16]`。
+      哈希取的是**执行态**（RLS 注入后、as-of 改写后）而不是生成态：
+      要能事后证明「跑的就是这一条」，生成态证明不了。
+    - ⛔ **不记脱敏前的值** —— `rules` / `masked_columns` 只有列名与规则名，
+      样本值一个字节都不进（见 `MaskReport` 的 docstring）。
+
+    🔴 **没命中就退回旧的纯文本**（`查询: 问题前 80 字`），不是「结构化但字段全空」：
+    绝大多数查询没有敏感列，给它们塞一份空 JSON 只会让审计页面全变成机器话。
+    `mask_report` 为 None（没开脱敏）或 `hit` 为假（配了规则但这批数据没匹配上）都算没命中。
+    """
+    if cost_guard_info is None and (mask_report is None or not mask_report.hit):
+        return f"查询: {req.question[:80]}"
+    import hashlib
+    import json
+
+    def _tables() -> list[str]:
+        found: list[str] = []
+        try:
+            from ..validator.rls_injector import get_table_refs
+            for ref_db, ref_name in get_table_refs(exec_sql, getattr(req, "dialect", None)):
+                full = f"{ref_db}.{ref_name}" if ref_db else ref_name
+                if full not in found:
+                    found.append(full)
+        except Exception as e:  # noqa: BLE001 取表引用失败不该让审计写不进去
+            logger.warning("审计取表引用失败: %s", e)
+        return found
+
+    sql_hash = hashlib.sha256(exec_sql.encode("utf-8")).hexdigest()[:16]
+
+    # P0-2：被成本防护拦截。⛔ 这里同样**不落 SQL 原文**（只存哈希）——
+    # 拦截的那条经常是「SELECT * FROM 大表」，它本身就是最容易被拿来抄走全量数据的句子。
+    if cost_guard_info:
+        return json.dumps({
+            "question": req.question[:80],
+            "blocked": cost_guard_info.get("code", "COST_GUARD_FULL_SCAN"),
+            "table": cost_guard_info.get("table", ""),
+            "estimated_rows": cost_guard_info.get("estimated_rows"),
+            "threshold": cost_guard_info.get("threshold"),
+            "tables": _tables()[:10],
+            "sql_hash": sql_hash,
+        }, ensure_ascii=False)
+
+    tables = _tables()
+    return json.dumps({
+        # 问题原文保留：结构化之后如果只剩列名，审计员看不出「这次查的是什么」——
+        # 而这行日志存在的意义就是那个。
+        "question": req.question[:80],
+        "tables": tables[:10],
+        "rules": mask_report.rules,
+        "masked_columns": mask_report.masked_columns,
+        "row_count": row_count,
+        "sql_hash": sql_hash,
+    }, ensure_ascii=False)
 
 
 # ---- 主管线 ----
@@ -528,6 +598,20 @@ async def run_pipeline(
             logger.warning(f"[{request_id}] Step 1/8 — 表概览注入失败（非致命）: {e}")
     import re as _re
     _schema_tables = _re.findall(r"CREATE TABLE(?: IF NOT EXISTS)?\s+[`\"']?([A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)?)", schema_prompt, _re.I)
+    if not _schema_tables:
+        # 向量检索那条路给的是 `[table]` 头部（`TableInfo.to_prompt_text`），**不是** DDL ——
+        # 只认 CREATE TABLE 的话，这条正则永远空（表名清单与下面的标注过滤都会失效）。
+        _schema_tables = _re.findall(r"^\[([A-Za-z_][\w.]*)\]", schema_prompt, _re.M)
+    # P0-4：字段标注只在**本次 schema 里出现的表**上注入（⛔ 不把全库标注糊上去）。
+    # 没有标注 / 读失败 ⇒ 空串，提示词逐字节不变（零回归面）。
+    try:
+        from ..utils.column_annotations import get_annotations_store
+        _ann_block = get_annotations_store(tenant_id).prompt_block(
+            [t.split(".")[-1] for t in _schema_tables] if _schema_tables else None)
+        if _ann_block:
+            schema_prompt = schema_prompt + "\n\n" + _ann_block
+    except Exception as e:  # noqa: BLE001 标注读不到不该阻断查询
+        logger.debug(f"[{request_id}] Step 1/8 — 字段标注注入失败: {e}")
     if _schema_tables:
         _names = "、".join(_schema_tables[:6]) + ("…" if len(_schema_tables) > 6 else "")
         _think(f"Schema 检索：定位 {len(_schema_tables)} 张相关表（{_names}）", "1")
@@ -954,6 +1038,43 @@ async def run_pipeline(
     _bm_stage_duration(tenant_id, "validation", (time.perf_counter() - t6) * 1000)
     logger.info(f"[{request_id}] Step 6/8 — SQL 校验{'通过' if not validation_errors else f'失败({len(validation_errors)} errors)'} (retries={retry_count}, {time.perf_counter()-t6:.2f}s)")
 
+    # ---- Step 6.9 — 行级权限注入（SQL **选定之后、执行之前**）----
+    # 🔴 位置有两条约束，必须同时满足：
+    #   ① **在缓存写入之前**：策略损坏 / 缺属性要 403，而「先写缓存再拒绝」会把一条
+    #      本该被拒的查询留在共享缓存里（设计稿 §9.3 要求「未产生缓存写入」）。
+    #   ② **写入的必须是 `gen_result.sql`（未注入）**：注入后移进缓存 ⇒ A 的辖区条件
+    #      被存进共享库，B 命中后**看见 A 的数据**。历史/对话/语料/评估集同理（Step 8）。
+    # 不进则退：没策略文件 / 显式关闭 / 本数据源无规则 ⇒ `apply_rls` 原样返回，零成本。
+    # 装置：`tests/test_rls_pipeline.py` 全组。
+    rls_applied, rls_rule_ids = 0, []
+    rls_rule_details: list[dict] = []
+    sql_display = gen_result.sql
+    rls_exec_sql = gen_result.sql
+    if req.execute and gen_result.sql and not validation_errors and not is_dml:
+        from ..utils.rls_policy import apply_rls
+        _rls = apply_rls(
+            sql=gen_result.sql, tenant_id=tenant_id, username=username,
+            # 🔴 评估回放走固定身份（设计稿 §6.4）：否则同一用例的正确率会随
+            # 批次创建人的辖区漂移，两批数字不可比。
+            role="super_admin" if eval_mode else role,
+            datasource_id=datasource_id or "", db_name=db_name or "",
+            dialect=(get_validator(dialect=req.dialect.lower()).dialect
+                     if req.dialect and req.dialect.upper() != "SQL" else None),
+            # 评估回放固定用 super_admin 绕过 —— 那是设计行为，写进审计会淹没真正的越权记录
+            audit_enabled=not eval_mode,
+        )
+        if _rls.blocked:
+            # 🔴 403 抛在这里 ⇒ 不执行、不写缓存、不写历史、不写对话、不进知识库
+            raise HTTPException(status_code=403, detail=_rls.blocked)
+        rls_applied, rls_rule_ids = _rls.applied, _rls.rule_ids
+        rls_rule_details = _rls.rule_details
+        if _rls.applied:
+            rls_exec_sql = _rls.sql
+            # 回给用户的也是真正执行的 SQL（as-of 改写**之前**的那一份）
+            sql_display = _rls.sql
+            logger.info(f"[{request_id}] Step 6.9/8 — 行级权限已注入"
+                        f"（{rls_applied} 条谓词，规则 {rls_rule_ids}）")
+
     # Cache write
     if (not from_cache and not eval_mode and gen_result.sql
             and not validation_errors and not is_dml and cache is not None):
@@ -984,6 +1105,12 @@ async def run_pipeline(
     t7 = time.perf_counter()
     _think("执行查询，获取结果…", "7")
     executed, columns, rows_data, row_count, truncated, exec_err = False, [], [], 0, False, None
+    # 🔴 这两个值**只会在下面的执行分支里被赋值**，而审计在函数末尾读它们 ⇒
+    #    必须在这里给初值（未执行 / DML 跳过时读它们会 NameError）。
+    #    `exec_sql` = 真正执行的那一份（RLS 注入后、as-of 改写后）；只用来算哈希，⛔ 不落原文。
+    exec_sql = ""
+    mask_report = None  # P0-3：脱敏命中报告（未脱敏 / 无命中 ⇒ None ⇒ 审计退回纯文本）
+    cost_guard_info: dict | None = None  # P0-2：被成本防护拦截时的判定摘要（否则 None）
 
     # 7a. DML 检测并跳过自动执行（需确认/审批）
     # 直接检查 gen_result.sql，不依赖 Step 6 is_dml 变量（可能因 markdown 未剥离漏检）
@@ -999,7 +1126,8 @@ async def run_pipeline(
     if req.execute and gen_result.sql and not validation_errors and not is_dml:
         logger.info(f"[{request_id}] Step 7/8 — 执行 SQL 开始")
         executor = get_executor(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
-        exec_sql = gen_result.sql
+        # 行级权限的注入结果（Step 6.9 算好）；没注入时原样返回
+        exec_sql = rls_exec_sql
         # as-of 时间回溯：改写 SQL 指向版本快照影子表，不动现网表。
         # 用局部 exec_sql 承接改写，gen_result.sql 一字不动——缓存/历史/训练库仍存原始 SQL。
         if getattr(req, "as_of", None):
@@ -1046,7 +1174,8 @@ async def run_pipeline(
             if req.enable_masking and rows_data:
                 try:
                     from ..utils.data_masking import get_masker
-                    rows_data = get_masker(tenant_id).apply(columns, rows_data)
+                    rows_data, mask_report = get_masker(tenant_id).apply_with_report(
+                        columns, rows_data)
                     logger.info(f"[{request_id}] Step 7/8 — 数据脱敏已应用")
                 except Exception as e:
                     logger.warning(f"[{request_id}] Step 7/8 — 脱敏失败: {e}")
@@ -1066,6 +1195,9 @@ async def run_pipeline(
                 logger.info(f"[{request_id}] Step 7/8 — DML 跳过自动执行，等待确认/审批")
             else:
                 from ..utils.error_i18n import translate
+                # P0-2：被成本防护拦下 ≠ 数据库出错。判定摘要要进审计（否则「这次为什么没跑」
+                # 只能去翻日志，而审计页才是管理员会看的地方）。
+                cost_guard_info = exec_result.cost_guard or None
                 exec_err = translate(exec_result.error, context="db")
                 _bm_execution(tenant_id, "error")  # 校验通过但执行失败 = 验证器假阳
                 _emit({"stage": "execution", "status": "error", "error": exec_err})
@@ -1317,13 +1449,17 @@ async def run_pipeline(
     # agent 在自己的轨迹（`rag_meta`）里写**恰好一条**覆盖整次提问，见 agent/loop.py。
     if record:
         from ..utils.audit_log import audit
-        audit(username or "用户", "查询", f"查询: {req.question[:80]}", "")
+        audit(username or "用户", "查询",
+              _audit_detail(req, exec_sql, row_count, mask_report, cost_guard_info), "")
 
     return dict(
         question=req.question,
         effective_question=effective_question,
         retrieval_query=retrieval_query,
-        sql=gen_result.sql, explanation=explanation, executed=executed,
+        # 🔴 `sql` 给的是**真正执行的那一份**（注入后、as-of 改写前）；
+        # 缓存/历史/语料/评估集写的仍是 `gen_result.sql`（未注入）。
+        sql=sql_display, explanation=explanation, executed=executed,
+        rls_applied=bool(rls_applied), rls_rules=rls_rule_details,
         columns=columns, rows=rows_data, row_count=row_count, truncated=truncated,
         execution_error=exec_err, validation_errors=validation_errors,
         retry_count=retry_count, from_cache=from_cache, conversation_id=conv_id_out,

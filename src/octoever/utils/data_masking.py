@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import threading
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import settings
@@ -24,6 +25,29 @@ MASK_RULES = [
     ("姓名", ["real_name", "name", "姓名", "owner"], r"^[一-龥]{2,4}$", lambda v: v[0] + "*" * (len(v) - 2) + v[-1] if len(v) > 2 else v[0] + "*"),
     ("地址", ["address", "addr", "地址", "住址"], r"^[一-龥].{4,}", lambda v: v[:3] + "****"),
 ]
+
+
+@dataclass
+class MaskReport:
+    """一次脱敏的**命中报告**（P0-3 审计用）。
+
+    🔴 **只描述「命中了哪些规则、真改了几列几行」，绝不保留脱敏前后的任何值** ——
+    这份东西会进审计日志，而脱敏的全部意义就是那些值不该在第二个地方出现。
+    因此这里刻意只有列名与规则名，⛔ 没有样本值、没有原值、没有打码后的形状。
+
+    - `rules`：**对结果列生效的规则**（`{列: 规则名}`），含「配了规则但这批数据没匹配上」的；
+    - `masked_columns`：**真的至少有一个值被替换过**的列 —— 它才是「敏感命中」的判据，
+      两者刻意分开：有规则 ≠ 命中（自动检测靠正则，空值/非本格式就不改）。
+    """
+
+    rules: dict[str, str] = field(default_factory=dict)
+    masked_columns: list[str] = field(default_factory=list)
+    masked_rows: int = 0
+
+    @property
+    def hit(self) -> bool:
+        """真的有值被改写。⛔ 别用 `bool(self.rules)` 代替 —— 那会把「配了没命中」记成命中。"""
+        return bool(self.masked_columns)
 
 
 class DataMasker:
@@ -90,8 +114,17 @@ class DataMasker:
     def apply(self, columns: list[str], rows: list[list],
               config_override: dict[str, str] | None = None) -> list[list]:
         """对数据进行脱敏。返回新列表，不修改原数据。"""
+        return self.apply_with_report(columns, rows, config_override)[0]
+
+    def apply_with_report(self, columns: list[str], rows: list[list],
+                          config_override: dict[str, str] | None = None,
+                          ) -> tuple[list[list], MaskReport]:
+        """同 `apply()`，额外返回 `MaskReport`（P0-3：审计要记「命中了什么」）。
+
+        `apply()` 保持原签名、原返回值 —— 5 处既有调用点与 3 份用例一个字不用改。
+        """
         if not rows or not columns:
-            return rows
+            return rows, MaskReport()
 
         self._ensure_loaded()
         # 合并所有手动配置（跨表）为 {column: rule} 映射
@@ -114,6 +147,8 @@ class DataMasker:
                         f"手动={list(manual_rules.keys())}, 自动={list(auto_rules.keys())}")
 
         masked_rows = []
+        # 只记录**真被改过**的列；同一列改了很多行也只记一次。
+        masked_cols: set[str] = set()
         for row in rows:
             new_row = list(row)
             for ci, col_name in enumerate(columns):
@@ -124,17 +159,29 @@ class DataMasker:
                 if col_name in manual_rules:
                     for rn, _, _, mask_fn in MASK_RULES:
                         if rn == manual_rules[col_name]:
+                            before = new_row[ci]
                             new_row[ci] = mask_fn(val)
+                            if new_row[ci] != before:
+                                masked_cols.add(col_name)
                             break
                 # 自动检测列：正则匹配
                 elif col_name in auto_rules:
                     for rn, _, pattern, mask_fn in MASK_RULES:
                         if rn == auto_rules[col_name] and re.match(pattern, val):
+                            before = new_row[ci]
                             new_row[ci] = mask_fn(val)
+                            if new_row[ci] != before:
+                                masked_cols.add(col_name)
                             break
             masked_rows.append(new_row)
 
-        return masked_rows
+        report = MaskReport(
+            # 只留**结果里真有的列**：配置是按表全局存的，别的表的列不该进这次审计。
+            rules={c: total_rules[c] for c in columns if c in total_rules},
+            masked_columns=[c for c in columns if c in masked_cols],
+            masked_rows=sum(1 for old, new in zip(rows, masked_rows) if list(old) != new),
+        )
+        return masked_rows, report
 
     def get_config(self) -> dict:
         """获取手动脱敏配置。"""

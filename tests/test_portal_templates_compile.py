@@ -78,7 +78,7 @@ _COMPILER = _REPO / "frontend-agent" / "node_modules" / "@vue" / "compiler-dom"
 
 # 每个文件的模板字面量个数（含单引号写法，也含写在**一行里**的 `app.component('msg-error', {…})`）。
 # 钉死个数是防「抽取逻辑悄悄退化成 0 个 ⇒ 永远绿」的哨兵：改了这里说明真加了/删了模板。
-_EXPECT_COUNT = {"app.js": 41, "docs-page.js": 1}   # 41 = 40 + `semantic-item-form`（2026-10-23 内联表单）
+_EXPECT_COUNT = {"app.js": 42, "docs-page.js": 1}   # 42 = 41 + `rls-modal`（2026-10-23 行级权限弹层）
 
 # 已登记的存量结构错（见模块 docstring）。键 = 组件名（拿不到组件名时用 `文件:行号`）。
 # 2026-09-27 起**空了**：`semantic-modal` 那条（`</div>` / `</template>` 写反位）已修。
@@ -403,6 +403,28 @@ def test_every_template_literal_is_sliced_out():
     for c in ("history-panel", "settings-modal", "semantic-modal", "user-manage-modal", "corpus-panel"):
         assert c in TEMPLATES, f"{c} 没被切出来"
     assert 'id="rightbar"' in TEMPLATES["history-panel"]
+
+
+def test_rls_modal_states_both_failure_modes_and_splits_sections():
+    """行级权限弹层（`rls-modal`）的设计红线 —— 设计稿 §10.2。
+
+    ⚠️ 那两句空态文案**不是装饰**：不写，运维必然把「没配规则」当成「配了没生效」，
+    或者把「用户缺属性 ⇒ 查询被拒」当成「查询报错」。
+
+    变异：删掉「未配置规则 = 不过滤」这半句，或把 ①②③ 任一分区标题抹掉 ⇒ 这条红。
+    """
+    tpl = TEMPLATES["rls-modal"]
+    # ① 空态必须说人话（两种失败模式的完整边界）
+    assert "未配置规则 = 不过滤" in tpl
+    assert "拒绝查询" in tpl
+    # ② 用户属性 / 规则 / 预览 三块必须分区（删规则不许连坐属性）
+    for sec in ("① 用户属性", "② 规则", "③ 预览"):
+        assert sec in tpl, f"缺少分区：{sec}"
+    # ③ 删规则=两击武装（删规则会立刻放大可见范围）
+    src = (_JS_DIR / "app.js").read_text(encoding="utf-8")
+    assert "Q.armDelete('rls:rule:'" in src
+    # ④ 预览区必须显式写「不执行」—— 否则管理员会以为这里能跑 SQL
+    assert "不执行" in tpl
 
 
 # 🔴 登记用 `xfail(strict=True)` 而**不是**测试体里调 `pytest.xfail()`：后者不是 strict ——
@@ -919,6 +941,64 @@ def test_数据地图与分级标签的界面红线():
     assert "未脱敏</span>" in mask              # 行内警示
 
 
+def test_字段标注在数据地图里可编辑():
+    """P0-4 C 段：数据地图每列可编辑描述 / 枚举值 / 值域 —— **写端点唯一的界面入口**。
+
+    A 段落了存储 + API 却没有任何界面入口，这一条守的就是「入口真的接上了」。
+    变异（逐条实测过红）：① 删掉模板里的 `openAnn(c)` ⇒ 红；② 把 `annSummary` 里
+    `c.annotation === null` 那一支并进「没标注」⇒ 红（读取失败被静默说成没标注）；
+    ③ `saveAnn` 失败时不写 `annError`（静默关编辑器）⇒ 红（会被读成保存成功）；
+    ④ 保存成功后不就地回填 `col.annotation` ⇒ 红（摘要停在旧值，看着像没保存）。
+    """
+    src = _read("app.js")
+    cat = TEMPLATES["ds-catalog-modal"]
+
+    # ① 入口挂**每一列**上（不是整张表一个按钮：标注是列级的）
+    assert "openAnn(c)" in cat
+    assert "annSummary(c)" in cat
+    # ⚠️ `annEnumCount` 是 **computed**：模板里只能写 `{{ annEnumCount }}`。
+    # 原断言写的是 `annEnumCount()`（把 bug 焊成了绿）⇒ 现在反过来钉**不带括号**，
+    # 另有 test_computed_绝不能当函数调用 兜整类。
+    assert "{{ annEnumCount }}" in cat
+    assert "annEnumCount()" not in cat
+
+    # ② 三态：`null` = 读取失败 ≠ `{}` = 没标注（照分级列同一口径）
+    assert "c.annotation === null" in src
+    assert "—（读取失败）" in src
+
+    # ③ 走标注端点，且枚举以**数组**发送（后端非数组直接 400）
+    assert "'/api/v1/column-annotations'" in src
+    assert "body.enum_values = enums" in src
+
+    # ④ 失败提示归调用点（fetch 自己一字不弹）；422 的 detail 是数组 ⇒ 必须先压成一句话
+    assert "this.annError = this.annDetailText(d) || ('HTTP ' + r.status)" in src
+    assert "annDetailText(d) {" in src and "Array.isArray(det)" in src
+
+    # ⑤ 保存成功后就地回填那一列
+    assert "col.annotation = d.annotation" in src
+
+    # ⑥ 三项全空 = 删除（显式的「清除标注」按钮）
+    assert "saveAnn(true)" in cat
+
+    # ⑦ 换表收起编辑器（`editing` 只存列名，跟着换表会指到另一张表的同名列）
+    assert "pickTable(t.name)" in cat
+
+    # ⑧ 导入 / 导出 / 体检三个入口都得在界面上（⛔ 端点加了没入口）
+    assert "exportAnnotations()" in cat and "pickImportFile()" in cat and "runAnnLint()" in cat
+    assert "'/api/v1/column-annotations/export'" in src
+    assert "'/api/v1/column-annotations/import'" in src
+    assert "'/api/v1/column-annotations/lint'" in src
+    # 导入成功必须回读（否则界面停在旧标注上，看着像没导入）
+    assert "await this.load(false)" in src
+
+    # ⑨ 🔴 编辑器**贴在那一列的正下方**（用户实测反馈：原来挂在整张表末尾，点第 2 行要到表尾去改）
+    #    两条一起判：① 在这张表内部（⛔ 不是 `</table>` 之后）；② 只跟着**被点的那一列**展开。
+    #    ⚠️ 只判 ① 不够：`v-if="editing"` 会让它在**每一行**下面都展开（也是错的）。
+    assert "字段标注 ·" in cat
+    assert cat.index("字段标注 ·") < cat.index("</table>"), "编辑器跑到了表格外面（整张表末尾）"
+    assert 'v-if="editing === c.name"' in cat, "编辑器不是跟着被点的那一列走"
+
+
 def test_口径治理字段的界面红线():
     """P1a `owner` / `version` 的界面红线（docs/data-governance-product-design.md §6.4）。
 
@@ -1056,3 +1136,66 @@ def test_分级有个找得到的入口():
     # 逐列可编辑：下拉挂在每一行，未分级是独立选项（⛔ 不回落 public）
     assert "levelOpts:[['','未分级'],['public','公开'],['internal','内部'],['sensitive','敏感'],['core','核心']]" in src
     assert "setLevel(t.name,c.name,$event.target.value)" in src
+
+
+def _computed_used_as_call() -> list[tuple[str, str]]:
+    """扫 `app.js` 每个组件：**computed 的键在模板里被当成函数调用**的 `(组件, 键)`。
+
+    切法：从 `app.component('X', {` 到下一个顶层 `\\n});` 是一个组件块；
+    块内 `computed: { … }` 的键名，去块内的模板串里找 `键(`。
+    """
+    src = _read("app.js")
+    out: list[tuple[str, str]] = []
+    for m in re.finditer(r"app\.component\(\s*['\"]([\w-]+)['\"]\s*,\s*\{", src):
+        name = m.group(1)
+        end = src.find("\n});", m.end())
+        body = src[m.end():end if end != -1 else len(src)]
+        cm = re.search(r"\n  computed:\s*\{", body)
+        if not cm:
+            continue
+        seg_end = body.find("\n  },", cm.end())
+        seg = body[cm.end():seg_end if seg_end != -1 else len(body)]
+        keys = set(re.findall(r"\n    ([A-Za-z_$][\w$]*)\s*\(", seg))
+        tm = body.find("template: `")
+        if tm == -1 or not keys:
+            continue
+        tpl = body[tm:]
+        for k in sorted(keys):
+            # 成员访问（`this.x(` / `Q.x(`）不算；只抓裸调用
+            if re.search(r"(?<![\w$.])" + re.escape(k) + r"\s*\(", tpl):
+                out.append((name, k))
+    return out
+
+
+def test_computed_绝不能当函数调用():
+    r"""computed 是**值**不是函数：模板里写 `foo()` ⇒ 渲染期 `TypeError`。
+
+    🔴 2026-10-23 用户实测：数据地图里点某列「编辑」⇒ **整个弹层消失**，再点「目录」打不开。
+    根因就是 `annEnumCount` 写在 `computed:` 里、模板写成 `{{ annEnumCount() }}`：
+    Vue 渲染抛错 ⇒ 子树被卸掉；父组件 `catalogDs` 仍是「已设置」⇒ 再点「目录」赋同一个对象
+    ⇒ 不重渲染 ⇒ 看起来是「进不去了」。
+
+    ⚠️ 为什么上面那条真编闸门对它失明：`compile()` 只判**语法**，`annEnumCount()` 完全合法；
+    这个 `TypeError` 是**运行期**的。而且它**首屏不报**（那段 `v-if` 关着）⇒ 只有点开才炸。
+
+    变异：M8 把 `{{ annEnumCount }}` 改回 `{{ annEnumCount() }}` ⇒ 红。
+    """
+    bad = _computed_used_as_call()
+    assert not bad, f"computed 被当函数调用（渲染期 TypeError）：{bad}"
+    # 哨兵：抽取退化成空集时这条会永远是绿的 ⇒ 钉一条下限（实测 ≥20 个组件同时有 computed 与模板）
+    src = _read("app.js")
+    assert src.count("\n  computed:") > 15, "computed 块数异常，抽取逻辑可能失效"
+
+
+MUTATIONS = [
+    ("M8 computed 当函数调用（渲染期 TypeError ⇒ 弹层整块消失）",
+     "src/octoever/static/js/app.js",
+     "当前 {{ annEnumCount }} 个",
+     "当前 {{ annEnumCount() }} 个",
+     "tests/test_portal_templates_compile.py::test_computed_绝不能当函数调用"),
+    ("M9 标注编辑器不再跟着被点的那一列（`editing === c.name` ⇒ `editing`：每行下面都展开）",
+     "src/octoever/static/js/app.js",
+     'v-if="editing === c.name"',
+     'v-if="editing"',
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+]

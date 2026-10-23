@@ -1,6 +1,8 @@
 # 行级权限（RLS）详细设计
 
-> 2026-10-23 起草。**状态：设计定稿，未开工**。上游文档：`docs/nl2sql-commercial-gap-analysis.md` §3.1（P0 第 1 项）。
+> 2026-10-23 起草。**状态：R1~R5 全部落地**（同日）。上游文档：`docs/nl2sql-commercial-gap-analysis.md` §3.1（P0 第 1 项）。
+> ✅ 7 条变异全绿且 red node 正确（`python scripts/mutate.py tests/test_rls_api.py`），
+> 还原后 4 份判据 81 passed。唯一**未覆盖**的读路径 = `/schema/preview`（采样 SQL 在 connector 内部，见 §8）。
 > 本文回答「怎么做、改哪些文件、失败时怎么办、怎么验」，所有判断均基于当前代码，锚点行号只作定位线索。
 > ⚠️ 本设计**推翻**了上游文档 §3.1 的两条初稿结论（见 §2.3、§2.4），以本文为准。
 
@@ -279,6 +281,7 @@ class RlsPredicate:
     values: tuple[str, ...]
     force_false: bool = False   # on_missing="empty"
     rule_id: str = ""
+    db: str = ""       # 🆕 实施时追加（默认空 = 不限库），理由见 §5.5
 
 @dataclass
 class InjectResult:
@@ -343,13 +346,45 @@ for select in tree.walk() 且在 exp.Select 上:
 
 `dialect` 直接用 `SQLValidator` 的映射（`validator/sql_validator.py:29-33`），`get_validator(req.dialect).dialect` 拿到的就是 sqlglot 方言名。Oracle / T-SQL 若 round-trip 出问题，走 §5.2 第 8 条（拒绝）而不是放行。
 
+### 5.5 R1 实施时实测到的三件事（2026-10-23，已写进代码）
+
+| # | 事实 | 后果（如果不知道） |
+|---|---|---|
+| 1 | sqlglot 25 的 `exp.From` 把**第一张表**放在 `.this`，`.expressions` 只装逗号追加项（`FROM a, b` 里 `b` 其实是 `Join`） | 只读 `.expressions` ⇒ 主表永远拿不到、一个谓词都注不进去，**且覆盖率校验一起瞎**（它依赖同一份匹配） |
+| 2 | `Select.where(...)` 的 builder **默认返回副本、原树不动**，必须 `where(cond, append=True, copy=False)` | 最毒的一种假绿：`predicates_applied` 照常计数、`ok=True`、SQL 原样输出 ⇒ 全量查询原样放行 |
+| 3 | `RlsPredicate` 需要**库名维度** | 规则带 `db` 时，若只按表名匹配，`db1.t` 的辖区条件会被同时注进 `db2.t`（拦错，且别名/同名列场景下还可能多给数据）。⇒ 解析层按 **ref** 生成谓词（`db` = 该 ref 在 SQL 里的实际限定名），注入器按 `(db, name)` 命中 |
+
+配套的两条自检（已落在装置里）：
+
+- 覆盖率校验**不复用**注入那一遍的匹配结果，而是独立地 `find_all(exp.Table)` 全树重扫；
+- 只有确认 `select.args["where"]` 真的落在树上才记「已覆盖」⇒ 第 2 条那种静默 no-op 会被判成 `RLS_COVERAGE` 拒绝，而不是放行。
+
+热重载的 stat 指纹用 **`(mtime_ns, size, inode)`**：原子写走 `os.replace` ⇒ inode 必变，
+补上「同长度写入 + mtime 被按回原值」这个 `(mtime, size)` 分辨不了的窗口（已实测：去掉 inode 后会静默吃旧策略）。
+
+### 5.6 R3 实施时补记（2026-10-23）
+
+| # | 事实 | 后果 |
+| --- | --- | --- |
+| 1 | `/schema/profile` 的聚合执行整块包在 `try/except Exception` 里，失败只 `logger.warning` | 「注入后的 SQL 执行炸了」会退化成 **200 + 列全空**，用例若只断言 `tables[0].name` 就照绿 ⇒ 断言必须验**列真的算出来** |
+| 2 | `SQLResult(**data)` 会**静默丢弃**未在模型上声明的键（pydantic 默认忽略多余字段） | 管线里塞 `rls_applied` 而模型没加字段 ⇒ 前端永远收不到，且**全绿**。⇒ 响应契约字段必须显式加在 `schemas.py` 上（已加两个） |
+| 3 | `routes_query.py` 的 `audit` / `require_permission` / `get_favorites_store` 都是**函数体内 import** | monkeypatch 必须打到**源模块属性**（`octoever.utils.audit_log.audit` 等），打 `routes_query.audit` 无效 |
+
 ---
 
 ## 6. 管线接线（逐处）
 
 ### 6.1 `run_pipeline`（主接缝）
 
-在 `pipeline.py` Step 6.5 之后、Step 7 的 `exec_sql = gen_result.sql` 处替换为：
+> 🔴 **2026-10-23 实施订正**：注入点比本节初稿**再往前一步 —— 放在「缓存写入之前」**。
+> 初稿写的是「缓存写完（Step 6 末尾）之后、Step 7 执行之前」，实测发现那样
+> **「缺属性 ⇒ 403」时缓存里已经躺了一条本该被拒的查询**（§9.3 明确要求「未产生缓存写入」）。
+> 正确形态要同时满足两条，实施后为：
+> ① 403 发生在**任何留痕之前**（缓存 / 历史 / 对话 / 语料 / 知识库）；
+> ② **写进缓存的仍是 `gen_result.sql`（未注入）**。
+> 装置：`tests/test_rls_pipeline.py::test_missing_attr_403_before_any_trace`。
+
+在 `pipeline.py` 的缓存写入之前、Step 7 的 `exec_sql = gen_result.sql` 处替换为：
 
 ```python
 exec_sql = gen_result.sql
@@ -398,6 +433,12 @@ executor.execute_async(rls.sql)
 - 首选：从来源（收藏 / 看板卡片）取 `datasource_id` 并传给 `get_executor` 与 `apply_rls`。需先确认这两个 store 是否存了数据源字段；没有就补（同批）。
 - 兜底：只用 `datasource="*"` 的规则匹配，并对每条因缺数据源而**跳过**的规则写 `logger.warning`。⛔ 不能静默跳过 —— 这是最容易漏的越权面之一。
 
+> 🔴 **R3 实施结论：走兜底。** 2026-10-23 grep 确认 `favorites_store.py` / `board_store.py` **都没有数据源字段**
+> ⇒ 「首选」要先给两个 store 加列 + 让存量 JSON 找到默认数据源，属于独立批次。
+> 兜底的告警实现为**每进程每租户一次**（`RlsPolicyStore._warned_no_ds`）：这是「配错了」而不是「每次都错」，
+> 逐次刷 warning 会把它变成噪音。⚠️ 该标志只对 `datasource_id` 为空的调用点存在意义，
+> 一旦改用首选方案就应删掉。
+
 ### 6.4 评估回放（`nl2sql_eval.py:744-747`）
 
 现状：`role="admin"`、`username=批次创建人`。
@@ -437,8 +478,8 @@ executor.execute_async(rls.sql)
 
 | 路径 | 状态 | 处理 |
 |---|---|---|
-| `/schema/profile`（`routes_query.py:313/366`）的 `COUNT(*)` / `COUNT(DISTINCT)` | v1 不覆盖 | 它返回的是元数据画像（行数/NULL 率），会泄露「看不见的行的统计」。**建议同批覆盖**：该端点有 `datasource_id`，用同一个 `apply_rls` 包一层即可，成本 <0.5 人日 |
-| `/schema/preview`（`:393`） | v1 不覆盖 | 预览通常 `LIMIT N`，同理可包 |
+| `/execute`（`:1365`）、`/execute-curated`（`:1413`）、`/schema/profile`（`:314`） | ✅ **v1 已覆盖**（R3） | 三处都在**执行器拿到 SQL 之前**过 `apply_rls`；拒绝 ⇒ 403 且不留任何执行痕迹。`/schema/profile` 的 `COUNT(*)`/`COUNT(DISTINCT)` 会泄露「看不见的行的统计」，故一并覆盖 |
+| `/schema/preview`（`:407`） | v1 不覆盖 | 采样 SQL 在 connector 内部拼并执行（`LIMIT N`），接缝不在本文件 ⇒ 需要 connector 层改造，单列后续批次 |
 | 审批链 DML（`routes_approval.py:46/195/257`） | 不覆盖 | 写操作的风险面是「改错」，已有审批与审计 |
 | 导出的 CSV/Excel | 无需覆盖 | 导出的是**已过滤的结果集**，不再执行 SQL |
 | 看板刷新 | 取决于实现 | 若走 `/execute-curated` 则覆盖；若前端缓存旧结果则天然是旧策略，需在实施时 grep 确认 |
@@ -481,12 +522,19 @@ executor.execute_async(rls.sql)
 
 ### 9.4 接口 `tests/test_rls_api.py`
 
+> ✅ **R3 已建**（8 条，覆盖 `/execute`、`/execute-curated`、`/schema/profile` 三个读入口）。
+> 下面四条的**配置端点**用例随 R4 补进同一个文件 —— 它们测的是 `GET/PUT /rls/policies`，与读路径无关。
+
 - `GET` 权限档（analyst 可读）、`PUT` 需 admin；
 - 保存非法规则 → 400 且**不落盘**（原子写前置校验）；
 - `POST /rls/preview` 返回注入后 SQL 与命中规则，且**不执行**；
 - 跨租户：A 空间的策略对 B 空间不可见、不生效。
 
 ### 9.5 变异（每条都要有 red node）
+
+> ✅ **已落**：7 条在 `tests/test_rls_api.py` 的模块级 `MUTATIONS` 里，跑法
+> `python scripts/mutate.py tests/test_rls_api.py`。每条都带 red node，实测 7/7 如期红、
+> 还原逐字节一致、复跑全绿。⚠️ 本仓反模式「红了却不知道是不是这条」已被 red 字段挡住。
 
 1. 删掉 `apply_rls` 调用 → 集成用例红；
 2. 把 `on_missing=deny` 改成放行 → 对应用例红；
@@ -500,16 +548,24 @@ executor.execute_async(rls.sql)
 
 ## 10. API 与界面
 
-### 10.1 接口（新文件 `src/octoever/api/routes_rls.py`，或并入 `routes_masking.py`）
+### 10.1 接口（新文件 `src/octoever/api/routes_rls.py`）
 
 | 方法 | 路径 | 门 | 说明 |
 |---|---|---|---|
 | `GET` | `/rls/policies` | `masking_config`（60） | 读整份策略 + 解析后的统计（规则数、用户属性数、损坏原因） |
 | `PUT` | `/rls/policies` | `system_config`（100） | 整份覆盖写；先校验后落盘；写审计 |
 | `POST` | `/rls/preview` | `system_config`（100） | `{username, role, sql, datasource_id, db_name}` → 解析 + 注入结果，**不执行** |
-| `GET` | `/rls/catalog?datasource_id=` | `masking_config` | 表/列候选（复用 `admin/datasources/{id}/catalog` 的数据，避免新造一套内省） |
+| ~~`GET`~~ | ~~`/rls/catalog`~~ | — | **不做**：表/列候选直接复用 `GET /admin/datasources/{id}/catalog`，不新造内省 |
 
 ⚠️ 用户服务器是 create_all 模式 ⇒ **本功能零迁移**，纯文件存储，无需 `alembic`。
+
+> ✅ **R4a 已落（2026-10-23）**，三条实施约束写进代码：
+>
+> 1. **PUT 必填 `enabled` 与 `rules`**（缺键 ⇒ 400）。整份覆盖写里「少传一个键」与「显式传 `[]`」
+>    后果天差地别，前者会静默清空全空间规则。
+> 2. **配置损坏时 PUT 仍可用** —— 那是唯一恢复路径；校验不过 ⇒ 400 且**不落盘**。
+> 3. `/rls/preview` **模块级零 executor 导入** ⇒ 「预览绝不执行」是结构保证，不是纪律。
+>    用例断言了模块命名空间里没有任何 executor 符号（`test_preview_is_dry_run`）。
 
 ### 10.2 界面（`static/js/app.js` 新增 `rls-modal`）
 
@@ -543,6 +599,11 @@ executor.execute_async(rls.sql)
 - 删除规则沿用全局两击武装（`armDelete('rls:rule:'+id)`）—— 删规则会立刻放大可见范围，比删指标更该防误触。
 - 弹层内下拉用原生 `<select>` 或 `<datalist>`，⛔ 自绘浮层（会被滚动容器裁掉，见 `agent-icons` 那类坑）。
 
+> ✅ **R4b 已落（2026-10-23）**：`app.js` 的 `rls-modal` + `index.html` 挂载 + `app-store.rlsOpen` + ESC 分支；
+> 入口在设置面板工具栏「脱敏与分级」右侧。规则行=原生 `<select>`×3 + 两个共享 `<datalist>`（数据源/用户）。
+> 🔴 模板串里写 `<!-- -->` 注释时**绝不能用反引号**（`can('system_config')` 那一下直接把 JS 语法打红）。
+> 闸门：模板清点 41→42（新模板自动进「每个模板真编一遍」），另加一条红线用例（两句空态 / 三分区 / 两击 / 预览不执行）。
+
 ---
 
 ## 11. 审计
@@ -556,6 +617,12 @@ executor.execute_async(rls.sql)
 
 - 🔴 审计里**不落用户属性值**（辖区/单位可能敏感），只落 key 与规则 id。
 - 🔴 「管理员绕过且本来会被过滤」的判定必须先算后判：绕过发生在解析后，比较「若无 bypass 会命中几条规则」，命中数 >0 才写。
+
+> ✅ **R4a 已落**：三条审计全部写在 **`apply_rls` 内部**（唯一收口点），任何新读入口
+> 都不可能「接了过滤却忘了审计」。`rule_ids` = 真正注入的，`would_rules` = 绕过时本来会命中的
+> （两者**刻意分开**：混在一起会让「绕过」看起来像「已过滤」）。
+> 评估回放传 `audit_enabled=False` —— 固定身份绕过是设计行为，记进去只会淹没真正的越权记录。
+> `/rls/preview` 同样不写审计（dry-run 看一眼不该变成安全事件）。
 
 ---
 

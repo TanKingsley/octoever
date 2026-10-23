@@ -131,6 +131,7 @@ const app = createApp({
         if (App.insightTplOpen) { App.insightTplOpen = false; return; }
         if (App.paramModalOpen) { App.paramModalOpen = false; return; }
         if (App.maskConfigOpen) { App.maskConfigOpen = false; return; }
+        if (App.rlsOpen) { App.rlsOpen = false; return; }
         if (App.emailScheduleOpen) { App.emailScheduleOpen = false; return; }
         if (App.shareListOpen) { App.shareListOpen = false; return; }
         if (App.userManageOpen) { App.userManageOpen = false; return; }
@@ -3023,7 +3024,11 @@ app.component('ds-catalog-modal', {
   props: ['open', 'ds'], emits: ['close'],
   data() { return { dbName:'', dbList:[], tables:[], refs:{}, selected:'', search:'',
     loading:false, error:'', cachedAt:'', elapsedMs:0, truncated:false, totalTables:0,
-    scopeLimited:false, scopeSize:null }; },
+    scopeLimited:false, scopeSize:null,
+    // 字段标注（P0-4）：editing = 正在编辑的**列名**（所属表取 cur）；空串 = 收起
+    editing:'', annSaving:false, annError:'',
+    annForm:{ description:'', enumText:'', min:'', max:'' },
+    annImportMsg:'', annLint:null }; },
   computed: {
     filtered() {
       const q = (this.search || '').toLowerCase();
@@ -3032,6 +3037,11 @@ app.component('ds-catalog-modal', {
     },
     cur() { return this.tables.find(t => t.name === this.selected) || null; },
     curRefs() { return (this.cur && this.refs[this.cur.name]) || {}; },
+    annEnumCount() { return this.parseEnumText().length; },
+    /* 正在编辑的那一列（清除按钮要判它，⛔ 不是判 `cur` 这张表 —— 表上没有 annotation 键） */
+    editCol() {
+      return ((this.cur && this.cur.columns) || []).find(c => c.name === this.editing) || null;
+    },
     refRows() {
       const r = this.curRefs;
       return [['metrics','指标'], ['terms','术语'], ['relations','关联'], ['favorites','收藏'], ['fewshot','语料']]
@@ -3091,9 +3101,154 @@ app.component('ds-catalog-modal', {
       if (lv === null || lv === undefined) return '—';
       return ({ public:'公开', internal:'内部', sensitive:'敏感', core:'核心' })[lv] || '未分级';
     },
+
+    /* ---- 字段标注（P0-4）--------------------------------------------- */
+
+    /* ⚠️ 三态：`undefined` = 老接口没这个字段；`null` = 后端**读取失败**（未知）；
+       `{}` = 没标注。前两者都显示「—（读取失败）」，⛔ 别把读取失败说成「没标注」。 */
+    annOf(c) { return (c && c.annotation) || {}; },
+    hasAnn(c) {
+      const a = this.annOf(c);
+      return !!(a.description || (a.enum_values || []).length
+                || (a.range && (a.range.min || a.range.max)));
+    },
+    annSummary(c) {
+      if (!c) return '—';
+      if (c.annotation === null || c.annotation === undefined) return '—（读取失败）';
+      const a = c.annotation, bits = [];
+      if (a.description) bits.push(a.description);
+      if ((a.enum_values || []).length) bits.push('取值 ' + a.enum_values.length + ' 个');
+      if (a.range && (a.range.min || a.range.max)) {
+        bits.push('范围 ' + (a.range.min || '—') + ' ~ ' + (a.range.max || '—'));
+      }
+      return bits.length ? bits.join('；') : '—';
+    },
+    /* 换表必须收起编辑器：`editing` 只存列名，跟着换表会指到另一张表的同名列上 */
+    pickTable(name) { this.selected = name; this.editing = ''; this.annError = ''; },
+    openAnn(c) {
+      const a = this.annOf(c);
+      this.editing = c.name;
+      this.annError = '';
+      this.annForm = {
+        description: a.description || '',
+        enumText: (a.enum_values || []).join('\n'),
+        min: (a.range && a.range.min) || '',
+        max: (a.range && a.range.max) || '',
+      };
+    },
+    cancelAnn() { this.editing = ''; this.annError = ''; },
+    /* FastAPI 的 422 `detail` 是**数组**，直接插值到模板里会渲染成一坨 JSON（用户看不懂）。
+       这里把每项压成「字段：原因」。⛔ 别为了好看把 detail 整个丢掉 —— 它是唯一线索。 */
+    annDetailText(d) {
+      const det = d && d.detail;
+      if (Array.isArray(det)) {
+        const bits = det.map(x => {
+          const loc = (x && Array.isArray(x.loc)) ? x.loc.filter(s => s !== 'body').join('.') : '';
+          return (loc ? loc + '：' : '') + ((x && x.msg) || '请求无效');
+        });
+        return '参数校验失败（' + (bits.join('；') || '未知字段') + '）';
+      }
+      return det || '';
+    },
+    /* 输入格式：换行 / 逗号 / 中文逗号 / 顿号都算分隔（用户粘表格列是常态） */
+    parseEnumText() {
+      return String(this.annForm.enumText || '')
+        .split(/[\n\r,，、]/).map(s => s.trim()).filter(Boolean);
+    },
+    /* 导出 CSV（Excel 可编辑，再导入即往返）。文件名 ASCII —— 中文名在部分浏览器/代理下乱码 */
+    async exportAnnotations() {
+      try {
+        const r = await fetch('/api/v1/column-annotations/export');
+        if (!r.ok) { this.annImportMsg = '导出失败：HTTP ' + r.status; return; }
+        const blob = await r.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = 'column_annotations.csv'; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+      } catch(e) { this.annImportMsg = '导出失败：' + e.message; }
+    },
+    pickImportFile() { if (this.$refs.annFile) this.$refs.annFile.click(); },
+    async onImportFile(ev) {
+      const f = ev.target.files && ev.target.files[0];
+      ev.target.value = '';   // 清空：同一个文件选第二次也要触发 change
+      if (!f) return;
+      this.annSaving = true; this.annImportMsg = '';
+      try {
+        const text = await f.text();
+        const r = await fetch('/api/v1/column-annotations/import', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ csv: text }),
+        });
+        let d = {};
+        try { d = await r.json(); } catch(_) {}
+        if (!r.ok) {
+          this.annImportMsg = '导入失败：' + ((d && d.detail) || ('HTTP ' + r.status));
+        } else {
+          const errs = (d.parse_errors || []).length + (d.errors || []).length;
+          this.annImportMsg = '导入完成：新增 ' + d.added + ' · 更新 ' + d.updated +
+            ' · 清除 ' + d.cleared + ' · 跳过 ' + d.skipped + (errs ? (' · 有 ' + errs + ' 行出错') : '');
+          await this.load(false);   // 走连接器缓存，不会重新内省
+        }
+      } catch(e) { this.annImportMsg = '导入失败：' + e.message; }
+      this.annSaving = false;
+    },
+    /* 标注体检：只报告，⛔ 不阻断保存（与指标体检同一纪律） */
+    async runAnnLint() {
+      try {
+        const r = await fetch('/api/v1/column-annotations/lint');
+        let d = {};
+        try { d = await r.json(); } catch(_) {}
+        if (!r.ok) {
+          this.annLint = { total: 0, items: [], error: (d && d.detail) || ('HTTP ' + r.status) };
+          return;
+        }
+        this.annLint = { total: d.total || 0, items: (d.items || []).slice(0, 20), error: '' };
+      } catch(e) { this.annLint = { total: 0, items: [], error: e.message }; }
+    },
+    /* `clear=true` ⇒ 三个字段全空 ⇒ 后端**删除**该列标注（⛔ 留一条空记录） */
+    async saveAnn(clear) {
+      if (!this.cur || !this.editing) return;
+      const body = { table: this.cur.name, column: this.editing };
+      if (clear) {
+        body.description = ''; body.enum_values = []; body.range = {};
+      } else {
+        const enums = this.parseEnumText();
+        if (enums.length > 500) {
+          this.annError = '枚举值最多 500 个（现在是 ' + enums.length + ' 个）';
+          return;
+        }
+        body.description = this.annForm.description;
+        body.enum_values = enums;
+        // ⚠️ 值域只作提示：字符串原样发，前端**不做**数值校验（后端也不做）
+        body.range = { min: this.annForm.min, max: this.annForm.max };
+      }
+      this.annSaving = true; this.annError = '';
+      try {
+        const r = await fetch('/api/v1/column-annotations', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        let d = {};
+        try { d = await r.json(); } catch(_) {}
+        if (!r.ok) {
+          // 失败提示归**这里**（fetch 自己一字不弹），⛔ 静默关掉编辑器会被读成「保存成功」
+          this.annError = this.annDetailText(d) || ('HTTP ' + r.status);
+          this.annSaving = false;
+          return;
+        }
+        // 就地更新那一列：reload(false) 会再打一次目录接口，且这段摘要是从响应用的
+        const col = (this.cur.columns || []).find(x => x.name === this.editing);
+        if (col) col.annotation = d.annotation || {};
+        this.editing = '';
+      } catch(e) {
+        this.annError = '保存失败：' + e.message;
+      }
+      this.annSaving = false;
+    },
   },
   mounted() { this.load(); },
-  watch: { open(v) { if (v) { this.search = ''; this.selected = ''; this.dbName = ''; this.dbList = []; this.load(); } } },
+  watch: { open(v) { if (v) { this.search = ''; this.selected = ''; this.dbName = ''; this.dbList = [];
+    this.editing = ''; this.annError = ''; this.load(); } } },
   template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:1040px;height:82vh">
     <h2><span class="h2-ico" v-html="Icons.table"></span> 数据地图 <span style="font-weight:normal;font-size:12px;color:var(--text-dim)">{{ ds.name }}<template v-if="dbName"> · {{ dbName }}</template></span> <button class="modal-close" @click="$emit('close')">✕</button></h2>
     <div style="padding:6px 0 10px;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap;flex-shrink:0">
@@ -3105,6 +3260,21 @@ app.component('ds-catalog-modal', {
       <input v-model="search" placeholder="搜索表名/注释…" style="flex:1;min-width:150px;font-size:12px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)">
       <span v-if="cachedAt" style="font-size:11px;color:var(--text-dim)">最后内省：{{ cachedAt }}</span>
       <button class="btn btn-sm" @click="load(true)" :disabled="loading" title="绕过连接器缓存重新内省（表多时较慢）"><span v-html="Icons.refresh"></span> 刷新</button>
+      <button class="btn btn-sm" @click="exportAnnotations()" title="导出全部字段标注为 CSV（可用 Excel 编辑后原样导回）"><span v-html="Icons.download"></span> 导出标注</button>
+      <button class="btn btn-sm" :disabled="annSaving" @click="pickImportFile()" title="导入 CSV，表头：table,column,description,enum_values,range_min,range_max"><span v-html="Icons.upload"></span> 导入标注</button>
+      <button class="btn btn-sm" @click="runAnnLint()" title="只报告，不阻断保存">标注体检</button>
+      <input ref="annFile" type="file" accept=".csv,text/csv" style="display:none" @change="onImportFile">
+    </div>
+    <div v-if="annImportMsg" style="margin:8px 0 0;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text-muted);font-size:11px;flex-shrink:0">{{ annImportMsg }}</div>
+    <div v-if="annLint" style="margin:8px 0 0;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);font-size:11px;flex-shrink:0">
+      <div style="display:flex;align-items:center;gap:8px">
+        <span :style="annLint.error ? {color:'#dc2626'} : (annLint.total ? {color:'#d97706'} : {color:'var(--text-muted)'})">
+          {{ annLint.error ? ('标注体检失败：' + annLint.error) : (annLint.total ? ('标注体检：' + annLint.total + ' 条提示') : '标注体检：没有发现问题') }}
+        </span>
+        <span style="color:var(--text-dim);flex:1">只报告，不影响保存</span>
+        <button class="modal-close" @click="annLint=null" title="收起">✕</button>
+      </div>
+      <div v-for="(it,i) in annLint.items" :key="i" style="margin-top:4px;color:var(--text-muted)">{{ it.table }}.{{ it.column }} — {{ it.message }}</div>
     </div>
     <div v-if="error" style="margin:10px 0;padding:10px 12px;border:1px solid #dc2626;border-radius:8px;background:rgba(220,38,38,.06);color:#dc2626;font-size:12px;display:flex;align-items:center;gap:10px;flex-shrink:0">
       <span style="flex:1">❌ {{ error }}</span>
@@ -3113,7 +3283,7 @@ app.component('ds-catalog-modal', {
     <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span></div>
     <div v-else-if="!error" style="flex:1;min-height:0;display:flex;gap:12px;padding-top:10px">
       <div style="width:270px;flex-shrink:0;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
-        <div v-for="t in filtered" :key="t.name" @click="selected=t.name" style="cursor:pointer;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);flex-shrink:0" :style="selected===t.name ? {borderColor:'var(--primary)',background:'var(--bg)'} : {}">
+        <div v-for="t in filtered" :key="t.name" @click="pickTable(t.name)" style="cursor:pointer;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);flex-shrink:0" :style="selected===t.name ? {borderColor:'var(--primary)',background:'var(--bg)'} : {}">
           <div style="font-size:12px;color:var(--text);display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             <span style="font-weight:600;word-break:break-all">{{ t.name }}</span>
             <span style="font-size:10px;color:var(--text-dim);border:1px solid var(--border);border-radius:4px;padding:0 4px">{{ t.column_count }} 列</span>
@@ -3153,19 +3323,64 @@ app.component('ds-catalog-modal', {
                 <th style="padding:6px 8px;border-bottom:1px solid var(--border)">注释</th>
                 <th style="padding:6px 8px;border-bottom:1px solid var(--border)">脱敏</th>
                 <th style="padding:6px 8px;border-bottom:1px solid var(--border)">分级</th>
+                <th style="padding:6px 8px;border-bottom:1px solid var(--border)">标注</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="c in cur.columns" :key="c.name">
-                <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text);word-break:break-all">{{ c.name }}</td>
-                <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text-muted)">{{ c.type }}</td>
-                <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text-dim)">{{ c.nullable ? '是' : '否' }}</td>
-                <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text-dim)">{{ c.primary_key ? '是' : '' }}</td>
-                <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text-muted)">{{ c.comment }}</td>
-                <td style="padding:6px 8px;border-bottom:1px solid var(--border)" :style="c.mask ? {color:'#059669'} : {color:'var(--text-dim)'}">{{ c.mask || '—' }}</td>
-                <td style="padding:6px 8px;border-bottom:1px solid var(--border)" :style="(c.level==='sensitive'||c.level==='core') ? {color:'#dc2626'} : {color: c.level ? 'var(--text-muted)' : 'var(--text-dim)'}">{{ levelLabel(c.level) }}</td>
-              </tr>
-              <tr v-if="!cur.columns.length"><td colspan="7" style="padding:16px;text-align:center;color:var(--text-dim)">无列信息</td></tr>
+              <!-- ⚠️ 编辑器必须**贴在那一列下面**，⛔ 不是整张表末尾：用户点哪一行就想改哪一行 -->
+              <template v-for="c in cur.columns" :key="c.name">
+                <tr>
+                  <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text);word-break:break-all">{{ c.name }}</td>
+                  <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text-muted)">{{ c.type }}</td>
+                  <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text-dim)">{{ c.nullable ? '是' : '否' }}</td>
+                  <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text-dim)">{{ c.primary_key ? '是' : '' }}</td>
+                  <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text-muted)">{{ c.comment }}</td>
+                  <td style="padding:6px 8px;border-bottom:1px solid var(--border)" :style="c.mask ? {color:'#059669'} : {color:'var(--text-dim)'}">{{ c.mask || '—' }}</td>
+                  <td style="padding:6px 8px;border-bottom:1px solid var(--border)" :style="(c.level==='sensitive'||c.level==='core') ? {color:'#dc2626'} : {color: c.level ? 'var(--text-muted)' : 'var(--text-dim)'}">{{ levelLabel(c.level) }}</td>
+                  <td style="padding:6px 8px;border-bottom:1px solid var(--border)">
+                    <div style="display:flex;align-items:center;gap:6px">
+                      <span style="flex:1;min-width:0;word-break:break-all" :style="hasAnn(c) ? {color:'var(--text-muted)'} : {color:'var(--text-dim)'}">{{ annSummary(c) }}</span>
+                      <button class="btn btn-sm" style="flex-shrink:0" @click="openAnn(c)" title="编辑字段标注（会随 schema 进提示词）">编辑</button>
+                    </div>
+                  </td>
+                </tr>
+                <!-- 🔴 编辑器**贴在这一列的正下方**（⛔ 不是整张表末尾）：点哪一行的「编辑」就在哪一行下面展开 -->
+                <tr v-if="editing === c.name">
+                  <td colspan="8" style="padding:0 8px 10px;border-bottom:1px solid var(--border);background:var(--bg)">
+                    <div style="margin-top:8px;padding:10px 12px;border:1px solid var(--primary);border-radius:8px">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+                        <span style="font-size:12px;font-weight:600;color:var(--text)">字段标注 · {{ cur.name }}.{{ editing }}</span>
+                        <span style="font-size:11px;color:var(--text-dim);flex:1;min-width:120px">这些内容会随 schema 进提示词，帮模型写对 WHERE</span>
+                        <button class="modal-close" @click="cancelAnn()" title="收起">✕</button>
+                      </div>
+                      <div style="display:flex;flex-direction:column;gap:8px">
+                        <label style="font-size:11px;color:var(--text-muted);display:flex;flex-direction:column;gap:4px">描述
+                          <input v-model="annForm.description" maxlength="500" placeholder="这一列的业务含义（优先于数据库注释）" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
+                        </label>
+                        <label style="font-size:11px;color:var(--text-muted);display:flex;flex-direction:column;gap:4px">枚举值
+                          <textarea v-model="annForm.enumText" rows="3" placeholder="每行一个，也可用逗号分隔；进提示词时单字段最多列 50 个（超出会提示总数）" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none;resize:vertical"></textarea>
+                          <span style="font-size:10px;color:var(--text-dim)">当前 {{ annEnumCount }} 个</span>
+                        </label>
+                        <div style="font-size:11px;color:var(--text-muted);display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                          <span>值域</span>
+                          <input v-model="annForm.min" placeholder="min" style="width:110px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
+                          <span style="color:var(--text-dim)">~</span>
+                          <input v-model="annForm.max" placeholder="max" style="width:110px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
+                          <span style="font-size:10px;color:var(--text-dim)">只作提示，不参与校验</span>
+                        </div>
+                      </div>
+                      <div v-if="annError" style="margin-top:8px;padding:6px 10px;border:1px solid #dc2626;border-radius:6px;background:rgba(220,38,38,.06);color:#dc2626;font-size:11px">❌ {{ annError }}</div>
+                      <div style="margin-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                        <span style="font-size:10px;color:var(--text-dim);flex:1;min-width:120px">三项都留空并保存 = 清除这一列的标注</span>
+                        <button v-if="hasAnn(editCol)" class="btn btn-sm" :disabled="annSaving" @click="saveAnn(true)">清除标注</button>
+                        <button class="btn btn-sm" @click="cancelAnn()">取消</button>
+                        <button class="btn btn-sm btn-primary" :disabled="annSaving" @click="saveAnn(false)">{{ annSaving ? '保存中…' : '保存' }}</button>
+                      </div>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+              <tr v-if="!cur.columns.length"><td colspan="8" style="padding:16px;text-align:center;color:var(--text-dim)">无列信息</td></tr>
             </tbody>
           </table>
         </template>
@@ -3284,6 +3499,183 @@ app.component('mask-config-modal', {
   </div></div>`,
 });
 
+/* 行级权限（RLS）配置弹层 —— 设计稿 docs/rls-design.md §10.2。
+   顺序与权限：读 60 / 写 100；预览是**只读 dry-run**（后端结构上没有执行器）。
+   ⚠️ 本段是 JS 模板字符串：⛔ 不能出现反引号，⛔ 不能出现字面 `</script>`。 */
+app.component('rls-modal', {
+  props: ['open'], emits: ['close'],
+  data() { return {
+    cfg: { enabled:false, admin_bypass_roles:['super_admin'], user_attrs:{}, rules:[] },
+    users: [], loading:false, saving:false, msg:'', broken:'', exists:false,
+    dsOptions: [],
+    pv: { username:'', sql:'', ds:'', result:null, running:false },
+  }; },
+  computed: {
+    canEdit() { return App.can('system_config'); },
+    previewUsers() { return this.users.map(u => u.name).filter(Boolean); },
+  },
+  methods: {
+    async load() {
+      this.loading = true; this.msg = ''; this.pv.result = null;
+      try {
+        const r = await fetch('/api/v1/rls/policies');
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const d = await r.json();
+        this.cfg = { enabled: !!d.enabled, admin_bypass_roles: d.admin_bypass_roles || ['super_admin'],
+                     user_attrs: d.user_attrs || {}, rules: d.rules || [] };
+        this.broken = d.broken_reason || ''; this.exists = !!d.exists;
+        this.users = Object.entries(this.cfg.user_attrs).map(([u, a]) => ({
+          name: u,
+          attrsText: Object.entries(a || {}).map(([k, v]) =>
+            k + '=' + (Array.isArray(v) ? v.join(',') : v)).join('; '),
+        }));
+        this.cfg.rules = this.cfg.rules.map(x => ({ ...x, _valuesText: (x.values || []).join(',') }));
+        this.pv.username = this.users.length ? this.users[0].name : '';
+      } catch (e) { this.msg = '加载失败: ' + e.message; }
+      this.loading = false;
+      // 数据源候选尽力而为：403（非管理员）就留空，输入框仍可手打
+      try {
+        const ds = await fetch('/api/v1/admin/datasources').then(r => r.ok ? r.json() : null);
+        const list = (ds && (ds.items || ds.datasources || ds)) || [];
+        this.dsOptions = Array.isArray(list) ? list.map(x => x.id || x.datasource_id || x).filter(Boolean) : [];
+      } catch (e) { this.dsOptions = []; }
+    },
+    addUser() { this.users.push({ name:'', attrsText:'' }); },
+    removeUser(i) { this.users.splice(i, 1); },
+    addRule() {
+      this.cfg.rules.push({ id: 'r_' + Date.now().toString(36), enabled:true, datasource:'*', db:'',
+        table:'', column:'', op:'=', source:'user', key:'', values:[], _valuesText:'',
+        on_missing:'deny', note:'' });
+    },
+    delRule(i) {
+      const r = this.cfg.rules[i];
+      if (!r) return;
+      // 🔴 删除=武装态：删规则会**立刻放大可见范围**，比删指标更该防误触
+      if (!Q.armDelete('rls:rule:' + r.id)) return;
+      this.cfg.rules.splice(i, 1);
+    },
+    _body() {
+      const user_attrs = {};
+      for (const u of this.users) {
+        const n = (u.name || '').trim(); if (!n) continue;
+        const o = {};
+        for (const part of String(u.attrsText || '').split(/[;；]/)) {
+          const i = part.indexOf('='); if (i < 0) continue;
+          const k = part.slice(0, i).trim(); if (!k) continue;
+          const raw = part.slice(i + 1).trim();
+          o[k] = raw.includes(',') ? raw.split(',').map(s => s.trim()).filter(Boolean) : raw;
+        }
+        user_attrs[n] = o;
+      }
+      return {
+        version: 1, enabled: !!this.cfg.enabled,
+        admin_bypass_roles: this.cfg.admin_bypass_roles || ['super_admin'],
+        user_attrs,
+        rules: this.cfg.rules.map(r => ({
+          id: r.id, enabled: r.enabled !== false, datasource: (r.datasource || '').trim(),
+          db: (r.db || '').trim(), table: (r.table || '').trim(), column: (r.column || '').trim(),
+          op: r.op || '=', source: r.source || 'user', key: (r.key || '').trim(),
+          values: String(r._valuesText || '').split(/[,，]/).map(s => s.trim()).filter(Boolean),
+          on_missing: r.on_missing || 'deny', note: r.note || '',
+        })),
+      };
+    },
+    async save() {
+      if (!this.canEdit) { this.msg = '仅管理员可保存'; return; }
+      this.saving = true; this.msg = '';
+      try {
+        const r = await fetch('/api/v1/rls/policies', { method:'PUT',
+          headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(this._body()) });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
+        this.broken = ''; this.exists = !!d.exists;
+        this.msg = '已保存（' + ((d.stats && d.stats.rules) || 0) + ' 条规则）';
+        Q.toast('行级权限已保存', 'success');
+        await this.load();
+      } catch (e) { this.msg = '保存失败: ' + e.message; Q.toast(this.msg, 'error'); }
+      this.saving = false;
+    },
+    async runPreview() {
+      if (!this.pv.sql.trim()) { this.msg = '请先填一段 SQL'; return; }
+      this.pv.running = true; this.pv.result = null;
+      try {
+        const r = await fetch('/api/v1/rls/preview', { method:'POST',
+          headers:{ 'Content-Type':'application/json' },
+          body: JSON.stringify({ sql: this.pv.sql, username: this.pv.username, datasource_id: this.pv.ds }) });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
+        this.pv.result = d;
+      } catch (e) { this.msg = '预览失败: ' + e.message; }
+      this.pv.running = false;
+    },
+  },
+  mounted() { this.load(); },
+  watch: { open(v) { if (v) this.load(); } },
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:960px;height:84vh">
+    <h2><span class="h2-ico" v-html="Icons.shield"></span> 行级权限 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
+    <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span></div>
+    <div v-else style="display:flex;flex-direction:column;gap:8px;flex:1;overflow:hidden">
+      <div v-if="broken" style="flex-shrink:0;font-size:11px;color:#dc2626;border:1px solid #dc2626;border-radius:6px;padding:6px 10px">
+        配置损坏，当前**所有查询都会被拒绝**：{{ broken }}。修好并保存即可恢复。
+      </div>
+      <div style="flex-shrink:0;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <label style="font-size:12px"><input type="checkbox" v-model="cfg.enabled" style="margin-right:6px">启用行级权限</label>
+        <span style="font-size:10px;color:var(--text-dim);flex:1">未配置规则 = 不过滤；配了规则但用户缺属性 = 拒绝查询（不会退化成「查全部」）。</span>
+      </div>
+      <div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding-right:4px">
+        <div style="border:1px solid var(--border);border-radius:8px;padding:8px 12px">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><b style="font-size:12px">① 用户属性</b><span style="font-size:10px;color:var(--text-dim);flex:1">格式：键=值，多值用逗号，多个属性用分号。例：region=330100,330200; unit=交警支队</span><button @click="addUser()" style="font-size:10px;border:1px solid var(--primary);border-radius:4px;background:none;color:var(--primary);cursor:pointer;padding:3px 10px">+ 添加用户</button></div>
+          <div v-if="!users.length" style="font-size:11px;color:var(--text-dim);padding:4px 0">还没有用户属性。规则取值为「用户属性」时必须先在这里配置，否则该用户查询会被拒绝。</div>
+          <div v-for="(u,i) in users" :key="i" style="display:flex;gap:6px;align-items:center;margin-bottom:4px">
+            <input v-model="u.name" placeholder="用户名" style="width:140px;font-size:11px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none">
+            <input v-model="u.attrsText" placeholder="region=330100,330200; unit=交警支队" style="flex:1;font-size:11px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none">
+            <button @click="removeUser(i)" title="删除该用户属性（不影响规则）" style="font-size:10px;border:1px solid var(--border);border-radius:4px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px">×</button>
+          </div>
+        </div>
+        <div style="border:1px solid var(--border);border-radius:8px;padding:8px 12px">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><b style="font-size:12px">② 规则</b><span style="font-size:10px;color:var(--text-dim);flex:1">数据源填 * 表示对所有数据源生效；表名写 SQL 里出现的表（别名不影响）。</span><button @click="addRule()" style="font-size:10px;border:1px solid var(--primary);border-radius:4px;background:none;color:var(--primary);cursor:pointer;padding:3px 10px">+ 添加规则</button></div>
+          <div v-if="!cfg.rules.length" style="font-size:11px;color:var(--text-dim);padding:4px 0">还没有规则 = 不过滤（只是占位，不保护任何表）。</div>
+          <div v-for="(r,i) in cfg.rules" :key="r.id" style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--border)">
+            <input type="checkbox" v-model="r.enabled" title="停用后该规则不参与匹配" style="flex-shrink:0">
+            <input v-model="r.datasource" list="rls-ds-opts" placeholder="数据源 *" style="width:100px;font-size:10px;padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none">
+            <input v-model="r.table" placeholder="表" style="width:110px;font-size:10px;padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none">
+            <input v-model="r.column" placeholder="列" style="width:100px;font-size:10px;padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none">
+            <select v-model="r.op" style="font-size:10px;padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none"><option value="in">属于 in</option><option value="=">等于 =</option><option value="like">前缀 like</option></select>
+            <select v-model="r.source" style="font-size:10px;padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none"><option value="user_attr">用户属性</option><option value="user">登录名</option><option value="role">角色</option><option value="tenant">空间</option><option value="literal">固定值</option></select>
+            <input v-if="r.source==='user_attr'" v-model="r.key" placeholder="属性键" style="width:80px;font-size:10px;padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none">
+            <input v-if="r.source==='literal'" v-model="r._valuesText" placeholder="值,逗号分隔" style="width:130px;font-size:10px;padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none">
+            <select v-model="r.on_missing" title="取值为空时怎么办" style="font-size:10px;padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none"><option value="deny">缺值：拒绝查询</option><option value="empty">缺值：查不到数据</option></select>
+            <input v-model="r.note" placeholder="说明" style="flex:1;min-width:80px;font-size:10px;padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none">
+            <button @click="delRule(i)" :style="Q.delArm===\'rls:rule:\'+r.id ? {borderColor:\'#dc2626\',color:\'#dc2626\'} : {}" style="font-size:10px;border:1px solid var(--border);border-radius:4px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap">{{ Q.delArm===\'rls:rule:\'+r.id ? \'确认删除?\' : \'删除\' }}</button>
+          </div>
+          <datalist id="rls-ds-opts"><option v-for="d in dsOptions" :key="d" :value="d"></option></datalist>
+        </div>
+        <div style="border:1px solid var(--border);border-radius:8px;padding:8px 12px">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><b style="font-size:12px">③ 预览</b><span style="font-size:10px;color:var(--text-dim);flex:1">只用当前**已保存**的策略算，且**不执行** SQL。</span></div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+            <input v-model="pv.username" list="rls-user-opts" placeholder="以谁的身份预览" style="width:160px;font-size:11px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none">
+            <input v-model="pv.ds" list="rls-ds-opts" placeholder="数据源（可空）" style="width:140px;font-size:11px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none">
+            <button @click="runPreview()" :disabled="pv.running" style="font-size:10px;border:1px solid var(--primary);border-radius:4px;background:none;color:var(--primary);cursor:pointer;padding:4px 10px">{{ pv.running ? \'预览中...\' : \'预览注入结果\' }}</button>
+          </div>
+          <datalist id="rls-user-opts"><option v-for="u in previewUsers" :key="u" :value="u"></option></datalist>
+          <textarea v-model="pv.sql" rows="3" placeholder="SELECT * FROM case_info" style="width:100%;box-sizing:border-box;font-family:monospace;font-size:11px;padding:6px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none;resize:vertical"></textarea>
+          <div v-if="pv.result" style="margin-top:6px;font-size:11px">
+            <div v-if="!pv.result.ok" style="color:#dc2626">会被拒绝：{{ pv.result.blocked }}</div>
+            <div v-else>
+              <div style="color:var(--text-dim);margin-bottom:2px">{{ pv.result.applied }} 条谓词 · {{ pv.result.bypassed ? \'该角色可绕过（管理员白名单）\' : (\'命中规则 \' + (pv.result.rule_ids||[]).join(\', \')) }}</div>
+              <pre style="margin:0;padding:6px 8px;background:var(--bg);border:1px solid var(--border);border-radius:4px;font-size:10px;white-space:pre-wrap;word-break:break-all">{{ pv.result.sql }}</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div style="flex-shrink:0;display:flex;align-items:center;gap:8px;border-top:1px solid var(--border);padding-top:6px">
+        <span style="font-size:10px;color:var(--text-dim);flex:1">{{ msg || (exists ? \'保存后立即生效（无需重启）\' : \'尚未创建策略文件\') }}</span>
+        <button @click="save()" :disabled="saving || !canEdit" style="font-size:11px;border:1px solid var(--primary);border-radius:4px;background:none;color:var(--primary);cursor:pointer;padding:5px 14px">{{ saving ? \'保存中...\' : \'保存\' }}</button>
+      </div>
+    </div>
+  </div></div>`,
+});
+
 /* Email Schedule Modal */
 app.component('email-schedule-modal', {
   props: ['open'], emits: ['close'],
@@ -3374,6 +3766,29 @@ app.component('audit-log-modal', {
     btnStyle(a) { return {padding:'2px 8px',fontSize:'10px',borderRadius:'12px',border:'1px solid var(--border)',cursor:'pointer',background:this.filter===a?'var(--primary)':'var(--bg)',color:this.filter===a?'#fff':'var(--text-muted)'}; },
     badgeStyle(action) { const t=this.actionTypes.find(a=>a.action===action); return t?{background:t.bg,color:t.fg}:{background:'#f5f5f4',color:'#78716c'}; },
     badgeText(action) { return action||'未知'; },
+    /* P0-3：敏感命中的 detail 是结构化 JSON。原样吐出来在这一行里会被省略号截成
+       `{"question":"…` —— 审计员看不到「命中了哪几列」。这里把它摊成一句话；
+       其它 detail（含 RLS 那两类 JSON）**原样返回**，本批不改它们的呈现。 */
+    detailText(d) {
+      if (typeof d !== 'string' || d[0] !== '{') return d;
+      try {
+        const o = JSON.parse(d);
+        if (!o) return d;
+        // P0-2：被成本防护拦截。`estimated_rows` 可能是 null（拿不到估算就不拦，
+        // 但审计里仍可能带上），未知就写「—」⛔ 别写成 0。
+        if (o.blocked) {
+          const rows = (o.estimated_rows == null) ? '—'
+            : Number(o.estimated_rows).toLocaleString('en-US');
+          const th = (o.threshold == null) ? '—'
+            : Number(o.threshold).toLocaleString('en-US');
+          return `成本防护已拦截：表 ${o.table || '—'} · 预计 ${rows} 行（阈值 ${th}）`;
+        }
+        if (!o.masked_columns) return d;
+        const rules = o.rules ? [...new Set(Object.values(o.rules))].join('/') : '';
+        const tables = (o.tables||[]).join('、') || '—';
+        return `敏感命中：${o.masked_columns.join('、')}（${rules}）· ${o.row_count} 行 · 表 ${tables}`;
+      } catch(e) { return d; }
+    },
   },
   mounted() { this.loadActions(); this.load(); },
   watch: { open(v) { if(v){this.loadActions();this.load();} }, filter() { this.load(); } },
@@ -3389,7 +3804,7 @@ app.component('audit-log-modal', {
         <span style="font-size:9px;color:var(--text-dim);flex-shrink:0;width:40px">{{ l.timestamp?.slice(11,19) }}</span>
         <span style="font-weight:500;flex-shrink:0;width:60px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ l.user }}</span>
         <span style="font-size:9px;padding:1px 6px;border-radius:8px;flex-shrink:0" :style="badgeStyle(l.action)">{{ badgeText(l.action) }}</span>
-        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted)">{{ l.detail }}</span>
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted)" :title="l.detail">{{ detailText(l.detail) }}</span>
       </div>
     </div>
   </div></div>`,
@@ -3779,6 +4194,10 @@ app.component('settings-modal', {
       <button class="btn btn-sm btn-primary" @click="App.settingsOpen=false;App.datasourceOpen=true"><span v-html="Icons.database"></span> 数据源管理</button>
       <span class="set-toolbar-sep"></span>
       <button class="btn btn-sm btn-ghost" @click="App.maskConfigOpen=true"><span v-html="Icons.lock"></span> 脱敏与分级</button>
+      <!-- 行级权限：与「脱敏与分级」同层同字号（同属数据安全簇）。
+           ⚠️ 不按角色隐藏按钮 —— 读策略是 60 级；写是 100 级，弹层里用 can('system_config') 灰掉保存。
+           🔴 本段在 JS 模板字符串里，绝不能出现反引号（会提前闭合模板串）—— 我刚犯过一次。 -->
+      <button class="btn btn-sm btn-ghost" @click="App.rlsOpen=true"><span v-html="Icons.shield"></span> 行级权限</button>
       <button class="btn btn-sm btn-ghost" @click="App.emailScheduleOpen=true"><span v-html="Icons.mail"></span> 推送</button>
       <button class="btn btn-sm btn-ghost" @click="App.shareListOpen=true"><span v-html="Icons.share"></span> 分享</button>
       <!-- v0.93.2：这里原先是「告警渠道」按钮（已上移成第 4 个 tab），快捷键从 tab 挪下来补这个位。

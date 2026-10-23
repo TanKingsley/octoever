@@ -92,6 +92,7 @@ var AppStore = reactive({
   insightFormat: localStorage.getItem('nl2sql_insight_format') || 'card', // 'text' | 'card'
   setInsightFormat(f) { this.insightFormat = f; localStorage.setItem('nl2sql_insight_format', f); },
   maskConfigOpen: false,
+  rlsOpen: false,   // 行级权限配置弹层（与「脱敏与分级」同属数据安全簇）
   emailScheduleOpen: false,
   shareListOpen: false,
   // v0.93.2：告警渠道由「系统配置 → 工具栏按钮」改挂**弹窗第 4 个 tab**（原「快捷键」那个位置），

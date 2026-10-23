@@ -169,7 +169,7 @@ async def _app_lifespan(app: FastAPI):
         run_warmup, run_email_scheduler, run_file_cleanup,
         run_cost_patrol, run_cost_flush, run_text_chars_backfill,
         run_backup, run_usage_patrol, run_chroma_orphan_sweep,
-        run_api_key_patrol, run_agent_retention,
+        run_api_key_patrol, run_agent_retention, run_audit_retention,
     )
 
     # 🆕 挂起唤醒批：把三个协作者注入 agent 侧（`agent/awaiter.py::configure`）。
@@ -331,6 +331,13 @@ async def _app_lifespan(app: FastAPI):
     logger.info(f"   AgentRT: 智能调度落库保留已启动（enabled={settings.agent_retention_enabled}，"
                 f"TTL={settings.agent_retention_days}天，在途阈值={settings.agent_paused_max_days}天）")
 
+    # 🆕 P0-3：审计日志时间保留（默认 30 天、默认开）。与上面的计数上限
+    # （`AUDIT_MAX_ENTRIES`，管单租户条数）是**两把锁**，不是替代关系。
+    _stop_audit_retention = _asyncio.Event()
+    _asyncio.create_task(run_audit_retention(_stop_audit_retention))
+    logger.info(f"   AuditRT: 审计日志保留已启动（enabled={settings.audit_retention_enabled}，"
+                f"TTL={settings.audit_retention_days}天）")
+
     yield  # <-- 应用运行期间
 
     # === Shutdown ===
@@ -342,6 +349,7 @@ async def _app_lifespan(app: FastAPI):
     _stop_chroma.set()
     _stop_api_key.set()
     _stop_agent_retention.set()
+    _stop_audit_retention.set()
     # 停止智能提取调度器、任务引擎与爬虫调度器（per-tenant）——先停调度器防停机期间新起任务
     try:
         from octoever.tenant import get_tenant_registry

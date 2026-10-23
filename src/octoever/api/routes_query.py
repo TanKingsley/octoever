@@ -362,6 +362,20 @@ async def get_schema_profile(request: Request, table: str | None = None, datasou
 
     agg_sql = f"SELECT {', '.join(agg_parts)} FROM {quoted_table}"
 
+    # ---- 行级权限：画像里的 `COUNT(*)` / `COUNT(DISTINCT)` 会泄露「看不见的行的统计」----
+    # 与查询同一条接缝。`/schema/preview` 的采样 SQL 在 connector 内部执行、本批**未覆盖**
+    # （已登记在 `docs/rls-design.md` §8）。
+    from ..utils.rls_policy import apply_rls
+    _rls = apply_rls(sql=agg_sql, tenant_id=tenant_id,
+                     username=request.scope.get("username", ""),
+                     role=request.scope.get("role", ""),
+                     datasource_id=datasource_id or "", db_name=_db_name or "",
+                     audit_ip=request.client.host if request.client else "")
+    if _rls.blocked:
+        raise HTTPException(status_code=403, detail=_rls.blocked)
+    if _rls.applied:
+        agg_sql = _rls.sql
+
     try:
         agg_res = executor.execute(agg_sql)
         if agg_res.success and agg_res.rows:
@@ -1195,6 +1209,9 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
                     'confidence': data.get('confidence'),
                     'is_dml': data.get('is_dml', False),
                     'as_of_note': data.get('as_of_note', ''),
+                    # 行级权限：`sql` 已是注入后真正执行的那一份，这两个字段说明它被改过
+                    'rls_applied': data.get('rls_applied', False),
+                    'rls_rules': data.get('rls_rules', []),
                 })
             except HTTPException as e:
                 # 响应头此时早已发出 ⇒ 改不了状态码，只能作为流内错误事件送达。
@@ -1359,18 +1376,32 @@ async def execute_sql(req: ExecuteSQLRequest, request: Request):
     if not validation.is_valid:
         return SQLResult(sql=req.sql, validation_errors=validation.errors)
 
+    # ---- 行级权限：与 `run_pipeline` 同一条接缝（执行前注入，拒绝在留痕之前）----
+    from ..utils.rls_policy import apply_rls
+    _rls = apply_rls(sql=req.sql, tenant_id=get_tenant(request), username=username,
+                     role=role, datasource_id=req.datasource_id or "",
+                     db_name=req.db_name or "",
+                     audit_ip=request.client.host if request.client else "")
+    if _rls.blocked:
+        raise HTTPException(status_code=403, detail=_rls.blocked)
+    exec_sql = _rls.sql if _rls.applied else req.sql
+
     executor = get_executor(get_tenant(request), req.datasource_id, req.db_name, req.db_names)
-    result = await executor.execute_async(req.sql)
+    result = await executor.execute_async(exec_sql)
 
     clean_rows = _clean_execute_rows(result)
 
     from ..utils.audit_log import audit
     detail = f"直接执行 SQL: {req.sql[:120]}"
+    if _rls.applied:
+        detail += f"｜行级权限规则 {_rls.rule_ids}"
     if req.board_name:
         detail += f"（看板: {req.board_name}）"
     audit(username, "SQL执行", detail, request.client.host if request.client else "")
     return SQLResult(
-        sql=req.sql,
+        sql=exec_sql,
+        rls_applied=bool(_rls.applied),
+        rls_rules=_rls.rule_details,
         executed=True,
         columns=result.columns if result.success else [],
         rows=clean_rows,
@@ -1433,16 +1464,33 @@ async def execute_curated(req: ExecuteCuratedRequest, request: Request):
     if not validation.is_valid:
         return SQLResult(question=question, sql=sql, validation_errors=validation.errors)
 
+    # ---- 行级权限 ----
+    # ⚠️ 本端点**没有数据源上下文**（`get_executor(tenant)` 跑的是空间默认库），
+    # 所以只有 `datasource="*"` 的规则会参与匹配；`apply_rls` 对「有规则因缺数据源
+    # 被跳过」会记一次 warning —— ⛔ 不能静默跳过，那是最容易漏的越权面。
+    from ..utils.rls_policy import apply_rls
+    _rls = apply_rls(sql=sql, tenant_id=tenant, username=username, role=role,
+                     datasource_id="", db_name="",
+                     audit_ip=request.client.host if request.client else "")
+    if _rls.blocked:
+        raise HTTPException(status_code=403, detail=_rls.blocked)
+    exec_sql = _rls.sql if _rls.applied else sql
+
     executor = get_executor(tenant)
-    result = await executor.execute_async(sql)
+    result = await executor.execute_async(exec_sql)
     clean_rows = _clean_execute_rows(result)
 
     from ..utils.audit_log import audit
-    audit(username, "SQL执行", f"点选即查: {source_label}（{question[:50]}）",
+    _detail = f"点选即查: {source_label}（{question[:50]}）"
+    if _rls.applied:
+        _detail += f"｜行级权限规则 {_rls.rule_ids}"
+    audit(username, "SQL执行", _detail,
           request.client.host if request.client else "")
     return SQLResult(
         question=question,
-        sql=sql,
+        sql=exec_sql,
+        rls_applied=bool(_rls.applied),
+        rls_rules=_rls.rule_details,
         executed=True,
         columns=result.columns if result.success else [],
         rows=clean_rows,

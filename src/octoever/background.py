@@ -887,6 +887,68 @@ async def run_agent_retention(stop: asyncio.Event) -> None:
             elapsed += chunk
 
 
+# 🔴 「首次真的动手」这条 WARNING 按**进程**记一次（重启会重报一次，刻意的：
+# 进程重启后运维**又**该看见一次「它在删审计记录」）。同 `agent/retention.py` §5.5 的护栏。
+_audit_purge_warned = False
+
+
+async def _audit_retention_once() -> int:
+    """单轮：删除超过 `audit_retention_days` 的审计记录。供 `run_audit_retention` 调用，测试直调。
+
+    返回删除条数。🔴 `audit_retention_days <= 0` ⇒ 0 条（「关」是合法值，⛔ 不要 `or 30`）。
+    """
+    global _audit_purge_warned
+    from octoever.utils.audit_log import get_audit_log
+
+    days = int(settings.audit_retention_days or 0)
+    if days <= 0:
+        return 0
+    removed = get_audit_log().purge_expired(days)
+    if removed:
+        if not _audit_purge_warned:
+            _audit_purge_warned = True
+            logger.warning(
+                "🧹 审计保留**首次真的**删除了 %s 条记录（TTL=%s 天）。"
+                " 这是默认开启的删数据动作，如需保留请把 AUDIT_RETENTION_DAYS 设为 0。",
+                removed, days)
+        else:
+            logger.info("🧹 审计保留：删除 %s 条超过 %s 天的记录", removed, days)
+    return removed
+
+
+async def run_audit_retention(stop: asyncio.Event) -> None:
+    """审计日志时间保留（P0-3）：默认每天一轮。
+
+    - 总开关 `audit_retention_enabled`（默认开）；关掉时**直接返回**，连循环都不进。
+    - 形态照 `run_agent_retention`：**进程级** + 分布式锁收敛。⛔ 不挂 `crawl/scheduler.py`
+      那种逐租户日闸 —— 审计是跨租户一张表，逐租户扫等于把同一张表扫 N 遍。
+    """
+    from octoever.crawl.locks import distributed_lock
+
+    if not settings.audit_retention_enabled:
+        logger.info("🧹 审计保留未启用（AUDIT_RETENTION_ENABLED=false）")
+        return
+
+    # 下限 1 小时：这是个"天"级的事，配成秒级只会白烧 DB。
+    interval = max(3600, int(settings.audit_retention_interval_seconds or 86400))
+    await asyncio.sleep(60)  # 启动延迟（仿其它巡检）
+    logger.info("🧹 审计保留已启动（每 %ss 一轮，TTL %s 天）",
+                interval, settings.audit_retention_days)
+    while not stop.is_set():
+        try:
+            async with distributed_lock("audit:retention", timeout=0) as acquired:
+                if not acquired:
+                    continue  # 另一实例正在清理，本轮跳过
+                await _audit_retention_once()
+        except Exception as e:  # noqa: BLE001 单轮异常不退出日扫循环
+            logger.warning("审计保留异常: %s", e)
+        elapsed = 0
+        while elapsed < interval and not stop.is_set():
+            chunk = min(5, interval - elapsed)
+            await asyncio.sleep(chunk)
+            elapsed += chunk
+
+
 async def run_chroma_orphan_sweep(stop: asyncio.Event) -> None:
     """chroma 孤儿集合日扫（B5-A②）：每天一次，删除已删数据源残留的缓存集合。
 

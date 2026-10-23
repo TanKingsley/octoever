@@ -16,6 +16,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime as _dt
+from datetime import timedelta as _timedelta
 from pathlib import Path
 
 from ..config import settings
@@ -315,6 +316,39 @@ class AuditLog:
             session.commit()
             return AuditEntry(id=entry_id, timestamp=ts_str, user=user, action=action,
                               detail=detail, ip=ip, tenant_id=tenant_id, api_key_id=api_key_id)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def purge_expired(self, days: int) -> int:
+        """删除 `days` 天前的审计记录，返回删除条数（P0-3）。
+
+        🔴 **`days <= 0` ⇒ 直接返回 0**：`0` 的语义是「关闭清理」，是合法配置，
+        ⛔ 不能在这里用 `or 30` 兜底 —— 那会让「我明明关了」与「它在删我的记录」
+        之间**没有任何红灯**（同 `agent/retention.py` 的教训）。
+
+        🔴 **不按租户过滤**：审计是跨租户的一张表（`all_tenants=True` 那条读面就是证据），
+        清理由**进程级**循环一天跑一次，一个租户一个租户扫会对同一张表扫 N 遍。
+        这也意味着它**不看** `_current_tenant` contextvar —— 后台任务里那个值是 None。
+
+        ⚠️ 与 `log()` 里的计数上限**并存**：那条管「单租户条数」，这条管「时间」。
+        """
+        days = int(days or 0)
+        if days <= 0:
+            return 0
+        self._migrate_json_once()
+        from ..models.base import get_meta_session
+        from ..models.utilities import AuditLogEntry as AuditModel
+
+        cutoff = _dt.now() - _timedelta(days=days)
+        session = get_meta_session()
+        try:
+            removed = session.query(AuditModel).filter(
+                AuditModel.timestamp < cutoff).delete(synchronize_session=False)
+            session.commit()
+            return int(removed or 0)
         except Exception:
             session.rollback()
             raise
