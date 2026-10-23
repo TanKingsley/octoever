@@ -780,6 +780,11 @@ _TURN_SCENARIO_IDS_DDL = ("scenario_ids", "JSON")
 # 且存量行「当时跑的是哪个版本」本来就不存在 —— 编一个 `'{}'` 会把
 # 「不知道」写成「知道、且一条都没挂」，而这两者读侧进**不同**的分组。
 _TURN_SKILL_VERSIONS_DDL = ("skill_versions", "JSON")
+# 🆕 S10b-B2：答案里那些 ```chart 围栏的已建成 ECharts option。与迁移
+# `e3f4a5b6c7d8_add_agent_turn_charts.py` **逐字一致**（两条腿同构）。
+# 🔴 与上面三条同一条理由：可空、无 DEFAULT（JSON 列加不上跨库一致的 DEFAULT），
+# 且存量行"当时有没有图"本来就不存在 —— 编一个 `'[]'` 会把「不知道」写成「知道、没有图」。
+_TURN_CHARTS_DDL = ("charts", "JSON")
 
 # 与 `alembic/versions/bb22cc33dd44_add_agent_tasks.py::_TASK_HEARTBEAT_DDL` **逐字一致**
 # （两条腿同构）。可空 ⇒ 不需要默认值回填，存量行留 NULL = 「从未心跳过」。
@@ -884,7 +889,8 @@ def ensure_agent_turn_task_columns(engine) -> list[str]:
     added = _ensure_columns(engine, "agent_turns",
                             [_TURN_TASK_ID_DDL, _TURN_MAX_ITERS_DDL,
                              _TURN_TOTAL_TIMEOUT_DDL, _TURN_ROUNDS_DDL,
-                             _TURN_SCENARIO_IDS_DDL, _TURN_SKILL_VERSIONS_DDL])
+                             _TURN_SCENARIO_IDS_DDL, _TURN_SKILL_VERSIONS_DDL,
+                             _TURN_CHARTS_DDL])
     # 索引单独补：`_ensure_columns` 只管列（照 `ensure_board_columns` 的分工）
     if added:
         try:

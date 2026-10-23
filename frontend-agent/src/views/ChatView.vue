@@ -191,7 +191,12 @@
                    并给每张图 PNG / SVG 下载。⛔ 它必须挂在**这一层**（`v-html` 的载体）：
                    指令扫的是这个元素的子节点，挂到外面那层 `.answer` 上就看不到刚被
                    `v-html` 换进来的代码块。实现与三条红线见 `lib/mermaid.js`。 -->
-              <div v-if="m.answer" class="md" v-html="render(m.answer)" v-mermaid></div>
+              <!-- 🆕 `v-chart`（2026-10-23）：把 ```chart 围栏就地画成图 + PNG 下载。
+                   🔴 `m.charts` 是**服务端建好的 option**（`[{"src","option"}]`），
+                   ⛔ 前端不重算（与导出侧同一份实现，见 `lib/chart.js` 模块头）。
+                   流式期间它是空的 ⇒ 围栏先按源码显示，`done` 之后才变成图。 -->
+              <div v-if="m.answer" class="md" v-html="render(m.answer)"
+                   v-mermaid v-chart="m.charts"></div>
               <span v-else>正在思考…</span>
               <span v-if="m.streaming" class="caret"></span>
             </div>
@@ -1184,6 +1189,12 @@ import { renderMarkdown as render } from '../lib/md.js'
    它只做「代码块 → 图 + 下载按钮」，⛔ 不碰 markdown 渲染本身（那是 `lib/md.js` 的事）。 */
 import { vMermaid } from '../lib/mermaid.js'
 
+/* ── 数据图表内联渲染（2026-10-23，S10b-B2）─────────────────────────────────
+   `v-chart` 把 ```chart 围栏画成 ECharts 图。**option 是服务端给的**
+   （`done` 帧的 `charts` / REST `restore()` 的 `charts`），前端只负责画 ——
+   见 `lib/chart.js` 模块头那条「⛔ 别在这边建 option」。 */
+import { vChart } from '../lib/chart.js'
+
 /* ── 贴底滚动 + 「回到最新」（2026-10-05）───────────────────────────────────
    🔴🔴 **`scrollToEnd()` 自本日起是"有条件的"**。以前它**无条件**把用户拽到底 ——
    于是"往上翻着看历史"这件事根本做不成（下一个 token 一到就被拽回去），
@@ -1543,6 +1554,11 @@ function restore(turns) {
         attempts: p.attempts,
       })),
       answer: t.answer || '',
+      // 🆕 S10b-B2：这一轮的图（`[{"src","option"}]`，服务端建好的 option）。
+      // 🔴 与 `done` 分支那一处**必须同时存在**：只做一处就是「实时有图、刷新没图」，
+      // 而那一对不一致是本文件已经栽过的坑（见 `rounds` 那段）。
+      // ⚠️ `_turn_dict` 已经把 NULL 收敛成 `[]`，这里再兜一次是防旧服务端。
+      charts: Array.isArray(t.charts) ? t.charts : [],
       thinking: '',
       // 🔴 服务端的行 id / 落库时间**只给右栏导出用**（`turnId` / `createdAt`），
       // 界面上不显示。实时那一轮这两个是空的 —— `done` 帧不带它们，
@@ -1723,6 +1739,10 @@ const HANDLERS = {
     // 因为服务端才存着最终答案（流式期间若有重试/拼接，累积值可能与它不一致）。
     m.answer = evt.answer || m.answer
     m.unfinished = evt.unfinished || ''
+    // 🆕 S10b-B2：这一轮的图。**必须 `.get` 语义**（`|| []`）：契约版本 < 5 的服务端
+    // 不发这个键 ⇒ 那几张 ```chart 围栏按源码显示（不是错误，是旧服务端）。
+    // 🔴 与 `restore()` 那一处**必须同时存在**，理由见那边。
+    m.charts = Array.isArray(evt.charts) ? evt.charts : []
     // 🔴 元信息**逐字段显式取**，不是 `m.meta = evt`：`done` 里的轨迹字段叫
     // `agent_trace`，而模板读的是 `meta.trace` —— 直接赋值会让「工具 N 次」
     // 在**实时**那一轮永远显示「未调用工具」（v0.112.0 的真实 bug），
@@ -1947,7 +1967,9 @@ async function send() {
   // 🔴 必须 `reactive(m)` 再 push，**不能 push 裸对象后继续改那个局部变量** ——
   // Vue 的响应式发生在代理上，改原对象上的属性不会触发重渲染（表现：流式期间界面不动，
   // 直到别的什么把它碰一下才一次性刷出来）。
-  const m = reactive({ role: 'assistant', procs: [], answer: '', thinking: '', notes: '', restored: false, unfinished: '', err: '', meta: null, streaming: true, cid: app.conversationId, roundSteps: {} })
+  // 🆕 `charts: []` —— 流式期间恒为空（服务端在 `done` 才建 option），
+  // 但**先声明**它，指令的绑定值从一开始就是个数组（⛔ 别让 `v-chart` 先收 undefined）。
+  const m = reactive({ role: 'assistant', procs: [], answer: '', thinking: '', notes: '', restored: false, unfinished: '', err: '', meta: null, streaming: true, cid: app.conversationId, roundSteps: {}, charts: [] })
   messages.value.push(m)
   sending.value = true
   scrollToEnd()

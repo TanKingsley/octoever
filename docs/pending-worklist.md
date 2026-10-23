@@ -138,11 +138,115 @@ Mermaid 渲染走 **playwright**（⛔ 不是 mermaid-cli —— 它会再拉一
   （`frontend-agent/index.html:9`），本 SPA 没有运行时开关；从门户换主题 = 重新加载
 - ⚠️ **真实页面观感未验**（指令接线 / 两个按钮的实际下载 / 深色下的图）⇒ 验证债
 
-### [ ] S10b 数据图表导出（批 B，估 5–8 人日）
+### [~] S10b 数据图表导出（批 B，估 5–8 人日）
 
 agent 把 SQL 结果画成折线/柱状图（生成 echarts 配置 → 渲染 PNG → 嵌进导出件）。
 与 S10a **校验口径完全不同**（要定"模型给什么配置、平台怎么校验"）⇒ 单独立项，
 ⛔ 别混进 S10a 的改动里。
+
+**2026-10-23 已拍板：平台取数，模型只给映射**（另两条被否：模型给整份 option ⇒
+数字靠转抄、token 翻倍、`formatter` 可被当 HTML；混合带数据 ⇒ 仍是模型抄数）。
+
+#### [x] B1 服务端导出（本批完成，未提交）
+
+```chart 围栏里**没有数据**，只有列名映射：
+`{"type":"bar","title":"8 月立案数","x":"month","series":["cases"]}`。
+
+- `utils/chart_spec.py` —— `parse_spec` 只挑 `type/title/x/series/unit` 五个键，
+  `build_option` 用**同一次 run 最近一次 `sql_query`** 的结果集按列名取值
+  ⇒ 🔴🔴 **绝不 `setOption(json.loads(模型给的))`**（ECharts 的 `tooltip/label.formatter`
+  会把字符串当 HTML；导出侧今天是静态图，但 B2 内联会复用同一个 option）
+- 降级三条（都保留源码 + 一句能让人改对的话）：没查过数 / 列名对不上（**列出实际列名**）/
+  有效点 < 2。⛔ 绝不出空图、全 0 图
+- 数值口径：`bool` 不算数（`isinstance(True,int)` 为真）· `None` 留**断点**不填 0 ·
+  `"1,200"` / `"35%"` **不收**（猜它等于改口径）· 超过 200 点**截断**并在副标题写明
+- `utils/chart_render.py` —— 与 mermaid 同构（单图 6s / 总 10s / ⛔ 永不抛），
+  **共用同一个 chromium**（`mermaid_render.ensure_browser()` 改公开；⛔ 别再起一个进程，
+  2 核 4G 的机器上那是 +100MB）；`animation:false`（否则截图抓到柱子长一半）
+- `doc_export`：新增 `chart_key()` + 围栏分支；复用了既有的 `("image", …)` 块
+  ⇒ docx/pdf/pptx 三种 writer **零改动**
+- `ToolCtx.last_query`：新字段，⚠️ `frozen=True` ⇒ 只能 `clear()/update()` 原地改；
+  🔴 **刻意不进恢复快照**（`loop.py` 落 ctx 时剔掉）
+- 实测（本机，2026-10-23）：柱状图 27012 字节 PNG 正常出图；端到端 docx 55217 字节、
+  `word/media/image1.png` 在
+- 新增 `tests/test_chart_spec.py`：**26 条**；受影响既有用例 147 + 57 全绿
+
+**🔴 同批顺手治的两个真故障**（由「一句话为什么调这么多次工具」那次实测暴露）：
+
+- **① `Semicolon` 假拒绝**：模型大量生成的 SQL 是「尾分号 + 行尾 `-- 注释`」，
+  `sqlglot.parse` 会**多解析出一个 `exp.Semicolon` 节点** ⇒ `executor.validate` 的类型白名单
+  回「不允许的 SQL 语句类型: Semicolon」，而 SQL 完全合法（实测一次 run 撞了 5 次）。
+  修法：`db/executor.py:225` 与 `api/routes_approval.py:134` 各加一行过滤（同一个坑两处）。
+  ✅ **不放宽安全边界**：`SELECT 1; DROP TABLE x` 里 `Drop` 仍是独立节点（有用例守着）。
+- **② 「查不到就一直换说法」没有刹车**：0 行 / 执行失败时模型只会换个说法再问，
+  实测把 15 轮预算全烧在反复探查上，最后 `unfinished=True`、**一句答案都没给**。
+  修法：`tools.py` 的 `_with_strike_note` / `_bump_query_strikes`，连续 3 次没拿到数据后
+  在结果前加一句「⛔ 不要再换一种说法重试」；拿到行即清零。
+  🔴 计数存在 `ctx.last_query["_strikes"]`（不给 `ToolCtx` 加字段 ⇒ 不进快照），
+  且 `_remember_query` 的 `clear()` 必须**显式保住它**，否则计数永远是 1、刹车永远不亮。
+- 装置：新增变异 **T16/T17**（`tests/test_agent_tools.py`）+ **E2**（`tests/test_executor.py`），
+  三条均已跑出如期红并逐字节还原。
+- 验证：`test_agent_tools.py` + `test_chart_spec.py` = **89 passed**；
+  `test_executor.py` = 33 passed / 2 skipped。
+
+#### [x] B2 对话屏内联 + 下载
+
+**形态已定（10-23）：服务端建 option，前端只画。**
+🔴 否决了"SSE 带结果集 + 前端在 JS 里重算 option"——那等于
+`build_option` 有**两份实现**，会各自漂（症状是「对话里的图和导出的图不是同一张」，
+与 `mermaid.min.js` 只留一份是同一条纪律）。⇒ 前端拿不到行，也拿不到重算能力。
+
+##### [x] B2a 后端（本批完成，未提交）
+
+- `utils/chart_spec.build_all(content, dataset)` → `[{"src": 围栏源码, "option": {...}}]`；
+  画不出来的**不进数组**（前端保留围栏源码）
+- `loop.py::_inline_charts(answer, ctx)` 在答案定稿时调一次（**永不抛**：展示层出事不许
+  带崩一次已经答完的 run）；数据只来自 `ctx.last_query`
+- `done` 帧新增 `charts`（**总是发**，没有图就是 `[]`）+ `events.CONTRACT_VERSION` **4 → 5**
+- 落库：`agent_turns.charts`（JSON，可空无 DEFAULT，三态 `NULL` = 未知）+ 迁移
+  `e3f4a5b6c7d8` + `_TURN_CHARTS_DDL` + `_turn_dict` 读面
+  🔴 与 `scenario_ids` 相反：那一列只采集不读，这一列**当下就有读面**
+- 🔴 **顺手修了一条 HEAD 上的既有红灯**：`d1e2f3a4b5c7`（semantic_metrics）**没有
+  `_has_table` 守卫** ⇒ 裸库上跑迁移链时 `NoSuchTableError`，让
+  `test_both_legs_produce_the_same_schema` 红在一个与它无关的迁移上（不是本批引入的）
+- 验证：`test_alembic_agent_tasks_migration` / `test_agent_events` /
+  `test_agent_conversation_store` / `test_agent_rounds` = **59 passed**；
+  `test_chart_spec` + `test_agent_tools` = **92 passed**
+
+##### [x] B2b 前端（本批完成，未提交）
+
+`lib/chart.js`（懒加载 `/static/js/lib/echarts/echarts.min.js`，照 `mermaid.js` 的
+指令形态）+ `ChatView` 两处接线（`done` 帧 / `restore()`）+ PNG 下载 +
+深色主题（`backgroundColor` 由前端改透明、`echarts.init(el, 'dark')`）+
+结构检查与变异 + 计数四处同步。
+
+- 🔴🔴 **前端不建 option**：只把 `done.charts` 按 `src` 逐字匹配到围栏，`option` 原样
+  `setOption`；唯一改写的键是 `backgroundColor`（导出用 `#fff` ⇒ 深色界面上是白板）。
+  检查里用「**`lib/chart.js` 里不许出现 `JSON.parse`**」钉死这条（围栏里没有数据 ⇒ 解析它只能编数）
+- 🔴 **与 mermaid 的一处刻意偏离：不缓存重放**。mermaid 在**流式期间**每个 token 都重设
+  `innerHTML` ⇒ 必须缓存 + 同步补回；chart 的 option 只在 `done` 之后才有
+  ⇒ 重建只发生在「定稿」与「切线程恢复」两个瞬间，少一层缓存 = 少一处对不上的缝
+- 🔴 四条**不报错**的失败（检查与变异逐条守）：`.ech-canvas` 没写高度（ECharts 量到 0
+  ⇒ 一片空白）、`v-chart` 被挪到父级（永远扫不到 `v-html` 换上的节点）、
+  `done` / `restore()` 只接一处（「实时有图、刷新没图」）、画不出来的围栏被补成空图
+- `agent.css`：`.ech` 卡片 + `.ech-tools`（按钮与画布**兄弟**）+ `.ech-canvas{height:320px}`
+- 🔴🔴 **「怎么验证」那一问当场逮出一条真缺陷**：服务端 `extract_specs` 取的是
+  `strip("\n")` 之后的源码，而 marked 渲染出的 `<code>` 文本**末尾带一个换行**（实测 marked 18）
+  ⇒ 按 `src` 逐字查表**永远命中不了**，图静默退回围栏源码、两端一行错都没有。
+  修法：`norm()` 去首尾换行，**两侧都走它**（CH9 守这条）。⚠️ 结构检查与单测都测不到它 ——
+  它是两个实现（Python 正则 / marked DOM）之间的**形状差**，只有真机或这种交叉实测能发现。
+- 装置：新增 `checks/chart_struct_check.js`（**16** 条断言 / **9** 条变异 CH1~CH9，
+  逐条实测如期红、逐字节还原、还原后复跑全绿）
+- 🔴 顺带抬两处**已存在**的锚点（都因本批改了被锚的内容）：
+  `agentevent_struct_check.js` 的 T2（契约版本 4→**5**）、
+  `mermaid_struct_check.js` 的 MM9（ChatView 那一行现在挂 `v-mermaid` + `v-chart` 两个指令）
+- 计数四处同步：`run_all.js:8`、`run_all.js` 的 `EXPECTED`、`checks/README.md:8`、`ci.yml:97`
+  ⇒ **二十五个脚本 / 1438 条断言**；变异总数按 `--list` 抬头逐份相加**实测 802**（替换旧跑数 754）
+- 验证：`node checks/run_all.js` **全绿**（25 份 / 1437 条）；
+  受影响 pytest 6 份（flow_step / events / chart_spec / alembic / tools / executor）
+  = **152 passed, 2 skipped**
+- ⚠️ **页面观感一次都没验过**（真机上图有没有画出来、PNG 按钮、深色主题、切线程恢复）
+  ⇒ 已登记为观感验证债，⛔ 别写成已验
 
 ### [ ] O-1 外部工具屏「离开页二次确认」（0.5–1 人日）
 FR-P0-03 后半：用户只拍了 A（保存按钮措辞），没拍 C（离开确认）。现状 = 改了字段不保存就切走，**静默丢失**，而按钮写着「全部更改」更容易误导。
@@ -189,6 +293,7 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
 | 页面新建评估集 / 回流 few-shot | 已拍板不做 |
 | 平台化 #1 | 本期不做 |
 | 三套版本号统一 | 未拍板，⛔ 别顺手改 |
+| NL2SQL / RAG 接「模型给映射」图表（2026-10-23 拍板**先不做**） | NL2SQL 已有「图表」tab（`app.js:1593/1627`，15 种图 + 手选 X/Y），缺的只是模型替用户选 ⇒ 属便利性、非新能力；要做约 2~3 人日，且**前置**是把 `_renderChart` 抽成共用构造器（否则「图表 tab」与「洞察里的图」两份实现必然漂）。RAG **结构上做不了**：没有结果集，只能模型抄数（`chart_spec.py` 整份契约就是为杜绝它）。真正第二个适合的是**提取模块**（结果本就落 `target_table`） |
 
 ---
 

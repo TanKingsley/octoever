@@ -98,6 +98,10 @@ logger = logging.getLogger(__name__)
 # 送给模型的行数上限。run_pipeline 本身可能返回几千行；
 # agent 的结果要进**后续轮上下文**，不是给人看的表格。
 _MAX_ROWS_TO_MODEL = 50
+
+#: 连续几次「没拿到数据」（0 行 / 失败）之后，在 `sql_query` 的结果前面加一句**刹车**。
+#: 3 = 已经换过两种说法还不行 ⇒ 再换也不会变。见 `_with_strike_note`。
+_MAX_EMPTY_STRIKES = 3
 # 🔴 检索 Top-K 不能小：`test_retrieve` 每条正文**截断到 300 字符**
 # （doc_store.py，与 `_build_rag_answer` 的 context 是同一口径，**不是缺陷**），
 # 取 3~5 条时模型拿到的上下文会薄得答不出东西。
@@ -176,12 +180,84 @@ async def _sql_query(args: dict, ctx) -> str:
         )
     except HTTPException as e:
         # 能力闸门等显式拒绝：如实透出，别让模型以为「数据库里没有」
-        return f"查询被拒绝（{e.status_code}）：{e.detail}"
+        return _with_strike_note(ctx, f"查询被拒绝（{e.status_code}）：{e.detail}")
     except Exception as e:  # noqa: BLE001 —— 工具永不抛，见 docstring
         logger.warning(f"[agent] sql_query 失败: {e}")
-        return f"查询执行失败：{e}"
+        return _with_strike_note(ctx, f"查询执行失败：{e}")
 
-    return _format_query_result(data)
+    _remember_query(ctx, data, question)
+    return _with_strike_note(ctx, _format_query_result(data), data)
+
+
+def _with_strike_note(ctx, text: str, data: dict | None = None) -> str:
+    """连续没拿到数据时，在结果前面加一句**刹车**。
+
+    🔴 为什么需要它：模型遇到「0 行 / 查询失败」的反应是**换一种说法再问一次**，
+    而换说法不会让数据出现。实测（2026-10-23 一次真实 run）：连续 5 次失败 + 2 次
+    0 行，模型把 15 轮预算全烧在反复探查上（min/max 问了两遍、同一分组问了两遍），
+    最后 `unfinished=True`、**一句答案都没给**。
+    """
+    n = _bump_query_strikes(ctx, data)
+    if n < _MAX_EMPTY_STRIKES:
+        return text
+    return (f"⚠️ 你已经连续 {n} 次没有拿到数据。"
+            f"**⛔ 不要再换一种说法重试** —— 换说法不会让数据出现。\n"
+            f"把已确认的情况如实告诉用户（例如「这个时间段没有数据」），"
+            f"或者用已经查到的结果继续（导出时画不出的图会自动降级）。\n\n" + text)
+
+
+def _remember_query(ctx, data: dict, question: str) -> None:
+    """把这次查询的**结构化结果**留给同一 run 里随后的 `file_export` 画图。
+
+    🔴 **模型看不到这里** —— 它仍然只拿到 `_format_query_result()` 的文本（token 不涨）。
+    这是「数据由平台给、模型只给列名映射」那条契约的兑现点（见 `utils/chart_spec.py`）。
+
+    ⚠️ `ToolCtx` 是 `frozen=True` ⇒ **只能原地改 dict**（`clear()` + `update()`），
+    `ctx.last_query = …` 会抛 `FrozenInstanceError`。⛔ 别去掉 frozen（见那边的注释）。
+
+    ⚠️ 只留前 `MAX_POINTS` 行：图用不着更多，而这个 dict 会跟着 ctx 活一整轮任务。
+    """
+    from ..utils.chart_spec import MAX_POINTS
+
+    if not data.get("executed") or data.get("is_dml"):
+        # 没执行 / 被当成写操作拦下 ⇒ 没有新数据。⛔ 不要清掉上一次的：
+        # 模型可能查了两句、第二句失败，随后画的图仍应该对应第一句的真实结果。
+        return
+    columns = [str(c) for c in (data.get("columns") or [])]
+    rows = data.get("rows") or []
+    if rows and not isinstance(rows[0], dict):
+        rows = [dict(zip(columns, r)) for r in rows if isinstance(r, (list, tuple))]
+    # ⚠️ `clear()` 会连 `_strikes` 一起清掉，而它是「连续空结果」的计数 ——
+    # 成功但 0 行**也算没拿到数据**，所以计数必须跨这次写入活下来。
+    strikes = ctx.last_query.get("_strikes", 0)
+    ctx.last_query.clear()
+    ctx.last_query.update({
+        "columns": columns,
+        "rows": rows[:MAX_POINTS],
+        "row_count": data.get("row_count", len(rows)),
+        "truncated": bool(data.get("truncated")) or len(rows) > MAX_POINTS,
+        "question": question,
+        "sql": data.get("sql") or "",
+    })
+    if strikes:
+        ctx.last_query["_strikes"] = strikes
+
+
+def _bump_query_strikes(ctx, data: dict | None) -> int:
+    """「连续没拿到数据」的计数（0 行 / 未执行 / 抛异常都算）。
+
+    成功且有行 ⇒ **清零**。返回更新后的次数，调用方据此决定要不要给模型一句刹车。
+
+    ⚠️ 存在 `ctx.last_query` 里（键 `_strikes`）而不是给 `ToolCtx` 加字段：
+    那类字段会跟着 `asdict(ctx)` 进快照、也离"这一轮查询"的语义更远。
+    """
+    if data is not None and data.get("executed") and not data.get("is_dml") \
+            and (data.get("rows") or []):
+        n = 0
+    else:
+        n = int(ctx.last_query.get("_strikes") or 0) + 1
+    ctx.last_query["_strikes"] = n
+    return n
 
 
 def _format_query_result(data: dict) -> str:
@@ -209,6 +285,11 @@ def _format_query_result(data: dict) -> str:
     columns = [str(c) for c in (data.get("columns") or [])]
     rows = data.get("rows") or []
     lines.append(f"列：{', '.join(columns) if columns else '(无)'}")
+    if columns:
+        # 让模型知道"这批列可以直接画图"。⚠️ 一句话、不带数据 —— 别在这里教它写完整配置
+        # （那份契约在 `file_export` 的工具说明里，重复一遍只会白涨 token）。
+        lines.append("（要画图：用 ```chart 围栏写 {\"type\":\"bar\",\"x\":\"<列名>\","
+                     "\"series\":[\"<列名>\"]}，数据由平台从这次结果里取）")
     lines.append(f"共 {data.get('row_count', len(rows))} 行"
                  + ("（已截断）" if data.get("truncated") else ""))
 
@@ -2518,6 +2599,8 @@ async def _file_export(args: dict, ctx: ToolCtx) -> str:
     而解析回来是有损的（PDF 的文字层会重排、pptx 会丢版式）。这也让"下一轮
     就着刚导出的文件再问"不需要跑一次解析。
     """
+    from ..utils.chart_render import extract_specs as extract_chart_specs
+    from ..utils.chart_render import render_all as render_charts
     from ..utils.doc_export import ExportError, export, suggested_name
     from ..utils.mermaid_render import extract_sources, render_all
 
@@ -2531,26 +2614,49 @@ async def _file_export(args: dict, ctx: ToolCtx) -> str:
         return (f"⛔ 这次要导出的正文有 {len(content)} 字，超过单次上限 {MAX_EXPORT_CHARS} 字。"
                 f"请拆成几份分别导出（比如按章节），或者先精简再导。")
 
-    # 🆕 Mermaid → PNG。**渲染失败一律降级**（源码原样保留），⛔ 不让一张画不出来的图
+    # 🆕 Mermaid / 数据图表 → PNG。**渲染失败一律降级**（源码原样保留），⛔ 不让一张画不出来的图
     # 把整次导出变成「工具超时」——那对模型和用户都是无信息量的失败。
     # `md`/`txt` 不渲染：源码原样落下去，在 GitHub / Typora 里反而能看。
     # `xlsx`/`csv` 不渲染：表格软件里没有"插图"这个位置。
     note = ""
-    mermaid_srcs = extract_sources(content) if fmt not in ("md", "txt") else []
     images: dict[str, bytes] = {}
+    drawable = fmt not in ("md", "txt")
+
+    # 📊 数据图表先画：它最便宜（约 0.3~0.5s/张），且数据来自 `ctx.last_query` ——
+    # 拿不到就是拿不到，越早判定越早把原因写进 note。
+    chart_srcs = extract_chart_specs(content) if drawable else []
+    if chart_srcs:
+        if fmt in ("xlsx", "csv"):
+            note += (f"\n⚠️ {fmt} 不支持插图：正文里 {len(chart_srcs)} 张数据图表"
+                     f"已按源码原样保留。要出图请改用 docx / pdf / pptx。")
+        else:
+            chart_images, chart_failures = await render_charts(content, ctx.last_query)
+            images.update(chart_images)
+            if chart_failures:
+                # 同一原因会出现多次（三张图都没查过数）⇒ 去重，别把同一句抄三遍
+                reasons = "；".join(dict.fromkeys(chart_failures))
+                # ⚠️ 张数用「源码数 − 画出数」算，⛔ 不是 `len(chart_failures)`：
+                # 超预算那条一次代表好几张图。
+                note += (f"\n⚠️ {len(chart_srcs)} 张数据图表里 "
+                         f"{len(chart_srcs) - len(chart_images)} 张"
+                         f"**没有画出来**：{reasons}。已按源码原样保留。"
+                         f"⛔ 回复用户时如实说明，不要说「图已经画好了」。")
+
+    mermaid_srcs = extract_sources(content) if drawable else []
     if mermaid_srcs:
         if fmt in ("xlsx", "csv"):
-            note = (f"\n⚠️ {fmt} 不支持插图：正文里 {len(mermaid_srcs)} 张 Mermaid 图"
-                    f"已按源码原样保留。要出图请改用 docx / pdf / pptx。")
+            note += (f"\n⚠️ {fmt} 不支持插图：正文里 {len(mermaid_srcs)} 张 Mermaid 图"
+                     f"已按源码原样保留。要出图请改用 docx / pdf / pptx。")
         else:
-            images = await render_all(content)
-            if not images:
-                note = (f"\n⚠️ 正文里有 {len(mermaid_srcs)} 张 Mermaid 图**没有渲染成图片**"
-                        f"（当前部署未启用图形渲染，或源码有语法错误）——已按源码原样保留。"
-                        f"⛔ 回复用户时如实说明，不要说「图已经画好了」。")
-            elif len(images) < len(mermaid_srcs):
-                note = (f"\n⚠️ {len(mermaid_srcs)} 张图里只渲染出 {len(images)} 张，"
-                        f"其余按源码保留。")
+            mermaid_images = await render_all(content)
+            images.update(mermaid_images)
+            if not mermaid_images:
+                note += (f"\n⚠️ 正文里有 {len(mermaid_srcs)} 张 Mermaid 图**没有渲染成图片**"
+                         f"（当前部署未启用图形渲染，或源码有语法错误）——已按源码原样保留。"
+                         f"⛔ 回复用户时如实说明，不要说「图已经画好了」。")
+            elif len(mermaid_images) < len(mermaid_srcs):
+                note += (f"\n⚠️ {len(mermaid_srcs)} 张图里只渲染出 {len(mermaid_images)} 张，"
+                         f"其余按源码保留。")
 
     try:
         data = export(content, fmt, title=title, images=images)
@@ -2584,7 +2690,14 @@ async def _file_export(args: dict, ctx: ToolCtx) -> str:
     logger.info("[agent] 导出 %s（%s，%d 字节，图 %d 张，附件 %s）",
                 filename, fmt, len(data), len(images), att_id)
     if images:
-        note = f"\n🖼 {len(images)} 张 Mermaid 图已渲染成图片并嵌入文件。" + note
+        n_chart = sum(1 for k in images if k.startswith("chart:"))
+        n_mermaid = len(images) - n_chart
+        parts = []
+        if n_chart:
+            parts.append(f"{n_chart} 张数据图表")
+        if n_mermaid:
+            parts.append(f"{n_mermaid} 张 Mermaid 图")
+        note = f"\n🖼 {'、'.join(parts)}已渲染成图片并嵌入文件。" + note
     return (f"✅ 已生成文件《{filename}》（{fmt}，{len(data)} 字节）。"
             f"两个入口：**对话输入框上方那条**（本次对话的文件，每份右边有下载键）、"
             f"以及**左侧栏的「文件」那一屏**（你在这个空间里传过和导出过的全部文件，最新在前）。"
@@ -2608,7 +2721,12 @@ FILE_EXPORT = ToolSpec(
         "`**粗体**`、空行分段。\n"
         "🖼 **可以画图**：用三反引号围栏写 `mermaid` 代码块（流程图 / 时序图 / 甘特图），"
         "平台会渲染成图片嵌进 docx / pdf / pptx；"
-        "也可以写 `![说明](data:image/png;base64,...)` 独占一行。"
+        "也可以写 `![说明](data:image/png;base64,...)` 独占一行。\n"
+        "📊 **数据图表**：用 ```chart 围栏，里面只写**一行** JSON 的列名映射，例如\n"
+        "`{\"type\":\"bar\",\"title\":\"8 月立案数\",\"x\":\"month\",\"series\":[\"cases\"]}`。\n"
+        "🔴 **不要写数据** —— 图里的数字由平台从你**这一次运行里最近一次 `sql_query`** "
+        "的结果中按列名取，所以 `x` / `series` 必须**逐字等于**那次结果的列名"
+        "（先查询、再画图）。`type` 可选 bar / line / area / pie。"
         "⚠️ 图片地址只支持内联 data URI，⛔ http 链接会被忽略；"
         "xlsx / csv 不出图（要出图请选 docx / pdf / pptx）。"
         "⚠️ 当前部署若未开启图形渲染，Mermaid 会按源码原样保留 —— "

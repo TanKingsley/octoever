@@ -127,6 +127,11 @@ def _build_dml_preview(sql: str, read_dialect: str | None) -> tuple[str | None, 
         stmts = sqlglot.parse(sql, read=read_dialect)
     except Exception:
         return None, None
+    # ⚠️ 尾分号 + 行尾 `--` 注释会让 sqlglot 多解析出一个 `Semicolon` 节点
+    # （与 `db/executor.py::validate` 同一个坑）。不滤掉它会变成"两条语句"⇒
+    # 预览静默返回 (None, None)，审批页就少一栏。滤掉**不放宽**多语句守卫：
+    # `UPDATE t SET a=1; DROP TABLE t` 里 `Drop` 仍是独立节点。
+    stmts = [s for s in stmts if s is not None and not isinstance(s, exp.Semicolon)]
     if not stmts or len(stmts) != 1:
         return None, None
     stmt = stmts[0]

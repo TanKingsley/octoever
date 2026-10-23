@@ -1,0 +1,204 @@
+/* ── 对话屏数据图表渲染（**全仓唯一一份**）──────────────────────────────────
+   把正文里的 ```chart 围栏**就地**画成 ECharts 图，并给每张图一个 PNG 下载按钮。
+
+   ## 🔴🔴 这里**不建 option**
+
+   围栏里只有列名映射（`{"type":"bar","x":"month","series":["cases"]}`），
+   **没有数据**。option 是**服务端**用 `utils/chart_spec.build_option()` 从同一次 run
+   最近一次 `sql_query` 的真实结果集里拼出来的，随 `done` 帧的 `charts`
+   （`[{"src": 围栏源码, "option": {...}}]`）下来。
+
+   ⛔ 别在这边拿 `option` 再去改数据、也别在这里重新解析围栏自己拼图 ——
+   导出那条路（`utils/chart_render.py` → chromium）用的是**同一个** `build_option`。
+   两份实现会各自漂，症状是「对话里的图和导出的图不是同一张」，而且**两边都不报错**。
+   （同一条纪律见 `lib/mermaid.js` 里那句"⛔ 别再 npm 装一份"。）
+
+   前端唯一允许动的键是 `backgroundColor`（见下面「深色主题」）——那是**配色**，
+   不是数据。
+
+   ## 为什么是"每次重新建"而不是像 mermaid 那样缓存重放
+
+   `v-html` 会在**内容变化**时整个重设 `innerHTML`（Vue 对 `innerHTML` 不做语义比较），
+   把画好的 canvas 抹掉。但两者的时序不同：
+     · mermaid 那条是**流式期间**每个 token 都在重建 ⇒ 必须缓存 + 同步补回；
+     · 这一条只在 `done` 之后才有 option（流式期间 `m.charts` 是空的）⇒
+       重建只发生在「答案定稿」与「切换线程恢复」这两个瞬间。
+   所以这里**不缓存**，扫到就（重新）建。少一层缓存 = 少一处"图和数据对不上"的缝。
+
+   ## 深色主题
+
+   `option` 里 `backgroundColor` 是 `#fff`（导出成 PNG 时要白底）。内联渲染时**必须
+   改掉**，否则深色界面上会出现一块刺眼的白板 —— 这是本模块唯一一处对 option 的改写。
+   配合 `echarts.init(el, 'dark')` 让文字/坐标轴跟着主题走。
+   ⚠️ 本 SPA **没有运行时主题开关**（`data-theme` 只在页面加载时设一次，
+   `index.html:9`）⇒ 不需要监听主题变化重画。
+*/
+
+/** 与门户/其余屏共用的一份（`main.py` 挂的 `/static`）。⛔ 别改成 CDN。 */
+const SCRIPT_SRC = '/static/js/lib/echarts/echarts.min.js'
+
+let _api = null        // echarts 实例
+let _loading = null    // 加载中的 Promise（并发多张图只插一次 <script>）
+/** 容器 → 已建立的图表实例（`resize` / 销毁用） */
+const _charts = new WeakMap()
+
+function isDark() {
+  return document.documentElement.getAttribute('data-theme') === 'dark'
+}
+
+function load() {
+  if (_api) return Promise.resolve(_api)
+  if (_loading) return _loading
+  _loading = new Promise((resolve, reject) => {
+    const s = document.createElement('script')
+    s.src = SCRIPT_SRC
+    s.onload = () => {
+      const e = window.echarts
+      if (!e) { _loading = null; reject(new Error('echarts 未挂到 window')); return }
+      _api = e
+      resolve(e)
+    }
+    s.onerror = () => {
+      // ⚠️ 失败要清 `_loading`，否则一次失败会把后续所有图**永久**钉死
+      _loading = null
+      reject(new Error('echarts 脚本加载失败：' + SCRIPT_SRC))
+    }
+    document.head.appendChild(s)
+  })
+  return _loading
+}
+
+/* ── DOM 换装 ─────────────────────────────────────────────────────────── */
+
+/* 🔴🔴 围栏源码**必须归一**再比。
+   服务端 `extract_specs` 取的是 `strip("\n")` 之后的文本（`chart_spec.py`），
+   而 marked 渲染出的 `<code>` 文本**末尾带一个换行** —— 实测 marked 18：
+   `<pre><code class="language-chart">{…}\n</code></pre>`。
+   ⇒ 直接逐字比较**永远对不上**，症状是图静默退回围栏源码、**两侧都不报错**
+   （服务端日志只说"构建成功"，检查也全绿）。2026-10-23 实测于本仓 `marked` 输出。 */
+function norm(src) {
+  return String(src == null ? '' : src).replace(/^\n+|\n+$/g, '')
+}
+
+function wrap(src) {
+  const box = document.createElement('div')
+  box.className = 'ech'
+  box.setAttribute('data-ech-src', src)
+  box.innerHTML =
+    '<div class="ech-tools">' +
+      '<button type="button" data-ech-act="png" title="下载为 PNG 图片">PNG</button>' +
+    '</div><div class="ech-canvas"></div>'
+  return box
+}
+
+/**
+ * 扫出容器里**有 option 的** chart 围栏并就地换成图。
+ *
+ * @param el  挂指令的那个元素（`v-html` 的载体）
+ * @param list 服务端给的 `[{src, option}]`；空/非数组 ⇒ 什么都不做（保留源码）
+ */
+function scan(el, list) {
+  if (!Array.isArray(list) || !list.length) return
+  const bySrc = new Map()
+  for (const c of list) {
+    if (c && typeof c.src === 'string' && c.option) bySrc.set(norm(c.src), c.option)
+  }
+  if (!bySrc.size) return
+  for (const code of el.querySelectorAll('pre > code.language-chart')) {
+    const src = norm(code.textContent)
+    const option = bySrc.get(src)
+    if (!option) continue          // 服务端说这张画不出来 ⇒ 保留围栏源码（诚实降级）
+    const pre = code.parentElement
+    if (!pre) continue
+    const box = wrap(src)
+    pre.replaceWith(box)
+    void draw(box, option)
+  }
+}
+
+async function draw(box, option) {
+  let api
+  try {
+    api = await load()
+  } catch (e) {
+    // 脚本没加载出来：**保留空白框**并写明原因 —— 静默的空白比一句提示更让人费解
+    console.warn('[chart]', e.message)
+    const c = box.querySelector('.ech-canvas')
+    if (c) c.textContent = '图表组件加载失败'
+    return
+  }
+  // 异步回来时这一块可能已经被下一次 `v-html` 换掉了（脱离文档）⇒ 别往死节点里画
+  if (!box.isConnected) return
+  const canvas = box.querySelector('.ech-canvas')
+  if (!canvas) return
+  try {
+    const inst = api.init(canvas, isDark() ? 'dark' : null, { renderer: 'canvas' })
+    // 🔴 唯一允许改写的键：见模块头「深色主题」
+    inst.setOption({ ...option, backgroundColor: 'transparent' })
+    _charts.set(box, inst)
+    // 侧栏折叠 / 窗口缩放都会改变容器宽度，不 resize 就是一张被裁掉的图
+    if (!box.__echResize) {
+      box.__echResize = () => { const i = _charts.get(box); if (i) i.resize() }
+      window.addEventListener('resize', box.__echResize)
+    }
+  } catch (e) {
+    console.warn('[chart] 渲染失败：', e)
+    canvas.textContent = '图表渲染失败'
+  }
+}
+
+/* ── 下载 ─────────────────────────────────────────────────────────────── */
+
+function pageBg() {
+  const v = getComputedStyle(document.documentElement)
+    .getPropertyValue('--c-bg')
+  return (v || '').trim() || '#fff'
+}
+
+function onClick(e) {
+  const btn = e.target && e.target.closest && e.target.closest('[data-ech-act]')
+  if (!btn) return
+  const box = btn.closest('.ech')
+  const inst = box && _charts.get(box)
+  // ⛔ 不能让按钮**点了什么都不发生**：还没画出来时如实说一句
+  if (!inst) { btn.title = '图表还没渲染好，请稍候'; return }
+  // 出图用**页面底色**，⛔ 不用 transparent —— 深色主题下粘进白文档就是一片黑
+  const url = inst.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: pageBg() })
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'chart.png'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
+
+/* ── 指令 ─────────────────────────────────────────────────────────────── */
+
+/** 与 `v-mermaid` 挂在**同一层**（`v-html` 的载体）。 */
+export const vChart = {
+  mounted(el, binding) {
+    el.__echClick = onClick
+    el.addEventListener('click', onClick)
+    scan(el, binding.value)
+  },
+  // ⚠️ 指令的 `updated` 在 DOM patch **之后**跑 ⇒ 这时才看得到 `v-html` 换上的新内容
+  updated(el, binding) {
+    scan(el, binding.value)
+  },
+  unmounted(el) {
+    // ⚠️ `_charts` 的键是**每张图的 box**（`.ech`），不是挂指令的那个 `el` ——
+    // 全局监听也挂在 box 上 ⇒ 必须逐个扫掉，否则切线程后旧实例与监听一起泄漏。
+    for (const box of el.querySelectorAll('.ech')) {
+      const inst = _charts.get(box)
+      if (inst) { inst.dispose(); _charts.delete(box) }
+      if (box.__echResize) {
+        window.removeEventListener('resize', box.__echResize)
+        delete box.__echResize
+      }
+    }
+    if (el.__echClick) {
+      el.removeEventListener('click', el.__echClick)
+      delete el.__echClick
+    }
+  },
+}

@@ -121,6 +121,7 @@ class AgentConversationStore:
         rounds: list | None = None,
         scenario_ids: list | None = None,
         skill_versions: dict | None = None,
+        charts: list | None = None,
     ) -> bool:
         """落一轮问答，并推进线程的 `title`（首轮）与 `updated_at`。
 
@@ -204,6 +205,10 @@ class AgentConversationStore:
                 # `None` 保持 `None`（= 版本未知），⛔ 别写成 `dict(... or {})` ——
                 # `{}` 是"知道、且一条都没挂"，两者在读侧进**不同**的分组。
                 skill_versions=None if skill_versions is None else dict(skill_versions),
+                # 🆕 S10b-B2：答案里的图（`[{"src", "option"}]`）。**同款三态**：
+                # `None` 保持 `None`（= 没有这个信息，存量行 / 手搓 out 的调用方），
+                # ⛔ 别写成 `list(charts or [])`。
+                charts=None if charts is None else list(charts),
                 created_at=now,
             ))
             # 首轮问句当前 40 字当标题（口径同 `ConversationStore.create` 的「新对话」）
@@ -652,6 +657,12 @@ class AgentConversationStore:
             # （当时"模型说了什么"根本不存在）⇒ 少了它，一次刷新就在前端炸
             # `null.length`（模型那列的 `Mapped[list | None]` 就是为这条留的口子）。
             "rounds": list(row.rounds or []),
+            # 🆕 S10b-B2：这一轮答案里的图（`[{"src", "option"}]`）。
+            # 🔴 与 SSE `done` 帧的 `charts` **形状一致**（同为 `or []`）——
+            # 「实时那一遍」与「刷新那一遍」画出来必须是同一张图，理由同 `rounds`。
+            # ⚠️ `or []` 在这里把「未知（NULL）」与「没有图（[]）」收敛成一档：
+            # 前端对两者的行为**完全相同**（保留围栏源码），所以不需要三态。
+            "charts": list(row.charts or []),
             "unfinished": row.unfinished or "",
             "iters": int(row.iters or 0),
             "elapsed_ms": int(row.elapsed_ms or 0),

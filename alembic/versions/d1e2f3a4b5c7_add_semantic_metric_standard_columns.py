@@ -33,11 +33,22 @@ _TABLE = "semantic_metrics"
 _COLS = (("owner", sa.String(64)), ("version", sa.String(32)))
 
 
+def _has_table(name: str) -> bool:
+    return sa.inspect(op.get_bind()).has_table(name)
+
+
 def _column_names(table: str) -> set:
     return {c["name"] for c in sa.inspect(op.get_bind()).get_columns(table)}
 
 
 def upgrade() -> None:
+    # 🔴 **表可能不存在**（裸库上只跑迁移链，`semantic_metrics` 由 ORM 的 `create_all`
+    # 建出来）。少了这条守卫，`tests/test_alembic_agent_tasks_migration.py::
+    # test_both_legs_produce_the_same_schema` 会在这个与它无关的迁移上红
+    # （自省一张不存在的表 ⇒ `NoSuchTableError`），而那条用例守的是
+    # `agent_turns` 两条腿同构 —— 红在别处比不红更费人。写法照 `e3f4a5b6c7d8`。
+    if not _has_table(_TABLE):
+        return
     existing = _column_names(_TABLE)
     for name, type_ in _COLS:
         if name not in existing:
@@ -46,6 +57,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     # SQLite 不支持 DROP COLUMN（老版本）⇒ 尽量降级，失败不抛出会掩盖问题，所以照做。
+    if not _has_table(_TABLE):
+        return
     existing = _column_names(_TABLE)
     for name, _ in _COLS:
         if name in existing:

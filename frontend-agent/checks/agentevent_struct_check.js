@@ -42,7 +42,8 @@ const MUTATIONS = [
      ⛔ 别只在"改前端版本号"时想起它 —— 它跟着的是**两边任一侧**的版本（后端 `events.py`
      抬版本而前端不动，这条同样会失效，只是那时失的是"变不出不一致"）。 */
   ['T2 契约版本两边不一致（前端按旧口径解新帧）', 'src/lib/agent-events.js',
-    [['export const CONTRACT_VERSION = 4', 'export const CONTRACT_VERSION = 3']],
+    /* ⚠️ 锚串随版本抬升同步：左边必须是**文件里当前那个值**（S10b-B2 起是 5）。 */
+    [['export const CONTRACT_VERSION = 5', 'export const CONTRACT_VERSION = 3']],
     'CONTRACT_VERSION'],
   ['T3 某个 stage 既没处理体也没登记不消费（真正的"忘了写"）', 'src/lib/agent-events.js',
     [["  'think',\n  'tool_call',", "  'tool_call',"]],

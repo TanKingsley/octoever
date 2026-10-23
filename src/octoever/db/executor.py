@@ -214,6 +214,16 @@ class SQLExecutor:
         except Exception as e:
             return False, f"SQL 解析失败: {e}"
 
+        # 🔴 **分号不是语句**：sqlglot 在「尾分号 + 同一行还有 `--` 注释」时会多解析出一个
+        # `Semicolon` 节点。不滤掉它，下面那句按类型判白名单就会把它当成一种语句，
+        # 回一句 `不允许的 SQL 语句类型: Semicolon` —— 而 SQL 本身是**完全合法**的。
+        #   实测（sqlglot 25.34.1，read='mysql'）：
+        #     `SELECT 1;            ` → ['Select']
+        #     `SELECT 1;  -- 注释   ` → ['Select', 'Semicolon']   ← 多出来的就是它
+        #   ⚠️ 这条**不是**放宽安全边界：`SELECT 1; DROP TABLE t; -- x` 里 `Drop` 仍是
+        #   独立节点，照样被下面的黑名单拦下（`tests/test_executor.py` 钉着）。
+        statements = [s for s in statements if s is not None and not isinstance(s, exp.Semicolon)]
+
         if not statements:
             return False, "SQL 解析结果为空"
 

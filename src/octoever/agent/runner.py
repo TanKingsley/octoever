@@ -667,6 +667,10 @@ def _finish_after_answer(job: Job, task_id: str, out: dict, t0: float) -> None:
             # 不是 `{}`（"知道、且一条都没挂"）。两列是一行上的两个字段，
             # 三态必须一起成立（见 `AgentTurn.skill_versions` 的注释）。
             skill_versions=out.get("skill_versions"),
+            # 🆕 S10b-B2：答案里的图（`[{"src", "option"}]`）。**不带默认值** ——
+            # 缺键落 `NULL`（未知 / 手搓 `out` 的调用方），⛔ 不是 `[]`（"知道、且没有图"）。
+            # 同 `scenario_ids`/`skill_versions` 的三态，理由逐字相同。
+            charts=out.get("charts"),
         )
         if not ok:
             logger.warning(f"[{job.request_id}] 会话 {job.conversation_id} 轮次未落库")
@@ -975,6 +979,13 @@ async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
         # （`test_agent_resume.py` 那条脚本化结果就没有它，而它照样走到这个 done 帧）
         # ⇒ 直取是 KeyError：一条**只有测试才复现**的 500，线上永远看不见。
         "rounds": out.get("rounds") or [],
+        # 🆕 S10b-B2：正文里那些 ```chart 围栏的**已建成 ECharts option**
+        # （`[{"src": 围栏源码, "option": {...}}]`）。前端拿它把围栏**就地**画成图，
+        # 并把每张图做成可下载的 PNG。真实数据来自同一次 run 的 `sql_query`
+        # （`loop.py::_inline_charts`），⛔ 前端不重算 option（与导出侧**同一份实现**）。
+        # 🔴 **必须 `.get`**：手搓 `out` 的用例（同上面 `rounds` 那条）没有这个键。
+        # ⚠️ 空数组 = 这一轮没有可画的图（也可能是画不出来）⇒ 前端保留围栏源码。
+        "charts": out.get("charts") or [],
         "total_elapsed_ms": round((time.perf_counter() - t0) * 1000),
         "task_id": task_id,
         # 降级（没建成任务行）时如实说是空的，而不是编一个没有对应行的状态

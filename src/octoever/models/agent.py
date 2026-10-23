@@ -134,6 +134,20 @@ class AgentTurn(Base):
     # 本行上线前写下的那些 `trace` 行里**没有这个键** ⇒ 读方必须按「**不知道**」渲染
     # （前端显示 `—`），⛔ **绝不 `|| 1`** —— 那会把"未知"说成"确实只试了一次"。
     trace: Mapped[list] = mapped_column(JSON, default=list)
+    # 🆕 S10b-B2：这一轮答案里那些 ```chart 围栏的**已建成 ECharts option**
+    # —— `[{"src": 围栏源码, "option": {...}}]`。
+    #
+    # 🔴 **存 option 而不是存结果集**：图上的每个数都出自从 `sql_query` 的**真实行**，
+    # 而 option 是平台用 `utils/chart_spec.build_option()` 拼出来的（模型只给了列名映射）。
+    # 存 option ⇒ 刷新后 `restore()` 与实时的 `done` 帧**画出来是同一张图**；
+    # 存结果集 ⇒ 每次刷新都要在服务端重算一遍，且多一份可能被误当"答案"的数据副本。
+    #
+    # 🔴 **可空、无 DEFAULT**（与 `rounds` / `scenario_ids` / `skill_versions` 逐字同款）：
+    # `NULL` = **没有这个信息**（加这一列之前的存量行），`[]` = 知道、且这一轮没有可画的图。
+    # ⛔ 别写 `DEFAULT '[]'`：那会把"当时根本没有这一列"写成"当时确认没有图"。
+    # ⚠️ 与那边不同的是：这一列的读面**当下就有**（前端内联渲染），
+    # 所以 `_turn_dict` 里**必须有它**（与 `scenario_ids` 的"只采集不读"相反）。
+    charts: Mapped[list | None] = mapped_column(JSON, nullable=True, default=None)
     # 触顶/超时原因**文本**（不是 bool）—— 刷新恢复后仍要看得到这条排障信息。
     # ⚠️ 非空的轮次**不进下一轮的历史**（截断的结论当完整答案回灌，模型会把半截当事实）。
     unfinished: Mapped[str] = mapped_column(String(512), default="")

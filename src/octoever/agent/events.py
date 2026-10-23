@@ -42,7 +42,10 @@ from __future__ import annotations
 #: 都要抬，而 ⑦ 还没落地 ⇒ 本批抬到 3，⑦ 落地时抬到 4。⛔ 不许两批各自写死「2→3」。
 #: ✅ **4 = 批 ⑦ 落地**（`round_start` / `round_end` 各加 `step` / `steps`）——
 #: 按上面那条约定**从 3 抬到 4**，⛔ 不是把 ③ 那行改回「2→3」。
-CONTRACT_VERSION = 4
+#: ✅ **5 = S10b-B2**（`done` 加 `charts`）—— 同样按约定抬到 5。
+#: 前端按版本走兼容分支：`<5` 的服务端不发 `charts`，对话屏里 ```chart 围栏
+#: 就按源码显示（不是错误，是旧服务端）。
+CONTRACT_VERSION = 5
 
 # ── stage 常量表 ────────────────────────────────────────────────────────────
 #: 流的第一帧：把 `task_id` 交给前端 —— 没有它，模型跑着的时候**没有暂停按钮可点**
@@ -108,6 +111,11 @@ PAYLOAD_KEYS: dict[str, frozenset[str]] = {
     STAGE_DONE: frozenset({
         "task_id", "conversation_id", "answer", "agent_trace", "tools_available",
         "note", "unfinished", "iters", "total_elapsed_ms", "rounds",
+        # 🆕 S10b-B2：正文里那些 ```chart 围栏的已建成 option
+        # （`[{"src", "option"}]`）。**总是发**（没有图就是 `[]`）——
+        # 与 `attempts`/`omitted` 同一条判据：一个"这轮没有图"的答案与一个
+        # "老服务端不发这个键"的答案，在下游是两件事（前者确定没图，后者未知）。
+        "charts",
         # 降级路径（没建成任务行）这里是**空串**而不是编一个没有对应行的状态
         # —— 「未知 ≠ 某个值」，与 `task_id` 是同一个口径。
         "task_status",

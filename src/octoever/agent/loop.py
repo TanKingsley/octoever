@@ -2915,7 +2915,11 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
         "tool_names": tool_names,
         "iters": iters,
         "question": question,
-        "ctx": asdict(ctx),
+        # 🔴 `last_query` **刻意不进快照**：它是最近一次查询的结果行（最多 200 行），
+        # 只为「同一 run 里随后导出图表」而活。落进快照会让体积翻一个量级；
+        # 而恢复后数据够不着时，图表按源码保留并如实说明 —— 那是可接受的降级，
+        # 不是错误。⛔ 别因为"恢复后也能画图"就把它加回来。
+        "ctx": {k: v for k, v in asdict(ctx).items() if k != "last_query"},
         "rounds": list(rounds or []),
         # 🆕 暂停那一刻**模型看见的方案**。恢复时 system 整份来自快照 ⇒ 这一列
         # 必须跟着快照走，**不能**在恢复时重读配置：管理员在暂停期间改了勾选，
@@ -3441,7 +3445,7 @@ def _paused_result(*, answer, trace, tool_names, note, unfinished, iters,
 def _final_result(*, answer, trace, tool_names, note, unfinished, iters,
                   elapsed_ms: int, max_iters: int, total_timeout: float,
                   rounds, usage_total, scenario_ids, skill_versions,
-                  awaited, specs) -> dict:
+                  awaited, specs, charts=None) -> dict:
     """正常走完（含超时降级）这条路的返回值。"""
     return {
         "answer": answer,
@@ -3503,6 +3507,16 @@ def _final_result(*, answer, trace, tool_names, note, unfinished, iters,
         # 「模型说它做了」的东西）。两者都只给通知层用，⛔ 不回灌模型、不落库。
         "awaited": awaited,
         "tool_calls": _tool_call_facts(trace, specs),
+        # 🆕 S10b-B2：答案里那些 ```chart 围栏的**已建成 ECharts option**
+        # `[{"src": 围栏源码, "option": {...}}]`。
+        # 🔴 与 `utils/chart_spec.build_option` **同一个实现**：⛔ 别让前端拿原始数据
+        # 在 JS 里再拼一份 option —— 两份会各自漂，症状是"对话里的图和导出的图不是同一张"
+        # （与 `mermaid.min.js` 只留一份是同一条纪律）。
+        # 🔴 **只有 option，没有结果集**：前端不需要行，也拿不到行。
+        # ⚠️ 画不出来的围栏**不在这个数组里** ⇒ 前端保留围栏源码（诚实降级）。
+        # ⚠️ `charts` 也落 `agent_turns.charts`（刷新后 `restore()` 走那一列），
+        # 两处**形状必须一致**。
+        "charts": list(charts or []),
     }
 
 
@@ -4251,4 +4265,25 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         unfinished=unfinished, iters=iters, elapsed_ms=elapsed_ms,
         max_iters=max_iters, total_timeout=total_timeout, rounds=rounds,
         usage_total=usage_total, scenario_ids=scenario_ids,
-        skill_versions=skill_versions, awaited=awaited, specs=specs)
+        skill_versions=skill_versions, awaited=awaited, specs=specs,
+        charts=_inline_charts(answer, ctx))
+
+
+def _inline_charts(answer: str, ctx: ToolCtx) -> list[dict]:
+    """答案里的 ```chart 围栏 → 内联渲染用的 option 列表。**永不抛**。
+
+    🔴 数据只有可能来自 `ctx.last_query`（同一次 run 最近一次 `sql_query`）——
+    模型在围栏里只写了列名映射，⛔ 它没有、也给不出数据。
+
+    ⚠️ 工具产物出错**不许带崩一次已经答完的 run**：这是纯展示层，任何意外
+    （老结果形状、脏列名、ECharts 拼装 bug）都退成"没有图"，正文照常返回。
+    """
+    if not answer:
+        return []
+    try:
+        from ..utils.chart_spec import build_all
+
+        return build_all(answer, ctx.last_query or {})
+    except Exception as e:  # noqa: BLE001 —— 见 docstring
+        logger.warning(f"[agent] 图表构建失败（答案不受影响）：{e}")
+        return []

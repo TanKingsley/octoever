@@ -251,8 +251,10 @@ const MUTATIONS = [
 
   ['MM9 🔴🔴 ChatView 把 `v-mermaid` 挪到父级（看着"整齐"，实际扫不到 `v-html` 换进来的节点）',
    'src/views/ChatView.vue',
-   [['<div v-if="m.answer" class="md" v-html="render(m.answer)" v-mermaid></div>',
-     '<div v-if="m.answer" class="md" v-html="render(m.answer)"></div>']],
+   // ⚠️ 锚串随 S10b-B2 的模板改动同步过：那一行现在挂着**两个**指令
+   // （`v-mermaid` 与 `v-chart`），所以只摘前一个、后一个留着 ——
+   // 摘掉的必须**恰好是这次变异要测的那个**，否则红了也说明不了问题。
+   [['v-mermaid v-chart="m.charts"></div>', 'v-chart="m.charts"></div>']],
    'ChatView 的 `v-mermaid`'],
 
   ['MM10 🔴 FilesView 摘掉 `v-mermaid`（「文件」屏预览里的报告图退回代码块）',

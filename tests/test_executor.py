@@ -41,6 +41,24 @@ class TestSQLExecutorValidation:
         assert valid
         assert err is None
 
+    def test_trailing_semicolon_with_comment_is_valid(self, executor):
+        """🔴 尾分号 + 行尾 `--` 注释：sqlglot 会多解析出一个 `Semicolon` 节点。
+
+        不滤掉它就会回「不允许的 SQL 语句类型: Semicolon」，而 SQL 完全合法 ——
+        模型生成的 SQL 大量是这个形状（实测里 5 次查询连续撞上）。
+        """
+        valid, err = executor.validate(
+            "SELECT a FROM users LIMIT 5;   -- 取最新 5 条"
+        )
+        assert valid, err
+        assert err is None
+
+    def test_trailing_semicolon_and_comment_does_not_let_ddl_through(self, executor):
+        """滤掉 Semicolon **不削弱**安全边界：同批的 DDL 仍是独立节点。"""
+        valid, err = executor.validate("SELECT 1; DROP TABLE users;  -- x")
+        assert not valid
+        assert err
+
     def test_reject_insert(self, executor):
         valid, err = executor.validate("INSERT INTO users VALUES (1, 'test')")
         assert not valid
@@ -208,3 +226,14 @@ class TestTimeoutOptions:
             assert len(opts) > 0
         else:
             assert opts == {}
+
+
+# ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
+# 判据 = `test_trailing_semicolon_with_comment_is_valid`。变异把过滤行整行删掉，
+# 等价于「回到修之前」；⚠️ 删过滤**不该**让 DDL 漏过去（另一条用例守着）。
+MUTATIONS = [
+    ("E2 不滤掉 sqlglot 多出的 Semicolon 节点", "src/octoever/db/executor.py",
+     '        statements = [s for s in statements if s is not None and not isinstance(s, exp.Semicolon)]\n',
+     '',
+     "tests/test_executor.py::TestSQLExecutorValidation::test_trailing_semicolon_with_comment_is_valid"),
+]

@@ -26,7 +26,9 @@ from octoever.agent.tools import (
     SCHEMA_PREVIEW,
     TOOL_REGISTRY,
     _kb_search,
+    _remember_query,
     _sql_query,
+    _with_strike_note,
     build_tools,
     empty_toolset_reason,
 )
@@ -1342,6 +1344,67 @@ def test_boundary_test_can_actually_fail(tmp_path):
     assert _violations(bad), "越界 import 没被检测出来 —— 边界测试是空的"
 
 
+# ── 「查不到就一直换说法」的刹车（`_with_strike_note`）─────────────────────────
+# 🔴 这些用例守的是**行为**不是文案：连续 3 次没拿到数据后，`sql_query` 的结果里必须
+#    出现一句明确的「别换说法重试」。少于 3 次时**不能**出现（否则每一轮都在喊，
+#    等于没有信号）。实测症状见 `_with_strike_note` 的 docstring。
+
+def _empty(executed: bool = True, rows: list | None = None) -> dict:
+    return {"executed": executed, "columns": ["a"], "rows": rows or []}
+
+
+def test_strikes_warn_after_three_empty():
+    from octoever.agent.registry import ToolCtx
+
+    ctx = ToolCtx(tenant_id="t")
+    for i in range(1, 3):
+        out = _with_strike_note(ctx, "结果文本", _empty())
+        assert out == "结果文本", f"第 {i} 次不该加刹车"
+    out = _with_strike_note(ctx, "结果文本", _empty())
+    assert "连续 3 次" in out
+    assert "不要再换一种说法" in out
+    assert out.endswith("结果文本"), "原文必须完整保留在刹车之后"
+
+
+def test_strikes_reset_on_success():
+    from octoever.agent.registry import ToolCtx
+
+    ctx = ToolCtx(tenant_id="t")
+    for _ in range(4):
+        _with_strike_note(ctx, "x", _empty())
+    assert ctx.last_query["_strikes"] == 4
+    out = _with_strike_note(ctx, "有数据", _empty(rows=[{"a": 1}]))
+    assert out == "有数据", "拿到行就清零，不该还在喊"
+    assert ctx.last_query["_strikes"] == 0
+
+
+def test_strikes_count_failed_query_too():
+    """抛异常那条路传 `data=None`（没有结果可言）—— 同样算一次。"""
+    from octoever.agent.registry import ToolCtx
+
+    ctx = ToolCtx(tenant_id="t")
+    for _ in range(3):
+        out = _with_strike_note(ctx, "查询执行失败：boom", None)
+    assert "连续 3 次" in out
+
+
+def test_strike_counter_survives_remember_query():
+    """🔴 `_remember_query` 里是 `clear()` + `update()`，不显式保 `_strikes` 会被清掉。
+
+    0 行的成功查询**也算没拿到数据**，而它同时会走 `_remember_query` ⇒
+    这两条一旦脱钩，计数永远是 1，刹车永远不亮。
+    """
+    from octoever.agent.registry import ToolCtx
+
+    ctx = ToolCtx(tenant_id="t")
+    for _ in range(3):
+        _with_strike_note(ctx, "x", _empty())
+    assert ctx.last_query["_strikes"] == 3
+    _remember_query(ctx, _empty(rows=[]), "再问一次")
+    assert ctx.last_query["_strikes"] == 3, "写入时把刹车计数抹了"
+    assert ctx.last_query["columns"] == ["a"], "结构结果仍要写进去"
+
+
 # ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
 # 快照读面那批里**判据在本文件**的两条（其余 T* 在 `test_agent_loopback.py`）：
 # 装置按「判据文件」分批跑，所以放哪儿由 red 决定，不由被测文件决定。
@@ -1355,4 +1418,15 @@ MUTATIONS = [
      "        specs += [SOURCES_LIST, CRAWL_QUOTA, CRAWL_RUN, CRAWL_RUN_SNAPSHOT]",
      "        specs += [SOURCES_LIST, CRAWL_QUOTA, CRAWL_RUN]",
      "tests/test_agent_tools.py::test_tools_follow_enabled_modules"),
+    # 刹车（`_with_strike_note`）：两条判据各自的红，⛔ 别只留一条 ——
+    # 计数条件与「写入时不抹计数」是两个独立的失败形状（前者永不亮，后者恒为 1）。
+    ("T16 空结果也算成功（刹车永不触发）", "src/octoever/agent/tools.py",
+     '    if data is not None and data.get("executed") and not data.get("is_dml") \\\n'
+     '            and (data.get("rows") or []):\n',
+     '    if data is not None and data.get("executed") and not data.get("is_dml"):\n',
+     "tests/test_agent_tools.py::test_strikes_warn_after_three_empty"),
+    ("T17 _remember_query 抹掉刹车计数", "src/octoever/agent/tools.py",
+     '    strikes = ctx.last_query.get("_strikes", 0)\n',
+     '    strikes = 0\n',
+     "tests/test_agent_tools.py::test_strike_counter_survives_remember_query"),
 ]

@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
@@ -74,6 +74,22 @@ class ToolCtx:
     # ✅ 恢复路径不用改：快照落的是 `asdict(ctx)`（`loop.py:2659`），
     # 还原时按 `fields(ToolCtx)` 过滤（`ctx_from_snapshot`）⇒ 本字段自动往返。
     conversation_id: str = ""
+
+    # 🆕 数据图表（`file_export` 的 ```chart 围栏）：**同一次 run 里最近一次 `sql_query`
+    # 的结构化结果**。键：`columns` / `rows` / `question` / `sql` / `row_count`。
+    #
+    # 🔴🔴 **模型看不见这里。** 它拿到的仍是 `_format_query_result()` 拼的文本，
+    # 这里只留给导出侧画图 —— 所以 token 一分不涨，而图里的每个点都能追溯到真实行
+    # （这才是「模型只给映射」那条契约的兑现方式，见 `utils/chart_spec.py`）。
+    #
+    # ⚠️ **本类 `frozen=True` ⇒ 不能 `ctx.last_query = {...}`**（会抛 FrozenInstanceError）。
+    # 写入方是 `tools.py::_sql_query`，做法是 `ctx.last_query.clear()/update()` ——
+    # frozen 只挡**重绑定**，不挡改 dict 内容。⛔ 别为了让赋值能跑就把 frozen 去掉：
+    # 那层保护挡的是工具改 `tenant_id` / `enable_masking` 这类授权字段。
+    #
+    # 🔴 **不进恢复快照**（`loop.py` 落 `ctx` 时显式剔掉）：几百行数据会让快照体积
+    # 翻一个量级，而恢复后"数据够不着"本来就是诚实降级的一种。⛔ 别顺手把它加回去。
+    last_query: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

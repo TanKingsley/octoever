@@ -92,7 +92,13 @@ def extract_sources(content: str) -> list[str]:
     return out
 
 
-async def _ensure_browser():
+async def ensure_browser():
+    """**全仓共用一个** chromium 实例（`chart_render` 也走这里）。
+
+    🔴 别在 `chart_render` 里再 `async_playwright().start()` —— 那是**第二个 chromium
+    进程**（RSS 约 +100MB），而本仓的服务器规格是 2 核 4G、常驻已占 ~2G
+    （memory `user-server-profile`）。出两张图的收益撑不起这个代价。
+    """
     global _browser, _playwright
     if _browser is not None:
         return _browser
@@ -148,7 +154,7 @@ async def render_all(content: str, *, timeout: float = RENDER_TIMEOUT) -> dict[s
     out: dict[str, bytes] = {}
     async with _lock:                       # 串行：一个浏览器开的页越多越容易崩
         try:
-            browser = await _ensure_browser()
+            browser = await ensure_browser()
         except Exception as e:              # noqa: BLE001 —— 没装 chromium / 启动失败
             logger.warning("mermaid 渲染后端不可用（%s: %s）——Mermaid 将保留为代码块",
                            type(e).__name__, str(e)[:160])

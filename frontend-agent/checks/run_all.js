@@ -4,8 +4,8 @@
  * ## 为什么需要它
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
- * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十四个**脚本是这半个前端
- * **唯一**的真检查（合计 **1422** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十五个**脚本是这半个前端
+ * **唯一**的真检查（合计 **1438** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -494,6 +494,17 @@
  *    就是大半屏空白，而"文件里搜 `flex`"那一类判据对它照样绿（F30 钉的就是这一支）。
  *    ⚠️ 本批**同样没有 `.py` 改动**；⚠️ 只改了 CSS ⇒ **不用重建产物**（`agent-dist` 是 JS 包，
  *    `agent.css` 是老后端直接发的静态文件）。
+ *
+ *    🆕 2026-10-23（**S10b-B2b** 对话屏数据图表内联渲染）：**新增** `chart_struct_check.js`
+ *    **16** 条 / **9** 条变异（CH1~CH9，逐条 `--only` 实测如期红、逐字节还原、还原后复跑全绿），
+ *    其余二十四份没动 ⇒ 脚本数二十四→**二十五**、断言 1422→**1438**（`run_all.js` 末尾
+ *    `EXPECTED` 实测自洽）。同时抬两处**已存在的**锚点：
+ *    ① `agentevent_struct_check.js` 的 T2 变异锚（契约版本 4→**5**，后端 `done` 加了 `charts`）；
+ *    ② `mermaid_struct_check.js` 的 MM9 锚（ChatView 那一行现在挂着 `v-mermaid` + `v-chart`
+ *       两个指令 ⇒ 变异只摘前一个）。
+ *    🔴 **变异总数按 `--list` 抬头逐份相加实测为 802（25 份）**，并**就地替换**掉旧的跑数
+ *    754 —— 那个数是逐批累加的，实测已经漂了（⛔ 别在旧数上加减，见 [[checks-count-sync]]）。
+ *    ⚠️ 本批**有 `.py` 改动** ⇒ 要重启 :8000；改了 `.vue` / JS ⇒ **产物已重建**。
  */
 const { spawnSync } = require('child_process')
 const path = require('path')
@@ -730,6 +741,12 @@ const CHECKS = [
   // `v-mermaid` 被挪到 `v-html` 的父级（永远扫不到新换进来的代码块）、`cacheKey` 丢掉主题
   // （换主题后命中旧颜色的图）。📌 实测见该文件抬头。
   'mermaid_struct_check.js',
+  // 🆕 2026-10-23（S10b-B2b）对话屏**数据图表内联渲染**（`lib/chart.js` += `v-chart`）。
+  // 守的全是**没有一处会报错**的失败：在浏览器里自己拼 option（围栏里没有数据 ⇒ 编数 ⇒
+  // 「对话里的图和导出的图不是同一张」）、照搬导出用的 `#fff` 底色（深色界面上贴白板）、
+  // `.ech-canvas` 没高度（ECharts 量到 0 ⇒ 一片空白且不报错）、`v-chart` 被挪到父级
+  // （永远扫不到 `v-html` 换进来的代码块）、`done` / `restore()` 只接一处（实时有图、刷新没图）。
+  'chart_struct_check.js',
 ]
 
 /* ── 断言数：**实测**，⛔ 不再是手抄 ──────────────────────────────────────────
@@ -773,6 +790,7 @@ const EXPECTED = {
   'extview_render_smoke_check.js': 4,
   'extskillform_render_smoke_check.js': 4,
   'mermaid_struct_check.js': 18,
+  'chart_struct_check.js': 16,
 }
 
 let failed = 0

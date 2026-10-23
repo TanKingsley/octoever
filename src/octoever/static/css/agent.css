@@ -593,6 +593,20 @@ input,select,textarea,button{font-family:inherit}
 :is(.answer .md,.pv-body) .mmd-tools button:hover{color:var(--c-accent);border-color:var(--c-accent)}
 :is(.answer .md,.pv-body) .mmd-canvas{overflow-x:auto}
 :is(.answer .md,.pv-body) .mmd-canvas svg{display:block;height:auto;max-width:100%;margin:0 auto}
+
+/* ── 对话里的数据图表（`frontend-agent/src/lib/chart.js`，2026-10-23，S10b-B2）──
+   外壳与 `.mmd` 同形：图是从那个代码块**原地**换出来的，视觉上不该跳一下。
+   ⛔ 下载按钮**不进** `.ech-canvas` —— ECharts 会按容器量尺寸，多一个按钮在里面
+   会让画布高度算错。
+   ⚠️ 高度**必须写死**：ECharts 初始化时容器没有高度就是 0，画出来是一片空白
+   （不报错，就是什么都没有）。
+   ⚠️ 只挂对话屏（`.answer .md`）：图表 option 只随 `done` 帧给对话屏，
+   「文件」屏预览里没有它 ⇒ 那边围栏按源码显示，不需要样式。 */
+.answer .md .ech{background:var(--c-surface-alt);border:1px solid var(--c-border-light);border-radius:var(--radius-xs);padding:10px 12px}
+.answer .md .ech-tools{display:flex;gap:var(--space-2);justify-content:flex-end;margin-bottom:6px}
+.answer .md .ech-tools button{font-family:var(--font-mono);font-size:11px;line-height:1;padding:3px 8px;border:1px solid var(--c-border);border-radius:var(--radius-code);background:var(--c-surface);color:var(--c-text-muted);cursor:pointer}
+.answer .md .ech-tools button:hover{color:var(--c-accent);border-color:var(--c-accent)}
+.answer .md .ech-canvas{height:320px;width:100%}
 .caret{display:inline-block;width:7px;height:15px;background:var(--c-accent);vertical-align:-2px;margin-left:2px;animation:agent-blink 1s step-end infinite}
 @keyframes agent-blink{50%{opacity:0}}
 

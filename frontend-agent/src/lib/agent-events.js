@@ -22,6 +22,9 @@
 /* ⚠️ **版本史**：1 = 批 4 定稿；2 = 批 10（`tool_result` 多了 `attempts`）；
    3 = 批 9（`round_start` 多了 `omitted`）；
    🆕 **4 = 批 ⑦**（`round_start` / `round_end` **各**多了 `step` / `steps` —— 轮级**流程步号**）。
+   🆕 **5 = S10b-B2**（`done` 多了 `charts` = 服务端建好的 ECharts option 列表）。
+   前端**照收不解析**（只把 `m.charts` 交给 `v-chart`），`<5` 的服务端不发这个键
+   ⇒ 围栏按源码显示（旧服务端，不是错误）。
    🔴 加键也算改形状（后端 `events.py` 那条不变式 2 逐字写着）—— 因为前端要能**按版本**
    决定怎么解，而不是靠"能不能读到某个键"去猜。
    ⚠️ 本屏目前**还没消费** `attempts`（= 这次调用实际尝试了几次）；
@@ -32,7 +35,7 @@
    —— 与 `attempts` 同一个处境：值在帧里，屏幕先用不上（那是上下文预算那一批的事）。
    ✅ **`step` / `steps`（批 ⑦）已经消费了** —— 它们是 `round_start` / `round_end`
    唯一被读的键，处置见下面 `HANDLED` 那两条与 `ChatView` 的 `round_start`。 */
-export const CONTRACT_VERSION = 4
+export const CONTRACT_VERSION = 5
 
 /* ⚠️ 顺序与后端 `events.py::STAGES` 保持一致（内容相等才是判据，顺序只是让人眼好对）。 */
 export const STAGES = [

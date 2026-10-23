@@ -39,6 +39,9 @@
 - `**粗体**`：`docx` 走真 run 级加粗、`pdf` 走 `<b>`；其余格式**剥掉标记**（⛔ 不原样留着 `**`）
 - ``` ```lang ``` 围栏 → 代码块（等宽排版）；其中 ``` ```mermaid ``` **有渲染器时转成图片**，
   没有就**原样保留成代码块**（⛔ 不丢、也不报错）
+- ``` ```chart ``` 围栏 → **数据图表**。源码只是一份"列名映射"（见 `chart_spec.py`），
+  图片由 `chart_render` 按**当次的结果集**画好放进 `images`；画不出来就同 Mermaid 一样
+  原样保留成代码块（`code` 语言标记 `chart`）
 - `![说明](地址)` **独占一行** → 图片。地址只认两种：`data:image/...;base64,` 内联，
   或 `images` 入参里给的键。🔴 **http(s) 一律不取** —— 导出侧不做网络请求（SSRF 红线）
 
@@ -131,6 +134,20 @@ def mermaid_key(source: str) -> str:
     return "mermaid:" + hashlib.sha1((source or "").strip().encode("utf-8")).hexdigest()[:16]
 
 
+def chart_key(source: str) -> str:
+    """```` ```chart ```` 围栏源码 → `images` 字典的键。
+
+    与 `mermaid_key` 同形、同一套理由（由源码算，两边不约定命名）。
+    ⚠️ **渲染结果依赖数据**（同一份 spec、换一次查询就是另一张图），但键只由
+    **源码**算 —— 这是对的：一次导出里同一份源码只可能对应"当次"的那一份结果集，
+    而键的作用域就是这一次导出。⛔ 别把数据掺进键里（那会让"同 spec 复用"失效，
+    且数据可能几百行，哈希也挡不住这种浪费）。
+    """
+    import hashlib
+
+    return "chart:" + hashlib.sha1((source or "").strip().encode("utf-8")).hexdigest()[:16]
+
+
 def _img_mime(data: bytes) -> str:
     """按魔术字节认图片类型。⛔ 不引入 Pillow —— 只为加一个 `<img>` 的 mime 不值当。"""
     if data[:8] == b"\x89PNG\r\n\x1a\n":
@@ -206,6 +223,16 @@ def _blocks(content: str, images: dict[str, bytes] | None = None) -> list[Block]
                 else:
                     # 没开渲染（或渲染失败）⇒ 降级成代码块。模型写的源码一字不丢。
                     out.append(("code", "mermaid", source))
+                continue
+            if m.group(2).lower() == "chart":
+                # 数据图表：平台按「最近一次查询结果 + 这份映射」画出来。
+                # 拿不到图（没查过数 / 列名对不上 / 没开渲染）⇒ 源码一字不丢地保留，
+                # 由 `file_export` 把原因告诉模型 —— 这里只负责"有就用、没有就留"。
+                blob = images.get(chart_key(source))
+                if blob:
+                    out.append(("image", "数据图表", blob))
+                else:
+                    out.append(("code", "chart", source))
                 continue
             out.append(("code", m.group(2).lower(), source))
             continue
