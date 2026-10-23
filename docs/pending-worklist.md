@@ -138,7 +138,7 @@ Mermaid 渲染走 **playwright**（⛔ 不是 mermaid-cli —— 它会再拉一
   （`frontend-agent/index.html:9`），本 SPA 没有运行时开关；从门户换主题 = 重新加载
 - ⚠️ **真实页面观感未验**（指令接线 / 两个按钮的实际下载 / 深色下的图）⇒ 验证债
 
-### [~] S10b 数据图表导出（批 B，估 5–8 人日）
+### [x] S10b 数据图表导出（批 B，2026-10-23 完成，已提交 `43a7e70a` / v0.185.0）
 
 agent 把 SQL 结果画成折线/柱状图（生成 echarts 配置 → 渲染 PNG → 嵌进导出件）。
 与 S10a **校验口径完全不同**（要定"模型给什么配置、平台怎么校验"）⇒ 单独立项，
@@ -147,7 +147,7 @@ agent 把 SQL 结果画成折线/柱状图（生成 echarts 配置 → 渲染 PN
 **2026-10-23 已拍板：平台取数，模型只给映射**（另两条被否：模型给整份 option ⇒
 数字靠转抄、token 翻倍、`formatter` 可被当 HTML；混合带数据 ⇒ 仍是模型抄数）。
 
-#### [x] B1 服务端导出（本批完成，未提交）
+#### [x] B1 服务端导出（已完成，已提交 `43a7e70a`）
 
 ```chart 围栏里**没有数据**，只有列名映射：
 `{"type":"bar","title":"8 月立案数","x":"month","series":["cases"]}`。
@@ -196,7 +196,7 @@ agent 把 SQL 结果画成折线/柱状图（生成 echarts 配置 → 渲染 PN
 `build_option` 有**两份实现**，会各自漂（症状是「对话里的图和导出的图不是同一张」，
 与 `mermaid.min.js` 只留一份是同一条纪律）。⇒ 前端拿不到行，也拿不到重算能力。
 
-##### [x] B2a 后端（本批完成，未提交）
+##### [x] B2a 后端（已完成，已提交 `43a7e70a`）
 
 - `utils/chart_spec.build_all(content, dataset)` → `[{"src": 围栏源码, "option": {...}}]`；
   画不出来的**不进数组**（前端保留围栏源码）
@@ -213,7 +213,7 @@ agent 把 SQL 结果画成折线/柱状图（生成 echarts 配置 → 渲染 PN
   `test_agent_conversation_store` / `test_agent_rounds` = **59 passed**；
   `test_chart_spec` + `test_agent_tools` = **92 passed**
 
-##### [x] B2b 前端（本批完成，未提交）
+##### [x] B2b 前端（已完成，已提交 `43a7e70a`）
 
 `lib/chart.js`（懒加载 `/static/js/lib/echarts/echarts.min.js`，照 `mermaid.js` 的
 指令形态）+ `ChatView` 两处接线（`done` 帧 / `restore()`）+ PNG 下载 +
