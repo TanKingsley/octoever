@@ -408,4 +408,22 @@ MUTATIONS = [
      'router = APIRouter(prefix="/column-annotations", tags=["column-annotations"])',
      'router = APIRouter(prefix="/annotations", tags=["annotations"])',
      "tests/test_column_annotations.py::test_装配后的真实路由里没有重复的_method_路径"),
+
+    ("D1 导入的空记录不删（界面停在旧标注上）",
+     "src/octoever/utils/column_annotations.py",
+     "                    cols.pop(column, None)",
+     "                    pass",
+     "tests/test_column_annotations.py::test_import_empty_record_clears_and_absent_is_skipped"),
+
+    ("D2 导出丢描述（往返之后标注的正文没了）",
+     "src/octoever/utils/column_annotations.py",
+     '                table, column, rec.get("description", ""),',
+     '                table, column, "",',
+     "tests/test_column_annotations.py::test_api_exports_and_imports_round_trip"),
+
+    ("D3 体检不查分隔符",
+     "src/octoever/utils/column_annotations.py",
+     "                bad = [c for c in ENUM_BREAKING_CHARS if c in v]",
+     "                bad = []",
+     "tests/test_column_annotations.py::test_lint_flags_breaking_chars_over_limit_and_inverted_range"),
 ]

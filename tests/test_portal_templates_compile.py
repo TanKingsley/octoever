@@ -1198,4 +1198,46 @@ MUTATIONS = [
      'v-if="editing === c.name"',
      'v-if="editing"',
      "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+
+    ("M1 每列的「编辑」入口没了（标注在界面上不可达）",
+     "src/octoever/static/js/app.js",
+     '@click="openAnn(c)"',
+     '@click="void 0"',
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+
+    ("M2 读取失败并进「没标注」（⛔ 两种空被说成一种）",
+     "src/octoever/static/js/app.js",
+     "      if (c.annotation === null || c.annotation === undefined) return '—（读取失败）';",
+     "      if (false) return '—（读取失败）';",
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+
+    ("M3 保存失败静默（不写 annError ⇒ 看起来保存成功）",
+     "src/octoever/static/js/app.js",
+     "          this.annError = this.annDetailText(d) || ('HTTP ' + r.status);",
+     "          this.annError = '';",
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+
+    ("M4 保存成功不回填那一列（摘要停在旧值）",
+     "src/octoever/static/js/app.js",
+     "        if (col) col.annotation = d.annotation || {};",
+     "        if (col) void 0;",
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+
+    ("M5 导出入口的调用点被去掉（⚠️ 只删按钮文字的话 @click 还在 ⇒ 照绿）",
+     "src/octoever/static/js/app.js",
+     '@click="exportAnnotations()"',
+     '@click="void 0"',
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+
+    ("M6 导入后不回读目录（界面停在旧标注上）",
+     "src/octoever/static/js/app.js",
+     "await this.load(false)",
+     "void 0",
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+
+    ("M7 体检入口没了（端点成了孤儿）",
+     "src/octoever/static/js/app.js",
+     '@click="runAnnLint()"',
+     '@click="void 0"',
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
 ]
