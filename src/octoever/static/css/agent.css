@@ -579,6 +579,20 @@ input,select,textarea,button{font-family:inherit}
 .answer .md th,.answer .md td{border:1px solid var(--c-border);padding:5px 9px;text-align:left}
 .answer .md th{background:var(--c-surface-alt);font-weight:600}
 .answer .md blockquote{border-left:3px solid var(--c-border);padding-left:12px;color:var(--c-text-secondary)}
+
+/* ── 对话里的 Mermaid 图（`frontend-agent/src/lib/mermaid.js`，2026-10-23）──
+   外壳沿用代码块的底与边框：图是从那个代码块**原地**换出来的，视觉上不该跳一下。
+   ⛔ 下载按钮**不进** `.mmd-canvas` —— 那层是 `overflow-x:auto`，按钮放进去会跟着
+   横向滚动条跑走。
+   🔴 两处用 `:is()` 一次写完：对话屏的 `.answer .md` 与「文件」屏预览的 `.pv-body`。
+   ⛔ 别拆成两份规则各写一遍 —— 拆开之后改一处漏一处，症状是"对话里好、预览里没样式"，
+   而两边都长得像"能用"（git 里那份没样式的只是退回浏览器默认，不报错）。 */
+:is(.answer .md,.pv-body) .mmd{background:var(--c-surface-alt);border:1px solid var(--c-border-light);border-radius:var(--radius-xs);padding:10px 12px}
+:is(.answer .md,.pv-body) .mmd-tools{display:flex;gap:var(--space-2);justify-content:flex-end;margin-bottom:6px}
+:is(.answer .md,.pv-body) .mmd-tools button{font-family:var(--font-mono);font-size:11px;line-height:1;padding:3px 8px;border:1px solid var(--c-border);border-radius:var(--radius-code);background:var(--c-surface);color:var(--c-text-muted);cursor:pointer}
+:is(.answer .md,.pv-body) .mmd-tools button:hover{color:var(--c-accent);border-color:var(--c-accent)}
+:is(.answer .md,.pv-body) .mmd-canvas{overflow-x:auto}
+:is(.answer .md,.pv-body) .mmd-canvas svg{display:block;height:auto;max-width:100%;margin:0 auto}
 .caret{display:inline-block;width:7px;height:15px;background:var(--c-accent);vertical-align:-2px;margin-left:2px;animation:agent-blink 1s step-end infinite}
 @keyframes agent-blink{50%{opacity:0}}
 

@@ -187,7 +187,11 @@
             </details>
 
             <div v-if="m.answer || m.streaming" class="answer" :class="{ pending: !m.answer }">
-              <div v-if="m.answer" class="md" v-html="render(m.answer)"></div>
+              <!-- 🆕 `v-mermaid`（2026-10-23）：把正文里的 ```mermaid 围栏就地画成图，
+                   并给每张图 PNG / SVG 下载。⛔ 它必须挂在**这一层**（`v-html` 的载体）：
+                   指令扫的是这个元素的子节点，挂到外面那层 `.answer` 上就看不到刚被
+                   `v-html` 换进来的代码块。实现与三条红线见 `lib/mermaid.js`。 -->
+              <div v-if="m.answer" class="md" v-html="render(m.answer)" v-mermaid></div>
               <span v-else>正在思考…</span>
               <span v-if="m.streaming" class="caret"></span>
             </div>
@@ -1174,6 +1178,11 @@ function onTaskChanged() {
    **静默少一道**（而它看起来完全正常）。两道防线（转义 `<` + DOMPurify）与
    那句 fail-closed 的推理都在那个文件里，改渲染请去那儿改。 */
 import { renderMarkdown as render } from '../lib/md.js'
+
+/* ── Mermaid 内联渲染（2026-10-23）─────────────────────────────────────────
+   `<script setup>` 里导入的 `vMermaid` 自动注册成 `v-mermaid` 指令。
+   它只做「代码块 → 图 + 下载按钮」，⛔ 不碰 markdown 渲染本身（那是 `lib/md.js` 的事）。 */
+import { vMermaid } from '../lib/mermaid.js'
 
 /* ── 贴底滚动 + 「回到最新」（2026-10-05）───────────────────────────────────
    🔴🔴 **`scrollToEnd()` 自本日起是"有条件的"**。以前它**无条件**把用户拽到底 ——

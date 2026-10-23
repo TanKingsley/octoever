@@ -4,8 +4,8 @@
  * ## 为什么需要它
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
- * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十三个**脚本是这半个前端
- * **唯一**的真检查（合计 **1404** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十四个**脚本是这半个前端
+ * **唯一**的真检查（合计 **1422** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -724,6 +724,12 @@ const CHECKS = [
   // 🔴 它按"新建空草稿"的形状灌 props（`{ id: '', tools: [...] }`），断言标题**逐字**
   //   「新建能力包」；变异 M1 就是复刻那次事故的判据。⛔ 别把空草稿"精简"成 `null`。
   'extskillform_render_smoke_check.js',
+  // 🆕 2026-10-23：对话屏 / 「文件」屏预览里的 **Mermaid 内联渲染**（`src/lib/mermaid.js`）。
+  // 守的全是**没有一处会报错**的失败：根级 `htmlLabels: false` 被删（PNG 按钮点了什么都不
+  // 发生 —— 画布被 `foreignObject` 污染）、`securityLevel` 被放松（模型写的 HTML 当标签渲染）、
+  // `v-mermaid` 被挪到 `v-html` 的父级（永远扫不到新换进来的代码块）、`cacheKey` 丢掉主题
+  // （换主题后命中旧颜色的图）。📌 实测见该文件抬头。
+  'mermaid_struct_check.js',
 ]
 
 /* ── 断言数：**实测**，⛔ 不再是手抄 ──────────────────────────────────────────
@@ -766,6 +772,7 @@ const EXPECTED = {
   'voice_input_struct_check.js': 19,
   'extview_render_smoke_check.js': 4,
   'extskillform_render_smoke_check.js': 4,
+  'mermaid_struct_check.js': 18,
 }
 
 let failed = 0

@@ -189,7 +189,10 @@
                   :src="app.attachmentInlineUrl(sel.conversation_id, sel.id)"></iframe>
           <!-- `breaks: true` 是给**纯文本**那半边的（上传件的解析产物）：markdown 默认
                把单个换行折成一个空格，纯文本那样排就成了一整坨。见脚本里那段注释。 -->
-          <div v-else class="pv-body pv-md" v-html="renderMarkdown(pvText, { breaks: true })"></div>
+          <!-- 🆕 `v-mermaid`（2026-10-23）：导出的报告里带 Mermaid 图，预览要能直接看到，
+               而不是一段 ```mermaid 代码。指令与对话屏**同一份**（`lib/mermaid.js`），
+               ⚠️ 同样必须挂在 `v-html` 这一层。 -->
+          <div v-else class="pv-body pv-md" v-html="renderMarkdown(pvText, { breaks: true })" v-mermaid></div>
         </template>
       </div>
       </div>
@@ -222,6 +225,8 @@ import { onBeforeUnmount } from 'vue'
    两处各写一份的话，少写一道的那一份**看起来完全正常**（渲染得好好的），
    直到有人把一份带 `<img onerror=…>` 的文档导出成 docx、再从这一屏点开。 */
 import { renderMarkdown } from '../lib/md.js'
+// Mermaid 内联渲染（与对话屏**同一份**，见 `lib/mermaid.js` 模块头）
+import { vMermaid } from '../lib/mermaid.js'
 
 const app = useAppStore()
 
