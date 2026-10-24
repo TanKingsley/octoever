@@ -836,6 +836,12 @@ class Settings(BaseSettings):
     api_key_idle_days: int = 90
     # 空置告警的发往渠道（逗号分隔；**空 = 不发**，与 crawl_patrol_channels 同惯例）。
     api_key_patrol_channels: str = ""
+    # 🆕 P1-3 数据源心跳：定时探活，结果落 `tenants.config["datasources"][i].health`。
+    # 默认**开**：只做一次 `SELECT 1`（毫秒级），失败才写告警历史。
+    datasource_heartbeat_enabled: bool = True
+    # 巡检间隔（秒），默认 15 分钟；**下限 300 秒** —— 更密只会白烧连接，
+    # 而且探测本身会占用目标库的连接数。
+    datasource_heartbeat_interval_seconds: int = 900
     # 可信反向代理 IP（逗号分隔）。仅当直连对端是这些 IP 时才采信 X-Forwarded-For。
     # 反向代理（Nginx/Docker 网桥）部署时应配置，否则所有客户端会塌缩为代理 IP。
     rate_limit_trusted_proxies: str = ""

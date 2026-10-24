@@ -170,6 +170,7 @@ async def _app_lifespan(app: FastAPI):
         run_cost_patrol, run_cost_flush, run_text_chars_backfill,
         run_backup, run_usage_patrol, run_chroma_orphan_sweep,
         run_api_key_patrol, run_agent_retention, run_audit_retention,
+        run_datasource_heartbeat,
     )
 
     # 🆕 挂起唤醒批：把三个协作者注入 agent 侧（`agent/awaiter.py::configure`）。
@@ -321,6 +322,12 @@ async def _app_lifespan(app: FastAPI):
     _asyncio.create_task(run_api_key_patrol(_stop_api_key))
     logger.info(f"   ApiKey: 空置巡检已启动（enabled={settings.api_key_patrol_enabled}，"
                 f"阈值{settings.api_key_idle_days}天，渠道={'已配' if settings.api_key_patrol_channels else '未配(静默)'}）")
+
+    # 🆕 P1-3：数据源心跳。只跑 `SELECT 1`、⛔ 不走查询链路（否则污染慢查询口径）。
+    _stop_ds_heartbeat = _asyncio.Event()
+    _asyncio.create_task(run_datasource_heartbeat(_stop_ds_heartbeat))
+    logger.info(f"   Heartbeat: 数据源心跳已启动（enabled={settings.datasource_heartbeat_enabled}，"
+                f"间隔={settings.datasource_heartbeat_interval_seconds}s）")
 
     # 🆕 批 16：agent 落库保留。🔴 **两个键都默认开**（30 天 / 7 天）⇒ 升级后第一次 tick
     # 就会真的动手，`agent/retention.py` 因此配了两条"首次动手记 WARNING"的护栏。

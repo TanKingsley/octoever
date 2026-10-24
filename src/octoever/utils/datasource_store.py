@@ -156,6 +156,47 @@ class DatasourceStore(TenantConfigStoreMixin):
         finally:
             session.close()
 
+    # ---- 心跳状态（P1-3）----
+
+    @_config_locked
+    def set_health(self, tenant_id: str, ds_id: str, health: dict) -> bool:
+        """写一次心跳结果（`item["health"]`）。数据源不存在返回 False。
+
+        🔴 **为什么不走 `update()`**：`update()` 是**用户编辑**的入口，只拷白名单里的连接字段；
+        心跳结果不该被一次"改个名字"的保存顺手覆盖，也不该让编辑接口能改它。
+        ⚠️ 反过来 `update()` 也**不会抹掉** `health`（它是整 item 读改写、只动白名单键）——
+        这一条有用例钉着，别把 `update` 改成"重建 item"。
+
+        health 形状：`{"ok": bool, "checked_at": iso8601, "latency_ms": int, "error": str}`
+        `error` 只留前 200 字（驱动原话可能很长，且会进列表接口）。
+        """
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return False
+            cfg = self._get_config(session, tenant_id)
+            items = self._items(cfg)
+            target = next((it for it in items if it.get("id") == ds_id), None)
+            if target is None:
+                return False
+            target["health"] = {
+                "ok": bool(health.get("ok")),
+                "checked_at": health.get("checked_at") or "",
+                "latency_ms": int(health.get("latency_ms") or 0),
+                "error": str(health.get("error") or "")[:200],
+            }
+            cfg[_CONFIG_KEY] = items
+            self._save_config(session, row, cfg)
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
     # ---- 业务表白名单（按 db 维度）----
 
     @_config_locked

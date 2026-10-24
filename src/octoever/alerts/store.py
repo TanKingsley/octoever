@@ -968,7 +968,7 @@ class AlertStore:
     def ensure_patrol_rule(self, kind: str) -> AlertRule | None:
         """取本租户的巡检规则行；**没有就补种一条**（幂等）。失败返回 `None`（调用方 fail-closed）。
 
-        `kind` 只接受 `patrol.TENANT_PATROL_KINDS`（`quota` / `mcp_quota`）—— 磁盘是平台级，
+        `kind` 只接受 `patrol.TENANT_PATROL_KINDS`（`quota` / `mcp_quota` / `datasource`）—— 磁盘是平台级，
         没有规则行，别在这里给它补一条（那会让同一块盘按租户各发一遍）。
 
         ### 🔴 判据是「逐条存在性」，与 `_ensure_default_templates` 的「整表为空」**刻意相反**

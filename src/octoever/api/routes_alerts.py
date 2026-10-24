@@ -1023,6 +1023,10 @@ def _patrol_targets(store, ch: str) -> list[dict]:
       `channels`（`ensure_patrol_rule`，没有就现补一条）。这张表因此也跟着**逐租户**变了 ——
       `A` 空间看到的是 `A` 自己配的渠道，而不是平台串，这正是「为什么配额告警发到这里」的答案。
     - `disk` 是**平台级**（整机一块盘）⇒ 仍取 `settings.crawl_patrol_channels`。
+    - 🆕 `datasource`（P1-3 数据源心跳）同属**租户级**：每个空间连的是自己的库。
+
+    🔴 **行的集合 = `PATROL_KINDS` 本身**，⛔ 别再写死元组 —— 少写一个 kind 的后果是
+    「告警照发、历史照落，但这一屏上根本没有它」，正是本文件成立的理由。
 
     🆕 `mcp_quota` **补进来了**：它一直是 `_send_patrol_alert` 的一支（告警照发、历史照落），
     但这张表只列了 quota/disk ⇒ 那条告警在「为什么发给我」这一屏上**根本不存在**。
@@ -1033,7 +1037,9 @@ def _patrol_targets(store, ch: str) -> list[dict]:
     """
     platform = platform_patrol_channels()
     rows = []
-    for kind in ("quota", "mcp_quota", "disk"):
+    # 🔴 遍历 **kind 表本身**，⛔ 不写死元组：这张屏的职责就是「每条巡检都在这里有一行」，
+    #    写死元组的后果是这个文件 docstring 里记的那次漂移（告警照发、屏上没这一行）。
+    for kind in PATROL_KINDS:
         spec = PATROL_KINDS[kind]
         if spec.tenant_level:
             rule = store.ensure_patrol_rule(kind)

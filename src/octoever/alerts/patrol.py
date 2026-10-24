@@ -42,6 +42,9 @@ class PatrolKind:
     tenant_level: bool
     #: 目标屏那一行的条件摘要文案（沿用改造前的字面串，别顺手改）
     condition: str
+    #: 消息标题前缀：`【{prefix}{规则名}】`。默认「爬虫」—— 那三条都是采集侧巡检；
+    #: 非采集侧的巡检（数据源心跳）必须置空，否则消息会被读成爬虫模块的告警。
+    prefix: str = "爬虫"
 
 
 PATROL_KINDS: dict[str, PatrolKind] = {
@@ -62,10 +65,18 @@ PATROL_KINDS: dict[str, PatrolKind] = {
         trigger_type=None, tenant_level=False,
         condition="平台配额 / 磁盘用量巡检",
     ),
+    # 🆕 P1-3 数据源心跳。**租户级**：每个空间连的是**自己的**库（A 空间的库挂了不该进 B 空间的群）。
+    # prefix 置空 —— 它不属于采集模块，标题不能写「爬虫」。
+    "datasource": PatrolKind(
+        kind="datasource", rule_id="datasource_down", name="数据源连接异常",
+        trigger_type="patrol_datasource", tenant_level=True,
+        condition="数据源心跳巡检",
+        prefix="",
+    ),
 }
 
-#: 需要**规则行**的 kind（惰性补种的对象，也是 `GET /rules` 要播种的那两条）
-TENANT_PATROL_KINDS: tuple[str, ...] = ("quota", "mcp_quota")
+#: 需要**规则行**的 kind（惰性补种的对象，也是 `GET /rules` 要播种的那几条）
+TENANT_PATROL_KINDS: tuple[str, ...] = ("quota", "mcp_quota", "datasource")
 
 #: 巡检规则行的 `trigger_type` 集合。两个用途：
 #: ① 判定一行是不是巡检行（写侧护栏 `update_rule`、目标屏 `_rule_targets` 的排除）；

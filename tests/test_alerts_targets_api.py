@@ -374,24 +374,24 @@ def test_patrol_rows_are_visible_but_not_subscribable(_users, monkeypatch):
     上根本不存在。
 
     ⚠️ 顺序是 `list_alert_targets` 最后按 `(module, name, event)` 排出来的，**不是** kind 表的
-    顺序：三行同属 `patrol` 模块 ⇒ 按名字排（外 < 抓 < 磁）。加一行会挤进中间来。
+    顺序：四行同属 `patrol` 模块 ⇒ 按名字排（外 < 抓 < 数 < 磁）。加一行会挤进中间来。
     """
     import octoever.config as _config
     monkeypatch.setattr(_config.settings, "crawl_patrol_channels", "wecom，email", raising=False)
 
     rows = _by_type(_targets(_client("tgt_ana", "analyst"), "wecom"), "patrol")
-    assert [r["event"] for r in rows] == ["mcp_quota", "quota", "disk"]
+    assert [r["event"] for r in rows] == ["mcp_quota", "quota", "datasource", "disk"]
     assert all(r["subscribable"] is False for r in rows)
     assert all(r["reaches_me"] == "system" for r in rows)
     assert all(r["subscribed"] is False for r in rows)
-    # 两条租户级的渠道是**播种时**从平台串抄来的（所以仍是切的、仍是全角的）；磁盘那条是现读
+    # 三条租户级的渠道是**播种时**从平台串抄来的（所以仍是切的、仍是全角的）；磁盘那条是现读
     assert [r["channels"] for r in rows] == [
-        ["wecom", "email"], ["wecom", "email"], ["wecom", "email"],
+        ["wecom", "email"], ["wecom", "email"], ["wecom", "email"], ["wecom", "email"],
     ], "全角逗号必须被切开"
 
 
 def test_patrol_absent_when_channel_not_configured(_users, monkeypatch):
-    """平台串里没有 `wecom` ⇒ 三行都不出（租户级那两条的渠道正是播种时从它抄来的）。
+    """平台串里没有 `wecom` ⇒ 四行都不出（租户级那三条的渠道正是播种时从它抄来的）。
 
     这条用例单跑时是绿的，与上一条同文件时**依赖 `_users` fixture 给的全新租户**：
     租户级规则行是惰性补种 + 播种时抄平台现值，所以「换了平台串再读」看到的是**旧渠道**。

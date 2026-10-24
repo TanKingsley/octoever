@@ -561,7 +561,8 @@ async def _send_patrol_alert(kind: str, tenant_id: str, message: str) -> bool:
         return False
     try:
         entries = await deliver_alert(
-            store, channels, f"【爬虫{rule_name}】\n{message}",
+            # 前缀来自 kind 表：三条采集侧巡检是「爬虫」，数据源心跳不是（P1-3）
+            store, channels, f"【{spec.prefix}{rule_name}】\n{message}",
             audience="tenant",   # 系统级：订阅一律不生效
         )
         for entry in entries:
@@ -975,5 +976,94 @@ async def run_chroma_orphan_sweep(stop: asyncio.Event) -> None:
         elapsed = 0
         while elapsed < 86400 and not stop.is_set():
             chunk = min(5, 86400 - elapsed)
+            await asyncio.sleep(chunk)
+            elapsed += chunk
+
+
+# ═══════════════════════════════════════════════════════════
+# ⑬ 数据源心跳（P1-3）
+# ═══════════════════════════════════════════════════════════
+#
+# 三件事分开：**探测**（`utils/datasource_heartbeat.probe`，纯同步、可单测）·
+# **落状态**（`DatasourceStore.set_health`）· **告警**（复用巡检的第 4 种 kind）。
+#
+# 🔴 探测⛔ 不走查询执行链路（账本原话）—— 心跳的 `SELECT 1` 会把慢查询的 P50 拉下来，
+#    而那块板子存在的目的正是看慢查询。详见 `utils/datasource_heartbeat.py`。
+# 🔴 告警⛔ 覆盖「恢复了」：只报坏、只在**当天第一次坏**时发（`crawl_patrol:` 账本）。
+#    每轮都发的告警第二天就没人看了；而「恢复了」不需要提醒 —— 状态列变绿本身就在说这件事。
+
+async def _datasource_heartbeat_once() -> None:
+    """单轮：逐租户、逐数据源探活 + 落状态 + 失败告警。供循环调用，测试直调。"""
+    from octoever.tenant import get_tenant_registry
+    from octoever.utils.datasource_heartbeat import probe
+    from octoever.utils.datasource_store import get_datasource_store
+    from octoever.utils.settings_store import is_marked, ledger_key, mark
+
+    store = get_datasource_store()
+    today = _time.strftime("%Y-%m-%d")
+    for tenant_id in get_tenant_registry().iter_active() or ["default"]:
+        try:
+            items = store.list(tenant_id)
+        except Exception as e:  # noqa: BLE001 单租户读不到不阻断其余租户
+            logger.warning("[datasource-heartbeat] 租户数据源读取失败（跳过）：tenant=%s err=%s",
+                           tenant_id, e)
+            continue
+        for item in items:
+            ds_id = (item.get("id") or "").strip()
+            if not ds_id:
+                continue
+            # 🔴 探测搬到线程池：驱动是阻塞的，直接 await 会把整个事件循环卡住
+            #    （5 秒 connect timeout × N 个数据源 = 这段时间全站不响应）。
+            try:
+                health = await asyncio.to_thread(probe, item)
+            except Exception as e:  # noqa: BLE001 协程本身出问题也不该打断其余数据源
+                health = {"ok": False, "checked_at": "", "latency_ms": 0,
+                          "error": f"{type(e).__name__}: {e}"[:200]}
+            try:
+                store.set_health(tenant_id, ds_id, health)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("[datasource-heartbeat] 状态落库失败：tenant=%s ds=%s err=%s",
+                               tenant_id, ds_id, e)
+            if health.get("ok"):
+                continue
+            key = ledger_key(f"datasource_down:{ds_id}", tenant_id, today)
+            if is_marked(key):
+                continue
+            name = item.get("name") or ds_id
+            sent = await _send_patrol_alert(
+                "datasource", tenant_id,
+                f"数据源「{name}」连接失败（{item.get('db_type') or '未知类型'}）："
+                f"{health.get('error') or '未知错误'}",
+            )
+            # 🔴 只有**真的发出去**才置位账本：没配渠道 / 规则停用时不算「今天已告警」，
+            #    管理员当天补上渠道后下一轮立刻能收到（与配额巡检同一条纪律）。
+            if sent:
+                mark(key)
+
+
+async def run_datasource_heartbeat(stop: asyncio.Event) -> None:
+    """数据源心跳循环。开关 `DATASOURCE_HEARTBEAT_ENABLED`（默认开）。"""
+    from octoever.crawl.locks import distributed_lock
+
+    if not settings.datasource_heartbeat_enabled:
+        logger.info("💓 数据源心跳未启用（DATASOURCE_HEARTBEAT_ENABLED=false）")
+        return
+
+    # 🔴 下限 300 秒：探测会占用目标库的连接数，配成秒级只会给别人添麻烦。
+    interval = max(300, int(settings.datasource_heartbeat_interval_seconds or 900))
+    await asyncio.sleep(120)  # 启动延迟（仿成本/配额巡检：先让服务把请求接起来）
+    logger.info("💓 数据源心跳已启动（每 %ss 探测一次）", interval)
+    while not stop.is_set():
+        try:
+            async with distributed_lock("datasource:heartbeat", timeout=0) as acquired:
+                if not acquired:
+                    pass  # 另一实例正巡检，本轮跳过
+                else:
+                    await _datasource_heartbeat_once()
+        except Exception as e:  # noqa: BLE001 单轮异常不退出循环
+            logger.warning("数据源心跳巡检异常: %s", e)
+        elapsed = 0
+        while elapsed < interval and not stop.is_set():
+            chunk = min(5, interval - elapsed)
             await asyncio.sleep(chunk)
             elapsed += chunk

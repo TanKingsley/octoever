@@ -348,7 +348,7 @@ def _fake_usage(used: int, total: int):
 
 
 def test_p9_mcp_quota_has_its_own_row_and_target(monkeypatch):
-    """`quota` 与 `mcp_quota` **各一行**（同样租户级），目标屏三行齐全。
+    """`quota` 与 `mcp_quota` **各一行**（同样租户级），目标屏四行齐全。
 
     `mcp_quota` 一直是 `_send_patrol_alert` 的一支（告警照发、历史照落），但目标屏只列了
     quota/disk ⇒ 那条告警在「为什么发给我」这一屏上根本不存在。
@@ -364,14 +364,14 @@ def test_p9_mcp_quota_has_its_own_row_and_target(monkeypatch):
     assert (q.trigger_type, m.trigger_type) == ("patrol_quota", "patrol_mcp_quota")
 
     rows = _patrol_targets(store, "webhook")
-    assert [r["event"] for r in rows] == ["quota", "mcp_quota", "disk"]
-    assert [r["target_id"] for r in rows] == ["quota", "mcp_quota", "disk"]
+    assert [r["event"] for r in rows] == ["quota", "mcp_quota", "disk", "datasource"]
+    assert [r["target_id"] for r in rows] == ["quota", "mcp_quota", "disk", "datasource"]
     assert all(r["audience"] == "tenant" and r["subscribable"] is False for r in rows)
     assert all(r["module"] == "patrol" for r in rows)
 
 
 def test_p10_patrol_targets_use_per_kind_channels(monkeypatch):
-    """目标屏的渠道也逐 kind 取：平台串 `wecom`、租户规则 `webhook`。
+    """目标屏的渠道也逐 kind 取：平台串 `wecom`、租户规则（含数据源心跳）`webhook`。
 
     变异：`_patrol_targets` 仍读平台串 ⇒ 按 `webhook` 筛出来的不是 quota 行。
     """
@@ -379,14 +379,14 @@ def test_p10_patrol_targets_use_per_kind_channels(monkeypatch):
 
     monkeypatch.setattr(settings, "crawl_patrol_channels", "wecom")
     store = get_alert_store(TENANT)
-    # 两条租户级行都先播种（播种取平台现值 = wecom）再各自改成 webhook。
+    # 三条租户级行都先播种（播种取平台现值 = wecom）再各自改成 webhook。
     # ⚠️ 若跳过这一步，`_patrol_targets` 会在**当前**平台串下惰性补种 mcp_quota 那条
     # —— 于是按 `wecom` 筛会出现两行，那不是 bug 而是补种的正常后果。
-    for kind in ("quota", "mcp_quota"):
+    for kind in ("quota", "mcp_quota", "datasource"):
         store.update_rule(store.ensure_patrol_rule(kind).id, {"channels": ["webhook"]})
 
     hook_rows = _patrol_targets(store, "webhook")
-    assert [r["event"] for r in hook_rows] == ["quota", "mcp_quota"]
+    assert [r["event"] for r in hook_rows] == ["quota", "mcp_quota", "datasource"]
     assert hook_rows[0]["channels"] == ["webhook"]
     assert hook_rows[0]["enabled"] is True
 
