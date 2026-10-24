@@ -8,12 +8,40 @@ import json
 import logging
 import re
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import settings
 
 logger = logging.getLogger(__name__)
+
+#: 分级强制脱敏在审计报告里的规则名前缀（`MaskReport.rules` 直接进审计详情）
+LEVEL_RULE_PREFIX = "分级-"
+#: 分级命中但列名匹配不上任何现有规则时的兜底掩码。
+#: 刻意是**定长**的：不泄露原值长度（分级命中必须真的看不见）。
+LEVEL_GENERIC_MASK = "***"
+
+#: 因分级策略被强制展示脱敏的列次数。🔴 必须有计数 —— 否则「到底拦没拦」只能翻代码。
+try:  # pragma: no cover —— 依赖缺失降级 no-op
+    from prometheus_client import Counter
+
+    _MASK_BY_LEVEL = Counter(
+        "mask_by_level_total",
+        "因分级策略被强制展示脱敏的列数（按级别）",
+        ["level"],
+    )
+except Exception:  # pragma: no cover
+    _MASK_BY_LEVEL = None
+
+
+def _count_by_level(level: str) -> None:
+    if _MASK_BY_LEVEL is not None:
+        try:
+            _MASK_BY_LEVEL.labels(level=level).inc()
+        except Exception:  # pragma: no cover
+            pass
+
 
 # 预定义脱敏规则
 MASK_RULES = [
@@ -25,6 +53,8 @@ MASK_RULES = [
     ("姓名", ["real_name", "name", "姓名", "owner"], r"^[一-龥]{2,4}$", lambda v: v[0] + "*" * (len(v) - 2) + v[-1] if len(v) > 2 else v[0] + "*"),
     ("地址", ["address", "addr", "地址", "住址"], r"^[一-龥].{4,}", lambda v: v[:3] + "****"),
 ]
+
+_FN_BY_RULE = {name: fn for name, _, _, fn in MASK_RULES}
 
 
 @dataclass
@@ -56,6 +86,7 @@ class DataMasker:
     def __init__(self, tenant_id: str = "default"):
         base = settings.project_root / "data" / tenant_id
         base.mkdir(parents=True, exist_ok=True)
+        self._tenant_id = tenant_id
         self._path = base / "masking.json"
         self._lock = threading.Lock()
         self._config: dict[str, dict[str, str]] = {}  # {table: {column: rule_name}}
@@ -111,17 +142,58 @@ class DataMasker:
 
         return detected
 
+    def _level_forced(self, columns: list[str], role_level: int) -> dict[str, tuple[str, Callable[[str], str]]]:
+        """分级策略命中的列 → `{column: (level, mask_fn)}`。
+
+        🔴 **策略为空 ⇒ 连分级文件都不读**（出口热路径上零额外 IO，行为逐字节不变）。
+        优先级：显式规则 > 分级 > 自动检测（调用方负责把显式规则排除掉）。
+
+        列名命中现有规则关键词 ⇒ 复用那条规则的打码函数；否则用定长兜底掩码。
+        """
+        from .data_levels import get_levels_store, get_policy_store
+
+        tenant = getattr(self, "_tenant_id", "default")
+        policy = get_policy_store(tenant).get_policy()
+        if not policy:
+            return {}
+        levels = get_levels_store(tenant).column_levels()
+        out: dict[str, tuple[str, Callable[[str], str]]] = {}
+        for col in columns:
+            level = levels.get(col, "")
+            need = policy.get(level)
+            if need is None or role_level >= need:
+                continue
+            col_lower = col.lower().replace("_", "")
+            fn = next((f for _, kws, _, f in MASK_RULES if any(k in col_lower for k in kws)),
+                      lambda _v: LEVEL_GENERIC_MASK)
+            out[col] = (level, fn)
+        return out
+
+    def _detect_auto(self, columns: list[str], rows: list[list],
+                     taken: set[str]) -> dict[str, str]:
+        return {col: rule for col, rule in self.auto_detect(columns, rows).items()
+                if col not in taken}
+
     def apply(self, columns: list[str], rows: list[list],
-              config_override: dict[str, str] | None = None) -> list[list]:
-        """对数据进行脱敏。返回新列表，不修改原数据。"""
-        return self.apply_with_report(columns, rows, config_override)[0]
+              config_override: dict[str, str] | None = None,
+              *, role_level: int | None = None) -> list[list]:
+        """对数据进行脱敏。返回新列表，不修改原数据。
+
+        `role_level` 缺省（None）= **不做分级联动**，与改动前逐字节相同。
+        """
+        return self.apply_with_report(columns, rows, config_override,
+                                      role_level=role_level)[0]
 
     def apply_with_report(self, columns: list[str], rows: list[list],
                           config_override: dict[str, str] | None = None,
+                          *, role_level: int | None = None,
                           ) -> tuple[list[list], MaskReport]:
         """同 `apply()`，额外返回 `MaskReport`（P0-3：审计要记「命中了什么」）。
 
         `apply()` 保持原签名、原返回值 —— 5 处既有调用点与 3 份用例一个字不用改。
+
+        `role_level`：调用方角色等级。给了才**查分级策略**；不给 = 老行为。
+        分级只作用于**展示出口**，⛔ 不改 SQL、⛔ 不参与 RLS / 成本防护 / 缓存键。
         """
         if not rows or not columns:
             return rows, MaskReport()
@@ -135,16 +207,24 @@ class DataMasker:
         # 额外传入的 override
         if config_override:
             manual_rules.update(config_override)
-        # 自动检测的列（正则匹配，不覆盖手动）
-        auto_rules = {}
-        for col_name, rule_name in self.auto_detect(columns, rows).items():
-            if col_name not in manual_rules:
-                auto_rules[col_name] = rule_name
+        # 分级强制脱敏（显式规则已覆盖的列跳过：二次打码的幂等性没有保证）
+        level_rules: dict[str, tuple[str, Callable[[str], str]]] = {}
+        if role_level is not None:
+            level_rules = {c: v for c, v in self._level_forced(columns, role_level).items()
+                           if c not in manual_rules}
+        # 自动检测的列（正则匹配，不覆盖手动/分级）
+        auto_rules = self._detect_auto(columns, rows, set(manual_rules) | set(level_rules))
 
-        total_rules = {**auto_rules, **manual_rules}
+        from .data_levels import LEVELS
+
+        total_rules = {**auto_rules,
+                       **{c: f"{LEVEL_RULE_PREFIX}{LEVELS.get(lv, lv)}"
+                          for c, (lv, _) in level_rules.items()},
+                       **manual_rules}
         if total_rules:
             logger.info(f"🔒 脱敏规则应用: {len(total_rules)} 列, "
-                        f"手动={list(manual_rules.keys())}, 自动={list(auto_rules.keys())}")
+                        f"手动={list(manual_rules.keys())}, "
+                        f"分级={list(level_rules.keys())}, 自动={list(auto_rules.keys())}")
 
         masked_rows = []
         # 只记录**真被改过**的列；同一列改了很多行也只记一次。
@@ -157,13 +237,18 @@ class DataMasker:
                     continue
                 # 手动指定列：强制脱敏
                 if col_name in manual_rules:
-                    for rn, _, _, mask_fn in MASK_RULES:
-                        if rn == manual_rules[col_name]:
-                            before = new_row[ci]
-                            new_row[ci] = mask_fn(val)
-                            if new_row[ci] != before:
-                                masked_cols.add(col_name)
-                            break
+                    mask_fn = _FN_BY_RULE.get(manual_rules[col_name])
+                    if mask_fn is not None:
+                        before = new_row[ci]
+                        new_row[ci] = mask_fn(val)
+                        if new_row[ci] != before:
+                            masked_cols.add(col_name)
+                # 分级强制列：无条件脱敏（⛔ 不按正则放行 —— 级别承诺必须成立）
+                elif col_name in level_rules:
+                    before = new_row[ci]
+                    new_row[ci] = level_rules[col_name][1](val)
+                    if new_row[ci] != before:
+                        masked_cols.add(col_name)
                 # 自动检测列：正则匹配
                 elif col_name in auto_rules:
                     for rn, _, pattern, mask_fn in MASK_RULES:
@@ -174,6 +259,11 @@ class DataMasker:
                                 masked_cols.add(col_name)
                             break
             masked_rows.append(new_row)
+
+        # 🔴 按**真被改过的列**计数（配了策略但整列为空 ⇒ 没拦到任何值，不进计数）
+        for col, (level, _) in level_rules.items():
+            if col in masked_cols:
+                _count_by_level(level)
 
         report = MaskReport(
             # 只留**结果里真有的列**：配置是按表全局存的，别的表的列不该进这次审计。

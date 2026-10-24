@@ -56,15 +56,21 @@ class ApiKeyStore:
         name: str = "",
         created_by: str = "",
         expires_at: datetime | None = None,
+        scopes: list[str] | None = None,
     ) -> tuple[dict, str]:
         """签发一把新 key，返回 `(行字典, 明文)`。
 
         🔴 **明文只在这个返回值里存在一次** —— 调用方必须把它交给用户，
         之后库里再也找不回来（只有 sha256）。
+
+        `scopes` 为空/NULL = **不限制**（见 `utils/api_scopes.py`）。
         """
         from ..models.base import get_meta_session
         from ..models.core import ApiKey as ApiKeyModel
 
+        from ..utils.api_scopes import normalize_scopes
+
+        scopes = normalize_scopes(scopes)
         plaintext = API_KEY_PREFIX + secrets.token_urlsafe(32)
         key_id = _new_id()
         row = ApiKeyModel(
@@ -74,6 +80,7 @@ class ApiKeyStore:
             key_hash=_hash_key(plaintext),
             key_prefix=plaintext[:12],
             name=name,
+            scopes=scopes,
             created_by=created_by,
             created_at=datetime.now(),
             expires_at=expires_at,

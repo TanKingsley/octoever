@@ -38,6 +38,9 @@ class CreateApiKeyRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     tenant_id: str = Field(min_length=1, max_length=64)
     expires_at: datetime | None = None
+    #: 作用域。None / [] = **不限制**（与历史 key 的 NULL 同义）。
+    #: 只在明确要收窄机器凭据时才填，见 `utils/api_scopes.py`。
+    scopes: list[str] | None = None
 
 
 class RevokeAllRequest(BaseModel):
@@ -78,20 +81,26 @@ async def create_api_key(request: Request, body: CreateApiKeyRequest):
     caller, _caller_tenant, is_super = _require_admin(request)
     _resolve_target(body.username, body.tenant_id, request.scope.get("role", ""), is_super)
 
-    row, plaintext = get_api_key_store().generate(
-        username=body.username,
-        tenant_id=body.tenant_id,
-        name=body.name,
-        created_by=caller,
-        expires_at=body.expires_at,
-    )
+    try:
+        row, plaintext = get_api_key_store().generate(
+            username=body.username,
+            tenant_id=body.tenant_id,
+            name=body.name,
+            created_by=caller,
+            expires_at=body.expires_at,
+            scopes=body.scopes,
+        )
+    except ValueError as e:          # 未知作用域名 —— 别静默丢掉它签一把"全权限"的 key
+        raise HTTPException(status_code=400, detail=str(e)) from e
     audit_action(
         request, ACTION_CREATE,
-        f"name={body.name} id={row['id']} user={body.username} tenant={body.tenant_id}",
+        f"name={body.name} id={row['id']} user={body.username} tenant={body.tenant_id}"
+        f" scopes={row['scopes'] or '不限制'}",
     )
     # 唯一一次返回明文的地方。前端必须提示「关闭后无法再次查看」。
     return {"key": plaintext, "id": row["id"], "key_prefix": row["key_prefix"],
             "name": row["name"], "username": row["username"], "tenant_id": row["tenant_id"],
+            "scopes": row["scopes"],
             "expires_at": row["expires_at"], "created_at": row["created_at"]}
 
 

@@ -422,6 +422,9 @@ MODULE_ROUTES: dict[str, tuple[str, ...]] = {
         "/api/v1/polish-text",
         "/api/v1/generate-report",
         "/api/v1/analyze",
+        # 🆕 指标服务 API（平台能力批 1-4）：取数口径来自语义层、执行走同一条管线
+        # ⇒ 归数据问答。⛔ 独立前缀是为了 API Key 按作用域收窄，不是因为它是新模块。
+        "/api/v1/metrics",
     ),
     # 智能调度（v0.112）：**独立前缀**，刻意不复用 /api/v1/query。
     #
@@ -481,6 +484,14 @@ NON_MODULE_ROUTES: tuple[str, ...] = (
     "/api/v1/insight-templates",
     "/api/v1/kb",
     "/api/v1/masking",
+    # 数据治理配置面（与 /masking 同类）：字段标注与行级权限。⚠️ 这两条在 HEAD 上
+    # 就漏了 —— RLS / 字段标注两批落地时没同步这张表，test_module_routes_coverage
+    # 一直是红的（10-25 补登，不是本批引入）。
+    "/api/v1/column-annotations",
+    "/api/v1/rls",
+    # 列级权限（批 1-6 批 B，10-25）。与上面两条同一类：数据治理的**配置面**，
+    # 关掉数据问答模块后仍要可达（否则模块一关，管理员连「为什么查不到列」都改不了）。
+    "/api/v1/column-acl",
     # 🆕 站内通知中心（收件箱）。**平台设施**，与它的同胞 /api/v1/alerts（外发告警）
     # 同层：一个管发出去了、一个管收到了什么。归 agent 模块的话，关掉智能调度会
     # 顺手 403 掉一条与它无关的读路径 —— 用户已经收到的那条通知会突然看不见。

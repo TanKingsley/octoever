@@ -922,8 +922,9 @@ def test_数据地图与分级标签的界面红线():
     """P1b 数据地图 / P2a 分级标签的界面红线（docs/archive/data-governance-product-design.md §7.4 / §8.2）。
 
     变异（每条都验过红）：① 把 `levelOpts` 的第一项改成 `['public','公开']` ⇒ 红
-    （「未分级」被默认成公开，是本能力唯一致命的失败方式）；② 删掉「仅看敏感但未脱敏」按钮 ⇒ 红；
-    ③ 在目录弹层里加一枚 `显示全部` 开关 ⇒ 红（表范围白名单之外不许出现在地图里）。
+    （「未分级」被默认成公开，是本能力唯一致命的失败方式）；② 删掉「仅看敏感但无保护」按钮 ⇒ 红；
+    ③ 在目录弹层里加一枚 `显示全部` 开关 ⇒ 红（表范围白名单之外不许出现在地图里）；
+    ④ 删掉分级展示闸门那一行（`setPolicy` 的入口）⇒ 红（批 1-3 的策略没有编辑入口就永远是空策略）。
     """
     src = _read("app.js")
     # 未分级是独立状态：空串在前，公开在后
@@ -936,9 +937,12 @@ def test_数据地图与分级标签的界面红线():
     assert "显示全部" not in cat and "showAll" not in cat, "数据地图⛔ 不能开白名单旁路"
 
     mask = TEMPLATES["mask-config-modal"]
-    assert "仅看未分级" in mask and "仅看敏感但未脱敏" in mask
-    assert "敏感未脱敏" in mask                 # 统计行里的 K
-    assert "未脱敏</span>" in mask              # 行内警示
+    assert "仅看未分级" in mask and "仅看敏感但无保护" in mask
+    assert "敏感无保护" in mask                 # 统计行里的 K
+    assert "无保护</span>" in mask              # 行内警示
+    # 批 1-3：分级 → 展示脱敏的**唯一入口**（没有它策略文件永远是空的）
+    assert "setPolicy(o[0]" in mask and "policyOpts" in mask
+    assert "只在查询结果里脱敏" in mask          # 说明这一行只管展示，不改 SQL / 行级权限
 
 
 def test_字段标注在数据地图里可编辑():
@@ -949,6 +953,8 @@ def test_字段标注在数据地图里可编辑():
     `c.annotation === null` 那一支并进「没标注」⇒ 红（读取失败被静默说成没标注）；
     ③ `saveAnn` 失败时不写 `annError`（静默关编辑器）⇒ 红（会被读成保存成功）；
     ④ 保存成功后不就地回填 `col.annotation` ⇒ 红（摘要停在旧值，看着像没保存）。
+    ⑤ 把「可见角色」那段并回标注（或删掉列明细里的可见角色列）⇒ 红（批 1-6 批 B 的入口）。
+    ⑥ 去掉挂载时的 `loadAcl()` ⇒ 红（弹层是 `v-if` 挂载、`open` 首次不变 ⇒ 永远「读取中」）。
     """
     src = _read("app.js")
     cat = TEMPLATES["ds-catalog-modal"]
@@ -994,9 +1000,41 @@ def test_字段标注在数据地图里可编辑():
     # ⑨ 🔴 编辑器**贴在那一列的正下方**（用户实测反馈：原来挂在整张表末尾，点第 2 行要到表尾去改）
     #    两条一起判：① 在这张表内部（⛔ 不是 `</table>` 之后）；② 只跟着**被点的那一列**展开。
     #    ⚠️ 只判 ① 不够：`v-if="editing"` 会让它在**每一行**下面都展开（也是错的）。
-    assert "字段标注 ·" in cat
-    assert cat.index("字段标注 ·") < cat.index("</table>"), "编辑器跑到了表格外面（整张表末尾）"
+    assert "列详情 ·" in cat
+    assert cat.index("列详情 ·") < cat.index("</table>"), "编辑器跑到了表格外面（整张表末尾）"
     assert 'v-if="editing === c.name"' in cat, "编辑器不是跟着被点的那一列走"
+
+    # ⑩ 列级权限（批 1-6 批 B）：同一个编辑器里**两段式**（字段标注 / 列级权限），各自保存。
+    #    判据刻意钉住「两段都在、顺序是标注在前」，因为把可见角色并进标注字段会让人
+    #    以为「不填描述 = 列被裁掉」；列明细另加一列「可见角色」，否则权限只有点开才知道。
+    assert "字段标注" in cat and "列级权限 · 可见角色" in cat
+    assert cat.index("字段标注") < cat.index("列级权限 · 可见角色"), "两段的顺序变了（标注必须在前面）"
+    assert "{{ aclEntryLabel }}" in cat, "工具栏入口没显示规则数（点过一次就忘了它存在）"
+    assert "aclColSummary(c.name)" in cat and "aclColStyle(c.name)" in cat, "列明细没有「可见角色」这一列"
+    assert 'colspan="9"' in cat, "列明细是 9 列（新增可见角色），colspan 没跟上 ⇒ 编辑器错位"
+    assert "saveAclColumn()" in cat and "restoreAclColumn()" in cat, "编辑器的保存/恢复入口缺失"
+    # 删除是**两击确认**（删规则会让列对更多角色可见）；⛔ 旧的一次点击即删必须已消失
+    assert "armAclDelete(r)" in cat and "deleteAclRule" not in cat
+    assert "if (this.aclDeleteArm === key) {" in src
+    # ⑪ 🔴 弹层是 `v-if` 按需挂载、父级写死 `:open="true"` ⇒ `watch.open` **首次不触发**。
+    #    加载只挂在 watch 里 ⇒ `aclLoaded` 恒 false，界面永远停在「读取中」（用户实测报过）。
+    assert 'v-if="catalogDs"' in src and ':open="true"' in src
+    assert "if (this.open) this.loadAcl();" in src, "按需挂载时列权限永远不会被读取"
+    # ⑫ 「管理员角色也受列权限约束」开关：勾选框用 @change（⛔ 不是 @click），且默认名单来自后端
+    assert '@change="toggleAclBypass()"' in cat, "管理员旁路开关没接上"
+    assert "default_bypass_roles" in src and "toggleAclBypass() {" in src
+    # ⑬ 旁路开关**就地化**：用户是在列编辑器里读到「不受这里限制」的，开关必须就在同一行。
+    #    只在总览有 ⇒ 他保存后看管理员毫无变化，会判断成「保存没用」（用户实测报过）。
+    assert cat.count("toggleAclBypass()") >= 2, "旁路开关只在总览里，列编辑器里没有入口"
+    assert "让它们也受限制" in cat and "恢复旁路" in cat
+    # 保存成功文案必须**点名**被排除的旁路角色 —— 否则「已保存」与「没生效」看起来一样
+    assert "是旁路角色，仍能看到这一列" in src, "保存成功文案没点名旁路角色"
+    # ⑭ 旁路开关必须**看得出来是按钮**：`.btn` 是 `border:none` + 无背景 ⇒ 单写 border-color 不生效，
+    #    渲染出来就是一行灰字（用户实测「看不出这是个按钮」）。⇒ 必须带 `btn-ghost` + 主题变量配色。
+    assert "btn btn-sm btn-ghost" in cat
+    assert "background:rgba(245,158,11,.12)" in cat, "「让它们也受限制」退化成纯文字"
+    assert ("border-color:var(--primary);color:var(--primary);"
+            "background:var(--primary-light)") in cat, "「恢复旁路」退化成纯文字"
 
 
 def test_口径治理字段的界面红线():
@@ -1239,5 +1277,56 @@ MUTATIONS = [
      "src/octoever/static/js/app.js",
      '@click="runAnnLint()"',
      '@click="void 0"',
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+
+    ("M10 列权限入口文案写死（看不出有没有规则 / 是否损坏）",
+     "src/octoever/static/js/app.js",
+     ">{{ aclEntryLabel }}</button>",
+     ">列权限</button>",
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+
+    ("M11 列明细拿掉「可见角色」那一格（权限只有点开编辑器才知道）",
+     "src/octoever/static/js/app.js",
+     "{{ aclColSummary(c.name) }}",
+     "{{ '' }}",
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+
+    ("M12 删除规则变单击即删（安全相关：删了列会对更多角色可见）",
+     "src/octoever/static/js/app.js",
+     "      if (this.aclDeleteArm === key) {",
+     "      if (true) {",
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+
+    ("M13 按需挂载时不读列权限（watch.open 首次不触发 ⇒ 永远「读取中」）",
+     "src/octoever/static/js/app.js",
+     "    if (this.open) this.loadAcl();",
+     "    void 0;",
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+
+    ("M14 「管理员也受约束」开关没接上（勾了也不会改旁路名单）",
+     "src/octoever/static/js/app.js",
+     '@change="toggleAclBypass()"',
+     '@change="void 0"',
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+
+    # 只在总览留开关、列编辑器里留回纯说明：用户就停在那儿，会以为「保存了却没用」
+    ("M15 列编辑器里的旁路开关又变成纯说明（用户停在这一屏找不到开关）",
+     "src/octoever/static/js/app.js",
+     "让它们也受限制",
+     "不受这里限制",
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+
+    # 成功文案退回笼统的「（管理员旁路不受限）」：说了等于没说，用户仍以为已生效
+    ("M16 保存成功文案不点名旁路角色（已保存 与 没生效 看起来一样）",
+     "src/octoever/static/js/app.js",
+     "' 是旁路角色，仍能看到这一列 —— 需先关闭管理员旁路'",
+     "'（管理员旁路不受限）'",
+     "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
+
+    # 「恢复旁路」退回 `btn btn-sm`（border:none / 无背景）⇒ 看起来只是灰字，不是按钮
+    ("M17 「恢复旁路」退回裸 btn（用户看不出这是个按钮）",
+     "src/octoever/static/js/app.js",
+     "border-color:var(--primary);color:var(--primary);background:var(--primary-light)",
+     "border-color:var(--primary)",
      "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
 ]

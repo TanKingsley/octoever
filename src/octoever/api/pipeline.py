@@ -530,7 +530,9 @@ async def run_pipeline(
     semantic_context = ""
     try:
         from ..semantic.resolver import SemanticResolver
-        resolver = SemanticResolver(tenant_id=tenant_id, role=role)
+        # 🔴 必须带 datasource_id：具名数据源的列规则缺了上下文就匹配不上
+        resolver = SemanticResolver(tenant_id=tenant_id, role=role,
+                                    datasource_id=datasource_id or "")
         resolve_result = resolver.resolve(effective_question)
         if resolve_result.prompt_snippet:
             semantic_context = resolve_result.prompt_snippet
@@ -551,10 +553,17 @@ async def run_pipeline(
     logger.info(f"[{request_id}] Step 1/8 — Schema 检索开始 (top_k={req.top_k_schema})")
     schema_prompt = ""
     schema_retriever = None
+    from ..utils.column_acl import ColumnAclError
     try:
         schema_retriever = await ensure_schema_indexed(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
         # 方案 b：检索用紧凑关键词（retrieval_query），更贴近表/列 DDL 的 embedding
-        schema_prompt = await schema_retriever.retrieve_prompt(retrieval_query, top_k=req.top_k_schema)
+        # 🔴 必须带 role：列级权限裁在提示词之前（模型看不见的列它就不该能写）
+        schema_prompt = await schema_retriever.retrieve_prompt(
+            retrieval_query, top_k=req.top_k_schema, role=role)
+    except ColumnAclError:
+        # 🔴 策略损坏必须 503。若被下面那句 broad except 吞掉，就会走「降级全量 DDL」
+        # —— 全量 DDL 含全部列，等于配置一坏反而把隐藏列全吐给模型（fail-open 的经典形状）。
+        raise
     except Exception as e:
         logger.warning(f"[{request_id}] Step 1/8 — Schema 向量检索失败，降级为全量 DDL: {e}")
     if not schema_prompt:
@@ -575,11 +584,21 @@ async def run_pipeline(
                 _scope = _store.get_table_scope(tenant_id, datasource_id, db_name)
                 if _scope is not None:
                     all_tables = [t for t in all_tables if t.name in _scope]
-        capped = all_tables[:15]
+        # 🔴 降级路径也必须裁列（此处没有样例，只有列清单）
+        from ..utils.column_acl import filter_table_info
+        _visible_tables = []
+        for _t in all_tables:
+            _v, _ = filter_table_info(
+                _t, tenant_id=tenant_id, role=role,
+                datasource_id=datasource_id or "",
+                db_name=(getattr(_t, "db_name", "") or db_name or ""))
+            if _v is not None:
+                _visible_tables.append(_v)
+        capped = _visible_tables[:15]
         schema_prompt = "\n".join(t.to_prompt_text() for t in capped)
-        if len(all_tables) > 15:
-            schema_prompt += f"\n-- (共 {len(all_tables)} 张表，仅展示前 15 张)"
-        _emit({"stage": "schema", "status": "degraded", "reason": f"fallback_ddl ({len(capped)}/{len(all_tables)})"})
+        if len(_visible_tables) > 15:
+            schema_prompt += f"\n-- (共 {len(_visible_tables)} 张表，仅展示前 15 张)"
+        _emit({"stage": "schema", "status": "degraded", "reason": f"fallback_ddl ({len(capped)}/{len(_visible_tables)})"})
     else:
         _emit({"stage": "schema", "status": "done", "elapsed_ms": round((time.perf_counter()-t1)*1000)})
     # schema 阶段观测（B6）：done/degraded 两分支汇合处记一次
@@ -670,12 +689,18 @@ async def run_pipeline(
     _think("检索相似问题示例（Few-shot）…", "2")
     logger.info(f"[{request_id}] Step 2/8 — Few-shot 检索开始 (top_k={req.top_k_fewshot})")
     fewshot_prompt = ""
+    # 🔴 列级权限：示例 SQL 进提示词之前先扫一遍隐藏列。
+    # 放在 `try` 之外 —— 配置损坏要 503，不能被下面的 broad except 降级成空示例。
+    from ..utils.column_acl import hidden_columns_any_table as _hidden_any_fs
+    _acl_hidden_fs = _hidden_any_fs(
+        tenant_id, role=role, datasource_id=datasource_id or "", db_name=db_name or "")
     try:
         fewshot_retriever = get_fewshot_retriever(tenant_id)
         if schema_retriever is not None:
             fewshot_retriever._provider = schema_retriever.provider
         fewshot_prompt = await fewshot_retriever.retrieve_prompt(
-            retrieval_query, top_k=req.top_k_fewshot, human_only=fewshot_human_only
+            retrieval_query, top_k=req.top_k_fewshot, human_only=fewshot_human_only,
+            hidden_columns=_acl_hidden_fs,
         )
     except Exception as e:
         logger.warning(f"[{request_id}] Step 2/8 — Few-shot 检索失败，降级为空: {e}")
@@ -703,16 +728,25 @@ async def run_pipeline(
         t_cache = time.perf_counter()
         _think("查询语义缓存，尝试复用已有结果…", "3")
         logger.info(f"[{request_id}] Step 3/8 — 语义缓存查询开始")
+        # 🔴 列级权限（批 1-6）：缓存键只含问题、**跨角色共享**，命中的 SQL 可能引用
+        # 当前角色看不见的列。命中即复验，引用了就**当未命中**重新生成。
+        # ⛔ 不改缓存键（会让同一问题按角色各存一份），⛔ 不删缓存（别的角色有权用它）。
+        # 这里刻意放在 `try` 之外：配置损坏要 503，不能被下面的 broad except 降级吞掉。
+        from ..utils.column_acl import hidden_columns_any_table, references_hidden
+        _acl_hidden = hidden_columns_any_table(
+            tenant_id, role=role, datasource_id=datasource_id or "", db_name=db_name or "")
         try:
             cache_result = await cache.lookup(effective_question)
-            if cache_result.source in ("cache_direct", "cache_substituted"):
+            if cache_result.source in ("cache_direct", "cache_substituted") and not references_hidden(
+                    cache_result.sql or "", _acl_hidden):
                 from_cache = True
                 _bm_cache(tenant_id, "hit_direct" if cache_result.source == "cache_direct" else "hit_substituted")
                 gen_result = GenerationResult(sql=cache_result.sql or "", tokens_used=0, model="cache")
                 _think(f"缓存命中 ✓ 复用 SQL：{(cache_result.sql or '').replace(chr(10), ' ').strip()[:120]}", "3")
                 _emit({"stage": "cache", "status": "hit", "source": cache_result.source, "elapsed_ms": round((time.perf_counter()-t_cache)*1000)})
                 logger.info(f"[{request_id}] Step 3/8 — 缓存命中 (source={cache_result.source}, {time.perf_counter()-t_cache:.2f}s)")
-            elif cache_result.source == "cache_llm_fill_needed":
+            elif (cache_result.source == "cache_llm_fill_needed"
+                  and not references_hidden(cache_result.cached_sql_template or "", _acl_hidden)):
                 fill_sql = await _llm_fill_variables(
                     engine=get_engine(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names)), sql_template=cache_result.cached_sql_template or "",
                     cached_question=cache_result.cached_original_q or "",
@@ -921,12 +955,23 @@ async def run_pipeline(
     try:
         _conn = get_connector(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
         _infos = _conn.get_multi_db_tables_info(db_names) if db_names else _conn.get_all_tables_info()
+        # 🔴 校验白名单也必须按角色裁：把隐藏列留在白名单里，模型猜中列名就能通过
+        # 字段校验并执行成功（出口虽裁值，却已确认「这一列存在」）。
+        from ..utils.column_acl import filter_table_info
         for _t in _infos:
+            _visible, _ = filter_table_info(
+                _t, tenant_id=tenant_id, role=role,
+                datasource_id=datasource_id or "",
+                db_name=(getattr(_t, "db_name", "") or db_name or ""))
+            if _visible is None:
+                continue
             # 多库用 `db.table` 限定名（防跨库同名表撞 key）；单库 qualified_name 即裸名
-            schema_table_names.add(_t.qualified_name)
-            schema_columns.setdefault(_t.qualified_name.lower(), set()).update(
-                (c.get("name") or "").lower() for c in _t.columns
+            schema_table_names.add(_visible.qualified_name)
+            schema_columns.setdefault(_visible.qualified_name.lower(), set()).update(
+                (c.get("name") or "").lower() for c in _visible.columns
             )
+    except ColumnAclError:
+        raise
     except Exception as e:
         logger.warning(f"[{request_id}] Step 6/8 — 读取 schema 元数据失败，跳过表名/字段校验: {e}")
 
@@ -1172,11 +1217,27 @@ async def run_pipeline(
                 rows_data.append(clean_row)
             row_count = exec_result.row_count
             truncated = exec_result.truncated
+            # 🔴 列级权限出口（批 1-6）：**先裁列 → 再脱敏**。结果集没有表名，
+            # 按同名列并集取严（任一规则不给 ⇒ 隐藏）。⛔ 不改 `exec_sql` / 缓存：
+            # 授权面在「看得见什么」，不在「SQL 长什么样」。
+            from ..utils.column_acl import hidden_columns_any_table as _hidden_any
+            from ..utils.column_acl import trim_columns as _trim_cols
+            from ..utils.column_acl import trim_rows as _trim_rw
+            _acl_hidden_out = _hidden_any(
+                tenant_id, role=role, datasource_id=datasource_id or "", db_name=db_name or "")
+            if _acl_hidden_out:
+                _before = len(columns)
+                columns, _keep = _trim_cols(columns, _acl_hidden_out)
+                if len(keep := _keep) != _before:
+                    rows_data = _trim_rw(rows_data, keep)
             if req.enable_masking and rows_data:
                 try:
                     from ..utils.data_masking import get_masker
+                    from ..utils.permissions import get_role_level
+                    # 分级联动（批 1-3）：只是把调用方的角色等级传进去，策略为空时
+                    # 出口输出逐字节不变。⛔ 分级不参与 SQL / RLS / 成本防护 / 缓存键。
                     rows_data, mask_report = get_masker(tenant_id).apply_with_report(
-                        columns, rows_data)
+                        columns, rows_data, role_level=get_role_level(role))
                     logger.info(f"[{request_id}] Step 7/8 — 数据脱敏已应用")
                 except Exception as e:
                     logger.warning(f"[{request_id}] Step 7/8 — 脱敏失败: {e}")

@@ -1,0 +1,285 @@
+"""任务级血缘（批 1-2）—— 「这张表的数据从哪来、到哪去」。
+
+📐 设计稿：`docs/archive/platform-capability-batch1-design.md` §2。
+
+四条红线（改动前先读）：
+
+1. 🔴 **只在真正写出成功后记边**。请求失败、被拦截、目标表没建成，都不许留边 ——
+   与「心跳真发出才置位账本」同一条纪律，否则图里会长出根本不存在的链路。
+2. 🔴 **v1 不做 SQL 解析**。从 SQL 文本推断 source→target 误报率高，污染一次就没人再信这张图。
+3. 🔴 **边不做物理删除**：上游消失时标 `stale`，历史链路本身就是要保留的信息。
+4. 🔴 **写入失败不得阻断落库**，但必须计数（`lineage_write_fail_total`）——
+   fail-soft 不等于静默。
+
+引用格式：`crawl:<source_id>` / `asset:<datasource_id>:<db>.<table>` / `file:<file_id>`。
+`asset:` 的部分由 `asset_ref()` 生成，**必须**和资产台账用同一套写法，否则图 join 不上。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from datetime import datetime
+
+from sqlalchemy import or_
+
+from ..models.base import get_meta_session
+from ..models.catalog import DataAsset, DataLineageEdge
+from .asset_catalog import asset_db_key, asset_ref
+
+logger = logging.getLogger(__name__)
+
+#: 边类型白名单
+EDGE_KINDS = ("crawl_landing", "extraction", "manual")
+
+#: 遍历深度上限（BFS 在应用层做，⛔ 不用递归 CTE：老 MySQL / SQLite 支持不一致）
+MAX_DEPTH = 5
+#: 单层最多取多少条边 —— 超过就截断并如实说 truncated
+MAX_EDGES = 500
+
+#: 写失败计数。fail-soft 不等于静默：没有任何计数时，"到底写没写"只能猜。
+try:  # pragma: no cover —— 依赖缺失降级 no-op
+    from prometheus_client import Counter
+
+    _WRITE_FAIL = Counter(
+        "lineage_write_fail_total",
+        "血缘边写入失败次数（fail-soft：失败不阻断落库）",
+        ["stage"],
+    )
+except Exception:  # pragma: no cover
+    _WRITE_FAIL = None
+
+
+def count_fail(stage: str) -> None:
+    if _WRITE_FAIL is not None:
+        try:
+            _WRITE_FAIL.labels(stage=stage).inc()
+        except Exception:  # pragma: no cover
+            pass
+
+
+def crawl_ref(source_id: str) -> str:
+    return f"crawl:{source_id}"
+
+
+def file_ref(file_id: str) -> str:
+    return f"file:{file_id}"
+
+
+def datasource_asset_ref(tenant_id: str, datasource_id: str, table_name: str) -> str:
+    """`asset:` 引用 —— 台账口径（单库类型 `db_name` 为空串），与目录页逐字一致。"""
+    db_name, db_type = "", ""
+    try:
+        from ..utils.datasource_store import get_datasource_store
+
+        item = get_datasource_store().get(tenant_id, datasource_id) if datasource_id else None
+        if item:
+            db_name = (item.get("db_name") or "").strip()
+            db_type = (item.get("db_type") or "").strip().lower()
+    except Exception as e:  # noqa: BLE001 查不到数据源 ⇒ 按空间默认库记账，⛔ 不是失败
+        logger.debug("血缘：读取数据源 %s 失败（按默认库记账）: %s", datasource_id, e)
+    return asset_ref(datasource_id, asset_db_key(db_type, db_name), table_name)
+
+
+# ---------------------------------------------------------------- 写
+
+
+def record_edge(tenant_id: str, edge_kind: str, from_ref: str, to_ref: str, *,
+                task_id: str = "", run_id: str = "", column_map: dict | None = None) -> bool:
+    """记一条边。唯一键 `(tenant, kind, from, to, task)` 命中时只刷新时间。
+
+    ⛔ 调用点必须是"落库已经成功"之后；失败由调用方兜（见 `safe_record_edge`）。
+    """
+    if edge_kind not in EDGE_KINDS:
+        raise ValueError(f"非法边类型: {edge_kind}（可选: {', '.join(EDGE_KINDS)}）")
+    from_ref = (from_ref or "").strip()
+    to_ref = (to_ref or "").strip()
+    if not from_ref or not to_ref:
+        raise ValueError("血缘边两端都不能为空")
+    task_id = (task_id or "").strip()
+    run_id = (run_id or "").strip()
+
+    now = datetime.now()
+    session = get_meta_session()
+    try:
+        row = (session.query(DataLineageEdge)
+               .filter_by(tenant_id=tenant_id, edge_kind=edge_kind,
+                          from_ref=from_ref, to_ref=to_ref, task_id=task_id)
+               .one_or_none())
+        if row is None:
+            session.add(DataLineageEdge(
+                id=uuid.uuid4().hex,
+                tenant_id=tenant_id,
+                edge_kind=edge_kind,
+                from_ref=from_ref,
+                to_ref=to_ref,
+                task_id=task_id,
+                run_id=run_id,
+                column_map=json.dumps(column_map, ensure_ascii=False) if column_map else "",
+                status="active",
+                created_at=now,
+                updated_at=now,
+            ))
+        else:
+            row.run_id = run_id or row.run_id
+            row.updated_at = now
+            # 再次声明 = 这条链路又被验证了一次 ⇒ 从 stale 回到 active
+            row.status = "active"
+        session.commit()
+        return True
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def safe_record_edge(tenant_id: str, edge_kind: str, from_ref: str, to_ref: str, *,
+                     task_id: str = "", run_id: str = "", stage: str = "write") -> bool:
+    """写边**永不让落库失败**：异常 → 计数 + 日志 → 返回 False。"""
+    try:
+        return record_edge(tenant_id, edge_kind, from_ref, to_ref,
+                           task_id=task_id, run_id=run_id)
+    except Exception as e:  # noqa: BLE001
+        count_fail(stage)
+        logger.warning("血缘边写入失败 %s -> %s: %s: %s",
+                       from_ref, to_ref, type(e).__name__, str(e)[:200])
+        return False
+
+
+def mark_stale_for_missing_assets(tenant_id: str, datasource_id: str | None = None) -> int:
+    """把 `status=missing` 的资产相关边标 `stale`（🔴 只改状态，⛔ 不删行）。
+
+    由「同步资产」在标完 missing 之后调用。返回被标记的边数。
+    """
+    session = get_meta_session()
+    try:
+        assets = (session.query(DataAsset)
+                  .filter(DataAsset.tenant_id == tenant_id, DataAsset.status == "missing"))
+        if datasource_id is not None:
+            assets = assets.filter(DataAsset.datasource_id == datasource_id)
+        refs = {asset_ref(a.datasource_id, a.db_name, a.table_name) for a in assets.all()}
+        if not refs:
+            return 0
+        rows = (session.query(DataLineageEdge)
+                .filter(DataLineageEdge.tenant_id == tenant_id,
+                        DataLineageEdge.status == "active",
+                        or_(DataLineageEdge.from_ref.in_(refs),
+                            DataLineageEdge.to_ref.in_(refs)))
+                .all())
+        now = datetime.now()
+        for row in rows:
+            row.status = "stale"
+            row.updated_at = now
+        session.commit()
+        return len(rows)
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+# ---------------------------------------------------------------- 读
+
+
+def _to_edge_dict(row: DataLineageEdge) -> dict:
+    return {
+        "id": row.id,
+        "edge_kind": row.edge_kind,
+        "from_ref": row.from_ref,
+        "to_ref": row.to_ref,
+        "task_id": row.task_id,
+        "run_id": row.run_id,
+        "status": row.status,
+        "updated_at": row.updated_at.isoformat(timespec="seconds") if row.updated_at else "",
+    }
+
+
+def lineage_graph(tenant_id: str, asset_id: str, *,
+                  direction: str = "up", depth: int = 3) -> dict | None:
+    """从某个资产出发的上下游图（应用层 BFS，深度上限 `MAX_DEPTH`）。
+
+    `direction`：`up` = 数据从哪来（沿 `to_ref` 回溯）· `down` = 流向哪（沿 `from_ref` 前进）。
+    返回 `None` = 资产不存在（调用方据此 404）。
+    """
+    from .asset_catalog import get_asset
+
+    asset = get_asset(tenant_id, asset_id)
+    if asset is None:
+        return None
+
+    if direction not in ("up", "down"):
+        raise ValueError("direction 只能是 up / down")
+    depth = max(1, min(int(depth or 3), MAX_DEPTH))
+
+    start = asset["ref"]
+    nodes: dict[str, dict] = {start: {"ref": start, "depth": 0, "asset": asset}}
+    edges: dict[str, dict] = {}
+    frontier = [start]
+    visited = {start}
+    truncated = False
+
+    session = get_meta_session()
+    try:
+        for level in range(1, depth + 1):
+            if not frontier:
+                break
+            key = DataLineageEdge.to_ref if direction == "up" else DataLineageEdge.from_ref
+            rows = (session.query(DataLineageEdge)
+                    .filter(DataLineageEdge.tenant_id == tenant_id,
+                            key.in_(frontier))
+                    .limit(MAX_EDGES + 1).all())
+            if len(rows) > MAX_EDGES:
+                rows = rows[:MAX_EDGES]
+                truncated = True
+            next_frontier = []
+            for row in rows:
+                edges[row.id] = {**_to_edge_dict(row), "depth": level}
+                # up = 沿上游走 ⇒ 下一个节点是 `from_ref`；down 反之
+                ref = getattr(row, "from_ref" if direction == "up" else "to_ref")
+                if ref in visited:
+                    continue
+                visited.add(ref)
+                nodes[ref] = {"ref": ref, "depth": level, "asset": None}
+                next_frontier.append(ref)
+            frontier = next_frontier
+            if len(rows) >= MAX_EDGES:
+                truncated = True
+    finally:
+        session.close()
+
+    # 非资产节点尽量补上台账信息（一次查询，只查本图里出现的）
+    missing = [ref for ref, n in nodes.items() if n["asset"] is None and _is_asset(ref)]
+    if missing:
+        try:
+            from ..models.base import get_meta_session as _sess
+
+            s = _sess()
+            try:
+                rows = (s.query(DataAsset)
+                        .filter(DataAsset.tenant_id == tenant_id,
+                                DataAsset.table_name.in_(
+                                    {ref.rsplit(".", 1)[-1] for ref in missing}))
+                        .all())
+                by_ref = {asset_ref(r.datasource_id, r.db_name, r.table_name): r
+                          for r in rows}
+                from .asset_catalog import _to_dict
+
+                for ref in missing:
+                    if ref in by_ref:
+                        nodes[ref]["asset"] = _to_dict(by_ref[ref])
+            finally:
+                s.close()
+        except Exception as e:  # noqa: BLE001 补详情失败不影响图本身
+            logger.debug("血缘：节点台账补全失败: %s", e)
+
+    return {"root": start, "direction": direction, "depth": depth,
+            "nodes": sorted(nodes.values(), key=lambda n: (n["depth"], n["ref"])),
+            "edges": sorted(edges.values(), key=lambda e: (e["depth"], e["id"])),
+            "truncated": truncated}
+
+
+def _is_asset(ref: str) -> bool:
+    return ref.startswith("asset:")

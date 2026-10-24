@@ -24,6 +24,7 @@ from ..llm.langchain_agent import LangChainSQLAgent
 from ..auth import create_token, UserStore
 from ..utils.tracing import trace_context
 from ..utils.module_gate import require_module
+from ..utils.sample_rows import fetch_sample
 from .pipeline import run_pipeline, _classify_intent
 from .deps import (
     get_tenant, fix_llm_json, insight_to_text,
@@ -178,6 +179,22 @@ async def health_check(request: Request, response: Response):
     )
 
 
+def _acl_tables(tables, tenant_id: str, role: str,
+                datasource_id: str = "", db_name: str = "") -> list:
+    """按列级权限裁表：整表列全被裁的直接消失（⛔ 不返回空列的表）。"""
+    from ..utils.column_acl import filter_table_info
+
+    out = []
+    for t in tables:
+        info, _ = filter_table_info(
+            t, tenant_id=tenant_id, role=role,
+            datasource_id=datasource_id or "",
+            db_name=db_name or getattr(t, "db_name", "") or "")
+        if info is not None:
+            out.append(info)
+    return out
+
+
 @router.get("/schema", response_model=SchemaInfo, dependencies=_GATE)
 async def get_schema(request: Request, datasource_id: str | None = None, db_name: str | None = None,
                      ignore_scope: bool = False, db_names: str | None = None):
@@ -200,6 +217,7 @@ async def get_schema(request: Request, datasource_id: str | None = None, db_name
             tables = [t for t in tables
                       if _store.get_table_scope(tenant_id, datasource_id, t.db_name) is None
                       or t.name in _store.get_table_scope(tenant_id, datasource_id, t.db_name)]
+        tables = _acl_tables(tables, tenant_id, request.scope.get("role", ""), datasource_id or "")
         return SchemaInfo(
             tables=[{
                 "name": t.qualified_name,
@@ -223,6 +241,7 @@ async def get_schema(request: Request, datasource_id: str | None = None, db_name
         scope = get_datasource_store().get_table_scope(tenant_id, datasource_id, _db_name)
         if scope is not None:
             tables = [t for t in tables if t.name in scope]
+    tables = _acl_tables(tables, tenant_id, request.scope.get("role", ""), datasource_id or "", _db_name or "")
     return SchemaInfo(
         tables=[{
             "name": t.name,
@@ -345,6 +364,17 @@ async def get_schema_profile(request: Request, table: str | None = None, datasou
             raise HTTPException(status_code=404, detail=f"Table {table} not found")
         quoted_table = quote_identifier(table)
 
+    # 🔴 列级权限（批 1-6）：**在拼聚合 SQL 之前**裁列。聚合本身会泄露
+    # 「看不见的列」的 NULL 比例/去重数 ⇒ 不是出口删字段就能补的。
+    from ..utils.column_acl import filter_table_info
+    visible_info, _ = filter_table_info(
+        table_info, tenant_id=tenant_id, role=request.scope.get("role", ""),
+        datasource_id=datasource_id or "",
+        db_name=(getattr(table_info, "db_name", "") or _db_name or ""))
+    if visible_info is None:
+        raise HTTPException(status_code=404, detail=f"Table {table} not found")
+    table_info = visible_info
+
     tp: dict = {"name": table, "row_count": 0, "columns": []}
 
     if not table_info.columns:
@@ -363,8 +393,8 @@ async def get_schema_profile(request: Request, table: str | None = None, datasou
     agg_sql = f"SELECT {', '.join(agg_parts)} FROM {quoted_table}"
 
     # ---- 行级权限：画像里的 `COUNT(*)` / `COUNT(DISTINCT)` 会泄露「看不见的行的统计」----
-    # 与查询同一条接缝。`/schema/preview` 的采样 SQL 在 connector 内部执行、本批**未覆盖**
-    # （已登记在 `docs/archive/rls-design.md` §8）。
+    # 与查询同一条接缝。`/schema/preview` 的采样原先在 connector 内部执行、本批未覆盖；
+    # ✅ 批 1-5 已收口（`utils/sample_rows.py`，见 `docs/archive/preview-sample-governance-design.md`）。
     from ..utils.rls_policy import apply_rls
     _rls = apply_rls(sql=agg_sql, tenant_id=tenant_id,
                      username=request.scope.get("username", ""),
@@ -407,14 +437,18 @@ _CHAT_KEYWORDS = [
 @router.get("/schema/preview/{table_name}", dependencies=_GATE)
 async def preview_table(request: Request, table_name: str, datasource_id: str | None = None, db_name: str | None = None,
                         db_names: str | None = None):
-    """预览单张表：列信息 + 样例数据（0 LLM 调用，复用采样缓存）。
+    """预览单张表：列信息 + 样例数据（0 LLM 调用）。
+
+    🔴 **样例数据走治理链**（批 1-5，`utils/sample_rows.py`）：RLS → executor → 出口脱敏。
+    旧实现直接 `connector.get_table_sample()`，那份 SQL 在连接层拼并执行，
+    三条治理一条都不走；而且它复用的缓存**键只有表名**、连接器是空间级单例，
+    注入 RLS 后会把 A 的行喂给 B。
 
     多库时 table_name 传 `db.table` 限定名，返回 table_name 亦为限定名。
     """
     tenant_id = get_tenant(request)
     _db_name, _db_names = resolve_db_scope(db_name, _parse_db_names(db_names))
     if _db_names:
-        from ..db.connector import split_qualified
         connector = get_connector(tenant_id, datasource_id, None, _db_names)
         tables = connector.get_multi_db_tables_info(_db_names)
         target = None
@@ -424,8 +458,6 @@ async def preview_table(request: Request, table_name: str, datasource_id: str | 
                 break
         if not target:
             raise HTTPException(status_code=404, detail=f"表 '{table_name}' 不存在")
-        _qdb, _tbl = split_qualified(target.qualified_name)
-        sample_rows = connector.get_table_sample_qualified(_qdb, _tbl, limit=5) or []
     else:
         connector = get_connector(tenant_id, datasource_id, _db_name)
         tables = connector.get_all_tables_info()
@@ -436,15 +468,44 @@ async def preview_table(request: Request, table_name: str, datasource_id: str | 
                 break
         if not target:
             raise HTTPException(status_code=404, detail=f"表 '{table_name}' 不存在")
-        # 复用已有采样缓存（5 分钟 TTL）
-        sample_rows = connector.get_table_sample(target.name, limit=5) or []
+
+    # 🔴 列级权限（批 1-6）：整表列全被裁 ⇒ 404「不存在」（⛔ 不是 403 ——
+    # 403 等于告诉对方「这张表存在，只是不给你看」）。
+    from ..utils.column_acl import filter_table_info
+    visible, _ = filter_table_info(
+        target, tenant_id=tenant_id, role=request.scope.get("role", ""),
+        datasource_id=datasource_id or "",
+        db_name=(getattr(target, "db_name", "") or _db_name or ""))
+    if visible is None:
+        raise HTTPException(status_code=404, detail=f"表 '{table_name}' 不存在")
+    _visible_names = [str(c.get("name") or "") for c in visible.columns]
+
+    # 🔴 采样**只选可见列**（⛔ `SELECT *` 后再裁：值已经进过进程/审计日志，
+    # 「先取后删」不是授权，只是掩饰）。
+    sample = await fetch_sample(
+        tenant_id=tenant_id,
+        username=request.scope.get("username", ""),
+        role=request.scope.get("role", ""),
+        table=target.qualified_name,
+        datasource_id=datasource_id or "",
+        db_name=None if _db_names else _db_name,
+        db_names=_db_names,
+        limit=5,
+        audit_ip=request.client.host if request.client else "",
+        visible_columns=_visible_names,
+    )
+    if sample.blocked:
+        raise HTTPException(status_code=403, detail=sample.blocked)
 
     return {
         "table_name": target.qualified_name,
-        "columns": target.columns,
-        "foreign_keys": target.foreign_keys,
-        "sample_rows": sample_rows,
-        "sample_count": len(sample_rows),
+        "columns": visible.columns,
+        "foreign_keys": visible.foreign_keys,
+        "sample_rows": sample.rows,
+        "sample_count": len(sample.rows),
+        # 采样失败 ≠ 这张表没有数据 —— 两个字段分开说，别让前端把失败画成空表
+        "sample_error": sample.error or None,
+        "rls_applied": sample.rls_applied,
     }
 
 
@@ -958,7 +1019,7 @@ _META_PROMPT = """你是 OctoEver 的数据库结构讲解助手。下面是当�
 
 
 async def _build_meta_result(question: str, tenant_id: str, datasource_id: str | None = None, db_name: str | None = None,
-                             db_names: list[str] | None = None) -> dict:
+                             db_names: list[str] | None = None, role: str = "") -> dict:
     """元数据问题：实时内省数据库表结构，不调 SQL 生成。
 
     - 泛指"有哪些表" → 全表清单（表名/列数/说明）；
@@ -973,6 +1034,10 @@ async def _build_meta_result(question: str, tenant_id: str, datasource_id: str |
     else:
         connector = get_connector(tenant_id, datasource_id, _db_name)
         tables = connector.get_all_tables_info()
+
+    # 🔴 列级权限（批 1-6）：元数据回答也在吐字段名 ⇒ 与 /schema 同一刀。
+    # 整表不可见时连表名都不出现（否则「看不到的列」会被间接描述出来）。
+    tables = _acl_tables(tables, tenant_id, role, datasource_id or "")
 
     # 多库：按库分组计数（保持选中库顺序），供 schema 摘要与 explanation 使用
     by_db: dict[str, list] = {}
@@ -1117,7 +1182,7 @@ async def natural_language_query(req: NLQueryRequest, request: Request):
                     return SQLResult(**chat_result)
             # 元数据问题：直接返回内省结果，不调 SQL 生成
             if intent == "meta":
-                return SQLResult(**await _build_meta_result(req.question, get_tenant(request), req.datasource_id, req.db_name, req.db_names))
+                return SQLResult(**await _build_meta_result(req.question, get_tenant(request), req.datasource_id, req.db_name, req.db_names, role=request.scope.get("role", "")))
 
             data = await run_pipeline(req, request_id, username=username, tenant_id=get_tenant(request),
                                       role=request.scope.get("role", "viewer"),
@@ -1181,7 +1246,7 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
                         await queue.put({"stage": "done", **chat_result})
                         return
                 if intent == "meta":
-                    meta_result = await _build_meta_result(req.question, get_tenant(request), req.datasource_id, req.db_name, req.db_names)
+                    meta_result = await _build_meta_result(req.question, get_tenant(request), req.datasource_id, req.db_name, req.db_names, role=request.scope.get("role", ""))
                     await queue.put({
                         "stage": "done", **meta_result,
                         "total_elapsed_ms": round((time.perf_counter()-t0)*1000),
@@ -1391,6 +1456,18 @@ async def execute_sql(req: ExecuteSQLRequest, request: Request):
 
     clean_rows = _clean_execute_rows(result)
 
+    # 🔴 列级权限出口（批 1-6）：直接执行也裁可见列（值层面的授权，不是改写用户 SQL）。
+    from ..utils.column_acl import hidden_columns_any_table as _hidden_any_exec
+    from ..utils.column_acl import trim_columns as _trim_cols_exec
+    from ..utils.column_acl import trim_rows as _trim_rows_exec
+    _out_cols = result.columns if result.success else []
+    _out_rows = clean_rows
+    _hidden_exec = _hidden_any_exec(get_tenant(request), role=role,
+                                    datasource_id=req.datasource_id or "", db_name=req.db_name or "")
+    if _hidden_exec and result.success:
+        _out_cols, _keep_exec = _trim_cols_exec(_out_cols, _hidden_exec)
+        _out_rows = _trim_rows_exec(_out_rows, _keep_exec)
+
     from ..utils.audit_log import audit
     detail = f"直接执行 SQL: {req.sql[:120]}"
     if _rls.applied:
@@ -1403,8 +1480,8 @@ async def execute_sql(req: ExecuteSQLRequest, request: Request):
         rls_applied=bool(_rls.applied),
         rls_rules=_rls.rule_details,
         executed=True,
-        columns=result.columns if result.success else [],
-        rows=clean_rows,
+        columns=_out_cols,
+        rows=_out_rows,
         row_count=result.row_count if result.success else 0,
         truncated=result.truncated if result.success else False,
         execution_error=result.error if not result.success else None,
@@ -1480,6 +1557,17 @@ async def execute_curated(req: ExecuteCuratedRequest, request: Request):
     result = await executor.execute_async(exec_sql)
     clean_rows = _clean_execute_rows(result)
 
+    # 🔴 列级权限出口：本端点没有数据源上下文 ⇒ 只有 `datasource="*"` 的规则参与（同 RLS 口径）
+    from ..utils.column_acl import hidden_columns_any_table as _hidden_any_cur
+    from ..utils.column_acl import trim_columns as _trim_cols_cur
+    from ..utils.column_acl import trim_rows as _trim_rows_cur
+    _out_cols = result.columns if result.success else []
+    _out_rows = clean_rows
+    _hidden_cur = _hidden_any_cur(tenant, role=role, datasource_id="", db_name="")
+    if _hidden_cur and result.success:
+        _out_cols, _keep_cur = _trim_cols_cur(_out_cols, _hidden_cur)
+        _out_rows = _trim_rows_cur(_out_rows, _keep_cur)
+
     from ..utils.audit_log import audit
     _detail = f"点选即查: {source_label}（{question[:50]}）"
     if _rls.applied:
@@ -1492,8 +1580,8 @@ async def execute_curated(req: ExecuteCuratedRequest, request: Request):
         rls_applied=bool(_rls.applied),
         rls_rules=_rls.rule_details,
         executed=True,
-        columns=result.columns if result.success else [],
-        rows=clean_rows,
+        columns=_out_cols,
+        rows=_out_rows,
         row_count=result.row_count if result.success else 0,
         truncated=result.truncated if result.success else False,
         execution_error=result.error if not result.success else None,

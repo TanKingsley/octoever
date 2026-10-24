@@ -321,6 +321,37 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
 
         conn.commit()
 
+    # 任务级血缘（批 1-2）：**只在本趟真的有行写进去之后**记边（`saved > 0`）。
+    # 🔴 只记作业自己声明的事实，⛔ 不解析 SQL。写失败已计数，绝不阻断落库。
+    if saved:
+        try:
+            from ..admin.lineage import (
+                crawl_ref, datasource_asset_ref, file_ref, safe_record_edge,
+            )
+
+            to_ref = datasource_asset_ref(tenant_id, datasource_id or "", target_table)
+            src_type = str(source.get("type") or "")
+            from_refs: list[str] = []
+            if src_type == "crawl":
+                ids = [s for s in (source.get("crawl_source_ids") or []) if s]
+                if not ids and (source.get("crawl_source_id") or "").strip():
+                    ids = [source.get("crawl_source_id").strip()]
+                from_refs = [crawl_ref(s) for s in ids]
+            elif src_type in ("file_upload", "existing_files"):
+                from_refs = [file_ref(f) for f in (source.get("file_ids") or []) if f]
+            elif src_type == "db_field" and source.get("table_name"):
+                # ⚠️ v1：`_read_db` 走空间默认连接 ⇒ 没有数据源上下文时按 `asset:space:…` 记。
+                from_refs = [datasource_asset_ref(
+                    tenant_id, source.get("datasource_id") or "", source["table_name"])]
+            # server_dir 等没有稳定标识的源：v1 不记边（⛔ 别编一个路径当 id）
+            for ref in from_refs:
+                safe_record_edge(tenant_id, "extraction", ref, to_ref,
+                                 task_id=str(task.id), stage="extraction")
+        except Exception as e:  # noqa: BLE001 血缘不许阻断落库
+            from ..admin.lineage import count_fail
+            count_fail("extraction")
+            emit_log("WARN", f"血缘记账失败（不影响落库）: {type(e).__name__}: {e}")
+
     # 「总表」视图（NL2SQL 可直接问答）：落地表全部列 + 结果表除 source_ref 外的列（`ext_` 前缀）。
     # 为什么不合表见 `landing_view` 模块头；失败降级 WARN —— 视图是查询便利层，不是数据真值。
     if landing and saved:

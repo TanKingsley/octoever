@@ -319,6 +319,7 @@ class FewShotRetriever:
         *,
         human_only: bool = True,
         min_similarity: float | None = None,
+        hidden_columns: set[str] | None = None,
     ) -> str:
         """检索并直接生成 prompt 文本。
 
@@ -337,6 +338,12 @@ class FewShotRetriever:
         examples = await self.retrieve(
             question, top_k=top_k, human_only=human_only, min_similarity=min_similarity
         )
+        # 🔴 列级权限（批 1-6）：示例 SQL 会逐字进提示词 —— 引用了当前角色看不见的列
+        # 就直接丢掉（⛔ 不脱敏后仍展示：脱敏挡值，挡不住「这列存在」）。
+        if hidden_columns and examples:
+            from ..utils.column_acl import references_hidden
+            examples = [ex for ex in examples
+                        if not references_hidden(getattr(ex, "sql", "") or "", hidden_columns)]
         if not examples:
             return ""
         lines = ["-- 以下是一些参考示例："]

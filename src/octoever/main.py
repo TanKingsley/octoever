@@ -469,6 +469,42 @@ app = FastAPI(
 )
 
 
+def _custom_openapi():
+    """在默认 schema 上补两种鉴权方案（**只声明，不改鉴权逻辑**）。
+
+    机器调用方看 `/openapi.json` 时应当能直接看出「两种凭据怎么带」：
+
+    - `HTTPBearer`：人用 JWT，`Authorization: Bearer eyJ...`（也兼容 httpOnly cookie）；
+    - `ApiKeyAuth`：集成用 key，`X-API-Key: oct_...`（与 `Authorization: Bearer oct_...` 等价）。
+
+    🔴 两者**不是**并列的第二套鉴权：最终都汇到 `TenantMiddleware` 那一处，
+    见 `middleware/tenant.py::dispatch`。scope（作用域）限制只对 API Key 生效。
+    """
+    if app.openapi_schema:
+        return app.openapi_schema
+    from fastapi.openapi.utils import get_openapi
+
+    schema = get_openapi(
+        title=app.title, version=app.version,
+        description=app.description, routes=app.routes,
+    )
+    schemes = schema.setdefault("components", {}).setdefault("securitySchemes", {})
+    schemes.setdefault("HTTPBearer", {
+        "type": "http", "scheme": "bearer", "bearerFormat": "JWT",
+        "description": "登录后的会话 JWT（Authorization: Bearer eyJ...）",
+    })
+    schemes.setdefault("ApiKeyAuth", {
+        "type": "apiKey", "in": "header", "name": "X-API-Key",
+        "description": "机器凭据（oct_...）。可为每把 key 限定作用域；"
+                       "未限定 = 不限端点。",
+    })
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = _custom_openapi
+
+
 @app.get("/healthz")
 async def healthz() -> dict:
     """根路径轻量存活探针（liveness）：进程活着即 200，不查 DB / Chroma / Embedding。

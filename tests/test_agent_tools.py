@@ -1085,9 +1085,22 @@ class _FakeStore:
 def _wire_schema(monkeypatch, connector, store=None):
     import octoever.api.deps as deps
     import octoever.utils.datasource_store as ds_mod
+    import octoever.utils.sample_rows as sr
 
     monkeypatch.setattr(deps, "get_connector", lambda *a, **k: connector)
     monkeypatch.setattr(ds_mod, "get_datasource_store", lambda: store or _FakeStore())
+
+    # 批 1-5：样例不再直调连接器，改走 `utils/sample_rows.fetch_sample`（RLS → executor → 脱敏）。
+    # 这一组用例测的是**工具的白名单与排版**，治理链在 `test_sample_governance.py` 里单独测
+    # ⇒ 这里替掉 `fetch_sample`，同时保留 `conn.calls` 的形状（旧断言继续有意义）。
+    async def _fake_fetch(*, table, limit=5, **kw):
+        connector.calls.append(("sample", table, limit))
+        if table == "boom_table":
+            return sr.SampleResult(error=f"非法表名: {table}")
+        rows = connector._samples.get(table)
+        return sr.SampleResult(rows=rows or [])
+
+    monkeypatch.setattr(sr, "fetch_sample", _fake_fetch)
 
 
 @pytest.mark.asyncio

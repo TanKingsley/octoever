@@ -11,7 +11,7 @@
 | `kb_search` | `DocStore.test_retrieve`（**纯检索，零 LLM**） | `_build_rag_answer`（内部还会再调 2 次 LLM） |
 | `kb_list` | 直接查 `KnowledgeBase` 行 | —— |
 | 🆕 `schema_describe` | `get_connector(...)` + `get_all_tables_info()`（**走连接器的内省缓存**） | 向量索引、语义检索 |
-| 🆕 `schema_preview` | 同上 + `get_table_sample()`（**走 5 分钟采样缓存**） | —— |
+| 🆕 `schema_preview` | 同上 + `utils/sample_rows.fetch_sample()`（RLS → executor → 出口脱敏） | 连接器的采样缓存（已不再使用，见批 1-5） |
 | 🆕 `describe_capabilities` | `tenant_features.is_enabled`（**与 `require_module` 同一判据**） | 语义包那半段（`skill_packs` 不在 import 白名单里） |
 | 🆕 `sources_list` | 回环 `GET /api/v1/crawl/sources`（**脱敏在路由里**） | 全量配置块（只取"在不在"要的几个字段） |
 | 🆕 `crawl_quota` | 回环 `GET /api/v1/crawl/quota` | —— |
@@ -29,6 +29,9 @@
 * **薄闸门 → 直调**（本文件）：`schema_describe` / `schema_preview` / `describe_capabilities`
   的模块半段。它们要复刻的东西是**零** —— 无脱敏、无审计、无独立模块闸门
   （`api.deps` / `db` / `utils` 本来就在 `agent/` 的 import 白名单里）。
+  ⚠️ **`schema_preview` 的采样半段是个例外**（批 1-5）：它要复刻 RLS + 出口脱敏，
+  所以不再直调连接器，改走 `utils/sample_rows.fetch_sample()` —— 那一层**只出 SELECT、
+  只接受表名**，不是「能跑任意 SQL」的共享闸门，D10 的红线仍然成立。
 * **厚闸门 → 回环**（`agent/loopback.py`）：其余全部。四项闸门（模块 / 角色 / 脱敏 / 审计）
   实测都存在，直调等于在 agent 侧重写一遍，而其中**脱敏漏了 = 真实凭据进模型上下文**。
 
@@ -535,6 +538,19 @@ async def _schema_describe(args: dict, ctx) -> str:
         logger.warning(f"[agent] schema_describe 失败: {e}")
         return f"读取数据库表结构失败：{e}"
 
+    # 🔴 列级权限（批 1-6）：本工具的产物直接进模型上下文 ⇒ 与 /schema 同一刀。
+    # 整表列全被裁 ⇒ 这张表对该角色不存在（连表名都不出现）。
+    from ..utils.column_acl import filter_table_info
+    _visible = []
+    for _t in tables:
+        _info, _ = filter_table_info(
+            _t, tenant_id=ctx.tenant_id, role=ctx.role,
+            datasource_id=ctx.datasource_id or "",
+            db_name=ctx.db_name or getattr(_t, "db_name", "") or "")
+        if _info is not None:
+            _visible.append(_info)
+    tables = _visible
+
     if not tables:
         return ("当前数据源里没有可查询的表。可能是库是空的，"
                 "也可能是「表范围」白名单把这些表都排除了。")
@@ -585,21 +601,53 @@ async def _schema_preview(args: dict, ctx) -> str:
                 "也可能它不在本数据源已配置的「表范围」白名单里。"
                 "请先用 schema_describe 看清单里的准确表名。")
 
-    try:
-        if target.db_name:
-            from ..db.connector import split_qualified
+    # 🔴 列级权限（批 1-6）：列清单与样例行都必须按角色裁，否则模型会看到隐藏列的
+    # 名字与值。整表列全被裁 ⇒ 与该表不存在同口径（⛔ 不说「存在但你看不到」）。
+    from ..utils.column_acl import filter_table_info
+    _visible_target, _ = filter_table_info(
+        target, tenant_id=ctx.tenant_id, role=ctx.role,
+        datasource_id=ctx.datasource_id or "",
+        db_name=ctx.db_name or getattr(target, "db_name", "") or "")
+    if _visible_target is None:
+        return (f"没有找到名为「{table_name}」的表。可能是表名写错了，"
+                "也可能它不在本数据源已配置的「表范围」白名单里。"
+                "请先用 schema_describe 看清单里的准确表名。")
+    target = _visible_target
+    _visible_cols = [str(c.get("name") or "") for c in (target.columns or [])]
 
-            _qdb, _tbl = split_qualified(target.qualified_name)
-            rows = connector.get_table_sample_qualified(_qdb, _tbl, limit=_PREVIEW_ROWS) or []
-        else:
-            # 走连接器自带的 5 分钟采样缓存（与 REST 预览共用同一份缓存）
-            rows = connector.get_table_sample(target.name, limit=_PREVIEW_ROWS) or []
+    # 🔴 样例走治理链（批 1-5）：RLS → executor → 出口脱敏。
+    # 旧实现直调 `connector.get_table_sample*()`，那条 SQL 在连接层拼并执行，
+    # 三条治理一条都不走，且共用一份**键只有表名**的空间级缓存
+    # （A 的行会喂给 B）。`connector` 仍用于上面的白名单匹配，采样不再经过它。
+    sample_note = ""
+    try:
+        from ..utils.sample_rows import fetch_sample
+
+        sample = await fetch_sample(
+            tenant_id=ctx.tenant_id,
+            username=ctx.username,
+            role=ctx.role,
+            table=target.qualified_name,
+            datasource_id=ctx.datasource_id or "",
+            db_name=None if ctx.db_names else ctx.db_name,
+            db_names=ctx.db_names,
+            limit=_PREVIEW_ROWS,
+            visible_columns=_visible_cols,
+        )
     except Exception as e:  # noqa: BLE001 —— 采样失败不该让整个工具失败
         logger.warning(f"[agent] schema_preview 采样失败 {table_name}: {e}")
         rows = []
         sample_note = f"（取样例数据失败：{e}）"
     else:
-        sample_note = ""
+        rows = sample.rows
+        if sample.blocked:
+            # 🔴 被行级权限拒绝时必须**说出来**：写成「没有数据」会让模型
+            #    认定这张表是空的，进而向用户谎报。
+            rows = []
+            sample_note = f"（样例数据被行级权限拒绝：{sample.blocked}）"
+        elif sample.error:
+            rows = []
+            sample_note = f"（取样例数据失败：{sample.error}）"
 
     cols = [str(c.get("name")) for c in (target.columns or [])]
     lines = [f"表 {target.qualified_name}，共 {len(cols)} 个字段："]

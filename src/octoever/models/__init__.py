@@ -23,6 +23,9 @@ from . import agent       # noqa: F401
 from . import agent_eval  # noqa: F401
 from . import nl2sql_eval  # noqa: F401
 from . import agent_memory  # noqa: F401
+# 资产台账（批 1）。🔴 漏了这一行 ⇒ create_all 不建 `data_assets`，而症状会落在
+# 第一次打开数据地图时（接口 500），跟建表时机**看起来毫无关系**。
+from . import catalog  # noqa: F401
 # 🔴 会话附件（A1a/A1b）。**漏了这一行不会在建表时报错，而是在很久以后**：
 # 表注册进 `Base.metadata` 的时机变成"第一次有人 import 到它"（`agent.attachments`
 # 是懒 import 进 `conversation_store` 的）—— 于是 `create_all` 那时早就跑完了，

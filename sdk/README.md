@@ -32,6 +32,32 @@ preview = client.preview_table("orders")
 health = client.health()
 ```
 
+## 指标服务（机器集成推荐）
+
+不让调用方拼 SQL：指标口径由服务端语义层维护（`expr / default_table / default_filter`），
+取数时自动做**行级权限注入 → 成本防护 → 出口脱敏**。
+
+```python
+from octoever_sdk import Client
+
+# 机器凭据：X-API-Key。scopes 为空 = 不限制；
+# 收窄后只能调映射过的端点（metrics:read / query / assets:read）。
+client = Client("https://your-server", api_key="oct_...")
+
+for m in client.metrics.list()["metrics"]:          # 只见当前凭据可见的指标
+    print(m["id"], m["name"], m["definition"])
+
+data = client.metrics.query(
+    "sales_amount",
+    dimensions=["region"],
+    time_range={"field": "order_date", "start": "2026-10-01", "end": "2026-10-25"},
+    limit=100,
+)
+print(data["columns"], data["rows"], data["masked_columns"])
+```
+
+> 列表**不下发** `expr`：SQL 是服务端的实现细节，要数就调 `query`。
+
 ## DML 增删改
 
 ```python

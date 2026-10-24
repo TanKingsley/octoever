@@ -222,7 +222,9 @@ class _Masker:
     def __init__(self, hit: bool = True):
         self.hit = hit
 
-    def apply_with_report(self, columns, rows, config_override=None):
+    def apply_with_report(self, columns, rows, config_override=None, *, role_level=None):
+        # ⚠️ 签名必须跟真身一致（批 1-3 起多一个只读的 `role_level`）：
+        # 少一个形参 ⇒ 管线里那层 try/except 把 TypeError 吞掉 ⇒ 审计静默退回纯文本。
         report = (MaskReport(rules={"phone": "手机号"}, masked_columns=["phone"],
                              masked_rows=len(rows)) if self.hit else MaskReport())
         return rows, report

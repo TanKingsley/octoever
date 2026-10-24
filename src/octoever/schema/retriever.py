@@ -380,21 +380,44 @@ class SchemaRetriever:
         logger.info(f"Retrieve: 最终召回表 ({len(tables)}): {', '.join(t.name for t in tables)}")
         return tables
 
-    async def retrieve_prompt(self, question: str, top_k: int = 8) -> str:
-        """检索相关表并直接生成 prompt 文本（含样例数据）。"""
+    async def retrieve_prompt(self, question: str, top_k: int = 8, role: str = "") -> str:
+        """检索相关表并直接生成 prompt 文本（含样例数据）。
+
+        🔴 **有 RLS 策略的空间不带样例**（批 1-5，`docs/archive/preview-sample-governance-design.md` §6）：
+        本函数拿不到用户身份，没法逐角色注入；而掩码后的样例对模型没有教学价值。
+        ⛔ 不要在这里「补一个默认角色」绕过 —— 那会让某个角色的数据进别人的提示词。
+
+        🔴 **列级权限（批 1-6）在这里裁，不是出口才裁**：模型看得见的列就是它能写的列。
+        `role=""` 表示**最严**（没传角色的调用点宁可少给一列）。逐角色裁会让 LLM
+        前缀缓存按角色劈开 —— 这是列权限的固有代价（安全面，与样例的取舍方向相反）。
+        样例必须用**同一组下标**裁：`to_prompt_text` 按位置把列和值配对。
+        """
         tables = await self.retrieve(question, top_k=top_k)
         from ..db.tenant_connector import get_connector
+        from ..utils.column_acl import filter_table_info, trim_samples
+        from ..utils.sample_rows import rls_restricts_samples
         if self._db_names:
             connector = get_connector(self._tenant_id, self._datasource_id, None, self._db_names)
         else:
             connector = get_connector(self._tenant_id, self._datasource_id, self._db_name)
+        allow_samples = settings.schema_sample_rows > 0
+        if allow_samples and rls_restricts_samples(self._tenant_id, self._datasource_id):
+            allow_samples = False
         lines: list[str] = []
         for t in tables:
+            visible, keep = filter_table_info(
+                t, tenant_id=self._tenant_id, role=role,
+                datasource_id=self._datasource_id or "",
+                db_name=self._db_name or "",
+            )
+            if visible is None:
+                # 整表列全被裁 ⇒ 这张表对该角色不存在，连表名都不该出现
+                continue
             sample = None
-            if settings.schema_sample_rows > 0:
+            if allow_samples:
                 if self._db_names:
                     sample = connector.get_table_sample_qualified(t.db_name, t.name, limit=settings.schema_sample_rows)
                 else:
                     sample = connector.get_table_sample(t.name, limit=settings.schema_sample_rows)
-            lines.append(t.to_prompt_text(sample_rows=sample))
+            lines.append(visible.to_prompt_text(sample_rows=trim_samples(sample, keep)))
         return "\n".join(lines)

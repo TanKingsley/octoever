@@ -176,6 +176,38 @@ class TestSchemaRetriever:
         assert calls and all(lim == 2 for _, lim in calls), f"应按 limit=2 采样: {calls}"
 
     @pytest.mark.asyncio
+    async def test_retrieve_prompt_drops_samples_when_rls_active(self, retriever, monkeypatch):
+        """🔴 有行级权限策略 ⇒ schema 提示词**不带样例行**（批 1-5 设计稿 §6）。
+
+        理由：本函数拿不到用户身份，没法逐角色注入；而掩码后的样例对模型没有教学价值。
+        变异：删掉 `retriever.py` 里 `if allow_samples and rls_restricts_samples(...)` 那段
+        ⇒ 本用例红（样例又进了提示词）。
+        """
+        from octoever.config import settings as _s
+        import octoever.utils.sample_rows as sr
+
+        calls: list[str] = []
+
+        class _FakeConnector:
+            def get_all_tables_info(self, use_cache=True):
+                return SAMPLE_TABLES
+
+            def get_table_sample(self, name, limit=3):
+                calls.append(name)
+                return [["Alice", "alice@example.com"]]
+
+        monkeypatch.setattr("octoever.db.tenant_connector.get_connector",
+                            lambda *a, **k: _FakeConnector())
+        await retriever.index_tables(SAMPLE_TABLES)
+
+        monkeypatch.setattr(_s, "schema_sample_rows", 2)
+        monkeypatch.setattr(sr, "rls_restricts_samples", lambda *a, **k: True)
+
+        prompt = await retriever.retrieve_prompt("user email", top_k=3)
+        assert "-- 样例:" not in prompt, prompt
+        assert calls == [], f"有 RLS 时不应采样，实际 {len(calls)} 次"
+
+    @pytest.mark.asyncio
     async def test_stale_handle_self_heal(self, retriever):
         """孤儿句柄自愈：集合被外部删库后，旧句柄 query 抛 NotFound，应自动刷新并重试而非抛错。"""
         name = retriever._collection_name

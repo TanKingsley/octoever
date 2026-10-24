@@ -626,6 +626,25 @@ async def persist_crawl_results(tenant_id: str, source: dict, items: list[dict],
             except Exception as e:
                 emit("WARN", f"版本快照失败: {e}")
 
+            # 任务级血缘（批 1-2）：**落库成功之后**才记，外部 sink（只写不查）不记。
+            # 🔴 safe_record_edge 永不抛 ⇒ 血缘坏了也不许让抓取失败；失败已计数。
+            if not is_inline:
+                try:
+                    from ..admin.lineage import (
+                        crawl_ref, datasource_asset_ref, safe_record_edge,
+                    )
+
+                    safe_record_edge(
+                        tenant_id, "crawl_landing",
+                        crawl_ref(sid),
+                        datasource_asset_ref(tenant_id, datasource_id or "", target_table),
+                        task_id=sid, run_id=str(task_id), stage="crawl_landing",
+                    )
+                except Exception as e:  # noqa: BLE001 导入/拼 ref 失败同样不许阻断落库
+                    from ..admin.lineage import count_fail
+                    count_fail("crawl_landing")
+                    logger.debug("[crawl][%s] 血缘记账失败: %s", sid, e)
+
             # 「总表」视图刷新：视图的列卡在**建视图那一刻**（`c.*` 也会展开），本趟新增的
             # 自定义字段不刷新就看不到。结果表还没跑过时 refresh 自己会跳过。
             # 失败只 debug：视图是查询便利层，⛔ 不能让爬虫落库为它报错。

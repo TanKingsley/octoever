@@ -553,7 +553,7 @@ app.component('schema-panel', {
               </tbody>
             </table>
           </div>
-          <div v-else style="padding:24px;text-align:center;background:var(--bg);border-radius:8px;color:var(--text-muted);font-size:12px"><span v-html="Icons.alert" style="color:var(--text-muted);margin-right:4px"></span>表为空或暂无样例数据</div>
+          <div v-else style="padding:24px;text-align:center;background:var(--bg);border-radius:8px;color:var(--text-muted);font-size:12px"><span v-html="Icons.alert" style="color:var(--text-muted);margin-right:4px"></span>{{ previewData.sample_error ? ('样例数据加载失败：' + previewData.sample_error) : '表为空或暂无样例数据' }}</div>
         </div>
       </div>
       <div v-if="previewLoad" style="text-align:center;padding:40px"><span class="spinner"></span></div>
@@ -3033,7 +3033,15 @@ app.component('ds-catalog-modal', {
     // 字段标注（P0-4）：editing = 正在编辑的**列名**（所属表取 cur）；空串 = 收起
     editing:'', annSaving:false, annError:'',
     annForm:{ description:'', enumText:'', min:'', max:'' },
-    annImportMsg:'', annLint:null }; },
+    annImportMsg:'', annLint:null,
+    // 列级权限（批 1-6 批 B）：acl = 整份策略；aclRoles = 当前编辑列的勾选（未配置 = 全角色）
+    acl:null, aclLoaded:false, aclError:'', aclMsg:'', aclEditError:'', aclSaving:false,
+    aclOverview:false, aclRoles:[], aclImportMsg:'', aclDeleteArm:'', aclArmTimer:null,
+    // 资产台账（批 1）：assetEditing = 正在编辑当前表的登记信息
+    assetEditing:false, assetSaving:false, assetError:'', assetMsg:'',
+    assetForm:{ owner:'', description:'', tags:'', status:'active' },
+    // 任务级血缘（批 1-2）：linDir 空串 = 收起
+    linDir:'', linLoading:false, linError:'', linGraph:null }; },
   computed: {
     filtered() {
       const q = (this.search || '').toLowerCase();
@@ -3041,11 +3049,86 @@ app.component('ds-catalog-modal', {
       return this.tables.filter(t => (t.name||'').toLowerCase().includes(q) || (t.comment||'').toLowerCase().includes(q));
     },
     cur() { return this.tables.find(t => t.name === this.selected) || null; },
+    /* 🔴 `null` = 台账里没有这一行（本次未写入/未登记）；⛔ 别把它说成「读取失败」，
+       那是整批都失败的情形（此时每张表都是 null，界面会由「同步资产」给出重试入口）。 */
+    curAsset() { return (this.cur && this.cur.asset) || null; },
+    /* 🔴 必须是 computed（methods 在模板里是函数 ⇒ 恒真）。失效链路要如实标出来 */
+    linHasStale() {
+      const g = this.linGraph;
+      return !!(g && (g.edges || []).some(e => e.status === 'stale'));
+    },
     curRefs() { return (this.cur && this.refs[this.cur.name]) || {}; },
     annEnumCount() { return this.parseEnumText().length; },
     /* 正在编辑的那一列（清除按钮要判它，⛔ 不是判 `cur` 这张表 —— 表上没有 annotation 键） */
     editCol() {
       return ((this.cur && this.cur.columns) || []).find(c => c.name === this.editing) || null;
+    },
+    /* ---- 列级权限（批 1-6 批 B）---- */
+    aclAllRoles() { return (this.acl && this.acl.available_roles) || []; },
+    aclBypassRoles() { return (this.acl && this.acl.admin_bypass_roles) || []; },
+    /* 旁路被关掉 = 管理员也被裁剪。⛔ 别把「没有旁路」读成「读不到配置」（后者 acl 为 null） */
+    aclAdminRestricted() {
+      return !!(this.acl && Array.isArray(this.acl.admin_bypass_roles)
+        && this.acl.admin_bypass_roles.length === 0);
+    },
+    /* 当前库：`load()` 之前 `dbName` 还是空的，单库数据源要回落到 `ds.db_name` */
+    aclDb() { return this.dbName || (this.ds && this.ds.db_name) || ''; },
+    aclBrokenReason() {
+      return (this.acl && this.acl.broken) ? (this.acl.broken_reason || '配置不可用') : '';
+    },
+    aclStatus() {
+      if (!this.acl) return this.aclLoaded ? '未知' : '读取中…';
+      if (this.acl.broken) return '配置损坏';
+      return this.acl.enabled
+        ? ('已启用 · ' + ((this.acl.rules || []).length) + ' 条规则')
+        : '已停用 · 全部角色可见';
+    },
+    /* 状态药丸：颜色承担「正常 / 停用 / 坏了」三态，文字仍由 aclStatus 给（⛔ 别只靠颜色） */
+    aclStatusStyle() {
+      if (!this.acl || this.acl.broken) return { color: '#dc2626', borderColor: '#dc2626', background: 'rgba(220,38,38,.08)' };
+      if (this.acl.enabled) return { color: '#059669', borderColor: '#059669', background: 'rgba(5,150,105,.08)' };
+      return { color: 'var(--text-dim)', borderColor: 'var(--border)', background: 'transparent' };
+    },
+    /* 工具栏入口：把「有 N 条规则」写在按钮上 —— 否则这条功能点过一次就再也想不起来 */
+    aclEntryLabel() {
+      if (!this.aclLoaded) return '列权限';
+      const n = (this.acl && this.acl.rules || []).length;
+      return '列权限' + (n ? (' · ' + n) : '') + (this.acl && this.acl.broken ? ' ⚠' : '');
+    },
+    /* 角色按钮：标出旁路角色（它们始终可见，勾不勾都不影响） */
+    aclRoleChips() {
+      const bypass = new Set(this.aclBypassRoles);
+      return this.aclAllRoles.map(r => ({ ...r, bypass: bypass.has(r.id) }));
+    },
+    /* 编辑面板的实时结论（勾选之后立刻能看到「谁看不见这一列」） */
+    aclEditSummary() {
+      const all = this.aclAllRoles.map(r => r.id);
+      const chosen = all.filter(id => this.aclRoles.includes(id));
+      if (!all.length) return '角色清单未加载';
+      if (chosen.length === all.length) return '全部角色可见（未限制）';
+      if (!chosen.length) return '没有任何角色可见（谁会看不到？所有人）—— 这种状态无法保存';
+      const names = this.aclAllRoles.filter(r => chosen.includes(r.id)).map(r => r.name);
+      return '仅 ' + names.join('、') + ' 可见；其余角色看不到这一列';
+    },
+    /* 总览按「数据源 → 库 → 表 → 列」稳定排序（⛔ 不依赖 JSON 里的顺序） */
+    aclRulesView() {
+      const key = r => [r.datasource || '', r.db || '', r.table || '', r.column || ''].join('\u0000');
+      return ((this.acl && this.acl.rules) || []).slice().sort((a, b) => key(a).localeCompare(key(b)));
+    },
+    /* 规则是否作用于「当前数据源 + 当前库」：空 = 平台级/全库（与后端 apply 同口径） */
+    aclScopedRules() {
+      if (!this.cur || !this.editing) return [];
+      const ds = (this.ds && this.ds.id) || '', db = this.aclDb;
+      return ((this.acl && this.acl.rules) || []).filter(r =>
+        r.table === this.cur.name && r.column === this.editing &&
+        (r.datasource || '') === ds && (r.db || '') === db);
+    },
+    /* 更宽的规则（平台级 / 全库）也管这一列，但⛔ 不归这个编辑器管 —— 只提示，不吞改 */
+    aclBroaderCount() {
+      if (!this.cur || !this.editing || !this.acl) return 0;
+      return ((this.acl.rules) || []).filter(r =>
+        r.table === this.cur.name && r.column === this.editing &&
+        this.aclRuleApplies(r) && !this.aclRuleIsScoped(r)).length;
     },
     refRows() {
       const r = this.curRefs;
@@ -3129,11 +3212,122 @@ app.component('ds-catalog-modal', {
       return bits.length ? bits.join('；') : '—';
     },
     /* 换表必须收起编辑器：`editing` 只存列名，跟着换表会指到另一张表的同名列上 */
-    pickTable(name) { this.selected = name; this.editing = ''; this.annError = ''; },
+    pickTable(name) {
+      this.selected = name; this.editing = ''; this.annError = '';
+      this.assetEditing = false; this.assetError = '';
+      // 血缘图属于「上一张表」⇒ 换表必须收起，⛔ 别让新表显示旧图
+      this.linDir = ''; this.linGraph = null; this.linError = '';
+    },
+
+    /* ---- 资产台账（批 1）--------------------------------------------- */
+
+    assetStatusLabel(s) {
+      return ({ active:'在用', deprecated:'停用', missing:'未发现' })[s] || (s || '—');
+    },
+    openAsset() {
+      const a = this.curAsset;
+      if (!a) return;
+      this.assetEditing = true; this.assetError = '';
+      this.assetForm = { owner: a.owner || '', description: a.description || '',
+                         tags: a.tags || '', status: a.status || 'active' };
+    },
+    cancelAsset() { this.assetEditing = false; this.assetError = ''; },
+    async saveAsset() {
+      const a = this.curAsset;
+      if (!a || this.assetSaving) return;
+      this.assetSaving = true; this.assetError = '';
+      try {
+        const r = await fetch('/api/v1/admin/catalog/assets/' + a.id, {
+          method: 'PUT', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(this.assetForm),
+        });
+        let d = {};
+        try { d = await r.json(); } catch(_) {}
+        if (!r.ok) { this.assetError = (d && d.detail) || ('HTTP ' + r.status); return; }
+        // 就地刷新当前行：重拉整个目录要去连数据库内省，改一行不该有那个代价
+        if (this.cur) this.cur.asset = d;
+        this.assetEditing = false;
+        this.assetMsg = '已保存登记信息：' + (this.cur ? this.cur.name : '');
+      } catch(e) {
+        this.assetError = '请求失败：' + e.message;
+      } finally {
+        this.assetSaving = false;
+      }
+    },
+    /* ---- 任务级血缘（批 1-2）----------------------------------------- */
+
+    /* 引用短名：`asset:` 去掉前缀保留「数据源:库.表」；crawl/file 直说是什么 */
+    linShort(ref) {
+      if (!ref) return '';
+      if (ref.startsWith('crawl:')) return '采集源 ' + ref.slice(6);
+      if (ref.startsWith('file:')) return '文件 ' + ref.slice(5);
+      if (ref.startsWith('asset:')) return ref.slice(6) || ref;
+      return ref;
+    },
+    async toggleLineage(dir) {
+      if (this.linDir === dir) { this.linDir = ''; this.linGraph = null; this.linError = ''; return; }
+      const a = this.curAsset;
+      if (!a) return;
+      this.linDir = dir; this.linLoading = true; this.linError = ''; this.linGraph = null;
+      try {
+        const r = await fetch('/api/v1/admin/catalog/assets/' + a.id +
+          '/lineage?direction=' + dir + '&depth=3');
+        let d = {};
+        try { d = await r.json(); } catch(_) {}
+        if (!r.ok) { this.linError = (d && d.detail) || ('HTTP ' + r.status); return; }
+        this.linGraph = d;
+      } catch(e) {
+        this.linError = '请求失败：' + e.message;
+      } finally {
+        this.linLoading = false;
+      }
+    },
+    /* 🔴 图的 `truncated` 必须如实说出来 —— 截断过的图看起来和完整的图一模一样 */
+    linNodes() {
+      const g = this.linGraph;
+      if (!g) return [];
+      return (g.nodes || []).filter(n => n.ref !== g.root);
+    },
+
+    /* 全量同步：会按真实表清单标 missing（🔴 只在这个入口做，目录页永远不标） */
+    async syncAssets() {
+      if (this.assetSaving) return;
+      this.assetSaving = true; this.assetMsg = ''; this.assetError = '';
+      try {
+        const r = await fetch('/api/v1/admin/catalog/sync', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ datasource_id: this.ds.id }),
+        });
+        let d = {};
+        try { d = await r.json(); } catch(_) {}
+        if (!r.ok) { this.assetError = (d && d.detail) || ('HTTP ' + r.status); return; }
+        const rows = d.results || [];
+        const failed = rows.filter(x => !x.ok);
+        const missing = rows.reduce((n, x) => n + (x.missing || 0), 0);
+        const created = rows.reduce((n, x) => n + (x.created || 0), 0);
+        if (failed.length) {
+          // 失败要如实说是哪个库、什么错，⛔ 别汇总成「部分失败」
+          this.assetError = '同步失败：' + failed.map(x => (x.db_name || '—') + ' — ' + x.error).join('；');
+        }
+        const skipped = d.skipped || [];
+        this.assetMsg = '同步完成：新增 ' + created + '，标为未发现 ' + missing
+          + (skipped.length ? '，跳过 ' + skipped.length + ' 个需先选库的数据源' : '');
+        await this.load(false);      // 台账行变了 ⇒ 重取（走缓存，不重新内省）
+      } catch(e) {
+        this.assetError = '请求失败：' + e.message;
+      } finally {
+        this.assetSaving = false;
+      }
+    },
     openAnn(c) {
       const a = this.annOf(c);
       this.editing = c.name;
       this.annError = '';
+      this.aclEditError = ''; this.aclMsg = '';
+      this.aclRoles = [];
+      // 没读到就再读一次：失败后用户点「编辑」是最自然的**重试入口**（⛔ 别让他只能关弹层重开）
+      if (!this.aclLoaded) this.loadAcl();
+      this.initAclRoles();
       this.annForm = {
         description: a.description || '',
         enumText: (a.enum_values || []).join('\n'),
@@ -3141,7 +3335,10 @@ app.component('ds-catalog-modal', {
         max: (a.range && a.range.max) || '',
       };
     },
-    cancelAnn() { this.editing = ''; this.annError = ''; },
+    cancelAnn() {
+      this.editing = ''; this.annError = '';
+      this.aclEditError = ''; this.aclMsg = '';
+    },
     /* FastAPI 的 422 `detail` 是**数组**，直接插值到模板里会渲染成一坨 JSON（用户看不懂）。
        这里把每项压成「字段：原因」。⛔ 别为了好看把 detail 整个丢掉 —— 它是唯一线索。 */
     annDetailText(d) {
@@ -3250,11 +3447,288 @@ app.component('ds-catalog-modal', {
       }
       this.annSaving = false;
     },
+
+    /* ---- 列级权限（批 1-6 批 B）--------------------------------------- */
+
+    aclRoleName(id) {
+      const r = this.aclAllRoles.find(x => x.id === id);
+      return r ? r.name : id;
+    },
+    aclRuleRolesText(rule) {
+      const names = (rule.allow_roles || []).map(x => this.aclRoleName(x));
+      return names.length ? names.join('、') : '（谁都不给）';
+    },
+    /* 角色按钮的选中态：⛔ 不用背景色混色（深色主题下会糊），选中 = 主色边框 + 主色字 + 加粗 + ✓ 前缀 */
+    aclChipStyle(r) {
+      if (!this.aclRoles.includes(r.id)) {
+        return { borderColor: 'var(--border)', color: 'var(--text-dim)', fontWeight: '400', opacity: r.bypass ? '.75' : '1' };
+      }
+      return { borderColor: 'var(--primary)', color: 'var(--primary)', fontWeight: '600' };
+    },
+    /* 规则是否**精确**落在「当前数据源 + 当前库」这一层（只有这一层归编辑器管） */
+    aclRuleIsScoped(r) {
+      return (r.datasource || '') === ((this.ds && this.ds.id) || '')
+          && (r.db || '') === this.aclDb;
+    },
+    /* 规则是否**作用于**当前上下文（空 = 平台级/全库；已知且不同 = 不作用） */
+    aclRuleApplies(r) {
+      const ds = (this.ds && this.ds.id) || '', db = this.aclDb;
+      if (r.datasource && r.datasource !== ds) return false;
+      if (r.db && r.db !== db) return false;
+      return true;
+    },
+    /* 列明细表里「可见角色」那一格：未配置/已停用 = 全部（灰），受限 = 角色名（琥珀） */
+    aclColSummary(name) {
+      if (!this.aclLoaded || !this.acl) return '—';
+      if (this.acl.broken) return '—';
+      if (!this.acl.enabled) return '全部';
+      const all = this.aclAllRoles.map(r => r.id);
+      const granted = new Set();
+      // 按当前表 + 这一列收集所有**作用于当前上下文**的规则
+      (this.acl.rules || []).forEach(r => {
+        if (!this.cur || r.table !== this.cur.name || r.column !== name) return;
+        if (!this.aclRuleApplies(r)) return;
+        (r.allow_roles || []).forEach(x => granted.add(x));
+      });
+      if (!granted.size) return '全部';
+      if (all.length && all.every(id => granted.has(id))) return '全部';
+      return this.aclAllRoles.filter(r => granted.has(r.id)).map(r => r.name).join('、')
+        || '（谁都不给）';
+    },
+    /* 列明细里那一格的颜色：受限 = 琥珀（与「采集落地表」同一档），其余走弱化色 */
+    aclColStyle(name) {
+      const s = this.aclColSummary(name);
+      return (s === '—' || s === '全部') ? { color: 'var(--text-dim)' } : { color: '#d97706', fontWeight: '600' };
+    },
+    aclColTitle(name) {
+      const summary = this.aclColSummary(name);
+      if (summary === '—') return this.aclError ? ('列权限读取失败：' + this.aclError) : '列权限配置损坏';
+      if (summary === '全部') return '全部角色可见（未配置列级限制）';
+      return '可见：' + summary + ' · 管理员旁路角色不受限';
+    },
+    async loadAcl() {
+      // 挂载与「编辑」两个入口都可能触发，⛔ 别让一次点击打两次请求（_ 前缀 = 非响应式，模板不用）
+      if (this._aclLoading) return;
+      this._aclLoading = true;
+      try {
+        const r = await fetch('/api/v1/column-acl');
+        let d = {};
+        try { d = await r.json(); } catch(_) {}
+        if (!r.ok) {
+          // 403（没有 masking_config）也走这里 —— 如实显示，⛔ 别静默当成「没有规则」
+          this.acl = null; this.aclLoaded = false;
+          this.aclError = (d && d.detail) || ('HTTP ' + r.status);
+          return;
+        }
+        this.acl = d; this.aclLoaded = true; this.aclError = '';
+        // 策略读得比「打开编辑器」晚 ⇒ 补一次勾选状态（否则勾选框会停在空数组上）
+        if (this.editing) this.initAclRoles();
+      } catch(e) {
+        this.aclLoaded = false;
+        this.aclError = e.message;
+      } finally {
+        this._aclLoading = false;
+      }
+    },
+    openAclOverview() {
+      this.aclOverview = !this.aclOverview;
+      this.aclImportMsg = ''; this.aclEditError = '';
+      if (this.aclOverview && !this.aclLoaded) this.loadAcl();
+    },
+    /* 未配置（本层没有规则）= 全角色可见；有规则 = 取并集 */
+    initAclRoles() {
+      const all = this.aclAllRoles.map(r => r.id);
+      const scoped = this.aclScopedRules;
+      if (!scoped.length) { this.aclRoles = all.slice(); return; }
+      const granted = new Set();
+      scoped.forEach(r => (r.allow_roles || []).forEach(x => granted.add(x)));
+      this.aclRoles = all.filter(id => granted.has(id));
+    },
+    toggleAclRole(id) {
+      const i = this.aclRoles.indexOf(id);
+      if (i >= 0) this.aclRoles.splice(i, 1);
+      else this.aclRoles.push(id);
+    },
+    newAclRuleId() {
+      const slug = [this.ds && this.ds.id, this.aclDb, this.cur && this.cur.name, this.editing]
+        .map(x => String(x == null ? '' : x).replace(/[^\w-]/g, '_')).join('_');
+      return 'col_' + slug + '_' + Date.now().toString(36);
+    },
+    async _putAcl(rules, enabled, okMsg, bypassRoles) {
+      this.aclSaving = true; this.aclEditError = ''; this.aclMsg = '';
+      try {
+        const body = { enabled: !!enabled, rules };
+        // 🔴 旁路角色必须原样带回去：不传 = 后端回落默认值，自定义配置会被悄悄改掉。
+        //    显式传 `[]`（「管理员也受约束」开关）优先于读当前值。
+        if (bypassRoles !== undefined) body.admin_bypass_roles = bypassRoles;
+        else if (this.acl && Array.isArray(this.acl.admin_bypass_roles)) {
+          body.admin_bypass_roles = this.acl.admin_bypass_roles;
+        }
+        const r = await fetch('/api/v1/column-acl', {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        let d = {};
+        try { d = await r.json(); } catch(_) {}
+        if (!r.ok) {
+          // 失败提示归**调用点**（fetch 自己一字不弹）
+          this.aclEditError = (d && d.detail) || ('HTTP ' + r.status);
+          return false;
+        }
+        this.acl = d; this.aclLoaded = true;
+        const warns = d.warnings || [];
+        this.aclMsg = okMsg + (warns.length ? ' · ' + warns.length + ' 条提示：' + warns.join('；') : '');
+        if (this.editing) this.initAclRoles();
+        return true;
+      } catch(e) {
+        this.aclEditError = '保存失败：' + e.message;
+        return false;
+      } finally {
+        this.aclSaving = false;
+      }
+    },
+    async saveAclColumn() {
+      if (!this.aclLoaded || !this.cur || !this.editing) return;
+      const all = this.aclAllRoles.map(r => r.id);
+      const chosen = all.filter(id => this.aclRoles.includes(id));
+      if (!chosen.length) {
+        this.aclEditError = '至少勾一个角色（全不勾 = 这一列对所有人都不可见，管理接口会拒绝）';
+        return;
+      }
+      const scoped = new Set(this.aclScopedRules.map(r => r.id));
+      const rest = (this.acl.rules || []).filter(r => !scoped.has(r.id));
+      let rules = rest;
+      if (chosen.length !== all.length) {
+        // 全部勾选 = 「未配置」⇒ 删掉本层规则，⛔ 不留一条「全角色」的空转规则
+        rules = rest.concat([{
+          id: this.aclScopedRules.length ? this.aclScopedRules[0].id : this.newAclRuleId(),
+          datasource: (this.ds && this.ds.id) || '',
+          db: this.aclDb,
+          table: this.cur.name, column: this.editing,
+          allow_roles: chosen, note: '',
+        }]);
+      }
+      // 被取消勾选、但属于旁路的角色：保存成功也**不会**对它生效 —— 必须点名说清，
+      // 否则用户会以为「保存了却没用」（实况：管理员看不到任何变化）。
+      const bypassExcluded = this.aclRoleChips
+        .filter(r => r.bypass && !chosen.includes(r.id)).map(r => r.name);
+      const tip = (chosen.length !== all.length && bypassExcluded.length)
+        ? ('；但 ' + bypassExcluded.join('、') + ' 是旁路角色，仍能看到这一列 —— 需先关闭管理员旁路')
+        : '';
+      const ok = await this._putAcl(rules, !!(this.acl && this.acl.enabled),
+        (chosen.length === all.length
+          ? '已清除这一列的列权限（恢复全角色可见）'
+          : '已保存：未勾选的角色将看不到这一列') + tip);
+      if (ok) this.aclRoles = chosen;
+    },
+    /* 「恢复全角色可见」= 删掉本层规则（⛔ 不是留一条全角色的空转规则） */
+    async restoreAclColumn() {
+      if (!this.aclLoaded || !this.acl || !this.aclScopedRules.length) return;
+      const scoped = new Set(this.aclScopedRules.map(r => r.id));
+      const rules = (this.acl.rules || []).filter(r => !scoped.has(r.id));
+      const ok = await this._putAcl(rules, !!this.acl.enabled,
+        '已恢复：全部角色可见这一列');
+      if (ok) this.aclRoles = this.aclAllRoles.map(r => r.id);
+    },
+    async toggleAclEnabled() {
+      if (!this.aclLoaded || !this.acl) return;
+      const next = !this.acl.enabled;
+      await this._putAcl(this.acl.rules || [], next,
+        next ? '已启用列级权限' : '已停用列级权限（所有角色恢复全列）');
+    },
+    /* 「管理员角色也受列权限约束」：勾上 = `admin_bypass_roles: []`（管理员也被裁剪）；
+       取消 = 恢复出厂旁路名单。⚠️ 关掉旁路后配错会把管理员自己也挡住列，
+       但管理接口本身不经过裁列 ⇒ 仍能改回来，不是死路。 */
+    async toggleAclBypass() {
+      if (!this.aclLoaded || !this.acl) return;
+      const restrict = !this.aclAdminRestricted;
+      const defaults = (this.acl && this.acl.default_bypass_roles) || null;
+      if (!restrict && !defaults) {
+        // 后端没下发默认名单 ⇒ 不知道恢复成谁，⛔ 别用写死名单糊过去（两处各写一份必然漂）
+        this.aclEditError = '服务端没有返回默认旁路角色清单（后端可能未重启）';
+        return;
+      }
+      await this._putAcl(this.acl.rules || [], !!this.acl.enabled,
+        restrict ? '已关闭管理员旁路：管理员角色也会被裁剪'
+                 : '已恢复管理员旁路：管理员角色始终可见全部列',
+        restrict ? [] : defaults);
+    },
+    /* 🔴 删除会让那一列对更多角色可见（安全相关）⇒ 两击确认，3 秒后自动收枪。
+       与对话删除同一条纪律；这里用内联样式，⛔ 不受任何 :hover 规则吃掉。 */
+    /* 规则的稳定身份（两击确认的键）。⛔ 不用数组下标：排序一变就会误判成「已经点过一次」 */
+    aclRuleKey(rule) {
+      return rule.id || [rule.datasource || '', rule.db || '', rule.table || '', rule.column || ''].join('|');
+    },
+    async armAclDelete(rule) {
+      const key = this.aclRuleKey(rule);
+      if (this.aclDeleteArm === key) {
+        this.aclDeleteArm = '';
+        if (this.aclArmTimer) { clearTimeout(this.aclArmTimer); this.aclArmTimer = null; }
+        if (!this.aclLoaded || !this.acl) return;
+        const rules = (this.acl.rules || []).filter(r => r !== rule);
+        await this._putAcl(rules, !!this.acl.enabled, '已删除规则');
+        return;
+      }
+      this.aclDeleteArm = key;
+      if (this.aclArmTimer) clearTimeout(this.aclArmTimer);
+      this.aclArmTimer = setTimeout(() => {
+        this.aclDeleteArm = ''; this.aclArmTimer = null;
+      }, 3000);
+    },
+    /* 导出纯前端生成 —— 与字段标注不同，规则只有一份小 JSON，没必要服务端往返 */
+    exportAcl() {
+      const payload = {
+        version: 1,
+        enabled: !!(this.acl && this.acl.enabled),
+        admin_bypass_roles: (this.acl && this.acl.admin_bypass_roles) || [],
+        rules: (this.acl && this.acl.rules) || [],
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'column_acl.json'; a.click();   // 文件名保持 ASCII
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    },
+    pickAclFile() { if (this.$refs.aclFile) this.$refs.aclFile.click(); },
+    async onAclImport(ev) {
+      const f = ev.target.files && ev.target.files[0];
+      ev.target.value = '';   // 同一个文件选第二次也要触发 change
+      if (!f) return;
+      this.aclImportMsg = ''; this.aclEditError = '';
+      let data;
+      try {
+        data = JSON.parse(await f.text());
+      } catch(e) {
+        this.aclImportMsg = '导入失败：文件不是合法 JSON（' + e.message + '）';
+        return;
+      }
+      if (!data || typeof data !== 'object' || !Array.isArray(data.rules)) {
+        this.aclImportMsg = '导入失败：文件必须是 {enabled, rules} 形状，且 rules 是数组';
+        return;
+      }
+      if (Array.isArray(data.admin_bypass_roles)) {
+        this.acl = Object.assign({}, this.acl, { admin_bypass_roles: data.admin_bypass_roles });
+      }
+      const ok = await this._putAcl(data.rules, data.enabled !== false,
+        '已导入 ' + data.rules.length + ' 条规则');
+      // 失败只留一行：把 _putAcl 写进 aclEditError 的原因搬到「导入失败」里，⛔ 别同一句话渲染两遍
+      if (!ok) { this.aclImportMsg = '导入失败：' + (this.aclEditError || '未知原因'); this.aclEditError = ''; }
+    },
   },
-  mounted() { this.load(); },
+  mounted() {
+    this.load();
+    // 🔴 本组件是 v-if 按需挂载 + 父级写死 :open="true" ⇒ open 的 watch **首次不触发**，
+    //    不在这里补一次，列权限会永远停在「读取中」（aclLoaded 恒 false）。
+    if (this.open) this.loadAcl();
+  },
+  unmounted() { if (this.aclArmTimer) clearTimeout(this.aclArmTimer); },
   watch: { open(v) { if (v) { this.search = ''; this.selected = ''; this.dbName = ''; this.dbList = [];
-    this.editing = ''; this.annError = ''; this.load(); } } },
-  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="max-width:1040px;height:82vh">
+    this.editing = ''; this.annError = '';
+    // 列权限策略是全局的（不随库变），每次打开都重读：别的管理员可能刚改过
+    this.aclOverview = false; this.aclRoles = []; this.aclEditError = ''; this.aclMsg = '';
+    this.aclImportMsg = ''; this.loadAcl();
+    this.load(); } } },
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box" style="width:96vw;max-width:1440px;height:90vh;max-height:90vh">
     <h2><span class="h2-ico" v-html="Icons.table"></span> 数据地图 <span style="font-weight:normal;font-size:12px;color:var(--text-dim)">{{ ds.name }}<template v-if="dbName"> · {{ dbName }}</template></span> <button class="modal-close" @click="$emit('close')">✕</button></h2>
     <div style="padding:6px 0 10px;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap;flex-shrink:0">
       <label v-if="!ds.db_name" style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:6px">库
@@ -3268,9 +3742,19 @@ app.component('ds-catalog-modal', {
       <button class="btn btn-sm" @click="exportAnnotations()" title="导出全部字段标注为 CSV（可用 Excel 编辑后原样导回）"><span v-html="Icons.download"></span> 导出标注</button>
       <button class="btn btn-sm" :disabled="annSaving" @click="pickImportFile()" title="导入 CSV，表头：table,column,description,enum_values,range_min,range_max"><span v-html="Icons.upload"></span> 导入标注</button>
       <button class="btn btn-sm" @click="runAnnLint()" title="只报告，不阻断保存">标注体检</button>
+      <!-- 入口本身带状态：有规则显示条数，配置损坏显示 ⚠ 并转成红色（⛔ 不是只在总览里才知道） -->
+      <button class="btn btn-sm" @click="openAclOverview()"
+        :style="aclOverview ? {borderColor:'var(--primary)',color:'var(--primary)'} : (acl && acl.broken ? {borderColor:'#dc2626',color:'#dc2626'} : {})"
+        title="列级权限：按角色裁剪列（被裁的列会消失，不是值脱敏）">{{ aclEntryLabel }}</button>
+      <button class="btn btn-sm" @click="syncAssets()" :disabled="assetSaving || loading" title="把该数据源的真实表清单并进资产台账（消失的表标为「未发现」，⛔ 不删行）"><span v-html="Icons.refresh"></span> 同步资产</button>
       <input ref="annFile" type="file" accept=".csv,text/csv" style="display:none" @change="onImportFile">
     </div>
     <div v-if="annImportMsg" style="margin:8px 0 0;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text-muted);font-size:11px;flex-shrink:0">{{ annImportMsg }}</div>
+    <!-- 资产台账：页内提示（⛔ 不用 toast）。失败与成功分开呈现，失败常驻到下次操作 -->
+    <div v-if="(assetMsg || assetError) && !assetEditing" style="margin:8px 0 0;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);font-size:11px;flex-shrink:0;display:flex;align-items:center;gap:8px">
+      <span style="flex:1" :style="assetError ? {color:'#dc2626'} : {color:'var(--text-muted)'}">{{ assetError || assetMsg }}</span>
+      <button class="modal-close" @click="assetError=''; assetMsg=''" title="收起">✕</button>
+    </div>
     <div v-if="annLint" style="margin:8px 0 0;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);font-size:11px;flex-shrink:0">
       <div style="display:flex;align-items:center;gap:8px">
         <span :style="annLint.error ? {color:'#dc2626'} : (annLint.total ? {color:'#d97706'} : {color:'var(--text-muted)'})">
@@ -3280,6 +3764,65 @@ app.component('ds-catalog-modal', {
         <button class="modal-close" @click="annLint=null" title="收起">✕</button>
       </div>
       <div v-for="(it,i) in annLint.items" :key="i" style="margin-top:4px;color:var(--text-muted)">{{ it.table }}.{{ it.column }} — {{ it.message }}</div>
+    </div>
+    <!-- 列级权限（批 1-6）：规则总览。🔴 这里配的是**列可见性**（列消失），不是值脱敏 -->
+    <div v-if="aclOverview" style="margin:8px 0 0;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:11px;flex-shrink:0;max-height:34vh;overflow-y:auto">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span style="font-weight:600;color:var(--text);font-size:12px">列级权限</span>
+        <span style="border:1px solid;border-radius:10px;padding:1px 8px;font-size:10px" :style="aclStatusStyle">{{ aclStatus }}</span>
+        <span style="color:var(--text-dim);flex:1;min-width:160px">裁剪发生在提示词之前：被裁的列不进 schema、也写不进 SQL，查询结果里同样没有它</span>
+        <button class="btn btn-sm" :disabled="aclSaving || !aclLoaded"
+          :title="acl && acl.enabled ? '停用后所有角色都能看到全部列（规则保留，可随时重新启用）' : '启用后按规则裁剪列；未配置规则的列仍然全角色可见'"
+          @click="toggleAclEnabled()">{{ acl && acl.enabled ? '停用' : '启用' }}</button>
+        <button class="btn btn-sm" :disabled="!aclLoaded" @click="exportAcl()">导出</button>
+        <button class="btn btn-sm" :disabled="aclSaving || !aclLoaded" @click="pickAclFile()">导入</button>
+        <button class="modal-close" @click="aclOverview=false" title="收起">✕</button>
+        <input ref="aclFile" type="file" accept=".json,application/json" style="display:none" @change="onAclImport">
+      </div>
+      <!-- 三条口径说明单独一行：概念区分比操作按钮更容易被误解 -->
+      <div style="margin-top:6px;display:flex;gap:14px;flex-wrap:wrap;align-items:center;color:var(--text-dim)">
+        <span>列消失 ≠ 值脱敏：脱敏改的是值，这里改的是「这一列存不存在」</span>
+        <span>未配置的列 = 全部角色可见</span>
+        <span v-if="aclBypassRoles.length">旁路角色（{{ aclBypassRoles.map(aclRoleName).join('、') }}）始终可见</span>
+        <!-- 默认是关的（出厂旁路 = 超级管理员/管理员）：勾上后管理员也会被裁，配错也不会锁死（管理接口不裁列） -->
+        <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:var(--text-muted)" title="默认关闭：管理员角色始终可见全部列（它们本来就能改策略）。勾上后管理员也会被规则裁剪；管理接口本身不受裁剪，仍可改回来">
+          <input type="checkbox" :checked="aclAdminRestricted" :disabled="aclSaving || !aclLoaded" @change="toggleAclBypass()"> 管理员角色也受列权限约束
+        </label>
+      </div>
+      <div v-if="aclBrokenReason" style="margin-top:8px;padding:6px 10px;border:1px solid #dc2626;border-radius:6px;background:rgba(220,38,38,.06);color:#dc2626">
+        ⚠️ 配置文件损坏：{{ aclBrokenReason }}。保存任意一次修改即可覆盖修复（修改会整份覆盖写）。
+      </div>
+      <div v-if="aclError" style="margin-top:8px;padding:6px 10px;border:1px solid #dc2626;border-radius:6px;background:rgba(220,38,38,.06);color:#dc2626">读取失败：{{ aclError }}</div>
+      <div v-if="aclEditError" style="margin-top:8px;padding:6px 10px;border:1px solid #dc2626;border-radius:6px;background:rgba(220,38,38,.06);color:#dc2626">❌ {{ aclEditError }}</div>
+      <div v-if="aclImportMsg" style="margin-top:8px;padding:6px 10px;border:1px solid #dc2626;border-radius:6px;background:rgba(220,38,38,.06);color:#dc2626">{{ aclImportMsg }}</div>
+      <div v-if="aclMsg" style="margin-top:8px;padding:6px 10px;border:1px solid #059669;border-radius:6px;background:rgba(5,150,105,.08);color:#059669">{{ aclMsg }}</div>
+      <div v-if="!aclLoaded && !aclError" style="margin-top:8px;color:var(--text-dim)">读取中…</div>
+      <!-- ⚠️ 这里刻意不用 table 元素：整个弹层里第一个结束 table 标签必须是列明细表，
+           否则「编辑器贴在列行下面」那条结构判据会被这张总览表带偏（静默判错）。
+           🔴 注释里也绝不写反引号 —— 模板是 JS 模板串，一个反引号就直接截断整个文件 -->
+      <div v-if="aclLoaded && aclRulesView.length" style="margin-top:10px;display:flex;flex-direction:column;gap:2px">
+        <div style="display:flex;gap:8px;color:var(--text-muted);font-size:10px;padding:0 4px">
+          <span style="width:120px;flex-shrink:0">数据源</span>
+          <span style="width:80px;flex-shrink:0">库</span>
+          <span style="width:120px;flex-shrink:0">表</span>
+          <span style="width:110px;flex-shrink:0">列</span>
+          <span style="flex:1;min-width:100px">可见角色</span>
+          <span style="width:64px;flex-shrink:0;text-align:right">操作</span>
+        </div>
+        <div v-for="r in aclRulesView" :key="aclRuleKey(r)" style="display:flex;gap:8px;align-items:center;padding:4px;border-top:1px solid var(--border);color:var(--text-muted)">
+          <span style="width:120px;flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="r.datasource || '全部数据源'">{{ r.datasource || '全部数据源' }}</span>
+          <span style="width:80px;flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="r.db || '全部库'">{{ r.db || '全部库' }}</span>
+          <span style="width:120px;flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)" :title="r.table">{{ r.table }}</span>
+          <span style="width:110px;flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)" :title="r.column">{{ r.column }}</span>
+          <span style="flex:1;min-width:100px;word-break:break-all" :style="(r.allow_roles || []).length ? {} : {color:'#d97706'}">{{ aclRuleRolesText(r) }}</span>
+          <button v-if="aclDeleteArm === aclRuleKey(r)" class="btn btn-sm" style="width:64px;flex-shrink:0;border-color:#dc2626;background:rgba(220,38,38,.08);color:#dc2626" :disabled="aclSaving" @click.stop="armAclDelete(r)" title="再点一次即删除（3 秒后自动取消）">确认删除</button>
+          <button v-else class="btn btn-sm" style="width:64px;flex-shrink:0" :disabled="aclSaving" @click.stop="armAclDelete(r)" title="删除后这一列会对更多角色可见；需要点两次确认">删除</button>
+        </div>
+      </div>
+      <div v-else-if="aclLoaded" style="margin-top:10px;padding:10px 12px;border:1px dashed var(--border);border-radius:6px;color:var(--text-dim)">
+        还没有规则 —— 在右侧列表明细里点某一列的「编辑」，为它设置可见角色。未配置的列对所有角色可见。
+      </div>
+      <div v-if="aclLoaded" style="margin-top:8px;color:var(--text-dim)">同一列被多条规则命中时，可见角色取并集（不是覆盖）：一条平台级 / 全库规则放开的角色，任何更窄的规则都收不回来。收紧要改那条宽规则本身。</div>
     </div>
     <div v-if="error" style="margin:10px 0;padding:10px 12px;border:1px solid #dc2626;border-radius:8px;background:rgba(220,38,38,.06);color:#dc2626;font-size:12px;display:flex;align-items:center;gap:10px;flex-shrink:0">
       <span style="flex:1">❌ {{ error }}</span>
@@ -3311,6 +3854,68 @@ app.component('ds-catalog-modal', {
           <div v-if="cur.comment" style="font-size:12px;color:var(--text-muted);margin-top:4px">{{ cur.comment }}</div>
           <div style="font-size:11px;color:var(--text-dim);margin-top:4px">{{ cur.column_count }} 列</div>
 
+          <!-- 资产台账（批 1）：责任人/描述只在台账里维护，⛔ 内省不会覆盖它们 -->
+          <div style="margin-top:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);font-size:11px">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <span style="font-weight:600;color:var(--text-muted)">资产登记</span>
+              <template v-if="curAsset">
+                <span style="color:var(--text-dim)">状态 <strong style="color:var(--text)">{{ assetStatusLabel(curAsset.status) }}</strong></span>
+                <span style="color:var(--text-dim)">责任人 <strong style="color:var(--text)">{{ curAsset.owner || '—' }}</strong></span>
+                <span v-if="curAsset.last_seen_at" style="color:var(--text-dim)">最近发现 {{ curAsset.last_seen_at }}</span>
+                <button v-if="!assetEditing" class="btn btn-sm" style="margin-left:auto" @click="openAsset()" title="维护责任人 / 描述 / 标签 / 生命周期状态">编辑登记</button>
+              </template>
+              <span v-else style="color:var(--text-dim)">未登记 —— 点上方「同步资产」把真实表清单并进台账</span>
+            </div>
+            <div v-if="curAsset && !assetEditing" style="margin-top:4px;color:var(--text-muted)">
+              <template v-if="curAsset.description">{{ curAsset.description }}</template>
+              <span v-else style="color:var(--text-dim)">没有描述</span>
+              <span v-if="curAsset.tags" style="color:var(--text-dim)"> · 标签 {{ curAsset.tags }}</span>
+            </div>
+            <!-- 任务级血缘：只展示「作业自己声明的事实」，⛔ 不画从 SQL 猜出来的线 -->
+            <div v-if="curAsset" style="margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span style="color:var(--text-dim)">血缘</span>
+              <button class="btn btn-sm" :disabled="linLoading" @click="toggleLineage('up')">上游{{ linDir === 'up' ? ' ▲' : '' }}</button>
+              <button class="btn btn-sm" :disabled="linLoading" @click="toggleLineage('down')">下游{{ linDir === 'down' ? ' ▼' : '' }}</button>
+              <span v-if="linLoading" style="color:var(--text-dim)">读取中…</span>
+              <span v-else-if="linDir && !linError && linNodes().length === 0" style="color:var(--text-dim)">没有已登记的血缘（只在落库成功时记录）</span>
+            </div>
+            <div v-if="linDir && (linError || linGraph)" style="margin-top:4px;padding-left:8px;border-left:2px solid var(--border)">
+              <div v-if="linError" style="color:#dc2626">{{ linError }}</div>
+              <template v-else>
+                <div v-for="n in linNodes()" :key="n.ref" style="margin-top:2px;color:var(--text-muted)">
+                  <span style="color:var(--text-dim)">第 {{ n.depth }} 层</span>
+                  <span style="margin-left:6px;word-break:break-all">{{ linShort(n.ref) }}</span>
+                  <span v-if="n.asset && n.asset.status === 'deprecated'" style="color:#d97706">（已停用）</span>
+                </div>
+                <div v-if="linHasStale" style="margin-top:2px;color:#d97706">其中有已失效的链路（相关表已不在）—— 历史保留</div>
+                <div v-if="linGraph.truncated" style="margin-top:2px;color:#d97706">图被截断（边太多）—— 这里可能不全</div>
+              </template>
+            </div>
+            <div v-if="assetEditing" style="margin-top:8px;padding:10px 12px;border:1px solid var(--primary);border-radius:8px">
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <label style="display:flex;align-items:center;gap:6px">责任人
+                  <input v-model="assetForm.owner" maxlength="128" placeholder="数据责任人" style="font-size:12px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);outline:none">
+                </label>
+                <label style="display:flex;align-items:center;gap:6px">状态
+                  <select v-model="assetForm.status" style="font-size:12px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);outline:none">
+                    <option value="active">在用</option>
+                    <option value="deprecated">停用</option>
+                    <option value="missing">未发现</option>
+                  </select>
+                </label>
+                <label style="display:flex;align-items:center;gap:6px;flex:1;min-width:160px">标签
+                  <input v-model="assetForm.tags" maxlength="255" placeholder="逗号分隔" style="flex:1;font-size:12px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);outline:none">
+                </label>
+              </div>
+              <textarea v-model="assetForm.description" rows="2" maxlength="2000" placeholder="这张表是什么、有什么口径约定…" style="width:100%;box-sizing:border-box;margin-top:8px;font-size:12px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);outline:none;resize:vertical"></textarea>
+              <div v-if="assetError" style="margin-top:6px;color:#dc2626">{{ assetError }}</div>
+              <div style="display:flex;gap:8px;margin-top:8px">
+                <button class="btn btn-sm btn-primary" :disabled="assetSaving" @click="saveAsset()">{{ assetSaving ? '保存中…' : '保存' }}</button>
+                <button class="btn btn-sm" :disabled="assetSaving" @click="cancelAsset()">取消</button>
+              </div>
+            </div>
+          </div>
+
           <div style="margin-top:12px;font-size:11px;color:var(--text-muted);display:flex;gap:14px;flex-wrap:wrap">
             <span v-for="row in refRows" :key="row.key" :title="row.names.join('、')">
               {{ row.label }} <strong style="color:var(--text)">{{ row.total }}</strong><template v-if="row.names.length"> · {{ row.names.join('、') }}</template>
@@ -3329,6 +3934,7 @@ app.component('ds-catalog-modal', {
                 <th style="padding:6px 8px;border-bottom:1px solid var(--border)">脱敏</th>
                 <th style="padding:6px 8px;border-bottom:1px solid var(--border)">分级</th>
                 <th style="padding:6px 8px;border-bottom:1px solid var(--border)">标注</th>
+                <th style="padding:6px 8px;border-bottom:1px solid var(--border)" title="按角色裁剪列：被裁的列会从 schema / 提示词 / 结果里消失">可见角色</th>
               </tr>
             </thead>
             <tbody>
@@ -3348,17 +3954,25 @@ app.component('ds-catalog-modal', {
                       <button class="btn btn-sm" style="flex-shrink:0" @click="openAnn(c)" title="编辑字段标注（会随 schema 进提示词）">编辑</button>
                     </div>
                   </td>
+                  <!-- 这一格本身就是入口：看到「仅财务可见」的人第一反应就是点它，⛔ 别逼他去找标注列的「编辑」 -->
+                  <td style="padding:6px 8px;border-bottom:1px solid var(--border);word-break:break-all;cursor:pointer" :style="aclColStyle(c.name)" :title="aclColTitle(c.name) + '（点击编辑）'" @click="openAnn(c)">{{ aclColSummary(c.name) }}</td>
                 </tr>
                 <!-- 🔴 编辑器**贴在这一列的正下方**（⛔ 不是整张表末尾）：点哪一行的「编辑」就在哪一行下面展开 -->
                 <tr v-if="editing === c.name">
-                  <td colspan="8" style="padding:0 8px 10px;border-bottom:1px solid var(--border);background:var(--bg)">
-                    <div style="margin-top:8px;padding:10px 12px;border:1px solid var(--primary);border-radius:8px">
-                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
-                        <span style="font-size:12px;font-weight:600;color:var(--text)">字段标注 · {{ cur.name }}.{{ editing }}</span>
-                        <span style="font-size:11px;color:var(--text-dim);flex:1;min-width:120px">这些内容会随 schema 进提示词，帮模型写对 WHERE</span>
-                        <button class="modal-close" @click="cancelAnn()" title="收起">✕</button>
+                  <td colspan="9" style="padding:0 8px 10px;border-bottom:1px solid var(--border);background:var(--bg)">
+                    <div style="margin-top:8px;padding:12px 14px;border:1px solid var(--primary);border-radius:8px">
+                      <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+                        <span style="font-size:12px;font-weight:600;color:var(--text)">列详情 · {{ cur.name }}.{{ editing }}</span>
+                        <span style="font-size:10px;color:var(--text-dim);flex:1;min-width:150px">字段标注与可见角色是两件事，各自保存</span>
+                        <button class="modal-close" @click="cancelAnn()" title="关闭（未保存的改动丢弃）">✕</button>
                       </div>
+
+                      <!-- ① 字段标注：描述 / 枚举 / 值域（进提示词） -->
                       <div style="display:flex;flex-direction:column;gap:8px">
+                        <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap">
+                          <span style="font-size:11px;font-weight:600;color:var(--text-muted)">字段标注</span>
+                          <span style="font-size:10px;color:var(--text-dim);flex:1;min-width:140px">随 schema 进提示词，帮模型写对 WHERE</span>
+                        </div>
                         <label style="font-size:11px;color:var(--text-muted);display:flex;flex-direction:column;gap:4px">描述
                           <input v-model="annForm.description" maxlength="500" placeholder="这一列的业务含义（优先于数据库注释）" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
                         </label>
@@ -3373,19 +3987,62 @@ app.component('ds-catalog-modal', {
                           <input v-model="annForm.max" placeholder="max" style="width:110px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
                           <span style="font-size:10px;color:var(--text-dim)">只作提示，不参与校验</span>
                         </div>
+                        <div v-if="annError" style="padding:6px 10px;border:1px solid #dc2626;border-radius:6px;background:rgba(220,38,38,.06);color:#dc2626">❌ {{ annError }}</div>
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                          <span style="font-size:10px;color:var(--text-dim);flex:1;min-width:140px">三项都留空并保存 = 清除这一列的标注</span>
+                          <button v-if="hasAnn(editCol)" class="btn btn-sm" :disabled="annSaving" @click="saveAnn(true)">清除标注</button>
+                          <button class="btn btn-sm btn-primary" :disabled="annSaving" @click="saveAnn(false)">{{ annSaving ? '保存中…' : '保存标注' }}</button>
+                        </div>
                       </div>
-                      <div v-if="annError" style="margin-top:8px;padding:6px 10px;border:1px solid #dc2626;border-radius:6px;background:rgba(220,38,38,.06);color:#dc2626;font-size:11px">❌ {{ annError }}</div>
-                      <div style="margin-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                        <span style="font-size:10px;color:var(--text-dim);flex:1;min-width:120px">三项都留空并保存 = 清除这一列的标注</span>
-                        <button v-if="hasAnn(editCol)" class="btn btn-sm" :disabled="annSaving" @click="saveAnn(true)">清除标注</button>
-                        <button class="btn btn-sm" @click="cancelAnn()">取消</button>
-                        <button class="btn btn-sm btn-primary" :disabled="annSaving" @click="saveAnn(false)">{{ annSaving ? '保存中…' : '保存' }}</button>
+
+                      <!-- ② 列级权限：按角色可见性。未配置 = 全角色可见；列会「消失」，不是值脱敏 -->
+                      <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:6px">
+                        <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap">
+                          <span style="font-size:11px;font-weight:600;color:var(--text-muted)">列级权限 · 可见角色</span>
+                          <span style="font-size:10px;flex:1;min-width:160px" :style="aclRoles.length < aclAllRoles.length ? {color:'#d97706'} : {color:'var(--text-dim)'}">{{ aclEditSummary }}</span>
+                        </div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                          <button v-for="r in aclRoleChips" :key="r.id" type="button" class="btn btn-sm"
+                            :disabled="!aclLoaded || aclSaving"
+                            :aria-pressed="aclRoles.includes(r.id) ? 'true' : 'false'"
+                            :style="aclChipStyle(r)"
+                            :title="r.bypass ? (r.name + ' 是管理员旁路角色：始终可见，勾不勾都不影响') : ('允许「' + r.name + '」看到这一列')"
+                            @click="toggleAclRole(r.id)">{{ aclRoles.includes(r.id) ? '✓ ' : '' }}{{ r.name }}<span v-if="r.bypass" style="opacity:.65"> · 旁路</span></button>
+                          <span v-if="!aclLoaded" style="font-size:10px;color:var(--text-dim)">{{ aclError ? ('列权限读取失败：' + aclError) : '读取中…' }}</span>
+                        </div>
+                        <span v-if="acl && acl.enabled === false" style="font-size:10px;color:#d97706">列级权限当前<strong>停用</strong>：这里保存的规则不会生效，需在工具栏「列权限」总览里启用</span>
+                        <!-- 旁路说明 + 就地开关：用户就是在这行看到「不受这里限制」的，⛔ 别让他再去别处找。
+                             🔴 必须用 btn-ghost：.btn 只有 border:none / 无背景 ⇒ 单写 border-color 是**无效**的
+                             （用户实测「看不出这是个按钮」）。配色只用主题变量，硬编码 hex 在深色下会消失。 -->
+                        <div v-if="aclBypassRoles.length" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:10px;color:var(--text-dim)">
+                          <span>旁路角色（{{ aclBypassRoles.map(aclRoleName).join('、') }}）始终可见全部列，不受这里限制</span>
+                          <button type="button" class="btn btn-sm btn-ghost"
+                            style="padding:3px 10px;font-size:10px;font-weight:600;border-color:var(--warning);color:var(--text);background:rgba(245,158,11,.12)"
+                            :disabled="aclSaving || !aclLoaded" @click="toggleAclBypass()"
+                            title="租户级设置：关闭后这些角色也会被列规则裁剪">让它们也受限制</button>
+                        </div>
+                        <div v-else-if="aclAdminRestricted" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:10px;color:var(--text-muted)">
+                          <span>管理员旁路已关闭：超级管理员 / 管理员也会被列规则裁剪（租户级）</span>
+                          <button type="button" class="btn btn-sm btn-ghost"
+                            style="padding:3px 10px;font-size:10px;font-weight:600;border-color:var(--primary);color:var(--primary);background:var(--primary-light)"
+                            :disabled="aclSaving || !aclLoaded" @click="toggleAclBypass()"
+                            title="恢复出厂旁路：管理员角色重新始终可见全部列">恢复旁路</button>
+                        </div>
+                        <span v-if="aclBroaderCount" style="font-size:10px;color:#d97706">另有 {{ aclBroaderCount }} 条更宽范围（平台级 / 全库）的规则也作用于这一列，实际可见 = 并集；请到工具栏「列权限」总览里改</span>
+                        <span v-if="acl && acl.broken" style="font-size:10px;color:#dc2626">⚠️ 配置文件当前损坏：保存会用这里的规则覆盖并修复它</span>
+                        <div v-if="aclEditError" style="padding:6px 10px;border:1px solid #dc2626;border-radius:6px;background:rgba(220,38,38,.06);color:#dc2626">❌ {{ aclEditError }}</div>
+                        <div v-if="aclMsg" style="padding:6px 10px;border:1px solid #059669;border-radius:6px;background:rgba(5,150,105,.08);color:#059669">{{ aclMsg }}</div>
+                        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                          <button class="btn btn-sm btn-primary" :disabled="aclSaving || !aclLoaded" @click="saveAclColumn()">{{ aclSaving ? '保存中…' : '保存可见角色' }}</button>
+                          <button v-if="aclScopedRules.length" class="btn btn-sm btn-ghost" :disabled="aclSaving || !aclLoaded" @click="restoreAclColumn()" title="删掉这一列在本数据源/库上的规则">恢复全角色可见</button>
+                          <span style="font-size:10px;color:var(--text-dim);flex:1;min-width:150px">裁剪在提示词之前生效：模型看不到的列，也写不出来；列会消失，不是值脱敏</span>
+                        </div>
                       </div>
                     </div>
                   </td>
                 </tr>
               </template>
-              <tr v-if="!cur.columns.length"><td colspan="8" style="padding:16px;text-align:center;color:var(--text-dim)">无列信息</td></tr>
+              <tr v-if="!cur.columns.length"><td colspan="9" style="padding:16px;text-align:center;color:var(--text-dim)">无列信息</td></tr>
             </tbody>
           </table>
         </template>
@@ -3406,8 +4063,14 @@ app.component('ds-catalog-modal', {
 app.component('mask-config-modal', {
   props: ['open'], emits: ['close'],
   data() { return { schema:[], config:{}, levels:{}, loading:false, search:'', expanded:{}, preview:{}, levelFilter:'',
+    /* 分级 → 展示脱敏阈值；空对象 = 未配置（出口行为与没有这个功能时逐字节相同）。 */
+    policy:{}, policyOpts:[['public','公开'],['internal','内部'],['sensitive','敏感'],['core','核心']],
+    roleOpts:[['','不启用'],['20','查看者+'],['40','编辑者+'],['60','分析师+'],['100','管理员+'],['200','超级管理员']],
     levelOpts:[['','未分级'],['public','公开'],['internal','内部'],['sensitive','敏感'],['core','核心']] }; },
   computed: {
+    /* 展示闸门的**写**门槛比打标高一级（后端 `system_config`）：它会改变所有人（含管理员）
+       看到的查询结果。这里只用来把下拉置灰，权限仍由服务端兜底。 */
+    canEditPolicy() { return App.can('system_config'); },
     /* 分级是独立状态：缺失 = 未分级（空串），⛔ 不回落成 public。 */
     stats() {
       const all = [];
@@ -3416,7 +4079,8 @@ app.component('mask-config-modal', {
       all.forEach(([t, c]) => {
         const lv = this.levelOf(t, c);
         if (lv) rated++;
-        if ((lv === 'sensitive' || lv === 'core') && !this.ruleOf(t, c)) sensitiveUnmasked++;
+        /* 「无保护」= 既没有手动规则、该级别也没配展示闸门。只按规则算会在配了策略后误报。 */
+        if ((lv === 'sensitive' || lv === 'core') && !this.ruleOf(t, c) && !this.policyOf(lv)) sensitiveUnmasked++;
       });
       return { total: all.length, rated, unrated: all.length - rated, sensitiveUnmasked };
     },
@@ -3431,7 +4095,8 @@ app.component('mask-config-modal', {
           if (!tmatch && !c.name.toLowerCase().includes(q)) return false;
           if (mode === 'unrated' && lv) return false;
           if (mode === 'sens_unmasked'
-              && !((lv === 'sensitive' || lv === 'core') && !this.ruleOf(t.name, c.name))) return false;
+              && !((lv === 'sensitive' || lv === 'core') && !this.ruleOf(t.name, c.name)
+                   && !this.policyOf(lv))) return false;
           return true;
         });
         if (cols.length) out.push({ name: t.name, columns: cols });
@@ -3442,12 +4107,28 @@ app.component('mask-config-modal', {
   methods: {
     levelOf(table, col) { return ((this.levels[table]||{})[col]) || ''; },
     ruleOf(table, col) { return ((this.config[table]||{})[col]) || ''; },
+    policyOf(level) { const v = (this.policy||{})[level]; return v ? String(v) : ''; },
     async load() {
       this.loading = true;
       try{const r=await fetch('/api/v1/schema');this.schema=(await r.json()).tables||[];}catch(e){}
       try{this.config=await fetch('/api/v1/masking/config').then(r=>r.json());}catch(e){}
       try{this.levels=await fetch('/api/v1/masking/levels').then(r=>r.json());}catch(e){}
+      try{this.policy=await fetch('/api/v1/masking/level-policy').then(r=>r.ok?r.json():{});}catch(e){}
       this.loading = false;
+    },
+    /* 分级展示闸门：低于阈值的角色看该级别的列时**只在结果里脱敏**。 */
+    async setPolicy(level, raw) {
+      try {
+        const r = await fetch('/api/v1/masking/level-policy', { method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ level, min_role_level: raw === '' ? null : Number(raw) }) });
+        if (!r.ok) {
+          let detail = 'HTTP ' + r.status;
+          try { const j = await r.json(); if (j && j.detail) detail = j.detail; } catch(_) {}
+          return Q.toast('保存分级策略失败: ' + detail, 'error');
+        }
+        const d = await r.json();
+        this.policy = (d && d.policy) || {};
+      } catch(e) { Q.toast('保存分级策略失败: ' + e.message, 'error'); }
     },
     async setLevel(table, col, level) {
       try {
@@ -3480,7 +4161,13 @@ app.component('mask-config-modal', {
       <input v-model="search" placeholder="搜索表名或列名..." style="font-size:12px;padding:8px 12px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text);flex-shrink:0">
       <div style="display:flex;gap:6px;flex-shrink:0;align-items:center;flex-wrap:wrap">
         <button @click="levelFilter = levelFilter==='unrated' ? '' : 'unrated'" :style="levelFilter==='unrated' ? {borderColor:'var(--primary)',color:'var(--primary)'} : {}" style="font-size:10px;border:1px solid var(--border);border-radius:4px;background:none;color:var(--text-muted);cursor:pointer;padding:4px 10px">仅看未分级（{{ stats.unrated }}）</button>
-        <button @click="levelFilter = levelFilter==='sens_unmasked' ? '' : 'sens_unmasked'" :style="levelFilter==='sens_unmasked' ? {borderColor:'#dc2626',color:'#dc2626'} : {}" style="font-size:10px;border:1px solid var(--border);border-radius:4px;background:none;color:var(--text-muted);cursor:pointer;padding:4px 10px">仅看敏感但未脱敏（{{ stats.sensitiveUnmasked }}）</button>
+        <button @click="levelFilter = levelFilter==='sens_unmasked' ? '' : 'sens_unmasked'" :style="levelFilter==='sens_unmasked' ? {borderColor:'#dc2626',color:'#dc2626'} : {}" style="font-size:10px;border:1px solid var(--border);border-radius:4px;background:none;color:var(--text-muted);cursor:pointer;padding:4px 10px">仅看敏感但无保护（{{ stats.sensitiveUnmasked }}）</button>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;flex-shrink:0;font-size:10px;color:var(--text-muted)">
+        <span>分级展示闸门：角色等级低于阈值时，该级别的列<b>只在查询结果里脱敏</b>（不改 SQL、不影响行级权限和成本判定）；不启用＝与未配置时完全一致。</span>
+        <label v-for="o in policyOpts" :key="o[0]" :title="canEditPolicy ? '' : '需要管理员权限'" style="display:inline-flex;align-items:center;gap:3px;color:var(--text-dim)">{{ o[1] }}
+          <select @change="setPolicy(o[0], $event.target.value)" :value="policyOf(o[0])" :disabled="!canEditPolicy" style="font-size:10px;padding:2px 5px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none;cursor:pointer"><option v-for="r in roleOpts" :key="r[0]" :value="r[0]">{{ r[1] }}</option></select>
+        </label>
       </div>
       <div style="display:flex;gap:6px;flex-shrink:0;align-items:center"><span style="font-size:10px;color:var(--text-muted);flex:1">手动规则优先（已有手动规则的列不会被「智能检测」覆盖）；留空自动检测。支持折叠/搜索。</span><button @click="batchApply()" style="font-size:10px;border:1px solid var(--primary);border-radius:4px;background:none;color:var(--primary);cursor:pointer;padding:4px 10px;white-space:nowrap;display:inline-flex;align-items:center;gap:4px"><span class="icon-12" v-html="Icons.search"></span> 智能检测</button></div>
       <div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px">
@@ -3491,14 +4178,14 @@ app.component('mask-config-modal', {
               <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)">{{ c.name }}</span>
               <span style="font-size:9px;color:var(--text-dim);width:60px;text-align:right;flex-shrink:0">{{ c.type }}</span>
               <select @change="setLevel(t.name,c.name,$event.target.value)" :value="levelOf(t.name,c.name)" title="分级（未分级 ≠ 公开）" style="font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none;cursor:pointer"><option v-for="o in levelOpts" :key="o[0]" :value="o[0]">{{ o[1] }}</option></select>
-              <span v-if="(levelOf(t.name,c.name)==='sensitive'||levelOf(t.name,c.name)==='core') && !ruleOf(t.name,c.name)" title="敏感级别但没有脱敏规则" style="font-size:10px;color:#dc2626;flex-shrink:0">未脱敏</span>
+              <span v-if="(levelOf(t.name,c.name)==='sensitive'||levelOf(t.name,c.name)==='core') && !ruleOf(t.name,c.name) && !policyOf(levelOf(t.name,c.name))" title="敏感级别，但既没有脱敏规则、该级别也没配展示闸门" style="font-size:10px;color:#dc2626;flex-shrink:0">无保护</span>
               <select @change="setRule(t.name,c.name,$event.target.value)" :value="(config[t.name]||{})[c.name]||\'\'" style="font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none;cursor:pointer"><option value="">自动</option><option value="手机号">手机号</option><option value="身份证">身份证</option><option value="邮箱">邮箱</option><option value="银行卡">银行卡</option><option value="姓名">姓名</option></select>
             </div>
           </div>
         </div>
       </div>
       <div style="flex-shrink:0;font-size:10px;color:var(--text-dim);border-top:1px solid var(--border);padding-top:6px">
-        共 {{ stats.total }} 列 · 已分级 {{ stats.rated }} · 未分级 {{ stats.unrated }} · <span :style="stats.sensitiveUnmasked ? {color:'#dc2626'} : {}">敏感未脱敏 {{ stats.sensitiveUnmasked }}</span>
+        共 {{ stats.total }} 列 · 已分级 {{ stats.rated }} · 未分级 {{ stats.unrated }} · <span :style="stats.sensitiveUnmasked ? {color:'#dc2626'} : {}">敏感无保护 {{ stats.sensitiveUnmasked }}</span>
       </div>
     </div>
   </div></div>`,

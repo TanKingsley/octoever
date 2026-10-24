@@ -24,6 +24,7 @@ from ..auth.api_key_store import API_KEY_PREFIX, TOUCH_INTERVAL, get_api_key_sto
 from ..auth.cookies import extract_token, set_session_cookie
 from ..auth.jwt_handler import maybe_reissue_token, verify_token
 from ..auth.user_store import UserStore
+from ..utils.api_scopes import check_request_scope
 from ..utils.audit_log import set_api_key_context, set_tenant_context
 from ..utils.cost_context import set_cost_user
 
@@ -160,6 +161,14 @@ class TenantMiddleware(BaseHTTPMiddleware):
         request.scope["role"] = user.role          # 活值：改角色即时生效
         request.scope["api_key_id"] = key["id"]
         request.scope["api_key_name"] = key["name"]
+        # 作用域（批 1-4）：NULL/[] = 不限制（历史 key 全是 NULL ⇒ 升级零影响）。
+        # 🔴 收窄过的 key 只能进映射表里登记过的路径，未映射 = 拒。
+        request.scope["api_key_scopes"] = key.get("scopes") or []
+        _denied = check_request_scope(request)
+        if _denied:
+            logger.warning("🔑 API key 作用域不足: key=%s path=%s",
+                           key["id"], request.url.path)
+            return JSONResponse(status_code=403, content={"detail": _denied})
 
         # 用量时间戳节流写入（不阻塞鉴权；失败也不影响放行）。
         last = key["last_used_at"]
@@ -204,6 +213,12 @@ class TenantMiddleware(BaseHTTPMiddleware):
         # 会话凭据一律不进 URL（防 Referer/日志泄漏）；SSE EventSource 同源自动带 cookie，
         # 已不再需要 URL 传 token。cookie 关闭时 extract_token 只剩 header 通道（兼容旧部署/自动化）。
         token = extract_token(request)
+        # API Key 也认 `X-API-Key` 头（对外集成的惯例写法；`/openapi.json` 里登记的
+        # 就是它）。🔴 **只接受 `oct_` 前缀**：否则随手一个写错的头会被当成 JWT
+        # 去解析，把「凭据放错位置」变成一句含糊的 401 invalid token。
+        if not token:
+            _hk = request.headers.get("X-API-Key", "")
+            token = _hk if _hk.startswith(API_KEY_PREFIX) else ""
         if not token:
             return JSONResponse(status_code=401, content={"detail": "Missing authentication token"})
 

@@ -25,10 +25,12 @@ class SemanticResolver:
     """从自然语言问题中解析语义定义。"""
 
     def __init__(self, store: SemanticStore | None = None, tenant_id: str = "default",
-                 role: str = "viewer"):
+                 role: str = "viewer", datasource_id: str = ""):
         self._tenant_id = tenant_id
         self._store = store or get_semantic_store(tenant_id)
         self._role = role  # 指标级 ACL：按角色过滤可见指标
+        # 列级权限（批 1-6）：具名数据源的规则要靠它才能匹配上
+        self._datasource_id = datasource_id
 
     def resolve(self, question: str) -> ResolveResult:
         """解析问题，返回匹配的术语/指标/关联。
@@ -58,14 +60,32 @@ class SemanticResolver:
         for metric in self._store.metrics:
             if not metric.visible_to(self._role):
                 continue
+            # 🔴 列级权限：`metric.expr` 会**逐字进提示词**。指标依赖隐藏列时
+            # 整条不出现（否则提示词里照样能看到那个列名，裁 schema 白裁）。
+            if not self._metric_columns_visible(metric):
+                continue
             keywords = self._get_keywords(metric.name, metric.aliases)
             if self._match_any(q, q_tokens, keywords):
                 if metric not in result.matched_metrics:
                     result.matched_metrics.append(metric)
 
+        # 🔴 术语的 `sql_fragment` 与关联关系的列名同样会进提示词 ⇒ 逐条扫。
+        # 术语没有表绑定，只能按「同名列并集」取严（宁多少一条定义）。
+        _hidden = self._hidden_any_table()
+        _relations = list(self._store.relations)
+        if _hidden:
+            from ..utils.column_acl import references_hidden
+            result.matched_terms = [
+                t for t in result.matched_terms
+                if not references_hidden(getattr(t, "sql_fragment", "") or "", _hidden)]
+            _relations = [
+                r for r in _relations
+                if not (references_hidden(getattr(r, "from_col", "") or "", _hidden)
+                        or references_hidden(getattr(r, "to_col", "") or "", _hidden))]
+
         # 收集已知关联关系
         if result.matched_metrics or result.matched_terms:
-            result.matched_relations = list(self._store.relations)
+            result.matched_relations = _relations
 
         # 记录命中统计
         if result.matched_terms or result.matched_metrics:
@@ -127,6 +147,30 @@ class SemanticResolver:
                     if overlap / max(len(qt), len(kw)) >= threshold:
                         return True
         return False
+
+    def _hidden_any_table(self) -> set[str]:
+        from ..utils.column_acl import hidden_columns_any_table
+        return hidden_columns_any_table(
+            self._tenant_id, role=self._role, datasource_id=self._datasource_id)
+
+    def _metric_columns_visible(self, metric) -> bool:
+        """指标表达式 / 默认过滤是否引用了当前角色看不见的列。"""
+        from ..utils.column_acl import (
+            hidden_columns, identifiers_in, references_hidden,
+        )
+
+        expr = f"{getattr(metric, 'expr', '') or ''} {getattr(metric, 'default_filter', '') or ''}"
+        if not expr.strip():
+            return True
+        table = (getattr(metric, "default_table", "") or "").strip()
+        if table:
+            hidden = hidden_columns(
+                self._tenant_id, role=self._role,
+                datasource_id=self._datasource_id, db_name="", table=table,
+                columns=identifiers_in(expr))
+        else:
+            hidden = self._hidden_any_table()
+        return not references_hidden(expr, hidden)
 
     def _build_prompt(self, result: ResolveResult) -> str:
         """构建可注入 LLM system prompt 的语义上下文。"""

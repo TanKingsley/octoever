@@ -10,12 +10,14 @@ router = APIRouter(prefix="/api/v1", tags=["octoever"])
 # 导入各域子路由
 from .routes_auth import router as auth_router
 from .routes_query import router as query_router
+from .routes_metrics import router as metrics_router
 from .routes_semantic import router as semantic_router
 from .routes_skill_packs import router as skill_packs_router
 from .routes_crud import router as crud_router
 from .routes_annotations import router as annotations_router
 from .routes_masking import router as masking_router
 from .routes_rls import router as rls_router
+from .routes_column_acl import router as column_acl_router
 from .routes_approval import router as approval_router
 from .routes_docs import router as docs_router
 from .routes_kb import router as kb_router
@@ -39,12 +41,15 @@ router.include_router(review_router)
 router.include_router(schedule_router)
 router.include_router(chain_router)
 router.include_router(query_router)
+# 指标服务（平台能力批 1-4）—— 独立前缀，便于 API Key 按作用域收窄
+router.include_router(metrics_router)
 router.include_router(semantic_router)
 router.include_router(skill_packs_router)
 router.include_router(crud_router)
 router.include_router(masking_router)
 router.include_router(annotations_router)
 router.include_router(rls_router)
+router.include_router(column_acl_router)
 router.include_router(approval_router)
 router.include_router(docs_router)
 router.include_router(kb_router)

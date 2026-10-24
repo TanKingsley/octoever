@@ -4,9 +4,9 @@
 > 观感类验证债**不抄进来** —— 它们在 `~/.claude/.../memory/pending-browser-verification.md`（编号 1~257）。
 > 判当前状态前先实测：`git status` + `git describe --tags`。
 
-**基线**（2026-10-24 实测）：`HEAD` = `61a8073e`（P1-2 提示词灰度，**未推**）·
+**基线**（2026-10-25 实测）：`HEAD` = `6100b92f`（文档引用路径同步，**未推**）·
 `origin/main` = `b7bfb745`（已推）· tag `v0.187.0`；
-工作区 = O-4 + O-1 **未提交**的改动 + 未跟踪 `data/`。
+工作区 = **平台能力批 1 第 1~3 项（资产台账 / 任务级血缘 / 分类分级联动）未提交** + 未跟踪 `data/`。
 
 ## 0. 使用纪律
 
@@ -290,6 +290,173 @@
 
 ---
 
+## 2.5 平台能力批 1（通用平台补强）
+
+**设计稿**：[`docs/archive/platform-capability-batch1-design.md`](archive/platform-capability-batch1-design.md)。
+来源 = 对照交管大数据平台需求做的能力盘点：只补**换个行业也仍然需要**的通用面，
+⛔ 不做行业专属（GIS 一张图、信控治堵、执法审核等交付项，见设计稿 §7）。
+
+顺序 **1 → 2 → 3 → 4**（2 依赖 1 的资产标识，3 依赖 1 的台账，4 复用 NL2SQL 管线）。
+
+### [x] 批 1-1 资产台账（`data_assets`）—— ✅ 2026-10-25 落地（未提交）
+
+- **表**：`models/catalog.py::DataAsset` + 迁移 `d9e8f7a6b5c4`（幂等守卫；create_all / 迁移两条腿同构，用例钉住索引名）。
+  ⚠️ 原定 revision `a7b8c9d0e1f2` **已被占用** ⇒ 改 id 时先 `get_heads()` 验单 head。
+- **存储层** `admin/asset_catalog.py`：三条护栏 —— ① 内省失败**不改台账**（⛔ 不标 missing）·
+  ② UPSERT **不覆盖**人工字段（`description/owner/tags`；`display_name` 仅在原值为空时补）·
+  ③ 表消失只标 `missing` **不删行**，`deprecated` 不被内省复活。
+- 🔴 **两条写入路径共用 `asset_db_key()`**：单库类型（sqlite 等）台账 `db_name` 恒为空串 ——
+  各算各的会把同一张表落成两行（唯一键是 `(tenant, ds, db, table)`，拦不住）。
+- **接口** `admin/asset_routes.py`：`GET/PUT /api/v1/admin/catalog/assets[/{id}]` · `POST /catalog/sync`
+  （逐源隔离失败，200 + `ok:false`；实例级数据源跳过并如实列出）。
+- **入口**：数据地图弹层（`static/js/app.js` `ds-catalog-modal`）工具栏「同步资产」+ 表详情「资产登记」块。
+- **装置**：`tests/test_asset_catalog.py` 20 条 + `tests/test_alembic_data_assets_migration.py` 4 条；
+  ⚠️ API 用例必须**真的在用户库建 admin**（JWT 路径会校验"用户仍存在"）+ 钉死 `jwt_secret`。
+- ⏳ **界面观感未验**（已登记验证债）。
+
+### [x] 批 1-2 任务级血缘（`data_lineage_edges`）—— ✅ 2026-10-25 落地（未提交）
+
+- **表**：`models/catalog.py::DataLineageEdge` + 迁移 `e7c8d9f0a1b2`（幂等；两条腿同构，用例钉索引）。
+- **存储/遍历** `admin/lineage.py`：`record_edge` 按唯一键幂等（重跑只刷时间、`run_id` 取最新）·
+  `safe_record_edge` **永不抛** + 失败计数 · `mark_stale_for_missing_assets` 只改状态 ⛔ 不删边 ·
+  `lineage_graph` 应用层 BFS（深度 ≤5、单层 ≤500，`truncated` 如实上报；⛔ 不用递归 CTE）。
+- **写入接缝**（🔴 只在**真正写出成功**之后）：
+  - 爬虫 `crawl/persist.py`：`crawl:<源 id>` → `asset:…<落地表>`；外部 sink（只写不查）**不记**；
+    `task_id` = **采集源 id**（重跑不新增边），`run_id` = 本次 run。
+  - 抽取 `extraction/engine_persist.py`：`saved > 0` 才记；`crawl:`（每个源）/ `file:`（每个文件）/
+    `db_field`（`asset:…<源表>`）；`server_dir` 无稳定标识 ⇒ **不记**（⛔ 别编路径当 id）。
+  - ⚠️ v1 已知边界：`db_field` 源走空间默认连接，没有数据源上下文时记成 `asset:space:…`，
+    与台账里默认库的 `asset:<ds id>:…` **可能 join 不上**（不修复，登记为已知限制）。
+- **接口**：`GET /api/v1/admin/catalog/assets/{id}/lineage?direction=up|down&depth=3`；
+  同步端点返回里附带 `stale_edges`（`null` = 标记失败，⛔ 不是 0）。
+- **入口**：数据地图弹层「资产登记」块下的「上游 / 下游」按钮（页内列表，标层级/截断/失效）。
+- **装置**：`tests/test_lineage.py` 18 条（含两条**接缝**用例：落库成功留边 / 空产出零边）+
+  `tests/test_alembic_data_lineage_migration.py` 4 条；受影响旧用例 708 条全绿。
+- ⏳ **界面观感未验**（已登记验证债）。
+
+### [x] 批 1-3 分类分级联动（只展示，不改行为）—— ✅ 2026-10-25 落地（未提交）
+
+- **存储**：独立 `data/{tenant}/level_policy.json`（`LevelPolicyStore`，⛔ 不塞 `masking.json`）。
+- **出口**：`apply_with_report(..., role_level=)`；生产只有 `api/pipeline.py` 一处传
+  `get_role_level(role)`。**不传 role_level = 老行为**（既有调用点/用例零改动）。
+- **口径**：列名跨表合并取最严（出口没有表名）· 显式规则 > 分级 > 自动检测 ·
+  分级不看值正则 · 兜底 `"***"` · 计数 `mask_by_level_total{level=}` 只按**真改过值的列**。
+- **入口**：`mask-config-modal` 顶部四个下拉（`GET/POST /api/v1/masking/level-policy`）；
+  同轮把「敏感未脱敏」统计改成**无保护**（无规则 ∧ 该级别无闸门）。
+- **装置**：`tests/test_level_policy.py` 30 条 + `test_portal_templates_compile.py` 的界面红线
+  （标签变更已同改）；10 处变异实测红。受影响旧用例 135 条全绿。
+- ⏳ **界面观感未验**（已登记验证债）。
+- 🔴 缺键 ⇒ 行为逐字节不变（与「租户能力门控缺键必须=开」方向**相反**）。
+
+### [x] 批 1-4 指标服务 API（`POST /api/v1/metrics/query`）—— ✅ 2026-10-25 落地（未提交）
+
+- **端点**：`api/routes_metrics.py`（`/api/v1/metrics`，挂 `require_module("nl2sql")`）。
+  SQL 由 `Metric.expr/default_table/default_filter` 生成，字段名**两级白名单**
+  （schema 列 + 表达式函数/关键字表），值走字面量转义（拒控制字符/反斜杠）。
+- 🔴 **执行链一步不少**：`apply_rls`（执行前注入，被拒 ⇒ 403 且**不执行**）→
+  `executor.execute_async`（内部 AST 只读校验 + **成本防护**）→ 出口
+  `apply_with_report(role_level=...)`（含 1-3 的分级联动）。降级摘要如实回给调用方。
+- **可见性**：`Metric.visible_to(role)`，不可见与不存在**共用 404**。
+- **对外契约**：`utils/api_scopes.py`（`metrics:read` / `assets:read` / `query`，
+  **空 = 全权**、未映射路径 fail-closed）+ `X-API-Key` 头 + `/openapi.json`
+  的 `HTTPBearer` / `ApiKeyAuth`；`POST /admin/api-keys` 接受并校验 `scopes`。
+- **装置**：`tests/test_metrics_api.py` 46 条（含真策略文件的 RLS 注入、出口脱敏、
+  分级联动、作用域 fail-closed、OpenAPI 声明）；**13 处变异实测红**。受影响旧用例
+  98 条全绿（api_key 四份 + module routes + level policy）。
+- 🔴 **偏离设计稿一处**：`record_type="query"` 不存在且无 token 可记 ⇒ 计费口径改为
+  **审计 + `metrics_query_total` 计数**（设计稿 §4.7 第 2 条）。
+- ✅ **v1.1（10-25）：列表契约 + SDK 已落**（`GET /api/v1/metrics` + `api_key=` /
+  `metrics.list()` / `metrics.query()`；52 + 7 条，**10 处变异实测红**）。设计稿 §4.8。
+  - 🔴 列表**不下发** `expr` / `default_filter`（只给人话口径）；不可见 = **不出现**
+    （⛔ 非 403 —— 那等于报出「还有哪些指标」）。
+  - 🔴 `_PATH_RULES` 的 metrics 前缀**去掉了尾斜杠**，否则只授 `metrics:read` 的 key
+    读列表会被判成「未映射路径」；`startswith` 同时覆盖 `/query`。
+  - ⏳ **有意延后两项**：① **结果缓存** —— 键必须含策略指纹 + 角色 + 数据源，
+    否则重演 `_sample_cache`「A 的行喂给 B」；还要连两条失效路径一起设计；
+    ② **按 key 用量统计** —— 现有计数 + 审计已能答「谁在用」，只加 label 没有读取面，
+    先定「用量面在哪」（候选：API Key 管理页每行「近 7 天调用/失败」）再一次做。
+  - ⏳ `assets.list()` 仍未做（要定「资产目录对机器凭据开哪条读路径」，独立决策）。
+- ⚠️ **本文件原来的 13 处变异是手工跑的、没有 `MUTATIONS` 表**；新增 6 条已入表。
+  下次动 `routes_metrics.py` 别把那 13 条当成已有装置。
+- 🔴 **同轮修了一处既有红**：`/api/v1/column-annotations`、`/api/v1/rls` 未登记进
+  `NON_MODULE_ROUTES`，`test_module_routes_coverage` 在 HEAD 上就红。
+
+### [x] 批 1-5 采样数据治理收口（1–1.5 人日）—— ✅ 2026-10-25 落地（未提交；18 条 / 变异 9/9）
+
+📐 `docs/archive/preview-sample-governance-design.md`（2026-10-25）
+
+- 🔴🔴 **`/schema/preview` 三条治理全绕**：RLS / 出口脱敏 / 成本闸，一条都没走
+  （采样 SQL 在 `db/connector.py` 内部拼并直连，不在执行链上）。
+  RLS 设计稿 §8 只登记了「RLS 未覆盖」，实际**脱敏也未覆盖**。
+- 🔴🔴 **采样缓存不能跨用户复用**：`_sample_cache` 键只有表名（`connector.py:150`），
+  而连接器是空间级单例（`api/deps.py:127-133`）⇒ 「注入 RLS + 复用旧缓存」会让
+  A 的行喂给 B，**看着对、实际越权**。修法 = 新 helper **不用**共享缓存。
+- 🔴 **同一份采样还有第三个消费方**：`schema/retriever.py:396/398` → 提示词
+  （默认每表 2 行，`config.py:119`）。治法有三选一，**需拍板**（设计稿 §6 建议 (a)）。
+- 落点：新 `utils/sample_rows.py::fetch_sample`（拼 SQL → `apply_rls` → `executor`
+  → `apply_with_report`），改 `routes_query.py:428/440` 与 `agent/tools.py:593/596`；
+  ⛔ `db/connector.py` 一个字不改（连接层不许依赖策略层）。
+- 装置：`tests/test_sample_governance.py` 8 条 + 8 变异（含「执行的是注入后的 SQL」）。
+- ⚠️ **`assets:read` 那条不是漏洞**：`/admin/catalog/*` 走 `_require_admin`，
+  scope 只收窄不放宽 ⇒ 只为「让 scope 有用」放宽角色门是反模式。**结论：不改代码，只补文档。**
+- 📌 **待确认（写成结论，别当待修）**：`/schema/preview` 与 `/schema/profile` 都没有
+  `require_permission`（整个 `routes_query.py` 只有 `:1423` 一处）⇒ 任何已认证用户
+  可内省任意表结构。可能**本来就是设计**（viewer 要能看表结构）；补齐前先确认，
+  否则会误加一道门把前端打成 403。
+- ✅ **已落**：新 `utils/sample_rows.py::fetch_sample`（`execute_async` 不阻塞循环）；
+  `routes_query.py` 两个采样点与 `agent/tools.py::_schema_preview` 全部改走它；
+  `db/connector.py` **一个字未改**。脱敏失败 **fail-closed**（不给行）；
+  端点响应新增 `sample_error` / `rls_applied`（让「采样失败」≠「这张表没数据」）。
+  用例 `tests/test_sample_governance.py` **18 条** + `test_schema_retriever.py` 1 条 /
+  **变异 9/9 实测红**；
+  受影响旧用例 `test_agent_tools.py`(63) + `test_rls_api.py` + `test_multi_db_schema.py`(45) 全绿。
+- ✅ **提示词那条也已收口**（设计稿 §6 取 (a)）：`utils/sample_rows.py::rls_restricts_samples`
+  ⇒ 有策略覆盖该数据源时，`schema/retriever.py::retrieve_prompt` **不带样例行**
+  （规则按 `datasource` 维度判，⛔ 不一刀切；策略读不出来 = 按有策略处理）。
+  前端表预览空态已区分「样例加载失败」与「表为空」（📌 观感未验 = 261）。
+
+### [x] 批 1-6 列级权限（角色化列可见性）—— ✅ 批 A + 批 B 均已落地（2026-10-25，**未提交**）
+
+📐 `docs/archive/column-acl-design.md`（2026-10-25）· ✅ 批 A：`utils/column_acl.py` +
+13 个读面接线 · ✅ 批 B：`api/routes_column_acl.py` + 数据地图 UI。
+`tests/test_column_acl.py` 共 **30 条 / 23 变异全红**（批 A 15 + 批 B 8）。
+
+- ✅ **已拍板**：只用「角色名白名单」（不做 `min_role_level`）；批 A/B 分开交付。
+- ✅ **批 A 已接**：提示词检索 + 管线降级 DDL + 校验白名单 + 语义缓存命中复验 +
+  语义上下文（指标/术语/关联）+ few-shot + `/schema` + `/schema/preview`
+  （采样改成**只选可见列**）+ `/schema/profile`（拼聚合 SQL 前裁）+ meta 摘要 +
+  agent `schema_describe` / `schema_preview` + NL2SQL 出口 + `/execute` +
+  `/execute-curated` + 指标列表/查询（依赖隐藏列 ⇒ 404）。
+- ✅ **批 B 已做**：`GET/PUT /api/v1/column-acl`（已登记 `NON_MODULE_ROUTES`；
+  GET 损坏回 200 + 原因、PUT 整份覆盖写且缺键 400、坏策略不落盘、写审计）+
+  数据地图 UI（每列「编辑」里的**可见角色**多选 = 主入口；工具栏「列权限」规则总览
+  含启停、删除、导入/导出 = 次入口）。**损坏配置现在可由 PUT 恢复**。
+  🔴 UI 只改「当前数据源 + 当前库」这一层规则；平台级/其他来源的同列规则只提示
+  （实际可见 = 并集），⛔ 不吞改。
+- ⚠️ 管理接口**拒绝 `allow_roles=[]`**（多半是前端漏传）；读写侧手写文件里的 `[]`
+  仍然是「谁都不给」（批 A C11），两者刻意不同，见 `routes_column_acl.py` docstring。
+- ⚠️ 本轮未接：`/schema/index` 的向量索引仍含全部列（输出面已裁，检索面未裁）。
+
+- 🔴🔴 **列 ACL ≠ 脱敏**：脱敏是值变形、列还在；列 ACL 是**列消失**。
+  顺序固定：**先裁列 → 再脱敏**。⛔ 不共 `masking.json`（`rls-design.md:50` 已预警撞车）。
+- 🔴🔴 **绝不能原地改连接器缓存的 `TableInfo`**：连接器是空间级单例（`api/deps.py:127-133`），
+  原地删列会把 A 角色的裁剪结果喂给 B —— 与批 1-5 `_sample_cache` 同一形态的坑。
+  `filter_table_info()` 一律返回**新对象**。
+- 🔴 **裁在提示词之前**：模型看得见的列 = 它能写的列；出口再裁只挡值、不挡「列存在」。
+- 🔴 **缺键 = 不变**；**配置损坏 = fail-closed**（503 + 原因，`PUT` 是恢复路径）；
+  **`allow_roles=[]` = 谁都不给**（⚠️ 与 `Metric.visible_roles` 空=所有人**方向相反**）；
+  多条命中取**并集**（允许取宽、脱敏取严）。
+- 🔴 **语义缓存命中要过列可见性**（SQL 按问题缓存、跨角色共享）⇒ 引用隐藏列 = 当未命中。
+- 覆盖 13 个读面：提示词 / 语义上下文（`resolver.py:149` 直接拼 `metric.expr`）/
+  few-shot / `/schema` / `/schema/preview` / `/schema/profile` / meta 摘要 /
+  agent `schema_describe` + `schema_preview` / NL2SQL 结果 / `/execute` / 指标 / 缓存。
+- 建议拆两批：**批 A**（helper + 读面 + 装置，4–6 人日，JSON 配置即可用）→
+  **批 B**（端点 + 数据地图列编辑 UI，1.5–2.5 人日）。
+- 📌 **待拍板**：① 只做「角色名白名单」还是也支持 `min_role_level`（推荐前者）；
+  ② 批 A/B 是否分开交付（推荐分开）。
+
+---
+
 ## 3. 其他已登记缺口
 
 ### [x] S1 数据侧报告 + 图 + XMind（0 代码，2026-10-23 完成）
@@ -543,6 +710,14 @@ P1-1 ── ✅ 已落（10-24 提交 b7bfb745）· P1-2 ── ✅ 已落（10-
 O-4 ── ✅ 已落（10-24，未提交）· O-1 ── ✅ 已落（10-24，未提交）· O-2 ── ✅ 已结案（10-24）
 O-5 ── 等真实站点（⛔ 别先做）
 O-3 凭据 ── **用户自办**（⛔ 我不提、不列进汇报）
+
+批 1-1 资产台账 ── ✅ 已落（10-25，未提交）⇒ 解锁 1-2 血缘 / 1-3 分级 / 1-4 指标服务
+批 1-2 血缘 ── ✅ 已落（10-25，未提交）；复用 1-1 的 `asset_ref()` 标识 ⇒ **别再另写一套 ref 拼法**
+批 1-3 分级联动 ── ✅ 已落（10-25，未提交）；**只展示** ⇒ 不改执行链路 / RLS / 成本防护 / 缓存键
+批 1-4 指标服务 ── ✅ 已落（10-25，未提交）；复用 NL2SQL 的 `apply_rls` / 执行器 / 脱敏引擎；
+✅ v1.1 列表契约 + SDK 已落；⏳ 缓存 / 按 key 用量面**有意延后**（设计稿 §4.8）
+批 1-5 采样治理 ── ✅ 已落（10-25，未提交）；`/schema/preview` + agent `schema_preview` +
+提示词样例行（§6 取 a）三处**全部收口**
 ```
 
 ---

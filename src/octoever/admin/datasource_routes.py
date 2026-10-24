@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ..db.tenant_connector import dispose_tenant_connections, list_datasource_databases
 from ..utils.datasource_store import get_datasource_store, to_public
+from .asset_catalog import asset_db_key, assets_for_tables, upsert_assets
 from .datasource_catalog import (
     MAX_TABLES, collect_refs, is_crawl_landing, refs_for_table,
 )
@@ -163,7 +164,12 @@ def _introspect_tables(tenant_id: str, ds_id: str, db_name: str, refresh: bool):
 @router.get("/{ds_id}/catalog")
 async def get_datasource_catalog(ds_id: str, request: Request,
                                  db_name: str | None = None, refresh: int = 0):
-    """数据地图：表/列内省 + 仓内引用（只读派生，不新增存储）。
+    """数据地图：表/列内省 + 仓内引用 + 资产台账（人工登记面）。
+
+    🆕 2026-10-25（批 1）：内省结果会**顺带并进资产台账**（`data_assets`），
+    并把人工字段（责任人/描述/标签/状态）并进响应。台账写失败 **fail-soft** ——
+    目录页照常返回，只在日志与 `asset_catalog_write_fail_total` 里留痕。
+    台账为空时行为与旧版一致（所有表 `asset` 为 null ⇒ 界面"未登记"）。
 
     红线见 `docs/archive/data-governance-product-design.md` §7.4：
     - 表范围白名单之外的表**不出现**（与问答可见性同一把尺子，⛔ 没有「显示全部」后门）；
@@ -224,10 +230,31 @@ async def get_datasource_catalog(ds_id: str, request: Request,
     # 引用面要扫语义层/收藏/语料（三处 DB 读），同样搬去线程池
     refs = await asyncio.to_thread(collect_refs, tenant_id)
     db_type = (item.get("db_type") or "").strip().lower()
+
+    # 资产台账（批 1）：本次内省并进台账 + 取回人工字段。
+    # 🔴 fail-soft —— 台账写失败不许让目录页打不开；失败会计数 + 日志，⛔ 不静默。
+    # ⚠️ 多库类型（MySQL/PG 实例）下每张表有自己的 db_name，按库分组落账；
+    #    这里传的是 `visible`（已过滤/截断），所以 **不能标 missing**（默认 False）。
+    assets_by_db: dict[str, dict[str, dict]] = {}
+    try:
+        groups: dict[str, list] = {}
+        for t in visible:
+            group_db = asset_db_key(db_type, db, t.db_name)
+            groups.setdefault(group_db, []).append(t)
+        for table_db, group in groups.items():
+            await asyncio.to_thread(upsert_assets, tenant_id, ds_id, table_db, group)
+            assets_by_db[table_db] = await asyncio.to_thread(
+                assets_for_tables, tenant_id, ds_id, table_db)
+    except Exception as e:  # noqa: BLE001 台账坏不挡地图
+        from .asset_routes import _count_fail
+
+        _count_fail("catalog_view")
+        logger.warning(f"资产台账写入/读取失败 ds={ds_id} db={db}: {e}")
+
     out_tables = []
     out_refs: dict[str, dict] = {}
     for t in visible:
-        table_db = t.db_name or (db if db_type in _MULTI_DB_TYPES else "")
+        table_db = asset_db_key(db_type, db, t.db_name)
         rules = mask_cfg.get(t.name) or {}
         out_tables.append({
             "name": t.name,
@@ -236,6 +263,8 @@ async def get_datasource_catalog(ds_id: str, request: Request,
             "comment": t.comment or "",
             "is_view": bool(t.is_view),
             "is_crawl_landing": is_crawl_landing(t.name),
+            # 台账行：null = 未登记（⛔ 不是读取失败）；字段见 `admin/asset_catalog.py`
+            "asset": (assets_by_db.get(table_db) or {}).get(t.name),
             "column_count": len(t.columns or []),
             "columns": [{
                 "name": c.get("name", ""),
