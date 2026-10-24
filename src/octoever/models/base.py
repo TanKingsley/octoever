@@ -254,6 +254,14 @@ def init_meta_db() -> None:
         ensure_agent_prompt_history_table(engine)
     except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
         logger.warning(f"⚠️ agent_prompt_history 建表失败（不影响启动，提示词快照/回滚不可用）: {e}")
+    # 问数模板版本历史建表（P1-1：模板屏的版本号 / 快照 / 回滚）。
+    # 🔴 缺表的失败形态同样是**只在写侧、且被 fail-quiet 吞**：读模板/编辑全照常，
+    #    只有保存时的留档失败 ⇒「保存成功了但回滚点是空的」（详见该函数 docstring）。
+    try:
+        from .utilities import ensure_prompt_template_history_table
+        ensure_prompt_template_history_table(engine)
+    except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
+        logger.warning(f"⚠️ prompt_template_history 建表失败（不影响启动，模板版本/回滚不可用）: {e}")
     # 批 12 效果评估四张表（评估集 / 回放运行 / 回放条目）。
     # 🔴 缺表的失败形态**只在写侧、且可能被吞**：读面只是"列不出东西"（像"还没有评估集"），
     #    而录完一批用例点保存才炸；更坏的是留档那步被上层 try/except 吞掉 ⇒

@@ -143,6 +143,50 @@ class AgentPromptHistory(Base):
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 
+class PromptTemplateHistory(Base):
+    """问数 Prompt 模板的**历史版本**（版本号 / 快照 / 回滚，P1-1）。
+
+    ## 与 `agent_prompt_history` 的关系：同一套语义、**不同一张表**
+
+    那张存的是**单条**系统提示词（每个空间一份）；这张存的是**多模板库**里每个模板的历史
+    （`prompt_templates` 允许用户建 N 个）。两者都遵循「保存前先给**旧值**留档」，但
+    快照的**宽度不同**：模板有四段可编辑内容（名称/说明/System/User），只存 `system_prompt`
+    会让「回滚」只退回一半 —— 名称还是新的、User Prompt 还是新改的，用户以为全回去了。
+
+    ## 🔴 `version` 存在这里，**没有**给 `prompt_templates` 加列
+
+    本仓的用户部署是 **create_all 模式**（没有 `alembic_version`）：`create_all` 只建缺失的表，
+    **不会给已存在的表加列**。给 `prompt_templates` 加 `version` 就得再补一条 `ensure_*_column`
+    兜底腿，而版本号本身是**历史序列的属性** —— 现存 histories 的最大 version + 1 就是当前版本，
+    没有第二条真值源。⛔ 别改成"主表加列 + 两处同步"：那样漂移的形态是「界面显示 v3、
+    历史里最新是 v2」，且永远不会报错。
+
+    ## ⚠️ `template_id` **不是外键**（与 `agent_prompt_history.tpl_id` 同一条理由）
+
+    删模板时历史**必须留存**（它是审计物证：谁在什么时候把它改坏了）。外键会让删除
+    要么失败、要么级联抹掉证据，两条都不是要的。
+    """
+
+    __tablename__ = "prompt_template_history"
+    __table_args__ = ({"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},)
+
+    id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    #: 被留档的模板 id（`prompt_templates.id`，12 位 hex 或 `agent_default_*` 这类辅助 id）
+    template_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    #: 冗余存租户：模板 id 里**没有**租户哈希（与 `agent_prompt_history.tpl_id` 不同）
+    #: ⇒ 没有这一列就答不出归属，清理与审计都做不了。
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    #: 这一份快照对应的版本号（1 起）。当前版本 = 本表最大 version + 1。
+    version: Mapped[int] = mapped_column(Integer, default=0)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    description: Mapped[str] = mapped_column(String(512), default="")
+    system_prompt: Mapped[str] = mapped_column(Text, default="")
+    user_prompt: Mapped[str] = mapped_column(Text, default="")
+    #: 操作人（审计：出事了要答"谁把它改成这样"）
+    author: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
 class InsightTemplate(Base):
     __tablename__ = "insight_templates"
     __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}

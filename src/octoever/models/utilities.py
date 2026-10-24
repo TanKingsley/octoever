@@ -759,6 +759,31 @@ def ensure_agent_prompt_history_table(engine) -> bool:
     return True
 
 
+def ensure_prompt_template_history_table(engine) -> bool:
+    """缺 `prompt_template_history` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    P1-1（问数模板的版本/历史/回滚）。与 `ensure_agent_prompt_history_table` 同一处境：
+    🔴 **缺表的失败形态是静默的** —— 读当前模板、编辑、列表全照常（它们只读
+    `prompt_templates`），只有**保存**那一步的留档会失败。而留档是 fail-quiet 的
+    （见 `prompt/history.py::record`），真正发生的只是「保存成功了、但历史里没有这条」
+    ⇒ 回滚在用户最需要它的时候是空的。**建表兜底不可省**。
+
+    live DB 已 `alembic upgrade` 时是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .nl2sql import PromptTemplateHistory
+
+    inspector = sa_inspect(engine)
+    if PromptTemplateHistory.__tablename__ in inspector.get_table_names():
+        return False
+    # 两个索引（`template_id` / `tenant_id`）写在**模型**的列定义里 ⇒ `__table__.create`
+    # 自动带上，与迁移那条腿产出同构 schema。⛔ 别只写在迁移里（走兜底的库会缺索引）。
+    PromptTemplateHistory.__table__.create(engine)  # type: ignore[attr-defined]
+    logger.info("📝 prompt_template_history 表已创建（幂等兜底，模板版本/回滚）")
+    return True
+
+
 # 与迁移 `bb22cc33dd44` 那条腿**逐字一致**（两条腿同构）
 _TURN_TASK_ID_DDL = ("task_id", "VARCHAR(12) NOT NULL DEFAULT ''")
 _TURN_MAX_ITERS_DDL = ("max_iters", "INT NOT NULL DEFAULT 0")

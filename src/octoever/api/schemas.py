@@ -471,6 +471,23 @@ class PromptTemplateOut(BaseModel):
     is_default: bool = False
     created_at: str = ""
     updated_at: str = ""
+    #: 当前版本号（P1-1）。从历史表推出来（最大 version + 1，没有历史 = 1）。
+    version: int = 1
+
+
+class PromptTemplateUpdateOut(PromptTemplateOut):
+    """PUT 的响应：模板本身 + **这次有没有把旧值留档成功**。
+
+    🔴 留档是 fail-quiet 的（见 `prompt/history.py::record`）；如果界面不说，
+    用户会以为有回滚点 —— 而那时它恰好是空的。⛔ 别给列表复用这个模型
+    （列表里没有"这一次保存"这回事）。
+    """
+    snapshot_saved: bool = True
+
+
+class PromptTemplateRollbackRequest(BaseModel):
+    #: 要把哪一版写回来（`GET /prompts/{id}/history` 里的 version）。
+    version: int = Field(..., ge=1)
 
 
 class PromptVariablesOut(BaseModel):

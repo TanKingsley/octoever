@@ -1,11 +1,11 @@
 # 待办清单（可勾选账本）
 
 > 2026-10-23 建立。**本文件是「要改代码 / 要处置」事项的唯一账本**。
-> 观感类验证债**不抄进来** —— 它们在 `~/.claude/.../memory/pending-browser-verification.md`（编号 1~248）。
+> 观感类验证债**不抄进来** —— 它们在 `~/.claude/.../memory/pending-browser-verification.md`（编号 1~254）。
 > 判当前状态前先实测：`git status` + `git describe --tags`。
 
-**基线**：`main` = `a385bfda`（未推；上一个已推点是 `e2154200` / tag `v0.184.0`）；
-工作区仅未跟踪 `data/`。
+**基线**：`main` = `3c9c26ba`（已推；tag `v0.186.0`）；
+工作区 = P1-1 **未提交**的改动 + 未跟踪 `data/`。
 
 ## 0. 使用纪律
 
@@ -185,8 +185,30 @@
 
 ## 2. P1 · 体验与运营
 
-### [ ] P1-1 Prompt 版本 / 回滚（3–5 人日）
-模板 CRUD 已有，缺版本号、历史与回滚。落点 `prompt/store.py` + 模板屏。⛔ 不改生成链路。
+### [x] P1-1 Prompt 版本 / 回滚（3–5 人日）—— ✅ 2026-10-24 落地（未提交；变异 8/8）
+模板 CRUD 已有，缺版本号、历史与回滚。落点 `prompt/store.py` + 模板屏。⛔ 不改生成链路（已验证：只动 store/路由/模板屏）。
+
+- **独立表 `prompt_template_history`**（`models/nl2sql.py`）：`template_id / tenant_id / version / 四段内容 / author / created_at`。
+  ⛔ 不给 `prompt_templates` 加 `version` 列 —— 用户部署是 **create_all 模式**（只建缺失的表、不加列），
+  而版本号本来就是历史序列的属性，不需要第二个真值源。⛔ **没有 FK**：历史是审计物证，删模板时不跟着消失。
+- 🔴 **存的是旧值**：`update()` 先读库里的当前内容（`_read_snapshot`，⛔ 不用内存镜像）→ `history.record()` → 再写新值。
+  反过来（先写后记）若写成功而留档失败 ⇒ 旧值**永久丢失**，而它正是回滚唯一的往返回路。
+- **版本号 = 历史最大 `version` + 1**（无历史 = 1）；列表页由 `_apply_versions()` 一条 `GROUP BY max()` 批量补。
+  内容没变 / 只改 `is_default` ⇒ **不留档也不升版本**（"设为默认"不是模板内容）。
+- **回滚也是新版本**（序列只增不减）+ **回滚本身先留档当前值** ⇒ 回滚可以再回滚；版本不存在回 404（可能已被裁掉）。
+- **上限 50**（`MAX_VERSIONS`），**写入时裁剪**；🔴 排序只认 `version` —— `created_at` 是**秒级**，同一秒连存的两次分不出新旧。
+- 🔴 **`record()` 按 (模板, 租户, version) 幂等**，⛔ 不能按"内容与最新一条相同"去重：版本号是推出来的，
+  跳过一次写入会让下一次算出同一个号 ⇒ 两次保存共用一个版本号而内容不同。"没变"由 store 侧判。
+- **失败口径**：留档失败不抛（保存照常成功），但 `record()` 返 bool ⇒ 路由回 `snapshot_saved`，
+  前端必须如实提示「已保存，但旧版本没有留档成功」。读面（列表/历史）fail-open ⇒ 空。
+- **接口**：`PUT /prompts/{id}` 带 `version` + `snapshot_saved`；新增 `GET /prompts/{id}/history`（新的在前，
+  ⚠️ **只回 300 字摘要**，50 版 × 几 KB 全文会把弹窗拖慢）、`POST /prompts/{id}/rollback`（只传 `version`，内容由服务端取）。
+- **界面**：左栏模板名后显示 `vN`；右侧「历史版本」折叠面板（默认收起）+ **两击回滚**；留档失败走 warn toast。
+- **迁移** `f6b7c8d9e0a1`（down_revision `e3f4a5b6c7d8`）。🔴 **实施中撞了 revision id**：原选的
+  `f4a5b6c7d8e9` 已被 `add_crawl_run_rounds.py` 占用 ⇒ 迁移图出现重复 revision、`single head` 判据直接红。
+  定 id 前必须 `grep` 全部 `alembic/versions/*.py`。
+- **装置**：`tests/test_prompt_versions.py` 18 条 + 变异 V1~V8（逐条实测红、逐字节还原）；
+  `tests/test_alembic_prompt_history_migration.py` 4 条（裸库 / 兜底腿已建表时静默跳过 / 两条腿同构 / downgrade）。
 
 ### [ ] P1-2 模型 / 提示词灰度（3–5 人日）
 按用户/空间比例分流；需要先定「以什么为单位灰度」（用户 / 空间 / 请求）与回滚口径。
@@ -457,7 +479,7 @@ P0-1 RLS ──┬── 与 P0-3 同批（同出口）
 P0-4 字段标注 ── 与上面**并行**（10-23 拍板）：不碰执行链路，第二个人可同时开
 
 P1-4 慢查询口径 ── ✅ 已落（依赖 P0-2 的拒绝事件，10-24 结清）
-P1-1 / P1-2 ── 互不依赖 · P1-3 ── ✅ 已落（10-24 提交 a385bfda）
+P1-1 ── ✅ 已落（10-24，未提交）· P1-2 ── 与已落的三件互不依赖 · P1-3 ── ✅ 已落（10-24 提交 a385bfda）
 O-1 / O-2 / O-4 ── 随时可插（小件）
 O-3 凭据 ── 与代码无关，越早越好（唯一准出阻断）
 ```

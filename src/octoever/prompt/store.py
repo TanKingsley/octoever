@@ -138,7 +138,11 @@ TEMPLATE_VARIABLES = {
 
 @dataclass
 class PromptTemplate:
-    """一条 Prompt 模板。"""
+    """一条 Prompt 模板。
+
+    `version` 是**当前版本号**（P1-1）：从历史表里推出来（最大 version + 1，没有历史 = 1），
+    主表**没有**这一列 —— 理由见 `prompt/history.py` 与 `PromptTemplateHistory` 的 docstring。
+    """
     id: str
     name: str
     description: str = ""
@@ -147,13 +151,15 @@ class PromptTemplate:
     is_default: bool = False
     created_at: str = ""
     updated_at: str = ""
+    version: int = 1
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, d: dict) -> "PromptTemplate":
-        defaults = {"description": "", "is_default": False, "created_at": "", "updated_at": ""}
+        defaults = {"description": "", "is_default": False, "created_at": "", "updated_at": "",
+                    "version": 1}
         for k, v in defaults.items():
             d.setdefault(k, v)
         return cls(**{k: d.get(k, "") for k in cls.__dataclass_fields__.keys()})
@@ -172,6 +178,9 @@ class PromptTemplateStore:
         self._lock = threading.Lock()
         self._templates: list[PromptTemplate] = []
         self._loaded = False
+        #: 最近一次写操作有没有把**旧值**留进历史（路由层如实回吐给用户）。
+        #: ⛔ 别吞成 True：留档失败而界面说"已保存"，等于承诺了一个不存在的回滚点。
+        self.last_snapshot_saved = True
 
     def _ensure_loaded(self) -> None:
         if self._loaded:
@@ -226,6 +235,37 @@ class PromptTemplateStore:
                 if t.id == "builtin_default":
                     t.is_default = True
                     break
+
+        self._apply_versions()
+
+    def _apply_versions(self) -> None:
+        """从历史表推每个模板的当前版本号（P1-1）。
+
+        ⚠️ 读失败一律按「没有历史 ⇒ v1」处理：版本号只是展示与回滚入参，
+        ⛔ 不能让它把整个模板列表打不开（与 `prompt/history.py` 的读面同一条 fail-open）。
+        """
+        from sqlalchemy import func
+
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import PromptTemplateHistory as HistModel
+
+        tops: dict[str, int] = {}
+        try:
+            session = get_meta_session()
+            try:
+                rows = (
+                    session.query(HistModel.template_id, func.max(HistModel.version))
+                    .filter(HistModel.tenant_id == self._tenant_id)
+                    .group_by(HistModel.template_id)
+                    .all()
+                )
+                tops = {tid: int(v or 0) for tid, v in rows}
+            finally:
+                session.close()
+        except Exception as e:  # noqa: BLE001 —— 见 docstring
+            logger.debug(f"[prompt] 版本号批量读取失败（按 v1 处理）：{e}")
+        for t in self._templates:
+            t.version = tops.get(t.id, 0) + 1
 
     def list_all(self) -> list[PromptTemplate]:
         self._ensure_loaded()
@@ -318,13 +358,63 @@ class PromptTemplateStore:
                                    user_prompt=user_prompt, description=description,
                                    is_default=is_default)
 
-    def update(self, template_id: str, **kwargs) -> PromptTemplate | None:
+    def _read_snapshot(self, template_id: str) -> dict | None:
+        """从**库里**读当前内容（快照的唯一来源）。
+
+        🔴 不用内存镜像：`_templates` 只在首载时同步，别的 worker 刚存过的内容不在里面
+        —— 拿它当"旧值"会留档一份**从未成为过当前值**的文本。
+        """
         from ..models.base import get_meta_session
         from ..models.nl2sql import PromptTemplate as PTModel
+        from . import history as tpl_history
+
+        session = get_meta_session()
+        try:
+            row = session.query(PTModel).filter(
+                PTModel.id == template_id,
+                PTModel.tenant_id == self._tenant_id,
+            ).first()
+            if row is None:
+                return None
+            return {k: getattr(row, k) or "" for k in tpl_history.SNAPSHOT_FIELDS}
+        finally:
+            session.close()
+
+    def update(self, template_id: str, *, author: str = "",
+               **kwargs) -> PromptTemplate | None:
+        """更新模板。**先给旧值留档（仅当内容真的变了），再写新值**（P1-1）。
+
+        - 只动 `is_default`（"设为默认"）**不留档也不升版本**：那不是模板内容。
+        - `author` 只进历史（"谁在什么时候把它改成了这样"），⛔ 不写进模板行。
+        - 留档失败不抛（见 `prompt/history.py`），结果放在 `last_snapshot_saved`。
+        """
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import PromptTemplate as PTModel
+        from . import history as tpl_history
 
         self._ensure_loaded()
         if template_id in BUILTIN_PRESETS:
             return None
+
+        old = self._read_snapshot(template_id)
+        if old is None:
+            return None
+
+        changed = any(
+            k in kwargs and (old.get(k) or "") != (kwargs.get(k) or "")
+            for k in tpl_history.SNAPSHOT_FIELDS
+        )
+        version = tpl_history.current_version(template_id, self._tenant_id)
+        snapshot_saved = True
+        if changed:
+            # 🔴 顺序不能反：先留档旧的，再写新的。反过来若写成功而留档失败 ⇒
+            #    旧值**永久丢失**，而它正是回滚唯一的往返回路。
+            snapshot_saved = tpl_history.record(
+                template_id, self._tenant_id, version, old, author,
+            )
+            version += 1
+        self.last_snapshot_saved = snapshot_saved
+
         now = datetime.now()
         now_str = now.strftime("%Y-%m-%d %H:%M:%S")
         session = get_meta_session()
@@ -357,12 +447,92 @@ class PromptTemplateStore:
                         if hasattr(t, k):
                             setattr(t, k, v)
                     t.updated_at = now_str
+                    t.version = version
                     if kwargs.get("is_default"):
                         for other in self._templates:
                             if other.id != template_id:
                                 other.is_default = False
                     return t
         return None
+
+    def rollback(self, template_id: str, version: int,
+                 author: str = "") -> PromptTemplate | None:
+        """把 `version` 那一份内容写回当前模板（P1-1）。
+
+        结果是**一个新的版本号**（⛔ 不是把版本号退回去）：版本序列只增不减，
+        否则历史里会出现两个相同版本号、内容不同。回滚**本身也留档**
+        ⇒ 回滚可以再回滚（否则"回滚"会比"保存"更没有退路）。
+
+        返回 `None` = 模板不存在 / 版本不存在（路由据此回 404，⛔ 别当成"已回滚"）。
+        """
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import PromptTemplate as PTModel
+        from . import history as tpl_history
+
+        self._ensure_loaded()
+        if template_id in BUILTIN_PRESETS:
+            return None
+        snap = tpl_history.get(template_id, self._tenant_id, version)
+        if snap is None:
+            return None
+        old = self._read_snapshot(template_id)
+        if old is None:
+            return None
+
+        changed = any(
+            (old.get(k) or "") != (snap.get(k) or "") for k in tpl_history.SNAPSHOT_FIELDS
+        )
+        snapshot_saved = True
+        if changed:
+            snapshot_saved = tpl_history.record(
+                template_id, self._tenant_id,
+                tpl_history.current_version(template_id, self._tenant_id), old, author,
+            )
+        self.last_snapshot_saved = snapshot_saved
+
+        now = datetime.now()
+        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+        session = get_meta_session()
+        try:
+            row = session.query(PTModel).filter(
+                PTModel.id == template_id,
+                PTModel.tenant_id == self._tenant_id,
+            ).first()
+            if not row:
+                return None
+            for k, v in snap.items():
+                if hasattr(row, k):
+                    setattr(row, k, v)
+            row.updated_at = now
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+        new_version = tpl_history.current_version(template_id, self._tenant_id)
+        with self._lock:
+            for t in self._templates:
+                if t.id == template_id:
+                    for k, v in snap.items():
+                        if hasattr(t, k):
+                            setattr(t, k, v)
+                    t.updated_at = now_str
+                    t.version = new_version
+                    return t
+        return None
+
+    def history_versions(self, template_id: str) -> list[dict]:
+        """某模板的历史快照，新的在前（读面 fail-open，见 `prompt/history.py`）。"""
+        from . import history as tpl_history
+
+        return tpl_history.versions(template_id, self._tenant_id)
+
+    def current_version(self, template_id: str) -> int:
+        from . import history as tpl_history
+
+        return tpl_history.current_version(template_id, self._tenant_id)
 
     def delete(self, template_id: str) -> bool:
         if template_id in BUILTIN_PRESETS:
