@@ -113,7 +113,10 @@ class TestPromptTemplateStore:
         assert "question" in vars
         assert "dialect" in vars
         assert "conversation_history" in vars
-        assert len(vars) == 5
+        # `last_sql` 是渲染层真实提供的变量（`langchain_agent._generate_once`），
+        # 此前漏登记 ⇒ 灰度保存校验会误拒 `{last_sql}`。
+        assert "last_sql" in vars
+        assert len(vars) == 6
 
     def test_count(self, store):
         builtin_ct = store.count()

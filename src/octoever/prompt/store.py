@@ -8,7 +8,7 @@ import json
 import logging
 import threading
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -133,6 +133,9 @@ TEMPLATE_VARIABLES = {
     "question": "用户当前的自然语言问题",
     "dialect": "目标 SQL 方言（如 MySQL, PostgreSQL）",
     "conversation_history": "多轮对话历史上下文（自动拼接）",
+    # ⚠️ `last_sql` 是渲染层**真实提供**的变量（`llm/langchain_agent.py::_generate_once`
+    # 的 template_vars），此前漏登记 ⇒ 灰度保存校验会把它当未知占位符拒掉。
+    "last_sql": "上一轮生成的 SQL（修正/追问场景使用）",
 }
 
 
@@ -267,17 +270,37 @@ class PromptTemplateStore:
         for t in self._templates:
             t.version = tops.get(t.id, 0) + 1
 
+    def _gray_overlay(self, t: PromptTemplate) -> PromptTemplate:
+        """灰度候选覆盖（P1-2）：**只在读时**把内置模板换成候选正文。
+
+        - 候选正文存在平台配置里（`utils/prompt_gray.py`），`template_id` 只能指向
+          内置模板 ⇒ 空间自建模板**永远不是**灰度对象；
+        - 白名单判断每次现读（`prompt_gray.load`）⇒ 移出名单**下一问**即回退；
+        - 🔴 返回的是**副本**（`replace`）：⛔ 别原地改 `self._templates` —— 那会让灰度
+          粘在实例上（`get_prompt_store` 有 LRU 缓存），而且下次保存会把候选文本写进库。
+        """
+        from ..utils import prompt_gray
+
+        cfg = prompt_gray.load()
+        if cfg["template_id"] != t.id or self._tenant_id not in cfg["tenant_ids"]:
+            return t
+        return replace(
+            t,
+            system_prompt=cfg["system_prompt"],
+            user_prompt=cfg["user_prompt"] or t.user_prompt,
+        )
+
     def list_all(self) -> list[PromptTemplate]:
         self._ensure_loaded()
         with self._lock:
-            return list(self._templates)
+            return [self._gray_overlay(t) for t in self._templates]
 
     def get(self, template_id: str) -> PromptTemplate | None:
         self._ensure_loaded()
         with self._lock:
             for t in self._templates:
                 if t.id == template_id:
-                    return t
+                    return self._gray_overlay(t)
         return None
 
     def get_default(self) -> PromptTemplate:
@@ -285,9 +308,9 @@ class PromptTemplateStore:
         with self._lock:
             for t in self._templates:
                 if t.is_default:
-                    return t
+                    return self._gray_overlay(t)
             if self._templates:
-                return self._templates[0]
+                return self._gray_overlay(self._templates[0])
             return PromptTemplate(
                 id="builtin_default", name="默认模板",
                 system_prompt=BUILTIN_SYSTEM_PROMPT,

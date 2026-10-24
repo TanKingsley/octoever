@@ -88,6 +88,9 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .msg { font-size: 11px; margin-top: 4px; }
 .msg-ok { color: var(--success); }
 .msg-err { color: var(--danger); }
+/* 空间管理 tab 的页内反馈：成功/失败**都用红色**（用户 10-24 指定，铃铛也跟随 currentColor），
+   靠图标区分（成功=铃铛 / 失败=感叹号）。⛔ 不要改回绿色。 */
+.msg-alert { color: var(--danger); }
 /* empty state */
 .empty { text-align:center; padding:30px; color:var(--text-dim); font-size:13px }
 .spinner { display:inline-block;width:14px;height:14px;border:2px solid var(--border);border-top-color:var(--primary);border-radius:50%;animation:spin 0.6s linear infinite }
@@ -148,8 +151,12 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .ic svg { width:14px;height:14px }
 .btn-icon { display:inline-flex;vertical-align:-2px;margin-right:4px }
 .btn-icon svg { width:13px;height:13px }
-.msg-icon { display:inline-flex;vertical-align:-2px;margin-right:3px }
-.msg-icon svg { width:12px;height:12px }
+/* 🔴 图标工厂 `I()` 给每个 svg 发了**内联** `width:18px;height:18px`（icons.js），
+   内联样式压过这里的类选择器 ⇒ 下面这条以前**根本没生效**：行内图标一直是 18px，
+   和 11~12px 的文字挤在同一条基线上，看起来就是"图标比字大一圈、还往下掉"。
+   要压过内联样式只能 `!important`（⛔ 别去改 icons.js：那是全站共用的）。 */
+.msg-icon { display:inline-flex;align-items:center;vertical-align:-2px;margin-right:3px;line-height:1 }
+.msg-icon svg { width:12px !important;height:12px !important }
 /* 角色独立配色（与徽章一致，作用于图标） */
 .role-color-super_admin { color:#5b21b6 }
 .role-color-admin { color:#92400e }
@@ -1609,6 +1616,11 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
       <div v-if="tab==='spaces'">
         <div class="page-title">空间管理</div>
 
+        <!-- 本 tab 的**唯一**反馈出口：统一红色（成功=铃铛 / 失败=感叹号），出现后驻足 3 秒消失。
+             ⛔ 空间管理里的动作不再弹右下角 toast：角落浮层位置固定、会盖住列表。 -->
+        <div v-if="spNotice" class="msg msg-alert"
+             style="font-size:12px;margin:0 0 12px" v-html="msgHtml(spNotice, Icons.notification)"></div>
+
         <!-- 创建空间 -->
         <div class="card">
           <h3 style="display:flex;align-items:center;gap:6px;margin:0 0 12px;font-size:14px"><span v-html="Icons.plus"></span>创建新空间</h3>
@@ -1627,7 +1639,8 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
             </div>
             <button class="btn btn-primary" @click="doCreateSpace" :disabled="spCreating"><span v-if="spCreating" v-html="Icons.radar"></span>{{ spCreating ? '创建中...' : '创建空间' }}</button>
           </div>
-          <div v-if="spCreateMsg" class="msg" :class="spCreateMsg.includes('✅')?'msg-ok':'msg-err'">{{ spCreateMsg }}</div>
+          <div v-if="spCreateMsg" class="msg msg-alert"
+               style="font-size:12px" v-html="msgHtml(spCreateMsg, Icons.notification)"></div>
         </div>
 
         <!-- 空间列表 -->
@@ -1757,6 +1770,64 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
             </tbody>
           </table>
           <div v-if="!spLoading && !tenants.length" class="empty">暂无空间，请创建一个</div>
+        </div>
+
+        <!-- 提示词灰度（P1-2）：候选正文是**平台级可编辑配置**（存 platform_settings['prompt_gray']），
+             不随发版携带；这里选内置模板 + 编辑正文 + 勾试点空间。
+             ⚠️ 为什么落在这里而不是 `/spaces`：`/spaces` 全仓**没有任何入口链接**，
+             超管实际用的是本页的空间管理 tab —— 放错屏 = 功能等于不存在。
+             位置在空间列表**下方**（2026-10-24 用户指定）：先让超管看到现有空间，再挑试点。 -->
+        <div class="card">
+          <h3 style="display:flex;align-items:center;gap:6px;margin:0 0 12px;font-size:14px"><span v-html="Icons.prompt"></span>提示词灰度</h3>
+          <div v-if="grayLoading" style="font-size:12px;color:var(--text-muted)">加载中…</div>
+          <template v-else>
+            <div class="form-row">
+              <div class="form-group">
+                <label>内置模板</label>
+                <select class="form-input" v-model="gray.template_id" @change="onPickGrayTemplate" style="width:220px">
+                  <option value="">关闭灰度</option>
+                  <option v-for="t in grayTemplates" :key="t.id" :value="t.id">{{ t.name }}</option>
+                </select>
+              </div>
+              <div class="form-group" style="flex:1">
+                <label>试点空间（勾选即生效；取消勾选 = 回滚）</label>
+                <div style="display:flex;flex-wrap:wrap;gap:6px 14px;max-height:120px;overflow-y:auto">
+                  <label v-for="t in tenants" :key="t.id" style="display:flex;align-items:center;gap:5px;font-size:12px">
+                    <input type="checkbox" :value="t.id" v-model="gray.tenant_ids" :disabled="!gray.template_id">
+                    {{ t.name }} <span style="color:var(--text-dim);font-size:10px">{{ t.id }}</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+            <template v-if="gray.template_id">
+              <div class="form-group" style="margin-top:10px">
+                <label style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+                  <span>候选 System Prompt</span>
+                  <span style="display:flex;align-items:center;gap:12px;font-weight:normal">
+                    <a href="#" @click.prevent="onPickGrayTemplate" style="color:var(--primary);font-size:11px;text-decoration:none">载入该模板当前稳定版</a>
+                    <span :style="{color: gray.system_prompt.length > grayMaxText ? 'var(--danger)' : 'var(--text-dim)'}">{{ gray.system_prompt.length }} / {{ grayMaxText }}</span>
+                  </span>
+                </label>
+                <textarea class="form-input" v-model="gray.system_prompt" rows="14"
+                  style="width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.55;resize:vertical"></textarea>
+              </div>
+              <div class="form-group" style="margin-top:8px">
+                <label>候选 User Prompt</label>
+                <textarea class="form-input" v-model="gray.user_prompt" rows="3"
+                  style="width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.55;resize:vertical"></textarea>
+              </div>
+              <div style="font-size:11px;color:var(--text-muted);margin-top:6px;line-height:1.7">
+                可用变量：<code v-for="v in grayVariables" :key="v" style="margin-right:8px">{{ '{' + v + '}' }}</code>
+                —— 写错变量名会被拒绝保存（渲染时会静默回落默认提示词，界面看不出问题）。
+                只影响还在用内置默认模板的空间；保存后下一问即生效，移出名单立即回到稳定版。
+              </div>
+            </template>
+            <div class="form-row" style="margin-top:10px;align-items:center">
+              <button class="btn btn-primary" @click="saveGray" :disabled="graySaving">{{ graySaving ? '保存中...' : (gray.template_id ? '保存灰度' : '关闭灰度') }}</button>
+              <span v-if="grayMsg" class="msg msg-alert"
+                    style="margin:0" v-html="msgHtml(grayMsg, Icons.notification)"></span>
+            </div>
+          </template>
         </div>
       </div>
       <!-- Tab: API 密钥（② 对外集成凭据，v0.105）-->
@@ -2065,7 +2136,18 @@ const app = Vue.createApp({
       spCreating: false,
       spCreateForm: { id:'', name:'', description:'' },
       spCreateMsg: '',
+      spNotice: '',            // 空间管理 tab 的页内反馈（成功=铃铛，失败=感叹号），⛔ 不走 toast
+      noticeTimers: {},        // 页内提示的 3 秒自动消失定时器（键=字段名；见 `autoClearNotice`）
+                               // ⚠️ 键名**不能**以下划线开头：Vue 3 不代理 `_`/`$` 开头的 data 属性
       spEditingId: null,
+      // 提示词灰度（P1-2）—— 正文本身也在这里编辑（存 platform_settings['prompt_gray']）
+      gray: { template_id:'', tenant_ids:[], system_prompt:'', user_prompt:'' },
+      grayTemplates: [],       // 内置模板（含稳定版正文，供「载入稳定版」用）
+      grayVariables: [],       // 可用占位符，由服务端下发
+      grayMaxText: 20000,
+      grayLoading: false,
+      graySaving: false,
+      grayMsg: '',
       // 🔴 `mcp_ext.disabled_skills` / `disabled_tools` **必须恒在**（哪怕是空数组）：
       // PUT 的载荷就是整个 form，缺这个子键时后端会**保留库里已有的停用表**（⑥ 起），
       // 但界面上先出现一次"看着是空的"会让人以为停用记录丢了 —— 而空数组在新语义下是
@@ -2916,10 +2998,22 @@ const app = Vue.createApp({
       this.pickerOpen = null
     },
     onDocClick() { this.pickerOpen = null },
-    msgHtml(m) {
+    // 页内提示**驻足 3 秒后自动消失**（空间管理 tab 的三处：spNotice / spCreateMsg / grayMsg）。
+    // 用 watch 统一挂，⛔ 别在每个赋值点手写 setTimeout：漏一条就永远不会消失。
+    // `if (this[key] === v)` 是防"旧定时器把新消息清掉"（同一字段 3 秒内连发两条）。
+    autoClearNotice(key, v) {
+      clearTimeout(this.noticeTimers[key])
+      if (!v) return
+      this.noticeTimers[key] = setTimeout(() => {
+        if (this[key] === v) this[key] = ''
+      }, 3000)
+    },
+    // `okIcon` 只换**成功**那枚图标（失败恒为红色感叹号）：
+    // 空间管理 tab 传 `Icons.notification`（小铃铛），其余屏保持勾选。
+    msgHtml(m, okIcon) {
       if (!m) return ''
       const ok = m.startsWith('✅'), bad = m.startsWith('❌')
-      const icon = ok ? Icons.check : bad ? Icons.error : ''
+      const icon = ok ? (okIcon || Icons.check) : bad ? Icons.error : ''
       const text = m.replace(/^[✅❌]\s*/, '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
       return (icon ? '<span class="msg-icon">'+icon+'</span>' : '') + text
     },
@@ -3263,10 +3357,71 @@ const app = Vue.createApp({
       try {
         const r = await fetch('/api/v1/admin/tenants')
         if (r.ok) { this.tenants = await r.json() }
-        else if (r.status === 403) { this.toast('无权限查看空间','err') }
-      } catch(e) { this.toast('加载失败','err') }
+        else if (r.status === 403) { this.spNotice = '❌ 无权限查看空间' }
+      } catch(e) { this.spNotice = '❌ 空间列表加载失败' }
       this.spLoading = false
       this.loadSkillCatalog()      // 不 await：清单取不到也不该让空间列表转不出来
+      this.loadGray()              // 同上：灰度配置坏了只是那张卡空着，不该拖住空间列表
+    },
+    // ---- 提示词灰度（P1-2）----
+    // 🔴 开关与**正文**都是平台级的（`platform_settings['prompt_gray']`）：正文可在本卡直接改，
+    // 不需要改代码/发版。读时覆盖 `get/list_all/get_default`，所以保存后下一问即生效。
+    async loadGray() {
+      this.grayLoading = true
+      try {
+        const r = await fetch('/api/v1/admin/prompt-gray')
+        if (r.ok) {
+          const d = await r.json()
+          this.grayTemplates = d.templates || []
+          this.grayVariables = d.variables || []
+          this.grayMaxText = d.max_text || 20000
+          this.gray = {
+            template_id: d.template_id || '',
+            tenant_ids: d.tenant_ids || [],
+            system_prompt: d.system_prompt || '',
+            user_prompt: d.user_prompt || '',
+          }
+        } else {
+          this.grayMsg = '❌ 灰度配置读取失败（' + r.status + '）'
+        }
+      } catch(e) { this.grayMsg = '❌ 灰度配置加载失败' }
+      this.grayLoading = false
+    },
+    // 选/换模板时把正文预填成当前稳定版：灰度是从稳定版改出来的一份**副本**，
+    // 让用户从空白开始写等于逼他重抄一遍。⚠️ 只在 `@change` 里预填 —— 页面初载
+    // 走的是配置里已保存的正文（那时没有 change 事件），⛔ 别在 loadGray 里覆盖它。
+    onPickGrayTemplate() {
+      const t = this.grayTemplates.find(x => x.id === this.gray.template_id)
+      if (!t) return
+      this.gray.system_prompt = t.system_prompt || ''
+      this.gray.user_prompt = t.user_prompt || ''
+      this.grayMsg = ''
+    },
+    async saveGray() {
+      this.graySaving = true; this.grayMsg = ''
+      try {
+        // 关掉灰度时正文与名单一并清空（服务端也是这个口径，别让两边不一致）
+        const body = {
+          template_id: this.gray.template_id,
+          tenant_ids: this.gray.template_id ? this.gray.tenant_ids : [],
+          system_prompt: this.gray.template_id ? this.gray.system_prompt : '',
+          user_prompt: this.gray.template_id ? this.gray.user_prompt : '',
+        }
+        const r = await fetch('/api/v1/admin/prompt-gray', {
+          method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+        })
+        const d = await r.json()
+        if (r.ok) {
+          this.gray.template_id = d.template_id || ''
+          this.gray.tenant_ids = d.tenant_ids || []
+          this.gray.system_prompt = d.system_prompt || ''
+          this.gray.user_prompt = d.user_prompt || ''
+          this.grayMsg = d.template_id ? '✅ 已开启，下一问生效' : '✅ 已关闭，全部空间回到稳定版'
+        } else {
+          this.grayMsg = '❌ ' + (d.detail || '保存失败')
+        }
+      } catch(e) { this.grayMsg = '❌ 网络错误' }
+      this.graySaving = false
     },
     // 能力包清单（⑥，H4：**零新端点**，复用超管那一档的 `GET /api/v1/admin/mcp-ext`）。
     // 🔴 摊平后**必须再并入"本空间停用了、但平台上已经没有"的那些键**（在 `spSkillChips` 里做）：
@@ -3486,7 +3641,7 @@ const app = Vue.createApp({
       try {
         const r = await fetch('/api/v1/admin/tenants/'+tid, { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(this.spEditForm) })
         if (r.ok) {
-          this.toast('空间已更新','ok')
+          this.spNotice = '✅ 空间已更新'
           this.cancelEditSpace()
           await this.loadSpaces()
         } else {
@@ -3496,30 +3651,30 @@ const app = Vue.createApp({
             // 空间工作台）。**如实告诉他 + 把基线换成服务端真值**，他再点一次保存即生效
             // —— 那时他看到的是"我的改动覆盖了别人的"，因为已经被明确告知过一次。
             // ⛔ 不在这里 cancelEditSpace：那会把他刚做的勾选全丢掉，而他并没有做错事。
-            // ⛔ 也不能只 toast 不刷新：基线不动 ⇒ 他再点一百次还是 409。
-            this.toast(d.detail || '这一列刚被别处改过，请刷新后重试','err')
+            // ⛔ 也不能只提示不刷新：基线不动 ⇒ 他再点一百次还是 409。
+            this.spNotice = '❌ ' + (d.detail || '这一列刚被别处改过，请刷新后重试')
             await this.loadSpaces()
             const fresh = (this.tenants || []).find(x => x.id === tid)
             if (!fresh) { this.cancelEditSpace(); return }
             this.spEditForm.mcp_ext_baseline = this.spMcpBaseline(fresh)
           } else {
-            this.toast(d.detail || '更新失败','err')
+            this.spNotice = '❌ ' + (d.detail || '更新失败')
           }
         }
-      } catch(e) { this.toast('网络错误','err') }
+      } catch(e) { this.spNotice = '❌ 网络错误' }
     },
     async doDeleteSpace(tid) {
       this.spDeletingId = null
       try {
         const r = await fetch('/api/v1/admin/tenants/'+tid, { method:'DELETE' })
         if (r.ok) {
-          this.toast('空间已删除','ok')
+          this.spNotice = '✅ 空间已删除'
           await this.loadSpaces()
         } else {
           const d = await r.json()
-          this.toast(d.detail || '删除失败','err')
+          this.spNotice = '❌ ' + (d.detail || '删除失败')
         }
-      } catch(e) { this.toast('网络错误','err') }
+      } catch(e) { this.spNotice = '❌ 网络错误' }
     },
     // ---- API 密钥（② 对外集成凭据，v0.105）----
     // 挂载点：`/api/v1/admin/api-keys`（admin 路由族，不随业务模块开关一起关）。
@@ -3601,6 +3756,10 @@ const app = Vue.createApp({
     },
   },
   watch: {
+    // 空间管理 tab 的三处页内提示：出现后驻足 3 秒自动消失（见 `autoClearNotice`）。
+    spNotice(v) { this.autoClearNotice('spNotice', v) },
+    spCreateMsg(v) { this.autoClearNotice('spCreateMsg', v) },
+    grayMsg(v) { this.autoClearNotice('grayMsg', v) },
     tab(v) {
       if (v==='channels') { this.loadChannels(); }
       if (v==='cost') { this.loadMyUsage(); }
