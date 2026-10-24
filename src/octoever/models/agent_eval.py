@@ -1,6 +1,6 @@
 """效果评估（批 12）—— 评估集 / 回放运行 / 回放条目**四张表** ＋ 配置变更记录**一张**（批 14b）。
 
-📐 权威稿：`docs/agent-effect-evaluation-design.md`（§3.1 / §4.2 定形状，§5 定口径）。
+📐 权威稿：`docs/archive/agent-effect-evaluation-design.md`（§3.1 / §4.2 定形状，§5 定口径）。
 
 ## 🔴🔴 为什么另立四张表，**绝不进 `agent_turns`**
 
@@ -229,7 +229,7 @@ class AgentEvalItem(Base):
 class AgentConfigChange(Base):
     """一次**平台可观测的配置状态迁移**（批 14b）。
 
-    📐 权威稿：`docs/agent-closed-loop-design.md` §4.5。
+    📐 权威稿：`docs/archive/agent-closed-loop-design.md` §4.5。
 
     ## 它唯一不可替代的贡献是**尾端**
 

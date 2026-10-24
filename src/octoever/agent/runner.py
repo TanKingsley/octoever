@@ -909,7 +909,7 @@ async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
             #
             # · 终止（`failed`）—— 是**终局**，只此一次；载荷在这一档是完整的
             #   （执行体在场、`out` 刚拿到），而且「失败了」比「成功了」更值得说一句。
-            #   （见 `docs/agent-await-event-design.md` §6.4 那张表。）
+            #   （见 `docs/archive/agent-await-event-design.md` §6.4 那张表。）
             # · 人工确认（`waiting_human`）—— **不是终局**，但它是一次「要你点头」的
             #   邀请，正是站内收件箱存在的理由之一。⚠️ 它**两半都出**（站内行 + 站外推送，
             #   后者 2026-09-28 拍板加上）：这一档时效性最强，用户不在场时不推就等于

@@ -1,6 +1,6 @@
 """数据地图（P1b）测试 —— 接口形状、白名单、引用边界匹配、失败=未知。
 
-红线对应 `docs/data-governance-product-design.md` §7.4：
+红线对应 `docs/archive/data-governance-product-design.md` §7.4：
 - 表范围之外不出现；
 - 引用用标识符边界（`orders` ⛔ 命中 `orders_archive`）；
 - 引用失败 = `None`（界面「—」），⛔ 不是 0。

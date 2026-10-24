@@ -1,6 +1,6 @@
 """批 14 · 闭环（回流）—— **归因键补齐**那一格的判据与变异。
 
-设计稿 ⇒ `docs/agent-closed-loop-design.md`（缺口在 §2.2 · 形状在 §4.1 · 装置在 §6）。
+设计稿 ⇒ `docs/archive/agent-closed-loop-design.md`（缺口在 §2.2 · 形状在 §4.1 · 装置在 §6）。
 
 **本文件只钉 14a**：上传技能在 `agent_turns.skill_versions` 上的值 =
 `<版本号>+<内容摘要前 8 位>`。⛔ 前后对齐（§4.2）与变更记录表（§9 ⑤）在 14b / 14c。

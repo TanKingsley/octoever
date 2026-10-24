@@ -1,6 +1,6 @@
 """导出工具 `file_export`（出方向）—— 档位 / 四句失败话术 / 真写出去再读回来。
 
-设计稿：`docs/agent-attachment-design.md` §9（档位那张表 + "订正"）。
+设计稿：`docs/archive/agent-attachment-design.md` §9（档位那张表 + "订正"）。
 
 🔴 本文件守的是**三件会静默出错的事**：
 

@@ -1,6 +1,6 @@
 """效果评估（批 12）—— 回放执行器 + 四张表的读写。
 
-📐 权威稿：`docs/agent-effect-evaluation-design.md`（§3 评估集 / §4 回放执行 / §5 口径）。
+📐 权威稿：`docs/archive/agent-effect-evaluation-design.md`（§3 评估集 / §4 回放执行 / §5 口径）。
 
 ## 🔴 回放**不是** `POST /agent/run`
 

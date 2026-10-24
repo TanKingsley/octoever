@@ -1,4 +1,4 @@
-"""智能调度 → **平台自己的 REST** 的回环通道（`docs/agent-tools-design.md` §5.5 / §6）。
+"""智能调度 → **平台自己的 REST** 的回环通道（`docs/archive/agent-tools-design.md` §5.5 / §6）。
 
 ## 为什么是回环，而不是「直接 import 那些内部函数」
 

@@ -1,6 +1,6 @@
 """「流程」（`flow`）—— 平台级声明的**有序步骤** + 步骤之间允许的分支与失败策略。
 
-📐 设计稿 ⇒ `docs/agent-flows-design.md`（批 8）。
+📐 设计稿 ⇒ `docs/archive/agent-flows-design.md`（批 8）。
 
 ## 这是什么，不是什么
 
@@ -110,7 +110,7 @@ MAX_FLOW_CHARS = 2000
 #: 步骤 id 的形状（与流程 id 同形：窄字符集）。
 _STEP_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 
-#: `on_fail` 的取值域 —— v1 只有两档（`docs/agent-flows-design.md` §6.2）。
+#: `on_fail` 的取值域 —— v1 只有两档（`docs/archive/agent-flows-design.md` §6.2）。
 #:
 #: 🔴 **⛔ 没有 `retry`**：重试的**全部难点**在"什么时候该放弃"（熔断），
 #: 那是批 10（工具级重试 + 循环级熔断）的事。在这里先实现一遍 = 批 10 落地时
@@ -208,7 +208,7 @@ class FlowSpec:
 # 🔴 撤掉的那条正是"流程**不该**用来干什么"的样板：`data_qa_steps` 是**纯问答**，
 #    而 `nl2sql` 那套**永远不会中断** ⇒ 它连"跨中断持有进度"这条腿都用不上，
 #    只剩分步排版。流程真正无可替代的形态（会中断的长任务）见
-#    `docs/agent-skills-removal-plan.md` §0.5 第 1 条。
+#    `docs/archive/agent-skills-removal-plan.md` §0.5 第 1 条。
 FLOWS: dict[str, FlowSpec] = {}
 
 

@@ -200,7 +200,7 @@ class CostModel:
     limit_channels: list[str] = field(default_factory=list)   # 通知渠道
     limit_template: str = ""            # 通知模板，空则用默认
     # 受众闸门（预警与限额共用）：'tenant' = 只发租户级渠道；'user' = 租户级 + 订阅者个人渠道。
-    # 默认 'user' —— 零订阅时与 'tenant' 等价（见 docs/notification-channels-plan.md §3.2）。
+    # 默认 'user' —— 零订阅时与 'tenant' 等价（见 docs/archive/notification-channels-plan.md §3.2）。
     audience: str = "user"
     throttle_rps: float = 1.0           # 限流 QPS（仅 throttle 模式有效）
     blocked_reason: str = ""            # 自动暂停原因（budget_exceeded 为空则正常）
@@ -608,7 +608,7 @@ class _RecordStore:
         **不可能生效**：`session.add(CostRecordORM(**data))` 是 ORM 对象，映射过的列**无论
         kwargs 里有没有**都会进 SQL ⇒ 弹出字典键只是白做（连 `_ensure_loaded()` 里那句
         `count(*)` 探针都带这一列）。缺列 = 整个成本模块（读 + 写 + 预算巡检）一起停摆，
-        正确做法是让补列成功，不是在写侧做半截兜底（详见 docs/cost-cache-token-design.md §7）。
+        正确做法是让补列成功，不是在写侧做半截兜底（详见 docs/archive/cost-cache-token-design.md §7）。
         """
         self._ensure_loaded()
         r.created_at = _now()

@@ -1,6 +1,6 @@
 """行级权限（RLS）策略存储与解析 —— `data/{tenant}/rls_policies.json`。
 
-设计稿：`docs/rls-design.md` §3 / §4 / §7。三条与既有 store 刻意不同的地方：
+设计稿：`docs/archive/rls-design.md` §3 / §4 / §7。三条与既有 store 刻意不同的地方：
 
 1. **不粘住缓存**：每次 `load()` 都 `stat()`，变了才重读。策略是安全边界，
    gunicorn 多 worker 下长期吃旧策略 = 管理员改了规则却不生效。

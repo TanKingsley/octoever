@@ -15,7 +15,7 @@
 🔴 而**上传技能**的版本写在 `SKILL.md` 的 frontmatter、**由上传者手写** ⇒
 "改了正文忘了升版本"是这一列**独有的**失效形态。挡它的闸门在**装卸侧**
 （同 `(id, version)` 的内容必须一致），⛔ 不在这一列上——本列只如实记录**跑的是哪一版**。
-详见 `docs/agent-version-distribution-design.md` §4.2。
+详见 `docs/archive/agent-version-distribution-design.md` §4.2。
 
 ## 🔴 形状是 map，⛔ 不是 list
 

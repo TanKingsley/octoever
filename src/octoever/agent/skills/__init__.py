@@ -8,7 +8,7 @@
 | `staged` | 本包的 `staged.py` | 建立时注入第 0 步，此后**逐轮**追加目标步 | **平台持有** | 互斥单选 |
 
 🔴 **两者是同一个技能层的两种模式，⛔ 不是两个产品概念** ——
-这一条是 `docs/agent-skill-unification-design.md` 的结论，也是本包存在的原因。
+这一条是 `docs/archive/agent-skill-unification-design.md` 的结论，也是本包存在的原因。
 合并后 `drive_mode` **表达**这个差异，⛔ **不是把两种统一成一种**：
 统一会让"两条 staged 抢同一轮"这类问题重新出现且**无红灯**。
 

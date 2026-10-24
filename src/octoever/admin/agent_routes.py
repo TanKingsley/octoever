@@ -5,8 +5,8 @@
 | 统计（阶段 1） | `GET /admin/agent/stats` | 窗口内的执行统计：做不完的比例、分桶原因、工具失败率、失败后是否换招 |
 | 效果评估（批 12） | `GET·POST /admin/agent/eval/…` | 评估集 / 回放 / 逐条配对对比 |
 
-设计分别见 `docs/agent-cockpit-plan.md`（阶段 1 §1.3）与
-`docs/agent-effect-evaluation-design.md`（§4 执行 · §5 口径 · §6 界面）。
+设计分别见 `docs/archive/agent-cockpit-plan.md`（阶段 1 §1.3）与
+`docs/archive/agent-effect-evaluation-design.md`（§4 执行 · §5 口径 · §6 界面）。
 
 ## 🔴 本文件必须守住的线
 
@@ -75,7 +75,7 @@ def agent_stats(request: Request,
 #  效果评估（批 12）—— 评估集 / 回放 / 对比
 # ═══════════════════════════════════════════════════════════
 #
-# 📐 权威稿：`docs/agent-effect-evaluation-design.md`（§4 执行 · §5 口径 · §6 界面）。
+# 📐 权威稿：`docs/archive/agent-effect-evaluation-design.md`（§4 执行 · §5 口径 · §6 界面）。
 #
 # 🔴 与上面 `/stats` **两条相反的纪律**，都是刻意的：
 #

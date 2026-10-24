@@ -391,7 +391,7 @@ class TestRetrieveGate:
         ⚠️ 这是**消除依赖**，⛔ **不等于我找到了污染源** —— 我确实试过一个假设
         （`main.py:32` 导入期调 `setup_logging()`），但 `test_admin_routes.py + test_cost_store.py`
         组合跑 **85 passed** 把它否掉了。真因未定位，登记在
-        `docs/fewshot-corpus-design.md` §11.7 第 9 条。
+        `docs/archive/fewshot-corpus-design.md` §11.7 第 9 条。
         ⚠️ 同批里 `test_cost_store` / `test_cost_stream_record` / `test_crawl_versioning`
         那几条 `caplog` 用例是**同款受害者**（全量套件红、单跑绿）：不是本批引入的，
         ⛔ 本批不动它们。

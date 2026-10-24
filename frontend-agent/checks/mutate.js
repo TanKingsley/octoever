@@ -8,7 +8,7 @@
  * （`step2b_mutate.sh` / `step5_mutate.sh` / `js_mutate_trace.sh` / `taskcard_mutate.js`）——
  * `/tmp` 换会话就没了，而且那四个脚本用 `perl -0pi` 裸替换：**锚点漂了就静默 no-op**，
  * 读起来像「这条变异无效」。本文件是它们的**唯一实现**，权威设计稿
- * `docs/verification-harness-design.md`。
+ * `docs/archive/verification-harness-design.md`。
  *
  * ## 用法
  *

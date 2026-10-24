@@ -1,6 +1,6 @@
 """智能调度落库保留 / TTL（**批 16**，`agent/retention.py`）。
 
-设计稿：`docs/agent-retention-ttl-design.md` §5.4（权威动作表）/ §5.4.1（① 的范围只两档）/
+设计稿：`docs/archive/agent-retention-ttl-design.md` §5.4（权威动作表）/ §5.4.1（① 的范围只两档）/
 §5.4.2（① 是一条批量 CAS）/ §5.6（实现纪律）。
 
 🔴 本文件守的是**一条会静默删数据的规则**：删错了没有红灯，症状是几天后才出现的

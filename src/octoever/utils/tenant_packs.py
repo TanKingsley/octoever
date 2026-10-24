@@ -1,6 +1,6 @@
 """按租户的技能包装载记录（④ 技能包）—— 读取、归一与写入。
 
-设计见 docs/skill-pack-design.md。
+设计见 docs/archive/skill-pack-design.md。
 
 🔴 **本模块与 `utils/tenant_features.py` 是「同形反义」的一对，改任何一个都要同时看另一个：**
 

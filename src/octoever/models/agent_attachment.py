@@ -1,4 +1,4 @@
-"""智能调度**会话附件**（设计稿 `docs/agent-attachment-design.md` §6 定稿）。
+"""智能调度**会话附件**（设计稿 `docs/archive/agent-attachment-design.md` §6 定稿）。
 
 一张表：`agent_attachments`。**只存元数据**，字节与解析产物落在
 `data/{tenant_id}/agent_attach/{conversation_id}/` 下（§6.1）。

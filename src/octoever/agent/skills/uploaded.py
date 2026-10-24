@@ -1,6 +1,6 @@
 """`source=uploaded` 的技能 —— **登记、读取、装卸**（S5′a）。
 
-设计稿 ⇒ `docs/agent-skill-unification-design.md` §3.1 / §3.3 / §8 拍板 3、5、6、7。
+设计稿 ⇒ `docs/archive/agent-skill-unification-design.md` §3.1 / §3.3 / §8 拍板 3、5、6、7。
 
 ## 🔴 它打破了本层最核心的那条不变式，代价必须记在这里
 

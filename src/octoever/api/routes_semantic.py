@@ -99,7 +99,7 @@ async def metric_lint(request: Request):
     """指标体检（P1a）：只读、只报告，**⛔ 不阻断发布**。
 
     缺治理字段是提示不是闸门 —— 否则历史已发布指标一夜「不合规」，用户第一反应是关掉 lint。
-    编码见 `docs/data-governance-product-design.md` §6.5。
+    编码见 `docs/archive/data-governance-product-design.md` §6.5。
     """
     require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store

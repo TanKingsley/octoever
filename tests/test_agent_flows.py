@@ -57,7 +57,7 @@ from octoever.main import app
 def _skill_samples(install_skill_samples):
     """本文件**自带样本** —— 出厂「方案 / 流程」注册表自 2026-10-05 起为空。
 
-    见 `docs/agent-skills-removal-plan.md` §0.5（只删内容、留机制）：机制一行未动，
+    见 `docs/archive/agent-skills-removal-plan.md` §0.5（只删内容、留机制）：机制一行未动，
     只是样本不再借生产注册表 —— 测的仍是同一套机制。
     """
 
@@ -541,7 +541,7 @@ def test_启用值按白名单过滤且列表一律按未启用():
 
 
 # 🆕 2026-10-05：此处原有 `test_注册表里那一条示例流程是合法且非空的`，**已撤**。
-# 出厂注册表清空之后它失去了**被测对象**（`docs/agent-skills-removal-plan.md` §0.5：
+# 出厂注册表清空之后它失去了**被测对象**（`docs/archive/agent-skills-removal-plan.md` §0.5：
 # 只删内容、留机制）。撤它的理由不是"懒得改"，而是：本文件靠 `_skill_samples` 把样本
 # 装回注册表，它就会转去断言**本文件的样本** —— 而名字与 docstring 仍在宣称守
 # "平台出厂的那条流程" ⇒ 那是**假绿**。
@@ -987,7 +987,7 @@ def test_流程的驱动模式是staged且来源是内置():
     from octoever.agent.skills import spec
 
     # 🔴 **非空断言是反假绿的**：`FLOWS` 一空，下面那个 for 就**空转**、整条用例恒绿 ——
-    #    而出厂注册表 2026-10-05 起**确实为空**（`docs/agent-skills-removal-plan.md` §0.5），
+    #    而出厂注册表 2026-10-05 起**确实为空**（`docs/archive/agent-skills-removal-plan.md` §0.5），
     #    样本靠 `_skill_samples` 装回来 ⇒ 少了这一行，这条判据随时会悄悄失效。
     assert F.FLOWS, "样本没装上 ⇒ 下面的循环会空转而全绿"
     for f in F.FLOWS.values():

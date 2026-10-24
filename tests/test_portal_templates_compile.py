@@ -748,7 +748,7 @@ def _registered_components() -> set[str]:
 # ⛔ 往这里加名字 = 承认一个组件永远不渲染 —— 那是白注册（只有它的模板还占着 `_EXPECT_COUNT`）。
 _UNREFERENCED_OK = {
     "user-manage-modal": "存量：v0.11.5 「移除旧 `user-manage-modal` 弹窗挂载」时只删了挂载、"
-                         "没删注册（见 docs/versions/archive/v0.11.5.md）⇒ 组件表里一直挂着",
+                         "没删注册（见 docs/versions/archive/ARCHIVE-v0.10-v0.12.md）⇒ 组件表里一直挂着",
 }
 
 
@@ -919,7 +919,7 @@ def test_模板读的_store_键都声明过():
 
 
 def test_数据地图与分级标签的界面红线():
-    """P1b 数据地图 / P2a 分级标签的界面红线（docs/data-governance-product-design.md §7.4 / §8.2）。
+    """P1b 数据地图 / P2a 分级标签的界面红线（docs/archive/data-governance-product-design.md §7.4 / §8.2）。
 
     变异（每条都验过红）：① 把 `levelOpts` 的第一项改成 `['public','公开']` ⇒ 红
     （「未分级」被默认成公开，是本能力唯一致命的失败方式）；② 删掉「仅看敏感但未脱敏」按钮 ⇒ 红；
@@ -1000,7 +1000,7 @@ def test_字段标注在数据地图里可编辑():
 
 
 def test_口径治理字段的界面红线():
-    """P1a `owner` / `version` 的界面红线（docs/data-governance-product-design.md §6.4）。
+    """P1a `owner` / `version` 的界面红线（docs/archive/data-governance-product-design.md §6.4）。
 
     变异（每条都验过红）：① 把 `form.owner` 的输入框删掉 ⇒ 红；② 把看板字典的
     `m.owner || '—'` 改成 `v-if="m.owner"`（无值时整条消失）⇒ 红。

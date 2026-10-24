@@ -18,7 +18,7 @@
 ⛔ **不给"统一的挂载/渲染"** —— 注入路径刻意保持两条：
 `prompt` 装配期一次性拼进 `messages[0]`，`staged` 逐轮追加且带 `injected` 去重。
 合并它们会让"平台持有进度"这个保证消失
-（`docs/agent-skill-unification-design.md` §7 那张表）。
+（`docs/archive/agent-skill-unification-design.md` §7 那张表）。
 """
 
 from __future__ import annotations

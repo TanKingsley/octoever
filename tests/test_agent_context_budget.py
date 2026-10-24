@@ -1,6 +1,6 @@
 """批 9 · 上下文预算闸门 —— 用例与**每条判据配的红色变异**。
 
-权威设计稿 `docs/agent-context-budget-design.md`（§9 是装置表 V1~V10）。
+权威设计稿 `docs/archive/agent-context-budget-design.md`（§9 是装置表 V1~V10）。
 跑变异：`python scripts/mutate.py tests/test_agent_context_budget.py`
 （清单在**本文件末尾**的 `MUTATIONS` —— 数据挨着判据，不会漂）。
 

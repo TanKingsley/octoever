@@ -1,7 +1,7 @@
 """数据地图（P1b）—— 把内省结果与仓内引用拼在一屏。
 
 只读派生：**不新增任何存储**，不执行 `COUNT(*)`、不抽样、不写业务库。
-红线（`docs/data-governance-product-design.md` §7.4）：
+红线（`docs/archive/data-governance-product-design.md` §7.4）：
 
 1. 表范围白名单之外的表由调用方过滤，本模块不提供「显示全部」的旁路；
 2. 引用识别用**标识符边界**（词法切分后的集合比对），⛔ 不是子串包含：

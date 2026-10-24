@@ -558,7 +558,7 @@ function _normConds(d) {
      是最终护栏，这里只是**界面别撒谎**）。
      ⚠️ 非系统规则维持原样：那条兜底同时也是对老式扁平 `trigger_config` 的**投影**
      （`alertTriggerDetail` / `alertTriggerTypes` 都直接吃扁平形状），
-     改它属于另一批 —— 见 docs/notification-channels-plan.md 的登记项。 */
+     改它属于另一批 —— 见 docs/archive/notification-channels-plan.md 的登记项。 */
   if (!conds.length && !d.is_system) conds.push({ type: 'task_status', status: 'failed', operator: '>', threshold: 0 })
   d.condition_groups = conds.length ? [conds] : []
   return d

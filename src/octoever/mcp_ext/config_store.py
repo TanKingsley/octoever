@@ -281,7 +281,7 @@ def _norm_post(raw) -> dict:
 
 #: 一个能力包**最多**能装几个工具（批 15 · 设计稿 §4.1）。
 #: ⚠️ 没有上限就会有"一个包挂 40 个工具"的提示词膨胀（同族风险见
-#: `docs/agent-scenario-design.md` 的 `MAX_SCENARIO_IDS`）。超了在**写侧** 400
+#: `docs/archive/agent-scenario-design.md` 的 `MAX_SCENARIO_IDS`）。超了在**写侧** 400
 #: —— 界面上看得见，而不是装配时静默丢几个。
 MAX_TOOLS_PER_PACK = 12
 

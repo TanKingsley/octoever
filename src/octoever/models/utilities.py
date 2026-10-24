@@ -1041,7 +1041,7 @@ def ensure_cost_record_cache_columns(engine) -> list[str]:
     `session.add(CostRecordORM(**data))` 是 ORM 对象，映射过的列**无论 kwargs 里有没有**
     都会进 SQL。⇒ 唯一出路是让本函数**成功** ⇒ `base.py` 那条 warning **点名了后果**，
     而且文案不能只写「补列失败」（也不能写成「只丢一列展示字段」，那是假的）。
-    详见 `docs/cost-cache-token-design.md` §7。
+    详见 `docs/archive/cost-cache-token-design.md` §7。
 
     ⚠️ 先查 `get_table_names()`：表还不存在时 `_ensure_columns` 里的 `get_columns` 会抛
     `NoSuchTableError`（照 `ensure_crawl_run_continuous_columns` 那道守卫的写法）。

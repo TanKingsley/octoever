@@ -1,4 +1,4 @@
-/* 「文件」屏 + 对话屏附件条（2026-10-06，设计稿 `docs/agent-attachment-design.md` §4 D3 / §10）。
+/* 「文件」屏 + 对话屏附件条（2026-10-06，设计稿 `docs/archive/agent-attachment-design.md` §4 D3 / §10）。
  *
  * frontend-agent 无测试运行器 ⇒ 唯一真检查 = 源码/AST 核对 + 变异。
  * 每条断言都必须能被打红（本仓铁律：没红的断言是空断言）。

@@ -1,6 +1,6 @@
 """爬虫 → 提取联动事件：建 `crawl_handoffs` 一张表
 
-📐 权威稿：`docs/crawl-extraction-handoff-plan.md`（§1 表结构、§2 触发条件、§2.3 施工红线）。
+📐 权威稿：`docs/archive/crawl-extraction-handoff-plan.md`（§1 表结构、§2 触发条件、§2.3 施工红线）。
 
 ## 🔴 唯一键里为什么是 `snapshot_id` 而不是 `round_id`
 

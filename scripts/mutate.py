@@ -8,7 +8,7 @@
 装置：备份 → 逐条替换 → 跑 pytest → 期望红 → 立刻还原 → `cmp` 逐字节校验。
 `/tmp` 换会话就没了（本仓对 `/tmp` 有两条硬教训：陈旧备份会盖回改动、符号链接叠加层丢过
 未提交的 `app.js`）。本文件是那些脚本的**唯一实现**，权威设计稿
-`docs/verification-harness-design.md`。
+`docs/archive/verification-harness-design.md`。
 
 🔴 **它已经真的兑现过一次代价**（2026-09-28）：`src/octoever/mcp_ext/bulkhead.py` 的
 `if hit is None:` 在工作区里躺了很久 —— 那正是 `/tmp` 那批 `bh_mutate.py` 的 **M7 变异后的文本**，

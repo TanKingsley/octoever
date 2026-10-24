@@ -1,6 +1,6 @@
 """批 11：建 `agent_policy_hits` 一张表（政策命中计数台账 = 「它在试探吗」的唯一依据）
 
-📐 权威稿：`docs/agent-policy-termination-design.md` §10 ③④。
+📐 权威稿：`docs/archive/agent-policy-termination-design.md` §10 ③④。
 
 ## 这张表为什么存在
 

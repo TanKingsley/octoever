@@ -1,6 +1,6 @@
 """按租户能力开关（商业分层）—— 读取、归一与缓存。
 
-设计见 docs/tenant-capability-design.md。三句话版本：
+设计见 docs/archive/tenant-capability-design.md。三句话版本：
 
 1. `tenants.features` 是 `{模块键: bool}`，模块键**直接复用**成本模块的
    `MODULE_TYPES`（`nl2sql` / `extraction` / `crawl` / `agent`），不另起一套 ——

@@ -1,7 +1,7 @@
 """按任务维度回放轨迹 —— `turns_by_task` 与 `GET /agent/tasks/{id}/trace`。
 
 本批补的是**读面**，不加数据源（`agent_turns.task_id` 从阶段 2 起就在写、还带索引，
-但全仓**零读取点**）。权威设计稿：`docs/agent-task-trace-replay-design.md`。
+但全仓**零读取点**）。权威设计稿：`docs/archive/agent-task-trace-replay-design.md`。
 
 守三件事，彼此不重叠：
 

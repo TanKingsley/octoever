@@ -1,6 +1,6 @@
 """批 14b：建 `agent_config_changes` 一张表（配置变更记录 = 评估时间线的尾端）
 
-📐 权威稿：`docs/agent-closed-loop-design.md` §4.5。
+📐 权威稿：`docs/archive/agent-closed-loop-design.md` §4.5。
 
 ## 这张表为什么存在
 

@@ -1,6 +1,6 @@
 """配置变更记录（批 14b）—— 写侧 + 读侧，一张表五条纪律。
 
-📐 权威稿：`docs/agent-closed-loop-design.md` §4.5。表形状在
+📐 权威稿：`docs/archive/agent-closed-loop-design.md` §4.5。表形状在
 `models/agent_eval.py::AgentConfigChange`（它的 docstring 讲"为什么记这些列"），
 **本文讲"怎么写、怎么读、什么时候不该写"**。
 

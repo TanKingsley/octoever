@@ -81,7 +81,7 @@ async def stats_top_tables(request: Request, limit: int = 10):
 
 @router.get("/email-schedule")
 async def get_email_schedule(request: Request):
-    # 🔴 返回值**有意**丢弃（2026-09-26 逐处标注，见 docs/agent-write-tools-design.md §16）：
+    # 🔴 返回值**有意**丢弃（2026-09-26 逐处标注，见 docs/archive/agent-write-tools-design.md §16）：
     # 作用域由 `get_tenant(request)` 取（= 调用者自己的空间），不按超管分叉。
     # 对照本文件 :90 `get_audit_log` —— 它要跨空间读审计，就**必须**接住 `is_sa` 再过滤。
     _require_admin(request)

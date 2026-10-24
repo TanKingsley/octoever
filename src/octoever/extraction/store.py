@@ -712,7 +712,7 @@ class ExtractionStore:
 
         🔴 **只读** —— 一个字段都不许写（连 `updated_at` / 计数都不许）。撞上的那一行可能是
         别人的真实任务（id 只是 48 bit 哈希），写它就是改别人的数据；而
-        `skill_packs/installer.py` 的教训正是"改"会连锁到"删"（`docs/skill-pack-design.md`
+        `skill_packs/installer.py` 的教训正是"改"会连锁到"删"（`docs/archive/skill-pack-design.md`
         §78：**撞名只跳过，绝不 UPDATE**）。⇒ 本函数**没有**任何 `session.commit()`。
         """
         existing = self._find_dedupe_row(task_id)

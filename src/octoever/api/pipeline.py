@@ -1412,7 +1412,7 @@ async def run_pipeline(
         try:
             from ..fewshot.store import FewShotExample
             # 🔴 `record=False` = 这一笔是**智能调度**的工具子查询（判据同 `:1258`）⇒
-            # 多盖一个 `auto_agent`。依据 `docs/agent-design.md:157`：「few-shot 自动入库
+            # 多盖一个 `auto_agent`。依据 `docs/archive/agent-design.md:157`：「few-shot 自动入库
             # **不关**，加 `auto_agent` tag **便于将来过滤**」—— 即**当前没有消费方**，
             # 是留给以后的区分面（别顺手去加一个过滤，那是一次产品决定）。
             # ⚠️ `"auto"` 不是这里保证的：`FewShotStore.add_auto()`（`fewshot/store.py:186`）

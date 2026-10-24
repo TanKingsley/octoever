@@ -148,7 +148,7 @@
            「干等（最长 15 分钟）」和「终止（白扔掉整个任务）」两个选择。
            ⚠️ 文案必须带上代价 —— 它**不会**把采集的结果补上，
            而是让模型在「状态未知」的前提下接着往下跑（后端注入的正文就是这么写的）。
-           🔴 而且它**不是**「暂停采集」：采集照跑完（`docs/agent-await-event-design.md`
+           🔴 而且它**不是**「暂停采集」：采集照跑完（`docs/archive/agent-await-event-design.md`
            §「不取消那条 crawl run」）。**开头就把这两件事切开**，别把「不会取消」
            埋在句子末尾 —— 用户 2026-09-28 报障时那句 title 里已经有了，仍然读成了「暂停」。
            🔴 图标是 `play`（▶ = 往前走），**⛔ 不是 `restore`**：那个是「上传」形状，
@@ -187,7 +187,7 @@
       <span v-if="task.iters" class="tk-dim" style="margin-left:auto">{{ task.iters }} 轮</span>
     </div>
 
-    <!-- 🆕 按**任务**维度回放轨迹（`docs/agent-task-trace-replay-design.md` §3）。
+    <!-- 🆕 按**任务**维度回放轨迹（`docs/archive/agent-task-trace-replay-design.md` §3）。
          🔴 **只在「任务」屏渲染**（`showTrace`，默认关）：轨迹是**任务**的属性，
          而对话屏右栏已经有一份 `TracePanel` —— 同一个屏上摆两份同源数据，
          第二次改必然只改一处（本仓既有教训）。
@@ -286,7 +286,7 @@ const props = defineProps({
   /*: 🆕 要不要渲染「轨迹」折叠区。**默认关**，只有任务屏（`TasksView`）打它。
    *
    *  ⛔ 别把它改成默认开：这条按任务串起逐轮轨迹的读面是**任务**的属性
-   *  （`docs/agent-task-trace-replay-design.md` §3 的第一个字就是「落点是任务屏」），
+   *  （`docs/archive/agent-task-trace-replay-design.md` §3 的第一个字就是「落点是任务屏」），
    *  而对话屏右栏的 `TracePanel` 已经把**本线程**的同一批数据摆在那里了 ——
    *  同一个屏上两份同源数据是两份口径，第二次改必然只改一处。 */
   showTrace: { type: Boolean, default: false },

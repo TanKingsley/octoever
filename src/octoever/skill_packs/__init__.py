@@ -1,6 +1,6 @@
 """技能包（④）—— 内置内容包 + 租户装卸。
 
-设计见 docs/skill-pack-design.md。三句话版本：
+设计见 docs/archive/skill-pack-design.md。三句话版本：
 
 1. **不是新机制。** 它是本仓已经存在三遍的「内置内容 + 租户覆盖」模式的第四个用户
    （`prompt/store.py` / `interpreter/template_store.py` / `crawl/template_store.py`）。

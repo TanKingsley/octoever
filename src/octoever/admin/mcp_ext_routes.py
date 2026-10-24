@@ -1,6 +1,6 @@
 """外部工具（第三方 MCP server）的平台级配置面 —— **仅 super_admin**。
 
-设计见 `docs/mcp-client-design.md`；能力包那三个见 `docs/agent-workbench-design.md` §9 步 5。
+设计见 `docs/archive/mcp-client-design.md`；能力包那三个见 `docs/archive/agent-workbench-design.md` §9 步 5。
 
 | 端点 | 用途 |
 |---|---|
@@ -93,7 +93,7 @@ async def get_mcp_ext(request: Request):
     # 判据（只读、与 `build_tools` 同一条）收在 `agent/tools.py::builtin_tool_catalog`。
     #
     # ⚠️ 它**不过模块闸门**：停用表是运营裁剪，超管应当能在模块开通之前先把
-    # 不想要的工具停掉（两道筛独立，见 `docs/agent-tools-design.md` §7.6）。
+    # 不想要的工具停掉（两道筛独立，见 `docs/archive/agent-tools-design.md` §7.6）。
     # ⚠️ 与 `status` / `orphans` 一样是**只读附加键**：`PUT` 那边不认它
     # （`config_store.save_config` 只写自己的白名单），GET→PUT 回环因此是安全的。
     cfg["builtin_tools"] = builtin_tool_catalog()

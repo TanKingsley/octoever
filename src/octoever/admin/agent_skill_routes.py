@@ -1,6 +1,6 @@
 """上传技能的管理面 —— **仅 `super_admin`**（S5′a）。
 
-设计稿 ⇒ `docs/agent-skill-unification-design.md` §3.2 / §8 拍板 3。
+设计稿 ⇒ `docs/archive/agent-skill-unification-design.md` §3.2 / §8 拍板 3。
 
 | 端点 | 用途 |
 |---|---|

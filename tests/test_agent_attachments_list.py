@@ -1,6 +1,6 @@
 """会话附件的**可见性**读路径 —— 文件板块（`attachments.list_for_user`）。
 
-设计稿：`docs/agent-attachment-design.md` §4 D3 / §10。
+设计稿：`docs/archive/agent-attachment-design.md` §4 D3 / §10。
 
 🔴 本文件守的是一条**很容易被"顺手合并"掉的边界**：
 `conversation_id`（**检索**作用域）与 `username`（**可见性**作用域）是**两个量**。

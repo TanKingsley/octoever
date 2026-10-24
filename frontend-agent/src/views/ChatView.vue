@@ -1028,7 +1028,7 @@ function stopAllPolls() {
    服务端靠 `agent_tasks.last_viewed_at` 判「终局那一刻用户还在不在看」，
    不在看才推完成提醒。**服务端自己造不出这个事实**：uvicorn 的 `send()` 遇到断连
    是静默丢弃、也**不取消**任务 ⇒ SSE 生成器永远不知道自己已被抛下
-   （`docs/agent-cockpit-stage2-design.md` §1.1）。所以只能由这里主动打。
+   （`docs/archive/agent-cockpit-stage2-design.md` §1.1）。所以只能由这里主动打。
 
    🔴 **判据是「被 `watchTask` 盯着的任务」，不是「这一屏开着」**：
    `polls` 里的每一条，语义恰好就是「对话屏正在看着它」。⛔ 别改成"页面一挂载就打"

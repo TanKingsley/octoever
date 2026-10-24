@@ -33,7 +33,7 @@ from octoever.cost.store import CostTrackingLLM
 def _skill_samples(install_skill_samples):
     """本文件**自带样本** —— 出厂「方案 / 流程」注册表自 2026-10-05 起为空。
 
-    见 `docs/agent-skills-removal-plan.md` §0.5（只删内容、留机制）：机制一行未动，
+    见 `docs/archive/agent-skills-removal-plan.md` §0.5（只删内容、留机制）：机制一行未动，
     只是样本不再借生产注册表 —— 测的仍是同一套机制。
     """
 
@@ -1140,7 +1140,7 @@ async def test_historical_question_is_not_wrapped_as_untrusted(env):
 
 # ═══════════════════════════════════════════════════════════
 #  🆕 批 10：工具级重试 / 循环级熔断
-#  （判据见 `docs/agent-retry-breaker-design.md` §3/§4/§10）
+#  （判据见 `docs/archive/agent-retry-breaker-design.md` §3/§4/§10）
 #
 #  🔴 装置**直调 `_run_one_tool`** 而不是跑整轮：本批的判据几乎全落在
 #     「这**一次调用内部**」，跑整轮会把它们埋进 SSE 与快照的噪声里。

@@ -719,7 +719,7 @@ async def test_b12_a_status_with_no_copy_is_never_pushed_as_a_failure(alerts, mo
 # ═══════════════════════════════════════════════════════════
 #  2b. 2026-09-28 报障批：触发收窄（A）+ 附工具轨迹（C）
 #      「为啥我说爬一批数据，也能收到提醒，还没开始跑呢」
-#      权威稿：`docs/agent-await-event-design.md` §9.12
+#      权威稿：`docs/archive/agent-await-event-design.md` §9.12
 # ═══════════════════════════════════════════════════════════
 
 async def test_b13_a_quick_round_that_waited_for_nothing_notifies_nothing(alerts):

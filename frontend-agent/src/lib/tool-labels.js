@@ -15,7 +15,7 @@ export const TOOL_LABELS = {
   sql_query: '查询业务库',
   kb_search: '知识库检索',
   kb_list:  '知识库列表',
-  // 🆕 P0 目录扩容（`docs/agent-tools-design.md`）
+  // 🆕 P0 目录扩容（`docs/archive/agent-tools-design.md`）
   schema_describe:      '看表与字段',
   schema_preview:       '看样例数据',
   describe_capabilities: '看已开通能力',
@@ -29,7 +29,7 @@ export const TOOL_LABELS = {
   // 「要不要批准」，而这一步的真实动作是**重建索引**（可感知但幂等）。
   // 🔴 真正的写操作警告**不靠这个标签**：那是 TaskCard 批准条的「不可撤销」tooltip。
   schema_reindex:          '重建表索引',
-  // 🆕 P2：**第一个非幂等**的内置工具（`docs/agent-crawl-run-tool-design.md`）。
+  // 🆕 P2：**第一个非幂等**的内置工具（`docs/archive/agent-crawl-run-tool-design.md`）。
   // ⚠️ 标签刻意用**动词短语 + 「一轮」**（不是「采集」这个名词）：步骤条上这一刻
   // 用户看的是「要不要批准一次会真的打第三方站点的动作」，名词会读成"采集功能"。
   // 🔴 与上一条同理：真正的警告**不靠这个标签**，它在 `TaskCard` 的批准条上，
@@ -45,7 +45,7 @@ export const TOOL_LABELS = {
   // 名词化的「提取」会读成"提取功能"，那是这条工具**唯一**不能传达的意思。
   // 🔴 同上：真正的警告不靠这个标签，在 `TaskCard` 批准条（那一处分两档文案）。
   extraction_run:          '建一个提取任务',
-  // 🆕 附件批：导出工具（`docs/agent-attachment-design.md` §9）—— 模型把这一轮的
+  // 🆕 附件批：导出工具（`docs/archive/agent-attachment-design.md` §9）—— 模型把这一轮的
   // 结果写成一份 docx/xlsx/pdf/pptx/csv/md 落到**这次对话**的附件里。
   // ⚠️ 「导出」在本仓已是**采集源导出**的意思（`mcp-ext-server-export-import`、
   // 技能包导出），但那些都在**别的屏**（外部工具 / 技能管理），步骤条上不会同屏出现

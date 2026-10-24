@@ -1,6 +1,6 @@
 """技能包（zip）的**形状与解压安全** —— R-2 全套的唯一实现。
 
-设计稿 ⇒ `docs/agent-skill-unification-design.md` §4 R-2 / §8 拍板 1。
+设计稿 ⇒ `docs/archive/agent-skill-unification-design.md` §4 R-2 / §8 拍板 1。
 
 ## 它是什么，不是什么
 

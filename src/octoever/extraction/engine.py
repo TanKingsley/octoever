@@ -50,7 +50,7 @@ RESULT_FLUSH_INTERVAL = 1  # 每条 result 都刷一次（前端轮询可见进�
 _RUNNING_TASKS: dict[str, dict[str, _TaskControl]] = {}
 
 # 🔴 能力闸门放行集合（决策 D2）：这些 origin 是「**已进入系统的工作**」的续跑，
-# 模块被关闭时**仍然放行**。详见 docs/tenant-capability-design.md §6.2。
+# 模块被关闭时**仍然放行**。详见 docs/archive/tenant-capability-design.md §6.2。
 #
 # "dequeue" —— **最容易漏的一个**：排队容量满时任务落成 pending 行
 #   （_run_task_inner 里 sched.enqueue 返回 "queued"），靠 schedule/engine.py 的
@@ -150,7 +150,7 @@ class ExtractionEngine:
         入队提前 return（queued）发生在 _run_task_inner 内，调度 executor 之后再次调用
         run_task 时是全新一次 scope，各自带 task-{task_id}。
 
-        `origin`（按租户能力闸门，见 docs/tenant-capability-design.md §6.2）：
+        `origin`（按租户能力闸门，见 docs/archive/tenant-capability-design.md §6.2）：
         表示「这次执行是谁发起的」，决定模块被关闭时是否放行 —— 决策 D2 只放行
         **已进入系统的工作**的续跑，不放行新工作（见 _GATE_EXEMPT_ORIGINS）。
         **默认值 `"manual"`（最严）**：新增调用点若忘了传 origin，是**被拦**而不是被放行。

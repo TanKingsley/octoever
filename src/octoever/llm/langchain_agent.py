@@ -135,7 +135,7 @@ def _build_llm(
     ⇒ 请求里不带 `stream_options.include_usage` ⇒ **流式响应里根本没有 usage**。
     后果：任何走 `astream` 的调用方都拿不到 token 数，**记不了账**。
     智能调度（agent）的最终答案轮正是流式 ⇒ 必须显式打开它才记得到账
-    （见 agent/loop.py 与 docs/agent-design.md）。
+    （见 agent/loop.py 与 docs/archive/agent-design.md）。
     """
     provider = provider or settings.llm_provider
 

@@ -1,6 +1,6 @@
 """批 14b · 变更记录表 —— §6 的 **V8 / V9 / V10 / V11** 四条判据 + 变异。
 
-设计稿 ⇒ `docs/agent-closed-loop-design.md` §4.5（形状与写点）· §6（装置）。
+设计稿 ⇒ `docs/archive/agent-closed-loop-design.md` §4.5（形状与写点）· §6（装置）。
 
 **本文件只钉后端那四条**：V12（归并顺序）在 `frontend-agent/checks/`，
 它断的是**前端**那份归并实现，这里是 Python 面，⛔ 测不了它。
@@ -37,7 +37,7 @@ from tests.test_agent_skill_upload import _zip
 def _skill_samples(install_skill_samples):
     """本文件**自带样本** —— 出厂「方案 / 流程」注册表自 2026-10-05 起为空。
 
-    见 `docs/agent-skills-removal-plan.md` §0.5（只删内容、留机制）：机制一行未动，
+    见 `docs/archive/agent-skills-removal-plan.md` §0.5（只删内容、留机制）：机制一行未动，
     只是样本不再借生产注册表 —— 测的仍是同一套机制。
     """
 

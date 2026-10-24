@@ -1,6 +1,6 @@
 """批 11：`agent_task_decisions` 补两列 —— 待决行为什么轮到人来批
 
-📐 权威稿：`docs/agent-policy-termination-design.md` §7 **V3**。
+📐 权威稿：`docs/archive/agent-policy-termination-design.md` §7 **V3**。
 
 ## 为什么需要这两列
 

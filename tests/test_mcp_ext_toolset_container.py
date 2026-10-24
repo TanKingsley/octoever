@@ -1,6 +1,6 @@
 """工具集容器（批 15）：一个能力包 = **一组**工具（原先是**一个**）。
 
-`docs/agent-toolset-container-design.md`。本文件守三件事：
+`docs/archive/agent-toolset-container-design.md`。本文件守三件事：
 
 1. **命名三段**（D1）—— `mcp__<服务>__<包>__<工具>`。⛔ 少一段就会装配出同名 ToolSpec，
    而 `_run_one_tool` 的查找**恒取第一个** ⇒ 后 N−1 个永远调不到、界面上却都在、**且不报错**。

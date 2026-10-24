@@ -22,7 +22,7 @@
 
 顺带解决 import 图：不碰 `routes_query`（1500+ 行的 HTTP 模块），无循环 import。
 
-## 🆕 工具目录扩容（`docs/agent-tools-design.md`，P0 六个只读）
+## 🆕 工具目录扩容（`docs/archive/agent-tools-design.md`，P0 六个只读）
 
 **机制分两档，判据是「要复刻的闸门栈有多厚」，不是「读还是写」**：
 
@@ -49,11 +49,11 @@
 
 ## 🔴 P0 只有只读工具 —— 这是**有理由**的，不是「慢慢来」
 
-> ✅ **本段的前提已兑现，「限制」随之解除**（写工具批，`docs/agent-write-tools-design.md`）：
+> ✅ **本段的前提已兑现，「限制」随之解除**（写工具批，`docs/archive/agent-write-tools-design.md`）：
 > 人工确认闸门早已接线（`loop.py::_needs_approval` / `_stop_for_approval`），
 > `schema_reindex` / `crawl_run` / `extraction_run` / `file_export` 是本文件**全部四个**
-> `readonly=False` 内置工具（P2 见 `docs/agent-crawl-run-tool-design.md`，
-> 导出见 `docs/agent-attachment-design.md` §9）。
+> `readonly=False` 内置工具（P2 见 `docs/archive/agent-crawl-run-tool-design.md`，
+> 导出见 `docs/archive/agent-attachment-design.md` §9）。
 > ⚠️ **这条名单漂过**：`extraction_run` 加进来时这里还写着"仅有的两个"
 > ⇒ 加写工具时**连这句话一起改**（`tests/test_agent_tools.py::MODULE_BUILTINS`
 > 管的是名单，管不了这句话）。
@@ -707,7 +707,7 @@ def _pack_line(how: str, names: list[str]) -> str:
 #  工具 7-9：采集源 / 采集配额 / 提取配置（🆕 回环档）
 # ═══════════════════════════════════════════════════════════
 #
-# 🔴 **这一组与上面三个的机制刻意不同**（`docs/agent-tools-design.md` §5.2）：
+# 🔴 **这一组与上面三个的机制刻意不同**（`docs/archive/agent-tools-design.md` §5.2）：
 # 判据不是「读还是写」，是「**要复刻的闸门栈有多厚**」。
 # 上面三个要复刻的东西是**零**（无脱敏、无审计、无独立模块闸门）⇒ 直调；
 # 这一组四项闸门**实测都存在** ⇒ 回环到自己的 REST，闸门栈保持**一份实现**。
@@ -848,7 +848,7 @@ def _crawl_run_ref(text: str) -> str:
 
 
 async def _crawl_run(args: dict, ctx) -> str:
-    """跑一轮采集（写工具批 P2，`docs/agent-crawl-run-tool-design.md`）。
+    """跑一轮采集（写工具批 P2，`docs/archive/agent-crawl-run-tool-design.md`）。
 
     ## 为什么是它、而不是"顺带加个 `force` 参数"
 
@@ -1153,7 +1153,7 @@ _EXTRACTION_SCHEDULES = frozenset({"once", "daily", "hourly", "weekly"})
 
 
 async def _extraction_run(args: dict, ctx) -> str:
-    """建一个智能提取任务并启动它（写工具批 P0b，`docs/extraction-submit-idempotency-design.md`）。
+    """建一个智能提取任务并启动它（写工具批 P0b，`docs/archive/extraction-submit-idempotency-design.md`）。
 
     ## 为什么现在才发
 
@@ -2079,7 +2079,7 @@ CRAWL_RUN = ToolSpec(
     },
     readonly=False,
     handler=_crawl_run,
-    # 🔴 **非幂等**（`docs/agent-crawl-run-tool-design.md` §2.2）：同源并发守卫只挡
+    # 🔴 **非幂等**（`docs/archive/agent-crawl-run-tool-design.md` §2.2）：同源并发守卫只挡
     # 「那一轮真的还在跑」（`runner.py:205-216` 的进程内快检 + `_RunLease`），
     # 而 `find_active_run` 的命中被当成**崩溃残留接管**、不是复用
     # ⇒ **连发两次（第一次已跑完）会真的起第二轮采集，真的再烧一次配额。**
@@ -2761,7 +2761,7 @@ FILE_EXPORT = ToolSpec(
     },
     readonly=False,
     handler=_file_export,
-    # 🔴 四个旗标与 `docs/agent-attachment-design.md` §9 那张表**逐字一致**，
+    # 🔴 四个旗标与 `docs/archive/agent-attachment-design.md` §9 那张表**逐字一致**，
     # 且 `write_op="create"` ⇒ `replayable=False` 是被
     # `tests/test_agent_control.py` 那条**性质推导**不变式推导出来的（不是选的）：
     # 每次导出都产生一个**新文件**，重放一次就是两个文件。
@@ -2826,7 +2826,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         # 🆕 导出批：本表里**第四个** `readonly=False` 的成员（前三个：`schema_reindex`
         # / `crawl_run` / `extraction_run`）。它不像那三个那样"改业务数据" ——
         # 它产生的是**用户自己的文件**，🔴 但装配闸门只认那两把钥匙、不认这个区别
-        # （见 `docs/agent-attachment-design.md` §9 那条订正：草稿曾建议 `write_op=None`，
+        # （见 `docs/archive/agent-attachment-design.md` §9 那条订正：草稿曾建议 `write_op=None`，
         # 实测 `""` 会让它**在任何空间都装不上且界面上连 chip 都没有**）。
         FILE_EXPORT,
     )
@@ -2837,7 +2837,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
 #:
 #: 🔴 用户口径（2026-09-25）：「**增改查都可以，删就不行**」。所以这里只有两个取值，
 #: 而 `"delete"` / `"ddl"`（建表改表）**刻意不在**里面 —— 它们不是"还没加"，
-#: 是**不加**（`docs/agent-write-tools-design.md` §8 / §12）。
+#: 是**不加**（`docs/archive/agent-write-tools-design.md` §8 / §12）。
 #:
 #: ⚠️ **这个集合不是「删」的防线**，甚至不是主要那道：`sql_query` 是一条
 #: **任意 SQL 通道**，模型能用它写一条 `DELETE` 绕开**全部**工具层闸门。
@@ -2859,7 +2859,7 @@ def space_toggleable(spec: ToolSpec) -> bool:
     两把而不是一把是刻意的：单独一把「有人工确认」能被将来某个"我就想让它自动跑"
     的需求绕开，加上"操作类别"那把自己钉在允许集合上，才拦得住。
 
-    ⚠️ **改这个函数的唯一许可条件**是 `docs/agent-write-tools-design.md` §5.3
+    ⚠️ **改这个函数的唯一许可条件**是 `docs/archive/agent-write-tools-design.md` §5.3
     那三条「反写工具」用例**跟着改成不变式** —— ⛔ 只把断言删掉等于把闸门拆了。
 
     ⚠️ **连带影响（有意保留）**：`builtin_tool_catalog()` 用的是同一个函数
@@ -2881,7 +2881,7 @@ def builtin_tool_catalog() -> list[dict]:
 
     ## 为什么这个函数存在（而不是在门户里写死六个名字）
 
-    `docs/agent-tools-design.md` §7.5 只说「chip 形状沿用能力包那一组」，
+    `docs/archive/agent-tools-design.md` §7.5 只说「chip 形状沿用能力包那一组」，
     **没说清单从哪来**。手写在 `static/user.html` 里的失效形态是静默的：
     平台加一个内置工具 ⇒ 它**在门户上根本没有 chip** ⇒ 空间管理员**无从停用**
     （而他不会知道自己少了什么）。这与 `TOOL_TIMEOUT_SETTING` / `_CATALOG_BUILTINS`
@@ -2991,7 +2991,7 @@ def tool_replayable(name: str) -> bool:
     对 `schema_reindex` 那是**假描述**（`replayable=True`：重调只是白重建一次，
     终态相同；①面 `mcp/server.py:119` 甚至**刻意**没给它挂确认卡）——
     而假描述的代价不是"多写了一句"，是**训练用户对着真·不可撤销的调用也照点**。
-    ⇒ 卡片按这个位分两档说。（设计稿 `docs/agent-crawl-run-tool-design.md` §11.3）
+    ⇒ 卡片按这个位分两档说。（设计稿 `docs/archive/agent-crawl-run-tool-design.md` §11.3）
 
     ## 🔴 判据只有一处：`ToolSpec.replayable` 本身
 

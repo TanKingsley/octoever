@@ -210,7 +210,7 @@ export const useAppStore = defineStore('app', () => {
   // 别为了"就近"挪回去。外部工具是**平台级**配置，跟「智能调度」开不开通无关；
   // 而 `/api/v1/agent/*` 整个挂着 `require_module("agent")`，模块一关整片 403 ⇒
   // 旗标在**最需要它的场景**（超管进未开通的空间）恰恰取不到。
-  // 这也是 `docs/mcp-client-design.md` D25 那个错误的**同一个形状**：
+  // 这也是 `docs/archive/mcp-client-design.md` D25 那个错误的**同一个形状**：
   // 把"决定界面显不显示的开关"留在了比界面更先生效的闸门后面。
   const canConfigureExternal = ref(false)
 
@@ -1044,7 +1044,7 @@ export const useAppStore = defineStore('app', () => {
     return await r.json()
   }
 
-  /* ── 🆕 会话附件（2026-10-06，设计稿 `docs/agent-attachment-design.md` §10）──
+  /* ── 🆕 会话附件（2026-10-06，设计稿 `docs/archive/agent-attachment-design.md` §10）──
 
      🔴🔴 **两条读路径，⛔ 别合并成一个动作**（§4 D3 的两个量）：
      · `listAttachments(convId)` —— **检索**作用域：这次对话挂着什么（对话屏附件条）；

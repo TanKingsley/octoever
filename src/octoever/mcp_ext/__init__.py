@@ -13,7 +13,7 @@ SSRF 判定 ⇒ 只能放在 `mcp/` **之外**（设计稿 D15）。
 - `postproc.py` —— 能力包的**声明式**结果收尾（脱敏 / 去标签 / 截断）
 - `errors.py` —— 远端错误 → **面向模型**的可读文本
 
-设计稿：`docs/mcp-client-design.md`（P0 + P0b）· `docs/mcp-skill-design.md`（⑥ 能力包）。
+设计稿：`docs/archive/mcp-client-design.md`（P0 + P0b）· `docs/archive/mcp-skill-design.md`（⑥ 能力包）。
 """
 
 #: 外部工具名前缀：`mcp__<server_id>__<pack_id>__<tool>`。
@@ -34,7 +34,7 @@ SEP = "__"
 def tool_name(server_id: str, skill_id: str, tool: str) -> str:
     """拼最终工具名：`mcp__<server_id>__<skill_id>__<tool>`。**唯一实现**（别在别处再拼一次）。
 
-    🔴 **三个分量缺一不可**（批 15 · `docs/agent-toolset-container-design.md` D1）：
+    🔴 **三个分量缺一不可**（批 15 · `docs/archive/agent-toolset-container-design.md` D1）：
 
     - 第 2 个 = **能力包 id**：⑥ 起就是这个（不再是远端工具名）—— 同一个远端工具可以
       封装成 N 个包，名字必须互不撞。

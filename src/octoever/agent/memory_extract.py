@@ -1,4 +1,4 @@
-"""长期记忆的**抽取**（设计稿 `docs/agent-long-term-memory-design.md` §3 / §6）。
+"""长期记忆的**抽取**（设计稿 `docs/archive/agent-long-term-memory-design.md` §3 / §6）。
 
 一次问答结束后，拿这一轮的「问 + 答」再问模型一遍：**这里面有什么值得长期记住的
 关于用户的事实**，抽成最多 `MAX_MEMORIES_PER_TURN` 条自包含陈述句，落进

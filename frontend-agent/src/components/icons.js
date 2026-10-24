@@ -14,7 +14,7 @@ export const Icons = {
   // 🔴 侧栏默认是 50px **纯图标态**（无文字），所以换字形时判据是「与另外几个互不相似」：
   //    `select`（敞口框+大勾，它接替了 `list`/`todo`）/ `tool`（扳手）/ `nodes`（三圆+连线）
   //    / `activity`（折线+点）—— 宽矩形头 + 两点与这几个都不同形。
-  //    见 `docs/agent-workbench-design.md` §6 那条。
+  //    见 `docs/archive/agent-workbench-design.md` §6 那条。
   // 从主仓 `static/js/icons.js` 的 `robot` **逐字拷来**（本文件的既定规矩，别自己画）。
   // ⚠️ 本模块的 `brain` 随之**删掉**（换完之后零引用）—— 照上面 `logout` 那条先例：
   //    本模块的规矩是「只收真正用得到的」，⛔ 别当"以后可能要用"留着一份没人引用的字形。
@@ -108,7 +108,7 @@ export const Icons = {
   // 从主仓 `static/js/icons.js` 的 `select` **逐字拷来**（本文件的既定规矩，别自己画）。
   select:   I('<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>'),
   plus:     I('<path d="M12 5v14M5 12h14"/>'),
-  // ── 以下为「外部工具」配置屏（⑥ 起，见 docs/mcp-skill-design.md §5）所用 ──
+  // ── 以下为「外部工具」配置屏（⑥ 起，见 docs/archive/mcp-skill-design.md §5）所用 ──
   // 与主仓 `static/js/icons.js` 逐字同形（那里也有 nodes/shield/trash/restore/service/save）。
   nodes:    I('<circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><line x1="5" y1="8" x2="5" y2="14"/><line x1="19" y1="8" x2="19" y2="14"/><path d="M5 14a4 4 0 0 0 7 4M19 14a4 4 0 0 1-7 4"/>'),
   shield:   I('<path d="M12 2L3 7v5c0 5 3.5 9.5 9 12 5.5-2.5 9-7 9-12V7l-9-5z"/><path d="M9 12l2 2 4-4"/>'),
@@ -166,7 +166,7 @@ export const Icons = {
   chevronRight: '<svg viewBox="0 0 14 14" width="10" height="10" style="flex-shrink:0"><polyline points="5 3 9 7 5 11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   // ⚠️ **当前无引用**：它原本是「执行轨迹」那一屏（后改名「调试工作台」）的 tab 图标，
   // 2026-09-24 两屏合一后那个 tab 没了。**刻意留着** —— 图标是纯数据、零成本，
-  // 而设计稿的后续步骤还要动这一屏（`docs/agent-workbench-design.md` §9 步 2/3）。
+  // 而设计稿的后续步骤还要动这一屏（`docs/archive/agent-workbench-design.md` §9 步 2/3）。
   // 从主仓 `static/js/icons.js` 的 `activity` **逐字拷来**（本文件的既定规矩）。
   activity: I('<polyline points="3 12 7 8 11 14 16 6 21 10"/><circle cx="7" cy="8" r="1.2" fill="currentColor" stroke="none"/><circle cx="11" cy="14" r="1.2" fill="currentColor" stroke="none"/><circle cx="16" cy="6" r="1.2" fill="currentColor" stroke="none"/>'),
 

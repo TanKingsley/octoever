@@ -159,7 +159,7 @@ async def revoke_all_api_keys(request: Request, body: RevokeAllRequest):
 @router.get("/_meta")
 async def api_key_meta(request: Request):
     """前端渲染用的小元数据：前缀与节流窗口，避免前端硬编码 `oct_`。"""
-    # 🔴 返回值**有意**丢弃（2026-09-26 逐处标注，见 docs/agent-write-tools-design.md §16）：
+    # 🔴 返回值**有意**丢弃（2026-09-26 逐处标注，见 docs/archive/agent-write-tools-design.md §16）：
     # 本端点只做角色门，作用域就是调用者自己、不按超管分叉。对照同文件 :78/:105/:120/:145
     # —— 签名一模一样，但那些要点名"替谁建/看谁的 key"，**必须**接返回值（漏接 = 越权）。
     _require_admin(request)

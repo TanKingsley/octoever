@@ -10,7 +10,7 @@
 把这条写在这里，是因为"方案"这个名字容易让人以为按下去就一定照做。
 ⚠️ 原文这里写着「没有流程编排 …… 要等运行期钩子」：**那句已作废**。
 批 7 的钩子层**已整层删掉**（它没有能动性、表达不了「若 A 则 B」），流程编排改由
-`agent/skills/staged.py` 的声明表 + 轮间驱动点承担 ⇒ 见 `docs/agent-flows-design.md`。
+`agent/skills/staged.py` 的声明表 + 轮间驱动点承担 ⇒ 见 `docs/archive/agent-flows-design.md`。
 🔴 **两者的分界线**：方案是**并列多选**、只给一段指令，**不随轮次推进**；
 流程是**互斥单选**、**有进度**（每一步走完才给下一步）。⇒ 别把流程塞进 `scenario_ids`。
 
@@ -184,8 +184,8 @@ class ScenarioSpec:
 #    今后一切内容都走上传技能（可编辑 / 有版本 / 有审计）。
 #
 # ⚠️ 空表下这一层**逐字节等价**，不会有任何信号提醒你它是死代码（本仓纪律，
-#    见 `docs/agent-flows-design.md` §3.1）—— 这是**已知并接受**的状态，不是漏掉。
-# ⚠️ 要加回来之前先读 `docs/agent-skills-removal-plan.md` §0.5：当初为什么撤，
+#    见 `docs/archive/agent-flows-design.md` §3.1）—— 这是**已知并接受**的状态，不是漏掉。
+# ⚠️ 要加回来之前先读 `docs/archive/agent-skills-removal-plan.md` §0.5：当初为什么撤，
 #    以及撤了之后哪些测试要跟着改（≈87 处 / 11 份把这些条目当**样本**用）。
 SCENARIOS: dict[str, ScenarioSpec] = {}
 

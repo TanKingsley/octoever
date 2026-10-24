@@ -1,6 +1,6 @@
 """数据分级标签（P2a）测试 —— 独立状态、独立文件、不改出口。
 
-红线（`docs/data-governance-product-design.md` §8.5）：
+红线（`docs/archive/data-governance-product-design.md` §8.5）：
 - 未分级 = 空串，⛔ 不是 public；
 - 分级⛔ 不写进 `masking.json`（出口热路径），两者文件与形状互不影响；
 - v1 不改 `DataMasker.apply()` 的任何行为。

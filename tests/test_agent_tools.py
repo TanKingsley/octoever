@@ -74,7 +74,7 @@ def _hermetic_stop_table(monkeypatch):
 #: ⚠️ 它是三份手抄镜像里**唯一被称为"推导源"**的那一份（另外两份是
 #: `test_agent_api.py` 的逐字名单与 `test_mcp_ext_degrade.py::_BUILTIN`，见 §9.4 勘误表）。
 #: 🔴 **本批实测**：真正"手抄了完整内置名单"的地方**只有这 3 处**，其余都是**计数断言**
-#: 或**遍历注册表**（自动跟上）—— ⛔ 别去批量"收尾"。清单见 `docs/agent-tools-design.md` §9.4。
+#: 或**遍历注册表**（自动跟上）—— ⛔ 别去批量"收尾"。清单见 `docs/archive/agent-tools-design.md` §9.4。
 #: ⚠️ `build_tools` 的 docstring 里还有**第 4 份**（那张按模块列工具的 markdown 表）：
 #: 它是**镜像的镜像**、且**已经漂过一次**（漏了四个写/快照工具）⇒ 加工具时也别忘了它。
 MODULE_BUILTINS = {
@@ -290,7 +290,7 @@ def test_skills_gate_branch_requires_tenant_switch(monkeypatch):
 # ═══════════════════════════════════════════════════════════
 
 #: ⛔ **永不装配**的形态 —— 任意 SQL 写 / 删 / DDL。它们不是"还没做"，是**不做**
-#: （`docs/agent-write-tools-design.md` §8 / §12 的拍板）。
+#: （`docs/archive/agent-write-tools-design.md` §8 / §12 的拍板）。
 #: ⚠️ 这几个名字在这里是**哨兵**：哪天有人真加了其中一个，下面那条用例会先红一次，
 #: 逼着回去过一遍 §12 的六条拍板 —— 那正是它存在的意义。
 _NEVER_ASSEMBLED = ("execute_sql", "run_sql", "raw_sql",
@@ -457,7 +457,7 @@ def test_crawl_run_description_names_every_branch_by_sentence():
     """🔴 description 是**唯一的发现面** ⇒ 逐句点名，⛔ 不是 `in` 一个词。
 
     ⚠️ 这条的写法本身就是被测对象：本仓在 P1 上刚踩过「一条 `or` 写法把变异放过去」**
-    的坑（`docs/agent-write-tools-design.md` §14.4），所以下面**每条 P 都写成
+    的坑（`docs/archive/agent-write-tools-design.md` §14.4），所以下面**每条 P 都写成
     "一个完整的动作句"**，而不是关键词 —— 关键词式断言在"整段被换成别的文案"
     时仍然是绿的。
 
@@ -551,7 +551,7 @@ def test_catalog_ignores_the_module_gate():
     """🔴 清单**不过模块闸门**：回的是「平台有什么」，不是"这个空间现在能装什么"。
 
     停用表是**运营裁剪**，超管应当能在模块开通**之前**先把不想要的工具停掉
-    （两道筛独立，`docs/agent-tools-design.md` §7.6）。
+    （两道筛独立，`docs/archive/agent-tools-design.md` §7.6）。
 
     变异：给 `builtin_tool_catalog` 加一个 `tenant_id` 参数并过 `get_features`
     ⇒ 本用例红（签名变了）**且** `test_catalog_matches_...` 在 `nl2sql=False` 时红。

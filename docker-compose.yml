@@ -196,7 +196,7 @@ services:
       resources:
         limits:
           # 实测常驻 266~268MB（本机 macOS arm64 的仓内 venv；见
-          # docs/agent-voice-input-probe-record.md §8）。给 ~2.8 倍余量：
+          # docs/archive/agent-voice-input-probe-record.md §8）。给 ~2.8 倍余量：
           # 载入 82MB int8 权重时会有一次峰值，而**按稳态给 limit 会在启动瞬间被 OOM**。
           memory: 768M
           cpus: "1"

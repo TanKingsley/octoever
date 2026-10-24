@@ -3,7 +3,7 @@
 ## 🔴 为什么是「轮询落库行」，而不是爬虫跑完时回调
 
 本批唯一的架构级决定，三条独立理由指向同一个答案（完整推导见
-`docs/agent-await-event-design.md` §1，这里只留索引）：
+`docs/archive/agent-await-event-design.md` §1，这里只留索引）：
 
 1. **`agent/` 不许 import `crawl.*`** —— AST 硬闸（`agent/__init__.py:8`，
    `runner.py:676-691` 连函数内懒导入都拦）。回调要写在 `crawl/runner.py` 里

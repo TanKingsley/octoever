@@ -154,7 +154,7 @@ function delDisabled(r) {
    对话记录**和**从这条对话里提炼出的**长期记忆**（服务端 `conversation_store.delete`
    连带 `detach_sources`）。⇒ 措辞**必须说出来**，否则它就是一句谎 ——
    用户以为只丢了一屏聊天记录，实际丢的是「平台记住的关于我的事」，
-   而后者**不会**跟着 30 天 TTL 走（`docs/agent-long-term-memory-design.md` §8.1 第 1 条：
+   而后者**不会**跟着 30 天 TTL 走（`docs/archive/agent-long-term-memory-design.md` §8.1 第 1 条：
    记忆比记录活得久，且用户看不见）。
    ⚠️ 措辞只说"连带记忆"，⛔ 不写"不可恢复"这类空话：那句对每个删除动作都成立，
    不构成一条**会改变动作**的信息。 */

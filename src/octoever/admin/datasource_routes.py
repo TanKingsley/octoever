@@ -165,7 +165,7 @@ async def get_datasource_catalog(ds_id: str, request: Request,
                                  db_name: str | None = None, refresh: int = 0):
     """数据地图：表/列内省 + 仓内引用（只读派生，不新增存储）。
 
-    红线见 `docs/data-governance-product-design.md` §7.4：
+    红线见 `docs/archive/data-governance-product-design.md` §7.4：
     - 表范围白名单之外的表**不出现**（与问答可见性同一把尺子，⛔ 没有「显示全部」后门）；
     - 引用失败显示「—」（响应里是 null），⛔ 不是 0；
     - 内省默认走连接器缓存，只有 `refresh=1` 穿透（几百张表的 N+1 元数据查询要十几秒）。

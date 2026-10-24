@@ -4,7 +4,7 @@
 `audience` 闸门 + `alert_subscriptions` 订阅表后，「发哪几个渠道实例」第一次成为
 一个需要判定的问题 —— 判定只有 `AlertStore.resolve_instances` 一份实现。
 
-本文件锁死的五条硬约束（见 docs/notification-channels-plan.md §4）：
+本文件锁死的五条硬约束（见 docs/archive/notification-channels-plan.md §4）：
 1. **叠加不替换**：租户级实例永远是基线，个人实例是额外交付 —— 否则第一个订阅者
    出现时租户级渠道会**静默失联**，管理员以为告警坏了；
 2. **不回落**：个人实例未启用 → 记 skipped 跳过，绝不回落租户级（回落=重复发）；

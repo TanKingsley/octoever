@@ -1,6 +1,6 @@
 """问题库收藏 ⇄ few-shot 语料 的入库/出库 —— 收藏派生语料的**唯一写面**。
 
-设计要点（详见 `docs/fewshot-corpus-design.md`）：
+设计要点（详见 `docs/archive/fewshot-corpus-design.md`）：
 
 ① **认领靠 `fav:<fav_id>` 标签，不靠 md5 id。** `FewShotExample.__post_init__` 的 id 是
    `md5(question+sql)[:10]` —— 收藏的 question/sql 一被编辑，id 就变了；按 id 找会漏掉旧条目

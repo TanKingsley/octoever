@@ -1,6 +1,6 @@
 """上传技能的 **L1 名片** —— 渐进披露的第 1 级（S5′b）。
 
-设计稿 ⇒ `docs/agent-skill-unification-design.md` §3.4 / §8.1 拍板 7。
+设计稿 ⇒ `docs/archive/agent-skill-unification-design.md` §3.4 / §8.1 拍板 7。
 
 ## 🔴 名片与「内置方案的整段注入」差在哪（这是本模块存在的全部理由）
 

@@ -12,7 +12,7 @@ P0b 原本是三个写工具。**实测（R5）后砍掉了一个**：`POST /ext
 —— 直接上就是 N 倍 LLM token。
 
 ✅ **2026-09-26：R5 已修** —— 提交端点改为按**请求身份指纹**做幂等重放
-（[`docs/extraction-submit-idempotency-design.md`](../../../docs/extraction-submit-idempotency-design.md)）。
+（[`docs/archive/extraction-submit-idempotency-design.md`](../../../docs/archive/extraction-submit-idempotency-design.md)）。
 ⚠️ **但工具仍未发**：**修好阻塞项 ≠ 到了发的时候**，那个工具本身还要过 §6 那张表
 （annotations / description / 确认口径 / 角色门）。
 ⇒ ⛔ **别把这一段读成"可以顺手补上第三个"**；本组仍是两个。

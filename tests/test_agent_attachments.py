@@ -1,6 +1,6 @@
 """会话附件的存储与三条生命周期（A1b，`agent/attachments.py`）。
 
-设计稿：`docs/agent-attachment-design.md` §5（落点）/ §6（存储与生命周期）/ §8（安全）。
+设计稿：`docs/archive/agent-attachment-design.md` §5（落点）/ §6（存储与生命周期）/ §8（安全）。
 
 🔴 本文件守的是**两件会静默出错的事**：
 

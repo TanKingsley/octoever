@@ -365,7 +365,7 @@ def mcp_client():
 # ═══════════════════════════════════════════════════════════
 #
 # 🔴 出厂「方案 / 流程」注册表已清空（用户拍板"只删内容、留机制"，
-#    见 `docs/agent-skills-removal-plan.md` §0.5）。此前多个测试文件把生产注册表里的
+#    见 `docs/archive/agent-skills-removal-plan.md` §0.5）。此前多个测试文件把生产注册表里的
 #    `data_qa` / `site_briefing` / `data_qa_steps` 当**样本**用 —— 清空后它们集体变成
 #    `KeyError`：机制没坏，**是样本没了**。
 #

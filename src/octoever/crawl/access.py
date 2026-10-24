@@ -1,6 +1,6 @@
 """站点级访问风控（三层契约 B 轮，v0.36）—— 纯核心 + 运行入口合并边界。
 
-B 轮口径（docs/crawl-b-access-consolidation-review.md，2026-09-02 拍板 A/A/a）：
+B 轮口径（docs/archive/crawl-b-access-consolidation-review.md，2026-09-02 拍板 A/A/a）：
 `sds_*` 站点台账新增 `access` 块 = **已归属采集源**（`source.data_source_id` 非空）的
 全站访问风控唯一权威。引擎/合规探测/反爬闸对已归属源统一读 `effective_source(source,
 tenant_id)` 合并出的「运行源」：

@@ -966,7 +966,7 @@ def test_the_resume_endpoint_can_not_release_a_waiting_task(
 # 卡片的说明文案原来**无条件**写着「且不可撤销」。对幂等的写工具
 # （`schema_reindex`，①面 `mcp/server.py:119` 甚至**刻意**没给它挂确认卡）
 # 那是假描述，而假描述的代价是**训练用户对着真·不可撤销的调用也照点**
-# —— 那个反射最后会用在 `crawl_run` 上（`docs/agent-crawl-run-tool-design.md` §11.3）。
+# —— 那个反射最后会用在 `crawl_run` 上（`docs/archive/agent-crawl-run-tool-design.md` §11.3）。
 
 def _task_with_decisions(tools: list[str], user: str = "agent_user"):
     """建一条任务 + N 条待决行（工具名逐一指定）。"""

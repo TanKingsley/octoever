@@ -3,7 +3,7 @@
 与 `utils/doc_parser.py` **成对**：那个读，这个写。写侧**不预设报告长什么样** ——
 输入只有一段文本（模型写的 Markdown），输出一个文件字节流。用户诉求是
 「项目里有很多数据报告/文件生成能力」，而**通用的那个不预设你的报告形状**
-（`docs/agent-attachment-design.md` §9）。
+（`docs/archive/agent-attachment-design.md` §9）。
 
 🔴 **为什么落 `utils/` 而不是 `agent/`**：`agent/` 的 AST 进口白名单
 （`tests/test_agent_tools.py::_violations`，用 `ast.walk` **连函数内的惰性 import 也扫**）

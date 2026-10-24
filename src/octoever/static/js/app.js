@@ -2346,7 +2346,7 @@ app.component('semantic-modal', {
     // ④ 语义包（原「技能包」，为「技能」让名）：packs 来自 GET /api/v1/skill-packs（**含未装的**，未装的显示为可装 chip）；
     // packBusy 是正在装卸的 pack_id，用来禁用那一个 chip 的重复点击。
     packs:[], packBusy:'',
-    // P1a 指标体检：只读报告，⛔ 不阻断发布（docs/data-governance-product-design.md §6.5）
+    // P1a 指标体检：只读报告，⛔ 不阻断发布（docs/archive/data-governance-product-design.md §6.5）
     lint:{items:[],total:0,errors:0,warnings:0}, lintOpen:false, lintLoading:false,
     // 责任人候选（本空间用户）。**只是候选项**：⛔ 不校验、不拦手填 —— 责任人允许是部门/小组。
     owners:[], ownersLoaded:false,
@@ -3022,7 +3022,7 @@ app.component('ds-scope-modal', {
 });
 
 /* 数据地图 Modal（P1b）—— 表/列结构 + 仓内引用，只读。
-   口径见 docs/data-governance-product-design.md §7：
+   口径见 docs/archive/data-governance-product-design.md §7：
    - 引用失败显示「—」（后端给 null），⛔ 不显示 0；
    - 表范围白名单之外的表后端就不返回，这里⛔ 不做「显示全部」开关。 */
 app.component('ds-catalog-modal', {
@@ -3504,7 +3504,7 @@ app.component('mask-config-modal', {
   </div></div>`,
 });
 
-/* 行级权限（RLS）配置弹层 —— 设计稿 docs/rls-design.md §10.2。
+/* 行级权限（RLS）配置弹层 —— 设计稿 docs/archive/rls-design.md §10.2。
    顺序与权限：读 60 / 写 100；预览是**只读 dry-run**（后端结构上没有执行器）。
    ⚠️ 本段是 JS 模板字符串：⛔ 不能出现反引号，⛔ 不能出现字面 `</script>`。 */
 app.component('rls-modal', {

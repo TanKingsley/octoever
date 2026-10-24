@@ -1,6 +1,6 @@
 """智能调度（agent）落库保留 —— 时间 TTL + 在途任务收拢（**批 16**）。
 
-设计稿：`docs/agent-retention-ttl-design.md`（**§5.4 是权威动作表**，§5.4.1 / §5.4.2 是两处
+设计稿：`docs/archive/agent-retention-ttl-design.md`（**§5.4 是权威动作表**，§5.4.1 / §5.4.2 是两处
 补丁，§6 D1~D6 是拍板记录）。本文件是那三节的实现，口径**不在**这里重新论证。
 
 后台由 `background.py::run_agent_retention` 的**进程级**循环按日触发，
@@ -39,7 +39,7 @@
 - **`agent_task_decisions` 不删行**：只在 ① 里被「落定」（`pending` → `rejected`）。
 - **`cost_records` 也没有保留策略**，但它不是本模块的表，§8.1 已单独登记。
 - 🆕 **效果评估四张表（`agent_eval_*`）同样不入 TTL**（批 12，
-  `docs/agent-effect-evaluation-design.md` §3.1）：**评估集是长期资产**，
+  `docs/archive/agent-effect-evaluation-design.md` §3.1）：**评估集是长期资产**，
   被 30 天口径清掉 = 整个评估体系归零（而 `agent_turns` 恰恰在 TTL 内，
   这正是"回放结果必须另立表"的第二条理由）。
   ⛔ **别顺手把它们挂进上面 ③ 那条清理** —— 真要清理必须**单独定口径**

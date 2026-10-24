@@ -1,6 +1,6 @@
 """行级权限（RLS）SQL 注入器 —— 纯函数，不读文件、不查库。
 
-设计稿：`docs/rls-design.md` §5。核心约束（每条都对应一个已知坑）：
+设计稿：`docs/archive/rls-design.md` §5。核心约束（每条都对应一个已知坑）：
 
 1. 注入到**表所在的那个 Select 的 WHERE**，不是根查询：`FROM (SELECT * FROM t) x`
    过滤内层；UNION 的每个分支是独立 Select，各自过滤。

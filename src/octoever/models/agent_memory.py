@@ -1,4 +1,4 @@
-"""智能调度**长期记忆**（设计稿 `docs/agent-long-term-memory-design.md` §4.2 / §4.3 定稿）。
+"""智能调度**长期记忆**（设计稿 `docs/archive/agent-long-term-memory-design.md` §4.2 / §4.3 定稿）。
 
 一张表：`agent_memories`。
 

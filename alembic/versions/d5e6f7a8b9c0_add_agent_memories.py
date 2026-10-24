@@ -1,6 +1,6 @@
 """长期记忆（批 1）：建 `agent_memories` 一张表
 
-📐 权威稿：`docs/agent-long-term-memory-design.md`（§4.2 / §4.3 定形状，§4.4 定来源语义）。
+📐 权威稿：`docs/archive/agent-long-term-memory-design.md`（§4.2 / §4.3 定形状，§4.4 定来源语义）。
 
 ## 🔴 幂等守卫：`ensure_agent_memory_table` 可能已经建过
 

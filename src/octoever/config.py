@@ -428,7 +428,7 @@ class Settings(BaseSettings):
     #    一律判**不在场 ⇒ 推**。失败方向朝「推」，不朝「静默不推」。
     agent_presence_window_s: int = 60
 
-    # ---- 智能调度 → 平台自己的 REST（回环，见 docs/agent-tools-design.md §5.5 / §6）----
+    # ---- 智能调度 → 平台自己的 REST（回环，见 docs/archive/agent-tools-design.md §5.5 / §6）----
     # 回环工具（`sources_list` / `crawl_quota` / `extraction_configs_list` / `describe_capabilities`
     # 的语义包半段）的读超时（秒）。照 `mcp/client.py::LOOPBACK_TIMEOUT` 的 30s ——
     # 这几个端点都是「算完才吐第一个字节」的元数据查询，30 秒绰绰有余。
@@ -480,7 +480,7 @@ class Settings(BaseSettings):
     #    的话，一个挂死的第三方**一次读**照样能把预算啃掉一大块（而且是**每一轮**都啃）。
     #    我们仍然自建 client（`agent_tool_mcp_timeout` = 30s），这条提醒是它的理由。
     agent_tool_mcp_timeout: float = 30.0
-    # ── 🆕 批 10：工具级重试 / 循环级熔断（`docs/agent-retry-breaker-design.md`）──
+    # ── 🆕 批 10：工具级重试 / 循环级熔断（`docs/archive/agent-retry-breaker-design.md`）──
     # 单次工具调用失败后**最多再试几次**。默认 1 = 最多两次尝试（今天是一次都不重试）。
     # 🔴 为什么**不跟空间走**（与 `agent_max_iters`/`agent_total_timeout` 相反，这是刻意的）：
     #    它是「平台怎么对待第三方故障」的**口径**，不是业务参数；可配 ⇒ 某个空间能把
@@ -530,7 +530,7 @@ class Settings(BaseSettings):
     #    一次调用可能占着名额 30 秒而只发一个请求。
     # ⚠️ 这是**每副本**上限：信号量在进程内 ⇒ 配 8 再开 3 个副本，上游实际可能被打 24 条。
     #    多副本下它**不是失效**（不像熔断：A 的成功清不掉 B 的计数），是**限额被放大**
-    #    ⇒ 缓解办法是「这个数除以副本数」，见 docs/agent-cockpit-stage2-risks.md §0.3。
+    #    ⇒ 缓解办法是「这个数除以副本数」，见 docs/archive/agent-cockpit-stage2-risks.md §0.3。
     # 三条的 `0` 一律 = **不限**（与 `mcp_ext_quota_*` 同惯例）—— 逃生阀，行为回到加 bulkhead 之前。
     # 🔴 为什么需要它：一次提问内部的工具调用是**串行**的（`agent/loop.py:410` 逐个 await），
     #    所以并发只来自「很多人同时问」。50 个人同时点 = 50 条连接打到同一个第三方，

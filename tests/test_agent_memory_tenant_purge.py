@@ -1,6 +1,6 @@
 """空间注销的级联删记忆（2026-10-06，设计稿 §13d）。
 
-权威稿：`docs/agent-long-term-memory-design.md` §13d。本批补的是 v1 留下的一条 **孤儿**：
+权威稿：`docs/archive/agent-long-term-memory-design.md` §13d。本批补的是 v1 留下的一条 **孤儿**：
 `tenants` 那一行被删掉之后，`agent_memories` 里属于它的行**原样留着**，全仓没有任何地方删。
 危害当初写成"永久垃圾"，加向量之后升级成**串数据** —— 空间 id 一旦被复用
 （本仓的空间 id 是管理员自定义的短串，不是不可猜的 uuid），新空间会**召回**上一个空间的记忆。

@@ -1,6 +1,6 @@
 """「我的渠道」API（P1）—— 个人作用域的读写与权限边界。
 
-设计前提（docs/notification-channels-plan.md §3）：渠道实例的作用域由 `owner_user_id` 决定，
+设计前提（docs/archive/notification-channels-plan.md §3）：渠道实例的作用域由 `owner_user_id` 决定，
 `""` = 租户级、非空 = 个人。API 层只做两件事：
 
 - 把作用域**钉死成请求者自己**（`request.scope["username"]`），前端传什么都不影响归属；

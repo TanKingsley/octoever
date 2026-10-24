@@ -324,7 +324,7 @@ def init_meta_db() -> None:
         logger.warning(
             f"⚠️ cost_records 补 cached_tokens 失败（不影响启动；但缺列时**整个成本模块"
             f"读写全停**：每一笔成本都记不进去、成本页 500、**预算告警与 limit_action=block"
-            f" 自动停用会静默停摆**。写侧无兜底，见 docs/cost-cache-token-design.md §7）: {e}")
+            f" 自动停用会静默停摆**。写侧无兜底，见 docs/archive/cost-cache-token-design.md §7）: {e}")
     # user_notifications 建表（站内通知收件箱）。
     # 🔴 缺表的后果要写清楚：**写侧静默丢行**（`_write_inbox` 的兜底是 warning 不抛，
     #    那是**刻意的** —— 通知是支线，绝不能带崩终局落库），读侧端点 500。

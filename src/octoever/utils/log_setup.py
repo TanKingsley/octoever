@@ -39,7 +39,7 @@ class TextFormatter(logging.Formatter):
     把这条钉住 —— 它是本改造唯一的"不破坏"保证。
 
     为什么改在这里，而不是去 `mcp_ext` 里一行行手抄前缀：本仓有**两套**链路标识
-    （`docs/mcp-client-design.md` §8.2），而第二套（`utils/tracing.py` 的 contextvar）
+    （`docs/archive/mcp-client-design.md` §8.2），而第二套（`utils/tracing.py` 的 contextvar）
     的设计意图就是**自动传播** —— `create_task(_drive())` 开在
     `with trace_context(f"agent-{request_id}")` 之内（`api/routes_agent.py:286-287`），
     所以外部工具调用的日志**天然继承**它（`trace_id` 形如 `agent-1a2b3c4d`，

@@ -1,4 +1,4 @@
-// 结构性核对：「按任务维度回放轨迹」那一块（`docs/agent-task-trace-replay-design.md` §3）。
+// 结构性核对：「按任务维度回放轨迹」那一块（`docs/archive/agent-task-trace-replay-design.md` §3）。
 //
 // 为什么需要它：`frontend-agent` **没有** eslint / vitest ⇒ 「构建通过」证明不了
 // 选择器能匹配、更证明不了两个数据源**没被混排**。本文件只钉两件事：

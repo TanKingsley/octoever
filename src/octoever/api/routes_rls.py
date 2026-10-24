@@ -1,4 +1,4 @@
-"""行级权限（RLS）配置 API —— 设计稿 `docs/rls-design.md` §10。
+"""行级权限（RLS）配置 API —— 设计稿 `docs/archive/rls-design.md` §10。
 
 三条与本仓其它配置接口不同的地方：
 

@@ -1,6 +1,6 @@
 """站点级访问风控（B 轮，v0.36）测试 —— 纯核心 + effective_source 合并 + store 剥离/建档 + 路由 RBAC/脱敏。
 
-覆盖拍板口径（docs/crawl-b-access-consolidation-review.md，A/A/a）：
+覆盖拍板口径（docs/archive/crawl-b-access-consolidation-review.md，A/A/a）：
 - `sds_*` 站点 `access` = 已归属源全站传输唯一权威（rate/timeout/retry/proxy/proxies/render + UA）；
   会话凭据 cookies/login/headers 留源级；无归属源维持源级 fetch（部分上收）。
 - 引擎对已归属源读 `effective_source` 合并出的运行源；快照/持久化仍用原存储源。

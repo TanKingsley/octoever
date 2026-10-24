@@ -1,6 +1,6 @@
 """口径治理（P1a）：`semantic_metrics` 加 `owner` / `version` 两列
 
-📐 设计见 `docs/data-governance-product-design.md` §6：
+📐 设计见 `docs/archive/data-governance-product-design.md` §6：
 
 - 只加两个台账字段（`owner` / `version`），**⛔ 不进提示词**；
 - **可空、无默认值**：NULL = 没填，⛔ 不要 DEFAULT ''；

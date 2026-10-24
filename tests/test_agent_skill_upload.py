@@ -1,6 +1,6 @@
 """上传技能（S5′a）—— **解压安全面**与登记/装卸。
 
-设计稿 ⇒ `docs/agent-skill-unification-design.md` §4 R-2 / §8 拍板 1、3、5、6、7。
+设计稿 ⇒ `docs/archive/agent-skill-unification-design.md` §4 R-2 / §8 拍板 1、3、5、6、7。
 
 本文件守的**不是功能**，是"上传面一经开放就是攻击面"这条：
 · 🔴 **每一个被拒的包都必须"盘上什么都没变"**（两遍法的那条契约）；
@@ -55,7 +55,7 @@ from octoever.agent.skills import frontmatter, uploaded, zipguard
 def _skill_samples(install_skill_samples):
     """本文件**自带样本** —— 出厂「方案 / 流程」注册表自 2026-10-05 起为空。
 
-    见 `docs/agent-skills-removal-plan.md` §0.5（只删内容、留机制）：机制一行未动，
+    见 `docs/archive/agent-skills-removal-plan.md` §0.5（只删内容、留机制）：机制一行未动，
     只是样本不再借生产注册表 —— 测的仍是同一套机制。
     """
 
@@ -237,7 +237,7 @@ MUTATIONS = [
      'tests/test_agent_skill_upload.py::test_delete_missing_is_404_not_silent_ok'),
 
     # ══ V2 · 同版本号的内容不许改（内容指纹）══
-    # 设计稿 ⇒ `docs/agent-version-distribution-design.md` §4.2.1 的 J1~J5 表，
+    # 设计稿 ⇒ `docs/archive/agent-version-distribution-design.md` §4.2.1 的 J1~J5 表，
     # **一条性质一个变异**。
     (('V1 【整道闸删掉】同 id 同版本换了正文也照装（`agent_turns.skill_versions`'
       ' 按版本号归类的样本静默混进两套正文）'),
@@ -1060,7 +1060,7 @@ def test_payload_carries_the_content_digest_as_build(_jwt_secret):
 #  5. 🆕 V2 · 同版本号的内容不许改（内容指纹）
 # ═══════════════════════════════════════════════════════════
 #
-# 设计稿 ⇒ `docs/agent-version-distribution-design.md` §4.2 / §4.2.1。
+# 设计稿 ⇒ `docs/archive/agent-version-distribution-design.md` §4.2 / §4.2.1。
 #
 # 守的是一条**今天完全不存在**的判断：`uploaded.install` 的判据原本只有
 # `dest.exists()`，同 id **同版本**与**不同版本**走的是同一条分支，`version`
@@ -1158,7 +1158,7 @@ def test_a_corrupt_installed_dir_can_still_be_overwritten():
 #  6. 🆕 V3 · 导出（round-trip）
 # ═══════════════════════════════════════════════════════════
 #
-# 设计稿 ⇒ `docs/agent-version-distribution-design.md` §4.3 / §4.3.1 / §4.3.2。
+# 设计稿 ⇒ `docs/archive/agent-version-distribution-design.md` §4.3 / §4.3.1 / §4.3.2。
 #
 # 守的一条**今天完全不存在**的能力：一条技能装进这台机器之后**出不去**
 # ⇒ 换一台机器装不回来，改一个字只能靠翻出当初那个原始 zip

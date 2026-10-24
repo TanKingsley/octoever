@@ -1,6 +1,6 @@
 """会话附件（A1a）：建 `agent_attachments` 一张表
 
-📐 权威稿：`docs/agent-attachment-design.md`（§6 定存储与生命周期，§2/§3 定三档与单位）。
+📐 权威稿：`docs/archive/agent-attachment-design.md`（§6 定存储与生命周期，§2/§3 定三档与单位）。
 
 ## 🔴 幂等守卫：`ensure_agent_attachment_table` 可能已经建过
 

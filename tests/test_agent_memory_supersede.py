@@ -1,6 +1,6 @@
 """v2 判重：**用户改口了，新说法取代旧说法**（2026-10-06，设计稿 §7）。
 
-权威稿：`docs/agent-long-term-memory-design.md` §7。表里那列 `superseded_by` 从 v1 第一天
+权威稿：`docs/archive/agent-long-term-memory-design.md` §7。表里那列 `superseded_by` 从 v1 第一天
 就留着（`models/agent_memory.py:91`，恒 NULL），这批把它用起来：
 
 - **写**：抽取时把「这个人已记住的 K 条」塞进**同一次**模型调用，让模型对每条新信息标

@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """前缀缓存探针 —— 只读，不发产品代码路径，**不改任何东西**。
 
-来源：`docs/agent-tool-pruning-design.md` §0 / §7。写它是因为那两个实验当时跑在
+来源：`docs/archive/agent-tool-pruning-design.md` §0 / §7。写它是因为那两个实验当时跑在
 `/tmp` 里、没入库 ⇒ 稿子里的「实测」谁都复现不了（本仓第 31 条假绿陷阱）。
 
 ## 五档

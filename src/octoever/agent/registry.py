@@ -4,7 +4,7 @@
 适配成同一个 `ToolSpec`，循环 / 三层超时 / 输出截断 / 成本记账 / 不可信块包装
 全部复用，`loop.py` **一行都不用改**。✅ 这个契约已兑现 —— 外部工具的实现见
 `octoever/mcp_ext/`（`loader.py` 造 `ToolSpec`，`guard.py` 提供 `pre_check`）。
-预判的坑见 docs/agent-design.md §八，最终的形状见 docs/mcp-client-design.md §4.6。
+预判的坑见 docs/archive/agent-design.md §八，最终的形状见 docs/archive/mcp-client-design.md §4.6。
 
 🔴 **注册表是白名单，且不动态注册。** 模型只能调这里**已在列表里**的工具；
 `build_tools` 是唯一的装配入口，模型给不出一个"凭名字要一个工具"的路径。
@@ -61,7 +61,7 @@ class ToolCtx:
     # 🆕 导出批（`file_export`）：**这次执行属于哪条会话线程**。
     #
     # 🔴 存在的唯一理由：导出物要落进 `data/{tenant}/agent_attach/{conv}/`
-    # —— 与上传的附件**同一个桶**（`docs/agent-attachment-design.md` §9：
+    # —— 与上传的附件**同一个桶**（`docs/archive/agent-attachment-design.md` §9：
     # 「同一个板块、同一套生命周期」），而那个目录名就是会话 id。
     # ⛔ `task_id` 顶不了它：一次 run 会写新线程（懒建）也可以续问旧线程，
     # 两者不是一对一；而附件的作用域维度是按**会话**定义的（§4 D3 三维度）。
@@ -190,7 +190,7 @@ class ToolSpec:
 
             ⚠️ **改这个字段 = 改安全边界。** 往 `WRITE_OPS` 里加一个取值，或给一个
             已装配的写工具换 `write_op`，都要重新过评审
-            （`docs/agent-write-tools-design.md` §8 / §12）。
+            （`docs/archive/agent-write-tools-design.md` §8 / §12）。
         awaits_event: 🆕 挂起唤醒批 —— **调完我之后，任务要停下等一件事**。
 
             `""`（默认）= 不等。非空 = **事件种类名**（取值域 =

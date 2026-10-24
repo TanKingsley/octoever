@@ -14,7 +14,7 @@ API
 
 为什么是独立进程 + 为什么⛔ 不用 torch
 --------------------------------------
-2026-10-07 实测（见 `docs/agent-voice-input-probe-record.md`）：
+2026-10-07 实测（见 `docs/archive/agent-voice-input-probe-record.md`）：
 · torch 什么都不干就占 **494.9MB**，onnxruntime 只要 **28.8MB** ⇒ 换掉 torch 是数量级差别；
 · 选定 `paraformer-zh-small` 稳态 **225.1MB**（torch 同任务 1788.6MB）。
 ⚠️ 容器 memory limit 要照**峰值**给（torch 侧峰值是稳态的 1.7 倍），否则启动瞬间 OOM。

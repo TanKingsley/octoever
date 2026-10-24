@@ -95,7 +95,7 @@ from .events import (
 from .registry import ToolCtx, ToolSpec
 from .skills.prompt import forced_args_of, mount_block, mounted_marks, resolve_forced_args
 
-# 🆕 批 8：流程（`docs/agent-flows-design.md`）。🔴 **只 import 纯函数** ——
+# 🆕 批 8：流程（`docs/archive/agent-flows-design.md`）。🔴 **只 import 纯函数** ——
 # ⛔ 循环不认识任何具体流程，这是"加一条流程不改 `loop.py`"的字面兑现。
 # ⚠️ 本层与**已撤下**的批 7 运行期钩子**不是**同一件东西：它**不拦截、不改写**任何调用，
 # 只在轮与轮之间往 `messages[0]` **追加一句话**（与 `_note_gone_tools` 逐字同构）。
@@ -163,7 +163,7 @@ _HISTORY_FRAME = """以下是本对话**先前轮次**的历史记录，供你�
 - 若历史里的结论与本轮工具返回的证据冲突，**以本轮证据为准**，并说明口径变了。"""
 
 
-#: 🆕 长期记忆块的**定调句**（权威稿 `docs/agent-long-term-memory-design.md` §5.1/§5.2）。
+#: 🆕 长期记忆块的**定调句**（权威稿 `docs/archive/agent-long-term-memory-design.md` §5.1/§5.2）。
 #:
 #: 🔴 **信任层级比 `_HISTORY_FRAME` 还低一档**，这是刻意的：历史里的问句是用户
 #: **此刻这一次会话**说的，而记忆是**跨会话永久存活**的独立陈述句 —— 同一条内容
@@ -979,7 +979,7 @@ def _tool_timeout(name: str) -> float:
 
 # ═══════════════════════════════════════════════════════════
 #  🆕 批 10：工具级重试 / 循环级熔断
-#  （`docs/agent-retry-breaker-design.md`）
+#  （`docs/archive/agent-retry-breaker-design.md`）
 # ═══════════════════════════════════════════════════════════
 
 #: 重试退避的基数与抖动幅度（秒）。⚠️ **刻意不搞指数退避**：本仓**有**那个先例
@@ -1567,7 +1567,7 @@ def _drive_flow(flow: dict, messages: list, steps: list[dict],
 def _flow_step_at(flow: dict) -> tuple[int, int] | None:
     """🆕 批 ⑦：**这一轮开始时**的流程步号（0 基）与总步数 M；读不出就是 `None`。
 
-    🔴 **必须在轮开始时取**（`docs/agent-trace-step-display-design.md` §4.1）。
+    🔴 **必须在轮开始时取**（`docs/archive/agent-trace-step-display-design.md` §4.1）。
     上面那个 `flow["step"] = new` 是**全仓唯一写点**，而它在**轮末**被 `_drive_flow`
     推进 —— 推进之后是**下一轮**才用新步号。⇒ 若在轮末取值，**每一轮都会显示成
     "下一步"**（差一位）。那个错**不会报任何红灯**：步号看着永远是个合法值，
@@ -3499,7 +3499,7 @@ def _final_result(*, answer, trace, tool_names, note, unfinished, iters,
         # 🆕 版本 map：与上一列**同一套三态、同一次判断**（`None` = 未知，⛔ 不许 `or {}`）。
         # 🔴 它存在的**唯一**理由在批 13 的设计稿里：没有它，改了技能的正文之后
         # 历史样本与新样本**混在同一个 id 下**，而「这次改动让 Agent 变好了还是变坏了」
-        # 永远答不出来（批 12 效果评估的硬前置，见 `docs/agent-version-distribution-design.md` §1）。
+        # 永远答不出来（批 12 效果评估的硬前置，见 `docs/archive/agent-version-distribution-design.md` §1）。
         "skill_versions": skill_versions,
         # 🆕 站外提醒的两个新事实（2026-09-28 用户报障批）：
         # `awaited` = 这一轮是不是被一个等待的终局唤醒的（站外「完成提醒」的闸门），
@@ -3682,7 +3682,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     #: 归因时必须让前者**退出分组**，而不是混进"没装方案"那一桶
     #: （与 `max_iters = 0` / `rounds = NULL` 同一条「未知 ≠ 零」的纪律）。
     scenario_ids: list[str] | None = None
-    #: 🆕 批 8 **流程运行态**（`docs/agent-flows-design.md` §5.3）。
+    #: 🆕 批 8 **流程运行态**（`docs/archive/agent-flows-design.md` §5.3）。
     #: 形状 `{"spec": FlowSpec|None, "flow_id": str|None, "step": int, "injected": [int]}`。
     #: 🔴 `spec` **不进快照** —— 它是平台常量，恢复时按 `flow_id` 现查即可；
     #: 快照里只放"这次运行的事实"那三个键。
@@ -3935,7 +3935,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         # ⚠️ 也⛔ 别去动基座系统提示词的拼装点（那是 `_agent_sys_prompt` 的地盘）。
         # 📌 恢复路径**整段跳过** ⇒ 恢复的任务不注入记忆，这是**设计**不是缺口：
         # 快照里的上下文已经是首次跑时的那一份（含当时的记忆），
-        # 详见 §5.1 与 `docs/agent-long-term-memory-design.md` §12 那条决定。
+        # 详见 §5.1 与 `docs/archive/agent-long-term-memory-design.md` §12 那条决定。
         memory_block = await _memory_block(question, ctx.tenant_id, ctx.username)
         if memory_block:
             messages.append(SystemMessage(content=memory_block))
@@ -3967,7 +3967,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     # 文案时，前缀比对会**静默**把那一档也认成基线。
     await_baseline = unfinished
     # 🆕「这一轮是不是被一个等待的终局唤醒的」—— 站外「完成提醒」的闸门（2026-09-28
-    # 用户报障，权威稿 `docs/agent-await-event-design.md` §9.12）。两个 return 都带它。
+    # 用户报障，权威稿 `docs/archive/agent-await-event-design.md` §9.12）。两个 return 都带它。
     # 🔴 判据用 `isinstance` 与 `_await_unfinished` **同源**，⛔ 别图省事写成 `bool(...)`：
     # 空 dict 的语义是「唤醒载荷异常」（见 `_await_unfinished`），那一轮同样**不是**
     # 用户等来的结果 ⇒ 把它算成「等过」会让最该闭嘴的那一轮反而推出去。

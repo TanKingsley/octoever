@@ -1,6 +1,6 @@
 """能力包（Skill）的**声明式**结果收尾。
 
-设计稿 `docs/mcp-skill-design.md` §4.3（D7 / D8）。
+设计稿 `docs/archive/mcp-skill-design.md` §4.3（D7 / D8）。
 
 ## 🔴 为什么是"声明式"而不是脚本
 

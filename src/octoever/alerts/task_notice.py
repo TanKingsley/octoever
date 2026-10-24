@@ -47,7 +47,7 @@
 
 用户拍板的判据是「**连接还在不在**」。实测本仓**没有**这个载体：uvicorn 的 `send()`
 遇到断连是**静默 `return`**、断连也**不取消**任务 ⇒ SSE 生成器永远不知道自己
-已被抛下（`docs/agent-cockpit-stage2-design.md` §1.1 逐行核过）。
+已被抛下（`docs/archive/agent-cockpit-stage2-design.md` §1.1 逐行核过）。
 ⇒ 「用户在不在场」必须由**客户端主动落库**（对话屏 15s 心跳，
 `POST /agent/tasks/{id}/viewed`）。本模块只是那个事实的**读方**。
 
@@ -99,7 +99,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: 历史行上的 `rule_id` —— 这一条**不是** `alert_rules` 表里的规则
-#: （本批刻意不走规则引擎，见 `docs/agent-await-event-design.md` §6.6），
+#: （本批刻意不走规则引擎，见 `docs/archive/agent-await-event-design.md` §6.6），
 #: 而 `alert_history.rule_id` 是 `String(64)` 的自由列 ⇒ 用一个可读的固定串，
 #: 让「我为什么收到这条」在告警历史里一眼可查。
 _NOTE_RULE_ID = "agent_task_done"

@@ -47,7 +47,7 @@ _NEXT_STEP: dict[tuple[str, int], str] = {
         "**不要重试**。要查那一轮的进度，先 octoever_sources_list 找到该源 —— "
         "它带回的 run_state.run_id 就是正在跑的那一轮（`crawl/runner.py:250`），"
         "再拿这个 id 调 octoever_crawl_status(run_id)。"
-        # 🔴 2026-09-25 更正（`docs/agent-crawl-run-tool-design.md` §11.1）：
+        # 🔴 2026-09-25 更正（`docs/archive/agent-crawl-run-tool-design.md` §11.1）：
         # 这里原来写的是「响应体里会带 run_id，直接用它」—— **假的**。
         # `crawl/routes.py:919-922` 抛的是 `HTTPException(409, detail=str(e))`，
         # 响应体只有 `{"detail": …}`，**没有任何 run_id**（活动 run 的 id 在
@@ -89,7 +89,7 @@ def map_status(status: int, body: str, tool: str) -> str:
         )
 
     if status == 400:
-        # 🔴 2026-09-25 新增（`docs/agent-crawl-run-tool-design.md` §11.2）：
+        # 🔴 2026-09-25 新增（`docs/archive/agent-crawl-run-tool-design.md` §11.2）：
         # 少了这一支，400 会落到最后那句「返回了**意外的**状态码 400」——
         # 而「源未批准/未启用」是一次**完全正常**的业务拒绝，说成"意外"会把
         # 用户引去查平台故障（方向完全错）。

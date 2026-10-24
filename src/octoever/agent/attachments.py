@@ -1,4 +1,4 @@
-"""智能调度**会话附件**的落盘与落库 —— 设计稿 `docs/agent-attachment-design.md` §5 / §6。
+"""智能调度**会话附件**的落盘与落库 —— 设计稿 `docs/archive/agent-attachment-design.md` §5 / §6。
 
 ## 这一层只做三件事
 

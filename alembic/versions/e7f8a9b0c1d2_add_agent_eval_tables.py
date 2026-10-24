@@ -1,6 +1,6 @@
 """效果评估（批 12）：建 agent_eval_sets / _cases / _runs / _items 四张表
 
-📐 权威稿：`docs/agent-effect-evaluation-design.md`（§3.1 / §4.2 定形状）。
+📐 权威稿：`docs/archive/agent-effect-evaluation-design.md`（§3.1 / §4.2 定形状）。
 
 ## 🔴🔴 为什么另立四张表，⛔ 绝不进 `agent_turns`
 

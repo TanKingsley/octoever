@@ -1,6 +1,6 @@
 """会话附件（A1a 补列）：`agent_attachments` 加 `detached_at` —— 「卸下」
 
-📐 权威稿：`docs/agent-attachment-design.md`（§4 D3 定作用域，§6 定生命周期）。
+📐 权威稿：`docs/archive/agent-attachment-design.md`（§4 D3 定作用域，§6 定生命周期）。
 
 ## 🔴 这一列解决的是什么（用户 2026-10-07 报的那件事）
 

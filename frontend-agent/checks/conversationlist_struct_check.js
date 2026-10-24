@@ -346,7 +346,7 @@ assert(/'\.\.\/lib\/reltime\.js'/.test(compSrc),
        对话记录**和**从它提炼的长期记忆（服务端 `conversation_store.delete` 连带
        `detach_sources`）。措辞不写出来，它就是在**说谎**：用户以为只丢了一屏聊天记录，
        实际丢的是"平台记住的关于我的事"，而后者**不会**跟着 30 天 TTL 走
-       （`docs/agent-long-term-memory-design.md` §8.1 第 1 条）。
+       （`docs/archive/agent-long-term-memory-design.md` §8.1 第 1 条）。
        ⚠️ 判据是**两半都要**：只留「再点一次即删除」= 退回说谎那一版；
        只留「记忆」= 用户不知道第二下会发生什么。 */
     assert(/再点一次即删除/.test(armed[1]) && /记忆/.test(armed[1]),

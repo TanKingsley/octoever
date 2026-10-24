@@ -223,7 +223,7 @@ def test_exempt_paths_all_exist():
 #: `test_declared_gates_match_applied_gates` 承担（每一个端点都必须与归属表一致）。
 #: 🆕 工作台「提示词」分组再加三个（13 → 16）：`GET /prompt`（读当前 + 内置原文 +
 #: 历史列表）、`PUT /prompt`（保存，先给旧值留档）、`POST /prompt/rollback`（回滚）。
-#: ⚠️ 写面刻意**放在 `/agent` 而不是 `/admin`**（`docs/agent-workbench-design.md` §8.4
+#: ⚠️ 写面刻意**放在 `/agent` 而不是 `/admin`**（`docs/archive/agent-workbench-design.md` §8.4
 #: 「别在两处各放一份写面」）⇒ 它们也算进本模块的端点面，别去 `MODULE_ROUTES` 里
 #: 给 `admin` 记账。
 #: 🆕 挂起唤醒批再加两个（16 → 18）：`POST /tasks/{id}/viewed`（在场心跳）、

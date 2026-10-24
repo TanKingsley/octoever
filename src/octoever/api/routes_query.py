@@ -364,7 +364,7 @@ async def get_schema_profile(request: Request, table: str | None = None, datasou
 
     # ---- 行级权限：画像里的 `COUNT(*)` / `COUNT(DISTINCT)` 会泄露「看不见的行的统计」----
     # 与查询同一条接缝。`/schema/preview` 的采样 SQL 在 connector 内部执行、本批**未覆盖**
-    # （已登记在 `docs/rls-design.md` §8）。
+    # （已登记在 `docs/archive/rls-design.md` §8）。
     from ..utils.rls_policy import apply_rls
     _rls = apply_rls(sql=agg_sql, tenant_id=tenant_id,
                      username=request.scope.get("username", ""),

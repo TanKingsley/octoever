@@ -1,6 +1,6 @@
 """口径治理（P1a）测试 —— `owner` / `version` 三腿落地 + 指标体检。
 
-红线（`docs/data-governance-product-design.md` §6）：
+红线（`docs/archive/data-governance-product-design.md` §6）：
 - 两个字段是**台账**，⛔ 不进提示词（`_build_prompt` 输出逐字节不变）；
 - 空串与 NULL 同义（“没填”只有一种表示）；
 - `ensure_*` 是 create_all 模式下唯一生效的加列路径，必须幂等；

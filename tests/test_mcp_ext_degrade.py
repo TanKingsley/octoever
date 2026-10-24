@@ -62,7 +62,7 @@ MUTATIONS = [
 
 #: `nl2sql` 开着、未开通外部工具时的**内置**工具清单。
 #: 🔴 本文件里它是一条**不变式**的右边：不管外部工具怎么坏，左边必须恒等于它。
-#: ⚠️ 加内置工具时要来这里补一条（与 `docs/agent-tools-design.md` §9.4 那份 15 处清单同源）
+#: ⚠️ 加内置工具时要来这里补一条（与 `docs/archive/agent-tools-design.md` §9.4 那份 15 处清单同源）
 #: —— 这正是"改工具目录必然要逐处过一遍"的验收清单本身，不是可以绕开的噪音。
 _BUILTIN = ["sql_query", "kb_search", "kb_list",
             "schema_describe", "schema_preview", "describe_capabilities",

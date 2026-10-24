@@ -1,4 +1,4 @@
-"""会话附件的**向量索引 / 大文件检索**（C 期；设计稿 `docs/agent-attachment-design.md` §7）。
+"""会话附件的**向量索引 / 大文件检索**（C 期；设计稿 `docs/archive/agent-attachment-design.md` §7）。
 
 权威稿：§7（三条纪律逐条照抄 `memory_index`）/ §4 D1（每问一次召回）/ §6.2 第 3 条
 （**先表后集合**）/ §11（选择按相关度、呈现按原文序）。

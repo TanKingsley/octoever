@@ -1,6 +1,6 @@
 """长期记忆**注入**（批 3）—— `loop._memory_block` + `run_agent` 的注入点。
 
-权威稿：`docs/agent-long-term-memory-design.md` §5.1（位置）/ §5.2（**必须**包
+权威稿：`docs/archive/agent-long-term-memory-design.md` §5.1（位置）/ §5.2（**必须**包
 `<untrusted_document>`）/ §5.3（改写是第二道，不替代包裹）。
 
 🔴 这一批最值钱的判据不是"注入了没有"（那是显性功能），而是三件**静默**的事：

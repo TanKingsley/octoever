@@ -113,7 +113,7 @@ def test_replay_writes_nothing_to_the_existing_row():
     """🔴 重放分支**只读** —— 整行逐列比对，一个字段都不许变。
 
     撞上的那一行可能是别人的真实任务（id 只是 48 bit 哈希），写它就是改别人的数据。
-    红线出处：`docs/skill-pack-design.md` §78「撞名只跳过，绝不 UPDATE」。
+    红线出处：`docs/archive/skill-pack-design.md` §78「撞名只跳过，绝不 UPDATE」。
     """
     tenant = "t_replay_2"
     store = get_extraction_store(tenant)

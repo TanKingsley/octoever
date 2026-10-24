@@ -337,7 +337,7 @@ async def test_cost_label_reaches_engine(env, monkeypatch):
 
 # ═══════════════════════════════════════════════════════════
 # 7. few-shot 自动入库的 `auto_agent` 标签
-#    （`docs/agent-design.md:157` / 验收 §13.1 #10）
+#    （`docs/archive/agent-design.md:157` / 验收 §13.1 #10）
 # ═══════════════════════════════════════════════════════════
 
 class _NoRetriever:
@@ -379,7 +379,7 @@ def tag_env(env, monkeypatch):
 async def test_agent_tool_query_tags_fewshot_with_auto_agent(tag_env):
     """🔴 工具子查询（`record=False`）落库的 few-shot 多一个 `auto_agent` 标签。
 
-    依据 `docs/agent-design.md:157`（验收 §13.1 #10）：「few-shot 自动入库**不关**，
+    依据 `docs/archive/agent-design.md:157`（验收 §13.1 #10）：「few-shot 自动入库**不关**，
     加 `auto_agent` tag **便于将来过滤**」—— 是留给以后的**区分面**，当前没有消费方。
 
     ⚠️ **两行只留一行**，不是 bug：`FewShotStore.add_auto` 按 **SQL 骨架**去重
@@ -411,7 +411,7 @@ async def test_agent_tool_query_tags_fewshot_with_auto_agent(tag_env):
     assert got, "实验组没入库 —— 判据同对照组"
     assert "auto_agent" in set(got[0].tags), (
         "agent 工具子查询没带 auto_agent 标签"
-        "（docs/agent-design.md:157 的验收项 §13.1 #10）"
+        "（docs/archive/agent-design.md:157 的验收项 §13.1 #10）"
     )
     assert len(tag_env.fewshot.search_by_tag("auto_agent")) == 1, (
         "auto_agent 应当**只**落在 agent 那一笔上"

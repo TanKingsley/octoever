@@ -107,7 +107,7 @@ def _strip_transport(fetch: dict) -> dict:
 
     返回新 dict 不改入参。幂等（重复剥离无副作用）。绝不碰顶层 user_agent / respect_robots。
     已归属源写 transport 一律不落库（引擎对已归属源读站点档）；unlink 后 transport 落引擎默认
-    （原值已随剥离不可恢复——站点是权威，见 docs/crawl-b-access-consolidation-review.md R1/R5）。
+    （原值已随剥离不可恢复——站点是权威，见 docs/archive/crawl-b-access-consolidation-review.md R1/R5）。
     """
     base = dict(fetch or {})
     for k in _TRANSPORT_KEYS:

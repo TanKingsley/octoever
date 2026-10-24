@@ -55,7 +55,7 @@ signal = _signal_fixture
 def _skill_samples(install_skill_samples):
     """本文件**自带样本** —— 出厂「方案 / 流程」注册表自 2026-10-05 起为空。
 
-    见 `docs/agent-skills-removal-plan.md` §0.5（只删内容、留机制）：机制一行未动，
+    见 `docs/archive/agent-skills-removal-plan.md` §0.5（只删内容、留机制）：机制一行未动，
     只是样本不再借生产注册表 —— 测的仍是同一套机制。
     """
 

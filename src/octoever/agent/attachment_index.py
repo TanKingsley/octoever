@@ -1,4 +1,4 @@
-"""会话附件的**向量索引**（大文件检索；设计稿 `docs/agent-attachment-design.md` §7）。
+"""会话附件的**向量索引**（大文件检索；设计稿 `docs/archive/agent-attachment-design.md` §7）。
 
 形状**逐条照抄** `agent/memory_index.py` —— 那份 docstring 里的三条纪律在这里一字不改
 地成立，⛔ 别以为"附件更简单"就能省掉任何一条：

@@ -241,7 +241,7 @@ def _resolve_kb_ids(req: AgentRunRequest, tenant_id: str) -> str | list[str] | N
     ⚠️ **1/2 档的越权面今天仍然敞着**（`req.kb_id` 直接透传），本批**没动它**：
     那两条路径的入参校验属于 `AgentRunRequest` 的既有口径，改动会同时影响
     `/query` 系列（同一个 `kb_id` 语义）。本批只把**新引入**的第 3 档做对，
-    并把这个缺口如实记在 `docs/agent-workbench-design.md` 里 —— 别在这里
+    并把这个缺口如实记在 `docs/archive/agent-workbench-design.md` 里 —— 别在这里
     顺手"统一"了，那是一个跨模块的行为变更。
     """
     # 🔴 `req.kb_id` **原样透传**（即使同时给了 folder_id）—— `_kb_search` 里那句
@@ -634,7 +634,7 @@ async def put_agent_config(req: AgentConfigRequest, request: Request):
     能力包（如法务空间的「法条检索」）⇒ 空间管理员能让 agent **静默失去一个
     平台已配好的第三方能力**，而超管那一屏只看得到一个计数。
     缓解：本屏如实标出「已停用 N 个」、审计**单列一条**、⑥ 那支文案改指向左栏
-    （`agent/tools.py::empty_toolset_reason`）—— 见 `docs/agent-workbench-design.md` §13。
+    （`agent/tools.py::empty_toolset_reason`）—— 见 `docs/archive/agent-workbench-design.md` §13。
 
     ## 🔴 三个写面改同一列 ⇒ **谁最后保存谁赢，输的那边不报错**
 
@@ -1543,7 +1543,7 @@ async def delete_conversation(request: Request, conv_id: str):
 
 
 # ═══════════════════════════════════════════════════════════
-#  会话附件（设计稿 `docs/agent-attachment-design.md` §5 的上传 / 下载面）
+#  会话附件（设计稿 `docs/archive/agent-attachment-design.md` §5 的上传 / 下载面）
 # ═══════════════════════════════════════════════════════════
 
 def _att_store(request: Request, conv_id: str) -> AgentAttachmentStore:
@@ -2188,7 +2188,7 @@ async def get_task_trace(task_id: str, request: Request):
 
     ## 🔴 为什么是两段、而不是拼成一条「完整轨迹」
 
-    两处落库各有一段**互补**的覆盖（`docs/agent-task-trace-replay-design.md` §0.4）：
+    两处落库各有一段**互补**的覆盖（`docs/archive/agent-task-trace-replay-design.md` §0.4）：
 
     - `agent_turns.trace` = **成功返回的工具调用**，按轮记 —— 但 `runner.py` 的
       `if not signal.hit` 让**被中断的那一轮不落轮次**（设计稿 §4-1 已登记）
