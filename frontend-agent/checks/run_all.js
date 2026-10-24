@@ -5,7 +5,7 @@
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
  * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十五个**脚本是这半个前端
- * **唯一**的真检查（合计 **1438** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * **唯一**的真检查（合计 **1449** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -153,7 +153,7 @@
  *    把噪声当信息；而**缺键 = 未知**（本行上线之前落库的行里没有这个键）
  *    ⇒ `undefined > 1` 为 false，正好等于"一个字都不出现"。⛔ 写成 `|| 1` 或判真值，
  *    是把"不知道"说成一个确定的结论（与 `lib/usage.js` 那条「未知 ⇒ `—`」同一条纪律）。
- *    ⚠️ 顺带订正 `docs/agent-platformization-roadmap.md` 里一句旧话：它说
+ *    ⚠️ 顺带订正 `docs/archive/agent-platformization-roadmap.md` 里一句旧话：它说
  *    `trace_struct_check.js` **没有**变异装置（我据此写了一次设计稿）—— 实测那份
  *    早有 U1~U7，本批又续了 U8/U9。那句话别再引用。
  * ═══════════════════════════════════════════════════════════
@@ -681,7 +681,7 @@ const CHECKS = [
   //   等于把事故现场摆成不会出事的场景。**登记未做，⛔ 别当成已覆盖。**
   'conversationlist_struct_check.js',
   // 🆕 2026-10-06 · 「文件」屏（`FilesView.vue`）+ 对话屏附件条 —— 设计稿
-  // `docs/agent-attachment-design.md` §4 D3 / §10。
+  // `docs/archive/agent-attachment-design.md` §4 D3 / §10。
   // 它守的全是**静默**的，且最贵的一条是**两个作用域不许合并**：
   //   · `listAttachments(convId)` = **检索**作用域（这次对话挂着什么，上传先后）；
   //   · `listMyFiles()` = **可见性**作用域（我全部会话里的文件，最新在前）。
@@ -767,7 +767,7 @@ const CHECKS = [
 const ASSERT_LINE = /^ {2}(?:✓|✕|✅|🔴|✗) /
 const EXPECTED = {
   'step2b_struct_check.js': 158,
-  'step5_struct_check.js': 352,
+  'step5_struct_check.js': 363,
   'trace_struct_check.js': 58,
   'agentstats_struct_check.js': 82,
   'skillsupload_struct_check.js': 83,

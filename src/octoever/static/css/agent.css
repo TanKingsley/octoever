@@ -1129,6 +1129,16 @@ input,select,textarea,button{font-family:inherit}
    ⚠️ 不写 `flex-wrap`：窄屏下两颗按钮最多把这一行撑高一点；折行会让「添加外部服务」
    掉到 `<p>` 下面去，而"标题 → 说明 → 摘要"这个顺序是 §3.2 线框定死的。 */
 .ext-view h2{flex:none;display:flex;align-items:center;gap:var(--space-3);font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
+/* 🆕 2026-10-24（O-1）：未保存修改的**离开确认**（侧栏切屏被拦下的那一次）。
+   ⚠️ `flex:none` 是**承重的**：`.ext-view` 是纵向 flex，余量与压缩都被 `.ext-body`
+   吃掉 ⇒ 不写它，窗口一矮这条提示先被压扁（与上面 `h2` 那条同理，只是这里没有
+   "正常窗口下也不会被挤"的保险余地：它就是一行文字 + 两颗按钮）。
+   🔴 配色只走语义 token（琥珀底 + `--c-warning-text` = "提醒但没坏"那一档，
+   与页内提示同族）；⛔ 别写成浅色 hex —— 深色主题下会变成近白底深字。 */
+.ext-leave-ask{flex:none;display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;
+  padding:10px 12px;margin-bottom:12px;border:1px solid var(--c-warning);
+  border-radius:var(--radius-sm);background:var(--c-warning-light)}
+.ext-leave-txt{font-size:13px;line-height:1.4;color:var(--c-warning-text)}
 /* 🔴 第十批新增：**余下的那一段**（`<p>` 说明 → 摘要 → 三态 → 全部内容）。
    ⚠️ 它是 `.ext-body` 的**直接子元素**关系：`.ext-view>p` 那条规则随这次搬动
    改成了 `.ext-body>p` —— ⛔ 别改回 `.ext-view>p`（`<p>` 已经不是 `.ext-view`

@@ -28,7 +28,7 @@
           <!-- 屏与屏之间的分界线。现在只有**一条**（`tabs` 里按顺序给 `sep`）：
                  业务屏（对话 / 任务 / 可用能力）│ 平台配置（外部工具）。
                平台配置**不是**本模块的业务功能 —— 这个区分在界面上要看得见
-               （docs/mcp-skill-design.md §5.1），否则它会被当成给用户的功能。
+               （docs/archive/mcp-skill-design.md §5.1），否则它会被当成给用户的功能。
                ⚠️ 2026-09-24 两屏合一后「内部调试」那一组没了：原来它在
                业务屏与平台配置**之间**，分的是三类东西；现在「对话」本身就是
                那张编排面，再给它单列一组就等于把业务屏劈成两半。 -->
@@ -53,7 +53,7 @@
                提回去就是**静默飞回旧位置**（在图标正上方 `right:8px`），而 build
                与所有结构断言**全绿**（`Ⓐ4` + `Ⓩ7` + 变异 `A4` 钉的就是这一条）。 -->
           <div class="nav-item" :class="{ active: app.activeTab === t.key }"
-               @click="app.activeTab = t.key"
+               @click="switchTab(t.key, t.label)"
                :title="t.key === 'files' && app.filesUnread
                  ? `${t.label} · ${app.filesUnread} 份还没看过`
                  : t.label"
@@ -88,7 +88,7 @@
       <EvalView v-if="app.activeTab === 'eval'" />
 
       <!-- 「对话」屏 = Header + 三栏（Agent 配置 │ 对话调试 │ Trace 观测）。
-           见 `docs/agent-workbench-design.md` §3（三栏骨架）、§5（Header）。
+           见 `docs/archive/agent-workbench-design.md` §3（三栏骨架）、§5（Header）。
 
            🔴 **它曾经是两屏**（2026-09-24 用户拍板合并）：老的「对话」= 光板 `ChatView`，
            老的「调试工作台」= 这一坨。两者挂的是**同一个 `ChatView`**、指向
@@ -188,7 +188,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, provide } from 'vue'
 import { useAppStore } from './stores/app.js'
 import { Icons } from './components/icons.js'
 import ChatView from './views/ChatView.vue'
@@ -225,7 +225,7 @@ const canConfigAgent = computed(() => app.level >= 100)
    `moduleOn && canConfigureExternal`）。合并成这一屏后门取 **`moduleOn`** ——
    这是**硬要求**不是放宽：`canConfigureExternal` 是**超管专属**，若沿用，
    除超管外**所有人就没有对话屏了**（只剩「任务」「可用能力」）。
-   这也是 `docs/mcp-client-design.md` D25 那个错误的**反向**形状：
+   这也是 `docs/archive/mcp-client-design.md` D25 那个错误的**反向**形状：
    别把"决定界面显不显示的开关"留在比界面更先生效的闸门后面。
 
    ⚠️ 而 `ext` 那一屏**必须**留在 `moduleOn` 之外 —— **两者方向相反，别统一**：
@@ -328,6 +328,51 @@ watch(tabs, (list) => {
   }
 }, { immediate: true })
 
+/* 🆕 2026-10-24（O-1）：「改了字段不保存就切走，静默丢失」的**离开守卫**。
+   🔴 **本 SPA 没有 vue-router**（上面 `tabs` 的抬头就写着），所以没有 `beforeRouteLeave`
+   可挂：换屏的**唯一入口**就是下面侧栏那一行（`App.vue` 之外只有 `ToolsView` 的一条
+   "前往左侧外部工具"，那是**进**这一屏）。⇒ 守卫挂在**那个入口**上，⛔ 别去找不存在的
+   router，也别为此引入 vue-router —— 屏与准入的真值全在 `tabs` 里（同上面那句抬头）。
+   机制：需要防丢的屏在挂载时注册 `fn(key, label) => boolean`（`true` = 放行；`false` =
+   已拦下并自己给出确认条），本文件记住目标屏，等那一屏确认「放弃修改」后调 `leave()`
+   真正切过去。
+   ⚠️ 通道用 `provide` 而**不是** pinia store：守卫是**挂载期的临时状态**，放进全局 store
+   之后"哪一屏注册了 / 谁忘了注销"就变成跨屏的隐式状态，而这种失配的症状（切屏被一个
+   已经不存在的组件拦住）不会有任何报错。
+   🔴 `leave()` 只由**发起拦截的那一屏**调用 —— 本文件不替用户猜"他想走"，否则"改完
+   不保存直接切走"又会从另一条路回来。 */
+const _leaveGuard = { fn: null, target: null }
+const leaveGuardApi = {
+  register(fn) {
+    _leaveGuard.fn = fn
+    return () => { if (_leaveGuard.fn === fn) _leaveGuard.fn = null }
+  },
+  /** 被拦下的那次换屏：确认丢弃草稿之后由拦截它的那一屏调用。 */
+  leave() {
+    const t = _leaveGuard.target
+    _leaveGuard.target = null
+    /* 目标屏可能在"被拦下"与"确认"之间消失（角色/模块开关变了）——
+       直接赋值会落进一个没有视图的 key，主区一片空白且没有任何报错。 */
+    if (t && tabs.value.some(x => x.key === t.key)) app.activeTab = t.key
+  },
+}
+provide('leaveGuard', leaveGuardApi)
+
+/** 侧栏点击用的**唯一**换屏实现。
+ *  🔴 ⛔ 别把模板改回 `@click="app.activeTab = t.key"` —— 那样绕过守卫，本批修的
+ *  「未保存修改静默丢失」会**原样回来**，而 build 与全部结构断言照样绿。
+ *  ⚠️ 上面 `watch(tabs)` 那处**刻意不走这里**：它不是用户动作，而是"当前屏已不在可显示
+ *  清单里"的自我纠正；拦下它只会把界面留在一片空白上，比切走更糟。 */
+function switchTab(key, label) {
+  if (key === app.activeTab) return
+  if (_leaveGuard.fn && _leaveGuard.fn(key, label) === false) {
+    _leaveGuard.target = { key, label }
+    return
+  }
+  _leaveGuard.target = null
+  app.activeTab = key
+}
+
 /* 🔴 侧栏**默认就是图标态**（50px），不是 188px（2026-09-24 改，用户提出）。
    它是**唯一**的换屏入口（这个 SPA 没有 vue-router），所以**不能撤**；
    但 50px 的图标态与 188px 的功能完全相同 —— 省下的 138px 正是工作台左栏要的宽度。
@@ -346,7 +391,7 @@ watch(tabs, (list) => {
    如果这一点在真实使用中碍事，就把这个初值改回 `false` —— **只需要改这一行**。 */
 const sidebarCollapsed = ref(true)
 
-/* ── 工作台三栏的开合与宽度（`docs/agent-workbench-design.md` §3 / §9 步 1）──
+/* ── 工作台三栏的开合与宽度（`docs/archive/agent-workbench-design.md` §3 / §9 步 1）──
    左栏（Agent 配置）默认**展开** —— 这一屏的用途就是编排，"配置"是主内容。
    ⚠️ 左栏的开合**不持久化**：那是 460px 的布局变化，跨会话记住它的表现是
    "这次进来莫名其妙少一半宽度"（沿用改版前 `railOpen` 那条注释的理由）。

@@ -52,6 +52,16 @@
       </span>
     </h2>
 
+    <!-- 🆕 2026-10-24（O-1）：未保存修改的**离开确认** —— 侧栏切屏被拦下的那一次。
+         位置在 `h2` 与 `.ext-body` 之间 = **钉住的那一段**：滚到哪儿都看得见。
+         ⛔ 别挪进 `.ext-body` —— 那会跟着滚走，用户滚到下半屏点侧栏时只看到
+         "点了没反应"（而拦截事实已经发生），比不拦更糟。 -->
+    <div v-if="leaveAsk" class="ext-leave-ask">
+      <span class="ext-leave-txt">有还没保存的修改 —— 现在离开会丢掉它们。</span>
+      <button class="ext-btn danger" @click="leaveNow">放弃修改，去「{{ leaveAsk.label }}」</button>
+      <button class="ext-btn" @click="leaveAsk = null">留下继续编辑</button>
+    </div>
+
     <!-- 🆕 2026-10-01 第十批：**钉住的那一段到此为止** —— 从这个 div 开始，全部交给
          `.ext-body` 自己滚。
          🔴 **别把浮层搬进来**：下面那两个（`noticeOpen` 遮罩 / `ExtSkillForm`）留在
@@ -631,7 +641,7 @@
                  （凭据行是功能必需：折起来会出现"保存成功却连不上、且看不出为什么"），
                  于是 HTTP 那一档会是一个**空面板**；一个点开什么都没有的折叠比不折更糟。
                  ⚠️ PRD §3 线框里那句 "HTTP：请求头说明…" 是初稿遗留，第 1 批按定稿实施
-                 （已在 `docs/ext-view-ui-refactor-prd.md` §6 记一笔）。 -->
+                 （已在 `docs/archive/ext-view-ui-refactor-prd.md` §6 记一笔）。 -->
             <details v-if="isStdio(s)" class="ext-fold">
               <summary>高级配置（工作目录 · 子进程权限说明）</summary>
               <div class="ext-fold-in">
@@ -1203,7 +1213,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, inject } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 import { useArmConfirm } from '../lib/arm.js'
@@ -1309,9 +1319,47 @@ function _extOverlayEsc(e) {
   rulesOpen.value = false
   msgOpen.value = null
 }
-onMounted(() => window.addEventListener('keydown', _extOverlayEsc))
+/* ── 🆕 2026-10-24（O-1）：未保存修改的**离开确认** ────────────────────────────
+   起因：改了字段不保存就点侧栏切走 —— 本屏是 `v-if` 挂载的，一卸载整份草稿就没了，
+   而此前**没有任何提示**（按钮上那行「全部更改」还更容易让人以为已经提交过）。
+   🔴 形态：**页内一条提示 + 一次表态**，⛔ 不是 `alert/confirm`（本仓不用原生弹窗）、
+   ⛔ 不是 toast（见 `inline-notice-over-toast` 那条纪律）—— 它是被拦下的那次换屏的
+   **唯一出口**，必须一直在、直到用户表态。
+   🔴 判据是**整屏 `dirty`**（平台卡 + 全部服务卡，即下面 `docSig` 那一份），⛔ 不是
+   `cardDirty`：离开时丢的是整屏所有未保存的改动，而逐卡那份只管"这张卡的保存键亮不亮"。
+   ⚠️ `dirty` 在本文件靠后定义（`const`），本函数只在**挂载之后**被 `App.vue` 调用
+   ⇒ 那时它已初始化；⛔ 别在 setup 期间就调它（会落进 TDZ）。
+   🔴 本组件**不切屏**：真正的换屏在 `App.vue`（`step5_struct_check.js` ① 钉着
+   "ExtView 不再写 `app.activeTab`"）⇒ 这里只把「用户确认放弃」这一个事实交回去。 */
+const leaveGuardApi = inject('leaveGuard', null)
+const leaveAsk = ref(null)   // { key, label } | null —— 被拦下的那次换屏
+let _unregLeave = null
+
+/** 供 `App.vue::switchTab` 调用：`true` = 放行；`false` = 已拦下并亮出确认条。
+ *  ⚠️ 取**实时**的 `dirty.value` —— 保存成功之后 `load(true)` 会把基线回位 ⇒
+ *  刚保存完就切屏不会被拦（这里⛔ 别另记一份"脏过没有"的旗标）。 */
+function canLeave(key, label) {
+  if (!dirty.value) { leaveAsk.value = null; return true }
+  leaveAsk.value = { key, label: label || '别的屏' }
+  return false
+}
+
+/** 「放弃修改，去 X」：只把决定交回 `App.vue`，由它真正切屏。 */
+function leaveNow() {
+  leaveAsk.value = null
+  if (leaveGuardApi) leaveGuardApi.leave()
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', _extOverlayEsc)
+  /* 🆕 O-1：把"有没有未保存的修改"注册给侧栏那个**唯一**换屏入口。 */
+  if (leaveGuardApi) _unregLeave = leaveGuardApi.register(canLeave)
+})
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', _extOverlayEsc)
+  /* 🆕 O-1：离屏时注销守卫 —— 不注销的话，`App.vue` 会一直以为本屏还在、继续拦换屏
+     （而拦截回调写的是已经不会再渲染的那些 ref）。 */
+  if (_unregLeave) { _unregLeave(); _unregLeave = null }
   /* 🆕 第五批：离屏时把还没到点的闪现定时器一并收掉 —— 它们回调里写的是**本组件
      已经不会再渲染的那些服务对象**，留着只是让它们多活十秒（无害，但没必要）。
      🔴 这与上面那个监听器是**同一个** `onBeforeUnmount`（⛔ 别新挂一个：本屏已经
@@ -1957,8 +2005,10 @@ async function moveServer(from, to) {
 
 /* ── dirty：**这张卡**真的改过时才显示**这张卡**的「保存」（FR-P0-03）──────────
    🆕 第六十二批：判据从"整屏脏"变成"每张卡各脏各的"（`cardDirty` / `platDirty`）。
-   🔴 `dirty`（整屏那份）**留着**，但它的消费者只剩「添加外部服务」那格的样式与
-   `moveServer` 的调用——⛔ 别把它接回任何一颗保存按钮的门上（那会退回"一颗管全屏"）。
+   🔴 `dirty`（整屏那份）**留着**，消费者是「添加外部服务」那格的样式、`moveServer`
+   的调用，以及 🆕 2026-10-24（O-1）的**离开守卫**（`canLeave` —— 离开时丢的正是
+   **整屏**这一份，逐卡那份管不了这件事）——⛔ 别把它接回任何一颗保存按钮的门上
+   （那会退回"一颗管全屏"）。
    🔴⛔ **不是**"把整份 `cfg` 序列化后比较"：`cfg` 里混着**会话字段**
    （`probeMsg`/`probeOk`/`probeAt`/`probeStale`/`flash`/`credentials_set`/`paramHints`/
    `toolReasons`）—— 检测一次、或者十秒后 `flash` 自己翻回 false，都会让整份 JSON 变化 ⇒

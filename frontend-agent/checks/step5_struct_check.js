@@ -5,7 +5,7 @@
  * ## 这条判据守的东西**翻过一次案**（读之前先看这一段）
  *
  * · **2026-09-24（A2 / 步 5）**：用户拍板把能力包编辑面从**本屏**搬到「可用能力」屏。
- *   理由三条（见 `docs/agent-workbench-design.md` §11）：本屏回答"连不连得上"、
+ *   理由三条（见 `docs/archive/agent-workbench-design.md` §11）：本屏回答"连不连得上"、
  *   能力包回答"模型看得见什么"；读者与排障路径不同；一份配置两个编辑入口 ⇒ 谁最后
  *   保存谁赢，而输的那边**不报错**。⇒ 那批的判据是"ExtView 已无 skills 的 v-for /
  *   已不引用 ExtSkillForm / 载荷**不许**有 `skills` 键"。
@@ -1265,7 +1265,7 @@ function walkJs(n, fn) {
     /* 🆕 批 10：这个开关**不再只管重放**了 —— 它也决定「失败时平台会不会自动重试」。
        🔴 少了这句，管理员看到的仍是"只在暂停/终止时有意义"，而打开它其实同时
        **允许了自动重试**（= 真的又调了一次那个工具）⇒ 这是**静默改语义**，
-       正是岔路口 ⑤ 拍板时要一并改掉的那件事（`docs/agent-retry-breaker-design.md` §3.4）。 */
+       正是岔路口 ⑤ 拍板时要一并改掉的那件事（`docs/archive/agent-retry-breaker-design.md` §3.4）。 */
     ['失败自动重试', '④ 可重放（重试面）'],
     ['模式表是有限的，别的东西一概不管', '⑤ 结果收尾'],
     ['走的是同一条 SSRF 闸门', '⑥ 试跑'],
@@ -2873,7 +2873,7 @@ function walkJs(n, fn) {
 }
 
 // ══ ⑨ 「外部工具」屏第八/九批：首屏摘要 · 拖拽排序 · 主操作上移 · 只有改过才给保存 ══
-// 用户 2026-10-01 的第二稿 IA 改版（订正版 = `docs/ext-view-ia-refactor-prd.md` §6 第 8 批）。
+// 用户 2026-10-01 的第二稿 IA 改版（订正版 = `docs/archive/ext-view-ia-refactor-prd.md` §6 第 8 批）。
 // 🔴 **第九批就地翻案了其中一条**：第 8 批的「按风险自动排序」（`sortedServers` / `riskTier`）
 // 已整个撤掉，换成**拖拽定顺序** —— 用户原话「这个不需要，支持拖拽排序…顺序永远是顺序排列，
 // 别乱序」。自动排序与"人定的顺序"是互斥的：留着它每次重算都会把用户拖的结果冲掉。
@@ -3807,6 +3807,77 @@ function walkJs(n, fn) {
     + '「下次点检测会重新列出」并指路"不想装配就取消启用勾选"'
     + `（实得 ${JSON.stringify((toolDelHintFn.split('\n').find(l => /toolReasons/.test(l)) || '').trim())}）—— `
     + '少了这一支，用户删掉一个检测出来的工具、一检测它又回来了，只能读成"删不掉的 bug"')
+}
+
+// ══ ⑪ 离开守卫：改了字段不保存就切走 ⇒ 不许静默丢（2026-10-24，O-1）════════════════
+/* 起因（账本 O-1）：本屏是 `v-if` 挂载的 ⇒ 一切走整份草稿就没了，而此前**没有任何提示**。
+   形态：`App.vue` 的唯一换屏入口 `switchTab` 问一次守卫，需要防丢的屏（`ExtView`）
+   注册 `canLeave`；被拦下时是**页内一条确认条**（⛔ 不是原生弹窗 / toast）。
+   🔴 这一节守的全是「屏上完全看不出来」的坏形状：
+     · 侧栏改回直接赋值 ⇒ 守卫被绕过，静默丢失原样回来（build 与其余断言照样全绿）；
+     · `switchTab` 拦下了却忘了 `return` ⇒ 确认条一帧都不出现、切屏照旧；
+     · `canLeave` 把 `return false` 写成 `true` ⇒ 功能整个静默失效；
+     · 注册了却不注销 ⇒ 切走之后守卫还拦人（回调写的是已卸载组件的 ref）；
+     · `provide` 少了 ⇒ `inject` 拿到 `null`，`if (leaveGuardApi)` 把注册整段**静默跳过**。 */
+{
+  const appSfc = loadSfc('src/App.vue')
+  const appTpl = stripHtmlComments(appSfc.descriptor.template.content || '')
+  const appSf = sfc.compileScript(appSfc.descriptor, { id: 'app' }).content
+  const appAst = parser.parse(appSf, { sourceType: 'module', plugins: ['jsx'], attachComment: false })
+  const appCode = blankComments(appSf, appAst.comments)
+  const appFn = (name) => {
+    let out = ''
+    walkJs(appAst, n => {
+      if (n.type === 'FunctionDeclaration' && n.id && n.id.name === name) out = appCode.slice(n.start, n.end)
+    })
+    return out
+  }
+
+  /* 🔴 模板必须**剥注释**再判：脚本那段注释里逐字引用了被禁的旧写法。 */
+  assert(!/@click="app\.activeTab\s*=/.test(appTpl),
+    '⑪ 🔴 侧栏切屏**走 `switchTab(...)`**，模板里没有 `@click="app.activeTab = …"` —— '
+    + '直接赋值绕过守卫：本批修的「改完不保存就切走、静默丢失」原样回来，而 build 与其余断言全绿')
+  assert(/@click="switchTab\(t\.key, t\.label\)"/.test(appTpl),
+    '⑪ 侧栏那一行接的是 `switchTab(t.key, t.label)` —— 确认条要写「去『任务』」，'
+    + '所以**目标屏名**必须一路传下去（只传 key 的话屏上只能写一句"去别的屏"）')
+
+  const sw = appFn('switchTab')
+  assert(/_leaveGuard\.fn\(key, label\) === false\)\s*\{\s*_leaveGuard\.target = \{ key, label \}\s*return\b/.test(sw),
+    '⑪ 🔴 `switchTab` 问了守卫**并且在 `false` 那一支 `return`**（⛔ 不是"记下目标屏然后照样切"）—— '
+    + '少了 `return` 的形状是：确认条一帧都没出现过、切屏照旧、草稿照旧丢，而屏上没有任何症状')
+  assert(/if \(key === app\.activeTab\) return/.test(sw),
+    '⑪ 点当前屏那一项**直接返回** —— 否则再点一下「外部工具」自己也会去问守卫，'
+    + '用户看到的是"点了本屏也弹确认"')
+  assert(/provide\('leaveGuard', leaveGuardApi\)/.test(appCode),
+    '⑪ 🔴 `App.vue` 把守卫通道 `provide` 给各屏 —— 少了它 `inject` 得到 `null`，'
+    + '`if (leaveGuardApi)` 会把注册**整段静默跳过**（守卫永远没人问，屏上一模一样）')
+
+  const extSfc = loadSfc('src/views/ExtView.vue')
+  const extTpl = stripHtmlComments(extSfc.descriptor.template.content || '')
+  const extSf = sfc.compileScript(extSfc.descriptor, { id: 'ext' }).content
+  const extAst = parser.parse(extSf, { sourceType: 'module', plugins: ['jsx'], attachComment: false })
+  const extCode = blankComments(extSf, extAst.comments)
+  let canLeave = ''
+  walkJs(extAst, n => {
+    if (n.type === 'FunctionDeclaration' && n.id && n.id.name === 'canLeave') {
+      canLeave = extCode.slice(n.start, n.end)
+    }
+  })
+
+  assert(/leaveGuardApi\.register\(canLeave\)/.test(extCode),
+    '⑪ 🔴 `ExtView` 把 `canLeave` 注册给换屏入口（不注册 = 守卫永远没人问，功能静默不存在）')
+  assert(/_unregLeave\(\)/.test(extCode),
+    '⑪ 🔴 离屏时**注销**守卫 —— 不注销的症状是切走之后 `App.vue` 还拿旧回调拦人'
+    + '（而它写的是已经不会再渲染的 ref），且不会有任何报错')
+  assert(/if \(!dirty\.value\) \{ leaveAsk\.value = null; return true \}/.test(canLeave)
+      && /leaveAsk\.value = \{ key, label/.test(canLeave)
+      && /return false/.test(canLeave),
+    '⑪ 🔴 `canLeave`：不脏 ⇒ `return true` 放行；脏 ⇒ 亮出确认条并 `return false` —— '
+    + '把 `return false` 写成 `true` 的形状是**整个功能静默失效**（屏上一模一样，只是再也不拦）')
+  assert(/v-if="leaveAsk"/.test(extTpl) && /class="ext-leave-ask"/.test(extTpl)
+      && /@click="leaveNow"/.test(extTpl) && /@click="leaveAsk = null"/.test(extTpl),
+    '⑪ 🔴 确认条真的长在屏上：`v-if="leaveAsk"` + **两个出口**（`leaveNow` = 放弃并离开 / '
+    + '`leaveAsk = null` = 留下继续编辑）—— 只留一个出口等于替用户做了决定')
 }
 
 console.log(ok.map(s => '  ✅ ' + s).join('\n'))
@@ -6024,4 +6095,38 @@ const MUTATIONS = [
     [".ext-fold-card[open]>summary{background:color-mix",
      ".ext-fold-card>summary{background:color-mix"],
   ], ["展开态那条规则"]],
+
+  /* 🆕 2026-10-24（O-1）：离开守卫的**四条静默坏法**（每条都"屏上看着一切正常"）。 */
+  ["M224 🔴 侧栏改回直接赋值 `app.activeTab = t.key`（守卫被绕过）—— 改完不保存就切走"
+   + "又变回**静默丢失**，而 build 与其余断言全绿",
+   "src/App.vue", [
+    ['@click="switchTab(t.key, t.label)"', '@click="app.activeTab = t.key"'],
+  ], ["直接赋值绕过守卫"]],
+
+  ["M225 🔴 `switchTab` 拦下了却忘了 `return`（目标屏记下了、切屏照旧）⇒ 确认条一帧都不曾"
+   + "出现，草稿照旧丢 —— 这不是「忘了提示」，是**拦截根本没生效**",
+   "src/App.vue", [
+    ["    _leaveGuard.target = { key, label }\n    return\n",
+     "    _leaveGuard.target = { key, label }\n"],
+  ], ["确认条一帧都没出现过"]],
+
+  ["M226 🔴 `canLeave` 的 `return false` 写成 `true`（永远放行）—— 整个功能**静默失效**："
+   + "屏上一模一样，只是再也不拦了",
+   "src/views/ExtView.vue", [
+    ["  leaveAsk.value = { key, label: label || '别的屏' }\n  return false",
+     "  leaveAsk.value = { key, label: label || '别的屏' }\n  return true"],
+  ], ["整个功能静默失效"]],
+
+  ["M227 🔴 `ExtView` 不再注册守卫（`register(canLeave)` 没了）—— 守卫永远没人问，"
+   + "而 `_unregLeave` 只是变成 `null`，注销那条判据照样绿",
+   "src/views/ExtView.vue", [
+    ["  if (leaveGuardApi) _unregLeave = leaveGuardApi.register(canLeave)",
+     "  if (leaveGuardApi) _unregLeave = null"],
+  ], ["守卫永远没人问"]],
+
+  ["M228 🔴 `App.vue` 不再 `provide` 守卫通道 ⇒ `inject` 得到 `null`、`if (leaveGuardApi)`"
+   + " 把注册**整段静默跳过** —— ExtView 那段源码一个字没动，所以那几条判据全绿",
+   "src/App.vue", [
+    ["provide('leaveGuard', leaveGuardApi)", "/* provide('leaveGuard', leaveGuardApi) */"],
+  ], ["整段静默跳过"]],
 ]
