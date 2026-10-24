@@ -16,7 +16,7 @@ SourceDetailView 一个**跨行时序（TDZ）**bug 让组件 setup 期直接崩
 
 第一次尝试把 watch 源改 getter 惰性读**只推迟了读的时机**（仍在 setup 期 effect.run() 里），
 报错依旧（页面能渲染但 console 残留 `Cannot access 'Y' before initialization`）。正确修法是把
-**watch 挪到 `incrOn` 声明之后**（[SourceDetailView.vue:344-349](frontend-crawl/src/views/SourceDetailView.vue)）。
+**watch 挪到 `incrOn` 声明之后**（[SourceDetailView.vue:344-349](../../frontend-crawl/src/views/SourceDetailView.vue)）。
 
 - 顺手补 `immediate: true`：否则从采集源列表点进来时源已加载、`incrOn` 初始即 true，
   watcher 只播种不触发，「已见 N 条」增量基线永不拉取。

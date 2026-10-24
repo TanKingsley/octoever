@@ -1,11 +1,12 @@
 # 待办清单（可勾选账本）
 
 > 2026-10-23 建立。**本文件是「要改代码 / 要处置」事项的唯一账本**。
-> 观感类验证债**不抄进来** —— 它们在 `~/.claude/.../memory/pending-browser-verification.md`（编号 1~255）。
+> 观感类验证债**不抄进来** —— 它们在 `~/.claude/.../memory/pending-browser-verification.md`（编号 1~257）。
 > 判当前状态前先实测：`git status` + `git describe --tags`。
 
-**基线**：`main` = `b7bfb745`（已推；tag `v0.187.0`）；
-工作区 = P1-2 **未提交**的改动 + 未跟踪 `data/`。
+**基线**（2026-10-24 实测）：`HEAD` = `61a8073e`（P1-2 提示词灰度，**未推**）·
+`origin/main` = `b7bfb745`（已推）· tag `v0.187.0`；
+工作区 = O-4 + O-1 **未提交**的改动 + 未跟踪 `data/`。
 
 ## 0. 使用纪律
 
@@ -21,7 +22,7 @@
 
 ### [x] P0-1 行级权限 RLS（9–13 人日）—— ✅ 2026-10-23 全部落地（R1~R5）
 
-**设计已定稿**：[`docs/rls-design.md`](rls-design.md)。⛔ 不要再按旧稿的「三路候选各注入 / 指纹进缓存键」做。
+**设计已定稿**：[`docs/archive/rls-design.md`](archive/rls-design.md)。⛔ 不要再按旧稿的「三路候选各注入 / 指纹进缓存键」做。
 
 - [x] **R1** `utils/rls_policy.py`（策略存储 + 身份解析，mtime 热重载）+ `validator/rls_injector.py`（纯函数 AST 注入）+ 单测（12 种 SQL 形状 / 5 种 source / 损坏文件）—— 2026-10-23 **已落**，`tests/test_rls_injector.py` 25 条 + `tests/test_rls_policy.py` 31 条全绿。
   实施中发现**设计稿之外的两个坑**（已回写 `rls-design.md` §5.1/§5.2）：① sqlglot 25 的 `From.this` 才是第一张表（只读 `expressions` ⇒ 主表永远拿不到）；② `Select.where()` 默认**返回副本、原树不动**，必须 `copy=False`，否则「全绿但一条谓词都没进去」且计数照常。
@@ -69,7 +70,7 @@
 
 #### 落地事实（10-23，未提交）
 
-设计稿：[docs/query-cost-guard-design.md](query-cost-guard-design.md)。
+设计稿：[docs/archive/query-cost-guard-design.md](archive/query-cost-guard-design.md)。
 
 - **C1 · 判定**（`utils/query_cost_guard.py`，纯函数）：**三条同时成立才拦** —— ① EXPLAIN 有全表扫描节点
   ② 估算行数 ≥ 阈值 ③ **根节点**没有 WHERE/HAVING/LIMIT（子查询里的 WHERE 不算）。
@@ -131,7 +132,7 @@
 
 ### [x] P0-4 字段标注可编辑 + 枚举值 / 值域（8–10 人日）—— ✅ 全落（2026-10-23，未提交）
 
-**落稿**：`docs/column-annotations-design.md`（存储 / 提示词 / API / 导入导出 / 体检 / 装置 / 已知边界）。
+**落稿**：`docs/archive/column-annotations-design.md`（存储 / 提示词 / API / 导入导出 / 体检 / 装置 / 已知边界）。
 
 **A 段落地（10-23）**：
 - 存储 `utils/column_annotations.py`（`data/{tenant}/column_annotations.json`，与分级/脱敏**分文件**）：
@@ -446,9 +447,23 @@ agent 把 SQL 结果画成折线/柱状图（生成 echarts 配置 → 渲染 PN
 - ⚠️ **页面观感一次都没验过**（真机上图有没有画出来、PNG 按钮、深色主题、切线程恢复）
   ⇒ 已登记为观感验证债，⛔ 别写成已验
 
-### [ ] O-1 外部工具屏「离开页二次确认」（0.5–1 人日）
-FR-P0-03 后半：用户只拍了 A（保存按钮措辞），没拍 C（离开确认）。现状 = 改了字段不保存就切走，**静默丢失**，而按钮写着「全部更改」更容易误导。
-落点：`ExtView.vue` 的字段脏判定 + 路由离开守卫。⚠️ 本仓没有全局路由守卫先例，需先定形态。
+### [x] O-1 外部工具屏「离开页二次确认」—— ✅ 2026-10-24 已实施（未提交）
+FR-P0-03 后半：现状 = 改了字段不保存就切走，**静默丢失**（该屏 `v-if` 挂载，一卸载草稿全没）。
+
+- **形态（本仓没有 vue-router，判据是"唯一换屏入口"）**：守卫挂在 `App.vue::switchTab`
+  （侧栏那一行是**唯一**的用户换屏入口）⇒ `ExtView` 挂载时 `provide`/`inject` 注册
+  `canLeave`（判 **整屏 `dirty`**，`docSig` 那一份），被拦下时亮出**页内确认条**
+  （⛔ 原生弹窗 / toast）：「放弃修改，去「X」」/「留下继续编辑」。
+- 🔴 本批的命门三条（都有变异守着，M224~M228）：侧栏⛔ 不许改回 `app.activeTab = …`
+  （绕过守卫）· `switchTab` 拦下之后**必须 `return`**（否则确认条一帧都不出现）·
+  `App.vue` **必须 `provide`**（少了它 `inject` 得 `null`，注册整段静默跳过）。
+- 落点：`frontend-agent/src/App.vue`、`views/ExtView.vue`、`src/octoever/static/css/agent.css`；
+  装置 `checks/step5_struct_check.js` ⑪（+11 条）+ M224~M228（+5 变异）。
+- 已验证：`step5` 全绿（363）· 5 条变异逐条如期红并逐字节还原 · `npm run build` 通过 ·
+  `test_agent_css_scale.py` = **13 passed / 5 failed**（那 5 条是 **HEAD 上就红**的存量，
+  见 [[css-scale-five-red-at-head]]，⛔ 不是本批引入）。
+- ⚠️ **浏览器端观感一次都没验过**（确认条排布 / 窄屏 / 深色 / 真按一次侧栏）⇒ 已登记
+  观感验证债，⛔ 别写成已验。
 
 ### [x] O-2 平台化 #6「参数声明与默认值」复核（0.5 人日，**决策项**）—— ✅ 2026-10-24 结案
 🔴 **这条登记已过期**：判决其实 **2026-10-04 就下了**，还落地了（批 17）—— 账本没同步，是
@@ -464,7 +479,8 @@ FR-P0-03 后半：用户只拍了 A（保存按钮措辞），没拍 C（离开�
   [[agent-skill-unification]]）⇒ ⛔ 别把「前端没读 `default_args`」当成缺口。
 - ⇒ 本条**无剩余工作**，也不需要再排期。
 
-### [ ] O-3 凭据轮换：3 个 webhook（准出阻断，非代码）
+### [ ] O-3 凭据轮换：3 个 webhook —— 📌 **用户自办**
+> 🔴 2026-10-24 用户指示：**这是用户自己那边的事项** ⇒ ⛔ 以后不再在对话里提、不列进「还有哪些待办」的汇报。
 - 企微 webhook ×1（`default` 个人 admin）
 - 飞书 webhook ×2（租户级 + 个人 admin）
 webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩码/指纹，不打印值。
@@ -481,8 +497,17 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
 📌 当前仅剩邮件（租户级 + admin）可用；通用 Webhook `12171fe834aa`（`octoever.test.com`，不可解析）
 也已在 10-23 清空停用。`default` 租户启用行 = **2**。
 
-### [ ] O-4 爬虫：选择器「匹配级验一下」（1–2 人日）
-方案 B 已出未实施：输入框旁加「验一下」，实时验证选择器能匹配到元素（现在只有语法级校验）。走 `crawl.css` / 采集模块，⛔ 别碰 extraction。
+### [x] O-4 爬虫：选择器「匹配级验一下」—— ✅ 2026-10-24 已实施
+输入框旁一颗「验一下」，拿**真实样本页**数命中，三态「命中 N / 0 命中 / 选择器无效」，**零阻断权**。
+- 后端 `POST /crawl/verify-selectors`（复用 `/preview` 的 `_preview_run_source` + `allow_preview`；
+  计数唯一实现 `_count_selector_on_page`；缓存 `crawl:verify:v1:` 的 key **剥掉选择器键**）。
+- 🔴 两处**刻意与 `/preview` 反向**：① 先查缓存、命中**不扣**限流额度；② 独立命名空间只存瘦样本。
+- 前端 `SelectorVerifyButton.vue` + `utils/selectorVerify.js`；挂载 = 源表单 / 站点「解析默认」/ 入口链接覆盖
+  （含详情抽屉）。样式只动 `crawl.css`。
+- 验证：`tests/test_crawl_source.py` 197 passed（新增 11 条）· 前端 `selectorVerify.test.js` 18 passed ·
+  `npm run build` 通过（产物已更新）。
+- ⚠️ **浏览器观感/真站点一次未验**（按钮在 4 列 grid 里的排布、徽标换行、连点限流）⇒ 已登记观感债。
+- 方案与实施记录：`docs/archive/crawl-selector-verify-plan.md` §8。
 
 ### [ ] O-5 爬虫：渲染按入口链接粒度配置（等真实站点）
 方案已出；现状 render 上收站点级。⛔ 没有实站不提前做。
@@ -515,8 +540,9 @@ P0-4 字段标注 ── 与上面**并行**（10-23 拍板）：不碰执行链
 
 P1-4 慢查询口径 ── ✅ 已落（依赖 P0-2 的拒绝事件，10-24 结清）
 P1-1 ── ✅ 已落（10-24 提交 b7bfb745）· P1-2 ── ✅ 已落（10-24，未提交）· P1-3 ── ✅ 已落（10-24 提交 a385bfda）
-O-1 / O-2 / O-4 ── 随时可插（小件）
-O-3 凭据 ── 与代码无关，越早越好（唯一准出阻断）
+O-4 ── ✅ 已落（10-24，未提交）· O-1 ── ✅ 已落（10-24，未提交）· O-2 ── ✅ 已结案（10-24）
+O-5 ── 等真实站点（⛔ 别先做）
+O-3 凭据 ── **用户自办**（⛔ 我不提、不列进汇报）
 ```
 
 ---

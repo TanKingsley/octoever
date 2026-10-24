@@ -878,8 +878,347 @@ v0.91 把这些个人接口一并抬到 analyst+，代价是 **viewer / editor �
 - **零停机发布**：[zero-downtime-deploy.md](zero-downtime-deploy.md)
 - **备份与恢复**：[backup-recovery.md](backup-recovery.md)
 - 架构说明：[architecture.md](architecture.md)（已标过期，核心概念可读）
-- 爬虫采集模块现状：[crawler-module-description.md](crawler-module-description.md)（在维护）
-- 历史踩坑记录：[deploy-troubleshoot.md](deploy-troubleshoot.md)（已过时，仅作参考）
-- 资源需求：[resource-requirements.md](resource-requirements.md)（已过时，仅作参考 —— 内存口径以本文档第 2 节为准）
+- 爬虫采集模块现状：[crawler-module-description.md](archive/crawler-module-description.md)（在维护）
+- 历史踩坑记录：[deploy-troubleshoot.md](legacy-notes.md)（已过时，仅作参考）
+- 资源需求：[resource-requirements.md](legacy-notes.md)（已过时，仅作参考 —— 内存口径以本文档第 2 节为准）
 - 配置项完整说明：[../.env.example](../.env.example)（每一项都注明了「不填会怎样」）
 - 版本演进：[versions/](versions/) ⚠️ **只写到 v0.41.1 就停了**，之后的版本看 `git tag` 与提交记录（见本文档 0.2 节）
+
+---
+
+<!-- ⬇️ 合并自 `docs/log-collection-runbook.md`（2026-10-24 文档梳理；正文逐字保留，标题降一级） -->
+
+## 日志采集接入 Runbook（B6 可观测性）
+
+> 范围：本文件只管**日志**的收集/接入。指标（Prometheus `/metrics`）与告警（Alertmanager）见
+> `deploy/monitoring/README.md`；本仓库不内置日志采集服务，本文说明如何把 `octoever` 产生的
+> 结构化日志接进外部 Loki / ELK 等系统。
+
+### 1. 背景与目标
+
+应用在 `LOG_FORMAT=json` 下输出**单行 JSON** 结构化日志，且关键作用域已带 `trace_id`
+（一次采集运行 / 一次问数请求 = 一个 trace）。采集端拿到的是现成 JSON 行：
+
+- 逐行 `json.dumps`，无多行散块 → promtail/filebeat 按行解析即可，**不需要 multiline 规则**；
+- `trace_id` 字段让「一次运行 / 一次问数」的日志可按一个键聚合，排障从「grep 时间窗」升级为
+  「按 trace 拉全链路」；
+- 应用侧**零改造**——把 `LOG_FORMAT=json` 打开即可，剩下的都是采集端配置。
+
+### 2. 产出形态
+
+`src/octoever/main.py` 启动时调用 `utils/log_setup.setup_logging(settings.log_format, "{project_root}/data/logs")`：
+
+| 通道 | handler | LOG_FORMAT=json 时 |
+|---|---|---|
+| console（容器 stdout / `docker logs`） | StreamHandler | 单行 JSON |
+| 文件 `data/logs/octoever.log`（按天轮转） | TimedRotatingFileHandler | 单行 JSON（B6：文件与 console 同受 LOG_FORMAT 控制） |
+
+`LOG_FORMAT` 配置项在 `config.py` 中已收紧为 `Literal["text", "json"]`（设错启动即抛，尽早暴露）；
+`.env.example:102`：`LOG_FORMAT=text  # text=纯文本 | json=结构化 JSON`。**text 时文件仍是经典文本**，
+与采集配置保持一致即可。
+
+#### 2.1 每行字段
+
+| 字段 | 说明 |
+|---|---|
+| `ts` | 本地时间 `%Y-%m-%dT%H:%M:%S`（**无时区后缀**，建议运行容器设 `TZ=UTC` 统一） |
+| `lvl` | 日志级别 |
+| `logger` | logger 名（多为 `octoever.*`） |
+| `msg` | 消息正文 |
+| `trace_id` | **仅当处于 trace 作用域**才出现（否则整行无该键） |
+| `exc` | **仅异常时出现**（`exc_info` 堆栈文本） |
+
+trace_id 前缀约定：
+
+| 作用域 | trace_id 形如 | 覆盖 |
+|---|---|---|
+| 智能提取任务 | `task-{task_id}` | extraction/engine 单任务全流程 |
+| 问数 / NL2SQL 请求 | `q-{request_id}` | routes_query 单请求（RAG/闲聊/meta/管线全分支） |
+| 爬虫运行 | `run-{run_id}` | crawl/runner 单次采集（P1 既有） |
+
+### 3. 轮转与保留
+
+`TimedRotatingFileHandler` 按天轮转（`when="midnight"`）、`backupCount=30`（保留约 30 天）：
+
+```
+data/logs/octoever.log            # 当天
+data/logs/octoever.log.2026-09-07 # 历史
+```
+
+文件被 `.gitignore:15`（`data/logs/`）与 `.dockerignore:35` 忽略；docker compose 挂载 `./data:/app/data`
+→ 容器内路径 `/app/data/logs/octoever.log`，宿主机同目录可见。采集器挂同一目录**只读**即可。
+
+### 4. 为什么是 JSON
+
+采集端逐行按 `json` 解析即得结构化字段，无需 grok/正则猜字段边界；`ts/lvl/logger/trace_id`
+可整键作为 Loki label 或 ES 字段用于过滤与聚合。
+
+### 5. Loki / promtail 最小接入
+
+在已有监控栈（`deploy/monitoring/`）之外，或用独立 compose：
+
+```yaml
+# docker-compose.log.yml（示意）
+services:
+  loki:
+    image: grafana/loki:3.0.0
+    command: -config.file=/etc/loki/local-config.yaml
+    ports: ["3100:3100"]
+
+  promtail:
+    image: grafana/promtail:3.0.0
+    command: -config.file=/etc/promtail/config.yml
+    volumes:
+      - ./data/logs:/var/log/octoever:ro   # 只读挂载同一日志目录
+      - ./deploy/promtail.yml:/etc/promtail/config.yml:ro
+```
+
+promtail 配置要点（`pipeline_stages` 用 `json` 拆字段、挑少量字段做 label，避免高基数）：
+
+```yaml
+scrape_configs:
+  - job_name: octoever
+    static_configs:
+      - targets: [localhost]
+        labels:
+          job: octoever
+          __path__: /var/log/octoever/*.log   # 覆盖轮转产物 *.log.YYYY-MM-DD
+    pipeline_stages:
+      - json:
+          expressions:
+            lvl: lvl
+            logger: logger
+            trace_id: trace_id
+      - labels:
+          lvl:
+          logger:
+          trace_id:                            # 想按 trace 聚合则提为 label；量大可只留 msg 搜索
+```
+
+Loki 查询示例：`{job="octoever"} |= "trace_id"` 或
+`{job="octoever", trace_id="q-3f8a2c1d"}` 拉一次问数全链路。
+
+### 6. ELK / Filebeat 最小接入
+
+Filebeat 的 `json` 解析把顶层字段上提为 ES 字段：
+
+```yaml
+filebeat.inputs:
+  - type: log
+    enabled: true
+    paths:
+      - /app/data/logs/octoever*.log        # 采集器容器内挂载路径
+    json.keys_under_root: true              # JSON 顶层字段直接进根
+    json.overwrite_keys: true               # ts/lvl/msg/trace_id 覆盖 filebeat 自带同名键
+    json.add_error_key: true                # 解析失败标记 json_error，便于发现非 JSON 行
+
+output.elasticsearch:
+  hosts: ["https://es:9200"]
+  # index: "octoever-%{+yyyy.MM.dd}"
+```
+
+之后在 Kibana 用 `trace_id` 建字段过滤视图即可按一次任务/问数聚合日志。
+
+### 7. 让日志文件出容器（docker compose 部署）
+
+`docker-compose.yml` 主服务段已有（或需确认存在）：
+
+```yaml
+services:
+  octoever:
+    volumes:
+      - ./data:/app/data        # log_dir = {project_root}/data/logs → 容器 /app/data/logs
+```
+
+- 应用写 `/app/data/logs/octoever.log` → 宿主机 `./data/logs/octoever.log`；
+- promtail/filebeat 以同一 `./data/logs`（只读）为目标即可；
+- 若不需要文件（只从 stdout 收），保持 `LOG_FORMAT=json`，用 docker logging driver 把
+  stdout JSON 送到远端亦可——console handler 本就是 JSON。
+
+### 8. 排障
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| 采集端解析失败、出现 `json_error` | `LOG_FORMAT` 与采集配置不一致（text 时文件是文本）。确认两端同为 `json`；若已改需重启服务（`setup_logging` 启动期一次性配置）。 |
+| `ts` 无时区、跨主机对不上 | 字段是本地时间。运行容器统一 `TZ=UTC`（compose `environment`），或采集端把 `ts` 当字符串、用 `@timestamp`（采集时间）排序。 |
+| 日志行没有 `trace_id` | 该行不在 trace 作用域内（如后台巡检、启动日志），或 `LOG_FORMAT=text`。业务请求/任务日志均应有；确需排障可先看 `msg` 内的 `[request_id]` 前缀。 |
+| 多副本共写同一文件 | 多实例默认各写同一 `data/logs/octoever.log`，轮转会竞态。多副本建议每副本独立目录或直接走 stdout 采集，不用文件共享。 |
+| `trace_id` 提为 label 后高基数 | 只把低频值提 label（`logger/lvl`），`trace_id`/`msg` 留给全文检索或按需再提，控制 Loki/ES 基数。 |
+
+### 9. 相关文件
+
+- 格式化器 / handler：`src/octoever/utils/log_setup.py`（`JSONFormatter` + console/文件两 handler）
+- trace 原语：`src/octoever/utils/tracing.py`（`trace_context`/`get_trace_id`）
+- 配置：`src/octoever/config.py`（`log_format: Literal["text","json"]`）、`.env.example:102`
+- 既有监控（指标/告警，不含日志）：`deploy/monitoring/`
+
+---
+
+<!-- ⬇️ 合并自 `docs/sso-config.md`（2026-10-24 文档梳理；正文逐字保留，标题降一级） -->
+
+## SSO / OIDC 单点登录配置指南
+
+> 最后更新：2026-08-30 | 适用版本：双受众路线第 4 项（commit `223476f`）
+
+业务（viewer）用户不用单独建号，走公司身份认证登录。支持两种身份源：
+
+| 模式 | `SSO_PROVIDER` | 说明 |
+|------|----------------|------|
+| **飞书 / Lark** | `feishu` / `lark` | 飞书式 OAuth2：授权码 → userinfo 拉身份，无标准 discovery/JWKS |
+| **标准 OIDC** | `generic` | Azure AD / Keycloak / Okta 等：discovery + id_token（JWKS）验签 |
+
+登录页流程：点「企业 SSO 登录」→ 跳转 IdP 授权 → 回跳本系统签发**一次性 ticket** →
+前端换正式 JWT（**JWT 不进 URL**，防浏览器历史/代理日志/Referer 泄漏）。
+
+---
+
+### 一、两种配置方式
+
+#### 方式 A：`.env` 文件（重启生效）
+
+推荐。改动后需**重启服务**。
+
+#### 方式 B：超管配置接口（热生效）
+
+SSO 字段已接入管理后台白名单，超管可在线修改，立即生效、重启不丢：
+
+```bash
+curl -X PUT http://<host>:8000/api/v1/admin/config \
+  -H "Authorization: Bearer <超管token>" \
+  -H "Content-Type: application/json" \
+  -d '{"sso_enabled": true, "sso_provider": "feishu",
+       "sso_client_id": "<App ID>", "sso_client_secret": "<App Secret>"}'
+```
+
+注意：`sso_client_secret` 返回时打码、仅超管可改；`sso_oidc_issuer`/`sso_client_id` 同样仅超管可改。
+
+---
+
+### 二、通用必填项
+
+```bash
+# ---- SSO/OIDC 单点登录 ----
+SSO_ENABLED=true
+SSO_PROVIDER=feishu            # feishu | lark | generic
+SSO_CLIENT_ID=<App ID / client_id>
+SSO_CLIENT_SECRET=<App Secret / client_secret>
+#SSO_REDIRECT_URI=https://bi.company.com/api/v1/auth/sso/callback  # 建议显式填
+```
+
+#### 回调地址（关键）
+
+**回调地址必须在 IdP 侧登记**，且两跳完全一致：
+
+```
+https://<你的域名>/api/v1/auth/sso/callback
+```
+
+- `SSO_REDIRECT_URI` **留空**时按当前访问地址自动推导（反代/多域名部署下可能推导不准 → 建议显式填写）。
+- 回调地址包含 `state` 参数防 CSRF，全流程是 302 跳转，**没有 JWT 进 URL**。
+
+#### 可选增强项
+
+```bash
+SSO_AUTO_CREATE_USER=true       # 首登且账号不存在时自动建号（默认开）
+SSO_DEFAULT_ROLE=viewer         # 自动建号默认角色
+SSO_DEFAULT_TENANT=default      # 自动建号默认租户
+#SSO_EMAIL_DOMAIN=@company.com   # 可选白名单：邮箱不匹配该域 → 拒绝自动建号
+#SSO_LABEL=企业 SSO              # 登录页按钮文案
+```
+
+---
+
+### 三、飞书 / Lark 分步配置
+
+无需 `SSO_OIDC_ISSUER`（飞书没有标准 discovery/JWKS，走显式端点 + userinfo 信封）。
+
+1. **飞书开放平台** → 创建「企业自建应用」。
+2. 应用凭证页获取 **App ID**、**App Secret** → 填 `SSO_CLIENT_ID` / `SSO_CLIENT_SECRET`。
+3. **安全设置 → 重定向 URL**：填 `https://<你的域名>/api/v1/auth/sso/callback`。
+4. **权限管理**：开通用户身份权限（`authen:userinfo`，或 `contact:user.base:readonly` 等），
+   然后**发布版本**（未发布的权限不生效）。
+5. 保存 `.env` → 重启 → 登录页出现「企业 SSO 登录」按钮。
+
+身份映射：`open_id` → 本地 `external_id`；`name` → 昵称；`email` 非空时按邮箱关联本地账号。
+
+> Lark 国际版把域名换成 `larksuite.com`，`SSO_PROVIDER=lark` 即可。
+
+---
+
+### 四、标准 OIDC 分步配置（Azure AD / Keycloak / Okta）
+
+```bash
+SSO_PROVIDER=generic
+SSO_OIDC_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0
+SSO_CLIENT_ID=<client_id>
+SSO_CLIENT_SECRET=<client_secret>
+SSO_SCOPE=openid profile email
+```
+
+| IdP | issuer 示例 |
+|-----|-------------|
+| Azure AD | `https://login.microsoftonline.com/<tenant-id>/v2.0` |
+| Keycloak | `https://auth.example.com/realms/<realm-name>` |
+| Okta | `https://<org>.okta.com` |
+
+IdP 侧把 `https://<你的域名>/api/v1/auth/sso/callback` 登记为授权回调 URI，
+并确认能通过 discovery 拉到 `authorization_endpoint` / `token_endpoint` / `jwks_uri`。
+
+验签安全约束（已内置）：只接受 `RS/ES/PS*` 非对称签名，拒绝 `alg=none`/`HS*`/`kty=oct`；
+校验 `aud`、`iss`、`exp`、`nbf`、`iat`、`nonce`；多 audience 时校验 `azp`。
+
+---
+
+### 五、账号供给规则（canonical）
+
+SSO 登录成功后的账号解析顺序：
+
+1. **(provider, sub) 权威命中** → 直接用现有账号。
+2. **按邮箱关联**：邮箱已存在且 `email_verified != false` 的本地账号
+   → 绑定身份（**保留其角色/租户/密码**）；若该邮箱已被**别的** sub 占用 → 拒绝（identity_conflict）。
+3. **自动建号**（`SSO_AUTO_CREATE_USER=true`，默认）：
+   - 用户名取 `preferred_username`，否则邮箱前缀，冲突时加 `_` + sub 哈希 4 位后缀（确定性）；
+   - 角色 = `SSO_DEFAULT_ROLE`，租户 = `SSO_DEFAULT_TENANT`（不存在则落 default）；
+   - SSO 用户密码为随机不可用 hash → 密码登录返回「密码错误」而非崩溃；天然跳过锁定/TOTP。
+4. **否则拒绝**（`not_provisioned`）：未开通账号，联系管理员。
+
+安全：`SSO_EMAIL_DOMAIN` 不匹配 → 拒绝自动建号；邮箱被别 sub 占用 → 拒绝（防账号劫持）。
+
+---
+
+### 六、验证与排查
+
+| 症状 | 检查点 |
+|------|--------|
+| 登录页没有 SSO 按钮 | `GET /api/v1/auth/sso/status` 返回 `{"enabled": false}` → 检查 `SSO_ENABLED`、`SSO_CLIENT_ID`、issuer 是否齐全（缺任一即视为未启用） |
+| 点击按钮 404 | `SSO_ENABLED=false` 或配置不完整（start 端点返回 404） |
+| IdP 报 redirect_uri 不匹配 | 回调地址与 IdP 登记值不一致；`SSO_REDIRECT_URI` 建议显式填 |
+| 回跳后提示「登录已过期」 | 一次性 state/ticket 已被使用或超过 600s 有效期，重新发起即可 |
+| 自动建号失败 / 账号未开通 | `SSO_AUTO_CREATE_USER=false`；或邮箱不在 `SSO_EMAIL_DOMAIN` 白名单 |
+| 验签失败 | 确认 IdP 的 JWKS 可访问、client_id/issuer 正确 |
+
+服务端日志会打 `SSO 流程启动 / SSO 登录成功 / SSO callback 失败(code=...)` 辅助定位；
+`code` 会原样带进前端 `?sso_error=`，前端已有中文提示映射。
+
+**联调提醒**：本地 localhost 通常无法完成 IdP 回调（IdP 要求回调地址公网可达），
+真实联调需部署到有域名的环境。协议逻辑（验签拒绝分支 / ticket 单次兑换 / 飞书信封解析 /
+供给规则）已由 `tests/test_sso_oidc.py` 33 个用例覆盖。
+
+---
+
+### 附：全部 SSO 配置项
+
+| 环境变量 | 默认 | 说明 |
+|----------|------|------|
+| `SSO_ENABLED` | `false` | 总开关 |
+| `SSO_PROVIDER` | `generic` | `generic` / `feishu` / `lark` |
+| `SSO_OIDC_ISSUER` | `""` | generic 模式必填；feishu/lark 忽略 |
+| `SSO_CLIENT_ID` | `""` | 必填 |
+| `SSO_CLIENT_SECRET` | `""` | 必填（敏感字段，打码/超管专属） |
+| `SSO_REDIRECT_URI` | `""` | 空 = 按访问地址自动推导 |
+| `SSO_SCOPE` | `openid profile email` | generic 模式的授权 scope |
+| `SSO_AUTO_CREATE_USER` | `true` | 首登自动建号 |
+| `SSO_DEFAULT_ROLE` | `viewer` | 自动建号角色 |
+| `SSO_DEFAULT_TENANT` | `default` | 自动建号租户 |
+| `SSO_EMAIL_DOMAIN` | `""` | 邮箱域白名单（可选） |
+| `SSO_LABEL` | `企业 SSO` | 登录页按钮文案 |

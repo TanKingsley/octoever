@@ -162,7 +162,7 @@ DATABASE_URL=sqlite:///./data/dev.db                # 业务数据库（被只�
 返回 {sql, explanation, rows, from_cache, retry_count, ...}
 ```
 
-管线细节 → [docs/pipeline.md](docs/pipeline.md)（概念仍准，代码定位以 `api/pipeline.py` 为准）。
+管线细节 → [docs/pipeline.md](docs/archive/pipeline.md)（概念仍准，代码定位以 `api/pipeline.py` 为准）。
 
 ## 技术栈
 
@@ -194,15 +194,17 @@ cd frontend-agent && npm run test        # 智能调度：结构检查 + 变异�
 
 ## 文档导航
 
-> ⚠️ `docs/` 下**大部分文档已随版本过期**。读之前先看该文件头部的「时效性」横幅。
+> `docs/` 顶层只留 14 份可读文档；设计稿原文全部在 [`docs/archive/`](docs/archive/)，**别当现状**。
 
 | 文档 | 状态 |
 |---|---|
+| [docs/README.md](docs/README.md) | ✅ **文档总索引** —— 找任何文档从这里进 |
 | [docs/onboarding.md](docs/onboarding.md) | ✅ **权威现状总纲** —— 新同学从这里进 |
-| [docs/deploy.md](docs/deploy.md) · [docs/server-upgrade-runbook.md](docs/server-upgrade-runbook.md) | 🟡 活跃维护：部署 / 升级 |
-| [docs/crawler-module-description.md](docs/crawler-module-description.md) | ✅ 爬虫现状全景 |
-| [docs/versions/](docs/versions/) | ✅ 演进史（查"某功能为何长这样"） |
-| `agent-*-design.md` · `*-prd.md` · `REVIEW_*` · `postmortem-*` | 🔴 设计稿 / 历史存档，定格在当时，**勿当现状** |
+| [docs/product.md](docs/product.md) · [docs/agent.md](docs/agent.md) · [docs/crawl.md](docs/crawl.md) | ✅ 三大块压缩稿（产品 / 智能调度 / 爬虫），含红线清单 |
+| [docs/deploy.md](docs/deploy.md) · [docs/server-upgrade-runbook.md](docs/server-upgrade-runbook.md) · [docs/zero-downtime-deploy.md](docs/zero-downtime-deploy.md) · [docs/backup-recovery.md](docs/backup-recovery.md) | 🟡 **部署四份，故意保持详细** |
+| [docs/pending-worklist.md](docs/pending-worklist.md) | ✅ **唯一待办账本**（判断"还要干什么"只认这份） |
+| [docs/archive/](docs/archive/) · [docs/versions/](docs/versions/) | 📦 设计稿原文 · 版本演进史 |
+| [docs/postmortems.md](docs/postmortems.md) · [docs/legacy-notes.md](docs/legacy-notes.md) | 📦 复盘 / 事故 · 已过时文档归档（仅供考古） |
 
 ## 版本
 

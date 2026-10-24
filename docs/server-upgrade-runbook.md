@@ -10,7 +10,7 @@
 > `alembic upgrade head` 直接撞 `1050 Table 'xxx' already exists`。
 >
 > 关联：首次安装见 [deploy.md](deploy.md)；滚动/零停机发布见 [zero-downtime-deploy.md](zero-downtime-deploy.md)；
-> 备份与恢复见 [backup-recovery.md](backup-recovery.md)；爬虫上线清单见 [crawl-production-cutover-checklist.md](crawl-production-cutover-checklist.md)。
+> 备份与恢复见 [backup-recovery.md](backup-recovery.md)；爬虫上线清单见 [crawl-production-cutover-checklist.md](archive/crawl-production-cutover-checklist.md)。
 
 ---
 

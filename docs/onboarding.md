@@ -108,7 +108,7 @@ octoever/  (= 仓库根)
 | `/board` | `board.html` | 业务看板（viewer 落地页） |
 | `/crawl` | `crawl-dist/index.html` | 爬虫采集台 |
 | `/extraction` | `extraction-dist/index.html` | 智能提取台 |
-| `/agent` | `agent-dist/index.html` | 智能调度台（第 4 个模块，见 [agent-design.md](agent-design.md)） |
+| `/agent` | `agent-dist/index.html` | 智能调度台（第 4 个模块，见 [agent-design.md](archive/agent-design.md)） |
 | `/spaces` | `spaces.html` | 空间 |
 | `/docs` | `docs.html` | 知识库/业务文档管理页（KB 前台） |
 | `/user` | `user.html` | 用户中心 |
@@ -155,7 +155,7 @@ make dev                      # PYTHONPATH=src python -m octoever.main → http:
    - 爬虫：从 `crawl/routes.py` 一个 `/run` 端点 → `runner` → `engine` → `persist`
    - 抽取：`extraction/engine.py` 一个任务执行入口 → `engine_extract._extract_one`（LLM 调用）
 
-### 主攻爬虫采集 → 读 [crawler-module-description.md](crawler-module-description.md)
+### 主攻爬虫采集 → 读 [crawler-module-description.md](archive/crawler-module-description.md)
 唯一推荐给新手的深文档（2026-08-31 全量代码核实，现状基线），含模块分组、7 类存储、生命周期状态机、权限不对称设计。
 
 ### 主攻 NL2SQL 管线 → 读 [architecture.md](architecture.md) §4 + pipeline.md
@@ -184,15 +184,15 @@ make dev                      # PYTHONPATH=src python -m octoever.main → http:
 | 文档 | 状态 | 说明 |
 |---|---|---|
 | [onboarding.md](onboarding.md) | ✅ 在维护 | 本文件，权威现状总纲 |
-| [crawler-module-description.md](crawler-module-description.md) | ✅ 在维护 | 爬虫现状全景（2026-08-31） |
+| [crawler-module-description.md](archive/crawler-module-description.md) | ✅ 在维护 | 爬虫现状全景（2026-08-31） |
 | [deploy.md](deploy.md) | 🟡 活跃维护 | 部署指南 + 升级指向 runbook |
 | [server-upgrade-runbook.md](server-upgrade-runbook.md) | 🟡 活跃维护 | 升级 runbook（新） |
 | [architecture.md](architecture.md) | 🔴 已标过期 | 概念可读（两库/管线/多租户/安全），结构滞后，顶部已加横幅 |
-| [frontend-architecture.md](frontend-architecture.md) | 🔴 已标过期 | 只覆盖 CDN 主工作台，缺 crawl/extraction 前端 |
-| [data-storage-landscape.md](data-storage-landscape.md) | 🔴 已标过期 | JSON 双后端机制已删、表数/只读表述已过时 |
-| [features.md](features.md) | 🔴 已标过期 | 只覆盖 NL2SQL 工作台，缺采集/提取前台 |
+| [frontend-architecture.md](legacy-notes.md) | 🔴 已标过期 | 只覆盖 CDN 主工作台，缺 crawl/extraction 前端 |
+| [data-storage-landscape.md](archive/data-storage-landscape.md) | 🔴 已标过期 | JSON 双后端机制已删、表数/只读表述已过时 |
+| [features.md](legacy-notes.md) | 🔴 已标过期 | 只覆盖 NL2SQL 工作台，缺采集/提取前台 |
 | [api.md](api.md) | 🔴 已标过期 | 默认账号/端点子集过时；权威看 /api/docs |
-| [pipeline.md](pipeline.md) / [query-flow.md](query-flow.md) | 🔴 已标过期 | NL2SQL 单视角概念可读，代码定位已漂移 |
+| [pipeline.md](archive/pipeline.md) / [query-flow.md](legacy-notes.md) | 🔴 已标过期 | NL2SQL 单视角概念可读，代码定位已漂移 |
 | `crawler-*.md`（code-map/design/capability/gaps…） | 🔴 基线/草案 | 给爬虫专项的导航/审计/计划，非现状 |
 | `versions/*.md` | ✅ 演进史 | 版本记录（v0.10→v0.41），查"某功能为何长这样"用 |
 | `REVIEW_*` / `postmortem-*` / `incident-*` / `module-assessment` / `prd-*` / `crawl-*-review` / `crawl-*-plan` | 🔴 历史存档 | 定格在当时的评审/复盘/设计，不改 |

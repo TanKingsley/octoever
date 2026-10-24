@@ -2,13 +2,13 @@
 
 > ⚠️ **时效性说明（2026-09-07 代码核实，当前主线 v0.41.x）**：本文基于 **v0.25.x（2026-08-13）** 编写，结构已滞后，**作历史参考 + 核心概念导览**，勿当完整现状清单。
 >
-> 仍准确的部分：§1 两库分离、§4 NL→SQL 管线图、§6 多租户、§10 安全体系、§5 存储分层（已修订于 [data-storage-landscape.md](data-storage-landscape.md)）。
+> 仍准确的部分：§1 两库分离、§4 NL→SQL 管线图、§6 多租户、§10 安全体系、§5 存储分层（已修订于 [data-storage-landscape.md](archive/data-storage-landscape.md)）。
 >
-> 已滞后需以 [onboarding.md](onboarding.md)（权威现状总纲）为准的部分：系统已是 **四大引擎**（NL2SQL + 爬虫采集 `crawl/` + 智能提取 `extraction/` + 语义层/看板/KB）；前端**三套并存**（CDN 主工作台 + `frontend-crawl/`→`crawl-dist/` + `frontend-extraction/`→`extraction-dist/`）；docker-compose 已 **3→6 服务**（新增 mysql + redis + asr 语音转写侧车）。权威地图见 [crawler-code-map.md](crawler-code-map.md)、`src/octoever/api/routes.py`、[models/](../src/octoever/models/)。
+> 已滞后需以 [onboarding.md](onboarding.md)（权威现状总纲）为准的部分：系统已是 **四大引擎**（NL2SQL + 爬虫采集 `crawl/` + 智能提取 `extraction/` + 语义层/看板/KB）；前端**三套并存**（CDN 主工作台 + `frontend-crawl/`→`crawl-dist/` + `frontend-extraction/`→`extraction-dist/`）；docker-compose 已 **3→6 服务**（新增 mysql + redis + asr 语音转写侧车）。权威地图见 [crawler-code-map.md](archive/crawler-code-map.md)、`src/octoever/api/routes.py`、[models/](../src/octoever/models/)。
 
 **原版本标记：** 最后更新 2026-08-13 | 适用版本 v0.25.x（已滞后，见上）
 
-本文档梳理项目整体架构。部署步骤见 [deploy.md](deploy.md)，管线细节见 [pipeline.md](pipeline.md)（若存在），API 参考见 [api.md](api.md)（若存在）。新手上手请以 [onboarding.md](onboarding.md) 为入口。
+本文档梳理项目整体架构。部署步骤见 [deploy.md](deploy.md)，管线细节见 [pipeline.md](archive/pipeline.md)（若存在），API 参考见 [api.md](api.md)（若存在）。新手上手请以 [onboarding.md](onboarding.md) 为入口。
 
 ---
 
