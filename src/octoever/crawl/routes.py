@@ -96,6 +96,7 @@ from .usage import compute_usage
 # routes 直接绑定这些符号 → 测试 monkeypatch octoever.crawl.routes.preview_cache_* 即可隔离缓存。
 from .preview_cache import cache_key as preview_cache_key
 from .preview_cache import preview_cache_get, preview_cache_set
+from .preview_cache import verify_cache_get, verify_cache_key, verify_cache_set
 from .preview_diagnosis import diagnose_zero_hits
 from .preview_limits import RateLimitedError, allow_preview
 from .versioning import (
@@ -1362,6 +1363,90 @@ _PREVIEW_SEL_KEYS = (
 )
 
 
+# 「默认抓取字段」开关 → 对应选择器本次**根本没执行**（预览徽标与「验一下」共用一份口径）。
+_PV_FLAGS = (
+    ("include_title", "title_selector", "标题"),
+    ("include_content", "content_selector", "正文"),
+)
+
+
+def _preview_off_keys(run_source: dict) -> set[str]:
+    """本次被「默认抓取字段」关掉、因而不会执行的选择器键。
+
+    api 源没有标题选择器（表单也不显示该勾选）⇒ include_title 对它不适用。
+    """
+    p = run_source.get("parse") if isinstance(run_source.get("parse"), dict) else {}
+    off: set[str] = set()
+    for fk, sk, _label in _PV_FLAGS:
+        if fk == "include_title" and run_source.get("type") == "api":
+            continue
+        if p.get(fk, True) is False:
+            off.add(sk)
+    return off
+
+
+def _preview_run_source(req: dict, tenant: str) -> dict:
+    """把**表单草稿**变成预览/验一下共用的可运行源（含站点档合并与 force_render 覆盖）。
+
+    🔴 `/preview` 与 `/verify-selectors` **必须**走这一份：渲染方式、站点档合并、渲染页超时地板
+    任何一处两边不一致，都会让「验一下」的样本页与试抓预览不是同一份（一个 0 命中、一个命中）。
+    """
+    # 归属数据源联动先于其余校验：归一 data_source_id → 禁用源 400 → 强置 allowed_domains=[ds.domain]
+    # → 校验种子在其域内。与正式运行授权口径一致，后续 SSRF/黑名单/种子校验看到的都是强制后的域名。
+    _resolve_data_source_link(tenant, req, None)
+    # 预览**不做**选择器语法拦截：草稿写错时更要能跑起来看归因（错误本身回传在 selector_hits 里）
+    _validate_source(req, lint_selectors=False, validate_output=False)
+    _internal_target_block(req, None)
+    _blacklist_block(req, None)
+    source = {"id": "preview", "status": "approved", "enabled": True, **req}
+    # B 轮：预览若已归属站点 → 传输字段按**已存站点档**运行（探测通道 = 运行通道口径），
+    # 会话凭据仍取表单刚填的（ephemeral 源）；preview 直接 rate_per_min=0 不限速小样本。
+    run_source = effective_source(source, tenant)
+    force_render = str((req.get("force_render") or "")).strip()
+    if force_render in ("playwright",):
+        # 调试期强制覆盖：_TRANSPORT_KEYS 含 render，归属源会被站点档冲成默认空；
+        # 此处合并后再置位（浅拷贝，不动站点 access 配置）。
+        run_source = dict(run_source)
+        run_source["fetch"] = dict(run_source.get("fetch") or {})
+        run_source["fetch"]["render"] = force_render
+    # v0.37.2+：browser 预览单页超时地板（当前 60s）。引擎逐页超时 = fetch.timeout（缺省 15s），
+    # 慢网/阻塞脚本会让 playwright goto 15s 内到不了 DOMContentLoaded → TimeoutError 整页跳过产出 0。
+    # 仅本次探测运行垫高（effective_source 已 deepcopy，不影响站点/源配置）。
+    if ((run_source.get("fetch") or {}).get("render") or "").strip() == "playwright":
+        _fetch_cfg = run_source.get("fetch")
+        if not isinstance(_fetch_cfg, dict):
+            _fetch_cfg = {}
+            run_source["fetch"] = _fetch_cfg
+        try:
+            _cur_timeout = float(_fetch_cfg.get("timeout"))
+        except (TypeError, ValueError):
+            _cur_timeout = 0.0
+        if not _cur_timeout or _cur_timeout < _PREVIEW_RENDER_PAGE_TIMEOUT_SECONDS:
+            _fetch_cfg["timeout"] = _PREVIEW_RENDER_PAGE_TIMEOUT_SECONDS
+    return run_source
+
+
+def _count_selector_on_page(body: str, page_url: str, key: str,
+                            selector: str) -> tuple[int | None, str]:
+    """在**给定样本页**上数一个选择器的命中数 —— 预览徽标与「验一下」的唯一计数实现。
+
+    计数走 `count_matches`（与运行时 `_select` 同分派同异常面）；**无效选择器返回 `None` 而非 0**
+    —— "配置写错"与"页面里没有"给用户的下一步动作完全相反，不能合并成同一个 0。
+    """
+    n, err = count_matches(body, selector)
+    if err:
+        return n, f"选择器无效：{err}"
+    if n == 0:
+        # v0.72：附件选择器 0 命中 **不等于**「附件收不到」—— 地址可能只写在页面 JS 的媒体
+        # 数组里（TRS/汇岚模板，DOM 由 `document.write` 现拼），那条路与选择器**并列**。
+        # 不给这条提示的话，用户会照着一个其实跑得通的 0 去改选择器（湖北事故的同族假信号）。
+        embedded = extract_embedded_media(body, page_url) if key == "attachment_selector" else []
+        return 0, (f"样本页上 0 命中（但页面 JS 内嵌数组里有 {len(embedded)} 个文档链接，"
+                   f"引擎会照收 —— 选择器只用来启动附件链路）" if embedded
+                   else "样本页上 0 命中")
+    return n, ""
+
+
 def _preview_selector_hits(req_parse: dict, stats: dict, off_keys: set) -> list[dict]:
     """试抓预览：逐选择器在**服务端真实样本页**上数命中（调试面板徽标的数据源）。
 
@@ -1408,19 +1493,8 @@ def _preview_selector_hits(req_parse: dict, stats: dict, off_keys: set) -> list[
             item["error"] = "未配置选择器（走回退链）"
         else:
             item["used"] = eff != draft
-            n, err = count_matches(body, eff)
-            item["count"] = n
-            if err:
-                item["error"] = f"选择器无效：{err}"
-            elif n == 0:
-                # v0.72：附件选择器 0 命中 **不等于**「附件收不到」—— 地址可能只写在页面 JS 的媒体
-                # 数组里（TRS/汇岚模板，DOM 由 `document.write` 现拼），那条路与选择器**并列**。
-                # 不给这条提示的话，用户会照着一个其实跑得通的 0 去改选择器（湖北事故的同族假信号）。
-                # 判据只在服务端算（前端不镜像判定），这里只把它当一句文案回传。
-                embedded = extract_embedded_media(body, page_url) if key == "attachment_selector" else []
-                item["error"] = (f"样本页上 0 命中（但页面 JS 内嵌数组里有 {len(embedded)} 个文档链接，"
-                                 f"引擎会照收 —— 选择器只用来启动附件链路）" if embedded
-                                 else "样本页上 0 命中")
+            # 判据只在服务端算（前端不镜像判定），这里只把计数与文案回传。
+            item["count"], item["error"] = _count_selector_on_page(body, page_url, key, eff)
             if item["used"] and draft:
                 dn, derr = count_matches(body, draft)
                 item["draft_count"] = dn
@@ -1482,41 +1556,10 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     tenant = get_tenant(request)
     username = request.scope.get("username") or ""
     fetch_limit = max(1, min(int(fetch_limit), 10))  # 与 run 一致钳制，缓存 key 同口径
-    # 归属数据源联动先于其余校验：归一 data_source_id → 禁用源 400 → 强置 allowed_domains=[ds.domain]
-    # → 校验种子在其域内。与正式运行授权口径一致，后续 SSRF/黑名单/种子校验看到的都是强制后的域名。
-    _resolve_data_source_link(tenant, req, None)
-    # 预览**不做**选择器语法拦截：草稿写错时更要能跑起来看归因（错误本身回传在 selector_hits 里）
-    _validate_source(req, lint_selectors=False, validate_output=False)
-    _internal_target_block(req, None)
-    _blacklist_block(req, None)
-    source = {"id": "preview", "status": "approved", "enabled": True, **req}
-    # B 轮：预览若已归属站点 → 传输字段按**已存站点档**运行（探测通道 = 运行通道口径），
-    # 会话凭据仍取表单刚填的（ephemeral 源）；preview 直接 rate_per_min=0 不限速小样本。
-    run_source = effective_source(source, tenant)
-    force_render = str((req.get("force_render") or "")).strip()
-    if force_render in ("playwright",):
-        # 调试期强制覆盖：_TRANSPORT_KEYS 含 render，归属源会被站点档冲成默认空；
-        # 此处合并后再置位（浅拷贝，不动站点 access 配置）。
-        run_source = dict(run_source)
-        run_source["fetch"] = dict(run_source.get("fetch") or {})
-        run_source["fetch"]["render"] = force_render
+    run_source = _preview_run_source(req, tenant)
     # 实际生效渲染方式（effective 合并 + force_render 之后）——限流 / 缓存 key / 诊断同口径
     render_mode = ((run_source.get("fetch") or {}).get("render") or "").strip()
     uses_render = render_mode == "playwright"
-    # v0.37.2+：browser 预览单页超时地板（当前 60s）。引擎逐页超时 = fetch.timeout（缺省 15s），慢网/阻塞脚本会让
-    # playwright goto 15s 内到不了 DOMContentLoaded → TimeoutError 整页跳过产出 0（logs 见「列表页抓取失败
-    # …TimeoutError」，远早于整轮墙）。仅本次预览运行垫高（effective_source 已 deepcopy，不影响站点/源配置）。
-    if uses_render:
-        _fetch_cfg = run_source.get("fetch")
-        if not isinstance(_fetch_cfg, dict):
-            _fetch_cfg = {}
-            run_source["fetch"] = _fetch_cfg
-        try:
-            _cur_timeout = float(_fetch_cfg.get("timeout"))
-        except (TypeError, ValueError):
-            _cur_timeout = 0.0
-        if not _cur_timeout or _cur_timeout < _PREVIEW_RENDER_PAGE_TIMEOUT_SECONDS:
-            _fetch_cfg["timeout"] = _PREVIEW_RENDER_PAGE_TIMEOUT_SECONDS
     logs: list[str] = []
 
     def emit(level: str, msg: str) -> None:
@@ -1550,18 +1593,14 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
     # 整段不执行）。预览本就是校验选择器的地方，最该在此说清。正式运行**不打**——只抓 URL 是合法
     # 配置，逐轮告警会刷屏。判定式与引擎读开关的口径逐字一致（parse_cfg.get(k, True) is not False）。
     # 标题仅非 api 源可配（表单对 api 隐藏该勾选）→ 提示同步只提可操作的那项。
-    _pv_parse = run_source.get("parse")
-    _pv_parse = _pv_parse if isinstance(_pv_parse, dict) else {}
     # 用户**草稿**值（req 原文）与 run_source 的 effective 值可能不同（站点台账/入口链接覆盖）——
     # 命中徽标要两个都给：服务端按生效值数、并对草稿值另数一份（draft_*）。
     _pv_req_parse = req.get("parse") if isinstance(req.get("parse"), dict) else {}
-    _PV_FLAGS = (("include_title", "title_selector", "标题", run_source.get("type") != "api"),
-                 ("include_content", "content_selector", "正文", True))
-    _pv_off_keys = {sk for fk, sk, _l, ap in _PV_FLAGS if ap and _pv_parse.get(fk, True) is False}
+    _pv_off_keys = _preview_off_keys(run_source)
     # v0.70 起附件与正文**解绑**：正文关不再等于附件不下载（见 engine 的 `_attachment_text_for`），
     # 故这里**不能**再把 attachment_selector 一并归入 off —— 那会把一个真的跑过、真的 0 命中的
     # 附件选择器标成「未执行」，用户照着假信号去改引擎里其实生效的配置。
-    _pv_off = [label for fk, sk, label, ap in _PV_FLAGS if sk in _pv_off_keys and ap]
+    _pv_off = [label for _fk, sk, label in _PV_FLAGS if sk in _pv_off_keys]
     if _pv_off:
         emit("WARN", f"本源已关闭「{'」「'.join(_pv_off)}」抓取（默认抓取字段未勾选）——"
                      "对应字段将恒为空、其选择器不会执行；如需请在「默认抓取字段」勾选后重试")
@@ -1646,6 +1685,126 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
                 username, render_mode, stats.get("fetched", 0), len(items),
                 time.monotonic() - _t0, _preview_seed(run_source))
     return payload
+
+
+_VERIFY_FETCH_LIMIT = 3  # 「验一下」单次样本预算：列表页 + 少量详情页，不必跑满预览的 5
+
+
+def _verify_selector_results(req_parse: dict, samples: dict, off_keys: set,
+                             src_type: str = "") -> dict:
+    """「验一下」的逐键计数：**只数草稿值**（用户问的是"我填的这个行不行"）。
+
+    与试抓预览的 `selector_hits` 不同，这里不返回 draft/used 双计 —— 草稿≠生效的归因留在
+    试抓预览（那里才有站点台账合并后的 effective 值）。
+    """
+    req_parse = req_parse if isinstance(req_parse, dict) else {}
+    list_html = str(samples.get("list_html") or "")
+    list_url = str(samples.get("list_url") or "")
+    det_html = str(samples.get("detail_html") or "")
+    det_url = str(samples.get("detail_url") or "")
+
+    def _row(key: str, stage: str, selector: str) -> dict:
+        body, page_url = (det_html, det_url) if stage == "detail" else (list_html, list_url)
+        item = {"count": None, "error": ""}
+        if key in off_keys:
+            item["error"] = "该字段本次未抓取（「默认抓取字段」未勾选）—— 选择器未执行"
+        elif not body:
+            # 单页/api 源根本没有「列表阶段」⇒ 条目选择器不适用，别写成"重试"（那是让用户做无用功）
+            item["error"] = ("本类型源不抓列表页 —— 该选择器不适用"
+                             if stage == "list" and src_type in ("single_page", "api")
+                             else "本次未抓到样本页（重试，或把抓取条数调大）")
+        elif not selector:
+            item["error"] = "未配置选择器（走回退链）"
+        else:
+            item["count"], item["error"] = _count_selector_on_page(body, page_url, key, selector)
+        return item
+
+    out: dict[str, dict] = {}
+    for key, _label, stage in _PREVIEW_SEL_KEYS:
+        out[key] = _row(key, stage, str(req_parse.get(key) or "").strip())
+    # 自定义字段：`fields.<i>` 与语法体检同键面（后端只当不透明键）。空选择器不出现 ——
+    # 输入框旁本来就不该有可点的「验一下」（没有东西可验）。
+    for i, f in enumerate(req_parse.get("fields") or []):
+        if not isinstance(f, dict):
+            continue
+        selector = str(f.get("selector") or "").strip()
+        if selector:
+            out[f"fields.{i}"] = _row("fields", "detail", selector)
+    return out
+
+
+@router.post("/verify-selectors")
+async def verify_selectors(req: dict, request: Request):
+    """选择器**匹配级**校验（「验一下」按钮）：拿真实样本页数命中，就地回三态。
+
+    与 `POST /crawl/validate-selectors` 的分工：那个判**语法**（零 IO、逐键防抖）；本端点判
+    「语法合法但在真实页面上中不中」—— 广西事故那种 `//div[class="x"]`（`class` 被当成子元素名）
+    语法永远判不出来。⛔ **不接保存闸门**：把"能不能保存"绑架在目标站可用性上，站点一挂用户
+    连配置都改不了。0 命中只是**提示**，不是判决（JS 渲染源在静态探测下天然 0 命中）。
+
+    P3 护栏与 `/preview` 同源：同一份 `_preview_run_source`（站点档合并 + force_render + 渲染页
+    超时地板）、同一个限流桶。**一个刻意偏离**：先查缓存、只有真要打站才记限流 —— 本功能的
+    全部意义就是"改一个字点一次"，缓存命中零请求却扣额度会让 10/min 几下烧光、特性等于不可用。
+    ⚠️ 后人别照 `/preview` 的"先记限流再查缓存"顺手对齐。
+    """
+    _require_role(request, "editor")
+    tenant = get_tenant(request)
+    username = request.scope.get("username") or ""
+    run_source = _preview_run_source(req, tenant)
+    render_mode = ((run_source.get("fetch") or {}).get("render") or "").strip()
+    uses_render = render_mode == "playwright"
+    req_parse = req.get("parse") if isinstance(req.get("parse"), dict) else {}
+    off_keys = _preview_off_keys(run_source)
+
+    # 🔴 缓存 key **剥掉选择器键**（`verify_cache_key`）：改一个字点一次必须复用样本页。
+    verify_key = verify_cache_key(tenant, username, req, _VERIFY_FETCH_LIMIT, render_mode)
+    samples = verify_cache_get(verify_key)
+    cached = isinstance(samples, dict) and bool(samples.get("ok"))
+    if not cached:
+        # 先查缓存、命中则完全不打站（因此也**不**消耗限流额度，见 docstring 的刻意偏离）。
+        try:
+            allow_preview(tenant, username, uses_render=uses_render)
+        except RateLimitedError as e:
+            raise HTTPException(status_code=429, detail=e.message,
+                                headers={"Retry-After": str(int(e.retry_after))})
+        stats: dict = {"fetched": 0}
+        wall = float(getattr(settings, "crawl_preview_render_timeout_seconds",
+                             _PREVIEW_TIMEOUT_SECONDS)) if uses_render else _PREVIEW_TIMEOUT_SECONDS
+        _t0 = time.monotonic()
+        logger.info("选择器校验[开始] user=%s mode=%s wall=%.0fs limit=%d url=%s",
+                    username, render_mode, wall, _VERIFY_FETCH_LIMIT, _preview_seed(run_source))
+        try:
+            await asyncio.wait_for(
+                run_crawl(run_source, emit_log=lambda _lvl, _msg: None, tenant_id=tenant,
+                          fetch_limit=_VERIFY_FETCH_LIMIT, rate_per_min=0, stats=stats,
+                          preview=True),
+                timeout=wall)
+        except asyncio.TimeoutError:
+            logger.warning("选择器校验超时（>%.0fs）: tenant=%s user=%s mode=%s url=%s",
+                           wall, tenant, username, render_mode, _preview_seed(run_source))
+            return {"ok": False, "cached": False, "fetched": stats.get("fetched", 0),
+                    "message": f"选择器校验超时（超过 {wall:.0f}s）—— 目标站过慢或渲染过重，请稍后重试"}
+        except Exception as e:  # noqa: BLE001 —— 探测边界：异常统一转可展示的 {ok:False}
+            logger.warning(f"选择器校验异常: {type(e).__name__}: {e}")
+            return {"ok": False, "cached": False, "fetched": stats.get("fetched", 0),
+                    "message": str(e)}
+        # 只缓存**瘦样本**（不含 html 全量/items/logs）：这是与 preview_cache 分开命名空间的原因，
+        # 否则每次命中都要反序列化 ≤2MB 的 payload。
+        samples = {
+            "ok": True,
+            "fetched": stats.get("fetched", 0),
+            "list_html": str(stats.get("list_parse_html") or stats.get("first_html") or ""),
+            "list_url": str(stats.get("list_parse_url") or stats.get("first_url") or ""),
+            "detail_html": str(stats.get("detail_html") or ""),
+            "detail_url": str(stats.get("detail_url") or ""),
+        }
+        verify_cache_set(verify_key, samples)
+        logger.info("选择器校验[完成] user=%s mode=%s fetched=%s 耗时=%.1fs url=%s",
+                    username, render_mode, samples["fetched"],
+                    time.monotonic() - _t0, _preview_seed(run_source))
+    return {"ok": True, "cached": cached, "fetched": samples.get("fetched", 0),
+            "results": _verify_selector_results(req_parse, samples, off_keys,
+                                                str(run_source.get("type") or ""))}
 
 
 @router.post("/detect")

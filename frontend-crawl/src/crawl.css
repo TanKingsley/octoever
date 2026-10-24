@@ -2708,6 +2708,23 @@ td .zero{color:var(--c-warning);font-weight:600}
 .sel-hint.warn{color:var(--c-warning-strong)}
 /* .ce-row 是 4 列 grid（34px/字段名/选择器/留空时）→ 跨列占满整行，否则会被塞进第 5 格挤成竖条 */
 .ce-row .sel-hint{grid-column:1/-1;margin:-4px 0 2px}
+/* 选择器「验一下」（**匹配级**，v0.1xx）：显式按钮 + 三态徽标（命中 N / 0 命中 / 选择器无效）。
+   与上面 .sel-hint 刻意并存、不合并：语法体检判「写得对不对」（自动、零 IO、红/琥珀），
+   本按钮判「真实页面上中不中」（点击才发、会打目标站）—— 两句话可能同时成立，所以上下分两行。 */
+.sel-verify{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap}
+.sel-verify-btn{font-size:11px;line-height:1.5;padding:2px 9px;border-radius:6px;cursor:pointer;
+  color:var(--c-accent);background:transparent;border:1px dashed var(--c-accent);transition:all .15s ease}
+.sel-verify-btn:hover:not(:disabled){background:var(--c-accent-soft)}
+/* 进行中：`cursor:progress` 而不是 `not-allowed` —— 这是一次**正在等**的请求，不是禁用态 */
+.sel-verify-btn:disabled{cursor:progress;opacity:.6}
+.sel-verify-badge{font-size:11px;line-height:1.5;padding:1px 7px;border-radius:6px;
+  border:1px solid transparent;white-space:nowrap}
+.sel-verify-badge.ok{color:var(--c-success-strong);background:var(--c-success-light)}
+.sel-verify-badge.warn{color:var(--c-warning-strong);background:var(--c-warning-light)}
+.sel-verify-badge.bad{color:var(--c-required);background:var(--c-danger-light)}
+.sel-verify-badge.muted{color:var(--c-hint);background:transparent;border-color:var(--c-border)}
+/* .ce-row 是 4 列 grid → 跨列占满整行，否则会被塞进第 5 格挤成竖条（同 .sel-hint 的理由） */
+.ce-row .sel-verify-row{grid-column:1/-1;margin:-2px 0 2px}
 /* 分页模板配置期预览（v0.64）：正常态只留**一行摘要**（前两页的末段 + 共 N 页），
    完整清单只在「有页被跳过」时才铺开 —— 正常配置本就无话可说，常驻 10 行 URL 是噪音。 */
 .pp-line{display:flex;flex-wrap:wrap;gap:0 4px;align-items:baseline;

@@ -28,6 +28,9 @@
   <div>
     <input class="form-input mono" :class="{ 'is-bad': lintError }"
            v-model="m.attachment_selector" :placeholder="selectorPlaceholder" />
+    <!-- 「验一下」（匹配级）：草稿组装函数由父级给；没给（如站点层拿不到种子）就整颗不渲染。 -->
+    <SelectorVerifyButton v-if="verifyDraft" :draft="verifyDraft" field-key="attachment_selector"
+                          :value="m.attachment_selector" />
     <div v-if="lintError" class="sel-hint" :class="{ warn: lintError.ok }">{{ lintError.message }}</div>
     <div class="ce-row" style="margin-top:8px;grid-template-columns:auto 1fr auto 1fr">
       <span class="ce-name">取材</span>
@@ -65,6 +68,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import SelectorVerifyButton from './SelectorVerifyButton.vue'  // 「验一下」：显式点击的匹配级校验
 // 阈值夹紧口径全仓只此一份（与后端 _attachment_min_chars_value 同源）；档位文案与取值同源同理。
 import { _minCharsOf, ATTACHMENT_MODE_LABELS } from '../utils/parseProfile.js'
 
@@ -77,6 +81,8 @@ const props = defineProps({
   declarative: { type: Boolean, default: false },
   /* 父级选择器体检结果 {ok, message}；无错时为 null/undefined。判定在后端，本组件不自己发请求。 */
   lintError: { type: Object, default: null },
+  /* 「验一下」的源草稿组装函数（可选）：父级给得出完整种子/抓取条件时才传；null = 不渲染按钮。 */
+  verifyDraft: { type: Function, default: null },
 })
 const emit = defineEmits(['update:modelValue'])
 

@@ -2208,6 +2208,188 @@ class TestPreviewSelectorHits:
             ["selector", "title_selector", "content_selector", "attachment_selector"]
 
 
+# ───────────────────────── 选择器「验一下」（匹配级） ─────────────────────────
+
+class TestVerifySelectors:
+    """`POST /crawl/verify-selectors` —— 输入框旁「验一下」的后端。
+
+    与 `/preview` 的分工：预览返回整页样本与日志；本端点只回**逐键计数**（三态），
+    且缓存 key **剥掉选择器键**（改一个字再点必须复用样本页）。
+    """
+
+    URL = "/api/v1/crawl/verify-selectors"
+
+    @pytest.fixture(autouse=True)
+    def _verify_cache_off(self, monkeypatch):
+        """默认禁缓存：真实 Redis 快照跨用例复用会让 run_crawl 桩不再被调、断言静默落空。"""
+        import octoever.crawl.routes as _routes
+        monkeypatch.setattr(_routes, "verify_cache_get", lambda key: None)
+        monkeypatch.setattr(_routes, "verify_cache_set", lambda *a, **k: False)
+
+    @staticmethod
+    def _default_samples(stats):
+        stats["fetched"] = 2
+        stats["first_html"] = ('<ul><li class="item"><a href="/a">A</a></li>'
+                               '<li class="item"><a href="/b">B</a></li></ul>')
+        stats["first_url"] = "https://example.com/list"
+        stats["detail_html"] = ('<html><body><h2 class="t">标题</h2>'
+                                '<div class="content"><a href="/a.pdf">甲.pdf</a></div></body></html>')
+        stats["detail_url"] = "https://example.com/a"
+
+    def _verify(self, monkeypatch, parse, stats_writer=None, **over):
+        """发一次校验。`stats_writer` 缺省 = 列表页 + 详情页两份样本齐全；
+        传 `lambda s: None` = 引擎什么样本页都没抓到。"""
+        writer = self._default_samples if stats_writer is None else stats_writer
+        async def fake_run(*a, **kw):
+            writer(kw["stats"])
+            return [{"_url": "https://example.com/a", "_title": "标题", "content": "正文"}]
+        monkeypatch.setattr("octoever.crawl.routes.run_crawl", fake_run)
+        return _client("crawl_editor").post(
+            self.URL, json=_sample_source(parse=parse, **over))
+
+    def test_three_states_hit_zero_invalid(self, _users, monkeypatch):
+        """命中 / 0 命中 / 选择器无效 三态必须分得开（None ≠ 0 是硬纪律）。"""
+        r = self._verify(monkeypatch, {
+            "selector": "li.item a",
+            "title_selector": "h2.t",
+            "content_selector": "div.nope",          # 语法合法、页面上真没有
+            "attachment_selector": BAD_UNION,        # 语法就错
+        })
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True and body["cached"] is False
+        res = body["results"]
+        assert res["selector"]["count"] == 2
+        assert res["title_selector"]["count"] == 1
+        assert res["content_selector"]["count"] == 0
+        assert res["attachment_selector"]["count"] is None
+        assert "选择器无效" in res["attachment_selector"]["error"]
+        # 0 命中是一条**结论**，不是错误：error 只放解释文案，前端据 count==0 判琥珀
+        assert "0 命中" in res["content_selector"]["error"]
+
+    def test_cache_hit_does_not_touch_site_nor_quota(self, _users, monkeypatch):
+        """缓存命中 ⇒ 完全不真抓、也**不**扣限流额度（与 /preview 的刻意反向，见端点 docstring）。"""
+        import octoever.crawl.routes as _routes
+
+        samples = {"ok": True, "fetched": 1, "list_html": "<ul><li class='item'><a href='/a'>A</a></li></ul>",
+                   "list_url": "https://example.com/list",
+                   "detail_html": '<div class="content">正文</div>',
+                   "detail_url": "https://example.com/a"}
+        monkeypatch.setattr(_routes, "verify_cache_get", lambda key: dict(samples))
+        quota = []
+        monkeypatch.setattr(_routes, "allow_preview",
+                            lambda *a, **k: quota.append(1))
+
+        async def must_not_run(*a, **kw):
+            raise AssertionError("缓存命中不应真打目标站")
+        monkeypatch.setattr(_routes, "run_crawl", must_not_run)
+
+        r = _client("crawl_editor").post(self.URL, json=_sample_source(
+            parse={"selector": "li.item a", "content_selector": "div.content"}))
+        assert r.status_code == 200
+        body = r.json()
+        assert body["cached"] is True
+        assert body["results"]["selector"]["count"] == 1
+        assert body["results"]["content_selector"]["count"] == 1
+        assert quota == [], "缓存命中不得消耗预览额度"
+
+    def test_cache_miss_writes_thin_sample_only(self, _users, monkeypatch):
+        """写缓存的必须是**瘦样本**（不含整页 payload）—— 否则每次命中都反序列化 ≤2MB。"""
+        import octoever.crawl.routes as _routes
+        written = {}
+
+        def record(key, value, ttl=None):
+            written.update(key=key, value=value)
+            return False
+        monkeypatch.setattr(_routes, "verify_cache_set", record)
+        r = self._verify(monkeypatch, {"selector": "li.item a"})
+        assert r.status_code == 200
+        assert set(written["value"]) == {"ok", "fetched", "list_html", "list_url",
+                                         "detail_html", "detail_url"}
+        assert "items" not in written["value"] and "logs" not in written["value"]
+
+    def test_rate_limited_returns_429_with_retry_after(self, _users, monkeypatch):
+        import octoever.crawl.routes as _routes
+
+        def deny(*a, **k):
+            raise _routes.RateLimitedError("试抓预览过于频繁", retry_after=17)
+        monkeypatch.setattr(_routes, "allow_preview", deny)
+        r = self._verify(monkeypatch, {"selector": "li.item a"})
+        assert r.status_code == 429
+        assert r.headers.get("Retry-After") == "17"
+
+    def test_timeout_returns_ok_false(self, _users, monkeypatch):
+        import asyncio
+        import octoever.crawl.routes as _routes
+        monkeypatch.setattr(_routes, "_PREVIEW_TIMEOUT_SECONDS", 0.01)
+
+        async def slow(*a, **kw):
+            await asyncio.sleep(5)
+        monkeypatch.setattr(_routes, "run_crawl", slow)
+        r = _client("crawl_editor").post(self.URL, json=_sample_source(parse={"selector": "li.item a"}))
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is False and body["cached"] is False
+        assert "超时" in body["message"]
+
+    def test_exception_returns_ok_false(self, _users, monkeypatch):
+        async def boom(*a, **kw):
+            raise RuntimeError("fetch exploded")
+        monkeypatch.setattr("octoever.crawl.routes.run_crawl", boom)
+        r = _client("crawl_editor").post(self.URL, json=_sample_source(parse={"selector": "li.item a"}))
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is False and "fetch exploded" in body["message"]
+
+    def test_viewer_forbidden(self, _users):
+        r = _client("crawl_viewer").post(self.URL, json=_sample_source(parse={"selector": "li.item a"}))
+        assert r.status_code == 403
+
+    def test_disabled_field_reports_not_run(self, _users, monkeypatch):
+        r = self._verify(monkeypatch, {"title_selector": "h2.t", "include_title": False})
+        row = r.json()["results"]["title_selector"]
+        assert row["count"] is None and "未勾选" in row["error"]
+
+    def test_single_page_list_selector_not_applicable(self, _users, monkeypatch):
+        """单页源没有列表阶段 ⇒ 条目选择器写「不适用」，别写成"重试"（那是让用户做无用功）。"""
+        def detail_only(stats):   # 单页源的种子直接进详情阶段，引擎不会留下列表页样本
+            stats["detail_html"] = '<div class="content">正文</div>'
+            stats["detail_url"] = "https://example.com/a"
+        r = self._verify(monkeypatch, {"selector": "li.item a"}, stats_writer=detail_only,
+                         type="single_page")
+        row = r.json()["results"]["selector"]
+        assert row["count"] is None and "不适用" in row["error"]
+
+    def test_fields_only_when_selector_present(self, _users, monkeypatch):
+        r = self._verify(monkeypatch, {
+            "fields": [{"name": "作者", "selector": "span.author"},
+                       {"name": "空字段", "selector": ""}],
+        })
+        res = r.json()["results"]
+        assert "fields.0" in res and res["fields.0"]["count"] == 0
+        assert "fields.1" not in res, "空选择器不该出现（输入框旁本来就没有可点的按钮）"
+
+    def test_verify_cache_key_strips_selectors_only(self):
+        """key 口径：选择器键剥掉（改一个字复用样本页）；抓取/解析结构键保留（否则拿旧样本骗人）。"""
+        from octoever.crawl.preview_cache import verify_cache_key
+
+        def key(parse):
+            return verify_cache_key("default", "crawl_editor",
+                                    {"type": "list_page", "seeds": ["https://example.com/l"],
+                                     "parse": parse}, 3, "")
+
+        base = {"selector": "li.item a", "title_selector": "h2.t", "pagination": ""}
+        assert key(base) == key({**base, "selector": "li.item b"})
+        assert key(base) == key({**base, "title_selector": "h3.t"})
+        # 结构键变了 ⇒ 样本页会变 ⇒ 必须换 key
+        assert key(base) != key({**base, "data_path": "$.data.list"})
+        assert key(base) != key({**base, "pagination": "index_{n}.html"})
+        # 自定义字段：只剥 selector，字段名/类型仍在 key 里
+        f1 = {**base, "fields": [{"name": "作者", "selector": "span.a", "type": "text"}]}
+        assert key(f1) == key({**base, "fields": [{"name": "作者", "selector": "span.b", "type": "text"}]})
+        assert key(f1) != key({**base, "fields": [{"name": "来源", "selector": "span.a", "type": "text"}]})
+
+
 # ───────────────────────── 目标表名（落库） ─────────────────────────
 
 class TestTargetTableName:

@@ -169,7 +169,8 @@
                 ⚠ 本站点有 <b>{{ linkedCount }}</b> 个关联采集源 —— 本层<b>非空</b>的解析键（正文 / 标题 / 列表选择器…）
                 运行时无条件盖过它们的源级同键配置；<b>采集源那边改了也不会生效</b>，要放开请把本层对应项清空。
               </div>
-              <LedgerParseEditor v-model="form.parse_default" :overrides-source="linkedCount > 0" />
+              <LedgerParseEditor v-model="form.parse_default" :overrides-source="linkedCount > 0"
+                                 :verify-draft="siteVerifyDraft" />
               <div class="form-hint" style="color:var(--c-hint);font-size:11.5px;margin-top:6px">
                 作用：① 归属该站的采集源运行时<b>按键继承</b>——生效优先级：入口链接「独立解析覆盖」&gt; 本站此「解析默认」&gt; 采集源显式填写（采集源只对本站点与覆盖都没声明的键生效）；上方「最大抓取列表页 / 内容提取配置（默认抓取字段 · 自定义字段）」同样声明式覆盖对应键（开关未点过 = 不声明、跟随源级；勾或取消勾才落键，可「撤销本层开关声明」回到不声明）。② 跨站「栏目装配」按该站生成一条解析规则随源携带——只带结构键（正文/标题/列表），列表预算·默认抓取字段·自定义字段不装入规则快照（运行时读台账/源级）。自定义字段此层仅在源级无自写字段时补入，源级自写优先。
               </div>
@@ -249,7 +250,8 @@
                   </div>
                   <!-- v0.49.1 入口链接级解析覆盖（同详情抽屉编辑面；行对象带 parse_override，保存经 syncUrls 落库） -->
                   <div class="full">
-                    <ParseOverrideField v-model="lk.parse_override" :seed="lk.url || ''" />
+                    <ParseOverrideField v-model="lk.parse_override" :seed="lk.url || ''"
+                                        :verify-draft="entryVerifyDraft(lk)" />
                   </div>
                 </div>
                 <button class="btn btn-ghost btn-icon hover-red" title="删除入口链接" aria-label="删除入口链接" @click="removeLink(i)"><span v-html="app.icons.trash"></span></button>
@@ -300,6 +302,7 @@ import ParseOverrideField from './ParseOverrideField.vue'  // v0.49.1 入口链�
 import LedgerParseEditor from './LedgerParseEditor.vue'  // v0.50 台账层解析编辑器（卡③ 与 入口覆盖 共用内芯，含 max_pages/include/fields）
 import { lpBlank, lpFill, lpClean, lpSaveIssues } from '../utils/parseProfile.js'  // v0.50 编辑形态↔规范形态转换（替换本地 pdBlank/poBlank/poFill 三镜像）
 import { revealFieldError, blinkEl } from '../utils/fieldError.js'  // 就地错误：后端域名守卫(重复/形状/内网/黑名单) → 切步定位红闪（无 toast）
+import { buildVerifyDraft, pickSiteSample } from '../utils/selectorVerify.js'  // 「验一下」草稿组装（与本文件同层的抽屉共用同一套判断）
 
 const props = defineProps({
   ds: { type: Object, default: null },
@@ -409,6 +412,26 @@ function addLink() {
   links.value.push({ key: 'lk_' + (++linkSeq), id: '', url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '', col_type: '', parse_override: lpBlank(), _err: '' })
 }
 function removeLink(i) { links.value.splice(i, 1) }
+
+/* ── 选择器「验一下」（匹配级，v0.1xx）────────────────────────────────────────────
+   台账层编辑器（站点「解析默认」/ 入口链接「独立解析覆盖」）本身只有一个 parse 片段，而
+   `/crawl/verify-selectors` 要完整源形状（type/seeds/…）。站点层是唯一知道「拿哪条入口链接当
+   样本页」的一层 ⇒ 草稿在这里组装，规则（类型映射 / 无样本即 null / api 不给按钮）收在
+   utils/selectorVerify.js::buildVerifyDraft，与抽屉那份共用同一套判断。 */
+const _verifyCtx = () => ({
+  name: form.value.name,
+  domain: form.value.domain,
+  extraDomains: form.value.extra_domains,
+  unrestrictedDomains: form.value.unrestricted_domains,
+})
+
+/* 站点「解析默认」：样本页 = pickSiteSample 选出的那条启用入口 */
+const siteVerifyDraft = () =>
+  buildVerifyDraft({ ..._verifyCtx(), entry: pickSiteSample(links.value), parse: form.value.parse_default })
+
+/* 入口链接「独立解析覆盖」：样本页 = 这一条链接自己 */
+const entryVerifyDraft = lk => () =>
+  buildVerifyDraft({ ..._verifyCtx(), entry: lk, parse: lk.parse_override })
 
 /* v0.47+ 栏目类型（col_type）建议：后端词表 dsStore.colTypeVocab + 本预设已标值
    （词表未载入 / 词条被删时，编辑存量行仍能选中原值）——ColTypeField 自绘下拉仅建议，可自填新值 */

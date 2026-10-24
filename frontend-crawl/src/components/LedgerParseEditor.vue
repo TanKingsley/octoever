@@ -18,6 +18,7 @@
       <div class="form-group">
         <label class="form-label"><span>条目选择器</span></label>
         <input class="form-input mono" :class="{ 'is-bad': lint.errors.selector }" v-model="m.selector" placeholder="CSS 或 XPath（// 开头）" />
+        <SelectorVerifyButton v-if="verifyDraft" :draft="verifyDraft" field-key="selector" :value="m.selector" />
         <div class="form-hint" style="color:var(--c-hint);font-size:11.5px">列表页条目链接，如 <code>ul.list li.item a</code>；JSON 列表接口源请用「列表数据路径」</div>
         <div v-if="lint.errors.selector" class="sel-hint" :class="{ warn: lint.errors.selector.ok }">{{ lint.errors.selector.message }}</div>
       </div>
@@ -112,6 +113,7 @@
           <input class="form-input mono" :class="{ 'is-bad': lint.errors.title_selector }" v-model="m.title_selector" placeholder="留空 = 不设本层默认" />
           <span v-if="overridesSource" class="ce-fb ce-fb-ovr">盖过源级（本层非空即无条件覆盖归属采集源的同键）</span>
           <span v-else class="ce-fb">随源级（源级留空才自动取 <code>&lt;title&gt;</code> → 首个 h1）</span>
+          <SelectorVerifyButton v-if="verifyDraft" class="sel-verify-row" :draft="verifyDraft" field-key="title_selector" :value="m.title_selector" />
           <!-- 跨列占满整行（.ce-row 是 4 列 grid）→ 提示紧跟本行、不被挤进第 5 格 -->
           <div v-if="lint.errors.title_selector" class="sel-hint" :class="{ warn: lint.errors.title_selector.ok }">{{ lint.errors.title_selector.message }}</div>
         </div>
@@ -123,6 +125,7 @@
           <input class="form-input mono" :class="{ 'is-bad': lint.errors.content_selector }" v-model="m.content_selector" placeholder="留空 = 不设本层默认" />
           <span v-if="overridesSource" class="ce-fb ce-fb-ovr">盖过源级（本层非空即无条件覆盖归属采集源的同键）</span>
           <span v-else class="ce-fb">随源级（源级留空则整页正文兜底）</span>
+          <SelectorVerifyButton v-if="verifyDraft" class="sel-verify-row" :draft="verifyDraft" field-key="content_selector" :value="m.content_selector" />
           <div v-if="lint.errors.content_selector" class="sel-hint" :class="{ warn: lint.errors.content_selector.ok }">{{ lint.errors.content_selector.message }}</div>
         </div>
         <div class="ce-note" :class="{ off: flagsOff }">{{ flagNote }}</div>
@@ -148,7 +151,7 @@
           <div class="ce-sub ce-sub-t">附件正文
             <span class="ce-sub-h">（详情页正文是 PDF/Word 文档时，下载并抽文本）</span>
           </div>
-          <AttachmentFields v-model="m" declarative :lint-error="lint.errors.attachment_selector" />
+          <AttachmentFields v-model="m" declarative :lint-error="lint.errors.attachment_selector" :verify-draft="verifyDraft" />
         </div>
 
         <div class="ce-sub ce-sub-t">自定义字段 <span class="ce-sub-h">（可选 · 多字段完全自定义）</span></div>
@@ -177,6 +180,7 @@
             <input class="form-input" :class="{ 'is-bad': fieldSelErrs[i] }" v-model="f.selector" placeholder="CSS 或 XPath（// 开头）" />
             <button type="button" class="pf-del" title="删除该字段" @click="removeField(i)">×</button>
           </div>
+          <SelectorVerifyButton v-if="verifyDraft" class="sel-verify-row" :draft="verifyDraft" :field-key="`fields.${i}`" :value="f.selector" />
           <div v-if="nameIssues[i]" class="pf-rowerr">{{ nameIssues[i] }}</div>
           <!-- 与字段名红字**分行**：两者结论不同、级别也可能不同（名=必错，选择器=可仅为警告），
                合成一行就得二选一取色。同键双错时两行都出，各自说各自的事。 -->
@@ -193,6 +197,7 @@ import { computed, watch } from 'vue'
 import { useSourceStore } from '../stores/sources.js'
 import { useAppStore } from '../stores/app.js'
 import { createSelectorLinter } from '../utils/selectorLint.js'
+import SelectorVerifyButton from './SelectorVerifyButton.vue'  // 「验一下」：显式点击的匹配级校验（草稿由父级组装）
 import PaginationPreview from './PaginationPreview.vue'  // 分页模板配置期预览（v0.64）：判定在后端
 import AttachmentFields from './AttachmentFields.vue'  // 附件正文字段块（v0.65）：与采集源表单共用同一份，含 declarative 声明式语义
 import LinkUrlPreview from './LinkUrlPreview.vue'  // 链接正则配置期体检（v0.85）：判定同样在后端，前端只渲染
@@ -208,6 +213,10 @@ const props = defineProps({
      分页模板只有配上具体种子 URL 才有意义（河南那套 `index_{n-1}.html` 正配在入口链接覆盖里）。
      站点「解析默认」没有单一 seed，留空 → 预览自隐。 */
   seed: { type: String, default: '' },
+  /* 「验一下」（匹配级）的源草稿组装函数（可选）：父级拿得到种子/抓取条件时传；null = 四个按钮全自隐。
+     本组件**不自己组装草稿** —— 台账层只有一个 parse 片段，而 `/verify-selectors` 要完整源形状
+     （type/seeds/fetch…），拼错形状会静默抓错页。组装归父级，与 AttachmentFields 的 verifyDraft 同一条链。 */
+  verifyDraft: { type: Function, default: null },
 })
 const emit = defineEmits(['update:modelValue'])
 

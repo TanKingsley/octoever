@@ -575,6 +575,7 @@
               <div class="form-group full">
                 <label class="form-label">条目选择器</label>
                 <input class="form-input" :class="{ 'is-bad': selLint.errors.selector }" v-model="form.parse.selector" placeholder="CSS 或 XPath（// 开头）" />
+                <SelectorVerifyButton :draft="verifyDraft" field-key="selector" :value="form.parse.selector" />
                 <div class="field-note" style="color:var(--c-hint);font-size:11.5px">如 ul.list li.item a · 或 //a[contains(@class,'item')]</div>
                 <div v-if="selLint.errors.selector" class="sel-hint" :class="{ warn: selLint.errors.selector.ok }">{{ selLint.errors.selector.message }}</div>
               </div>
@@ -611,6 +612,7 @@
                   <span class="ce-name">标题</span>
                   <input class="form-input mono" :class="{ 'is-bad': selLint.errors.title_selector }" v-model="form.parse.title_selector" placeholder="留空 = 自动取 &lt;title&gt;" />
                   <span class="ce-fb">自动取 <code>&lt;title&gt;</code> → 首个 h1</span>
+                  <SelectorVerifyButton class="sel-verify-row" :draft="verifyDraft" field-key="title_selector" :value="form.parse.title_selector" />
                   <!-- 跨列占满整行（.ce-row 是 4 列 grid）→ 提示紧跟本行 -->
                   <div v-if="selLint.errors.title_selector" class="sel-hint" :class="{ warn: selLint.errors.title_selector.ok }">{{ selLint.errors.title_selector.message }}</div>
                 </div>
@@ -621,6 +623,7 @@
                   <span v-else class="ce-na">接口返回体原文</span>
                   <span class="ce-fb" v-if="form.type !== 'api'">整页兜底（含导航 / 页脚）</span>
                   <span class="ce-fb" v-else>无选择器可配</span>
+                  <SelectorVerifyButton v-if="form.type !== 'api'" class="sel-verify-row" :draft="verifyDraft" field-key="content_selector" :value="form.parse.content_selector" />
                   <div v-if="selLint.errors.content_selector" class="sel-hint" :class="{ warn: selLint.errors.content_selector.ok }">{{ selLint.errors.content_selector.message }}</div>
                 </div>
                 <!-- Jpage 政务模板：列表数据在页面 `<script type="text/xml">` 的内嵌 XML 里，原始 HTML 没有
@@ -693,6 +696,7 @@
                       <input class="form-input" :class="{ 'is-bad': parseFieldSelIssues[i] }" v-model="f.selector" placeholder="CSS 或 XPath（// 开头）" />
                       <button type="button" class="pf-del" title="删除该字段" @click="removeParseField(i)">×</button>
                     </div>
+                    <SelectorVerifyButton class="sel-verify-row" :draft="verifyDraft" :field-key="`fields.${i}`" :value="f.selector" />
                     <div v-if="parseFieldNameIssues[i]" class="pf-rowerr">{{ parseFieldNameIssues[i] }}</div>
                     <!-- 与字段名红字**分行**：两者结论不同、级别也可能不同（名=必错，选择器=可仅为警告） -->
                     <div v-if="parseFieldSelIssues[i]" class="sel-hint" :class="{ warn: parseFieldSelIssues[i].ok }">{{ parseFieldSelIssues[i].message }}</div>
@@ -721,7 +725,7 @@
                     <span v-else class="ce-ovr-fb">（与源级同值，当前无影响）</span>
                   </div>
                 </template>
-                <AttachmentFields v-model="form.parse" :lint-error="selLint.errors.attachment_selector" />
+                <AttachmentFields v-model="form.parse" :lint-error="selLint.errors.attachment_selector" :verify-draft="verifyDraft" />
               </div>
 
               <template v-if="form.type === 'list_page'">
@@ -1194,6 +1198,7 @@ import { rejectToastMsg } from '../utils/rejectMsg.js'  // 多项未通过时 to
 import { DEFAULT_UA } from '../ua.js'  // 默认 UA 唯一事实源（真实浏览器 UA）
 import { FIELD_SPECS, parseSpec, composeSpec, seedFieldParams, fieldNameIssue, lpDeclaredCount, lpMeaningful, parseOverrideDiff, PARSE_KEY_LABELS, presetUrlsOf, seedEmptyNote, _minCharsOf, _reqMethodOf, _reqBodyOf, ATTACHMENT_MIN_CHARS_DEFAULT, ATTACHMENT_MODE_LABELS, ATTACHMENT_MODES, REQUEST_METHOD_LABELS } from '../utils/parseProfile.js'  // _minCharsOf/ATTACHMENT_MIN_CHARS_DEFAULT/ATTACHMENT_MODES：附件阈值夹紧与档位白名单（v0.63/v0.66）与后端同源一份；_reqMethodOf/_reqBodyOf：请求形态成对归一（v0.67）  // v0.50 字段类型工具集中（LedgerParseEditor 同源）；lpDeclaredCount/lpMeaningful 供台账继承提示；parseOverrideDiff/PARSE_KEY_LABELS 供「本卡被站点接管」逐键标注（v0.53）；presetUrlsOf/seedEmptyNote 供预设栏目列表与空态文案（区分「没有」与「全停用」）
 import { createSelectorLinter } from '../utils/selectorLint.js'  // 选择器语法体检（行内）：判定在后端，与 LedgerParseEditor 同源同措辞
+import SelectorVerifyButton from './SelectorVerifyButton.vue'  // 「验一下」：匹配级校验（显式点击，会真打目标站）
 import AttachmentFields from './AttachmentFields.vue'
 import HandoffPanel from './HandoffPanel.vue'  // ⑦ 下游联动：与采集源详情卡共用一份（⛔ 别在两处各写一套状态文案）  // 附件正文字段块（v0.65）：与台账层共用同一份（原先两边各一份拷贝、文案已分叉）
 
@@ -1660,6 +1665,42 @@ const parseFieldSelIssues = computed(() =>
    immediate：编辑已有源时打开即带值（挂载前填好），不加则要等用户动一下才出提示。
    全空时 payload 为空 → 连请求都不发。 */
 watch(() => JSON.stringify(selLintMap()), () => selLint.schedule(selLintMap()), { immediate: true })
+
+/* 「验一下」的源草稿（实打目标站，显式点击才调）。与 `buildPayload()` 刻意分开：
+   后者会跑必填/SSRF 校验并就地闪错误 —— 点一下「验一下」不该被整张表单的必填项绑架。
+   这里只带**影响抓取结果**的字段；没有种子 = 没有样本页可验，返回 null（按钮自隐）。 */
+function verifyDraft() {
+  const seeds = lst(form.seeds)
+  if (!seeds.length) return null
+  const loginUrl = form.fetch.login_url.trim()
+  let loginForm = {}
+  if (loginUrl && form.fetch.login_form.trim()) {
+    try { loginForm = JSON.parse(form.fetch.login_form) } catch (e) { loginForm = {} }
+  }
+  return {
+    type: form.type,
+    seeds,
+    allowed_domains: lst(form.allowed_domains),
+    data_source_id: (form.data_source_id || '').trim(),
+    link_mode: form.link_mode || '',
+    respect_robots: form.respect_robots,
+    user_agent: form.user_agent.trim() || DEFAULT_UA,
+    fetch: {
+      timeout: Number(form.fetch.timeout) || 15,
+      retry: Number(form.fetch.retry) || 0,
+      proxy: form.fetch.proxy.trim(),
+      proxies: lst(form.fetch.proxies),
+      cookies: form.fetch.cookies || '',
+      headers: form.fetch.headers || '',
+      render: form.fetch.render.trim(),
+      render_scope: form.fetch.render_scope || 'all',
+      render_wait: form.fetch.render_wait,
+      legacy_tls: !!form.fetch.legacy_tls,
+      login: loginUrl ? { url: loginUrl, form: loginForm } : {},
+    },
+    parse: form.parse,
+  }
+}
 
 /* 从模板载入：合并模板结构预设到表单（种子/域名留空待用户填入真实目标） */
 function applyTemplate(t) {

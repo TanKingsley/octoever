@@ -212,7 +212,8 @@
               <b>新增入口链接</b>
               <span class="hint muted">保存后写入本站入口链接；栏目类型新值会自动并入词表建议</span>
             </div>
-            <UrlLinkEditor :form="urlForm" :col-options="colTypeOptions" :templates="srcStore.templates" :missing="urlMissing" />
+            <UrlLinkEditor :form="urlForm" :col-options="colTypeOptions" :templates="srcStore.templates" :missing="urlMissing"
+                                      :verify-draft="urlVerifyDraft" />
             <div class="url-edit-foot">
               <button class="btn" :disabled="urlBusy" @click="cancelUrlEdit">取消</button>
               <button class="btn btn-primary" :disabled="urlBusy" @click="saveUrl">
@@ -258,7 +259,8 @@
               <!-- 行内展开编辑（取代居中弹窗）：仅被编辑的该行原地展开字段区，其余行保持可见可点 -->
               <template v-if="isRowEditing(u)">
                 <div class="url-edit-sep"></div>
-                <UrlLinkEditor :form="urlForm" :col-options="colTypeOptions" :templates="srcStore.templates" :missing="urlMissing" />
+                <UrlLinkEditor :form="urlForm" :col-options="colTypeOptions" :templates="srcStore.templates" :missing="urlMissing"
+                                      :verify-draft="urlVerifyDraft" />
                 <div class="url-edit-foot">
                   <span class="muted" style="font-size:11px;margin-right:auto">正在编辑该入口链接 —— 保存后列表即更新</span>
                   <button class="btn" :disabled="urlBusy" @click="cancelUrlEdit">取消</button>
@@ -409,6 +411,7 @@ import UrlLinkEditor from './UrlLinkEditor.vue'  // 入口链接字段网格（�
 import InlineErr from './InlineErr.vue'
 import { lpBlank, lpFill, lpSaveIssues } from '../utils/parseProfile.js'  // v0.50 解析覆盖编辑形态（替换本地 poBlank/poFill 镜像）
 import { cascadeNoteText } from '../utils/cascadeNote.js'  // 入口链接改/删 → 级联到采集源种子的行内说明（告知型，不 toast）
+import { buildVerifyDraft } from '../utils/selectorVerify.js'  // 选择器「验一下」草稿（与站点表单共用同一套规则）
 
 const props = defineProps({ id: { type: String, default: '' }, initialTab: { type: String, default: 'info' } })
 const emit = defineEmits(['close'])
@@ -459,6 +462,20 @@ const impErr = useActionError()
 
 const ds = computed(() => dsStore.dataSources.find(d => d.id === props.id) || dsDetail.value || null)
 const urls = computed(() => (ds.value && ds.value.urls) || [])
+
+/* 选择器「验一下」（匹配级）：样本页 = **正在编辑的这条入口链接**（含刚敲还没保存的 URL —— 探测不落库，
+   这正是它比「先存再抓」有用的地方）。规则与站点表单共用 buildVerifyDraft。 */
+function urlVerifyDraft() {
+  const d = ds.value
+  return buildVerifyDraft({
+    name: d && d.name,
+    domain: d && d.domain,
+    extraDomains: d && d.extra_domains,
+    unrestrictedDomains: !!(d && d.unrestricted_domains),
+    entry: urlForm.value,
+    parse: urlForm.value.parse_override,
+  })
+}
 
 /* v0.47 栏目类型（col_type）：全局建议词 = 后端词表 dsStore.colTypeVocab（有序、可集中管理）
    + 本站已标注值（词表未载入 / 词条被删时兜底，保证打标自由文本仍可选中）——编辑下拉 / 列表筛选用 */

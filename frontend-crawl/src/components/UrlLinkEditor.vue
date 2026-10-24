@@ -46,7 +46,7 @@
     </div>
     <!-- v0.49.1 入口链接级解析覆盖：新增卡 / 行内编辑共用（form.parse_override 由父级 urlForm 保证存在） -->
     <div class="url-edit-po">
-      <ParseOverrideField v-model="form.parse_override" :seed="form.url || ''" />
+      <ParseOverrideField v-model="form.parse_override" :seed="form.url || ''" :verify-draft="verifyDraft" />
     </div>
   </div>
 </template>
@@ -62,6 +62,9 @@ const props = defineProps({
   colOptions: { type: Array, default: () => [] },  // 栏目类型建议词（词表 ∪ 本站实标）
   templates: { type: Array, default: () => [] },   // 关联模板目录（血缘下拉）
   missing: { type: [Boolean, String], default: false },  // URL 就地错误：真值→红框；字符串→额外就地文案
+  /* 「验一下」草稿组装函数（可选）：由父级（详情抽屉）给 —— 只有它知道本站域名范围；
+     本组件只做透传，null 时按钮自隐。 */
+  verifyDraft: { type: Function, default: null },
 })
 /* missing 为字符串时展示就地文案（URL 非空但非法，如非 http(s)） */
 const missingText = computed(() => (typeof props.missing === 'string' ? props.missing : ''))

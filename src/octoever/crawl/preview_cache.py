@@ -22,6 +22,13 @@ import json
 from typing import Any
 
 PREFIX = "crawl:preview:v1:"
+# 「验一下」（匹配级选择器校验）独立命名空间：key **剥掉选择器键** —— 用户改一个字再点
+# 必须能复用同一批样本页（否则每改一次都真打目标站，特性等于不可用）。
+VERIFY_PREFIX = "crawl:verify:v1:"
+
+# 与 routes._PREVIEW_SEL_KEYS 同集合。刻意只列键名、不 import 路由模块（会成环）：
+# 新增选择器键时两处都要加（routes 里那条注释已互指）。
+_SELECTOR_KEYS = ("selector", "title_selector", "content_selector", "attachment_selector")
 
 
 def _norm(v: Any) -> Any:
@@ -98,5 +105,52 @@ def preview_cache_get(key: str) -> Any | None:
 
 def preview_cache_set(key: str, value: Any, ttl: int | None = None) -> bool:
     """写缓存（ttl 缺省用 settings.redis_snapshot_cache_ttl=300s）；不可用 no-op 返回 False。"""
+    from ..utils.redis_client import cache_set
+    return cache_set(key, value, ttl=ttl)
+
+
+def strip_selector_keys(parse: Any) -> Any:
+    """剥掉 `parse` 里**只影响计数、不影响抓取**的选择器键。
+
+    🔴 剥的边界必须与 `_stable_config` 里保留的键逐项对齐（方案 §3.4）：
+    - 剥：`_SELECTOR_KEYS` 四个 + `fields[].selector`；
+    - 留：`embedded_list` / `data_path` / `url_field` / `html_under_json` / `pagination` /
+      `max_pages` / `include_title` / `include_content` —— 它们决定**能不能拿到详情页样本**，
+      剥掉会拿旧样本骗人（如 `data_path` 改了却复用旧详情页）。
+    """
+    if not isinstance(parse, dict):
+        return parse
+    out = {k: v for k, v in parse.items() if k not in _SELECTOR_KEYS}
+    fields = out.get("fields")
+    if isinstance(fields, list):
+        out["fields"] = [
+            {k: v for k, v in f.items() if k != "selector"} if isinstance(f, dict) else f
+            for f in fields
+        ]
+    return out
+
+
+def verify_cache_key(tenant_id: str, username: str, req: dict,
+                     fetch_limit: int | None, render_mode: str) -> str:
+    """「验一下」的稳定 key：抓取条件 + **剥掉选择器键的 parse**。
+
+    与 `cache_key` 的唯一区别就是 parse 先过 `strip_selector_keys`。抓取侧字段（seeds /
+    fetch / 会话 / 渲染）全部保留 —— 换用户、换代理、换渲染方式拿到的 HTML 都不同。
+    """
+    req2 = dict(req or {})
+    req2["parse"] = strip_selector_keys(req2.get("parse"))
+    cfg = _stable_config(tenant_id, username, req2, fetch_limit, render_mode)
+    raw = json.dumps(cfg, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    return VERIFY_PREFIX + hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def verify_cache_get(key: str) -> Any | None:
+    """命中返回上次的**瘦样本**（dict），未命中 / Redis 不可用返回 None。"""
+    from ..utils.redis_client import cache_get
+    return cache_get(key)
+
+
+def verify_cache_set(key: str, value: Any, ttl: int | None = None) -> bool:
+    """写瘦样本缓存；ttl 语义同 `preview_cache_set`。"""
     from ..utils.redis_client import cache_set
     return cache_set(key, value, ttl=ttl)
