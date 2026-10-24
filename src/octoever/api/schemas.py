@@ -402,6 +402,9 @@ class DashboardOut(BaseModel):
     # NL2SQL 质量（评估集 / 最近回放 / 趋势）。⚠️ 默认空 dict：表未建或没跑过评估时
     # 前端按「还没跑过」渲染，⛔ 别让整页因为这一块 500。
     nl2sql_eval: dict[str, Any] = {}
+    # P1-4 慢查询 / 拒绝量。形状：{"execution": {...}, "cost_guard": {...}}。
+    # ⚠️ 两块都是**进程内**计数（重启清零），前端必须把这句话显示出来。
+    perf: dict[str, Any] = {}
 
 
 # ---- Conversation ----

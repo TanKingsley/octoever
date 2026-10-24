@@ -44,6 +44,18 @@ async def dashboard(request: Request):
     except Exception as e:  # noqa: BLE001
         logger.warning(f"NL2SQL 质量块不可用: {e}")
         data["nl2sql_eval"] = {"available": False}
+    # P1-4 慢查询 / 拒绝量：耗时原先只在 Prometheus Histogram 里，大盘读不到。
+    # 同样 fail-soft —— 采样模块出问题不该让运维大盘整页 500。
+    try:
+        from ..utils import query_perf
+        from ..utils import query_cost_guard_metrics as _qcg
+        data["perf"] = {
+            "execution": query_perf.snapshot(tenant_id),
+            "cost_guard": _qcg.snapshot(tenant_id),
+        }
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"慢查询/拒绝量块不可用: {e}")
+        data["perf"] = {"available": False}
     return DashboardOut(**data)
 
 

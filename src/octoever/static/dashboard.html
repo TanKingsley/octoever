@@ -43,6 +43,19 @@ main { width:100%; padding:16px 24px; min-height:calc(100vh - 60px); display:fle
 .card .label svg, .chart-box h3 svg, .btn svg { width:14px !important; height:14px !important; }
 .refresh-btn { padding:4px 14px; box-shadow:0 1px 2px rgba(0,0,0,.08); }
 .refresh-btn:hover { transform:translateY(-1px); box-shadow:0 2px 6px rgba(0,0,0,.15); }
+/* P1-4 慢查询 / 拒绝量：四枚小统计 + 一张紧凑表（复用 .chart-box 的格子，不再引图表） */
+.perf-stat { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-top:2px; }
+.perf-stat > div { display:flex; flex-direction:column; gap:2px; }
+.perf-stat b { font-size:22px; font-weight:700; line-height:1.15; }
+.perf-stat span { font-size:10px; color:var(--text-muted); }
+.perf-note { margin-top:auto; padding-top:8px; font-size:10px; color:var(--text-muted); line-height:1.5; }
+.perf-table-wrap { flex:1 1 0; min-height:0; overflow:auto; }
+.perf-table { width:100%; border-collapse:collapse; font-size:11px; }
+.perf-table th { position:sticky; top:0; background:var(--surface); color:var(--text-muted); font-weight:500; text-align:left; padding:4px 6px; border-bottom:1px solid var(--border); white-space:nowrap; }
+.perf-table td { padding:4px 6px; border-bottom:1px solid var(--border); vertical-align:top; }
+.perf-table td.num { white-space:nowrap; font-variant-numeric:tabular-nums; font-weight:600; }
+.perf-table td.ellip { max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.perf-table td.sql { font-family:ui-monospace,Menlo,monospace; color:var(--text-muted); max-width:520px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .refresh-btn:active { transform:translateY(0) scale(.96); }
 /* 左右换页：两屏等宽横排，整条 translateX 滑动；隐藏屏仍在正常布局里 ⇒ ECharts 量得到尺寸 */
 /* min-height 必须显式给：overflow:hidden 的 flex 项自动最小尺寸=0，窗口很矮时会把图表裁掉 */
@@ -111,6 +124,51 @@ main { width:100%; padding:16px 24px; min-height:calc(100vh - 60px); display:fle
           <div class="g-row" style="flex-grow:var(--gh2,1)">
             <div class="chart-box"><h3><span v-html="Icons.table"></span> 最常查询的表 Top 10</h3><div class="chart" id="c-tables"></div></div>
           </div>
+          <div class="h-divider"></div>
+          <!-- P1-4：耗时与拒绝量原先只在 Prometheus /metrics 里，这里是**进程内**快照。
+               ⚠️ 两块都必须把「重启清零」写在界面上，否则会被当成历史累计来读。 -->
+          <div class="g-row" style="flex-grow:1">
+            <div class="chart-box" style="flex-grow:1">
+              <h3><span v-html="Icons.code"></span> SQL 执行耗时（样本 {{ data.perf?.execution?.samples || 0 }} 次）</h3>
+              <div class="perf-stat">
+                <div><b>{{ ms(data.perf?.execution?.p50_ms) }}</b><span>P50</span></div>
+                <div><b>{{ ms(data.perf?.execution?.p95_ms) }}</b><span>P95</span></div>
+                <div><b>{{ ms(data.perf?.execution?.max_ms) }}</b><span>最慢一次</span></div>
+                <div><b :style="{color:(data.perf?.execution?.slow_count||0)>0?'var(--danger)':''}">{{ data.perf?.execution?.slow_count || 0 }}</b><span>慢查询 ≥{{ data.perf?.execution?.slow_ms || 3000 }}ms</span></div>
+              </div>
+              <div class="perf-note">{{ data.perf?.execution?.scope || '进程内（重启清零）' }} · 只统计真正执行过的 SQL（缓存命中不计入，否则 P95 会被拉低）</div>
+            </div>
+            <div class="v-divider"></div>
+            <div class="chart-box" style="flex-grow:1">
+              <h3><span v-html="Icons.alert"></span> 查询成本防护（拒绝 / 放行）</h3>
+              <div class="perf-stat">
+                <div><b>{{ data.perf?.cost_guard?.blocked || 0 }}</b><span>被拦下</span></div>
+                <div><b :style="{color:(data.perf?.cost_guard?.failopen||0)>0?'var(--warning)':''}">{{ data.perf?.cost_guard?.failopen || 0 }}</b><span>放行（防护没生效）</span></div>
+              </div>
+              <div class="perf-note">被拦 Top 表：<span v-for="(t,i) in (data.perf?.cost_guard?.blocked_by_table || [])" :key="'b'+i">{{ i ? ' · ' : '' }}{{ t.table || '—' }} {{ t.count }}</span><span v-if="!(data.perf?.cost_guard?.blocked_by_table || []).length">—</span><br>
+                🔴 「放行」涨起来＝防护看着开着其实没在拦（计划拿不到/方言不支持），查询照样成功</div>
+            </div>
+          </div>
+          <div class="h-divider"></div>
+          <div class="g-row" style="flex-grow:1.6">
+            <div class="chart-box">
+              <h3><span v-html="Icons.trending"></span> 最慢的 10 次查询</h3>
+              <div class="perf-table-wrap">
+                <table class="perf-table">
+                  <thead><tr><th>耗时</th><th>数据源</th><th>问题</th><th>SQL</th></tr></thead>
+                  <tbody>
+                    <tr v-for="(s,i) in (data.perf?.execution?.slow || [])" :key="'s'+i">
+                      <td class="num">{{ ms(s.elapsed_ms) }}</td>
+                      <td>{{ s.datasource || '—' }}</td>
+                      <td class="ellip" :title="s.question">{{ s.question || '—' }}</td>
+                      <td class="sql" :title="s.sql">{{ s.sql }}</td>
+                    </tr>
+                    <tr v-if="!(data.perf?.execution?.slow || []).length"><td colspan="4" style="text-align:center;color:var(--text-muted)">还没有超过判定线的查询</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -159,7 +217,7 @@ createApp({
   setup() {
     const Icons = window.Icons;
     const theme = ref(localStorage.getItem('nl2sql-theme') || 'light');
-    const data = reactive({ overview:{}, daily_trend:[], dialect_distribution:[], top_tables:[], annotations:{}, nl2sql_eval:{} });
+    const data = reactive({ overview:{}, daily_trend:[], dialect_distribution:[], top_tables:[], annotations:{}, nl2sql_eval:{}, perf:{} });
     const loading = ref(false);
     const lastUpdate = ref('加载中...');
     const countdown = ref(60);
@@ -196,6 +254,12 @@ createApp({
     }
 
     function fmt(v) { return v != null ? v.toLocaleString() : '0'; }
+    // 耗时展示：≥1s 换单位（`3120 ms` 不如 `3.1 s` 好读）。⚠️ null/缺块 ⇒ `—`，⛔ 不是 `0 ms`
+    // —— 「没采到样本」与「耗时 0」是两件事。
+    function ms(v) {
+      if (v == null) return '—';
+      return v >= 1000 ? (v / 1000).toFixed(1) + ' s' : Math.round(v) + ' ms';
+    }
     function colorRate(v, good, bad, invert) {
       if (v == null) return '';
       if (invert) return v <= good ? 'var(--success)' : v <= bad ? 'var(--warning)' : 'var(--danger)';
@@ -405,7 +469,7 @@ createApp({
     watch(theme, () => renderCharts());
 
     return { Icons, theme, data, sysInfo, canAnnotate, loading, lastUpdate, countdown, autoRefresh,
-             page, pages, goPage, toggleTheme, load, fmt, colorRate, fmtUptime };
+             page, pages, goPage, toggleTheme, load, fmt, ms, colorRate, fmtUptime };
   }
 }).mount('#app');
 </script>

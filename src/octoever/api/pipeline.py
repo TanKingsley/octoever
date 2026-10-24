@@ -19,6 +19,7 @@ from ..llm.base import GenerationResult
 from ..llm.langchain_agent import LangChainSQLAgent
 from ..db.db_profile import get_db_profile
 from ..db.executor import SQLExecutor
+from ..utils import query_perf
 from ..metrics_business import (
     cache_lookup as _bm_cache,
     execution as _bm_execution,
@@ -1186,6 +1187,11 @@ async def run_pipeline(
             logger.info(f"[{request_id}] Step 7/8 — 执行完成 ({row_count} rows{' truncated' if truncated else ''}, {time.perf_counter()-t7:.2f}s)")
             # execution 阶段观测（B6）
             _bm_stage_duration(tenant_id, "execution", (time.perf_counter() - t7) * 1000)
+            # P1-4 慢查询口径（进程内，运维大盘读）。🔴 记的是**原始** SQL（`gen_result.sql`），
+            # ⛔ 不是 `exec_sql` —— 后者可能带 RLS 注入的谓词，大盘没必要抄行级权限规则的细节。
+            query_perf.record(tenant_id, (time.perf_counter() - t7) * 1000,
+                              sql=gen_result.sql, datasource=datasource_id,
+                              question=getattr(req, "question", ""))
         else:
             # DML 需确认/审批 → 不是错误，标记跳过
             if exec_result.error == "DML_REQUIRES_APPROVAL":
@@ -1204,6 +1210,10 @@ async def run_pipeline(
                 logger.warning(f"[{request_id}] Step 7/8 — 执行失败: {exec_err}")
                 # execution 阶段观测（B6）：校验通过但执行失败的耗时同样计
                 _bm_stage_duration(tenant_id, "execution", (time.perf_counter() - t7) * 1000)
+                # P1-4：失败的执行同样进样本 —— 「超时 60s 报错」正是最该被看见的慢查询
+                query_perf.record(tenant_id, (time.perf_counter() - t7) * 1000,
+                                  sql=gen_result.sql, datasource=datasource_id,
+                                  question=getattr(req, "question", ""))
         # as-of 影子表清理：执行完即删，不留痕迹（失败不阻断）
         if _asof_shadows:
             try:

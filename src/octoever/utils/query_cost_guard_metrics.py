@@ -20,8 +20,25 @@
 from __future__ import annotations
 
 import logging
+import threading
 
 logger = logging.getLogger(__name__)
+
+# 🔴 进程内镜像计数（P1-4）。为什么不能直接读 Prometheus：
+# ① `prometheus_client` 缺失时上面整块是 no-op —— 那时大盘读到 0，看起来像「这个月没人被拦」；
+# ② 从 REGISTRY 反查 label 组合要在客户端侧做，形状脆。
+# ⇒ 写侧顺手记一份原始计数，读侧只读这份。⚠️ 同样**重启清零**，大盘必须显示这句话。
+_counts: dict[str, dict[tuple[str, str], int]] = {"blocked": {}, "failopen": {}}
+_counts_lock = threading.Lock()
+
+
+def _bump(bucket: str, tenant_id: str | None, key: str) -> None:
+    try:
+        with _counts_lock:
+            d = _counts[bucket]
+            d[(tenant_id or "", key or "")] = d.get((tenant_id or "", key or ""), 0) + 1
+    except Exception as e:  # noqa: BLE001
+        logger.debug("成本防护计数镜像失败: %s", e)
 
 try:
     from prometheus_client import Counter
@@ -64,7 +81,46 @@ def _inc(metric, labels: tuple[str, ...]) -> None:
 
 def record_blocked(tenant_id: str | None, table: str) -> None:
     _inc(BLOCKED, (tenant_id or "", table or ""))
+    _bump("blocked", tenant_id, table)
 
 
 def record_failopen(tenant_id: str | None, dialect: str) -> None:
     _inc(FAILOPEN, (tenant_id or "", dialect or ""))
+    _bump("failopen", tenant_id, dialect)
+
+
+def snapshot(tenant_id: str | None = None) -> dict:
+    """大盘口径的拒绝量快照。
+
+    `tenant_id` 为空 = 全平台；非空 = 只算该空间。
+    🔴 `blocked` 与 `failopen` 必须**同时**出现在返回里：只看被拦数会把
+    「防护根本没生效」读成「今天很干净」（见模块 docstring）。
+    """
+    with _counts_lock:
+        blocked = dict(_counts["blocked"])
+        failopen = dict(_counts["failopen"])
+
+    def _pick(d):
+        return {k: v for k, v in d.items() if not tenant_id or k[0] == tenant_id}
+
+    b, f = _pick(blocked), _pick(failopen)
+    return {
+        "blocked": sum(b.values()),
+        "failopen": sum(f.values()),
+        "blocked_by_table": [
+            {"table": k[1], "count": v}
+            for k, v in sorted(b.items(), key=lambda kv: kv[1], reverse=True)[:10]
+        ],
+        "failopen_by_dialect": [
+            {"dialect": k[1], "count": v}
+            for k, v in sorted(f.items(), key=lambda kv: kv[1], reverse=True)[:10]
+        ],
+        "scope": "进程内（重启清零）",
+    }
+
+
+def reset_for_tests() -> None:
+    """仅测试用：清空镜像计数。"""
+    with _counts_lock:
+        _counts["blocked"].clear()
+        _counts["failopen"].clear()
