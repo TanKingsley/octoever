@@ -969,6 +969,10 @@ def test_stdio_connection_closed_points_at_the_local_subprocess():
     assert "子进程" in text
     assert "本机" in text
     assert "该外部服务" not in text
+    # 🔴 2026-10-25 现网新增的一类死因：**包缓存损坏**也会表现成"一字未回"
+    #    （uv 中断过的安装留下「认为有效、其实缺包」的环境 ⇒ import 当场炸）。
+    #    ⛔ 别删这句 —— 没有它，管理员会把缓存问题一路查到第三方去。
+    assert ".cache/uv" in text, "没提包缓存损坏这条路（现网真踩过）"
 
 
 def test_http_connection_closed_does_not_blame_the_service_either():
@@ -1158,4 +1162,12 @@ MUTATIONS = [
              '                    or (code == CONNECTION_CLOSED and transport == "stdio"))'),
             '        return False')]),
     ], ["tests/test_mcp_ext_stdio.py::test_the_stdio_break_on_connection_closed_does_not_swallow_the_rest"]),
+
+    # S14 钉的是**文案里那条排查路径**（不是整支）：2026-10-25 现网的真因是 uv 缓存损坏，
+    # 只留"解释器 / 包没下到 / HOME"三条会把人引偏。⛔ 别拿"整支还在"当已覆盖 —— S11 管那个。
+    ("S14 stdio 文案里【包缓存损坏】那条排查路径被删掉（只剩解释器/HOME）", [
+        ("src/octoever/mcp_ext/errors.py", [(
+            '                "包没下下来、包缓存损坏（清掉子进程 HOME 下的 `.cache/uv` 让它重建）、"\n',
+            '                "包没下下来、"\n')]),
+    ], ["tests/test_mcp_ext_stdio.py::test_stdio_connection_closed_points_at_the_local_subprocess"]),
 ]
