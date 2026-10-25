@@ -120,8 +120,20 @@ try {
     t = t.replace(from, to)
     patched[key] = true
   }
-  swap("import { ref, onMounted } from 'vue'",
-       "import { ref, onServerPrefetch } from 'vue'", 'importline')
+  /* 🔴 这一处判的是「那条 `from 'vue'` 的 import 里**有** `onMounted` 并把它换掉」——
+     ⛔ 别写成逐字整行（原先是 `import { ref, onMounted } from 'vue'`）：2026-10-25 这一屏
+     多引入了 `shallowRef`（Word 预览的多 MB 字节数组），逐字串当场落空 ⇒ ① 红，
+     而 `onServerPrefetch` 未定义会让后面五条**一起红**。判据钉的是"换得掉"，不是"这行长什么样"。 */
+  {
+    const lines = t.split('\n')
+    for (let i = 0; i < lines.length && !patched.importline; i++) {
+      if (!/^\s*import\s*\{[^}]*\}\s*from\s*'vue'\s*;?\s*$/.test(lines[i])) continue
+      if (!/\bonMounted\b/.test(lines[i])) continue
+      lines[i] = lines[i].replace(/\bonMounted\b/, 'onServerPrefetch')
+      patched.importline = true
+    }
+    t = lines.join('\n')
+  }
   swap('onMounted(load)', 'onServerPrefetch(load)', 'prefetch')
   fs.writeFileSync(V, t)
   fs.writeFileSync(path.join(tmp, 'vite.config.mjs'),

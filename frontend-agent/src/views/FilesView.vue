@@ -158,8 +158,10 @@
       <div class="fl-preview">
         <div v-if="!sel" class="pv-hint">
           点左边任意一份，这里显示它的内容。<br>
-          PDF 与图片按原样显示；其余文档按文件里的文字重排（标题 / 列表 / 表格对得上，
-          字体与页边距不会一样 —— 要看原样请下载）。
+          PDF 与图片按原样显示；<b>Excel 表格按单元格排出来（带列标与行号，多张表可切换）</b>，
+          颜色、合并单元格、图表不会还原；<b>Word（.docx）按版式排出来</b>
+          （字号、段落、图片与表格对得上，分页是近似的）；其余文档按文件里的文字重排
+          （标题 / 列表 / 表格对得上，字体与页边距不会一样）—— 要看原样请下载。
         </div>
         <template v-else>
           <div class="pv-head">
@@ -187,6 +189,26 @@
           <img v-else-if="pv === 'image'" class="pv-img" :src="blobUrl" :alt="sel.filename">
           <iframe v-else-if="pv === 'pdf'" class="pv-frame" :title="sel.filename"
                   :src="app.attachmentInlineUrl(sel.conversation_id, sel.id)"></iframe>
+          <!-- 🆕 2026-10-25：Excel 三档。🔴 `sheetbad` / `sheetbig` **各自独立**，
+               ⛔ 不并进上面那条 `pv === 'error'`（字节取到了，说"读不到"是假话）、
+               也⛔ 不并进 `none`（那是"本来就没有"）。三档都排在最后那个 `v-else`
+               （文本重排）**之前** —— 排到它后面就是一段永远看不见的代码。 -->
+          <div v-else-if="pv === 'sheetbig'" class="chat-banner err" style="margin:0;">
+            <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
+            <div><b>这份表格太大，没有在页面里解析</b><br>{{ pvErr }}</div>
+          </div>
+          <div v-else-if="pv === 'sheetbad'" class="chat-banner err" style="margin:0;">
+            <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
+            <div><b>这份表格在页面里解析不了</b><br>{{ pvErr }}</div>
+          </div>
+          <SheetPreview v-else-if="pv === 'sheet'" :model="sheetModel" />
+          <!-- 🆕 2026-10-25：Word 版式预览。`docbad` 与 `sheetbad` **各自独立**：
+               一个是"排不出原样"，一个是"读不出单元格"，合起来说就是一句笼统的"解析失败"。 -->
+          <div v-else-if="pv === 'docbad'" class="chat-banner err" style="margin:0;">
+            <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
+            <div><b>这份 Word 排不出原样</b><br>{{ pvErr }}</div>
+          </div>
+          <DocxPreview v-else-if="pv === 'docx'" :bytes="docBytes" @error="onDocxError" />
           <!-- `breaks: true` 是给**纯文本**那半边的（上传件的解析产物）：markdown 默认
                把单个换行折成一个空格，纯文本那样排就成了一整坨。见脚本里那段注释。 -->
           <!-- 🆕 `v-mermaid`（2026-10-23）：导出的报告里带 Mermaid 图，预览要能直接看到，
@@ -204,7 +226,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, shallowRef, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 /* 🔴 `sizeText` **不在这里定义**：对话屏的附件 chip 显示的是同一个数，
@@ -227,6 +249,13 @@ import { onBeforeUnmount } from 'vue'
 import { renderMarkdown } from '../lib/md.js'
 // Mermaid 内联渲染（与对话屏**同一份**，见 `lib/mermaid.js` 模块头）
 import { vMermaid } from '../lib/mermaid.js'
+/* 🆕 2026-10-25：Excel 网格预览的**展示层**。它很小、且**不 import SheetJS** ⇒ 静态
+   import 没问题；真正重的是解析层 `lib/sheet.js`，那一份在 `preview()` 里**动态** import
+   （首屏体积 + SSR 烟测，两条理由见那里的注释）。 */
+import SheetPreview from '../components/SheetPreview.vue'
+/* 🆕 2026-10-25：Word 版式预览的**展示层**。同样很小（真正的重库 `docx-preview`
+   在它内部 `onMounted` 里动态 import），所以这里可以静态 import。 */
+import DocxPreview from '../components/DocxPreview.vue'
 
 const app = useAppStore()
 
@@ -272,9 +301,13 @@ let seen = false
    `loadAttachmentText`，都复用 `attachmentUrl` 拼路径）—— ⛔ 不在这一屏自己 `fetch`：
    那是同一份 URL 的第二处拼法，且会漏掉会话过期的统一处置。
 
-   ## 状态机：`none` 与 `error` **必须分开**
+   ## 状态机：`none` / `error` / `sheetbad` / `sheetbig` / `docbad` **五档不能合并**
    `''` 没选 | `loading` 在读 | `text` 重排的文字 | `image` / `pdf` 原样
-   | `none` 这一份**本来就没有**可显示的文字 | `error` **读失败**。
+   | `sheet` Excel 单元格网格 | `docx` Word 版式预览 | `none` 这一份**本来就没有**可显示的内容
+   | `error` **读失败**（字节没取到）| `sheetbad` / `docbad` **字节取到了、但解析不了**
+   | `sheetbig` **超过解析上限、刻意没解析**。
+   🔴 后两档并进 `error` 会说「读不到这份文件的内容」——那是**假话**，文件一直是好的，
+   用户据此会去重传；并进 `none` 会说"没有内容"，而它其实只是"我们没试 / 试了不行"。
    合成一档的表现同本屏上面那条（`ok=false` ≠ 没有文件）：服务端抖一下，
    界面说"这份文件是空的"，用户据此重传一遍。
    ⚠️ `sel` 存**整行对象**（⛔ 不是 id）：预览头要用行里的名字 / 大小 / 时间。
@@ -284,6 +317,14 @@ const pv = ref('')
 const pvText = ref('')
 const pvNote = ref('')
 const pvErr = ref('')
+/* Excel 网格模型（`lib/sheet.js` 的返回值）。⛔ 组件不自己解析、这里也不缓存字节 ——
+   解析完就把字节丢掉（它没有 blob URL，不需要 `releaseBlob` 那一套）。 */
+const sheetModel = ref(null)
+/* Word 的**原字节**：版式只能由 `docx-preview` 在真 DOM 里排，所以这一份必须留着
+   （与 Excel 不同 —— 那边解析完就只剩模型）。切走时由 `clearPreview` 置空。
+   🔴 `shallowRef` 不是随手写的：`ref` 会把这份 10MB 的 `Uint8Array` 包成深层响应式代理，
+   逐字节读都要过一次 Proxy —— 而它从来只整体替换、从不原地改。 */
+const docBytes = shallowRef(null)
 /* 🔴 **图片**的原字节在页面里的临时地址（PDF 那条改走同源 URL 之后**不再需要它**）。
    ⚠️ 它必须被**撤销**：一份 20MB 的附件看十遍 = 十个 20MB 挂在内存里直到刷新。
    两处调用（`preview` 开头切一份、`onBeforeUnmount` 离开这一屏），见 `releaseBlob`。 */
@@ -311,6 +352,19 @@ function clearPreview() {
   pvText.value = ''
   pvNote.value = ''
   pvErr.value = ''
+  sheetModel.value = null
+  docBytes.value = null
+}
+
+/** Word 排版失败（`DocxPreview` 报上来的）⇒ `docbad`：字节**取到了**，是内容排不出来。
+ *  ⛔ 不并进 `error`（那档说的是"读不到文件"，用户会去重传一份好的）。 */
+function onDocxError(msg) {
+  docBytes.value = null
+  const raw = String(msg || '').trim()
+  pv.value = 'docbad'
+  pvErr.value = '这份 Word 在页面里解析不了（'
+    + (raw ? raw.slice(0, 120) : '可能已损坏，或者不是真正的 .docx')
+    + '）。文件本身仍可下载。'
 }
 
 /** 重拉之后把选中态对齐到**新的那一行对象**上（`rows` 每次 `load()` 都是新对象，
@@ -340,6 +394,7 @@ async function preview(r) {
   pvText.value = ''
   pvNote.value = ''
   pvErr.value = ''
+  sheetModel.value = null
   const ext = String(r.ext || '').toLowerCase()
 
   if (ext === 'pdf') {
@@ -365,6 +420,77 @@ async function preview(r) {
       pvNote.value = '原图 —— 与下载下来的一模一样。'
       pv.value = 'image'
     } catch (e) {
+      pv.value = 'error'
+      pvErr.value = (e && e.message) || '读取失败'
+    }
+    return
+  }
+
+  /* 🆕 2026-10-25（用户：「预览只能看到文字，没有格式、位置等信息」）：Excel 走**网格**，
+     ⛔ 不走下面那条文本重排 —— 那份文本是**给模型看的**，被有损压过两次
+     （`utils/doc_parser.py`：每行 `" | "` 拼平 ⇒ 列位置没了；只取前 51 行），
+     Q&A 表头的还会被改排成问答对。⇒ 界面上要的"格式、位置"在那一份里**根本不存在**。
+     ⚠️ 解析层**动态 import**：SheetJS 是数百 KB 级。静态 import 会让**不看 Excel 的人**
+     也付这份下载；`filesview_render_smoke_check.js` 的 `vite build --ssr` 也会把这只
+     重库拖进每一次构建。
+     🔴 `.xls`（97-2003）也在这里：服务端 openpyxl **只认 xlsx** ⇒ 它今天连文字预览都
+     没有（`status != ready`）。网格这一档读的是**原字节**，顺手把它修好了。 */
+  if (ext === 'xls' || ext === 'xlsx') {
+    pv.value = 'loading'
+    try {
+      const blob = await app.attachmentBlob(r.conversation_id, r.id)
+      const bytes = new Uint8Array(await blob.arrayBuffer())
+      const mod = await import('../lib/sheet.js')
+      const model = mod.parseSheetBuffer(bytes)
+      if (!model.sheets.length) {
+        /* 工作簿里**一张表都没有**：这是"本来就没有"，⛔ 不是解析失败（同 `has_text` 那条口径）。 */
+        pvNote.value = '这一份没有可以显示的内容（工作簿里没有任何工作表）。'
+        pv.value = 'none'
+        return
+      }
+      sheetModel.value = model
+      pvNote.value = '按单元格排出来 —— 行列位置、数字与日期格式对得上；'
+        + '颜色、合并单元格、图表不会还原。要看原样请下载。'
+      pv.value = 'sheet'
+    } catch (e) {
+      if (e && e.name === 'SheetParseError') {
+        /* 🔴 分两档：`too-large` 是**没试**，其余是**试了不成** —— 两句话说的事不一样。 */
+        pv.value = e.kind === 'too-large' ? 'sheetbig' : 'sheetbad'
+        pvErr.value = e.message || '解析不了这份表格'
+      } else {
+        // 取字节那一步失败（404 / 500 / 网络）⇒ 这才是 `error`。
+        pv.value = 'error'
+        pvErr.value = (e && e.message) || '读取失败'
+      }
+    }
+    return
+  }
+
+  /* 🆕 2026-10-25：Word 走**版式预览**。服务端那份文本（`utils/doc_parser.py::_parse_docx`）
+     按正文顺序取段落、表格压成 `"a | b"` 的行 —— **标题层级、项目符号、字号全丢**，
+     而模型要的正是那份纯文字。界面要的"格式"只能读**原字节**重排。
+     ⚠️ `.doc`（97-2003）**刻意不在这里**：`docx-preview` 只认 OOXML，旧二进制格式仍走
+     下面服务端那份文本（它由 LibreOffice 降级解析）—— 硬接的话 .doc 会整类失败。
+     🔴 先判 ZIP 魔数：`.docx` 就是一个 zip。改错后缀 / 损坏的文件在**下载 51 kB 的库之前**
+     就拦下，而且能说清是哪一种不对。 */
+  if (ext === 'docx') {
+    pv.value = 'loading'
+    try {
+      const blob = await app.attachmentBlob(r.conversation_id, r.id)
+      const bytes = new Uint8Array(await blob.arrayBuffer())
+      if (!(bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b
+        && bytes[2] === 0x03 && bytes[3] === 0x04)) {
+        pv.value = 'docbad'
+        pvErr.value = '文件的内容不是一个 Word 文档（.docx 是 zip 包；后缀对、内容不对）。'
+          + '文件本身仍可下载。'
+        return
+      }
+      docBytes.value = bytes
+      pvNote.value = '按 Word 里的版式排出来 —— 字号、段落、图片与表格对得上；'
+        + '分页是近似的，和 Word 里一模一样的排版不会还原。要看原样请下载。'
+      pv.value = 'docx'
+    } catch (e) {
+      // 取字节那一步失败（404 / 500 / 网络）⇒ 这才是 `error`；排版失败由组件报上来走 `docbad`。
       pv.value = 'error'
       pvErr.value = (e && e.message) || '读取失败'
     }

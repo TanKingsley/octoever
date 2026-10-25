@@ -1030,9 +1030,24 @@ let SFC_SRC = ''
     for (const s of ['scenario_ids', 'flow_id']) {
       assert(!js.includes(s), `⑥ 🔴 产物里**没有**旧实发键 ${s}（改了一半 ⇒ 静默失效）`)
     }
-    // dist 里**不该有**第二个 js 产物（内容哈希换名 ⇒ 旧的那份必须已被清掉）
-    const files = fs.existsSync(path.join(dist, 'js')) ? fs.readdirSync(path.join(dist, 'js')) : []
-    assert(files.length === 1, `⑥ dist/js 只有 1 个产物（实际 ${files.length}：${files.join(',')}）`)
+    /* dist 里**不该有没人引用的** js 产物（内容哈希换名 ⇒ 旧的那份必须已被清掉）。
+       🔄 2026-10-25：原来判的是 `files.length === 1`。Excel 网格预览那批加了**懒分块**
+       （`lib/sheet.js` 在 `preview()` 里动态 import ⇒ `js/sheet.<hash>.js` 是**第二条**
+       合法产物，不是残留）⇒ 数量判据会把它当成旧文件。改成"**引用图**判据"：
+       每一个 `.js` 都必须被 `index.html` 或**另一份产物**提到（入口 `import("./sheet.…")`
+       就是后一种）。残留那份谁也引不到 ⇒ 照样红，而"到底几个文件"不再是判据。
+       ⚠️ 别为了让它绿去放宽成"≥1"：那就连残留一起放过了。 */
+    const jsDir = path.join(dist, 'js')
+    const files = fs.existsSync(jsDir) ? fs.readdirSync(jsDir) : []
+    const srcs = files.map(f => ({
+      f,
+      text: (() => { try { return fs.readFileSync(path.join(jsDir, f), 'utf8') } catch (e) { return '' } })(),
+    }))
+    const orphan = files.filter(f => !html.includes(f)
+      && !srcs.some(s => s.f !== f && s.text.includes(f)))
+    assert(orphan.length === 0,
+      `⑥ dist/js 里没有**没人引用**的产物（旧的哈希文件必须已被清掉；实得 ${files.length} 份，`
+      + `其中孤儿 ${JSON.stringify(orphan)}）`)
   }
 }
 

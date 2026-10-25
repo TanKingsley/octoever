@@ -9,10 +9,12 @@
     "test": "node checks/run_all.js"
   },
   "dependencies": {
+    "docx-preview": "^0.4.1",
     "dompurify": "^3.4.15",
     "marked": "^18.0.9",
     "pinia": "^2.2.0",
-    "vue": "^3.5.0"
+    "vue": "^3.5.0",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@babel/parser": "^7.29.9",

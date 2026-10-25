@@ -1449,6 +1449,170 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
       + '⚠️ 认不出的后缀（`md` / `txt`）回落**空串** ⇒ 走 `.fl-ext` 那条中性底，'
       + '画成某一族的颜色就是在说"这是个 PDF"（这一半的判据在 Ⓥ18）。变异见 F26 / F28。')
   }
+
+  /* Ⓕ26 ~ Ⓕ33 🆕 2026-10-25：Excel 网格预览
+     （设计稿 `docs/agent-attachment-sheet-preview-design.md`；用户：「预览只能看到文字，
+     没有格式，位置等信息」）。这一组守的**都不是**"有没有这段代码"，而是三件静默的事：
+       · 分支位置 —— 挪到文本兜底**之后**，Excel 就永远显示成 `"名称 | 金额 | …"`
+         那一行行拼平的文本（正是用户抱怨的样子），而代码一行不少、构建全绿；
+       · 动态 import —— 改成静态，不看表格的人也要多下 300+ KB（首屏照常工作）；
+       · 三档失败态 —— 并进 `error` 或 `none`，改错后缀的文件会被说成"读不到"或
+         "本来就没有"，两句话都是假话。
+     ⚠️ 渲染出来的样子（日期格式、转义、截断提示）只有真字节能证 ⇒
+     `checks/sheetpreview_smoke_check.js`。两层各管一半，⛔ 别当成重复。 */
+  const pvBody = flat(FILES_FNS.preview)
+  const SHEET_LIB = 'src/lib/sheet.js'
+  const SHEET_VIEW = 'src/components/SheetPreview.vue'
+  const sheetLibSrc = read(SHEET_LIB)
+  const sheetViewSrc = read(SHEET_VIEW)
+  const sheetViewParsed = sfc.parse(sheetViewSrc, { filename: SHEET_VIEW })
+  /* ⚠️ 抠掉 HTML 注释再判 —— 组件抬头那句"这一屏**0 处 `v-html`**"自己就含这四个字母，
+     不抠的话 Ⓕ30 恒红（那不是被测物的错，是装置的错）。 */
+  const sheetTpl = String((sheetViewParsed.descriptor.template || {}).content || '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+  const sheetScript = String((sheetViewParsed.descriptor.scriptSetup || {}).content || '')
+    + String((sheetViewParsed.descriptor.script || {}).content || '')
+  const filesTplNoCmt = filesTpl.replace(/<!--[\s\S]*?-->/g, '')
+  let topImports = null
+  try {
+    topImports = parser.parse(fnMap(filesScript).code, {
+      sourceType: 'module', plugins: ['jsx'], attachComment: false,
+    }).program.body.filter(n => n.type === 'ImportDeclaration').map(n => n.source.value)
+  } catch (e) { topImports = null }
+
+  assert(!!FILES_FNS.preview && pvBody.includes("ext === 'xls' || ext === 'xlsx'")
+    && pvBody.includes("pv.value = 'sheet'")
+    && pvBody.indexOf("ext === 'xls' || ext === 'xlsx'") < pvBody.indexOf('loadAttachmentText'),
+    'Ⓕ26 🔴🔴 `preview()` 里 `xls` / `xlsx` 走**自己的分支**，且在文本兜底'
+    + '（`loadAttachmentText`）**之前** —— 排到它后面就是一段永远不执行的代码，'
+    + 'Excel 照样显示成服务端那份 `" | "` 拼平的文本（= 用户报的"没有格式、没有位置"），'
+    + '而屏上看着完全正常。`raw: false` 那半边（日期不显示成 46320）在烟测 ③。变异见 F34。')
+
+  assert(pvBody.includes('app.attachmentBlob(r.conversation_id, r.id)')
+    && !pvBody.includes('?inline=1')
+    && !/\/api\/v1\/agent\/attachments/.test(pvBody),
+    'Ⓕ27 🔴 网格读的是 store 里那条**带鉴权的**取字节动作（`app.attachmentBlob`），'
+    + '⛔ 不是自己拼 URL：拼 URL 就绕过了 store 的租户/会话口径，而且 '
+    + '`?inline=1` 那条是**内联显示**用的（PDF/图片），拿它取回来的字节任何解析器都吃不下。'
+    + '⚠️ 判据必须落在 `preview()` **函数体内**（全屏 grep `attachmentBlob` 会撞到'
+    + '渲染烟测用来对照的别处）。变异见 F35。')
+
+  const iSheetBig = filesTplNoCmt.indexOf("pv === 'sheetbig'")
+  const iSheetBad = filesTplNoCmt.indexOf("pv === 'sheetbad'")
+  const iSheet = filesTplNoCmt.indexOf("pv === 'sheet'")
+  const iPdf = filesTplNoCmt.indexOf("pv === 'pdf'")
+  const iPvMd = filesTplNoCmt.indexOf('pv-body pv-md')
+  assert(iPdf >= 0 && iSheetBig > iPdf && iSheetBad > iPdf && iSheet > iPdf
+    && iPvMd > iSheet && filesTplNoCmt.includes('<SheetPreview'),
+    'Ⓕ28 🔴🔴 模板里三档**各自独立**（`sheetbig` / `sheetbad` / `sheet`），且都排在最后那个'
+    + '文本重排的 `v-else`（`.pv-md`）**之前**（实得 三档下标='
+    + JSON.stringify([iSheetBig, iSheetBad, iSheet]) + ' / pdf=' + iPdf + ' / md=' + iPvMd + '）'
+    + ' —— 合并任意两档，用户就分不清"太大没解析" / "解析不了" / "本来就没有"；'
+    + '排到 `v-else` 后面则三档全都**看不见**（`v-else` 吃掉了剩下的所有情况）。变异见 F36。')
+
+  assert(topImports !== null
+    && !topImports.some(s => /(^|\/)lib\/sheet(\.js)?$/.test(s))
+    && /await import\('\.\.\/lib\/sheet\.js'\)/.test(pvBody)
+    && topImports.some(s => s === '../components/SheetPreview.vue'),
+    'Ⓕ29 🔴🔴 解析层 `lib/sheet.js` 是**动态** import（在 `preview()` 里），⛔ 不在顶层'
+    + ' —— 静态 import 会把 SheetJS 拖进首屏包，**每一条** `vite build --ssr`（含渲染烟测）'
+    + '也要多解析一遍这只重库；而界面看起来只是"启动慢了一点"。'
+    + '展示组件 `SheetPreview.vue` 则相反：**静态** import（它很小、不 import SheetJS）。'
+    + `（实得顶层 import=${JSON.stringify(topImports)}）变异见 F37。`)
+
+  assert(!/v-html/.test(sheetTpl) && /\{\{ cell\.v \}\}/.test(sheetTpl)
+    && !/from 'xlsx'/.test(sheetScript),
+    'Ⓕ30 🔴🔴 `SheetPreview.vue` 的单元格一律 `{{ cell.v }}` 插值、**0 处 `v-html`**，'
+    + '且组件自己⛔ 不 import SheetJS（模型由 `lib/sheet.js` 给）—— '
+    + '上传的表格里写一个 `<img src=x onerror=…>` 字符串，`v-html` 会让它在本源里'
+    + '**变成元素并执行**；而那一格在屏上看起来只是"没显示对"。烟测 ⑤ 用真字节复验。变异见 F38。')
+
+  const capsOk = ['maxBytes: 10 * 1024 * 1024', 'maxRows: 200', 'maxCols: 40',
+    'maxCellChars: 300', 'maxSheets: 20'].every(s => sheetLibSrc.includes(s))
+  assert(capsOk && /sheetRows: caps\.maxRows \+ 1/.test(sheetLibSrc),
+    'Ⓕ31 🔴 上限与设计稿 §4 逐字一致（10MB / 200 行 / 40 列 / 300 字 / 20 张），'
+    + '且解析期多读**一行**（`sheetRows: caps.maxRows + 1`）—— 那一行是"还有更多"的判据：'
+    + '不读它，200 行的表与 300 行的表在模型里长得一模一样，截断提示永远说不出口。'
+    + '⚠️ 改上限就必须同改 §4 那段文案与 `sheet.js` 头部的说明（三处一个数）。')
+
+  assert(['超过在页面里解析的上限（10 MB）', '不是一个 Excel 工作簿', '文件的结构读不出来']
+    .every(s => sheetLibSrc.includes(s))
+    && ['这份表格太大，没有在页面里解析', '这份表格在页面里解析不了', '按单元格排出来']
+      .every(s => filesTpl.includes(s))
+    && ['只显示了前', '这张表是空的', '另有'].every(s => sheetTpl.includes(s)),
+    'Ⓕ32 🔴 九句文案**逐字**在（解析层三条失败原因 / 界面三条标题 / 组件三条说明）—— '
+    + '这些字就是契约：文案被换成"解析失败"这类笼统的话，用户就不知道该重传、该下载、'
+    + '还是该换一份；截断那句（`只显示了前`）静默消失则等于告诉用户"表就这么长"。'
+    + '⚠️ 只断言"有 `sheetbad` 这个值"是不够的 —— 那一档可以在、里面一个字都不对。')
+
+  assert(filesTpl.includes('Excel 表格按单元格排出来')
+    && filesTpl.includes('多张表可切换'),
+    'Ⓕ33 🔴 未选中文件时的那句提示写清了 Excel 会**按单元格**排出来、多张表可切换 —— '
+    + '用户上一轮的抱怨正是"只能看到文字"，提示里不说，他下一次还是先下载再看。'
+    + '（文案在模板里，界面改版时最容易连同这段提示一起被抄丢。）')
+
+  /* Ⓕ34 ~ Ⓕ38 🆕 2026-10-25：Word 版式预览（`docx-preview`）。
+     与 Excel 那组同形，但有一条**独有的**静默失败：`.doc` 被顺手接进来 ——
+     `docx-preview` 只认 OOXML，旧二进制 .doc 会**整类**排不出来，而屏上只看到
+     "这份 Word 解析不了"，没人会想到是后缀分支接错了。 */
+  const DOCX_VIEW = 'src/components/DocxPreview.vue'
+  const docxViewSrc = read(DOCX_VIEW)
+  const docxViewParsed = sfc.parse(docxViewSrc, { filename: DOCX_VIEW })
+  const docxScript = String((docxViewParsed.descriptor.scriptSetup || {}).content || '')
+  const docxTpl = String((docxViewParsed.descriptor.template || {}).content || '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+  const docxCode = fnMap(docxScript).code
+  let docxTopImports = null
+  try {
+    docxTopImports = parser.parse(docxCode, {
+      sourceType: 'module', plugins: ['jsx'], attachComment: false,
+    }).program.body.filter(n => n.type === 'ImportDeclaration').map(n => n.source.value)
+  } catch (e) { docxTopImports = null }
+
+  assert(/if \(ext === 'docx'\)/.test(pvBody)
+    && pvBody.indexOf("if (ext === 'docx')") < pvBody.indexOf('loadAttachmentText')
+    && pvBody.includes('bytes[0] === 0x50') && pvBody.includes("pv.value = 'docx'")
+    && pvBody.includes('app.attachmentBlob(r.conversation_id, r.id)')
+    && !/ext === 'doc'\b/.test(pvBody),
+    'Ⓕ34 🔴🔴 Word 走**自己的分支**、在文本兜底之前，且先判 ZIP 魔数再取库 —— '
+    + '`docx-preview` 只认 OOXML；把 `.doc`（97-2003，服务端靠 LibreOffice 降级）也接进来，'
+    + '那一整类文件会**全部**排不出来，而屏上只会说"这份 Word 解析不了"（没人会想到是分支）。'
+    + '⚠️ 判据落在 `preview()` 函数体内：全屏 grep `docx` 会命中状态机注释与后缀白名单。变异见 F40 / F41。')
+
+  const iDocBad = filesTplNoCmt.indexOf("pv === 'docbad'")
+  const iDocx = filesTplNoCmt.indexOf("pv === 'docx'")
+  assert(iDocBad > 0 && iDocx > 0 && iDocBad !== iDocx && iDocx < iPvMd
+    && iDocBad < iPvMd && filesTplNoCmt.includes('<DocxPreview'),
+    'Ⓕ35 🔴🔴 模板里 `docx` 与 `docbad` **两档各自独立**，且都排在文本重排的 `v-else`'
+    + '（`.pv-md`）**之前**（实得 docx=' + iDocx + ' / docbad=' + iDocBad
+    + ' / md=' + iPvMd + '）—— '
+    + '把 `docbad` 并进 `error` 会说"读不到文件"（字节明明取到了）；排到 `v-else` 后面'
+    + '则两档全都看不见。变异见 F44。')
+
+  assert(docxTopImports !== null
+    && !docxTopImports.some(s => s === 'docx-preview')
+    && /await import\('docx-preview'\)/.test(flat(docxScript))
+    && /useBase64URL:\s*true/.test(docxScript)
+    && /\balive\b/.test(docxScript)
+    && /onBeforeUnmount/.test(docxScript)
+    && /innerHTML = ''/.test(docxScript),
+    'Ⓕ36 🔴🔴 `DocxPreview` 里三件**缺一件就静默**的事：① `docx-preview` 必须是'
+    + '**动态** import（静态 ⇒ 每个进这一屏的人都多下 51 kB，而且 SSR 构建也会拖它）；'
+    + '② `useBase64URL: true`（用 blob URL 的话，切一次文件就漏一批 —— 这一屏没有任何地方'
+    + '能撤销它们）；③ 卸载时清空容器 + `alive` 闸（`renderAsync` 是异步的：切文件途中'
+    + '回来的渲染会写进**已经断开的容器**，或者把上一份画进这一份的框里）。'
+    + `（实得顶层 import=${JSON.stringify(docxTopImports)}）变异见 F42 / F43。`)
+
+  assert(filesTplNoCmt.includes('这份 Word 排不出原样')
+    && (FILES_FNS.preview || '').includes('文件的内容不是一个 Word 文档')
+    && (FILES_FNS.preview || '').includes('按 Word 里的版式排出来')
+    && (FILES_FNS.onDocxError || '').includes('这份 Word 在页面里解析不了'),
+    'Ⓕ37 🔴 四句文案逐字在（两档失败标题 / 坏后缀的原因 / 正常版的说明）—— '
+    + '文案是契约：说成笼统的"解析失败"，用户就分不清该重传、该改后缀、还是该下载。')
+
+  assert(filesTpl.includes('Word（.docx）按版式排出来'),
+    'Ⓕ38 🔴 未选中文件时那句提示写清了 Word 会**按版式**排出来 —— '
+    + '与 Excel 那条同一个理由：提示里不说，用户下一次还是先下载再看。')
 }
 
 /* ── 收尾 ────────────────────────────────────────────────────────────────
@@ -2042,5 +2206,81 @@ const MUTATIONS = [
    [['@media (max-width:1080px){\n  .fl-split{flex-wrap:wrap}\n',
      '@media (max-width:1080px){\n']],
    'Ⓕ25 🔴🔴'],
+
+  /* ── 🆕 2026-10-25 Excel 网格预览（Ⓕ26 ~ Ⓕ33）────────────────────────── */
+
+  ['F34 🔴🔴 Excel 分支被摘掉（xlsx 掉回服务端那份 `" | "` 拼平的文本 —— '
+   + '正是用户报的"没有格式、没有位置"，而构建全绿）',
+   'src/views/FilesView.vue',
+   [["  if (ext === 'xls' || ext === 'xlsx') {\n", "  if (false) {\n"]],
+   'Ⓕ26 🔴🔴'],
+
+  ['F35 🔴 自己拼 URL 取字节（绕过 store 的租户口径，且拿的是 `?inline=1` 的内联字节）',
+   'src/views/FilesView.vue',
+   [['      const blob = await app.attachmentBlob(r.conversation_id, r.id)\n',
+     '      const blob = await fetch(app.attachmentInlineUrl(r.conversation_id, r.id)'
+     + " + '?inline=1').then(x => x.blob())\n"]],
+   'Ⓕ27 🔴'],
+
+  ['F36 🔴🔴 `sheetbad` 并进 `error`（"解析不了"被说成"读不到"，两者要用户做的事不同）',
+   'src/views/FilesView.vue',
+   [['          <div v-else-if="pv === \'sheetbad\'" class="chat-banner err" style="margin:0;">\n',
+     '          <div v-else-if="pv === \'error\'" class="chat-banner err" style="margin:0;">\n']],
+   'Ⓕ28 🔴🔴'],
+
+  ['F37 🔴🔴 解析层改成**静态** import（不看表格的人也要多下 300+ KB，每次 SSR 构建都拖它）',
+   'src/views/FilesView.vue',
+   [["import SheetPreview from '../components/SheetPreview.vue'\n",
+     "import SheetPreview from '../components/SheetPreview.vue'\n"
+     + "import { parseSheetBuffer } from '../lib/sheet.js'\n"],
+    ["      const mod = await import('../lib/sheet.js')\n",
+     '      const mod = { parseSheetBuffer }\n']],
+   'Ⓕ29 🔴🔴'],
+
+  ['F38 🔴🔴 单元格改用 `v-html`（上传表格里的标签在本源里变成元素并执行）',
+   'src/components/SheetPreview.vue',
+   [['                :title="cell.title || null">{{ cell.v }}</td>',
+     '                :title="cell.title || null" v-html="cell.v"></td>']],
+   'Ⓕ30 🔴🔴'],
+
+  ['F39 🔴 截断提示的文案被删（`v-if` 还在、提示框还占位，但不再说"共 N 行" ⇒ '
+   + '用户以为表就这么长）',
+   'src/components/SheetPreview.vue',
+   [['      只显示了前 {{ cur.rows.length }} 行 / {{ cur.cols.length }} 列\n'
+     + '      （共 {{ cur.rowsTotal }} 行 / {{ cur.colsTotal }} 列）—— 其余请下载原件。',
+     '      其余请下载原件。']],
+   'Ⓕ32 🔴'],
+
+  /* ── 🆕 2026-10-25 Word 版式预览（Ⓕ34 ~ Ⓕ38）──────────────────────────── */
+
+  ['F40 🔴🔴 Word 分支被摘掉（.docx 掉回服务端那份纯文字，标题/列表/表格的层级全丢）',
+   'src/views/FilesView.vue',
+   [["  if (ext === 'docx') {\n", "  if (false) {\n"]],
+   'Ⓕ34 🔴🔴'],
+
+  ['F41 🔴🔴 顺手把 `.doc` 也接进版式分支（`docx-preview` 只认 OOXML ⇒ '
+   + '97-2003 那一整类文件全部排不出来）',
+   'src/views/FilesView.vue',
+   [["  if (ext === 'docx') {\n", "  if (ext === 'docx' || ext === 'doc') {\n"]],
+   'Ⓕ34 🔴🔴'],
+
+  ['F42 🔴🔴 `docx-preview` 改成静态 import（不看 Word 的人也要多下 51 kB，SSR 构建也拖它）',
+   'src/components/DocxPreview.vue',
+   [["import { onBeforeUnmount, onMounted, ref } from 'vue'\n",
+     "import { onBeforeUnmount, onMounted, ref } from 'vue'\n"
+     + "import * as docxPreview from 'docx-preview'\n"],
+    ["    const mod = await import('docx-preview')\n", '    const mod = docxPreview\n']],
+   'Ⓕ36 🔴🔴'],
+
+  ['F43 🔴🔴 内嵌图片退回 blob URL（切一次文件漏一批，而这一屏没有地方撤销它们）',
+   'src/components/DocxPreview.vue',
+   [['      useBase64URL: true,\n', '      useBase64URL: false,\n']],
+   'Ⓕ36 🔴🔴'],
+
+  ['F44 🔴🔴 `docbad` 并进 `error`（"排不出原样"被说成"读不到文件"，字节明明取到了）',
+   'src/views/FilesView.vue',
+   [['          <div v-else-if="pv === \'docbad\'" class="chat-banner err" style="margin:0;">\n',
+     '          <div v-else-if="pv === \'error\'" class="chat-banner err" style="margin:0;">\n']],
+   'Ⓕ35 🔴🔴'],
 
 ]

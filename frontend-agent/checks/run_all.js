@@ -4,8 +4,8 @@
  * ## 为什么需要它
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
- * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十五个**脚本是这半个前端
- * **唯一**的真检查（合计 **1449** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十六个**脚本是这半个前端
+ * **唯一**的真检查（合计 **1477** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -504,7 +504,44 @@
  *       两个指令 ⇒ 变异只摘前一个）。
  *    🔴 **变异总数按 `--list` 抬头逐份相加实测为 802（25 份）**，并**就地替换**掉旧的跑数
  *    754 —— 那个数是逐批累加的，实测已经漂了（⛔ 别在旧数上加减，见 [[checks-count-sync]]）。
+ *    （⚠️ 2026-10-25 实测已变成 **819 / 26 份**，见下一条。）
  *    ⚠️ 本批**有 `.py` 改动** ⇒ 要重启 :8000；改了 `.vue` / JS ⇒ **产物已重建**。
+ *
+ *    🆕 2026-10-25（**Excel 网格预览**，设计稿 `docs/agent-attachment-sheet-preview-design.md`；
+ *    用户：「预览只能看到文字，没有格式，位置等信息。如果改动量大，我们再去权衡」）：
+ *    **新增** `sheetpreview_smoke_check.js` **15** 条 / **6** 条变异（S1~S6，逐条 `--only`
+ *    实测如期红、逐字节还原、还原后复跑全绿），`filesview_struct_check.js` 88→**96**
+ *    （新增 Ⓕ26~Ⓕ33）/**+6** 条变异（F34~F39，同样逐条实测）。
+ *    ⇒ 脚本数二十五→**二十六个**、断言 1438→**1472**（`EXPECTED` 合计实测自洽）、
+ *    变异**按 `--list` 抬头逐份相加实测为 819（26 份）**。
+ *    🔴 这一批的判据几乎全是"**代码一行不少、屏上就是不对**"那一类：
+ *    分支排到文本兜底之后（Excel 永远显示成 `" | "` 拼平的文本）、解析层被改成静态 import
+ *    （不看表格的人也要多下 300+ KB）、三档失败态并成两档（"太大没解析 / 解析不了 /
+ *    本来就没有"混成一句假话）。⚠️ 上限（10MB / 200 行 / 40 列）与 `sheetRows: maxRows+1`
+ *    都在 Ⓕ31 钉着 —— **没读那一行**，200 行的表与 300 行的表在模型里一模一样，
+ *    截断提示永远说不出口。
+ *    ⚠️ 渲染出来的样子（日期格式、`<img onerror>` 转义、截断提示）只有真字节能证 ⇒
+ *    烟测那一份；两层各管一半，⛔ 别读成重复。
+ *    ⚠️ 本批**没有 `.py` 改动**（不用重启）；改了 `.vue` / 新增了 `xlsx` 依赖 ⇒ **产物已重建**。
+ *
+ *    🆕 2026-10-25（**Word 版式预览**，同一份设计稿 §10；用户拍板「按原样渲染（docx-preview）」）：
+ *    **新增** `components/DocxPreview.vue` + `docx-preview@0.4.1`，`filesview_struct_check.js`
+ *    96→**101**（新增 Ⓕ34~Ⓕ38）/**+5** 条变异（F40~F44，逐条 `--only` 实测如期红、
+ *    逐字节还原、还原后复跑全绿）。⇒ 断言 1472→**1477**（`EXPECTED` 合计实测自洽）、
+ *    变异按 `--list` 抬头、只对本 `CHECKS` 这 26 份逐份相加实测 **824**
+ *    （⚠️ 别把 `checks/*.js` 全扫：`extview_layout_probe` / `skillsform_layout_probe` /
+ *    `toolsview_layout_probe` 那三份不在本表里，全扫会多出 17 条）。
+ *    🔴 这一批的判据同样是"代码一行不少、屏上就是不对"那一类：分支排在文本兜底之后
+ *    （Word 永远显示成抽平的文字）、`.doc`（97-2003）被顺手并进 `.docx` 分支
+ *    （解析器只认 zip，用户拿到的是一句"排不出来"、而按后缀它本该走文本那档）、
+ *    静态 import（不看 Word 的人也要多下 51 kB）、`useBase64URL: false`
+ *    （切一次文件漏一批撤销不了的 blob URL）。
+ *    🔴 连带修了一处**装置自身**的假红：`filesview_render_smoke_check.js` 原来逐字匹配
+ *    `import { ref, onMounted } from 'vue'`，这一屏多引入 `shallowRef` 之后当场落空
+ *    ⇒ `onServerPrefetch` 未定义 ⇒ 烟测六条一起红。判据改成"那条 `from 'vue'` 里**有**
+ *    `onMounted` 并换掉它"，仍要求命中（没命中照红）。
+ *    ⚠️ 本批**没有 `.py` 改动**（不用重启）；改了 `.vue` / 新增了 `docx-preview` 依赖
+ *    ⇒ **产物已重建**（`js/docx-preview.<hash>.js` 175.01 kB / gzip 51.31 kB，单独一块）。
  */
 const { spawnSync } = require('child_process')
 const path = require('path')
@@ -707,6 +744,19 @@ const CHECKS = [
   //   ⛔ 不是「还没有文件」—— 合并成空态就是一句假话，用户会以为自己传丢了而重传。
   //   ⚠️ 它配了 `ok=true` 且空的**阳性对照**：少了那半，"不出现『还没有文件』"是**恒真**的。
   'filesview_render_smoke_check.js',
+  // 🆕 2026-10-25 · **真跑一次** Excel 网格预览的解析层 + 展示层
+  // （`lib/sheet.js` + `components/SheetPreview.vue`，设计稿
+  // `docs/agent-attachment-sheet-preview-design.md`）。用户原话：「预览只能看到文字，
+  // 没有格式，位置等信息」。
+  // 🔴 它守的两件**静态检查结构上抓不住**：
+  //   ① `XLSX.read()` 对**任意**字节都"成功"（实测：乱码 ⇒ 回落到 CSV 解析器、返回一个叫
+  //      `Sheet1` 的可读工作簿、不抛错）⇒ 魔数闸到底拦没拦住，只有喂真字节才看得见；
+  //   ② 日期显示成 `2026-10-25` 还是 `46320`、单元格里的 `<img onerror>` 是文字还是元素、
+  //      截断时说不说「共 300 行」—— 这些**只有渲染出来**才判得了。
+  // ⚠️ 夹具全用 `xlsx` 现造（⛔ 不往仓里塞二进制）；产物全在 `os.tmpdir()`。
+  // ⚠️ 它是**第二十六个**进本清单的检查 —— 那三处数（本文件抬头 / `README.md` / `ci.yml`）
+  // 要一起改，别只改一处。
+  'sheetpreview_smoke_check.js',
   // 🆕 2026-10-07 用户：「输入框右侧目前是一个发送的按钮，先默认展示一个录音机的按钮。
   // 如果用户文字输入则改为原有的发送按钮……如果点击了录音机按钮，则开始进行语音输入」。
   // 守**输入框右侧那颗键的三态**（停止 > 发送（有字）> 麦克风（空））+ 录音链路里
@@ -784,8 +834,9 @@ const EXPECTED = {
   'agentconfig_render_smoke_check.js': 6,
   'eval_render_smoke_check.js': 8,
   'conversationlist_struct_check.js': 62,
-  'filesview_struct_check.js': 88,
+  'filesview_struct_check.js': 101,
   'filesview_render_smoke_check.js': 11,
+  'sheetpreview_smoke_check.js': 15,
   'voice_input_struct_check.js': 19,
   'extview_render_smoke_check.js': 4,
   'extskillform_render_smoke_check.js': 4,
