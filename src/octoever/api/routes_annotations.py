@@ -65,7 +65,7 @@ async def set_annotation(request: Request):
         raise HTTPException(status_code=400, detail=str(e)) from e
 
     action = "设置" if saved else "清除"
-    audit_action(request, "config", f"字段标注{action}: {table}.{column}")
+    audit_action(request, "修改字段标注", f"{action}: {table}.{column}")
     logger.info(f"字段标注{action}: {table}.{column}")
     return {"status": "ok", "annotation": saved}
 
@@ -114,6 +114,6 @@ async def import_annotations(request: Request):
     result = store.import_rows(rows, by=getattr(request.state, "username", "") or "")
     action = (f"字段标注导入: 新增 {result['added']} · 更新 {result['updated']}"
               f" · 清除 {result['cleared']} · 跳过 {result['skipped']}")
-    audit_action(request, "config", action)
+    audit_action(request, "导入字段标注", action)
     logger.info(action)
     return {"status": "ok", **result, "parse_errors": errors}

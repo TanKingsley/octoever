@@ -40,7 +40,7 @@ async def set_masking_rule(request: Request):
 
     masker = get_masker(get_tenant(request))
     masker.set_config(table, column, rule)
-    audit_action(request, "config", f"脱敏规则: {table}.{column} -> {rule or '取消'}")
+    audit_action(request, "修改脱敏规则", f"{table}.{column} -> {rule or '取消'}")
     logger.info(f"脱敏规则: {table}.{column} rule={rule or '取消'}")
     return {"status": "ok"}
 
@@ -74,8 +74,8 @@ async def set_data_level(request: Request):
         store.set_level(table, column, level, by=request.scope.get("username", ""))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    audit_action(request, "config",
-                 f"数据分级: {table}.{column} -> {LEVELS.get(level, '未分级')}")
+    audit_action(request, "设置数据分级",
+                 f"{table}.{column} -> {LEVELS.get(level, '未分级')}")
     return {"status": "ok", "table": table, "column": column, "level": level}
 
 
@@ -109,7 +109,6 @@ async def set_level_policy(request: Request):
             level, body.get("min_role_level"))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    audit_action(request, "config",
-                 f"分级展示脱敏: {LEVELS.get(level, level)} -> "
-                 f"{policy.get(level) or '不启用'}")
+    audit_action(request, "修改分级展示策略",
+                 f"{LEVELS.get(level, level)} -> {policy.get(level) or '不启用'}")
     return {"status": "ok", "policy": policy}

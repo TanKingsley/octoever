@@ -75,6 +75,18 @@ def _ctx(request: Request) -> tuple[str, str]:
     return tenant_id, username
 
 
+def _audit(request: Request, action: str, detail: str) -> None:
+    """评估集的写操作落审计（2026-10-25 补齐）。
+
+    ⚠️ 只记**已经成功**的写：本模块的失败路径都在 raise 之前，不会走到这里。
+    detail 只放 id / 计数，⛔ 不放问题原文或标准 SQL（那是业务数据）。
+    """
+    from ..utils.audit_log import audit
+    client = getattr(request, "client", None)   # fake Request（单测）没有 client
+    audit(request.scope.get("username", ""), action, detail,
+          client.host if client else "")
+
+
 @router.get("/sets")
 def list_sets(request: Request):
     tenant_id, _ = _ctx(request)
@@ -101,12 +113,14 @@ class CaseIn(BaseModel):
 def update_case(request: Request, set_id: str, case_id: str, body: CaseIn):
     tenant_id, _ = _ctx(request)
     try:
-        return ev.update_case(set_id, case_id, tenant_id,
-                              question=body.question,
-                              expected_sql=body.expected_sql,
-                              note=body.note)
+        out = ev.update_case(set_id, case_id, tenant_id,
+                             question=body.question,
+                             expected_sql=body.expected_sql,
+                             note=body.note)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    _audit(request, "修改评估用例", f"set={set_id} case={case_id}")
+    return out
 
 
 @router.delete("/sets/{set_id}/cases/{case_id}")
@@ -114,6 +128,7 @@ def delete_case(request: Request, set_id: str, case_id: str):
     tenant_id, _ = _ctx(request)
     if not ev.delete_case(set_id, case_id, tenant_id):
         raise HTTPException(status_code=404, detail="用例不存在")
+    _audit(request, "删除评估用例", f"set={set_id} case={case_id}")
     return {"ok": True}
 
 
@@ -128,6 +143,7 @@ def delete_set(request: Request, set_id: str):
         raise HTTPException(status_code=409, detail="该评估集有一批正在跑，等它结束再删")
     if not ev.delete_set(set_id, tenant_id):
         raise HTTPException(status_code=404, detail="评估集不存在")
+    _audit(request, "删除评估集", f"set={set_id}")
     return {"ok": True}
 
 
@@ -168,6 +184,8 @@ async def start_run(request: Request, body: RunIn):
             _ACTIVE.pop(body.set_id, None)
 
     _ACTIVE[body.set_id] = asyncio.create_task(_job())
+    _audit(request, "运行效果评估",
+           f"set={body.set_id} run={run_id} label={body.label[:40]} limit={body.limit}")
     return {"run_id": run_id, "set_id": body.set_id}
 
 
@@ -202,6 +220,8 @@ def rate_item(request: Request, run_id: str, item_id: str, body: RatingIn):
         raise HTTPException(status_code=400, detail=str(e)) from e
     if not ok:
         raise HTTPException(status_code=404, detail="条目不存在")
+    _audit(request, "抽验评估结果",
+           f"run={run_id} item={item_id} rating={body.rating or '清除'}")
     return {"ok": True}
 
 
@@ -242,7 +262,7 @@ class AdoptIn(BaseModel):
 def adopt_candidate(request: Request, body: AdoptIn):
     tenant_id, username = _ctx(request)
     try:
-        return ev.adopt_candidate(
+        out = ev.adopt_candidate(
             tenant_id, source_id=body.source_id, expected_sql=body.expected_sql,
             question=body.question, username=username, set_id=body.set_id,
             source=body.source, overwrite=body.overwrite,
@@ -251,6 +271,9 @@ def adopt_candidate(request: Request, body: AdoptIn):
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    _audit(request, "采纳评估用例",
+           f"source={body.source} id={body.source_id} set={body.set_id or '(自动)'}")
+    return out
 
 
 class RejectIn(BaseModel):
@@ -263,9 +286,11 @@ class RejectIn(BaseModel):
 def reject_candidate(request: Request, body: RejectIn):
     tenant_id, username = _ctx(request)
     try:
-        return ev.reject_candidate(
+        out = ev.reject_candidate(
             tenant_id, source_id=body.source_id, username=username,
             note=body.note, source=body.source,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    _audit(request, "拒绝评估用例", f"source={body.source} id={body.source_id}")
+    return out

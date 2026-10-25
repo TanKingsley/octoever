@@ -119,6 +119,11 @@ async def update_data_asset(asset_id: str, body: AssetPatch, request: Request):
         raise HTTPException(status_code=400, detail=str(e)) from e
     if item is None:
         raise HTTPException(status_code=404, detail="资产不存在")
+    # 🔴 台账是人工维护的治理数据（责任人 / 标签 / 状态）—— 必须能回答「谁改的」。
+    # detail 只放字段名，⛔ 不放值（标签可能带内部信息）。
+    from ..api.deps import audit_action
+    audit_action(request, "更新数据资产",
+                 f"id={asset_id} fields={','.join(sorted(patch))}")
     return item
 
 
@@ -179,4 +184,15 @@ async def sync_data_assets(request: Request, body: SyncRequest | None = None):
             results.append({"datasource_id": ds_id, "db_name": db, "ok": False,
                             "error": str(e)[:200]})
 
+    # 🔴 同步会新增/刷新整批台账行，也会把消失表的相关血缘边标 stale ——
+    # 只记汇总（⛔ 不逐表记：一次同步可能有几百张表，会淹掉审计表）。
+    from ..api.deps import audit_action
+    ok = sum(1 for r in results if r.get("ok"))
+    audit_action(
+        request, "同步数据资产",
+        f"数据源 {ok}/{len(results)} 成功 · 跳过 {len(skipped)} · "
+        f"新增 {sum(int(r.get('created') or 0) for r in results)} · "
+        f"刷新 {sum(int(r.get('refreshed') or 0) for r in results)} · "
+        f"消失 {sum(int(r.get('missing') or 0) for r in results)}",
+    )
     return {"results": results, "skipped": skipped}
