@@ -783,7 +783,12 @@ async def run_eval(set_id: str, tenant_id: str = "default", *,
                         out.get("columns") or [], out.get("rows") or [],
                         exp.columns or [], exp.rows or [],
                     )
-                    item.update(cmp)
+                    # 🔴 只取模型有的三列，⛔ 别写 `item.update(cmp)`：`cmp` 里的
+                    # `detail` 是给界面看的文案，`NL2SQLEvalItem` 没有这一列 ⇒
+                    # `**item` 构造 TypeError，整批在**第一条能比的用例**上就死掉
+                    # （界面只看到「批次失败」，一条 item 都没落）。
+                    item["result_match"] = cmp["result_match"]
+                    item["cols_match"] = cmp["cols_match"]
                     item["match_detail"] = (cmp["detail"] +
                                             ("" if exp.row_count == len(exp.rows)
                                              else f" · 标准侧截断 {exp.row_count}"))

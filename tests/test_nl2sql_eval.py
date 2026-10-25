@@ -549,6 +549,64 @@ class TestRunConcurrencyGate:
         assert ev.expire_stale_runs("s-stale", "t-gate-run") == [], "第二次不该重复收"
 
 
+class TestRunPersistsComparedItem:
+    """🔴 回归（2026-10-25 报障）：一条**能比**的用例必须真的落成 item。
+
+    `compare_results` 返回的 `detail` 曾被整块 `item.update(cmp)` 塞进条目，
+    `NL2SQLEvalItem(**item)` 直接 `TypeError: 'detail' is an invalid keyword argument`。
+    `_insert_item` 在单条 try/except **之外** ⇒ 整批在第一条可比较的用例上就死，
+    界面只剩「批次失败」、一条条目都没落。compare / summarize 的单测全绿是因为
+    它们都不走落库 —— 所以这里必须有一条**真跑 `run_eval`** 的用例。
+    """
+
+    def test_matched_item_is_persisted_and_counted(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from octoever.api import deps as deps_mod
+        from octoever.api import pipeline as P
+        from octoever.models.base import get_meta_session
+        from octoever.models.nl2sql_eval import NL2SQLEvalCase, NL2SQLEvalSet
+
+        session = get_meta_session()
+        try:
+            session.add(NL2SQLEvalSet(id="s-persist", tenant_id="t-persist", name="x"))
+            session.add(NL2SQLEvalCase(id="c-persist", tenant_id="t-persist",
+                                       set_id="s-persist", seq=0,
+                                       question="有几个用户",
+                                       expected_sql="SELECT id FROM users"))
+            session.commit()
+        finally:
+            session.close()
+
+        class _Same:
+            async def execute_async(self, sql, max_rows=None):
+                return SimpleNamespace(success=True, columns=["id"], rows=[(1,), (2,)],
+                                       row_count=2, truncated=False, error="")
+
+        async def _fake_pipeline(*_a, **_kw):
+            return {"sql": "SELECT id FROM users", "executed": True, "row_count": 2,
+                    "columns": ["id"], "rows": [(1,), (2,)], "truncated": False,
+                    "from_cache": False, "total_elapsed_ms": 12,
+                    "confidence": {"score": 90}, "usage": {},
+                    "validation_errors": [], "execution_error": ""}
+
+        # ⚠️ `run_eval` 是**函数内** import（`from .api.deps import get_executor`）
+        # ⇒ 必须打源模块上的名字，打成 `ev.get_executor` 不生效（会静默走真连接）。
+        monkeypatch.setattr(deps_mod, "get_executor", lambda *a, **k: _Same())
+        monkeypatch.setattr(P, "run_pipeline", _fake_pipeline)
+
+        run = asyncio.run(ev.run_eval("s-persist", "t-persist"))
+
+        assert run["status"] == ev.STATUS_DONE, f"整批没跑完：{run.get('error')}"
+        assert run["summary"]["accuracy"] == 1.0
+        assert run["summary"]["judged"] == 1, "能比的用例必须进分母"
+        items = ev.list_items(run["id"], "t-persist")
+        assert len(items) == 1, "条目没落库（`**item` 里混进了模型没有的键）"
+        assert items[0]["result_match"] is True
+        assert items[0]["outcome"] == "match"
+        assert items[0]["match_detail"].startswith("行 2/2"), "比较结论没存下来"
+
+
 class TestAdminGate:
     """标注受众是**业务管理员**：`admin` 必须能进，不能只认 `super_admin`。"""
 
