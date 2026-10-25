@@ -574,6 +574,32 @@ mark.hl { background:#fde68a; color:#92400e; padding:0 2px; border-radius:2px; }
 .send-btn:not(:disabled):active { transform:scale(.92); }
 .send-btn::after { content:''; display:block; width:8px; height:8px; border-right:2.5px solid #fff; border-top:2.5px solid #fff; transform:rotate(-45deg) translateY(1px); }
 
+/* 🆕 语音输入（2026-10-25）：输入框**空**时这一格是麦克风，有字才换回发送键
+   （与「智能调度」同一套三态，见 `index.html` 里那段注释）。
+   ⚠️ 底色**沿用 `.send-btn` 的 `--primary`**，⛔ 别做成次级灰：它顶替的正是发送键的
+     位置与分量，做成灰的会让"这里本来能点"当场看不出来。
+   ⚠️ 图标尺寸不用写：`Icons.I()` 发的是**行内** `style="width:18px;height:18px"` ⇒
+     普通选择器一律压不住（要改只能 `!important`，见 [[agent-icons-no-gate]]）。
+   🔴 `.send-btn::after` 是**纯 CSS 画的发送箭头** ⇒ 麦克风态必须 `content:none`，
+     否则箭头和话筒叠在同一颗钮上。 */
+.send-btn.mic::after { content: none; }
+/* 录音中：红底 + 呼吸圈。⚠️ 用 `box-shadow` 而不是改尺寸 —— 改尺寸会推着
+   `#question-input` 忽宽忽窄（`.input-capsule` 是 flex 行）。 */
+.send-btn.mic.rec { background: var(--danger); animation: mic-pulse 1.4s ease-in-out infinite; }
+/* ⚠️ `disabled`（正在转写）时动画必须停 —— 那一刻它已经**不在录**了，
+   还在呼吸就是在说反话。`.send-btn:disabled` 的 opacity 照旧。 */
+.send-btn.mic:disabled { animation: none; }
+@keyframes mic-pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(239,68,68,0); } 50% { box-shadow: 0 0 0 3px rgba(239,68,68,.28); } }
+
+/* 语音失败那一行：**就地显示、常驻到下一次动作**（⛔ 不弹 toast、不自动消失）。
+   三种话要分得清：「服务没在运行 / 录音格式不对 / 这段没人声」，处置方向各不相同。 */
+.rec-err { display:flex; gap:6px; align-items:flex-start; padding:0 4px; cursor:pointer;
+  font-size:var(--text-sm); line-height:1.6; color:var(--danger); }
+.rec-err-ico { display:inline-flex; flex-shrink:0; margin-top:2px; }
+.rec-err-ico svg { width:12px !important; height:12px !important; }
+.rec-err-text { flex:1; min-width:0; word-break:break-word; }
+.rec-err-x { flex-shrink:0; opacity:.55; }
+
 /* @ autocomplete menu */
 .at-menu { position:absolute; bottom:calc(100% + 4px); background:var(--surface); border:1px solid var(--primary); border-radius:var(--r-md); box-shadow:var(--shadow-lg); max-height:180px; overflow-y:auto; z-index:50; min-width:160px; font-size:12px; }
 .at-menu-empty { padding:8px 12px; color:var(--text-dim); }

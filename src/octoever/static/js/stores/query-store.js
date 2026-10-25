@@ -29,11 +29,34 @@ var _RAG_STAGE_LABELS = {
   'rag_check':    'Step 4 · 内容自检',
 };
 
+/* 🆕 语音输入（2026-10-25）—— 句柄**刻意放在模块作用域**，⛔ 别塞进下面的 `reactive({})`：
+   `MediaRecorder` / `MediaStream` / `MutationObserver` 都是宿主对象，进了 reactive 会被
+   包成 Proxy（`MediaRecorder.prototype.stop` 在 Proxy 上抛 Illegal invocation），
+   而它们**没有一个**需要驱动渲染 —— 需要驱动的是 `recording` / `transcribing` 两个布尔。 */
+var REC_MAX_MS = 60000;   // 忘了停的兜底：到点自动停，⛔ 不无限录
+var _recMediaRec = null;
+var _recChunks = [];
+var _recStream = null;
+var _recTimer = null;
+var _inputObs = null;
+
 var QueryStore = reactive({
   /* Current query */
   question: '',
   executing: false,
   currentResult: null,
+
+  /* 🆕 语音输入（2026-10-25）：数据问答 / RAG 与「智能调度」共用同一个 ASR 侧车，
+     同一条"录音 → 16k 单声道 WAV"管线（见 `frontend-agent/src/views/ChatView.vue`
+     那段注释，理由逐条相同：侧车只认 16kHz/单声道/PCM16，⛔ 服务端不重采样）。
+     🔴 `inputEmpty` = **输入框有没有字**这一件事的镜像：输入框是 contenteditable、
+        写入点散在 6 处（打字/清空/回填/历史回溯/@插入/语音追加）⇒ 三态按钮
+        （执行中→发送→麦克风）靠它，别改成"每次点之前临时读一下 DOM"：
+        那样按钮的**显示**与**行为**会各读一次，中间隔着一次渲染，容易对不上。 */
+  recording: false,
+  transcribing: false,
+  recError: '',
+  inputEmpty: true,
 
   /* 固定到看板（选板弹窗） */
   pinBoardOpen: false, pinBoards: [], pinData: null, pinning: false,
@@ -385,6 +408,9 @@ var QueryStore = reactive({
   },
 
   onInput() {
+    // 语音那条三态按钮要跟着输入框的"有字/没字"走（见 state 里 `inputEmpty` 注释）
+    this.initInputWatch();
+    this._syncInputEmpty();
     const pos = this._getAtPos();
     if (pos) {
       this._savedAtPos = pos;
@@ -427,6 +453,8 @@ var QueryStore = reactive({
   onKey(e) {
     // IME 组词中：键位属于输入法（拼音选字/翻页/回车确认），不触发 @ 菜单、历史回溯等快捷行为
     if (e.isComposing || e.keyCode === 229) return;
+    // 历史回溯（↑↓）是**直接写 textContent**、不发 input 事件 ⇒ 挂上兜底观察者
+    this.initInputWatch();
     if (this.atMenu.show) {
       if (e.key === 'Escape') { this.atMenu.show = false; e.preventDefault(); return; }
       if (e.key === 'Enter') {
@@ -618,12 +646,15 @@ var QueryStore = reactive({
   _clearInput() {
     const el = document.getElementById('question-input');
     if (el) el.textContent = '';
+    this._syncInputEmpty();
   },
 
   _fillInput(text) {
     const el = document.getElementById('question-input');
     if (!el) return;
     el.textContent = text;
+    this.initInputWatch();
+    this._syncInputEmpty();
     el.focus();
     el.scrollIntoView({behavior:'smooth',block:'center'});
     const range = document.createRange();
@@ -1509,6 +1540,186 @@ var QueryStore = reactive({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a'); a.href = url; a.download = 'query_result.xlsx'; a.click();
     URL.revokeObjectURL(url);
+  },
+
+  /* ── 🆕 语音输入（2026-10-25）──────────────────────────────────────────────
+     与「智能调度」同一条管线：`MediaRecorder` → `decodeAudioData` →
+     `OfflineAudioContext(1, …, 16000)`（重采样 + 下混一次做完）→ 手写 44 字节 WAV 头
+     → `POST /api/v1/asr`。⛔ 三步都不能省：`MediaRecorder` 只会吐 webm-opus / mp4-aac，
+     且设备原生采样率 44.1k/48k 都有，而侧车**只认** 16kHz/单声道/PCM16
+     （它刻意"格式不对就 400、绝不重采样"——见 `asr_service.py` §音频格式）。
+     ⛔ 也别自己写线性插值重采样：那正是"听起来差不多、识别率悄悄变差"的一类改动。
+
+     🔴 端点用**平台级** `/api/v1/asr`，⛔ 不是 `/api/v1/agent/asr`：
+        后者挂着 `require_module("agent")`，只开通数据问答的空间会吃 403
+        「模块未开通：智能调度」—— 而麦克风与那个模块毫无关系。 */
+
+  recTitle() {
+    if (this.transcribing) return '正在识别…';
+    return this.recording ? '点击停止并识别' : '语音输入（点击开始录音）';
+  },
+
+  toggleRec() {
+    if (this.transcribing) return;
+    if (this.recording) { if (_recMediaRec) _recMediaRec.stop(); return; }
+    this.startRec();
+  },
+
+  async startRec() {
+    this.recError = '';
+    /* ⚠️ 没有 `getUserMedia` 基本只有一种情况：**非安全上下文** —— 它在
+       `http://` 的非 localhost 地址上不存在，而本平台完全可以被局域网 IP 访问
+       ⇒ 这句话必须说出来，否则表现是"点了没反应"，用户只会以为按钮坏了。 */
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      this.recError = '这个页面打不开麦克风 —— 浏览器只在 https 或 localhost 下允许录音';
+      return;
+    }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+      this.recError = e && e.name === 'NotAllowedError'
+        ? '麦克风权限被拒 —— 在浏览器地址栏放开权限后再试'
+        : ('打不开麦克风：' + ((e && e.message) || e));
+      return;
+    }
+    _recStream = stream;
+    _recChunks = [];
+    _recMediaRec = new MediaRecorder(stream);
+    _recMediaRec.ondataavailable = e => { if (e.data && e.data.size) _recChunks.push(e.data); };
+    _recMediaRec.onstop = () => this._onRecStopped();
+    _recMediaRec.start();
+    this.recording = true;
+    _recTimer = setTimeout(() => { if (_recMediaRec) _recMediaRec.stop(); }, REC_MAX_MS);
+  },
+
+  _stopRecTracks() {
+    if (_recStream) {
+      for (const t of _recStream.getTracks()) t.stop();
+      _recStream = null;
+    }
+  },
+
+  _onRecStopped() {
+    clearTimeout(_recTimer);
+    _recTimer = null;
+    this.recording = false;
+    this._stopRecTracks();
+    const rec = _recMediaRec;
+    _recMediaRec = null;
+    const blob = new Blob(_recChunks, { type: (rec && rec.mimeType) || 'audio/webm' });
+    _recChunks = [];
+    if (!blob.size) { this.recError = '没录到声音'; return; }
+    this._finishRec(blob);
+  },
+
+  async _finishRec(blob) {
+    this.transcribing = true;
+    try {
+      const wav = await this.toWav16kMono(blob);
+      const d = await this._transcribe(wav);
+      const text = ((d && d.text) || '').trim();
+      /* 🔴 识别为空是**合法**结果（用户没说话 / 只有环境音），但必须说出来：
+         静默什么都不做，用户看到的是"按了没反应"。 */
+      if (!text) { this.recError = '这段录音里没识别到内容'; return; }
+      // 🔴 **追加**而不是覆盖：用户完全可能先打了一半字、再补一句语音。
+      this._appendInput(text);
+    } catch (e) {
+      // 🔴 显示服务端/侧车那句人话（"录音格式不对"与"语音服务没在运行"处置方向相反）。
+      this.recError = '语音识别失败：' + ((e && e.message) || e);
+    } finally {
+      this.transcribing = false;
+    }
+  },
+
+  /** POST 一段 WAV。非 2xx 时把后端 `detail` 提炼成 `Error.message`。 */
+  async _transcribe(blob) {
+    const fd = new FormData();
+    fd.append('audio', blob, 'voice.wav');
+    const r = await fetch('/api/v1/asr', { method: 'POST', body: fd });
+    let d = null;
+    try { d = await r.json(); } catch (e) { /* 非 JSON（网关页等）*/ }
+    if (!r.ok) {
+      throw new Error((d && (d.detail || d.message)) || ('HTTP ' + r.status));
+    }
+    return d || {};
+  },
+
+  /** 任意容器（webm/mp4）→ 16kHz 单声道 PCM16 WAV 的 Blob。 */
+  async toWav16kMono(blob) {
+    const decoded = await blob.arrayBuffer();
+    const ac = new AudioContext();
+    let buf;
+    try {
+      buf = await ac.decodeAudioData(decoded);
+    } finally {
+      await ac.close();
+    }
+    const frames = Math.max(1, Math.ceil(buf.duration * 16000));
+    // ⚠️ 目标是**单声道**：源若是 2 声道，由 `OfflineAudioContext` 自动下混，
+    //    ⛔ 别手写"左右取平均"—— 那是同一个坑的另一个入口。
+    const off = new OfflineAudioContext(1, frames, 16000);
+    const src = off.createBufferSource();
+    src.buffer = buf;
+    src.connect(off.destination);
+    src.start();
+    const rendered = await off.startRendering();
+    return new Blob([this._encodeWav(rendered.getChannelData(0))], { type: 'audio/wav' });
+  },
+
+  /** float32 [-1,1] → 44 字节头的 PCM16 WAV。 */
+  _encodeWav(samples) {
+    const n = samples.length;
+    const ab = new ArrayBuffer(44 + n * 2);
+    const dv = new DataView(ab);
+    const tag = (o, str) => { for (let i = 0; i < str.length; i++) dv.setUint8(o + i, str.charCodeAt(i)); };
+    tag(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); tag(8, 'WAVE');
+    tag(12, 'fmt '); dv.setUint32(16, 16, true);
+    dv.setUint16(20, 1, true);              // PCM
+    dv.setUint16(22, 1, true);              // 单声道
+    dv.setUint32(24, 16000, true);          // 采样率
+    dv.setUint32(28, 32000, true);          // 字节率 = 16000 × 1 × 2
+    dv.setUint16(32, 2, true);              // 块对齐
+    dv.setUint16(34, 16, true);             // 位宽
+    tag(36, 'data'); dv.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) {
+      /* 🔴 先钳到 [-1,1] 再乘：解码出来的样本**可以**略微越界，直接 `× 32767`
+         会绕回一个反向的大尖峰 —— 那听起来是一声爆音，而不是"稍微过载"。 */
+      const v = Math.max(-1, Math.min(1, samples[i]));
+      dv.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+    }
+    return ab;
+  },
+
+  /** 把识别结果**追加**到 contenteditable 输入框尾部（光标移到末尾）。 */
+  _appendInput(text) {
+    const el = document.getElementById('question-input');
+    if (!el) return;
+    el.textContent = (el.textContent || '') + text;
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    this._syncInputEmpty();
+  },
+
+  /** 输入框"有没有字"的镜像 —— 6 个写入点都调它（见 state 里那条注释）。 */
+  _syncInputEmpty() {
+    const el = document.getElementById('question-input');
+    this.inputEmpty = !(el && (el.textContent || '').trim());
+  },
+
+  /** 兜底监听：以后新增的写入点（任何 `textContent` 赋值、粘贴、组件插入）
+      都会触发 mutation，⛔ 不需要每加一处就记得来改这里。第一次交互时挂上即可。 */
+  initInputWatch() {
+    const el = document.getElementById('question-input');
+    if (!el || _inputObs) return;
+    _inputObs = new MutationObserver(() => this._syncInputEmpty());
+    _inputObs.observe(el, { childList: true, characterData: true, subtree: true });
+    this._syncInputEmpty();
   },
 });
 

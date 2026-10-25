@@ -465,6 +465,12 @@ NON_MODULE_ROUTES: tuple[str, ...] = (
     "/api/v1/admin",
     "/api/v1/alerts",
     "/api/v1/annotations",
+    # 🆕 语音输入（2026-10-25）。**平台设施**：门户的数据问答 / RAG 与智能调度
+    # 共用同一个 ASR 侧车。调度那条仍挂 `/api/v1/agent/asr`（随 agent 模块关），
+    # 这条**不随任何模块** —— 否则只开通数据问答的空间点麦克风会吃到
+    # 「模块未开通：智能调度」，而麦克风与那个模块毫无关系。
+    # 实现共用 `api/asr_proxy.py`（⛔ 两条各写一份 ⇒ "格式不对就 400" 会变成有时候管用）。
+    "/api/v1/asr",
     "/api/v1/audit-log",
     "/api/v1/auth",
     "/api/v1/boards",

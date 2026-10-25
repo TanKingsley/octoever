@@ -1,4 +1,9 @@
-"""语音输入的**主进程那一跳** —— `POST /api/v1/agent/asr`（`routes_agent.py::transcribe`）。
+"""语音输入的**主进程那一跳** —— 两条路径、同一份实现：
+
+    `POST /api/v1/agent/asr`（`routes_agent.py::transcribe`，随 agent 模块开关）
+    `POST /api/v1/asr`      （`routes_asr.py::transcribe`，平台级，无模块闸 —— 2026-10-25）
+    ⇒ 转发体都在 `api/asr_proxy.py::forward_asr`（🎙️ **唯一**一份，⛔ 别复制第二份）。
+
 
 为什么这一跳必须存在（⛔ 别当它是"多此一举的中转"）：侧车绑 `127.0.0.1:8003` 且**没有鉴权**，
 浏览器**结构上够不着它** —— 原生部署是跨源（侧车没有 CORS 中间件，`audio/wav` 又不属于
@@ -78,12 +83,16 @@ def _wire(monkeypatch, *, status: int = 200, payload: dict | None = None,
 
     🔴 返回的 `calls` 是好几条判据的唯一凭据：光看响应码分不清"转发成功"与
     "压根没发出去却回了个 200"。
+    ⚠️ 换的是 `asr_proxy` 里的 `httpx`（转发体在那一份）—— `import httpx` 在两边
+    指向**同一个模块对象**，所以换 `routes_agent.httpx` 也会跟着生效；但那等于
+    依赖"两个模块恰好共享同一个对象"，改一行 import 就会**静默**失去拦截
+    （假客户端没换上 ⇒ 真去连 8003 ⇒ 这台机器上碰巧有侧车就绿）。
     """
-    import octoever.api.routes_agent as R
+    import octoever.api.asr_proxy as P
 
     calls: list[dict] = []
     monkeypatch.setattr(
-        R.httpx, "AsyncClient",
+        P.httpx, "AsyncClient",
         lambda **kw: _FakeClient(calls, status, payload or {}, exc, **kw),
     )
     return calls
@@ -249,24 +258,54 @@ def test_asr_403_when_module_disabled(monkeypatch):
 
 
 # ═══════════════════════════════════════════════════════════
+#  五、平台级 `/api/v1/asr`（2026-10-25）—— 本条**就是**整批的否决判据
+# ═══════════════════════════════════════════════════════════
+
+def test_platform_asr_works_when_agent_module_disabled(monkeypatch):
+    """🔴 只开通数据问答（`agent` 关）的空间，门户的麦克风必须**还能用**。
+
+    这是本批存在的**唯一理由**：门户的输入框（数据问答 / RAG）与智能调度毫无关系，
+    把它绑在 `require_module("agent")` 上是错误耦合 —— 一个只买了数据问答的租户
+    点麦克风会吃到 403「模块未开通：智能调度」。
+    ⇒ 判据必须**在 agent 关着的前提**下跑。⛔ 别为了"让用例好写"把它打开：
+    那样这条用例在任何实现下都是绿的，等于什么都没守。
+
+    变异 M7：`api/routes.py` 少 include 这一行 ⇒ 404（应用照常启动、导入全绿、
+    掉线是**静默**的 —— 只有这条用例看得见）。
+    """
+    _stub_features(monkeypatch, {"agent": False, "nl2sql": True})
+    calls = _wire(monkeypatch, status=200,
+                  payload={"text": "你好", "duration_s": 1.0, "elapsed_ms": 3})
+
+    r = _client().post("/api/v1/asr",
+                       files={"audio": ("voice.wav", b"RIFF\x00\x00WAVEfmt ", "audio/wav")})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["text"] == "你好"
+    # 一并证"转发真的发出去了"，而不是本层自己编了个 200
+    assert calls and calls[0]["headers"]["Content-Type"] == "audio/wav"
+    assert calls[0]["content"] == b"RIFF\x00\x00WAVEfmt "
+
+
+# ═══════════════════════════════════════════════════════════
 # 六条都打在**安静**的那几处：这一层的失败形态全都不表现为"请求失败"，
 # 而是"码变了、话变了，或压根没发出去"。
 MUTATIONS = [
     ("M1 转发改成 multipart ⇒ 侧车收不到 WAV（解出「不是合法的 WAV」），而本层照样 200",
-     "src/octoever/api/routes_agent.py",
+     "src/octoever/api/asr_proxy.py",
      '            r = await client.post(url, content=raw,\n'
      '                                  headers={"Content-Type": "audio/wav"})\n',
      '            r = await client.post(url, files={"audio": raw})\n',
      "tests/test_agent_asr_proxy.py::test_proxy_forwards_the_body_verbatim"),
 
     ("M2 错误闸门收成 `>= 500` ⇒ 侧车的 400 掉进正常路径，浏览器拿到 200 与一个没有 text 的 body",
-     "src/octoever/api/routes_agent.py",
+     "src/octoever/api/asr_proxy.py",
      "    if r.status_code >= 400:\n",
      "    if r.status_code >= 500:  # 变异：把 4xx 也当成功\n",
      "tests/test_agent_asr_proxy.py::test_proxy_passes_sidecar_400_through"),
 
     ("M3 侧车的码不原样透传、写死 500 ⇒ 「模型未就绪」与「内部错误」再分不开",
-     "src/octoever/api/routes_agent.py",
+     "src/octoever/api/asr_proxy.py",
      "        raise HTTPException(status_code=r.status_code,\n"
      '                            detail=detail or f"语音转写失败（HTTP {r.status_code}）")\n',
      "        raise HTTPException(status_code=500,\n"
@@ -274,7 +313,7 @@ MUTATIONS = [
      "tests/test_agent_asr_proxy.py::test_proxy_passes_sidecar_503_through"),
 
     ("M4 连不上侧车改回 500 ⇒ 与「服务内部错误」分不开，运维看不出该去把侧车拉起来",
-     "src/octoever/api/routes_agent.py",
+     "src/octoever/api/asr_proxy.py",
      '            status_code=503,\n'
      '            detail=f"语音服务没在运行（连不上 {url}）。请确认 ASR 侧车已启动。",\n',
      '            status_code=500,\n'
@@ -282,7 +321,7 @@ MUTATIONS = [
      "tests/test_agent_asr_proxy.py::test_proxy_reports_connect_failure_as_503_with_the_address"),
 
     ("M5 空请求体不挡 ⇒ 流量送到侧车，侧车也回 400，**状态码一样**、只有 detail 换了说法",
-     "src/octoever/api/routes_agent.py",
+     "src/octoever/api/asr_proxy.py",
      "    if not raw:\n"
      '        raise HTTPException(status_code=400, detail="没收到音频数据")\n',
      "    if False:  # 变异：不做空体检查\n"
@@ -294,4 +333,10 @@ MUTATIONS = [
      '@router.post("/asr", dependencies=_GATE)\n',
      '@router.post("/asr")\n',
      "tests/test_agent_asr_proxy.py::test_asr_403_when_module_disabled"),
+
+    ("M7 平台级那条忘了挂进 `api/routes.py` ⇒ 应用照常启动、导入全绿，端点静默 404",
+     "src/octoever/api/routes.py",
+     "router.include_router(asr_router)\n",
+     "# 变异：忘了挂平台级 /api/v1/asr\n",
+     "tests/test_agent_asr_proxy.py::test_platform_asr_works_when_agent_module_disabled"),
 ]

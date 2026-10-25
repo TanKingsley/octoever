@@ -98,7 +98,6 @@ from collections.abc import AsyncGenerator
 from typing import Annotated
 from urllib.parse import quote
 
-import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
@@ -157,6 +156,9 @@ from ..crawl.runner import get_run_progress, request_signal
 from ..crawl.runs_store import get_run as _get_crawl_run
 from ..utils.module_gate import require_module
 from ..utils.tracing import trace_context
+
+# 语音转发的**唯一**实现（与平台级 `/api/v1/asr` 共用）—— 见 `asr_proxy` 抬头。
+from .asr_proxy import forward_asr
 from .deps import get_tenant
 
 # 🔴 与采集屏同一个角色门（`editor`）：这是**同一件事**（停掉一条 crawl run），
@@ -1678,41 +1680,15 @@ async def transcribe(request: Request, audio: Annotated[UploadFile, File()]):
     ⛔ 别统一兜成 500：前端对这两种的处置**方向相反**——一个是"稍后再试/去看侧车日志"，
     另一个是"录音端产出的格式不对"，糊成一个码就只能显示一句没用的"失败了"。
     侧车连不上（没起）是第三种，本层自己判、给 503。
+
+    §实现已抽出（2026-10-25）
+    ------------------------
+    转发体的**唯一**实现在 `api/asr_proxy.py::forward_asr` —— 门户（数据问答 / RAG）
+    也要语音输入，而它们不能走这条（挂 `_GATE`，只开数据问答的租户会 403）⇒
+    另有一条平台级 `POST /api/v1/asr`。上面三段理由**仍然以这里为准**，
+    实现在那一份，⛔ 别在这里再写一份转发。
     """
-    from ..config import settings
-
-    raw = await audio.read()
-    if not raw:
-        raise HTTPException(status_code=400, detail="没收到音频数据")
-
-    url = settings.asr_service_url.rstrip("/") + "/asr"
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60)) as client:
-            r = await client.post(url, content=raw,
-                                  headers={"Content-Type": "audio/wav"})
-    except httpx.HTTPError as e:
-        # ⚠️ 侧车**没在运行**会走到这里（不是 503、是连接被拒）——
-        # 这正是"语音输入不可用"最常见的一种，必须说清是哪个地址连不上。
-        logger.warning("语音转写失败：连不上 ASR 侧车 %s（%s）", url, e)
-        raise HTTPException(
-            status_code=503,
-            detail=f"语音服务没在运行（连不上 {url}）。请确认 ASR 侧车已启动。",
-        ) from e
-
-    if r.status_code >= 400:
-        # 🔴 用侧车那句 `detail`：它本来就是给孩子看的人话（"音频格式不对：收到 8000Hz/…"）。
-        try:
-            detail = r.json().get("detail") or ""
-        except ValueError:
-            detail = ""
-        raise HTTPException(status_code=r.status_code,
-                            detail=detail or f"语音转写失败（HTTP {r.status_code}）")
-
-    body = r.json()
-    logger.info("🎙️ 语音转写：%s 秒音频 → %d 字（%.0fms）",
-                body.get("duration_s"), len(body.get("text") or ""),
-                body.get("elapsed_ms") or 0)
-    return body
+    return await forward_asr(await audio.read())
 
 
 @router.get("/attachments", dependencies=_GATE)

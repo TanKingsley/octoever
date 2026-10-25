@@ -99,6 +99,15 @@
           <span class="context-chip">{{ Q._contextTable }}</span>
           <button @click="Q._contextTable=''" class="context-chip-close">✕</button>
         </div>
+        <!-- 🆕 语音输入失败那一行（2026-10-25）：**就地显示、常驻到下一次动作** ——
+             ⛔ 不弹 toast、不自动消失。三种话要分得清：「没在运行 / 格式不对 / 这段没人声」，
+             处置方向各不相同（见 `query-store.js` 里 `_finishRec` 的注释）。
+             它是 `#input-area`（flex 列）的直接孩子，带 `v-if` ⇒ 没出错时**一行都不占**。 -->
+        <div v-if="Q.recError" class="rec-err" title="点一下关掉" @click="Q.recError=''">
+          <span class="rec-err-ico" v-html="Icons.alert"></span>
+          <span class="rec-err-text">{{ Q.recError }}</span>
+          <span class="rec-err-x">✕</span>
+        </div>
         <div class="input-capsule" :class="{sending: Q.executing}">
           <div id="question-input" contenteditable="true" @input="Q.onInput()" @keydown="Q.onKey($event)" @keydown.enter.exact="Q.onEnter($event)"
                placeholder="输入查询问题... Enter 发送"></div>
@@ -106,7 +115,15 @@
             <div v-if="Q.atMenu.tables.length===0" class="at-menu-empty">无匹配</div>
             <div v-for="(t,i) in Q.atMenu.tables" :key="t.name" class="at-menu-item" :class="{selected:Q.atMenu._selected===i}" @mousedown.prevent="Q.insertAt(t.name)"><span><span v-if="Q.atMenu.columns" class="at-menu-ico" v-html="Icons.pin"></span><span v-else class="at-menu-ico">◀</span> {{ t.name }}</span><span class="at-menu-sub">{{ Q.atMenu.columns ? (t.type||'') : ((t.columns||[]).length+' 列') }}</span></div>
           </div>
-          <button class="send-btn" @click="Q.doQuery()" :disabled="Q.executing" title="发送 (Enter)"></button>
+          <!-- 🆕 三态（2026-10-25，「智能调度」同款）：执行中 → 灰发送键；
+               有字 → 发送键；**空输入 → 麦克风**。⛔ 别做成"并排两个键"：
+               这是同一格位置（34px 圆钮），多一颗会把输入框压窄。
+               ⚠️ 发送键的箭头是**纯 CSS**（`.send-btn::after`），麦克风是 SVG
+               ⇒ `.send-btn.mic::after{content:none}` 必须跟着有，否则箭头和话筒叠在一起。 -->
+          <button v-if="Q.executing" class="send-btn" disabled title="执行中…"></button>
+          <button v-else-if="!Q.inputEmpty" class="send-btn" @click="Q.doQuery()" title="发送 (Enter)"></button>
+          <button v-else class="send-btn mic" :class="{rec: Q.recording}" :disabled="Q.transcribing"
+                  @click="Q.toggleRec()" :title="Q.recTitle()" v-html="Icons.mic"></button>
         </div>
       </div>
       </template>

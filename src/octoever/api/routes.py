@@ -32,6 +32,10 @@ from .routes_cost import router as cost_router
 from .routes_review import router as review_router
 from .routes_schedule import router as schedule_router
 from .routes_agent import router as agent_router
+# 平台级语音输入（2026-10-25）：门户数据问答 / RAG 的麦克风。
+# ⚠️ 与 `/api/v1/agent/asr` 是**两条**路径、同一份实现（`api/asr_proxy.py`）——
+# 那条随「智能调度」模块开关，这条不随任何模块。见 `routes_asr` 抬头。
+from .routes_asr import router as asr_router
 
 router.include_router(auth_router)
 router.include_router(alerts_router)
@@ -58,6 +62,7 @@ router.include_router(crawl_router)
 router.include_router(crawl_data_source_router)
 # 智能调度（第 4 个模块）—— 自己的 /api/v1/agent 前缀，闸门才挂得上
 router.include_router(agent_router)
+router.include_router(asr_router)
 
 # 保留 shutdown_resources 导出
 from .deps import shutdown_resources
