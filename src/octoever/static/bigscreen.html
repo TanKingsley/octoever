@@ -32,6 +32,9 @@
   }
   .btn:hover:not(:disabled) { border-color: #38bdf8; color: #fff; }
   .btn:disabled { opacity: .55; cursor: default; }
+  /* 视图切换（运行 / 资产治理）：选中的那个常亮，⛔ 不要只靠文字顺序。 */
+  .seg { display: inline-flex; gap: 6px; }
+  .btn.on { border-color: #38bdf8; color: #fff; background: #17324d; }
   .auto { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: #8aa0bd; white-space: nowrap; }
   .auto input { accent-color: #38bdf8; }
   /* 轮播「每页秒数」选择器：原生 select 在深色页头里默认是浅底黑字，必须显式收色。 */
@@ -69,6 +72,8 @@
   .panels.rot { grid-template-columns: repeat(6, minmax(0, 1fr)); grid-template-rows: 1fr 1fr; }
   .panels.rot .panel { grid-column: span 2; }
   .panels.rot .panel.wide, .panels.rot .panel.tail { grid-column: span 3; }
+  /* 资产治理视图：6 块 = 3 列 × 2 行。⛔ 与运行视图共用行数会让每块被压扁一半。 */
+  .panels.assets { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
   .panel {
     background: #111c2e; border: 1px solid #1e3350; border-radius: 10px;
     padding: 11px 14px 13px; display: flex; flex-direction: column; min-height: 0;
@@ -103,6 +108,8 @@
     .kpis, .kpis.modules { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .panels { grid-template-columns: 1fr; grid-template-rows: repeat(10, 280px); }
     .panel.wide { grid-column: auto; }
+    /* 资产视图窄屏：6 块单列，别留 10 条空轨道。 */
+    .panels.assets { grid-template-columns: 1fr; grid-template-rows: repeat(6, 280px); }
     /* 轮播模式在窄屏也只放一页 ⇒ 行数跟页内块数走，别留 10 条空轨道。 */
     .panels.rot { grid-template-columns: 1fr; grid-template-rows: repeat(5, 280px); }
     .panels.rot .panel, .panels.rot .panel.wide, .panels.rot .panel.tail { grid-column: auto; }
@@ -122,17 +129,24 @@
            两处同形会让人以为点进了同一个页面。 -->
       <span class="logo" v-html="icons.monitor"></span>
       <div>
-        <h1>全局运行大屏</h1>
-        <div class="sub">当前空间 · {{ data ? data.tenant_id : '—' }}</div>
+        <h1>{{ view === 'assets' ? '数据资产大屏' : '全局运行大屏' }}</h1>
+        <div class="sub">{{ view === 'assets' ? '资产与治理' : '当前空间' }} · {{ data ? data.tenant_id : '—' }}</div>
       </div>
     </div>
     <div class="hd-right">
+      <!-- 视图切换：同一个页面壳（/bigscreen），换的是数据面与主体。
+           🔴 资产视图可直接投屏：/bigscreen?view=assets（⛔ 别另开一个页面壳
+           —— 那样还要在两处登记，漏一处就是 401 白屏）。 -->
+      <div class="seg">
+        <button class="btn" :class="{ on: view === 'ops' }" @click="switchView('ops')">运行</button>
+        <button class="btn" :class="{ on: view === 'assets' }" @click="switchView('assets')">资产治理</button>
+      </div>
       <span class="pill" :class="error ? 'st-error' : ''">{{ error ? error : '数据时间 ' + (asOf || '—') }}</span>
       <button class="btn" @click="refresh(true)" :disabled="loading">{{ loading ? '刷新中…' : '刷新' }}</button>
       <label class="auto"><input type="checkbox" v-model="auto" /> 自动刷新 {{ countdown }}s</label>
-      <label class="auto" title="投屏时开启：两页轮换，每块更大"><input type="checkbox" v-model="rotate" /> 轮播<span v-if="rotate"> · {{ page === 'a' ? '业务' : '治理与运行' }} {{ rotateIn }}s</span></label>
+      <label class="auto" v-if="view === 'ops'" title="投屏时开启：两页轮换，每块更大"><input type="checkbox" v-model="rotate" /> 轮播<span v-if="rotate"> · {{ page === 'a' ? '业务' : '治理与运行' }} {{ rotateIn }}s</span></label>
       <!-- 每页停留秒数：只在轮播开着时出现（关着时不占页头宽度）。选择记在本机浏览器上。 -->
-      <label class="auto" v-if="rotate" title="每页停留的秒数（改完立刻生效；记在这台机器的浏览器里）">每页
+      <label class="auto" v-if="rotate && view === 'ops'" title="每页停留的秒数（改完立刻生效；记在这台机器的浏览器里）">每页
         <select v-model.number="rotateSeconds">
           <option v-for="s in rotateOptions" :key="s" :value="s">{{ s }} 秒</option>
         </select>
@@ -144,7 +158,7 @@
 
   <!-- 两行卡：第一行业务模块（6 列），第二行治理与运行（5 列）。
        ⚠️ 两段卡片标记是**同一份形状**，改一处必须同改另一处（无构建步骤，别引入组件）。 -->
-  <section class="kpis modules">
+  <section class="kpis modules" v-show="view === 'ops'">
     <div v-for="c in moduleCards" :key="c.key" class="kpi" :class="'k-' + c.status">
       <a v-if="c.href" class="kpi-link" :href="c.href" title="查看模块详情">→</a>
       <div class="kpi-label"><span v-html="c.icon"></span> {{ c.label }}</div>
@@ -153,7 +167,7 @@
     </div>
   </section>
 
-  <section class="kpis">
+  <section class="kpis" v-show="view === 'ops'">
     <div v-for="c in infraCards" :key="c.key" class="kpi" :class="'k-' + c.status">
       <a v-if="c.href" class="kpi-link" :href="c.href" title="查看模块详情">→</a>
       <div class="kpi-label"><span v-html="c.icon"></span> {{ c.label }}</div>
@@ -164,7 +178,7 @@
 
   <!-- 每 5 块一页：pg-a = 业务，pg-b = 治理与运行。静态模式下两页都显示（10 块全见），
        开启轮播后一次只显示一页。⚠️ 组内顺序同时决定静态布局的换行位置，⛔ 别随手挪。 -->
-  <section class="panels" :class="rotate ? 'rot' : ''">
+  <section class="panels" :class="(rotate && view === 'ops') ? 'rot' : ''" v-show="view === 'ops'">
     <div class="panel pg-a" v-show="!rotate || page === 'a'">
       <h3>问答量 · 近 7 天（次）</h3>
       <div id="c-query" class="chart" v-show="okOf('nl2sql')"></div>
@@ -227,6 +241,55 @@
       <div class="empty" v-else>{{ whyOf('alerts') }}</div>
     </div>
   </section>
+
+  <!-- ══ 资产治理视图（`?view=assets`）══
+       同一套块级四态：`ok` 才带数；`disabled` / `error` 显示原因，⛔ 绝不画成 0。
+       轮播只属于运行视图（治理屏一页放得下 6 块），所以这里没有 pg-a / pg-b 之分。 -->
+  <section class="kpis modules" v-show="view === 'assets'">
+    <div v-for="c in assetCards" :key="c.key" class="kpi" :class="'k-' + c.status">
+      <div class="kpi-label"><span v-html="c.icon"></span> {{ c.label }}</div>
+      <div class="kpi-value">{{ c.text }}</div>
+      <div class="kpi-hint">{{ c.hint }}</div>
+    </div>
+  </section>
+
+  <section class="panels assets" v-show="view === 'assets'">
+    <div class="panel">
+      <h3>资产增量 · 近 14 天（个/日）</h3>
+      <div id="a-growth" class="chart" v-show="okOf('growth')"></div>
+      <div class="empty" v-if="!okOf('growth')">{{ whyOf('growth') }}</div>
+      <div class="pn-note" v-if="growthNote">{{ growthNote }}</div>
+    </div>
+    <div class="panel">
+      <h3>字段分级 · 已分级字段（个）</h3>
+      <div id="a-levels" class="chart" v-show="okOf('levels')"></div>
+      <div class="empty" v-if="!okOf('levels')">{{ whyOf('levels') }}</div>
+      <div class="pn-note" v-if="levelsNote">{{ levelsNote }}</div>
+    </div>
+    <div class="panel">
+      <h3>治理缺项（条）</h3>
+      <div id="a-gov" class="chart" v-show="okOf('governance')"></div>
+      <div class="empty" v-if="!okOf('governance')">{{ whyOf('governance') }}</div>
+    </div>
+    <div class="panel">
+      <h3>字段标注覆盖（字段数）</h3>
+      <div id="a-annot" class="chart" v-show="okOf('annotations')"></div>
+      <div class="empty" v-if="!okOf('annotations')">{{ whyOf('annotations') }}</div>
+      <div class="pn-note" v-if="annotNote">{{ annotNote }}</div>
+    </div>
+    <div class="panel">
+      <h3>血缘边 · 按类型（条）</h3>
+      <div id="a-lineage" class="chart" v-show="okOf('lineage')"></div>
+      <div class="empty" v-if="!okOf('lineage')">{{ whyOf('lineage') }}</div>
+      <div class="pn-note" v-if="lineageNote">{{ lineageNote }}</div>
+    </div>
+    <div class="panel">
+      <h3>数据源健康（个）</h3>
+      <div id="a-ds" class="chart" v-show="okOf('datasource')"></div>
+      <div class="empty" v-if="!okOf('datasource')">{{ whyOf('datasource') }}</div>
+      <div class="pn-note" v-if="dsNote">{{ dsNote }}</div>
+    </div>
+  </section>
 </div>
 <!-- bigscreen-mount-end -->
 
@@ -238,7 +301,8 @@ const { createApp, ref, computed, watch, onMounted, onBeforeUnmount, nextTick } 
 const API = '/api/v1';
 const REFRESH_SECONDS = 30;
 //: 轮播翻页间隔的**默认值**（秒）。页头可改（`ROTATE_OPTIONS`），选择存在本机浏览器。
-const ROTATE_SECONDS = 10;
+//: 2026-10-25 用户拍板 15s（当天先从 30 → 10，再定 15）—— ⛔ 别再当「随手可调的字面量」改。
+const ROTATE_SECONDS = 15;
 //: 可选档位。⛔ 默认值必须在里面 —— 读取本地存储时的合法性判据也用它。
 const ROTATE_OPTIONS = [5, 10, 15, 20, 30, 60];
 //: 存本机（localStorage）：投屏机通常固定，设一次就不想每次重设。
@@ -251,6 +315,16 @@ function loadRotateSeconds() {
     return ROTATE_OPTIONS.includes(v) ? v : ROTATE_SECONDS;
   } catch (e) {
     return ROTATE_SECONDS;
+  }
+}
+
+/** 视图：`ops` 全局运行 / `assets` 数据资产治理。
+ *  从 URL 读（`/bigscreen?view=assets` 可直接投屏）；非法值一律回运行视图。 */
+function readView() {
+  try {
+    return new URLSearchParams(location.search).get('view') === 'assets' ? 'assets' : 'ops';
+  } catch (e) {
+    return 'ops';
   }
 }
 
@@ -283,6 +357,8 @@ createApp({
     // 轮播开关。**默认开**（2026-10-25 用户拍板）：投屏场景要大字大图，一屏只放 5 块；
     // 关着时两页都显示（与批 5 的 10 块一屏一致），静态查看时手动取消。
     const rotate = ref(true);
+    // 视图：'ops' 运行 / 'assets' 资产治理。**轮播只属于运行视图**（治理屏一页放得下）。
+    const view = ref(readView());
     const page = ref('a'); // 'a' 业务 / 'b' 治理与运行
     // 🔴 倒计时用 `rotateSeconds` 而不是常量：改档位后必须**立刻**按新值重新计时，
     // 否则要等当前这一页走完旧时长（用户会以为选择器没生效）。
@@ -296,6 +372,10 @@ createApp({
 
     function blockOf(key) {
       return (data.value && data.value.blocks && data.value.blocks[key]) || { status: 'loading' };
+    }
+    // 块 `ok` 才用业务文案；否则一律把**服务端给的原因**摆出来（⛔ 别自己编，也别留空）。
+    function hintOf(b, text) {
+      return b.status === 'ok' ? text : (b.detail || STATUS_TEXT[b.status] || '取数失败');
     }
     function okOf(key) { return blockOf(key).status === 'ok'; }
     function whyOf(key) {
@@ -333,7 +413,6 @@ createApp({
       const aud = au.data || {};
       const ald = al.data || {};
 
-      const hintOr = (b, text) => (b.status === 'ok' ? text : (b.detail || STATUS_TEXT[b.status] || '取数失败'));
       const asTypes = asd.by_type || {};
       const asBreak = Object.keys(ASSET_TYPE_LABELS)
         .filter(k => asTypes[k])
@@ -344,70 +423,70 @@ createApp({
         {
           key: 'nl2sql', label: '今日问答', icon: icons.search, href: '/dashboard',
           text: nl.status === 'ok' ? fmt(nld.today_queries) : '—',
-          hint: hintOr(nl, '累计 ' + fmt(nld.total_queries) + ' · 缓存命中 ' + (nld.cache_hit_rate ?? 0) + '% · 错误率 ' + (nld.error_rate ?? 0) + '%'),
+          hint: hintOf(nl, '累计 ' + fmt(nld.total_queries) + ' · 缓存命中 ' + (nld.cache_hit_rate ?? 0) + '% · 错误率 ' + (nld.error_rate ?? 0) + '%'),
           status: nl.status,
         },
         {
           key: 'quality', label: '问答正确率', icon: icons.verified, href: '/dashboard',
           text: qu.status === 'ok' ? pct(qud.accuracy) : '—',
-          hint: hintOr(qu, '可判定 ' + fmt(qud.judged) + ' · 命中 ' + fmt(qud.matched) + ' · 用例 ' + fmt(qud.case_count)),
+          hint: hintOf(qu, '可判定 ' + fmt(qud.judged) + ' · 命中 ' + fmt(qud.matched) + ' · 用例 ' + fmt(qud.case_count)),
           status: qu.status,
         },
         {
           key: 'crawl', label: '今日采集', icon: icons.database, href: '/crawl',
           text: cr.status === 'ok' ? fmt(crd.runs) : '—',
-          hint: hintOr(cr, '产出 ' + fmt(crd.produced) + ' · 成功 ' + fmt(crd.success) + ' · 失败 ' + fmt(crd.error)),
+          hint: hintOf(cr, '产出 ' + fmt(crd.produced) + ' · 成功 ' + fmt(crd.success) + ' · 失败 ' + fmt(crd.error)),
           status: cr.status,
         },
         {
           key: 'extraction', label: '今日提取', icon: icons.sparkle, href: '/extraction',
           text: ex.status === 'ok' ? fmt(exd.today) : '—',
-          hint: hintOr(ex, '运行中 ' + fmt(exd.running) + ' · 今日处理 ' + fmt(exd.today_processed)),
+          hint: hintOf(ex, '运行中 ' + fmt(exd.running) + ' · 今日处理 ' + fmt(exd.today_processed)),
           status: ex.status,
         },
         {
           key: 'agent', label: '近 24h 智能体', icon: icons.robot, href: '/agent',
           text: ag.status === 'ok' ? fmt(agd.turns) : '—',
-          hint: hintOr(ag, '未完成 ' + fmt(agd.unfinished) + '（' + pct(agd.unfinished_ratio) + '）· 平均 ' + (agd.avg_iters ?? 0) + ' 轮'),
+          hint: hintOf(ag, '未完成 ' + fmt(agd.unfinished) + '（' + pct(agd.unfinished_ratio) + '）· 平均 ' + (agd.avg_iters ?? 0) + ' 轮'),
           status: ag.status,
         },
         {
           key: 'cost', label: '近 7 天成本', icon: icons.wallet, href: '/user?tab=cost',
           text: co.status === 'ok' ? money(cod.total_cost) : '—',
-          hint: hintOr(co, '今日调用 ' + fmt(cod.today_calls) + ' · 总调用 ' + fmt(cod.total_calls)),
+          hint: hintOf(co, '今日调用 ' + fmt(cod.today_calls) + ' · 总调用 ' + fmt(cod.total_calls)),
           status: co.status,
         },
         {
           // 语义层的命中统计是**累计计数器**（无时间戳）⇒ 文案必须写「累计」。
           key: 'semantic', label: '语义层', icon: icons.nodes,
           text: se.status === 'ok' ? fmt(sed.metrics) : '—',
-          hint: hintOr(se, '已发布 ' + fmt(sed.published) + ' · 术语 ' + fmt(sed.terms) + ' · 累计命中 ' + fmt(sed.hit_total) + ' 次'),
+          hint: hintOf(se, '已发布 ' + fmt(sed.published) + ' · 术语 ' + fmt(sed.terms) + ' · 累计命中 ' + fmt(sed.hit_total) + ' 次'),
           status: se.status,
         },
         {
           // 资产台账的入口是「数据地图」里的弹层，没有可直接深链的地址 ⇒ 不给 href。
           key: 'assets', label: '资产总数', icon: icons.cube,
           text: as.status === 'ok' ? fmt(asd.total) : '—',
-          hint: hintOr(as, (asBreak ? asBreak + ' · ' : '') + '责任人 ' + (asd.owner_rate ?? 0) + '% · 数据源 ' + fmt(asd.datasource_count)),
+          hint: hintOf(as, (asBreak ? asBreak + ' · ' : '') + '责任人 ' + (asd.owner_rate ?? 0) + '% · 数据源 ' + fmt(asd.datasource_count)),
           status: as.status,
         },
         {
           // 数据源条目也在设置弹层里，同样不给深链。
           key: 'datasource', label: '数据源', icon: icons.connection,
           text: ds.status === 'ok' ? fmt(dsd.total) : '—',
-          hint: hintOr(ds, '正常 ' + fmt(dsd.ok) + ' · 异常 ' + fmt(dsd.failed) + ' · 未探 ' + fmt(dsd.unchecked)),
+          hint: hintOf(ds, '正常 ' + fmt(dsd.ok) + ' · 异常 ' + fmt(dsd.failed) + ' · 未探 ' + fmt(dsd.unchecked)),
           status: ds.status,
         },
         {
           key: 'audit', label: '今日操作', icon: icons.audit, href: '/user?tab=audit',
           text: au.status === 'ok' ? fmt(aud.today_total) : '—',
-          hint: hintOr(au, '活跃用户 ' + fmt(aud.active_users) + ' · 板块 ' + fmt(Object.keys(aud.by_category || {}).length)),
+          hint: hintOf(au, '活跃用户 ' + fmt(aud.active_users) + ' · 板块 ' + fmt(Object.keys(aud.by_category || {}).length)),
           status: au.status,
         },
         {
           key: 'alerts', label: '今日通知', icon: icons.alert, href: '/user?tab=channels',
           text: al.status === 'ok' ? fmt(ald.today_total) : '—',
-          hint: hintOr(al, '成功 ' + fmt((ald.by_status || {}).success) + ' · 失败 ' + fmt((ald.by_status || {}).failed) + ' · 跳过 ' + fmt((ald.by_status || {}).skipped) + ' · 抑制 ' + fmt((ald.by_status || {}).suppressed)),
+          hint: hintOf(al, '成功 ' + fmt((ald.by_status || {}).success) + ' · 失败 ' + fmt((ald.by_status || {}).failed) + ' · 跳过 ' + fmt((ald.by_status || {}).skipped) + ' · 抑制 ' + fmt((ald.by_status || {}).suppressed)),
           status: al.status,
         },
       ];
@@ -417,6 +496,116 @@ createApp({
     // ⚠️ 切分点与模板里的 `.kpis.modules` 是同一件事 —— 改卡片顺序时两处一起看。
     const moduleCards = computed(() => cards.value.slice(0, 6));
     const infraCards = computed(() => cards.value.slice(6));
+
+    // 资产治理视图的 6 张卡（一屏一行，不拆两排）。
+    // ⚠️ 「已分级 / 已标注」只数**已填**的 —— 未分级 ≠ 公开、未标注 ≠ 不需要，
+    //    ⛔ 别用「总数 − 已填」凑一个「未填」，那需要一份列清单（内省结果）才成立。
+    const assetCards = computed(() => {
+      const as = blockOf('assets');
+      const gv = blockOf('governance');
+      const ds = blockOf('datasource');
+      const lv = blockOf('levels');
+      const an = blockOf('annotations');
+      const ac = blockOf('access');
+      const asd = as.data || {};
+      const gvd = gv.data || {};
+      const dsd = ds.data || {};
+      const lvd = lv.data || {};
+      const and = an.data || {};
+      const acd = ac.data || {};
+      const acl = acd.acl || {};
+      const rls = acd.rls || {};
+      const asTypes = asd.by_type || {};
+      const asBreak = Object.keys(ASSET_TYPE_LABELS)
+        .filter(k => asTypes[k])
+        .map(k => ASSET_TYPE_LABELS[k] + ' ' + fmt(asTypes[k]))
+        .join(' · ');
+      const lvCount = (key) => {
+        const hit = (lvd.items || []).find(i => i.key === key);
+        return fmt(hit ? hit.count : 0);
+      };
+      return [
+        {
+          key: 'assets', label: '资产总数', icon: icons.cube,
+          text: as.status === 'ok' ? fmt(asd.total) : '—',
+          hint: hintOf(as, (asBreak ? asBreak + ' · ' : '') + '责任人 ' + (asd.owner_rate ?? 0)
+            + '% · 数据源 ' + fmt(asd.datasource_count)),
+          status: as.status,
+        },
+        {
+          key: 'governance', label: '缺责任人', icon: icons.alert,
+          text: gv.status === 'ok' ? fmt(gvd.no_owner) : '—',
+          hint: hintOf(gv, '缺描述 ' + fmt(gvd.no_description) + ' · 已下线 ' + fmt(gvd.deprecated)
+            + ' · 已失联 ' + fmt(gvd.missing)),
+          status: gv.status,
+        },
+        {
+          key: 'datasource', label: '数据源', icon: icons.connection,
+          text: ds.status === 'ok' ? fmt(dsd.total) : '—',
+          hint: hintOf(ds, '正常 ' + fmt(dsd.ok) + ' · 异常 ' + fmt(dsd.failed) + ' · 未探 ' + fmt(dsd.unchecked)),
+          status: ds.status,
+        },
+        {
+          key: 'levels', label: '已分级字段', icon: icons.shield,
+          text: lv.status === 'ok' ? fmt(lvd.labeled) : '—',
+          hint: hintOf(lv, '敏感 ' + lvCount('sensitive') + ' · 核心 ' + lvCount('core')
+            + ' · 覆盖 ' + fmt(lvd.tables) + ' 张表'),
+          status: lv.status,
+        },
+        {
+          key: 'annotations', label: '已标注字段', icon: icons.tag,
+          text: an.status === 'ok' ? fmt(and.fields) : '—',
+          hint: hintOf(an, '有描述 ' + fmt(and.with_description) + ' · 有枚举 ' + fmt(and.with_enum)
+            + ' · 体检 ' + fmt(and.lint_issues) + ' 问题'),
+          status: an.status,
+        },
+        {
+          key: 'access', label: '访问控制', icon: icons.lock,
+          text: ac.status === 'ok' ? fmt((acl.rules || 0) + (rls.rules || 0)) : '—',
+          hint: hintOf(ac, '列级 ' + fmt(acl.rules) + ' 条/' + fmt(acl.tables) + ' 表 · 行级 '
+            + fmt(rls.rules) + ' 条/' + fmt(rls.tables) + ' 表'),
+          status: ac.status,
+        },
+      ];
+    });
+
+    // 资产视图的四个脚注：块非 ok、或**确实没有**时一律空串
+    //（⛔ 别在「还没有分级标签」下面再挂一行 0）。
+    const growthNote = computed(() => {
+      const b = blockOf('growth');
+      if (b.status !== 'ok') return '';
+      const d = b.data || {};
+      if (!Number(d.window_new || 0)) return '';
+      return '近 14 天新增 ' + fmt(d.window_new) + ' 个 · 今日 ' + fmt(d.today_new) + ' 个';
+    });
+    const levelsNote = computed(() => {
+      const b = blockOf('levels');
+      if (b.status !== 'ok') return '';
+      const d = b.data || {};
+      if (!Number(d.labeled || 0)) return '';
+      return '已分级 ' + fmt(d.labeled) + ' 个字段 · 覆盖 ' + fmt(d.tables) + ' 张表';
+    });
+    const annotNote = computed(() => {
+      const b = blockOf('annotations');
+      if (b.status !== 'ok') return '';
+      const d = b.data || {};
+      if (!Number(d.lint_issues || 0)) return '';
+      return '标注体检问题 ' + fmt(d.lint_issues) + ' 条';
+    });
+    const lineageNote = computed(() => {
+      const b = blockOf('lineage');
+      if (b.status !== 'ok') return '';
+      const d = b.data || {};
+      if (!Number(d.total || 0)) return '';
+      return '生效 ' + fmt(d.active) + ' · 失联 ' + fmt(d.stale)
+        + ' · 下游节点 ' + fmt(d.downstream_refs) + ' 个';
+    });
+    const dsNote = computed(() => {
+      const b = blockOf('datasource');
+      if (b.status !== 'ok') return '';
+      const d = b.data || {};
+      return d.last_checked_at ? '最近探测 ' + d.last_checked_at : '';
+    });
 
     const alertRows = computed(() => ((blockOf('alerts').data || {}).recent) || []);
     const alertTotal = computed(() => ((blockOf('alerts').data || {}).today_total) ?? 0);
@@ -704,36 +893,217 @@ createApp({
           }, true);
         }
       }
+
+      // 资产视图的图：被 `v-show` 藏起来时 `chart()` 直接返回 null ⇒ 换视图后
+      // 由 `redraw()` 再进来一次（与轮播同一条纪律，⛔ 别在这里自己 init）。
+      renderAssetCharts();
     }
 
-    async function load(fresh) {
-      if (loading.value) return;
+    function renderAssetCharts() {
+      const gr = blockOf('growth');
+      if (gr.status === 'ok') {
+        const daily = (gr.data && gr.data.daily) || [];
+        const c = chart('a-growth');
+        if (c) {
+          c.setOption({
+            grid: { left: 38, right: 14, top: 16, bottom: 24 },
+            tooltip: { trigger: 'axis' },
+            xAxis: { type: 'category', data: daily.map(x => (x.date || '').slice(5)), ...AXIS },
+            yAxis: { type: 'value', minInterval: 1, ...AXIS },
+            series: [{
+              type: 'bar', barMaxWidth: 18,
+              data: daily.map(x => x.new || 0),
+              itemStyle: { color: '#38bdf8', borderRadius: [3, 3, 0, 0] },
+            }],
+            graphic: daily.length ? [] : [{
+              type: 'text', left: 'center', top: 'middle',
+              style: { text: '还没有资产台账', fill: '#6f87a3', fontSize: 12 },
+            }],
+          }, true);
+        }
+      }
+
+      const lv = blockOf('levels');
+      if (lv.status === 'ok') {
+        const d = lv.data || {};
+        // 名字随数据下发（`items[].name`）⇒ ⛔ 前端不抄一份「公开/内部/敏感/核心」。
+        const items = d.items || [];
+        const c = chart('a-levels');
+        if (c) {
+          c.setOption({
+            grid: { left: 64, right: 20, top: 16, bottom: 22 },
+            tooltip: { trigger: 'axis' },
+            xAxis: { type: 'value', minInterval: 1, ...AXIS },
+            yAxis: { type: 'category', data: items.map(i => i.name || i.key), ...AXIS },
+            series: [{
+              type: 'bar', barMaxWidth: 22,
+              data: items.map(i => Number(i.count || 0)),
+              itemStyle: { color: '#a78bfa', borderRadius: [0, 3, 3, 0] },
+            }],
+            graphic: Number(d.labeled || 0) ? [] : [{
+              type: 'text', left: 'center', top: 'middle',
+              style: { text: '还没有分级标签', fill: '#6f87a3', fontSize: 12 },
+            }],
+          }, true);
+        }
+      }
+
+      const gv = blockOf('governance');
+      if (gv.status === 'ok') {
+        const d = gv.data || {};
+        const rows = [
+          { name: '缺责任人', value: Number(d.no_owner || 0) },
+          { name: '缺描述', value: Number(d.no_description || 0) },
+          { name: '已下线', value: Number(d.deprecated || 0) },
+          { name: '已失联', value: Number(d.missing || 0) },
+        ];
+        const c = chart('a-gov');
+        if (c) {
+          c.setOption({
+            grid: { left: 74, right: 20, top: 16, bottom: 22 },
+            tooltip: { trigger: 'axis' },
+            xAxis: { type: 'value', minInterval: 1, ...AXIS },
+            yAxis: { type: 'category', data: rows.map(r => r.name), ...AXIS },
+            series: [{
+              type: 'bar', barMaxWidth: 22,
+              data: rows.map(r => r.value),
+              itemStyle: { color: '#f59e0b', borderRadius: [0, 3, 3, 0] },
+            }],
+            graphic: rows.some(r => r.value > 0) ? [] : [{
+              type: 'text', left: 'center', top: 'middle',
+              style: { text: '台账无缺项', fill: '#6f87a3', fontSize: 12 },
+            }],
+          }, true);
+        }
+      }
+
+      const an = blockOf('annotations');
+      if (an.status === 'ok') {
+        const d = an.data || {};
+        const fields = Number(d.fields || 0);
+        const desc = Number(d.with_description || 0);
+        const rows = [
+          { name: '有描述', value: desc, color: '#22c55e' },
+          { name: '无描述', value: Math.max(0, fields - desc), color: '#f59e0b' },
+          { name: '有枚举', value: Number(d.with_enum || 0), color: '#38bdf8' },
+          { name: '有值域', value: Number(d.with_range || 0), color: '#a78bfa' },
+        ];
+        const c = chart('a-annot');
+        if (c) {
+          c.setOption({
+            grid: { left: 64, right: 20, top: 16, bottom: 22 },
+            tooltip: { trigger: 'axis' },
+            xAxis: { type: 'value', minInterval: 1, ...AXIS },
+            yAxis: { type: 'category', data: rows.map(r => r.name), ...AXIS },
+            series: [{
+              type: 'bar', barMaxWidth: 22,
+              data: rows.map(r => ({ value: r.value, itemStyle: { color: r.color, borderRadius: [0, 3, 3, 0] } })),
+            }],
+            graphic: fields ? [] : [{
+              type: 'text', left: 'center', top: 'middle',
+              style: { text: '还没有字段标注', fill: '#6f87a3', fontSize: 12 },
+            }],
+          }, true);
+        }
+      }
+
+      const ln = blockOf('lineage');
+      if (ln.status === 'ok') {
+        const d = ln.data || {};
+        // ⚠️ 边类型的显示名只在这里做一次；`stale`（上游已消失）**不删边**，
+        //    在脚注里单独报（`lineageNote`），⛔ 不在图上把它从总数里减掉。
+        const KIND_LABELS = { crawl_landing: '采集落地', extraction: '提取', manual: '手工登记' };
+        const byKind = d.by_kind || {};
+        const rows = Object.keys(byKind)
+          .map(k => ({ name: KIND_LABELS[k] || k, value: Number(byKind[k] || 0) }))
+          .sort((a, b) => b.value - a.value);
+        const c = chart('a-lineage');
+        if (c) {
+          c.setOption({
+            grid: { left: 74, right: 20, top: 16, bottom: 22 },
+            tooltip: { trigger: 'axis' },
+            xAxis: { type: 'value', minInterval: 1, ...AXIS },
+            yAxis: { type: 'category', data: rows.map(r => r.name), ...AXIS },
+            series: [{
+              type: 'bar', barMaxWidth: 22,
+              data: rows.map(r => r.value),
+              itemStyle: { color: '#38bdf8', borderRadius: [0, 3, 3, 0] },
+            }],
+            graphic: rows.length ? [] : [{
+              type: 'text', left: 'center', top: 'middle',
+              style: { text: '还没有血缘边', fill: '#6f87a3', fontSize: 12 },
+            }],
+          }, true);
+        }
+      }
+
+      const ds = blockOf('datasource');
+      if (ds.status === 'ok') {
+        const d = ds.data || {};
+        // ⚠️「未探」是**第四态**（没有 `checked_at`），⛔ 不能并进「正常」。
+        const rows = [
+          { name: '正常', value: Number(d.ok || 0), color: '#22c55e' },
+          { name: '异常', value: Number(d.failed || 0), color: '#ef4444' },
+          { name: '未探', value: Number(d.unchecked || 0), color: '#94a3b8' },
+        ];
+        const c = chart('a-ds');
+        if (c) {
+          c.setOption({
+            grid: { left: 64, right: 20, top: 16, bottom: 22 },
+            tooltip: { trigger: 'axis' },
+            xAxis: { type: 'value', minInterval: 1, ...AXIS },
+            yAxis: { type: 'category', data: rows.map(r => r.name), ...AXIS },
+            series: [{
+              type: 'bar', barMaxWidth: 22,
+              data: rows.map(r => ({ value: r.value, itemStyle: { color: r.color, borderRadius: [0, 3, 3, 0] } })),
+            }],
+            graphic: Number(d.total || 0) ? [] : [{
+              type: 'text', left: 'center', top: 'middle',
+              style: { text: '还没有数据源', fill: '#6f87a3', fontSize: 12 },
+            }],
+          }, true);
+        }
+      }
+    }
+
+    // 请求序号：换视图时新请求要能**抢占**旧请求。否则旧视图那次还在路上时切过去，
+    // 会被 `loading` 挡掉 ⇒ 新视图一直空着；而旧响应迟到后又会覆盖新视图的数。
+    let reqSeq = 0;
+    async function load(fresh, force) {
+      if (loading.value && !force) return;
+      const seq = ++reqSeq;
       loading.value = true;
       error.value = '';
+      const isAssets = view.value === 'assets';
       try {
         const qs = fresh ? '?fresh=true' : '';
-        const r = await fetch(API + '/stats/bigscreen' + qs, { credentials: 'same-origin' });
+        const path = isAssets ? '/stats/assetscreen' : '/stats/bigscreen';
+        const r = await fetch(API + path + qs, { credentials: 'same-origin' });
+        if (seq !== reqSeq) return;   // 已被更新的请求取代：⛔ 不许把旧视图的数写进来
         if (!r.ok) {
           let detail = 'HTTP ' + r.status;
           try {
             const body = await r.json();
             detail = body.detail || detail;
           } catch (e) { /* 非 JSON 错误体：保留状态码 */ }
-          // 整屏不再按角色拒（敏感三块各自回 denied）⇒ 403 只可能来自更外层的门
+          // 运行视图整屏不按角色拒（敏感三块各自回 denied）⇒ 403 只可能来自更外层的门
           // （如 API key 作用域），原因以服务端 detail 为准，⛔ 别自己编。
           error.value = r.status === 401 ? '登录已失效，请重新登录'
             : r.status === 403 ? ('无权查看：' + detail)
               : ('取数失败：' + detail);
           return;
         }
-        data.value = await r.json();
+        const payload = await r.json();
+        if (seq !== reqSeq) return;
+        data.value = payload;
         countdown.value = REFRESH_SECONDS;
         await nextTick();
         renderCharts();
       } catch (e) {
-        error.value = '网络异常：' + (e && e.message ? e.message : e);
+        if (seq === reqSeq) error.value = '网络异常：' + (e && e.message ? e.message : e);
       } finally {
-        loading.value = false;
+        // 只有「当前那一次」能收尾；被抢占的请求把 loading 留给继任者。
+        if (seq === reqSeq) loading.value = false;
       }
     }
 
@@ -758,6 +1128,21 @@ createApp({
       rotateIn.value = rotateSeconds.value;
       redraw();
     }
+    // 视图切换（运行 ↔ 资产治理）。URL 不跟着改：投屏链接由人显式带 `?view=assets`，
+    // ⛔ 别在切换时 replaceState —— 投屏机上误点一下就会把默认视图永久改掉。
+    function switchView(next) {
+      if (next !== 'ops' && next !== 'assets') return;
+      if (next === view.value) return;
+      view.value = next;
+    }
+    watch(view, () => {
+      // 换视图 = 换数据面：先清掉旧视图的数（⛔ 别让资产卡显示运行屏的数字）。
+      data.value = null;
+      error.value = '';
+      rotateIn.value = rotateSeconds.value;
+      redraw();
+      load(false, true);
+    });
     watch(rotate, () => { rotateIn.value = rotateSeconds.value; redraw(); });
     watch(rotateSeconds, (s) => {
       rotateIn.value = s;   // 改完当场按新时长重新计时
@@ -768,7 +1153,8 @@ createApp({
       if (document.hidden) return;
       // 轮播与自动刷新是**两个独立开关** ⇒ 先翻页，再判自动刷新，
       // ⛔ 别把轮播塞进 `if (!auto.value) return;` 下面（关掉自动刷新就没轮播了）。
-      if (rotate.value) {
+      // 轮播只属于运行视图：资产视图一页放得下，⛔ 别让它跟着翻页。
+      if (view.value === 'ops' && rotate.value) {
         rotateIn.value -= 1;
         if (rotateIn.value <= 0) switchPage();
       }
@@ -805,8 +1191,10 @@ createApp({
 
     return {
       data, error, loading, auto, countdown, isFull, icons, rotate, page, rotateIn,
+      view, switchView,
       rotateSeconds, rotateOptions: ROTATE_OPTIONS,
       asOf, cards, moduleCards, infraCards, alertRows, alertTotal, extractNote, agentNote,
+      assetCards, growthNote, levelsNote, annotNote, lineageNote, dsNote,
       okOf, whyOf, statusLabel, refresh, toggleFull,
     };
   },

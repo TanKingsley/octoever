@@ -312,6 +312,186 @@ def _bs_governance(tenant_id: str) -> dict:
     }
 
 
+# ══════════════ 数据资产大屏（`/bigscreen?view=assets`）══════════════
+# 与全局大屏**同一套块级四态纪律**：`ok` 才带 `data`；`disabled` / `error` 带原因。
+# 本屏今天**没有 `denied` 块**（治理计数与资产台账同属「空间内登录用户可见」的态势），
+# 但缓存键仍写成 `(tenant_id, is_admin)` —— 与 `stats_bigscreen` 同形态，
+# 以后加按角色裁的块时不会因为换了键把数漏给别人。
+#
+# 口径纪律：资产 / 治理缺项 / 数据源 / 语义四块**直接复用**全局大屏的同一批函数；
+# 分级 / 标注 / 血缘 / 访问控制 / 增量五块是治理侧第一次做聚合，全部只数已有 store
+# 或台账行，⛔ 不在这里发明任何新的业务口径。
+
+_assetscreen_cache: dict[tuple[str, bool], tuple[float, dict]] = {}
+
+
+def _as_levels(tenant_id: str) -> dict:
+    """字段分级分布（**只数已分级的列**）。
+
+    🔴 未分级 ≠ 公开：分级是「独立文件 + 显式标签」，没有标签的列**没有级别**。
+    所以这里只报已分级计数，⛔ 不拿「总列数 − 已分级」凑一个「未分级」——
+    那需要一份列清单（内省结果），两套口径混在一张图上迟早对不上。
+    """
+    from ..utils.data_levels import LEVELS, get_levels_store
+
+    # ⚠️ `get_levels()` 的形状是 `{table: {column: level 字符串}}`（不是落盘文件里那份
+    # `{level, updated_at, by}` 记录）—— 这是 store 给 `/masking/config` 的对齐形状。
+    raw = get_levels_store(tenant_id).get_levels() or {}
+    counts = {k: 0 for k in LEVELS}
+    for cols in raw.values():
+        for lv in (cols or {}).values():
+            lv = str(lv or "")
+            if lv in counts:
+                counts[lv] += 1
+    return {
+        "labeled": sum(counts.values()),
+        "tables": len([t for t, cols in raw.items() if cols]),
+        # 名字随数据下发：前端图例直接用这份，⛔ 别再抄一份中文映射
+        # （`LEVELS` 改文案时抄的那份不会报错）。
+        "items": [{"key": k, "name": v, "count": counts[k]} for k, v in LEVELS.items()],
+    }
+
+
+def _as_annotations(tenant_id: str) -> dict:
+    """字段标注覆盖 + 标注体检问题数（与「字段标注」页同一份 store）。"""
+    from ..utils.column_annotations import get_annotations_store
+
+    store = get_annotations_store(tenant_id)
+    allv = store.get_all() or {}
+    tables = fields = with_desc = with_enum = with_range = 0
+    for cols in allv.values():
+        cols = cols or {}
+        if not cols:
+            continue
+        tables += 1
+        fields += len(cols)
+        for rec in cols.values():
+            rec = rec or {}
+            if str(rec.get("description") or "").strip():
+                with_desc += 1
+            if rec.get("enum_values"):
+                with_enum += 1
+            if rec.get("range"):
+                with_range += 1
+    return {
+        "tables": tables,
+        "fields": fields,
+        "with_description": with_desc,
+        "with_enum": with_enum,
+        "with_range": with_range,
+        "lint_issues": len(store.lint() or []),
+    }
+
+
+def _as_lineage(tenant_id: str) -> dict:
+    """血缘边规模。`stale` = 上游已消失但**边保留**（历史链路本身是信息，⛔ 不删）。"""
+    from sqlalchemy import func
+
+    from ..models.base import get_meta_session
+    from ..models.catalog import DataLineageEdge as LE
+
+    session = get_meta_session()
+    try:
+        rows = (
+            session.query(LE.edge_kind, LE.status, func.count(LE.id))
+            .filter(LE.tenant_id == tenant_id)
+            .group_by(LE.edge_kind, LE.status)
+            .all()
+        )
+        downstream = int(
+            session.query(func.count(func.distinct(LE.to_ref)))
+            .filter(LE.tenant_id == tenant_id)
+            .scalar() or 0
+        )
+    finally:
+        session.close()
+    by_kind: dict[str, int] = {}
+    total = active = stale = 0
+    for kind, status, count in rows:
+        count = int(count or 0)
+        key = kind or "unknown"
+        by_kind[key] = by_kind.get(key, 0) + count
+        total += count
+        if (status or "active") == "stale":
+            stale += count
+        else:
+            active += count
+    return {
+        "total": total,
+        "active": active,
+        "stale": stale,
+        "by_kind": by_kind,
+        "downstream_refs": downstream,
+    }
+
+
+def _as_access(tenant_id: str) -> dict:
+    """访问控制覆盖面：列级权限 / 行级权限（**只读配置**，⛔ 不解析 SQL、不跑校验）。
+
+    ⚠️ 列级策略损坏时 `load_policy` 直接抛 `ColumnAclError` ⇒ 整块 `error`。
+    这是对的：损坏的配置**不等于「0 条规则」**，画成 0 会让治理方以为没配过。
+    """
+    from ..utils.column_acl import load_policy
+    from ..utils.rls_policy import get_rls_store
+
+    acl = load_policy(tenant_id)
+    rules = list(getattr(acl, "rules", []) or [])
+    rls = get_rls_store(tenant_id).load()
+    rls_rules = list(getattr(rls, "active_rules", []) or [])
+    return {
+        "acl": {
+            "enabled": bool(getattr(acl, "enabled", False)),
+            "rules": len(rules),
+            "tables": len({(r.datasource, r.db, r.table) for r in rules if r.table}),
+            "broken": bool(getattr(acl, "is_broken", False)),
+        },
+        "rls": {
+            "enabled": bool(getattr(rls, "enabled", False)),
+            "rules": len(rls_rules),
+            "tables": len({(r.datasource, r.table) for r in rls_rules if r.table}),
+            "broken": bool(getattr(rls, "is_broken", False)),
+        },
+    }
+
+
+def _as_growth(tenant_id: str, days: int = 14) -> dict:
+    """资产增量（按 `first_seen_at` 逐日）。
+
+    🔴 **零填充**：没同步的那天是 0，⛔ 不是「跳过」—— 稀疏序列画折线时会把
+    空档连成斜线，看起来像「那天新增了中间值」。
+    """
+    from datetime import datetime, timedelta
+
+    from sqlalchemy import func
+
+    from ..models.base import get_meta_session
+    from ..models.catalog import DataAsset
+
+    start = (datetime.now() - timedelta(days=days - 1)).replace(
+        hour=0, minute=0, second=0, microsecond=0)
+    session = get_meta_session()
+    try:
+        rows = (
+            session.query(func.date(DataAsset.first_seen_at), func.count(DataAsset.id))
+            .filter(DataAsset.tenant_id == tenant_id, DataAsset.first_seen_at >= start)
+            .group_by(func.date(DataAsset.first_seen_at))
+            .all()
+        )
+    finally:
+        session.close()
+    # `func.date` 在 SQLite 回字符串、在 MySQL/PG 回 date ⇒ 一律按前 10 位归一。
+    seen = {str(k)[:10]: int(v or 0) for k, v in rows if k}
+    daily = []
+    for i in range(days):
+        d = (start + timedelta(days=i)).strftime("%Y-%m-%d")
+        daily.append({"date": d, "new": seen.get(d, 0)})
+    return {
+        "daily": daily,
+        "today_new": daily[-1]["new"],
+        "window_new": sum(x["new"] for x in daily),
+    }
+
+
 def _bs_audit(tenant_id: str) -> dict:
     """今日操作审计。板块归类**复用 `category_for_action`**（与用户中心同一份）。"""
     from sqlalchemy import func
@@ -522,6 +702,72 @@ async def stats_bigscreen(request: Request, fresh: bool = False):
         "blocks": blocks,
     }
     _bigscreen_cache[cache_key] = (time.monotonic() + _BIGSCREEN_TTL, payload)
+    return payload
+
+
+@router.get("/stats/assetscreen")
+async def stats_assetscreen(request: Request, fresh: bool = False):
+    """数据资产大屏（**空间内登录用户**；只看调用者自己的空间）。
+
+    形态：与 `stats_bigscreen` 同一个页面壳（`/bigscreen?view=assets`），
+    所以**不需要**在 `main.py::_PAGES` / `middleware/tenant.py::_PUBLIC_EXACT`
+    再登记一次 —— 那两个登记点属于页面壳，不随视图增加。
+
+    🔴 块级四态与全局大屏同纪律：`disabled` / `error` **绝不画成 0**。
+    `fresh=true` 跳过服务端 15s 缓存（页面「手动刷新」用）。
+    """
+    tenant_id = get_tenant(request)
+    is_admin = request.scope.get("role", "") in ("admin", "super_admin")
+    cache_key = (tenant_id, is_admin)
+
+    if not fresh:
+        hit = _assetscreen_cache.get(cache_key)
+        if hit and hit[0] > time.monotonic():
+            return hit[1]
+
+    from ..utils.module_gate import MODULE_LABELS
+    from ..utils.tenant_features import is_enabled
+
+    blocks: dict[str, dict] = {}
+    pending: dict[str, object] = {}
+
+    # 语义层（指标 / 术语）属于问答模块：模块没开就一起 disabled，⛔ 不能单独绿着。
+    if is_enabled(tenant_id, "nl2sql"):
+        pending["semantic"] = asyncio.to_thread(_bs_semantic, tenant_id)
+    else:
+        blocks["semantic"] = {
+            # 资产大屏专属的这段原因文案 —— 与全局大屏那处刻意不同（变异装置要求锚点唯一）。
+            "status": "disabled",
+            "detail": f"模块未开通：{MODULE_LABELS.get('nl2sql', 'nl2sql')}",
+        }
+
+    for key, fn in (
+        ("assets", _bs_assets),
+        ("governance", _bs_governance),
+        ("datasource", _bs_datasource),
+        ("levels", _as_levels),
+        ("annotations", _as_annotations),
+        ("lineage", _as_lineage),
+        ("access", _as_access),
+        ("growth", _as_growth),
+    ):
+        pending[key] = asyncio.to_thread(fn, tenant_id)
+
+    results = await asyncio.gather(*pending.values(), return_exceptions=True)
+    for key, result in zip(pending.keys(), results):
+        if isinstance(result, BaseException):
+            logger.warning("资产大屏：%s 取数失败：%s", key, result)
+            blocks[key] = {"status": "error", "detail": str(result)[:160]}
+        else:
+            blocks[key] = {"status": "ok", "data": result}
+
+    payload = {
+        "as_of": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "tenant_id": tenant_id,
+        "window_days": 14,
+        "blocks": blocks,
+    }
+    _assetscreen_cache[cache_key] = (time.monotonic() + _BIGSCREEN_TTL, payload)
     return payload
 
 

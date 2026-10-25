@@ -5,8 +5,8 @@
 门户 SPA（`src/octoever/static/js/app.js`）没有构建步骤：模板是运行时编译的 JS 模板串。
 模板**结构**错（少一个 `</div>`、注释里塞一个反引号把模板串提前闭合）不会被 `node --check`
 拦下 —— JS 语法照样合法 —— 而是直接白屏或局部不渲染。已有的
-`test_admin_backup_ui_gate.py` 只真编了 settings-modal 一个模板；这里把**全部 39 个**都编一遍
-（`app.js` 39 个 + `docs-page.js` 1 个）。
+`test_admin_backup_ui_gate.py` 只真编了 settings-modal 一个模板；这里把**全部 44 个**都编一遍
+（`app.js` 43 个 + `docs-page.js` 1 个）。
 
 ### 为什么**不**编 `static/*.html` 的 in-DOM 模板
 
@@ -79,7 +79,7 @@ _COMPILER = _REPO / "frontend-agent" / "node_modules" / "@vue" / "compiler-dom"
 
 # 每个文件的模板字面量个数（含单引号写法，也含写在**一行里**的 `app.component('msg-error', {…})`）。
 # 钉死个数是防「抽取逻辑悄悄退化成 0 个 ⇒ 永远绿」的哨兵：改了这里说明真加了/删了模板。
-_EXPECT_COUNT = {"app.js": 42, "docs-page.js": 1}   # 42 = 41 + `rls-modal`（2026-10-23 行级权限弹层）
+_EXPECT_COUNT = {"app.js": 43, "docs-page.js": 1}   # 43 = 42 + `pinned-question`（2026-10-25 悬停问句条）
 
 # 已登记的存量结构错（见模块 docstring）。键 = 组件名（拿不到组件名时用 `文件:行号`）。
 # 2026-09-27 起**空了**：`semantic-modal` 那条（`</div>` / `</template>` 写反位）已修。
@@ -258,7 +258,7 @@ _CACHE: dict | None = None
 def _scan_all() -> dict:
     """跑一次 node：`{"bad": {模板: 编译错误}, "bare": [(模板, 标识符, 表达式)…], "interp"/"dir": 两支各扫到几条}`。
 
-    ⚠️ 只跑一次：39 个模板 × 每个用例一次子进程 = 40 次 node 启动，太慢（每个用例判的是同一份
+    ⚠️ 只跑一次：44 个模板 × 每个用例一次子进程 = 45 次 node 启动，太慢（每个用例判的是同一份
     结果 —— 模板串在这次测试运行里不会变）。
     """
     global _CACHE
@@ -441,19 +441,25 @@ def test_全局大屏的挂载片编得过():
         "而 `node --check` 与裸标识符规则都看不见：\n"
         + "\n".join(f"  {k}: {m}" for k, m in bad))
 
-    # ── 轮播的默认值与「每页秒数」可配置（2026-10-25 用户要求：默认开 + 默认 10s + 页头可选） ──
+    # ── 轮播的默认值与「每页秒数」可配置（2026-10-25 用户要求：默认开 + 默认 15s + 页头可选） ──
     # ⚠️ 这几条只是**接线/默认值自证**：编译闸门对「模板引用了 setup 没 return 的名字」是失明的
     #    （Vue 编得出，运行时才空）。⛔ 别把它们当成「选择器能用」的验收 —— 那仍是浏览器债。
     mount = _bigscreen_mount()
     raw = _BIGSCREEN_HTML.read_text(encoding="utf-8")
     assert 'v-model.number="rotateSeconds"' in mount, "页头没接上每页秒数选择器"
     assert 'v-for="s in rotateOptions"' in mount, "选择器没有档位来源（会渲染成空下拉）"
-    assert "const ROTATE_SECONDS = 10;" in raw, "轮播默认时长不是 10s"
+    assert "const ROTATE_SECONDS = 15;" in raw, "轮播默认时长不是 15s"
     assert "rotateOptions: ROTATE_OPTIONS," in raw, "档位表没 return 出去（模板拿不到）"
     # 默认勾选是用户拍板（投屏用）；⛔ 别再按批 6 的旧默认改回 false。
     assert "const rotate = ref(true);" in raw, "轮播不是默认勾选（用户拍板要求默认开）"
     # 页头图标是 monitor（投屏=一块屏幕）；chart 是「监控大盘」的图标，用户明确要求区分开。
     assert 'v-html="icons.monitor"' in mount, "大屏页头又用回 chart（与监控大盘撞图标）"
+
+    # ── 资产治理视图（2026-10-25）：同一个页面壳，靠 `?view=assets` 切数据面 ──
+    # ⚠️ 同样只是**接线自证**：`view` 忘了 return 时模板照样编得过，运行时那一整块是空的。
+    assert "const view = ref(readView());" in raw, "视图状态没接 URL（投屏链接进不去资产屏）"
+    assert "      view, switchView,\n" in raw, "`view` / `switchView` 没 return（模板拿不到）"
+    assert "/stats/assetscreen" in raw, "资产视图没接自己的数据面"
 
 
 def test_every_template_literal_is_sliced_out():
@@ -1308,6 +1314,12 @@ MUTATIONS = [
      "src/octoever/static/bigscreen.html",
      "      <div class=\"empty\" v-if=\"!okOf('cost')\">{{ whyOf('cost') }}</div>",
      "      <div class=\"empty\" v-if=\"!okOf('cost')\">{{ whyOf('cost') }}",
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M20 资产视图的 view/switchView 没 return（编译得过，运行时整块空白）",
+     "src/octoever/static/bigscreen.html",
+     "      view, switchView,\n",
+     "      page, rotateIn,\n",
      "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
 
     ("M8 computed 当函数调用（渲染期 TypeError ⇒ 弹层整块消失）",
