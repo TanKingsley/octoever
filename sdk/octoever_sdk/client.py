@@ -80,6 +80,13 @@ class Client:
         """按指标取数（服务端从语义层生成 SQL，调用方不拼 SQL）。"""
         return _Metrics(self)
 
+    # ── 资源目录 ──
+
+    @property
+    def assets(self) -> _Assets:
+        """资源目录 / 血缘（`/api/v1/assets`）。⚠️ 服务端**只认 API Key**。"""
+        return _Assets(self)
+
     # ── DML 增删改 ──
 
     @property
@@ -123,6 +130,50 @@ class _Metrics:
         """
         return self._c._post("/api/v1/metrics/query",
                              json={"metric": metric, **kwargs}).json()
+
+
+class _Assets:
+    """资源目录 / 血缘（`/api/v1/assets`）—— 批 1-4 v1.2。
+
+    🔴 **服务端只认 API Key**：人类 JWT 调这条路径会吃 403（人类走管理界面
+    `/api/v1/admin/catalog/*`）。SDK 本来就是给机器用的，所以它出现在这里是对的；
+    但用 `token=` 建的客户端调它会 403，别写成「SDK 坏了」。
+
+    ⚠️ 只读：同步、编辑、责任人维护都在管理端点上（那里有审计）。
+    """
+
+    def __init__(self, c: Client): self._c = c
+
+    def list(self, q: str = "", owner: str = "", status: str = "",
+             datasource_id: str = "", limit: int = 200, offset: int = 0) -> dict:
+        """列出本空间的资产。
+
+        `status` 可取 `active` / `deprecated` / `missing`；**`missing` = 内省时没再
+        见到**，仍然会被列出 —— ⛔ 别把它当成"读失败"或空目录。
+        返回 `{"assets": [...], "total": n, "limit": ..., "offset": ...}`。
+        """
+        params = {k: v for k, v in (
+            ("q", q), ("owner", owner), ("status", status),
+            ("datasource_id", datasource_id)) if v}
+        # 与服务端默认值一致时不发 —— 少两个恒定的参数，日志里也好看
+        if limit != 200:
+            params["limit"] = limit
+        if offset:
+            params["offset"] = offset
+        return self._c._get("/api/v1/assets", params=params).json()
+
+    def get(self, asset_id: str) -> dict:
+        """单条资产。不存在 ⇒ 服务端 404（`raise_for_status` 留给你自己判）。"""
+        return self._c._get(f"/api/v1/assets/{asset_id}").json()
+
+    def lineage(self, asset_id: str, direction: str = "up", depth: int = 3) -> dict:
+        """任务级血缘：`up` = 数据从哪来 · `down` = 流向哪。
+
+        ⚠️ 粒度是**任务级**（作业声明的事实），不是列级。`truncated=true` 时
+        调用方必须如实说"可能不全"。
+        """
+        return self._c._get(f"/api/v1/assets/{asset_id}/lineage",
+                            params={"direction": direction, "depth": depth}).json()
 
 
 class _DML:

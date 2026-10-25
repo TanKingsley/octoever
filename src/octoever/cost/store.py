@@ -471,6 +471,10 @@ NON_MODULE_ROUTES: tuple[str, ...] = (
     # 「模块未开通：智能调度」，而麦克风与那个模块毫无关系。
     # 实现共用 `api/asr_proxy.py`（⛔ 两条各写一份 ⇒ "格式不对就 400" 会变成有时候管用）。
     "/api/v1/asr",
+    # 🆕 资源目录对外读面（2026-10-25）。**平台设施**：资产台账 / 血缘是治理元数据，
+    # 不隶属任何一个业务模块 —— 绑到 nl2sql 上会让"只买了采集"的空间读不到自己的目录。
+    # 它与 `/api/v1/admin/catalog/*` 共用同一份实现，差别只在门（这条只认 API Key）。
+    "/api/v1/assets",
     "/api/v1/audit-log",
     "/api/v1/auth",
     "/api/v1/boards",

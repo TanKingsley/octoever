@@ -124,6 +124,40 @@ class TestMetrics:
         assert not hasattr(c.metrics, "execute_sql")
 
 
+class TestAssets:
+    """资源目录 SDK（批 1-4 v1.2）。⚠️ 服务端那条路径**只认 API Key**。"""
+
+    def test_list_hits_assets_collection_path(self, spy):
+        """走**无尾斜杠**的集合路径（服务端 `_PATH_RULES` 就按这个前缀匹配）。
+
+        变异：`"/api/v1/assets"` → `"/api/v1/asset/"` ⇒ 本条红。
+        """
+        c, state = spy
+        c.assets.list(q="orders", status="missing")
+        url, kw = state.gets[0]
+        assert url == "http://srv:8000/api/v1/assets"
+        assert kw["params"] == {"q": "orders", "status": "missing"}
+
+    def test_list_omits_default_limit(self, spy):
+        """默认 `limit=200` / `offset=0` 不发 —— 与服务端默认一致，别每次带两个恒定参数。"""
+        c, state = spy
+        c.assets.list()
+        assert state.gets[0][1]["params"] == {}
+        c.assets.list(limit=50, offset=10)
+        assert state.gets[1][1]["params"] == {"limit": 50, "offset": 10}
+
+    def test_lineage_passes_direction_and_depth(self, spy):
+        """血缘必须把 `direction` 传下去 —— 服务端默认 `up`，少了它「下游」永远查不到。
+
+        变异：`params={"direction": direction, ...}` → `params={"depth": depth}` ⇒ 本条红。
+        """
+        c, state = spy
+        c.assets.lineage("a1", direction="down", depth=5)
+        url, kw = state.gets[0]
+        assert url == "http://srv:8000/api/v1/assets/a1/lineage"
+        assert kw["params"] == {"direction": "down", "depth": 5}
+
+
 # ═══════════════════════════════════════════════════════════
 # 变异（`scripts/mutate.py` 用 AST 抠，⛔ 不能 f-string/拼接）
 # ═══════════════════════════════════════════════════════════
@@ -152,4 +186,23 @@ MUTATIONS = [
      "                             json={\"metric\": metric, **kwargs}).json()\n",
      "                             json=dict(kwargs)).json()\n",
      "tests/test_sdk_client.py::TestMetrics::test_query_posts_metric_and_kwargs"),
+
+    # ── 资源目录（批 1-4 v1.2）──
+    ("K5 资产列表路径写错（拼成单数/带尾斜杠）⇒ 服务端 `_PATH_RULES` 前缀匹配不上",
+     "sdk/octoever_sdk/client.py",
+     '        return self._c._get("/api/v1/assets", params=params).json()\n',
+     '        return self._c._get("/api/v1/asset/", params=params).json()\n',
+     "tests/test_sdk_client.py::TestAssets::test_list_hits_assets_collection_path"),
+
+    ("K6 默认 limit/offset 也发出去 ⇒ 与服务端默认值重复传，日志里看不出调用方到底改没改",
+     "sdk/octoever_sdk/client.py",
+     "        if limit != 200:\n",
+     "        if True:  # 变异：默认值也发\n",
+     "tests/test_sdk_client.py::TestAssets::test_list_omits_default_limit"),
+
+    ("K7 血缘丢掉 `direction` ⇒ 服务端默认 `up`，「下游」永远查不到（看着像没有下游）",
+     "sdk/octoever_sdk/client.py",
+     '                            params={"direction": direction, "depth": depth}).json()\n',
+     '                            params={"depth": depth}).json()\n',
+     "tests/test_sdk_client.py::TestAssets::test_lineage_passes_direction_and_depth"),
 ]

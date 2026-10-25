@@ -35,6 +35,10 @@ _PATH_RULES: tuple[tuple[str, str], ...] = (
     # 「未映射路径」⇒ 一把只授了 `metrics:read` 的 key 读不了自己有权读的清单。
     ("/api/v1/metrics", "metrics:read"),
     ("/api/v1/admin/catalog/", "assets:read"),
+    # 🆕 资源目录对外读面（2026-10-25）：`/api/v1/assets/*` 是**给机器凭据**的那条
+    # 读路径（管理端点走 `_require_admin`，服务账号拿不到）。同一条 scope 覆盖两处，
+    # 是因为授权语义相同：「这把机器凭据被允许读本空间的资源目录」。
+    ("/api/v1/assets", "assets:read"),
     ("/api/v1/query", "query"),
     ("/api/v1/execute", "query"),
     ("/api/v1/schema", "query"),
