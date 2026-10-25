@@ -1,12 +1,14 @@
 # 待办清单（可勾选账本）
 
 > 2026-10-23 建立。**本文件是「要改代码 / 要处置」事项的唯一账本**。
-> 观感类验证债**不抄进来** —— 它们在 `~/.claude/.../memory/pending-browser-verification.md`（编号 1~261）。
+> 观感类验证债**不抄进来** —— 它们在 `~/.claude/.../memory/pending-browser-verification.md`（编号 1~271）。
 > 判当前状态前先实测：`git status` + `git describe --tags`。
 
-**基线**（2026-10-25 实测）：`origin/main` = `1169ec82`（已推）· tag `v0.187.0` ·
-本地**领先 3 个提交**（末条即本文件的状态行刷新，`git log -1` / `git describe --tags` 当场核对）；
-工作区 = 干净（仅未跟踪 `data/`）。⛔ 本行不写自身 commit 哈希（amend 后必然失真）。
+**基线**（2026-10-25 实测）：`origin/main` = `1169ec82`（已推）· tag `v0.187.0`；
+工作区 = **干净**（仅未跟踪 `data/`）。
+批 1-7（操作审计扩容）与批 1-8 / S13（平台配置 V1~V4f）已各自提交，
+本地**领先 origin/main、未推**（个数当场 `git rev-list --count`，⛔ 本行不写死，免得一提交就失真）。
+⛔ `data/` 未跟踪且含真实数据 ⇒ 提交时**别 `git add -A`**。
 
 ## 0. 使用纪律
 
@@ -463,7 +465,210 @@
 
 ---
 
+### [x] 批 1-7 操作审计「板块 + 配色」扩容（2026-10-25）—— ✅ 已落（未提交）
+
+用户中心 → 操作审计。原先 7 个板块、颜色是纯手工字典 ⇒ 新功能上线后动作
+**一律落「其他」并渲染成灰**，看着像分类失败。本批：
+
+- 板块 **7 → 11**：新增 **数据采集 / 智能调度 / 数据治理 / 告警与通知**；
+  `CATEGORY_ORDER` 与前端 `user.html:categoryOrder` 同序（手工同步，改一处要改两处）。
+- 颜色改**三级回落**：单动作色 > 板块底色（`CATEGORY_COLORS`）> `_UNKNOWN_COLOR`。
+  🔴 关键动作仍单独配色（删除偏红 / 审批通过偏绿），**板块色只兜底**。
+- 动作映射补齐：智能调度从「数据查询」拆出；告警动作从「智能提取」拆到独立板块；
+  爬虫约 55 个动作归「数据采集」；治理/评估动作归「数据治理」。
+- 🔴 **`action_types()` 改按当前空间统计**（原固定读单例 `default` ⇒ 其他空间
+  管理员的筛选清单静默缺项）。
+- 补关键写操作审计：资产 PUT / 同步（一条汇总，⛔ 不逐表）、评估用例增删改 /
+  发起回放 / 抽验 / 采纳 / 拒绝。
+- ⚠️ **附件上传/下载/删除刻意不记审计**：`routes_agent.py` 的 docstring 已写明
+  「文件级增删会淹掉审计表」，知识库文档删除同样不记 —— 沿用该设计，⛔ 不要当遗漏补。
+- **界面**：列表改为**内滚**（页标题 + 工具条固定、表头吸顶），页面底部留 14px；
+  「快捷时间 + 日期」重做成一条工具条（分段控件 + 日期区间 + 右侧操作），
+  ⛔ 面板根 div 不能加 class（切片试的 `_PANEL_START` 是逐字匹配）。
+- 装置：`tests/test_audit_taxonomy.py`（18 条 + 变异 T1~T4 全红）；受影响的
+  asset/eval/governance/portal 用例共 221 条全绿。
+- 📌 观感债 **#262**（板块顺序 / 徽章配色 / 深浅主题），⛔ 未验不说已验。
+
+### [x] 批 1-8 平台配置 tab（提示词灰度搬家）（2026-10-25）—— ✅ 已落（未提交）
+
+用户指出「提示词灰度放在空间管理里不太合适」⇒ 新建 **用户管理 → 平台配置**（`tab==='config'`，
+仅超管）。定位：**平台级、跨空间**的发布/开关都归这屏；空间管理只留租户 CRUD。
+
+- 灰度卡片**整块**从空间管理移入平台配置（DOM 结构与交互不变，只换容器）。
+- 🔴 为什么搬：灰度对象是**内置模板**，试点空间只是候选正文的**白名单** ——
+  它不是某个空间的属性；混在租户 CRUD 屏里会让人误读。
+- 接线：`qtab` 白名单 + `isSuperAdmin` 门、mount 分支、`watch: tab`、新增 `loadConfig()`
+  （拉 `/admin/tenants` 供勾选 + `loadGray()`）；`loadSpaces()` **不再**调 `loadGray()`
+  （空间页失败不该拖住/污染灰度卡）。
+- 同步改口径注释：`prompt_gray_routes.py` 模块头、`user.html` 的页内反馈/自动消失注释。
+- 装置：`tests/test_portal_templates_compile.py` 65 条全绿（新面板被切片自动覆盖）。
+- 📌 观感债 **#263**；⛔ 未验不说已验。
+
+---
+
 ## 3. 其他已登记缺口
+
+### [x] S13 平台配置注册表 + 前端可改配置 —— ✅ V1~V4f 全落（2026-10-25，提交 `b4ac57f7`）
+
+📐 [`docs/platform-config-registry-design.md`](platform-config-registry-design.md)
+
+目标：运维参数尽量在前端改、改完不重启。实测口径：`Settings` **226 字段** /
+**597 处** `settings.X` 直读 / 只有 **7 个消费点**走 DB 覆盖；**模块顶层读数 12 处**
+（AST 扫出，闸门 2 钉住）。方案 = 注册表（四档 `hot/rebuild/restart/bootstrap`，
+另加 V1 专用 `unverified`）+ **对单例 `setattr`**（代理方案已否决，见 V2a）。
+
+- ✅ **V1 已落**（2026-10-25，未提交）：
+  `settings_registry.py`（V1 时 225/225 全覆盖；**当前 V4b 后 226/226**：apply =
+  unverified 89 / hot 93 / rebuild 20 / restart 13 / bootstrap 11）+ `admin/platform_config_routes.py`（`GET /api/v1/admin/platform-settings`，
+  超管）+ 平台配置页**左右分布 10 个板块**（用户拍板：左栏子 tab；采集/提取、调度/外部 MCP 拆开）
+  + 跨板块搜索 + 4 道闸门（`tests/test_settings_registry.py`，14 条；4 条突变已实测转红）。
+  🔴 有覆盖行时**展示覆盖值**（`get_override` 读到的那个），不是 `settings.X`。
+  🔴 凭据 **15 个**字段（V4b 后实测）只回「是否已设置」，`secret` 字段的值不下发因而也不参与搜索。
+- ✅ **V2a 已落**（2026-10-25，未提交）：**不用代理**（`settings.__dict__` 分裂 ⇒ 否决；
+  既有 `PUT /admin/config` 已证明 `setattr` 就够）。`utils/settings_overrides.py` =
+  `TypeAdapter` 校验 → `set_overrides` 一次 commit → `setattr`；lifespan 里
+  `apply_overrides()` 重启重新应用；恢复默认回到**覆盖前快照**。
+  `PUT`/`DELETE /api/v1/admin/platform-settings` + 前端可写行输入框 / 每卡一颗保存 / 恢复默认。
+  🔴 可写白名单 = **34 个标量**（`hot` 的子集）⇒ V2b 扩到 54；限流、巡检/保留间隔、
+  `crawl_concurrency` 等**不在其中**（理由见 V2b 那条）。
+  🔴 全有或全无（任一条 400 ⇒ 内存与库都不动）；启动期坏值不应用但界面红字（`invalid`）。
+  用例 `tests/test_settings_overrides.py` 13 条（V2b 后共 48 条）；可写闸门 / 恢复默认
+  两条突变已实测转红。
+- ✅ **V2b 已落**（2026-10-25，未提交）：可写白名单 **34 → 54**，20 个新字段逐条 grep 过读点：
+  外部 MCP 10 个（熔断 2 / 舱壁 3 / 配额 2 / 连接与读超时 2 / 发现 TTL 1）、
+  采集 10 个（反爬 4 / 质量 5 / 日配额 1）。每条一个参数化用例（写 ⇒ 内存+库；清 ⇒ 覆盖行消失），
+  另加一条「run 起点/循环起点字段一律不可写」的反向闸门（含 19 个点名字段）。
+  两条突变实测转红：把 `crawl_retry_max_retries` 塞进白名单 ⇒ 反向闸门红；
+  摘掉 `mcp_ext_breaker_cooldown` ⇒ 参数化用例红。
+  🔴 **订正一条猜错的排除理由**：`mcp_ext_bulkhead_*` 原按"限流器可能缓存"排除，
+  实际 `_limits()` 每次现读、`_sem()` 在 cap 变化时重建信号量（`bulkhead.py:121-147/162-173`）
+  ⇒ 已放开。其余排除项理由按读点改写（`crawl_concurrency` = run 起点读一次；
+  `crawl_retry_*` = 策略快照进 run 行；`crawl_rate_per_min_default` = `templates.py:17`
+  模块级常量 ⇒ 只生效一半；巡检/保留/心跳 17 个 = 循环起点算好 `sleep`）。
+- ✅ **V3 已落**（2026-10-25，未提交）：**逐个复核 40 个 `rebuild` 字段的读点**，
+  发现其中 **15 个根本不是 rebuild**（每次请求/每次装配现读）⇒ 归 `hot` 并开放写入：
+  **SSO 11**（`sso_config_from_settings()` 每次请求现拼；OIDC 的 discovery/JWKS 缓存
+  **按 issuer/uri 分键** ⇒ 换 issuer 不会命中旧缓存，⛔ 不需要 `reset_caches`）、
+  **stdio 3**（开关/命令/上限每次现读）、**`asr_service_url`**（每次转写现拼 URL）。
+  可写 54 → **69**。
+  🔴 剩下 **25 个仍关着**（密钥 7 个归 V4，非密钥 18 个），每条卡点写进 `_REBUILD` 注释：
+  LLM provider/base_url（`interpreter` 按角色缓存的轻量 LLM）、embedding（doc_store 缓存
+  provider）、`chroma_*`（模块级客户端 + 不可达静默降级成桩）、reranker（随 retriever 实例）、
+  ASR 模型/线程（识别器常驻）、`smtp_*`（设置页 `email_schedule.json` 优先，.env 只是回退）。
+  🔴 **`on_change` 钩子本批没做**：唯一看起来需要它的 SSO 其实按 issuer 分键、无需失效；
+  给零消费者的钩子先落地就是死代码。等 `chroma`/`embedding` 真要开放时一起做（V3b）。
+  用例 `tests/test_settings_overrides.py` 48 → **64 条**（15 条参数化 + 1 条反向闸门）；
+  两条突变实测转红（把 `reranker_local_dir` 塞进白名单 / 摘掉 `sso_label`）。
+- ✅ **V3b 已落**（2026-10-25，未提交）：**写后钩子** `settings_overrides._HOOKS` +
+  `run_hooks()`，`PUT`/`DELETE` 响应新增 `notes`，前端把提示原样显示（`notes` 非空时按告警色）。
+  **chroma 3 个字段**开放：写成功 ⇒ `chroma.reset_client()` 丢共享 `_client`
+  （🔴 **不 close 旧客户端**：在途请求还握着它，close 会把一次配置变更变成别人的 500）；
+  重建是**惰性**的，新地址不可达会降级成桩 ⇒ 这句后果由钩子写进 `notes`。
+  🔴 可写闸门因此改成**两条路**：`hot` **或** 登记了钩子（`HOOK_FIELDS`）。
+  🔴 `apply_overrides()`（启动重放）**不跑钩子**；恢复默认**照样跑**。
+  钩子抛异常 ⇒ 写入仍成功（200）但回红字，⛔ 不回滚。
+  **embedding 仍关**：provider 缓存散在 `doc_store` 实例与管线 retriever 里，没有单一接缝。
+  用例 71 条；两条突变实测转红（清空 `_HOOKS` / 让钩子异常不兜）。
+- 🔴 **V4 方案已拍板（2026-10-25），V4a/V4b + V4c 换钥/盘点 + V4f 模型池迁库全部已落** —— 设计与理由见
+  [`platform-config-registry-design.md`](platform-config-registry-design.md#25-密钥类v4-方案已定未开工)。
+  **前提纠正**：密钥**今天已经能从前端改**——旧 `PUT /admin/config`（系统设置页）写
+  `openai_api_key` / `anthropic_api_key` / `sso_client_secret` 等到 **`project_root/.env` 明文**，
+  而 compose 只挂 `./data`、`./backup`、`./src` ⇒ **`up -d` 重建即丢**。
+  ⇒ V4 不是"第一次开密钥写面"，是"把已有的写面做对"，**必须同批收敛旧端点**。
+  - ✅ **V4a 已落**（2026-10-25，未提交）：根钥 `platform_secret_key`（独立 `.env` 键、
+    **⛔ 不回落 `jwt_secret`**；缺键只禁密钥写面）+ `utils/secret_box.py`（密文
+    `enc:<keyid8>:<fernet>`，Fernet 密钥 = `sha256(盐 + 根钥)`）+ 加解密**只挂在
+    `settings_overrides`**（⛔ 不改 `settings_store`，那张表还服务巡检账本/提示灰度）
+    + 审计/响应/`applied` 全脱敏（⛔ 不记 old→new）+ `sso_client_secret` 开放
+    （`_SECRET_WRITABLE` 是唯一入口；`apply` 归 `hot` 并移出 rebuild）。
+    **fail-closed**：缺钥 / 错钥 / 库里是明文 ⇒ 不应用、**行保留**、界面红字；写面缺钥整批 400。
+    `serialize()` 同步改成容器走 JSON（`str()` = Python repr ⇒ 重启后 `coerce` **静默解不开**）。
+    字段 225 → **226**、可写 72 → **73**；用例 71 → **79 条**，4 条突变实测转红。
+    🔴 换钥工具见下面 V4c（已落）。
+  - ✅ **V4b 已落**（2026-10-25，未提交）：**密钥热改 + 旧端点收敛**。
+    `settings_overrides` 新增两个写后钩子 —— `_reset_llm_clients()`（丢
+    `api/deps._engine` / `_embedding_provider` / `_clear_tenant_caches()` /
+    `interpreter.reset_light_llm()` / `routes_query._rag_pool_cache` /
+    `doc_store._stores[*]._providers` / `memory_index._provider`，**六个缓存清单逐个 grep 过**；
+    ⚠️ 在途任务仍握旧客户端）与 `_reset_redis()`（`redis_client.reset_client()`：
+    ⛔ 不 close 旧连接，**`_probed` 一并归零**，否则新地址不可达时一句日志都没有）。
+    开放 `openai_api_key` / `anthropic_api_key` / `mcp_ext_stdio_env` / `redis_url`
+    （`_SECRET_WRITABLE` 共 5 个；`mcp_ext_stdio_env` **无缓存**：每次 spawn 现读）⇒
+    可写 73 → **77**、hot 89 → **93**、rebuild 24 → **20**。
+    🔴 **旧 `PUT /admin/config` 收敛**：`openai_api_key` / `anthropic_api_key` /
+    `sso_client_secret` 移出 `_ALLOWED_FIELDS`，只发这些字段 ⇒ 400；顺带发 ⇒
+    **忽略但回 `moved_to_platform` + 提示**（⛔ 不静默丢弃）；`_engine_changed` /
+    轻量 LLM 重置集合同步摘掉它们。系统设置页那个密码框换成「去平台配置改」的指路。
+    🔴 **容器字段必须多行框**：后端下发 `multiline`（`isinstance(default, (dict, list))`），
+    `mcp_ext_stdio_env` 用 `<textarea>` + 写明「整段 JSON 替换，⛔ 不与默认值合并」。
+    ⚠️ 模型池条目自带 `api_key` ⇒ 它**优先于**平台配置的 key，界面已写清。
+    用例 79 → **83 条**（另：`test_admin_routes.py` 69 / 门户模板编译 65 全绿）；
+    5 条突变实测转红（`_SECRET_WRITABLE` 漏 openai / 不丢 embedding / 不归零 `_probed` /
+    openai 塞回 `_ALLOWED_FIELDS` / `multiline=False`）。
+    🔴 改 **key** 可以清缓存；改 `embedding_provider`/`embedding_model` **仍关**（换模型=向量维度变）。
+  - ✅ **V4c 换钥 / 盘点已落**（2026-10-25，未提交）：`utils/secret_rekey.py` +
+    `scripts/rekey_platform_secrets.py`（默认 dry-run；`--apply` 才写）。
+    `secret_box` 新增 `key_id_for()` / `encrypt_with()` / `decrypt_with()`
+    （换钥要同时认旧钥与新钥；旧 `encrypt()`/`decrypt()` 行为与报错不变）。
+    🔴 **全有或全无**：明文行 / 格式坏行 / **第三把钥匙**加密的行 ⇒ 一行都不写；
+    🔴 **幂等**：已是新钥的行跳过 ⇒ 换一半崩了可原样重跑；
+    🔴 **TOCTOU**：盘点后行被改过 ⇒ 中止（⛔ 不拿旧明文覆盖新值）；
+    🔴 备份**只写密文**（`backup/platform-secrets-*.json`，0600）；
+    🔴 顺序写进 runbook §2.5：`.env` 保持旧钥 → CLI → 换 `.env` → **重启**，
+    重启前别在前端保存密钥（运行中的进程仍用旧钥加密）。
+    用例 `tests/test_secret_rekey.py` **7 条**；4 条突变实测转红（不校验 key id /
+    阻断不中止 / 已换钥行当待换 / dry-run 照写）。
+  - ✅ **V4d LLM 接入三字段开放**（2026-10-25，未提交）：`llm_provider` /
+    `openai_base_url` / `ollama_base_url` 加入 `_WRITABLE` + `_HOOKS`
+    （复用 V4b 的 `_reset_llm_clients`；**档位仍是 `rebuild`**，与 chroma 同款
+    「靠钩子才可写」）。**可写 77 → 80**；hot 93 / rebuild 20 不变。
+    🔴 三个字段的读点全在客户端构造时（`llm/langchain_agent.py:140/158/176`、
+    `embedding/openai.py:42`），漏清任一缓存 = 主链路新端点、解读/嵌入/RAG 旧端点。
+    ⛔ `embedding_provider` / `embedding_model` 仍关（换模型 = 向量维度变，旧集合作废）；
+    ⛔ `llm_models` 仍关（模型池有自己的写面，不开第二个真值源）。
+    用例 83 → **84 条**（新增一条同时钉住三个字段的可写性与缓存清空）；
+    3 条突变实测转红（摘钩子 / 不清 RAG 池 / 不清嵌入 provider）。
+  - ✅ **V4e 重排服务地址开放**（2026-10-25，未提交）：`reranker_service_url` 加入
+    `_WRITABLE` + `_HOOKS`（复用 `_reset_llm_clients`；**档位仍 `rebuild`**）。
+    **可写 80 → 81**；hot 93 / rebuild 20 不变。
+    🔴 读点只有主应用侧一处（`schema/retriever.py:43` 的 `RerankerClient.__init__`），
+    但 `base_url` 被**两处**缓存握着 ⇒ 钩子里两处都要清：`SchemaRetriever._reranker`
+    （随租户 LRU，由 `_clear_tenant_caches()` 清）与 `doc_store._stores[*]._reranker`
+    （循环里一并置 `None`）。⚠️ 只清一处 = 检索器走新地址、文档库走旧地址。
+    ⛔ `reranker_model_name` / `reranker_local_dir` 仍关：**属侧车进程**，那个进程
+    在启动时加载模型、根本不读这张表。
+    用例 84 → **85 条**；3 条突变实测转红（不清 doc_store 的 `_reranker` /
+    摘钩子 / 从 `_WRITABLE` 摘字段）。
+  - ✅ **V4f 模型池持久化迁 DB**（2026-10-25，未提交；用户拍板「加密存 DB，缺钥回落 .env」）：
+    3 处写路径（`PUT /admin/config` 池分支 / 连通性测试回写 / 同步提取模型）收敛到
+    `_persist_pool` + `_apply_pool`。
+    🔴🔴 **有根钥 ⇒ 池（含逐条 `api_key`）加密进 `platform_settings`、⛔ 不再写 `.env`；
+    缺根钥 ⇒ 回落 `.env`（出厂行为）**。这条是「新路径不可用 ⇒ 保持原状」，
+    ⛔ 不是「退回明文落库」——明文进 DB 的口子一次都不开。
+    🔴 `llm_models` **仍不在通用写面**（模型池页是唯一编辑入口，不开第二个真值源），
+    但启动重放必须认它（`settings_overrides._INTERNAL_APPLIED`），否则「存了库、重启回 .env 旧值」。
+    🔴 换池统一走 `llm_models` 写后钩子（= `_reset_llm_clients` 的七个缓存），
+    旧代码只清 `_engine` + 轻量池，**漏了 RAG 池与嵌入/doc_store**。
+    ⚠️ 加钥后**不会自动迁移**：要在模型池页保存一次（或点一次测试回写）；
+    之后 `.env` 的 `LLM_MODELS` 不再被读（除非删库里的覆盖行）。
+    🔴 保存回执必须报**池落在哪**（「已加密存入元库」/「写入 .env（未配置根钥）」）：
+    两种存储共用一句「已保存」，管理员就无法判断迁移有没有发生。
+    用例：overrides 71 → **74**（+3）、admin 69 → **71**（+2）；合计 90 条；**7** 条突变实测转红。
+- ⛔ sidecar（reranker 的**型号/本地目录**、ASR 全部字段）没有 DB 访问 ⇒ 不给它们做"热改"假象。
+  （`reranker_service_url` 是例外：它由**主应用**读取并拼进请求，V4e 已开放。）
+- ✅ **每字段说明 + 指路链接已落**（2026-10-25）：226 个字段逐个补 `desc`（这个旋钮干什么），
+  与 `reason`（这一档怎么生效）**分层**展示 —— 只有 `reason` 会让 `hot` 行只剩光秃秃的键名；
+  闸门 `test_闸门1_每个字段都有人话说明` 钉住新增字段必须补。`unverified` 的长解释⛔ 不内联
+  （那句最长、会把整屏未开放行撑高），只在悬停徽章时以 `title` 出现；徽章文案「未验证」→「未开放」。
+  4 个**另有前端入口**的字段（`sql_gen_model` / `light_model` / `crawl_extraction_link` /
+  `crawl_auto_approve`）下发 `edit_at = {label, href}` 指路链接，⚠️ **不改变 `writable`**。
+  🔴🔴 踩过的坑：「没有入口」必须回 `null`，⛔ 不能回 `{}` —— JSON 空对象在 JS 里是**真值**，
+  `v-if="f.edit_at"` 会对 222 行全部成立，每行长出一条「去「undefined」修改」且**零报错**。
+  前端判据同时咬 `f.edit_at.href`（两层）。
+- ⛔ **多副本未支持**：写入只影响当前进程；补失效通道前不要开 `--workers`。
+- ⚠️ **观感零验证**：10 板块左栏 / 表格 / 徽章配色 / 写面输入框 / 窄屏折叠 ⇒ 只跑过编译闸门，
+  真机没看过（见 `docs/pending-browser-verification.md` #264）；V4b 新增的密钥输入框 /
+  JSON 多行框 / 旧端点迁移提示 = **#267**。
 
 ### [x] S1 数据侧报告 + 图 + XMind（0 代码，2026-10-23 完成）
 
@@ -730,6 +935,6 @@ O-3 凭据 ── **用户自办**（⛔ 我不提、不列进汇报）
 
 ## 6. 不在这份清单里的东西
 
-- **观感 / 端到端验证债（261 条）**：memory `pending-browser-verification`，按屏分批做，不按条清。
+- **观感 / 端到端验证债（271 条）**：memory `pending-browser-verification`，按屏分批做，不按条清。
 - **真实语音 ASR 零验证**：需要麦克风环境，登记在该 topic。
 - **已作废 / 已验条目**：同样在上面的验证债文件里，⛔ 别重新捡起来。
