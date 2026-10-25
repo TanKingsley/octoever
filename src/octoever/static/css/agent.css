@@ -3497,6 +3497,49 @@ body.col-resizing iframe{pointer-events:none}
    ⛔ 不会塌成一条缝（`height:auto` 下 `<iframe>` 的固有高度只有 150px）。 */
 .pv-frame{display:block;width:100%;height:auto;flex:1 1 auto;min-height:40vh;
   margin-top:10px;border:0;border-radius:var(--radius-xs);background:var(--c-surface-alt)}
+/* ── 🆕 2026-10-25 Excel 单元格网格（设计稿 `docs/agent-attachment-sheet-preview-design.md`）──
+   与 `.pv-body` 同一套高度纪律：**自己吃满卡片的剩余高度、自己滚**，⛔ 别写死 `64vh`
+   （写死之后卡片框与内容区各算各的，矮表留下一大片空白）。
+   🔴 表头与行号列都是 `position:sticky`，它们的底**必须与卡片底不同**
+   （`--c-surface-alt` vs 卡片自己的 `--c-surface`）—— 同色的话滚动时表头**静默消失**，
+   本仓在 TracePanel 那四枚砖上栽过（`trace-stats-card-texture`）。
+   ⚠️ 左上角那一格两个方向都粘 ⇒ `z-index` 必须比表头与行号都高，否则被它们盖住。 */
+.pv-sheet{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;margin-top:10px}
+.pv-sheet-tabs{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-bottom:6px}
+.pv-sheet-tabs .tk-btn.on{border-color:var(--c-accent);color:var(--c-accent);
+  background:color-mix(in srgb,var(--c-accent) 10%,var(--c-surface))}
+/* 提示条（截断 / 另有表没列出来）与 `.pv-note` 同形：**如实说明**要一眼分得开。 */
+.pv-sheet-note{font-size:11px;line-height:1.75;color:var(--c-text-secondary);
+  margin-bottom:6px;padding:6px 8px;border-radius:var(--radius-xs);
+  background:var(--c-surface-alt)}
+.pv-sheet-wrap{flex:1 1 auto;min-height:0;overflow:auto;
+  border:1px solid var(--c-border-light);border-radius:var(--radius-xs)}
+.pv-sheet table{border-collapse:separate;border-spacing:0;font-size:12px;
+  font-variant-numeric:tabular-nums}
+.pv-sheet th,.pv-sheet td{border-right:1px solid var(--c-border-light);
+  border-bottom:1px solid var(--c-border-light);padding:3px 8px;text-align:left;
+  vertical-align:top;min-width:48px;max-width:320px;
+  white-space:pre-wrap;word-break:break-word}
+.pv-sheet thead th{position:sticky;top:0;z-index:2;background:var(--c-surface-alt);
+  color:var(--c-text-muted);font-size:11px;font-weight:600;text-align:center;
+  min-width:48px}
+.pv-sheet .rn{position:sticky;left:0;z-index:1;background:var(--c-surface-alt);
+  color:var(--c-text-muted);font-size:11px;font-weight:500;text-align:right;
+  min-width:34px;user-select:none}
+.pv-sheet thead .rn{z-index:3}
+/* 🆕 2026-10-25：Word 版式预览（`docx-preview` 渲进 `.pv-docx-host`）。
+   🔴 它自带的样式把"纸"刷成白底 + 灰背景 + 投影（`.docx-wrapper` / `section.<className>`）。
+   这一屏是**跟随主题的预览栏**，不是打印视图 ⇒ 全部覆盖成透明 + 主题字色。
+   特异性必须压过它注入的那份（3 个类 > 它的 2 个），⛔ 别为省事加 `!important`。 */
+.pv-docx{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;margin-top:10px}
+.pv-docx-note{font-size:11px;line-height:1.75;color:var(--c-text-secondary);
+  padding:6px 8px;border-radius:var(--radius-xs);background:var(--c-surface-alt)}
+.pv-docx-host{flex:1 1 auto;min-height:0;overflow:auto;
+  border:1px solid var(--c-border-light);border-radius:var(--radius-xs);
+  background:var(--c-surface);color:var(--c-text-primary)}
+.pv-docx-host .docx-wrapper{background:transparent;padding:10px 12px}
+.pv-docx-host .docx-wrapper>section.pv-docx-page{background:transparent;
+  box-shadow:none;padding:0;margin-bottom:16px}
 
 /* 窄屏（≤1080px）折成**一栏**：右栏 basis 顶到 100% 就自己换行。
    🔴🆕 2026-10-07：`flex-wrap:wrap` **搬到这里** —— 宽屏单行（= 两栏被钉在剩余高度上），
