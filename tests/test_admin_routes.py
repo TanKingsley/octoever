@@ -302,10 +302,15 @@ class TestTenantAdminPrivilegeBoundary:
         resp = client.put("/api/v1/admin/config", json={"sql_gen_model": "gpt-4o-mini"})
         assert resp.status_code == 403
 
-    def test_super_admin_can_update_sensitive_config(self, sa_client, tmp_data_dir):
-        """超管仍可改敏感字段（不回归超管能力）。"""
+    def test_super_admin_cannot_write_moved_secret_via_legacy(self, sa_client, tmp_data_dir):
+        """V4b：`openai_api_key` 等已迁到「平台配置」（加密落库、不可回显）。
+
+        旧端点写的是明文 `.env`，而 compose 不挂载 `/app/.env` ⇒ `up -d` 即丢。
+        ⛔ 不能假装保存成功：只剩迁移字段时回 400。
+        """
         resp = sa_client.put("/api/v1/admin/config", json={"openai_api_key": "sk-real-123"})
-        assert resp.status_code == 200
+        assert resp.status_code == 400
+        assert "No valid config fields" in resp.text
 
     def test_tenant_admin_cannot_test_llm(self, client):
         """租户 admin 调 /test-llm（默认与模型池 entry 两种形态）→ 403（测全局凭据+回写池皆超管专属）。"""
@@ -449,6 +454,57 @@ class TestConfigIsolationAndHotApply:
 
 class TestModelPoolConfig:
     """多 LLM 模型池配置：GET 打码 / PUT 持久化 + 热生效 + 引号回归 / 超管专属。"""
+
+    @pytest.fixture(autouse=True)
+    def _env_fallback(self, monkeypatch):
+        """默认走「缺根钥 ⇒ 写 .env」的回落路径（与出厂一致）。
+
+        ⚠️ 别依赖开发机 `.env`：装了 `PLATFORM_SECRET_KEY` 的机器上池会改走加密库，
+        本组「.env 里有 LLM_MODELS」的断言会整组换含义（而测试仍可能全绿）。
+        """
+        import octoever.config as _config
+
+        monkeypatch.setattr(_config.settings, "platform_secret_key", "")
+
+    def test_根钥在时池密文进库且不再写env(self, sa_client, tmp_data_dir, monkeypatch):
+        """V4f：有根钥 ⇒ 池加密进 `platform_settings`，`.env` 里**一份都不留**。"""
+        import octoever.config as _config
+        from dotenv import dotenv_values
+
+        from octoever.admin.routes import _env_path
+        from octoever.utils.settings_store import delete_override, get_override
+
+        monkeypatch.setattr(_config.settings, "platform_secret_key",
+                            "test-pool-root-key-0123456789")
+        # 池换值必须走写后钩子（七个缓存）：⛔ 别只靠 `setattr` 就算生效
+        called: list[list[str]] = []
+        from octoever.utils import settings_overrides as _so
+        monkeypatch.setattr(_so, "run_hooks",
+                            lambda names: called.append(list(names)) or [])
+        try:
+            resp = sa_client.put("/api/v1/admin/config", json={"llm_models": [
+                {"key": "k1", "provider": "openai", "model": "gpt-4o",
+                 "api_key": "sk-pool"}]})
+            assert resp.status_code == 200, resp.text
+            stored = get_override("llm_models")
+            assert stored is not None and stored.startswith("enc:"), "有根钥时池必须密文落库"
+            assert "sk-pool" not in stored, "密文里不得出现明文密钥"
+            assert "LLM_MODELS" not in dotenv_values(_env_path()), \
+                "有根钥时再写 .env 等于留了一份明文池"
+            assert json.loads(_config.settings.llm_models)[0]["api_key"] == "sk-pool"
+            assert "llm_models" in resp.json()["updated"]
+            assert "元库" in resp.json()["note"], "回执必须说清池落在哪"
+            assert called == [["llm_models"]], "池落库后必须触发写后钩子（丢客户端缓存）"
+        finally:
+            delete_override("llm_models")
+
+    def test_缺根钥时回执说明池写进env(self, sa_client, tmp_data_dir):
+        """回落路径同样要报落点：⛔ 别让两种存储共用一句含糊的「已保存」。"""
+        resp = sa_client.put("/api/v1/admin/config", json={"llm_models": [
+            {"key": "k1", "provider": "openai", "model": "gpt-4o", "api_key": "sk"}]})
+        assert resp.status_code == 200, resp.text
+        assert ".env" in resp.json()["note"]
+        assert "元库" not in resp.json()["note"]
 
     def test_get_config_returns_masked_pool_list(self, sa_client, tmp_data_dir):
         """GET /config 返回 llm_models 数组，api_key 打码、保留 key。"""

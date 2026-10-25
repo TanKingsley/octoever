@@ -31,14 +31,38 @@ def get_override(key: str) -> str | None:
 
 def set_override(key: str, value: str) -> None:
     """写入/更新持久化覆盖值（upsert）。"""
+    set_overrides({key: value})
+
+
+def set_overrides(values: dict[str, str]) -> None:
+    """批量 upsert，**一次 commit**。平台配置页一批多条时用它：
+    逐条 commit 会在中途失败时留下"只改了一半"的库（比 400 更难查）。"""
+    if not values:
+        return
     session = get_meta_session()
     try:
-        row = session.query(PlatformSetting).filter(PlatformSetting.setting_key == key).first()
-        if row:
-            row.value = value
-            row.updated_at = datetime.now()
-        else:
-            session.add(PlatformSetting(setting_key=key, value=value, updated_at=datetime.now()))
+        for key, value in values.items():
+            row = session.query(PlatformSetting).filter(
+                PlatformSetting.setting_key == key).first()
+            if row:
+                row.value = value
+                row.updated_at = datetime.now()
+            else:
+                session.add(PlatformSetting(setting_key=key, value=value,
+                                            updated_at=datetime.now()))
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def delete_override(key: str) -> None:
+    """删除覆盖行（「恢复默认值」的唯一路径；不存在也算成功）。"""
+    session = get_meta_session()
+    try:
+        session.query(PlatformSetting).filter(PlatformSetting.setting_key == key).delete()
         session.commit()
     except Exception:
         session.rollback()

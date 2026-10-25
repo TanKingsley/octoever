@@ -55,6 +55,20 @@ def _ensure() -> Any:
         return None
 
 
+def reset_client() -> None:
+    """丢掉缓存的连接（`redis_url` 热改后调用）。
+
+    🔴 **不 close 旧连接**：并发的缓存读写可能还握着它，close 会把一次配置变更
+    变成别人的异常（与 `chroma.reset_client()` 同一理由，交 GC）。
+    `_probed` 也归零：换了地址还沿用"上次已告警过"就等于新地址不可达时**一句日志都没有**。
+    """
+    global _conn, _ok, _probed, _disabled_until
+    _conn = None
+    _ok = False
+    _probed = False
+    _disabled_until = 0.0
+
+
 def cache_get(key: str) -> Any | None:
     c = _ensure()
     if c is None:

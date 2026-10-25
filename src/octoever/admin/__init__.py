@@ -12,6 +12,7 @@ from .agent_routes import router as agent_admin_router
 from .agent_skill_routes import router as agent_skill_admin_router
 from .nl2sql_eval_routes import router as nl2sql_eval_router
 from .prompt_gray_routes import router as prompt_gray_router
+from .platform_config_routes import router as platform_config_router
 
 admin_router.include_router(tenant_router)
 admin_router.include_router(datasource_router)
@@ -22,5 +23,6 @@ admin_router.include_router(agent_admin_router)
 admin_router.include_router(agent_skill_admin_router)
 admin_router.include_router(nl2sql_eval_router)
 admin_router.include_router(prompt_gray_router)
+admin_router.include_router(platform_config_router)
 
 __all__ = ["admin_router"]

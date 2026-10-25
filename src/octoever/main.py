@@ -46,6 +46,15 @@ async def _app_lifespan(app: FastAPI):
     # === Startup ===
     from .config_validator import validate_config
 
+    # 平台配置覆盖（V2）：把 `platform_settings` 里可写字段的值应用到内存单例。
+    # 必须在**任何组件按配置构造之前**；之后界面上再改走 `setattr`，不回这里。
+    # fail-soft：元库读不出来时按 `.env` 继续启动，⛔ 不让配置页的库故障拖垮整个服务。
+    try:
+        from .utils.settings_overrides import apply_overrides
+        apply_overrides()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"平台配置覆盖应用失败（按 .env 继续启动）：{e}")
+
     logger.info(f"🐙 OctoEver 服务启动")
     logger.info(f"   LLM:    {settings.llm_provider} / {settings.sql_gen_model} (mode={settings.sql_gen_mode})")
     logger.info(f"   Embed:  {settings.embedding_provider} / {settings.embedding_model}")

@@ -42,7 +42,35 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .footer-logout:hover svg { opacity: 1; }
 /* Main content */
 .user-main { flex: 1; padding: 24px 32px; overflow-y: auto; }
-.page-title { font-size: 22px; font-weight: 700; margin-bottom: 20px; }
+/* ── 页面标题区（本页所有 tab 共用的一套设计语言）──────────────────────────
+   语言：左侧 4px 主色竖条 + 主色淡底径向渐变 + 38px 图标砖 + 20px 标题 + 11px 副标题。
+   右侧 `.page-hero-side` 放动作按钮，`.page-hero-stats` 放统计数字（窄屏整块隐藏，按钮保留）。
+   ⚠️ 颜色只走 `var()` + `color-mix()`：深色主题只重定义令牌，写死 hex 会在深色下糊成一片。
+   ⚠️ `--text-dim` 本文件从未定义（见下面成本块的注释），这里同样不写。 */
+.page-hero { position:relative; display:flex; align-items:center; gap:14px; flex-wrap:wrap;
+             padding:15px 18px 15px 22px; margin-bottom:16px; border-radius:12px;
+             border:1px solid color-mix(in srgb, var(--primary) 22%, var(--border));
+             background:
+               radial-gradient(140% 220% at 0% 0%,
+                 color-mix(in srgb, var(--primary) 10%, transparent) 0%, transparent 62%),
+               var(--surface) }
+.page-hero::before { content:''; position:absolute; left:0; top:10px; bottom:10px; width:4px;
+                     border-radius:0 4px 4px 0; background:var(--primary) }
+.page-hero-icon { display:inline-flex; align-items:center; justify-content:center; flex:none;
+                  width:38px; height:38px; border-radius:10px; color:var(--primary);
+                  background:color-mix(in srgb, var(--primary) 12%, transparent);
+                  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--primary) 18%, transparent) }
+/* 🔴 `I()` 下发的 svg 带**内联** width/height(18px)，外部选择器必须 !important 才压得住 */
+.page-hero-icon svg { width:20px !important; height:20px !important }
+.page-hero-main { display:flex; flex-direction:column; gap:3px; min-width:0; flex:1 }
+.page-hero-title { font-size:20px; font-weight:700; line-height:1.25; letter-spacing:.2px; color:var(--text) }
+.page-hero-sub { font-size:11px; line-height:1.5; color:var(--text-muted) }
+.page-hero-side { display:flex; align-items:center; gap:12px; flex:none }
+.page-hero-stats { display:flex; gap:18px; flex:none }
+.page-hero-stat { display:flex; flex-direction:column; align-items:flex-end; line-height:1.2 }
+.page-hero-stat b { font-size:18px; font-weight:700; color:var(--primary); font-variant-numeric:tabular-nums }
+.page-hero-stat span { font-size:10px; color:var(--text-muted) }
+@media (max-width:760px) { .page-hero-stats { display:none } }
 /* Cards */
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin-bottom: 16px; }
 .card h3 { font-size: 14px; font-weight: 600; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; }
@@ -66,6 +94,54 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .data-table th .th-select:focus { box-shadow: 0 0 0 2px var(--primary-light); }
 .data-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); }
 .data-table tr:hover td { background: var(--bg); }
+/* ── 操作审计：列表内滚，不再拖着整页滚 ────────────────────────────
+   `.user-main` 是唯一的滚动块（flex 子项 + overflow-y:auto），审计屏要的
+   是「工具条固定、只有表格滚」。所以本屏给外层留 14px 底距（用户指定），
+   再由 `.audit-card` 撑满剩余高度、`.audit-table-wrap` 单独滚。
+   🔴 全链路 `min-height:0` 缺一不可（flex 子项默认 min-height:auto 会撑破）。 */
+.user-main.user-main--audit { padding-bottom: 14px; }
+/* 审计屏的根 div **刻意不带 class**：`tests/test_portal_templates_compile.py` 的切片
+   正则是逐字 `<div v-if="tab==='audit'">`，多一个属性就切不出这一屏。
+   所以用 `> div`（`<template v-else>` 不产生元素，tab 根就是 `.user-main` 的直接子项）。 */
+.user-main.user-main--audit > div { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.user-main.user-main--audit > div > .page-hero { flex-shrink: 0; }
+.audit-card { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-bottom: 0; }
+.audit-toolbar {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  flex-shrink: 0; padding-bottom: 12px; margin-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.audit-filter-group { display: flex; align-items: center; gap: 8px; }
+.audit-filter-label { font-size: 10px; color: var(--text-muted); font-weight: 500; white-space: nowrap; }
+/* 快捷时间：分段控件（分隔线靠容器，不靠每颗按钮的 margin） */
+.audit-presets { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.audit-preset {
+  border: none; background: transparent; color: var(--text-muted);
+  font-size: 10px; font-weight: 500; padding: 4px 10px; border-radius: 6px;
+  cursor: pointer; white-space: nowrap; transition: background .15s, color .15s;
+}
+.audit-preset:hover { color: var(--text); background: var(--surface); }
+.audit-preset.active { background: var(--surface); color: var(--primary); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.10); }
+.audit-toolbar-sep { width: 1px; height: 20px; background: var(--border); flex-shrink: 0; }
+.audit-date-range { display: flex; align-items: center; gap: 6px; }
+.form-input.audit-date { min-width: 0; width: 128px; padding: 5px 8px; font-size: 11px; }
+.audit-date-sep { font-size: 10px; color: var(--text-dim); }
+.audit-toolbar-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.audit-action {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10px; padding: 5px 10px; color: var(--primary); border-color: var(--primary);
+}
+/* 🔴 `I()` 下发的图标带内联 width/height(18px)，外部选择器必须 !important 才压得住 */
+.audit-action svg { width: 12px !important; height: 12px !important; }
+.audit-stats { flex-shrink: 0; }
+.audit-table-wrap { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+/* 表头在滚动容器里吸顶。`border-collapse:collapse` 下 th 的下边框会跟着滚走，
+   所以用 inset 阴影补那条 2px 主色线（不是再画一条 border）。 */
+.audit-table-wrap .data-table thead th { position: sticky; top: 0; z-index: 1; border-bottom: none; box-shadow: inset 0 -2px 0 var(--primary); }
+@media (max-width: 760px) {
+  .audit-toolbar-actions { margin-left: 0; }
+  .form-input.audit-date { width: 118px; }
+}
 /* Badge */
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 10px; font-size: 10px; font-weight: 600; }
 .badge-icon { display: inline-flex; }
@@ -88,7 +164,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .msg { font-size: 11px; margin-top: 4px; }
 .msg-ok { color: var(--success); }
 .msg-err { color: var(--danger); }
-/* 空间管理 tab 的页内反馈：成功/失败**都用红色**（用户 10-24 指定，铃铛也跟随 currentColor），
+/* 空间管理 / 平台配置的页内反馈：成功/失败**都用红色**（用户 10-24 指定，铃铛也跟随 currentColor），
    靠图标区分（成功=铃铛 / 失败=感叹号）。⛔ 不要改回绿色。 */
 .msg-alert { color: var(--danger); }
 /* empty state */
@@ -360,6 +436,113 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
              transition:color .15s,border-color .15s }
 .hint-show:hover { color:var(--primary); border-color:var(--primary) }
 .hint-show svg { width:11px; height:11px }
+
+/* ══ 平台配置（V1 只读）══════════════════════════════════════════════════════
+   左右分布：左侧是**板块子导航**（10 个，顺序由后端注册表下发），右侧是当前板块。
+   ⚠️ 颜色只用 `var()` + `color-mix()`，⛔ 不写死 hex：深色主题只重定义令牌，
+   写死色值的徽章会在深色下糊成一片（本仓踩过）。
+   ⚠️ `--text-dim` 本文件从未定义（见上面成本块的注释），这里同样不写。 */
+.cfg-layout { display:flex; gap:16px; align-items:flex-start }
+.cfg-nav { flex:0 0 178px; position:sticky; top:0; display:flex; flex-direction:column; gap:2px }
+.cfg-search { width:100%; min-width:0; margin-bottom:8px }
+.cfg-nav-item { display:flex; align-items:center; justify-content:space-between; gap:8px;
+                padding:7px 10px; border-radius:6px; border:1px solid transparent;
+                cursor:pointer; font-size:12px; color:var(--text-muted);
+                transition:background .15s, color .15s, border-color .15s }
+.cfg-nav-item:hover { background:var(--bg); color:var(--text) }
+.cfg-nav-item.active { background:var(--primary-light); color:var(--primary);
+                       border-color:var(--primary); font-weight:600 }
+.cfg-nav-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.cfg-count { flex:none; font-size:10px; font-weight:400; line-height:16px; padding:0 6px;
+             border-radius:9px; color:var(--text-muted);
+             background:color-mix(in srgb, var(--text-muted) 18%, transparent) }
+.cfg-nav-item.active .cfg-count { color:var(--primary) }
+.cfg-nav-empty { padding:8px 10px; font-size:11px; color:var(--text-muted) }
+.cfg-body { flex:1; min-width:0; display:flex; flex-direction:column; gap:12px }
+.cfg-board { margin:0 }
+.cfg-board.dirty { border-color:color-mix(in srgb, var(--primary) 38%, var(--border)) }
+/* 卡片标题做成**粘性条**：长板块（数据采集有 50 条）滚到中途时，保存按钮仍在视野里。
+   ⚠️ 负边距是把条带拉到卡片边缘（`.card` 的 padding 是 16px 20px）；改这个 padding 要同改这里。
+   ⛔ 别给卡片加 `overflow:hidden` —— 那会造出一个不滚动的容器，粘性直接失效。 */
+.cfg-h { position:sticky; top:0; z-index:2; display:flex; align-items:center; gap:8px;
+         margin:-16px -20px 12px; padding:11px 20px;
+         font-size:13px; font-weight:600; color:var(--text);
+         background:color-mix(in srgb, var(--primary) 5%, var(--surface));
+         border-bottom:1px solid var(--border); border-radius:9px 9px 0 0 }
+.cfg-h::before { content:''; flex:none; width:3px; height:14px; border-radius:2px; background:var(--primary) }
+.cfg-board.dirty .cfg-h { background:color-mix(in srgb, var(--primary) 9%, var(--surface)) }
+/* 「未保存」小胶囊：保存按钮变亮但说不出「还没存」，这枚胶囊把状态说明白 */
+.cfg-wip { flex:none; font-size:10px; font-weight:500; line-height:16px; padding:0 7px;
+           border-radius:9px; color:color-mix(in srgb, var(--warning) 72%, var(--text));
+           background:color-mix(in srgb, var(--warning) 16%, transparent) }
+.cfg-table-wrap { overflow-x:auto }
+.cfg-table { width:100%; border-collapse:collapse; font-size:11px }
+.cfg-table th { padding:0 10px 7px; text-align:left; white-space:nowrap;
+                font-weight:500; color:var(--text-muted); border-bottom:1px solid var(--border) }
+.cfg-table td { padding:7px 10px; vertical-align:top; border-bottom:1px solid var(--border) }
+.cfg-table tr:last-child td { border-bottom:0 }
+.cfg-table tbody tr:hover td { background:color-mix(in srgb, var(--primary) 4%, transparent) }
+/* 来源列只装一枚徽章：压到最小宽度，把横向空间留给「配置项 / 当前值」。
+   生效列除徽章外还要放**这一档为什么**（`reason`）⇒ 预留可换行的窄栏，⛔ 不再 nowrap。 */
+.cfg-table th:nth-child(3), .cfg-table td:nth-child(3) { width:1%; white-space:nowrap }
+.cfg-table th:nth-child(4), .cfg-table td:nth-child(4) { width:172px; white-space:normal }
+.cfg-name code { font-size:11px; color:var(--text) }
+/* 字段说明（这个旋钮干什么）与生效说明（改完怎么生效）是两层信息：
+   `desc` 跟着键名、`reason` 跟着生效徽章，字号同档但层次不同。 */
+.cfg-desc { margin-top:2px; font-size:10px; line-height:1.5; color:var(--text-muted) }
+.cfg-reason { margin-top:3px; font-size:10px; line-height:1.45; color:var(--text-muted) }
+/* 「另有入口」：本页只读、别的屏能改 ⇒ 一条指路链接（主色，⛔ 不是按钮态） */
+.cfg-editat { display:inline-block; margin-top:3px; font-size:10px; line-height:1.5;
+              color:var(--primary); text-decoration:none }
+.cfg-editat:hover { text-decoration:underline }
+.cfg-val { max-width:380px; word-break:break-all; color:var(--text-muted) }
+.cfg-val .dim { opacity:.55 }
+.cfg-src, .cfg-badge { display:inline-block; padding:0 7px; border-radius:9px;
+                       font-size:10px; line-height:16px; white-space:nowrap }
+.cfg-src { color:var(--text-muted); background:color-mix(in srgb, var(--text-muted) 18%, transparent) }
+/* 「平台库」= 有人在这屏改过的值：染主色，让覆盖项一眼可见；env/默认保持中性灰 */
+.cfg-src[data-src="db"] { color:var(--primary);
+                          background:color-mix(in srgb, var(--primary) 12%, transparent) }
+/* 生效档位四色：绿=立刻生效 / 橙=要重建 / 红=要重启或只能改文件 / 灰=未验证。
+   文字色用 `color-mix(…, var(--text))` 自适应明暗主题，⛔ 不写死 hex。 */
+.cfg-badge[data-apply="hot"] { color:color-mix(in srgb, var(--success) 72%, var(--text));
+                               background:color-mix(in srgb, var(--success) 16%, transparent) }
+.cfg-badge[data-apply="rebuild"] { color:color-mix(in srgb, var(--warning) 72%, var(--text));
+                                   background:color-mix(in srgb, var(--warning) 18%, transparent) }
+.cfg-badge[data-apply="restart"], .cfg-badge[data-apply="bootstrap"] {
+  color:color-mix(in srgb, var(--danger) 72%, var(--text));
+  background:color-mix(in srgb, var(--danger) 14%, transparent) }
+.cfg-badge[data-apply="unverified"] { color:var(--text-muted);
+                                      background:color-mix(in srgb, var(--text-muted) 18%, transparent) }
+/* 跳转高亮：只染底色 + 左侧竖线，⛔ 不整行加粗 —— 一屏两条粗体会让人以为选了两条 */
+.cfg-table tr.cfg-focus td { background:color-mix(in srgb, var(--primary) 10%, transparent) }
+.cfg-table tr.cfg-focus td:first-child { box-shadow:inset 3px 0 0 var(--primary) }
+.cfg-jump { padding:0; border:0; background:transparent; cursor:pointer; text-align:left;
+            font-family:inherit; font-size:11px; line-height:1.6; color:var(--primary) }
+.cfg-jump:hover { text-decoration:underline }
+/* 写面（V2a）：只有 `writable` 的行会渲染输入框；保存按钮每卡一颗（见模板注释）。 */
+.cfg-h-act { margin-left:auto; display:inline-flex; align-items:center }
+.cfg-save { padding:3px 10px; font-size:11px; min-width:0 }
+.cfg-input { width:220px; max-width:100%; min-width:0; padding:3px 7px; font-size:11px; font-family:inherit }
+/* 容器字段（dict/list）：整行宽 + 等宽字体；JSON 在 150px 里根本看不清 */
+.cfg-textarea { width:100%; max-width:520px; min-height:54px; resize:vertical;
+                font-family:ui-monospace,SFMono-Regular,Menlo,monospace; line-height:1.5 }
+.cfg-hint { margin-top:3px; font-size:10px; line-height:1.5; color:var(--text-muted) }
+.cfg-reset { display:block; margin-top:4px; padding:0; border:0; background:transparent;
+             cursor:pointer; font-family:inherit; font-size:10px; color:var(--text-muted) }
+.cfg-reset:hover { color:var(--danger); text-decoration:underline }
+/* 启动期没应用上的坏值：用危险色，⛔ 不要和"默认值"那类灰字混在一起 */
+.cfg-invalid { margin-top:3px; font-size:10px; line-height:1.5; color:var(--danger) }
+.cfg-note { margin:-2px 0 10px; font-size:11px; line-height:1.6; color:var(--success) }
+.cfg-note.err { color:var(--danger) }
+/* 窄屏：左栏折到上方一条横向滚动条。⚠️ 别改成下拉 —— 10 个板块的下拉在触屏上比滚一条更慢 */
+@media (max-width:1080px) {
+  .cfg-layout { flex-direction:column }
+  .cfg-nav { position:static; flex:none; width:100%; flex-direction:row; gap:6px;
+             overflow-x:auto; padding-bottom:2px }
+  .cfg-search { flex:0 0 150px; margin-bottom:0 }
+  .cfg-nav-item { flex:0 0 auto; border:1px solid var(--border) }
+}
 </style>
 </head>
 <body>
@@ -410,6 +593,12 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
       <div class="sidebar-tab" v-if="isSuperAdmin" :class="{active:tab==='spaces'}" @click="tab='spaces'">
         <span v-html="Icons.cube"></span>空间管理<span class="tab-dot"></span>
       </div>
+      <!-- 平台配置（超管）：**平台级、跨空间**的发布/开关放这里，与「空间管理」的租户
+           CRUD 分开。首个住户是提示词灰度 —— 它的对象是内置模板候选正文，试点空间只是
+           白名单，不属于某个空间的属性。⛔ 别再往「空间管理」里塞平台级卡片。 -->
+      <div class="sidebar-tab" v-if="isSuperAdmin" :class="{active:tab==='config'}" @click="tab='config'">
+        <span v-html="Icons.config"></span>平台配置<span class="tab-dot"></span>
+      </div>
       <div class="sidebar-tab" v-if="isAdmin" :class="{active:tab==='audit'}" @click="tab='audit'">
         <span v-html="Icons.doc"></span>操作审计<span class="tab-dot"></span>
       </div>
@@ -451,12 +640,18 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
       </div>
     </nav>
     <!-- Main -->
-    <div class="user-main">
+    <div class="user-main" :class="{'user-main--audit': tab==='audit'}">
       <div v-if="pageLoading" style="display:flex;align-items:center;justify-content:center;height:100%"><span class="spinner" style="width:28px;height:28px;border-width:3px"></span></div>
       <template v-else>
       <!-- Tab: 账户概览 -->
       <div v-if="tab==='overview'">
-        <div class="page-title">账户概览</div>
+        <div class="page-hero">
+          <span class="page-hero-icon" v-html="Icons.user"></span>
+          <div class="page-hero-main">
+            <div class="page-hero-title">账户概览</div>
+            <div class="page-hero-sub">个人信息、安全设置与登录设备</div>
+          </div>
+        </div>
         <!-- 头像 + 基本信息 -->
         <div class="card" style="display:flex;gap:24px;align-items:flex-start">
           <div style="position:relative;cursor:pointer;flex-shrink:0" @click="pickAvatar">
@@ -548,11 +743,16 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
            `min-height:calc(100vh - 48px)` 里的 48 = `.user-main` 的上下 padding(24+24)；
            `.user-main` 不是 flex 容器，所以用 100vh 显式算，不靠百分比高度传递。 -->
       <div v-if="tab==='channels'" style="display:flex;flex-direction:column;min-height:calc(100vh - 48px)">
-        <div class="page-title" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-          <span>通知渠道</span><span style="flex:1"></span>
-          <!-- 恢复入口：**只在提示被关掉之后出现**（没关过就没必要占位）。标题行本来就要排成
-               flex 才放得下右侧按钮 —— 这行原先只有纯文字。 -->
-          <button v-if="!hintVisible('channels')" class="hint-show" title="重新显示顶部提示" @click="showHint('channels')"><span v-html="Icons.info"></span>显示提示</button>
+        <div class="page-hero">
+          <span class="page-hero-icon" v-html="Icons.alert"></span>
+          <div class="page-hero-main">
+            <div class="page-hero-title">通知渠道</div>
+            <div class="page-hero-sub">个人告警渠道与投递方式；要与「告警规则」的订阅配合使用</div>
+          </div>
+          <div class="page-hero-side">
+            <!-- 恢复入口：**只在提示被关掉之后出现**（没关过就没必要占位）。 -->
+            <button v-if="!hintVisible('channels')" class="hint-show" title="重新显示顶部提示" @click="showHint('channels')"><span v-html="Icons.info"></span>显示提示</button>
+          </div>
         </div>
         <!-- 这屏最重要的信息是**与「订阅」的耦合**：用户配完渠道却收不到通知、又找不到原因，
              几乎都是因为没去规则屏点星标。搬运时不能丢。 -->
@@ -758,9 +958,15 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
            全租户口径与计费配置在正下方那个并列 tab「成本管理」（`?tab=cost-models`），
            两屏互补、互不重复：本屏只认「你这个人」，那屏只认「这个租户」。 -->
       <div v-if="tab==='cost'">
-        <div class="page-title" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-          <span>我的消耗</span><span style="flex:1"></span>
-          <button v-if="!hintVisible('cost')" class="hint-show" title="重新显示顶部提示" @click="showHint('cost')"><span v-html="Icons.info"></span>显示提示</button>
+        <div class="page-hero">
+          <span class="page-hero-icon" v-html="Icons.wallet"></span>
+          <div class="page-hero-main">
+            <div class="page-hero-title">我的消耗</div>
+            <div class="page-hero-sub">我的用量、费用与逐条明细记录</div>
+          </div>
+          <div class="page-hero-side">
+            <button v-if="!hintVisible('cost')" class="hint-show" title="重新显示顶部提示" @click="showHint('cost')"><span v-html="Icons.info"></span>显示提示</button>
+          </div>
         </div>
 
         <!-- ⚠️ 关掉这张卡会**连带关掉末尾那行动态的「另有 N 条记录没有归属人」** —— 用户明确
@@ -892,12 +1098,18 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
            🔴 **布局色一律走本页令牌**（`--text-muted` / `--border` / `--primary`），源页的 `--c-*`
            是另一套（extraction.css），本页不加载 —— 抄漏一个就是一处失效样式。 -->
       <div v-if="tab==='cost-models'">
-        <div class="page-title" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-          <span>成本管理</span><span style="flex:1"></span>
-          <button v-if="!hintVisible('cost-models')" class="hint-show" title="重新显示顶部提示" @click="showHint('cost-models')"><span v-html="Icons.info"></span>显示提示</button>
-          <button class="btn btn-primary btn-sm" @click="cmOpenEdit(null)">
-            <span class="cm-ico" v-html="Icons.plus"></span>新增模型
-          </button>
+        <div class="page-hero">
+          <span class="page-hero-icon" v-html="Icons.wallet"></span>
+          <div class="page-hero-main">
+            <div class="page-hero-title">成本管理</div>
+            <div class="page-hero-sub">模型价格与计费口径（租户级）</div>
+          </div>
+          <div class="page-hero-side">
+            <button v-if="!hintVisible('cost-models')" class="hint-show" title="重新显示顶部提示" @click="showHint('cost-models')"><span v-html="Icons.info"></span>显示提示</button>
+            <button class="btn btn-primary btn-sm" @click="cmOpenEdit(null)">
+              <span class="cm-ico" v-html="Icons.plus"></span>新增模型
+            </button>
+          </div>
         </div>
 
         <!-- 口径说明：这屏管的是「租户怎么计费」，与上一屏「我花了多少」互补 -->
@@ -1364,7 +1576,16 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 
       <!-- Tab: 成员管理 (admin only) -->
       <div v-if="tab==='members'">
-        <div class="page-title">成员管理</div>
+        <div class="page-hero">
+          <span class="page-hero-icon" v-html="Icons.users"></span>
+          <div class="page-hero-main">
+            <div class="page-hero-title">成员管理</div>
+            <div class="page-hero-sub">本空间的成员、角色与账户状态</div>
+          </div>
+          <div class="page-hero-stats" v-if="users.length">
+            <div class="page-hero-stat"><b>{{ users.length }}</b><span>成员</span></div>
+          </div>
+        </div>
         <!-- 添加用户（合并卡片） -->
         <div class="card">
           <div style="display:flex;gap:0;margin-bottom:12px;border-bottom:1px solid var(--border)">
@@ -1544,29 +1765,40 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 
       <!-- Tab: 操作审计 (admin only) -->
       <div v-if="tab==='audit'">
-        <div class="page-title">操作审计</div>
-        <div class="card">
-          <!-- 快捷时间 + 筛选 -->
-          <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:12px">
-            <div class="form-group" style="width:240px"><label style="text-align:center">快捷</label>
-              <div style="display:flex;gap:4px">
-                <button v-for="p in timePresets" :key="p.key" class="btn btn-ghost btn-sm" :style="{fontSize:'10px',padding:'3px 0',width:'56px',textAlign:'center',display:'inline-flex',alignItems:'center',justifyContent:'center',background:auditFilter._preset===p.key?'var(--primary-light)':'',color:auditFilter._preset===p.key?'var(--primary)':''}" @click="applyTimePreset(p.key)">{{ p.label }}</button>
+        <div class="page-hero">
+          <span class="page-hero-icon" v-html="Icons.doc"></span>
+          <div class="page-hero-main">
+            <div class="page-hero-title">操作审计</div>
+            <div class="page-hero-sub">本空间的操作记录，可按时间与动作筛选后导出</div>
+          </div>
+        </div>
+        <div class="card audit-card">
+          <!-- 工具条：快捷时间 + 日期 + 清除/导出（固定，不随列表滚） -->
+          <div class="audit-toolbar">
+            <div class="audit-filter-group">
+              <span class="audit-filter-label">快捷</span>
+              <div class="audit-presets">
+                <button v-for="p in timePresets" :key="p.key" type="button"
+                        class="audit-preset" :class="{active: auditFilter._preset===p.key}"
+                        @click="applyTimePreset(p.key)">{{ p.label }}</button>
               </div>
             </div>
-            <div class="form-group" style="min-width:280px"><label>日期</label>
-              <div style="display:flex;gap:6px;align-items:center">
-                <input class="form-input" v-model="auditFilter.date_from" @change="loadAudit" type="date" style="min-width:auto;width:130px;padding:5px 6px;font-size:10px">
-                <span style="font-size:10px;color:var(--text-dim)">至</span>
-                <input class="form-input" v-model="auditFilter.date_to" @change="loadAudit" type="date" style="min-width:auto;width:130px;padding:5px 6px;font-size:10px">
+            <span class="audit-toolbar-sep"></span>
+            <div class="audit-filter-group">
+              <span class="audit-filter-label">日期</span>
+              <div class="audit-date-range">
+                <input class="form-input audit-date" v-model="auditFilter.date_from" @change="loadAudit" type="date">
+                <span class="audit-date-sep">至</span>
+                <input class="form-input audit-date" v-model="auditFilter.date_to" @change="loadAudit" type="date">
               </div>
             </div>
-            <div style="display:flex;gap:4px;margin-left:auto">
-              <button class="btn btn-ghost btn-sm" @click="clearAuditFilter" style="font-size:10px;padding:3px 6px;margin-right:4px;color:var(--primary);border-color:var(--primary)"><span v-html="Icons.close"></span> 清除</button>
-              <button class="btn btn-ghost btn-sm" @click="exportAuditCSV" style="font-size:10px;padding:3px 6px;color:var(--primary);border-color:var(--primary)"><span v-html="Icons.download"></span> 导出</button>
+            <div class="audit-toolbar-actions">
+              <button class="btn btn-ghost btn-sm audit-action" @click="clearAuditFilter"><span v-html="Icons.close"></span> 清除</button>
+              <button class="btn btn-ghost btn-sm audit-action" @click="exportAuditCSV"><span v-html="Icons.download"></span> 导出</button>
             </div>
           </div>
           <!-- 统计行 -->
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-size:10px;color:var(--text-dim)">
+          <div class="audit-stats" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-size:10px;color:var(--text-dim)">
             <span>
               {{ auditLoading ? '加载中...' : '共 '+auditLogs.length+' 条记录' }}
               <span v-if="auditFilter.type || auditFilter.username || auditFilter.category || auditFilter.tenant" style="color:var(--primary)">（已筛选）</span>
@@ -1574,67 +1806,76 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
             </span>
             <span v-if="auditFilter._preset" style="color:var(--primary);font-size:10px">{{ timePresetLabel }}</span>
           </div>
-          <!-- 表格 -->
-          <div v-if="auditLoading" style="text-align:center;padding:30px"><span class="spinner"></span></div>
-          <table v-else class="data-table">
-            <thead><tr>
-              <th style="width:130px">时间</th>
-              <th style="width:200px;text-align:center">
-                操作人
-                <select class="th-select" v-model="auditFilter.username" @change="loadAudit()">
-                  <option value="">全部</option>
-                  <option v-for="u in uniqueUsers" :key="u" :value="u">{{ u }}</option>
-                </select>
-              </th>
-              <th style="width:160px;text-align:center">
-                所属空间
-                <select class="th-select" v-model="auditFilter.tenant" @change="loadAudit()">
-                  <option value="">全部</option>
-                  <option v-for="(name,id) in tenantNames" :key="id" :value="id">{{ name }}</option>
-                </select>
-              </th>
-              <th style="width:130px;text-align:center">
-                板块
-                <select class="th-select" v-model="auditFilter.category" @change="onCategoryFilter()">
-                  <option value="">全部</option>
-                  <option v-for="g in auditCategories" :key="g.category" :value="g.category">{{ g.category }}</option>
-                </select>
-              </th>
-              <th style="width:170px;text-align:center">
-                操作类型
-                <select class="th-select" v-model="auditFilter.type" @change="loadAudit()">
-                  <option value="">全部</option>
-                  <template v-for="g in auditCategories" :key="'g'+g.category">
-                    <optgroup v-if="!auditFilter.category || auditFilter.category===g.category" :label="g.category">
-                      <option v-for="t in g.types" :key="t.action" :value="t.action">{{ t.action }}</option>
-                    </optgroup>
-                  </template>
-                </select>
-              </th>
-              <th>详情</th>
-              <th style="width:90px">IP</th>
-            </tr></thead>
-            <tbody>
-              
-              
-              <tr v-for="a in auditLogs" :key="a.id">
-                <td style="font-size:10px;white-space:nowrap;color:var(--text-dim)">{{ fmtTime(a.timestamp) }}</td>
-                <td style="text-align:center"><span style="font-weight:500">{{ a.user }}</span></td>
-                <td style="text-align:center;font-size:10px">{{ tenantName(a.tenant_id) }}</td>
-                <td style="text-align:center"><span class="audit-badge" :style="categoryStyle(a.category)">{{ a.category || '其他' }}</span></td>
-                <td style="text-align:center"><span class="audit-badge" :style="auditBadgeStyle(a.action)">{{ a.action }}</span></td>
-                <td style="font-size:11px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="a.detail">{{ a.detail }}</td>
-                <td style="font-size:10px;color:var(--text-dim);font-family:var(--mono)">{{ a.ip || '-' }}</td>
-              </tr>
-            </tbody>
-          </table>
-          <div v-if="!auditLoading && !auditLogs.length" class="empty">暂无审计记录</div>
+          <!-- 列表：本屏唯一的滚动容器（表头吸顶） -->
+          <div class="audit-table-wrap">
+            <div v-if="auditLoading" style="text-align:center;padding:30px"><span class="spinner"></span></div>
+            <table v-else class="data-table">
+              <thead><tr>
+                <th style="width:130px">时间</th>
+                <th style="width:200px;text-align:center">
+                  操作人
+                  <select class="th-select" v-model="auditFilter.username" @change="loadAudit()">
+                    <option value="">全部</option>
+                    <option v-for="u in uniqueUsers" :key="u" :value="u">{{ u }}</option>
+                  </select>
+                </th>
+                <th style="width:160px;text-align:center">
+                  所属空间
+                  <select class="th-select" v-model="auditFilter.tenant" @change="loadAudit()">
+                    <option value="">全部</option>
+                    <option v-for="(name,id) in tenantNames" :key="id" :value="id">{{ name }}</option>
+                  </select>
+                </th>
+                <th style="width:130px;text-align:center">
+                  板块
+                  <select class="th-select" v-model="auditFilter.category" @change="onCategoryFilter()">
+                    <option value="">全部</option>
+                    <option v-for="g in auditCategories" :key="g.category" :value="g.category">{{ g.category }}</option>
+                  </select>
+                </th>
+                <th style="width:170px;text-align:center">
+                  操作类型
+                  <select class="th-select" v-model="auditFilter.type" @change="loadAudit()">
+                    <option value="">全部</option>
+                    <template v-for="g in auditCategories" :key="'g'+g.category">
+                      <optgroup v-if="!auditFilter.category || auditFilter.category===g.category" :label="g.category">
+                        <option v-for="t in g.types" :key="t.action" :value="t.action">{{ t.action }}</option>
+                      </optgroup>
+                    </template>
+                  </select>
+                </th>
+                <th>详情</th>
+                <th style="width:90px">IP</th>
+              </tr></thead>
+              <tbody>
+                <tr v-for="a in auditLogs" :key="a.id">
+                  <td style="font-size:10px;white-space:nowrap;color:var(--text-dim)">{{ fmtTime(a.timestamp) }}</td>
+                  <td style="text-align:center"><span style="font-weight:500">{{ a.user }}</span></td>
+                  <td style="text-align:center;font-size:10px">{{ tenantName(a.tenant_id) }}</td>
+                  <td style="text-align:center"><span class="audit-badge" :style="categoryStyle(a.category)">{{ a.category || '其他' }}</span></td>
+                  <td style="text-align:center"><span class="audit-badge" :style="auditBadgeStyle(a.action)">{{ a.action }}</span></td>
+                  <td style="font-size:11px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="a.detail">{{ a.detail }}</td>
+                  <td style="font-size:10px;color:var(--text-dim);font-family:var(--mono)">{{ a.ip || '-' }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-if="!auditLoading && !auditLogs.length" class="empty">暂无审计记录</div>
+          </div>
         </div>
       </div>
 
       <!-- Tab: 空间管理 (super_admin only) -->
       <div v-if="tab==='spaces'">
-        <div class="page-title">空间管理</div>
+        <div class="page-hero">
+          <span class="page-hero-icon" v-html="Icons.cube"></span>
+          <div class="page-hero-main">
+            <div class="page-hero-title">空间管理</div>
+            <div class="page-hero-sub">空间的创建、配置与注销（平台级）</div>
+          </div>
+          <div class="page-hero-stats" v-if="tenants.length">
+            <div class="page-hero-stat"><b>{{ tenants.length }}</b><span>空间</span></div>
+          </div>
+        </div>
 
         <!-- 本 tab 的**唯一**反馈出口：统一红色（成功=铃铛 / 失败=感叹号），出现后驻足 3 秒消失。
              ⛔ 空间管理里的动作不再弹右下角 toast：角落浮层位置固定、会盖住列表。 -->
@@ -1792,12 +2033,70 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
           <div v-if="!spLoading && !tenants.length" class="empty">暂无空间，请创建一个</div>
         </div>
 
+      </div>
+
+      <!-- Tab: 平台配置 (super_admin only)
+           平台级、**跨空间**的发布开关放这里，与「空间管理」的租户 CRUD 分开。
+           ⛔ 不要再把平台级卡片塞回空间管理：那会让人误以为它是某个空间的属性。 -->
+      <div v-if="tab==='config'">
+        <!-- 标题区与其余 tab 同一套 `.page-hero`；这屏在右侧多两枚数字（板块 / 可写项），
+             因为「有多少东西能改」正是进这屏最先想知道的事。 -->
+        <div class="page-hero">
+          <span class="page-hero-icon" v-html="Icons.config"></span>
+          <div class="page-hero-main">
+            <div class="page-hero-title">平台配置</div>
+            <div class="page-hero-sub">跨空间的平台级设置 · 左侧按板块浏览，右侧可直接修改可写项</div>
+          </div>
+          <div class="page-hero-stats" v-if="cfgGroups.length">
+            <div class="page-hero-stat"><b>{{ cfgGroups.length }}</b><span>板块</span></div>
+            <div class="page-hero-stat"><b>{{ cfgWritableCount }}</b><span>可写项</span></div>
+          </div>
+        </div>
+
+        <!-- 左右分布：左侧是**板块子导航**（10 个），右侧是当前板块的卡片 + 只读配置表。
+             板块与顺序**由后端注册表下发**（`GET /admin/platform-settings`），
+             ⛔ 前端不维护第二份"字段 → 板块"映射 —— 225 条必然漂移。 -->
+        <div class="cfg-layout">
+          <aside class="cfg-nav">
+            <input class="form-input cfg-search" v-model="cfgQuery" placeholder="搜索配置项…" aria-label="搜索配置项">
+            <div v-for="g in cfgGroups" :key="g.key" class="cfg-nav-item"
+                 :class="{active: !cfgQuery && cfgActive===g.key}"
+                 @click="cfgQuery=''; cfgFocus=''; cfgActive=g.key">
+              <span class="cfg-nav-title">{{ g.title }}</span><span class="cfg-count">{{ g.count }}</span>
+            </div>
+            <div v-if="!cfgGroups.length" class="cfg-nav-empty">{{ cfgLoading ? '加载中…' : '读取失败' }}</div>
+          </aside>
+          <div class="cfg-body">
+            <div v-if="cfgErr" class="msg msg-alert" style="margin:0 0 12px" v-html="msgHtml(cfgErr, Icons.notification)"></div>
+
+            <!-- 搜索**跨板块**：结果按「板块 › 子分组 › 键名」显示，点一条跳到对应板块并高亮该行。 -->
+            <div class="card" v-if="cfgQuery.trim()">
+              <h3 class="cfg-h">搜索结果<span class="cfg-count">{{ cfgHits.length }}</span></h3>
+              <div v-if="!cfgHits.length" class="empty">没有匹配的配置项</div>
+              <div v-else class="cfg-table-wrap">
+                <table class="cfg-table">
+                  <tbody>
+                    <tr v-for="h in cfgHits" :key="h.name">
+                      <td class="cfg-name">
+                        <button class="cfg-jump" @click="jumpCfg(h)">{{ h.path }}</button>
+                        <div v-if="h.desc" class="cfg-desc">{{ h.desc }}</div>
+                      </td>
+                      <td class="cfg-val">
+                        <span v-if="h.secret">{{ h.has_value ? '已设置（不回显）' : '未设置' }}</span>
+                        <span v-else :title="h.value">{{ h.value || '—' }}</span>
+                      </td>
+                      <td><span class="cfg-badge" :data-apply="h.apply">{{ applyLabel(h.apply) }}</span></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
         <!-- 提示词灰度（P1-2）：候选正文是**平台级可编辑配置**（存 platform_settings['prompt_gray']），
              不随发版携带；这里选内置模板 + 编辑正文 + 勾试点空间。
-             ⚠️ 为什么落在这里而不是 `/spaces`：`/spaces` 全仓**没有任何入口链接**，
-             超管实际用的是本页的空间管理 tab —— 放错屏 = 功能等于不存在。
-             位置在空间列表**下方**（2026-10-24 用户指定）：先让超管看到现有空间，再挑试点。 -->
-        <div class="card">
+             ⚠️ 为什么不是 `/spaces`：那个独立页全仓**没有任何入口链接** —— 放错屏 = 功能不存在。
+             为什么不是「空间管理」：试点空间只是候选正文的**白名单**，灰度对象是内置模板本身。 -->
+        <div class="card" v-if="!cfgQuery.trim() && cfgActive==='model'">
           <h3 style="display:flex;align-items:center;gap:6px;margin:0 0 12px;font-size:14px"><span v-html="Icons.prompt"></span>提示词灰度</h3>
           <div v-if="grayLoading" style="font-size:12px;color:var(--text-muted)">加载中…</div>
           <template v-else>
@@ -1849,10 +2148,100 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
             </div>
           </template>
         </div>
+
+            <!-- 当前板块的只读配置表：按子分组切卡。🔴 卡片永远排在表格上方
+                 （卡片是有交互的配置，表格是只读清单）。 -->
+            <template v-if="!cfgQuery.trim()">
+              <template v-for="g in cfgGroups" :key="g.key">
+                <template v-if="g.key===cfgActive">
+                  <div class="card cfg-board" :class="{dirty: cfgDirty(sub)}"
+                       v-for="sub in g.subgroups" :key="sub.title">
+                    <h3 class="cfg-h">
+                      {{ sub.title }}<span class="cfg-count">{{ sub.count }}</span>
+                      <!-- 「未保存」只在有改动时出现（与卡片边框、保存按钮同一判据） -->
+                      <span class="cfg-wip" v-if="cfgDirty(sub)">未保存</span>
+                      <!-- 🔴 每张卡一颗「保存」（n 张卡 n 颗）—— 一次提交跨卡片会变成部分成功的形状 -->
+                      <span class="cfg-h-act" v-if="sub.fields.some(f => f.writable)">
+                        <button class="btn btn-primary cfg-save" :disabled="!cfgDirty(sub) || cfgSaving===sub.title"
+                                @click="saveCfg(sub)">{{ cfgSaving===sub.title ? '保存中…' : '保存' }}</button>
+                      </span>
+                    </h3>
+                    <div v-if="cfgNoteSub===sub.title && cfgNote" class="cfg-note" :class="{err: cfgNoteErr}">{{ cfgNote }}</div>
+                    <div class="cfg-table-wrap">
+                      <table class="cfg-table">
+                        <thead><tr><th>配置项</th><th>当前值</th><th>来源</th><th>生效</th></tr></thead>
+                        <tbody>
+                          <tr v-for="f in sub.fields" :key="f.name" :class="{'cfg-focus': f.name===cfgFocus}">
+                            <td class="cfg-name">
+                              <code>{{ f.name }}</code>
+                              <!-- 每个字段都必须有这句（后端闸门：描述为空 ⇒ 测试红） -->
+                              <div v-if="f.desc" class="cfg-desc">{{ f.desc }}</div>
+                              <!-- 本页只读、但**别的屏**能改 ⇒ 指路，否则用户只能以为得改 .env。
+                                   ⚠️ 链接**不**改变这一行的只读态（`writable` 仍是 false）。
+                                   🔴 判据必须咬 `href`：后端已经把"没有入口"回成 `null`，
+                                   但 `{}` 在 JS 里是真值 —— 只写 `v-if="f.edit_at"` 的话，
+                                   哪天有人回退成空 dict，就会是每行一条「去「undefined」修改」。 -->
+                              <a v-if="f.edit_at && f.edit_at.href" class="cfg-editat" :href="f.edit_at.href"
+                                 :title="'本页只读；在「' + f.edit_at.label + '」改的是同一个值'"
+                                 >去「{{ f.edit_at.label }}」修改 ↗</a>
+                            </td>
+                            <td class="cfg-val">
+                              <!-- 🔴 凭据行（V4a）：密码框、**永不回显**、留空=不改。
+                                   服务端 `value` 恒为空串 ⇒ 脏判断就是「输过字」。 -->
+                              <!-- 容器字段（dict/list）：单行框装不下 JSON。凭据容器仍是**只写**，
+                                   所以多行框也不回显旧值；提示里必须说清"整段替换"。 -->
+                              <textarea v-if="f.writable && f.multiline"
+                                        class="form-input cfg-input cfg-textarea" v-model="cfgDraft[f.name]"
+                                        rows="3" spellcheck="false"
+                                        :placeholder="f.secret ? (f.has_value ? '已设置；留空表示不改' : '未设置；粘贴完整 JSON') : ''"
+                                        :aria-label="f.name"></textarea>
+                              <input v-else-if="f.writable" class="form-input cfg-input" v-model="cfgDraft[f.name]"
+                                     :type="f.secret ? 'password' : 'text'"
+                                     :autocomplete="f.secret ? 'new-password' : 'off'"
+                                     :placeholder="f.secret ? (f.has_value ? '已设置；留空表示不改' : '未设置；输入新值') : ''"
+                                     :aria-label="f.name">
+                              <div v-if="f.writable && f.multiline" class="cfg-hint">
+                                整段 JSON 替换，⛔ 不与默认值合并
+                              </div>
+                              <span v-else-if="f.secret" :class="{dim: !f.has_value}">{{ f.has_value ? '已设置（不回显）' : '未设置' }}</span>
+                              <span v-else :title="f.value">{{ f.value || '—' }}</span>
+                              <!-- 启动期没应用上的坏值：界面上必须看得见（⛔ 不是只写进日志） -->
+                              <div v-if="f.invalid" class="cfg-invalid">⚠ {{ f.invalid }}</div>
+                              <button v-if="f.writable && f.source==='db'" class="cfg-reset"
+                                      @click="resetCfg(f)">恢复默认</button>
+                            </td>
+                            <td><span class="cfg-src" :data-src="f.source">{{ srcLabel(f.source) }}</span></td>
+                            <td>
+                              <span class="cfg-badge" :data-apply="f.apply"
+                                    :title="f.reason || applyHint(f.apply)">{{ applyLabel(f.apply) }}</span>
+                              <!-- 这一档为什么 / 改完要做什么：非 hot 档位给一句人话。
+                                   ⚠️ `unverified` 那句最长（两三行），只留悬停 ——
+                                   否则整屏未验证行都被撑高，反而更难扫。 -->
+                              <div v-if="f.reason && f.apply !== 'unverified'" class="cfg-reason">{{ f.reason }}</div>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </template>
+              </template>
+            </template>
+          </div>
+        </div>
       </div>
       <!-- Tab: API 密钥（② 对外集成凭据，v0.105）-->
       <div v-if="tab==='api-keys'">
-        <div class="page-title">API 密钥</div>
+        <div class="page-hero">
+          <span class="page-hero-icon" v-html="Icons.key"></span>
+          <div class="page-hero-main">
+            <div class="page-hero-title">API 密钥</div>
+            <div class="page-hero-sub">签发、查看与吊销可直接调用接口的长期凭据</div>
+          </div>
+          <div class="page-hero-stats" v-if="akList.length">
+            <div class="page-hero-stat"><b>{{ akList.length }}</b><span>密钥</span></div>
+          </div>
+        </div>
 
         <!-- 🔴 明文一次性面板。**放在签发卡与列表卡的上面**：签发成功那一刻用户的眼睛
              还在这儿，把唯一一次能看到的东西塞到折叠区或列表行里必然被划过去。 -->
@@ -2159,12 +2548,18 @@ const app = Vue.createApp({
         {key:'7d',label:'近7天'},{key:'30d',label:'近30天'},
       ],
       actionTypes: [],
-      categoryOrder: ['账号与权限','数据查询','智能提取','数据资产','系统配置','审批管控','其他'],
+      // 🔴 顺序与颜色必须与后端 `utils/audit_log.py::CATEGORY_ORDER / CATEGORY_COLORS`
+      // 一致；后端按「板块」下发动作时，这里是分组标题的唯一排序来源。
+      categoryOrder: ['账号与权限','数据查询','智能提取','数据采集','智能调度','数据资产','数据治理','告警与通知','系统配置','审批管控','其他'],
       categoryColors: {
         '账号与权限': { bg:'#fda4af', fg:'#881337' },
         '数据查询':   { bg:'#93c5fd', fg:'#1e40af' },
         '智能提取':   { bg:'#c4b5fd', fg:'#5b21b6' },
+        '数据采集':   { bg:'#7dd3fc', fg:'#075985' },
+        '智能调度':   { bg:'#a5b4fc', fg:'#3730a3' },
         '数据资产':   { bg:'#6ee7b7', fg:'#065f46' },
+        '数据治理':   { bg:'#5eead4', fg:'#115e59' },
+        '告警与通知': { bg:'#fde68a', fg:'#854d0e' },
         '系统配置':   { bg:'#fdba74', fg:'#9a3412' },
         '审批管控':   { bg:'#f0abfc', fg:'#86198f' },
         '其他':       { bg:'#cbd5e1', fg:'#334155' },
@@ -2197,6 +2592,20 @@ const app = Vue.createApp({
       grayLoading: false,
       graySaving: false,
       grayMsg: '',
+      // 平台配置（V1 只读）：板块与字段**全部由后端注册表下发**，前端只存渲染态。
+      cfgGroups: [],           // [{key,title,count,subgroups:[{title,count,fields:[...]}]}]
+      cfgActive: 'model',      // 当前板块（key）；后端没返回它时右侧空，⛔ 不猜默认板块
+      cfgLoading: false,
+      cfgErr: '',              // 读取失败原因（页内提示，⛔ 不走 toast）
+      cfgQuery: '',             // 搜索词（非空时右侧切到跨板块结果）
+      cfgFocus: '',             // 跳转后高亮的那一行（键名）
+      // 写面（V2a）：draft 只收 `writable` 字段，键=字段名，值=输入框里的字符串。
+      // 🔴 只存"可写"的：全量 225 条都进 draft 会让脏判断变成"永远有人在改"。
+      cfgDraft: {},
+      cfgSaving: '',            // 正在保存的子分组标题（同时只允许一张卡在存）
+      cfgNote: '',              // 页内提示（成功/失败都走这里，⛔ 不弹 toast）
+      cfgNoteSub: '',           // 提示归属的子分组标题
+      cfgNoteErr: false,
       // 🔴 `mcp_ext.disabled_skills` / `disabled_tools` **必须恒在**（哪怕是空数组）：
       // PUT 的载荷就是整个 form，缺这个子键时后端会**保留库里已有的停用表**（⑥ 起），
       // 但界面上先出现一次"看着是空的"会让人以为停用记录丢了 —— 而空数组在新语义下是
@@ -2304,6 +2713,41 @@ const app = Vue.createApp({
     // 数组 `includes` 是 O(n) 且要在三处 × 每次重渲染上跑；Set 是 O(1) 且只为一次变更重算。
     hintsHiddenSet() { return new Set(Array.isArray(this.hintsHidden) ? this.hintsHidden : []) },
     isAdmin() { return window.AppStore?.role === 'admin' || window.AppStore?.role === 'super_admin' },
+    /* 平台配置的跨板块搜索。匹配面 = 键名 / 子分组名 / 板块名 / 当前值
+       —— 凭据字段的值**根本没下发**，所以不参与匹配（否则搜 `sk-` 会一条都不中，
+       看着像搜索坏了）。结果按「板块 › 子分组 › 键名」给路径，点一条跳过去并高亮。 */
+    cfgHits() {
+      const q = this.cfgQuery.trim().toLowerCase()
+      if (!q) return []
+      const out = []
+      for (const g of this.cfgGroups) {
+        for (const sub of (g.subgroups || [])) {
+          for (const f of (sub.fields || [])) {
+            // 说明也参与搜索：用户常按「限流 / 超时 / 保留」找旋钮，而不是记得键名。
+            const hay = [f.name, f.desc, sub.title, g.title, f.secret ? '' : f.value]
+              .join('\n').toLowerCase()
+            if (!hay.includes(q)) continue
+            out.push(Object.assign({}, f, {
+              path: g.title + ' › ' + sub.title + ' › ' + f.name,
+              groupKey: g.key,
+            }))
+          }
+        }
+      }
+      return out
+    },
+    /* 标题区第二枚数字：可写项数。**口径与后端 `writable` 一致**（`spec.writable`），
+       ⛔ 不在这里另算「hot 或有钩子」—— 那是注册表的定义，前端复刻一份必然漂移。
+       零可写时照常显示 0：它代表"这屏确实没得改"，与「加载中」（`v-if` 整块不渲染）不是同一件事。 */
+    cfgWritableCount() {
+      let n = 0
+      for (const g of this.cfgGroups) {
+        for (const sub of (g.subgroups || [])) {
+          for (const f of (sub.fields || [])) if (f.writable) n++
+        }
+      }
+      return n
+    },
     // `/cost` 页要 analyst+。阈值**取服务端下发的能力表**（`AppStore.permissions`，
     // 见 utils/permissions.py 的注释），本页不另抄一份角色→级别映射。
     // 取不到能力表时 `can()` 保守返回 false —— 只是少一个跳转链接，不会给死路。
@@ -2474,8 +2918,8 @@ const app = Vue.createApp({
     // channels / cost 无权限门：角色不够由接口兜底、屏内如实说明（前端不镜像后端判据）。
     // ⚠️ v0.98：这两屏的后端接口现在是真的不设角色门了（channels 那族原先是 analyst+，
     // 编辑者进来整屏 403）。**改这里之前先去 routes_alerts.py 确认后端仍是 viewer+。**
-    if (qtab && ['overview','channels','cost','cost-models','members','audit','spaces','api-keys'].includes(qtab)) {
-      const ok = (qtab==='spaces') ? this.isSuperAdmin
+    if (qtab && ['overview','channels','cost','cost-models','members','audit','spaces','config','api-keys'].includes(qtab)) {
+      const ok = (qtab==='spaces'||qtab==='config') ? this.isSuperAdmin
         : (qtab==='members'||qtab==='audit'||qtab==='api-keys') ? this.isAdmin
         : qtab==='cost-models' ? this.canSeeCost    // 🔴 本屏后端有门（analyst+），前端必须同门
         : true
@@ -2490,6 +2934,7 @@ const app = Vue.createApp({
     else if (this.tab==='members') { this.loadUsers(); this.loadTenants() }
     else if (this.tab==='audit') { this.loadActionTypes(); this.loadAudit() }
     else if (this.tab==='spaces') { this.loadSpaces() }
+    else if (this.tab==='config') { this.loadConfig() }
     else if (this.tab==='api-keys') { this.loadApiKeys() }
     this.pageLoading = false
   },
@@ -3051,7 +3496,7 @@ const app = Vue.createApp({
       this.pickerOpen = null
     },
     onDocClick() { this.pickerOpen = null },
-    // 页内提示**驻足 3 秒后自动消失**（空间管理 tab 的三处：spNotice / spCreateMsg / grayMsg）。
+    // 页内提示**驻足 3 秒后自动消失**（空间管理两处 spNotice / spCreateMsg + 平台配置一处 grayMsg）。
     // 用 watch 统一挂，⛔ 别在每个赋值点手写 setTimeout：漏一条就永远不会消失。
     // `if (this[key] === v)` 是防"旧定时器把新消息清掉"（同一字段 3 秒内连发两条）。
     autoClearNotice(key, v) {
@@ -3062,7 +3507,7 @@ const app = Vue.createApp({
       }, 3000)
     },
     // `okIcon` 只换**成功**那枚图标（失败恒为红色感叹号）：
-    // 空间管理 tab 传 `Icons.notification`（小铃铛），其余屏保持勾选。
+    // 空间管理 / 平台配置传 `Icons.notification`（小铃铛），其余屏保持勾选。
     msgHtml(m, okIcon) {
       if (!m) return ''
       const ok = m.startsWith('✅'), bad = m.startsWith('❌')
@@ -3414,7 +3859,146 @@ const app = Vue.createApp({
       } catch(e) { this.spNotice = '❌ 空间列表加载失败' }
       this.spLoading = false
       this.loadSkillCatalog()      // 不 await：清单取不到也不该让空间列表转不出来
-      this.loadGray()              // 同上：灰度配置坏了只是那张卡空着，不该拖住空间列表
+    },
+    // ---- 平台配置（super_admin）----
+    // 试点空间勾选列表要用 `tenants`，与空间管理同源（`/admin/tenants`）。
+    // ⚠️ 不复用 `loadSpaces()`：那会连带拉技能清单 / 置 `spLoading`，把空间页的状态带到这屏。
+    async loadConfig() {
+      try {
+        const r = await fetch('/api/v1/admin/tenants')
+        if (r.ok) { this.tenants = await r.json() }
+      } catch(e) { /* 灰度卡会因 `tenants` 空而少勾选项，正文仍可编辑 */ }
+      this.loadGray()
+      this.loadPlatformConfig()   // 与灰度**并列**：任一张卡读失败都不该拖住另一张
+    },
+    // 平台配置 V1（只读）：板块 / 字段 / 来源 / 生效档位**全部由服务端下发**
+    // （`GET /admin/platform-settings` ← `settings_registry.py`）。
+    // ⛔ 前端不写死任何「字段 → 板块」映射：`Settings` 有 225 个字段，第二份映射必然漂移。
+    async loadPlatformConfig() {
+      this.cfgLoading = true; this.cfgErr = ''
+      try {
+        const r = await fetch('/api/v1/admin/platform-settings')
+        if (r.ok) {
+          const d = await r.json()
+          this.cfgGroups = d.groups || []
+          // 🔴 draft 的来源只能是**这次下发的值**：保存后重新拉取，脏判断自然归零。
+          // ⛔ 别在保存成功时就地改 `f.value` —— 那里是服务端口径，混进用户输入就分不清了。
+          const draft = {}
+          for (const g of this.cfgGroups) {
+            for (const sub of (g.subgroups || [])) {
+              for (const f of (sub.fields || [])) {
+                if (f.writable) draft[f.name] = f.value
+              }
+            }
+          }
+          this.cfgDraft = draft
+          // 当前板块不在了（例如后端把它整个删空）⇒ 退到第一个板块。
+          // ⚠️ 不退的话右侧永远空白且**一句提示都没有**，看着像页面坏了。
+          if (!this.cfgGroups.some(g => g.key === this.cfgActive)) {
+            this.cfgActive = this.cfgGroups.length ? this.cfgGroups[0].key : ''
+          }
+        } else if (r.status === 403) {
+          this.cfgErr = '无权限读取平台配置'
+        } else {
+          this.cfgErr = '配置读取失败（' + r.status + '）'
+        }
+      } catch(e) { this.cfgErr = '配置加载失败：网络异常' }
+      this.cfgLoading = false
+    },
+    // 生效档位 / 来源的文案。**集中在这里**：后端只回机器值，改文案一处全表跟着变；
+    // ⛔ 别在模板里写 switch（同一句文案出现在两处必然只改一处）。
+    applyLabel(a) {
+      return ({
+        hot: '立即可用', rebuild: '需重建连接', restart: '需重启',
+        bootstrap: '只能改 .env', unverified: '未开放',
+      })[a] || '未开放'
+    },
+    // 徽章的 `title`（悬停解释）。与 `applyLabel` 分开：徽章要短，解释要完整。
+    // ⛔ 别把五档解释抄进模板 —— 一处集中，改文案只改这里。
+    applyHint(a) {
+      return ({
+        hot: '读取发生在调用时：改完下一问 / 下一次请求即生效',
+        rebuild: '值会生效，但要重建对应客户端 / 连接；带写后钩子的字段保存时自动重建',
+        restart: '进程启动时只读一次，改完必须重启才生效',
+        bootstrap: '连读配置都依赖它（端口 / 元库 / 根密钥），只能改 .env 并重启',
+        unverified: '还没逐项核实读取时机，暂不开放修改 —— 避免出现「界面说已生效、实际没有」',
+      })[a] || '还没逐项核实读取时机，暂不开放修改'
+    },
+    // ⚠️ `default` 的准确含义是「等于字段默认值」—— pydantic-settings 不记录值来自
+    // env 还是默认值，两者相等时只能这么报。文案照实写，别简写成「默认值」。
+    srcLabel(s) {
+      return ({db: '平台库', env: '环境变量', default: '默认（或 env 同值）'})[s] || '默认（或 env 同值）'
+    },
+    // 从搜索结果跳到所属板块并高亮那一行：清空搜索词 ⇒ 右侧回到板块视图。
+    jumpCfg(h) {
+      this.cfgQuery = ''
+      this.cfgActive = h.groupKey
+      this.cfgFocus = h.name
+    },
+    // 这张卡有没有未保存的改动。比较一律走**字符串**：服务端回的是展示串、输入框里也是串，
+    // 用宽松比较会让 "60" 与 60 判成不同（界面永远显示"有改动"）。
+    cfgDirty(sub) {
+      return (sub.fields || []).some(f => f.writable
+        && this.cfgDraft[f.name] !== undefined
+        && String(this.cfgDraft[f.name]) !== String(f.value))
+    },
+    async saveCfg(sub) {
+      const changes = {}
+      for (const f of (sub.fields || [])) {
+        if (!f.writable || this.cfgDraft[f.name] === undefined) continue
+        if (String(this.cfgDraft[f.name]) !== String(f.value)) changes[f.name] = this.cfgDraft[f.name]
+      }
+      if (!Object.keys(changes).length) return
+      this.cfgSaving = sub.title; this.cfgNote = ''
+      try {
+        const r = await fetch('/api/v1/admin/platform-settings', {
+          method: 'PUT', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({changes}),
+        })
+        const d = await r.json().catch(() => ({}))
+        if (r.ok) {
+          this.cfgNoteSub = sub.title
+          // 🔴 写后钩子（`chroma_*`）会带回"已丢弃客户端 / 新地址不可达会降级成桩"这类
+          // 提示 —— 必须原样显示，⛔ 别只留「已保存」：保存成功 ≠ 生效且没降级。
+          const notes = Array.isArray(d.notes) ? d.notes : []
+          this.cfgNoteErr = notes.length > 0
+          // 其余可写字段是调用时读 ⇒ 文案写"下一次请求/下一问"，⛔ 别写"重启后"
+          this.cfgNote = notes.length
+            ? '✅ 已保存；⚠ ' + notes.join('；')
+            : '✅ 已保存，下一次请求/下一问即生效'
+          await this.loadPlatformConfig()
+        } else {
+          this.cfgNoteSub = sub.title; this.cfgNoteErr = true
+          this.cfgNote = '❌ ' + (d.detail || ('保存失败（' + r.status + '）'))
+        }
+      } catch(e) {
+        this.cfgNoteSub = sub.title; this.cfgNoteErr = true
+        this.cfgNote = '❌ 保存失败：网络异常'
+      }
+      this.cfgSaving = ''
+    },
+    async resetCfg(f) {
+      this.cfgNote = ''
+      try {
+        const r = await fetch('/api/v1/admin/platform-settings/' + encodeURIComponent(f.name),
+                              {method: 'DELETE'})
+        const d = await r.json().catch(() => ({}))
+        if (r.ok) {
+          this.cfgNoteSub = f.subgroup
+          const notes = Array.isArray(d.notes) ? d.notes : []
+          this.cfgNoteErr = notes.length > 0
+          this.cfgNote = notes.length
+            ? '✅ ' + f.name + ' 已恢复默认值；⚠ ' + notes.join('；')
+            : '✅ ' + f.name + ' 已恢复默认值'
+          await this.loadPlatformConfig()
+        } else {
+          this.cfgNoteSub = f.subgroup; this.cfgNoteErr = true
+          this.cfgNote = '❌ ' + (d.detail || ('恢复失败（' + r.status + '）'))
+        }
+      } catch(e) {
+        this.cfgNoteSub = f.subgroup; this.cfgNoteErr = true
+        this.cfgNote = '❌ 恢复失败：网络异常'
+      }
     },
     // ---- 提示词灰度（P1-2）----
     // 🔴 开关与**正文**都是平台级的（`platform_settings['prompt_gray']`）：正文可在本卡直接改，
@@ -3821,7 +4405,7 @@ const app = Vue.createApp({
     },
   },
   watch: {
-    // 空间管理 tab 的三处页内提示：出现后驻足 3 秒自动消失（见 `autoClearNotice`）。
+    // 空间管理 / 平台配置的页内提示：出现后驻足 3 秒自动消失（见 `autoClearNotice`）。
     spNotice(v) { this.autoClearNotice('spNotice', v) },
     spCreateMsg(v) { this.autoClearNotice('spCreateMsg', v) },
     grayMsg(v) { this.autoClearNotice('grayMsg', v) },
@@ -3831,6 +4415,7 @@ const app = Vue.createApp({
       if (v==='members') { this.loadUsers(); this.loadTenants(); }
       if (v==='audit') { this.loadActionTypes(); this.loadAudit(); }
       if (v==='spaces') { this.loadSpaces() }
+      if (v==='config') { this.loadConfig() }
       if (v==='api-keys') { this.loadApiKeys() }
       if (v==='cost-models') {
         if (!this.cmLoaded) this.loadCostManagement()

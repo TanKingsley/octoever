@@ -873,6 +873,13 @@ class Settings(BaseSettings):
     # 生产应设为随机固定值并长期锁定。留空回退「带域分隔盐的 jwt_secret 派生」开箱即用。
     crawl_content_encryption_key: str = ""
 
+    # 平台配置（`platform_settings`）里**密钥类字段落库加密**的根钥（V4a）。
+    # 🔴 与 jwt_secret / email / crawl 三把钥匙**解耦，且不回落任何派生**：
+    #    回落 = 换 jwt_secret 会连带把已落库密钥全变成解不开；也避免"加密键事后补"那个坑。
+    # 🔴 缺键时**只有密钥写面不可用**（其余 225 个字段照常），已落库密文 fail-closed。
+    # 🔴 一旦写过密钥就**不能换**（旧密文解不开）——换钥必须先走重加密流程（V4c）。
+    platform_secret_key: str = ""
+
     # ---- 成本巡检 ----
     cost_patrol_interval_seconds: int = 120      # 巡检间隔（秒）
     cost_patrol_log_interval_seconds: int = 3600 # 日志打印间隔（秒），0=每次打印

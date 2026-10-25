@@ -96,8 +96,13 @@ def _check_tenant_scope(target_username: str, admin_username: str,
         raise HTTPException(status_code=403, detail="不能操作其他租户的用户")
 
 # 配置项白名单：允许前端读写的字段
+#: 🔴 凭据类（`openai_api_key` / `anthropic_api_key` / `sso_client_secret`）**已迁走**：
+#: 它们继续留在这里 = 每次保存都往 `project_root/.env` 写**明文**，而 compose 不挂载
+#: `/app/.env` ⇒ `up -d` 重建即丢（V4 方案 §2.5.6）。改走「平台配置」（加密落库）。
+_MOVED_TO_PLATFORM = {"openai_api_key", "anthropic_api_key", "sso_client_secret"}
+
 _ALLOWED_FIELDS = {
-    "llm_provider", "openai_api_key", "anthropic_api_key",
+    "llm_provider",
     "openai_base_url", "sql_gen_model", "sql_gen_mode", "light_model",
     "database_url", "embedding_provider", "embedding_model",
     "cache_enabled", "cache_similarity_threshold",
@@ -106,7 +111,7 @@ _ALLOWED_FIELDS = {
     "llm_models", "llm_failover_cooldown",
     # SSO/OIDC 单点登录（login.html 按钮由 /auth/sso/status 探测，无需前端设置卡）
     "sso_enabled", "sso_provider", "sso_oidc_issuer", "sso_client_id",
-    "sso_client_secret", "sso_redirect_uri", "sso_scope", "sso_auto_create_user",
+    "sso_redirect_uri", "sso_scope", "sso_auto_create_user",
     "sso_default_role", "sso_default_tenant", "sso_email_domain", "sso_label",
 }
 
@@ -144,22 +149,9 @@ def _persist_pool_test_result(key: str, ok: bool, msg: str) -> str | None:
         target.last_test_msg = (msg or "")[:200]
         target.last_test_at = datetime.now().isoformat(timespec="seconds")
         new_json = json.dumps([e.to_dict(mask_secret=False) for e in entries], ensure_ascii=False)
-        _write_env_file({"LLM_MODELS": new_json})
-        try:
-            setattr(settings, "llm_models", new_json)
-        except Exception as e:
-            logger.warning(f"llm_models 测试结果热更新失败: {e}")
-        # 热更新：清引擎 + 轻量池，下次轮询按新 last_test_ok 沉底
-        try:
-            from octoever.api import deps as _deps
-            _deps._engine.clear()
-        except Exception as e:
-            logger.warning(f"引擎缓存重置失败（非致命）: {e}")
-        try:
-            from octoever.interpreter import reset_light_llm
-            reset_light_llm()
-        except Exception as e:
-            logger.warning(f"LLM 缓存重置失败（非致命）: {e}")
+        _persist_pool(new_json)
+        # 热更新：清引擎 + 轻量池 + RAG 池，下次轮询按新 last_test_ok 沉底
+        _apply_pool(new_json)
         return target.last_test_at
 
 
@@ -216,6 +208,41 @@ def _write_env_file(updates: dict[str, str]) -> None:
 
     atomic_write_text(env_path, "\n".join(lines) + "\n")
     logger.info(f"配置已更新: {list(updates.keys())}")
+
+
+# ── 模型池持久化（V4f）────────────────────────────────────────
+# 池条目自带 api_key ⇒ 配了根钥就走加密库（`platform_settings`），**不再写 .env**；
+# 缺根钥时维持旧行为（写 .env）。这是「新路径不可用 ⇒ 保持原状」，
+# ⛔ 不是「退回明文落库」：明文进 DB 的缺口一次都不开。
+
+
+def _pool_uses_db() -> bool:
+    from ..utils import secret_box
+
+    return secret_box.has_key()
+
+
+def _persist_pool(new_json: str) -> None:
+    """模型池持久化：有根钥 ⇒ 密文进库；缺钥 ⇒ 写 `.env`。"""
+    if _pool_uses_db():
+        from ..utils.settings_overrides import store_secret_value
+
+        store_secret_value("llm_models", new_json)
+    else:
+        _write_env_file({"LLM_MODELS": new_json})
+
+
+def _apply_pool(new_json: str) -> None:
+    """内存热生效 + 丢掉持有模型客户端的缓存（走 `llm_models` 的写后钩子）。
+
+    ⛔ 别在这里只清 `_engine`：池里新的 base_url/key 也会被嵌入、RAG 池、
+    doc_store 等缓存握着（V4b 定稿的七个缓存清单）。
+    """
+    from ..utils.settings_overrides import run_hooks
+
+    setattr(settings, "llm_models", new_json)
+    for note in run_hooks(["llm_models"]):
+        logger.info(note)
 
 
 # D5：DB URL 解析/拼接收敛到 utils/db_url.py 单点事实源（extraction 层不再反向依赖本模块）。
@@ -980,22 +1007,9 @@ async def sync_extraction_models(request: Request):
         new_list.append(entry)
 
     new_json = _normalize_pool(new_list)
-    _write_env_file({"LLM_MODELS": new_json})
-    try:
-        setattr(settings, "llm_models", new_json)
-    except Exception as e:
-        logger.warning(f"llm_models 热更新失败: {e}")
-    # 热生效：主生成引擎 + 轻量模型池缓存失效，下次调用按新池重建
-    try:
-        from octoever.api import deps as _deps
-        _deps._engine.clear()
-    except Exception as e:
-        logger.warning(f"引擎缓存重置失败（非致命）: {e}")
-    try:
-        from octoever.interpreter import reset_light_llm
-        reset_light_llm()
-    except Exception as e:
-        logger.warning(f"LLM 缓存重置失败（非致命）: {e}")
+    _persist_pool(new_json)
+    # 热生效：主生成引擎 + 轻量模型池 + RAG 池缓存失效，下次调用按新池重建
+    _apply_pool(new_json)
 
     logger.info(f"模型池同步提取模型: {len(synced_items)} 条（新增 {added}）")
     return {"status": "ok", "synced": len(synced_items), "added": added, "items": synced_items}
@@ -1108,13 +1122,22 @@ async def update_config(req: dict, request: Request):
                     val = str(getattr(settings, k, ""))
             updates[k.upper()] = val
 
-    if pool is not None:
-        updates["LLM_MODELS"] = _normalize_pool(pool)
+    # 模型池（V4f）：有根钥 ⇒ 密文进库、**不写 .env**；缺钥 ⇒ 照旧写 .env。
+    # ⛔ 两条路都只留一个真值源：.env 里再留一份明文，等于没迁。
+    pool_json = _normalize_pool(pool) if pool is not None else None
+    pool_in_db = pool_json is not None and _pool_uses_db()
+    if pool_json is not None and not pool_in_db:
+        updates["LLM_MODELS"] = pool_json
 
-    if not updates:
+    if not updates and not pool_in_db:
         raise HTTPException(status_code=400, detail="No valid config fields")
 
-    _write_env_file(updates)
+    if updates:
+        _write_env_file(updates)
+    if pool_in_db:
+        from ..utils.settings_overrides import store_secret_value
+
+        store_secret_value("llm_models", pool_json)
     for k, v in req.items():
         if k == "db" or k == "llm_models" or k not in _ALLOWED_FIELDS or v is None:
             continue
@@ -1141,6 +1164,9 @@ async def update_config(req: dict, request: Request):
     # 主生成引擎 _engine 缓存从未清空 → sql_gen_model / API Key 改了主生成仍走旧配置。
     _needs_restart: list[str] = []
     changed = {k.lower() for k in updates}
+    # 旧页面（浏览器里缓存着上一版 JS）仍会把这三个字段回传。**忽略而不是 400**：
+    # 400 会让整次保存失败，而那些字段现在已经不该由这里写 ⇒ 回包给出明确去处在。
+    moved = sorted(k for k in req if k in _MOVED_TO_PLATFORM)
 
     # 数据库连接串补进内存（db 块只写了 .env，走不到下方 req 循环）
     if "database_url" in changed:
@@ -1149,18 +1175,17 @@ async def update_config(req: dict, request: Request):
         except Exception as e:
             logger.warning(f"database_url 热更新失败: {e}")
 
-    # 模型池补进内存（pool 特判已写入 updates["LLM_MODELS"]，走不到 req 循环）
-    if "llm_models" in changed:
-        try:
-            setattr(settings, "llm_models", updates["LLM_MODELS"])
-        except Exception as e:
-            logger.warning(f"llm_models 热更新失败: {e}")
+    # 模型池补进内存 + 丢掉持有模型客户端的缓存（pool 走专属路径，走不到 req 循环）
+    if pool_json is not None:
+        _apply_pool(pool_json)
 
-    # 主生成引擎缓存失效：模型/Key/代理/方言模式/库/模型池变更都会让已建引擎过期
+    # 主生成引擎缓存失效：模型/Key/代理/方言模式/库变更都会让已建引擎过期。
+    # ⛔ `llm_models` 不在这个集合里：池走 `_apply_pool`（七个缓存全清），
+    # 再加进来就是同一件事做两遍。
     _engine_changed = changed & {
-        "light_model", "openai_base_url", "openai_api_key", "anthropic_api_key",
+        "light_model", "openai_base_url",
         "llm_provider", "sql_gen_model", "sql_gen_mode", "database_url",
-        "llm_models", "llm_failover_cooldown",
+        "llm_failover_cooldown",
     }
     if _engine_changed:
         try:
@@ -1169,8 +1194,8 @@ async def update_config(req: dict, request: Request):
             logger.info(f"🔧 主生成引擎缓存已失效（{sorted(_engine_changed)}），下次查询按新配置重建")
         except Exception as e:
             logger.warning(f"引擎缓存重置失败（非致命）: {e}")
-    if changed & {"light_model", "openai_base_url", "openai_api_key", "llm_provider",
-                  "llm_models", "llm_failover_cooldown"}:
+    if changed & {"light_model", "openai_base_url", "llm_provider",
+                  "llm_failover_cooldown"}:
         try:
             from octoever.interpreter import reset_light_llm
             reset_light_llm()
@@ -1189,12 +1214,22 @@ async def update_config(req: dict, request: Request):
     if "rate_limit_per_minute" in changed:
         _needs_restart.append("速率限制")
 
-    logger.info(f"🔧 配置变更: {list(updates.keys())} ← {_get_auth(request)[0]}")
-    from ..utils.audit_log import audit; audit(_get_auth(request)[0], "配置变更", f"更新配置: {list(updates.keys())}", request.client.host if request.client else "")
+    updated_keys = list(updates.keys()) + (["llm_models"] if pool_in_db else [])
+    logger.info(f"🔧 配置变更: {updated_keys} ← {_get_auth(request)[0]}")
+    from ..utils.audit_log import audit; audit(_get_auth(request)[0], "配置变更", f"更新配置: {updated_keys}", request.client.host if request.client else "")
     return {
         "status": "ok",
-        "updated": list(updates.keys()),
+        "updated": updated_keys,
         "hot_reloaded": True,
         "needs_restart": _needs_restart or None,
-        "note": "LLM 模型/Key/数据库连接配置立即生效" + (f"；{'、'.join(_needs_restart)}需重启" if _needs_restart else ""),
+        # 浏览器缓存着旧 JS 时会回传这三个字段：本次**没写**，必须回话（⛔ 静默丢）。
+        "moved_to_platform": moved or None,
+        "note": "LLM 模型/数据库连接配置立即生效"
+                # 池到底落在哪，必须说出来：配了根钥进元库、没配写 .env，
+                # 不说的话「我配了根钥怎么还在写 .env」会被当成迁移失败。
+                + ("；模型池已加密存入元库" if pool_in_db
+                   else "；模型池写入 .env（未配置 PLATFORM_SECRET_KEY）"
+                   if pool_json is not None else "")
+                + (f"；{'、'.join(moved)} 已迁到「平台配置」（本次未写入）" if moved else "")
+                + (f"；{'、'.join(_needs_restart)}需重启" if _needs_restart else ""),
     }

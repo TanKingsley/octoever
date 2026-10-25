@@ -51,6 +51,20 @@ def is_stub_client(client) -> bool:
     return isinstance(client, _StubClient)
 
 
+def reset_client() -> None:
+    """丢弃共享客户端 ⇒ 下一次 `get_chroma_client()` 按**当前配置**重建。
+
+    🔴 **不 close 旧客户端**：在途请求可能还握着它，close 会把一次配置变更变成
+    别人的 500；置 `None` 后交 GC 回收。
+    ⚠️ 重建是**惰性**的 —— 新地址可不可达要到下一次真正取客户端时才知道，
+    所以调用方不该在这里等 heartbeat（不可达时 `get_chroma_client` 会降级成
+    `_StubClient`，而桩的写操作是 **no-op**）。
+    """
+    global _client
+    with _lock:
+        _client = None
+
+
 def get_chroma_client(persist_dir: str | None = None) -> chromadb.PersistentClient | chromadb.HttpClient | _StubClient:
     """获取共享的 ChromaDB 客户端。
 

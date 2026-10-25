@@ -4721,7 +4721,13 @@ app.component('settings-modal', {
             <div class="set-grid cols-3">
               <div class="set-field"><label>Provider</label><select v-model="cfg.llm_provider"><option value="openai">OpenAI / 兼容</option><option value="anthropic">Anthropic</option></select></div>
               <div class="set-field"><label>Base URL</label><input v-model="cfg.openai_base_url" placeholder="https://api.openai.com/v1"></div>
-              <div class="set-field"><label>API Key</label><input v-model="cfg.openai_api_key" type="password" placeholder="sk-..."></div>
+              <!-- 🔴 密钥已迁到「平台配置」（加密落库、永不回显）。⛔ 别在这里留一个能点、
+                   实际被旧端点忽略的输入框（V4b 起 _ALLOWED_FIELDS 已不含它）。
+                   ⚠️ 模型池条目自带的 key **优先于**平台配置的 key —— 这句必须写出来，
+                   否则"改了没生效"会被归因成平台配置坏了。 -->
+              <div class="set-field"><label>API Key</label>
+                <div style="font-size:12px;line-height:1.6;color:var(--text-dim)">已迁到 <a href="/user?tab=config">平台配置 → 模型与生成 → 模型接入</a>（加密落库、不回显）。⚠️ 模型池条目自带的 Key 优先于它。</div>
+              </div>
             </div>
             <button class="btn btn-ghost set-test-btn" @click="testLLM" :disabled="testing"><span v-html="testing?Icons.radar:Icons.test"></span> 测试 LLM 连接</button>
             <div v-if="llmMsg" class="set-msg" :class="llmMsg.includes('✅')?'ok':llmMsg.includes('测试中')?'warn':'err'">{{ llmMsg }}</div>
@@ -5265,7 +5271,10 @@ app.component('pin-board-modal', {
     </div></div></div>`,
 });
 
-/* 深链：`/?open=alert-channels` 直接落在「系统配置 → 告警渠道」那一屏。
+/* 深链：`/?open=<key>` 打开系统设置并落在指定屏 ——
+   `alert-channels` → 「告警渠道」；`model-config` → 「LLM › 模型选择」
+   （后者是平台配置页里 `sql_gen_model` / `light_model` 的指路链接）。
+
    给 `admin/readiness.py` 的「告警渠道未启用」就绪项一个能直达修复点的地址 ——
    它原先指向 `/alerts`；那条路早已不通（v0.93 租户级渠道搬进「系统配置」、
    v0.94 个人渠道搬去 `/user`、v0.96 起 `/alerts` 连告警都整个没有了，只剩成本管理；
@@ -5282,8 +5291,16 @@ app.component('pin-board-modal', {
    门在组件内部：`canChannels` 为假时那个 tab 条根本不渲染，`<alert-channel-panel>` 也不挂载，
    非管理员只会看到「无权限」那句提示（`GET /channels` 要 analyst+，本来也拿不到数据）。 */
 try {
-  if (new URLSearchParams(location.search).get('open') === 'alert-channels') {
+  const _open = new URLSearchParams(location.search).get('open');
+  if (_open === 'alert-channels') {
     App.settingsTab = 'alerts';
+    App.settingsOpen = true;
+  } else if (_open === 'model-config') {
+    /* 平台配置页「sql_gen_model / light_model」的指路链接落这里。
+       那两个字段在平台配置里是只读（`unverified`），真写入口只在这一屏的「模型选择」卡片。
+       ⚠️ 带上 `settingsTab` 而不是只开弹窗：超管默认 tab 恰好也是 'llm'，但别把
+       "落在哪一屏"耦合到默认值上（改默认值 ⇒ 这条链接静默指错屏）。 */
+    App.settingsTab = 'llm';
     App.settingsOpen = true;
   }
 } catch (e) { /* 取不到 location（非浏览器环境）→ 保持不打开 */ }
