@@ -286,11 +286,34 @@ const FAB_TAG = '<scroll-bottom-fab></scroll-bottom-fab>'
    ⇒ 不剥的话下面这条正则恒假，而它看起来像"按钮挂错地方了"（[[false-green-test-traps]]
    第 25 条那一族：注释里逐字写着判据要找的词）。 */
 const nlClean = nlHtml.replace(/<!--[\s\S]*?-->/g, '')
+/* 🔴 判"直接子元素"要**看祖先链**，⛔ 别看"它前后挨着谁"。
+   原判据是 `</div>\s*<scroll-bottom-fab>…<query-controls>`（位置代理）：任何新加的
+   兄弟浮层都会把它挤红 —— 2026-10-25 悬停问句条就是这样（结构没坏，红得冤枉）。
+   ⚠️ 而**放宽成"`</div>` 后面还允许夹别的标签"是更坏的一条**：J15 把那颗按钮挪进
+   `#chat` 里，内层 `</template>\n</div>` 正好也满足"`</div>` + 别的标签" ⇒ 变异
+   **焊成绿**、真错却看不见（[[false-green-test-traps]] 第 39 条那一族）。
+   ⇒ 扫一遍标签栈取它那一刻的祖先链：末位必须是 `#main`、且链里⛔ 不能有 `#chat`。 */
+const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+  'link', 'meta', 'param', 'source', 'track', 'wbr'])
+function ancestryAt(html, idx) {
+  const stack = []
+  const re = /<(\/?)([a-zA-Z][\w-]*)([^>]*)>/g
+  let m
+  while ((m = re.exec(html)) !== null && m.index < idx) {
+    const [, closing, tag, rest] = m
+    if (closing) { stack.pop(); continue }
+    if (VOID_TAGS.has(tag.toLowerCase()) || rest.trimEnd().endsWith('/')) continue
+    const id = /(?:^|\s)id="([^"]+)"/.exec(rest)
+    stack.push(id ? `#${id[1]}` : tag.toLowerCase())
+  }
+  return stack
+}
 const fabAt = nlClean.indexOf(FAB_TAG)
+const fabAnc = ancestryAt(nlClean, fabAt)
 assert(fabAt > -1 && nlClean.indexOf(FAB_TAG, fabAt + 1) === -1
-  && /<\/div>\s*<scroll-bottom-fab><\/scroll-bottom-fab>\s*<query-controls>/.test(nlClean),
+  && fabAnc.includes('#main') && !fabAnc.includes('#chat'),
   '⑤ 🔴 NL2SQL 的 `<scroll-bottom-fab>` 恰好一处、且是 `#main` 的**直接子元素**'
-  + '（在 `#chat` 的收尾 `</div>` **之后**、`<query-controls>` **之前**）—— ⛔ 别放回 `#chat` '
+  + `（祖先链实得 ${JSON.stringify(fabAnc)}）—— ⛔ 别放回 \`#chat\` `
   + '里面：那是滚动容器（`overflow-y:auto`），绝对定位的子元素会跟着消息一起滚走')
 
 // ══ ⑥ 🆕 悬停问句条（2026-10-07）═════════════════════════════════════════════
