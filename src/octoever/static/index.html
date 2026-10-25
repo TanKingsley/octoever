@@ -86,6 +86,11 @@
              绝对定位的子元素会**跟着消息一起滚走**。
            ⚠️ **⛔ 也别改 `#main` 的兄弟**：`.rightbar-toggle` 是 `#app-body` 的孩子
              （不是 `#main` 的），所以给 `#main` 加 `position:relative` 不会动它。 -->
+      <!-- 🆕 悬停问句条（2026-10-25）：回答太长、自己那一问被滚出上沿时，钉在消息区上沿。
+           与「回到底部」**同层同源**（都挂 `#main`，`position:absolute`）——
+           ⛔ 别挂进 `#chat`：那是滚动容器，绝对定位的孩子会跟着消息一起滚走。
+           SQL 问答与 RAG 问答是同一个 `#chat` ⇒ 这一处对两种模式同时生效。 -->
+      <pinned-question></pinned-question>
       <scroll-bottom-fab></scroll-bottom-fab>
       <query-controls></query-controls>
       <div id="input-area">

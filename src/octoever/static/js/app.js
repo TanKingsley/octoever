@@ -805,7 +805,7 @@ app.component('msg-question', {
     },
   },
   template: `
-  <div class="chat-q" @mouseenter="hover=true" @mouseleave="hover=false" style="display:flex;flex-direction:column;align-items:flex-end">
+  <div class="chat-q" :data-mi="index" @mouseenter="hover=true" @mouseleave="hover=false" style="display:flex;flex-direction:column;align-items:flex-end">
     <div v-if="!editing" class="bubble" style="text-align:left" @dblclick="startEdit" title="双击编辑">{{ text }}</div>
     <div v-else style="display:flex;align-items:flex-end;gap:4px;max-width:90%">
       <textarea v-model="editText" @keydown.enter.prevent="confirmEdit" @keydown.escape="cancelEdit" rows="2" :cols="Math.max(30, (text||'').length)" style="padding:8px 14px;border:2px solid var(--primary);border-radius:16px 16px 4px 16px;font-size:13px;font-family:inherit;resize:none;outline:none;background:var(--bg);color:var(--text)"></textarea>
@@ -985,6 +985,79 @@ app.component('scroll-bottom-fab', {
     if (this._timer) clearInterval(this._timer);
   },
   template: `<button v-show="show" class="scroll-bottom-fab" @click="scrollToBottom" title="回到底部"><span class="sb-fab-circle"></span></button>`,
+});
+
+/* 悬停问句条（2026-10-25）：回答太长、自己那一问被滚出上沿时，把它钉在消息区上沿。
+   **SQL 问答与 RAG 问答共用这一份** —— 两种模式是同一个 `#chat`（`qaMode` 只换回答组件），
+   用户气泡都是 `msg-question`，所以不需要各做一遍。
+
+   判据（两件都要，逐条与智能调度屏 `ChatView.syncPinnedQ` 相同）：
+     ① 那一问**整条越过上沿**（`bottom <= 视口上沿`）；
+     ② 视野里**没有别的问句露着头** —— 下一个还没越过的气泡若 `top < 视口下沿`，一条都不钉。
+   第二件不是可省的礼貌：读长回答时**下一问**常正在底下露头，只按"最靠上可见"会把它换上去，
+   而用户还没读到。
+
+   ⚠️ 挂 `#main`（`position:relative`），⛔ 别放进 `#chat` —— 那是滚动容器，绝对定位的孩子会
+   跟着消息一起滚走（`scroll-bottom-fab` 吃过这个亏，index.html 上有整段注释）。
+   ⛔ 显隐走 `v-show` 不是 `v-if`：滚动中它会反复出现/消失，`v-if` 每次都要插/删 DOM，
+   上沿高度在挂卸之间跳，正在读的字会抖。
+
+   `MutationObserver` 不是为了好看：流式追加、切会话、载入历史都会换掉气泡；判据纯从当前
+   DOM 现算 ⇒ 重跑一次就自然归零（旧气泡已卸载），**不需要**单独的"切线程清空"。
+   侧栏收放改的是 `#chat` 的**宽度** ⇒ 气泡换行变高、位置变，但**不触发 scroll** ⇒ 再挂一个
+   `ResizeObserver`。三处回调统一走 `schedule()`（rAF 去重），否则流式期间每个 token 一次
+   `getBoundingClientRect`，每次都要强制布局。 */
+app.component('pinned-question', {
+  data() { return { text: '', mi: -1 }; },
+  methods: {
+    sync() {
+      const el = this._el || (this._el = document.getElementById('chat'));
+      if (!el) return;
+      const box = el.getBoundingClientRect();
+      let mi = -1;
+      for (const n of el.querySelectorAll('.chat-q')) {
+        const r = n.getBoundingClientRect();
+        if (r.bottom > box.top + 1) {          // ① 这一问还没整条滚出上沿 ⇒ 到此为止
+          if (r.top < box.bottom) mi = -1;     // ② 而且它本身还在视野里 ⇒ 一条都不钉
+          break;
+        }
+        mi = Number(n.dataset.mi);             // 已整条越过 ⇒ 先记下，继续往上找
+      }
+      this.mi = mi;
+      const m = mi >= 0 ? this.Q.messages[mi] : null;
+      this.text = (m && m.text) || '';
+    },
+    schedule() {
+      if (this._raf) return;
+      this._raf = requestAnimationFrame(() => { this._raf = 0; this.sync(); });
+    },
+    jump() {
+      if (this.mi < 0) return;
+      const n = document.querySelector(`#chat .chat-q[data-mi="${this.mi}"]`);
+      if (n) n.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      // 不手动收条：滚过去之后气泡自己进入视野，`sync` 会算出 -1 —— 与调度屏同一条纪律
+    },
+  },
+  mounted() {
+    const el = document.getElementById('chat');
+    if (!el) return;
+    this._el = el;
+    this._onScroll = () => this.schedule();
+    el.addEventListener('scroll', this._onScroll, { passive: true });
+    this._mo = new MutationObserver(() => this.schedule());
+    this._mo.observe(el, { childList: true, subtree: true });
+    if (window.ResizeObserver) { this._ro = new ResizeObserver(() => this.schedule()); this._ro.observe(el); }
+    this.schedule();
+  },
+  beforeUnmount() {
+    if (this._el && this._onScroll) this._el.removeEventListener('scroll', this._onScroll);
+    if (this._mo) this._mo.disconnect();
+    if (this._ro) this._ro.disconnect();
+    if (this._raf) cancelAnimationFrame(this._raf);
+  },
+  template: `<button v-show="text" class="pinned-q" @click="jump" :title="text + '（点一下回到这一问）'">
+    <span class="pq-mark">问</span><span class="pq-text">{{ text }}</span>
+  </button>`,
 });
 
 /* HelpCenter — 产品文档入口：右下角常驻 FAB + 右侧滑出抽屉（产品逻辑 / 使用手册 / 接口文档）
