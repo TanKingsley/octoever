@@ -106,10 +106,14 @@ async def create_api_key(request: Request, body: CreateApiKeyRequest):
 
 @router.get("")
 async def list_api_keys(request: Request, tenant_id: str | None = None,
-                        include_revoked: bool = True):
+                        include_revoked: bool = True, usage_days: int = 7):
     """列出 key。默认只看本租户；超管可指定任意租户，或传 `tenant_id=` 看全部。
 
     🔴 返回体里**没有明文，也没有 hash**。
+
+    每行带 `usage`：近 `usage_days` 天的**指标服务**调用 / 失败（口径见
+    `models/core.py::ApiKeyUsage`）。⚠️ 它**不是**「这把 key 的全部请求」——
+    只有 `/api/v1/metrics/*` 在记账。
     """
     _caller, caller_tenant, is_super = _require_admin(request)
     if tenant_id is None or tenant_id == "":
@@ -119,8 +123,14 @@ async def list_api_keys(request: Request, tenant_id: str | None = None,
             raise HTTPException(status_code=403, detail="只能查看本租户的密钥")
         scope_tenant = tenant_id
 
-    keys = get_api_key_store().list(scope_tenant, include_revoked=include_revoked)
-    return {"keys": keys, "total": len(keys)}
+    store = get_api_key_store()
+    keys = store.list(scope_tenant, include_revoked=include_revoked)
+    usage = store.usage_summary([k["id"] for k in keys], days=usage_days)
+    for k in keys:
+        # 没有用量的 key 显式补零，⛔ 不能让字段缺席 —— 前端读到 undefined
+        # 会渲染成空白，而空白读起来像「加载失败」。
+        k["usage"] = usage.get(k["id"], {"calls": 0, "failures": 0, "last_at": None})
+    return {"keys": keys, "total": len(keys), "usage_days": usage_days}
 
 
 @router.delete("/{key_id}")
@@ -173,4 +183,7 @@ async def api_key_meta(request: Request):
     # —— 签名一模一样，但那些要点名"替谁建/看谁的 key"，**必须**接返回值（漏接 = 越权）。
     _require_admin(request)
     from ..auth.api_key_store import API_KEY_PREFIX
-    return {"prefix": API_KEY_PREFIX}
+    from ..utils.api_scopes import scope_catalog
+    # 作用域清单同样由服务端下发：新增作用域只改 `ALLOWED_SCOPES` 一处，
+    # 前端 ⛔ 不再抄一份（抄一份就会出现「界面能选、后端拒签」）。
+    return {"prefix": API_KEY_PREFIX, "scopes": scope_catalog()}

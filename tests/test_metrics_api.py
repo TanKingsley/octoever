@@ -169,7 +169,10 @@ def _key_client(scopes, username="analyst1", role="analyst", tenant="default"):
     UserStore().create(username, "Test@12345", tenant, role=role)
     _row, plaintext = get_api_key_store().generate(
         username=username, tenant_id=tenant, name="t", scopes=scopes)
-    return TestClient(app, headers={"X-API-Key": plaintext})
+    client = TestClient(app, headers={"X-API-Key": plaintext})
+    # 用量面按 key 记账 ⇒ 用例要能拿到这把 key 的 id（见 TestScopes 的用量用例）。
+    client.api_key_id = _row["id"]
+    return client
 
 
 # ---------------------------------------------------------------- SQL 生成（纯函数）
@@ -598,6 +601,26 @@ class TestScopes:
         assert _key_client(["metrics:read"]).post(
             PATH, json={"metric": "m1"}).status_code == 200
 
+    def test_key_usage_reaches_the_admin_surface(self, semantic, wiring):
+        """🔴 采集侧接线：API Key 调指标会落 `api_key_usage`（管理页那一列的数据源）。
+
+        ⚠️ 只测 store 不测接线就是「列加了 ≠ 接线了」—— 必须走**真端点**。
+        口径：成功（ok / list）记 `calls`，其余结果码同时记 `failures`。
+        变异：`_count()` 里不调 `record_usage` ⇒ 本条红。
+        """
+        from octoever.auth.api_key_store import get_api_key_store
+
+        c = _key_client(["metrics:read"])
+        wiring(rows=[])
+        semantic(_metric())
+        assert c.post(PATH, json={"metric": "m1"}).status_code == 200
+        # 404 = 指标不存在 ⇒ 失败要跟着记（管理页看的正是「这把 key 在报错」）
+        assert c.post(PATH, json={"metric": "no_such_metric"}).status_code == 404
+
+        usage = get_api_key_store().usage_summary([c.api_key_id], days=1)
+        assert usage[c.api_key_id]["calls"] == 2, usage
+        assert usage[c.api_key_id]["failures"] == 1, usage
+
     def test_key_missing_metrics_scope_403(self, semantic, wiring):
         """`X-API-Key` 头 + 缺作用域 ⇒ 403。
 
@@ -726,4 +749,16 @@ MUTATIONS = [
      "    (\"/api/v1/metrics\", \"metrics:read\"),\n",
      "    (\"/api/v1/metrics/\", \"metrics:read\"),\n",
      "tests/test_metrics_api.py::TestMetricList::test_key_with_metrics_scope_can_list"),
+
+    ("U1 指标调用不落 key 用量（管理页那一列永远是 0）",
+     "src/octoever/api/routes_metrics.py",
+     "        get_api_key_store().record_usage(key_id, ok=status in _OK_STATUSES)\n",
+     "        pass  # 变异：不记账\n",
+     "tests/test_metrics_api.py::TestScopes::test_key_usage_reaches_the_admin_surface"),
+
+    ("U2 失败也算成功（失败列永远是 0）",
+     "src/octoever/api/routes_metrics.py",
+     "        get_api_key_store().record_usage(key_id, ok=status in _OK_STATUSES)\n",
+     "        get_api_key_store().record_usage(key_id, ok=True)\n",
+     "tests/test_metrics_api.py::TestScopes::test_key_usage_reaches_the_admin_surface"),
 ]

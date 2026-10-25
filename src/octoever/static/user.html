@@ -194,6 +194,17 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .ak-secret-val { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-family: var(--mono);
   font-size: 12px; padding: 9px 12px; border-radius: 6px; background: var(--bg); color: var(--text);
   border: 1px dashed var(--primary); user-select: all; }
+/* 签发表单：自适应网格。
+   ⛔ 别给每个控件写死 px 宽度（原来是 150/170/150/140 + 一个按钮硬挤在 flex 行里）：
+   窄屏折行后按钮会单独甩到下一行，且「有效期」下面多一行提示 ⇒ `align-items:flex-end`
+   让按钮对齐到提示行底部，看着像掉下去了。网格让四个字段自己均分，涨缩都不错位。 */
+.ak-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(158px, 1fr)); gap: 12px; }
+.ak-form-grid .form-input { width: 100%; min-width: 0; }
+.ak-scope-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 2px; }
+/* 底部动作条：左边说明、右边主按钮。说明与动作同一条基线，比原先「一堵 11px 文字墙」好读。 */
+.ak-form-foot { display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.ak-form-note { flex: 1; min-width: 240px; font-size: 11px; color: var(--text-muted); line-height: 1.7; }
 </style>
 <style>
 /* ══ 成本管理（v1.0 从 /cost SPA 搬来）══════════════════════════════════════════
@@ -1861,40 +1872,54 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
         <!-- 签发 -->
         <div class="card">
           <h3 style="display:flex;align-items:center;gap:6px;margin:0 0 12px;font-size:14px"><span v-html="Icons.plus"></span>签发新密钥</h3>
-          <div class="form-row">
+          <div class="ak-form-grid">
             <div class="form-group">
               <label>名称</label>
-              <input class="form-input" v-model="akForm.name" placeholder="如：运维脚本" style="width:150px">
+              <input class="form-input" v-model="akForm.name" placeholder="如：运维脚本">
             </div>
             <div class="form-group">
               <label>绑定用户 *</label>
               <!-- 用下拉而不是自由输入：key 的身份**就是**这一行用户名，打错一个字
                    要么 404、要么（更糟）把凭据挂到另一个人身上。 -->
-              <select class="form-input" v-model="akForm.username" style="width:170px">
+              <select class="form-input" v-model="akForm.username">
                 <option value="">请选择用户</option>
                 <option v-for="u in akCandidateUsers" :key="u.username" :value="u.username">{{ u.nickname || u.username }} ({{ u.username }})</option>
               </select>
             </div>
             <div class="form-group">
               <label>所属空间 *</label>
-              <select v-if="isSuperAdmin && tenants.length" class="form-input" v-model="akForm.tenant_id" style="width:150px">
+              <select v-if="isSuperAdmin && tenants.length" class="form-input" v-model="akForm.tenant_id">
                 <option value="">请选择空间</option>
                 <option v-for="t in tenants" :key="t.id" :value="t.id">{{ t.name || t.id }}</option>
               </select>
-              <input v-else class="form-input" v-model="akForm.tenant_id" placeholder="空间 ID" style="width:150px">
+              <input v-else class="form-input" v-model="akForm.tenant_id" placeholder="空间 ID">
             </div>
             <div class="form-group">
-              <label>有效期至</label>
-              <input class="form-input" v-model="akForm.expires_at" type="date" style="width:140px">
-              <div style="font-size:10px;color:var(--text-dim);margin-top:3px">留空 = 永久有效</div>
+              <label>有效期至 <span style="font-weight:400;color:var(--text-dim)">留空 = 永久有效</span></label>
+              <input class="form-input" v-model="akForm.expires_at" type="date">
             </div>
-            <button class="btn btn-primary" @click="createApiKey" :disabled="akCreating"><span v-if="akCreating" v-html="Icons.radar"></span>{{ akCreating ? '签发中...' : '签发' }}</button>
           </div>
-          <div v-if="akMsg" class="msg" :class="akMsgCls">{{ akMsg }}</div>
-          <div style="font-size:11px;color:var(--text-muted);margin-top:10px;line-height:1.7">
-            密钥以绑定用户的身份调用接口，权限与该用户的角色一致。
-            <strong>修改该用户的密码不会使密钥失效</strong>；要一次性作废某人的全部密钥，
-            用下表上方的「全部吊销」。
+          <!-- 作用域：🔴 空 = 不限制（服务端语义）；清单由 /_meta 下发，⛔ 前端不硬编码 -->
+          <div class="form-group" style="margin-top:14px">
+            <label>作用域</label>
+            <div class="ak-scope-chips">
+              <button v-for="s in akScopeCatalog" :key="s.id" type="button" class="btn btn-sm"
+                :class="akScopes.includes(s.id) ? 'btn-primary' : 'btn-ghost'"
+                :aria-pressed="akScopes.includes(s.id) ? 'true' : 'false'"
+                :title="s.hint" @click="toggleAkScope(s.id)">{{ s.id }}</button>
+            </div>
+            <div style="font-size:11px;color:var(--text-dim);line-height:1.6;margin-top:2px">
+              {{ akScopes.length ? '这把密钥只能调用所选作用域对应的接口。' : '不选 = 不限制（可调用全部接口）。' }}
+            </div>
+          </div>
+          <div v-if="akMsg" class="msg" :class="akMsgCls" style="margin-top:12px">{{ akMsg }}</div>
+          <div class="ak-form-foot">
+            <div class="ak-form-note">
+              密钥以绑定用户的身份调用接口，权限与该用户的角色一致。
+              <strong>修改该用户的密码不会使密钥失效</strong>；要一次性作废某人的全部密钥，
+              用下表上方的「全部吊销」。
+            </div>
+            <button class="btn btn-primary" style="min-width:96px" @click="createApiKey" :disabled="akCreating"><span v-if="akCreating" v-html="Icons.radar"></span>{{ akCreating ? '签发中...' : '签发' }}</button>
           </div>
         </div>
 
@@ -1915,6 +1940,9 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <th style="width:120px">前缀</th>
               <th style="width:130px">签发时间</th>
               <th style="width:130px">最后使用</th>
+              <!-- 口径只有指标服务（`/api/v1/metrics/*`），⛔ 别写成「调用总数」 -->
+              <th style="width:130px">指标调用 / 失败（7天）</th>
+              <th style="width:170px">作用域</th>
               <th style="width:90px">状态</th>
               <th style="width:150px">操作</th>
             </tr></thead>
@@ -1927,6 +1955,15 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                 <td style="font-size:10px;color:var(--text-dim)">{{ fmtTime(k.created_at) || '—' }}</td>
                 <!-- 从未使用过就写「从未使用」，别留空 —— 空单元格读起来像「加载失败」 -->
                 <td style="font-size:10px;color:var(--text-dim)">{{ fmtTime(k.last_used_at) || '从未使用' }}</td>
+                <!-- 没调用过就写「—」（未知 ≠ 零）；⛔ 别留空，空单元格读起来像加载失败 -->
+                <td style="font-size:10px;color:var(--text-dim)">
+                  <template v-if="k.usage && k.usage.calls">
+                    {{ k.usage.calls }} 次<span v-if="k.usage.failures" style="color:var(--danger);margin-left:4px">失败 {{ k.usage.failures }}</span>
+                  </template>
+                  <span v-else>—</span>
+                </td>
+                <!-- 空 scopes = 不限制。⛔ 别显示成「无」—— 那会被读成「什么都不能调」 -->
+                <td style="font-size:10px;color:var(--text-muted)">{{ k.scopes && k.scopes.length ? k.scopes.join('、') : '不限制' }}</td>
                 <td>
                   <span v-if="k.revoked_at" class="badge" style="background:var(--danger-light,#fee);color:var(--danger)">已吊销</span>
                   <span v-else-if="k.expires_at && new Date(k.expires_at) < new Date()" class="badge" style="background:var(--bg);color:var(--text-dim)">已过期</span>
@@ -2192,6 +2229,10 @@ const app = Vue.createApp({
       akLoading: false,
       akCreating: false,
       akForm: { name:'', username:'', tenant_id:'', expires_at:'' },
+      /* 作用域（批 1-4 对外契约）。**空数组 = 不限制** —— 这是服务端的语义，
+         前端别自己解释成「什么都不能调」。清单由 `/_meta` 下发。 */
+      akScopes: [],
+      akScopeCatalog: [],
       akMsg: '', akMsgCls: '',
       /* 🔴 明文只在 POST 响应里存在一次。**单独存一个字段而不是塞进 akList** ——
          列表是「库里的真相」，明文是「一次性的展示物」，混在一起迟早会被某次
@@ -3686,7 +3727,10 @@ const app = Vue.createApp({
         if (this.isSuperAdmin && !this.tenants.length) this.loadTenants()
         // 前缀从服务端取，**不在前端硬编码**（见 data 里 akPrefix 的注释）。
         fetch('/api/v1/admin/api-keys/_meta').then(r => r.ok ? r.json() : null)
-          .then(d => { if (d && d.prefix) this.akPrefix = d.prefix }).catch(() => {})
+          .then(d => {
+            if (d && d.prefix) this.akPrefix = d.prefix
+            if (d && Array.isArray(d.scopes)) this.akScopeCatalog = d.scopes
+          }).catch(() => {})
         const r = await fetch('/api/v1/admin/api-keys?include_revoked=' + (this.akShowRevoked ? 'true' : 'false'))
         if (r.ok) {
           const d = await r.json()
@@ -3707,7 +3751,10 @@ const app = Vue.createApp({
       try {
         // 空的 expires_at 必须**整个字段不发**（不是发空串）：后端是 `datetime | None`，
         // 空串会 422 而不是「永久有效」。
-        const body = { name: f.name, username: f.username, tenant_id: f.tenant_id }
+        // `scopes: []` 由服务端归一成 NULL（= 不限制）。⛔ 别在这里删字段：
+        // 「没传」与「传空」在语义上一致，但显式传空让请求体自解释。
+        const body = { name: f.name, username: f.username, tenant_id: f.tenant_id,
+                       scopes: this.akScopes }
         if (f.expires_at) body.expires_at = new Date(f.expires_at + 'T23:59:59').toISOString()
         const r = await fetch('/api/v1/admin/api-keys', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -3717,6 +3764,7 @@ const app = Vue.createApp({
           // 🔴 明文只在这里存在一次，存进 akCreated 让上方面板渲染。
           this.akCreated = { key: d.key, name: d.name, username: d.username, tenant_id: d.tenant_id }
           this.akForm = { name: '', username: '', tenant_id: f.tenant_id, expires_at: '' }
+          this.akScopes = []
           await this.loadApiKeys()
         } else {
           this.akMsgCls = 'msg-err'
@@ -3724,6 +3772,11 @@ const app = Vue.createApp({
         }
       } catch(e) { this.akMsgCls = 'msg-err'; this.akMsg = '网络错误' }
       this.akCreating = false
+    },
+    toggleAkScope(id) {
+      const i = this.akScopes.indexOf(id)
+      if (i >= 0) this.akScopes.splice(i, 1)
+      else this.akScopes.push(id)
     },
     async copyApiKey() {
       const t = this.akCreated && this.akCreated.key

@@ -124,6 +124,31 @@ class ApiKey(Base):
     revoked_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
+class ApiKeyUsage(Base):
+    """API Key 的**按天**调用计数 —— 管理页「近 7 天调用 / 失败」列的数据源。
+
+    🔴 **为什么单开一张表，而不是给 `api_keys` 加列**：
+    ① 用户部署是 **create_all 模式**（没有 `alembic_version`）—— `create_all` 只建缺失的
+       **表**，不会给已有表补列；加列在这条升级路径上会静默缺列，而症状是「查询一次
+       500」，跟建表时机看起来毫无关系（同 `catalog.py` 的那条教训）。
+    ② 计数是**按天滚动**的，与 key 行是 1:N —— 塞进 key 行就等于每天把昨天的数覆盖掉。
+
+    ⚠️ **口径只有指标服务**：`api/routes_metrics.py::_count()` 是唯一的写入口，它统计的
+    是 `/api/v1/metrics/*` 的调用，**不是「这把 key 的全部请求」**。界面上必须照这个
+    口径写列头（见 `static/user.html`），否则是把一个窄口径冒充成总用量。
+    """
+
+    __tablename__ = "api_key_usage"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    key_id: Mapped[str] = mapped_column(String(12), primary_key=True)
+    #: `YYYYMMDD`。字符串排序 = 时间排序，跨库（SQLite / MySQL）不必依赖日期类型。
+    day: Mapped[str] = mapped_column(String(8), primary_key=True)
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    failures: Mapped[int] = mapped_column(Integer, default=0)
+    last_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class PlatformSetting(Base):
     """平台级键值设置（meta 库）—— 运行时可通过 API 覆盖/持久化的开关等。
 

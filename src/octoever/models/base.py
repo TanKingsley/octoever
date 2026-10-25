@@ -198,6 +198,13 @@ def init_meta_db() -> None:
         ensure_api_keys_table(engine)
     except Exception as e:
         logger.warning(f"⚠️ api_keys 建表失败（不影响启动，后续密钥管理不可用）: {e}")
+    # data_lineage_edges 补 ref_key + 回填 + 唯一索引（旧五列唯一索引在 MySQL 上建不出来）
+    # 🔴 缺这一列 ⇒ ORM 的每条 SELECT 都带它 ⇒ 血缘接口 500，且报错文案不提缺列。
+    try:
+        from .utilities import ensure_lineage_ref_key
+        ensure_lineage_ref_key(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ data_lineage_edges 补 ref_key / 唯一索引失败（血缘写入会缺幂等键）: {e}")
     # audit_log 补 api_key_id（② P1；缺列时 audit() 因全吞异常表现为「审计静默少行」而非报错）
     try:
         from .utilities import ensure_audit_log_api_key_column

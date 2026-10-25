@@ -279,7 +279,7 @@ class TestTrim:
         retriever._db_name = ""
         retriever._db_names = None
 
-        async def _retrieve(question, top_k=8):
+        async def _retrieve(question, top_k=8, role=None):
             return [_table()]
 
         retriever.retrieve = _retrieve
@@ -290,6 +290,65 @@ class TestTrim:
         assert "id" in text and "amount" in text
         # 样例行按 [id, amount] 两列输出，不可能出现 3 列
         assert "amount=" in text
+
+    def test_retrieve_filters_columns_before_rerank(self, acl, monkeypatch):
+        """🔴 检索面也裁列：精排输入与返回的 `TableInfo` 都不得含隐藏列。
+
+        此前只裁了提示词（输出面），精排文档仍是全量 DDL ⇒ 隐藏列的列名/注释
+        照样参与打分。整表列全被裁时，这张表对该角色不存在，连候选都不该有。
+
+        变异：`if role is not None:` → `if False:` ⇒ 本条红（phone 回到精排文档里）。
+        """
+        acl.configure([
+            _rule(allow_roles=["analyst"]),
+            _rule(id="r2", table="only_hidden", allow_roles=["analyst"]),
+        ])
+        retriever = object.__new__(schr.SchemaRetriever)
+        retriever._tenant_id = "t1"
+        retriever._datasource_id = ""
+        retriever._db_name = ""
+        retriever._db_names = None
+
+        candidates = [_table(), _table(name="only_hidden", columns=("phone",))]
+
+        class _Coll:
+            def count(self):
+                return len(candidates)
+
+            def query(self, query_embeddings, n_results, include):
+                return {"metadatas": [[{
+                    "table_name": t.name,
+                    "columns_json": json.dumps(t.columns),
+                    "fks_json": "[]",
+                } for t in candidates]]}
+
+        async def _embed_single(text):
+            return [0.0] * 4
+
+        seen_docs: list[str] = []
+
+        async def _aretank(question, docs, model=None):
+            seen_docs.extend(docs)
+            return [1.0] * len(docs)
+
+        retriever._collection = _Coll()
+        retriever._provider = SimpleNamespace(embed_single=_embed_single)
+        retriever._reranker = SimpleNamespace(aretank=_aretank)
+        monkeypatch.setattr(settings, "rerank_min_count", 1)
+
+        import asyncio
+        out = asyncio.run(retriever.retrieve(
+            "看看", top_k=2, expand_fk=False, role="viewer"))
+        assert [t.name for t in out] == ["cases"], "整表列被裁光的表不该出现在候选里"
+        assert "phone" not in [c["name"] for c in out[0].columns]
+        assert seen_docs and all("phone" not in d for d in seen_docs), \
+            "精排文档里仍有隐藏列"
+
+        # 无身份上下文（role=None）= 不裁，行为与旧版逐字节一致
+        seen_docs.clear()
+        out_all = asyncio.run(retriever.retrieve("看看", top_k=2, expand_fk=False))
+        assert {t.name for t in out_all} == {"cases", "only_hidden"}
+        assert any(c["name"] == "phone" for t in out_all for c in t.columns)
 
     def test_metric_visibility_helper_hides_dependency(self, acl):
         """指标清单/查询共用的可见性判定。
@@ -693,4 +752,11 @@ MUTATIONS = [
      '        "default_bypass_roles": default_bypass_roles(),\n',
      '        "default_bypass_roles": [],\n',
      "tests/test_column_acl.py::TestManagement::test_get_exposes_roles_and_marks_broken"),
+
+    # 检索面漏裁：精排文档与候选表仍带隐藏列（输出面裁了，检索面没裁）
+    ("C25 检索面不裁列（隐藏列照样进精排与候选）",
+     "src/octoever/schema/retriever.py",
+     "        if role is not None:\n            tables = self._visible_tables(tables, role)\n",
+     "        if False:\n            tables = self._visible_tables(tables, role)\n",
+     "tests/test_column_acl.py::TestTrim::test_retrieve_filters_columns_before_rerank"),
 ]

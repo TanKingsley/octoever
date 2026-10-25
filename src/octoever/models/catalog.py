@@ -77,9 +77,15 @@ class DataLineageEdge(Base):
     __tablename__ = "data_lineage_edges"
     # ⚠️ 与 `DataAsset` 同一纪律：索引全写在这里，迁移逐条照抄。
     #    唯一键让"同名任务重复跑"只更新时间，不新增边。
+    #
+    # 🔴 **唯一键建在 `ref_key` 上，不是那五列本身**（2026-10-25 修）：
+    #    直接对 `tenant_id + edge_kind + from_ref(512) + to_ref(512) + task_id`
+    #    建唯一索引，在 MySQL/utf8mb4 下是 **4736 字节**，超过 InnoDB 3072 上限
+    #    ⇒ `ERROR 1071`，索引根本建不出来（SQLite 不报错，所以测试全绿、线上缺失）。
+    #    `ref_key` = 那五列的 sha256（见 `admin/lineage.py::lineage_ref_key`），
+    #    64 字符定长，语义不变。
     __table_args__ = (
-        Index("ux_data_lineage_identity",
-              "tenant_id", "edge_kind", "from_ref", "to_ref", "task_id", unique=True),
+        Index("ux_data_lineage_identity", "tenant_id", "ref_key", unique=True),
         Index("ix_data_lineage_from", "tenant_id", "from_ref"),
         Index("ix_data_lineage_to", "tenant_id", "to_ref"),
         {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
@@ -91,6 +97,10 @@ class DataLineageEdge(Base):
     #: 上游/下游标识，见模块 docstring
     from_ref: Mapped[str] = mapped_column(String(512), nullable=False)
     to_ref: Mapped[str] = mapped_column(String(512), nullable=False)
+
+    #: 身份哈希 = sha256(tenant_id | edge_kind | from_ref | to_ref | task_id)。
+    #: 🔴 唯一键落在它上面（原因见 `__table_args__` 的注释）。
+    ref_key: Mapped[str] = mapped_column(String(64), nullable=False, default="")
 
     #: crawl_landing / extraction / manual
     edge_kind: Mapped[str] = mapped_column(String(32), nullable=False)

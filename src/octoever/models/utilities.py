@@ -1265,3 +1265,85 @@ def ensure_agent_attachment_columns(engine) -> list[str]:
     `NoSuchTableError`）—— `base.py::init_meta_db` 里两条腿的**先后顺序**就是这个约束。
     """
     return _ensure_columns(engine, "agent_attachments", [_ATT_DETACHED_DDL])
+
+
+# ── 🆕 2026-10-25：`data_lineage_edges` 补 `ref_key`（唯一索引从五列搬到哈希上）──
+# 🔴 为什么必须补这一列：旧模型把唯一索引直接建在
+#   `tenant_id + edge_kind + from_ref(512) + to_ref(512) + task_id` 上，
+#   MySQL/utf8mb4 下是 4736 字节 > InnoDB 3072 上限 ⇒ `ERROR 1071`，
+#   **索引在 MySQL 上根本建不出来**；SQLite 不限制，所以测试全绿、线上静默缺索引。
+#   缺了唯一索引不报错，只是同一身份会落下多行（幂等写入退化成追加）。
+# ⚠️ 与迁移 `d2e3f4a5b6c8_add_lineage_ref_key.py` **逐字一致**（两条腿同构）。
+_LINEAGE_REF_KEY_DDL = ("ref_key", "VARCHAR(64) NOT NULL DEFAULT ''")
+_LINEAGE_UX_NAME = "ux_data_lineage_identity"
+_LINEAGE_UX_COLS = ["tenant_id", "ref_key"]
+
+
+def ensure_lineage_ref_key(engine) -> list[str]:
+    """给已有的 `data_lineage_edges` 补 `ref_key` + 回填 + 建唯一索引（幂等）。
+
+    返回实际做了的动作（`add_column` / `backfill` / `drop_old_index` /
+    `create_unique_index`），供启动日志与用例断言。空列表 = 形状已经是对的。
+
+    🔴 **回填出的键必须和 `admin/lineage.py::lineage_ref_key` 逐字节一致**，
+    否则存量行与新写入行会算成两种身份 ⇒ 唯一索引拦不住重复。所以这里**直接调用**
+    那个函数，⛔ 不在这里再抄一份哈希逻辑（迁移里那份冻结副本由用例钉住）。
+
+    ⚠️ 表不存在 ⇒ 直接返回：`create_all` 那条腿会建成完整形状，没有可补的对象。
+    ⚠️ **回填后若已有重复身份 ⇒ 不建唯一索引**（建会直接失败），只告警并列出条数。
+    这种重复只可能来自"索引从未真正建出来"的历史库，要人决定保留哪一行，
+    ⛔ 兜底代码不许替人删数据。
+    """
+    from sqlalchemy import Index, MetaData, Table
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    table = "data_lineage_edges"
+    if table not in sa_inspect(engine).get_table_names():
+        return []
+
+    actions: list[str] = []
+    cols = {c["name"] for c in sa_inspect(engine).get_columns(table)}
+    if "ref_key" not in cols:
+        _ensure_columns(engine, table, [_LINEAGE_REF_KEY_DDL])
+        actions.append("add_column")
+
+    from ..admin.lineage import lineage_ref_key
+
+    filled = 0
+    with engine.connect() as conn:
+        rows = conn.execute(sa_text(
+            f"SELECT id, tenant_id, edge_kind, from_ref, to_ref, task_id "
+            f"FROM {table} WHERE ref_key IS NULL OR ref_key = ''")).fetchall()
+        for r in rows:
+            conn.execute(
+                sa_text(f"UPDATE {table} SET ref_key = :k WHERE id = :id"),
+                {"k": lineage_ref_key(r.tenant_id, r.edge_kind, r.from_ref,
+                                      r.to_ref, r.task_id), "id": r.id},
+            )
+            filled += 1
+        conn.commit()
+    if filled:
+        actions.append("backfill")
+        logger.info(f"📋 {table} 回填 ref_key: {filled} 行")
+
+    meta = MetaData()
+    t = Table(table, meta, autoload_with=engine)
+    ix = next((i for i in t.indexes if i.name == _LINEAGE_UX_NAME), None)
+    if ix is not None and [c.name for c in ix.columns] != _LINEAGE_UX_COLS:
+        # 旧形状（五列）—— 在 MySQL 上它建不出来，在 SQLite 上会挡住建新索引
+        ix.drop(engine)
+        actions.append("drop_old_index")
+        ix = None
+    if ix is None:
+        with engine.connect() as conn:
+            dup = int(conn.execute(sa_text(
+                f"SELECT COUNT(*) FROM (SELECT tenant_id, ref_key FROM {table} "
+                f"GROUP BY tenant_id, ref_key HAVING COUNT(*) > 1) d")).scalar() or 0)
+        if dup:
+            logger.warning(
+                f"⚠️ {table} 有 {dup} 组重复身份（ref_key 相同）⇒ **跳过**唯一索引 "
+                f"{_LINEAGE_UX_NAME}；需人工决定保留哪一行后再建索引")
+        else:
+            Index(_LINEAGE_UX_NAME, t.c.tenant_id, t.c.ref_key, unique=True).create(engine)
+            actions.append("create_unique_index")
+    return actions

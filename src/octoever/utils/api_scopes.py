@@ -64,6 +64,11 @@ def normalize_scopes(raw) -> list[str] | None:
     return out or None
 
 
+def scope_catalog() -> list[dict]:
+    """给管理界面用的作用域清单。🔴 前端 ⛔ 别硬编码 —— 新增一条时只改这里。"""
+    return [{"id": s, "hint": _SCOPE_HINTS.get(s, "")} for s in ALLOWED_SCOPES]
+
+
 def scope_for_path(path: str) -> str | None:
     for prefix, scope in _PATH_RULES:
         if path.startswith(prefix):

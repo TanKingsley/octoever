@@ -118,6 +118,43 @@ def test_plaintext_never_appears_in_any_list_response(admin_client):
     assert any(k["name"] == "不许回流" for k in r.json()["keys"])
 
 
+def test_meta_lists_scopes_for_the_create_form(admin_client):
+    """作用域清单由服务端下发。
+
+    🔴 前端抄一份清单 ⇒ 「界面能选、后端拒签」；新增作用域时只改 `ALLOWED_SCOPES`。
+    变异：`"scopes": scope_catalog()` → `"scopes": []` ⇒ 本条红。
+    """
+    from octoever.utils.api_scopes import ALLOWED_SCOPES
+
+    r = admin_client.get(f"{_BASE}/_meta")
+    assert r.status_code == 200, r.text
+    scopes = r.json()["scopes"]
+    assert [s["id"] for s in scopes] == list(ALLOWED_SCOPES)
+    assert all(s.get("hint") for s in scopes), "作用域没有说明文字，界面上只剩英文标识符"
+
+
+def test_list_includes_metrics_usage_per_key(admin_client):
+    """每行带「近 7 天指标调用 / 失败」—— 用量面的**展示侧**。
+
+    🔴 没有用量的 key 也必须带 `usage` 零值，⛔ 不能缺字段：前端读到 `undefined`
+    会渲染成空白，而空白读起来像「加载失败」（同 `last_used_at` 那条纪律）。
+    变异：`list_api_keys` 不挂 `k["usage"]` ⇒ 本条红。
+    """
+    used = admin_client.post(_BASE, json={"name": "有用量", "username": "r_analyst",
+                                          "tenant_id": "akadm"}).json()
+    fresh = admin_client.post(_BASE, json={"name": "没用量", "username": "r_analyst",
+                                           "tenant_id": "akadm"}).json()
+
+    store = get_api_key_store()
+    store.record_usage(used["id"], ok=True)
+    store.record_usage(used["id"], ok=False)
+
+    keys = {k["id"]: k for k in admin_client.get(_BASE).json()["keys"]}
+    assert keys[used["id"]]["usage"]["calls"] == 2, keys[used["id"]]["usage"]
+    assert keys[used["id"]]["usage"]["failures"] == 1, keys[used["id"]]["usage"]
+    assert keys[fresh["id"]]["usage"] == {"calls": 0, "failures": 0, "last_at": None}
+
+
 def test_list_shows_only_own_tenant_for_non_super(admin_client, sa_client):
     admin_client.post(_BASE, json={"name": "本租户", "username": "r_analyst", "tenant_id": "akadm"})
     sa_client.post(_BASE, json={"name": "别租户", "username": "r_outsider", "tenant_id": "t_other"})
@@ -259,3 +296,18 @@ def test_failed_authorization_writes_no_audit(admin_client):
     admin_client.post(_BASE, json={"name": "幽灵", "username": "never_existed_xyz",
                                    "tenant_id": "akadm"})
     assert len(_audits("创建API密钥")) == before, "被拒的签发也落了审计"
+
+
+MUTATIONS = [
+    ("K1 作用域清单不下发（界面无法签发收窄的 key）",
+     "src/octoever/admin/api_key_routes.py",
+     '    return {"prefix": API_KEY_PREFIX, "scopes": scope_catalog()}\n',
+     '    return {"prefix": API_KEY_PREFIX, "scopes": []}\n',
+     "tests/test_api_key_routes.py::test_meta_lists_scopes_for_the_create_form"),
+
+    ("K2 列表不带用量（管理页那一列永远是空的）",
+     "src/octoever/admin/api_key_routes.py",
+     '        k["usage"] = usage.get(k["id"], {"calls": 0, "failures": 0, "last_at": None})\n',
+     '        k["usage"] = {}\n',
+     "tests/test_api_key_routes.py::test_list_includes_metrics_usage_per_key"),
+]

@@ -30,6 +30,10 @@ API_KEY_PREFIX = "oct_"
 #: 粗粒度信息有价值，没必要每个请求都写一次库。
 TOUCH_INTERVAL = timedelta(minutes=5)
 
+#: 用量按天留多久。界面只展示 7 天，多留一些是为了「上周到底谁在打」还能翻；
+#: 过期行在 `usage_summary()` 读路径上顺手删（见那里的注释）。
+USAGE_RETENTION_DAYS = 30
+
 #: 列表接口永不返回的列 —— 泄露 hash 等于把暴力破解的靶子递出去。
 _SECRET_COLUMNS = ("key_hash",)
 
@@ -145,6 +149,116 @@ class ApiKeyStore:
                     session.close()
                 except Exception:  # noqa: BLE001
                     pass
+
+    # ── 用量（按天） ──────────────────────────────────────────────────
+
+    def record_usage(self, key_id: str, *, ok: bool, now: datetime | None = None) -> None:
+        """给「近 N 天调用 / 失败」记一笔（写入方只有指标服务，见调用处注释）。
+
+        🔴 与 `touch()` 同一条纪律：**整个函数体在 try 里**。这是观测数据，不是授权
+        依据 —— 记账写失败绝不能把一次成功的指标查询变成 500。
+
+        ⚠️ 先 UPDATE 后 INSERT：并发下两个请求都看不到行时会双双 INSERT，后到的那个
+        撞主键 —— 捕获后**重试一次 UPDATE**。不这样做的话，第一次并发 = 一条 500。
+        """
+        session = None
+        ts = now or datetime.now()
+        try:
+            from sqlalchemy.exc import IntegrityError
+
+            from ..models.base import get_meta_session
+            from ..models.core import ApiKeyUsage as UsageModel
+
+            day = ts.strftime("%Y%m%d")
+            session = get_meta_session()
+
+            def _bump() -> int:
+                return (
+                    session.query(UsageModel)
+                    .filter(UsageModel.key_id == key_id, UsageModel.day == day)
+                    .update(
+                        {
+                            UsageModel.calls: UsageModel.calls + 1,
+                            UsageModel.failures: UsageModel.failures + (0 if ok else 1),
+                            UsageModel.last_at: ts,
+                        },
+                        synchronize_session=False,
+                    )
+                )
+
+            if _bump() == 0:
+                try:
+                    session.add(UsageModel(
+                        key_id=key_id, day=day, calls=1,
+                        failures=0 if ok else 1, last_at=ts,
+                    ))
+                    session.commit()
+                except IntegrityError:      # 并发插入撞主键 ⇒ 回滚后重试更新
+                    session.rollback()
+                    _bump()
+                    session.commit()
+            else:
+                session.commit()
+        except Exception:
+            if session is not None:
+                try:
+                    session.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+            logger.warning("⚠️ api_key_usage 记账失败: id=%s", (key_id or "")[:12], exc_info=True)
+        finally:
+            if session is not None:
+                try:
+                    session.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def usage_summary(self, key_ids: list[str], *, days: int = 7,
+                      now: datetime | None = None) -> dict[str, dict]:
+        """按 key 汇总最近 `days` 天（含今天）的调用与失败。
+
+        返回 `{key_id: {"calls": n, "failures": n, "last_at": datetime|None}}`；
+        **没有任何用量的 key 不在返回里**，由调用方补零（而不是在这里预填，那样
+        调用方分不清「零次」与「查不到这个 key」）。
+
+        🔴 顺手做留存：早于 `USAGE_RETENTION_DAYS` 的行在这里删掉。放读路径是因为
+        它由管理员手动触发、频率极低，而单独挂一个巡检任务要多一套启停与配置
+        （这份数据丢了也只是少一段历史，不值得）。
+        """
+        key_ids = [k for k in (key_ids or []) if k]
+        if not key_ids:
+            return {}
+        days = max(1, min(int(days or 7), 90))
+        ts = now or datetime.now()
+        since = (ts - timedelta(days=days - 1)).strftime("%Y%m%d")
+        expire = (ts - timedelta(days=USAGE_RETENTION_DAYS)).strftime("%Y%m%d")
+
+        from ..models.base import get_meta_session
+        from ..models.core import ApiKeyUsage as UsageModel
+
+        session = get_meta_session()
+        try:
+            session.query(UsageModel).filter(UsageModel.day < expire).delete(
+                synchronize_session=False)
+            rows = (
+                session.query(UsageModel)
+                .filter(UsageModel.key_id.in_(key_ids), UsageModel.day >= since)
+                .all()
+            )
+            # ⚠️ 聚合必须在 `commit()` **之前**读完：commit 会让 ORM 实例过期，
+            # 之后只读作用域外再碰属性就是 `DetachedInstanceError`（实测踩过）。
+            out: dict[str, dict] = {}
+            for row in rows:
+                agg = out.setdefault(row.key_id, {"calls": 0, "failures": 0, "last_at": None})
+                agg["calls"] += int(row.calls or 0)
+                agg["failures"] += int(row.failures or 0)
+                if row.last_at and (agg["last_at"] is None or row.last_at > agg["last_at"]):
+                    agg["last_at"] = row.last_at
+            session.commit()
+        finally:
+            session.close()
+
+        return out
 
     # ── 管理面 ────────────────────────────────────────────────────────
 

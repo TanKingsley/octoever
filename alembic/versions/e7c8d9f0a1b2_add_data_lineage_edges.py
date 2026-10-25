@@ -12,6 +12,8 @@
 
 与 `d9e8f7a6b5c4` 同款逐表守卫 + 索引补建（用户服务器就是 create_all 模式）。
 ⚠️ 两条腿必须产出**同构** schema：索引名**逐字**取自模型的 `__table_args__`。
+例外：`ux_data_lineage_identity` 在本版**不建**（五列超 MySQL 索引长度上限），
+由 `d2e3f4a5b6c8` 搬到 `ref_key` 上补齐 —— 到 head 时两条腿仍然同构。
 
 Revision ID: e7c8d9f0a1b2
 Revises: d9e8f7a6b5c4
@@ -32,10 +34,15 @@ depends_on: Union[str, Sequence[str], None] = None
 
 _EDGES = "data_lineage_edges"
 
-# 逐字取自 `models/catalog.py::DataLineageEdge.__table_args__`
+# 本版（历史形状）只建这两条。
+#
+# 🔴 这里**故意没有** `ux_data_lineage_identity`：这一版原来的写法是对
+#    `tenant_id + edge_kind + from_ref(512) + to_ref(512) + task_id` 建唯一索引，
+#    MySQL/utf8mb4 下 4736 字节 > InnoDB 3072 上限 ⇒ `ERROR 1071`，
+#    全新 MySQL 库连这条迁移都跑不过去（SQLite 不限制，所以当时没暴露）。
+#    唯一索引改由后一条迁移 `d2e3f4a5b6c8` 建在 `(tenant_id, ref_key)` 上。
+#    ⛔ 别把五列那条加回来 —— 加了 MySQL 就装不上。
 _IDX = (
-    ("ux_data_lineage_identity",
-     ["tenant_id", "edge_kind", "from_ref", "to_ref", "task_id"], True),
     ("ix_data_lineage_from", ["tenant_id", "from_ref"], False),
     ("ix_data_lineage_to", ["tenant_id", "to_ref"], False),
 )

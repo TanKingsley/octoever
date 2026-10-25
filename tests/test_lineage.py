@@ -71,6 +71,32 @@ class TestRecordEdge:
         lin.record_edge("default", "extraction", "crawl:cs1", "asset:ds1:.t1", task_id="t2")
         assert _edge_count() == 2
 
+    def test_ref_key_is_written_and_heals_a_legacy_row(self):
+        """🔴 写入必须带身份哈希；旧行（ref_key 为空）再声明一次要被治好，⛔ 不新增行。
+
+        空 `ref_key` 是唯一索引**管不住**的行：不带哈希写入的话，同一身份会落两行，
+        然后第二行与旧行在索引眼里互不相同，谁也不会报错。
+        """
+        _seed_tenant()
+        expect = lin.lineage_ref_key("default", "extraction", "crawl:cs1",
+                                     "asset:ds1:.t1", "task1")
+        lin.record_edge("default", "extraction", "crawl:cs1", "asset:ds1:.t1",
+                        task_id="task1")
+        assert _edge_row("task1").ref_key == expect
+
+        # 模拟回填前的存量行
+        session = get_meta_session()
+        try:
+            session.query(DataLineageEdge).update({"ref_key": ""})
+            session.commit()
+        finally:
+            session.close()
+
+        lin.record_edge("default", "extraction", "crawl:cs1", "asset:ds1:.t1",
+                        task_id="task1")
+        assert _edge_count() == 1
+        assert _edge_row("task1").ref_key == expect
+
     def test_replaying_a_stale_edge_reactivates_it(self):
         _seed_tenant()
         lin.record_edge("default", "extraction", "crawl:cs1", "asset:ds1:.t1", task_id="t1")
@@ -314,3 +340,19 @@ def _set_status(status: str) -> None:
 
 def _assets_by_name() -> dict[str, dict]:
     return {a["table_name"]: a for a in list_assets("default")["assets"]}
+
+
+# ── 变异装置（`scripts/mutate.py tests/test_lineage.py`）─────────────────────
+#: 🔴 每条都必须**实测红**并逐字节还原；red node 只用本文件里真能红的那条。
+MUTATIONS = [
+    ("L1 新建边不写 ref_key（空串 ⇒ 唯一索引管不住同一身份）",
+     "src/octoever/admin/lineage.py",
+     "                task_id=task_id,\n                ref_key=ref_key,",
+     "                task_id=task_id,",
+     "tests/test_lineage.py::TestRecordEdge::test_ref_key_is_written_and_heals_a_legacy_row"),
+    ("L2 命中已有边时不补 ref_key（回填前的旧行永远治不好）",
+     "src/octoever/admin/lineage.py",
+     "            row.ref_key = ref_key\n",
+     "",
+     "tests/test_lineage.py::TestRecordEdge::test_ref_key_is_written_and_heals_a_legacy_row"),
+]

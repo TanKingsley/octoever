@@ -82,12 +82,30 @@ except Exception:  # pragma: no cover
     _METRIC_CALLS = None
 
 
-def _count(tenant_id: str, status: str) -> None:
+#: 一次调用算「成功」的结果码。其余（not_found / blocked / error）都算失败 ——
+#: 管理页要看的正是「这把 key 在报错」，不是「它打了几次」。
+_OK_STATUSES = ("ok", "list")
+
+
+def _count(tenant_id: str, status: str, request: Request) -> None:
+    """两处记账，受众不同（⛔ 别只留一处）：
+
+    * Prometheus `metrics_query_total{tenant,status}` —— 大盘按**租户 × 结果**看总量；
+    * `api_key_usage` 按 **key × 天** —— 管理页每行「近 7 天调用 / 失败」。
+
+    🔴 只有**带 API Key 的调用**才落表：JWT 调用没有 key id，无法归因到某一行；
+    它们的用量看审计（每成功一次落一条「指标查询」）。
+    """
     if _METRIC_CALLS is not None:
         try:
             _METRIC_CALLS.labels(tenant_id=tenant_id, status=status).inc()
         except Exception:  # pragma: no cover
             pass
+    key_id = request.scope.get("api_key_id") or ""
+    if key_id:
+        from ..auth.api_key_store import get_api_key_store
+
+        get_api_key_store().record_usage(key_id, ok=status in _OK_STATUSES)
 
 
 class TimeRange(BaseModel):
@@ -289,7 +307,7 @@ async def list_metrics(request: Request, q: str = "", category: str = ""):
         out.append(_metric_brief(metric))
     out.sort(key=lambda d: (d.get("category") or "", d.get("name") or "", d.get("id") or ""))
 
-    _count(tenant_id, "list")
+    _count(tenant_id, "list", request)
     return {"metrics": out, "count": len(out)}
 
 
@@ -313,7 +331,7 @@ async def query_metric(req: MetricQueryRequest, request: Request):
     if metric is None or not metric.visible_to(role) or not _metric_columns_visible(
             metric, tenant_id=tenant_id, role=role,
             datasource_id=req.datasource_id or "", db_name=req.db_name or ""):
-        _count(tenant_id, "not_found")
+        _count(tenant_id, "not_found", request)
         raise HTTPException(status_code=404, detail="指标不存在或当前角色不可见")
 
     connector = get_connector(tenant_id, req.datasource_id, req.db_name, req.db_names)
@@ -327,7 +345,7 @@ async def query_metric(req: MetricQueryRequest, request: Request):
         audit_ip=request.client.host if request.client else "",
     )
     if _rls.blocked:
-        _count(tenant_id, "blocked")
+        _count(tenant_id, "blocked", request)
         raise HTTPException(status_code=403, detail=_rls.blocked)
     exec_sql = _rls.sql if _rls.applied else sql
 
@@ -336,7 +354,7 @@ async def query_metric(req: MetricQueryRequest, request: Request):
     result = await executor.execute_async(exec_sql)
 
     if not result.success:
-        _count(tenant_id, "error")
+        _count(tenant_id, "error", request)
         # 成本防护拦下不是「数据库坏了」：判定摘要如实回给调用方（与 `_audit_detail` 同口径）
         return {
             "metric": metric.name, "sql": exec_sql, "executed": False,
@@ -365,7 +383,7 @@ async def query_metric(req: MetricQueryRequest, request: Request):
     if masked_columns:
         detail += f"｜脱敏列 {masked_columns}"
     audit_action(request, "指标查询", detail)
-    _count(tenant_id, "ok")
+    _count(tenant_id, "ok", request)
 
     return {
         "metric": metric.name, "sql": exec_sql, "executed": True,

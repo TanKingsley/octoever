@@ -281,14 +281,40 @@ class SchemaRetriever:
 
     # ---- 检索 ----
 
+    def _visible_tables(self, tables: list[TableInfo], role: str) -> list[TableInfo]:
+        """按角色裁列（检索面）。整表列全被裁 ⇒ 这张表对该角色不存在。
+
+        🔴 必须在**精排之前**裁：精排的输入是 `to_ddl()`，不裁就等于让模型/精排
+        读到隐藏列的列名与注释。策略损坏时 `load_policy` 抛 503（fail-closed）。
+        """
+        from ..utils.column_acl import filter_table_info_with_policy, load_policy
+
+        policy = load_policy(self._tenant_id)
+        out: list[TableInfo] = []
+        for t in tables:
+            visible, _keep = filter_table_info_with_policy(
+                t, policy=policy, role=role,
+                datasource_id=self._datasource_id or "",
+                db_name=getattr(t, "db_name", "") or self._db_name or "",
+            )
+            if visible is not None:
+                out.append(visible)
+        return out
+
     async def retrieve(self, question: str, top_k: int = 5,
-                       expand_fk: bool = True) -> list[TableInfo]:
+                       expand_fk: bool = True, role: str | None = None) -> list[TableInfo]:
         """根据用户问题检索最相关的表（含外键扩展）。
 
         Args:
             question: 用户问题
             top_k: 向量检索返回的表数量
             expand_fk: 是否自动扩展外键关联表（默认开）
+            role: 列级权限角色。`None` = **不裁**（无身份上下文，行为与旧版一致）；
+                  传 `""` = 最严（没传角色的调用点宁可少给一列）。
+
+        ⚠️ 残余边界（v1 有意接受）：Chroma 里的向量是**全量列**建的，档位无法按角色
+        重建 ⇒ 隐藏列仍可能把一张表**召回**进 top_k；本函数保证的是「精排与后续提示词
+        只看可见列」。要做到连召回都不受影响需要逐角色索引，成本不成比例。
         """
         t0 = time.perf_counter()
         logger = logging.getLogger(__name__)
@@ -334,6 +360,10 @@ class SchemaRetriever:
                 _db, _tbl = split_qualified(name)
                 tables.append(TableInfo(name=_tbl, columns=columns, foreign_keys=foreign_keys, db_name=_db))
 
+        # 🔴 检索面裁列：精排之前。隐藏列不得进入精排输入（也就能进入提示词）
+        if role is not None:
+            tables = self._visible_tables(tables, role)
+
         # Cross-Encoder Rerank：向量粗排 → 精排服务重打分
         # 候选集较小（< rerank_min_count）时跳过 HTTP 精排，直接余弦排序（省 1~3s 延迟）
         if self._reranker is not None and len(tables) >= settings.rerank_min_count:
@@ -372,6 +402,9 @@ class SchemaRetriever:
                         if ref in all_tables:
                             fk_tables.append(all_tables[ref])
                             logger.debug(f"🔗 FK 扩展: {t.qualified_name}.{fk['column']} → {ref}")
+            # 外键表来自连接器（全量列）⇒ 同样要在进入提示词前裁
+            if fk_tables and role is not None:
+                fk_tables = self._visible_tables(fk_tables, role)
             if fk_tables:
                 tables.extend(fk_tables)
                 logger.info(f"Retrieve: FK 扩展 +{len(fk_tables)} 表 → 共 {len(tables)} 表")
@@ -392,7 +425,8 @@ class SchemaRetriever:
         前缀缓存按角色劈开 —— 这是列权限的固有代价（安全面，与样例的取舍方向相反）。
         样例必须用**同一组下标**裁：`to_prompt_text` 按位置把列和值配对。
         """
-        tables = await self.retrieve(question, top_k=top_k)
+        # 🔴 检索面就把列裁掉（不是等生成提示词时才裁）：精排与 FK 扩展也看不到隐藏列
+        tables = await self.retrieve(question, top_k=top_k, role=role)
         from ..db.tenant_connector import get_connector
         from ..utils.column_acl import filter_table_info, trim_samples
         from ..utils.sample_rows import rls_restricts_samples

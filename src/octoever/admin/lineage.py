@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import uuid
@@ -84,6 +85,30 @@ def datasource_asset_ref(tenant_id: str, datasource_id: str, table_name: str) ->
 
 # ---------------------------------------------------------------- 写
 
+#: 拼身份字符串的分隔符。⛔ 别用 `:` 或 `|` —— `from_ref` 自己就带 `:`
+#: （`crawl:` / `asset:`），任一分隔符撞上正文都会让两组不同身份算出同一个键。
+_KEY_SEP = "\x1f"
+
+
+def lineage_ref_key(tenant_id: str, edge_kind: str, from_ref: str,
+                    to_ref: str, task_id: str) -> str:
+    """边的身份哈希 —— 唯一索引 `ux_data_lineage_identity` 建在它上面。
+
+    🔴 **为什么不直接对五列建唯一索引**：MySQL/utf8mb4 下那两个 VARCHAR(512)
+    加起来就 4096 字节，超过 InnoDB 的 3072 上限（`ERROR 1071`），索引建不出来；
+    而 SQLite 不限制 ⇒ 测试全绿、线上静默缺索引。定长哈希在两种库上都成立。
+
+    ⚠️ 这份算法有**两处代码**：这里（写入口 + `models/utilities.py` 的兜底回填都
+    调它）和迁移 `d2e3f4a5b6c8` 里那份**冻结副本**。改了这里而不动迁移 ⇒ 存量行
+    回填出的键与新增行对不上 ⇒ 唯一索引形同虚设、同一身份落两行。
+    判据：`tests/test_alembic_lineage_ref_key_migration.py::test_live_algorithm_matches_frozen_copy`。
+    """
+    raw = _KEY_SEP.join([
+        (tenant_id or "").strip(), (edge_kind or "").strip(),
+        (from_ref or "").strip(), (to_ref or "").strip(), (task_id or "").strip(),
+    ])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
 
 def record_edge(tenant_id: str, edge_kind: str, from_ref: str, to_ref: str, *,
                 task_id: str = "", run_id: str = "", column_map: dict | None = None) -> bool:
@@ -99,6 +124,7 @@ def record_edge(tenant_id: str, edge_kind: str, from_ref: str, to_ref: str, *,
         raise ValueError("血缘边两端都不能为空")
     task_id = (task_id or "").strip()
     run_id = (run_id or "").strip()
+    ref_key = lineage_ref_key(tenant_id, edge_kind, from_ref, to_ref, task_id)
 
     now = datetime.now()
     session = get_meta_session()
@@ -115,6 +141,7 @@ def record_edge(tenant_id: str, edge_kind: str, from_ref: str, to_ref: str, *,
                 from_ref=from_ref,
                 to_ref=to_ref,
                 task_id=task_id,
+                ref_key=ref_key,
                 run_id=run_id,
                 column_map=json.dumps(column_map, ensure_ascii=False) if column_map else "",
                 status="active",
@@ -122,6 +149,8 @@ def record_edge(tenant_id: str, edge_kind: str, from_ref: str, to_ref: str, *,
                 updated_at=now,
             ))
         else:
+            # 顺手治好回填前的旧行（ref_key 为空 ⇒ 唯一索引管不住它）
+            row.ref_key = ref_key
             row.run_id = run_id or row.run_id
             row.updated_at = now
             # 再次声明 = 这条链路又被验证了一次 ⇒ 从 stale 回到 active
