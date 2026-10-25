@@ -246,6 +246,21 @@
                     <ColTypeField v-model="lk.col_type" :options="colTypeOptions" placeholder="如：经济（可留空）" />
                   </div>
                   <div class="form-group">
+                    <label class="form-label"><span>渲染方式</span>
+                      <span class="form-hint" style="font-weight:400;display:inline">覆盖站点风控；仅本链接</span>
+                    </label>
+                    <!-- v0.88 入口链接级渲染覆盖 —— 与采集源详情抽屉 UrlLinkEditor 的 renderMode **同口径**：
+                         「继承站点默认」= 不写该键；「关闭渲染」= render:''（**显式关闭**，⛔ 不是同一个东西）。
+                         两处编辑面改一处必须同改另一处（见 LedgerParseEditor 抬头的漂移警告）。 -->
+                    <select class="form-select" :value="renderModeOf(lk)" @change="setRenderMode(lk, $event.target.value)"
+                            title="该入口链接的渲染方式：继承站点默认 / 关闭 / 全部页面（列表+详情）/ 仅列表页">
+                      <option value="">继承站点默认</option>
+                      <option value="off">关闭渲染（静态抓取）</option>
+                      <option value="all">全部页面（列表 + 详情）</option>
+                      <option value="list_only">仅列表页</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
                     <label class="chk-row"><input type="checkbox" v-model="lk.enabled" /> 启用</label>
                   </div>
                   <!-- v0.49.1 入口链接级解析覆盖（同详情抽屉编辑面；行对象带 parse_override，保存经 syncUrls 落库） -->
@@ -379,6 +394,8 @@ function reset() {
       template_id: (u.template_id || '').trim(), remark: (u.remark || '').trim(),  // v0.35 双键回填防抹除
       col_type: (u.col_type || '').trim(),  // v0.47 栏目类型回填防抹除
       parse_override: lpFill(u.parse_override),  // v0.49.1 解析覆盖回填（无 → 空白形态=不覆盖）
+      /* v0.88 渲染覆盖回填：原样带上（含 render:''），⛔ 不能归一成空对象 —— 那会把「显式关闭」抹成「继承」 */
+      fetch_override: (u.fetch_override && typeof u.fetch_override === 'object') ? { ...u.fetch_override } : {},
       _err: '',  // 行内就地错误（非空 → 该行 URL 红框 + 就地文案）
     }))
   } else {
@@ -409,7 +426,22 @@ watch(extraText, v => {
 watch([form, links], () => { if (hydrated.value) dirty.value = true }, { deep: true })
 
 function addLink() {
-  links.value.push({ key: 'lk_' + (++linkSeq), id: '', url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '', col_type: '', parse_override: lpBlank(), _err: '' })
+  links.value.push({ key: 'lk_' + (++linkSeq), id: '', url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '', col_type: '', parse_override: lpBlank(), fetch_override: {}, _err: '' })
+}
+
+/* v0.88 入口链接级渲染覆盖（与采集源详情抽屉 UrlLinkEditor.renderMode 同口径）。
+   三种有效形态：继承（不写键）/ 关（render:''）/ 开（playwright + render_scope）。
+   🔴 判据是**键存不存在**（'render' in f），不是真值 —— 否则「关闭」会被当成「继承」存不进去。 */
+function renderModeOf(lk) {
+  const f = lk && lk.fetch_override
+  if (!f || typeof f !== 'object' || !('render' in f)) return ''
+  if (!f.render) return 'off'
+  return f.render_scope === 'list_only' ? 'list_only' : 'all'
+}
+function setRenderMode(lk, v) {
+  if (!v) lk.fetch_override = {}
+  else if (v === 'off') lk.fetch_override = { render: '' }
+  else lk.fetch_override = { render: 'playwright', render_scope: v }
 }
 function removeLink(i) { links.value.splice(i, 1) }
 

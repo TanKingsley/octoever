@@ -679,7 +679,10 @@ def _rules_of(source) -> list[dict]:
         return []
     out: list[dict] = []
     for r in rules:
-        if not (isinstance(r, dict) and isinstance(r.get("parse"), dict)):
+        # v0.88：只带 `fetch`（渲染覆盖）的规则**必须**收 —— 否则「只改渲染、不改解析」的
+        # 入口链接规则会被静默滤掉，界面存了、引擎看不到，正是设计稿点名的漏改形状。
+        if not (isinstance(r, dict)
+                and (isinstance(r.get("parse"), dict) or isinstance(r.get("fetch"), dict))):
             continue
         if _nonempty_list(r.get("domains")) or _nonempty_list(r.get("urls")):
             out.append(r)
@@ -759,6 +762,39 @@ def _resolve_parse_for(url: str, base_parse: dict, rules: list[dict]) -> dict:
     if u is not None:
         merged.update(u.get("parse") or {})  # 入口链接独立解析恒最优先
     return merged
+
+
+def _has_fetch_override(rules: list[dict]) -> bool:
+    """源里有没有任何一条 URL 规则声明了渲染覆盖（`fetch` 非空）。
+
+    判据只用来决定「要不要进逐 URL 渲染路径」：为假时引擎**一个字节都不变**（连 `render_of`
+    都不传，`_get` 继续走原来的单参调用）—— 存量源零风险，这是本批的保守边界。
+    """
+    return any(isinstance(r, dict) and isinstance(r.get("fetch"), dict) and r["fetch"]
+               for r in (rules or []))
+
+
+def _resolve_fetch_for(url: str, fetch_cfg: dict, rules: list[dict]) -> tuple[str, str]:
+    """按 URL 归属解析**渲染**：返回 `(render, render_scope)`，URL 规则恒优先。
+
+    与 `_resolve_parse_for` 同形，但只认 `render` / `render_scope` 两个键 —— 其余传输键
+    （rate_per_min / timeout / retry / proxy / legacy_tls）是站点风控，入口链接声明了也**不收**
+    （写入侧 `data_source_store._normalize_url_fetch` 已拦，这里再兜一层：规则可能来自旧的装配快照）。
+
+    - 未命中 URL 规则 / 规则没带 `fetch` → 逐字节沿用 `fetch_cfg`（含缺键默认）；
+    - `render` 的**空串是显式关闭**（覆盖站点档的 `"playwright"`），不是"未声明" ——
+      `"render" in f` 判的是键在不在，`or` 会把空串吞成站点值，这正是要防的静默回退。
+    """
+    base_render = str((fetch_cfg or {}).get("render") or "").strip()
+    base_scope = str((fetch_cfg or {}).get("render_scope") or "all").strip().lower()
+    rule = _match_url_rule(url, rules) if rules else None
+    f = rule.get("fetch") if isinstance(rule, dict) else None
+    if not isinstance(f, dict) or not f:
+        return base_render, base_scope
+    render = str(f.get("render") or "").strip() if "render" in f else base_render
+    scope = (str(f.get("render_scope") or "all").strip().lower()
+             if "render_scope" in f else base_scope)
+    return render, scope
 
 
 _PARSE_USED_MAX = 20  # 试抓预览诊断 stats["parse_used"] 上限；预览本就是小样本，纯防超大源膨胀
@@ -1118,6 +1154,9 @@ async def run_crawl(
     # 详情阶段的**逐次渲染覆盖**：只有"确实要关"才非 None。其余（含 all/缺键）一律 None = 不传 kwarg
     # → 默认路径与历史逐字节一致，注入的 `fetch(url)` 单参桩也不会被打挂。
     detail_render_override = False if (render and not detail_render) else None
+    # 入口链接级渲染覆盖（v0.88）：早于 `rules` 赋值算一次，供 finally 的降级诊断与预览日志用
+    # —— finally 可能在任何异常后执行，那时 `fetch_overridden`（1700+ 行才赋值）可能还不存在。
+    _fetch_override_declared = _has_fetch_override(_rules_of(source))
     render_wait = _render_wait_of(fetch_cfg)  # JS 渲染截帧前等数据落地上限（秒，显式 0=关闭）
     headers = fetch_cfg.get("headers") if isinstance(fetch_cfg.get("headers"), dict) else None
     # 兼容老式 TLS 服务端（不支持 RFC 5746 重协商，如老 IIS）。默认关；归属源由站点档覆盖回本键。
@@ -1131,6 +1170,8 @@ async def run_crawl(
     if preview:
         # 预览过程日志打底：任何模式都先给一行「本次怎么抓」，避免空日志无从排查
         mode_txt = "浏览器渲染（playwright）" if render else "静态抓取（httpx，不执行页面 JS）"
+        if _fetch_override_declared:
+            mode_txt += " · 入口链接级渲染覆盖逐 URL 生效"
         emit_log("INFO", f"试抓预览启动：type={source.get('type')} · {mode_txt}"
                          + (f" · 渲染等待≤{render_wait:g}s" if render and render_wait > 0 else "")
                          + f" · 上限 {limit} 条")
@@ -1612,7 +1653,7 @@ async def run_crawl(
         window_n = _window_for(bool(render))  # 列表/整站阶段的窗口（渲染开则恒 1）
 
         async def _fetch_window(tag, try_feed, consume, can_launch, *, render=None, window=None,
-                                request_of=None):
+                                request_of=None, render_of=None):
             """有序 in-flight 窗口（源内并发唯一驱动，v0.49）。
 
             - `try_feed()`: 异步拉取下一「已过前门（去重/robots/预算）」候选，返回 (url, meta)；
@@ -1625,6 +1666,9 @@ async def run_crawl(
               `window_n` —— 列表页/整站递归即如此；详情阶段在「仅列表页渲染」时显式传 False + 并发窗口。
             - `request_of(url, meta)`: 逐 URL 返回 `(method, body)` 或 None（v0.67 POST 直连）。
               **只有列表阶段传**（种子 → 请求形态的旁挂表）；缺省 None → 每个 URL 都走默认单参调用。
+            - `render_of(url, meta)`: 逐 URL 的**生效渲染**（v0.88 入口链接级覆盖）。缺省 None =
+              沿用 `render` 阶段口径。**只有源里真的存在 fetch 覆盖时调用方才传** —— 存量源连
+              这个分支都不进，注入的单参 `fetch(url)` 桩也不会被打挂。
 
             发起 ≤window 个在飞 _get（共享每源 rate 限速/配额/指标/反爬）；worker 网络异常在
             此统一记失败（消息带 tag 前缀，与串行同口径）；CrawlCancelled/AntiCrawlBlocked 透传
@@ -1648,8 +1692,13 @@ async def run_crawl(
                         # 只有详情阶段会产出带该键的 meta，其余三阶段（列表/整站/CSS）传的 meta 里
                         # 没有它 → raw 恒 False → 走原样的单参调用，与历史逐字节一致。
                         raw = bool(isinstance(meta, dict) and meta.get("doc_raw"))
+                        use_render = render_of(url, meta) if render_of is not None else render
+                        # 试抓面板「本次实际有没有渲染」：只记**真的要渲染**的页（含被 URL 覆盖
+                        # 打开的）。降级另由 stats.render_degraded 记（fetcher 未装 playwright）。
+                        if use_render and stats is not None:
+                            stats["render_used"] = True
                         in_fly.append((url, meta,
-                                       asyncio.create_task(_get(url, render=render, request=req,
+                                       asyncio.create_task(_get(url, render=use_render, request=req,
                                                                raw=raw, as_page=raw))))
                     # 2) 无在飞且拉不到候选 → 真到底（在飞消费后可能补给，故必须同时空才结束）
                     if not in_fly:
@@ -1705,6 +1754,43 @@ async def run_crawl(
         # 空 → 以下列表/详情路径全部沿用 parse_cfg 单一配置（既有行为逐字节不变）。站点解析默认的
         # 单站源运行时继承在 effective_source（access.py）完成，到本处已是含默认的合并结果。
         rules = _rules_of(source)
+        # ── 入口链接级渲染覆盖（v0.88）──
+        # `fetch_overridden` 为假 ⇒ 以下所有逐 URL 分支都不启用，引擎行为与 v0.87 逐字节一致。
+        # 保守窗口：本批**不做按链分组**（设计稿 §4.4-a 留二期）—— 只要有一条链要渲染，
+        # 该阶段就整段串行（沿用「渲染页不进并发窗口」这条既有硬不变量）。
+        # 代价是「同站一条链渲染」会拖慢其余静态链；收益是浏览器池/限速/反爬/去重全部沿用
+        # 既有单窗口语义，不需要重推跨组共享状态。
+        fetch_overridden = _has_fetch_override(rules)
+        _seeds = [s.strip() for s in (source.get("seeds") or [])
+                  if isinstance(s, str) and s.strip()]
+
+        def _list_render_of(u: str, meta=None) -> bool:
+            return bool(_resolve_fetch_for(u, fetch_cfg, rules)[0])
+
+        # 详情页渲染按**种子 host** 继承（与 detail_parse 同边界：不做跨 host）。
+        # 同 host 多条种子取 OR：详情 URL 发现后分辨不出来自哪个栏目（现有 detail_parse 也只在
+        # 同 host 内继承），只要该 host 有一条链要渲染详情页，就按渲染抓 —— 宁可多渲染，
+        # 也不要把该渲染的页当静态抓回空壳（那是零产出的静默失败）。
+        _detail_render_hosts: dict[str, bool] = {}
+        for _s in _seeds:
+            _h = extract_host(_s)
+            if not _h:
+                continue
+            _r, _sc = _resolve_fetch_for(_s, fetch_cfg, rules)
+            _detail_render_hosts[_h] = (
+                _detail_render_hosts.get(_h, False) or (bool(_r) and _sc != "list_only"))
+
+        def _detail_render_of(u: str, meta=None) -> bool:
+            # 先按**URL 精确**命中（single_page/api 的种子本身就在详情阶段取；详情阶段的 URL
+            # 也可能恰好是某条入口链接）。命中就用那条的声明，不再走 host 继承 —— host 继承是
+            # 给「运行时发现的详情页」用的，它分辨不出栏目。
+            if _match_url_rule(u, rules) is not None:
+                _r, _sc = _resolve_fetch_for(u, fetch_cfg, rules)
+                return bool(_r) and _sc != "list_only"
+            return _detail_render_hosts.get(extract_host(u), detail_render)
+
+        _list_any_render = bool(render) or any(_list_render_of(s) for s in _seeds)
+        _detail_any_render = any(_detail_render_hosts.values())
         # v0.54：归属源的台账值被 effective_source **静默并进 parse**（见 access.effective_source）
         # → 引擎看到的 rules 恒空，试抓面板会把站点来的值当「源级配置」。取运行源上的出处痕迹补正。
         parse_prov = source.get("_parse_from")
@@ -1805,6 +1891,9 @@ async def run_crawl(
                 if _quota_stopped():
                     break
                 eff = _resolve_parse_for(seed, parse_cfg, rules)
+                # v0.88：本条种子的生效渲染（URL 规则恒优先于站点档）。本分支串行，
+                # 无需重推窗口 —— 整条链逐页带着同一个 render 走。
+                _seed_render = bool(_resolve_fetch_for(seed, fetch_cfg, rules)[0])
                 if preview:  # 试抓诊断：本条种子的解析来自站点规则还是源级（正式 run 不记）
                     _note_parse_used(stats, seed, "list", parse_cfg, eff, _match_rule_for(seed, rules), parse_prov)
                 # 列表页预算**随本条种子的解析**（v0.58，行为键随 override）：入口链接 override 声明的
@@ -1855,7 +1944,12 @@ async def run_crawl(
                     elif post_req is not None:
                         req = post_req  # 无 {n} 占位的 POST 接口：整条链都是同一个请求体
                     try:
-                        status, body = await _get(page, request=req)
+                        # v0.88：入口链接级渲染覆盖 —— 本条种子的整条链（含续链页）用同一
+                        # 生效 render。未声明覆盖的源 `fetch_overridden` 为假 → 不传 kwarg，
+                        # 与历史逐字节一致（注入的单参 fetch 桩也不会被打挂）。
+                        status, body = await _get(
+                            page, request=req,
+                            render=_seed_render if fetch_overridden else None)
                     except AntiCrawlBlocked:
                         raise
                     except Exception as e:
@@ -2218,7 +2312,9 @@ async def run_crawl(
                     return post_req if (post_req is not None and u in seed_set) else None
 
                 await _fetch_window("列表页", _lp_feed, _lp_consume, _lp_can_launch,
-                                    request_of=_lp_request_of if post_req else None)
+                                    request_of=_lp_request_of if post_req else None,
+                                    render_of=_list_render_of if fetch_overridden else None,
+                                    window=_window_for(_list_any_render) if fetch_overridden else None)
             detail_urls = collected
     
         elif src_type == "sitemap":
@@ -2377,7 +2473,9 @@ async def run_crawl(
                 emit_log("INFO", f"整站 [{pages}/{max_pages}] depth={depth} {url} content={len(text)} 发现链接 {discovered}")
                 return True
 
-            await _fetch_window("整站", _ws_feed, _ws_consume, _ws_can_launch)
+            await _fetch_window("整站", _ws_feed, _ws_consume, _ws_can_launch,
+                                render_of=_list_render_of if fetch_overridden else None,
+                                window=_window_for(_list_any_render) if fetch_overridden else None)
     
         else:
             raise ValueError(f"不支持的采集源类型: {src_type}")
@@ -2773,7 +2871,9 @@ async def run_crawl(
         # 默认（render_scope="all"）两者恒等于实例口径 → 行为与历史逐字节一致。
         await _fetch_window("详情页", _detail_feed, _detail_consume, _detail_can_launch,
                             render=detail_render_override,
-                            window=_window_for(detail_render))
+                            window=_window_for(_detail_any_render if fetch_overridden
+                                               else detail_render),
+                            render_of=_detail_render_of if fetch_overridden else None)
     
         emit_log("INFO", f"爬取完成: 源={source.get('id')} 产出 {len(items)} 条")
         if stats is not None and stats.get("quota_hit"):
@@ -2809,7 +2909,10 @@ async def run_crawl(
     finally:
         if own_fetcher:
             # P3 诊断信号：请求了渲染但实际降级 httpx（预览 0 命中归因 render_degraded 用）
-            if render and getattr(fetcher, "render_degraded", False):
+            # v0.88：实例级 render 关、但入口链接覆盖打开了渲染时，也得记 —— 判据改成
+            # 「实例要渲染 **或** 本次真的发起过渲染页」（stats.render_used 在发起处置位）。
+            if (render or (stats or {}).get("render_used")
+                    or _fetch_override_declared) and getattr(fetcher, "render_degraded", False):
                 if stats is not None:
                     stats["render_degraded"] = True
                 # 补一条过程日志（此前只在 python logger 打 WARN，预览面板看不到）：

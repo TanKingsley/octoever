@@ -309,7 +309,7 @@ meta 表：`crawl_versions`（不可变快照）、`crawl_runs`（任务行，�
 
 | 项 | 状态 | 结论 / 边界 |
 |---|---|---|
-| 入口链接级渲染 `fetch_override` | ❌ 未做（2026-09-24 复核仍准确） | `_URL_EDITABLE_KEYS` 无此键、全仓零命中。白名单**只有 `render`/`render_scope`**，不塞 `parse_override`；详情页仅同 host 继承；站点档案要标出「本条有渲染覆盖」；不触发重审批。引擎按**链分组**（a）推荐，逐页判定（b）不推荐（破坏「渲染页不进并发窗口」）。约 3.5~4.5 人日，**有实站再动** |
+| 入口链接级渲染 `fetch_override` | ✅ 已落地（2026-10-25，O-5，保守接线） | 白名单**只有 `render`/`render_scope`**，不塞 `parse_override`；🔴 `render:""`=**显式关闭** ⇒ 判定用键存在性；详情页按**种子 host** 继承（跨 host 不继承）；站点档案行有「渲染覆盖」徽标；不触发重审批。⚠️ 窗口=**任一链要渲染则该阶段整段串行**，未做按链分组（留二期）。方案与偏离见 `archive/crawl-per-link-render-plan.md` §9；观感/真站点未验（#272） |
 | handoff（采集→提取） | ✅ 各批已落（2026-10-22），但**文件头仍写「待开工」** | D2-a/D1-a/D2-b/D1-b/D1-c/D3-a/D3-b 全落；触发 = 真新增 >0 + 有快照 + 有 landing 消费方；默认 `recrawl` 行为逐字节不变。未做：结果表已有重复的处理 UI、真实 MySQL 上前缀索引/LONGTEXT 实测、`content_crypt` 解密分支用例、D4（链路告警文案+差异快照） |
 | POST 列表接口 | ✅ 已落（v0.67 / `014b138`） | 键 = `request_method`+`request_body`（同时声明才算）；body 的 `{n}` 驱动翻页、种子恒定；两键进 `_RUNTIME_ONLY_PARSE_KEYS`（可能带 token，不进跨站快照）；合规探针同步 POST。**仍不覆盖**：点击驱动翻页、POST+Playwright、multipart、把密钥放请求体 |
 | 选择器「验一下」 | ✅ 已实施（2026-10-24） | `POST /crawl/verify-selectors`；三态；零阻断权；缓存命中不记限流；显式按钮、不挂 watch。**未验**：真站点/浏览器观感（登记在 `pending-browser-verification.md`） |

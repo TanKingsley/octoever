@@ -241,6 +241,10 @@
                 <span v-if="(u.col_type || '').trim()" class="tag u-col" :title="'栏目类型：' + u.col_type">{{ u.col_type }}</span>
                 <!-- v0.49.1 入口链接级解析覆盖徽标：该链接带独立解析（覆盖站点默认），可一眼识别非常规模板入口 -->
                 <span v-if="poSummary(u)" class="tag u-po" :title="'该链接有独立解析覆盖（覆盖站点解析默认）：' + poSummary(u)">解析覆盖</span>
+                <!-- v0.88 渲染覆盖徽标（治理面）：站点关了渲染、某条链接却开浏览器 —— 不标出来，
+                     事后排查「这站明明关了为什么还有浏览器在跑」会非常难。 -->
+                <span v-if="fetchSummary(u)" class="tag u-fetch"
+                      :title="'该链接有独立渲染覆盖（覆盖站点访问风控）：' + fetchSummary(u)">渲染覆盖</span>
               </div>
               <div class="ds-url-sub">
                 <span class="muted" v-if="u.url_desc">{{ u.url_desc }}</span>
@@ -649,11 +653,21 @@ function poSummary(u) {
   return p.join('、')
 }
 
+/* v0.88 渲染覆盖摘要（行徽标）：空串 = 没声明（继承站点档，不显示徽标）。
+   🔴 判据必须是**键在不在**：`render:''` 是显式关闭，`if (!f.render)` 会把它当成"没声明"
+   ⇒ 徽标消失、治理面再也看不出这条链接在跑静态。 */
+function fetchSummary(u) {
+  const f = u && u.fetch_override
+  if (!f || typeof f !== 'object' || !('render' in f)) return ''
+  if (!f.render) return '关闭渲染'
+  return f.render_scope === 'list_only' ? '渲染·仅列表页' : '渲染·全部页面'
+}
+
 /* ── 行内/顶部直接编辑（2026-09-08 取代居中弹窗）── */
 const isRowEditing = u => !!(urlEdit.value && urlEdit.value.id && u && urlEdit.value.id === u.id)
 function cancelUrlEdit() { urlEdit.value = null; urlMissing.value = '' }
 function openAddUrl() {
-  urlForm.value = { url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '', col_type: '', parse_override: lpBlank() }
+  urlForm.value = { url: '', url_desc: '', url_type: 'list', enabled: true, template_id: '', remark: '', col_type: '', parse_override: lpBlank(), fetch_override: {} }
   urlMissing.value = ''
   clearCascadeNote()
   urlEdit.value = { id: '' }          // 顶部新增卡
@@ -662,7 +676,10 @@ function openAddUrl() {
 function editUrl(u) {
   urlForm.value = { url: u.url || '', url_desc: u.url_desc || '', url_type: u.url_type || 'list', enabled: !!u.enabled,
                      template_id: (u.template_id || '').trim(), remark: (u.remark || '').trim(),
-                     col_type: (u.col_type || '').trim(), parse_override: lpFill(u.parse_override) }
+                     col_type: (u.col_type || '').trim(), parse_override: lpFill(u.parse_override),
+                     /* 渲染覆盖（v0.88）：空对象 = 继承站点档。⛔ 别省成 undefined —— 下拉的
+                        getter 读 undefined 与 {} 等价，但保存时显式空对象才是"清除覆盖"的写法。 */
+                     fetch_override: (u.fetch_override && typeof u.fetch_override === 'object') ? { ...u.fetch_override } : {} }
   urlMissing.value = ''
   clearCascadeNote()
   urlEdit.value = { id: u.id }        // 该行下方展开

@@ -227,14 +227,16 @@
   走 `POST /crawl/verify-selectors`（复用试抓预览的样本页与 `parser.count_matches`），三态
   「命中 N / 0 命中 / 选择器无效」，零阻断权。方案与实施记录见 **`docs/archive/crawl-selector-verify-plan.md`**。
   ⚠️ 浏览器端观感仍是未验项（`docs/pending-browser-verification.md`）。
-- **渲染（`fetch.render`）不能按入口链接粒度配置**（2026-09-13 记录，用户问「入口链接是不是也能选渲染」）。
-  现状**不能**：`render`/`render_scope` 属 `_TRANSPORT_KEYS`（B 轮**上收站点**），入口链接行只有
-  `parse_override`（v0.58 下沉的是**解析**）。且「采集源级」那个开关对**已归属**源是摆设（`linkLocked` 灰 +
-  `_strip_transport` 剥离），真正生效的只有站点档与**未归属**源。缺口成立的两个旁证：① 湖北
-  `gat.hubei.gov.cn` 同域名下 JSON 栏目 + HTML 栏目（v0.58 已为解析做了 URL 级分流，渲染没跟上）；
-  ② **拆源绕不过去**（传输键站点权威，同站两源共享一份 `access`）。方案见
-  **`docs/archive/crawl-per-link-render-plan.md`**（URL 行新增 `fetch_override`，白名单只 `render`/`render_scope`；
-  引擎按链分组跑；~3.5–4.5 人日，**建议有实站再动**）。
+- ✅ **渲染（`fetch.render`）可按键入口链接粒度配置 → 已实施**（2026-10-25，O-5，保守接线）。
+  **下面是记录当时的现状，留作决策痕迹**：那时 `render`/`render_scope` 属 `_TRANSPORT_KEYS`（B 轮**上收站点**），
+  入口链接行只有 `parse_override`（v0.58 下沉的是**解析**）。且「采集源级」那个开关对**已归属**源是摆设
+  （`linkLocked` 灰 + `_strip_transport` 剥离），真正生效的只有站点档与**未归属**源。缺口成立的两个旁证：
+  ① 湖北 `gat.hubei.gov.cn` 同域名下 JSON 栏目 + HTML 栏目（v0.58 已为解析做了 URL 级分流，渲染没跟上）；
+  ② **拆源绕不过去**（传输键站点权威，同站两源共享一份 `access`）。
+  **落地形态**：URL 行新增 `fetch_override`（白名单只 `render`/`render_scope`），引擎逐 URL 决定是否渲染；
+  任一链要渲染则**该阶段整段串行**（按链分组与窗口重推留二期）。方案与实施记录见
+  **`docs/archive/crawl-per-link-render-plan.md` §9**。
+  ⚠️ 浏览器观感与真实站点**零验证**（验证债 #272）。
 - ✅ **列表接口是 POST 的站点不支持 → 已修**（v0.67 / `014b138`，2026-09-24 追记）。
   下面是**记录当时的现状与判据**，留作决策痕迹 —— **「缺的只是用 POST 去拿」这句已经不成立**：
   `crawl/engine.py::resolve_post_request`（`:509`）落地了直连 POST，配置键 = `request_method` + `request_body`

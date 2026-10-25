@@ -236,6 +236,22 @@ export const useDataSourceStore = defineStore('dataSources', () => {
   /* 向导保存用：按差异静默同步入口链接（对 existing 与 links 做增删改 diff）。
      links=当前表单行[{id?, url, url_desc, url_type, enabled}]；existing=原站点 urls（含 id）。
      单条失败不中断，全部完成后统一 reload；返回失败明细 [{url, reason}] 供 toast 承接。 */
+  /* v0.88 入口链接级渲染覆盖的**前端白名单**（与后端 `_normalize_url_fetch` 逐键同口径）。
+     🔴 `render:''` 是合法值（显式关闭）⇒ 只按键归一，⛔ 不剔空串 —— 与 parse 的 lpClean 相反。 */
+  function fetchClean(v) {
+    const f = (v && typeof v === 'object') ? v : {}
+    const out = {}
+    if ('render' in f) {
+      const r = String(f.render || '').trim().toLowerCase()
+      if (r === '' || r === 'playwright') out.render = r
+    }
+    if ('render_scope' in f) {
+      const s = String(f.render_scope || '').trim().toLowerCase()
+      if (s === 'all' || s === 'list_only') out.render_scope = s
+    }
+    return out
+  }
+
   async function syncUrls(dsId, links, existing = []) {
     const failures = []
     const cur = links || []
@@ -262,7 +278,9 @@ export const useDataSourceStore = defineStore('dataSources', () => {
       // 形态做 diff（空白不误触发）。
       const body = { url: (u.url || '').trim(), url_desc: u.url_desc || '', url_type: u.url_type || 'list',
                      enabled: u.enabled !== false, template_id: (u.template_id || '').trim(), remark: (u.remark || '').trim(),
-                     col_type: (u.col_type || '').trim(), parse_override: lpClean(u.parse_override) }
+                     col_type: (u.col_type || '').trim(), parse_override: lpClean(u.parse_override),
+                     /* v0.88：空对象=清除（后端 update 弹键 / add 不落键），与「继承站点默认」等价 */
+                     fetch_override: fetchClean(u.fetch_override) }
       if (!body.url) { failures.push({ url: '', reason: '种子 URL 为空' }); continue }
       // v0.50.1 解析结构自检兜底（调用方一般已前置拦；这里保证任何入口都不把缺参覆盖写进库）
       const it = lpSaveIssues(u.parse_override)
@@ -272,7 +290,8 @@ export const useDataSourceStore = defineStore('dataSources', () => {
         if (old.url !== body.url || (old.url_desc || '') !== body.url_desc || (old.url_type || '') !== body.url_type
             || !!old.enabled !== !!body.enabled || (old.template_id || '') !== body.template_id || (old.remark || '') !== body.remark
             || (old.col_type || '') !== body.col_type
-            || JSON.stringify(lpClean(old.parse_override)) !== JSON.stringify(body.parse_override)) {
+            || JSON.stringify(lpClean(old.parse_override)) !== JSON.stringify(body.parse_override)
+            || JSON.stringify(fetchClean(old.fetch_override)) !== JSON.stringify(body.fetch_override)) {
           await call(body, u.id)
         }
       } else {

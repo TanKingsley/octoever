@@ -41,6 +41,19 @@
         <ColTypeField v-model="form.col_type" :options="colOptions" placeholder="如：经济（可留空）" />
       </div>
       <div class="form-group">
+        <label class="form-label"><span>渲染方式</span>
+          <span class="form-hint" style="font-weight:400;display:inline">覆盖站点风控；仅本链接</span>
+        </label>
+        <!-- v0.88 入口链接级渲染覆盖：存成 fetch_override（后端只收 render/render_scope）。
+             「继承站点默认」= 不发该键（逐字节沿用站点档），这是默认档，⛔ 别把空对象当"关闭"。 -->
+        <select class="form-select" v-model="renderMode" title="该入口链接的渲染方式：继承站点默认 / 关闭 / 全部页面（列表+详情）/ 仅列表页">
+          <option value="">继承站点默认</option>
+          <option value="off">关闭渲染（静态抓取）</option>
+          <option value="all">全部页面（列表 + 详情）</option>
+          <option value="list_only">仅列表页</option>
+        </select>
+      </div>
+      <div class="form-group">
         <label class="chk-row"><input type="checkbox" v-model="form.enabled" /> 启用</label>
       </div>
     </div>
@@ -68,4 +81,22 @@ const props = defineProps({
 })
 /* missing 为字符串时展示就地文案（URL 非空但非法，如非 http(s)） */
 const missingText = computed(() => (typeof props.missing === 'string' ? props.missing : ''))
+
+/* 渲染方式（fetch_override）——**一个下拉映射整个块**，因为它只有三种"有效形态"：
+   继承（键不写）/ 关（render:''）/ 开（render:'playwright' + render_scope）。
+   🔴 `render:''` 与"没声明"不是一回事：前者是显式关闭（站点开着渲染时也静态），
+   后者是继承站点档。写成 `if (!f.render) → 继承` 会把"关闭"永远存不进去。 */
+const renderMode = computed({
+  get() {
+    const f = props.form.fetch_override
+    if (!f || typeof f !== 'object' || !('render' in f)) return ''
+    if (!f.render) return 'off'
+    return f.render_scope === 'list_only' ? 'list_only' : 'all'
+  },
+  set(v) {
+    if (!v) props.form.fetch_override = {}
+    else if (v === 'off') props.form.fetch_override = { render: '' }
+    else props.form.fetch_override = { render: 'playwright', render_scope: v }
+  },
+})
 </script>

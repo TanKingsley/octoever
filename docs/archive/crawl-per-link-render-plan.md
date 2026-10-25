@@ -1,12 +1,13 @@
 # 入口链接级渲染开关（逐 URL `render`）—— 方案 · 待办
 
-> 状态：**方案已出、暂不实施**（2026-09-13 定稿）｜需求来源：2026-09-13 用户问「站点的入口链接是不是也可以选择是否 playwright 渲染，而不只是站点或采集源」。
+> 状态：**✅ 已落地（保守接线，2026-10-25）**｜需求来源：2026-09-13 用户问「站点的入口链接是不是也可以选择是否 playwright 渲染，而不只是站点或采集源」。
 >
-> ✅ **复核结论（2026-09-24）：这条状态行仍准确，真·待办。**
-> `crawl/data_source_store.py:114` 的 `_URL_EDITABLE_KEYS` **仍无 `fetch_override`**（与 §1 引的现状逐字一致），
-> 全仓 `fetch_override` **零命中**、`crawl/access.py` 无 `_resolve_fetch_for`。
-> ⇒ **别把它当"漏更的状态行"去改**（同 `docs/archive/crawler-capability-report.md` §9 的口径）。
-> 现状答案：**不能** —— 渲染是站点权威传输键，入口链接级只有解析覆盖（`parse_override`）。本文是把「能不能加」展开成方案。
+> **落地口径**：配置层 + 规则层 + 引擎最严接线 —— 按 URL 决定渲不渲；**任一链要渲染则该阶段整段串行**，
+> **不做** §4.4-a 的按链分组与窗口重推（浏览器池 / 限速 / 反爬共享状态不动）。
+> 单测：`tests/test_crawl_per_link_render.py`（20 条）。**实施记录与实际偏离见 §9**。
+> ⚠️ 浏览器观感与真实站点**零验证**（验证债见 `docs/pending-browser-verification.md`）。
+>
+> ~~2026-09-24 复核：`fetch_override` 全仓零命中、本文为真·待办~~ —— **已过期**，仅留作决策痕迹。
 
 ## 0. 一句话
 
@@ -119,3 +120,41 @@ v0.58 做的 URL 级真分流，下沉的**只有解析**。两者被刻意切�
 6. 渲染组与静态组同轮跑 → 静态组仍拿到并发窗口；渲染页单飞（浏览器池不被并发打爆）。
 7. 跨站装配源（`parse_from_ledger=true`）路径同样生效（§4.2 的漏改点）。
 8. 站点档案入口链接列表能看出「本条有渲染覆盖」。
+
+## 9. 实施记录（2026-10-25，保守接线）
+
+**已落地**：配置层（`fetch_override` 白名单 + 三条写路径）→ 规则层（`_url_override_rules` 带 `fetch` 子块，
+`_rules_of` 收 fetch-only 规则）→ 引擎（`_resolve_fetch_for` / `_list_render_of` / `_detail_render_of`，
+`_fetch_window(..., render_of=...)` 逐 URL 求值，`stats["render_used"]`）→ 预览回显 → 前端（入口链接
+「渲染方式」4 档下拉 / 列表行「渲染覆盖」徽标 / 预览面板「静态 · 已渲染 · 渲染已降级」）。
+
+### 9.1 与方案的偏离（两处，都是刻意的）
+
+1. **`_resolve_fetch_for` 落在 `engine.py`，不是 `access.py`** —— 它依赖 engine 的 `_match_url_rule`；
+   放 `access.py` 会让 `access → engine` 成环。规则构造仍在 `access.py`（`_url_override_rules`），
+   求值在 `engine.py`。
+2. **并发窗口用「本阶段整段串行」，未做 §4.4-a 按链分组** —— 列表阶段 `_list_any_render`、
+   详情阶段 `_detail_any_render` 任一为真 ⇒ 该阶段窗口 = 1。**§8 第 6 条（渲染组与静态组同轮、
+   静态组仍拿满并发）因此不成立**，是本轮有意不做的部分；不做分组是为了避开浏览器池 / 限速 /
+   反爬共享状态的重推风险。
+
+### 9.2 方案未写、实施中必须守的两条
+
+- 🔴 **`render=""` 是合法值**（显式关闭），判定必须用**键存在性**（`"render" in f`）而不是真值 ——
+  否则站点档开着时会被 `or` 吞回去，「关闭」永远存不进去。`_normalize_url_fetch` 与前端
+  `renderMode` computed 两处都按这个口径写。
+- 🔴 **`_rules_of` 必须收只带 `fetch` 的规则**（`parse` 可以空）—— 否则「只改渲染不改解析」的
+  规则被静默滤掉，功能看着配了、实际不生效。
+
+### 9.3 其他实际口径
+
+- 详情页渲染继承：先按 URL 精确命中规则；未命中则按**种子 host** 继承（同 host 取 OR，跨 host 不继承）。
+- 预览：`_preview_run_source` 把种子生效 render 提回 `fetch.render`，使限流桶 / 缓存 key / 超时墙 /
+  归因口径与真实渲染方式一致；响应新增 `render_used` / `render_degraded`。
+- 存量源零变化：没有 `fetch_override` 的源不传 `render_of`，`_get` 仍走单参路径（单参测试桩不被挂）。
+
+### 9.4 验证
+
+- `tests/test_crawl_per_link_render.py` **20 passed**（含端到端 `RenderSpyFetcher`）。
+- 受影响既有后端测试 468 passed；preview + per-link 复跑 58 passed；前端 vitest 320 passed；build 通过。
+- ⚠️ **浏览器观感、真实站点、真渲染效果一次未验** ⇒ 已登记验证债。

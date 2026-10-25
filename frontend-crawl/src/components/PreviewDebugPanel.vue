@@ -56,6 +56,17 @@
             </div>
             <div v-if="result" class="pd-stage-stat">
               <span><b>{{ result.fetched }}</b> 次抓取</span><i></i><span><b>{{ result.count }}</b> 条命中</span>
+              <!-- v0.88：本次**实际**有没有走浏览器（服务端 stats.render_used / render_degraded）。
+                   入口链接级覆盖让「配置写的是静态、这条链接其实在渲染」成为常态 —— 不显示实际值，
+                   用户只能按站点档猜，与「界面说的和实际跑的不一致」同罪。 -->
+              <span v-if="result.render_used || result.render_degraded" class="pd-render"
+                    :class="{ degraded: result.render_degraded, render: result.render_used && !result.render_degraded }"
+                    :title="result.render_degraded
+                      ? '本次请求了浏览器渲染，但环境未安装 playwright，已降级为静态抓取（JS 动态页只会拿到空壳源码）'
+                      : '本次实际用浏览器加载后取帧（入口链接级渲染覆盖或站点访问风控声明）'">
+                {{ result.render_degraded ? '渲染已降级' : '已渲染' }}
+              </span>
+              <span v-else class="pd-render" title="本次全部请求走静态抓取（httpx，不执行页面 JS）">静态</span>
               <span v-if="result.cached" class="pd-cached" title="同「租户+用户+URL+解析规则+渲染方式」5 分钟内命中快照缓存，未重抓目标页；点右上「重新抓取」可强制真抓一次">· 缓存</span>
             </div>
           </div>

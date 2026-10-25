@@ -32,7 +32,8 @@ from .compliance import run_auto_check
 from .data_source_store import get_data_source_store
 from .detect import analyze as detect_analyze
 from .detect import recommend_template as detect_recommend
-from .engine import _INCREMENTAL_TYPES, extract_embedded_media, run_crawl
+from .engine import (_INCREMENTAL_TYPES, _resolve_fetch_for, _rules_of,
+                     extract_embedded_media, run_crawl)
 from .fetcher import CrawlFetcher, http_status_hint, legacy_tls_hint
 from .handoff import (
     TRIGGER_RUN_STATUSES,
@@ -1403,12 +1404,21 @@ def _preview_run_source(req: dict, tenant: str) -> dict:
     # 会话凭据仍取表单刚填的（ephemeral 源）；preview 直接 rate_per_min=0 不限速小样本。
     run_source = effective_source(source, tenant)
     force_render = str((req.get("force_render") or "")).strip()
+    run_source = dict(run_source)
+    run_source["fetch"] = dict(run_source.get("fetch") or {})
     if force_render in ("playwright",):
         # 调试期强制覆盖：_TRANSPORT_KEYS 含 render，归属源会被站点档冲成默认空；
         # 此处合并后再置位（浅拷贝，不动站点 access 配置）。
-        run_source = dict(run_source)
-        run_source["fetch"] = dict(run_source.get("fetch") or {})
         run_source["fetch"]["render"] = force_render
+    else:
+        # v0.88 入口链接级渲染覆盖：站点档可能被某条链接声明改掉（关 → 开，或开 → 关）。
+        # 预览只抓本次种子这一页，把**该种子的生效 render** 提回 fetch 上，让限流桶、
+        # 缓存 key、超时墙与 0 命中归因都按真实方式算 —— 否则「链接开了渲染」的预览会
+        # 按静态桶限流、按静态墙 10s 超时（渲染页 10s 常打不完），面板还会说「没请求渲染」。
+        _seed = _preview_seed(run_source)
+        _eff_render, _ = _resolve_fetch_for(_seed, run_source["fetch"], _rules_of(run_source))
+        if _eff_render != str(run_source["fetch"].get("render") or "").strip():
+            run_source["fetch"]["render"] = _eff_render
     # v0.37.2+：browser 预览单页超时地板（当前 60s）。引擎逐页超时 = fetch.timeout（缺省 15s），
     # 慢网/阻塞脚本会让 playwright goto 15s 内到不了 DOMContentLoaded → TimeoutError 整页跳过产出 0。
     # 仅本次探测运行垫高（effective_source 已 deepcopy，不影响站点/源配置）。
@@ -1637,7 +1647,9 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
                 # 超时也可能已抓到列表页(甚至详情页) → 照样给出命中数，别让面板白屏
                 "selector_hits": _preview_selector_hits(_pv_req_parse, stats, _pv_off_keys),
                 "jpage": _preview_jpage(stats),
-                "link_url": _preview_link_url(stats)}
+                "link_url": _preview_link_url(stats),
+                "render_used": bool(stats.get("render_used")),
+                "render_degraded": bool(stats.get("render_degraded"))}
     except Exception as e:  # noqa: BLE001 —— 预览边界：引擎异常统一兜底为可展示的 {ok:False}
         logger.warning(f"试抓预览异常: {type(e).__name__}: {e}")
         return {"ok": False, "message": str(e), "fetched": stats.get("fetched", 0),
@@ -1645,7 +1657,9 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
                 "logs": logs[-50:], "parse_used": stats.get("parse_used") or [],
                 "selector_hits": [],
                 "jpage": None,  # 异常时连 stats 都未必完整，不硬凑（面板按空数组不渲染徽标）
-                "link_url": _preview_link_url(stats)}
+                "link_url": _preview_link_url(stats),
+                "render_used": bool(stats.get("render_used")),
+                "render_degraded": bool(stats.get("render_degraded"))}
     payload = {
         "ok": True,
         "fetched": stats.get("fetched", 0),
@@ -1675,6 +1689,11 @@ async def preview_crawl(req: dict, request: Request, fetch_limit: int = 5):
         # 链接正则落地情况（None = 没配正则）。**实测值**：命名以 matched 为准（去重前的命中数），
         # 面板说「正则抽到 N 条」就念它，别拿 by_regex 去说 —— 后者会被同 URL 去重吃掉。
         "link_url": _preview_link_url(stats),
+        # v0.88 本次**实际**渲染态（引擎按逐 URL 生效值置位）：面板显示「已渲染 / 静态 /
+        # 渲染已降级」。降级 = 请求了浏览器但环境没装 playwright，此时空壳源码的 0 命中
+        # 不该归因到选择器。缓存会带同一份值（缓存 key 含生效 render_mode）。
+        "render_used": bool(stats.get("render_used")),
+        "render_degraded": bool(stats.get("render_degraded")),
     }
     # P3-⑤ 0 命中归因（仅 ok 且 count==0）：面板空态直接展示 diagnosis.message
     if len(items) == 0:

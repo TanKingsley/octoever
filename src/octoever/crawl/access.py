@@ -153,8 +153,9 @@ def _url_override_rules(ds: dict, seeds: list) -> list[dict]:
     """入口链接级解析覆盖（urls[].parse_override）→ **URL 规则**列表（每条命中种子一条）。
 
     对每个种子在站点 urls[] 里找 url **精确相等**的行（trim 后，同 store._url_refs 口径）：
-    该行有非空 parse_override → 发一条 `{urls: [seed], parse: override, origin}`；
-    该行无 override → 不发（该种子落站点解析默认 / 源级兜底）。
+    该行有非空 parse_override **或** fetch_override（v0.88 渲染覆盖）→ 发一条
+    `{urls: [seed], parse, fetch?, origin}`；两者都没有 → 不发（该种子落站点解析默认 / 源级兜底）。
+    `fetch` 只可能带 render / render_scope 两键（写入侧白名单），引擎按 URL 精确命中后整轮优先。
 
     v0.58 之前这里是「整源摊平一份 override」+ 多 seed 不同 → 歧义回退：存储是 URL 精确粒度、
     解析却是整源粒度，粒度错配。后果 = 一条 JSON 栏目的 override 套到同源其余 HTML 种子上
@@ -172,13 +173,21 @@ def _url_override_rules(ds: dict, seeds: list) -> list[dict]:
             if (row.get("url") or "").strip() != su:
                 continue
             po = row.get("parse_override")
-            if isinstance(po, dict) and po:
-                rules.append({
+            po = copy.deepcopy(po) if isinstance(po, dict) and po else {}
+            # 渲染覆盖（v0.88）：白名单已在写入侧收窄（data_source_store._normalize_url_fetch），
+            # 这里原样带出。只有解析覆盖的链接也照样出规则 —— `fetch` 缺键 = 不改渲染。
+            fo = row.get("fetch_override")
+            fo = copy.deepcopy(fo) if isinstance(fo, dict) and fo else {}
+            if po or fo:
+                rule = {
                     "urls": [su],
-                    "parse": copy.deepcopy(po),
+                    "parse": po,
                     # 出处痕迹（供 engine._note_parse_used 回传试抓面板）：本层恒为「入口链接独立解析」
                     "origin": {"site": site_name, "kind": "override"},
-                })
+                }
+                if fo:
+                    rule["fetch"] = fo
+                rules.append(rule)
             break  # 该种子只判一次（DS 内 url 精确去重）
     return rules
 

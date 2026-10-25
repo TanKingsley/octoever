@@ -291,7 +291,9 @@ class CrawlFetcher:
 
         逐次覆盖是为「仅列表页渲染」（`fetch.render_scope="list_only"`）：同一次 run 里
         列表/栏目页走浏览器、详情页回落 httpx，而 `render` 是实例级配置，无法按 URL 分派。
-        只支持「关」——调用方不会用它把静态源临时打开成渲染（那会让 renderer 无谓初始化）。
+        v0.88 起入口链接级渲染覆盖会显式传 `True`（站点档关、单链接开）—— `bool(render)`
+        的判定本来就支持，只是调用方现在真会这么用：`None`=实例配置, `True`=本次渲染,
+        `False`=本次静态。代价是静态源上首次出现渲染链接时 renderer 才惰性初始化（按需）。
 
         `method` / `body`（v0.67 直连 POST 列表接口）：默认 `"GET"` / `None` —— 形参带默认值，
         故 `fetch(url)` 的**调用形态与字节行为逐字不变**（引擎 `_get` 与各注入桩的契约）。

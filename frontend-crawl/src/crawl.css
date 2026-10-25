@@ -1693,6 +1693,15 @@ td .zero{color:var(--c-warning);font-weight:600}
 .pd-stage-stat b{font-size:13px;color:var(--c-text);font-variant-numeric:tabular-nums}
 .pd-stage-stat i{width:3px;height:3px;border-radius:50%;background:var(--c-border)}
 .pd-stage-stat .pd-cached{font-size:11px;color:var(--c-primary);cursor:help;user-select:none}
+/* v0.88 本次实际渲染态（静态 / 已渲染 / 渲染已降级）—— 入口链接级覆盖后「配置说静态、
+   这条链接其实在渲染」是常态，面板必须显示服务端实测值而不是站点档。 */
+.pd-stage-stat .pd-render{font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;
+  color:var(--c-text-muted);border:1px solid var(--c-border)}
+.pd-stage-stat .pd-render.render{color:var(--c-primary);border-color:color-mix(in srgb,var(--c-primary) 35%,transparent);
+  background:color-mix(in srgb,var(--c-primary) 10%,transparent)}
+.pd-stage-stat .pd-render.degraded{color:var(--c-warning-strong,var(--c-warning));
+  border-color:color-mix(in srgb,var(--c-warning) 35%,transparent);
+  background:color-mix(in srgb,var(--c-warning) 12%,transparent)}
 .pd-stage-body{flex:1;min-height:0;overflow:auto}
 /* 命中样例 feed（快照通道接入前的可视化占位语义） */
 .pd-feed-inner{display:flex;flex-direction:column;gap:8px}
@@ -3049,6 +3058,10 @@ td .zero{color:var(--c-warning);font-weight:600}
    徽标取告警琥珀向（与栏目类型 .u-col 的 accent 区分），提示该链接带独立模板。 */
 .ds-url-head .u-po{flex:none;font-size:10.5px;font-weight:600;background:color-mix(in srgb,var(--c-warning) 13%,transparent);
   color:var(--c-warning-strong,var(--c-warning));border:1px solid color-mix(in srgb,var(--c-warning) 30%,transparent);padding:1px 8px}
+/* v0.88 入口链接级渲染覆盖（urls[].fetch_override）：与解析覆盖同形但取主色 ——
+   两个徽标可能同时出现，同色会让「这条改了渲染」被误读成「这条改了解析」。 */
+.ds-url-head .u-fetch{flex:none;font-size:10.5px;font-weight:600;background:color-mix(in srgb,var(--c-primary) 12%,transparent);
+  color:var(--c-primary);border:1px solid color-mix(in srgb,var(--c-primary) 28%,transparent);padding:1px 8px}
 /* UrlLinkEditor 字段网格之下的解析覆盖区块（新增卡 / 行内展开共用） */
 .url-edit-po{margin-top:10px;padding-top:10px;border-top:1px dashed var(--c-border)}
 .po-field .po-head{display:flex;align-items:center;gap:10px}

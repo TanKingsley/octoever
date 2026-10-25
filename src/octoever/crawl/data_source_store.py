@@ -110,8 +110,41 @@ _EDITABLE_KEYS = ("name", "domain", "extra_domains", "unrestricted_domains", "au
 
 # 入口链接可编辑字段（v0.35：+template_id 站点预设模板血缘 / remark 备注；col_type=栏目类型 v0.47；
 # parse_override v0.49.1 = 该入口链接自己的解析覆盖（站点 parse_default 之上的单 URL 定制，
-# 白名单同 _SITE_PARSE_KEYS，规范化走 _normalize_site_parse；空 = 不参与 / 清除）。）
-_URL_EDITABLE_KEYS = ("url", "url_desc", "url_type", "enabled", "template_id", "remark", "col_type", "parse_override")
+# 白名单同 _SITE_PARSE_KEYS，规范化走 _normalize_site_parse；空 = 不参与 / 清除）。
+# fetch_override v0.88 = 该入口链接自己的**渲染**覆盖（站点 access 之上的单 URL 定制，
+# 白名单**只有** render / render_scope；规范化走 _normalize_url_fetch；空 = 不声明 / 清除）。
+# ⚠️ 它与 parse_override 刻意分开：解析与传输是两层语义，混进一个块后人读配置必然误判。
+_URL_EDITABLE_KEYS = ("url", "url_desc", "url_type", "enabled", "template_id", "remark", "col_type",
+                      "parse_override", "fetch_override")
+
+# 入口链接级**传输**可声明键（fetch_override 白名单）。只松渲染两个键 —— rate_per_min /
+# timeout / retry / proxy / proxies / legacy_tls 是站点风控的核心，入口链接一律不许碰
+# （与 B 轮「传输上收站点」的边界，见 access.effective_source）。
+_URL_FETCH_KEYS = ("render", "render_scope")
+
+
+def _normalize_url_fetch(value) -> dict:
+    """入口链接级渲染覆盖（`urls[].fetch_override`）规范化：空/全非法 → `{}`（不落键）。
+
+    🔴 `render` 的**空串是合法值**（= 显式关闭），与 `parse_override` 的剔空口径**相反**：
+    站点档开着渲染、某条链接要静态，只能靠空串表达（缺键 = 继承站点档 = 仍渲染）。
+    非法值（`palywright` 之类）一律丢弃并回落站点档 —— 宁可渲染照旧，也不要一个拼写错误
+    把浏览器打开（同 compliance 对 `fetch.render` 拼写错的告警口径）。
+
+    只收 `_URL_FETCH_KEYS`；其余键静默丢弃，⛔ 别扩大白名单。
+    """
+    if not isinstance(value, dict):
+        return {}
+    out: dict = {}
+    if "render" in value:
+        r = str(value.get("render") or "").strip().lower()
+        if r in ("", "playwright"):
+            out["render"] = r
+    if "render_scope" in value:
+        s = str(value.get("render_scope") or "").strip().lower()
+        if s in ("all", "list_only"):
+            out["render_scope"] = s
+    return out
 
 # 站点 access 块可编辑传输字段（B 轮上收子集 + 顶层 user_agent；health/updated_* 不入白名单——
 # health 由运行时 set_access_health 写，updated_* 由写路径记账）
@@ -648,6 +681,9 @@ class DataSourceStore(TenantConfigStoreMixin):
             po = _normalize_site_parse(item.get("parse_override"))  # 该链接解析覆盖（声明式剔空；结构+行为键可收；空=不参与）
             if po:
                 url_item["parse_override"] = po
+            fo = _normalize_url_fetch(item.get("fetch_override"))  # 该链接渲染覆盖（只收 render/render_scope）
+            if fo:
+                url_item["fetch_override"] = fo
             target.setdefault("urls", []).append(url_item)
             target["updated_at"] = _now_iso()
             cfg[_CONFIG_KEY] = items
@@ -706,6 +742,9 @@ class DataSourceStore(TenantConfigStoreMixin):
                 po = _normalize_site_parse(item.get("parse_override"))  # 该链接解析覆盖（声明式剔空；结构+行为键可收；空=不参与）
                 if po:
                     url_item["parse_override"] = po
+                fo = _normalize_url_fetch(item.get("fetch_override"))  # 该链接渲染覆盖（只收 render/render_scope）
+                if fo:
+                    url_item["fetch_override"] = fo
                 target.setdefault("urls", []).append(url_item)
                 added += 1
             if added:
@@ -787,6 +826,14 @@ class DataSourceStore(TenantConfigStoreMixin):
                         # 该链接解析覆盖（v0.49.1+）：声明式剔空归一（结构+行为键可收），非空落键、空/None 清除；
                         # 单独分支 —— 否则会落进下方 else 被 bool() 兜底烧成 True/False。
                         norm = _normalize_site_parse(patch[k])
+                        if norm:
+                            url_item[k] = norm
+                        else:
+                            url_item.pop(k, None)
+                    elif k == "fetch_override":
+                        # 该链接渲染覆盖（v0.88）：白名单只收 render/render_scope，非空落键、空/None 清除。
+                        # 同 parse_override，必须单独分支（落进 else 会变成布尔 True/False 存进配置）。
+                        norm = _normalize_url_fetch(patch[k])
                         if norm:
                             url_item[k] = norm
                         else:
