@@ -46,6 +46,14 @@ _SCOPE_HINTS = {
     "query": "自然语言问数 / SQL 执行（/api/v1/query、/api/v1/execute、/api/v1/schema）",
 }
 
+#: 界面上显示的中文名。🔴 **只用于显示**：落库、审计、鉴权全部仍走 `id`。
+#: 和 `_SCOPE_HINTS` 一样由服务端下发 —— 前端 ⛔ 别自己拼一份中文对照表。
+_SCOPE_LABELS = {
+    "metrics:read": "指标取数",
+    "assets:read": "资产目录",
+    "query": "问数执行",
+}
+
 
 def normalize_scopes(raw) -> list[str] | None:
     """校验并去重。`None` / 空 ⇒ `None`（= 不限制，落库为 NULL）。"""
@@ -65,8 +73,13 @@ def normalize_scopes(raw) -> list[str] | None:
 
 
 def scope_catalog() -> list[dict]:
-    """给管理界面用的作用域清单。🔴 前端 ⛔ 别硬编码 —— 新增一条时只改这里。"""
-    return [{"id": s, "hint": _SCOPE_HINTS.get(s, "")} for s in ALLOWED_SCOPES]
+    """给管理界面用的作用域清单。🔴 前端 ⛔ 别硬编码 —— 新增一条时只改这里。
+
+    `id` 是对外契约（存库/鉴权/审计），`label` 只给界面显示。两者一起下发，
+    是为了让界面能写中文而又不必自己维护一份对照表（那份表迟早漏一条）。
+    """
+    return [{"id": s, "label": _SCOPE_LABELS.get(s, s),
+             "hint": _SCOPE_HINTS.get(s, "")} for s in ALLOWED_SCOPES]
 
 
 def scope_for_path(path: str) -> str | None:

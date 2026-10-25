@@ -131,6 +131,10 @@ def test_meta_lists_scopes_for_the_create_form(admin_client):
     scopes = r.json()["scopes"]
     assert [s["id"] for s in scopes] == list(ALLOWED_SCOPES)
     assert all(s.get("hint") for s in scopes), "作用域没有说明文字，界面上只剩英文标识符"
+    # 🔴 界面显示中文名：按钮上⛔ 不许直接印 `metrics:read` 这种标识符；
+    #    `id` 仍是落库/鉴权/审计用的契约值（前端提交的也是它）。
+    assert all(s.get("label") for s in scopes), "作用域没有中文名，按钮上会直接显示英文标识符"
+    assert all(s["label"] != s["id"] for s in scopes), "label 回落到 id 等于没做中文"
 
 
 def test_list_includes_metrics_usage_per_key(admin_client):
@@ -310,4 +314,9 @@ MUTATIONS = [
      '        k["usage"] = usage.get(k["id"], {"calls": 0, "failures": 0, "last_at": None})\n',
      '        k["usage"] = {}\n',
      "tests/test_api_key_routes.py::test_list_includes_metrics_usage_per_key"),
+
+    ("K3 作用域中文名不下发（按钮退回英文标识符）",
+     "src/octoever/utils/api_scopes.py",
+     '"label": _SCOPE_LABELS.get(s, s),', '"label": s,',
+     "tests/test_api_key_routes.py::test_meta_lists_scopes_for_the_create_form"),
 ]

@@ -201,6 +201,15 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 .ak-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(158px, 1fr)); gap: 12px; }
 .ak-form-grid .form-input { width: 100%; min-width: 0; }
 .ak-scope-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 2px; }
+/* 作用域 chips：混用 btn-primary（无边框）与 btn-ghost（1px 边框）会让两类按钮
+   差 2px 高、文字基线对不齐 ⇒ 统一盒模型，主色态用透明边框占位。 */
+.ak-scope-chips .btn { display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; line-height: 1.3; }
+.ak-scope-chips .btn-ghost { border-color: var(--border); }
+/* 主操作按钮：图标 + 文字都走 flex 居中。原来直接放在 inline-block 按钮里、
+   图标靠 `vertical-align:middle` 对基线，文字看着不居中。 */
+.ak-submit { display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-width: 104px; padding: 9px 22px; font-weight: 600; line-height: 1.2; flex-shrink: 0; }
 /* 底部动作条：左边说明、右边主按钮。说明与动作同一条基线，比原先「一堵 11px 文字墙」好读。 */
 .ak-form-foot { display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
   margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
@@ -1906,7 +1915,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <button v-for="s in akScopeCatalog" :key="s.id" type="button" class="btn btn-sm"
                 :class="akScopes.includes(s.id) ? 'btn-primary' : 'btn-ghost'"
                 :aria-pressed="akScopes.includes(s.id) ? 'true' : 'false'"
-                :title="s.hint" @click="toggleAkScope(s.id)">{{ s.id }}</button>
+                :title="s.hint" @click="toggleAkScope(s.id)">{{ s.label || s.id }}</button>
             </div>
             <div style="font-size:11px;color:var(--text-dim);line-height:1.6;margin-top:2px">
               {{ akScopes.length ? '这把密钥只能调用所选作用域对应的接口。' : '不选 = 不限制（可调用全部接口）。' }}
@@ -1919,7 +1928,10 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <strong>修改该用户的密码不会使密钥失效</strong>；要一次性作废某人的全部密钥，
               用下表上方的「全部吊销」。
             </div>
-            <button class="btn btn-primary" style="min-width:96px" @click="createApiKey" :disabled="akCreating"><span v-if="akCreating" v-html="Icons.radar"></span>{{ akCreating ? '签发中...' : '签发' }}</button>
+            <button class="btn btn-primary ak-submit" @click="createApiKey" :disabled="akCreating">
+              <span v-if="akCreating" v-html="Icons.radar"></span>
+              <span>{{ akCreating ? '签发中...' : '签发' }}</span>
+            </button>
           </div>
         </div>
 
