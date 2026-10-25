@@ -5,13 +5,14 @@
 > 判当前状态前先实测：`git status` + `git describe --tags`。
 
 **基线**（2026-10-25 实测 `git status` + `git describe --tags`）：
-HEAD = `101f3155`（**未推**）· tag `v0.189.0`（**未推**）；`origin/main` 仍是 `8e4609e2`
-⇒ **全局大屏批 1~7 已在本地提交并打 tag，但没推**。
-🔴 **工作区不干净**：`git status --porcelain` **54 条**（40 改动 / 14 未跟踪，其中含 `data/`）——
-即 P1b/P2a 数据治理、RLS、成本防护、字段标注、ASR、附件、Excel/Word 预览、语音、**数据资产大屏**
-等批**均已落但未提交**。⛔ 别把「工作区干净」当成"没有未提交的活"。
-批 1-7 / 批 1-8 / S13 / O-5 已提交并随 `8e4609e2` 推上 origin/main。
-⛔ `data/` 未跟踪且含真实数据 ⇒ 提交时**别 `git add -A`**。
+HEAD = 最新提交（写这份基线时是 `b9bee6a3`，**未推**；判当前以 `git log --oneline -1` 为准）
+· 当时 `git describe` = `v0.189.0-10-gb9bee6a3`
+⇒ **最新 tag 仍停在 `101f3155`（v0.189.0）**，其后 **10 个提交没有 tag**；
+`origin/main` 仍是 `8e4609e2` ⇒ 这 10 个提交**都没推**。
+工作区：`git status --porcelain` **只剩未跟踪的 `data/`**（含真实数据 ⛔ 不提交）。
+这 10 个提交 = 悬停问句条 / 语音输入（平台级 ASR）/ 资源目录读面 + SDK /
+资产大屏 / Excel+Word 预览 / chatjump ⑤ 判据修正 / nl2sql-eval 与 mcp-ext 两处修复 / 文档与账本。
+🔴 判状态⛔ 别只看 tag：`v0.189.0` 落后 HEAD 十个提交，「有 tag」不等于「都提交了」。
 
 ## 0. 使用纪律
 
