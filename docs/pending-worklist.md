@@ -1,13 +1,16 @@
 # 待办清单（可勾选账本）
 
 > 2026-10-23 建立。**本文件是「要改代码 / 要处置」事项的唯一账本**。
-> 观感类验证债**不抄进来** —— 它们在 `~/.claude/.../memory/pending-browser-verification.md`（编号 1~280）。
+> 观感类验证债**不抄进来** —— 它们在 `~/.claude/.../memory/pending-browser-verification.md`（编号 1~292）。
 > 判当前状态前先实测：`git status` + `git describe --tags`。
 
 **基线**（2026-10-25 实测 `git status` + `git describe --tags`）：
-`origin/main` = HEAD = `8e4609e2`（已推）· tag `v0.188.0`；工作区 = **全局大屏批 1~7 未提交**
-（改 9 个文件 + 新增 `bigscreen.html` / `tests/test_bigscreen_stats.py`）。
-批 1-7 / 批 1-8 / S13 / O-5 均已提交并随 `8e4609e2` 推上 origin/main。
+HEAD = `101f3155`（**未推**）· tag `v0.189.0`（**未推**）；`origin/main` 仍是 `8e4609e2`
+⇒ **全局大屏批 1~7 已在本地提交并打 tag，但没推**。
+🔴 **工作区不干净**：`git status --porcelain` **54 条**（40 改动 / 14 未跟踪，其中含 `data/`）——
+即 P1b/P2a 数据治理、RLS、成本防护、字段标注、ASR、附件、Excel/Word 预览、语音、**数据资产大屏**
+等批**均已落但未提交**。⛔ 别把「工作区干净」当成"没有未提交的活"。
+批 1-7 / 批 1-8 / S13 / O-5 已提交并随 `8e4609e2` 推上 origin/main。
 ⛔ `data/` 未跟踪且含真实数据 ⇒ 提交时**别 `git add -A`**。
 
 ## 0. 使用纪律
@@ -295,8 +298,10 @@
 ## 2.5 平台能力批 1（通用平台补强）
 
 **设计稿**：[`docs/archive/platform-capability-batch1-design.md`](archive/platform-capability-batch1-design.md)。
-来源 = 对照交管大数据平台需求做的能力盘点：只补**换个行业也仍然需要**的通用面，
-⛔ 不做行业专属（GIS 一张图、信控治堵、执法审核等交付项，见设计稿 §7）。
+来源 = 对照交管大数据平台需求做的能力盘点：只补**换个行业也仍然需要**的通用面。
+⛔ **不做行业专属**（GIS 一张图、信控治堵、执法审核等交付项）—— 这条口径记在**本条**，
+⛔ 别去设计稿 §7 里找：那一节列的是「不做列级血缘、不做数仓分层、不自动识别分级」等技术取舍，
+**没有**行业专属项。（旧文写的「见设计稿 §7」指向了不存在的内容，2026-10-25 订正。）
 
 顺序 **1 → 2 → 3 → 4**（2 依赖 1 的资产标识，3 依赖 1 的台账，4 复用 NL2SQL 管线）。
 
@@ -381,9 +386,21 @@
   - ✅ **「按 key 用量面」已于 10-25 落地**（`df6e93d3`，界面中文名见 `42faeeb1`）：
     API Key 管理页每行「近 7 天调用 / 失败」；作用域中文名由服务端 `_meta` 下发
     （前端 ⛔ 不抄对照表），`id` 仍是落库/鉴权/审计契约值。
-  - ⏳ **仍延后两项**：① **结果缓存** —— 键必须含策略指纹 + 角色 + 数据源，
-    否则重演 `_sample_cache`「A 的行喂给 B」；还要连两条失效路径一起设计；
-    ② `assets.list()` 仍未做（要定「资产目录对机器凭据开哪条读路径」，独立决策）。
+  - ✅ **v1.2（10-25）：资源目录机器读面 + SDK 已落**（`GET /api/v1/assets` /
+    `/assets/{id}` / `/assets/{id}/lineage` + `client.assets.list/get/lineage`；
+    `tests/test_assets_api.py` 9 条 + `test_sdk_client.py` 3 条，**12 处变异实测红**）。
+    拍板的岔路：**开新路径，只认 API Key**（人类 JWT 哪怕超管也 403），
+    ⛔ 不是放宽 `/admin/catalog/*` 的角色门 —— 服务账号读目录不必被提权成 admin。
+    - 🔴 **作用域三态各走各的**：人类 JWT → 403 且报错**指路**；API Key 未收窄（NULL）
+      → 放行（「空 = 全权」的既有语义）；收窄但缺 `assets:read` → 403
+      **且 detail 点名缺哪个 scope**（⛔ 不能只判状态码：删掉 `_PATH_RULES` 那行**照样 403**，
+      变成「未映射路径」，只有那句话不同）。
+    - 🔴 `_PATH_RULES` 前缀**不带尾斜杠**（与 metrics 那次同一个坑）；同一行覆盖
+      集合 / 明细 / 血缘三条。路由归 `NON_MODULE_ROUTES`（治理元数据不隶属任何模块）。
+    - 🔴 实现**共用** `admin/asset_catalog.py` + `admin/lineage.py`；⛔ 别复制查询逻辑，
+      否则「消失的表只标 missing 不删行」这类护栏会静默分叉。
+  - ⏳ **仍延后一项**：① **结果缓存** —— 键必须含策略指纹 + 角色 + 数据源，
+    否则重演 `_sample_cache`「A 的行喂给 B」；还要连两条失效路径一起设计。
 - ⚠️ **本文件原来的 13 处变异是手工跑的、没有 `MUTATIONS` 表**；新增 6 条已入表。
   下次动 `routes_metrics.py` 别把那 13 条当成已有装置。
 - 🔴 **同轮修了一处既有红**：`/api/v1/column-annotations`、`/api/v1/rls` 未登记进
@@ -407,6 +424,8 @@
 - 装置：`tests/test_sample_governance.py` 8 条 + 8 变异（含「执行的是注入后的 SQL」）。
 - ⚠️ **`assets:read` 那条不是漏洞**：`/admin/catalog/*` 走 `_require_admin`，
   scope 只收窄不放宽 ⇒ 只为「让 scope 有用」放宽角色门是反模式。**结论：不改代码，只补文档。**
+  - ✅ **10-25 续**：这条结论**仍然成立**（管理端点的角色门一个字没动）。
+    机器凭据的那条读路径是**新开的** `/api/v1/assets/*`，见上面批 1-4 v1.2。
 - 📌 **待确认（写成结论，别当待修）**：`/schema/preview` 与 `/schema/profile` 都没有
   `require_permission`（整个 `routes_query.py` 只有 `:1423` 一处）⇒ 任何已认证用户
   可内省任意表结构。可能**本来就是设计**（viewer 要能看表结构）；补齐前先确认，
@@ -465,7 +484,7 @@
 
 ---
 
-### [x] 批 1-7 操作审计「板块 + 配色」扩容（2026-10-25）—— ✅ 已落（未提交）
+### [x] 批 1-7 操作审计「板块 + 配色」扩容（2026-10-25）—— ✅ 已落（提交 `664ead2e`）
 
 用户中心 → 操作审计。原先 7 个板块、颜色是纯手工字典 ⇒ 新功能上线后动作
 **一律落「其他」并渲染成灰**，看着像分类失败。本批：
@@ -489,7 +508,7 @@
   asset/eval/governance/portal 用例共 221 条全绿。
 - 📌 观感债 **#262**（板块顺序 / 徽章配色 / 深浅主题），⛔ 未验不说已验。
 
-### [x] 批 1-8 平台配置 tab（提示词灰度搬家）（2026-10-25）—— ✅ 已落（未提交）
+### [x] 批 1-8 平台配置 tab（提示词灰度搬家）（2026-10-25）—— ✅ 已落（提交 `b4ac57f7`）
 
 用户指出「提示词灰度放在空间管理里不太合适」⇒ 新建 **用户管理 → 平台配置**（`tab==='config'`，
 仅超管）。定位：**平台级、跨空间**的发布/开关都归这屏；空间管理只留租户 CRUD。
@@ -506,7 +525,7 @@
 
 ---
 
-### [x] 全局大屏（全模块）批 1 —— ✅ 已落（2026-10-25，未提交）
+### [x] 全局大屏（全模块）批 1 —— ✅ 已落（2026-10-25，提交 `101f3155` / `v0.189.0`）
 
 独立投屏页 `/bigscreen`（空间管理员看本空间）+ 单 BFF `GET /api/v1/stats/bigscreen`。
 
@@ -521,7 +540,7 @@
 - [x] 装置：`tests/test_bigscreen_stats.py`（6 条 / 变异 5/5 红）+ 模板切片真编（M18 红）。
 - [ ] 🔴 **浏览器验收**：已登记 [[pending-browser-verification]] #273，⛔ 别写成已验。
 
-### [x] 全局大屏（全模块）批 2 —— ✅ 已落（2026-10-25，未提交）
+### [x] 全局大屏（全模块）批 2 —— ✅ 已落（2026-10-25，提交 `101f3155` / `v0.189.0`）
 
 - [x] 后端新增四块：`assets`（资产台账）、`audit`（今日操作）、`datasource`（数据源心跳）、
       `quality`（问答正确率）。共 **10 块**。质量块**挂在 `nl2sql` 模块门下**（模块没开就一起降级），
@@ -534,7 +553,7 @@
       模板切片/`_html_exprs` 闸门 66 条全绿；`test_module_routes_coverage.py` 13 条全绿。
 - [ ] 🔴 **浏览器验收**：已登记 [[pending-browser-verification]] **#274**，⛔ 别写成已验。
 
-### [x] 全局大屏（全模块）批 3 —— ✅ 已落（2026-10-25，未提交）
+### [x] 全局大屏（全模块）批 3 —— ✅ 已落（2026-10-25，提交 `101f3155` / `v0.189.0`）
 
 - [x] 后端新增 `semantic` 块（语义层规模 + **累计**命中），共 **11 块**；与 `quality` 一样挂在
       `nl2sql` 模块门下。🔴 必须 `ensure_loaded()` —— `SemanticStore` 懒加载，漏了就是永远
@@ -549,7 +568,7 @@
       `tests/test_bigscreen_stats.py` **9 条 / 变异 9 条**。
 - [ ] 🔴 **浏览器验收**：已登记 [[pending-browser-verification]] **#275**。
 
-### [x] 全局大屏（全模块）批 4 —— ✅ 已落（2026-10-25，未提交）
+### [x] 全局大屏（全模块）批 4 —— ✅ 已落（2026-10-25，提交 `101f3155` / `v0.189.0`）
 
 - [x] 面板 6 → **8 个**（4 列 × 2 行）：新增「语义命中 · Top 指标（累计次数）」
       与「资产治理 · 缺项（条）」。
@@ -561,7 +580,7 @@
       **变异 10 条**（新增 M10 治理去租户过滤，实测红）。
 - [ ] 🔴 **浏览器验收**：已登记 [[pending-browser-verification]] **#276**。
 
-### [x] 全局大屏（全模块）批 5 —— ✅ 已落（2026-10-25，未提交）
+### [x] 全局大屏（全模块）批 5 —— ✅ 已落（2026-10-25，提交 `101f3155` / `v0.189.0`）
 
 - [x] 面板 8 → **10 个**（4 列 × 3 行）：新增「提取任务 · 状态分布（个）」
       与「智能体未完成原因 · 近 24h（轮）」。两行业务量 / 能力与治理之后，第三行
@@ -579,15 +598,15 @@
       **10 条 / 变异 12 条**；模板切片 66 条全绿；内联 `setup()` `node --check` 通过。
 - [ ] 🔴 **浏览器验收**：已登记 [[pending-browser-verification]] **#277**。
 
-### [x] 全局大屏（全模块）批 6 —— ✅ 已落（2026-10-25，未提交）
+### [x] 全局大屏（全模块）批 6 —— ✅ 已落（2026-10-25，提交 `101f3155` / `v0.189.0`）
 
 - [x] **投屏轮播**（纯前端，后端零改动）：10 块按 5 块一页分成「业务」与「治理与运行」，
       开启后一次只显示一页（3 块并排 + 2 块横跨），每块约为静态模式的 1.5 倍高；
       自动翻页，页头显示「轮播 · 业务 Ns」。
-- [x] **每页时长可配**（2026-10-25 用户要求：默认改 **10s** 且可调）：
+- [x] **每页时长可配**（2026-10-25 用户要求：默认 **15s** 且可调）：
       页头轮播开启后出现「每页 [5/10/15/20/30/60 秒]」选择器，改档**当场**按新时长重新计时；
       选择存本机 `localStorage`（`octoever.bigscreen.rotateSeconds`，读时校验档位合法、
-      存储不可用/被清掉一律回落 10s）。🔴 倒计时读 `rotateSeconds`，⛔ 别再写回常量。
+      存储不可用/被清掉一律回落 15s）。🔴 倒计时读 `rotateSeconds`，⛔ 别再写回常量。
 - [x] 🔴 **默认开**（2026-10-25 用户拍板；此前默认关）：投屏场景下一屏只放 5 块、
       字图更大；取消勾选 ⇒ 两页都显示，布局与批 5 逐字一致（静态查看用）。
       ⛔ **别擅自改回默认关** —— 这是用户明确要的默认值。
@@ -605,7 +624,7 @@
 - [ ] 🔴 **浏览器验收**：已登记 [[pending-browser-verification]] **#278**（轮播本体）与
       **#280**（时长可配 + 持久化，纯前端 ⇒ 无行为级 pytest 判据）。
 
-### [x] 全局大屏（全模块）批 7 —— ✅ 已落（2026-10-25，未提交）
+### [x] 全局大屏（全模块）批 7 —— ✅ 已落（2026-10-25，提交 `101f3155` / `v0.189.0`）
 
 **受众拍板 = 开放给空间内登录用户**（用户 2026-10-25 选择，备选是「保持仅管理员」）。
 
@@ -627,6 +646,31 @@
 - [ ] 🔴 **浏览器验收**：已登记 [[pending-browser-verification]] **#279**。#273 ① 的
       「普通角色两处看不到」已被本批推翻，已在该条就地标注。
 
+### [x] 数据资产大屏（资产治理视图）—— ✅ 已落（2026-10-25，未提交）
+
+定位：**同一个页面壳的第二个视图**，不是新页面 —— `main.py::_PAGES` /
+`middleware/tenant.py::_PUBLIC_EXACT` 那两个页面壳登记点**一处都不用加**（漏一处就是
+匿名 401 白屏）。投屏链接：`/bigscreen?view=assets`；页头「运行 / 资产治理」切换。
+
+- [x] 数据面：`GET /api/v1/stats/assetscreen`，**9 块**（`assets` / `governance` /
+      `datasource` / `semantic` / `levels` / `annotations` / `lineage` / `access` / `growth`），
+      块级四态与全局大屏同纪律。`/api/v1/stats` 已在 `NON_MODULE_ROUTES` 段边界内 ⇒ 无需改分类表。
+- [x] 口径：资产 / 治理缺项 / 数据源 / 语义四块**直接复用** `stats_bigscreen` 的同一批函数；
+      其余五块只数已有 store / 台账行，⛔ 不新造业务口径。
+- [x] 🔴 **未分级 ≠ 公开**：分级块只报**已分级**计数（`get_levels()` 已滤空级），
+      ⛔ 不拿「总列数 − 已分级」凑「未分级」——那需要一份列清单（内省结果）。
+- [x] 🔴 **列级策略损坏 ⇒ 整块 `error`**（`load_policy` 抛错），不是「0 条规则」；
+      血缘 `stale`（上游已消失）**不删边**、单独计数，脚注里并列。
+- [x] 前端：6 张卡 + 6 个面板（3 列 × 2 行；窄屏单列 6 行）。**轮播只属于运行视图**
+      （`?view=assets` 一页放得下，页头不显示轮播/每页秒数控件）。
+- [x] 🔴 切视图的请求竞态：`load()` 加**请求序号**，换视图可抢占在途请求；
+      迟到的旧视图响应一律丢弃（否则资产屏会闪一下运行屏的数字）。URL **不随切换改写**
+      （投屏机上误点一下不该把默认视图永久改掉）。
+- [x] 装置：`tests/test_assetscreen_stats.py` **8 条 / 变异 8 条（MA1~MA8 逐条实测红、逐字节还原）**；
+      `test_全局大屏的挂载片编得过` 加 3 条接线自证 + **M20 实测红**；模板真编 + `node --check` 通过；
+      受影响四份判据合并 99 passed。
+- [ ] 🔴 **浏览器验收**：已登记 [[pending-browser-verification]] **#292**，⛔ 别写成已验。
+
 ## 3. 其他已登记缺口
 
 ### [x] S13 平台配置注册表 + 前端可改配置 —— ✅ V1~V4f 全落（2026-10-25，提交 `b4ac57f7`）
@@ -638,14 +682,14 @@
 （AST 扫出，闸门 2 钉住）。方案 = 注册表（四档 `hot/rebuild/restart/bootstrap`，
 另加 V1 专用 `unverified`）+ **对单例 `setattr`**（代理方案已否决，见 V2a）。
 
-- ✅ **V1 已落**（2026-10-25，未提交）：
+- ✅ **V1 已落**（2026-10-25，提交 `b4ac57f7`）：
   `settings_registry.py`（V1 时 225/225 全覆盖；**当前 V4b 后 226/226**：apply =
   unverified 89 / hot 93 / rebuild 20 / restart 13 / bootstrap 11）+ `admin/platform_config_routes.py`（`GET /api/v1/admin/platform-settings`，
   超管）+ 平台配置页**左右分布 10 个板块**（用户拍板：左栏子 tab；采集/提取、调度/外部 MCP 拆开）
   + 跨板块搜索 + 4 道闸门（`tests/test_settings_registry.py`，14 条；4 条突变已实测转红）。
   🔴 有覆盖行时**展示覆盖值**（`get_override` 读到的那个），不是 `settings.X`。
   🔴 凭据 **15 个**字段（V4b 后实测）只回「是否已设置」，`secret` 字段的值不下发因而也不参与搜索。
-- ✅ **V2a 已落**（2026-10-25，未提交）：**不用代理**（`settings.__dict__` 分裂 ⇒ 否决；
+- ✅ **V2a 已落**（2026-10-25，提交 `b4ac57f7`）：**不用代理**（`settings.__dict__` 分裂 ⇒ 否决；
   既有 `PUT /admin/config` 已证明 `setattr` 就够）。`utils/settings_overrides.py` =
   `TypeAdapter` 校验 → `set_overrides` 一次 commit → `setattr`；lifespan 里
   `apply_overrides()` 重启重新应用；恢复默认回到**覆盖前快照**。
@@ -655,7 +699,7 @@
   🔴 全有或全无（任一条 400 ⇒ 内存与库都不动）；启动期坏值不应用但界面红字（`invalid`）。
   用例 `tests/test_settings_overrides.py` 13 条（V2b 后共 48 条）；可写闸门 / 恢复默认
   两条突变已实测转红。
-- ✅ **V2b 已落**（2026-10-25，未提交）：可写白名单 **34 → 54**，20 个新字段逐条 grep 过读点：
+- ✅ **V2b 已落**（2026-10-25，提交 `b4ac57f7`）：可写白名单 **34 → 54**，20 个新字段逐条 grep 过读点：
   外部 MCP 10 个（熔断 2 / 舱壁 3 / 配额 2 / 连接与读超时 2 / 发现 TTL 1）、
   采集 10 个（反爬 4 / 质量 5 / 日配额 1）。每条一个参数化用例（写 ⇒ 内存+库；清 ⇒ 覆盖行消失），
   另加一条「run 起点/循环起点字段一律不可写」的反向闸门（含 19 个点名字段）。
@@ -666,7 +710,7 @@
   ⇒ 已放开。其余排除项理由按读点改写（`crawl_concurrency` = run 起点读一次；
   `crawl_retry_*` = 策略快照进 run 行；`crawl_rate_per_min_default` = `templates.py:17`
   模块级常量 ⇒ 只生效一半；巡检/保留/心跳 17 个 = 循环起点算好 `sleep`）。
-- ✅ **V3 已落**（2026-10-25，未提交）：**逐个复核 40 个 `rebuild` 字段的读点**，
+- ✅ **V3 已落**（2026-10-25，提交 `b4ac57f7`）：**逐个复核 40 个 `rebuild` 字段的读点**，
   发现其中 **15 个根本不是 rebuild**（每次请求/每次装配现读）⇒ 归 `hot` 并开放写入：
   **SSO 11**（`sso_config_from_settings()` 每次请求现拼；OIDC 的 discovery/JWKS 缓存
   **按 issuer/uri 分键** ⇒ 换 issuer 不会命中旧缓存，⛔ 不需要 `reset_caches`）、
@@ -680,7 +724,7 @@
   给零消费者的钩子先落地就是死代码。等 `chroma`/`embedding` 真要开放时一起做（V3b）。
   用例 `tests/test_settings_overrides.py` 48 → **64 条**（15 条参数化 + 1 条反向闸门）；
   两条突变实测转红（把 `reranker_local_dir` 塞进白名单 / 摘掉 `sso_label`）。
-- ✅ **V3b 已落**（2026-10-25，未提交）：**写后钩子** `settings_overrides._HOOKS` +
+- ✅ **V3b 已落**（2026-10-25，提交 `b4ac57f7`）：**写后钩子** `settings_overrides._HOOKS` +
   `run_hooks()`，`PUT`/`DELETE` 响应新增 `notes`，前端把提示原样显示（`notes` 非空时按告警色）。
   **chroma 3 个字段**开放：写成功 ⇒ `chroma.reset_client()` 丢共享 `_client`
   （🔴 **不 close 旧客户端**：在途请求还握着它，close 会把一次配置变更变成别人的 500）；
@@ -696,7 +740,7 @@
   `openai_api_key` / `anthropic_api_key` / `sso_client_secret` 等到 **`project_root/.env` 明文**，
   而 compose 只挂 `./data`、`./backup`、`./src` ⇒ **`up -d` 重建即丢**。
   ⇒ V4 不是"第一次开密钥写面"，是"把已有的写面做对"，**必须同批收敛旧端点**。
-  - ✅ **V4a 已落**（2026-10-25，未提交）：根钥 `platform_secret_key`（独立 `.env` 键、
+  - ✅ **V4a 已落**（2026-10-25，提交 `b4ac57f7`）：根钥 `platform_secret_key`（独立 `.env` 键、
     **⛔ 不回落 `jwt_secret`**；缺键只禁密钥写面）+ `utils/secret_box.py`（密文
     `enc:<keyid8>:<fernet>`，Fernet 密钥 = `sha256(盐 + 根钥)`）+ 加解密**只挂在
     `settings_overrides`**（⛔ 不改 `settings_store`，那张表还服务巡检账本/提示灰度）
@@ -706,7 +750,7 @@
     `serialize()` 同步改成容器走 JSON（`str()` = Python repr ⇒ 重启后 `coerce` **静默解不开**）。
     字段 225 → **226**、可写 72 → **73**；用例 71 → **79 条**，4 条突变实测转红。
     🔴 换钥工具见下面 V4c（已落）。
-  - ✅ **V4b 已落**（2026-10-25，未提交）：**密钥热改 + 旧端点收敛**。
+  - ✅ **V4b 已落**（2026-10-25，提交 `b4ac57f7`）：**密钥热改 + 旧端点收敛**。
     `settings_overrides` 新增两个写后钩子 —— `_reset_llm_clients()`（丢
     `api/deps._engine` / `_embedding_provider` / `_clear_tenant_caches()` /
     `interpreter.reset_light_llm()` / `routes_query._rag_pool_cache` /
@@ -727,7 +771,7 @@
     5 条突变实测转红（`_SECRET_WRITABLE` 漏 openai / 不丢 embedding / 不归零 `_probed` /
     openai 塞回 `_ALLOWED_FIELDS` / `multiline=False`）。
     🔴 改 **key** 可以清缓存；改 `embedding_provider`/`embedding_model` **仍关**（换模型=向量维度变）。
-  - ✅ **V4c 换钥 / 盘点已落**（2026-10-25，未提交）：`utils/secret_rekey.py` +
+  - ✅ **V4c 换钥 / 盘点已落**（2026-10-25，提交 `b4ac57f7`）：`utils/secret_rekey.py` +
     `scripts/rekey_platform_secrets.py`（默认 dry-run；`--apply` 才写）。
     `secret_box` 新增 `key_id_for()` / `encrypt_with()` / `decrypt_with()`
     （换钥要同时认旧钥与新钥；旧 `encrypt()`/`decrypt()` 行为与报错不变）。
@@ -739,7 +783,7 @@
     重启前别在前端保存密钥（运行中的进程仍用旧钥加密）。
     用例 `tests/test_secret_rekey.py` **7 条**；4 条突变实测转红（不校验 key id /
     阻断不中止 / 已换钥行当待换 / dry-run 照写）。
-  - ✅ **V4d LLM 接入三字段开放**（2026-10-25，未提交）：`llm_provider` /
+  - ✅ **V4d LLM 接入三字段开放**（2026-10-25，提交 `b4ac57f7`）：`llm_provider` /
     `openai_base_url` / `ollama_base_url` 加入 `_WRITABLE` + `_HOOKS`
     （复用 V4b 的 `_reset_llm_clients`；**档位仍是 `rebuild`**，与 chroma 同款
     「靠钩子才可写」）。**可写 77 → 80**；hot 93 / rebuild 20 不变。
@@ -749,7 +793,7 @@
     ⛔ `llm_models` 仍关（模型池有自己的写面，不开第二个真值源）。
     用例 83 → **84 条**（新增一条同时钉住三个字段的可写性与缓存清空）；
     3 条突变实测转红（摘钩子 / 不清 RAG 池 / 不清嵌入 provider）。
-  - ✅ **V4e 重排服务地址开放**（2026-10-25，未提交）：`reranker_service_url` 加入
+  - ✅ **V4e 重排服务地址开放**（2026-10-25，提交 `b4ac57f7`）：`reranker_service_url` 加入
     `_WRITABLE` + `_HOOKS`（复用 `_reset_llm_clients`；**档位仍 `rebuild`**）。
     **可写 80 → 81**；hot 93 / rebuild 20 不变。
     🔴 读点只有主应用侧一处（`schema/retriever.py:43` 的 `RerankerClient.__init__`），
@@ -760,7 +804,7 @@
     在启动时加载模型、根本不读这张表。
     用例 84 → **85 条**；3 条突变实测转红（不清 doc_store 的 `_reranker` /
     摘钩子 / 从 `_WRITABLE` 摘字段）。
-  - ✅ **V4f 模型池持久化迁 DB**（2026-10-25，未提交；用户拍板「加密存 DB，缺钥回落 .env」）：
+  - ✅ **V4f 模型池持久化迁 DB**（2026-10-25，提交 `b4ac57f7`；用户拍板「加密存 DB，缺钥回落 .env」）：
     3 处写路径（`PUT /admin/config` 池分支 / 连通性测试回写 / 同步提取模型）收敛到
     `_persist_pool` + `_apply_pool`。
     🔴🔴 **有根钥 ⇒ 池（含逐条 `api_key`）加密进 `platform_settings`、⛔ 不再写 `.env`；
@@ -1060,6 +1104,6 @@ O-3 凭据 ── **用户自办**（⛔ 我不提、不列进汇报）
 
 ## 6. 不在这份清单里的东西
 
-- **观感 / 端到端验证债（273 条）**：memory `pending-browser-verification`，按屏分批做，不按条清。
+- **观感 / 端到端验证债（292 条）**：memory `pending-browser-verification`，按屏分批做，不按条清。
 - **真实语音 ASR 零验证**：需要麦克风环境，登记在该 topic。
 - **已作废 / 已验条目**：同样在上面的验证债文件里，⛔ 别重新捡起来。

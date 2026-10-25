@@ -43,7 +43,7 @@ flowchart TB
   subgraph SEC["安全与合规 · 横切"]
     C1["认证 / 五级角色"]
     C2["表级范围"]
-    C3["行级权限（规划）"]
+    C3["行级权限"]
     C4["出口脱敏"]
     C5["审计日志"]
   end
@@ -167,7 +167,7 @@ flowchart TB
   subgraph FIX["回填"]
     F1["修正指标口径"]
     F2["补术语与别名"]
-    F3["补枚举值与字段描述（规划）"]
+    F3["补枚举值与字段描述"]
     F4["调整表关联"]
   end
 
@@ -200,19 +200,15 @@ flowchart LR
   G2 -- 否 --> R2["403 权限不足"]
   G2 -- 是 --> G3{"表在可见范围"}
   G3 -- 否 --> R3["拒绝并说明表不可见"]
-  G3 -- 是 --> G4{"行级策略命中<br/>（规划）"}
-  G4 -- 否 --> R4["403 无数据范围<br/>（规划）"]
-  G4 -- 是 --> SQL["生成 SQL 并注入行谓词<br/>（规划）"]
+  G3 -- 是 --> G4{"行级策略命中"}
+  G4 -- 否 --> R4["403 无数据范围"]
+  G4 -- 是 --> SQL["生成 SQL 并注入行谓词"]
   SQL --> G5{"只读 / 行数上限 / 超时"}
   G5 -- 否 --> R5["拒绝并给出可读原因"]
   G5 -- 是 --> EXE["执行"]
   EXE --> MASK["出口脱敏<br/>按列规则遮罩"]
   MASK --> AUD["审计<br/>用户 / 动作 / 命中列"]
   AUD --> OUT["返回结果"]
-
-  style G4 stroke-dasharray: 6 4,stroke:#c9a227,fill:#fff8e1
-  style R4 stroke-dasharray: 6 4,stroke:#c9a227,fill:#fff8e1
-  style SQL stroke-dasharray: 6 4,stroke:#c9a227,fill:#fff8e1
 ```
 
 ## 05 问数调用时序
@@ -241,7 +237,7 @@ sequenceDiagram
         V-->>P: 通过，或返回纠错建议
         P->>C: 写入缓存（存原始 SQL）
     end
-    P->>P: 行级权限注入（规划）
+    P->>P: 行级权限注入
     P->>X: 执行 SQL（行数上限 + 超时）
     X-->>P: 结果集
     P->>M: 出口脱敏 + 审计
