@@ -9,7 +9,6 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/img/octopus_logo_red_32.png?v={{CACHE_VER}}">
 <script src="/js/lib/vue/vue.global.prod.js"></script>
 <link rel="stylesheet" href="/css/app.css?v={{CACHE_VER}}">
-<link rel="stylesheet" href="/css/toast.css?v={{CACHE_VER}}">
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; background: var(--bg); color: var(--text);  }
@@ -157,16 +156,37 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
 /* TOTP */
 .qr-box { background: #fff; padding: 12px; border: 1px solid var(--border); border-radius: 8px; display: inline-block; }
 .qr-box canvas { display: block; }
-/* Toast —— 外观已收进 /css/toast.css 的 `.toast-item` + `.corner-br`，本页不再自定义配色。
-   ⚠️ 这四行原来是**本地复制的第二份**（另见 spaces.html、board.html 的注释「抄自 spaces.html」）。
-   四份复制各自硬编码 `#065f46` / `var(--danger)`，正是这套提示条长成「一副原生面孔」、
-   且深色主题下底色不达 AA 的原因。新增页面请直接引 toast.css，别再抄一份。 */
+/* Toast —— 🆕 2026-10-25 起**本页不再用 toast**：`toast()` 改成写页内 `.action-msg`（见下），
+   所以 `<link … toast.css>` 也一并撤了（它是本页唯一的使用者）。
+   历史：这套提示条曾被复制四份（本页 / spaces.html / board.html / index.html 的宿主），
+   配色各自硬编码、深色主题下不达 AA；后来收进 /css/toast.css。**新增页面**要么引那个文件
+   用它的类名，要么走页内提示 —— ⛔ 别再抄第五份。
+   ⚠️ 这段注释里**刻意不写那个类名**：`tests/test_portal_toast_css.py` 靠「页面里出没出现
+   那个串」认定谁是消费页，写进注释会让本页重新被算成消费页（闸门当场红）。 */
 .msg { font-size: 11px; margin-top: 4px; }
-.msg-ok { color: var(--success); }
+/* 成功一律蓝：与 `.msg-alert.ok` / 顶部 `.action-msg.ok` 同一个 token（2026-10-25 用户拍板，
+   原为 `--success` 绿）。同一页三种成功提示不该有三种颜色。⛔ 别再改回绿。 */
+.msg-ok { color: var(--primary); }
 .msg-err { color: var(--danger); }
-/* 空间管理 / 平台配置的页内反馈：成功/失败**都用红色**（用户 10-24 指定，铃铛也跟随 currentColor），
-   靠图标区分（成功=铃铛 / 失败=感叹号）。⛔ 不要改回绿色。 */
+/* 空间管理 / 平台配置的页内反馈：**成功=蓝（--primary）/ 失败=红**，颜色 + 图标双重区分
+   （成功=铃铛 / 失败=感叹号）。
+   🆕 2026-10-25 用户拍板：原先"成功失败**都用红色**"的口径作废，与用户中心顶那条
+   `.action-msg` 统一。基线仍是红（默认走失败分支，⛔ 失败不能因为漏绑类名变成蓝）；
+   `✅` 开头的那条才加 `.ok`。⛔ 别再改成绿色。 */
 .msg-alert { color: var(--danger); }
+.msg-alert.ok { color: var(--primary); }
+/* 管理动作的**全局页内反馈**（用户中心顶那一行，替代原来的右下角 toast）：
+   成功=蓝（--primary）、失败=红，靠图标区分（成功=铃铛 / 失败=警告三角）。
+   ⚠️ 与上面 `.msg-alert`（成功/失败都红）**故意不同**：那一处是 10-24 的指定、只服务空间管理
+   tab；这一行是 10-25「不要 ✅、用蓝色字体或铃铛」之后的统一口径。要并成一种请先说一声。 */
+.action-msg { display:flex; align-items:center; gap:6px; margin:0 0 14px; padding:6px 10px; font-size:12px; line-height:1.4; border-radius:8px; }
+.action-msg.ok { color:var(--primary); background:rgba(30,144,255,.10); }
+.action-msg.err { color:var(--danger); background:rgba(239,68,68,.10); }
+.action-msg-ico { display:inline-flex; flex-shrink:0; }
+/* 🔴 Icons.* 的 SVG 自带内联 width:18px;height:18px ⇒ 想缩到 14px 只能 !important */
+.action-msg svg { width:14px !important; height:14px !important; }
+/* 审计屏把 `.user-main > div` 全当面板（见上面 `.user-main--audit > div`）⇒ 这一行要豁免 */
+.user-main.user-main--audit > .action-msg { display:flex; flex-direction:row; height:auto; min-height:0; }
 /* empty state */
 .empty { text-align:center; padding:30px; color:var(--text-dim); font-size:13px }
 .spinner { display:inline-block;width:14px;height:14px;border:2px solid var(--border);border-top-color:var(--primary);border-radius:50%;animation:spin 0.6s linear infinite }
@@ -641,6 +661,12 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
     </nav>
     <!-- Main -->
     <div class="user-main" :class="{'user-main--audit': tab==='audit'}">
+      <!-- 管理动作反馈（替代右下角 toast）：成功蓝/失败红 + 铃铛/警告 SVG，3 秒自动消失。
+           放在 `.user-main` 第一行 ⇒ 切 tab 也还在（反馈属于"刚才那个动作"，不属于某一屏）。 -->
+      <div v-if="actionMsg" class="action-msg" :class="actionMsgOk ? 'ok' : 'err'">
+        <span class="action-msg-ico" v-html="actionMsgOk ? Icons.notification : Icons.warning"></span>
+        <span>{{ actionMsg }}</span>
+      </div>
       <div v-if="pageLoading" style="display:flex;align-items:center;justify-content:center;height:100%"><span class="spinner" style="width:28px;height:28px;border-width:3px"></span></div>
       <template v-else>
       <!-- Tab: 账户概览 -->
@@ -1877,9 +1903,9 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
           </div>
         </div>
 
-        <!-- 本 tab 的**唯一**反馈出口：统一红色（成功=铃铛 / 失败=感叹号），出现后驻足 3 秒消失。
+        <!-- 本 tab 的**唯一**反馈出口：成功蓝 / 失败红（成功=铃铛 / 失败=感叹号），出现后驻足 3 秒消失。
              ⛔ 空间管理里的动作不再弹右下角 toast：角落浮层位置固定、会盖住列表。 -->
-        <div v-if="spNotice" class="msg msg-alert"
+        <div v-if="spNotice" class="msg msg-alert" :class="noticeCls(spNotice)"
              style="font-size:12px;margin:0 0 12px" v-html="msgHtml(spNotice, Icons.notification)"></div>
 
         <!-- 创建空间 -->
@@ -1900,7 +1926,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
             </div>
             <button class="btn btn-primary" @click="doCreateSpace" :disabled="spCreating"><span v-if="spCreating" v-html="Icons.radar"></span>{{ spCreating ? '创建中...' : '创建空间' }}</button>
           </div>
-          <div v-if="spCreateMsg" class="msg msg-alert"
+          <div v-if="spCreateMsg" class="msg msg-alert" :class="noticeCls(spCreateMsg)"
                style="font-size:12px" v-html="msgHtml(spCreateMsg, Icons.notification)"></div>
         </div>
 
@@ -2143,7 +2169,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
             </template>
             <div class="form-row" style="margin-top:10px;align-items:center">
               <button class="btn btn-primary" @click="saveGray" :disabled="graySaving">{{ graySaving ? '保存中...' : (gray.template_id ? '保存灰度' : '关闭灰度') }}</button>
-              <span v-if="grayMsg" class="msg msg-alert"
+              <span v-if="grayMsg" class="msg msg-alert" :class="noticeCls(grayMsg)"
                     style="margin:0" v-html="msgHtml(grayMsg, Icons.notification)"></span>
             </div>
           </template>
@@ -2582,6 +2608,9 @@ const app = Vue.createApp({
       spCreateMsg: '',
       spNotice: '',            // 空间管理 tab 的页内反馈（成功=铃铛，失败=感叹号），⛔ 不走 toast
       noticeTimers: {},        // 页内提示的 3 秒自动消失定时器（键=字段名；见 `autoClearNotice`）
+      actionMsg: '',           // 管理动作的全局页内反馈（见 `toast()` 的实现说明）
+      actionMsgOk: true,
+      actionMsgTimer: null,
                                // ⚠️ 键名**不能**以下划线开头：Vue 3 不代理 `_`/`$` 开头的 data 属性
       spEditingId: null,
       // 提示词灰度（P1-2）—— 正文本身也在这里编辑（存 platform_settings['prompt_gray']）
@@ -3506,6 +3535,12 @@ const app = Vue.createApp({
         if (this[key] === v) this[key] = ''
       }, 3000)
     },
+    // `.msg-alert` 的**成功态类**：只有 `✅` 开头的才返回 `ok`（蓝），其余一律空串 ⇒ 落回基线的红。
+    // 🔴 判据刻意是「**是成功**」而不是「不是失败」：漏绑/写错的默认方向必须是红 ——
+    //    失败被画成蓝色成功，比成功被画成红色严重得多。
+    noticeCls(m) {
+      return (m && String(m).startsWith('✅')) ? 'ok' : ''
+    },
     // `okIcon` 只换**成功**那枚图标（失败恒为红色感叹号）：
     // 空间管理 / 平台配置传 `Icons.notification`（小铃铛），其余屏保持勾选。
     msgHtml(m, okIcon) {
@@ -3522,10 +3557,17 @@ const app = Vue.createApp({
       window.location.href = '/login';
     },
     toast(msg, ok) {
+      // 🔴 **不再往 body 追加右下角浮层**（用户 10-25："这种 toast 我很不喜欢"）。管理动作的成败
+      //    改在 `.user-main` 顶部那一行：成功蓝 / 失败红 + 铃铛/警告 SVG，3 秒自动消失。
+      //    函数名**保持 `toast`**：本页 40 处调用点全按这个名字调，改名只增 diff、不增信息；
+      //    参数语义也保持不变（未传 ok ⇒ 按失败处理，与旧实现一致）。
       const good = ok === true || ok === 'ok'
-      // 类名走 /css/toast.css：`toast-item` 管外观、`corner-br` 管右下角定位（两处都可复用）。
-      const el = document.createElement('div'); el.className = 'toast-item corner-br '+(good?'success':'error'); el.textContent = msg
-      document.body.appendChild(el); setTimeout(()=>el.remove(), 2500)
+      // 文案里残留的 ✅/❌ 一律剥掉：图标已经表达了这个意思，混排在不同字体下很难看。
+      const text = String(msg == null ? '' : msg).replace(/^[✅❌]\s*/, '')
+      clearTimeout(this.actionMsgTimer)
+      this.actionMsg = text
+      this.actionMsgOk = good
+      this.actionMsgTimer = setTimeout(() => { this.actionMsg = '' }, 3000)
     },
 
     // Profile

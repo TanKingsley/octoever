@@ -827,3 +827,61 @@ class TestDatasourceRoutes:
             r = client.post(f"/api/v1/schema/index?datasource_id={ds_id}")
             assert r.status_code == 200, r.text
             assert indexed and indexed[0] == ["case_info"], f"应只索引范围内表，实得 {indexed}"
+
+    def test_schema_index_invalidates_introspection_cache(self, client, monkeypatch):
+        """落库建表后 30 秒内点「重建索引」也必须索引到新表。
+
+        `get_all_tables_info()` 默认走 `_schema_cache_ttl`（30s）缓存，`get_connector` 又按
+        (租户, ds, db, url) 缓存**实例** ⇒ 不清缓存时 `POST /schema/index` 拿的是**建表前**的
+        清单：接口照回 200、前端照提示「已重建」，可新表根本不在索引里（点了跟没点一样，
+        而且不报错）。两次 POST 走同一端点 ⇒ 同一个 connector 实例，缓存是真的会被命中的。
+        """
+        from sqlalchemy import create_engine, text
+        _seed_tenant("default")
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = str(Path(tmp) / "ds.db")
+            eng = create_engine(f"sqlite:///{ds_path}")
+            with eng.begin() as conn:
+                conn.execute(text("CREATE TABLE case_info (id INTEGER)"))
+            ds = _seed_datasource("default", {"name": "DS", "db_type": "sqlite", "db_name": ds_path})
+            ds_id = ds["id"]
+
+            indexed = []
+            class _FakeRetriever:
+                def clear_index(self): pass
+                async def index_tables(self, tables): indexed.append([t.name for t in tables])
+
+            import octoever.api.routes_query as rq
+            monkeypatch.setattr(rq, "get_schema_retriever", lambda *a, **k: _FakeRetriever())
+
+            # 第一次重建：把内省缓存热起来（此后 30s 内不再内省）
+            r = client.post(f"/api/v1/schema/index?datasource_id={ds_id}")
+            assert r.status_code == 200, r.text
+            assert indexed[0] == ["case_info"], f"首次索引实得 {indexed}"
+
+            with eng.begin() as conn:  # 模拟提取/采集落库新建一张自动结果表
+                conn.execute(text("CREATE TABLE extract_result_20261025_ab12cd (id INTEGER)"))
+
+            r = client.post(f"/api/v1/schema/index?datasource_id={ds_id}")
+            assert r.status_code == 200, r.text
+            assert "extract_result_20261025_ab12cd" in indexed[1], (
+                f"新表没进索引 —— 读到的是建表前的内省缓存: {indexed}")
+            assert r.json()["indexed_tables"] == 2
+
+
+# ---------------------------------------------------------------- 变异
+
+MUTATIONS = [
+    ("MS1 /schema/index 不清内省缓存（建表后 30 秒内点「重建索引」索引不到新表，且照回 200）",
+     "src/octoever/api/routes_query.py",
+     "    connector.invalidate_schema_cache()\n"
+     "    retriever = get_schema_retriever(tenant_id, datasource_id, _db_name)",
+     "    retriever = get_schema_retriever(tenant_id, datasource_id, _db_name)",
+     "tests/test_datasources.py::TestDatasourceRoutes::test_schema_index_invalidates_introspection_cache"),
+    ("MS2 多库分支 /schema/index 不清缓存（`_multi_db_cache` 同样 TTL 内不会过期）",
+     "src/octoever/api/routes_query.py",
+     "        connector.invalidate_schema_cache()\n"
+     "        retriever = get_schema_retriever(tenant_id, datasource_id, None, _db_names)",
+     "        retriever = get_schema_retriever(tenant_id, datasource_id, None, _db_names)",
+     "tests/test_multi_db_schema.py::test_schema_index_multi"),
+]

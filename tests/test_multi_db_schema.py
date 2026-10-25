@@ -35,6 +35,12 @@ class FakeMultiConnector:
     def __init__(self, tables: list[TableInfo]):
         self._tables = tables
         self.multi_calls = []
+        self.invalidate_calls = 0
+
+    def invalidate_schema_cache(self) -> None:
+        # 真连接器上它同时清 `_multi_db_cache`：手动重建前**必须**调（否则 TTL 内重建的是
+        # 建表前那份清单）。这里只记次数，供 `test_schema_index_multi` 断言。
+        self.invalidate_calls += 1
 
     def get_multi_db_tables_info(self, db_names: list[str]) -> list[TableInfo]:
         self.multi_calls.append(list(db_names))
@@ -324,6 +330,8 @@ def test_schema_index_multi(monkeypatch):
     assert r.status_code == 200, r.text
     assert r.json()["indexed_tables"] == 2
     assert retriever.clear_calls == 1
+    # 多库分支同样必须清内省缓存（`_multi_db_cache` 也是它清的）
+    assert conn.invalidate_calls == 1
     assert retriever._indexed == {"anti_fraud.case_info", "crawler.doc"}
     from octoever.db.tenant_connector import _multi_db_key
     marker = deps._SCHEMA_INDEXED.get(f"default\0\0{_multi_db_key(['anti_fraud', 'crawler'])}")

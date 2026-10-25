@@ -312,3 +312,95 @@ def lineage_graph(tenant_id: str, asset_id: str, *,
 
 def _is_asset(ref: str) -> bool:
     return ref.startswith("asset:")
+
+
+# ---------------------------------------------------------------- 影响面（删除/停用前的决策点）
+
+#: `asset:<ds_id>:<db>.<table>` 前缀里的引用种类（与 `asset_ref()` 同源）
+_ASSET_PREFIX = "asset:"
+
+
+def asset_owner_of(ref: str) -> str:
+    """`asset:<ds_id>:<db>.<table>` → `<ds_id>`；非 `asset:` 引用 → 空串。
+
+    ⚠️ 空串有两种来源，**必须区分**：`asset:space:...`（空间生成库，`datasource_id` 为空）
+       与 `crawl:` / `file:`（根本不归属数据源）。前者要进影响面口径，后者不进 ——
+       所以调用方先看 `_is_asset()`，再取这里的结果。
+    """
+    if not _is_asset(ref):
+        return ""
+    parts = ref.split(":", 2)
+    return parts[1] if len(parts) == 3 else ""
+
+
+def lineage_impact(tenant_id: str) -> dict:
+    """按数据源聚合血缘影响面 —— **「这个库能不能删/停」当场该看的那个数**。
+
+    这是血缘 v1 唯一的**决策点**（在此之前血缘只"能查"，没有任何地方因它改变一个动作）。
+    入口两处，都在前端：
+      · 数据源管理 → 删除按钮武装态（`:2943`）显示「下游 N 条边」
+      · 资产详情 → 状态改「停用」时自动展开下游（`:3978`）
+
+    返回 `by_datasource[<ds_id>]`：
+      `out_edges` / `out_tables` —— 该库的表**作为上游**被消费（删了断下游）
+      `in_edges` / `in_tables`  —— 有作业**往里写**（删了断生产）
+      `tasks` / `stale`          —— 涉及的作业数 / 其中已失效的边数
+
+    ⚠️ 口径：只统计**两端里属于数据源的那一侧**；一条边两端同属一个库（库内派生）时，
+       两侧都计、但 `stale` 只计一次。
+    ⚠️ 实现是"把本租户的边拉回应用层解析"。边数级 ≈ 成功作业数，当前量级够用；
+       真到万级时改成前缀查询（`from_ref LIKE 'asset:<id>:%'`），接口形状不用变。
+    """
+    stats: dict[str, dict] = {}
+
+    def _b(ds_id: str) -> dict:
+        return stats.setdefault(ds_id, {
+            "out_edges": 0, "out_tables": set(),
+            "in_edges": 0, "in_tables": set(),
+            "tasks": set(), "stale": 0,
+        })
+
+    session = get_meta_session()
+    try:
+        rows = (session.query(DataLineageEdge.id, DataLineageEdge.from_ref,
+                              DataLineageEdge.to_ref, DataLineageEdge.task_id,
+                              DataLineageEdge.status)
+                .filter(DataLineageEdge.tenant_id == tenant_id,
+                        or_(DataLineageEdge.from_ref.like(_ASSET_PREFIX + "%"),
+                            DataLineageEdge.to_ref.like(_ASSET_PREFIX + "%")))
+                .all())
+    finally:
+        session.close()
+
+    for edge_id, from_ref, to_ref, task_id, status in rows:
+        src = asset_owner_of(from_ref)
+        dst = asset_owner_of(to_ref)
+        sides = []
+        if src:
+            b = _b(src)
+            b["out_edges"] += 1
+            b["out_tables"].add(to_ref)
+            sides.append(b)
+        if dst:
+            b = _b(dst)
+            b["in_edges"] += 1
+            b["in_tables"].add(from_ref)
+            if src != dst:
+                sides.append(b)
+        for b in sides:
+            if task_id:
+                b["tasks"].add(task_id)
+            if status == "stale":
+                b["stale"] += 1
+
+    return {
+        "by_datasource": {
+            ds: {
+                "out_edges": b["out_edges"], "out_tables": len(b["out_tables"]),
+                "in_edges": b["in_edges"], "in_tables": len(b["in_tables"]),
+                "tasks": len(b["tasks"]), "stale": b["stale"],
+            }
+            for ds, b in stats.items()
+        },
+        "scanned_edges": len(rows),
+    }

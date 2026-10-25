@@ -1594,6 +1594,96 @@ def _metric_line(m: dict) -> str:
     return " ｜ ".join(bits)
 
 
+async def _metric_query(args: dict, ctx) -> str:
+    """按**指标口径**取数 —— 指标唯一的执行路径。
+
+    🔴 这个工具存在的理由不是"多一个查数入口"，而是把模型从「把 `expr` 抄进自己的
+    SQL」改回「调执行器」。`api/routes_metrics.py::query_metric` 那一份里做完了：
+    表达式校验（禁 `;`/`--`/`/*`、标识符必须落在该表列上）、默认表/默认过滤、
+    列级权限（依赖隐藏列 ⇒ 与不存在同口径 404）、行级权限 RLS 注入、出口脱敏、
+    成本防护与行数上限。**模型自己拼 SQL 等于把这些全部绕过。**
+
+    ⚠️ 404 是**两种含义**（不存在 / 当前角色不可见，路由刻意合并回同一个 404）⇒
+    回喂时必须把两种可能都摆出来，⛔ 不能说成「没有这个指标」。
+    """
+    from .loopback import fetch_json
+
+    metric = str(args.get("metric") or "").strip()
+    if not metric:
+        return ("缺少 `metric`（指标名或 id）。先用 `metrics_dictionary` 查口径与默认表，"
+                "确认后再按名调用本工具。")
+    body: dict = {"metric": metric}
+    for key in ("dimensions", "filters", "time_range", "limit",
+                "datasource_id", "db_name", "db_names"):
+        val = args.get(key)
+        if val not in (None, "", [], {}):
+            body[key] = val
+    ok, data = await fetch_json(ctx, "POST", "/api/v1/metrics/query",
+                                tool="metric_query", json_body=body)
+    if not ok:
+        return str(data)
+    if not isinstance(data, dict):
+        return "指标服务返回了无法识别的格式，本次读不到，请如实告知用户稍后再试。"
+    return _fmt_metric_result(data)
+
+
+#: 回喂给模型的最大行数。与 `_LIST_*` 同一套理由：工具结果是要进上下文的，
+#: 大盘/明细页才是"看全量"的地方。
+_METRIC_ROWS_MAX = 50
+
+
+def _fmt_metric_result(d: dict) -> str:
+    """指标取数结果 → 给模型看的文本。**如实**报告四件事：
+
+    ① 没执行成功（含成本防护拦下）时**别让它换个工具重来**；
+    ② 截断（`truncated`）；
+    ③ 行级权限生效（`rls_applied`）—— 否则模型会把"只看得到本辖区"读成"全量就这么多"；
+    ④ 脱敏列（`masked_columns`）—— 否则模型会拿掩码值当真实值去算。
+    """
+    name = str(d.get("metric") or "?")
+    sql = str(d.get("sql") or "").strip()
+    if not d.get("executed"):
+        err = str(d.get("error") or "未知原因").strip()
+        return (f"指标「{name}」没有执行成功：{err}\n"
+                f"口径 SQL：{sql}\n"
+                "⛔ **不要**改用 `sql_query` 自己拼一遍 —— 那会绕过指标口径、列级/行级权限"
+                "与成本防护。如实告诉用户这次取不到，并把上面这句原因转述出去。")
+
+    cols = [str(c) for c in (d.get("columns") or [])]
+    rows = d.get("rows") or []
+    head = f"指标「{name}」取数完成"
+    bits = [head]
+    if cols:
+        bits.append("列：" + " ｜ ".join(cols))
+    total = d.get("row_count")
+    shown = rows[:_METRIC_ROWS_MAX]
+    bits.append(f"行数：{total if total is not None else len(rows)}"
+                + (f"（下面只列前 {len(shown)} 行）" if len(shown) < len(rows) else ""))
+    if d.get("truncated"):
+        bits.append("⚠️ 结果被行数上限截断 —— 这是**部分数据**，⛔ 别当成全量。")
+    if not rows:
+        bits.append("（这个口径下没有数据。空结果**不等于** 0，可能是过滤条件太严。）")
+    for r in shown:
+        cells = r if isinstance(r, (list, tuple)) else [r]
+        line = " ｜ ".join(_cell(c) for c in cells)
+        bits.append("· " + line)
+    if d.get("rls_applied"):
+        bits.append("🔴 已套用**行级权限**：你看到的是该角色可见范围内的数据，"
+                    "⛔ 不是全量（别把它说成「一共就这么多」）。")
+    masked = [str(c) for c in (d.get("masked_columns") or [])]
+    if masked:
+        bits.append("🔴 已脱敏列：" + "、".join(masked) + "（掩码值 ⛔ 不可用于计算或聚合）。")
+    bits.append(f"口径 SQL：{sql}")
+    return "\n".join(bits)
+
+
+def _cell(v) -> str:
+    """一个单元格 → 不超过 60 字的一行文本（超了截断并标 `…`）。"""
+    s = "—" if v is None else str(v)
+    s = s.replace("\n", " ")
+    return s if len(s) <= 60 else s[:59] + "…"
+
+
 async def _questions_library(args: dict, ctx) -> str:
     """问题库：本空间**已发布**的精选问答对（问题 + 对应 SQL + 洞察）。
 
@@ -2024,6 +2114,44 @@ METRICS_DICTIONARY = ToolSpec(
     readonly=True,
     handler=_metrics_dictionary,
     replayable=True,
+)
+
+#: 🆕 指标取数。与 `METRICS_DICTIONARY` **成对**：那个查口径，这个按口径取数。
+#: 🔴 它**不新开执行路径** —— 走的就是 `POST /api/v1/metrics/query` 那一条，
+#: 表达式校验 / 列级权限 / RLS / 脱敏 / 成本防护全在服务端那一份里。
+METRIC_QUERY = ToolSpec(
+    name="metric_query",
+    description=(
+        "按**已发布的指标口径**取数。用户问的是有口径的业务指标（立案数 / 破案率 / 事故起数…）"
+        "时**用它，不要用 `sql_query`**：平台按指标配置的表达式、默认表、默认过滤生成 SQL，"
+        "并自动套用列级权限、行级权限与出口脱敏。\n"
+        "用法：`metric` 传指标名或 id（不确定口径就先调 `metrics_dictionary`）；"
+        "`dimensions` 是**分组用的列名**，不传 = 只算一个总数；"
+        "`filters` 形如 `{\"辖区\": [\"城东\"]}`，⚠️ **值必须是数组**；"
+        "`time_range` 形如 `{\"field\":\"发生时间\",\"start\":\"2026-01-01\",\"end\":\"2026-03-31\"}`。\n"
+        "🔴 ⛔ 不要把这个指标的表达式抄进 `sql_query` 自己拼 —— 那样算出来的数**不走**指标口径，"
+        "也绕过了权限与脱敏，同一个问题两次问可能给出两个数。\n"
+        "⚠️ 指标名与「不可见」在服务端合并成同一个 404（这是设计）：**如实告知用户该指标不可用**，"
+        "⛔ 别换个名字猜，也别据此说「本空间没有指标」。"
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "metric": {"type": "string",
+                       "description": "指标名或指标 id（先用 metrics_dictionary 确认）"},
+            "dimensions": {"type": "array", "items": {"type": "string"},
+                           "description": "分组维度列名（不传 = 只算总数）"},
+            "filters": {"type": "object",
+                        "description": "列名 → 值数组，例如 {\"辖区\": [\"城东\"]}"},
+            "time_range": {"type": "object",
+                           "description": "{\"field\": 时间列名, \"start\": \"YYYY-MM-DD\", \"end\": \"YYYY-MM-DD\"}"},
+            "limit": {"type": "integer", "description": "最多回多少行（服务端另有限制）"},
+        },
+        "required": ["metric"],
+    },
+    readonly=True,
+    replayable=True,
+    handler=_metric_query,
 )
 
 QUESTIONS_LIBRARY = ToolSpec(
@@ -2860,6 +2988,10 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         # 模型一个都看不到（`schema_describe` 只给字段名与类型，给不出口径）。
         # 走回环；归属 `build_tools` 的 nl2sql 桶。
         METRICS_DICTIONARY, QUESTIONS_LIBRARY, CORPUS_EXAMPLES_LIST,
+        # 🆕 指标取数：与 `METRICS_DICTIONARY` 成对（先查口径 → 再按口径取数）。
+        # 🔴 它**新开了工具**但**没有新开执行路径** —— 走的就是
+        # `POST /api/v1/metrics/query` 那一条（`routes_metrics.py` 的注释把这条写成红线）。
+        METRIC_QUERY,
         # 🆕 站内通知：归 `agent` 桶（"看任务跑到哪了"是调度这个能力的一部分）。
         # 🔴 它一进来就改了一条既有不变式：`{"agent": True}` 之下工具集**不再可能为空**
         # ⇒ 「空集必须说明原因」那条用例的构造方式得跟着改（见
@@ -3124,6 +3256,13 @@ TOOL_TIMEOUT_SETTING: dict[str, str] = {
     # 外加一次 `unread-count` 的 COUNT。
     # ⚠️ 四条里**没有一条**是 `schema_reindex` 那种同步阻塞的重活 ⇒ 别顺手单配一档。
     "metrics_dictionary": "agent_tool_loopback_outer_timeout",
+    # 🆕 指标取数：**与上面四条同档**（不是单配一档），理由是**核过**的：
+    # 它虽然真的执行 SQL，但执行器与 `sql_query` 是同一个（`get_executor(...).execute_async`），
+    # 单次执行被 `settings.sql_timeout`（30s）夹住，且没有 `sql_query` 那种"报错再修一次"
+    # 的 45s 叠加 ⇒ 30s 内层贴边、40s 外层留一档余量足够。
+    # ⚠️ 哪天执行器放宽 `sql_timeout`，**必须同时**给它配对一档
+    # （内层 `_INNER_TIMEOUT_SETTING` + 外层这里），照 `schema_reindex` 的 120/150。
+    "metric_query": "agent_tool_loopback_outer_timeout",
     "questions_library": "agent_tool_loopback_outer_timeout",
     "corpus_examples_list": "agent_tool_loopback_outer_timeout",
     "notifications_list": "agent_tool_loopback_outer_timeout",
@@ -3162,7 +3301,7 @@ def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
 
     | 模块（`feats` 键） | 工具 |
     |---|---|
-    | `nl2sql` | `sql_query` / `kb_search` / `kb_list` / `schema_describe` / `schema_preview` / `describe_capabilities` / `metrics_dictionary` / `questions_library` / `corpus_examples_list` / `schema_reindex` |
+    | `nl2sql` | `sql_query` / `kb_search` / `kb_list` / `schema_describe` / `schema_preview` / `describe_capabilities` / `metrics_dictionary` / `metric_query` / `questions_library` / `corpus_examples_list` / `schema_reindex` |
     | `crawl` | `sources_list` / `crawl_quota` / `crawl_run` / `crawl_run_snapshot` |
     | `extraction` | `extraction_configs_list` / `extraction_run` |
     | `agent` | `notifications_list` / `load_skill` / `read_skill_file` / `file_export` |
@@ -3220,7 +3359,10 @@ def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
                   # 🔴 这三条路径都在 `cost/store.py::NON_MODULE_ROUTES` 里、
                   # **没有模块门**，而 `fetch_json` 也不检查 ⇒ **这里的归属是它们
                   # 唯一的模块闸门**，别以为挪出去还有第二道拦着。
-                  METRICS_DICTIONARY, QUESTIONS_LIBRARY, CORPUS_EXAMPLES_LIST,
+                  # 🆕 指标取数紧跟字典：查完口径立刻能用同一条口径取数，
+                  # ⛔ 不再让模型把 `expr` 抄进 `sql_query` 自己拼。
+                  METRICS_DICTIONARY, METRIC_QUERY,
+                  QUESTIONS_LIBRARY, CORPUS_EXAMPLES_LIST,
                   SCHEMA_REINDEX]
     if feats.get("crawl", True):
         # `crawl_run_snapshot` 归 crawl：读的是采集源抓到的行 —— 与 `crawl_run` 同一模块

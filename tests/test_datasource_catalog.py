@@ -64,6 +64,19 @@ class TestIdentifierBoundary:
     def test_empty(self):
         assert sql_identifiers("") == set()
 
+    def test_chinese_column_names_are_extracted(self):
+        """🔴 中文列名必须能被抠出来 —— 否则中文库上的**影响面恒为空集**。
+
+        空集在界面上长得像"没人引用"，而"删列/停用前先看影响面"的整个决策就建在这个数上。
+        同 `utils/column_acl.py` 的标识符词法，两处必须一起收汉字。
+        """
+        idents = sql_identifiers("SELECT SUM(发生时间) FROM accidents WHERE 辖区='城区'")
+        assert {"发生时间", "辖区"} <= idents
+        # 引号形式本来就是逐字收，不该因为放开裸标识符而退化
+        assert "发生时间" in sql_identifiers("SELECT `发生时间` FROM accidents")
+        # 边界仍是标识符粒度：中文列名的**前缀**不能被算成一次命中
+        assert "辖区" not in sql_identifiers("SELECT * FROM accidents_辖区")
+
 
 class TestRefsForTable:
     def test_boundary_and_total(self):
@@ -350,3 +363,12 @@ class TestCollectRefsRealStores:
         assert users["relations_total"] == 1
         assert users["fewshot_total"] == 1
         assert users["metrics_total"] == 0
+
+
+MUTATIONS = [
+    ("DC1 标识符词法退回 ASCII-only（中文列抠不出 ⇒ 影响面空集）",
+     "src/octoever/admin/datasource_catalog.py",
+     r'_BARE_RE = re.compile(r"[A-Za-z_一-鿿][A-Za-z0-9_$一-鿿]*")',
+     r'_BARE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")',
+     "tests/test_datasource_catalog.py::TestIdentifierBoundary::test_chinese_column_names_are_extracted"),
+]

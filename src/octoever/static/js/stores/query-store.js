@@ -68,6 +68,9 @@ var QueryStore = reactive({
   /* Schema */
   schema: [],
   schemaLoading: false,
+  // 表结构面板的页内反馈（⛔ 不走 toast：角落浮层会盖住表列表，且 2.5s 就没影了）
+  schemaNotice: '',
+  schemaNoticeOk: true,
   schemaProfiles: {},
   _hoveredTable: null,  // schema hover tooltip
   _schemaLoaded: false,  // schema 是否已成功加载过（区分"真实 0 表"与"尚未加载"）

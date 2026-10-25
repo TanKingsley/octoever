@@ -478,6 +478,32 @@ async def run_pipeline(
     gen_result = GenerationResult(sql="")  # 初始值，各分支覆盖
     candidate_results: list[GenerationResult] = []
 
+    # 表结构元数据只取一次：Step 4.6 的指标优先（要判口径表达式能否落到该表列上）
+    # 与 Step 6 的校验白名单（表名/字段白名单）用的是同一份。
+    # ⚠️ 失败**不缓存**：Step 6 靠它建白名单，把失败缓存成空表会让字段校验整体失效；
+    # 让它每次重新抛，由各自调用点的 except 决定降级方式。
+    _tables_info_cache: dict[str, list] = {}
+
+    def _tables_info() -> list:
+        if "v" not in _tables_info_cache:
+            _c = get_connector(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
+            _tables_info_cache["v"] = (_c.get_multi_db_tables_info(db_names) if db_names
+                                       else _c.get_all_tables_info())
+        return _tables_info_cache["v"]
+
+    def _visible_tables_info() -> list:
+        """按角色裁列后的表结构（指标优先判口径用；⛔ 别把隐藏列放进白名单）。"""
+        from ..utils.column_acl import filter_table_info
+        out = []
+        for _t in _tables_info():
+            _v, _ = filter_table_info(
+                _t, tenant_id=tenant_id, role=role,
+                datasource_id=datasource_id or "",
+                db_name=(getattr(_t, "db_name", "") or db_name or ""))
+            if _v is not None:
+                out.append(_v)
+        return out
+
     # ============================================================
     #  Step 0.5 — 对话上下文理解（判别关联 → 必要时改写为自包含问题）
     #  改写后问题（effective_question）驱动后续所有检索/缓存/生成；
@@ -528,12 +554,14 @@ async def run_pipeline(
     t0 = time.perf_counter()
     _think("解析问题语义，匹配领域术语与指标…", "0")
     semantic_context = ""
+    matched_metrics: list = []  # Step 4.6 指标优先要用命中清单（解析失败 ⇒ 空）
     try:
         from ..semantic.resolver import SemanticResolver
         # 🔴 必须带 datasource_id：具名数据源的列规则缺了上下文就匹配不上
         resolver = SemanticResolver(tenant_id=tenant_id, role=role,
                                     datasource_id=datasource_id or "")
         resolve_result = resolver.resolve(effective_question)
+        matched_metrics = list(resolve_result.matched_metrics)
         if resolve_result.prompt_snippet:
             semantic_context = resolve_result.prompt_snippet
             _think(f"语义解析：命中 {len(resolve_result.matched_terms)} 个术语、{len(resolve_result.matched_metrics)} 个指标", "0")
@@ -839,8 +867,14 @@ async def run_pipeline(
     t45 = time.perf_counter()
     _think("识别时间表达，解析相对时间…", "4.5")
     time_context = ""
-    from ..utils.time_resolver import has_time_expression, resolve as resolve_time
-    if has_time_expression(effective_question):
+    from ..utils.time_resolver import (
+        has_time_expression, parse_range as parse_time_range, resolve as resolve_time,
+    )
+    _has_time = has_time_expression(effective_question)
+    # 结构化区间（A3）：**规则解析、0 token、确定性**。解析不出就是 None ⇒ 指标优先回落。
+    # ⚠️ 与上面那份 LLM 自然语言解析**互不替代**：那份进提示词给模型看，这份只喂执行器。
+    _time_range = parse_time_range(effective_question) if _has_time else None
+    if _has_time:
         try:
             time_context = await resolve_time(effective_question)
             if time_context:
@@ -850,6 +884,34 @@ async def run_pipeline(
             logger.warning(f"[{request_id}] Step 4.5/8 — 时间解析失败: {e}")
     logger.info(f"[{request_id}] Step 4.5/8 — 时间智能 ({time.perf_counter()-t45:.2f}s, {'hit' if time_context else 'skip'})")
     _think(f"时间解析：识别到时间表达「{time_context[:60]}」" if time_context else "时间解析：未识别到时间表达", "4.5")
+
+    # ============================================================
+    #  Step 4.6 — 指标优先（A2）：命中单个指标且只要它的聚合 ⇒ 直接按口径生成
+    #  🔴 判据与理由写在 `semantic/metric_first.py`；任何一条不成立都**回落**三路候选。
+    #  编辑模式（is_edit）不适用：用户要的是「在上一轮 SQL 上改」，不是重新取数。
+    # ============================================================
+    metric_first_sql = ""
+    metric_first_reason = ""
+    metric_id = metric_name = ""
+    if not is_edit:
+        try:
+            from ..semantic.metric_first import plan_metric_query
+            # 只有真可能走（命中单指标）才去读表结构 —— 否则每次查询都多一次元数据往返。
+            # A3 起「有时间表达」不再是前置排除项：指标声明了 time_column 就能带区间，
+            # 具体能不能表达由 `plan_metric_query` 判（它拿得到 time_range）。
+            _plan_tables = _visible_tables_info() if len(matched_metrics) == 1 else []
+            _plan = plan_metric_query(effective_question, matched_metrics,
+                                      _plan_tables, has_time=_has_time,
+                                      time_range=_time_range)
+            metric_first_sql = _plan.sql
+            metric_first_reason = _plan.reason
+            metric_id, metric_name = _plan.metric_id, _plan.metric_name
+        except Exception as e:  # noqa: BLE001 指标优先失败绝不阻断查询
+            metric_first_reason = f"指标优先失败（回落自由 SQL）：{e}"
+            logger.warning(f"[{request_id}] Step 4.6/8 — 指标优先失败（非致命）: {e}")
+    if metric_first_reason:
+        logger.info(f"[{request_id}] Step 4.6/8 — 指标优先: "
+                    f"{'命中，直接生成' if metric_first_sql else '未走'}（{metric_first_reason}）")
 
     # ============================================================
     #  Step 5 — LLM 生成 SQL（3 路并行，不同温度 → 取最优）
@@ -873,8 +935,22 @@ async def run_pipeline(
         pass
     if not from_cache:
         t5 = time.perf_counter()
+        if metric_first_sql:
+            # 指标优先：不烧 token、SQL 由口径决定 ⇒ 同一指标问几次都逐字一致。
+            # 复用既有 `llm` 阶段名（`mode: "metric"`）——⛔ 别新加 stage：
+            # 前端 `handleEvent` 对未知 stage 是静默忽略，加了等于"后端发了前端看不见"。
+            _think(f"生成 SQL：{metric_first_reason}（不调用模型）", "5")
+            gen_result = GenerationResult(sql=metric_first_sql, tokens_used=0, model="metric")
+            candidate_results = [gen_result]
+            total_tokens = 0
+            _emit({"stage": "llm", "status": "done", "tokens": 0, "model": "metric",
+                   "elapsed_ms": round((time.perf_counter()-t5)*1000),
+                   "candidates": 1, "mode": "metric"})
+            logger.info(f"[{request_id}] Step 5/8 — 指标优先命中（metric={metric_id}），跳过模型生成")
+            _bm_stage_duration(tenant_id, "llm", (time.perf_counter() - t5) * 1000)
+            _bm_llm_tokens(tenant_id, 0)
         # 编辑模式：1 路生成（确定性高，省 token）
-        if is_edit:
+        elif is_edit:
             _think("生成 SQL：编辑模式，基于上一轮 SQL 修改…", "5")
             logger.info(f"[{request_id}] Step 5/8 — 迭代编辑 SQL 生成 (model={settings.sql_gen_model})")
             candidate_results = [await engine.generate_sql(
@@ -953,8 +1029,8 @@ async def run_pipeline(
     schema_table_names: set[str] = set()
     schema_columns: dict[str, set[str]] = {}
     try:
-        _conn = get_connector(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
-        _infos = _conn.get_multi_db_tables_info(db_names) if db_names else _conn.get_all_tables_info()
+        # 与 Step 4.6 共用同一份表结构（只取一次；本阶段失败照旧降级为"跳过表名/字段校验"）
+        _infos = _tables_info()
         # 🔴 校验白名单也必须按角色裁：把隐藏列留在白名单里，模型猜中列名就能通过
         # 字段校验并执行成功（出口虽裁值，却已确认「这一列存在」）。
         from ..utils.column_acl import filter_table_info
@@ -1540,4 +1616,12 @@ async def run_pipeline(
                     "details": confidence.details, "warnings": confidence.warnings,
                     "semantic_check": confidence.semantic_check} if confidence else None,
         as_of_note=asof_note,
+        # 指标口径（A2）：`metric_hit` = 问题命中了哪些指标（命中≠采用）；
+        # `metric_first` = 本次 SQL **由口径直接生成**（未调用模型）。两个数分开报——
+        # 评估要能回答「命中率」和「命中后真的用上了吗」两个不同的问题。
+        metric_hit=[getattr(m, "name", "") for m in matched_metrics],
+        metric_first=bool(metric_first_sql),
+        metric_id=metric_id,
+        metric_name=metric_name,
+        metric_first_reason=metric_first_reason,
     )

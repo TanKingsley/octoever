@@ -380,6 +380,11 @@ textarea.sql-edit:focus { outline:none; border-color:var(--primary); box-shadow:
           <div class="run-sum">
             <span>正确率 <b>{{ pct(runSummary.accuracy) }}</b>（{{ runSummary.matched ?? 0 }}/{{ runSummary.judged ?? 0 }}）</span>
             <span>执行率 <b>{{ pct(runSummary.exec_rate) }}</b></span>
+            <!-- 指标口径（A2）：命中率与采用率**分开**报。分母见后端 summarize()：
+                 命中率 = 记录过这一列的条目；采用率 = 命中的条目。旧批次两列都是 NULL
+                 ⇒ 显示「—」而不是 0%。⛔ 别合成一个数。 -->
+            <span>指标命中 <b>{{ pct(runSummary.metric_hit_rate) }}</b>（{{ runSummary.metric_hit ?? 0 }}/{{ runSummary.metric_known ?? 0 }}）</span>
+            <span>命中即用口径 <b>{{ pct(runSummary.metric_first_rate) }}</b>（{{ runSummary.metric_first ?? 0 }}/{{ runSummary.metric_hit ?? 0 }}）</span>
             <span>列名一致 <b>{{ pct(runSummary.cols_rate) }}</b></span>
             <span>可判定 <b>{{ runSummary.judged ?? 0 }}</b> / 共 {{ runSummary.total ?? 0 }}</span>
             <span>人工：好 {{ humanCounts.good }} · 一般 {{ humanCounts.fair }} · 错 {{ humanCounts.bad }}</span>
@@ -402,6 +407,8 @@ textarea.sql-edit:focus { outline:none; border-color:var(--primary); box-shadow:
                 <span class="q">{{ i.seq + 1 }}. {{ i.question }}</span>
                 <span class="dim" v-if="i.confidence !== null && i.confidence !== undefined"
                       style="font-size:10px;color:var(--text-dim)">置信 {{ i.confidence }}</span>
+                <span class="dim" v-if="i.metric_first" style="font-size:10px;color:var(--text-dim)">指标口径</span>
+                <span class="dim" v-else-if="i.metric_hit" style="font-size:10px;color:var(--text-dim)">命中指标</span>
               </div>
               <div class="detail">{{ i.match_detail || i.error || '—' }}</div>
               <div class="sqls" v-if="i.outcome !== 'match'">

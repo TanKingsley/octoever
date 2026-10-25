@@ -214,6 +214,21 @@ class TestTrim:
         assert ca.references_hidden("SELECT * FROM cases WHERE s='phone'", {"phone"}) is False
         assert ca.references_hidden("SELECT phone FROM cases", {"phone"}) is True
 
+    def test_chinese_column_names_are_extracted(self):
+        """🔴 中文列名必须能被抠出来 —— 否则隐藏列判定对中文库**整体失效**。
+
+        漏在哪儿（都是数据面）：缓存命中时复验「这段 SQL 有没有引用当前角色看不见的列」，
+        漏了就直接复用别人的 SQL 并执行；指标/术语/关联/语料里引用隐藏列的也通通放行。
+        """
+        assert "发生时间" in ca.identifiers_in("SUM(发生时间)")
+        assert "辖区" in ca.identifiers_in("SELECT `辖区` FROM accidents")
+        assert ca.references_hidden("SELECT 发生时间 FROM accidents", {"发生时间"}) is True
+        assert ca.references_hidden("SELECT * FROM accidents WHERE 辖区 = '城区'",
+                                    {"辖区"}) is True
+        # 中文**字符串值**仍不是列引用（先摘字面量那一步对中文同样生效）
+        assert ca.references_hidden("SELECT * FROM accidents WHERE 辖区 = '城区'",
+                                    {"城区"}) is False
+
     def test_sample_rows_are_trimmed_by_same_indices(self, acl):
         """🔴 裁列必须同时按同一下标裁样例（否则值串位）。
 
@@ -685,6 +700,12 @@ MUTATIONS = [
      "    stripped = _STRING_LITERAL_RE.sub(\" \", text)\n",
      "    stripped = text\n",
      "tests/test_column_acl.py::TestTrim::test_string_literal_is_not_a_column_reference"),
+    # 词法退回 ASCII-only：中文列名抠不出 ⇒ 缓存复验/指标可见性/语料过滤对中文库整体放行
+    ("C8b 标识符词法退回 ASCII-only（中文隐藏列一路放行）",
+     "src/octoever/utils/column_acl.py",
+     r'_IDENT_RE = re.compile(r"[A-Za-z_一-鿿][A-Za-z0-9_$一-鿿]*")',
+     r'_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")',
+     "tests/test_column_acl.py::TestTrim::test_chinese_column_names_are_extracted"),
     ("C9 样例裁列丢失位置对齐", "src/octoever/utils/column_acl.py",
      "    return [[row[i] if i < len(row) else None for i in keep_indices] for row in rows]\n",
      "    return [[row[j] if j < len(row) else None for j in range(len(keep_indices))] for row in rows]\n",

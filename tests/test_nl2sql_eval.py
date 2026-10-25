@@ -606,6 +606,102 @@ class TestRunPersistsComparedItem:
         assert items[0]["outcome"] == "match"
         assert items[0]["match_detail"].startswith("行 2/2"), "比较结论没存下来"
 
+    def test_metric_hit_is_recorded_and_counted(self, monkeypatch):
+        """A2：`metric_hit` / `metric_first` 必须**落库**并进汇总（判据写了≠装置接上了）。"""
+        from types import SimpleNamespace
+
+        from octoever.api import deps as deps_mod
+        from octoever.api import pipeline as P
+        from octoever.models.base import get_meta_session
+        from octoever.models.nl2sql_eval import NL2SQLEvalCase, NL2SQLEvalSet
+
+        session = get_meta_session()
+        try:
+            session.add(NL2SQLEvalSet(id="s-metric", tenant_id="t-metric", name="x"))
+            session.add(NL2SQLEvalCase(id="c-metric", tenant_id="t-metric",
+                                       set_id="s-metric", seq=0, question="有几个用户",
+                                       expected_sql="SELECT id FROM users"))
+            session.commit()
+        finally:
+            session.close()
+
+        class _Same:
+            async def execute_async(self, sql, max_rows=None):
+                return SimpleNamespace(success=True, columns=["id"], rows=[(1,), (2,)],
+                                       row_count=2, truncated=False, error="")
+
+        async def _fake_pipeline(*_a, **_kw):
+            return {"sql": "SELECT id FROM users", "executed": True, "row_count": 2,
+                    "columns": ["id"], "rows": [(1,), (2,)], "truncated": False,
+                    "from_cache": False, "total_elapsed_ms": 1,
+                    "confidence": {"score": 90}, "usage": {},
+                    "validation_errors": [], "execution_error": "",
+                    "metric_hit": ["用户数"], "metric_first": True}
+
+        monkeypatch.setattr(deps_mod, "get_executor", lambda *a, **k: _Same())
+        monkeypatch.setattr(P, "run_pipeline", _fake_pipeline)
+
+        run = asyncio.run(ev.run_eval("s-metric", "t-metric"))
+        assert run["status"] == ev.STATUS_DONE, f"整批没跑完：{run.get('error')}"
+        s = run["summary"]
+        assert (s["metric_known"], s["metric_hit"], s["metric_first"]) == (1, 1, 1)
+        assert s["metric_hit_rate"] == 1.0 and s["metric_first_rate"] == 1.0
+        item = ev.list_items(run["id"], "t-metric")[0]
+        assert item["metric_hit"] is True and item["metric_first"] is True
+
+
+class TestMetricHitSummary:
+    """三态口径：NULL = 未知，⛔ 不进命中率分母、更不许当 False。"""
+
+    def _item(self, **kw):
+        base = {"expected_ok": True, "truncated": False, "exec_ok": True,
+                "result_match": True, "cols_match": True, "elapsed_ms": 1}
+        base.update(kw)
+        return base
+
+    def test_null_is_unknown_not_a_miss(self):
+        s = ev.summarize([
+            self._item(metric_hit=True, metric_first=True),
+            self._item(metric_hit=False, metric_first=False),
+            self._item(metric_hit=None, metric_first=None),
+        ])
+        assert s["metric_known"] == 2, "NULL 不能进分母"
+        assert s["metric_hit"] == 1
+        assert s["metric_hit_rate"] == 0.5
+        assert s["metric_first_rate"] == 1.0
+
+    def test_no_recorded_rows_gives_none_not_zero(self):
+        s = ev.summarize([self._item(metric_hit=None), self._item(metric_hit=None)])
+        assert s["metric_hit_rate"] is None, "没记录 ≠ 命中率 0%"
+        assert s["metric_first_rate"] is None
+
+    def test_hit_but_not_used_is_zero_first_rate(self):
+        s = ev.summarize([self._item(metric_hit=True, metric_first=False)])
+        assert s["metric_hit_rate"] == 1.0
+        assert s["metric_first_rate"] == 0.0, "命中率与采用率是两件事"
+
+
+def test_ensure_adds_metric_columns_to_an_existing_table():
+    """create_all 模式的部署：表已存在时 `create_all` **不会加列** ⇒ ensure 必须补。
+
+    不补的失败形态是「评估一开跑就 Unknown column」—— 界面只显示「批次失败」，
+    读面（列表/报告）全都正常，所以只能靠这条用例兜。
+    """
+    import sqlalchemy as sa
+
+    from octoever.models.utilities import ensure_nl2sql_eval_tables
+
+    eng = sa.create_engine("sqlite://")
+    with eng.begin() as conn:
+        conn.execute(sa.text(
+            "CREATE TABLE nl2sql_eval_items (id VARCHAR(32) PRIMARY KEY, run_id VARCHAR(32))"))
+
+    ensure_nl2sql_eval_tables(eng)
+
+    with eng.begin() as conn:
+        cols = {c["name"] for c in sa.inspect(conn).get_columns("nl2sql_eval_items")}
+    assert {"metric_hit", "metric_first"} <= cols
+
 
 class TestAdminGate:
     """标注受众是**业务管理员**：`admin` 必须能进，不能只认 `super_admin`。"""

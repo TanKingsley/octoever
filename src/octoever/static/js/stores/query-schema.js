@@ -20,6 +20,7 @@
     const names = dbNames !== undefined ? (dbNames || []) : (this.opts && this.opts.dbNames && this.opts.dbNames.length ? this.opts.dbNames : []);
     console.log('[OctoEver] loadSchema called' + (ds ? ' ds=' + ds : '') + (db ? ' db=' + db : '') + (names.length ? ' dbs=' + names.join(',') : ''));
     this.schemaLoading = true;
+    let ok = false;
     try {
       const parts = [];
       if (ds) parts.push('datasource_id=' + encodeURIComponent(ds));
@@ -27,20 +28,48 @@
       if (names.length) parts.push('db_names=' + encodeURIComponent(names.join(',')));
       const q = parts.length ? '?' + parts.join('&') : '';
       const r = await fetch('/api/v1/schema' + q);
+      // 🔴 `fetch` 对 4xx/5xx 不抛 ⇒ 不判 `r.ok` 就把「500」当成一份空表清单渲染。
+      if (!r.ok) throw new Error('HTTP ' + r.status);
       const data = await r.json();
       this.schema = data.tables || [];
       this._schemaLoaded = true;
+      ok = true;
     } catch(e) { console.error('[OctoEver] schema load error:', e); }
     this.schemaLoading = false;
+    return ok;
+  };
+
+  // 页内反馈：驻足 3 秒自动消失（⛔ toast —— 角落浮层盖住表列表，而且「成没成」正是这屏最要紧
+  // 的信息）。先 `clearTimeout` 防"上一条的定时器把这一条提前清掉"。
+  Q._schemaNotice = function(text, ok) {
+    clearTimeout(this._schemaNoticeTimer);
+    this.schemaNotice = text;
+    this.schemaNoticeOk = !!ok;
+    this._schemaNoticeTimer = setTimeout(() => { this.schemaNotice = ''; }, 3000);
   };
 
   Q.reindexSchema = async function() {
     this.schemaLoading = true;
     try {
-      await fetch('/api/v1/schema/index' + this._dsQuery(), { method:'POST' });
+      const r = await fetch('/api/v1/schema/index' + this._dsQuery(), { method:'POST' });
+      // 🔴 `fetch` 对 4xx/5xx **不抛**：不判 `r.ok` 的话 500 也会弹「已重建」。
+      if (!r.ok) {
+        let d = 'HTTP ' + r.status;
+        try { const j = await r.json(); if (j && j.detail) d = j.detail; } catch(e) {}
+        this._schemaNotice('重建失败：' + d, false);
+        this.schemaLoading = false;
+        return;
+      }
+      const j = await r.json().catch(() => ({}));
       await this.loadSchema();
-      this.toast('Schema 索引已重建', 'success');
-    } catch(e) { this.toast('重建失败', 'error'); }
+      if (j && j.skipped === 'no-db-selected') {
+        this._schemaNotice('没选库，无可重建的表结构', false);
+      } else {
+        const n = (j && typeof j.indexed_tables === 'number') ? j.indexed_tables : null;
+        // 数字取自接口回吐的 `indexed_tables`，⛔ 不拿本地 schema 长度凑（两者可能不是同一份）。
+        this._schemaNotice(n === null ? '索引已重建' : ('索引已重建 · ' + n + ' 张表'), true);
+      }
+    } catch(e) { this._schemaNotice('网络错误，重建失败', false); }
     this.schemaLoading = false;
   };
 

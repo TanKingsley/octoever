@@ -18,7 +18,10 @@ from datetime import datetime, timedelta
 
 logger = logging.getLogger(__name__)
 
-_AUTO_TABLE_RE = re.compile(r"^extract_result_(\d{8})$")
+#: 自动表名两代形态：`extract_result_{YYYYMMDD}`（老：当天所有任务共用）
+#: 与 `extract_result_{YYYYMMDD}_{token}`（新：每个任务一张，token 由请求指纹派生）。
+#: 🔴 后缀**必须**在这条正则里 —— 否则新形态的表永远不匹配 ⇒ **永不回收**，一天一天堆下去。
+_AUTO_TABLE_RE = re.compile(r"^extract_result_(\d{8})(?:_[a-z0-9]{1,12})?$")
 
 
 def cleanup_expired_tasks(tenant_id: str, ttl_days: int) -> dict:

@@ -1,7 +1,7 @@
 # 待办清单（可勾选账本）
 
 > 2026-10-23 建立。**本文件是「要改代码 / 要处置」事项的唯一账本**。
-> 观感类验证债**不抄进来** —— 它们在 `~/.claude/.../memory/pending-browser-verification.md`（编号 1~292）。
+> 观感类验证债**不抄进来** —— 它们在 `~/.claude/.../memory/pending-browser-verification.md`（编号 1~297）。
 > 判当前状态前先实测：`git status` + `git describe --tags`。
 
 **基线**（2026-10-25 实测 `git status` + `git describe --tags`）：
@@ -672,6 +672,114 @@ HEAD = 最新提交（写这份基线时是 `b9bee6a3`，**未推**；判当前�
       受影响四份判据合并 99 passed。
 - [ ] 🔴 **浏览器验收**：已登记 [[pending-browser-verification]] **#292**，⛔ 别写成已验。
 
+### [x] 血缘影响面（删除 / 停用前的决策点）—— ✅ 已落（2026-10-25，未提交）
+
+起因：盘点后确认血缘此前**只有读面、零决策点** —— 图能查，但没有任何动作因为这张图改变。
+用户当场确认「会」碰到「这张表能不能停 / 这个库能不能删」，于是补这一处接缝。
+
+- [x] 后端：`admin/lineage.py::lineage_impact(tenant_id)` —— 按数据源聚合
+      `out_edges/out_tables`（删了断下游）+ `in_edges/in_tables`（删了断生产）+ `tasks` + `stale`。
+- [x] 端点：`GET /api/v1/admin/catalog/impact`（`asset_routes.py`，`asyncio.to_thread`）。
+- [x] 🔴 **口径三条**：① `crawl:` / `file:` 不归属数据源，但**作为对端要数**（删表后那份文件没人生产）；
+      ② 两端同属一个库（库内派生）两侧都计、`stale` 只计一次；③ 查询按 `tenant_id` 先过滤。
+- [x] 前端两处入口：数据源管理 → **删除按钮武装态**旁边显示「下游 N 条边 · 涉及 k 个作业」；
+      资产详情 → 状态改「停用」自动展开既有「下游」面板 + 编辑区琥珀提示。
+- [x] 🔴 **不拦删除**：接口失败只如实说「影响面查询失败（不阻断删除）」；
+      **空结果写成「没有已登记的血缘（≠ 无人使用）」**，⛔ 不渲染成「无影响」。
+- [x] 装置：`tests/test_lineage_impact.py` **5 条 / 变异 MI1~MI3 逐条实测红、逐字节还原**；
+      `tests/test_lineage.py` 合并 24 passed；`test_portal_templates_compile.py` 67 passed。
+- [ ] 🔴 **浏览器验收**：已登记 [[pending-browser-verification]] **#293**，⛔ 别写成已验。
+
+### [x] 落库目标数据库可选（多库）+ 落库失败提示分档 —— ✅ 已落（2026-10-25，未提交）
+
+两件用户当场报的事，同一个入口：**提取落库**。
+
+**① 「❌ 落库失败 / 未保存任何数据，可能已全部落库或不满足落库条件」** —— 功能没坏，是提示在撒谎。
+抽样的 `mode="all"` 让每条结果都是 `pending_review`，而后端**只落 `status==="success"`**；
+`batchSaveToDb` 走 `unsaved.length===0` 分支时把一句数组警告塞进 `showSaveResult`，
+`errMsg` 为空 ⇒ 落到那句写死的话上。三种完全不同的原因（待审校 / 已落库 / 提取失败）糊成一句。
+
+- [x] `showSaveResult` 分档：`fail>0` → 「N 条提取失败」；有警告 → 首条 + 条数；
+      `skipped>0` → 「已在目标表中（要更新请用覆盖已有）」；**真判不了才回落原话**。
+- [x] `batchSaveToDb` 的 `unsaved.length===0` 分支逐类点名（已落库 / 待人工确认 · 去「数据审校」 / 提取未成功）。
+- [x] 🔴 **顺手修一个真缺陷**：原来无论 `ok` 是几都把 `unsaved` 全部标成 `saved_to_db=true`
+      ⇒ `ok===0` 时界面显示「已落库」、重选也再落不了。现在只在 `ok>0` 时标。
+- [x] 🔴 **`21:44:49 [SUCCESS] 落库完成: 0 条` 是谎报**（实测任务 `4e372e67cfbc`：4 条结果 2 成功，
+      两条的 `source_ref` 早在 `extract_result_20261025` 里，冲突策略=跳过已有 ⇒ 写 0 条）。
+      `engine.py` 的收尾日志改成：`saved>0` 才 SUCCESS；`saved==0` ⇒ **WARN + 说清为什么**
+      （跳过已有 / 写库报错见上方 WARN），并给出「改覆盖已有再跑」的动作。
+- [x] 🔴 **`ok===0` 时优先用后端 `detail`**（「3 条已落库」「1 条待确认」），拿不到才回落到
+      「目标表里已有这些条目（冲突策略=跳过已有）」；标题 `❌ 落库失败` → `⚠️ 未写入任何数据`
+      （这一档里**一条都没失败**，写「失败」是误报，还会把人往「覆盖重试」上白引一趟）。
+- [x] 🔴 **落库表名只有一个**（用户当场问）—— 根因不是"只有一个名可选"，而是 `target_table` **留空 ⇒
+      `extract_result_{YYYYMMDD}` 由当天所有任务共用**（`_result_table_name` 第三档；不能用 `task_id`：
+      定时/联动每次运行都是新 id）。⇒ 同 `source_ref` 先到先得、不同任务的字段合并进同一张表。
+      **建完还改不了**（详情里只有一行只读的「自动落库: xxx」）。
+- [x] 表名加**本任务标记**（用户拍板「后面再随机加个 id」）：
+      `extract_result_{YYYYMMDD}_{6 位}`，**每个任务一张、每天一张**。
+      - 标记来自**请求指纹**（`md5(dedupe_key)[:6]`），⛔ 不是 `random`：同一次提交重发必须拿到同一个名字；
+        且**在 `dedupe_key_for` 之后**才写进 `exec_settings` —— 掺进指纹就等于次次新键、**幂等当场失效**。
+      - 定时/联动子任务整块复制父任务 `exec_settings` ⇒ 名字跨运行稳定（⛔ 不会每跑一次建一张）。
+      - **老任务（无标记）行为逐字节不变**，继续落当天那张共用表。
+      - 🔴 `retention._AUTO_TABLE_RE` 同步放开后缀，否则带标记的表**永不回收**、一天一天堆下去。
+      - 🔴 `POST /tasks/{id}/save` 返回的 `table` 改调 `_result_table_name`（原来自拼今天日期 ⇒ 报错表名）。
+- [x] 「落库: xxx」浮层里**可改目标表名**（PUT `exec_settings`，失败回滚、不自动关浮层）；
+      详情与向导都显示**解析后的真实表名**。
+- [x] 装置：新增 3 条用例（自动表名/派生标记+重发不换名/填了表名不派生 + 保留期回收带标记表），
+      变异 **MA1/MA2/MA3 逐条实测红**；受影响 5 份 **89 passed**、本文件+保留期 **23 passed**。
+- [ ] 🔴 浏览器验收登记 **#297**；⚠️ **已建的老任务不会自动获得标记**（要新的名字得重建任务或手填表名）。
+
+**② 「有多个数据库，提取里只能选到默认的」** —— 后端早就支持 `exec_settings.datasource_id`，
+缺的是「一个 analyst 能读的下拉」和「前端能选」。
+
+- [x] 后端 `GET /api/v1/extraction/datasources`（`routes_extraction_task.py`，`analyst` 起步）：
+      只回 `id/name/db_type/db_name/is_generated`，⛔ **不回 host/user/pass**；
+      伪数据源 `__generated__` 不进列表（前端自己作为一项「生成数据专用库（首次使用时创建）」）；
+      `generated_datasource_id(create=False)` ⇒ **点开下拉不建库**。
+- [x] 🔴 写入口闸门 `_validate_target_datasource`（`POST /tasks` + `PUT /tasks/{id}`）：
+      具体 id 查不到 ⇒ **400 且点名**。不挡的话只在**结果要落库时**才 `get_connector` 失败
+      （症状=「N 条提取完成但一条没落库」）；数据源 store 按租户取 ⇒ 顺带挡住跨租户 id。
+      空串（自动）与哨兵（迟建）放行。
+- [x] 前端 `TasksView.vue`：新建向导「数据落库」卡顶部「落库数据库」（**联动/非联动两支共用**：
+      自动 / 生成数据专用库 / 各数据源）；详情面板加同款下拉 + `setTargetDatasource`
+      （PUT `exec_settings`，**失败回滚下拉**——不回滚就成了「界面显示切了、实际没切」）。
+      联动任务的提示如实写：选落地表所在库**之外**的库 ⇒ **总表视图会被跳过**（同库才能 JOIN），写入照常。
+- [x] 装置：`tests/test_extraction_target_datasource.py` **8 条 / 变异 ME1~ME3 逐条实测红、逐字节还原**；
+      受影响 `test_extraction_put_whitelist.py` + `test_extraction.py` + `test_extraction_hardening.py`
+      合并 **68 passed**；`npm run build` 通过、产物已入库。
+**③ 「第一步选数据源类型为数据库字段时只有默认库」** —— 真正被问的是**读取源**（不是落库目标）。
+后端 `/api/v1/schema` 与 `/api/v1/schema/preview/{table}` **早就支持** `datasource_id`，缺的只是前端没传。
+
+- [x] 前端 `TasksView.vue` 第一步（`db_field`）新增「源数据库」下拉：`空间默认库（与改动前一致）` +
+      本空间每个真实数据源（**含已存在的生成库**，它是真连接）；换库 ⇒ 表名/字段/预览**全部作废**并重拉 schema
+      （⚠️ 不清空会拿旧表名去新库读 ⇒ 0 条且不报错）；实例级数据源（无库名）当场提示「表清单会为空」。
+- [x] 🔴 读取链路同源：`engine_sources.py::_source_connector` 让 `_count_source`（预估）与
+      `_read_db`（真读）**同一个库** —— 估算走默认库、读取走指定库 ⇒ 「预估 N 条」与真实条数对不上且不报错。
+      空 `datasource_id` 仍走 `get_connector(tenant, None)`（存量行为逐字节不变）。
+- [x] 🔴🔴 **修掉一个会写错库的既有缺陷**：`engine_persist` 的「关联回写 extract_id」此前用**落库目标**连接
+      去 UPDATE 源表 ⇒ 源库与目标库不同时，要么 WARN 失败，要么**在目标库里改到同名的另一张表**。
+      现在一律用 `_source_connector(tenant, source)`，并补了同名表的对照用例。
+- [x] 写入口 `_validate_source_datasource`：读取源 id 查不到 ⇒ 400 点名；**哨兵 `__generated__` 当源 ⇒ 400**
+      （它是落库时才建库的伪数据源，没有东西可读；真实生成库是另一条已存在的 id）。
+- [x] 装置：`tests/test_extraction_target_datasource.py` 增至 **14 条 / 变异 ME1~ME3 + MR1~MR3 逐条实测红**；
+      受影响 landing_persist / persist_drift / engine_concurrency / review / landing **41 passed**；
+      extraction + hardening + put_whitelist + 本文件 **82 passed**；`npm run build` 通过、产物已入库。
+- ⚠️ **未覆盖**：DAG / 链路（`chain`）只有链级 `exec_settings`，**没有逐节点目标库**；
+      链路里想指定另一台库仍得走链级的自动口径。
+- [ ] 🔴 **浏览器验收**：落库目标 + 提示分档登记 **#294**、读取源下拉登记 **#295**、
+      原文入库开关登记 **#296**，⛔ 别写成已验。
+
+### 原始解析内容（`source_content`）此前**从界面上永远不入库**
+
+- [x] **根因**：前端把 `store_source_content: false` 写死进新任务默认值（`TasksView.vue` / `stores/tasks.js`），
+      于是后端「**缺键**才按类型判（非 landing ⇒ 存）」那条分支**永远走不到** ⇒ UI 建的任务落库后
+      结果表 `source_content` 全是空串。实测：生成库 `extract_result_20261025` 三行长度均 **0**，
+      而元库 `extraction_results` 同三条是 **6084 / 2741 / 4332** 字。
+- [x] 默认值改 **true**；第四步「数据落库」在 `save_to_db=是` 时多一个「原始解析内容入库」下拉；
+      任务详情工具条加「原文: 入库/不入库」切换（landing 不显示——那边正文在落地表里已有真值，硬约束 false）。
+- ⚠️ 老任务/已写入的行**不会自动补**：`conflict_strategy=skip` 时重跑也不补（界面如实写「目标表该列为空」）。
+
+
 ## 3. 其他已登记缺口
 
 ### [x] S13 平台配置注册表 + 前端可改配置 —— ✅ V1~V4f 全落（2026-10-25，提交 `b4ac57f7`）
@@ -1105,6 +1213,6 @@ O-3 凭据 ── **用户自办**（⛔ 我不提、不列进汇报）
 
 ## 6. 不在这份清单里的东西
 
-- **观感 / 端到端验证债（292 条）**：memory `pending-browser-verification`，按屏分批做，不按条清。
+- **观感 / 端到端验证债（297 条）**：memory `pending-browser-verification`，按屏分批做，不按条清。
 - **真实语音 ASR 零验证**：需要麦克风环境，登记在该 topic。
 - **已作废 / 已验条目**：同样在上面的验证债文件里，⛔ 别重新捡起来。

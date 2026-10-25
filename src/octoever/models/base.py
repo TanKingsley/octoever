@@ -129,6 +129,12 @@ def init_meta_db() -> None:
         ensure_semantic_metric_standard_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ semantic_metrics 补口径治理列失败（不影响启动，指标字典负责人/版本不可用）: {e}")
+    # semantic_metrics 补 time_column / group_columns（A3 时间维度与分组；同上，create_all 模式唯一加列路径）
+    try:
+        from .semantic import ensure_semantic_metric_dimension_columns
+        ensure_semantic_metric_dimension_columns(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ semantic_metrics 补时间/分组列失败（不影响启动，指标优先只走无时间无分组）：{e}")
     # 三张语义表补 pack_id / pack_version（④ 技能包来源列；缺列会让装载/卸载两处都炸）
     try:
         from .semantic import ensure_semantic_pack_columns

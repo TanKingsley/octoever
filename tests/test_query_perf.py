@@ -10,6 +10,7 @@
 """
 
 import asyncio
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -188,11 +189,21 @@ def test_管线两处执行分支都记了耗时():
 def test_大盘页有耗时与拒绝量两块():
     from pathlib import Path
 
-    html = (Path(__file__).resolve().parents[1] / "src" / "octoever" / "static"
-            / "dashboard.html").read_text(encoding="utf-8")
-    assert "data.perf?.execution?.p95_ms" in html
-    assert "data.perf?.cost_guard?.failopen" in html
-    assert "最慢的 10 次查询" in html
+    raw = (Path(__file__).resolve().parents[1] / "src" / "octoever" / "static"
+           / "dashboard.html").read_text(encoding="utf-8")
+    assert "data.perf?.execution?.p95_ms" in raw
+    assert "data.perf?.cost_guard?.failopen" in raw
+    # 🔴 2026-10-25 用户要求删掉「最慢的 10 次查询」明细表（它把上面几块挤窄了）。
+    #    数据面**没删**：API 照旧下发 `perf.execution.slow`（见上一条用例），只是不再画在这张大盘上。
+    #    ⛔ 别把这两行当成"待补的面"给改回去；要恢复请连同理由一起重写这条用例。
+    #
+    #    🔴 判据前必须**先剥注释**（`<!-- -->` 与 `/* */`）：页面里两处注释都写着这块的名字
+    #    （HTML 里写"2026-10-25 删掉了它"、CSS 里写"那 6 条规则一并删了"）⇒ 不剥注释时
+    #    「有没有这个名字」是**恒真**的，删没删都绿。本仓 `false-green-test-traps` 里的老脸。
+    html = re.sub(r"<!--.*?-->", "", raw, flags=re.DOTALL)
+    html = re.sub(r"/\*.*?\*/", "", html, flags=re.DOTALL)
+    assert "最慢的 10 次查询" not in html
+    assert "perf-table" not in html
     # 「没采到」≠「0ms」：格式化函数必须有 null 分支
     assert "if (v == null) return '—';" in html
 
@@ -271,5 +282,12 @@ MUTATIONS = [
      "src/octoever/static/dashboard.html",
      "      if (v == null) return '—';",
      "      if (v == null) return '0 ms';",
+     "tests/test_query_perf.py::test_大盘页有耗时与拒绝量两块"),
+
+    ("Q12 把删掉的「最慢的 10 次查询」明细表贴回去（用户已明确不要它）",
+     "src/octoever/static/dashboard.html",
+     "见 utils/query_perf.py）⇒ 以后要恢复，照原样贴回 chart-grid 末尾即可。 -->",
+     '见 utils/query_perf.py）⇒ 以后要恢复，照原样贴回 chart-grid 末尾即可。 -->\n'
+     '          <div class="perf-table-wrap"></div>',
      "tests/test_query_perf.py::test_大盘页有耗时与拒绝量两块"),
 ]

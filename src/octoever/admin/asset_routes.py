@@ -18,7 +18,7 @@ from ..utils.datasource_store import get_datasource_store
 from .asset_catalog import (
     asset_db_key, get_asset, list_assets, update_asset, upsert_assets,
 )
-from .lineage import lineage_graph, mark_stale_for_missing_assets
+from .lineage import lineage_graph, lineage_impact, mark_stale_for_missing_assets
 from .routes import _require_admin
 
 logger = logging.getLogger(__name__)
@@ -101,6 +101,18 @@ async def get_asset_lineage(asset_id: str, request: Request,
     if graph is None:
         raise HTTPException(status_code=404, detail="资产不存在")
     return graph
+
+
+@router.get("/impact")
+async def get_lineage_impact(request: Request):
+    """血缘影响面（按数据源聚合）—— 删除数据源 / 停用表**之前**看的那个数。
+
+    入口：数据源管理 → 删除按钮武装态；资产详情 → 状态改「停用」。
+    🔴 空结果 = 本空间没有任何血缘边，**不等于**"删了安全"（图是作业自己声明的，
+       没登记的链路它不知道）—— 界面必须如实这么写，⛔ 别渲染成"无影响"。
+    """
+    tenant_id = _tenant(request)
+    return await asyncio.to_thread(lineage_impact, tenant_id)
 
 
 @router.put("/assets/{asset_id}")

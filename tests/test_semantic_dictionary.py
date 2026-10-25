@@ -115,9 +115,10 @@ class TestDictionaryEndpoint:
         assert m["category"] == "营收"
         # 字典字段白名单（不含 created_at / published 等配置字段）
         # P1a：口径治理的 owner / version 随字典下发（⛔ 不进提示词）
+        # A3：time_column / group_columns 一并下发（业务要知道"这个数按哪个时间轴、能按什么分组"）
         assert set(m.keys()) == {"id", "name", "aliases", "definition", "expr",
                                  "default_table", "default_filter", "format", "target", "category",
-                                 "owner", "version"}
+                                 "owner", "version", "time_column", "group_columns"}
 
     def test_categories_grouping_only_nonempty(self, client, seeded_store):
         _seed(seeded_store)

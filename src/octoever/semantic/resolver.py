@@ -195,6 +195,12 @@ class SemanticResolver:
                     lines.append(f"  默认表: `{metric.default_table}`")
                 if metric.default_filter:
                     lines.append(f"  默认过滤: `{metric.default_filter}`")
+                # A3：声明过才写这两行 —— 没声明的指标提示词**逐字节不变**
+                # （⛔ 别输出"时间列: 未声明"，那会让每个指标都多一行、白白重算前缀）。
+                if getattr(metric, "time_column", ""):
+                    lines.append(f"  时间列: `{metric.time_column}`")
+                if getattr(metric, "group_columns", None):
+                    lines.append(f"  可分组列: `{'`, `'.join(metric.group_columns)}`")
             lines.append("")
 
         if result.matched_relations:

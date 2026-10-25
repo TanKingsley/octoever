@@ -79,7 +79,8 @@ async def metric_dictionary(request: Request):
     metrics = [m for m in store.metrics if m.published and m.visible_to(role)]
     # 口径治理字段（P1a）：随字典一起下发；⛔ 不进提示词（that 是 resolver.to_prompt 的白名单）
     fields = ("id", "name", "aliases", "definition", "expr", "default_table",
-              "default_filter", "format", "target", "category", "owner", "version")
+              "default_filter", "format", "target", "category", "owner", "version",
+              "time_column", "group_columns")
     items = [{k: getattr(m, k) for k in fields} for m in metrics]
     # 分类列表：非空分类按首次出现排序，空分类归「未分组」放最后
     categories = []

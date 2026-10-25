@@ -43,13 +43,26 @@ def _resolve_server_dir(dir_path: str) -> Path:
     return p
 
 
+def _source_connector(tenant_id: str, source: dict):
+    """**读取源**所在库的连接器 —— `source.datasource_id` 优先，空 = 空间默认库。
+
+    🔴 两个读点（`_count_source` / `_read_db_field`）必须同源：估算走默认库、读取走指定库
+       时，任务列表上的「预估 N 条」与真实读出来的条数会对不上，且**不报错**。
+    ⚠️ 落库目标另有一套解析（`engine_persist._resolve_task_datasource`）——别互相替换：
+       读源讲的是「数据在哪」，落库讲的是「结果写哪」。
+    """
+    from ..db.tenant_connector import get_connector
+
+    ds_id = str(source.get("datasource_id") or "").strip()
+    return get_connector(tenant_id, ds_id or None)
+
+
 async def _count_source(source: dict, emit_log: Callable[[str, str], None], tenant_id: str = "default") -> int:
     """快速估算数据源条目数（不加载全部数据）。"""
     src_type = source.get("type", "")
     if src_type == "db_field":
-        from ..db.tenant_connector import get_connector
         import sqlalchemy as sa
-        connector = get_connector(tenant_id)
+        connector = _source_connector(tenant_id, source)
         table = source.get("table_name", "")
         field = source.get("field_name", "")
         where = source.get("where_clause", "")
@@ -166,8 +179,7 @@ async def _read_db(source: dict, emit_log: Callable[[str, str], None], tenant_id
     if not (_valid_ident(table) and _valid_ident(field) and _valid_ident(pk)):
         raise ValueError("table_name/field_name/pk_field 包含非法字符")
 
-    from ..db.tenant_connector import get_connector
-    connector = get_connector(tenant_id)
+    connector = _source_connector(tenant_id, source)
     engine = connector.engine
 
     limit = source.get("batch_size", 0)

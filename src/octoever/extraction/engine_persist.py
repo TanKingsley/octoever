@@ -92,7 +92,15 @@ def _result_table_name(exec_s: dict, source: dict, tenant_id: str) -> str:
                     return f"{base}_ext"
         except Exception as e:  # noqa: BLE001 取名失败回落日期表（绝不阻断落库）
             logger.warning("[落库] 稳定表名推导失败，回落日期表: %s", e)
-    return f"extract_result_{_time.strftime('%Y%m%d')}"
+    # 🔴 第三档再加一段**本任务标记**：`extract_result_{YYYYMMDD}_{token}`。
+    #    没有它，当天**所有任务共用一张表** —— 同 source_ref 先到先得、不同任务的字段合并进同一张，
+    #    两个不相干的任务还会互相把对方的行"跳过"掉（实测 2026-10-25：写 0 条）。
+    #    token 在建任务时由**请求指纹**派生并写进 exec_settings（见 `routes_extraction_task`），
+    #    定时/联动子任务是整块复制父任务的 `exec_settings` ⇒ 名字跨运行稳定，仍是**每天一张**。
+    #    ⚠️ 缺 token 的任务（本次改动之前建的）行为**逐字节不变**，继续落当天那张共用表。
+    token = re.sub(r"[^a-z0-9]", "", str(exec_s.get("result_table_token") or "").lower())[:12]
+    stamp = _time.strftime("%Y%m%d")
+    return f"extract_result_{stamp}_{token}" if token else f"extract_result_{stamp}"
 
 
 def ensure_source_ref_unique_index(engine, table: str) -> dict:
@@ -433,12 +441,16 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
         pk_field = source["pk_field"]
         src_table = source["table_name"]
         try:
-            from .engine_sources import _valid_ident
+            from .engine_sources import _source_connector, _valid_ident
             if not (_valid_ident(src_table) and _valid_ident(pk_field)):
                 raise ValueError("table_name/pk_field 包含非法字符")
+            # 🔴 回写必须写回**读取源所在库**，⛔ 不是落库目标库：源库与目标库可以不同
+            # （`source.datasource_id` / `exec_settings.datasource_id` 各自独立）。此前一律用
+            # 目标连接 ⇒ 多库时要么 WARN 失败，要么**在目标库里改到同名的另一张表**。
+            src_engine = _source_connector(tenant_id, source).engine
             # 独立连接执行回写：主落库的 `with engine.connect()` 已在上面 commit 处关闭，
             # 不能复用那个 conn（此前此处一直用已关闭连接 → 回写必失败被吞成 WARN）。
-            with engine.connect() as conn:
+            with src_engine.connect() as conn:
                 # 标识符按 `schema.table` 逐段加 dialect 引号（MySQL 反引号 / SQLite 双引号），
                 # 消除保留字（如 order/select）做列名时裸拼 ALTER/UPDATE 的失败。
                 prep = conn.dialect.identifier_preparer
@@ -447,7 +459,7 @@ async def _save_results_to_db(task, store, emit_log: Callable[[str, str], None],
                 qpk = ".".join(qt(p) for p in pk_field.split("."))
                 writeback_col = "extract_id"
                 src_meta = sa.MetaData()
-                src_tbl = sa.Table(src_table, src_meta, autoload_with=engine)
+                src_tbl = sa.Table(src_table, src_meta, autoload_with=src_engine)
                 # 确保源表有 extract_id 列
                 col_names = [c.name for c in src_tbl.columns]
                 if writeback_col not in col_names:

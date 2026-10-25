@@ -21,11 +21,13 @@ from octoever.agent.registry import ToolCtx
 from octoever.agent.tools import (
     CORPUS_EXAMPLES_LIST,
     METRICS_DICTIONARY,
+    METRIC_QUERY,
     NOTIFICATIONS_LIST,
     QUESTIONS_LIBRARY,
     TOOL_REGISTRY,
     TOOL_TIMEOUT_SETTING,
     _corpus_examples_list,
+    _metric_query,
     _metrics_dictionary,
     _notifications_list,
     _questions_library,
@@ -54,7 +56,8 @@ class _Loop:
             self.table[path] = (ok, payload)
 
     async def __call__(self, ctx, method, path, *, tool, params=None, json_body=None):
-        self.calls.append({"path": path, "tool": tool, "params": dict(params or {})})
+        self.calls.append({"path": path, "tool": tool, "params": dict(params or {}),
+                           "body": dict(json_body or {}), "method": method})
         if path not in self.table:
             return False, f"未打桩的路径：{path}"
         return self.table[path]
@@ -74,7 +77,7 @@ def _wire(monkeypatch):
 # 0. 四条共同的旗标（结构）
 # ═══════════════════════════════════════════════════════════
 
-@pytest.mark.parametrize("spec", [NOTIFICATIONS_LIST, METRICS_DICTIONARY,
+@pytest.mark.parametrize("spec", [NOTIFICATIONS_LIST, METRICS_DICTIONARY, METRIC_QUERY,
                                   QUESTIONS_LIBRARY, CORPUS_EXAMPLES_LIST])
 def test_asset_tools_are_readonly_and_replayable(spec):
     """四条都是只读 ⇒ 可重放；且 `readonly=True` 是**装配闸门**那一把钥匙
@@ -467,6 +470,95 @@ async def test_corpus_wraps_rows_as_untrusted(_wire):
 
 
 # ═══════════════════════════════════════════════════════════
+# 5. metric_query —— 指标唯一的执行路径
+# ═══════════════════════════════════════════════════════════
+#
+# 🔴 这组断言的重心不是"能不能取到数"，而是**取数的四件事有没有如实说**：
+# 截断 / 行级权限 / 脱敏列 / 没执行成功时该不该换个工具重来。前三条漏报，模型会
+# 把"部分数据"当成全量、把掩码值拿去除；第四条漏报，模型会改用 `sql_query`
+# 自己拼一遍 —— 那正好把指标执行器存在的理由（口径 + 权限 + 脱敏 + 成本防护）全绕过。
+
+@pytest.mark.asyncio
+async def test_metric_query_drops_blank_params_and_keeps_the_rest(_wire):
+    """空维度 / 空过滤**不许**进请求体。
+
+    `{"辖区": []}` 这种空数组在服务端是 400（`filters` 的值必须是非空数组），
+    而模型很容易吐一堆空壳字段出来 ⇒ 工具侧先挡掉，别让整次调用死在参数形状上。
+
+    变异：把 `if val not in (None, "", [], {})` 换成 `if val is not None`
+    ⇒ `dimensions: []` / `filters: {}` 一起进 body，红。
+    """
+    spy = _wire(("/api/v1/metrics/query", {"executed": True, "columns": [], "rows": [],
+                                           "row_count": 0, "sql": "SELECT 1"}))
+    out = await _metric_query({"metric": "事故起数", "dimensions": [], "filters": {},
+                               "time_range": {"field": "发生时间", "start": "2026-01-01",
+                                              "end": "2026-03-31"}}, _ctx())
+    call = spy.calls[-1]
+    assert call["path"] == "/api/v1/metrics/query"
+    assert call["method"] == "POST", "指标取数必须是 POST（GET 那条只回清单，不算数）"
+    assert call["body"]["metric"] == "事故起数"
+    assert "dimensions" not in call["body"] and "filters" not in call["body"]
+    assert call["body"]["time_range"]["field"] == "发生时间"
+    assert "取数完成" in out
+
+
+@pytest.mark.asyncio
+async def test_metric_query_tells_the_model_what_it_cannot_see(_wire):
+    """截断 / 行级权限 / 脱敏列 —— 三件**必须如实说**。
+
+    · 截断不说 ⇒ 模型拿部分数据当全量；
+    · 行级权限不说 ⇒ 模型把"本辖区"说成"一共就这么多"（这是对外的口径事故）；
+    · 脱敏不说 ⇒ 模型拿掩码值去算聚合。
+
+    变异：`if d.get("rls_applied"):` 改成 `if False and d.get("rls_applied"):`，红。
+    """
+    _wire(("/api/v1/metrics/query", {
+        "executed": True, "metric": "事故起数",
+        "columns": ["辖区", "value"],
+        "rows": [["城东", 120], ["城西", 98]],
+        "row_count": 2, "truncated": True,
+        "rls_applied": True, "masked_columns": ["当事人姓名"],
+        "sql": "SELECT 辖区, sum(case when 立案=1 then 1 end) AS value FROM t_case LIMIT 100",
+    }))
+    out = await _metric_query({"metric": "事故起数"}, _ctx())
+    assert "辖区 ｜ value" in out          # 列名
+    assert "城东 ｜ 120" in out             # 行
+    assert "截断" in out                    # 部分数据
+    assert "行级权限" in out                # 不是全量
+    assert "脱敏列：当事人姓名" in out
+    assert "AS value" in out                # 口径 SQL 要能看见，才谈得上复核
+
+
+@pytest.mark.asyncio
+async def test_metric_query_forbids_falling_back_to_sql_query(_wire):
+    """执行失败（含成本防护拦下）时，模型最自然的补救就是改用 `sql_query` 重拼一遍。
+
+    那一下等于把指标口径、列级/行级权限、脱敏、成本防护**同时**绕过去 ⇒ 回喂里必须
+    **显式禁止**，否则这个工具失败一次反而比没有它更糟。
+    """
+    _wire(("/api/v1/metrics/query", {"executed": False, "metric": "事故起数",
+                                     "error": "成本防护拦下：全表扫描",
+                                     "sql": "SELECT ..."}))
+    out = await _metric_query({"metric": "事故起数"}, _ctx())
+    assert "没有执行成功" in out
+    assert "成本防护拦下" in out, "原因要原样转述给用户，⛔ 不能只说「失败了」"
+    assert "sql_query" in out and "不要" in out
+
+
+@pytest.mark.asyncio
+async def test_metric_query_passes_the_404_explanation_through(_wire):
+    """服务端把「不存在」与「当前角色不可见」**刻意合并成同一个 404**。
+
+    工具层 ⛔ 不许把它翻译成「没有这个指标」—— 那是把两种完全不同的事说成一种，
+    用户会照着"重建一个指标"去折腾，而实际原因是没有权限看。
+    """
+    msg = "指标不存在或当前角色不可见（404）"
+    _wire(("/api/v1/metrics/query", msg, False))
+    out = await _metric_query({"metric": "事故起数"}, _ctx())
+    assert out == msg, "回环那句解释要**原样**回喂，⛔ 别加工成「没有指标」"
+
+
+# ═══════════════════════════════════════════════════════════
 # 变异清单（人工装置：`python scripts/mutate.py tests/test_agent_asset_tools.py`）
 # ═══════════════════════════════════════════════════════════
 
@@ -545,4 +637,16 @@ MUTATIONS = [
      "            query, rerank=force_rerank, kb_id=kb_id, top_k=top_k,",
      "            query, rerank=False, kb_id=kb_id, top_k=top_k,",
      "tests/test_agent_tools.py::test_kb_search_forwards_search_method_and_force_rerank"),
+
+    # 🆕 metric_query：三件如实说里最要命的是「行级权限」。漏了它，模型会把
+    # 「本辖区可见」当成「全量」，而这是要写进对外报告的数字。
+    ("A14 metric_query 不报行级权限（可见范围被说成全量）", "src/octoever/agent/tools.py",
+     '    if d.get("rls_applied"):',
+     '    if False and d.get("rls_applied"):',
+     "tests/test_agent_asset_tools.py::test_metric_query_tells_the_model_what_it_cannot_see"),
+
+    ("A15 metric_query 空壳参数据照样塞进请求体（服务端 400）", "src/octoever/agent/tools.py",
+     '        if val not in (None, "", [], {}):',
+     '        if val is not None:',
+     "tests/test_agent_asset_tools.py::test_metric_query_drops_blank_params_and_keeps_the_rest"),
 ]

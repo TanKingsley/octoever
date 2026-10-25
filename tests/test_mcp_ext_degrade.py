@@ -69,7 +69,10 @@ _BUILTIN = ["sql_query", "kb_search", "kb_list",
             # 🆕 平台资产读面（三个都归 nl2sql，只读）：外部工具坏掉时它们照常装配
             # —— 「外部 MCP 挂了 ⇒ 连指标口径都查不到了」同样是会被当成
             # 平台整体故障报上来的症状，而它与外部工具毫无关系。
-            "metrics_dictionary", "questions_library", "corpus_examples_list",
+            # 🆕 指标取数（`metric_query`）：与字典成对 ⇒ 位置紧跟它。
+            # 「外部 MCP 挂了 ⇒ 连按口径取数都不行」同样会被当成平台整体故障报上来。
+            "metrics_dictionary", "metric_query",
+            "questions_library", "corpus_examples_list",
             # 🆕 写工具批：**唯一一个非只读**的内置工具，归 nl2sql。
             # 放在这里不是顺手：它**同样**必须与外部工具的生死无关 ——
             # 「外部 MCP 挂了 ⇒ 连重建索引都不能用了」是一条会被当成

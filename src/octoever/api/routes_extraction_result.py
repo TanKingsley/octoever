@@ -92,9 +92,11 @@ async def save_results_to_db_endpoint(task_id: str, request: Request):
     # 附加目标表信息
     t = get_extraction_store(get_tenant(request)).get_task(task_id)
     if t:
-        exec_s = t.exec_settings or {}
-        import time
-        table = exec_s.get("target_table", "") or f"extract_result_{time.strftime('%Y%m%d')}"
+        # 🔴 名字必须和真正落库时**同一份实现**算出来：这里曾自己拼 `extract_result_{今天}`，
+        #    带本任务标记后会把「实际写入的表」报成另一张（用户照着提示去查会查不到）。
+        from ..extraction.engine_persist import _result_table_name
+        table = _result_table_name(t.exec_settings or {}, t.source or {},
+                                   get_tenant(request))
         result["table"] = table
     return result
 

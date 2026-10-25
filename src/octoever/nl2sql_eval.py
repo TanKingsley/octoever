@@ -211,6 +211,7 @@ def _item_dict(row) -> dict[str, Any]:
         "truncated": bool(row.truncated), "from_cache": bool(row.from_cache),
         "expected_ok": row.expected_ok, "expected_row_count": row.expected_row_count,
         "result_match": row.result_match, "cols_match": row.cols_match,
+        "metric_hit": row.metric_hit, "metric_first": row.metric_first,
         "match_detail": row.match_detail, "confidence": row.confidence,
         "usage": row.usage or {}, "elapsed_ms": row.elapsed_ms, "error": row.error,
         "rating": row.rating, "rated_by": row.rated_by,
@@ -560,6 +561,13 @@ def summarize(items: list[dict[str, Any]]) -> dict[str, Any]:
     expected_bad = [i for i in items if i.get("expected_ok") is not True]
     rated = [i for i in items if i.get("rating")]
     ratings = Counter(i["rating"] for i in rated)
+    # 指标口径（A2）—— 两个**分开**的率：
+    #   metric_hit_rate   命中率：分母 = **记录过这一列**的条目（NULL ≠ 没命中）；
+    #   metric_first_rate 采用率：分母 = **命中的**条目（「命中后到底用上了吗」）。
+    # ⛔ 合成一个数就分不清「闸门太严」与「口径本身有问题」。
+    metric_known = [i for i in items if i.get("metric_hit") is not None]
+    metric_hit = [i for i in metric_known if i.get("metric_hit") is True]
+    metric_first = [i for i in metric_hit if i.get("metric_first") is True]
 
     return {
         "total": len(items),
@@ -577,6 +585,14 @@ def summarize(items: list[dict[str, Any]]) -> dict[str, Any]:
         "from_cache": len(loaded),
         "avg_confidence": round(sum(confs) / len(confs), 1) if confs else None,
         "avg_elapsed_ms": round(sum(i.get("elapsed_ms") or 0 for i in items) / len(items)) if items else 0,
+        # 指标口径（A2）：命中率分母为 0 ⇒ None（旧批次没有这两列，⛔ 不给 0）
+        "metric_known": len(metric_known),
+        "metric_hit": len(metric_hit),
+        "metric_hit_rate": (round(len(metric_hit) / len(metric_known), 4)
+                            if metric_known else None),
+        "metric_first": len(metric_first),
+        "metric_first_rate": (round(len(metric_first) / len(metric_hit), 4)
+                              if metric_hit else None),
         "human_rated": len(rated),
         "human_good": ratings.get("good", 0),
         "human_fair": ratings.get("fair", 0),
@@ -734,6 +750,8 @@ async def run_eval(set_id: str, tenant_id: str = "default", *,
             "expected_row_count": 0, "result_match": None, "cols_match": None,
             "match_detail": "", "confidence": None, "usage": None,
             "elapsed_ms": 0, "error": "",
+            # 三态：None = 这条没跑到 pipeline（异常/旧版本），⛔ 别默认 False。
+            "metric_hit": None, "metric_first": None,
         }
         try:
             req = NLQueryRequest(
@@ -758,6 +776,11 @@ async def run_eval(set_id: str, tenant_id: str = "default", *,
             conf = out.get("confidence") or {}
             item["confidence"] = conf.get("score") if isinstance(conf, dict) else None
             item["usage"] = {"sql": item["sql"][:2000]}
+            # 指标口径（A2）：`metric_hit` 非空列表 = 命中；`metric_first` = SQL 由口径生成。
+            # ⚠️ 老版本 pipeline 没有这两个键 ⇒ 保持 None（未知），⛔ 别当 False。
+            if "metric_hit" in out:
+                item["metric_hit"] = bool(out.get("metric_hit") or [])
+                item["metric_first"] = bool(out.get("metric_first"))
 
             # 标准 SQL：只允许查询语句；跑不通 ⇒ 该条目不可判定，不进正确率分母。
             if not _is_select(expected_sql):

@@ -174,6 +174,16 @@ class NL2SQLEvalItem(Base):
     row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     from_cache: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # 指标口径（A2）—— **三态**，⛔ 别用 `nullable=False, default=False`：
+    #   True  = 问题命中了语义指标（`pipeline` 返回的 `metric_hit` 非空）
+    #   False = 没命中
+    #   None  = 未知（历史批次、或那一版 pipeline 还没这个字段）
+    # 命中率的**分母只能是"记录过的条目"**，把 None 当 False 会让旧批次
+    # 把新指标的命中率拉成 0 —— 与 `accuracy` 那条「没测≠全错」是同一条纪律。
+    metric_hit: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # 命中 ≠ 采用：True 表示这条 SQL **由口径直接生成**（未调用模型）。
+    # 两个数分开报，才能回答「命中后到底用上了吗」。
+    metric_first: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # 标准 SQL 自己跑得通吗？跑不通的条目**不进正确率分母** —— 否则评估测的是标准答案。
     expected_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     expected_row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

@@ -26,7 +26,10 @@ _CRAWL_LANDING_RE = re.compile(r"^crawl_[0-9a-zA-Z]{6}$")
 
 # 标识符词法：裸标识符 + 四种引号形式。带库/schema 前缀的 `db.orders`
 # 由裸标识符规则自然拆成 `db` 与 `orders`，引号形式则额外剥一次前缀。
-_BARE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+#: 🔴 同 `utils/column_acl.py` 的标识符词法：**必须收汉字**。
+#: 这里抠不出中文列名 ⇒ 指标/术语/关联/收藏/语料对某中文列的引用显示成「没人引用」⇒
+#: 删列/停用前的**影响面**给出的是**空集**，而空集看着像"安全"（本仓纪律：空结果 ≠ 安全）。
+_BARE_RE = re.compile(r"[A-Za-z_一-鿿][A-Za-z0-9_$一-鿿]*")
 _QUOTED_RES = (
     re.compile(r"`([^`]+)`"),
     re.compile(r'"([^"]+)"'),

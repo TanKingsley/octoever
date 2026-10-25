@@ -693,7 +693,17 @@ class ExtractionEngine:
             self._emit(on_event, "saving", "正在落库...")
             try:
                 saved = await self._save_results_to_db(task)
-                self._emit_log("SUCCESS", f"落库完成: {saved} 条")
+                if saved:
+                    self._emit_log("SUCCESS", f"落库完成: {saved} 条")
+                else:
+                    # 🔴 0 条**不是成功**：`success > 0` 才进来，却一条都没写进去 = 全被跳过或全写失败。
+                    # 此前一律报 SUCCESS「落库完成: 0 条」—— 把「一条没写」说成「落库完成」，
+                    # 用户据此以为数据在库里（实测 2026-10-25：skip 策略撞上已有 source_ref，写 0 条）。
+                    self._emit_log(
+                        "WARN",
+                        "落库完成: 0 条 —— 本次一条都没写进去"
+                        "（多半是目标表里已有同 source_ref 的行、冲突策略=跳过已有；"
+                        "要覆盖请把任务的冲突策略改成「覆盖已有」再跑。写库报错见上方 WARN）")
                 self._emit(on_event, "save_done", {"saved": saved})
             except Exception as e:
                 self._emit_log("ERROR", f"落库失败: {e}")

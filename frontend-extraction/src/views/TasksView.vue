@@ -84,6 +84,13 @@
         <div class="form-group"><label class="form-label">任务名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="newTask.name" placeholder="例：笔录批量提取、警情结构化" :class="wizShakeField==='name'?'input-invalid':''" :style="{borderColor:(wizValidating&&!(newTask.name||'').trim())||wizNameError?'#ef4444':''}" @input="wizNameError=''"><div v-if="wizNameError" style="font-size:11px;color:#ef4444;margin-top:4px;display:flex;align-items:center;gap:4px;">⚠️ {{wizNameError}}</div></div>
         <div class="form-group"><label class="form-label">数据源类型</label><select class="form-select" v-model="newTask.source.type" @change="onSourceTypeChange"><option v-for="st in sourceTypes" :value="st.v">{{st.n}}</option></select></div>
         <template v-if="newTask.source.type==='db_field'">
+          <div class="form-group"><label class="form-label">源数据库</label>
+            <select class="form-select" v-model="newTask.source.datasource_id" @change="onSourceDsChange" style="font-size:13px;">
+              <option value="">空间默认库（与改动前一致）</option>
+              <option v-for="d in dsOptions" :key="'src-'+d.id" :value="d.id">{{ d.name }}{{ d.db_name ? ' · ' + d.db_name : '' }}</option>
+            </select>
+            <div class="form-hint" style="margin-top:4px;">{{ srcDsHint }}</div>
+          </div>
           <div class="form-row"><div class="form-group"><label class="form-label">表名 <span style="color:var(--c-danger);">*</span></label><select class="form-select" v-model="newTask.source.table_name" @change="onTableChange" :class="wizShakeField==='table_name'?'input-invalid':''" :style="{borderColor:wizValidating&&!newTask.source.table_name?'#ef4444':''}"><option value="">选择表...</option><option v-for="t in schemaTables" :value="t.name">{{t.name}} ({{t.columns.length}}列)</option></select></div><div class="form-group"><label class="form-label">文本字段 <span style="color:var(--c-danger);">*</span></label><select class="form-select" v-model="newTask.source.field_name" :class="wizShakeField==='field_name'?'input-invalid':''" :style="{borderColor:wizValidating&&!newTask.source.field_name?'#ef4444':''}"><option value="">选择字段...</option><option v-for="c in schemaFields" :value="c.name">{{c.name}} — {{c.type}}</option></select></div></div>
           <div style="margin-bottom:16px;"><button class="btn btn-xs" @click="previewTableData" :disabled="!newTask.source.table_name"><span v-html="app.icons.search" style="width:12px;height:12px;display:inline-flex;vertical-align:middle;margin-right:3px;"></span>预览数据</button><span v-if="previewLoading" style="font-size:11px;color:var(--c-text-muted);margin-left:8px;">加载中...</span></div>
           <div v-if="tablePreview" style="margin-bottom:16px;border:1px solid var(--c-border);border-radius:8px;padding:10px;max-height:180px;overflow:auto;font-size:11.5px;background:var(--c-surface-alt);">
@@ -201,6 +208,15 @@
         </div>
         <div style="border:1px solid var(--c-border);border-left:3px solid #3b82f6;border-radius:10px;padding:14px 16px;background:#fff;">
           <div style="font-size:12px;font-weight:700;margin-bottom:12px;display:flex;align-items:center;gap:6px;"><span v-html="app.icons.database" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>数据落库</div>
+          <div class="form-group" style="margin-bottom:10px;">
+            <label class="form-label" style="font-size:11px;">落库数据库</label>
+            <select class="form-select" v-model="newTask.exec_settings.datasource_id" style="font-size:12px;">
+              <option value="">自动（推荐）</option>
+              <option value="__generated__">生成数据专用库（首次使用时创建）</option>
+              <option v-for="d in dsPicks" :key="d.id" :value="d.id">{{ d.name }}{{ d.db_name ? ' · ' + d.db_name : '' }}</option>
+            </select>
+            <div class="form-hint" style="margin-top:4px;">{{ dsHint }}</div>
+          </div>
           <template v-if="isLanding">
             <div class="form-hint" style="margin-bottom:10px;">联动任务的落库口径由「已有落库数据」决定，无需另配：</div>
             <div style="display:flex;flex-wrap:wrap;gap:6px 18px;font-size:11px;color:var(--c-text-secondary);margin-bottom:10px;">
@@ -212,7 +228,15 @@
           </template>
           <template v-else>
           <div class="form-row" style="margin-bottom:10px;"><div class="form-group"><label class="form-label" style="font-size:11px;">写入数据库</label><select class="form-select" v-model="newTask.exec_settings.save_to_db" style="font-size:12px;"><option :value="true">是</option><option :value="false">否</option></select></div><div class="form-group"><label class="form-label" style="font-size:11px;">冲突处理</label><select class="form-select" v-model="newTask.exec_settings.conflict_strategy" style="font-size:12px;"><option value="skip">跳过已有</option><option value="overwrite">覆盖</option><option value="append">追加</option></select></div></div>
-          <div class="form-group" style="margin-bottom:0;"><label class="form-label" style="font-size:11px;">目标表名</label><input class="form-input" v-model="newTask.exec_settings.target_table" placeholder="留空=自动命名 extract_result_YYYYMMDD" style="font-size:13px;"></div>
+          <div class="form-group" style="margin-bottom:0;"><label class="form-label" style="font-size:11px;">目标表名</label><input class="form-input" v-model="newTask.exec_settings.target_table" placeholder="留空=按天一张表，所有任务共用" style="font-size:13px;"><div class="form-hint" style="margin-top:4px;">留空 ⇒ 自动命名 <code>extract_result_YYYYMMDD_&lt;6 位本任务标记&gt;</code>：<b>每个任务一张、每天一张</b>。本次改动之前建的老任务没有标记，仍会落当天那张共用表 <code>extract_result_YYYYMMDD</code>（同 <code>source_ref</code> 先到先得、不同任务的字段合并）。要固定表名就直接填。</div></div>
+          <div v-if="newTask.exec_settings.save_to_db" class="form-group" style="margin-top:10px;margin-bottom:0;">
+            <label class="form-label" style="font-size:11px;">原始解析内容入库</label>
+            <select class="form-select" v-model="newTask.exec_settings.store_source_content" style="font-size:12px;">
+              <option :value="true">存到 source_content 列（推荐）</option>
+              <option :value="false">不存（目标表该列为空）</option>
+            </select>
+            <div class="form-hint" style="margin-top:4px;">原文 = 送进模型的那段文本（≤5 万字）。选「不存」时它仍留在元库 extraction_results.source_content，只是不写进你的目标表。</div>
+          </div>
           </template>
           <div v-if="newTask.exec_settings.save_to_db&&newTask.config_id&&selectedConfigFields.length>0" style="background:var(--c-surface-alt);border-radius:8px;padding:10px;margin-top:10px;font-size:11px;">
             <div style="font-weight:600;margin-bottom:4px;">📋 字段映射</div>
@@ -273,8 +297,16 @@
           <div @click="setConflictStrategy('skip')" :style="{background:store.detail.exec_settings.conflict_strategy==='skip'?'#f3f4f6':'',fontWeight:store.detail.exec_settings.conflict_strategy==='skip'?600:400}" class="cfg-strategy-item" style="padding:5px 10px;cursor:pointer;border-radius:4px;">↩ 跳过已有</div>
           <div @click="setConflictStrategy('overwrite')" :style="{background:store.detail.exec_settings.conflict_strategy==='overwrite'?'#f3f4f6':'',fontWeight:store.detail.exec_settings.conflict_strategy==='overwrite'?600:400}" class="cfg-strategy-item" style="padding:5px 10px;cursor:pointer;border-radius:4px;">↻ 覆盖已有</div>
           <div @click="setConflictStrategy('append')" :style="{background:store.detail.exec_settings.conflict_strategy==='append'?'#f3f4f6':'',fontWeight:store.detail.exec_settings.conflict_strategy==='append'?600:400}" class="cfg-strategy-item" style="padding:5px 10px;cursor:pointer;border-radius:4px;">＋ 追加</div>
+          <!-- 🔴 目标表名此前**只能看不能改**（工具条上就一行「自动落库: xxx」）⇒ 建完发现所有任务
+               都落到当天的同一张表里，只能重建任务。留空 = 当天所有任务共用一张，同 source_ref 会互相跳过。 -->
+          <div style="border-top:1px solid var(--c-border-light);margin:6px 4px 4px;padding-top:8px;">
+            <div style="font-size:10px;color:var(--c-text-muted);margin-bottom:3px;">目标表名</div>
+            <input class="form-input" :value="store.detail.exec_settings.target_table||''" @change="setTargetTable($event.target.value)" placeholder="留空=按天一张表" style="font-size:11px;width:168px;padding:3px 6px;">
+            <div style="font-size:10px;color:var(--c-text-muted);margin-top:4px;line-height:1.5;">留空 ⇒ 落到 <code>extract_result_YYYYMMDD_&lt;本任务标记&gt;</code>；<b>本次改动前建的老任务</b>没有标记，仍落当天共用表。<br>已写进旧表的行不会自动搬过来。</div>
+          </div>
         </div>
       </div>
+      <span v-if="store.detail.source&&store.detail.source.consume_mode!=='landing'" @click.stop="toggleStoreSource" style="font-size:11px;color:var(--c-accent);cursor:pointer;padding:2px 8px;border:1px dashed var(--c-border);border-radius:4px;" title="是否把原始解析文本写进结果表的 source_content 列">原文: {{store.detail.exec_settings&&store.detail.exec_settings.store_source_content?'入库':'不入库'}}</span>
       <span v-if="store.detail.status==='running'" style="font-size:11px;color:#3b82f6">🟢 实时 · {{speedPerMin}} · {{etaText}}</span>
     </div>
     <div class="btn-group">
@@ -347,7 +379,8 @@
               </div>
             </div>
             <button class="tool-btn tool-btn-primary" v-if="resSelectedIds.length>0" @click="batchSaveToDb"><span v-html="app.icons.save" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;margin-right:5px;"></span>落库({{resSelectedIds.length}})</button>
-            <span v-if="store.detail.exec_settings&&store.detail.exec_settings.save_to_db" style="font-size:11px;color:var(--c-success);"><span v-html="app.icons.save" style="width:12px;height:12px;display:inline-flex;vertical-align:middle;margin-right:2px;"></span>自动落库: {{store.detail.exec_settings.target_table||'extract_result_*'}}</span>
+            <select v-if="store.detail&&store.detail.exec_settings" class="form-select" :value="store.detail.exec_settings.datasource_id||''" @change="setTargetDatasource($event.target.value)" style="font-size:11px;padding:2px 6px;max-width:230px;width:auto;" :title="'落库数据库：'+dsLabel(store.detail.exec_settings.datasource_id)"><option value="">自动（推荐）</option><option value="__generated__">生成数据专用库</option><option v-for="d in dsPicks" :key="'dt-'+d.id" :value="d.id">落: {{ d.name }}</option></select>
+            <span v-if="store.detail.exec_settings&&store.detail.exec_settings.save_to_db" style="font-size:11px;color:var(--c-success);"><span v-html="app.icons.save" style="width:12px;height:12px;display:inline-flex;vertical-align:middle;margin-right:2px;"></span>自动落库: {{store.detail.exec_settings.target_table||autoTableName(store.detail.exec_settings)}}</span>
           </div>
           <div class="table-wrap" v-if="filteredResults.length" style="max-height:calc(100vh - 640px);overflow-y:auto;"><table>
             <thead><tr><th style="width:28px;"><input type="checkbox" @change="toggleAllResults" :checked="allResultsSelected"></th><th style="width:40px;">序号</th><th>数据源</th><th style="min-width:180px;">提取结果</th><th>置信度</th><th>落库</th><th>耗时</th><th>操作</th></tr></thead>
@@ -479,7 +512,7 @@
 <!-- ═══════════ Save Toast ═══════════ -->
 <div class="save-toast" v-if="saveResult.show" @mouseenter="pauseSaveTimer()" @mouseleave="resumeSaveTimer()">
   <span @click="saveResult.show=false" style="position:absolute;top:10px;right:12px;cursor:pointer;color:var(--c-text-muted);font-size:14px;line-height:1;"><span v-html="app.icons.close" style="width:14px;height:14px;display:inline-flex;vertical-align:middle;"></span></span>
-  <div style="font-size:14px;font-weight:600;margin-bottom:4px;padding-right:20px;">{{saveResult.ok>0?'✅ 落库完成 — '+saveResult.ok+' 条已入库':'❌ 落库失败'}}</div>
+  <div style="font-size:14px;font-weight:600;margin-bottom:4px;padding-right:20px;">{{saveResult.ok>0?'✅ 落库完成 — '+saveResult.ok+' 条已入库':'⚠️ 未写入任何数据'}}</div>
   <div style="font-size:11px;color:var(--c-text-muted);margin-bottom:4px;line-height:1.5;">
     <template v-if="saveResult.ok>0">
       <span v-if="saveResult.fail>0">{{saveResult.fail}} 条失败 · </span>
@@ -540,7 +573,7 @@ const sourceTypes=[{v:'db_field',n:'数据库字段'},{v:'file_upload',n:'文件
 const scheduleTypes=[{v:'once',n:'一次执行'},{v:'hourly',n:'每小时整点'},{v:'daily',n:'每天 08:00'},{v:'weekly',n:'每周一 08:00'},{v:'cron',n:'Cron 表达式'}]
 const fileIcons={pdf:'📕',docx:'📘',doc:'📘',txt:'📄',md:'📝',xlsx:'📊',xls:'📊',csv:'📊'}
 const selectedConfigFields=computed(()=>{if(!newTask.config_id)return[];const c=configs.value.find(x=>x.id===newTask.config_id);return c?.fields||[]})
-const newTask=reactive({name:'',config_id:'',model_id:'',source:{type:'db_field',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false,parse_mode:'local',file_ids:[],crawl_source_id:'',crawl_source_ids:[],concurrency:1,fetch_limit:200,consume_mode:'recrawl'},exec_settings:{call_mode:'async',concurrency:5,timeout:120,max_retries:1,retry_interval:5,target_table:'',save_to_db:false,conflict_strategy:'skip',store_source_content:false,schedule_type:'once',schedule_cron:'',schedule_overlap:'skip',priority:5,sampling:{mode:'off',sample_size:10,confidence_max:0}}})
+const newTask=reactive({name:'',config_id:'',model_id:'',source:{type:'db_field',datasource_id:'',table_name:'',field_name:'',where_clause:'',batch_size:100,pk_field:'id',file_ids_str:'',dir_path:'',file_pattern:'*',recursive:false,parse_mode:'local',file_ids:[],crawl_source_id:'',crawl_source_ids:[],concurrency:1,fetch_limit:200,consume_mode:'recrawl'},exec_settings:{call_mode:'async',concurrency:5,timeout:120,max_retries:1,retry_interval:5,datasource_id:'',target_table:'',save_to_db:false,conflict_strategy:'skip',store_source_content:true,schedule_type:'once',schedule_cron:'',schedule_overlap:'skip',priority:5,sampling:{mode:'off',sample_size:10,confidence_max:0}}})
 
 // ── 爬虫 → 提取联动（consume_mode='landing'）──
 // 🔴 缺键 = recrawl：与「缺键必须=开」方向相反，老任务一个字节都不改行为
@@ -552,6 +585,16 @@ const landingSkipSources=computed(()=>isLanding.value?landingSources.value.filte
 const landingNotDbSources=computed(()=>isLanding.value?landingSources.value.filter(s=>((s.output&&s.output.mode)||'db')!=='db'):[])
 // 目标表建议值：首选源的落地表名 + _ext（用户可改）
 const landingTableSuggestion=computed(()=>{const s=landingSources.value[0];const t=(s&&s.output&&s.output.target_table)||'';return t?t+'_ext':''})
+/* 落库数据库下拉：本空间全部数据源（`GET /extraction/datasources`，analyst 可读）。
+   🔴 哨兵 `__generated__` 与具体数据源 id 是两件事：前者首次使用才建库，后者是**已经存在**的库。
+   拉不到就只剩「自动」两项 —— ⛔ 不静默回退成"随便挑一个库"（写错库比写不了更糟）。 */
+const dsOptions=ref([])
+const dsPicks=computed(()=>dsOptions.value.filter(d=>!d.is_generated))
+async function loadTargetDatasources(){try{const r=await app.api('/api/v1/extraction/datasources',{_silent:true});const j=await r.json();dsOptions.value=Array.isArray(j.items)?j.items:[]}catch(e){dsOptions.value=[]}}
+const dsHint=computed(()=>isLanding.value
+  ?'自动 = 跟随落地表所在库（同库才能出「总表」视图）。⚠️ 选另一个库 ⇒ 总表视图跳过，写入照常。'
+  :'自动 = 优先落「生成数据专用库」（已开通时），否则落空间默认库。')
+function dsLabel(id){if(!id)return '自动';if(id==='__generated__')return '生成数据专用库';const d=dsOptions.value.find(x=>x.id===id);return d?(d.name+(d.db_name?' · '+d.db_name:'')):id}
 function onSourceTypeChange(){
   if(newTask.source.type!=='crawl'){
     // 换走非爬虫类型 ⇒ 消费方式回落缺省值，⛔ 别把 landing 留给下一次
@@ -676,7 +719,7 @@ const currentSpeed=computed(()=>speedPerMin.value)
 const etaText=computed(()=>{if(!store.detail||!store.detail.pending_count||!store.detail.avg_duration_ms)return'';const eta=store.detail.pending_count*store.detail.avg_duration_ms;if(eta<60000)return Math.round(eta/1000)+' s';return Math.round(eta/60000)+' min'})
 
 // ── Lifecycle ──
-onMounted(async()=>{store.detail=null;store.load();store.loadStats()
+onMounted(async()=>{store.detail=null;store.load();store.loadStats();loadTargetDatasources()
   try{configs.value=await(await app.api('/api/v1/extraction/configs')).json()}catch(e){}
   try{models.value=await(await app.api('/api/v1/extraction/models')).json()}catch(e){}
   // 深链要在源列表到货之后再解析：目标表建议值来自源的 output.target_table
@@ -752,6 +795,28 @@ function openCreateWizard(type){showCreateTask.value=true;wizardStep.value=0;res
 function onTaskOctopusSelect(method){const m={database:'db_field',file:'file_upload',server:'server_dir'};openCreateWizard(m[method]||'file_upload')}
 function stagePct(st){const t=store.detail;if(!t||!t.total_count)return 0;const done=t.success_count+t.failed_count;if(st==='read')return 100;if(st==='call')return t.total_count>0?Math.round(done/t.total_count*100):0;if(st==='parse')return done>0?Math.round(t.success_count/done*100):0;if(st==='save')return t.status==='completed'||t.status==='partial'?100:0;return 0}
 /* 原来是「先发请求、成功与否都关下拉」。失败必须弹并且**不关**（关掉看着像已生效，实际这条设置没落库）。 */
+/* 🔴 改落库库**只**改 `exec_settings.datasource_id`（PUT 白名单键 `exec_settings` 整块收）。
+   失败必须回滚下拉：不回滚 ⇒ 界面显示"已切到 B 库"、实际还在 A 库 ⇒ 下次落库落错地方还查不出原因。
+   ⚠️ 联动任务切到落地表所在库**之外**的库 ⇒ 总表视图会被跳过（同库才能 JOIN），写入照常。 */
+async function setTargetDatasource(v){const before=store.detail.exec_settings.datasource_id||'';if(v===before)return;store.detail.exec_settings.datasource_id=v;try{await app.api("/api/v1/extraction/tasks/"+store.detail.id,{method:"PUT",body:{exec_settings:store.detail.exec_settings}})}catch(e){store.detail.exec_settings.datasource_id=before;app.t(e.message||"设置落库数据库失败","error")}}
+function todayStamp(){const d=new Date();return ''+d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0')}
+function autoTableName(e){const tk=e&&e.result_table_token;return tk?('extract_result_'+todayStamp()+'_'+tk):'extract_result_*'}
+async function setTargetTable(v){
+  const before=store.detail.exec_settings.target_table||''
+  const nv=(v||'').trim()
+  if(nv===before)return
+  store.detail.exec_settings.target_table=nv
+  try{await app.api('/api/v1/extraction/tasks/'+store.detail.id,{method:'PUT',body:{exec_settings:store.detail.exec_settings}})}
+  catch(e){store.detail.exec_settings.target_table=before;app.t(e.message||"设置目标表失败","error")}
+}
+async function setStoreSourceContent(v){
+  const before=!!store.detail.exec_settings.store_source_content
+  if(v===before)return
+  store.detail.exec_settings.store_source_content=v
+  try{await app.api("/api/v1/extraction/tasks/"+store.detail.id,{method:"PUT",body:{exec_settings:store.detail.exec_settings}})}
+  catch(e){store.detail.exec_settings.store_source_content=before;app.t(e.message||"设置原文入库失败","error")}
+}
+function toggleStoreSource(){setStoreSourceContent(!store.detail.exec_settings.store_source_content)}
 async function setConflictStrategy(s){const before=store.detail.exec_settings.conflict_strategy;store.detail.exec_settings.conflict_strategy=s;try{await app.api("/api/v1/extraction/tasks/"+store.detail.id,{method:"PUT",body:{exec_settings:store.detail.exec_settings}});cfgConflictOpen.value=false}catch(e){store.detail.exec_settings.conflict_strategy=before;app.t(e.message||"设置冲突策略失败","error")}}
 function toggleAllResults(){if(resSelectedIds.value.length===store.results.length)resSelectedIds.value=[];else resSelectedIds.value=store.results.map(r=>r.id)}
 /* 全选要**翻页拉全量 id**（不只这一屏）⇒ 中途失败必须说：静默失败会得到一个「看着像全选、其实少了一截」的集合，
@@ -762,7 +827,18 @@ async function selectAllResults(v){if(!v){resSelectedIds.value=[];return};const 
 async function saveOneToDb(r){try{await app.api('/api/v1/extraction/tasks/'+store.detail.id+'/results/'+r.id,{method:'POST',body:{saved_to_db:true}});r.saved_to_db=true;showSaveResult(true,1,0,'',[])}catch(e){const msg=e.message||'';showSaveResult(false,0,0,'',e.status?'HTTP '+e.status+': '+msg:msg)}}
 /* ⛔ `@no-toast-ok` 理由：同 `saveOneToDb` —— 逐条累计后由 `showSaveResult(...)` 一次性报
    成功数/失败数/跳过数，`j.table` 指向新建的表名。这句「几成几败」toast 装不下。 */
-async function batchSaveToDb(){try{const ids=resSelectedIds.value.slice();const selected=store.results.filter(r=>ids.indexOf(r.id)>=0);const unsaved=selected.filter(r=>r.status==='success'&&!r.saved_to_db);if(unsaved.length===0){showSaveResult(true,0,0,'',['所选条目已全部落库或无落库条件']);return}const warnings=[];selected.forEach(r=>{if(r.status==='failed')warnings.push(r.source_ref+': '+(r.error||'失败'));else if(r.status==='pending_review'&&r.error)warnings.push(r.source_ref+': '+r.error)});const r=await app.api('/api/v1/extraction/tasks/'+store.detail.id+'/save',{method:'POST',body:{result_ids:ids}});const j=await r.json();const ok=j.saved||0,fail=j.failed||0;const skipped=unsaved.length-ok;const errMsg=ok===0&&skipped>0?'所有条目已存在，使用「覆盖已有」策略重试':(ok===0&&j.detail?j.detail:'');store.results.forEach(r=>{if(ids.indexOf(r.id)>=0&&unsaved.some(x=>x.id===r.id))r.saved_to_db=true});if(errMsg)showSaveResult(false,0,fail,j.table||'',errMsg,skipped);else showSaveResult(true,ok,fail,j.table||'',warnings,skipped)}catch(e){const msg=e.message||'';showSaveResult(false,0,0,'',e.status?'HTTP '+e.status+': '+msg:msg)}}
+async function batchSaveToDb(){try{const ids=resSelectedIds.value.slice();const selected=store.results.filter(r=>ids.indexOf(r.id)>=0);const unsaved=selected.filter(r=>r.status==='success'&&!r.saved_to_db);if(unsaved.length===0){
+    /* 逐类点名：能落库的只有 status==='success' 且未落库的条目（见后端 save_results_to_db）。
+       ⛔ 别再回一句「无落库条件」—— 用户选了 5 条一条没动，必须知道是待审校还是已落库。 */
+    const sel=selected,nDone=sel.filter(r=>r.saved_to_db).length
+    const nRev=sel.filter(r=>!r.saved_to_db&&r.status==='pending_review').length
+    const nFail=sel.filter(r=>!r.saved_to_db&&r.status!=='success'&&r.status!=='pending_review').length
+    const parts=[];if(nDone)parts.push(nDone+' 条已落库');if(nRev)parts.push(nRev+' 条待人工确认（到「数据审校」通过后才落库）');if(nFail)parts.push(nFail+' 条提取未成功，无可落库数据')
+    showSaveResult(false,0,nFail,'',parts.join('；')||'所选条目没有可落库的数据');return}const warnings=[];selected.forEach(r=>{if(r.status==='failed')warnings.push(r.source_ref+': '+(r.error||'失败'));else if(r.status==='pending_review'&&r.error)warnings.push(r.source_ref+': '+r.error)});const r=await app.api('/api/v1/extraction/tasks/'+store.detail.id+'/save',{method:'POST',body:{result_ids:ids}});const j=await r.json();const ok=j.saved||0,fail=j.failed||0;const skipped=unsaved.length-ok;/* 🔴 后端的 `detail` 是**精确原因**（「3 条已落库」「1 条待确认」），
+    此前被一句「所有条目已存在」盖掉 —— 那句话只对「冲突策略=跳过 且目标表里有同 source_ref」成立，
+    对「其实早就落过库」是**误报**，还会把用户往「覆盖重试」上引（白跑一趟）。先信后端，拿不到才回落。 */
+  const errMsg=ok===0?(j.detail||(skipped>0?'目标表里已有这些条目（冲突策略=跳过已有），要更新请用「覆盖已有」重试':'')):'';/* 🔴 只在真落了才标记（ok>0）：ok===0 时全部标成已落库 ⇒ 用户重选也再落不了，看着像「落过了」。 */
+  if(ok>0)store.results.forEach(r=>{if(ids.indexOf(r.id)>=0&&unsaved.some(x=>x.id===r.id))r.saved_to_db=true});if(errMsg)showSaveResult(false,0,fail,j.table||'',errMsg,skipped);else showSaveResult(true,ok,fail,j.table||'',warnings,skipped)}catch(e){const msg=e.message||'';showSaveResult(false,0,0,'',e.status?'HTTP '+e.status+': '+msg:msg)}}
 /* 导出失败必须弹（拿不到文件时浏览器毫无反应）且**不关**导出下拉。 */
 async function exportResults(fmt){try{const r=await app.api("/api/v1/extraction/tasks/"+store.detail.id+"/export",{method:"POST",body:{format:fmt}});if(fmt==="json"){const d=await r.json();downloadBlob(JSON.stringify(d.results,null,2),store.detail.id+".json","application/json")}else{const b=await r.blob();downloadBlob(b,store.detail.id+"."+fmt)}resExportOpen.value=false}catch(e){app.t(e.message||"导出失败","error")}}
 
@@ -801,9 +877,13 @@ async function doCreateTask(){
 }
 
 // ── Schema ──
-async function loadSchema(){try{const r=await app.api('/api/v1/schema');const d=await r.json();schemaTables.value=d.tables||[]}catch(e){}}
+async function loadSchema(){schemaTables.value=[];try{const ds=newTask.source.datasource_id;const q=ds?('?datasource_id='+encodeURIComponent(ds)):'';const r=await app.api('/api/v1/schema'+q);const d=await r.json();schemaTables.value=d.tables||[]}catch(e){}}
+/* 🔴 换源库 ⇒ 表名/字段/预览全部作废：同名的表在另一个库里可能根本不存在，
+   留着旧选择会让"创建"直接写到一个不存在的表上（读源时 0 条、不报错）。 */
+function onSourceDsChange(){newTask.source.table_name='';newTask.source.field_name='';schemaFields.value=[];tablePreview.value=null;loadSchema()}
+const srcDsHint=computed(()=>{const id=newTask.source.datasource_id;if(!id)return '读取的是空间默认库（与改动前一致）。';const d=dsOptions.value.find(x=>x.id===id);if(!d)return '';return d.db_name?('从「'+d.name+'」的库 '+d.db_name+' 读取。'):'该数据源是实例级（未指定库名），表清单会为空 —— 请先在数据源管理里给它指定库名。'})
 function onTableChange(){schemaFields.value=[];tablePreview.value=null;const t=schemaTables.value.find(x=>x.name===newTask.source.table_name);if(t){const tt=['TEXT','VARCHAR','CHAR','CLOB','LONGTEXT','MEDIUMTEXT','TINYTEXT','NVARCHAR','NCHAR','NTEXT','STRING'];schemaFields.value=(t.columns||[]).filter(c=>{const ty=(c.type||'').toUpperCase();return tt.some(tx=>ty.indexOf(tx)>=0)})}newTask.source.field_name=''}
-async function previewTableData(){const tn=newTask.source.table_name;if(!tn)return;previewLoading.value=true;tablePreview.value=null;try{const r=await app.api('/api/v1/schema/preview/'+encodeURIComponent(tn));const d=await r.json();d.col_names=(d.columns||[]).map(c=>c.name).join(', ');tablePreview.value=d}catch(e){app.t(e.message||'预览失败','error')}previewLoading.value=false}
+async function previewTableData(){const tn=newTask.source.table_name;if(!tn)return;previewLoading.value=true;tablePreview.value=null;try{const ds=newTask.source.datasource_id;const q=ds?('?datasource_id='+encodeURIComponent(ds)):'';const r=await app.api('/api/v1/schema/preview/'+encodeURIComponent(tn)+q);const d=await r.json();d.col_names=(d.columns||[]).map(c=>c.name).join(', ');tablePreview.value=d}catch(e){app.t(e.message||'预览失败','error')}previewLoading.value=false}
 
 // ── File upload ──
 function pickFile(){if(fileInput.value)fileInput.value.click()}
@@ -990,8 +1070,18 @@ function objFields(it){
 
 // ── Methods: save toast ──
 function showSaveResult(ok,total,fail,table,warnings,skipped){
-  saveResult.show=true;saveResult.ok=ok?total:0;saveResult.fail=fail;saveResult.skipped=skipped||0;saveResult.table=table;saveResult.warnings=warnings||[]
-  if(typeof warnings==='string')saveResult.error=warnings;else saveResult.error=''
+  const list=Array.isArray(warnings)?warnings:(warnings?[warnings]:[])
+  saveResult.show=true;saveResult.ok=ok?total:0;saveResult.fail=fail;saveResult.skipped=skipped||0;saveResult.table=table;saveResult.warnings=list
+  saveResult.error=typeof warnings==='string'?warnings:''
+  /* 🔴 这句写死过：「未保存任何数据，可能已全部落库或不满足落库条件」。它把
+     **待人工确认**（抽样闸门在等「数据审校」）、**提取失败**、**真·已落库**三种完全不同的
+     原因糊成一句 —— 用户据此以为落库功能坏了，实际一条都没坏。现在按拿得到的事实分档，
+     真拿不到才回落原话（「判不了」要说成判不了，⛔ 不许猜一个最像的）。 */
+  if(saveResult.ok===0&&!saveResult.error){
+    if(saveResult.fail>0)saveResult.error=saveResult.fail+' 条提取失败（见下方明细）'
+    else if(list.length)saveResult.error=list[0]+(list.length>1?' 等 '+list.length+' 条':'')
+    else if(saveResult.skipped>0)saveResult.error=saveResult.skipped+' 条数据已在目标表中（要更新请用「覆盖已有」重试）'
+  }
   if(saveResult.ok===0&&!saveResult.error)saveResult.error='未保存任何数据，可能已全部落库或不满足落库条件'
   clearTimeout(saveResult._timer);saveResult._timer=setTimeout(()=>{saveResult.show=false},8000)
 }

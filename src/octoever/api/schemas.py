@@ -574,6 +574,8 @@ class SemanticMetricCreate(BaseModel):
     expr: str = ""
     default_table: str = ""
     default_filter: str = ""
+    time_column: str = ""  # 时间维度列：执行器 time_range 只认它（空=没声明 ⇒ 带时间的问句回落）
+    group_columns: list[str] = Field(default_factory=list)  # 可分组列白名单（列名逐字）
     format: str = ""
     target: str = ""
     category: str = ""
@@ -589,6 +591,8 @@ class SemanticMetricUpdate(BaseModel):
     expr: str | None = None
     default_table: str | None = None
     default_filter: str | None = None
+    time_column: str | None = None
+    group_columns: list[str] | None = None
     format: str | None = None
     target: str | None = None
     category: str | None = None

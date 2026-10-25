@@ -43,6 +43,9 @@ class SemanticMetric(Base):
     expr: Mapped[str] = mapped_column(Text, default="")
     default_table: Mapped[str] = mapped_column(String(128), default="")
     default_filter: Mapped[str] = mapped_column(String(256), default="")
+    # 时间维度 / 可分组列（A3）：执行器与指标优先只认声明过的，⛔ 不猜列名。
+    time_column: Mapped[str] = mapped_column(String(128), default="")
+    group_columns: Mapped[list | None] = mapped_column(JSON, default=list)
     format: Mapped[str] = mapped_column(String(32), default="number")
     target: Mapped[str] = mapped_column(String(64), default="")
     category: Mapped[str] = mapped_column(String(64), default="")
@@ -124,6 +127,23 @@ def ensure_semantic_metric_acl_column(engine) -> list[str]:
 
 #: 口径治理列（P1a）。**可空、无默认值**：NULL = 没填，⛔ 不要给 DEFAULT ''。
 _METRIC_STANDARD_COLS = [("owner", "VARCHAR(64)"), ("version", "VARCHAR(32)")]
+
+#: 时间维度 / 可分组列（A3）。`time_column` 空串 = 没声明（**不是**「默认用某列」）。
+#: `group_columns` 存 JSON 数组；NULL/空数组都读成 `[]`，与「没声明」同义。
+_METRIC_DIMENSION_COLS = [("time_column", "VARCHAR(128)"), ("group_columns", "JSON")]
+
+
+def ensure_semantic_metric_dimension_columns(engine) -> list[str]:
+    """给已有 semantic_metrics 表补 `time_column` / `group_columns`（A3，幂等）。
+
+    🔴 与 `ensure_semantic_metric_standard_columns` 同一个挂载点（`models/base.py`）：
+    用户服务器是 **create_all 模式**（无 `alembic_version`）⇒ 迁移在那边不跑，
+    这条 `ensure_*` 是它**唯一会生效**的加列路径。不补就是「一保存指标就 500」。
+    """
+    from .utilities import _ensure_columns
+
+    return [f"semantic_metrics.{c}" for c in
+            _ensure_columns(engine, "semantic_metrics", _METRIC_DIMENSION_COLS)]
 
 
 #: ④ 技能包的来源列。**可空、无默认值** —— `pack_id IS NULL` 就是「手工行」这个语义本身，

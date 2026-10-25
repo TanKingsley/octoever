@@ -164,12 +164,17 @@ def test_会弹提示的页面都引了_toast_css():
     四个页面的新注释里**都写着这个路径**（「外观已收进 /css/toast.css」）⇒ 那样写的话
     删掉 `<link>` 照样绿。这正是本仓 `false-green-test-traps` 里「字符串包含 ≠ 声明存在」那张脸。
 
-    变异：删掉 user.html 第 12 行那枚 `<link … /css/toast.css …>` ⇒ 红。
+    变异：删掉 spaces.html 或 board.html 里那枚 `<link … /css/toast.css …>` ⇒ 红。
+    （user.html 已不再消费 toast.css，对它做这条变异**不会**红 —— 别照着旧注释试。）
     """
     consumers = [n for n in _PAGES
                  if "toast-item" in _page(n) or "<toast-container>" in _page(n)]
-    assert len(consumers) >= 4, (
-        f"只认出 {len(consumers)} 个消费页（{consumers}）—— 抽取退化了，先查判据再谈别的")
+    # 🆕 2026-10-25：user.html 的 `toast()` 改成写页内 `.action-msg`（调用点一处没动、只换实现），
+    #    它**不再是** toast.css 的消费页。这里由「数个数 ≥4」改成**按名字钉住**：
+    #    数个数换个页面也能凑满 4，钉名字才真能发现「谁又偷偷造了一份 / 谁悄悄退出了」。
+    assert set(consumers) == {"index.html", "spaces.html", "board.html"}, (
+        f"toast.css 的消费页集合变了：{sorted(consumers)} —— "
+        "新页面要么引 toast.css 用 `.toast-item`，要么走页内提示（⛔ 别再抄第五份）")
     missing = [n for n in consumers
                if not re.search(r'<link\b[^>]*href="[^"]*toast\.css', _page(n))]
     assert not missing, f"这些页面会弹提示却没引 css/toast.css：{missing}"

@@ -151,6 +151,104 @@ def _validate_landing_source(request: Request, task: ExtractionTask) -> None:
             )
 
 
+def _assert_datasource_exists(request: Request, raw: str, *, where: str) -> None:
+    """数据源 id 必须是**本空间真实存在**的那一个（⛔ 别人的 id 在这里查不到）。
+
+    🔴 为什么要挡：这两个 id 都被 `get_connector(tenant, id)` 直接消费 —— 不存在的 id
+       只在**任务跑起来之后**才炸（读源时读不出数据、落库时一条没落），用户看到的症状
+       是「任务跑完了但什么都没发生」。写入口 400 更省事，也顺手挡住跨租户的 id。
+    """
+    from ..utils.datasource_store import get_datasource_store
+
+    if get_datasource_store().get(get_tenant(request), raw) is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"数据源 {raw} 不存在（或不属于本空间），不能作为{where}")
+
+
+def _validate_target_datasource(request: Request, exec_settings) -> None:
+    """落库目标数据源校验（`exec_settings.datasource_id`）。
+
+    ⚠️ 哨兵 `__generated__` 与空串都放行：前者由落库时**首次使用才建库**，后者=自动。
+    """
+    if not isinstance(exec_settings, dict):
+        return
+    from ..utils.generated_data import GENERATED_SENTINEL
+
+    raw = str(exec_settings.get("datasource_id") or "").strip()
+    if not raw or raw == GENERATED_SENTINEL:
+        return
+    _assert_datasource_exists(request, raw, where="落库目标")
+
+
+def _validate_source_datasource(request: Request, source) -> None:
+    """读取源数据源校验（`source.datasource_id`，只对 `db_field` 有意义）。
+
+    ⚠️ 与落库目标**不同**：这里**不放行哨兵** `__generated__` —— 哨兵是「落库时才建库」
+       的伪数据源，拿它当**读取源**没有任何东西可读（真实生成库是另一条已存在的 id）。
+       空串 = 空间默认库，与改动前逐字节一致。
+    """
+    if not isinstance(source, dict):
+        return
+    from ..utils.generated_data import GENERATED_SENTINEL
+
+    raw = str(source.get("datasource_id") or "").strip()
+    if not raw:
+        return
+    if raw == GENERATED_SENTINEL:
+        raise HTTPException(
+            status_code=400,
+            detail=f"读取源不能是 {raw} 哨兵 —— 请在列表里选那个已存在的生成库")
+    _assert_datasource_exists(request, raw, where="提取读取源")
+
+
+@router.get("/datasources", dependencies=_GATE)
+async def list_target_datasources(request: Request):
+    """落库目标数据源下拉 —— 本空间全部数据源 + 「生成数据专用库」标记。
+
+    🔴 为什么不直接复用 `/api/v1/admin/datasources`：那个是真·管理员面（增删改凭据都在
+       同一前缀下），而**建提取任务只需要 analyst**。这里只回 id / 名字 / 库类型 / 库名，
+       ⛔ 不回主机、账号、驱动参数。
+    ⚠️ `generated_id` 是**只读绑定**（`create=False`）：没开通过就是 null，⛔ 不许读一下就
+       凭空建库（与本仓 `generated_data.py` 的读路径纪律一致）。
+    """
+    _require_role(request, "analyst")
+    tenant_id = get_tenant(request)
+    from ..utils.datasource_store import get_datasource_store
+    from ..utils.generated_data import GENERATED_SENTINEL, generated_datasource_id
+
+    gen_id = generated_datasource_id(tenant_id)
+    items = []
+    for d in get_datasource_store().list(tenant_id):
+        did = str(d.get("id") or "")
+        if not did or did == GENERATED_SENTINEL:   # 伪数据源不是真实连接
+            continue
+        items.append({
+            "id": did,
+            "name": d.get("name") or "",
+            "db_type": d.get("db_type") or "",
+            "db_name": d.get("db_name") or "",
+            "is_generated": bool(gen_id) and did == gen_id,
+        })
+    return {"items": items, "generated_sentinel": GENERATED_SENTINEL,
+            "generated_id": gen_id}
+
+
+def _needs_auto_result_table(task) -> bool:
+    """是否该给它派生「本任务专属」的自动落库表名标记。
+
+    ✅ 写库开着 + 没填 `target_table` + 不是联动（landing 有自己的 `{落地表}_ext` 口径）。
+    """
+    exec_s = task.exec_settings if isinstance(task.exec_settings, dict) else {}
+    if not exec_s.get("save_to_db"):
+        return False
+    if str(exec_s.get("target_table") or "").strip():
+        return False
+    src = task.source if isinstance(task.source, dict) else {}
+    return not (str(src.get("type") or "") == "crawl"
+                and str(src.get("consume_mode") or "").strip().lower() == "landing")
+
+
 @router.post("/tasks", dependencies=_GATE)
 async def create_task(request: Request):
     _require_role(request, "analyst")
@@ -166,6 +264,8 @@ async def create_task(request: Request):
     if not task.name:
         raise HTTPException(status_code=400, detail="任务名称不能为空")
     _validate_landing_source(request, task)
+    _validate_target_datasource(request, task.exec_settings)
+    _validate_source_datasource(request, task.source)
 
     # 幂等键 = 请求身份指纹 ⇒ 同一次提交重发会算出同一个 id ⇒ 建行时被识别为重放（R5）。
     # 🔴 必须先于下面所有**写**动作求出来并使用：估算是 `update_task(total_count/pending_count)`，
@@ -175,6 +275,16 @@ async def create_task(request: Request):
         name=task.name, config_id=task.config_id, model_id=task.model_id,
         source=task.source, exec_settings=task.exec_settings,
     )
+    # 🔴 自动落库表名要「每个任务一个」：把由**请求指纹**派生的短标记写进 exec_settings，
+    #    由 `engine_persist._result_table_name` 拼成 `extract_result_{YYYYMMDD}_{token}`。
+    #    - 用指纹（⛔ 不用 random）：同一次提交重发 ⇒ 同一个名字；
+    #    - 必须在 `dedupe_key_for` **之后**算、且**不参与**指纹本身 —— 掺进指纹就等于
+    #      每次重发的键都不同，幂等当场失效（症状：同一次提交建两个任务、跑两遍、双倍 token）；
+    #    - 定时/联动子任务整块复制父任务的 exec_settings ⇒ 名字跨运行稳定。
+    if _needs_auto_result_table(task):
+        import hashlib
+        task.exec_settings["result_table_token"] = hashlib.md5(
+            _dedupe_key.encode()).hexdigest()[:6]
     t = get_extraction_store(get_tenant(request)).create_task(task, dedupe_key=_dedupe_key)
 
     _src = task.source if isinstance(task.source, dict) else {}
@@ -254,6 +364,7 @@ async def update_task(task_id: str, request: Request):
             status_code=400,
             detail=f"不支持更新这些字段：{unknown}"
                    f"（本端点只接受 {sorted(PUT_EDITABLE_FIELDS)}）")
+    _validate_target_datasource(request, body.get("exec_settings") or {})
     result = get_extraction_store(get_tenant(request)).update_task(
         task_id, body, allowed_fields=PUT_EDITABLE_FIELDS)
     if not result:

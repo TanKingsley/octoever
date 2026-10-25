@@ -167,6 +167,13 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .schema-search { background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23f59e0b' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='8'/%3E%3Cline x1='21' y1='21' x2='16.65' y2='16.65'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:8px center; }
 .conv-search:focus { border-color:#7c3aed; box-shadow:0 0 0 2px rgba(124,58,237,.12); background-color:var(--surface); }
 .schema-search:focus { border-color:#f59e0b; box-shadow:0 0 0 2px rgba(245,158,11,.12); background-color:var(--surface); }
+/* 表结构面板的页内反馈（重建索引 / 刷新表结构）。颜色由 `Q.schemaNoticeOk` 内联给：
+   成功=蓝（--primary）、失败=红；⛔ 不用 toast（角落浮层盖住表列表），⛔ 不用 ✅/❌ 字符。
+   🔴 `Icons.*` 的 SVG 自带内联 `width:18px;height:18px` ⇒ 想缩到 12px 只能 `!important`。 */
+.schema-notice { display:flex; align-items:center; gap:5px; margin:var(--sp-xs) 8px 0; padding:2px 2px; font-size:11px; line-height:1.4; }
+.schema-notice-ico { display:inline-flex; flex-shrink:0; }
+.schema-notice svg { width:12px !important; height:12px !important; }
+
 /* 左栏数据源/库切换：原生 select —— 面板是 overflow:hidden，浮层菜单会被裁掉 */
 .schema-dsbar { display:flex; gap:6px; margin:var(--sp-xs) 8px 0; }
 .schema-ds-field { flex:1; min-width:0; display:flex; align-items:center; gap:4px; padding:0 6px; border:1px solid var(--border); border-radius:var(--r-sm); background:var(--bg); transition:border-color var(--transition),box-shadow var(--transition); }
@@ -1365,6 +1372,9 @@ button, a, input, select, textarea, .btn { transition:all var(--transition); }
   font-size:12px !important; line-height:1.4;
 }
 .btn-sm.arm-on { padding:3px 10px; border-radius:7px; }  /* 小按钮本就不缺宽度，只统一圆角与留白 */
+/* 删除数据源武装态旁边的血缘影响面。⚠️ 琥珀不是红：它是「看完再决定」的信息，
+   ⛔ 别画成失败态（红已被删除/报错独占）；⛔ 别用 cursor:help（macOS 会给问号光标）。 */
+.arm-impact { max-width:300px; font-size:11px; line-height:1.35; color:#d97706; flex-shrink:1; }
 .conv-item .del.arm-on { visibility:visible; }           /* 默认 hover-only（app.css:150） */
 /* 三个原本把尺寸/配色写成内联 style 的图标钮 —— 搬到类里。内联的普通声明挡不住上面的 `!important`
    （所以不是为了「压得住红态」），真正的原因是：武装后要长成胶囊，而内联的 padding/字号/width

@@ -43,19 +43,20 @@ main { width:100%; padding:16px 24px; min-height:calc(100vh - 60px); display:fle
 .card .label svg, .chart-box h3 svg, .btn svg { width:14px !important; height:14px !important; }
 .refresh-btn { padding:4px 14px; box-shadow:0 1px 2px rgba(0,0,0,.08); }
 .refresh-btn:hover { transform:translateY(-1px); box-shadow:0 2px 6px rgba(0,0,0,.15); }
-/* P1-4 慢查询 / 拒绝量：四枚小统计 + 一张紧凑表（复用 .chart-box 的格子，不再引图表） */
+/* P1-4 慢查询 / 拒绝量：四枚小统计（复用 .chart-box 的格子，不再引图表）。
+   ⚠️ 原先还有一张 `.perf-table` 明细表，2026-10-25 用户要求删掉（挤占其他图表）⇒ 那 6 条规则一并删了。 */
 .perf-stat { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-top:2px; }
 .perf-stat > div { display:flex; flex-direction:column; gap:2px; }
 .perf-stat b { font-size:22px; font-weight:700; line-height:1.15; }
 .perf-stat span { font-size:10px; color:var(--text-muted); }
 .perf-note { margin-top:auto; padding-top:8px; font-size:10px; color:var(--text-muted); line-height:1.5; }
-.perf-table-wrap { flex:1 1 0; min-height:0; overflow:auto; }
-.perf-table { width:100%; border-collapse:collapse; font-size:11px; }
-.perf-table th { position:sticky; top:0; background:var(--surface); color:var(--text-muted); font-weight:500; text-align:left; padding:4px 6px; border-bottom:1px solid var(--border); white-space:nowrap; }
-.perf-table td { padding:4px 6px; border-bottom:1px solid var(--border); vertical-align:top; }
-.perf-table td.num { white-space:nowrap; font-variant-numeric:tabular-nums; font-weight:600; }
-.perf-table td.ellip { max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.perf-table td.sql { font-family:ui-monospace,Menlo,monospace; color:var(--text-muted); max-width:520px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* 底行（SQL 执行耗时 / 查询成本防护）：只按内容取高，不再分网格份额 —— 空间全留给上面的图表。
+   🔴 为什么是"按内容"而不是给个小的 flex-grow：两块里有「重启清零」「放行涨起来＝没在拦」两段
+   口径说明，给多少像素都会被压扁裁掉；按内容取高则永远恰好放得下，视口高时也不会变胖。 */
+.perf-row .chart-box { padding:10px 14px; }
+.perf-row .chart-box h3 { margin-bottom:3px; }
+.perf-row .perf-stat b { font-size:18px; }
+.perf-row .perf-note { padding-top:5px; line-height:1.35; }
 .refresh-btn:active { transform:translateY(0) scale(.96); }
 /* 左右换页：两屏等宽横排，整条 translateX 滑动；隐藏屏仍在正常布局里 ⇒ ECharts 量得到尺寸 */
 /* min-height 必须显式给：overflow:hidden 的 flex 项自动最小尺寸=0，窗口很矮时会把图表裁掉 */
@@ -128,7 +129,10 @@ main { width:100%; padding:16px 24px; min-height:calc(100vh - 60px); display:fle
           <div class="h-divider"></div>
           <!-- P1-4：耗时与拒绝量原先只在 Prometheus /metrics 里，这里是**进程内**快照。
                ⚠️ 两块都必须把「重启清零」写在界面上，否则会被当成历史累计来读。 -->
-          <div class="g-row" style="flex-grow:1">
+          <!-- 2026-10-25 用户要求：底行只放两块数字，不该跟上面的图表抢地方 ⇒ 改成**按内容取高**
+               （`flex:0 0 auto`，不再分网格份额），字号与内边距一并收紧（见 `.perf-row`）。
+               ⛔ 别改回 `flex-grow:1` —— 那等于让它吃掉整块的 1/3。 -->
+          <div class="g-row perf-row" style="flex:0 0 auto">
             <div class="chart-box" style="flex-grow:1">
               <h3><span v-html="Icons.code"></span> SQL 执行耗时（样本 {{ data.perf?.execution?.samples || 0 }} 次）</h3>
               <div class="perf-stat">
@@ -150,26 +154,9 @@ main { width:100%; padding:16px 24px; min-height:calc(100vh - 60px); display:fle
                 🔴 「放行」涨起来＝防护看着开着其实没在拦（计划拿不到/方言不支持），查询照样成功</div>
             </div>
           </div>
-          <div class="h-divider"></div>
-          <div class="g-row" style="flex-grow:1.6">
-            <div class="chart-box">
-              <h3><span v-html="Icons.trending"></span> 最慢的 10 次查询</h3>
-              <div class="perf-table-wrap">
-                <table class="perf-table">
-                  <thead><tr><th>耗时</th><th>数据源</th><th>问题</th><th>SQL</th></tr></thead>
-                  <tbody>
-                    <tr v-for="(s,i) in (data.perf?.execution?.slow || [])" :key="'s'+i">
-                      <td class="num">{{ ms(s.elapsed_ms) }}</td>
-                      <td>{{ s.datasource || '—' }}</td>
-                      <td class="ellip" :title="s.question">{{ s.question || '—' }}</td>
-                      <td class="sql" :title="s.sql">{{ s.sql }}</td>
-                    </tr>
-                    <tr v-if="!(data.perf?.execution?.slow || []).length"><td colspan="4" style="text-align:center;color:var(--text-muted)">还没有超过判定线的查询</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
+          <!-- 2026-10-25 用户要求删掉这一整块「最慢的 10 次查询」明细表：它把上面几块挤窄了。
+               数据**没删**，API 仍下发 `data.perf.execution.slow`（只回前 10 条，超长 SQL 已截 300 字，
+               见 utils/query_perf.py）⇒ 以后要恢复，照原样贴回 chart-grid 末尾即可。 -->
         </div>
       </section>
 

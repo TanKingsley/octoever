@@ -242,6 +242,22 @@ class TestBuildSql:
             _req(), [_table()])
         assert "CASE WHEN region = 'east'" in sql
 
+    def test_expr_chinese_identifiers_are_validated_too(self):
+        """🔴 中文列名必须**同样**过白名单。
+
+        只认 ASCII 的标识符词法会把中文列名整个漏掉 ⇒ 表达式校验对中文口径形同不存在：
+        写错的列名要到执行时才由数据库报错，而不是保存时 400。
+        变异：`_BARE_RE` 退回 ASCII-only ⇒ 本条红。
+        """
+        tbl = _table(columns=("辖区", "金额"))
+        sql = rm.build_metric_sql(_metric(expr="SUM(金额)"), _req(), [tbl])
+        assert "SUM(金额)" in sql
+        with pytest.raises(rm.HTTPException) as e:
+            rm.build_metric_sql(
+                _metric(expr="SUM(金额) + SUM(不存在的列)"), _req(), [tbl])
+        assert e.value.status_code == 400
+        assert "不存在的列" in e.value.detail
+
     @pytest.mark.parametrize("expr", [
         "SUM(amount); DROP TABLE sales",
         "SUM(amount) -- comment",
@@ -761,4 +777,10 @@ MUTATIONS = [
      "        get_api_key_store().record_usage(key_id, ok=status in _OK_STATUSES)\n",
      "        get_api_key_store().record_usage(key_id, ok=True)\n",
      "tests/test_metrics_api.py::TestScopes::test_key_usage_reaches_the_admin_surface"),
+
+    ("E1 表达式标识符词法退回 ASCII-only（中文口径不过白名单）",
+     "src/octoever/api/routes_metrics.py",
+     r'_BARE_RE = re.compile(r"[A-Za-z_一-鿿][A-Za-z0-9_$一-鿿]*")',
+     r'_BARE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")',
+     "tests/test_metrics_api.py::TestBuildSql::test_expr_chinese_identifiers_are_validated_too"),
 ]

@@ -23,7 +23,7 @@ export const useTaskStore = defineStore('tasks', () => {
     name: '', config_id: '', model_id: '',
     // consume_mode 缺键 = recrawl（与「缺键必须=开」方向相反）：老任务行为一个字节都不变
     source: { type: 'file_upload', file_ids: [], consume_mode: 'recrawl' },
-    exec_settings: { concurrency: 5, call_mode: 'async', schedule_type: 'once', store_source_content: false }
+    exec_settings: { concurrency: 5, call_mode: 'async', schedule_type: 'once', store_source_content: true }
   })
 
   const paged = computed(() => list.value)

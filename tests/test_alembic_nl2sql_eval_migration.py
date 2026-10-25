@@ -38,6 +38,10 @@ ALEMBIC_DIR = ROOT / "alembic"
 _DOWN_REV = "d1c2b3a4e5f6"
 _NEW_REV = "c9d0e1f2a3b4"
 
+#: A2：`nl2sql_eval_items` 加 `metric_hit` / `metric_first` 的独立迁移。
+MIG_METRIC_COLUMNS_REV = "b7c1d2e3f4a5"
+MIG_METRIC_COLUMNS_REV_DOWN = "d2e3f4a5b6c8"
+
 _MODELS = (NL2SQLEvalSet, NL2SQLEvalCase, NL2SQLEvalRun, NL2SQLEvalItem,
            NL2SQLEvalReview)
 
@@ -138,10 +142,50 @@ def test_both_legs_produce_the_same_schema():
         finally:
             eng.dispose()
 
+        # 🔴 A2 的两个指标列由**更晚的一条迁移**（`b7c1d2e3f4a5`）加，不在本文件
+        # 这两条里（⚠️ 本文件刻意只跑到 `_NEW_REV`：链上有 MySQL-only 语法，
+        # 往上跑会炸）。所以这里**只放行恰好这两列**，其余列仍逐字相等 ——
+        # 放宽成"忽略差异"就再也拦不住新漂移了。这两列本身的迁移见
+        # `test_metric_columns_migration_is_isolated`。
+        _LATER = {"metric_hit", "metric_first"}
         for m in _MODELS:
             name = m.__tablename__
-            assert _cols(mig_url, name) == _cols(ens_url, name), f"{name} 列不一致"
+            mig_cols, ens_cols = _cols(mig_url, name), _cols(ens_url, name)
+            if m is NL2SQLEvalItem:
+                assert mig_cols | _LATER == ens_cols, f"{name} 列不一致"
+                assert mig_cols <= ens_cols, f"{name} 迁移腿多出了列"
+            else:
+                assert mig_cols == ens_cols, f"{name} 列不一致"
             assert _indexes(mig_url, name) == _indexes(ens_url, name), f"{name} 索引不一致"
+
+
+def test_metric_columns_migration_is_isolated():
+    """A2 的新列：**只跑这一条**（临时库造在它的 `down_revision` 上）。
+
+    为什么不像上面那样升级到本文件的两条：链上还有别的迁移，而本文件的前提是
+    "库里只有评估五张表"。把库 stamp 在我这条的 down_revision（`d2e3f4a5b6c8`）上，
+    alembic 就只会跑 `b7c1d2e3f4a5` 这一条。
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        url = f"sqlite:///{Path(tmp) / 'meta.db'}"
+        eng = create_engine(url)
+        try:
+            with eng.begin() as conn:
+                conn.execute(text(
+                    "CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)"
+                ))
+                conn.execute(text("INSERT INTO alembic_version (version_num) VALUES (:v)"),
+                             {"v": MIG_METRIC_COLUMNS_REV_DOWN})
+                conn.execute(text(
+                    "CREATE TABLE nl2sql_eval_items (id VARCHAR(32) PRIMARY KEY, run_id VARCHAR(32))"
+                ))
+        finally:
+            eng.dispose()
+
+        _alembic(url, "upgrade", MIG_METRIC_COLUMNS_REV)
+        assert {"metric_hit", "metric_first"} <= _cols(url, "nl2sql_eval_items")
+        # 幂等：再跑一次不许撞 "duplicate column"
+        _alembic(url, "upgrade", MIG_METRIC_COLUMNS_REV)
 
 
 def test_downgrade_drops_all_five_tables():

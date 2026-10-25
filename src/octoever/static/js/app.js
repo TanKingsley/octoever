@@ -265,9 +265,10 @@ app.component('status-bar', {
       return 'down';
     },
     clickDot(ok) {
-      if (ok === 'db') { Q.loadSchema(); App.checkHealth(); Q.toast('已刷新 Schema','success'); }
+      // 反馈一律回表结构面板的页内提示（⛔ toast）：这两处原来各弹一条角落浮层。
+      if (ok === 'db') { Q.loadSchema().then(r => Q._schemaNotice(r ? '表结构已刷新' : '表结构刷新失败', !!r)); App.checkHealth(); }
       else if (ok === 'llm') { App.settingsOpen = true; }
-      else if (ok === 'cache') { Q.reindexSchema(); Q.toast('已提交重建索引','success'); }
+      else if (ok === 'cache') { Q.reindexSchema(); }
       else if (ok === 'embed') { App.settingsOpen = true; }
     },
 
@@ -471,6 +472,13 @@ app.component('schema-panel', {
     <div class="side-divider" @mousedown="Q.startResizeY($event)"></div>
     <div class="side-section schema" style="flex:2;display:flex;flex-direction:column;overflow:hidden">
       <div class="side-header"><span style="display:inline-flex;align-items:center;gap:5px">${Icons.table} 表结构</span><button class="btn-icon" @click="Q.reindexSchema()" title="重建索引">${Icons.refresh}</button></div>
+      <!-- 页内反馈（⛔ toast）：成功蓝 / 失败红，3 秒后自己消失（见 Q._schemaNotice）。
+           图标用 SVG（成功=铃铛、失败=警告），⛔ 不用 ✅/❌ 字符（各系统画出来长得都不一样）。 -->
+      <div v-if="Q.schemaNotice" class="schema-notice"
+           :style="{color: Q.schemaNoticeOk ? 'var(--primary)' : 'var(--danger)'}">
+        <span class="schema-notice-ico" v-html="Q.schemaNoticeOk ? Icons.notification : Icons.warning"></span>
+        <span>{{ Q.schemaNotice }}</span>
+      </div>
       <div class="schema-dsbar">
         <label class="schema-ds-field" title="切换查询目标数据源：左侧表结构与问答目标一起跟随">
           <select class="schema-ds-select" :value="Q.opts.datasourceId" :disabled="Q.datasourceLoading" @change="Q.selectDs($event.target.value)">
@@ -2378,6 +2386,10 @@ app.component('semantic-item-form', {
                 <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">默认表</label><input v-model="form.default_table" placeholder="orders o" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
                 <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">默认过滤</label><input v-model="form.default_filter" placeholder="status='completed'" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
               </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
+                <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block" title="填了它，「上月/近7天」这类问句才能直接按口径取数；不填则一律交模型自由写 SQL">时间列</label><input v-model="form.time_column" placeholder="发生时间" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
+                <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block" title="列名，逗号分隔。问句里出现该列名且有「按/各/每」时才按它分组">可分组列</label><input :value="(form.group_columns||[]).join('，')" @input="form.group_columns=$event.target.value.split(/[,，\s]+/).filter(Boolean)" placeholder="事故形态，辖区" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
+              </div>
               <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">指标定义（业务字典展示）</label>
               <div style="position:relative">
                 <textarea v-model="form.definition" rows="2" placeholder="如: 毛利占营业收入的比例，反映业务盈利能力" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
@@ -2431,6 +2443,7 @@ app.component('semantic-modal', {
     aclRoles:[{key:'viewer',label:'业务访客'},{key:'editor',label:'数据编辑'},{key:'analyst',label:'分析师'}],
     editing:null, form:{name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:'',
       expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,
+      time_column:'',group_columns:[],
       visible_roles:[],from_col:'',to_col:'',join_type:'LEFT JOIN',description:''} }; },
   computed: {
     ownerOptions() {
@@ -2461,7 +2474,7 @@ app.component('semantic-modal', {
   methods: {
     async load() { this.loading=true; this.sdata={terms:[],metrics:[],relations:[],term_folders:[],metric_folders:[]}; try{this.sdata=await fetch('/api/v1/semantic').then(r=>r.json()); this.sdata.term_folders=this.sdata.term_folders||[]; this.sdata.metric_folders=this.sdata.metric_folders||[]; try{this.stats=await fetch('/api/v1/semantic/stats').then(r=>r.json());}catch(e){this.stats={};} }catch(e){} this.loading=false; this.loadPacks(); this.loadOwners(); },
     heat(id) { const n= (this.stats||{})[id]||0; const f=(c)=>'<span class="sem-heat">'+Array(c).fill(Icons.flame).join('')+'</span>'; if(n>=20)return f(3); if(n>=10)return f(2); if(n>=5)return f(1); return ''; },
-    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; },
+    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; },
     selectFolder(f) { this.selectedFolder=f; this.resetForm(); this.showSuggest=false; this.suggestions=[]; this.selectedItems=[]; this.batchMode=false; },
     toggleSelect(item) { const idx=this.selectedItems.findIndex(x=>x.id===item.id); if(idx>=0) this.selectedItems.splice(idx,1); else this.selectedItems.push(item); this.batchMode=this.selectedItems.length>0; },
     toggleSelectAll() { if(this.selectedItems.length===this.folderItems.length) this.selectedItems=[]; else this.selectedItems=[...this.folderItems]; this.batchMode=this.selectedItems.length>0; },
@@ -2528,7 +2541,7 @@ app.component('semantic-modal', {
       if (isNew) {
         // 持续新增：清空表单但保留分组
         this.editing = null;
-        this.form = {name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''};
+        this.form = {name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''};
       } else {
         this.resetForm();
       }
@@ -2887,6 +2900,7 @@ app.component('semantic-modal', {
 app.component('datasource-modal', {
   props: ['open'], emits: ['close'],
   data() { return { list: [], loading:false, editing:null, showForm:false, testing:false, testResult:null, scopeDs:null, catalogDs:null,
+    impacts: {},   // 删除影响面：ds_id → 'loading' | 接口原样 | {error}（null/缺键 = 还没查过）
     form:{ name:'', db_type:'mysql', host:'localhost', port:'3306', user:'', pass:'', db_name:'' } }; },
   methods: {
     openScope(d) { this.scopeDs = d; },
@@ -2940,13 +2954,42 @@ app.component('datasource-modal', {
        自己一套武装状态：单一实现更不容易分叉，「点别的行=武装转移」也自动成立。
        「当前连接将断开」这句后果搬进了按钮的 :title。 */
     async del(d) {
-      if (!this.armDelete('ds:' + d.id)) return;
+      // 第一击：武装 + 立刻查血缘影响面 —— 「下游还有多少」必须在第二击**之前**看见
+      if (!this.armDelete('ds:' + d.id)) { this.loadImpact(d.id); return; }
       try {
         await fetch('/api/v1/admin/datasources/' + d.id, { method:'DELETE' });
         Q.toast('已删除', 'success');
         if (Q.opts.datasourceId === d.id) await Q.switchDatasource('');
         await this.load();
       } catch(e) { Q.toast('删除失败', 'error'); }
+    },
+    /* 🔴 删除数据源前的影响面：血缘 v1 唯一的「决策点」。
+       ⛔ 查询失败不能拦删除（图本来就是作业声明的，可能压根没有），但必须如实说"没查成"；
+       🔴 空结果 ⛔ 不渲染成「无影响」—— 只能说明"没有已登记的血缘"。 */
+    async loadImpact(dsId) {
+      this.impacts = { ...this.impacts, [dsId]: 'loading' };
+      try {
+        const r = await fetch('/api/v1/admin/catalog/impact');
+        let j = {};
+        try { j = await r.json(); } catch(_) {}
+        this.impacts = { ...this.impacts, [dsId]: r.ok ? j : { error: (j && j.detail) || ('HTTP ' + r.status) } };
+      } catch(e) {
+        this.impacts = { ...this.impacts, [dsId]: { error: e.message } };
+      }
+    },
+    impactNote(d) {
+      const im = this.impacts[d.id];
+      if (!im || im === 'loading') return '正在查血缘影响…';
+      if (im.error) return '影响面查询失败（不阻断删除）：' + im.error;
+      const x = (im.by_datasource || {})[d.id];
+      if (!x || (!x.out_edges && !x.in_edges)) return '没有已登记的血缘（≠ 无人使用）';
+      const bits = [];
+      if (x.out_edges) bits.push('下游 ' + x.out_edges + ' 条边');
+      if (x.in_edges) bits.push('写入 ' + x.in_edges + ' 条边');
+      let s = bits.join(' · ');
+      if (x.tasks) s += '，涉及 ' + x.tasks + ' 个作业';
+      if (x.stale) s += '（含失效 ' + x.stale + '）';
+      return s;
     },
   },
   mounted() { this.load(); },
@@ -2986,6 +3029,8 @@ app.component('datasource-modal', {
         <button class="btn btn-sm" @click="openCatalog(d)" title="查看表/列结构与仓内引用（只读）">目录</button>
         <button class="btn btn-sm" @click="editItem(d)">编辑</button>
         <button class="btn btn-sm" :class="{'arm-on':delArm==='ds:'+d.id}" style="color:#dc2626;border-color:#dc2626" @click="del(d)" :title="delArm==='ds:'+d.id ? '再点一次确认删除' : '删除数据源（当前连接将断开）'"><span v-if="delArm==='ds:'+d.id" class="arm-txt">确认删除</span><template v-else>删除</template></button>
+        <!-- 武装态才显示血缘影响面：这是「这个库能不能删」当场该看的那个数 -->
+        <span v-if="delArm==='ds:'+d.id" class="arm-impact" :title="'来源：已登记的任务级血缘（作业自己声明的），不含从 SQL 推断的链路'">{{ impactNote(d) }}</span>
       </div>
     </div>
     <ds-scope-modal v-if="scopeDs" :open="true" :ds="scopeDs" @close="scopeDs=null" @saved="scopeDs=null;load()"></ds-scope-modal>
@@ -3359,6 +3404,10 @@ app.component('ds-catalog-modal', {
       } finally {
         this.linLoading = false;
       }
+    },
+    /* 把状态改「停用」时自动展开下游：复用同一块血缘面板，⛔ 不另建一套（面板在编辑区上方） */
+    onAssetStatusChange() {
+      if (this.assetForm.status === 'deprecated' && this.linDir !== 'down') this.toggleLineage('down');
     },
     /* 🔴 图的 `truncated` 必须如实说出来 —— 截断过的图看起来和完整的图一模一样 */
     linNodes() {
@@ -3975,7 +4024,7 @@ app.component('ds-catalog-modal', {
                   <input v-model="assetForm.owner" maxlength="128" placeholder="数据责任人" style="font-size:12px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);outline:none">
                 </label>
                 <label style="display:flex;align-items:center;gap:6px">状态
-                  <select v-model="assetForm.status" style="font-size:12px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);outline:none">
+                  <select v-model="assetForm.status" @change="onAssetStatusChange" style="font-size:12px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);outline:none">
                     <option value="active">在用</option>
                     <option value="deprecated">停用</option>
                     <option value="missing">未发现</option>
@@ -3985,6 +4034,8 @@ app.component('ds-catalog-modal', {
                   <input v-model="assetForm.tags" maxlength="255" placeholder="逗号分隔" style="flex:1;font-size:12px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);outline:none">
                 </label>
               </div>
+              <!-- 停用表的决策点：把「这表还有人吃」摆到眼前。⛔ 不拦保存（血缘不是全图），只提示 -->
+              <div v-if="assetForm.status === 'deprecated'" style="margin-top:8px;font-size:11px;color:#d97706;line-height:1.45">停用后下游消费方看到的是一张「已停用」的表 —— 请先确认上方「下游」清单。没有登记不代表没人用：血缘只记作业自己声明的链路。</div>
               <textarea v-model="assetForm.description" rows="2" maxlength="2000" placeholder="这张表是什么、有什么口径约定…" style="width:100%;box-sizing:border-box;margin-top:8px;font-size:12px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);outline:none;resize:vertical"></textarea>
               <div v-if="assetError" style="margin-top:6px;color:#dc2626">{{ assetError }}</div>
               <div style="display:flex;gap:8px;margin-top:8px">

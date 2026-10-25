@@ -1160,6 +1160,22 @@ def ensure_nl2sql_eval_tables(engine) -> list[str]:
         created.append(model.__tablename__)
     if created:
         logger.info(f"📊 NL2SQL 评估表已创建（幂等兜底）：{', '.join(created)}")
+    # 🔴 **已存在的表补列**（A2）：`create_all` 只建缺的表，**不会**给已有表加列 ⇒
+    # create_all 模式的部署上，评估一开跑就是 `Unknown column metric_hit`
+    # （界面只看到「批次失败」）。与 `ensure_board_columns` 同一做法：
+    # MySQL 没有 `ADD COLUMN IF NOT EXISTS`，先自省再 ALTER。
+    if "nl2sql_eval_items" in existing:
+        from sqlalchemy import text as sa_text
+
+        have = {c["name"] for c in inspector.get_columns("nl2sql_eval_items")}
+        added = [c for c in ("metric_hit", "metric_first") if c not in have]
+        if added:
+            with engine.connect() as conn:
+                for col in added:
+                    conn.execute(sa_text(
+                        f"ALTER TABLE nl2sql_eval_items ADD COLUMN {col} BOOLEAN"))
+                conn.commit()
+            logger.info(f"📊 nl2sql_eval_items 表补列：{', '.join(added)}")
     return created
 
 

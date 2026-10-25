@@ -48,7 +48,12 @@ def default_bypass_roles() -> list[str]:
     return list(_DEFAULT_BYPASS)
 
 #: 从 SQL / 表达式里抠标识符。⛔ 不追求 SQL 语法正确，只用于「这段文本有没有提到某列」。
-_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+#: 🔴 **必须收汉字**：指标表达式/缓存 SQL 里的中文列名（`发生时间`/`辖区`）是常态，
+#: 只认 ASCII 时 `identifiers_in()` 一个都抠不出来 ⇒ `references_hidden()` 永远 False ⇒
+#: ① 缓存复验（`pipeline.py` Step 3）把别的角色生成的、引用隐藏列的 SQL **直接复用并执行**；
+#: ② 指标/术语/关联/语料里引用隐藏列的通通放行。这是**数据面**的漏，不是提示词层面的漏。
+#: 方向仍是保守的：多抠出来的词只会让更多文本被判为"提到隐藏列"（宁可误判）。
+_IDENT_RE = re.compile(r"[A-Za-z_一-鿿][A-Za-z0-9_$一-鿿]*")
 #: 单引号字符串字面量（先摘掉再抠标识符，否则 `WHERE s='paid'` 会把 paid 当列）。
 _STRING_LITERAL_RE = re.compile(r"'(?:''|[^'])*'")
 #: 反引号 / 双引号包裹的标识符：保留内部名字，去掉包裹符。

@@ -191,15 +191,20 @@ class TestCleanupAutoTables:
         engine = create_engine(f"sqlite:///{db_file}")
         with engine.begin() as c:
             c.execute(sa.text("CREATE TABLE extract_result_20200101 (id INTEGER PRIMARY KEY)"))
+            c.execute(sa.text("CREATE TABLE extract_result_20200102_ab12cd (id INTEGER PRIMARY KEY)"))
             c.execute(sa.text("CREATE TABLE extract_result_20991231 (id INTEGER PRIMARY KEY)"))
+            c.execute(sa.text("CREATE TABLE extract_result_20991231_ab12cd (id INTEGER PRIMARY KEY)"))
             c.execute(sa.text("CREATE TABLE extract_result_manual (id INTEGER PRIMARY KEY)"))
             c.execute(sa.text("CREATE TABLE users (id INTEGER PRIMARY KEY)"))
         self._patch_db(monkeypatch, engine)
 
-        assert cleanup_expired_auto_tables("t_ret_a", 30) == 1
+        # 🔴 带本任务标记的形态（`_YYYYMMDD_<token>`）也必须回收：漏了就是**一天一天堆下去**。
+        assert cleanup_expired_auto_tables("t_ret_a", 30) == 2
         tables = set(sa.inspect(engine).get_table_names())
         assert "extract_result_20200101" not in tables      # 早于窗口 → DROP
+        assert "extract_result_20200102_ab12cd" not in tables  # 带标记的老表 → 也 DROP
         assert "extract_result_20991231" in tables          # 未来日期 → 保留
+        assert "extract_result_20991231_ab12cd" in tables   # 带标记的未来 → 保留
         assert "extract_result_manual" in tables            # 非 8 位日期 → 保留
         assert "users" in tables                            # 用户表 → 绝不误删
 
@@ -260,3 +265,14 @@ class TestRunDaily:
         out = run_daily(T)
         assert out["tasks"].get("tasks") == 1
         assert out["auto_tables"] == 1
+
+
+# ---------------------------------------------------------------- 变异
+
+MUTATIONS = [
+    ("MA3 自动表匹配器不认本任务标记（带标记的表一天一天堆下去、永不回收）",
+     "src/octoever/extraction/retention.py",
+     'r"^extract_result_(\\d{8})(?:_[a-z0-9]{1,12})?$"',
+     'r"^extract_result_(\\d{8})$"',
+     "tests/test_extraction_retention.py::TestCleanupAutoTables::test_drops_only_expired_auto_tables"),
+]

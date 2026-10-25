@@ -136,7 +136,9 @@ def test_tools_endpoint_lists_available(_user, monkeypatch):
         "schema_describe", "schema_preview", "describe_capabilities",
         # 🆕 平台资产读面：三个只读工具，归 nl2sql（业务口径 / 已策展问答对 /
         # 人工核过的 SQL 都是"让问数更准"的资产）。内部序 = 角色/敏感度递增。
-        "metrics_dictionary", "questions_library", "corpus_examples_list",
+        # 🆕 指标取数：紧跟 `metrics_dictionary`（`build_tools` 的 nl2sql 桶里的顺序）
+        "metrics_dictionary", "metric_query",
+        "questions_library", "corpus_examples_list",
         # 🆕 写工具批：**第一个写工具**，归 nl2sql（它重建的是问数用的表召回索引）
         "schema_reindex",
         # 🆕 回环档：工具**按能力归属模块**，这里只开了 `nl2sql`；
@@ -158,7 +160,7 @@ def test_tools_endpoint_lists_available(_user, monkeypatch):
         # 因为它是**逐字名单**而不是"引用某个符号"—— 机械扫符号引用扫不到它。
         # 🆕 导出批：`file_export` 也在这一桶（它写的是会话附件目录）。
         "notifications_list", "load_skill", "read_skill_file", "file_export"]
-    assert body["count"] == 20
+    assert body["count"] == 21
     # 写工具**如实**标出来（**四个**），其余全部只读
     assert [t["name"] for t in body["tools"] if not t["readonly"]] == [
         "schema_reindex", "crawl_run", "extraction_run", "file_export"], (

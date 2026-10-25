@@ -55,7 +55,11 @@ DEFAULT_LIMIT = 1_000
 #: 而列名走的是 ASCII 标识符白名单；用固定别名让机器调用方的取数形状稳定。
 VALUE_ALIAS = "metric_value"
 
-_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+#: 表名/列名白名单。🔴 汉字必须允许：指标库表列是中文是**常态**（`发生时间`/`辖区`），
+#: 只认 ASCII 会让 `dimensions` / `time_range` 在真实库上**一律 400**（A3 之前没暴露，
+#: 因为这两个参数在指标优先里从没被传过）。
+#: 仍然**不收**引号、空白、分号、反引号 ⇒ 拼进 SQL 后不可能改写语句。
+_IDENT_RE = re.compile(r"^[A-Za-z_一-鿿][A-Za-z0-9_一-鿿]*$")
 #: `metric.expr` 里允许出现、但**不是列名**的词（函数 / 关键字 / 字面量）。
 #: ⛔ 白名单之外一律 400 —— 宁可让管理员补登记，也不让表达式把任意标识符带进 SQL。
 _EXPR_ALLOWED = {
@@ -67,7 +71,11 @@ _EXPR_ALLOWED = {
     "month", "day", "hour", "minute", "substring", "substr", "concat",
     "lower", "upper", "trim", "length", "replace", "true", "false",
 }
-_BARE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+#: 🔴 与 `_IDENT_RE` 同一套词法：**必须收汉字**。只认 ASCII 时，中文列名在表达式里
+#: **一个都抠不出来** ⇒ `_check_expr_identifiers` 对中文口径整体失效（写错的列名
+#: 要到执行时才报错，而不是保存时 400）。别名同样会被当成标识符判 400 —— 这与
+#: ASCII 别名（`AS total`）今天的行为一致，⛔ 不是新增限制。
+_BARE_RE = re.compile(r"[A-Za-z_一-鿿][A-Za-z0-9_$一-鿿]*")
 _QUOTED_RE = re.compile(r"`([^`]+)`|\"([^\"]+)\"")
 #: 单引号字符串字面量（`''` 是转义的单引号）
 _STR_LIT_RE = re.compile(r"'(?:[^']|'')*'")

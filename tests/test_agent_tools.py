@@ -85,7 +85,10 @@ MODULE_BUILTINS = {
                # 🆕 平台资产读面：三条都是**只读 + 可重放**，`space_toggleable` 天然放行。
                # 内部序 = 角色/敏感度递增：指标字典与问题库人人可读（路由层
                # 确实没有 require_permission），语料要 `template`=60（分析师以上）。
-               "metrics_dictionary", "questions_library", "corpus_examples_list",
+               # 🆕 指标取数（与字典成对）：紧跟 `metrics_dictionary` —— 上面那条
+               # 「顺序 = `build_tools` 里 `specs += [...]` 的顺序」照旧成立。
+               "metrics_dictionary", "metric_query",
+               "questions_library", "corpus_examples_list",
                # 🆕 写工具批：**第一个非只读**的内置工具，归 nl2sql
                # （重建的是问数用的表召回索引）。它能被装配是因为
                # `needs_approval=True` 且 `write_op="update"` 两条都满足。

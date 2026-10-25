@@ -52,7 +52,10 @@ html,body { height:100vh;overflow:visible; } body { font-family: -apple-system, 
    ⚠️ 这四行原来是**本地复制的第一份**，后面 user.html / board.html 都抄了它（board.html 的注释
    里写着「抄自 spaces.html:51-53」）。新增页面请直接引 toast.css，别再抄一份。 */
 .msg { font-size: 11px; margin-top: 4px; }
-.msg-ok { color: var(--success); }
+/* 成功一律蓝：与 user.html 的 `.msg-ok` / `.msg-alert.ok` / 顶部 `.action-msg.ok` 同一个 token
+   （2026-10-25 用户拍板，原为 `--success` 绿）。门户三个页面的成功提示不该有第二种颜色。
+   ⛔ 别再改回绿。 */
+.msg-ok { color: var(--primary); }
 .msg-err { color: var(--danger); }
 /* empty state */
 .empty { text-align:center; padding:30px; color:var(--text-dim); font-size:13px }

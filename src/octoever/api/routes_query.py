@@ -285,6 +285,11 @@ async def index_schema(request: Request, datasource_id: str | None = None, db_na
     if _db_names:
         from ..db.tenant_connector import _multi_db_key
         connector = get_connector(tenant_id, datasource_id, None, _db_names)
+        # 🔴 手动重建必须**先让内省缓存失效**：`get_*_tables_info` 默认走缓存（TTL 30s），
+        #    建表/落库后 30 秒内点「重建索引」拿到的是**建表前的清单** ⇒ 重建出一个不含
+        #    新表的索引，接口照回 200、前端照弹「索引已重建」——点了跟没点一样且不报错。
+        #    `get_connector` 按 (tenant, ds, db, url) 缓存实例 ⇒ 清的就是 `/schema` 那一个。
+        connector.invalidate_schema_cache()
         retriever = get_schema_retriever(tenant_id, datasource_id, None, _db_names)
         tables = connector.get_multi_db_tables_info(_db_names)
         if datasource_id:
@@ -310,6 +315,8 @@ async def index_schema(request: Request, datasource_id: str | None = None, db_na
         if ds_item is not None and not (ds_item.get("db_name") or "").strip():
             return {"status": "ok", "indexed_tables": 0, "skipped": "no-db-selected"}
     connector = get_connector(tenant_id, datasource_id, _db_name)
+    # 🔴 同多库分支：手动重建前必须清内省缓存，否则 TTL 内的「重建」用的是建表前的清单。
+    connector.invalidate_schema_cache()
     retriever = get_schema_retriever(tenant_id, datasource_id, _db_name)
     tables = connector.get_all_tables_info()
     if datasource_id:
