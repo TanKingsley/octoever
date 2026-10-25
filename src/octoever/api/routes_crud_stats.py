@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
+from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -75,6 +78,451 @@ async def stats_daily(request: Request, days: int = 30):
 async def stats_top_tables(request: Request, limit: int = 10):
     agg = get_stats_aggregator(get_tenant(request))
     return agg.top_tables(limit=min(limit, settings.stats_top_tables_limit))
+
+
+# ═══════════════════════════════════════════════════════════
+# 全局大屏（批 1）—— 一次请求扇出各模块已有的聚合口径
+# ═══════════════════════════════════════════════════════════
+#
+# 🔴 **不新造任何口径**：每个块都调用该模块现有页面的同一个聚合函数（提取那一份
+# 已抽成 `extraction_stats_overview`）。大屏与模块页对不上数，比没有大屏更糟。
+#
+# 🔴 **块级四态，⛔ 不能把「模块没开 / 取数失败 / 无权」渲染成 0**：
+#   `ok` / `disabled` / `denied` / `error`。数字 0 只能由 `status=ok` 的块给出。
+#   `denied` 与 `disabled` 的处置方向**不同**：前者是权限（找管理员），后者是没开通（找运维）。
+
+_BIGSCREEN_TTL = 15.0
+#: 非管理员**看不到**的三块：成本（花销）/ 操作审计（谁做了什么）/ 通知（规则与渠道）。
+#: 其余 9 块是运营态势，空间内登录用户都可见 —— 大屏本来就是给投屏看的。
+_BIGSCREEN_ADMIN_ONLY = frozenset({"cost", "alerts", "audit"})
+_BIGSCREEN_BLOCK_LABELS = {"cost": "成本", "alerts": "通知", "audit": "操作审计"}
+#: 页面 30s 轮询 × 多个观众 ⇒ 服务端短缓存。
+#: 🔴 键必须带「是否管理员」：同一租户下两种角色拿到的块集合**不同**（三块 `denied`），
+#: 只按租户做键会把管理员的成本数漏给普通用户。
+_bigscreen_cache: dict[tuple[str, bool], tuple[float, dict]] = {}
+
+
+def _bs_nl2sql(tenant_id: str) -> dict:
+    agg = get_stats_aggregator(tenant_id)
+    return {"overview": agg.overview(), "trend": agg.daily_trend(days=7)}
+
+
+def _bs_crawl(tenant_id: str) -> dict:
+    from ..crawl.usage import compute_usage
+
+    usage = compute_usage(tenant_id, page=1, page_size=1)  # 只要 totals/daily，按源排行少取
+    daily = list(usage.get("daily") or [])[-7:]
+    return {
+        "today": daily[-1] if daily else {},
+        "totals": usage.get("totals") or {},
+        "daily": daily,
+    }
+
+
+def _bs_extraction(tenant_id: str) -> dict:
+    from .routes_extraction_task import extraction_stats_overview
+
+    return extraction_stats_overview(tenant_id)
+
+
+def _bs_agent(tenant_id: str) -> dict:
+    """智能体（近 24h）：规模 + **未完成原因**。
+
+    `unfinished_reasons` 的原文与分桶由 `agent/stats.py` 给出（它自己由
+    `tests/test_agent_stats.py` 钉住完整性）—— 这里**原样转发、只截前 6 条**，
+    ⛔ 不重新分类、不改文案：大屏上少一条原因比多一份分类表安全得多。
+
+    只返回 `totals/coverage/tools/reasons`：`per_tenant` 是全平台下钻用的，
+    本屏永远只看一个租户，转发它既没用又会让人以为这里是平台视角。
+    """
+    from ..agent import stats as agent_stats
+
+    out = agent_stats.overview(tenant_id=tenant_id, days=1)
+    # `count <= 0` 的行理论上不存在（统计侧只对非空原文计数），仍显式过滤：
+    # 图上出现一根 0 长的条，看起来像「这个原因发生过但又没有」。
+    reasons = [
+        {"text": str(r.get("text") or ""), "count": int(r.get("count") or 0)}
+        for r in (out.get("unfinished_reasons") or [])[:6]
+        if int(r.get("count") or 0) > 0
+    ]
+    return {
+        "totals": out.get("totals") or {},
+        "coverage": out.get("coverage") or {},
+        "tools": out.get("tools") or {},
+        "reasons": reasons,
+    }
+
+
+def _bs_cost(tenant_id: str) -> dict:
+    from ..cost.store import get_cost_store
+
+    stats = get_cost_store(tenant_id).get_stats(days=7)
+    return {k: stats.get(k) for k in
+            ("total_cost", "total_calls", "today_calls", "per_module", "record_type_labels")}
+
+
+def _bs_assets(tenant_id: str) -> dict:
+    """资产台账（数据治理的入口数）。**只读台账，不触发内省**。
+
+    ⚠️ 台账为空是合法的（`total=0` 表示这一屏真的还没同步过），
+    与「读失败」在块级状态上已经分开，别在前端把两者合并。
+    """
+    from sqlalchemy import func
+
+    from ..models.base import get_meta_session
+    from ..models.catalog import DataAsset
+
+    session = get_meta_session()
+    try:
+        by_type = {
+            (t or "table"): int(c or 0)
+            for t, c in session.query(DataAsset.asset_type, func.count(DataAsset.id))
+            .filter(DataAsset.tenant_id == tenant_id)
+            .group_by(DataAsset.asset_type).all()
+        }
+        total = sum(by_type.values())
+        owned = int(session.query(func.count(DataAsset.id)).filter(
+            DataAsset.tenant_id == tenant_id, DataAsset.owner != "").scalar() or 0)
+        ds_count = int(session.query(func.count(func.distinct(DataAsset.datasource_id))).filter(
+            DataAsset.tenant_id == tenant_id, DataAsset.datasource_id != "").scalar() or 0)
+    finally:
+        session.close()
+    return {
+        "total": total,
+        "by_type": by_type,
+        "owned": owned,
+        "owner_rate": round(owned / total * 100, 1) if total else 0,
+        "datasource_count": ds_count,
+    }
+
+
+def _bs_quality(tenant_id: str) -> dict:
+    """问答质量（复用 `/dashboard` 的 `quality_summary` 口径）。
+
+    `available=False` 不是 ok —— 评估表缺失/未建集时**没有任何正确率可言**，
+    由调用方把这一块降级成 `disabled`（⛔ 绝不回 0%）。
+    """
+    from ..nl2sql_eval import quality_summary
+
+    out = quality_summary(tenant_id)
+    if not out.get("available"):
+        return {"available": False, "reason": str(out.get("reason") or "评估数据不可用")[:160]}
+    latest = out.get("latest") or {}
+    s = latest.get("summary") or {}
+    return {
+        "available": True,
+        "accuracy": s.get("accuracy"),
+        "exec_rate": s.get("exec_rate"),
+        "judged": s.get("judged"),
+        "matched": s.get("matched"),
+        "case_count": out.get("case_count"),
+        "set_count": out.get("set_count"),
+        "run_count": out.get("run_count"),
+        "trend": out.get("trend") or [],
+    }
+
+
+def _bs_semantic(tenant_id: str) -> dict:
+    """语义层规模 + 累计命中次数。
+
+    🔴 **必须 `ensure_loaded()`**：`SemanticStore` 是懒加载的，构造完 `metrics` 还是空列表；
+    `GET /semantic` 读的是同样的属性（它自己没调是因为读之前总有写路径先加载过）。
+    漏了这一句 ⇒ 大屏永远显示「指标 0」，而**没有任何报错** —— 正是本屏最怕的假零。
+
+    🔴 命中统计是 **累计计数器**（`semantic_stats.json` 形状 = `{id: 次数}`，**无时间戳**）
+    ⇒ 卡片文案必须写「累计」，⛔ 不能标成「今日 / 近 7 天」。
+    """
+    import json
+
+    from ..semantic.store import get_semantic_store
+
+    store = get_semantic_store(tenant_id)
+    store.ensure_loaded()
+    metrics = list(getattr(store, "metrics", []) or [])
+    terms = list(getattr(store, "terms", []) or [])
+    relations = list(getattr(store, "relations", []) or [])
+
+    hits: dict[str, int] = {}
+    path = settings.project_root / "data" / tenant_id / "semantic_stats.json"
+    try:
+        if path.exists():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                hits = {str(k): int(v or 0) for k, v in raw.items()
+                        if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    except Exception as e:  # noqa: BLE001 —— 统计坏掉不该让语义块整块失败
+        logger.warning("语义命中统计读取失败（按 0 处理）: %s", e)
+
+    # Top 榜要名字：命中文件里只有 id，名字从同一份 store 里取（⛔ 不加时间维度，
+    # 它是累计榜，不是「今日 Top」）。
+    names = {getattr(x, "id", ""): getattr(x, "name", "") for x in metrics + terms}
+    top = sorted(
+        (
+            {"name": names.get(k) or k, "count": v}
+            for k, v in hits.items()
+            if k
+        ),
+        key=lambda item: item["count"],
+        reverse=True,
+    )[:8]
+    return {
+        "metrics": len(metrics),
+        "published": sum(1 for m in metrics if getattr(m, "published", False)),
+        "terms": len(terms),
+        "relations": len(relations),
+        "hit_total": sum(hits.values()),
+        "hit_items": len(hits),
+        "top": top,
+    }
+
+
+def _bs_governance(tenant_id: str) -> dict:
+    """资产台账的治理缺项（缺责任人 / 缺描述 / 已下线 / 已失联）。
+
+    ⚠️ 缺项数用 `total - 已填数` 算，⛔ 不用 `== ""` 直接数：历史行里 `owner` / `description`
+    可能是 NULL（`!= ""` 在 SQL 里对 NULL 为假）⇒ 与卡片上的 `owner_rate` 会长期对不上。
+    """
+    from sqlalchemy import func
+
+    from ..models.base import get_meta_session
+    from ..models.catalog import DataAsset
+
+    session = get_meta_session()
+    try:
+        def _count(*conds) -> int:
+            return int(
+                session.query(func.count(DataAsset.id))
+                .filter(DataAsset.tenant_id == tenant_id, *conds)
+                .scalar() or 0
+            )
+
+        total = _count()
+        owned = _count(DataAsset.owner != "")
+        described = _count(DataAsset.description != "")
+        deprecated = _count(DataAsset.status == "deprecated")
+        missing = _count(DataAsset.status == "missing")
+    finally:
+        session.close()
+    return {
+        "total": total,
+        "no_owner": total - owned,
+        "no_description": total - described,
+        "deprecated": deprecated,
+        "missing": missing,
+    }
+
+
+def _bs_audit(tenant_id: str) -> dict:
+    """今日操作审计。板块归类**复用 `category_for_action`**（与用户中心同一份）。"""
+    from sqlalchemy import func
+
+    from ..models.base import get_meta_session
+    from ..models.utilities import AuditLogEntry as AL
+    from ..utils.audit_log import category_for_action
+
+    start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    session = get_meta_session()
+    try:
+        rows = (
+            session.query(AL.action, AL.user)
+            .filter(AL.tenant_id == tenant_id, AL.timestamp >= start)
+            .all()
+        )
+        recent = (
+            session.query(AL.action, AL.user, AL.timestamp)
+            .filter(AL.tenant_id == tenant_id, AL.timestamp >= start)
+            .order_by(AL.timestamp.desc())
+            .limit(5)
+            .all()
+        )
+    finally:
+        session.close()
+
+    by_category: dict[str, int] = {}
+    users: set[str] = set()
+    for action, user in rows:
+        cat = category_for_action(action or "")
+        by_category[cat] = by_category.get(cat, 0) + 1
+        if user:
+            users.add(user)
+    return {
+        "today_total": len(rows),
+        "active_users": len(users),
+        "by_category": by_category,
+        "recent": [
+            {
+                "action": action or "",
+                "user": user or "",
+                "at": at.strftime("%H:%M") if at else "",
+            }
+            for action, user, at in recent
+        ],
+    }
+
+
+def _bs_datasource(tenant_id: str) -> dict:
+    """数据源心跳（P1-3）。`health` 缺失 = **还没探过**，⛔ 不能算「正常」。"""
+    from ..utils.datasource_store import get_datasource_store
+
+    items = get_datasource_store().list(tenant_id) or []
+    ok = failed = unchecked = 0
+    checked_at = ""
+    for it in items:
+        health = it.get("health") or {}
+        stamp = health.get("checked_at") or ""
+        if stamp:
+            checked_at = max(checked_at, stamp)
+        if not stamp:
+            unchecked += 1
+        elif health.get("ok"):
+            ok += 1
+        else:
+            failed += 1
+    return {
+        "total": len(items),
+        "ok": ok,
+        "failed": failed,
+        "unchecked": unchecked,
+        "last_checked_at": checked_at,
+    }
+
+
+def _bs_alerts(tenant_id: str) -> dict:
+    """今日通知 + 最近几条。
+
+    ⚠️ `alert_history` 是**每渠道一条投递记录**，不是「每触发一次」——
+    所以这里叫「通知」而不是「告警」，否则多渠道规则会把一条告警数成 N 条。
+    """
+    from sqlalchemy import func
+
+    from ..models.alerts import AlertHistory as AH
+    from ..models.base import get_meta_session
+
+    start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    session = get_meta_session()
+    try:
+        rows = (
+            session.query(AH.status, func.count(AH.id))
+            .filter(AH.tenant_id == tenant_id, AH.created_at >= start)
+            .group_by(AH.status)
+            .all()
+        )
+        recent = (
+            session.query(AH.rule_name, AH.channel, AH.status, AH.created_at)
+            .filter(AH.tenant_id == tenant_id)
+            .order_by(AH.created_at.desc())
+            .limit(6)
+            .all()
+        )
+    finally:
+        session.close()
+
+    # `suppressed` 在 store 的状态注释里出现过（成功 / 失败 / 已抑制）⇒ 一并列出来，
+    # 否则它会**静默**落进求和（`today_total` 比「成功+失败+跳过」多，却看不出多在哪）。
+    by_status: dict[str, int] = {"success": 0, "failed": 0, "skipped": 0, "suppressed": 0}
+    for status, count in rows:
+        key = (status or "success").strip().lower()
+        by_status[key] = by_status.get(key, 0) + int(count or 0)
+    return {
+        "today_total": sum(by_status.values()),
+        "by_status": by_status,
+        "recent": [
+            {
+                "rule_name": (name or "")[:60],
+                "channel": channel or "",
+                "status": status or "",
+                "at": created.strftime("%H:%M:%S") if created else "",
+            }
+            for name, channel, status, created in recent
+        ],
+    }
+
+
+@router.get("/stats/bigscreen")
+async def stats_bigscreen(request: Request, fresh: bool = False):
+    """全局大屏数据（**空间内登录用户**；只看调用者自己的空间）。
+
+    🔴 成本 / 操作审计 / 通知三块只给 admin / super_admin；对其余角色返回
+    `status=denied` + 原因，⛔ 不是 `ok` + 空数据（那会在页面上被画成 0）。
+    页面壳匿名可达（只有壳、没有数），数据面由中间件统一要求登录（401）。
+
+    `fresh=true` 跳过服务端 15s 缓存（页面上的「手动刷新」用）。
+    """
+    tenant_id = get_tenant(request)
+    is_admin = request.scope.get("role", "") in ("admin", "super_admin")
+    # 🔴 缓存键带角色：同一租户下管理员与普通用户拿到的块集合不同。
+    cache_key = (tenant_id, is_admin)
+
+    if not fresh:
+        hit = _bigscreen_cache.get(cache_key)
+        if hit and hit[0] > time.monotonic():
+            return hit[1]
+
+    from ..utils.module_gate import MODULE_LABELS
+    from ..utils.tenant_features import is_enabled
+
+    blocks: dict[str, dict] = {}
+    pending: dict[str, object] = {}
+
+    for key, module, fn in (
+        ("nl2sql", "nl2sql", _bs_nl2sql),
+        ("crawl", "crawl", _bs_crawl),
+        ("extraction", "extraction", _bs_extraction),
+        ("agent", "agent", _bs_agent),
+        # 评估口径与语义层都属于问答模块：模块没开时一起 disabled（⛔ 不能单独绿着）。
+        ("quality", "nl2sql", _bs_quality),
+        ("semantic", "nl2sql", _bs_semantic),
+    ):
+        if not is_enabled(tenant_id, module):
+            blocks[key] = {
+                "status": "disabled",
+                "detail": f"模块未开通：{MODULE_LABELS.get(module, module)}",
+            }
+        else:
+            pending[key] = asyncio.to_thread(fn, tenant_id)
+
+    # 成本/告警/资产/审计/数据源不是「模块开关」维度：
+    # 成本=计费视角、告警=平台能力、资产与审计=治理面、数据源=连接健康。
+    for key, fn in (
+        ("cost", _bs_cost),
+        ("alerts", _bs_alerts),
+        ("assets", _bs_assets),
+        ("governance", _bs_governance),
+        ("audit", _bs_audit),
+        ("datasource", _bs_datasource),
+    ):
+        if key in _BIGSCREEN_ADMIN_ONLY and not is_admin:
+            # 🔴 **不取数、不给 data**：既省掉一次聚合，也保证权限裁剪与「有没有数」
+            # 在结构上分开（⛔ 不能靠前端拿到空对象再自己藏起来）。
+            blocks[key] = {
+                "status": "denied",
+                "detail": f"仅管理员可查看：{_BIGSCREEN_BLOCK_LABELS[key]}",
+            }
+        else:
+            pending[key] = asyncio.to_thread(fn, tenant_id)
+
+    results = await asyncio.gather(*pending.values(), return_exceptions=True)
+    for key, result in zip(pending.keys(), results):
+        if isinstance(result, BaseException):
+            logger.warning("全局大屏：%s 取数失败：%s", key, result)
+            blocks[key] = {"status": "error", "detail": str(result)[:160]}
+        elif key == "quality" and isinstance(result, dict) and result.get("available") is False:
+            # 评估表缺失 / 还没建评估集 ⇒ **不是 ok**（否则前端会把「没有正确率」画成 0%）。
+            blocks[key] = {
+                "status": "disabled",
+                "detail": "问答质量不可用：" + str(result.get("reason") or "评估数据未建立")[:120],
+            }
+        else:
+            blocks[key] = {"status": "ok", "data": result}
+
+    payload = {
+        "as_of": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "tenant_id": tenant_id,
+        "window_days": 7,
+        "blocks": blocks,
+    }
+    _bigscreen_cache[cache_key] = (time.monotonic() + _BIGSCREEN_TTL, payload)
+    return payload
 
 
 # ══ Email schedule ══

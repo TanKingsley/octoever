@@ -164,6 +164,11 @@ app.component('left-nav-bar', {
     <a v-if="App.featureOn('crawl')" href="/crawl" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="爬虫采集">${Icons.crawler}</a>
     <a v-if="App.featureOn('extraction')" href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能提取">${Icons.sparkle}</a>
     <a v-if="App.featureOn('agent')" href="/agent" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能调度">${Icons.robot}</a>
+    <!-- 全局大屏：入口不判角色 —— 空间内登录用户都能进（敏感的三块由后端回 denied，
+         普通用户看得到本空间的业务量）。⛔ 别加回角色门：那会让普通用户永远到不了这屏。
+         ⛔ 也别用 featureOn：大屏要跨多个模块取数，任何一个模块没开都只该让那一块降级，
+         而不是让入口整颗消失（那是「模块没开」与「无权查看」两种语义被合并）。 -->
+    <a href="/bigscreen" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="全局大屏">${Icons.monitor}</a>
     <button v-if="App.can('semantic')" @click="App.semanticOpen=true" title="语义层配置">${Icons.tag}</button>
     <button v-if="App.can('system_config')" @click="App.datasourceOpen=true" title="数据源管理">${Icons.database}</button>
     <a href="/docs" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="知识库管理">${Icons.doc}</a>

@@ -71,9 +71,10 @@ _REPO = Path(__file__).resolve().parents[1]
 _JS_DIR = _REPO / "src" / "octoever" / "static" / "js"
 _FILES = ("app.js", "docs-page.js")
 # 手写门户页：**只**用于「裸下划线标识符」那一条（它们的模板是 in-DOM 的，不能拿去 compile，
-# 理由见模块 docstring）—— 那 8 个加载 vue.global.prod.js 的页（`login.html` 不加载，排除）。
+# 理由见模块 docstring）—— 这些是加载 vue.global.prod.js 的页（`login.html` 不加载，排除）。
+# 🆕 `bigscreen.html`：全局大屏（2026-10-25）。它的结构闸门在下面单独一条**切片**用例里。
 _HTML_FILES = ("index.html", "board.html", "user.html", "spaces.html", "dashboard.html",
-               "share.html", "docs.html", "nl2sql-eval.html")
+               "share.html", "docs.html", "nl2sql-eval.html", "bigscreen.html")
 _COMPILER = _REPO / "frontend-agent" / "node_modules" / "@vue" / "compiler-dom"
 
 # 每个文件的模板字面量个数（含单引号写法，也含写在**一行里**的 `app.component('msg-error', {…})`）。
@@ -382,6 +383,77 @@ def test_手写页的每一屏都编得过():
         "这些屏的模板**编不过** —— 浏览器/Vue 是运行时编它们的，编不过就是**那一屏空白**，"
         "而 `node --check` 与上面那条裸标识符规则**都看不见**：\n"
         + "\n".join(f"  {k}: {m}" for k, m in bad))
+
+
+# ══ 全局大屏（`bigscreen.html`）的挂载片 ══════════════════════════════════════════
+#
+# 与上面 `user.html` 同一条理由：in-DOM 模板不能整文件编（`<head>` / `<style>` 会误报），
+# 要按**挂载元素**切。大屏只有一个挂载点 `#bigscreen-app`，切片比 user.html 简单得多 ——
+# 用一对显式锚（开标签 + 收尾注释），⛔ 不靠"标签配对"，那样切片一变就静默切错。
+#
+# 🔴 为什么必须有这条：大屏没有构建步骤，`node --check` 只看 `<script>` 里的 JS，
+# 而**裸标识符那条闸门只扫表达式文本、不看结构** ⇒ 少一个 `</div>` 两边都不说话，
+# 用户看到的是一整块空白（或局部不渲染）。这正是 2026-10-25 之前手写页的结构盲区。
+_BIGSCREEN_HTML = _REPO / "src" / "octoever" / "static" / "bigscreen.html"
+_BIGSCREEN_OPEN = '<div id="bigscreen-app">'
+_BIGSCREEN_TAIL = "<!-- bigscreen-mount-end -->"
+
+
+def _bigscreen_mount() -> str:
+    """`#bigscreen-app` 的 **innerHTML**（Vue 真正编的那一段），去掉挂载元素自己的闭合标签。"""
+    raw = _BIGSCREEN_HTML.read_text(encoding="utf-8")
+    assert _BIGSCREEN_OPEN in raw, "大屏挂载点的开标签不见了 —— 切片规则变了"
+    assert _BIGSCREEN_TAIL in raw, "大屏切片的收尾锚不见了 —— 切片规则变了"
+    a = raw.index(_BIGSCREEN_OPEN) + len(_BIGSCREEN_OPEN)
+    b = raw.index(_BIGSCREEN_TAIL)
+    frag = raw[a:b].rstrip()
+    # 自证：切短了会停在某个内层 `</div>` 上，看着照样像收尾。
+    assert frag.endswith("</div>"), f"大屏挂载片没切全：…{frag[-60:]!r}"
+    inner = frag[: -len("</div>")].rstrip()
+    assert inner, "大屏挂载片切成了空的 —— 切片规则退化了"
+    return inner
+
+
+def test_全局大屏的挂载片编得过():
+    r"""🔴 `bigscreen.html` 的挂载片必须能被 `@vue/compiler-dom` **真编**通过。
+
+    大屏是**没有构建步骤**的手写页（运行时编译），结构错的表现是**整块空白**，
+    而 `node --check`（只看 JS）与 `test_no_bare_underscore_identifier_in_expressions`
+    （只扫表达式文本）对它**结构上失明** —— 与 `user.html` 那条同一个盲区。
+
+    变异（逐条实测/字面判据）：
+      ⛔ **红**：① 删掉成本那一格空态的 `</div>`（`MUTATIONS` 里的 M18）⇒ 缺闭合标签；
+              ② 把 `_BIGSCREEN_TAIL` 改成不存在的串 ⇒ `raw.index` 抛 `ValueError`（自证那条）。
+      ✅ **绿**（⛔ 别照直觉加断言）：③ 在 `<style>` 里加任意文字 —— 片外，不影响；
+              ④ 把某个 `v-if` 打成 `v-iff` —— 未知指令只是普通属性（与 user.html 同一条实测）。
+    """
+    node = _node()
+    tmp = Path(tempfile.mkdtemp(prefix="bigscreen-mount-"))
+    payload = tmp / "mount.json"
+    payload.write_text(json.dumps({"bigscreen": _bigscreen_mount()}, ensure_ascii=False),
+                       encoding="utf-8")
+    out = subprocess.run([node, "-e", _PANEL_COMPILE_SCRIPT, str(_COMPILER), str(payload)],
+                         capture_output=True, text=True, check=False)
+    assert out.returncode == 0, f"大屏挂载片编译脚本崩了：\n{out.stderr[-800:]}"
+    bad = json.loads(out.stdout)
+    assert not bad, (
+        "大屏挂载片**编不过** —— 浏览器/Vue 运行时编不出就是**整块空白**，"
+        "而 `node --check` 与裸标识符规则都看不见：\n"
+        + "\n".join(f"  {k}: {m}" for k, m in bad))
+
+    # ── 轮播的默认值与「每页秒数」可配置（2026-10-25 用户要求：默认开 + 默认 10s + 页头可选） ──
+    # ⚠️ 这几条只是**接线/默认值自证**：编译闸门对「模板引用了 setup 没 return 的名字」是失明的
+    #    （Vue 编得出，运行时才空）。⛔ 别把它们当成「选择器能用」的验收 —— 那仍是浏览器债。
+    mount = _bigscreen_mount()
+    raw = _BIGSCREEN_HTML.read_text(encoding="utf-8")
+    assert 'v-model.number="rotateSeconds"' in mount, "页头没接上每页秒数选择器"
+    assert 'v-for="s in rotateOptions"' in mount, "选择器没有档位来源（会渲染成空下拉）"
+    assert "const ROTATE_SECONDS = 10;" in raw, "轮播默认时长不是 10s"
+    assert "rotateOptions: ROTATE_OPTIONS," in raw, "档位表没 return 出去（模板拿不到）"
+    # 默认勾选是用户拍板（投屏用）；⛔ 别再按批 6 的旧默认改回 false。
+    assert "const rotate = ref(true);" in raw, "轮播不是默认勾选（用户拍板要求默认开）"
+    # 页头图标是 monitor（投屏=一块屏幕）；chart 是「监控大盘」的图标，用户明确要求区分开。
+    assert 'v-html="icons.monitor"' in mount, "大屏页头又用回 chart（与监控大盘撞图标）"
 
 
 def test_every_template_literal_is_sliced_out():
@@ -1226,6 +1298,18 @@ def test_computed_绝不能当函数调用():
 
 
 MUTATIONS = [
+    ("M19 轮播秒数选择器绑到不存在的名字（编译照样绿 ⇒ 选择器静默失效）",
+     "src/octoever/static/bigscreen.html",
+     'v-model.number="rotateSeconds"',
+     'v-model.number="rotateSecondsX"',
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M18 全局大屏挂载片少一个 </div>（整块空白，node --check 与表达式闸门都看不见）",
+     "src/octoever/static/bigscreen.html",
+     "      <div class=\"empty\" v-if=\"!okOf('cost')\">{{ whyOf('cost') }}</div>",
+     "      <div class=\"empty\" v-if=\"!okOf('cost')\">{{ whyOf('cost') }}",
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
     ("M8 computed 当函数调用（渲染期 TypeError ⇒ 弹层整块消失）",
      "src/octoever/static/js/app.js",
      "当前 {{ annEnumCount }} 个",

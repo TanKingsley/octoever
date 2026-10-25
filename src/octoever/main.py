@@ -702,6 +702,9 @@ if static_dir.exists():
         ("/user",        "user.html"),
         ("/",            "index.html",  {"Cache-Control": "no-cache, no-store, must-revalidate"}),
         ("/dashboard",   "dashboard.html"),
+        # 全局大屏：页面壳匿名可达（与 /dashboard 同）；数据面 `GET /stats/bigscreen`
+        # 登录即可、只看自己的空间，成本 / 审计 / 通知三块对非管理员回 `denied`。
+        ("/bigscreen",   "bigscreen.html"),
         ("/board",       "board.html"),
         # NL2SQL 标注队列：页面壳匿名可达（与 /dashboard 同），数据面按 admin 角色判。
         ("/nl2sql-eval", "nl2sql-eval.html"),

@@ -373,10 +373,13 @@ async def validate_dir(request: Request):
     return {"valid": True, "file_count": len(files), "sample": [str(f.relative_to(p))[:80] for f in files[:10]]}
 
 
-@router.get("/stats/overview", dependencies=_GATE)
-async def extraction_stats(request: Request):
-    """全局统计概览。"""
-    store = get_extraction_store(get_tenant(request))
+def extraction_stats_overview(tenant_id: str) -> dict:
+    """全局统计概览（`/stats/overview` 与全局大屏 BFF **共用这一份口径**）。
+
+    ⛔ 别在 BFF 里另写一份统计：大屏与提取页上的「今日」必须是同一个数，
+    两份实现迟早在空任务 / 跨天边界上分叉，而且不会有任何闸门发现。
+    """
+    store = get_extraction_store(tenant_id)
     tasks = store.list_tasks(limit=0)
     total = len(tasks)
     success = sum(1 for t in tasks if t.status == "completed")
@@ -392,6 +395,12 @@ async def extraction_stats(request: Request):
         "total_processed": total_processed,
         "today_processed": today_processed,
     }
+
+
+@router.get("/stats/overview", dependencies=_GATE)
+async def extraction_stats(request: Request):
+    """全局统计概览。同步存储读取走线程，别占事件循环（大屏会并发扇出）。"""
+    return await asyncio.to_thread(extraction_stats_overview, get_tenant(request))
 
 
 @router.post("/tasks/_validate_cron", dependencies=_GATE)

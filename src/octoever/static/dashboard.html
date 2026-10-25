@@ -83,6 +83,7 @@ main { width:100%; padding:16px 24px; min-height:calc(100vh - 60px); display:fle
   <div style="display:flex;align-items:center;gap:16px;flex-shrink:0">
     <span v-if="sysInfo.uptime_seconds" style="font-size:11px;color:var(--text-dim)">运行 {{ fmtUptime(sysInfo.uptime_seconds) }}</span>
     <a v-if="canAnnotate" href="/nl2sql-eval" class="hd-action" title="标注队列：把历史对话确认为评估用例">NL2SQL 标注队列 →</a>
+    <a href="/bigscreen" class="hd-action" title="全局大屏：各模块核心指标一屏总览">全局大屏 →</a>
     <button @click="toggleTheme" style="background:none;border:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;color:var(--text-muted);width:26px;height:26px;padding:0"><span v-html="theme==='light' ? Icons.moon : Icons.sun"></span></button>
   </div>
 </header>
@@ -226,6 +227,8 @@ createApp({
     // 标注队列入口的可见性：`/stats/dashboard` 对所有登录用户开放，但队列数据面是
     // admin 门 ⇒ 这里必须判角色，否则普通用户会看到一个只会 403 的入口。
     const canAnnotate = ref(false);
+    // 全局大屏入口**不再判角色**：数据面对空间内登录用户开放（成本 / 审计 / 通知
+    // 三块由后端回 `denied`）⇒ 入口若仍按角色藏起来，普通用户就永远到不了那一屏。
     // 左右换页：第 1 页=线上流量口径，第 2 页=评测/标注口径（分母不同，别混读）
     const page = ref(0);
     const pages = [

@@ -1,0 +1,816 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OctoEver 全局大屏</title>
+<link rel="icon" type="image/png" sizes="16x16" href="/img/octopus_logo_red_16.png?v={{CACHE_VER}}">
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: #0b1220; color: #e6edf7; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  #bigscreen-app { height: 100vh; display: flex; flex-direction: column; gap: 12px; padding: 16px 20px; }
+
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-shrink: 0; }
+  .hd-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .hd-left .logo { color: #38bdf8; display: inline-flex; }
+  .hd-left .logo svg { width: 22px !important; height: 22px !important; }
+  header h1 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: .3px; }
+  header .sub { margin-top: 2px; font-size: 11.5px; color: #8aa0bd; }
+  .hd-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .pill {
+    font-size: 11.5px; color: #9fb3cc; background: #111c2e; border: 1px solid #1e3350;
+    border-radius: 999px; padding: 5px 11px; white-space: nowrap;
+  }
+  .pill.st-error { color: #fca5a5; border-color: #7f1d1d; background: #2a1214; }
+  .btn {
+    font-size: 12px; color: #cfe0f4; background: #142338; border: 1px solid #24405f;
+    border-radius: 7px; padding: 5px 11px; cursor: pointer; text-decoration: none; white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { border-color: #38bdf8; color: #fff; }
+  .btn:disabled { opacity: .55; cursor: default; }
+  .auto { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: #8aa0bd; white-space: nowrap; }
+  .auto input { accent-color: #38bdf8; }
+  /* 轮播「每页秒数」选择器：原生 select 在深色页头里默认是浅底黑字，必须显式收色。 */
+  .auto select {
+    font-size: 11.5px; color: #cfe0f4; background: #142338; border: 1px solid #24405f;
+    border-radius: 6px; padding: 2px 3px; cursor: pointer;
+  }
+  .auto select:focus { outline: none; border-color: #38bdf8; }
+
+  /* 两行卡：业务模块 6 张（6 列）/ 治理与运行 5 张（5 列）。
+     ⚠️ 媒体查询里必须同时写 `.kpis.modules` —— 它的特异性是两个类，
+     ⛔ 只写 `.kpis` 会被基础规则压住，窄屏下第一行仍是 6 列。 */
+  .kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; flex-shrink: 0; }
+  .kpis.modules { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .kpi {
+    position: relative;
+    background: #111c2e; border: 1px solid #1e3350; border-left: 3px solid #38bdf8;
+    border-radius: 10px; padding: 11px 14px; min-width: 0;
+  }
+  .kpi-link { position: absolute; top: 8px; right: 9px; font-size: 12px; color: #38bdf8; text-decoration: none; opacity: .55; }
+  .kpi-link:hover { opacity: 1; }
+  .kpi.k-disabled, .kpi.k-error, .kpi.k-denied { border-left-color: #475569; }
+  .kpi-label { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: #8aa0bd; }
+  .kpi-label svg { width: 14px !important; height: 14px !important; }
+  .kpi-value { margin-top: 4px; font-size: 28px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
+  .kpi.k-error .kpi-value, .kpi.k-denied .kpi-value { font-size: 18px; color: #94a3b8; }
+  .kpi.k-disabled .kpi-value { font-size: 18px; color: #94a3b8; }
+  .kpi-hint { margin-top: 3px; font-size: 10.5px; color: #8aa0bd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* 10 个面板 = 4 列 × 3 行：第一行业务量、第二行成本与治理、第三行两个宽面板（运行与通知）。 */
+  .panels { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  /* 轮播模式（显式开关，默认关）：一次只显示一页 5 块 —— 页内 3 块并排 + 2 块横跨，
+     每块约是静态模式下的 1.5 倍高，投屏远看才读得清。⛔ 别把默认改成轮播：
+     一屏放得下时，轮播等于每时每刻都藏起一半数据。 */
+  .panels.rot { grid-template-columns: repeat(6, minmax(0, 1fr)); grid-template-rows: 1fr 1fr; }
+  .panels.rot .panel { grid-column: span 2; }
+  .panels.rot .panel.wide, .panels.rot .panel.tail { grid-column: span 3; }
+  .panel {
+    background: #111c2e; border: 1px solid #1e3350; border-radius: 10px;
+    padding: 11px 14px 13px; display: flex; flex-direction: column; min-height: 0;
+  }
+  .panel h3 { margin: 0 0 6px; font-size: 12.5px; font-weight: 550; color: #9fb3cc; flex-shrink: 0; }
+  .panel h3 .muted { font-weight: 400; color: #6f87a3; margin-left: 6px; }
+  /* 第三行只有两块 ⇒ 各占两列。⛔ 窄屏必须把 span 还原（见媒体查询），否则会在
+     单列网格里凭空造出第二列，整页横向溢出。 */
+  .panel.wide { grid-column: span 2; }
+  .chart { flex: 1 1 0; min-height: 0; width: 100%; }
+  /* 图表下方的一行脚注（今日新增 / 未完成轮数这类**同口径但不同维度**的数）。
+     ⛔ 别塞进图表标题：标题是「这块图画的是什么」，脚注是「图里没有的补充」。 */
+  .pn-note { flex-shrink: 0; margin-top: 4px; font-size: 10.5px; color: #6f87a3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .empty { flex: 1 1 0; display: flex; align-items: center; justify-content: center; color: #6f87a3; font-size: 12.5px; text-align: center; padding: 8px; }
+  .empty.small { flex: 0 0 auto; padding: 14px 0; }
+
+  .alerts { flex: 1 1 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+  .alert-row { display: flex; align-items: center; gap: 8px; font-size: 11.5px; padding: 6px 0; border-bottom: 1px solid #17263b; min-width: 0; }
+  .alert-row:last-child { border-bottom: none; }
+  .alert-row .dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; flex-shrink: 0; }
+  .alert-row .dot.d-failed { background: #ef4444; }
+  .alert-row .dot.d-skipped { background: #f59e0b; }
+  .alert-row .dot.d-suppressed { background: #94a3b8; }
+  .alert-row .a-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #cfe0f4; }
+  .alert-row .a-ch, .alert-row .a-st { color: #8aa0bd; white-space: nowrap; }
+  .alert-row .a-st { width: 40px; text-align: right; }
+  .alert-row .a-at { color: #6f87a3; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+  @media (max-width: 1180px) {
+    body { overflow: auto; }
+    #bigscreen-app { height: auto; min-height: 100vh; }
+    .kpis, .kpis.modules { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .panels { grid-template-columns: 1fr; grid-template-rows: repeat(10, 280px); }
+    .panel.wide { grid-column: auto; }
+    /* 轮播模式在窄屏也只放一页 ⇒ 行数跟页内块数走，别留 10 条空轨道。 */
+    .panels.rot { grid-template-columns: 1fr; grid-template-rows: repeat(5, 280px); }
+    .panels.rot .panel, .panels.rot .panel.wide, .panels.rot .panel.tail { grid-column: auto; }
+  }
+  @media (max-width: 760px) {
+    .kpis, .kpis.modules { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .hd-right { flex-wrap: wrap; justify-content: flex-end; }
+  }
+</style>
+</head>
+<body>
+
+<div id="bigscreen-app">
+  <header>
+    <div class="hd-left">
+      <!-- 图标用 monitor（投屏=一块屏幕），⛔ 别再换回 chart —— 那是「监控大盘」的图标，
+           两处同形会让人以为点进了同一个页面。 -->
+      <span class="logo" v-html="icons.monitor"></span>
+      <div>
+        <h1>全局运行大屏</h1>
+        <div class="sub">当前空间 · {{ data ? data.tenant_id : '—' }}</div>
+      </div>
+    </div>
+    <div class="hd-right">
+      <span class="pill" :class="error ? 'st-error' : ''">{{ error ? error : '数据时间 ' + (asOf || '—') }}</span>
+      <button class="btn" @click="refresh(true)" :disabled="loading">{{ loading ? '刷新中…' : '刷新' }}</button>
+      <label class="auto"><input type="checkbox" v-model="auto" /> 自动刷新 {{ countdown }}s</label>
+      <label class="auto" title="投屏时开启：两页轮换，每块更大"><input type="checkbox" v-model="rotate" /> 轮播<span v-if="rotate"> · {{ page === 'a' ? '业务' : '治理与运行' }} {{ rotateIn }}s</span></label>
+      <!-- 每页停留秒数：只在轮播开着时出现（关着时不占页头宽度）。选择记在本机浏览器上。 -->
+      <label class="auto" v-if="rotate" title="每页停留的秒数（改完立刻生效；记在这台机器的浏览器里）">每页
+        <select v-model.number="rotateSeconds">
+          <option v-for="s in rotateOptions" :key="s" :value="s">{{ s }} 秒</option>
+        </select>
+      </label>
+      <button class="btn" @click="toggleFull">{{ isFull ? '退出全屏' : '全屏' }}</button>
+      <a class="btn" href="/">← 工作台</a>
+    </div>
+  </header>
+
+  <!-- 两行卡：第一行业务模块（6 列），第二行治理与运行（5 列）。
+       ⚠️ 两段卡片标记是**同一份形状**，改一处必须同改另一处（无构建步骤，别引入组件）。 -->
+  <section class="kpis modules">
+    <div v-for="c in moduleCards" :key="c.key" class="kpi" :class="'k-' + c.status">
+      <a v-if="c.href" class="kpi-link" :href="c.href" title="查看模块详情">→</a>
+      <div class="kpi-label"><span v-html="c.icon"></span> {{ c.label }}</div>
+      <div class="kpi-value">{{ c.text }}</div>
+      <div class="kpi-hint">{{ c.hint }}</div>
+    </div>
+  </section>
+
+  <section class="kpis">
+    <div v-for="c in infraCards" :key="c.key" class="kpi" :class="'k-' + c.status">
+      <a v-if="c.href" class="kpi-link" :href="c.href" title="查看模块详情">→</a>
+      <div class="kpi-label"><span v-html="c.icon"></span> {{ c.label }}</div>
+      <div class="kpi-value">{{ c.text }}</div>
+      <div class="kpi-hint">{{ c.hint }}</div>
+    </div>
+  </section>
+
+  <!-- 每 5 块一页：pg-a = 业务，pg-b = 治理与运行。静态模式下两页都显示（10 块全见），
+       开启轮播后一次只显示一页。⚠️ 组内顺序同时决定静态布局的换行位置，⛔ 别随手挪。 -->
+  <section class="panels" :class="rotate ? 'rot' : ''">
+    <div class="panel pg-a" v-show="!rotate || page === 'a'">
+      <h3>问答量 · 近 7 天（次）</h3>
+      <div id="c-query" class="chart" v-show="okOf('nl2sql')"></div>
+      <div class="empty" v-if="!okOf('nl2sql')">{{ whyOf('nl2sql') }}</div>
+    </div>
+    <div class="panel pg-a" v-show="!rotate || page === 'a'">
+      <h3>问答正确率 · 最近批次（%）</h3>
+      <div id="c-quality" class="chart" v-show="okOf('quality')"></div>
+      <div class="empty" v-if="!okOf('quality')">{{ whyOf('quality') }}</div>
+    </div>
+    <div class="panel pg-a" v-show="!rotate || page === 'a'">
+      <h3>采集执行 · 近 7 天（次）</h3>
+      <div id="c-crawl" class="chart" v-show="okOf('crawl')"></div>
+      <div class="empty" v-if="!okOf('crawl')">{{ whyOf('crawl') }}</div>
+    </div>
+    <div class="panel pg-a tail" v-show="!rotate || page === 'a'">
+      <h3>提取任务 · 状态分布（个）</h3>
+      <div id="c-extract" class="chart" v-show="okOf('extraction')"></div>
+      <div class="empty" v-if="!okOf('extraction')">{{ whyOf('extraction') }}</div>
+      <div class="pn-note" v-if="extractNote">{{ extractNote }}</div>
+    </div>
+    <div class="panel pg-a tail" v-show="!rotate || page === 'a'">
+      <h3>成本按模块 · 近 7 天（元）</h3>
+      <div id="c-cost" class="chart" v-show="okOf('cost')"></div>
+      <div class="empty" v-if="!okOf('cost')">{{ whyOf('cost') }}</div>
+    </div>
+    <div class="panel pg-b" v-show="!rotate || page === 'b'">
+      <h3>语义命中 · Top 指标（累计次数）</h3>
+      <div id="c-semantic" class="chart" v-show="okOf('semantic')"></div>
+      <div class="empty" v-if="!okOf('semantic')">{{ whyOf('semantic') }}</div>
+    </div>
+    <div class="panel pg-b" v-show="!rotate || page === 'b'">
+      <h3>资产治理 · 缺项（条）</h3>
+      <div id="c-governance" class="chart" v-show="okOf('governance')"></div>
+      <div class="empty" v-if="!okOf('governance')">{{ whyOf('governance') }}</div>
+    </div>
+    <div class="panel pg-b" v-show="!rotate || page === 'b'">
+      <h3>智能体未完成原因 · 近 24h（轮）</h3>
+      <div id="c-agent" class="chart" v-show="okOf('agent')"></div>
+      <div class="empty" v-if="!okOf('agent')">{{ whyOf('agent') }}</div>
+      <div class="pn-note" v-if="agentNote">{{ agentNote }}</div>
+    </div>
+    <div class="panel pg-b wide" v-show="!rotate || page === 'b'">
+      <h3>今日操作 · 按板块（次）</h3>
+      <div id="c-audit" class="chart" v-show="okOf('audit')"></div>
+      <div class="empty" v-if="!okOf('audit')">{{ whyOf('audit') }}</div>
+    </div>
+    <div class="panel pg-b wide" v-show="!rotate || page === 'b'">
+      <h3>最近通知 <span class="muted" v-if="okOf('alerts')">今日 {{ alertTotal }} 条</span></h3>
+      <div class="alerts" v-if="okOf('alerts')">
+        <div class="alert-row" v-for="(a, i) in alertRows" :key="i">
+          <span class="dot" :class="'d-' + a.status"></span>
+          <span class="a-name">{{ a.rule_name || '（未命名规则）' }}</span>
+          <span class="a-ch">{{ a.channel || '—' }}</span>
+          <span class="a-st">{{ statusLabel(a.status) }}</span>
+          <span class="a-at">{{ a.at || '—' }}</span>
+        </div>
+        <div class="empty small" v-if="!alertRows.length">今日暂无通知</div>
+      </div>
+      <div class="empty" v-else>{{ whyOf('alerts') }}</div>
+    </div>
+  </section>
+</div>
+<!-- bigscreen-mount-end -->
+
+<script src="/js/lib/vue/vue.global.prod.js?v=300"></script>
+<script src="/js/lib/echarts/echarts.min.js?v=300"></script>
+<script src="/js/icons.js?v={{CACHE_VER}}"></script>
+<script>
+const { createApp, ref, computed, watch, onMounted, onBeforeUnmount, nextTick } = Vue;
+const API = '/api/v1';
+const REFRESH_SECONDS = 30;
+//: 轮播翻页间隔的**默认值**（秒）。页头可改（`ROTATE_OPTIONS`），选择存在本机浏览器。
+const ROTATE_SECONDS = 10;
+//: 可选档位。⛔ 默认值必须在里面 —— 读取本地存储时的合法性判据也用它。
+const ROTATE_OPTIONS = [5, 10, 15, 20, 30, 60];
+//: 存本机（localStorage）：投屏机通常固定，设一次就不想每次重设。
+const ROTATE_STORE_KEY = 'octoever.bigscreen.rotateSeconds';
+
+/** 读回上次选的档位；存储不可用 / 值非法一律回默认（隐私模式、被清掉都走这里）。 */
+function loadRotateSeconds() {
+  try {
+    const v = Number(localStorage.getItem(ROTATE_STORE_KEY));
+    return ROTATE_OPTIONS.includes(v) ? v : ROTATE_SECONDS;
+  } catch (e) {
+    return ROTATE_SECONDS;
+  }
+}
+
+const STATUS_TEXT = {
+  disabled: '模块未开通',
+  error: '取数失败',
+  denied: '无权查看',
+  loading: '加载中…',
+};
+const RECORD_LABELS = {
+  nl2sql: '数据问答',
+  extraction: '智能提取',
+  crawl: '爬虫采集',
+  agent: '智能调度',
+};
+
+const fmt = v => (v === null || v === undefined || Number.isNaN(Number(v)))
+  ? '—' : Number(v).toLocaleString('zh-CN');
+const money = v => (v === null || v === undefined) ? '—' : '¥' + Number(v).toFixed(2);
+const pct = v => (v === null || v === undefined) ? '—' : (Number(v) * 100).toFixed(1) + '%';
+
+createApp({
+  setup() {
+    const data = ref(null);
+    const error = ref('');
+    const loading = ref(false);
+    const auto = ref(true);
+    const countdown = ref(REFRESH_SECONDS);
+    const isFull = ref(false);
+    // 轮播开关。**默认开**（2026-10-25 用户拍板）：投屏场景要大字大图，一屏只放 5 块；
+    // 关着时两页都显示（与批 5 的 10 块一屏一致），静态查看时手动取消。
+    const rotate = ref(true);
+    const page = ref('a'); // 'a' 业务 / 'b' 治理与运行
+    // 🔴 倒计时用 `rotateSeconds` 而不是常量：改档位后必须**立刻**按新值重新计时，
+    // 否则要等当前这一页走完旧时长（用户会以为选择器没生效）。
+    const rotateSeconds = ref(loadRotateSeconds());
+    const rotateIn = ref(rotateSeconds.value);
+    const icons = window.Icons || {};
+    const charts = {};
+    let timer = null;
+
+    const asOf = computed(() => (data.value && data.value.as_of) || '');
+
+    function blockOf(key) {
+      return (data.value && data.value.blocks && data.value.blocks[key]) || { status: 'loading' };
+    }
+    function okOf(key) { return blockOf(key).status === 'ok'; }
+    function whyOf(key) {
+      const b = blockOf(key);
+      return b.detail || STATUS_TEXT[b.status] || '取数失败';
+    }
+    function statusLabel(s) {
+      return { success: '成功', failed: '失败', skipped: '跳过', suppressed: '已抑制' }[s] || (s || '—');
+    }
+
+    const ASSET_TYPE_LABELS = { table: '表', view: '视图', generated: '生成' };
+
+    const cards = computed(() => {
+      const nl = blockOf('nl2sql');
+      const cr = blockOf('crawl');
+      const ex = blockOf('extraction');
+      const ag = blockOf('agent');
+      const co = blockOf('cost');
+      const qu = blockOf('quality');
+      const as = blockOf('assets');
+      const ds = blockOf('datasource');
+      const se = blockOf('semantic');
+      const au = blockOf('audit');
+      const al = blockOf('alerts');
+
+      const nld = (nl.data && nl.data.overview) || {};
+      const crd = (cr.data && cr.data.today) || {};
+      const exd = ex.data || {};
+      const agd = (ag.data && ag.data.totals) || {};
+      const cod = co.data || {};
+      const qud = qu.data || {};
+      const asd = as.data || {};
+      const dsd = ds.data || {};
+      const sed = se.data || {};
+      const aud = au.data || {};
+      const ald = al.data || {};
+
+      const hintOr = (b, text) => (b.status === 'ok' ? text : (b.detail || STATUS_TEXT[b.status] || '取数失败'));
+      const asTypes = asd.by_type || {};
+      const asBreak = Object.keys(ASSET_TYPE_LABELS)
+        .filter(k => asTypes[k])
+        .map(k => ASSET_TYPE_LABELS[k] + ' ' + fmt(asTypes[k]))
+        .join(' · ');
+
+      return [
+        {
+          key: 'nl2sql', label: '今日问答', icon: icons.search, href: '/dashboard',
+          text: nl.status === 'ok' ? fmt(nld.today_queries) : '—',
+          hint: hintOr(nl, '累计 ' + fmt(nld.total_queries) + ' · 缓存命中 ' + (nld.cache_hit_rate ?? 0) + '% · 错误率 ' + (nld.error_rate ?? 0) + '%'),
+          status: nl.status,
+        },
+        {
+          key: 'quality', label: '问答正确率', icon: icons.verified, href: '/dashboard',
+          text: qu.status === 'ok' ? pct(qud.accuracy) : '—',
+          hint: hintOr(qu, '可判定 ' + fmt(qud.judged) + ' · 命中 ' + fmt(qud.matched) + ' · 用例 ' + fmt(qud.case_count)),
+          status: qu.status,
+        },
+        {
+          key: 'crawl', label: '今日采集', icon: icons.database, href: '/crawl',
+          text: cr.status === 'ok' ? fmt(crd.runs) : '—',
+          hint: hintOr(cr, '产出 ' + fmt(crd.produced) + ' · 成功 ' + fmt(crd.success) + ' · 失败 ' + fmt(crd.error)),
+          status: cr.status,
+        },
+        {
+          key: 'extraction', label: '今日提取', icon: icons.sparkle, href: '/extraction',
+          text: ex.status === 'ok' ? fmt(exd.today) : '—',
+          hint: hintOr(ex, '运行中 ' + fmt(exd.running) + ' · 今日处理 ' + fmt(exd.today_processed)),
+          status: ex.status,
+        },
+        {
+          key: 'agent', label: '近 24h 智能体', icon: icons.robot, href: '/agent',
+          text: ag.status === 'ok' ? fmt(agd.turns) : '—',
+          hint: hintOr(ag, '未完成 ' + fmt(agd.unfinished) + '（' + pct(agd.unfinished_ratio) + '）· 平均 ' + (agd.avg_iters ?? 0) + ' 轮'),
+          status: ag.status,
+        },
+        {
+          key: 'cost', label: '近 7 天成本', icon: icons.wallet, href: '/user?tab=cost',
+          text: co.status === 'ok' ? money(cod.total_cost) : '—',
+          hint: hintOr(co, '今日调用 ' + fmt(cod.today_calls) + ' · 总调用 ' + fmt(cod.total_calls)),
+          status: co.status,
+        },
+        {
+          // 语义层的命中统计是**累计计数器**（无时间戳）⇒ 文案必须写「累计」。
+          key: 'semantic', label: '语义层', icon: icons.nodes,
+          text: se.status === 'ok' ? fmt(sed.metrics) : '—',
+          hint: hintOr(se, '已发布 ' + fmt(sed.published) + ' · 术语 ' + fmt(sed.terms) + ' · 累计命中 ' + fmt(sed.hit_total) + ' 次'),
+          status: se.status,
+        },
+        {
+          // 资产台账的入口是「数据地图」里的弹层，没有可直接深链的地址 ⇒ 不给 href。
+          key: 'assets', label: '资产总数', icon: icons.cube,
+          text: as.status === 'ok' ? fmt(asd.total) : '—',
+          hint: hintOr(as, (asBreak ? asBreak + ' · ' : '') + '责任人 ' + (asd.owner_rate ?? 0) + '% · 数据源 ' + fmt(asd.datasource_count)),
+          status: as.status,
+        },
+        {
+          // 数据源条目也在设置弹层里，同样不给深链。
+          key: 'datasource', label: '数据源', icon: icons.connection,
+          text: ds.status === 'ok' ? fmt(dsd.total) : '—',
+          hint: hintOr(ds, '正常 ' + fmt(dsd.ok) + ' · 异常 ' + fmt(dsd.failed) + ' · 未探 ' + fmt(dsd.unchecked)),
+          status: ds.status,
+        },
+        {
+          key: 'audit', label: '今日操作', icon: icons.audit, href: '/user?tab=audit',
+          text: au.status === 'ok' ? fmt(aud.today_total) : '—',
+          hint: hintOr(au, '活跃用户 ' + fmt(aud.active_users) + ' · 板块 ' + fmt(Object.keys(aud.by_category || {}).length)),
+          status: au.status,
+        },
+        {
+          key: 'alerts', label: '今日通知', icon: icons.alert, href: '/user?tab=channels',
+          text: al.status === 'ok' ? fmt(ald.today_total) : '—',
+          hint: hintOr(al, '成功 ' + fmt((ald.by_status || {}).success) + ' · 失败 ' + fmt((ald.by_status || {}).failed) + ' · 跳过 ' + fmt((ald.by_status || {}).skipped) + ' · 抑制 ' + fmt((ald.by_status || {}).suppressed)),
+          status: al.status,
+        },
+      ];
+    });
+
+    // 前 6 张 = 业务模块（6 列），后 5 张 = 治理与运行（5 列）。
+    // ⚠️ 切分点与模板里的 `.kpis.modules` 是同一件事 —— 改卡片顺序时两处一起看。
+    const moduleCards = computed(() => cards.value.slice(0, 6));
+    const infraCards = computed(() => cards.value.slice(6));
+
+    const alertRows = computed(() => ((blockOf('alerts').data || {}).recent) || []);
+    const alertTotal = computed(() => ((blockOf('alerts').data || {}).today_total) ?? 0);
+
+    // 面板脚注：图里画的只是**一个维度**，这些数补上同块的其他维度。
+    // 块不是 ok 或**确实一条都没有**时返回空串 —— 与图上的空态文案各说各的，
+    // ⛔ 别让「0 个任务」下面再挂一行「今日新增 0 · 定时 0」。
+    const extractNote = computed(() => {
+      const b = blockOf('extraction');
+      if (b.status !== 'ok') return '';
+      const d = b.data || {};
+      if (!Number(d.total || 0)) return '';
+      return '今日新增 ' + fmt(d.today) + ' · 定时任务 ' + fmt(d.scheduled)
+        + ' · 今日处理 ' + fmt(d.today_processed) + ' 条';
+    });
+    const agentNote = computed(() => {
+      const b = blockOf('agent');
+      if (b.status !== 'ok') return '';
+      const d = b.data || {};
+      const t = d.totals || {};
+      if (!Number(t.turns || 0)) return '';
+      const tools = d.tools || {};
+      return '未完成 ' + fmt(t.unfinished) + ' 轮（' + pct(t.unfinished_ratio) + '）'
+        + ' · 工具调用 ' + fmt(tools.calls) + ' · 失败率 ' + pct(tools.fail_ratio);
+    });
+
+    const AXIS = { axisLine: { lineStyle: { color: '#24405f' } }, axisLabel: { color: '#8aa0bd', fontSize: 10 }, splitLine: { lineStyle: { color: '#17263b' } } };
+
+    function chart(id) {
+      const el = document.getElementById(id);
+      if (!el) return null;
+      // 🔴 轮播默认开 ⇒ 每次加载都有一整页（5 块）是 `v-show` 藏着的，宽高为 0。
+      // 这时候 init 只会得到 0×0 画布并在 console 刷警告；等那一页真显示出来，
+      // `redraw()` 会带着真实尺寸再调这里（此时 `charts[id]` 还不存在，照常 init）。
+      if (el.offsetParent === null) return null;
+      if (!charts[id]) charts[id] = echarts.init(el, null, { renderer: 'canvas' });
+      return charts[id];
+    }
+
+    function renderCharts() {
+      const nl = blockOf('nl2sql');
+      if (nl.status === 'ok') {
+        const trend = (nl.data && nl.data.trend) || [];
+        const c = chart('c-query');
+        if (c) {
+          c.setOption({
+            grid: { left: 38, right: 14, top: 16, bottom: 24 },
+            tooltip: { trigger: 'axis' },
+            xAxis: { type: 'category', data: trend.map(x => (x.date || '').slice(5)), ...AXIS },
+            yAxis: { type: 'value', minInterval: 1, ...AXIS },
+            series: [{
+              type: 'line', smooth: true, symbolSize: 5,
+              data: trend.map(x => x.total || 0),
+              lineStyle: { color: '#38bdf8', width: 2 },
+              itemStyle: { color: '#38bdf8' },
+              areaStyle: { color: 'rgba(56,189,248,.12)' },
+            }],
+          }, true);
+        }
+      }
+
+      const cr = blockOf('crawl');
+      if (cr.status === 'ok') {
+        const daily = (cr.data && cr.data.daily) || [];
+        const c = chart('c-crawl');
+        if (c) {
+          c.setOption({
+            grid: { left: 38, right: 14, top: 16, bottom: 24 },
+            tooltip: { trigger: 'axis' },
+            xAxis: { type: 'category', data: daily.map(x => (x.date || '').slice(5)), ...AXIS },
+            yAxis: { type: 'value', minInterval: 1, ...AXIS },
+            series: [{
+              type: 'bar', barMaxWidth: 26,
+              data: daily.map(x => x.runs || 0),
+              itemStyle: { color: '#22c55e', borderRadius: [3, 3, 0, 0] },
+            }],
+          }, true);
+        }
+      }
+
+      const ex = blockOf('extraction');
+      if (ex.status === 'ok') {
+        const d = ex.data || {};
+        const total = Number(d.total || 0);
+        const success = Number(d.success || 0);
+        const failed = Number(d.failed || 0);
+        const running = Number(d.running || 0);
+        const rows = [
+          { name: '成功', value: success, color: '#22c55e' },
+          { name: '失败', value: failed, color: '#ef4444' },
+          { name: '运行中', value: running, color: '#38bdf8' },
+          // ⚠️ 「其他」= 总数减去三种已知状态，**按差算**而不是列 status 字面量：
+          // 提取模块以后再加状态（待执行 / 暂停…）时这里不用跟着改，
+          // 也不会出现「四个数加起来不等于总数」而不报错。
+          { name: '其他', value: Math.max(0, total - success - failed - running), color: '#94a3b8' },
+        ];
+        const c = chart('c-extract');
+        if (c) {
+          c.setOption({
+            grid: { left: 38, right: 14, top: 22, bottom: 22 },
+            tooltip: { trigger: 'axis' },
+            xAxis: { type: 'category', data: rows.map(r => r.name), ...AXIS },
+            yAxis: { type: 'value', minInterval: 1, ...AXIS },
+            series: [{
+              type: 'bar', barMaxWidth: 34,
+              data: rows.map(r => ({ value: r.value, itemStyle: { color: r.color, borderRadius: [3, 3, 0, 0] } })),
+              label: { show: true, position: 'top', color: '#9fb3cc', fontSize: 10 },
+            }],
+            graphic: total > 0 ? [] : [{
+              type: 'text', left: 'center', top: 'middle',
+              style: { text: '还没有提取任务', fill: '#6f87a3', fontSize: 12 },
+            }],
+          }, true);
+        }
+      }
+
+      const co = blockOf('cost');
+      if (co.status === 'ok') {
+        const per = (co.data && co.data.per_module) || {};
+        const labels = (co.data && co.data.record_type_labels) || {};
+        const rows = Object.keys(per)
+          .map(k => ({
+            name: labels[k] || RECORD_LABELS[k] || k,
+            value: Number(per[k].cost || 0),
+          }))
+          .sort((a, b) => b.value - a.value);
+        const total = rows.reduce((s, r) => s + r.value, 0);
+        const c = chart('c-cost');
+        if (c) {
+          c.setOption({
+            grid: { left: 74, right: 20, top: 16, bottom: 22 },
+            tooltip: { trigger: 'axis', valueFormatter: v => '¥' + Number(v).toFixed(2) },
+            xAxis: { type: 'value', ...AXIS },
+            yAxis: { type: 'category', data: rows.map(r => r.name), ...AXIS },
+            series: [{
+              type: 'bar', barMaxWidth: 22,
+              data: rows.map(r => r.value),
+              itemStyle: { color: '#f59e0b', borderRadius: [0, 3, 3, 0] },
+            }],
+            graphic: total > 0 ? [] : [{
+              type: 'text', left: 'center', top: 'middle',
+              style: { text: '近 7 天暂无成本记录', fill: '#6f87a3', fontSize: 12 },
+            }],
+          }, true);
+        }
+      }
+
+      const qu = blockOf('quality');
+      if (qu.status === 'ok') {
+        const trend = (qu.data && qu.data.trend) || [];
+        // `accuracy` 是**分数**（0~1）且可能是 null（该批次没有可判定条目）
+        // ⇒ 乘 100 画，null 保持 null（ECharts 断线），⛔ 不拿 0 顶替。
+        const c = chart('c-quality');
+        if (c) {
+          c.setOption({
+            grid: { left: 38, right: 14, top: 16, bottom: 24 },
+            tooltip: { trigger: 'axis', valueFormatter: v => (v === null || v === undefined) ? '无可判定条目' : Number(v).toFixed(1) + '%' },
+            xAxis: { type: 'category', data: trend.map(x => x.label || ''), ...AXIS },
+            yAxis: { ...AXIS, type: 'value', max: 100, min: 0, axisLabel: { ...AXIS.axisLabel, formatter: '{value}%' } },
+            series: [{
+              type: 'line', smooth: true, symbolSize: 5, connectNulls: false,
+              data: trend.map(x => (x.accuracy === null || x.accuracy === undefined) ? null : Number(x.accuracy) * 100),
+              lineStyle: { color: '#a78bfa', width: 2 },
+              itemStyle: { color: '#a78bfa' },
+            }],
+            graphic: trend.length ? [] : [{
+              type: 'text', left: 'center', top: 'middle',
+              style: { text: '还没有跑过评估批次', fill: '#6f87a3', fontSize: 12 },
+            }],
+          }, true);
+        }
+      }
+
+      const se = blockOf('semantic');
+      if (se.status === 'ok') {
+        const rows = ((se.data && se.data.top) || [])
+          .map(x => ({ name: x.name || '—', value: Number(x.count || 0) }));
+        const c = chart('c-semantic');
+        if (c) {
+          c.setOption({
+            grid: { left: 96, right: 20, top: 16, bottom: 22 },
+            tooltip: { trigger: 'axis' },
+            xAxis: { type: 'value', minInterval: 1, ...AXIS },
+            yAxis: { type: 'category', data: rows.map(r => r.name), ...AXIS },
+            series: [{
+              type: 'bar', barMaxWidth: 22,
+              data: rows.map(r => r.value),
+              itemStyle: { color: '#a78bfa', borderRadius: [0, 3, 3, 0] },
+            }],
+            graphic: rows.length ? [] : [{
+              type: 'text', left: 'center', top: 'middle',
+              style: { text: '还没有命中记录', fill: '#6f87a3', fontSize: 12 },
+            }],
+          }, true);
+        }
+      }
+
+      const gv = blockOf('governance');
+      if (gv.status === 'ok') {
+        const d = gv.data || {};
+        const rows = [
+          { name: '缺责任人', value: Number(d.no_owner || 0) },
+          { name: '缺描述', value: Number(d.no_description || 0) },
+          { name: '已下线', value: Number(d.deprecated || 0) },
+          { name: '已失联', value: Number(d.missing || 0) },
+        ];
+        const c = chart('c-governance');
+        if (c) {
+          c.setOption({
+            grid: { left: 74, right: 20, top: 16, bottom: 22 },
+            tooltip: { trigger: 'axis' },
+            xAxis: { type: 'value', minInterval: 1, ...AXIS },
+            yAxis: { type: 'category', data: rows.map(r => r.name), ...AXIS },
+            series: [{
+              type: 'bar', barMaxWidth: 22,
+              data: rows.map(r => r.value),
+              itemStyle: { color: '#f59e0b', borderRadius: [0, 3, 3, 0] },
+            }],
+            graphic: rows.some(r => r.value > 0) ? [] : [{
+              type: 'text', left: 'center', top: 'middle',
+              style: { text: '台账无缺项', fill: '#6f87a3', fontSize: 12 },
+            }],
+          }, true);
+        }
+      }
+
+      const ag = blockOf('agent');
+      if (ag.status === 'ok') {
+        const d = ag.data || {};
+        // 文案原文由服务端（`agent/stats.py` 的同一份分类表）给出 ⇒ 这里只截断显示，
+        // ⛔ 不在前端按前缀再分类一次（那就是第二份分类表，改文案时不会报错）。
+        const rows = (d.reasons || [])
+          .map(r => ({ name: r.text || '—', value: Number(r.count || 0) }));
+        const turns = Number((d.totals || {}).turns || 0);
+        const c = chart('c-agent');
+        if (c) {
+          c.setOption({
+            grid: { left: 96, right: 20, top: 16, bottom: 22 },
+            tooltip: { trigger: 'axis' },
+            xAxis: { type: 'value', minInterval: 1, ...AXIS },
+            yAxis: {
+              type: 'category', data: rows.map(r => r.name), ...AXIS,
+              axisLabel: { ...AXIS.axisLabel, width: 88, overflow: 'truncate' },
+            },
+            series: [{
+              type: 'bar', barMaxWidth: 22,
+              data: rows.map(r => r.value),
+              itemStyle: { color: '#ef4444', borderRadius: [0, 3, 3, 0] },
+            }],
+            graphic: rows.length ? [] : [{
+              type: 'text', left: 'center', top: 'middle',
+              // 两种「空」形状不同：有轮次但都完成了 ≠ 近 24h 根本没跑过。
+              style: {
+                text: turns ? '近 24h 没有未完成的轮次' : '近 24h 没有智能体轮次',
+                fill: '#6f87a3', fontSize: 12,
+              },
+            }],
+          }, true);
+        }
+      }
+
+      const au = blockOf('audit');
+      if (au.status === 'ok') {
+        const byCat = (au.data && au.data.by_category) || {};
+        const rows = Object.keys(byCat)
+          .map(k => ({ name: k, value: Number(byCat[k] || 0) }))
+          .sort((a, b) => b.value - a.value)
+          .slice(0, 7);
+        const c = chart('c-audit');
+        if (c) {
+          c.setOption({
+            grid: { left: 74, right: 20, top: 16, bottom: 22 },
+            tooltip: { trigger: 'axis' },
+            xAxis: { type: 'value', minInterval: 1, ...AXIS },
+            yAxis: { type: 'category', data: rows.map(r => r.name), ...AXIS },
+            series: [{
+              type: 'bar', barMaxWidth: 22,
+              data: rows.map(r => r.value),
+              itemStyle: { color: '#38bdf8', borderRadius: [0, 3, 3, 0] },
+            }],
+            graphic: rows.length ? [] : [{
+              type: 'text', left: 'center', top: 'middle',
+              style: { text: '今日暂无操作记录', fill: '#6f87a3', fontSize: 12 },
+            }],
+          }, true);
+        }
+      }
+    }
+
+    async function load(fresh) {
+      if (loading.value) return;
+      loading.value = true;
+      error.value = '';
+      try {
+        const qs = fresh ? '?fresh=true' : '';
+        const r = await fetch(API + '/stats/bigscreen' + qs, { credentials: 'same-origin' });
+        if (!r.ok) {
+          let detail = 'HTTP ' + r.status;
+          try {
+            const body = await r.json();
+            detail = body.detail || detail;
+          } catch (e) { /* 非 JSON 错误体：保留状态码 */ }
+          // 整屏不再按角色拒（敏感三块各自回 denied）⇒ 403 只可能来自更外层的门
+          // （如 API key 作用域），原因以服务端 detail 为准，⛔ 别自己编。
+          error.value = r.status === 401 ? '登录已失效，请重新登录'
+            : r.status === 403 ? ('无权查看：' + detail)
+              : ('取数失败：' + detail);
+          return;
+        }
+        data.value = await r.json();
+        countdown.value = REFRESH_SECONDS;
+        await nextTick();
+        renderCharts();
+      } catch (e) {
+        error.value = '网络异常：' + (e && e.message ? e.message : e);
+      } finally {
+        loading.value = false;
+      }
+    }
+
+    function refresh(fresh) { load(!!fresh); }
+
+    // 换页 / 开关轮播后必须重新量一次：被 `v-show` 藏起来的容器宽高是 0，
+    // ⛔ 只 `setOption` 不 `resize` 的话，那半页的图会停在 0×0 的画布上（一片空白）。
+    function redraw() {
+      nextTick(() => {
+        renderCharts();
+        // 只量**看得见**的图：`offsetParent === null` = 被 `v-show` 藏起来了，
+        // 对 0 宽容器调 `resize()` 只会刷一屏 ECharts 警告，量了也没用。
+        Object.keys(charts).forEach(id => {
+          const c = charts[id];
+          const el = document.getElementById(id);
+          if (c && el && el.offsetParent !== null) c.resize();
+        });
+      });
+    }
+    function switchPage(next) {
+      page.value = next || (page.value === 'a' ? 'b' : 'a');
+      rotateIn.value = rotateSeconds.value;
+      redraw();
+    }
+    watch(rotate, () => { rotateIn.value = rotateSeconds.value; redraw(); });
+    watch(rotateSeconds, (s) => {
+      rotateIn.value = s;   // 改完当场按新时长重新计时
+      try { localStorage.setItem(ROTATE_STORE_KEY, String(s)); } catch (e) { /* 存不了就只对本次生效 */ }
+    });
+
+    function tick() {
+      if (document.hidden) return;
+      // 轮播与自动刷新是**两个独立开关** ⇒ 先翻页，再判自动刷新，
+      // ⛔ 别把轮播塞进 `if (!auto.value) return;` 下面（关掉自动刷新就没轮播了）。
+      if (rotate.value) {
+        rotateIn.value -= 1;
+        if (rotateIn.value <= 0) switchPage();
+      }
+      if (!auto.value) return;
+      countdown.value -= 1;
+      if (countdown.value <= 0) {
+        countdown.value = REFRESH_SECONDS;
+        load(false);
+      }
+    }
+
+    function onResize() { Object.values(charts).forEach(c => c && c.resize()); }
+    function toggleFull() {
+      if (document.fullscreenElement) {
+        document.exitFullscreen();
+      } else if (document.documentElement.requestFullscreen) {
+        document.documentElement.requestFullscreen();
+      }
+    }
+    function onFullChange() { isFull.value = !!document.fullscreenElement; }
+
+    onMounted(() => {
+      load(false);
+      timer = setInterval(tick, 1000);
+      window.addEventListener('resize', onResize);
+      document.addEventListener('fullscreenchange', onFullChange);
+    });
+    onBeforeUnmount(() => {
+      if (timer) clearInterval(timer);
+      window.removeEventListener('resize', onResize);
+      document.removeEventListener('fullscreenchange', onFullChange);
+      Object.values(charts).forEach(c => c && c.dispose());
+    });
+
+    return {
+      data, error, loading, auto, countdown, isFull, icons, rotate, page, rotateIn,
+      rotateSeconds, rotateOptions: ROTATE_OPTIONS,
+      asOf, cards, moduleCards, infraCards, alertRows, alertTotal, extractNote, agentNote,
+      okOf, whyOf, statusLabel, refresh, toggleFull,
+    };
+  },
+}).mount('#bigscreen-app');
+</script>
+</body>
+</html>
