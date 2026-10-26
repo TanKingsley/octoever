@@ -225,6 +225,7 @@ async def _repair_and_fix(
     db_name: str | None = None,
     db_names: list[str] | None = None,
     unknown_tables: list[str] | None = None,
+    column_roles: dict[str, dict[str, str]] | None = None,
 ):
     """SQL 校验失败的统一兜底：确定性表名修复 → 仍非法则 LLM 修复。
 
@@ -250,7 +251,8 @@ async def _repair_and_fix(
     if repaired is not None and repaired != gen_result.sql:
         _bm_repair(tenant_id, "rule")  # 确定性表名修复（无论是否最终放行都计数）
         repaired_validation = validator.validate(repaired, schema_table_names, schema_columns,
-                                                 unknown_tables=unknown_tables)
+                                                 unknown_tables=unknown_tables,
+                                                 column_roles=column_roles)
         if repaired_validation.is_valid:
             gen_result = GenerationResult(sql=repaired, tokens_used=0, model="rule-repair")
             validation = repaired_validation
@@ -274,7 +276,8 @@ async def _repair_and_fix(
             _bm_repair(tenant_id, "llm")  # LLM 修复产出有效 SQL
             gen_result = fix_result
             validation = validator.validate(gen_result.sql, schema_table_names, schema_columns,
-                                            unknown_tables=unknown_tables)
+                                            unknown_tables=unknown_tables,
+                                            column_roles=column_roles)
             if validation.is_valid:
                 break
     return gen_result, validation, retry_count
@@ -1153,6 +1156,10 @@ async def run_pipeline(
     # 防止模型幻觉出不存在的字段（如把 inflow 写成 region）——执行前拦截字段错误。
     schema_table_names: set[str] = set()
     schema_columns: dict[str, set[str]] = {}
+    # O-9：列的角色（度量 / 维度 / 时间 / 标识）—— 只从**已按角色裁过**的表结构里推断，
+    # 否则被隐藏的列会在这里"复活"：SQL 里提到它时我们会同时报「不存在」和「不能求和」，
+    # 等于告诉模型这列存在。空表 ⇒ 聚合闸门自动关闭（与历史逐字节一致）。
+    schema_column_roles: dict[str, dict[str, str]] = {}
     # O-6：本次内省失败的表 = 「未知」；为空 ⇒ 行为与历史逐字节一致。
     schema_unknown_tables: list[str] = []
     # 降级态（只有真降级时才非空；正常路径不出现在事件/响应的任何地方）
@@ -1164,6 +1171,8 @@ async def run_pipeline(
         # 🔴 校验白名单也必须按角色裁：把隐藏列留在白名单里，模型猜中列名就能通过
         # 字段校验并执行成功（出口虽裁值，却已确认「这一列存在」）。
         from ..utils.column_acl import filter_table_info
+        from ..validator.column_roles import apply_overrides as apply_role_overrides
+        from ..validator.column_roles import build_role_map
         for _t in _infos:
             _visible, _ = filter_table_info(
                 _t, tenant_id=tenant_id, role=role,
@@ -1176,6 +1185,11 @@ async def run_pipeline(
             schema_columns.setdefault(_visible.qualified_name.lower(), set()).update(
                 (c.get("name") or "").lower() for c in _visible.columns
             )
+            for _k, _v in build_role_map([_visible]).items():
+                schema_column_roles.setdefault(_k, {}).update(_v)
+        # 人工标注的 role 覆盖自动推断（只覆盖已存在的表/列，见 apply_overrides）
+        from ..utils.column_annotations import get_annotations_store
+        apply_role_overrides(schema_column_roles, get_annotations_store(tenant_id).role_map())
     except ColumnAclError:
         raise
     except Exception as e:
@@ -1184,6 +1198,7 @@ async def run_pipeline(
         # 判不了），也不能拿半份白名单做判断。
         schema_table_names = set()
         schema_columns = {}
+        schema_column_roles = {}
         schema_unknown_tables = []
         schema_degraded = {"reason": "schema_unavailable", "tables": []}
         logger.warning(f"[{request_id}] Step 6/8 — 读取 schema 元数据失败，跳过表名/字段校验: {e}")
@@ -1221,7 +1236,8 @@ async def run_pipeline(
     elif not from_cache:
         # 并行校验所有候选（语法 + 表存在性 + 字段存在性），选第一条通过的
         validations = [validator.validate(r.sql, schema_table_names, schema_columns,
-                                         unknown_tables=schema_unknown_tables)
+                                         unknown_tables=schema_unknown_tables,
+                                         column_roles=schema_column_roles)
                        for r in candidate_results]
         best_idx = -1
         best_error_count = 999
@@ -1259,12 +1275,14 @@ async def run_pipeline(
                 db_name=db_name,
                 db_names=db_names,
                 unknown_tables=schema_unknown_tables,
+                column_roles=schema_column_roles,
             )
         validation_errors = validation.errors if not validation.is_valid else []
     else:
         # 缓存命中：直接校验（语法 + 表存在性 + 字段存在性，防缓存残留错误表名/字段）
         validation = validator.validate(gen_result.sql, schema_table_names, schema_columns,
-                                        unknown_tables=schema_unknown_tables)
+                                        unknown_tables=schema_unknown_tables,
+                                        column_roles=schema_column_roles)
         if not validation.is_valid:
             # 命中脏缓存 → 顺手删掉，避免下次再命中同样失败的旧 SQL（自愈）。
             # 非致命：删除失败也不影响走重生成路径。
@@ -1284,7 +1302,8 @@ async def run_pipeline(
             )
             from_cache = False
             validation = validator.validate(gen_result.sql, schema_table_names, schema_columns,
-                                            unknown_tables=schema_unknown_tables)
+                                            unknown_tables=schema_unknown_tables,
+                                            column_roles=schema_column_roles)
             if not validation.is_valid:
                 # 与正常路径同款兜底：确定性表名修复 → LLM 修复。
                 # 此前这里重生成失败直接 retries=0 放弃，幻觉字段再无修复机会，
@@ -1299,6 +1318,7 @@ async def run_pipeline(
                     db_name=db_name,
                     db_names=db_names,
                     unknown_tables=schema_unknown_tables,
+                    column_roles=schema_column_roles,
                 )
         validation_errors = validation.errors if not validation.is_valid else []
     if validation_errors:
@@ -1749,7 +1769,8 @@ async def run_pipeline(
             # P3 闸门：表名/字段不在当前 schema 白名单内的样本不入库
             _ingest_validation = validator.validate(
                 gen_result.sql, schema_table_names, schema_columns,
-                unknown_tables=schema_unknown_tables)
+                unknown_tables=schema_unknown_tables,
+                column_roles=schema_column_roles)
             if not _ingest_validation.is_valid:
                 logger.info(f"[{request_id}] Step 8b/8 — 自动入库跳过（字段校验不过）: "
                             f"{'; '.join(_ingest_validation.errors[:3])}")

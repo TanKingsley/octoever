@@ -34,7 +34,21 @@ MAX_ENUM_IN_PROMPT = 50
 #: 单个字段允许的配置总字符数（description + 枚举 + 值域），防把整张字典粘进来。
 MAX_FIELD_TEXT = 4000
 
-_FIELD_KEYS = ("description", "enum_values", "range")
+_FIELD_KEYS = ("description", "enum_values", "range", "role")
+
+#: 列的**角色**（O-9）。缺键 = 「自动」——由表结构（类型 / 主键 / 外键）推断，见
+#: `validator/column_roles.py`。这里存的只是**人工覆盖**：
+#: 自动推断把 `delete_mark`(int) 当度量，管理员标成 dimension 才拦得住。
+ROLE_VALUES = ("measure", "dimension", "time", "key")
+
+#: 进提示词的角色提示。⚠️ 只有**人工标记过**的列才会带上这一句 ——
+#: 没标的列提示词逐字节不变（P0-4 的硬纪律：全平台改一个字 ⇒ 所有空间缓存一起失效）。
+ROLE_HINTS = {
+    "measure": "可度量（可 SUM / AVG）",
+    "dimension": "维度，不可求和",
+    "time": "时间列，不可求和",
+    "key": "主键 / 外键，不可求和",
+}
 
 
 def _clean_text(value, limit: int) -> str:
@@ -88,6 +102,11 @@ def normalize_record(raw) -> dict:
     rng = normalize_range(raw.get("range"))
     if rng:
         rec["range"] = rng
+    # 角色：只认白名单里的值，其余一律当「自动」（缺键）—— ⛔ 别把拼错的值也存进去，
+    # 那会让"标了却和没标一样"，而界面上又显示已标。
+    role = _clean_text(raw.get("role"), 20).lower()
+    if role in ROLE_VALUES:
+        rec["role"] = role
     total = len(rec.get("description", "")) + sum(len(v) for v in rec.get("enum_values", []))
     if total > MAX_FIELD_TEXT:
         logger.warning("字段标注过长（%s 字符），已丢弃", total)
@@ -132,6 +151,24 @@ class ColumnAnnotationStore:
         self._ensure_loaded()
         with self._lock:
             return json.loads(json.dumps(self._config)) if self._config else {}
+
+    def role_map(self) -> dict[str, dict[str, dict]]:
+        """只取 `role`（O-9 聚合闸门用）。
+
+        ⛔ 别在请求路径上用 `get_all()` —— 它把整份备注 / 取值 / 值域深拷贝一遍，
+        而这里每秒可能要跑好几次。这个只挑有 role 的那些列。
+        """
+        self._ensure_loaded()
+        with self._lock:
+            out: dict[str, dict[str, dict]] = {}
+            for table, cols in (self._config or {}).items():
+                if not isinstance(cols, dict):
+                    continue
+                for column, rec in cols.items():
+                    role = rec.get("role") if isinstance(rec, dict) else None
+                    if role:
+                        out.setdefault(table, {})[column] = {"role": role}
+            return out
 
     def get_table(self, table: str) -> dict[str, dict]:
         self._ensure_loaded()
@@ -262,6 +299,9 @@ class ColumnAnnotationStore:
                 rng = rec.get("range") or {}
                 if rng.get("min") or rng.get("max"):
                     bits.append(f"范围: {rng.get('min') or '—'} ~ {rng.get('max') or '—'}")
+                hint = ROLE_HINTS.get(rec.get("role") or "")
+                if hint:
+                    bits.append(hint)
                 if bits:
                     lines.append(f"  {table}.{column} — " + "；".join(bits))
         if not lines:
@@ -282,7 +322,10 @@ class ColumnAnnotationStore:
 # 值里带逗号/引号都不会丢。人手工填时也接受 `paid|refunded` 这种竖线写法。
 # 🔴 往返不丢是验收口径 ⇒ 导出 → 导入必须逐字段相等（见 `test_column_annotations.py`）。
 
-CSV_HEADERS = ("table", "column", "description", "enum_values", "range_min", "range_max")
+#: ⚠️ `role` **加在最后**：老文件少这一列时 `cell_of` 返回空 ⇒ 当「自动」，
+#: 所以老 CSV 仍可原样导入（⛔ 别插在中间，列位一挪老文件整片错位）。
+CSV_HEADERS = ("table", "column", "description", "enum_values", "range_min", "range_max",
+               "role")
 
 #: 进提示词用 `" / "` 连接取值，且一条标注一行 ⇒ 值里带这些字符会把格式切开。
 ENUM_BREAKING_CHARS = ("/", "\n", "\r")
@@ -308,6 +351,7 @@ def export_csv_text(config: dict) -> str:
                 json.dumps(rec.get("enum_values") or [], ensure_ascii=False),
                 rng.get("min", "") if isinstance(rng, dict) else "",
                 rng.get("max", "") if isinstance(rng, dict) else "",
+                rec.get("role", ""),
             ])
     # BOM 是给 Excel 的（不带它中文表头会乱码）；导入侧会先剥掉
     return "﻿" + buf.getvalue()
@@ -366,7 +410,8 @@ def parse_import_csv(text: str) -> tuple[list[dict], list[dict]]:
             record = {"description": cell_of(raw, "description"),
                       "enum_values": _parse_enum_cell(cell_of(raw, "enum_values")),
                       "range": {"min": cell_of(raw, "range_min"),
-                                "max": cell_of(raw, "range_max")}}
+                                "max": cell_of(raw, "range_max")},
+                      "role": cell_of(raw, "role")}
         except ValueError as e:
             errors.append({"line": line_no, "error": str(e)})
             continue

@@ -60,6 +60,8 @@ async def set_annotation(request: Request):
             "description": body.get("description"),
             "enum_values": raw_enums,
             "range": body.get("range"),
+            # O-9：列角色（measure / dimension / time / key）。空串/未知值 ⇒ 自动推断。
+            "role": body.get("role"),
         }, by=getattr(request.state, "username", "") or "")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

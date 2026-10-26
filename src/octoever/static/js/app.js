@@ -3370,7 +3370,17 @@ app.component('ds-catalog-modal', {
     scopeLimited:false, scopeSize:null,
     // 字段标注（P0-4）：editing = 正在编辑的**列名**（所属表取 cur）；空串 = 收起
     editing:'', annSaving:false, annError:'',
-    annForm:{ description:'', enumText:'', min:'', max:'' },
+    annForm:{ description:'', enumText:'', min:'', max:'', role:'' },
+    /* 角色（O-9）。⛔ 用按钮不用 <select>：原生下拉弹层在带 overflow 的弹层里会被裁掉
+       （本仓已知问题），且这五个值一眼可见比展开再选少一次点击。⛔ 顺序别按字母排 ——
+       「自动」必须第一个，它才是默认态。 */
+    annRoleOptions:[
+      {v:'', label:'自动'},
+      {v:'measure', label:'度量'},
+      {v:'dimension', label:'维度'},
+      {v:'time', label:'时间'},
+      {v:'key', label:'标识'},
+    ],
     annImportMsg:'', annLint:null,
     // 列级权限（批 1-6 批 B）：acl = 整份策略；aclRoles = 当前编辑列的勾选（未配置 = 全角色）
     acl:null, aclLoaded:false, aclError:'', aclMsg:'', aclEditError:'', aclSaving:false,
@@ -3535,13 +3545,16 @@ app.component('ds-catalog-modal', {
     annOf(c) { return (c && c.annotation) || {}; },
     hasAnn(c) {
       const a = this.annOf(c);
+      // ⚠️ role 也算「有标注」—— 否则只标了角色的列在列表里显示成「没标注」，
+      // 而且「清除标注」按钮会消失（那列就再也清不掉了）。
       return !!(a.description || (a.enum_values || []).length
-                || (a.range && (a.range.min || a.range.max)));
+                || (a.range && (a.range.min || a.range.max)) || a.role);
     },
     annSummary(c) {
       if (!c) return '—';
       if (c.annotation === null || c.annotation === undefined) return '—（读取失败）';
       const a = c.annotation, bits = [];
+      if (a.role) bits.push('角色 ' + (({ measure:'度量', dimension:'维度', time:'时间', key:'标识' })[a.role] || a.role));
       if (a.description) bits.push(a.description);
       if ((a.enum_values || []).length) bits.push('取值 ' + a.enum_values.length + ' 个');
       if (a.range && (a.range.min || a.range.max)) {
@@ -3675,6 +3688,7 @@ app.component('ds-catalog-modal', {
         enumText: (a.enum_values || []).join('\n'),
         min: (a.range && a.range.min) || '',
         max: (a.range && a.range.max) || '',
+        role: a.role || '',
       };
     },
     cancelAnn() {
@@ -3754,7 +3768,7 @@ app.component('ds-catalog-modal', {
       if (!this.cur || !this.editing) return;
       const body = { table: this.cur.name, column: this.editing };
       if (clear) {
-        body.description = ''; body.enum_values = []; body.range = {};
+        body.description = ''; body.enum_values = []; body.range = {}; body.role = '';
       } else {
         const enums = this.parseEnumText();
         if (enums.length > 500) {
@@ -3765,6 +3779,8 @@ app.component('ds-catalog-modal', {
         body.enum_values = enums;
         // ⚠️ 值域只作提示：字符串原样发，前端**不做**数值校验（后端也不做）
         body.range = { min: this.annForm.min, max: this.annForm.max };
+        // 角色（O-9）：空串 = 「自动」——由表结构推断，⛔ 别发 null
+        body.role = this.annForm.role;
       }
       this.annSaving = true; this.annError = '';
       try {
@@ -4325,6 +4341,14 @@ app.component('ds-catalog-modal', {
                           <span style="font-size:10px;color:var(--text-dim)">当前 {{ annEnumCount }} 个</span>
                         </label>
                         <div style="font-size:11px;color:var(--text-muted);display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                          <span>角色</span>
+                          <button v-for="r in annRoleOptions" :key="r.v" type="button" class="btn btn-sm"
+                            :aria-pressed="annForm.role === r.v ? 'true' : 'false'"
+                            :style="annForm.role === r.v ? {borderColor:'var(--primary)',color:'var(--primary)',fontWeight:'600'} : {}"
+                            @click="annForm.role = r.v">{{ r.label }}</button>
+                          <span style="font-size:10px;color:var(--text-dim)">自动 = 按类型 / 主外键判断；只有标了的列才进提示词</span>
+                        </div>
+                        <div style="font-size:11px;color:var(--text-muted);display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                           <span>值域</span>
                           <input v-model="annForm.min" placeholder="min" style="width:110px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
                           <span style="color:var(--text-dim)">~</span>
@@ -4333,7 +4357,7 @@ app.component('ds-catalog-modal', {
                         </div>
                         <div v-if="annError" style="padding:6px 10px;border:1px solid #dc2626;border-radius:6px;background:rgba(220,38,38,.06);color:#dc2626">❌ {{ annError }}</div>
                         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                          <span style="font-size:10px;color:var(--text-dim);flex:1;min-width:140px">三项都留空并保存 = 清除这一列的标注</span>
+                          <span style="font-size:10px;color:var(--text-dim);flex:1;min-width:140px">全部留空并保存 = 清除这一列的标注</span>
                           <button v-if="hasAnn(editCol)" class="btn btn-sm" :disabled="annSaving" @click="saveAnn(true)">清除标注</button>
                           <button class="btn btn-sm btn-primary" :disabled="annSaving" @click="saveAnn(false)">{{ annSaving ? '保存中…' : '保存标注' }}</button>
                         </div>

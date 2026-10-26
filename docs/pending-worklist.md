@@ -1283,21 +1283,65 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
 
 ---
 
-### [ ] O-9 字段的维度 / 度量标签 + 聚合合法性闸门
+### [x] O-9 字段的维度 / 度量标签 + 聚合合法性闸门
+
+**✅ 已落地（2026-10-26，与判据同批提交）。**
+
+**同类的病有多危险**：`SUM(case_id)`、`AVG(delete_mark)` 这类写法**列是真的** ⇒ 老校验器一路
+放行、SQL 跑得通、返回一个看起来正常的数字。幻觉列名会报错会被修复，语义错的聚合
+**不会** —— 这是唯一一类「静默出错且看起来对」的失败。
+
+**两层来路（人工只在第二层）**
+
+| 层 | 实现 | 人工成本 | 提示词影响 |
+|---|---|---|---|
+| 自动 | [`column_roles.py::classify`](../src/octoever/validator/column_roles.py)：主键/外键 ⇒ `key`；数值 ⇒ `measure`；日期时间 ⇒ `time`；其余 ⇒ `dimension` | 0 | **零** |
+| 人工 | 标注加 `role`（`measure/dimension/time/key`，见 `ROLE_VALUES`），弹层里「角色」一行按钮 | 只标自动层看不出的（`delete_mark`(int)、`status`(1/2/3)） | **只给标了的列**加一句，没标 ⇒ 逐字节不变 |
+
+**闸门口径**（[`sql_validator.py::validate_aggregates`](../src/octoever/validator/sql_validator.py)）
+
+- 只拦 `SUM / AVG / STDDEV* / VARIANCE* / MEDIAN` 打在 `key / dimension / time` 上；
+  **`MAX / MIN / COUNT` 一律不拦**（它们对任何类型都有意义，拦了就是误伤）。
+- 四条 fail-open（宁漏不误，与 O-6 同源）：没传角色表 / 表不在角色表 / 聚合参数不是裸列
+  （`SUM(a+b)`、`SUM(CASE…)`）/ 多表未限定且判不准。
+- 报错文案带**该表最多 3 个可度量列**，让模型下一步能改对。
+- `validate(..., column_roles=None)` 缺省 ⇒ 与历史逐字节一致（老调用点零改动零风险）。
+
+**三条接线红线**
+
+1. 🔴 角色表必须从**已按列级权限裁过**的 `_visible` 构建 —— 拿原表会让被隐藏的列在这层「复活」
+   （报错文案会说出隐藏列存在）。
+2. 🔴 `apply_overrides` **只覆盖已存在的表/列**，⛔ 不「补」新条目（同上，ACL 泄漏）。
+3. 🔴 降级态（读 schema 抛异常）必须**连同角色表一起清空** —— 否则半份角色表会拿
+   「查不到角色」当「度量」，与半份白名单是同一个事故形。
+
+**装置**：[`tests/test_column_roles_aggregate.py`](../tests/test_column_roles_aggregate.py) 12 条
+（分类 / 三种拦截 / 四种放行 / 标注覆盖双向 / 提示词字节 / CSV 往返 + 老文件 / 管线端到端
+`SELECT SUM(id) FROM users`），4 条变异**全红**：A1 闸门不看角色、A2 管线收表不接线、
+A3 覆盖不上、A4 提示词忽略角色。
+
+**真实数据**：21 条用例批 `99bda84734154b8d8ee24a30e4f766a0`，闸门**触发 0 次**（零误伤；
+该集合里本来就没有聚合误用 ⇒「拦得住」靠单测证明，⛔ 别把零触发读成没生效）。
+
+**未验**：标注弹层新增的「角色」按钮行（观感 + 保存/清除往返）⇒ 登记
+[`pending-browser-verification.md`](pending-browser-verification.md) **#312**。
+
+<details><summary>原始登记（2026-10 核查）</summary>
 
 来源：同上核查，对应清单 **II.2**。这是「降低幻觉」那一侧**唯一**缺失的地基。
 
 **现状**：字段标注只有 `description / enum_values / range`（[`column_annotations.py:37`](../src/octoever/utils/column_annotations.py#L37)）；
 全仓无 `dimension` / `measure` 概念；校验器只判表/列**存在性**，不会拦住 `SUM(id)` 这类
-「列存在但语义非法」的写法（[`sql_validator.py`](../src/octoever/validator/sql_validator.py) 内无聚合检查）。
+「列存在但语义非法」的写法。
 
 **要做的**：标注加 `role`（`dimension` / `measure` / `time` / `key`，**缺键 = 不拦**）；`prompt_block()`
-按 role 输出一句类型提示（缺键 ⇒ 提示词**逐字节不变**，沿用该文件既有纪律）；校验器加一条
+按 role 输出一句类型提示（缺键 ⇒ 提示词**逐字节不变**）；校验器加一条
 「对 `dimension`/`key` 列做 SUM/AVG/STDDEV ⇒ 报错并给最近的可度量列」。
 
-**判据**：① 标注为 key 的列被 SUM ⇒ 拦下；② 未标注列的聚合**一律放行**（⛔ 别让老数据一夜全红）；
+**判据**：① 标注为 key 的列被 SUM ⇒ 拦下；② 未标注列的聚合**一律放行**；
 ③ 没有任何标注的空间，提示词与今天逐字节相同。三处各一条必红变异。
-⚠️ 会动 `column_annotations` 的 CSV 列位、体检规则、提示词块三处 ⇒ 与 O-7 的冲突规则同批做更省。
+
+</details>
 
 ---
 

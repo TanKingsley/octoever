@@ -10,6 +10,8 @@ import sqlglot
 from sqlglot import errors as sqlglot_errors
 from sqlglot import exp
 
+from .column_roles import AGGREGATES_REQUIRING_MEASURE, ROLE_LABELS
+
 logger = logging.getLogger(__name__)
 
 
@@ -257,6 +259,7 @@ class SQLValidator:
         table_names: set[str] | None = None,
         schema_columns: dict[str, set[str]] | None = None,
         unknown_tables: list[str] | set[str] | None = None,
+        column_roles: dict[str, dict[str, str]] | None = None,
     ) -> ValidationResult:
         """语法校验 + 可选表存在性校验 + 可选字段存在性校验（管线 Step 6 的主入口）。
 
@@ -277,7 +280,94 @@ class SQLValidator:
                 errors.append(f"表 '{m}' 不存在于 schema 中")
         if schema_columns:
             errors.extend(self.validate_columns(sql, schema_columns, unknown_tables))
+        if column_roles:
+            # O-9：列存在但语义非法（SUM 主键 / 维度 / 时间列）。不传就是零变化。
+            errors.extend(self.validate_aggregates(sql, column_roles))
         return ValidationResult(is_valid=len(errors) == 0, sql=sql, errors=errors)
+
+    # ---- 聚合合法性（O-9）----
+
+    def validate_aggregates(self, sql: str,
+                            column_roles: dict[str, dict[str, str]] | None = None) -> list[str]:
+        """对「标识 / 维度 / 时间」列做 SUM、AVG、STDDEV 这类聚合 ⇒ 报错。
+
+        这类 SQL 比幻觉列名更危险：列是真的，**跑得通**，返回一个看起来正常的数字。
+        角色由 `column_roles.build_role_map()` 从表结构自动推断，标注可覆盖。
+
+        ⚠️ 四条**一律放行**的口径（宁漏不误，与 O-6「未知 ≠ 不存在」同源）：
+          ① 没传角色表（调用方没内省到 schema）；
+          ② 表不在角色表里（内省失败 = 未知）；
+          ③ 聚合参数不是裸列（`SUM(a+b)`、`SUM(CASE …)`)；
+          ④ 无表限定的列名在 0 张或多张已知表里都存在（判不准就别判）。
+        `MAX` / `MIN` / `COUNT` 不在拦截集合里 —— 它们对任何类型都成立。
+        """
+        if not column_roles:
+            return []
+        clean = sql.strip()
+        if clean.startswith("```"):
+            clean = re.sub(r"^```[a-zA-Z0-9_]*\s*", "", clean)
+            clean = re.sub(r"\s*```$", "", clean)
+        try:
+            parsed = sqlglot.parse(clean, read=self.dialect)
+        except Exception:
+            return []
+
+        errors: list[str] = []
+        seen: set[tuple[str, str, str]] = set()
+        for stmt in parsed:
+            if stmt is None:
+                continue
+            ctes = {c.alias_or_name.lower() for c in (getattr(stmt, "ctes", None) or ())}
+            alias: dict[str, str] = {}
+            real: list[str] = []
+            for t in stmt.find_all(exp.Table):
+                base = (t.name or "").lower()
+                if not base or base in ctes:
+                    continue
+                alias[(t.alias_or_name or base).lower()] = base
+                alias.setdefault(base, base)
+                if base not in real:
+                    real.append(base)
+            for agg in stmt.find_all(exp.AggFunc):
+                fn = (agg.sql_name() or "").lower()
+                if fn not in AGGREGATES_REQUIRING_MEASURE:
+                    continue
+                arg = agg.this
+                if not isinstance(arg, exp.Column):
+                    continue
+                col = (arg.name or "").lower()
+                if not col:
+                    continue
+                qual = (arg.table or "").lower()
+                role: str | None = None
+                table = ""
+                if qual:
+                    table = alias.get(qual) or qual
+                    roles = column_roles.get(table)
+                    if roles is None:
+                        continue
+                    role = roles.get(col)
+                else:
+                    if not real or any(tb not in column_roles for tb in real):
+                        continue
+                    found = [(tb, column_roles[tb][col]) for tb in real if col in column_roles[tb]]
+                    if len(found) != 1:
+                        continue
+                    table, role = found[0]
+                if role not in ("key", "dimension", "time"):
+                    continue  # 度量列、查不到角色的列（=「自动，不拦」）
+                key = (table, col, fn)
+                if key in seen:
+                    continue
+                seen.add(key)
+                hint = ""
+                measures = sorted(c for c, r in (column_roles.get(table) or {}).items()
+                                  if r == "measure")
+                if measures:
+                    hint = "；该表可度量的字段: " + "、".join(measures[:3])
+                errors.append(
+                    f"字段 {table}.{col} 是{ROLE_LABELS[role]}，不能做 {fn.upper()}(){hint}")
+        return errors
 
     # ---- 表名 / 字段校验 ----
 
