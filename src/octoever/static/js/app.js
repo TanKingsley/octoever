@@ -2645,6 +2645,9 @@ app.component('semantic-modal', {
     // ④ 语义包（原「技能包」，为「技能」让名）：packs 来自 GET /api/v1/skill-packs（**含未装的**，未装的显示为可装 chip）；
     // packBusy 是正在装卸的 pack_id，用来禁用那一个 chip 的重复点击。
     packs:[], packBusy:'',
+    /* 导入预览（O-7）：先试跑再落库。`{file, report, busy, error}` ——
+       `file` 只在「还没确认」时留着（确认后置 null，⛔ 别让同一份文件被点两次写两遍）。 */
+    semImport:null,
     // P1a 指标体检：只读报告，⛔ 不阻断发布（docs/archive/data-governance-product-design.md §6.5）
     lint:{items:[],total:0,errors:0,warnings:0}, lintOpen:false, lintLoading:false,
     /* 保存被后端拒绝（今天只有一种：名字/别名撞了别的口径，409）。---
@@ -2913,25 +2916,35 @@ app.component('semantic-modal', {
         if (r.ok) { sug.added = true; await this.load(); }
       } catch(e) {}
     },
+    /* 导入 = 两步：先 `?preview=1` 试跑（⛔ 不写库），人看过再确认。
+       🔴 预览与真导入在后端是**同一份 `plan_import`**，所以这里预告的数字就是落地结果。 */
     async importSemanticFile() {
       const input = document.createElement('input'); input.type='file'; input.accept='.xlsx';
       input.onchange = async () => {
         const file = input.files[0]; if (!file) return;
-        const form = new FormData(); form.append('file', file);
+        this.semImport = { file, report:null, busy:true, error:'' };
         try {
-          const r = await fetch('/api/v1/semantic/import', { method:'POST', body: form });
+          const form = new FormData(); form.append('file', file);
+          const r = await fetch('/api/v1/semantic/import?preview=1', { method:'POST', body: form });
           const d = await r.json();
-          if (r.ok) {
-            let msg = '已导入 '+d.imported.terms+' 术语, '+d.imported.metrics+' 指标';
-            const sk = (d.skipped && (d.skipped.terms + d.skipped.metrics)) || 0;
-            // 跳过要说出来：同名已在库里、一行没进，旧文案照样报「已导入」⇒ 用户以为文件没生效
-            if (sk) msg += '；跳过 '+sk+' 条同名（已存在）';
-            Q.toast(msg, 'success'); await this.load();
-          }
-          else Q.toast('导入失败', 'error');
-        } catch(e) { Q.toast('导入失败', 'error'); }
+          if (!r.ok) throw new Error(d.detail || ('HTTP '+r.status));
+          this.semImport = { file, report:d, busy:false, error:'' };
+        } catch(e) { this.semImport = { file:null, report:null, busy:false, error: e.message }; }
       };
       input.click();
+    },
+    async confirmSemanticImport() {
+      const file = this.semImport && this.semImport.file; if (!file || this.semImport.busy) return;
+      this.semImport.busy = true;
+      try {
+        const form = new FormData(); form.append('file', file);
+        const r = await fetch('/api/v1/semantic/import', { method:'POST', body: form });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.detail || ('HTTP '+r.status));
+        // 落库后只留结果摘要（`file` 置空 ⇒ 按钮不再可点，⛔ 别让同一份文件写两遍）
+        this.semImport = { file:null, report:{ ...d, done:true }, busy:false, error:'' };
+        await this.load();
+      } catch(e) { this.semImport = { ...this.semImport, busy:false, error: e.message }; }
     },
     async createFolder() {
       const name = (this.newFolderName||'').trim();
@@ -2961,6 +2974,31 @@ app.component('semantic-modal', {
     </div>
 <div v-if="saveError" style="margin:6px 0;padding:8px 10px;border:1px solid #dc2626;border-radius:8px;background:rgba(220,38,38,.06);color:#dc2626;font-size:12px;display:flex;align-items:flex-start;gap:8px"><span style="flex:1">{{ saveError }}</span><button @click="saveError=''" style="border:none;background:none;color:#dc2626;cursor:pointer;font-size:13px">✕</button></div>
 <div v-if="['terms','metrics'].includes(tab)" style="display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap"><span style="font-size:10px;color:var(--text-dim)">语义包:</span><span v-for="p in packs" :key="p.pack_id" style="display:inline-flex;align-items:center;gap:2px"><button @click="installPack(p)" :disabled="packBusy===p.pack_id" :title="(p.description||'')+(p.installed?('（已装 v'+p.installed_version+(p.updatable?('，可更新到 v'+p.version):'')+'）'):('（未安装，共 '+(p.counts.terms+p.counts.metrics+p.counts.relations)+' 条）'))+' · 安装/更新不覆盖你改过或手工创建的同名词条'" :style="packChipStyle(p)" @mouseenter="$event.currentTarget.style.opacity='.8'" @mouseleave="$event.currentTarget.style.opacity='1'">{{ p.name }}<template v-if="p.installed"> ✓{{ p.installed_version }}</template><template v-if="p.updatable"> ↑{{ p.version }}</template></button><button v-if="p.installed" class="pack-del" :class="{'arm-on':delArm==='pack:'+p.pack_id}" @click="uninstallPack(p)" :disabled="packBusy===p.pack_id" :title="delArm==='pack:'+p.pack_id ? '再点一次确认删除' : '卸载（只删该包带来的术语/指标/表关联，你手工创建的不受影响）'"><span v-if="delArm==='pack:'+p.pack_id" class="arm-txt">确认删除</span><span v-else>✕</span></button></span><span v-if="!packs.length" style="font-size:10px;color:var(--text-dim)">加载中…</span><span style="flex:1"></span><button @click="exportSemantic()" title="导出本空间的术语/指标为 Excel" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.download"></span> 导出</button><button @click="importSemanticFile()" title="从 Excel 导入术语/指标" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.upload"></span> 导入</button></div>
+      <!-- 导入预览（O-7）：先试跑、人看过再落库。页面内提示，⛔ 不用 toast -->
+      <div v-if="semImport" style="margin:2px 0 6px;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);font-size:11px;display:flex;flex-direction:column;gap:4px;flex-shrink:0">
+        <div v-if="semImport.busy" style="color:var(--text-dim)">正在试算…</div>
+        <div v-else-if="semImport.error" style="color:#dc2626">导入失败：{{ semImport.error }}</div>
+        <template v-else>
+          <div v-if="semImport.report.done" style="color:var(--text)">已导入 {{ semImport.report.imported.terms }} 个术语、{{ semImport.report.imported.metrics }} 个指标。</div>
+          <div style="color:var(--text)">将新增 <b>{{ semImport.report.add.terms }}</b> 个术语、<b>{{ semImport.report.add.metrics }}</b> 个指标；同名跳过 {{ semImport.report.skip.terms + semImport.report.skip.metrics }} 条（不覆盖库里已有的口径）</div>
+          <div v-if="!semImport.report.scan.tables" style="color:#b45309">扫描范围：0 张表 ——「引用不存在的表/字段」这一项没查成，那部分不算「没问题」<template v-if="(semImport.report.scan.failures || []).length">（{{ semImport.report.scan.failures.map(f => f.datasource + '：' + f.reason).join('；') }}）</template></div>
+          <div v-if="semImport.report.conflicts.length" style="color:#b45309">
+            <div>有 {{ semImport.report.conflicts.length }} 行别名撞了别的口径，<b>这些行不会导入</b>：</div>
+            <div v-for="(c,i) in semImport.report.conflicts.slice(0,20)" :key="'ic'+i" style="padding-left:10px">第 {{ c.row }} 行「{{ c.name }}」— {{ c.message }}</div>
+          </div>
+          <div v-if="semImport.report.dangling.length" style="color:#b45309">
+            <div>有 {{ semImport.report.dangling.length }} 处在当前表结构里找不到（仍会导入，之后在「体检」里能看到）：</div>
+            <div v-for="(x,i) in semImport.report.dangling.slice(0,20)" :key="'id'+i" style="padding-left:10px">第 {{ x.row }} 行「{{ x.name }}」— {{ x.message }}</div>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:2px">
+            <template v-if="!semImport.report.done && semImport.file">
+              <button @click="confirmSemanticImport" style="font-size:11px;padding:3px 10px;border:1px solid var(--primary,#2563eb);border-radius:6px;background:var(--primary,#2563eb);color:#fff;cursor:pointer">确认导入</button>
+              <button @click="semImport=null" style="font-size:11px;padding:3px 10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer">取消</button>
+            </template>
+            <button v-else @click="semImport=null" style="font-size:11px;padding:3px 10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer">知道了</button>
+          </div>
+        </template>
+      </div>
     <!-- ⚠️ 这一屏的三处 tab 判据原先都是**否定式**（「tab 不等于 relations」那种写法）：
          **加一个 tab 就得记得再排除一次** —— 语料 tab 就是这么漏的（同屏三处里两处记得排除、
          一处没排）；而且写错只会多一块或少一块面板，构建与模板编译都照样全绿。

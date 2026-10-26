@@ -120,6 +120,42 @@ def _check_pair(schema: dict[str, set[str]], table: str, column: str) -> tuple[s
     return ("dangling_column", f"字段 {table}.{column} 在当前表结构里不存在")
 
 
+def check_metric_refs(name: str, default_table: str, expr: str,
+                      schema: dict[str, set[str]], *, item_id: str = "") -> list[dict]:
+    """一条指标（字段形态）的悬挂引用。
+
+    🔴 体检与**导入预览**共用这一个函数 —— 两处各写一份必然分叉（预览说没问题、
+    落地之后体检报三条，用户没法理解）。
+    """
+    items: list[dict] = []
+    if not schema:
+        return items
+    table = _bare(default_table)
+    if table and table not in schema:
+        items.append({"id": item_id, "name": name, "code": "dangling_table", "level": "warn",
+                      "message": f"默认表 {table} 在当前表结构里不存在"})
+    for t, c in _pairs(expr or ""):
+        hit = _check_pair(schema, t, c)
+        if hit:
+            items.append({"id": item_id, "name": name, "code": hit[0], "level": "warn",
+                          "message": f"表达式：{hit[1]}"})
+    return items
+
+
+def check_term_refs(name: str, sql_fragment: str,
+                    schema: dict[str, set[str]], *, item_id: str = "") -> list[dict]:
+    """一条术语（字段形态）的悬挂引用（只认 `表.列` 两段式，见模块 docstring）。"""
+    items: list[dict] = []
+    if not schema:
+        return items
+    for t, c in _pairs(sql_fragment or ""):
+        hit = _check_pair(schema, t, c)
+        if hit:
+            items.append({"id": item_id, "name": name, "code": hit[0], "level": "warn",
+                          "message": f"SQL 片段：{hit[1]}"})
+    return items
+
+
 def check_semantic(store, schema: dict[str, set[str]]) -> list[dict]:
     """术语 / 指标 / 关联的悬挂引用。`store` 需已 `ensure_loaded()`，`schema` 由调用方扫。"""
     items: list[dict] = []
@@ -127,23 +163,13 @@ def check_semantic(store, schema: dict[str, set[str]]) -> list[dict]:
         return items
 
     for metric in getattr(store, "metrics", None) or ():
-        table = _bare(metric.default_table)
-        if table and table not in schema:
-            items.append({"id": metric.id, "name": metric.name, "code": "dangling_table",
-                          "level": "warn",
-                          "message": f"默认表 {table} 在当前表结构里不存在"})
-        for t, c in _pairs(getattr(metric, "expr", "") or ""):
-            hit = _check_pair(schema, t, c)
-            if hit:
-                items.append({"id": metric.id, "name": metric.name, "code": hit[0],
-                              "level": "warn", "message": f"表达式：{hit[1]}"})
+        items.extend(check_metric_refs(metric.name, metric.default_table,
+                                       getattr(metric, "expr", "") or "", schema,
+                                       item_id=metric.id))
 
     for term in getattr(store, "terms", None) or ():
-        for t, c in _pairs(getattr(term, "sql_fragment", "") or ""):
-            hit = _check_pair(schema, t, c)
-            if hit:
-                items.append({"id": term.id, "name": term.name, "code": hit[0],
-                              "level": "warn", "message": f"SQL 片段：{hit[1]}"})
+        items.extend(check_term_refs(term.name, getattr(term, "sql_fragment", "") or "", schema,
+                                     item_id=term.id))
 
     for rel in getattr(store, "relations", None) or ():
         label = f"{getattr(rel, 'from_table', '') or getattr(rel, 'from_col', '')}"

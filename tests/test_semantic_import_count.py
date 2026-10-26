@@ -129,30 +129,24 @@ def test_lazy_store_does_not_miscount_first_skip_as_added(client, store):
 
 
 # 变异清单（`scripts/mutate.py` 只跑「判据自带 MUTATIONS」的文件）。
+# ⚠️ O-7 起计数逻辑搬进了 `semantic/import_plan.plan_import`（预览与真导入共用一份），
+#    所以这三条变异的锚点也跟着搬家 —— 别照着旧锚点抄。
 MUTATIONS = [
-    ("V1 术语计数退回循环次数（重复导入报「已导入」，列表没变）",
-     "src/octoever/api/routes_semantic.py",
-     "                if len(store.terms) > before:\n"
-     "                    imported[\"terms\"] += 1\n"
-     "                else:\n"
-     "                    skipped[\"terms\"] += 1\n",
-     "                imported[\"terms\"] += 1  # 变异：退回循环次数\n",
+    ("V1 同名校验失效（重复导入报「已导入」，列表没变）",
+     "src/octoever/semantic/import_plan.py",
+     "            if name in existing:\n"
+     "                skip[kind] += 1\n"
+     "                continue\n",
+     "            if False:  # 变异：同类判重失效\n"
+     "                skip[kind] += 1\n"
+     "                continue\n",
      "tests/test_semantic_import_count.py::test_second_import_reports_skipped_not_added"),
 
-    ("V2 指标计数退回循环次数",
-     "src/octoever/api/routes_semantic.py",
-     "                if len(store.metrics) > before:\n"
-     "                    imported[\"metrics\"] += 1\n"
-     "                else:\n"
-     "                    skipped[\"metrics\"] += 1\n",
-     "                imported[\"metrics\"] += 1  # 变异：退回循环次数\n",
-     "tests/test_semantic_import_count.py::test_second_import_reports_skipped_not_added"),
-
-    ("V3 去掉 ensure_loaded（懒加载时第一次「跳过」被算成新增）",
+    ("V2 去掉 ensure_loaded（懒加载时第一次「跳过」被算成新增）",
      "src/octoever/api/routes_semantic.py",
      "    store.ensure_loaded()\n"
-     "    imported = {\"terms\": 0, \"metrics\": 0}\n",
+     "    parsed = parse_workbook(wb)\n",
      "    pass  # 变异：不预加载\n"
-     "    imported = {\"terms\": 0, \"metrics\": 0}\n",
+     "    parsed = parse_workbook(wb)\n",
      "tests/test_semantic_import_count.py::test_lazy_store_does_not_miscount_first_skip_as_added"),
 ]

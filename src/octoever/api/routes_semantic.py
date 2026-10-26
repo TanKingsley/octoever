@@ -322,54 +322,65 @@ async def export_semantic(request: Request):
                     headers={"Content-Disposition": "attachment; filename=semantic_export.xlsx"})
 
 @router.post("/semantic/import")
-async def import_semantic(request: Request, file: UploadFile = File(...)):
-    """从 Excel 导入语义层。"""
+async def import_semantic(request: Request, file: UploadFile = File(...), preview: int = 0):
+    """从 Excel 导入语义层（O-7 前两段：`?preview=1` 只试跑，⛔ 不写库）。
+
+    🔴 **预览与真导入共用 `plan_import`**（`semantic/import_plan.py`）。分两套实现必然分叉：
+    预览说「新增 30 条」，落地时被静默跳过 7 条 —— 用户看到的结果和预告不一致。
+
+    口径（逐条见 `import_plan` 模块 docstring）：
+    - 新增 = 名字本空间还没有；**同名跳过、⛔ 不覆盖**（覆盖会静默改掉人工调好的口径）；
+    - 冲突 = 别名撞了别的条目（**含同一份文件里前面的行**）⇒ 该行不落库，逐行报；
+    - 悬挂 = 引用了当前表结构里不存在的表/列 ⇒ **只报警不拦**（表可能在别的数据源，
+      也可能连接暂时不通，拦下来会把正常导入整批卡住）。
+    - `scan.failures` 必须给：没扫到表结构时「一条悬挂都没有」是假话。
+    """
     require_permission(request, "semantic")
-    from ..semantic.store import get_semantic_store
     import io as _io
+
+    from ..semantic.dangling import collect_schema
+    from ..semantic.import_plan import parse_workbook, plan_import
+    from ..semantic.store import get_semantic_store
+
     store = get_semantic_store(get_tenant(request))
     data = await file.read()
-    wb = openpyxl.load_workbook(_io.BytesIO(data))
-    # 🔴 计数口径：`imported` 必须报**真实新增**，不是循环次数。重名会被 add_term/add_metric
-    # 静默跳过（`semantic/store.py` 里 `for existing … return existing`），旧实现照样 +1 ⇒
-    # 重复导入时明明一行没进库，却回「导入成功」，用户看到「导入成功但列表没变」。
-    # 与预设包那条路（`/semantic/presets/{name}`）同一口径；`skipped` 说明为什么没进。
-    # ⚠️ 必须先 ensure_loaded：懒加载的 store 在首次 add 之前 terms 是空列表，
-    # 拿长度增量当判据会全部算成"新增"（第一次跳过也会假报）。
+    try:
+        wb = openpyxl.load_workbook(_io.BytesIO(data))
+    except Exception as e:  # noqa: BLE001 选错文件要给一句人话，⛔ 500
+        raise HTTPException(status_code=400, detail=f"不是有效的 Excel 文件：{str(e)[:120]}") from e
+
+    # ⚠️ 必须先 ensure_loaded：懒加载的 store 首次 add 之前列表是空的，
+    # 拿它判「同名已存在」会把每一项都算成新增。
     store.ensure_loaded()
+    parsed = parse_workbook(wb)
+    schema, failures = await asyncio.to_thread(collect_schema, get_tenant(request))
+    report, decisions = plan_import(store, parsed, schema, failures)
+
+    if preview:
+        return {"status": "preview", **report}
+
     imported = {"terms": 0, "metrics": 0}
-    skipped = {"terms": 0, "metrics": 0}
-    if "术语" in wb.sheetnames:
-        ws = wb["术语"]
-        for row in ws.iter_rows(min_row=2, values_only=True):
-            if row[0]:
-                before = len(store.terms)
-                store.add_term(str(row[0]), aliases=str(row[1] or ""), definition=str(row[2] or ""),
-                               sql_fragment=str(row[3] or ""), category=str(row[4] or ""), tags=str(row[5] or ""))
-                # 长度增量 = 真的落库了；同名已在库里时长不变（add_term 直接返回既有行）
-                if len(store.terms) > before:
-                    imported["terms"] += 1
-                else:
-                    skipped["terms"] += 1
-    if "指标" in wb.sheetnames:
-        ws = wb["指标"]
-        for row in ws.iter_rows(min_row=2, values_only=True):
-            if row[0]:
-                # 第 9/10 列 = 指标字典字段（定义 / 发布），第 11 列 = 指标级 ACL（可见角色，逗号分隔）
-                # 旧文件缺列 → 定义空、发布默认是、可见角色空（全员可见）
-                published = str(row[9] or "").strip() in ("是", "true", "True", "1") if len(row) > 9 else True
-                visible_roles = [r.strip() for r in str(row[10] or "").split(",") if r.strip()] if len(row) > 10 else []
-                before = len(store.metrics)
-                store.add_metric(str(row[0]), aliases=str(row[1] or ""), expr=str(row[2] or ""),
-                                 default_table=str(row[3] or ""), default_filter=str(row[4] or ""),
-                                 format=str(row[5] or ""), target=str(row[6] or ""), category=str(row[7] or ""),
-                                 definition=str(row[8] or "") if len(row) > 8 else "",
-                                 published=published, visible_roles=visible_roles)
-                if len(store.metrics) > before:
-                    imported["metrics"] += 1
-                else:
-                    skipped["metrics"] += 1
-    return {"status": "ok", "imported": imported, "skipped": skipped}
+    for item in decisions:
+        if item["kind"] == "terms":
+            store.add_term(item["name"], aliases=item.get("aliases", ""),
+                           definition=item.get("definition", ""),
+                           sql_fragment=item.get("sql_fragment", ""),
+                           category=item.get("category", ""), tags=item.get("tags", ""))
+        else:
+            store.add_metric(item["name"], aliases=item.get("aliases", ""),
+                             expr=item.get("expr", ""), default_table=item.get("default_table", ""),
+                             default_filter=item.get("default_filter", ""),
+                             format=item.get("format", ""), target=item.get("target", ""),
+                             category=item.get("category", ""), definition=item.get("definition", ""),
+                             published=item.get("published", True),
+                             visible_roles=item.get("visible_roles") or [])
+        imported[item["kind"]] += 1
+    action = (f"导入语义层: 新增 术语={imported['terms']} 指标={imported['metrics']}；"
+              f"同名跳过 {sum(report['skip'].values())}；冲突 {len(report['conflicts'])}；"
+              f"悬挂 {len(report['dangling'])}")
+    audit_action(request, "语义层配置", action)
+    logger.info(action)
+    return {"status": "ok", "imported": imported, "skipped": report["skip"], **report}
 
 @router.post("/semantic/presets/{name}")
 async def import_preset(name: str, request: Request):
