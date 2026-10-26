@@ -1290,7 +1290,9 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
                 # code 供前端区分「模块未开通」与真正的运行失败。
                 logger.info(f"[{request_id}] SSE 查询被拒: {e.detail}")
                 await queue.put({
-                    'stage': 'error', 'error': e.detail, 'code': 'module_disabled',
+                    'stage': 'error', 'error': e.detail,
+                    # 503 = 链路熔断短路（O-15）；其余 HTTPException 仍是能力闸门。
+                    'code': 'breaker_open' if e.status_code == 503 else 'module_disabled',
                 })
             except Exception as e:
                 logger.exception(f"[{request_id}] SSE 查询失败")

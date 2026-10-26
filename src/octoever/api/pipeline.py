@@ -21,6 +21,7 @@ from ..db.db_profile import get_db_profile
 from ..db.executor import SQLExecutor
 from ..utils import query_perf
 from ..metrics_business import (
+    breaker_rejected as _bm_breaker_rejected,
     cache_lookup as _bm_cache,
     execution as _bm_execution,
     llm_tokens as _bm_llm_tokens,
@@ -37,8 +38,24 @@ from .deps import (
     ensure_schema_indexed, insight_to_text,
 )
 from .schemas import NLQueryRequest
+from . import nl2sql_breaker as _breaker
 
 logger = logging.getLogger(__name__)
+
+
+async def _llm_call(tenant_id: str, awaitable):
+    """LLM 调用的熔断记账（O-15）：异常 ⇒ 记失败并**原样抛出**；成功 ⇒ 清零。
+
+    ⚠️ 记的是「调用异常」（超时/连不上/接口报错），⛔ 不是「SQL 写得差」——
+    修复产出非法 SQL 由 `_bm_repair` 统计，不在这里计数（否则质量波动会伪装成服务宕机）。
+    """
+    try:
+        result = await awaitable
+    except Exception:
+        _breaker.mark_failure("llm", tenant_id)
+        raise
+    _breaker.mark_success("llm", tenant_id)
+    return result
 
 
 def _scope_dep_args(tenant_id: str, datasource_id: str | None, db_name: str | None,
@@ -218,12 +235,12 @@ async def _repair_and_fix(
             logger.info(f"[{request_id}] Step 6/8 — 表名修复后字段仍非法，以修复版为基底走 LLM 修复: {repaired[:120]}")
     if not validation.is_valid and retry_count:
         for _attempt in range(max_retries):
-            fix_result = await engine.fix_sql(
+            fix_result = await _llm_call(tenant_id, engine.fix_sql(
                 sql=gen_result.sql,
                 error_message="; ".join(validation.errors),
                 schema_prompt=_build_fix_schema(gen_result.sql, tenant_id, schema_prompt, datasource_id, db_name, db_names),
                 on_chunk=on_chunk,
-            )
+            ))
             # 模型没给出**不同的** SQL ⇒ 再问一遍也是同一句，直接停（⛔ 别空转到上限）
             if not (fix_result.sql and fix_result.sql != gen_result.sql):
                 break
@@ -972,6 +989,13 @@ async def run_pipeline(
         pass
     if not from_cache:
         t5 = time.perf_counter()
+        # 🔴 熔断只短路「要调模型」的这半段：缓存命中与指标优先（`metric_first_sql`）
+        # 都不经过模型，照旧可用；⛔ 别把闸门提到 `if not from_cache` 之外。
+        if not metric_first_sql and not _breaker.allow("llm", tenant_id):
+            _bm_breaker_rejected("llm")
+            _sec = _breaker.retry_after("llm", tenant_id)
+            logger.warning(f"[{request_id}] Step 5/8 — 模型调用被熔断短路（约 {_sec}s 后恢复试探）")
+            raise HTTPException(status_code=503, detail=_breaker.open_message("llm", _sec))
         if metric_first_sql:
             # 指标优先：不烧 token、SQL 由口径决定 ⇒ 同一指标问几次都逐字一致。
             # 复用既有 `llm` 阶段名（`mode: "metric"`）——⛔ 别新加 stage：
@@ -990,14 +1014,14 @@ async def run_pipeline(
         elif is_edit:
             _think("生成 SQL：编辑模式，基于上一轮 SQL 修改…", "5")
             logger.info(f"[{request_id}] Step 5/8 — 迭代编辑 SQL 生成 (model={settings.sql_gen_model})")
-            candidate_results = [await engine.generate_sql(
+            candidate_results = [await _llm_call(tenant_id, engine.generate_sql(
                 question=effective_question, schema_prompt=schema_prompt,
                 fewshot_prompt=fewshot_prompt, dialect=req.dialect,
                 conversation_history=conv_history,
                 system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
                 temperature=0, last_sql=last_sql,
                 on_chunk=_mk_llm_delta_cb("generate", "5", 0),
-            )]
+            ))]
             total_tokens = candidate_results[0].tokens_used or 0
             _emit({"stage": "llm", "status": "done",
                    "tokens": total_tokens, "model": candidate_results[0].model or engine.model,
@@ -1011,7 +1035,7 @@ async def run_pipeline(
             temps = [0.0, 0.5, 0.8][:max(1, min(settings.sql_gen_candidates, 5))]
             _think(f"生成 SQL（{len(temps)} 路并行不同温度，取最优）…", "5")
             logger.info(f"[{request_id}] Step 5/8 — 多候选 SQL 生成开始 ({len(temps)}-way parallel，实际模型见后续 [model_pool]/[cost] 命中日志)")
-            candidate_results = await asyncio.gather(*[
+            candidate_results = await _llm_call(tenant_id, asyncio.gather(*[
                 engine.generate_sql(question=effective_question, schema_prompt=schema_prompt,
                     fewshot_prompt=fewshot_prompt, dialect=req.dialect,
                     conversation_history=conv_history,
@@ -1019,7 +1043,7 @@ async def run_pipeline(
                     temperature=temp,
                     on_chunk=_mk_llm_delta_cb("generate", "5", i))
                 for i, temp in enumerate(temps)
-            ])
+            ]))
             total_tokens = sum(r.tokens_used for r in candidate_results if r.tokens_used)
             _emit({"stage": "llm", "status": "done",
                    "tokens": total_tokens, "model": candidate_results[0].model or engine.model,
@@ -1093,12 +1117,12 @@ async def run_pipeline(
         validation = validator.validate_syntax(gen_result.sql)
         if not validation.is_valid:
             logger.info(f"[{request_id}] Step 6/8 — DML 语法错误，尝试修复")
-            fix_result = await engine.fix_sql(
+            fix_result = await _llm_call(tenant_id, engine.fix_sql(
                 sql=gen_result.sql,
                 error_message="; ".join(validation.errors),
                 schema_prompt=_build_fix_schema(gen_result.sql, tenant_id, schema_prompt, datasource_id, db_name, db_names),
                 on_chunk=_mk_llm_delta_cb("fix", "6", 0),
-            )
+            ))
             if fix_result.sql and fix_result.sql != gen_result.sql:
                 gen_result = fix_result
                 validation = validator.validate_syntax(gen_result.sql)
@@ -1279,10 +1303,26 @@ async def run_pipeline(
         _emit({"stage": "execution", "status": "skipped", "reason": "dml_detected"})
         logger.info(f"[{request_id}] Step 7/8 — DML 跳过自动执行，等待确认/审批")
 
+    # 7b0. 链路熔断（O-15）：连续执行失败 ⇒ 短暂短路，别再让用户白等一次超时。
+    # 🔴 只短路**执行**这一段：schema/生成/校验/解读照旧；半开期间只放一个试探。
+    _exec_key = f"{tenant_id}|{datasource_id or '-'}"
+    _exec_allowed = True
+    if (req.execute and gen_result.sql and not validation_errors and not is_dml
+            and not _breaker.allow("execution", _exec_key)):
+        _exec_allowed = False
+        _bm_breaker_rejected("execution")
+        exec_err = _breaker.open_message(
+            "execution", _breaker.retry_after("execution", _exec_key))
+        _emit({"stage": "execution", "status": "error", "error": exec_err,
+               "reason": "breaker_open"})
+        logger.warning(f"[{request_id}] Step 7/8 — 执行被熔断短路: {exec_err}")
+
     # 7b. 执行 SQL
     asof_note = ""
     _asof_shadows: list[str] = []
-    if req.execute and gen_result.sql and not validation_errors and not is_dml:
+    if not _exec_allowed:
+        pass  # 熔断事件已发过 —— ⛔ 别落到下面的 skipped 分支把它覆盖掉
+    elif req.execute and gen_result.sql and not validation_errors and not is_dml:
         logger.info(f"[{request_id}] Step 7/8 — 执行 SQL 开始")
         executor = get_executor(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
         # 行级权限的注入结果（Step 6.9 算好）；没注入时原样返回
@@ -1312,6 +1352,7 @@ async def run_pipeline(
         executed = True
         if exec_result.success:
             _bm_execution(tenant_id, "ok")
+            _breaker.mark_success("execution", _exec_key)
             columns = exec_result.columns
             rows_data = []
             for r in exec_result.rows:
@@ -1379,6 +1420,9 @@ async def run_pipeline(
                 # 只能去翻日志，而审计页才是管理员会看的地方）。
                 cost_guard_info = exec_result.cost_guard or None
                 exec_err = translate(exec_result.error, context="db")
+                # 🔴 成本防护拦截、DML 待审批**都不是数据库出错** ⇒ ⛔ 不计进熔断。
+                if cost_guard_info is None:
+                    _breaker.mark_failure("execution", _exec_key)
                 _bm_execution(tenant_id, "error")  # 校验通过但执行失败 = 验证器假阳
                 _emit({"stage": "execution", "status": "error", "error": exec_err})
                 logger.warning(f"[{request_id}] Step 7/8 — 执行失败: {exec_err}")

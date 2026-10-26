@@ -13,6 +13,8 @@
   method ∈ {rule, llm}
 - nl2sql_executions_total{outcome}     Step 7 执行结果
   outcome ∈ {ok, error}；error 即「校验通过但执行失败」= 验证器假阳
+- nl2sql_breaker_open_total{leg}       链路熔断**跳闸次数**（每次跳闸 +1，不是当前状态；leg ∈ {llm, execution}）
+- nl2sql_breaker_rejected_total{leg}   被熔断**短路**、没有真正发出的调用次数（用户看到的"稍后重试"）
 
 三个派生比率 Gauge（BUSINESS_METRICS_RATE_WINDOW_SECONDS 秒滑窗，scrape 时实时算）：
 - nl2sql_cache_hit_rate{tenant_id}      = 命中 / 全部缓存查询
@@ -84,6 +86,22 @@ _EXECUTIONS = _metric(
     Counter,
 )
 
+# 🔴 熔断指标**不带 tenant_id**：leg 只有两个取值，加租户就是「租户 × 腿」基数；
+# 谁被熔断了看日志（`[nl2sql] leg=... key=...`）与 `/metrics` 的计数就够。
+# ⛔ 数据源 id / 表名更不许进 label。
+_BREAKER_OPEN = _metric(
+    "nl2sql_breaker_open_total",
+    "查询链路熔断跳闸次数（leg ∈ {llm, execution}）",
+    ("leg",),
+    Counter,
+)
+_BREAKER_REJECTED = _metric(
+    "nl2sql_breaker_rejected_total",
+    "被熔断短路、没有真正发出的调用次数（leg ∈ {llm, execution}）",
+    ("leg",),
+    Counter,
+)
+
 _SEEN_TENANTS: set[str] = set()  # 出现过的租户（Collector 据此枚举 per-tenant 比率）
 
 
@@ -121,6 +139,18 @@ def execution(tenant_id: str, outcome: str) -> None:
     if _EXECUTIONS is not None:
         _SEEN_TENANTS.add(tenant_id)
         _EXECUTIONS.labels(tenant_id, outcome).inc()
+
+
+def breaker_open(leg: str) -> None:
+    """记录一次链路熔断**跳闸**（leg ∈ {llm, execution}）。⛔ 不记租户/数据源。"""
+    if _BREAKER_OPEN is not None:
+        _BREAKER_OPEN.labels(leg).inc()
+
+
+def breaker_rejected(leg: str) -> None:
+    """记录一次被熔断**短路**的调用（没有真正发出）。"""
+    if _BREAKER_REJECTED is not None:
+        _BREAKER_REJECTED.labels(leg).inc()
 
 
 # ── 耗时 / token（B6：阶段时长与请求时长 Histogram + LLM token Counter）──

@@ -893,6 +893,12 @@ class Settings(BaseSettings):
     sql_fix_timeout: float = 45.0       # 单次 LLM 修复超时上限（s），超时放弃修复明确报错，避免"看似卡死"的静默等待
     sql_fix_enabled: bool = True        # 校验失败后是否允许「LLM 修复」（关 = 只做规则表名修复，⛔ 不是熔断）
     sql_fix_max_retries: int = 1        # 单次请求最多几轮 LLM 修复（1 = 与历史行为逐字节一致；0 等价于关）
+    # ── 链路熔断（O-15）：连续失败自动短路，冷却后半开只放一个试探 ──
+    # ⚠️ 这不是 sql_fix_enabled 那种「人按的开关」；默认 5 次/60 秒 = 只有已经连续坏掉时
+    #    才会提前短路，正常路径逐字节不变。
+    nl2sql_breaker_enabled: bool = True      # 查询链路熔断总开关（关=每次照旧各失败一次）
+    nl2sql_breaker_failures: int = 5         # 连续几次失败后跳闸（llm / execution 各自计数）
+    nl2sql_breaker_cooldown: float = 60.0    # 跳闸冷却秒数，到期后半开只放一个试探
     upload_max_batch: int = 20          # 知识库上传单批最大文件数（文件/文件夹模式共用，.env UPLOAD_MAX_BATCH）
     sse_rows_cap: int = 500             # SSE 流式响应行数截断
     extraction_raw_response_limit: int = 5000  # 智能提取结果保存的模型原始输出最大字符数；空或 0 = 不截断（.env EXTRACTION_RAW_RESPONSE_LIMIT）
