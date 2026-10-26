@@ -618,6 +618,11 @@ class SemanticRelationUpdate(BaseModel):
     description: str | None = None
 
 
+class SemanticRevisionReview(BaseModel):
+    """审核 / 回滚的请求体。驳回时 `note` **必填**（路由层转 400，业务层不 import fastapi）。"""
+    note: str = ""
+
+
 # ---- Admin ----
 
 class AdminCreateUserRequest(BaseModel):

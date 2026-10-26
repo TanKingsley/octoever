@@ -20,7 +20,7 @@ from ..fewshot.store import FewShotExample, FewShotStore
 from ..llm.base import GenerationResult
 from ..llm.langchain_agent import LangChainSQLAgent
 from ..auth import create_token, UserStore
-from ..utils.permissions import require_permission
+from ..utils.permissions import get_role_level, require_permission
 from .deps import (
     get_tenant, fix_llm_json, insight_to_text,
     get_connector, get_executor, get_validator, get_engine,
@@ -42,7 +42,7 @@ from .schemas import (
     PromptTemplateCreate, PromptTemplateOut, PromptTemplateUpdate, PromptVariablesOut,
     SemanticTermCreate, SemanticTermUpdate,
     SemanticMetricCreate, SemanticMetricUpdate,
-    SemanticRelationCreate, SemanticRelationUpdate,
+    SemanticRelationCreate, SemanticRelationUpdate, SemanticRevisionReview,
     SQLResult, SchemaInfo,
     TrainBatchRequest, TrainExampleRequest,
 )
@@ -359,28 +359,119 @@ async def import_semantic(request: Request, file: UploadFile = File(...), previe
     if preview:
         return {"status": "preview", **report}
 
+    from ..semantic import revisions as R
+
+    # 整批共用一个 batch_id（判据⑨）：审核列表可以按批展示/整批处理。
+    # 🔴 冲突行**不在这里**（`plan_import` 已把它们排除出 decisions）⇒ 它们连
+    # revision 都不生成：审核列表里混进「注定通不过的草稿」等于让人白审。
+    batch_id = R.new_batch_id()
+    actor = request.scope.get("username", "")
+    level = _actor_level(request)
     imported = {"terms": 0, "metrics": 0}
+    pending = 0
     for item in decisions:
-        if item["kind"] == "terms":
-            store.add_term(item["name"], aliases=item.get("aliases", ""),
-                           definition=item.get("definition", ""),
-                           sql_fragment=item.get("sql_fragment", ""),
-                           category=item.get("category", ""), tags=item.get("tags", ""))
-        else:
-            store.add_metric(item["name"], aliases=item.get("aliases", ""),
-                             expr=item.get("expr", ""), default_table=item.get("default_table", ""),
-                             default_filter=item.get("default_filter", ""),
-                             format=item.get("format", ""), target=item.get("target", ""),
-                             category=item.get("category", ""), definition=item.get("definition", ""),
-                             published=item.get("published", True),
-                             visible_roles=item.get("visible_roles") or [])
+        kind = "term" if item["kind"] == "terms" else "metric"
+        rev = R.submit_change(
+            store, kind=kind, entity_id=R.new_entity_id(), action="create",
+            payload=R.full_payload(kind, item), actor=actor, actor_level=level,
+            source="import", note="导入", batch_id=batch_id,
+        )
+        if rev["status"] == R.PENDING:
+            pending += 1
         imported[item["kind"]] += 1
     action = (f"导入语义层: 新增 术语={imported['terms']} 指标={imported['metrics']}；"
-              f"同名跳过 {sum(report['skip'].values())}；冲突 {len(report['conflicts'])}；"
-              f"悬挂 {len(report['dangling'])}")
+              f"待审核 {pending}；同名跳过 {sum(report['skip'].values())}；"
+              f"冲突 {len(report['conflicts'])}；悬挂 {len(report['dangling'])}")
     audit_action(request, "语义层配置", action)
     logger.info(action)
-    return {"status": "ok", "imported": imported, "skipped": report["skip"], **report}
+    return {"status": "ok", "imported": imported, "pending": pending,
+            "batch_id": batch_id, "skipped": report["skip"], **report}
+
+# ---- 变更记录（O-7 草稿/审核 + O-8 快照/回滚） ----
+#
+# ⚠️ 端点前缀留在 `/semantic/` 下（⛔ 不新开一级），否则模块开关关掉时它还在。
+# 响应里的 `payload` / `before` **原样**回给前端做改前改后对比；⛔ 后端不拼人话 diff。
+
+@router.get("/semantic/revisions")
+async def list_semantic_revisions(request: Request, kind: str = "", entity_id: str = ""):
+    """某条目的版本列表（含 pending / rejected），按 id 倒序。"""
+    require_permission(request, "semantic")
+    from ..semantic import revisions as R
+
+    if not kind or not entity_id:
+        raise HTTPException(status_code=400, detail="需要 kind 与 entity_id")
+    if kind not in R.KINDS:
+        raise HTTPException(status_code=400, detail="kind 只能是 term / metric / relation")
+    tenant = get_tenant(request)
+    rows = R.list_revisions(tenant, kind, entity_id)
+    for r in rows:
+        r["version"] = R.version_of(tenant, kind, entity_id, r["id"])
+    return {"items": rows, "total": len(rows)}
+
+
+@router.get("/semantic/revisions/pending")
+async def pending_semantic_revisions(request: Request):
+    """待审列表。附 `current`（正式表当前值）—— 前端据此画「改前 → 改后」。"""
+    require_permission(request, "semantic_review")
+    from ..semantic import revisions as R
+
+    tenant = get_tenant(request)
+    rows = R.pending_revisions(tenant)
+    for r in rows:
+        r["current"] = R.current_snapshot(r["entity_kind"], r["entity_id"], tenant)
+    return {"items": rows, "total": len(rows)}
+
+
+@router.post("/semantic/revisions/{rev_id}/approve")
+async def approve_semantic_revision(rev_id: int, request: Request):
+    require_permission(request, "semantic_review")
+    from ..semantic import revisions as R
+    from ..semantic.store import get_semantic_store
+
+    store = get_semantic_store(get_tenant(request))
+    try:
+        out = R.approve(store, rev_id, reviewer=request.scope.get("username", ""))
+    except R.RevisionError as e:
+        _rev_http(e)
+    audit_action(request, "语义层配置",
+                 f"审核通过: {out['entity_kind']} {out['entity_id']} {out['action']}；"
+                 f"{R.diff_summary(out['entity_kind'], out.get('before'), out.get('payload'))}")
+    return {"status": "ok", "revision": out}
+
+
+@router.post("/semantic/revisions/{rev_id}/reject")
+async def reject_semantic_revision(rev_id: int, req: SemanticRevisionReview, request: Request):
+    require_permission(request, "semantic_review")
+    from ..semantic import revisions as R
+
+    try:
+        out = R.reject(rev_id, reviewer=request.scope.get("username", ""),
+                       note=req.note, tenant_id=get_tenant(request))
+    except R.RevisionError as e:
+        _rev_http(e)
+    audit_action(request, "语义层配置",
+                 f"审核驳回: {out['entity_kind']} {out['entity_id']}；理由: {req.note}")
+    return {"status": "ok", "revision": out}
+
+
+@router.post("/semantic/revisions/{rev_id}/rollback")
+async def rollback_semantic_revision(rev_id: int, req: SemanticRevisionReview, request: Request):
+    """回滚 = **追加**一条新 revision（review 开则同样进待审）。"""
+    require_permission(request, "semantic")
+    from ..semantic import revisions as R
+    from ..semantic.store import get_semantic_store
+
+    store = get_semantic_store(get_tenant(request))
+    try:
+        out = R.rollback_to(store, rev_id, actor=request.scope.get("username", ""),
+                            actor_level=_actor_level(request), note=req.note)
+    except R.RevisionError as e:
+        _rev_http(e)
+    audit_action(request, "语义层配置",
+                 f"回滚: {out['entity_kind']} {out['entity_id']} → "
+                 f"{out.get('note', '')}（{out['status']}）")
+    return {"status": "ok", "pending": out["status"] == "pending", "revision": out}
+
 
 @router.post("/semantic/presets/{name}")
 async def import_preset(name: str, request: Request):
@@ -479,6 +570,73 @@ async def auto_discover_relations(request: Request):
               request.client.host if request.client else "")
     return {"status": "ok", "discovered": discovered, "note": f"已从 {len(tables)} 张表中发现 {discovered} 条新关联"}
 
+def _actor_level(request: Request) -> int:
+    """当前用户角色级别（`>=100` ⇒ 自己提交的改动直接 approved，但仍记 revision）。"""
+    return get_role_level(request.scope.get("role", "") or "")
+
+
+def _submit_change(request: Request, store, *, kind: str, entity_id: str, action: str,
+                   payload: dict, note: str = "") -> dict:
+    """**三条写路径的唯一入口**（编辑 / 导入 / 回滚之外的两个走这里）。
+
+    review 关 ⇒ 与今天完全一样地写正式表（外加一条历史）；review 开 ⇒ 只进待审。
+    异常在这里翻成 HTTP（业务层不 import fastapi，测试可直接断言异常类型）。
+    """
+    from ..semantic import revisions as R
+
+    try:
+        return R.submit_change(
+            store, kind=kind, entity_id=entity_id, action=action, payload=payload,
+            actor=request.scope.get("username", ""), actor_level=_actor_level(request),
+            source="ui", note=note,
+        )
+    except R.RevisionStale as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except R.RevisionNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+
+
+def _respond_item(existing: dict | None, kind: str, entity_id: str, payload: dict,
+                  rev: dict) -> dict:
+    """写接口的响应：**形状与旧版一致**（对象本身），另加 `revision` / `pending`。
+
+    ⚠️ review 开时返回的是**正式表当前值**（= `rev.before`），不是刚提交的新值 ——
+    否则界面会把一条还没批的改动显示成已生效（判据①在响应层的对应面）。
+    """
+    from ..semantic import revisions as R
+
+    d = dict(existing or {
+        "id": entity_id,
+        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "pack_id": "", "pack_version": "",
+    })
+    effective = payload if rev.get("status") == R.APPROVED else (rev.get("before") or payload)
+    for k in R._FIELDS[kind]:
+        if k in effective:
+            d[k] = effective[k]
+    # 响应形状与旧版逐字一致：`owner` / `version` 在库里是 NULL，但**接口一直回空串**
+    # （`Metric.owner: str = ""`）。改成 null 会让老前端把「清除」渲染成 "None"。
+    for k in R._EMPTY_AS_NULL:
+        if d.get(k) is None:
+            d[k] = ""
+    d["revision"] = rev
+    d["pending"] = rev.get("status") == R.PENDING
+    return d
+
+
+def _rev_http(e: Exception) -> None:
+    """业务异常 → HTTP。**抛出**（调用点写法是 `except ...: _rev_http(e)`）。"""
+    from ..semantic import revisions as R
+
+    if isinstance(e, R.RevisionNoteRequired):
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if isinstance(e, R.RevisionNotFound):
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    if isinstance(e, R.RevisionStale):
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    raise HTTPException(status_code=409, detail=str(e)) from e
+
+
 def _reject_conflict(store, name, aliases, exclude_id: str | None = None) -> None:
     """名字 / 别名撞了别的条目 ⇒ 409（O-10#2）。
 
@@ -495,120 +653,147 @@ def _reject_conflict(store, name, aliases, exclude_id: str | None = None) -> Non
 @router.post("/semantic/terms")
 async def create_term(req: SemanticTermCreate, request: Request):
     require_permission(request, "semantic")
+    from ..semantic import revisions as R
     from ..semantic.store import get_semantic_store
     _store = get_semantic_store(get_tenant(request))
     _reject_conflict(_store, req.name, req.aliases)
-    t = _store.add_term(req.name, **req.model_dump(exclude={"name"}))
-    from ..utils.audit_log import audit
-    audit(request.scope.get("username", ""), "语义层配置", f"创建术语: {req.name}",
-          request.client.host if request.client else "")
-    return t.to_dict()
+    # 🔴 id 在**提交时**就固定（判据⑩）：待审通过后正式行必须用同一个 id，
+    # 否则「这条待审」与「那条正式行」对不上，版本列表也断。
+    eid = R.new_entity_id()
+    payload = R.full_payload("term", req.model_dump())
+    rev = _submit_change(request, _store, kind="term", entity_id=eid,
+                         action="create", payload=payload, note=req.name)
+    audit_action(request, "语义层配置", f"创建术语: {req.name}（{rev['status']}，id={eid}）")
+    return _respond_item(None, "term", eid, payload, rev)
 
 @router.put("/semantic/terms/{tid}")
 async def update_term(tid: str, req: SemanticTermUpdate, request: Request):
     require_permission(request, "semantic")
+    from ..semantic import revisions as R
     from ..semantic.store import get_semantic_store
     _store = get_semantic_store(get_tenant(request))
     _payload = req.model_dump(exclude_none=True)
+    _old = next((t for t in _store.terms if t.id == tid), None)
+    _current = R.current_snapshot("term", tid, get_tenant(request))
+    if _current is None:
+        raise HTTPException(status_code=404, detail="术语不存在")
     if "name" in _payload or "aliases" in _payload:
         # 只改了一半也要拿两边的值拼出最终形状再判（PUT 里 name 缺省 = 沿用旧的）
-        _old = next((t for t in _store.terms if t.id == tid), None)
         _reject_conflict(_store,
                          _payload.get("name", getattr(_old, "name", "") if _old else ""),
                          _payload.get("aliases", getattr(_old, "aliases", "") if _old else ""),
                          exclude_id=tid)
-    t = _store.update_term(tid, **_payload)
-    if t:
-        from ..utils.audit_log import audit
-        audit(request.scope.get("username", ""), "语义层配置", f"更新术语: {t.name} (id={tid})",
-              request.client.host if request.client else "")
-        return t.to_dict()
-    raise HTTPException(status_code=404, detail="术语不存在")
+    # PUT 语义 = 没传的字段不改 ⇒ 目标全量 = 当前值 + 本次改动
+    payload = R.full_payload("term", {**_current, **_payload})
+    rev = _submit_change(request, _store, kind="term", entity_id=tid,
+                         action="update", payload=payload)
+    audit_action(request, "语义层配置",
+                 f"更新术语: {payload['name']} (id={tid}, {rev['status']})；"
+                 f"{R.diff_summary('term', rev.get('before'), payload)}")
+    return _respond_item(_old.to_dict() if _old else None, "term", tid, payload, rev)
 
 @router.delete("/semantic/terms/{tid}")
 async def delete_term(tid: str, request: Request):
     require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
-    if get_semantic_store(get_tenant(request)).delete_term(tid):
-        from ..utils.audit_log import audit
-        audit(request.scope.get("username", ""), "语义层配置", f"删除术语: id={tid}",
-              request.client.host if request.client else "")
-        return {"status": "ok"}
-    raise HTTPException(status_code=404, detail="术语不存在")
+    _store = get_semantic_store(get_tenant(request))
+    rev = _submit_change(request, _store, kind="term", entity_id=tid,
+                         action="delete", payload={})
+    audit_action(request, "语义层配置", f"删除术语: id={tid}（{rev['status']}）")
+    return {"status": "ok", "pending": rev["status"] == "pending", "revision": rev}
 
 @router.post("/semantic/metrics")
 async def create_metric(req: SemanticMetricCreate, request: Request):
     require_permission(request, "semantic")
+    from ..semantic import revisions as R
     from ..semantic.store import get_semantic_store
     _store = get_semantic_store(get_tenant(request))
     _reject_conflict(_store, req.name, req.aliases)
-    m = _store.add_metric(req.name, **req.model_dump(exclude={"name"}))
-    from ..utils.audit_log import audit
-    audit(request.scope.get("username", ""), "语义层配置", f"创建指标: {req.name}",
-          request.client.host if request.client else "")
-    return m.to_dict()
+    eid = R.new_entity_id()
+    payload = R.full_payload("metric", req.model_dump())
+    rev = _submit_change(request, _store, kind="metric", entity_id=eid,
+                         action="create", payload=payload, note=req.name)
+    audit_action(request, "语义层配置", f"创建指标: {req.name}（{rev['status']}，id={eid}）")
+    return _respond_item(None, "metric", eid, payload, rev)
 
 @router.put("/semantic/metrics/{mid}")
 async def update_metric(mid: str, req: SemanticMetricUpdate, request: Request):
     require_permission(request, "semantic")
+    from ..semantic import revisions as R
     from ..semantic.store import get_semantic_store
     _store = get_semantic_store(get_tenant(request))
     _payload = req.model_dump(exclude_none=True)
+    _old = next((m for m in _store.metrics if m.id == mid), None)
+    _current = R.current_snapshot("metric", mid, get_tenant(request))
+    if _current is None:
+        raise HTTPException(status_code=404, detail="指标不存在")
     if "name" in _payload or "aliases" in _payload:
-        _old = next((m for m in _store.metrics if m.id == mid), None)
         _reject_conflict(_store,
                          _payload.get("name", getattr(_old, "name", "") if _old else ""),
                          _payload.get("aliases", getattr(_old, "aliases", "") if _old else ""),
                          exclude_id=mid)
-    m = _store.update_metric(mid, **_payload)
-    if m:
-        from ..utils.audit_log import audit
-        audit(request.scope.get("username", ""), "语义层配置", f"更新指标: {m.name} (id={mid})",
-              request.client.host if request.client else "")
-        return m.to_dict()
-    raise HTTPException(status_code=404, detail="指标不存在")
+    payload = R.full_payload("metric", {**_current, **_payload})
+    rev = _submit_change(request, _store, kind="metric", entity_id=mid,
+                         action="update", payload=payload)
+    audit_action(request, "语义层配置",
+                 f"更新指标: {payload['name']} (id={mid}, {rev['status']})；"
+                 f"{R.diff_summary('metric', rev.get('before'), payload)}")
+    return _respond_item(_old.to_dict() if _old else None, "metric", mid, payload, rev)
 
 @router.delete("/semantic/metrics/{mid}")
 async def delete_metric(mid: str, request: Request):
     require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
-    if get_semantic_store(get_tenant(request)).delete_metric(mid):
-        from ..utils.audit_log import audit
-        audit(request.scope.get("username", ""), "语义层配置", f"删除指标: id={mid}",
-              request.client.host if request.client else "")
-        return {"status": "ok"}
-    raise HTTPException(status_code=404, detail="指标不存在")
+    _store = get_semantic_store(get_tenant(request))
+    rev = _submit_change(request, _store, kind="metric", entity_id=mid,
+                         action="delete", payload={})
+    audit_action(request, "语义层配置", f"删除指标: id={mid}（{rev['status']}）")
+    return {"status": "ok", "pending": rev["status"] == "pending", "revision": rev}
 
 @router.post("/semantic/relations")
 async def create_relation(req: SemanticRelationCreate, request: Request):
     require_permission(request, "semantic")
+    from ..semantic import revisions as R
     from ..semantic.store import get_semantic_store
-    r = get_semantic_store(get_tenant(request)).add_relation(**req.model_dump())
-    from ..utils.audit_log import audit
-    audit(request.scope.get("username", ""), "语义层配置",
-          f"创建关联: {r.from_col} \u2192 {r.to_col}",
-          request.client.host if request.client else "")
-    return r.to_dict()
+    _store = get_semantic_store(get_tenant(request))
+    _store.ensure_loaded()
+    # 与 `add_relation` 同款去重：同一条 (from, to) 只留一行（重复导入预设包时关联成倍增长的旧坑）。
+    dup = next((r for r in _store.relations
+                if r.from_col == req.from_col and r.to_col == req.to_col), None)
+    if dup is not None:
+        return dup.to_dict()
+    eid = R.new_entity_id()
+    payload = R.full_payload("relation", req.model_dump())
+    rev = _submit_change(request, _store, kind="relation", entity_id=eid,
+                         action="create", payload=payload)
+    audit_action(request, "语义层配置",
+                 f"创建关联: {req.from_col} → {req.to_col}（{rev['status']}，id={eid}）")
+    return _respond_item(None, "relation", eid, payload, rev)
 
 @router.put("/semantic/relations/{rid}")
 async def update_relation(rid: str, req: SemanticRelationUpdate, request: Request):
     require_permission(request, "semantic")
+    from ..semantic import revisions as R
     from ..semantic.store import get_semantic_store
-    r = get_semantic_store(get_tenant(request)).update_relation(rid, **req.model_dump(exclude_none=True))
-    if r:
-        from ..utils.audit_log import audit
-        audit(request.scope.get("username", ""), "语义层配置", f"更新关联: id={rid}",
-              request.client.host if request.client else "")
-        return r.to_dict()
-    raise HTTPException(status_code=404, detail="关联不存在")
+    _store = get_semantic_store(get_tenant(request))
+    _old = next((r for r in _store.relations if r.id == rid), None)
+    _current = R.current_snapshot("relation", rid, get_tenant(request))
+    if _current is None:
+        raise HTTPException(status_code=404, detail="关联不存在")
+    payload = R.full_payload("relation", {**_current, **req.model_dump(exclude_none=True)})
+    rev = _submit_change(request, _store, kind="relation", entity_id=rid,
+                         action="update", payload=payload)
+    audit_action(request, "语义层配置",
+                 f"更新关联: id={rid}（{rev['status']}）；"
+                 f"{R.diff_summary('relation', rev.get('before'), payload)}")
+    return _respond_item(_old.to_dict() if _old else None, "relation", rid, payload, rev)
 
 @router.delete("/semantic/relations/{rid}")
 async def delete_relation(rid: str, request: Request):
     require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
-    if get_semantic_store(get_tenant(request)).delete_relation(rid):
-        from ..utils.audit_log import audit
-        audit(request.scope.get("username", ""), "语义层配置", f"删除关联: id={rid}",
-              request.client.host if request.client else "")
-        return {"status": "ok"}
-    raise HTTPException(status_code=404, detail="关联不存在")
+    _store = get_semantic_store(get_tenant(request))
+    rev = _submit_change(request, _store, kind="relation", entity_id=rid,
+                         action="delete", payload={})
+    audit_action(request, "语义层配置", f"删除关联: id={rid}（{rev['status']}）")
+    return {"status": "ok", "pending": rev["status"] == "pending", "revision": rev}

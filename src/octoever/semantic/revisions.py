@@ -294,6 +294,54 @@ def version_of(tenant_id: str, kind: str, entity_id: str, revision_id: int) -> i
         session.close()
 
 
+def full_payload(kind: str, values: dict) -> dict:
+    """把「用户提交的字段」补成**目标全量**（缺的键用该类型的默认值）。
+
+    ⚠️ 路由层拿到的是 `exclude_none=True` 的**部分**字段（PUT 语义 = 没传的不改），
+    而 revision 的 `payload` 必须是**全量**（判据③：落地要能表达「把某列清空」）。
+    更新路径应传 `{**当前值, **本次改动}`；新建路径直接传表单值。
+    """
+    _check_kind(kind)
+    defaults = {"published": True}
+    out = {k: _norm(kind, k, defaults.get(k)) for k in _FIELDS[kind]}
+    out.update({k: _norm(kind, k, v) for k, v in (values or {}).items() if k in _FIELDS[kind]})
+    return out
+
+
+#: 审计文案里的字段显示名。⚠️ 只影响**审计日志**，⛔ 不改 payload 的键（键是契约）。
+_FIELD_LABELS = {
+    "name": "名称", "aliases": "别名", "definition": "定义", "sql_fragment": "SQL片段",
+    "tags": "标签", "category": "分组", "expr": "表达式", "default_table": "默认表",
+    "default_filter": "默认过滤", "time_column": "时间列", "group_columns": "分组列",
+    "format": "格式", "target": "目标值", "published": "发布", "visible_roles": "可见角色",
+    "owner": "负责人", "version": "口径版本", "from_col": "起点列", "to_col": "终点列",
+    "join_type": "关联方式", "description": "说明",
+}
+
+
+def _short(value, limit: int = 60) -> str:
+    s = "" if value is None else str(value)
+    return s if len(s) <= limit else s[:limit] + "…"
+
+
+def diff_summary(kind: str, before: dict | None, payload: dict | None, *, limit: int = 600) -> str:
+    """人话「改了什么」= 逐字段 旧 → 新。
+
+    ⚠️ 只给**审计日志**用（`audit_log.detail` 是 Text，不限长）。⛔ 不塞进接口响应：
+    前端已有字段级并对，后端拼的文案改一次就要回归一次（设计稿 §5 响应形状）。
+    """
+    before = before or {}
+    payload = payload or {}
+    parts = []
+    for k in _FIELDS[kind]:
+        old = _norm(kind, k, before.get(k))
+        new = _norm(kind, k, payload.get(k))
+        if old != new:
+            parts.append(f"{_FIELD_LABELS.get(k, k)}: {_short(old)} → {_short(new)}")
+    text = "；".join(parts)
+    return text[:limit] + ("…" if len(text) > limit else "")
+
+
 def _check_kind(kind: str) -> None:
     if kind not in KINDS:
         raise ValueError(f"未知实体类型: {kind}")
