@@ -56,13 +56,17 @@
   --font-mono: 'SF Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
 }
 [data-theme="dark"] {
-  --c-bg: #0f1117; --c-surface: #1a1d27; --c-surface-alt: #22262f;
-  --c-border: #232834; --c-border-light: #1e232d;
+  /* 🔴 2026-10-27 深色底**统一到门户深蓝**（app.css 的 #0c1929 / #132238 / #152640），
+     与 agent.css 同批同值 —— 此前两份都是中性近黑 #0f1117，和门户并排就是「模块发黑、门户发蓝」。
+     边框同 agent.css：保原明度差、只换色相（#232834→#1b2a40，压在卡面上仍 ≈1.1:1）。 */
+  --c-bg: #0c1929; --c-surface: #132238; --c-surface-alt: #152640;
+  --c-border: #1b2a40; --c-border-light: #1a283c;
   --c-text: #e6e8ec; --c-text-secondary: #9499a6; --c-text-muted: #8b90a0;
   --c-accent-light: #1e2440;
   /* ☝️ 这几行是 2026-09-27 跟着 agent.css 来的：深 muted 从 #6b7080 提亮到 #8b90a0
      （原值对 --c-surface 只有 3.41:1，11px 小字满屏都用它）；深 accent 提亮成
-     #93a5fb —— 它当文字对 --c-surface 从 3.93:1 到 7.22:1，而当底配 --c-on-accent
+     #93a5fb —— 它当文字对 --c-surface 从 3.93:1 到 6.9:1（2026-10-27 底色改 #132238 后重算；
+     原中性近黑 #1a1d27 上是 7.22:1），而当底配 --c-on-accent
      的深字是 8.10:1（原先配白字只有 2.98:1，提亮后白字**必须**换成深字）。
      ⚠️ 深 accent **不能取 #818cf8** —— 那是上面 logo 那条内联渐变的第二段
      （`linear-gradient(135deg,var(--c-accent),#818cf8)`），同值会让深色下的 logo 塌成纯色。
@@ -71,16 +75,20 @@
   --c-accent: #93a5fb; --c-accent-hover: #a5b4fc; --c-on-accent: #0f1117;
   /* 上面那批「写死浅色」的底在深色下的取值（与 --c-surface / --c-surface-alt / --c-border 同族，
      只差一到两档明度，保证深色下仍是同一套灰阶，不是另起一套配色）。 */
-  --c-head-bg: #1e222c; --c-row-alt: #1c202a; --c-row-hover: #1b2b3f;
-  --c-pane: #1a1d27; --c-pane-alt: #171a22; --c-empty-bg: #171a22;
-  --c-btn-bg: #22262f; --c-btn-bg-hover: #2a2f3a; --c-btn-border: #2b3140; --c-btn-text: #e6e8ec;
-  --c-code-bg: #22262f; --c-mark-bg: #4d3c11; --c-danger-soft: #3b1b1d;
-  --c-hover-soft: #232834; --c-hover-accent: #1e2440;
-  /* 深色下这层洗色要**只比背景亮一点点**（bg=#0f1117）：太大就成"顶部打光"，太小等于没有。 */
-  --c-header-wash: #161a24;
+  /* ☝️ 明度差是**逐个对齐旧值**算的（对卡面 #132238）：表头 1.07 / 斑马 1.05 /
+     悬停行 1.22 / 按钮底 1.13 / 按钮悬停 1.31（旧那套 1.06 / 1.03 / 1.17 / 1.11 / 1.25）。
+     ⛔ 斑马别取和卡面几乎同色的蓝（如 #132138 = 1.01）—— 换色相时只顾"都是深蓝"就会
+     把斑马纹调没，而浅色值一个字没动、看不出哪里坏。 */
+  --c-head-bg: #17283e; --c-row-alt: #16263a; --c-row-hover: #17324e;
+  --c-pane: #132238; --c-pane-alt: #101f30; --c-empty-bg: #101f30;
+  --c-btn-bg: #1a2c42; --c-btn-bg-hover: #21374f; --c-btn-border: #243a52; --c-btn-text: #e6e8ec;
+  --c-code-bg: #1a2c42; --c-mark-bg: #4d3c11; --c-danger-soft: #3b1b1d;
+  --c-hover-soft: #1b2d43; --c-hover-accent: #1e2440;
+  /* 深色下这层洗色要**只比背景亮一点点**（bg=#0c1929）：太大就成"顶部打光"，太小等于没有。 */
+  --c-header-wash: #112235;
   /* 统计卡：深色下不用「浅色的深色版」而是**低饱和同色相**（底比 --c-surface 略亮/略染），
      数字色跟着提到高亮度一档 —— 浅卡深字 / 深卡浅字，两套必须成对改。 */
-  --c-card-neutral: linear-gradient(135deg,#181b23,#1b1f28);
+  --c-card-neutral: linear-gradient(135deg,#142138,#17263c);
   --c-card-blue: linear-gradient(135deg,#16202f,#182a44);
   --c-card-cyan: linear-gradient(135deg,#131f22,#16262a,#183034);
   --c-card-red: linear-gradient(135deg,#231a1c,#2a1e20);

@@ -111,7 +111,7 @@
      🔴 现在的形状：底 = **本文件自己的**四道语义 token 各混 `var(--c-surface)`；
      字 = `var(--c-text)`（**跟着主题翻**）：
      · 浅色下 `--c-surface` 是 `#fff` ⇒ 浅彩虹 + 深字；
-     · 深色下 `--c-surface` 是 `#1a1d27` ⇒ 深彩虹 + 亮字。
+     · 深色下 `--c-surface` 是 `#132238` ⇒ 深彩虹 + 亮字。
      **两条腿一起翻**，所以两个主题下都读得清 —— 这正是 `--c-avatar-user-*` 那段注释
      说的"底与字只要有一个跟主题走、另一个不走，那一对就配不上"。
 
@@ -145,8 +145,13 @@
   --font-mono: 'SF Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
 }
 [data-theme="dark"] {
-  --c-bg: #0f1117; --c-surface: #1a1d27; --c-surface-alt: #22262f;
-  --c-border: #232834; --c-border-light: #1e232d;
+  /* 🔴 2026-10-27 深色底**统一到门户那套深蓝**（`app.css` 的 #0c1929 / #132238 / #152640）。
+     此前这里是中性近黑 #0f1117 —— 与门户并排看就是「调度发黑、门户发蓝」，用户当场看出来了。
+     边框**没有**照抄门户的 #16283f/#12223a（那套边线比卡面还淡，本文件的滚动条/分隔线会更看不见），
+     而是保原有明度差、只把色相换成海军蓝：#1b2a40 压在 #132238 上是 1.10:1（旧值 #232834 对
+     #1a1d27 是 1.14:1，基本等效）。⛔ 两处改色必须**成对**改，只改 bg 不改 surface 会得到灰卡套蓝底。 */
+  --c-bg: #0c1929; --c-surface: #132238; --c-surface-alt: #152640;
+  --c-border: #1b2a40; --c-border-light: #1a283c;
   --c-text: #e6e8ec; --c-text-secondary: #9499a6; --c-text-muted: #8b90a0;
   /* ☝️ muted 从 #6b7080 提亮：原值对 --c-surface 只有 3.45:1，而 11px 小字满屏都用它。
      ✅ 2026-09-27：**浅色那份也改了** —— #9499a6 → #6b7080，对真实底色 --c-bg
@@ -155,7 +160,7 @@
      11px 小字大多坐在 --c-bg 上，最差值（2.68）才是该看的那个。 */
   --c-accent-light: #1e2440;
   /* 深色主色**提亮** —— 一个值双角色都达标：
-     当文字（对 --c-surface #1a1d27）7.22:1；当底（配 --c-on-accent 深字）8.10:1。
+     当文字（对 --c-surface #132238）6.9:1；当底（配 --c-on-accent 深字）8.10:1。
      ⛔ 别单独把它改回 #4f6ef7：#4f6ef7 在深色下当文字只有 3.93:1、配白字只有 2.98:1。
      🔴 **也别"顺手"改成 #818cf8** —— 那正是 `--grad-brand` 的第二段，两者同值会让
      深色下的品牌渐变**塌成一块纯色**（extraction.css 那条 logo 规则是内联渐变，
@@ -1205,7 +1210,7 @@ input,select,textarea,button{font-family:inherit}
    🔴 **对比度**：警示色文字现在坐在 `--c-surface`（卡底）上，而
    `tests/test_agent_css_scale.py` 的 `_AA_对` **没有**这一对 ⇒ 本批手算过：
    浅色 `#92610a` on `#fff` = 5.34:1、on `#f6f8fb` = 5.01:1；深色 `#fbbf24` on
-   `#1a1d27` = 10.07:1。三处都过 AA(4.5:1)。
+   `#132238` = 9.56:1。三处都过 AA(4.5:1)。
    ⚠️ 那个闸门**看不到**这一对 ⇒ 以后改 `--c-warning-text` 时它不会替你拦。 */
 .ext-title-note{margin-left:auto;display:inline-flex;align-items:center;gap:var(--space-2);
   font-size:13px;font-weight:400;line-height:1.75;color:var(--c-warning-text)}
@@ -1262,9 +1267,9 @@ input,select,textarea,button{font-family:inherit}
 
 /* 🔴 边线**不是** `--c-border`（第四十四批紧跟项第二步）。因为原来那条太淡了 ——
    实测（用 `tests/test_agent_css_scale.py` 自己的 `_resolve` 解出的真值）：
-   浅 `--c-border`(#e9edf2) 压在**白卡**上只有 **1.18:1**、深 `#232834` 压在 `#1a1d27` 上
-   **1.14:1** —— 约等于没有边线；卡与页面的分界全靠"卡面 vs `--c-bg`"那一点差
-   （浅 **1.06:1** / 深 **1.12:1**）⇒ 服务一多就"糊成一片"。
+   浅 `--c-border`(#e9edf2) 压在**白卡**上只有 **1.18:1**、深 `#1b2a40` 压在 `#132238` 上
+   **1.10:1** —— 约等于没有边线；卡与页面的分界全靠"卡面 vs `--c-bg`"那一点差
+   （浅 **1.06:1** / 深 **1.11:1**）⇒ 服务一多就"糊成一片"。
    🔴 现在的取法：把 `--c-text-muted` 掺进 `--c-border`（**同族色相** ⇒ 不会引入"第二种灰"）。
    `color-mix(… 70%, --c-text-muted)` ⇒ 浅 **#c3c8d0 = 1.68:1**、深 **#424754 = 1.81:1**。
    ⚠️ 上面四个数是**现算的**，⛔ 不是目测调的 —— 改这个百分比请照同一条算式重算
