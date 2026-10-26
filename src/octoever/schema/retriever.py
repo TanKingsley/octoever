@@ -302,7 +302,8 @@ class SchemaRetriever:
         return out
 
     async def retrieve(self, question: str, top_k: int = 5,
-                       expand_fk: bool = True, role: str | None = None) -> list[TableInfo]:
+                       expand_fk: bool = True, role: str | None = None, *,
+                       trace: dict | None = None) -> list[TableInfo]:
         """根据用户问题检索最相关的表（含外键扩展）。
 
         Args:
@@ -311,6 +312,9 @@ class SchemaRetriever:
             expand_fk: 是否自动扩展外键关联表（默认开）
             role: 列级权限角色。`None` = **不裁**（无身份上下文，行为与旧版一致）；
                   传 `""` = 最严（没传角色的调用点宁可少给一列）。
+            trace: 传一个 dict 进来 ⇒ 本函数把本次召回**选了什么**填进 `trace["tables"]`
+                   （表名 / 得分 / 来源 vector|fk）。⛔ **列名一律不进** —— 列级 ACL 的
+                   「模型看不见」是同一条纪律，日志面同样适用。
 
         ⚠️ 残余边界（v1 有意接受）：Chroma 里的向量是**全量列**建的，档位无法按角色
         重建 ⇒ 隐藏列仍可能把一张表**召回**进 top_k；本函数保证的是「精排与后续提示词
@@ -342,6 +346,15 @@ class SchemaRetriever:
             )
         logger.info(f"Retrieve: ChromaDB query done in {time.perf_counter()-t0:.1f}s, count={count}, got {len(results.get('metadatas',[[]])[0])} results")
 
+        # O-11：把每张表的余弦相似度留一份（集合是 `hnsw:space=cosine` ⇒ sim = 1 - distance）。
+        # 只用于观测，**不参与排序**（排序仍走下面的精排 / Chroma 原序）。
+        _sim_by_name: dict[str, float] = {}
+        _metas = (results.get("metadatas") or [[]])[0] or []
+        _dists = (results.get("distances") or [[]])[0] or []
+        for _m, _d in zip(_metas, _dists):
+            if _m and _m.get("table_name") is not None:
+                _sim_by_name.setdefault(_m["table_name"], max(0.0, min(1.0, 1.0 - float(_d))))
+
         tables: list[TableInfo] = []
         seen: set[str] = set()
 
@@ -372,6 +385,8 @@ class SchemaRetriever:
                 docs = [t.to_ddl() for t in tables]
                 # 异步精排：同步 httpx 版本曾阻塞事件循环（30s 超时窗口内所有查询排队）
                 scores = await self._reranker.aretank(question, docs)
+                # 精排分覆盖余弦相似度（两者都是「越高越相关」，同量纲不必换算）
+                _sim_by_name.update({t.qualified_name: float(s) for s, t in zip(scores, tables)})
                 tables = [t for _, t in sorted(zip(scores, tables), key=lambda x: -x[0])]
                 # 只保留高分表（至少保留 3 张，最多保留 top_k）
                 keep = max(3, top_k * 2 // 3)
@@ -379,6 +394,9 @@ class SchemaRetriever:
                 logger.info(f"Retrieve: Rerank done in {time.perf_counter()-t_rerank:.1f}s, kept {len(tables)}/{len(docs)} tables")
             except Exception as e:
                 logger.warning(f"Rerank failed, fallback to cosine: {e}")
+
+        # O-11：外键扩展之后再取一次集合，用来区分「向量召回」与「FK 补进来的」
+        _vector_names = {t.qualified_name for t in tables}
 
         # 外键扩展：顺藤摸瓜补上关联表，让 LLM 知道 JOIN 关系
         if expand_fk and tables:
@@ -411,10 +429,27 @@ class SchemaRetriever:
 
         # P2 诊断：完整召回表名落日志——排查「字段幻觉」是召回未命中还是模型没忠实用 schema
         logger.info(f"Retrieve: 最终召回表 ({len(tables)}): {', '.join(t.name for t in tables)}")
+        if trace is not None:
+            out: list[dict] = []
+            for t in tables:
+                s = _sim_by_name.get(t.qualified_name, _sim_by_name.get(t.name))
+                out.append({
+                    "table": t.qualified_name,
+                    # 精排没跑（候选少）时得分来自余弦相似度；FK 表两者都没有 ⇒ None（未知≠0）
+                    "score": round(s, 4) if s is not None else None,
+                    "via": "vector" if t.qualified_name in _vector_names else "fk",
+                })
+            trace["tables"] = out
         return tables
 
-    async def retrieve_prompt(self, question: str, top_k: int = 8, role: str = "") -> str:
+    async def retrieve_prompt(self, question: str, top_k: int = 8, role: str = "",
+                              *, with_sources: bool = False) -> str | tuple[str, dict]:
         """检索相关表并直接生成 prompt 文本（含样例数据）。
+
+        `with_sources=True` ⇒ 返回 `(prompt, sources)`，`sources` 是
+        `{"tables": [{table, score, via}], "columns_before": n, "columns_after": n}`。
+        🔴 缺省仍是**纯字符串**（老调用点与测试替身不必改）；`sources` 只含表名 / 数量，
+        ⛔ 不含列名。
 
         🔴 **有 RLS 策略的空间不带样例**（批 1-5，`docs/archive/preview-sample-governance-design.md` §6）：
         本函数拿不到用户身份，没法逐角色注入；而掩码后的样例对模型没有教学价值。
@@ -426,7 +461,8 @@ class SchemaRetriever:
         样例必须用**同一组下标**裁：`to_prompt_text` 按位置把列和值配对。
         """
         # 🔴 检索面就把列裁掉（不是等生成提示词时才裁）：精排与 FK 扩展也看不到隐藏列
-        tables = await self.retrieve(question, top_k=top_k, role=role)
+        _trace: dict = {}
+        tables = await self.retrieve(question, top_k=top_k, role=role, trace=_trace)
         from ..db.tenant_connector import get_connector
         from ..utils.column_acl import filter_table_info, trim_samples
         from ..utils.sample_rows import rls_restricts_samples
@@ -437,6 +473,12 @@ class SchemaRetriever:
         allow_samples = settings.schema_sample_rows > 0
         if allow_samples and rls_restricts_samples(self._tenant_id, self._datasource_id):
             allow_samples = False
+        # O-11 观测：列数只记**数量**（⛔ 列名不进事件），用来回答「schema 被裁掉多少」
+        cols_before = sum(len(t.columns) for t in tables)
+        cols_after = 0
+        sources: list[dict] = []
+        _src_by_name = {e["table"]: e for e in (_trace.get("tables") or [])}
+
         lines: list[str] = []
         for t in tables:
             visible, keep = filter_table_info(
@@ -453,5 +495,15 @@ class SchemaRetriever:
                     sample = connector.get_table_sample_qualified(t.db_name, t.name, limit=settings.schema_sample_rows)
                 else:
                     sample = connector.get_table_sample(t.name, limit=settings.schema_sample_rows)
+            cols_after += len(keep)
+            sources.append(_src_by_name.get(t.qualified_name)
+                           or {"table": t.qualified_name, "score": None, "via": "vector"})
             lines.append(visible.to_prompt_text(sample_rows=trim_samples(sample, keep)))
-        return "\n".join(lines)
+        prompt_text = "\n".join(lines)
+        if not with_sources:
+            return prompt_text
+        return prompt_text, {
+            "tables": sources,
+            "columns_before": cols_before,
+            "columns_after": cols_after,
+        }

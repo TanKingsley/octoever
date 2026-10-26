@@ -26,6 +26,7 @@ from ..metrics_business import (
     llm_tokens as _bm_llm_tokens,
     repair as _bm_repair,
     request_finished as _bm_request_duration,
+    schema_recall as _bm_schema_recall,
     stage_duration as _bm_stage_duration,
     validation as _bm_validation,
 )
@@ -581,13 +582,16 @@ async def run_pipeline(
     logger.info(f"[{request_id}] Step 1/8 — Schema 检索开始 (top_k={req.top_k_schema})")
     schema_prompt = ""
     schema_retriever = None
+    _schema_sources: dict = {}      # O-11：这次**召回了什么**（表名/得分/来源），只用于观测
     from ..utils.column_acl import ColumnAclError
     try:
         schema_retriever = await ensure_schema_indexed(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
         # 方案 b：检索用紧凑关键词（retrieval_query），更贴近表/列 DDL 的 embedding
         # 🔴 必须带 role：列级权限裁在提示词之前（模型看不见的列它就不该能写）
-        schema_prompt = await schema_retriever.retrieve_prompt(
-            retrieval_query, top_k=req.top_k_schema, role=role)
+        _retr = await schema_retriever.retrieve_prompt(
+            retrieval_query, top_k=req.top_k_schema, role=role, with_sources=True)
+        # 替身/旧实现可能只回字符串 ⇒ 两种形状都接住（别让观测改动把主链路打断）
+        schema_prompt, _schema_sources = _retr if isinstance(_retr, tuple) else (_retr, {})
     except ColumnAclError:
         # 🔴 策略损坏必须 503。若被下面那句 broad except 吞掉，就会走「降级全量 DDL」
         # —— 全量 DDL 含全部列，等于配置一坏反而把隐藏列全吐给模型（fail-open 的经典形状）。
@@ -626,11 +630,32 @@ async def run_pipeline(
         schema_prompt = "\n".join(t.to_prompt_text() for t in capped)
         if len(_visible_tables) > 15:
             schema_prompt += f"\n-- (共 {len(_visible_tables)} 张表，仅展示前 15 张)"
-        _emit({"stage": "schema", "status": "degraded", "reason": f"fallback_ddl ({len(capped)}/{len(_visible_tables)})"})
+        # 🔴 降级也要发「有哪些表」：只发 status 时看板会读成「召回 0」（空 ≠ 0 的老坑）。
+        #    得分本来就没有 ⇒ None，⛔ 不填 0。
+        _schema_status = "degraded"
+        _schema_tables_out = [
+            {"table": getattr(t, "qualified_name", t.name), "score": None, "via": "fallback"}
+            for t in capped
+        ]
+        _cols_before = sum(len(t.columns or []) for t in all_tables)
+        _cols_after = sum(len(t.columns or []) for t in capped)
+        _emit({"stage": "schema", "status": "degraded",
+               "reason": f"fallback_ddl ({len(capped)}/{len(_visible_tables)})",
+               "tables": _schema_tables_out,
+               "trimmed": {"before": _cols_before, "after": _cols_after}})
     else:
-        _emit({"stage": "schema", "status": "done", "elapsed_ms": round((time.perf_counter()-t1)*1000)})
+        _schema_status = "done"
+        _schema_tables_out = _schema_sources.get("tables") or []
+        _cols_before = int(_schema_sources.get("columns_before") or 0)
+        _cols_after = int(_schema_sources.get("columns_after") or 0)
+        _emit({"stage": "schema", "status": "done",
+               "elapsed_ms": round((time.perf_counter()-t1)*1000),
+               "tables": _schema_tables_out,
+               "trimmed": {"before": _cols_before, "after": _cols_after}})
     # schema 阶段观测（B6）：done/degraded 两分支汇合处记一次
     _bm_stage_duration(tenant_id, "schema", (time.perf_counter() - t1) * 1000)
+    # O-11：只记**数量**（表名 ⛔ 不进 label —— 那会按「租户 × 表数」把基数炸开）
+    _bm_schema_recall(tenant_id, _schema_status, len(_schema_tables_out), _cols_before, _cols_after)
     if semantic_context:
         schema_prompt = semantic_context + "\n" + schema_prompt
     # 1.1 数据库表概览：全库中文理解（指纹缓存），前置给生成模型做业务背景

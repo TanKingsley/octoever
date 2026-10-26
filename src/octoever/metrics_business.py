@@ -167,6 +167,33 @@ def llm_tokens(tenant_id: str, tokens: int) -> None:
         _NL2SQL_LLM_TOKENS.labels(tenant_id).inc(int(tokens or 0))
 
 
+# ── O-11：Schema 阶段的**召回规模**（只记数量，⛔ 不记表名）──
+# 🔴 表名绝不进 label：标签是 `(tenant, status)`，加表名就等于按「租户 × 表数」基数爆炸。
+#    「召回了哪几张表、得分多少」走 SSE 事件（前端当场可见，不进时序库）。
+_NL2SQL_SCHEMA_RECALL = _metric(
+    "nl2sql_schema_recall_tables",
+    "NL2SQL Schema 阶段注入提示词的表数（Histogram；status ∈ done / degraded）",
+    ("tenant_id", "status"),
+    Histogram,
+)
+_NL2SQL_SCHEMA_COLUMNS = _metric(
+    "nl2sql_schema_columns",
+    "NL2SQL Schema 阶段列数（Histogram；phase ∈ before / after，after = 列级 ACL 裁后进提示词的）",
+    ("tenant_id", "phase"),
+    Histogram,
+)
+
+
+def schema_recall(tenant_id: str, status: str, tables: int,
+                  columns_before: int, columns_after: int) -> None:
+    """记录本次 Schema 阶段的召回规模（⛔ 不记表名 / 列名，与事件面同一纪律）。"""
+    if _NL2SQL_SCHEMA_RECALL is not None:
+        _NL2SQL_SCHEMA_RECALL.labels(tenant_id, status).observe(int(tables))
+    if _NL2SQL_SCHEMA_COLUMNS is not None:
+        _NL2SQL_SCHEMA_COLUMNS.labels(tenant_id, "before").observe(int(columns_before))
+        _NL2SQL_SCHEMA_COLUMNS.labels(tenant_id, "after").observe(int(columns_after))
+
+
 # ── 派生比率 Collector（scrape 时按滑窗实时算）──────────────────────────
 
 _CACHE_SOURCES = ("hit_direct", "hit_substituted", "hit_llm_fill", "miss")

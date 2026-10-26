@@ -775,6 +775,25 @@ var QueryStore = reactive({
             } else if (evt.stage === 'error') {
               this.messages[msgIdx].text = '查询失败: ' + (evt.error || '未知错误');
               this.messages[msgIdx].stage = 'error';
+            } else if (evt.stage === 'schema' && evt.tables) {
+              // O-11：召回内容**当场可见**（只列表名与列数，⛔ 一个字都不展示列名）
+              const m = this.messages[msgIdx];
+              if (!m.stages) m.stages = [];
+              let sblk = null;
+              for (let i = 0; i < m.stages.length; i++) if (m.stages[i].id === '1') { sblk = m.stages[i]; break; }
+              if (!sblk) {
+                sblk = { id: '1', label: _STAGE_LABELS['1'] || 'Step 1', lines: [], reasoning: '', text: '' };
+                m.stages.push(sblk);
+              }
+              const names = evt.tables.map(t => t.table);
+              const shown = names.slice(0, 8).join('、') + (names.length > 8 ? ' …' : '');
+              const tr = evt.trimmed || {};
+              // 缺键 = 不知道，⛔ 不画成 0
+              const cut = (tr.before || tr.after) ? ('，列 ' + tr.before + '→' + tr.after) : '';
+              sblk.lines.push(evt.status === 'degraded'
+                ? ('向量检索降级：按全量结构取 ' + names.length + ' 张表' + cut)
+                : ('召回 ' + names.length + ' 张表：' + shown + cut));
+              m.procVersion = (m.procVersion || 0) + 1;
             } else if (stageLabels[evt.stage]) {
               this.messages[msgIdx].stage = evt.stage;
               this.messages[msgIdx].text = stageLabels[evt.stage] + '...';

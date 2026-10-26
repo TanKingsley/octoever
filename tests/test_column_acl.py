@@ -294,7 +294,8 @@ class TestTrim:
         retriever._db_name = ""
         retriever._db_names = None
 
-        async def _retrieve(question, top_k=8, role=None):
+        async def _retrieve(question, top_k=8, role=None, **kwargs):
+            # **kwargs：`retrieve_prompt` 现在还会传 trace=（O-11 观测），替身跟着放宽
             return [_table()]
 
         retriever.retrieve = _retrieve
