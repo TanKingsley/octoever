@@ -21,6 +21,7 @@ revision** —— 同一个人既是提交者又是审核者时，审核流名�
 """
 from __future__ import annotations
 
+import copy
 import logging
 import uuid
 from datetime import datetime
@@ -101,6 +102,39 @@ def review_enabled(tenant_id: str) -> bool:
     finally:
         session.close()
     return cfg.get("semantic_review") is True
+
+
+def set_review_enabled(tenant_id: str, enabled: bool) -> bool:
+    """写审核开关（界面入口：语义层配置里那颗开关，门 = `semantic_review`）。
+
+    🔴 **读-改-写整包**，⛔ 别 `row.config = {"semantic_review": x}` 整块替换 ——
+    `tenants.config` 是多个功能共用的一个大 JSON，整块写会把别人的子键全抹掉
+    （`utils/tenant_config_store.py` 的注释就是为这条存在的）。
+    🔴 锁也照那边的口径：**按租户共享的进程锁 + `with_for_update()` 行锁**，
+    否则与爬虫/数据源/智能调度任何一处的保存并发时，必有一个 key 被静默丢弃。
+    """
+    from ..utils.tenant_config_store import _get_tenant_lock
+
+    with _get_tenant_lock(tenant_id):
+        session = get_meta_session()
+        try:
+            row = (session.query(Tenant)
+                   .filter(Tenant.tenant_id == tenant_id)
+                   .with_for_update()
+                   .first())
+            if row is None:
+                raise RevisionNotFound("空间不存在")
+            cfg = copy.deepcopy(row.config or {})
+            if not isinstance(cfg, dict):
+                cfg = {}
+            cfg["semantic_review"] = bool(enabled)
+            row.config = cfg
+            row.updated_at = datetime.now()
+            session.commit()
+        finally:
+            session.close()
+    # 复读一遍：回给界面的是**落库后的真值**，⛔ 别把入参原样当结果（写失败的假象最贵）
+    return review_enabled(tenant_id)
 
 
 def needs_review(tenant_id: str, actor_level: int) -> bool:

@@ -8,7 +8,8 @@
 - ⑨ 导入 `batch_id`：一批 pending 共用一个 id，**冲突行不生成 revision**；
 - ⑩ 新建条目 id 在**提交时**固定，落地后与正式行相同；
 - 权限：提交=`semantic`(60)，审=`semantic_review`(100) —— analyst 看不到待审列表；
-- 审计：更新记录里带**改前 → 改后**（O-8 的那条缺口）。
+- 审计：更新记录里带**改前 → 改后**（O-8 的那条缺口）；
+- 开关写入口：门同 `semantic_review`、**读-改-写**不抹别的子键、关掉**不清** pending。
 
 ⚠️ review 开关**缺键 = 关**：不写这个键的用例就是在验证「今天的行为」。
 """
@@ -236,6 +237,62 @@ def test_update_audit_records_before_and_after(analyst_client):
     assert "定义: 旧定义 → 新定义" in hit[0]["detail"]
 
 
+# ---- 审核开关的写入口（界面那颗开关） ----
+
+
+def test_review_switch_endpoint_writes_and_keeps_other_config(analyst_client, admin_client):
+    """门 = `semantic_review`；写 `Tenant.config` 是**读-改-写**（⛔ 整块替换会抹掉别人的子键）；
+    关掉审核后**存量 pending 照报**（清零 = 那条待审成了没人找得到的孤儿）。"""
+    from octoever.models.base import get_meta_session
+    from octoever.models.core import Tenant
+
+    def _cfg() -> dict:
+        s = get_meta_session()
+        try:
+            row = s.query(Tenant).filter(Tenant.tenant_id == "default").first()
+            return dict(row.config or {})
+        finally:
+            s.close()
+
+    _set_review(False)
+    # 预置另一个功能的子键：`tenants.config` 是多个 store 共用的一个大 JSON
+    s = get_meta_session()
+    try:
+        row = s.query(Tenant).filter(Tenant.tenant_id == "default").first()
+        cfg = dict(row.config or {})
+        cfg["agent_config"] = {"context_turns": 3}
+        row.config = cfg
+        s.commit()
+    finally:
+        s.close()
+
+    # 提交者（analyst）改不了开关：那是审核权限
+    assert analyst_client.post(f"{BASE}/semantic/review", json={"enabled": True}).status_code == 403
+    # 字段漏传 = 422（⛔ 别给 `enabled` 默认值：静默关掉会比报错贵得多）
+    assert admin_client.post(f"{BASE}/semantic/review", json={}).status_code == 422
+
+    r = admin_client.post(f"{BASE}/semantic/review", json={"enabled": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["review_enabled"] is True
+    assert analyst_client.get(f"{BASE}/semantic").json()["review_enabled"] is True
+
+    cfg = _cfg()
+    assert cfg.get("semantic_review") is True
+    assert cfg.get("agent_config") == {"context_turns": 3}   # ⛔ 没被整块替换抹掉
+
+    # review 开时 analyst 提交 ⇒ 进待审
+    assert _create_term(analyst_client, "开关验证词", definition="x")["pending"] is True
+    pend_before = admin_client.get(f"{BASE}/semantic").json()["pending_count"]
+    assert pend_before >= 1
+
+    r = admin_client.post(f"{BASE}/semantic/review", json={"enabled": False})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["review_enabled"] is False
+    assert body["pending_count"] == pend_before        # 关掉也不清零
+    assert _cfg().get("agent_config") == {"context_turns": 3}
+
+
 MUTATIONS = [
     ("B1 待审列表不收审核门（analyst 能看到/处理待审）",
      "src/octoever/api/routes_semantic.py",
@@ -288,4 +345,24 @@ MUTATIONS = [
      '        "review_enabled": R.review_enabled(tenant),\n',
      '        "review_enabled": True,  # 变异：恒为开\n',
      "tests/test_semantic_revisions_api.py::test_semantic_payload_carries_review_flags"),
+
+    ("D1 开关整块替换 config（把爬虫/数据源/智能调度的子键一起抹掉）",
+     "src/octoever/semantic/revisions.py",
+     '            cfg = copy.deepcopy(row.config or {})\n'
+     '            if not isinstance(cfg, dict):\n'
+     '                cfg = {}\n',
+     '            cfg = {}  # 变异：整块替换\n',
+     "tests/test_semantic_revisions_api.py::test_review_switch_endpoint_writes_and_keeps_other_config"),
+
+    ("D2 开关端点不落库（界面说开了，保存其实仍直接生效）",
+     "src/octoever/api/routes_semantic.py",
+     '    enabled = R.set_review_enabled(tenant, req.enabled)\n',
+     '    enabled = bool(req.enabled)  # 变异：不落库\n',
+     "tests/test_semantic_revisions_api.py::test_review_switch_endpoint_writes_and_keeps_other_config"),
+
+    ("D3 关掉审核就把待审计数清零（那条待审再也没人找得到）",
+     "src/octoever/api/routes_semantic.py",
+     '    return {"review_enabled": enabled, "pending_count": R.pending_count(tenant)}\n',
+     '    return {"review_enabled": enabled, "pending_count": 0}  # 变异：清零\n',
+     "tests/test_semantic_revisions_api.py::test_review_switch_endpoint_writes_and_keeps_other_config"),
 ]

@@ -1231,7 +1231,7 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
   增发 `review_enabled` / `pending_count`。
 - 判据：`tests/test_semantic_revisions.py`（11 条 / 变异 A1~A9）、`tests/test_semantic_revisions_api.py`
   （6 条 / 变异 B1~B5 + C1~C2），全部变异如期红。
-- ⚠️ **观感零验证 ⇒ 验证债 #315**；⚠️ `standard_code` 仍无此实体（建议删，待拍板）。
+- ⚠️ **观感零验证 ⇒ 验证债 #315**；✅ `standard_code` 那条**已裁决不做**（理由见 §4「明确不做」）。
 
 
 来源：2026-10-26 对照「商用 NL2SQL 语义治理」清单做的代码核查（19 项：3 达标 / 13 部分 / 3 缺失）。
@@ -1247,9 +1247,8 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
   存量冲突由 `metric_lint` 的 `dup_surface` 报出。
 - ✅ **`dup_code` 不再是死代码（O-10#2）**：`find_dup_codes()` 真扫 `standard_code`，
   `metric_lint` 的 `dup_code` 由它下发。
-- ⚠️ **仍未做**：值域编码**跨实体唯一**（现在只在指标体检里按 `standard_code` 分组报 warn，
-  保存时**不拦**）；以及第 2 条里的「引用不存在的表/列」—— 检测器已有
-  （`semantic/dangling.py`，O-10#3 `a9af5fb8`），但**导入路径还没调它**。
+- ~~值域编码**跨实体唯一**~~ ⇒ ✅ **已裁决不做**（2026-10-26；本仓无此实体，理由见 §4）；
+  ~~导入路径没调悬挂检测~~ ⇒ ✅ 已落（预览报 `dangling`，只报警不拦）。
 
 **要做的**
 1. ✅ **已落（2026-10-26，提交 `ab358fb0`）** 后端 dry-run：`POST /semantic/import?preview=1`
@@ -1260,11 +1259,17 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
    ~~引用不存在的表/列~~ ✅ **已落**（导入预览报 dangling，只报警不拦）；
    🔴 **订正（2026-10-26 核查）**：值域编码（`standard_code`）**全仓没有这个字段** ——
    `find_dup_codes` 恒返回 `[]`（它自己的 docstring 写着「字段哪天真加上，这段自动开始工作」）。
-   这一项不是「加个唯一校验」，而是新建一个实体。⇒ **建议从本条删掉**（待拍板，未删）。
+   这一项不是「加个唯一校验」，而是新建一个实体。
+   ⇒ ✅ **已裁决（2026-10-26）：不做，从本条删掉**，理由记入 §4「明确不做」。
+   ⚠️ `find_dup_codes` 本身**留着不删**：它是「字段真加上时自动开始工作」的钩子，删了反而要重写一遍。
 3. ✅ **已落** 草稿态：审核开时导入行落 `semantic_revisions`（`action=create`、共用 `batch_id`），
    正式三表一行不写；审核关时行为与历史逐字节一致（只是多一条 approved 记录）。
 4. ✅ **已落** 审核上线：`GET /semantic/revisions/pending` + `approve` / `reject` / `rollback`，
    `semantic_review=100` 与提交权限 `semantic=60` 分开；驳回**必须**写理由。
+   ✅ **权限值已拍板（2026-10-26）：`semantic_review = 100`（admin+）**，提交仍是 `semantic = 60`。
+   🔴 若日后要抬到 200（只给超管），**两处必须同改**：`utils/permissions.py` 的键值
+   **和** `semantic/revisions.py::needs_review` 里的 `actor_level < 100`（那是「自己提交的直接生效」的门，
+   留 100 会让 admin 提交即生效、却无权审别人的改动）+ 用例里 `admin_client` 的期望。
 
 > 🆕 **3 与 4 的设计已定稿**：见 [`semantic-change-review-design.md`](semantic-change-review-design.md)
 > —— 与 O-8 合并成**一张追加式 `semantic_revisions` 表**（草稿/审核/快照/回滚/改前改后一次满足），
@@ -1295,6 +1300,30 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
 | 审计补结构化 delta | 审计文本用 `diff_summary`（`定义: 旧 → 新；…`），⛔ 不新增列 | `audit_logs.detail` 本就是 Text，加列要动三腿迁移，收益不成比例 |
 
 判据与变异见上面的 O-7 块（A1~A9 / B1~B5 / C1~C2）；⚠️ 观感零验证 ⇒ **#315**。
+
+**落地后补的五件（2026-10-26）**
+- ✅ **审核开关的用户入口**：原本只能手写库 ⇒ 现在语义层配置工具条末尾一颗「口径审核：开/关」勾选框，
+  `POST /semantic/review`（门 `semantic_review`，`{enabled}` 必填 ⇒ 漏传 422）。
+  🔴 写 `Tenant.config` 是**读-改-写整包 + 按租户共享锁 + 行锁**（⛔ 整块替换会抹掉别的子键）；
+  ⚠️ 关掉**不清 pending**。判据 `test_review_switch_endpoint_writes_and_keeps_other_config`，
+  变异 D1~D3 全红。
+- ✅ **「历史 · rN」点不动 / 与 ✕ 粘一起**（用户报的）：根因是标题行两个 `float:right` 不占父框高度
+  ⇒ 溢出到父框下沿、被下方的输入框在绘制顺序上盖住；改 flex + `margin-left:auto`。
+  连带修「面板在正文顶部、卡片在下面 ⇒ 打开后看不见」⇒ `scrollIntoView({block:'nearest'})`。
+- ✅ **「有时候 admin 打开语义层配置，选了公安却没有分组目录」**（用户报的，独立缺陷）：根因是
+  `GET /semantic` **没调 `store.ensure_loaded()`** —— `get_semantic_store()` 只创建/取**进程缓存**实例，
+  `terms/metrics/relations/*_folders` 都是**普通属性不是 property** ⇒ 不加载就原样返回空列表，且**零报错**。
+  「有时候」＝`GET /skill-packs` 的 `count_by_pack()` 会把同一实例顺带加载好 ⇒ **首开空、再开有**。
+  同批补 `GET /semantic/dictionary`、`GET /semantic/export`（否则导出一份只有表头的工作簿还 200）、
+  `POST /semantic/auto-discover`（不加载 ⇒ 每条外键都被判「还没有」⇒ 重复插入关联）；
+  前端 `semantic-modal.load()` 改成**拉取失败要说话**（红条「空列表不代表没有数据」），⛔ 不再 `catch(e){}` 静默。
+  判据 `tests/test_semantic_lazy_load.py`（冷缓存 = 清 `_stores`），变异 E1/E2 全红。⚠️ 观感零验证 ⇒ **#316**。
+- ✅ **列表顺序：新加的排最上面**（用户报「新增的都没有顺序」）：原先 = **库的插入顺序** ⇒ 刚保存的那条
+  沉在分组最末。改为 `folderItems` / `relationItems` 按 `created_at` **倒序**（⛔ 别按 id 排 —— id 是随机 hex）；
+  并列（同秒导入）保持原顺序、`created_at` 为空的历史行排最后。⚠️ 观感零验证 ⇒ **#317**。
+- ✅ **保存/提交成功后编辑窗口自动收起**（用户报「新增、提交审核之后窗口常驻」）：原先新增走
+  「持续新增」= 清空字段但**留在原地**，审核开时尤其误导（待审条目不出现在列表里 ⇒ 屏幕上只剩空表单）。
+  现在一律 `resetForm()`；提示走工具条下方的 `saveNotice`，不随表单消失。⇒ **#315 ⑫**。
 
 
 来源：同上核查，对应清单 **III.3 版本快照回滚** + **III.4 编辑/审核/使用分离**。
@@ -1705,6 +1734,7 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
 | 任务链「调度」列 | 无调度器扫 `chain_tasks`，登记不修 |
 | 页面新建评估集 / 回流 few-shot | 已拍板不做 |
 | 平台化 #1 | 本期不做 |
+| 值域编码（`standard_code`）跨实体唯一（2026-10-26 裁决**不做**） | 全仓**没有这个实体**：模型无该列，`find_dup_codes` 恒返回 `[]`。这不是「补一个唯一校验」而是新建实体（编码字典 + 三实体挂接 + 迁移 + 界面）；而真实需求（同一字段的不同叫法共享一套取值）**已由字段标注的枚举值 / 值域覆盖**（P0-4 `f1068d7f`）。⇒ 无消费者，不做。⚠️ `find_dup_codes` 留着当钩子，⛔ 别当死代码删掉 |
 | 三套版本号统一 | 未拍板，⛔ 别顺手改 |
 | NL2SQL / RAG 接「模型给映射」图表（2026-10-23 拍板**先不做**） | NL2SQL 已有「图表」tab（`app.js:1593/1627`，15 种图 + 手选 X/Y），缺的只是模型替用户选 ⇒ 属便利性、非新能力；要做约 2~3 人日，且**前置**是把 `_renderChart` 抽成共用构造器（否则「图表 tab」与「洞察里的图」两份实现必然漂）。RAG **结构上做不了**：没有结果集，只能模型抄数（`chart_spec.py` 整份契约就是为杜绝它）。真正第二个适合的是**提取模块**（结果本就落 `target_table`） |
 

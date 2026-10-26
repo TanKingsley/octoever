@@ -623,6 +623,12 @@ class SemanticRevisionReview(BaseModel):
     note: str = ""
 
 
+class SemanticReviewConfig(BaseModel):
+    """审核开关。`enabled` 无默认值：⛔ 别给默认 —— 字段漏传时静默关掉审核，
+    正在等审的改动会被当成「已通过」的前提全变了。缺字段就该 422。"""
+    enabled: bool = Field(...)
+
+
 # ---- Admin ----
 
 class AdminCreateUserRequest(BaseModel):

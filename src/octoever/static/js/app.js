@@ -157,21 +157,23 @@ app.component('left-nav-bar', {
     <button @click="App.toggleSidebar()" title="切换Schema面板 (Ctrl+B)" :class="{active:App.sidebarOpen}">☰</button>
     <span class="nav-divider"></span>
     <div style="flex:1"></div>
-    <!-- 入口按租户能力开关显隐（① §14.4）：判据是 featureOn()（这个空间买没买），
+    <!-- 顺序＝用户拍板（2026-10-26）：大屏 → 调度 → 爬虫 → 提取 → 知识库 → 语义 → 数据源 → 设置 → 用户。
+         大屏排第一是有意的：先看跨模块全景，再进具体模块；⛔ 别按「数据读写先后」再挪回去。
+         入口按租户能力开关显隐（① §14.4）：判据是 featureOn()（这个空间买没买），
          不是 can()（这个人有没有权限）—— 后者没有 crawl 键、未知键默认阈值 100，
          会把 analyst/editor 一起误挡。缺键=开，见 stores/app-store.js。
          ⚠️ 本段是模板字符串里的 HTML 注释，**不能出现反引号**（会提前结束模板串）。 -->
-    <a v-if="App.featureOn('crawl')" href="/crawl" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="爬虫采集">${Icons.crawler}</a>
-    <a v-if="App.featureOn('extraction')" href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能提取">${Icons.sparkle}</a>
-    <a v-if="App.featureOn('agent')" href="/agent" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能调度">${Icons.robot}</a>
     <!-- 全局大屏：入口不判角色 —— 空间内登录用户都能进（敏感的三块由后端回 denied，
          普通用户看得到本空间的业务量）。⛔ 别加回角色门：那会让普通用户永远到不了这屏。
          ⛔ 也别用 featureOn：大屏要跨多个模块取数，任何一个模块没开都只该让那一块降级，
          而不是让入口整颗消失（那是「模块没开」与「无权查看」两种语义被合并）。 -->
     <a href="/bigscreen" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="全局大屏">${Icons.monitor}</a>
+    <a v-if="App.featureOn('agent')" href="/agent" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能调度">${Icons.robot}</a>
+    <a v-if="App.featureOn('crawl')" href="/crawl" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="爬虫采集">${Icons.crawler}</a>
+    <a v-if="App.featureOn('extraction')" href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能提取">${Icons.sparkle}</a>
+    <a href="/docs" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="知识库管理">${Icons.doc}</a>
     <button v-if="App.can('semantic')" @click="App.semanticOpen=true" title="语义层配置">${Icons.tag}</button>
     <button v-if="App.can('system_config')" @click="App.datasourceOpen=true" title="数据源管理">${Icons.database}</button>
-    <a href="/docs" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="知识库管理">${Icons.doc}</a>
     <button @click="App.settingsOpen=true" title="系统配置">${Icons.settings}</button>
     <a href="/user" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" :title="App.username+' @ '+App.tenant_id">${Icons.user}</a>
   </nav>`,
@@ -2563,12 +2565,18 @@ app.component('semantic-item-form', {
     askRemove() { if (this.armDelete('semform')) this.$emit('remove'); },
   },
   template: `<div style="background:var(--bg);border:1px solid var(--primary);border-radius:10px;padding:14px">
-            <div style="font-size:11px;font-weight:600;color:var(--primary);margin-bottom:10px">
-              {{ editing?'编辑'+(tab==='terms'?'术语':'指标'):'新增'+(tab==='terms'?'术语':'指标') }}
+            <!-- ⚠️ 标题行必须 flex，⛔ 别用 float:right：浮动元素不占父框高度 ⇒ 父框只剩那行 11px 文字
+                 （~13px），而 ✕ 是 14px、历史键还带内边距 ⇒ 两者溢出到父框下沿，正下方的输入框网格
+                 在绘制顺序里压在浮动元素之上 ⇒ 点历史键落在输入框上，表现为「点不动」。 -->
+            <div style="display:flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:var(--primary);margin-bottom:10px">
+              <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ editing?'编辑'+(tab==='terms'?'术语':'指标'):'新增'+(tab==='terms'?'术语':'指标') }}</span>
               <!-- 待审标记：⛔ 别把它做成"表单里显示待审内容" —— 表单里的值就是正在生效的那份 -->
-              <span v-if="editing && revision && revision.pending" style="margin-left:6px;font-size:9px;padding:1px 6px;border-radius:10px;background:var(--warning-bg,#fef3c7);color:var(--warning-text,#92400e);font-weight:400;vertical-align:middle" title="这条有一条改动在等审核；页面上显示的是正在生效的旧值">有待审改动</span>
-              <span v-if="editing && revision && revision.version" @click="$emit('history')" style="float:right;margin-right:10px;cursor:pointer;font-size:10px;font-weight:400;color:var(--primary)" title="查看改版历史，可回滚到某一版">历史 · r{{ revision.version }}</span>
-              <span @click="$emit('close')" style="float:right;cursor:pointer;font-size:16px;color:var(--text-dim)" title="收起">✕</span>
+              <span v-if="editing && revision && revision.pending" style="flex-shrink:0;font-size:9px;padding:1px 6px;border-radius:10px;background:var(--warning-bg,#fef3c7);color:var(--warning-text,#92400e);font-weight:400" title="这条有一条改动在等审核；页面上显示的是正在生效的旧值">有待审改动</span>
+              <!-- 右侧一组（历史键 + 收起）走 margin-left:auto，顺序即视觉顺序：先历史、后 ✕ -->
+              <span style="margin-left:auto;display:flex;align-items:center;gap:4px;flex-shrink:0">
+                <span v-if="editing && revision && revision.version" @click.stop="$emit('history')" style="cursor:pointer;font-size:10px;font-weight:400;color:var(--primary);padding:2px 8px;border:1px solid var(--primary);border-radius:10px;background:var(--surface);white-space:nowrap;user-select:none" title="查看改版历史，可回滚到某一版">历史 · r{{ revision.version }}</span>
+                <span @click.stop="$emit('close')" style="cursor:pointer;font-size:14px;line-height:1;color:var(--text-dim);padding:2px 5px;user-select:none" title="收起">✕</span>
+              </span>
             </div>
             <template v-if="tab==='terms'">
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
@@ -2667,7 +2675,7 @@ app.component('semantic-modal', {
        `rev` = 历史面板（编辑表单里的「历史 · rN」打开，含回滚）；
        `revInfo` = 当前编辑条目的 `{version, pending}`，标题行那两个标记读它；
        `pend` = 待审核面板（工具条「待审核 N」，仅 `semantic_review` 权限可见）。 */
-    reviewOn:false, pendingN:0, saveNotice:'',
+    reviewOn:false, pendingN:0, saveNotice:'', reviewBusy:false,
     rev:{open:false,name:'',items:[],loading:false,error:'',busy:0},
     revInfo:{version:0,pending:false},
     pend:{open:false,items:[],loading:false,error:'',notes:{},errId:0,busy:0},
@@ -2701,11 +2709,42 @@ app.component('semantic-modal', {
       const list = this.tab==='terms'?this.sdata.terms:this.tab==='metrics'?this.sdata.metrics:[];
       if (!cat) return [];
       const q = this.search.toLowerCase();
-      return list.filter(x => x.category === cat && (!q || x.name.toLowerCase().includes(q) || (x.aliases||'').toLowerCase().includes(q) || (x.definition||'').toLowerCase().includes(q)));
+      const hit = list.filter(x => x.category === cat && (!q || x.name.toLowerCase().includes(q) || (x.aliases||'').toLowerCase().includes(q) || (x.definition||'').toLowerCase().includes(q)));
+      /* 🔴 **新加的排最上面**（用户报「新增的都没有顺序」：原先是库的插入顺序 ⇒ 刚保存的那条
+         沉在分组最末，一屏看不出来，像是没加进去）。排序键 `created_at`（服务端下发的
+         `YYYY-MM-DD HH:MM:SS`，⛔ 别用 id —— id 是随机 hex，按它排等于乱排）。
+         并列（同一秒，如整包导入/批量导入）保持原顺序：`sort` 是稳定排序，这里再显式带原始下标兜底。
+         `created_at` 为空的历史行排最后（未知 ≠ 最新）。⛔ 改成 `name` 排序会打乱导入文件的编排顺序。 */
+      const idx = new Map(list.map((x, i) => [x, i]));
+      return hit.sort((a, b) =>
+        (b.created_at || '').localeCompare(a.created_at || '') || (idx.get(a) - idx.get(b)));
+    },
+    relationItems() {
+      // 表关联同一条口径（新加的在上）。没有分组维度，直接整表排。
+      const idx = new Map(this.sdata.relations.map((x, i) => [x, i]));
+      return [...this.sdata.relations].sort((a, b) =>
+        (b.created_at || '').localeCompare(a.created_at || '') || (idx.get(a) - idx.get(b)));
     },
   },
   methods: {
-    async load() { this.loading=true; this.sdata={terms:[],metrics:[],relations:[],term_folders:[],metric_folders:[]}; try{this.sdata=await fetch('/api/v1/semantic').then(r=>r.json()); this.sdata.term_folders=this.sdata.term_folders||[]; this.sdata.metric_folders=this.sdata.metric_folders||[]; this.reviewOn=!!this.sdata.review_enabled; this.pendingN=this.sdata.pending_count||0; try{this.stats=await fetch('/api/v1/semantic/stats').then(r=>r.json());}catch(e){this.stats={};} }catch(e){} this.loading=false; this.loadPacks(); this.loadOwners(); },
+    /* 🔴 拉取失败（401/500/断网）必须**说出来**：此前是 `catch(e){}` 静默吞掉，界面只剩
+       「分组目录 blank、0 条术语」——与「这个空间真的没有数据」长得一模一样（用户报过
+       「选择了公安却没有分组目录」，一部分就来自这种静默空）。⛔ 别改回静默。 */
+    async load() {
+      this.loading=true; this.saveError='';
+      this.sdata={terms:[],metrics:[],relations:[],term_folders:[],metric_folders:[]};
+      try{
+        const r = await fetch('/api/v1/semantic');
+        if (!r.ok) { this.saveError='语义层数据没加载出来（HTTP '+r.status+'）：下面看到的空列表**不代表没有数据**'; return; }
+        this.sdata=await r.json();
+        this.sdata.term_folders=this.sdata.term_folders||[];
+        this.sdata.metric_folders=this.sdata.metric_folders||[];
+        this.reviewOn=!!this.sdata.review_enabled;
+        this.pendingN=this.sdata.pending_count||0;
+        try{this.stats=await fetch('/api/v1/semantic/stats').then(r=>r.json());}catch(e){this.stats={};}
+      }catch(e){ this.saveError='语义层数据没加载出来：'+((e&&e.message)||e); }
+      finally { this.loading=false; this.loadPacks(); this.loadOwners(); }
+    },
     heat(id) { const n= (this.stats||{})[id]||0; const f=(c)=>'<span class="sem-heat">'+Array(c).fill(Icons.flame).join('')+'</span>'; if(n>=20)return f(3); if(n>=10)return f(2); if(n>=5)return f(1); return ''; },
     resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; this.saveError=''; this.revInfo={version:0,pending:false}; this.rev={open:false,name:'',items:[],loading:false,error:'',busy:0}; },
     selectFolder(f) { this.selectedFolder=f; this.resetForm(); this.showSuggest=false; this.suggestions=[]; this.selectedItems=[]; this.batchMode=false; },
@@ -2785,11 +2824,19 @@ app.component('semantic-modal', {
         this.rev.items = []; this.revInfo = {version:0,pending:false};
       } finally { if (this.rev.key === key) this.rev.loading = false; }
     },
+    // 面板渲染在弹层正文**顶部**，而「历史」键在第 N 张卡片的表单上 ⇒ 不滚过去就是「点了没反应」
+    revealPanel(sel) {
+      this.$nextTick(() => {
+        const el = this.$el && this.$el.querySelector ? this.$el.querySelector(sel) : null;
+        if (el && el.scrollIntoView) el.scrollIntoView({block:'nearest'});
+      });
+    },
     openHistory() {
       if (!this.editing) return;
       this.rev.error=''; this.rev.open=true;
       this.rev.name = this.form.name || ((this.form.from_col||'') + (this.form.from_col?' → '+(this.form.to_col||''):''));
       this.loadRevisions(this.editKind(), this.editing.id);
+      this.revealPanel('.sem-rev-panel');
     },
     async rollbackRev(r) {
       // 回滚 = **追加**一条新记录（后端语义）⇒ 历史不会被改写，所以这里不弹「会覆盖」之类的吓人话
@@ -2807,7 +2854,33 @@ app.component('semantic-modal', {
       } catch(e) { this.rev.error = '回滚失败：' + ((e && e.message) || e); }
       finally { this.rev.busy = 0; }
     },
-    async openPending() { this.pend.open = true; await this.loadPending(); },
+    async toggleReview(ev) {
+      // 开关是**写库**的动作（不像筛选器）⇒ 失败必须把勾回到原位，
+      // ⛔ 别让勾选框说一件没发生的事（界面上最贵的谎就是「已开启」）。
+      const want = !!(ev && ev.target && ev.target.checked);
+      if (this.reviewBusy) return;
+      this.reviewBusy = true; this.saveError=''; this.saveNotice='';
+      try {
+        const resp = await fetch('/api/v1/semantic/review',
+          {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled: want})});
+        const d = await resp.json().catch(()=>({}));
+        if (!resp.ok) {
+          if (ev && ev.target) ev.target.checked = !want;
+          this.saveError = (d && d.detail) || ('开关没保存成功（HTTP '+resp.status+'）');
+          return;
+        }
+        this.reviewOn = !!d.review_enabled;
+        if (typeof d.pending_count === 'number') this.pendingN = d.pending_count;
+        this.saveNotice = this.reviewOn
+          ? '已开启口径审核：成员的保存会先进入待审核，通过后才生效（你自己的提交直接生效）'
+          : '已关闭口径审核：成员的保存直接生效（改动仍记入改版历史，可随时回滚）';
+        if (ev && ev.target) ev.target.checked = this.reviewOn;
+      } catch(e) {
+        if (ev && ev.target) ev.target.checked = !want;
+        this.saveError = '开关没保存成功：' + ((e && e.message) || e);
+      } finally { this.reviewBusy = false; }
+    },
+    async openPending() { this.pend.open = true; this.revealPanel('.sem-pend-panel'); await this.loadPending(); },
     async loadPending() {
       this.pend.loading = true; this.pend.error='';
       try {
@@ -2888,16 +2961,14 @@ app.component('semantic-modal', {
          这句话必须落在页内（⛔ 不用 toast：toast 会飘走，而用户此刻正盯着表单里已经消失的改动）。 */
       const d = await r.json().catch(()=>({}));
       const wasPending = !!(d && d.pending);
-      const isNew = !this.editing;
       await this.load();
       this.saveNotice = wasPending ? '已提交，正在用的口径暂时不变（等审核通过后生效）' : '';
-      if (isNew) {
-        // 持续新增：清空表单但保留分组
-        this.editing = null;
-        this.form = {name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''};
-      } else {
-        this.resetForm();
-      }
+      /* 存成功就**收起表单**，新增也一样（用户报「新增/提交审核之后编辑窗口常驻，干嘛呢」）。
+         原先新增走「持续新增」：清空字段但**窗口留在原地** —— 审核开时尤其误导：待审的条目
+         **不会**出现在列表里（没生效），屏幕上只剩一个空表单 + 一句「已提交」，看着像没存上。
+         提示不会跟着消失：`saveNotice` 渲染在工具条下方（表单收起也看得见）。
+         ⛔ 别改回「留在原地」——要再加一条就点「+ 新增」（分组仍回落 `selectedFolder`）。 */
+      this.resetForm();
     },
     async del() {
       if(!this.editing)return;
@@ -3098,7 +3169,10 @@ app.component('semantic-modal', {
   },
   mounted() { this.load(); },
   watch: { open(v) { if(v){this.load();this.resetForm();this.selectedFolder='';} }, tab() { this.selectedFolder=''; this.resetForm(); } },
-  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:860px;height:80vh"><h2><span class="h2-ico" v-html="Icons.tag"></span> 语义层配置 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
+  /* 尺寸**跟「数据地图」「系统设置」同一组数**（`width:96vw;max-width:1440px;height:90vh`）：
+     这一屏是三栏（分组目录 / 条目 / 编辑表单），860px 下右栏被挤成一条，长 `expr` 和定义基本没法看。
+     ⛔ 别再单独调这一个值 —— 三处（本处 / 数据地图 / 系统设置）一起改，否则又漂回去。 */
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="width:96vw;max-width:1440px;height:90vh;max-height:90vh"><h2><span class="h2-ico" v-html="Icons.tag"></span> 语义层配置 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
     <div style="display:flex;gap:0;border-bottom:2px solid var(--border);margin-bottom:0">
       <button @click="tab='terms'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='terms'?'var(--primary)':'transparent'),color:tab==='terms'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='terms'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.tag"></span> 业务术语 <span style="font-size:10px;opacity:.6">({{ sdata.terms.length }})</span></button>
       <button @click="tab='metrics'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='metrics'?'var(--primary)':'transparent'),color:tab==='metrics'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='metrics'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.barChart"></span> 业务指标 <span style="font-size:10px;opacity:.6">({{ sdata.metrics.length }})</span></button>
@@ -3143,7 +3217,8 @@ app.component('semantic-modal', {
          现在一律**正向枚举**（见下方三处），并由 tests/test_portal_templates_compile.py 的
          test_no_negated_tab_predicate_in_semantic_modal 把否定式判据整个禁掉。
          ⚠️ 这是**有意的收紧**：搜索框那处（原本只排除 corpus）语义等价，也一并改成枚举。 -->
-    <div v-show="!loading && ['terms','metrics','relations'].includes(tab)" style="display:flex;gap:6px;padding:6px 0"><input v-model="search" placeholder="搜索术语/指标..." style="flex:1;font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)"><button v-if="search" @click="search=''" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer">✕ 清除</button><button v-if="tab==='metrics'" @click="runLint()" :disabled="lintLoading" style="font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);cursor:pointer;white-space:nowrap" title="口径体检：检查全部已发布指标，只报告不阻断发布"><span class="icon-12" v-html="Icons.activity"></span> {{ lintLoading?'检查中…':'体检' }}</button><button v-if="App.can('semantic_review') && pendingN>0" @click="pend.open ? (pend.open=false) : openPending()" style="font-size:11px;padding:6px 10px;border:1px solid var(--warning-text,#92400e);border-radius:6px;background:none;color:var(--warning-text,#92400e);cursor:pointer;white-space:nowrap" :title="pendingN+' 条口径改动在等审核；通过前正在用的口径不变'">待审核 {{ pendingN }}</button></div>
+    <div v-show="!loading && ['terms','metrics','relations'].includes(tab)" style="display:flex;gap:6px;padding:6px 0"><input v-model="search" placeholder="搜索术语/指标..." style="flex:1;font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)"><button v-if="search" @click="search=''" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer">✕ 清除</button><button v-if="tab==='metrics'" @click="runLint()" :disabled="lintLoading" style="font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);cursor:pointer;white-space:nowrap" title="口径体检：检查全部已发布指标，只报告不阻断发布"><span class="icon-12" v-html="Icons.activity"></span> {{ lintLoading?'检查中…':'体检' }}</button><button v-if="App.can('semantic_review') && pendingN>0" @click="pend.open ? (pend.open=false) : openPending()" style="font-size:11px;padding:6px 10px;border:1px solid var(--warning-text,#92400e);border-radius:6px;background:none;color:var(--warning-text,#92400e);cursor:pointer;white-space:nowrap" :title="pendingN+' 条口径改动在等审核；通过前正在用的口径不变'">待审核 {{ pendingN }}</button><!-- 审核开关：本空间级配置（Tenant.config），门同审核权限。⛔ 别放进「平台配置」——它是按空间的 -->
+<label v-if="App.can('semantic_review')" style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0;font-size:11px;color:var(--text-muted);cursor:pointer;white-space:nowrap" :title="reviewOn ? '成员的保存会先进入待审核、通过后才生效；你自己的提交直接生效（改动照样记入改版历史）' : '成员的保存直接生效（改动都记入改版历史，随时可回滚）'"><input type="checkbox" :checked="reviewOn" :disabled="reviewBusy" @change="toggleReview($event)" style="accent-color:var(--primary);cursor:pointer"> 口径审核{{ reviewOn ? '：开' : '：关' }}</label></div>
     <!-- 口径体检结果（P1a）。⛔ 不阻断发布：这是报告，不是闸门 -->
     <div v-if="tab==='metrics' && lintOpen" style="margin:4px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:11px">
       <div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border)">
@@ -3173,7 +3248,7 @@ app.component('semantic-modal', {
       <button @click="saveNotice=''" style="border:none;background:none;color:var(--text-dim);cursor:pointer;font-size:13px" title="知道了">✕</button>
     </div>
     <!-- 待审核面板（O-7 后半）：门是 semantic_review（按钮同门）。⛔ 不加新 tab —— 它是工具条上的一枚按钮 + 内联面板 -->
-    <div v-if="pend.open" style="margin:4px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:11px">
+    <div v-if="pend.open" class="sem-pend-panel" style="margin:4px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:11px">
       <div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border)">
         <span style="font-weight:600">待审核改动</span>
         <span style="color:var(--text-dim)">{{ pend.items.length }} 条</span>
@@ -3203,7 +3278,7 @@ app.component('semantic-modal', {
       </div>
     </div>
     <!-- 改版历史（O-8）：编辑表单标题上的「历史 · rN」打开。回滚 = 追加一版，历史不删 -->
-    <div v-if="rev.open" style="margin:4px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:11px">
+    <div v-if="rev.open" class="sem-rev-panel" style="margin:4px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:11px">
       <div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border)">
         <span style="font-weight:600">改版历史</span>
         <span style="color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ rev.name }}</span>
@@ -3332,7 +3407,7 @@ app.component('semantic-modal', {
         </div>
         <!-- 关联卡片列表 -->
         <div v-if="sdata.relations.length" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:6px">
-          <div v-for="r in sdata.relations" :key="r.id" @click="editRelation(r)" style="padding:10px 14px;cursor:pointer;border-radius:8px;font-size:11px;border:1px solid var(--border);background:var(--surface);display:flex;align-items:center;gap:8px;transition:all .1s" :style="{borderColor:editing&&editing.id===r.id?'var(--primary)':'var(--border)'}">
+          <div v-for="r in relationItems" :key="r.id" @click="editRelation(r)" style="padding:10px 14px;cursor:pointer;border-radius:8px;font-size:11px;border:1px solid var(--border);background:var(--surface);display:flex;align-items:center;gap:8px;transition:all .1s" :style="{borderColor:editing&&editing.id===r.id?'var(--primary)':'var(--border)'}">
             <span style="font-size:9px;padding:1px 6px;border-radius:6px;background:#eef2ff;color:#4f46e5;flex-shrink:0;font-weight:500" :title="r.from_col">{{ (r.from_col||'').split('.')[0] }}</span>
             <span style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;text-align:right">{{ (r.from_col||'').split('.').slice(1).join('.') }}</span>
             <span style="color:var(--primary);font-size:9px;flex-shrink:0;font-weight:600">{{ r.join_type.replace(' JOIN','') }}</span>
@@ -3348,7 +3423,8 @@ app.component('semantic-modal', {
         </div>
         <!-- 编辑表单 -->
         <div v-if="showForm" style="background:var(--bg);border:1px solid var(--primary);border-radius:10px;padding:12px;flex-shrink:0">
-          <div style="font-size:12px;font-weight:600;color:var(--primary);margin-bottom:8px">{{ editing?'编辑':'添加' }}关联<span v-if="editing && revInfo.pending" style="margin-left:6px;font-size:9px;padding:1px 6px;border-radius:10px;background:var(--warning-bg,#fef3c7);color:var(--warning-text,#92400e);font-weight:400;vertical-align:middle" title="这条关联有一条改动在等审核；表单里显示的是正在生效的旧值">有待审改动</span><span v-if="editing && revInfo.version" @click="openHistory()" style="float:right;cursor:pointer;font-size:10px;font-weight:400;color:var(--primary)" title="查看改版历史，可回滚到某一版">历史 · r{{ revInfo.version }}</span></div>
+          <!-- 与 semantic-item-form 标题行同一口径（⛔ 不用 float:right，见那边的注释） -->
+          <div style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--primary);margin-bottom:8px"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ editing?'编辑':'添加' }}关联</span><span v-if="editing && revInfo.pending" style="flex-shrink:0;font-size:9px;padding:1px 6px;border-radius:10px;background:var(--warning-bg,#fef3c7);color:var(--warning-text,#92400e);font-weight:400" title="这条关联有一条改动在等审核；表单里显示的是正在生效的旧值">有待审改动</span><span style="margin-left:auto;display:flex;align-items:center;gap:4px;flex-shrink:0"><span v-if="editing && revInfo.version" @click.stop="openHistory()" style="cursor:pointer;font-size:10px;font-weight:400;color:var(--primary);padding:2px 8px;border:1px solid var(--primary);border-radius:10px;background:var(--surface);white-space:nowrap;user-select:none" title="查看改版历史，可回滚到某一版">历史 · r{{ revInfo.version }}</span></span></div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <input v-model="form.from_col" placeholder="来源列: orders.user_id" style="flex:1;min-width:150px;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
             <select v-model="form.join_type" style="width:90px;padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:11px;background:var(--surface);color:var(--text);outline:none;flex-shrink:0"><option>LEFT JOIN</option><option>INNER JOIN</option></select>
@@ -5352,7 +5428,11 @@ app.component('settings-modal', {
     poolStatusCls(e) { return e._status === 'testing' ? 'testing' : (e._status === 'ok' ? 'ok' : (e._status === 'err' ? 'err' : 'idle')); },
     poolStatusTitle(e) { return e._status === 'testing' ? '测试中…' : (e._status === 'ok' ? ('最近测试成功'+(e.last_test_at?(' @ '+e.last_test_at):'')) : (e._status === 'err' ? ('最近测试失败'+(e.last_test_at?(' @ '+e.last_test_at):'')) : '未测试')); },
   },
-  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box settings-box">
+  /* 尺寸与「数据地图」「语义层配置」同一组数（用户要求三处一致）：`width:96vw;max-width:1440px;height:90vh`。
+     内联 style 覆盖 `.settings-box`（app.css:920 的 `max-width:960px;width:94%`）与 `.modal-box` 的
+     `max-height:84vh` —— ⛔ 别去改 app.css（爬虫样式那条红线），要调就跟另外两处一起调。
+     高度可以给死：`.set-body` 本身就是 `flex:1;overflow-y:auto`，内容在这层内部滚动。 */
+  template: `<div class="modal-overlay" :class="{open}" @click.self="$emit('close')"><div class="modal-box settings-box" style="width:96vw;max-width:1440px;height:90vh;max-height:90vh">
     <div class="modal-head">
       <h2><span class="h2-ico" v-html="Icons.settings"></span> 系统设置</h2>
       <button class="modal-close" @click="$emit('close')">✕</button>
@@ -5371,7 +5451,7 @@ app.component('settings-modal', {
            而这一屏读的是 /alerts/channels（自己管自己的 loading）。放闸后面的话，超管在告警渠道屏
            点一下底部「保存配置」就会把整屏换成 spinner —— 面板被卸载重建，编辑到一半的表单直接没了。
            ⚠️ 模板里是 JS 模板字符串，注释内**不能出现反引号**，会把字符串提前闭合。 -->
-      <div v-if="tab==='alerts' && canChannels"><alert-channel-panel /></div>
+      <div v-if="tab==='alerts' && canChannels" style="display:flex;flex-direction:column;min-height:100%"><alert-channel-panel /></div>
       <div v-else-if="loading" class="set-loading"><span class="spinner"></span></div>
       <template v-else>
         <div v-if="!isSA" class="set-notice">
@@ -5509,14 +5589,19 @@ app.component('settings-modal', {
             </div>
           </div>
         </div>
-        <div v-else-if="tab==='db'">
+        <!-- min-height:100% = 至少铺满 set-body 的可见高度；内容超出时照常长高并滚动。
+             三个「内容少」的 tab（默认连接 / 高级 / 告警渠道）都套这一条。
+             🔴 注释里绝不能出现反引号（模板串会当场被截断）。 -->
+        <div v-else-if="tab==='db'" style="display:flex;flex-direction:column;min-height:100%">
           <div class="set-notice">
             <span v-html="isSA ? Icons.connection : Icons.lock"></span>
             <div class="set-notice-text" v-if="isSA">默认连接是查询页「数据源」下拉选择<strong>默认数据库</strong>时的兜底。日常接入多个数据库，请使用<strong>数据源管理</strong>——可新建、切换、勾选参与问答的库。</div>
             <div class="set-notice-text" v-else>默认连接是全局<strong>兜底数据库</strong>，由超级管理员统一维护，当前账号<strong>仅可查看、不可修改</strong>。本空间自己的数据源请通过<strong>数据源管理</strong>接入。</div>
             <button v-if="App.can('system_config')" class="btn btn-sm btn-primary" @click="App.settingsOpen=false;App.datasourceOpen=true"><span v-html="Icons.database"></span> 打开数据源管理</button>
           </div>
-          <div class="set-card">
+          <!-- 铺满：弹窗 90vh 后内容少的那几屏只剩上半屏、下面一大片空 ⇒ 末张卡 flex:1 把剩余高度吃掉
+               （边距置 0，否则 100% + 12px 会凭空多出一条滚动）。⛔ 不代表内容变多，字段仍顶部对齐。 -->
+          <div class="set-card" style="flex:1;margin-bottom:0">
             <div class="set-card-title"><span v-html="Icons.key"></span> 默认连接信息 <span v-if="!isSA" class="set-badge-warn"><span v-html="Icons.lock"></span> 仅超级管理员可修改</span></div>
             <div class="set-grid cols-3">
               <div class="set-field"><label>类型</label><select v-model="cfg.db.db_type" :disabled="!isSA"><option value="sqlite">SQLite</option><option value="mysql">MySQL</option><option value="postgresql">PostgreSQL</option><option value="oracle">Oracle</option><option value="mssql">MSSQL（需装 pyodbc）</option></select></div>
@@ -5531,7 +5616,7 @@ app.component('settings-modal', {
             <div v-if="testMsg" class="set-msg" :class="testMsg.includes('✅')?'ok':testMsg.includes('测试中')?'warn':'err'">{{ testMsg }}</div>
           </div>
         </div>
-        <div v-else-if="tab==='other'">
+        <div v-else-if="tab==='other'" style="display:flex;flex-direction:column;min-height:100%">
           <div class="set-card">
             <div class="set-card-title"><span v-html="Icons.vector"></span> Embedding</div>
             <div class="set-grid">
@@ -5539,7 +5624,7 @@ app.component('settings-modal', {
               <div class="set-field"><label>Model <span class="set-badge-warn"><span v-html="Icons.warning"></span> 改后重启</span></label><input v-model="cfg.embedding_model"></div>
             </div>
           </div>
-          <div class="set-card">
+          <div class="set-card" style="flex:1;margin-bottom:0">
             <div class="set-card-title"><span v-html="Icons.zap"></span> 缓存与性能</div>
             <div class="set-grid cols-4">
               <div class="set-field"><label>语义缓存</label><select v-model="cfg.cache_enabled"><option value="true">启用</option><option value="false">禁用</option></select></div>
@@ -5663,9 +5748,10 @@ const CHAN_FIELDS = {
 };
 
 app.component('alert-channel-panel', {
-  /* `cur` = 正在**就地编辑**的那个渠道（null = 只显示卡片墙）。
-     没有 `view` 这种模式开关：卡片墙与编辑器同屏，点卡片就在下方展开表单，再点一次收起 ——
-     这也正是这个弹窗里 LLM 池条目的做法（`poolDraft._expanded`），保持一致。 */
+  /* `cur` = **右栏正在编辑**的那个渠道（null = 右栏是空态提示）。
+     布局是**主从**：左竖列列出全部渠道，点哪个右栏就编哪个。
+     ⛔ 再点同一行**不收起** —— 原先是卡片墙+下方展开表单，收起是唯一退出口；现在左列表常驻，
+     收起只会白白丢掉没保存的改动。这与 LLM 池条目的「点一次展开、再点收起」**刻意不同**。 */
   data() {
     return { Icons, channels:[], loading:false, cur:null,
              saving:false, testing:false, msg:'', msgCls:'', show:{} };
@@ -5693,11 +5779,11 @@ app.component('alert-channel-panel', {
       this.loading = false;
     },
     sel(c) { return !!(this.cur && this.cur.type === c.type); },
-    /* 点卡片 = 就地展开下方表单；**再点同一张 = 收起**（原来那个「返回」按钮的职责，
-       现在只剩这一个入口，不再需要一个专门的退出口）。
-       切到另一张卡 = 直接在副本上重建，没保存的改动丢掉 —— 与旧的「返回 → 点另一张」同口径。 */
+    /* 点左列某行 = 换到右栏编辑。切走 = 在副本上重建，没保存的改动丢掉
+       （与旧版「返回 → 点另一张」同口径）。
+       ⛔ 再点已选中的那行是**空操作**：别恢复「再点收起」——左列表常驻，收起只会丢改动。 */
     select(ch) {
-      if (this.sel(ch)) { this.cur = null; this.show = {}; this.setMsg('', ''); return; }
+      if (this.sel(ch)) return;
       this.cur = JSON.parse(JSON.stringify(ch));
       if (!this.cur.config || typeof this.cur.config !== 'object') this.cur.config = {};
       this.show = {}; this.setMsg('', '');
@@ -5737,7 +5823,7 @@ app.component('alert-channel-panel', {
       this.testing = false;
     },
   },
-  template: `<div>
+  template: `<div style="flex:1;display:flex;flex-direction:column">
     <div style="font-size:11px;color:var(--text-muted);line-height:1.6;padding:0 0 10px">
       <span class="icon-12" v-html="Icons.info"></span>
       这一层是<strong>全租户兜底</strong>：只要规则里写了该类型，任何告警都会发到这里，与谁订阅了无关（爬虫告警走的也是这一层）。
@@ -5745,26 +5831,39 @@ app.component('alert-channel-panel', {
     </div>
     <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span></div>
     <div v-else-if="!cards.length" style="text-align:center;padding:40px;color:var(--text-dim);font-size:12px">渠道列表不可用 —— 加载失败，或当前角色无权访问</div>
-    <div v-else style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px">
-      <div v-for="c in cards" :key="c.type" @click="select(c)"
-           :style="{borderColor: sel(c) ? 'var(--primary)' : 'var(--border)', boxShadow: sel(c) ? '0 0 0 3px var(--primary-light)' : 'none'}"
-           style="border-width:1px;border-style:solid;border-radius:var(--r-md);padding:12px;cursor:pointer;background:var(--surface);display:flex;flex-direction:column;gap:8px;transition:all var(--transition)">
-        <div style="display:flex;align-items:center;gap:8px;min-width:0">
-          <span style="width:26px;height:26px;border-radius:7px;background:var(--bg);color:var(--primary);display:flex;align-items:center;justify-content:center;flex-shrink:0" v-html="ico(c.type)"></span>
-          <span style="font-weight:600;font-size:13px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ c.name }}</span>
-        </div>
-        <div style="font-size:11px;display:flex;align-items:center;gap:5px;color:var(--text-dim);min-width:0">
-          <span :style="{width:'7px',height:'7px',borderRadius:'50%',flexShrink:0,background: !c.enabled ? 'var(--border)' : (c.connected ? 'var(--success)' : 'var(--danger)')}"></span>
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ !c.enabled ? '未启用' : (c.connected ? '连接正常' : (c.status_msg || '未验证')) }}</span>
+    <!-- 主从布局：**左竖列渠道 / 右编辑区**（用户拍板）。
+         原先是一面 auto-fill 170px 的小卡片墙 + 点开在下方展开表单：弹窗放大到 1440 后
+         卡片墙只占最上面一条，下面全是空 —— 而且每张卡小到只能塞下名字和一行状态。
+         换主从后：列表行能放图标+名字+状态（可读），编辑区吃满右侧（cols-3 每格 ~360px），
+         按钮用 margin-top:auto 贴到卡片底部 ⇒ 不再有「中间空一块」。
+         窄屏（宽度不够 240+420）自动换行成上下两块，不会挤成三列 150px 的碎格子。 -->
+    <div v-else style="flex:1 1 auto;display:flex;gap:var(--sp-md);align-items:stretch;flex-wrap:wrap;min-height:0">
+      <div style="flex:0 0 240px;display:flex;flex-direction:column;gap:6px;overflow-y:auto;min-height:0">
+        <div style="font-size:11px;color:var(--text-dim);padding:0 2px 2px">告警渠道 · {{ cards.length }}</div>
+        <div v-for="c in cards" :key="c.type" @click="select(c)"
+             :style="{borderColor: sel(c) ? 'var(--primary)' : 'var(--border)', background: sel(c) ? 'var(--primary-light)' : 'var(--surface)'}"
+             style="border:1px solid var(--border);border-radius:var(--r-md);padding:10px 12px;cursor:pointer;display:flex;align-items:center;gap:10px;transition:all var(--transition)">
+          <span style="width:28px;height:28px;border-radius:8px;background:var(--bg);color:var(--primary);display:flex;align-items:center;justify-content:center;flex-shrink:0" v-html="ico(c.type)"></span>
+          <div style="min-width:0;flex:1">
+            <div style="font-weight:600;font-size:13px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ c.name }}</div>
+            <div style="font-size:11px;display:flex;align-items:center;gap:5px;color:var(--text-dim);min-width:0;margin-top:2px">
+              <span :style="{width:'7px',height:'7px',borderRadius:'50%',flexShrink:0,background: !c.enabled ? 'var(--border)' : (c.connected ? 'var(--success)' : 'var(--danger)')}"></span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ !c.enabled ? '未启用' : (c.connected ? '连接正常' : (c.status_msg || '未验证')) }}</span>
+            </div>
+          </div>
         </div>
       </div>
-    </div>
-    <div v-if="!cur && msg" class="set-msg" :class="msgCls">{{ msg }}</div>
+      <div style="flex:1 1 420px;min-width:0;display:flex;flex-direction:column">
+        <div v-if="!cur" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;border:1px dashed var(--border);border-radius:var(--r-md);color:var(--text-dim);font-size:12px;min-height:160px;padding:16px;text-align:center">
+          <span v-html="Icons.alert"></span>
+          <span>← 选一个渠道进行配置</span>
+          <span v-if="msg" class="set-msg" :class="msgCls" style="margin:0">{{ msg }}</span>
+        </div>
 
-    <div v-if="cur" class="set-card" style="margin:var(--sp-md) 0 0">
+    <div v-if="cur" class="set-card" style="flex:1;margin:0;display:flex;flex-direction:column;min-width:0">
       <div class="set-card-title">
         <span v-html="ico(cur.type)"></span> {{ cur.name }}
-        <span style="margin-left:auto;font-weight:400;font-size:11px;color:var(--text-dim)">点上方卡片可切换渠道，再点一次收起</span>
+        <span style="margin-left:auto;font-weight:400;font-size:11px;color:var(--text-dim)">改动需点「保存」才生效</span>
       </div>
       <div class="set-grid cols-3">
         <div class="set-field">
@@ -5790,9 +5889,13 @@ app.component('alert-channel-panel', {
       <div style="font-size:11px;color:var(--text-muted);line-height:1.6;padding:8px 0 0">
         「测试连接」用的是<strong>已保存</strong>的配置 —— 改完先保存，再测试。
       </div>
-      <div style="margin-top:var(--sp-md);padding-top:var(--sp-md);border-top:1px solid var(--border);display:flex;gap:8px;justify-content:flex-end">
+      <!-- margin-top:auto = 操作条贴到卡片底部（右侧编辑区撑满整列 ⇒ 少了这行按钮会悬在中间）。
+           ⛔ 注释里绝不能出现反引号（模板串会当场被截断）。 -->
+      <div style="margin-top:auto;padding-top:var(--sp-md);border-top:1px solid var(--border);display:flex;gap:8px;justify-content:flex-end">
         <button class="btn btn-sm btn-ghost" @click="test()" :disabled="testing || saving">{{ testing ? '测试中…' : '测试连接' }}</button>
         <button class="btn btn-sm btn-primary" @click="save()" :disabled="saving || testing">{{ saving ? '保存中…' : '保存' }}</button>
+      </div>
+    </div>
       </div>
     </div>
   </div>`,

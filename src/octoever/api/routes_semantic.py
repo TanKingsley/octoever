@@ -43,6 +43,7 @@ from .schemas import (
     SemanticTermCreate, SemanticTermUpdate,
     SemanticMetricCreate, SemanticMetricUpdate,
     SemanticRelationCreate, SemanticRelationUpdate, SemanticRevisionReview,
+    SemanticReviewConfig,
     SQLResult, SchemaInfo,
     TrainBatchRequest, TrainExampleRequest,
 )
@@ -64,6 +65,11 @@ async def get_semantic(request: Request):
     from ..semantic.store import get_semantic_store
     tenant = get_tenant(request)
     store = get_semantic_store(tenant)
+    # 🔴 必须显式加载：`get_semantic_store` 只创建/取缓存实例，`terms` 是普通属性（不是 property），
+    # 不调 `ensure_loaded()` 就原样返回空列表 ⇒ 界面「分组目录 blank、术语指标 0 条」，
+    # 且**零报错**。症状是「有时候」：`loadPacks()` 里的 `count_by_pack()` 会顺带把同一实例加载好，
+    # 于是第二次打开弹层就有数据了 —— 首开空、再开有，正是这一条。
+    store.ensure_loaded()
     return {
         "terms": [t.to_dict() for t in store.terms],
         "metrics": [m.to_dict() for m in store.metrics],
@@ -83,6 +89,7 @@ async def metric_dictionary(request: Request):
     """
     from ..semantic.store import get_semantic_store
     store = get_semantic_store(get_tenant(request))
+    store.ensure_loaded()   # 同上：懒加载的实例不会自己从库里拿数据（漏了 = 字典恒空）
     role = request.scope.get("role", "viewer")
     # 指标级 ACL：published 且对当前角色可见（visible_roles 白名单 + 草稿拦截）
     metrics = [m for m in store.metrics if m.published and m.visible_to(role)]
@@ -317,6 +324,7 @@ async def export_semantic(request: Request):
     from ..semantic.store import get_semantic_store
     import io as _io
     store = get_semantic_store(get_tenant(request))
+    store.ensure_loaded()   # 漏了 ⇒ 导出一份「只有表头」的空工作簿，且照样 200
     wb = openpyxl.Workbook()
     # Terms sheet
     ws1 = wb.active; ws1.title = "术语"
@@ -482,6 +490,23 @@ async def rollback_semantic_revision(rev_id: int, req: SemanticRevisionReview, r
     return {"status": "ok", "pending": out["status"] == "pending", "revision": out}
 
 
+@router.post("/semantic/review")
+async def set_semantic_review(req: SemanticReviewConfig, request: Request):
+    """开/关本空间的语义层审核。
+
+    界面入口：语义层配置弹层里那颗开关（门同权限：`semantic_review`）。
+    ⚠️ 关掉**不清 pending**：那些提交是在开着的当时进的，清掉就再也没人找得到
+    （与 `GET /semantic` 里「关掉审核后 `pending_count` 照报」同一条口径）。
+    """
+    require_permission(request, "semantic_review")
+    from ..semantic import revisions as R
+
+    tenant = get_tenant(request)
+    enabled = R.set_review_enabled(tenant, req.enabled)
+    audit_action(request, "语义层配置", f"审核开关 → {'开' if enabled else '关'}")
+    return {"review_enabled": enabled, "pending_count": R.pending_count(tenant)}
+
+
 @router.post("/semantic/presets/{name}")
 async def import_preset(name: str, request: Request):
     """导入行业预设包（④ 起改走技能包装配器，响应体**向后兼容**）。
@@ -556,6 +581,8 @@ async def auto_discover_relations(request: Request):
     connector = get_connector(get_tenant(request))
     tables = connector.get_table_names()
     store = get_semantic_store(get_tenant(request))
+    # 🔴 不先加载 ⇒ `store.relations` 是空的 ⇒ 每条外键都被判成「还没有」⇒ 重复插入同一批关联
+    store.ensure_loaded()
     discovered = 0
     for table_name in tables:
         try:
