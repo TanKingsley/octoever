@@ -1431,7 +1431,7 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
 
 ---
 
-### [ ] O-14 提示词约束补齐（D 批 · 🔴 **必须走灰度 + 重跑评估**）
+### [x] O-14 提示词约束补齐（D 批 · ⚠️ **灰度机制已落 2026-10-26 / 判据 ② 待定**）
 
 **现状**：`builtin_zh` 只有 7 条规则（[`prompt/store.py:110-130`](../src/octoever/prompt/store.py#L110)），
 其中只有「严禁编造表/列」与「GROUP BY 合规」；**没有**禁 `select *`、禁 DDL/DML（提示词层）。
@@ -1446,6 +1446,37 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
 必须走 P1-2 的灰度；必须先扫 fewshot 语料（示例里若有 `select *`，提示词与示例打架）。
 
 **代价**：一天 + 一次评估重跑。
+
+**⚠️ 2026-10-26 已落（灰度机制 + 语料清理；判据 ② 待定）**：
+
+- **先跑判据 ③**：`fewshot_examples`（37 条）里原有 **3 条** `SELECT *` ——
+  `dd1d91a54a`（`SELECT * FROM case_suspect;`）、`f195adebf3`（`crawl_9740e6`，`LIMIT 10`）、
+  `f79fddd7af`（`case_account`，带 `delete_mark`）。三条都改成**显式列**，并且
+  **先改库、再 upsert 索引**（「索引是尾沿」）；复查 `lower(sql) like '%select *%'` = **0**。
+  ⚠️ `f195adebf3` 引用的 `crawl_9740e6` 现在**库里已不存在**（爬虫建的临时表被删）——
+  这条示例仍在教模型一张幻影表，建议后续**删行**（本批只去 `select *`，没删数据）。
+- **🔴🔴 灰度对象只能是 `builtin_default`**：`PromptTemplateStore.update()` 对内置模板
+  **直接 `return None`**（[`prompt/store.py:419`](../src/octoever/prompt/store.py#L419)，`:496`/`:561` 同理）
+  ⇒ 空间**无法**把 `builtin_zh` 设为默认，新空间 `get_default()` 恒为预设第一个（`builtin_default`）。
+  而 `prompt_gray.save()` 又只收内置 id ⇒ **灰度覆盖不到任何用自建模板的空间**
+  （本实例主空间 `default` 的默认模板就是自建的 `ebeca2796949`「无言乱去」）。
+  ⇒ 账本原话「灰度 `builtin_zh`」在本仓**不可达**，按 `builtin_default` 落地。
+- **落法**：新建试点空间 `pilot_prompt`（空空间、不绑数据源），灰度 `builtin_default`，
+  白名单**只有它**；候选正文 = 稳定正文 **+ 两条规则**，`candidate.replace(RULES, "") == stable`
+  逐字节可验（只插不改，缓存影响面 = 纯新增）。
+- **判据 ①（实测）**：`tenant_demo` / `t_cat`（同用 `builtin_default`、**不在**白名单）正文
+  sha256 指纹 `a2802d29669101ac` **前后一致**；主空间（自建模板）指纹不变；
+  `pilot_prompt` 拿到候选（比稳定版多 441 字符）。
+- **规则措辞两处订正（⛔ 别照账本原话写）**：
+  - `SELECT *` 必须留 **`COUNT(*)` 例外** —— 不留会把最常用的计数查询一起打掉；
+  - **DML 不能一票禁**：`SQLExecutor.is_dml()` 把 DML 与 DDL 都判成写操作、走**人工确认**
+    （[`api/pipeline.py:1105`](../src/octoever/api/pipeline.py#L1105)）⇒ 规则写成
+    「默认只生成 SELECT；用户明确要求改数据时才 INSERT/UPDATE/DELETE（会进人工确认）；
+    任何情况都不出 DDL」。
+- **判据 ② 未做，且本实例上两条路互斥**：重跑评估要 LLM + 有数据源的空间；有评估集的正是主空间，
+  而它用自建模板 ⇒ 灰度够不着。可选 ⓐ 主空间临时切回 `builtin_default`（切回本身也是一次提示词
+  变化，前后对比会混入这个变量）；ⓑ 给试点空间配数据源 + 评估集（干净，但要复制数据源）。
+- ⚠️ 端到端未验 ⇒ 验证债 **#310**。
 
 ---
 
