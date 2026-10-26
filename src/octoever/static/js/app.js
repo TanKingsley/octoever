@@ -2700,7 +2700,13 @@ app.component('semantic-modal', {
         try {
           const r = await fetch('/api/v1/semantic/import', { method:'POST', body: form });
           const d = await r.json();
-          if (r.ok) { Q.toast('已导入 '+d.imported.terms+' 术语, '+d.imported.metrics+' 指标', 'success'); await this.load(); }
+          if (r.ok) {
+            let msg = '已导入 '+d.imported.terms+' 术语, '+d.imported.metrics+' 指标';
+            const sk = (d.skipped && (d.skipped.terms + d.skipped.metrics)) || 0;
+            // 跳过要说出来：同名已在库里、一行没进，旧文案照样报「已导入」⇒ 用户以为文件没生效
+            if (sk) msg += '；跳过 '+sk+' 条同名（已存在）';
+            Q.toast(msg, 'success'); await this.load();
+          }
           else Q.toast('导入失败', 'error');
         } catch(e) { Q.toast('导入失败', 'error'); }
       };

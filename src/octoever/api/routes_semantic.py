@@ -307,14 +307,27 @@ async def import_semantic(request: Request, file: UploadFile = File(...)):
     store = get_semantic_store(get_tenant(request))
     data = await file.read()
     wb = openpyxl.load_workbook(_io.BytesIO(data))
+    # 🔴 计数口径：`imported` 必须报**真实新增**，不是循环次数。重名会被 add_term/add_metric
+    # 静默跳过（`semantic/store.py` 里 `for existing … return existing`），旧实现照样 +1 ⇒
+    # 重复导入时明明一行没进库，却回「导入成功」，用户看到「导入成功但列表没变」。
+    # 与预设包那条路（`/semantic/presets/{name}`）同一口径；`skipped` 说明为什么没进。
+    # ⚠️ 必须先 ensure_loaded：懒加载的 store 在首次 add 之前 terms 是空列表，
+    # 拿长度增量当判据会全部算成"新增"（第一次跳过也会假报）。
+    store.ensure_loaded()
     imported = {"terms": 0, "metrics": 0}
+    skipped = {"terms": 0, "metrics": 0}
     if "术语" in wb.sheetnames:
         ws = wb["术语"]
         for row in ws.iter_rows(min_row=2, values_only=True):
             if row[0]:
+                before = len(store.terms)
                 store.add_term(str(row[0]), aliases=str(row[1] or ""), definition=str(row[2] or ""),
                                sql_fragment=str(row[3] or ""), category=str(row[4] or ""), tags=str(row[5] or ""))
-                imported["terms"] += 1
+                # 长度增量 = 真的落库了；同名已在库里时长不变（add_term 直接返回既有行）
+                if len(store.terms) > before:
+                    imported["terms"] += 1
+                else:
+                    skipped["terms"] += 1
     if "指标" in wb.sheetnames:
         ws = wb["指标"]
         for row in ws.iter_rows(min_row=2, values_only=True):
@@ -323,13 +336,17 @@ async def import_semantic(request: Request, file: UploadFile = File(...)):
                 # 旧文件缺列 → 定义空、发布默认是、可见角色空（全员可见）
                 published = str(row[9] or "").strip() in ("是", "true", "True", "1") if len(row) > 9 else True
                 visible_roles = [r.strip() for r in str(row[10] or "").split(",") if r.strip()] if len(row) > 10 else []
+                before = len(store.metrics)
                 store.add_metric(str(row[0]), aliases=str(row[1] or ""), expr=str(row[2] or ""),
                                  default_table=str(row[3] or ""), default_filter=str(row[4] or ""),
                                  format=str(row[5] or ""), target=str(row[6] or ""), category=str(row[7] or ""),
                                  definition=str(row[8] or "") if len(row) > 8 else "",
                                  published=published, visible_roles=visible_roles)
-                imported["metrics"] += 1
-    return {"status": "ok", "imported": imported}
+                if len(store.metrics) > before:
+                    imported["metrics"] += 1
+                else:
+                    skipped["metrics"] += 1
+    return {"status": "ok", "imported": imported, "skipped": skipped}
 
 @router.post("/semantic/presets/{name}")
 async def import_preset(name: str, request: Request):
