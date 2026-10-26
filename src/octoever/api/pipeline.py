@@ -489,6 +489,18 @@ async def run_pipeline(
     def _think(text: str, step: str = "") -> None:
         _emit({"stage": "think", "text": text, "step": step})
 
+    # 🆕 原始完整 Prompt（「思考过程」面板第 5 组）。**只发第一次**：多候选择优时
+    # 同一份 prompt 会随 N 个温度各调一次模型，逐次下发会让面板里堆 N 份同样的全文。
+    # ⚠️ 只有真正走到「调模型生成」才会有这个事件 —— metric_first / 缓存复用这类
+    #    「不调模型」的路径自然没有，前端按「本次没有」显示（⛔ 不画成空字符串）。
+    _prompt_sent = {"done": False}
+
+    def _on_prompt(system_text: str, user_text: str) -> None:
+        if _prompt_sent["done"]:
+            return
+        _prompt_sent["done"] = True
+        _emit({"stage": "prompt", "system": system_text, "user": user_text})
+
     # _mk_llm_delta_cb: LLM 流式回调闭包工厂——把 reasoning(思考)/content(输出) 约每 40 字符
     # 攒一批发射 llm_delta 事件（避免逐 token 海量事件；多候选只流 cand 0，防止面板文本交错）。
     # step 归属对应 pipeline 阶段（generate=5 / fix=6 / insight=7b），前端并入同一阶段块
@@ -1048,6 +1060,7 @@ async def run_pipeline(
                 system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
                 temperature=0, last_sql=last_sql,
                 on_chunk=_mk_llm_delta_cb("generate", "5", 0),
+                on_prompt=_on_prompt,
             ))]
             total_tokens = candidate_results[0].tokens_used or 0
             _emit({"stage": "llm", "status": "done",
@@ -1068,7 +1081,8 @@ async def run_pipeline(
                     conversation_history=conv_history,
                     system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
                     temperature=temp,
-                    on_chunk=_mk_llm_delta_cb("generate", "5", i))
+                    on_chunk=_mk_llm_delta_cb("generate", "5", i),
+                    on_prompt=_on_prompt)
                 for i, temp in enumerate(temps)
             ]))
             total_tokens = sum(r.tokens_used for r in candidate_results if r.tokens_used)
@@ -1159,6 +1173,10 @@ async def run_pipeline(
                        f"本次校验已放宽: {schema_degraded['tables']}")
         _bm_validation_degraded(schema_degraded["reason"])
 
+    # 🆕 修复前 SQL：**只用于「思考过程」面板**（第 3 组要「修复前 vs 修复后」）。
+    # 🔴 只在**真被替换时**才下发（见下面 `_val_evt`）⇒ 正常路径的事件逐字节不变，
+    #    不会影响既有的事件断言。缺省是空串 = 不知道，⛔ 前端别把它画成"修复过"。
+    _sql_before_fix = gen_result.sql or ""
     if is_dml:
         # DML 操作：只做语法校验，不拦增删改类型
         validation = validator.validate_syntax(gen_result.sql)
@@ -1201,6 +1219,9 @@ async def run_pipeline(
         else:
             gen_result = candidate_results[0]
             validation = validations[0]
+        # 「修复前」= **选中的那条候选**（多候选择优会把 gen_result 换成别的候选，
+        # 所以必须在这里重取，不能沿用进 Step 6 之前的那份）
+        _sql_before_fix = gen_result.sql or ""
 
         if not validation.is_valid:
             retry_count = 1
@@ -1236,6 +1257,7 @@ async def run_pipeline(
                 conversation_history=conv_history,
                 system_prompt_template=sys_tpl, user_prompt_template=usr_tpl,
                 on_chunk=_mk_llm_delta_cb("generate", "5", 0),
+                on_prompt=_on_prompt,
             )
             from_cache = False
             validation = validator.validate(gen_result.sql, schema_table_names, schema_columns,
@@ -1270,6 +1292,11 @@ async def run_pipeline(
     _val_evt = {"stage": "validation", "status": "pass" if not validation_errors else "fail",
                 "errors": validation_errors, "retries": retry_count,
                 "elapsed_ms": round((time.perf_counter()-t6)*1000)}
+    # 🆕 修复前/后 SQL —— **只在真被替换时**出现（同上：正常路径零变化）。
+    # 面板第 3 组靠这两个字段画「修复前 → 修复后」；没有再配上 `errors` 就是完整证据链。
+    if _sql_before_fix.strip() and _sql_before_fix.strip() != (gen_result.sql or "").strip():
+        _val_evt["sql_before"] = _sql_before_fix
+        _val_evt["sql_after"] = gen_result.sql
     # O-6：降级态只在**真降级**时出现，正常路径的事件逐字节不变。
     if schema_degraded is not None:
         _val_evt["degraded"] = schema_degraded

@@ -476,6 +476,7 @@ class LangChainSQLAgent(LLMProvider):
         temperature: float | None = None,
         last_sql: str = "",
         on_chunk: Callable[[str, str], None] | None = None,
+        on_prompt: Callable[[str, str], None] | None = None,
     ) -> GenerationResult:
         """生成 SQL（Direct 模式：异步 LLM 调用，不阻塞事件循环）。
 
@@ -487,6 +488,8 @@ class LangChainSQLAgent(LLMProvider):
             last_sql: 上一轮 SQL（用于迭代编辑模式）。
             on_chunk: 非空时走 raw openai 实时流式，逐段回调 (reasoning, content)
                 供前端实时展示思考与输出；为空保持原 ainvoke 一次性返回。
+            on_prompt: 非空时在**真正调用模型之前**回调 (system_text, user_text) 原文，
+                供「思考过程」面板展示原始完整提示词。多候选择优时由调用方自己去重。
 
         模型池模式：按优先级遍历健康条目，失败（抛异常）→ 冷却该模型切下一模型；
         空内容不记冷却（非故障）同样切下一模型。池为空/全不可用时回退默认主模型。
@@ -507,6 +510,7 @@ class LangChainSQLAgent(LLMProvider):
                     system_prompt_template=system_prompt_template,
                     user_prompt_template=user_prompt_template,
                     temperature=temperature, last_sql=last_sql, on_chunk=on_chunk,
+                    on_prompt=on_prompt,
                 )
             except Exception as e:
                 logger.error(f"SQL generation failed: {e}")
@@ -523,6 +527,7 @@ class LangChainSQLAgent(LLMProvider):
                     system_prompt_template=system_prompt_template,
                     user_prompt_template=user_prompt_template,
                     temperature=temperature, last_sql=last_sql, on_chunk=on_chunk,
+                    on_prompt=on_prompt,
                 )
                 if res.sql.strip():
                     if entry is not None:
@@ -555,6 +560,7 @@ class LangChainSQLAgent(LLMProvider):
                     system_prompt_template=system_prompt_template,
                     user_prompt_template=user_prompt_template,
                     temperature=temperature, last_sql=last_sql, on_chunk=on_chunk,
+                    on_prompt=on_prompt,
                 )
             except Exception as e:
                 logger.error(f"[model_pool] 兜底默认主模型 {self.model} 也失败: {e}")
@@ -568,6 +574,7 @@ class LangChainSQLAgent(LLMProvider):
         system_prompt_template: str | None, user_prompt_template: str | None,
         temperature: float | None, last_sql: str,
         on_chunk: Callable[[str, str], None] | None,
+        on_prompt: Callable[[str, str], None] | None = None,
     ) -> GenerationResult:
         """单模型一次 SQL 生成（Direct 模式）。异常向上抛，由池循环捕获记冷却。
 
@@ -621,6 +628,16 @@ class LangChainSQLAgent(LLMProvider):
             SystemMessage(content=sys_prompt),
             HumanMessage(content=usr_prompt),
         ]
+
+        # 🆕 「思考过程」面板第 5 组「原始完整 Prompt」：把**真正发给模型的两段原文**交出去。
+        # ⚠️ 位置必须在这一步之后 —— 模板 `.format()` 与「schema/fewshot 没进模板就补齐」
+        #    两步都已做完，否则面板里显示的与模型看到的是两份东西（比不显示更坏）。
+        # ⛔ 观测不许拖垮生成：回调异常一律吞掉。
+        if on_prompt is not None:
+            try:
+                on_prompt(sys_prompt, usr_prompt)
+            except Exception as e:
+                logger.warning(f"on_prompt 回调失败（忽略）: {e}")
 
         if on_chunk is not None:
             # 实时流式：思考 + 输出逐段回调（temperature 直接进 payload，无需改实例温度）

@@ -786,6 +786,8 @@ var QueryStore = reactive({
                 m.stages.push(sblk);
               }
               const names = evt.tables.map(t => t.table);
+              // 顶部摘要要的是**数**，⛔ 不是从话术行里正则抠（话术会改措辞）
+              m.recall = { n: names.length, degraded: evt.status === 'degraded' };
               const shown = names.slice(0, 8).join('、') + (names.length > 8 ? ' …' : '');
               const tr = evt.trimmed || {};
               // 缺键 = 不知道，⛔ 不画成 0
@@ -794,15 +796,26 @@ var QueryStore = reactive({
                 ? ('向量检索降级：按全量结构取 ' + names.length + ' 张表' + cut)
                 : ('召回 ' + names.length + ' 张表：' + shown + cut));
               m.procVersion = (m.procVersion || 0) + 1;
-            } else if (evt.stage === 'validation' && evt.degraded) {
-              // O-6：schema 不完整 ⇒ 校验被放宽。⛔ 别只留在后端日志里：
-              // 用户看到的「校验通过」必须带上「这次没校验全」。
+            } else if (evt.stage === 'validation') {
+              // 校验结论**一律记下**（面板第 3 组的状态徽章、「修复前/后 SQL」都靠它）；
+              // 下面那段只负责把「降级」这件事说出来。
               const m = this.messages[msgIdx];
-              const d = evt.degraded;
-              m.stage = 'validation';
-              m.text = d.reason === 'schema_unavailable'
-                ? '校验SQL...（表结构读取失败，本次只做了语法校验）'
-                : ('校验SQL...（' + ((d.tables || []).length) + ' 张表结构未读到，已放宽校验）');
+              m.valInfo = { status: evt.status || '', errors: evt.errors || [],
+                            retries: evt.retries || 0,
+                            sql_before: evt.sql_before || '', sql_after: evt.sql_after || '' };
+              if (evt.degraded) {
+                // O-6：schema 不完整 ⇒ 校验被放宽。⛔ 别只留在后端日志里：
+                // 用户看到的「校验通过」必须带上「这次没校验全」。
+                const d = evt.degraded;
+                m.stage = 'validation';
+                m.text = d.reason === 'schema_unavailable'
+                  ? '校验SQL...（表结构读取失败，本次只做了语法校验）'
+                  : ('校验SQL...（' + ((d.tables || []).length) + ' 张表结构未读到，已放宽校验）');
+              }
+            } else if (evt.stage === 'prompt') {
+              // 🆕 第 5 组「原始完整 Prompt」：后端在**真正调模型之前**发一次两段原文。
+              // 只发第一次（多候选共用同一份 prompt）。没走到生成（metric_first/缓存）⇒ 没有此事件。
+              this.messages[msgIdx].promptRaw = { system: evt.system || '', user: evt.user || '' };
             } else if (stageLabels[evt.stage]) {
               this.messages[msgIdx].stage = evt.stage;
               this.messages[msgIdx].text = stageLabels[evt.stage] + '...';
@@ -838,6 +851,13 @@ var QueryStore = reactive({
       }
 
       // 保留本次思考过程（供结果卡片展开查看 + localStorage 当天存档）
+      // ⚠️ 这三个 meta 必须在下面 `splice` **之前**取走：消息对象被删掉之后就取不到了。
+      const _mm = this.messages[msgIdx] || {};
+      const thinkMeta = {
+        recall: _mm.recall || null,
+        val: _mm.valInfo || null,
+        promptRaw: _mm.promptRaw || null,
+      };
       const thinkStages = this.messages[msgIdx] && this.messages[msgIdx].stages && this.messages[msgIdx].stages.length
         ? this.messages[msgIdx].stages : null;
       this.messages.splice(msgIdx, 1);
@@ -887,6 +907,8 @@ var QueryStore = reactive({
           rm.thinkStages = thinkStages;
           this._saveThinkLog({ question: fullQ, sql: finalData.sql, ts: Date.now(), stages: thinkStages });
         }
+        // meta 与 stages 分开传：召回数/校验结论/原始 Prompt 在**没有 stages** 时也可能有值
+        if (thinkMeta.recall || thinkMeta.val || thinkMeta.promptRaw) rm.thinkMeta = thinkMeta;
         this.addMessage(rm);
         if (this.currentConvId) this.loadConversations();
         await this.loadHistory();

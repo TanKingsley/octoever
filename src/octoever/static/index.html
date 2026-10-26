@@ -28,8 +28,51 @@
 .think-toggle{margin-left:auto;white-space:nowrap}
 .result-wrap.split{position:relative}
 .result-main{flex:2 1 0;min-width:0}
-.result-wrap.split .result-main{flex:none;width:calc(66.666% - 8px)}
-.result-think{position:absolute;top:0;right:0;bottom:0;width:calc(33.333% - 4px);border-left:1px solid var(--border);padding-left:12px;font-size:12px;line-height:1.6;overflow:auto}
+/* 🆕 2026-10-26：宽度**只在这里定义一次** —— 面板 = `--think-w`（默认 380，360~460 可拖），
+   主区 = 100% 减掉它。⛔ 别在两处各写一个数：原来写死 66.666%/33.333%，
+   一开面板主区直接少三分之一、SQL 疯狂折行，而两个数谁也不知道对方改没改。 */
+.result-wrap.split .result-main{flex:none;width:calc(100% - var(--think-w, 380px) - 10px)}
+/* 面板底色与主区（.chat-a 是 --surface 纯白）拉开层次：辅助面 ≠ 主内容面。
+   🔴 必须用 --surface-alt，⛔ 不能写死 #f8fafc —— 本页有深色主题（--surface-alt 在深色下是 #152640），
+      写死 hex 会在深色下变成一块白板。浅色下 --surface-alt 就是 #f8faff，与要的 #f8fafc 肉眼无差。 */
+.result-think{position:absolute;top:0;right:0;bottom:0;width:var(--think-w, 380px);background:var(--surface-alt);border-left:1px solid var(--border);padding:10px 12px 14px;font-size:12px;line-height:1.6;overflow:auto}
+/* 分割线：锚 `.result-wrap`（position:relative），骑在面板左边界上，左右各探 4px 好抓 */
+.think-resizer{position:absolute;top:0;bottom:0;right:calc(var(--think-w, 380px) - 4px);width:8px;cursor:col-resize;z-index:3}
+.think-resizer:hover,.think-resizer.active{background:color-mix(in srgb,var(--primary) 35%,transparent)}
+/* 顶部单行摘要：**吸顶**，滚到哪都看得见「这次推理成没成」。
+   `top:-10px` 抵掉面板的 padding-top，否则吸顶后会留一条 10px 的缝、内容从缝里穿过去。 */
+.think-sum{position:sticky;top:-10px;z-index:2;margin:0 0 8px;padding:6px 10px;border-radius:6px;background:var(--surface);border:1px solid var(--border);color:var(--text-secondary);font-size:12px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 固定 5 张分组卡：前三张默认展开，理由/原始 Prompt 默认折叠 */
+.think-grp{border:1px solid var(--border);border-radius:6px;margin-bottom:8px;background:var(--surface)}
+.think-grp-head{display:flex;align-items:center;gap:6px;padding:7px 10px;cursor:pointer;user-select:none;border-radius:6px}
+.think-grp-head:hover{background:var(--bg)}
+.think-ttl{flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 状态徽章 = 标题最前一格（用户 2026-10-26 指定）。做成带底色的小方块：
+   emoji 自身的颜色不受 CSS 控制，光靠 color 在单色渲染/弱色屏上分不出 ✅⚠️❌，
+   底色才是「一眼看过去哪组是红的」的判据。 */
+.think-badge{flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:4px;font-size:12px;line-height:1}
+.think-badge.b-ok{background:color-mix(in srgb,var(--success) 14%,transparent)}
+.think-badge.b-warn{background:color-mix(in srgb,var(--warning) 20%,transparent)}
+.think-badge.b-err{background:color-mix(in srgb,var(--danger) 16%,transparent)}
+.think-badge.b-none{background:var(--bg);color:var(--text-muted);opacity:.7}
+.think-caret{flex-shrink:0;width:10px;text-align:center;color:var(--text-muted);font-size:11px}
+.think-grp-body{padding:2px 10px 8px;border-top:1px solid var(--border)}
+/* 🔴 选择器必须比下面那两条 `.result-think .proc-line` / `.proc-reasoning` **更具体**：
+   它们在文件里写得更靠后、特异性又相同，会静默吃掉这里的换行设置 ⇒ 分组里的长句被单行省略号截断
+   （`:hover` 才看得到全文），正是「分组里放召回表/命中字段」最不能出现的样子。 */
+.result-think .think-grp-body .proc-line{color:var(--text-muted);font-weight:400;white-space:normal;overflow:visible;text-overflow:clip;padding:1px 0}
+.result-think .think-grp-body .proc-line .proc-step{font-weight:700}
+.result-think .think-grp-body .proc-reasoning{padding-left:0}
+/* 正常日志 = 弱化的灰；只有告警/报错两档上色 + 加底纹，扫的时候先看见异常那几行。
+   🔴 上色用 color-mix 往 --text 里掺：浅色下把 #f59e0b 压深（原色在白底约 2:1 对比度，11px 根本看不清），
+      深色下自动提亮。⛔ 别直接 color:var(--warning)。 */
+.result-think .think-grp-body .proc-line.lv-warn{color:color-mix(in srgb,var(--warning) 70%,var(--text));font-weight:600;background:color-mix(in srgb,var(--warning) 11%,transparent);border-radius:4px;padding:1px 6px;margin-left:-6px}
+.result-think .think-grp-body .proc-line.lv-err{color:color-mix(in srgb,var(--danger) 82%,var(--text));font-weight:600;background:color-mix(in srgb,var(--danger) 10%,transparent);border-radius:4px;padding:1px 6px;margin-left:-6px}
+.result-think .think-grp-body .proc-line.lv-warn .proc-step,.result-think .think-grp-body .proc-line.lv-err .proc-step{color:inherit;opacity:.8}
+.think-pre-h{font-size:11px;color:var(--text-muted);margin:6px 0 3px}
+.think-pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-all;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:8px;margin:0 0 6px;max-height:300px;overflow:auto;color:var(--text)}
+.think-err{font-size:11px;color:var(--danger);background:color-mix(in srgb,var(--danger) 8%,transparent);border-radius:4px;padding:4px 8px;margin:0 0 4px;word-break:break-all}
+.think-empty{font-size:11px;color:var(--text-muted);padding:4px 0 2px}
 .result-think .proc-line{color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .result-think .proc-step{color:var(--primary);font-weight:600;margin-right:4px}
 .result-think .proc-reasoning{color:var(--text-muted);white-space:pre-wrap;word-break:break-all;padding-left:22px;margin:1px 0}
@@ -67,7 +110,7 @@
           <msg-error v-else-if="m.type==='error'" :text="m.text"></msg-error>
           <msg-chat v-else-if="m.type==='chat'" :text="m.text"></msg-chat>
           <msg-rag v-else-if="m.type==='rag'" :text="m.text" :snippets="m.snippets" :reliability="m.reliability" :self-check="m.selfCheck" :total-elapsed-ms="m.totalElapsedMs"></msg-rag>
-          <result-card v-else-if="m.type==='result'" :data="m.data" :think-stages="m.thinkStages"></result-card>
+          <result-card v-else-if="m.type==='result'" :data="m.data" :think-stages="m.thinkStages" :think-meta="m.thinkMeta"></result-card>
           <div v-else-if="m.type==='hist-sql'" class="chat-a">
             <sql-block :sql="m.sql"></sql-block>
           </div>

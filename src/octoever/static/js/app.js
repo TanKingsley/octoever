@@ -1568,15 +1568,99 @@ app.component('insight-card', {
 });
 
 app.component('result-card', {
-  props: ['data','thinkStages'],
-  data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'', dmlPreview:null, dmlLoading:false, thinkOpen:false }; },
+  props: ['data','thinkStages','thinkMeta'],
+  /* 🆕「思考过程」面板（2026-10-26 用户三项要求）：
+     · `thinkW` = 面板宽度，**360~460、默认 380**，拖动分割线改；⛔ 别再写死 33.333%。
+     · `openG` = 五个分组的展开态（前三组默认展开、后两组默认折叠 —— 后两组最长）。
+     · `thinkMeta` = 召回数 / 校验结论 / 修复前后 SQL / 原始 Prompt（见 query-store 的事件消费）。 */
+  data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'', dmlPreview:null, dmlLoading:false, thinkOpen:false,
+    thinkW:380,
+    openG:{ intent:true, schema:true, sql:true, reason:false, prompt:false } }; },
   computed: {
     cmTheme() { return App.theme; },
     sqlWithExplain() { const e=this.data?.explanation; if(!e) return this.data?.sql||''; return e.split('\n').map(l=>l?'-- '+l:'--').join('\n')+'\n'+(this.data?.sql||''); },
     confidenceBadgeClass() { const l=this.data?.confidence?.level; return 'badge conf-'+l; },
+    /* 顶部单行摘要：**不滚动就能看到**这次推理成没成。
+       ⚠️ 三个数各回各的源，⛔ 不从话术行里正则抠（话术改措辞就会静默归零）：
+       召回数 = `schema` 事件的 tables.length；修复次数 = `done` 的 retry_count；校验 = `validation` 事件的 status。 */
+    thinkSummary() {
+      const M = this.thinkMeta || {}, V = M.val || null, D = this.data || {}, parts = [];
+      if (M.recall) parts.push('召回 ' + M.recall.n + ' 张表' + (M.recall.degraded ? '（降级）' : ''));
+      parts.push('SQL 自动修复 ' + (D.retry_count || (V && V.retries) || 0) + ' 次');
+      if (V && V.status === 'pass') parts.push('校验通过');
+      else if (V && V.status === 'fail') parts.push('校验未通过');
+      else parts.push('未走校验');
+      if (D.execution_error) parts.push('执行报错');
+      else if (D.executed) parts.push('已执行');
+      return '本次推理：' + parts.join(' · ');
+    },
+    /* 五个固定分组，step id 全部有家、⛔ 不丢任何一步：
+       0.5/0/4/4.5 → 意图；1/1.5/2/3 → 召回；5/6/7/7b/8 → SQL 链路；
+       第四组是**所有块的 reasoning**（不按 step 分，它本来就是模型原文）；
+       第五组是后端新发的 `prompt` 事件。 */
+    thinkGroups() {
+      const S = this.thinkStages || [], M = this.thinkMeta || {}, D = this.data || {};
+      const pick = (ids) => S.filter(b => ids.indexOf(String(b.id)) >= 0);
+      /* 逐行分级：**正常日志弱化、告警/报错醒目**（用户 2026-10-26 指定）。
+         判据只看这一行自己的文本 —— ⛔ 不看分组状态：一路顺利的分组里也可能有一条「缓存未命中」。
+         ⚠️ 词表是**逐个对着 pipeline.py 的 _think 原文挑的**，别顺手加宽泛词（「修复」「未」这种会
+            把「校验通过，无需修复」「未指定知识库」全刷成黄色，届时满屏黄 = 没有信号）。 */
+      const LV_ERR = /失败|异常|错误|报错|超时|拒绝|拦截|未通过|幻觉|不可用|未检索到/;
+      const LV_WARN = /降级|重试|未命中|无匹配|无相似|截断|回退|修复|跳过/;
+      const lvlOf = (t) => (LV_ERR.test(t) ? 'err' : (LV_WARN.test(t) ? 'warn' : ''));
+      const linesOf = (bs) => { const o = []; bs.forEach(b => (b.lines || []).forEach(t => o.push({ label: b.label || ('Step ' + b.id), text: t, lvl: lvlOf(t) }))); return o; };
+      const bad = (ls) => ls.some(x => /失败|异常|降级|未检索到|未命中/.test(x.text));
+      const i1 = linesOf(pick(['0.5','0','4','4.5']));
+      const i2 = linesOf(pick(['1','1.5','2','3']));
+      const i3 = linesOf(pick(['5','6','7','7b','8']));
+      const V = M.val || null;
+      /* 第 3 组是**结论级**徽章：执行报错 / 校验没过 = ❌；修过但最后通了 = ⚠️（有记录值得看）。
+         ⚠️ 判「修过」要**三处都看**：事件里的 retries/errors、以及 done 里的 retry_count
+         （O-12 之后 `retry_count` = 进过修复路径，与 V.retries 不等 —— 都得算）。 */
+      let st3 = 'none';
+      if (D.execution_error || (V && V.status === 'fail')) st3 = 'err';
+      else if ((V && (V.retries || (V.errors || []).length)) || D.retry_count > 0) st3 = 'warn';
+      else if (i3.length) st3 = 'ok';
+      const rs = S.filter(b => b.reasoning);
+      /* ⚠️ 这里**不再带装饰性 icon**：状态徽章已经占了最前面那一格（用户 2026-10-26 指定），
+         两个 emoji 并排会互相抢，而且第 3 组的装饰图标本来就是 ✅ —— 和状态 ⚠️/❌ 撞在一起会读反。 */
+      return [
+        { key:'intent', title:'意图解析 & 问句改写', lines:i1,
+          status: i1.length ? (bad(i1) ? 'warn' : 'ok') : 'none' },
+        { key:'schema', title:'Schema 召回 & 语义匹配', lines:i2,
+          status: i2.length ? (((M.recall && M.recall.degraded) || bad(i2)) ? 'warn' : 'ok') : 'none' },
+        { key:'sql', title:'SQL 校验 & 自动修复记录', lines:i3, status:st3 },
+        { key:'reason', title:'LLM 原始推理流水', blocks:rs, status: rs.length ? 'ok' : 'none' },
+        { key:'prompt', title:'原始完整 Prompt', prompt: M.promptRaw || null,
+          status: M.promptRaw ? 'ok' : 'none' },
+      ];
+    },
   },
   watch: { cmTheme() { if(this._editCM) this._editCM.setOption('theme', App.theme==='dark'?'dracula':'default'); } },
   methods: {
+    badgeOf(s) { return ({ ok:'✅', warn:'⚠️', err:'❌' })[s] || '—'; },
+    toggleG(k) { this.openG[k] = !this.openG[k]; },
+    /* 拖动分割线改面板宽度：**360~460，默认 380**（用户 2026-10-26 指定）。
+       ⚠️ 上限还受「主区至少留 320px」约束 —— 卡片本身窄时硬拖到 460 会把 SQL 区再挤爆，
+          而那正是这次要解决的问题。往**左**拖 = 变宽（面板在右侧）。 */
+    startThinkResize(e) {
+      e.preventDefault();
+      const handle = e.currentTarget;
+      const startX = e.clientX, startW = this.thinkW;
+      const avail = (this.$el && this.$el.clientWidth) || 1000;
+      const maxW = Math.max(360, Math.min(460, avail - 320));
+      handle.classList.add('active');
+      const onMove = (ev) => {
+        this.thinkW = Math.round(Math.max(360, Math.min(maxW, startW + (startX - ev.clientX))));
+      };
+      const onUp = () => {
+        handle.classList.remove('active');
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    },
     stepCap(b) {
       // RAG 独立语义 id（rag_*）→ 用标签表文案；SQL 沿用原数字前缀
       if (typeof b.id === 'string' && b.id.indexOf('rag_') === 0) return (b.label || b.id);
@@ -1646,7 +1730,7 @@ app.component('result-card', {
       }
     },
   },
-  template: `<div class="chat-a result-wrap" :class="{split:thinkOpen}">
+  template: `<div class="chat-a result-wrap" :class="{split:thinkOpen}" :style="thinkOpen ? {'--think-w': thinkW+'px'} : null">
     <div class="result-main">
     <div class="meta-row"><span :class="data.from_cache?'badge cache':'badge llm'"><span v-html="data.from_cache?Icons.zap:Icons.robot"></span> {{ data.from_cache?'缓存命中':'LLM 生成' }}</span><span class="badge retry" v-if="data.retry_count>0"><span v-html="Icons.tool"></span> 修复 {{ data.retry_count }} 次</span><span :class="confidenceBadgeClass" v-if="data.confidence"><span class="conf-dot" v-html="Icons.dot"></span> 置信度 {{ data.confidence.score||0 }}</span><span class="badge asof" v-if="data.as_of_note" :style="data.as_of_note.indexOf('失败')>-1 ? 'background:#fef2f2;color:#991b1b' : 'background:#fef3c7;color:#92400e'" :title="data.as_of_note"><span v-html="Icons.clock"></span> 回溯</span><span class="badge time" v-if="data.total_elapsed_ms"><span v-html="Icons.clock"></span> {{ (data.total_elapsed_ms/1000).toFixed(2) }}s</span><button v-if="thinkStages && thinkStages.length" class="btn btn-sm btn-ghost think-toggle" @click="thinkOpen=!thinkOpen" title="查看思考过程"><span v-html="Icons.thinking"></span> 思考过程 {{ thinkOpen?'◂':'▸' }}</button></div>
     <div v-if="!editing&&data.sql"><sql-block :sql="sqlWithExplain"></sql-block><div style="display:flex;flex-wrap:wrap;gap:6px 4px;margin-bottom:8px"><button class="btn btn-sm btn-ghost" @click="copySql(data)" :style="{color:data._copiedAt?'var(--success)':''}"><span v-if="!data._copiedAt" v-html="Icons.copy"></span>{{ data._copiedAt?'已复制':'复制' }}</button><button class="btn btn-sm btn-ghost" @click="copyCurl(data)" :style="{color:data._curlAt?'var(--success)':''}"><span v-if="!data._curlAt" v-html="Icons.terminal"></span>{{ data._curlAt?'已复制':'cURL' }}</button><button class="btn btn-sm btn-ghost" @click="startEdit">${Icons.edit} 编辑</button><button class="btn btn-sm btn-ghost" @click="formatAndUpdate(data)">${Icons.zap} 格式化</button><button v-if="App.can('board_create')" class="btn btn-sm btn-ghost" @click="Q.openPinPicker(data)" title="固定到看板" :style="{color:data._pinnedAt?'var(--success)':''}"><span v-if="!data._pinnedAt" v-html="Icons.pin"></span>{{ data._pinnedAt?'已固定':'固定' }}</button><button class="btn btn-sm btn-ghost" @click="Q.exportReport(data)" title="下载报告">${Icons.download} 下载</button><button class="btn btn-sm btn-ghost" @click="Q.shareResult(data)" title="分享链接" :style="{color:data._sharedAt?'var(--success)':''}"><span v-if="!data._sharedAt" v-html="Icons.link"></span>{{ data._sharedAt?'已复制':'分享' }}</button></div></div>
@@ -1681,13 +1765,57 @@ app.component('result-card', {
       <chart-view v-if="tab==='chart'" :columns="data.columns" :rows="data.rows"></chart-view>
     </div>
     </div><!-- /result-main -->
-    <!-- 思考过程：右上角按钮切换，右侧 1/3 区域展示，与结果卡片等高 -->
+    <!-- 思考过程：右上角按钮切换；**宽度可拖（360~460，默认 380）**、内容按 5 组折叠 -->
+    <!-- ⚠️ 分割线必须是 result-think 的**兄弟**、⛔ 不是子元素：面板是 overflow:auto，
+         放在里面会被裁掉（而且绝对定位会锚到 result-wrap 上去）。
+         🔴 这段注释里**不许出现反引号**：整个模板是一个 JS 模板字符串，反引号会把它截断。 -->
+    <div v-if="thinkOpen && thinkStages && thinkStages.length" class="think-resizer" @mousedown="startThinkResize" title="拖动调整面板宽度（360~460）"></div>
     <div v-if="thinkOpen && thinkStages && thinkStages.length" class="result-think">
-      <template v-for="b in thinkStages" :key="b.id">
-        <div v-for="(l,li) in b.lines" :key="'l'+li" class="proc-line"><span class="proc-step">{{ stepCap(b) }}</span> {{ l }}</div>
-        <div v-if="b.reasoning" class="proc-reasoning"><span class="proc-tag"><span v-html="Icons.thinking"></span></span> {{ b.reasoning }}</div>
-        <div v-if="b.text" class="proc-output"><span class="proc-tag">▸</span> <code>{{ b.text }}</code></div>
-      </template>
+      <div class="think-sum" :title="thinkSummary">{{ thinkSummary }}</div>
+      <div v-for="g in thinkGroups" :key="g.key" class="think-grp">
+        <div class="think-grp-head" @click="toggleG(g.key)">
+          <!-- 状态徽章占**最前一格**：扫面板时不必扫到最右侧才看见异常 -->
+          <span class="think-badge" :class="'b-'+g.status">{{ badgeOf(g.status) }}</span>
+          <span class="think-ttl">{{ g.title }}</span>
+          <span class="think-caret">{{ openG[g.key] ? '▾' : '▸' }}</span>
+        </div>
+        <div v-if="openG[g.key]" class="think-grp-body">
+          <div v-if="g.key==='prompt'">
+            <template v-if="g.prompt">
+              <div class="think-pre-h">System（{{ g.prompt.system.length }} 字符）</div>
+              <pre class="think-pre">{{ g.prompt.system }}</pre>
+              <div class="think-pre-h">User（{{ g.prompt.user.length }} 字符）</div>
+              <pre class="think-pre">{{ g.prompt.user }}</pre>
+            </template>
+            <div v-else class="think-empty">本次没有调用模型生成（缓存复用 / 指标直出 / 未走到该步）—— 没有提示词可看</div>
+          </div>
+          <div v-else-if="g.key==='reason'">
+            <template v-if="g.blocks.length">
+              <div v-for="(b,bi) in g.blocks" :key="'r'+bi">
+                <div class="think-pre-h">{{ b.label || ('Step '+b.id) }}</div>
+                <div class="proc-reasoning">{{ b.reasoning }}</div>
+              </div>
+            </template>
+            <div v-else class="think-empty">本次模型没有返回思考内容（未开启推理输出 / 全部来自缓存）</div>
+          </div>
+          <template v-else>
+            <div v-for="(x,xi) in g.lines" :key="'l'+xi" class="proc-line" :class="x.lvl ? 'lv-'+x.lvl : ''" :title="x.text"><span class="proc-step">{{ x.label }}</span> {{ x.text }}</div>
+            <div v-if="!g.lines.length" class="think-empty">本次没有走到这一步</div>
+            <div v-if="g.key==='sql'">
+              <template v-if="thinkMeta && thinkMeta.val && thinkMeta.val.sql_before">
+                <div class="think-pre-h">修复前</div>
+                <pre class="think-pre">{{ thinkMeta.val.sql_before }}</pre>
+                <div class="think-pre-h">修复后</div>
+                <pre class="think-pre">{{ thinkMeta.val.sql_after }}</pre>
+              </template>
+              <template v-if="thinkMeta && thinkMeta.val && (thinkMeta.val.errors||[]).length">
+                <div class="think-pre-h">报错原因</div>
+                <div v-for="(e,ei) in thinkMeta.val.errors" :key="'e'+ei" class="think-err">{{ e }}</div>
+              </template>
+            </div>
+          </template>
+        </div>
+      </div>
     </div>
   </div>`,
 });

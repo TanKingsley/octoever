@@ -58,7 +58,8 @@ class MockEngine:
     async def generate_sql(self, question, schema_prompt, fewshot_prompt="", dialect="SQL",
                            conversation_history="", system_prompt_template=None,
                            user_prompt_template=None, temperature=None, last_sql="",
-                           on_chunk=None):
+                           on_chunk=None, on_prompt=None):
+        # on_prompt：「原始完整 Prompt」事件用；替身不真调模型，所以不回调（只是别让形参对不上）
         from octoever.llm.base import GenerationResult
         return GenerationResult(
             sql=MOCK_SQL, explanation="",

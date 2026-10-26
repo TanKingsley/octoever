@@ -276,7 +276,7 @@ class TestPipelineInjection:
             async def generate_sql(self, question, schema_prompt, fewshot_prompt="", dialect="SQL",
                                    conversation_history="", system_prompt_template=None,
                                    user_prompt_template=None, temperature=None, last_sql="",
-                                   on_chunk=None):
+                                   on_chunk=None, on_prompt=None):
                 from octoever.llm.base import GenerationResult
                 return GenerationResult(sql="SELECT * FROM crawl_cases", tokens_used=10, model="mock")
 
@@ -392,7 +392,7 @@ class TestPipelineInjection:
             async def generate_sql(self, question, schema_prompt, fewshot_prompt="", dialect="SQL",
                                    conversation_history="", system_prompt_template=None,
                                    user_prompt_template=None, temperature=None, last_sql="",
-                                   on_chunk=None):
+                                   on_chunk=None, on_prompt=None):
                 from octoever.llm.base import GenerationResult
                 return GenerationResult(sql="SELECT * FROM crawl_cases", tokens_used=10, model="mock")
 
