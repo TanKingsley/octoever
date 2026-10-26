@@ -6,6 +6,12 @@
   --bg: #f2f6fa; --surface: #ffffff; --surface-alt: #f8faff;
   --border: #e2e8f0; --border-light: #eef1f6;
   --text: #1e293b; --text-secondary: #64748b; --text-muted: #94a3b8;
+  /* 🔴 `--text-dim` = 比 muted 再暗一级（说明性小字：版本号 / 计数 / 占位提示）。
+     2026-10-26 之前**全仓没有这个定义**（只有 share.html 自己的 :root 里有）⇒ 所有
+     `color:var(--text-dim)` 在计算值阶段就无效 ⇒ **回落成继承**，本该压暗的辅助字一直
+     跟正文一样深。app.js 148 处 / user.html 61 / board.html 33 都靠它，别删。
+     ⚠️ 它只用于**非关键**信息（关键信息用 --text-secondary），别再往下调亮。 */
+  --text-dim: #a0aec0;
 
   /* Spacing (4px base) */
   --sp-xs: 4px; --sp-sm: 8px; --sp-md: 12px; --sp-lg: 16px; --sp-xl: 20px; --sp-2xl: 24px;
@@ -32,6 +38,9 @@
 [data-theme="dark"] {
   --bg: #0c1929; --surface: #132238; --surface-alt: #152640; --border: #16283f; --border-light: #12223a;
   --text: #e2e8f0; --text-secondary: #94a3b8; --text-muted: #64748b;
+  /* 深色下要比 muted 更**暗**（不是更亮）：少了这行会继承浅色值 #a0aec0，
+     它在深底上比 --text-secondary 还亮 ⇒ 辅助字反而最显眼，层级倒置。 */
+  --text-dim: #55657c;
   --primary: #4da8ff; --primary-light: #0d2847; --primary-dark: #1E90FF;
   --shadow-sm: 0 1px 2px rgba(0,0,0,.3);
   --shadow: 0 1px 3px rgba(0,0,0,.4);
