@@ -2550,9 +2550,13 @@ app.component('corpus-panel', {
    独立成组件的原因：同一份表单要出现在**两个位置**（编辑=紧贴那条卡下方 / 新增=列表顶部），
    在父模板里复制两份迟早漂移。⛔ 别再把它挪回列表末尾：那样点哪条都一样、且看不出在编辑谁。 */
 app.component('semantic-item-form', {
+  /* `reviewOn` = 本空间开了审核 ⇒ 保存按钮如实写「提交审核」，别让人以为点完就生效。
+     `revision` = `{version, pending}`（`version`=已生效的最新版本号，0 表示还没历史）；
+     `pending` 时标题行挂「有待审改动」，因为**卡片与表单里的值仍是正式值**（待审内容不在 /semantic 里）。 */
   props: { tab: String, form: Object, editing: Object, aclRoles: Array,
-    owners: { type: Array, default: () => [] } },
-  emits: ['save', 'remove', 'polish', 'toggle-role', 'close'],
+    owners: { type: Array, default: () => [] },
+    reviewOn: Boolean, revision: { type: Object, default: () => ({ version: 0, pending: false }) } },
+  emits: ['save', 'remove', 'polish', 'toggle-role', 'close', 'history'],
   methods: {
     // 删除要两击：第一击只武装（.arm-on 红底 + 「确认删除」），第二击才真删。
     // 用独立键 'semform'，与卡片右侧那个键互不串（切换键本来就会撤防）。
@@ -2561,6 +2565,9 @@ app.component('semantic-item-form', {
   template: `<div style="background:var(--bg);border:1px solid var(--primary);border-radius:10px;padding:14px">
             <div style="font-size:11px;font-weight:600;color:var(--primary);margin-bottom:10px">
               {{ editing?'编辑'+(tab==='terms'?'术语':'指标'):'新增'+(tab==='terms'?'术语':'指标') }}
+              <!-- 待审标记：⛔ 别把它做成"表单里显示待审内容" —— 表单里的值就是正在生效的那份 -->
+              <span v-if="editing && revision && revision.pending" style="margin-left:6px;font-size:9px;padding:1px 6px;border-radius:10px;background:var(--warning-bg,#fef3c7);color:var(--warning-text,#92400e);font-weight:400;vertical-align:middle" title="这条有一条改动在等审核；页面上显示的是正在生效的旧值">有待审改动</span>
+              <span v-if="editing && revision && revision.version" @click="$emit('history')" style="float:right;margin-right:10px;cursor:pointer;font-size:10px;font-weight:400;color:var(--primary)" title="查看改版历史，可回滚到某一版">历史 · r{{ revision.version }}</span>
               <span @click="$emit('close')" style="float:right;cursor:pointer;font-size:16px;color:var(--text-dim)" title="收起">✕</span>
             </div>
             <template v-if="tab==='terms'">
@@ -2628,7 +2635,7 @@ app.component('semantic-item-form', {
             </template>
             <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
               <button v-if="editing" @click="askRemove()" :class="{'arm-on':delArm==='semform'}" class="btn btn-sm btn-ghost" style="color:var(--danger)" :title="delArm==='semform' ? '再点一次确认删除' : '删除'"><span v-if="delArm==='semform'" class="arm-txt">确认删除</span><template v-else>${Icons.trash} 删除</template></button>
-              <button @click="$emit('save')" class="btn btn-sm btn-primary">${Icons.save} {{ editing?'保存':'添加' }}</button>
+              <button @click="$emit('save')" class="btn btn-sm btn-primary" :title="reviewOn ? '本空间开了口径审核：提交后进入待审核，通过前正在用的口径不变' : ''">${Icons.save} {{ reviewOn ? '提交审核' : (editing?'保存':'添加') }}</button>
             </div>
           </div>`,
 });
@@ -2653,6 +2660,17 @@ app.component('semantic-modal', {
     /* 保存被后端拒绝（今天只有一种：名字/别名撞了别的口径，409）。---
        ⛔ 不能吞掉：`save()` 原先不看 `r.ok`，409 会被当成保存成功、表单还会清空。 */
     saveError:'',
+    /* 审核面（O-7 后半 + O-8）：
+       `reviewOn` = 本空间开了口径审核（GET /semantic 下发）⇒ 保存按钮写「提交审核」；
+       `pendingN` = 待审条数（同上；⚠️ 关掉审核后**存量待审仍在**，计数照报）；
+       `saveNotice` = **页内**提示（⛔ 不用 toast：「保存了但没生效」是这一屏最容易被误解的一句话）；
+       `rev` = 历史面板（编辑表单里的「历史 · rN」打开，含回滚）；
+       `revInfo` = 当前编辑条目的 `{version, pending}`，标题行那两个标记读它；
+       `pend` = 待审核面板（工具条「待审核 N」，仅 `semantic_review` 权限可见）。 */
+    reviewOn:false, pendingN:0, saveNotice:'',
+    rev:{open:false,name:'',items:[],loading:false,error:'',busy:0},
+    revInfo:{version:0,pending:false},
+    pend:{open:false,items:[],loading:false,error:'',notes:{},errId:0,busy:0},
     // 责任人候选（本空间用户）。**只是候选项**：⛔ 不校验、不拦手填 —— 责任人允许是部门/小组。
     owners:[], ownersLoaded:false,
     aclRoles:[{key:'viewer',label:'业务访客'},{key:'editor',label:'数据编辑'},{key:'analyst',label:'分析师'}],
@@ -2687,15 +2705,15 @@ app.component('semantic-modal', {
     },
   },
   methods: {
-    async load() { this.loading=true; this.sdata={terms:[],metrics:[],relations:[],term_folders:[],metric_folders:[]}; try{this.sdata=await fetch('/api/v1/semantic').then(r=>r.json()); this.sdata.term_folders=this.sdata.term_folders||[]; this.sdata.metric_folders=this.sdata.metric_folders||[]; try{this.stats=await fetch('/api/v1/semantic/stats').then(r=>r.json());}catch(e){this.stats={};} }catch(e){} this.loading=false; this.loadPacks(); this.loadOwners(); },
+    async load() { this.loading=true; this.sdata={terms:[],metrics:[],relations:[],term_folders:[],metric_folders:[]}; try{this.sdata=await fetch('/api/v1/semantic').then(r=>r.json()); this.sdata.term_folders=this.sdata.term_folders||[]; this.sdata.metric_folders=this.sdata.metric_folders||[]; this.reviewOn=!!this.sdata.review_enabled; this.pendingN=this.sdata.pending_count||0; try{this.stats=await fetch('/api/v1/semantic/stats').then(r=>r.json());}catch(e){this.stats={};} }catch(e){} this.loading=false; this.loadPacks(); this.loadOwners(); },
     heat(id) { const n= (this.stats||{})[id]||0; const f=(c)=>'<span class="sem-heat">'+Array(c).fill(Icons.flame).join('')+'</span>'; if(n>=20)return f(3); if(n>=10)return f(2); if(n>=5)return f(1); return ''; },
-    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; this.saveError=''; },
+    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; this.saveError=''; this.revInfo={version:0,pending:false}; this.rev={open:false,name:'',items:[],loading:false,error:'',busy:0}; },
     selectFolder(f) { this.selectedFolder=f; this.resetForm(); this.showSuggest=false; this.suggestions=[]; this.selectedItems=[]; this.batchMode=false; },
     toggleSelect(item) { const idx=this.selectedItems.findIndex(x=>x.id===item.id); if(idx>=0) this.selectedItems.splice(idx,1); else this.selectedItems.push(item); this.batchMode=this.selectedItems.length>0; },
     toggleSelectAll() { if(this.selectedItems.length===this.folderItems.length) this.selectedItems=[]; else this.selectedItems=[...this.folderItems]; this.batchMode=this.selectedItems.length>0; },
-    async batchDelete() { const t=this.tab==='terms'?'term':'metric'; for(const item of this.selectedItems){await fetch('/api/v1/semantic/'+t+'s/'+item.id,{method:'DELETE'});} this.selectedItems=[];this.batchMode=false; await this.load(); },
+    async batchDelete() { const t=this.tab==='terms'?'term':'metric'; const n=this.selectedItems.length; for(const item of this.selectedItems){await fetch('/api/v1/semantic/'+t+'s/'+item.id,{method:'DELETE'});} this.selectedItems=[];this.batchMode=false; this.saveNotice = this.reviewOn ? ('已提交 '+n+' 项删除，正在用的口径暂时不变（等审核通过后生效）') : ''; await this.load(); },
     toggleBatchMove() { this.showBatchMove=!this.showBatchMove; },
-    async batchMoveTo(cat) { const t=this.tab==='terms'?'term':'metric'; for(const item of this.selectedItems){await fetch('/api/v1/semantic/'+t+'s/'+item.id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({category:cat})});} this.selectedItems=[];this.batchMode=false;this.showBatchMove=false; await this.load(); },
+    async batchMoveTo(cat) { const t=this.tab==='terms'?'term':'metric'; const n=this.selectedItems.length; for(const item of this.selectedItems){await fetch('/api/v1/semantic/'+t+'s/'+item.id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({category:cat})});} this.selectedItems=[];this.batchMode=false;this.showBatchMove=false; this.saveNotice = this.reviewOn ? ('已提交 '+n+' 项移动到「'+cat+'」，正在用的口径暂时不变（等审核通过后生效）') : ''; await this.load(); },
     async runLint() {
       // 指标体检：只报告缺什么，⛔ 不拦发布。失败要把话说出来（api 自身一字不弹）
       this.lintLoading = true;
@@ -2710,9 +2728,9 @@ app.component('semantic-modal', {
         this.lintLoading = false;
       }
     },
-    editTerm(t) { this.resetForm(); this.editing={type:'term',id:t.id}; Object.assign(this.form,t); this.showForm=true; },
-    editMetric(m) { this.resetForm(); this.editing={type:'metric',id:m.id}; Object.assign(this.form,m); this.showForm=true; },
-    editRelation(r) { this.resetForm(); this.editing={type:'relation',id:r.id}; Object.assign(this.form,r); this.showForm=true; },
+    editTerm(t) { this.resetForm(); this.editing={type:'term',id:t.id}; Object.assign(this.form,t); this.showForm=true; this.loadRevisions('term',t.id); },
+    editMetric(m) { this.resetForm(); this.editing={type:'metric',id:m.id}; Object.assign(this.form,m); this.showForm=true; this.loadRevisions('metric',m.id); },
+    editRelation(r) { this.resetForm(); this.editing={type:'relation',id:r.id}; Object.assign(this.form,r); this.showForm=true; this.loadRevisions('relation',r.id); },
     // 点条目 = 展开/收起（展开态由卡片底色 + ▾/▸ 指示；用户实测：原先看不出哪一条在编辑）
     openEdit(item) { this.tab==='terms' ? this.editTerm(item) : this.editMetric(item); },
     toggleEdit(item) {
@@ -2744,6 +2762,112 @@ app.component('semantic-modal', {
     saveFolderWidth() { try { localStorage.setItem('semantic.folderWidth', String(this.folderWidth)); } catch(e) {} },
     newItem() { this.resetForm(); this.form.category=this.selectedFolder; this.showForm=true; },
     toggleAclRole(key) { const i=this.form.visible_roles.indexOf(key); if(i>=0) this.form.visible_roles.splice(i,1); else this.form.visible_roles.push(key); },
+    // ── 审核 / 历史 / 回滚（O-7 后半 + O-8） ───────────────────────────────────────────────────────
+    editKind() { return this.editing ? this.editing.type : (this.tab==='terms'?'term':this.tab==='metrics'?'metric':'relation'); },
+    async loadRevisions(kind, id) {
+      /* 标题行的「历史 · rN」与「有待审改动」都读这份。读不到 ⇒ 两个标记都不显示
+         （⛔ 不弹错：它们只是辅助信息，别让审核面挂了拖垮保存）。
+         `rev.key` 是请求竞态闸：快速切条目时，晚到的那份不能覆盖当前条目的历史。 */
+      const key = kind+':'+id;
+      this.rev.key = key; this.rev.loading = true;
+      try {
+        const r = await fetch('/api/v1/semantic/revisions?kind='+kind+'&entity_id='+encodeURIComponent(id));
+        if (!r.ok) throw new Error('HTTP '+r.status);
+        const d = await r.json();
+        if (this.rev.key !== key) return;
+        const items = Array.isArray(d.items) ? d.items : [];
+        this.rev.items = items;
+        let v=0, pending=false;
+        items.forEach(x => { if (x.status==='approved' && (x.version||0) > v) v = x.version; if (x.status==='pending') pending = true; });
+        this.revInfo = {version:v, pending:pending};
+      } catch(e) {
+        if (this.rev.key !== key) return;
+        this.rev.items = []; this.revInfo = {version:0,pending:false};
+      } finally { if (this.rev.key === key) this.rev.loading = false; }
+    },
+    openHistory() {
+      if (!this.editing) return;
+      this.rev.error=''; this.rev.open=true;
+      this.rev.name = this.form.name || ((this.form.from_col||'') + (this.form.from_col?' → '+(this.form.to_col||''):''));
+      this.loadRevisions(this.editKind(), this.editing.id);
+    },
+    async rollbackRev(r) {
+      // 回滚 = **追加**一条新记录（后端语义）⇒ 历史不会被改写，所以这里不弹「会覆盖」之类的吓人话
+      if (this.rev.busy) return;
+      this.rev.busy = r.id; this.rev.error='';
+      try {
+        const resp = await fetch('/api/v1/semantic/revisions/'+r.id+'/rollback',
+          {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({note:''})});
+        const d = await resp.json().catch(()=>({}));
+        if (!resp.ok) { this.rev.error = (d && d.detail) || ('回滚失败（HTTP '+resp.status+'）'); return; }
+        this.saveNotice = d.pending ? '已提交回滚，正在用的口径暂时不变（等审核通过后生效）' : ('已回滚到 r'+(r.version||''));
+        this.rev.open = false;
+        await this.load();
+        if (this.editing) await this.loadRevisions(this.editKind(), this.editing.id);
+      } catch(e) { this.rev.error = '回滚失败：' + ((e && e.message) || e); }
+      finally { this.rev.busy = 0; }
+    },
+    async openPending() { this.pend.open = true; await this.loadPending(); },
+    async loadPending() {
+      this.pend.loading = true; this.pend.error='';
+      try {
+        const r = await fetch('/api/v1/semantic/revisions/pending');
+        if (!r.ok) throw new Error('HTTP '+r.status);
+        const d = await r.json();
+        this.pend.items = Array.isArray(d.items) ? d.items : [];
+      } catch(e) {
+        this.pend.items = []; this.pend.error = '待审列表读取失败：' + ((e && e.message) || e);
+      } finally { this.pend.loading = false; }
+    },
+    async approveRev(it) {
+      if (this.pend.busy) return;
+      this.pend.busy = it.id; this.pend.error='';
+      try {
+        const r = await fetch('/api/v1/semantic/revisions/'+it.id+'/approve', {method:'POST'});
+        const d = await r.json().catch(()=>({}));
+        if (!r.ok) throw new Error((d && d.detail) || ('HTTP '+r.status));
+        await this.loadPending(); await this.load();
+      } catch(e) { this.pend.error = '通过失败：' + ((e && e.message) || e); }
+      finally { this.pend.busy = 0; }
+    },
+    async rejectRev(it) {
+      if (this.pend.busy) return;
+      const note = (this.pend.notes[it.id] || '').trim();
+      // 后端也拦 400；这里先拦是为了把「哪一行缺理由」指出来（后端那句只有一句话，不说是哪一条）
+      if (!note) { this.pend.errId = it.id; this.pend.error = '驳回必须填写理由：提交者要看到为什么被拒'; return; }
+      this.pend.busy = it.id; this.pend.error='';
+      try {
+        const r = await fetch('/api/v1/semantic/revisions/'+it.id+'/reject',
+          {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({note:note})});
+        const d = await r.json().catch(()=>({}));
+        if (!r.ok) throw new Error((d && d.detail) || ('HTTP '+r.status));
+        delete this.pend.notes[it.id];
+        await this.loadPending(); await this.load();
+      } catch(e) { this.pend.error = '驳回失败：' + ((e && e.message) || e); }
+      finally { this.pend.busy = 0; }
+    },
+    revActionLabel(a) { return {create:'新增',update:'修改',delete:'删除'}[a] || a; },
+    revStatusLabel(s) { return {approved:'已生效',pending:'待审核',rejected:'已驳回',superseded:'已被新提交取代'}[s] || s; },
+    revStatusColor(s) { return s==='approved' ? 'var(--success)' : s==='pending' ? 'var(--warning-text,#92400e)' : s==='rejected' ? 'var(--danger)' : 'var(--text-dim)'; },
+    pendKindLabel(k) { return {term:'术语',metric:'指标',relation:'表关联'}[k] || k; },
+    /* 待审行的标题/摘要：**删除**那条的 `payload` 是空对象（内容在 `before` 里），
+       所以两处都要 `payload → before → current` 依次回落，否则删一条术语会显示成「（无名称）」。 */
+    _pendSrc(it) { const p = it.payload || {}; const b = it.before || {}; const c = it.current || {}; return {p:p, b:b, c:c}; },
+    pendTitle(it) {
+      const s = this._pendSrc(it);
+      const name = s.p.name || s.b.name || s.c.name;
+      if (it.entity_kind === 'relation') {
+        const from = s.p.from_col || s.b.from_col || s.c.from_col || '?';
+        const to = s.p.to_col || s.b.to_col || s.c.to_col || '?';
+        return from + ' → ' + to;
+      }
+      return name || '（无名称）';
+    },
+    pendPreview(it) {
+      const s = this._pendSrc(it);
+      return s.p.definition || s.p.expr || s.p.sql_fragment
+          || s.b.definition || s.b.expr || s.b.sql_fragment || '';
+    },
     async save() {
       if (!this.form.name && !this.form.from_col) return;
       if (this.selectedFolder && !this.form.category) this.form.category = this.selectedFolder;
@@ -2760,8 +2884,13 @@ app.component('semantic-modal', {
         this.saveError = msg;
         return;
       }
+      /* 审核开时后端回 `pending:true` —— 那就是「**保存成功但没生效**」的唯一信号。
+         这句话必须落在页内（⛔ 不用 toast：toast 会飘走，而用户此刻正盯着表单里已经消失的改动）。 */
+      const d = await r.json().catch(()=>({}));
+      const wasPending = !!(d && d.pending);
       const isNew = !this.editing;
       await this.load();
+      this.saveNotice = wasPending ? '已提交，正在用的口径暂时不变（等审核通过后生效）' : '';
       if (isNew) {
         // 持续新增：清空表单但保留分组
         this.editing = null;
@@ -2770,7 +2899,14 @@ app.component('semantic-modal', {
         this.resetForm();
       }
     },
-    async del() { if(!this.editing)return; await fetch('/api/v1/semantic/'+this.tab+'/'+this.editing.id,{method:'DELETE'}); this.resetForm(); await this.load(); },
+    async del() {
+      if(!this.editing)return;
+      // 审核开时删除也进待审 ⇒ 条目不会消失。⛔ 静默会让用户以为删失败了（或以为删成功了）
+      const r = await fetch('/api/v1/semantic/'+this.tab+'/'+this.editing.id,{method:'DELETE'});
+      const d = await r.json().catch(()=>({}));
+      this.saveNotice = (d && d.pending) ? '删除已提交，正在用的口径暂时不变（等审核通过后生效）' : '已删除';
+      this.resetForm(); await this.load();
+    },
     async loadOwners() {
       // 责任人候选：只影响输入框的下拉提示。读不到 ⇒ 静默空着（手填照旧可用），⛔ 不弹错。
       if (this.ownersLoaded) return;
@@ -2786,7 +2922,9 @@ app.component('semantic-modal', {
       // 卡片右侧的删除：第一击只武装，第二击才发请求（原先是单击直删）
       if (!this.armDelete('sem:' + this.tab + ':' + item.id)) return;
       if (this.editing && this.editing.id === item.id) this.closeForm();
-      await fetch('/api/v1/semantic/' + this.tab + '/' + item.id, { method:'DELETE' });
+      const r = await fetch('/api/v1/semantic/' + this.tab + '/' + item.id, { method:'DELETE' });
+      const d = await r.json().catch(()=>({}));
+      this.saveNotice = (d && d.pending) ? '删除已提交，正在用的口径暂时不变（等审核通过后生效）' : '';
       await this.load();
     },
     async autoDiscover() {
@@ -3005,7 +3143,7 @@ app.component('semantic-modal', {
          现在一律**正向枚举**（见下方三处），并由 tests/test_portal_templates_compile.py 的
          test_no_negated_tab_predicate_in_semantic_modal 把否定式判据整个禁掉。
          ⚠️ 这是**有意的收紧**：搜索框那处（原本只排除 corpus）语义等价，也一并改成枚举。 -->
-    <div v-show="!loading && ['terms','metrics','relations'].includes(tab)" style="display:flex;gap:6px;padding:6px 0"><input v-model="search" placeholder="搜索术语/指标..." style="flex:1;font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)"><button v-if="search" @click="search=''" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer">✕ 清除</button><button v-if="tab==='metrics'" @click="runLint()" :disabled="lintLoading" style="font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);cursor:pointer;white-space:nowrap" title="口径体检：检查全部已发布指标，只报告不阻断发布"><span class="icon-12" v-html="Icons.activity"></span> {{ lintLoading?'检查中…':'体检' }}</button></div>
+    <div v-show="!loading && ['terms','metrics','relations'].includes(tab)" style="display:flex;gap:6px;padding:6px 0"><input v-model="search" placeholder="搜索术语/指标..." style="flex:1;font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;outline:none;background:var(--bg);color:var(--text)"><button v-if="search" @click="search=''" style="font-size:11px;border:none;background:none;color:var(--text-dim);cursor:pointer">✕ 清除</button><button v-if="tab==='metrics'" @click="runLint()" :disabled="lintLoading" style="font-size:11px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);cursor:pointer;white-space:nowrap" title="口径体检：检查全部已发布指标，只报告不阻断发布"><span class="icon-12" v-html="Icons.activity"></span> {{ lintLoading?'检查中…':'体检' }}</button><button v-if="App.can('semantic_review') && pendingN>0" @click="pend.open ? (pend.open=false) : openPending()" style="font-size:11px;padding:6px 10px;border:1px solid var(--warning-text,#92400e);border-radius:6px;background:none;color:var(--warning-text,#92400e);cursor:pointer;white-space:nowrap" :title="pendingN+' 条口径改动在等审核；通过前正在用的口径不变'">待审核 {{ pendingN }}</button></div>
     <!-- 口径体检结果（P1a）。⛔ 不阻断发布：这是报告，不是闸门 -->
     <div v-if="tab==='metrics' && lintOpen" style="margin:4px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:11px">
       <div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border)">
@@ -3024,6 +3162,64 @@ app.component('semantic-modal', {
           <span :style="{flexShrink:0,fontSize:'9px',padding:'1px 6px',borderRadius:'10px',background:i.level==='error'?'var(--danger-bg,#fee2e2)':'var(--warning-bg,#fef3c7)',color:i.level==='error'?'var(--danger-text,#991b1b)':'var(--warning-text,#92400e)'}">{{ i.level==='error'?'错误':'提示' }}</span>
           <span style="font-weight:600;flex-shrink:0;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ i.name }}</span>
           <span style="color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="i.message">{{ i.message }}</span>
+        </div>
+      </div>
+    </div>
+    <!-- 保存/删除的页内回执（O-7）：审核开时「成功但没生效」全靠这一条说清楚。
+         ⛔ 不用 toast —— 用户此刻正盯着表单里已经消失的改动，飘走的话就等于没说过。 -->
+    <div v-if="saveNotice" style="display:flex;align-items:center;gap:8px;margin:4px 0;padding:7px 10px;border:1px solid var(--primary);border-radius:8px;background:var(--primary-light);font-size:11px;color:var(--primary)">
+      <span class="icon-12" v-html="Icons.check"></span>
+      <span style="flex:1">{{ saveNotice }}</span>
+      <button @click="saveNotice=''" style="border:none;background:none;color:var(--text-dim);cursor:pointer;font-size:13px" title="知道了">✕</button>
+    </div>
+    <!-- 待审核面板（O-7 后半）：门是 semantic_review（按钮同门）。⛔ 不加新 tab —— 它是工具条上的一枚按钮 + 内联面板 -->
+    <div v-if="pend.open" style="margin:4px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:11px">
+      <div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border)">
+        <span style="font-weight:600">待审核改动</span>
+        <span style="color:var(--text-dim)">{{ pend.items.length }} 条</span>
+        <span style="margin-left:auto;font-size:10px;color:var(--text-dim)">通过前正在用的口径不变</span>
+        <button @click="loadPending()" :disabled="pend.loading" style="border:none;background:none;color:var(--text-dim);cursor:pointer;font-size:12px" title="刷新">↻</button>
+        <button @click="pend.open=false" style="border:none;background:none;color:var(--text-dim);cursor:pointer;font-size:13px">✕</button>
+      </div>
+      <div v-if="pend.error" style="padding:7px 10px;border-bottom:1px solid var(--border);color:var(--danger)">{{ pend.error }}</div>
+      <div v-if="pend.loading" style="padding:14px;text-align:center"><span class="spinner"></span></div>
+      <div v-else-if="!pend.items.length" style="padding:12px;color:var(--text-dim)">没有待审核的改动</div>
+      <div v-else style="max-height:260px;overflow-y:auto">
+        <div v-for="it in pend.items" :key="it.id" style="padding:8px 10px;border-bottom:1px solid var(--border)">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span style="font-size:9px;padding:1px 6px;border-radius:10px;background:var(--bg);border:1px solid var(--border);color:var(--text-muted)">{{ pendKindLabel(it.entity_kind) }}</span>
+            <span style="font-weight:600">{{ pendTitle(it) }}</span>
+            <span :style="{color: it.action==='delete' ? 'var(--danger)' : 'var(--text-muted)'}">{{ revActionLabel(it.action) }}</span>
+            <span v-if="it.source==='import'" style="font-size:9px;color:var(--text-dim)">（导入）</span>
+            <span style="margin-left:auto;font-size:9px;color:var(--text-dim)">{{ it.submitted_by || '—' }} · {{ it.submitted_at || '' }}</span>
+          </div>
+          <div v-if="pendPreview(it)" style="font-size:10px;color:var(--text-dim);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ pendPreview(it) }}</div>
+          <div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap">
+            <input v-model="pend.notes[it.id]" @input="pend.errId=0" placeholder="驳回必须写理由（会显示给提交者）" :style="{flex:'1 1 200px',minWidth:'140px',fontSize:'11px',padding:'4px 8px',border:'1px solid '+(pend.errId===it.id?'var(--danger)':'var(--border)'),borderRadius:'5px',background:'var(--bg)',color:'var(--text)',outline:'none'}">
+            <button @click="approveRev(it)" :disabled="pend.busy===it.id" style="font-size:10px;padding:3px 10px;border:1px solid var(--success);border-radius:5px;background:none;color:var(--success);cursor:pointer;white-space:nowrap">通过</button>
+            <button @click="rejectRev(it)" :disabled="pend.busy===it.id" style="font-size:10px;padding:3px 10px;border:1px solid var(--danger);border-radius:5px;background:none;color:var(--danger);cursor:pointer;white-space:nowrap">驳回</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <!-- 改版历史（O-8）：编辑表单标题上的「历史 · rN」打开。回滚 = 追加一版，历史不删 -->
+    <div v-if="rev.open" style="margin:4px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:11px">
+      <div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border)">
+        <span style="font-weight:600">改版历史</span>
+        <span style="color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ rev.name }}</span>
+        <span style="margin-left:auto;font-size:10px;color:var(--text-dim)">回滚 = 追加一版，历史不删</span>
+        <button @click="rev.open=false" style="border:none;background:none;color:var(--text-dim);cursor:pointer;font-size:13px">✕</button>
+      </div>
+      <div v-if="rev.error" style="padding:7px 10px;border-bottom:1px solid var(--border);color:var(--danger)">{{ rev.error }}</div>
+      <div v-if="rev.loading" style="padding:14px;text-align:center"><span class="spinner"></span></div>
+      <div v-else-if="!rev.items.length" style="padding:12px;color:var(--text-dim)">没有历史记录（这条还没改过）</div>
+      <div v-else style="max-height:240px;overflow-y:auto">
+        <div v-for="x in rev.items" :key="x.id" style="display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid var(--border)">
+          <span style="font-size:9px;color:var(--text-dim);font-weight:600;flex-shrink:0">r{{ x.version }}</span>
+          <span style="flex-shrink:0">{{ revActionLabel(x.action) }}</span>
+          <span :style="{flexShrink:0,color:revStatusColor(x.status)}">{{ revStatusLabel(x.status) }}</span>
+          <span style="font-size:9px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">{{ x.source==='import' ? '导入' : (x.source==='rollback' ? '回滚' : '界面') }} · {{ x.submitted_by || '—' }} · {{ x.submitted_at || '' }}<template v-if="x.review_note"> · 理由：{{ x.review_note }}</template></span>
+          <button v-if="x.status==='approved'" @click="rollbackRev(x)" :disabled="rev.busy===x.id" style="font-size:10px;padding:3px 8px;border:1px solid var(--border);border-radius:5px;background:none;color:var(--text-muted);cursor:pointer;flex-shrink:0;white-space:nowrap">回滚到此版本</button>
         </div>
       </div>
     </div>
@@ -3061,7 +3257,7 @@ app.component('semantic-modal', {
             <button @click="newItem()" style="margin-left:auto;padding:5px 12px;border:none;border-radius:5px;background:var(--primary);color:#fff;cursor:pointer;font-size:11px;font-weight:500">+ 新增</button>
           </div>
           <!-- 新增表单贴在分组标题下（编辑表单则贴在对应卡片下方，见列表内 semantic-item-form） -->
-          <semantic-item-form v-if="showForm && !editing" :tab="tab" :form="form" :editing="editing" :acl-roles="aclRoles" :owners="ownerOptions" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @close="closeForm"></semantic-item-form>
+          <semantic-item-form v-if="showForm && !editing" :tab="tab" :form="form" :editing="editing" :acl-roles="aclRoles" :owners="ownerOptions" :review-on="reviewOn" :revision="revInfo" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @history="openHistory" @close="closeForm"></semantic-item-form>
           <!-- 条目卡片 -->
           <div v-if="folderItems.length" style="display:flex;flex-direction:column;gap:4px">
             <template v-for="item in folderItems" :key="item.id">
@@ -3081,7 +3277,7 @@ app.component('semantic-modal', {
               <!-- 展开/收起指示：这一条正在编辑时给 ▾ 且卡片换底，⛔ 别再让用户自己找表单在哪 -->
               <span style="flex-shrink:0;color:var(--text-dim);display:inline-flex;align-items:center" :title="editing&&editing.id===item.id?'收起编辑':'展开编辑'" v-html="editing&&editing.id===item.id?Icons.chevronDown:Icons.chevronRight"></span>
             </div>
-            <semantic-item-form v-if="showForm && editing && editing.id===item.id" :tab="tab" :form="form" :editing="editing" :acl-roles="aclRoles" :owners="ownerOptions" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @close="closeForm"></semantic-item-form>
+            <semantic-item-form v-if="showForm && editing && editing.id===item.id" :tab="tab" :form="form" :editing="editing" :acl-roles="aclRoles" :owners="ownerOptions" :review-on="reviewOn" :revision="revInfo" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @history="openHistory" @close="closeForm"></semantic-item-form>
             </template>
           </div>
           </template>
@@ -3152,12 +3348,12 @@ app.component('semantic-modal', {
         </div>
         <!-- 编辑表单 -->
         <div v-if="showForm" style="background:var(--bg);border:1px solid var(--primary);border-radius:10px;padding:12px;flex-shrink:0">
-          <div style="font-size:12px;font-weight:600;color:var(--primary);margin-bottom:8px">{{ editing?'编辑':'添加' }}关联</div>
+          <div style="font-size:12px;font-weight:600;color:var(--primary);margin-bottom:8px">{{ editing?'编辑':'添加' }}关联<span v-if="editing && revInfo.pending" style="margin-left:6px;font-size:9px;padding:1px 6px;border-radius:10px;background:var(--warning-bg,#fef3c7);color:var(--warning-text,#92400e);font-weight:400;vertical-align:middle" title="这条关联有一条改动在等审核；表单里显示的是正在生效的旧值">有待审改动</span><span v-if="editing && revInfo.version" @click="openHistory()" style="float:right;cursor:pointer;font-size:10px;font-weight:400;color:var(--primary)" title="查看改版历史，可回滚到某一版">历史 · r{{ revInfo.version }}</span></div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <input v-model="form.from_col" placeholder="来源列: orders.user_id" style="flex:1;min-width:150px;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
             <select v-model="form.join_type" style="width:90px;padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:11px;background:var(--surface);color:var(--text);outline:none;flex-shrink:0"><option>LEFT JOIN</option><option>INNER JOIN</option></select>
             <input v-model="form.to_col" placeholder="目标列: users.id" style="flex:1;min-width:150px;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
-            <button @click="save" class="btn btn-sm btn-primary" :disabled="!form.from_col" style="flex-shrink:0">${Icons.save} 保存</button>
+            <button @click="save" class="btn btn-sm btn-primary" :disabled="!form.from_col" :title="reviewOn ? '本空间开了口径审核：提交后进入待审核，通过前正在用的口径不变' : ''" style="flex-shrink:0">${Icons.save} {{ reviewOn ? '提交审核' : '保存' }}</button>
           </div>
         </div>
       </div>

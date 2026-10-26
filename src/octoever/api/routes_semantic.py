@@ -54,15 +54,24 @@ router = APIRouter()
 
 @router.get("/semantic")
 async def get_semantic(request: Request):
-    """获取语义层完整配置。"""
+    """获取语义层完整配置。
+
+    `review_enabled` / `pending_count` 是审核面（O-7 后半）给前端的两个判据：
+    前者决定保存按钮写「提交审核」还是「保存」；后者是工具条「待审核 N」的数字。
+    ⚠️ 关掉审核后，**存量 pending 仍在**（提交时是开着的）⇒ 计数照报，别按开关清零。
+    """
+    from ..semantic import revisions as R
     from ..semantic.store import get_semantic_store
-    store = get_semantic_store(get_tenant(request))
+    tenant = get_tenant(request)
+    store = get_semantic_store(tenant)
     return {
         "terms": [t.to_dict() for t in store.terms],
         "metrics": [m.to_dict() for m in store.metrics],
         "relations": [r.to_dict() for r in store.relations],
         "term_folders": store.term_folders,
         "metric_folders": store.metric_folders,
+        "review_enabled": R.review_enabled(tenant),
+        "pending_count": R.pending_count(tenant),
     }
 
 @router.get("/semantic/dictionary")

@@ -194,9 +194,10 @@ def _row_to_dict(row: SemanticRevision) -> dict:
         "source": row.source,
         "note": row.note or "",
         "submitted_by": row.submitted_by or "",
-        "submitted_at": row.submitted_at,
+        # 直接给前端显示的字符串（⛔ 别留 datetime：FastAPI 会编成 ISO，界面里就是一串带 T 的原文）
+        "submitted_at": row.submitted_at.strftime("%Y-%m-%d %H:%M") if row.submitted_at else "",
         "reviewed_by": row.reviewed_by or "",
-        "reviewed_at": row.reviewed_at,
+        "reviewed_at": row.reviewed_at.strftime("%Y-%m-%d %H:%M") if row.reviewed_at else "",
         "review_note": row.review_note or "",
     }
 

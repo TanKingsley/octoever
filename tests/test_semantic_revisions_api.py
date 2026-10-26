@@ -146,6 +146,28 @@ def test_created_id_is_the_same_after_landing(analyst_client):
     assert revs["items"][0]["status"] == "approved"
 
 
+# ---- 前端两个判据：GET /semantic 必须下发审核开关与待审数 ----
+
+
+def test_semantic_payload_carries_review_flags(analyst_client):
+    """前端「提交审核」按钮与「待审核 N」全读这两个键；缺了 ⇒ 按钮永远写「保存」、面板永远不可发现。"""
+    _set_review(False)
+    body = analyst_client.get(f"{BASE}/semantic").json()
+    assert body["review_enabled"] is False and body["pending_count"] == 0
+
+    _set_review(True)
+    created = _create_term(analyst_client, "待审词", definition="x")
+    assert created["pending"] is True
+    body = analyst_client.get(f"{BASE}/semantic").json()
+    assert body["review_enabled"] is True and body["pending_count"] == 1
+
+    # 关掉审核后**存量待审仍在**（提交时是开着的）⇒ 计数照报。
+    # 按开关清零会把那条待审变成没人找得到的孤儿。
+    _set_review(False)
+    body = analyst_client.get(f"{BASE}/semantic").json()
+    assert body["review_enabled"] is False and body["pending_count"] == 1
+
+
 # ---- ⑨ 导入 batch_id ----
 
 
@@ -254,4 +276,16 @@ MUTATIONS = [
      'async def approve_semantic_revision(rev_id: int, request: Request):\n'
      '    require_permission(request, "semantic")\n',
      "tests/test_semantic_revisions_api.py::test_reject_needs_a_note_and_keeps_the_record"),
+
+    ("C1 待审数恒为 0（「待审核 N」永远不出现，审核面不可发现）",
+     "src/octoever/api/routes_semantic.py",
+     '        "pending_count": R.pending_count(tenant),\n',
+     '        "pending_count": 0,  # 变异：恒为 0\n',
+     "tests/test_semantic_revisions_api.py::test_semantic_payload_carries_review_flags"),
+
+    ("C2 审核开关恒为开（按钮写「提交审核」但保存其实直接生效）",
+     "src/octoever/api/routes_semantic.py",
+     '        "review_enabled": R.review_enabled(tenant),\n',
+     '        "review_enabled": True,  # 变异：恒为开\n',
+     "tests/test_semantic_revisions_api.py::test_semantic_payload_carries_review_flags"),
 ]

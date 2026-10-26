@@ -1,6 +1,10 @@
 # 语义层变更：草稿 / 审核 / 版本快照与回滚（O-7 后半 + O-8）
 
-> 状态：**设计稿，未实现**（2026-10-26）
+> 状态：**✅ 已落地**（2026-10-26；批 A `1a3d014f` · 批 B `a7d08e80` · 批 C 前端；均未推）
+> ⚠️ 与本文三处**刻意不同**：① 追加式表**不做**幂等键（版本号是算出来的，没有外部版本号可撞）；
+> ② 权限拆成「提交 60 / 审核 100」，**未**再拆出「发布」点（`published` 是字段不是动作）；
+> ③ 审计用 `diff_summary` 文本，⛔ 不新增 delta 列。理由见 [`pending-worklist.md`](pending-worklist.md) §O-8。
+> ⚠️ 界面零验证 ⇒ 验证债 **#315**。迁移 `a3c4d5e6f7b8`（本地 alembic 托管需 `upgrade head`）。
 > 覆盖：账本 [`pending-worklist.md`](pending-worklist.md) §O-7 的第 3/4 项（草稿态、审核上线）
 > 与 §O-8 全部（版本快照、回滚、编辑/审核/使用分离）。
 > 前置已落：导入试跑与冲突闸门 —— [`semantic/import_plan.py`](../src/octoever/semantic/import_plan.py)（`ab358fb0`）。

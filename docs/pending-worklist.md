@@ -1221,7 +1221,18 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
 ⚠️ 界面未人工验 ⇒ 验证债 **#308**。
 ⚠️ `api/deps.py::get_schema_whitelist` 有同样的退化（管理面用，影响面小）⇒ 本轮不动。
 
-### [ ] O-7 语义治理 · 导入闸门（预览 / 冲突 / 草稿 / 审核）
+### [x] O-7 语义治理 · 导入闸门（预览 / 冲突 / 草稿 / 审核）
+
+**✅ 已全部落地（2026-10-26，批 A/B/C；与 O-8 同一张表、同一批）。**
+- 批 A `1a3d014f`：`semantic_revisions` 表 + `semantic/revisions.py`（提交/通过/驳回/回滚，CAS）；
+  迁移 `a3c4d5e6f7b8`（⚠️ 本地元库是 alembic 托管 ⇒ 先 `upgrade head`；服务器 create_all 自建）。
+- 批 B `a7d08e80`：六个 CRUD + 导入全部过 `submit_change`；五个审核端点；审计带改前改后。
+- 批 C：前端「提交审核」/ 页内回执 / 「待审核 N」面板 / 「历史 · rN」+ 回滚；`GET /semantic`
+  增发 `review_enabled` / `pending_count`。
+- 判据：`tests/test_semantic_revisions.py`（11 条 / 变异 A1~A9）、`tests/test_semantic_revisions_api.py`
+  （6 条 / 变异 B1~B5 + C1~C2），全部变异如期红。
+- ⚠️ **观感零验证 ⇒ 验证债 #315**；⚠️ `standard_code` 仍无此实体（建议删，待拍板）。
+
 
 来源：2026-10-26 对照「商用 NL2SQL 语义治理」清单做的代码核查（19 项：3 达标 / 13 部分 / 3 缺失）。
 本条合并清单里的 **I.3 导入预览+草稿**、**I.4 冲突校验**、**V.2 重复体检** —— 它们是**同一套东西**，
@@ -1229,8 +1240,8 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
 
 **现状（逐条带证据；⚠️ 前三条已被 O-10 修掉，见行内打勾）**
 
-- `POST /semantic/import` 逐行直接写库、逐条回 200，**没有预览/冲突提示/草稿态/审核**
-  （[`routes_semantic.py:302`](../src/octoever/api/routes_semantic.py#L302)）。← ⛔ **仍未做，是本条的主体**。
+- ~~`POST /semantic/import` 逐行直接写库、逐条回 200，**没有预览/冲突提示/草稿态/审核**~~
+  ⇒ ✅ 预览（`?preview=1`）、冲突逐行报、草稿/审核（`semantic_revisions`）**均已落**。
 - ✅ **计数说谎已修（O-10#1，`9ed37f75`）**：`imported` 改成真实新增 + 多给 `skipped`。
 - ✅ **别名冲突保存即拦（O-10#2，`4f64ab0e`）**：两条口径共用同一个词 ⇒ `409` + 报撞了谁；
   存量冲突由 `metric_lint` 的 `dup_surface` 报出。
@@ -1250,8 +1261,10 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
    🔴 **订正（2026-10-26 核查）**：值域编码（`standard_code`）**全仓没有这个字段** ——
    `find_dup_codes` 恒返回 `[]`（它自己的 docstring 写着「字段哪天真加上，这段自动开始工作」）。
    这一项不是「加个唯一校验」，而是新建一个实体。⇒ **建议从本条删掉**（待拍板，未删）。
-3. ⛔ **未做** 草稿态：导入仍直接进正式三表。
-4. ⛔ **未做** 审核上线。
+3. ✅ **已落** 草稿态：审核开时导入行落 `semantic_revisions`（`action=create`、共用 `batch_id`），
+   正式三表一行不写；审核关时行为与历史逐字节一致（只是多一条 approved 记录）。
+4. ✅ **已落** 审核上线：`GET /semantic/revisions/pending` + `approve` / `reject` / `rollback`，
+   `semantic_review=100` 与提交权限 `semantic=60` 分开；驳回**必须**写理由。
 
 > 🆕 **3 与 4 的设计已定稿**：见 [`semantic-change-review-design.md`](semantic-change-review-design.md)
 > —— 与 O-8 合并成**一张追加式 `semantic_revisions` 表**（草稿/审核/快照/回滚/改前改后一次满足），
@@ -1271,7 +1284,18 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
 
 ---
 
-### [ ] O-8 语义资产的版本快照、回滚与审核流 —— 🆕 **设计已定稿**： [`semantic-change-review-design.md`](semantic-change-review-design.md)
+### [x] O-8 语义资产的版本快照、回滚与审核流 —— ✅ **已落地**（设计稿：[`semantic-change-review-design.md`](semantic-change-review-design.md)）
+
+**✅ 已落地（2026-10-26，与 O-7 同批）。** 与下面「要做的」有两处**刻意不同**（以实测为准）：
+
+| 设计稿原话 | 实际落地 | 为什么 |
+|---|---|---|
+| 照 P1-1 范式「独立版本表 + 存旧值 + 按 (实体,租户,版本) 幂等」 | 一张**追加式** `semantic_revisions`，`payload`=目标全量、`before`=提交时正式值；**不做**幂等键 | 幂等键防的是「同一版本被写两次」，这里版本号是**算出来的**（`version_of` 数 approved 行），没有外部版本号可撞 |
+| 「发布」与「编辑」拆成两个权限点 | 拆成 **提交 60 / 审核 100** 两档，未新增「发布」点 | 发布（`published`）是条目上的字段，不是动作；真正的分离需求是「谁改 / 谁批」 |
+| 审计补结构化 delta | 审计文本用 `diff_summary`（`定义: 旧 → 新；…`），⛔ 不新增列 | `audit_logs.detail` 本就是 Text，加列要动三腿迁移，收益不成比例 |
+
+判据与变异见上面的 O-7 块（A1~A9 / B1~B5 / C1~C2）；⚠️ 观感零验证 ⇒ **#315**。
+
 
 来源：同上核查，对应清单 **III.3 版本快照回滚** + **III.4 编辑/审核/使用分离**。
 
