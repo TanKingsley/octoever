@@ -78,6 +78,45 @@ class SemanticRelation(Base):
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 
+class SemanticRevision(Base):
+    """语义层变更记录（O-7 草稿/审核 + O-8 快照/回滚），**追加式、永不原地改**。
+
+    设计：`docs/semantic-change-review-design.md` §3.1。四件事共用这一张表：
+    草稿（`status=pending`）、审核流、版本快照、改前改后审计。
+
+    🔴 **待审改动只活在这张表里**，⛔ 不给正式三表加 `status` 列 —— 那会让每条读路径
+    都必须记得过滤，漏一处就是「草稿进了提示词」且零报错（设计稿 §6.6）。
+    `resolver` 只读 `store.terms/metrics/relations` ⇒ pending 天然不可见。
+
+    🔴 `payload` 是**目标全量**（不是 diff），`before` 是**提交那一刻正式表的全量值**
+    （`create` 为 NULL）。改前改后、并发 CAS（提交后别人先改了 ⇒ 拒绝落地）都靠这两列。
+    `delete` 时 `payload={}`，`before` 仍有旧值 ⇒ 回滚/恢复 = 追加 `create`。
+
+    ⚠️ 技能包（`pack_id`）的安装/卸载**不记** revision（设计稿 §4.5）：包是平台发的货，
+    不是人在编辑口径；它们已有的准入门是 manifest 校验与 `pack_id` 卸载判据。
+    """
+    __tablename__ = "semantic_revisions"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    entity_kind: Mapped[str] = mapped_column(String(16), nullable=False)   # term / metric / relation
+    entity_id: Mapped[str] = mapped_column(String(8), nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(16), nullable=False)        # create / update / delete
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", index=True)
+    payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    before: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # 同一次导入 / 整批审核共用。⚠️ 只为分组，⛔ 不加唯一约束（一批多条是正常形态）。
+    batch_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    source: Mapped[str] = mapped_column(String(16), default="ui")          # ui / import / rollback
+    note: Mapped[str] = mapped_column(String(256), default="")
+    submitted_by: Mapped[str] = mapped_column(String(64), default="")
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    reviewed_by: Mapped[str] = mapped_column(String(64), default="")
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    review_note: Mapped[str] = mapped_column(String(512), default="")
+
+
 class SemanticFolder(Base):
     __tablename__ = "semantic_folders"
     __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}

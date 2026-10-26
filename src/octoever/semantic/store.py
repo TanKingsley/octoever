@@ -143,6 +143,11 @@ class SemanticStore:
         self.metric_folders: list[str] = []
         self._loaded = False
 
+    @property
+    def tenant_id(self) -> str:
+        """本 store 绑定的空间。语义层变更记录（`semantic/revisions.py`）要拿它落库。"""
+        return self._tenant_id
+
     def _ensure_loaded(self) -> None:
         if self._loaded:
             return

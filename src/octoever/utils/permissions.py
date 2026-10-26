@@ -25,6 +25,10 @@ PERMISSIONS = {
     "board_delete": 60,  # analyst+
     "library":      40,  # 问题库策展：收藏发布/下架
     "semantic":     60,  # analyst+
+    # 语义层**审核**（O-7 后半）：通过/驳回别人提交的口径改动。
+    # ⚠️ 与上面的 `review`（60 = 抽取审校记录）**不是**同一个面，⛔ 别合并 ——
+    # 复用会把「谁能审口径」绑到另一个模块的角色策略上，顺手放宽。
+    "semantic_review": 100,  # admin+
     "masking_config": 60, # analyst+
     "template":     60,  # 模板/训练样例/标注
     "cache":        60,  # 缓存与查询历史清理
