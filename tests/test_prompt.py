@@ -171,3 +171,36 @@ class TestPromptTemplateStore:
         tpl = "Hello {nonexistent}"
         with pytest.raises(KeyError):
             tpl.format(schema_prompt="test")
+
+
+class TestSelectStarRulePromotion:
+    """规则 10（禁裸 `SELECT *`）2026-10-26 经 O-14 灰度试点转正后的口径。
+
+    这两条断言是**刻意的文案耦合**：改措辞就该变红，逼人重新确认两件事，
+    而不是让规则被悄悄改写 ——
+    ① `COUNT(*)` 例外不能丢（丢了最常用的计数查询会一起退化成显式列）；
+    ② DDL/DML 那条**证据不足**，⛔ 不许顺手抄进稳定模板（它还留在灰度里）。
+    """
+
+    def test_rule10_present_with_count_exemption(self):
+        assert "Never use `SELECT *`" in BUILTIN_SYSTEM_PROMPT
+        assert "except inside aggregate functions such as `COUNT(*)`" in BUILTIN_SYSTEM_PROMPT
+
+    def test_dml_rule_still_only_in_gray(self):
+        assert "Never generate DDL" not in BUILTIN_SYSTEM_PROMPT
+
+
+# ⚠️ 五元组：(名称, 被变异文件, 原文串, 变异后串, 必红节点)
+MUTATIONS = [
+    ("P1 去掉 COUNT(*) 例外（计数查询跟着退化）",
+     "src/octoever/prompt/store.py",
+     "except inside aggregate functions such as `COUNT(*)`",
+     "except inside subqueries",
+     "tests/test_prompt.py::TestSelectStarRulePromotion::test_rule10_present_with_count_exemption"),
+
+    ("P2 把证据不足的 DDL/DML 规则顺手抄进稳定模板",
+     "src/octoever/prompt/store.py",
+     "break as soon as the schema changes.\n",
+     "break as soon as the schema changes. Never generate DDL (CREATE/DROP/ALTER/TRUNCATE).\n",
+     "tests/test_prompt.py::TestSelectStarRulePromotion::test_dml_rule_still_only_in_gray"),
+]

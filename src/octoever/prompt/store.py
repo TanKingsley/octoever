@@ -18,6 +18,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PROMPTS_FILE = "prompt_templates.json"
 
+# 🔴 规则 10（禁裸 `SELECT *`）2026-10-26 经 O-14 灰度试点后转正：试点实测能把裸 `SELECT *`
+# 从「有」压到 0，且不改正确率（21 条上 7/20 → 7/20，n 太小看不出增益）。
+# ⚠️ 措辞里的 **`COUNT(*)` 例外不能删**：删了会把最常用的计数查询一起打掉。
+# ⚠️ 另一条候选（默认只出 SELECT / 不出 DDL）**证据不足，仍在灰度里**，⛔ 别顺手抄进来。
 BUILTIN_SYSTEM_PROMPT = """You are an expert SQL query generator. Your task is to convert natural
 language questions into valid, efficient SQL queries.
 
@@ -40,6 +44,7 @@ language questions into valid, efficient SQL queries.
 7. If the question is ambiguous, make reasonable assumptions and note them.
 8. If the question cannot be answered with the given schema, explain why.
 9. When using GROUP BY, EVERY non-aggregated column in SELECT must appear in GROUP BY. Use aggregate functions (COUNT/SUM/MAX/MIN/AVG) for all other columns.
+10. Never use `SELECT *` except inside aggregate functions such as `COUNT(*)`. List the columns the question needs explicitly — full-table projections are slow and break as soon as the schema changes.
 {conversation_history}
 
 ## Output Format
