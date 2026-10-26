@@ -130,6 +130,12 @@ textarea.sql-edit:focus { outline:none; border-color:var(--primary); box-shadow:
 .ri .rates { display:flex; gap:4px; margin-top:5px; }
 .ri .rates button { font-size:10px; padding:2px 9px; border:1px solid var(--border); background:var(--surface); color:var(--text-muted); border-radius:999px; cursor:pointer; }
 .ri .rates button.on { border-color:var(--primary); color:var(--primary); background:var(--primary-light); font-weight:600; }
+/* 归因徽标（O-13）与治理提示（O-10#4）—— 只给「没答对」的条目加信息量，
+   答对的条目一个字节都不多。 */
+.ri .cause { font-size:10px; padding:1px 7px; border-radius:999px; border:1px solid var(--border); color:var(--text-muted); background:var(--surface); white-space:nowrap; }
+.ri .gov { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:4px; font-size:10px; }
+.ri .gov a { color:var(--primary); text-decoration:none; border-bottom:1px dashed currentColor; cursor:pointer; }
+.ri .gov a:hover { border-bottom-style:solid; }
 
 .toast { position:fixed; right:22px; bottom:22px; background:var(--surface); border:1px solid var(--border); box-shadow:var(--shadow-lg, 0 6px 24px rgba(0,0,0,.14)); border-radius:var(--r-md); padding:9px 14px; font-size:12px; color:var(--text); z-index:100; }
 .toast.err { border-color:#ef4444; color:#ef4444; }
@@ -404,6 +410,7 @@ textarea.sql-edit:focus { outline:none; border-color:var(--primary); box-shadow:
             <div v-for="i in reportItems" :key="i.id" class="ri">
               <div class="top">
                 <span>{{ outcomeMark(i.outcome) }}</span>
+                <span v-if="i.cause" class="cause" :title="i.cause_detail || ''">{{ causeLabel(i.cause) }}</span>
                 <span class="q">{{ i.seq + 1 }}. {{ i.question }}</span>
                 <span class="dim" v-if="i.confidence !== null && i.confidence !== undefined"
                       style="font-size:10px;color:var(--text-dim)">置信 {{ i.confidence }}</span>
@@ -411,6 +418,12 @@ textarea.sql-edit:focus { outline:none; border-color:var(--primary); box-shadow:
                 <span class="dim" v-else-if="i.metric_hit" style="font-size:10px;color:var(--text-dim)">命中指标</span>
               </div>
               <div class="detail">{{ i.match_detail || i.error || '—' }}</div>
+              <div class="gov" v-if="i.outcome !== 'match' && govHints(i).length">
+                <template v-for="h in govHints(i)" :key="h.key">
+                  <a v-if="h.href" :href="h.href" target="_blank" rel="noopener">{{ h.text }}</a>
+                  <span v-else>{{ h.text }}</span>
+                </template>
+              </div>
               <div class="sqls" v-if="i.outcome !== 'match'">
                 <div><em>生成：</em>{{ i.sql || '（没有）' }}</div>
                 <div><em>标准：</em>{{ i.expected_sql }}</div>
@@ -749,6 +762,35 @@ createApp({
       return o === 'match' ? '✅' : o === 'mismatch' ? '❌' : '❔';
     }
 
+    // 失败归因（O-13）：后端 `classify_cause` 的档位 → 人话。
+    // ⚠️ 后端新增档位而这里没跟上 ⇒ 徽标显示原始英文码（可接受，⛔ 别显示空白）。
+    const CAUSE_LABELS = {
+      recall_miss: '召回漏表',
+      hallucination: '幻觉（编造列名）',
+      exec_error: '数据库执行报错',
+      result_mismatch: '结果不一致',
+      unknown: '归因未知',
+    };
+    function causeLabel(c) {
+      return CAUSE_LABELS[c] || c;
+    }
+
+    // 治理侧提示（O-10#4）：**只对没答对的条目**显示，链到能改配置的那一屏。
+    // 每条都带判据：术语数是三态（0 才是"无匹配术语"，null 是解析失败 ⇒ 不显示）。
+    function govHints(i) {
+      const out = [];
+      if (i.semantic_terms === 0) {
+        out.push({ key: 'term', text: '无匹配术语', href: '/?open=semantic' });
+      }
+      if (i.metric_hit === false) {
+        out.push({ key: 'metric', text: '指标未命中', href: '/?open=semantic' });
+      }
+      if ((i.validation_errors || []).length) {
+        out.push({ key: 'val', text: '校验失败', href: '/column-annotations' });
+      }
+      return out;
+    }
+
     // 页面起的那批有轮询；CLI 起的那批 / 随进程重启中断的那批没有。
     // 后端 60 分钟判活，这里 10 分钟就给一句"可能已中断"——只是提示，不改状态。
     const STALE_MIN = 10;
@@ -985,6 +1027,7 @@ createApp({
              openCases, pickCase, saveCase, deleteCase, deleteSet,
              runOpen, runs, runSel, reportData, reportBusy,
              reportItems, runSummary, humanCounts, pct, outcomeMark, runLabel, isStaleRun,
+             causeLabel, govHints,
              openRuns, pickRun, rate,
              toggleTheme, loadAll, pick, adopt, reject, fmtTime, fmtCell };
   }

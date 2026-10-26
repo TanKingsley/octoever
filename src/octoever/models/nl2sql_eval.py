@@ -184,6 +184,17 @@ class NL2SQLEvalItem(Base):
     # 命中 ≠ 采用：True 表示这条 SQL **由口径直接生成**（未调用模型）。
     # 两个数分开报，才能回答「命中后到底用上了吗」。
     metric_first: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # 失败归因（O-13）：`recall_miss` / `hallucination` / `exec_error` /
+    # `result_mismatch` / `unknown`；`''` / NULL = 这条没失败或没归因（旧行）。
+    # 归类规则与顺序见 `nl2sql_eval.classify_cause` —— 顺序本身是判据
+    # （降级态**必须** unknown，⛔ 不许判成 recall_miss）。
+    cause: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    cause_detail: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # 语义层术语命中数（O-10#4「无匹配术语」的判据）。**三态**：
+    #   0    = 解析成功但一个术语都没匹配上（去看语义层配置）
+    #   >0   = 命中数
+    #   None = 未知（语义解析失败 / 旧批次）—— ⛔ 别当 0，那是「解析失败」不是「没配」
+    semantic_terms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # 标准 SQL 自己跑得通吗？跑不通的条目**不进正确率分母** —— 否则评估测的是标准答案。
     expected_ok: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     expected_row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

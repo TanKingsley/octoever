@@ -1309,8 +1309,10 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
 3. **悬挂检测**：用 `admin/datasource_catalog.collect_refs`（[`datasource_catalog.py:72`](../src/octoever/admin/datasource_catalog.py#L72)）
    现成的引用收集**反查**「配置引用了已删表 / 字段」，进标注体检与指标体检。
    ⚠️ **空结果 ≠ 安全**（引用收集本身可能漏），报告文案必须写清扫描范围；
-4. 评估页失败条目加**跳转 + 归因**：`static/nl2sql-eval.html` 条目上标「无匹配术语 / 指标未命中 /
-   校验失败」，并链到语义层与字段标注页。当前该页 grep 不到任何 `semantic` 链接；
+4. ✅ **已落（2026-10-26，与 O-13 同批）** 评估页失败条目加**跳转 + 归因**：
+   `static/nl2sql-eval.html` 条目上标「无匹配术语 / 指标未命中 / 校验失败」，
+   并链到语义层（`/?open=semantic`）与字段标注页（`/column-annotations`）；
+   术语数由 pipeline 响应的 `semantic_terms` 带出（**三态**：0=没匹配到 / NULL=解析失败）；
 5. 表结构变更提示：刷新表结构时比对前后表/列集合，有增删在页内提示
    （⛔ 不做后台告警 —— 没有「发现变更」的扫描器，先别假装有）。
 
@@ -1384,7 +1386,7 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
 
 ---
 
-### [ ] O-13 失败根因归因（C 批 · ✅ 前置 O-6 已落 2026-10-26）
+### [x] O-13 失败根因归因（C 批 · ✅ 已落 2026-10-26）
 
 **现状**：置信度有六类信号（表/列/join/执行/结果/语义判断）与空结果诊断，但**没有映射成
 「召回漏表 / 裁剪错误 / 语义配置缺失 / 幻觉 / DB 报错」**，也没接治理侧；评估页 `match_detail`
@@ -1402,6 +1404,30 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
 `unknown` 档的**输入端**了；判据②可以直接读它。
 
 **代价**：一天（含 O-10#4 的页面部分）。
+
+**✅ 已落（2026-10-26）** —— 11 用例 / 变异 **V1~V8 全红**
+（`tests/test_nl2sql_eval_cause.py`）：
+- **分类器** `nl2sql_eval.classify_cause()` 是**纯函数**，一条失败只出一个档：
+  `recall_miss` / `hallucination` / `exec_error` / `result_mismatch` / `unknown`；
+  `""` = 这条没失败，或只有标准侧不可用（压根没测到模型，⛔ 别记成模型的失败）。
+- **顺序即判据**：降级态第一（`schema_degraded` 非空 ⇒ 一律 `unknown`）；
+  然后表名缺失 ⇒ `recall_miss`；再列名缺失 ⇒ `hallucination`；其余 `unknown`。
+  语法错误**不硬塞**成幻觉（V4 守）。
+- **文案耦合是有意的**：两条判据用例**喂真 `SQLValidator` 输出**，
+  改校验器错误措辞会让归因用例变红，而不是静默退化成 `unknown`。
+- 落库三列（迁移 `e9f0a1b2c3d4`，幂等）：`cause` / `cause_detail` / `semantic_terms`；
+  `models/utilities.py::ensure_nl2sql_eval_tables` 同步补列（create_all 模式的服务器
+  只走这一条，V8 守）。三列全可空 ⇒ 旧批次是 NULL，⛔ 别当 `''`/`0`。
+- **输入端**：`semantic_terms` 由 pipeline 响应带出（`0` = 匹配不到，`None` = 语义解析
+  失败，V7 守）；降级态读 `out["schema_degraded"]`（V5 守）。
+- **页面**：`static/nl2sql-eval.html` 条目上「归因徽标（`title`=原因一句话）」+
+  治理提示链接（`无匹配术语`/`指标未命中` → `/?open=semantic`；`校验失败` →
+  `/column-annotations`），**只对没答对的条目**显示；`app.js` 新增 `?open=semantic`
+  分支（门在组件与接口层，非管理员看到「无权限」而不是打不开的页面）。
+- ⚠️ 页面观感与跳转未人工验 ⇒ 验证债 **#309**。
+- ⛔ 没做「裁剪错误」这一档：现有信号里**列被裁掉**与**列本来就没有**分不开
+  （白名单是裁后集合），硬判就是 O-13 自己警告的「多类硬塞」。等有裁前列集
+  或 `schema` 事件带逐表裁剪量再补。
 
 ---
 

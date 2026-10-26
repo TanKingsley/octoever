@@ -5431,6 +5431,11 @@ try {
   if (_open === 'alert-channels') {
     App.settingsTab = 'alerts';
     App.settingsOpen = true;
+  } else if (_open === 'semantic') {
+    /* 评估页失败条目的「无匹配术语 / 指标未命中」链接落这里（O-10#4）。
+       门在组件内部与接口层（`GET /semantic` 要 analyst+）：非管理员会看到
+       空列表/无权限提示，而不是打不开的页面。 */
+    App.semanticOpen = true;
   } else if (_open === 'model-config') {
     /* 平台配置页「sql_gen_model / light_model」的指路链接落这里。
        那两个字段在平台配置里是只读（`unverified`），真写入口只在这一屏的「模型选择」卡片。

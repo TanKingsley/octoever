@@ -700,7 +700,9 @@ def test_ensure_adds_metric_columns_to_an_existing_table():
 
     with eng.begin() as conn:
         cols = {c["name"] for c in sa.inspect(conn).get_columns("nl2sql_eval_items")}
-    assert {"metric_hit", "metric_first"} <= cols
+    # C 批（O-13 / O-10#4）在同一处补了归因三列：漏加 = 评估写面第一条就死。
+    assert {"metric_hit", "metric_first",
+            "cause", "cause_detail", "semantic_terms"} <= cols
 
 
 class TestAdminGate:

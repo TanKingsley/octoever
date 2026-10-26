@@ -1168,12 +1168,23 @@ def ensure_nl2sql_eval_tables(engine) -> list[str]:
         from sqlalchemy import text as sa_text
 
         have = {c["name"] for c in inspector.get_columns("nl2sql_eval_items")}
-        added = [c for c in ("metric_hit", "metric_first") if c not in have]
+        # (列名, DDL 类型) —— 三批加列都在这一处补：A2 的指标两列 + C 批的归因三列。
+        # ⛔ 别只加列不改这里：create_all 模式（用户服务器）没有 alembic 兜底，
+        # 缺一列 = ORM 映射列进 SELECT ⇒ 整批评估读面 500、写面第一条就死。
+        new_cols = (
+            ("metric_hit", "BOOLEAN"),
+            ("metric_first", "BOOLEAN"),
+            ("cause", "VARCHAR(32)"),
+            ("cause_detail", "VARCHAR(255)"),
+            ("semantic_terms", "INTEGER"),
+        )
+        added = [c for c, _t in new_cols if c not in have]
         if added:
+            _types = dict(new_cols)
             with engine.connect() as conn:
                 for col in added:
                     conn.execute(sa_text(
-                        f"ALTER TABLE nl2sql_eval_items ADD COLUMN {col} BOOLEAN"))
+                        f"ALTER TABLE nl2sql_eval_items ADD COLUMN {col} {_types[col]}"))
                 conn.commit()
             logger.info(f"📊 nl2sql_eval_items 表补列：{', '.join(added)}")
     return created

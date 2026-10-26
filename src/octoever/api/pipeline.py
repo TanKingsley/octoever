@@ -608,6 +608,9 @@ async def run_pipeline(
     _think("解析问题语义，匹配领域术语与指标…", "0")
     semantic_context = ""
     matched_metrics: list = []  # Step 4.6 指标优先要用命中清单（解析失败 ⇒ 空）
+    # O-10#4「无匹配术语」的判据：**三态**。0 = 解析成功但一个术语都没匹配上
+    # （该去看语义层配置）；None = 语义解析失败 ⇒ 未知，⛔ 别当成「没配」。
+    semantic_terms: int | None = None
     try:
         from ..semantic.resolver import SemanticResolver
         # 🔴 必须带 datasource_id：具名数据源的列规则缺了上下文就匹配不上
@@ -615,6 +618,7 @@ async def run_pipeline(
                                     datasource_id=datasource_id or "")
         resolve_result = resolver.resolve(effective_question)
         matched_metrics = list(resolve_result.matched_metrics)
+        semantic_terms = len(resolve_result.matched_terms)
         if resolve_result.prompt_snippet:
             semantic_context = resolve_result.prompt_snippet
             _think(f"语义解析：命中 {len(resolve_result.matched_terms)} 个术语、{len(resolve_result.matched_metrics)} 个指标", "0")
@@ -1759,6 +1763,8 @@ async def run_pipeline(
         # 评估要能回答「命中率」和「命中后真的用上了吗」两个不同的问题。
         metric_hit=[getattr(m, "name", "") for m in matched_metrics],
         metric_first=bool(metric_first_sql),
+        # 语义层术语命中数（O-10#4）：0 与 None 含义不同（没匹配到 / 解析失败）
+        semantic_terms=semantic_terms,
         metric_id=metric_id,
         metric_name=metric_name,
         metric_first_reason=metric_first_reason,

@@ -212,6 +212,9 @@ def _item_dict(row) -> dict[str, Any]:
         "expected_ok": row.expected_ok, "expected_row_count": row.expected_row_count,
         "result_match": row.result_match, "cols_match": row.cols_match,
         "metric_hit": row.metric_hit, "metric_first": row.metric_first,
+        # 归因（O-13）：NULL = 旧批次 / 没归因；界面按「有值才显示徽标」处理。
+        "cause": row.cause or "", "cause_detail": row.cause_detail or "",
+        "semantic_terms": row.semantic_terms,
         "match_detail": row.match_detail, "confidence": row.confidence,
         "usage": row.usage or {}, "elapsed_ms": row.elapsed_ms, "error": row.error,
         "rating": row.rating, "rated_by": row.rated_by,
@@ -665,6 +668,79 @@ def quality_summary(tenant_id: str = "default", trend_limit: int = 12) -> dict[s
 #  回放
 # ============================================================
 
+# ============================================================
+#  失败归因（O-13 · 与 O-10#4 的页内标签同一批）
+# ============================================================
+
+# 档位：**一类一条**，说不清就给 `unknown`。
+# ⛔ 别把"说不清"硬塞进最像的那类 —— 归错因会把人引去改错地方（去加同义词），
+# 真问题（schema 没读到 / 语义层没配）反而没人碰。
+CAUSE_RECALL_MISS = "recall_miss"         # 问句要的表没进提示词 ⇒ 模型编了个名字
+CAUSE_HALLUCINATION = "hallucination"     # 表都在、列不存在 ⇒ 模型编了列名
+CAUSE_EXEC_ERROR = "exec_error"           # 校验过了，数据库执行报错
+CAUSE_RESULT_MISMATCH = "result_mismatch"  # 跑通了，结果与标准答案不符
+CAUSE_UNKNOWN = "unknown"                 # 有失败，但现有信号归不了因
+
+# 校验器的错误文案就是归因的输入 ⇒ 措辞与判据**耦合**是有意的：
+# 改 `validator/sql_validator.py` 的文案必须让 `tests/test_nl2sql_eval_cause.py`
+# 里那条「喂真校验器输出」的用例变红，而不是让归因静默退化成 unknown。
+_TABLE_MISSING_MARK = "不存在于 schema 中"
+
+
+def _is_table_missing_error(msg: str) -> bool:
+    return msg.startswith("表 ") and _TABLE_MISSING_MARK in msg
+
+
+def _is_column_missing_error(msg: str) -> bool:
+    return msg.startswith("字段 ") and "不存在于" in msg
+
+
+def classify_cause(*, validation_errors: list[str] | None = None,
+                   exec_ok: bool | None = None, error: str = "",
+                   result_match: bool | None = None,
+                   expected_ok: bool | None = None,
+                   schema_degraded: dict[str, Any] | None = None,
+                   match_detail: str = "") -> tuple[str, str]:
+    """把一条评估条目映射成**单个**归因，返回 `(cause, detail)`。
+
+    `cause == ""` = 不需要归因（这条对了，或标准侧不可用 ⇒ 无从判定）。
+
+    🔴 判据的顺序**就是**判据本身：
+    ① 降级态 ⇒ **必须** `unknown`。schema 内省失败会让真表被判「不存在」，
+       此时任何「召回漏表」都可能是假的（O-6 之前这条标签是带毒的）；
+    ② 表名不在 schema 且**不是**降级态 ⇒ `recall_miss`；
+    ③ 校验失败但表都在（错在列）⇒ `hallucination`；
+    ④ 其余归不了因 ⇒ `unknown`（⛔ 不许多类硬塞，例如语法错误）。
+    """
+    errs = [str(e).strip() for e in (validation_errors or []) if str(e).strip()]
+    if result_match is True:
+        return "", ""
+    model_failed = bool(errs) or exec_ok is False or bool(error) or result_match is False
+    if not model_failed:
+        # 只有标准侧不可用（不是查询语句 / 执行器缺失）⇒ 这条压根没测到模型
+        return "", ""
+
+    if schema_degraded:
+        reason = str((schema_degraded or {}).get("reason") or "degraded")
+        n = len((schema_degraded or {}).get("tables") or [])
+        return CAUSE_UNKNOWN, f"schema 降级（{reason}，{n} 张表结构未读到）⇒ 归因不可信"
+
+    if any(_is_table_missing_error(e) for e in errs):
+        return CAUSE_RECALL_MISS, "SQL 引用的表不在 schema 里（非降级态）⇒ 先查召回"
+    if errs and any(_is_column_missing_error(e) for e in errs):
+        return CAUSE_HALLUCINATION, "表都在、列不存在 ⇒ 模型编了列名（看字段标注）"
+    if errs:
+        return CAUSE_UNKNOWN, "校验失败但既非表名也非列名问题 ⇒ 归不了因"
+    if exec_ok is False:
+        return CAUSE_EXEC_ERROR, (error or "执行未成功")[:200]
+    if error:
+        # 没走到执行就带 error ⇒ pipeline 自身异常（不是数据库报错，⛔ 别混为一类）
+        return CAUSE_UNKNOWN, error[:200]
+    if result_match is False:
+        return CAUSE_RESULT_MISMATCH, (match_detail or "结果与标准答案不一致")[:200]
+    return CAUSE_UNKNOWN, ""
+
+
 def _snapshot() -> dict[str, Any]:
     return {
         "sql_gen_model": settings.sql_gen_model,
@@ -752,7 +828,11 @@ async def run_eval(set_id: str, tenant_id: str = "default", *,
             "elapsed_ms": 0, "error": "",
             # 三态：None = 这条没跑到 pipeline（异常/旧版本），⛔ 别默认 False。
             "metric_hit": None, "metric_first": None,
+            # 归因（O-13）在整条用例收尾时统一算（`classify_cause`），
+            # 因为它要同时看校验错误、执行结果、比对结论与降级态。
+            "cause": "", "cause_detail": "", "semantic_terms": None,
         }
+        schema_degraded_out: dict[str, Any] | None = None
         try:
             req = NLQueryRequest(
                 question=question, execute=True, include_explanation=False,
@@ -781,6 +861,11 @@ async def run_eval(set_id: str, tenant_id: str = "default", *,
             if "metric_hit" in out:
                 item["metric_hit"] = bool(out.get("metric_hit") or [])
                 item["metric_first"] = bool(out.get("metric_first"))
+            # 归因的两个输入：降级态（O-6 带出来的）与术语命中数（O-10#4 的「无匹配术语」）。
+            # 两个都**缺键即是未知**，⛔ 别用 `or {}` / `or 0` 把它们抹成"正常/没命中"。
+            schema_degraded_out = out.get("schema_degraded") or None
+            if "semantic_terms" in out:
+                item["semantic_terms"] = out.get("semantic_terms")
 
             # 标准 SQL：只允许查询语句；跑不通 ⇒ 该条目不可判定，不进正确率分母。
             if not _is_select(expected_sql):
@@ -823,6 +908,14 @@ async def run_eval(set_id: str, tenant_id: str = "default", *,
             logger.warning(f"评测条目失败 (case={case['id']}): {e}")
             item["error"] = str(e)[:500]
 
+        # 归因放在 try/except **之后**：异常路径也要归类（它同样是一条失败）
+        item["cause"], item["cause_detail"] = classify_cause(
+            validation_errors=item["validation_errors"], exec_ok=item["exec_ok"],
+            error=item["error"], result_match=item["result_match"],
+            expected_ok=item["expected_ok"], schema_degraded=schema_degraded_out,
+            match_detail=item["match_detail"],
+        )
+        item["cause_detail"] = (item["cause_detail"] or "")[:255]
         _insert_item(item)
         items.append(item)
         _bump_run(run_id, idx + 1)
