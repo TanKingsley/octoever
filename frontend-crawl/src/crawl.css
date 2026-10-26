@@ -97,7 +97,11 @@ linear-gradient(180deg, #1b1c2e 0%, #1a1a2c 50%, #141627 100%)}
   --c-primary:#7b73f5; --c-primary-hover:#918af7; --c-primary-light:#26214a;
   --c-teal:#3fd6cf; --c-running:#5aaaff; --c-alert:#ff9633; --c-fail:#f96161;
   --wb-ts-partial:#f0b45c; --wb-ts-empty:#cfa07a;   /* 采集成效两态暗色提亮（浅色 #e8a33d/#b08968 在暗底偏沉） */
-  --wb-glass:linear-gradient(135deg, rgba(255,255,255,.20) 0%, rgba(255,255,255,.13) 100%); /* 暗色卡面提实（原 .10/.04 灰暗难读） */
+  /* 🔴 2026-10-27 用户报「驾驶舱太白」：白度 .20/.13 → .13/.09（叠在 #1a1b2c 画布上 ≈ #3a3b48）。
+     ✅ 旧注释「.20 是提实保可读」经实测**方向反了**：抬白度抬的是**奶白感**，而辅助字 --wb-muted(#7f8696)
+     压在更亮的卡上对比更低（2.4:1）⇒ 降白反而救可读性（3.1:1）。⛔ 别再往 .20 抬；
+     ⛔ 也别降到旧 .10/.04 —— 那版卡面糊进背景色斑、分区线消失（作者已试过并撤）。 */
+  --wb-glass:linear-gradient(135deg, rgba(255,255,255,.13) 0%, rgba(255,255,255,.09) 100%);
   --wb-border:rgba(255,255,255,.24);
   --wb-title:#eef0f4;
   --wb-body:#c4c9d4;
@@ -105,11 +109,14 @@ linear-gradient(180deg, #1b1c2e 0%, #1a1a2c 50%, #141627 100%)}
   --wb-bg:#171922;
   --wb-shadow:0 18px 50px rgba(0,0,0,.46), inset 0 1px 0 rgba(255,255,255,.08);
   --wb-shadow-hover:0 10px 30px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.08);
-  --c-surface:linear-gradient(180deg, rgba(255,255,255,.17) 0%, rgba(255,255,255,.11) 100%);
-  --c-surface-alt:rgba(255,255,255,.13);
+  /* 同上一并收白。⚠️ 改数值时保住**相互关系**：alt(.06) 必须明显低于 surface(.12→.08) 与 glass(.13)，
+     否则内嵌 chip（今日四宫格 / 任务行 / 风险行）会与卡面同色而消失；hover 一直用 alt ⇒
+     次序一反就变成「hover 浮起」，与既有手感相反。 */
+  --c-surface:linear-gradient(180deg, rgba(255,255,255,.12) 0%, rgba(255,255,255,.08) 100%);
+  --c-surface-alt:rgba(255,255,255,.06);
   --c-border:rgba(255,255,255,.24);
   --c-border-light:rgba(255,255,255,.16);
-  --c-input-bg:rgba(255,255,255,.07);  /* 低于卡面 → 输入字段呈内凹暗场 */
+  --c-input-bg:rgba(255,255,255,.05);  /* 低于卡面 → 输入字段呈内凹暗场（卡面收白后同步下调，保住这一步落差） */
   --wb-glass-blur:blur(20px) saturate(120%);
   /* 采集源卡片操作钮 hover 色·暗色提亮（浅色值在暗底偏沉，同 --wb-ts-partial/empty 先例） */
   --sc-op-edit:#8b83ff;
@@ -360,6 +367,8 @@ section > .card{margin-bottom:0}   /* section 自带间距，卡内不再留底 
 .ts-empty{background:color-mix(in srgb,var(--wb-ts-empty) 16%,transparent);color:#8a6a4e}
 [data-theme="dark"] .ts-partial{color:var(--wb-ts-partial)}
 [data-theme="dark"] .ts-empty{color:var(--wb-ts-empty)}
+/* 暂停态原先漏了深色亮色（其余两态都有）⇒ 深色下 #0e7490 压在暗底上几乎看不清 */
+[data-theme="dark"] .ts-paused{color:var(--wb-ts-paused)}
 .ts-success{background:var(--c-success-light);color:var(--c-success)}
 .ts-retry{background:var(--c-warning-light);color:var(--c-warning-strong);margin-left:6px;font-weight:500}
 .ts-quality{background:var(--c-warning-light);color:var(--c-warning-strong);margin-left:6px;font-weight:500}
@@ -785,6 +794,37 @@ td .zero{color:var(--c-warning);font-weight:600}
 .node-count{font-size:20px;font-weight:700;color:var(--wb-title);line-height:1;font-variant-numeric:tabular-nums}
 .node-label{font-size:12.5px;margin-top:5px;color:var(--wb-title)}
 .node-caption{font-size:11px;margin-top:4px;color:var(--wb-muted);text-align:center;padding:0 8px;line-height:1.4}
+/* ── 深色节点（2026-10-27，用户报「驾驶舱还是太白」的主因）────────────────────────
+   浅色节点是「径向玻璃球」：底色 = --node-h 混 **#ffffff**（12%/26%）+ 2px 白边 + 白 outline
+   + 白色内发光 + 白色外发光，八处白字面量在暗底上就是**四颗近白发光的球**，整条流转带发白。
+   深色改「暗玻璃球 + 彩色光晕」：底色混**暗底**而不是白，白边白 halo 压成发丝，光晕只留 --node-h 的。
+   🔴 别只改 `.node`：`.node-blue/-teal/-output` **各自整条重写了 box-shadow**（都含白发光），
+   不跟着改等于没改 —— 这正是「改了还是太白」的典型漏法。 */
+[data-theme="dark"] .node{
+  background:radial-gradient(circle at 35% 25%,
+    color-mix(in srgb,var(--node-h) 30%, #1d2133),
+    color-mix(in srgb,var(--node-h) 38%, #171a27) 55%,
+    color-mix(in srgb,var(--node-h) 22%, transparent) 100%);
+  border:2px solid rgba(255,255,255,.20);
+  outline:2px solid rgba(255,255,255,.10);
+  box-shadow:0 0 0 1px rgba(255,255,255,.07) inset,
+    0 0 16px color-mix(in srgb,var(--node-h) 32%, transparent),
+    0 0 34px color-mix(in srgb,var(--node-h) 15%, transparent)}
+[data-theme="dark"] .node-blue{box-shadow:0 0 0 1px rgba(255,255,255,.07) inset,
+    0 0 22px color-mix(in srgb,var(--node-h) 48%, transparent),
+    0 0 48px color-mix(in srgb,var(--node-h) 24%, transparent)}
+[data-theme="dark"] .node-teal{box-shadow:0 0 0 1px rgba(255,255,255,.07) inset,
+    0 0 30px color-mix(in srgb,var(--node-h) 62%, transparent),
+    0 0 66px color-mix(in srgb,var(--node-h) 34%, transparent)}
+[data-theme="dark"] .node-output{box-shadow:0 0 0 1px rgba(255,255,255,.07) inset,
+    0 0 22px color-mix(in srgb,var(--node-h) 48%, transparent),
+    0 0 48px color-mix(in srgb,var(--node-h) 24%, transparent)}
+/* 节点两侧光束：浅色是双端渐隐的**纯白** .9（暗底上很刺眼）⇒ 改成节点色微光，保留流动方向感 */
+[data-theme="dark"] .node::before,[data-theme="dark"] .node::after{
+  background:linear-gradient(90deg,rgba(255,255,255,0),
+    color-mix(in srgb,var(--node-h) 70%, #ffffff) 35%,
+    color-mix(in srgb,var(--node-h) 70%, #ffffff) 65%,rgba(255,255,255,0));
+  box-shadow:0 0 10px 2px color-mix(in srgb,var(--node-h) 42%, transparent)}
 
 /* ── 节点间流动管线：5 线波浪 + 上下渐变填充带 + 中直线白色星光点
    margin:0 8px 使 x=0/200 正落在两节点外圈 outline 白圆上（node 半宽70 + offset8 = 78），不从圆内穿出 ── */
@@ -882,7 +922,9 @@ td .zero{color:var(--c-warning);font-weight:600}
 .wb-risks{display:flex;flex-direction:column;gap:8px}
 .wb-risk{display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--wb-glass);border:1px solid var(--wb-border);
   border-radius:var(--radius-wb-sm);cursor:pointer;transition:all .15s;min-width:0}
-[data-theme="dark"] .wb-risk{background:var(--c-surface)}
+/* 风险行在深色里必须**比卡面暗**才像「一行行嵌在卡里」：卡面收白到 .13 后 var(--c-surface) 的 .12
+   与它只差 1 档 ⇒ 行会糊成一片，故落 --c-surface-alt（暗 .06）。 */
+[data-theme="dark"] .wb-risk{background:var(--c-surface-alt)}
 .wb-risk:hover{border-color:rgba(91,83,230,.25);background:var(--c-primary-light)}
 .wb-risk .ri{flex:none;width:28px;height:28px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center}
 .wb-risk .ri svg{width:16px;height:16px}
@@ -1242,6 +1284,11 @@ td .zero{color:var(--c-warning);font-weight:600}
 .sc-last-time.run-paused,.run-cell.run-paused{color:#0e7490}          /* 任务暂停（此前缺，会落回落成默认灰 → 与「已终止」同色） */
 .sc-last-time.run-partial,.run-cell.run-partial{color:#a9701c}        /* 部分采集：琥珀 */
 .sc-last-time.run-empty,.run-cell.run-empty{color:#8a6a4e}            /* 未采集到：暗棕 */
+/* 三态深色提亮（2026-10-27）：浅色用的 #0e7490/#a9701c/#8a6a4e 都是压深色画布的取法，
+   深色下必须回到 --wb-ts-* 的亮档（partial/empty 的深色值本身就在暗色块里提过一档）。 */
+[data-theme="dark"] .sc-last-time.run-paused,[data-theme="dark"] .run-cell.run-paused{color:var(--wb-ts-paused)}
+[data-theme="dark"] .sc-last-time.run-partial,[data-theme="dark"] .run-cell.run-partial{color:var(--wb-ts-partial)}
+[data-theme="dark"] .sc-last-time.run-empty,[data-theme="dark"] .run-cell.run-empty{color:var(--wb-ts-empty)}
 
 /* 卡片/表格空态 */
 .ds-empty{padding:48px 20px;text-align:center}
@@ -1545,7 +1592,11 @@ td .zero{color:var(--c-warning);font-weight:600}
    全糊（曾试 rgba(24,27,45,.45) 深墨玻璃 → 深色整体看不清，撤掉）。
    内嵌小 chip（.wb-today-stat/.wb-task-row/.wb-quick-card/.wb-risk 行）仍保留自身
    近实面做可读 chip，不随卡底变透明（与流转带上彩色节点-玻璃带的层次一致）。 */
-.wb-panel,.wb-quick-panel,.wb-risk-card{background:rgba(255,255,255,.55)}
+/* 🔴 2026-10-27 补 `:root:not([data-theme="dark"])` 守卫：上面注释写的是「深色不加覆盖、维持
+   --wb-glass（.20/.13 白提实玻璃）」，但这条规则原先**没加守卫**且位于 `.wb-panel{background:var(--wb-glass)}`
+   之后 ⇒ 同特异性后写胜出 ⇒ 深色实际吃到的是 .55 近实白 ⇒ 整块面板发白、卡上小字糊。
+   修法=让深色**回落到基线的 --wb-glass**，不是再叠一层深色半透明（那正是注释里试过并撤掉的做法）。 */
+:root:not([data-theme="dark"]) :is(.wb-panel,.wb-quick-panel,.wb-risk-card){background:rgba(255,255,255,.55)}
 
 /* ════ 驾驶舱数据活性增强（2026-09-03，布局不动的一组小补丁）════ */
 /* ① 今日概览统计上色：成功=绿 / 增量产出=青（失败 .err 红已存在），颜色即状态，浅深主题均有效 */
@@ -1583,8 +1634,9 @@ td .zero{color:var(--c-warning);font-weight:600}
    与驾驶舱卡面（浅 .55 半透明白玻璃）语言割裂 → 头部按钮也吃同款半透明玻璃透出画布色斑。
    仅限定 .wb-head-actions 内，空态/弹窗等其它 ghost 按钮不受影响；深色不加覆盖=维持自身白提实玻璃；
    hover 提实一档（原 ghost 的 hover 反馈），显式声明压过原 hover 规则（同特异性文末胜出）。 */
-.wb-head-actions .wb-btn-ghost{background:rgba(255,255,255,.55)}
-.wb-head-actions .wb-btn-ghost:hover{background:var(--c-surface-alt)}
+/* 🔴 同上：注释「深色不加覆盖=维持自身白提实玻璃」原先也没兑现，深色一样吃到 .55 白块。 */
+:root:not([data-theme="dark"]) .wb-head-actions .wb-btn-ghost{background:rgba(255,255,255,.55)}
+:root:not([data-theme="dark"]) .wb-head-actions .wb-btn-ghost:hover{background:var(--c-surface-alt)}
 
 /* ════ 站点档案玻璃化：卡面/工具栏同驾驶舱半透明白玻璃 + 按钮随动（2026-09-03）════
    站点档案卡面原本近实 --c-surface（浅 .96/.90 白块）→ 浅色收口为 .55 半透明白玻璃，
