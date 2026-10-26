@@ -1549,7 +1549,25 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
 
 ---
 
-### [ ] O-16 修复路径的表名提取对「带围栏的原始输出」永远失败（成本项 · 半小时量级）
+### [x] O-16 修复路径的表名提取对「带围栏的原始输出」永远失败（成本项）—— ✅ 2026-10-26 落地
+
+**结论**：根因比原描述更窄，已核实并修掉。实测形状是**尾部残留围栏** `'SELECT * FROM orders\n```'`：
+`LangChainSQLAgent._extract_sql` 的「按行收集」分支 `started` **粘性** ——
+模型输出「说明 + ```sql + `--` 注释开头 + SELECT」时，代码块正则那条路因
+`_looks_like_sql("-- …")` 为假而放弃，首行说明与 ```sql 被跳过，**尾部 ``` 却收进来**。
+（纯围栏 ```` ```sql … ``` ```` 同样失败，因为 `get_referenced_tables` 内部一点不清洗。）
+
+**修法**：`api/pipeline.py` 新增 `_strip_sql_fence()`，**只**在 `_build_fix_schema` 那一次
+`get_referenced_tables` 调用前剥围栏；⛔ 没动 `validate()` / `validate_tables()` 的清洗路径。
+⚠️ 尾部**普通文字**（`'SELECT …\n以上是 SQL'`）同样解析失败，但需要猜 SQL 结束位置 ⇒
+**不治**，继续走 fail-safe 回退（`_strip_sql_fence` docstring 已写明）。
+
+**装置**：`tests/test_repair_schema_fence.py` 5 条（含对照组「干净 SQL 本来就通」）
++ 变异 F1/F2/F3 **全部如期红**、逐字节还原后复跑 5 passed。
+⚠️ 判据③后半（真实评估批次里 warning 从 ~19 降到 0、修复提示词长度下降）**未跑** ——
+需要重启 :8000 后跑一批带修复的评估集才能出数。
+
+<details><summary>原始登记（保留）</summary>
 
 **现状**：`api/pipeline.py:142` 用 `get_validator().get_referenced_tables(sql)` 给**修复提示词缩表**；
 `validator/sql_validator.py:569` 在 `sqlglot.parse` 失败时只 `logger.warning` 然后 `return []`。
@@ -1566,6 +1584,8 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
 
 **⛔ 注意**：只改**这条调用**的入参，⛔ 别动 `validate()` 自己的清洗路径（那是另一条路，
 改错会让校验整体失效）。
+
+</details>
 
 ---
 

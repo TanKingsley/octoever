@@ -112,6 +112,27 @@ Return ONLY the modified SQL, no explanation."""
     return None
 
 
+def _strip_sql_fence(sql: str) -> str:
+    """剥掉 SQL 首尾残留的 markdown 围栏（**只给「表名提取」用**，⛔ 不改执行的 SQL）。
+
+    为什么会有残留：`LangChainSQLAgent._extract_sql` 的「按行收集」分支里 `started`
+    是**粘性**的 —— 模型输出「前面一句说明 + ```sql + `--` 注释开头 + SELECT …」时，
+    代码块正则那条路因 `_looks_like_sql("-- 注释…")` 为假而放弃，落到按行收集：
+    首行说明和 ```sql 被跳过，**尾部的 ``` 却被一起收进来**（O-16 实测形状：
+    `'SELECT * FROM orders\\n```'`）。这条 SQL 送进 `get_referenced_tables` 必然
+    `sqlglot.parse` 失败 ⇒ 返回 `[]` ⇒ 修复提示词拿到的是完整 schema_prompt。
+
+    ⚠️ 只治「围栏残留」这一种形状。尾部普通文字（`'SELECT …\\n以上是 SQL'`）同样解析
+    失败，但那需要猜 SQL 的结束位置，⛔ 不在这里做 —— 继续走 fail-safe 回退。
+    """
+    s = (sql or "").strip()
+    if not s:
+        return ""
+    s = re.sub(r"^```[a-zA-Z0-9_]*\s*", "", s)
+    s = re.sub(r"\s*```\s*$", "", s)
+    return s.strip()
+
+
 def _build_fix_schema(sql: str, tenant_id: str, fallback: str, datasource_id: str | None = None,
                       db_name: str | None = None, db_names: list[str] | None = None) -> str:
     """为 SQL 修复构建精简 schema：只含 SQL 引用的真实表 + FK 邻居（DDL，无样例行）。
@@ -139,7 +160,9 @@ def _build_fix_schema(sql: str, tenant_id: str, fallback: str, datasource_id: st
     if not all_tables:
         return fallback
     try:
-        refs = set(get_validator().get_referenced_tables(sql))
+        # O-16：入参是**模型原始输出**，可能带 ``` 围栏残留 ⇒ 先剥再提取。
+        # ⛔ 只改这一处入参，别动 `validate()` 自己的清洗路径（那是另一条路）。
+        refs = set(get_validator().get_referenced_tables(_strip_sql_fence(sql)))
     except Exception:
         refs = set()
     # 多库用 `db.table` 限定名；同时登记裸表名兜底，SQL 用裸名引用时也能命中。
