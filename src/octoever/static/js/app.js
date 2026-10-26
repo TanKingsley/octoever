@@ -3373,13 +3373,25 @@ app.component('ds-catalog-modal', {
     annForm:{ description:'', enumText:'', min:'', max:'', role:'' },
     /* 角色（O-9）。⛔ 用按钮不用 <select>：原生下拉弹层在带 overflow 的弹层里会被裁掉
        （本仓已知问题），且这五个值一眼可见比展开再选少一次点击。⛔ 顺序别按字母排 ——
-       「自动」必须第一个，它才是默认态。 */
+       「自动」必须第一个，它才是默认态。
+       `desc` 是**选中后显示在下面那句**（「度量」「标识」这种词普通人看不懂）；
+       `title` 是悬停提示（按钮上的字太短，鼠标停一下也该能读到）。 */
     annRoleOptions:[
-      {v:'', label:'自动'},
-      {v:'measure', label:'度量'},
-      {v:'dimension', label:'维度'},
-      {v:'time', label:'时间'},
-      {v:'key', label:'标识'},
+      {v:'', label:'自动',
+       desc:'按列的实际情况自动判断：主键 / 外键算「标识」，数字算「度量」，日期时间算「时间」，其余算「维度」。只有你亲手标过的列才会写进提示词。',
+       title:'自动判断，不额外写进提示词'},
+      {v:'measure', label:'度量',
+       desc:'可以求和、求平均的数字列（金额、数量、次数）。模型被允许对它做 SUM / AVG。',
+       title:'可求和的数字列'},
+      {v:'dimension', label:'维度',
+       desc:'用来分类、分组的列（状态、类型、名称）。它对一组数据求和没有意义，模型会被拦住。',
+       title:'用来分组的列，不可求和'},
+      {v:'time', label:'时间',
+       desc:'日期或时间列（下单时间、统计日期）。比大小、取最新有意义，求和没有意义，模型会被拦住。',
+       title:'日期时间列，不可求和'},
+      {v:'key', label:'标识',
+       desc:'主键、外键、各类编号（订单号、客户号）。它唯一标识一行，求和的结果没有业务含义，模型会被拦住。',
+       title:'编号 / 主外键，不可求和'},
     ],
     annImportMsg:'', annLint:null,
     // 列级权限（批 1-6 批 B）：acl = 整份策略；aclRoles = 当前编辑列的勾选（未配置 = 全角色）
@@ -3407,6 +3419,12 @@ app.component('ds-catalog-modal', {
     },
     curRefs() { return (this.cur && this.refs[this.cur.name]) || {}; },
     annEnumCount() { return this.parseEnumText().length; },
+    /* 当前选中角色的那句白话说明（O-9）。⛔ 别写死一句静态提示：五个词里「度量 / 标识」
+       外行看不懂，点了哪个就必须解释哪个。 */
+    annRoleDesc() {
+      const r = this.annRoleOptions.find(o => o.v === this.annForm.role);
+      return (r && r.desc) || this.annRoleOptions[0].desc;
+    },
     /* 正在编辑的那一列（清除按钮要判它，⛔ 不是判 `cur` 这张表 —— 表上没有 annotation 键） */
     editCol() {
       return ((this.cur && this.cur.columns) || []).find(c => c.name === this.editing) || null;
@@ -4340,13 +4358,16 @@ app.component('ds-catalog-modal', {
                           <textarea v-model="annForm.enumText" rows="3" placeholder="每行一个，也可用逗号分隔；进提示词时单字段最多列 50 个（超出会提示总数）" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none;resize:vertical"></textarea>
                           <span style="font-size:10px;color:var(--text-dim)">当前 {{ annEnumCount }} 个</span>
                         </label>
-                        <div style="font-size:11px;color:var(--text-muted);display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                          <span>角色</span>
-                          <button v-for="r in annRoleOptions" :key="r.v" type="button" class="btn btn-sm"
-                            :aria-pressed="annForm.role === r.v ? 'true' : 'false'"
-                            :style="annForm.role === r.v ? {borderColor:'var(--primary)',color:'var(--primary)',fontWeight:'600'} : {}"
-                            @click="annForm.role = r.v">{{ r.label }}</button>
-                          <span style="font-size:10px;color:var(--text-dim)">自动 = 按类型 / 主外键判断；只有标了的列才进提示词</span>
+                        <div style="font-size:11px;color:var(--text-muted);display:flex;flex-direction:column;gap:4px">
+                          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                            <span>角色</span>
+                            <button v-for="r in annRoleOptions" :key="r.v" type="button" class="btn btn-sm"
+                              :aria-pressed="annForm.role === r.v ? 'true' : 'false'"
+                              :title="r.title"
+                              :style="annForm.role === r.v ? {borderColor:'var(--primary)',color:'var(--primary)',fontWeight:'600'} : {}"
+                              @click="annForm.role = r.v">{{ r.label }}</button>
+                          </div>
+                          <span style="font-size:10px;color:var(--text-dim);line-height:1.5">当前：{{ annRoleDesc }}</span>
                         </div>
                         <div style="font-size:11px;color:var(--text-muted);display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                           <span>值域</span>
