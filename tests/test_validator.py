@@ -333,6 +333,52 @@ class TestValidateColumns:
             "SELECT t.total FROM (SELECT SUM(total) AS total FROM orders) t"
         ) == []
 
+    # ---- 集合运算（UNION / EXCEPT）：两侧的表都要登记 ----
+
+    def test_union_branches_are_collected(self):
+        """🔴 UNION 两侧的表都要登记，否则**合法查询**被判成字段幻觉。
+
+        原先 `_collect_select_sources` 只认 `exp.Select` ⇒ 顶层是 `exp.Union` 时一张表都
+        没登记，每个列都报「不存在于任何已引用表的字段中」⇒ 进 LLM 修复，模型在"修"的时候
+        把列名改成猜的（用户看到的就是「AI 自己造列名」）。
+        变异：`if isinstance(node, (exp.Union, …))` 改成 `if False and …` ⇒ 本条红。
+        """
+        assert self._check("SELECT id FROM users UNION SELECT id FROM orders") == []
+        assert self._check("SELECT id FROM users UNION ALL SELECT total FROM orders") == []
+
+    def test_except_and_parenthesized_union(self):
+        assert self._check("SELECT id FROM users EXCEPT SELECT id FROM orders") == []
+        assert self._check("(SELECT id FROM users) UNION (SELECT id FROM orders)") == []
+
+    def test_union_hallucinated_column_still_flagged(self):
+        """修好误报之后，真幻觉列在 UNION 里照样拦（⛔ 别修成"Union 一律放行"）。"""
+        errs = self._check("SELECT id FROM users UNION SELECT nonexist FROM orders")
+        assert any("nonexist" in e for e in errs)
+
+    def test_union_order_by_alias_not_flagged(self):
+        assert self._check(
+            "SELECT id, name AS n FROM users "
+            "UNION SELECT id, user_id AS n FROM orders ORDER BY n"
+        ) == []
+
+    # ---- 列级相似匹配：给"最近的那个"，而不是一串按字母序的可用列 ----
+
+    def test_error_suggests_closest_column(self):
+        """限定列的错误里带最接近的真实列。
+        变异：`_closest_names` 恒返回 `[]` ⇒ 本条红。
+        """
+        errs = self._check("SELECT cf.inflowx FROM case_fund_flow cf")
+        assert errs and "最接近" in errs[0] and "inflow" in errs[0]
+
+    def test_unqualified_error_suggests_closest_column(self):
+        errs = self._check("SELECT amout FROM case_fund_flow")
+        assert errs and "最接近" in errs[0] and "amount" in errs[0]
+
+    def test_no_suggestion_when_nothing_close(self):
+        """没有足够接近的列 ⇒ 不硬凑候选（⛔ 别为了"有提示"塞一个不相干的）。"""
+        errs = self._check("SELECT zzzzz FROM case_fund_flow")
+        assert errs and "最接近" not in errs[0]
+
     def test_markdown_fence_stripped(self):
         assert self._check("```sql\nSELECT id FROM users\n```") == []
 
@@ -384,3 +430,20 @@ class TestValidateWithColumns:
         r = self.validator.validate(
             "SELECT id, bad_col FROM users", table_names={"users"})
         assert r.is_valid
+
+
+MUTATIONS = [
+    ("V1 集合运算不收集表（合法 UNION 被判字段幻觉 ⇒ 修复时造列名）",
+     "src/octoever/validator/sql_validator.py",
+     "        if isinstance(node, (exp.Union, exp.Except, exp.Intersect)):\n"
+     "            self._collect_select_sources(node.left, alias_map, derived_cols)\n",
+     "        if False:  # 变异：退回只认 exp.Select\n"
+     "            self._collect_select_sources(node.left, alias_map, derived_cols)\n",
+     "tests/test_validator.py::TestValidateColumns::test_union_branches_are_collected"),
+
+    ("V2 列级不给最近候选（错误里只剩字母序可用列）",
+     "src/octoever/validator/sql_validator.py",
+     "        return _difflib.get_close_matches(name, sorted(available), n=n, cutoff=0.5)\n",
+     "        return []\n",
+     "tests/test_validator.py::TestValidateColumns::test_error_suggests_closest_column"),
+]

@@ -322,25 +322,63 @@ class SQLValidator:
             if alias and alias != real and alias != bare:
                 alias_map[alias] = real
 
-    def _collect_select_sources(self, select: exp.Select | None,
+    def _collect_select_sources(self, node: exp.Expression | None,
                                 alias_map: dict[str, str],
                                 derived_cols: dict[str, set[str]]) -> None:
-        if select is None or not isinstance(select, exp.Select):
+        if node is None:
+            return
+        # 🔴 集合运算（UNION / EXCEPT / INTERSECT）：两侧各自收集，共用一个作用域白名单。
+        # 原先只认 `exp.Select` ⇒ 顶层是 `exp.Union` 时**一张表都没登记**，于是每个列都被判
+        # 「不存在于任何已引用表的字段中」——合法的 UNION 被当成字段幻觉，接着进 LLM 修复，
+        # 模型在"修"的时候把列名改成猜的（现象就是「AI 自己造列名」）。
+        if isinstance(node, (exp.Union, exp.Except, exp.Intersect)):
+            self._collect_select_sources(node.left, alias_map, derived_cols)
+            self._collect_select_sources(node.right, alias_map, derived_cols)
+            return
+        # 括号包起来的 SELECT（`(SELECT …) UNION …` 的一侧、或 `FROM (…)` 的内层）
+        if isinstance(node, exp.Subquery):
+            self._collect_select_sources(node.this, alias_map, derived_cols)
+            return
+        if not isinstance(node, exp.Select):
             return
         # sqlglot <26 用 "from" 键，>=26 改用 "from_"（Python 关键字规避）。
         # 双键兼容：.venv 测试（25.x）与服务端（30.x）都能收集到 FROM 源表。
-        from_node = select.args.get("from") or select.args.get("from_")
+        from_node = node.args.get("from") or node.args.get("from_")
         if from_node is not None:
             self._collect_source(from_node.this, alias_map, derived_cols)
-        for join in (select.args.get("joins") or []):
+        for join in (node.args.get("joins") or []):
             self._collect_source(join.this, alias_map, derived_cols)
 
+    def _top_select_aliases(self, node: exp.Expression | None) -> set[str]:
+        """取可用作 `ORDER BY` 引用的输出别名（Union 取左侧分支 —— SQL 以左支列名定名）。"""
+        if isinstance(node, exp.Select):
+            return self._select_output_cols(node)
+        if isinstance(node, (exp.Union, exp.Except, exp.Intersect)):
+            return self._top_select_aliases(node.left)
+        if isinstance(node, exp.Subquery):
+            return self._top_select_aliases(node.this)
+        return set()
+
     @staticmethod
-    def _col_error(col: str, table: str, available: set[str]) -> str:
-        """构造字段错误信息：附带可用列提示，既面向用户，也作为 LLM 修复参考。"""
+    def _closest_names(name: str, available: set[str] | None, n: int = 3) -> list[str]:
+        """从真实列里挑最接近的几个。
+
+        表级早就有相似匹配（`_best_table_match`），列级此前只给一串按字母序的可用列 ——
+        模型要自己对着列表挑，挑不中就再造一个。这里给它（和用户）一个明确的候选。
+        """
+        if not available or not name:
+            return []
+        import difflib as _difflib
+        return _difflib.get_close_matches(name, sorted(available), n=n, cutoff=0.5)
+
+    @classmethod
+    def _col_error(cls, col: str, table: str, available: set[str]) -> str:
+        """构造字段错误信息：附带「最接近的列」与可用列，既面向用户，也作为 LLM 修复参考。"""
+        closest = cls._closest_names(col, available)
+        near = f"最接近: {', '.join(closest)}；" if closest else ""
         if available:
             listed = ", ".join(sorted(available)[:12])
-            hint = f"（可用列: {listed}" + ("…" if len(available) > 12 else "") + "）"
+            hint = f"（{near}可用列: {listed}" + ("…" if len(available) > 12 else "") + "）"
         else:
             hint = "（无可用列信息）"
         return f"字段 '{col}' 不存在于表 '{table}' 中{hint}"
@@ -394,7 +432,7 @@ class SQLValidator:
             # SELECT 输出别名（如 SUM(total) AS grand 的 grand）：仅当在 ORDER BY /
             # GROUP BY / HAVING 中引用时才豁免。绝不能进全局白名单——否则 SELECT 投影里
             # 的幻觉列（如 orders 上不存在的 order_id）会被当成「输出别名」放行。
-            select_aliases = self._select_output_cols(stmt) if isinstance(stmt, exp.Select) else set()
+            select_aliases = self._top_select_aliases(stmt)
 
             for col in stmt.find_all(exp.Column):
                 name = (col.name or "").strip().lower()
@@ -424,7 +462,9 @@ class SQLValidator:
                         and col.find_ancestor(exp.Order, exp.Group, exp.Having) is not None
                     )
                     if not is_alias_ref:
-                        errors.append(f"字段 '{name}' 不存在于任何已引用表的字段中")
+                        closest = self._closest_names(name, allowed_unqualified)
+                        near = f"（最接近: {', '.join(closest)}）" if closest else ""
+                        errors.append(f"字段 '{name}' 不存在于任何已引用表的字段中{near}")
         return errors
 
     # ---- 格式化 ----
