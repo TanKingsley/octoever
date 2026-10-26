@@ -192,7 +192,14 @@ async def _repair_and_fix(
     Returns:
         (gen_result, validation, retry_count)
     """
-    retry_count = 1
+    # 🔴 开关与上限判在**函数内部**：本函数被「多候选」与「缓存命中重生成」两条路共用
+    # （见上面的 docstring），⛔ 别在两个调用点各写一遍 —— 那样缓存那条路会漏掉开关。
+    # 默认「开 + 1 次」= 与历史行为逐字节一致（⛔ 默认关掉等于发布即回归）。
+    # ⚠️ 这不是熔断：开关是人按的，熔断是「连续失败自动打开 + 冷却 + 半开试探」⇒ 见账本 O-15。
+    repair_enabled = bool(settings.sql_fix_enabled)
+    max_retries = max(0, int(settings.sql_fix_max_retries))
+    # 语义词：`retry_count>0` 历史上表示「进过修复路径」（`was_fixed` 用它）⇒ 关掉就是 0。
+    retry_count = 1 if (repair_enabled and max_retries > 0) else 0
     # 确定性表名修复：命中幻觉表时本地改对（accounts→case_account），跳过整段 LLM 修复。
     # 注意：只改表名不改字段——修复后必须带 schema_columns 重校验，
     # 字段仍幻觉（如 region 不存在于 case_fund_flow）时不能放行，交给 LLM 修字段。
@@ -209,17 +216,22 @@ async def _repair_and_fix(
             gen_result = GenerationResult(sql=repaired, tokens_used=0, model="rule-repair")
             validation = repaired_validation
             logger.info(f"[{request_id}] Step 6/8 — 表名修复后字段仍非法，以修复版为基底走 LLM 修复: {repaired[:120]}")
-    if not validation.is_valid:
-        fix_result = await engine.fix_sql(
-            sql=gen_result.sql,
-            error_message="; ".join(validation.errors),
-            schema_prompt=_build_fix_schema(gen_result.sql, tenant_id, schema_prompt, datasource_id, db_name, db_names),
-            on_chunk=on_chunk,
-        )
-        if fix_result.sql and fix_result.sql != gen_result.sql:
+    if not validation.is_valid and retry_count:
+        for _attempt in range(max_retries):
+            fix_result = await engine.fix_sql(
+                sql=gen_result.sql,
+                error_message="; ".join(validation.errors),
+                schema_prompt=_build_fix_schema(gen_result.sql, tenant_id, schema_prompt, datasource_id, db_name, db_names),
+                on_chunk=on_chunk,
+            )
+            # 模型没给出**不同的** SQL ⇒ 再问一遍也是同一句，直接停（⛔ 别空转到上限）
+            if not (fix_result.sql and fix_result.sql != gen_result.sql):
+                break
             _bm_repair(tenant_id, "llm")  # LLM 修复产出有效 SQL
             gen_result = fix_result
             validation = validator.validate(gen_result.sql, schema_table_names, schema_columns)
+            if validation.is_valid:
+                break
     return gen_result, validation, retry_count
 
 

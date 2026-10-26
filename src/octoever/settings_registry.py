@@ -1,14 +1,16 @@
 """平台配置注册表（V1：只读）。
 
-`config.py::Settings` 的 **225 个字段**在这里逐个登记：属于哪个界面板块、
+`config.py::Settings` 的 **228 个字段**在这里逐个登记：属于哪个界面板块、
 能否热改、是否含凭据。**这是唯一真值源** —— 界面板块与顺序由本模块下发，
-⛔ 前端不再维护第二份"字段 → 板块"映射（225 条必然漂移）。
+⛔ 前端不再维护第二份"字段 → 板块"映射。
+⚠️ 这里的数字会随字段增删过期 —— 真值 = `tests/test_settings_registry.py` 的字段集，
+⛔ 别把它当判据手抄到别处。
 
 ## 为什么需要它
 
 `Settings` 是 pydantic-settings，值来自 `.env` / 环境变量，改必须重启；
 只有 7 个功能自己造了 `platform_settings` 覆盖。本模块是"前端可改配置"的
-**地基**：先把 225 个字段摊开、如实标注，再谈写入。
+**地基**：先把全部字段摊开、如实标注，再谈写入。
 
 ## 四档 + 一个 V1 专用态
 
@@ -144,6 +146,7 @@ _HOT = {
     "query_cost_guard_enabled", "query_cost_guard_max_scan_rows",
     "query_cost_guard_explain_timeout_ms", "query_cost_guard_whitelist",
     "sql_timeout", "max_result_rows", "sql_fix_timeout",
+    "sql_fix_enabled", "sql_fix_max_retries",
     # 检索
     "fewshot_min_similarity", "schema_sample_rows", "rerank_min_count",
     "cache_enabled", "cache_similarity_threshold", "doc_retrieval_enabled",
@@ -220,6 +223,7 @@ _HOT = {
 _WRITABLE = {
     # 查询执行与成本防护
     "sql_timeout", "max_result_rows", "sql_fix_timeout",
+    "sql_fix_enabled", "sql_fix_max_retries",
     "query_cost_guard_enabled", "query_cost_guard_max_scan_rows",
     "query_cost_guard_explain_timeout_ms", "query_cost_guard_whitelist",
     # 检索与缓存
@@ -423,6 +427,8 @@ _DESC: dict[str, str] = {
     "query_cost_guard_explain_timeout_ms": "EXPLAIN 自身超时（毫秒）",
     "query_cost_guard_whitelist": "永不拦截的表（逗号分隔，可写 db.table）",
     "sql_fix_timeout": "SQL 修复单次 LLM 超时（秒）",
+    "sql_fix_enabled": "校验失败后是否允许 LLM 修复（关 = 只做规则表名修复；⛔ 这不是熔断）",
+    "sql_fix_max_retries": "单次请求最多几轮 LLM 修复（1 = 历史行为；0 等价于关）",
     # ── 数据采集 › 抓取与限额 ──
     "crawl_allow_internal_targets": "允许采集指向内网 / 环回地址（默认拦截，SSRF 防护）",
     "crawl_domain_blacklist": "全局域名黑名单（逗号分隔，支持 *. 前缀；空=不启用）",
@@ -658,6 +664,7 @@ def _group_of(name: str) -> str | None:
     if name.startswith(("sql_timeout", "query_cost_guard_", "conversation_",
                         "stats_", "business_metrics_")) \
             or name in {"allow_execution", "max_result_rows", "sql_fix_timeout",
+                        "sql_fix_enabled", "sql_fix_max_retries",
                         "sse_rows_cap", "history_max_entries"}:
         return "query"
     if name.startswith(("rate_limit_", "jwt_", "auth_cookie_", "sso_")) \

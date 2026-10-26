@@ -891,6 +891,8 @@ class Settings(BaseSettings):
 
     # ---- 限制与阈值 ----
     sql_fix_timeout: float = 45.0       # 单次 LLM 修复超时上限（s），超时放弃修复明确报错，避免"看似卡死"的静默等待
+    sql_fix_enabled: bool = True        # 校验失败后是否允许「LLM 修复」（关 = 只做规则表名修复，⛔ 不是熔断）
+    sql_fix_max_retries: int = 1        # 单次请求最多几轮 LLM 修复（1 = 与历史行为逐字节一致；0 等价于关）
     upload_max_batch: int = 20          # 知识库上传单批最大文件数（文件/文件夹模式共用，.env UPLOAD_MAX_BATCH）
     sse_rows_cap: int = 500             # SSE 流式响应行数截断
     extraction_raw_response_limit: int = 5000  # 智能提取结果保存的模型原始输出最大字符数；空或 0 = 不截断（.env EXTRACTION_RAW_RESPONSE_LIMIT）
