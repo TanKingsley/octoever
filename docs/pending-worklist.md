@@ -1227,16 +1227,18 @@ webhook 地址**不能原位重设**，只能重建机器人。⛔ 只打印掩�
 本条合并清单里的 **I.3 导入预览+草稿**、**I.4 冲突校验**、**V.2 重复体检** —— 它们是**同一套东西**，
 分开做会做三遍。
 
-**现状（逐条带证据）**
+**现状（逐条带证据；⚠️ 前三条已被 O-10 修掉，见行内打勾）**
+
 - `POST /semantic/import` 逐行直接写库、逐条回 200，**没有预览/冲突提示/草稿态/审核**
-  （[`routes_semantic.py:302`](../src/octoever/api/routes_semantic.py#L302)）。
-- 🔴 **计数说谎**：`imported` 是**行数不是新增数** —— 重名会被 `add_term/add_metric` 静默跳过
-  （[`store.py:323`](../src/octoever/semantic/store.py#L323)），计数器照样 +1。预设包那条路
-  已修过同一个坑并留了注释（[`routes_semantic.py:340`](../src/octoever/api/routes_semantic.py#L340)），
-  **Excel 这条路没修**。
-- 别名冲突**零检查**（术语/指标两处 `aliases` 是逗号串，谁都能撞谁）；值域编码重复未做 ——
-  `metric_lint` 的 `dup_code` 是死代码（`if hasattr(m, "standard_code")` 恒假，
-  [`routes_semantic.py:163`](../src/octoever/api/routes_semantic.py#L163) 注释自认 v1 不触发）。
+  （[`routes_semantic.py:302`](../src/octoever/api/routes_semantic.py#L302)）。← ⛔ **仍未做，是本条的主体**。
+- ✅ **计数说谎已修（O-10#1，`9ed37f75`）**：`imported` 改成真实新增 + 多给 `skipped`。
+- ✅ **别名冲突保存即拦（O-10#2，`4f64ab0e`）**：两条口径共用同一个词 ⇒ `409` + 报撞了谁；
+  存量冲突由 `metric_lint` 的 `dup_surface` 报出。
+- ✅ **`dup_code` 不再是死代码（O-10#2）**：`find_dup_codes()` 真扫 `standard_code`，
+  `metric_lint` 的 `dup_code` 由它下发。
+- ⚠️ **仍未做**：值域编码**跨实体唯一**（现在只在指标体检里按 `standard_code` 分组报 warn，
+  保存时**不拦**）；以及第 2 条里的「引用不存在的表/列」—— 检测器已有
+  （`semantic/dangling.py`，O-10#3 `a9af5fb8`），但**导入路径还没调它**。
 
 **要做的**
 1. 后端 dry-run：把导入解析抽成「解析 → 校验 → 报告」三段，`?preview=1` 只跑前两段，返回
@@ -1345,7 +1347,7 @@ A3 覆盖不上、A4 提示词忽略角色。
 
 ---
 
-### [ ] O-10 语义治理 · 便宜项（一天量级，可散着做）
+### [x] O-10 语义治理 · 便宜项（一天量级，可散着做）—— ✅ 5/5 全落（2026-10-26）
 
 1. ✅ **已落（2026-10-26，提交 `9ed37f75`）** `/semantic/import` 的 `imported` 改成真实新增，
    并多给 `skipped`（同名跳过数）；前端 toast 补「跳过 N 条同名」（照预设包那份语义，见 O-7）；
