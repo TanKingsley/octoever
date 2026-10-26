@@ -147,11 +147,17 @@ class DatabaseConnector:
         # 墙钟时间（人看得懂的「最后内省」）：`_schema_cache_at` 是 monotonic，只能算 TTL，⛔ 不能展示。
         self._schema_cache_wall_at: str = ""
         self._schema_cache_ttl: float = 30.0
+        # O-6：「内省失败」的表清单，与 `_schema_cache` **同寿命**（成功内省时写入、
+        # `invalidate_schema_cache()` 清空）。内省失败 = 这些表的列**未知**，
+        # ⛔ 不是「不存在」——交给校验器放宽，见 `schema_failures()`。
+        self._schema_failed: list[str] = []
         self._sample_cache: dict[str, tuple[float, list[list]]] = {}  # {table: (timestamp, rows)}
         # 跨库内省缓存：{sorted(db_names): (timestamp, tables)}，TTL 覆盖一次查询/一次 schema 加载内的多次调用，
         # 避免每次 get_schema/pipeline 都真连库内省并重复打日志
         self._multi_db_cache: dict[tuple[str, ...], tuple[float, list[TableInfo]]] = {}
         self._multi_db_cache_ttl: float = 30.0
+        # 跨库失败表清单，按同一缓存 key 存（值形如 `db.tbl`；整个库列不出来记 `db.*`）。
+        self._multi_db_failed: dict[tuple[str, ...], list[str]] = {}
 
     @property
     def engine(self) -> Engine:
@@ -317,6 +323,7 @@ class DatabaseConnector:
             logger.warning(f"⚠️ Schema 内省部分失败: {len(tables)}/{len(names)} 成功, "
                            f"失败={failed}")
         self._schema_cache = tables
+        self._schema_failed = list(failed)
         self._schema_cache_at = time.monotonic()
         self._schema_cache_wall_at = time.strftime("%Y-%m-%d %H:%M:%S")
         logger.info(f"📋 Schema 内省完成: {len(tables)} 张表, 耗时 {time.perf_counter()-t0:.2f}s")
@@ -338,13 +345,17 @@ class DatabaseConnector:
         t0 = now
         inspector = inspect(self.engine)
         tables: list[TableInfo] = []
+        failed: list[str] = []
         for db in db_names:
             if not db or not str(db).strip():
                 continue
             try:
                 names = inspector.get_table_names(schema=db)
             except Exception as e:
+                # 🔴 整个库列不出来 ⇒ 该库下的表全部「未知」（记 `db.*`），
+                # 不能当成「这个库没有表」——那会让模型引用的真表被判幻觉。
                 logger.warning(f"⚠️ 列出库 {db} 的表失败，跳过: {e}")
+                failed.append(f"{db}.*")
                 continue
             # 视图也要进 schema 面：爬虫/提取联动生成的「总表」就是视图，
             # 漏了它 ⇒ NL2SQL 看得见两张分表、看不见那张可问答的总表。
@@ -385,10 +396,28 @@ class DatabaseConnector:
                                             is_view=t in _views))
                 except Exception as e:
                     logger.warning(f"⚠️ 表 {db}.{t} 内省失败，跳过: {e}")
+                    failed.append(f"{db}.{t}")
         self._multi_db_cache[key] = (time.perf_counter(), tables)
+        self._multi_db_failed[key] = list(failed)
         logger.info(f"📋 跨库 Schema 内省完成: {len(tables)} 张表 / {len(db_names)} 库, "
                     f"耗时 {time.perf_counter()-t0:.2f}s")
         return tables
+
+    def schema_failures(self, db_names: list[str] | None = None) -> list[str]:
+        """最近一次内省**失败的表**（`db.tbl` / 裸表名；整库失败记 `db.*`）。
+
+        🔴 语义是「未知」而不是「不存在」：内省失败只说明这次没读到列，
+        不代表表不在库里。NL2SQL 的表名/字段校验必须把这些表从「必须存在」
+        的判据域里排除，否则真表会被误判成幻觉、还会被 `repair_tables`
+        改名成另一张真表 ⇒ **查错数据**（账本 O-6）。
+
+        与缓存同寿命：内省成功时写入，`invalidate_schema_cache()` 清空。
+        列表为空 = 要么全部内省成功，要么还没内省过（调用方以本次内省为准）。
+        """
+        if db_names:
+            key = tuple(sorted(n for n in db_names if n and str(n).strip()))
+            return list(self._multi_db_failed.get(key, ()))
+        return list(self._schema_failed)
 
     def _quote_qualified(self, db_name: str, table_name: str) -> str:
         """按方言逐段 quote `db`.`table`（服务器级连接上访问限定表）。"""
@@ -400,7 +429,9 @@ class DatabaseConnector:
         self._schema_cache = None
         self._schema_cache_at = 0.0
         self._schema_cache_wall_at = ""
+        self._schema_failed = []
         self._multi_db_cache.clear()
+        self._multi_db_failed.clear()
         logger.info("🔄 Schema 缓存已失效")
 
     def get_schema_prompt(self, include_samples: bool = False) -> str:

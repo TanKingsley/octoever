@@ -794,6 +794,15 @@ var QueryStore = reactive({
                 ? ('向量检索降级：按全量结构取 ' + names.length + ' 张表' + cut)
                 : ('召回 ' + names.length + ' 张表：' + shown + cut));
               m.procVersion = (m.procVersion || 0) + 1;
+            } else if (evt.stage === 'validation' && evt.degraded) {
+              // O-6：schema 不完整 ⇒ 校验被放宽。⛔ 别只留在后端日志里：
+              // 用户看到的「校验通过」必须带上「这次没校验全」。
+              const m = this.messages[msgIdx];
+              const d = evt.degraded;
+              m.stage = 'validation';
+              m.text = d.reason === 'schema_unavailable'
+                ? '校验SQL...（表结构读取失败，本次只做了语法校验）'
+                : ('校验SQL...（' + ((d.tables || []).length) + ' 张表结构未读到，已放宽校验）');
             } else if (stageLabels[evt.stage]) {
               this.messages[msgIdx].stage = evt.stage;
               this.messages[msgIdx].text = stageLabels[evt.stage] + '...';

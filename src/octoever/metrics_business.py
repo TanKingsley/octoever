@@ -15,6 +15,8 @@
   outcome ∈ {ok, error}；error 即「校验通过但执行失败」= 验证器假阳
 - nl2sql_breaker_open_total{leg}       链路熔断**跳闸次数**（每次跳闸 +1，不是当前状态；leg ∈ {llm, execution}）
 - nl2sql_breaker_rejected_total{leg}   被熔断**短路**、没有真正发出的调用次数（用户看到的"稍后重试"）
+- nl2sql_validation_degraded_total{reason} 校验因 schema 不完整而**放宽**的次数
+  reason ∈ {partial_introspection, schema_unavailable}；⛔ 这不是校验失败（status 仍可能是 pass）
 
 三个派生比率 Gauge（BUSINESS_METRICS_RATE_WINDOW_SECONDS 秒滑窗，scrape 时实时算）：
 - nl2sql_cache_hit_rate{tenant_id}      = 命中 / 全部缓存查询
@@ -102,6 +104,13 @@ _BREAKER_REJECTED = _metric(
     Counter,
 )
 
+_VALIDATION_DEGRADED = _metric(
+    "nl2sql_validation_degraded_total",
+    "校验因 schema 不完整而放宽的次数（reason ∈ {partial_introspection, schema_unavailable}）",
+    ("reason",),
+    Counter,
+)
+
 _SEEN_TENANTS: set[str] = set()  # 出现过的租户（Collector 据此枚举 per-tenant 比率）
 
 
@@ -151,6 +160,15 @@ def breaker_rejected(leg: str) -> None:
     """记录一次被熔断**短路**的调用（没有真正发出）。"""
     if _BREAKER_REJECTED is not None:
         _BREAKER_REJECTED.labels(leg).inc()
+
+
+def validation_degraded(reason: str) -> None:
+    """记录一次「因 schema 不完整而放宽校验」（未知 ≠ 不存在，账本 O-6）。
+
+    ⛔ 不计入 `validation(pass/fail)`：那次校验可能仍然通过，放宽本身是另一个事实。
+    """
+    if _VALIDATION_DEGRADED is not None:
+        _VALIDATION_DEGRADED.labels(reason).inc()
 
 
 # ── 耗时 / token（B6：阶段时长与请求时长 Histogram + LLM token Counter）──

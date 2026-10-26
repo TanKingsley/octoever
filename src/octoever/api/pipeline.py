@@ -30,6 +30,7 @@ from ..metrics_business import (
     schema_recall as _bm_schema_recall,
     stage_duration as _bm_stage_duration,
     validation as _bm_validation,
+    validation_degraded as _bm_validation_degraded,
 )
 from .deps import (
     get_connector, get_executor, get_validator, get_engine,
@@ -200,6 +201,7 @@ async def _repair_and_fix(
     datasource_id: str | None = None,
     db_name: str | None = None,
     db_names: list[str] | None = None,
+    unknown_tables: list[str] | None = None,
 ):
     """SQL 校验失败的统一兜底：确定性表名修复 → 仍非法则 LLM 修复。
 
@@ -220,10 +222,12 @@ async def _repair_and_fix(
     # 确定性表名修复：命中幻觉表时本地改对（accounts→case_account），跳过整段 LLM 修复。
     # 注意：只改表名不改字段——修复后必须带 schema_columns 重校验，
     # 字段仍幻觉（如 region 不存在于 case_fund_flow）时不能放行，交给 LLM 修字段。
-    repaired = validator.repair_tables(gen_result.sql, schema_table_names) if schema_table_names else None
+    repaired = (validator.repair_tables(gen_result.sql, schema_table_names, unknown_tables)
+                if schema_table_names else None)
     if repaired is not None and repaired != gen_result.sql:
         _bm_repair(tenant_id, "rule")  # 确定性表名修复（无论是否最终放行都计数）
-        repaired_validation = validator.validate(repaired, schema_table_names, schema_columns)
+        repaired_validation = validator.validate(repaired, schema_table_names, schema_columns,
+                                                 unknown_tables=unknown_tables)
         if repaired_validation.is_valid:
             gen_result = GenerationResult(sql=repaired, tokens_used=0, model="rule-repair")
             validation = repaired_validation
@@ -246,7 +250,8 @@ async def _repair_and_fix(
                 break
             _bm_repair(tenant_id, "llm")  # LLM 修复产出有效 SQL
             gen_result = fix_result
-            validation = validator.validate(gen_result.sql, schema_table_names, schema_columns)
+            validation = validator.validate(gen_result.sql, schema_table_names, schema_columns,
+                                            unknown_tables=unknown_tables)
             if validation.is_valid:
                 break
     return gen_result, validation, retry_count
@@ -512,14 +517,32 @@ async def run_pipeline(
     # 与 Step 6 的校验白名单（表名/字段白名单）用的是同一份。
     # ⚠️ 失败**不缓存**：Step 6 靠它建白名单，把失败缓存成空表会让字段校验整体失效；
     # 让它每次重新抛，由各自调用点的 except 决定降级方式。
-    _tables_info_cache: dict[str, list] = {}
+    _tables_info_cache: dict = {}
 
     def _tables_info() -> list:
         if "v" not in _tables_info_cache:
             _c = get_connector(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
+            _tables_info_cache["c"] = _c
             _tables_info_cache["v"] = (_c.get_multi_db_tables_info(db_names) if db_names
                                        else _c.get_all_tables_info())
         return _tables_info_cache["v"]
+
+    def _schema_failures() -> list[str]:
+        """本次内省**失败**的表（`db.tbl` / 裸名 / 整库失败的 `db.*`）。
+
+        🔴 这些表是「未知」，⛔ 不是「不存在」（账本 O-6）。必须交给校验器放宽，
+           否则真表会被判成幻觉，还会被 `repair_tables` 改名成另一张真表。
+           取不到（内省整体失败 / 连接器异常）⇒ 返回空：那种情况由调用点的
+           整体降级分支负责，不在这里造一个假的「部分失败」。
+        """
+        try:
+            _tables_info()
+            _c = _tables_info_cache.get("c")
+            if _c is None:
+                return []
+            return _c.schema_failures(db_names if db_names else None)
+        except Exception:
+            return []
 
     def _visible_tables_info() -> list:
         """按角色裁列后的表结构（指标优先判口径用；⛔ 别把隐藏列放进白名单）。"""
@@ -1089,9 +1112,14 @@ async def run_pipeline(
     # 防止模型幻觉出不存在的字段（如把 inflow 写成 region）——执行前拦截字段错误。
     schema_table_names: set[str] = set()
     schema_columns: dict[str, set[str]] = {}
+    # O-6：本次内省失败的表 = 「未知」；为空 ⇒ 行为与历史逐字节一致。
+    schema_unknown_tables: list[str] = []
+    # 降级态（只有真降级时才非空；正常路径不出现在事件/响应的任何地方）
+    schema_degraded: dict | None = None
     try:
         # 与 Step 4.6 共用同一份表结构（只取一次；本阶段失败照旧降级为"跳过表名/字段校验"）
         _infos = _tables_info()
+        schema_unknown_tables = _schema_failures()
         # 🔴 校验白名单也必须按角色裁：把隐藏列留在白名单里，模型猜中列名就能通过
         # 字段校验并执行成功（出口虽裁值，却已确认「这一列存在」）。
         from ..utils.column_acl import filter_table_info
@@ -1110,7 +1138,22 @@ async def run_pipeline(
     except ColumnAclError:
         raise
     except Exception as e:
+        # 🔴 整体降级必须**清空**已收集的白名单：循环是边裁边加的，中途抛异常会留下
+        # 半份白名单 ⇒ 后半个库的真表全被判「不存在」。宁可整段跳过校验（本来就
+        # 判不了），也不能拿半份白名单做判断。
+        schema_table_names = set()
+        schema_columns = {}
+        schema_unknown_tables = []
+        schema_degraded = {"reason": "schema_unavailable", "tables": []}
         logger.warning(f"[{request_id}] Step 6/8 — 读取 schema 元数据失败，跳过表名/字段校验: {e}")
+    if schema_degraded is None and schema_unknown_tables:
+        # 部分表内省失败：只放宽这些表，其余照旧校验
+        schema_degraded = {"reason": "partial_introspection",
+                           "tables": list(schema_unknown_tables)}
+    if schema_degraded is not None:
+        logger.warning(f"[{request_id}] Step 6/8 — Schema 不完整（{schema_degraded['reason']}），"
+                       f"本次校验已放宽: {schema_degraded['tables']}")
+        _bm_validation_degraded(schema_degraded["reason"])
 
     if is_dml:
         # DML 操作：只做语法校验，不拦增删改类型
@@ -1132,7 +1175,8 @@ async def run_pipeline(
 
     elif not from_cache:
         # 并行校验所有候选（语法 + 表存在性 + 字段存在性），选第一条通过的
-        validations = [validator.validate(r.sql, schema_table_names, schema_columns)
+        validations = [validator.validate(r.sql, schema_table_names, schema_columns,
+                                         unknown_tables=schema_unknown_tables)
                        for r in candidate_results]
         best_idx = -1
         best_error_count = 999
@@ -1166,11 +1210,13 @@ async def run_pipeline(
                 datasource_id=datasource_id,
                 db_name=db_name,
                 db_names=db_names,
+                unknown_tables=schema_unknown_tables,
             )
         validation_errors = validation.errors if not validation.is_valid else []
     else:
         # 缓存命中：直接校验（语法 + 表存在性 + 字段存在性，防缓存残留错误表名/字段）
-        validation = validator.validate(gen_result.sql, schema_table_names, schema_columns)
+        validation = validator.validate(gen_result.sql, schema_table_names, schema_columns,
+                                        unknown_tables=schema_unknown_tables)
         if not validation.is_valid:
             # 命中脏缓存 → 顺手删掉，避免下次再命中同样失败的旧 SQL（自愈）。
             # 非致命：删除失败也不影响走重生成路径。
@@ -1188,7 +1234,8 @@ async def run_pipeline(
                 on_chunk=_mk_llm_delta_cb("generate", "5", 0),
             )
             from_cache = False
-            validation = validator.validate(gen_result.sql, schema_table_names, schema_columns)
+            validation = validator.validate(gen_result.sql, schema_table_names, schema_columns,
+                                            unknown_tables=schema_unknown_tables)
             if not validation.is_valid:
                 # 与正常路径同款兜底：确定性表名修复 → LLM 修复。
                 # 此前这里重生成失败直接 retries=0 放弃，幻觉字段再无修复机会，
@@ -1202,6 +1249,7 @@ async def run_pipeline(
                     datasource_id=datasource_id,
                     db_name=db_name,
                     db_names=db_names,
+                    unknown_tables=schema_unknown_tables,
                 )
         validation_errors = validation.errors if not validation.is_valid else []
     if validation_errors:
@@ -1215,7 +1263,13 @@ async def run_pipeline(
         validation_errors = ["模型未能生成 SQL：推理耗时过长，输出为空。请重试，或把问题问得更直白。"]
         logger.error(f"[{request_id}] Step 6/8 — 候选 SQL 全部为空，标记为校验失败")
     _think("校验通过 ✓" if not validation_errors else f"校验发现 {len(validation_errors)} 处问题，尝试修复…", "6")
-    _emit({"stage": "validation", "status": "pass" if not validation_errors else "fail", "errors": validation_errors, "retries": retry_count, "elapsed_ms": round((time.perf_counter()-t6)*1000)})
+    _val_evt = {"stage": "validation", "status": "pass" if not validation_errors else "fail",
+                "errors": validation_errors, "retries": retry_count,
+                "elapsed_ms": round((time.perf_counter()-t6)*1000)}
+    # O-6：降级态只在**真降级**时出现，正常路径的事件逐字节不变。
+    if schema_degraded is not None:
+        _val_evt["degraded"] = schema_degraded
+    _emit(_val_evt)
     _bm_validation(tenant_id, "pass" if not validation_errors else "fail")
     # validation 阶段观测（B6）
     _bm_stage_duration(tenant_id, "validation", (time.perf_counter() - t6) * 1000)
@@ -1640,7 +1694,8 @@ async def run_pipeline(
             store = get_fewshot_store(tenant_id)
             # P3 闸门：表名/字段不在当前 schema 白名单内的样本不入库
             _ingest_validation = validator.validate(
-                gen_result.sql, schema_table_names, schema_columns)
+                gen_result.sql, schema_table_names, schema_columns,
+                unknown_tables=schema_unknown_tables)
             if not _ingest_validation.is_valid:
                 logger.info(f"[{request_id}] Step 8b/8 — 自动入库跳过（字段校验不过）: "
                             f"{'; '.join(_ingest_validation.errors[:3])}")
@@ -1690,6 +1745,8 @@ async def run_pipeline(
         rls_applied=bool(rls_applied), rls_rules=rls_rule_details,
         columns=columns, rows=rows_data, row_count=row_count, truncated=truncated,
         execution_error=exec_err, validation_errors=validation_errors,
+        # O-6：只有真降级时才带这个键（正常路径的响应/`done` 事件逐字节不变）
+        **({"schema_degraded": schema_degraded} if schema_degraded else {}),
         retry_count=retry_count, from_cache=from_cache, conversation_id=conv_id_out,
         insight=insight, followup_questions=followup_questions, analysis_type=analysis_type,
         total_elapsed_ms=total_ms, history_id=history_id, is_dml=is_dml,

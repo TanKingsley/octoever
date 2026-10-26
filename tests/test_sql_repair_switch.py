@@ -38,11 +38,12 @@ class _Validator:
         self.rule_calls = 0
         self.validated: list[str] = []
 
-    def repair_tables(self, sql, table_names):
+    # `unknown_tables`（O-6）是可选形参：替身跟真 API 同形即可，本组不关心它。
+    def repair_tables(self, sql, table_names, unknown_tables=None):
         self.rule_calls += 1
         return self.rule_sql
 
-    def validate(self, sql, table_names, columns):
+    def validate(self, sql, table_names, columns, unknown_tables=None):
         self.validated.append(sql)
         return _Validation(sql in self.valid, ["字段 'bad' 不存在"])
 

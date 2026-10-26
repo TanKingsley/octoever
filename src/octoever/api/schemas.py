@@ -286,6 +286,8 @@ class SQLResult(BaseModel):
     truncated: bool = False
     execution_error: str | None = None
     validation_errors: list[str] = []
+    # O-6：schema 内省不完整导致校验放宽时的说明 {reason, tables}；正常路径为 None
+    schema_degraded: dict[str, Any] | None = None
     retry_count: int = 0
     from_cache: bool = False
     conversation_id: str | None = None

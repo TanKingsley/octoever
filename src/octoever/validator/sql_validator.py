@@ -70,11 +70,52 @@ class SQLValidator:
             return ValidationResult(is_valid=False, sql=sql, errors=errors)
         return ValidationResult(is_valid=len(errors) == 0, sql=sql, errors=errors)
 
-    def validate_tables(self, sql: str, table_names: set[str]) -> list[str]:
+    @staticmethod
+    def _unknown_scope(unknown_tables: list[str] | set[str] | None) -> tuple[set[str], set[str]]:
+        """把「内省失败的表」拆成 `(全名集合, 裸名集合)`。
+
+        🔴 `db.*` 表示**整个库**没列出来 ⇒ 该库下任何表都是未知。
+        返回 `(full, bare)`，整库项以 `db` 形式并进全名集合的旁路判断
+        （见 `_is_unknown`）。
+        """
+        full: set[str] = set()
+        bare: set[str] = set()
+        for u in (unknown_tables or ()):
+            low = str(u).strip().lower()
+            if not low:
+                continue
+            if low.endswith(".*"):
+                full.add(low[:-2])  # 整库未知：`db` 本身作为一个「全名」参与前缀判断
+                continue
+            full.add(low)
+            bare.add(low.rsplit(".", 1)[-1])
+        return full, bare
+
+    @staticmethod
+    def _is_unknown(name: str, scope: tuple[set[str], set[str]]) -> bool:
+        low = (name or "").strip().lower()
+        if not low:
+            return False
+        full, bare = scope
+        if low in full:
+            return True
+        _bare = low.rsplit(".", 1)[-1]
+        if _bare in bare:
+            return True
+        # `db.*`：限定名 `db.tbl` 命中 db 前缀
+        if "." in low and low.rsplit(".", 1)[0] in full:
+            return True
+        return False
+
+    def validate_tables(self, sql: str, table_names: set[str],
+                        unknown_tables: list[str] | set[str] | None = None) -> list[str]:
         """校验 SQL 引用的表（CTE 除外）是否都在 schema 中，返回缺失表名列表。
 
         空列表 = 全部存在。CTE 别名不算真实表，不误报；
         CTE 体内的真实表（FROM orders）仍会被检查。
+
+        🔴 `unknown_tables` = 本次内省**失败**的表：它们是「未知」而不是「不存在」，
+        必须排除在「必须存在」的判据域外（否则真表被判幻觉，账本 O-6）。
         """
         import re as _re
         clean = sql.strip()
@@ -88,6 +129,7 @@ class SQLValidator:
             return []
 
         known = {t.lower() for t in table_names}
+        unknown = self._unknown_scope(unknown_tables)
         missing: list[str] = []
         seen: set[str] = set()
         for stmt in parsed:
@@ -102,16 +144,20 @@ class SQLValidator:
                 if lower in ctes or lower in seen:
                     continue
                 seen.add(lower)
-                if lower not in known:
+                if lower not in known and not self._is_unknown(name, unknown):
                     missing.append(name)
         return missing
 
-    def repair_tables(self, sql: str, table_names: set[str]) -> str | None:
+    def repair_tables(self, sql: str, table_names: set[str],
+                      unknown_tables: list[str] | set[str] | None = None) -> str | None:
         """无 LLM 的表名幻觉修复：SQL 引用不存在的表时，按名称相似度本地改写。
 
         仅当**每个**缺失表都有唯一强匹配的真实表时返回改写后的 SQL；
         无缺失表 / 无强匹配 / 存在歧义 / 解析失败 → None（调用方回退 LLM 修复）。
         命中场景如 `FROM accounts` → `FROM case_account`，毫秒级完成，无需付 LLM 修复往返。
+
+        🔴 `unknown_tables`（内省失败的表）**不进入缺失集**：它们可能真实存在，
+        改名的后果是把「读不到结构」变成「读另一张表」——查错数据比报错更糟。
         """
         clean = sql.strip()
         # 剥 markdown 代码块围栏
@@ -126,6 +172,7 @@ class SQLValidator:
             return None
 
         known = {t.lower() for t in table_names}
+        unknown = self._unknown_scope(unknown_tables)
         missing: set[str] = set()
         for stmt in parsed:
             if stmt is None:
@@ -133,7 +180,8 @@ class SQLValidator:
             ctes = {c.alias_or_name.lower() for c in (getattr(stmt, "ctes", None) or ())}
             for t in stmt.find_all(exp.Table):
                 n = self._full_table(t)
-                if n and n.lower() not in ctes and n.lower() not in known:
+                if (n and n.lower() not in ctes and n.lower() not in known
+                        and not self._is_unknown(n, unknown)):
                     missing.add(n.lower())
         if not missing:
             return None
@@ -208,6 +256,7 @@ class SQLValidator:
         sql: str,
         table_names: set[str] | None = None,
         schema_columns: dict[str, set[str]] | None = None,
+        unknown_tables: list[str] | set[str] | None = None,
     ) -> ValidationResult:
         """语法校验 + 可选表存在性校验 + 可选字段存在性校验（管线 Step 6 的主入口）。
 
@@ -216,16 +265,18 @@ class SQLValidator:
         传 schema_columns 时，SQL 引用的每个字段必须属于其表在 schema 中的真实列，
         防止模型幻觉出不存在的字段（如把 inflow 写成 region）。这是执行前唯一能
         拦下字段幻觉的一层——否则字段错误只能等数据库抛 Unknown column 才暴露。
+        `unknown_tables`（本次内省失败的表）只放宽「与它们相关」的判断：
+        它们不算「不存在」，其上的字段也不判幻觉——**未知 ≠ 不存在**（账本 O-6）。
         """
         result = self.validate_syntax(sql)
         if not result.is_valid:
             return result
         errors = list(result.errors)
         if table_names:
-            for m in self.validate_tables(sql, table_names):
+            for m in self.validate_tables(sql, table_names, unknown_tables):
                 errors.append(f"表 '{m}' 不存在于 schema 中")
         if schema_columns:
-            errors.extend(self.validate_columns(sql, schema_columns))
+            errors.extend(self.validate_columns(sql, schema_columns, unknown_tables))
         return ValidationResult(is_valid=len(errors) == 0, sql=sql, errors=errors)
 
     # ---- 表名 / 字段校验 ----
@@ -384,12 +435,14 @@ class SQLValidator:
         return f"字段 '{col}' 不存在于表 '{table}' 中{hint}"
 
     def validate_columns(self, sql: str,
-                         schema_columns: dict[str, set[str]]) -> list[str]:
+                         schema_columns: dict[str, set[str]],
+                         unknown_tables: list[str] | set[str] | None = None) -> list[str]:
         """AST 级字段校验：SQL 引用的每一列必须属于其表在 schema 中的真实列。
 
         Args:
             sql: 待校验 SQL
             schema_columns: {表名(小写): {列名小写...}} —— schema 白名单
+            unknown_tables: 本次内省失败的表（「未知」而非「不存在」）
 
         Returns:
             错误列表（空 = 全部字段通过）。错误信息附带该表的可用列，
@@ -400,6 +453,12 @@ class SQLValidator:
         - 无限定列：查「引用表全部真实列 ∪ CTE/派生表输出列 ∪ 顶层 SELECT 别名」，
           避免 ORDER BY/HAVING 引用输出别名（total）被误报；
         - CTE / 派生表列：只校验其内层 SELECT 输出列（计算不出则不误伤）。
+
+        🔴 O-6：涉及 `unknown_tables` 的字段判断一律**不报**——
+           - 限定列落在未知表上：它的列根本不知道；
+           - 本条语句引用了任一未知表时，无限定列的归属无法判定（可能是那张表的列）；
+           - CTE 体内引用了未知表时，CTE 的输出列集也是不完整的。
+           代价是可能漏掉少量真幻觉列；收益是**不再把真实列判成幻觉**并触发改名。
         """
         errors: list[str] = []
         if not schema_columns:
@@ -410,18 +469,30 @@ class SQLValidator:
         except Exception:
             return errors  # 语法错误交给 validate_syntax 兜底
 
+        unknown_scope = self._unknown_scope(unknown_tables)
         for stmt in parsed:
             if stmt is None:
                 continue
             alias_map: dict[str, str] = {}
             derived_cols: dict[str, set[str]] = {}
+            unknown_derived: set[str] = set()
             # CTE：输出列集合 + 体内真实表
             for cte in (getattr(stmt, "ctes", None) or ()):
                 inner = cte.this
                 if isinstance(inner, exp.Select):
-                    derived_cols[str(cte.alias_or_name).lower()] = self._select_output_cols(inner)
-                    self._collect_select_sources(inner, alias_map, derived_cols)
+                    cte_name = str(cte.alias_or_name).lower()
+                    derived_cols[cte_name] = self._select_output_cols(inner)
+                    # 用局部 map 收集，才能判断这个 CTE 是否引用了未知表；
+                    # 再并回共享 alias_map（语义与原先直接写入相同）。
+                    _cte_aliases: dict[str, str] = {}
+                    self._collect_select_sources(inner, _cte_aliases, derived_cols)
+                    alias_map.update(_cte_aliases)
+                    if any(self._is_unknown(r, unknown_scope) for r in _cte_aliases.values()):
+                        unknown_derived.add(cte_name)
             self._collect_select_sources(stmt, alias_map, derived_cols)
+            # 本条语句是否涉及未知表：无限定列的归属无法判定（见 docstring）
+            touches_unknown = any(self._is_unknown(r, unknown_scope)
+                                  for r in alias_map.values())
 
             # 无限定列的作用域白名单（真实表列 ∪ CTE/派生表输出列）
             allowed_unqualified: set[str] = set()
@@ -445,6 +516,8 @@ class SQLValidator:
                 qual_full = f"{catalog}.{qual}" if catalog and qual else (catalog or qual)
                 if qual_full:
                     if qual_full in derived_cols:
+                        if qual_full in unknown_derived:
+                            continue  # 体内有未知表 ⇒ 输出列集不完整，不判
                         if name not in derived_cols[qual_full]:
                             errors.append(self._col_error(name, qual_full, derived_cols[qual_full]))
                         continue
@@ -453,10 +526,14 @@ class SQLValidator:
                         real = alias_map.get(qual)
                     if real is None:
                         continue  # 表不存在由表校验兜底，避免重复报
+                    if self._is_unknown(real, unknown_scope):
+                        continue  # 内省失败 ⇒ 列为未知，⛔ 不判幻觉
                     real_cols = schema_columns.get(real, set())
                     if name not in real_cols:
                         errors.append(self._col_error(name, real, real_cols))
                 elif name not in allowed_unqualified:
+                    if touches_unknown:
+                        continue  # 有未知表 ⇒ 这列可能属于它，宁可不报
                     is_alias_ref = (
                         name in select_aliases
                         and col.find_ancestor(exp.Order, exp.Group, exp.Having) is not None
