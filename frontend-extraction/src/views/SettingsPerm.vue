@@ -2,10 +2,10 @@
   <div class="tab-content">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;"><div><h2>权限管理</h2><p>管理用户角色与访问权限</p></div><button class="tool-btn tool-btn-primary" @click="openUserEdit(null)">添加用户</button></div>
     <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:16px;">
-      <div class="stat-card" style="background:linear-gradient(135deg,#f8fafc,#eef2f6);border-left:4px solid #94a3b8;"><div class="stat-val">{{permUsers.length}}</div><div class="stat-lbl">总用户数</div></div>
-      <div class="stat-card" style="background:linear-gradient(135deg,#fefafa,#fef0f0,#fdd5d5);border-left:4px solid #fca5a5;"><div class="stat-val" style="color:#dc2626;">{{permUsers.filter(u=>u.role==='admin').length}}</div><div class="stat-lbl">管理员</div></div>
-      <div class="stat-card" style="background:linear-gradient(135deg,#eff6ff,#dbeafe);border-left:4px solid #3b82f6;"><div class="stat-val" style="color:#2563eb;">{{permUsers.filter(u=>u.role==='analyst').length}}</div><div class="stat-lbl">分析师</div></div>
-      <div class="stat-card" style="background:linear-gradient(135deg,#f5fdf9,#e6f9f0,#d1f5e3);border-left:4px solid #6ee7b7;"><div class="stat-val" style="color:#10b981;">{{permUsers.filter(u=>u.role==='viewer'||u.role==='editor').length}}</div><div class="stat-lbl">其他角色</div></div>
+      <div class="stat-card" style="background:var(--c-card-neutral);border-left:4px solid #94a3b8;"><div class="stat-val">{{permUsers.length}}</div><div class="stat-lbl">总用户数</div></div>
+      <div class="stat-card" style="background:var(--c-card-red-deep);border-left:4px solid #fca5a5;"><div class="stat-val" style="color:var(--c-fg-red);">{{permUsers.filter(u=>u.role==='admin').length}}</div><div class="stat-lbl">管理员</div></div>
+      <div class="stat-card" style="background:var(--c-card-blue);border-left:4px solid #3b82f6;"><div class="stat-val" style="color:var(--c-fg-blue);">{{permUsers.filter(u=>u.role==='analyst').length}}</div><div class="stat-lbl">分析师</div></div>
+      <div class="stat-card" style="background:var(--c-card-green-deep);border-left:4px solid #6ee7b7;"><div class="stat-val" style="color:var(--c-fg-green);">{{permUsers.filter(u=>u.role==='viewer'||u.role==='editor').length}}</div><div class="stat-lbl">其他角色</div></div>
     </div>
     <div class="card fill" style="overflow:hidden;">
       <div class="table-wrap" style="flex:1;min-height:0;overflow-y:auto;"><table><thead><tr><th>用户名</th><th>昵称</th><th>角色</th><th>邮箱</th><th>最近登录</th><th>状态</th><th style="width:100px;">操作</th></tr></thead><tbody>

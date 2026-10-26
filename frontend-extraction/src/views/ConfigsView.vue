@@ -3,10 +3,10 @@
   <div class="main-header"><div><h2>提取配置</h2><p>定义目标输出字段与提示词模板 — 让模型按你的规则提取</p></div><button class="btn btn-primary" @click="store.openEdit(null)">＋ 新建配置</button></div>
   <div class="main-body" style="overflow-y:auto">
     <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:16px;">
-      <div class="stat-card" @click="activeCard='total';cfgFilter='';store.page=1" style="border-left:4px solid #3b82f6;cursor:pointer;" :style="{background:activeCard==='total'?'rgba(59,130,246,.06)':''}"><div class="stat-icon" style="color:#3b82f6">📋</div><div class="stat-val" style="color:var(--c-text)">{{store.items.length}}</div><div class="stat-lbl">总配置数</div></div>
+      <div class="stat-card" @click="activeCard='total';cfgFilter='';store.page=1" style="border-left:4px solid #3b82f6;cursor:pointer;" :style="{background:activeCard==='total'?'rgba(59,130,246,.06)':''}"><div class="stat-icon" style="color:var(--c-fg-blue)">📋</div><div class="stat-val" style="color:var(--c-text)">{{store.items.length}}</div><div class="stat-lbl">总配置数</div></div>
       <div class="stat-card" @click="activeCard='enabled';cfgFilter='enabled';store.page=1" style="border-left:4px solid #10b981;cursor:pointer;" :style="{background:activeCard==='enabled'?'rgba(16,185,129,.06)':''}"><div class="stat-icon" style="color:#10b981">●</div><div class="stat-val" style="color:#10b981">{{enabledCount}}</div><div class="stat-lbl">已启用 · 活跃</div></div>
       <div class="stat-card" @click="activeCard='disabled';cfgFilter='disabled';store.page=1" style="border-left:4px solid #ef4444;cursor:pointer;" :style="{background:activeCard==='disabled'?'rgba(239,68,68,.06)':''}"><div class="stat-icon" style="color:#ef4444">●</div><div class="stat-val" style="color:#ef4444">{{disabledCount}}</div><div class="stat-lbl">已停用 · 静默</div></div>
-      <div class="stat-card" @click="goToTasksFromCalls" style="border-left:4px solid #8b5cf6;cursor:pointer;" :style="{background:activeCard==='calls'?'rgba(139,92,246,.06)':''}"><div class="stat-icon" style="color:#8b5cf6">⚡</div><div class="stat-val" style="color:#8b5cf6">{{totalCalls}}</div><div class="stat-lbl">累计调用</div></div>
+      <div class="stat-card" @click="goToTasksFromCalls" style="border-left:4px solid #8b5cf6;cursor:pointer;" :style="{background:activeCard==='calls'?'rgba(139,92,246,.06)':''}"><div class="stat-icon" style="color:var(--c-fg-purple)">⚡</div><div class="stat-val" style="color:var(--c-fg-purple)">{{totalCalls}}</div><div class="stat-lbl">累计调用</div></div>
     </div>
     <div style="font-size:15px;font-weight:600;margin-bottom:10px;padding-left:10px;border-left:3px solid;border-image:linear-gradient(180deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa) 1;line-height:1.4;">预设模板</div>
     <div class="preset-grid">
@@ -75,7 +75,7 @@
 <div class="popover-backdrop" v-if="cfgPopover" @click="cfgPopover=null" @keydown.escape="cfgPopover=null"></div>
 <div class="popover-card" v-if="cfgPopover" @keydown.escape="cfgPopover=null" style="max-width:440px;">
   <div class="popover-msg">{{cfgPopover.enabled!==false?'确认停用':'确认启用'}}「{{cfgPopover.name}}」？</div>
-  <div v-if="cfgPopover.tasks.length===0&&cfgPopover.enabled!==false" style="font-size:12px;color:var(--c-text-secondary);margin:8px 0 14px;padding:8px 12px;background:#f0f9ff;border-radius:8px;display:flex;align-items:flex-start;gap:6px;"><span>ℹ️</span><div><div>此配置暂无关联任务</div><div style="color:var(--c-text-muted);font-size:11px;">停用后不会影响任何任务执行，可随时重新启用</div></div></div>
+  <div v-if="cfgPopover.tasks.length===0&&cfgPopover.enabled!==false" style="font-size:12px;color:var(--c-text-secondary);margin:8px 0 14px;padding:8px 12px;background:var(--c-soft-blue);border-radius:8px;display:flex;align-items:flex-start;gap:6px;"><span>ℹ️</span><div><div>此配置暂无关联任务</div><div style="color:var(--c-text-muted);font-size:11px;">停用后不会影响任何任务执行，可随时重新启用</div></div></div>
   <div v-if="cfgPopover.tasks.length>0&&cfgPopover.enabled!==false" style="margin:8px 0 14px;">
     <div style="font-size:12px;color:var(--c-text-secondary);margin-bottom:8px;">⚠️ 停用后将影响 {{cfgPopover.tasks.length}} 个任务：</div>
     <div style="max-height:180px;overflow-y:auto;border:1px solid var(--c-border-light);border-radius:8px;">
@@ -86,10 +86,10 @@
         <span style="font-size:10px;color:var(--c-text-muted);">{{stLabelShort(t.status)}} · {{schLabelShort(t)}}</span>
       </div>
     </div>
-    <div v-if="cfgPopover.runningCount>0" style="font-size:11px;color:#d97706;margin-top:6px;padding:4px 8px;background:#fffbeb;border-radius:4px;">🟡 运行中的任务将继续执行直至完成，但结果可能不完整</div>
+    <div v-if="cfgPopover.runningCount>0" style="font-size:11px;color:var(--c-fg-amber);margin-top:6px;padding:4px 8px;background:var(--c-soft-amber);border-radius:4px;">🟡 运行中的任务将继续执行直至完成，但结果可能不完整</div>
     <div v-if="cfgPopover.tasks.length>cfgPopover.showTasks.length" style="font-size:11px;color:var(--c-accent);margin-top:4px;cursor:pointer;" @click="cfgPopover.showAll=!cfgPopover.showAll;cfgPopover.showTasks=cfgPopover.showAll?cfgPopover.tasks:cfgPopover.tasks.slice(0,5)">{{cfgPopover.showAll?'收起':'展开查看全部 '+cfgPopover.tasks.length+' 个 →'}}</div>
   </div>
-  <div v-if="cfgPopover.enabled===false" style="font-size:12px;color:var(--c-text-secondary);margin:8px 0 14px;padding:8px 12px;background:#f0fdf4;border-radius:8px;">✅ 启用后关联任务即可正常执行</div>
+  <div v-if="cfgPopover.enabled===false" style="font-size:12px;color:var(--c-text-secondary);margin:8px 0 14px;padding:8px 12px;background:var(--c-soft-green);border-radius:8px;">✅ 启用后关联任务即可正常执行</div>
   <div class="popover-actions">
     <button class="btn btn-sm" @click="cfgPopover=null">取消</button>
     <button class="btn btn-sm" :class="cfgPopover.enabled!==false?'btn-danger':'btn-success'" @click="confirmToggleConfig">{{cfgPopover.enabled!==false?'确认停用':'确认启用'}}</button>
@@ -115,7 +115,7 @@ const filtered=computed(()=>{let l=store.items;if(cfgFilter.value==='enabled')l=
 const filteredPage=computed(()=>{const s=(store.page-1)*10;return filtered.value.slice(s,s+10)})
 const totalPages=computed(()=>Math.max(1,Math.ceil(filtered.value.length/10)))
 const allSelected=computed(()=>filteredPage.value.length>0&&filteredPage.value.every(c=>store.selectedIds.includes(c.id)))
-const presets=[{key:'blank',bar:'linear-gradient(135deg,#9ca3af,#6b7280)',icon:'📋',name:'空白基底',desc:'无预设字段 · 从零开始构建提取规则',btnBg:'#f3f4f6',btnColor:'#6b7280'},{key:'interrogation',bar:'linear-gradient(135deg,#3b82f6,#6366f1)',icon:'📄',name:'笔录结构化',desc:'8个字段 · 嫌疑人姓名/身份证号/涉案金额等',btnBg:'#eff6ff',btnColor:'#3b82f6'},{key:'police',bar:'linear-gradient(135deg,#f59e0b,#f97316)',icon:'🚔',name:'警情分类提取',desc:'5个字段 · 警情类型/发生地点/涉案人员等',btnBg:'#fff7ed',btnColor:'#f59e0b'},{key:'finance',bar:'linear-gradient(135deg,#10b981,#34d399)',icon:'💰',name:'金额提取',desc:'3个字段 · 金额/币种/交易时间 · 正则模式',btnBg:'#ecfdf5',btnColor:'#10b981'},{key:'personnel',bar:'linear-gradient(135deg,#ec4899,#f472b6)',icon:'👤',name:'人员类要素',desc:'6个字段 · 姓名/身份证号/手机号/住址等',btnBg:'#fdf2f8',btnColor:'#ec4899'},{key:'communication',bar:'linear-gradient(135deg,#06b6d4,#22d3ee)',icon:'📱',name:'通讯媒介类提取',desc:'5个字段 · 手机号/QQ/微信/邮箱等',btnBg:'#ecfeff',btnColor:'#06b6d4'}]
+const presets=[{key:'blank',bar:'linear-gradient(135deg,#9ca3af,#6b7280)',icon:'📋',name:'空白基底',desc:'无预设字段 · 从零开始构建提取规则',btnBg:'var(--c-btn-bg)',btnColor:'var(--c-btn-text)'},{key:'interrogation',bar:'linear-gradient(135deg,#3b82f6,#6366f1)',icon:'📄',name:'笔录结构化',desc:'8个字段 · 嫌疑人姓名/身份证号/涉案金额等',btnBg:'#eff6ff',btnColor:'#3b82f6'},{key:'police',bar:'linear-gradient(135deg,#f59e0b,#f97316)',icon:'🚔',name:'警情分类提取',desc:'5个字段 · 警情类型/发生地点/涉案人员等',btnBg:'#fff7ed',btnColor:'#f59e0b'},{key:'finance',bar:'linear-gradient(135deg,#10b981,#34d399)',icon:'💰',name:'金额提取',desc:'3个字段 · 金额/币种/交易时间 · 正则模式',btnBg:'#ecfdf5',btnColor:'#10b981'},{key:'personnel',bar:'linear-gradient(135deg,#ec4899,#f472b6)',icon:'👤',name:'人员类要素',desc:'6个字段 · 姓名/身份证号/手机号/住址等',btnBg:'#fdf2f8',btnColor:'#ec4899'},{key:'communication',bar:'linear-gradient(135deg,#06b6d4,#22d3ee)',icon:'📱',name:'通讯媒介类提取',desc:'5个字段 · 手机号/QQ/微信/邮箱等',btnBg:'#ecfeff',btnColor:'#06b6d4'}]
 onMounted(async()=>{store.load();try{const r=await app.api('/api/v1/extraction/tasks?days=999');const tasks=(await r.json()).tasks||[];tasks.forEach(t=>{if(t.config_id)taskCounts.value[t.config_id]=(taskCounts.value[t.config_id]||0)+1});allTasks.value=tasks}catch(e){}})
 function cfgTaskCount(cid){return taskCounts.value[cid]||0}
 function fmtDt(ts){if(!ts)return'';const d=ts.slice(0,10);const t=ts.slice(11,19);return'<span style="font-size:12px;">'+d+'</span> <span style="font-size:10px;color:var(--c-text-muted);">'+t+'</span>'}

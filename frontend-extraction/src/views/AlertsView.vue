@@ -74,7 +74,7 @@
         <tr v-for="r in filteredAlertRules" :key="r.id" class="hover-row" @click="focusRuleHistory(r)" :style="{opacity:r.enabled?'1':'.55',background:selectedRuleName===r.name?'var(--c-accent-light)':''}">
           <td><input type="checkbox" :value="r.id" v-model="selectedAlertIds" @click.stop></td>
           <td style="font-weight:500;font-size:12px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="r.name">{{r.name}}</td>
-          <td style="text-align:center;"><span v-for="t in alertTriggerTypes(r)" :key="t" style="font-size:10px;padding:2px 8px;border-radius:10px;margin:1px 2px;display:inline-block;" :style="{background:t==='metric'?'#fef3c7':t==='quality'?'#fce7f3':t==='resource'?'#f3e8ff':'#eff6ff',color:t==='metric'?'#d97706':t==='quality'?'#db2777':t==='resource'?'#7c3aed':'#2563eb'}">{{alertTypeLabel(r,t)}}</span><span v-if="r.is_system" style="font-size:9px;padding:1px 6px;border-radius:8px;margin:1px 2px;display:inline-block;background:#eef2f7;color:#64748b;border:1px solid #dbe3ec;" title="系统规则：触发条件由平台维护，名称/渠道/启停可改">系统</span></td>
+          <td style="text-align:center;"><span v-for="t in alertTriggerTypes(r)" :key="t" style="font-size:10px;padding:2px 8px;border-radius:10px;margin:1px 2px;display:inline-block;" :style="{background:t==='metric'?'#fef3c7':t==='quality'?'#fce7f3':t==='resource'?'#f3e8ff':'#eff6ff',color:t==='metric'?'#d97706':t==='quality'?'#db2777':t==='resource'?'#7c3aed':'#2563eb'}">{{alertTypeLabel(r,t)}}</span><span v-if="r.is_system" style="font-size:9px;padding:1px 6px;border-radius:8px;margin:1px 2px;display:inline-block;background:#eef2f7;color:var(--c-text-secondary);border:1px solid #dbe3ec;" title="系统规则：触发条件由平台维护，名称/渠道/启停可改">系统</span></td>
           <td style="font-size:11px;color:var(--c-text-muted);text-align:center;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="alertTriggerDetail(r)">{{alertTriggerDetail(r)}}</td>
           <td style="font-size:11px;color:var(--c-text-muted);text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="alertChanLabels(r.channels)">{{alertChanLabels(r.channels)}}</td>
           <td style="font-size:10px;color:var(--c-text-muted);text-align:center;white-space:nowrap;">{{(r.created_at||'').slice(0,16)}}</td>
@@ -121,7 +121,7 @@
     </div>
     <!-- ── 历史屏：任务中心那条「查看告警历史」（失败/部分完成时出现）落到这 ── -->
     <div class="tab-pane" v-else>
-    <div style="font-weight:600;font-size:13px;padding:12px 20px;border:1px solid var(--c-border);border-bottom:none;border-radius:10px 10px 0 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#fff;flex-shrink:0;">告警历史<span style="flex:1;"></span>
+    <div style="font-weight:600;font-size:13px;padding:12px 20px;border:1px solid var(--c-border);border-bottom:none;border-radius:10px 10px 0 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:var(--c-surface);flex-shrink:0;">告警历史<span style="flex:1;"></span>
       <!-- 从「规则」屏点行跳过来时带的筛选条。必须**落屏后可见** —— 否则用户看到的就是少了几行的
            历史、且无从知道为什么少。这是那个隐形筛选唯一的正常出口（下方「重置筛选」也会清它，
            直接点「历史」tab 进来时也会清 —— 见 openTab）。 -->
@@ -135,7 +135,7 @@
       <button class="btn btn-xs" @click="exportAlertHistory" style="height:24px;font-size:10px;border-color:var(--c-accent);color:var(--c-accent);"><span v-html="app.icons.export" style="display:inline-flex;margin-right:2px;color:var(--c-accent);"></span>导出</button>
     </div>
     <div class="card fill" style="border-radius:0 0 10px 10px;border-top:none;margin-bottom:0;">
-      <div class="col-scroll" style="background:#fafbfc;" v-if="filteredAlertHistory.length>0">
+      <div class="col-scroll" style="background:var(--c-surface-alt);" v-if="filteredAlertHistory.length>0">
         <div v-for="h in filteredAlertHistory" :key="h.id" class="timeline-entry" :class="{failed:h.status==='failed'}">
           <span class="tl-time">{{(h.triggered_at||h.created_at||'').slice(5,16)}}</span>
           <span class="tl-chan">{{h.channel||'—'}}</span>
@@ -179,9 +179,9 @@
           </div>
           <template v-else>
           <div style="font-size:12px;color:var(--c-text-muted);margin-bottom:4px;">多个条件组为「或者」关系；同一组内为「并且」关系</div>
-          <div v-if="alertRuleEdit.condition_groups&&totalAlertConds>0" style="padding:8px 12px;margin-bottom:10px;background:#f8f9fc;border-radius:6px;font-family:SF Mono,Fira Code,Consolas,monospace;font-size:10px;color:#6366f1;line-height:1.6;">{{alertLogicPreview}}</div>
-          <div v-for="(grp,gi) in (alertRuleEdit.condition_groups||[])" :key="gi" style="padding:12px 14px;margin-bottom:10px;border:2px solid #93c5fd;border-radius:8px;background:#f8faff;">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;"><span style="font-size:10px;color:#6366f1;font-weight:600;">条件组 {{gi+1}} · 组内所有条件需同时满足</span><span style="display:flex;gap:4px;"><span @click="copyAlertGroup(gi)" v-html="app.icons.copy" style="width:14px;height:14px;display:inline-flex;cursor:pointer;color:var(--c-text-muted);" title="复制本组"></span><span @click="removeAlertGroup(gi)" v-if="(alertRuleEdit.condition_groups||[]).length>1" v-html="app.icons.close" style="width:16px;height:16px;display:inline-flex;cursor:pointer;" title="删除本组"></span></span></div>
+          <div v-if="alertRuleEdit.condition_groups&&totalAlertConds>0" style="padding:8px 12px;margin-bottom:10px;background:var(--c-surface-alt);border-radius:6px;font-family:SF Mono,Fira Code,Consolas,monospace;font-size:10px;color:var(--c-fg-indigo);line-height:1.6;">{{alertLogicPreview}}</div>
+          <div v-for="(grp,gi) in (alertRuleEdit.condition_groups||[])" :key="gi" style="padding:12px 14px;margin-bottom:10px;border:2px solid #93c5fd;border-radius:8px;background:var(--c-surface-alt);">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;"><span style="font-size:10px;color:var(--c-fg-indigo);font-weight:600;">条件组 {{gi+1}} · 组内所有条件需同时满足</span><span style="display:flex;gap:4px;"><span @click="copyAlertGroup(gi)" v-html="app.icons.copy" style="width:14px;height:14px;display:inline-flex;cursor:pointer;color:var(--c-text-muted);" title="复制本组"></span><span @click="removeAlertGroup(gi)" v-if="(alertRuleEdit.condition_groups||[]).length>1" v-html="app.icons.close" style="width:16px;height:16px;display:inline-flex;cursor:pointer;" title="删除本组"></span></span></div>
             <div v-for="(c,i) in grp" :key="i" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 0;border-top:1px solid #e8ecf4;">
               <select v-model="c.type" @change="resetAlertCondition(c)" style="padding:3px 6px;font-size:10px;font-weight:500;border:1px solid var(--c-border);border-radius:4px;width:95px;"><option value="task_status">任务状态</option><option value="metric">执行指标</option><option value="quality">结果质量</option><option value="resource">资源用量</option></select>
               <template v-if="c.type==='task_status'">

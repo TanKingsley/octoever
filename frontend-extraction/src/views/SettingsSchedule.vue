@@ -2,10 +2,10 @@
   <div class="tab-content">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;"><div><h2>调度管理</h2><p>配置任务优先级与并发限流策略</p></div><button class="tool-btn tool-btn-primary" @click="openSchedEdit(null)">新增策略</button></div>
     <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:16px;">
-      <div class="stat-card" style="background:linear-gradient(135deg,#eff6ff,#dbeafe);box-shadow:0 8px 24px -4px rgba(59,130,246,.2);border-left:4px solid #3b82f6;"><div class="stat-val" style="color:#2563eb;">{{schedStats.running||0}}</div><div class="stat-lbl">运行中</div></div>
-      <div class="stat-card" style="background:linear-gradient(135deg,#fff7ed,#fef3c7);box-shadow:0 8px 24px -4px rgba(249,115,22,.2);border-left:4px solid #f59e0b;"><div class="stat-val" style="color:#d97706;">{{schedStats.queued||0}}</div><div class="stat-lbl">排队中</div></div>
-      <div class="stat-card" style="background:linear-gradient(135deg,#f5fdf9,#e6f9f0,#d1f5e3);box-shadow:0 8px 24px -4px rgba(16,185,129,.25);border-left:4px solid #6ee7b7;"><div class="stat-val" style="color:#10b981;">{{schedStats.completed_today||0}}</div><div class="stat-lbl">今日完成</div></div>
-      <div class="stat-card" style="background:linear-gradient(135deg,#f5f3ff,#ede9fe,#ddd6fe);box-shadow:0 8px 24px -4px rgba(139,92,246,.2);border-left:4px solid #a78bfa;"><div class="stat-val" style="color:#7c3aed;">{{schedStats.utilization||0}}%</div><div class="stat-lbl">资源利用率</div></div>
+      <div class="stat-card" style="background:var(--c-card-blue);box-shadow:0 8px 24px -4px rgba(59,130,246,.2);border-left:4px solid #3b82f6;"><div class="stat-val" style="color:#2563eb;">{{schedStats.running||0}}</div><div class="stat-lbl">运行中</div></div>
+      <div class="stat-card" style="background:var(--c-card-orange);box-shadow:0 8px 24px -4px rgba(249,115,22,.2);border-left:4px solid #f59e0b;"><div class="stat-val" style="color:var(--c-fg-amber);">{{schedStats.queued||0}}</div><div class="stat-lbl">排队中</div></div>
+      <div class="stat-card" style="background:var(--c-card-green-deep);box-shadow:0 8px 24px -4px rgba(16,185,129,.25);border-left:4px solid #6ee7b7;"><div class="stat-val" style="color:#10b981;">{{schedStats.completed_today||0}}</div><div class="stat-lbl">今日完成</div></div>
+      <div class="stat-card" style="background:var(--c-card-purple);box-shadow:0 8px 24px -4px rgba(139,92,246,.2);border-left:4px solid #a78bfa;"><div class="stat-val" style="color:#7c3aed;">{{schedStats.utilization||0}}%</div><div class="stat-lbl">资源利用率</div></div>
     </div>
     <div style="display:flex;border-bottom:2px solid var(--c-border-light);margin-bottom:12px;">
       <div v-for="st in [{k:'policies',l:'调度策略'},{k:'monitor',l:'资源监控'}]" :key="st.k" @click="schedTab=st.k;if(st.k==='monitor'){_delay(renderSchedTrend,300)}" style="padding:8px 16px;cursor:pointer;font-size:13px;font-weight:500;" :style="{color:schedTab===st.k?'var(--c-accent)':'var(--c-text-secondary)',borderBottom:schedTab===st.k?'2px solid var(--c-accent)':'2px solid transparent'}">{{st.l}}</div>
@@ -21,10 +21,10 @@
     <!-- 资源监控 Tab -->
     <div v-if="schedTab==='monitor'" class="card" style="overflow:hidden;flex:1;display:flex;flex-direction:column;">
       <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;padding:16px 20px;">
-        <div style="text-align:center;padding:12px;background:#eff6ff;border-radius:8px;"><div style="font-size:22px;font-weight:700;color:#3b82f6;">{{schedStats.running||0}}</div><div style="font-size:10px;color:var(--c-text-muted);">运行中任务</div></div>
-        <div style="text-align:center;padding:12px;background:#fffbeb;border-radius:8px;"><div style="font-size:22px;font-weight:700;color:#d97706;">{{schedStats.queued||0}}</div><div style="font-size:10px;color:var(--c-text-muted);">排队中任务</div></div>
-        <div style="text-align:center;padding:12px;background:#f0fdf4;border-radius:8px;"><div style="font-size:22px;font-weight:700;color:#10b981;">{{schedStats.completed_today||0}}</div><div style="font-size:10px;color:var(--c-text-muted);">今日完成</div></div>
-        <div style="text-align:center;padding:12px;background:#f5f3ff;border-radius:8px;"><div style="font-size:22px;font-weight:700;color:#8b5cf6;">{{allTasks.filter(t=>t.status==='running').length}}</div><div style="font-size:10px;color:var(--c-text-muted);">活跃任务数</div></div>
+        <div style="text-align:center;padding:12px;background:var(--c-soft-blue);border-radius:8px;"><div style="font-size:22px;font-weight:700;color:var(--c-fg-blue);">{{schedStats.running||0}}</div><div style="font-size:10px;color:var(--c-text-muted);">运行中任务</div></div>
+        <div style="text-align:center;padding:12px;background:var(--c-soft-amber);border-radius:8px;"><div style="font-size:22px;font-weight:700;color:var(--c-fg-amber);">{{schedStats.queued||0}}</div><div style="font-size:10px;color:var(--c-text-muted);">排队中任务</div></div>
+        <div style="text-align:center;padding:12px;background:var(--c-soft-green);border-radius:8px;"><div style="font-size:22px;font-weight:700;color:#10b981;">{{schedStats.completed_today||0}}</div><div style="font-size:10px;color:var(--c-text-muted);">今日完成</div></div>
+        <div style="text-align:center;padding:12px;background:var(--c-soft-purple);border-radius:8px;"><div style="font-size:22px;font-weight:700;color:var(--c-fg-purple);">{{allTasks.filter(t=>t.status==='running').length}}</div><div style="font-size:10px;color:var(--c-text-muted);">活跃任务数</div></div>
       </div>
       <div style="flex:1;min-height:0;overflow-y:auto;padding:0 20px 16px;">
         <div style="font-weight:600;font-size:12px;margin-bottom:8px;">24小时执行趋势</div>

@@ -50,14 +50,14 @@
         <button class="btn btn-ghost btn-sm" @click="dagFlowEdit=null" style="font-size:16px;width:32px;height:32px;padding:0;">✕</button>
       </div>
       <div style="flex:1;overflow-y:auto;padding:20px 24px;display:flex;flex-direction:column;gap:10px;">
-        <div style="border:1px solid var(--c-border);border-radius:10px;padding:10px 16px;background:#fff;display:flex;align-items:center;gap:10px;flex-shrink:0;flex-wrap:wrap;">
+        <div style="border:1px solid var(--c-border);border-radius:10px;padding:10px 16px;background:var(--c-surface);display:flex;align-items:center;gap:10px;flex-shrink:0;flex-wrap:wrap;">
           <span style="font-size:12px;font-weight:700;white-space:nowrap;display:flex;align-items:center;gap:4px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>编排名称 <span style="color:var(--c-danger);">*</span></span>
           <div style="flex:1;display:flex;flex-direction:column;gap:4px;">
             <input class="form-input" v-model="dagFlowEdit.name" :class="dagFlowNameErr?'pulse-error':''" @input="dagFlowNameErr=''" style="font-size:13px;" placeholder="例：多模型投票提取">
             <div v-if="dagFlowNameErr" style="font-size:11px;color:#ef4444;">⚠️ 请输入编排名称</div>
           </div>
         </div>
-        <div style="border:1px solid var(--c-border);border-radius:12px;padding:12px;background:#fff;flex:1;display:flex;flex-direction:column;min-height:0;">
+        <div style="border:1px solid var(--c-border);border-radius:12px;padding:12px;background:var(--c-surface);flex:1;display:flex;flex-direction:column;min-height:0;">
           <div :style="dagExpanded?{position:'fixed',inset:'0',zIndex:10000,background:'rgba(15,23,42,.6)',backdropFilter:'blur(4px)',padding:'24px',display:'flex',alignItems:'center',justifyContent:'center'}:{flex:1,display:'flex',flexDirection:'column',minHeight:0}">
           <div :style="{...dagExpanded?{width:'100%',height:'100%',maxWidth:'1400px',maxHeight:'900px',borderRadius:'12px',boxShadow:'0 24px 80px rgba(0,0,0,.25)'}:{flex:1},border:'1px solid var(--c-border)',borderRadius:'10px',overflow:'hidden',position:'relative',background:'#f8fafc',cursor:dagEdgeDragging?'crosshair':dagPanning?'grabbing':dagDragging>=0?'grabbing':dagSpaceHeld?'grab':'default'}"
                ref="dagCanvasRef"
@@ -76,8 +76,8 @@
               <div @click.stop="dagFitView();dagCtxMenu.show=false" style="padding:5px 10px;font-size:11px;cursor:pointer;border-radius:4px;">⊞ 适配视图</div>
             </div>
             <!-- 帮助弹窗 -->
-            <div v-if="dagShowHelp" @click.stop style="position:absolute;bottom:40px;right:8px;z-index:50;width:340px;max-height:420px;overflow-y:auto;background:#fff;border:1px solid var(--c-border);border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.15);font-size:10px;line-height:1.5;">
-              <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid var(--c-border-light);position:sticky;top:0;background:#fff;z-index:1;border-radius:12px 12px 0 0;">
+            <div v-if="dagShowHelp" @click.stop style="position:absolute;bottom:40px;right:8px;z-index:50;width:340px;max-height:420px;overflow-y:auto;background:var(--c-surface);border:1px solid var(--c-border);border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.15);font-size:10px;line-height:1.5;">
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid var(--c-border-light);position:sticky;top:0;background:var(--c-surface);z-index:1;border-radius:12px 12px 0 0;">
                 <span style="font-weight:700;font-size:13px;">📖 节点参考</span>
                 <span @click="dagShowHelp=false" style="cursor:pointer;font-size:14px;color:var(--c-text-muted);line-height:1;">✕</span>
               </div>
@@ -94,20 +94,20 @@
               <div style="padding:0 14px 10px;">
                 <div style="font-weight:700;font-size:11px;margin-bottom:6px;padding-top:8px;border-top:1px solid var(--c-border);">⌨️ 快捷键</div>
                 <div v-for="s in dagShortcuts" :key="s.key" style="display:flex;gap:8px;align-items:flex-start;margin-bottom:5px;font-size:10px;">
-                  <code style="background:#f1f5f9;padding:2px 6px;border-radius:3px;white-space:nowrap;flex-shrink:0;font-size:9px;min-width:80px;text-align:center;">{{s.key}}</code>
+                  <code style="background:var(--c-code-bg);padding:2px 6px;border-radius:3px;white-space:nowrap;flex-shrink:0;font-size:9px;min-width:80px;text-align:center;">{{s.key}}</code>
                   <span style="color:var(--c-text-muted);line-height:1.6;">{{s.desc}}</span>
                 </div>
               </div>
             </div>
             <!-- 画布按钮 -->
             <div style="position:absolute;top:8px;right:8px;z-index:20;display:flex;gap:4px;">
-              <div @click.stop="dagZoomBy(-0.2)" title="缩小" style="width:26px;height:26px;border-radius:6px;background:rgba(255,255,255,.9);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:15px;color:#6b7280;">−</div>
-              <div @click.stop="dagZoomBy(0.2)" title="放大" style="width:26px;height:26px;border-radius:6px;background:rgba(255,255,255,.9);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:15px;color:#6b7280;">＋</div>
+              <div @click.stop="dagZoomBy(-0.2)" title="缩小" style="width:26px;height:26px;border-radius:6px;background:rgba(255,255,255,.9);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:15px;color:var(--c-text-secondary);">−</div>
+              <div @click.stop="dagZoomBy(0.2)" title="放大" style="width:26px;height:26px;border-radius:6px;background:rgba(255,255,255,.9);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:15px;color:var(--c-text-secondary);">＋</div>
               <div @click.stop="dagFitView()" title="适配视图" style="width:26px;height:26px;border-radius:6px;background:rgba(255,255,255,.9);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:13px;"><span style="display:inline-block;width:12px;height:12px;border-radius:50%;border:2px solid #6b7280;position:relative;"><span style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:3px;height:3px;border-radius:50%;background:#6b7280;"></span></span></div>
               <div @click.stop="dagExpanded=!dagExpanded;if(dagExpanded)dagResetView()" :title="dagExpanded?'收起':'全屏'" style="width:26px;height:26px;border-radius:6px;background:rgba(255,255,255,.9);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:13px;">{{dagExpanded?'┅':'⛶'}}</div>
             </div>
             <div style="position:absolute;bottom:8px;right:8px;z-index:20;display:flex;gap:6px;">
-              <div @click.stop="dagShowHelp=!dagShowHelp" title="帮助" style="width:26px;height:26px;border-radius:50%;background:rgba(255,255,255,.9);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:13px;color:#6b7280;">?</div>
+              <div @click.stop="dagShowHelp=!dagShowHelp" title="帮助" style="width:26px;height:26px;border-radius:50%;background:rgba(255,255,255,.9);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:13px;color:var(--c-text-secondary);">?</div>
             </div>
             <!-- 节点面板 -->
             <div style="position:absolute;top:8px;left:8px;z-index:20;display:flex;flex-direction:column;gap:3px;max-height:calc(100%-40px);overflow-y:auto;">
@@ -151,17 +151,17 @@
                   <div v-else style="padding:10px 14px;display:flex;flex-direction:column;gap:8px;">
                     <div v-for="f in getNodeConfigFields(n).fields" :key="f.key" style="display:flex;flex-direction:column;gap:2px;">
                       <span style="font-size:10px;color:var(--c-text-muted);font-weight:600;">{{f.label}}</span>
-                      <select v-if="f.tag==='select'" v-model="n[f.key]" style="width:100%;padding:5px 8px;border:1px solid var(--c-border);border-radius:6px;font-size:11px;background:#fafbfc;box-sizing:border-box;">
+                      <select v-if="f.tag==='select'" v-model="n[f.key]" style="width:100%;padding:5px 8px;border:1px solid var(--c-border);border-radius:6px;font-size:11px;background:var(--c-surface-alt);color:var(--c-text);box-sizing:border-box;">
                         <option v-for="o in f.opts" :value="o.v">{{o.l}}</option>
                       </select>
-                      <input v-else v-model="n[f.key]" style="width:100%;padding:5px 8px;border:1px solid var(--c-border);border-radius:6px;font-size:11px;background:#fafbfc;box-sizing:border-box;" :placeholder="f.ph||''">
+                      <input v-else v-model="n[f.key]" style="width:100%;padding:5px 8px;border:1px solid var(--c-border);border-radius:6px;font-size:11px;background:var(--c-surface-alt);color:var(--c-text);box-sizing:border-box;" :placeholder="f.ph||''">
                     </div>
                     <div v-if="getNodeConfigFields(n).note" style="font-size:10px;color:var(--c-accent);padding-top:4px;border-top:1px solid var(--c-border-light);">{{getNodeConfigFields(n).note}}</div>
                   </div>
                 </div>
                 <!-- 选中操作按钮 -->
-                <div v-if="dagSelected===i&&dagCfgNodeIdx!==i" style="position:absolute;top:-8px;left:-8px;z-index:20;"><div @click.stop="dagCopyNode()" title="复制" style="width:16px;height:16px;border-radius:50%;background:#fff;border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;font-size:8px;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.1);color:#3b82f6;">⧉</div></div>
-                <div v-if="dagSelected===i&&dagCfgNodeIdx!==i" style="position:absolute;top:-8px;left:50%;transform:translateX(-50%);z-index:20;"><div @click.stop="dagCfgOpen(i,$event)" title="配置" style="width:16px;height:16px;border-radius:50%;background:#fff;border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;font-size:9px;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.1);color:#6b7280;">⚙</div></div>
+                <div v-if="dagSelected===i&&dagCfgNodeIdx!==i" style="position:absolute;top:-8px;left:-8px;z-index:20;"><div @click.stop="dagCopyNode()" title="复制" style="width:16px;height:16px;border-radius:50%;background:var(--c-surface);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;font-size:8px;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.1);color:var(--c-fg-blue);">⧉</div></div>
+                <div v-if="dagSelected===i&&dagCfgNodeIdx!==i" style="position:absolute;top:-8px;left:50%;transform:translateX(-50%);z-index:20;"><div @click.stop="dagCfgOpen(i,$event)" title="配置" style="width:16px;height:16px;border-radius:50%;background:var(--c-surface);border:1px solid var(--c-border);display:flex;align-items:center;justify-content:center;font-size:9px;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.1);color:var(--c-text-secondary);">⚙</div></div>
                 <div v-if="dagSelected===i&&dagCfgNodeIdx!==i" style="position:absolute;top:-8px;right:-8px;z-index:20;"><div @click.stop="dagDeleteToggle(i)" title="删除" :style="{width:'16px',height:'16px',borderRadius:'50%',background:dagDeleteConfirmIdx===i?'#ef4444':'#fff',border:dagDeleteConfirmIdx===i?'none':'1px solid var(--c-border)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:'8px',cursor:'pointer',boxShadow:dagDeleteConfirmIdx===i?'0 0 0 3px rgba(239,68,68,.35)':'0 1px 4px rgba(0,0,0,.1)',color:dagDeleteConfirmIdx===i?'#fff':'#ef4444',fontWeight:'700',transition:'all .15s'}">✕</div></div>
                 <!-- 普通输出端口 -->
                 <div v-if="n.type!=='end'&&n.type!=='condition'&&dagCfgNodeIdx!==i" @mousedown.stop="dagPortOutDown(i,'out',$event)" :style="{position:'absolute',right:'-2.5px',top:'50%',transform:'translateY(-50%)',width:dagPortHover===i||dagEdgeDragging?'10px':'5px',height:dagPortHover===i||dagEdgeDragging?'10px':'5px',borderRadius:'50%',background:dagPortHover===i||dagEdgeDragging?'#10b981':'#9ca3af',border:dagPortHover===i||dagEdgeDragging?'2px solid #fff':'2px solid transparent',boxShadow:dagPortHover===i||dagEdgeDragging?'0 0 0 1px #10b981':'none',zIndex:3,transition:'all .15s',cursor:'grab'}"></div>
@@ -174,12 +174,12 @@
           </div>
         </div>
       </div>
-      <div v-if="dagErrors.length" style="padding:10px 24px;background:#fef2f2;border-top:1px solid #fecaca;flex-shrink:0;">
+      <div v-if="dagErrors.length" style="padding:10px 24px;background:var(--c-soft-red);border-top:1px solid #fecaca;flex-shrink:0;">
         <div style="font-size:12px;font-weight:600;color:#dc2626;margin-bottom:4px;">⚠️ 流程校验未通过：</div>
         <div v-for="(e,i) in dagErrors" :key="i" style="font-size:11px;color:#b91c1c;">· {{e}}</div>
       </div>
       <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:14px 24px;border-top:1px solid var(--c-border-light);flex-shrink:0;">
-        <button class="btn btn-sm" @click="dagFlowEdit=null" style="border:1px solid var(--c-border);background:#fff;">取消</button>
+        <button class="btn btn-sm" @click="dagFlowEdit=null" style="border:1px solid var(--c-border);background:var(--c-surface);">取消</button>
         <button class="tool-btn tool-btn-primary" @click="saveDagFlow" style="padding:7px 28px;">保存</button>
       </div>
     </div>

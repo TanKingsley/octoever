@@ -2,15 +2,15 @@
   <div class="main-header"><div><h2>模型配置</h2><p>配置 LLM 调用参数与认证信息</p></div><button v-if="canAdmin" class="btn btn-primary" @click="openNew">＋ 新建模型</button></div>
   <div class="main-body" style="background:radial-gradient(ellipse at 20% 30%,rgba(99,102,241,.08),transparent 50%),radial-gradient(ellipse at 80% 70%,rgba(16,185,129,.08),transparent 50%);">
     <div v-if="store.items.length>0" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;">
-      <div v-for="m in store.items" :key="m.id" class="model-card" :class="{selected:selectedIds.includes(m.id)}" :style="{background:m.last_test_ok===true?'linear-gradient(135deg,#ecfdf5,#d1fae5)':m.last_test_ok===false?'linear-gradient(135deg,#fef2f2,#fecaca)':'linear-gradient(135deg,#fff7ed,#fed7aa)',boxShadow:m.last_test_ok===true?'0 4px 16px -4px rgba(16,185,129,.2)':m.last_test_ok===false?'0 4px 16px -4px rgba(239,68,68,.2)':'0 4px 16px -4px rgba(249,115,22,.15)'}" @click="openCard(m)" @mouseenter="hoverIn($event,m)" @mouseleave="hoverOut($event,m)">
+      <div v-for="m in store.items" :key="m.id" class="model-card" :class="{selected:selectedIds.includes(m.id)}" :style="{background:m.last_test_ok===true?'var(--c-card-ok)':m.last_test_ok===false?'var(--c-card-bad)':'var(--c-card-orange-deep)',boxShadow:m.last_test_ok===true?'0 4px 16px -4px rgba(16,185,129,.2)':m.last_test_ok===false?'0 4px 16px -4px rgba(239,68,68,.2)':'0 4px 16px -4px rgba(249,115,22,.15)'}" @click="openCard(m)" @mouseenter="hoverIn($event,m)" @mouseleave="hoverOut($event,m)">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
           <div style="display:flex;align-items:center;gap:8px;"><input type="checkbox" :value="m.id" v-model="selectedIds" @click.stop style="width:14px;height:14px;cursor:pointer;"><span v-html="modeIcon(m.mode)"></span>
             <span style="width:12px;height:12px;border-radius:50%;display:inline-block;flex-shrink:0;" :style="{background:m.last_test_ok===true?'#10b981':m.last_test_ok===false?'#ef4444':'#f59e0b',boxShadow:m.last_test_ok===true?'0 0 8px #10b981':m.last_test_ok===false?'0 0 8px #ef4444':'0 0 8px #f59e0b',animation:m.last_test_ok===true?'breathe 2s infinite':m.last_test_ok===false?'blink .5s infinite':'none'}" :title="m.last_test_ok===true?'服务正常':m.last_test_ok===false?'连接失败':'未测试'"></span>
           </div>
           <span @click.stop="store.test(m.id)" v-html="app.icons.zap" style="width:16px;height:16px;display:inline-flex;color:var(--c-text-muted);cursor:pointer;opacity:.6;transition:all .15s;" :style="{pointerEvents:store.testing===m.id?'none':'auto',opacity:store.testing===m.id?'.3':''}" :title="store.testing===m.id?'测试中...':'测试连接'" @mouseenter="$event.target.style.opacity='1';$event.target.style.color='#3b82f6'" @mouseleave="$event.target.style.opacity='.6';$event.target.style.color=''"></span>
         </div>
-        <div style="font-size:15px;font-weight:600;color:#1f2937;margin-bottom:6px;">{{m.name}}</div>
-        <div style="font-size:11px;color:#6b7280;line-height:1.6;">
+        <div style="font-size:15px;font-weight:600;color:var(--c-text);margin-bottom:6px;">{{m.name}}</div>
+        <div style="font-size:11px;color:var(--c-text-secondary);line-height:1.6;">
           <div>{{m.model_name||'未设置模型'}}</div>
           <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{m.base_url||'默认地址'}}</div>
           <div style="margin-top:4px;">超时 {{m.timeout||60}}s · <span v-html="fmtUpdated(m.updated_at)"></span></div>
@@ -27,8 +27,8 @@
             </div>
             <div style="flex:1;">
               <div style="display:flex;gap:16px;">
-                <div><div style="font-size:10px;color:#9ca3af;">响应速度</div><div style="font-size:18px;font-weight:700;" :style="{color:m.last_test_ok===true?'#34d399':'#f87171'}">{{m.last_test_ok===true?(m.last_test_msg||'OK'):(m.last_test_ok===false?'0 ms':'—')}}</div></div>
-                <div><div style="font-size:10px;color:#9ca3af;">调用次数</div><div style="font-size:18px;font-weight:700;color:#fbbf24;">{{m.today_call_count||0}} <span style="font-size:10px;">次</span></div></div>
+                <div><div style="font-size:10px;color:var(--c-text-muted);">响应速度</div><div style="font-size:18px;font-weight:700;" :style="{color:m.last_test_ok===true?'#34d399':'#f87171'}">{{m.last_test_ok===true?(m.last_test_msg||'OK'):(m.last_test_ok===false?'0 ms':'—')}}</div></div>
+                <div><div style="font-size:10px;color:var(--c-text-muted);">调用次数</div><div style="font-size:18px;font-weight:700;color:#fbbf24;">{{m.today_call_count||0}} <span style="font-size:10px;">次</span></div></div>
               </div>
               <div style="margin-top:6px;height:20px;display:flex;align-items:flex-end;gap:1px;">
                 <div v-for="(h,i) in (m._latencyHistory||[8,10,7,12,9,6,13,11,9,10])" :key="i" style="flex:1;background:#34d399;opacity:.5;border-radius:1px;min-height:2px;" :style="{height:h+'px'}"></div>
@@ -39,12 +39,12 @@
 <div v-if="store.testResult&&store.lastTestId===m.id" :class="['test-status',store.testResult.status]" style="margin-top:6px">{{store.testResult.status==='success'?'✅ '+store.testResult.message+' ('+store.testResult.duration_ms+'ms)':'❌ '+store.testResult.error}}</div>
       </div>
     </div>
-    <div v-else><cost-octopus></cost-octopus><div v-if="canAdmin" class="quick-actions" style="justify-content:center;margin-top:16px"><button class="btn btn-primary" @click="openNew();store.editing.mode='public'"><span v-html="app.icons.octoFast||''" style="width:16px;height:16px;display:inline-flex;vertical-align:middle;margin-right:4px;color:#3b82f6;"></span>添加公网模型</button><button class="btn" @click="openNew();store.editing.mode='poweragent'"><span v-html="app.icons.octoGrab||''" style="width:16px;height:16px;display:inline-flex;vertical-align:middle;margin-right:4px;color:#f59e0b;"></span>添加业务平台</button></div></div>
+    <div v-else><cost-octopus></cost-octopus><div v-if="canAdmin" class="quick-actions" style="justify-content:center;margin-top:16px"><button class="btn btn-primary" @click="openNew();store.editing.mode='public'"><span v-html="app.icons.octoFast||''" style="width:16px;height:16px;display:inline-flex;vertical-align:middle;margin-right:4px;color:var(--c-fg-blue);"></span>添加公网模型</button><button class="btn" @click="openNew();store.editing.mode='poweragent'"><span v-html="app.icons.octoGrab||''" style="width:16px;height:16px;display:inline-flex;vertical-align:middle;margin-right:4px;color:#f59e0b;"></span>添加业务平台</button></div></div>
     <div v-if="selectedIds.length" style="position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--c-surface);border-radius:14px;padding:12px 24px;box-shadow:0 8px 32px rgba(0,0,0,.12);z-index:50;display:flex;align-items:center;gap:16px"><span style="font-size:13px;font-weight:600">已选择 {{selectedIds.length}} 个模型</span><button class="btn btn-sm" @click="batchTest"><span v-html="app.icons.zap" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>批量测试</button><button v-if="canAdmin" class="btn btn-sm" @click="batchDelete"><span v-html="app.icons.trash" style="width:13px;height:13px;display:inline-flex;vertical-align:middle;margin-right:4px;"></span>批量删除</button></div>
   </div>
   <!-- 编辑弹窗 -->
   <div v-if="store.editing" class="modal-overlay" @click.self="store.editing=null"><div class="modal-box" style="max-width:640px;border-radius:16px;overflow:hidden;">
-    <div style="height:40px;background:#fff;display:flex;align-items:center;padding:0 20px;border-radius:16px 16px 0 0;position:relative;border-bottom:2px solid transparent;border-image:linear-gradient(90deg,#4ade80,#fbbf24,#f87171,#a78bfa) 1;">
+    <div style="height:40px;background:var(--c-surface);display:flex;align-items:center;padding:0 20px;border-radius:16px 16px 0 0;position:relative;border-bottom:2px solid transparent;border-image:linear-gradient(90deg,#4ade80,#fbbf24,#f87171,#a78bfa) 1;">
       <span v-html="app.icons.octopus||''" style="color:var(--c-text);width:16px;height:16px;display:inline-flex;margin-right:8px;"></span>
       <span style="font-weight:600;font-size:16px;color:var(--c-text);">{{store.editing.id?'编辑大模型配置':'新建大模型配置'}}</span>
       <div style="flex:1;"></div>
@@ -52,8 +52,8 @@
     </div>
     <div class="modal-body" style="padding:0;">
       <!-- 连接配置区 -->
-      <div style="padding:20px 24px;border-left:4px solid #3b82f6;border-bottom:1px solid #e5e7eb;background:#fafbfc;">
-        <div style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:#3b82f6;margin-bottom:14px;"><span v-html="app.icons.link" style="width:14px;height:14px;display:inline-flex;"></span>连接配置</div>
+      <div style="padding:20px 24px;border-left:4px solid #3b82f6;border-bottom:1px solid var(--c-border);background:var(--c-surface-alt);">
+        <div style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:var(--c-fg-blue);margin-bottom:14px;"><span v-html="app.icons.link" style="width:14px;height:14px;display:inline-flex;"></span>连接配置</div>
         <div class="form-row"><div class="form-group"><label class="form-label">名称 <span style="color:var(--c-danger);">*</span></label><input class="form-input" v-model="store.editing.name" placeholder="例：DeepSeek-V3"></div><div class="form-group"><label class="form-label">模式</label><select class="form-select" v-model="store.editing.mode"><option value="public">🔵 OpenAI</option><option value="anthropic">🟣 Anthropic</option><option value="poweragent">🟠 PowerAgent</option><option value="fastgpt">🟢 FastGPT</option><option value="dify">🟡 Dify</option></select></div></div>
         <template v-if="store.editing.mode==='public'">
           <div class="form-group" v-if="!store.editing.id"><label class="form-label">快速选择</label><select class="form-select" v-model="llmPreset" @change="applyPreset"><option value="">手动填写</option><option value="deepseek">DeepSeek</option><option value="qwen">通义千问</option><option value="openai">OpenAI</option><option value="moonshot">月之暗面</option><option value="zhipu">智谱 GLM</option><option value="baidu">文心一言</option><option value="ollama">Ollama</option></select></div>
@@ -89,15 +89,15 @@
         <!-- 连接测试 -->
         <div style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--c-border-light);display:flex;align-items:center;justify-content:flex-end;gap:10px;">
           <template v-if="store.testResult&&store.lastTestId===(store.editing.id||'_new')">
-            <span v-if="store.testResult.status==='success'" style="font-size:12px;color:#065f46;">✅ 通过 · {{store.testResult.duration_ms}}ms</span>
-            <span v-else style="font-size:12px;color:#991b1b;">❌ {{store.testResult.error||'连接失败'}}</span>
+            <span v-if="store.testResult.status==='success'" style="font-size:12px;color:var(--c-fg-green);">✅ 通过 · {{store.testResult.duration_ms}}ms</span>
+            <span v-else style="font-size:12px;color:var(--c-fg-red);">❌ {{store.testResult.error||'连接失败'}}</span>
           </template>
-          <button class="btn btn-sm" @click="testEditing" :disabled="store.testing" style="border:1px solid #3b82f6;background:#fff;display:flex;align-items:center;gap:6px;color:#3b82f6;"><span v-html="app.icons.zap" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;"></span>{{store.testing?'连接中':'测试连接'}}<span v-if="store.testing" class="model-spinner"></span></button>
+          <button class="btn btn-sm" @click="testEditing" :disabled="store.testing" style="border:1px solid #3b82f6;background:var(--c-surface);display:flex;align-items:center;gap:6px;color:var(--c-fg-blue);"><span v-html="app.icons.zap" style="width:13px;height:13px;display:inline-flex;align-items:center;flex-shrink:0;"></span>{{store.testing?'连接中':'测试连接'}}<span v-if="store.testing" class="model-spinner"></span></button>
         </div>
       </div>
       <!-- 模型参数区 -->
-      <div style="padding:16px 24px;background:#f3f4f6;border-left:4px solid #8b5cf6;">
-        <div style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:#8b5cf6;margin-bottom:14px;"><span v-html="app.icons.settings" style="width:14px;height:14px;display:inline-flex;"></span>模型参数</div>
+      <div style="padding:16px 24px;background:var(--c-surface-alt);border-left:4px solid #8b5cf6;">
+        <div style="display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:var(--c-fg-purple);margin-bottom:14px;"><span v-html="app.icons.settings" style="width:14px;height:14px;display:inline-flex;"></span>模型参数</div>
         <div class="form-row"><div class="form-group"><label class="form-label">模型名称</label><input class="form-input" v-model="store.editing.model_name" :placeholder="store.editing.mode==='anthropic'?'claude-sonnet-5':'deepseek-chat'"></div><div class="form-group"><label class="form-label">超时 (s)</label><input class="form-input" type="number" v-model.number="store.editing.timeout" style="width:120px;"><div style="font-size:10px;color:var(--c-text-muted);margin-top:3px;">建议 30-120s</div></div></div>
         <div class="form-group">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
@@ -112,8 +112,8 @@
             </div>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px;font-size:11px;">
-            <span style="display:flex;align-items:center;gap:4px;color:#3b82f6;">精确·稳定</span>
-            <span style="display:flex;align-items:center;gap:4px;color:#8b5cf6;">创意·发散</span>
+            <span style="display:flex;align-items:center;gap:4px;color:var(--c-fg-blue);">精确·稳定</span>
+            <span style="display:flex;align-items:center;gap:4px;color:var(--c-fg-purple);">创意·发散</span>
           </div>
           <div style="font-size:10px;color:var(--c-text-muted);margin-top:2px;">较低值输出更确定，较高值更有创造性</div>
         </div>
@@ -168,7 +168,7 @@ function fmtUpdated(ts){if(!ts)return'';const d=ts.slice(0,10);const t=ts.slice(
 </script>
 <style scoped>
 .test-status{margin-top:8px;padding:6px 10px;border-radius:6px;font-size:12px}
-.test-status.success{background:#ecfdf5;color:#059669}.test-status.failed{background:#fef2f2;color:#dc2626}
+.test-status.success{background:var(--c-soft-green);color:var(--c-fg-green)}.test-status.failed{background:var(--c-soft-red);color:var(--c-fg-red)}
 @keyframes expandIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}
 .model-spinner{display:inline-block;width:12px;height:12px;border:2px solid var(--c-border);border-top-color:var(--c-accent);border-radius:50%;animation:spin .7s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}

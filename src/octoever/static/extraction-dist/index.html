@@ -1,14 +1,18 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
+  <!-- 主题引导：必须在任何样式表之前执行，否则深色用户会先闪一帧浅色。
+       口径与 frontend-crawl / frontend-agent 一致（都只读 localStorage，本页不自带切换按钮，
+       主题从主门户切换后跨页生效）。🔴 键名 `nl2sql-theme` 是主门户写的那一个，别改名。 -->
+  <script>document.documentElement.setAttribute('data-theme', localStorage.getItem('nl2sql-theme')||'light')</script>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>智能提取 - OctoEver</title>
   <link rel="icon" type="image/png" sizes="16x16" href="/img/octopus_logo_red_16.png?v={{CACHE_VER}}" />
   <link rel="icon" type="image/png" sizes="32x32" href="/img/octopus_logo_red_32.png?v={{CACHE_VER}}" />
   <link rel="stylesheet" href="/css/extraction.css?v={{CACHE_VER}}" />
-  <script type="module" crossorigin src="/extraction-dist/js/index.fKD_49UM.js"></script>
-  <link rel="stylesheet" crossorigin href="/extraction-dist/css/index.DgQD2zVy.css">
+  <script type="module" crossorigin src="/extraction-dist/js/index.DPGKYNR8.js"></script>
+  <link rel="stylesheet" crossorigin href="/extraction-dist/css/index.CYHxoa4g.css">
 </head>
 <body>
   <div id="app"></div>
