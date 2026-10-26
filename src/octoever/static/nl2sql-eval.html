@@ -93,7 +93,7 @@ textarea.sql-edit:focus { outline:none; border-color:var(--primary); box-shadow:
 .actions .spacer { flex:1; }
 .btn { border-radius:var(--r-md); padding:8px 18px; font-size:13px; cursor:pointer; border:1px solid var(--border); background:var(--surface); color:var(--text); }
 .btn:hover { border-color:var(--primary); }
-.btn-primary { background:var(--primary); border-color:var(--primary); color:#fff; font-weight:600; }
+.btn-primary { background:var(--primary); border-color:var(--primary); color:var(--on-primary); font-weight:600; }
 .btn-primary:hover { filter:brightness(1.06); }
 .btn:disabled { opacity:.5; cursor:not-allowed; }
 .btn-ghost { color:var(--text-muted); }
@@ -145,6 +145,14 @@ textarea.sql-edit:focus { outline:none; border-color:var(--primary); box-shadow:
   main { flex-direction:column; padding:10px; }
   .q-col { width:auto; max-height:42vh; }
 }
+/* 深色：红/绿提示色是往白底上压的取法（#ef4444 3.31:1、#0f9f74 3.4:1），深色下提亮一档。
+   ⚠️ 只动**字色**：底色本来就是半透明同色相，两个主题都成立。 */
+[data-theme="dark"] .badge.failed,
+[data-theme="dark"] .banner.failed,
+[data-theme="dark"] .btn-danger,
+[data-theme="dark"] .toast.err { color:#f87171 }
+[data-theme="dark"] .banner.ok,
+[data-theme="dark"] .badge.ok { color:#34d399 }
 </style>
 </head>
 <body>

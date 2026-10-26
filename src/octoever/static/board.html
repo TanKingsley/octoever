@@ -268,6 +268,9 @@
 [data-theme="dark"] .gallery-tile .tile-vis.vis-role { background:rgba(217,119,6,.18); color:#fbbf24; }
 [data-theme="dark"] .gallery-tile .tile-vis.vis-private { background:rgba(147,51,234,.16); color:#c084fc; }
 [data-theme="dark"] .gallery-tile .tile-status.st-pub { background:rgba(15,23,42,.72); }
+/* 删除键悬停：浅色那版是「浅粉底 + 深红字」，深色下会是一块亮粉补丁（字也偏暗）⇒ 底变暗、字提亮 */
+[data-theme="dark"] .board-card .card-ft button.del:hover,
+[data-theme="dark"] .gallery-tile .tile-hover button.del:hover { background:rgba(239,68,68,.18); color:#f1a1a1; border-color:#f1a1a1; }
 /* Toast —— 外观已收进 /css/toast.css 的 `.toast-item` + `.corner-br`，本页不再自定义。
    ⚠️ 这四行原来是**本地复制的第三份**（注释里自己写着「抄自 spaces.html:51-53」）。
    当时抄的理由（app.css 的 `.toast` 没有 position、提示条会被塞进文档流尾部看不见）

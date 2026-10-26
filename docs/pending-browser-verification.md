@@ -1,4 +1,37 @@
 
+325. 🆕 **深色体检第二轮：用户中心 / 门户主色底 / 爬虫主色底 / 三个小页（2026-10-27 已改）**：
+    ① **`user.html` 此前一条 `[data-theme="dark"]` 都没有**（它读主题、也吃 app.css 令牌，但 56 处颜色全写死）：
+       最要命是**纯文字的角色色**（`.role-color-*`，角色下拉项 + 角色统计行）—— `#0c4a6e` 压 `#132238`
+       只有 **1.69:1**、`#1e40af` 1.83、`#5b21b6` 1.78，深色下基本看不见。现换同色相亮档（#67e8f9 / #93c5fd /
+       #c084fc，均 ≥5.2:1）；`.badge-*` / `.role-picker-btn.badge-*` / `.audit-login|query` / `.cm-warn-note` /
+       `.cm-qps` / `.footer-logout:hover` 一并「底变深、字提亮」。
+       ⛔ `.qr-box{background:#fff}`（二维码必须白底）与开关小白点**不动**。
+    ② **六个语义 token 从来没定义**：`app.js` 全写成 `var(--warning-text,#92400e)`，而 app.css 里
+       `--warning-text / --warning-bg / --danger-bg / --danger-text / --danger-light / --success-light`
+       **一个都没有** ⇒ 深色下悄悄回落成浅色值（`--warning-text` #92400e = **2.25:1**、`--warning-bg`
+       #fef3c7 = 一块亮黄）。现两套主题都补上；`--bg-soft`（user.html 三处）也补了。
+       与 `--text-dim` 是同一个坑：**未定义的 token 不报错，只是用错的颜色**。
+    ③ **白字压在提亮后的主色上**：门户深色 `--primary`=#4da8ff，`background:var(--primary);color:#fff`
+       共 **22 条规则**（主按钮 / 用户气泡 / 左栏选中 / 发送键 / 分段按钮…）⇒ **2.51:1**。
+       新增 `--on-primary`（浅 #fff / 深 #0c1929，7.05:1），22 条全换；发送键那个白箭头与
+       `.kb-picker-opt.active` 的白图标一并换。爬虫同病：深色 `--c-accent`=#93a5fb，**10 条**规则白字
+       只有 2.33:1 ⇒ 改走 `var(--c-on-accent)`；`.wb-btn-primary`（深色 `--c-primary`=#7b73f5，白字 3.74:1）
+       同改。**浅色模式值未变**（`--on-primary` 浅色就是 #fff）。
+    ④ 小项：`board.html` 删除键 hover 的浅粉底加深色覆盖（`.card-ft` + `.gallery-tile` 两处）；
+       `nl2sql-eval.html` 红/绿提示字提亮（#ef4444→#f87171、#0f9f74→#34d399）；`login.html` 备案号换 token；
+       `app.css` 里 `.doc-error` 的提示气泡原是 `background:var(--text);color:#fff`（深色下 `--text` 是浅灰
+       ⇒ 白字消失），改 `color:var(--bg)`，与 `.sb-tip` 同口径。
+    必须人工过：
+    ① 深色进「用户中心」：成员/邀请里点开**角色下拉**，五个角色名**都看得清**（原先几乎与背景同色）；
+       角色统计行同理；角色徽章与审计徽章是深底亮字（⛔ 不是一块块浅色补丁）；
+    ② 深色下门户主按钮 / 用户消息气泡 / 左栏选中项 / 发送键：字与图标是**深色**、读得清；
+       悬停（`brightness(1.1)`）不发灰；**浅色下这些按钮与改前逐像素一致**；
+    ③ 深色下爬虫的激活药丸/步骤序号/模板芯片、`.wb-btn-primary` 同样是深字；
+    ④ 深色下语料库角标（`--warning-bg`）、治理提示（`--warning-text`）是深底亮黄，⛔ 不是亮黄块；
+    ⑤ `.doc-error` 悬停气泡在深色下字是深的；
+    ⑥ `board.html` 深色删除键悬停不是亮粉块；`nl2sql-eval` 失败/通过徽章在深色下可读；
+       登录页备案号在深色下不是一根看不见的灰线。
+
 324. 🆕 **深色底统一到门户深蓝（2026-10-27 已改，用户当场报「调度发黑、其他偏蓝」）**：
     全仓原本有**三套互不相干的暗色**：门户 `app.css` 海军蓝（`#0c1929 / #132238 / #152640`）、
     `agent.css` 与 `extraction.css` 中性近黑（`#0f1117 / #1a1d27 / #22262f`）、爬虫 `#app` 靛蓝玻璃画布。

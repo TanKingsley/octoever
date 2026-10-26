@@ -175,7 +175,7 @@ body .tag::before{content:none}
 .freq-chip{padding:3px 10px;border:1px solid var(--c-border);border-radius:999px;background:transparent;
   font-size:12px;color:var(--c-text-secondary);cursor:pointer;transition:background .15s,color .15s,border-color .15s}
 .freq-chip:hover{border-color:var(--c-accent);color:var(--c-accent)}
-.freq-chip.active{background:var(--c-accent);border-color:var(--c-accent);color:#fff}
+.freq-chip.active{background:var(--c-accent);border-color:var(--c-accent);color:var(--c-on-accent)}
 
 /* ── 主区 ── */
 .sec{margin-bottom:30px}
@@ -447,18 +447,18 @@ td .zero{color:var(--c-warning);font-weight:600}
 .step:hover{color:var(--c-accent);background:rgba(79,110,247,.07)}
 .step .step-num{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;background:var(--c-border);color:var(--c-text-muted);font-size:10px;font-weight:700;flex-shrink:0}
 .step.active{background:var(--c-accent-light);border-color:var(--c-accent);color:var(--c-accent)}
-.step.active .step-num{background:var(--c-accent);color:#fff}
+.step.active .step-num{background:var(--c-accent);color:var(--c-on-accent)}
 /* ── 两级界面（E3 / gaps doc A）：简单/高级模式切换 + 自动识别 ── */
 .mode-bar{display:flex;align-items:center;gap:12px;padding:8px 18px;border-bottom:1px solid var(--c-border);background:var(--c-surface-alt);flex-wrap:wrap}
 .mode-seg{display:inline-flex;padding:2px;background:var(--c-surface);border:1px solid var(--c-border);border-radius:9px;flex-shrink:0}
 .mode-pill{padding:4px 12px;border:none;background:transparent;border-radius:7px;cursor:pointer;font-size:12px;color:var(--c-text-secondary);transition:background .15s,color .15s}
 .mode-pill:hover{color:var(--c-accent)}
-.mode-pill.active{background:var(--c-accent);color:#fff}
+.mode-pill.active{background:var(--c-accent);color:var(--c-on-accent)}
 /* 输出「写入目标」迷你分段（平台数据源 ↔ 自定义连接）：同 mode-pill 配色，小一号 */
 .out-target-seg{display:inline-flex;padding:2px;background:var(--c-surface);border:1px solid var(--c-border);border-radius:8px;flex-shrink:0}
 .out-target-pill{padding:3px 11px;border:none;background:transparent;border-radius:6px;cursor:pointer;font-size:11.5px;color:var(--c-text-secondary);transition:background .15s,color .15s}
 .out-target-pill:hover{color:var(--c-accent)}
-.out-target-pill.active{background:var(--c-accent);color:#fff}
+.out-target-pill.active{background:var(--c-accent);color:var(--c-on-accent)}
 /* 自定义连接 host+port 同行两列（MySQL/PostgreSQL） */
 .conn-cols{display:grid;grid-template-columns:minmax(0,1fr) 110px;gap:10px;align-items:end}
 /* 自定义连接「测试连接」按钮 + 内联结果（crawl.css 作用域 .conn-*） */
@@ -483,7 +483,7 @@ td .zero{color:var(--c-warning);font-weight:600}
 .form-card{margin:14px 0;border:1px solid var(--c-border);border-radius:12px;background:var(--c-surface);overflow:hidden;scroll-margin-top:6px}
 .form-card:first-child{margin-top:2px}
 .form-card-head{display:flex;align-items:center;gap:8px;padding:11px 14px;background:var(--c-surface-alt);border-bottom:1px solid var(--c-border)}
-.form-card-head .num{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:6px;background:var(--c-accent);color:#fff;font-size:11px;font-weight:700;flex-shrink:0}
+.form-card-head .num{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:6px;background:var(--c-accent);color:var(--c-on-accent);font-size:11px;font-weight:700;flex-shrink:0}
 .form-card-head b{font-size:13px;letter-spacing:-0.2px;display:flex;align-items:center;flex-wrap:wrap}
 .form-card-head .sens-tag{margin-left:6px}
 .form-card-body{padding:14px 14px 2px}
@@ -568,7 +568,7 @@ td .zero{color:var(--c-warning);font-weight:600}
 .tpl-filters{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}         /* 分类筛选 chip：替代按分类分节（目录稀疏时免出半空行） */
 .tpl-chip{padding:3px 11px;border:1px solid var(--c-border);border-radius:999px;background:transparent;font-size:12px;color:var(--c-text-secondary);cursor:pointer;display:inline-flex;align-items:center;gap:5px;transition:background .15s,color .15s,border-color .15s}
 .tpl-chip:hover{border-color:var(--c-accent);color:var(--c-accent)}
-.tpl-chip.active{background:var(--c-accent);border-color:var(--c-accent);color:#fff}
+.tpl-chip.active{background:var(--c-accent);border-color:var(--c-accent);color:var(--c-on-accent)}
 .tpl-chip .n{font-size:10.5px;font-variant-numeric:tabular-nums;opacity:.65}
 .tpl-chip.active .n{opacity:.85}
 .tpl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
@@ -715,7 +715,7 @@ td .zero{color:var(--c-warning);font-weight:600}
 .wb-head h2{font-size:20px;font-weight:700;color:var(--wb-title);margin:0 0 2px;letter-spacing:-.5px} /* 对齐全局 .main-header h2 */
 .wb-head .sub{font-size:12px;color:var(--wb-muted);margin:0} /* 对齐全局 .main-header p */
 .wb-head-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.wb-btn-primary{background:var(--c-primary);border:1px solid var(--c-primary);color:#fff}
+.wb-btn-primary{background:var(--c-primary);border:1px solid var(--c-primary);color:var(--c-on-accent)}  /* 深色 --c-primary 提亮成 #7b73f5 ⇒ 白字只剩 3.74:1，深字有 5.04:1 */
 .wb-btn-primary:hover{background:var(--c-primary-hover);border-color:var(--c-primary-hover);opacity:1}
 .wb-btn-primary:disabled{opacity:.55;cursor:not-allowed}
 .wb-btn-ghost{background:var(--wb-glass);border:1px solid var(--c-border);color:var(--wb-body)}
@@ -1060,7 +1060,7 @@ td .zero{color:var(--c-warning);font-weight:600}
   font-family:inherit;transition:background .15s,color .15s}
 .ds-view-toggle button svg{width:13px;height:13px}
 .ds-view-toggle button:not(.active):hover{color:var(--c-accent);background:var(--c-accent-light)}
-.ds-view-toggle button.active{background:var(--c-accent);color:#fff}
+.ds-view-toggle button.active{background:var(--c-accent);color:var(--c-on-accent)}
 
 /* ── 文件夹视图（v0.62）── 站点一多平铺卡片就糊成一片：按业务分类分成「文件夹」。
    形态**逐级进入**：根级只有文件夹卡（搜索/筛选在这里是筛文件夹，不摊平站点）；
@@ -1317,7 +1317,7 @@ td .zero{color:var(--c-warning);font-weight:600}
 .preset-row{display:flex;align-items:flex-start;gap:10px;padding:12px 14px;
   background:var(--c-surface-alt);border:1px solid var(--c-border);border-radius:11px;position:relative}
 .preset-row-idx{flex-shrink:0;width:24px;height:24px;border-radius:50%;
-  background:var(--c-accent);color:#fff;font-size:11px;font-weight:700;
+  background:var(--c-accent);color:var(--c-on-accent);font-size:11px;font-weight:700;
   display:flex;align-items:center;justify-content:center;margin-top:2px}
 .preset-fields{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:10px 14px;min-width:0}
 .preset-fields .form-group{margin-bottom:0}
@@ -1406,7 +1406,7 @@ td .zero{color:var(--c-warning);font-weight:600}
 .quick-mode-seg{display:inline-flex;margin-left:auto;flex-shrink:0;gap:2px;padding:2px;background:var(--c-surface);border:1px solid var(--c-border);border-radius:8px}
 .quick-mode-pill{border:none;background:transparent;padding:3px 10px;font-size:11px;line-height:1.5;border-radius:6px;color:var(--c-text-secondary);cursor:pointer;transition:background .15s,color .15s}
 .quick-mode-pill:hover{color:var(--c-accent)}
-.quick-mode-pill.active{background:var(--c-accent);color:#fff}
+.quick-mode-pill.active{background:var(--c-accent);color:var(--c-on-accent)}
 .quick-multi-bar{display:flex;align-items:center;gap:10px;margin:2px 0 10px;font-size:12px;color:var(--c-text-secondary);flex-wrap:wrap;min-height:22px}
 .quick-multi-bar .qm-n{color:var(--c-accent);font-weight:700}
 .quick-multi-bar .spacer{flex:1}
@@ -1721,7 +1721,7 @@ td .zero{color:var(--c-warning);font-weight:600}
 .pd-seg button{display:inline-flex;align-items:center;gap:4px;padding:5px 12px;font-size:12px;
   color:var(--c-text-secondary);background:transparent;border:none;cursor:pointer;transition:background .15s,color .15s}
 .pd-seg button:hover{color:var(--c-accent)}
-.pd-seg button.active{background:var(--c-accent);color:#fff;font-weight:600}
+.pd-seg button.active{background:var(--c-accent);color:var(--c-on-accent);font-weight:600}
 /* 状态信号灯：灰=待抓取/过期 · 黄=运行中(闪烁) · 绿=成功 · 红=失败 —— 不显示文字状态，悬停看 lampTitle */
 .pd-lamp{flex:none;display:inline-block;width:10px;height:10px;border-radius:50%;
   background:var(--c-slate);box-shadow:0 0 0 3px color-mix(in srgb,var(--c-slate) 18%,transparent)}
