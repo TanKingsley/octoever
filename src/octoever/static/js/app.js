@@ -2976,7 +2976,11 @@ app.component('semantic-modal', {
         <span style="margin-left:auto;font-size:10px;color:var(--text-dim)">只报告，不影响发布</span>
         <button @click="lintOpen=false" style="border:none;background:none;color:var(--text-dim);cursor:pointer;font-size:13px">✕</button>
       </div>
-      <div v-if="!lint.total" style="padding:12px;color:var(--text-dim)">没有发现口径问题</div>
+      <!-- 🔴 扫不到 ≠ 没问题：没扫到数据源时把范围说出来（与标注体检同一纪律） -->
+      <div v-if="lint.scan && (!lint.scan.tables || (lint.scan.failures || []).length)" style="padding:6px 10px;border-bottom:1px solid var(--border);color:#b45309">
+        扫描范围：共 {{ lint.scan.tables }} 张表<template v-if="(lint.scan.failures || []).length">；{{ lint.scan.failures.length }} 个数据源没扫到（{{ lint.scan.failures.map(f => f.datasource + '：' + f.reason).join('；') }}）—— 那部分不算「没问题」</template><template v-else>；悬挂引用一条都没查成</template>
+      </div>
+      <div v-if="!lint.total" style="padding:12px;color:var(--text-dim)">{{ (lint.scan && !lint.scan.tables) ? '只跑了缺字段那几项检查（没扫到表结构）' : '没有发现口径问题' }}</div>
       <div v-else style="max-height:180px;overflow-y:auto">
         <div v-for="(i,idx) in lint.items" :key="idx" style="display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border)">
           <span :style="{flexShrink:0,fontSize:'9px',padding:'1px 6px',borderRadius:'10px',background:i.level==='error'?'var(--danger-bg,#fee2e2)':'var(--warning-bg,#fef3c7)',color:i.level==='error'?'var(--danger-text,#991b1b)':'var(--warning-text,#92400e)'}">{{ i.level==='error'?'错误':'提示' }}</span>
@@ -3380,6 +3384,9 @@ app.component('ds-catalog-modal', {
   props: ['open', 'ds'], emits: ['close'],
   data() { return { dbName:'', dbList:[], tables:[], refs:{}, selected:'', search:'',
     loading:false, error:'', cachedAt:'', elapsedMs:0, truncated:false, totalTables:0,
+    /* 刷新时的表/列增删（O-10#5）。null = 没刷新 / 没有基线 / 没有变化 ——
+       三种情况界面上都是「不显示这一块」，但只有第二种是「没法比」，别在文案里混。 */
+    schemaChanges:null,
     scopeLimited:false, scopeSize:null,
     // 字段标注（P0-4）：editing = 正在编辑的**列名**（所属表取 cur）；空串 = 收起
     editing:'', annSaving:false, annError:'',
@@ -3549,6 +3556,8 @@ app.component('ds-catalog-modal', {
           this.refs = d.refs || {};
           this.cachedAt = d.cached_at || '';
           this.elapsedMs = d.elapsed_ms || 0;
+          // 只有「刷新」这一趟才有基线可比；普通打开不带这个字段
+          this.schemaChanges = refresh ? (d.schema_changes || null) : null;
           this.truncated = !!d.truncated;
           this.totalTables = d.total_tables || 0;
           this.scopeLimited = !!d.scope_limited;
@@ -3791,8 +3800,10 @@ app.component('ds-catalog-modal', {
           this.annLint = { total: 0, items: [], error: (d && d.detail) || ('HTTP ' + r.status) };
           return;
         }
-        this.annLint = { total: d.total || 0, items: (d.items || []).slice(0, 20), error: '' };
-      } catch(e) { this.annLint = { total: 0, items: [], error: e.message }; }
+        // `scan` = 这次扫了哪些库、哪些没扫到。🔴 `tables === 0` 时「没有发现问题」是假话
+        this.annLint = { total: d.total || 0, items: (d.items || []).slice(0, 20), error: '',
+                         scan: d.scan || null };
+      } catch(e) { this.annLint = { total: 0, items: [], error: e.message, scan: null }; }
     },
     /* `clear=true` ⇒ 三个字段全空 ⇒ 后端**删除**该列标注（⛔ 留一条空记录） */
     async saveAnn(clear) {
@@ -4139,6 +4150,18 @@ app.component('ds-catalog-modal', {
       <input ref="annFile" type="file" accept=".csv,text/csv" style="display:none" @change="onImportFile">
     </div>
     <div v-if="annImportMsg" style="margin:8px 0 0;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text-muted);font-size:11px;flex-shrink:0">{{ annImportMsg }}</div>
+    <!-- 刷新后的表/列增删（O-10#5）。只在「刷新且有变化」时出现；页内提示，⛔ 不用 toast -->
+    <div v-if="schemaChanges" style="margin:8px 0 0;padding:8px 10px;border:1px solid #d97706;border-radius:6px;background:rgba(217,119,6,.08);font-size:11px;flex-shrink:0;display:flex;align-items:flex-start;gap:8px">
+      <span style="flex:1;color:var(--text)">
+        <strong>表结构有变化</strong>（本次刷新与上次内省相比）：
+        <template v-if="schemaChanges.added_tables.length">新增表 {{ schemaChanges.added_tables.join('、') }}；</template>
+        <template v-if="schemaChanges.removed_tables.length">消失的表 {{ schemaChanges.removed_tables.join('、') }}；</template>
+        <template v-for="(cols, t) in schemaChanges.added_columns" :key="'a'+t"><span>{{ t }} 新增字段 {{ cols.join('、') }}；</span></template>
+        <template v-for="(cols, t) in schemaChanges.removed_columns" :key="'r'+t"><span>{{ t }} 少了字段 {{ cols.join('、') }}；</span></template>
+        <span style="color:var(--text-dim)">语义层与字段标注里引用这些表/字段的地方会显示在「体检」里。</span>
+      </span>
+      <button class="modal-close" @click="schemaChanges=null" title="收起">✕</button>
+    </div>
     <!-- 资产台账：页内提示（⛔ 不用 toast）。失败与成功分开呈现，失败常驻到下次操作 -->
     <div v-if="(assetMsg || assetError) && !assetEditing" style="margin:8px 0 0;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);font-size:11px;flex-shrink:0;display:flex;align-items:center;gap:8px">
       <span style="flex:1" :style="assetError ? {color:'#dc2626'} : {color:'var(--text-muted)'}">{{ assetError || assetMsg }}</span>
@@ -4152,7 +4175,11 @@ app.component('ds-catalog-modal', {
         <span style="color:var(--text-dim);flex:1">只报告，不影响保存</span>
         <button class="modal-close" @click="annLint=null" title="收起">✕</button>
       </div>
-      <div v-for="(it,i) in annLint.items" :key="i" style="margin-top:4px;color:var(--text-muted)">{{ it.table }}.{{ it.column }} — {{ it.message }}</div>
+      <!-- 🔴 扫描范围必须露出来：0 张表和「扫过了没问题」长得一样 -->
+      <div v-if="annLint.scan && (!annLint.scan.tables || annLint.scan.failures.length)" style="margin-top:4px;color:#b45309">
+        扫描范围：共 {{ annLint.scan.tables }} 张表<template v-if="annLint.scan.failures.length">；{{ annLint.scan.failures.length }} 个数据源没扫到（{{ annLint.scan.failures.map(f => f.datasource + '：' + f.reason).join('；') }}）—— 那部分不算「没问题」</template><template v-else>；悬挂引用一条都没查成（扫描结果为空）</template>
+      </div>
+      <div v-for="(it,i) in annLint.items" :key="i" style="margin-top:4px;color:var(--text-muted)">{{ it.table }}{{ it.column ? '.' + it.column : '' }} — {{ it.message }}</div>
     </div>
     <!-- 列级权限（批 1-6）：规则总览。🔴 这里配的是**列可见性**（列消失），不是值脱敏 -->
     <div v-if="aclOverview" style="margin:8px 0 0;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:11px;flex-shrink:0;max-height:34vh;overflow-y:auto">

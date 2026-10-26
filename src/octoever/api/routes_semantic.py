@@ -183,11 +183,21 @@ async def metric_lint(request: Request):
         items.append({"id": "", "name": who, "code": "dup_code", "level": "warn",
                       "message": f"编号 {group['code']} 被多条占用：{who}"})
 
+    # ---- 悬挂引用（O-10#3）：配置指向已删表 / 已删列 ----
+    # ⚠️ 必须把「扫了什么、哪些没扫到」一起回：0 张表和「扫过了没问题」在界面上长得一样。
+    import asyncio
+
+    from ..semantic.dangling import check_semantic, collect_schema
+
+    schema, failures = await asyncio.to_thread(collect_schema, tenant)
+    items.extend(check_semantic(store, schema))
+
     return {
         "items": items,
         "total": len(items),
         "errors": sum(1 for i in items if i["level"] == "error"),
         "warnings": sum(1 for i in items if i["level"] == "warn"),
+        "scan": {"tables": len(schema), "failures": failures},
     }
 
 

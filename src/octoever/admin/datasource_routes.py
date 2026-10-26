@@ -161,6 +161,52 @@ def _introspect_tables(tenant_id: str, ds_id: str, db_name: str, refresh: bool):
     return list(tables), getattr(conn, "_schema_cache_wall_at", "") or ""
 
 
+def _cached_tables(tenant_id: str, ds_id: str, db_name: str):
+    """刷新前读一次**已经在缓存里**的表清单，⛔ 不触发任何内省。
+
+    🔴 不能改成 `_introspect_tables(..., refresh=False)`：冷缓存下那次读会**自己内省
+    一遍并写上时间戳**，拿它当基线 ⇒ 刷新前后是同一份数据却被比成「每张表都是新加的」。
+    只有缓存本来就在、且没过期时才算基线；否则返回 None（= 这次没得比）。
+    """
+    import time
+
+    from ..api.deps import get_connector
+
+    conn = get_connector(tenant_id, ds_id, db_name)
+    cache = getattr(conn, "_schema_cache", None)
+    at = getattr(conn, "_schema_cache_at", 0.0) or 0.0
+    ttl = getattr(conn, "_schema_cache_ttl", 0.0) or 0.0
+    if cache is None or time.monotonic() - at >= ttl:
+        return None
+    return list(cache)
+
+
+def _schema_diff(before: list, after: list) -> dict | None:
+    """刷新前后表/列集合的差（O-10#5）。没有变化 ⇒ None。
+
+    ⚠️ 只报**集合增删**，不报类型/注释变化 —— 后者内省口径不稳定，报出来全是噪音。
+    """
+    def index(tables):
+        out = {}
+        for t in tables or ():
+            name = str(getattr(t, "name", "") or "").strip().lower()
+            if not name:
+                continue
+            out[name] = {str(c.get("name") or "").strip().lower()
+                         for c in (getattr(t, "columns", None) or ())}
+        return out
+
+    old, new = index(before), index(after)
+    added_tables = sorted(set(new) - set(old))
+    removed_tables = sorted(set(old) - set(new))
+    added_columns = {k: sorted(new[k] - old[k]) for k in new if k in old and new[k] - old[k]}
+    removed_columns = {k: sorted(old[k] - new[k]) for k in old if k in new and old[k] - new[k]}
+    if not (added_tables or removed_tables or added_columns or removed_columns):
+        return None
+    return {"added_tables": added_tables, "removed_tables": removed_tables,
+            "added_columns": added_columns, "removed_columns": removed_columns}
+
+
 @router.get("/{ds_id}/catalog")
 async def get_datasource_catalog(ds_id: str, request: Request,
                                  db_name: str | None = None, refresh: int = 0):
@@ -188,6 +234,14 @@ async def get_datasource_catalog(ds_id: str, request: Request,
     scope = store.get_table_scope(tenant_id, ds_id, db)
 
     t0 = time.perf_counter()
+    # 刷新时先取「刷新前」的快照（走缓存）—— 只有**真的存在缓存**才算基线，
+    # 否则首次加载会被读成「所有表都是新加的」。
+    baseline = None
+    if refresh:
+        try:
+            baseline = await asyncio.to_thread(_cached_tables, tenant_id, ds_id, db)
+        except Exception:  # noqa: BLE001 基线取不到 ⇒ 只影响「这次没得比」，不影响本次内省
+            baseline = None
     try:
         tables, cached_at = await asyncio.wait_for(
             asyncio.to_thread(_introspect_tables, tenant_id, ds_id, db, bool(refresh)),
@@ -295,6 +349,9 @@ async def get_datasource_catalog(ds_id: str, request: Request,
         "scope_size": len(scope) if scope is not None else None,
         "tables": out_tables,
         "refs": out_refs,
+        # 刷新时的表/列增删（O-10#5）：None = 没刷新 / 没有基线 / 没有变化。
+        # ⚠️ 别把 None 说成「没有变化」——前端只在 refresh=1 时读它。
+        "schema_changes": (_schema_diff(baseline, tables) if baseline is not None else None),
     }
 
 

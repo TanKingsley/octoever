@@ -74,10 +74,24 @@ async def set_annotation(request: Request):
 
 @router.get("/lint")
 async def lint_annotations(request: Request):
-    """标注体检：只报告，**⛔ 不阻断保存**（与 `GET /semantic/lint` 同一纪律）。"""
+    """标注体检：只报告，**⛔ 不阻断保存**（与 `GET /semantic/lint` 同一纪律）。
+
+    O-10#3 起多一类**悬挂引用**：标注指向的表/列在当前表结构里不存在。这类仍会
+    照旧拼进提示词 —— 模型一直读到「一个不存在的字段的业务含义」。
+    ⚠️ `scan.failures` 必须给：没扫到的数据源不能算「没问题」。
+    """
     require_permission(request, "masking_config")
-    items = get_annotations_store(get_tenant(request)).lint()
-    return {"items": items, "total": len(items)}
+    import asyncio
+
+    from ..semantic.dangling import check_annotations, collect_schema
+    from ..utils.column_annotations import lint_annotations as _lint
+
+    tenant = get_tenant(request)
+    cfg = get_annotations_store(tenant).get_all()
+    schema, failures = await asyncio.to_thread(collect_schema, tenant)
+    items = _lint(cfg) + check_annotations(cfg, schema)
+    return {"items": items, "total": len(items),
+            "scan": {"tables": len(schema), "failures": failures}}
 
 
 @router.get("/export")

@@ -199,6 +199,28 @@ class TestCatalogRoutes:
         client.get(url, params={"db_name": "x.db", "refresh": 1})
         assert patch_catalog["refresh"] == [False, True]
 
+    def test_refresh_reports_schema_changes(self, client, patch_catalog, monkeypatch):
+        """O-10#5：刷新时把表/列增删报出来；**没有基线 ⇒ null**（⛔ 不谎报「无变化」）。"""
+        import octoever.admin.datasource_routes as dr
+
+        _seed_tenant()
+        ds = _seed_datasource({"name": "S", "db_type": "sqlite", "db_name": "x.db"})
+        url = f"/api/v1/admin/datasources/{ds['id']}/catalog"
+
+        monkeypatch.setattr(dr, "_cached_tables", lambda *a: None)
+        body = client.get(url, params={"db_name": "x.db", "refresh": 1}).json()
+        assert body["schema_changes"] is None
+
+        monkeypatch.setattr(dr, "_cached_tables",
+                            lambda *a: _tables("orders", "users", "legacy_t"))
+        body = client.get(url, params={"db_name": "x.db", "refresh": 1}).json()
+        assert body["schema_changes"]["removed_tables"] == ["legacy_t"]
+        assert body["schema_changes"]["added_tables"] == []
+
+        # 非刷新请求一律 null（否则界面会把一份旧差集当成「刚刚变化」）
+        body = client.get(url, params={"db_name": "x.db"}).json()
+        assert body["schema_changes"] is None
+
     def test_truncated(self, client, patch_catalog, monkeypatch):
         import octoever.admin.datasource_routes as dr
 
