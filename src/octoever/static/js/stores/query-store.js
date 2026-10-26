@@ -787,7 +787,8 @@ var QueryStore = reactive({
               }
               const names = evt.tables.map(t => t.table);
               // 顶部摘要要的是**数**，⛔ 不是从话术行里正则抠（话术会改措辞）
-              m.recall = { n: names.length, degraded: evt.status === 'degraded' };
+              // names 全量带上：面板要做「召回 vs SQL 实际使用」对照（日志话术只列前 6 张，⛔ 不能拿它当数据源）
+              m.recall = { n: names.length, degraded: evt.status === 'degraded', names: names };
               const shown = names.slice(0, 8).join('、') + (names.length > 8 ? ' …' : '');
               const tr = evt.trimmed || {};
               // 缺键 = 不知道，⛔ 不画成 0

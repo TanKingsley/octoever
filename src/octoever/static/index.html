@@ -41,7 +41,12 @@
 .think-resizer:hover,.think-resizer.active{background:color-mix(in srgb,var(--primary) 35%,transparent)}
 /* 顶部单行摘要：**吸顶**，滚到哪都看得见「这次推理成没成」。
    `top:-10px` 抵掉面板的 padding-top，否则吸顶后会留一条 10px 的缝、内容从缝里穿过去。 */
-.think-sum{position:sticky;top:-10px;z-index:2;margin:0 0 8px;padding:6px 10px;border-radius:6px;background:var(--surface);border:1px solid var(--border);color:var(--text-secondary);font-size:12px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.think-sum{position:sticky;top:-10px;z-index:2;margin:0 0 8px;padding:6px 10px;border-radius:6px;background:var(--surface);border:1px solid var(--border);color:var(--text-secondary);font-size:12px;line-height:1.5;display:flex;align-items:center;gap:8px}
+/* 摘要文本承担截断，右边的「联动 / 复制日志」**不许被压**（窄面板下先省略摘要） */
+.think-sum-txt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.think-act{flex-shrink:0;font-size:11px;padding:1px 6px;border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--text-secondary);cursor:pointer;white-space:nowrap}
+.think-act:hover{color:var(--primary);border-color:var(--primary)}
+.think-act.done{color:var(--success);border-color:var(--success)}
 /* 固定 5 张分组卡：前三张默认展开，理由/原始 Prompt 默认折叠 */
 .think-grp{border:1px solid var(--border);border-radius:6px;margin-bottom:8px;background:var(--surface)}
 .think-grp-head{display:flex;align-items:center;gap:6px;padding:7px 10px;cursor:pointer;user-select:none;border-radius:6px}
@@ -50,11 +55,14 @@
 /* 状态徽章 = 标题最前一格（用户 2026-10-26 指定）。做成带底色的小方块：
    emoji 自身的颜色不受 CSS 控制，光靠 color 在单色渲染/弱色屏上分不出 ✅⚠️❌，
    底色才是「一眼看过去哪组是红的」的判据。 */
-.think-badge{flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:4px;font-size:12px;line-height:1}
-.think-badge.b-ok{background:color-mix(in srgb,var(--success) 14%,transparent)}
-.think-badge.b-warn{background:color-mix(in srgb,var(--warning) 20%,transparent)}
-.think-badge.b-err{background:color-mix(in srgb,var(--danger) 16%,transparent)}
-.think-badge.b-none{background:var(--bg);color:var(--text-muted);opacity:.7}
+.think-badge{flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:4px;font-size:12px;line-height:1;color:var(--text-muted)}
+/* 图标本体是 icons.js 的 18px 细线 SVG（内联 style 写死宽高 ⇒ 只能 !important，与 .proc-tag 同一手法） */
+.think-badge svg{width:13px !important;height:13px !important}
+/* 颜色往 --text 里掺一点：13px、1.25px 描边的图形，纯 #f59e0b 在浅色底上对比度不够，看不清 */
+.think-badge.b-ok{background:color-mix(in srgb,var(--success) 14%,transparent);color:color-mix(in srgb,var(--success) 80%,var(--text))}
+.think-badge.b-warn{background:color-mix(in srgb,var(--warning) 20%,transparent);color:color-mix(in srgb,var(--warning) 75%,var(--text))}
+.think-badge.b-err{background:color-mix(in srgb,var(--danger) 16%,transparent);color:color-mix(in srgb,var(--danger) 85%,var(--text))}
+.think-badge.b-none{background:var(--bg);opacity:.7}
 .think-caret{flex-shrink:0;width:10px;text-align:center;color:var(--text-muted);font-size:11px}
 .think-grp-body{padding:2px 10px 8px;border-top:1px solid var(--border)}
 /* 🔴 选择器必须比下面那两条 `.result-think .proc-line` / `.proc-reasoning` **更具体**：
@@ -73,6 +81,24 @@
 .think-pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-all;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:8px;margin:0 0 6px;max-height:300px;overflow:auto;color:var(--text)}
 .think-err{font-size:11px;color:var(--danger);background:color-mix(in srgb,var(--danger) 8%,transparent);border-radius:4px;padding:4px 8px;margin:0 0 4px;word-break:break-all}
 .think-empty{font-size:11px;color:var(--text-muted);padding:4px 0 2px}
+/* P2-3 · 长文本默认夹住（原始 Prompt / 推理流水），「展开全文」再放开到 50vh 内部滚动。
+   ⚠️ 夹住用 max-height+overflow:hidden，⛔ 不用渐变遮罩：两类块的底色不同
+      （.think-pre 是 --bg、.proc-reasoning 是透明的 --surface），一个渐变色只能对一半。 */
+.think-pre.clamp{max-height:7.5em;overflow:hidden}
+.think-pre.full{max-height:50vh;overflow:auto}
+.result-think .think-grp-body .proc-reasoning.clamp{max-height:7.5em;overflow:hidden}
+.think-more{font-size:11px;color:var(--primary);cursor:pointer;user-select:none;padding:0 0 4px}
+.think-more:hover{text-decoration:underline}
+/* P2 替代方案 · 召回 vs 实际使用对照：静态三行，无交互、无开关 */
+.think-recall{margin:6px 0 4px;padding:6px 8px;border:1px dashed var(--border);border-radius:5px;background:var(--surface)}
+.think-recall-h{font-size:11px;color:var(--text-muted);margin-bottom:4px}
+.think-recall-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:2px 0}
+.think-recall-k{font-size:11px;color:var(--text-muted);flex-shrink:0;margin-right:2px}
+/* 三档小标签：用到的=绿、不在召回里的=琥珀、没用上的=灰。⛔ 别写死 hex（深色主题会瞎） */
+.think-chip{font-size:11px;line-height:1.5;padding:0 5px;border-radius:3px;background:var(--bg);color:var(--text-secondary);word-break:break-all}
+.think-chip.ok{background:color-mix(in srgb,var(--success) 12%,transparent);color:color-mix(in srgb,var(--success) 62%,var(--text))}
+.think-chip.warn{background:color-mix(in srgb,var(--warning) 16%,transparent);color:color-mix(in srgb,var(--warning) 62%,var(--text))}
+.think-chip.dim{opacity:.7}
 .result-think .proc-line{color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .result-think .proc-step{color:var(--primary);font-weight:600;margin-right:4px}
 .result-think .proc-reasoning{color:var(--text-muted);white-space:pre-wrap;word-break:break-all;padding-left:22px;margin:1px 0}

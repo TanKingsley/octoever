@@ -1575,7 +1575,12 @@ app.component('result-card', {
      · `thinkMeta` = 召回数 / 校验结论 / 修复前后 SQL / 原始 Prompt（见 query-store 的事件消费）。 */
   data() { return { tab:(this.data&&this.data.insight)?'insight':'table', editing:false, editedSql:'', dmlPreview:null, dmlLoading:false, thinkOpen:false,
     thinkW:380,
-    openG:{ intent:true, schema:true, sql:true, reason:false, prompt:false } }; },
+    openG:{ intent:true, schema:true, sql:true, reason:false, prompt:false },
+    /* P2（2026-10-26）：expanded=长文本展开态（按 'psys'/'pusr'/'r<N>' 记）；
+       logCopied=复制日志按钮的页内反馈（⛔ 不用 toast，与同排的「复制 / cURL」一致）。
+       ⚠️ 「联动定位」当天设计当天否决，删干净了 —— 理由见 docs/pending-browser-verification
+          与提交说明：方向一冗余（日志行本来就列了表名），方向二会误报（召回行只列前 6 张）。 */
+    expanded:{}, logCopied:false }; },
   computed: {
     cmTheme() { return App.theme; },
     sqlWithExplain() { const e=this.data?.explanation; if(!e) return this.data?.sql||''; return e.split('\n').map(l=>l?'-- '+l:'--').join('\n')+'\n'+(this.data?.sql||''); },
@@ -1593,6 +1598,38 @@ app.component('result-card', {
       if (D.execution_error) parts.push('执行报错');
       else if (D.executed) parts.push('已执行');
       return '本次推理：' + parts.join(' · ');
+    },
+    /* 「召回 vs 实际使用」对照（P2 替代联动定位）。
+       数据全在本地：`schema` 事件本来就带**全量**表名，面板过去只显示了前 8 个。
+       🔴 两边都**只陈述事实**，⛔ 不许写「幻觉」：SQL 里出现的表可能来自 CTE，召回清单也可能
+          因降级被截断，措辞一重就是在冤枉人。降级时**不列**「不在召回里」那一行。 */
+    recallUse() {
+      const M = this.thinkMeta || {}, R = M.recall || null;
+      if (!R || !R.names || !R.names.length) return null;   /* 缺键 = 不知道，⛔ 不画成 0 */
+      const norm = (s) => String(s || '').split('.').pop().replace(/[`"\[\]]/g, '').toLowerCase();
+      const recalled = R.names.map(n => ({ raw: n, key: norm(n) }));
+      const recalledKeys = {}; recalled.forEach(r => { recalledKeys[r.key] = 1; });
+      const sql = String((this.data || {}).sql || '');
+      /* CTE 名要先排掉：`WITH t AS (...) ... FROM t` 里的 t 会被下面的 FROM 正则抓到，
+         不排除就会把它报成「不在召回里」，白白吓人一次。 */
+      const cte = {};
+      (sql.match(/[A-Za-z_]\w*\s+as\s*\(/gi) || []).forEach(m => { cte[m.replace(/\s+as\s*\($/i, '').trim().toLowerCase()] = 1; });
+      /* 标识符前面允许一个反引号/双引号/方括号：本仓主力方言是 MySQL，生成出来的 SQL
+         常写成 FROM \`orders\`。不加这一段，带引号的表会被判成「没用上」—— 一个系统性的假警报。 */
+      const used = [], seen = {}, re = /\b(?:from|join|update|into)\s+[`"'\[]?([A-Za-z_][\w.]*)/gi;
+      let mm;
+      while ((mm = re.exec(sql))) {
+        const k = norm(mm[1]);
+        if (!k || seen[k] || cte[k]) continue;
+        seen[k] = 1; used.push(k);
+      }
+      const usedSet = {}; used.forEach(u => { usedSet[u] = 1; });
+      return {
+        n: recalled.length,
+        used: used.filter(u => recalledKeys[u]),
+        extra: R.degraded ? [] : used.filter(u => !recalledKeys[u]),
+        unused: recalled.filter(r => !usedSet[r.key]).map(r => r.raw),
+      };
     },
     /* 五个固定分组，step id 全部有家、⛔ 不丢任何一步：
        0.5/0/4/4.5 → 意图；1/1.5/2/3 → 召回；5/6/7/7b/8 → SQL 链路；
@@ -1638,7 +1675,10 @@ app.component('result-card', {
   },
   watch: { cmTheme() { if(this._editCM) this._editCM.setOption('theme', App.theme==='dark'?'dracula':'default'); } },
   methods: {
-    badgeOf(s) { return ({ ok:'✅', warn:'⚠️', err:'❌' })[s] || '—'; },
+    /* 状态徽章改用**全站同一套细线图标**（icons.js，1.25px 描边），⛔ 不用 emoji：
+       ✅ 是填色方块、⚠️ 是三角、❌ 是叉 —— 三个 emoji 的画风/粗细互不一致，放一排像三个人画的。
+       改用 Icons 之后 `color` 才真正生效（emoji 字形不吃 CSS 颜色），颜色由 .think-badge.b-* 给。 */
+    badgeOf(s) { return ({ ok: Icons.success, warn: Icons.warning, err: Icons.error })[s] || '—'; },
     toggleG(k) { this.openG[k] = !this.openG[k]; },
     /* 拖动分割线改面板宽度：**360~460，默认 380**（用户 2026-10-26 指定）。
        ⚠️ 上限还受「主区至少留 320px」约束 —— 卡片本身窄时硬拖到 460 会把 SQL 区再挤爆，
@@ -1661,6 +1701,32 @@ app.component('result-card', {
       document.addEventListener('mousemove', onMove);
       document.addEventListener('mouseup', onUp);
     },
+    /* ── P2-1 · 一键复制全部推理日志（复现 badcase）──────────────────────────────
+       ⚠️ 顺序走 **thinkStages 的原始时间线**，⛔ 不按五组：分组是为了扫视，复现要的是先后。
+       原始 Prompt / 修复前后 SQL 附在最后 —— 它们是附加物，不是步骤，混进时间线会误导。 */
+    buildThinkLog() {
+      const D = this.data || {}, M = this.thinkMeta || {}, V = M.val || null, L = [];
+      L.push('===== 问句 =====', D.question || '(无)', '');
+      L.push('===== 摘要 =====', this.thinkSummary, '');
+      L.push('===== SQL =====', D.sql || '(无)');
+      if (D.execution_error) L.push('', '===== 执行错误 =====', D.execution_error);
+      (this.thinkStages || []).forEach(b => {
+        L.push('', '----- Step ' + b.id + (b.label ? ' · ' + b.label : '') + ' -----');
+        (b.lines || []).forEach(t => L.push(String(t)));
+        if (b.reasoning) L.push('[推理]', b.reasoning);
+      });
+      if (V && V.sql_before) L.push('', '===== 修复前 SQL =====', V.sql_before, '===== 修复后 SQL =====', V.sql_after || '');
+      if (V && (V.errors || []).length) { L.push('', '===== 校验报错 ====='); V.errors.forEach(e => L.push(String(e))); }
+      if (M.promptRaw) L.push('', '===== System Prompt =====', M.promptRaw.system || '', '', '===== User Prompt =====', M.promptRaw.user || '');
+      return L.join('\n');
+    },
+    copyThinkLog() {
+      const ok = () => { this.logCopied = true; setTimeout(() => { this.logCopied = false; }, 2000); };
+      if (!(navigator.clipboard && navigator.clipboard.writeText)) { Q.toast('当前环境不支持剪贴板 API', 'error'); return; }
+      navigator.clipboard.writeText(this.buildThinkLog()).then(ok)
+        .catch(() => Q.toast('复制失败：浏览器拒绝了剪贴板', 'error'));
+    },
+    togglePre(k) { this.expanded[k] = !this.expanded[k]; },
     stepCap(b) {
       // RAG 独立语义 id（rag_*）→ 用标签表文案；SQL 沿用原数字前缀
       if (typeof b.id === 'string' && b.id.indexOf('rag_') === 0) return (b.label || b.id);
@@ -1771,11 +1837,14 @@ app.component('result-card', {
          🔴 这段注释里**不许出现反引号**：整个模板是一个 JS 模板字符串，反引号会把它截断。 -->
     <div v-if="thinkOpen && thinkStages && thinkStages.length" class="think-resizer" @mousedown="startThinkResize" title="拖动调整面板宽度（360~460）"></div>
     <div v-if="thinkOpen && thinkStages && thinkStages.length" class="result-think">
-      <div class="think-sum" :title="thinkSummary">{{ thinkSummary }}</div>
+      <div class="think-sum">
+        <span class="think-sum-txt" :title="thinkSummary">{{ thinkSummary }}</span>
+        <button class="think-act" :class="{done:logCopied}" title="复制全部推理日志（含原始 Prompt 与修复前后 SQL）" @click="copyThinkLog">{{ logCopied ? '已复制' : '复制日志' }}</button>
+      </div>
       <div v-for="g in thinkGroups" :key="g.key" class="think-grp">
         <div class="think-grp-head" @click="toggleG(g.key)">
           <!-- 状态徽章占**最前一格**：扫面板时不必扫到最右侧才看见异常 -->
-          <span class="think-badge" :class="'b-'+g.status">{{ badgeOf(g.status) }}</span>
+          <span class="think-badge" :class="'b-'+g.status" v-html="badgeOf(g.status)"></span>
           <span class="think-ttl">{{ g.title }}</span>
           <span class="think-caret">{{ openG[g.key] ? '▾' : '▸' }}</span>
         </div>
@@ -1783,9 +1852,11 @@ app.component('result-card', {
           <div v-if="g.key==='prompt'">
             <template v-if="g.prompt">
               <div class="think-pre-h">System（{{ g.prompt.system.length }} 字符）</div>
-              <pre class="think-pre">{{ g.prompt.system }}</pre>
+              <pre class="think-pre" :class="{clamp: !expanded.psys, full: !!expanded.psys}">{{ g.prompt.system }}</pre>
+              <div v-if="g.prompt.system.length>400" class="think-more" @click="togglePre('psys')">{{ expanded.psys ? '收起' : '展开全文' }}</div>
               <div class="think-pre-h">User（{{ g.prompt.user.length }} 字符）</div>
-              <pre class="think-pre">{{ g.prompt.user }}</pre>
+              <pre class="think-pre" :class="{clamp: !expanded.pusr, full: !!expanded.pusr}">{{ g.prompt.user }}</pre>
+              <div v-if="g.prompt.user.length>400" class="think-more" @click="togglePre('pusr')">{{ expanded.pusr ? '收起' : '展开全文' }}</div>
             </template>
             <div v-else class="think-empty">本次没有调用模型生成（缓存复用 / 指标直出 / 未走到该步）—— 没有提示词可看</div>
           </div>
@@ -1793,7 +1864,8 @@ app.component('result-card', {
             <template v-if="g.blocks.length">
               <div v-for="(b,bi) in g.blocks" :key="'r'+bi">
                 <div class="think-pre-h">{{ b.label || ('Step '+b.id) }}</div>
-                <div class="proc-reasoning">{{ b.reasoning }}</div>
+                <div class="proc-reasoning" :class="{clamp: !expanded['r'+bi]}">{{ b.reasoning }}</div>
+                <div v-if="(b.reasoning||'').length>400" class="think-more" @click="togglePre('r'+bi)">{{ expanded['r'+bi] ? '收起' : '展开全文' }}</div>
               </div>
             </template>
             <div v-else class="think-empty">本次模型没有返回思考内容（未开启推理输出 / 全部来自缓存）</div>
@@ -1801,6 +1873,14 @@ app.component('result-card', {
           <template v-else>
             <div v-for="(x,xi) in g.lines" :key="'l'+xi" class="proc-line" :class="x.lvl ? 'lv-'+x.lvl : ''" :title="x.text"><span class="proc-step">{{ x.label }}</span> {{ x.text }}</div>
             <div v-if="!g.lines.length" class="think-empty">本次没有走到这一步</div>
+            <!-- P2 替代方案：召回 vs 实际使用。静态对照，⛔ 不需要点击、不设开关。
+                 「不在召回里」在降级态**恒为空**（见 recallUse），避免把截断当成异常。 -->
+            <div v-if="g.key==='schema' && recallUse" class="think-recall">
+              <div class="think-recall-h">召回 {{ recallUse.n }} 张 · SQL 实际用了 {{ recallUse.used.length }} 张</div>
+              <div v-if="recallUse.used.length" class="think-recall-row"><span class="think-recall-k">用上了</span><span v-for="(u,ui) in recallUse.used" :key="'u'+ui" class="think-chip ok">{{ u }}</span></div>
+              <div v-if="recallUse.extra.length" class="think-recall-row"><span class="think-recall-k">不在召回里</span><span v-for="(u,ui) in recallUse.extra" :key="'x'+ui" class="think-chip warn">{{ u }}</span></div>
+              <div v-if="recallUse.unused.length" class="think-recall-row"><span class="think-recall-k">没用上</span><span v-for="(u,ui) in recallUse.unused" :key="'n'+ui" class="think-chip dim">{{ u }}</span></div>
+            </div>
             <div v-if="g.key==='sql'">
               <template v-if="thinkMeta && thinkMeta.val && thinkMeta.val.sql_before">
                 <div class="think-pre-h">修复前</div>
