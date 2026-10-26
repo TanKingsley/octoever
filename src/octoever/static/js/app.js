@@ -2647,6 +2647,9 @@ app.component('semantic-modal', {
     packs:[], packBusy:'',
     // P1a 指标体检：只读报告，⛔ 不阻断发布（docs/archive/data-governance-product-design.md §6.5）
     lint:{items:[],total:0,errors:0,warnings:0}, lintOpen:false, lintLoading:false,
+    /* 保存被后端拒绝（今天只有一种：名字/别名撞了别的口径，409）。---
+       ⛔ 不能吞掉：`save()` 原先不看 `r.ok`，409 会被当成保存成功、表单还会清空。 */
+    saveError:'',
     // 责任人候选（本空间用户）。**只是候选项**：⛔ 不校验、不拦手填 —— 责任人允许是部门/小组。
     owners:[], ownersLoaded:false,
     aclRoles:[{key:'viewer',label:'业务访客'},{key:'editor',label:'数据编辑'},{key:'analyst',label:'分析师'}],
@@ -2683,7 +2686,7 @@ app.component('semantic-modal', {
   methods: {
     async load() { this.loading=true; this.sdata={terms:[],metrics:[],relations:[],term_folders:[],metric_folders:[]}; try{this.sdata=await fetch('/api/v1/semantic').then(r=>r.json()); this.sdata.term_folders=this.sdata.term_folders||[]; this.sdata.metric_folders=this.sdata.metric_folders||[]; try{this.stats=await fetch('/api/v1/semantic/stats').then(r=>r.json());}catch(e){this.stats={};} }catch(e){} this.loading=false; this.loadPacks(); this.loadOwners(); },
     heat(id) { const n= (this.stats||{})[id]||0; const f=(c)=>'<span class="sem-heat">'+Array(c).fill(Icons.flame).join('')+'</span>'; if(n>=20)return f(3); if(n>=10)return f(2); if(n>=5)return f(1); return ''; },
-    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; },
+    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; this.saveError=''; },
     selectFolder(f) { this.selectedFolder=f; this.resetForm(); this.showSuggest=false; this.suggestions=[]; this.selectedItems=[]; this.batchMode=false; },
     toggleSelect(item) { const idx=this.selectedItems.findIndex(x=>x.id===item.id); if(idx>=0) this.selectedItems.splice(idx,1); else this.selectedItems.push(item); this.batchMode=this.selectedItems.length>0; },
     toggleSelectAll() { if(this.selectedItems.length===this.folderItems.length) this.selectedItems=[]; else this.selectedItems=[...this.folderItems]; this.batchMode=this.selectedItems.length>0; },
@@ -2744,7 +2747,16 @@ app.component('semantic-modal', {
       const t=this.tab==='terms'?'term':this.tab==='metrics'?'metric':'relation';
       const url='/api/v1/semantic/'+t+'s'+(this.editing?'/'+this.editing.id:'');
       const method=this.editing?'PUT':'POST';
-      await fetch(url,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(this.form)});
+      this.saveError='';
+      const r = await fetch(url,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(this.form)});
+      if (!r.ok) {
+        // 409 = 名字/别名与别的口径撞了。把后端那句原样显示（里面写了撞的是谁）——
+        // ⛔ 别改成「保存失败」：用户不知道去改哪个字段。
+        let msg = '保存失败（HTTP '+r.status+'）';
+        try { const d = await r.json(); if (d && d.detail) msg = String(d.detail); } catch(e) {}
+        this.saveError = msg;
+        return;
+      }
       const isNew = !this.editing;
       await this.load();
       if (isNew) {
@@ -2947,6 +2959,7 @@ app.component('semantic-modal', {
       <!-- 语料 tab：把原来左栏那枚独立入口搬进来（2026-09-27 用户拍板）。🔴 门用 can('template')（后端 GET /examples 同档），⛔ 它**不能比弹窗自己的门（can('semantic')）更高** —— 否则这一屏对某些角色永久不可达；今天两者都是 60。⚠️ 本段是模板字符串里的 HTML 注释，**不能出现反引号**。 -->
       <button v-if="App.can('template')" @click="tab='corpus'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='corpus'?'var(--primary)':'transparent'),color:tab==='corpus'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='corpus'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.cube"></span> 语料</button>
     </div>
+<div v-if="saveError" style="margin:6px 0;padding:8px 10px;border:1px solid #dc2626;border-radius:8px;background:rgba(220,38,38,.06);color:#dc2626;font-size:12px;display:flex;align-items:flex-start;gap:8px"><span style="flex:1">{{ saveError }}</span><button @click="saveError=''" style="border:none;background:none;color:#dc2626;cursor:pointer;font-size:13px">✕</button></div>
 <div v-if="['terms','metrics'].includes(tab)" style="display:flex;align-items:center;gap:6px;padding:4px 0;flex-wrap:wrap"><span style="font-size:10px;color:var(--text-dim)">语义包:</span><span v-for="p in packs" :key="p.pack_id" style="display:inline-flex;align-items:center;gap:2px"><button @click="installPack(p)" :disabled="packBusy===p.pack_id" :title="(p.description||'')+(p.installed?('（已装 v'+p.installed_version+(p.updatable?('，可更新到 v'+p.version):'')+'）'):('（未安装，共 '+(p.counts.terms+p.counts.metrics+p.counts.relations)+' 条）'))+' · 安装/更新不覆盖你改过或手工创建的同名词条'" :style="packChipStyle(p)" @mouseenter="$event.currentTarget.style.opacity='.8'" @mouseleave="$event.currentTarget.style.opacity='1'">{{ p.name }}<template v-if="p.installed"> ✓{{ p.installed_version }}</template><template v-if="p.updatable"> ↑{{ p.version }}</template></button><button v-if="p.installed" class="pack-del" :class="{'arm-on':delArm==='pack:'+p.pack_id}" @click="uninstallPack(p)" :disabled="packBusy===p.pack_id" :title="delArm==='pack:'+p.pack_id ? '再点一次确认删除' : '卸载（只删该包带来的术语/指标/表关联，你手工创建的不受影响）'"><span v-if="delArm==='pack:'+p.pack_id" class="arm-txt">确认删除</span><span v-else>✕</span></button></span><span v-if="!packs.length" style="font-size:10px;color:var(--text-dim)">加载中…</span><span style="flex:1"></span><button @click="exportSemantic()" title="导出本空间的术语/指标为 Excel" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.download"></span> 导出</button><button @click="importSemanticFile()" title="从 Excel 导入术语/指标" style="font-size:10px;border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.upload"></span> 导入</button></div>
     <!-- ⚠️ 这一屏的三处 tab 判据原先都是**否定式**（「tab 不等于 relations」那种写法）：
          **加一个 tab 就得记得再排除一次** —— 语料 tab 就是这么漏的（同屏三处里两处记得排除、

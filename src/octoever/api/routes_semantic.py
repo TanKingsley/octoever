@@ -161,14 +161,27 @@ async def metric_lint(request: Request):
             add("table_out_of_scope", "warn",
                 f"默认表 {table} 不在当前空间的表范围白名单内")
 
-        # dup_code：仅在启用 standard_code 字段时参与。v1 默认不加该列 ⇒ 本条恒不触发。
-        if hasattr(m, "standard_code"):
-            pass  # pragma: no cover  # 启用编号后在这里实现重复检测
+        # dup_code 由全局扫描统一下发（见函数末尾），⛔ 别在每条指标里各算一遍
 
         if not (m.owner or "").strip():
             add("no_owner", "warn", "已发布指标没有责任人")
         if not (m.definition or "").strip():
             add("no_definition", "warn", "已发布指标没有人工定义")
+
+    # ---- 全局冲突（O-10#2）：保存时会拦**新**冲突，这里负责**存量** ----
+    # ⚠️ 这些条目**不属于某条指标**（是两条之间的关系），所以 `id` 留空、只给名字。
+    from ..semantic.conflicts import KIND_LABELS, find_all_conflicts, find_dup_codes
+
+    for group in find_all_conflicts(store):
+        who = " 与 ".join(f"{KIND_LABELS.get(e['kind'], e['kind'])}「{e['name']}」"
+                          for e in group["entries"])
+        items.append({"id": "", "name": who, "code": "dup_surface", "level": "warn",
+                      "message": f"{who} 共用了「{group['form']}」—— 同一个词只能指向一个口径"})
+    for group in find_dup_codes(store):
+        who = " / ".join(f"{KIND_LABELS.get(e['kind'], e['kind'])}「{e['name']}」"
+                         for e in group["entries"])
+        items.append({"id": "", "name": who, "code": "dup_code", "level": "warn",
+                      "message": f"编号 {group['code']} 被多条占用：{who}"})
 
     return {
         "items": items,
@@ -445,11 +458,26 @@ async def auto_discover_relations(request: Request):
               request.client.host if request.client else "")
     return {"status": "ok", "discovered": discovered, "note": f"已从 {len(tables)} 张表中发现 {discovered} 条新关联"}
 
+def _reject_conflict(store, name, aliases, exclude_id: str | None = None) -> None:
+    """名字 / 别名撞了别的条目 ⇒ 409（O-10#2）。
+
+    ⚠️ 只在**改到表面形式**时调用：批量移动分类走的是同一个 PUT，它不该被历史冲突卡住。
+    """
+    from ..semantic.conflicts import conflict_message, find_conflicts
+
+    store.ensure_loaded()
+    conflicts = find_conflicts(store, name, aliases, exclude_id=exclude_id)
+    if conflicts:
+        raise HTTPException(status_code=409, detail=conflict_message(conflicts))
+
+
 @router.post("/semantic/terms")
 async def create_term(req: SemanticTermCreate, request: Request):
     require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
-    t = get_semantic_store(get_tenant(request)).add_term(req.name, **req.model_dump(exclude={"name"}))
+    _store = get_semantic_store(get_tenant(request))
+    _reject_conflict(_store, req.name, req.aliases)
+    t = _store.add_term(req.name, **req.model_dump(exclude={"name"}))
     from ..utils.audit_log import audit
     audit(request.scope.get("username", ""), "语义层配置", f"创建术语: {req.name}",
           request.client.host if request.client else "")
@@ -459,7 +487,16 @@ async def create_term(req: SemanticTermCreate, request: Request):
 async def update_term(tid: str, req: SemanticTermUpdate, request: Request):
     require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
-    t = get_semantic_store(get_tenant(request)).update_term(tid, **req.model_dump(exclude_none=True))
+    _store = get_semantic_store(get_tenant(request))
+    _payload = req.model_dump(exclude_none=True)
+    if "name" in _payload or "aliases" in _payload:
+        # 只改了一半也要拿两边的值拼出最终形状再判（PUT 里 name 缺省 = 沿用旧的）
+        _old = next((t for t in _store.terms if t.id == tid), None)
+        _reject_conflict(_store,
+                         _payload.get("name", getattr(_old, "name", "") if _old else ""),
+                         _payload.get("aliases", getattr(_old, "aliases", "") if _old else ""),
+                         exclude_id=tid)
+    t = _store.update_term(tid, **_payload)
     if t:
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "语义层配置", f"更新术语: {t.name} (id={tid})",
@@ -482,7 +519,9 @@ async def delete_term(tid: str, request: Request):
 async def create_metric(req: SemanticMetricCreate, request: Request):
     require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
-    m = get_semantic_store(get_tenant(request)).add_metric(req.name, **req.model_dump(exclude={"name"}))
+    _store = get_semantic_store(get_tenant(request))
+    _reject_conflict(_store, req.name, req.aliases)
+    m = _store.add_metric(req.name, **req.model_dump(exclude={"name"}))
     from ..utils.audit_log import audit
     audit(request.scope.get("username", ""), "语义层配置", f"创建指标: {req.name}",
           request.client.host if request.client else "")
@@ -492,7 +531,15 @@ async def create_metric(req: SemanticMetricCreate, request: Request):
 async def update_metric(mid: str, req: SemanticMetricUpdate, request: Request):
     require_permission(request, "semantic")
     from ..semantic.store import get_semantic_store
-    m = get_semantic_store(get_tenant(request)).update_metric(mid, **req.model_dump(exclude_none=True))
+    _store = get_semantic_store(get_tenant(request))
+    _payload = req.model_dump(exclude_none=True)
+    if "name" in _payload or "aliases" in _payload:
+        _old = next((m for m in _store.metrics if m.id == mid), None)
+        _reject_conflict(_store,
+                         _payload.get("name", getattr(_old, "name", "") if _old else ""),
+                         _payload.get("aliases", getattr(_old, "aliases", "") if _old else ""),
+                         exclude_id=mid)
+    m = _store.update_metric(mid, **_payload)
     if m:
         from ..utils.audit_log import audit
         audit(request.scope.get("username", ""), "语义层配置", f"更新指标: {m.name} (id={mid})",
