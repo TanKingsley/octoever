@@ -9,6 +9,7 @@ import asyncio
 import functools
 import hashlib
 import logging
+import re
 import threading
 import time
 
@@ -324,6 +325,43 @@ def aux_template_id(key: str, tenant_id: str) -> str:
     return f"{key}_{hashlib.md5(tenant_id.encode()).hexdigest()[:6]}"
 
 
+_SEED_DESC = "惰性种子化的辅助提示词，可在管理后台编辑"
+_SEED_TAG_RE = re.compile(r"· seed:([0-9a-f]{12})")
+
+#: 种子行的摘要标记：种下去时把**当时那份内置默认**的 sha1 前 12 位记进 description。
+#: 之后代码里改了默认值，只要库里那份还是这个摘要，就证明**没人编辑过** ⇒ 可以自动刷新。
+_SEED_TAGS_KEY_PREFIX = "· seed:"
+
+#: 无法用摘要证明的**历史**种子（本机制上线前种子化的行）：已知旧默认值的 sha1 前 12 位。
+#: 🔴 为什么要这份名单：这些行是种子化时抄下的快照，后来代码里改了默认值 ⇒ 线上一直用旧版，
+#: 且**没有任何报错**（2026-10-27 实测：default 租户的 meta/rag 两行都是旧版）。
+#: 逐字等于历史默认 ⇒ 一定是没人编辑过的 ⇒ 与带标记的行同等对待，直接刷成新版。
+#: 新增一条：`python -c 'import hashlib;print(hashlib.sha1(旧文本.strip().encode()).hexdigest()[:12])'`
+_LEGACY_SEED_TAGS: dict[str, frozenset[str]] = {
+    "meta_default": frozenset({"6d81dc25f7cb"}),
+    "rag_default": frozenset({"28e53f9a1421"}),
+}
+
+#: 已就"存的是旧版但判不出来"告过警的 (tenant, key)：⛔ 别每问一句刷一行日志
+_seed_warned: set[tuple[str, str]] = set()
+
+
+def _seed_tag(text: str) -> str:
+    return hashlib.sha1((text or "").strip().encode()).hexdigest()[:12]
+
+
+def _seed_description(text: str) -> str:
+    return f"{_SEED_DESC}{_SEED_TAGS_KEY_PREFIX}{_seed_tag(text)}"
+
+
+def _is_untouched_seed(tpl, key: str) -> bool:
+    """库里这份是不是**没人编辑过的**种子快照？"""
+    m = _SEED_TAG_RE.search(getattr(tpl, "description", "") or "")
+    if m:
+        return m.group(1) == _seed_tag(tpl.system_prompt)
+    return _seed_tag(tpl.system_prompt) in _LEGACY_SEED_TAGS.get(key, frozenset())
+
+
 def get_aux_prompt(tenant_id: str, key: str, fallback: str) -> str:
     """辅助提示词（meta/闲聊/agent）：从模板存储取可编辑模板，缺失则惰性种子化。
 
@@ -334,6 +372,12 @@ def get_aux_prompt(tenant_id: str, key: str, fallback: str) -> str:
     `api.{pipeline,schemas,deps}`（见 tests/test_agent_tools.py），
     放行 routes_query 会把 1500 行的 HTTP 模块拖进 agent 的 import 图。
     搬到这里两边共用同一份实现，避免模板 id 命名空间在两处各写一遍而漂移。
+
+    🔴 2026-10-27：种子化后**代码里改默认值对已有租户不生效**，而且是静默的
+    （`system_prompt` 一存在就直接返回）。现在种子行带摘要标记，读时比对：
+    - 内容与内置默认一致 → 直接用；
+    - 摘要对得上 / 命中已知历史默认 → **自动刷成新版**（旧值进版本历史，可回滚）；
+    - 对不上 → 判定为**用户编辑过**，一个字都不动，并告警一次让管理员来核。
     """
     store = get_prompt_store(tenant_id)
     if store is None:
@@ -342,10 +386,30 @@ def get_aux_prompt(tenant_id: str, key: str, fallback: str) -> str:
     try:
         tpl = store.get(tpl_id)
         if tpl and tpl.system_prompt:
-            return tpl.system_prompt
+            stored = tpl.system_prompt
+            if (stored or "").strip() == (fallback or "").strip():
+                return stored
+            if _is_untouched_seed(tpl, key):
+                try:
+                    refreshed = store.update(tpl_id, system_prompt=fallback,
+                                             description=_seed_description(fallback),
+                                             author="system:seed-refresh")
+                    if refreshed is not None:  # None = 行没了/写不进去 ⇒ ⛔ 别谎报"已刷新"
+                        logger.info(f"辅助提示词 {key}（{tenant_id}）是未编辑过的旧种子，已自动刷新为内置默认")
+                    return fallback
+                except Exception as e:  # noqa: BLE001 刷新失败只影响"用不用新版"，不挡问答
+                    logger.warning(f"辅助提示词 {key} 自动刷新失败，继续用旧版: {e}")
+                    return stored
+            if (tenant_id, key) not in _seed_warned:
+                _seed_warned.add((tenant_id, key))
+                logger.warning(
+                    f"辅助提示词 {key}（{tenant_id}）与内置默认不一致，且无法判定是否为旧版种子"
+                    f"（可能被编辑过）⇒ 保持现状。如需新版，请在管理后台核对。"
+                )
+            return stored
         store.create_with_id(tpl_id, name=f"{key}（系统辅助·可编辑）",
                              system_prompt=fallback,
-                             description="惰性种子化的辅助提示词，可在管理后台编辑",
+                             description=_seed_description(fallback),
                              is_default=False)
     except Exception as e:  # noqa: BLE001 —— 模板存储任何故障都只该降级成内置兜底，绝不能挡住问答
         logger.warning(f"辅助模板 {key} 读取/种子化失败，用内置兜底: {e}")

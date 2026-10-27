@@ -343,6 +343,22 @@ class ConversationStore:
         raw = self.get_turns(conv_id, limit=max(limit * 3, 30))
         return [t for t in raw if (t.sql or "").strip() or t.analysis_type == "rag"][-limit:]
 
+    def get_context_turns(self, conv_id: str, limit: int = MAX_CONTEXT_TURNS) -> list[ConversationTurn]:
+        """多轮**上下文改写**用的轮次：查询轮 + 结构问答轮（meta）+ RAG 轮。
+
+        🔴 为什么必须和 `get_query_turns` 分开：meta 轮存的是**空 SQL**（它不是一次查询），
+        但它是「这张表 / 这个表」唯一的指代来源 ——
+        「介绍下 case_info 表」→「看下这张表前五行数据」，后一句要走 SQL 生成，
+        而生成上下文原先只认有 SQL 的轮次 ⇒ 指代在改写阶段就断了，模型只能自己猜一张表。
+        这里把 meta 轮一并交给上下文改写（摘要取 `key_insight`，meta 轮里它带表名）。
+
+        ⛔ 别把这个口径并进 `get_query_turns`：它同时决定编辑模式的 `last_sql`，
+        meta 轮混进去会让「把刚才的查询改一下」拿到一句表结构说明。
+        """
+        raw = self.get_turns(conv_id, limit=max(limit * 3, 30))
+        return [t for t in raw
+                if (t.sql or "").strip() or t.analysis_type in ("rag", "meta")][-limit:]
+
     def get_all_turns(self, conv_id: str) -> list[ConversationTurn]:
         from ..models.base import get_meta_session
         from ..models.nl2sql import ConversationTurn as TurnModel

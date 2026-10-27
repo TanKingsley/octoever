@@ -61,6 +61,18 @@ class TestSQLExtraction:
         )
         assert sql == "I cannot generate SQL for this question because..."
 
+    def test_comment_first_block_keeps_trailing_fence_out_of_sql(self):
+        """真实报障形状（2026-10-27）：说明 + ```sql + `--` 注释开头 + SELECT … + ```。
+
+        块内容以 `--` 注释开头 ⇒ `_looks_like_sql` 判假 ⇒ 代码块那条路放弃 ⇒ 按行收集，
+        而按行收集**会把结尾的 ``` 收进 SQL** ⇒ 校验报「SQL 语法不正确」。
+        """
+        text = ("下面是查询：\n```sql\n-- 嫌疑人表前五行\nSELECT *\nFROM case_suspect\n"
+                "LIMIT 5;\n```")
+        sql = LangChainSQLAgent._extract_sql(text)
+        assert "```" not in sql, f"围栏残留在 SQL 里: {sql!r}"
+        assert sql.rstrip().endswith("LIMIT 5;")
+
     def test_select_in_middle_of_text(self):
         sql = LangChainSQLAgent._extract_sql(
             "Here is the query:\nSELECT * FROM users;\nHope this helps!"
@@ -808,3 +820,17 @@ class TestReasoningPreservingChatOpenAI:
         assert isinstance(getattr(bound, "bound", None), _ReasoningPreservingChatOpenAI), (
             "bind_tools 换了实例 ⇒ 覆写丢失，agent 每一轮都静默拿不到思考"
         )
+
+
+# ═══════════════════════════════════════════════════════════
+# 变异装置（`.venv/bin/python scripts/mutate.py tests/test_langchain_agent.py`）
+# ═══════════════════════════════════════════════════════════
+
+MUTATIONS = [
+    # 按行收集不认收尾围栏 ⇒ SQL 里带上 ``` ⇒ 校验报「语法不正确」（用户 2026-10-27 报障）
+    ("E1 按行收集不认收尾围栏", "src/octoever/llm/langchain_agent.py",
+     '            if started and line.strip().startswith("```"):\n                break\n',
+     '            if False:\n                break\n',
+     "tests/test_langchain_agent.py::TestSQLExtraction"
+     "::test_comment_first_block_keeps_trailing_fence_out_of_sql"),
+]

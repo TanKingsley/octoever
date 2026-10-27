@@ -146,6 +146,22 @@ class TestConversationStore:
         store.add_turn(conv.id, "有哪些表", "")
         assert store.get_query_turns(conv.id) == []
 
+    def test_context_turns_include_meta_but_query_turns_do_not(self, store):
+        """「这张表」的指代只在 meta 轮里 ⇒ 上下文改写要它，`last_sql` **绝不能**要它。
+
+        🔴 两个方法的分界线就是这一条：`get_context_turns` 收 meta 轮，
+        `get_query_turns` 不收（编辑模式取 `last_sql` 走的是后者）。
+        """
+        conv = store.create()
+        store.add_turn(conv.id, "介绍下 case_info 表", "", analysis_type="meta",
+                       key_insight="表结构问答：case_info（20 个字段）")
+
+        ctx = store.get_context_turns(conv.id, limit=5)
+        assert [t.question for t in ctx] == ["介绍下 case_info 表"]
+        assert "case_info" in (ctx[0].key_insight or ""), "上下文摘要里没有表名 ⇒ 改写阶段照样断链"
+        # ⛔ 编辑模式的 last_sql 口径不变
+        assert store.get_query_turns(conv.id, limit=5) == []
+
     def test_build_context_prompt_empty(self, store):
         conv = store.create()
         prompt = store.build_context_prompt(conv.id)
@@ -192,3 +208,17 @@ class TestConversationStore:
         turn = ConversationTurn.from_dict(d)
         assert turn.id == "t2"
         assert turn.sql == "SELECT 2"
+
+
+# ═══════════════════════════════════════════════════════════
+# 变异装置（`.venv/bin/python scripts/mutate.py tests/test_conversation.py`）
+# ═══════════════════════════════════════════════════════════
+
+MUTATIONS = [
+    # 上下文轮次不再收 meta 轮 ⇒「这张表」在改写阶段没有指代来源
+    ("C1 上下文轮次丢掉 meta 轮", "src/octoever/conversation/store.py",
+     'if (t.sql or "").strip() or t.analysis_type in ("rag", "meta")][-limit:]',
+     'if (t.sql or "").strip() or t.analysis_type in ("rag",)][-limit:]',
+     "tests/test_conversation.py::TestConversationStore"
+     "::test_context_turns_include_meta_but_query_turns_do_not"),
+]

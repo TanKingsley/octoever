@@ -927,9 +927,11 @@ var QueryStore = reactive({
     msg.id = Date.now() + Math.random();
     msg.time = msg.time || new Date().toISOString();
     this.messages.push(msg);
+    // 50ms 等新卡片进 DOM。发送/追加是**用户此刻的视线焦点**，平滑更顺 —— 而 `#chat` 已经
+    // 不带 `scroll-behavior:smooth`（见 app.css 那条注释），所以这里必须**显式**给 smooth。
     setTimeout(() => {
       const el = document.getElementById('chat');
-      if (el) el.scrollTop = el.scrollHeight;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
     }, 50);
     return this.messages.length - 1;
   },
@@ -1250,7 +1252,24 @@ var QueryStore = reactive({
         const r = await fetch(`/api/v1/conversations/${id}`).then(r => r.json());
         (r.turns || []).forEach(t => {
           this.messages.push({ type:'q', text:t.question, id:Date.now()+Math.random(), time:t.created_at });
-          if (t.analysis_type === 'rag') {
+          if (t.analysis_type === 'meta') {
+            // 元数据轮（2026-10-27 起 meta 轮会落库）：卡片正文是**字段表**，说明文字是
+            // 一句「「X」表结构（N 个字段）：」，在**在线**渲染里走 `explanation`
+            // （拼成 SQL 注释显示，见 `sqlWithExplain`）。
+            // 🔴 恢复时⛔ 别把它塞进 `insight`：洞察卡会去解析板块结构，解析不出就弹
+            // 「已自动降级为文字模式，请在 Prompt 模板中优化」——把一句表结构说明渲染成
+            // 「洞察降级」的样子，看起来像出错了，还默认停在「洞察」tab 而不是表格。
+            // 🔴 `sql` 存的是空串（后端刻意不存伪 SQL，否则会被当成上一轮 SQL），别在这里补。
+            this.messages.push({ type:'result', data: {
+              sql: '',
+              explanation: t.insight || t.key_insight || '',
+              analysis_type: 'meta',
+              executed: true,
+              columns: t.columns || [],
+              rows: t.rows || [], row_count: t.row_count || 0,
+              execution_error: '',
+            }, id:Date.now()+Math.random() });
+          } else if (t.analysis_type === 'rag') {
             // RAG 轮：重建知识库问答卡（rag_meta 持久化召回证据/片段；旧数据无则仅正文）
             const rm = t.rag_meta || {};
             this.messages.push({ type:'rag', text:t.insight || t.key_insight || '', sources: rm.sources || [], snippets: rm.snippets || [], reliability: rm.reliability || null, selfCheck: rm.self_check || null, totalElapsedMs: 0, id:Date.now()+Math.random() });
@@ -1271,7 +1290,17 @@ var QueryStore = reactive({
       // 首次从 API 加载后缓存
       if (this.messages.length) this._convCache[id] = [...this.messages];
     }
-    setTimeout(() => { const el = document.getElementById('chat'); if (el) el.scrollTop = el.scrollHeight; }, 100);
+    // 定位**瞬时**且**赶在绘制前**（2026-10-27，用户：「每次刷新主页都从上至下把页面下拉，
+    // 像在加载，浪费时间」）：
+    //   - 原实现 `setTimeout(…, 100)` ⇒ 顶部先被画出来，100ms 后才滚下去；
+    //   - 当时 `#chat` 还带 `scroll-behavior:smooth` ⇒ 这次 `scrollTop =` 被 CSS 变成一段动画
+    //     ⇒ 就是那条「自上而下被拉一遍」。
+    // 现在：nextTick 在消息 patch 完、**同一次绘制之前**把位置钉到底部，用户不会先看到顶部。
+    // ⛔ 别改回 setTimeout（会先绘制顶部）；⛔ 也别在这里加 behavior:'smooth'（要的就是瞬跳）。
+    Vue.nextTick(() => {
+      const el = document.getElementById('chat');
+      if (el) el.scrollTop = el.scrollHeight;
+    });
   },
 
   async deleteConversation(id) {

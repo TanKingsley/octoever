@@ -98,7 +98,7 @@ def env(monkeypatch, mock_embedding_provider):
     # 返回 None 会 AttributeError（我第一版就这么写的）。真 validator 对纯 SQL 零依赖，
     # 用真的即可 —— test_api.py 同样只重置 `deps._validator` 而不是替换它。
 
-    async def _no_db_profile(tenant_id="default", *, persist_dir=None):
+    async def _no_db_profile(tenant_id="default", *, datasource_id="", persist_dir=None):
         return ""
 
     monkeypatch.setattr(P, "get_db_profile", _no_db_profile)

@@ -159,7 +159,7 @@ def client(monkeypatch, mock_embedding_provider):
 
     # 表概览隔离：meta/SQL 测试不触发 db_profile 的 LLM 生成与 data/ 落盘
     # （get_db_profile 名字在 routes_query/pipeline import 时已绑定，需各模块分别 patch）
-    async def _no_db_profile(tenant_id="default", *, persist_dir=None):
+    async def _no_db_profile(tenant_id="default", *, datasource_id="", persist_dir=None):
         return ""
     monkeypatch.setattr("octoever.db.db_profile.get_db_profile", _no_db_profile)
     monkeypatch.setattr("octoever.api.routes_query.get_db_profile", _no_db_profile)
@@ -518,7 +518,14 @@ class TestQueryEndpoint:
             def __init__(self):
                 self.added = []
 
+            # 🔴 两口径**刻意不同**：Step 0.5 必须从 get_context_turns 拿轮次。
+            # 这里把 get_query_turns 置空 —— 一旦有人把 Step 0.5 改回去，
+            # 改写就不会发生，本用例当场变红（否则两个方法返回值相同，改回去也叫不醒任何人）。
             def get_query_turns(self, conv_id, limit=5):
+                return []
+
+            # Step 0.5 走 get_context_turns（含 meta 轮），与 get_query_turns 是两个口径
+            def get_context_turns(self, conv_id, limit=5):
                 return [turn]
 
             def build_context_prompt(self, conv_id):
@@ -600,6 +607,10 @@ class TestQueryEndpoint:
 
         class FakeConvStore:
             def get_query_turns(self, conv_id, limit=5):
+                return [turn]
+
+            # Step 0.5 走 get_context_turns（含 meta 轮），与 get_query_turns 是两个口径
+            def get_context_turns(self, conv_id, limit=5):
                 return [turn]
 
             def build_context_prompt(self, conv_id):
@@ -1837,4 +1848,18 @@ class TestNLQueryRequestMaxRows:
         from octoever.api.schemas import NLQueryRequest
         with pytest.raises(ValidationError):
             NLQueryRequest(question="查询", max_rows=5001)
+
+
+# ═══════════════════════════════════════════════════════════
+# 变异装置（`.venv/bin/python scripts/mutate.py tests/test_api.py --only A1`）
+# ═══════════════════════════════════════════════════════════
+
+MUTATIONS = [
+    # Step 0.5 改回只认查询轮 ⇒ meta 轮进不了改写，「这张表」没有指代对象
+    # （该用例的 fake store 刻意让两个方法返回不同结果，所以这条改回去会真的变红）
+    ("A1 Step 0.5 不看 meta 轮", "src/octoever/api/pipeline.py",
+     "            turns = _conv_store.get_context_turns(\n",
+     "            turns = _conv_store.get_query_turns(\n",
+     "tests/test_api.py::TestQueryEndpoint::test_multiturn_followup_uses_effective_question"),
+]
 

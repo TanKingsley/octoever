@@ -34,9 +34,15 @@ class TestSignalScoring:
         ]
         assert _consistency_score(candidates) == 15
 
-    def test_consistency_one_candidate(self):
+    def test_consistency_one_candidate_is_zero(self):
+        """🔴 单候选 = **没有可比对象**，⛔ 不是「一致」。
+
+        旧值 30（2026-10-27 改）让单候选路径白拿满分：指标优先只产 1 个候选，
+        六项信号凑满 100 ⇒ high ⇒ 跳过唯一那层语义校验。用户实测拿到
+        `SELECT COUNT(*) AS metric_value FROM case_info`，置信度 100。
+        """
         candidates = [GenerationResult(sql="SELECT * FROM users")]
-        assert _consistency_score(candidates) == 30
+        assert _consistency_score(candidates) == 0
 
     def test_syntax_first_pass(self):
         assert _syntax_score(True, False) == 20
@@ -202,6 +208,29 @@ class TestSignalScoring:
         assert result.score >= 80
         assert result.level == "high"
 
+    def test_single_candidate_clean_sql_caps_at_medium(self):
+        """接线判据：单候选 + 其他五项全满 ⇒ **70 分、medium**。
+
+        🔴 这不是「分数变低了」的审美问题：`api/pipeline.py` 只在 `level == "medium"`
+        时才发语义校验任务 —— 70 就是「这条必须被复核」的保证。
+        满分组合若 ≥80（例如单候选记 15 分 = 85），闸门又会失效，
+        所以这条断言直接钉住那个上限。
+        """
+        schema = "[users]: id (INTEGER) PK, name (VARCHAR)"
+        result = compute_signals(
+            candidates=[GenerationResult(sql="SELECT COUNT(*) AS metric_value FROM users")],
+            chosen_sql="SELECT COUNT(*) AS metric_value FROM users",
+            is_valid=True,
+            was_fixed=False,
+            schema_text=schema,
+            execution_success=True,
+            row_count=1,
+        )
+        assert result.score == 70
+        assert result.level == "medium"
+        assert result.details["consistency"] == 0
+        assert any("单候选" in w for w in result.warnings), result.warnings
+
 
 class TestSchemaMap:
     def test_parse_schema_map_multi_table(self):
@@ -272,3 +301,20 @@ class TestSchemaMap:
         # parse("") 实测返回 [None] → 返回 None 让调用方回退
         assert _sql_refs("") is None
         assert _sql_refs("   ") is None
+
+
+# ═══════════════════════════════════════════════════════════
+# 变异装置（`python scripts/mutate.py tests/test_confidence.py`）
+# ═══════════════════════════════════════════════════════════
+
+MUTATIONS = [
+    ("C1 单候选一致性记回 30（语义校验闸门失效）", "src/octoever/confidence/scorer.py",
+     "    if len(skeletons) < 2:\n        return 0\n",
+     "    if len(skeletons) < 0:\n        return 0\n",
+     "tests/test_confidence.py::TestSignalScoring::test_single_candidate_clean_sql_caps_at_medium"),
+
+    ("C2 单候选不报原因（70 分没有任何解释）", "src/octoever/confidence/scorer.py",
+     "        warnings=col_warn + tbl_warn + res_warn + join_warn + cons_warn,\n",
+     "        warnings=col_warn + tbl_warn + res_warn + join_warn,\n",
+     "tests/test_confidence.py::TestSignalScoring::test_single_candidate_clean_sql_caps_at_medium"),
+]

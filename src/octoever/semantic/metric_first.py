@@ -43,9 +43,32 @@ _GROUP_HINTS: tuple[str, ...] = ("按", "各", "每", "分别", "分组", "分�
 _UNSUPPORTED_HINTS: tuple[str, ...] = (
     "占比", "比例", "趋势", "走势", "变化",
     "排名", "排行", "排序", "最高", "最低", "最大", "最小", "最多", "最少",
-    "对比", "比较", "同比", "环比",
+    "对比", "比较", "同比", "环比", "差异", "区别", "相差",
     "列出", "明细", "清单", "哪些", "哪个", "哪几",
 )
+
+
+def _strong_match(question: str, metric) -> str:
+    """问句里**逐字**出现指标名或别名 ⇒ 返回命中的那个词，否则空串。
+
+    🔴 `resolver` 的匹配是给**提示词**用的，宽得多：它会自动生成 2~4 字前缀变体
+    （`涉案受害人数量` → `涉案`/`涉案受`…）再做分词/模糊重叠。拿它当「指标优先」的
+    依据出过一次真事：问「男性和女性受害者的平均年龄有差异吗」，被 `涉案…` 的
+    2 字前缀捞成一个 COUNT 指标，于是**不调模型**直接吐
+    `SELECT COUNT(*) AS metric_value FROM case_info`，用户拿到的是「确定但错误」。
+
+    指标优先的代价不对称：多回落一条只是回到原行为，误判一次就是静默算错。
+    所以这里只认**名字/别名整词**（长度 ≥2），⛔ 别改成模糊匹配、也别复用
+    `resolver._get_keywords`（那会把前缀变体又带回来）。
+    """
+    q = (question or "").lower()
+    cands = [getattr(metric, "name", "") or ""]
+    cands += [a.strip() for a in (getattr(metric, "aliases", "") or "").split(",")]
+    for c in cands:
+        c = c.strip().lower()
+        if len(c) >= 2 and c in q:
+            return c
+    return ""
 #: `前 10` / `top 5` 这类「要几条」的问法同样是排序意图。
 _RANK_RE = re.compile(r"(前|后)\s*\d|top\s*\d", re.I)
 
@@ -73,7 +96,8 @@ class MetricFirstPlan:
 def plan_metric_query(question: str, matched_metrics, tables, *,
                       has_time: bool = False,
                       time_range: tuple[str, str] | None = None,
-                      limit: int | None = None) -> MetricFirstPlan:
+                      limit: int | None = None,
+                      original_question: str = "") -> MetricFirstPlan:
     """判断本次问句能否直接按指标口径取数；不能则返回空 `sql` + 原因。
 
     Args:
@@ -85,6 +109,9 @@ def plan_metric_query(question: str, matched_metrics, tables, *,
         has_time: 问题里是否有时间表达（`time_resolver.has_time_expression`）。
         time_range: `time_resolver.parse_range` 的确定性区间；`None` = 解析不出。
         limit: 行数上限；`None` ⇒ 执行器默认值。
+        original_question: 用户**原话**（未改写）。给了就要求原话里也能找到指标名 ——
+            否则一次上下文改写就足以把指标塞进问句、把真正的问题（平均年龄/性别差异）
+            顶掉。⛔ 别为了少回落把它当成可选装饰：指标优先不调模型，错了没人兜底。
     """
     metrics = list(matched_metrics or [])
     if not metrics:
@@ -102,6 +129,16 @@ def plan_metric_query(question: str, matched_metrics, tables, *,
 
     def _fallback(reason: str) -> MetricFirstPlan:
         return MetricFirstPlan(metric_id=mid, metric_name=mname, reason=reason)
+
+    # 命中证据必须够硬（见 `_strong_match` 的注释）：指标优先不调模型，
+    # 靠 2 字前缀/模糊重叠命中的指标一律回落。
+    if not _strong_match(q, metric):
+        return _fallback("问句里没有逐字出现指标名/别名（命中证据太弱）⇒ 走模型")
+    # 上下文改写只是「把追问补成完整问题」，不是「换一个问题」：原话里没有这个指标
+    # ⇒ 说明是改写带进来的，⛔ 不能凭它接管（真事见 `_strong_match` 注释）。
+    if original_question and original_question.strip() != q.strip():
+        if not _strong_match(original_question, metric):
+            return _fallback("原问句里没有逐字出现指标名/别名（只在改写后出现）⇒ 走模型")
 
     unsupported = next((w for w in _UNSUPPORTED_HINTS if w in q), "")
     if not unsupported:

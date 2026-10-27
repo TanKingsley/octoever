@@ -302,18 +302,45 @@ async def _classify_intent(question: str) -> str:
     chat_keywords = ["你好", "谢谢", "再见", "您好", "hi", "hello", "thanks", "bye", "你是谁", "帮助", "help"]
     if any(ql == kw or ql.startswith(kw + " ") or ql == kw for kw in chat_keywords):
         return "chat"
+    # 取数：要的是**行**，不是字段表。必须排在元数据正则**之前** ——
+    # 元数据那条含「…表…(数据|内容|信息)…」，否则「看下这张表前五行数据」被当成 meta，
+    # 用户问数据、系统答字段（2026-10-27 实测：这句话 100% 落到 meta）。
+    # ⚠️ 「只要前 5 条 / 限制前 10 行」是**编辑**（改上一条 SQL），别被取数规则抢走 ⇒ 先排除编辑前缀。
+    # ⚠️ 别放宽成「表 + 数据」就算取数：「这个表有哪些数据」更可能是想看结构，留给 meta。
+    if not re.match(r"^(只要|仅要|仅看|只看|限制|去掉|加上|不要|去除|移除)", ql) and re.search(
+        r"(前|头|最近|最新|最后)\s*[0-9一二三四五六七八九十百千]+\s*(行|条|笔|个?记录)"
+        r"|(样例|样本|示例|预览)\s*(数据|记录)"
+        r"|(看下|看看|查看|显示|给我看).{0,6}(数据|记录)",
+        ql,
+    ):
+        return "query"
     # 元数据：正则初筛
     meta_patterns = [
         r"(有几|多少|什么|啥|哪些|都有哪些|所有|全部|列出|几张|多少张).*表",
         r"(数据库|db).*有.*(表|什么|啥|哪些)",
         r"显示.*表",
         r".*表.*(结构|字段|列|有哪些列|有哪些字段|schema|信息|数据|内容|干嘛|做什么|用途)",
+        # 2026-10-27：「所有列返回给我看看」这类**不提表名**的元数据问法原先只能靠 LLM
+        # 兜底判 meta，判成 query 就白跑一趟 SQL 管线。这里只认「所有/全部+列/字段」
+        # 与「列名/字段名」这两种形状，⛔ 别放宽成单个「列」字（分析类问题也带"列"）。
+        # 2026-10-27：「看看有哪些字段」原先不命中（只认「所有/全部」），全靠 LLM 兜底判 meta。
+        # ⚠️ 放宽到「哪些/什么/几个」时**必须**紧贴 列/字段，别再放宽成单个「列/字段」字。
+        r"(所有|全部|哪些|什么|几个).{0,4}(列|字段)|(列|字段)(名|清单|列表)",
         r"^(表|table).*(信息|数据|内容|结构|干嘛|做什么)",
         r"^(查看|看看|看下).*(表|数据库|schema)",
     ]
     for pat in meta_patterns:
         if re.search(pat, ql):
             return "meta"
+    # 纠正句：「我说的是受害人那张表」—— 用户在校正上一轮问的是**哪张表**。
+    # 这类句子脱离上文读不通：正则不认就落到 LLM 兜底，模型兜底把它读成
+    # 「edit（改上一条 SQL）」⇒ 走进迭代编辑模式，把上一条查询的结果再端一遍
+    # （2026-10-27 实测：用户问受害人的字段，系统答的是上一问的性别分布）。
+    # ⚠️ 只认「有『表』+ 纠正措辞 + **不要行/数据**」这一种形状；「我说的是上个月的数据」不是元数据。
+    if "表" in ql and re.search(
+        r"我说的是|我问的是|我要的是|不是这(张|个)表|不是那(张|个)表|你(说|答|理解)错", ql
+    ) and not re.search(r"数据|记录|明细|行数|多少行", ql):
+        return "meta"
     # 编辑：正则初筛
     edit_patterns = [
         r"^(只看|只要|仅看|去掉|加上|改成|换成|换为|改为)",
@@ -614,7 +641,9 @@ async def run_pipeline(
             # 导致无 conversation_id 的普通查询在 Step 4/8 抛 UnboundLocalError。
             # 统一用模块级（deps 缓存实例），两个 store 都写同一张 meta 库，行为一致。
             _conv_store = get_conversation_store(tenant_id)
-            turns = _conv_store.get_query_turns(
+            # 🔴 用 `get_context_turns`（含 meta 轮）而不是 `get_query_turns`：
+            # 「这张表 / 这个表」的指代只在结构问答轮里，缺了它改写阶段就断链。
+            turns = _conv_store.get_context_turns(
                 req.conversation_id, limit=settings.conversation_context_turns)
             if turns:
                 if not intent_hint:
@@ -756,7 +785,8 @@ async def run_pipeline(
     # 多库模式下跳过（db_profile 是 tenant 级单库指纹，对跨库无意义）
     if settings.db_profile_enabled and settings.db_profile_in_sql_prompt and schema_prompt and not db_names:
         try:
-            _profile = await get_db_profile(tenant_id)
+            # 🔴 必须带数据源：概览按数据源缓存，传空会拿到**默认库**的表概览
+            _profile = await get_db_profile(tenant_id, datasource_id=datasource_id or "")
             if _profile:
                 if len(_profile) > settings.db_profile_max_chars:
                     _profile = _profile[:settings.db_profile_max_chars]
@@ -1021,7 +1051,8 @@ async def run_pipeline(
             _plan_tables = _visible_tables_info() if len(matched_metrics) == 1 else []
             _plan = plan_metric_query(effective_question, matched_metrics,
                                       _plan_tables, has_time=_has_time,
-                                      time_range=_time_range)
+                                      time_range=_time_range,
+                                      original_question=req.question)
             metric_first_sql = _plan.sql
             metric_first_reason = _plan.reason
             metric_id, metric_name = _plan.metric_id, _plan.metric_name
@@ -1592,6 +1623,12 @@ async def run_pipeline(
         # 🔴 `eval_mode` 下不跑：它只改**置信度**（正确率的分母与逐条判定都不看它），
         # 而评测要的是**可复现**的信号分 —— 同一批题两次跑出两个 avg_confidence
         # 说不清是模型变了还是校验抖了；顺带每道 medium 题省一次 LLM。
+        #
+        # 🔴 这个闸门是「只有 1 个候选」那几条路径（指标优先 / 编辑模式）**唯一**的
+        # 复核层：它们没有可比对象，一致性分记 0（`confidence/scorer.py`），六项
+        # 结构分最高只有 70 ⇒ 必定落进 `medium` 走到这里。
+        # ⛔ 别在这加 `or metric_first_sql`：指标优先恒为单候选、恒是 medium，
+        # 那个条件永远为真 —— 只是把真闸门换成一个测不出东西的假闸门。
         if confidence.level == "medium" and not eval_mode:
             logger.info(f"[{request_id}] Step 7a2/8 — LLM 语义校验（中间分 {confidence.score}，与解读并行）")
             semantic_task = asyncio.create_task(
@@ -1752,9 +1789,17 @@ async def run_pipeline(
     # P3 闸门：入库前必须通过表名+字段校验。防止「列名是业务别名 / 与当前 schema 错位」
     # 的 SQL 进 few-shot 库反向污染后续生成（自动入库只应沉淀 canonical、schema 干净的样本）。
     _conf_score = confidence.score if confidence else 0
+    # 🔴 单候选路径（指标优先）的一致性分记 0 ⇒ 结构分封顶 70，永远够不到 80 那条线
+    # （`confidence/scorer.py::_consistency_score`）。但它的 SQL **恰恰**来自人工审核过的
+    # 口径，是最该沉淀成 few-shot 的样本 —— 所以这里额外放行「口径直出且语义校验没否决」。
+    # ⛔ 别只写 `or metric_first_sql`：语义校验 REJECT = 它没回答这个问题，那正是
+    # 绝不能进库、会反向污染后续生成的那一类。
+    _conf_ok = _conf_score >= 80 or (
+        bool(metric_first_sql)
+        and (confidence is None or confidence.semantic_check != "REJECT"))
     # 🔴 评测模式不入库：否则第二遍评测会被第一遍"教"过，指标变化来源说不清。
     if (executed and row_count > 0 and not is_dml and not from_cache
-            and not eval_mode and _conf_score >= 80 and gen_result.sql):
+            and not eval_mode and _conf_ok and gen_result.sql):
         try:
             from ..fewshot.store import FewShotExample
             # 🔴 `record=False` = 这一笔是**智能调度**的工具子查询（判据同 `:1258`）⇒

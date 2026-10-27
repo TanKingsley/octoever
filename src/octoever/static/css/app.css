@@ -229,7 +229,13 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .col-item .col-type { font-size:9px; color:var(--text-muted); margin-left:auto; font-family:var(--mono); }
 
 /* ===== Chat ===== */
-#chat { flex:1; overflow-y:auto; padding:var(--sp-2xl) var(--sp-lg) var(--sp-lg); display:flex; flex-direction:column; gap:var(--sp-2xl); scroll-behavior:smooth; }
+/* ⚠️ 这里**刻意没有** `scroll-behavior:smooth`（2026-10-27 删）。它会让**所有**
+   `el.scrollTop = x` 赋值都变成动画 —— 包括「刷新后恢复会话」这种必须立刻到位、
+   而且是从顶部出发的定位，观感就是「进主页后页面自上而下被拉一遍，像在加载」。
+   想平滑的地方各自在 JS 里**显式**传 `behavior:'smooth'`（回到底部按钮 / 悬停问句条跳转 /
+   填入问题 / 发送消息后的跟滚）。
+   ⛔ 别再把它加回 `#chat`：只要它在，任何忘了写 behavior 的赋值都会重新变成动画。 */
+#chat { flex:1; overflow-y:auto; padding:var(--sp-2xl) var(--sp-lg) var(--sp-lg); display:flex; flex-direction:column; gap:var(--sp-2xl); }
 
 /* Scroll-to-bottom FAB
    ⚠️ `absolute`（⛔ 不是 `fixed`），定位上下文 = `#main`（那里写着为什么）。

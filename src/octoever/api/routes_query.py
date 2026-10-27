@@ -15,6 +15,7 @@ import openpyxl
 from ..config import settings
 from ..cache import CacheResult, SemanticCache
 from ..db.db_profile import get_db_profile
+from ..db.table_hint import resolve_table_by_comment
 from ..db.executor import SQLExecutor
 from ..db.tenant_connector import resolve_db_scope
 from ..fewshot.retriever import FewShotRetriever
@@ -1009,6 +1010,116 @@ async def _build_rag_answer(question: str, tenant_id: str, kb_id: str | None = N
     }
 
 
+# ── 追问的「主语是谁」：只用**高精度正向证据**，判不出来就当「不是在说上一张表」 ──
+#
+# 🔴 2026-10-27（同日二次返工）：原判据是**反着**写的 ——「不是清单类问法 ⇒ 沿用上一张表」，
+# 于是清单问法得靠一份词表穷举（有哪些／有几张／哪几张…）。用户一句
+# 「我在问你，有哪几张表啊」正好掉进词缝，被当成纯追问，端出了上一张表的字段卡。
+# **词表永远补不完**，所以把默认方向翻过来：
+#     有正向证据（指示代词 / 只问表内细节）⇒ 沿用上一张表；**其余一律回全库清单**。
+# 这样漏判的代价从「答错一整张表」降级成「多答一屏清单，用户再问一句」。
+_ANAPHORA_RE = re.compile(r"这(张|个|一)?表|该表|上面(那张|这个)?表|刚才(那张|的)?表|这张")
+#: 表内细节的词 —— 出现即说明问的是「某张表的列」，不是在问「库里有几张表」
+_COLUMN_DETAIL_WORDS = (
+    "列", "字段", "主键", "索引", "外键", "约束", "注释", "结构", "含义", "类型",
+    "用途", "作用", "干吗", "干嘛", "干什么", "做什么",
+)
+#: 明确在问**库级 / 多张表**（「数据库结构」含「结构」、「这些表都是干嘛的」含「干嘛」，
+#: 但显然都不是在问某一张表 —— 单表卡片在语义上就是错的，回清单让模型逐表说）
+_DB_SCOPE_RE = re.compile(
+    r"数据库|全库|整个库|哪几?张表|几张表|哪些表|多少张表|表清单|表列表"
+    r"|这些表|那些表|这几张表|那几张表|每张表|各表|它们")
+
+
+def _is_table_followup(question: str) -> bool:
+    """这句是否在追问**上一张表**（没逐字点名表名时的唯一入口，判不出来返回 False）。
+
+    ⛔ 不要改成「排除法」（先猜它像清单问法、剩下都算追问）：排除法要求词表穷举，
+    而追问是开放的（「所有列」「主键是什么」「这张表能干吗」……），清单问法是收口的。
+    """
+    q = (question or "").strip()
+    if not q:
+        return False
+    if _ANAPHORA_RE.search(q):
+        return True                  # 「这张表能干吗」「这张表呢」—— 指示代词最强
+    if _DB_SCOPE_RE.search(q):
+        return False                 # 「数据库结构」「有哪几张表」—— 库级问题
+    # 🔴 「嫌疑人的表有哪些字段」：句子里出现「表」但不是指示代词 ⇒ 用户在**点名某张表**
+    # （常常是业务说法），指的很可能是**另一张**表，绝不能当作在追问上一张。
+    # 这里判不出是哪张就交给模型（`_META_PROMPT` 让它按字段/用途认表），⛔ 不猜上一张。
+    if "表" in q:
+        return False
+    return any(w in q for w in _COLUMN_DETAIL_WORDS)
+
+
+def _pick_named_table(question: str, tables) -> str:
+    """问句里**逐字**点到哪张表 ⇒ 返回限定名；0 张或 ≥2 张 ⇒ 空串。
+
+    🔴 2026-10-27：单表详情此前**只靠 LLM 是否照格式输出 `## TABLE 表名`**。
+    问法只要不是「介绍下 XX 表」（例如「所有列返回给我看看」「XX 的列有哪些」），
+    它就会落到全表清单 —— 用户问的是一张表，拿到的却是「目前数据库有哪几张表」。
+    现在把「问句里出现表名」当**决定性证据**，不再依赖模型自觉。
+    """
+    q = (question or "").lower()
+    if not q:
+        return ""
+    hits: dict[str, int] = {}
+    for t in tables:
+        for nm in (t.name, t.qualified_name):
+            nm = (nm or "").strip().lower()
+            if len(nm) < 3:            # ⛔ 太短的名字（id/db）到处都能撞上，别当表名
+                continue
+            if nm.isascii():
+                # ascii 标识符按词边界匹配：`case_info` 不该被 `case_infos` 命中
+                found = bool(re.search(r"(?<![0-9a-z_])" + re.escape(nm) + r"(?![0-9a-z_])", q))
+            else:
+                found = nm in q
+            if found:
+                hits[t.qualified_name] = max(hits.get(t.qualified_name, 0), len(nm))
+    return next(iter(hits)) if len(hits) == 1 else ""
+
+
+def _last_named_table(tenant_id: str, conversation_id: str, tables) -> str:
+    """本次对话里**最近一次点名的表**（追问「所有列返回给我看看」时要用）。
+
+    ⚠️ 必须用 `get_turns`（含 meta 轮）：`get_query_turns` 会把**没有 SQL** 的轮次
+    滤掉，而「介绍下 XX 表」恰恰是这种轮 —— 换成它 = 永远找不到那张表。
+    """
+    try:
+        store = get_conversation_store(tenant_id)
+        for turn in reversed(store.get_turns(conversation_id, limit=8)):
+            found = _pick_named_table(getattr(turn, "question", "") or "", tables)
+            if found:
+                return found
+            # 🔴 业务说法的轮次（「受害人的表」）问题里**没有裸表名**，但 `_record` 把
+            # 已判定的表写进了 key_insight ⇒ 这才是那种轮次唯一的表名来源。
+            m = re.match(r"表结构问答：(\S+?)（", getattr(turn, "key_insight", "") or "")
+            if m and any(t.qualified_name == m.group(1) for t in tables):
+                return m.group(1)
+    except Exception as e:  # noqa: BLE001 取历史失败必须回落全表清单，⛔ 别让 meta 500
+        logger.warning(f"meta 追问取上文表名失败（非致命）: {e}")
+    return ""
+
+
+def _question_with_hint(question: str, prev_table: str) -> str:
+    """把「认表」的交代拼进**问题文本**，⛔ 不要去加模板占位符。
+
+    🔴 本模板会被惰性种子化进 DB（`deps.get_aux_prompt`），之后代码里改内置默认值
+    **不会**回灌已有租户 —— 新增 `{prev_hint}` 这类占位符在那些租户上恒为空（静默失效）。
+    拼进问题文本则与模板版本无关。
+    """
+    hint = [
+        "【回答要求】用户若用业务说法指某张表（如「受害人的表」「涉案银行卡那张表」），"
+        "按上面的表概览判断是哪一张，并输出 `## TABLE 表名`；只有真认不出才输出表清单。"
+    ]
+    if prev_table:
+        hint.append(
+            f"本对话上一轮问的是 {prev_table}：只有这句话确实在追问**刚才那张表**时才用它；"
+            "用户点名了别的表或别的业务对象，就按用户说的来。"
+        )
+    return f"{question}\n\n" + "\n".join(hint)
+
+
 _META_PROMPT = """你是 OctoEver 的数据库结构讲解助手。下面是当前数据库的「表概览」（已理解每张表的用途与字段含义）和原始表结构摘要。
 
 【数据库表概览】
@@ -1021,16 +1132,21 @@ _META_PROMPT = """你是 OctoEver 的数据库结构讲解助手。下面是当�
 
 只输出结果，不要额外解释，不要使用代码块围栏：
 - 问「有哪些表 / 数据库结构 / 当前数据库情况」→ 每行输出 `表名|一句话说明`（10字以内），优先使用表概览中的用途。
-- 问「介绍下XX表 / XX表的结构/字段/用途」→ 先写一句该表用途的中文介绍（20~30字，结合表概览与该表字段），再单独一行输出 `## TABLE 表名`，表名必须与上面列出的完全一致。
+- **问题里出现了具体表名**（「介绍下XX表 / XX表的结构、字段、用途 / XX 有哪些列 / 列出 XX 的全部字段」）→ 先写一句该表用途的中文介绍（20~30字，结合表概览与该表字段），再单独一行输出 `## TABLE 表名`，表名必须与上面列出的完全一致。
+- **用户用业务说法指某张表**（如「嫌疑人的表」「涉案银行卡那张表」）→ 按上面的用途与字段判断是哪一张，同样用 `## TABLE` 输出；只有真的认不出才输出清单。
+⚠️ 只要问题点名了某张表，就**必须**用 `## TABLE` 那一条，哪怕它同时还说了「所有列 / 全部字段 / 所有数据」；只有完全没点名表时才用清单那一条。
 若表概览为空，则以原始表结构摘要为准作答。"""
 
 
 async def _build_meta_result(question: str, tenant_id: str, datasource_id: str | None = None, db_name: str | None = None,
-                             db_names: list[str] | None = None, role: str = "") -> dict:
+                             db_names: list[str] | None = None, role: str = "",
+                             conversation_id: str = "") -> dict:
     """元数据问题：实时内省数据库表结构，不调 SQL 生成。
 
     - 泛指"有哪些表" → 全表清单（表名/列数/说明）；
-    - 指向具体表（"介绍下XX表"）→ 该表结构卡片（用途 + 全部字段/类型/说明）。
+    - 指向具体表（"介绍下XX表" / "XX 的所有列"）→ 该表结构卡片（用途 + 全部字段/类型/说明）；
+    - **问句里逐字点了表名 ⇒ 一定走单表卡片**（`_pick_named_table`，不依赖 LLM 输出格式）；
+    - 没点名的追问（"所有列返回给我看看"）⇒ 沿用本次对话里最近一次点名的表。
     表详情来自 live introspection（information_schema），无需额外维护表详情数据。
     多库时表名用 `db.table` 限定名。
     """
@@ -1045,6 +1161,22 @@ async def _build_meta_result(question: str, tenant_id: str, datasource_id: str |
     # 🔴 列级权限（批 1-6）：元数据回答也在吐字段名 ⇒ 与 /schema 同一刀。
     # 整表不可见时连表名都不出现（否则「看不到的列」会被间接描述出来）。
     tables = _acl_tables(tables, tenant_id, role, datasource_id or "")
+
+    # 定表三级证据，从硬到软：
+    # ① 问句里**逐字点名**表名（`_pick_named_table`，决定性）；
+    # ② 业务说法对得上**库里的注释**（`resolve_table_by_comment`，确定性但要求"领先够多"）；
+    # ③ 都认不出 ⇒ 把"上一张表"当线索交给模型（模型不可用时才退回沿用）。
+    # 🔴 2026-10-27（报障：「我想看下受害人里面主要有什么字段」答成了**嫌疑人**的表）：
+    # 以前这里只有 ① 和"带字段类词就沿用上一张表"，于是**用户明明点了另一张表也被顶掉**。
+    named_table = _pick_named_table(question, tables)
+    table_basis = "问句里的表名" if named_table else ""
+    if not named_table:
+        named_table, table_basis = resolve_table_by_comment(question, tables)
+        if named_table:
+            logger.info(f"meta 按注释认表: {named_table} —— {table_basis}")
+    prev_table = ""
+    if not named_table and conversation_id and _is_table_followup(question):
+        prev_table = _last_named_table(tenant_id, conversation_id, tables)
 
     # 多库：按库分组计数（保持选中库顺序），供 schema 摘要与 explanation 使用
     by_db: dict[str, list] = {}
@@ -1094,7 +1226,8 @@ async def _build_meta_result(question: str, tenant_id: str, datasource_id: str |
     profile = ""
     if settings.db_profile_enabled and not _db_names:
         try:
-            profile = await get_db_profile(tenant_id)
+            # 🔴 必须带数据源：概览按数据源缓存，传空会拿到**默认库**的表概览（表结构摘要是对的，两半打架）
+            profile = await get_db_profile(tenant_id, datasource_id=datasource_id or "")
         except Exception as e:
             logger.warning(f"表概览获取失败，meta 退化为纯结构摘要: {e}")
 
@@ -1106,7 +1239,8 @@ async def _build_meta_result(question: str, tenant_id: str, datasource_id: str |
         from langchain_core.messages import HumanMessage
         llm = _get_light_llm("meta")
         prompt = get_aux_prompt(tenant_id, "meta_default", _META_PROMPT).format(
-            profile=profile, schema=_schema_summary(), question=question)
+            profile=profile, schema=_schema_summary(),
+            question=_question_with_hint(question, prev_table))
         resp = await llm.ainvoke([HumanMessage(content=prompt)])
         text = (resp.content if hasattr(resp, "content") else str(resp)).strip()
         # 具体表模式：`## TABLE <name>` 之前的文本 = 用途介绍
@@ -1124,18 +1258,71 @@ async def _build_meta_result(question: str, tenant_id: str, datasource_id: str |
     except Exception:
         pass  # LLM 不可用时降级为字段名
 
+    # 🔴 问句里点过名 ⇒ **以问句为准**：模型没吐 `## TABLE`、甚至吐成了全表清单，
+    # 都不影响结果（这正是「问一张表却回一屏表清单」的修法）。
+    if named_table:
+        if named_table != single_table:
+            single_intro = ""          # 原介绍是给另一张表写的 ⇒ ⛔ 别串台
+        single_table = named_table
+        single_intro = single_intro or table_descriptions.get(named_table, "")
+    elif prev_table and not single_table and not table_descriptions:
+        # 降级路径：模型不可用 / 输出格式不符 ⇒ 才退回沿用上一轮那张表。
+        # ⛔ 模型给出清单时要照清单：那是模型自己判的「这句问的是整库」。
+        single_table, single_intro = prev_table, ""
+
+    def _record(result: dict, ref_table: str = "") -> dict:
+        """把这一轮 meta 落进对话，并带回 `conversation_id`（落库失败**不致命**）。
+
+        🔴 2026-10-27：meta 轮此前**什么都不写**，于是 `_last_named_table` 只看得到查询轮 ——
+        「介绍下 case_info 表」→「所有列返回给我看看」这种**纯 meta 追问**永远拿不到上文表名，
+        仍退回整库清单（用户当场报的「我刚问的是一张表的元数据，却回我有哪几张表」）。
+        ⚠️ 顺带：只聊过表结构的会话以前**连会话都不会建**，对话列表里看不到。
+
+        🔴 `sql` 必须存**空串**，⛔ 别把卡片里那句 `-- 表结构介绍：X` 存进去：
+        `get_query_turns` 是按「有没有 SQL」筛上下文轮的，`build_context_prompt` 与
+        编辑模式取 `last_sql` 都读它 —— 存了伪 SQL，下一句「把刚才的查询改一下」就会
+        拿到一行注释当上一条 SQL。
+        """
+        nonlocal conversation_id
+        try:
+            conv_store = get_conversation_store(tenant_id)
+            if not conversation_id:
+                conversation_id = conv_store.create(title=question[:40]).id
+            conv_store.add_turn(
+                conversation_id, question, "",
+                row_count=result.get("row_count", 0),
+                columns=result.get("columns") or [],
+                # 与查询轮不同，这里存**全部**行：单表卡片的正文就是这些行，
+                # 只存 3 行会让「恢复会话」后的字段卡缺一半（查询轮的 3 行预览是给上下文省 token 的）。
+                rows=result.get("rows") or [],
+                executed=True,
+                analysis_type="meta",
+                # 🔴 `insight` / `key_insight` 分工（不是重复）：
+                # `insight` 是**给人看**的正文（卡片照抄）；`key_insight` 是给**下一轮
+                # 上下文改写**看的一行摘要，必须带表名 —— 否则「介绍下 case_info 表」→
+                # 「看下这张表前五行数据」在 SQL 路径里认不出「这张表」是谁
+                # （explanation 常常是模型写的一段介绍，里面没有表名）。
+                insight=result.get("explanation", ""),
+                key_insight=(f"表结构问答：{ref_table}（{len(result.get('rows') or [])} 个字段）"
+                             if ref_table else (result.get("explanation") or "")[:200]),
+            )
+            result["conversation_id"] = conversation_id
+        except Exception as e:  # noqa: BLE001 落库失败不许连累回答
+            logger.warning(f"meta 对话记录失败（非致命）: {e}")
+        return result
+
     # —— 单表详情卡片 ——
     if single_table:
         t = next(x for x in tables if x.qualified_name == single_table)
         rows = [[c["name"], c["type"], c.get("comment") or ""] for c in t.columns]
-        return {
+        return _record({
             "question": question,
             "sql": f"-- 表结构介绍：{t.qualified_name}",
             "explanation": single_intro or f"「{t.qualified_name}」表结构（{len(t.columns)} 个字段）：",
             "columns": ["字段名", "类型", "说明"],
             "rows": rows, "row_count": len(rows),
             "executed": True, "from_cache": False,
-        }
+        }, ref_table=t.qualified_name)
 
     # —— 全表清单 ——
     rows: list[list] = []
@@ -1156,13 +1343,13 @@ async def _build_meta_result(question: str, tenant_id: str, datasource_id: str |
     else:
         # 单库保持原措辞（既有测试精确断言该字符串）
         explanation = f"数据库共有 {len(tables)} 张表"
-    return {
+    return _record({
         "question": question,
         "sql": "-- 系统内省（元数据总结，~100 token）",
         "explanation": explanation,
         "columns": ["表名", "列数", "说明"], "rows": rows, "row_count": len(rows),
         "executed": True, "from_cache": False,
-    }
+    })
 
 
 @router.post("/query", response_model=SQLResult, dependencies=_GATE)
@@ -1189,7 +1376,7 @@ async def natural_language_query(req: NLQueryRequest, request: Request):
                     return SQLResult(**chat_result)
             # 元数据问题：直接返回内省结果，不调 SQL 生成
             if intent == "meta":
-                return SQLResult(**await _build_meta_result(req.question, get_tenant(request), req.datasource_id, req.db_name, req.db_names, role=request.scope.get("role", "")))
+                return SQLResult(**await _build_meta_result(req.question, get_tenant(request), req.datasource_id, req.db_name, req.db_names, role=request.scope.get("role", ""), conversation_id=req.conversation_id or ""))
 
             data = await run_pipeline(req, request_id, username=username, tenant_id=get_tenant(request),
                                       role=request.scope.get("role", "viewer"),
@@ -1253,7 +1440,7 @@ async def natural_language_query_stream(req: NLQueryRequest, request: Request):
                         await queue.put({"stage": "done", **chat_result})
                         return
                 if intent == "meta":
-                    meta_result = await _build_meta_result(req.question, get_tenant(request), req.datasource_id, req.db_name, req.db_names, role=request.scope.get("role", ""))
+                    meta_result = await _build_meta_result(req.question, get_tenant(request), req.datasource_id, req.db_name, req.db_names, role=request.scope.get("role", ""), conversation_id=req.conversation_id or "")
                     await queue.put({
                         "stage": "done", **meta_result,
                         "total_elapsed_ms": round((time.perf_counter()-t0)*1000),

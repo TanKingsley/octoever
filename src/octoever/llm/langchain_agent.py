@@ -971,6 +971,12 @@ class LangChainSQLAgent(LLMProvider):
         sql_lines = []
         started = False
         for line in lines:
+            # 🔴 2026-10-27：碰到**收尾围栏就停**。模型写出「说明 + ```sql + `-- 注释` + SELECT … + ```」
+            # 时，块内容以注释开头 ⇒ `_looks_like_sql` 判假 ⇒ 代码块那条路放弃、落到这里，
+            # 而这里原先会一直收集到文本末尾 —— 结尾的 ``` 被当成 SQL 的一部分
+            # ⇒ 校验直接报「SQL 语法不正确，请检查语句结构」（实测 line 23 col 3 就是这个反引号）。
+            if started and line.strip().startswith("```"):
+                break
             if re.match(sql_keywords, line, re.IGNORECASE):
                 started = True
             if started:

@@ -99,6 +99,50 @@ def test_unknown_identifier_falls_back_with_reason():
     assert "missing_col" in plan.reason
 
 
+def test_weak_prefix_match_falls_back():
+    """2026-10-27 真事：问「男性和女性受害者的平均年龄有差异吗」，被 `涉案受害人数量`
+    自动生成的 2 字前缀捞中 ⇒ 不调模型直接吐 `SELECT COUNT(*)`，用户拿到确定但错误的答案。
+    指标优先只认**名字/别名整词**（`_strong_match`）。"""
+    metric = _metric(name="涉案受害人数量", aliases="受害人数量, 受害人人数",
+                     expr="COUNT(*)", default_table="orders")
+    plan = plan_metric_query("男性和女性受害者的平均年龄有差异吗？", [metric], _orders())
+    assert not plan.used
+    assert "逐字" in plan.reason
+
+
+def test_full_alias_still_fires():
+    """收紧的只是「证据够不够硬」，别名整词命中照样能走指标优先。"""
+    metric = _metric(name="涉案受害人数量", aliases="受害人数量, 受害人人数",
+                     expr="COUNT(*)", default_table="orders")
+    plan = plan_metric_query("受害人数量是多少", [metric], _orders())
+    assert plan.used, plan.reason
+    assert plan.sql == "SELECT COUNT(*) AS metric_value FROM orders LIMIT 1000"
+
+
+def test_comparison_intent_falls_back():
+    """「差异 / 区别 / 相差」= 对比意图（要分组），执行器 v1 表达不了 ⇒ 回落。"""
+    plan = plan_metric_query("成交额有差异吗", [_metric()], _orders())
+    assert not plan.used
+    assert "表达不了" in plan.reason
+
+
+def test_metric_only_in_rewritten_question_falls_back():
+    """改写只是把追问补成完整问题，⛔ 不是「换一个问题」：
+    原话里没有该指标 ⇒ 不接管（这就是「平均年龄差异」被换成 COUNT(*) 的入口）。"""
+    metric = _metric(name="案件数量", expr="COUNT(*)", default_table="orders")
+    plan = plan_metric_query("案件数量里男性和女性的平均年龄有差异吗", [metric], _orders(),
+                             original_question="男性和女性的平均年龄有差异吗")
+    assert not plan.used
+    assert "原问句" in plan.reason
+
+
+def test_rewritten_follow_up_still_fires_when_original_names_metric():
+    """原话就点了指标、改写只是补全措辞 ⇒ 照常走（别把收紧做成"永远不走"）。"""
+    plan = plan_metric_query("上个月的成交额是多少", [_metric()], _orders(),
+                             original_question="上月成交额")
+    assert plan.used, plan.reason
+
+
 # ═══════════════════════════════════════════════════════════
 # 2. 能走的形状 —— SQL 必须**逐字**等于执行器口径
 # ═══════════════════════════════════════════════════════════
@@ -272,6 +316,85 @@ def test_pipeline_wires_the_structured_time_range(env, monkeypatch):
 
 
 # ═══════════════════════════════════════════════════════════
+# 3b. 指标优先**必须**被语义校验复核（2026-10-27）
+# ═══════════════════════════════════════════════════════════
+
+def test_pipeline_semantic_checks_metric_first(env, monkeypatch):
+    """🔴 指标优先不调模型 ⇒ `semantic_check` 是它**唯一**的复核层，必须跑。
+
+    真事：问「男性和女性受害者的平均年龄有差异吗」，被一个 COUNT 指标接手，
+    执行后置信度 **100** —— 因为单候选白送 30 分一致性 ⇒ `high` ⇒ 跳过语义校验。
+    现在单候选一致性记 0 ⇒ 结构分封顶 70（`medium`）⇒ 校验必定触发。
+
+    变异：把 `_consistency_score` 的 `unique <= 1` 改回 `unique == 1 → 30`
+    ⇒ 本用例（以及 `tests/test_confidence.py::test_single_candidate_clean_sql_caps_at_medium`）变红。
+    """
+    import octoever.confidence.scorer as scorer_mod
+
+    _patch_resolver(monkeypatch, [Metric(id="m_users", name="用户数", expr="id",
+                                         default_table="users")])
+    calls: list = []
+
+    async def _fake_semantic_check(**kw):
+        calls.append(kw)
+        return "REJECT", "答的不是这个问题"
+
+    monkeypatch.setattr(scorer_mod, "semantic_check", _fake_semantic_check)
+    out = asyncio.run(env.run(True, question="用户数是多少"))
+    assert out["metric_first"] is True
+    assert len(calls) == 1, "指标优先没跑语义校验 —— 单候选又拿到了高分"
+    # REJECT ⇒ 最终分被压到 39 以下（`confidence/scorer.py::finalize`）
+    assert out["confidence"]["level"] == "low"
+    assert out["confidence"]["score"] <= 39
+
+
+def test_metric_first_sample_is_still_auto_ingested(env, monkeypatch):
+    """单候选封顶 70 ⇒ 够不到 few-shot 自动入库那条 `>=80` 的线。
+
+    🔴 不补这一条就是**静默**回归：口径直出的 SQL 恰恰是最该沉淀成样本的那类
+    （它来自人工审核过的指标定义）。⇒ 入库闸门额外放行「口径直出 + 语义未否决」，
+    但 REJECT 的照样不许进（见 `test_pipeline_semantic_checks_metric_first` 的
+    REJECT 分支：它没回答这个问题，进库等于反向污染）。
+    """
+    import octoever.api.pipeline as P
+    import octoever.confidence.scorer as scorer_mod
+
+    _patch_resolver(monkeypatch, [Metric(id="m_users", name="用户数", expr="id",
+                                         default_table="users")])
+
+    async def _accept(**_kw):
+        return "ACCEPT", "ok"
+
+    monkeypatch.setattr(scorer_mod, "semantic_check", _accept)
+
+    class _FakeStore:
+        def __init__(self):
+            self.added: list = []
+
+        def add_auto(self, example):
+            self.added.append(example)
+            return True
+
+        def save(self):
+            pass
+
+    class _FakeRetriever:
+        async def add_example(self, _example):
+            pass
+
+    fake = _FakeStore()
+    monkeypatch.setattr(P, "get_fewshot_store", lambda *a, **k: fake)
+    monkeypatch.setattr(P, "get_fewshot_retriever", lambda *a, **k: _FakeRetriever())
+
+    out = asyncio.run(env.run(True, question="用户数是多少", execute=True))
+    assert out["metric_first"] is True
+    # 单候选：0 + 20 + 20 + 5 + 15 + 10 = 70，ACCEPT 也只到 70
+    assert out["confidence"]["score"] == 70
+    assert fake.added, "口径样本没入库 —— 70 分够不到 >=80，入库补偿没接上"
+    assert fake.added[0].sql.strip().endswith("FROM users LIMIT 1000")
+
+
+# ═══════════════════════════════════════════════════════════
 # 变异装置（每条都必须实测红后逐字节还原）
 # ═══════════════════════════════════════════════════════════
 
@@ -308,4 +431,15 @@ MUTATIONS = [
      'else ([] if k in ("visible_roles", "group_columns") else ""))',
      'else ([] if k in ("visible_roles",) else ""))',
      "tests/test_metric_first.py::test_from_dict_keeps_group_columns_a_list"),
+
+    # ── 2026-10-27：置信度 100 那条报障 ──
+    ("A2-4 语义校验闸门整条掐掉（指标优先不再被复核）", "src/octoever/api/pipeline.py",
+     '        if confidence.level == "medium" and not eval_mode:\n',
+     '        if False and confidence.level == "medium" and not eval_mode:\n',
+     "tests/test_metric_first.py::test_pipeline_semantic_checks_metric_first"),
+
+    ("A2-5 few-shot 入库补偿去掉（口径样本静默停止沉淀）", "src/octoever/api/pipeline.py",
+     "            and not eval_mode and _conf_ok and gen_result.sql):\n",
+     "            and not eval_mode and _conf_score >= 80 and gen_result.sql):\n",
+     "tests/test_metric_first.py::test_metric_first_sample_is_still_auto_ingested"),
 ]

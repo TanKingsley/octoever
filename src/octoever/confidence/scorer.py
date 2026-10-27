@@ -2,6 +2,10 @@
 SQL 置信度评分 —— 两层架构:
   Layer 1: 信号打分（纯计算，< 1ms）
   Layer 2: LLM 语义校验（仅中间分触发，~200 token，0.5s）
+
+⚠️ 分数只说明「这条 SQL 合不合法、跑不跑得动」，**不说明它回答了问题** ——
+后者全靠 Layer 2。所以「只有 1 个候选」绝不能给高分（见 `_consistency_score`），
+否则单候选路径（指标优先 / 编辑模式）会直接跳过唯一那层语义校验。
 """
 
 from __future__ import annotations
@@ -38,9 +42,31 @@ def _sql_skeleton(sql: str) -> str:
     return s
 
 
+def _nonempty_skeletons(candidates: list[GenerationResult]) -> list[str]:
+    """各候选的 SQL 骨架（跳过空 SQL）。长度 = **参与了比对**的候选数。"""
+    return [_sql_skeleton(r.sql) for r in candidates if r.sql.strip()]
+
+
 def _consistency_score(candidates: list[GenerationResult]) -> int:
-    """一致性：候选 SQL 结构有多像。"""
-    skeletons = [_sql_skeleton(r.sql) for r in candidates if r.sql.strip()]
+    """一致性：候选 SQL 结构有多像。
+
+    🔴 **少于 2 个候选必须返回 0，⛔ 不能返回 30**（2026-10-27 改）。
+
+    没有第二个候选就没有「一致」这件事 —— 记 30 分等于白送，而它正是
+    「错得很整齐的 SQL 拿 100 分、还被跳过语义校验」的根因：
+    指标优先（`semantic/metric_first.py`）与编辑模式都只有 1 个候选，六项信号
+    天然凑满 100 ⇒ `level="high"` ⇒ `api/pipeline.py` 只在 `medium` 时才跑的
+    LLM 语义校验**一次都没跑过**。用户实测：问「男女受害者平均年龄有差异吗」
+    拿到 `SELECT COUNT(*) AS metric_value FROM case_info`，置信度 100。
+
+    记 0 之后单候选最高 70 分（`medium`）⇒ 语义校验必定触发。
+    ⛔ 别改成 15/30：15 分时「其他五项全满」= 85 仍 ≥80，闸门又会失效。
+    ⚠️ 判据是**候选个数**，不是去重骨架数：3 路同温不同候选写出逐字相同的 SQL
+    是**真的达成了一致**，那 30 分该给（去重数=1 不代表没比对过）。
+    """
+    skeletons = _nonempty_skeletons(candidates)
+    if len(skeletons) < 2:
+        return 0
     unique = len(set(skeletons))
     if unique == 1:
         return 30
@@ -292,6 +318,9 @@ def compute_signals(
 ) -> ConfidenceScore:
     """Layer 1: 信号打分（纯计算）。"""
     c = _consistency_score(candidates)
+    # 单候选时一致性分是 0 —— 原因必须**看得见**，否则用户只看到一个没有解释的 70。
+    cons_warn = ([] if len(_nonempty_skeletons(candidates)) >= 2 else
+                 ["只有一个候选 SQL，没有可比对象 ⇒ 一致性不加分（单候选最高中置信）"])
     s = _syntax_score(is_valid, was_fixed)
     col, col_warn = _columns_score(chosen_sql, schema_text)
     t, tbl_warn = _tables_score(chosen_sql, schema_text)
@@ -313,7 +342,7 @@ def compute_signals(
             "execution": e,
             "result": r,
         },
-        warnings=col_warn + tbl_warn + res_warn + join_warn,
+        warnings=col_warn + tbl_warn + res_warn + join_warn + cons_warn,
     )
 
 

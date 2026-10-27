@@ -63,7 +63,7 @@ def _make_fake_llm(text: str, *, fail: bool = False):
 
 def _patch(monkeypatch, tables, llm_cls):
     monkeypatch.setattr("octoever.db.tenant_connector.get_connector",
-                        lambda tid="default": _FakeConnector(tables))
+                        lambda tid="default", ds=None: _FakeConnector(tables))
     monkeypatch.setattr("octoever.interpreter._get_light_llm",
                         lambda role="dbprofile": llm_cls())
 
