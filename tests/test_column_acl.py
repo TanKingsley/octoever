@@ -403,7 +403,7 @@ class _FakeExecutor:
                                     rows=list(rows or []), row_count=len(rows or []))
         self.calls: list[str] = []
 
-    async def execute_async(self, sql):
+    async def execute_async(self, sql, **_kw):
         self.calls.append(sql)
         return self.result
 

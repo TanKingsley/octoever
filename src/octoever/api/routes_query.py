@@ -26,6 +26,9 @@ from ..auth import create_token, UserStore
 from ..utils.tracing import trace_context
 from ..utils.module_gate import require_module
 from ..utils.sample_rows import fetch_sample
+# 行值清洗的**唯一实现**在 `utils/curated_exec.py`（定时日报那条后台路径也要用它）
+# ⇒ 这里只再导出：`/execute` 与本文件其余处、`routes_metrics.py` 都按这个名字引用。
+from ..utils.curated_exec import clean_execute_rows as _clean_execute_rows
 from .pipeline import run_pipeline, _classify_intent
 from .deps import (
     get_tenant, fix_llm_json, insight_to_text,
@@ -399,6 +402,8 @@ async def get_schema_profile(request: Request, table: str | None = None, datasou
         agg_parts.append(f"COUNT(DISTINCT {qcn}) AS __distinct_{len(col_names)}__")
 
     agg_sql = f"SELECT {', '.join(agg_parts)} FROM {quoted_table}"
+    # 成本闸判形状只认**注入前**的这一份（注入版自带 WHERE ⇒ 恒定"有过滤"，见 `_cost_guard`）
+    _agg_sql_shape = agg_sql
 
     # ---- 行级权限：画像里的 `COUNT(*)` / `COUNT(DISTINCT)` 会泄露「看不见的行的统计」----
     # 与查询同一条接缝。`/schema/preview` 的采样原先在 connector 内部执行、本批未覆盖；
@@ -415,7 +420,7 @@ async def get_schema_profile(request: Request, table: str | None = None, datasou
         agg_sql = _rls.sql
 
     try:
-        agg_res = executor.execute(agg_sql)
+        agg_res = executor.execute(agg_sql, guard_sql=_agg_sql_shape)
         if agg_res.success and agg_res.rows:
             row = agg_res.rows[0]
             tp["row_count"] = row[0] if row[0] is not None else 0
@@ -1598,29 +1603,7 @@ async def format_sql(request: Request, req: FormatSQLRequest):
     return {"original": req.sql, "formatted": formatted}
 
 
-def _clean_execute_rows(result) -> list[list[Any]]:
-    """把执行结果的行值清洗成可 JSON 序列化（bytes→utf-8、datetime/date→iso、Decimal→float）。
-
-    /execute 与 /execute-curated 共用：SQLite/MySQL 驱动返回的原始值
-    （bytes、datetime、Decimal 等）在响应序列化时会报错，这里统一清洗。
-    """
-    clean_rows = []
-    if result.success:
-        for r in result.rows:
-            clean_row = []
-            for v in r:
-                if isinstance(v, (bytes, bytearray)):
-                    clean_row.append(v.decode('utf-8', errors='replace'))
-                elif isinstance(v, (datetime, date)):
-                    clean_row.append(v.isoformat())
-                elif isinstance(v, Decimal):
-                    clean_row.append(float(v))
-                elif v is None:
-                    clean_row.append(None)
-                else:
-                    clean_row.append(v)
-            clean_rows.append(clean_row)
-    return clean_rows
+# `_clean_execute_rows` 见文件头导入（唯一实现在 `utils/curated_exec.py`）。
 
 
 @router.post("/execute", response_model=SQLResult, dependencies=_GATE)
@@ -1648,7 +1631,8 @@ async def execute_sql(req: ExecuteSQLRequest, request: Request):
     exec_sql = _rls.sql if _rls.applied else req.sql
 
     executor = get_executor(get_tenant(request), req.datasource_id, req.db_name, req.db_names)
-    result = await executor.execute_async(exec_sql)
+    # 成本闸判「有没有过滤」用**用户原文**（注入版自带 RLS 谓词 ⇒ 恒定有过滤）
+    result = await executor.execute_async(exec_sql, guard_sql=req.sql)
 
     clean_rows = _clean_execute_rows(result)
 
@@ -1693,13 +1677,17 @@ async def execute_curated(req: ExecuteCuratedRequest, request: Request):
     解析后走与 /execute 相同的只读执行链路。比放开 /execute 多一层来源校验，
     viewer 拿不到任意直查能力；/execute 仍保持 analyst+。
     """
+    from ..utils.curated_exec import run_card, run_sql
     from ..utils.permissions import require_permission
+
     username = require_permission(request, "query")  # viewer+
     role = request.scope.get("role", "")
     tenant = get_tenant(request)
-    source_label = ""
-    question = ""
+    audit_ip = request.client.host if request.client else ""
 
+    # 🔴 取数 + 三个出口闸（行级权限 / 列级权限 / 审计）的**唯一实现**在
+    #    `utils/curated_exec.py` —— 定时日报也调它。⛔ 别在本函数里再写一遍：
+    #    那份"第二实现"曾经漏掉了全部数据权限且不报错。
     if req.source_type == "favorite":
         if not req.favorite_id:
             raise HTTPException(status_code=400, detail="source_type=favorite 须提供 favorite_id")
@@ -1707,80 +1695,35 @@ async def execute_curated(req: ExecuteCuratedRequest, request: Request):
         fav = get_favorites_store(tenant).get(req.favorite_id)
         if not fav or not fav.published:
             raise HTTPException(status_code=404, detail="问题库收藏不存在或未发布")
-        sql = fav.sql
-        question = fav.question or fav.name or ""
-        source_label = f"问题库收藏 id={req.favorite_id}"
+        r = await run_sql(tenant, username, role, fav.sql,
+                          question=fav.question or fav.name or "",
+                          source_label=f"问题库收藏 id={req.favorite_id}",
+                          audit_ip=audit_ip)
     elif req.source_type == "card":
         if not req.board_id or not req.card_id:
             raise HTTPException(status_code=400, detail="source_type=card 须提供 board_id 与 card_id")
-        from ..utils.board_store import board_can_see, get_board_store
-        board = get_board_store(tenant).get_board(req.board_id)
-        if not board:
-            raise HTTPException(status_code=404, detail="看板不存在")
-        if not board_can_see(board, username, role):
-            raise HTTPException(status_code=403, detail="无权查看该看板")
-        card = next((c for c in board.cards if str(c.id) == str(req.card_id)), None)
-        if not card:
-            raise HTTPException(status_code=404, detail="看板卡片不存在")
-        sql = card.sql
-        question = card.question or ""
-        source_label = f"看板卡片 id={req.card_id}（board={req.board_id}）"
+        r = await run_card(tenant, username, role, req.board_id, req.card_id,
+                           audit_ip=audit_ip)
     else:
         raise HTTPException(status_code=400, detail="source_type 须为 favorite 或 card")
 
-    if not sql or not sql.strip():
-        raise HTTPException(status_code=400, detail="该来源无可用 SQL")
+    if r["status"] != 200:
+        raise HTTPException(status_code=r["status"], detail=r["detail"])
 
-    logger.info(f"点选即查: user={username} source={source_label} sql={sql[:200]}")
-    validator = get_validator()
-    validation = validator.validate_syntax(sql)
-    if not validation.is_valid:
-        return SQLResult(question=question, sql=sql, validation_errors=validation.errors)
-
-    # ---- 行级权限 ----
-    # ⚠️ 本端点**没有数据源上下文**（`get_executor(tenant)` 跑的是空间默认库），
-    # 所以只有 `datasource="*"` 的规则会参与匹配；`apply_rls` 对「有规则因缺数据源
-    # 被跳过」会记一次 warning —— ⛔ 不能静默跳过，那是最容易漏的越权面。
-    from ..utils.rls_policy import apply_rls
-    _rls = apply_rls(sql=sql, tenant_id=tenant, username=username, role=role,
-                     datasource_id="", db_name="",
-                     audit_ip=request.client.host if request.client else "")
-    if _rls.blocked:
-        raise HTTPException(status_code=403, detail=_rls.blocked)
-    exec_sql = _rls.sql if _rls.applied else sql
-
-    executor = get_executor(tenant)
-    result = await executor.execute_async(exec_sql)
-    clean_rows = _clean_execute_rows(result)
-
-    # 🔴 列级权限出口：本端点没有数据源上下文 ⇒ 只有 `datasource="*"` 的规则参与（同 RLS 口径）
-    from ..utils.column_acl import hidden_columns_any_table as _hidden_any_cur
-    from ..utils.column_acl import trim_columns as _trim_cols_cur
-    from ..utils.column_acl import trim_rows as _trim_rows_cur
-    _out_cols = result.columns if result.success else []
-    _out_rows = clean_rows
-    _hidden_cur = _hidden_any_cur(tenant, role=role, datasource_id="", db_name="")
-    if _hidden_cur and result.success:
-        _out_cols, _keep_cur = _trim_cols_cur(_out_cols, _hidden_cur)
-        _out_rows = _trim_rows_cur(_out_rows, _keep_cur)
-
-    from ..utils.audit_log import audit
-    _detail = f"点选即查: {source_label}（{question[:50]}）"
-    if _rls.applied:
-        _detail += f"｜行级权限规则 {_rls.rule_ids}"
-    audit(username, "SQL执行", _detail,
-          request.client.host if request.client else "")
+    logger.info(f"点选即查: user={username} sql={str(r.get('sql') or '')[:200]}")
+    # 语法不合法 / 执行报错都是 **200**（既有口径）：`executed` 与错误字段自己表达状态。
     return SQLResult(
-        question=question,
-        sql=exec_sql,
-        rls_applied=bool(_rls.applied),
-        rls_rules=_rls.rule_details,
-        executed=True,
-        columns=_out_cols,
-        rows=_out_rows,
-        row_count=result.row_count if result.success else 0,
-        truncated=result.truncated if result.success else False,
-        execution_error=result.error if not result.success else None,
+        question=r["question"],
+        sql=r["sql"],
+        rls_applied=r["rls_applied"],
+        rls_rules=r["rls_rule_details"],
+        executed=r["executed"],
+        columns=r["columns"],
+        rows=r["rows"],
+        row_count=r["row_count"],
+        truncated=r["truncated"],
+        execution_error=r["execution_error"],
+        validation_errors=r["validation_errors"],
     )
 
 

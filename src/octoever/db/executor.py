@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import re
 from dataclasses import dataclass, field
@@ -83,10 +84,16 @@ _FORBIDDEN_SET_SCOPE_RE = re.compile(
 # Command 类型中以 SET 开头的语句，走 SET 白名单校验（而非通用 Command 前缀白名单）
 _SET_COMMAND_RE = re.compile(r"^set\b", re.I)
 
-# 内部方言名 → sqlglot 方言名（sqlglot 使用 postgres/tsql，而非 postgresql/mssql）
+# 内部方言名 → sqlglot 方言名（sqlglot 25 不认 postgresql / mssql / mariadb）
+# 🔴 与 `utils/query_cost_guard.py::_SQLGLOT_DIALECT` 是**同一组映射**：漏一个的效果是
+#    `sqlglot.parse` 抛 "Unknown dialect" —— 这里 `validate_sql` 会把它读成
+#    「SQL 解析失败」⇒ **该方言上一条语句都执行不了**（全红，不是静默）。
+#    ⚠️ `mariadb` 今天**不在**数据源下拉里（只有 mysql/postgresql/sqlite/oracle/mssql），
+#    但 `explain_plan.SUPPORTED_DIALECTS` 与成本闸都已认它 ⇒ 表保持同形，别等接进来那天再踩。
 _SQLGLOT_DIALECT = {
     "postgresql": "postgres",
     "mssql": "tsql",
+    "mariadb": "mysql",
 }
 
 
@@ -331,7 +338,7 @@ class SQLExecutor:
         return True, None
 
     def execute(self, sql: str, allow_dml: bool = False, max_rows: int | None = None,
-                tenant_id: str | None = None) -> ExecuteResult:
+                tenant_id: str | None = None, *, guard_sql: str | None = None) -> ExecuteResult:
         """安全执行 SQL，返回结构化结果（方言级超时 + 只读控制）。
 
         Args:
@@ -341,6 +348,9 @@ class SQLExecutor:
                 ⇒ 审批通道也跑不了 DELETE（「删不行」是全平台的唯一口径，不是"少给一个工具"）
             max_rows: 本次查询返回行数上限；为空使用全局 settings.max_result_rows，
                       超出全局上限时收敛到全局上限（双重保护）
+            guard_sql: 🆕 **成本闸判形状用的那一份 SQL**（RLS 注入**之前**的原文）。
+                🔴 只在 `sql` 是「注入过行级谓词的执行版」时才传（见 `_cost_guard`）——
+                不传 ⇒ 与历史逐字节一致（`sql` 自己就是被判形状的那一份）。
         """
         import time as _time
         limit = min(max(max_rows or 1, 1), settings.max_result_rows) if max_rows else settings.max_result_rows
@@ -364,7 +374,7 @@ class SQLExecutor:
             return ExecuteResult(success=False, sql=sql, error="SQL 执行已被禁用 (allow_execution=false)")
 
         # 2.5 P0-2 查询成本防护：**明显全表扫描**才拦（判定见 utils/query_cost_guard）
-        blocked = self._cost_guard(sql, tenant_id)
+        blocked = self._cost_guard(sql, tenant_id, guard_sql=guard_sql)
         if blocked is not None:
             return ExecuteResult(success=False, sql=sql,
                                  error=f"{blocked.code}: {blocked.reason}",
@@ -409,22 +419,27 @@ class SQLExecutor:
             logger.warning(f"⚠️ SQL 执行失败: {str(e)[:200]}, 耗时 {_time.perf_counter()-t0:.3f}s")
             return ExecuteResult(success=False, sql=sql, error=str(e))
 
-    async def execute_async(self, sql: str, max_rows: int | None = None) -> ExecuteResult:
+    async def execute_async(self, sql: str, max_rows: int | None = None, *,
+                            guard_sql: str | None = None) -> ExecuteResult:
         """异步安全执行 SQL —— 在独立线程中运行同步 execute()。
 
         调用此方法不会阻塞 FastAPI 事件循环。
+        `guard_sql` 见 `execute`（🔴 传了 RLS 注入版 `sql` 时，必须把注入前的原文传进来）。
         """
         # 🔴 `run_in_executor` **不传播 contextvar** ⇒ 租户必须在**这里**取好再传进去
         #    （工作在另一个线程里，那边 `current_tenant()` 是 None）。
         #    这里只读 contextvar（纯内存），DB 读取留给线程里的 `config_for()`。
         from ..utils.audit_log import current_tenant
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            None, self.execute, sql, False, max_rows, current_tenant())
+        # `run_in_executor` 不收 kwargs ⇒ 关键字参数只能走 partial
+        call = functools.partial(self.execute, sql, False, max_rows,
+                                 current_tenant(), guard_sql=guard_sql)
+        return await loop.run_in_executor(None, call)
 
     # ---- P0-2 成本防护 ----
 
-    def _cost_guard(self, sql: str, tenant_id: str | None):
+    def _cost_guard(self, sql: str, tenant_id: str | None, *,
+                    guard_sql: str | None = None):
         """返回 `GuardDecision`（拦）或 `None`（放行）。
 
         顺序是先便宜后昂贵：
@@ -434,10 +449,20 @@ class SQLExecutor:
              这是绝大多数查询的路径：防护只在「裸全表扫」这种形状上花一次往返。
           ④ 跑 EXPLAIN，拿计划判。
         🔴 ③ 之后才 EXPLAIN，意味着 EXPLAIN 的开销只落在**本来就可疑**的查询上。
+
+        🔴🔴 **③ 判的是 `guard_sql`（RLS 注入之前），④ 跑的是 `sql`（真正要执行的那份）**。
+        两个入参不能合并：行级权限会给每条查询拼上 `WHERE ...`，拿注入版去判 ③ ⇒
+        `is_filtered` 恒 True ⇒ **开了 RLS 的数据源上成本闸一次都没生效过，而且全绿**
+        （与 `postgresql` 方言漏翻译同一类静默失效）。
+        反过来只拿注入前的 SQL 去 EXPLAIN 也不行：注入的谓词若正好走索引，计划本来不贵，
+        按"裸全表扫"拦它就成了误杀 ⇒ 计划必须取**实际执行**的那份。
         """
         from ..db import explain_plan as EP
         from ..utils import query_cost_guard as CG
         from ..utils import query_cost_guard_metrics as QGM
+
+        # 空串不是「注入前的原文」⇒ 回落 `sql`（否则一次手误就把 ③ 整条关掉）
+        shape_sql = guard_sql if (guard_sql and guard_sql.strip()) else sql
 
         try:
             # ⚠️ 方言不支持是**设计内的不做**（SQLite/MSSQL），不算 fail-open ⇒ 不计数。
@@ -446,7 +471,7 @@ class SQLExecutor:
             cfg = CG.config_for(tenant_id)
             if not cfg.enabled or cfg.max_scan_rows <= 0:
                 return None
-            if CG.is_filtered(sql, self._dialect):
+            if CG.is_filtered(shape_sql, self._dialect):
                 return None
             with self.engine.connect() as conn:
                 nodes = EP.collect_scan_nodes(

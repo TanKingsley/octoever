@@ -61,6 +61,8 @@ import re
 import tempfile
 from pathlib import Path
 
+from .doc_theme import Theme, theme_css
+
 logger = logging.getLogger(__name__)
 
 #: 支持的导出格式 —— 与磁盘后缀**逐字相同**（`export(c, "docx")` ⇒ `.docx`）。
@@ -75,6 +77,26 @@ TEXT_FORMATS: frozenset[str] = frozenset({"md", "txt"})
 #: docx 的中文字体提示。⚠️ 只是**提示**：字库缺失时 Word/WPS 会自己替代，
 #: 而正文本身是 Unicode ⇒ 换掉这个名字不影响内容，只影响观感。
 CJK_FONT = "微软雅黑"
+
+#: 文档版式档（`export(..., layout=...)` / `_write_docx(..., layout=...)`）。
+#: - `plain`：**历史行为，逐字节不变**（⛔ 不传/传空 = 这一档）；
+#: - `brief`：只换字体/字号/首行缩进/行距（公文正文那套），页边距、层级序号、
+#:   表题图题、落款一律不动；
+#: - `official`：GB/T 9704 近似 —— 版式由**代码保证**，模型只写段落文字。
+#:
+#: 🔴 `official` **只在 docx 上成立**：pdf 走 `_html`、pptx 走 python-pptx，是另外两套
+#: 渲染，公文那套参数搬不过去 ⇒ `export()` 对非 docx 直接报错，⛔ 不许"存成 pdf
+#: 却照样宣称公文版式"（`docs/report-wizard-design.md` §3.6）。
+LAYOUTS: tuple[str, ...] = ("plain", "brief", "official")
+
+#: `official` 档的字体与字号。⚠️ 字体名只是**提示**（同 `CJK_FONT`）：字库缺失时
+#: Word/WPS 自行替代，观感会变，但正文是 Unicode ⇒ 内容与层级不受影响。
+OFFICIAL_BODY_FONT = "仿宋"     # 三号（16pt）
+OFFICIAL_TITLE_FONT = "宋体"    # 二号（22pt）加粗、居中（小标宋通常没装）
+OFFICIAL_H1_FONT = "黑体"
+OFFICIAL_H2_FONT = "楷体"
+#: 页边距（cm）：上 / 下 / 左 / 右（GB/T 9704）。
+OFFICIAL_MARGINS_CM = (3.7, 3.5, 2.8, 2.6)
 
 #: 页边距（PDF，pt）与 A4。
 PDF_MARGIN = 50
@@ -340,12 +362,276 @@ def available_formats() -> list[str]:
 #  各版式
 # ═══════════════════════════════════════════════════════════
 
-def _write_docx(blocks: list[Block], title: str) -> bytes:
+#: 数字单元格：千分位 / 小数 / 百分比。数字列**右对齐**是商务表格的基本要求
+#: （左对齐时小数点参差，一列数看着像一列字）。
+_NUM_CELL_RE = re.compile(r"^-?[\d,]+(\.\d+)?%?$")
+
+
+def _rgb(hex_color: str):
+    """`#RRGGBB` → `RGBColor`。🔴 **全文件只在这里**构造 RGBColor（AST 判据钉住）——
+    颜色一律来自 `doc_theme.Theme`，⛔ 不许在 writer 里写死一个 hex。"""
+    from docx.shared import RGBColor
+
+    return RGBColor.from_string(str(hex_color or "").lstrip("#").upper() or "000000")
+
+
+def _shade(cell, fill: str) -> None:
+    """单元格底纹（`w:shd`）。⛔ 不用段落底纹：那在跨页断行时会断成一截。"""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    tcPr = cell._tc.get_or_add_tcPr()
+    shd = tcPr.find(qn("w:shd"))
+    if shd is None:
+        shd = OxmlElement("w:shd")
+        tcPr.append(shd)
+    shd.set(qn("w:val"), "clear")
+    shd.set(qn("w:color"), "auto")
+    shd.set(qn("w:fill"), str(fill or "").lstrip("#").upper())
+
+
+def _table_borders(table, color: str) -> None:
+    """把 `Table Grid` 的黑色细线换成主题色（表格级 `w:tblBorders`）。"""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    tblPr = table._tbl.tblPr
+    old = tblPr.find(qn("w:tblBorders"))
+    if old is not None:
+        tblPr.remove(old)
+    borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        el = OxmlElement(f"w:{edge}")
+        el.set(qn("w:val"), "single")
+        el.set(qn("w:sz"), "4")
+        el.set(qn("w:space"), "0")
+        el.set(qn("w:color"), str(color or "").lstrip("#").upper())
+        borders.append(el)
+    # 🔴 `w:tblPr` 的子元素**有顺序**（schema）：`tblBorders` 必须在 `tblLook` 之前，
+    # 直接 append 到末尾会让 Word 认为文档损坏（WPS 更严格）。
+    look = tblPr.find(qn("w:tblLook"))
+    if look is not None:
+        look.addprevious(borders)
+    else:
+        tblPr.append(borders)
+
+
+def _style_table(table, rows: list[list[str]], theme: Theme) -> None:
+    """主题的表格三件套：表头底纹+白字、斑马纹、主题色边框、数字列右对齐。
+
+    ⚠️ 在**写完单元格文本之后**调：`cell.text = …` 会重建段落，之前设的 run 颜色会被抹掉。
+    """
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    _table_borders(table, theme.table.border)
+
+    # 数字列：整列（除表头）都是数字才右对齐 —— 混着文字的列右对齐会更难看。
+    ncols = max((len(r) for r in rows), default=0)
+    numeric_cols = set()
+    for ci in range(1, ncols):
+        vals = [str(r[ci]).strip() for r in rows[1:] if ci < len(r)]
+        vals = [v for v in vals if v]
+        if vals and all(_NUM_CELL_RE.match(v) for v in vals):
+            numeric_cols.add(ci)
+
+    for ri, row in enumerate(rows):
+        for ci in range(ncols):
+            cell = table.cell(ri, ci)
+            if ri == 0:
+                _shade(cell, theme.table.head_bg)
+                for para in cell.paragraphs:
+                    for run in para.runs:
+                        run.font.color.rgb = _rgb(theme.table.head_fg)
+                        run.bold = True
+            elif ri % 2 == 0:
+                _shade(cell, theme.table.zebra)
+            if ci in numeric_cols:
+                for para in cell.paragraphs:
+                    para.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+
+
+# ═══════════════════════════════════════════════════════════
+#  装帧：封面 + 页眉页脚（🆕 批 C）
+# ═══════════════════════════════════════════════════════════
+#
+# 🔴 三条纪律（与主题层同源）：
+#   1. `cover=None` ⇒ **一个字节都不变**（不建页眉页脚、不加分节符）；
+#   2. 颜色一律来自 `Theme`（无主题 ⇒ 不设颜色，交给 Word 默认黑）；
+#   3. 页码用**域代码**（`PAGE` / `NUMPAGES`），⛔ 不写死数字 —— 写死的页码
+#      在用户加了内容之后就是错的，而且错得看不出来。
+
+
+def _cjk_run(run, font: str, size: float, bold: bool = False,
+             color: str | None = None) -> None:
+    """给一个 run 挂中文字体 + 字号 +（可选）主题色。"""
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    run.font.name = font
+    run.element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), font)
+    run.font.size = Pt(size)
+    run.bold = bold
+    if color:
+        run.font.color.rgb = _rgb(color)
+
+
+def _para_bottom_border(p, color: str | None) -> None:
+    """段落下边框（封面那条细线 / 页眉下沿）。
+
+    ⛔ 不用下划线冒充：下划线只跟着文字走，文字一短线就断。
+    ⚠️ `w:pBdr` 在 `w:pPr` 里有**固定次序**（在 `w:shd` 之前、`w:spacing` 之前），
+    乱插会让 Word 报"无法读取的内容"——用 `insert_element_before` 按后继集插。
+    """
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    pPr = p._p.get_or_add_pPr()
+    old = pPr.find(qn("w:pBdr"))
+    if old is not None:
+        pPr.remove(old)
+    bdr = OxmlElement("w:pBdr")
+    bottom = OxmlElement("w:bottom")
+    bottom.set(qn("w:val"), "single")
+    bottom.set(qn("w:sz"), "8")
+    bottom.set(qn("w:space"), "1")
+    if color:
+        bottom.set(qn("w:color"), str(color).lstrip("#").upper())
+    bdr.append(bottom)
+    pPr.insert_element_before(
+        bdr, "w:shd", "w:tabs", "w:suppressAutoHyphens", "w:kinsoku", "w:wordWrap",
+        "w:overflowPunct", "w:topLinePunct", "w:autoSpaceDE", "w:autoSpaceDN",
+        "w:bidi", "w:adjustRightInd", "w:snapToGrid", "w:spacing", "w:ind",
+        "w:contextualSpacing", "w:mirrorIndents", "w:suppressOverlap", "w:jc",
+        "w:textDirection", "w:textAlignment", "w:textboxTightWrap", "w:outlineLvl",
+        "w:divId", "w:cnfStyle", "w:rPr", "w:sectPr", "w:pPrChange")
+
+
+def _field_code(p, instr: str, *, font: str, size: float,
+                color: str | None = None, placeholder: str = "1") -> None:
+    """插一个 Word **域**（`PAGE` / `NUMPAGES`）。
+
+    `placeholder` 是域计算前显示的占位；打开文档时 Word 会自己更新。
+    """
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    begin = OxmlElement("w:fldChar")
+    begin.set(qn("w:fldCharType"), "begin")
+    text = OxmlElement("w:instrText")
+    text.set(qn("xml:space"), "preserve")
+    text.text = f" {instr} "
+    sep = OxmlElement("w:fldChar")
+    sep.set(qn("w:fldCharType"), "separate")
+    shown = OxmlElement("w:t")
+    shown.text = placeholder
+    end = OxmlElement("w:fldChar")
+    end.set(qn("w:fldCharType"), "end")
+
+    run = p.add_run()
+    _cjk_run(run, font, size, False, color)
+    for el in (begin, text, sep, shown, end):
+        run._r.append(el)
+
+
+def _add_cover(d, cover: dict, theme: Theme | None, body_font: str) -> None:
+    """封面页：标题 / 主题色细线 / 副标题 / 单位 + 日期，末尾分页。
+
+    🔴 **只写调用方给了的字段**：取不到单位名就只写日期，⛔ 不编一个单位
+    （与 `_sign_off` 同一条纪律）。所有文字都来自入参，这一层不造任何内容。
+    """
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    heading = theme.heading if theme else None
+    muted = theme.muted if theme else None
+    accent = theme.accent if theme else None
+
+    for _ in range(8):                 # 标题大约落在页面三分之一处
+        d.add_paragraph()
+
+    title = str(cover.get("title") or "").strip()
+    if title:
+        p = d.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        _cjk_run(p.add_run(title), body_font, 30, True, heading)
+
+    rule = d.add_paragraph()
+    rule.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    _cjk_run(rule.add_run(" "), body_font, 6)
+    _para_bottom_border(rule, accent)
+
+    sub = str(cover.get("subtitle") or "").strip()
+    if sub:
+        p = d.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        _cjk_run(p.add_run(sub), body_font, 16, False, muted)
+
+    for _ in range(10):                # 把单位/日期压到页面下部
+        d.add_paragraph()
+
+    for key in ("unit", "date"):
+        line = str(cover.get(key) or "").strip()
+        if not line:
+            continue
+        p = d.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        _cjk_run(p.add_run(line), body_font, 14, False, muted)
+
+    d.add_page_break()
+
+
+def _add_header_footer(d, title: str, theme: Theme | None, body_font: str) -> None:
+    """页眉 = 报告标题 + 主题色下沿；页脚 = 「第 X 页 / 共 Y 页」。
+
+    🔴 `different_first_page_header_footer = True`：封面不盖页眉页脚
+    （否则封面正中会压一条页眉和一个「第 1 页」）。
+    """
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+    sec = d.sections[0]
+    sec.different_first_page_header_footer = True
+    muted = theme.muted if theme else None
+    accent = theme.accent if theme else None
+
+    hp = sec.header.paragraphs[0]
+    hp.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    if title:
+        _cjk_run(hp.add_run(title), body_font, 9, False, muted)
+    _para_bottom_border(hp, accent)
+
+    fp = sec.footer.paragraphs[0]
+    fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    _cjk_run(fp.add_run("第 "), body_font, 9, False, muted)
+    _field_code(fp, "PAGE", font=body_font, size=9, color=muted)
+    _cjk_run(fp.add_run(" 页 / 共 "), body_font, 9, False, muted)
+    _field_code(fp, "NUMPAGES", font=body_font, size=9, color=muted)
+    _cjk_run(fp.add_run(" 页"), body_font, 9, False, muted)
+
+
+def _write_docx(blocks: list[Block], title: str, *, layout: str | None = None,
+                sign_off: dict | None = None, theme: Theme | None = None,
+                cover: dict | None = None) -> bytes:
+    """docx 的**唯一**入口：`plain` 走历史实现，`brief`/`official` 走版式档。
+
+    ⚠️ 默认 `layout=None` ⇒ `plain`、`theme=None` ⇒ 无视觉层，输出与加版式/视觉
+    之前**逐字节一致**（同 O-12 纪律）。
+    """
+    way = (layout or "plain").strip().lower()
+    if way == "plain":
+        return _write_docx_plain(blocks, title, theme=theme, cover=cover)
+    if way not in LAYOUTS:
+        raise ExportError(f"不认识的版式：{way}；可用：{'/'.join(LAYOUTS)}")
+    return _write_docx_styled(blocks, title, way, sign_off, theme=theme, cover=cover)
+
+
+def _write_docx_plain(blocks: list[Block], title: str, *,
+                      theme: Theme | None = None,
+                      cover: dict | None = None) -> bytes:
     import docx
     from docx.oxml.ns import qn
     from docx.shared import Inches, Pt
 
     d = docx.Document()
+    body_font = theme.cjk_font if theme else CJK_FONT
 
     # 🔴 中文的**唯一**必做一步：`w:eastAsia` 不挂上，中文会走西文字体那条线
     # （`font.name` 只管西文）。样式名按默认模板取，取不到就跳过那一条。
@@ -355,11 +641,25 @@ def _write_docx(blocks: list[Block], title: str) -> bytes:
             st = d.styles[sn]
         except KeyError:      # 模板变了/样式被删 —— 不值得让整份导出失败
             continue
-        st.font.name = CJK_FONT
-        st.element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), CJK_FONT)
+        st.font.name = body_font
+        st.element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), body_font)
+
+    def _head(text: str, level: int):
+        p = d.add_heading(text, level=level)
+        if theme:
+            for run in p.runs:
+                run.font.color.rgb = _rgb(theme.heading)
+        return p
+
+    # 🆕 批 C：装帧。封面在前，页眉页脚由 `TitlePg` 排除封面那一页。
+    if cover:
+        _add_cover(d, cover, theme, body_font)
+        # 页眉取文档标题；调方没给标题时退用封面上的标题（⛔ 别留一条空页眉）
+        _add_header_footer(d, title or str(cover.get("title") or ""),
+                           theme, body_font)
 
     if title:
-        d.add_heading(title, level=0)
+        _head(title, 0)
 
     first = True
     for b in blocks:
@@ -367,7 +667,7 @@ def _write_docx(blocks: list[Block], title: str) -> bytes:
             if first and title and b[1] == 1 and _plain(b[2]) == title:
                 first = False     # 正标题与文档标题同一句 ⇒ 不重复渲染
                 continue
-            d.add_heading(_plain(b[2]), level=b[1])
+            _head(_plain(b[2]), b[1])
         elif b[0] == "p":
             p = d.add_paragraph()
             for seg, bold in _runs(b[1]):
@@ -391,6 +691,9 @@ def _write_docx(blocks: list[Block], title: str) -> bytes:
                         for para in t.cell(ri, ci).paragraphs:
                             for run in para.runs:
                                 run.bold = True
+            if theme:
+                # ⚠️ 必须在**填完文本之后**：`cell.text = …` 重建段落，先设的颜色会被抹掉。
+                _style_table(t, rows, theme)
         elif b[0] == "image" and b[2]:
             # 🔴 只缩不放：宽 6 英寸是 A4 正文宽；**竖长的图**（流程图常见）
             # 若按 6 英寸定宽会算出十几英寸的高，一页放不下 —— 改由高度定宽。
@@ -406,6 +709,206 @@ def _write_docx(blocks: list[Block], title: str) -> bytes:
             run.font.size = Pt(9)
             run.element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), CJK_FONT)
         first = False
+
+    buf = io.BytesIO()
+    d.save(buf)
+    return buf.getvalue()
+
+
+_CN_DIGITS = "一二三四五六七八九"
+
+
+def _cn_number(n: int) -> str:
+    """1..99 → 汉字序号（一 / 十 / 十一 / 二十一）。公文层级序号用。"""
+    if n < 1:
+        return str(n)
+    if n <= 9:
+        return _CN_DIGITS[n - 1]
+    tens, ones = divmod(n, 10)
+    head = "" if tens == 1 else _CN_DIGITS[tens - 1]
+    return head + "十" + (_CN_DIGITS[ones - 1] if ones else "")
+
+
+def _write_docx_styled(blocks: list[Block], title: str, layout: str,
+                       sign_off: dict | None = None, *,
+                       theme: Theme | None = None,
+                       cover: dict | None = None) -> bytes:
+    """`brief` / `official` 两档版式（见 `LAYOUTS` 的说明）。
+
+    ## 三个只在**渲染层**成立的决定
+
+    1. 🔴 **层级序号（一、/（一）/ 1.）在这里加，`spec.sections[].heading` 保持裸标题**。
+       叙述的 JSON 是**按章节标题逐字对键**的（`report/narrative.py`）⇒ 模板里写成
+       「一、总体情况」，模型只要有一次回「总体情况」，整份叙述就**静默丢失**，
+       而报告照常出（`docs/report-wizard-design.md` §3.6 坑 1）。
+    2. 🔴 **表题/图题编号按出现顺序在这里发**，⛔ 不让模型写「见图1」—— 它不知道
+       前面有几张图，编号一定会错，而且错得看不出来（坑 2）。表题在上、图题在下；
+       题名取**最近一个标题**（槽位名在 `image` 块的 alt 里，表格块没有题名）。
+    3. 🔴 **落款日期由调用方传入**（= 运行时刻），⛔ 模型不写 —— 模型会编一个日期，
+       报告上的日期就是假的（坑 3）。单位名取不到时**只写日期**，⛔ 不编单位。
+
+    ## `brief` 与 `official` 的差别
+
+    `brief` 只上「字体 / 字号 / 首行缩进 / 行距」这一层；页边距、层级序号、表题图题、
+    落款**都不动**。⇒ 它不会让人误以为拿到了公文，只是把默认版式的中文排版收紧。
+    """
+    import docx
+    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Inches, Pt
+
+    official = layout == "official"
+    body_pt, line_pt = 16, 28          # 三号正文 / 固定行距 28pt
+    d = docx.Document()
+
+    if official:
+        sec = d.sections[0]
+        sec.top_margin, sec.bottom_margin, sec.left_margin, sec.right_margin = (
+            (Cm(v) for v in OFFICIAL_MARGINS_CM))
+
+    # 🆕 批 C：装帧（封面 + 页眉页脚）。⛔ 放在设完页边距之后 —— 封面用的是同一套页面。
+    if cover:
+        _add_cover(d, cover, theme, OFFICIAL_BODY_FONT)
+        _add_header_footer(d, title or str(cover.get("title") or ""),
+                           theme, OFFICIAL_BODY_FONT)
+
+    def _cjk(run, name: str, size: float | None = None,
+             bold: bool | None = None) -> None:
+        # 🔴 与 `_write_docx_plain` 同一条纪律：`w:eastAsia` 不挂上，中文走西文字体。
+        run.font.name = name
+        run.element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), name)
+        if size:
+            run.font.size = Pt(size)
+        if bold is not None:
+            run.bold = bold
+
+    def _para(*, align=None, indent: bool = False, spacing: float = line_pt):
+        p = d.add_paragraph()
+        pf = p.paragraph_format
+        pf.line_spacing_rule = WD_LINE_SPACING.EXACTLY
+        pf.line_spacing = Pt(spacing)
+        pf.first_line_indent = Pt(body_pt * 2) if indent else Pt(0)
+        if align is not None:
+            p.alignment = align
+        return p
+
+    def _text(p, text: str, *, font: str = OFFICIAL_BODY_FONT,
+              size: float = body_pt, bold: bool | None = None,
+              color: str | None = None) -> None:
+        for seg, is_bold in _runs(text):
+            run = p.add_run(seg)
+            _cjk(run, font, size, is_bold if bold is None else bold)
+            if color:
+                run.font.color.rgb = _rgb(color)
+
+    # 视觉层的标题色（⛔ 正文仍是黑色：公文正文着色是错的，只有标题可以带主题色）
+    heading_color = theme.heading if theme else None
+
+    if title:
+        _text(_para(align=WD_ALIGN_PARAGRAPH.CENTER), title,
+              font=OFFICIAL_TITLE_FONT, size=22, bold=True, color=heading_color)
+        _para()                        # 标题段后空一行
+
+    counters = {1: 0, 2: 0, 3: 0}      # 一、 /（一）/ 1. 的当前值
+    last_heading = ""
+    table_no = image_no = 0
+    first = True
+
+    # 🔴 层级序号按**正文实际用到的最浅一级**当「一、」。报告正文的章节是 `##`
+    # （`#` 已被吃成文档标题）⇒ 不归一的话，每一章会从「（一）」开始，而公文的
+    # 最高一级永远是「一、」。⛔ 只影响渲染，`blocks` 里的原始层级一个字不动。
+    levels = [b[1] for b in blocks if b[0] == "h"]
+    if (title and blocks and blocks[0][0] == "h" and blocks[0][1] == 1
+            and _plain(blocks[0][2]) == title):
+        levels = levels[1:]
+    top_level = min(levels) if levels else 1
+
+    for b in blocks:
+        if b[0] == "h":
+            level = b[1]
+            text = _plain(b[2])
+            if first and title and level == 1 and text == title:
+                first = False       # 正标题与文档标题同一句 ⇒ 不重复渲染
+                continue
+            last_heading = text
+            # 归一后的层级只用于**序号**（1..3），下面三个分支读的都是它。
+            level = max(1, min(3, level - top_level + 1))
+            if official:
+                if level == 1:
+                    counters[1] += 1
+                    counters[2] = counters[3] = 0
+                    text = f"{_cn_number(counters[1])}、{text}"
+                    _text(_para(), text, font=OFFICIAL_H1_FONT, color=heading_color)
+                elif level == 2:
+                    counters[2] += 1
+                    counters[3] = 0
+                    text = f"（{_cn_number(counters[2])}）{text}"
+                    _text(_para(), text, font=OFFICIAL_H2_FONT, color=heading_color)
+                else:
+                    counters[3] += 1
+                    _text(_para(), f"{counters[3]}.{text}", bold=True)
+            else:
+                _text(_para(), text, font=OFFICIAL_H1_FONT, bold=True,
+                      color=heading_color)
+        elif b[0] == "p":
+            # `> ` 是 Markdown 的引用标记：docx 没有引用块，原样留着会**印出一个 ">"**
+            # （报告正文首行那条「报告模板：…」就是这么来的）。
+            _text(_para(indent=True), b[1][2:] if b[1].startswith("> ") else b[1])
+        elif b[0] == "list":
+            # 🔴 公文里不写 bullet ⇒ 列表项一律落成**缩进的正文段落**（序号也由
+            # 渲染层管，`1. ` 这种是模型写的，这里照样当普通段落）。
+            for item in b[2]:
+                _text(_para(indent=True), item)
+        elif b[0] == "table":
+            rows = b[1]
+            if not rows:
+                continue
+            if official:
+                table_no += 1
+                cap = f"表{table_no}" + (f" {last_heading}" if last_heading else "")
+                _text(_para(align=WD_ALIGN_PARAGRAPH.CENTER), cap, size=12, bold=True)
+            t = d.add_table(rows=len(rows), cols=max(len(r) for r in rows),
+                            style="Table Grid")
+            for ri, row in enumerate(rows):
+                for ci, cell in enumerate(row):
+                    t.cell(ri, ci).text = _plain(cell)
+                    for para in t.cell(ri, ci).paragraphs:
+                        for run in para.runs:
+                            # 表格用 12pt（小四）：16pt 的表在 A4 正文宽下放不下几列。
+                            _cjk(run, OFFICIAL_BODY_FONT, 12,
+                                 True if ri == 0 else None)
+            if theme:
+                # ⚠️ 在填完文本之后（`cell.text=` 重建段落会把先设的颜色抹掉）。
+                _style_table(t, rows, theme)
+        elif b[0] == "image" and b[2]:
+            width = 6.0
+            size = _png_size(b[2])
+            if size and size[1] > 0 and 6.0 * size[1] / size[0] > 8.5:
+                width = 8.5 * size[0] / size[1]      # 同 `_write_docx_plain`
+            _para(align=WD_ALIGN_PARAGRAPH.CENTER).add_run().add_picture(
+                io.BytesIO(b[2]), width=Inches(width))
+            if official:
+                image_no += 1
+                cap = (b[1] or "").strip() or last_heading
+                _text(_para(align=WD_ALIGN_PARAGRAPH.CENTER),
+                      f"图{image_no}" + (f" {cap}" if cap else ""), size=12, bold=True)
+        elif b[0] == "code":
+            p = _para(indent=False)
+            run = p.add_run(b[2])
+            run.font.name = "Consolas"
+            run.font.size = Pt(9)
+            run.element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"),
+                                                                 OFFICIAL_BODY_FONT)
+        first = False
+
+    if official and sign_off:
+        unit = str(sign_off.get("unit") or "").strip()
+        date = str(sign_off.get("date") or "").strip()
+        if unit or date:
+            _para()                            # 落款与正文之间空一行
+            for line in (unit, date):
+                if line:
+                    _text(_para(align=WD_ALIGN_PARAGRAPH.RIGHT), line)
 
     buf = io.BytesIO()
     d.save(buf)
@@ -564,7 +1067,8 @@ _PDF_CSS = (
 )
 
 
-def _write_pdf(blocks: list[Block], title: str) -> bytes:
+def _write_pdf(blocks: list[Block], title: str, *,
+               theme: Theme | None = None) -> bytes:
     import pymupdf
 
     html = _html(blocks, title)
@@ -576,7 +1080,9 @@ def _write_pdf(blocks: list[Block], title: str) -> bytes:
         writer = pymupdf.DocumentWriter(path)
         box = pymupdf.paper_rect("a4")
         where = box + (PDF_MARGIN, PDF_MARGIN, -PDF_MARGIN, -PDF_MARGIN)
-        story = pymupdf.Story(html=html, user_css=_PDF_CSS)
+        # 视觉层只**追加**一段颜色；`_PDF_CSS` 是基础排版，⛔ 主题不碰字号/边距。
+        story = pymupdf.Story(html=html,
+                              user_css=_PDF_CSS + (theme_css(theme) if theme else ""))
         more, guard = 1, 0
         while more:
             dev = writer.begin_page(box)
@@ -722,7 +1228,10 @@ def _pptx_table(slide, rows: list[list[str]]) -> None:
 # ═══════════════════════════════════════════════════════════
 
 def export(content: str, fmt: str, *, title: str = "",
-           images: dict[str, bytes] | None = None) -> bytes:
+           images: dict[str, bytes] | None = None,
+           layout: str | None = None, sign_off: dict | None = None,
+           theme: Theme | None = None,
+           cover: dict | None = None) -> bytes:
     """把一段 Markdown 子集渲染成 `fmt` 格式的字节流。
 
     Args:
@@ -732,14 +1241,33 @@ def export(content: str, fmt: str, *, title: str = "",
         images: 预先渲染好的图片 —— 键是 `mermaid_key(源码)` 或正文里图片地址的原串。
             **渲染不在这个函数里做**：它保持同步、无 IO、无网络，调用方（agent 工具）
             负责把 Mermaid 渲染成 PNG 再传进来。传空 = 所有 Mermaid 降级成代码块。
+        layout: `LAYOUTS` 之一（默认 `plain` = 历史行为，逐字节不变）。
+            🔴 非 `plain` 档**只支持 docx**：pdf/pptx 是另外两套渲染，公文参数搬不过去
+            ⇒ 这里如实报错，⛔ 不"存成 pdf 却照样宣称公文版式"。
+        sign_off: 落款 `{"unit": 单位名, "date": "YYYY年M月D日"}`（仅 `official` 用）。
+            日期必须由调用方按**运行时刻**给，⛔ 不来自模型（它会给一个编的日期）。
+        theme: 视觉主题（`utils/doc_theme.Theme`，`None` = 无视觉层 = 历史逐字节一致）。
+            docx 与 pdf 认；xlsx/pptx 本批**不受影响**（见 `doc_theme` 模块头那张表）。
+        cover: 装帧 `{"title", "subtitle", "unit", "date"}`（🆕 批 C）。给了就在正文前
+            加**封面页**，并给除封面外的每一页加**页眉（标题 + 细线）**与**页脚
+            （第 X 页 / 共 Y 页，真 Word 域）**。`None` = 不加 = 历史逐字节一致。
+            🔴 只认 docx：pdf/pptx/xlsx 传了也**不生效**（那三套渲染没有装帧层）。
+            ⛔ 不要在这里编单位/日期 —— 取不到就不写那一行。
 
     Raises:
-        ExportError: 格式不认识 / 缺库 / 内容形状不合（`str(e)` 是可以直接给用户看的中文）。
+        ExportError: 格式/版式不认识、缺库、内容形状不合（`str(e)` 是可以直接给用户看的中文）。
     """
     fmt = (fmt or "").strip().lower().lstrip(".")
     if fmt not in EXPORT_FORMATS:
         raise ExportError(f"不支持的导出格式：{fmt or '（空）'}；"
                           f"可用：{'、'.join(available_formats())}")
+    way = (layout or "plain").strip().lower()
+    if way not in LAYOUTS:
+        raise ExportError(f"不认识的版式：{way or '（空）'}；可用：{'/'.join(LAYOUTS)}")
+    if way != "plain" and fmt != "docx":
+        raise ExportError(
+            f"「{'公文' if way == 'official' else '简报'}版式」只在 docx 上成立；"
+            f"导出 {fmt} 请改用通用版式（pdf/pptx 是另外两套渲染）")
     if not (content or "").strip():
         raise ExportError("内容为空，没有可导出的东西")
     miss = _missing(fmt)
@@ -751,11 +1279,12 @@ def export(content: str, fmt: str, *, title: str = "",
     blocks = _blocks(content, images)
     try:
         if fmt == "docx":
-            data = _write_docx(blocks, title)
+            data = _write_docx(blocks, title, layout=way, sign_off=sign_off,
+                               theme=theme, cover=cover)
         elif fmt == "xlsx":
             data = _write_xlsx(blocks, title)
         elif fmt == "pdf":
-            data = _write_pdf(blocks, title)
+            data = _write_pdf(blocks, title, theme=theme)
         elif fmt == "pptx":
             data = _write_pptx(blocks, title)
         else:                                    # csv

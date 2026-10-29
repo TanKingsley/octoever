@@ -30,12 +30,17 @@ class _FakeResult:
 
 
 class _FakeExecutor:
-    """记录到达执行器的 SQL，返回固定结果。"""
+    """记录到达执行器的 SQL，返回固定结果。
+
+    `guards` 收的是成本闸判形状的那份（🔴 必须是**行级权限注入之前**的原文）。
+    """
     def __init__(self):
         self.calls: list[str] = []
+        self.guards: list[str | None] = []
 
-    async def execute_async(self, sql, max_rows=None):
+    async def execute_async(self, sql, max_rows=None, *, guard_sql=None):
         self.calls.append(sql)
+        self.guards.append(guard_sql)
         return _FakeResult(columns=["部门", "人数"],
                            rows=[["工程", 10], ["市场", 5]])
 
@@ -59,8 +64,12 @@ def executor():
 
 @pytest.fixture
 def client(tokens, executor, monkeypatch):
-    """TestClient + 把 execute-curated 的执行器换成 fake spy。"""
-    monkeypatch.setattr("octoever.api.routes_query.get_executor",
+    """TestClient + 把 execute-curated 的执行器换成 fake spy。
+
+    ⚠️ 接缝在 `utils/curated_exec.py`（卡片取数的**唯一实现**，定时日报也走它）：
+    替的是那一份，⛔ 不是 `routes_query` 里的同名再导出 —— 后者是"两份实现"的开头。
+    """
+    monkeypatch.setattr("octoever.utils.curated_exec.get_executor",
                         lambda tenant_id="default", **kw: executor)
 
     def _c(role: str | None):
@@ -142,6 +151,9 @@ class TestCardSource:
         assert data["executed"] is True
         assert data["row_count"] == 2
         assert executor.calls == [CARD_SQL]
+        # 🔴 成本闸判形状那份必须显式传（本用例没有行级策略 ⇒ 与执行版相同）。
+        #    漏传 ⇒ `guards == [None]` ⇒ 有策略的数据源上防护会拿注入版判 FALSE。
+        assert executor.guards == [CARD_SQL], executor.guards
 
     def test_viewer_executes_card_on_role_whitelist_board(self, client, executor):
         bid, cid = _seed_card({"name": "角色看板", "owner": "editor1",
@@ -221,3 +233,16 @@ class TestGuard:
         assert data["executed"] is False
         assert data["validation_errors"]
         assert executor.calls == []
+
+
+# ═══════════════════════════════════════════════════════════
+# 变异（`python scripts/mutate.py tests/test_execute_curated.py`）
+# ═══════════════════════════════════════════════════════════
+
+MUTATIONS = [
+    ("U1 不传判形状的原文（有 RLS 的数据源上成本闸永不生效）",
+     "src/octoever/utils/curated_exec.py",
+     "    result = await executor.execute_async(exec_sql, guard_sql=sql)",
+     "    result = await executor.execute_async(exec_sql)",
+     "tests/test_execute_curated.py::TestCardSource::test_viewer_executes_card_on_visible_board"),
+]

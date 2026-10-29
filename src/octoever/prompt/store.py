@@ -160,6 +160,13 @@ class PromptTemplate:
     created_at: str = ""
     updated_at: str = ""
     version: int = 1
+    #: 🆕 批 3：`""` = 空间公共；非空 = 建它的人（个人模板只在**他的**计划里可选）。
+    owner: str = ""
+    #: 🆕 `tenant` 空间公共 / `personal` 私有。
+    scope: str = "tenant"
+    #: 🆕 属于哪条链：`nl2sql` / `report_narrative`。🔴 两个列表都按它过滤，
+    #: 否则一边的模板会出现在另一边的下拉里，而两边都不报错。
+    kind: str = "nl2sql"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -167,7 +174,7 @@ class PromptTemplate:
     @classmethod
     def from_dict(cls, d: dict) -> "PromptTemplate":
         defaults = {"description": "", "is_default": False, "created_at": "", "updated_at": "",
-                    "version": 1}
+                    "version": 1, "owner": "", "scope": "tenant", "kind": "nl2sql"}
         for k, v in defaults.items():
             d.setdefault(k, v)
         return cls(**{k: d.get(k, "") for k in cls.__dataclass_fields__.keys()})
@@ -215,6 +222,11 @@ class PromptTemplateStore:
                 is_default=bool(r.is_default),
                 created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
                 updated_at=r.updated_at.strftime("%Y-%m-%d %H:%M:%S") if r.updated_at else "",
+                # ⚠️ `getattr` 兜底：老库上这几列可能还没被启动兜底补上 ⇒ 读不到就
+                # 当"空间公共 / 问数链"，⛔ 别让整张提示词页 500（`ensure_*` 会补）。
+                owner=getattr(r, "owner", "") or "",
+                scope=getattr(r, "scope", "tenant") or "tenant",
+                kind=getattr(r, "kind", "nl2sql") or "nl2sql",
             ) for r in rows]
         finally:
             session.close()
@@ -311,11 +323,14 @@ class PromptTemplateStore:
     def get_default(self) -> PromptTemplate:
         self._ensure_loaded()
         with self._lock:
-            for t in self._templates:
+            # 🔴 只认问数链：默认项是"生成 SQL 时用哪条"，报告文风模板永远不是它
+            # （个人模板也不参与 `is_default`，见 `models/nl2sql.py` 的列注释）。
+            mine = [t for t in self._templates if (t.kind or "nl2sql") == "nl2sql"]
+            for t in mine:
                 if t.is_default:
                     return self._gray_overlay(t)
-            if self._templates:
-                return self._gray_overlay(self._templates[0])
+            if mine:
+                return self._gray_overlay(mine[0])
             return PromptTemplate(
                 id="builtin_default", name="默认模板",
                 system_prompt=BUILTIN_SYSTEM_PROMPT,
@@ -324,7 +339,8 @@ class PromptTemplateStore:
 
     def create_with_id(self, template_id: str, name: str, system_prompt: str,
                        user_prompt: str = "", description: str = "",
-                       is_default: bool = False) -> PromptTemplate:
+                       is_default: bool = False, owner: str = "",
+                       scope: str = "tenant", kind: str = "nl2sql") -> PromptTemplate:
         """以固定 id 创建模板（幂等：已存在直接返回；跨 worker 竞态经 IntegrityError 兜底）。"""
         from sqlalchemy.exc import IntegrityError
         from ..models.base import get_meta_session
@@ -350,6 +366,7 @@ class PromptTemplateStore:
                 description=description, system_prompt=system_prompt,
                 user_prompt=user_prompt or BUILTIN_USER_PROMPT,
                 is_default=is_default, created_at=now, updated_at=now,
+                owner=owner or "", scope=scope or "tenant", kind=kind or "nl2sql",
             )
             session.add(row)
             session.commit()
@@ -372,6 +389,7 @@ class PromptTemplateStore:
             id=template_id, name=name, description=description,
             system_prompt=system_prompt, user_prompt=user_prompt or BUILTIN_USER_PROMPT,
             is_default=is_default, created_at=now_str, updated_at=now_str,
+            owner=owner or "", scope=scope or "tenant", kind=kind or "nl2sql",
         )
         with self._lock:
             if is_default:
@@ -381,10 +399,46 @@ class PromptTemplateStore:
         return template
 
     def create(self, name: str, system_prompt: str, user_prompt: str = "",
-               description: str = "", is_default: bool = False) -> PromptTemplate:
+               description: str = "", is_default: bool = False, owner: str = "",
+               scope: str = "tenant", kind: str = "nl2sql") -> PromptTemplate:
         return self.create_with_id(uuid.uuid4().hex[:12], name=name, system_prompt=system_prompt,
                                    user_prompt=user_prompt, description=description,
-                                   is_default=is_default)
+                                   is_default=is_default, owner=owner, scope=scope, kind=kind)
+
+    # ── 🆕 批 3：按"谁看得见"取模板（报告文风层） ──────────────
+
+    def visible(self, *, owner: str, kind: str = "nl2sql",
+                is_admin: bool = False) -> list[PromptTemplate]:
+        """当前用户**看得见**的模板：空间公共（`scope=tenant`）+ 自己建的。
+
+        🔴 个人模板对**普通用户**不出现，⛔ 不是"出现但不可点" —— 那等于泄露了
+        别人怎么写口径。空 `owner`（后台任务/系统身份）只能看到空间公共的那些。
+
+        ⚠️ `is_admin=True` 时**额外**看得见全空间的个人模板，唯一的用途是
+        「共享到空间」：那一步要管理员（见 `report/prompts.py::share_prompt`），
+        而管理员若看不见别人的个人模板，这条推广就**没有任何人走得通**
+        —— 作者不是管理员、管理员看不见它（旧实现的死胡同，用例钉着）。
+        ⛔ 别把 `is_admin` 传进运行时的取文风路径以外的地方：看得见 ≠ 能改，
+        `_can_edit` 对个人模板始终只认作者。
+        """
+        self._ensure_loaded()
+        who = (owner or "").strip()
+        with self._lock:
+            out = [self._gray_overlay(t) for t in self._templates
+                   if (t.kind or "nl2sql") == kind
+                   and ((t.scope or "tenant") == "tenant"
+                        or (who and t.owner == who)
+                        or is_admin)]
+        return out
+
+    def get_visible(self, template_id: str, *, owner: str,
+                    kind: str = "nl2sql",
+                    is_admin: bool = False) -> PromptTemplate | None:
+        """按 id 取，**且**必须在该用户看得见的范围内。看不见 ⇒ `None`（同 404）。"""
+        for t in self.visible(owner=owner, kind=kind, is_admin=is_admin):
+            if t.id == template_id:
+                return t
+        return None
 
     def _read_snapshot(self, template_id: str) -> dict | None:
         """从**库里**读当前内容（快照的唯一来源）。

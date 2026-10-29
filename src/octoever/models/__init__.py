@@ -35,3 +35,17 @@ from . import catalog  # noqa: F401
 from . import agent_attachment  # noqa: F401
 from . import mcp_ext     # noqa: F401
 from . import notifications  # noqa: F401
+# 🔴 报告运行记录（B1a）。漏这一行的症状与 `agent_attachment` 那条同族：
+# `create_all` 跑完之后才有人第一次 import 到它 ⇒ 库里没有 `report_runs`，
+# 而证据链写入是**刻意降级**的（warning 不抛）⇒「报告能用、但每个数字都追溯不回来」，
+# 零报错。⚠️ 它同时会被 `tests/conftest.py` 的清库逻辑按 `sorted_tables` 碰到，
+# 漏了就是别人的用例报 `no such table`。
+from . import report  # noqa: F401
+# 🔴 报告计划（B1d）。缺表症状又换了一种：**「报告」页永远是空的**，用户以为自己
+# 没配过计划；而调度器 `list()` 是 fail-soft 的（返回 `[]`）⇒ 一条 warning 都看不到。
+# 定时报告整条能力静默消失。
+from . import report_plan  # noqa: F401
+# 🆕 S4：自定义报告模板（「另存」）。漏这一行的症状：`create_all` 建表时它不在
+# `Base.metadata` 里 ⇒ 服务器上永远没有这张表，而启动兜底也读的是同一份 metadata
+# ⇒ 两条腿一起断，只有"另存"这一个动作坏。
+from . import report_template  # noqa: F401

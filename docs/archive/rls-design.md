@@ -2,7 +2,7 @@
 
 > 2026-10-23 起草。**状态：R1~R5 全部落地**（同日）。上游文档：`docs/archive/nl2sql-commercial-gap-analysis.md` §3.1（P0 第 1 项）。
 > ✅ 7 条变异全绿且 red node 正确（`python scripts/mutate.py tests/test_rls_api.py`），
-> 还原后 4 份判据 81 passed。唯一**未覆盖**的读路径 = `/schema/preview`（采样 SQL 在 connector 内部，见 §8）。
+> 还原后 4 份判据 81 passed。~~唯一**未覆盖**的读路径 = `/schema/preview`~~ ⇒ **已收口**（2026-10-25 批 1-5：`utils/sample_rows.py` 拼 SQL → `apply_rls` → executor → 脱敏），见 §8。
 > 本文回答「怎么做、改哪些文件、失败时怎么办、怎么验」，所有判断均基于当前代码，锚点行号只作定位线索。
 > ⚠️ 本设计**推翻**了上游文档 §3.1 的两条初稿结论（见 §2.3、§2.4），以本文为准。
 
@@ -479,7 +479,7 @@ executor.execute_async(rls.sql)
 | 路径 | 状态 | 处理 |
 |---|---|---|
 | `/execute`（`:1365`）、`/execute-curated`（`:1413`）、`/schema/profile`（`:314`） | ✅ **v1 已覆盖**（R3） | 三处都在**执行器拿到 SQL 之前**过 `apply_rls`；拒绝 ⇒ 403 且不留任何执行痕迹。`/schema/profile` 的 `COUNT(*)`/`COUNT(DISTINCT)` 会泄露「看不见的行的统计」，故一并覆盖 |
-| `/schema/preview`（`:407`） | v1 不覆盖 | 采样 SQL 在 connector 内部拼并执行（`LIMIT N`），接缝不在本文件 ⇒ 需要 connector 层改造，单列后续批次 |
+| `/schema/preview`（`:407`） | ✅ 已覆盖（2026-10-25） | 批 1-5 新增 `utils/sample_rows.py::fetch_sample`（拼 SQL → `apply_rls` → `executor` → 脱敏），两条采样点与 agent `schema_preview` 全部改走它；`db/connector.py` 一字未改 |
 | 审批链 DML（`routes_approval.py:46/195/257`） | 不覆盖 | 写操作的风险面是「改错」，已有审批与审计 |
 | 导出的 CSV/Excel | 无需覆盖 | 导出的是**已过滤的结果集**，不再执行 SQL |
 | 看板刷新 | 取决于实现 | 若走 `/execute-curated` 则覆盖；若前端缓存旧结果则天然是旧策略，需在实施时 grep 确认 |

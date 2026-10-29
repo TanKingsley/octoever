@@ -91,9 +91,12 @@ class _FakeExecutor:
     def __init__(self, result):
         self.result = result
         self.calls: list[str] = []
+        # 成本闸判形状的那份（🔴 行级权限注入**之前**的原文，见 `_cost_guard`）
+        self.guards: list[str | None] = []
 
-    async def execute_async(self, sql):
+    async def execute_async(self, sql, *, guard_sql=None):
         self.calls.append(sql)
+        self.guards.append(guard_sql)
         return self.result
 
 
@@ -333,6 +336,11 @@ class TestEndpoint:
         assert len(state.executor.calls) == 1
         assert state.executor.calls[0].startswith("/*rls*/ ")
         assert state.executor.calls[0].endswith("LIMIT 1000")
+        # 🔴 成本闸判形状的那份**必须是注入前**的原文：注入版自带 WHERE ⇒ `is_filtered`
+        #    恒 True ⇒ 配了行级策略的数据源上成本闸一次都不生效（漏传 = 同一后果）。
+        assert state.executor.guards == [state.executor.calls[0].replace("/*rls*/ ", "")], \
+            state.executor.guards
+        assert "region" not in state.executor.guards[0], "判形状不许看注入的谓词"
         assert r.json()["sql"].startswith("/*rls*/ ")
         assert r.json()["rls_applied"] == 1
         assert r.json()["rls_rules"] == [
@@ -370,7 +378,7 @@ class TestEndpoint:
         assert "region" in state.executor.calls[0]
         assert body["rls_rules"][0]["rule_id"] == "r1"
 
-
+    def test_rls_blocked_before_execution(self, semantic, wiring, monkeypatch):
         """拒绝必须在执行**之前**：403 时执行器一次都不许被调。
 
         变异：把 `if _rls.blocked: raise` 删掉 ⇒ 本条红。
@@ -783,4 +791,10 @@ MUTATIONS = [
      r'_BARE_RE = re.compile(r"[A-Za-z_一-鿿][A-Za-z0-9_$一-鿿]*")',
      r'_BARE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")',
      "tests/test_metrics_api.py::TestBuildSql::test_expr_chinese_identifiers_are_validated_too"),
+
+    ("C1 成本闸判形状用注入版（有 RLS 的数据源上防护永不生效）",
+     "src/octoever/api/routes_metrics.py",
+     "    result = await executor.execute_async(exec_sql, guard_sql=sql)",
+     "    result = await executor.execute_async(exec_sql)",
+     "tests/test_metrics_api.py::TestEndpoint::test_rls_result_is_what_gets_executed"),
 ]

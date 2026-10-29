@@ -124,7 +124,8 @@ def test_tool_is_assembled_in_the_agent_bucket_only():
 
     got = [s.name for s in build_tools(TENANT, ToolCtx(tenant_id=TENANT, username=USER))]
     assert "file_export" in got
-    assert got[-1] == "file_export", f"`agent` 桶的顺序变了：{got}"
+    # 🆕 B1a：`report_generate` 追加在它之后（同桶、同"产出用户自己的文件"性质）
+    assert got[-2:] == ["file_export", "report_generate"], f"`agent` 桶的顺序变了：{got}"
 
 
 def test_timeout_registered_under_the_local_work_tier():

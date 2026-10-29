@@ -39,6 +39,12 @@ class TenantRegistry:
                 from octoever.crawl.scheduler import get_crawl_scheduler
                 await get_crawl_scheduler(tenant_id).start()
 
+                # ── 1c. 定期报告调度器（B1d：消费 report_plans） ──
+                # 与上面两个**同一个 60s tick 家族**，但去重靠计划表的 `last_fired_key`
+                # 而不是历史数组（见 report/scheduler.py 模块 docstring）。
+                from octoever.report.scheduler import get_report_scheduler
+                await get_report_scheduler(tenant_id).start()
+
                 # ── 2. 任务调度引擎 + 提取引擎 ──
                 from octoever.schedule.engine import get_schedule_engine
                 from octoever.extraction.engine import get_extraction_engine
@@ -77,6 +83,11 @@ class TenantRegistry:
                 await get_crawl_scheduler(tenant_id).stop()
             except Exception as e:
                 logger.warning(f"停止租户 [{tenant_id}] 爬虫调度器失败: {e}")
+            try:
+                from octoever.report.scheduler import get_report_scheduler
+                await get_report_scheduler(tenant_id).stop()
+            except Exception as e:
+                logger.warning(f"停止租户 [{tenant_id}] 报告调度器失败: {e}")
         self._active.clear()
         logger.info("🐙 所有租户后台任务已停止")
 

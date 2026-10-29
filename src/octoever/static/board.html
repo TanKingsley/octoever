@@ -89,6 +89,17 @@
 .modal-box { background:var(--surface);border-radius:12px;width:94%;box-shadow:0 16px 48px rgba(0,0,0,0.25);overflow:hidden }
 .report-toolbar button { background:none;border:1px solid transparent;border-radius:4px;cursor:pointer;padding:3px 7px;font-size:12px;color:var(--text-muted);transition:all 0.15s }
 .report-toolbar button:hover { background:var(--primary-light);color:var(--primary);border-color:var(--primary) }
+/* 报告草稿提示条（BR-2）：常驻、⛔ 不是 toast —— 这句话必须一直看得见，
+   因为报告正文本身看起来永远是"像模像样的成品"。浅/深两套都写死成对颜色
+   （同族既有先例见 .status-badge.st-draft），⛔ 别只写浅色那份、深色下变刺眼白块。 */
+.rpt-draft-note { display:flex;gap:7px;align-items:flex-start;padding:8px 20px;font-size:11px;line-height:1.65;
+  background:#fef3c7;color:#b45309;border-bottom:1px solid rgba(180,83,9,.18);flex-shrink:0 }
+.rpt-draft-note b { font-weight:700 }
+[data-theme="dark"] .rpt-draft-note { background:rgba(217,119,6,.16);color:#fbbf24;border-bottom-color:rgba(251,191,36,.18) }
+/* 🆕 BR-6：导出失败的页内提示（与上面那条草稿提示同形、成对写浅/深两份颜色）。 */
+.rpt-export-err { display:flex;gap:7px;align-items:flex-start;padding:8px 20px;font-size:11px;line-height:1.65;
+  background:#fee2e2;color:#b91c1c;border-bottom:1px solid rgba(185,28,28,.18);flex-shrink:0 }
+[data-theme="dark"] .rpt-export-err { background:rgba(185,28,28,.16);color:#fca5a5;border-bottom-color:rgba(252,165,165,.18) }
 /* 预览区表格样式 */
 .preview-pane table { border-collapse:collapse;width:100%;margin:6px 0;font-size:13px;border:1px solid var(--border) }
 .preview-pane th { background:var(--primary-light);color:var(--primary);padding:6px 10px;border:1px solid var(--border);text-align:left;font-weight:600;font-size:12px }
@@ -490,6 +501,9 @@
       <span>已选 {{ selectedCards.length }} 张卡片</span>
       <span style="flex:1"></span>
       <button v-if="selectedCards.length" class="select-go" @click="generateMultiReport()"><span v-html="Icons.doc"></span>生成综合报告 ({{ selectedCards.length }})</button>
+      <!-- 🆕 BR-3：另一条出口 —— 把这几张卡带进**正式件**（骨架 / 槽位 / 证据链 / 归档）。
+           两条都留：左边是草稿件（裸 LLM 拼文字），右边是「智能调度 › 报告」那份。 -->
+      <button v-if="selectedCards.length" class="select-go" @click="openFormalReport()" title="带进「智能调度 › 报告」的骨架，产物归档到你的文件里（每个数由服务端按你自己的权限重算）"><span v-html="Icons.doc"></span>生成正式报告 ({{ selectedCards.length }})</button>
       <button class="select-exit" @click="toggleSelect()"><span v-html="Icons.close"></span>退出选择</button>
     </div>
 
@@ -570,13 +584,26 @@
           <span style="font-size:16px;font-weight:700;display:inline-flex;align-items:center;gap:6px"><span v-html="Icons.doc"></span>数据报告</span>
           <span style="font-size:10px;color:var(--text-dim);margin-left:10px">{{ (state&&state.board&&state.board.name)||'' }}</span>
           <span style="flex:1"></span>
-          <button @click="downloadReport('pdf')" title="下载 PDF" style="background:none;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-size:11px;padding:5px 10px;color:var(--text);margin-right:6px"><span v-html="Icons.doc"></span> PDF</button>
-          <button @click="downloadReport('word')" title="下载 Word" style="background:none;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-size:11px;padding:5px 10px;color:var(--text);margin-right:6px"><span v-html="Icons.edit"></span> Word</button>
+          <button @click="downloadReport('pdf')" :disabled="!!state._exporting" title="下载 PDF（服务端出真文件）" style="background:none;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-size:11px;padding:5px 10px;color:var(--text);margin-right:6px"><span v-html="Icons.doc"></span> {{ state._exporting?'生成中…':'PDF' }}</button>
+          <button @click="downloadReport('word')" :disabled="!!state._exporting" title="下载 Word（.docx）" style="background:none;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-size:11px;padding:5px 10px;color:var(--text);margin-right:6px"><span v-html="Icons.edit"></span> {{ state._exporting?'生成中…':'Word' }}</button>
           <button @click="downloadReport('html')" title="下载 HTML" style="background:none;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-size:11px;padding:5px 10px;color:var(--text);margin-right:6px"><span v-html="Icons.download"></span> HTML</button>
           <button @click="state.showReport=false" style="background:none;border:none;cursor:pointer;color:var(--text-dim);padding:4px"><span v-html="Icons.close"></span></button>
         </div>
+        <!-- 草稿件提示条（BR-2）：常驻本弹窗顶部。⛔ 不要做成 toast、⛔ 不要放进正文让它被用户删掉。
+             两句话说两件事：① 模型只看到每卡前 30 行（数据被截断）；② 报告里的数没被核对过。
+             要说下一步去哪，否则这行只是免责声明、不构成出路。 -->
+        <div class="rpt-draft-note">
+          <span>⚠️</span>
+          <span><b>草稿件</b>：模型只看到每张卡的前 {{ state._ROW_CAP }} 行数据（服务端可能还截断过），报告里的数值<b>未经核对</b>，⛔ 不能当作对外口径。
+            要正式件请用「智能调度 › 报告」（有骨架、证据链与归档）。</span>
+        </div>
+        <!-- 🆕 BR-6：导出失败**就地**说清楚（⛔ toast、⛔ 只写 console）——
+             旧版 Word/PDF 根本不出文件都不报错，用户以为"点了就有"。 -->
+        <div v-if="state.exportErr" class="rpt-export-err">
+          <span>⛔</span><span>{{ state.exportErr }}</span>
+        </div>
         <!-- Body -->
-        <div v-if="state.reportLoading" style="text-align:center;padding:60px;flex:1"><span class="spinner"></span><div style="margin-top:12px;color:var(--text-muted);font-size:13px">AI 正在分析数据并生成报告...</div></div>
+        <div v-if="state.reportLoading" style="text-align:center;padding:60px;flex:1"><span class="spinner"></span><div style="margin-top:12px;color:var(--text-muted);font-size:13px">AI 正在分析数据并生成报告（只喂前 30 行/卡，不许它自己算）...</div></div>
         <div v-else style="flex:1;display:flex;min-height:300px;overflow:hidden">
           <!-- 编辑区 -->
           <div style="flex:1;display:flex;flex-direction:column;border-right:1px solid var(--border)">
@@ -644,6 +671,77 @@
         </div>
       </div>
     </div>
+    <!-- 🆕 BR-3：看板 → 正式报告（选模板 + n 卡 n 槽位 + 生成） -->
+    <div v-if="state.showFormal" class="modal-mask">
+      <div style="background:var(--surface);border-radius:16px;max-width:720px;width:94%;max-height:86vh;display:flex;flex-direction:column;box-shadow:0 16px 48px rgba(0,0,0,.25)">
+        <div style="display:flex;align-items:center;padding:16px 20px;border-bottom:1px solid var(--border);flex-shrink:0">
+          <span style="font-size:16px;font-weight:700;display:inline-flex;align-items:center;gap:6px"><span v-html="Icons.doc"></span>生成正式报告</span>
+          <span style="flex:1"></span>
+          <button @click="closeFormalReport()" style="background:none;border:none;cursor:pointer;color:var(--text-dim);padding:4px"><span v-html="Icons.close"></span></button>
+        </div>
+        <div style="padding:14px 20px;overflow:auto;flex:1;font-size:12px;line-height:1.7">
+          <div style="font-size:11px;color:var(--text-dim);margin-bottom:10px">
+            这几张卡会带进「智能调度 › 报告」的一份<b>正式件</b>里（有骨架、证据链、归档）。
+            <b>每个数都由服务端按你自己的数据权限重新算一遍</b>（⛔ 不读看板上已有的结果 ——
+            那是别人算的、按别人的权限裁过的行）。
+          </div>
+          <div v-if="state.formalBusy" style="padding:24px 0;text-align:center;color:var(--text-dim)">正在读取模板…</div>
+          <div v-else-if="state.formalErr" style="padding:10px 12px;border-radius:8px;background:rgba(220,38,38,.08);color:var(--danger);font-size:12px">{{ state.formalErr }}</div>
+          <template v-else>
+            <div v-if="!state.formalTemplates.length" style="padding:10px 12px;border-radius:8px;background:rgba(217,119,6,.1);font-size:12px">
+              平台上的报告模板都还没有「结果槽位」⇒ 看板卡片接不进来。<br>
+              卡片是一组已经查出来的行，只能填结果槽位；指标槽位要的是指标定义。
+              请到「智能调度 › 报告」给某一份模板加一个结果槽位后再来。
+            </div>
+            <template v-else>
+              <label style="display:block;font-size:11px;color:var(--text-dim);margin-bottom:4px">报告模板</label>
+              <select :value="state.formalTpl" @change="pickFormalTpl($event.target.value)"
+                      style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-size:12px;background:var(--bg);color:var(--text)">
+                <option v-for="t in state.formalTemplates" :key="t.id" :value="t.id">{{ t.name }}（{{ t.format }} · v{{ t.version }}）</option>
+              </select>
+              <div style="margin:14px 0 6px;font-size:11px;color:var(--text-dim)">把卡片放进哪个槽位（留空 = 按**同名**自动配，配不上就是「⚠️ 缺数据」）</div>
+              <div v-for="s in formalSlots" :key="s.key" style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+                <span style="flex:0 0 42%;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="s.key">{{ s.key }}</span>
+                <select :value="state.formalMap[s.key]||''" @change="setFormalMap(s.key,$event.target.value)"
+                        style="flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--bg);color:var(--text)">
+                  <option value="">（留空：按同名自动配）</option>
+                  <option v-for="c in selectedCards" :key="c.id" :value="c.id">{{ c.question || '未命名卡片' }}</option>
+                </select>
+              </div>
+              <div v-if="state.formalOut" style="margin-top:14px;padding:10px 12px;border-radius:8px;font-size:12px"
+                   :style="{background: state.formalOut.ok ? 'rgba(22,163,74,.08)' : 'rgba(220,38,38,.08)'}">
+                <template v-if="state.formalOut.ok">
+                  <div><b>已生成</b>：{{ state.formalOut.title || '（无标题）' }}</div>
+                  <div style="font-size:11px;color:var(--text-dim);margin-top:4px">
+                    运行记录 #{{ state.formalOut.run_id || '—' }}
+                    <template v-if="state.formalOut.gaps && state.formalOut.gaps.length">· {{ state.formalOut.gaps.length }} 个槽位缺数据（明细在运行记录里）</template>
+                    · 产物归档在「文件」屏
+                  </div>
+                  <a v-if="state.formalOut.run_id" :href="'/api/v1/reports/runs/'+encodeURIComponent(state.formalOut.run_id)+'/file'"
+                     download style="display:inline-block;margin-top:6px;font-weight:600;color:var(--primary)">下载这一份</a>
+                </template>
+                <template v-else>
+                  <div><b>这次没有生成</b>：{{ state.formalOut.error || '原因不明（服务端没给）' }}</div>
+                </template>
+                <div v-if="state.formalOut.cards && state.formalOut.cards.length" style="margin-top:6px;font-size:11px;color:var(--text-dim)">
+                  卡片：
+                  <span v-for="c in state.formalOut.cards" :key="c.card_id" style="margin-right:8px">
+                    {{ c.question || c.card_id }} {{ c.ok ? '✓' : '✗ ' + (c.error || '') }}
+                  </span>
+                </div>
+              </div>
+            </template>
+          </template>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;padding:12px 20px;border-top:1px solid var(--border);flex-shrink:0">
+          <span style="flex:1"></span>
+          <button @click="closeFormalReport()" style="background:none;border:1px solid var(--border);border-radius:6px;cursor:pointer;font-size:12px;padding:6px 14px;color:var(--text)">关闭</button>
+          <button @click="runFormalReport()" :disabled="state.formalBusy || !state.formalTpl"
+                  style="background:var(--primary);color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px;padding:6px 16px"
+                  :style="{opacity:(state.formalBusy||!state.formalTpl)?0.5:1}">{{ state.formalBusy ? '正在生成…' : '生成' }}</button>
+        </div>
+      </div>
+    </div>
     <!-- 分析/报告模板弹窗 -->
     <div v-if="showTmplModal" class="modal-mask" @click.self="showTmplModal=false">
       <div class="modal-box" style="max-width:780px;max-height:85vh;display:flex;flex-direction:column">
@@ -685,7 +783,7 @@
             <div class="form-group">
               <label style="font-weight:600;font-size:11px;margin-bottom:6px;color:var(--text)">提示词</label>
               <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
-                <span v-for="v in promptVars" :key="v.key" @click="insertVar(v.key)" :title="v.desc" style="font-size:10px;background:var(--surface);color:var(--primary);padding:3px 10px;border-radius:12px;cursor:pointer;font-weight:500;user-select:none;border:1px solid var(--primary);transition:all 0.1s">{{ '{'+v.key+'}' }}</span>
+                <span v-for="v in (tmplTab==='report'?reportVars:promptVars)" :key="v.key" @click="insertVar(v.key)" :title="v.desc" style="font-size:10px;background:var(--surface);color:var(--primary);padding:3px 10px;border-radius:12px;cursor:pointer;font-weight:500;user-select:none;border:1px solid var(--primary);transition:all 0.1s">{{ '{'+v.key+'}' }}</span>
               </div>
               <textarea ref="promptTextarea" v-model="editTmpl.prompt" rows="10" :style="{width:'100%',fontFamily:'var(--mono)',fontSize:'11px',padding:'10px 12px',border:'1px solid var(--border)',borderRadius:'8px',resize:'vertical',background:tmplTab==='report'?'#faf8ff':'#f0f7ff',color:'var(--text)',outline:'none',lineHeight:'1.7'}" placeholder="输入提示词...&#10;&#10;点击上方变量标签插入变量"></textarea>
             </div>
@@ -922,6 +1020,10 @@ var state = reactive({
       gallerySearch: '', showSettings: false, settingsBoard: null, showMoreMenu: false, delArmId: null, delCardArmId: null, settingsRoleOpen: false, settingsCreate: false,
       shareOpen: false, shareDays: 7, shareUrl: '', shareBusy: false, shareCopied: null,   // 整板分享弹窗：打开 / 有效期 / 链接 / 生成中 / 已复制
       reportText:'', showReport:false, reportLoading:false, reportFormat:'markdown', showTitle: true, showFooter: true, showDate: true, _undoStack: [], _redoStack: [],
+      /* 🆕 BR-3：看板 → 正式报告。`formalMap` 只装**用户显式选过**的槽位；
+         留空的槽位由服务端按「同名」自动配 —— ⛔ 前端别自己再实现一遍那条规则
+         （两份实现迟早对不上，而界面上看不出来）。 */
+      showFormal:false, formalBusy:false, formalTpl:'', formalTemplates:[], formalMap:{}, formalOut:null, formalErr:'',
       loading: true, loadDone: 0, loadTotal: 0, loadElapsed: 0, _loadTimer: null, _backendResults: null,
       showTmplModal: false, currentTmplIdx: 0, tmplSaved: false, selectMode: false, showColorPicker: false,
       colorPalette: ['#1e293b','#475569','#94a3b8','#cbd5e1','#f1f5f9','#dc2626','#ea580c','#d97706','#ca8a04','#16a34a','#059669','#0891b2','#0284c7','#2563eb','#4f46e5','#7c3aed','#9333ea','#c026d3','#db2777','#be185d'],
@@ -935,8 +1037,30 @@ var state = reactive({
         {key:'columns',label:'列名',desc:'所有列名，| 分隔'},
         {key:'data',label:'数据',desc:'前100行数据，| 分隔'},
       ],
+      // 报告模板专用变量（BR-2）：⛔ 别混进 promptVars —— 单卡分析那边不替换这几个键，
+      // 混在一起等于给用户一个插了没用的占位符。
+      reportVars: [
+        {key:'count',label:'卡片数',desc:'本次选中的卡片数量'},
+        {key:'sections',label:'数据',desc:'逐卡片的列名 + 前 30 行数据（每卡自带"数据完整性"说明）'},
+        {key:'truncated',label:'数据完整性',desc:'数据是否被截断的一句话；模板可据此规定措辞（如"数据不完整时只描述给出的行"）'},
+      ],
+      // 🔴 模型只看得见每卡前 30 行（server 侧还可能已经截断）⇒ 两个数必须分开说：
+      //    `_ROW_CAP` 是本机再切一刀，`card._truncated` 是服务端还有更多行且总数未知。
+      _ROW_CAP: 30,
+      // 🆕 BR-6：Word/PDF 导出现在要等服务端出文件 ⇒ 两颗按钮要能显式挡住重复点击；
+      //    失败原因走 `exportErr`（页内一行红字，⛔ 不做 toast —— 同全仓口径）。
+      _exporting: false,
+      exportErr: '',
+      // 🔴 硬闸写在**追加**的位置，⛔ 不指望模板里有：模板是用户可编辑的，
+      //    他删掉那句之后如果就没人管了，报告会立刻回到"自己算合计"的老样子。
+      _NO_CALC: '\n\n【硬性要求 —— 优先于上面所有格式、篇幅与内容要求】\n'
+        + '1. ⛔ 不许做任何计算：不要求和、平均、计数、占比、增长率、同比/环比、排名换算。只能逐字复述「数据」里出现过的数值。\n'
+        + '2. 需要总量或总量级结论时，直接写「数据只给了部分行，得不出总量」，⛔ 不许估、不许按比例外推。\n'
+        + '3. 数据被截断的卡片只能描述「给出的这些行里看到的」，⛔ 不许写成「全量」「所有」「总计」。\n'
+        + '4. 这些数来自看板查询，可能受数据权限与截断影响、未经核对 ⇒ ⛔ 不许出现「精确」「完整」「已核对」这类断言。\n'
+        + '5. 样本行数不足或数据被截断时，⛔ 不许给出「上升 / 下降 / 持续增长」这类趋势结论；看不出就说看不出。\n',
       analysisTemplates: JSON.parse(localStorage.getItem('nl2sql_analysis_templates')||'[{"name": "默认分析", "prompt": "请分析以下数据：\\n\\n标题：{title}\\n问题：{question}\\n\\n数据列：{columns}\\n数据：\\n{data}\\n\\n请从趋势、异常、规律三个角度进行简要分析（200字内）。"}, {"name": "深入解读", "prompt": "你是一个数据分析专家。请对以下数据进行深入解读：\\n\\n标题：{title}\\n问题：{question}\\n\\n数据：\\n{data}\\n\\n请分析：\\n1. 核心发现\\n2. 数据趋势\\n3. 异常值\\n4. 业务建议"}, {"name": "一句话总结", "prompt": "请用一句话总结以下数据（30字内）：\\n\\n{title}\\n{data}"}, {"name": "公文分析", "format": "html", "prompt": "请对以下数据进行正式公文风格的分析。\\n\\n必须直接输出HTML格式，严格遵循以下公文格式规范：\\n1. 页面设置：最大宽度800px居中，背景白色\\n2. 红头标题：使用<h1>标签，红色(#cc0000)，居中，字体大小22px，字间距4px，下边框2px红色实线\\n3. 发文字号：标题下方小字居中，灰色(#666)\\n4. 正文：使用<p>标签，字体SimSun(宋体)，字号14px，行高1.6倍，首行缩进2em，颜色#1a1a1a\\n5. 一级标题：使用<h3>标签，字体SimHei(黑体)，字号16px，加粗\\n6. 二级标题：使用<h3>标签，字体KaiTi(楷体)，字号14px，加粗\\n7. 落款：右对齐，字体SimSun，字号14px，包括发文单位和日期(中文数字格式)\\n8. 表格：使用table标签，边框1px solid #999，表头灰色背景\\n\\n数据如下：\\n{data}"}]'),
-      reportTemplates: JSON.parse(localStorage.getItem('nl2sql_report_templates')||'[{"name": "综合报告", "format": "markdown", "prompt": "请基于以下 {count} 组数据分析结果，生成一份综合数据报告。\\n\\n你必须严格使用 Markdown 格式输出，规则：\\n- 用 ## 表示大标题，### 表示小节标题\\n- 数据表格用 | 列1 | 列2 | 格式，必须有表头分隔行 | --- | --- |\\n- 序号用 1. 2. 3.，每项独占一行\\n- 加粗用 **文字**\\n- 不要一行内放多个序号\\n\\n内容要求：\\n1. 先写总体概述（2-3句）\\n2. 逐项分析每组数据\\n3. 最后给出综合建议\\n4. 300-500字\\n\\n{sections}"}, {"name": "精简摘要", "format": "markdown", "prompt": "请用200字以内总结以下{count}组数据的关键发现。必须用Markdown格式，加粗关键数字。\\n\\n{sections}"}, {"name": "详细报告", "format": "markdown", "prompt": "你是一位资深数据分析师，请基于以下{count}组数据撰写正式分析报告。\\n\\n必须严格用Markdown格式：\\n# 标题\\n## 二级标题\\n### 小节标题\\n| 表格 |\\n1. 序号独占一行\\n- 无序列表\\n**加粗关键数据**\\n\\n结构：\\n# 总体概述\\n## 详细分析\\n{sections}\\n## 综合建议\\n## 风险提示\\n\\n{sections}"}, {"name": "公文报告", "format": "html", "prompt": "请基于以下{count}组数据，撰写一份正式公文风格的综合报告。\\n\\n必须直接输出HTML格式，严格遵循以下公文格式规范：\\n1. 页面设置：<div style=max-width:800px;margin:0 auto;background:#fff;padding:40px 60px>\\n2. 红头标题：<h1 style=text-align:center;color:#cc0000;font-size:22px;letter-spacing:4px;border-bottom:2px solid #cc0000;padding-bottom:10px;font-family:SimHei>关于XXX的报告</h1>\\n3. 发文字号：<p style=text-align:center;color:#666;font-size:12px;margin:8px 0>XX〔2026〕X号</p>\\n4. 主送机关：<p style=font-family:SimSun;font-size:14px;font-weight:bold>各位领导：</p>\\n5. 正文：<p style=font-family:SimSun;font-size:14px;line-height:1.6;text-indent:2em;color:#1a1a1a>...正文内容...</p>\\n6. 一级标题：<h3 style=font-family:SimHei;font-size:16px;font-weight:bold;margin:6px 0 4px>一、标题</h3>\\n7. 二级标题：<h4 style=font-family:KaiTi;font-size:14px;font-weight:bold;margin:8px 0 4px>（一）标题</h4>\\n8. 数据表格：<table style=border-collapse:collapse;width:100%;margin:6px 0><tr style=background:#f0f0f0><th style=border:1px solid #999;padding:6px;font-size:12px;font-family:SimHei>指标</th></tr><tr><td style=border:1px solid #999;padding:6px;font-size:12px;font-family:SimSun>数据</td></tr></table>\\n9. 落款：<p style=text-align:right;font-family:SimSun;font-size:14px;margin-top:16px>发文单位</p><p style=text-align:right;font-family:SimSun;font-size:14px>二〇二六年七月五日</p>\\n10. 主题词：<p style=font-family:SimSun;font-size:12px;color:#666;margin-top:14px;border-top:1px solid #999;padding-top:8px>主题词：数据分析 报告</p>\\n\\n数据分组如下：\\n{sections}"}]'),
+      reportTemplates: JSON.parse(localStorage.getItem('nl2sql_report_templates')||'[{"name": "综合报告", "format": "markdown", "prompt": "请基于以下 {count} 组数据分析结果，生成一份综合数据报告。\\n\\n你必须严格使用 Markdown 格式输出，规则：\\n- 用 ## 表示大标题，### 表示小节标题\\n- 数据表格用 | 列1 | 列2 | 格式，必须有表头分隔行 | --- | --- |\\n- 序号用 1. 2. 3.，每项独占一行\\n- 加粗用 **文字**\\n- 不要一行内放多个序号\\n\\n内容要求：\\n1. 先写总体概述（2-3句）\\n2. 逐项分析每组数据\\n3. 最后给出综合建议\\n4. 300-500字\\n5. ⛔ 不许做任何计算（不要求和/平均/占比/同比/环比），只逐字复述给出的数值；数据被截断时不许推断总量\\n\\n{sections}"}, {"name": "精简摘要", "format": "markdown", "prompt": "请用200字以内总结以下{count}组数据的关键发现。必须用Markdown格式，加粗关键数字。⛔ 不许做任何计算（不要求和/平均/占比/同比/环比），只逐字复述给出的数值；数据被截断时不许推断总量。\\n\\n{sections}"}, {"name": "详细报告", "format": "markdown", "prompt": "你是一位资深数据分析师，请基于以下{count}组数据撰写正式分析报告。\\n\\n必须严格用Markdown格式：\\n# 标题\\n## 二级标题\\n### 小节标题\\n| 表格 |\\n1. 序号独占一行\\n- 无序列表\\n**加粗关键数据**\\n⛔ 不许做任何计算（不要求和/平均/占比/同比/环比），只逐字复述给出的数值；数据被截断时不许推断总量\\n\\n结构：\\n# 总体概述\\n## 详细分析\\n{sections}\\n## 综合建议\\n## 风险提示\\n\\n{sections}"}, {"name": "公文报告", "format": "html", "prompt": "请基于以下{count}组数据，撰写一份正式公文风格的综合报告。\\n\\n必须直接输出HTML格式，严格遵循以下公文格式规范：\\n1. 页面设置：<div style=max-width:800px;margin:0 auto;background:#fff;padding:40px 60px>\\n2. 红头标题：<h1 style=text-align:center;color:#cc0000;font-size:22px;letter-spacing:4px;border-bottom:2px solid #cc0000;padding-bottom:10px;font-family:SimHei>关于XXX的报告</h1>\\n3. 发文字号：<p style=text-align:center;color:#666;font-size:12px;margin:8px 0>XX〔2026〕X号</p>\\n4. 主送机关：<p style=font-family:SimSun;font-size:14px;font-weight:bold>各位领导：</p>\\n5. 正文：<p style=font-family:SimSun;font-size:14px;line-height:1.6;text-indent:2em;color:#1a1a1a>...正文内容...</p>\\n6. 一级标题：<h3 style=font-family:SimHei;font-size:16px;font-weight:bold;margin:6px 0 4px>一、标题</h3>\\n7. 二级标题：<h4 style=font-family:KaiTi;font-size:14px;font-weight:bold;margin:8px 0 4px>（一）标题</h4>\\n8. 数据表格：<table style=border-collapse:collapse;width:100%;margin:6px 0><tr style=background:#f0f0f0><th style=border:1px solid #999;padding:6px;font-size:12px;font-family:SimHei>指标</th></tr><tr><td style=border:1px solid #999;padding:6px;font-size:12px;font-family:SimSun>数据</td></tr></table>\\n9. 落款：<p style=text-align:right;font-family:SimSun;font-size:14px;margin-top:16px>发文单位</p><p style=text-align:right;font-family:SimSun;font-size:14px>二〇二六年七月五日</p>\\n10. 主题词：<p style=font-family:SimSun;font-size:12px;color:#666;margin-top:14px;border-top:1px solid #999;padding-top:8px>主题词：数据分析 报告</p>\\n\\n⛔ 不许做任何计算（不要求和/平均/占比/同比/环比），只逐字复述给出的数值；数据被截断时不许推断总量。\\n\\n数据分组如下：\\n{sections}"}]'),
       reportTmplIdx: 0, showReportTmpl: false,
       get sortedCards() { return [...(state.board.cards||[])].sort((a,b)=>a.position-b.position); },
       get galleryBoards() {
@@ -1374,6 +1498,11 @@ var state = reactive({
             d = await r.json();
             if (d.columns && d.rows) {
               card._cols = d.columns; card._rows = d.rows;
+              // 🔴 记下"服务端有没有截断"：`row_count` 是**已返回**的行数，⛔ 不是总数
+              //    （见 db/executor.py：`row_count=len(rows)`、`truncated` 表示还有更多行）。
+              //     报告提示词里要如实说这件事，否则模型把前 N 行当全量去算合计。
+              card._rowCount = (typeof d.row_count === 'number') ? d.row_count : null;
+              card._truncated = !!d.truncated;
               if (src) {
                 // 问题库收藏无图表配置：按首数值列选 Y 轴（非看板卡片来源不写卡片缓存/结果）
                 var yIdx = state._firstNumIdx(d.columns, d.rows);
@@ -1562,7 +1691,7 @@ var state = reactive({
       _tmplList() { return state.tmplTab==='report' ? state.reportTemplates : state.analysisTemplates; },
       _tmplKey() { return state.tmplTab==='report' ? 'nl2sql_report_templates' : 'nl2sql_analysis_templates'; },
       addTmpl() {
-        state._tmplList().push({name:'新模板',format:'markdown',prompt:state.tmplTab==='report'?'请基于{count}组数据生成报告：\\n\\n{sections}':'请分析以下数据：\\n\\n标题：{title}\\n问题：{question}\\n\\n数据：\\n{data}'});
+        state._tmplList().push({name:'新模板',format:'markdown',prompt:state.tmplTab==='report'?'请基于{count}组数据生成报告（⛔ 不许做任何计算（不要求和/平均/占比/同比/环比），只逐字复述给出的数值；数据被截断时不许推断总量）：\\n\\n{sections}':'请分析以下数据：\\n\\n标题：{title}\\n问题：{question}\\n\\n数据：\\n{data}'});
         var k=state.tmplTab==='report'?'reportTmplIdx':'currentTmplIdx'; state[k]=state._tmplList().length-1;
       },
       saveTmpl() {
@@ -1586,27 +1715,154 @@ var state = reactive({
         var k2=state.tmplTab==='report'?'reportTmplIdx':'currentTmplIdx'; if (state[k2] >= state._tmplList().length) state[k2]=state._tmplList().length-1;
         state.saveTmpl();
       },
+      // 单卡的数据完整性说明：**逐卡**写进提示词，模型才知道哪几张的数不能推理。
+      _cardDataNote(card, cap) {
+        var all = (card._rows||[]).length;
+        var shown = Math.min(all, cap || state._ROW_CAP);
+        var got = (typeof card._rowCount === 'number') ? card._rowCount : null;
+        var parts = [];
+        if (card._truncated) parts.push('服务端那里还有更多行（已截断，确切总数未知）');
+        else if (got !== null) parts.push('服务端共返回 '+got+' 行（未截断）');
+        else parts.push('服务端行数未知（这次数据来自缓存）');
+        parts.push('下面只列出前 '+shown+' 行'+(shown<all ? '（本机手里有 '+all+' 行）' : ''));
+        return parts.join('；');
+      },
+      // 给 `{truncated}` 用的整段结论：模板可以让模型据此决定措辞。
+      _reportTruncation(cards) {
+        var cut = cards.filter(function(c){
+          return !!c._truncated || (c._rows||[]).length > state._ROW_CAP;
+        });
+        if (!cut.length) return '数据完整：每张卡的行数都已在数据说明里给出，未发生截断';
+        return '数据不完整：'+cut.length+'/'+cards.length+' 张卡被截断（服务端已截断，或只给出了前 '
+          + state._ROW_CAP + ' 行）⇒ 不得据此推断总量、合计、同比/环比';
+      },
+      // 正文自动元信息（BR-2）：⛔ 不写成 toast、⛔ 不写进页脚 —— 导出 PDF/Word 时页脚走的是
+      // 另一套拼装，写在那里等于导出的文件里没有这句话。写在正文首行才跟文件一起走。
+      _reportMeta(fmt, cards, truncated) {
+        var d = new Date(), p2 = function(n){ return (n<10?'0':'')+n; };
+        var stamp = d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())+' '+p2(d.getHours())+':'+p2(d.getMinutes());
+        var src = (state.board && state.board.name) || '当前看板';
+        var line = '生成时间 '+stamp+' · 来源 看板《'+src+'》的 '+cards.length+' 张卡 · '
+          + truncated + ' · ⚠️ 数字未经核对，不能作为对外口径';
+        if (fmt==='html') return '<p style="font-size:12px;color:#555;background:#f6f6f6;border:1px solid #ddd;border-radius:6px;padding:8px 10px;margin:0 0 14px">'+line+'</p>\n';
+        if (fmt==='text') return line+'\n\n';
+        return '> '+line+'\n\n';
+      },
+      // ── 🆕 BR-3：看板 → 正式报告 ──────────────────────────────
+      // 与 `generateMultiReport` 是两条**不同的出口**：那条是草稿件（裸 LLM 拼文字，
+      // 只喂前 30 行）；这条把选中的卡带进「智能调度 › 报告」的骨架里。
+      // 🔴 数由服务端按**当前用户**权限重算（`/reports/from-board` 走 `run_card`），
+      // 前端⛔ 不许先把卡片结果算好再传 —— 那等于用"看板缓存里的那份"顶替重算。
+      _formalSlots(tpl) {
+        var t = tpl || {};
+        var out = [];
+        (t.sections || []).forEach(function (s) {
+          (s.results || []).forEach(function (label) {
+            out.push({ key: (s.heading || '') + '.' + label, label: label });
+          });
+        });
+        return out;
+      },
+      async openFormalReport() {
+        state.formalOut = null; state.formalErr = '';
+        state.formalMap = {};
+        state.showFormal = true;
+        if (state.formalTemplates.length) return;   // 模板清单这一跳读一次就够
+        state.formalBusy = true;
+        try {
+          var r = await fetch('/api/v1/reports/templates');
+          var d = await r.json().catch(function () { return {}; });
+          if (!r.ok) {
+            state.formalErr = '模板读取失败：' + ((d && d.detail) || ('HTTP ' + r.status));
+            return;
+          }
+          // 🔴 只留**有结果槽位**的模板：卡片是一组行，只能填结果槽位（指标槽位要的是定义）。
+          //    全都没有时不静默给一个空下拉 —— 上面那段文案说明为什么、要去哪补。
+          var list = (d.templates || []).filter(function (t) {
+            return state._formalSlots(t).length > 0;
+          });
+          state.formalTemplates = list;
+          state.formalTpl = list.length ? list[0].id : '';
+        } catch (e) {
+          state.formalErr = '模板读取失败：' + ((e && e.message) || '网络错误');
+        } finally {
+          state.formalBusy = false;
+        }
+      },
+      closeFormalReport() { state.showFormal = false; },
+      pickFormalTpl(id) { state.formalTpl = id; state.formalOut = null; state.formalMap = {}; },
+      setFormalMap(key, cardId) {
+        if (cardId) state.formalMap[key] = cardId;
+        else delete state.formalMap[key];
+      },
+      _formalCurrent() {
+        var id = state.formalTpl;
+        return (state.formalTemplates || []).filter(function (t) { return t.id === id; })[0] || null;
+      },
+      async runFormalReport() {
+        if (state.formalBusy || !state.formalTpl) return;
+        var cards = state.selectedCards;
+        if (!cards.length) { state.formalErr = '没有选中的卡片'; return; }
+        state.formalBusy = true; state.formalErr = ''; state.formalOut = null;
+        try {
+          var body = {
+            board_id: state.currentBoardId,
+            card_ids: cards.map(function (c) { return c.id; }),
+            report_id: state.formalTpl,
+            bindings: state.formalMap || {},
+          };
+          var r = await fetch('/api/v1/reports/from-board', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          var d = await r.json().catch(function () { return {}; });
+          if (!r.ok) {
+            // 403（看不见看板 / 卡片越权）/ 400（槽位选错）都是**人话原因**，原样显示。
+            state.formalOut = { ok: false, error: (d && d.detail) || ('HTTP ' + r.status) };
+            return;
+          }
+          // 🔴 200 也可能是失败：`ok` 才是判据（同 `/generate` 的既有口径）。
+          state.formalOut = d || { ok: false, error: '服务端没有返回内容' };
+        } catch (e) {
+          state.formalOut = { ok: false, error: (e && e.message) || '网络错误' };
+        } finally {
+          state.formalBusy = false;
+        }
+      },
+
       async generateMultiReport() {
         var cards = state.selectedCards;
         if (!cards.length) return;
         // 缓存选中卡片引用，供插入图表使用
         state._reportCards = cards;
-        state.reportFormat = fmt; state.reportLoading = true; state.showReport = true; state.reportText = '';
+        // ⚠️ `fmt` 必须先取到：旧版在赋值前就 `state.reportFormat = fmt`（`var` 提升成 undefined）
+        //    ⇒ 选了「公文报告（HTML）」也按 Markdown 预览，用户看到一坨标签。
+        var rt = (state.reportTemplates||[])[state.reportTmplIdx||0] || {};
+        var fmt = rt.format || 'markdown';
+        state.reportFormat = fmt;
+        state.reportLoading = true; state.showReport = true; state.reportText = '';
         var sections = cards.map(function(c,i){
           var cols = (c._cols||[]).join(' | ');
-          var rows = (c._rows||[]).slice(0,30).map(function(r){return r.join(' | ');}).join('\n');
-          return '## '+(i+1)+'. '+(c.question||'未命名')+'\n列: '+cols+'\n数据:\n'+rows;
+          var rows = (c._rows||[]).slice(0, state._ROW_CAP).map(function(r){return r.join(' | ');}).join('\n');
+          return '## '+(i+1)+'. '+(c.question||'未命名')+'\n列: '+cols
+            + '\n数据（'+state._cardDataNote(c)+'）:\n'+rows;
         }).join('\n\n');
-        var rt = (state.reportTemplates||[])[state.reportTmplIdx||0];
-        var prompt = (rt&&rt.prompt||'{sections}').replace(/\{count\}/g, cards.length).replace(/\{sections\}/g, sections);
+        var truncated = state._reportTruncation(cards);
+        var prompt = (rt.prompt||'{sections}')
+          .replace(/\{count\}/g, cards.length)
+          .replace(/\{truncated\}/g, truncated)
+          .replace(/\{sections\}/g, sections);
         // 根据输出格式追加指令
-        var fmt = (rt&&rt.format)||'markdown';
         if (fmt==='html') prompt = '请直接输出HTML格式（不要用Markdown），可内嵌style属性。\n\n' + prompt;
         else if (fmt==='text') prompt = '请输出纯文本，不要使用任何标记语言（Markdown/HTML都不要）。\n\n' + prompt;
+        prompt += state._NO_CALC;
         try {
           var r = await fetch('/api/v1/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:prompt})});
           var d = await r.json();
-          state.reportText = d.analysis || '生成完成';
+          // 🔴 旧版不看 `r.ok`：失败时 `d.analysis` 是 undefined ⇒ 正文写成「生成完成」——
+          //    一次 500 换来一句"生成完成"和一个空报告，是最坏的那种谎报。
+          if (!r.ok) state.reportText = '生成失败：' + (d && d.detail ? d.detail : ('HTTP '+r.status));
+          else state.reportText = state._reportMeta(fmt, cards, truncated) + (d.analysis || '（模型没有返回内容）');
         } catch(e) { state.reportText = '生成失败: '+e.message; }
         state.reportLoading = false;
       },
@@ -1679,17 +1935,25 @@ var state = reactive({
         card._analyzing = true; card._analysis = '';
         var tmpl = state.editTmpl;
         var cols = (card._cols || []).join(' | ');
+        // 🔴 单卡分析同样是"喂几行让模型自己说"：截断必须说出来（旧版静默切 100 行），
+        //    且同一条"⛔ 不许计算"硬闸 —— 分析模板里有「加粗关键数字」，模型很容易顺手算合计。
         var data = card._rows.slice(0,100).map(function(r){ return r.join(' | '); }).join('\n');
         var prompt = (tmpl.prompt||'{title}\n{data}')
           .replace(/\{title\}/g, card.question||'数据')
           .replace(/\{question\}/g, card.question||'')
           .replace(/\{columns\}/g, cols)
-          .replace(/\{data\}/g, data);
+          .replace(/\{data\}/g, '（'+state._cardDataNote(card, 100)+'）\n'+data);
+        prompt += state._NO_CALC;
         try {
           var r = await fetch('/api/v1/analyze', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({prompt:prompt}) });
           var d = await r.json();
-          card._analysis = d.analysis || '分析完成，暂无内容';
-          // 持久化分析结果
+          // 🔴 与报告那条（`generateMultiReport`）同一条规矩：`r.ok` 为假时 `d.analysis`
+          //    是 undefined，旧版会写「分析完成，暂无内容」—— 一次 500 换来一句"分析完成"，
+          //    而且**还会被写进 localStorage**，下次打开看着像以前真的分析过。
+          if (!r.ok) card._analysis = '分析失败：' + (d && d.detail ? d.detail : ('HTTP '+r.status));
+          else card._analysis = d.analysis || '分析完成，暂无内容';
+          // 持久化分析结果（⚠️ 失败也存：卡片上那句话与"上一次成功的结果"是两码事，
+          //   不存的话刷新后失败会被静默清掉、只剩上一次的成功内容）
           var cache = JSON.parse(localStorage.getItem('nl2sql_analysis_cache')||'{}');
           cache[card.id] = card._analysis;
           localStorage.setItem('nl2sql_analysis_cache', JSON.stringify(cache));
@@ -1795,21 +2059,59 @@ var state = reactive({
 
       downloadReport(fmt) {
         var text = state.reportText||'', title = state.board.name||'数据报告';
-        // 替换 [图表:cardId] 占位符为高分辨率截图
         var cards = state._reportCards || [];
+        var today = new Date().toISOString().slice(0,10);
+        if (fmt==='html') {
+          // HTML 是**本地快照**：不经过服务端，图表用 echarts 当场导出的 dataURL 内联。
+          var htmlText = text;
+          cards.forEach(function(c){
+            if (c._chart) {
+              try { var url = c._chart.getDataURL({type:'png',pixelRatio:2}); htmlText = htmlText.replace('[图表:'+c.id+']', '<img src="'+url+'" style="max-width:100%;border-radius:8px;margin:12px 0" alt="'+(c.question||'')+'">'); }
+              catch(e) { htmlText = htmlText.replace('[图表:'+c.id+']', '<p style="color:#999">[图表: '+(c.question||'')+']</p>'); }
+            }
+          });
+          var body = state.reportFormat==='html' ? htmlText : state.reportFormat==='text' ? '<pre>'+htmlText+'</pre>' : state.md2html(htmlText);
+          var titleHtml = state.showTitle ? '<h1>'+title+'</h1>' : '';
+          var dateStr = state.showDate ? (' · '+today) : ''; var footerHtml = state.showFooter ? '<div class="footer">OctoEver 自动生成'+dateStr+'</div>' : '';
+          var html='<html><head><meta charset="UTF-8"><title>'+title+'</title><style>body{font-family:sans-serif;max-width:800px;margin:30px auto;padding:20px;line-height:1.8;color:#1a202c} .footer{text-align:center;color:#999;font-size:10px;margin-top:14px;border-top:1px solid #e2e8f0;padding-top:10px} h1{font-size:22px;border-bottom:2px solid #1E90FF;padding-bottom:8px} h2{font-size:17px;margin-top:20px;color:#1e293b} h3{font-size:14px;margin-top:16px;color:#4f46e5} h4{font-size:13px;margin-top:12px;color:#64748b} p{margin:6px 0} ul,ol{margin:6px 0;padding-left:20px} li{margin:3px 0} b,strong{color:#1E90FF} blockquote{margin:8px 0;padding:8px 14px;border-left:3px solid #1E90FF;background:#f8fafc;color:#475569} table{border-collapse:collapse;width:100%;margin:6px 0;border:1px solid #d0d5dd} th{background:#eef2ff;color:#4f46e5;padding:7px 10px;border:1px solid #d0d5dd;text-align:left;font-size:13px} td{padding:6px 10px;border:1px solid #d0d5dd;font-size:12px} tr:nth-child(even) td{background:#f8fafc} code{background:#f1f5f9;padding:1px 5px;border-radius:3px;font-family:monospace;font-size:0.9em} pre{background:#1e293b;color:#e2e8f0;padding:12px 16px;border-radius:6px;overflow-x:auto;font-size:13px;line-height:1.6} pre code{background:none;padding:0;color:inherit} hr{border:none;border-top:1px solid #e2e8f0;margin:16px 0} img{display:block;max-width:100%;box-shadow:0 2px 8px rgba(0,0,0,0.1)}</style></head><body>'+titleHtml+body+footerHtml+'</body></html>';
+          var blob=new Blob([html],{type:'text/html;charset=utf-8'}); var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='report_'+today+'.html'; a.click();
+          return;
+        }
+        // 🔴 Word / PDF 走**服务端**出真文件（BR-6）。旧实现里 Word = 把 HTML 存成 `.doc`、
+        //    PDF = `window.open(html); w.print()` —— 后者根本没有文件，而按钮写着「下载」。
+        //    服务端 `doc_export.export()` 是全仓唯一验过的渲染器（中文/表格/字体）。
+        var bid = (state.board && state.board.id) || state.currentBoardId || '';
+        if (!bid) { state.exportErr = '导出失败：不知道是哪个看板（请重新打开这份看板再试）'; return; }
+        var images = {};
         cards.forEach(function(c){
-          if (c._chart) {
-            try { var url = c._chart.getDataURL({type:'png',pixelRatio:2}); text = text.replace('[图表:'+c.id+']', '<img src="'+url+'" style="max-width:100%;border-radius:8px;margin:12px 0" alt="'+(c.question||'')+'">'); }
-            catch(e) { text = text.replace('[图表:'+c.id+']', '<p style="color:#999">[图表: '+(c.question||'')+']</p>'); }
-          }
+          if (!c._chart) return;
+          try { images[c.id] = c._chart.getDataURL({type:'png',pixelRatio:2}); } catch(e) { /* 画不出来就不带这张 */ }
         });
-        var body = state.reportFormat==='html' ? text : state.reportFormat==='text' ? '<pre>'+text+'</pre>' : state.md2html(text);
-        var titleHtml = state.showTitle ? '<h1>'+title+'</h1>' : '';
-        var dateStr = state.showDate ? (' · '+new Date().toISOString().slice(0,10)) : ''; var footerHtml = state.showFooter ? '<div class="footer">OctoEver 自动生成'+dateStr+'</div>' : '';
-        var html='<html><head><meta charset="UTF-8"><title>'+title+'</title><style>body{font-family:sans-serif;max-width:800px;margin:30px auto;padding:20px;line-height:1.8;color:#1a202c} .footer{text-align:center;color:#999;font-size:10px;margin-top:14px;border-top:1px solid #e2e8f0;padding-top:10px} h1{font-size:22px;border-bottom:2px solid #1E90FF;padding-bottom:8px} h2{font-size:17px;margin-top:20px;color:#1e293b} h3{font-size:14px;margin-top:16px;color:#4f46e5} h4{font-size:13px;margin-top:12px;color:#64748b} p{margin:6px 0} ul,ol{margin:6px 0;padding-left:20px} li{margin:3px 0} b,strong{color:#1E90FF} blockquote{margin:8px 0;padding:8px 14px;border-left:3px solid #1E90FF;background:#f8fafc;color:#475569} table{border-collapse:collapse;width:100%;margin:6px 0;border:1px solid #d0d5dd} th{background:#eef2ff;color:#4f46e5;padding:7px 10px;border:1px solid #d0d5dd;text-align:left;font-size:13px} td{padding:6px 10px;border:1px solid #d0d5dd;font-size:12px} tr:nth-child(even) td{background:#f8fafc} code{background:#f1f5f9;padding:1px 5px;border-radius:3px;font-family:monospace;font-size:0.9em} pre{background:#1e293b;color:#e2e8f0;padding:12px 16px;border-radius:6px;overflow-x:auto;font-size:13px;line-height:1.6} pre code{background:none;padding:0;color:inherit} hr{border:none;border-top:1px solid #e2e8f0;margin:16px 0} img{display:block;max-width:100%;box-shadow:0 2px 8px rgba(0,0,0,0.1)}</style></head><body>'+titleHtml+body+footerHtml+'</body></html>';
-        if(fmt==='html'){ var blob=new Blob([html],{type:'text/html;charset=utf-8'}); var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='report_'+new Date().toISOString().slice(0,10)+'.html'; a.click(); }
-        else if(fmt==='word'){ var blob2=new Blob([html],{type:'application/msword'}); var b=document.createElement('a'); b.href=URL.createObjectURL(blob2); b.download='report_'+new Date().toISOString().slice(0,10)+'.doc'; b.click(); }
-        else if(fmt==='pdf'){ var blob=new Blob([html],{type:'text/html'}); var w=window.open(URL.createObjectURL(blob)); w.onload=function(){ w.print(); }; }
+        state._exporting = true; state.exportErr = '';
+        fetch('/api/v1/boards/'+encodeURIComponent(bid)+'/report/export', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ format: fmt==='pdf'?'pdf':'docx', title: title, markdown: text, images: images })
+        }).then(function(r){
+          if (!r.ok) return r.json().catch(function(){ return {}; }).then(function(d){
+            var msg = (d && d.detail) || ('导出失败（HTTP '+r.status+'）');
+            // FastAPI 对**不存在的路由**回的就是这一句。这里单独翻成人话：
+            // 否则用户只会看到 "Not Found"，既不知道该干嘛，也看不出是"没重启"。
+            if (msg === 'Not Found') {
+              msg = '导出服务不可用：后端可能还没重启（新接口 /report/export 不在当前进程里）';
+            }
+            throw new Error(msg);
+          });
+          // 文件名以服务端给的为准（`filename*=UTF-8''…`），拿不到就退回本地拼一个
+          var cd = r.headers.get('Content-Disposition') || '';
+          var m = /filename\*=UTF-8''([^;]+)/i.exec(cd), name = '';
+          try { name = m ? decodeURIComponent(m[1]) : ''; } catch(e) { name = ''; }
+          if (!name) name = 'report_'+today+(fmt==='pdf'?'.pdf':'.docx');
+          return r.blob().then(function(b){ return { blob: b, name: name }; });
+        }).then(function(x){
+          var a=document.createElement('a'); a.href=URL.createObjectURL(x.blob); a.download=x.name; a.click();
+        }).catch(function(e){
+          state.exportErr = (e && e.message) || '导出失败';
+        }).then(function(){ state._exporting = false; });
       },
     });
     state.load();
@@ -1834,6 +2136,9 @@ var state = reactive({
       get sortedCards(){return state.sortedCards;},
       get gridStyle(){return state.gridStyle;},
       get selectMode(){return state.selectMode;}, get selectedCards(){return state.selectedCards;},
+      /* 🆕 BR-3：看板 → 正式报告。`formalSlots` 是**当前模板**的结果槽位（卡片只能填这些）。 */
+      get formalSlots(){return state._formalSlots(state._formalCurrent());},
+      openFormalReport:function(){return state.openFormalReport();}, closeFormalReport:function(){state.closeFormalReport();}, pickFormalTpl:function(id){state.pickFormalTpl(id);}, setFormalMap:function(k,v){state.setFormalMap(k,v);}, runFormalReport:function(){return state.runFormalReport();},
       toggleSelect:function(){state.toggleSelect();}, onCardClick:function(e,c){state.onCardClick(e,c);}, toggleCardSelect:function(c){state.toggleCardSelect(c);}, generateMultiReport:function(){return state.generateMultiReport();}, insertChartToReport:function(c){state.insertChartToReport(c);}, insertMd:function(b,a,t){state.insertMd(b,a,t);}, insertBrIndent:function(){state.insertBrIndent();}, undoEdit:function(){state.undoEdit();}, redoEdit:function(){state.redoEdit();},
       openCreateBoard:function(){return state.openCreateBoard();},
       get view(){return state.view;}, get gallerySearch(){return state.gallerySearch;}, set gallerySearch(v){state.gallerySearch=v;}, get galleryEmpty(){return state.galleryEmpty;},
@@ -1857,7 +2162,7 @@ var state = reactive({
       get currentTmplIdx(){return state.currentTmplIdx;}, set currentTmplIdx(v){state.currentTmplIdx=v;},
       get editTmpl(){return state.editTmpl;}, get previewHtml(){return state.previewHtml;},
       addTmpl:function(){state.addTmpl();}, saveTmpl:function(){state.saveTmpl();}, deleteTmpl:function(){state.deleteTmpl();}, insertVar:function(k){state.insertVar(k);},
-      get tmplSaved(){return state.tmplSaved;}, get promptVars(){return state.promptVars;}, get showColorPicker(){return state.showColorPicker;}, set showColorPicker(v){state.showColorPicker=v;}, get colorPalette(){return state.colorPalette;},
+      get tmplSaved(){return state.tmplSaved;}, get promptVars(){return state.promptVars;}, get reportVars(){return state.reportVars;}, get showColorPicker(){return state.showColorPicker;}, set showColorPicker(v){state.showColorPicker=v;}, get colorPalette(){return state.colorPalette;},
       setRefreshInterval:function(v){return state.setRefreshInterval(v);},
       
       downloadReport: function(fmt){ return state.downloadReport(fmt); },
@@ -1875,4 +2180,4 @@ var state = reactive({
 app.mount('#app');
 </script>
 </body>
-</html>,{"name":"公文报告","format":"html","prompt":"请基于以下{count}组数据，撰写一份正式公文风格的综合报告。\\n\\n必须直接输出HTML格式，严格遵循以下公文格式规范：\\n1. 页面设置：<div style=max-width:800px;margin:0 auto;background:#fff;padding:40px 60px>\\n2. 红头标题：<h1 style=text-align:center;color:#cc0000;font-size:22px;letter-spacing:4px;border-bottom:2px solid #cc0000;padding-bottom:10px;font-family:SimHei>关于XXX的报告</h1>\\n3. 发文字号：<p style=text-align:center;color:#666;font-size:12px;margin:8px 0>XX〔2026〕X号</p>\\n4. 主送机关：<p style=font-family:SimSun;font-size:14px;font-weight:bold>各位领导：</p>\\n5. 正文：<p style=font-family:SimSun;font-size:14px;line-height:1.6;text-indent:2em;color:#1a1a1a>...正文内容...</p>\\n6. 一级标题：<h3 style=font-family:SimHei;font-size:16px;font-weight:bold;margin:6px 0 4px>一、标题</h3>\\n7. 二级标题：<h4 style=font-family:KaiTi;font-size:14px;font-weight:bold;margin:8px 0 4px>（一）标题</h4>\\n8. 数据表格：<table style=border-collapse:collapse;width:100%;margin:6px 0><tr style=background:#f0f0f0><th style=border:1px solid #999;padding:6px;font-size:12px;font-family:SimHei>指标</th></tr><tr><td style=border:1px solid #999;padding:6px;font-size:12px;font-family:SimSun>数据</td></tr></table>\\n9. 落款：<p style=text-align:right;font-family:SimSun;font-size:14px;margin-top:16px>发文单位</p><p style=text-align:right;font-family:SimSun;font-size:14px>二〇二六年七月五日</p>\\n10. 主题词：<p style=font-family:SimSun;font-size:12px;color:#666;margin-top:14px;border-top:1px solid #999;padding-top:8px>主题词：数据分析 报告</p>\\n\\n数据分组如下：\\n{sections}"\\n\\n必须直接输出HTML格式（不要用Markdown），严格使用以下结构：\\n<div style=max-width:800px;margin:0 auto;font-family:SimSun,serif;line-height:2;color:#1a1a1a>\\n<h1 style=text-align:center;font-size:22px;font-weight:bold;letter-spacing:4px>关于数据分析的综合报告</h1>\\n<p style=text-align:center;color:#666;margin-bottom:16px>（生成日期）</p>\\n<p>各位领导、同事：</p>\\n<p style=text-indent:2em>根据近期数据统计分析，现将有关情况报告如下：</p>\\n<h3>一、总体情况</h3>\\n<p style=text-indent:2em>（概括）</p>\\n<h3>二、分项分析</h3>\\n{sections}\\n<h3>三、存在问题</h3>\\n<p style=text-indent:2em>（风险提示）</p>\\n<h3>四、下一步工作建议</h3>\\n<p style=text-indent:2em>（3-5条建议）</p>\\n<p style=text-align:right;margin-top:20px>特此报告。</p>\\n<p style=text-align:right;color:#666>数据分析系统</p>\\n<p style=text-align:right;color:#666>生成日期</p>\\n</div>"}]
+</html>

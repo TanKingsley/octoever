@@ -22,7 +22,7 @@ elif [ "$1" = "static" ]; then
 elif [ "$1" = "install" ]; then
     echo "📦 安装依赖..."
     $PYTHON -m pip install -e ".[dev,docs]" -q
-    echo "✅ 完成"
+    echo "🟢 完成"
 else
     echo ""
     echo "  ╔══════════════════════════════════════════╗"
@@ -48,7 +48,7 @@ else
         # 等待 reranker 就绪（最长 120s）
         for i in $(seq 1 24); do
             if curl -sf --max-time 2 http://localhost:8002/health > /dev/null 2>&1; then
-                echo "✅ Reranker 就绪 (${i}x5s)"
+                echo "🟢 Reranker 就绪 (${i}x5s)"
                 break
             fi
             sleep 5
@@ -83,7 +83,7 @@ else
         for i in $(seq 1 6); do
             if curl -s --max-time 2 http://localhost:8003/health 2>/dev/null \
                 | $PYTHON -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("ready") else 1)' 2>/dev/null; then
-                echo "✅ ASR 就绪 (${i}x5s)"
+                echo "🟢 ASR 就绪 (${i}x5s)"
                 ASR_OK=1
                 break
             fi

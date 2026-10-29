@@ -38,10 +38,11 @@ def _req(username: str = "alice", role: str = "analyst") -> Request:
 
 
 class _Exec:
-    """执行器替身：记下**真正执行**的 SQL。"""
+    """执行器替身：记下**真正执行**的 SQL，以及成本闸判形状用的那份（`guard_sql`）。"""
 
     def __init__(self, success: bool = True):
         self.sqls: list[str] = []
+        self.guards: list[str | None] = []
         self.success = success
 
     def _res(self):
@@ -54,10 +55,12 @@ class _Exec:
 
     async def execute_async(self, sql, **_kw):
         self.sqls.append(sql)
+        self.guards.append(_kw.get("guard_sql"))
         return self._res()
 
     def execute(self, sql, **_kw):
         self.sqls.append(sql)
+        self.guards.append(_kw.get("guard_sql"))
         return self._res()
 
 
@@ -94,7 +97,10 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setattr(RQ, "get_tenant", lambda request: TENANT)
 
     ex = _Exec()
+    # `/execute` 从 `routes_query` 取执行器；`/execute-curated` 的唯一取数实现在
+    # `utils/curated_exec.py`（定时日报同源）⇒ 两处都要替。
     monkeypatch.setattr(RQ, "get_executor", lambda *a, **k: ex)
+    monkeypatch.setattr("octoever.utils.curated_exec.get_executor", lambda *a, **k: ex)
     monkeypatch.setattr(RQ, "get_connector", lambda *a, **k: _Connector())
 
     audits: list[tuple] = []
@@ -111,6 +117,9 @@ async def test_execute_injects_and_returns_executed_sql(api):
     out = await RQ.execute_sql(ExecuteSQLRequest(sql=USER_SQL), _req())
     assert api.ex.sqls == ["SELECT * FROM users WHERE users.id = '1'"]
     assert out.sql == api.ex.sqls[0]          # 响应展示的就是真正执行的那份
+    # 🔴 成本闸判形状那份 = **用户原文**：注入版自带 WHERE ⇒ `is_filtered` 恒 True
+    #    ⇒ 有行级策略的数据源上防护一次都不生效（漏传 = 同一后果）
+    assert api.ex.guards == [USER_SQL], api.ex.guards
     assert out.rls_applied is True
     assert out.rls_rules[0]["rule_id"] == "r_user_scope"
     # 审计里带规则 id（不留痕的过滤 = 事后无法解释「为什么少了行」）
@@ -185,6 +194,8 @@ async def test_schema_profile_count_is_filtered(api):
     executed = api.ex.sqls[-1]
     assert "id = '1'" in executed
     assert "FROM users" in executed or "FROM \"users\"" in executed
+    # 成本闸判形状的那份是**注入前**的聚合语句（画像本身带 COUNT ⇒ 与执行版不同）
+    assert api.ex.guards[-1] and "id = '1'" not in api.ex.guards[-1], api.ex.guards[-1]
     # ⚠️ 画像内层 `except` 会把执行异常吞成「列全空 ⇒ 200」⇒ 必须验列真的算出来了
     assert out["tables"][0]["name"] == "users"
     assert len(out["tables"][0]["columns"]) == 2
@@ -452,6 +463,18 @@ MUTATIONS = [
      '        return _blocked(ERR_PARSE, f"SQL 无法解析，无法确认是否引用受保护表: {err}", sql)\n',
      "        return ApplyResult(sql=sql)\n",
      "tests/test_rls_policy.py::test_parse_failure_with_rules_blocks"),
+
+    ("R8 /execute 不传判形状的原文（判成假「有过滤」⇒ 防护永不生效）",
+     "src/octoever/api/routes_query.py",
+     "    result = await executor.execute_async(exec_sql, guard_sql=req.sql)",
+     "    result = await executor.execute_async(exec_sql)",
+     "tests/test_rls_api.py::test_execute_injects_and_returns_executed_sql"),
+
+    ("R9 /schema/profile 不传判形状的原文（同上）",
+     "src/octoever/api/routes_query.py",
+     "        agg_res = executor.execute(agg_sql, guard_sql=_agg_sql_shape)",
+     "        agg_res = executor.execute(agg_sql)",
+     "tests/test_rls_api.py::test_schema_profile_count_is_filtered"),
 
     ("R7 /execute 少接一处（跑原始 SQL）",
      "src/octoever/api/routes_query.py",

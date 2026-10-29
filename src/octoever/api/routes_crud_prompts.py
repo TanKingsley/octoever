@@ -30,7 +30,10 @@ async def prompt_variables(request: Request):
 @router.get("/prompts", response_model=list[PromptTemplateOut])
 async def list_prompts(request: Request):
     store = get_prompt_store(get_tenant(request))
-    return [PromptTemplateOut(**t.to_dict()) for t in store.list_all()]
+    # 🔴 只列 **问数链** 的模板（`kind=nl2sql`）：报告文风模板（`report_narrative`）
+    # 走 `/reports/prompts`，混进来会变成一个"选了也用不上"的下拉项，两边都不报错。
+    return [PromptTemplateOut(**t.to_dict()) for t in store.list_all()
+            if (t.kind or "nl2sql") == "nl2sql"]
 
 
 @router.post("/prompts", response_model=PromptTemplateOut)

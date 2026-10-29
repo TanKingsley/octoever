@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from contextlib import asynccontextmanager
 
 import pytest
@@ -46,9 +47,11 @@ def _clean_state():
     """信号量与熔断态都是**进程内单例** ⇒ 用例之间必须隔离。"""
     bulkhead.reset()
     breaker.reset()
+    loader_mod._STDIO_HEAL_LAST.clear()   # 自愈冷却也是进程内单例
     yield
     bulkhead.reset()
     breaker.reset()
+    loader_mod._STDIO_HEAL_LAST.clear()
 
 
 def _on(monkeypatch, *, enabled=True, commands="npx,python,python3", concurrency=4, env=None):
@@ -533,6 +536,193 @@ async def test_discover_once_uses_stdio_transport(monkeypatch):
     assert [t["name"] for t in tools] == ["echo_env"]
     assert ttl == 1.0
     assert len(seen) == 1
+
+
+# ── 包缓存自愈（2026-10-29）────────────────────────────────────────────
+# 现网三次 `server=… 发现失败: Connection closed`，两次真因是 `<stdio HOME>/.cache/uv`
+# 里留下「uv 认为有效、其实缺文件」的 archive（2026-10-25 cryptography、2026-10-29 urllib3）。
+# 下面四条钉住：**只认签名** / **只清那一个目录** / **只重试一次** / **不误伤**命令写错那类。
+# 最后一条是反向对照组 —— 少了它，一个"任何失败都清缓存"的实现也会全绿，
+# 而那种实现在命令写错时会让管理员白等一次几百 MB 的全量重建。
+
+_UV_BROKEN = (
+    "error: Failed to install: urllib3-2.8.0-py3-none-any.whl (urllib3==2.8.0)\n"
+    "  cause: failed to open file `/tmp/octoever-mcp-home/.cache/uv/archive-v0/x/"
+    "urllib3-2.8.0.dist-info/WHEEL`: No such file or directory (os error 2)\n"
+)
+
+
+class _OneToolList:
+    """照 SDK 的 `ListToolsResult` 形状写（同上面 `test_discover_once_uses_stdio_transport`）。"""
+
+    class _Tool:
+        name = "echo_env"
+        description = "回声"
+        input_schema = {"type": "object", "properties": {}}  # noqa: RUF012
+
+    tools = [_Tool()]  # noqa: RUF012
+    next_cursor = None
+    ttl_ms = 1000
+
+
+def _home_with_broken_cache(tmp_path):
+    home = tmp_path / "mcp-home"
+    (home / ".cache" / "uv" / "archive-v0").mkdir(parents=True)
+    (home / "keep.txt").write_text("x", encoding="utf-8")
+    return home
+
+
+def test_uv_cache_corruption_signature():
+    """判据必须**窄**：uv 的两句原文 + 缓存路径，缺一不可。"""
+    assert loader_mod._stdio_cache_corruption(_UV_BROKEN) is True
+    assert loader_mod._stdio_cache_corruption(
+        "error: failed to open file `/h/.cache/uv/archive-v0/y/WHEEL`") is True
+    # 反向：同样"一字未回"，但 stderr 没点名包缓存 ⇒ 不是缓存坏（别去清）
+    for text in ("", "Connection closed",
+                 "ModuleNotFoundError: No module named 'mcp'",
+                 "failed to install",                       # 只提安装、没有缓存路径
+                 "npm ERR! code ENOTFOUND registry.npmjs.org"):
+        assert loader_mod._stdio_cache_corruption(text) is False, text
+
+
+def test_heal_only_deletes_the_uv_cache_dir(tmp_path):
+    """⛔ 只许删 `<HOME>/.cache/uv`：删多了就是"清缓存"变成"删用户的 HOME"。"""
+    home = _home_with_broken_cache(tmp_path)
+    srv = _stdio_server(env={"HOME": str(home)})
+    cleared = asyncio.run(loader_mod._heal_stdio_uv_cache(srv))
+    assert cleared == str(home / ".cache" / "uv")
+    assert not (home / ".cache" / "uv").exists()
+    assert (home / "keep.txt").exists()
+    assert loader_mod._stdio_heal_stamp(srv) > 0
+
+
+def test_heal_is_rate_limited_per_cache_dir(tmp_path):
+    """清完又坏（反复装不上）时**停下并叫人**，⛔ 不进入"发现一次、重建一次"的抖动。"""
+    home = _home_with_broken_cache(tmp_path)
+    srv = _stdio_server(env={"HOME": str(home)})
+    assert asyncio.run(loader_mod._heal_stdio_uv_cache(srv))
+    (home / ".cache" / "uv" / "archive-v0").mkdir(parents=True)   # 又坏了一次
+    assert asyncio.run(loader_mod._heal_stdio_uv_cache(srv)) == ""
+    assert (home / ".cache" / "uv").exists(), "冷却期内不许再清"
+
+
+def test_heal_lock_file_survives_the_cleanup(tmp_path):
+    """🔴 锁文件必须在**被删目录之外**：放 `.cache/uv` 里就是"锁随目标一起消失"，
+    第二个副本会立刻认为没人清理（`flock` 建在已被删掉的文件上）。"""
+    home = _home_with_broken_cache(tmp_path)
+    srv = _stdio_server(env={"HOME": str(home)})
+    lock = home / ".cache" / "uv.heal.lock"
+    assert not str(lock).startswith(str(home / ".cache" / "uv") + "/")
+    assert asyncio.run(loader_mod._heal_stdio_uv_cache(srv))
+    assert lock.exists(), "清完之后锁文件还在（它是跨进程冷却的唯一载体）"
+    assert (home / "keep.txt").exists()
+
+
+def test_heal_skips_when_another_process_holds_the_lock(tmp_path):
+    """多副本共用 HOME：另一个进程正在清 ⇒ 这边**跳过**（再清一遍会把它的重建也删掉）。"""
+    home = _home_with_broken_cache(tmp_path)
+    srv = _stdio_server(env={"HOME": str(home)})
+    lock_path = home / ".cache" / "uv.heal.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a+") as fh:
+        fcntl = pytest.importorskip("fcntl")
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # ⚠️ 把共享戳拨到"很久以前"：否则**跨进程冷却那条**会替锁挡下这次清理
+        # （两条红线各自独立，别让后一条把前一条焊成绿）。
+        old = time.time() - 10_000
+        os.utime(lock_path, (old, old))
+        try:
+            assert asyncio.run(loader_mod._heal_stdio_uv_cache(srv)) == ""
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    assert (home / ".cache" / "uv").exists(), "别人在清的时候本地不许动手"
+
+
+def test_heal_respects_another_process_recent_cleanup(tmp_path):
+    """跨进程冷却：进程内那张表只记得住**自己**清过什么。"""
+    home = _home_with_broken_cache(tmp_path)
+    srv = _stdio_server(env={"HOME": str(home)})
+    lock_path = home / ".cache" / "uv.heal.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.write_text("", encoding="utf-8")
+    # 假装是"另一个副本 10 秒前刚清过"（进程内表是空的 —— 它确实没在这台进程里清过）
+    loader_mod._STDIO_HEAL_LAST.clear()
+    assert asyncio.run(loader_mod._heal_stdio_uv_cache(srv)) == ""
+    assert (home / ".cache" / "uv").exists()
+
+
+def test_heal_refreshes_the_shared_stamp(tmp_path):
+    """清完要把锁文件的 mtime 顶到"现在"——否则别的副本读不到"刚清过"。"""
+    home = _home_with_broken_cache(tmp_path)
+    srv = _stdio_server(env={"HOME": str(home)})
+    lock_path = home / ".cache" / "uv.heal.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.write_text("", encoding="utf-8")
+    old = time.time() - 10_000
+    os.utime(lock_path, (old, old))
+    assert asyncio.run(loader_mod._heal_stdio_uv_cache(srv))
+    assert time.time() - os.path.getmtime(lock_path) < 60
+
+
+def test_heal_still_works_without_fcntl(tmp_path, monkeypatch):
+    """`fcntl` 不可用（Windows）⇒ 退回进程内互斥，⛔ 别因此放弃自愈。"""
+    home = _home_with_broken_cache(tmp_path)
+    srv = _stdio_server(env={"HOME": str(home)})
+    monkeypatch.setattr(loader_mod, "_fcntl", None)
+    assert asyncio.run(loader_mod._heal_stdio_uv_cache(srv)) == str(home / ".cache" / "uv")
+
+
+def _install_stdio_writing(monkeypatch, text, calls):
+    """假 `stdio_client`：第一次往 errlog 写 `text` 再抛 `CONNECTION_CLOSED`，之后正常。"""
+    import mcp.client.stdio as _stdio_mod
+
+    @asynccontextmanager
+    async def _fake(params, errlog=None):
+        calls.append(params)
+        if len(calls) == 1:
+            if text:
+                errlog.write(text.encode("utf-8"))
+                errlog.flush()
+            raise _connection_closed()
+        yield (None, None)
+
+    monkeypatch.setattr(_stdio_mod, "stdio_client", _fake)
+    _no_http(monkeypatch)
+
+
+async def test_discover_heals_broken_cache_and_retries_once(monkeypatch, tmp_path):
+    """缓存损坏 ⇒ 清掉 + **重试一次** + 这一次发现成功。"""
+    _on(monkeypatch)
+    home = _home_with_broken_cache(tmp_path)
+    calls: list = []
+    _install_stdio_writing(monkeypatch, _UV_BROKEN, calls)
+    _install_session(monkeypatch, lambda: _FakeSession(list_result=_OneToolList()))
+
+    tools, ttl = await loader_mod._discover_once(_stdio_server(env={"HOME": str(home)}))
+    assert [t["name"] for t in tools] == ["echo_env"]
+    assert ttl == 1.0
+    assert len(calls) == 2, f"应当只重试一次（实际起了 {len(calls)} 次子进程）"
+    assert not (home / ".cache" / "uv").exists(), "坏缓存没被清掉"
+
+
+async def test_discover_does_not_heal_when_stderr_blames_something_else(monkeypatch, tmp_path):
+    """反向：stderr 没点名包缓存 ⇒ ⛔ 一次都不重试、缓存原封不动。
+
+    这一条是"只认签名"的对照组：没有它，把 `_stdio_cache_corruption` 改成
+    `return True` 的实现也会全绿，而它会对着"命令写错"反复清几百 MB。
+    """
+    from mcp import MCPError
+
+    _on(monkeypatch)
+    home = _home_with_broken_cache(tmp_path)
+    calls: list = []
+    _install_stdio_writing(monkeypatch, "ModuleNotFoundError: No module named 'yfinance_mcp'", calls)
+    _install_session(monkeypatch, lambda: _FakeSession(list_result=_OneToolList()))
+
+    with pytest.raises(MCPError):   # 假 transport 在 `__aenter__` 里抛，原样冒上来
+        await loader_mod._discover_once(_stdio_server(env={"HOME": str(home)}))
+    assert len(calls) == 1
+    assert (home / ".cache" / "uv").exists(), "签名不匹配却动了缓存"
 
 
 # ═══════════════════════════════════════════════════════════
@@ -1170,4 +1360,57 @@ MUTATIONS = [
             '                "包没下下来、包缓存损坏（清掉子进程 HOME 下的 `.cache/uv` 让它重建）、"\n',
             '                "包没下下来、"\n')]),
     ], ["tests/test_mcp_ext_stdio.py::test_stdio_connection_closed_points_at_the_local_subprocess"]),
+
+    # ── 包缓存自愈（2026-10-29）────────────────────────────────────────
+    # S15 钉**判据的窄度**：放宽成"任何失败都清缓存" ⇒ 反向那几条红。
+    # S16 钉**重试那一步真的接上了**（自愈清了但不重试 = 白清一次、下次照样坏）。
+    # S17 钉**生产路径也捕获 stderr**（DEVNULL 扔掉 ⇒ 自愈永远触发不了，而所有用例里
+    #     只有这一条会红 —— 其余用例都不看 stderr）。
+    ("S15 包缓存判据放宽成 `return True`（命令写错也去清几百 MB）", [
+        ("src/octoever/mcp_ext/loader.py", [(
+            '    return ".cache/uv" in low or "archive-v0" in low',
+            '    return True')]),
+    ], ["tests/test_mcp_ext_stdio.py::test_uv_cache_corruption_signature"]),
+
+    ("S16 清完缓存却不重试（自愈变成白清一次）", [
+        ("src/octoever/mcp_ext/loader.py", [(
+            '                return await _discover_once(server, errlog=errlog, _allow_heal=False)',
+            '                pass')]),
+    ], ["tests/test_mcp_ext_stdio.py::test_discover_heals_broken_cache_and_retries_once"]),
+
+    ("S17 生产路径不捕获子进程 stderr（自愈永远触发不了）", [
+        ("src/octoever/mcp_ext/loader.py", [(
+            '    sink = tempfile.TemporaryFile() if _transport_of(server) == "stdio" else None',
+            '    sink = None')]),
+    ], ["tests/test_mcp_ext_stdio.py::test_discover_heals_broken_cache_and_retries_once"]),
+
+    # S18~S21 钉**跨进程**那一层（多副本共用一个 HOME）。这一层没有它时：
+    # 两个副本各自清一遍、各自全量重建几百 MB；而**任何一条用例都不会红**（单进程永远绿）。
+    # S18 锁文件放错目录 ⇒ 随目标一起被删，第二个副本立刻认为"没人清"。
+    # S19 拿不到锁也照清 ⇒ 把别人的重建成果删掉。
+    # S20 只认进程内的冷却表 ⇒ 别的副本刚清过，这边再清一遍。
+    # S21 清完不顶 mtime ⇒ 别的副本读不到"刚清过"。
+    ("S18 锁文件放进将被删掉的 uv 目录（锁随目标一起消失）", [
+        ("src/octoever/mcp_ext/loader.py", [(
+            '    return os.path.join(os.path.dirname(_stdio_uv_cache(server)), "uv.heal.lock")',
+            '    return os.path.join(_stdio_uv_cache(server), "uv.heal.lock")')]),
+    ], ["tests/test_mcp_ext_stdio.py::test_heal_lock_file_survives_the_cleanup"]),
+
+    ("S19 拿不到跨进程锁也照清（把别人正在重建的缓存删掉）", [
+        ("src/octoever/mcp_ext/loader.py", [(
+            '            if not got:\n',
+            '            if False:\n')]),
+    ], ["tests/test_mcp_ext_stdio.py::test_heal_skips_when_another_process_holds_the_lock"]),
+
+    ("S20 冷却只看本进程（别人刚清过也照清）", [
+        ("src/octoever/mcp_ext/loader.py", [(
+            '            if 0 < aged < _STDIO_HEAL_COOLDOWN:\n',
+            '            if False:\n')]),
+    ], ["tests/test_mcp_ext_stdio.py::test_heal_respects_another_process_recent_cleanup"]),
+
+    ("S21 清完不刷新共享戳（别的副本读不到「刚清过」）", [
+        ("src/octoever/mcp_ext/loader.py", [(
+            '                os.utime(_stdio_heal_lock_path(server), None)\n',
+            '                pass\n')]),
+    ], ["tests/test_mcp_ext_stdio.py::test_heal_refreshes_the_shared_stamp"]),
 ]

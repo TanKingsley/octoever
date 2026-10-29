@@ -437,7 +437,11 @@ MODULE_ROUTES: dict[str, tuple[str, ...]] = {
     # ⚠️ agent 的工具内部会调 run_pipeline（那是 nl2sql 的执行层闸门，照常生效），
     #    所以「开了 agent 但关了 nl2sql」时工具集为空 —— 由 agent/tools.build_tools
     #    按已开通模块动态装配处理，不是靠这里。
-    "agent": ("/api/v1/agent",),
+    # 🆕 报告定义（B1d）：独立前缀 `/api/v1/reports`，但**归 agent 模块**。
+    #    报告是 agent 的能力（工具 `report_generate` + 智能调度里的「报告」屏），
+    #    ⇒ 关掉智能调度时它必须一起消失。⚠️ 复用的是同一个闸门
+    #    `require_module("agent")`，所以 `MODULE_GATE_FLOOR["agent"]` 同步抬高。
+    "agent": ("/api/v1/agent", "/api/v1/reports"),
 }
 
 # D2「已进入系统的工作要走完」的 HTTP 续跑入口 —— 必须放行。

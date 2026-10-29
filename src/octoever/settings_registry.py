@@ -487,6 +487,7 @@ _DESC: dict[str, str] = {
     "agent_tool_loopback_outer_timeout": "回环工具外层超时（秒，必须大于内层）",
     "agent_tool_schema_index_timeout": "schema_reindex 内层读超时（秒，大库首次可能很慢）",
     "agent_tool_schema_index_outer_timeout": "schema_reindex 外层超时（秒，必须大于内层）",
+    "agent_tool_report_timeout": "report_generate 外层超时（秒，一次要取多个槽位）",
     "agent_tool_mcp_timeout": "单个外部 MCP 工具超时（秒）",
     "agent_tool_retry_max": "工具失败后最多再试几次（默认 1）",
     "agent_tool_trip_after": "同一工具本次任务累计失败几次就摘掉",

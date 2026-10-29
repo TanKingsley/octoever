@@ -97,6 +97,17 @@ class PromptTemplate(Base):
     is_default: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    #: 🆕 批 3（报告提示词管理层）：**谁建的**。空串 = 空间公共（存量行全是空 ⇒
+    #: 行为不变）。个人模板只在建它的人的计划里出现 —— 列表对别人**不出现**，
+    #: ⛔ 不是"出现但不可点"（那等于泄露了别人怎么写口径）。
+    owner: Mapped[str] = mapped_column(String(128), default="")
+    #: 🆕 `tenant` 空间公共 / `personal` 私有。个人模板**不参与 `is_default`**
+    #: （默认项是"新建时的预置"，个人靠显式选择）。
+    scope: Mapped[str] = mapped_column(String(16), default="tenant")
+    #: 🆕 这条模板属于哪条链：`nl2sql`（存量全是它）/ `report_narrative`。
+    #: 🔴 不加这一列 ⇒ 报告的文风模板会出现在问数的提示词下拉里，反之亦然，
+    #: 而两边都不会报错（各自只是多了一个"看起来能用但填不上"的选项）。
+    kind: Mapped[str] = mapped_column(String(32), default="nl2sql")
 
 
 class AgentPromptHistory(Base):

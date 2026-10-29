@@ -1506,7 +1506,11 @@ async def run_pipeline(
                 asof_note = f"as-of 回溯失败，按现网库执行: {type(_e).__name__}"
                 logger.warning(f"[{request_id}] Step 7/8 — as-of 回溯失败: {_e}")
         exec_result = await executor.execute_async(
-            exec_sql, max_rows=getattr(req, "max_rows", None)
+            exec_sql, max_rows=getattr(req, "max_rows", None),
+            # 🔴 成本闸判「有没有过滤」只认 **Step 6.9 注入之前**的那份（`gen_result.sql`）：
+            #    注入版自带 RLS 谓词 ⇒ `is_filtered` 恒 True ⇒ 有策略的数据源上防护形同虚设。
+            #    EXPLAIN 仍跑 `exec_sql`（注入 + as-of 之后的真样子），否则索引走法的查询会被误杀。
+            guard_sql=gen_result.sql,
         )
         executed = True
         if exec_result.success:

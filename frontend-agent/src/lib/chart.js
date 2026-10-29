@@ -202,3 +202,33 @@ export const vChart = {
     }
   },
 }
+
+/* ── 🆕 批 B：把**服务端给的** option 画进一个容器（报告向导的预览弹窗，第 4 个 Tab）。
+   与上面 `draw()` 同一套规则：`option` 由服务端 `build_option` 拼好，这里⛔ 不改数据键，
+   只改 `backgroundColor`（深色界面上不能是一块白板）；`echarts.init(el, 'dark')` 让字/轴跟主题。
+
+   ⚠️ 返回的 dispose **必须**在关弹窗时调用：弹窗是 `Teleport` 出去的一次性节点，
+   不 dispose 的话每次开关都留一个实例 + 一个 window 监听（切十几条候选就攒一串）。
+
+   ⚠️ 这里**不缓存重放**（同 `draw()` 的理由）：option 换了就重建，少一层缓存少一处错缝。 */
+export function mountOption(el, option) {
+  let inst = null
+  let onResize = null
+  load().then(api => {
+    // 异步回来时弹窗可能已经关了（节点脱离文档）⇒ 别往死节点里画
+    if (!el || !el.isConnected || !option) return
+    inst = api.init(el, isDark() ? 'dark' : null, { renderer: 'canvas' })
+    inst.setOption({ ...option, backgroundColor: 'transparent' })
+    onResize = () => { if (inst) inst.resize() }
+    window.addEventListener('resize', onResize)
+    // 弹窗刚打开时容器宽度可能是 0（display 切换的同一帧）⇒ 再量一次
+    requestAnimationFrame(() => { if (inst) inst.resize() })
+  }).catch(e => {
+    console.warn('[chart]', e.message)
+    if (el) el.textContent = '图表组件加载失败'
+  })
+  return () => {
+    if (onResize) window.removeEventListener('resize', onResize)
+    if (inst) { inst.dispose(); inst = null }
+  }
+}

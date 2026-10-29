@@ -127,7 +127,12 @@ MODULE_BUILTINS = {
               # `write_op="create"` 两把钥匙齐才装配得上）。归 `agent` 是**结构性**
               # 的：它写的是会话附件目录（`agent_attach/{conversation_id}/`），
               # 那个桶属于本模块。
-              "file_export"],
+              "file_export",
+              # 🆕 B1a：报告生成。**第五个 `readonly=False`**（两把钥匙齐才装配），
+              # 且它多一道闸：模板表为空时**不装**（`tools.py::_report_templates_available`）。
+              # ⚠️ 本仓出厂带一条模板 ⇒ 这里的默认期望是"它在"；判 J5 的用例会把
+              # `report.spec.REPORTS` 清空再断言它消失。
+              "report_generate"],
 }
 
 #: `nl2sql` 开、空间没有停用任何工具时装配出来的那一档（历史用例按它写）。

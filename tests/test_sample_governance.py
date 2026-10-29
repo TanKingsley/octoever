@@ -59,9 +59,12 @@ class _FakeExecutor:
             success=success, sql="", columns=["id", "phone"],
             rows=list(rows or []), row_count=len(rows or []), error=error)
         self.calls: list[str] = []
+        # 成本闸判形状的那份（🔴 注入之前的原文）
+        self.guards: list[str | None] = []
 
-    async def execute_async(self, sql):
+    async def execute_async(self, sql, *, guard_sql=None):
         self.calls.append(sql)
+        self.guards.append(guard_sql)
         return self.result
 
 
@@ -118,6 +121,9 @@ class TestFetchSample:
         assert out.ok and out.rls_applied == 1
         assert wiring.executor.calls[0].startswith("/*rls*/ "), wiring.executor.calls
         assert wiring.executor.calls[0].endswith('SELECT * FROM "cases" LIMIT 5')
+        # 🔴 成本闸判形状**只看注入前的原文**（注入版恒有 WHERE ⇒ 防护静默失效）
+        assert wiring.executor.guards == ['SELECT * FROM "cases" LIMIT 5'], \
+            wiring.executor.guards
 
     async def test_sql_shape_is_select_star_with_limit(self, wiring):
         """SQL 由本模块拼：`SELECT * FROM <quoted> LIMIT n` —— 调用方永远给不出 SQL。"""
@@ -396,4 +402,10 @@ MUTATIONS = [
       '                 or (datasource_id and (getattr(r, "datasource", "") or "").strip() == datasource_id))\n'),
      "                True\n",
      "tests/test_sample_governance.py::TestPromptSamplesRestriction::test_rule_does_not_cover_other_datasource"),
+
+    ("S10 采样不传判形状的原文（有 RLS 的数据源上防护永不生效）",
+     "src/octoever/utils/sample_rows.py",
+     "        result = await executor.execute_async(exec_sql, guard_sql=sql)",
+     "        result = await executor.execute_async(exec_sql)",
+     "tests/test_sample_governance.py::TestFetchSample::test_executes_the_rls_rewritten_sql"),
 ]

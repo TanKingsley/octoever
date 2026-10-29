@@ -133,9 +133,18 @@
             </div>
           </div>
           <a class="tk-btn" :href="app.attachmentUrl(r.conversation_id, r.id)" download>下载</a>
-          <button v-if="armed === r.id" class="tk-btn danger armed" @click="doDelete(r)">确认删除</button>
-          <button v-else class="tk-btn danger" @click="armed = r.id"
-                  @blur="armed = ''" title="删掉这份文件（文件本身与解析产物一起删）">删除</button>
+          <!-- 🔴 武装态挂在**同一颗按钮**上（照 `ConversationList.vue` 那套），
+               ⛔ 不是旧版的 `v-if`/`v-else` 换节点 + `@blur` 清态。
+               旧版两个症状，方向相反：① 换节点（Vue 给 `v-if`/`v-else` 的分支各带一个
+               key）会让**刚被点中的那颗**离开文档 ⇒ 焦点丢失 ⇒ `@blur` 在同一帧里把
+               刚点亮的武装态清回去，屏上什么都看不见 —— 用户报的就是「点删除不生效」；
+               ② macOS Safari 点按钮**不给焦点** ⇒ 反过来永远清不掉。两条都不是"浏览器
+               脾气"能兜住的，⇒ 一颗按钮、只用 `:class` + 文案切换，只在**明确动作**上清态
+               （点别的行 = `pick()`，列表重拉 = `load()`，删成功 = `doDelete()`）。 -->
+          <button class="tk-btn danger" :class="{ armed: armed === r.id }"
+                  :title="armed === r.id ? '再点一次即删除（文件本身与解析产物一起删）'
+                                        : '删掉这份文件（文件本身与解析产物一起删）'"
+                  @click="onDeleteClick(r)">{{ armed === r.id ? '确认删除' : '删除' }}</button>
         </div>
       </div>
       <!-- ── 右栏：预览（点左边任意一份）───────────────────────────────────
@@ -267,8 +276,21 @@ const truncated = ref(false)
 const limit = ref(0)
 /* 删除的**武装态**（照 `ConversationList.vue` 的拍板）：一次点击只把按钮换成
    「确认删除」，⛔ 不弹 `confirm()` —— 那里是一次会话级删除，这里删的是**一份文件**，
-   误删的代价与"再传一遍"相当，一个二次确认足够。 */
+   误删的代价与"再传一遍"相当，一个二次确认足够。
+
+   🔴 **⛔ 别再用 `@blur` 清态**（2026-10-28 用户报「点删除不生效」的那一版就是它）：
+   按钮在武装那一刻被 `v-if`/`v-else` 换成了另一个节点 ⇒ 被点中的那颗离开文档 ⇒ 焦点
+   离开 ⇒ `blur` 在**同一帧**里把武装态清回去。状态设了又清、没等浏览器画一帧，所以
+   屏上**什么都没变**（不是"变了又变回来"，是根本看不见）。反过来 Safari 点按钮不给
+   焦点 ⇒ 那样写也永远清不掉。⇒ 清态只挂在**明确动作**上：点别的行（`pick`）、
+   列表重拉（`load`）、删成功（`doDelete`）。 */
 const armed = ref('')
+
+/** 那颗「删除」的**唯一**入口：未武装 ⇒ 武装；已武装 ⇒ 真删（照 `onTrash` 的形状）。 */
+function onDeleteClick(r) {
+  if (armed.value !== r.id) { armed.value = r.id; return }
+  doDelete(r)
+}
 /* 🆕 2026-10-07：进这一屏的那一刻**比水位新**的那几份（主区那一行上的「新」标记）。
    🔴 它只在**这一次挂载**里算一次（见 `load()` 里那个 `seen` 开关）：
    每刷一次都重算的话，删完一份触发的 `load()` 会让刚标出来的几个「新」
@@ -383,6 +405,9 @@ function syncSel() {
  *  而重来没有任何新信息），除非上一次是**失败** —— 那时用户点它就是在"重试"，
  *  ⛔ 别把那一下也吞掉。 */
 async function pick(r) {
+  /* 点别的行 = 放弃武装（武装态**只跟一行**；留着它，用户下一次点「删除」会落在
+     另一份文件上 —— `ConversationList` 那条"第二次点删掉的是隔壁那张"同族）。 */
+  armed.value = ''
   if (sel.value && sel.value.id === r.id && pv.value !== 'error') return
   sel.value = r
   await preview(r)
@@ -541,6 +566,8 @@ onBeforeUnmount(() => releaseBlob())
 /** 收 `{attachments, count, limit, truncated, ok}` —— 见 `stores/app.js::listMyFiles`。 */
 async function load() {
   state.value = 'loading'; err.value = ''; note.value = ''
+  /* 重拉之后旧 id 的武装态就悬空了（那一行可能已经不在了）⇒ 一并清掉。 */
+  armed.value = ''
   try {
     const d = await app.listMyFiles()
     if (!d.ok) {

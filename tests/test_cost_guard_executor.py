@@ -317,6 +317,93 @@ def test_blocked_error_text_is_human_readable():
 
 
 # ═══════════════════════════════════════════════════════════
+#  行级权限 × 成本闸：形状认**注入前**，计划认**注入后**
+# ═══════════════════════════════════════════════════════════
+#
+#  `apply_rls` 会给每条查询拼上 `WHERE ...`。注入版直接进 `is_filtered()` ⇒ 恒 True
+#  ⇒ **只要数据源配了行级策略，成本闸就一次都没生效过，而且全绿**（与 `postgresql`
+#  方言漏翻译同一类：静默、无害的样子、只在真出事时暴露）。
+#  但只拿注入前的 SQL 去 EXPLAIN 也不行 —— 注入的谓词若正好走索引，计划本来不贵，
+#  按"裸全表扫"拦它就是误杀。⇒ ③ 判 `guard_sql`，④ 跑 `sql`。
+
+RLS_SQL = "SELECT * FROM orders WHERE tenant_id = 't1'"
+
+
+def _explain_log(eng) -> list[str]:
+    return [s for s in eng.log if s.lstrip().upper().startswith("EXPLAIN")]
+
+
+def test_rls_injected_where_does_not_turn_the_guard_off():
+    """🔴 注入版带 WHERE、原文是裸全表扫 ⇒ **必须照样拦**（今天它会静默放行）。"""
+    ex, eng = _executor("mysql+pymysql://u:p@h/db", _mysql_handler())
+
+    res = ex.execute(RLS_SQL, guard_sql=FULL_SCAN_SQL)
+
+    assert res.success is False
+    assert res.error.startswith("COST_GUARD_FULL_SCAN")
+    assert not [s for s in eng.log if not _is_plan_stmt(s)], f"被拦截的 SQL 竟然执行了: {eng.log}"
+
+
+def _plan_by_shape_handler():
+    """计划**按被 EXPLAIN 的那份 SQL 变**：注入版走索引，注入前是裸全表扫。
+
+    固定返回同一种计划的话，「EXPLAIN 的是哪一份」这件事根本测不出来（假绿）。
+    """
+
+    def _h(sql, _params):
+        if sql.lstrip().upper().startswith("EXPLAIN"):
+            scan = "index" if "tenant_id" in sql else "ALL"
+            return _Result(rows=[{"table": "orders", "type": scan, "rows": 10_000_000}])
+        return _Result(rows=[(1, "a")])
+
+    return _h
+
+
+def test_explain_runs_on_the_injected_sql_not_the_original():
+    """④ 必须 EXPLAIN 真正要执行的那份 —— 否则「注入的谓词走索引」会被误杀。"""
+    ex, eng = _executor("mysql+pymysql://u:p@h/db", _plan_by_shape_handler())
+
+    res = ex.execute(RLS_SQL, guard_sql=FULL_SCAN_SQL)
+
+    assert res.success is True, "注入的谓词走索引 ⇒ 计划不贵 ⇒ 不该拦"
+    explains = _explain_log(eng)
+    assert explains and "tenant_id" in explains[0], f"EXPLAIN 的对象必须是注入后的 SQL: {eng.log}"
+    assert len([s for s in eng.log if not _is_plan_stmt(s)]) == 1, "真查询只执行一次"
+
+
+def test_original_filter_still_skips_explain_entirely():
+    """原文自己就有过滤 ⇒ 连 EXPLAIN 都不跑（注入不改变"正常查询零开销"）。"""
+    ex, eng = _executor("mysql+pymysql://u:p@h/db", _mysql_handler())
+
+    res = ex.execute(RLS_SQL, guard_sql=FILTERED_SQL)
+
+    assert res.success is True
+    assert _explain_log(eng) == [], eng.log
+
+
+def test_empty_guard_sql_falls_back_to_the_executed_sql():
+    """空串不是「注入前的原文」⇒ 回落 `sql`（⛔ 别让一次手误把判定 ③ 整条关掉）。"""
+    ex, eng = _executor("mysql+pymysql://u:p@h/db", _mysql_handler())
+
+    res = ex.execute(FULL_SCAN_SQL, guard_sql="  ")
+
+    assert res.success is False
+    assert res.error.startswith("COST_GUARD_FULL_SCAN")
+
+
+def test_async_entry_passes_guard_sql_through():
+    """`execute_async` 收的是 kwargs（`run_in_executor` 只吃位置参数）—— 漏传⇒主路径全白做。"""
+    import asyncio
+
+    ex, _eng = _executor("mysql+pymysql://u:p@h/db", _mysql_handler())
+
+    res = asyncio.run(ex.execute_async(RLS_SQL, guard_sql=FULL_SCAN_SQL))
+
+    assert res.success is False, "异步入口漏传 guard_sql ⇒ 注入版被判成有过滤 ⇒ 静默放行"
+    assert res.error.startswith("COST_GUARD_FULL_SCAN")
+
+
+# ═══════════════════════════════════════════════════════════
 #  变异（scripts/mutate.py tests/test_cost_guard_executor.py）
 # ═══════════════════════════════════════════════════════════
 #
@@ -326,13 +413,13 @@ def test_blocked_error_text_is_human_readable():
 MUTATIONS = [
     ("E1 拦下之后照样执行（拦了个寂寞）",
      "src/octoever/db/executor.py",
-     "        blocked = self._cost_guard(sql, tenant_id)\n        if blocked is not None:",
-     "        blocked = self._cost_guard(sql, tenant_id)\n        if False:",
+     "        blocked = self._cost_guard(sql, tenant_id, guard_sql=guard_sql)\n        if blocked is not None:",
+     "        blocked = self._cost_guard(sql, tenant_id, guard_sql=guard_sql)\n        if False:",
      "tests/test_cost_guard_executor.py::test_mysql_full_scan_is_blocked_and_the_sql_never_runs"),
 
     ("E2 有过滤也照样跑 EXPLAIN（每条查询多一次往返）",
      "src/octoever/db/executor.py",
-     "            if CG.is_filtered(sql, self._dialect):\n                return None",
+     "            if CG.is_filtered(shape_sql, self._dialect):\n                return None",
      "            if False:\n                return None",
      "tests/test_cost_guard_executor.py::test_filtered_query_never_even_runs_explain"),
 
@@ -353,4 +440,28 @@ MUTATIONS = [
      "            QGM.record_blocked(tenant_id, decision.table)",
      "            pass",
      "tests/test_cost_guard_executor.py::test_block_is_counted_in_metrics"),
+
+    ("E6 判形状用注入版（有 RLS 的数据源上防护永不生效）",
+     "src/octoever/db/executor.py",
+     "        shape_sql = guard_sql if (guard_sql and guard_sql.strip()) else sql",
+     "        shape_sql = sql",
+     "tests/test_cost_guard_executor.py::test_rls_injected_where_does_not_turn_the_guard_off"),
+
+    ("E7 EXPLAIN 跑注入前那份（索引走法被误杀）",
+     "src/octoever/db/executor.py",
+     "                nodes = EP.collect_scan_nodes(\n                    conn, sql, self._dialect,",
+     "                nodes = EP.collect_scan_nodes(\n                    conn, shape_sql, self._dialect,",
+     "tests/test_cost_guard_executor.py::test_explain_runs_on_the_injected_sql_not_the_original"),
+
+    ("E8 异步入口丢 guard_sql（主路径静默失效）",
+     "src/octoever/db/executor.py",
+     "        call = functools.partial(self.execute, sql, False, max_rows,\n                                 current_tenant(), guard_sql=guard_sql)",
+     "        call = functools.partial(self.execute, sql, False, max_rows, current_tenant())",
+     "tests/test_cost_guard_executor.py::test_async_entry_passes_guard_sql_through"),
+
+    ("E9 空 guard_sql 当成注入前原文（手误即关闸）",
+     "src/octoever/db/executor.py",
+     "        shape_sql = guard_sql if (guard_sql and guard_sql.strip()) else sql",
+     "        shape_sql = guard_sql or sql",
+     "tests/test_cost_guard_executor.py::test_empty_guard_sql_falls_back_to_the_executed_sql"),
 ]

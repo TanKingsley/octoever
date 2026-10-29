@@ -1,0 +1,152 @@
+"""报告**视觉主题**：颜色 / 字体 / 表格样式 / 图表色板 —— 一份数据，四个出口共用。
+
+## 为什么单独一个模块
+
+"商务感"不是缺库，是缺颜色与表格样式：`doc_export` 原先**零**颜色、表格是 Word
+内置 `Table Grid` 裸表，图表吃 ECharts 默认色板。把这三样写进 writer 的 if 分支，
+下一次改配色就要改三处、还必然漏一处（文档深蓝、图表默认绿）。
+
+⇒ 这里只有**数据**：加一套风格 = 加一条 `Theme`，四个出口
+（docx 写入 / ECharts option / PDF 的 CSS / pptx）都从这里读。
+⛔ 任何 `RGBColor("#…")` 都不许出现在 writer 里（`tests/test_report_theme.py` 有 AST 判据）。
+
+## 与 `layout` 的关系：正交，⛔ 别合并
+
+* `layout`（`plain/brief/official`）= **排版**（页边距、字体、层级序号、落款）；
+* `visual`（`business/gov`）= **视觉**（颜色、表格底纹、图表色板）。
+
+两者可以任意组合：公文版式 + 商务配色是合法且常见的一档。
+`visual=""` ⇒ `None` ⇒ 与加视觉层之前**逐字节一致**（同 `layout=plain` 的纪律）。
+
+## 覆盖范围（本批如实说）
+
+| 出口 | 是否受主题影响 |
+|---|---|
+| docx | ✅ 表格底纹/边框/数字右对齐、标题与章标题颜色、正文字体 |
+| pdf | ✅ 标题/表头/边框颜色（CSS 由本模块生成）；⛔ 斑马纹不做（Story 的 CSS 子集不保证） |
+| pptx / xlsx | ⛔ 本批不动（另外两套渲染，观感改动要单独验收） |
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+_HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+@dataclass(frozen=True)
+class TableStyle:
+    """表格的三种颜色。⛔ 表头底/字必须成对给：只给底不给字 ⇒ 深底黑字看不清。"""
+
+    head_bg: str
+    head_fg: str
+    zebra: str
+    border: str
+
+
+@dataclass(frozen=True)
+class ChartStyle:
+    """ECharts 的色板与轴。`labels=True` ⇒ 柱/线上标数据值（商务报告习惯）。"""
+
+    colors: tuple[str, ...]
+    axis_color: str
+    labels: bool = True
+
+
+@dataclass(frozen=True)
+class Theme:
+    name: str
+    label: str
+    primary: str
+    accent: str
+    heading: str
+    text: str
+    muted: str
+    cjk_font: str
+    latin_font: str
+    table: TableStyle
+    chart: ChartStyle
+
+
+#: 出厂视觉档。⚠️ 加一条 = 一次发版；`report/spec.py::validate_registry` 会挡拼错的名字。
+THEMES: dict[str, Theme] = {
+    "business": Theme(
+        name="business",
+        label="商务（深蓝）",
+        primary="#1F4E79",
+        accent="#2E75B6",
+        heading="#1F4E79",
+        text="#333333",
+        muted="#7F7F7F",
+        cjk_font="微软雅黑",
+        latin_font="Calibri",
+        table=TableStyle(head_bg="#1F4E79", head_fg="#FFFFFF",
+                         zebra="#F2F5F9", border="#B4C0D3"),
+        chart=ChartStyle(
+            colors=("#1F4E79", "#2E75B6", "#5B9BD5", "#ED7D31",
+                    "#70AD47", "#A5A5A5", "#FFC000", "#264478"),
+            axis_color="#8C96A5",
+        ),
+    ),
+    "gov": Theme(
+        name="gov",
+        label="政务（深红）",
+        primary="#A61B29",
+        accent="#8C1F28",
+        heading="#A61B29",
+        text="#1A1A1A",
+        muted="#7F7F7F",
+        cjk_font="仿宋_GB2312",
+        latin_font="Times New Roman",
+        table=TableStyle(head_bg="#A61B29", head_fg="#FFFFFF",
+                         zebra="#FAF6F6", border="#D9C9C9"),
+        chart=ChartStyle(
+            colors=("#A61B29", "#C0504D", "#1F4E79", "#4F6228",
+                    "#7F7F7F", "#BF9000", "#2E75B6", "#953735"),
+            axis_color="#8C8C8C",
+        ),
+    ),
+}
+
+
+def get_theme(name: str | None) -> Theme | None:
+    """`""`/`None`/不认识 ⇒ `None`（= 不加视觉层，与历史逐字节一致）。
+
+    ⚠️ 不认识的**静默降价**只在这里兜底；模板声明期由 `validate_registry` 拦
+    （那边才是唯一该报错的地方 —— 运行期报错等于一份报告出不来）。
+    """
+    return THEMES.get(str(name or "").strip().lower())
+
+
+def theme_css(theme: Theme) -> str:
+    """PDF（pymupdf `Story` 的 user_css）用的颜色段。⛔ 不改字号/边距（那是版式的事）。"""
+    return (
+        f"h1, h2, h3 {{ color: {theme.heading}; }}"
+        f"th {{ background-color: {theme.table.head_bg}; color: {theme.table.head_fg};"
+        f" border: 1px solid {theme.table.border}; }}"
+        f"td {{ border: 1px solid {theme.table.border}; }}"
+        f"table {{ border-collapse: collapse; }}"
+    )
+
+
+def check_theme(theme: Theme) -> list[str]:
+    """形状自检（给 `validate_registry` 调）：返回问题列表，空 = 通过。"""
+    bad: list[str] = []
+    for path, value in (
+        ("primary", theme.primary), ("accent", theme.accent),
+        ("heading", theme.heading), ("text", theme.text), ("muted", theme.muted),
+        ("table.head_bg", theme.table.head_bg), ("table.head_fg", theme.table.head_fg),
+        ("table.zebra", theme.table.zebra), ("table.border", theme.table.border),
+        ("chart.axis_color", theme.chart.axis_color),
+    ):
+        if not _HEX_RE.match(str(value or "")):
+            bad.append(f"{theme.name}.{path}={value!r} 不是 #RRGGBB")
+    if len(theme.chart.colors) < 4:
+        bad.append(f"{theme.name}.chart.colors 至少 4 个（单序列也要够分档）")
+    for c in theme.chart.colors:
+        if not _HEX_RE.match(str(c or "")):
+            bad.append(f"{theme.name}.chart.colors 含非 #RRGGBB：{c!r}")
+    if not theme.cjk_font.strip():
+        bad.append(f"{theme.name}.cjk_font 为空（中文会掉回宋体）")
+    return bad

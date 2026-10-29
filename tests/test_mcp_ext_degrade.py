@@ -102,7 +102,9 @@ _BUILTIN = ["sql_query", "kb_search", "kb_list",
             "load_skill", "read_skill_file",
             # 🆕 导出批（`file_export`）：同上 —— 「外部 MCP 挂了 ⇒ 连文件都导不出来」
             # 同样是一条会被当成平台整体故障报上来的症状。
-            "file_export"]
+            # 🆕 B1a（`report_generate`）：同族 —— 它取数走的是平台自己的指标执行器，
+            # 与外部工具毫无关系。
+            "file_export", "report_generate"]
 
 
 def _ctx() -> ToolCtx:

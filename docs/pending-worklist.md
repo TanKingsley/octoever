@@ -98,10 +98,27 @@ HEAD = 最新提交（写这份基线时是 `b9bee6a3`，**未推**；判当前�
   🔴 **只存哈希不落原文**）· `error_i18n` 翻成「查询已被成本防护拦截：…」（只剥机器码，原因只有 `decide()` 一份）·
   操作日志 `detailText()` 摊平 · 指标 `query_cost_guard_blocked_total{tenant_id,table}` +
   `query_cost_guard_failopen_total{tenant_id,dialect}`（🔴 后者是「看着开着其实没拦」的唯一信号）。
-- **装置**：`test_query_cost_guard.py` 26 / `test_cost_guard_executor.py` 15 / `test_audit_sensitive_hits.py` 14；
-  变异 Q1–Q6 + E1–E5 + H1–H6，**11/11 如期红**。
-- **已知边界**：`/schema/preview` 不走执行器 ⇒ 不受防护（与 RLS 同一缺口）；
-  🔴 **RLS 注入的 WHERE 会让 `is_filtered()` 判成「有过滤」** ⇒ 开了 RLS 的数据源上防护对被注入的查询不生效（静默，已写进设计稿 §7）；租户覆盖无界面；大盘「拒绝量」接线在 P1-4。
+- **装置**：`test_query_cost_guard.py` 26 / `test_cost_guard_executor.py` 20 / `test_audit_sensitive_hits.py` 14；
+  变异 Q1–Q6 + E1–E9 + H1–H6。
+- **已知边界**：✅ `/schema/preview` **已收口**（2026-10-29 复核：批 1-5 的 `utils/sample_rows.py::fetch_sample`
+  走「拼 SQL → `apply_rls` → executor → 脱敏」，三条治理都过执行器；它那句 SQL 恒带 `LIMIT` ⇒ `is_filtered` 为真
+  ⇒ 成本闸本来也不该拦它）；
+  ✅ **2026-10-30 收口**：RLS 注入的 WHERE 曾让 `is_filtered()` 判成「有过滤」⇒ 开了 RLS 的数据源上防护对
+  被注入的查询**一次都没生效过**（静默）。修法 = `executor.execute/execute_async` 新增 `guard_sql`：
+  **③ 判形状看注入前原文，④ EXPLAIN 跑注入后的实际 SQL**（只改 ③ ⇒ 注入谓词走索引的查询会被误杀；
+  只改 ④ ⇒ 误杀照旧）。六个注入点全部传原文（`curated_exec` / `sample_rows` / `/schema/profile` /
+  `/execute` / `/metrics/query` / `pipeline`；DML 审批链没有 RLS，不传）。装置：`test_cost_guard_executor`
+  5 条新判据 + 四个调用面各一条「传的是原文」断言 + 变异 **E6/E7/E8/E9/R8/R9/C1/S10/U1**（9/9 如期红）。
+  ⚠️ **没接装置的一处**：`pipeline.py` 的 `guard_sql=gen_result.sql` 改掉不会让任何用例变红（`test_rls_pipeline`
+  走真执行器，形状与计划都不变）⇒ 这是缺口，不是"已覆盖"。
+  仍开着：租户覆盖无界面；大盘「拒绝量」接线在 P1-4。
+- ✅ **2026-10-29 复核补齐（方言表统一）**：`db/executor.py::_SQLGLOT_DIALECT` 当时只有
+  `postgresql→postgres` / `mssql→tsql`，**漏了 `mariadb→mysql`** —— 与成本闸那张表漂开，而注释写着「同一张表」。
+  今天 `mariadb` 不在数据源下拉里（只有 mysql/postgresql/sqlite/oracle/mssql）⇒ **没有活的受害者**，
+  但 `explain_plan.SUPPORTED_DIALECTS` 与成本闸都已认它。已补齐 + 加两条契约用例
+  （每种内部方言名都能通过 `validate`；两张表**必须逐字相等**）+ 变异 **E3**（不翻译）/ **E4**（漏 mariadb），
+  3/3 如期红、逐字节还原。⚠️ **归因订正**：MEMORY 里「postgresql/mariadb 一直 fail-open」那句是
+  修复**之前**的状态，被当成了现状 —— 实际 10-23 就已修好并有 E4 钉着（那是成本闸那本账的 E4）。
 
 ---
 
@@ -404,8 +421,24 @@ HEAD = 最新提交（写这份基线时是 `b9bee6a3`，**未推**；判当前�
       集合 / 明细 / 血缘三条。路由归 `NON_MODULE_ROUTES`（治理元数据不隶属任何模块）。
     - 🔴 实现**共用** `admin/asset_catalog.py` + `admin/lineage.py`；⛔ 别复制查询逻辑，
       否则「消失的表只标 missing 不删行」这类护栏会静默分叉。
-  - ⏳ **仍延后一项**：① **结果缓存** —— 键必须含策略指纹 + 角色 + 数据源，
-    否则重演 `_sample_cache`「A 的行喂给 B」；还要连两条失效路径一起设计。
+  - ✅ **① 结果缓存（2026-10-29 落地）**：`utils/metric_result_cache.py` + `POST /metrics/query`
+    里"SQL 生成之后、RLS 注入之前"那一跳。
+    - 🔴 键 = **租户 × 用户 × 角色 × 数据源 × 原始 SQL × 四份策略内容指纹**
+      （RLS / 列级权限 / 脱敏规则 / 分级含分级策略）。`sql` 表达"取什么"（口径 / 维度 /
+      过滤 / 时间范围 / limit 全在里面），指纹表达"注入什么"。
+    - 🔴 **两条失效路径**：① 策略或口径变 ⇒ 指纹或 SQL 变 ⇒ 换键（⛔ 不是"启动算一次"）；
+      ② TTL 60s —— 这是"最多看到多旧的数"的唯一界。
+    - 🔴 指纹**算不出来** ⇒ 每次不同的串（等价禁用缓存）。方向是**多执行一次**，
+      ⛔ 不是拿旧结果凑（那会把策略损坏静默成"查询成功"）。
+    - 🔴 命中**照样**写审计（detail 带「缓存命中」）与记账（新状态 `cache_hit`，算成功）；
+      失败（成本防护 / 403）⛔ 不缓存；行数 > 5000 ⛔ 不进缓存。
+    - 装置：`tests/test_metrics_result_cache.py` 14 条 / 变异 **C1~C12 逐条实测红**；
+      `tests/conftest.py` 加了一条 autouse 的清缓存 fixture（进程级缓存不隔离 ⇒ 跨用例串行）。
+    - 🔴 **顺带修了 HEAD 上一处真缺陷**：`tests/test_metrics_api.py` 里
+      `test_rls_blocked_before_execution` 的 `def` 行**丢了**（第二个用例整段落进了
+      `test_real_rls_injects_predicate` 的函数体，于是它**一直只算一个用例**、后半段靠
+      前一次的残留状态跑）。已补回 `def`，用例数 49 → 50。
+
 - ⚠️ **本文件原来的 13 处变异是手工跑的、没有 `MUTATIONS` 表**；新增 6 条已入表。
   下次动 `routes_metrics.py` 别把那 13 条当成已有装置。
 - 🔴 **同轮修了一处既有红**：`/api/v1/column-annotations`、`/api/v1/rls` 未登记进
@@ -1723,6 +1756,471 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
 
 ---
 
+### 看板 / 报告两条出口（BR 批）—— 2026-10-28 登记
+
+📐 [`docs/board-report-outlet-design.md`](board-report-outlet-design.md)。
+**定位**：看板侧 = **草稿件**（选卡 + 提示词模板 + 裸 LLM 拼文本），调度侧 = **正式件**
+（槽位 + 骨架 + 证据链 + 归档 + 定期）。两条都留，⛔ 不合并，但要定贵贱、补闸门。
+
+- [x] **BR-1 看板日报取数补身份**（P0，**0.5–1 人日**，安全项、与产品取舍无关）—— ✅ **2026-10-28 已落（未提交）**
+  🔴🔴 原状：`email_scheduler.py:213-217` 用 `get_executor(tenant).execute(card.sql)` —— **没有用户身份**
+  ⇒ RLS / 列级权限 / 脱敏 / 成本闸一条都不走，界面上裁掉的行列邮件里全在且静默。
+  🔴🔴 **顺带挖出一个更早的静默缺陷**：`EmailScheduler.__init__` 只用 `tenant_id` 拼路径、
+  **没存成字段**，而 `send_daily_report` 里 `get_board_store(self._tenant_id)` 每次都抛
+  `AttributeError`，被 `except` 吞成「看板数据加载失败: …」⇒ **每一天的日报都没有卡片数据，
+  界面上配的看板一次也没进过邮件，且不报错**（权限洞因此从未真正跑到）。已修 + 回归断言。
+  - [x] 抽 `utils/curated_exec.py::run_sql/run_card`，`/execute-curated`（`routes_query.py`）与后台**共用一份**
+  - [x] `PUT /email-schedule` 经 `set_identity(u)` 记 `saved_by`（⛔ 不进 `_ALLOWED_EMAIL_KEYS`）；身份 = `board.owner → saved_by`（后者为「前者不可用」时的回落，日志 + 脚注可见）
+  - [x] 都解不出 ⇒ **不发** + 审计 + 通知空间管理员（⛔ 不回落系统身份）
+  - [x] 日报脚注「按「<username>」的数据权限统计」；另补：卡片 >8 张写总数、单卡失败写原因、行数截断写总数
+  - [x] 用例 `tests/test_email_daily_identity.py`（12 条 / 变异 **6/6** 红）；`test_execute_curated`+`test_rls_api` 的替身打点移到 `curated_exec.get_executor`（实现搬家的必然）
+  - [ ] ⚠️ **验收（未做）**：配一条 `datasource="*"` 的 RLS 规则 ⇒ 日报行数 = 界面行数（要真 SMTP，登记 #330）
+  - [ ] ⚠️ 既有部署的 `email_schedule.json` **没有 `saved_by`** ⇒ 需管理员在设置页**重存一次**（否则：看板有策展人仍能用；无主看板会 fail-closed 并通知）
+- [x] **BR-2 看板报告「不许裸算」**（P0，0.5 人日）—— ✅ **2026-10-28 已落（未提交）**，全在 `board.html`
+  - [x] **如实说截断**：每卡带一句数据完整性说明（`_cardDataNote`）。
+        🔴 关键订正：`row_count` 是**已返回**的行数、`truncated` 只表示"还有更多" ⇒
+        **确切总数谁也拿不到** ⇒ 服务端截断时只能写「确切总数未知」，⛔ 不许编一个数；
+        缓存路径（没带 row_count）写「服务端行数未知」。原登记里的「前 30 行，共 N 行」
+        只在 N 真的知道时才成立。
+  - [x] `{truncated}` 变量 + 报告模板专用变量组 `reportVars`（`{count}` / `{sections}` / `{truncated}`）；
+        ⚠️ 单卡分析不替换这几个键 ⇒ ⛔ 别混进 `promptVars`
+  - [x] 硬闸「⛔ 不许做任何计算」**追加在模板替换之后**（`state._NO_CALC`）——
+        模板是用户可编辑的，写在模板里等于可以删；默认 4 个报告模板 + `addTmpl` 新建默认值里
+        也各写了这句（让人看得见、不会以为能删）
+  - [x] 正文首行自动元信息（生成时间 / 来源看板与卡数 / 数据完整性 / 「数字未经核对，不能作为对外口径」）——
+        🔴 进**正文**而不是页脚：导出 PDF/Word 走的是另一套拼装，写页脚等于导出的文件里没有这句话
+  - [x] 弹窗顶部**常驻**琥珀条（`.rpt-draft-note`，浅/深两套写死成对颜色）+ 写明出路（正式件去「智能调度 › 报告」）
+  - [x] 单卡分析（`analyzeCard`）同样处理：静默切 100 行改成分明写出来 + 同一条硬闸
+  - [x] 判据 8 条（`tests/test_board_report_honesty.py`）+ 变异 **M1~M9**（9/9 如期红、逐字节还原、复跑 8 passed）
+  - 🔴 **顺带修的三处谎报/坑**：① `/api/v1/analyze` 不看 `r.ok` ⇒ 500 时正文空着却写「生成完成」；
+        ② `state.reportFormat = fmt` 在 `var fmt` 赋值**之前**（提升成 undefined）⇒ 选了 HTML 模板也按
+        Markdown 预览、满屏标签；③ `board.html` 的 `</html>` 之后挂着一坨孤立的模板碎片（历史残留，已切掉）
+  - [ ] ⚠️ **已知未修（不在本项范围）**：分析模板「公文分析」的提示词用了 `{sections}`，而
+        `analyzeCard` 不替换它 ⇒ 那一条会把 `{sections}` 原样发给模型
+  - ⚠️ 提示词没有代码闸 ⇒ 只治"骗人"，不治正确性；正路是 BR-3
+  - ⚠️ 界面零验证 = **#334**
+- [x] ✅ **BR-3 看板 → 正式报告**（2026-10-29 落地，未提交）
+  - [x] `POST /api/v1/reports/from-board`（挂 `_GATE`）；逐卡 `run_card` 以**本人**身份重算
+        （⛔ 不读 `board_card_result` 缓存）→ `results`（`qid=card:<id>`）→ `generate_report(trigger="board")`
+  - [x] 槽位映射：前端 n 卡 n 下拉；自动匹配**只认同名**，匹配不上照旧 `⚠️ 缺数据`
+  - [x] 文档脚注「来源：看板《X》第 N 张卡」；⛔ 不加新列（`generate_report(source_note=…)`）
+  - [x] docstring 与 `/generate` 划清：`results`=调用方自己算好，`from-board`=服务端按本人权限重算
+  - 🔴 **`bindings` 在两个端点里含义不同**：`/generate` 是「槽位←指标 id」，
+    `from-board` 是「槽位←卡片 id」（只用来拼 `sources`）⇒ 后者**⛔ 不原样转进**
+    `generate_report(bindings=…)`（变异 F-2 钉这一条）。
+  - 🔴 **只有「结果槽位」接得进来**：`sources` 只被 `_resolve_result` 消费 ⇒ 模板没有结果槽位时
+    端点回 400 并写明原因，看板那边的下拉只列出**确实有结果槽位**的模板。
+  - 🔴 **卡片跑不通 = 留缺口，卡片越权 = 整单打回**（两个方向刻意不同：前者是数据问题，
+    后者是权限问题 —— 悄悄跳过等于告诉用户"你没权限的那张卡不存在"）。
+  - 装置：`tests/test_report_from_board.py` 10 条 / 变异 F1~F5 · `test_board_report_honesty.py`
+    +4 条 / M11~M13（全绿 / 全红，2026-10-29 实测）。⚠️ 观感未验 ⇒ **#353**
+- [x] 🟢 **BR-4 报告方案界面**（✅ 2026-10-29 **向导全链已落**，未提交）—— 🔴 **开放"方案"，不开放"骨架"**
+  - [x] 骨架仍代码声明（标题序列 / 槽位空=合法 是判据钉住的契约）——
+        **B2 开的口子**：结构可以改，但只在**计划级覆写**（`report_plans.spec_override_json`），
+        出厂模板仍是代码声明、⛔ 没有租户级模板库（见上面 B2 条与设计 §9.6）
+  - [x] 向导：选模板 → 逐槽位选指标 → 试跑（走 `/generate`，不写计划）→ 收件人 → cron → 存 `report_plans`
+        —— 向导批 3~7 + 批 E（四步步进）+ R4（并入右栏）已落，见上面的向导各条
+  - [x] 卡片来源的方案标「仅即时生成，不能定期」—— **BR-3 已落**（同批）：`/from-board` 是
+        一次性端点，⛔ 不产计划、⛔ 不进 cron；看板那边只出「生成正式报告」一个动作
+  - 🔴 剩下**只有**「骨架/槽位的可视化编辑器」（B2 已覆盖大半：计划级改章节名/结构）。
+    ⛔ 别为了补这点去建租户级模板库 —— 出厂优先是 `resolve_for_tenant` 的唯一解析入口。
+- [x] ✅ **BR-5 报告产物给到收件人**（✅ 2026-10-29 全落，未提交）—— 邮件附件 / 送达三桶 / 下载端点 / 授权表都在下面钉住了
+  - [x] **邮件带 docx 附件**（`send_single` 加 `mixed`）：正文里那句「文件在智能调度→文件里」
+        对**裸邮箱收件人**是假的（附件按创建者列，他打开文件屏看不到那份 docx）⇒ 改成带附件，
+        取不到文件时才如实写"归档在谁的「文件」里"
+  - [x] **送达失败可见**：`_deliver` 逐人结果写审计 + 追加计划行 `last_error`
+        （⛔ 不改 `last_status` —— "生成失败"与"生成成功但没发出去"处置不同）
+  - [x] **SMTP 配不出来就拦住保存计划**（收件人里有裸邮箱时才拦；用户名收件人走站内铃铛）
+  - [x] `POST /api/v1/reports/deliver`：把**刚生成的这份**发出去（admin+，附件按
+        `(tenant, 当前用户, conversation_id)` 作用域取 ⇒ 别人的附件查不到）
+  - [x] `GET /api/v1/reports/runs/{run_id}/file`：授权 = `created_by` / 计划 `recipients` / admin；下载写审计
+        —— ✅ **2026-10-29 已落（后端，未提交）**。`report_runs` 补三列
+        `attachment_id` / `conversation_id` / `plan_id`（迁移 `b5d9e2f7a1c3` + `ensure_report_runs_columns`，
+        两腿同构）；`record_run` 只收 `plan_id`，文件位置由 `update_run_file()` 在**归档成功后**回填
+        （证据链必须在导出**之前**，那时文件还不存在）；调度器传 `plan_id`。
+        🔴 拒绝与"不存在"是**同一句 404**（差异即存在性探针）；裸邮箱收件人**不参与**比对
+        （他们没有登录身份，拿的是邮件附件）；`path_of()` **不判存在** ⇒ 端点自己 `exists()`，
+        否则文件被回收后回 200 + 空响应体。
+        `tests/test_report_run_file.py` 8 条 + `test_alembic_report_run_file_migration.py` 4 条。
+        ✅ **前端入口已接（同日）**：路径只在 `stores/app.js::reportRunFileUrl()` 拼一份
+        （同源 `<a download>` 自带会话 cookie，⛔ 不走 fetch+blob）；报告屏运行记录明细列
+        `v-if="r.has_file"` 才出「下载」，并挂 `@click.stop`（整行 `@click` 是「看审计」）。
+        结构检查 90→**98** 条（变异 RB6~RB11 实测全红）。⚠️ 观感/端到端**未验** ⇒ 见
+        `docs/pending-browser-verification.md` **#350**。
+  - [x] ⛔ 不做成"任何登录用户按 run_id 可下载"（`run_id` 不是秘密）—— ✅ 已由上面的授权表钉住（用例里"别人"与"不存在"逐字同句）
+- [x] 🆕 **B1g「SMTP 未配置」给跳转链接 + 表单草稿自动保存**（2026-10-28，未提交）
+  起因：用户原话「如果没配置，是不是给个跳转链接，然后这块自动保存」。
+  - [x] `GET /api/v1/reports/mail-status` ⇒ `{ready, reason}`。🔴 判据是 **`smtp_status()`**
+        （按「设置页 json → `.env`」逐字段回落），⛔ 不是让前端读 `GET /email-schedule` 的
+        `smtp_host` 判空 —— 那只反映设置页那份，`.env` 配好的空间会被误报成「未配置」
+        （假缺口和假满分一样坏）。读不出来 ⇒ `ready=true`（判不了不许凭空指路）。
+  - [x] 报告屏：`mailState` **四态**（loading/ready/missing/unknown），只有 `missing` 才出
+        「去配置邮件 ↗」；出现时机是**点发送之前**（点一轮再看到失败 = 白等一轮）。
+        发送失败/保存被拦时（原因串含 `SMTP`）在同一处再给一次链接。
+  - [x] 门户深链 `/?open=email-smtp` ⇒ 自动弹「定时邮件推送」（`static/js/app.js` 的 mount 前置位）。
+  - [x] 🔴 **顺手修一条谎报**：该弹窗的 `save()` 原来看都不看响应就写「已保存」，
+        而 `PUT /email-schedule` 是 `_require_admin` ⇒ 非管理员 403 却报成功。
+        现在失败出红字，且 `test()` 存不下去就不发测试信（否则测的是上一份配置）。
+  - [x] 草稿：`localStorage['octoever.report-draft.v1']` 存 `{picked, editing, form, at}`
+        （300ms 防抖，7 天过期，形状逐项验，存不进静默放弃）；保存计划成功 / 收起面板时清掉；
+        恢复后挂「已恢复上次没保存的填写」；模板下线则如实说一句再丢。
+  - [x] 🔴 **「已发送 N 位」是句过头话 ⇒ 拆三条腿**（用户原话「已发送有两条的，但是
+        gmail 就是没有收到」）。`report/delivery.py::deliver` 逐人回 **`channel`**
+        （`email` / `inbox` / `inbox+email` / `none`）；报告屏显示
+        **`邮件已交寄 N · 仅站内通知 N · 没发出去 N`**，并写明「已交寄 = 对方服务器
+        收下了这封信，进不进收件箱取决于地址对不对、是否被判垃圾」。
+        旧文案把"用户名收件人没填邮箱、只写了站内铃铛"也算进「已发送」
+        ⇒ `ok=true` 但一封信都没寄出去。后端未重启时按原因串兜底（`channelOf`）。
+  - [x] 🔴 手动发送**写审计**（`POST /reports/deliver` 原来不留痕 ⇒ 事后答不出"发给了谁"）。
+        审计正文逐人写 `who→成功/失败（channel）：reason`。
+  - [x] 🔴 **发件缺 `Date` / `Message-ID`**（`utils/email_scheduler.py::_stamp`）：
+        缺 `Date` 是 RFC 5322 违规，`sendmail()` 照样成功、发件箱里也有，而收件方
+        **可能直接判垃圾/丢弃且不给回执** —— 正是"发件箱有两条、对方收不到"的形状。
+  - ⚠️ 行为零验证 = 验证债 **#332** 的 ⑨~⑮（这一屏仍**没有**结构检查）
+- [x] 🆕 **B1i 一个槽位并列多个指标（「指标一览」）**（2026-10-28，未提交）
+  起因：用户问「只是绑定指标槽位来生成报告会不会有点过于简单了」。评估后确认**最卡的一件事**
+  是「一个槽位只能一个指标」—— 业务报告最常见的「核心指标一览」要堆成 6 个槽位、
+  6 个独立缺口。
+  - [x] 绑定写法：`bindings` 的值写成 `指标A,指标B`（半角/全角逗号与分号都认，去重保序）；
+        模板声明期也可用 `MetricSlot.metrics`。前端输入框与 `report_generate` 工具说明同步。
+  - [x] 🔴 **拼表条件收得很窄**：只有每个指标都是**单列单行**才并成一张 `| 指标 | 值 |`；
+        形状不同 ⇒ 各自成块（多行块补一行 `**指标名**`，否则两张表分不清谁是谁）。
+        ⛔ 绝不硬拼：列名与行数互不相干，拼出来的表看着整齐、每行都可能配错数。
+  - [x] 🔴 **计数按指标**（`ok_count + gap_count` = 实际取了多少个），⛔ 不按槽位 ——
+        4 个里挂 3 个还记成"1 个槽位成功"，整份会显示「全部成功」。
+  - [x] 缺的那几个：正文写「> ⚠️ 其中未取到数：<名字>」，文末缺口清单逐条写原因。
+  - [x] 多指标槽位**不画图**（一张图只能画一个结果集），但⛔ 不静默跳过 ⇒ 进 `chart_failures`。
+  - [x] 单槽位上限 `MAX_METRICS_PER_SLOT = 8`（成本闸）；超出的**逐个记成缺口**，⛔ 不静默丢。
+  - [x] 前端 `bindingState` 多一档 `partial`（部分命中）——「已识别 2 个」不能说成全认识，
+        也不能说成"字典里没有"。
+  - [x] 判据 6 条 + 变异 **B1i-1~4**（硬拼 / 静默丢 / 按槽位计数 / 超上限静默）。
+  - ⚠️ 行为零验证 = 验证债 **#332** 的 ⑯。
+- [x] 🆕 **B1h 缺口行带上指标名**（2026-10-28，未提交）
+  起因：用户拿到 `⚠️ 缺数据（1 处）：分项.分项指标 — 调用失败：请求被拒绝（400）。该指标未配置默认表（default_table）。`
+  问「这个提示啥意思」—— 而「分项指标」是**出厂模板里的占位名**，照着这行去语义库根本不知道查哪个指标。
+  - [x] `builder.py` 缺口行改成 `章节.槽位（指标：<名>） — <原因>`；`res.metric` 为空（未绑定 / 结果槽位）
+        **不加**空的 `（）`。
+  - [x] 判据 `test_j2_gap_line_names_the_metric_not_just_the_slot` + 变异 **B1h-1**（如期红、逐字节还原、复跑 44 passed）。
+  - ⚠️ 行为零验证（屏上那行仍靠 #332 ⑮ 那批一起看）。
+- [x] 🆕 **B2 模板可配：章节增删 + 改标题 + 槽位增删**（2026-10-28，未提交）
+  起因：B1i 之后用户问「目前只是绑定指标槽位来生成报告会不会有点过于简单了」，评估后确认
+  第二卡的是**结构被焊死**（三章 / 四个槽位都是代码声明，业务要「本周概况」只能改代码）。
+  📐 设计：`docs/report-definition-design.md` §9.6。
+  - [x] 结构落在**计划级**（`report_plans.spec_override_json`），⚠️ **不是**租户级模板库——
+        出厂模板仍**代码声明**（同 §10-① 的红线），否则第二套模板注册表就和 `validate_registry` 打架
+  - [x] 覆写是**整份 `sections` 替换**（⛔ 不是 patch）：章节有顺序，patch 拼出来的顺序没人说得准
+  - [x] 🔴🔴 **槽位语义按「同名」继承**：只写 `{heading, slots:[名字]}` ⇒ `narrative` / `narrative_hint` /
+        每个槽位的 `metrics` 默认值都从**同名的基础章节/槽位**取。少了这条，用户只改个章节名
+        就会把「结论」章悄悄变成**空标题**（`narrative` 默认 False）—— 屏幕上什么都不报
+  - [x] 🔴 **结构不合法 ⇒ 400 / 跑失败，绝不回退出厂结构**：`resolve_spec` 返回 `None` 时
+        调度器**不跑**、在计划行写原因（「请修正这条计划的结构，或恢复出厂结构」）；
+        ⛔ 也**不自动停用计划** —— 停用会让他以为是自己关的
+  - [x] `report_runs.report_version` 打 **`+custom`** 标记（⛔ 不加新列：章节快照本身就是真值，
+        加列就是第二个真值来源）
+  - [x] 🔴 **PATCH 用 `model_fields_set` 判"发没发"**：`is not None` 会把「恢复出厂结构」
+        （发 `null`）当成"没改"，用户点了恢复、保存、重开还是自定义结构
+  - [x] 校验的是**改完之后的组合**（`report_id` + 覆写一起验）—— 只改模板会把旧结构挂到新模板上
+  - [x] 三条腿：迁移 `c7e1a4b9d2f6`（本地已 `upgrade head`）· 服务器 `create_all` · `ensure_report_plans_table` 自省补列
+  - [x] 前端「模板结构（可选）」块：改成自定义结构 / 加删章节 / 加删槽位 / 改标题 / 「让模型写一段」勾选 /
+        恢复出厂结构；🔴 **改名搬绑定**（改章节名或槽位名时把已填的指标跟着搬过去，⛔ 不是清空）；
+        结构有问题时「保存」「先试一次」被挡且原因在页内；草稿里也带 `struct`
+  - [x] 判据：`test_report_spec.py` / `test_reports_api.py` / `test_report_schedule.py` 共 11 条 +
+        变异 **B2-1~B2-11**（全如期红、逐字节还原、复跑 104 + 132 passed）
+  - ⚠️ 界面零验证 = 验证债 **#333**（这一屏仍**没有**结构检查）
+- [x] 🆕 **向导批 3：叙述提示词三层**（2026-10-28，未提交）— 用户原话「提示词应该任何一个用户都可以自行创建」
+  📐 设计：`docs/report-wizard-design.md` §3.5（已落地表）
+  - [x] ① 合规红线**仍在代码**（`narrative.REDLINE`，原文一字未改），`compose_system` 拼成
+        「② 文风 → ③ 口味 → ① 红线」，**红线永远最后** ⇒ 用户把提示词写成"随便编"也越不过它
+  - [x] ② 文风模板复用 `PromptTemplateStore`，加 `owner/scope/kind` 三列；**任何登录用户都能建**
+        （默认 `personal`），空间公共要管理员
+  - [x] 🔴 `kind` 列是**两个下拉不串味**的唯一保障：报告文风⛔ 出现在 `/prompts`（问数屏），
+        问数模板也⛔ 出现在 `/reports/prompts`（`get_default()` 同一口径）
+  - [x] 🔴 **个人模板对平级用户不出现**（列表没有 / 按 id 404 / 改删同一个 404）；
+        **管理员看得见**别人的个人模板但⛔ 不能改 —— 否则「共享到空间」没人走得通
+        （作者不是管理员、管理员看不见它）
+  - [x] 路由：`GET/POST /reports/prompts`、`GET/PATCH/DELETE /reports/prompts/{id}`、
+        `POST /reports/prompts/{id}/share`；列表**下发红线原文**（用户得能看见哪些话他改不了）
+  - [x] 计划钉 `prompt_id + prompt_version`；运行时取**当前**版本，漂移写进
+        `narrative_prompt.note` 与计划列表的 `prompt_drift`（"已从 v1 更新到 v2"）
+  - [x] ③ 一次性口味 `tone`（不落库，`MAX_TONE_CHARS` 超限 400）；看不见的提示词**400**，⛔ 不静默降级
+  - [x] 三条腿：迁移 `d2f8a6c4b1e3`（本地已 upgrade）· 服务器 `create_all` 不补列 ⇒
+        `ensure_prompt_template_scope_columns` / `ensure_report_plans_table` 自省补列
+  - [x] 判据：`tests/test_report_prompts.py` 20 条；`MODULE_GATE_FLOOR["agent"]` 按实际重数 **36 → 52**
+  - ⚠️ 这一批**没有前端**（文风下拉还没接进 `ReportsView`，留给批 4/5 一起看图）
+        ⇒ 不登记浏览器验证债（没有可看的屏）；接口用 `tests/test_report_prompts.py` 20 条钉住
+- [x] 🟡 **向导批 4：问卷 + 候选指标（后端）**（2026-10-28，未提交）
+  📐 设计：`docs/report-wizard-design.md` §3「已落地（批 4）」
+  - [x] `report/wizard.py`：问卷选项（业务对象走 `filter_tables`，整表不可见的不进选项）+
+        候选生成 + `_preview` **逐条真跑**（限 20 行）
+  - [x] 候选只有两个来源：① 语义库**已发布且当前角色可见**的指标（关键词命中，排前面、带 `metric_id`）
+        ② 真实 schema 推的 `COUNT(*)` / `SUM` / `AVG` 草案 —— 🔴 **列名逐字来自内省**，⛔ 不让模型编 `expr`
+  - [x] 🔴 **试跑 SQL = 真跑 SQL**：`build_metric_sql`（执行器唯一实现）生成 →
+        `curated_exec.run_sql`（三个出口闸唯一实现）执行 ⇒ 两副口径这个坑不成立
+  - [x] ⛔ 不对主键/编号/电话求和；用户填了但表里没有的列**逐名录出**（静默丢 = 按"没分组"出总数）
+  - [x] 端点：`GET /reports/wizard/options`、`GET /reports/wizard/columns`、`POST /reports/wizard/candidates`；
+        `suggested_tone` 把受众接回 ③ 层（⛔ 不影响口径）
+  - [x] 判据：`tests/test_report_wizard.py` 14 条；`MODULE_GATE_FLOOR["agent"]` 按实际重数 **52 → 55**
+- [x] 🟡 **向导批 5：落库 + 结构与绑定一次写全**（2026-10-29，未提交 · **需重启 :8000**）
+  📐 设计：`docs/report-wizard-design.md` §3「已落地（批 5）」
+  - [x] `report/wizard.py::confirm` → 语义库指标（`category="报告向导"`）+ 结构 + `slot_meta` + `bindings`
+  - [x] `POST /reports/wizard/confirm`；`MODULE_GATE_FLOOR["agent"]` **55 → 56**
+  - [x] 🔴 表达式过执行器那套校验、表与列**先过列级权限**（权限裁在列名上）；
+        同名指标**不覆盖**且在 `notes` 里写明"本次口径没写入"
+  - [x] 🔴 生成的结构当场用 `apply_override` 解析一遍（运行时同一个函数），不过就 400
+  - [x] ⛔ **不建计划**：只准备；写计划仍只有 `savePlan` 一条路径，人能先看再存
+  - [x] 界面：候选卡改「加入这份报告」（跑不通的禁点），页脚「确认 N 条 → 生成结构与绑定」；
+        `slot_meta` 合进 `overrideOf()` 的槽位对象（否则向导造的分项**永远没图**），并进草稿
+  - [x] 判据：`tests/test_report_wizard.py` **22 条**（新增 8 条）；报告相邻五份 140 条全绿；
+        结构检查 26 份 / 1477 全绿
+  - [ ] ⚠️ 确认流程界面零验证 ⇒ `docs/pending-browser-verification.md` **#336**
+- [x] 🟢 **向导批 6：出厂模板 5 份 + 码值映射**（2026-10-29，未提交 · **需重启 :8000**）
+  📐 设计：`docs/report-wizard-design.md` §3.7 / §3.8「已落地（批 6）」
+  - [x] 新增 `case_weekly / case_type_struct / case_fund / data_quality`（`case_trend` 不动）⇒ 域内模板 **5** 份
+  - [x] 🔴 **码表出处找到了**：`information_schema.COLUMNS.COLUMN_COMMENT`（业务库自己的列注释）——
+        先前记的「库里没有码表」**是错的**，已回写设计稿
+  - [x] `MetricSlot.code_map`（追加在最后）+ 自检两条：键必须是自己的维度列、标签非空
+  - [x] `builder._apply_code_map` 在**建 `SlotResult` 之前**翻译 ⇒ 表/图/预览/叙述同一份；`sql` 不动
+  - [x] `_code_key` 归一 `int/float/Decimal/str`（不归一 ⇒ 部分行静默落「未登记含义」）
+  - [x] 🔴 缺映射的码值写 `3（未登记含义）`，⛔ 不回落裸码、⛔ 不补猜测
+  - [x] 🔴 **没为了让模板"完整"而撒谎**：`冻结账户数` 的 `expr` 是 `COUNT(*)` ⇒ 不拿它印「冻结情况」；
+        空值率两章留空槽位（`required=False` = 不标红，但**末尾缺口清单照样列**）
+  - [x] 判据：`tests/test_report_factory_templates.py` **17 条**；报告相邻八份 **202 条**全绿
+  - [ ] ⚠️ 模板库列表从 2 份变 6 份、公文版式的实际观感**零验证** ⇒ `docs/pending-browser-verification.md` **#337**
+- [x] 🟢 **向导批 7：绑定落 id + 口径漂移**（2026-10-29，未提交 · **需重启 :8000 + `alembic upgrade head`**）
+  📐 设计：`docs/report-wizard-design.md` §3.9「已落地（批 7）」
+  - [x] 新 `report/bindings.py`：`resolve_bindings` / `display_bindings` / `detect_drift` / `insert_drift`
+  - [x] 计划 create/update 把名字解析成 `Metric.id` 再落库（执行器本来就认 id，运行期一行没改）
+  - [x] 🔴 解析不到**不 400**（计划可先于指标存在），但进响应 `unresolved_bindings` + 审计；界面药丸显示**当前名字**
+  - [x] 新列 `metric_snapshot_json` + 迁移 `b8e3f1a5d6c2`（单 head）+ `ensure_report_plans_table` 自省补列
+  - [x] 运行时只比 `expr` / `default_table`；**改名只记日志**；空快照 = 没有基线 ⇒ 不报、⛔ 不写"本期无变更"
+  - [x] 漂移块插在**标题之后、第一章之前**（H1 仍是第一行），最多 6 条 + 「另有 N 个」
+  - [x] 判据：`tests/test_report_binding_ids.py` **14 条**；报告相邻八份 **196 条**全绿；结构检查 26 份 / 1477；dist 重建
+  - [ ] ⚠️ 计划表单药丸显示名字（⛔ 不是 `m_…`）、口径变更提示在第一屏 **零验证** ⇒ `docs/pending-browser-verification.md` **#338**
+- [x] 🟢 **报告屏 UI 重构 R1+R2：主从两栏 + 折叠组**（2026-10-29，未提交 · **零 `.py`**，只需硬刷新）
+  📐 设计：`docs/reports-ui-redesign.md`（拍板：主从两栏 / 默认只展开 ①）
+  - [x] R1 外壳：`.rpt-shell` 两栏（左 `280px` 列表 / 右配置）+ 左栏搜索 + 三档筛选带计数；
+        模板行 44–56px 两行封顶；**缺模块仍列出**（灰显 + 第二行「缺模块：…」，`title` 不可靠因为
+        `disabled` 不派发鼠标事件）；窄屏 < 1080px 上下堆叠 + 选完自动 `scrollIntoView` 到右栏
+  - [x] R2 密度：①②③ 折叠组（① 默认展开，标题行带摘要）、L3 解释收进原生 `<details class="rpt-note">`、
+        顶部导语 4 行 → 2 句；`.rpt-hint` 从整段解释改成 ≤40 字一句话
+  - [x] 🔴 折叠不是隐藏：保存校验/结构不合法时**自动展开**出问题那组（`watch(structErr)`）；
+        搜索把当前选中项筛掉时右栏保留 + 一行提示（⛔ 不静默清空表单）
+  - [x] 判据：`node checks/run_all.js` 26 份 / **1477** 全绿；`npm run build` 产物入库
+        （`index.BWXriVgF.js`，旧包已删）。⚠️ 本批当时**该屏仍无结构检查**（#331）⇒ 零装置兜底；
+        同日 R5 补上了 `reports_struct_check.js`（见下）
+  - [ ] ⚠️ 观感零验证 ⇒ `docs/pending-browser-verification.md` **#341**
+- [x] 🟢 **报告屏 UI 重构 R3：计划 / 运行记录表格化**（2026-10-29，未提交 · 零 `.py`）
+  - [x] 计划表：名称 / 模板 / 状态 / 周期 / 下次执行 / 收件人 / 操作；行点击展开（收件人逐个、
+        失败原因、绑定摘要、视觉·封面·结构）；操作列 `@click.stop`
+  - [x] 运行记录表：时间 / 触发 / 模板·标题 / 状态 / 谁 / 明细；明细行 `@click.stop` 保住 `<details>`
+  - [x] 🔴 **砍掉设计稿里的「缺口 / 耗时」两列**：`list_runs` 没存这两个数 ⇒ 加列要先加字段+迁移，
+        ⛔ 不用 `partial` 反推（那是猜）
+  - [x] 判据：结构检查 26 份 / **1477** 全绿；`npm run build`（`index.PJ14wKRv.js`，旧包已删）
+  - [ ] ⚠️ 观感零验证 ⇒ `docs/pending-browser-verification.md` **#342**
+- [x] 🟢 **报告屏 UI 重构 R4：向导并入右栏**（2026-10-29，未提交 · 零 `.py`）
+  - [x] 向导从 `.ext-sk-mask` 浮层改成右栏里的 `<section v-if="wizOpen" class="rpt-sec rpt-wiz">`
+        —— 左栏模板列表仍可见可点（浮层在矮屏会把"选哪份模板"整个盖住）；`rpt-editor` 改
+        `v-else-if="cur"` 与它争同一个位置；开着向导时点左栏另一份模板 ⇒ `pickTemplate` 里
+        `closeWizard()`
+  - [x] 窄屏 <1080px：点「向导建报告」/ 点模板后 `scrollIntoView({behavior:'auto'})` 到右栏
+        （⛔ 不用 `smooth`：容器上的 `scroll-behavior:smooth` 会把所有 `scrollTop=` 变成动画）
+  - [x] 判据：结构检查 26 份 / **1477** 全绿；`npm run build`（`index.SauHcGct.js`，旧包已删）
+  - [ ] ⚠️ 观感零验证 ⇒ `docs/pending-browser-verification.md` **#343**
+- [x] 🟢 **报告屏 UI 重构 R5：`checks/reports_struct_check.js`**（2026-10-29，未提交 · 零 `.py`）
+  - [x] **27 条断言 + 7 条变异**（`node checks/mutate.js checks/reports_struct_check.js` 实测
+        **7/7 如期红**、被改文件逐字节还原、还原后复跑全绿）—— 该屏从 #331 的「零结构检查」里出来了
+  - [x] 守的都是**删了也不会报错**的：主从两栏网格 / 缺模块模板**仍列出**（`:disabled` 而非 `v-if`）/
+        默认只展开 ① / `watch(structErr)` 自动展开 ③ / 筛选不清表单 / 两张表的表头与 `@click.stop` /
+        运行记录**没有**缺口·耗时列 / 表格里的删除按钮**也要红**（选择器漏 `.rpt-td-act` ⇒ 只剩文字变化）/
+        向导住在右栏 / 展开行底 ≠ 槽位块底
+  - [x] 🔴 顺带修掉一条**真回归**：R3 把删除按钮从 `.rpt-actions` 挪进 `<td class="rpt-td-act">`，
+        而武装态红底的选择器只写了 `.rpt-actions` ⇒ 武装后**只剩文字变化**（RM4/RM5 两条变异守着它）
+  - [x] 四处计数同步：26→**27** 份 · 1477→**1504** 条（`run_all.js:8` 抬头 / `EXPECTED` 表 /
+        `checks/README.md:8` / `ci.yml:97`）；前端变异 824→**831**
+  - 📌 设计稿原写的「三态空态 / `cursor:help` / hint 分级」**没进这份装置**：观感与文案，静态断言抓不住
+
+- [x] 🟢 **报告屏 R6：每章写作要求 + ④ 叙述文风（提示词看得见、改得动）**（2026-10-29，未提交 · 零 `.py`）
+  📐 设计：`docs/reports-ui-redesign.md` §4.6
+  起因是用户原话「现在模版的提示词是完全看不到了是吗？对于每个章节的内容的提示此无法定制吗？」
+  —— 核查结论：**后端三层早就是真的**（平台红线 `report/narrative.py::REDLINE` / `report_narrative`
+  文风模板 `/reports/prompts` / 每章 `narrative_hint`），**缺的只是前端入口**。
+  - [x] ③ 每章一行「写作要求」（`sec.narrative_hint`，界面限 200 字），**只在勾了「让模型写一段」时出现**
+  - [x] ④ 叙述文风（**所有人都能用**，后端：任何登录用户都能建自己的）：下拉绑 `form.prompt_id` +
+        内联新建/编辑 + **平台红线只读原文**（`GET /reports/prompts` 的 `redline`）+ 列表读不到时
+        明说"仍可用不用文风"、计划钉的文风已不可见时当场写原因
+  - [x] 🔴 编辑前 `getReportPrompt` 取**全文**再回填 —— 列表形状只有 80 字 `preview`，拿它回填
+        ⇒ 一保存就把长文风截断，而服务端**不报错**
+  - [x] `prompt_id` 在**保存计划**与**先试一次**两处都送（只送一处 ⇒ 试跑与定时跑腔调不同）；
+        `editPlan` 原样回填、`pickTemplate` 复位成空、草稿恢复只认字符串；计划详情行多显示「文风」
+  - [x] ⚠️ 刻意没接「共享到空间」（后端 `POST /reports/prompts/{id}/share` 有了）：推到全空间是需要
+        审核语义的动作，单独一批
+  - [x] 装置跟着走：`reports_struct_check.js` **27→35 条 / 7→12 条变异**（RM8 复位漏键 · RM9 写作要求
+        不再受勾选约束 · RM10 填了不送 · RM11 拿 `preview` 回填 · RM12 试跑不带文风），实测 **12/12 如期红**
+  - [x] 四处计数同步：27 份不变 · 1504→**1512** 条；前端变异 831→**836**（逐份 `--list` 实测）
+  - [x] `npm run build`：`index.DsBwQ_mK.js`（**前端手工验收零** ⇒ 硬刷新即可，⛔ 不用重启 :8000）
+  - [ ] ⚠️ 观感零验证 ⇒ `docs/pending-browser-verification.md` **#344**
+
+- [x] 🟢 **向导批 4b：界面**（2026-10-28，未提交 · 只需刷新页面，本批**零 `.py`**）
+  📐 落点：`ReportsView.vue` 模板库 tab 顶部的入口条 + `.ext-sk-mask` 浮层（复用 ExtView 那一对）
+  - [x] store 三个方法 `reportWizardOptions` / `reportWizardColumns` / `reportWizardCandidates`
+  - [x] 浮层里 5 题：业务对象（下拉，选项已按列级权限裁）/ 关心什么数 / 时间列 + 粒度 / 分组列 / 给谁看；
+        换对象 ⇒ 第 ③④ 题**清空**（否则服务端逐条回「列不在表里，已忽略」而用户以为生效了）
+  - [x] 候选卡三档如实：跑通 ⇒ 列名 + 前几行（`truncated` 另说）；跑通但零行 ⇒ 明说"一行都没有"；
+        跑不通 ⇒ **原因写在这一条上**（⛔ 不渲染成空格子表）；`notes` 逐条照登
+  - [x] 「用这条」只对**指标库**的候选开放（绑 `metric_id` 到当前计划第一个空槽位）；
+        schema 草案的卡片上写明「还不算指标库里的口径 ⇒ 暂时不能绑」（一键入库 = 批 5）
+  - [x] 判据：`node checks/run_all.js` 26 份全绿 / 1477；`test_agent_css_scale.py` 5 红**在 HEAD 就是红的**
+  - [ ] ⚠️ **浏览器零验证** ⇒ `docs/pending-browser-verification.md` **#335**
+
+- [x] **BR-7 报告屏前端重构** —— ✅ **7a 后端 + 7b 前端已落（2026-10-28，未提交）**；余项见 7c
+  🔴 原状 `ReportsView.vue` 520 行 = **一张长表单**，最关键的输入是 `placeholder="指标名或 id（留空 = 缺数据）"`
+  —— **用户不知道能填什么**。
+  - [x] **7a 后端**：`report/store.py::get_run`（按 `(tenant_id, id)`，坏 JSON / 截断**如实回报**，
+        ⛔ 不回空数组）+ `GET /reports/runs/{run_id}`（不存在与"不是你的"同一个 404）+ `_plan_dict` 下发
+        `next_fire_at`（复用 `utils/cron::cron_match`，7 天窗口；**停用计划置空** —— 给"下次时间"就是谎报）
+  - [x] 页内三 tab（模板库 / 计划 / 运行记录）—— ⛔ 未加侧栏 tab（`App.vue` 的 `tabs` 被 Ⓐ0 按 `indexOf` 钉先后）
+  - [x] 指标槽位接**指标字典**（`GET /api/v1/semantic/dictionary`，业务前门、只含已发布+本角色可见）
+        做候选：原生 `<datalist>`（可搜索、可自由输入、弹层画在 DOM 之外 ⇒ 不会被 `.rpt-view` 裁掉）。
+        每行右侧给**五态**判词：留空 / 正在核对 / 已识别 / 字典里没有 / **未核对（字典未读到）**
+        —— 🔴 字典读不到时 ⛔ 不许把手打的名字说成"没有"（那是拿没做的检查当结论）
+  - [x] 运行记录**可下钻**：每章每槽「取到数 / 缺数据」+ 行数 + `rls_applied` / `masked_columns` 胶囊 + 可折叠 SQL
+  - [x] 计划显示**下次执行**；停用行写「已停用，不会自动执行」
+  - [x] 空态/灰态沿用并加强；提示走页内，⛔ toast
+  - [x] 🔴 **必须保留**：删除武装态 · `last_error` 原样显示 · 侧栏入口挂 `moduleOn` —— 三项都留着
+  - [x] 样式只加 `.rpt-*`，全走既有 token/档位（`test_agent_css_scale.py` 的 5 条红是 **HEAD 既有**）
+  - 🔴🆕 **顺带修的两个谎报**：① 运行状态原先把 `partial` 写成「成功」⇒ 改成三档（成功/部分缺数据/失败）；
+        ② 非管理员的槽位输入框被整块隐藏 ⇒ 他只能跑一份**全槽位缺数据**的报告，而横幅还写着"你可以先试一次"
+  - [x] 🆕 **计划行「立即跑一次」**（2026-10-29 已落，未提交）
+        `POST /api/v1/reports/plans/{id}/run`（`admin`+，`distributed_lock` 拿不到 ⇒ 409）
+        + `report/scheduler.py::run_plan_once()`。🔴 与定时那条三处**刻意不同**：
+        **不发信** · **不写计划行**（`last_status`/`last_error`/`last_fired_key` 答的是
+        "定时那一次怎么样"）· **身份仍是 `created_by`**（改用点按钮的人 = 换一套
+        列级/行级/脱敏视野，而两份报告长得一样）。期次与定时同源（`_period_for`）。
+        顺带把"计划 → 结构"收成唯一一份 `resolve_plan_spec`（定时/手工共用，
+        ⛔ 各写一遍 ⇒ 手工带配色、定时不带，两边都不报错）。
+        前端：回执画在**展开行**里（点完自动展开）· 按 `ok` 判成败（`ok=false` 也是 200）·
+        跑完重读运行记录。`reports_struct_check.js` 98→**109**（变异 RP1~RP4 全红）+
+        `tests/test_report_plan_run.py` 8 条。⚠️ 观感/端到端**未验** ⇒ #351。
+  - [x] ✅ **7c 余项**（2026-10-29 落地，零 `.py`，未提交）：
+    - [x] 运行记录 `trigger="board"` 显示「看板」（`triggerText` 四档 + 未知值兜底）
+    - [x] 试跑回执**当场下载这一份**（`app.reportRunFileUrl(genOut.run_id)` 的 `<a download>`，
+          同源会话 cookie；并给一个直接去「文件」屏的入口）
+    - [x] 收件人 **chip 输入**：草稿框回车/逗号/失焦收一颗、去重、`×` 删一颗；
+          真值仍只有 `form.value.recipients` 一份（⛔ 不另存一份数组）
+    - [x] 「复制为新计划」：走**同一份** `editPlan` 回填，然后清空 `editing`（⛔ 落库 ——
+          复制出来的是草稿，按「保存」才新建；变异 RT5 钉这条）
+    - ⚠️ **组件拆分刻意没做**：全屏共用一份表单实现（编辑计划 = 跳回模板库并回填），拆成 5 个 SFC 需要
+      把这份状态提出来；等 7c 定稿再拆，免得拆完又改
+    - 装置：`checks/reports_struct_check.js` **109 → 122**（变异 RT1~RT10 全红）。⚠️ 观感未验 ⇒ **#352**
+  - ⚠️ 观感登记 **#331**（原写 #329），⛔ 写"已验"。
+        （🔴 原句「一屏**没有**结构检查」**已过期**：`checks/reports_struct_check.js` 现有
+        **122 条 / 54 变异**（`--list` 实测），别再说这屏零装置；全仓 **1599 断言 / 27 份**）
+- [x] ✅ **BR-6 ①②（2026-10-29 已落，未提交 · **需重启 :8000 + 本地 `alembic upgrade head`**）**
+  - **① 上期对比**：`report_runs.binding_sig`（`VARCHAR(40)`；签名 = 模板 id + 版本 + 排序后的绑定哈希）
+    —— alembic `c7e1f3a9b2d4` + `_ensure_columns`（服务器腿）。`store.previous_run_for_sig()` 只认同签名
+    且 `status in (ok, partial)` 的那一份；**裸数组与字典两种证据形状都认**（`record_run` 落的是数组，
+    原先只认字典 ⇒ 永远"没有上期"、全绿不报错）。`builder._compare_slot` 比不了就不比
+    （列名对不上 / 非数值 / 同一期 / 多指标槽位），上期为 0 单独一态。
+  - **② 日报 = 正式报告附件**：`EmailScheduler.send_daily_report()` 走 `report/from_board.py`
+    （与报告屏「用看板生成」**同一份**逐卡重算），产物 docx/pdf 作为附件发出；HTML 卡片快照退役。
+    四条 fail-closed 均留痕（审计 + 管理员收件箱）：没看板/没卡 · 解不出身份 · 没选 `report_id` ·
+    模板无结果槽位/单卡 403（**整单打回**，⛔ 跳过继续生成）。
+  - 🔴 **两处删掉了重复判据**：「模板有没有结果槽位」原先调度器与 `from_board` 各判一遍
+    （漂掉的那份不报错，只会让借口消失）⇒ 只留共享服务里那一条。
+  - 🔴🔴 **踩到一个真 bug**：`report/spec.py` 末尾原有一个 `resolve_spec(report_id, override) -> tuple`，
+    新加的 `resolve_spec(tenant_id, report_id)` 写在**前面**被静默遮蔽 ⇒ `_require_spec` 拿到元组 ⇒
+    `spec.requires_modules` AttributeError，报告路由 23 条红。新的已改名 `resolve_template`。
+  - 装置：`tests/test_report_compare.py` 10 条 / C1~C12 全红 ·
+    `test_email_daily_identity.py` 13 条 / **E1~E8 全红**（E8 已改锚到 `from_board.py`）·
+    `reports_struct_check.js` 160 → **164** / RC1~RC4。
+  - ⚠️ **升级动作（人工）**：既有部署必须去「设置 › 定时邮件推送」补选**看板 + 日报模板**，
+    否则日报每天不发（只留管理员收件箱一条原因）。门户现在**有**这两个选择器了。
+  - ⚠️ 观感未验 ⇒ **#359**
+- [x] ✅ **BR-6 ③ 看板真 docx/pdf**（2026-10-29 已落，未提交 · **需重启 :8000**）
+  - 起因：两颗按钮原来都是**假的** —— 「PDF」= `window.open(HTML); w.print()`（弹打印对话框，
+    **一个字节都没落盘**）、「Word」= HTML 存成 `.doc`（后缀 Word、内容是网页）。
+    两个都叫「下载」，用户点完只会去下载目录找，找不到，而页面全绿。
+  - `POST /api/v1/boards/{bid}/report/export`（`routes_crud_userdata.py`）：
+    收 `{format, title, markdown, images}`，走 `doc_export.export()` 出真文件，
+    `Content-Disposition` 带 RFC 5987 文件名（ASCII 兜底那份**不含中文**）。
+  - 🔴🔴 **授权先于载荷**：看不见这份看板时，坏载荷与好载荷必须回**同一个码**（403）——
+    顺序反了，400 与 403 之差就是一个"这个 id 背后有没有东西"的探针（变异 BE1）。
+  - 🔴 **图表按魔术字节认**（PNG 头），⛔ 信 `data:image/png` 前缀 —— 前缀与内容对不上时
+    一路放过去，得到的是一份"打开是坏图"的文件，而导出当时全绿（同 xlsx 那条）。
+  - 🔴 **占位符只替换带图的那几张**：没带图的 `[图表:<id>]` **原样留着**
+    （变异 BE7 钉这条）—— 悄悄抹掉会把"这次没画出来"变成"本来就没有图"。
+  - 🔴 服务端出文件而不是重算：用户在弹窗里改过正文 ⇒ 重算等于把他改的那份丢掉；
+    而数字仍只来自各卡缓存（草稿件语义不变）。
+  - 形状闸：正文 ≤20 万字 · 图 ≤40 张 · 单图 ≤4MB（同一份字节在请求里要活四份）。
+  - 前端：Word/PDF 走 `fetch` + blob 下载，`state._exporting` 挡重复点击，
+    失败落**页内** `state.exportErr`（`.rpt-export-err`，浅/深成对）—— ⛔ toast、⛔ console。
+  - 装置：`tests/test_board_report_export.py` 16 条 / 变异 BE1~BE7（全红）·
+    `test_board_report_honesty.py` +2 条 / M14~M16（全红）。⚠️ 观感未验 ⇒ **#354**
+
+---
+
+### 报告视觉层（批 A/B）—— ✅ 2026-10-29 已落（设计稿 §3.10）
+
+- [x] **A · 主题即数据**：`utils/doc_theme.py`（`business` 深蓝 / `gov` 深红，冻结 dataclass）
+      ⇒ docx 表头底纹 + 斑马纹 + 主题色边框 + 标题色 + 数值列右对齐；图表 `palette/axis_color/labels`
+      **与文档同源**；PDF 走 `theme_css`（只出颜色，⛔ 不碰字号/边距）
+- [x] **默认逐字节不变**：`theme=None` ⇒ 无 `<w:shd>`、图表 `option` 无 `color` 键
+- [x] **AST 反写死**：`RGBColor` 只许在 `_rgb`；5 个 writer 里⛔ 不许有 hex 字面量
+- [x] **出厂 6 份模板**显式 `visual="business"`；`validate_registry` 对未知 `visual` **报错**
+- [x] **B · 计划级**：`report_plans.visual`（`VARCHAR(32)`，`""`=跟随模板）· PATCH 用 `model_fields_set` ·
+      未知值 **400** · `/templates` 顺带下发 `themes`（⛔ 不加新端点）· 计划表单一个下拉
+- [x] alembic `c3d5f7a9e1b2`（单 head，自省幂等）+ `ensure_report_plans_table` 补列（服务器腿）
+- [x] 装置：`tests/test_report_theme.py` 14 条 · `test_reports_api.py` +4 · `test_report_schedule.py` +2
+      ⇒ 报表相关 229 passed；结构检查 26 份全绿 1477 断言；`npm run build` 产物 `index.Cbc_BmwY.js`
+- [ ] ⚠️ 观感登记 **#339**（⛔ 写"已验"）
+- [x] **C · 装帧**：`doc_export` 的 `cover`（封面页 + 页眉 + 页脚**真 Word 域**页码）·
+      四份公文模板开、plain 模板不开 · 计划级三态 `cover`（`NULL`=跟随模板）·
+      `apply_override` 补带 `visual`/`cover`（原先改过结构会静默丢配色/封面）·
+      alembic `d4a7c2e9f1b8` · 装置 `test_report_cover.py` 10 条 + API 3 + 调度 1
+- [ ] ⚠️ 观感登记 **#340**（⛔ 写"已验"）
+- [ ] **本次仍没做（明确登记，别当成遗漏）**：雷达热力等新图型 · pptx·xlsx 换肤 ·
+      主题管理界面（现在是代码声明 + 计划下拉）· pdf 装帧（pdf 是另一套渲染）
+
+### MCP stdio · 包缓存自愈（独立项）—— ✅ 2026-10-29 已落
+
+> 起因：现网**第三次**报 `server=yfinance_mcp 发现失败: Connection closed`，三次里两次真因是
+> `<stdio HOME>/.cache/uv` 里留下「uv 认为有效、其实缺文件」的 archive（10-25 `cryptography`、
+> 10-29 `urllib3`），处理一直是**人工**：认日志 → `rm -rf` → 重跑。本批把这一步收进发现路径。
+
+- [x] **先捕获、后回放**（`loader._discover_once`）：stdio 一律先落临时文件（尾部 8KB），
+      这一轮结束再回放给调用方给的那一路（生产 DEVNULL / 管理面 `sys.stderr`）。
+      ⇒ 缺口⑥「生产路径只拿得到管道关了」在这一层补上；🔴 **仍然不进任何响应体**（不受信文本）
+- [x] **只认签名**：`_stdio_cache_corruption` 要 uv 的两句原文（`Failed to install` /
+      `failed to open file`）**且**路径里有 `.cache/uv`/`archive-v0`。⛔ 不做无条件重试 ——
+      命令/包名写错也报 `CONNECTION_CLOSED`，那种清缓存只会白等一次几百 MB 重建
+- [x] **只删 `<HOME>/.cache/uv`**：删前验它在 HOME 之下；`_stdio_home` 由 `_stdio_params`
+      与自愈**共用一份**（各写一遍 = 清掉另一个目录，而日志全绿）
+- [x] **冷却 300s/每份缓存** + 每路径一把锁（双检）：清完又坏 ⇒ **停下并 warning**，
+      ⛔ 不进入"发现一次、重建一次"的抖动
+- [x] `probe` 四个出口都多一个 `self_healed`（布尔；🆕 **仍不把路径回给前端**）
+- [x] 装置：`tests/test_mcp_ext_stdio.py` +5 条（签名正/反、只删 uv 目录、冷却、自愈重试、
+      签名不匹配**不动缓存**）；变异 **S15/S16/S17** 三条如期红在各点名的 node 上
+- [x] 实测：清掉 584MB 损坏缓存后真实发现 **18 tools / 24.5s**（冷重建没撞 60s 超时）；
+      改完代码再跑真实 stdio **18 tools / 1.5s**、`probe.self_healed=False`
+- [x] lint：`loader.py` 错误数 **10 = HEAD 基线**（同规则集）；`test_mcp_ext_stdio.py` 0
+- [x] ✅ **跨进程清理锁（2026-10-29 补上）**：多副本共用一个 HOME 时的并发清理。
+      - 锁文件 = `<HOME>/.cache/uv.heal.lock`，🔴 **⛔ 不能放进 `.cache/uv`** —— 那正是被
+        整棵删掉的目录，锁随目标一起消失（第二个副本立刻"拿到锁"）。
+      - 拿不到（`flock LOCK_EX|LOCK_NB`）⇒ **跳过**这次清理并记日志：另一个副本已经在清，
+        这边再清一遍会把它刚重建的成果删掉。`fcntl` 不可用（Windows）⇒ 退回进程内互斥。
+      - 🔴 **跨进程冷却**：进程内那张 `_STDIO_HEAL_LAST` 只记得住自己 ⇒ 改用锁文件 mtime
+        当共享戳，清完 `utime` 一下。⚠️ 取戳必须在**开锁文件之前** ——
+        `open(..., "a+")` 会把不存在的锁文件建出来，它的 mtime 就成了"刚刚清过"，
+        于是**第一次自愈永远被自己挡住**（这一条当场踩到，5 条既有用例一起红）。
+      - 装置：`test_mcp_ext_stdio.py` +5 条（锁在删除范围之外 / 别人持锁时跳过 /
+        别人刚清过时跳过 / 清完刷新共享戳 / 无 `fcntl` 仍能自愈）；变异 **S18~S21** 如期红。
+        ⚠️ S19 第一版**没红**：持锁那条用例里共享戳是"刚刚"，跨进程冷却那条替它挡下了
+        ⇒ 两条红线互相掩护（同 `false-green-test-traps` 第 25 条）。已把该用例的戳拨到 10h 前。
+- ⚠️ **仍未覆盖**：清理与**正在跑的 uv 子进程**之间的竞争（与加锁之前相同）——
+  要彻底解决得等 uv 自己提供缓存级并发协议
+
+---
+
 ## 4. 明确不做（防止被误领）
 
 | 事项 | 理由 |
@@ -1736,6 +2234,8 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
 | 平台化 #1 | 本期不做 |
 | 值域编码（`standard_code`）跨实体唯一（2026-10-26 裁决**不做**） | 全仓**没有这个实体**：模型无该列，`find_dup_codes` 恒返回 `[]`。这不是「补一个唯一校验」而是新建实体（编码字典 + 三实体挂接 + 迁移 + 界面）；而真实需求（同一字段的不同叫法共享一套取值）**已由字段标注的枚举值 / 值域覆盖**（P0-4 `f1068d7f`）。⇒ 无消费者，不做。⚠️ `find_dup_codes` 留着当钩子，⛔ 别当死代码删掉 |
 | 三套版本号统一 | 未拍板，⛔ 别顺手改 |
+| 合并看板与报告两套引擎 | 卡片用 SQL 表达任意图、模板用「指标+维度+时间窗+章节」表达口径，硬统一会得到一个既不能自由写 SQL、又不能声明章节的东西（见 `board-report-outlet-design.md` §5） |
+| 向用户开放「自造报告骨架」 | 骨架是判据钉住的契约（标题序列稳定 / 槽位空=合法）；用户自造章节 ⇒ 两份报告不可比、易造出全是「缺数据」的空骨架。开放的是**方案**（模板+绑定+收件人+cron）。⚠️ **2026-10-28 部分松口**：B2 允许**计划级**覆写结构（章节名/增删章节/增删槽位，`report_plans.spec_override_json`），但**出厂模板仍代码声明**、没有租户级模板库、覆写整份替换且槽位语义按同名继承 ⇒ 「一个模板一份骨架、跑两次结构一致」这条契约没破 |
 | NL2SQL / RAG 接「模型给映射」图表（2026-10-23 拍板**先不做**） | NL2SQL 已有「图表」tab（`app.js:1593/1627`，15 种图 + 手选 X/Y），缺的只是模型替用户选 ⇒ 属便利性、非新能力；要做约 2~3 人日，且**前置**是把 `_renderChart` 抽成共用构造器（否则「图表 tab」与「洞察里的图」两份实现必然漂）。RAG **结构上做不了**：没有结果集，只能模型抄数（`chart_spec.py` 整份契约就是为杜绝它）。真正第二个适合的是**提取模块**（结果本就落 `target_table`） |
 
 ---
@@ -1776,6 +2276,16 @@ O-11 召回埋点 ──→ O-12 自修复开关（无强依赖，但同一天�
                         └── 与 O-10#4 **同一件事**，合并做，⛔ 别改两遍评估页
 O-14 提示词约束 ── 独立，但**必须走 P1-2 灰度 + 重跑评估**；⛔ 直接改 builtin = 全体缓存失效
 O-15 断路器 ────── 独立；🔴 **O-12 的开关 ≠ 熔断**，不加这条「可熔断」永远不满足
+
+BR 批（看板/报告两条出口）—— ✅ **BR-1 / BR-2 / BR-3 / BR-4 / BR-5 / BR-6 / BR-7 全部已落（2026-10-29，未提交）**
+BR-1 取数补身份 ── ✅ 落在 `curated_exec::run_sql/run_card`
+BR-2 草稿件止损 ── ✅ `board.html`（`_NO_CALC` 硬闸追加在模板替换之后）
+BR-3 正式出口 ──── ✅ `POST /reports/from-board`（逐卡以本人身份重算）
+BR-4 方案界面 ──── ✅ 向导全链（批 3~7 + 批 E 四步 + R4 并入右栏）
+BR-5 产物分发 ──── ✅ 附件 / 三桶送达 / 下载端点 / 授权表
+BR-7 报告屏重构 ── ✅ 主从两栏 + 四 tab + 向导并右栏
+⇒ ✅ **BR-6 ①② 也已落（上期对比 / 日报改投正式报告附件）⇒ BR 批到此闭合**，⛔ 别再照这张依赖图排期
+⚠️ 唯一的**升级动作**：既有部署要去「设置 › 定时邮件推送」补选看板 + 日报模板，否则日报不发（fail-closed，会通知管理员）
 ```
 
 ---

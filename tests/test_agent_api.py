@@ -159,11 +159,14 @@ def test_tools_endpoint_lists_available(_user, monkeypatch):
         # ⚠️ **它漏过一次**：S5′b 加 `load_skill` 时这份清单没跟上（本用例当时是红的），
         # 因为它是**逐字名单**而不是"引用某个符号"—— 机械扫符号引用扫不到它。
         # 🆕 导出批：`file_export` 也在这一桶（它写的是会话附件目录）。
-        "notifications_list", "load_skill", "read_skill_file", "file_export"]
-    assert body["count"] == 21
-    # 写工具**如实**标出来（**四个**），其余全部只读
+        # 🆕 B1a：`report_generate` 同桶、同性质（产出用户自己的文件）。
+        "notifications_list", "load_skill", "read_skill_file", "file_export",
+        "report_generate"]
+    assert body["count"] == 22
+    # 写工具**如实**标出来（**五个**），其余全部只读
     assert [t["name"] for t in body["tools"] if not t["readonly"]] == [
-        "schema_reindex", "crawl_run", "extraction_run", "file_export"], (
+        "schema_reindex", "crawl_run", "extraction_run", "file_export",
+        "report_generate"], (
         "写工具的 readonly 标志没有如实回传（前端据此标「写操作」）")
     assert body["note"] == ""
 

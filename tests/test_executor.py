@@ -228,6 +228,29 @@ class TestTimeoutOptions:
             assert opts == {}
 
 
+class TestDialectNameTranslation:
+    """🔴 内部方言名（`postgresql` / `mssql` / `mariadb`）sqlglot 25 **一个都不认**。
+
+    不翻译的后果**不是静默放行**，而是 `validate` 回「SQL 解析失败」⇒
+    该方言上**一条语句都执行不了**。用例全跑 sqlite ⇒ 这个洞永远全绿。
+    （成本闸那边是同一个坑的镜像：不翻译 ⇒ `is_filtered` 抛错 ⇒ fail-open。）
+    """
+
+    @pytest.mark.parametrize("internal", ["postgresql", "mssql", "mariadb"])
+    def test_validate_accepts_internal_dialect_names(self, internal):
+        ex = SQLExecutor(create_engine("sqlite:///:memory:"))
+        ex._dialect = internal          # 绕开 URL 探测：只验「名字翻译」这一层
+        valid, err = ex.validate("SELECT 1")
+        assert valid, f"{internal} 上的合法 SELECT 被判非法：{err}"
+
+    def test_guard_and_executor_use_the_same_map(self):
+        """两张表**必须同形**：漂掉一张时，那一侧的表现是「某些方言整片不可用」。"""
+        from octoever.db.executor import _SQLGLOT_DIALECT as ex_map
+        from octoever.utils.query_cost_guard import _SQLGLOT_DIALECT as guard_map
+
+        assert dict(ex_map) == dict(guard_map)
+
+
 # ── 变异数据：`scripts/mutate.py` 读它（AST 抠字面量，⛔ 不 import 本文件）───────────
 # 判据 = `test_trailing_semicolon_with_comment_is_valid`。变异把过滤行整行删掉，
 # 等价于「回到修之前」；⚠️ 删过滤**不该**让 DDL 漏过去（另一条用例守着）。
@@ -236,4 +259,14 @@ MUTATIONS = [
      '        statements = [s for s in statements if s is not None and not isinstance(s, exp.Semicolon)]\n',
      '',
      "tests/test_executor.py::TestSQLExecutorValidation::test_trailing_semicolon_with_comment_is_valid"),
+    ("E3 校验时不翻译方言名（postgresql/mssql/mariadb 一条语句都执行不了）",
+     "src/octoever/db/executor.py",
+     '            read_dialect = _SQLGLOT_DIALECT.get(self._dialect, self._dialect)',
+     '            read_dialect = self._dialect',
+     "tests/test_executor.py::TestDialectNameTranslation::test_validate_accepts_internal_dialect_names"),
+    ("E4 翻译表漏掉 mariadb（与成本闸那张表漂开）",
+     "src/octoever/db/executor.py",
+     '    "mariadb": "mysql",\n',
+     '',
+     "tests/test_executor.py::TestDialectNameTranslation::test_guard_and_executor_use_the_same_map"),
 ]

@@ -474,6 +474,43 @@ def ensure_extraction_review_columns(engine) -> list[str]:
     return added
 
 
+#: 🆕 批 3：`prompt_templates` 的三个作用域列（报告提示词管理层）。
+#: 🔴 `kind` 不是"顺便加的"：不加它，报告文风模板会混进问数的提示词下拉里。
+_PROMPT_TEMPLATE_SCOPE_COLS = [
+    ("owner", "VARCHAR(128) NOT NULL DEFAULT ''"),
+    ("scope", "VARCHAR(16) NOT NULL DEFAULT 'tenant'"),
+    ("kind", "VARCHAR(32) NOT NULL DEFAULT 'nl2sql'"),
+]
+
+
+def ensure_prompt_template_scope_columns(engine) -> list[str]:
+    """给已有 `prompt_templates` 表补 owner / scope / kind（幂等，跨 SQLite/MySQL）。
+
+    与 `ensure_board_columns` 同一模式。🔴 缺列的失败形态**不报错**：
+    `_load()` 直接 `r.owner` ⇒ AttributeError ⇒ 整个提示词页 500；
+    而服务器是 create_all 模式，`create_all` 不给已有表加列 ⇒ 这条腿是唯一路径。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    inspector = sa_inspect(engine)
+    if "prompt_templates" not in set(inspector.get_table_names()):
+        return []                       # 表都还没有 ⇒ `create_all` 会带着新列建
+    added: list[str] = []
+    with engine.connect() as conn:
+        for col, ddl in _PROMPT_TEMPLATE_SCOPE_COLS:
+            existing = {c["name"] for c in inspector.get_columns("prompt_templates")}
+            if col in existing:
+                continue
+            from sqlalchemy import text as sa_text
+            conn.execute(sa_text(
+                f"ALTER TABLE prompt_templates ADD COLUMN {col} {ddl}"))
+            added.append(f"prompt_templates.{col}")
+        conn.commit()
+    if added:
+        logger.info(f"📋 prompt_templates 表补列: {', '.join(added)}")
+    return added
+
+
 def ensure_favorite_published_column(engine) -> list[str]:
     """给已有 favorites 表补 published 列（问题库发布开关，幂等，跨 SQLite/MySQL）。
 

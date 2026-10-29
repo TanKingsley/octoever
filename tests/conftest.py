@@ -176,6 +176,21 @@ class FakeChromaClient:
 
 
 @pytest.fixture(autouse=True)
+def _metric_result_cache_isolation():
+    """指标结果缓存是**进程级**的 ⇒ 每个用例前后各清一次。
+
+    ⚠️ 不清的两种假绿/假红都很难看：同一个 `{"metric": "m1"}` 在不同用例里被 mock 成
+    不同结果（有的连 executor 都换了）⇒ 后一个用例读到前一个的行，**断言照样通过**，
+    而它验的其实是上一个用例。与 `_memo` / `_stores` 那几处是同一类坑。
+    """
+    from octoever.utils.metric_result_cache import clear
+
+    clear()
+    yield
+    clear()
+
+
+@pytest.fixture(autouse=True)
 def _memory_vector_isolation(monkeypatch):
     """把长期记忆的向量层接到假 provider + 假客户端上（**每个用例一份**）。
 

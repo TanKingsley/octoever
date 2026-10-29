@@ -86,7 +86,12 @@ async def run_email_scheduler(stop: asyncio.Event) -> None:
                     last_path.parent.mkdir(parents=True, exist_ok=True)
                     last_path.write_text(_json.dumps(last))
                     logger.info(f"📧 定时推送触发 [{tenant_id}]: {cfg.get('subject')}")
-                    sched.send_daily_report()
+                    # 🔴 必须 await：日报取数走 `utils/curated_exec.py::run_card`（带用户身份，
+                    #    行级/列级/脱敏/成本闸都过），它是 async；而"解不出执行身份"也是
+                    #    从这里返回的一句原因 —— 丢掉就不只是丢日志，是丢**为什么没发**。
+                    result = await sched.send_daily_report()
+                    if result and result != "邮件发送成功":
+                        logger.warning(f"📧 日报未发送 [{tenant_id}]: {result}")
                 except Exception as e:
                     logger.warning(f"邮件调度异常 [{tenant_id}]: {e}")
         except Exception as e:

@@ -184,7 +184,8 @@ async def fetch_sample(
 
     exec_sql = _rls.sql if _rls.applied else sql
     try:
-        result = await executor.execute_async(exec_sql)
+        # `guard_sql` = 注入前的原文（见 `SQLExecutor.execute` 的说明）
+        result = await executor.execute_async(exec_sql, guard_sql=sql)
     except Exception as e:  # noqa: BLE001
         logger.warning("采样执行失败 table=%s: %s: %s", table, type(e).__name__, e)
         return SampleResult(rls_applied=_rls.applied, error=f"采样执行失败：{e}")

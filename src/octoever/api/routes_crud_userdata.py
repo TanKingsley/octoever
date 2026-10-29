@@ -477,6 +477,155 @@ async def get_board_card_results(bid: str, request: Request, card_ids: str = "")
     return store.get_results_for_cards(cids)
 
 
+# ══ 看板报告导出（BR-6） ══
+#
+# 🔴 为什么这一件事要服务端做：前端那两颗按钮原来是**假的**。
+#    · 「PDF」= `window.open(一份 HTML); w.print()` ⇒ 弹的是打印对话框，**没有任何文件**；
+#    · 「Word」= 把 HTML 存成 `.doc` ⇒ 后缀是 Word，内容是网页。
+#    按钮写着「下载」，落盘却是零字节或一个 Word 打开会骂人的文件，而页面全绿。
+#    ⇒ 出文件这一步走 `utils/doc_export.export()`（全仓唯一实现，中文/表格/字体都验过）。
+#
+# 🔴 为什么收**前端传来的正文**而不是服务端重算：看板报告是**草稿件**（BR-2），
+#    用户可以在弹窗里改字。重算一遍等于把他改的那份丢掉；而正文里的数字仍然只来自
+#    各卡**已缓存**的结果 —— 这条路的语义与看板本身一致，⛔ 不假装那是正式件。
+_BOARD_EXPORT_FORMATS = ("docx", "pdf")
+_BOARD_EXPORT_MEDIA = {
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "pdf": "application/pdf",
+}
+#: 形状闸。⛔ 不做"发多大转多大"：一张 2x 的 echarts PNG 就 200~400KB，
+#: 一次请求里同一份字节要活四份（收到 → base64 解出的 bytes → docx 内部复制 → 响应体）。
+_BOARD_EXPORT_MAX_IMAGES = 40
+_BOARD_EXPORT_MAX_IMAGE_BYTES = 4 * 1024 * 1024
+_BOARD_EXPORT_MAX_CHARS = 200_000
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def _board_export_image(cid: str, raw) -> bytes:
+    """一张卡片的图表 → PNG 字节。形状不对就 400 并**点名是哪张卡**。
+
+    🔴 按**魔术字节**认图片，⛔ 不按 `data:` 前缀或后缀猜：前缀和内容对不上时，
+    一路放进去只会得到一份"打开是空白/坏图"的文件，而导出当时全绿
+    （同 `xlsx` 那条：`XLSX.read()` 对任意字节都"成功"）。
+    """
+    import base64
+    import binascii
+
+    if not isinstance(raw, str) or not raw.strip():
+        raise HTTPException(status_code=400, detail=f"卡片 {cid} 的图表是空的")
+    s = raw.strip()
+    if s.startswith("data:"):
+        comma = s.find(",")
+        if comma < 0 or ";base64" not in s[:comma]:
+            raise HTTPException(status_code=400,
+                                detail=f"卡片 {cid} 的图表不是 base64 data URI")
+        s = s[comma + 1:]
+    try:
+        blob = base64.b64decode(s, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=400, detail=f"卡片 {cid} 的图表不是合法 base64")
+    if not blob.startswith(_PNG_MAGIC):
+        raise HTTPException(status_code=400,
+                            detail=f"卡片 {cid} 的图表不是 PNG（只收真图片）")
+    if len(blob) > _BOARD_EXPORT_MAX_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"卡片 {cid} 的图表太大（{len(blob) // 1024}KB，"
+                   f"上限 {_BOARD_EXPORT_MAX_IMAGE_BYTES // (1024 * 1024)}MB）")
+    return blob
+
+
+@router.post("/boards/{bid}/report/export")
+async def export_board_report(bid: str, req: dict, request: Request):
+    """看板报告 → **真** docx/pdf 字节流（`Content-Disposition: attachment`）。
+
+    ## 授权：与「读这个看板」同一条判据
+
+    能在屏上看到这些数的人就能导出 —— 导出没有放大任何他本来就看得见的东西。
+    🔴 **先判看板、再判载荷**：顺序反了的话，一个看不到这份看板的人用一份坏载荷
+    就能拿到 400，而载荷正常时拿到 404 ⇒ 两个码之间的差就是一个存在性探针。
+
+    ## 图表：前端画、服务端嵌
+
+    `images` 是 `{卡片 id: "data:image/png;base64,…"}`。正文里的 `[图表:<卡片 id>]`
+    占位符在这里换成**独占一行**的 `![](board:<卡片 id>)` —— `doc_export` 只认
+    "整行就是一个图片"这种块（写在句子中间会原样吐出来，这在本仓是既有约定）。
+    没带图片的占位符**原样留着**：读者会看到 `[图表:xxx]`，那是"这里本来有张图、
+    这次没画出来"，⛔ 不能悄悄删掉让它看起来像本来就没有。
+    """
+    from ..utils.board_store import board_can_see, get_board_store
+
+    # ① 授权先于一切（见 docstring「存在性探针」）
+    store = get_board_store(get_tenant(request))
+    username = request.scope.get("username", "")
+    role = request.scope.get("role", "user")
+    board = store.get_board(bid)
+    if not board:
+        raise HTTPException(status_code=404, detail="看板不存在")
+    if not board_can_see(board, username, role):
+        raise HTTPException(status_code=403, detail="无权查看该看板")
+
+    # ② 载荷
+    fmt = str(req.get("format") or "").strip().lower().lstrip(".")
+    if fmt not in _BOARD_EXPORT_FORMATS:
+        raise HTTPException(status_code=400,
+                            detail=f"不支持的导出格式：{fmt or '（空）'}；"
+                                   f"可用：{'/'.join(_BOARD_EXPORT_FORMATS)}")
+    markdown = req.get("markdown")
+    if not isinstance(markdown, str) or not markdown.strip():
+        raise HTTPException(status_code=400, detail="报告正文是空的，没有可导出的东西")
+    if len(markdown) > _BOARD_EXPORT_MAX_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"报告正文太长（{len(markdown)} 字，上限 {_BOARD_EXPORT_MAX_CHARS}）")
+    title = str(req.get("title") or "").strip()[:120] or str(board.name or "")
+
+    raw_images = req.get("images")
+    raw_images = raw_images if isinstance(raw_images, dict) else {}
+    if len(raw_images) > _BOARD_EXPORT_MAX_IMAGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"图表太多（{len(raw_images)} 张，上限 {_BOARD_EXPORT_MAX_IMAGES}）")
+    images: dict[str, bytes] = {}
+    body = markdown
+    for cid, raw in raw_images.items():
+        key = f"board:{cid}"
+        images[key] = _board_export_image(str(cid), raw)
+        # 独立成行：`doc_export._IMG_RE` 认的是"整行一个图片"。
+        body = body.replace(f"[图表:{cid}]", f"\n\n![]({key})\n\n")
+
+    from ..utils.doc_export import ExportError, export, suggested_name
+
+    try:
+        data = export(body, fmt, title=title, images=images)
+    except ExportError as e:
+        # `str(e)` 是给人看的中文（缺库 / 形状不合），⛔ 别裹成 500
+        raise HTTPException(status_code=400, detail=str(e))
+
+    filename = suggested_name(title or "看板报告", fmt)
+    try:
+        from ..utils.audit_log import audit
+
+        audit(username, "看板导出",
+              f"报告导出: bid={bid} fmt={fmt} 卡片={len(images)} 字节={len(data)}",
+              request.client.host if request.client else "")
+    except Exception as e:  # noqa: BLE001 —— 审计写不进去不能拦着用户拿文件
+        logger.warning(f"[board] 导出审计写入失败: {e}")
+
+    from urllib.parse import quote
+
+    from fastapi.responses import Response
+
+    return Response(
+        content=data, media_type=_BOARD_EXPORT_MEDIA[fmt],
+        headers={
+            # 中文文件名走 RFC 5987；给不出 ASCII 兜底的那份也不能带中文
+            "Content-Disposition":
+                f"attachment; filename=\"board-report.{fmt}\"; "
+                f"filename*=UTF-8''{quote(filename)}",
+        })
+
+
 @router.put("/boards/{bid}/cards/{cid}/result")
 async def save_board_card_result(bid: str, cid: str, req: dict, request: Request):
     """保存卡片结果缓存（columns + rows，最多 500 行）。"""

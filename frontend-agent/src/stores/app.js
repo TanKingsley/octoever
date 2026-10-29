@@ -1142,6 +1142,17 @@ export const useAppStore = defineStore('app', () => {
            + '/' + encodeURIComponent(attId)
   }
 
+  /** 🆕 BR-5：一条**运行记录**的产物下载地址（`<a download>` 直用）。
+   *
+   *  🔴 同源导航会自己带上会话 cookie ⇒ 与 `attachmentUrl` **同一条理由**，
+   *  ⛔ 别照 `exportSkillZip` 那套 fetch+blob（那是为跨源读不到的响应头付的代价，
+   *  这里不需要，平白多一次内存里的大文件往返）。
+   *  ⚠️ 路径**只在这里拼一份**：两处各拼一次，将来路由一改就是"列表里点得动、下载 404"。
+   */
+  function reportRunFileUrl(runId) {
+    return '/api/v1/reports/runs/' + encodeURIComponent(runId) + '/file'
+  }
+
   /** PDF 预览的 `<iframe src>`：下载端点 + `?inline=1` ⇒ 内联渲染**同一份原字节**。
    *
    *  🔴🔴 **为什么不是 blob**（2026-10-07 真机报障后改的，⛔ 别再改回去）：
@@ -1250,6 +1261,218 @@ export const useAppStore = defineStore('app', () => {
    *  顶栏那条进度条正是"它在算，别急着点第二次"的唯一反馈。 */
   async function agentStats(d) {
     const r = await api('/api/v1/admin/agent/stats' + (d ? '?days=' + encodeURIComponent(d) : ''))
+    return await r.json()
+  }
+
+  /* ══════════════════════════════════════════════════════════════════════════
+     报告定义（B1d）—— `/api/v1/reports/*`，**挂在 agent 模块的闸门下**。
+
+     🔴 前缀是独立的 `/reports` 而不是 `/agent/*`（`api/routes_reports.py` 抬头）：
+     报告是**资源族**（模板 / 运行 / 计划），门户 B1e 的结果卡也要打同一套接口。
+     ⛔ 别为了"看起来统一"把这里改成 `/agent/reports` —— 那边根本没挂这组路由。
+
+     ⚠️ 三档准入（以服务端为准，前端只是**别把必然失败的按钮渲染出来**）：
+       读模板 / 读运行记录 / **即时生成** = 任何登录用户；
+       计划增删改 = `admin`+（`App.vue` 的 `canConfigAgent` 同一档，见 `ReportsView`）。
+
+     ⚠️ 全部 `_silent: true`：这一屏自己有 loading 三态，再顶全局进度条是同一次等待亮两次灯。
+     **例外**是 `reportGenerate` 与计划的写操作 —— 生成要跑指标 + 导出，是秒级动作，
+     顶栏那条细线是"别急着点第二次"的唯一反馈。 */
+
+  /** 可用模板（含 `modules_ready`：依赖模块缺的仍**列出**，界面灰显）。
+   *  🆕 同一个响应里带**视觉风格清单**（`themes`）：风格是平台常量，⛔ 不新开端点
+   *  —— 用户就在这一屏选。返回 `{templates, themes}`。 */
+  async function listReportTemplates() {
+    const r = await api('/api/v1/reports/templates', { _silent: true })
+    const d = await r.json()
+    return { templates: d.templates || [], themes: d.themes || [] }
+  }
+
+  /** 🆕 S4：另存为**自定义模板**（`admin`+）。
+   *  `structure` 与计划的 `spec_override` **同形**（`{sections,title_template,…}`）——
+   *  ⛔ 别从列表里的 `sections` 反推：它只带 label，存回去会静默丢掉维度/图/口径。 */
+  async function createReportTemplate(baseId, name, structure) {
+    const r = await api('/api/v1/reports/templates', {
+      method: 'POST',
+      body: JSON.stringify({ base_id: baseId, name, structure }),
+    })
+    return await r.json()
+  }
+
+  /** 🆕 S4：改自定义模板（`name` / `structure` 各自可选）。出厂模板服务端 400。 */
+  async function updateReportTemplate(templateId, patch) {
+    const r = await api('/api/v1/reports/templates/' + encodeURIComponent(templateId),
+      { method: 'PUT', body: JSON.stringify(patch) })
+    return await r.json()
+  }
+
+  /** 🆕 S4：删自定义模板。**还被计划引用时服务端 400 并点名**（⛔ 不级联）。 */
+  async function deleteReportTemplate(templateId) {
+    const r = await api('/api/v1/reports/templates/' + encodeURIComponent(templateId),
+      { method: 'DELETE' })
+    return await r.json()
+  }
+
+  /** 最近的运行记录（按空间隔离）。`reportId` 传空 = 全模板。 */
+  async function listReportRuns(reportId = '', limit = 50) {
+    const q = '?limit=' + encodeURIComponent(limit)
+      + (reportId ? '&report_id=' + encodeURIComponent(reportId) : '')
+    const r = await api('/api/v1/reports/runs' + q, { _silent: true })
+    const d = await r.json()
+    return d.runs || []
+  }
+
+  /** 运行记录的**明细**（逐槽位证据）。
+   *  🔴 `sections_error` 非空 = 证据读不出来（坏 JSON / 超限截断），⛔ 别当成"零槽位"：
+   *  那会让抽屉说「这次每个槽位都成功了」。 */
+  async function getReportRun(runId) {
+    const r = await api('/api/v1/reports/runs/' + encodeURIComponent(runId), { _silent: true })
+    return await r.json()
+  }
+
+  /** 指标字典（业务前门：只含**已发布且本角色可见**的指标）。
+   *  报告屏用它给槽位做候选 —— ⛔ 别用 `/api/v1/semantic`（那是数据团队的全量配置面，
+   *  含草稿指标，且是要权限的）。 */
+  async function listMetricDictionary() {
+    const r = await api('/api/v1/semantic/dictionary', { _silent: true })
+    return await r.json()
+  }
+
+  /** 立刻生成一份。
+   *  🔴 **`ok=false` 也可能是 HTTP 200**（服务端 docstring 明写）：`error` 是给人看的原因
+   *  （"导出失败" / "生成了但没能归档"）。⛔ 别只判 HTTP 状态 —— 那会把"没有产物"
+   *  当成功展示，而用户去「文件」屏找不到东西。 */
+  async function reportGenerate(body) {
+    const r = await api('/api/v1/reports/generate', { method: 'POST', body })
+    return await r.json()
+  }
+
+  /** 🆕 屏上预览：只取数 + 画图，**不落运行记录、不导出、不发信**。
+   *  ⚠️ 也没有叙述（那一项是一次模型调用）—— 界面必须如实写这一句。 */
+  async function reportPreview(body) {
+    const r = await api('/api/v1/reports/preview', { method: 'POST', body })
+    return await r.json()
+  }
+
+  async function listReportPlans() {
+    const r = await api('/api/v1/reports/plans', { _silent: true })
+    const d = await r.json()
+    return d.plans || []
+  }
+
+  /** 把刚生成的报告直接发给收件人。🔴 回的是**逐人结果**（`failed>0` 也可能 200）——
+   *  服务端 SMTP 没配时不会抛错，只会给每个收件人一句原因。 */
+  async function deliverReport(body) {
+    const r = await api('/api/v1/reports/deliver', { method: 'POST', body })
+    return await r.json()
+  }
+
+  /** 本空间现在发不发得出邮件 ⇒ `{ready, reason}`。
+   *  🔴 服务端按「设置页 → .env」逐字段回落算出来的（`smtp_status()`）；
+   *  ⛔ 别在前端读 `GET /email-schedule` 的 `smtp_host` 自己判空 —— 那只反映设置页那份，
+   *  `.env` 配好的空间会被误报成"未配置"。 */
+  async function reportMailStatus() {
+    const r = await api('/api/v1/reports/mail-status')
+    return await r.json()
+  }
+
+  async function createReportPlan(body) {
+    const r = await api('/api/v1/reports/plans', { method: 'POST', body })
+    return await r.json()
+  }
+
+  /** 🆕 7c：按计划**立刻跑一次**（`admin`+）。
+   *  🔴 回的是**这一次的运行结果**（`ok=false` 也可能 200）—— 它**不写计划行**，
+   *  也不发信：计划上那两个状态字段答的是"定时那一次怎么样"，
+   *  被手工试跑覆盖之后「上周它到底跑没跑」就查不出来了。
+   *  🔴 产物按**创建者**作用域归档 ⇒ 点按钮的人不是创建者时，`run_id` 能看、文件不一定拿得到。 */
+  async function runReportPlan(planId) {
+    const r = await api('/api/v1/reports/plans/' + encodeURIComponent(planId) + '/run',
+      { method: 'POST' })
+    return await r.json()
+  }
+
+  /** 改计划。⚠️ `created_by`（执行身份）**改不了** —— 服务端结构上就没这个字段
+   *  （`ReportPlanPatch`），前端也别把当前用户塞进去假装能改。 */
+  async function updateReportPlan(planId, patch) {
+    const r = await api('/api/v1/reports/plans/' + encodeURIComponent(planId),
+      { method: 'PUT', body: patch })
+    return await r.json()
+  }
+
+  async function deleteReportPlan(planId) {
+    const r = await api('/api/v1/reports/plans/' + encodeURIComponent(planId),
+      { method: 'DELETE' })
+    return await r.json()
+  }
+
+  /* 🆕 ④ 叙述文风（`/api/v1/reports/prompts`）—— 后端早就有了，这一屏原来"看不见"。
+     🔴 列表回的形状**不含全文**：`_shape()` 只给 `preview = system_prompt[:80]`。
+     所以编辑前必须再走 `getReportPrompt` 拿全文，⛔ 别拿 `preview` 回填 textarea
+     —— 那样一保存就把一条两千字的文风截成 80 字，而服务端不报错。
+     ⚠️ 建/改默认落成**个人**模板（管理员建的直接是空间公共的）—— 规则在服务端，
+     前端只按 `scope` 如实显示，⛔ 别自己按角色猜。 */
+
+  /** 看得见的文风模板 + **平台红线原文** ⇒ `{prompts, redline}`。
+   *  下发布线不是装饰：用户得能看见"哪些话不是我改得动的"。 */
+  async function listReportPrompts() {
+    const r = await api('/api/v1/reports/prompts', { _silent: true })
+    return await r.json()
+  }
+
+  /** 一条文风模板的**全文**（编辑用）。看不见 / 不存在 ⇒ 404 = 抛错。 */
+  async function getReportPrompt(promptId) {
+    const r = await api('/api/v1/reports/prompts/' + encodeURIComponent(promptId),
+      { _silent: true })
+    return await r.json()
+  }
+
+  /** 建一条。任何登录用户都能建（落成自己的）。写操作 ⇒ 不 `_silent`。 */
+  async function createReportPrompt(body) {
+    const r = await api('/api/v1/reports/prompts', { method: 'POST', body })
+    return await r.json()
+  }
+
+  /** 改自己的；空间公共的只有管理员能改（否则 403）。
+   *  🔴 改内容会**升版本**：钉着旧版本的计划因此显示漂移（`prompt_drift`）—— 那是特性。 */
+  async function updateReportPrompt(promptId, patch) {
+    const r = await api('/api/v1/reports/prompts/' + encodeURIComponent(promptId),
+      { method: 'PATCH', body: patch })
+    return await r.json()
+  }
+
+  /* ── 🆕 报告向导（批 4b 的界面用）—— 问卷 → 候选 → **每条真跑一次**。
+     ⚠️ 三条都是只读（`_silent: true`），但 `reportWizardCandidates` **不是白读**：
+     服务端会为每条候选真执行一句限行 SQL（要过 RLS / 列权限 / 成本闸门），
+     耗时与"跑几次查询"成正比 ⇒ 那条**不 `_silent`**，让顶栏亮一下。 */
+
+  /** 问卷可选项：业务对象（已按**列级权限**裁过）+ 时间粒度 + 常用受众。 */
+  async function reportWizardOptions() {
+    const r = await api('/api/v1/reports/wizard/options', { _silent: true })
+    return await r.json()
+  }
+
+  /** 某张表的列（问卷第 3/4 题的候选）。表不在可见范围 ⇒ 服务端 404 = 抛错。 */
+  async function reportWizardColumns(object) {
+    const q = '?object=' + encodeURIComponent(object || '')
+    const r = await api('/api/v1/reports/wizard/columns' + q, { _silent: true })
+    return await r.json()
+  }
+
+  /** 生成候选。🔴 回体里每条都带 `preview`：**`ok=false` 也可能是 HTTP 200**，
+   *  失败原因在 `preview.reason`（表达式不合法 / 表不可见 / 执行失败）。
+   *  ⛔ 别按 HTTP 状态判"这一步成功" —— 那会把 8 条全跑不通当成 8 条都能用。 */
+  async function reportWizardCandidates(body) {
+    const r = await api('/api/v1/reports/wizard/candidates', { method: 'POST', body })
+    return await r.json()
+  }
+
+  /** 🆕 批 5：把确认的候选**落成指标**，并拿回结构（`spec_override`）、`slot_meta` 与 `bindings`。
+   *  🔴 这一条**会写语义库**（草案 → 口径），所以它 ⛔ 不带 `_silent`：顶栏必须亮。
+   *  ⚠️ 它**不建计划** —— 计划仍走 `createReportPlan` / `updateReportPlan` 那一条写路径，
+   *  用户能先看一眼结构和绑定再存。 */
+  async function reportWizardConfirm(body) {
+    const r = await api('/api/v1/reports/wizard/confirm', { method: 'POST', body })
     return await r.json()
   }
 
@@ -1612,9 +1835,19 @@ export const useAppStore = defineStore('app', () => {
            clearMemories,
            listAttachments, listMyFiles, uploadAttachments, deleteAttachment,
            detachAttachments, attachmentUrl, attachmentInlineUrl, attachmentBlob,
+           reportRunFileUrl,
           loadAttachmentText, transcribeAudio,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            agentStats,
+           listReportTemplates, listReportRuns, reportGenerate, reportPreview,
+           createReportTemplate, updateReportTemplate, deleteReportTemplate,
+           listReportPlans, createReportPlan, updateReportPlan, deleteReportPlan,
+           runReportPlan,
+           deliverReport, reportMailStatus,
+           listReportPrompts, getReportPrompt, createReportPrompt, updateReportPrompt,
+           getReportRun, listMetricDictionary,
+           reportWizardOptions, reportWizardColumns, reportWizardCandidates,
+           reportWizardConfirm,
            evalListSets, evalGetSet, evalCreateSet, evalAddCases, evalRecentQuestions,
            evalListRuns, evalStartRun, evalGetRun, evalStopRun, evalDeleteRun, evalReport,
            evalCompare, evalRateItem,

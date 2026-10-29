@@ -91,6 +91,21 @@ class ToolCtx:
     # 翻一个量级，而恢复后"数据够不着"本来就是诚实降级的一种。⛔ 别顺手把它加回去。
     last_query: dict = field(default_factory=dict)
 
+    # 🆕 报告 B1b：**本次 run 的结果登记簿**（最多 10 条 × 200 行）。
+    #
+    # 每条形如 `{qid, source, question, metric, columns, rows, sql, row_count,
+    # rls_applied, masked_columns}`；`qid` 形如 `q1`/`q2`，按登记顺序递增。
+    # `report_generate` 的 `sources` 参数就是「槽位 label → qid」的映射。
+    #
+    # 🔴🔴 **模型看不见行数据**（不进工具结果文本），只看得到模型那句「结果编号 q1」。
+    # 与 `last_query` 同一个理由：几百行进上下文既没用又贵，而报告里的每个数都能
+    # 由 `qid` 回指到 `sql`。
+    #
+    # ⚠️ `ToolCtx` 是 `frozen=True` ⇒ 只 `append()`，⛔ 别重绑定（同 `last_query`）。
+    # 🔴 **不进恢复快照**（`loop.py` 落 `ctx` 时显式剔掉）：恢复后登记簿是空的，
+    # 结果槽位按「缺数据」如实标缺，⛔ 不许拿别的结果顶（设计稿 J7 / R8）。
+    query_results: list = field(default_factory=list)
+
 
 @dataclass(frozen=True)
 class ToolSpec:

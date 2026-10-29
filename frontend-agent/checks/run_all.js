@@ -4,8 +4,8 @@
  * ## 为什么需要它
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
- * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十六个**脚本是这半个前端
- * **唯一**的真检查（合计 **1477** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十七个**脚本是这半个前端
+ * **唯一**的真检查（合计 **1641** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -797,6 +797,16 @@ const CHECKS = [
   // `.ech-canvas` 没高度（ECharts 量到 0 ⇒ 一片空白且不报错）、`v-chart` 被挪到父级
   // （永远扫不到 `v-html` 换进来的代码块）、`done` / `restore()` 只接一处（实时有图、刷新没图）。
   'chart_struct_check.js',
+  // 🆕 2026-10-29（报告屏 UI 重构 R5）· 「报告」屏（`ReportsView.vue` + `agent.css` 的 `.rpt-*`）。
+  // 🔴🔴 缘起：这一屏从 BR-7b 到现在**零结构检查**（`docs/pending-browser-verification.md` #331），
+  // 2026-10-29 那轮主从两栏 / 折叠组 / 表格化 / 向导并入右栏**全是在没有装置的状态下改的** ——
+  // 任何一条红线被顺手删掉，build 绿、另外二十六份全绿，要**用起来**才看得出。
+  // 它守的全是**删了也不会报错**的：缺模块的模板被改成 `v-if` 隐藏（用户不知道为什么没有）、
+  // 折叠组被全展开（"密度太大"原样退回）、筛选筛掉选中项时静默清表单、操作列/明细层少了
+  // `@click.stop`（点「编辑」顺手把行收起）、运行记录凭空多一列「缺口 / 耗时」（后端没这字段）、
+  // 表格里的删除按钮**静默失去红底**（选择器只写了 `.rpt-actions`）、向导搬回浮层。
+  // 📌 它与 `agentstats` / `toolsview` 那几份**没有交集**：`.rpt-*` 只在这一屏。
+  'reports_struct_check.js',
 ]
 
 /* ── 断言数：**实测**，⛔ 不再是手抄 ──────────────────────────────────────────
@@ -842,6 +852,7 @@ const EXPECTED = {
   'extskillform_render_smoke_check.js': 4,
   'mermaid_struct_check.js': 18,
   'chart_struct_check.js': 16,
+  'reports_struct_check.js': 164,
 }
 
 let failed = 0

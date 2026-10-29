@@ -46,6 +46,7 @@ import contextlib
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -185,6 +186,23 @@ def _url_gate(server: dict, allowlist) -> str | None:
     return guard.check_url(server.get("url") or "", allowlist)
 
 
+def _stdio_home(server: dict, platform_env: dict | None = None) -> str:
+    """stdio 子进程的 HOME：平台默认 → 管理员在界面上声明的 `HOME` **覆盖**。
+
+    🔴 `_stdio_params`（真起进程）与 `_stdio_uv_cache`（自愈时清缓存）**必须**共用这一份
+    取值顺序。各写一遍的失效形状是「清掉了另一个目录」—— 清完什么都没变、日志全绿。
+    """
+    env = platform_env
+    if env is None:
+        env = {k: v for k, v in (getattr(settings, "mcp_ext_stdio_env", None) or {}).items()
+               if isinstance(k, str) and isinstance(v, str)}
+    home = env.get("HOME") or os.path.join(tempfile.gettempdir(), "octoever-mcp-home")
+    admin_home = (server.get("env") or {}).get("HOME")
+    if isinstance(admin_home, str) and admin_home.strip():
+        home = admin_home
+    return home
+
+
 def _stdio_params(server: dict):
     """把一条 stdio 服务翻成 SDK 的 `StdioServerParameters`。
 
@@ -215,7 +233,7 @@ def _stdio_params(server: dict):
     for k, v in (getattr(settings, "mcp_ext_stdio_env", None) or {}).items():
         if isinstance(k, str) and isinstance(v, str):
             env[k] = v
-    home = env.get("HOME") or os.path.join(tempfile.gettempdir(), "octoever-mcp-home")
+    home = _stdio_home(server, env)
     if not os.path.isdir(home):
         try:
             os.makedirs(home, exist_ok=True)
@@ -234,6 +252,202 @@ def _stdio_params(server: dict):
         env=env,
         cwd=cwd,
     )
+
+
+# ═══════════════════════════════════════════════════════════
+#  stdio 包缓存自愈（2026-10-29）
+# ═══════════════════════════════════════════════════════════
+#
+# 现网三次踩到同一个故障，症状逐字相同：`server=<id> 发现失败: Connection closed`。
+# 两次真因在**本机包缓存**（`<stdio HOME>/.cache/uv` 里留下「uv 认为有效、其实缺文件」
+# 的 archive ⇒ 子进程 `import` 当场炸 ⇒ 管道先关）、一次在解释器版本
+# （见 `errors._describe_connection_closed` 与 tests/test_mcp_ext_stdio.py 的 S14）。
+# 缓存这一种的处理一直是**人工**：认日志 → `rm -rf .cache/uv` → 重跑一次。
+#
+# ⇒ 这里把「认 + 清 + 重试」收进发现路径，但**只认签名**：
+#   · 必须先拿到子进程 stderr 且它点名了包缓存装不上（`_stdio_cache_corruption`）；
+#   · ⛔ 不做无条件重试 —— 命令写错 / 包名写错也报 `CONNECTION_CLOSED`，
+#     那一种清缓存只会白等一次全量重建（几百 MB），而且下次照样坏。
+#   · 同一份缓存 `_STDIO_HEAL_COOLDOWN` 秒内只清一次：止住「发现一次清一次」的抖动。
+_STDIO_HEAL_COOLDOWN = 300.0
+#: 进程内单例（缓存路径 → 上次清理的 monotonic 时间 / 每路径一把锁）。
+_STDIO_HEAL_LAST: dict[str, float] = {}
+_STDIO_HEAL_LOCKS: dict[str, asyncio.Lock] = {}
+#: 子进程 stderr 只留尾部这么多个字节（够看死因，够不着"灌爆内存"）。
+_STDIO_ERR_TAIL = 8192
+
+
+def _stdio_uv_cache(server: dict) -> str:
+    """`<stdio HOME>/.cache/uv`。⚠️ 与 `_stdio_params` 同一份 HOME 取值（见 `_stdio_home`）。"""
+    return os.path.join(_stdio_home(server), ".cache", "uv")
+
+
+def _stdio_cache_corruption(text: str) -> bool:
+    """子进程 stderr 是否**点名**了「包缓存装不上」。
+
+    判据取 uv 的两条原文（`Failed to install: <wheel>` 是装包那一步、
+    `failed to open file …` 是随后读不到文件），再要求路径里出现 uv 缓存目录。
+    ⛔ 别放宽成「只要提到 uv」：`uvx` 的网络失败、包名写错也都会提到 uv，
+    那些**清缓存无效**，而代价是一次全量重建。
+    """
+    low = (text or "").lower()
+    if "failed to install" not in low and "failed to open file" not in low:
+        return False
+    return ".cache/uv" in low or "archive-v0" in low
+
+
+try:  # pragma: no cover - 只有 Windows 会走到 except
+    import fcntl as _fcntl
+except Exception:  # noqa: BLE001
+    _fcntl = None
+
+
+def _stdio_heal_lock_path(server: dict) -> str:
+    """跨进程清理锁的落点：`<HOME>/.cache/uv.heal.lock`。
+
+    🔴 **⛔ 不许放进 `.cache/uv`** —— 那个目录正是马上要被整棵删掉的东西，
+    锁文件在里面等于锁随目标一起消失（第二个副本会立刻"拿到锁"）。
+    """
+    return os.path.join(os.path.dirname(_stdio_uv_cache(server)), "uv.heal.lock")
+
+
+@contextlib.contextmanager
+def _stdio_cross_process_lock(server: dict):
+    """多副本共用同一个 HOME 时的互斥（`flock`，非阻塞）。
+
+    拿不到 ⇒ yield `False`，调用方**跳过**这次清理：另一个副本已经在清（清完它会全量
+    重建几百 MB），这边再清一遍只会把重建成果也删掉。
+    `fcntl` 不可用 ⇒ yield `True`（只剩进程内那把锁，与加这一层之前一模一样）。
+    ⚠️ 它只挡「清理与清理」；正在跑的 uv 子进程不受影响 —— 这是与今天相同的残余风险。
+    """
+    if _fcntl is None:  # pragma: no cover - Windows
+        yield True
+        return
+    path = _stdio_heal_lock_path(server)
+    with contextlib.ExitStack() as stack:   # 文件的生命周期跨 `yield`，由 ExitStack 关
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            fh = stack.enter_context(open(path, "a+"))
+        except OSError as e:
+            logger.warning(f"[mcp_ext] 跨进程清理锁打不开（{path}）: {e}")
+            yield True          # 锁本身是优化：打不开就退回进程内互斥，⛔ 别因此放弃自愈
+            return
+        try:
+            _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            try:
+                _fcntl.flock(fh.fileno(), _fcntl.LOCK_UN)
+            except OSError:  # pragma: no cover - 解锁失败只影响下一次，吞掉
+                pass
+
+
+def _stdio_heal_stamp_file(server: dict) -> float:
+    """跨进程"上一次清过"的时刻（= 锁文件的 mtime；没清过 = 0.0）。
+
+    🔴 进程内那个 `_STDIO_HEAL_LAST` 只挡得住**自己**。多副本共用一个 HOME 时，
+    副本 A 清完、副本 B 又清一遍 ⇒ 两边各自触发一次全量重建（几百 MB × N）。
+    文件 mtime 是这里唯一天然共享的状态 —— 所以清完**必须** `utime` 一下。
+    """
+    try:
+        return os.path.getmtime(_stdio_heal_lock_path(server))
+    except OSError:
+        return 0.0
+
+
+async def _heal_stdio_uv_cache(server: dict) -> str:
+    """清掉这个 HOME 的 uv 缓存。返回**被清掉的路径**；没清返回 `""`。
+
+    🔴 只删 `<HOME>/.cache/uv` 这一层：`HOME` 本身由管理员/平台配置决定，
+    路径拼错就变成删别的东西 —— 所以删之前先验「它确实在 HOME 之下」。
+    """
+    home = os.path.abspath(_stdio_home(server))
+    cache = os.path.abspath(_stdio_uv_cache(server))
+    if cache == home or not cache.startswith(home + os.sep):
+        logger.warning(f"[mcp_ext] 拒绝清理越界路径（HOME={home}, cache={cache}）")
+        return ""
+    if not os.path.isdir(cache):
+        return ""
+    last = _STDIO_HEAL_LAST.get(cache)
+    if last is not None and time.monotonic() - last < _STDIO_HEAL_COOLDOWN:
+        # 清完又坏 ⇒ 不是"一次损坏"，是这个环境反复装不上。再清一次只会再来一轮
+        # 全量重建，所以这里**停下并叫人来**（比无声地反复重建诚实）。
+        logger.warning(f"[mcp_ext] stdio 包缓存刚清过又报损坏，"
+                       f"{int(_STDIO_HEAL_COOLDOWN)}s 内不重复清理：{cache}")
+        return ""
+    lock = _STDIO_HEAL_LOCKS.setdefault(cache, asyncio.Lock())
+    async with lock:
+        last = _STDIO_HEAL_LAST.get(cache)   # 双检：等锁期间别的发现可能已经清过
+        if last is not None and time.monotonic() - last < _STDIO_HEAL_COOLDOWN:
+            return ""
+        # ⚠️ 必须在**开锁文件之前**取戳：`open(..., "a+")` 会把不存在的锁文件建出来，
+        # 它的 mtime 就成了"刚刚清过"——于是第一次自愈永远被自己挡住。
+        stamp_before = _stdio_heal_stamp_file(server)
+        with _stdio_cross_process_lock(server) as got:
+            if not got:
+                logger.info(f"[mcp_ext] 另一个进程正在清理同一个包缓存，本次跳过：{cache}")
+                return ""
+            # 跨进程冷却：自己没清过 ≠ 别人没清过（多副本共用 HOME）
+            aged = time.time() - stamp_before
+            if 0 < aged < _STDIO_HEAL_COOLDOWN:
+                logger.warning(f"[mcp_ext] stdio 包缓存刚被另一个进程清过，"
+                               f"{int(_STDIO_HEAL_COOLDOWN)}s 内不重复清理：{cache}")
+                return ""
+            try:
+                await asyncio.to_thread(shutil.rmtree, cache)
+            except OSError as e:
+                logger.warning(f"[mcp_ext] 清理 stdio 包缓存失败（{cache}）: {e}")
+                return ""
+            # 共享冷却戳：让**别的进程**也知道"刚清过"（⛔ 只记进程内那张表）
+            try:
+                os.utime(_stdio_heal_lock_path(server), None)
+            except OSError:  # pragma: no cover - 拿不到 mtime 只影响别的副本的冷却
+                pass
+            _STDIO_HEAL_LAST[cache] = time.monotonic()
+    return cache
+
+
+def _stdio_heal_stamp(server: dict) -> float:
+    """这个 server 的 uv 缓存上一次被**自动清理**的时刻（没清过 = 0.0）。
+
+    `probe` 用它判断"这一次检测里发生过自愈"——只回一个布尔，
+    ⛔ 不把路径/时间回给前端（那是运维细节，且会诱使有人照着去删）。
+    """
+    if _transport_of(server) != "stdio":
+        return 0.0
+    return _STDIO_HEAL_LAST.get(os.path.abspath(_stdio_uv_cache(server)), 0.0)
+
+
+def _read_stdio_stderr(sink) -> str:
+    """把捕获文件里的**尾部**读成文本。失败一律当空串（诊断不能反过来弄挂发现）。"""
+    if sink is None:
+        return ""
+    try:
+        sink.flush()
+        sink.seek(0)
+        raw = sink.read()
+    except (OSError, ValueError):
+        return ""
+    return raw[-_STDIO_ERR_TAIL:].decode("utf-8", "replace")
+
+
+def _replay_stdio_stderr(errlog, text: str) -> None:
+    """把捕获到的子进程 stderr 回放到调用方给的那一路（管理面 = `sys.stderr`）。
+
+    🔴 仍然**不进**任何响应体：它是不受信文本（能伪造平台格式的日志行）。
+    这条只是把管理面原来"实时看见"改成"发现结束后看见" —— 顺序变了，内容没变。
+    """
+    if not text or errlog is None or errlog is subprocess.DEVNULL:
+        return
+    try:
+        errlog.write(text)
+        errlog.flush()
+    except (AttributeError, OSError, ValueError):
+        pass
 
 
 @contextlib.asynccontextmanager
@@ -322,28 +536,61 @@ async def _negotiate(session) -> None:
     await negotiate_auto(session)
 
 
-async def _discover_once(server: dict, *, errlog=subprocess.DEVNULL) -> tuple[list[dict], float]:
+async def _discover_once(server: dict, *, errlog=subprocess.DEVNULL,
+                         _allow_heal: bool = True) -> tuple[list[dict], float]:
     """连一次、列一次工具。返回 `(适配后的工具表, TTL 秒)`。**异常原样上抛**。
 
     `errlog` 只对 stdio 有意义（HTTP 那个子进程根本不存在）：默认丢 DEVNULL
     （生产路径），管理面探针传 `sys.stderr`。
+
+    ## 🆕 stdio 的子进程 stderr：**先捕获、后回放**（2026-10-29）
+
+    原先这里把调用方给的 `errlog` 直接交给 SDK：生产路径 DEVNULL ⇒ 丢弃，
+    管理面 `sys.stderr` ⇒ 实时看见。现在 stdio 一律先落一个临时文件，等这一轮
+    结束再**回放**给调用方那一份（内容不变、顺序变成"结束后"），目的只有一个：
+    **拿到死因**再决定要不要自愈（`_stdio_cache_corruption`）。缺口⑥说的
+    "生产路径只拿得到'管道关了'"在这一层被补上了 —— 但它仍然**不进响应体**
+    （不受信文本，见 `_transport`）。
+
     ⚠️ 测试里那 8 处假 `_discover_once` 的形参**必须是 `(server, **kw)`** ——
     只写 `(server)` 的话探针路径会 TypeError，而它被 `probe` 的 `except Exception`
-    吞成"探针失败"，看起来像第三方服务的问题。
+    吞成"探针失败"，看起来像第三方服务的问题。（本函数的 `_allow_heal` 也是这么传的。）
     """
     from mcp.client.session import ClientSession
 
-    async with _transport(server, errlog=errlog) as (read, write):
-        async with ClientSession(
-            read, write,
-            read_timeout_seconds=float(settings.mcp_ext_read_timeout),
-            # 🔴 能力一律不声明：`session.py` 是「不传回调 ⇒ 不声明 capability」。
-            # 于是第三方**无法**让我们的模型去执行它的提示词（sampling 关掉）、
-            # 也**无法**弹窗问我们的用户（elicitation 关掉）。
-            # ⇒ "回调凭证"这套东西根本不需要设计（设计稿 D8）。
-        ) as session:
-            await _negotiate(session)
-            result = await session.list_tools()
+    # 生命周期由下面的 `finally` 管：它要跨越整段 `async with`，
+    # 写成 `with` 会把异常路径上的「先读后关」拆到两个作用域里。
+    sink = tempfile.TemporaryFile() if _transport_of(server) == "stdio" else None  # noqa: SIM115
+    consumed = False
+    try:
+        async with _transport(server, errlog=(sink if sink is not None else errlog)) as (read, write):
+            async with ClientSession(
+                read, write,
+                read_timeout_seconds=float(settings.mcp_ext_read_timeout),
+                # 🔴 能力一律不声明：`session.py` 是「不传回调 ⇒ 不声明 capability」。
+                # 于是第三方**无法**让我们的模型去执行它的提示词（sampling 关掉）、
+                # 也**无法**弹窗问我们的用户（elicitation 关掉）。
+                # ⇒ "回调凭证"这套东西根本不需要设计（设计稿 D8）。
+            ) as session:
+                await _negotiate(session)
+                result = await session.list_tools()
+    except Exception:
+        stderr_text = _read_stdio_stderr(sink)
+        consumed = True
+        _replay_stdio_stderr(errlog, stderr_text)
+        # 自愈：**只在 stderr 点名包缓存损坏时**，且每个 HOME 冷却期内只做一次。
+        if _allow_heal and _stdio_cache_corruption(stderr_text):
+            healed = await _heal_stdio_uv_cache(server)
+            if healed:
+                logger.warning(f"[mcp_ext] server={server.get('id') or ''} 的 stdio 包缓存损坏，"
+                               f"已清掉并重试一次：{healed}")
+                return await _discover_once(server, errlog=errlog, _allow_heal=False)
+        raise
+    finally:
+        if sink is not None:
+            if not consumed:
+                _replay_stdio_stderr(errlog, _read_stdio_stderr(sink))
+            sink.close()
 
     tools = []
     for t in (getattr(result, "tools", None) or []):
@@ -1709,10 +1956,14 @@ async def probe(server: dict) -> dict:
     # 🆕 stdio 走 `_url_gate` 直接放行（没有我们拨号的地址）。
     url_reason = _url_gate(server, _probe_allowlist(server))
     if url_reason:
-        return {"ok": False, "error": url_reason, "tools": [], "orphans": [], **shape}
+        return {"ok": False, "error": url_reason, "tools": [], "orphans": [],
+                "self_healed": False, **shape}
     if server.get("crypt_failed"):
         return {"ok": False, "error": "凭据解密失败（换过 jwt_secret？）",
-                "tools": [], "orphans": [], **shape}
+                "tools": [], "orphans": [], "self_healed": False, **shape}
+    # 🆕 `self_healed`：这一次检测里是否**清过**该 server 的 stdio 包缓存并重试成功/失败。
+    # 它是"第一次点检测要等一次全量重建"的唯一解释 —— 不给的话管理员只看到慢。
+    heal_before = _stdio_heal_stamp(server)
     try:
         # ⚠️ stdio 这里**特意**把子进程 stderr 放行到 `sys.stderr`：stdio 的失败
         # 十有八九就写在里面（`npm ERR!` / `MODULE_NOT_FOUND` / `exec format error`），
@@ -1722,7 +1973,8 @@ async def probe(server: dict) -> dict:
     except Exception as e:  # noqa: BLE001 —— 探针的失败也要给人看，不是 500
         return {"ok": False, "error": errors.describe_exception(
                     e, server.get("id") or "", transport=_transport_of(server)),
-                "tools": [], "orphans": [], **shape}
+                "tools": [], "orphans": [],
+                "self_healed": _stdio_heal_stamp(server) != heal_before, **shape}
 
     cfg_tools = server.get("tools") or {}
     out = []
@@ -1762,6 +2014,7 @@ async def probe(server: dict) -> dict:
                for sk in config_store.skills_of(server)
                for t in sk["tools"] if t not in known]
     return {"ok": True, "error": "", "tools": out, "orphans": orphans,
+            "self_healed": _stdio_heal_stamp(server) != heal_before,
             "ttl_seconds": int(ttl), **shape}
 
 

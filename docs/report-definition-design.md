@@ -375,6 +375,199 @@ cron 到点（每租户后台循环，照 background.py:44 的 60s 检查 + 标�
 | **B1c** | 图表槽位（§2.4）+ 叙述合并（§4.1 ④） | B1a | J4 |
 | **B1d** | 定期执行：报告计划 + cron + 执行身份 + **系统会话** + 文件屏 + 站内通知 + 邮件推送 | B1a | J8 + P1~P4 |
 
+### 9.1 ✅ B1a 已落地（2026-10-27）
+
+**落点**：`src/octoever/report/{spec,builder,store}.py` · `src/octoever/models/report.py`
+（`report_runs`，两腿：`alembic/versions/e4b6c8d0f2a4_add_report_runs.py` + `base.py::ensure_report_runs_table`）
+· `agent/tools.py::REPORT_GENERATE` · 判据 `tests/test_report_spec.py`（22 条，变异 6/6 红）。
+
+**与设计稿的三处偏离**（都是实现期决定，记下来免得被当成漏做）：
+
+1. **出厂模板只有「总览 / 分项」两章，`结论` 留到 B1c。** 理由是 B1c 之前叙述由模型写，
+   而只有叙述没有槽位的章节在这版**只能渲染一个占位段**——宁可先不出这一章，
+   也不出"每个空间打开都看到「（待补）」"的报告。B1c 加回时把 `version` 抬到 `1.1.0`。
+2. **单槽位超时不复用 `agent_tool_loopback_outer_timeout`（40s）**，新增
+   `agent_tool_report_timeout = 120.0`：一次 run 要取至多 `MAX_SLOTS_PER_REPORT = 12` 个槽位、
+   并发 5 ⇒ 三波 × 30s + 导出余量。⛔ 别把这两个数当同一个东西调。
+3. **运行记录写在导出之前**（`record_run` → 拼脚注 → `_file_export`），因为文档脚注里的
+   `report_runs#<id>` 必须是真的。记录失败 ⇒ 脚注不许写 id、模型话术改成"本次没有留下运行记录"。
+
+**仍未验**：真实浏览器里生成一份报告并下载（见 `docs/pending-browser-verification.md`）。
+
+### 9.2 ✅ B1b 已落地（2026-10-28）
+
+**落点**：`ToolCtx.query_results`（`agent/registry.py`，追加式、frozen 只 append）·
+`tools.py::_register_result` / `_result_tag`（`sql_query` 与 `metric_query` **各自登记**）·
+`report/spec.py::ResultSlot` + `SectionSpec.results` · `builder.py::_resolve_result` ·
+`report_generate` 的 `sources` 入参 · 判据 `tests/test_report_spec.py`（31 条，变异 10/10 红）。
+
+**三处实现期决定**：
+
+1. **`qid` 由模型在工具结果里看见**（`（结果编号 q1）` 这一行）。设计稿 §2.5 只说
+   "模型看不见行数据"，但没说它怎么知道 `qid` —— 不给这一行，`sources` 就只能靠猜，
+   而猜不出来时模型会拿最近一次结果顶。⇒ 一行文字是**必须**的，不是便利。
+2. **编号取「已用最大值 + 1」，⛔ 不是 `len()+1`**：登记簿满了（10 条）会丢最老的，
+   `len()+1` 在第 12 次登记时会**复用** q11 —— `sources` 就指到别的查询上，
+   而文档表头一模一样。判据 `test_registry_caps_entries_and_never_reuses_a_qid` 钉这条。
+3. **`SectionSpec.results` 追加在字段末尾**（设计稿 §3 的语义顺序是"先指标后引用"，
+   但构造参数顺序照模块不变式「只许追加」，否则位置传参的既有调用会整列错位）。
+
+**`sources` 的键两种都收**：裸 `label`（§4.1 的写法）与「章节.槽位」（与 `bindings` 同形），
+⛔ 只认逐字相等。
+
+### 9.3 ✅ B1c 图表已落（2026-10-28）—— 叙述合并见 §9.5
+
+**落点**：`report/builder.py::_chart_lines`（`build_report(..., render_chart=)` 注入）·
+`BuildResult.images` / `.chart_failures` · `utils/chart_render.py::render_option`（单图，
+与 `render_all` **共用**锁 / 常量 / 浏览器）· `tools.py::_report_generate._render_chart` ·
+`_file_export(..., *, extra_images=)`。判据 `tests/test_report_spec.py`（36 条，变异 **14/14** 红）。
+
+**五处实现期决定**：
+
+1. 🔴 **图片地址就是 `images` 的键**：`chart:report:<章>.<m|r><序>`。`doc_export.image_bytes`
+   按**地址原样**查 ⇒ 正文写一个串、字典用另一个串，就会静默得到一个坏链接（导出侧只
+   `logger.warning` 后降级成段落）。⛔ 别分别生成两套命名。
+2. 🔴 **空结果在 `_render_chart` 本地判**（「这个槽位没有数据，画不了图」）。
+   `chart_spec.build_option` 那句原因是写给**模型**的（"先 `sql_query` 再画图"）——
+   它会原样进文档，对用户就是一句错话。
+3. 🔴 **只有 `docx/pdf/pptx` 传 `render_chart`**。`md`/`txt` 是**原样落正文**，
+   `![…](chart:report:…)` 会变成一个指向不存在地址的图片标记。
+4. 🔴 **画不出来只留一行说明**（「（图表未能生成：<原因>）」），⛔ **不留 ` ```chart ` 围栏**
+   —— 围栏的数据来自 `ctx.last_query`，一次 run 只有一份，多槽位必然把别人的数画成这张图（§2.4）。
+5. **渲染器抛异常也在 `builder` 内降级**（「图表渲染出错（X）」）：一张图不该拖垮整份报告。
+
+**当时的三处遗留（叙述合并已在 §9.5 补齐）**：
+
+- ~~叙述合并（§4.1 ④）没做~~ ⇒ 已在 §9.5 落地：出厂模板回到三章、`version` 抬到 `1.1.0`。
+- ~~出厂模板没有 `chart` 槽位~~ ⇒ 已在 §9.5 补上（分项槽位，轴由结果集推导）。
+- 图表只在**导出件**里，对话屏不内联（内联渲染是另一条路，见 `chart-inline-render-b2`）。
+
+### 9.4 ✅ B1d 定期执行已落（2026-10-28，未提交）
+
+**落点**：
+
+| 腿 | 文件 |
+|---|---|
+| 计划表 | `models/report_plan.py`（`report_plans`）+ `alembic/versions/f5c7d9e1a3b5_add_report_plans.py` + `models/base.py::ensure_report_plans_table` |
+| 计划读写 | `report/plan_store.py`（`ReportPlanStore`；**无进程级缓存** —— 状态是跨实例的） |
+| 生成一件事 | `report/runner.py`（`generate_report`：会话 → 组装 → `record_run` → 导出 → 归档） |
+| 定时 | `report/scheduler.py`（60s / `distributed_lock(timeout=0)` fail-closed / `last_fired_key` / `asyncio.create_task`） |
+| HTTP 面 | `api/routes_reports.py`（7 个端点，前缀 `/api/v1/reports`，闸门 = `require_module("agent")`） |
+| 界面 | `frontend-agent/src/views/ReportsView.vue` + `App.vue` 侧栏「报告」（`moduleOn` 组） |
+| 判据 | `tests/test_report_schedule.py`（9 条 / 变异 6）· `tests/test_reports_api.py`（13 条 / 变异 5）· `MODULE_GATE_FLOOR["agent"] 29 → 36` |
+
+**六处实现期决定（与 §6.5 的四条约束逐条对应，偏差都在这里）**：
+
+1. 🔴 **产物落在「创建者自己的」系统会话，不是「每空间一条」**（偏离 P3 的字面）。
+   理由：附件桶 `AgentAttachmentStore` 的三元组是 `(tenant, username, conversation_id)`，
+   `list_for_user` **按用户**列 ⇒ 空间级会话里的附件，**别人在「文件」屏看不到**，
+   而"空间级会话"在附件层根本不成立。⇒ 每条计划在**它自己的创建者**名下建一条
+   `「定期报告」` 会话（`ensure_system_conversation`，按标题复用）。
+   ⚠️ 连带后果：**换创建者 = 换归档位置**，所以 `PUT /plans/{id}` 结构上就改不了
+   `created_by`（`ReportPlanPatch` 里没有这个字段）。
+2. 🔴 **后台执行**只能绑**指标槽位**，⛔ 绑不了结果槽位：结果槽位引用的是"本次对话里
+   查好的那条结果"，而定时执行没有对话。界面上如实写出来，⛔ 不给一个注定落空的输入框。
+3. **不做补跑**（catch-up）：错过了那一分钟就跳过，⛔ 不补。补跑会让"一天出三份周报"
+   以另一种形式回来，而且用户看到的周期与他配置的周期不再一致。
+4. 🔴 **去重键 = `last_fired_key`（`YYYYMMDDHHMM`），用一条带条件的 `UPDATE` 原子占位**
+   （`WHERE last_fired_key != 新值`）：`mark_fired` 返回 0 = 别人已经跑过这一分钟。
+   ⛔ 别改成"先读后写" —— 多副本下读-写之间正好是两份周报的窗口。
+5. 🔴 **创建者不可用时计划自动停用**，⛔ 不降级成系统身份跑（P1 的红线：后台任务必须有
+   一个**真实用户**的权限口径）。停用之后仍然**送达一条通知**说清原因 ——
+   "悄悄不再跑了"是这类功能最坏的失效形态。
+6. **cron 保存时校验「未来 7 天至少触发一次」**：语法合法但永不触发的组合（`0 0 31 2 *`）
+   会让用户等一份永远不来的报告。⚠️ 这仍然只是**语法 + 可达性**，不校验时区/夏令时。
+
+**界面（B1d-3）**：侧栏「报告」= 智能调度里的一屏（`moduleOn` 组，⛔ 不是平台配置档）。
+① 选模板（依赖模块缺的**灰显**，⛔ 不隐藏）→ ② 绑指标（留空合法 = 缺数据）→
+③ 周期/收件人 + 「先试一次」→ ④ 计划列表（启停/编辑/删除，删除是**武装态**）→
+⑤ 运行记录。写面（②③④）只对 `admin`+ 渲染；「先试一次」任何登录用户都有
+（它按**他自己**的权限取数，走 `trigger="manual"`）。
+
+⚠️ **本节所有界面观感零浏览器验证** ⇒ `docs/pending-browser-verification.md` #329。
+
+### 9.5 ✅ B1c 叙述合并已落（2026-10-28，未提交）
+
+**落点**：`report/narrative.py`（`build_payload` / `write_narrative` / `parse_narrative` /
+`sanitize_paragraph`）· `builder.py::build_report(..., narrative=)`（一次调用、注入式）·
+`report/runner.py::generate_report`（对话与定期共用）· `tools.py::_report_generate._narrative`
+（按剩余预算让路）· `utils/chart_spec.py::derive_spec`（图表轴推导）·
+`spec.py` 出厂模板三章 + `version 1.1.0` + 分项槽位带 `{"type":"bar","auto":True}`。
+判据 `tests/test_report_spec.py`（43 条，变异 **20/20** 红）。
+
+**七处实现期决定**：
+
+1. 🔴 **整份报告只调一次模型，且在全部取数完成之后、正文渲染之前**。逐章调用 = 成本按章
+   线性涨，且章与章互相看不见（`结论` 要引用前两章的数就只能瞎写）。
+2. 🔴 **章节标题永远是平台的**。模型只拿到标题清单并原样回键；
+   `sanitize_paragraph` 丢掉正文里**所有以 `#` 开头的行**，`build_report` **再筛一遍**只收
+   `narrative=True` 的章。第一道防模型"帮忙加章"，第二道防**换个注入口忘了筛** ——
+   漏掉的形态是文档里多出一个未知章节，而 J1 在 `ReportSpec` 侧完全看不出来。
+3. 🔴 **叙述排在每章数据之后**。理由不是排版：第 2.2 条"模型⛔ 不许自己算数字"**没有代码闸**
+   （只能靠提示词）⇒ 让读者能拿紧挨着的表格核对它说的话。这是这条红线唯一的结构性兜底。
+4. 🔴 **失败不拖垮报告**：调用失败 / 超时 / 格式不对 ⇒ `BuildResult.narrative_error` 带原因，
+   报告照出；工具回喂文本里逐字写「叙述段没有写成」并⛔ 不让模型说成"已写好"。
+   **只有零槽位的章**（`结论`）才在正文补一句「（叙述未能生成：<原因>）」 ——
+   有数据的章自己能自证，而给一个空标题不给解释会被当成排版错误。
+5. 🔴 **叙述要给工具的时间门让路**：`_narrative` 从进函数起算，剩余 < 15s 就**不写**并如实说
+   （"本次生成的时间预算不足"）。一份没有叙述的报告仍然有用，一份被超时掐掉的什么都没有。
+   ⇒ 后台定期路径没有这道外门，用 `NARRATIVE_TIMEOUT_S`（45s）。
+6. **成本记账**：`record_type=RECORD_TYPE_AGENT` + `label="report"`（固定短名 —— `label` 落
+   `cost_records.task_id`，是 `String(64)`，⛔ 别把模板 id/时段拼进去）。
+   ⛔ 不为叙述新开 `record_type`：那会牵动成本页的分模块口径。
+7. 🔴 **出厂模板的 `chart` 只能"推导轴"**：模板的指标是运行期绑定的，**声明期不可能知道列名**，
+   而 `build_option` 要求 `x`/`series` 逐字命中列名。⇒ `derive_spec` 收得很窄：
+   恰好一列非数值列当横轴、1~4 列数值列当序列，**判不出来就给原因**（⛔ 不猜 —— 猜错的图
+   横轴是另一列，"看着挺对"比没有图更误导）。推导结果仍走 `parse_spec`（只有它懂五键清洗）。
+
+**顺带记一笔（免得下次当成 bug 去查）**：`tests/test_report_spec.py` 里的 `MUTATIONS`
+用**逐字节锚点**，其中 `B1c-1` 的锚串随本批的渲染循环重构改过 —— 改循环形状时**必须同步**
+改它，否则装置报"没红"（= 假绿）。
+
+⚠️ **零浏览器验证** ⇒ #329 ⑦（结论章 + 分项图的观感）。
+
+---
+
+### 9.6 ✅ B2 计划级自定义结构（2026-10-28，未提交）
+
+**能改什么**：章节增删 / 章节改名 / 槽位增删 / 槽位改名 / 每章「让模型写一段」的开关。
+
+**落点**：`spec.py` 的 `_OVERRIDE_KEYS` / `SpecOverrideError` / `override_from_spec` /
+`apply_override` / `resolve_spec` · `models/report_plan.py::spec_override_json`
+（+ 迁移 `c7e1a4b9d2f6`）· `plan_store.py` 读写 · `routes_reports.py`
+（`/generate`、`POST/PUT /plans`）· `scheduler.py::_run` · `runner.generate_report(custom=)` ·
+`ReportsView.vue` 的结构编辑器。判据 `test_report_spec.py` +3 ·
+`test_report_schedule.py` +3 · `test_reports_api.py` +5；变异 **B2-1~B2-11** 全红。
+
+**六处实现期决定**：
+
+1. 🔴 **覆盖存在「计划」上，不做空间级模板库**。周报与月报本来就是两条计划 ——
+   差异放在计划上，就不用回答"改模板要不要动历史"。也不新建第二份模板登记表：
+   §10-① 那句"模板 = 平台对外承诺"仍然成立，**出厂模板还是代码声明的**。
+2. 🔴 **整份替换 `sections`，不做补丁合并**。补丁要多一层合并逻辑，而合并出来的东西
+   没人能一眼看懂；整份替换 + 界面显示当前生效结构，最不容易误会。
+3. 🔴 **槽位口径按 label 逐字继承**（`metric` / `metrics` / `dimensions` / `filters` /
+   `time_range` / `chart` / `required`），基础模板里没有同名槽位就用一个干净 `MetricSlot`。
+   ⛔ 不做模糊匹配：改个标题就把口径换成另一个槽位，是本仓最怕的那类错。
+   **章节的 `narrative` / `narrative_hint` 同理按同名标题继承** —— 不继承的话，
+   调用方只要不显式带这两个键，「结论」章就从"模型写一段"静默变成一个空标题。
+4. 🔴 **结构坏了必须如实失败，⛔ 不许回落到出厂结构**（`resolve_spec` 的返回值就是这条纪律）。
+   定期跑的时候结构不合法 ⇒ `last_status=failed` + 原因写进 `last_error` + 通知收件人
+   「不会退回出厂结构跑，请修正或恢复出厂」；**⛔ 不自动停用计划**（这是用户能改的事）。
+   HTTP 面上分两档：模板不存在 404、结构不合法 400（混成一档会让人去换模板）。
+5. 🔴 **PATCH 判"带没带 `spec_override`"必须用 `model_fields_set`**：`null` 是
+   **恢复出厂结构**的唯一表达，`is not None` 会把它静默吃掉。前端因此**恒带这个键**。
+6. 🔴 **运行记录上打 `+custom`**（`report_version = "1.1.0+custom"`）：结构本身已逐章快照在
+   `report_runs.sections` 里，这个标记补的是"一眼可见"—— 否则历史里两行同版本号、
+   结构却不一样，看的人只能猜。⚠️ 没有新开列（`sections` 已经是真值，再加一列就是两份真值）。
+
+**前端的四条**：结构编辑器只在 `canPlan` 下出现（结构存在计划行上）；改名时**绑定键跟着搬**
+（`_moveBinding`，⛔ 不删旧值也不留两份）；「恢复出厂」= `struct = null`（⛔ 不是把出厂结构复制
+一份送上去 —— 那样平台以后改出厂结构，这条计划还钉着今天这份）；「先试一次」也带
+`spec_override`，否则试出来的是出厂结构、存下去却是自定义结构。
+
+⚠️ **零浏览器验证** ⇒ #333（结构编辑器的观感与改名搬绑定的手感）。
+
 ---
 
 ## 10. 拍板记录（2026-10-27）

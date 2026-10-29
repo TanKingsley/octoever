@@ -103,6 +103,40 @@ async def _render_one(browser, option: dict) -> bytes | None:
             logger.warning("chart 页面关闭失败：%s", type(e).__name__)
 
 
+async def render_option(option: dict) -> tuple[bytes | None, str]:
+    """**单个已构造好的 option** → `(PNG, 降级原因)`。永不抛。
+
+    🆕 报告（B1c）要的是"每个槽位一张图"，而 `render_all` 的入口是**正文里的围栏**
+    （它自己 `extract_specs`）。报告不走围栏（§2.4：报告里⛔ 不留源码），
+    ⇒ 这里只做 `render_all` 里"拿浏览器 + 超时 + 串行"那一段，**同一套常量与锁**。
+
+    ⚠️ 与 `render_all` 共用 `_lock`：两处同时开页会让 chromium 更容易崩。
+    """
+    if not available():
+        return None, "当前部署未启用图形渲染"
+    global _lock
+    if _lock is None:
+        _lock = asyncio.Lock()
+    async with _lock:
+        try:
+            from .mermaid_render import ensure_browser
+
+            browser = await ensure_browser()
+        except Exception as e:              # noqa: BLE001 —— 没装 chromium / 启动失败
+            logger.warning("chart 渲染后端不可用（%s: %s）", type(e).__name__, str(e)[:160])
+            return None, "图形渲染后端不可用"
+        try:
+            png = await asyncio.wait_for(_render_one(browser, option), timeout=RENDER_TIMEOUT)
+        except asyncio.TimeoutError:
+            return None, "图表渲染超时"
+        except Exception as e:              # noqa: BLE001
+            logger.warning("图表渲染失败（%s）", type(e).__name__)
+            return None, f"图表渲染失败（{type(e).__name__}）"
+    if not png:
+        return None, "图表渲染结果是空图"
+    return png, ""
+
+
 async def render_all(content: str, dataset: dict) -> tuple[dict[str, bytes], list[str]]:
     """正文里所有 chart 围栏 → `({chart_key(源码): PNG}, [降级原因…])`。
 
@@ -163,4 +197,4 @@ async def render_all(content: str, dataset: dict) -> tuple[dict[str, bytes], lis
     return out, failures
 
 
-__all__ = ["available", "render_all", "CHART_JS", "MAX_POINTS"]
+__all__ = ["available", "render_all", "render_option", "CHART_JS", "MAX_POINTS"]

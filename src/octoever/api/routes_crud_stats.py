@@ -792,7 +792,14 @@ async def set_email_schedule(req: dict, request: Request):
     from ..utils.audit_log import audit
     u = request.scope.get("username", "") if request else ""
     audit(u or "匿名", "邮件配置", "更新邮件推送配置", request.client.host if request.client else "")
-    return get_email_scheduler(get_tenant(request)).set_config(**req)
+    sched = get_email_scheduler(get_tenant(request))
+    sched.set_config(**req)
+    if u:
+        # 🔴 日报的**执行身份**只认服务端从已认证请求取到的用户名：请求体里的 `saved_by`
+        #    会被 `_ALLOWED_EMAIL_KEYS` 白名单丢掉（否则任何人都能把日报改成"以 admin 取数"）。
+        #    后台日报没有请求作用域，身份是它的行级/列级/脱敏/成本闸的唯一来源。
+        return sched.set_identity(u)
+    return sched.get_config()
 
 
 @router.post("/email-schedule/test")

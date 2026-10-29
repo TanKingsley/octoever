@@ -720,7 +720,7 @@ assert(/<AgentStatsView v-if="app\.activeTab === 'stats'" \/>/.test(appv.src),
 assert(/import AgentStatsView from '\.\/views\/AgentStatsView\.vue'/.test(appv.src), 'App.vue 导入了它')
 // ⚠️ 逐字匹配：`App.vue` 那句里的数字**不许加 `**` 加粗**（`**七个**图标` 会让这条红，
 //    而它红了看起来正像"数没跟着改"—— 我在 2026-10-05 改名那批上踩过一次）。
-assert(/八个图标形状互不相似/.test(appv.src),
+assert(/九个图标形状互不相似/.test(appv.src),
   '侧栏那段注释里的图标数跟着改了（加一项而不改那句 ⇒ 注释从"说明"变成"误导"）')
 /* ⚠️ 上面那条判据**逐字匹配数字**，所以加一项侧栏屏时它必红 —— 那是**对的**
    （它要的就是"加了屏就得改那句话"），⛔ 别为了让它变绿把数字换成 `\d+`：

@@ -111,6 +111,12 @@ def init_meta_db() -> None:
         ensure_extraction_review_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ extraction_results 补列失败（不影响启动，后续敏感字段命中标记不落库）: {e}")
+    # 🆕 批 3：prompt_templates 补 owner / scope / kind（报告提示词管理层的个人可建）
+    try:
+        from .utilities import ensure_prompt_template_scope_columns
+        ensure_prompt_template_scope_columns(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ prompt_templates 补作用域列失败（不影响启动，提示词页可能缺列）: {e}")
     # favorites 补 published（问题库发布开关，防「重启新代码但迁移未升级」时问题库接口缺列）
     try:
         from .utilities import ensure_favorite_published_column
@@ -351,3 +357,40 @@ def init_meta_db() -> None:
             f"⚠️ user_notifications 建表失败（不影响启动；但**站内通知整条通道失效**："
             f"写侧静默丢行、读侧 500 ⇒ 铃铛永远不亮且不报错。而它是唯一不需要用户"
             f"配渠道的通道）: {e}")
+    # 🆕 B1a：报告运行记录 `report_runs`（证据链）。
+    # 🔴 缺表的失败形态是「报告能用、但审核方查不到这些数从哪来」：
+    #    报告文件照样生成（`report/store.record_run` 刻意把写失败降级成 warning），
+    #    所以界面上**没有任何异常**，只有当有人要回溯"这个数当时按什么口径算的"时
+    #    才发现证据链是空的 —— 而那时已经查不出原因了。
+    try:
+        from .report import ensure_report_runs_columns, ensure_report_runs_table
+        ensure_report_runs_table(engine)
+        # 🆕 S1：老库补期次三列（`create_all` 只建表、不给已存在的表加列）。
+        ensure_report_runs_columns(engine)
+    except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
+        logger.warning(
+            f"⚠️ report_runs 建表失败（不影响启动；但**报告证据链整条失效**："
+            f"报告照常生成、文件照常落盘，只是每个数字都追溯不回来，且没有任何界面提示）: {e}")
+    # 🆕 B1d：报告计划 `report_plans`（定期报告）。
+    # 🔴 缺表的失败形态是**最难发现的一种**：计划列表 fail-soft 返回空 ⇒
+    #    界面上就是「你没配过计划」，调度器每分钟 tick 一次、一次都不命中。
+    #    没有任何报错，用户只会觉得"我配的定期报告怎么从来没到"。
+    try:
+        from .report_plan import ensure_report_plans_table
+        ensure_report_plans_table(engine)
+    except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
+        logger.warning(
+            f"⚠️ report_plans 建表失败（不影响启动；但**定期报告整条能力静默消失**："
+            f"计划接口返回空列表、调度器永远不命中，界面上看起来就是「没配过计划」）: {e}")
+
+    # 🆕 S4：自定义报告模板 `report_templates`。
+    # 🔴 缺表的失败形态是「另存报 500、别的都正常」：出厂模板照用、计划照跑，
+    #    只有自定义那几条路坏 —— 用户会把它读成"这功能没做好"，而不是"库没升级"。
+    try:
+        from .report_template import ensure_report_templates_table
+        ensure_report_templates_table(engine)
+    except Exception as e:  # noqa: BLE001 —— 非致命，已记 warning（见上）
+        logger.warning(
+            f"⚠️ report_templates 建表失败（不影响启动；但**「另存为自定义模板」整条能力"
+            f"静默失效**：保存报 500、已经存过的自定义模板读不出来 ⇒ 引用了它的计划"
+            f"每一期都会以「模板不存在」失败）: {e}")

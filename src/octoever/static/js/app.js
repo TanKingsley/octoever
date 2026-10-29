@@ -5110,20 +5110,59 @@ app.component('rls-modal', {
 /* Email Schedule Modal */
 app.component('email-schedule-modal', {
   props: ['open'], emits: ['close'],
-  data() { return { cfg:{enabled:false,to:'',subject:'OctoEver 数据日报',smtp_host:'',smtp_port:587,smtp_user:'',smtp_pass:'',hour:9,minute:0,board_id:'',period:'daily',weekdays:[0,1,2,3,4],monthday:1}, msg:'', testing:false }; },
+  data() { return { cfg:{enabled:false,to:'',subject:'OctoEver 数据日报',smtp_host:'',smtp_port:587,smtp_user:'',smtp_pass:'',hour:9,minute:0,board_id:'',report_id:'',period:'daily',weekdays:[0,1,2,3,4],monthday:1}, msg:'', testing:false, boards:[], templates:[] }; },
   methods: {
-    async load() { try{this.cfg=await fetch('/api/v1/email-schedule').then(r=>r.json());}catch(e){} },
-    async save() { await fetch('/api/v1/email-schedule',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.cfg)}); this.msg='已保存'; },
-    async test() { this.testing=true; this.msg=''; await this.save(); try{const r=await fetch('/api/v1/email-schedule/test',{method:'POST'});const d=await r.json();this.msg=d.result||'';}catch(e){this.msg='测试失败: '+e.message;} this.testing=false; },
+    async load() { try{this.cfg=await fetch('/api/v1/email-schedule').then(r=>r.json());}catch(e){} this.loadChoices(); },
+    /* 🔴 日报**内容**的两份来源都必须在这里能选：
+       ① 看板（卡片从哪来）；② 报告模板（产物长什么样）。
+       原先界面只有一个 SMTP 表单 ⇒ `board_id` 从来没人能填，而 BR-6 之后
+       `report_id` 又是**必填**（不选 = 每天一封都不发，只在管理员收件箱里留一句话）。
+       两个选择器都不做 ⇒ 这个功能在界面上等于不存在。 */
+    async loadChoices() {
+      try { this.boards = await fetch('/api/v1/boards').then(r=>r.json()); } catch(e) { this.boards = []; }
+      try { var d = await fetch('/api/v1/reports/templates').then(r=>r.json()); this.templates = (d && d.templates) || []; } catch(e) { this.templates = []; }
+    },
+    /* 卡片只能填**结果槽位**（`SectionSpec.results`）。0 个 ⇒ 这份模板接不住看板卡片，
+       选了也只会每天发不出去 ⇒ 界面上直接灰掉并把原因写在选项里（⛔ 别让用户点了才知道）。 */
+    slotCount(t) { var n=0; (t.sections||[]).forEach(function(s){ n += (s.results||[]).length; }); return n; },
+    tplBlocked(t) { return !t.modules_ready || this.slotCount(t) === 0; },
+    /* 🔴 返回值必须能区分成败：原先不看响应就写「已保存」，而 `PUT /email-schedule`
+       是 `_require_admin` —— 非管理员点保存会拿到 403，界面却报「已保存」。
+       这条屏从 2026-10-28 起还是「报告 › SMTP 未配置」的跳转落点，报假成功就是
+       把人送去一个"看着配好了、其实一个字节都没写进去"的死角。 */
+    async save() {
+      try {
+        const r = await fetch('/api/v1/email-schedule',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(this.cfg)});
+        if (!r.ok) {
+          let d = '';
+          try { d = (await r.json()).detail; } catch(e) {}
+          this.msg = '保存失败：' + (d || ('HTTP ' + r.status));
+          return false;
+        }
+        this.msg = '已保存';
+        return true;
+      } catch (e) { this.msg = '保存失败：' + e.message; return false; }
+    },
+    async test() {
+      this.testing = true; this.msg = '';
+      /* 存不下去就别发测试信 —— 否则测出来的是**上一次的配置**，
+         而用户刚填的值没生效（同一类「假成功」）。 */
+      if (!await this.save()) { this.testing = false; return; }
+      try{const r=await fetch('/api/v1/email-schedule/test',{method:'POST'});const d=await r.json();this.msg=d.result||'';}catch(e){this.msg='测试失败: '+e.message;}
+      this.testing=false;
+    },
   },
   mounted() { this.load(); },
   watch: { open(v) { if(v)this.load(); } },
   template: `<div class="modal-overlay" :class="{open}" @click.self="$emit(\'close\')"><div class="modal-box" style="max-width:520px"><h2><span class="h2-ico" v-html="Icons.mail"></span> 定时邮件推送 <button class="modal-close" @click="$emit(\'close\')">✕</button></h2>
+    <div style="font-size:11px;color:var(--text-muted);margin:2px 0 8px;line-height:1.7">下面的 SMTP 发件配置<b>同时供「智能调度 › 报告」的邮件送达使用</b>。配好后点「保存」，回到报告屏再点一次发送即可。只有<b>空间管理员</b>能保存。<br>「看板」决定日报取哪些卡，「日报模板」决定这份附件的结构 —— 卡片按<b>看板策展人</b>的数据权限逐张重算，产物是 docx/pdf 附件。</div>
     <div style="display:flex;flex-direction:column;gap:8px">
       <label style="font-size:12px"><input type="checkbox" v-model="cfg.enabled" style="margin-right:6px">启用定时推送</label>
       <div style="display:grid;grid-template-columns:80px 1fr;gap:6px;align-items:center">
         <span style="font-size:11px;color:var(--text-muted)">收件人</span><input v-model="cfg.to" placeholder="admin@company.com" style="padding:6px 8px;border:1px solid var(--border);border-radius:4px;font-size:12px;background:var(--bg);color:var(--text);outline:none">
         <span style="font-size:11px;color:var(--text-muted)">主题</span><input v-model="cfg.subject" placeholder="OctoEver 数据日报" style="padding:6px 8px;border:1px solid var(--border);border-radius:4px;font-size:12px;background:var(--bg);color:var(--text);outline:none">
+        <span style="font-size:11px;color:var(--text-muted)">看板</span><select v-model="cfg.board_id" style="padding:6px 8px;border:1px solid var(--border);border-radius:4px;font-size:12px;background:var(--bg);color:var(--text);outline:none"><option value="">（未选择）</option><option v-for="b in boards" :key="b.id" :value="b.id">{{ b.name || b.id }}（{{ (b.cards||[]).length }} 张卡）</option></select>
+        <span style="font-size:11px;color:var(--text-muted)">日报模板</span><div style="display:flex;flex-direction:column;gap:3px"><select v-model="cfg.report_id" style="padding:6px 8px;border:1px solid var(--border);border-radius:4px;font-size:12px;background:var(--bg);color:var(--text);outline:none"><option value="">（未选择）</option><option v-for="t in templates" :key="t.id" :value="t.id" :disabled="tplBlocked(t)">{{ t.name }}{{ slotCount(t) ? '（' + slotCount(t) + ' 个结果槽位）' : '（没有结果槽位，接不住卡片）' }}{{ t.modules_ready ? '' : '（本空间未开通它依赖的模块）' }}</option></select><span v-if="cfg.enabled && !cfg.report_id" style="font-size:10px;color:var(--danger)">日报发的是<b>正式报告附件</b>：没选模板本期的日报<b>不会发送</b>（只在管理员收件箱里留一条原因）。</span></div>
         <span style="font-size:11px;color:var(--text-muted)">SMTP</span><input v-model="cfg.smtp_host" placeholder="smtp.company.com" style="padding:6px 8px;border:1px solid var(--border);border-radius:4px;font-size:12px;background:var(--bg);color:var(--text);outline:none">
         <span style="font-size:11px;color:var(--text-muted)">端口</span><input v-model.number="cfg.smtp_port" type="number" style="padding:6px 8px;border:1px solid var(--border);border-radius:4px;font-size:12px;background:var(--bg);color:var(--text);outline:none;width:80px">
         <span style="font-size:11px;color:var(--text-muted)">账号</span><input v-model="cfg.smtp_user" placeholder="noreply@company.com" style="padding:6px 8px;border:1px solid var(--border);border-radius:4px;font-size:12px;background:var(--bg);color:var(--text);outline:none">
@@ -6039,7 +6078,8 @@ app.component('pin-board-modal', {
 
 /* 深链：`/?open=<key>` 打开系统设置并落在指定屏 ——
    `alert-channels` → 「告警渠道」；`model-config` → 「LLM › 模型选择」
-   （后者是平台配置页里 `sql_gen_model` / `light_model` 的指路链接）。
+   （后者是平台配置页里 `sql_gen_model` / `light_model` 的指路链接）；
+   `email-smtp` → 「推送」弹窗（智能调度 › 报告屏的「去配置邮件」用它）。
 
    给 `admin/readiness.py` 的「告警渠道未启用」就绪项一个能直达修复点的地址 ——
    它原先指向 `/alerts`；那条路早已不通（v0.93 租户级渠道搬进「系统配置」、
@@ -6066,6 +6106,14 @@ try {
        门在组件内部与接口层（`GET /semantic` 要 analyst+）：非管理员会看到
        空列表/无权限提示，而不是打不开的页面。 */
     App.semanticOpen = true;
+  } else if (_open === 'email-smtp') {
+    /* 「智能调度 › 报告」屏的「去配置邮件」链接落这里（2026-10-28）。
+       报告送达要用 SMTP，而 SMTP 唯一的写入口就是这一屏的「推送」弹窗
+       （`PUT /email-schedule`，`_require_admin`）。原先用户看到「SMTP 未配置」
+       却没有任何指向修复点的地址 ⇒ 只能自己在门户里翻。
+       ⚠️ 与 `alert-channels` 同理，门在组件内部：非管理员能打开弹窗壳，
+       但读取配置的接口本来就是 admin 门，会显示无权限而不是白屏。 */
+    App.emailScheduleOpen = true;
   } else if (_open === 'model-config') {
     /* 平台配置页「sql_gen_model / light_model」的指路链接落这里。
        那两个字段在平台配置里是只读（`unverified`），真写入口只在这一屏的「模型选择」卡片。

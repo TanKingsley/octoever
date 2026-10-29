@@ -3714,3 +3714,660 @@ body.col-resizing iframe{pointer-events:none}
    `border` 会在拖动中改元素盒模型 ⇒ 底下的消息区跟着跳一下。 */
 .composer.att-drag{outline:2px dashed var(--c-accent);outline-offset:-2px;
   background:var(--c-accent-light)}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   报告（B1d）—— 侧栏「报告」那一屏。
+
+   🔴 **骨架与 `.tasks-view` / `.files-view` 逐字同构**（`flex:1` + `min-height:0` +
+   自己滚动）：主区是 `display:flex` 的横向容器，漏掉 `min-height:0` 的表现是
+   "内容长了整页跟着长、侧栏跟着滚"，而这一屏本来该**自己滚**。
+   🔴 **不许给根容器上背景**（见上面那段 `.main` 的注释）—— 它坐在主区底色上。
+   ⚠️ 全部取值走 token / 闭集（`test_agent_css_scale.py` 的四条闭集闸门）。
+   ⚠️ 深色不做单独覆盖：这里用的每个颜色都是会在 `[data-theme="dark"]` 里换值的
+   token（`--c-surface-alt` / `--c-border` / `--c-text-*` / `--c-*-light|text`），
+   写死 hex 才会出"深色下读不见"那一类。
+   ═══════════════════════════════════════════════════════════════════════════ */
+.rpt-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
+.rpt-view h2{font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
+.rpt-view>p{font-size:13px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px}
+/* 首屏导语**只留一句**（L2）；L3（产物落在哪 / 模板只能选不能建）收进紧随其后的
+   `.rpt-note` 折叠。`margin-bottom` 收到 6px：`.rpt-view>p` 的 16px 是给"一段说明"的，
+   会把导语和它自己的「说明」折叠拉成两块不相干的区域。 */
+.rpt-lede{margin-bottom:6px}
+
+/* 每一节。`h3` 比 `h2` 小一档，但**不许**用 15px —— 那一档在闭集里，而这里
+   与 `.tk-*` 的 13px 正文同排，17px 会压过页标题的视觉层级。 */
+.rpt-sec{margin-bottom:24px}
+.rpt-h3{font-size:15px;font-weight:600;color:var(--c-text);margin-bottom:8px}
+.rpt-hint{font-size:11px;color:var(--c-text-muted);line-height:1.75;margin-bottom:8px}
+.rpt-hint b{color:var(--c-text-secondary);font-weight:600}
+
+/* ── 主从两栏（2026-10-29 重构）──────────────────────────────────────────
+   🔴 左栏只回答"选哪份"，右栏只回答"这份怎么配"。模板从 6 份长到 60 份时，
+   左栏只是变长（内部滚动），**右栏位置不动** —— 旧版把配置面板堆在卡片网格
+   下面，模板越多滚得越远。
+   ⚠️ 两栏都 `min-width:0`：网格子项默认 `min-width:auto`，长模板名会把右栏顶出去。 */
+.rpt-shell{display:grid;grid-template-columns:280px minmax(0,1fr);
+  gap:var(--space-4);align-items:start}
+.rpt-rail{position:sticky;top:0;display:flex;flex-direction:column;gap:var(--space-2);
+  max-height:calc(100vh - 140px);min-width:0}
+.rpt-rail-head{display:flex;flex-direction:column;gap:var(--space-2)}
+.rpt-search{width:100%}
+.rpt-wizbtn{width:100%;justify-content:center}
+.rpt-filters{display:flex;gap:var(--space-1);flex-wrap:wrap}
+.rpt-filter{display:inline-flex;align-items:center;gap:4px;font:inherit;font-size:11px;
+  color:var(--c-text-muted);cursor:pointer;background:var(--c-surface-alt);
+  border:1px solid var(--c-border);border-radius:var(--radius-pill);padding:2px 8px}
+.rpt-filter.on{color:var(--c-accent);border-color:var(--c-accent);
+  background:color-mix(in srgb,var(--c-accent) 12%,transparent)}
+.rpt-filter-n{opacity:.7}
+.rpt-rail-body{font-size:11px;line-height:1.7;padding:var(--space-2) 0}
+.rpt-rail-err{color:var(--c-danger-text);margin-bottom:var(--space-2)}
+.rpt-rail-list{display:flex;flex-direction:column;gap:2px;overflow-y:auto;min-height:0}
+/* 行高 44–56px、两行封顶：列表的第一职责是**可扫**，不是展示描述（描述在右栏）。 */
+.rpt-item{display:flex;align-items:center;gap:var(--space-2);width:100%;
+  text-align:left;font:inherit;color:var(--c-text);cursor:pointer;
+  background:transparent;border:1px solid transparent;border-radius:var(--radius-xs);
+  padding:7px 8px;min-height:44px}
+.rpt-item:hover:not(:disabled){background:var(--c-surface-alt)}
+/* 选中态走**描边**而不是底色：底色一变，行里的 `--c-text-muted` 就得重算对比度。 */
+.rpt-item.sel{background:var(--c-surface-alt);border-color:var(--c-accent)}
+/* 禁用态 = 灰显 + `not-allowed`（第二个信号：光靠浅一点很容易被当成可点）。 */
+.rpt-item:disabled{opacity:.5;cursor:not-allowed}
+.rpt-item-dot{flex:0 0 6px;height:6px;border-radius:50%;background:var(--c-success)}
+.rpt-item.off .rpt-item-dot{background:var(--c-warning)}
+.rpt-item-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+/* ⚠️ 名字行是 flex：省略号只作用在 `.rpt-item-title` 上，来源角标 `flex:0 0 auto`
+   —— 把角标塞进带 `overflow:hidden` 的名字里，名字一长角标就被一起吃掉。 */
+.rpt-item-name{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600}
+.rpt-item-title{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rpt-item-meta{font-size:11px;color:var(--c-text-muted);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.rpt-item-warn{flex:0 0 auto;font-size:11px;font-weight:700;color:var(--c-warning-text)}
+/* 🆕 S4：模板来源角标（出厂 / 自定义）。
+   ⚠️ 只动字色 + `currentColor` 边框，⛔ 不写底色 —— 写死浅底在深色模式下就是一格白。 */
+.rpt-item-badge{flex:0 0 auto;padding:0 5px;border-radius:6px;font-size:10px;
+  font-weight:600;line-height:16px;color:var(--c-text-muted);border:1px solid var(--c-border)}
+.rpt-item-badge.mine{color:var(--c-text);border-color:currentColor}
+.rpt-pane{min-width:0}
+.rpt-pane-empty{padding:var(--space-4) 0}
+.rpt-banner{margin:0 0 var(--space-3)}
+
+/* ── 折叠组（① ② ③）────────────────────────────────────────────────────
+   每组标题行本身就是摘要：不展开也知道"几项已绑 / 什么周期 / 改没改结构"。
+   ⛔ 折叠不是隐藏 —— 组内信息一个字不删，只是默认不铺在屏上。 */
+.rpt-groups{display:flex;flex-direction:column;gap:var(--space-2);margin:var(--space-3) 0}
+.rpt-group{border:1px solid var(--c-border);border-radius:var(--radius-sm);
+  overflow:hidden;background:var(--c-surface)}
+.rpt-ghead{display:flex;align-items:center;gap:var(--space-2);width:100%;
+  font:inherit;font-size:12px;color:var(--c-text);cursor:pointer;text-align:left;
+  background:var(--c-surface-alt);border:0;padding:9px 12px}
+.rpt-ghead:hover{background:color-mix(in srgb,var(--c-accent) 8%,var(--c-surface-alt))}
+.rpt-gnum{font-weight:700;color:var(--c-accent)}
+.rpt-gtitle{font-weight:600}
+.rpt-gsum{margin-left:auto;font-size:11px;color:var(--c-text-muted);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 指示箭头用 `aria-expanded` 驱动：状态在**语义属性**上，⛔ 别另开一个 class 双写。 */
+.rpt-gchev{flex:0 0 auto;font-size:11px;color:var(--c-text-muted);
+  transition:transform .15s ease}
+.rpt-ghead[aria-expanded="false"] .rpt-gchev{transform:rotate(-90deg)}
+.rpt-gbody{padding:10px 12px 4px}
+
+/* 原生 `<details>` 承接 L3 解释（为什么这么设计 / 服务端怎么判）。
+   ⛔ 不用 `cursor:help`（macOS 会画成问号光标）。 */
+.rpt-note{margin:0 0 var(--space-2);font-size:11px;color:var(--c-text-muted)}
+.rpt-note>summary{cursor:pointer;color:var(--c-text-secondary);width:fit-content}
+.rpt-note>p{margin-top:4px;line-height:1.75}
+
+.rpt-tag{font-size:11px;font-weight:400;color:var(--c-text-muted);
+  border:1px solid var(--c-border);border-radius:var(--radius-pill);padding:0 6px}
+
+/* ── 窄屏（<1080px）─────────────────────────────────────────────────────
+   主从改**上下堆叠**：左栏回到静态、不再内部滚动（否则两层滚动嵌套）。
+   选中模板后视图会 `scrollIntoView` 到右栏（见 `pickTemplate`）。 */
+@media (max-width:1079px){
+  .rpt-shell{grid-template-columns:minmax(0,1fr)}
+  .rpt-rail{position:static;max-height:none}
+  .rpt-rail-list{max-height:40vh}
+}
+
+/* ── 绑定 / 表单 ─────────────────────────────────────────────────────────── */
+.rpt-binds{display:flex;flex-direction:column;gap:var(--space-2);max-width:720px}
+.rpt-bind{display:flex;align-items:center;gap:var(--space-3)}
+.rpt-bind label{flex:0 0 180px;font-size:12px;color:var(--c-text-secondary)}
+.rpt-in{flex:1;min-width:0;padding:5px 8px;font-family:inherit;
+  font-size:12px;color:var(--c-text);
+  background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-xs)}
+.rpt-in:focus{outline:none;border-color:var(--c-accent)}
+.rpt-form{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-2);
+  align-items:center;max-width:720px}
+.rpt-form label{font-size:12px;color:var(--c-text-secondary)}
+/* ⚠️ `gap` 只能给**一个**取值（本仓的闭集闸门按整串比对，`a b` 会越界）
+   ⇒ 行间距靠 `row-gap` 单独补，列间距走上面那个 `gap`。 */
+.rpt-form{row-gap:12px}
+.rpt-form .rpt-in{padding:6px 9px}
+.rpt-actions{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-top:10px}
+
+/* 🔴 **武装态要两条选择器并列**：`.rpt-actions .tk-btn.armed`（0,3,0）与
+   `.tk-btn:hover:not(:disabled)`（0,3,0）**特异性相等** ⇒ 胜负只取决于谁在文件里靠后。
+   只写前一条时，鼠标停在按钮上那一刻底色被 hover 规则盖掉，"再点一次确认删除"
+   看着**像是没武装**（用户会以为第一次点击丢了）。⇒ `:hover` 那条必须显式再写一遍，
+   ⛔ 别为了"少一行"把它并掉，也别指望"它在后面所以会赢"（顺序一改就静默失效）。 */
+/* 🆕 R3：计划表的删除按钮住在 `<td class="rpt-td-act">` 里（不再是 `.rpt-actions`）
+   ⇒ 选择器必须**两处都写**。只写 `.rpt-actions` 那一处时，武装态只剩文字变化
+   （「再点一次确认删除」），红色底**不见了** —— 用户会把第一下当成没反应。
+   ⚠️ `:hover` 那一条对每一处都要重复（同上理由）。 */
+.rpt-actions .tk-btn.armed,
+.rpt-actions .tk-btn.armed:hover:not(:disabled),
+.rpt-td-act .tk-btn.armed,
+.rpt-td-act .tk-btn.armed:hover:not(:disabled){background:var(--c-danger);
+  border-color:var(--c-danger);color:var(--c-on-accent)}
+
+/* ── 生成回执 ─────────────────────────────────────────────────────────────
+   🔴 成功与失败**结构上同宽同位置**：只做一个"成功横幅"的话，`ok=false`
+   （生成了但没归档 / 导出失败）就无处可去，而它恰恰是最需要说清楚的那种。 */
+.rpt-gen{margin-top:10px;padding:9px 12px;border-radius:var(--radius-sm);
+  font-size:12px;line-height:1.75;display:flex;flex-direction:column;gap:var(--space-2)}
+.rpt-gen.ok{background:var(--c-success-light);
+  border:1px solid color-mix(in srgb,var(--c-success) 30%,transparent);color:var(--c-success-text)}
+.rpt-gen.bad{background:var(--c-danger-light);
+  border:1px solid color-mix(in srgb,var(--c-danger) 30%,transparent);color:var(--c-danger-text)}
+.rpt-gaps{margin-top:6px;padding:6px 9px;border-radius:var(--radius-xs);
+  font-size:11px;line-height:1.75;color:var(--c-warning-text);background:var(--c-warning-light)}
+.rpt-gaps b{font-weight:600}
+
+/* ── 报告屏预览（🆕）：章节 → 表格 + 图。卡面用 --c-bg 而不是 --c-surface：
+   它嵌在已经用了 surface 的卡片里，同色会让面板边界整块消失。 */
+.rpt-prev{margin-top:10px;padding:10px 12px;background:var(--c-bg);
+  border:1px solid var(--c-border);border-radius:var(--radius-sm)}
+/* 🆕 批 4：章内行内告警 + 章节叙述正文 + 「连叙述一起预览」那颗按钮。
+   告警用 warn 那一对 token（⛔ 写死 hex：深色主题下与卡面同一档就静默消失）；
+   叙述正文用 --c-text-secondary，比表格正文轻一档，⛔ 别用 muted（读起来像注释）。 */
+.rpt-prev-warn{margin:4px 0 6px;padding:6px 9px;border-radius:var(--radius-xs);
+  font-size:11px;line-height:1.75;color:var(--c-warning-text);
+  background:var(--c-warning-light)}
+.rpt-prev-narr{margin:6px 0 10px;font-size:12px;line-height:1.85;
+  color:var(--c-text-secondary);white-space:pre-wrap}
+.rpt-prev-narrbtn{margin-left:6px;padding:1px 8px;font-size:11px}
+.rpt-prev-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1);
+  font-size:13px}
+.rpt-prev-sec{margin-top:10px}
+.rpt-prev-h{font-size:13px;font-weight:600;margin-bottom:4px}
+.rpt-prev-slot{margin-top:6px}
+.rpt-prev-label{font-size:12px}
+.rpt-prev-gap{font-size:12px;color:var(--c-danger-text)}
+.rpt-prev-tbl{width:100%;border-collapse:collapse;font-size:12px;margin-top:4px}
+.rpt-prev-tbl th,.rpt-prev-tbl td{padding:3px 6px;text-align:left;
+  border-bottom:1px solid var(--c-border)}
+.rpt-prev-tbl th{font-weight:600;color:var(--c-text-muted)}
+.rpt-prev-img{display:block;max-width:100%;margin-top:6px;border-radius:var(--radius-xs);
+  border:1px solid var(--c-border)}
+.rpt-prev-nochart{margin-top:4px}
+
+/* ── 计划 / 运行记录：表格 ──────────────────────────────────────────────
+   🆕 R3（2026-10-29）：卡片行改成表格。一张计划一行看全（哪份 / 什么状态 /
+   什么时候再来 / 发给谁）；收件人逐个、失败原因、绑定与视觉放进**展开行**。
+   ⚠️ 字号只走 11/12/13 三档（`test_agent_css_scale.py` 按闭集判）。 */
+.rpt-tablewrap{overflow-x:auto}
+.rpt-table{width:100%;border-collapse:collapse;font-size:12px}
+.rpt-table th{font-size:11px;font-weight:600;color:var(--c-text-muted);
+  text-align:left;padding:6px 8px;border-bottom:1px solid var(--c-border);
+  white-space:nowrap}
+.rpt-table td{padding:7px 8px;border-bottom:1px solid var(--c-border);
+  color:var(--c-text-secondary);vertical-align:middle}
+.rpt-table code{font-size:11px;color:var(--c-text-secondary)}
+.rpt-td-name{color:var(--c-text);font-weight:600;white-space:nowrap}
+.rpt-runs .rpt-td-name{font-weight:400;color:var(--c-text-secondary)}
+.rpt-tr{cursor:pointer}
+.rpt-tr:hover td,.rpt-tr.open td{background:var(--c-surface-alt)}
+.rpt-tr:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
+/* 展开箭头：状态跟着 `.open` 走（行本身就是那个状态），⛔ 不用 JS 再记一份。 */
+.rpt-caret{display:inline-block;margin-right:6px;font-size:10px;
+  color:var(--c-text-muted);transition:transform .15s ease}
+.rpt-tr.open .rpt-caret{transform:rotate(90deg)}
+.rpt-flag{display:inline-block;margin-left:4px;font-size:11px;font-weight:700;
+  color:var(--c-warning-text)}
+.rpt-th-act,.rpt-td-act{text-align:right;white-space:nowrap}
+.rpt-td-act .tk-btn{padding:1px 6px;font-size:11px}
+/* 🆕 BR-5：运行记录行的产物下载。它是 `<a download>`（同源导航自带 cookie），
+   所以照链接做、不套按钮样式：那一格 `white-space:nowrap` + 右对齐，
+   再把「看审计 · #id」挤在同一行。 */
+.rpt-dl{color:var(--c-accent);font-size:11px;font-weight:600;
+  text-decoration:none;cursor:pointer}
+.rpt-dl:hover{text-decoration:underline}
+.rpt-act-sep{color:var(--c-text-muted);font-size:11px}
+/* 🆕 批 D：运行明细从**行内展开**改成**审计详情弹窗**（PRD §5.7）。
+   弹窗体的底 = `--c-surface-alt`，**必须 ≠ 里面 `.rpt-slot` 的 `--c-surface`**
+   —— 同 token 时槽位块会静默消失（"砖的底必须 ≠ 卡的底"）。
+   弹窗本体（`.rpt-aud`）反而是 `--c-surface`：alt 只给内容区，两层才分得开。 */
+.rpt-aud-mask{position:fixed;inset:0;z-index:1210;display:flex;align-items:center;
+  justify-content:center;padding:24px;background:rgba(8,14,26,.46)}
+.rpt-aud{display:flex;flex-direction:column;width:min(960px,100%);
+  max-height:min(86vh,780px);background:var(--c-surface);color:var(--c-text);
+  border:1px solid var(--c-border);border-radius:var(--radius-lg,10px);
+  box-shadow:0 18px 48px rgba(8,14,26,.28);overflow:hidden}
+.rpt-aud-head{display:flex;align-items:center;gap:var(--space-2);padding:12px 16px;
+  border-bottom:1px solid var(--c-border-light);flex-shrink:0}
+.rpt-aud-name{font-size:14px;font-weight:600}
+.rpt-aud-tabs{display:flex;gap:2px;padding:0 16px;border-bottom:1px solid var(--c-border-light);
+  flex-shrink:0;flex-wrap:wrap}
+.rpt-aud-body{padding:14px 16px;overflow:auto;flex:1;min-height:160px;
+  background:var(--c-surface-alt)}
+.rpt-aud-kv{display:grid;grid-template-columns:96px 1fr;gap:6px 12px;align-items:start;
+  font-size:12px;background:var(--c-surface);border:1px solid var(--c-border-light);
+  border-radius:var(--radius-xs);padding:10px 12px}
+.rpt-aud-err{color:var(--c-danger);word-break:break-word}
+.rpt-aud-warn{color:var(--c-warn);font-size:12px;line-height:1.7}
+.rpt-aud-json{margin:0;padding:10px 12px;border-radius:var(--radius-xs);
+  background:var(--c-surface);border:1px solid var(--c-border-light);
+  color:var(--c-text-secondary);font-family:var(--font-mono);font-size:11px;
+  line-height:1.7;white-space:pre-wrap;word-break:break-word;max-height:52vh;
+  overflow:auto}
+.rpt-aud-foot{display:flex;align-items:center;gap:var(--space-2);padding:10px 16px;
+  border-top:1px solid var(--c-border-light);flex-shrink:0}
+.rpt-aud-foot>.tk-dim{font-size:11px;line-height:1.6}
+.rpt-aud-llm td{font-size:11px;overflow:hidden;text-overflow:ellipsis}
+.rpt-row-head{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap}
+.rpt-name{font-size:13px;font-weight:600;color:var(--c-text)}
+/* 状态胶囊。三档颜色与 `.tk-chip` 同源（success / danger / 中性），
+   ⛔ 别在这里发明第四个色 —— 报告的状态只有"正常/失败/停用"三种。 */
+.rpt-st{font-size:11px;font-weight:600;padding:0 6px;border-radius:var(--radius-pill)}
+.rpt-st.ok{background:var(--c-success-light);color:var(--c-success-text)}
+.rpt-st.failed{background:var(--c-danger-light);color:var(--c-danger-text)}
+.rpt-st.off{background:var(--c-surface);color:var(--c-text-muted);border:1px solid var(--c-border)}
+.rpt-row .tk-dim{font-size:11px}
+
+/* ── BR-7：页内三 tab / 配置面板 / 运行明细 ────────────────────────────────
+   ⚠️ 取值全走既有档位（字号 11/12/13、行高 1.4/1.6/1.75、gap 走 --space-N、
+   圆角走 --radius-*）：`test_agent_css_scale.py` 是按**闭集**判的，多出半档就红。
+   🔴 `.rpt-tab` 上的 `font:inherit` 必须在 `font-size` 之前 —— 反过来的话
+   原生 button 的字体被重置成父级，13px 这一档当场失效（中文掉系统字体）。 */
+.rpt-tabs{display:flex;align-items:center;gap:var(--space-1);
+  margin-bottom:var(--space-4);padding-bottom:var(--space-2);
+  border-bottom:1px solid var(--c-border)}
+.rpt-tab{display:flex;align-items:center;gap:var(--space-1);
+  font:inherit;font-size:13px;line-height:1.4;font-weight:400;
+  color:var(--c-text-muted);background:none;border:none;
+  border-radius:var(--radius-xs);padding:4px 10px;cursor:pointer}
+.rpt-tab:hover{color:var(--c-text)}
+.rpt-tab.on{color:var(--c-text);background:var(--c-surface-alt);font-weight:600}
+.rpt-tab-n{font-size:11px;font-weight:400;color:var(--c-text-muted)}
+/* ⚠️ `margin-left:auto` 而不是 `float:right`：浮动不占父框高度，
+   下面那条 1px 底边会从刷新按钮中间穿过去，且点击区被下一层盖住（本仓踩过）。 */
+.rpt-refresh{margin-left:auto}
+
+/* 区标题行：标题 + 右侧动作（新建计划）。 */
+.rpt-sechead{display:flex;align-items:center;gap:var(--space-2);margin-bottom:var(--space-2)}
+.rpt-sechead .rpt-h3{margin-bottom:0}
+.rpt-sechead .tk-btn{margin-left:auto}
+
+/* 配置面板：内联，⛔ 不是浮层 —— `.rpt-view` 自己是滚动容器，
+   `position:absolute` 会被裁、`fixed` 会与侧栏抢层级（本仓已踩过两回）。 */
+.rpt-editor{background:var(--c-surface-alt);border:1px solid var(--c-border);
+  border-radius:var(--radius-sm);padding:12px 14px}
+.rpt-edhead{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;
+  margin-bottom:var(--space-2)}
+.rpt-edhead .rpt-h3{margin-bottom:0}
+.rpt-x{margin-left:auto}
+.rpt-h4{font-size:12px;font-weight:600;color:var(--c-text-secondary);
+  margin:var(--space-3) 0 var(--space-1)}
+
+/* 绑定行的第三种信息：这个名字**认不认得**。
+   🔴 `unchecked`（字典没读到）与 `unknown`（字典里确实没有）必须两种颜色 ——
+   把"没核对"画成"没有"就是拿一个没做的检查当结论。 */
+.rpt-bind{flex-wrap:wrap}
+.rpt-bind .rpt-in{flex:1 1 240px}
+.rpt-bstate{flex:0 0 auto;font-size:11px;line-height:1.6;color:var(--c-text-muted)}
+.rpt-bstate.known{color:var(--c-success-text)}
+.rpt-bstate.unknown{color:var(--c-danger-text)}
+.rpt-bstate.unchecked{color:var(--c-warning-text)}
+/* 「多指标绑了 3 个、其中 1 个字典里没有」——⚠️ 不是成功也不是纯失败，走警告色。 */
+.rpt-bstate.partial{color:var(--c-warning-text)}
+.rpt-in.unknown{border-color:var(--c-warning)}
+
+/* ── 已绑定的指标 = 药丸 + 一个**永远是空的**草稿框（🆕 2026-10-28）────────────
+   🔴 为什么不是"一个输入框里塞逗号串"：原生 `<datalist>` 的候选**按当前输入过滤**
+   ⇒ 框里有「销售额」时想加第二个，候选只剩它自己；要清空候选就得清空输入框，
+   而清空等于把已绑定那个也删了（同一个串）。用户报的就是这件事。
+   配色走 token 对（`--c-accent-light` 底 + `--c-text` 字；坏名字用 danger 那一对），
+   ⛔ 别写死 hex —— 写死的底只在深色模式里出事，而"看不见字"不会报错。 */
+.rpt-bind-box{flex:1 1 240px;min-width:0;display:flex;align-items:center;flex-wrap:wrap;
+  gap:var(--space-1);padding:3px 6px;background:var(--c-surface);border:1px solid var(--c-border);
+  border-radius:var(--radius-xs)}
+/* 🔴 占位语走**比 muted 再淡一档**的颜色（用户 2026-10-28 两句话：
+   「提示文字颜色太深了吧」→ 先给 `--c-text-muted` →「偏深了现在」）。
+   ⚠️ `--c-text-muted` 是**正文提示**那一档（浅色 #6b7080 是按 11px 小字的 4.5:1
+   调出来的），拿来当占位语太实；这里按本文件既有的 `color-mix` idiom 往透明方向
+   退 30%（⛔ 别写死一个 hex：写死的那一档在深色主题下要么太亮要么糊进底里）。
+   ⚠️ `opacity:1` 是必需的：Firefox 会给占位语再叠一层默认透明度，
+   只写 `color` 的话同一个 token 在两个浏览器里深浅不一样。 */
+.rpt-in::placeholder{color:color-mix(in srgb, var(--c-text-muted) 70%, transparent);opacity:1}
+/* 🔴 焦点框画在**盒子**上（输入框自己的边框去掉）：里面是"药丸 + 输入"一整格，
+   焦点只亮一小段会看着像两个控件 */
+.rpt-bind-box:focus-within{border-color:var(--c-accent)}
+.rpt-bind-box .rpt-in.rpt-bind-draft{flex:1 1 120px;border:0;background:transparent;padding:2px}
+.rpt-bind-box .rpt-in.rpt-bind-draft:focus{border-color:transparent}
+/* 🔴 草稿框**永远占满这一行剩下的宽度**（`flex:1`），⛔ 别改成"有药丸就收窄"：
+   原生 `<datalist>` 的向下小箭头画在**输入框右端**，框一收窄它就跑到整格中间
+   （用户 2026-10-28 当场发现「向下的图标出现在了中间位置」）。 */
+.rpt-chip{display:inline-flex;align-items:center;font-size:11px;line-height:1.75;
+  padding:0 2px 0 7px;border-radius:var(--radius-pill);
+  background:var(--c-accent-light);color:var(--c-text);max-width:100%}
+.rpt-chip.bad{background:var(--c-danger-light);color:var(--c-danger-text)}
+.rpt-chip-x{border:0;background:transparent;cursor:pointer;font:inherit;font-size:13px;
+  line-height:1;padding:0 4px;color:inherit;opacity:.65}
+.rpt-chip-x:hover{opacity:1}
+
+/* 🆕 7c：收件人「多选 chip」的输入框。
+   🔴 它是**一个框里排很多颗** ⇒ 必须 `flex-wrap`（不换行时第三个收件人会被挤出去，
+   而框上没有任何滚动条 ⇒ 用户看不见自己填的那一个）。底色/描边全走 token。 */
+.rpt-chips{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-height:30px;
+  padding:4px 7px;border:1px solid var(--c-border);border-radius:var(--radius-sm);
+  background:var(--c-surface)}
+.rpt-chips:focus-within{border-color:var(--c-accent)}
+.rpt-chip-in{flex:1 1 120px;min-width:80px;border:0;outline:0;background:transparent;
+  font:inherit;font-size:12px;color:var(--c-text)}
+.rpt-chip-in::placeholder{color:var(--c-text-muted)}
+
+/* ── 模板结构编辑器（B2）──────────────────────────────────────────────────
+   🔴 底色用 `--c-surface` 坐在 `.rpt-editor` 的 `--c-surface-alt` 上：两个 token
+   不同才有轮廓（同一个 token 的卡在屏上等于没画，本仓踩过）。字色全走 token，
+   ⛔ 别写死 hex —— 写死的底色只在深色模式里消失。 */
+.rpt-struct{display:flex;flex-direction:column;gap:var(--space-2);max-width:720px}
+.rpt-struct-sec{display:flex;flex-direction:column;gap:var(--space-2);
+  background:var(--c-surface);border:1px solid var(--c-border);
+  border-radius:var(--radius-xs);padding:8px 10px}
+.rpt-struct-head{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+.rpt-struct-head .rpt-in{flex:1 1 200px}
+/* ⛔ 不给 `cursor:help`（macOS 会画成问号光标）；复选框就用默认指针。 */
+.rpt-struct-check{display:inline-flex;align-items:center;gap:var(--space-1);
+  font-size:11px;color:var(--c-text-muted);white-space:nowrap}
+.rpt-struct-slot{display:flex;align-items:center;gap:var(--space-2)}
+.rpt-struct-slot .rpt-in{flex:1 1 200px}
+.rpt-struct-sec > .tk-btn{align-self:flex-start}
+/* 🆕 每章的「写作要求」（勾了「让模型写一段」才出现）。
+   ⚠️ 它住在 `.rpt-struct-sec` 里，⛔ 别再给它一层底色 —— 同 token 叠同 token 等于没画。 */
+.rpt-struct-hint{display:flex;align-items:center;gap:var(--space-2)}
+.rpt-struct-hint label{flex:0 0 auto;font-size:11px;color:var(--c-text-muted);white-space:nowrap}
+.rpt-struct-hint .rpt-in{flex:1 1 240px}
+.rpt-struct-hint .rpt-hint{flex:0 0 auto;font-size:11px}
+
+/* 🆕 ④ 叙述文风：新建/编辑的内联表单卡。
+   🔴 底取 `--c-surface-alt`：它坐在 `.rpt-group` 的 `--c-surface` 上，
+   **同一个 token 的卡在屏上等于没画**（本仓踩过；反过来 `.rpt-struct-sec` 用
+   `--c-surface` 是因为它坐在 `.rpt-editor` 的 `--c-surface-alt` 上）。 */
+.rpt-promptform{background:var(--c-surface-alt);border:1px solid var(--c-border);
+  border-radius:var(--radius-xs);padding:10px 12px}
+.rpt-promptform .rpt-form{max-width:none}
+.rpt-textarea{min-height:120px;resize:vertical;line-height:1.75;
+  font-family:var(--font-mono);font-size:12px;align-self:stretch}
+/* 平台红线：**只读**原文，等宽 + 保留换行（贴上来的是整段提示词，不是散文）。 */
+.rpt-redline{margin:6px 0 0;padding:8px 10px;white-space:pre-wrap;word-break:break-word;
+  background:var(--c-surface-alt);border:1px solid var(--c-border);
+  border-radius:var(--radius-xs);font-family:var(--font-mono);font-size:11px;
+  line-height:1.75;color:var(--c-text-secondary);max-height:260px;overflow:auto}
+
+.rpt-hint.warn{color:var(--c-warning-text);background:var(--c-warning-light);
+  border-radius:var(--radius-xs);padding:5px 8px}
+.rpt-tag.warn{color:var(--c-warning-text);background:var(--c-warning-light);
+  border-color:transparent}
+/* 运行状态第三档（`partial`）：⛔ 不许并进 ok 或 failed —— 它既不是成功也不是失败。 */
+.rpt-st.warn{background:var(--c-warning-light);color:var(--c-warning-text)}
+
+/* 收件人 / 标志位的小胶囊。底色用 `--c-surface`：它坐在 `.rpt-row`
+   （`--c-surface-alt`）上，两个 token 不同才有轮廓（同 token 会静默消失）。 */
+.rpt-chip{font-size:11px;line-height:1.6;color:var(--c-text-secondary);
+  background:var(--c-surface);border:1px solid var(--c-border);
+  border-radius:var(--radius-pill);padding:0 6px}
+
+.rpt-block{display:flex;flex-direction:column;gap:var(--space-1)}
+.rpt-blockhead{font-size:12px;font-weight:600;color:var(--c-text-secondary)}
+/* ⚠️ 槽位块的底 `--c-surface` ≠ 明细所在的 `.rpt-row` 的 `--c-surface-alt`：
+   同 token 的话这一块会**静默消失**（本仓"砖的底必须 ≠ 卡的底"那条）。 */
+.rpt-slot{display:flex;flex-direction:column;gap:var(--space-1);
+  padding:6px 9px;background:var(--c-surface);border:1px solid var(--c-border);
+  border-radius:var(--radius-xs)}
+.rpt-sqlbox{font-size:11px;color:var(--c-text-muted)}
+.rpt-sqlbox summary{cursor:pointer}
+.rpt-sql{display:block;margin-top:var(--space-1);padding:6px 8px;
+  font-size:11px;line-height:1.6;white-space:pre-wrap;word-break:break-all;
+  color:var(--c-text-secondary);background:var(--c-surface-alt);
+  border-radius:var(--radius-code)}
+.rpt-link{color:var(--c-accent);text-decoration:none}
+.rpt-link:hover{text-decoration:underline}
+/* 「SMTP 未配置 → 去配置邮件」：链接自己占一行。塞在 `.rpt-gaps` 的原因串
+   后面会被当成"又一句话"读漏，而它是这一屏唯一能真正修好的动作。 */
+.rpt-smtp-fix{display:flex;align-items:baseline;gap:var(--space-2);
+  flex-wrap:wrap;margin-top:4px}
+
+/* ══ 报告向导（批 4b）══════════════════════════════════════════════════════
+   ⚠️ 只加这一屏独有的几样：入口条、问卷一行、候选卡、预览表。
+   浮层本身**复用** `.ext-sk-mask` / `.ext-sk-modal` / `.ext-sk-head` / `.ext-sk-body` /
+   `.ext-sk-foot` / `.ext-sk-note`（`ExtView` 也在用同一对）⇒ ⛔ 别在这里再造一层遮罩。
+   🔴 卡片底用 `--c-surface`（坐在 `.ext-sk-modal` 的 `--c-surface` 上会与底色同值，
+   静默消失）；所以卡底走 `--c-surface-alt`，与 `.rpt-editor` 同一个取法。 */
+/* 🆕 R4：向导在**右栏**（不再是浮层）。
+   ⛔ 不再需要 `.rpt-wiz-bar`（入口已移到左栏顶部）；这里只留向导自己的容器。 */
+.rpt-wiz-body{padding:2px 0}
+.rpt-wiz-foot{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;
+  padding:12px 0 0;margin-top:var(--space-3);border-top:1px solid var(--c-border-light)}
+
+/* 问卷：一行一题。⛔ 不用 `display:grid` 两列 —— 题目长短不一，窄屏会挤成面条。 */
+.rpt-wiz-q{display:flex;flex-direction:column;gap:var(--space-1);padding:9px 0;
+  border-bottom:1px solid var(--c-border-light)}
+.rpt-wiz-q>label{font-size:12px;font-weight:600;color:var(--c-text-secondary)}
+.rpt-wiz-q>.tk-dim{font-size:11px;line-height:1.6}
+/* 原生 `<select>` 走 `.rpt-in` 的字色/边框，只补高度与内边距：
+   `.rpt-in` 是给 `<input>` 定的，`select` 套上去在 macOS 上会低一行。 */
+.rpt-select{height:32px;padding:4px 8px}
+/* 同一题里的两个下拉（时间列 + 粒度）并排；窄屏折成两行，⛔ 不横向溢出。 */
+.rpt-wiz-row{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+.rpt-wiz-row .rpt-select{flex:1 1 200px;min-width:0}
+.rpt-wiz-loading{display:flex;align-items:center;gap:var(--space-2);padding:14px 0;
+  font-size:12px;line-height:1.75;color:var(--c-text-secondary)}
+
+.rpt-wiz-out{display:flex;flex-direction:column;gap:var(--space-2);padding-top:8px}
+.rpt-wiz-sum{font-size:12px;line-height:1.75;color:var(--c-text-secondary);
+  display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+.rpt-wiz-card{display:flex;flex-direction:column;gap:var(--space-1);padding:9px 11px;
+  background:var(--c-surface-alt);border:1px solid var(--c-border-light);
+  border-radius:var(--radius-sm)}
+/* 跑不通的卡：**只换左边那条边**，⛔ 不整卡染红 —— 全红的卡读不出正文，
+   而这里最要紧的恰恰是正文里那句原因。 */
+.rpt-wiz-card.bad{border-left:3px solid var(--c-danger)}
+.rpt-wiz-cardhead{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+.rpt-wiz-cardhead .rpt-name{font-size:13px;font-weight:600;color:var(--c-text)}
+.rpt-wiz-expr{font-family:var(--font-mono);font-size:11px;line-height:1.6;
+  background:var(--c-surface);padding:0 4px;border-radius:var(--radius-code);
+  border:1px solid var(--c-border-light);color:var(--c-text-secondary)}
+.rpt-wiz-cardfoot{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;
+  margin-top:var(--space-1)}
+.rpt-wiz-cardfoot>.tk-dim{flex:1;min-width:200px;font-size:11px;line-height:1.6}
+/* 向导页脚那两行说明：与按钮同排，**自己占剩余宽度**并允许换行到底部，
+   ⛔ 不只是 `.tk-dim` —— 裸 span 在 flex 里既不伸缩也不限宽，长句会把按钮挤成一列。 */
+.rpt-wiz-foothint{flex:1 1 240px;min-width:0;font-size:11px;line-height:1.6}
+/* 预览表：`.rpt-wiz-tablewrap` 自己横向滚（列多时整张弹窗不许被撑宽）。 */
+.rpt-wiz-tablewrap{overflow-x:auto;border:1px solid var(--c-border-light);
+  border-radius:var(--radius-xs);background:var(--c-surface)}
+.rpt-wiz-table{border-collapse:collapse;width:100%;font-size:11px;line-height:1.6}
+.rpt-wiz-table th,.rpt-wiz-table td{padding:4px 8px;text-align:left;
+  border-bottom:1px solid var(--c-border-light);white-space:nowrap;
+  color:var(--c-text-secondary)}
+.rpt-wiz-table th{font-weight:600;color:var(--c-text-muted);background:var(--c-surface-alt)}
+.rpt-wiz-table tr:last-child td{border-bottom:0}
+.rpt-wiz-run{display:inline-flex;align-items:center;gap:var(--space-1)}
+/* 批 5：确认那颗按钮**靠右**、加一条贯穿整行的小字说明（`flex-basis:100%`）。
+   ⛔ 别把说明塞在按钮左边 —— 窄屏一挤，两个按钮与三行长文会挤成一条。 */
+.rpt-wiz-confirm{margin-left:auto}
+.rpt-wiz-foothint{flex-basis:100%;font-size:11px;line-height:1.6}
+/* 已加入的候选：底色换成浅强调色（⛔ 不靠"字变了"表示选中 —— 中文按钮文字长度差得多，
+   换字会让按钮宽度跳一下，点第二下时手指落空）。 */
+.rpt-wiz-cardfoot .tk-btn.on{background:color-mix(in srgb, var(--c-accent) 14%, transparent);
+  border-color:var(--c-accent);color:var(--c-accent)}
+
+/* ── 🆕 批 E：向导拆 4 步 + 候选改表格 + 起止时间 ───────────────────────────
+   🔴 步骤条只表达"走到哪 / 能回哪"，⛔ 不做进度动画：它靠 `v-show` 切块，
+   没有过渡态 —— 做一条会动的进度条等于告诉用户"正在加载"。
+   未到的那几步 `:disabled` 在**按钮**上（`<li>` 上禁用不了键盘）。 */
+.rpt-wiz-steps{display:flex;align-items:stretch;gap:var(--space-2);flex-wrap:wrap;
+  margin:0 0 var(--space-3);padding:0;list-style:none}
+.rpt-wiz-step{flex:1 1 0;min-width:88px}
+.rpt-wiz-stepbtn{display:flex;align-items:center;gap:6px;width:100%;height:32px;
+  padding:0 9px;font-size:12px;font-family:inherit;text-align:left;
+  border:1px solid var(--c-border-light);border-radius:var(--radius-sm);
+  background:var(--c-surface-alt);color:var(--c-text-muted);cursor:pointer}
+.rpt-wiz-stepbtn>b{display:inline-flex;align-items:center;justify-content:center;
+  width:16px;height:16px;flex:0 0 16px;font-size:10px;font-weight:700;
+  border-radius:50%;background:var(--c-surface);color:var(--c-text-muted);
+  border:1px solid var(--c-border-light)}
+.rpt-wiz-stepbtn:disabled{cursor:default;opacity:.6}
+/* 已走过的一步可以点回去（`goStep` 只允许往回）。"当前这一步"与"走过的"用**边框+字色**
+   区分，⛔ 不用实心强调色 —— 一列四个实心块读起来像四个平级按钮。 */
+.rpt-wiz-step.done .rpt-wiz-stepbtn{color:var(--c-text-secondary);
+  border-color:var(--c-border)}
+.rpt-wiz-step.on .rpt-wiz-stepbtn{color:var(--c-text);border-color:var(--c-accent);
+  background:var(--c-surface)}
+.rpt-wiz-step.on .rpt-wiz-stepbtn>b{background:var(--c-accent);color:var(--c-on-accent);
+  border-color:var(--c-accent)}
+
+/* 候选表：`.rpt-table` 的字号/边框通用，这里只补"一屏横着比"的宽度与换行口径。
+   🔴 这表里有**成句的正文**（口径说明、跑不通的原因）⇒ ⛔ 全表 `nowrap`，
+   要让窄列换行、靠 `min-width` + 外层横向滚来保证不被挤成一根竖条。 */
+.rpt-wiz-tblwrap{overflow-x:auto;border:1px solid var(--c-border-light);
+  border-radius:var(--radius-xs);background:var(--c-surface)}
+/* 🟡/🟢 两档状态是什么意思 —— 写在表头上方。只靠颜色，人分不出"待确认"会不会落库。
+   上色走 token（warn 那一对），⛔ 写死 hex：深色主题下会与卡面同一档。 */
+.rpt-wiz-picknote{margin-bottom:8px;padding:7px 10px;border-radius:var(--radius-xs);
+  font-size:11px;line-height:1.75;color:var(--c-warning-text);
+  background:var(--c-warning-light)}
+.rpt-wiz-picknote b{font-weight:600}
+/* 向导里的两遍式单选：两个选项一行、说明另起一行 —— 挤在一起时"兼容单遍"会被读成默认值。 */
+.rpt-wiz-2pass{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;font-size:12px}
+.rpt-wiz-2pass label{display:inline-flex;align-items:center;gap:4px;cursor:pointer}
+.rpt-wiz-2pass em{flex-basis:100%;font-style:normal;font-size:11px;line-height:1.6;
+  color:var(--c-text-muted)}
+.rpt-wiz-tbl{min-width:760px;font-size:12px}
+.rpt-wiz-tbl th,.rpt-wiz-tbl td{padding:7px 9px;vertical-align:top}
+.rpt-wiz-tbl td{white-space:normal}
+.rpt-wiz-tbl .rpt-wiz-expr{display:inline-block;max-width:220px;white-space:normal;
+  word-break:break-word}
+/* 勾选列与详情列：窄、居中 —— 这两列是"操作位"，让它们跟着正文一起变宽最浪费宽度。 */
+.rpt-wiz-thpick,.rpt-wiz-tdpick{width:44px;text-align:center;padding-left:2px;padding-right:2px}
+.rpt-wiz-tdpick{vertical-align:middle}
+.rpt-wiz-thact{width:104px}
+.rpt-wiz-tdpick input{cursor:pointer}
+.rpt-wiz-tdpick input:disabled{cursor:not-allowed}
+.rpt-wiz-picked{min-height:16px;font-size:11px;line-height:1.6;color:var(--c-accent)}
+/* 跑不通那一行：只给**左边一条**染红（与 `.rpt-wiz-card.bad` 同一口径）——
+   整行染红会把"原因"那句正文的对比度吃掉。 */
+.rpt-wiz-tbl tbody tr.bad>td:first-child{box-shadow:inset 3px 0 0 var(--c-danger)}
+
+/* 第 4 步的确认摘要：复用 `.rpt-aud-kv` 的两列网格，只限宽 ——
+   摘要铺满右栏会让"值"离"名"太远，一眼扫不成一行。 */
+.rpt-wiz-summary{max-width:560px;margin-bottom:var(--space-2)}
+/* 「下一步」灰着的**理由**：跟按钮同排、不换行到第二行。
+   ⛔ 别单独占一整行（`.rpt-wiz-foothint` 那种 `flex-basis:100%`）——
+   它短，占一整行会在按钮与说明之间撕开一条空白。 */
+.rpt-wiz-why{font-size:11px;line-height:1.6;color:var(--c-warning-text)}
+.rpt-wiz-prev,.rpt-wiz-next{flex:0 0 auto}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   🆕 批 B：指标预览弹窗（PRD §5.3）
+   🔴 它 `Teleport` 到 body ⇒ 不受 `.rpt-view` 的滚动裁剪；遮罩**点不关**
+   （mask 上没有 click 处理，只有 ✕ / 关闭）。
+   🔴 底色用 `var(--c-surface)`、字色全走 token —— 写死 hex 只会在深色主题下消失
+   （本仓踩过：同 token 的砖压在卡上会静默看不见）。
+   ══════════════════════════════════════════════════════════════════════════ */
+.rpt-pv-mask{position:fixed;inset:0;z-index:1200;display:flex;align-items:center;
+  justify-content:center;padding:24px;background:rgba(8,14,26,.46)}
+.rpt-pv{display:flex;flex-direction:column;width:min(880px,100%);max-height:min(80vh,720px);
+  background:var(--c-surface);color:var(--c-text);border:1px solid var(--c-border);
+  border-radius:var(--radius-lg,10px);box-shadow:0 18px 48px rgba(8,14,26,.28);overflow:hidden}
+.rpt-pv-head{display:flex;align-items:center;gap:var(--space-2);padding:12px 16px;
+  border-bottom:1px solid var(--c-border-light);flex-shrink:0}
+.rpt-pv-name{flex:1;font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap}
+.rpt-pv-x{padding:2px 9px;line-height:1.4}
+.rpt-pv-tabs{display:flex;gap:2px;padding:0 16px;border-bottom:1px solid var(--c-border-light);
+  flex-shrink:0}
+.rpt-pv-tab{padding:8px 12px;background:none;border:0;border-bottom:2px solid transparent;
+  color:var(--c-text-muted);font-size:12px;cursor:pointer}
+.rpt-pv-tab.on{color:var(--c-accent);border-bottom-color:var(--c-accent)}
+.rpt-pv-tab:hover:not(.on){color:var(--c-text)}
+.rpt-pv-body{padding:14px 16px;overflow:auto;flex:1;min-height:120px}
+.rpt-pv-def{font-size:13px;line-height:1.7;margin:0 0 10px;color:var(--c-text)}
+/* 口径那几行：左标签右值，⛔ 别用两列表格（长表达式会把列撑爆）。 */
+.rpt-pv-kv{grid-template-columns:96px 1fr;align-items:start}
+.rpt-pv-kv code.rpt-sql{white-space:pre-wrap;word-break:break-word}
+.rpt-pv-sql{margin:0;padding:10px 12px;border-radius:var(--radius-xs);
+  background:var(--c-surface-alt);border:1px solid var(--c-border-light);
+  color:var(--c-text-secondary);font-family:var(--font-mono);font-size:11px;
+  line-height:1.7;white-space:pre-wrap;word-break:break-word}
+.rpt-pv-tablewrap{overflow-x:auto;border:1px solid var(--c-border-light);
+  border-radius:var(--radius-xs);background:var(--c-surface)}
+/* 🔴 元信息**一行多颗**、每颗自己带说明 —— ⛔ 揉成一句话：
+   "耗时 30ms、20 行、已按权限过滤、未脱敏" 里最容易看错的是最后那个否定。 */
+.rpt-pv-meta{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:10px;font-size:11px;
+  color:var(--c-text-muted)}
+.rpt-pv-warn{color:var(--c-warn)}
+/* 跑不通的横幅：**常驻在 Tab 外**（M1 默认停在口径说明，那页本来没有数也没有图）。
+   🔴 上色只走 token —— 写死 hex 在深色主题下会跟底一起沉下去。 */
+.rpt-pv-alert{margin:0 16px 0;padding:8px 10px;border-radius:var(--radius-xs);
+  font-size:12px;line-height:1.75;color:var(--c-warning-text);
+  background:var(--c-warning-light);flex-shrink:0}
+.rpt-pv-alert b{font-weight:600}
+.rpt-pv-state{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.rpt-pv-state em{font-style:normal;font-size:11px;color:var(--c-text-muted)}
+.rpt-pv-sqlbar{display:flex;align-items:center;gap:var(--space-2);margin-bottom:8px}
+.rpt-pv-sqlbar>.tk-dim{font-size:11px;color:var(--c-text-muted)}
+.rpt-pv-chartbar{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;
+  margin-bottom:10px;font-size:11px}
+.rpt-pv-chartbar>.tk-dim{font-size:11px;line-height:1.6}
+.rpt-pv-pick{background:var(--c-accent);color:var(--c-on-accent);border-color:var(--c-accent)}
+.rpt-pv-pick:disabled{opacity:.55}
+.rpt-pv-chart{width:100%;height:320px;min-height:240px}
+.rpt-pv-foot{display:flex;align-items:center;gap:var(--space-2);padding:10px 16px;
+  border-top:1px solid var(--c-border-light);flex-shrink:0}
+.rpt-pv-foot>.tk-dim{font-size:11px;line-height:1.6}
+/* 🆕 批 5：预览面板底部的两个出口（规格 S4-4）。 */
+.rpt-prev-foot{display:flex;align-items:center;gap:var(--space-2);margin-top:10px;
+  padding-top:9px;border-top:1px solid var(--c-border-light)}
+.rpt-prev-foot>.tk-dim{font-size:11px;line-height:1.6}
+/* 🆕 批 5：导出配置弹窗（规格 §8）。尺寸与指标预览同一个量级，内部滚动、头底固定。 */
+.rpt-exp-mask{position:fixed;inset:0;z-index:2200;display:flex;align-items:center;
+  justify-content:center;background:rgba(0,0,0,.42);padding:24px}
+.rpt-exp{width:min(860px,96vw);height:min(640px,92vh);display:flex;flex-direction:column;
+  background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-md);
+  box-shadow:var(--shadow-lg);overflow:hidden}
+.rpt-exp-head{display:flex;align-items:center;gap:var(--space-2);padding:10px 16px;
+  border-bottom:1px solid var(--c-border-light);flex-shrink:0}
+.rpt-exp-head>.tk-dim{font-size:11px}
+.rpt-exp-head>.rpt-pv-x{margin-left:auto}
+.rpt-exp-body{flex:1;overflow:auto;padding:12px 16px;display:flex;flex-direction:column;gap:12px}
+.rpt-exp-grp{display:flex;flex-direction:column;gap:6px}
+.rpt-exp-lb{font-size:12px;font-weight:600;color:var(--c-text-secondary)}
+.rpt-exp-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.rpt-exp-opt{display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer}
+.rpt-exp-opt>input:disabled{cursor:not-allowed}
+.rpt-exp-opt>.tk-dim{font-size:11px;line-height:1.6}
+.rpt-exp-note{margin:0;font-size:11px;line-height:1.7;color:var(--c-text-secondary)}
+.rpt-exp-note.warn{color:var(--c-warning-text)}
+.rpt-exp-foot{display:flex;align-items:center;gap:var(--space-2);padding:10px 16px;
+  border-top:1px solid var(--c-border-light);flex-shrink:0}
+.rpt-exp-sum{flex:1;font-size:11px;line-height:1.6}
+/* 🆕 批 6：审计详情的统计汇总 / 合规清单。 */
+.rpt-aud-sec{margin-top:14px;padding-top:10px;border-top:1px solid var(--c-border-light)}
+.rpt-aud-check{display:flex;align-items:flex-start;gap:8px;margin:5px 0;font-size:12px}
+.rpt-aud-check>.tk-dim{font-size:11px;line-height:1.7}
+
+/* 🆕 BR-6：上期对比那一行（预览面板槽位下方）。🔴 只用 token：深色下这行夹在
+   表格与图表之间，写死浅色底会变成一块白斑（暗色体检第二大坑）。 */
+.rpt-prev-cmp {
+  margin: 2px 0 8px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--c-text-2);
+  background: var(--c-bg);
+  border-left: 2px solid var(--c-border);
+  border-radius: 4px;
+}

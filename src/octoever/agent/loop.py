@@ -2919,7 +2919,11 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
         # 只为「同一 run 里随后导出图表」而活。落进快照会让体积翻一个量级；
         # 而恢复后数据够不着时，图表按源码保留并如实说明 —— 那是可接受的降级，
         # 不是错误。⛔ 别因为"恢复后也能画图"就把它加回来。
-        "ctx": {k: v for k, v in asdict(ctx).items() if k != "last_query"},
+        # 🆕 报告 B1b 的 `query_results`（结果登记簿）**同样剔除**：上限 10 条 × 200 行，
+        # 比 `last_query` 还大。恢复后它为空 ⇒ 结果槽位按「缺数据」如实标缺（J7/R8），
+        # ⛔ 别把它加回来让快照翻倍。
+        "ctx": {k: v for k, v in asdict(ctx).items()
+                if k not in ("last_query", "query_results")},
         "rounds": list(rounds or []),
         # 🆕 暂停那一刻**模型看见的方案**。恢复时 system 整份来自快照 ⇒ 这一列
         # 必须跟着快照走，**不能**在恢复时重读配置：管理员在暂停期间改了勾选，

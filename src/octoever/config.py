@@ -464,6 +464,14 @@ class Settings(BaseSettings):
     #    天生就是"慢且必须等"的那一类，把外层压小只会让大库拿到一句笼统的"工具超时"
     #    而不是内层的准确诊断。
     agent_tool_schema_index_outer_timeout: float = 150.0
+    # 🆕 B1a：`report_generate`（报告生成）的外层超时。它**一次要打好几次回环**：
+    # 每个指标槽位一次 `POST /api/v1/metrics/query`（并发 ≤5），最后再走一次导出。
+    # ⇒ 不能沿用 `agent_tool_loopback_outer_timeout`（40s，那是**一次**调用的档）：
+    # 12 个槽位按 5 并发是 3 波，每波内层最多 30s，40s 的失效形态是
+    # 「槽位一多就必然顶穿，而模型拿到的只是一句笼统的工具超时」。
+    # 120 = 3 波 × 30s + 导出余量。⚠️ 与槽位总数上限（`report/spec.MAX_SLOTS_PER_REPORT`）
+    # 是同一个预算的两半 —— 改任意一边都要重算另一边。
+    agent_tool_report_timeout: float = 120.0
     # 内部窄令牌的 TTL（秒）。见 `auth/jwt_handler.py::create_task_token`。
     # 🔴 **这是那条风险论证唯一的有效期约束**（一个泄漏的令牌几分钟后自己死掉），
     #    别为了"少签几次"调大它；`create_task_token` 里另有 300s 的硬上限再夹一次。

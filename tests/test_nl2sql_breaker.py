@@ -166,7 +166,7 @@ class _Exec:
         self.outcomes = list(outcomes)
         self.calls = 0
 
-    async def execute_async(self, sql, max_rows=None):
+    async def execute_async(self, sql, max_rows=None, **_kw):
         self.calls += 1
         ok = self.outcomes.pop(0) if self.outcomes else True
         if ok:

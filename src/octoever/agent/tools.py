@@ -84,6 +84,7 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from .registry import ToolCtx, ToolSpec
 # 🔴 `EXPORT_FORMATS` **在模块级** import：它是 `file_export` 的 `enum` 取值域，
@@ -188,8 +189,21 @@ async def _sql_query(args: dict, ctx) -> str:
         logger.warning(f"[agent] sql_query 失败: {e}")
         return _with_strike_note(ctx, f"查询执行失败：{e}")
 
-    _remember_query(ctx, data, question)
-    return _with_strike_note(ctx, _format_query_result(data), data)
+    qid = _remember_query(ctx, data, question)
+    text = _format_query_result(data)
+    if qid:
+        text = _result_tag(qid) + text
+    return _with_strike_note(ctx, text, data)
+
+
+def _result_tag(qid: str) -> str:
+    """一行「结果编号」，让模型能把这次查询填进 `report_generate` 的 `sources`。
+
+    🔴 它是模型唯一看得见登记簿的窗口（行数据本身⛔ 不进上下文）。少了这一行，
+    `sources` 就成了模型猜不出来的东西 —— 而猜不出来时它会拿最近一次结果顶替。
+    """
+    return (f"（结果编号 **{qid}**：要放进报告，在 `report_generate` 的 "
+            f"`sources` 里写 「槽位名」: 「{qid}」）\n")
 
 
 def _with_strike_note(ctx, text: str, data: dict | None = None) -> str:
@@ -209,7 +223,7 @@ def _with_strike_note(ctx, text: str, data: dict | None = None) -> str:
             f"或者用已经查到的结果继续（导出时画不出的图会自动降级）。\n\n" + text)
 
 
-def _remember_query(ctx, data: dict, question: str) -> None:
+def _remember_query(ctx, data: dict, question: str) -> str | None:
     """把这次查询的**结构化结果**留给同一 run 里随后的 `file_export` 画图。
 
     🔴 **模型看不到这里** —— 它仍然只拿到 `_format_query_result()` 的文本（token 不涨）。
@@ -244,6 +258,58 @@ def _remember_query(ctx, data: dict, question: str) -> None:
     })
     if strikes:
         ctx.last_query["_strikes"] = strikes
+    return _register_result(ctx, source="sql", data=data, question=question)
+
+
+#: 结果登记簿的容量：**条数**与**每条行数**。设计稿 §2.5 / R8 定死这两个数。
+MAX_REGISTERED_RESULTS = 10
+MAX_RESULT_ROWS = 200
+
+
+def _register_result(ctx, *, source: str, data: dict, question: str = "",
+                     metric: str = "") -> str | None:
+    """把这次取数登记进 `ctx.query_results`，返回 `qid`（`q1`/`q2`…）。
+
+    🔴 为什么要有这一层（而不是让 `report_generate` 读 `ctx.last_query`）：
+    用户说的是「把**刚才这些**（复数）组合成报告」——`last_query` 只留**最后一条**，
+    组合模式下必然缺数据。而 `last_query` 不能改成列表：导出画图那张契约是按
+    「最近一次」写的。
+
+    🔴 `qid` 用**已用编号的最大值 + 1**，⛔ 不用 `len()+1`：登记簿满了会丢最老的，
+    `len()+1` 会让新结果复用旧编号，`sources` 就指到别人身上去了。
+
+    ⚠️ 失败 / 未执行 / 写操作 ⇒ 登记 `None`（调用方据此决定要不要打编号）。
+    """
+    if not data.get("executed") or data.get("is_dml"):
+        return None
+    reg = getattr(ctx, "query_results", None)
+    if reg is None:  # 老快照里的 ctx（没有这个字段）⇒ 如实不登记
+        return None
+    used = set()
+    for e in reg:
+        q = str(e.get("qid") or "")
+        if q.startswith("q") and q[1:].isdigit():
+            used.add(int(q[1:]))
+    qid = f"q{max(used) + 1 if used else 1}"
+    columns = [str(c) for c in (data.get("columns") or [])]
+    raw = data.get("rows") or []
+    rows = [list(r) if isinstance(r, (list, tuple)) else [r] for r in raw[:MAX_RESULT_ROWS]]
+    if len(reg) >= MAX_REGISTERED_RESULTS:
+        del reg[0]  # 丢最老的：报告引用的是"刚才这些"，太久远的先让位
+    reg.append({
+        "qid": qid,
+        "source": source,
+        "question": question,
+        "metric": metric,
+        "columns": columns,
+        "rows": rows,
+        "sql": str(data.get("sql") or ""),
+        "row_count": data.get("row_count") if data.get("row_count") is not None else len(raw),
+        "truncated": bool(data.get("truncated")) or len(raw) > MAX_RESULT_ROWS,
+        "rls_applied": bool(data.get("rls_applied")),
+        "masked_columns": [str(c) for c in (data.get("masked_columns") or [])],
+    })
+    return qid
 
 
 def _bump_query_strikes(ctx, data: dict | None) -> int:
@@ -1624,7 +1690,10 @@ async def _metric_query(args: dict, ctx) -> str:
         return str(data)
     if not isinstance(data, dict):
         return "指标服务返回了无法识别的格式，本次读不到，请如实告知用户稍后再试。"
-    return _fmt_metric_result(data)
+    qid = _register_result(ctx, source="metric", data=data, question=metric,
+                           metric=str(data.get("metric") or metric))
+    text = _fmt_metric_result(data)
+    return (_result_tag(qid) + text) if qid else text
 
 
 #: 回喂给模型的最大行数。与 `_LIST_*` 同一套理由：工具结果是要进上下文的，
@@ -2750,7 +2819,9 @@ READ_SKILL_FILE = ToolSpec(
 MAX_EXPORT_CHARS = 200_000
 
 
-async def _file_export(args: dict, ctx: ToolCtx) -> str:
+async def _file_export(args: dict, ctx: ToolCtx, *,
+                       extra_images: dict | None = None,
+                       theme=None, cover: dict | None = None) -> str:
     """把一段 Markdown 写成文件，存进**本次会话**的附件目录，返回一句给模型看的话。
 
     ## 为什么是"直调"而不是回环（同一个判据：要复刻的闸门栈有多厚）
@@ -2797,6 +2868,11 @@ async def _file_export(args: dict, ctx: ToolCtx) -> str:
     note = ""
     images: dict[str, bytes] = {}
     drawable = fmt not in ("md", "txt")
+    # 🆕 B1c：调用方（`report_generate`）自己画好的图。键 = 正文里 `![说明](<地址>)`
+    # 那个**地址原串**，与 `doc_export.image_bytes` 的查法一致。
+    # ⚠️ 只在能插图的格式里收：md/txt 原样落正文，塞进去只会得到一个坏链接。
+    if drawable and extra_images:
+        images.update(extra_images)
 
     # 📊 数据图表先画：它最便宜（约 0.3~0.5s/张），且数据来自 `ctx.last_query` ——
     # 拿不到就是拿不到，越早判定越早把原因写进 note。
@@ -2835,7 +2911,10 @@ async def _file_export(args: dict, ctx: ToolCtx) -> str:
                          f"其余按源码保留。")
 
     try:
-        data = export(content, fmt, title=title, images=images)
+        # `theme` / `cover`（🆕 视觉层与装帧）：只有报告那条路会传；
+        # 通用导出默认 None = 历史行为（`export` 对非 docx 也忽略 cover）。
+        data = export(content, fmt, title=title, images=images, theme=theme,
+                      cover=cover)
     except ExportError as e:
         # 🔴 **不抛**（工具契约"永不抛"）：文案本身就是给模型看的诊断
         # （格式不认识会列出可用的那几个、缺库会点名缺哪个包、csv 没表格会告诉它
@@ -2952,6 +3031,306 @@ FILE_EXPORT = ToolSpec(
 )
 
 
+# ── 🆕 B1a：`report_generate`（按平台模板出报告）────────────────────
+#
+# 设计稿 `docs/report-definition-design.md` §4.1 / §6.1。
+#
+# 🔴 **数字只来自指标执行器**：每个槽位一次 `POST /api/v1/metrics/query`，
+# 与 `metric_query` 走同一条（同一套列级/行级/脱敏/成本闸门）。⛔ 这里**没有**
+# 第二条"直接读库"的路径 —— 报告的每个数都必须能从 `metric` + 口径 SQL 回指。
+
+
+def _report_templates_available() -> bool:
+    """平台现在有没有可用的报告模板。🔴 读**模块属性**（每次现读），⛔ 不缓存。"""
+    try:
+        from ..report import spec as _spec
+        return bool(_spec.REPORTS)
+    except Exception as e:  # noqa: BLE001 —— 导入失败按"没有模板"处理，工具安静消失
+        logger.warning(f"[agent] 报告模板注册表不可用（本次不装配报告工具）: {e}")
+        return False
+
+
+def _report_catalog_text() -> str:
+    """模板清单（进工具描述）。导入失败返回空串 —— ⛔ 不因为清单读不到就让工具不可用。"""
+    try:
+        from ..report.spec import catalog_text
+        return catalog_text()
+    except Exception as e:  # noqa: BLE001 —— 描述缺一段比整个工具消失好
+        logger.warning(f"[agent] 报告模板清单读取失败（工具描述里将不列出模板）: {e}")
+        return ""
+
+
+async def _report_generate(args: dict, ctx: ToolCtx) -> str:
+    """按模板骨架取数 → 组装 Markdown → 落证据链 → 导出成文件。
+
+    ## 五条"如实"的出口（同 `_file_export` 那几条的精神）
+
+    1. **模板不存在** —— 列出可用 id，⛔ 不让模型自己猜一个。
+    2. **模块没开通** —— 指标执行器也会 403，但那时模型看到的是一句回环错误；
+       提前说清楚才能让它别换个模板重试。
+    3. **槽位缺口** —— 报告里写「⚠️ 缺数据：<原因>」，回喂文本里再列一遍，
+       并逐字写上「⛔ 不要说成 0」（否则模型会把缺口总结成"数据为零"）。
+    4. **证据链写不进去** —— `record_run` 返 `None` 时**不说**「运行记录 #id」
+       （那句话一旦出现在提示里，模型会把它当成真的引用给用户）。
+    5. **文件存不进会话** —— `_file_export` 自己会说，这里不再重复断言成功。
+    """
+    from ..report.builder import build_report
+    from ..report.spec import REPORTS, auto_bind_by_label
+    from ..report.store import record_run
+    from ..report.template_store import resolve_for_tenant
+    from ..utils.doc_theme import get_theme
+
+    # 🆕 B1c：叙述要按**整条工具的时间**让路（见 `_narrative`）。从进函数就起表。
+    started = time.monotonic()
+    report_id = str(args.get("report_id") or "").strip()
+    # 🆕 S4：本空间的**自定义模板**也认（`tpl_…`）。只认出厂模板的话，
+    # 用户刚另存的那份在对话里就是"不存在"，而计划里明明能用。
+    spec, _spec_err = resolve_for_tenant(ctx.tenant_id, report_id)
+    if spec is None:
+        from ..report.template_store import ReportTemplateStore
+
+        custom = "；".join(
+            f"`{t.id}`（{t.name}）" for t in ReportTemplateStore(ctx.tenant_id).list())
+        avail = "；".join(f"`{k}`（{v.name}）" for k, v in REPORTS.items())
+        avail = "；".join(x for x in (avail, custom) if x) or "（当前没有模板）"
+        return (f"⛔ 没有 id 为「{report_id}」的报告模板。可用模板：{avail}。"
+                f"请从清单里逐字选一个，⛔ 不要自己编 id。")
+
+    # 🆕 视觉层：模板声明 `visual` ⇒ 表格/标题/图表统一上色；`""` ⇒ None（历史行为）。
+    theme = get_theme(getattr(spec, "visual", ""))
+
+    # ① 模块门：模板声明了依赖的模块而它没开通 ⇒ 模板装着也用不了。
+    try:
+        from ..utils.tenant_features import get_features
+        feats = get_features(ctx.tenant_id)
+    except Exception as e:  # noqa: BLE001 —— 读不到就按"没开通"处理？不：按放行，让执行器给准确原因
+        logger.warning(f"[agent] 读取模块开关失败（报告模板按放行处理）: {e}")
+        feats = {}
+    missing = [m for m in spec.requires_modules if not feats.get(m, True)]
+    if missing:
+        return (f"⛔ 报告模板《{spec.name}》依赖的模块「{'、'.join(missing)}」在本空间没有开通，"
+                f"本次无法生成。如实告诉用户需要先开通对应模块。")
+
+    # ② 绑定：显式 bindings 优先，其次按 label 与语义库指标名**精确同名**自动绑。
+    raw = args.get("bindings")
+    if raw is not None and not isinstance(raw, dict):
+        return "⛔ `bindings` 必须是对象：键 = 「章节标题.槽位名」，值 = 指标名或 id。"
+    explicit = {str(k).strip(): str(v).strip()
+                for k, v in (raw or {}).items() if str(v or "").strip()}
+
+    names: list[str] = []
+    try:
+        # 🔴 语义库是**懒加载**的（`SemanticStore._loaded`）⇒ 不调 `ensure_loaded()`
+        # 就永远读到空列表，而自动绑定会静默地一个都绑不上。
+        from ..semantic.store import get_semantic_store
+        store = get_semantic_store(ctx.tenant_id)
+        store.ensure_loaded()
+        names = [m.name for m in store.metrics if m.name]
+    except Exception as e:  # noqa: BLE001 —— 自动绑定是便利，不是前提
+        logger.warning(f"[agent] 语义库指标读取失败（本次只能按显式 bindings 绑定）: {e}")
+    merged = {**auto_bind_by_label(spec, names), **explicit}
+
+    valid_keys = {f"{sec.heading}.{slot.label}" for sec in spec.sections for slot in sec.metrics}
+    unknown_keys = sorted(set(explicit) - valid_keys)
+
+    # ②b 🆕 B1b：结果槽位。`sources` = 「槽位名 → 结果编号 q1/q2…」。
+    raw_src = args.get("sources")
+    if raw_src is not None and not isinstance(raw_src, dict):
+        return ("⛔ `sources` 必须是对象：键 = 槽位名（或「章节.槽位名」），"
+                "值 = 查询结果编号（如 q1）。")
+    sources = {str(k).strip(): str(v).strip()
+               for k, v in (raw_src or {}).items() if str(v or "").strip()}
+    result_labels = {slot.label.strip() for sec in spec.sections for slot in sec.results}
+    result_keys = {f"{sec.heading}.{slot.label}" for sec in spec.sections for slot in sec.results}
+    unknown_sources = sorted(set(sources) - result_labels - result_keys)
+
+    period = str(args.get("period") or "").strip()
+
+    async def _fetch(metric: str, slot) -> dict:
+        # 🆕 B1d：请求体与回环调用**唯一实现在 `report/runner.py`** ——
+        # 定期报告（后台）走的是同一条取数路径。两处各写一份时，漂掉的正是
+        # 「`time_range == "default"` 不带」这类看起来一模一样的地方，
+        # 而症状是"同一条指标口径，报告里的时段不一样"（数字仍自洽 ⇒ 看不出来）。
+        from ..report.runner import fetch_metric
+
+        return await fetch_metric(ctx, metric, slot)
+
+    async def _render_chart(chart: dict, dataset: dict):
+        """🆕 B1c：把**这个槽位自己的**结果集画成 PNG（平台拼 option，模型不参与）。
+
+        `dataset` 由 `build_report` 逐槽位传入 —— 这里⛔ 不许回落到 `ctx.last_query`。
+        实现同样收在 `report/runner.py`（定期报告也要画同一种图）。
+        """
+        from ..report.runner import render_chart_png
+
+        # 🔴 色板与文档同源（`spec.visual` → `utils/doc_theme`），⛔ 别在这里另定一套。
+        return await render_chart_png(
+            chart, dataset,
+            palette=theme.chart.colors if theme else None,
+            axis_color=theme.chart.axis_color if theme else "",
+            labels=bool(theme and theme.chart.labels))
+
+    async def _narrative(payload: list):
+        """🆕 B1c：叙述（**一次**模型调用）。🔴 预算从整条工具的时间里扣。
+
+        最坏情况下取数已经把 120s 的工具门用掉大半 —— 这时**让叙述让路**：
+        一份没有叙述的报告仍然有用，一份被工具超时掐掉的报告什么都没有。
+        """
+        from ..config import settings
+        from ..report.narrative import NARRATIVE_TIMEOUT_S, write_narrative
+
+        left = (float(settings.agent_tool_report_timeout) - 15.0
+                - (time.monotonic() - started))
+        if left < 15.0:
+            return {}, "本次生成的时间预算不足，没有写叙述"
+        return await write_narrative(payload, tenant_id=ctx.tenant_id,
+                                     username=ctx.username,
+                                     timeout=min(NARRATIVE_TIMEOUT_S, left))
+
+    built = await build_report(spec, bindings=merged, fetch_metric=_fetch,
+                               # 🆕 S1：期次对象接管 `{period}`。空串 ⇒ 「未识别时间区间」，
+                               # ⛔ 不再是「本期」（那是个看着像结论、其实是"不知道"的说法）。
+                               period=period,
+                               results=list(ctx.query_results or []),
+                               sources=sources,
+                               # md 是原样落正文 ⇒ 图片地址会变成坏链接，干脆不画。
+                               render_chart=(_render_chart
+                                             if spec.format in ("docx", "pdf", "pptx")
+                                             else None),
+                               narrative=_narrative)
+
+    # ③ 证据链：**先落记录再写文件**——文件里要带 `report_runs#<id>` 这句脚注。
+    run_id = record_run(
+        tenant_id=ctx.tenant_id, report_id=spec.id, report_version=spec.version,
+        trigger="chat", status=built.status, title=built.title,
+        username=ctx.username, sections=list(built.sections), period=period,
+        # 🆕 批 A：审计三块（与定期链路同一份形状，⛔ 别只给一边加）。
+        gaps=list(built.gaps), warnings=list(built.narrative_warnings),
+        llm_calls=list(built.llm_calls), spec_snapshot=built.spec_snapshot,
+    )
+
+    total_slots = sum(len(s.metrics) + len(s.results) for s in spec.sections)
+    footnote = (f"\n---\n\n数据来源：指标口径 {built.ok_count} 项"
+                + (f"，缺口 {built.gap_count} 项" if built.gap_count else ""))
+    footnote += f"（详见 report_runs#{run_id}）\n" if run_id else "。\n"
+    content = built.markdown + footnote
+
+    # 🆕 批 C：装帧。对话这条路与定期计划**同一份**入参构造（`cover_payload`），
+    # 否则"对话里生成的报告没有封面、定时发的有"会在同一份模板上长成两个样子。
+    cover = None
+    if getattr(spec, "cover", False) and spec.format == "docx":
+        from ..report.runner import _sign_off, cover_payload
+
+        cover = cover_payload(spec, built.title, _sign_off(ctx.tenant_id))
+    file_msg = await _file_export(
+        {"content": content, "format": spec.format, "title": built.title}, ctx,
+        extra_images=built.images, theme=theme, cover=cover)
+
+    # 🆕 B1i：多指标槽位下 `ok_count + gap_count` 是**指标数**、可能多于槽位数
+    # ⇒ 照旧说「3 个数据槽位」会让模型念出「3 个槽位取到 5 个」这种自相矛盾的话。
+    # 只有真不一样时才换个说法，其余保持逐字不变。
+    asked = built.ok_count + built.gap_count
+    slot_text = (f"{total_slots} 个数据槽位" if asked == total_slots
+                 else f"{asked} 项指标（{total_slots} 个槽位）")
+    bits = [f"✅ 已按模板《{spec.name}》v{spec.version} 生成报告："
+            f"{len(spec.sections)} 章 / {slot_text}，"
+            f"取到 {built.ok_count} 个"
+            + (f"、缺口 {built.gap_count} 个。" if built.gap_count else "。")]
+    if built.gaps:
+        bits.append("⚠️ 缺口（报告里已逐条标出）：" + "；".join(built.gaps) + "。"
+                    "如实告诉用户这些数**没有取到**，⛔ 不要把它们说成 0。")
+    if built.chart_failures:
+        bits.append("⚠️ 这些槽位的图表**没有画出来**（正文里已写成一行说明）："
+                    + "；".join(built.chart_failures)
+                    + "。如实告诉用户，⛔ 不要说「图已经画好了」。")
+    # 🆕 B1c：叙述是可选面 —— 没写成就如实说，⛔ 别让用户以为报告里那段是模型写的。
+    if built.narrative_error:
+        bits.append("⚠️ 这份报告的**叙述段没有写成**（原因：" + built.narrative_error
+                    + "）。章节、表格与图都不受影响；如实告诉用户，"
+                    "⛔ 不要说「叙述已经写好」。")
+    # 🆕 S3 ②：核对出的可疑数字（报告末尾已独立成块）。🔴 是**提示**，不是失败。
+    if built.narrative_warnings:
+        bits.append("⚠️ 叙述核对发现有数字在本章数据里找不到出处（报告末尾已标出）："
+                    + "；".join(built.narrative_warnings)
+                    + "。如实转述，⛔ 不要替模型解释成「计算正确」。")
+    if unknown_keys:
+        bits.append("⚠️ 这些绑定键在模板里不存在（拼错了？槽位因此可能未绑定）："
+                    + "、".join(f"`{k}`" for k in unknown_keys))
+    if unknown_sources:
+        bits.append("⚠️ 这些 `sources` 键在模板里没有对应槽位（拼错了）："
+                    + "、".join(f"`{k}`" for k in unknown_sources))
+    if run_id:
+        bits.append(f"运行记录：`report_runs#{run_id}`。")
+    else:
+        bits.append("⚠️ 本次**没有留下运行记录**（证据链写不进去），"
+                    "如果用户问某个数从哪来，如实说这次没留记录。")
+    bits.append(file_msg)
+    return "\n".join(bits)
+
+
+REPORT_GENERATE = ToolSpec(
+    name="report_generate",
+    description=(
+        "按**平台内置的报告模板**生成一份文档报告，放进本次对话的「文件」里。\n"
+        "当用户说「出一份报告」「按周报模板整理」「把这些指标做成一份报告」时用它。\n"
+        "🔴 报告里的每个数字都只来自**指标口径**（`metrics_dictionary` 里那些），"
+        "由平台按槽位去指标执行器取；⛔ 你不能自己算、也不能编，"
+        "更⛔ 不要因为缺口就改用 `sql_query` 自己补数。\n"
+        "用法：先用 `metrics_dictionary` 找到要用的指标名/id，再用 `bindings` 把它们"
+        "绑到模板的槽位上。绑定键的写法是「章节标题.槽位名」，**逐字**取自下面的清单。\n"
+        "同一个槽位可以绑**多个**指标：值写成「指标A,指标B」（逗号分隔）——"
+        "该槽位会出一张「指标一览」表。⛔ 只有每个指标都返回单值时才并成一张表，"
+        "形状不同的会各自成块（平台自己判断，你不用管）。\n"
+        "🆕 用户说「把刚才查到的整理成报告」时：模板里的**结果槽位**用 `sources` 引用"
+        "结果编号（每次 `sql_query` / `metric_query` 的结果开头都有「结果编号 q1」这种标记），"
+        "写法是 {槽位名: \"q1\"}；⛔ 编号不在本次会话记录里会被如实标成缺口，"
+        "⛔ 不要拿别的编号凑。\n"
+        "没绑定、指标不可见或取数失败的槽位，报告里会写「⚠️ 缺数据：<原因>」——"
+        "这是正常结果，如实转述即可。\n"
+        "⚠️ 这是**写操作**，会先请用户确认；每次生成都会产生一个新文件。\n"
+        "可用模板：\n" + _report_catalog_text()
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "report_id": {
+                "type": "string",
+                "description": "模板 id，逐字取自工具说明里的「可用模板」清单",
+            },
+            "bindings": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+                "description": "槽位绑定：键 = 「章节标题.槽位名」（逐字），"
+                               "值 = 指标名或 id（来自 metrics_dictionary）。"
+                               "同一个槽位要放多个指标时，用逗号连起来"
+                               "（如 `案件数,嫌疑人数` ⇒ 该槽位出一张「指标一览」表）",
+            },
+            "sources": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+                "description": "引用已有查询结果：键 = 槽位名（逐字，取自模板清单里的"
+                               "「结果槽位」），值 = 结果编号（每次查询后工具结果里会给出"
+                               "「结果编号 q1」这样的标记）。只对模板里的结果槽位有效。",
+            },
+            "period": {
+                "type": "string",
+                "description": "报告时段，进标题（如「2026年第43周」）；"
+                               "留空 = 未识别时间区间（会如实写进标题与正文）",
+            },
+        },
+        "required": ["report_id"],
+    },
+    readonly=False,
+    handler=_report_generate,
+    # 与 `file_export` 同一条性质推导：`write_op="create"` ⇒ 每次产出新文件 + 一条运行记录。
+    replayable=False,
+    needs_approval=True,
+    write_op="create",
+    # 输入是平台模板与平台自己的查询结果 ⇒ 不是第三方数据，⛔ 不包不可信块。
+    untrusted_output=False,
+)
+
+
 #: 全部**已注册**的工具。🔴 这是白名单 —— `build_tools` 只从这里挑，
 #: 模型没有任何路径能调到一个不在此表中的工具。
 #:
@@ -3009,6 +3388,12 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         # （见 `docs/archive/agent-attachment-design.md` §9 那条订正：草稿曾建议 `write_op=None`，
         # 实测 `""` 会让它**在任何空间都装不上且界面上连 chip 都没有**）。
         FILE_EXPORT,
+        # 🆕 B1a：第五个 `readonly=False` 的成员。与 `file_export` 同样是"产出一个
+        # 用户自己的文件"，区别是**内容里的数字不是模型写的** —— 由平台按模板槽位
+        # 挨个去指标执行器取，取不到就写缺口（设计稿 §7.1 J2）。
+        # 🔴 装配还有**第四道**闸：模板表为空时不装（`build_tools` 里那行）
+        # —— 装一个"任何 report_id 都报不存在"的工具等于给模型一个调不动的名字。
+        REPORT_GENERATE,
     )
 }
 
@@ -3291,6 +3676,12 @@ TOOL_TIMEOUT_SETTING: dict[str, str] = {
     # 而它本来可以分两次导）⇒ 那道闸门是 `MAX_EXPORT_CHARS`（本文件里），
     # ⛔ 不是把这一档调大：调大只会让它多烧几十秒再失败。
     "file_export": "agent_tool_kb_timeout",
+    # 🆕 B1a：`report_generate` **单独一档**。它一次要打好几次回环（每槽位一次
+    # 指标执行器），不是"一次调用" ⇒ ⛔ 不能沿用 `agent_tool_loopback_outer_timeout`
+    # （40s），否则"槽位一多就必然顶穿"，而模型拿到的只是一句笼统的工具超时。
+    # ⚠️ 这一档与槽位总数上限（`report/spec.MAX_SLOTS_PER_REPORT`）是同一个预算
+    # 的两半，改一边要重算另一边（论证见 `config.py` 该字段的注释）。
+    "report_generate": "agent_tool_report_timeout",
 }
 
 
@@ -3304,7 +3695,7 @@ def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
     | `nl2sql` | `sql_query` / `kb_search` / `kb_list` / `schema_describe` / `schema_preview` / `describe_capabilities` / `metrics_dictionary` / `metric_query` / `questions_library` / `corpus_examples_list` / `schema_reindex` |
     | `crawl` | `sources_list` / `crawl_quota` / `crawl_run` / `crawl_run_snapshot` |
     | `extraction` | `extraction_configs_list` / `extraction_run` |
-    | `agent` | `notifications_list` / `load_skill` / `read_skill_file` / `file_export` |
+    | `agent` | `notifications_list` / `load_skill` / `read_skill_file` / `file_export` / `report_generate`（⚠️ 后者的装配**还有一道**：模板表为空时不装） |
 
     🔴 **上面这张表是"镜像"，权威是下面那个函数体**（`specs += [...]` 的**四条并排分支**）
     再加 `tests/test_agent_tools.py::MODULE_BUILTINS` —— **三处必须同时改**。
@@ -3385,6 +3776,12 @@ def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
         # 就是这个模块。归 nl2sql 的话，"智能调度关掉、问数开着"的空间会拿到一个
         # 往**没人会去看的桶**里写文件的工具。
         specs += [NOTIFICATIONS_LIST, LOAD_SKILL, READ_SKILL_FILE, FILE_EXPORT]
+        # 🔴 **模板表为空 ⇒ 不装配**（判据 J5）。装一个"任何 report_id 都不存在"的工具
+        # 只会让模型撞一轮再回来，而它并不知道自己少的是一个模板还是一整条能力。
+        # ⚠️ 判据必须**每次现读**模块属性（`report.spec.REPORTS`），⛔ 别在模块顶层
+        # 缓存成常量 —— 那样用例把注册表清空后这条闸门静默失效、J5 永远绿。
+        if _report_templates_available():
+            specs += [REPORT_GENERATE]
     # ✅ 写工具批已接三个：`schema_reindex` 归 **nl2sql**（重建的是问数用的表召回索引，
     # 与采集/提取无关）；`crawl_run` 归 **crawl**（跑的就是采集源）；
     # `extraction_run` 归 **extraction**（建的就是提取任务）

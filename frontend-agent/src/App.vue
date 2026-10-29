@@ -82,6 +82,7 @@
       <TasksView v-if="app.activeTab === 'tasks'" />
       <ToolsView v-if="app.activeTab === 'tools'" />
       <FilesView v-if="app.activeTab === 'files'" />
+      <ReportsView v-if="app.activeTab === 'reports'" />
       <ExtView v-if="app.activeTab === 'ext'" />
       <SkillUploadView v-if="app.activeTab === 'upload'" />
       <AgentStatsView v-if="app.activeTab === 'stats'" />
@@ -195,6 +196,7 @@ import ChatView from './views/ChatView.vue'
 import TasksView from './views/TasksView.vue'
 import ToolsView from './views/ToolsView.vue'
 import FilesView from './views/FilesView.vue'
+import ReportsView from './views/ReportsView.vue'
 import ExtView from './views/ExtView.vue'
 import SkillUploadView from './views/SkillUploadView.vue'
 import AgentStatsView from './views/AgentStatsView.vue'
@@ -251,6 +253,24 @@ const tabs = computed(() => {
        一条 `waiting_human` 的任务在刷新之后就再也没有任何入口。 */
     out.push({ key: 'tasks', label: '任务',     icon: Icons.select })
     out.push({ key: 'tools', label: '可用能力', icon: Icons.tool })
+    /* 🆕 报告（B1d）：定期报告的配置面 —— 选模板 / 绑指标 / 填周期 / 看运行记录。
+       🔴 归属判据同「对话」「任务」「文件」，⛔ **不是**「外部工具」那一类：这一屏读的是
+       **这个空间的运行时数据**（本空间的模板清单、本空间的计划与运行记录），
+       模块关掉时根本没有数据可读。也⛔ 别挂 `canConfigureExternal`（那是平台配置的档）。
+       ⚠️ 端点前缀是独立的 `/api/v1/reports`（资源族），但**闸门是 agent 模块**
+       （`api/routes_reports.py` 抬头）—— 前缀与归属不是一回事，别被前缀骗了。
+       🔴 图标用 `Icons.doc`（页面 + 右上折角）：主仓已有、**侧栏此前从未用过**；
+       它排在「文件」那一枚 `folder`（左上带页签的文件夹）**之前** —— 折角在右上、
+       没有页签那一角，两枚不是同形。
+       ⚠️ 这一行刻意放在「文件」那一行**之前**：`filesview_struct_check.js` 的变异
+       `A1`（把「文件」那一项挪到超管门里）锚定的是「files 那一行紧跟着 `}`、
+       下一句就是超管门那个 `if`」。挤进两者之间，那条变异会**找不到锚点**，
+       而装置报的是"没红"（= 假绿），不是"检查坏了"。
+       ⛔ 这段注释里**别写出那个门表达式本身**（`app.` + 键名）：同文件那条 Ⓐ0
+       是按 `indexOf` 取**第一次出现的位置**判先后 —— 注释里出现一次，它量到的就是
+       注释而非代码，于是"文件项在模块门里"这条会因为**注释的位置**变红。
+       （我刚踩过一次：`项@2077 / 超管门@1240` ⇒ Ⓐ0 红，而代码完全是对的。） */
+    out.push({ key: 'reports', label: '报告', icon: Icons.doc })
     /* 🆕 2026-10-06：会话附件 + 导出产物的**下载面**（设计稿 §10 的文件板块）。
        🔴 **归属判据同「对话」「任务」，⛔ 不是「外部工具」那一类**：这一屏读的是
        **这个模块的运行时数据**（我的附件行），模块关掉时根本没有数据可读。
@@ -262,8 +282,8 @@ const tabs = computed(() => {
        **我全部会话**的（可见性作用域、最新在前）。并成一个的话，
        "别处传过的文件在哪"这个问题就没有答案了。
        🔴 图标用 `Icons.folder` —— 主仓已有、**本模块此前从未用过**（`grep -rn Icons.folder src/`
-       在加这一行之前命中 0）。形状是**左上带页签的文件夹**，与侧栏其余七枚
-       （机器头 / 翻口托盘 / 扳手 / 节点图 / 立方体 / 折线 / 清单）不相似：
+       在加这一行之前命中 0）。形状是**左上带页签的文件夹**，与侧栏其余八枚
+       （机器头 / 翻口托盘 / 扳手 / 文档页 / 节点图 / 立方体 / 折线 / 清单）不相似：
        最接近的 `select` 是**圆角托盘 + 一道穿过上缘的对勾**，没有页签那一角。 */
     out.push({ key: 'files', label: '文件', icon: Icons.folder })
   }
@@ -376,12 +396,14 @@ function switchTab(key, label) {
 /* 🔴 侧栏**默认就是图标态**（50px），不是 188px（2026-09-24 改，用户提出）。
    它是**唯一**的换屏入口（这个 SPA 没有 vue-router），所以**不能撤**；
    但 50px 的图标态与 188px 的功能完全相同 —— 省下的 138px 正是工作台左栏要的宽度。
-   🆕 2026-10-02 加了这一档（当时叫「上传技能」，10-05 改名「技能管理」）⇒ 八个图标形状互不相似
-   （机器头 / 翻口托盘 / 扳手 / **文件夹** / 节点图 / 立方体 / 折线 / 清单）
+   🆕 2026-10-02 加了这一档（当时叫「上传技能」，10-05 改名「技能管理」）⇒ 九个图标形状互不相似
+   （机器头 / 翻口托盘 / 扳手 / **文档页** / **文件夹** / 节点图 / 立方体 / 折线 / 清单）
    + 各带 `title` 悬停，撑得住无文字；
    底部那个折叠按钮随时能把文字展开。
-   ⚠️ 那句「八个」是**手抄的**，`agentstats_struct_check` 里有一条断言逐字盯着它
+   ⚠️ 那句「九个」是**手抄的**，`agentstats_struct_check` 里有一条断言逐字盯着它
    （「加一项而不改那句 ⇒ 注释从"说明"变成"误导"」）—— 加减侧栏项时它会同批红。
+   ⚠️ 10-28 「报告」那一枚是 `Icons.doc`（页面 + 右上折角）：它与「文件」那枚
+   `folder`（左上带页签的文件夹）不是同形 —— 折角在右上、没有页签那一角。
    ⚠️ 10-06 那一枚是 `Icons.folder`（主仓已有、本模块从未用过）：见 `tabs` 里
    「文件」那条注释末尾，它为什么与 `select` 那一枚不是同形。
    ✅ 10-05 顺手解掉一处**勉强放行**的撞形：原来那枚是 `upload`（托盘 + 上箭头），

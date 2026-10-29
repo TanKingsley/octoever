@@ -125,6 +125,61 @@ def parse_spec(source: str) -> tuple[dict | None, str]:
     }, ""
 
 
+def derive_spec(columns: list, rows: list, *, kind: str = "bar",
+                title: str = "", unit: str = "") -> tuple[dict | None, str]:
+    """``{columns, rows}`` → 一个**正常的 spec**（轴从结果集自己推导），给报告用。
+
+    为什么需要它：报告模板的指标是**运行期绑定**的，声明期不可能知道列名
+    （`report/spec.py` 模块头）。而 `build_option` 要求 `x` / `series` 逐字命中列名
+    ⇒ 没有这一步，"出厂模板带图"只能是一张永远画不出来的假承诺。
+
+    🔴 **收得很窄**，判不出来就给原因（⛔ 不猜）：
+    * 恰好**一列**非数值列当横轴（两列以上分不清，而那正是猜错的入口）；
+    * **1~4 列**数值列当序列（超过 4 列判不出该画哪几列）；
+    * 整列都是空值的列**不参与**判断（它既不能当轴，也不该占候选位）。
+
+    ⚠️ 数值口径与 `build_option` 共用 `_to_float`（`bool` 不算数、数字字符串算数）。
+    ⛔ 别在这里另写一个 `float()` —— 两套口径下同一条数据会在"能画"与"不能画"之间漂。
+    """
+    cols = [str(c) for c in (columns or [])]
+    rs = [r for r in (rows or []) if isinstance(r, (list, tuple))]
+    if not cols or not rs:
+        return None, "这个槽位没有数据，画不了图"
+
+    text_cols: list[str] = []
+    num_cols: list[str] = []
+    for i, name in enumerate(cols):
+        values = [r[i] for r in rs if len(r) > i]
+        non_null = [v for v in values if v not in (None, "")]
+        if not non_null:
+            continue                      # 全是空值：既不能当轴，也不占候选位
+        if all(_to_float(v) is not None for v in non_null):
+            num_cols.append(name)
+        else:
+            text_cols.append(name)
+
+    if not text_cols:
+        return None, ("结果集里没有可作横轴的分类列（实际列名："
+                      + "、".join(f"`{c}`" for c in cols[:20]) + "）")
+    if len(text_cols) > 1:
+        return None, ("结果集里有多个分类列（" + "、".join(f"`{c}`" for c in text_cols)
+                      + "），判不出该用哪个当横轴")
+    if not num_cols:
+        return None, ("结果集里没有数值列（实际列名："
+                      + "、".join(f"`{c}`" for c in cols[:20]) + "），画不了图")
+    if len(num_cols) > MAX_SERIES:
+        return None, (f"结果集里有 {len(num_cols)} 个数值列（"
+                      + "、".join(f"`{c}`" for c in num_cols)
+                      + f"），一张图最多 {MAX_SERIES} 根序列")
+    if kind == "pie" and len(num_cols) != 1:
+        return None, f"饼图只能有 1 根数值列，而结果集里有 {len(num_cols)} 个"
+    # 推导出来的 spec 也走 `parse_spec`（⛔ 不绕过契约）：只有它知道五个键的
+    # 清洗与上限（标题 60 字、单位 12 字），另写一份就是第二套口径。
+    return parse_spec(json.dumps({
+        "type": kind, "x": text_cols[0], "series": num_cols,
+        "title": title, "unit": unit}, ensure_ascii=False))
+
+
 def _to_float(value: Any) -> float | None:
     """数值化。`bool` 明确排除 —— 见模块头「数值口径」。"""
     if value is None or isinstance(value, bool):
@@ -187,11 +242,16 @@ def build_all(content: str, dataset: dict) -> list[dict[str, Any]]:
     return out
 
 
-def build_option(spec: dict, dataset: dict) -> tuple[dict | None, str]:
+def build_option(spec: dict, dataset: dict, *, palette: tuple[str, ...] | None = None,
+                 axis_color: str = "", labels: bool = False) -> tuple[dict | None, str]:
     """spec + 结果集 → ECharts option；数据对不上 ⇒ `(None, 原因)`。
 
     原因文案会原样出现在工具结果和导出说明里，**要能让模型自己改对**
     （所以「列名不存在」必须把**实际列名**列出来）。
+
+    `palette` / `axis_color` / `labels`（🆕 视觉层，`utils/doc_theme.py`）：
+    三者默认空/关 ⇒ 输出与加视觉层之前**逐字节一致**。⛔ 色值只从这里进，
+    ECharts 的默认色板不会被"顺手改成品牌色"——那会让「文档深蓝、图表默认绿」。
     """
     columns, rows = _rows_as_dicts(dataset)
     if not columns or not rows:
@@ -234,7 +294,7 @@ def build_option(spec: dict, dataset: dict) -> tuple[dict | None, str]:
     if spec["type"] == "pie":
         data = [{"name": c, "value": v}
                 for c, v in zip(cats, values[spec["series"][0]]) if v is not None]
-        return {
+        option = {
             "title": title,
             "tooltip": {"trigger": "item"},
             "legend": {"bottom": 0, "type": "scroll"},
@@ -243,7 +303,10 @@ def build_option(spec: dict, dataset: dict) -> tuple[dict | None, str]:
                         "label": {"formatter": "{b}: {d}%"}}],
             "animation": False,   # 🔴 关掉：否则截图可能抓到动画中间帧
             "backgroundColor": "#fff",
-        }, ""
+        }
+        if palette:
+            option["color"] = list(palette)
+        return option, ""
 
     line = spec["type"] in ("line", "area")
     series = []
@@ -255,17 +318,33 @@ def build_option(spec: dict, dataset: dict) -> tuple[dict | None, str]:
         if line:
             item["smooth"] = False      # 平滑会把"2 月和 3 月一样"画成一条曲线，改口径
             item["symbolSize"] = 6
+        if labels:
+            # 折线的点标签会互相压（相邻点只差一格时），只给柱图标值。
+            item["label"] = {"show": not line, "position": "top", "fontSize": 10}
         series.append(item)
 
-    return {
+    x_axis = {"type": "category", "data": cats,
+              "axisLabel": {"interval": 0, "rotate": 30 if len(cats) > 12 else 0}}
+    y_axis = {"type": "value", "name": spec["unit"]}
+    if axis_color:
+        # 商务感的一条低成本规则：轴字与网格降到浅灰虚线，数据本身的颜色才跳得出来。
+        x_axis["axisLine"] = {"lineStyle": {"color": axis_color}}
+        x_axis["axisLabel"] = {"interval": 0, "color": axis_color,
+                               "rotate": 30 if len(cats) > 12 else 0}
+        y_axis["axisLabel"] = {"color": axis_color}
+        y_axis["splitLine"] = {"lineStyle": {"color": axis_color, "type": "dashed"}}
+
+    option = {
         "title": title,
         "tooltip": {"trigger": "axis"},
         "legend": {"bottom": 0} if len(series) > 1 else {"show": False},
         "grid": {"left": 64, "right": 32, "top": 64 if title else 24, "bottom": 48},
-        "xAxis": {"type": "category", "data": cats,
-                  "axisLabel": {"interval": 0, "rotate": 30 if len(cats) > 12 else 0}},
-        "yAxis": {"type": "value", "name": spec["unit"]},
+        "xAxis": x_axis,
+        "yAxis": y_axis,
         "series": series,
         "animation": False,               # 🔴 同上
         "backgroundColor": "#fff",
-    }, ""
+    }
+    if palette:
+        option["color"] = list(palette)
+    return option, ""

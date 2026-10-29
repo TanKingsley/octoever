@@ -35,8 +35,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ..db.tenant_connector import get_connector, get_executor
+from ..utils import metric_result_cache
 from ..utils.api_scopes import require_api_scope
 from ..utils.data_masking import get_masker
+from ..utils.metric_dimensions import DIM_GRANULARITIES
 from ..utils.module_gate import require_module
 from ..utils.permissions import get_role_level, require_permission
 from ..utils.rls_policy import apply_rls
@@ -92,7 +94,7 @@ except Exception:  # pragma: no cover
 
 #: 一次调用算「成功」的结果码。其余（not_found / blocked / error）都算失败 ——
 #: 管理页要看的正是「这把 key 在报错」，不是「它打了几次」。
-_OK_STATUSES = ("ok", "list")
+_OK_STATUSES = ("ok", "list", "cache_hit")
 
 
 def _count(tenant_id: str, status: str, request: Request) -> None:
@@ -195,6 +197,58 @@ def _check_expr_identifiers(expr: str, columns: dict[str, str], table: str = "")
                    f"{', '.join(unknown)}（v1 只支持单表口径）")
 
 
+#: 🆕 维度的时间粒度：`列@粒度` 时按该粒度分桶（`report/` 的趋势、高发时段都靠它）。
+#:
+#: 🔴 **封闭集合**，理由与 `_EXPR_ALLOWED` 同源：如果让调用方自己写
+#: `DATE_FORMAT(col, '%Y-%m-%d %H:%i')`，表达式白名单、`_literal` 的转义面、
+#: sqlglot 的成本闸门**三条同时失效**。这里只认下面四个字符串。
+#: 键 → (输出列名, SQL 模板)；`hour4` 是 CASE 分桶，单独处理。
+_DIM_GRANULARITIES: dict[str, tuple[str, str]] = {
+    "day": ("日期", "DATE_FORMAT({c}, '%Y-%m-%d')"),
+    "week": ("周", "DATE_FORMAT({c}, '%x-%v')"),
+    "month": ("月份", "DATE_FORMAT({c}, '%Y-%m')"),
+}
+
+#: 本文件只实现 `DIM_GRANULARITIES` 里的**时间**几档（`hour4` 是 CASE，见上）。
+#: 导入期对一次账：两处取值域漂了就得在这里炸，⛔ 不能等到某天报告缺数据。
+assert set(_DIM_GRANULARITIES) | {"hour4"} == set(DIM_GRANULARITIES), (  # noqa: S101
+    f"维度粒度取值域漂了：{sorted(_DIM_GRANULARITIES)} vs {DIM_GRANULARITIES}")
+
+#: `hour4` 的四个时段（左闭右开）。⛔ 别改成"随时可配" —— 这是报告上的一句话，
+#: 改了要和模板里的描述一起改。
+_HOUR4_CASE = (
+    "CASE WHEN HOUR({c}) < 6 THEN '00-05时' WHEN HOUR({c}) < 12 THEN '06-11时' "
+    "WHEN HOUR({c}) < 18 THEN '12-17时' ELSE '18-23时' END"
+)
+
+
+def _dimension(raw: str, col, table: str) -> tuple[str, str]:
+    """维度 → `(SELECT 里的部分, GROUP BY 里的部分)`。
+
+    ⚠️ 普通列返回的 SELECT 部分**就是列名本身**（逐字节等于旧行为 —— 现有用例
+    钉着 `SELECT region, SUM(...)`）。带 `@粒度` 才渲染成表达式 + 中文别名。
+    """
+    text = (raw or "").strip()
+    base, sep, gran = text.partition("@")
+    c = col(base, "维度")
+    if not sep:
+        return c, c
+    g = gran.strip().lower()
+    if g == "hour4":
+        case = _HOUR4_CASE.format(c=c)
+        return f"{case} AS 时段", case
+    spec = _DIM_GRANULARITIES.get(g)
+    if spec is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(f"维度粒度只支持 {'/'.join(_DIM_GRANULARITIES)}/hour4：{raw!r}"
+                    f"（表 {table}）"),
+        )
+    alias, tmpl = spec
+    expr = tmpl.format(c=c)
+    return f"{expr} AS {alias}", expr
+
+
 def build_metric_sql(metric, req: MetricQueryRequest, tables) -> str:
     """从 `Metric` 生成只读聚合 SQL。所有标识符先过白名单，值先转义。"""
     table = (metric.default_table or "").strip()
@@ -220,8 +274,9 @@ def build_metric_sql(metric, req: MetricQueryRequest, tables) -> str:
                                 detail=f"{what} 不在表 {table} 的列里: {name!r}")
         return _ident(columns[key], what)
 
-    dims = [col(d, "维度") for d in (req.dimensions or [])]
-    select = ", ".join(dims + [f"{expr} AS {VALUE_ALIAS}"])
+    dims: list[tuple[str, str]] = [_dimension(d, col, table)
+                                   for d in (req.dimensions or [])]
+    select = ", ".join([sel for sel, _ in dims] + [f"{expr} AS {VALUE_ALIAS}"])
 
     wheres: list[str] = []
     if (metric.default_filter or "").strip():
@@ -241,7 +296,7 @@ def build_metric_sql(metric, req: MetricQueryRequest, tables) -> str:
     if wheres:
         sql += " WHERE " + " AND ".join(wheres)
     if dims:
-        sql += " GROUP BY " + ", ".join(dims)
+        sql += " GROUP BY " + ", ".join(group for _, group in dims)
     return f"{sql} LIMIT {limit}"
 
 
@@ -346,6 +401,23 @@ async def query_metric(req: MetricQueryRequest, request: Request):
     tables = connector.get_all_tables_info()
     sql = build_metric_sql(metric, req, tables)
 
+    # ---- 结果缓存：键含「谁在问 + 取什么 + 四份策略指纹」（见 `metric_result_cache`）----
+    # 🔴 位置在 SQL 生成**之后**、RLS 注入**之前**：`sql` 本身是最精确的"取什么"，
+    #    而"注入什么"由策略指纹表达。⛔ 别把它挪到 `build_metric_sql` 之前 —— 那时还没有 sql。
+    cache_key = metric_result_cache.make_key(
+        tenant_id=tenant_id, username=username, role=role,
+        datasource_id=req.datasource_id or "", db_name=req.db_name or "",
+        db_names=req.db_names, sql=sql,
+    )
+    cached = metric_result_cache.get(cache_key)
+    if cached is not None:
+        # 缓存命中**照样**留痕与记账（少掉一次执行，不少掉一条"谁问了什么"）
+        detail = (f"指标取数（缓存命中）: {metric.name}｜{(cached.get('sql') or sql)[:120]}"
+                  f"｜rows={cached.get('row_count')}")
+        audit_action(request, "指标查询", detail)
+        _count(tenant_id, "cache_hit", request)
+        return {**cached, "cached": True}
+
     # ---- 行级权限：与 `pipeline.py` 同一道接缝（执行前注入，拒绝在留痕之前）----
     _rls = apply_rls(
         sql=sql, tenant_id=tenant_id, username=username, role=role,
@@ -359,7 +431,8 @@ async def query_metric(req: MetricQueryRequest, request: Request):
 
     # 执行器内部完成：AST 只读校验 + **成本防护** + 行数上限
     executor = get_executor(tenant_id, req.datasource_id, req.db_name, req.db_names)
-    result = await executor.execute_async(exec_sql)
+    # 成本闸判形状用**注入前**的 SQL（注入版自带 RLS 谓词 ⇒ `is_filtered` 恒 True）
+    result = await executor.execute_async(exec_sql, guard_sql=sql)
 
     if not result.success:
         _count(tenant_id, "error", request)
@@ -369,7 +442,7 @@ async def query_metric(req: MetricQueryRequest, request: Request):
             "error": result.error, "cost_guard": result.cost_guard or None,
             "columns": [], "rows": [], "row_count": 0, "truncated": False,
             "rls_applied": _rls.applied, "rls_rules": _rls.rule_details,
-            "masked_columns": [], "masked_rows": 0,
+            "masked_columns": [], "masked_rows": 0, "cached": False,
         }
 
     columns = list(result.columns)
@@ -393,10 +466,14 @@ async def query_metric(req: MetricQueryRequest, request: Request):
     audit_action(request, "指标查询", detail)
     _count(tenant_id, "ok", request)
 
-    return {
+    payload = {
         "metric": metric.name, "sql": exec_sql, "executed": True,
         "columns": columns, "rows": rows,
         "row_count": result.row_count, "truncated": result.truncated,
         "rls_applied": _rls.applied, "rls_rules": _rls.rule_details,
         "masked_columns": masked_columns, "masked_rows": masked_rows,
     }
+    # ⚠️ 存的是**脱敏后**的行（键里有角色与四份策略指纹 ⇒ 不会跨角色复用）；
+    # ⛔ 别改成存原始行再"命中时脱敏"：那样命中路径就多了一道必须记得走的工序。
+    metric_result_cache.put(cache_key, payload)
+    return {**payload, "cached": False}

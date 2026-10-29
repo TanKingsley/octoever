@@ -162,7 +162,7 @@ class TestEvalMode:
         class _ZeroRows:
             engine = None
 
-            async def execute_async(self, sql, max_rows=None):
+            async def execute_async(self, sql, max_rows=None, **_kw):
                 return SimpleNamespace(success=True, columns=["n"], rows=[],
                                        row_count=0, truncated=False, error="")
 
@@ -579,7 +579,7 @@ class TestRunPersistsComparedItem:
             session.close()
 
         class _Same:
-            async def execute_async(self, sql, max_rows=None):
+            async def execute_async(self, sql, max_rows=None, **_kw):
                 return SimpleNamespace(success=True, columns=["id"], rows=[(1,), (2,)],
                                        row_count=2, truncated=False, error="")
 
@@ -626,7 +626,7 @@ class TestRunPersistsComparedItem:
             session.close()
 
         class _Same:
-            async def execute_async(self, sql, max_rows=None):
+            async def execute_async(self, sql, max_rows=None, **_kw):
                 return SimpleNamespace(success=True, columns=["id"], rows=[(1,), (2,)],
                                        row_count=2, truncated=False, error="")
 
